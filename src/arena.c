@@ -1,0 +1,118 @@
+#include "arena.h"
+
+#include <stdalign.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define ALIGN alignof(max_align_t)
+
+struct arena_chunk {
+	struct arena_chunk *next;
+	size_t cap;
+	size_t used;
+	alignas(max_align_t) unsigned char data[];
+};
+
+static size_t align_up(size_t n)
+{
+	return (n + (ALIGN - 1)) & ~(ALIGN - 1);
+}
+
+static struct arena_chunk *chunk_new(size_t cap)
+{
+	if (cap > SIZE_MAX - sizeof(struct arena_chunk)) {
+		fputs("mote: out of memory\n", stderr);
+		abort();
+	}
+	struct arena_chunk *c = malloc(sizeof *c + cap);
+	if (!c) {
+		fputs("mote: out of memory\n", stderr);
+		abort();
+	}
+	c->next = NULL;
+	c->cap = cap;
+	c->used = 0;
+	return c;
+}
+
+void arena_init(arena *a, size_t chunk_size)
+{
+	a->first = a->cur = NULL;
+	a->chunk_size = chunk_size;
+}
+
+void *arena_alloc(arena *a, size_t size)
+{
+	size_t chunk = a->chunk_size ? align_up(a->chunk_size) : ARENA_DEFAULT_CHUNK;
+	if (size == 0)
+		size = 1;
+	size = align_up(size);
+
+	struct arena_chunk *c = a->cur;
+	if (c && c->cap - c->used < size) {
+		/* Reuse retained chunks (after a reset) that are big enough;
+		 * chunks too small for this request stay idle until the next
+		 * reset. */
+		struct arena_chunk *prev = c;
+		for (c = c->next; c && c->cap < size; c = c->next)
+			prev = c;
+		if (!c) {
+			c = chunk_new(size > chunk ? size : chunk);
+			c->next = prev->next;
+			prev->next = c;
+		}
+		a->cur = c;
+	} else if (!c) {
+		c = chunk_new(size > chunk ? size : chunk);
+		a->first = a->cur = c;
+	}
+
+	void *p = c->data + c->used;
+	c->used += size;
+	memset(p, 0, size);
+	return p;
+}
+
+char *arena_strndup(arena *a, const char *s, size_t n)
+{
+	char *p = arena_alloc(a, n + 1);
+	memcpy(p, s, n);
+	p[n] = '\0';
+	return p;
+}
+
+void arena_reset(arena *a)
+{
+	for (struct arena_chunk *c = a->first; c; c = c->next)
+		c->used = 0;
+	a->cur = a->first;
+}
+
+void arena_free(arena *a)
+{
+	struct arena_chunk *c = a->first;
+	while (c) {
+		struct arena_chunk *next = c->next;
+		free(c);
+		c = next;
+	}
+	a->first = a->cur = NULL;
+}
+
+size_t arena_used(const arena *a)
+{
+	size_t n = 0;
+	for (const struct arena_chunk *c = a->first; c; c = c->next)
+		n += c->used;
+	return n;
+}
+
+size_t arena_chunks(const arena *a)
+{
+	size_t n = 0;
+	for (const struct arena_chunk *c = a->first; c; c = c->next)
+		n++;
+	return n;
+}

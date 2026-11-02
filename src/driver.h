@@ -1,0 +1,90 @@
+#ifndef MOTE_DRIVER_H
+#define MOTE_DRIVER_H
+
+/* Exit codes. */
+enum {
+	EXIT_OK = 0,
+	EXIT_ERRORS = 1,  /* the input had errors (diagnostics were printed) */
+	EXIT_USAGE = 2,   /* bad command line or unreadable input */
+	EXIT_NOTYET = 3,  /* subcommand not implemented yet */
+};
+
+enum cmd {
+	CMD_NONE,
+	/* project and build */
+	CMD_NEW,
+	CMD_BUILD,
+	CMD_CHECK,
+	CMD_RUN,
+	CMD_TEST,
+	CMD_FMT,
+	CMD_DOC,
+	/* analysis */
+	CMD_SIZE,
+	CMD_STACK,
+	CMD_TIMING,
+	CMD_BENCH,
+	CMD_PROF,
+	/* hardware and images */
+	CMD_SIM,
+	CMD_FLASH,
+	CMD_DEBUG,
+	CMD_SIGN,
+	CMD_FUSE,
+	/* targets and interop */
+	CMD_DEVICE,
+	CMD_HOST,
+	CMD_BINDGEN,
+	CMD_LSP,
+	/* compiler internals */
+	CMD_LEX,
+	CMD_PARSE,
+	CMD_IR,
+	CMD__COUNT
+};
+
+#define OPTS_MAX_INPUTS 64
+
+struct opts {
+	enum cmd cmd;
+	const char *target;  /* --target NAME (a device), NULL if not given */
+	const char *host;    /* --host NAME (an OS/ISA pair), NULL if not given */
+	const char *output;  /* -o FILE, NULL if not given */
+	int ninputs;
+	const char *inputs[OPTS_MAX_INPUTS];
+};
+
+/* Name of a subcommand, and the reverse lookup (CMD_NONE if unknown). */
+const char *cmd_name(enum cmd c);
+enum cmd cmd_lookup(const char *name);
+
+/* Runs the subcommand described by o; returns the process exit code. */
+int driver_run(const struct opts *o);
+
+/* Subcommands. Each returns a process exit code. */
+int cmd_new(const struct opts *o);
+int cmd_build(const struct opts *o);
+int cmd_check(const struct opts *o);
+int cmd_run(const struct opts *o);
+int cmd_test(const struct opts *o);
+int cmd_fmt(const struct opts *o);
+int cmd_doc(const struct opts *o);
+int cmd_size(const struct opts *o);
+int cmd_stack(const struct opts *o);
+int cmd_timing(const struct opts *o);
+int cmd_bench(const struct opts *o);
+int cmd_prof(const struct opts *o);
+int cmd_sim(const struct opts *o);
+int cmd_flash(const struct opts *o);
+int cmd_debug(const struct opts *o);
+int cmd_sign(const struct opts *o);
+int cmd_fuse(const struct opts *o);
+int cmd_device(const struct opts *o);
+int cmd_host(const struct opts *o);
+int cmd_bindgen(const struct opts *o);
+int cmd_lsp(const struct opts *o);
+int cmd_lex(const struct opts *o);
+int cmd_parse(const struct opts *o);
+int cmd_ir(const struct opts *o);
+
+#endif

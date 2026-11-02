@@ -1,0 +1,3 @@
+#ifndef MOTE_REV
+#define MOTE_REV "@MOTE_REV@"
+#endif

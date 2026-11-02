@@ -1,0 +1,236 @@
+#include "diag.h"
+#include "arena.h"
+
+#include <assert.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static arena diag_arena;
+static struct source_file *files;
+static uint32_t nfiles, files_cap;
+
+static int nerrors;
+static int last_suppressed;  /* notes follow the fate of their error */
+
+uint32_t diag_add_file(const char *name, const char *text, size_t len)
+{
+	if (len > UINT32_MAX - 1) {
+		fprintf(stderr, "mote: %s: file too large\n", name);
+		exit(2);
+	}
+	if (nfiles == files_cap) {
+		files_cap = files_cap ? files_cap * 2 : 8;
+		files = realloc(files, files_cap * sizeof *files);
+		if (!files) {
+			fputs("mote: out of memory\n", stderr);
+			abort();
+		}
+	}
+
+	struct source_file *f = &files[nfiles];
+	f->name = arena_strndup(&diag_arena, name, strlen(name));
+	f->text = arena_strndup(&diag_arena, text, len);
+	f->len = (uint32_t)len;
+
+	uint32_t n = 1;
+	for (size_t i = 0; i < len; i++)
+		n += text[i] == '\n';
+	f->line_starts = arena_alloc(&diag_arena, n * sizeof *f->line_starts);
+	f->line_starts[0] = 0;
+	f->nlines = 1;
+	for (size_t i = 0; i < len; i++)
+		if (text[i] == '\n')
+			f->line_starts[f->nlines++] = (uint32_t)i + 1;
+
+	return nfiles++;
+}
+
+int diag_load_file(const char *path)
+{
+	FILE *fp = fopen(path, "rb");
+	if (!fp) {
+		error_plain("cannot open '%s': %s", path, strerror(errno));
+		return -1;
+	}
+
+	size_t cap = 4096, len = 0;
+	char *buf = malloc(cap);
+	for (;;) {
+		if (!buf) {
+			fputs("mote: out of memory\n", stderr);
+			abort();
+		}
+		len += fread(buf + len, 1, cap - len, fp);
+		if (len < cap)
+			break;
+		cap *= 2;
+		buf = realloc(buf, cap);
+	}
+	int bad = ferror(fp);
+	fclose(fp);
+	if (bad) {
+		free(buf);
+		error_plain("cannot read '%s'", path);
+		return -1;
+	}
+
+	uint32_t id = diag_add_file(path, buf, len);
+	free(buf);
+	return (int)id;
+}
+
+const struct source_file *diag_file(uint32_t file)
+{
+	assert(file < nfiles);
+	return &files[file];
+}
+
+static uint32_t line_index(const struct source_file *f, uint32_t offset)
+{
+	uint32_t lo = 0, hi = f->nlines;  /* last line start <= offset */
+	while (hi - lo > 1) {
+		uint32_t mid = lo + (hi - lo) / 2;
+		if (f->line_starts[mid] <= offset)
+			lo = mid;
+		else
+			hi = mid;
+	}
+	return lo;
+}
+
+void diag_line_col(uint32_t file, uint32_t offset, uint32_t *line, uint32_t *col)
+{
+	const struct source_file *f = diag_file(file);
+	if (offset > f->len)
+		offset = f->len;
+	uint32_t li = line_index(f, offset);
+	*line = li + 1;
+	*col = offset - f->line_starts[li] + 1;
+}
+
+static int digits(uint32_t n)
+{
+	int d = 1;
+	while (n >= 10) {
+		n /= 10;
+		d++;
+	}
+	return d;
+}
+
+static void print_excerpt(span sp)
+{
+	const struct source_file *f = diag_file(sp.file);
+	uint32_t start = sp.start > f->len ? f->len : sp.start;
+	uint32_t li = line_index(f, start);
+	uint32_t ls = f->line_starts[li];
+	uint32_t le = ls;
+	while (le < f->len && f->text[le] != '\n')
+		le++;
+	uint32_t text_end = le;
+	if (text_end > ls && f->text[text_end - 1] == '\r')
+		text_end--;
+
+	/* Clamp the range to the first line; always show at least one caret. */
+	uint32_t end = sp.end < start ? start : sp.end;
+	if (end > le)
+		end = le;
+	if (end <= start)
+		end = start + 1;
+
+	int w = digits(li + 1);
+	if (w < 4)
+		w = 4;
+
+	fprintf(stderr, "%*u | %.*s\n", w, li + 1, (int)(text_end - ls), f->text + ls);
+	fprintf(stderr, "%*s | ", w, "");
+	for (uint32_t i = ls; i < start; i++)
+		fputc(f->text[i] == '\t' ? '\t' : ' ', stderr);
+	fputc('^', stderr);
+	for (uint32_t i = start + 1; i < end; i++)
+		fputc('~', stderr);
+	fputc('\n', stderr);
+}
+
+DIAG_PRINTF(3, 0)
+static void emit(const char *level, span sp, const char *fmt, va_list ap)
+{
+	const struct source_file *f = diag_file(sp.file);
+	uint32_t line, col;
+	diag_line_col(sp.file, sp.start, &line, &col);
+	fprintf(stderr, "%s:%u:%u: %s: ", f->name, line, col, level);
+	vfprintf(stderr, fmt, ap);
+	fputc('\n', stderr);
+	print_excerpt(sp);
+}
+
+/* Counts an error; returns 1 if it should be printed. */
+static int admit_error(void)
+{
+	nerrors++;
+	if (nerrors <= DIAG_MAX_ERRORS) {
+		last_suppressed = 0;
+		return 1;
+	}
+	if (nerrors == DIAG_MAX_ERRORS + 1)
+		fprintf(stderr, "mote: too many errors (limit %d), further errors suppressed\n",
+			DIAG_MAX_ERRORS);
+	last_suppressed = 1;
+	return 0;
+}
+
+void error_at(span sp, const char *fmt, ...)
+{
+	if (!admit_error())
+		return;
+	va_list ap;
+	va_start(ap, fmt);
+	emit("error", sp, fmt, ap);
+	va_end(ap);
+}
+
+void note_at(span sp, const char *fmt, ...)
+{
+	if (last_suppressed)
+		return;
+	va_list ap;
+	va_start(ap, fmt);
+	emit("note", sp, fmt, ap);
+	va_end(ap);
+}
+
+void error_plain(const char *fmt, ...)
+{
+	if (!admit_error())
+		return;
+	va_list ap;
+	va_start(ap, fmt);
+	fputs("mote: error: ", stderr);
+	vfprintf(stderr, fmt, ap);
+	fputc('\n', stderr);
+	va_end(ap);
+}
+
+int diag_error_count(void)
+{
+	return nerrors;
+}
+
+void diag_summary(void)
+{
+	if (nerrors)
+		fprintf(stderr, "%d error%s generated.\n", nerrors, nerrors == 1 ? "" : "s");
+}
+
+void diag_reset(void)
+{
+	free(files);
+	files = NULL;
+	nfiles = files_cap = 0;
+	arena_free(&diag_arena);
+	nerrors = 0;
+	last_suppressed = 0;
+}

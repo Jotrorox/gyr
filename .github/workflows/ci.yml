@@ -1,0 +1,42 @@
+name: ci
+
+on: [push, pull_request]
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        cc: [gcc, clang]
+        mode: [release, sanitize]
+        include:
+          - os: macos-latest
+            cc: clang
+            mode: release
+          - os: macos-latest
+            cc: clang
+            mode: sanitize
+    runs-on: ${{ matrix.os }}
+    env:
+      CC: ${{ matrix.cc }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # git describe for --version
+      - name: Install meson
+        run: pip3 install --user meson ninja || pip3 install --break-system-packages meson ninja
+      - name: Configure
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          if [ "${{ matrix.mode }}" = sanitize ]; then
+            meson setup build --buildtype=debug -Db_sanitize=address,undefined
+          else
+            meson setup build
+          fi
+      - name: Build
+        run: PATH="$HOME/.local/bin:$PATH" meson compile -C build
+      - name: Test
+        run: PATH="$HOME/.local/bin:$PATH" meson test -C build --print-errorlogs
+      - name: Version
+        run: build/mote --version

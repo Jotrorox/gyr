@@ -1,0 +1,122 @@
+/* mote: command-line entry point. Parses argv into struct opts, then hands
+ * off to driver_run(). Nothing else belongs here. */
+
+#include "driver.h"
+#include "rev.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static const char usage_text[] =
+	"usage: mote <command> [options] [args...]\n"
+	"\n"
+	"project and build:\n"
+	"  new      create a project skeleton (mote.toml, src/main.mt)\n"
+	"  build    compile for the targets in mote.toml\n"
+	"  check    type-check without generating code\n"
+	"  run      build and run the host target\n"
+	"  test     run #[test] functions (simulator, native, or --on-device)\n"
+	"  fmt      format source files\n"
+	"  doc      generate documentation\n"
+	"\n"
+	"analysis:\n"
+	"  size     per-function and per-static size table\n"
+	"  stack    worst-case call-stack depth per entry point\n"
+	"  timing   cycle estimate of a function on the target core\n"
+	"  bench    run #[bench] functions with the cycle counter\n"
+	"  prof     sample a running host program\n"
+	"\n"
+	"hardware and images:\n"
+	"  sim      run on a model of the part\n"
+	"  flash    program a device\n"
+	"  debug    GDB/LLDB wrapper that knows ISRs, tasks and registers\n"
+	"  sign     sign a host image (macOS, Windows)\n"
+	"  fuse     burn one fuse or option byte (asks for confirmation)\n"
+	"\n"
+	"targets and interop:\n"
+	"  device   add or list device manifests\n"
+	"  host     add or list host manifests\n"
+	"  bindgen  generate extern \"C\" declarations from a C header\n"
+	"  lsp      language server\n"
+	"\n"
+	"compiler internals:\n"
+	"  lex      print the token stream\n"
+	"  parse    print the syntax tree\n"
+	"  ir       print the intermediate representation\n"
+	"\n"
+	"options:\n"
+	"  --target NAME   target device (e.g. attiny85)\n"
+	"  --host NAME     target host (e.g. linux-x86_64)\n"
+	"  -o FILE         output file\n"
+	"  -h, --help      show this help\n"
+	"  --version       show version\n";
+
+static void usage(FILE *f)
+{
+	fputs(usage_text, f);
+}
+
+static int bad_usage(const char *what, const char *arg)
+{
+	fprintf(stderr, "mote: %s '%s'\n\n", what, arg);
+	usage(stderr);
+	return EXIT_USAGE;
+}
+
+/* Returns -1 on success, otherwise the exit code to stop with. */
+static int parse_args(int argc, char **argv, struct opts *o)
+{
+	int only_files = 0;
+
+	for (int i = 1; i < argc; i++) {
+		const char *a = argv[i];
+
+		if (!only_files && a[0] == '-' && a[1] != '\0') {
+			if (strcmp(a, "--") == 0) {
+				only_files = 1;
+			} else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
+				usage(stdout);
+				return EXIT_OK;
+			} else if (strcmp(a, "--version") == 0) {
+				printf("mote %s (%s)\n", MOTE_VERSION, MOTE_REV);
+				return EXIT_OK;
+			} else if (strcmp(a, "--target") == 0 || strcmp(a, "--host") == 0 ||
+				   strcmp(a, "-o") == 0) {
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				const char **dst = a[1] == 'o' ? &o->output
+					: a[2] == 't' ? &o->target : &o->host;
+				*dst = argv[++i];
+			} else if (strncmp(a, "--target=", 9) == 0) {
+				o->target = a + 9;
+			} else if (strncmp(a, "--host=", 7) == 0) {
+				o->host = a + 7;
+			} else {
+				return bad_usage("unknown option", a);
+			}
+		} else if (o->cmd == CMD_NONE) {
+			o->cmd = cmd_lookup(a);
+			if (o->cmd == CMD_NONE)
+				return bad_usage("unknown command", a);
+		} else {
+			if (o->ninputs == OPTS_MAX_INPUTS)
+				return bad_usage("too many input files at", a);
+			o->inputs[o->ninputs++] = a;
+		}
+	}
+
+	if (o->cmd == CMD_NONE) {
+		usage(stderr);
+		return EXIT_USAGE;
+	}
+	return -1;
+}
+
+int main(int argc, char **argv)
+{
+	struct opts o = {0};
+	int rc = parse_args(argc, argv, &o);
+	if (rc >= 0)
+		return rc;
+	return driver_run(&o);
+}

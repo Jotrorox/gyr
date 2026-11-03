@@ -1,0 +1,6 @@
+--- stderr
+err_match_arm_types.mt:6:14: error: the branches have different types: u8 and bool
+   6 |         _ => true,
+     |              ^~~~
+1 error generated.
+--- exit 1

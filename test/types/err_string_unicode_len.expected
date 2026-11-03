@@ -1,0 +1,6 @@
+--- stderr
+err_string_unicode_len.mt:4:20: error: the string has 2 bytes but [u8; 1] holds exactly 1
+   4 | const S: [u8; 1] = "\u{e9}"
+     |                    ^~~~~~~~
+1 error generated.
+--- exit 1

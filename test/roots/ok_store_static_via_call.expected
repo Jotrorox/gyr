@@ -1,0 +1,5 @@
+fn keep(v)
+  stores v -> SLOT
+  instance (v: S)
+fn main()
+--- exit 0

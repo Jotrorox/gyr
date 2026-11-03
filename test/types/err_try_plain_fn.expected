@@ -1,0 +1,6 @@
+--- stderr
+err_try_plain_fn.mt:10:5: error: '?' returns early with the error, but the enclosing function returns u8, not a Result
+  10 |     parse(b)?
+     |     ^~~~~~~~~
+1 error generated.
+--- exit 1

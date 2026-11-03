@@ -1,0 +1,9 @@
+--- stderr
+err_temp_across_pop.mt:9:5: error: a reference into local 's' is still in use here after it was truncated
+   9 |     use2(&s[0], s.pop())
+     |     ^~~~~~~~~~~~~~~~~~~~
+err_temp_across_pop.mt:9:19: note: local 's' is truncated here
+   9 |     use2(&s[0], s.pop())
+     |                   ^~~
+1 error generated.
+--- exit 1

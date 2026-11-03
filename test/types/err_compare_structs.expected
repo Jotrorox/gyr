@@ -1,0 +1,6 @@
+--- stderr
+err_compare_structs.mt:5:5: error: cannot compare Point values with '=='
+   5 |     p == q
+     |     ^~~~~~
+1 error generated.
+--- exit 1

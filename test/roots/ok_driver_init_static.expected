@@ -1,0 +1,8 @@
+fn driver(bus)
+  returns bus
+  instance (bus: Pa)
+fn init(bus)
+  stores bus -> DRV
+  instance (bus: S)
+fn main()
+--- exit 0

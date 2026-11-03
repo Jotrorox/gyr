@@ -1,0 +1,33 @@
+--- stderr
+errors.mt:7:13: error: glob imports are not allowed; name each item, as in 'use a.{b, c}'
+   7 | use drivers.*
+     |             ^
+errors.mt:11:6: error: parameter 'a' has no type; write 'a: T'
+  11 | fn f(a, b: u8) -> u8 {
+     |      ^
+errors.mt:14:5: error: 'let mut' is not Mote; write 'var' for a mutable binding
+  14 |     let mut x = 1
+     |     ^~~~~~~
+errors.mt:17:6: error: Mote has no '++' operator; write '+= 1'
+  17 |     x++
+     |      ^~
+errors.mt:20:9: error: 'y' has no initial value; write '= undefined' to leave it uninitialised
+  20 |     var y: u8
+     |         ^
+errors.mt:23:10: error: '=' assigns; use '==' to compare
+  23 |     if x = 1 { y = 2 }
+     |          ^
+errors.mt:26:11: error: expected 'in' after the loop variable, found integer literal
+  26 |     for i 0..10 { y += i }
+     |           ^
+errors.mt:29:16: error: '(' is never closed
+  29 |     let a = foo(1, 2
+     |                ^
+errors.mt:32:15: error: expected end of line or ';' after the statement, found 'let'
+  32 |     let c = 3 let d = 4
+     |               ^~~
+errors.mt:36:17: error: expected '=>' after the match pattern, found identifier 'n'
+  36 |         Some(n) n,
+     |                 ^
+10 errors generated.
+--- exit 1

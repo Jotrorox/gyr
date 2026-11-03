@@ -1,0 +1,7 @@
+const SQUARE: [u32; 2] = [8, 64]
+const FOUND: Option<usize> = Some(2)
+const BOTH: u32 = 52
+const FILLED: [u8; ..8] = [0, 1, 2, 3, 4, 5, 6, 7]
+const ACC: Acc = Acc { total: 45, last: [9, 81] }
+const DEEP: u32 = 41
+--- exit 0

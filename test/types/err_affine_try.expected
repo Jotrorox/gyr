@@ -1,0 +1,6 @@
+--- stderr
+err_affine_try.mt:18:13: error: '?' may return early while 'f' still holds an affine File; consume it first
+  18 |     let v = parse(1)?
+     |             ^~~~~~~~~
+1 error generated.
+--- exit 1

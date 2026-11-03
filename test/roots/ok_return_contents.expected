@@ -1,0 +1,5 @@
+fn bus_of(d)
+  returns d.*
+  instance (d: L0a)
+fn main()
+--- exit 0

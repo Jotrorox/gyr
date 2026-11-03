@@ -1,0 +1,6 @@
+--- stderr
+err_layout_c_varsize.mt:3:29: error: field 'body' has variable size; layout c allows fixed-size fields only
+   3 | struct R c { len: u8, body: [u8] }
+     |                             ^~~~
+1 error generated.
+--- exit 1

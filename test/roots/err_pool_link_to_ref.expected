@@ -1,0 +1,9 @@
+--- stderr
+err_pool_link_to_ref.mt:14:16: error: 'cur' is used after static 'pool' was truncated on line 12
+  14 |         return cur.key
+     |                ^~~
+err_pool_link_to_ref.mt:12:14: note: static 'pool' is truncated here
+  12 |         pool.free(n)
+     |              ^~~~
+1 error generated.
+--- exit 1

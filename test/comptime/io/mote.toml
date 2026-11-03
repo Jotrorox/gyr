@@ -1,0 +1,7 @@
+# A project that reads files at compile time. ../shared is outside it and
+# readable only because [comptime] allow lists it.
+[project]
+name = "comptime-io"
+
+[comptime]
+allow = ["../shared"]

@@ -1,0 +1,18 @@
+--- stderr
+err_registers.mt:10:18: error: 8 does not fit in the 3-bit field 'TCCR0B.cs0'
+  10 |     TCCR0B.cs0 = 8
+     |                  ^
+err_registers.mt:12:17: error: 2 does not fit in the 1-bit field 'PORTB.pb0'
+  12 |     PORTB.pb0 = 2
+     |                 ^
+err_registers.mt:14:13: error: 0xFF sets reserved bits of 'PORTB' (mask 0xC0); write 0 there
+  14 |     PORTB = 0xFF
+     |             ^~~~
+err_registers.mt:17:5: error: '_' names reserved bits of 'PORTB', not a field
+  17 |     PORTB._ = 1
+     |     ^~~~~~~
+err_registers.mt:19:13: error: cannot borrow 'PORTB': registers are read and written directly, never through a reference
+  19 |     let r = &PORTB
+     |             ^~~~~~
+5 errors generated.
+--- exit 1

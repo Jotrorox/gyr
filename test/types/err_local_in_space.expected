@@ -1,0 +1,6 @@
+--- stderr
+err_local_in_space.mt:4:18: error: 'in flash' places statics and constants; a local lives on the stack
+   4 |     let x: u8 in flash = 1
+     |                  ^~~~~
+1 error generated.
+--- exit 1

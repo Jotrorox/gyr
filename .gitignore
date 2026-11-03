@@ -1,3 +1,6 @@
+/mote
 /build*/
 /.idea/
 /.vscode/
+/.cache/
+.DS_Store

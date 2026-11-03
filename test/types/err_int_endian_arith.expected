@@ -1,0 +1,6 @@
+--- stderr
+err_int_endian_arith.mt:4:5: error: u16be has a byte order; convert it with 'as' before using '+'
+   4 |     x + 1
+     |     ^~~~~
+1 error generated.
+--- exit 1

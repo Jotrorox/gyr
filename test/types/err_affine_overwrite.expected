@@ -1,0 +1,6 @@
+--- stderr
+err_affine_overwrite.mt:13:5: error: assigning to 'f' drops the affine value it holds; consume it first
+  13 |     f = open()
+     |     ^~~~~~~~~~
+1 error generated.
+--- exit 1

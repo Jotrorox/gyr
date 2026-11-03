@@ -1,0 +1,6 @@
+--- stderr
+err_match_missing_two.mt:5:5: error: match on Color does not cover Color.Green, Color.Blue
+   5 |     match c {
+     |     ^~~~~~~~~
+1 error generated.
+--- exit 1

@@ -1,0 +1,6 @@
+--- stderr
+err_never_returns.mt:3:4: error: function 'main' is declared '-> never' but its body can finish; end it with a loop
+   3 | fn main() -> never {
+     |    ^~~~
+1 error generated.
+--- exit 1

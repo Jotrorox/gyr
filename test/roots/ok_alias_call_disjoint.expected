@@ -1,0 +1,6 @@
+fn bump(a, e)
+  truncates a
+  alias a ~ e
+  instance (a: L0a, e: L0b*)
+fn main()
+--- exit 0

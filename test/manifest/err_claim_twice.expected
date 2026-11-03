@@ -1,0 +1,9 @@
+--- stderr
+err_claim_twice.mt:20:24: error: pin PB0 is claimed twice
+  20 |     let again = output(PB0)
+     |                        ^~~
+err_claim_twice.mt:16:22: note: PB0 is first claimed here
+  16 |     let led = output(LED)
+     |                      ^~~
+1 error generated.
+--- exit 1

@@ -1,0 +1,6 @@
+--- stderr
+err_return_try.mt:8:13: error: cannot return a reference to local 'code' from 'run': it ends when 'run' returns
+   8 |     let v = check(&code)?
+     |             ^~~~~~~~~~~~~
+1 error generated.
+--- exit 1

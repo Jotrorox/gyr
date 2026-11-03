@@ -1,0 +1,7 @@
+struct Inner: size 4, align 4
+    0  a: u32
+struct Outer: size 12, align 4
+    0  b: u8
+    4  i: Inner
+    8  ctrl: bits(u8)
+--- exit 0

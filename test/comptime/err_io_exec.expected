@@ -1,0 +1,12 @@
+--- stderr
+err_io_exec.mt:6:5: error: io.exec is refused in Phase 1: comptime code may read files but not run programs
+   6 |     io.exec("date")
+     |     ^~~~~~~~~~~~~~~
+err_io_exec.mt:10:20: error: io has no function 'write'; it has read, read_bytes and read_csv
+  10 | const W: [u8] = io.write("x")
+     |                    ^~~~~
+err_io_exec.mt:12:31: error: io.read_bytes takes a path as a string, found bool
+  12 | const P: [u8] = io.read_bytes(true)
+     |                               ^~~~
+3 errors generated.
+--- exit 1

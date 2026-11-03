@@ -1,0 +1,6 @@
+fn set(h, v)
+  stores v -> h
+  instance (h: L0a, v: L0b)
+  instance (h: L0a, v: S)
+fn main()
+--- exit 0

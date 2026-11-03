@@ -1,0 +1,41 @@
+(file
+    (fn f pub async
+        attrs: (attr isr
+            (ident TIMER0_OVF))
+        ret: (ident u8)
+        body: (block
+            (binding KW_LET
+                pattern: (ident x)
+                init: (binary EQ_EQ
+                    lhs: (binary AMP
+                        lhs: (binary PLUS
+                            lhs: (ident a)
+                            rhs: (binary STAR
+                                lhs: (ident b)
+                                rhs: (cast
+                                    expr: (ident c)
+                                    type: (ident u16))))
+                        rhs: (ident MASK))
+                    rhs: (int 0)))
+            (call noparen
+                callee: (member each
+                    expr: (ident xs))
+                trailing: (trailing
+                    body: (block
+                        (assign PLUS_EQ
+                            target: (ident n)
+                            value: (ident v)))
+                    (ident v)))
+            (return
+                value: (member Bad
+                    expr: (ident Error))
+                from: (ident load)))
+        (param n var
+            type: (ident u8))
+        (param link
+            type: (ref_type opt
+                target: (ident Node)
+                width: (ident u8)
+                pool: (ident pool))))
+    (opaque KW_PROGRAM p { wait 2 }))
+--- exit 0

@@ -7,7 +7,7 @@ project('mote', 'c',
     'warning_level=3',   # -Wall -Wextra -Wpedantic
     'werror=true',
     'buildtype=release',
-    'b_ndebug=if-release',
+    'b_ndebug=false',    # assert stays on in release builds
   ],
 )
 
@@ -38,11 +38,22 @@ rev_h = vcs_tag(
 )
 
 lib_src = files(
+  'src/affine.c',
   'src/arena.c',
+  'src/check.c',
+  'src/comptime.c',
+  'src/comptime_io.c',
   'src/diag.c',
   'src/driver.c',
   'src/intern.c',
   'src/lex.c',
+  'src/manifest.c',
+  'src/module.c',
+  'src/parse.c',
+  'src/print.c',
+  'src/resolve.c',
+  'src/roots.c',
+  'src/types.c',
 )
 
 inc = include_directories('src')
@@ -55,7 +66,7 @@ mote = executable('mote', 'src/main.c', rev_h,
 )
 
 # Unit tests: one executable per file in test/unit/.
-foreach t : ['arena', 'intern']
+foreach t : ['arena', 'intern', 'types']
   exe = executable('test_' + t, 'test/unit/test_' + t + '.c',
     include_directories : inc,
     link_with : motelib,
@@ -63,10 +74,64 @@ foreach t : ['arena', 'intern']
   test(t, exe, suite : 'unit')
 endforeach
 
-# Golden tests.
-golden = executable('golden', 'test/golden.c')
-test('golden', golden,
-  args : ['--mote', mote.full_path(), '--root', meson.project_source_root()],
+test_lex = executable('test_lex', 'test/unit/test_lex.c',
+  include_directories : inc,
+  link_with : motelib,
+)
+test('lex', test_lex,
+  args : [meson.project_source_root() / 'test/lex/tokens.mt'],
+  suite : 'unit',
+)
+
+test_parse = executable('test_parse', 'test/unit/test_parse.c',
+  include_directories : inc,
+  link_with : motelib,
+)
+test('parse', test_parse,
+  args : [meson.project_source_root() / 'test'],
+  suite : 'unit',
+)
+
+test_resolve = executable('test_resolve', 'test/unit/test_resolve.c',
+  include_directories : inc,
+  link_with : motelib,
+)
+test('resolve', test_resolve,
+  args : [meson.project_source_root() / 'test/resolve'],
+  suite : 'unit',
+)
+
+test_comptime = executable('test_comptime', 'test/unit/test_comptime.c',
+  include_directories : inc,
+  link_with : motelib,
+)
+test('comptime', test_comptime,
+  args : [meson.project_source_root() / 'test/comptime', meson.project_source_root() / 'std'],
+  suite : 'unit',
+)
+
+test_manifest = executable('test_manifest', 'test/unit/test_manifest.c',
+  include_directories : inc,
+  link_with : motelib,
+)
+test('manifest', test_manifest,
+  args : [meson.project_source_root() / 'test/manifest', meson.project_source_root() / 'std'],
+  suite : 'unit',
+)
+
+# Two builds of an unchanged tree: identical output and mote.lock.
+test('comptime_repro', find_program('sh'),
+  args : [meson.project_source_root() / 'test/comptime_repro.sh', mote.full_path(),
+          meson.project_source_root()],
   depends : mote,
   suite : 'golden',
+)
+
+# Golden tests.
+test('golden', find_program('sh'),
+  args : [meson.project_source_root() / 'test/golden.sh', '--mote', mote.full_path(),
+          '--root', meson.project_source_root()],
+  depends : mote,
+  suite : 'golden',
+  timeout : 300,
 )

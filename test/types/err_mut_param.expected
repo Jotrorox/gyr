@@ -1,0 +1,6 @@
+--- stderr
+err_mut_param.mt:4:5: error: cannot assign to parameter 'n'; declare it 'var n'
+   4 |     n = 1
+     |     ^
+1 error generated.
+--- exit 1

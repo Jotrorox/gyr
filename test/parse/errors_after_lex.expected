@@ -1,0 +1,18 @@
+--- stderr
+errors_after_lex.mt:6:13: error: unexpected character '$'
+   6 |     let a = $b
+     |             ^
+errors_after_lex.mt:8:13: error: unexpected character '''; a byte is written b'x'
+   8 |     let c = 'x'
+     |             ^~~
+errors_after_lex.mt:12:9: error: 'impl' is a reserved keyword
+  12 |     let impl = 1
+     |         ^~~~
+errors_after_lex.mt:10:13: error: expected an expression, found ')'
+  10 |     let z = )
+     |             ^
+errors_after_lex.mt:15:1: error: expected an expression, found '}'
+  15 | }
+     | ^
+5 errors generated.
+--- exit 1

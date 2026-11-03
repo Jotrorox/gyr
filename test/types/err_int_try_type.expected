@@ -1,0 +1,6 @@
+--- stderr
+err_int_try_type.mt:4:17: error: expected u8, found Option<u8>
+   4 |     let b: u8 = a +? 1
+     |                 ^~~~~~
+1 error generated.
+--- exit 1

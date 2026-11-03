@@ -1,0 +1,25 @@
+const FIB: u32 = 6765
+const AREAS: [u16; 3] = [0, 48, 15]
+const EVEN: Option<u8> = Some(8)
+const NO_EVEN: Option<u8> = None
+const SUM: u32 = 12
+const COLLATZ: u32 = 111
+const P: Point = Point { x: 7, y: -1 }
+const CFG: Cfg = Cfg { n: 3, label: None }
+const PARSED: Result<u16, u8> = Ok(246)
+const BAD: Result<u16, u8> = Err(120)
+const STACK: [u8; ..4] = [1, 2]
+const TUPLE: (u8, bool) = (7, true)
+const NUMS: [u8; 4] = [10, 20, 30, 40]
+const SLICE: [u8] = [20, 30]
+const TEXT: &flash [u8] = "tab\there \"quoted\""
+const BYTE: u8 = 65
+const T: type = [u8; 4]
+const LEN: usize = 3
+const BLINK: Duration = 500.ms()
+const VREF: Voltage = 3300.mv()
+const HALF: Duration = 1500.us()
+const MIXED: u16 = 43
+comptime @115:13 in fn main: u32 = 55
+comptime @116:17 in fn main: u8 = 3
+--- exit 0

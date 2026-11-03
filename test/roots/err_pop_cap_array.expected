@@ -1,0 +1,9 @@
+--- stderr
+err_pop_cap_array.mt:9:5: error: 'e' is used after local 's' was truncated on line 7
+   9 |     e +% 0
+     |     ^
+err_pop_cap_array.mt:7:7: note: local 's' is truncated here
+   7 |     s.pop()
+     |       ^~~
+1 error generated.
+--- exit 1

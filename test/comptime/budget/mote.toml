@@ -1,0 +1,7 @@
+# Small budgets, so the cases that exceed them fail fast.
+[project]
+name = "comptime-budget"
+
+[comptime]
+budget = 1_000      # steps per evaluation
+memory = 65536      # bytes per evaluation

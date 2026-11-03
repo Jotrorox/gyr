@@ -1,0 +1,21 @@
+--- stderr
+err_rmw_w1c_local.mt:9:5: error: cannot read-modify-write 'TIFR': writing back the value read clears every bit of it that is set (tov0, tov1, ocf0b, ocf0a, ocf1b and ocf1a are write-one-to-clear); assign only the fields to change
+   9 |     TIFR = t
+     |     ^~~~~~~~
+err_rmw_w1c_local.mt:7:5: note: 't' holds a value read from 'TIFR' here
+   7 |     let t = TIFR
+     |     ^~~~~~~~~~~~
+err_rmw_w1c_local.mt:17:5: error: cannot read-modify-write 'TIFR': writing back the value read clears every bit of it that is set (tov0, tov1, ocf0b, ocf0a, ocf1b and ocf1a are write-one-to-clear); assign only the fields to change
+  17 |     TIFR = b
+     |     ^~~~~~~~
+err_rmw_w1c_local.mt:14:5: note: 'b' holds a value read from 'TIFR' here
+  14 |     var b = a | 2
+     |     ^~~~~~~~~~~~~
+err_rmw_w1c_local.mt:23:5: error: cannot read-modify-write 'TIFR.tov0': it is write-one-to-clear, so writing back the value read clears it whenever it is set; write 'TIFR.tov0 = 1' to clear it
+  23 |     TIFR.tov0 = f
+     |     ^~~~~~~~~~~~~
+err_rmw_w1c_local.mt:21:5: note: 'f' holds a value read from 'TIFR' here
+  21 |     let f = TIFR.tov0
+     |     ^~~~~~~~~~~~~~~~~
+3 errors generated.
+--- exit 1

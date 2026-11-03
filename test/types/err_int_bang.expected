@@ -1,0 +1,6 @@
+--- stderr
+err_int_bang.mt:4:5: error: '!' needs a bool, found u8; for bits write '~'
+   4 |     !a
+     |     ^~
+1 error generated.
+--- exit 1

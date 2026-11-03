@@ -1,0 +1,6 @@
+--- stderr
+err_some_payload.mt:4:30: error: expected u8, found bool
+   4 |     let o: Option<u8> = Some(true)
+     |                              ^~~~
+1 error generated.
+--- exit 1

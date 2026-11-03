@@ -1,0 +1,6 @@
+--- stderr
+err_match_option.mt:4:5: error: match on Option<u8> does not cover None
+   4 |     match o {
+     |     ^~~~~~~~~
+1 error generated.
+--- exit 1

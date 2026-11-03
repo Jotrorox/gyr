@@ -1,0 +1,6 @@
+--- stderr
+err_layout_bits.mt:3:17: error: bit fields take 9 bits but u8 has 8
+   3 | struct Reg { r: bits(u8) { a: 4, b: 5 } }
+     |                 ^~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

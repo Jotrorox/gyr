@@ -1,0 +1,6 @@
+--- stderr
+err_missing_value.mt:3:4: error: function 'f' returns u8 but its body ends without a value
+   3 | fn f() -> u8 {
+     |    ^
+1 error generated.
+--- exit 1

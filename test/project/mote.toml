@@ -1,0 +1,3 @@
+# A project: src/ is the root module, all of its files.
+[project]
+name = "project-tests"

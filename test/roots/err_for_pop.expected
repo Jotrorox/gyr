@@ -1,0 +1,9 @@
+--- stderr
+err_for_pop.mt:8:14: error: the loop continues over local 's' after it was truncated on line 10
+   8 |     for x in s {
+     |              ^
+err_for_pop.mt:10:11: note: local 's' is truncated here
+  10 |         s.pop()
+     |           ^~~
+1 error generated.
+--- exit 1

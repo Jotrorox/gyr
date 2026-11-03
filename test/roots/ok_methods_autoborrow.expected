@@ -1,0 +1,5 @@
+fn count(c)
+  returns c
+  instance (c: L0a)
+fn main()
+--- exit 0

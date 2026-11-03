@@ -1,0 +1,6 @@
+--- stderr
+err_affine_match.mt:13:5: error: 'f' is consumed on some paths through this match but not on others
+  13 |     match code {
+     |     ^~~~~~~~~~~~
+1 error generated.
+--- exit 1

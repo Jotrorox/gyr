@@ -1,0 +1,6 @@
+--- stderr
+err_async_select_plain.mt:6:5: error: 'select' is only allowed in an async fn
+   6 |     select {
+     |     ^~~~~~~~
+1 error generated.
+--- exit 1

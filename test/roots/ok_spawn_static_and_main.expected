@@ -1,0 +1,5 @@
+fn worker(x)
+  instance (x: L0a)
+  instance (x: S)
+fn main()
+--- exit 0

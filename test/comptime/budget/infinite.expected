@@ -1,0 +1,9 @@
+--- stderr
+infinite.mt:7:10: error: comptime evaluation exceeded its budget of 1000 steps; raise 'budget' under [comptime] in mote.toml if the work is intended
+   7 |     loop {}
+     |          ^~
+infinite.mt:11:7: note: while evaluating constant 'SPIN'
+  11 | const SPIN: u8 = comptime spin()
+     |       ^~~~
+1 error generated.
+--- exit 1

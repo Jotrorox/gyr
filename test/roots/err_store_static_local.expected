@@ -1,0 +1,9 @@
+--- stderr
+err_store_static_local.mt:8:12: error: cannot store a reference to local 'x' in static 'SLOT', which outlives it
+   8 |     SLOT = Some(&x)
+     |            ^~~~~~~~
+err_store_static_local.mt:6:9: note: local 'x' is declared here
+   6 |     let x: u8 = 1
+     |         ^
+1 error generated.
+--- exit 1

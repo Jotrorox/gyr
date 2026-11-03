@@ -1,0 +1,6 @@
+--- stderr
+err_unit_scale.mt:4:5: error: Duration is an opaque unit: only + and - with another Duration are allowed
+   4 |     d * 2
+     |     ^~~~~
+1 error generated.
+--- exit 1

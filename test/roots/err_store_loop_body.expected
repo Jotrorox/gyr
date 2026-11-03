@@ -1,0 +1,9 @@
+--- stderr
+err_store_loop_body.mt:10:16: error: cannot store a reference to local 'v' in local 'last', which outlives it
+  10 |         last = &v
+     |                ^~
+err_store_loop_body.mt:8:13: note: local 'v' is declared here
+   8 |         let v: u8 = i
+     |             ^
+1 error generated.
+--- exit 1

@@ -1,0 +1,6 @@
+--- stderr
+err_private_field.mt:6:7: error: field 'raw' of Reading is private to module 'sensor'
+   6 |     r.raw
+     |       ^~~
+1 error generated.
+--- exit 1

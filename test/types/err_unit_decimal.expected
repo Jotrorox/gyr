@@ -1,0 +1,6 @@
+--- stderr
+err_unit_decimal.mt:4:13: error: a decimal literal needs a unit or a float type, as in 3.3.v()
+   4 |     let x = 3.3
+     |             ^~~
+1 error generated.
+--- exit 1

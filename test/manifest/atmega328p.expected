@@ -1,0 +1,96 @@
+device atmega328p
+  arch       Avr5
+  clock      1000000 Hz (oscillator 8000000 Hz)
+  signature  1E 95 0F
+  flash      0x0000, 32768 bytes, pages of 128
+  sram       0x0100, 2048 bytes, the top 2 reserved
+  eeprom     0x0000, 1024 bytes, pages of 4
+  io         in/out 0x0020..0x005F, sbi/cbi 0x0020..0x003F
+vectors
+   0  RESET
+   1  INT0
+   2  INT1
+   3  PCINT0
+   4  PCINT1
+   5  PCINT2
+   6  WDT
+   7  TIMER2_COMPA
+   8  TIMER2_COMPB
+   9  TIMER2_OVF
+  10  TIMER1_CAPT
+  11  TIMER1_COMPA
+  12  TIMER1_COMPB
+  13  TIMER1_OVF
+  14  TIMER0_COMPA
+  15  TIMER0_COMPB
+  16  TIMER0_OVF
+  17  SPI_STC
+  18  USART_RX
+  19  USART_UDRE
+  20  USART_TX
+  21  ADC
+  22  EE_READY
+  23  ANALOG_COMP
+  24  TWI
+  25  SPM_READY
+pins
+  PB0 PB1 PB2 PB3 PB4 PB5 PB6 PB7 PC0 PC1 PC2 PC3 PC4 PC5 PC6 PD0 PD1 PD2 PD3 PD4 PD5 PD6 PD7
+interrupts
+  INT0    low change falling rising; PD2
+  INT1    low change falling rising; PD3
+  PCINT0  change; PB0 PB1 PB2 PB3 PB4 PB5 PB6 PB7
+  PCINT1  change; PC0 PC1 PC2 PC3 PC4 PC5 PC6
+  PCINT2  change; PD0 PD1 PD2 PD3 PD4 PD5 PD6 PD7
+registers
+  0x0023  PINB    sbi     pinb0 0 w1t, pinb1 1 w1t, pinb2 2 w1t, pinb3 3 w1t, pinb4 4 w1t, pinb5 5 w1t, pinb6 6 w1t, pinb7 7 w1t
+  0x0024  DDRB    sbi     ddb0 0, ddb1 1, ddb2 2, ddb3 3, ddb4 4, ddb5 5, ddb6 6, ddb7 7
+  0x0025  PORTB   sbi     pb0 0, pb1 1, pb2 2, pb3 3, pb4 4, pb5 5, pb6 6, pb7 7
+  0x0026  PINC    sbi     pinc0 0 w1t, pinc1 1 w1t, pinc2 2 w1t, pinc3 3 w1t, pinc4 4 w1t, pinc5 5 w1t, pinc6 6 w1t
+  0x0027  DDRC    sbi     ddc0 0, ddc1 1, ddc2 2, ddc3 3, ddc4 4, ddc5 5, ddc6 6
+  0x0028  PORTC   sbi     pc0 0, pc1 1, pc2 2, pc3 3, pc4 4, pc5 5, pc6 6
+  0x0029  PIND    sbi     pind0 0 w1t, pind1 1 w1t, pind2 2 w1t, pind3 3 w1t, pind4 4 w1t, pind5 5 w1t, pind6 6 w1t, pind7 7 w1t
+  0x002A  DDRD    sbi     ddd0 0, ddd1 1, ddd2 2, ddd3 3, ddd4 4, ddd5 5, ddd6 6, ddd7 7
+  0x002B  PORTD   sbi     pd0 0, pd1 1, pd2 2, pd3 3, pd4 4, pd5 5, pd6 6, pd7 7
+  0x0035  TIFR0   sbi     tov0 0 w1c, ocf0a 1 w1c, ocf0b 2 w1c
+  0x0036  TIFR1   sbi     tov1 0 w1c, ocf1a 1 w1c, ocf1b 2 w1c, icf1 5 w1c
+  0x003B  PCIFR   sbi     pcif0 0 w1c, pcif1 1 w1c, pcif2 2 w1c
+  0x003C  EIFR    sbi     intf0 0 w1c, intf1 1 w1c
+  0x003D  EIMSK   sbi     int0 0, int1 1
+  0x0043  GTCCR   in/out  psrsync 0, psrasy 1, tsm 7
+  0x0044  TCCR0A  in/out  wgm0 0..1, com0b 4..5, com0a 6..7
+  0x0045  TCCR0B  in/out  cs0 0..2, wgm02 3, foc0b 6 wo, foc0a 7 wo
+  0x0046  TCNT0   in/out  u8
+  0x0047  OCR0A   in/out  u8
+  0x0048  OCR0B   in/out  u8
+  0x004C  SPCR    in/out  spr 0..1, cpha 2, cpol 3, mstr 4, dord 5, spe 6, spie 7
+  0x004D  SPSR    in/out  spi2x 0, wcol 6 ro, spif 7 ro
+  0x004E  SPDR    in/out  u8
+  0x0053  SMCR    in/out  se 0, sm 1..3
+  0x0054  MCUSR   in/out  porf 0, extrf 1, borf 2, wdrf 3
+  0x0055  MCUCR   in/out  ivce 0, ivsel 1, pud 4, bodse 5, bods 6
+  0x0060  WDTCSR  lds/sts wdp 0..2, wde 3, wdce 4, wdp3 5, wdie 6, wdif 7 w1c
+  0x0068  PCICR   lds/sts pcie0 0, pcie1 1, pcie2 2
+  0x0069  EICRA   lds/sts isc0 0..1, isc1 2..3
+  0x006B  PCMSK0  lds/sts pcint0 0, pcint1 1, pcint2 2, pcint3 3, pcint4 4, pcint5 5, pcint6 6, pcint7 7
+  0x006C  PCMSK1  lds/sts pcint8 0, pcint9 1, pcint10 2, pcint11 3, pcint12 4, pcint13 5, pcint14 6
+  0x006D  PCMSK2  lds/sts pcint16 0, pcint17 1, pcint18 2, pcint19 3, pcint20 4, pcint21 5, pcint22 6, pcint23 7
+  0x006E  TIMSK0  lds/sts toie0 0, ocie0a 1, ocie0b 2
+  0x006F  TIMSK1  lds/sts toie1 0, ocie1a 1, ocie1b 2, icie1 5
+  0x0080  TCCR1A  lds/sts wgm1 0..1, com1b 4..5, com1a 6..7
+  0x0081  TCCR1B  lds/sts cs1 0..2, wgm12 3, wgm13 4, ices1 6, icnc1 7
+  0x0082  TCCR1C  lds/sts foc1b 6 wo, foc1a 7 wo
+  0x0084  TCNT1   lds/sts u16
+  0x0086  ICR1    lds/sts u16
+  0x0088  OCR1A   lds/sts u16
+  0x008A  OCR1B   lds/sts u16
+  0x00B8  TWBR    lds/sts u8
+  0x00B9  TWSR    lds/sts twps 0..1, tws 3..7 ro
+  0x00BA  TWAR    lds/sts twgce 0, twa 1..7
+  0x00BB  TWDR    lds/sts u8
+  0x00BC  TWCR    lds/sts twie 0, twen 2, twwc 3 ro, twsto 4, twsta 5, twea 6, twint 7 w1c
+  0x00C0  UCSR0A  lds/sts mpcm0 0, u2x0 1, upe0 2 ro, dor0 3 ro, fe0 4 ro, udre0 5 ro, txc0 6 w1c, rxc0 7 ro
+  0x00C1  UCSR0B  lds/sts txb80 0, rxb80 1 ro, ucsz02 2, txen0 3, rxen0 4, udrie0 5, txcie0 6, rxcie0 7
+  0x00C2  UCSR0C  lds/sts ucpol0 0, ucsz0 1..2, usbs0 3, upm0 4..5, umsel0 6..7
+  0x00C4  UBRR0   lds/sts ubrr0 0..11
+  0x00C6  UDR0    lds/sts u8
+--- exit 0

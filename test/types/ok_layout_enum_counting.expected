@@ -1,0 +1,5 @@
+enum Step: size 1, align 1, tag 1
+    5  A
+    6  B
+    7  C
+--- exit 0

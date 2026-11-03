@@ -1,0 +1,53 @@
+--- stderr
+mote: unknown option '--frobnicate'
+
+usage: mote <command> [options] [args...]
+
+project and build:
+  new      create a project skeleton (mote.toml, src/main.mt)
+  build    compile for the targets in mote.toml
+  check    type-check without generating code
+  run      build and run the host target
+  test     run #[test] functions (simulator, native, or --on-device)
+  fmt      format source files
+  doc      generate documentation
+
+analysis:
+  size     per-function and per-static size table
+  stack    worst-case call-stack depth per entry point
+  timing   cycle estimate of a function on the target core
+  bench    run #[bench] functions with the cycle counter
+  prof     sample a running host program
+
+hardware and images:
+  sim      run on a model of the part
+  flash    program a device
+  debug    GDB/LLDB wrapper that knows ISRs, tasks and registers
+  sign     sign a host image (macOS, Windows)
+  fuse     burn one fuse or option byte (asks for confirmation)
+
+targets and interop:
+  device   add or list device manifests
+  host     add or list host manifests
+  bindgen  generate extern "C" declarations from a C header
+  lsp      language server
+
+compiler internals:
+  lex      print the token stream
+  parse    parse and print the source back (--ast: the tree)
+  ir       print the intermediate representation
+
+options:
+  --target NAME   target device (e.g. attiny85)
+  --host NAME     target host (e.g. linux-x86_64)
+  -o FILE         output file
+  --std DIR       standard library root (default: $MOTE_STD, else
+                  the std/ beside or above the mote binary)
+  --ast           parse: print the syntax tree instead of source
+  --layout        check: print struct and enum layouts
+  --roots         check: print root summaries and instances
+  --comptime      check: print every constant and comptime value
+  --manifest      check: print the target's device table
+  -h, --help      show this help
+  --version       show version
+--- exit 2

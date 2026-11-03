@@ -1,0 +1,6 @@
+--- stderr
+err_array_empty_fixed.mt:4:22: error: [] is empty but [u8; 4] has 4 elements
+   4 |     let a: [u8; 4] = []
+     |                      ^~
+1 error generated.
+--- exit 1

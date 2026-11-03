@@ -1,0 +1,6 @@
+--- stderr
+err_array_push_fixed.mt:5:7: error: cannot push: the length of [u8; 4] is fixed
+   5 |     a.push(1)
+     |       ^~~~
+1 error generated.
+--- exit 1

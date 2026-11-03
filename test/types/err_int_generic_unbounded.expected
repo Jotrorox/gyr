@@ -1,0 +1,6 @@
+--- stderr
+err_int_generic_unbounded.mt:4:5: error: '+' needs integers; 'T' is not bounded by Int
+   4 |     a + b
+     |     ^~~~~
+1 error generated.
+--- exit 1

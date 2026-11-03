@@ -1,0 +1,6 @@
+--- stderr
+err_return_from.mt:6:5: error: 'return ... from' is not in Phase 1; return a Result and use '?'
+   6 |     return E.Bad from load
+     |     ^~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

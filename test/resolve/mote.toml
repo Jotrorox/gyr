@@ -1,0 +1,3 @@
+# Marks test/resolve as a project root, so `use sensor` finds sensor/.
+[project]
+name = "resolve-tests"

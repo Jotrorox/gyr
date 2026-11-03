@@ -1,0 +1,6 @@
+--- stderr
+err_unit_mixed.mt:4:5: error: mismatched types: Duration < Cycles
+   4 |     d < c
+     |     ^~~~~
+1 error generated.
+--- exit 1

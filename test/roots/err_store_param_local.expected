@@ -1,0 +1,9 @@
+--- stderr
+err_store_param_local.mt:8:11: error: cannot store a reference to local 'x' in the target of parameter 'h', which outlives it
+   8 |     h.r = &x
+     |           ^~
+err_store_param_local.mt:6:9: note: local 'x' is declared here
+   6 |     let x: u8 = 7
+     |         ^
+1 error generated.
+--- exit 1

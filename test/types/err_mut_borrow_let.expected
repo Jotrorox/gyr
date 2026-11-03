@@ -1,0 +1,6 @@
+--- stderr
+err_mut_borrow_let.mt:6:15: error: cannot borrow as &mut 'b': it is declared with let; declare it with var
+   6 |     fill(&mut b)
+     |               ^
+1 error generated.
+--- exit 1

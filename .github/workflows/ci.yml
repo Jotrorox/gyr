@@ -1,42 +1,78 @@
 name: ci
 
+# Every job runs exactly one script from the tree, so a red job names the
+# script to run locally. The only required status check on main is
+# ci-finished: it depends on every other job, so adding a job never means
+# touching branch protection.
+
 on: [push, pull_request]
 
 jobs:
-  test:
+  build:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
-        cc: [gcc, clang]
-        mode: [release, sanitize]
         include:
-          - os: macos-latest
-            cc: clang
-            mode: release
-          - os: macos-latest
-            cc: clang
-            mode: sanitize
+          - { os: ubuntu-latest, cc: gcc }
+          - { os: ubuntu-latest, cc: clang }
+          - { os: macos-latest, cc: clang }
     runs-on: ${{ matrix.os }}
-    env:
-      CC: ${{ matrix.cc }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # git describe for --version
-      - name: Install meson
-        run: pip3 install --user meson ninja || pip3 install --break-system-packages meson ninja
-      - name: Configure
-        run: |
-          export PATH="$HOME/.local/bin:$PATH"
-          if [ "${{ matrix.mode }}" = sanitize ]; then
-            meson setup build --buildtype=debug -Db_sanitize=address,undefined
-          else
-            meson setup build
-          fi
-      - name: Build
-        run: PATH="$HOME/.local/bin:$PATH" meson compile -C build
-      - name: Test
-        run: PATH="$HOME/.local/bin:$PATH" meson test -C build --print-errorlogs
-      - name: Version
-        run: build/mote --version
+      - run: CC=${{ matrix.cc }} ./build.sh
+
+  build-debug:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, cc: gcc }
+          - { os: ubuntu-latest, cc: clang }
+          - { os: macos-latest, cc: clang }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: CC=${{ matrix.cc }} DEBUG=1 ./build.sh
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, cc: gcc, debug: 0 }
+          - { os: ubuntu-latest, cc: clang, debug: 0 }
+          - { os: ubuntu-latest, cc: clang, debug: 1 }
+          - { os: macos-latest, cc: clang, debug: 0 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: CC=${{ matrix.cc }} DEBUG=${{ matrix.debug }} ./test/run.sh
+
+  fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        cmd: [lex, parse, check]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: CC=clang CMD=${{ matrix.cmd }} ./test/fuzz_lex.sh 60
+
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: CC=gcc ./test/coverage.sh
+
+  ci-finished:
+    if: always()
+    needs: [build, build-debug, test, fuzz, coverage]
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo '${{ toJSON(needs) }}'
+          test "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = false

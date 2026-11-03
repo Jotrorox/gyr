@@ -1,0 +1,6 @@
+--- stderr
+err_varmode_enum.mt:4:15: error: variable-mode enums are not in Phase 1; use the fixed mode
+   4 | struct S { s: Shape.. }
+     |               ^~~~~~~
+1 error generated.
+--- exit 1

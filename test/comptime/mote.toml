@@ -1,0 +1,4 @@
+# Marks test/comptime as a project root. The cases that read files live in
+# subdirectories with their own mote.toml, so each has its own mote.lock.
+[project]
+name = "comptime-tests"

@@ -1,0 +1,6 @@
+--- stderr
+err_match_guard.mt:6:5: error: match on Level does not cover Level.Hot
+   6 |     match l {
+     |     ^~~~~~~~~
+1 error generated.
+--- exit 1

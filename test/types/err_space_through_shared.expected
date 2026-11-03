@@ -1,0 +1,6 @@
+--- stderr
+err_space_through_shared.mt:5:5: error: cannot write through a & reference; it needs &mut
+   5 |     p.x = 1
+     |     ^~~
+1 error generated.
+--- exit 1

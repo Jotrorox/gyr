@@ -1,0 +1,9 @@
+[project]
+name = "comptime-bad-settings"
+
+[comptime]
+budget = 0
+allow = ["does-not-exist", 7]
+speed = "fast"
+
+[comptime.allow]

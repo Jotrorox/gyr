@@ -1,0 +1,6 @@
+--- stderr
+err_match_duplicate.mt:9:9: error: this arm can never match: the arms above it cover every value it matches
+   9 |         (C.R, 1) => 2,
+     |         ^~~~~~~~
+1 error generated.
+--- exit 1

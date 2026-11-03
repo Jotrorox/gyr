@@ -50,6 +50,13 @@ struct opts {
 	const char *target;  /* --target NAME (a device), NULL if not given */
 	const char *host;    /* --host NAME (an OS/ISA pair), NULL if not given */
 	const char *output;  /* -o FILE, NULL if not given */
+	const char *std;     /* --std DIR (standard library root), NULL if not given */
+	const char *argv0;   /* how mote was invoked, to find the std beside it */
+	int ast;             /* --ast: mote parse dumps the tree instead */
+	int layout;          /* --layout: mote check prints struct and enum layouts */
+	int roots;           /* --roots: mote check prints root summaries */
+	int comptime;        /* --comptime: mote check prints comptime values */
+	int manifest;        /* --manifest: mote check prints the device table */
 	int ninputs;
 	const char *inputs[OPTS_MAX_INPUTS];
 };

@@ -1,0 +1,438 @@
+/* Pass 2 of name resolution: signatures and bodies. Every module has
+ * declared its items and bound its imports (module.c), so lookups here see
+ * the whole program regardless of declaration order. */
+
+#include "resolve.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct local {
+	const char *name;
+	struct decl *d;
+};
+
+#define RESOLVE_MAX_LOCALS 4096  /* names in scope at once, all blocks */
+
+struct resolver {
+	struct program *p;
+	struct module *mod;
+	struct src_file *file;
+	struct local locals[RESOLVE_MAX_LOCALS];  /* innermost last */
+	uint32_t n;
+	int full;              /* the limit was hit (reported once) */
+	const char *underscore;
+};
+
+static const char *const attr_names[ATTR__COUNT] = {
+#define X(name, s) s,
+	ATTR_NAMES(X)
+#undef X
+};
+
+static void expr(struct resolver *r, struct node *x);
+
+/* ---- scopes -------------------------------------------------------------- */
+
+static struct decl *lookup(struct resolver *r, const char *name)
+{
+	for (uint32_t i = r->n; i-- > 0;)
+		if (r->locals[i].name == name)
+			return r->locals[i].d;
+	struct decl *d = symtab_get(&r->file->imports, name);
+	if (d)
+		return d->target;
+	if ((d = symtab_get(&r->mod->items, name)) != NULL)
+		return d;
+	return symtab_get(&r->p->builtins, name);
+}
+
+/* Declares a local. Names in locals[base..n) are the same binding group (a
+ * parameter list, one pattern), where a repeat is an error. */
+static struct decl *declare_local(struct resolver *r, enum decl_kind k, const char *name,
+				  span sp, struct node *node, uint32_t base)
+{
+	if (!name || name == r->underscore)
+		return NULL;
+	struct decl *imp = symtab_get(&r->file->imports, name);
+	if (imp) {
+		error_at(sp, "'%s' shadows an imported name; give the local another name", name);
+		note_at(imp->sp, "'%s' is imported here", name);
+	}
+	for (uint32_t i = base; i < r->n; i++) {
+		if (r->locals[i].name == name) {
+			resolve_dup(name, sp, r->locals[i].d->sp);
+			break;
+		}
+	}
+	struct decl *d = arena_alloc(&r->p->a, sizeof *d);
+	d->kind = k;
+	d->name = name;
+	d->sp = sp;
+	d->node = node;
+	d->mod = r->mod;
+	if (r->n == RESOLVE_MAX_LOCALS) {
+		if (!r->full)
+			error_at(sp, "too many names in scope at once (limit %d)", RESOLVE_MAX_LOCALS);
+		r->full = 1;
+		return d;
+	}
+	r->locals[r->n++] = (struct local){name, d};
+	return d;
+}
+
+/* ---- names --------------------------------------------------------------- */
+
+static void ident(struct resolver *r, struct node *x)
+{
+	if (x->name == r->underscore)
+		return;
+	x->decl = lookup(r, x->name);
+	if (!x->decl)
+		error_at(x->sp, "'%s' is not defined", x->name);
+}
+
+/* a.b where a names a module: b must be an item of it, and pub unless the
+ * access is from inside that module. */
+static void member(struct resolver *r, struct node *x)
+{
+	struct decl *base = x->a ? x->a->decl : NULL;
+	if (!base || base->kind != DK_MODULE || (x->a->kind != N_IDENT && x->a->kind != N_MEMBER))
+		return;
+	struct module *m = base->mod;
+	struct decl *d = symtab_get(&m->items, x->name);
+	if (!d) {
+		error_at(x->nsp, "module '%s' has no item '%s'", m->name, x->name);
+		return;
+	}
+	if (!d->pub && m != r->mod) {
+		error_at(x->nsp, "'%s' is private to module '%s'; mark it 'pub' to use it here",
+			 x->name, m->name);
+		note_at(d->sp, "'%s' is defined here", x->name);
+	}
+	x->decl = d;
+}
+
+static int upper_initial(const char *s) { return *s >= 'A' && *s <= 'Z'; }
+
+/* Declares the variables a pattern binds. A bare name is a reference when
+ * it is capitalised (None, Mode, a variant) or names a constant; otherwise
+ * it binds. In the right arm of `a | b` names bound on the left are
+ * reused, not redeclared. */
+static void pattern(struct resolver *r, struct node *x, enum decl_kind k, uint32_t base, int alt)
+{
+	if (!x)
+		return;
+	switch (x->kind) {
+	case N_IDENT: {
+		if (x->name == r->underscore)
+			return;
+		struct decl *d = lookup(r, x->name);
+		if (upper_initial(x->name) || (d && d->kind == DK_CONST)) {
+			ident(r, x);
+			return;
+		}
+		if (alt) {
+			for (uint32_t i = base; i < r->n; i++) {
+				if (r->locals[i].name == x->name) {
+					x->decl = r->locals[i].d;
+					return;
+				}
+			}
+		}
+		x->decl = declare_local(r, k, x->name, x->sp, x, base);
+		return;
+	}
+	case N_REST:
+		if (x->name)
+			x->decl = declare_local(r, k, x->name, x->sp, x, base);
+		return;
+	case N_PAREN:
+		pattern(r, x->a, k, base, alt);
+		return;
+	case N_TUPLE: case N_ARRAY:
+		for (uint32_t i = 0; i < x->n; i++)
+			pattern(r, x->list[i], k, base, alt);
+		return;
+	case N_CALL:  /* Some(n), Shape.Circle(r) */
+		expr(r, x->a);
+		for (uint32_t i = 0; i < x->n; i++)
+			pattern(r, x->list[i], k, base, alt);
+		return;
+	case N_STRUCT_LIT:
+		expr(r, x->a);
+		for (uint32_t i = 0; i < x->n; i++) {
+			struct node *f = x->list[i];
+			if (f->kind != N_FIELD_INIT)
+				continue;
+			if (f->a)
+				pattern(r, f->a, k, base, alt);
+			else  /* Point { x } binds x */
+				f->decl = declare_local(r, k, f->name, f->nsp, f, base);
+		}
+		return;
+	case N_MEMBER:
+		expr(r, x);
+		return;
+	case N_BINARY:
+		if (x->op == TOK_PIPE) {
+			pattern(r, x->a, k, base, alt);
+			pattern(r, x->b, k, base, 1);
+		}
+		return;
+	default:  /* literals and literal ranges */
+		return;
+	}
+}
+
+/* ---- expressions and types ----------------------------------------------- */
+
+static void exprs(struct resolver *r, struct node *x)
+{
+	for (uint32_t i = 0; i < x->n; i++)
+		expr(r, x->list[i]);
+}
+
+static void expr(struct resolver *r, struct node *x)
+{
+	if (!x)
+		return;
+	uint32_t mark = r->n;
+	switch (x->kind) {
+	case N_IDENT:
+		ident(r, x);
+		return;
+	case N_MEMBER:
+		expr(r, x->a);
+		member(r, x);
+		return;
+	case N_BLOCK:
+		exprs(r, x);
+		break;
+	case N_BINDING: {  /* in a block: the value cannot see the new names */
+		expr(r, x->b);
+		expr(r, x->c);
+		enum decl_kind k = x->op == TOK_KW_CONST ? DK_CONST
+			: x->op == TOK_KW_STATIC ? DK_STATIC : DK_LOCAL;
+		pattern(r, x->a, k, r->n, 0);
+		return;  /* the names stay visible for the rest of the block */
+	}
+	case N_LET_COND:  /* scoped by the enclosing if or while */
+		expr(r, x->b);
+		pattern(r, x->a, DK_LOCAL, r->n, 0);
+		return;
+	case N_IF:
+		expr(r, x->a);
+		expr(r, x->b);
+		r->n = mark;
+		expr(r, x->c);
+		break;
+	case N_WHILE:
+		expr(r, x->a);
+		expr(r, x->b);
+		break;
+	case N_FOR:
+		expr(r, x->b);
+		pattern(r, x->a, DK_LOCAL, r->n, 0);
+		expr(r, x->c);
+		break;
+	case N_MATCH:
+		expr(r, x->a);
+		for (uint32_t i = 0; i < x->n; i++) {
+			struct node *arm = x->list[i];
+			pattern(r, arm->a, DK_LOCAL, r->n, 0);
+			expr(r, arm->b);
+			expr(r, arm->c);
+			r->n = mark;
+		}
+		break;
+	case N_SELECT:
+		for (uint32_t i = 0; i < x->n; i++) {
+			struct node *arm = x->list[i];
+			expr(r, arm->b);
+			pattern(r, arm->a, DK_LOCAL, r->n, 0);
+			expr(r, arm->c);
+			r->n = mark;
+		}
+		break;
+	case N_TRAILING:  /* { a, b => body } */
+		for (uint32_t i = 0; i < x->n; i++)
+			x->list[i]->decl = declare_local(r, DK_PARAM, x->list[i]->name,
+							 x->list[i]->sp, x->list[i], mark);
+		expr(r, x->a);
+		break;
+	case N_TY_REF:  /* b is a memory space, named by the manifest */
+		expr(r, x->a);
+		expr(r, x->c);
+		expr(r, x->d);
+		return;
+	case N_TY_BITS:  /* field names are not references; widths are */
+		expr(r, x->a);
+		for (uint32_t i = 0; i < x->n; i++)
+			expr(r, x->list[i]->a);
+		return;
+	case N_OPAQUE: case N_ERROR: case N_SELF: case N_FIELD:
+		return;
+	default:  /* operands, call arguments, field values, type arguments */
+		expr(r, x->a);
+		expr(r, x->b);
+		expr(r, x->c);
+		expr(r, x->d);
+		exprs(r, x);
+		return;
+	}
+	r->n = mark;
+}
+
+/* ---- items --------------------------------------------------------------- */
+
+static void attrs(struct resolver *r, struct node *list)
+{
+	if (!list)
+		return;
+	for (uint32_t i = 0; i < list->n; i++) {
+		struct node *a = list->list[i];
+		int k = 0;
+		while (k < ATTR__COUNT && strcmp(attr_names[k], a->name) != 0)
+			k++;
+		if (k == ATTR__COUNT) {
+			char known[512];
+			size_t n = 0;
+			for (int j = 0; j < ATTR__COUNT; j++)
+				n += (size_t)snprintf(known + n, sizeof known - n, "%s%s",
+						      j == 0 ? "" : j + 1 == ATTR__COUNT ? " and " : ", ",
+						      attr_names[j]);
+			error_at(a->nsp, "unknown attribute '%s'; known attributes are %s",
+				 a->name, known);
+			continue;
+		}
+		if (k == ATTR_RECURSIVE) {
+			/* #[recursive(max_depth = N)]: the bound the stack analysis
+			 * multiplies the frame by. */
+			struct node *v = a->n == 1 && a->list[0]->kind == N_NAMED_ARG &&
+				!strcmp(a->list[0]->name, "max_depth") ? a->list[0]->a : NULL;
+			if (!v || v->kind != N_INT)
+				error_at(a->nsp, "#[recursive] needs a bound: #[recursive(max_depth = N)]");
+		} else if (k == ATTR_ISR_SAFE && a->n) {
+			error_at(a->nsp, "#[isr_safe] takes no arguments");
+		}
+		/* The arguments belong to the attribute (vectors, features,
+		 * priorities); they are checked when the attribute is applied. */
+		a->op = (uint16_t)(k + 1);
+	}
+}
+
+/* Declares the generics, then resolves their bounds, which may refer to
+ * each other. */
+static void generics(struct resolver *r, struct node *g, uint32_t base)
+{
+	if (!g)
+		return;
+	for (uint32_t i = 0; i < g->n; i++)
+		g->list[i]->decl = declare_local(r, DK_GENERIC, g->list[i]->name,
+						 g->list[i]->nsp, g->list[i], base);
+	for (uint32_t i = 0; i < g->n; i++)
+		expr(r, g->list[i]->a);
+}
+
+/* Field, variant or trait item names: unique within their list. */
+static void unique_names(struct node **list, uint32_t n)
+{
+	for (uint32_t i = 1; i < n; i++)
+		for (uint32_t j = 0; j < i; j++)
+			if (list[i]->name && list[i]->name == list[j]->name) {
+				resolve_dup(list[i]->name, list[i]->nsp, list[j]->nsp);
+				break;
+			}
+}
+
+static void fields(struct resolver *r, struct node *x)
+{
+	unique_names(x->list, x->n);
+	for (uint32_t i = 0; i < x->n; i++)
+		expr(r, x->list[i]->a);
+}
+
+/* Parameters see the generics and the parameters before them (so a
+ * comptime N can size a later array); the result and body see all. */
+static void fn(struct resolver *r, struct node *x)
+{
+	uint32_t base = r->n;
+	attrs(r, x->attrs);
+	generics(r, x->a, base);
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct node *prm = x->list[i];
+		expr(r, prm->a);
+		prm->decl = declare_local(r, DK_PARAM, prm->name, prm->nsp, prm, base);
+	}
+	expr(r, x->b);
+	expr(r, x->c);
+	r->n = base;
+}
+
+static void item(struct resolver *r, struct node *x)
+{
+	uint32_t base = r->n;
+	switch (x->kind) {
+	case N_FN:
+		fn(r, x);
+		return;
+	case N_STRUCT:  /* b is the layout name */
+		generics(r, x->a, base);
+		fields(r, x);
+		break;
+	case N_ENUM:
+		generics(r, x->a, base);
+		unique_names(x->list, x->n);
+		for (uint32_t i = 0; i < x->n; i++) {
+			struct node *v = x->list[i];
+			if (v->flags & NF_RECORD)
+				fields(r, v);
+			else
+				exprs(r, v);
+			expr(r, v->a);
+		}
+		break;
+	case N_TYPE_ALIAS:
+		generics(r, x->a, base);
+		expr(r, x->b);
+		break;
+	case N_TRAIT:
+		generics(r, x->a, base);
+		unique_names(x->list, x->n);
+		for (uint32_t i = 0; i < x->n; i++)
+			if (x->list[i]->kind == N_FN)
+				fn(r, x->list[i]);
+		break;
+	case N_BINDING:  /* names were declared in pass 1; d is a memory space */
+		expr(r, x->b);
+		expr(r, x->c);
+		break;
+	case N_REG:  /* the access entries name fields and kinds, not items */
+		expr(r, x->a);
+		expr(r, x->b);
+		break;
+	default:  /* use (bound in pass 1b), program/shader/core bodies */
+		break;
+	}
+	attrs(r, x->attrs);
+	r->n = base;
+}
+
+void program_resolve(struct program *p)
+{
+	static struct resolver r;  /* 64 KB of locals: not on the stack */
+	memset(&r, 0, sizeof r);
+	r.p = p;
+	r.underscore = intern_cstr(&p->names, "_");
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		r.mod = p->mods[i];
+		for (uint32_t j = 0; j < r.mod->nfiles; j++) {
+			r.file = &r.mod->files[j];
+			struct node *root = r.file->root;
+			for (uint32_t k = 0; k < root->n; k++)
+				item(&r, root->list[k]);
+		}
+	}
+}

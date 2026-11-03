@@ -1,0 +1,9 @@
+--- stderr
+err_fn_value.mt:12:9: error: the call of 'keep' stores a reference to local 'y' in local 'slot', which outlives it
+  12 |         k(&mut slot, &y)
+     |         ^~~~~~~~~~~~~~~~
+err_fn_value.mt:4:43: note: stored here
+   4 | fn keep(dst: &mut ?&u8, src: &u8) { dst = Some(src) }
+     |                                           ^~~~~~~~~
+1 error generated.
+--- exit 1

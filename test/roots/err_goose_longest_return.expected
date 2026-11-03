@@ -1,0 +1,6 @@
+--- stderr
+err_goose_longest_return.mt:10:5: error: cannot return a reference to local 'mine' from 'wrap': it ends when 'wrap' returns
+  10 |     longest(a, &mine)
+     |     ^~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

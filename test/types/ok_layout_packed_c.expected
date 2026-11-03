@@ -1,0 +1,7 @@
+struct P packed: size 5, align 1
+    0  a: u8
+    1  b: u32
+struct R c: size 8, align 4
+    0  ctrl: u32
+    4  flag: u8
+--- exit 0

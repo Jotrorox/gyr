@@ -1,0 +1,2671 @@
+/* Type checker, part 2: function bodies. Every expression is checked
+ * against an expected type when the context gives one (so [], "...",
+ * None and integer literals take their type from it) and gets node->ty.
+ * Locals get decl->ty when their binding is checked. */
+
+#include "types_impl.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static struct type *expr(struct tc *c, struct node *x, struct type *want);
+static struct type *block(struct tc *c, struct node *x, struct type *want);
+static void bind_pattern(struct tc *c, struct node *x, struct type *t);
+
+static const char *sp_ram, *sp_flash, *sp_eeprom;
+
+static const char *iname(struct tc *c, const char *s)
+{
+	return intern_cstr(&c->p->names, s);
+}
+
+/* ---- coercion ------------------------------------------------------------ */
+
+static int assignable(struct type *g, struct type *w)
+{
+	if (ty_match(w, g) || g->kind == TY_NEVER)
+		return 1;
+	/* A bits(uN) value is a uN with named fields: a number may be stored. */
+	if (w->kind == TY_BITS && (g->kind == TY_INTLIT || ty_match(w->a, g)))
+		return 1;
+	if (g->kind == TY_INTLIT)
+		return (w->kind == TY_INT && !(w->flags & INT_VAR)) || has_int_bound(w);
+	if (g->kind != w->kind) {
+		/* References are transparent: a &T reads as a T. */
+		return g->kind == TY_REF && !g->b && w->kind != TY_REF && ty_match(w, g->a) &&
+		       !type_is_affine(w);
+	}
+	switch (w->kind) {
+	case TY_REF:
+		if (w->b || g->b)
+			return 0;
+		if ((w->sub & REF_MUT) && !(g->sub & REF_MUT))
+			return 0;
+		if (w->name && w->name != g->name)  /* spaces never convert */
+			return 0;
+		if (ty_match(w->a, g->a))
+			return 1;
+		/* The array family: any member, borrowed, is a &[T]. */
+		return w->a->kind == TY_ARRAY && w->a->sub == ARR_FROZEN &&
+		       g->a->kind == TY_ARRAY && ty_match(w->a->a, g->a->a);
+	case TY_OPTION:
+		return assignable(g->a, w->a) && (g->a->kind == TY_REF || ty_match(w->a, g->a) ||
+						   g->a->kind == TY_INTLIT || g->a->kind == TY_NEVER);
+	case TY_RESULT:
+		return assignable(g->a, w->a) && assignable(g->b, w->b);
+	case TY_TUPLE:
+		if (g->n != w->n)
+			return 0;
+		for (uint32_t i = 0; i < w->n; i++)
+			if (!assignable(g->list[i], w->list[i]))
+				return 0;
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* The value of an integer literal expression (5, -5, (5)). */
+static int literal_value(struct node *x, int64_t *v)
+{
+	uint64_t u;
+	while (x && x->kind == N_PAREN)
+		x = x->a;
+	if (!x)
+		return 0;
+	if (x->kind == N_INT && int_literal(x, &u) == 0 && u <= INT64_MAX) {
+		*v = (int64_t)u;
+		return 1;
+	}
+	if (x->kind == N_UNARY && x->op == TOK_MINUS && literal_value(x->a, v)) {
+		*v = -*v;
+		return 1;
+	}
+	return 0;
+}
+
+static int coerce(struct tc *c, struct node *x, struct type *g, struct type *w)
+{
+	(void)c;
+	if (!w || assignable(g, w)) {
+		int64_t v;
+		struct type *iw = w && w->kind == TY_BITS ? w->a : w;
+		if (iw && g->kind == TY_INTLIT && iw->kind == TY_INT && literal_value(x, &v) &&
+		    !int_fits(iw, v, v < 0)) {
+			error_at(x->sp, "integer literal %lld does not fit in %s", (long long)v, tys(iw));
+			return 0;
+		}
+		return 1;
+	}
+	if (w->kind == TY_UNITQ && is_int(g))
+		error_at(x->sp, "expected %s, found %s; say what the number is, as in 500.ms()",
+			 tys(w), tys(g));
+	else if (w->kind == TY_INT && g->kind == TY_INT)
+		error_at(x->sp, "expected %s, found %s; Mote never converts integers implicitly, "
+			 "write 'as %s'", tys(w), tys(g), tys(w));
+	else if (w->kind == TY_REF && g->kind == TY_ARRAY)
+		error_at(x->sp, "expected %s, found %s; borrow it with '&'", tys(w), tys(g));
+	else if (w->kind == TY_REF && g->kind == TY_REF && w->name && w->name != g->name &&
+		 ty_match(w->a, g->a))
+		error_at(x->sp, "expected %s, found %s; memory spaces do not convert", tys(w), tys(g));
+	else if (w->kind == TY_REF && g->kind == TY_REF && (w->sub & REF_MUT) &&
+		 !(g->sub & REF_MUT))
+		error_at(x->sp, "expected %s, found %s; borrow it with '&mut'", tys(w), tys(g));
+	else
+		error_at(x->sp, "expected %s, found %s", tys(w), tys(g));
+	return 0;
+}
+
+static struct type *expect(struct tc *c, struct node *x, struct type *want)
+{
+	struct type *g = expr(c, x, want);
+	if (!want)
+		return g;
+	coerce(c, x, g, want);
+	return g->kind == TY_NEVER ? g : want;
+}
+
+/* ---- places -------------------------------------------------------------- */
+
+struct place {
+	int ok;              /* names a location */
+	int mut;
+	const char *space;   /* NULL: any (a space-generic reference) */
+	struct decl *root;   /* the binding, when not through a reference */
+	int via_ref;
+};
+
+static void place_of(struct tc *c, struct node *x, struct place *pl)
+{
+	memset(pl, 0, sizeof *pl);
+	while (x && x->kind == N_PAREN)
+		x = x->a;
+	if (!x)
+		return;
+	struct decl *d = (x->kind == N_IDENT || x->kind == N_MEMBER) ? x->decl : NULL;
+	if (d) {
+		pl->root = d;
+		switch (d->kind) {
+		case DK_LOCAL: case DK_PARAM:
+			pl->ok = 1;
+			pl->mut = d->mut;
+			pl->space = sp_ram;
+			return;
+		case DK_STATIC:
+			pl->ok = 1;
+			pl->mut = d->mut;
+			pl->space = d->node && d->node->d ? iname(c, d->node->d->name) : sp_ram;
+			return;
+		case DK_CONST:
+			pl->ok = 1;
+			pl->space = sp_flash;
+			return;
+		case DK_REG:  /* access rules: reg_check_fn() */
+			pl->ok = pl->mut = 1;
+			return;
+		default:
+			pl->root = NULL;
+			return;
+		}
+	}
+	if (x->kind == N_MEMBER || x->kind == N_INDEX) {
+		struct type *bt = x->a->ty;
+		if (bt && bt->kind == TY_REF) {
+			pl->ok = 1;
+			pl->via_ref = 1;
+			pl->mut = (bt->sub & REF_MUT) != 0;
+			pl->space = bt->name;
+			return;
+		}
+		if (bt && bt->kind == TY_ERROR) {
+			pl->ok = pl->mut = 1;
+			return;
+		}
+		place_of(c, x->a, pl);
+	}
+}
+
+/* Reports why the place cannot be written ("assign to", "borrow ... as
+ * &mut", "modify"). Returns 1 if it can. */
+static int check_writable(struct tc *c, struct node *x, const char *verb)
+{
+	struct place pl;
+	place_of(c, x, &pl);
+	if (!pl.ok) {
+		error_at(x->sp, "cannot %s this expression: it is not a variable, field or element",
+			 verb);
+		return 0;
+	}
+	if (pl.space == sp_flash) {
+		if (pl.via_ref)
+			error_at(x->sp, "cannot write through a &flash reference: flash is read-only");
+		else
+			error_at(x->sp, "cannot %s '%s': it lives in flash, which is read-only", verb,
+				 pl.root ? pl.root->name : "this");
+		return 0;
+	}
+	if (pl.space == sp_eeprom) {
+		error_at(x->sp, "cannot write through a &eeprom reference; write EEPROM with "
+			 "eeprom.write");
+		return 0;
+	}
+	if (pl.mut)
+		return 1;
+	if (pl.via_ref) {
+		error_at(x->sp, "cannot write through a & reference; it needs &mut");
+	} else if (pl.root) {
+		struct decl *d = pl.root;
+		if (d->kind == DK_PARAM && d->node && d->node->kind == N_PARAM)
+			error_at(x->sp, "cannot %s parameter '%s'; declare it 'var %s'", verb, d->name,
+				 d->name);
+		else if (d->kind == DK_PARAM)
+			error_at(x->sp, "cannot %s block parameter '%s'", verb, d->name);
+		else if (d->kind == DK_STATIC)
+			error_at(x->sp, "cannot %s static '%s'; declare it 'static var'", verb, d->name);
+		else if (d->kind == DK_CONST)
+			error_at(x->sp, "cannot %s constant '%s'", verb, d->name);
+		else
+			error_at(x->sp, "cannot %s '%s': it is declared with let; declare it with var",
+				 verb, d->name);
+	}
+	return 0;
+}
+
+/* ---- names --------------------------------------------------------------- */
+
+/* The type a name denotes when it is used as a value that names a type
+ * (Level in Level.Hot, Atomic in Atomic.new). NULL if it is not one. */
+static struct type *named_type(struct tc *c, struct node *x)
+{
+	if (!x || (x->kind != N_IDENT && x->kind != N_MEMBER) || !x->decl)
+		return NULL;
+	struct decl *d = x->decl;
+	switch (d->kind) {
+	case DK_STRUCT: case DK_ENUM: {
+		struct type *args[16];
+		uint32_t n = d->node->a ? d->node->a->n : 0;
+		for (uint32_t i = 0; i < n && i < 16; i++)
+			args[i] = t_error;
+		return t_named(d->kind == DK_STRUCT ? TY_STRUCT : TY_ENUM, d, args, n);
+	}
+	case DK_TYPE: case DK_GENERIC:
+		return t_type;
+	case DK_BUILTIN: {
+		const char *s = d->name;
+		if (!strcmp(s, "Some") || !strcmp(s, "None") || !strcmp(s, "Ok") || !strcmp(s, "Err") ||
+		    !strcmp(s, "core") || !strcmp(s, "io"))
+			return NULL;
+		return t_type;
+	}
+	default:
+		return NULL;
+	}
+}
+
+static struct type *ident(struct tc *c, struct node *x, struct type *want)
+{
+	struct decl *d = x->decl;
+	if (!d)
+		return t_error;
+	switch (d->kind) {
+	case DK_LOCAL: case DK_PARAM:
+		return d->ty ? d->ty : t_error;
+	case DK_CONST: case DK_STATIC: case DK_FN: case DK_REG:
+		return decl_type(c, d);
+	case DK_BUILTIN:
+		if (!strcmp(d->name, "None")) {
+			if (want && want->kind == TY_OPTION)
+				return want;
+			if (want && want->kind != TY_ERROR) {
+				error_at(x->sp, "expected %s, found None", tys(want));
+				return t_error;
+			}
+			if (!want)
+				error_at(x->sp, "cannot tell which Option 'None' is; give the binding a type");
+			return t_error;
+		}
+		if (!strcmp(d->name, "core") || !strcmp(d->name, "io"))
+			return t_error;
+		if (!strcmp(d->name, "Some") || !strcmp(d->name, "Ok") || !strcmp(d->name, "Err")) {
+			error_at(x->sp, "'%s' needs its value, as in %s(x)", d->name, d->name);
+			return t_error;
+		}
+		return t_type;
+	case DK_STRUCT: case DK_ENUM: case DK_TYPE: case DK_GENERIC:
+		return t_type;
+	case DK_MODULE:
+		error_at(x->sp, "module '%s' is not a value", d->name);
+		return t_error;
+	default:
+		return t_error;
+	}
+}
+
+/* ---- methods ------------------------------------------------------------- */
+
+static const struct {
+	const char *name, *unit;
+} unit_methods[] = {
+	{"ns", "Duration"}, {"us", "Duration"}, {"ms", "Duration"}, {"s", "Duration"},
+	{"min", "Duration"}, {"h", "Duration"},
+	{"hz", "Frequency"}, {"khz", "Frequency"}, {"mhz", "Frequency"}, {"baud", "Frequency"},
+	{"v", "Voltage"}, {"mv", "Voltage"},
+	{"cycles", "Cycles"},
+};
+
+static const char *unit_of(const char *method)
+{
+	for (size_t i = 0; i < sizeof unit_methods / sizeof *unit_methods; i++)
+		if (!strcmp(unit_methods[i].name, method))
+			return unit_methods[i].unit;
+	return NULL;
+}
+
+static void args_loose(struct tc *c, struct node *x)
+{
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct node *a = x->list[i];
+		expr(c, a->kind == N_NAMED_ARG ? a->a : a, NULL);
+	}
+	if (x->b) {
+		struct node *tb = x->b;
+		for (uint32_t i = 0; i < tb->n; i++)
+			if (tb->list[i]->decl)
+				tb->list[i]->decl->ty = t_error;
+		block(c, tb->a, NULL);
+	}
+}
+
+static int argc_is(struct node *x, uint32_t n, const char *what)
+{
+	if (x->n == n)
+		return 1;
+	error_at(x->sp, "%s takes %u argument%s but %u %s given", what, n, n == 1 ? "" : "s",
+		 x->n, x->n == 1 ? "was" : "were");
+	return 0;
+}
+
+static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct type *ft,
+			  struct node *recv, struct type *want);
+
+static struct decl *find_method(struct tc *c, struct type *t, const char *name)
+{
+	t = strip_refs(t);
+	if (!t || (t->kind != TY_STRUCT && t->kind != TY_ENUM))
+		return NULL;
+	struct module *mods[2] = {t->decl->mod, c->mod};
+	for (int i = 0; i < 2; i++) {
+		struct decl *m = mods[i] ? symtab_get(&mods[i]->items, name) : NULL;
+		if (!m || m->kind != DK_FN || !m->node || m->node->n == 0)
+			continue;
+		struct type *ft = decl_type(c, m);
+		if (ft->kind == TY_FN && ft->n) {
+			struct type *p0 = strip_refs(ft->list[0]);
+			if (p0->kind == t->kind && p0->decl == t->decl)
+				return m;
+		}
+	}
+	return NULL;
+}
+
+static struct type *method(struct tc *c, struct node *x, struct type *want)
+{
+	struct node *callee = x->a, *recv = callee->a;
+	const char *m = callee->name;
+	const char *unit = unit_of(m);
+
+	/* 500.ms(), 3.3.v(): the only way to make a unit. */
+	if (unit && recv->kind == N_DECIMAL) {
+		recv->ty = t_error;
+		argc_is(x, 0, m);
+		return t_unitq(unit);
+	}
+	struct type *rt = expr(c, recv, NULL);
+	struct type *t = strip_refs(rt);
+
+	switch (t->kind) {
+	case TY_INT: case TY_INTLIT:
+		if (unit) {
+			if (t->kind == TY_INT && (t->flags & (INT_ENDIAN | INT_VAR)))
+				break;
+			argc_is(x, 0, m);
+			return t_unitq(unit);
+		}
+		if (!strcmp(m, "try_into")) {
+			argc_is(x, 0, m);
+			if (want && want->kind == TY_OPTION && is_int(want->a))
+				return want;
+			return t_option(t_error);
+		}
+		break;
+	case TY_FUTURE:
+		if (!strcmp(m, "block")) {
+			if (c->is_async)
+				error_at(callee->nsp, "'.block()' spins in place; in an async fn write "
+					 "'await' instead");
+			argc_is(x, 0, m);
+			return t->a;
+		}
+		break;
+	case TY_HANDLE:
+		if (!strcmp(m, "cancel")) {
+			argc_is(x, 0, m);
+			return t_unit;
+		}
+		args_loose(c, x);
+		return t_error;
+	case TY_OPTION:
+		if (!strcmp(m, "is_some") || !strcmp(m, "is_none")) {
+			argc_is(x, 0, m);
+			return t_bool;
+		}
+		if (!strcmp(m, "unwrap_or") && argc_is(x, 1, m)) {
+			expect(c, x->list[0], t->a);
+			return t->a;
+		}
+		if (!strcmp(m, "ok_or") && argc_is(x, 1, m))
+			return t_result(t->a, expr(c, x->list[0], want && want->kind == TY_RESULT
+						   ? want->b : NULL));
+		break;
+	case TY_RESULT:
+		if (!strcmp(m, "is_ok") || !strcmp(m, "is_err")) {
+			argc_is(x, 0, m);
+			return t_bool;
+		}
+		if (!strcmp(m, "ok") && argc_is(x, 0, m))
+			return t_option(t->a);
+		if (!strcmp(m, "err") && argc_is(x, 0, m))
+			return t_option(t->b);
+		if (!strcmp(m, "unwrap_or") && argc_is(x, 1, m)) {
+			expect(c, x->list[0], t->a);
+			return t->a;
+		}
+		break;
+	case TY_ARRAY:
+		if (!strcmp(m, "len") && argc_is(x, 0, m))
+			return t_usize;
+		if (!strcmp(m, "is_empty") && argc_is(x, 0, m))
+			return t_bool;
+		if (!strcmp(m, "push") || !strcmp(m, "pop") || !strcmp(m, "clear")) {
+			int push = m[1] == 'u', pop = m[1] == 'o';
+			if (t->sub == ARR_FIXED || t->sub == ARR_FROZEN) {
+				error_at(callee->nsp, "cannot %s: the length of %s is fixed", m, tys(t));
+				args_loose(c, x);
+				return t_error;
+			}
+			if (!push && t->sub == ARR_GROW) {
+				error_at(callee->nsp, "cannot %s a grow-only array %s; use [T; >..<]", m,
+					 tys(t));
+				return t_error;
+			}
+			if (rt->kind == TY_REF) {  /* through the reference */
+				if (!(rt->sub & REF_MUT))
+					error_at(recv->sp, "cannot write through a & reference; it needs &mut");
+			} else {
+				check_writable(c, recv, "modify");
+			}
+			if (push) {
+				if (argc_is(x, 1, m))
+					expect(c, x->list[0], t->a);
+				return t->sub == ARR_CAP ? t_option(t_unit) : t_unit;
+			}
+			argc_is(x, 0, m);
+			return pop ? t_option(t->a) : t_unit;
+		}
+		if (!strcmp(m, "as_str") && argc_is(x, 0, m))
+			return t_opaque("Str", NULL, 0);
+		args_loose(c, x);  /* iteration helpers come with std */
+		return t_error;
+	case TY_OPAQUE:
+		if (t->n && !strcmp(t->name, "Atomic")) {
+			if (!strcmp(m, "load") && argc_is(x, 0, m))
+				return t->list[0];
+			if ((!strcmp(m, "store") || !strcmp(m, "add") || !strcmp(m, "sub")) &&
+			    argc_is(x, 1, m)) {
+				expect(c, x->list[0], t->list[0]);
+				return t_unit;
+			}
+			break;
+		}
+		args_loose(c, x);
+		return t_error;
+	case TY_STRUCT: case TY_ENUM: {
+		struct decl *fd = find_method(c, t, m);
+		if (fd)
+			return apply(c, x, fd, decl_type(c, fd), recv, want);
+		if (!strcmp(m, "leak") && type_is_affine(t)) {
+			argc_is(x, 0, m);
+			callee->op = 1;
+			return t_unit;
+		}
+		error_at(callee->nsp, "%s has no method '%s'", tys(t), m);
+		args_loose(c, x);
+		return t_error;
+	}
+	case TY_UNITQ: case TY_BOOL: case TY_UNIT:
+		break;
+	default:
+		args_loose(c, x);
+		return t_error;
+	}
+	error_at(callee->nsp, "%s has no method '%s'", tys(t), m);
+	args_loose(c, x);
+	return t_error;
+}
+
+/* ---- calls --------------------------------------------------------------- */
+
+static int has_generic(const struct type *t)
+{
+	if (!t)
+		return 0;
+	if (t->kind == TY_GENERIC)
+		return 1;
+	if (has_generic(t->a) || has_generic(t->b))
+		return 1;
+	for (uint32_t i = 0; i < t->n; i++)
+		if (has_generic(t->list[i]))
+			return 1;
+	return 0;
+}
+
+static void unify(const struct type *p, struct type *a, const struct node *gens, struct type **out)
+{
+	if (!p || !a || a->kind == TY_ERROR)
+		return;
+	if (p->kind == TY_GENERIC) {
+		for (uint32_t i = 0; i < gens->n; i++)
+			if (gens->list[i]->decl == p->decl) {
+				if (!out[i] && a->kind != TY_INTLIT && a->kind != TY_NEVER)
+					out[i] = a;
+				return;
+			}
+		return;
+	}
+	if (p->kind == TY_REF && a->kind != TY_REF) {  /* transparent */
+		unify(p->a, a, gens, out);
+		return;
+	}
+	if (p->kind == TY_ARRAY && a->kind == TY_ARRAY) {
+		unify(p->a, a->a, gens, out);
+		return;
+	}
+	if (p->kind != a->kind)
+		return;
+	unify(p->a, a->a, gens, out);
+	unify(p->b, a->b, gens, out);
+	for (uint32_t i = 0; i < p->n && i < a->n; i++)
+		unify(p->list[i], a->list[i], gens, out);
+}
+
+/* A trailing block passed for a parameter of type fn(...) -> R. */
+static void trailing(struct tc *c, struct node *tb, struct type *pt)
+{
+	struct type *fnt = pt && pt->kind == TY_FN ? pt : NULL;
+	if (pt && !fnt && pt->kind != TY_ERROR)
+		error_at(tb->sp, "a block was given where %s is expected", tys(pt));
+	if (fnt && tb->n && tb->n != fnt->n)
+		error_at(tb->sp, "the block takes %u parameter%s but the function passes %u",
+			 tb->n, tb->n == 1 ? "" : "s", fnt->n);
+	for (uint32_t i = 0; i < tb->n; i++) {
+		struct node *prm = tb->list[i];
+		struct type *t = fnt && i < fnt->n ? fnt->list[i] : t_error;
+		prm->ty = t;
+		if (prm->decl)
+			prm->decl->ty = t;
+	}
+	tb->ty = fnt ? fnt : t_error;
+	block(c, tb->a, fnt ? fnt->a : NULL);
+}
+
+#define MAX_ARGS 64
+
+/* Checks a call of a function of type ft (fd: its decl, for parameter
+ * names and generics; recv: the receiver of a method call, passed as
+ * the first argument). */
+static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct type *ft,
+			  struct node *recv, struct type *want)
+{
+	struct node *fnode = fd && fd->node && fd->node->kind == N_FN ? fd->node : NULL;
+	const char *what = fd ? fd->name : "the function";
+	struct node *slot[MAX_ARGS] = {0};
+	struct type *done[MAX_ARGS] = {0};
+	uint32_t np = ft->n < MAX_ARGS ? ft->n : MAX_ARGS, pos = 0, given = 0;
+	int bad = 0;
+
+	if (recv) {
+		slot[0] = recv;
+		done[0] = recv->ty;
+		pos = 1;
+		given++;
+	}
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct node *a = x->list[i];
+		given++;
+		if (a->kind == N_NAMED_ARG) {
+			uint32_t k = np;
+			for (uint32_t j = 0; fnode && j < np; j++)
+				if (fnode->list[j]->name == a->name)
+					k = j;
+			if (k == np) {
+				error_at(a->sp, "%s has no parameter '%s'", what, a->name);
+				expr(c, a->a, NULL);
+				bad = 1;
+			} else if (slot[k]) {
+				error_at(a->sp, "parameter '%s' is given twice", a->name);
+				bad = 1;
+			} else {
+				slot[k] = a->a;
+			}
+			continue;
+		}
+		while (pos < np && slot[pos])
+			pos++;
+		if (pos < np)
+			slot[pos++] = a;
+		else
+			bad = 2;
+	}
+	if (x->b) {
+		given++;
+		if (np && !slot[np - 1])
+			slot[np - 1] = x->b;
+		else
+			bad = 2;
+	}
+	if (bad || given != np) {
+		uint32_t need = np - (recv ? 1 : 0), got = given - (recv ? 1 : 0);
+		if (bad == 1) {
+			/* reported above; check what was given and stop */
+		} else if (bad == 2 || got > need) {
+			error_at(x->sp, "%s takes %u argument%s but %u %s given", what, need,
+				 need == 1 ? "" : "s", got, got == 1 ? "was" : "were");
+		} else {
+			for (uint32_t j = 0; j < np; j++)
+				if (!slot[j]) {
+					if (fnode)
+						error_at(x->sp, "missing argument '%s' in the call of %s",
+							 fnode->list[j]->name, what);
+					else
+						error_at(x->sp, "%s takes %u argument%s but %u %s given", what,
+							 need, need == 1 ? "" : "s", got, got == 1 ? "was" : "were");
+					break;
+				}
+		}
+		for (uint32_t j = 0; j < np; j++)
+			if (slot[j] && slot[j] != recv) {
+				if (slot[j]->kind == N_TRAILING)
+					trailing(c, slot[j], NULL);
+				else
+					expr(c, slot[j], NULL);
+			}
+		for (uint32_t i = 0; i < x->n; i++)
+			if (!x->list[i]->ty && x->list[i]->kind != N_NAMED_ARG)
+				expr(c, x->list[i], NULL);
+		return ft->sub & FN_ASYNC ? t_wrap(TY_FUTURE, ft->a) : ft->a;
+	}
+
+	/* Generic parameters: unify against the arguments that settle them. */
+	struct type *ps[MAX_ARGS], *ret = ft->a;
+	for (uint32_t j = 0; j < np; j++)
+		ps[j] = ft->list[j];
+	const struct node *gens = fnode ? fnode->a : NULL;
+	if (gens && gens->n) {
+		struct type *ga[16] = {0};
+		uint32_t ng = gens->n < 16 ? gens->n : 16;
+		for (uint32_t j = 0; j < np; j++) {
+			if (!slot[j] || !has_generic(ps[j]) || slot[j]->kind == N_TRAILING)
+				continue;
+			if (!done[j])
+				done[j] = expr(c, slot[j], NULL);
+			unify(ps[j], done[j], gens, ga);
+		}
+		if (want && has_generic(ret))
+			unify(ret, want, gens, ga);
+		/* An integer literal argument settles nothing; it takes the type
+		 * the other arguments give. */
+		for (uint32_t i = 0; i < ng; i++)
+			if (!ga[i])
+				ga[i] = t_error;
+		for (uint32_t j = 0; j < np; j++)
+			ps[j] = subst(ps[j], gens, ga, ng);
+		ret = subst(ret, gens, ga, ng);
+	}
+
+	for (uint32_t j = 0; j < np; j++) {
+		struct node *a = slot[j];
+		if (a->kind == N_TRAILING) {
+			trailing(c, a, ps[j]);
+			continue;
+		}
+		if (a == recv) {
+			/* Auto-borrow the receiver: x.f() for f(self: &mut T). */
+			struct type *pt = ps[j];
+			if (pt->kind == TY_REF && done[j]->kind != TY_REF) {
+				if ((pt->sub & REF_MUT))
+					check_writable(c, recv, "borrow as &mut");
+				if (!ty_match(strip_refs(pt), done[j]))
+					coerce(c, a, done[j], pt);
+			} else if (pt->kind == TY_REF && done[j]->kind == TY_REF) {
+				coerce(c, a, done[j], pt);
+			} else {
+				coerce(c, a, done[j], pt);
+				x->a->op = 1;  /* takes the receiver by value (affine.c) */
+			}
+			continue;
+		}
+		if (done[j])
+			coerce(c, a, done[j], ps[j]);
+		else
+			expect(c, a, ps[j]);
+	}
+	return ft->sub & FN_ASYNC ? t_wrap(TY_FUTURE, ret) : ret;
+}
+
+/* io.read, io.read_bytes and io.read_csv, which the comptime interpreter
+ * runs (and restricts to the project); io.exec is parsed but refused in
+ * Phase 1, wherever it appears. */
+static struct type *io_call(struct tc *c, struct node *x)
+{
+	struct node *callee = x->a;
+	const char *m = callee->name;
+	struct type *str = t_opaque("Str", NULL, 0), *ret;
+	callee->a->ty = t_error;
+	if (!strcmp(m, "exec")) {
+		error_at(x->sp, "io.exec is refused in Phase 1: comptime code may read files but "
+			 "not run programs");
+		args_loose(c, x);
+		return t_error;
+	}
+	if (!strcmp(m, "read")) {
+		ret = str;
+	} else if (!strcmp(m, "read_bytes")) {
+		ret = t_array(t_u8, ARR_FROZEN, 0, NULL);
+	} else if (!strcmp(m, "read_csv")) {
+		ret = t_array(t_array(str, ARR_FROZEN, 0, NULL), ARR_FROZEN, 0, NULL);
+	} else {
+		error_at(callee->nsp, "io has no function '%s'; it has read, read_bytes and read_csv",
+			 m);
+		args_loose(c, x);
+		return t_error;
+	}
+	char what[32];
+	snprintf(what, sizeof what, "io.%s", m);
+	if (!argc_is(x, 1, what) || x->list[0]->kind == N_NAMED_ARG || x->b) {
+		args_loose(c, x);
+		return ret;
+	}
+	struct type *t = strip_refs(expr(c, x->list[0], NULL));
+	if (t != str && t->kind != TY_ERROR && !(t->kind == TY_ARRAY && t->a == t_u8))
+		error_at(x->list[0]->sp, "%s takes a path as a string, found %s", what, tys(t));
+	return ret;
+}
+
+/* Some(x), Ok(x), Err(e): typed by context. */
+static struct type *constructor(struct tc *c, struct node *x, const char *name, struct type *want)
+{
+	if (!argc_is(x, 1, name)) {
+		args_loose(c, x);
+		return t_error;
+	}
+	struct node *a = x->list[0];
+	if (!strcmp(name, "Some")) {
+		if (want && want->kind == TY_OPTION) {
+			expect(c, a, want->a);
+			return want;
+		}
+		return t_option(expr(c, a, NULL));
+	}
+	int ok = name[0] == 'O';
+	if (want && want->kind == TY_RESULT) {
+		expect(c, a, ok ? want->a : want->b);
+		return want;
+	}
+	struct type *t = expr(c, a, NULL);
+	return ok ? t_result(t, t_error) : t_result(t_error, t);
+}
+
+/* Enum.Variant(args) and Enum.Variant { fields }: the variant node, and
+ * the enum type (arguments from want when it is the same enum). */
+static struct node *variant_of(struct tc *c, struct node *callee, struct type *want,
+			       struct type **et)
+{
+	if (!callee || callee->kind != N_MEMBER || callee->decl)
+		return NULL;
+	struct type *t = named_type(c, callee->a);
+	if (!t || t->kind != TY_ENUM)
+		return NULL;
+	if (want && want->kind == TY_ENUM && want->decl == t->decl)
+		t = want;
+	*et = t;
+	struct node *v = find_variant(t->decl->node, callee->name);
+	if (!v) {
+		error_at(callee->nsp, "enum '%s' has no variant '%s'", t->decl->name, callee->name);
+		*et = t_error;
+	}
+	callee->a->ty = t_type;
+	return v;
+}
+
+static struct type *call(struct tc *c, struct node *x, struct type *want)
+{
+	struct node *callee = x->a;
+	struct decl *cd = (callee->kind == N_IDENT || callee->kind == N_MEMBER) ? callee->decl : NULL;
+
+	if (cd && cd->kind == DK_BUILTIN &&
+	    (!strcmp(cd->name, "Some") || !strcmp(cd->name, "Ok") || !strcmp(cd->name, "Err")))
+		return constructor(c, x, cd->name, want);
+
+	if (callee->kind == N_MEMBER && !cd) {
+		struct type *et = NULL;
+		struct node *v = variant_of(c, callee, want, &et);
+		if (et) {
+			if (!v) {
+				args_loose(c, x);
+				return t_error;
+			}
+			if (!(v->flags & NF_TUPLE)) {
+				error_at(x->sp, "'%s.%s' takes no arguments in parentheses",
+					 et->decl->name, v->name);
+				args_loose(c, x);
+				return et;
+			}
+			if (argc_is(x, v->n, v->name))
+				for (uint32_t i = 0; i < v->n; i++)
+					expect(c, x->list[i], field_type(et, v->list[i]));
+			else
+				args_loose(c, x);
+			return et;
+		}
+		struct decl *rd = callee->a->kind == N_IDENT ? callee->a->decl : NULL;
+		if (rd && rd->kind == DK_BUILTIN && !strcmp(rd->name, "io"))
+			return io_call(c, x);
+		struct type *tt = named_type(c, callee->a);
+		if (tt) {  /* Atomic.new(0), Pool.new(): associated functions */
+			callee->a->ty = t_type;
+			if (tt->kind == TY_TYPE && callee->a->decl &&
+			    !strcmp(callee->a->decl->name, "Atomic") && !strcmp(callee->name, "new") &&
+			    argc_is(x, 1, "Atomic.new")) {
+				struct type *in = want && want->kind == TY_OPAQUE && want->n ? want->list[0]
+					: NULL;
+				struct type *a = expect(c, x->list[0], in);
+				return in ? want : t_opaque("Atomic", &a, 1);
+			}
+			args_loose(c, x);
+			return t_error;
+		}
+		return method(c, x, want);
+	}
+
+	struct type *ft = expr(c, callee, NULL);
+	if (ft->kind == TY_FN)
+		return apply(c, x, cd && cd->kind == DK_FN ? cd : NULL, ft, NULL, want);
+	if (ft->kind != TY_ERROR && ft->kind != TY_TYPE)
+		error_at(callee->sp, "%s is not a function", tys(ft));
+	args_loose(c, x);
+	return t_error;
+}
+
+/* ---- operators ----------------------------------------------------------- */
+
+static int is_compare(int op)
+{
+	/* == != < <= > >= */
+	return op == TOK_EQ_EQ || op == TOK_BANG_EQ || op == TOK_LT || op == TOK_LT_EQ ||
+	       op == TOK_GT || op == TOK_GT_EQ;
+}
+
+static int is_try_op(int op)
+{
+	return op == TOK_PLUS_TRY || op == TOK_MINUS_TRY || op == TOK_STAR_TRY;
+}
+
+static int is_wrap_op(int op)
+{
+	return op == TOK_PLUS_WRAP || op == TOK_MINUS_WRAP || op == TOK_STAR_WRAP;
+}
+
+/* The operator a compound assignment applies (+= is +). */
+static int compound_op(int op)
+{
+	switch (op) {
+	case TOK_PLUS_EQ: return TOK_PLUS;
+	case TOK_MINUS_EQ: return TOK_MINUS;
+	case TOK_STAR_EQ: return TOK_STAR;
+	case TOK_SLASH_EQ: return TOK_SLASH;
+	case TOK_PERCENT_EQ: return TOK_PERCENT;
+	case TOK_AMP_EQ: return TOK_AMP;
+	case TOK_PIPE_EQ: return TOK_PIPE;
+	case TOK_CARET_EQ: return TOK_CARET;
+	case TOK_SHL_EQ: return TOK_SHL;
+	case TOK_SHR_EQ: return TOK_SHR;
+	case TOK_PLUS_WRAP_EQ: return TOK_PLUS_WRAP;
+	case TOK_MINUS_WRAP_EQ: return TOK_MINUS_WRAP;
+	case TOK_STAR_WRAP_EQ: return TOK_STAR_WRAP;
+	default: return 0;
+	}
+}
+
+static int is_compare(int op);
+
+/* An operand's type: references read as their target, and a bits(uN)
+ * value as its uN. */
+static struct type *operand_type(struct type *t)
+{
+	t = strip_refs(t);
+	return t->kind == TY_BITS ? t->a : t;
+}
+
+/* Both operands of an arithmetic, bitwise or comparison operator: one
+ * type for both, a literal taking the other side's. Returns that type;
+ * reports a mismatch at x. */
+static struct type *operands(struct tc *c, struct node *x, struct node *a, struct node *b,
+			     struct type *want, int op)
+{
+	struct type *hint = want && (is_int(want) || has_int_bound(want)) ? want : NULL;
+	struct type *l = operand_type(expr(c, a, hint)), *r;
+	if (op == TOK_SHL || op == TOK_SHR) {
+		r = operand_type(expr(c, b, NULL));
+		if (!is_int(r) && r->kind != TY_ERROR && !has_int_bound(r))
+			error_at(b->sp, "a shift amount must be an integer, not %s", tys(r));
+		return l;
+	}
+	if (l->kind == TY_INTLIT) {
+		r = operand_type(expr(c, b, hint));
+		if (r->kind != TY_INTLIT && r->kind != TY_NEVER) {
+			coerce(c, a, l, r);
+			return r;
+		}
+		return l;
+	}
+	r = operand_type(expr(c, b, l->kind == TY_ERROR ? NULL : l));
+	if (r->kind == TY_INTLIT && l->kind == TY_UNITQ && op != TOK_PLUS && op != TOK_MINUS &&
+	    !is_compare(op))
+		return l;  /* d * 2: arith_ok explains that units are opaque */
+	if (r->kind == TY_INTLIT) {
+		return coerce(c, b, r, l) ? l : t_error;
+	}
+	if (!ty_match(l, r) && r->kind != TY_NEVER && l->kind != TY_NEVER) {
+		const char *opname = tok_spelling(op);
+		if (is_int(l) && is_int(r))
+			error_at(x->sp, "mismatched integer types: %s %s %s; Mote never widens "
+				 "implicitly, convert one side with 'as'", tys(l), opname, tys(r));
+		else
+			error_at(x->sp, "mismatched types: %s %s %s", tys(l), opname, tys(r));
+		return t_error;
+	}
+	return l->kind == TY_ERROR ? r : l;
+}
+
+/* Is t usable with the arithmetic operator op? Reports at x if not. */
+static int arith_ok(struct node *x, struct type *t, int op)
+{
+	const char *s = tok_spelling(op);
+	switch (t->kind) {
+	case TY_ERROR: case TY_INTLIT: case TY_NEVER:
+		return 1;
+	case TY_INT:
+		if (t->flags & INT_ENDIAN) {
+			error_at(x->sp, "%s has a byte order; convert it with 'as' before using '%s'",
+				 tys(t), s);
+			return 0;
+		}
+		if (t->flags & INT_VAR) {
+			error_at(x->sp, "varint is a storage format; convert it with 'as' before "
+				 "using '%s'", s);
+			return 0;
+		}
+		return 1;
+	case TY_GENERIC:
+		if (has_int_bound(t))
+			return 1;
+		error_at(x->sp, "'%s' needs integers; '%s' is not bounded by Int", s,
+			 t->decl->name);
+		return 0;
+	case TY_UNITQ:
+		if (op == TOK_PLUS || op == TOK_MINUS)
+			return 1;
+		error_at(x->sp, "%s is an opaque unit: only + and - with another %s are allowed",
+			 tys(t), tys(t));
+		return 0;
+	case TY_FLOAT:
+		if (op == TOK_PLUS || op == TOK_MINUS || op == TOK_STAR || op == TOK_SLASH)
+			return 1;
+		break;
+	default:
+		break;
+	}
+	error_at(x->sp, "'%s' needs integers, found %s", s, tys(t));
+	return 0;
+}
+
+static struct type *binary(struct tc *c, struct node *x, struct type *want)
+{
+	int op = x->op;
+	if (op == TOK_AND_AND || op == TOK_OR_OR) {
+		expect(c, x->a, t_bool);
+		expect(c, x->b, t_bool);
+		return t_bool;
+	}
+	if (is_compare(op)) {
+		struct type *t = operands(c, x, x->a, x->b, NULL, op);
+		int ordering = op != TOK_EQ_EQ && op != TOK_BANG_EQ;
+		if (ordering && t->kind != TY_ERROR && !is_int(t) && t->kind != TY_UNITQ &&
+		    t->kind != TY_FLOAT && !has_int_bound(t))
+			error_at(x->sp, "'%s' orders numbers; %s has no order", tok_spelling(op), tys(t));
+		else if (t->kind == TY_INT && (t->flags & (INT_ENDIAN | INT_VAR)))
+			arith_ok(x, t, op);
+		else if (!ordering && (t->kind == TY_STRUCT || type_is_affine(t)))
+			error_at(x->sp, "cannot compare %s values with '%s'", tys(t), tok_spelling(op));
+		return t_bool;
+	}
+	struct type *hint = want;
+	if (is_try_op(op) && want && want->kind == TY_OPTION)
+		hint = want->a;
+	struct type *t = operands(c, x, x->a, x->b, hint, op);
+	if ((is_wrap_op(op) || is_try_op(op) || op == TOK_AMP || op == TOK_PIPE ||
+	     op == TOK_CARET || op == TOK_SHL || op == TOK_SHR || op == TOK_PERCENT) &&
+	    (t->kind == TY_UNITQ || t->kind == TY_FLOAT)) {
+		error_at(x->sp, "'%s' needs integers, found %s", tok_spelling(op), tys(t));
+		return t_error;
+	}
+	if (!arith_ok(x, t, op))
+		return t_error;
+	return is_try_op(op) ? t_option(t) : t;
+}
+
+static struct type *unary(struct tc *c, struct node *x, struct type *want)
+{
+	struct type *t;
+	switch (x->op) {
+	case TOK_MINUS: {
+		int64_t v;
+		if (literal_value(x->a, &v)) {  /* -5: a literal, range-checked by context */
+			x->a->ty = t_intlit;
+			return t_intlit;
+		}
+		t = strip_refs(expr(c, x->a, want && is_int(want) ? want : NULL));
+		if (t->kind == TY_INT && !(t->flags & INT_SIGNED) && !(t->flags & INT_ENDIAN)) {
+			error_at(x->sp, "cannot negate %s: it is unsigned", tys(t));
+			return t_error;
+		}
+		if (t->kind != TY_FLOAT && !arith_ok(x, t, TOK_MINUS))
+			return t_error;
+		return t;
+	}
+	case TOK_TILDE:
+		t = operand_type(expr(c, x->a, want && is_int(want) ? want : NULL));
+		if (t->kind == TY_UNITQ) {
+			error_at(x->sp, "'~' needs an integer, found %s", tys(t));
+			return t_error;
+		}
+		return arith_ok(x, t, TOK_TILDE) ? t : t_error;
+	case TOK_BANG:
+		t = strip_refs(expr(c, x->a, t_bool));
+		if (t->kind != TY_BOOL && t->kind != TY_ERROR) {
+			error_at(x->sp, "'!' needs a bool, found %s%s", tys(t),
+				 is_int(t) ? "; for bits write '~'" : "");
+			return t_error;
+		}
+		return t_bool;
+	case TOK_AMP: {
+		struct type *inner = want && want->kind == TY_REF ? want->a : NULL;
+		t = expr(c, x->a, inner);
+		int mut = (x->flags & NF_MUT) != 0;
+		if (mut && !check_writable(c, x->a, "borrow as &mut"))
+			return t_ref(t, 1, NULL, NULL);  /* reported; no second error */
+		struct place pl;
+		place_of(c, x->a, &pl);
+		const char *space = pl.ok ? pl.space : sp_ram;
+		if (x->a->kind == N_STRING || x->a->kind == N_BYTES)
+			return t;
+		return t_ref(t, mut, space, NULL);
+	}
+	case TOK_KW_AWAIT:
+		if (!c->is_async)
+			error_at(x->sp, "'await' is only allowed in an async fn%s",
+				 c->fn ? "; call .block() to wait here" : "");
+		t = expr(c, x->a, NULL);
+		if (x->a->kind == N_SPAWN)  /* await spawn: waits for a free slot */
+			return t;
+		if (t->kind == TY_FUTURE || t->kind == TY_HANDLE)
+			return t->a;
+		if (t->kind != TY_ERROR)
+			error_at(x->a->sp, "'await' needs a future, found %s", tys(t));
+		return t_error;
+	case TOK_KW_COMPTIME:
+		return expr(c, x->a, want);
+	default:
+		return expr(c, x->a, NULL);
+	}
+}
+
+static struct type *cast(struct tc *c, struct node *x)
+{
+	struct type *from = strip_refs(expr(c, x->a, NULL));
+	struct type *to = ty_expr(c, x->b);
+	if (from->kind == TY_ERROR || to->kind == TY_ERROR)
+		return to;
+	if (to->kind == TY_INT &&
+	    (from->kind == TY_INT || from->kind == TY_INTLIT || from->kind == TY_BOOL ||
+	     from->kind == TY_BITS))
+		return to;
+	if (to->kind == TY_BITS && (from->kind == TY_INT || from->kind == TY_INTLIT))
+		return to;
+	if (to->kind == TY_INT && from->kind == TY_ENUM) {
+		struct node *e = struct_node(from);
+		int payload = 0;
+		for (uint32_t i = 0; i < e->n; i++)
+			payload |= e->list[i]->n > 0;
+		if (!payload)
+			return to;
+	}
+	if (from == to)
+		return to;
+	if (from->kind == TY_UNITQ || to->kind == TY_UNITQ)
+		error_at(x->sp, "cannot convert %s to %s with 'as': units are opaque and made only "
+			 "by unit methods", tys(from), tys(to));
+	else
+		error_at(x->sp, "'as' converts between integer types only; cannot convert %s to %s",
+			 tys(from), tys(to));
+	return to;
+}
+
+/* ---- literals ------------------------------------------------------------ */
+
+static uint32_t string_len(struct node *x)
+{
+	const struct source_file *f = diag_file(x->sp.file);
+	const char *s = f->text + x->sp.start, *e = f->text + x->sp.end;
+	while (s < e && *s != '"')
+		s++;
+	s++;
+	e--;
+	uint32_t n = 0;
+	while (s < e) {
+		if (*s == '\\' && s + 1 < e && s[1] == 'u') {
+			/* \u{...}: the code point's UTF-8 length, as comptime encodes it */
+			uint32_t cp = 0;
+			for (s += 3; s < e && *s != '}'; s++)
+				cp = cp * 16 + (uint32_t)(*s <= '9' ? *s - '0' : (*s | 0x20) - 'a' + 10);
+			s++;
+			n += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+			continue;
+		}
+		if (*s == '\\') {
+			s++;
+			if (s < e && *s == 'x')
+				s += 2;
+		}
+		s++;
+		n++;
+	}
+	return n;
+}
+
+/* "..." and b"...": a [u8] in flash, or whatever u8 array the context
+ * asks for. */
+static struct type *string(struct tc *c, struct node *x, struct type *want)
+{
+	struct type *w = want;
+	struct type *flash_slice = t_ref(t_array(t_u8, ARR_FROZEN, 0, NULL), 0, sp_flash, NULL);
+	if (!w)
+		return flash_slice;
+	if (w->kind == TY_OPAQUE && !strcmp(w->name, "Str"))
+		return w;
+	struct type *arr = w->kind == TY_REF ? w->a : w;
+	if (arr->kind != TY_ARRAY || arr->a != t_u8)
+		return flash_slice;
+	if (w->kind == TY_REF) {
+		if ((w->sub & REF_MUT) || (w->name && w->name != sp_flash))
+			return flash_slice;
+		return arr->sub == ARR_FROZEN ? w : flash_slice;
+	}
+	uint32_t n = string_len(x);
+	if (arr->sub == ARR_FIXED && !arr->decl && n != arr->len) {
+		error_at(x->sp, "the string has %u bytes but %s holds exactly %u", n, tys(arr),
+			 arr->len);
+		return t_error;
+	}
+	if (arr->sub == ARR_CAP && !arr->decl && n > arr->len) {
+		error_at(x->sp, "the string has %u bytes but %s holds at most %u", n, tys(arr),
+			 arr->len);
+		return t_error;
+	}
+	return w;
+}
+
+static struct type *array_lit(struct tc *c, struct node *x, struct type *want)
+{
+	struct type *arr = want && want->kind == TY_ARRAY ? want : NULL;
+	if (x->n == 0) {
+		if (!arr) {
+			if (!want)
+				error_at(x->sp, "cannot tell which array '[]' is; give the binding a type");
+			else if (want->kind != TY_ERROR)
+				error_at(x->sp, "expected %s, found an empty array", tys(want));
+			return t_error;
+		}
+		if (arr->sub == ARR_FIXED && arr->len && !arr->decl) {
+			error_at(x->sp, "[] is empty but %s has %u elements", tys(arr), arr->len);
+			return t_error;
+		}
+		return arr;
+	}
+	if (arr) {
+		if (arr->sub == ARR_FIXED && !arr->decl && x->n != arr->len)
+			error_at(x->sp, "the array has %u elements but %s needs %u", x->n, tys(arr),
+				 arr->len);
+		else if (arr->sub == ARR_CAP && !arr->decl && x->n > arr->len)
+			error_at(x->sp, "the array has %u elements but %s holds at most %u", x->n,
+				 tys(arr), arr->len);
+		for (uint32_t i = 0; i < x->n; i++)
+			expect(c, x->list[i], arr->a);
+		return arr;
+	}
+	struct type *el = expr(c, x->list[0], NULL);
+	for (uint32_t i = 1; i < x->n; i++) {
+		struct type *t = expr(c, x->list[i], el->kind == TY_INTLIT ? NULL : el);
+		if (el->kind == TY_INTLIT && t->kind != TY_INTLIT)
+			el = t;
+		else
+			coerce(c, x->list[i], t, el);
+	}
+	return t_array(el, ARR_FIXED, x->n, NULL);
+}
+
+static struct type *struct_lit(struct tc *c, struct node *x, struct type *want)
+{
+	struct type *t = NULL, *et = NULL;
+	struct node *fields = NULL, *v = variant_of(c, x->a, want, &et);
+	if (et) {
+		if (!v)
+			return t_error;
+		if (!(v->flags & NF_RECORD)) {
+			error_at(x->sp, "'%s.%s' has no named fields", et->decl->name, v->name);
+			return et;
+		}
+		t = et;
+		fields = v;
+	} else {
+		struct node *n = x->a->kind == N_INST ? x->a->a : x->a;
+		struct decl *d = n->decl;
+		if (!d || d->kind != DK_STRUCT) {
+			if (d && d->kind != DK_ERROR)
+				error_at(x->a->sp, "'%s' is not a struct", d->name);
+			for (uint32_t i = 0; i < x->n; i++)
+				if (x->list[i]->a)
+					expr(c, x->list[i]->a, NULL);
+			return t_error;
+		}
+		if (x->a->kind == N_INST)
+			t = ty_expr(c, x->a);
+		else if (want && want->kind == TY_STRUCT && want->decl == d)
+			t = want;
+		else
+			t = named_type(c, n);
+		fields = d->node;
+	}
+	x->a->ty = t;
+	struct module *owner = t->decl->mod;
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct node *fi = x->list[i];
+		struct node *f = find_field(fields, fi->name);
+		for (uint32_t j = 0; j < i; j++)
+			if (x->list[j]->name == fi->name) {
+				error_at(fi->nsp, "field '%s' is given twice", fi->name);
+				break;
+			}
+		if (!f) {
+			error_at(fi->nsp, "%s has no field '%s'", tys(t), fi->name);
+			if (fi->a)
+				expr(c, fi->a, NULL);
+			continue;
+		}
+		if (owner != c->mod && !(f->flags & NF_PUB) && !et)
+			error_at(fi->nsp, "field '%s' of %s is private to module '%s'", fi->name,
+				 tys(t), owner->name);
+		struct type *ft = field_type(t, f);
+		fi->ty = ft;
+		if (fi->a)
+			expect(c, fi->a, ft);
+	}
+	for (uint32_t i = 0; i < fields->n; i++) {
+		struct node *f = fields->list[i];
+		uint32_t j = 0;
+		while (j < x->n && x->list[j]->name != f->name)
+			j++;
+		if (j == x->n && field_type(t, f)->kind != TY_OPTION)
+			error_at(x->sp, "missing field '%s' in %s", f->name, tys(t));
+	}
+	return t;
+}
+
+/* ---- member and index ---------------------------------------------------- */
+
+static struct type *member(struct tc *c, struct node *x, struct type *want)
+{
+	if (x->decl)  /* an item of a module */
+		return ident(c, x, want);
+	struct type *et = NULL;
+	struct node *v = variant_of(c, x, want, &et);
+	if (et) {
+		if (!v)
+			return t_error;
+		if (v->n)
+			error_at(x->sp, "'%s.%s' needs its payload", et->decl->name, v->name);
+		return et;
+	}
+	struct type *bt = expr(c, x->a, NULL);
+	if (bt->kind == TY_TYPE)
+		return t_error;  /* associated items of a type: with std */
+	struct type *t = strip_refs(bt);
+	switch (t->kind) {
+	case TY_STRUCT: {
+		struct node *f = find_field(t->decl->node, x->name);
+		if (!f)
+			break;
+		if (t->decl->mod != c->mod && !(f->flags & NF_PUB))
+			error_at(x->nsp, "field '%s' of %s is private to module '%s'", x->name, tys(t),
+				 t->decl->mod->name);
+		return field_type(t, f);
+	}
+	case TY_TUPLE: {
+		char *end;
+		unsigned long k = strtoul(x->name, &end, 10);
+		if (*end || k >= t->n)
+			break;
+		return t->list[k];
+	}
+	case TY_ARRAY:
+		if (!strcmp(x->name, "len"))
+			return t_usize;
+		break;
+	case TY_BITS:
+		for (uint32_t i = 0; i < t->node->n; i++)
+			if (t->node->list[i]->name == x->name)
+				return t->a;
+		break;
+	case TY_ERROR: case TY_OPAQUE: case TY_GENERIC:
+		return t_error;
+	default:
+		break;
+	}
+	error_at(x->nsp, "%s has no field '%s'", tys(t), x->name);
+	return t_error;
+}
+
+static struct type *index_expr(struct tc *c, struct node *x)
+{
+	struct type *t = strip_refs(expr(c, x->a, NULL));
+	struct type *it = strip_refs(expr(c, x->b, x->b->kind == N_RANGE ? NULL : t_usize));
+	if (t->kind == TY_ERROR || t->kind == TY_OPAQUE || t->kind == TY_GENERIC)
+		return t_error;
+	if (t->kind != TY_ARRAY) {
+		error_at(x->a->sp, "cannot index %s", tys(t));
+		return t_error;
+	}
+	if (it->kind == TY_RANGE)
+		return t_array(t->a, ARR_FROZEN, 0, NULL);
+	return t->a;
+}
+
+/* ---- control flow -------------------------------------------------------- */
+
+/* The type of two branches: one that never finishes takes the other's. */
+static struct type *join(struct tc *c, struct node *at, struct type *a, struct type *b)
+{
+	if (!a || a->kind == TY_NEVER)
+		return b;
+	if (b->kind == TY_NEVER)
+		return a;
+	if (assignable(b, a))
+		return a->kind == TY_INTLIT ? b : a;
+	if (assignable(a, b))
+		return b;
+	error_at(at->sp, "the branches have different types: %s and %s", tys(a), tys(b));
+	return t_error;
+}
+
+static void cond(struct tc *c, struct node *x)
+{
+	if (x->kind == N_LET_COND) {
+		struct type *t = expr(c, x->b, NULL);
+		bind_pattern(c, x->a, t);
+		x->ty = t_bool;
+	} else {
+		expect(c, x, t_bool);
+	}
+}
+
+static struct type *if_expr(struct tc *c, struct node *x, struct type *want)
+{
+	cond(c, x->a);
+	if (!x->c) {
+		block(c, x->b, NULL);
+		return t_unit;
+	}
+	struct type *a = expr(c, x->b, want);
+	struct type *b = expr(c, x->c, want ? want : (a->kind == TY_NEVER ||
+						     a->kind == TY_INTLIT ? NULL : a));
+	return join(c, x->c, a, b);
+}
+
+static struct type *loop_body(struct tc *c, struct node *body, int value_ok, struct loopctx *lc)
+{
+	memset(lc, 0, sizeof *lc);
+	lc->up = c->loop;
+	lc->value_ok = value_ok;
+	c->loop = lc;
+	block(c, body, NULL);
+	c->loop = lc->up;
+	return lc->brk;
+}
+
+static struct type *element_of(struct tc *c, struct node *at, struct type *t)
+{
+	struct type *s = strip_refs(t);
+	switch (s->kind) {
+	case TY_RANGE: return s->a;
+	case TY_ARRAY: return s->a;
+	case TY_ERROR: case TY_OPAQUE: case TY_GENERIC: return t_error;
+	default:
+		error_at(at->sp, "cannot iterate over %s", tys(s));
+		return t_error;
+	}
+}
+
+/* ---- patterns ------------------------------------------------------------ */
+
+/* A name a pattern binds. The right side of `a | b` reuses the left
+ * side's decl, so its node is the left IDENT. */
+static int is_binding(struct node *x)
+{
+	return x->kind == N_IDENT && x->decl && x->decl->kind == DK_LOCAL && x->decl->node &&
+	       x->decl->node->kind == N_IDENT && x->decl->node->name == x->name;
+}
+
+static int is_wild(struct tc *c, struct node *x)
+{
+	while (x->kind == N_PAREN)
+		x = x->a;
+	return (x->kind == N_IDENT && x->name == c->underscore) || is_binding(x);
+}
+
+static void bind_decl(struct decl *d, struct type *t)
+{
+	if (d)
+		d->ty = t;
+}
+
+static void bind_pattern(struct tc *c, struct node *x, struct type *t)
+{
+	if (!x)
+		return;
+	x->ty = t;
+	struct type *s = strip_refs(t);
+	switch (x->kind) {
+	case N_IDENT:
+		if (x->name == c->underscore)
+			return;
+		if (is_binding(x)) {
+			bind_decl(x->decl, t);
+			return;
+		}
+		if (x->decl && x->decl->kind == DK_BUILTIN && !strcmp(x->decl->name, "None")) {
+			if (s->kind != TY_OPTION && s->kind != TY_ERROR)
+				error_at(x->sp, "None matches an Option, not %s", tys(s));
+			return;
+		}
+		coerce(c, x, expr(c, x, s), s);
+		return;
+	case N_PAREN:
+		bind_pattern(c, x->a, t);
+		return;
+	case N_INT: case N_UNARY: case N_BYTE: case N_BOOL: case N_STRING: case N_BYTES:
+		expect(c, x, x->kind == N_STRING || x->kind == N_BYTES ? t : s);
+		return;
+	case N_RANGE:
+		if (x->a)
+			expect(c, x->a, s);
+		if (x->b)
+			expect(c, x->b, s);
+		if (!is_int(s) && s->kind != TY_ERROR)
+			error_at(x->sp, "a range pattern needs an integer, not %s", tys(s));
+		return;
+	case N_TUPLE:
+		if (s->kind == TY_ERROR) {
+			for (uint32_t i = 0; i < x->n; i++)
+				bind_pattern(c, x->list[i], t_error);
+			return;
+		}
+		if (s->kind != TY_TUPLE || s->n != x->n) {
+			error_at(x->sp, "a tuple pattern of %u elements cannot match %s", x->n, tys(s));
+			return;
+		}
+		for (uint32_t i = 0; i < x->n; i++)
+			bind_pattern(c, x->list[i], s->list[i]);
+		return;
+	case N_ARRAY: {
+		struct type *el = s->kind == TY_ARRAY ? s->a : t_error;
+		if (s->kind != TY_ARRAY && s->kind != TY_ERROR)
+			error_at(x->sp, "a slice pattern cannot match %s", tys(s));
+		for (uint32_t i = 0; i < x->n; i++) {
+			struct node *e = x->list[i];
+			if (e->kind == N_REST) {
+				e->ty = t_ref(t_array(el, ARR_FROZEN, 0, NULL), 0,
+					      t->kind == TY_REF ? t->name : sp_ram, NULL);
+				bind_decl(e->decl, e->ty);
+			} else {
+				bind_pattern(c, e, el);
+			}
+		}
+		return;
+	}
+	case N_CALL: {
+		struct node *callee = x->a;
+		struct decl *d = callee->decl;
+		if (d && d->kind == DK_BUILTIN) {
+			int some = !strcmp(d->name, "Some"), ok = !strcmp(d->name, "Ok"),
+			    err = !strcmp(d->name, "Err");
+			struct type *in = t_error;
+			if (some && s->kind == TY_OPTION)
+				in = s->a;
+			else if ((ok || err) && s->kind == TY_RESULT)
+				in = ok ? s->a : s->b;
+			else if (s->kind != TY_ERROR && (some || ok || err))
+				error_at(x->sp, "%s(...) cannot match %s", d->name, tys(s));
+			for (uint32_t i = 0; i < x->n; i++)
+				bind_pattern(c, x->list[i], in);
+			return;
+		}
+		struct type *et = NULL;
+		struct node *v = variant_of(c, callee, s, &et);
+		if (!et || !v) {
+			if (!et && !(d && d->kind == DK_ERROR))
+				error_at(callee->sp, "expected a variant in the pattern");
+			for (uint32_t i = 0; i < x->n; i++)
+				bind_pattern(c, x->list[i], t_error);
+			return;
+		}
+		if (s->kind != TY_ERROR && (s->kind != TY_ENUM || s->decl != et->decl))
+			error_at(x->sp, "%s.%s cannot match %s", et->decl->name, v->name, tys(s));
+		uint32_t k = 0;
+		for (uint32_t i = 0; i < x->n; i++) {
+			if (x->list[i]->kind == N_REST)
+				continue;
+			bind_pattern(c, x->list[i], k < v->n ? field_type(et, v->list[k]) : t_error);
+			k++;
+		}
+		if (k > v->n || (k < v->n && !(x->n && x->list[x->n - 1]->kind == N_REST)))
+			error_at(x->sp, "%s.%s has %u payload value%s, the pattern gives %u",
+				 et->decl->name, v->name, v->n, v->n == 1 ? "" : "s", k);
+		return;
+	}
+	case N_STRUCT_LIT: {
+		struct type *et = NULL, *st = NULL;
+		struct node *fields = NULL, *v = variant_of(c, x->a, s, &et);
+		if (et) {
+			st = et;
+			fields = v;
+		} else if (x->a->decl && x->a->decl->kind == DK_STRUCT) {
+			st = s->kind == TY_STRUCT && s->decl == x->a->decl ? s : named_type(c, x->a);
+			fields = x->a->decl->node;
+		}
+		if (st && s->kind != TY_ERROR && (s->kind != st->kind || s->decl != st->decl))
+			error_at(x->sp, "a %s pattern cannot match %s", tys(st), tys(s));
+		for (uint32_t i = 0; i < x->n; i++) {
+			struct node *fp = x->list[i];
+			if (fp->kind != N_FIELD_INIT)
+				continue;
+			struct node *f = fields ? find_field(fields, fp->name) : NULL;
+			struct type *ft = f ? field_type(st, f) : t_error;
+			if (fields && !f)
+				error_at(fp->nsp, "%s has no field '%s'", tys(st), fp->name);
+			if (fp->a)
+				bind_pattern(c, fp->a, ft);
+			else
+				bind_decl(fp->decl, ft);
+			fp->ty = ft;
+		}
+		return;
+	}
+	case N_MEMBER:
+		coerce(c, x, expr(c, x, s), s);
+		return;
+	case N_BINARY:  /* a | b */
+		bind_pattern(c, x->a, t);
+		bind_pattern(c, x->b, t);
+		return;
+	default:
+		return;
+	}
+}
+
+/* Can the pattern fail for a value of type t? */
+static int refutable(struct tc *c, struct node *x, struct type *t)
+{
+	struct type *s = strip_refs(t);
+	if (!x || is_wild(c, x))
+		return 0;
+	switch (x->kind) {
+	case N_PAREN:
+		return refutable(c, x->a, t);
+	case N_TUPLE:
+		for (uint32_t i = 0; i < x->n; i++)
+			if (x->list[i]->kind != N_REST &&
+			    refutable(c, x->list[i], s->kind == TY_TUPLE && i < s->n ? s->list[i] : NULL))
+				return 1;
+		return 0;
+	case N_STRUCT_LIT:
+		if (!x->a->decl || x->a->decl->kind != DK_STRUCT)
+			return 1;  /* a variant */
+		for (uint32_t i = 0; i < x->n; i++)
+			if (x->list[i]->kind == N_FIELD_INIT && x->list[i]->a &&
+			    refutable(c, x->list[i]->a, x->list[i]->ty))
+				return 1;
+		return 0;
+	case N_ARRAY: {
+		uint32_t fixed = 0;
+		int rest = 0;
+		for (uint32_t i = 0; i < x->n; i++) {
+			if (x->list[i]->kind == N_REST)
+				rest = 1;
+			else if (refutable(c, x->list[i], s->kind == TY_ARRAY ? s->a : NULL))
+				return 1;
+			else
+				fixed++;
+		}
+		if (s->kind != TY_ARRAY || s->sub != ARR_FIXED || s->decl)
+			return !(rest && fixed == 0);
+		return rest ? fixed > s->len : fixed != s->len;
+	}
+	case N_BINARY:
+		return refutable(c, x->a, t) && refutable(c, x->b, t);
+	default:
+		return 1;
+	}
+}
+
+/* ---- exhaustiveness ------------------------------------------------------ */
+
+#define MAX_PATS 512
+
+/* The cases of a type that can be listed: enum variants, Some/None,
+ * Ok/Err, true/false. Returns the count, 0 if the type has none. */
+static uint32_t ncases(struct type *s)
+{
+	switch (s->kind) {
+	case TY_ENUM: return s->decl->node->n;
+	case TY_OPTION: case TY_RESULT: case TY_BOOL: return 2;
+	default: return 0;
+	}
+}
+
+/* Which case does pattern x name (-1: none it can name)? */
+static int case_of(struct node *x, struct type *s)
+{
+	struct node *head = x->kind == N_CALL || x->kind == N_STRUCT_LIT ? x->a : x;
+	const char *name = head->kind == N_MEMBER || head->kind == N_IDENT ? head->name : NULL;
+	switch (s->kind) {
+	case TY_ENUM:
+		if (head->kind == N_MEMBER && !head->decl)
+			for (uint32_t i = 0; i < s->decl->node->n; i++)
+				if (s->decl->node->list[i]->name == name)
+					return (int)i;
+		return -1;
+	case TY_OPTION:
+		if (name && !strcmp(name, "Some") && x->kind == N_CALL)
+			return 0;
+		return name && !strcmp(name, "None") && x->kind == N_IDENT ? 1 : -1;
+	case TY_RESULT:
+		if (!name || x->kind != N_CALL)
+			return -1;
+		return !strcmp(name, "Ok") ? 0 : !strcmp(name, "Err") ? 1 : -1;
+	case TY_BOOL:
+		return x->kind == N_BOOL ? (x->op == TOK_KW_TRUE ? 0 : 1) : -1;
+	default:
+		return -1;
+	}
+}
+
+/* Payload types of case k. */
+static uint32_t case_payload(struct type *s, uint32_t k, struct type **out)
+{
+	switch (s->kind) {
+	case TY_ENUM: {
+		struct node *v = s->decl->node->list[k];
+		for (uint32_t i = 0; i < v->n && i < 16; i++)
+			out[i] = field_type(s, v->list[i]);
+		return v->n < 16 ? v->n : 16;
+	}
+	case TY_OPTION:
+		out[0] = s->a;
+		return k == 0;
+	case TY_RESULT:
+		out[0] = k == 0 ? s->a : s->b;
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* Flattens a | b into its alternatives. */
+static void alternatives(struct node *x, struct node **out, uint32_t *n)
+{
+	while (x->kind == N_PAREN)
+		x = x->a;
+	if (x->kind == N_BINARY && x->op == TOK_PIPE) {
+		alternatives(x->a, out, n);
+		alternatives(x->b, out, n);
+	} else if (*n < MAX_PATS) {
+		out[(*n)++] = x;
+	}
+}
+
+static int slice_covered(struct tc *c, struct node **pats, uint32_t n, struct type *el);
+
+/* Exhaustiveness and reachability: the usefulness algorithm over pattern
+ * matrices (Maranget, "Warnings for pattern matching"). A row is a vector
+ * of patterns, one per column, NULL for a wildcard; useful(P, q) asks
+ * whether some value matches q and no row of P. A match is exhaustive if
+ * the wildcard vector is not useful against its arms, and an arm is
+ * unreachable if it is not useful against the arms above it. Listable
+ * cases (enum variants, Some/None, Ok/Err, true/false), tuples and structs
+ * are taken apart; integers, ranges and slices are not, so a column of
+ * them is covered only by wildcards (or, for slices alone, by lengths).
+ * Where the algorithm cannot tell, it errs towards "not covered", never
+ * towards accepting a match that misses a value. */
+
+#define MX_MAXCOL 32
+#define MX_STEPS 200000
+
+struct mx {
+	struct tc *c;
+	arena *a;
+	uint32_t steps;
+	int over;   /* too large to decide: report, never accept */
+};
+
+static struct node *mx_norm(struct tc *c, struct node *x)
+{
+	while (x && x->kind == N_PAREN)
+		x = x->a;
+	return !x || is_wild(c, x) ? NULL : x;
+}
+
+/* Sub-patterns of a positional list (tuple, variant call) with an optional
+ * `..`: n slots, the elements before the rest first, after it last. */
+static void mx_positional(struct mx *M, struct node *x, uint32_t n, struct node **out)
+{
+	for (uint32_t i = 0; i < n; i++)
+		out[i] = NULL;
+	uint32_t rest = x->n;
+	for (uint32_t i = 0; i < x->n; i++)
+		if (x->list[i]->kind == N_REST)
+			rest = i;
+	for (uint32_t i = 0; i < rest && i < n; i++)
+		out[i] = mx_norm(M->c, x->list[i]);
+	uint32_t after = rest < x->n ? x->n - rest - 1 : 0;
+	for (uint32_t i = 0; i < after && i < n; i++)
+		out[n - after + i] = mx_norm(M->c, x->list[rest + 1 + i]);
+}
+
+/* Named fields `{a: p, b, ..}` into the slots of fields (by name). */
+static void mx_named(struct mx *M, struct node *x, struct node **fields, uint32_t n,
+		     struct node **out)
+{
+	for (uint32_t i = 0; i < n; i++)
+		out[i] = NULL;
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct node *fp = x->list[i];
+		if (fp->kind != N_FIELD_INIT || !fp->a)
+			continue;
+		for (uint32_t j = 0; j < n; j++)
+			if (fields[j]->name == fp->name)
+				out[j] = mx_norm(M->c, fp->a);
+	}
+}
+
+/* The constructor of a type with one (tuple, struct): its field types. */
+static uint32_t mx_fields(struct type *s, struct type **ft)
+{
+	if (s->kind == TY_TUPLE) {
+		for (uint32_t i = 0; i < s->n && i < 16; i++)
+			ft[i] = s->list[i];
+		return s->n < 16 ? s->n : 16;
+	}
+	if (s->kind == TY_STRUCT && s->decl && s->decl->node) {
+		struct node *d = s->decl->node;
+		uint32_t n = 0;
+		for (uint32_t i = 0; i < d->n && n < 16; i++)
+			if (d->list[i]->kind == N_FIELD)
+				ft[n++] = field_type(s, d->list[i]);
+		return n;
+	}
+	return 0;
+}
+
+/* Expands pattern x (of type s, case k) into np sub-patterns; 0 if x is not
+ * that constructor (a constant, a literal: the row then covers nothing). */
+static int mx_sub(struct mx *M, struct node *x, struct type *s, int k, uint32_t np,
+		  struct node **out)
+{
+	if (s->kind == TY_TUPLE) {
+		if (x->kind != N_TUPLE)
+			return 0;
+		mx_positional(M, x, np, out);
+		return 1;
+	}
+	if (s->kind == TY_STRUCT) {
+		if (x->kind != N_STRUCT_LIT || !x->a->decl || x->a->decl->kind != DK_STRUCT)
+			return 0;
+		struct node *d = s->decl->node, *fl[16];
+		uint32_t n = 0;
+		for (uint32_t i = 0; i < d->n && n < 16; i++)
+			if (d->list[i]->kind == N_FIELD)
+				fl[n++] = d->list[i];
+		mx_named(M, x, fl, n, out);
+		return 1;
+	}
+	if (case_of(x, s) != k)
+		return 0;
+	for (uint32_t i = 0; i < np; i++)
+		out[i] = NULL;
+	if (x->kind == N_CALL)
+		mx_positional(M, x, np, out);
+	else if (x->kind == N_STRUCT_LIT && s->kind == TY_ENUM)
+		mx_named(M, x, s->decl->node->list[k]->list, np, out);
+	return 1;
+}
+
+static const char *mx_join(struct mx *M, const char *a, const char *b, const char *c2)
+{
+	size_t n = strlen(a) + strlen(b) + strlen(c2) + 1;
+	char *r = arena_alloc(M->a, n);
+	snprintf(r, n, "%s%s%s", a, b, c2);
+	return r;
+}
+
+/* How a witness value of case k (with sub-witnesses w) is written. */
+static const char *mx_show(struct mx *M, struct type *s, int k, const char **w, uint32_t np)
+{
+	const char *head = "", *open = "(", *close = ")";
+	struct node *fields = NULL;
+	char buf[128];
+	switch (s->kind) {
+	case TY_ENUM: {
+		struct node *v = s->decl->node->list[k];
+		snprintf(buf, sizeof buf, "%s.%s", s->decl->name, v->name);
+		head = buf;
+		if (np && v->list[0]->name) {  /* a struct-like variant */
+			fields = v;
+			open = " { ";
+			close = " }";
+		}
+		break;
+	}
+	case TY_OPTION: head = k == 0 ? "Some" : "None"; break;
+	case TY_RESULT: head = k == 0 ? "Ok" : "Err"; break;
+	case TY_BOOL: return k == 0 ? "true" : "false";
+	case TY_STRUCT:
+		head = s->decl->name;
+		fields = s->decl->node;
+		open = " { ";
+		close = " }";
+		break;
+	default: break;
+	}
+	int all_wild = 1;
+	for (uint32_t i = 0; i < np; i++)
+		all_wild &= !strcmp(w[i], "_");
+	if (s->kind == TY_ENUM && all_wild)  /* Shape.Rect, not Shape.Rect(_, _) */
+		return mx_join(M, head, "", "");
+	const char *r = mx_join(M, head, np || s->kind == TY_TUPLE ? open : "", "");
+	int shown = 0, elided = 0;
+	for (uint32_t i = 0; i < np; i++) {
+		const char *name = NULL;
+		if (fields) {
+			name = i < fields->n ? fields->list[i]->name : NULL;
+			if (!strcmp(w[i], "_")) {
+				elided = 1;
+				continue;
+			}
+		}
+		r = mx_join(M, r, shown++ ? ", " : "", "");
+		r = name ? mx_join(M, r, name, mx_join(M, ": ", w[i], "")) : mx_join(M, r, w[i], "");
+	}
+	if (fields && elided)
+		r = mx_join(M, r, shown ? ", .." : "..", "");
+	if (np || s->kind == TY_TUPLE)
+		r = mx_join(M, r, close, "");
+	return r;
+}
+
+static int mx_useful(struct mx *M, struct node ***P, uint32_t nr, struct node **q,
+		     struct type **ty, uint32_t nc, const char ***wit);
+
+/* The rows of P (and q) specialised to constructor k of s with np fields:
+ * then useful() of the result. */
+static int mx_spec(struct mx *M, struct node ***P, uint32_t nr, struct node **q,
+		   struct type **ty, uint32_t nc, struct type *s, int k, uint32_t np,
+		   struct type **pt, const char ***wit)
+{
+	uint32_t nn = nc - 1 + np;
+	if (nn > MX_MAXCOL) {
+		M->over = 1;
+		return 1;
+	}
+	struct node ***R = arena_alloc(M->a, (nr ? nr : 1) * sizeof *R);
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < nr; i++) {
+		struct node **row = arena_alloc(M->a, (nn ? nn : 1) * sizeof *row);
+		if (P[i][0] && !mx_sub(M, P[i][0], s, k, np, row))
+			continue;
+		if (!P[i][0])
+			for (uint32_t j = 0; j < np; j++)
+				row[j] = NULL;
+		for (uint32_t j = 1; j < nc; j++)
+			row[np + j - 1] = P[i][j];
+		R[n++] = row;
+	}
+	struct node **qq = arena_alloc(M->a, (nn ? nn : 1) * sizeof *qq);
+	if (q[0])
+		mx_sub(M, q[0], s, k, np, qq);
+	else
+		for (uint32_t j = 0; j < np; j++)
+			qq[j] = NULL;
+	for (uint32_t j = 1; j < nc; j++)
+		qq[np + j - 1] = q[j];
+	struct type **tt = arena_alloc(M->a, (nn ? nn : 1) * sizeof *tt);
+	for (uint32_t j = 0; j < np; j++)
+		tt[j] = pt[j];
+	for (uint32_t j = 1; j < nc; j++)
+		tt[np + j - 1] = ty[j];
+	const char **w = NULL;
+	if (!mx_useful(M, R, n, qq, tt, nn, wit ? &w : NULL))
+		return 0;
+	if (wit) {
+		const char **out = arena_alloc(M->a, (nc ? nc : 1) * sizeof *out);
+		out[0] = mx_show(M, s, k, w, np);
+		for (uint32_t j = 1; j < nc; j++)
+			out[j] = w[np + j - 1];
+		*wit = out;
+	}
+	return 1;
+}
+
+/* The rows whose first column is a wildcard, without that column. */
+static int mx_default(struct mx *M, struct node ***P, uint32_t nr, struct node **q,
+		      struct type **ty, uint32_t nc, const char *shown, const char ***wit)
+{
+	struct node ***R = arena_alloc(M->a, (nr ? nr : 1) * sizeof *R);
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < nr; i++)
+		if (!P[i][0])
+			R[n++] = P[i] + 1;
+	const char **w = NULL;
+	if (!mx_useful(M, R, n, q + 1, ty + 1, nc - 1, wit ? &w : NULL))
+		return 0;
+	if (wit) {
+		const char **out = arena_alloc(M->a, (nc ? nc : 1) * sizeof *out);
+		out[0] = shown;
+		for (uint32_t j = 1; j < nc; j++)
+			out[j] = w[j - 1];
+		*wit = out;
+	}
+	return 1;
+}
+
+/* Rows with `a | b` in the first column become one row per alternative. */
+static struct node ***mx_expand(struct mx *M, struct node ***P, uint32_t *nr, uint32_t nc)
+{
+	uint32_t total = 0;
+	for (uint32_t i = 0; i < *nr; i++) {
+		struct node *alts[MAX_PATS];
+		uint32_t na = 0;
+		if (P[i][0])
+			alternatives(P[i][0], alts, &na);
+		total += na > 1 ? na : 1;
+	}
+	if (total == *nr)
+		return P;
+	struct node ***R = arena_alloc(M->a, total * sizeof *R);
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < *nr; i++) {
+		struct node *alts[MAX_PATS];
+		uint32_t na = 0;
+		if (P[i][0])
+			alternatives(P[i][0], alts, &na);
+		if (na <= 1) {
+			R[n++] = P[i];
+			continue;
+		}
+		for (uint32_t a = 0; a < na; a++) {
+			struct node **row = arena_alloc(M->a, nc * sizeof *row);
+			memcpy(row, P[i], nc * sizeof *row);
+			row[0] = mx_norm(M->c, alts[a]);
+			R[n++] = row;
+		}
+	}
+	*nr = n;
+	return R;
+}
+
+static int mx_same_literal(struct node *a, struct node *b)
+{
+	if (a->kind != b->kind || (a->kind != N_INT && a->kind != N_BYTE && a->kind != N_STRING &&
+				   a->kind != N_MEMBER && a->kind != N_IDENT))
+		return 0;
+	if (a->kind == N_MEMBER || a->kind == N_IDENT)
+		return a->decl && a->decl == b->decl && a->name == b->name;
+	const struct source_file *f = diag_file(a->sp.file), *g = diag_file(b->sp.file);
+	uint32_t la = a->sp.end - a->sp.start, lb = b->sp.end - b->sp.start;
+	return la == lb && !memcmp(f->text + a->sp.start, g->text + b->sp.start, la);
+}
+
+static int mx_useful(struct mx *M, struct node ***P, uint32_t nr, struct node **q,
+		     struct type **ty, uint32_t nc, const char ***wit)
+{
+	if (M->over || ++M->steps > MX_STEPS) {
+		M->over = 1;
+		return 1;
+	}
+	if (nc == 0) {
+		if (wit)
+			*wit = NULL;
+		return nr == 0;
+	}
+	P = mx_expand(M, P, &nr, nc);
+	if (q[0]) {  /* q with alternatives: useful if any alternative is */
+		struct node *alts[MAX_PATS];
+		uint32_t na = 0;
+		alternatives(q[0], alts, &na);
+		if (na > 1) {
+			struct node **qq = arena_alloc(M->a, nc * sizeof *qq);
+			memcpy(qq, q, nc * sizeof *qq);
+			for (uint32_t a = 0; a < na; a++) {
+				qq[0] = mx_norm(M->c, alts[a]);
+				if (mx_useful(M, P, nr, qq, ty, nc, wit))
+					return 1;
+			}
+			return 0;
+		}
+	}
+	struct type *s = ty[0] ? strip_refs(ty[0]) : t_error;
+	if (s->kind == TY_ERROR || s->kind == TY_NEVER)
+		return 0;   /* nothing to cover */
+	uint32_t ncs = ncases(s);
+	struct type *pt[16] = {0};
+
+	if (s->kind == TY_TUPLE || (s->kind == TY_STRUCT && s->decl && s->decl->node)) {
+		uint32_t np = mx_fields(s, pt);
+		struct node *scratch[16];
+		if (q[0] && !mx_sub(M, q[0], s, 0, np, scratch))  /* a constant */
+			return mx_default(M, P, nr, q, ty, nc, "_", wit);
+		return mx_spec(M, P, nr, q, ty, nc, s, 0, np, pt, wit);
+	}
+	if (ncs) {
+		if (q[0]) {
+			int k = case_of(q[0], s);
+			if (k < 0)  /* a constant: only wildcard rows are known to cover it */
+				return mx_default(M, P, nr, q, ty, nc, "_", wit);
+			uint32_t np = case_payload(s, (uint32_t)k, pt);
+			return mx_spec(M, P, nr, q, ty, nc, s, k, np, pt, wit);
+		}
+		/* q is a wildcard: is every case named in the first column? */
+		uint8_t named[256] = {0};
+		uint32_t nnamed = 0;
+		for (uint32_t i = 0; i < nr; i++) {
+			int k = P[i][0] ? case_of(P[i][0], s) : -1;
+			if (k >= 0 && k < 256 && !named[k]) {
+				named[k] = 1;
+				nnamed++;
+			}
+		}
+		if (nnamed == ncs || ncs > 256) {
+			for (uint32_t k = 0; k < ncs; k++) {
+				uint32_t np = case_payload(s, k, pt);
+				if (mx_spec(M, P, nr, q, ty, nc, s, (int)k, np, pt, wit))
+					return 1;
+			}
+			return 0;
+		}
+		/* Some case is never named: only the wildcard rows can cover it. */
+		uint32_t miss = 0;
+		while (named[miss])
+			miss++;
+		const char *w[16];
+		uint32_t np = case_payload(s, miss, pt);
+		for (uint32_t j = 0; j < np; j++)
+			w[j] = "_";
+		return mx_default(M, P, nr, q, ty, nc, mx_show(M, s, (int)miss, w, np), wit);
+	}
+	if (s->kind == TY_ARRAY && !q[0] && nc == 1) {
+		struct node *pats[MAX_PATS];
+		uint32_t n = 0;
+		for (uint32_t i = 0; i < nr && n < MAX_PATS; i++) {
+			if (!P[i][0])
+				return 0;
+			pats[n++] = P[i][0];
+		}
+		if (slice_covered(M->c, pats, n, s->a))
+			return 0;
+		if (wit) {
+			const char **out = arena_alloc(M->a, sizeof *out);
+			out[0] = "_";
+			*wit = out;
+		}
+		return 1;
+	}
+	if (q[0]) {  /* a literal: the rows with a wildcard or the same literal */
+		struct node ***R = arena_alloc(M->a, (nr ? nr : 1) * sizeof *R);
+		uint32_t n = 0;
+		for (uint32_t i = 0; i < nr; i++)
+			if (!P[i][0] || mx_same_literal(P[i][0], q[0]))
+				R[n++] = P[i];
+		for (uint32_t i = 0; i < n; i++)
+			R[i] = R[i] + 1;
+		return mx_useful(M, R, n, q + 1, ty + 1, nc - 1, NULL);
+	}
+	return mx_default(M, P, nr, q, ty, nc, "_", wit);
+}
+
+/* Is a value of type t matched by none of the patterns? The first missing
+ * value is written to *wit (as Mote source, "_" for "anything"). */
+static int mx_missing(struct mx *M, struct node **pats, uint32_t n, struct type *t,
+		      const char **wit)
+{
+	struct node ***P = arena_alloc(M->a, (n ? n : 1) * sizeof *P);
+	for (uint32_t i = 0; i < n; i++) {
+		P[i] = arena_alloc(M->a, sizeof **P);
+		P[i][0] = mx_norm(M->c, pats[i]);
+	}
+	struct node *q[1] = {NULL};
+	struct type *ty[1] = {t};
+	const char **w = NULL;
+	int u = mx_useful(M, P, n, q, ty, 1, &w);
+	*wit = u && w ? w[0] : "_";
+	return u;
+}
+
+/* Slices: [] and [x, ..] cover every length. lens[k]: length k covered;
+ * from: lengths from this one on are covered by a rest pattern. */
+static int slice_covered(struct tc *c, struct node **pats, uint32_t n, struct type *el)
+{
+	char lens[64] = {0};
+	uint32_t from = UINT32_MAX;
+	for (uint32_t a = 0; a < n; a++) {
+		struct node *x = pats[a];
+		if (x->kind != N_ARRAY)
+			continue;
+		uint32_t fixed = 0;
+		int rest = 0, refut = 0;
+		for (uint32_t i = 0; i < x->n; i++) {
+			if (x->list[i]->kind == N_REST)
+				rest = 1;
+			else if (refutable(c, x->list[i], el))
+				refut = 1;
+			else
+				fixed++;
+		}
+		if (refut)
+			continue;
+		if (rest && fixed < from)
+			from = fixed;
+		else if (!rest && fixed < 64)
+			lens[fixed] = 1;
+	}
+	if (from == UINT32_MAX)
+		return 0;
+	for (uint32_t k = 0; k < from && k < 64; k++)
+		if (!lens[k])
+			return 0;
+	return 1;
+}
+
+static void exhaustive(struct tc *c, struct node *m, struct type *t)
+{
+	struct type *s = strip_refs(t);
+	arena a = {0};
+	struct mx M = {c, &a, 0, 0};
+	struct node *pats[MAX_PATS];
+	uint32_t n = 0;
+	/* Each arm against the unguarded arms above it (a guard can fail). */
+	for (uint32_t i = 0; i < m->n && n < MAX_PATS && !M.over; i++) {
+		struct node *arm = m->list[i];
+		struct node ***P = arena_alloc(&a, (n ? n : 1) * sizeof *P);
+		for (uint32_t j = 0; j < n; j++) {
+			P[j] = arena_alloc(&a, sizeof **P);
+			P[j][0] = mx_norm(c, pats[j]);
+		}
+		struct node *q[1] = {mx_norm(c, arm->a)};
+		struct type *ty[1] = {t};
+		if (!mx_useful(&M, P, n, q, ty, 1, NULL) && !M.over) {
+			error_at(arm->a->sp, "this arm can never match: the arms above it cover "
+				 "every value it matches");
+			arena_free(&a);
+			return;
+		}
+		if (!arm->b)
+			pats[n++] = arm->a;
+	}
+	const char *wit = "_";
+	int miss = !M.over && mx_missing(&M, pats, n, t, &wit);
+	if (M.over)
+		error_at(m->sp, "match on %s is too large to check for missing cases; add a '_' "
+			 "arm", tys(s));
+	else if (miss && s->kind == TY_ARRAY)
+		error_at(m->sp, "match on %s does not cover every length; add a '_' arm", tys(s));
+	else if (miss && !strcmp(wit, "_"))
+		error_at(m->sp, "match on %s needs a '_' arm: its values cannot all be listed",
+			 tys(s));
+	else if (miss && ncases(s)) {
+		/* Every missing case, as before: one witness per case. */
+		char all[400] = "";
+		size_t len = 0;
+		struct type *pt[16];
+		for (uint32_t k = 0; k < ncases(s) && len < sizeof all; k++) {
+			struct node ***P = arena_alloc(&a, (n ? n : 1) * sizeof *P);
+			for (uint32_t j = 0; j < n; j++) {
+				P[j] = arena_alloc(&a, sizeof **P);
+				P[j][0] = mx_norm(c, pats[j]);
+			}
+			struct node *q[1] = {NULL};
+			struct type *ty[1] = {t};
+			const char **w = NULL;
+			uint32_t np = case_payload(s, k, pt);
+			if (mx_spec(&M, P, n, q, ty, 1, s, (int)k, np, pt, &w))
+				len += (size_t)snprintf(all + len, sizeof all - len, "%s%s",
+							len ? ", " : "", w[0]);
+		}
+		error_at(m->sp, "match on %s does not cover %s", tys(s), all);
+	} else if (miss) {
+		error_at(m->sp, "match on %s does not cover %s", tys(s), wit);
+	}
+	arena_free(&a);
+}
+
+static struct type *match_expr(struct tc *c, struct node *x, struct type *want)
+{
+	struct type *st = expr(c, x->a, NULL);
+	struct type *res = NULL;
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct node *arm = x->list[i];
+		bind_pattern(c, arm->a, st);
+		if (arm->b)
+			expect(c, arm->b, t_bool);
+		struct type *t = expr(c, arm->c, want ? want : (res && res->kind != TY_INTLIT ? res
+								 : NULL));
+		arm->ty = t;
+		res = join(c, arm->c, res, t);
+	}
+	exhaustive(c, x, st);
+	return res ? res : t_never;
+}
+
+static struct type *select_expr(struct tc *c, struct node *x, struct type *want)
+{
+	if (!c->is_async)
+		error_at(x->sp, "'select' is only allowed in an async fn");
+	struct type *res = NULL;
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct node *arm = x->list[i];
+		struct type *ft = expr(c, arm->b, NULL);
+		struct type *in = t_error;
+		if (ft->kind == TY_FUTURE || ft->kind == TY_HANDLE)
+			in = ft->a;
+		else if (ft->kind != TY_ERROR)
+			error_at(arm->b->sp, "a select arm needs a future, found %s", tys(ft));
+		bind_pattern(c, arm->a, in);
+		struct type *t = expr(c, arm->c, want);
+		res = join(c, arm->c, res, t);
+	}
+	return res ? res : t_never;
+}
+
+/* ---- statements ---------------------------------------------------------- */
+
+static void local_binding(struct tc *c, struct node *x)
+{
+	struct type *t = x->b ? ty_expr(c, x->b) : NULL;
+	if (x->d && x->op != TOK_KW_STATIC && x->op != TOK_KW_CONST)
+		error_at(x->d->sp, "'in %s' places statics and constants; a local lives on the "
+			 "stack", x->d->name);
+	struct type *v = x->c ? expr(c, x->c, t) : t;
+	if (t && x->c)
+		coerce(c, x->c, v, t);
+	if (!t)
+		t = v ? v : t_error;
+	if (x->c && x->c->kind == N_UNDEFINED && !x->b)
+		t = t_error;
+	if (x->op == TOK_KW_VAR && t->kind == TY_INTLIT && x->a->kind == N_IDENT)
+		error_at(x->a->sp, "'%s' needs a type: an integer literal has no width; write "
+			 "'var %s: u8 = ...'", x->a->name, x->a->name);
+	if (refutable(c, x->a, t))
+		error_at(x->a->sp, "this pattern can fail; use 'if let' or 'match'");
+	bind_pattern(c, x->a, t);
+	int mut = x->op == TOK_KW_VAR || (x->op == TOK_KW_STATIC && (x->flags & NF_VAR));
+	if (is_binding(x->a))
+		x->a->decl->mut = mut;
+	x->ty = t_unit;
+}
+
+static void assign(struct tc *c, struct node *x)
+{
+	struct type *tt = expr(c, x->a, NULL);
+	int op = compound_op(x->op);
+	if (op) {
+		struct type *t = operands(c, x, x->a, x->b, NULL, op);
+		arith_ok(x, t, op);
+		check_writable(c, x->a, "assign to");
+		return;
+	}
+	/* r = v for r: &mut T rebinds r when v is a reference, and stores
+	 * through it when v is a T. */
+	if (tt->kind == TY_REF && !tt->b) {
+		struct type *v = expr(c, x->b, tt);
+		if (assignable(v, tt) && v->kind == TY_REF) {
+			check_writable(c, x->a, "assign to");
+			return;
+		}
+		if (!(tt->sub & REF_MUT)) {
+			coerce(c, x->b, v, tt);
+			check_writable(c, x->a, "assign to");
+			return;
+		}
+		if (tt->name == sp_flash || tt->name == sp_eeprom) {
+			error_at(x->a->sp, tt->name == sp_flash
+				 ? "cannot assign through a &flash reference: flash is read-only"
+				 : "cannot assign through a &eeprom reference; write EEPROM with "
+				   "eeprom.write");
+			return;
+		}
+		coerce(c, x->b, v, tt->a);
+		return;
+	}
+	expect(c, x->b, tt);
+	check_writable(c, x->a, "assign to");
+}
+
+static int is_value_stmt(struct node *s)
+{
+	return s->kind != N_BINDING && s->kind != N_ASSIGN && s->kind != N_WHILE &&
+	       s->kind != N_FOR && s->kind != N_OPAQUE;
+}
+
+static struct type *block(struct tc *c, struct node *x, struct type *want)
+{
+	if (!x)
+		return t_unit;
+	if (x->kind != N_BLOCK)
+		return expr(c, x, want);
+	int diverged = 0;
+	struct type *t = t_unit;
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct node *s = x->list[i];
+		if (i + 1 == x->n && is_value_stmt(s)) {
+			t = want ? expect(c, s, want) : expr(c, s, NULL);
+			break;
+		}
+		struct type *st = expr(c, s, NULL);
+		if (st->kind == TY_NEVER)
+			diverged = 1;
+	}
+	t = diverged ? t_never : t;
+	x->ty = t;
+	return t;
+}
+
+/* ---- expressions --------------------------------------------------------- */
+
+static struct type *expr1(struct tc *c, struct node *x, struct type *want)
+{
+	struct loopctx lc;
+	struct type *t;
+	switch (x->kind) {
+	case N_INT:
+		if (want && (want->kind == TY_INT || has_int_bound(want)))
+			return coerce(c, x, t_intlit, want) ? want : t_error;
+		return t_intlit;
+	case N_DECIMAL:
+		if (want && want->kind == TY_FLOAT)
+			return want;
+		error_at(x->sp, "a decimal literal needs a unit or a float type, as in 3.3.v()");
+		return t_error;
+	case N_STRING: case N_BYTES:
+		return string(c, x, want);
+	case N_BYTE:
+		return t_u8;
+	case N_BOOL:
+		return t_bool;
+	case N_UNDEFINED:
+		if (want)
+			return want;
+		error_at(x->sp, "'undefined' needs a type: write 'var x: T = undefined'");
+		return t_error;
+	case N_IDENT:
+		return ident(c, x, want);
+	case N_SELF:
+		return t_error;
+	case N_PAREN:
+		return expr(c, x->a, want);
+	case N_TUPLE: {
+		struct type *el[16];
+		uint32_t n = x->n < 16 ? x->n : 16;
+		for (uint32_t i = 0; i < n; i++)
+			el[i] = expr(c, x->list[i],
+				     want && want->kind == TY_TUPLE && i < want->n ? want->list[i] : NULL);
+		return t_tuple(el, n);
+	}
+	case N_ARRAY:
+		return array_lit(c, x, want);
+	case N_ARRAY_REPEAT: {
+		struct type *arr = want && want->kind == TY_ARRAY ? want : NULL;
+		struct type *el = expr(c, x->a, arr ? arr->a : NULL);
+		int64_t n = 0;
+		if (const_int(c, x->b, &n, NULL) != 0 || n < 0) {
+			expr(c, x->b, t_usize);
+			if (arr)
+				return arr;
+			error_at(x->b->sp, "the repeat count must be a constant");
+			return t_error;
+		}
+		x->b->ty = t_usize;
+		if (arr && arr->sub == ARR_FIXED && !arr->decl && arr->len != (uint32_t)n)
+			error_at(x->sp, "the array has %lld elements but %s needs %u", (long long)n,
+				 tys(arr), arr->len);
+		return arr ? arr : t_array(el, ARR_FIXED, (uint32_t)n, NULL);
+	}
+	case N_STRUCT_LIT:
+		return struct_lit(c, x, want);
+	case N_BINARY:
+		return binary(c, x, want);
+	case N_UNARY:
+		return unary(c, x, want);
+	case N_CAST:
+		return cast(c, x);
+	case N_RANGE: {
+		struct type *e = NULL;
+		if (x->a)
+			e = strip_refs(expr(c, x->a, NULL));
+		if (x->b) {
+			struct type *h = strip_refs(expr(c, x->b, e && e->kind != TY_INTLIT ? e : NULL));
+			e = e ? join(c, x, e, h) : h;
+		}
+		if (e && !is_int(e) && e->kind != TY_ERROR && !has_int_bound(e))
+			error_at(x->sp, "a range needs integers, not %s", tys(e));
+		return t_wrap(TY_RANGE, e ? e : t_error);
+	}
+	case N_TRY: {
+		t = expr(c, x->a, NULL);
+		struct type *ret = c->ret;
+		if (t->kind == TY_ERROR)
+			return t_error;
+		if (t->kind == TY_OPTION) {
+			error_at(x->sp, "'?' applies to a Result; turn the Option into one with "
+				 ".ok_or(e)");
+			return t->a;
+		}
+		if (t->kind != TY_RESULT) {
+			error_at(x->sp, "'?' applies to a Result, not %s", tys(t));
+			return t_error;
+		}
+		if (!ret || (ret->kind != TY_RESULT && ret->kind != TY_ERROR))
+			error_at(x->sp, "'?' returns early with the error, but the enclosing function "
+				 "returns %s, not a Result", ret ? tys(ret) : "no value");
+		else if (ret->kind == TY_RESULT && !ty_match(ret->b, t->b))
+			error_at(x->sp, "'?' would return the error %s, but the function returns %s",
+				 tys(t->b), tys(ret));
+		return t->a;
+	}
+	case N_CALL:
+		return call(c, x, want);
+	case N_MEMBER:
+		return member(c, x, want);
+	case N_INDEX:
+		return index_expr(c, x);
+	case N_INST: {  /* f<T> as a value: explicit generic arguments */
+		t = expr(c, x->a, NULL);
+		struct decl *d = x->a->decl;
+		if (t->kind == TY_FN && d && d->kind == DK_FN && d->node->a) {
+			struct type *ga[16];
+			uint32_t n = x->n < 16 ? x->n : 16;
+			for (uint32_t i = 0; i < n; i++)
+				ga[i] = ty_expr(c, x->list[i]);
+			if (n != d->node->a->n) {
+				error_at(x->sp, "'%s' takes %u type argument%s, found %u", d->name,
+					 d->node->a->n, d->node->a->n == 1 ? "" : "s", n);
+				return t_error;
+			}
+			return subst(t, d->node->a, ga, n);
+		}
+		return t_error;
+	}
+	case N_BLOCK:
+		return block(c, x, want);
+	case N_BINDING:
+		local_binding(c, x);
+		return t_unit;
+	case N_ASSIGN:
+		assign(c, x);
+		return t_unit;
+	case N_RETURN:
+		if (x->b) {
+			error_at(x->sp, "'return ... from' is not in Phase 1; return a Result and use '?'");
+			return t_never;
+		}
+		if (x->a) {
+			if (c->ret)
+				expect(c, x->a, c->ret);
+			else
+				expr(c, x->a, NULL);
+		} else if (c->ret && c->ret->kind != TY_UNIT && c->ret->kind != TY_ERROR) {
+			error_at(x->sp, "'return' needs a value of type %s", tys(c->ret));
+		}
+		return t_never;
+	case N_BREAK:
+		if (!c->loop) {
+			error_at(x->sp, "'break' outside a loop");
+			return t_never;
+		}
+		c->loop->breaks = 1;
+		if (x->a) {
+			if (!c->loop->value_ok) {
+				error_at(x->sp, "only 'loop' can break with a value");
+				expr(c, x->a, NULL);
+			} else {
+				t = expr(c, x->a, c->loop->brk);
+				c->loop->brk = c->loop->brk ? join(c, x->a, c->loop->brk, t) : t;
+			}
+		} else if (c->loop->value_ok) {
+			c->loop->brk = c->loop->brk ? join(c, x, c->loop->brk, t_unit) : t_unit;
+		}
+		return t_never;
+	case N_CONTINUE:
+		if (!c->loop)
+			error_at(x->sp, "'continue' outside a loop");
+		return t_never;
+	case N_IF:
+		return if_expr(c, x, want);
+	case N_WHILE:
+		cond(c, x->a);
+		loop_body(c, x->b, 0, &lc);
+		return t_unit;
+	case N_FOR: {
+		struct type *it = expr(c, x->b, NULL);
+		bind_pattern(c, x->a, element_of(c, x->b, it));
+		loop_body(c, x->c, 0, &lc);
+		return t_unit;
+	}
+	case N_LOOP:
+		t = loop_body(c, x->a, 1, &lc);
+		return lc.breaks ? (t ? t : t_unit) : t_never;
+	case N_MATCH:
+		return match_expr(c, x, want);
+	case N_SELECT:
+		return select_expr(c, x, want);
+	case N_SPAWN: {
+		t = expr(c, x->a, NULL);
+		if (t->kind == TY_FUTURE)
+			return t_wrap(TY_HANDLE, t->a);
+		if (t->kind != TY_ERROR) {
+			struct node *cal = x->a->kind == N_CALL ? x->a->a : x->a;
+			const char *nm = cal->kind == N_IDENT || cal->kind == N_MEMBER ? cal->name : NULL;
+			if (nm)
+				error_at(x->sp, "spawn needs a call of an async fn; '%s' is not async", nm);
+			else
+				error_at(x->sp, "spawn needs a call of an async fn");
+		}
+		return t_error;
+	}
+	case N_LET_COND:
+		cond(c, x);
+		return t_bool;
+	case N_OPAQUE:
+		return t_unit;
+	case N_NAMED_ARG:
+		expr(c, x->a, NULL);
+		return t_error;
+	case N_TRAILING:
+		trailing(c, x, NULL);
+		return t_error;
+	default:
+		return t_error;
+	}
+}
+
+static struct type *expr(struct tc *c, struct node *x, struct type *want)
+{
+	if (!x)
+		return t_unit;
+	if (want && want->kind == TY_ERROR)
+		want = NULL;
+	struct type *t = expr1(c, x, want);
+	if (!t)
+		t = t_error;
+	x->ty = t;
+	return t;
+}
+
+/* ---- entry points -------------------------------------------------------- */
+
+static void init_spaces(struct tc *c)
+{
+	sp_ram = iname(c, "ram");
+	sp_flash = iname(c, "flash");
+	sp_eeprom = iname(c, "eeprom");
+}
+
+struct type *check_init(struct tc *c, struct node *init, struct type *want)
+{
+	init_spaces(c);
+	return expect(c, init, want);
+}
+
+/* A function that returns `type` is a type function, evaluated by the
+ * comptime interpreter; its body is a type expression. */
+static int is_type_fn(struct node *fn)
+{
+	return fn->b && fn->b->kind == N_IDENT && !strcmp(fn->b->name, "type");
+}
+
+void check_fn_body(struct tc *c, struct node *fn)
+{
+	init_spaces(c);
+	if (is_type_fn(fn))
+		return;
+	struct type *ft = fn->decl ? decl_type(c, fn->decl) : fn->ty;
+	if (!ft || ft->kind != TY_FN)
+		return;
+	int before = diag_error_count();
+	c->fn = fn;
+	c->ret = ft->a;
+	c->is_async = (fn->flags & NF_ASYNC) != 0;
+	c->loop = NULL;
+	struct node *body = fn->c;
+	struct type *ret = ft->a;
+	struct type *t;
+	int tail = body->n && is_value_stmt(body->list[body->n - 1]);
+	if (ret->kind == TY_NEVER) {
+		t = block(c, body, NULL);
+		if (t->kind != TY_NEVER && t->kind != TY_ERROR)
+			error_at(fn->nsp, "function '%s' is declared '-> never' but its body can "
+				 "finish; end it with a loop", fn->name);
+	} else if (ret->kind == TY_UNIT || ret->kind == TY_ERROR) {
+		block(c, body, NULL);
+	} else {
+		t = block(c, body, tail ? ret : NULL);
+		if (!tail && t->kind != TY_NEVER)
+			error_at(fn->nsp, "function '%s' returns %s but its body ends without a value",
+				 fn->name, tys(ret));
+	}
+	c->fn = NULL;
+	c->ret = NULL;
+	c->is_async = 0;
+	if (diag_error_count() == before)
+		reg_check_fn(c, fn);
+	if (diag_error_count() == before)
+		affine_check_fn(fn);
+}

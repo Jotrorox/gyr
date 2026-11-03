@@ -1,0 +1,6 @@
+--- stderr
+err_layout_wire_ref.mt:3:20: error: layout wire cannot hold a plain reference; use a relative link such as &<u16> T
+   3 | struct W wire { p: &u8 }
+     |                    ^~~
+1 error generated.
+--- exit 1

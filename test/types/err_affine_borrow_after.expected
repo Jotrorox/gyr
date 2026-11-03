@@ -1,0 +1,6 @@
+--- stderr
+err_affine_borrow_after.mt:14:19: error: 'f' is used after it was consumed
+  14 |     let n = size(&f)
+     |                   ^
+1 error generated.
+--- exit 1

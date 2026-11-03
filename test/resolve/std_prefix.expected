@@ -1,0 +1,3 @@
+const ONE: u16 = 4129
+const SAME: bool = true
+--- exit 0

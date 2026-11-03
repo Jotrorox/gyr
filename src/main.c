@@ -41,13 +41,20 @@ static const char usage_text[] =
 	"\n"
 	"compiler internals:\n"
 	"  lex      print the token stream\n"
-	"  parse    print the syntax tree\n"
+	"  parse    parse and print the source back (--ast: the tree)\n"
 	"  ir       print the intermediate representation\n"
 	"\n"
 	"options:\n"
 	"  --target NAME   target device (e.g. attiny85)\n"
 	"  --host NAME     target host (e.g. linux-x86_64)\n"
 	"  -o FILE         output file\n"
+	"  --std DIR       standard library root (default: $MOTE_STD, else\n"
+	"                  the std/ beside or above the mote binary)\n"
+	"  --ast           parse: print the syntax tree instead of source\n"
+	"  --layout        check: print struct and enum layouts\n"
+	"  --roots         check: print root summaries and instances\n"
+	"  --comptime      check: print every constant and comptime value\n"
+	"  --manifest      check: print the target's device table\n"
 	"  -h, --help      show this help\n"
 	"  --version       show version\n";
 
@@ -81,16 +88,29 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				printf("mote %s (%s)\n", MOTE_VERSION, MOTE_REV);
 				return EXIT_OK;
 			} else if (strcmp(a, "--target") == 0 || strcmp(a, "--host") == 0 ||
-				   strcmp(a, "-o") == 0) {
+				   strcmp(a, "--std") == 0 || strcmp(a, "-o") == 0) {
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);
 				const char **dst = a[1] == 'o' ? &o->output
-					: a[2] == 't' ? &o->target : &o->host;
+					: a[2] == 't' ? &o->target
+					: a[2] == 's' ? &o->std : &o->host;
 				*dst = argv[++i];
+			} else if (strcmp(a, "--ast") == 0) {
+				o->ast = 1;
+			} else if (strcmp(a, "--layout") == 0) {
+				o->layout = 1;
+			} else if (strcmp(a, "--roots") == 0) {
+				o->roots = 1;
+			} else if (strcmp(a, "--comptime") == 0) {
+				o->comptime = 1;
+			} else if (strcmp(a, "--manifest") == 0) {
+				o->manifest = 1;
 			} else if (strncmp(a, "--target=", 9) == 0) {
 				o->target = a + 9;
 			} else if (strncmp(a, "--host=", 7) == 0) {
 				o->host = a + 7;
+			} else if (strncmp(a, "--std=", 6) == 0) {
+				o->std = a + 6;
 			} else {
 				return bad_usage("unknown option", a);
 			}
@@ -115,6 +135,7 @@ static int parse_args(int argc, char **argv, struct opts *o)
 int main(int argc, char **argv)
 {
 	struct opts o = {0};
+	o.argv0 = argv[0];
 	int rc = parse_args(argc, argv, &o);
 	if (rc >= 0)
 		return rc;

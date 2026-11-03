@@ -1,0 +1,6 @@
+--- stderr
+err_return_temporary.mt:9:5: error: cannot return a reference to a temporary from 'bad': it ends when 'bad' returns
+   9 |     &make()
+     |     ^~~~~~~
+1 error generated.
+--- exit 1

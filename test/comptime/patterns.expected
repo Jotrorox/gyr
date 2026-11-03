@@ -1,0 +1,12 @@
+const CLASSES: [u8; 3] = [10, 20, 30]
+const HT: [u16; 3] = [0, 7, 104]
+const AREAS: [u16; 3] = [0, 12, 12]
+const DIGITS: u16 = 15
+const COUNTDOWN: u16 = 26
+const COUNTED: u16 = 42
+const TUPLE: (u8, u8) = (1, 9)
+const OPTS: [u8; 4] = [4, 5, 7, 1]
+const FULL: u8 = 2
+const SHAPE: Shape = Shape.Rect(5, 6)
+const ESCAPED: [u8; 6] = "\t\nAB\\\""
+--- exit 0

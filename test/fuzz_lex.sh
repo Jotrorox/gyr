@@ -1,0 +1,238 @@
+#!/bin/sh
+# Fuzzes `mote lex` (or `mote $CMD`, e.g. CMD=parse) for a fixed time with
+# random bytes and random mutations of the .mt files under test/, under ASan
+# and UBSan. Fails on any crash, sanitizer report or hang. A failing input
+# is kept in $BUILD/fuzz-failures/. POSIX sh; random numbers come from
+# /dev/urandom through od.
+#
+# usage: test/fuzz_lex.sh [seconds]          (default 60)
+# env:   BUILD=dir   sanitizer build dir (default build-asan; built with DEBUG=1 ./build.sh)
+#        MOTE=path   use this binary instead (must be built with -fsanitize=address)
+#        HANG=secs   per-input time limit (default 10)
+#        CMD=name    subcommand to fuzz (default lex)
+
+set -u
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+secs=${1:-60}
+hang=${HANG:-10}
+cmd=${CMD:-lex}
+build=${BUILD:-$root/build-asan}
+
+if [ -z "${MOTE:-}" ]; then
+	DEBUG=1 OUT=$build "$root/build.sh" || exit 2
+	MOTE=$build/mote
+fi
+if ! nm "$MOTE" 2>/dev/null | grep -q asan_init; then
+	echo "fuzz_lex: $MOTE is not built with AddressSanitizer" >&2
+	exit 2
+fi
+
+# Distinct exit codes so a sanitizer report is never mistaken for
+# "the input had errors" (exit 1).
+export ASAN_OPTIONS=detect_leaks=0:exitcode=86:abort_on_error=0
+export UBSAN_OPTIONS=halt_on_error=1:exitcode=87:print_stacktrace=1
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/fuzz_lex.XXXXXX") || exit 2
+trap 'rm -rf "$work"' EXIT
+failures=$build/fuzz-failures
+
+find "$root/test" -name '*.mt' | LC_ALL=C sort >"$work/seeds"
+nseeds=$(wc -l <"$work/seeds" | tr -d ' ')
+if [ "$nseeds" -eq 0 ]; then
+	echo "fuzz_lex: no seed files under test/" >&2
+	exit 2
+fi
+
+# Fragments the lexer cares about, so mutations hit its edge cases. One
+# printf format per line: \n, \ooo and %% are escapes, trailing spaces count.
+cat >"$work/dict" <<'EOF'
+"
+'
+\\
+b'
+b"
+\\x
+\\u{
+}
+0x
+0b
+_
+.
+..
+>..
+>..<
++%%=
++?
+?&
+&<
+//
+\n
+\r
+\t
+9
+18446744073709551616
+1.5
+\303\251
+\303
+\377
+\000
+dyn
+fn
+#[
+@
+`
+$
+(
+)
+[
+]
+{
+<
+>
+>>
+,
+=>
+=
+?
+let
+if
+match
+spawn
+await
+core
+program
+struct
+&mut
+&<u8 in pool>
+EOF
+ndict=$(wc -l <"$work/dict" | tr -d ' ')
+
+# rnd N: sets R to a random number in [0, N). Numbers are drawn from a pool
+# refilled 256 at a time, so this runs in the current shell: never call it
+# inside $(...), whose changes to the pool would be lost.
+pool=
+rnd() {
+	if [ -z "$pool" ]; then
+		pool=$(od -An -tu4 -N1024 /dev/urandom | tr -s ' \n' '  ')
+		pool=${pool# }
+	fi
+	R=${pool%% *}
+	pool=${pool#"$R"}
+	pool=${pool# }
+	R=$((R % $1))
+}
+
+size() { wc -c <"$1" | tr -d ' '; }
+line() { sed -n "$1p" "$2"; }  # line N of file
+
+# head -c that accepts 0 (BSD head does not).
+take() {
+	if [ $# -gt 1 ]; then
+		[ "$1" -gt 0 ] && head -c "$1" "$2"
+	elif [ "$1" -gt 0 ]; then
+		head -c "$1"
+	else
+		cat >/dev/null
+	fi
+	return 0
+}
+
+# Writes a random chunk to stdout: raw bytes, a dictionary entry, a repeated
+# dictionary entry, or a slice of a seed.
+chunk() {
+	rnd 4
+	case $R in
+	0) rnd 16; take $((R + 1)) /dev/urandom ;;
+	1) rnd "$ndict"
+	   # shellcheck disable=SC2059
+	   printf "$(line $((R + 1)) "$work/dict")" ;;
+	2) rnd "$ndict"; ch_d=$(line $((R + 1)) "$work/dict")
+	   rnd 200; ch_k=$((R + 1))
+	   while [ "$ch_k" -gt 0 ]; do
+		# shellcheck disable=SC2059
+		printf "$ch_d"
+		ch_k=$((ch_k - 1))
+	   done ;;
+	3) rnd "$nseeds"; ch_s=$(line $((R + 1)) "$work/seeds")
+	   ch_n=$(size "$ch_s"); [ "$ch_n" -gt 0 ] || ch_n=1
+	   rnd "$ch_n"; ch_from=$((R + 1))
+	   rnd 64
+	   tail -c +"$ch_from" "$ch_s" | take $((R + 1)) ;;
+	esac
+}
+
+mutate() {  # mutate in out
+	cp "$1" "$work/m"
+	rnd 4
+	mu_k=$((R + 1))
+	while [ "$mu_k" -gt 0 ]; do
+		mu_n=$(size "$work/m")
+		rnd $((mu_n + 1)); mu_pos=$R
+		rnd 4
+		case $R in
+		0|1) { take "$mu_pos" "$work/m"; chunk; tail -c +$((mu_pos + 1)) "$work/m"; } >"$work/m2" ;;
+		2) rnd 32; { take "$mu_pos" "$work/m"; tail -c +$((mu_pos + R + 2)) "$work/m"; } >"$work/m2" ;;
+		3) take "$mu_pos" "$work/m" >"$work/m2" ;;
+		esac
+		mv "$work/m2" "$work/m"
+		mu_k=$((mu_k - 1))
+	done
+	mv "$work/m" "$2"
+}
+
+# Runs mote on the file with a watchdog that kills it after $hang seconds.
+# Returns 0 if it finished without a crash or sanitizer report.
+run_one() {
+	rm -f "$work/hung"
+	"$MOTE" "$cmd" "$1" >/dev/null 2>"$work/err" </dev/null &
+	ro_pid=$!
+	(
+		trap 'kill "$ro_sleep" 2>/dev/null; exit 0' TERM
+		sleep "$hang" &
+		ro_sleep=$!
+		wait "$ro_sleep"
+		: >"$work/hung"
+		kill -9 "$ro_pid" 2>/dev/null
+	) &
+	ro_dog=$!
+	wait "$ro_pid"
+	ro_rc=$?
+	kill "$ro_dog" 2>/dev/null
+	wait "$ro_dog" 2>/dev/null
+	if [ ! -f "$work/hung" ] && [ "$ro_rc" -le 1 ] &&
+	   ! LC_ALL=C grep -q -E 'Sanitizer|runtime error' "$work/err"; then
+		return 0
+	fi
+	mkdir -p "$failures"
+	rnd 100000
+	ro_keep=$failures/$(date +%Y%m%d-%H%M%S)-$R.mt
+	cp "$1" "$ro_keep"
+	if [ -f "$work/hung" ]; then
+		echo "fuzz_lex: HANG (> ${hang}s) on $ro_keep"
+	else
+		echo "fuzz_lex: CRASH (exit $ro_rc) on $ro_keep"
+		if LC_ALL=C grep -q -E 'Sanitizer|runtime error' "$work/err"; then
+			LC_ALL=C awk '/Sanitizer|runtime error/ { on = 1 } on' "$work/err" | head -n 40
+		else
+			tail -n 20 "$work/err"
+		fi
+	fi
+	return 1
+}
+
+end=$(( $(date +%s) + secs ))
+runs=0
+while [ "$(date +%s)" -lt "$end" ]; do
+	rnd 3
+	if [ "$R" -eq 0 ]; then
+		rnd 4096
+		take "$R" /dev/urandom >"$work/in.mt"
+	else
+		rnd "$nseeds"
+		mutate "$(line $((R + 1)) "$work/seeds")" "$work/in.mt"
+	fi
+	run_one "$work/in.mt" || exit 1
+	runs=$((runs + 1))
+done
+echo "fuzz_lex: $cmd: $runs inputs in ${secs}s, no crashes or hangs"

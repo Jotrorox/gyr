@@ -1,0 +1,6 @@
+--- stderr
+err_array_elem_type.mt:4:26: error: expected u8, found bool
+   4 |     let a: [u8; 2] = [1, true]
+     |                          ^~~~
+1 error generated.
+--- exit 1

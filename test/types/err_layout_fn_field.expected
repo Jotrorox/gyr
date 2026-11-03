@@ -1,0 +1,6 @@
+--- stderr
+err_layout_fn_field.mt:3:15: error: a function value cannot be stored; field 'f' has type fn(u8) -> u8
+   3 | struct S { f: fn(u8) -> u8 }
+     |               ^~~~~~~~~~~~
+1 error generated.
+--- exit 1

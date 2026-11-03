@@ -1,0 +1,36 @@
+--- stderr
+unresolved.mt:6:5: error: cannot find module 'nosuch' in the project or the standard library
+   6 | use nosuch
+     |     ^~~~~~
+unresolved.mt:8:5: error: cannot find module 'sensor.deep' in the project or the standard library
+   8 | use sensor.deep.item
+     |     ^~~~~~~~~~~
+unresolved.mt:10:12: error: module 'sensor' has no item 'missing'
+  10 | use sensor.missing
+     |            ^~~~~~~
+unresolved.mt:14:17: error: 'y' is not defined
+  14 |     let a = x + y
+     |                 ^
+unresolved.mt:16:12: error: 'Celsius' is not defined
+  16 |     let t: Celsius = 0
+     |            ^~~~~~~
+unresolved.mt:19:9: error: 'Nothing' is not defined
+  19 |         Nothing => 0,
+     |         ^~~~~~~
+unresolved.mt:23:12: error: module 'sensor' has no item 'reed'
+  23 |     sensor.reed()
+     |            ^~~~
+unresolved.mt:30:5: error: 'inner' is not defined
+  30 |     inner
+     |     ^~~~~
+unresolved.mt:36:13: error: 'z' is not defined
+  36 |     let z = z + 1
+     |             ^
+unresolved.mt:40:5: error: 'v' is not defined
+  40 |     v
+     |     ^
+unresolved.mt:43:5: error: 'x' is not defined
+  43 |     x
+     |     ^
+11 errors generated.
+--- exit 1

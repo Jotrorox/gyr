@@ -1,0 +1,8 @@
+fn inner(p)
+  returns p
+  instance (p: Pa)
+fn outer(p)
+  returns p
+  instance (p: L0a)
+fn main()
+--- exit 0

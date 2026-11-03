@@ -1,0 +1,15 @@
+--- stderr
+attributes.mt:9:3: error: unknown attribute 'inline'; known attributes are bench, checkfree, claim, dispatch, executor, isr, isr_safe, pool, ram, recursive, secure, test, thread and trap
+   9 | #[inline]
+     |   ^~~~~~
+attributes.mt:14:3: error: unknown attribute 'thraed'; known attributes are bench, checkfree, claim, dispatch, executor, isr, isr_safe, pool, ram, recursive, secure, test, thread and trap
+  14 | #[thraed]
+     |   ^~~~~~
+attributes.mt:19:7: error: unknown attribute 'deprecated'; known attributes are bench, checkfree, claim, dispatch, executor, isr, isr_safe, pool, ram, recursive, secure, test, thread and trap
+  19 |     #[deprecated]
+     |       ^~~~~~~~~~
+attributes.mt:24:3: error: unknown attribute 'section'; known attributes are bench, checkfree, claim, dispatch, executor, isr, isr_safe, pool, ram, recursive, secure, test, thread and trap
+  24 | #[section(".noinit")]
+     |   ^~~~~~~
+4 errors generated.
+--- exit 1

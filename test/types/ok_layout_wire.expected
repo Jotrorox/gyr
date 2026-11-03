@@ -1,0 +1,6 @@
+struct Header wire: variable size, align 1
+    0  magic: u16be
+    2  len: u8
+    3  body: [u8]
+    ?  crc: u8
+--- exit 0

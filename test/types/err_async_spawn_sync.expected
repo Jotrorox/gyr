@@ -1,0 +1,6 @@
+--- stderr
+err_async_spawn_sync.mt:5:5: error: spawn needs a call of an async fn; 'work' is not async
+   5 |     spawn work()
+     |     ^~~~~~~~~~~~
+1 error generated.
+--- exit 1

@@ -1,0 +1,4 @@
+fn entry()
+  returns TABLE
+fn main()
+--- exit 0

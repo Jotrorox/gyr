@@ -1,0 +1,21 @@
+--- stderr
+private.mt:6:12: error: 'secret' is private to module 'sensor'; mark it 'pub' to use it here
+   6 | use sensor.secret
+     |            ^~~~~~
+sensor/calib.mt:10:4: note: 'secret' is defined here
+  10 | fn secret() -> u8 { 42 }
+     |    ^~~~~~
+private.mt:12:20: error: 'sample' is private to module 'sensor'; mark it 'pub' to use it here
+  12 |     let s = sensor.sample()
+     |                    ^~~~~~
+sensor/sensor.mt:12:4: note: 'sample' is defined here
+  12 | fn sample() -> u16 { OFFSET as u16 }
+     |    ^~~~~~
+private.mt:14:51: error: 'OFFSET' is private to module 'sensor'; mark it 'pub' to use it here
+  14 |     let o: sensor.Reading = Reading { raw: sensor.OFFSET, celsius: 0 }
+     |                                                   ^~~~~~
+sensor/calib.mt:8:7: note: 'OFFSET' is defined here
+   8 | const OFFSET: i16 = 273
+     |       ^~~~~~
+3 errors generated.
+--- exit 1

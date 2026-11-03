@@ -1,0 +1,6 @@
+--- stderr
+err_affine_loop.mt:12:9: error: 'f' is consumed inside a loop, so the next iteration would use it again
+  12 |     let f = open()
+     |         ^
+1 error generated.
+--- exit 1

@@ -1,0 +1,6 @@
+--- stderr
+err_space_mut_flash.mt:3:9: error: flash is read-only, so '&mut flash' cannot exist
+   3 | fn f(x: &mut flash u8) {}
+     |         ^~~~~~~~~~~~~
+1 error generated.
+--- exit 1

@@ -1,0 +1,6 @@
+--- stderr
+err_layout_wire_usize.mt:3:20: error: field 'n' has type usize, whose size depends on the target; layout wire does not allow it
+   3 | struct W wire { n: usize }
+     |                    ^~~~~
+1 error generated.
+--- exit 1

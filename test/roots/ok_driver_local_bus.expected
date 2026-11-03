@@ -1,0 +1,7 @@
+fn driver(bus)
+  returns bus
+  instance (bus: L0a)
+fn read(d)
+  instance (d: L0a)
+fn main()
+--- exit 0

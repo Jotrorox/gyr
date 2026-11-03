@@ -1,0 +1,9 @@
+--- stderr
+err_fn_value_param.mt:12:9: error: the call of 'apply' stores a reference to local 'y' in local 'slot', which outlives it
+  12 |         apply(keep, &mut slot, &y)
+     |         ^~~~~~~~~~~~~~~~~~~~~~~~~~
+err_fn_value_param.mt:5:57: note: stored here
+   5 | fn apply(f: fn(&mut ?&u8, &u8), d: &mut ?&u8, s: &u8) { f(d, s) }
+     |                                                         ^~~~~~~
+1 error generated.
+--- exit 1

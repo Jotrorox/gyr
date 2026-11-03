@@ -1,0 +1,9 @@
+--- stderr
+err_trailing_store.mt:12:16: error: cannot store a reference to local 'copy' in local 'last', which outlives it
+  12 |         last = &copy
+     |                ^~~~~
+err_trailing_store.mt:10:13: note: local 'copy' is declared here
+  10 |         let copy: u8 = x
+     |             ^~~~
+1 error generated.
+--- exit 1

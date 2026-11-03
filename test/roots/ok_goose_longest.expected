@@ -1,0 +1,6 @@
+fn longest(a, b)
+  returns a, b
+  instance (a: L0a, b: L1b)
+  instance (a: L0a, b: L0a)
+fn main()
+--- exit 0

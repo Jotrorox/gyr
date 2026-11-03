@@ -1,0 +1,6 @@
+--- stderr
+err_int_condition.mt:4:8: error: expected bool, found u8
+   4 |     if a { 1 } else { 0 }
+     |        ^
+1 error generated.
+--- exit 1

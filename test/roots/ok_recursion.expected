@@ -1,0 +1,6 @@
+fn walk(a, b)
+  returns a, b
+  instance (a: Pa, b: Pb)
+  instance (a: L0a, b: L0b)
+fn main()
+--- exit 0

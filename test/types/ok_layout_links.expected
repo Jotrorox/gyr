@@ -1,0 +1,5 @@
+struct Node: size 4, align 2
+    0  key: i16
+    2  left: Option<&<u8> Node>
+    3  right: Option<&<u8> Node>
+--- exit 0

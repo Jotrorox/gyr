@@ -1,0 +1,15 @@
+--- stderr
+errors_reg.mt:5:26: error: a field range names fields that differ only in a trailing number, as in pb0..pb5
+   5 | reg A @0x50 : bits(u8) { pb0..pc5: 1 }
+     |                          ^~~~~~~~
+errors_reg.mt:8:26: error: a field range counts up, by at most 64 fields: pb5..pb0
+   8 | reg B @0x51 : bits(u8) { pb5..pb0: 1 }
+     |                          ^~~~~~~~
+errors_reg.mt:11:7: error: expected '@' and the register's address, found identifier 'x'
+  11 | reg C x : u8
+     |       ^
+errors_reg.mt:14:25: error: expected an access kind (rw, ro, wo, w1c, w1t) or '{', found integer literal
+  14 | reg D @0x53 : u8 access 3
+     |                         ^
+4 errors generated.
+--- exit 1

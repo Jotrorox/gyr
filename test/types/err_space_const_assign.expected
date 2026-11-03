@@ -1,0 +1,6 @@
+--- stderr
+err_space_const_assign.mt:6:5: error: cannot assign to 'TABLE': it lives in flash, which is read-only
+   6 |     TABLE[0] = 9
+     |     ^~~~~~~~
+1 error generated.
+--- exit 1

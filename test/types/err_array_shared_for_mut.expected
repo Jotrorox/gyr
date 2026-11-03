@@ -1,0 +1,6 @@
+--- stderr
+err_array_shared_for_mut.mt:6:10: error: expected &mut [u8], found &ram [u8; ..16]; borrow it with '&mut'
+   6 |     fill(&buf)
+     |          ^~~~
+1 error generated.
+--- exit 1

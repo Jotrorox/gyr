@@ -1,0 +1,9 @@
+--- stderr
+err_store_inner_block.mt:9:13: error: cannot store a reference to local 'y' in local 'r', which outlives it
+   9 |         r = &y
+     |             ^~
+err_store_inner_block.mt:7:13: note: local 'y' is declared here
+   7 |         let y: u8 = 2
+     |             ^
+1 error generated.
+--- exit 1

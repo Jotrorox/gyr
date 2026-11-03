@@ -8,6 +8,27 @@
 
 #define ALIGN alignof(max_align_t)
 
+/* Under AddressSanitizer, unused chunk space is poisoned and every
+ * allocation is followed by a poisoned redzone, so reading past the end of
+ * an arena object (the source text, a token array) is reported like a heap
+ * overflow instead of silently landing in the neighbouring object. */
+#if defined(__SANITIZE_ADDRESS__)
+#define ARENA_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define ARENA_ASAN 1
+#endif
+#endif
+
+#ifdef ARENA_ASAN
+#include <sanitizer/asan_interface.h>
+#define REDZONE ALIGN
+#else
+#define ASAN_POISON_MEMORY_REGION(p, n) ((void)(p), (void)(n))
+#define ASAN_UNPOISON_MEMORY_REGION(p, n) ((void)(p), (void)(n))
+#define REDZONE 0
+#endif
+
 struct arena_chunk {
 	struct arena_chunk *next;
 	size_t cap;
@@ -34,6 +55,7 @@ static struct arena_chunk *chunk_new(size_t cap)
 	c->next = NULL;
 	c->cap = cap;
 	c->used = 0;
+	ASAN_POISON_MEMORY_REGION(c->data, cap);
 	return c;
 }
 
@@ -48,7 +70,12 @@ void *arena_alloc(arena *a, size_t size)
 	size_t chunk = a->chunk_size ? align_up(a->chunk_size) : ARENA_DEFAULT_CHUNK;
 	if (size == 0)
 		size = 1;
-	size = align_up(size);
+	size_t req = size;
+	if (size > SIZE_MAX - ALIGN - REDZONE) {
+		fputs("mote: out of memory\n", stderr);
+		abort();
+	}
+	size = align_up(size) + REDZONE;
 
 	struct arena_chunk *c = a->cur;
 	if (c && c->cap - c->used < size) {
@@ -71,7 +98,8 @@ void *arena_alloc(arena *a, size_t size)
 
 	void *p = c->data + c->used;
 	c->used += size;
-	memset(p, 0, size);
+	ASAN_UNPOISON_MEMORY_REGION(p, req);
+	memset(p, 0, req);
 	return p;
 }
 
@@ -85,8 +113,10 @@ char *arena_strndup(arena *a, const char *s, size_t n)
 
 void arena_reset(arena *a)
 {
-	for (struct arena_chunk *c = a->first; c; c = c->next)
+	for (struct arena_chunk *c = a->first; c; c = c->next) {
 		c->used = 0;
+		ASAN_POISON_MEMORY_REGION(c->data, c->cap);
+	}
 	a->cur = a->first;
 }
 
@@ -95,6 +125,7 @@ void arena_free(arena *a)
 	struct arena_chunk *c = a->first;
 	while (c) {
 		struct arena_chunk *next = c->next;
+		ASAN_UNPOISON_MEMORY_REGION(c->data, c->cap);
 		free(c);
 		c = next;
 	}

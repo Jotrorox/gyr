@@ -1,0 +1,9 @@
+--- stderr
+err_goose_longest.mt:14:13: error: cannot store a reference to local 'y' in local 'r', which outlives it
+  14 |         r = longest(&x, &y)
+     |             ^~~~~~~~~~~~~~~
+err_goose_longest.mt:12:13: note: local 'y' is declared here
+  12 |         let y: [u8; 2] = [4, 5]
+     |             ^
+1 error generated.
+--- exit 1

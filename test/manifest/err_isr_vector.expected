@@ -1,0 +1,15 @@
+--- stderr
+err_isr_vector.mt:7:7: error: vector 'TIMER0_OVF' already has a handler, 'tick'
+   7 | #[isr(TIMER0_OVF)]
+     |       ^~~~~~~~~~
+err_isr_vector.mt:4:4: note: 'tick' handles TIMER0_OVF
+   4 | fn tick() {}
+     |    ^~~~
+err_isr_vector.mt:11:7: error: 'TIMER2_OVF' is not an interrupt vector of attiny85; VECTORS in hal.devices.attiny85 lists them
+  11 | #[isr(TIMER2_OVF)]
+     |       ^~~~~~~~~~
+err_isr_vector.mt:15:7: error: vector 'RESET' starts the program; it cannot have an #[isr] handler
+  15 | #[isr(RESET)]
+     |       ^~~~~
+3 errors generated.
+--- exit 1

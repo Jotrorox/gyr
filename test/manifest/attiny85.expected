@@ -1,0 +1,52 @@
+device attiny85
+  arch       Avr25
+  clock      1000000 Hz (oscillator 8000000 Hz)
+  signature  1E 93 0B
+  flash      0x0000, 8192 bytes, pages of 64
+  sram       0x0060, 512 bytes, the top 2 reserved
+  eeprom     0x0000, 512 bytes, pages of 4
+  io         in/out 0x0020..0x005F, sbi/cbi 0x0020..0x003F
+vectors
+   0  RESET
+   1  INT0
+   2  PCINT0
+   3  TIMER1_COMPA
+   4  TIMER1_OVF
+   5  TIMER0_OVF
+   6  EE_RDY
+   7  ANA_COMP
+   8  ADC
+   9  TIMER1_COMPB
+  10  TIMER0_COMPA
+  11  TIMER0_COMPB
+  12  WDT
+  13  USI_START
+  14  USI_OVF
+pins
+  PB0 PB1 PB2 PB3 PB4 PB5
+interrupts
+  INT0    low change falling rising; PB2
+  PCINT0  change; PB0 PB1 PB2 PB3 PB4 PB5
+registers
+  0x002D  USICR   sbi     usitc 0 wo, usiclk 1 wo, usics 2..3, usiwm 4..5, usioie 6, usisie 7
+  0x002E  USISR   sbi     usicnt 0..3, usidc 4 ro, usipf 5 w1c, usioif 6 w1c, usisif 7 w1c
+  0x002F  USIDR   sbi     u8
+  0x0030  USIBR   sbi     u8 ro
+  0x0035  PCMSK   sbi     pcint0 0, pcint1 1, pcint2 2, pcint3 3, pcint4 4, pcint5 5
+  0x0036  PINB    sbi     pinb0 0 w1t, pinb1 1 w1t, pinb2 2 w1t, pinb3 3 w1t, pinb4 4 w1t, pinb5 5 w1t
+  0x0037  DDRB    sbi     ddb0 0, ddb1 1, ddb2 2, ddb3 3, ddb4 4, ddb5 5
+  0x0038  PORTB   sbi     pb0 0, pb1 1, pb2 2, pb3 3, pb4 4, pb5 5
+  0x0041  WDTCR   in/out  wdp 0..2, wde 3, wdce 4, wdp3 5, wdie 6, wdif 7 w1c
+  0x0048  OCR0B   in/out  u8
+  0x0049  OCR0A   in/out  u8
+  0x004A  TCCR0A  in/out  wgm0 0..1, com0b 4..5, com0a 6..7
+  0x004C  GTCCR   in/out  psr0 0, psr1 1, foc1a 2 wo, foc1b 3 wo, com1b 4..5, pwm1b 6, tsm 7
+  0x0052  TCNT0   in/out  u8
+  0x0053  TCCR0B  in/out  cs0 0..2, wgm02 3, foc0b 6 wo, foc0a 7 wo
+  0x0054  MCUSR   in/out  porf 0, extrf 1, borf 2, wdrf 3
+  0x0055  MCUCR   in/out  isc0 0..1, bodse 2, sm 3..4, se 5, pud 6, bods 7
+  0x0058  TIFR    in/out  tov0 1 w1c, tov1 2 w1c, ocf0b 3 w1c, ocf0a 4 w1c, ocf1b 5 w1c, ocf1a 6 w1c
+  0x0059  TIMSK   in/out  toie0 1, toie1 2, ocie0b 3, ocie0a 4, ocie1b 5, ocie1a 6
+  0x005A  GIFR    in/out  pcif 5 w1c, intf0 6 w1c
+  0x005B  GIMSK   in/out  pcie 5, int0 6
+--- exit 0

@@ -1,0 +1,5 @@
+fn second(p)
+  returns p
+  instance (p: L0a)
+fn main()
+--- exit 0

@@ -1,0 +1,45 @@
+--- stderr
+duplicate.mt:7:8: error: duplicate definition of 'read'
+   7 | struct read { x: u8 }
+     |        ^~~~
+duplicate.mt:5:4: note: 'read' is first defined here
+   5 | fn read() -> u8 { 0 }
+     |    ^~~~
+duplicate.mt:10:8: error: duplicate definition of 'LIMIT'
+  10 | static LIMIT: u8 = 2
+     |        ^~~~~
+duplicate.mt:8:7: note: 'LIMIT' is first defined here
+   8 | const LIMIT = 1
+     |       ^~~~~
+duplicate.mt:13:13: error: duplicate definition of 'a'
+  13 | fn f(a: u8, a: u8) -> u8 { a }
+     |             ^
+duplicate.mt:13:6: note: 'a' is first defined here
+  13 | fn f(a: u8, a: u8) -> u8 { a }
+     |      ^
+duplicate.mt:16:9: error: duplicate definition of 'T'
+  16 | fn g<T, T>(x: T) {}
+     |         ^
+duplicate.mt:16:6: note: 'T' is first defined here
+  16 | fn g<T, T>(x: T) {}
+     |      ^
+duplicate.mt:19:24: error: duplicate definition of 'x'
+  19 | struct Point { x: i16, x: i16 }
+     |                        ^
+duplicate.mt:19:16: note: 'x' is first defined here
+  19 | struct Point { x: i16, x: i16 }
+     |                ^
+duplicate.mt:22:26: error: duplicate definition of 'Red'
+  22 | enum Color { Red, Green, Red }
+     |                          ^~~
+duplicate.mt:22:14: note: 'Red' is first defined here
+  22 | enum Color { Red, Green, Red }
+     |              ^~~
+duplicate.mt:26:13: error: duplicate definition of 'p'
+  26 |     let (p, p) = (1, 2)
+     |             ^
+duplicate.mt:26:10: note: 'p' is first defined here
+  26 |     let (p, p) = (1, 2)
+     |          ^
+7 errors generated.
+--- exit 1

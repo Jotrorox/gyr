@@ -1,0 +1,6 @@
+--- stderr
+err_int_cast_bool.mt:4:5: error: 'as' converts between integer types only; cannot convert u8 to bool
+   4 |     a as bool
+     |     ^~~~~~~~~
+1 error generated.
+--- exit 1

@@ -1,0 +1,24 @@
+--- stderr
+err_manifest.mt:23:11: error: pins 'PA1' and 'PA0' are both port A bit 0
+  23 | pub const PA1: Pin = Pin { port: b'A', bit: 0 }
+     |           ^~~
+err_manifest.mt:21:11: note: 'PA0' is declared here
+  21 | pub const PA0: Pin = Pin { port: b'A', bit: 0 }
+     |           ^~~
+err_manifest.mt:26:11: error: INTERRUPTS names 'INT1', which is not in VECTORS
+  26 | pub const INTERRUPTS: [ExtInt; 1] = [
+     |           ^~~~~~~~~~
+err_manifest.mt:38:12: error: register 'SRAM0' at 0x0060 is outside the I/O memory of broken, 0x0020..0x005F
+  38 | reg SRAM0 @0x60 : u8
+     |            ^~~~
+err_manifest.mt:40:9: error: register 'R0' at 0x0000 is outside the I/O memory of broken, 0x0020..0x005F
+  40 | reg R0 @0 : u8
+     |         ^
+err_manifest.mt:36:5: error: register 'DDRA' at 0x003B overlaps 'PORTA' at 0x003B
+  36 | reg DDRA @0x3B : bits(u8) { dda0..dda7: 1 }
+     |     ^~~~
+err_manifest.mt:34:5: note: 'PORTA' is declared here
+  34 | reg PORTA @0x3B : bits(u8) { pa0..pa7: 1 }
+     |     ^~~~~
+5 errors generated.
+--- exit 1

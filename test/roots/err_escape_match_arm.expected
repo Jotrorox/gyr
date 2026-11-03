@@ -1,0 +1,6 @@
+--- stderr
+err_escape_match_arm.mt:7:20: error: this branch's value refers to local 'v', which ends with the branch
+   7 |         Some(v) => &v,
+     |                    ^~
+1 error generated.
+--- exit 1

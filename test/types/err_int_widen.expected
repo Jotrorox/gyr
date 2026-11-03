@@ -1,0 +1,6 @@
+--- stderr
+err_int_widen.mt:4:5: error: mismatched integer types: u8 + u16; Mote never widens implicitly, convert one side with 'as'
+   4 |     a + b
+     |     ^~~~~
+1 error generated.
+--- exit 1

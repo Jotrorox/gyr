@@ -1,0 +1,6 @@
+--- stderr
+err_unit_add_int.mt:4:9: error: expected Duration, found integer literal; say what the number is, as in 500.ms()
+   4 |     d + 5
+     |         ^
+1 error generated.
+--- exit 1

@@ -1,0 +1,6 @@
+--- stderr
+err_affine_double.mt:14:11: error: 'f' is used after it was consumed
+  14 |     close(f)
+     |           ^
+1 error generated.
+--- exit 1

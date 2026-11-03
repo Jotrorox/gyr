@@ -1,0 +1,9 @@
+struct B: size 612, align 2
+    0  n: u8
+    1  data: [u8; ..8]
+   10  big: [u16; ..300]
+struct V: size 8, align 2
+    0  r: &u8
+    2  s: &[u8]
+    6  o: Option<&u8>
+--- exit 0

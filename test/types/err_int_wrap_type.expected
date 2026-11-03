@@ -1,0 +1,6 @@
+--- stderr
+err_int_wrap_type.mt:4:18: error: expected u16, found u8; Mote never converts integers implicitly, write 'as u16'
+   4 |     let c: u16 = a +% b
+     |                  ^~~~~~
+1 error generated.
+--- exit 1

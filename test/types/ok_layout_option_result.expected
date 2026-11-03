@@ -1,0 +1,5 @@
+struct O: size 8, align 2
+    0  a: Option<u8>
+    2  b: Result<u8, u16>
+    6  c: Option<&u16>
+--- exit 0

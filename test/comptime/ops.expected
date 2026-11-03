@@ -1,0 +1,21 @@
+const F_CPU: integer literal = 8000000
+const BAUD: integer literal = 9600
+const UBRR: u16 = 51
+const WRAP: u8 = 4
+const WRAP_NEG: i8 = 127
+const TRY_OK: Option<u8> = Some(255)
+const TRY_OVF: Option<u8> = None
+const SHL: u16 = 2
+const SHR_NEG: i16 = -4
+const TRUNC: u8 = 52
+const SIGN: i8 = -56
+const WIDEN: u32 = 4294967295
+const NOT: u8 = 240
+const DIV: i16 = -3
+const REM: i16 = -1
+const BIG: u64 = 18446744073709551615
+const MAX_I64: i64 = 9223372036854775807
+const CMP: bool = true
+const BOOL_OPS: bool = true
+const MASK: u16 = 65445
+--- exit 0

@@ -1,0 +1,9 @@
+const DATA: [u8] = [1, 2, 3, 255]
+const GREETING: Str = "hello, mote\n"
+const PINS: [[Str]] = [["name", "pin", "note, quoted"], ["led", "3", "say \"hi\""], ["button", "4", ""]]
+const GLYPHS: [Glyph] = [Glyph { w: 8, bits: 4660 }, Glyph { w: 5, bits: 48879 }]
+const FIRST: Glyph = Glyph { w: 8, bits: 4660 }
+const NOTE: Str = "shared by two projects\n"
+const AGAIN: [u8] = [1, 2, 3, 255]
+const SIZE: usize = 4
+--- exit 0

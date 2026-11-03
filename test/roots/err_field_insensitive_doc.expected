@@ -1,0 +1,9 @@
+--- stderr
+err_field_insensitive_doc.mt:13:5: error: 'r' is used after local 't' was truncated on line 11
+  13 |     r +% 0
+     |     ^
+err_field_insensitive_doc.mt:11:9: note: local 't' is truncated here
+  11 |     t.b.pop()
+     |         ^~~
+1 error generated.
+--- exit 1

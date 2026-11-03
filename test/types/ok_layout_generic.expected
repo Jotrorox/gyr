@@ -1,0 +1,3 @@
+struct UseG: size 4, align 2
+    0  g: G<u16>
+--- exit 0

@@ -1,0 +1,113 @@
+KW_LET let @2:1
+IDENT s @2:5
+EQ = @2:7
+STRING "a\qb" @2:9
+NEWLINE \n @2:49
+KW_LET let @3:1
+IDENT s @3:5
+EQ = @3:7
+STRING "\x80" @3:9
+NEWLINE \n @3:85
+KW_LET let @4:1
+IDENT s @4:5
+EQ = @4:7
+STRING "\u{d800}" @4:9
+NEWLINE \n @4:55
+KW_LET let @5:1
+IDENT s @5:5
+EQ = @5:7
+BYTES b"\u{41}" @5:9
+NEWLINE \n @5:73
+KW_LET let @6:1
+IDENT s @6:5
+EQ = @6:7
+BYTES b"é" @6:9
+NEWLINE \n @6:68
+KW_LET let @7:1
+IDENT s @7:5
+EQ = @7:7
+STRING "\xZ1" @7:9
+NEWLINE \n @7:61
+KW_LET let @8:1
+IDENT c @8:5
+EQ = @8:7
+BYTE b'' @8:9
+NEWLINE \n @8:48
+KW_LET let @9:1
+IDENT c @9:5
+EQ = @9:7
+BYTE b'ab' @9:9
+NEWLINE \n @9:67
+KW_LET let @10:1
+IDENT c @10:5
+EQ = @10:7
+ERROR 'a' @10:9
+NEWLINE \n @10:79
+KW_LET let @11:1
+ERROR é @11:5
+EQ = @11:8
+INT 1 @11:10
+NEWLINE \n @11:79
+KW_LET let @12:1
+IDENT c @12:5
+EQ = @12:7
+ERROR ` @12:9
+IDENT d @12:10
+ERROR ` @12:11
+NEWLINE \n @12:93
+KW_LET let @14:1
+IDENT c @14:5
+EQ = @14:7
+BYTE b'x @14:9
+NEWLINE \n @14:12
+KW_LET let @16:1
+IDENT s @16:5
+EQ = @16:7
+STRING "never closed @16:9
+NEWLINE \n @16:22
+EOF @17:1
+--- stderr
+errors_text.mt:2:11: error: unknown escape '\q'
+   2 | let s = "a\qb"   // error@2: unknown escape '\q'
+     |           ^~
+errors_text.mt:3:10: error: \x above 7f in a string; use \u{...} or a b"..." string
+   3 | let s = "\x80"   // error@3: \x above 7f in a string; use \u{...} or a b"..." string
+     |          ^~~~
+errors_text.mt:4:10: error: invalid unicode escape
+   4 | let s = "\u{d800}"  // error@4: invalid unicode escape
+     |          ^~~~~~~
+errors_text.mt:5:11: error: \u{...} is only allowed in "..." strings
+   5 | let s = b"\u{41}"   // error@5: \u{...} is only allowed in "..." strings
+     |           ^~
+errors_text.mt:6:11: error: non-ASCII byte in byte string; use \x
+   6 | let s = b"é"     // error@6: non-ASCII byte in byte string; use \x
+     |           ^
+errors_text.mt:7:10: error: \x needs two hexadecimal digits
+   7 | let s = "\xZ1"   // error@7: \x needs two hexadecimal digits
+     |          ^~
+errors_text.mt:8:9: error: empty byte literal
+   8 | let c = b''      // error@8: empty byte literal
+     |         ^~~
+errors_text.mt:9:9: error: byte literal holds more than one byte
+   9 | let c = b'ab'    // error@9: byte literal holds more than one byte
+     |         ^~~~~
+errors_text.mt:10:9: error: unexpected character '''; a byte is written b'x'
+  10 | let c = 'a'      // error@10: unexpected character '''; a byte is written b'x'
+     |         ^~~
+errors_text.mt:11:5: error: non-ASCII character outside a string or comment
+  11 | let é = 1        // error@11: non-ASCII character outside a string or comment
+     |     ^~
+errors_text.mt:12:9: error: unexpected character '`'
+  12 | let c = `d`      // error@12: unexpected character '`' // error@12: unexpected character '`'
+     |         ^
+errors_text.mt:12:11: error: unexpected character '`'
+  12 | let c = `d`      // error@12: unexpected character '`' // error@12: unexpected character '`'
+     |           ^
+errors_text.mt:14:9: error: unterminated byte literal
+  14 | let c = b'x
+     |         ^~
+errors_text.mt:16:9: error: unterminated string literal
+  16 | let s = "never closed
+     |         ^
+14 errors generated.
+--- exit 1

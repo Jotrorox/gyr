@@ -1,0 +1,628 @@
+/* Module loading, item declaration and import binding: everything the
+ * resolver does before it looks inside a signature or body. */
+
+#define _XOPEN_SOURCE 700
+
+#include "resolve.h"
+#include "lex.h"
+
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+/* ---- symbol tables ------------------------------------------------------- */
+
+static uint32_t name_hash(const char *name)
+{
+	uintptr_t h = (uintptr_t)name;  /* interned: the pointer is the identity */
+	h ^= h >> 17;
+	h *= 0x9e3779b1u;
+	return (uint32_t)(h ^ (h >> 15));
+}
+
+struct decl *symtab_get(const struct symtab *t, const char *name)
+{
+	if (!t->cap)
+		return NULL;
+	for (uint32_t i = name_hash(name) & (t->cap - 1);; i = (i + 1) & (t->cap - 1)) {
+		struct decl *d = t->slots[i];
+		if (!d || d->name == name)
+			return d;
+	}
+}
+
+/* Adds d unless its name is taken; returns the existing decl in that case. */
+static struct decl *symtab_put(struct symtab *t, struct decl *d)
+{
+	struct decl *old = symtab_get(t, d->name);
+	if (old)
+		return old;
+	if ((t->count + 1) * 2 > t->cap) {
+		struct symtab bigger = {calloc(t->cap ? t->cap * 2 : 16, sizeof *t->slots),
+					t->cap ? t->cap * 2 : 16, 0};
+		if (!bigger.slots)
+			abort();
+		for (uint32_t i = 0; i < t->cap; i++)
+			if (t->slots[i])
+				symtab_put(&bigger, t->slots[i]);
+		free(t->slots);
+		*t = bigger;
+	}
+	uint32_t i = name_hash(d->name) & (t->cap - 1);
+	while (t->slots[i])
+		i = (i + 1) & (t->cap - 1);
+	t->slots[i] = d;
+	t->count++;
+	return NULL;
+}
+
+static struct decl *new_decl(struct program *p, enum decl_kind k, const char *name,
+			     span sp, struct node *node, struct module *m)
+{
+	struct decl *d = arena_alloc(&p->a, sizeof *d);
+	d->kind = k;
+	d->name = name;
+	d->sp = sp;
+	d->node = node;
+	d->mod = m;
+	return d;
+}
+
+/* ---- builtins ------------------------------------------------------------ */
+
+/* What core/ will provide once it exists, so programs can be resolved
+ * today. Kept to the names the language document assigns to core. */
+static const char *const builtin_names[] = {
+	"u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "usize", "isize",
+	"u16le", "u16be", "u32le", "u32be", "u64le", "u64be",
+	"i16le", "i16be", "i32le", "i32be", "i64le", "i64be",
+	"varint", "f32", "f64", "bool", "never", "type", "Str", "Int",
+	"Option", "Some", "None", "Result", "Ok", "Err", "Atomic", "Critical",
+	"core", "io",
+	/* Units: opaque quantities made only by the unit methods. */
+	"Duration", "Frequency", "Voltage", "Cycles",
+	/* What spawn returns. */
+	"Handle",
+};
+
+static void add_builtins(struct program *p)
+{
+	for (size_t i = 0; i < sizeof builtin_names / sizeof *builtin_names; i++) {
+		const char *name = intern_cstr(&p->names, builtin_names[i]);
+		symtab_put(&p->builtins, new_decl(p, DK_BUILTIN, name, (span){0, 0, 0}, NULL, NULL));
+	}
+}
+
+/* ---- loading ------------------------------------------------------------- */
+
+static char *xstrcat3(const char *a, const char *b, const char *c)
+{
+	size_t na = strlen(a), nb = strlen(b), nc = strlen(c);
+	char *s = malloc(na + nb + nc + 1);
+	if (!s)
+		abort();
+	memcpy(s, a, na);
+	memcpy(s + na, b, nb);
+	memcpy(s + na + nb, c, nc + 1);
+	return s;
+}
+
+static int is_dir(const char *path)
+{
+	struct stat st;
+	return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static int is_file(const char *path)
+{
+	struct stat st;
+	return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+/* Lexes and parses one file into the program's arena. NULL if it cannot
+ * be read (*unreadable is set). A file with errors still gives a tree;
+ * p->parse_errors counts them, and the program is not resolved. */
+static struct node *load_file(struct program *p, const char *path, int *unreadable)
+{
+	int before = diag_error_count();
+	int file = diag_load_file(path);
+	*unreadable = file < 0;
+	if (file < 0)
+		return NULL;
+	uint32_t n;
+	/* The tokens are needed only while parsing, but opaque blocks
+	 * (program, shader, core) keep pointers into them, so they live in
+	 * the program's arena with the tree. */
+	struct token *toks = lex(&p->a, (uint32_t)file, &n);
+	struct node *root = parse_file(&p->a, &p->names, (uint32_t)file, toks, n);
+	if (diag_error_count() != before)
+		p->parse_errors++;
+	return root;
+}
+
+static struct module *new_module(struct program *p, const char *name, char *dir)
+{
+	struct module *m = arena_alloc(&p->a, sizeof *m);
+	m->name = name;
+	m->dir = dir;
+	m->self = (struct decl){.kind = DK_MODULE, .pub = 1, .name = name, .mod = m};
+	if (p->nmods == p->capmods) {
+		p->capmods = p->capmods ? p->capmods * 2 : 8;
+		p->mods = realloc(p->mods, p->capmods * sizeof *p->mods);
+		if (!p->mods)
+			abort();
+	}
+	p->mods[p->nmods++] = m;
+	return m;
+}
+
+static void add_file(struct module *m, struct node *root)
+{
+	m->files = realloc(m->files, (m->nfiles + 1) * sizeof *m->files);
+	if (!m->files)
+		abort();
+	m->files[m->nfiles++] = (struct src_file){root, {0}};
+}
+
+static void declare_items(struct program *p, struct module *m, struct node *file);
+
+static int cmp_cstr(const void *a, const void *b)
+{
+	return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* Loads the .mt files of dir (shown in diagnostics as path) as a module.
+ * NULL if dir holds none, so it is not a module. */
+static struct module *load_dir(struct program *p, const char *path, char *dir, const char *name)
+{
+	DIR *d = opendir(dir);
+	if (!d)
+		return NULL;
+	char **names = NULL;
+	size_t n = 0;
+	struct dirent *e;
+	while ((e = readdir(d)) != NULL) {
+		size_t len = strlen(e->d_name);
+		if (e->d_name[0] == '.' || len < 4 || strcmp(e->d_name + len - 3, ".mt") != 0)
+			continue;
+		char *full = xstrcat3(dir, "/", e->d_name);
+		int regular = is_file(full);
+		free(full);
+		if (!regular)
+			continue;
+		names = realloc(names, (n + 1) * sizeof *names);
+		if (!names)
+			abort();
+		names[n++] = xstrcat3(e->d_name, "", "");
+	}
+	closedir(d);
+	if (n == 0) {
+		free(names);
+		return NULL;
+	}
+	qsort(names, n, sizeof *names, cmp_cstr);
+	struct module *m = new_module(p, intern_cstr(&p->names, name), dir);
+	for (size_t i = 0; i < n; i++) {
+		char *fp = xstrcat3(path, "/", names[i]);
+		int unreadable;
+		struct node *root = load_file(p, fp, &unreadable);
+		if (root) {
+			add_file(m, root);
+			declare_items(p, m, root);
+		}
+		free(fp);
+		free(names[i]);
+	}
+	free(names);
+	return m;
+}
+
+/* The module for path segments names[0..k), loading it on first use;
+ * NULL if no candidate directory is a module. */
+static struct module *find_module_named(struct program *p, const char *const *names, uint32_t k)
+{
+	char rel[1024] = "", dotted[1024] = "";
+	size_t len = 0;
+	for (uint32_t i = 0; i < k; i++) {
+		int w = snprintf(rel + len, sizeof rel - len, "%s%s", i ? "/" : "", names[i]);
+		if (w < 0 || (size_t)w >= sizeof rel - len)
+			return NULL;
+		len += (size_t)w;
+	}
+	for (uint32_t i = 0, dl = 0; i < k && dl < sizeof dotted; i++)
+		dl += (uint32_t)snprintf(dotted + dl, sizeof dotted - dl, "%s%s", i ? "." : "",
+					 names[i]);
+
+	/* `use std.bytes` names std/bytes explicitly; `use bytes`, `use hal.x`
+	 * and `use sht40` (std/drivers/sht40) find the same directories when
+	 * the project has no module of that name. */
+	enum { NCANDS = 4 };
+	char *cands[NCANDS] = {xstrcat3(p->root, rel, ""), NULL, NULL, NULL};
+	if (p->std) {
+		cands[1] = xstrcat3(p->std, "/", rel);
+		cands[2] = xstrcat3(p->std, "/drivers/", rel);
+		if (k > 1 && !strcmp(names[0], "std"))
+			cands[3] = xstrcat3(p->std, "/", rel + 4);
+	}
+	struct module *found = NULL;
+	for (int c = 0; c < NCANDS && !found; c++) {
+		if (!cands[c] || !is_dir(cands[c][0] ? cands[c] : "."))
+			continue;
+		char *dir = realpath(cands[c][0] ? cands[c] : ".", NULL);
+		if (!dir)
+			continue;
+		for (uint32_t i = 0; i < p->nmods && !found; i++)
+			if (p->mods[i]->dir && strcmp(p->mods[i]->dir, dir) == 0)
+				found = p->mods[i];
+		if (found) {
+			free(dir);
+			break;
+		}
+		found = load_dir(p, cands[c], dir, dotted);
+		if (!found)
+			free(dir);
+	}
+	for (int c = 0; c < NCANDS; c++)
+		free(cands[c]);
+	return found;
+}
+
+static struct module *find_module(struct program *p, struct node **segs, uint32_t k)
+{
+	const char *names[64];
+	if (k > 64)
+		return NULL;
+	for (uint32_t i = 0; i < k; i++)
+		names[i] = segs[i]->name;
+	return find_module_named(p, names, k);
+}
+
+/* Sets p->root: the nearest directory at or above the first input's that
+ * holds a mote.toml (its src/ if present), else the input's directory;
+ * and p->proj: the directory of that mote.toml, else the same. */
+static void find_root(struct program *p, const char *input)
+{
+	const char *slash = strrchr(input, '/');
+	char base[1024];
+	snprintf(base, sizeof base, "%.*s", slash ? (int)(slash - input + 1) : 0, input);
+	char up[1024] = "";
+	for (int depth = 0; depth < 32; depth++) {
+		char dir[2048], probe[2100];
+		snprintf(dir, sizeof dir, "%s%s", base, up);
+		snprintf(probe, sizeof probe, "%smote.toml", dir);
+		if (is_file(probe)) {
+			p->proj = arena_strndup(&p->a, dir, strlen(dir));
+			p->toml = 1;
+			snprintf(probe, sizeof probe, "%ssrc", dir);
+			if (is_dir(probe))
+				strncat(dir, "src/", sizeof dir - strlen(dir) - 1);
+			p->root = arena_strndup(&p->a, dir, strlen(dir));
+			return;
+		}
+		char *real = realpath(dir[0] ? dir : ".", NULL);
+		int top = !real || strcmp(real, "/") == 0;
+		free(real);
+		if (top)
+			break;
+		strncat(up, "../", sizeof up - strlen(up) - 1);
+	}
+	p->root = arena_strndup(&p->a, base, strlen(base));
+	p->proj = p->root;
+}
+
+/* ---- pass 1: declarations ------------------------------------------------ */
+
+void resolve_dup(const char *name, span sp, span first)
+{
+	error_at(sp, "duplicate definition of '%s'", name);
+	note_at(first, "'%s' is first defined here", name);
+}
+
+static void declare(struct program *p, struct module *m, enum decl_kind k, const char *name,
+		    span sp, struct node *node)
+{
+	if (!name)
+		return;
+	struct decl *d = new_decl(p, k, name, sp, node, m);
+	d->pub = (node->flags & NF_PUB) != 0;
+	struct decl *old = symtab_put(&m->items, d);
+	if (old)
+		resolve_dup(name, sp, old->sp);
+	if (node->kind == N_IDENT)
+		node->decl = old ? old : d;
+}
+
+/* Names bound by a top-level const or static pattern. */
+static void declare_pattern(struct program *p, struct module *m, enum decl_kind k,
+			    struct node *item, struct node *x)
+{
+	if (!x)
+		return;
+	if (x->kind == N_IDENT && strcmp(x->name, "_") != 0) {
+		struct decl *d = new_decl(p, k, x->name, x->sp, item, m);
+		d->pub = (item->flags & NF_PUB) != 0;
+		struct decl *old = symtab_put(&m->items, d);
+		if (old)
+			resolve_dup(x->name, x->sp, old->sp);
+		x->decl = old ? old : d;
+	} else if (x->kind == N_PAREN) {
+		declare_pattern(p, m, k, item, x->a);
+	} else if (x->kind == N_TUPLE || x->kind == N_ARRAY) {
+		for (uint32_t i = 0; i < x->n; i++)
+			declare_pattern(p, m, k, item, x->list[i]);
+	}
+}
+
+static void declare_items(struct program *p, struct module *m, struct node *file)
+{
+	for (uint32_t i = 0; i < file->n; i++) {
+		struct node *x = file->list[i];
+		switch (x->kind) {
+		case N_FN: declare(p, m, DK_FN, x->name, x->nsp, x); break;
+		case N_STRUCT: declare(p, m, DK_STRUCT, x->name, x->nsp, x); break;
+		case N_ENUM: declare(p, m, DK_ENUM, x->name, x->nsp, x); break;
+		case N_TYPE_ALIAS: declare(p, m, DK_TYPE, x->name, x->nsp, x); break;
+		case N_TRAIT: declare(p, m, DK_TRAIT, x->name, x->nsp, x); break;
+		case N_REG: declare(p, m, DK_REG, x->name, x->nsp, x); break;
+		case N_BINDING:
+			declare_pattern(p, m, x->op == TOK_KW_CONST ? DK_CONST : DK_STATIC, x, x->a);
+			break;
+		case N_OPAQUE:
+			if (x->op != TOK_KW_CORE) {
+				const char *text = diag_file(x->aux.file)->text + x->aux.start;
+				x->name = intern(&p->names, text, x->aux.end - x->aux.start);
+				declare(p, m, DK_PROGRAM, x->name, x->aux, x);
+			}
+			break;
+		default:
+			break;
+		}
+	}
+}
+
+/* ---- pass 1b: imports ---------------------------------------------------- */
+
+static span path_span(struct node **segs, uint32_t n)
+{
+	span sp = segs[0]->sp;
+	sp.end = segs[n - 1]->sp.end;
+	return sp;
+}
+
+static void path_str(char *buf, size_t size, struct node **segs, uint32_t n)
+{
+	size_t len = 0;
+	buf[0] = '\0';
+	for (uint32_t i = 0; i < n && len < size; i++)
+		len += (size_t)snprintf(buf + len, size - len, "%s%s", i ? "." : "", segs[i]->name);
+}
+
+/* Binds one leaf of a use tree: the path segs[0..n), named alias or by its
+ * last segment. */
+static void bind_leaf(struct program *p, struct module *m, struct src_file *f,
+		      struct node **segs, uint32_t n, struct node *leaf)
+{
+	char path[512];
+	const char *self = intern_cstr(&p->names, "self");
+	int self_seg = n > 1 && segs[n - 1]->name == self;  /* use a.{self} */
+	uint32_t want = n - (uint32_t)self_seg;
+
+	/* The longest prefix that is a module; at most one item may follow. */
+	struct module *target_mod = NULL;
+	uint32_t k;
+	for (k = want; k > 0; k--)
+		if ((target_mod = find_module(p, segs, k)) != NULL)
+			break;
+	struct decl *target = &p->error;
+	if (!target_mod || k + 1 < want) {
+		uint32_t shown = target_mod ? want - 1 : want;
+		path_str(path, sizeof path, segs, shown);
+		error_at(path_span(segs, shown), "cannot find module '%s' in the project or the "
+			 "standard library", path);
+	} else if (k == want) {
+		target = &target_mod->self;
+		segs[k - 1]->decl = target;
+	} else {
+		struct node *item = segs[want - 1];
+		segs[k - 1]->decl = &target_mod->self;
+		target = symtab_get(&target_mod->items, item->name);
+		if (!target) {
+			error_at(item->sp, "module '%s' has no item '%s'", target_mod->name, item->name);
+			target = &p->error;
+		} else if (!target->pub && target_mod != m) {
+			error_at(item->sp, "'%s' is private to module '%s'; mark it 'pub' to use it "
+				 "here", item->name, target_mod->name);
+			note_at(target->sp, "'%s' is defined here", item->name);
+		}
+		item->decl = target;
+	}
+	if (self_seg)
+		segs[n - 1]->decl = target;
+
+	const char *name = leaf->name ? leaf->name : segs[want - 1]->name;
+	span sp = leaf->name ? leaf->nsp : segs[n - 1]->sp;
+	struct decl *d = new_decl(p, DK_IMPORT, name, sp, leaf, m);
+	d->target = target;
+	struct decl *old = symtab_put(&f->imports, d);
+	if (old) {
+		error_at(sp, "'%s' is imported twice", name);
+		note_at(old->sp, "'%s' is first imported here", name);
+		return;
+	}
+	struct decl *item = symtab_get(&m->items, name);
+	if (item) {
+		error_at(sp, "'%s' is imported, but this module also defines '%s'", name, name);
+		note_at(item->sp, "'%s' is defined here", name);
+	}
+}
+
+/* Walks a use tree; prefix holds the segments of enclosing trees. */
+static void bind_tree(struct program *p, struct module *m, struct src_file *f,
+		      struct node *t, struct node **prefix, uint32_t np)
+{
+	struct node *segs[64];
+	if (np + t->n > 64 || t->n == 0)
+		return;
+	memcpy(segs, prefix, np * sizeof *segs);
+	memcpy(segs + np, t->list, t->n * sizeof *segs);
+	if (t->a) {
+		for (uint32_t i = 0; i < t->a->n; i++)
+			bind_tree(p, m, f, t->a->list[i], segs, np + t->n);
+	} else {
+		bind_leaf(p, m, f, segs, np + t->n, t);
+	}
+}
+
+static void bind_imports(struct program *p, struct module *m)
+{
+	for (uint32_t i = 0; i < m->nfiles; i++) {
+		struct src_file *f = &m->files[i];
+		for (uint32_t j = 0; j < f->root->n; j++) {
+			struct node *x = f->root->list[j];
+			if (x->kind == N_USE && x->a)
+				bind_tree(p, m, f, x->a, NULL, 0);
+		}
+	}
+}
+
+/* ---- program ------------------------------------------------------------- */
+
+/* In a project (a mote.toml with a src/ directory), src/ is the root
+ * module: every .mt file in it belongs to the program, not only the ones
+ * named on the command line, since a module is a directory. Elsewhere (a
+ * single file, a test directory of independent cases) the files named are
+ * the whole root module. */
+static int load_siblings(struct program *p, struct module *root, const char *const *files,
+			 int nfiles)
+{
+	size_t rl = strlen(p->root);
+	if (!p->toml || rl < 4 || strcmp(p->root + rl - 4, "src/") != 0)
+		return 0;
+	char *rdir = realpath(p->root, NULL);
+	if (!rdir)
+		return 0;
+	char **named = calloc((size_t)nfiles + 1, sizeof *named);
+	if (!named)
+		abort();
+	int inside = 0;
+	for (int i = 0; i < nfiles; i++) {
+		named[i] = realpath(files[i], NULL);
+		const char *slash = named[i] ? strrchr(named[i], '/') : NULL;
+		if (slash && (size_t)(slash - named[i]) == strlen(rdir) &&
+		    !strncmp(named[i], rdir, strlen(rdir)))
+			inside = 1;
+	}
+	int rc = 0;
+	DIR *d = inside ? opendir(rdir) : NULL;
+	char **sib = NULL;
+	size_t ns = 0;
+	struct dirent *e;
+	while (d && (e = readdir(d)) != NULL) {
+		size_t len = strlen(e->d_name);
+		if (e->d_name[0] == '.' || len < 4 || strcmp(e->d_name + len - 3, ".mt") != 0)
+			continue;
+		char *full = xstrcat3(rdir, "/", e->d_name);
+		int seen = !is_file(full);
+		for (int i = 0; i < nfiles && !seen; i++)
+			seen = named[i] && !strcmp(named[i], full);
+		if (seen) {
+			free(full);
+			continue;
+		}
+		sib = realloc(sib, (ns + 1) * sizeof *sib);
+		if (!sib)
+			abort();
+		sib[ns++] = full;
+	}
+	if (d)
+		closedir(d);
+	if (ns)
+		qsort(sib, ns, sizeof *sib, cmp_cstr);
+	for (size_t i = 0; i < ns; i++) {
+		int unreadable;
+		struct node *file = rc ? NULL : load_file(p, sib[i], &unreadable);
+		if (!rc && unreadable)
+			rc = -1;
+		if (file) {
+			add_file(root, file);
+			declare_items(p, root, file);
+		}
+		free(sib[i]);
+	}
+	free(sib);
+	for (int i = 0; i < nfiles; i++)
+		free(named[i]);
+	free(named);
+	free(rdir);
+	return rc;
+}
+
+int program_load(struct program *p, const char *const *files, int nfiles, const char *std)
+{
+	memset(p, 0, sizeof *p);
+	intern_init(&p->names);
+	p->error.kind = DK_ERROR;
+	p->std = std;
+	add_builtins(p);
+	if (nfiles == 0)
+		return -1;
+	find_root(p, files[0]);
+
+	struct module *root = new_module(p, intern_cstr(&p->names, "main"), NULL);
+	for (int i = 0; i < nfiles; i++) {
+		int unreadable;
+		struct node *file = load_file(p, files[i], &unreadable);
+		if (unreadable)
+			return -1;
+		if (!file)
+			continue;
+		add_file(root, file);
+		declare_items(p, root, file);
+	}
+	if (load_siblings(p, root, files, nfiles) != 0)
+		return -1;
+	/* Binding imports loads modules, which appends to p->mods. */
+	for (uint32_t i = 0; i < p->nmods; i++)
+		bind_imports(p, p->mods[i]);
+	return 0;
+}
+
+struct module *program_add_module(struct program *p, const char *dotted)
+{
+	const char *names[64];
+	char seg[256];
+	uint32_t k = 0;
+	for (const char *s = dotted; *s && k < 64;) {
+		size_t n = strcspn(s, ".");
+		if (n == 0 || n >= sizeof seg)
+			return NULL;
+		memcpy(seg, s, n);
+		seg[n] = '\0';
+		names[k++] = intern_cstr(&p->names, seg);
+		s += n + (s[n] == '.');
+	}
+	uint32_t first = p->nmods;
+	struct module *m = k ? find_module_named(p, names, k) : NULL;
+	/* A newly loaded module may load others while its imports bind. */
+	for (uint32_t i = first; i < p->nmods; i++)
+		bind_imports(p, p->mods[i]);
+	return m;
+}
+
+void program_free(struct program *p)
+{
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		struct module *m = p->mods[i];
+		for (uint32_t j = 0; j < m->nfiles; j++)
+			free(m->files[j].imports.slots);
+		free(m->files);
+		free(m->items.slots);
+		free(m->dir);
+	}
+	free(p->mods);
+	free(p->builtins.slots);
+	intern_free(&p->names);
+	arena_free(&p->a);
+}

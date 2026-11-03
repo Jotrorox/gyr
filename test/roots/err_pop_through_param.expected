@@ -1,0 +1,9 @@
+--- stderr
+err_pop_through_param.mt:7:5: error: 't' is used after the target of parameter 's' was truncated on line 5
+   7 |     t +% 1
+     |     ^
+err_pop_through_param.mt:5:7: note: the target of parameter 's' is truncated here
+   5 |     s.pop()
+     |       ^~~
+1 error generated.
+--- exit 1

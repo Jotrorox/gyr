@@ -1,0 +1,6 @@
+--- stderr
+err_int_negative_unsigned.mt:4:17: error: integer literal -1 does not fit in u8
+   4 |     let a: u8 = -1
+     |                 ^~
+1 error generated.
+--- exit 1

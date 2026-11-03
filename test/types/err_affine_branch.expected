@@ -1,0 +1,6 @@
+--- stderr
+err_affine_branch.mt:13:5: error: 'f' is consumed on some paths through this if but not on others
+  13 |     if c { close(f) }
+     |     ^~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

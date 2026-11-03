@@ -1,0 +1,6 @@
+--- stderr
+err_affine_return.mt:13:12: error: returning here while 'f' still holds an affine File; consume it first
+  13 |     if c { return }
+     |            ^~~~~~
+1 error generated.
+--- exit 1

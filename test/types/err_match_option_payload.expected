@@ -1,0 +1,6 @@
+--- stderr
+err_match_option_payload.mt:7:5: error: match on Option<S> does not cover Some(S.D)
+   7 |     match o {
+     |     ^~~~~~~~~
+1 error generated.
+--- exit 1

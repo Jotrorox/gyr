@@ -1,0 +1,6 @@
+--- stderr
+err_affine_param.mt:11:9: error: 'f' holds an affine value that is not consumed on every path; pass it on, close it or call .leak()
+  11 | fn take(f: File) {}
+     |         ^
+1 error generated.
+--- exit 1

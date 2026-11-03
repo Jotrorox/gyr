@@ -1,0 +1,9 @@
+struct S: size 6, align 2
+    0  a: u8
+    2  b: u16
+    4  c: u8
+struct T: size 12, align 4
+    0  x: u32
+    4  flag: bool
+    6  pair: (u8, u16)
+--- exit 0

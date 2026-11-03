@@ -1,0 +1,6 @@
+--- stderr
+err_escape_block.mt:7:9: error: this block's value refers to local 't', which ends with the block
+   7 |         &t
+     |         ^~
+1 error generated.
+--- exit 1

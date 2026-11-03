@@ -1,0 +1,12 @@
+--- stderr
+err_alias_call.mt:13:5: error: the call of 'bump' truncates local 's' while a reference into it is still in use
+  13 |     bump(&mut s, &s[0])
+     |     ^~~~~~~~~~~~~~~~~~~
+err_alias_call.mt:5:7: note: truncated here
+   5 |     a.pop()
+     |       ^~~
+err_alias_call.mt:6:5: note: the reference is used here
+   6 |     e +% 1
+     |     ^
+1 error generated.
+--- exit 1

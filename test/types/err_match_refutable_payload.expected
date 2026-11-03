@@ -1,0 +1,6 @@
+--- stderr
+err_match_refutable_payload.mt:5:5: error: match on Shape does not cover Shape.Rect
+   5 |     match s {
+     |     ^~~~~~~~~
+1 error generated.
+--- exit 1

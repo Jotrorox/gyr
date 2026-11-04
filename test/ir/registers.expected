@@ -60,4 +60,11 @@ bb0:
   field_rmw.io PORTB@0x38, %1, mask 0x08, shift 3, width 1, keep 0x37
   ret
 }
+
+fn hal.devices.attiny85.tick_start() {
+bb0:
+  store.io TCCR0B@0x53, 3
+  field_rmw.io TIMSK@0x59, 1, mask 0x02, shift 1, width 1, keep 0x7c
+  ret
+}
 --- exit 0

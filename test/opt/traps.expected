@@ -1,0 +1,8 @@
+traps.mt:14:13: bounds trap in fn main
+traps.mt:14:13: overflow trap in fn main
+traps.mt:15:13: div_zero trap in fn main
+traps.mt:16:13: shift trap in fn main
+traps.mt:17:10: unwrap trap in fn main
+traps.mt:22:5: .block() in fn main: spins on the spot
+5 trap sites: 1 overflow, 1 div_zero, 1 shift, 1 bounds, 1 unwrap; 1 .block() site
+--- exit 0

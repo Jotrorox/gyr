@@ -1,0 +1,2 @@
+# mote: sim idle.hex --target atmega328p
+# The simulator models the attiny85 only (docs/sim.md §2).

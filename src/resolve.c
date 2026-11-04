@@ -23,6 +23,7 @@ struct resolver {
 	uint32_t n;
 	int full;              /* the limit was hit (reported once) */
 	const char *underscore;
+	struct module *dev;    /* the device prelude: the one hal.devices.NAME loaded */
 };
 
 static const char *const attr_names[ATTR__COUNT] = {
@@ -45,7 +46,13 @@ static struct decl *lookup(struct resolver *r, const char *name)
 		return d->target;
 	if ((d = symtab_get(&r->mod->items, name)) != NULL)
 		return d;
-	return symtab_get(&r->p->builtins, name);
+	if ((d = symtab_get(&r->p->builtins, name)) != NULL)
+		return d;
+	/* The device prelude (docs/manifest.md §1): a name nothing else
+	 * defines is the device's public item of that name. */
+	if (r->dev && r->dev != r->mod && (d = symtab_get(&r->dev->items, name)) != NULL && d->pub)
+		return d;
+	return NULL;
 }
 
 /* Declares a local. Names in locals[base..n) are the same binding group (a
@@ -147,6 +154,13 @@ static void pattern(struct resolver *r, struct node *x, enum decl_kind k, uint32
 		if (x->name == r->underscore)
 			return;
 		struct decl *d = lookup(r, x->name);
+		/* A lowercase name is a constant pattern only when the program
+		 * sees the constant itself: the device prelude's lowercase names
+		 * (`low`, `change`, `pullup`) never turn a binding into a test
+		 * (docs/manifest.md §1). */
+		if (d && r->dev && d->mod == r->dev && !upper_initial(x->name) &&
+		    !symtab_get(&r->file->imports, x->name) && r->mod != r->dev)
+			d = NULL;
 		if (upper_initial(x->name) || (d && d->kind == DK_CONST)) {
 			ident(r, x);
 			return;
@@ -386,6 +400,13 @@ static void fn(struct resolver *r, struct node *x)
 		expr(r, prm->a);
 		prm->decl = declare_local(r, DK_PARAM, prm->name, prm->nsp, prm, base);
 	}
+	/* Defaults see the module's names, not the parameters: they are
+	 * constants the call fills in (docs/exec.md §2). */
+	uint32_t top = r->n;
+	r->n = base;
+	for (uint32_t i = 0; i < x->n; i++)
+		expr(r, x->list[i]->b);
+	r->n = top;
 	expr(r, x->b);
 	expr(r, x->c);
 	r->n = base;
@@ -446,6 +467,16 @@ void program_resolve(struct program *p)
 	memset(&r, 0, sizeof r);
 	r.p = p;
 	r.underscore = intern_cstr(&p->names, "_");
+	uint32_t ndev = 0;
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		const char *n = p->mods[i]->name;
+		if (n && !strncmp(n, "hal.devices.", 12)) {
+			r.dev = p->mods[i];
+			ndev++;
+		}
+	}
+	if (ndev != 1)
+		r.dev = NULL;  /* two devices: the manifest pass reports it */
 	for (uint32_t i = 0; i < p->nmods; i++) {
 		r.mod = p->mods[i];
 		for (uint32_t j = 0; j < r.mod->nfiles; j++) {

@@ -10,6 +10,8 @@
 #        MOTE=path   use this binary instead (must be built with -fsanitize=address)
 #        HANG=secs   per-input time limit (default 10)
 #        CMD=name    subcommand to fuzz (default lex)
+#        ARGS=...    options before the input, e.g. CMD=build ARGS="--target
+#                    attiny85 --asm" to fuzz the AVR backend too
 
 set -u
 
@@ -17,6 +19,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 secs=${1:-60}
 hang=${HANG:-10}
 cmd=${CMD:-lex}
+args=${ARGS:-}
 build=${BUILD:-$root/build-asan}
 
 if [ -z "${MOTE:-}" ]; then
@@ -185,7 +188,8 @@ mutate() {  # mutate in out
 # Returns 0 if it finished without a crash or sanitizer report.
 run_one() {
 	rm -f "$work/hung"
-	"$MOTE" "$cmd" "$1" >/dev/null 2>"$work/err" </dev/null &
+	# shellcheck disable=SC2086
+	"$MOTE" "$cmd" $args "$1" >/dev/null 2>"$work/err" </dev/null &
 	ro_pid=$!
 	(
 		trap 'kill "$ro_sleep" 2>/dev/null; exit 0' TERM

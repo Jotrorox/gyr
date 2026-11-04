@@ -88,6 +88,7 @@ struct module {
 	uint32_t nfiles;
 	struct symtab items;
 	struct decl self;    /* DK_MODULE decl naming this module */
+	int std;             /* loaded from the standard library */
 };
 
 struct program {
@@ -109,11 +110,19 @@ struct program {
 	/* [build] mono_budget of mote.toml (docs/passes.md §3), set by
 	 * comptime_run() when it reads mote.toml; 0 when not given. */
 	uint64_t mono_budget;
+	/* [target] opt of mote.toml (docs/avr.md §1): 0 when not given, else
+	 * 1 + enum avr_opt (1 size, 2 speed, 3 debug); set with mono_budget. */
+	int opt;
+	/* --strict-timing (docs/stack.md §5): an ISR over its budget is an
+	 * error, not a warning; set by the driver. */
+	int strict_timing;
 };
 
 /* Loads the root module from files (and, when imports are bound, every
  * module it uses), declares all items and binds imports. Errors go through
- * diag. std may be NULL. Returns 0, or -1 if an input cannot be read. */
+ * diag. std may be NULL. Returns 0, or -1 if an input cannot be read.
+ * With no files the root module is empty, rooted in the current
+ * directory, for program_add_module() to add to. */
 int program_load(struct program *p, const char *const *files, int nfiles, const char *std);
 
 /* Resolves all signatures and bodies. Call only if program_load() reported
@@ -132,9 +141,10 @@ void program_free(struct program *p);
 #define ATTR_NAMES(X) \
 	X(BENCH, "bench") X(CHECKFREE, "checkfree") X(CLAIM, "claim") \
 	X(DISPATCH, "dispatch") \
-	X(EXECUTOR, "executor") X(ISR, "isr") X(ISR_SAFE, "isr_safe") \
-	X(POOL, "pool") X(RAM, "ram") X(RECURSIVE, "recursive") \
-	X(SECURE, "secure") X(TEST, "test") X(THREAD, "thread") X(TRAP, "trap")
+	X(EXECUTOR, "executor") X(INTRINSIC, "intrinsic") X(ISR, "isr") \
+	X(ISR_SAFE, "isr_safe") X(POOL, "pool") X(RAM, "ram") X(RECURSIVE, "recursive") \
+	X(SECURE, "secure") X(SENSE, "sense") X(TEST, "test") X(THREAD, "thread") \
+	X(TRAP, "trap") X(WAKE, "wake")
 
 enum attr_kind {
 #define X(name, s) ATTR_##name,

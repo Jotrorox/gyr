@@ -1,0 +1,6 @@
+# mote: sim sadd8.mt
+# 100 + 28 does not fit an i8: one trap, one watchdog reset 16 ms later,
+# the reason code 1 in the high byte of the reserved word.
+until 30ms
+expect resets 1
+expect mem 0x025f 0x10

@@ -1,0 +1,5 @@
+stop      until (asleep, power-down)
+time      1500000 cycles (1.500 s), 3 executed, 1499997 asleep (1.499 s)
+stack     0 bytes
+expect    2 met
+--- exit 0

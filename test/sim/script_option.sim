@@ -1,0 +1,6 @@
+# mote: sim uart.hex --script script_option.sim --until 50ms --vcd -
+# The plan's form of the command: the image, the script, the run length;
+# the report gives the decoded UART bytes, the cycles, the time asleep and
+# the stack watermark, and the VCD the pin timeline.
+uart PB1 9600
+expect uart PB1 "Hi\n"

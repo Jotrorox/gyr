@@ -1,0 +1,22 @@
+flash 2264 of 8192 bytes, ram 19 of 510 bytes (+2 reserved), stack 100 bytes from 0x025d
+   size  addr    function
+   1274  0x029c  long
+    590  0x0030  main
+    196  0x0796  __mul8
+     76  0x085a  __mul4
+     48  0x0000  __init
+     30  0x08a6  __trap
+     30  0x027e  check
+      4  0x08c4  __trap_shift
+      0  0x0000  (vectors)
+   size  addr    static
+     16  0x08c8  (.data image) (flash)
+      8  0x0064  @cfg (ram .data)
+      4  0x006c  @wide (ram .data)
+      2  0x0060  @ms (ram .data)
+      1  0x0071  @checks (ram .bss)
+      1  0x0072  @fails (ram .bss)
+      1  0x0063  @mhz (ram .data)
+      1  0x0062  @us (ram .data)
+      1  0x0070  @zero (ram .bss)
+--- exit 0

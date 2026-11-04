@@ -1,0 +1,65 @@
+fn same(%0 a: &mut ram Option<u8> byval, %1 b: &mut ram Option<u8> byval) -> bool {
+bb0:
+  %3: u8 = get_tag.ram %0
+  %4: u8 = get_tag.ram %1
+  %5: bool = eq %3, %4
+  cbr %5, bb1, bb4
+bb1:
+  %6: bool = eq %3, 1
+  cbr %6, bb2, bb3
+bb2:
+  %7: &mut ram u8 = payload %0, Some.0
+  %8: &mut ram u8 = payload %1, Some.0
+  %9: u8 = load.ram %7
+  %10: u8 = load.ram %8
+  %11: bool = eq %9, %10
+  cbr %11, bb3, bb4
+bb3:
+  %2: bool = copy true
+  br bb5
+bb4:
+  %2: bool = copy false
+  br bb5
+bb5:
+  ret %2
+}
+
+fn is_trap(%0 c: &mut ram Cause byval, %1 w: u16) -> bool {
+  slot $0 _: Cause
+bb0:
+  %2: &mut ram Cause = addr $0
+  set_tag %2, 2
+  %3: &mut ram u16 = payload %2, Trap.0
+  store.ram %3, %1
+  %5: u8 = get_tag.ram %0
+  %6: u8 = get_tag.ram %2
+  %7: bool = eq %5, %6
+  cbr %7, bb1, bb4
+bb1:
+  %8: bool = eq %5, 2
+  cbr %8, bb2, bb3
+bb2:
+  %9: &mut ram u16 = payload %0, Trap.0
+  %10: &mut ram u16 = payload %2, Trap.0
+  %11: u16 = load.ram %9
+  %12: u16 = load.ram %10
+  %13: bool = eq %11, %12
+  cbr %13, bb3, bb4
+bb3:
+  %4: bool = copy true
+  br bb5
+bb4:
+  %4: bool = copy false
+  br bb5
+bb5:
+  ret %4
+}
+
+fn differ(%0 a: &mut ram Plain byval, %1 b: &mut ram Plain byval) -> bool {
+bb0:
+  %2: u8 = get_tag.ram %0
+  %3: u8 = get_tag.ram %1
+  %4: bool = ne %2, %3
+  ret %4
+}
+--- exit 0

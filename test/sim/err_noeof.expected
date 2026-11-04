@@ -1,0 +1,6 @@
+--- stderr
+noeof.hex:5:1: error: no end-of-file record
+   5 | 
+     | ^
+1 error generated.
+--- exit 1

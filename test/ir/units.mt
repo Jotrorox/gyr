@@ -13,3 +13,7 @@ fn budget() -> Cycles { 40.cycles() }
 fn configure(mode: u8, clock: Frequency) -> u8 { mode }
 fn named() -> u8 { configure(clock = 4.mhz(), mode = 1) }
 fn timeout() -> Duration { 5.min() + 1.h() }
+// d.spin() busy-waits d: intrinsic spin, which the backend expands into a
+// counted loop (docs/avr.md §6.8).
+fn pause(d: Duration) { d.spin() }
+fn settle() { 20.ms().spin() }

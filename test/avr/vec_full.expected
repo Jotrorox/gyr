@@ -1,0 +1,39 @@
+00000000 <(vectors)>:
+   0:	0e c0       	rjmp	.+28     	;  0x1e
+   2:	fe cf       	rjmp	.-4      	;  0x0
+   4:	17 c0       	rjmp	.+46     	;  0x34
+   6:	fc cf       	rjmp	.-8      	;  0x0
+   8:	fb cf       	rjmp	.-10     	;  0x0
+   a:	fa cf       	rjmp	.-12     	;  0x0
+   c:	f9 cf       	rjmp	.-14     	;  0x0
+   e:	f8 cf       	rjmp	.-16     	;  0x0
+  10:	f7 cf       	rjmp	.-18     	;  0x0
+  12:	f6 cf       	rjmp	.-20     	;  0x0
+  14:	f5 cf       	rjmp	.-22     	;  0x0
+  16:	f4 cf       	rjmp	.-24     	;  0x0
+  18:	f3 cf       	rjmp	.-26     	;  0x0
+  1a:	f2 cf       	rjmp	.-28     	;  0x0
+  1c:	f1 cf       	rjmp	.-30     	;  0x0
+
+0000001e <__init>:
+  1e:	11 24       	eor	r1, r1
+  20:	10 92 60 00 	sts	0x0060, r1	;  0x800060
+  24:	78 94       	sei
+
+00000026 <main>:
+; frame 0: 0 pushed, 0 locals (0 spilled), 0 return address
+; loop 0x0032..0x0034 (bb1): trips unknown
+; bb0
+  26:	ab b7       	in	r26, 0x3b	; 59
+  28:	a0 62       	ori	r26, 0x20	; 32
+  2a:	ab bf       	out	0x3b, r26	; 59
+  2c:	60 91 60 00 	lds	r22, 0x0060	;  0x800060
+  30:	69 bf       	out	0x39, r22	; 57
+; bb1
+  32:	ff cf       	rjmp	.-2      	;  0x32
+
+00000034 <changed>:
+; frame 2: 0 pushed, 0 locals (0 spilled), 2 return address
+; bb0
+  34:	18 95       	reti
+--- exit 0

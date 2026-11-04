@@ -1,0 +1,13 @@
+# mote: sim sleep_pcint.hex --vcd -
+# Power-down until a scripted pin change: the executed cycle counter stops
+# while time goes on (docs/sim.md §5). Cycles 0-17: rjmp (2), 14 one-cycle
+# instructions, sleep (1) ends at 17. PB2 falls at 10 ms = cycle 10000 and
+# sets PCIF; the wake-up takes 6 cycles of start-up (asleep) and 4 halted
+# cycles, the interrupt entry 4, rjmp 2, reti 4: back after the sleep at
+# 10020, and sbi PORTB, 0 ends at 10022, when PB0 rises and the run stops
+# at break. Executed: 17 + 4 + 4 + 2 + 4 + 2 = 33; asleep: 10000 - 17 + 6.
+until 50ms
+at 10ms: PB2 low
+expect cycles 33
+expect PB0 toggles at 10022cycles
+expect stop break

@@ -1,0 +1,5 @@
+stop      break at 0x0020
+time      18810 cycles (18.810 ms), 18810 executed, 0 asleep (0.000 us)
+stack     345 bytes (lowest SP 0x0104)
+expect    2 met
+--- exit 0

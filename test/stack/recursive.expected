@@ -1,0 +1,9 @@
+stack of main: 28 bytes
+      2  main            2 return address
+     24  fact ×6        recursive: 6 × 4 bytes (each activation's frame and the stack arguments it pushes)
+      2  __mul2          2 return address
+recursion off the deepest paths: 22 bytes with what it calls
+     22  even ×6, odd ×5 recursive: 6 × 2 + 5 × 2 bytes (each activation's frame and the stack arguments it pushes)
+worst case 28 bytes: main (no interrupts)
+stack from 0x025f down to 0x0243; statics end at 0x0063, 480 bytes spare
+--- exit 0

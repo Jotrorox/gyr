@@ -1,0 +1,3 @@
+const TICKS: u64 = 30
+const PER_SECOND: u32 = 8000000
+--- exit 0

@@ -1,0 +1,167 @@
+00000000 <(vectors)>:
+   0:	0e c0       	rjmp	.+28     	;  0x1e
+   2:	8e c0       	rjmp	.+284    	;  0x120
+   4:	8d c0       	rjmp	.+282    	;  0x120
+   6:	8c c0       	rjmp	.+280    	;  0x120
+   8:	8b c0       	rjmp	.+278    	;  0x120
+   a:	8a c0       	rjmp	.+276    	;  0x120
+   c:	89 c0       	rjmp	.+274    	;  0x120
+   e:	88 c0       	rjmp	.+272    	;  0x120
+  10:	87 c0       	rjmp	.+270    	;  0x120
+  12:	86 c0       	rjmp	.+268    	;  0x120
+  14:	85 c0       	rjmp	.+266    	;  0x120
+  16:	84 c0       	rjmp	.+264    	;  0x120
+  18:	83 c0       	rjmp	.+262    	;  0x120
+  1a:	82 c0       	rjmp	.+260    	;  0x120
+  1c:	81 c0       	rjmp	.+258    	;  0x120
+
+0000001e <__init>:
+; loop 0x0028..0x0030: 12 trips
+; loop 0x0030..0x0036: 8 trips
+  1e:	11 24       	eor	r1, r1
+  20:	a0 e6       	ldi	r26, 0x60	; 96
+  22:	b0 e0       	ldi	r27, 0x00	; 0
+  24:	e2 e2       	ldi	r30, 0x22	; 34
+  26:	f1 e0       	ldi	r31, 0x01	; 1
+  28:	05 90       	lpm	r0, Z+
+  2a:	0d 92       	st	X+, r0
+  2c:	ac 36       	cpi	r26, 0x6C	; 108
+  2e:	e1 f7       	brne	.-8      	;  0x28
+  30:	1d 92       	st	X+, r1
+  32:	a4 37       	cpi	r26, 0x74	; 116
+  34:	e9 f7       	brne	.-6      	;  0x30
+
+00000036 <main>:
+; frame 0: 0 pushed, 0 locals (0 spilled), 0 return address
+; loop 0x0092..0x0094 (bb1): trips unknown
+; bb0
+  36:	ac e6       	ldi	r26, 0x6C	; 108
+  38:	b0 e0       	ldi	r27, 0x00	; 0
+  3a:	4d 01       	movw	r8, r26
+  3c:	80 e6       	ldi	r24, 0x60	; 96
+  3e:	90 e0       	ldi	r25, 0x00	; 0
+  40:	fc 01       	movw	r30, r24
+  42:	00 81       	ld	r16, Z
+  44:	11 81       	ldd	r17, Z+1	; 0x01
+  46:	22 81       	ldd	r18, Z+2	; 0x02
+  48:	33 81       	ldd	r19, Z+3	; 0x03
+  4a:	44 81       	ldd	r20, Z+4	; 0x04
+  4c:	55 81       	ldd	r21, Z+5	; 0x05
+  4e:	66 81       	ldd	r22, Z+6	; 0x06
+  50:	77 81       	ldd	r23, Z+7	; 0x07
+  52:	88 e6       	ldi	r24, 0x68	; 104
+  54:	90 e0       	ldi	r25, 0x00	; 0
+  56:	fc 01       	movw	r30, r24
+  58:	c0 80       	ld	r12, Z
+  5a:	d1 80       	ldd	r13, Z+1	; 0x01
+  5c:	e2 80       	ldd	r14, Z+2	; 0x02
+  5e:	f3 80       	ldd	r15, Z+3	; 0x03
+  60:	a5 e5       	ldi	r26, 0x55	; 85
+  62:	af 93       	push	r26
+  64:	ff 92       	push	r15
+  66:	ef 92       	push	r14
+  68:	df 92       	push	r13
+  6a:	cf 92       	push	r12
+  6c:	cb 01       	movw	r24, r22
+  6e:	ba 01       	movw	r22, r20
+  70:	a9 01       	movw	r20, r18
+  72:	98 01       	movw	r18, r16
+  74:	0f d0       	rcall	.+30     	;  0x94
+  76:	0f 90       	pop	r0
+  78:	0f 90       	pop	r0
+  7a:	0f 90       	pop	r0
+  7c:	0f 90       	pop	r0
+  7e:	0f 90       	pop	r0
+  80:	f4 01       	movw	r30, r8
+  82:	20 83       	st	Z, r18
+  84:	31 83       	std	Z+1, r19	; 0x01
+  86:	42 83       	std	Z+2, r20	; 0x02
+  88:	53 83       	std	Z+3, r21	; 0x03
+  8a:	64 83       	std	Z+4, r22	; 0x04
+  8c:	75 83       	std	Z+5, r23	; 0x05
+  8e:	86 83       	std	Z+6, r24	; 0x06
+  90:	97 83       	std	Z+7, r25	; 0x07
+; bb1
+  92:	ff cf       	rjmp	.-2      	;  0x92
+
+00000094 <wide>:
+; frame 16: 14 pushed, 0 locals (0 spilled), 2 return address
+  94:	6f 92       	push	r6
+  96:	7f 92       	push	r7
+  98:	8f 92       	push	r8
+  9a:	9f 92       	push	r9
+  9c:	af 92       	push	r10
+  9e:	bf 92       	push	r11
+  a0:	cf 92       	push	r12
+  a2:	df 92       	push	r13
+  a4:	ef 92       	push	r14
+  a6:	ff 92       	push	r15
+  a8:	0f 93       	push	r16
+  aa:	1f 93       	push	r17
+  ac:	cf 93       	push	r28
+  ae:	df 93       	push	r29
+  b0:	cd b7       	in	r28, 0x3d	; 61
+  b2:	de b7       	in	r29, 0x3e	; 62
+  b4:	de 01       	movw	r26, r28
+  b6:	af 5e       	subi	r26, 0xEF	; 239
+  b8:	bf 4f       	sbci	r27, 0xFF	; 255
+  ba:	ed 90       	ld	r14, X+
+  bc:	fd 90       	ld	r15, X+
+  be:	0d 91       	ld	r16, X+
+  c0:	1d 91       	ld	r17, X+
+; bb0
+  c2:	20 5f       	subi	r18, 0xF0	; 240
+  c4:	3f 4f       	sbci	r19, 0xFF	; 255
+  c6:	4f 4f       	sbci	r20, 0xFF	; 255
+  c8:	5f 4f       	sbci	r21, 0xFF	; 255
+  ca:	6f 4f       	sbci	r22, 0xFF	; 255
+  cc:	7f 4f       	sbci	r23, 0xFF	; 255
+  ce:	8f 4f       	sbci	r24, 0xFF	; 255
+  d0:	9f 4f       	sbci	r25, 0xFF	; 255
+  d2:	6e 2c       	mov	r6, r14
+  d4:	7f 2c       	mov	r7, r15
+  d6:	80 2e       	mov	r8, r16
+  d8:	91 2e       	mov	r9, r17
+  da:	a1 2c       	mov	r10, r1
+  dc:	b1 2c       	mov	r11, r1
+  de:	c1 2c       	mov	r12, r1
+  e0:	d1 2c       	mov	r13, r1
+  e2:	26 0d       	add	r18, r6
+  e4:	37 1d       	adc	r19, r7
+  e6:	48 1d       	adc	r20, r8
+  e8:	59 1d       	adc	r21, r9
+  ea:	6a 1d       	adc	r22, r10
+  ec:	7b 1d       	adc	r23, r11
+  ee:	8c 1d       	adc	r24, r12
+  f0:	9d 1d       	adc	r25, r13
+  f2:	2b 5a       	subi	r18, 0xAB	; 171
+  f4:	3f 4f       	sbci	r19, 0xFF	; 255
+  f6:	4f 4f       	sbci	r20, 0xFF	; 255
+  f8:	5f 4f       	sbci	r21, 0xFF	; 255
+  fa:	6f 4f       	sbci	r22, 0xFF	; 255
+  fc:	7f 4f       	sbci	r23, 0xFF	; 255
+  fe:	8f 4f       	sbci	r24, 0xFF	; 255
+ 100:	9f 4f       	sbci	r25, 0xFF	; 255
+ 102:	df 91       	pop	r29
+ 104:	cf 91       	pop	r28
+ 106:	1f 91       	pop	r17
+ 108:	0f 91       	pop	r16
+ 10a:	ff 90       	pop	r15
+ 10c:	ef 90       	pop	r14
+ 10e:	df 90       	pop	r13
+ 110:	cf 90       	pop	r12
+ 112:	bf 90       	pop	r11
+ 114:	af 90       	pop	r10
+ 116:	9f 90       	pop	r9
+ 118:	8f 90       	pop	r8
+ 11a:	7f 90       	pop	r7
+ 11c:	6f 90       	pop	r6
+ 11e:	08 95       	ret
+
+00000120 <__bad_interrupt>:
+ 120:	18 95       	reti
+
+00000122 <.data>:
+ 122:	.byte	0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01
+ 12a:	.byte	0x44, 0x33, 0x22, 0x11
+--- exit 0

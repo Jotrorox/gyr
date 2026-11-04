@@ -112,6 +112,7 @@ struct ct_project {
 	int nallow;
 	uint64_t budget, memory;      /* 0 if mote.toml does not set them */
 	uint64_t mono_budget;         /* [build] mono_budget; 0 if not set */
+	int opt;                      /* [target] opt: 0 if not set, 1 size, 2 speed, 3 debug */
 	struct ct_read reads[CT_MAX_READS];
 	int nreads;
 };

@@ -1,0 +1,23 @@
+# mote: sim idle.hex
+# Malformed expectations, each at its line; nothing runs (docs/sim.md §9.1).
+uart PB1 9600
+expect                  # // error@+0: expect what? (a pin, uart, mem, cycles, stop or resets)
+expect PB0              # // error@+0: expect PB0: toggles, high, low or z
+expect PB0 toggles      # // error@+0: toggles: a count or 'at' and times
+expect PB0 toggles at   # // error@+0: toggles at: at least one time
+expect PB0 toggles at 5 # // error@+0: not a time: '5'
+expect PB0 toggles many # // error@+0: not a count: 'many'
+expect PB0 up           # // error@+0: expect a pin to toggle or to be high, low or z
+expect PB0 high 5ms     # // error@+0: expect PB0 high at TIME
+expect uart PB3 "x"     # // error@+0: no uart is declared on PB3
+expect uart PB1 x       # // error@+0: expect uart PIN "TEXT": a quoted string (escapes \n \r \t \\ \" \xNN)
+expect uart PB1 "\q"    # // error@+0: expect uart PIN "TEXT": a quoted string (escapes \n \r \t \\ \" \xNN)
+expect uart PIN         # // error@+0: expect uart PIN "TEXT"
+expect mem 0x0300 1     # // error@+0: expect mem ADDR VALUE...: ADDR a data address up to 0x025f
+expect mem 0x0060 300   # // error@+0: not a byte at a data address: '300'
+expect mem 0x0060       # // error@+0: expect mem ADDR VALUE...: at least one value
+expect cycles x         # // error@+0: expect cycles N
+expect stop now         # // error@+0: expect stop break, until, sleep or error
+expect banana           # // error@+0: expect what? 'banana' is not a pin, uart, mem, cycles, stop or resets
+expect cycles 5 6       # // error@+0: unexpected '6' at the end of the expectation
+expect uart PB1 "a\tb\r\n\"\\\x41"

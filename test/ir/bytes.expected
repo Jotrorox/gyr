@@ -1,0 +1,211 @@
+fn image(%0 ret: &mut ram [u8; 11] sret, %1 b: &ram Box) -> [u8; 11] {
+bb0:
+  %2: &ram [u8; 11] = cast %1
+  memcpy.ram %0, %2 : [u8; 11]
+  ret
+}
+
+fn chain(%0 b: &mut ram Box) {
+  slot $0 _: Option<&Item>
+bb0:
+  %1: &mut ram [Item; ..3] = field %0, items
+  %2: usize = len %1
+  check_lt 0, %2 @20:5
+  %3: &mut ram Item = elem %1, 0
+  %4: &mut ram Option<&<u8> Item> = field %3, next
+  %5: &mut ram Option<&Item> = addr $0
+  set_tag %5, 1
+  %6: &mut ram &Item = payload %5, Some.0
+  %7: &mut ram [Item; ..3] = field %0, items
+  %8: usize = len %7
+  check_lt 1, %8 @20:29
+  %9: &mut ram Item = elem %7, 1
+  store.ram %6, %9
+  %10: u8 = get_tag.ram %5
+  %11: bool = eq %10, 1
+  cbr %11, bb1, bb5
+bb1:
+  %12: &mut ram &Item = payload %5, Some.0
+  %13: &ram Item = load.ram %12
+  %14: usize = cast %13
+  %15: usize = cast %4
+  %16: usize = sub %14, %15
+  %17: bool = ne %16, 0
+  cbr %17, bb2, bb4
+bb2:
+  %18: i16 = cast %16
+  %19: bool = intrinsic fits.i8(%18)
+  cbr %19, bb3, bb4
+bb3:
+  %20: &mut ram u8 = cast %4
+  %21: u8 = cast %16
+  store.ram %20, %21
+  br bb6
+bb4:
+  trap overflow @20:5
+bb5:
+  %22: &mut ram u8 = cast %4
+  store.ram %22, 0
+  br bb6
+bb6:
+  ret
+}
+
+fn follow(%0 b: &ram Box) -> bool {
+  slot $0 _: Option<&Item>
+bb0:
+  %1: &ram [Item; ..3] = field %0, items
+  %2: usize = len %1
+  check_lt 0, %2 @23:30
+  %3: &ram Item = elem %1, 0
+  %4: &ram Option<&<u8> Item> = field %3, next
+  %5: &ram u8 = cast %4
+  %6: u8 = load.ram %5
+  %7: i8 = cast %6
+  %8: usize = cast %7
+  %9: usize = cast %4
+  %10: usize = add %9, %8
+  %11: &mut ram Option<&Item> = addr $0
+  %12: bool = ne %6, 0
+  cbr %12, bb1, bb2
+bb1:
+  set_tag %11, 1
+  %13: &mut ram &Item = payload %11, Some.0
+  %14: &ram Item = cast %10
+  store.ram %13, %14
+  br bb3
+bb2:
+  set_tag %11, 0
+  br bb3
+bb3:
+  %15: u8 = get_tag.ram %11
+  %16: bool = eq %15, 1
+  ret %16
+}
+
+fn load(%0 ret: &mut ram Result<Box, Error> sret, %1 data: &ram [u8]) -> Result<Box, Error> {
+bb0:
+  call @std.bytes.from_bytes<Box>(%1) -> [%0]
+  ret
+}
+
+fn wide(%0 v: varint) -> u32 {
+bb0:
+  %1: u32 = cast %0
+  ret %1
+}
+
+fn half() -> q<8,8> {
+bb0:
+  ret 128
+}
+
+fn four() -> usize {
+  slot $0 a: [u8; 4]
+  slot $1 _: [u8; 4]
+bb0:
+  %0: &mut ram [u8; 4] = addr $0
+  %1: &mut ram u8 = elem %0, 0
+  store.ram %1, 1
+  %2: &mut ram u8 = elem %0, 1
+  store.ram %2, 2
+  %3: &mut ram u8 = elem %0, 2
+  store.ram %3, 3
+  %4: &mut ram u8 = elem %0, 3
+  store.ram %4, 4
+  %5: &mut ram [u8; 4] = addr $1
+  memcpy.ram %5, %0 : [u8; 4]
+  %6: usize = call @cap<4>(%5)
+  ret %6
+}
+
+fn std.bytes.from_bytes<Box>(%0 ret: &mut ram Result<Box, Error> sret, %1 data: &ram [u8]) -> Result<Box, Error> {
+bb0:
+  %2: usize = len %1
+  %3: bool = ge %2, 11
+  cbr %3, bb1, bb15
+bb1:
+  %5: &ram u8 = elem %1, 0
+  %6: &ram Box = cast %5
+  %7: &ram [Item; ..3] = field %6, items
+  %8: usize = len %7
+  %9: bool = le %8, 3
+  cbr %9, bb2, bb14
+bb2:
+  %11: &ram Item = elem %7, 0
+  %12: usize = cast %11
+  %13: usize = copy 0
+  br bb3
+bb3:
+  %14: bool = lt %13, %8
+  cbr %14, bb4, bb11
+bb4:
+  %15: &ram Item = elem %7, %13
+  %16: &ram Mode = field %15, mode
+  %17: u8 = get_tag.ram %16
+  %18: bool = eq %17, 0
+  cbr %18, bb6, bb5
+bb5:
+  %19: bool = eq %17, 1
+  cbr %19, bb6, bb13
+bb6:
+  %21: &ram Option<&<u8> Item> = field %15, next
+  %22: &ram u8 = cast %21
+  %23: u8 = load.ram %22
+  %24: bool = ne %23, 0
+  cbr %24, bb7, bb10
+bb7:
+  %25: i8 = cast %23
+  %26: usize = cast %25
+  %27: usize = cast %21
+  %28: usize = add %27, %26
+  %29: usize = sub %28, %12
+  %30: usize = mul %8, 3
+  %31: bool = lt %29, %30
+  cbr %31, bb8, bb9
+bb8:
+  %33: usize = rem %29, 3
+  %34: bool = eq %33, 0
+  cbr %34, bb10, bb9
+bb9:
+  set_tag %0, 1
+  %32: &mut ram Error = payload %0, Err.0
+  set_tag %32, 3
+  ret
+bb10:
+  %35: usize = add %13, 1
+  %13: usize = copy %35
+  br bb3
+bb11:
+  %36: &ram bool = field %6, ok
+  %37: &ram u8 = cast %36
+  %38: u8 = load.ram %37
+  %39: bool = le %38, 1
+  cbr %39, bb12, bb13
+bb12:
+  %40: &mut ram Box = payload %0, Ok.0
+  memcpy.ram %40, %6 : Box
+  set_tag %0, 0
+  ret
+bb13:
+  set_tag %0, 1
+  %20: &mut ram Error = payload %0, Err.0
+  set_tag %20, 1
+  ret
+bb14:
+  set_tag %0, 1
+  %10: &mut ram Error = payload %0, Err.0
+  set_tag %10, 2
+  ret
+bb15:
+  set_tag %0, 1
+  %4: &mut ram Error = payload %0, Err.0
+  set_tag %4, 0
+  ret
+}
+
+fn cap<4>(%0 a: &mut ram [u8; 4] byval) -> usize {
+bb0:
+  ret 8
+}
+--- exit 0

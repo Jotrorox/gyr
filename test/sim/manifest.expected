@@ -1,0 +1,13 @@
+device     attiny85 (simulator model)
+clock      1000000 Hz
+flash      8192 bytes
+sram       0x0060..0x025f (512 bytes), 2 reserved at 0x025e
+io         0x0020..0x005f (sbi/cbi below 0x0040)
+pins       PB0 PB1 PB2 PB3 PB4 PB5 (INT0 on PB2)
+wake       6 cycles from power-down
+reset      64014 cycles from a watchdog reset to the first instruction
+registers  PINB 0x36 DDRB 0x37 PORTB 0x38 TCCR0A 0x4a TCCR0B 0x53 TCNT0 0x52 OCR0A 0x49 OCR0B 0x48 TIMSK 0x59 TIFR 0x58 GTCCR 0x4c MCUCR 0x55 MCUSR 0x54 GIMSK 0x5b GIFR 0x5a PCMSK 0x35 WDTCR 0x41
+vectors    INT0 1 PCINT0 2 TIMER0_OVF 5 TIMER0_COMPA 10 TIMER0_COMPB 11 WDT 12
+plain      GPIOR0 0x31 GPIOR1 0x32 GPIOR2 0x33
+unmodelled ADCSRA 0x26 ACSR 0x28 USICR 0x2d USISR 0x2e USIDR 0x2f USIBR 0x30 EECR 0x3c
+--- exit 0

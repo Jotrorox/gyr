@@ -1,0 +1,5 @@
+[project]
+name = "opt-bad"
+
+[target]
+opt = "fast"

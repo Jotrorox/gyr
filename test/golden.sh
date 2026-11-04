@@ -8,7 +8,13 @@
 #     // mote: lex
 #     // mote: check --target attiny85
 #
-# The runner executes `<mote> <args> <case>.mt` from the case's directory,
+# So is every .sim file (a simulator script, docs/sim.md §9.1), whose
+# first line is a script comment naming the command, typically with the
+# image to run:
+#
+#     # mote: sim blink.hex --until 10ms --vcd -
+#
+# The runner executes `<mote> <args> <case>` from the case's directory,
 # with stdin from /dev/null, and compares, byte for byte,
 #
 #     <stdout>
@@ -16,10 +22,12 @@
 #     <stderr>
 #     --- exit N
 #
-# against <case>.expected. With --update (or UPDATE=1 in the environment)
-# expectations are rewritten instead.
+# against the case's .expected file (its name with .mt or .sim replaced).
+# With --update (or UPDATE=1 in the environment) expectations are
+# rewritten instead.
 #
-# Cases expected to fail carry annotations anywhere in the source:
+# Cases expected to fail carry annotations anywhere in the source (in a
+# .sim script, inside a # comment):
 #
 #     // error@LINE: message     LINE is absolute (12) or relative (+1, -2)
 #
@@ -28,7 +36,7 @@
 # exit code must be non-zero. A .expected file, if present, is checked as
 # well, which is what locks the diagnostic layout.
 #
-# usage: test/golden.sh --mote PATH [--root DIR] [--update] [case.mt | dir]...
+# usage: test/golden.sh --mote PATH [--root DIR] [--update] [case.mt | case.sim | dir]...
 
 set -u
 export LC_ALL=C
@@ -67,7 +75,7 @@ root=$(cd "$root" 2>/dev/null && pwd -P) || die "$root: no such directory"
 while IFS= read -r p; do
 	case $p in /*) ;; *) p=$(pwd)/$p ;; esac
 	if [ -d "$p" ]; then
-		find "$p" -name '.*' ! -name . -prune -o -type f -name '*.mt' -print
+		find "$p" -name '.*' ! -name . -prune -o -type f \( -name '*.mt' -o -name '*.sim' \) -print
 	elif [ -f "$p" ]; then
 		printf '%s\n' "$p"
 	else
@@ -129,16 +137,20 @@ while IFS= read -r mt; do
 	base=${mt##*/}
 	first=
 	IFS= read -r first <"$mt" || [ -n "$first" ] || first=
+	case $mt in
+	*.sim) prefix='# mote:' ;;
+	*) prefix='// mote:' ;;
+	esac
 	case $first in
-	'// mote:'*) args=${first#'// mote:'} ;;
-	*) echo "FAIL $rel: first line must be '// mote: <command>'"; fail=$((fail + 1)); continue ;;
+	"$prefix"*) args=${first#"$prefix"} ;;
+	*) echo "FAIL $rel: first line must be '$prefix <command>'"; fail=$((fail + 1)); continue ;;
 	esac
 	set -f
 	# shellcheck disable=SC2086
 	set -- $(IFS=" $tab$cr"; printf '%s\n' $args)
 	set +f
 	if [ $# -eq 0 ]; then
-		echo "FAIL $rel: first line must be '// mote: <command>'"
+		echo "FAIL $rel: first line must be '$prefix <command>'"
 		fail=$((fail + 1))
 		continue
 	fi
@@ -178,7 +190,7 @@ while IFS= read -r mt; do
 		fi
 	fi
 
-	exp=${mt%.mt}.expected
+	exp=${mt%.*}.expected
 	exp_rel=${exp#"$root"/}
 	if [ "$update" = 1 ]; then
 		if [ ! -f "$exp" ] || ! cmp -s "$exp" "$tmp/actual"; then

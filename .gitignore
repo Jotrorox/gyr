@@ -4,3 +4,4 @@
 /.vscode/
 /.cache/
 .DS_Store
+*.dSYM/

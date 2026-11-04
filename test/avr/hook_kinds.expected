@@ -1,0 +1,193 @@
+00000000 <(vectors)>:
+   0:	05 c0       	rjmp	.+10     	;  0xc
+   2:	fe cf       	rjmp	.-4      	;  0x0
+   4:	fd cf       	rjmp	.-6      	;  0x0
+   6:	fc cf       	rjmp	.-8      	;  0x0
+   8:	fb cf       	rjmp	.-10     	;  0x0
+   a:	80 c0       	rjmp	.+256    	;  0x10c
+
+0000000c <__init>:
+; loop 0x001a..0x0020: 7 trips
+   c:	11 24       	eor	r1, r1
+   e:	cc e5       	ldi	r28, 0x5C	; 92
+  10:	d2 e0       	ldi	r29, 0x02	; 2
+  12:	de bf       	out	0x3e, r29	; 62
+  14:	cd bf       	out	0x3d, r28	; 61
+  16:	a0 e6       	ldi	r26, 0x60	; 96
+  18:	b0 e0       	ldi	r27, 0x00	; 0
+  1a:	1d 92       	st	X+, r1
+  1c:	a7 36       	cpi	r26, 0x67	; 103
+  1e:	e9 f7       	brne	.-6      	;  0x1a
+  20:	78 94       	sei
+
+00000022 <main>:
+; frame 3: 0 pushed, 3 locals (0 spilled), 0 return address
+; loop 0x00fe..0x0106 (bb13): trips unknown
+; loop 0x00fe..0x010c (bb13): trips unknown
+; bb0
+  22:	a9 b7       	in	r26, 0x39	; 57
+  24:	a2 60       	ori	r26, 0x02	; 2
+  26:	a9 bf       	out	0x39, r26	; 57
+  28:	a3 b7       	in	r26, 0x33	; 51
+  2a:	a8 70       	andi	r26, 0x08	; 8
+  2c:	a1 60       	ori	r26, 0x01	; 1
+  2e:	a3 bf       	out	0x33, r26	; 51
+  30:	80 e6       	ldi	r24, 0x60	; 96
+  32:	90 e0       	ldi	r25, 0x00	; 0
+  34:	fc 01       	movw	r30, r24
+  36:	60 81       	ld	r22, Z
+  38:	71 2d       	mov	r23, r1
+  3a:	64 30       	cpi	r22, 0x04	; 4
+  3c:	71 05       	cpc	r23, r1
+  3e:	08 f0       	brcs	.+2      	;  0x42
+; bb1
+  40:	0c c0       	rjmp	.+24     	;  0x5a
+; bb2
+  42:	dc 01       	movw	r26, r24
+  44:	a6 0f       	add	r26, r22
+  46:	b7 1f       	adc	r27, r23
+  48:	11 96       	adiw	r26, 0x01	; 1
+  4a:	ad 01       	movw	r20, r26
+  4c:	fa 01       	movw	r30, r20
+  4e:	a5 e0       	ldi	r26, 0x05	; 5
+  50:	a0 83       	st	Z, r26
+  52:	6f 5f       	subi	r22, 0xFF	; 255
+  54:	7f 4f       	sbci	r23, 0xFF	; 255
+  56:	fc 01       	movw	r30, r24
+  58:	60 83       	st	Z, r22
+; bb3
+  5a:	80 e6       	ldi	r24, 0x60	; 96
+  5c:	90 e0       	ldi	r25, 0x00	; 0
+  5e:	fc 01       	movw	r30, r24
+  60:	60 81       	ld	r22, Z
+  62:	71 2d       	mov	r23, r1
+  64:	64 30       	cpi	r22, 0x04	; 4
+  66:	71 05       	cpc	r23, r1
+  68:	08 f0       	brcs	.+2      	;  0x6c
+; bb4
+  6a:	0c c0       	rjmp	.+24     	;  0x84
+; bb5
+  6c:	dc 01       	movw	r26, r24
+  6e:	a6 0f       	add	r26, r22
+  70:	b7 1f       	adc	r27, r23
+  72:	11 96       	adiw	r26, 0x01	; 1
+  74:	ad 01       	movw	r20, r26
+  76:	fa 01       	movw	r30, r20
+  78:	a6 e0       	ldi	r26, 0x06	; 6
+  7a:	a0 83       	st	Z, r26
+  7c:	6f 5f       	subi	r22, 0xFF	; 255
+  7e:	7f 4f       	sbci	r23, 0xFF	; 255
+  80:	fc 01       	movw	r30, r24
+  82:	60 83       	st	Z, r22
+; bb6
+  84:	60 e6       	ldi	r22, 0x60	; 96
+  86:	70 e0       	ldi	r23, 0x00	; 0
+  88:	fb 01       	movw	r30, r22
+  8a:	40 81       	ld	r20, Z
+  8c:	51 2d       	mov	r21, r1
+  8e:	40 30       	cpi	r20, 0x00	; 0
+  90:	51 05       	cpc	r21, r1
+  92:	11 f4       	brne	.+4      	;  0x98
+; bb7
+  94:	21 2d       	mov	r18, r1
+  96:	0b c0       	rjmp	.+22     	;  0xae
+; bb8
+  98:	41 50       	subi	r20, 0x01	; 1
+  9a:	50 40       	sbci	r21, 0x00	; 0
+  9c:	fb 01       	movw	r30, r22
+  9e:	40 83       	st	Z, r20
+  a0:	21 e0       	ldi	r18, 0x01	; 1
+  a2:	fb 01       	movw	r30, r22
+  a4:	e4 0f       	add	r30, r20
+  a6:	f5 1f       	adc	r31, r21
+  a8:	31 96       	adiw	r30, 0x01	; 1
+  aa:	60 81       	ld	r22, Z
+  ac:	36 2f       	mov	r19, r22
+; bb9
+  ae:	62 2f       	mov	r22, r18
+  b0:	61 30       	cpi	r22, 0x01	; 1
+  b2:	11 f4       	brne	.+4      	;  0xb8
+; bb10
+  b4:	63 2f       	mov	r22, r19
+  b6:	01 c0       	rjmp	.+2      	;  0xba
+; bb11
+  b8:	61 2d       	mov	r22, r1
+; bb12
+  ba:	60 93 65 00 	sts	0x0065, r22	;  0x800065
+  be:	8e 01       	movw	r16, r28
+  c0:	0f 5f       	subi	r16, 0xFF	; 255
+  c2:	1f 4f       	sbci	r17, 0xFF	; 255
+  c4:	c8 01       	movw	r24, r16
+  c6:	fc 01       	movw	r30, r24
+  c8:	a1 e0       	ldi	r26, 0x01	; 1
+  ca:	a0 83       	st	Z, r26
+  cc:	c8 01       	movw	r24, r16
+  ce:	01 96       	adiw	r24, 0x01	; 1
+  d0:	fc 01       	movw	r30, r24
+  d2:	a2 e0       	ldi	r26, 0x02	; 2
+  d4:	a0 83       	st	Z, r26
+  d6:	c8 01       	movw	r24, r16
+  d8:	02 96       	adiw	r24, 0x02	; 2
+  da:	fc 01       	movw	r30, r24
+  dc:	a3 e0       	ldi	r26, 0x03	; 3
+  de:	a0 83       	st	Z, r26
+  e0:	60 91 65 00 	lds	r22, 0x0065	;  0x800065
+  e4:	c8 01       	movw	r24, r16
+  e6:	1e d0       	rcall	.+60     	;  0x124
+  e8:	c8 01       	movw	r24, r16
+  ea:	69 e0       	ldi	r22, 0x09	; 9
+  ec:	1b d0       	rcall	.+54     	;  0x124
+  ee:	80 91 65 00 	lds	r24, 0x0065	;  0x800065
+  f2:	f8 01       	movw	r30, r16
+  f4:	32 96       	adiw	r30, 0x02	; 2
+  f6:	90 81       	ld	r25, Z
+  f8:	89 0f       	add	r24, r25
+  fa:	80 93 65 00 	sts	0x0065, r24	;  0x800065
+; bb13
+  fe:	60 91 66 00 	lds	r22, 0x0066	;  0x800066
+ 102:	64 30       	cpi	r22, 0x04	; 4
+ 104:	e0 f3       	brcs	.-8      	;  0xfe
+; bb14
+ 106:	10 92 65 00 	sts	0x0065, r1	;  0x800065
+ 10a:	f9 cf       	rjmp	.-14     	;  0xfe
+
+0000010c <tick>:
+; frame 4: 2 pushed, 0 locals (0 spilled), 2 return address
+ 10c:	af 93       	push	r26
+ 10e:	af b7       	in	r26, 0x3f	; 63
+ 110:	af 93       	push	r26
+; bb0
+ 112:	a0 91 66 00 	lds	r26, 0x0066	;  0x800066
+ 116:	af 5f       	subi	r26, 0xFF	; 255
+ 118:	a0 93 66 00 	sts	0x0066, r26	;  0x800066
+ 11c:	af 91       	pop	r26
+ 11e:	af bf       	out	0x3f, r26	; 63
+ 120:	af 91       	pop	r26
+ 122:	18 95       	reti
+
+00000124 <poke>:
+; frame 2: 0 pushed, 0 locals (0 spilled), 2 return address
+; bb0
+ 124:	ac 01       	movw	r20, r24
+ 126:	4f 5f       	subi	r20, 0xFF	; 255
+ 128:	5f 4f       	sbci	r21, 0xFF	; 255
+ 12a:	fa 01       	movw	r30, r20
+ 12c:	60 83       	st	Z, r22
+ 12e:	ac 01       	movw	r20, r24
+ 130:	4e 5f       	subi	r20, 0xFE	; 254
+ 132:	5f 4f       	sbci	r21, 0xFF	; 255
+ 134:	fc 01       	movw	r30, r24
+ 136:	70 81       	ld	r23, Z
+ 138:	76 0f       	add	r23, r22
+ 13a:	fa 01       	movw	r30, r20
+ 13c:	70 83       	st	Z, r23
+ 13e:	08 95       	ret
+
+# the write hook's side table (docs/avr.md §9)
+version 1
+region 0x0022 0x010c 0x0067 0x025b below the stack of main
+region 0x010c 0x0124 0x0067 0x0255 below the stack of tick
+region 0x0124 0x0140 0x0067 0x0259 below the stack of poke
+tail 0x00a0 0x00ae 0x0060 1 0x0061 1 0x0065 stack[len..4] after set_len
+region 0x00f8 0x010c 0x025d 0x0260 buf of main after its last use
+--- exit 0

@@ -1,0 +1,10 @@
+# test/async is about async lowering itself (docs/async.md): the middle
+# end copies nothing into the machines first (no stage flatten, docs/
+# passes.md §9.1), so each awaited async fn is a nested state of its own,
+# as the by-hand layouts in these cases count them. test/exec shows the
+# leaf waits copied into their tasks.
+[project]
+name = "async"
+
+[target]
+opt = "debug"

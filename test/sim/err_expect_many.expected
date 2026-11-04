@@ -1,0 +1,11 @@
+stop      break at 0x001c
+time      3135 cycles (3.135 ms), 3135 executed, 0 asleep (0.000 us)
+stack     4 bytes (lowest SP 0x0259)
+uart PB1  "Hi\n" (3 bytes at 9600 baud)
+expect    0 met, 1 failed
+--- stderr
+err_expect_many.sim:4:1: error: expectation failed: PB1 toggled 21 times, at cycles 6 19 430 536 742 848 948 1059 1158 1264 1470 1576 1678 1888 1988 2099 ...
+   4 | expect PB1 toggles at 1us   # // error@+0: expectation failed: PB1 toggled 21 times, at cycles 6 19 430 536 742 848 948 1059 1158 1264 1470 1576 1678 1888 1988 2099 ...
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

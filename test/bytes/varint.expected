@@ -1,0 +1,18 @@
+flash 1906 of 8192 bytes, ram 8 of 510 bytes (+2 reserved), stack 115 bytes from 0x025d
+   size  addr    function
+    818  0x0024  main
+    410  0x0564  std.bytes.get_varint
+    248  0x044e  std.bytes.put_varint<5>
+    248  0x0356  varint_trip
+     78  0x06fe  std.bytes.varint_len
+     36  0x0000  __init
+     30  0x074c  __trap
+     30  0x0546  check
+      4  0x076a  __trap_overflow
+      4  0x076e  __trap_shift
+      0  0x0000  (vectors)
+   size  addr    static
+      6  0x0060  @coded (ram .bss)
+      1  0x0066  @checks (ram .bss)
+      1  0x0067  @fails (ram .bss)
+--- exit 0

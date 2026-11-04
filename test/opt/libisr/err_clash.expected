@@ -1,0 +1,9 @@
+--- stderr
+err_clash.mt:10:4: error: vector TIMER0_OVF has two handlers: own, and ticker.tick, which the program binds by using module ticker
+  10 | fn own() { MINE.store(true) }
+     |    ^~~
+ticker/ticker.mt:7:4: note: ticker.tick handles TIMER0_OVF
+   7 | fn tick() { TICKS.add(1) }
+     |    ^~~~
+1 error generated.
+--- exit 1

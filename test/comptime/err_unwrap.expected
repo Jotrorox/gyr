@@ -1,0 +1,15 @@
+--- stderr
+err_unwrap.mt:11:24: error: unwrap found None
+  11 | const C: u8 = comptime half(3).unwrap()
+     |                        ^~~~~~~~~~~~~~~~
+err_unwrap.mt:11:7: note: while evaluating constant 'C'
+  11 | const C: u8 = comptime half(3).unwrap()
+     |       ^
+err_unwrap.mt:13:24: error: expect("digit") found Err
+  13 | const D: u8 = comptime parse(12).expect("digit")
+     |                        ^~~~~~~~~~~~~~~~~~~~~~~~~
+err_unwrap.mt:13:7: note: while evaluating constant 'D'
+  13 | const D: u8 = comptime parse(12).expect("digit")
+     |       ^
+2 errors generated.
+--- exit 1

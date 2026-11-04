@@ -1,0 +1,5 @@
+# A deliberately wrong side table for hook.mt (docs/avr.md §9): it says
+# the elements of `buf` are truncated over all of main's code, so the
+# first push, which stores into buf[0] at 0x0061, hits it.
+version 1
+region 0x0024 0x0118 0x0061 0x0069 buf[0..8] (wrong: over all of main)

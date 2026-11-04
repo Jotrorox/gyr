@@ -1,0 +1,6 @@
+stop      until
+time      20001 cycles (20.001 ms), 20001 executed, 0 asleep (0.000 us)
+stack     2 bytes (lowest SP 0x025d)
+uart PB1  "Hello, world!\n" (14 bytes at 9600 baud)
+expect    1 met
+--- exit 0

@@ -1,0 +1,35 @@
+# Flash bytes of the five bench programs (bench/size.sh): Mote's image
+# (mote size --target attiny85) and avr-gcc -Os -mmcu=attiny85 (.text +
+# .data), and Mote / C. Regenerate with UPDATE=1 bench/size.sh in the
+# commit that changes a size; CI fails when a Mote row grows otherwise,
+# when blink passes 120 bytes, or when a ratio passes 1.10. Where Mote
+# is larger, the reason is in the notes below the table.
+program      mote  avr-gcc  ratio
+blink          26       80   0.33
+counter        30       80   0.38
+uart          114      162   0.70
+checksum       76      120   0.63
+debounce       34       90   0.38
+# notes (kept by UPDATE=1)
+# - No program is larger than its C equivalent. What makes the
+#   difference (task 16, docs/passes.md §9, docs/avr.md §3, §5, §6): the
+#   HAL's functions are inlined and their Pin values become scalars, so a
+#   pin's mask is an immediate and its configuration sbi/cbi; a pin test
+#   is sbic/sbis and an rjmp (or one skip over one instruction); a toggle
+#   is sbi PINB, b; loop counters and short-array indices count in a
+#   byte; RAM statics are lds/sts. avr-gcc's startup and exit code is 22
+#   bytes (__ctors_end, __bad_interrupt, _exit); Mote's is 2 (eor r1, r1)
+#   with no call of a main that never returns: SP keeps its reset value,
+#   RAMEND, unless a trap handler keeps the reserved bytes or main has a
+#   frame (task 18, docs/avr.md §3), so uart's stack costs nothing to set.
+#   A port write in main's first code that stores the reset value (the
+#   cbi PORTB of output()) emits nothing (docs/avr.md §6.2).
+# - The C programs do what the Mote ones do (bench/c/*.c say how):
+#   output() drives the pin low before making it an output; a field
+#   write keeps the register's other read-write bits; the string is sent
+#   by its length. Same 1 MHz clock (F_CPU = DEVICE.clock), same delays,
+#   both exact (_delay_ms and the counted loop of docs/avr.md §6.8).
+# - avr-gcc carries the full 15-entry vector table (30 bytes); Mote's
+#   ends at the last vector the program binds when no unbound one can be
+#   enabled (opt = "size", docs/avr.md §4), and none of the five binds or
+#   enables one, so they have no table at all.

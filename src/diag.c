@@ -227,6 +227,20 @@ void warning_at(span sp, const char *fmt, ...)
 	va_end(ap);
 }
 
+void warning_plain(const char *fmt, ...)
+{
+	nwarnings++;
+	last_suppressed = nwarnings > DIAG_MAX_ERRORS;
+	if (last_suppressed)
+		return;
+	va_list ap;
+	va_start(ap, fmt);
+	fputs("mote: warning: ", stderr);
+	vfprintf(stderr, fmt, ap);
+	fputc('\n', stderr);
+	va_end(ap);
+}
+
 int diag_error_count(void)
 {
 	return nerrors;

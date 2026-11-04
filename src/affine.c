@@ -71,6 +71,8 @@ struct af {
 	int n;
 	struct floop *loop;
 	const char *underscore;
+	/* The function is the program's async fn main (docs/async.md §6). */
+	int async_main;
 	/* affine_suspensions(): report owned values, print nothing. */
 	int quiet;
 	void (*at)(void *ctx, struct node *x, struct decl **d, int n);
@@ -222,6 +224,31 @@ static void join(struct af *A, struct state *into, const struct state *b, struct
 	}
 }
 
+/* Does a spawn always find its slot free? A spawn site of the program's
+ * async fn main outside any loop runs at most once, and a function
+ * without #[pool(N)] gives each of its sites a static slot of its own,
+ * so the spawn is always Ok (docs/async.md §6): doc.pdf's "A spawn site
+ * that runs once gets a static slot and needs no annotation", and its
+ * `spawn blink(gpio.pin(GP25).output())` as a statement. Its Result can be
+ * dropped although the Busy it never gives would hold affine arguments. */
+static int always_ok(struct af *A, struct node *x)
+{
+	if (!A->async_main || A->loop || !x->a || x->a->kind != N_CALL)
+		return 0;
+	struct node *callee = x->a->a;
+	while (callee && callee->kind == N_PAREN)
+		callee = callee->a;
+	struct decl *fd = callee && (callee->kind == N_IDENT || callee->kind == N_MEMBER)
+		? callee->decl : NULL;
+	if (!fd || fd->kind != DK_FN || !fd->node)
+		return 0;
+	struct node *attrs = fd->node->attrs;
+	for (uint32_t i = 0; attrs && i < attrs->n; i++)
+		if (attrs->list[i]->op == ATTR_POOL + 1)
+			return 0;
+	return 1;
+}
+
 /* An affine value no one takes: x is a statement, a block's last
  * expression whose value is dropped, or a `_` pattern. */
 static void discard(struct af *A, struct node *x, const struct state *st)
@@ -232,6 +259,9 @@ static void discard(struct af *A, struct node *x, const struct state *st)
 		return;
 	char buf[160];
 	type_str(x->ty, buf, sizeof buf);
+	if (x->kind == N_SPAWN && x->ty->kind == TY_RESULT && type_is_busy(x->ty->b) &&
+	    always_ok(A, x))
+		return;
 	if (x->kind == N_SPAWN && x->ty->kind == TY_RESULT && type_is_busy(x->ty->b))
 		error_at(x->sp, "the result of this spawn is dropped, but its error %s holds the "
 			 "affine arguments when no slot is free; handle it with .or_else { ... } or "
@@ -662,13 +692,14 @@ static void flow(struct af *A, struct node *x, struct state *st, int mode)
 	}
 }
 
-static void run(struct node *fn, int quiet,
+static void run(struct node *fn, int quiet, int async_main,
 		void (*at)(void *, struct node *, struct decl **, int), void *ctx)
 {
 	struct af A;
 	struct state st;
 	memset(&A, 0, sizeof A);
 	A.quiet = quiet;
+	A.async_main = async_main;
 	A.at = at;
 	A.ctx = ctx;
 	memset(&st, 0, sizeof st);
@@ -682,13 +713,13 @@ static void run(struct node *fn, int quiet,
 	leak_check(&A, &st, 0, (span){0, 0, 0}, NULL);
 }
 
-void affine_check_fn(struct node *fn)
+void affine_check_fn(struct node *fn, int async_main)
 {
-	run(fn, 0, NULL, NULL);
+	run(fn, 0, async_main, NULL, NULL);
 }
 
 void affine_suspensions(struct node *fn,
 			void (*at)(void *ctx, struct node *x, struct decl **d, int n), void *ctx)
 {
-	run(fn, 1, at, ctx);
+	run(fn, 1, 0, at, ctx);
 }

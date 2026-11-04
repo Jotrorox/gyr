@@ -1,0 +1,32 @@
+stop      break at 0x001c
+time      3135 cycles (3.135 ms), 3135 executed, 0 asleep (0.000 us)
+stack     4 bytes (lowest SP 0x0259)
+uart PB1  "Hi\n" (3 bytes at 9600 baud)
+expect    1 met, 8 failed
+--- stderr
+err_expect.sim:5:1: error: expectation failed: uart PB1 decoded 3 bytes
+   5 | expect uart PB1 "Ho\n"      # // error@+0: expectation failed: uart PB1 decoded 3 bytes
+     | ^~~~~~~~~~~~~~~~~~~~~~
+err_expect.sim:6:1: error: expectation failed: PB1 toggled 21 times
+   6 | expect PB1 toggles 3        # // error@+0: expectation failed: PB1 toggled 21 times
+     | ^~~~~~~~~~~~~~~~~~~~
+err_expect.sim:7:1: error: expectation failed: PB1 is z at cycle 0
+   7 | expect PB1 low at 0us       # // error@+0: expectation failed: PB1 is z at cycle 0
+     | ^~~~~~~~~~~~~~~~~~~~~
+err_expect.sim:8:1: error: expectation failed: mem 0x0060 is 0x00
+   8 | expect mem 0x0060 1 2       # // error@+0: expectation failed: mem 0x0060 is 0x00
+     | ^~~~~~~~~~~~~~~~~~~~~
+err_expect.sim:9:1: error: expectation failed: 3135 cycles executed
+   9 | expect cycles 1             # // error@+0: expectation failed: 3135 cycles executed
+     | ^~~~~~~~~~~~~~~
+err_expect.sim:10:1: error: expectation failed: the run stopped by break
+  10 | expect stop until           # // error@+0: expectation failed: the run stopped by break
+     | ^~~~~~~~~~~~~~~~~
+err_expect.sim:11:1: error: expectation failed: 0 resets
+  11 | expect resets 1             # // error@+0: expectation failed: 0 resets
+     | ^~~~~~~~~~~~~~~
+err_expect.sim:13:1: error: expectation failed: PB0 toggled 0 times, at cycles (none)
+  13 | expect PB0 toggles at 1us   # // error@+0: expectation failed: PB0 toggled 0 times, at cycles (none)
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~
+8 errors generated.
+--- exit 1

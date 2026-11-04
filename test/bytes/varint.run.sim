@@ -1,0 +1,6 @@
+# mote: sim varint.mt
+# `coded` (at 0x0060: its length, then its bytes) holds the coding of 300,
+# 0xac 0x02; every check runs (`checks`, at 0x0066: 39) and none fails.
+expect stop break
+expect mem 0x0060 2 0xac 0x02
+expect mem 0x0066 39 0

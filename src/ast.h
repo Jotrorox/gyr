@@ -31,7 +31,7 @@
 	X(USE_TREE, "use_tree", "group", NULL, NULL, NULL)                    \
 	X(USE_GROUP, "use_group", NULL, NULL, NULL, NULL)                     \
 	X(FN, "fn", "generics", "ret", "body", NULL)                          \
-	X(PARAM, "param", "type", NULL, NULL, NULL)                           \
+	X(PARAM, "param", "type", "default", NULL, NULL)                           \
 	X(GENERICS, "generics", NULL, NULL, NULL, NULL)                       \
 	X(GENERIC, "generic", "bound", NULL, NULL, NULL)                      \
 	X(BINDING, "binding", "pattern", "type", "init", "space")             \

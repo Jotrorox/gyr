@@ -1,0 +1,6 @@
+--- stderr
+err_recursive.mt:6:4: error: recursion without a bound: fib calls fib; #[recursive(max_depth = N)] tells mote stack how deep it goes
+   6 | fn fib(k: u8) -> u16 {
+     |    ^~~
+1 error generated.
+--- exit 1

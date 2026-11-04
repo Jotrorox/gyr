@@ -1,0 +1,42 @@
+--- stderr
+err_script.sim:3:1: error: until TIME (a number and ns, us, ms, s or cycles)
+   3 | until 5                 # // error@+0: until TIME (a number and ns, us, ms, s or cycles)
+     | ^~~~~~~
+err_script.sim:4:1: error: at TIME: PIN high|low|z (the time ends with ':')
+   4 | at 5ms PB2 high         # // error@+0: at TIME: PIN high|low|z (the time ends with ':')
+     | ^~~~~~~~~~~~~~~
+err_script.sim:5:1: error: at TIME: PIN high|low|z, with PIN a pin of the attiny85
+   5 | at 5ms: PB9 high        # // error@+0: at TIME: PIN high|low|z, with PIN a pin of the attiny85
+     | ^~~~~~~~~~~~~~~~
+err_script.sim:6:1: error: at TIME: PIN high|low|z
+   6 | at 5ms: PB2 up          # // error@+0: at TIME: PIN high|low|z
+     | ^~~~~~~~~~~~~~
+err_script.sim:7:1: error: uart PIN BAUD (a baud rate up to the clock)
+   7 | uart PB1                # // error@+0: uart PIN BAUD (a baud rate up to the clock)
+     | ^~~~~~~~
+err_script.sim:9:1: error: a uart is already declared on PB1
+   9 | uart PB1 4800           # // error@+0: a uart is already declared on PB1
+     | ^~~~~~~~~~~~~
+err_script.sim:10:1: error: uart PIN BAUD (a baud rate up to the clock)
+  10 | uart PB2 2000000        # // error@+0: uart PIN BAUD (a baud rate up to the clock)
+     | ^~~~~~~~~~~~~~~~
+err_script.sim:11:1: error: print mem ADDR [COUNT] (data addresses up to 0x025f, at most 256 bytes)
+  11 | print mem 0x0300        # // error@+0: print mem ADDR [COUNT] (data addresses up to 0x025f, at most 256 bytes)
+     | ^~~~~~~~~~~~~~~~
+err_script.sim:12:1: error: print mem ADDR [COUNT] (data addresses up to 0x025f, at most 256 bytes)
+  12 | print mem 0x0250 17     # // error@+0: print mem ADDR [COUNT] (data addresses up to 0x025f, at most 256 bytes)
+     | ^~~~~~~~~~~~~~~~~~~
+err_script.sim:13:1: error: print mem ADDR [COUNT] (data addresses up to 0x025f, at most 256 bytes)
+  13 | print stuff             # // error@+0: print mem ADDR [COUNT] (data addresses up to 0x025f, at most 256 bytes)
+     | ^~~~~~~~~~~
+err_script.sim:14:11: error: unexpected '6' at the end of the statement
+  14 | until 5ms 6             # // error@+0: unexpected '6' at the end of the statement
+     |           ^
+err_script.sim:15:1: error: unknown statement 'frobnicate' (until, at, uart, print, expect)
+  15 | frobnicate              # // error@+0: unknown statement 'frobnicate' (until, at, uart, print, expect)
+     | ^~~~~~~~~~
+err_script.sim:19:1: error: too many uart decoders (SIM_MAX_UARTS = 4)
+  19 | uart PB5 9600           # // error@+0: too many uart decoders (SIM_MAX_UARTS = 4)
+     | ^~~~~~~~~~~~~
+13 errors generated.
+--- exit 1

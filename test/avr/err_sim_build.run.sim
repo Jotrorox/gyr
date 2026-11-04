@@ -1,0 +1,5 @@
+# mote: sim err_sim_build.mt
+# The build fails (docs/sim.md §9: errors of the build are reported as
+# mote build reports them), so nothing runs and mote sim exits 1.
+# // error@5: a static in eeprom memory is not supported by the AVR backend
+expect stop break

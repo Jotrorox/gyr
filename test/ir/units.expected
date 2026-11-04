@@ -47,4 +47,16 @@ fn timeout() -> Duration {
 bb0:
   ret 3900000000000
 }
+
+fn pause(%0 d: Duration) {
+bb0:
+  intrinsic spin(%0)
+  ret
+}
+
+fn settle() {
+bb0:
+  intrinsic spin(20000000)
+  ret
+}
 --- exit 0

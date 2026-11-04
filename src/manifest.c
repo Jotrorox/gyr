@@ -672,6 +672,136 @@ static void read_irqs(struct program *p, struct manifest *m)
 	}
 }
 
+/* The variants of the manifest's enum Mode, or NULL (*n = 0). */
+static struct node *mode_enum(struct program *p, struct module *mod)
+{
+	struct decl *d = symtab_get(&mod->items, intern_cstr(&p->names, "Mode"));
+	return d && d->kind == DK_ENUM && d->node ? d->node : NULL;
+}
+
+/* SLEEP (docs/manifest.md §10): per sleep mode, the sources that wake
+ * the part from it. Each wake source is a Wake; every constant of type
+ * Wake must be named after its vector. */
+static void read_sleeps(struct program *p, struct manifest *m)
+{
+	for (uint32_t f = 0; f < m->mod->nfiles; f++)
+	for (uint32_t i = 0; m->mod->files[f].root && i < m->mod->files[f].root->n; i++) {
+		struct decl *w = m->mod->files[f].root->list[i]->decl;
+		if (!w || w->kind != DK_CONST || !w->val || !schema(w->ty, "Wake"))
+			continue;
+		uint64_t v = ifield(w->val, w->ty, "vector");
+		if (v == 0 || v >= m->nvectors || strcmp(m->vectors[v], w->name) != 0)
+			error_at(w->sp, "wake source %s names vector %" PRIu64 ", which is %s; a Wake "
+				 "is named after its vector", w->name, v,
+				 v < m->nvectors ? m->vectors[v] : "not in VECTORS");
+	}
+	struct decl *d = item(m->mod, p, "SLEEP");
+	if (!d)
+		return;
+	if (!d->ty || d->ty->kind != TY_ARRAY || !schema(d->ty->a, "Sleep") ||
+	    d->val->kind != CV_ARRAY) {
+		error_at(d->sp, "SLEEP is the device's sleep modes and what wakes the part from "
+			 "each, [Sleep; N]");
+		return;
+	}
+	struct node *modes = mode_enum(p, m->mod);
+	struct type *et = d->ty->a, *wt = NULL;
+	m->nsleeps = d->val->u.agg.n;
+	m->sleeps = arena_alloc(&p->a, (m->nsleeps ? m->nsleeps : 1) * sizeof *m->sleeps);
+	for (uint32_t i = 0; i < m->nsleeps; i++) {
+		const struct cval *e = &d->val->u.agg.e[i];
+		struct mf_sleep *q = &m->sleeps[i];
+		q->mode = text(p, sfield(e, et, "mode", NULL));
+		q->wake = 0;
+		const struct cval *ws = sfield(e, et, "wake_on", &wt);
+		struct type *w_t = wt && wt->kind == TY_ARRAY ? wt->a : NULL;
+		for (uint32_t k = 0; ws && ws->kind == CV_ARRAY && k < ws->u.agg.n; k++) {
+			uint64_t v = ifield(&ws->u.agg.e[k], w_t, "vector");
+			if (v == 0 || v >= m->nvectors || v >= 64)
+				error_at(d->sp, "SLEEP: mode %s wakes on vector %" PRIu64 ", which is no "
+					 "interrupt of %s", q->mode, v, m->name);
+			else
+				q->wake |= (uint64_t)1 << v;
+		}
+		int known = 0;
+		for (uint32_t k = 0; modes && k < modes->n; k++)
+			known |= modes->list[k]->name == q->mode;
+		if (!known)
+			error_at(d->sp, "SLEEP lists mode '%s', which is not a variant of Mode", q->mode);
+		for (uint32_t j = 0; j < i; j++)
+			if (m->sleeps[j].mode == q->mode)
+				error_at(d->sp, "SLEEP lists mode '%s' twice", q->mode);
+	}
+	for (uint32_t k = 0; modes && k < modes->n; k++) {
+		int listed = 0;
+		for (uint32_t i = 0; i < m->nsleeps; i++)
+			listed |= m->sleeps[i].mode == modes->list[k]->name;
+		if (!listed)
+			error_at(d->sp, "SLEEP does not say what wakes the part from Mode.%s",
+				 modes->list[k]->name);
+	}
+}
+
+/* ENABLES (docs/manifest.md §12): for each vector but the reset, the
+ * field of one of the device's own registers that turns its interrupt
+ * on. Read after the registers, which it names. */
+static void read_enables(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "ENABLES");
+	if (!d)
+		return;
+	if (!d->ty || d->ty->kind != TY_ARRAY || !schema(d->ty->a, "Enable") ||
+	    d->val->kind != CV_ARRAY) {
+		error_at(d->sp, "ENABLES is the field that enables each interrupt, [Enable; N]");
+		return;
+	}
+	int before = diag_error_count();
+	struct type *et = d->ty->a;
+	uint32_t n = d->val->u.agg.n;
+	m->enables = arena_alloc(&p->a, (n ? n : 1) * sizeof *m->enables);
+	uint8_t *named = arena_alloc(&p->a, m->nvectors + 1);
+	for (uint32_t i = 0; i < n; i++) {
+		const struct cval *e = &d->val->u.agg.e[i];
+		const char *vec = text(p, sfield(e, et, "vector", NULL));
+		const char *rn = text(p, sfield(e, et, "reg", NULL));
+		const char *fn = text(p, sfield(e, et, "field", NULL));
+		int v = manifest_vector(m, vec);
+		if (v <= 0) {
+			error_at(d->sp, v == 0 ? "ENABLES names the reset vector, which nothing enables"
+				 : "ENABLES names '%s', which is not in VECTORS", vec);
+			continue;
+		}
+		named[v] = 1;
+		const struct mf_reg *r = manifest_reg(m, rn);
+		if (!r || !r->decl || r->decl->mod != m->mod || !r->decl->reg) {
+			error_at(d->sp, "ENABLES: '%s' is no register of %s (for vector %s)", rn, m->name,
+				 vec);
+			continue;
+		}
+		const struct reg_info *ri = r->decl->reg;
+		int k = -1;
+		for (uint32_t j = 0; j < ri->n && k < 0; j++)
+			if (!strcmp(ri->f[j].name, fn) && strcmp(fn, "_"))
+				k = (int)j;
+		if (k < 0) {
+			error_at(d->sp, "ENABLES: register %s has no field '%s' (for vector %s)", rn, fn,
+				 vec);
+			continue;
+		}
+		struct mf_enable *q = &m->enables[m->nenables++];
+		q->vector = (uint32_t)v;
+		q->reg = r->name;
+		q->field = ri->f[k].name;
+		q->addr = r->addr;
+		q->mask = (uint16_t)(((1u << ri->f[k].width) - 1) << ri->f[k].lsb);
+	}
+	for (uint32_t v = 1; v < m->nvectors; v++)
+		if (!named[v])
+			error_at(d->sp, "ENABLES does not say which field enables vector %u, %s", v,
+				 m->vectors[v]);
+	m->enables_complete = diag_error_count() == before;
+}
+
 /* Every register the program declares, in any module: the device's own
  * and any a driver or the program adds (§5). All must lie in the device's
  * I/O memory and none may overlap another. */
@@ -763,7 +893,9 @@ static struct manifest *read_device(struct program *p, struct module *mod, struc
 	read_vectors(p, m, dev);
 	read_pins(p, m);
 	read_irqs(p, m);
+	read_sleeps(p, m);
 	read_regs(p, m);
+	read_enables(p, m);
 	return m;
 }
 
@@ -824,7 +956,11 @@ static struct node *attr(struct node *fn, int kind)
 static void check_isrs(struct program *p, struct manifest *m)
 {
 	struct node **handler = arena_alloc(&p->a, (m->nvectors ? m->nvectors : 1) * sizeof *handler);
-	for (uint32_t i = 0; i < p->nmods; i++)
+	/* Two handlers of one vector in one module are refused here; a
+	 * library's handler is bound only when the program uses the library,
+	 * so a clash across modules is pass_reach's (docs/passes.md §2). */
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		memset(handler, 0, (m->nvectors ? m->nvectors : 1) * sizeof *handler);
 		for (uint32_t f = 0; f < p->mods[i]->nfiles; f++) {
 			struct node *root = p->mods[i]->files[f].root;
 			for (uint32_t k = 0; k < root->n; k++) {
@@ -853,6 +989,7 @@ static void check_isrs(struct program *p, struct manifest *m)
 				}
 			}
 		}
+	}
 }
 
 /* ---- #[claim] pins ---------------------------------------------------------- */
@@ -860,6 +997,7 @@ static void check_isrs(struct program *p, struct manifest *m)
 struct claim {
 	uint8_t port, bit;
 	span sp;
+	const char *owner;  /* the binding it initialises, or NULL */
 };
 
 struct claims {
@@ -925,7 +1063,7 @@ static void pin_name(const struct claims *cl, uint8_t port, uint8_t bit, char *b
 		snprintf(buf, n, "P%c%u", port, bit);
 }
 
-static void claim_call(struct claims *cl, struct node *x, struct node *in_fn)
+static void claim_call(struct claims *cl, struct node *x, struct node *in_fn, const char *owner)
 {
 	struct node *callee = unparen(x->a);
 	struct decl *fd = callee && (callee->kind == N_IDENT || callee->kind == N_MEMBER)
@@ -951,7 +1089,11 @@ static void claim_call(struct claims *cl, struct node *x, struct node *in_fn)
 		if (cl->v[i].port == port && cl->v[i].bit == bit) {
 			char name[32];
 			pin_name(cl, port, bit, name, sizeof name);
-			error_at(arg->sp, "pin %s is claimed twice", name);
+			/* doc.pdf: "error: PB0 already claimed by `led`" */
+			if (cl->v[i].owner)
+				error_at(arg->sp, "%s already claimed by `%s`", name, cl->v[i].owner);
+			else
+				error_at(arg->sp, "%s already claimed", name);
 			note_at(cl->v[i].sp, "%s is first claimed here", name);
 			return;
 		}
@@ -963,21 +1105,255 @@ static void claim_call(struct claims *cl, struct node *x, struct node *in_fn)
 		cl->v = v;
 		cl->cap = cap;
 	}
-	cl->v[cl->n++] = (struct claim){port, bit, arg->sp};
+	cl->v[cl->n++] = (struct claim){port, bit, arg->sp, owner};
 }
 
-static void claim_walk(struct claims *cl, struct node *x, struct node *in_fn, int depth)
+/* owner: the name a `let`/`var` binds when x is (inside) its initialiser. */
+static void claim_walk(struct claims *cl, struct node *x, struct node *in_fn, const char *owner,
+		       int depth)
 {
 	if (!x || depth > 400)
 		return;
+	if (x->kind == N_BINDING) {
+		struct node *pat = unparen(x->a);
+		owner = pat && pat->kind == N_IDENT ? pat->name : NULL;
+	}
 	if (x->kind == N_CALL)
-		claim_call(cl, x, in_fn);
-	claim_walk(cl, x->a, in_fn, depth + 1);
-	claim_walk(cl, x->b, in_fn, depth + 1);
-	claim_walk(cl, x->c, in_fn, depth + 1);
-	claim_walk(cl, x->d, in_fn, depth + 1);
+		claim_call(cl, x, in_fn, owner);
+	claim_walk(cl, x->a, in_fn, owner, depth + 1);
+	claim_walk(cl, x->b, in_fn, owner, depth + 1);
+	claim_walk(cl, x->c, in_fn, owner, depth + 1);
+	claim_walk(cl, x->d, in_fn, owner, depth + 1);
 	for (uint32_t i = 0; i < x->n; i++)
-		claim_walk(cl, x->list[i], in_fn, depth + 1);
+		claim_walk(cl, x->list[i], in_fn, owner, depth + 1);
+}
+
+/* ---- #[sense] edges (docs/manifest.md §9) ------------------------------------ */
+
+/* The source text of sp, as written. */
+static const char *src_text(span sp, char *buf, size_t n)
+{
+	const struct source_file *sf = diag_file(sp.file);
+	uint32_t end = sp.end > sf->len ? sf->len : sp.end;
+	size_t k = 0;
+	for (uint32_t i = sp.start; i < end && k + 1 < n; i++)
+		buf[k++] = sf->text[i];
+	buf[k] = '\0';
+	return buf;
+}
+
+/* The variant of hal.device.Edge that arg names (a constant such as
+ * `falling`, or `Edge.Falling`), or -1 when it is no constant. */
+static int edge_of(struct node *arg)
+{
+	arg = unparen(arg);
+	if (!arg)
+		return -1;
+	if ((arg->kind == N_IDENT || arg->kind == N_MEMBER) && arg->decl &&
+	    arg->decl->kind == DK_CONST && arg->decl->val && arg->decl->val->kind == CV_ENUM)
+		return (int)arg->decl->val->tag;
+	if (arg->kind == N_MEMBER && !arg->decl && arg->a && arg->a->decl &&
+	    arg->a->decl->kind == DK_ENUM && arg->a->decl->node) {
+		struct node *e = arg->a->decl->node;
+		for (uint32_t i = 0; i < e->n; i++)
+			if (e->list[i]->name == arg->name)
+				return (int)i;
+	}
+	return -1;
+}
+
+/* At every call of a function with #[sense(param, VECTOR)], the edge
+ * given for param must be a constant that the pin interrupt on VECTOR can
+ * detect: on the ATtiny85, `pcint.enable(btn, edge = falling)` is an error
+ * that suggests `pcint.enable(btn)` and a level test (doc.pdf, "Interrupts
+ * and signals"). */
+static void sense_call(struct manifest *m, struct node *x)
+{
+	struct node *callee = unparen(x->a);
+	struct decl *fd = callee && (callee->kind == N_IDENT || callee->kind == N_MEMBER)
+		? callee->decl : NULL;
+	int method = 0;
+	if (!fd && callee && callee->kind == N_MEMBER && callee->a && callee->a->ty) {
+		/* x.f(...): f of the module that declares x's type. */
+		const struct type *t = callee->a->ty;
+		while (t && t->kind == TY_REF)
+			t = t->a;
+		if (t && (t->kind == TY_STRUCT || t->kind == TY_ENUM) && t->decl && t->decl->mod) {
+			fd = symtab_get(&t->decl->mod->items, callee->name);
+			method = 1;
+		}
+	}
+	struct node *a = fd && fd->kind == DK_FN && fd->node ? attr(fd->node, ATTR_SENSE) : NULL;
+	if (!a || a->n != 2)
+		return;
+	struct node *pn = unparen(a->list[0]), *vn = unparen(a->list[1]);
+	if (!pn || !vn || pn->kind != N_IDENT || vn->kind != N_IDENT)
+		return;
+	struct node *fn = fd->node;
+	uint32_t k = 0;
+	while (k < fn->n && fn->list[k]->name != pn->name)
+		k++;
+	if (k == fn->n)
+		return;
+	/* A method call's receiver is the first parameter: the arguments
+	 * written start at the second. */
+	struct node *arg = NULL;
+	if (!method) {
+		arg = call_arg(x, fn, k);
+	} else if (k > 0) {
+		uint32_t pos = 0;
+		for (uint32_t i = 0; i < x->n && !arg; i++) {
+			struct node *y = x->list[i];
+			if (y->kind == N_NAMED_ARG ? y->name == pn->name : pos++ == k - 1)
+				arg = y->kind == N_NAMED_ARG ? y->a : y;
+		}
+	}
+	int e = edge_of(arg);
+	static const char *const names[] = {"a low level", "a change", "a falling edge",
+					    "a rising edge"};
+	static const char *const words[] = {"low", "change", "falling", "rising"};
+	if (e < 0 || e > 3) {
+		error_at(arg ? arg->sp : x->sp, "the edge given to '%s' must be a constant (%s %s), so the "
+			 "compiler can check it against %s", fd->name, "one of the manifest's names, such "
+			 "as", "change", vn->name);
+		return;
+	}
+	int ok = manifest_senses(m, vn->name, 1 << e);
+	if (ok != 0)
+		return;
+	char sense[64] = "";
+	const struct mf_irq *irq = manifest_irq(m, vn->name);
+	for (int b = 0; b < 4 && irq; b++)
+		if (irq->sense & (1 << b))
+			snprintf(sense + strlen(sense), sizeof sense - strlen(sense), "%s%s",
+				 sense[0] ? ", " : "", words[b]);
+	char fbuf[128], abuf[128];
+	/* The suggestion keeps what is passed before the edge (the pin). */
+	struct node *first = NULL;
+	for (uint32_t i = 0; i < x->n && !first && !method; i++)
+		if (x->list[i]->kind != N_NAMED_ARG && x->list[i] != arg)
+			first = x->list[i];
+	error_at(arg->sp, "%s on the %s cannot detect %s; it senses %s, so use %s(%s) and test the "
+		 "pin's level where the change is handled", vn->name, m->name, names[e],
+		 sense[0] ? sense : "nothing", src_text(callee->sp, fbuf, sizeof fbuf),
+		 first ? src_text(first->sp, abuf, sizeof abuf) : "");
+}
+
+/* The sleep mode a constant argument names (`Mode.PowerDown`, or a
+ * constant of the enum), interned, or NULL. */
+static const char *mode_of(struct node *arg)
+{
+	arg = unparen(arg);
+	if (!arg)
+		return NULL;
+	if ((arg->kind == N_IDENT || arg->kind == N_MEMBER) && arg->decl &&
+	    arg->decl->kind == DK_CONST && arg->decl->val && arg->decl->val->kind == CV_ENUM &&
+	    arg->decl->ty && arg->decl->ty->kind == TY_ENUM && arg->decl->ty->decl &&
+	    arg->decl->ty->decl->node && arg->decl->val->tag < arg->decl->ty->decl->node->n)
+		return arg->decl->ty->decl->node->list[arg->decl->val->tag]->name;
+	if (arg->kind == N_MEMBER && !arg->decl && arg->a && arg->a->decl &&
+	    arg->a->decl->kind == DK_ENUM && arg->a->decl->node)
+		return arg->name;
+	return NULL;
+}
+
+/* The vector a constant wake source names (`TIMER0_OVF`), or -1. */
+static int wake_of(struct node *x)
+{
+	x = unparen(x);
+	if (!x || (x->kind != N_IDENT && x->kind != N_MEMBER) || !x->decl ||
+	    x->decl->kind != DK_CONST || !x->decl->val || !schema(x->decl->ty, "Wake"))
+		return -1;
+	return (int)ifield(x->decl->val, x->decl->ty, "vector");
+}
+
+/* At every call of a function with #[wake(mode, wake_on)] (hal.power's
+ * sleep), each wake source of a constant wake_on list must wake the part
+ * from the constant mode, by the manifest's SLEEP (docs/manifest.md §10):
+ * doc.pdf, "one wrong edge/level fact becomes a button that never wakes
+ * the part". A mode or a list computed at run time is not checked. */
+static void wake_call(struct manifest *m, struct node *x)
+{
+	struct node *callee = unparen(x->a);
+	struct decl *fd = callee && (callee->kind == N_IDENT || callee->kind == N_MEMBER)
+		? callee->decl : NULL;
+	struct node *a = fd && fd->kind == DK_FN && fd->node ? attr(fd->node, ATTR_WAKE) : NULL;
+	if (!a || a->n != 2 || !m->nsleeps)
+		return;
+	struct node *mn = unparen(a->list[0]), *wn = unparen(a->list[1]);
+	if (!mn || !wn || mn->kind != N_IDENT || wn->kind != N_IDENT)
+		return;
+	struct node *fn = fd->node;
+	uint32_t km = 0, kw = 0;
+	while (km < fn->n && fn->list[km]->name != mn->name)
+		km++;
+	while (kw < fn->n && fn->list[kw]->name != wn->name)
+		kw++;
+	if (km == fn->n || kw == fn->n)
+		return;
+	const char *mode = mode_of(call_arg(x, fn, km));
+	struct node *list = unparen(call_arg(x, fn, kw));
+	const struct mf_sleep *q = NULL;
+	for (uint32_t i = 0; mode && i < m->nsleeps; i++)
+		if (m->sleeps[i].mode == mode)
+			q = &m->sleeps[i];
+	if (!q || !list || list->kind != N_ARRAY)
+		return;
+	for (uint32_t k = 0; k < list->n; k++) {
+		int v = wake_of(list->list[k]);
+		if (v <= 0 || v >= 64 || (uint32_t)v >= m->nvectors || (q->wake >> v & 1))
+			continue;
+		char wakes[256] = "", from[128] = "";
+		uint32_t nw = 0, total = 0;
+		for (uint32_t b = 1; b < m->nvectors && b < 64; b++)
+			total += q->wake >> b & 1;
+		for (uint32_t b = 1; b < m->nvectors && b < 64; b++)
+			if (q->wake >> b & 1) {
+				nw++;
+				snprintf(wakes + strlen(wakes), sizeof wakes - strlen(wakes), "%s%s",
+					 nw == 1 ? "" : nw == total ? " and " : ", ", m->vectors[b]);
+			}
+		uint32_t nf = 0, ftotal = 0;
+		for (uint32_t i = 0; i < m->nsleeps; i++)
+			ftotal += m->sleeps[i].wake >> v & 1;
+		for (uint32_t i = 0; i < m->nsleeps; i++)
+			if (m->sleeps[i].wake >> v & 1) {
+				nf++;
+				snprintf(from + strlen(from), sizeof from - strlen(from), "%sMode.%s",
+					 nf == 1 ? "" : nf == ftotal ? " or " : ", ", m->sleeps[i].mode);
+			}
+		error_at(list->list[k]->sp, "%s does not wake the %s from Mode.%s, which only %s "
+			 "wake%s; %s %s", m->vectors[v], m->name, q->mode, wakes[0] ? wakes : "a reset",
+			 nw == 1 ? "s" : "", ftotal ? "sleep in" : "nothing wakes it from any mode:",
+			 ftotal ? from : "wait for it awake");
+	}
+}
+
+static void sense_walk(struct manifest *m, struct node *x, int depth)
+{
+	if (!x || depth > 400)
+		return;
+	if (x->kind == N_CALL) {
+		sense_call(m, x);
+		wake_call(m, x);
+	}
+	sense_walk(m, x->a, depth + 1);
+	sense_walk(m, x->b, depth + 1);
+	sense_walk(m, x->c, depth + 1);
+	sense_walk(m, x->d, depth + 1);
+	for (uint32_t i = 0; i < x->n; i++)
+		sense_walk(m, x->list[i], depth + 1);
+}
+
+static void check_senses(struct program *p, struct manifest *m)
+{
+	for (uint32_t i = 0; i < p->nmods; i++)
+		for (uint32_t f = 0; f < p->mods[i]->nfiles; f++) {
+			struct node *root = p->mods[i]->files[f].root;
+			for (uint32_t k = 0; k < root->n; k++)
+				if (root->list[k]->kind == N_FN && root->list[k]->c)
+					sense_walk(m, root->list[k]->c, 0);
+		}
 }
 
 static void check_claims(struct program *p, struct manifest *m)
@@ -992,7 +1368,7 @@ static void check_claims(struct program *p, struct manifest *m)
 					continue;
 				claim_param(fn, 1);
 				if (fn->c)
-					claim_walk(&cl, fn->c, fn, 0);
+					claim_walk(&cl, fn->c, fn, NULL, 0);
 			}
 		}
 }
@@ -1105,6 +1481,24 @@ void manifest_print(FILE *out, const struct manifest *m)
 			fprintf(out, " %s", m->pins[q->pins[k]].name);
 		fputc('\n', out);
 	}
+	if (m->nsleeps)
+		fprintf(out, "sleep\n");
+	int wmode = 0;  /* the name column: the longest mode name */
+	for (uint32_t i = 0; i < m->nsleeps; i++)
+		if ((int)strlen(m->sleeps[i].mode) > wmode)
+			wmode = (int)strlen(m->sleeps[i].mode);
+	for (uint32_t i = 0; i < m->nsleeps; i++) {
+		fprintf(out, "  %-*s ", wmode, m->sleeps[i].mode);
+		for (uint32_t b = 1; b < m->nvectors && b < 64; b++)
+			if (m->sleeps[i].wake >> b & 1)
+				fprintf(out, " %s", m->vectors[b]);
+		fputc('\n', out);
+	}
+	if (m->nenables)
+		fprintf(out, "enables\n");
+	for (uint32_t i = 0; i < m->nenables; i++)
+		fprintf(out, "  %-12s %s.%s\n", m->vectors[m->enables[i].vector], m->enables[i].reg,
+			m->enables[i].field);
 	fprintf(out, "registers\n");
 	for (uint32_t i = 0; i < m->nregs; i++)
 		print_reg(out, &m->regs[i]);
@@ -1126,6 +1520,8 @@ int manifest_check(struct program *p, const struct manifest_opts *o)
 			check_isrs(p, p->manifest);
 	}
 	check_claims(p, p->manifest);  /* independent of the device table */
+	if (p->manifest)
+		check_senses(p, p->manifest);
 	if (o->dump && p->manifest && diag_error_count() == before)
 		manifest_print(o->out ? o->out : stdout, p->manifest);
 	return diag_error_count() - before;

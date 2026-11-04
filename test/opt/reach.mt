@@ -1,4 +1,4 @@
-// mote: ir -v --std ../../std --target attiny85
+// mote: ir -v --after async --std ../../std --target attiny85
 // Reachability (docs/passes.md §2): main and every #[isr] are entry
 // points; what they do not reach is deleted before codegen. `unused` and
 // `also_unused` (which only `unused` calls) are absent from the dump, and
@@ -7,7 +7,7 @@
 // vectors the handlers bind.
 use hal.devices.attiny85.{PORTB, TIFR}
 
-static var count: u8 = 0
+static count: Atomic<u8> = Atomic.new(0)
 static table: [u8; 4] = [1, 2, 4, 8]
 
 fn also_unused() -> u8 { table[1] }
@@ -27,7 +27,7 @@ fn blink() {
 #[isr(TIMER0_OVF)]
 fn tick() {
     TIFR.tov0 = 1
-    count +%= 1
+    count.add(1)
 }
 
 fn main() -> never {

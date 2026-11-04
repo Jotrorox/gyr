@@ -1,0 +1,5 @@
+# mote: sim hook_kinds.mt --regions hook_kinds_isr_bad.regions
+# Timer0 overflows every 256 cycles and tick runs; its pushes (an ISR
+# saves r0, r1, SREG and what it uses) hit the wrong region (docs/sim.md
+# §9.3), each with the PC of the push in tick.
+until 600cycles

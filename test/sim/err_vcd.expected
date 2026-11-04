@@ -1,0 +1,4 @@
+--- stderr
+mote: error: cannot write 'no/such/dir/x.vcd'
+1 error generated.
+--- exit 2

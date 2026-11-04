@@ -1,0 +1,11 @@
+# mote: sim stream.mt
+# The reader got the Samples 0, 1, 3, 4 and 5 (`got`, a [u16; ..6] at
+# 0x0060: its length, a byte of padding, then the sequence numbers,
+# little-endian): the third
+# frame, Sample 2, whose byte was changed, is the one dropped, and Sample
+# 3 after it arrives. Then the marker, Sample 99, ended the reader
+# (`done`, at 0x006e) and the executor sleeps: nothing is left to run.
+until 100ms
+expect stop sleep
+expect mem 0x0060 5 0 0 0 1 0 3 0 4 0 5 0
+expect mem 0x006e 1

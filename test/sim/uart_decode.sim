@@ -1,0 +1,24 @@
+# mote: sim idle.hex
+# The UART decoder on a scripted line (docs/sim.md §9.7), at 10000 baud:
+# 100 cycles a bit, sampled in the middle. A 30-cycle low pulse is a
+# glitch (high again at the start bit's middle); 0x55 is decoded; a frame
+# whose stop bit is low is a framing error, and its byte is kept.
+until 6ms
+uart PB4 10000
+at 0us: PB4 high
+at 1000us: PB4 low      # glitch
+at 1030us: PB4 high
+at 2000us: PB4 low      # start bit of 0x55, LSB first
+at 2100us: PB4 high
+at 2200us: PB4 low
+at 2300us: PB4 high
+at 2400us: PB4 low
+at 2500us: PB4 high
+at 2600us: PB4 low
+at 2700us: PB4 high
+at 2800us: PB4 low
+at 2900us: PB4 high     # stop bit
+at 4000us: PB4 low      # 0x00 and a low stop bit
+at 5000us: PB4 high
+expect uart PB4 "U\x00"
+expect PB4 toggles 15

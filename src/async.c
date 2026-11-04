@@ -22,6 +22,7 @@
 #include "ast.h"
 #include "diag.h"
 #include "intern.h"
+#include "manifest.h"
 
 #include <assert.h>
 #include <stdarg.h>
@@ -30,7 +31,7 @@
 /* ---- 1. common ------------------------------------------------------------ */
 
 enum { PT_AWAIT, PT_SELECT, PT_WAIT };      /* kinds of suspension point */
-enum { FS_NESTED = 1, FS_WAIT };             /* kinds of future */
+enum { FS_NESTED = 1, FS_WAIT, FS_PEND };   /* kinds of future (FS_PEND: pending()) */
 enum { RM_NONE, RM_GLOBAL, RM_ADDR, RM_BYVAL, RM_SRET, RM_MANY };
 
 struct mach;
@@ -112,6 +113,7 @@ struct task {
 	int main;
 	struct ir_static *st;
 	uint32_t first;
+	int auto_start;            /* on the executor, started by its first poll (§6) */
 };
 
 struct closer {
@@ -142,6 +144,16 @@ struct ctx {
 	struct owned *ow;          /* scratch for affine_suspensions */
 	uint32_t now, capow;
 	int errors;
+	/* The micro executor's hooks (docs/exec.md §3), when the program runs
+	 * on it: exec.event.ready(slot) after a spawn, exec.event.wake() where
+	 * something a task may wait for happens. */
+	struct ir_func *ready, *wake;
+	/* .block() where no executor runs (docs/exec.md §3.3): on a future
+	 * that suspends on exec.event.pending(), each turn of its loop calls
+	 * exec.event.spin(), and when hal.timer.tick's handler is bound the
+	 * loop starts the tick first with the manifest's tick_start(). */
+	struct ir_func *spin, *tick;
+	int executor;              /* the program runs the micro executor */
 };
 
 static void vlog(const struct ir_program *ir, const char *fmt, ...) DIAG_PRINTF(2, 3);
@@ -474,7 +486,8 @@ static int scan_fn(struct ctx *C, struct ir_func *f, struct fscan *S)
 		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
 			const struct ir_insn *in = &f->blocks[b].ins[i];
 			if ((ir_op_flags(in->op) & IR_ASYNC) ||
-			    (in->op == IR_INTRINSIC && (in->aux == IRI_BLOCK || in->aux == IRI_WAIT)))
+			    (in->op == IR_INTRINSIC && (in->aux == IRI_BLOCK || in->aux == IRI_WAIT ||
+							in->aux == IRI_PENDING)))
 				S->busy = 1;
 			if (in->op == IR_FUTURE && in->dst < nr) {
 				int32_t k = new_fsrc(C, S, in, FS_NESTED);
@@ -484,6 +497,8 @@ static int scan_fn(struct ctx *C, struct ir_func *f, struct fscan *S)
 				int32_t k = new_fsrc(C, S, in, FS_WAIT);
 				S->futs[k].flagreg = in->a[0].reg;
 				S->fut[in->dst] = k;
+			} else if (in->op == IR_INTRINSIC && in->aux == IRI_PENDING && in->dst < nr) {
+				S->fut[in->dst] = new_fsrc(C, S, in, FS_PEND);
 			} else if (in->op == IR_SPAWN && in->dst < nr) {
 				S->task[in->dst] = mach_of(C, in->callee);
 			}
@@ -555,7 +570,7 @@ static int scan_fn(struct ctx *C, struct ir_func *f, struct fscan *S)
 			if (in->dst < nr && (is_fut(f->regs[in->dst].ty) ||
 					     is_handle(f->regs[in->dst].ty)) &&
 			    in->op != IR_FUTURE && in->op != IR_SPAWN && in->op != IR_COPY &&
-			    !(in->op == IR_INTRINSIC && in->aux == IRI_WAIT) &&
+			    !(in->op == IR_INTRINSIC && (in->aux == IRI_WAIT || in->aux == IRI_PENDING)) &&
 			    !(in->op == IR_LOAD && is_handle(f->regs[in->dst].ty))) {
 				err(C, in->sp, "a future or a handle read from memory %s", unsupported);
 				return -1;
@@ -1372,6 +1387,8 @@ static int finish_state(struct ctx *C, struct mach *M)
 			s->field = (int32_t)M->nfl;
 			add_field(C, M, pname(C, "fut%u", k), s->g->st->ty, IRSF_NESTED);
 			M->fl[M->nfl - 1].nested = s->g->st;
+		} else if (s->kind == FS_PEND) {
+			s->field = -1;          /* pending() holds nothing */
 		} else if (M->remat[s->flagreg] == RM_GLOBAL) {
 			s->flagglob = M->rematg[s->flagreg];
 		} else if (s->flagreg < f->nparams && !M->pdef[s->flagreg] &&
@@ -1595,6 +1612,159 @@ static int tasks(struct ctx *C, struct ir_func **funcs, uint32_t nfuncs)
 		T->st->sp = T->m->f->sp;
 	}
 	return 0;
+}
+
+/* The function NAME of module MOD, lowered, or NULL. */
+static struct ir_func *mod_hook(struct ctx *C, const char *mod, const char *name)
+{
+	struct program *p = C->ir->p;
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		if (strcmp(p->mods[i]->name, mod) != 0)
+			continue;
+		struct decl *d = symtab_get(&p->mods[i]->items, intern_cstr(&p->names, name));
+		if (!d || d->kind != DK_FN || !d->node || !ir_lowered_alone(d->node))
+			return NULL;
+		struct ir_func *fn = ir_lower_entry(C->ir, d);
+		if (fn && ir_lower_body(C->ir, fn) != 0)
+			fn = NULL;
+		return fn;
+	}
+	return NULL;
+}
+
+/* The function NAME of module exec.event, lowered, or NULL. */
+static struct ir_func *exec_hook(struct ctx *C, const char *name)
+{
+	return mod_hook(C, "exec.event", name);
+}
+
+/* Does machine g suspend on exec.event.pending(), itself or in a machine
+ * it nests: is it a wait on the executor's events (timer.after,
+ * pin.edge)? */
+static int reaches_pending(const struct mach *g, uint32_t depth)
+{
+	if (!g || depth > ASYNC_MAX_NEST)
+		return 0;
+	for (uint32_t k = 0; k < g->S.nfuts; k++)
+		if (g->S.futs[k].kind == FS_PEND ||
+		    (g->S.futs[k].kind == FS_NESTED && reaches_pending(g->S.futs[k].g, depth + 1)))
+			return 1;
+	return 0;
+}
+
+/* The block instructions of the program on waits of the executor's
+ * events (docs/exec.md §3.3). doc.pdf: ".block() is allowed only outside
+ * an executor": with the micro executor such a block is an error (it
+ * would spin inside a poll, and the executor's round is what latches the
+ * events); without it, the hooks the loop calls are found and lowered.
+ * Returns -1 after an error. */
+static int block_hooks(struct ctx *C, struct ir_func **funcs, uint32_t nfuncs,
+		       struct fscan *scans)
+{
+	struct ir_program *ir = C->ir;
+	int any = 0;
+	span first = {0, 0, 0};
+	for (uint32_t i = 0; i < nfuncs; i++)
+		for (uint32_t b = 0; scans[i].fut && b < funcs[i]->nblocks; b++)
+			for (uint32_t k = 0; k < funcs[i]->blocks[b].n; k++) {
+				const struct ir_insn *in = &funcs[i]->blocks[b].ins[k];
+				if (in->op != IR_INTRINSIC || in->aux != IRI_BLOCK ||
+				    in->a[0].kind != IRO_REG || scans[i].fut[in->a[0].reg] < 0)
+					continue;
+				const struct fsrc *f = &scans[i].futs[scans[i].fut[in->a[0].reg]];
+				if (f->kind != FS_NESTED || !reaches_pending(f->g, 0))
+					continue;
+				if (C->executor)
+					err(C, in->sp, ".block() on %s, a wait on the micro executor's events, "
+					    "is allowed only outside an executor, and this program runs async "
+					    "fn main on it; await it instead", f->g->f->name);
+				if (!any)
+					first = in->sp;
+				any = 1;
+			}
+	if (C->errors)
+		return -1;
+	if (!any)
+		return 0;
+	C->spin = exec_hook(C, "spin");
+	/* The tick, when the program binds hal.timer.tick's handler: what
+	 * the executor's set-up does, docs/exec.md §4. */
+	for (uint32_t v = 0; v < ir->nvectors && !C->tick; v++)
+		if (ir->vectors[v].fn && !strncmp(ir->vectors[v].fn->name, "hal.timer.tick.", 15) &&
+		    ir->p->manifest) {
+			C->tick = mod_hook(C, ir->p->manifest->mod->name, "tick_start");
+			if (!C->tick)
+				err(C, first, ".block() on a wait for time needs the tick started, and "
+				    "the manifest of %s has no fn tick_start()", ir->p->manifest->name);
+		}
+	return C->errors ? -1 : 0;
+}
+
+/* Tasks the executor starts without a store (§6): a task with one slot,
+ * no parameter and a result of type never, spawned only by one spawn of
+ * async fn main (which nothing spawns) that every path of main's first
+ * poll passes before any suspension or return, in a program with no
+ * cancel, and polled by nothing but the executor. Main is slot 0 and polled
+ * first in the first round, where every slot is ready, so such a task's
+ * slot is polled right after the spawn: its poll treats IDLE as START, as
+ * main's does, and the spawn stores nothing. */
+static void auto_starts(struct ctx *C, struct ir_func **funcs, uint32_t nfuncs,
+			struct fscan *scans)
+{
+	if (!C->ready)
+		return;
+	for (uint32_t i = 0; i < nfuncs; i++)
+		for (uint32_t b = 0; b < funcs[i]->nblocks; b++)
+			for (uint32_t k = 0; k < funcs[i]->blocks[b].n; k++)
+				if (funcs[i]->blocks[b].ins[k].op == IR_CANCEL)
+					return;
+	for (uint32_t t = 0; t < C->ntasks; t++) {
+		struct task *T = C->tasks[t];
+		const struct ir_func *g = T->m->f;
+		if (T->main || T->slots != 1 || T->nsites != 1 || g->pool || g->nparams ||
+		    !g->ret || g->ret->kind != TY_NEVER)
+			continue;
+		const struct site *x = &T->sites[0];
+		struct mach *M = mach_of(C, x->f);
+		if (!M || !M->task || !M->task->main || M->task->nsites || x->in->aux)
+			continue;
+		int nested = 0;
+		for (uint32_t j = 0; j < nfuncs && !nested; j++)
+			for (uint32_t k = 0; k < scans[j].nfuts && !nested; k++)
+				nested = scans[j].futs[k].kind == FS_NESTED && scans[j].futs[k].g == T->m;
+		if (nested)
+			continue;
+		/* The spawn's block, and whether a point or a return can be reached
+		 * from main's entry without passing it. */
+		const struct ir_func *f = x->f;
+		uint32_t sb = UINT32_MAX;
+		for (uint32_t b = 0; b < f->nblocks && sb == UINT32_MAX; b++)
+			for (uint32_t k = 0; k < f->blocks[b].n; k++)
+				if (&f->blocks[b].ins[k] == x->in)
+					sb = b;
+		if (sb == UINT32_MAX)
+			continue;
+		uint8_t *seen = arena_alloc(&C->a, f->nblocks);
+		uint32_t *q = arena_alloc(&C->a, f->nblocks * sizeof *q);
+		uint32_t head = 0, tail = 0;
+		int escapes = 0;
+		if (sb != 0) {
+			q[tail++] = 0;
+			seen[0] = 1;
+		}
+		while (head < tail && !escapes) {
+			const struct ir_block *bb = &f->blocks[q[head++]];
+			const struct ir_insn *tm = &bb->ins[bb->n - 1];
+			if (tm->op == IR_AWAIT_POINT || tm->op == IR_SELECT || tm->op == IR_RET)
+				escapes = 1;
+			for (uint32_t k = 0; k < tm->nsucc; k++)
+				if (tm->succ[k] != sb && !seen[tm->succ[k]]) {
+					seen[tm->succ[k]] = 1;
+					q[tail++] = tm->succ[k];
+				}
+		}
+		T->auto_start = !escapes;
+	}
 }
 
 /* ---- 6. cancellation ------------------------------------------------------ */
@@ -1928,7 +2098,7 @@ static void e_ret(struct em *E, int has, int64_t v, span sp)
 {
 	struct ir_insn in = mk(IR_RET, sp);
 	struct ir_opnd o = IMM(v);
-	if (has) {
+	if (has && E->d->ret && E->d->ret->kind == TY_BOOL) {   /* a task's poll may give nothing */
 		in.a = &o;
 		in.n = 1;
 	}
@@ -2111,6 +2281,10 @@ static void e_ready(struct em *E, uint32_t r, uint32_t yes, uint32_t no, span sp
 		e_cbr(E, ok, yes, no, sp);
 		return;
 	}
+	if (s->kind == FS_PEND) {   /* polled again: ready (build_poll does the first poll) */
+		e_br(E, yes, sp);
+		return;
+	}
 	uint32_t p = e_flag(E, k, sp), clr = nblock(E);
 	struct ir_insn l = mk(IR_INTRINSIC, sp);
 	l.aux = IRI_ATOMIC_LOAD;
@@ -2131,6 +2305,9 @@ static void e_ready(struct em *E, uint32_t r, uint32_t yes, uint32_t no, span sp
 /* Searches the candidate slots of a spawn site for a free one. Leaves
  * the current block where one was found and returns its index; *none is
  * a new block reached when every candidate is busy. */
+static void e_hook(struct em *E, struct ir_func *h, struct ir_opnd local, span sp);
+static struct ir_opnd e_global_slot(struct em *E, struct task *T, struct ir_opnd idx, span sp);
+
 static struct ir_opnd e_find(struct em *E, struct task *T, uint32_t site, uint32_t *none,
 			     span sp)
 {
@@ -2138,6 +2315,18 @@ static struct ir_opnd e_find(struct em *E, struct task *T, uint32_t site, uint32
 	uint32_t found = nblock(E);
 	*none = nblock(E);
 	int32_t fixed = C->siteslot[site];
+	/* A site of async fn main outside any loop runs at most once, and only
+	 * it spawns into its slot: the slot is free (docs/async.md §6). */
+	if (fixed >= 0 && E->M && E->M->task && E->M->task->main && !E->M->task->nsites) {
+		uint32_t n = 0;
+		for (uint32_t k = 0; k < T->nsites; k++)
+			n += T->sites[k].in->k == site;
+		if (n == 1) {
+			e_br(E, found, sp);
+			E->cur = found;
+			return IMM(fixed);
+		}
+	}
 	if (fixed >= 0) {
 		uint32_t tp, tag, st = e_slot(E, T, IMM(fixed), sp);
 		uint32_t s = e_state(E, st, &tp, &tag, sp, T->m->st);
@@ -2205,6 +2394,7 @@ static void e_spawn(struct em *E, const struct ir_insn *in)
 	if (p) {
 		struct ir_opnd idx = R(p->waitreg);
 		e_init(E, e_slot(E, T, idx, in->sp), g, in);
+		e_hook(E, E->C->ready, e_global_slot(E, T, idx, in->sp), in->sp);
 		if (in->dst != IR_NONE && E->rmap[in->dst] != IR_NONE)
 			e_copy(E, E->rmap[in->dst], idx, in->sp);
 		return;
@@ -2213,7 +2403,10 @@ static void e_spawn(struct em *E, const struct ir_insn *in)
 	struct type *rt = E->d->regs[res].ty->a;
 	struct ir_opnd idx = e_find(E, T, in->k, &none, in->sp);
 	uint32_t join = nblock(E);
-	e_init(E, e_slot(E, T, idx, in->sp), g, in);
+	if (!T->auto_start) {   /* else its slot needs nothing: its first poll starts it */
+		e_init(E, e_slot(E, T, idx, in->sp), g, in);
+		e_hook(E, E->C->ready, e_global_slot(E, T, idx, in->sp), in->sp);
+	}
 	e_set_tag(E, res, 0, in->sp);
 	e_store(E, e_payload(E, res, 0, rt->a, in->sp), idx, in->sp);
 	e_br(E, join, in->sp);
@@ -2239,6 +2432,32 @@ static void e_spawn(struct em *E, const struct ir_insn *in)
 	}
 	e_br(E, join, in->sp);
 	E->cur = join;
+}
+
+/* The index of T's slot idx in the whole task table. */
+static struct ir_opnd e_global_slot(struct em *E, struct task *T, struct ir_opnd idx, span sp)
+{
+	if (!E->C->ready || !T->first)
+		return idx;
+	if (idx.kind == IRO_IMM)
+		return IMM(idx.imm + T->first);
+	return R(e_op(E, IR_ADD, E->C->u8, idx, IMM(T->first), sp));
+}
+
+/* A call of an executor hook (docs/exec.md §3): ready(slot) with the
+ * global slot index, or wake(). Nothing without an executor. */
+static void e_hook(struct em *E, struct ir_func *h, struct ir_opnd local, span sp)
+{
+	if (!h)
+		return;
+	struct ir_insn in = mk(IR_CALL, sp);
+	in.callee = h;
+	struct ir_opnd a = local;
+	if (h->nparams == 1) {
+		in.a = &a;
+		in.n = 1;
+	}
+	put(E, &in);
 }
 
 /* Closes the affine value of type t at p (§7). */
@@ -2343,6 +2562,7 @@ static void rewrite(struct em *E, const struct ir_insn *in)
 			E->cur = set;
 			e_store(E, tp, R(e_op(E, IR_OR, C->u8, R(tag), IMM(ASYNC_CANCEL), in->sp)),
 				in->sp);
+			e_hook(E, C->wake, IMM(0), in->sp);   /* its next poll cancels it */
 			e_br(E, join, in->sp);
 			E->cur = join;
 		} else if (E->S->futs[E->S->fut[r0]].kind == FS_NESTED) {
@@ -2356,6 +2576,8 @@ static void rewrite(struct em *E, const struct ir_insn *in)
 		e_spawn(E, in);
 		return;
 	case IR_INTRINSIC:
+		if (in->aux == IRI_PENDING)
+			return;
 		if (in->aux == IRI_WAIT) {
 			const struct fsrc *s = &E->S->futs[E->S->fut[in->dst]];
 			if (M && s->field >= 0 && s->field != M->regfield[s->flagreg])
@@ -2365,8 +2587,16 @@ static void rewrite(struct em *E, const struct ir_insn *in)
 		if (in->aux == IRI_BLOCK) {  /* spin on the spot (§10) */
 			int32_t k = E->S->fut[r0];
 			uint32_t loop = nblock(E), done = nblock(E);
+			/* A wait on the executor's events, where none runs: the
+			 * tick started, and each turn latches the events first
+			 * (docs/exec.md §3.3). */
+			int events = E->S->futs[k].kind == FS_NESTED && reaches_pending(E->S->futs[k].g, 0);
+			if (events)
+				e_hook(E, C->tick, IMM(0), in->sp);
 			e_br(E, loop, in->sp);
 			E->cur = loop;
+			if (events)
+				e_hook(E, C->spin, IMM(0), in->sp);
 			e_ready(E, r0, done, loop, in->sp);
 			E->cur = done;
 			if (E->S->futs[k].kind == FS_NESTED && has_result(E->S->futs[k].g, in))
@@ -2379,6 +2609,8 @@ static void rewrite(struct em *E, const struct ir_insn *in)
 			if (in->n && M->retfield >= 0)
 				e_store(E, e_field(E, 0, M->st, M->retfield, in->sp), mo(E, in->a[0]), in->sp);
 			e_store(E, e_field(E, 0, M->st, 0, in->sp), IMM(ASYNC_DONE), in->sp);
+			if (M->task)   /* a task that finished: who joins it is polled (docs/exec.md §3) */
+				e_hook(E, C->wake, IMM(0), in->sp);
 			e_ret(E, 1, 1, in->sp);
 			return;
 		}
@@ -2571,11 +2803,15 @@ static void build_poll(struct ctx *C, struct mach *M)
 		E.cur = go;
 	}
 	uint32_t start = nblock(&E);
+	/* async fn main on the executor is started by its first poll: its
+	 * slot is zero-filled, and for main IDLE is START (docs/exec.md §3). */
+	int main_starts = M->task && (M->task->main || M->task->auto_start) && C->ready;
 	for (uint32_t p = 0; p <= M->npts; p++) {
 		uint32_t next = nblock(&E);
 		uint32_t to = p == 0 ? start : M->pts[p - 1].reload;
 		int64_t v = p == 0 ? ASYNC_START : ASYNC_POINT0 + p - 1;
-		e_cbr(&E, e_op(&E, IR_EQ, C->tbool, R(tag), IMM(v), sp), to, next, sp);
+		e_cbr(&E, e_op(&E, p == 0 && main_starts ? IR_LE : IR_EQ, C->tbool, R(tag), IMM(v), sp),
+		      to, next, sp);
 		E.cur = next;
 	}
 	e_ret(&E, 1, 1, sp);
@@ -2594,9 +2830,16 @@ static void build_poll(struct ctx *C, struct mach *M)
 		for (uint32_t r = 0; r < f->nregs; r++)
 			if (bit(pt->live, r) && E.rmap[r] != IR_NONE)
 				e_reload(&E, r, psp);
-		e_br(&E, pt->poll, psp);
+		/* pending() (docs/exec.md §2): its first poll, from the body, is
+		 * pending; polled again, from here, it is ready. */
+		int pend = pt->kind == PT_AWAIT && pt->term->n == 1 &&
+			   M->S.fut[pt->term->a[0].reg] >= 0 &&
+			   M->S.futs[M->S.fut[pt->term->a[0].reg]].kind == FS_PEND;
+		e_br(&E, pend ? E.bmap[pt->term->succ[0]] : pt->poll, psp);
 		E.cur = pt->poll;
-		if (pt->kind == PT_WAIT) {
+		if (pend) {
+			e_br(&E, pt->pend, psp);
+		} else if (pt->kind == PT_WAIT) {
 			struct mach *g = mach_of(C, pt->term->callee);
 			uint32_t none;
 			struct ir_opnd idx = e_find(&E, g->task, pt->term->k, &none, psp);
@@ -2621,6 +2864,131 @@ static void build_poll(struct ctx *C, struct mach *M)
 	P->flags |= IRF_LOWERED;
 	dce(C, P);
 	ir_prune(C->ir, P);
+}
+
+/* ---- the executor's built-ins (docs/exec.md §2, §3) ---------------------- */
+
+/* The statics every Atomic<bool>.wait() of a machine waits on; *any is
+ * set when one waits on a flag that is no static's. */
+static int waited(struct ctx *C, const struct ir_static *g, int *any)
+{
+	int hit = 0;
+	*any = 0;
+	for (uint32_t i = 0; i < C->nm; i++)
+		for (uint32_t k = 0; k < C->m[i]->S.nfuts; k++) {
+			const struct fsrc *s = &C->m[i]->S.futs[k];
+			if (s->kind != FS_WAIT)
+				continue;
+			if (!s->flagglob)
+				*any = 1;
+			else if (s->flagglob == g)
+				hit = 1;
+		}
+	return hit;
+}
+
+/* The static whose address register r of f always holds, or NULL. */
+static struct ir_static *glob_of(const struct ir_func *f, uint32_t r)
+{
+	struct ir_static *g = NULL;
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			if (in->dst != r)
+				continue;
+			if (in->op != IR_GLOBAL || (g && g != in->glob))
+				return NULL;
+			g = in->glob;
+		}
+	return g;
+}
+
+/* The call of the poll of slot j of the task table, into register d. */
+static void e_poll_slot(struct em *E, uint32_t j, uint32_t d, span sp)
+{
+	struct ctx *C = E->C;
+	for (uint32_t t = 0; t < C->ntasks; t++) {
+		struct task *T = C->tasks[t];
+		if (j < T->first || j >= T->first + T->slots)
+			continue;
+		uint32_t r = e_call(E, T->m->st->poll, e_slot(E, T, IMM(j - T->first), sp), sp);
+		if (d != IR_NONE)
+			e_copy(E, d, r != IR_NONE ? R(r) : IMM(0), sp);
+		return;
+	}
+	if (d != IR_NONE)
+		e_copy(E, d, IMM(0), sp);
+}
+
+/* Rewrites the executor's built-ins in every function: slots() is the
+ * number of task slots, poll(j) a call of slot j's poll function (a chain
+ * of tests when j is not a constant), and a store of true into a flag
+ * some task waits on is followed by wake(). */
+static void exec_rewrite(struct ctx *C)
+{
+	struct ir_program *ir = C->ir;
+	for (uint32_t fi = 0; fi < ir->nfuncs; fi++) {
+		struct ir_func *f = ir->funcs[fi];
+		if (!(f->flags & IRF_LOWERED))
+			continue;
+		struct em E = {C, f, f, NULL, 0, NULL, NULL, NULL, 0, NULL, NULL};
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+				struct ir_insn in = f->blocks[b].ins[i];
+				int any = 0;
+				if (in.op == IR_INTRINSIC && in.aux == IRI_SLOTS) {
+					struct ir_insn c = mk(IR_COPY, in.sp);
+					c.a = arena_alloc(&ir->a, sizeof *c.a);
+					c.a[0] = IMM(C->nslots);
+					c.n = 1;
+					c.dst = in.dst;
+					f->blocks[b].ins[i] = c;
+					continue;
+				}
+				int store = in.op == IR_INTRINSIC && in.aux == IRI_ATOMIC_STORE && C->wake &&
+					    !(in.a[1].kind == IRO_IMM && in.a[1].imm == 0) &&
+					    in.a[0].kind == IRO_REG && in.a[0].reg < f->nregs &&
+					    f->regs[in.a[0].reg].ty->kind == TY_REF &&
+					    f->regs[in.a[0].reg].ty->a->kind == TY_OPAQUE &&
+					    f->regs[in.a[0].reg].ty->a->n == 1 &&
+					    f->regs[in.a[0].reg].ty->a->list[0]->kind == TY_BOOL;
+				if (store) {
+					struct ir_static *g = glob_of(f, in.a[0].reg);
+					int hit = waited(C, g, &any);
+					store = hit || any;
+				}
+				if (!(in.op == IR_INTRINSIC && in.aux == IRI_POLL) && !store)
+					continue;
+				/* Split: the rest of the block goes on in cont. */
+				uint32_t cont = ir_block_new(ir, f);
+				struct ir_block *bb = &f->blocks[b];
+				for (uint32_t k = i + 1; k < bb->n; k++)
+					ir_append(ir, f, cont, &bb->ins[k]);
+				bb->n = i;
+				E.cur = b;
+				if (store) {
+					ir_append(ir, f, b, &in);
+					e_hook(&E, C->wake, IMM(0), in.sp);
+				} else if (in.a[0].kind == IRO_IMM) {
+					e_poll_slot(&E, (uint32_t)in.a[0].imm, in.dst, in.sp);
+				} else {
+					for (uint32_t j = 0; j < C->nslots; j++) {
+						uint32_t yes = ir_block_new(ir, f), no = ir_block_new(ir, f);
+						e_cbr(&E, e_op(&E, IR_EQ, C->tbool, in.a[0], IMM(j), in.sp), yes, no,
+						      in.sp);
+						E.cur = yes;
+						e_poll_slot(&E, j, in.dst, in.sp);
+						e_br(&E, cont, in.sp);
+						E.cur = no;
+					}
+					if (in.dst != IR_NONE)
+						e_copy(&E, in.dst, IMM(0), in.sp);
+				}
+				e_br(&E, cont, in.sp);
+				break;   /* the rest is cont, a later block */
+			}
+		ir_prune(ir, f);
+	}
 }
 
 static void build_cancel(struct ctx *C, struct mach *M)
@@ -2796,8 +3164,24 @@ int pass_async(struct ir_program *ir)
 	/* 4: states, callees first. */
 	if (states(C))
 		goto out;
-	for (uint32_t i = 0; i < C->nm; i++)
-		C->m[i]->st->poll = new_fn(C, C->m[i], "poll", C->tbool);
+	/* A machine that only the micro executor polls (a task no future
+	 * awaits or blocks on) gives nothing back: the executor does not look
+	 * (docs/exec.md §2). */
+	int executor = 0;
+	for (uint32_t i = 0; i < ir->nfuncs; i++)
+		executor |= (ir->funcs[i]->flags & IRF_START) != 0;
+	for (uint32_t i = 0; i < C->nm; i++) {
+		int nested = !executor;
+		for (uint32_t j = 0; j < nfuncs && !nested; j++)
+			for (uint32_t k = 0; k < scans[j].nfuts && !nested; k++)
+				nested = scans[j].futs[k].kind == FS_NESTED && scans[j].futs[k].g == C->m[i];
+		struct type *u = NULL;
+		if (!nested) {
+			struct type k = {.kind = TY_UNIT};
+			u = type_intern(&k);
+		}
+		C->m[i]->st->poll = new_fn(C, C->m[i], "poll", nested ? C->tbool : u);
+	}
 	if (C->errors)
 		goto out;
 	/* 5, 6: tasks, cancellation, closers. */
@@ -2827,6 +3211,18 @@ int pass_async(struct ir_program *ir)
 	}
 	if (C->errors || diag_error_count())
 		goto out;
+	/* The micro executor's hooks, when the program runs on it. */
+	for (uint32_t i = 0; i < ir->nfuncs; i++)
+		if (ir->funcs[i]->flags & IRF_START) {
+			C->executor = 1;
+			C->ready = exec_hook(C, "ready");
+			C->wake = exec_hook(C, "wake");
+		}
+	if (block_hooks(C, funcs, nfuncs, scans) != 0)
+		goto out;
+	auto_starts(C, funcs, nfuncs, scans);
+	if (diag_error_count())
+		goto out;
 	/* 7: code. */
 	for (uint32_t i = 0; i < C->nm; i++) {
 		build_poll(C, C->m[i]);
@@ -2851,11 +3247,16 @@ int pass_async(struct ir_program *ir)
 			if (M->st->cancel)
 				nf[n++] = M->st->cancel;
 		}
+		/* async fn main's poll is an entry point; on the micro executor
+		 * run calls it instead (docs/exec.md §2). */
+		uint32_t ne = 0;
 		for (uint32_t i = 0; i < ir->nentries; i++) {
 			struct mach *M = mach_of(C, ir->entries[i]);
-			if (M)
-				ir->entries[i] = M->st->poll;
+			if (M && C->ready)
+				continue;
+			ir->entries[ne++] = M ? M->st->poll : ir->entries[i];
 		}
+		ir->nentries = ne;
 		ir->funcs = nf;
 		ir->nfuncs = ir->capfuncs = n;
 	}
@@ -2866,6 +3267,24 @@ int pass_async(struct ir_program *ir)
 	for (uint32_t t = 0; t < C->ntasks; t++) {
 		const struct task *T = C->tasks[t];
 		ir->tasks[ir->ntasks++] = (struct ir_task){T->m->st, T->slots, T->first, T->st, T->main};
+	}
+	exec_rewrite(C);
+	/* A hook nothing calls goes (it was lowered for the rewrite). */
+	struct ir_func *hooks[] = {C->ready, C->wake, C->spin, C->tick};
+	for (int h = 0; h < 4; h++) {
+		struct ir_func *g = hooks[h];
+		int used = 0;
+		for (uint32_t i = 0; g && i < ir->nfuncs && !used; i++)
+			for (uint32_t b = 0; b < ir->funcs[i]->nblocks && !used; b++)
+				for (uint32_t k = 0; k < ir->funcs[i]->blocks[b].n && !used; k++)
+					used = ir->funcs[i]->blocks[b].ins[k].callee == g;
+		for (uint32_t i = 0; g && i < ir->nentries; i++)
+			used |= ir->entries[i] == g;
+		uint32_t m = 0;
+		for (uint32_t i = 0; i < ir->nfuncs; i++)
+			if (used || ir->funcs[i] != g)
+				ir->funcs[m++] = ir->funcs[i];
+		ir->nfuncs = m;
 	}
 	ir->async_lowered = 1;
 	report(C);

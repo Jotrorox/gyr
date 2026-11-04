@@ -1,4 +1,4 @@
-// mote: ir --verify
+// mote: ir --after async --verify
 // A plain spawn (docs/async.md §6) never traps: it looks for a free slot
 // of its task, lowest first. With one, it builds the state there and
 // writes Ok(the slot index) into its Result; with none, it writes

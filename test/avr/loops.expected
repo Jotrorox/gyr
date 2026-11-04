@@ -1,0 +1,90 @@
+00000000 <(vectors)>:
+
+00000000 <__init>:
+; loop 0x0006..0x000c: 4 trips
+   0:	11 24       	eor	r1, r1
+   2:	a0 e6       	ldi	r26, 0x60	; 96
+   4:	b0 e0       	ldi	r27, 0x00	; 0
+   6:	1d 92       	st	X+, r1
+   8:	a4 36       	cpi	r26, 0x64	; 100
+   a:	e9 f7       	brne	.-6      	;  0x6
+   c:	03 d0       	rcall	.+6      	;  0x14
+   e:	f8 94       	cli
+  10:	98 95       	break
+  12:	fe cf       	rjmp	.-4      	;  0x10
+
+00000014 <main>:
+; frame 2: 0 pushed, 0 locals (0 spilled), 2 return address
+; loop 0x001e..0x0032 (bb1): 32 trips
+; loop 0x0040..0x004e (bb4): 8 trips
+; loop 0x0058..0x0076 (bb9): 14 trips
+; bb0
+  14:	81 2d       	mov	r24, r1
+  16:	91 2d       	mov	r25, r1
+  18:	68 e7       	ldi	r22, 0x78	; 120
+  1a:	70 e0       	ldi	r23, 0x00	; 0
+  1c:	41 2d       	mov	r20, r1
+; bb1
+  1e:	40 32       	cpi	r20, 0x20	; 32
+  20:	40 f4       	brcc	.+16     	;  0x32
+; bb2
+  22:	fb 01       	movw	r30, r22
+  24:	e4 0f       	add	r30, r20
+  26:	f1 1d       	adc	r31, r1
+  28:	55 91       	lpm	r21, Z+
+  2a:	85 0f       	add	r24, r21
+  2c:	98 0f       	add	r25, r24
+  2e:	43 95       	inc	r20
+  30:	f6 cf       	rjmp	.-20     	;  0x1e
+; bb3
+  32:	80 93 60 00 	sts	0x0060, r24	;  0x800060
+  36:	90 93 61 00 	sts	0x0061, r25	;  0x800061
+  3a:	85 ea       	ldi	r24, 0xA5	; 165
+  3c:	91 2d       	mov	r25, r1
+  3e:	61 2d       	mov	r22, r1
+; bb4
+  40:	68 30       	cpi	r22, 0x08	; 8
+  42:	28 f4       	brcc	.+10     	;  0x4e
+; bb5
+  44:	80 fd       	sbrc	r24, 0
+; bb6
+  46:	93 95       	inc	r25
+; bb7
+  48:	86 95       	lsr	r24
+  4a:	63 95       	inc	r22
+  4c:	f9 cf       	rjmp	.-14     	;  0x40
+; bb8
+  4e:	90 93 62 00 	sts	0x0062, r25	;  0x800062
+  52:	88 e9       	ldi	r24, 0x98	; 152
+  54:	90 e0       	ldi	r25, 0x00	; 0
+  56:	61 2d       	mov	r22, r1
+; bb9
+  58:	6e 30       	cpi	r22, 0x0E	; 14
+  5a:	68 f4       	brcc	.+26     	;  0x76
+; bb10
+  5c:	fc 01       	movw	r30, r24
+  5e:	e6 0f       	add	r30, r22
+  60:	f1 1d       	adc	r31, r1
+  62:	75 91       	lpm	r23, Z+
+  64:	7c 36       	cpi	r23, 0x6C	; 108
+  66:	29 f4       	brne	.+10     	;  0x72
+; bb11
+  68:	70 91 63 00 	lds	r23, 0x0063	;  0x800063
+  6c:	73 95       	inc	r23
+  6e:	70 93 63 00 	sts	0x0063, r23	;  0x800063
+; bb12
+  72:	63 95       	inc	r22
+  74:	f1 cf       	rjmp	.-30     	;  0x58
+; bb13
+  76:	08 95       	ret
+
+00000078 <@DATA>:
+  78:	.byte	0x4d, 0x6f, 0x74, 0x65, 0x20, 0x6f, 0x6e, 0x20
+  80:	.byte	0x61, 0x6e, 0x20, 0x41, 0x54, 0x74, 0x69, 0x6e
+  88:	.byte	0x79, 0x38, 0x35, 0x3a, 0x20, 0x6f, 0x6e, 0x65
+  90:	.byte	0x20, 0x63, 0x68, 0x65, 0x63, 0x6b, 0x73, 0x75
+
+00000098 <@str.0>:
+  98:	.byte	0x48, 0x65, 0x6c, 0x6c, 0x6f, 0x2c, 0x20, 0x77
+  a0:	.byte	0x6f, 0x72, 0x6c, 0x64, 0x21, 0x0a
+--- exit 0

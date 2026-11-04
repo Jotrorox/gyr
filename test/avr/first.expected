@@ -1,0 +1,12 @@
+00000000 <(vectors)>:
+
+00000000 <__init>:
+   0:	11 24       	eor	r1, r1
+
+00000002 <main>:
+; frame 0: 0 pushed, 0 locals (0 spilled), 0 return address
+; loop 0x0002..0x0004 (bb1): trips unknown
+; bb0
+; bb1
+   2:	ff cf       	rjmp	.-2      	;  0x2
+--- exit 0

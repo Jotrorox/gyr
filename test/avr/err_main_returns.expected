@@ -1,0 +1,6 @@
+--- stderr
+err_main_returns.mt:9:4: error: fn main returns, but the attiny85 cannot exit: a returning main is a compile error on a part; declare it 'fn main() -> never' and end it with a loop (an image for the simulator, mote sim or --sim, may return)
+   9 | fn main() {
+     |    ^~~~
+1 error generated.
+--- exit 1

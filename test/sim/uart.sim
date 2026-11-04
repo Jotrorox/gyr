@@ -1,0 +1,5 @@
+# mote: sim uart.hex
+# The soft UART's output, decoded from PB1 (docs/sim.md §9.7).
+uart PB1 9600
+expect uart PB1 "Hi\n"
+expect stop break

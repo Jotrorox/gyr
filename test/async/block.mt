@@ -1,4 +1,4 @@
-// mote: ir --verify
+// mote: ir --after async --verify
 // .block() outside async code (docs/async.md §10): the future's state is
 // a slot of the caller's frame, built in place, and polled in a loop until
 // it is ready; then its result is read. On a flag it spins on the flag

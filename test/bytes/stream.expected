@@ -1,0 +1,14 @@
+flash 2078 of 8192 bytes, ram 203 of 510 bytes (+2 reserved), stack 72 bytes from 0x025d
+   size  addr    function
+   1756  0x001c  exec.micro.run
+     30  0x06f8  __trap
+     28  0x0000  __init
+      4  0x0716  __trap_bounds
+      4  0x071a  __trap_overflow
+      0  0x0000  (vectors)
+   size  addr    static
+    256  0x071e  @std.bytes.CRC8 (flash)
+    188  0x006f  @main.slots (ram .bss)
+     14  0x0060  @got (ram .bss)
+      1  0x006e  @done (ram .bss)
+--- exit 0

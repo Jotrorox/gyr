@@ -1,0 +1,4 @@
+# mote: sim wdt.hex --until 30000cycles
+# The run ends during the watchdog reset delay (docs/sim.md §7).
+expect stop until
+expect resets 1

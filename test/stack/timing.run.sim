@@ -1,0 +1,6 @@
+# mote: sim timing.mt --profile
+# main runs once to its break. The profile times every call (docs/sim.md
+# §9.9): the exact functions of timing.expected (straight, counted,
+# nested, summed) took exactly those cycles, each data-dependent one lies
+# within its best..worst (docs/stack.md §6).
+expect stop break

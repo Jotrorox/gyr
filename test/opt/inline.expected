@@ -1,0 +1,70 @@
+static var @out: u8 in ram = 0
+
+fn main() main {
+bb0:
+  %1: &mut ram u8 = global @out
+  %2: u8 = load.ram %1
+  %31: u8 = add %2, 1
+  %5: u8 = add %2, %31
+  %7: u8 = load.ram %1
+  %8: u8 = add %7, 3
+  %9: u8 = add %5, %8
+  %11: u8 = add %9, 5
+  store.ram %1, %11
+  %14: u8 = load.ram %1
+  %16: u8 = load.ram %1
+  %17: u8 = call @looping(%16)
+  %18: u8 = add %14, %17
+  %19: u8 = call @looping(3)
+  %20: u8 = add %18, %19
+  %22: u8 = load.ram %1
+  %23: u8 = call @fact(%22)
+  %24: u8 = add %20, %23
+  store.ram %1, %24
+  ret
+}
+
+fn looping(%0 n: u8) -> u8 {
+  var %1 s: u8
+  var %2 i: u8
+bb0:
+  %1: u8 = copy 0
+  %2: u8 = copy 0
+  br bb1
+bb1:
+  %3: bool = lt %2, %0
+  cbr %3, bb2, bb3
+bb2:
+  %1: u8 = add %1, %2
+  %2: u8 = add %2, 1
+  br bb1
+bb3:
+  ret %1
+}
+
+fn fact(%0 n: u8) -> u8 {
+bb0:
+  %2: bool = lt %0, 2
+  cbr %2, bb1, bb2
+bb1:
+  %1: u8 = copy 1
+  br bb3
+bb2:
+  %3: u8 = sub %0, 1
+  %4: u8 = call @fact(%3)
+  %1: u8 = mul %0, %4
+  br bb3
+bb3:
+  ret %1
+}
+--- stderr
+reach: entry points: main
+reach: kept 6 functions and 1 static
+mono: 0 instances kept, 0 merged
+mconst: folded 0 loads of constants, 0 operations, 0 branches, 0 parameters and 0 results; deleted 0 checks on constants; 0 register writes became field_rmw; dropped 0 functions and 0 statics
+checks: removed 1 of 1 check; 0 remain
+checkfree: 0 #[checkfree] functions, 0 refused
+flatten: no async fn
+inline: inlined 4 calls of 3 functions: make, first, tiny; removed 3 functions
+inline: 2 slots became 4 registers, 0 unread slots went; 12 copies went; folded 0 loads of constants and 1 operation; 0 register writes became field_rmw; dropped 0 statics
+--- exit 0

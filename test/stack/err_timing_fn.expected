@@ -1,0 +1,4 @@
+--- stderr
+mote: error: timing: no function named 'nothere' in the image (a function the middle end inlined everywhere has no code of its own: mote size --why nothere)
+1 error generated.
+--- exit 1

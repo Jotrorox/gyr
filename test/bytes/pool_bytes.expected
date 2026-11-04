@@ -1,0 +1,21 @@
+flash 2762 of 8192 bytes, ram 35 of 510 bytes (+2 reserved), stack 347 bytes from 0x025d
+   size  addr    function
+   1266  0x0024  main
+    506  0x0648  order
+    276  0x0534  std.bytes.from_bytes<Pool(Node, 8)>
+    258  0x0842  std.bytes.from_bytes<Pool(Cell, 4)>
+    222  0x0944  slot_of
+     70  0x0a48  __smul2
+     48  0x0a8e  __mul2
+     36  0x0000  __init
+     30  0x0a22  __trap
+     30  0x0516  check
+      4  0x0a40  __trap_bounds
+      4  0x0a44  __trap_overflow
+      0  0x0000  (vectors)
+   size  addr    static
+     33  0x0060  @pool (ram .bss)
+     12  0x0abe  @KEYS (flash)
+      1  0x0081  @checks (ram .bss)
+      1  0x0082  @fails (ram .bss)
+--- exit 0

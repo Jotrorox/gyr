@@ -1,0 +1,3 @@
+# mote: sim --manifest
+# The device table the simulator takes from the attiny85 manifest
+# (docs/sim.md §2).

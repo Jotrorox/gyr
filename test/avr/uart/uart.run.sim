@@ -1,0 +1,6 @@
+# mote: sim uart.mt
+# The UART decoder of docs/sim.md §9.7 reads PB1 at 9600 baud; the
+# program's 9615 baud is well inside its tolerance.
+until 20ms
+uart PB1 9600
+expect uart PB1 "Hello, world!\n"

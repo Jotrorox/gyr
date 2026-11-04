@@ -1,5 +1,6 @@
 // mote: check --roots
 // Summaries of recursive functions settle by iteration.
+#[recursive(max_depth = 4)]
 fn walk(n: u8, a: &u8, b: &u8) -> &u8 {
     if n == 0 { a } else { walk(n - 1, b, a) }
 }

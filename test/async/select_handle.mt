@@ -1,4 +1,4 @@
-// mote: ir --verify
+// mote: ir --after async --verify
 // A select arm may wait on a handle (docs/async.md §8): the arm is ready
 // when the task's slot is DONE, and its result is read from the slot,
 // which is then free again. The arms are polled in order and the first

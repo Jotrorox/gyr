@@ -3,12 +3,14 @@
 This file is the spec of the whole-program passes (Phase 1, task 12):
 reachability, monomorphisation, manifest constant propagation, check
 elimination and `#[checkfree]`, plus the two reports built on them,
-`mote size --why` and `mote size --checks`. The code follows this file;
-when they disagree, the code is wrong or this file is changed first, in
-the same commit.
+`mote size --why` and `mote size --checks`; and of the last middle-end
+stage, inlining and the clean-up after it (task 16, §9, `src/inline.c`).
+The code follows this file; when they disagree, the code is wrong or this
+file is changed first, in the same commit.
 
-The passes run on the IR (docs/ir.md) after lowering and before async
-lowering (task 13, docs/async.md) and the backend (task 15). Each is a function
+The passes run on the IR (docs/ir.md) after lowering; all but `inline`
+before async lowering (task 13, docs/async.md), `inline` after it, and the
+backend (task 15) consumes what `inline` leaves. Each is a function
 `int pass_x(struct ir_program *)` that returns the number of errors it
 reported, leaves an IR the verifier accepts (docs/ir.md §6), and can be
 dumped on its own with `mote ir --after x`. They run in this order:
@@ -22,10 +24,10 @@ dumped on its own with `mote ir --after x`. They run in this order:
 | `checks` | `pass_checks` | deletes the checks a range analysis proves, records the rest (§5) |
 | `checkfree` | `pass_checkfree` | refuses a `#[checkfree]` function that still has a check (§6) |
 | `async` | `pass_async` | turns async functions into state machines (docs/async.md, `src/async.c`) |
+| `inline` | `pass_inline` | inlines calls, replaces slots by registers, folds again (§9, `src/inline.c`) |
 
-A pass runs only when the ones before it reported no error. The last
-stage, `async`, is specified in docs/async.md; this file covers the
-others. The
+A pass runs only when the ones before it reported no error. The stage
+`async` is specified in docs/async.md; this file covers the others. The
 verifier runs after every stage in `MOTE_DEBUG` builds and with
 `mote ir --verify`; a verifier failure is a compiler bug.
 
@@ -55,7 +57,9 @@ passes that lower.
 | entry point | rule |
 |---|---|
 | `fn main` | `main` of the root module (the module of the files on the command line) |
-| `#[isr(V)]` | every interrupt handler of every loaded module; it binds vector `V` |
+| `exec.micro.run` | when `main` is `async fn main` and the micro executor is loaded: what the reset starts (`IRF_START`, docs/exec.md §1) |
+| `#[isr(V)]` | every interrupt handler of the root module, and a library's handler when the program uses the library (below); it binds vector `V` |
+| `#[trap]` | the trap handler's hook, `fn on_trap(t: Trap)` (at most one, docs/exec.md §6) |
 | `#[thread]` | every thread function of every loaded module (the concept's rule; threads are a hosted feature, and nothing in Phase 1 gives them meaning beyond being kept) |
 | `core` blocks | none in Phase 1: the parser keeps a `core` block opaque and the IR cannot lower it (docs/ir.md §8), so it contributes no entry point until it can |
 
@@ -66,9 +70,34 @@ function of the root module that gets an IR function of its own
 function) is an entry point too, in declaration order, and `-v` says
 `library mode`. `mote build` (task 15) will require `main`.
 
-Entry points are listed in that order: `main`, then the root module's
-functions in library mode, then interrupt handlers and thread functions in
-module order and declaration order. `ir_program.entries` keeps the list.
+Entry points are listed in that order: `main` (and the executor's
+`run`), then the root module's functions in library mode, then interrupt
+handlers, thread functions and the `#[trap]` hook in module order and
+declaration order, then the libraries' handlers as they are bound.
+`ir_program.entries` keeps the list.
+
+**A library's handler** — an `#[isr]` function of a module other than the
+root module — is bound when the program uses the library: when a kept
+function that is not a handler belongs to its module. After the walk,
+each such handler becomes an entry point and the walk runs again, until
+none is added. A library exists to serve its functions, and its handler
+feeds what they read (the micro executor's tick in `hal.timer.tick`, the
+pin changes of `hal.gpio.edge`), so a program that loads `hal.timer`
+for `delay` binds no `TIMER0_OVF`, and may bind it itself. Two bound
+handlers of one vector from different modules are an error at the
+program's (`vector V has two handlers: A, and B, which the program binds
+by using module M`); two in one module are the manifest pass's
+(docs/manifest.md §6).
+
+A wait on a pin change binds `hal.gpio.edge`'s handler for its vector V
+but does not turn V on. When that handler is bound and no kept function
+that is not async carries `#[sense(_, V)]` (`pcint.enable`; `edge`
+itself carries one for its edge argument, and is a wait), each kept call
+or `future` of `hal.gpio`'s `edge` is an error: `this wait on a pin
+change never ends: nothing in the program turns V on; call hal.pcint's
+pcint.enable(P) first`, where P is the call's pin (the receiver of
+`btn.edge()`, or the first argument of `gpio.edge(btn)`). One error per
+call site (docs/exec.md §5).
 
 ### The walk
 
@@ -146,23 +175,29 @@ it adds with `+`, whose `check_add` traps at different bounds for `u8` and
 
 ### Size and the budget
 
-Each kept instance's size is recorded in `ir_func.size`. Until the AVR
-backend exists the size is an **estimate: the number of IR instructions**
-of the instance after merging; task 15 replaces it with bytes.
+Each kept instance's size is recorded in `ir_func.size`: here an
+**estimate, the number of IR instructions** of the instance after merging
+(what `-v` prints as `mono: sizes (IR instructions)`); when the AVR
+backend runs (`mote build`, `mote size`, `mote sim FILE.mt`) it replaces
+the estimate with the instance's **bytes** (docs/avr.md §8).
 
 The concept's budget: "the compiler warns when one expansion passes a
 configurable number of bytes". The number is the `mono_budget` key of the
 `[build]` table of `mote.toml`, a positive integer, 256 by default
-(`OPT_MONO_BUDGET`); until the backend exists it is compared with the
-estimate above. An instance over it gets a warning, not an error, at its
-function's name, naming the instance:
+(`OPT_MONO_BUDGET`), and it is compared with the bytes, so the warning
+comes from the backend, after the code exists (`mote ir`, which runs no
+backend, does not warn). An instance over it gets a warning, not an
+error, at its function's name, naming the instance:
 
 ```
-big.mt:3:4: warning: the instance 'sum<u8>' has 300 IR instructions, more than the monomorphisation budget of 256 ([build] mono_budget in mote.toml)
+budget.mt:9:4: warning: the instance 'big<u16>' has 78 bytes, more than the monomorphisation budget of 12 ([build] mono_budget in mote.toml)
 ```
 
 Only instances are measured (type arguments or a non-ram space); a plain
-function is not an expansion.
+function is not an expansion. An instance that §9 copied into its
+callers has no bytes of its own and is not measured (its bytes count in
+its callers). `test/opt/budget` is the golden (it sets `opt = "debug"`,
+so its instances stay functions).
 
 ## 4. `pass_mconst`: constant propagation
 
@@ -205,10 +240,14 @@ Register addresses are already immediates in the lowered IR
 
 Then each function is rewritten: a register operand known to be a
 constant becomes an immediate (except in a `cast`, an `intrinsic` or an
-`ovf_*` that stays, whose operand's type would be lost with it); an instruction without side effects whose
+`ovf_*` that stays, whose operand's type would be lost with it; the
+operand of `intrinsic spin` is always a `Duration`, so it does become an
+immediate, which is how `timer.delay(500.ms())` turns into an exact
+counted loop, docs/avr.md §6.8); an instruction without side effects whose
 result is a constant becomes `copy` of it; a `cbr` on a constant becomes
 `br`; a check whose operands are all immediates and that cannot fail is
-deleted (one that always fails stays, for §5 to report); blocks no longer
+deleted (64-bit unsigned ones included, decided exactly; one that always
+fails stays, for §5 to report); blocks no longer
 reached are dropped; instructions without side effects whose result
 nobody reads are deleted (`load.io` and calls are kept); statics nobody
 references any more are dropped.
@@ -365,7 +404,7 @@ static whose loads all folded).
 
 Runs the passes through `checks` (not `checkfree`, so a refused kernel
 does not hide the answer) and prints the call chain that keeps `FN`
-alive:
+alive (the chain of the program as written, before §9 inlines anything):
 a breadth-first walk of the final call graph from the entry points, in
 their order, visiting each function's calls in block and instruction
 order, so the chain is a shortest one and ties go to the earlier entry
@@ -386,6 +425,23 @@ but is not kept prints `'FN' is not kept: no entry point reaches it`.
 All of these exit 0; a name that is no function of the program is an
 error (exit 1).
 
+Then the stages after `checks` run (`async` and `inline`; `checkfree`
+only refuses and stays out, as above), and for each function of that name
+(or merged into one, or an instance of that name) that `inline` removed
+because its body was copied into every caller (§9), one line says where
+its code went, so the answer stays true of the image:
+
+```
+led is kept alive by:
+  main (entry point: fn main)
+  -> blink, called at why.mt:17:5
+  -> led, called at why.mt:9:13
+led has no code of its own: pass inline copied it into main
+```
+
+(`ir_program.inlined` records the removed functions and the kept
+functions their bodies went into.)
+
 ### `mote size --checks FILE…`
 
 Runs the passes through `checks` (not §6, so a refused kernel is still
@@ -399,16 +455,47 @@ k.mt:4:5: bounds check in fn kernel: index 'i' of 'buf' is not proven in bounds 
 
 or `0 checks remain`.
 
-### Substitutions while the backend does not exist
+### `mote size --traps FILE…`
 
-- Task 12's done criterion says an unused function is "absent from the
-  `.hex`". There is no `.hex` before task 15; the golden case checks that
-  it is absent from the final `mote ir` dump and that
-  `mote size --why` says it is not kept.
-- An instance's size is its IR instruction count (§3), and `mono_budget`
-  is compared with it, until task 15 records bytes.
-- Plain `mote size` (the per-function and per-static byte table) needs
-  the backend: it says so and exits 3 (`EXIT_NOTYET`).
+doc.pdf lists `mote size --traps` ("every trap site") and says `.block()`
+"is reported by mote size". `--traps` runs the passes through `flatten`,
+records every `intrinsic block` (each `.block()` the program keeps),
+runs async lowering, and prints every trap site of the IR then: each
+remaining check instruction and each `trap` (unwrap, unreachable,
+cancelled, …), as `FILE:LINE:COL: REASON trap in fn F` with the reason's
+IR name (docs/ir.md §7, the codes of docs/avr.md §7), and each block as
+`FILE:LINE:COL: .block() in fn F: spins on the spot`, sorted by file,
+position and function, then the totals:
+
+```
+traps.mt:14:13: bounds trap in fn main
+traps.mt:17:10: unwrap trap in fn main
+traps.mt:22:5: .block() in fn main: spins on the spot
+2 trap sites: 1 bounds, 1 unwrap; 1 .block() site
+```
+
+A site is a source position in one function before `inline` copies
+bodies, so a site the backend emits twice (an inlined body) is listed
+once. `test/opt/traps.mt`.
+
+doc.pdf's other two `mote size` flags are not in Phase 1: `--diff`
+(against the last build: nothing keeps a last build) and `--unsafe`
+(every escape hatch; of doc.pdf's list Phase 1 has `.block()`, which
+`--traps` lists, `.leak()` and `undefined`).
+
+### Plain `mote size`
+
+`mote size FILE… --target NAME` (no report flag) runs the whole pipeline
+and the AVR backend and prints the per-function and per-static byte
+table of the image (docs/avr.md §11). The three substitutions task 12
+made while the backend did not exist are closed:
+
+- an unused function is absent from the `.hex`: `test/avr/reach.mt`
+  checks the image's table (`test/opt/reach.mt` and `why_unused.mt` keep
+  showing the same at the IR);
+- an instance's size and `mono_budget` count bytes (§3,
+  `test/opt/budget`);
+- plain `mote size` prints the table (it used to exit 3).
 
 ## 8. The dump after the passes
 
@@ -421,12 +508,186 @@ The dump of docs/ir.md §7, plus:
 - above a function that absorbed merged instances, a comment line
   `// merged: sum<i8>` listing them.
 
-## 9. Limits
+## 9. `pass_inline`: inlining and the clean-up after it
+
+### 9.1 Stage `flatten`: the same, before async lowering
+
+In a program with an async function, the inlining of this section runs
+once more before async lowering, as stage `flatten` (`pass_flatten`,
+`mote ir --after flatten`; `-v` says `flatten:`), so that what a task
+holds across an await is what it needs: a pin built by `gpio.pin(PB0)
+.output()` in a task folds to immediates instead of three bytes of state.
+It differs from the inlining after async lowering in three ways:
+
+- a callee is small up to `OPT_INLINE_FLAT` (24) instead of 5: a value
+  held across an await costs RAM in the task's state, and copying a HAL
+  function lets its constant arguments fold;
+- an **awaited leaf wait** is copied too: a `future @G(args)` whose block
+  ends in `await_point` of it, whose resume block starts with its
+  `await_take` (or nothing, for `()`), where nothing else uses the future
+  and `G` has only leaf waits (docs/async.md §2.2). The future and the
+  await go; `G`'s parameters are set from the arguments, its body is
+  copied (its points keep the await's span), and its `ret v` gives the
+  await_take's value and goes on after the await. Await points are
+  numbered again from 0;
+- a slot of affine type in an async function stays a slot when the
+  program has a `cancel` instruction (the cancel glue closes it through
+  its slot, docs/async.md §7).
+
+Function references count futures and spawns as well as calls, so an
+async function goes when nothing refers to it any more. With `[target]
+opt = "debug"` the stage does nothing; without an async function it says
+`flatten: no async fn`.
+
+The last middle-end stage (task 16: the size gate), after async
+lowering, so that it sees the machines' poll functions as ordinary code.
+What doc.pdf asks of it: "Every feature must be explainable in terms of
+the instructions it emits", and a blinking LED under 120 bytes; the HAL
+is plain Mote functions over pins as values (docs/avr.md §14), and only
+copying their bodies into the caller lets a pin that is a constant there
+become the immediate of an `sbi`. It runs in four steps. With
+`[target] opt = "debug"` in `mote.toml` (doc.pdf: `size | speed | debug`)
+it does nothing: every call stays a call, as written (and `-v` says
+`inline: off ([target] opt = "debug")`); `size` and `speed` both inline.
+
+**1. Inlining.** Functions are visited callees first (a postorder of the
+call graph); in each, every call whose callee qualifies is replaced by a
+copy of the callee's body, repeatedly, until none qualifies. A callee
+qualifies when it
+
+- has a body, is not an entry point (main, an `#[isr]`, a thread, a
+  library-mode root function), not a machine's poll or cancel function
+  (they are entered from the task table, docs/async.md; on the micro
+  executor `exec.micro.run` calls the polls, and a poll called once is
+  copied into the executor's loop like any function called once,
+  docs/exec.md §3), and not on a cycle of the call graph; and
+- has **one call** in the whole program, or is **small**: its body has
+  no loop (no edge to an earlier block) and costs at most
+  `OPT_INLINE_SMALL` (5) plus 2 per aggregate it takes by value (the copy
+  each caller makes for it). The cost counts each instruction as 1,
+  except `br`, `ret`, `copy`, `field`, `payload`, `addr` and `global` (0:
+  they fold away or are part of a load), a shift by a register (4: a
+  loop), and `mul`, `div`, `rem`, `memcpy`, `fill` (2: a helper call or a
+  loop).
+
+A call is not inlined when its operands do not have the callee's types (a
+call of an instance that absorbed merged ones, §3; a mutable reference
+where a shared one is taken is accepted), when the caller would pass
+`IR_MAX_REGS` registers or `IR_MAX_BLOCKS` blocks, or when it would grow
+by more than `OPT_INLINE_MAX_INSNS` (65 536) instructions; these limits
+make it skip the call, not fail.
+
+The copy: the callee's registers, slots and blocks are renumbered into
+the caller (keeping their names and spans); the call's block is split, the
+part after the call becoming a continuation block. A parameter the body
+never writes, passed a register of exactly its type, is that register itself (the sret parameter is the
+call's destination address, a `byval` parameter the address of the copy
+the caller made); any other parameter gets a register set by `copy` from
+the argument. `ret v` becomes `copy v` into the call's result register
+and a `br` to the continuation; `ret` alone the `br`. Checks keep their
+spans, so a trap still points at the callee's source. Then `ir_prune`
+joins and renumbers the blocks.
+
+A function that has no call left and is not an entry point or a poll or
+cancel function is removed, and recorded in `ir_program.inlined` with
+the kept functions its body went into (for `--why`, §7).
+
+**2. Slots to registers.** A slot is replaced by one register per scalar
+(a `var` named after the slot and the field path, `led.pin.bit`) when
+
+- its type is a scalar (integer, `bool`, unit quantity) or a struct or
+  tuple of such, field by field (not a state struct of docs/async.md; at
+  most `OPT_SROA_MAX_LEAVES` (32) scalars), and
+- every register that holds an address in it is written once, by `addr`
+  or by `field` or `copy` of such an address, and is used only by `field`
+  and `copy` (making another), `load.ram`/`store.ram` of a whole scalar,
+  and `memcpy` of a whole part of it (as destination, or as a ram source).
+  Passing it to a call, storing it, comparing it, indexing it: the slot
+  stays.
+
+Then a load is a `copy` from the scalar's register, a store a `copy`
+into it, and a `memcpy` part by part: register to register between two
+replaced slots, `field` chains and `load.S` from any other source (a
+flash constant among them, which the folding of step 4 then reads), and
+`field` chains and `store.ram` into any other destination. A scalar that
+some path may read before any write (a forward must-analysis over the
+blocks, docs/ir.md §6 rule 2) gets `copy 0` at the entry.
+
+**3. Local clean-up**, per function:
+
+- *constant slices*: `len` of `%s = mkslice %p, lo, hi` with immediate
+  bounds (s written once, p written once, p a fixed array) is `hi − lo`;
+  `elem %s, i` is `elem %p, lo + i` (with an immediate i, or lo = 0);
+- *addresses computed twice*: in one block, a later `global @s` or
+  `addr $k` (written only there) is replaced by an earlier one's register
+  of the same type;
+- *stored tags*: in one block, `get_tag p` after `set_tag p, k` with
+  nothing between that writes the same slot (a store, copy or fill into
+  another slot of the frame does not) is `k`: a fieldless enum passed by
+  value (`input(pullup)`, `Mode.Idle as u8`) folds; it runs again in step
+  4, before the unread slots;
+- *copies*, within a block: **forwarding** — `%d = copy %s` where d is
+  written only there and read only later in the same block, with s not
+  written before the last read: the reads read s and the copy goes;
+  **folding** — `%t = OP …; …; %n = copy %t` where t is written and read
+  only there and nothing between reads or writes n: OP writes n and the
+  copy goes (this is how `x = x + 1` becomes one `add` in place).
+
+**4. Folding again.** The constant folding of §4 runs over the whole
+program once more (`opt_fold`), with the machines' poll and cancel
+functions as entry points and without dropping functions: constants that
+reached a callee through its parameters now sit in the caller, so a pin's
+mask becomes an immediate, `PORTB & ~mask` a `field_rmw` (§4, register
+writes) and the backend's `cbi`. The statics nobody references any more
+are dropped. Then, per function, the copies of step 3 again, the deletion
+of instructions nobody reads (§4), and:
+
+- *casts of constants*: a `cast` whose operand is a constant is that
+  constant, even when its result register is written elsewhere too (a
+  count's start);
+- *unread slots*: a slot whose every use (through addresses derived by
+  `copy`, `field`, `elem`, `payload`) writes through it (`store`,
+  `set_tag`, `memcpy` or `fill` into it, `set_len`), never reads, passes
+  or stores it, loses those writes and goes (a `push`'s unused
+  `Option<()>` result);
+- *loop counters to bytes*: an unsigned register wider than a byte,
+  written only by `copy K` (0 ≤ K ≤ 255) and by exactly one `add r, D`
+  (1 ≤ D ≤ 255), read only by comparisons with immediates 0..255, by that
+  add, as an `elem` index and by casts, where the block ending in
+  `cbr (lt r, B)` (B immediate, the comparison read only there) is the
+  only way to the add — the entry cannot reach the add without the
+  guard's true successor T (whose only predecessor is the guard), the
+  false successor cannot reach it without passing the guard, nor can the
+  add reach itself — and max(B − 1, K) + D ≤ 255: its values never pass
+  255, so it becomes a `u8`; each `elem` index gets a `cast` to `usize`
+  (which the backend folds into the address, docs/avr.md §6.2). `for i in
+  0..8` and `for x in DATA` over a short array count in a byte.
+
+Registers nothing writes or reads any more lose their name, so the dump
+does not list them. A constant the unread slots copied from flash is then
+unused, and the statics are swept again.
+
+With the micro executor, the machines' poll functions are no entry points
+of this folding: `exec.micro.run` calls them, and their calls say what
+their parameters are (docs/exec.md §1).
+
+`-v` reports two lines (doc.pdf's blink, `test/opt/inline_blink.mt`):
+
+```
+inline: inlined 5 calls of 5 functions: hal.gpio.pin, hal.gpio.output, hal.gpio.toggle, hal.timer.delay, hal.gpio.mask_of; removed 5 functions
+inline: 5 slots became 11 registers, 0 unread slots went; 11 copies went; folded 2 loads of constants and 3 operations; 2 register writes became field_rmw; dropped 1 static
+```
+
+## 10. Limits
 
 | limit | value | where |
 |---|---|---|
 | `OPT_MONO_BUDGET` | 256 | default of `[build] mono_budget` (a warning, not a limit) |
 | `OPT_RANGE_MAX_CELLS` | 4 194 304 | register states of one function in §5 |
+| `OPT_INLINE_SMALL` | 5 | the cost of a function inlined at every call (§9) |
+| `OPT_INLINE_FLAT` | 24 | the same, in stage flatten (§9.1) |
+| `OPT_INLINE_MAX_INSNS` | 65 536 | instructions a function may grow by through inlining (§9; a call past it stays) |
+| `OPT_SROA_MAX_LEAVES` | 32 | scalars of one slot replaced by registers (§9; a larger slot stays) |
 
 The program's own limits (`IR_MAX_FUNCS` and the others in docs/ir.md §10)
 apply to what the passes lower.

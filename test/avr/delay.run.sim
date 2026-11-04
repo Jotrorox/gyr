@@ -1,0 +1,9 @@
+# mote: sim delay.mt --vcd -
+# The first toggle ends at cycle 75; then each delay plus the 2 cycles of
+# the next sbi: 3 + 2, 100 + 2, 1000 + 2 and 300 000 + 2 cycles exactly.
+# The run-time delay of 2 ms takes 201 passes of 10 cycles (the last
+# one 9), 2009 cycles, plus 32 for loading the 8-byte duration and the
+# call: 2041.
+until 1s
+expect PB0 toggles at 75cycles 80cycles 182cycles 1184cycles 301186cycles 303227cycles
+expect stop break

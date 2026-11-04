@@ -1,0 +1,4 @@
+# mote: sim roundtrip.mt
+# Every check runs (`checks`, at 0x0060: 15) and none fails (`fails`, after it).
+expect stop break
+expect mem 0x0060 15 0

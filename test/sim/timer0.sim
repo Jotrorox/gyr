@@ -1,0 +1,9 @@
+# mote: sim timer0.hex
+# Timer0 overflows (clkIO / 8) wake the idle core. The prescaler runs from
+# cycle 0; the timer starts with the out ending at 15, its clocks come at
+# 16, 24, ... (the prescaler's multiples of 8), so TOV0 is set at
+# 16 + 255 x 8 = 2056. Waking from idle adds 4 cycles, the entry 4, the
+# vector's rjmp 2 and the toggle (sbi PINB) 2: PB0 toggles at 2068, then
+# every 256 x 8 = 2048 cycles.
+until 7ms
+expect PB0 toggles at 2068cycles 4116cycles 6164cycles

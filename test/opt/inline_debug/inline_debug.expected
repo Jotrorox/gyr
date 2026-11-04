@@ -1,0 +1,27 @@
+static var @out: u8 in ram = 0
+
+fn main() main {
+bb0:
+  %0: &mut ram u8 = global @out
+  %1: &mut ram u8 = global @out
+  %2: u8 = load.ram %1
+  %3: u8 = call @tiny(%2)
+  store.ram %0, %3
+  ret
+}
+
+fn tiny(%0 x: u8) -> u8 {
+bb0:
+  %1: u8 = add %0, 3
+  ret %1
+}
+--- stderr
+reach: entry points: main
+reach: kept 2 functions and 1 static
+mono: 0 instances kept, 0 merged
+mconst: folded 0 loads of constants, 0 operations, 0 branches, 0 parameters and 0 results; deleted 0 checks on constants; 0 register writes became field_rmw; dropped 0 functions and 0 statics
+checks: removed 0 of 0 checks; 0 remain
+checkfree: 0 #[checkfree] functions, 0 refused
+flatten: no async fn
+inline: off ([target] opt = "debug")
+--- exit 0

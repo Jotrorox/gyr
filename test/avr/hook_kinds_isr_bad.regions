@@ -1,0 +1,5 @@
+# A deliberately wrong side table for hook_kinds.mt (docs/avr.md §9): it
+# says the whole SRAM below the reserved bytes is free while tick runs,
+# so the registers its prologue pushes hit it.
+version 1
+region 0x010c 0x0124 0x0060 0x025e below the stack of tick (wrong: all of the SRAM)

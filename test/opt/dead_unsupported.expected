@@ -16,4 +16,5 @@ mono: 0 instances kept, 0 merged
 mconst: folded 0 loads of constants, 0 operations, 0 branches, 0 parameters and 0 results; deleted 0 checks on constants; 0 register writes became field_rmw; dropped 0 functions and 0 statics
 checks: removed 0 of 0 checks; 0 remain
 checkfree: 0 #[checkfree] functions, 0 refused
+flatten: no async fn
 --- exit 0

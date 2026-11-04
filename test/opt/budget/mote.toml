@@ -4,5 +4,8 @@
 name = "budget"
 
 [build]
-mono_budget = 12   # IR instructions per instance until the backend counts bytes
-opt = "size"       # not read yet: later tasks own the other [build] keys
+mono_budget = 12   # bytes of code per instance (the AVR backend measures them)
+
+[target]
+opt = "debug"      # keeps every call: with size or speed, pass inline would
+                   # copy each instance into main (docs/passes.md §9)

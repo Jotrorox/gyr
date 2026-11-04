@@ -1,72 +1,32 @@
-fn main() -> never main {
-  var %3 m: u16
-  var %5 s: u8
-  var %6 p: u8
-  slot $0 xs: [u16; 2]
-bb0:
-  %0: &mut ram [u16; 2] = addr $0
-  %1: &mut ram u16 = elem %0, 0
-  store.ram %1, 1
-  %2: &mut ram u16 = elem %0, 1
-  store.ram %2, 2
-  %4: &mut ram [u16] = mkslice %0, 0, 2
-  %3: u16 = call @big<u16>(%4)
-  %5: u8 = call @small<u8>(1)
-  %6: u8 = call @plain(1, 2, 3)
-  br bb1
-bb1:
-  br bb1
-}
-
-fn big<u16>(%0 xs: &ram [u16]) -> u16 {
-  var %1 s: u16
-  var %6 x: u16
-bb0:
-  %1: u16 = copy 0
-  %2: usize = len %0
-  %3: usize = copy 0
-  br bb1
-bb1:
-  %4: bool = lt %3, %2
-  cbr %4, bb2, bb5
-bb2:
-  %5: &ram u16 = elem %0, %3
-  %7: u16 = load.ram %5
-  %6: u16 = copy %7
-  %8: bool = gt %6, %1
-  cbr %8, bb3, bb4
-bb3:
-  %1: u16 = copy %6
-  br bb4
-bb4:
-  %3: usize = add %3, 1
-  br bb1
-bb5:
-  ret %1
-}
-
-fn small<u8>(%0 a: u8) -> u8 {
-bb0:
-  ret %0
-}
-
-fn plain(%0 a: u8, %1 b: u8, %2 c: u8) -> u8 {
-bb0:
-  %3: u8 = add %0, %1
-  %4: u8 = add %3, %2
-  %5: u8 = add %4, %0
-  %6: u8 = add %5, %1
-  %7: u8 = add %6, %2
-  %8: u8 = add %7, %0
-  %9: u8 = add %8, %1
-  %10: u8 = add %9, %2
-  %11: u8 = add %10, %0
-  %12: u8 = add %11, %1
-  ret %12
-}
+flash 162 of 8192 bytes, ram 0 of 512 bytes, stack 10 bytes from 0x025f
+   size  addr    function
+     64  0x0058  big<u16>
+     48  0x0028  main
+     30  0x0000  (vectors)
+     10  0x001e  __init
+      4  0x009c  plain
+      4  0x0098  small<u8>
+      2  0x00a0  __bad_interrupt
 --- stderr
-budget.mt:9:4: warning: the instance 'big<u16>' has 16 IR instructions, more than the monomorphisation budget of 12 ([build] mono_budget in mote.toml)
-   9 | fn big<T: Int>(xs: &[T]) -> T {
+reach: entry points: main
+reach: kept 4 functions (2 instances pending) and 0 statics
+reach: not reached: hal.devices.attiny85.tick_start
+mono: instantiated big<u16>, small<u8>
+mono: 2 instances kept, 0 merged
+mono: sizes (IR instructions): big<u16> 16, small<u8> 1
+mconst: folded 0 loads of constants, 10 operations, 0 branches, 4 parameters and 2 results; deleted 0 checks on constants; 0 register writes became field_rmw; dropped 0 functions and 0 statics
+checks: removed 0 of 0 checks; 0 remain
+checkfree: 0 #[checkfree] functions, 0 refused
+flatten: no async fn
+inline: off ([target] opt = "debug")
+avr: sizes (bytes): big<u16> 64, small<u8> 4
+avr: vector table: all 15 vectors, unused ones at __bad_interrupt (opt = "debug")
+avr: main: 48 bytes at 0x0028, frame 4 (0 pushed, 4 locals, 0 spilled)
+avr: big<u16>: 64 bytes at 0x0058, frame 6 (4 pushed, 0 locals, 0 spilled)
+avr: small<u8>: 4 bytes at 0x0098, frame 2 (0 pushed, 0 locals, 0 spilled)
+avr: plain: 4 bytes at 0x009c, frame 2 (0 pushed, 0 locals, 0 spilled)
+budget.mt:10:4: warning: the instance 'big<u16>' has 64 bytes, more than the monomorphisation budget of 12 ([build] mono_budget in mote.toml)
+  10 | fn big<T: Int>(xs: &[T]) -> T {
      |    ^~~
 1 warning generated.
 --- exit 0

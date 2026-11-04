@@ -63,6 +63,19 @@ struct opts {
 	const char *why;     /* --why FN: mote size prints the chain keeping FN alive */
 	int checks;          /* --checks: mote size lists the checks that remain */
 	int tasks;           /* --tasks: mote size prints the task table */
+	int traps;           /* --traps: mote size lists every trap site */
+	const char *script;  /* --script FILE: mote sim's script (docs/sim.md §9.1) */
+	const char *until;   /* --until TIME: how long mote sim runs */
+	const char *vcd;     /* --vcd FILE: mote sim writes the pin timeline ("-": stdout) */
+	const char *regions; /* --regions FILE: mote sim's write-hook side table */
+	int trace;           /* --trace: mote sim prints every instruction */
+	int disasm;          /* --disasm: mote sim prints the image's disassembly */
+	int debug;           /* --debug: mote build writes the write hook's side table */
+	int asm_;            /* --asm: mote build prints the listing */
+	int strict_timing;   /* --strict-timing: an ISR over its budget is an error */
+	int profile;         /* --profile: mote sim times every call */
+	int sim;             /* --sim (and mote sim PROG.mt): an image for the simulator, whose
+				fn main may return (docs/avr.md §3) */
 	int ninputs;
 	const char *inputs[OPTS_MAX_INPUTS];
 };

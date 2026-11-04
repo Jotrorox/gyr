@@ -116,7 +116,8 @@ enum ir_op {
 /* Why a check or trap fires; stored in ir_insn.aux. */
 #define IR_TRAPS(X) \
 	X(OVERFLOW, "overflow") X(DIV_ZERO, "div_zero") X(SHIFT, "shift") \
-	X(BOUNDS, "bounds") X(UNREACHABLE, "unreachable") X(CANCELLED, "cancelled")
+	X(BOUNDS, "bounds") X(UNREACHABLE, "unreachable") X(CANCELLED, "cancelled") \
+	X(UNWRAP, "unwrap")
 
 enum ir_trap {
 #define X(name, s) IRT_##name,
@@ -130,7 +131,10 @@ enum ir_trap {
 	X(ATOMIC_LOAD, "atomic_load") X(ATOMIC_STORE, "atomic_store")  \
 	X(ATOMIC_ADD, "atomic_add") X(ATOMIC_SUB, "atomic_sub")        \
 	X(FITS, "fits") X(UNIT, "unit") X(AS_STR, "as_str")            \
-	X(BLOCK, "block") X(WAIT, "wait")
+	X(BLOCK, "block") X(WAIT, "wait") X(SPIN, "spin")                \
+	X(ATOMIC_SWAP, "atomic_swap") X(PENDING, "pending")              \
+	X(SLOTS, "slots") X(POLL, "poll") X(CLI, "cli") X(SEI, "sei")    \
+	X(SLEEP, "cpu_sleep") X(BOOT, "boot") X(BOUND, "bound")
 
 enum ir_intrinsic {
 #define X(name, s) IRI_##name,
@@ -200,6 +204,9 @@ enum {
 	IRF_CHECKFREE = 8,
 	IRF_LOWERED = 16,      /* the body is built */
 	IRF_FAILED = 32,       /* lowering reported an error */
+	IRF_START = 64,        /* exec.micro.run: what the reset runs when main is async
+				* (docs/exec.md §1) */
+	IRF_TRAP = 128,        /* #[trap] fn on_trap(t: Trap): the trap handler calls it */
 };
 
 struct ir_func {
@@ -303,6 +310,15 @@ struct ir_task {
 	int main;              /* async fn main: task 0, slot 0 */
 };
 
+/* pass_inline (docs/passes.md §9): a function inlined at every call and
+ * removed, and the kept functions its body went into (sorted). */
+struct ir_inlined {
+	const char *name;
+	const struct ir_func *fn;  /* the removed function (its merged list) */
+	const char **into;
+	uint32_t ninto;
+};
+
 struct ir_program {
 	arena a;
 	struct program *p;
@@ -330,6 +346,9 @@ struct ir_program {
 	uint32_t nstates;
 	struct ir_task *tasks;     /* the task table: async main first */
 	uint32_t ntasks;
+	/* pass_inline (docs/passes.md §9). */
+	struct ir_inlined *inlined;    /* the functions it removed */
+	uint32_t ninlined;
 };
 
 /* ---- ir_lower.c ------------------------------------------------------------ */
@@ -362,6 +381,9 @@ int ir_lower_body(struct ir_program *ir, struct ir_func *g);
 /* Does the function node get an IR function of its own (§5): not
  * generic, with a body, no fn or type parameter, not a type function? */
 int ir_lowered_alone(const struct node *fn);
+/* Is d the standard library's from_bytes, whose body lowering makes per
+ * type (docs/bytes.md §2)? */
+int ir_is_from_bytes(const struct decl *d);
 
 /* ---- ir.c: builder ----------------------------------------------------------- */
 

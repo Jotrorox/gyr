@@ -1,0 +1,11 @@
+# mote: sim ctc_int0.hex --profile
+# The profile (docs/sim.md §9.9) of ctc_int0's run: the compare-match
+# handler at 0x0044 (sbi 2 + reti 4) ran 29 times, the INT0 handler at
+# 0x0048 twice, each timed from its first instruction (after the vector's
+# rjmp) to the end of its reti, the wake-ups and entries left out. An
+# image without the compiler's records has no names.
+until 3ms
+at 1000us: PB2 low
+at 1500us: PB2 high
+at 2000us: PB2 low
+expect PB0 toggles 29

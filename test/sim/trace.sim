@@ -1,0 +1,5 @@
+# mote: sim sleep_pcint.hex --trace
+# The trace (docs/sim.md §9): every instruction with its cycle, PC, text,
+# cycles and effect, and the events: the scripted pin, sleep, wake,
+# interrupt and break.
+at 10ms: PB2 low

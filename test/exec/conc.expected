@@ -1,0 +1,14 @@
+task main: 10 bytes x 1 slot = 10 bytes (@main.slots, poll main.poll)
+  0   1  tag: u8
+  1   3  btn: Input
+  4   1  fut0: hal.gpio.edge.state
+           4   1  tag: u8
+  5   5  fut1: hal.timer.after.state
+           5   1  tag: u8
+           6   4  left: u32
+task blink: 5 bytes x 1 slot = 5 bytes (@blink.slots, poll blink.poll)
+  0   1  tag: u8
+  1   3  led: Output
+  4   1  left: u8
+2 tasks, 2 of 8 slots, 15 bytes
+--- exit 0

@@ -1,0 +1,36 @@
+--- stderr
+bad.regions:2:1: error: region PC_LO PC_HI ADDR_LO ADDR_HI NAME
+   2 | region 0x0000 0x0006 0x0100 0x0104
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+bad.regions:3:1: error: a region's ranges [PC_LO, PC_HI) and [ADDR_LO, ADDR_HI) must be non-empty, within the flash (0x2000) and the data space (0x0260)
+   3 | region 0x0006 0x0004 0x0100 0x0104 backwards
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+bad.regions:4:1: error: a region's ranges [PC_LO, PC_HI) and [ADDR_LO, ADDR_HI) must be non-empty, within the flash (0x2000) and the data space (0x0260)
+   4 | region 0x0000 0x0006 0x0100 0x0300 too far
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+bad.regions:5:1: error: a region's ranges [PC_LO, PC_HI) and [ADDR_LO, ADDR_HI) must be non-empty, within the flash (0x2000) and the data space (0x0260)
+   5 | region 0x0000 0x2002 0x0100 0x0104 beyond the flash
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+bad.regions:6:1: error: unknown statement 'location' (version, region, tail)
+   6 | location 0 1 2 3 x
+     | ^~~~~~~~
+bad.regions:7:1: error: region PC_LO PC_HI ADDR_LO ADDR_HI NAME
+   7 | region 0 6 0x100 zz name
+     | ^~~~~~~~~~~~~~~~~~~~~~~~
+bad.regions:8:1: error: tail PC_LO PC_HI LEN_ADDR LEN_BYTES ELEM0 ELEM_SIZE ADDR_HI NAME
+   8 | tail 0 6 0x100 1 0x101 1
+     | ^~~~~~~~~~~~~~~~~~~~~~~~
+bad.regions:9:1: error: a tail's length is 1 or 2 bytes within the data space and its elements have a size
+   9 | tail 0 6 0x100 3 0x101 1 0x110 three-byte length
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+bad.regions:10:1: error: a tail's length is 1 or 2 bytes within the data space and its elements have a size
+  10 | tail 0 6 0x100 1 0x101 0 0x110 no element size
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+bad.regions:11:1: error: a region's ranges [PC_LO, PC_HI) and [ADDR_LO, ADDR_HI) must be non-empty, within the flash (0x2000) and the data space (0x0260)
+  11 | tail 0 6 0x100 1 0x110 1 0x101 backwards
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+bad.regions:12:1: error: a regions file starts with 'version 1', once
+  12 | version 1
+     | ^~~~~~~~~
+11 errors generated.
+--- exit 1

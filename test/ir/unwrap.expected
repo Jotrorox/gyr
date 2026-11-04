@@ -1,0 +1,73 @@
+static @level: Critical<u16> in ram = 500
+
+fn half(%0 ret: &mut ram Option<u8> sret, %1 x: u8) -> Option<u8> {
+bb0:
+  %2: u8 = rem %1, 2
+  %3: bool = eq %2, 0
+  cbr %3, bb1, bb2
+bb1:
+  set_tag %0, 1
+  %4: &mut ram u8 = payload %0, Some.0
+  %5: u8 = div %1, 2
+  store.ram %4, %5
+  br bb3
+bb2:
+  set_tag %0, 0
+  br bb3
+bb3:
+  ret
+}
+
+fn parse(%0 ret: &mut ram Result<u16, bool> sret, %1 x: u8) -> Result<u16, bool> {
+bb0:
+  %2: bool = lt %1, 10
+  cbr %2, bb1, bb2
+bb1:
+  set_tag %0, 0
+  %3: &mut ram u16 = payload %0, Ok.0
+  %4: u16 = cast %1
+  store.ram %3, %4
+  br bb3
+bb2:
+  set_tag %0, 1
+  %5: &mut ram bool = payload %0, Err.0
+  store.ram %5, 1
+  br bb3
+bb3:
+  ret
+}
+
+fn main() -> u16 main {
+  var %0 a: u8
+  slot $0 _: Option<u8>
+  slot $1 _: Result<u16, bool>
+bb0:
+  %1: &mut ram Option<u8> = addr $0
+  call @half(4) -> [%1]
+  %2: u8 = get_tag.ram %1
+  %3: bool = eq %2, 1
+  cbr %3, bb1, bb4
+bb1:
+  %4: &mut ram u8 = payload %1, Some.0
+  %5: u8 = load.ram %4
+  %0: u8 = copy %5
+  %6: &mut ram Critical<u16> = global @level
+  %7: &mut ram Result<u16, bool> = addr $1
+  call @parse(%0) -> [%7]
+  %9: u8 = get_tag.ram %7
+  %10: bool = eq %9, 0
+  cbr %10, bb2, bb3
+bb2:
+  %11: &mut ram u16 = payload %7, Ok.0
+  %12: u16 = load.ram %11
+  %8: u16 = copy %12
+  intrinsic atomic_store(%6, %8)
+  %13: &mut ram Critical<u16> = global @level
+  %14: u16 = intrinsic atomic_load(%13)
+  ret %14
+bb3:
+  trap unwrap @13:15
+bb4:
+  trap unwrap @12:13
+}
+--- exit 0

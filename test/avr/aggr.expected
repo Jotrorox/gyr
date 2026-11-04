@@ -1,0 +1,24 @@
+flash 2602 of 8192 bytes, ram 5 of 510 bytes (+2 reserved), stack 361 bytes from 0x025d
+   size  addr    function
+   1948  0x002e  main
+    108  0x0832  area
+     74  0x07e8  sum
+     48  0x08dc  __mul2
+     46  0x0000  __init
+     30  0x08b6  __trap
+     30  0x07ca  check
+     24  0x089e  halve
+      4  0x08d4  __trap_bounds
+      4  0x08d8  __trap_overflow
+      0  0x0000  (vectors)
+   size  addr    static
+    261  0x0922  @BIG (flash)
+     10  0x0918  @TABLE (flash)
+      9  0x090f  @COLORS (flash)
+      3  0x090c  (.data image) (flash)
+      3  0x0a27  @str.0 (flash)
+      2  0x0060  @k (ram .data)
+      1  0x0063  @checks (ram .bss)
+      1  0x0064  @fails (ram .bss)
+      1  0x0062  @seven (ram .data)
+--- exit 0

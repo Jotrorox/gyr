@@ -1,0 +1,25 @@
+stop      until
+time      2000 cycles (2.000 ms), 2000 executed, 0 asleep (0.000 us)
+stack     7 bytes (lowest SP 0x0258)
+--- stderr
+mote: error: at 0x00ca (cycle 139): store to 0x025d hits region 'buf of main (wrong: over all of main)' [0x025b, 0x025e) at PC [0x0022, 0x010c)
+mote: error: at 0x00e6 (cycle 158): store to 0x025c hits region 'buf of main (wrong: over all of main)' [0x025b, 0x025e) at PC [0x0022, 0x010c)
+mote: error: at 0x00e6 (cycle 158): store to 0x025b hits region 'buf of main (wrong: over all of main)' [0x025b, 0x025e) at PC [0x0022, 0x010c)
+mote: error: at 0x00ec (cycle 183): store to 0x025c hits region 'buf of main (wrong: over all of main)' [0x025b, 0x025e) at PC [0x0022, 0x010c)
+mote: error: at 0x00ec (cycle 183): store to 0x025b hits region 'buf of main (wrong: over all of main)' [0x025b, 0x025e) at PC [0x0022, 0x010c)
+mote: error: at 0x00fe (cycle 306): store to 0x025c hits region 'buf of main (wrong: over all of main)' [0x025b, 0x025e) at PC [0x0022, 0x010c)
+mote: error: at 0x00fe (cycle 306): store to 0x025b hits region 'buf of main (wrong: over all of main)' [0x025b, 0x025e) at PC [0x0022, 0x010c)
+mote: error: at 0x0102 (cycle 563): store to 0x025c hits region 'buf of main (wrong: over all of main)' [0x025b, 0x025e) at PC [0x0022, 0x010c)
+mote: error: at 0x0102 (cycle 563): store to 0x025b hits region 'buf of main (wrong: over all of main)' [0x025b, 0x025e) at PC [0x0022, 0x010c)
+mote: error: at 0x0102 (cycle 818): store to 0x025c hits region 'buf of main (wrong: over all of main)' [0x025b, 0x025e) at PC [0x0022, 0x010c)
+mote: error: at 0x0102 (cycle 818): store to 0x025b hits region 'buf of main (wrong: over all of main)' [0x025b, 0x025e) at PC [0x0022, 0x010c)
+mote: error: at 0x0104 (cycle 1074): store to 0x025c hits region 'buf of main (wrong: over all of main)' [0x025b, 0x025e) at PC [0x0022, 0x010c)
+mote: error: at 0x0104 (cycle 1074): store to 0x025b hits region 'buf of main (wrong: over all of main)' [0x025b, 0x025e) at PC [0x0022, 0x010c)
+mote: error: at 0x010a (cycle 1331): store to 0x025c hits region 'buf of main (wrong: over all of main)' [0x025b, 0x025e) at PC [0x0022, 0x010c)
+mote: error: at 0x010a (cycle 1331): store to 0x025b hits region 'buf of main (wrong: over all of main)' [0x025b, 0x025e) at PC [0x0022, 0x010c)
+mote: error: at 0x0106 (cycle 1586): store to 0x025c hits region 'buf of main (wrong: over all of main)' [0x025b, 0x025e) at PC [0x0022, 0x010c)
+mote: error: at 0x0106 (cycle 1586): store to 0x025b hits region 'buf of main (wrong: over all of main)' [0x025b, 0x025e) at PC [0x0022, 0x010c)
+mote: error: at 0x0104 (cycle 1842): store to 0x025c hits region 'buf of main (wrong: over all of main)' [0x025b, 0x025e) at PC [0x0022, 0x010c)
+mote: error: at 0x0104 (cycle 1842): store to 0x025b hits region 'buf of main (wrong: over all of main)' [0x025b, 0x025e) at PC [0x0022, 0x010c)
+19 errors generated.
+--- exit 1

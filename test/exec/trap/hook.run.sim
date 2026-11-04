@@ -1,0 +1,9 @@
+# mote: sim hook.mt
+# The overflow traps at the first pass that passes 255 (x starts at 0, the
+# pins' level, and grows by 50: the sixth add); the hook stores 1
+# (Reason.Overflow) in SEEN and drives PB1 high, then the watchdog resets
+# the part 16 ms later. PB1 goes back to an input at the reset.
+until 30ms
+expect resets 1
+expect PB1 toggles 2
+print mem 0x025e 2

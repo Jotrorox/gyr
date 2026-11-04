@@ -1,0 +1,21 @@
+--- stderr
+bad.hex:2:1: error: not an Intel HEX record
+   2 | hello
+     | ^~~~~
+bad.hex:3:1: error: not an Intel HEX record
+   3 | :1000
+     | ^~~~~
+bad.hex:4:1: error: bad checksum 0x00 (the record's bytes must sum to 0)
+   4 | :0300040001020300
+     | ^~~~~~~~~~~~~~~~~
+bad.hex:5:1: error: not an Intel HEX record
+   5 | :0500000001020304
+     | ^~~~~~~~~~~~~~~~~
+bad.hex:6:1: error: unknown Intel HEX record type 0x06
+   6 | :020000060000F8
+     | ^~~~~~~~~~~~~~~
+bad.hex:8:1: error: data at 0x10000 is beyond the 8192-byte flash of the attiny85
+   8 | :02000000FFFF00
+     | ^~~~~~~~~~~~~~~
+6 errors generated.
+--- exit 1

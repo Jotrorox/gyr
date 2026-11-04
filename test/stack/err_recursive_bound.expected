@@ -1,0 +1,9 @@
+--- stderr
+err_recursive_bound.mt:13:4: error: recursion without a bound: step calls run<Down>, which calls step; #[recursive(max_depth = N)] tells mote stack how deep it goes
+  13 | fn step(d: &Down, n: u8) -> u8 { if n == 0 { d.k } else { run(d, n - 1) } }
+     |    ^~~~
+err_recursive_bound.mt:16:4: error: recursion without a bound: run<Down> calls step, which calls run<Down>; #[recursive(max_depth = N)] tells mote stack how deep it goes
+  16 | fn run<S: Step>(s: &S, n: u8) -> u8 { s.step(n) +% 1 }
+     |    ^~~
+2 errors generated.
+--- exit 1

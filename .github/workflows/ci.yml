@@ -56,11 +56,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cmd: [lex, parse, check, ir]
+        include:
+          - { cmd: lex, args: "" }
+          - { cmd: parse, args: "" }
+          - { cmd: check, args: "" }
+          - { cmd: ir, args: "" }
+          - { cmd: build, args: "--target attiny85 --asm" }
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: CC=clang CMD=${{ matrix.cmd }} ./test/fuzz_lex.sh 60
+      - run: CC=clang CMD=${{ matrix.cmd }} ARGS="${{ matrix.args }}" ./test/fuzz_lex.sh 60
+
+  # from_bytes<Sample> and bytes.Framed on random bytes, inside the
+  # simulator, for a fixed 60 seconds (docs/bytes.md §9).
+  fuzz-bytes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./test/fuzz_bytes.sh 60
 
   coverage:
     runs-on: ubuntu-latest
@@ -68,9 +81,18 @@ jobs:
       - uses: actions/checkout@v4
       - run: CC=gcc ./test/coverage.sh
 
+  # The size gate (docs/avr.md §13): blink at most 120 bytes, every bench
+  # program within 10 % of avr-gcc -Os, no row grown past bench/sizes.txt.
+  # The runner has no avr-gcc, so the C column comes from the table.
+  size:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./bench/size.sh
+
   ci-finished:
     if: always()
-    needs: [build, build-debug, test, fuzz, coverage]
+    needs: [build, build-debug, test, fuzz, fuzz-bytes, coverage, size]
     runs-on: ubuntu-latest
     steps:
       - run: |

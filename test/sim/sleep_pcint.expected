@@ -1,0 +1,40 @@
+stop      break at 0x0026
+time      10022 cycles (10.022 ms), 33 executed, 9989 asleep (9.989 ms)
+stack     2 bytes (lowest SP 0x025b)
+expect    3 met
+$version mote sim $end
+$comment attiny85 at 1000000 Hz; times are cycles x 1 $end
+$timescale 1 us $end
+$scope module attiny85 $end
+$var wire 1 ! PB0 $end
+$var wire 1 " PB1 $end
+$var wire 1 # PB2 $end
+$var wire 1 $ PB3 $end
+$var wire 1 % PB4 $end
+$var wire 1 & PB5 $end
+$var wire 1 ' sleep $end
+$upscope $end
+$enddefinitions $end
+#0
+$dumpvars
+z!
+z"
+z#
+z$
+z%
+z&
+0'
+$end
+#8
+0!
+#10
+1#
+#17
+1'
+#10000
+0#
+#10006
+0'
+#10022
+1!
+--- exit 0

@@ -1,0 +1,3 @@
+# Marks test/opt/libisr as a project root, so `use ticker` finds ticker/.
+[project]
+name = "libisr"

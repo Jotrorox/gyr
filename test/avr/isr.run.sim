@@ -1,0 +1,9 @@
+# mote: sim isr.mt
+# Timer0 at clk/8 overflows every 2048 cycles from the moment cs0 is
+# written: 24 overflows by cycle 50 000, so `ticks` (at 0x0063) ends at
+# 24 and so does main's last read of it, `seen` (0x0061); `bad` (0x0060)
+# stays 0: the ISR restored every register main was using.
+until 50ms
+expect mem 0x0063 24 0
+expect mem 0x0061 24 0
+expect mem 0x0060 0

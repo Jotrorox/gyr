@@ -1,0 +1,5 @@
+# mote: sim check_fuse.mt
+# Every check runs (`checks`, after the five values: 8) and none fails
+# (`fails`, after it); no check traps.
+expect stop break
+expect mem 0x0067 8 0

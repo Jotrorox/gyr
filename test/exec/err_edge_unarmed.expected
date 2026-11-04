@@ -1,0 +1,9 @@
+--- stderr
+err_edge_unarmed.mt:15:15: error: this wait on a pin change never ends: nothing in the program turns PCINT0 on; call hal.pcint's pcint.enable(btn) first
+  15 |         await btn.edge()
+     |               ^~~~~~~~~~
+err_edge_unarmed.mt:25:15: error: this wait on a pin change never ends: nothing in the program turns PCINT0 on; call hal.pcint's pcint.enable(sensor) first
+  25 |         await gpio.edge(sensor)
+     |               ^~~~~~~~~~~~~~~~~
+2 errors generated.
+--- exit 1

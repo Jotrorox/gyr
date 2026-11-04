@@ -1,0 +1,7 @@
+stop      break at 0x0030
+time      80041 cycles (80.041 ms), 16027 executed, 0 asleep (0.000 us), 64014 in reset (64.014 ms)
+stack     0 bytes
+reset     watchdog at 16011 (16.011 ms), reserved 0x025e: ab cd
+mem       0x025e: ab cd
+expect    5 met
+--- exit 0

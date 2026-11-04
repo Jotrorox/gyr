@@ -1,0 +1,12 @@
+# mote: sim trap.mt
+# The check at byte address 0x0036 (word 0x001b) traps on the first pass:
+# the handler stores 0x101b (reason 1, overflow, in bits 12-15; the word
+# address in bits 0-11) little-endian at 0x025e and starts the watchdog
+# with its shortest timeout, 16 ms (16 000 cycles); the reset holds the
+# core for 64 014 cycles and the program starts again, traps again, and
+# the second reset comes 16 ms after that: at 16.052 ms and 96.118 ms.
+# Both reset lines show the reserved word.
+until 120ms
+expect resets 2
+expect mem 0x025e 0x1b 0x10
+expect stop until

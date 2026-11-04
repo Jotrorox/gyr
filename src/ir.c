@@ -652,6 +652,10 @@ void ir_print_func(FILE *out, const struct ir_func *f)
 		fprintf(out, " isr(%s)", f->vector ? f->vector : "");
 	if (f->flags & IRF_MAIN)
 		fputs(" main", out);
+	if (f->flags & IRF_START)
+		fputs(" start", out);
+	if (f->flags & IRF_TRAP)
+		fputs(" trap", out);
 	if (f->flags & IRF_CHECKFREE)
 		fputs(" checkfree", out);
 	if (f->pool)
@@ -794,6 +798,13 @@ static int same_ty(const struct type *want, const struct type *got)
 	if ((want->sub & REF_MUT) && !(got->sub & REF_MUT))
 		return 0;
 	return want->a == got->a || (is_ref_t(want->a) && same_ty(want->a, got->a));
+}
+
+/* A reference held in one address: not a slice. */
+static int thin_ref(const struct type *t)
+{
+	return t && t->kind == TY_REF && !t->b &&
+	       !(t->a && t->a->kind == TY_ARRAY && t->a->sub != ARR_FIXED && t->a->sub != ARR_CAP);
 }
 
 static int is_intk(const struct type *t)
@@ -1038,7 +1049,9 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 		return fail(v, "unknown opcode %u", in->op);
 	if (ir->async_lowered) {  /* rule 5 */
 		if ((fl & IR_ASYNC) ||
-		    (in->op == IR_INTRINSIC && (in->aux == IRI_BLOCK || in->aux == IRI_WAIT)))
+		    (in->op == IR_INTRINSIC && (in->aux == IRI_BLOCK || in->aux == IRI_WAIT ||
+						in->aux == IRI_PENDING || in->aux == IRI_SLOTS ||
+						in->aux == IRI_POLL)))
 			return fail(v, "an async instruction after async lowering");
 		if (in->dst != IR_NONE && in->dst < f->nregs && is_async_val(f->regs[in->dst].ty))
 			return fail(v, "a future or handle register after async lowering");
@@ -1160,6 +1173,37 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 	case IR_CAST:
 		if (!(d = dst_type(v)))
 			return -1;
+		if (in->n == 1 && d->kind == TY_REF && d->b) {
+			/* A pool link from its integer (docs/bytes.md §5.1) */
+			t = otype(v, 0);
+			if (v->bad)
+				return -1;
+			if (!t || (t->kind == TY_INT && t->bits == d->b->bits))
+				return 0;
+			return fail(v, "cast gives the link %s from a %s, not %s", ts(d), ts(d->b), ts(t));
+		}
+		if (in->n == 1 && is_intk(d)) {
+			t = otype(v, 0);
+			if (v->bad)
+				return -1;
+			if (t && t->kind == TY_REF && t->b)  /* a link's integer */
+				return t->b->bits == d->bits ? 0
+					: fail(v, "cast gives a link's %s, not %s", ts(t->b), ts(d));
+		}
+		if (in->n == 1 && (thin_ref(d) || is_usize(d))) {
+			/* An address as another type's in its space, or as a
+			 * number, and back (§2): byte images, relative links. */
+			t = otype(v, 0);
+			if (v->bad)
+				return -1;
+			if (thin_ref(d) && thin_ref(t) && rspace(d) == rspace(t))
+				return 0;
+			if ((thin_ref(d) && (!t || is_usize(t))) || (is_usize(d) && thin_ref(t)))
+				return 0;
+			if (thin_ref(d))
+				return fail(v, "cast gives %s from a reference of its space or a usize, "
+					    "not %s", ts(d), ts(t));
+		}
 		if (!is_intk(norm(d)))
 			return fail(v, "cast gives an integer, not %s", ts(d));
 		if (in->n != 1)
@@ -1167,8 +1211,8 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 		t = otype(v, 0);
 		if (v->bad)
 			return -1;
-		if (t && !is_intk(norm(t)) && t->kind != TY_BOOL)
-			return fail(v, "cast converts integers and bool, not %s", ts(t));
+		if (t && !is_intk(norm(t)) && t->kind != TY_BOOL && t->kind != TY_UNITQ)
+			return fail(v, "cast converts integers, bool and unit quantities, not %s", ts(t));
 		return 0;
 	case IR_OVF_ADD: case IR_OVF_SUB: case IR_OVF_MUL:
 		if (!(d = dst_type(v)))
@@ -1434,6 +1478,52 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 			return d->kind == TY_FUTURE && d->a && d->a->kind == TY_UNIT ? 0
 				: fail(v, "wait gives a Future<()>, not %s", ts(d));
 		}
+		case IRI_SPIN:
+			if (in->n != 1 || in->dst != IR_NONE)
+				return fail(v, "spin takes a Duration and gives nothing");
+			if (in->a[0].kind == IRO_REG && (!(t = otype(v, 0)) || t->kind != TY_UNITQ ||
+							 !t->name || strcmp(t->name, "Duration")))
+				return v->bad ? -1 : fail(v, "spin takes a Duration");
+			return 0;
+		case IRI_ATOMIC_SWAP: {
+			const struct type *p = want_ref(v, 0, "the atomic");
+			if (!p)
+				return -1;
+			if (p->a->kind != TY_OPAQUE || !p->a->n)
+				return fail(v, "%s is not an Atomic", ts(p->a));
+			if (in->n != 2 || want_opnd(v, 1, p->a->list[0], "the value"))
+				return v->bad ? -1 : fail(v, "atomic_swap takes the atomic and a value");
+			return result_dst(v, p->a->list[0]);
+		}
+		case IRI_PENDING:  /* docs/exec.md §2: pending at its first poll */
+			if (in->n || !(d = dst_type(v)))
+				return v->bad ? -1 : fail(v, "pending takes nothing");
+			return d->kind == TY_FUTURE && d->a && d->a->kind == TY_UNIT ? 0
+				: fail(v, "pending gives a Future<()>, not %s", ts(d));
+		case IRI_SLOTS: case IRI_BOOT:
+			if (in->n || !(d = dst_type(v)))
+				return v->bad ? -1 : fail(v, "%s takes nothing", ir_intrinsic_name(in->aux));
+			return d->kind == TY_INT && d->bits == (in->aux == IRI_SLOTS ? 8 : 16) &&
+				!(d->flags & INT_SIGNED) ? 0 : fail(v, "%s gives %s, not %s", ir_intrinsic_name(in->aux),
+					   in->aux == IRI_SLOTS ? "u8" : "u16", ts(d));
+		case IRI_POLL:
+			if (in->n != 1 || !(d = dst_type(v)))
+				return v->bad ? -1 : fail(v, "poll takes a slot");
+			if (in->a[0].kind == IRO_REG && (!(t = otype(v, 0)) || t->kind != TY_INT || t->bits != 8))
+				return v->bad ? -1 : fail(v, "poll takes a u8 slot");
+			return d->kind == TY_BOOL ? 0 : fail(v, "poll gives bool, not %s", ts(d));
+		case IRI_BOUND:   /* folded once its operand is a constant (docs/exec.md §2) */
+			if (in->n != 1 || !(d = dst_type(v)) || d->kind != TY_BOOL)
+				return v->bad ? -1 : fail(v, "bound takes a vector number and gives bool");
+			if (in->a[0].kind == IRO_REG && (!(t = otype(v, 0)) || t->kind != TY_INT || t->bits != 8))
+				return v->bad ? -1 : fail(v, "bound takes a u8 vector number");
+			return 0;
+		case IRI_CLI: case IRI_SEI:
+			return !in->n && in->dst == IR_NONE ? 0
+				: fail(v, "%s takes and gives nothing", ir_intrinsic_name(in->aux));
+		case IRI_SLEEP:
+			return in->n == 1 && in->a[0].kind == IRO_IMM && in->dst == IR_NONE ? 0
+				: fail(v, "sleep takes an immediate bool (sei first) and gives nothing");
 		case IRI_BLOCK:
 			t = otype(v, 0);
 			if (v->bad)

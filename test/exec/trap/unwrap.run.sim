@@ -1,0 +1,11 @@
+# mote: sim unwrap.mt
+# The first boot stores 7 (the good frame's a), then the bad frame traps:
+# the reserved word's high byte is 0x7_ (reason 7, unwrap, in bits 12-14)
+# and the watchdog resets the part 16 ms later (64 ms in reset, as in
+# wake.run.sim); the second boot finds the
+# trap, stores 1 and drives PB0 high.
+until 200ms
+expect resets 1
+expect mem 0x0060 1
+expect PB0 high at 199ms
+print mem 0x025e 2

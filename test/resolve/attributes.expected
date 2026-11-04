@@ -1,14 +1,14 @@
 --- stderr
-attributes.mt:9:3: error: unknown attribute 'inline'; known attributes are bench, checkfree, claim, dispatch, executor, isr, isr_safe, pool, ram, recursive, secure, test, thread and trap
+attributes.mt:9:3: error: unknown attribute 'inline'; known attributes are bench, checkfree, claim, dispatch, executor, intrinsic, isr, isr_safe, pool, ram, recursive, secure, sense, test, thread, trap and wake
    9 | #[inline]
      |   ^~~~~~
-attributes.mt:14:3: error: unknown attribute 'thraed'; known attributes are bench, checkfree, claim, dispatch, executor, isr, isr_safe, pool, ram, recursive, secure, test, thread and trap
+attributes.mt:14:3: error: unknown attribute 'thraed'; known attributes are bench, checkfree, claim, dispatch, executor, intrinsic, isr, isr_safe, pool, ram, recursive, secure, sense, test, thread, trap and wake
   14 | #[thraed]
      |   ^~~~~~
-attributes.mt:19:7: error: unknown attribute 'deprecated'; known attributes are bench, checkfree, claim, dispatch, executor, isr, isr_safe, pool, ram, recursive, secure, test, thread and trap
+attributes.mt:19:7: error: unknown attribute 'deprecated'; known attributes are bench, checkfree, claim, dispatch, executor, intrinsic, isr, isr_safe, pool, ram, recursive, secure, sense, test, thread, trap and wake
   19 |     #[deprecated]
      |       ^~~~~~~~~~
-attributes.mt:24:3: error: unknown attribute 'section'; known attributes are bench, checkfree, claim, dispatch, executor, isr, isr_safe, pool, ram, recursive, secure, test, thread and trap
+attributes.mt:24:3: error: unknown attribute 'section'; known attributes are bench, checkfree, claim, dispatch, executor, intrinsic, isr, isr_safe, pool, ram, recursive, secure, sense, test, thread, trap and wake
   24 | #[section(".noinit")]
      |   ^~~~~~~
 4 errors generated.

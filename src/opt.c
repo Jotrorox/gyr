@@ -179,10 +179,14 @@ static void entry_desc(const struct ir_func *f, char *buf, size_t n)
 {
 	if (f->flags & IRF_MAIN)
 		snprintf(buf, n, "fn main");
+	else if (f->flags & IRF_START)
+		snprintf(buf, n, "the executor of async fn main");
 	else if (f->flags & IRF_ISR)
 		snprintf(buf, n, "isr %s", f->vector ? f->vector : "?");
 	else if (attr_of(f->fn, ATTR_THREAD))
 		snprintf(buf, n, "thread");
+	else if (f->flags & IRF_TRAP)
+		snprintf(buf, n, "trap");
 	else
 		snprintf(buf, n, "library mode");
 }
@@ -262,6 +266,14 @@ static uint32_t sweep_statics(struct ir_program *ir, arena *a)
 		memcpy(ir->statics, list, m * sizeof *list);
 	ir->nstatics = ir->capstatics = m;
 	return before > m ? before - m : 0;
+}
+
+uint32_t opt_sweep_statics(struct ir_program *ir)
+{
+	arena a = {0};
+	uint32_t n = sweep_statics(ir, &a);
+	arena_free(&a);
+	return n;
 }
 
 /* From the entry points over call, future and spawn, breadth first:
@@ -374,6 +386,139 @@ static void log_unreached(const struct ir_program *ir)
 		vlog(ir, "\n");
 }
 
+/* Is a kept function that is not an interrupt handler declared in m? */
+static int module_used(const struct ir_program *ir, const struct module *m)
+{
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		const struct ir_func *f = ir->funcs[i];
+		if (!(f->flags & IRF_ISR) && f->decl && f->decl->mod == m)
+			return 1;
+	}
+	return 0;
+}
+
+static int is_entry_decl(const struct ir_program *ir, const struct decl *d)
+{
+	for (uint32_t i = 0; i < ir->nentries; i++)
+		if (ir->entries[i]->decl == d)
+			return 1;
+	return 0;
+}
+
+/* Two bound handlers for one vector: the manifest pass refuses two in
+ * the root module; one bound from a library is refused here, when the
+ * program uses that library (docs/passes.md §2). */
+static int vector_clash(const struct ir_program *ir)
+{
+	int errors = 0;
+	for (uint32_t i = 0; i < ir->nentries; i++) {
+		const struct ir_func *f = ir->entries[i];
+		if (!(f->flags & IRF_ISR) || !f->vector)
+			continue;
+		for (uint32_t j = 0; j < i; j++) {
+			const struct ir_func *g = ir->entries[j];
+			if (!(g->flags & IRF_ISR) || !g->vector || strcmp(f->vector, g->vector) != 0)
+				continue;
+			if (f->decl && g->decl && f->decl->mod == g->decl->mod)
+				continue;   /* one module: the manifest pass reported it */
+			const struct ir_func *lib = f->decl && f->decl->mod && strcmp(f->decl->mod->name,
+				"main") ? f : g;
+			const struct ir_func *other = lib == f ? g : f;
+			error_at(other->fn ? other->fn->nsp : other->sp, "vector %s has two handlers: %s, "
+				 "and %s, which the program binds by using module %s", f->vector,
+				 other->name, lib->name,
+				 lib->decl && lib->decl->mod ? lib->decl->mod->name : "?");
+			if (lib->fn)
+				note_at(lib->fn->nsp, "%s handles %s", lib->name, f->vector);
+			errors++;
+		}
+	}
+	return errors;
+}
+
+/* The pin text of a pin.edge call, for the suggestion: the receiver of
+ * `btn.edge()`, or the first argument of `gpio.edge(btn)`. */
+static const char *edge_pin(span sp, char *buf, size_t n)
+{
+	const struct source_file *sf = diag_file(sp.file);
+	uint32_t end = sp.end > sf->len ? sf->len : sp.end, s = sp.start, e;
+	const char *t = sf->text;
+	uint32_t dot = end;
+	for (uint32_t i = s; i + 5 < end; i++)
+		if (!memcmp(t + i, ".edge", 5))
+			dot = i;
+	if (dot == end)
+		return "pin";
+	uint32_t open = dot + 5;
+	while (open < end && t[open] != '(')
+		open++;
+	e = open + 1;
+	while (e < end && t[e] != ',' && t[e] != ')')
+		e++;
+	if (open + 1 < e && t[open + 1] != '=') {
+		s = open + 1;       /* gpio.edge(btn, ...) */
+	} else {
+		e = dot;            /* btn.edge(...) */
+		if (e - s > 6 && !memcmp(t + s, "await ", 6))
+			s += 6;
+	}
+	while (s < e && (t[s] == ' ' || t[s] == '('))
+		s++;
+	size_t k = 0;
+	for (uint32_t i = s; i < e && k + 1 < n; i++)
+		buf[k++] = t[i];
+	buf[k] = '\0';
+	return k ? buf : "pin";
+}
+
+/* A wait on a pin change (hal.gpio's edge) binds hal.gpio.edge's handler,
+ * which records the change, but it does not turn the pin's interrupt on:
+ * the program does, with a function (not a wait) carrying #[sense(_,
+ * VECTOR)], such as pcint.enable. With none kept, the wait never ends, so it is an error
+ * (docs/exec.md §5, docs/passes.md §2). */
+static int edge_unarmed(const struct ir_program *ir)
+{
+	const char *vec = NULL;
+	for (uint32_t i = 0; i < ir->nentries && !vec; i++) {
+		const struct ir_func *f = ir->entries[i];
+		if ((f->flags & IRF_ISR) && f->vector && f->decl && f->decl->mod &&
+		    !strcmp(f->decl->mod->name, "hal.gpio.edge"))
+			vec = f->vector;
+	}
+	if (!vec)
+		return 0;
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		const struct ir_func *g = ir->funcs[i];
+		const struct node *a = g->flags & IRF_ASYNC ? NULL : attr_of(g->fn, ATTR_SENSE);
+		if (a && a->n == 2 && a->list[1]->kind == N_IDENT && a->list[1]->name &&
+		    !strcmp(a->list[1]->name, vec))
+			return 0;
+	}
+	int errors = 0;
+	span last = {0};
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		const struct ir_func *f = ir->funcs[i];
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+				const struct ir_insn *in = &f->blocks[b].ins[k];
+				const struct decl *d = has_callee(in) ? in->callee->decl : NULL;
+				if (!d || !d->mod || strcmp(d->mod->name, "hal.gpio") || !d->name ||
+				    strcmp(d->name, "edge"))
+					continue;
+				if (in->sp.file == last.file && in->sp.start == last.start &&
+				    in->sp.end == last.end)
+					continue;
+				last = in->sp;
+				char pin[64];
+				error_at(in->sp, "this wait on a pin change never ends: nothing in the "
+					 "program turns %s on; call hal.pcint's pcint.enable(%s) first", vec,
+					 edge_pin(in->sp, pin, sizeof pin));
+				errors++;
+			}
+	}
+	return errors;
+}
+
 static int vector_cmp(const void *a, const void *b)
 {
 	const struct ir_vector *x = a, *y = b;
@@ -403,6 +548,21 @@ int pass_reach(struct ir_program *ir)
 			}
 		}
 	}
+	/* async fn main runs on the micro executor: exec.micro.run is what
+	 * the reset starts (docs/exec.md §1). */
+	if (ir->nentries && (ir->entries[0]->flags & IRF_ASYNC)) {
+		struct ir_func *run = NULL;
+		for (uint32_t i = 0; i < p->nmods && !run; i++) {
+			if (strcmp(p->mods[i]->name, "exec.micro") != 0)
+				continue;
+			struct decl *d = symtab_get(&p->mods[i]->items, intern_cstr(&p->names, "run"));
+			if (d && d->kind == DK_FN && d->node && d->node->kind == N_FN &&
+			    (run = entry_of(ir, d->node, &errors)))
+				run->flags |= IRF_START;
+		}
+		if (run)
+			add_entry(ir, run, &cap);
+	}
 	ir->library = ir->nentries == 0;
 	for (uint32_t i = 0; i < p->nmods && ir->library; i++) {
 		if (!is_root(p->mods[i]))
@@ -417,14 +577,15 @@ int pass_reach(struct ir_program *ir)
 			}
 		}
 	}
-	/* Interrupt handlers and threads, everywhere. */
+	/* Interrupt handlers of the root module and threads, everywhere. */
 	for (uint32_t i = 0; i < p->nmods; i++)
 		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
 			struct node *root = p->mods[i]->files[fi].root;
 			for (uint32_t k = 0; k < root->n; k++) {
 				struct node *x = root->list[k];
 				struct ir_func *f;
-				if (x->kind == N_FN && (attr_of(x, ATTR_ISR) || attr_of(x, ATTR_THREAD)) &&
+				if (x->kind == N_FN && ((attr_of(x, ATTR_ISR) && is_root(p->mods[i])) ||
+							attr_of(x, ATTR_THREAD) || attr_of(x, ATTR_TRAP)) &&
 				    (f = entry_of(ir, x, &errors)))
 					add_entry(ir, f, &cap);
 			}
@@ -434,6 +595,57 @@ int pass_reach(struct ir_program *ir)
 	struct walk w;
 	walk(ir, WALK_REACH, &a, &w);
 	errors += w.errors;
+	/* A library's interrupt handler is bound when the program uses the
+	 * library: when a kept function other than a handler belongs to its
+	 * module (docs/passes.md §2). Binding one may reach more, so repeat. */
+	for (int more = 1; more && !errors;) {
+		more = 0;
+		for (uint32_t i = 0; i < p->nmods; i++) {
+			if (is_root(p->mods[i]) || !module_used(ir, p->mods[i]))
+				continue;
+			for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+				struct node *root = p->mods[i]->files[fi].root;
+				for (uint32_t k = 0; k < root->n; k++) {
+					struct node *x = root->list[k];
+					struct ir_func *f;
+					if (x->kind != N_FN || !attr_of(x, ATTR_ISR) || !x->decl ||
+					    !ir_lowered_alone(x) || is_entry_decl(ir, x->decl))
+						continue;
+					if ((f = entry_of(ir, x, &errors))) {
+						add_entry(ir, f, &cap);
+						more = 1;
+					}
+				}
+			}
+		}
+		if (more) {
+			walk(ir, WALK_REACH, &a, &w);
+			errors += w.errors;
+		}
+	}
+	errors += vector_clash(ir);
+	errors += edge_unarmed(ir);
+	/* The trap handler's hook (docs/avr.md §7): one, fn on_trap(t: Trap)
+	 * with hal.power's Trap, giving nothing back. */
+	const struct ir_func *hook = NULL;
+	for (uint32_t i = 0; i < ir->nentries; i++) {
+		const struct ir_func *f = ir->entries[i];
+		if (!(f->flags & IRF_TRAP))
+			continue;
+		const struct type *t = f->nparams == 1 && f->byval && f->byval[0] ? f->regs[0].ty->a : NULL;
+		if (hook) {
+			error_at(f->fn->nsp, "the program has two #[trap] functions, %s and %s", hook->name,
+				 f->name);
+			errors++;
+		} else if (!t || t->kind != TY_STRUCT || !t->decl || strcmp(t->decl->name, "Trap") ||
+			   !t->decl->mod || strcmp(t->decl->mod->name, "hal.power") ||
+			   (f->ret && f->ret->kind != TY_UNIT) || (f->flags & IRF_ASYNC)) {
+			error_at(f->fn->nsp, "a #[trap] function is fn %s(t: Trap), with hal.power's Trap, "
+				 "and gives nothing back", f->name);
+			errors++;
+		}
+		hook = f;
+	}
 
 	/* The vectors the kept handlers bind. */
 	ir->nvectors = 0;
@@ -452,6 +664,24 @@ int pass_reach(struct ir_program *ir)
 	}
 	if (ir->nvectors)
 		qsort(ir->vectors, ir->nvectors, sizeof *ir->vectors, vector_cmp);
+	/* hal.cpu.bound(v): whether the program binds vector v, now that it
+	 * is known (docs/exec.md §2). */
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		struct ir_func *f = ir->funcs[i];
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+				struct ir_insn *in = &f->blocks[b].ins[k];
+				if (in->op != IR_INTRINSIC || in->aux != IRI_BOUND || in->n != 1 ||
+				    in->a[0].kind != IRO_IMM)
+					continue;
+				int on = 0;
+				for (uint32_t v = 0; v < ir->nvectors; v++)
+					on |= ir->vectors[v].number == in->a[0].imm;
+				in->op = IR_COPY;
+				in->aux = 0;
+				in->a[0].imm = on;
+			}
+	}
 
 	if (ir->log) {
 		char d[128];
@@ -459,7 +689,8 @@ int pass_reach(struct ir_program *ir)
 		for (uint32_t i = 0; i < ir->nentries; i++) {
 			entry_desc(ir->entries[i], d, sizeof d);
 			vlog(ir, "%s %s", i ? "," : "", ir->entries[i]->name);
-			if (ir->entries[i]->flags & IRF_ISR || attr_of(ir->entries[i]->fn, ATTR_THREAD))
+			if (ir->entries[i]->flags & (IRF_ISR | IRF_TRAP) ||
+			    attr_of(ir->entries[i]->fn, ATTR_THREAD))
 				vlog(ir, " (%s)", d);
 		}
 		vlog(ir, "%s\n", ir->nentries ? "" : " none");
@@ -745,8 +976,8 @@ int pass_mono(struct ir_program *ir)
 		ninst += is_instance(ir->funcs[i]);
 	vlog(ir, "mono: %u %s kept, %u merged\n", ninst, plural(ninst, "instance", "instances"), merges);
 
-	/* Sizes and the budget. */
-	uint64_t budget = ir->p->mono_budget ? ir->p->mono_budget : OPT_MONO_BUDGET;
+	/* Sizes: the IR estimate until the backend counts bytes and checks
+	 * the budget (docs/passes.md §3, docs/avr.md §11). */
 	uint32_t shown = 0;
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
 		struct ir_func *f = ir->funcs[i];
@@ -757,13 +988,6 @@ int pass_mono(struct ir_program *ir)
 	}
 	if (shown)
 		vlog(ir, "\n");
-	for (uint32_t i = 0; i < ir->nfuncs; i++) {
-		struct ir_func *f = ir->funcs[i];
-		if (is_instance(f) && f->size > budget)
-			warning_at(f->sp, "the instance '%s' has %u IR instructions, more than the "
-				   "monomorphisation budget of %llu ([build] mono_budget in mote.toml)",
-				   f->name, f->size, (unsigned long long)budget);
-	}
 	arena_free(&a);
 	return 0;
 }
@@ -897,6 +1121,19 @@ static int proven(const struct ir_insn *in, const struct iv *x, const struct iv 
 /* Is the check, whose operands are all immediates, sure to pass? */
 static int const_check_passes(const struct ir_insn *in)
 {
+	struct ity t = ity_of(in->ty);
+	if (t.ok && t.bits == 64 && !t.sgn && in->n == 2 && in->a[0].kind == IRO_IMM &&
+	    in->a[1].kind == IRO_IMM) {   /* u64, beyond the intervals' reach */
+		uint64_t a = (uint64_t)in->a[0].imm, b = (uint64_t)in->a[1].imm;
+		if (in->op == IR_CHECK_ADD)
+			return a + b >= a;
+		if (in->op == IR_CHECK_SUB)
+			return a >= b;
+		if (in->op == IR_CHECK_MUL)
+			return !a || (a * b) / a == b;
+		if (in->op == IR_CHECK_DIV)
+			return b != 0;
+	}
 	struct iv v[2];
 	for (uint32_t k = 0; k < 2; k++) {
 		v[k] = iv_none();
@@ -1530,6 +1767,17 @@ static void rewrite(struct mc *m, struct ir_func *f)
 		struct ir_block *bb = &f->blocks[b];
 		for (uint32_t i = 0; i < bb->n; i++) {
 			struct ir_insn *in = &bb->ins[i];
+			/* A cast of a constant is the constant, even where its result
+			 * register is written elsewhere too (a counter's start). */
+			if (in->op == IR_CAST && in->a[0].kind == IRO_REG && in->a[0].reg < f->nregs &&
+			    in->dst < f->nregs && F->exec[b] && F->val[in->a[0].reg].k == L_CONST &&
+			    ity_of(reg_ty(f, in->a[0].reg)).ok && ity_of(reg_ty(f, in->dst)).ok &&
+			    F->val[in->dst].k != L_CONST) {
+				struct ity dt = ity_of(reg_ty(f, in->dst));
+				become_copy(m->ir, in, canon(dt, (uint64_t)F->val[in->a[0].reg].c));
+				m->ops++;
+				continue;
+			}
 			if (in->dst != IR_NONE && in->dst < f->nregs && F->val[in->dst].k == L_CONST &&
 			    F->exec[b]) {
 				if (in->op == IR_CALL)
@@ -1543,8 +1791,9 @@ static void rewrite(struct mc *m, struct ir_func *f)
 					continue;
 				}
 			}
-			if (in->op != IR_CAST && in->op != IR_INTRINSIC && in->op != IR_OVF_ADD &&
-			    in->op != IR_OVF_SUB && in->op != IR_OVF_MUL)
+			if (in->op != IR_CAST &&
+			    (in->op != IR_INTRINSIC || in->aux == IRI_SPIN || in->aux == IRI_BOUND) &&
+			    in->op != IR_OVF_ADD && in->op != IR_OVF_SUB && in->op != IR_OVF_MUL)
 				for (uint32_t k = 0; k < in->n; k++) {
 					struct ir_opnd *o = &in->a[k];
 					if (o->kind != IRO_REG || o->reg >= f->nregs ||
@@ -1554,6 +1803,14 @@ static void rewrite(struct mc *m, struct ir_func *f)
 					o->imm = canon(ity_of(reg_ty(f, o->reg)), (uint64_t)F->val[o->reg].c);
 					o->reg = 0;
 				}
+			if (in->op == IR_INTRINSIC && in->aux == IRI_BOUND && in->n == 1 &&
+			    in->a[0].kind == IRO_IMM) {
+				int on = 0;
+				for (uint32_t v = 0; v < m->ir->nvectors; v++)
+					on |= m->ir->vectors[v].number == in->a[0].imm;
+				become_copy(m->ir, in, on);
+				m->ops++;
+			}
 			if (in->op == IR_CBR && in->a[0].kind == IRO_IMM) {
 				uint32_t s = in->succ[in->a[0].imm ? 0 : 1];
 				in->op = IR_BR;
@@ -1570,33 +1827,55 @@ static void rewrite(struct mc *m, struct ir_func *f)
 	compact(f);
 }
 
-int pass_mconst(struct ir_program *ir)
+/* The analysis and the rewrite of §4 over the whole program. With final
+ * (stage inline, §9): the machines' poll and cancel functions, which
+ * nothing calls before the executor exists, count as entry points, no
+ * walk drops functions, and the statics nobody references any more are
+ * swept here. */
+static int mconst_run(struct ir_program *ir, int final, struct opt_fold *st, arena *a,
+		      struct walk *w)
 {
-	arena a = {0};
 	struct mc m;
 	memset(&m, 0, sizeof m);
 	m.ir = ir;
 	uint32_t n = ir->nfuncs;
-	m.fs = arena_alloc(&a, (n ? n : 1) * sizeof *m.fs);
+	m.fs = arena_alloc(a, (n ? n : 1) * sizeof *m.fs);
 	for (uint32_t i = 0; i < n; i++) {
 		struct ir_func *f = ir->funcs[i];
 		struct mcf *F = &m.fs[i];
 		f->mark = i;
-		F->val = arena_alloc(&a, (f->nregs ? f->nregs : 1) * sizeof *F->val);
-		F->exec = arena_alloc(&a, (f->nblocks ? f->nblocks : 1));
-		F->param = arena_alloc(&a, (f->nparams ? f->nparams : 1) * sizeof *F->param);
+		F->val = arena_alloc(a, (f->nregs ? f->nregs : 1) * sizeof *F->val);
+		F->exec = arena_alloc(a, (f->nblocks ? f->nblocks : 1));
+		F->param = arena_alloc(a, (f->nparams ? f->nparams : 1) * sizeof *F->param);
 		F->ret = LTOP;
 		for (uint32_t r = 0; r < f->nregs; r++)
 			F->val[r] = LTOP;
 		for (uint32_t p = 0; p < f->nparams; p++)
 			F->param[p] = (f->sret && p == 0) ? LBOT : LTOP;
-		F->ro = readonly_byval(&a, f);
+		F->ro = readonly_byval(a, f);
 	}
 	for (uint32_t i = 0; i < ir->nentries; i++) {
 		struct mcf *F = &m.fs[ir->entries[i]->mark];
 		F->executed = 1;
 		for (uint32_t p = 0; p < ir->entries[i]->nparams; p++)
 			F->param[p] = LBOT;
+	}
+	/* The machines' poll and cancel functions are entered from the task
+	 * table, unless the micro executor's run calls them (docs/exec.md §2):
+	 * then their calls say what their parameters are. */
+	int executor = 0;
+	for (uint32_t i = 0; i < n; i++)
+		executor |= (ir->funcs[i]->flags & IRF_START) != 0;
+	for (uint32_t i = 0; final && !executor && i < ir->nstates; i++) {
+		struct ir_func *e[2] = {ir->states[i]->poll, ir->states[i]->cancel};
+		for (int k = 0; k < 2; k++) {
+			if (!e[k])
+				continue;
+			struct mcf *F = &m.fs[e[k]->mark];
+			F->executed = 1;
+			for (uint32_t p = 0; p < e[k]->nparams; p++)
+				F->param[p] = LBOT;
+		}
 	}
 	do {
 		m.changed = 0;
@@ -1614,12 +1893,34 @@ int pass_mconst(struct ir_program *ir)
 			m.params += F->param[p].k == L_CONST || F->param[p].k == L_ADDR;
 		rewrite(&m, f);
 		ir_prune(ir, f);
-		dce(&a, f);
-		m.rmw += to_field_rmw(&m, &a, f);
+		dce(a, f);
+		m.rmw += to_field_rmw(&m, a, f);
 		ir_prune(ir, f);
 	}
+	if (st) {
+		st->loads = m.loads;
+		st->ops = m.ops;
+		st->branches = m.branches;
+		st->params = m.params;
+		st->results = m.results;
+		st->checks = m.checks;
+		st->rmw = m.rmw;
+	}
+	if (final) {
+		memset(w, 0, sizeof *w);
+		w->dropped_statics = sweep_statics(ir, a);
+		return 0;
+	}
+	walk(ir, WALK_MONO, a, w);
+	return w->errors;
+}
+
+int pass_mconst(struct ir_program *ir)
+{
+	arena a = {0};
+	struct opt_fold m;
 	struct walk w;
-	walk(ir, WALK_MONO, &a, &w);
+	int errors = mconst_run(ir, 0, &m, &a, &w);
 	vlog(ir, "mconst: folded %u %s of constants, %u %s, %u %s, %u %s and %u %s; deleted %u "
 	     "%s on constants; %u register %s became field_rmw; dropped %u %s and %u %s\n",
 	     m.loads, plural(m.loads, "load", "loads"), m.ops, plural(m.ops, "operation", "operations"),
@@ -1629,7 +1930,24 @@ int pass_mconst(struct ir_program *ir)
 	     w.dropped_funcs, plural(w.dropped_funcs, "function", "functions"), w.dropped_statics,
 	     plural(w.dropped_statics, "static", "statics"));
 	arena_free(&a);
-	return w.errors;
+	return errors;
+}
+
+void opt_fold(struct ir_program *ir, struct opt_fold *st)
+{
+	arena a = {0};
+	struct walk w;
+	mconst_run(ir, 1, st, &a, &w);
+	st->statics = w.dropped_statics;
+	arena_free(&a);
+}
+
+uint32_t opt_dce(struct ir_func *f)
+{
+	arena a = {0};
+	uint32_t n = dce(&a, f);
+	arena_free(&a);
+	return n;
 }
 
 /* ---- 6. pass_checks ------------------------------------------------------------ */
@@ -2375,6 +2693,24 @@ int opt_why(const struct ir_program *ir, const char *name, FILE *out)
 	return -1;
 }
 
+void opt_why_inlined(const struct ir_program *ir, const char *name, FILE *out)
+{
+	size_t nl = strlen(name);
+	for (uint32_t i = 0; i < ir->ninlined; i++) {
+		const struct ir_inlined *r = &ir->inlined[i];
+		int hit = !strcmp(r->name, name) ||
+			  (is_instance(r->fn) && base_len(r->name) == nl && !strncmp(r->name, name, nl));
+		for (uint32_t k = 0; k < r->fn->nmerged && !hit; k++)
+			hit = !strcmp(r->fn->merged[k], name);
+		if (!hit)
+			continue;
+		fprintf(out, "%s has no code of its own: pass inline copied it into ", r->name);
+		for (uint32_t k = 0; k < r->ninto; k++)
+			fprintf(out, "%s%s", k ? (k + 1 == r->ninto ? " and " : ", ") : "", r->into[k]);
+		fprintf(out, "\n");
+	}
+}
+
 struct check_ref {
 	const struct ir_check *c;
 	uint32_t i;            /* the order it was recorded in, for ties */
@@ -2413,5 +2749,89 @@ void opt_print_checks(const struct ir_program *ir, FILE *out)
 			col, kind_word(k->reason), k->f->name, k->why);
 	}
 	fprintf(out, "%u %s\n", n, n == 1 ? "check remains" : "checks remain");
+	arena_free(&a);
+}
+
+/* mote size --traps (docs/passes.md §7): the trap sites, from the IR. */
+static int site_order(const void *pa, const void *pb)
+{
+	const struct opt_site *a = pa, *b = pb;
+	if (a->sp.file != b->sp.file)
+		return a->sp.file < b->sp.file ? -1 : 1;
+	if (a->sp.start != b->sp.start)
+		return a->sp.start < b->sp.start ? -1 : 1;
+	int d = strcmp(a->fn, b->fn);
+	if (d)
+		return d;
+	return a->i < b->i ? -1 : a->i > b->i;
+}
+
+static void add_site(struct opt_sites *s, arena *a, struct opt_site x)
+{
+	if (s->n == s->cap) {  /* doubles in a */
+		uint32_t c = s->cap ? s->cap * 2 : 32;
+		struct opt_site *w = arena_alloc(a, c * sizeof *w);
+		if (s->n)
+			memcpy(w, s->v, s->n * sizeof *w);
+		s->v = w;
+		s->cap = c;
+	}
+	x.i = s->n;
+	s->v[s->n++] = x;
+}
+
+/* blocks: the .block() intrinsics; else the checks and traps. */
+static void find_sites(const struct ir_program *ir, int blocks, arena *a, struct opt_sites *s)
+{
+	for (uint32_t f = 0; f < ir->nfuncs; f++) {
+		const struct ir_func *fn = ir->funcs[f];
+		for (uint32_t b = 0; b < fn->nblocks; b++)
+			for (uint32_t k = 0; k < fn->blocks[b].n; k++) {
+				const struct ir_insn *in = &fn->blocks[b].ins[k];
+				int trap = (ir_op_flags(in->op) & IR_CHECK) || in->op == IR_TRAP;
+				int block = in->op == IR_INTRINSIC && in->aux == IRI_BLOCK;
+				if (blocks ? block : trap)
+					add_site(s, a, (struct opt_site){fn->name, in->sp,
+									  blocks ? -1 : in->aux, 0});
+			}
+	}
+}
+
+void opt_block_sites(const struct ir_program *ir, arena *a, struct opt_sites *out)
+{
+	find_sites(ir, 1, a, out);
+}
+
+void opt_print_traps(const struct ir_program *ir, const struct opt_sites *blocks, FILE *out)
+{
+	arena a = {0};
+	struct opt_sites s = {0};
+	uint32_t nb = 0, per[IRT__COUNT] = {0};
+	find_sites(ir, 0, &a, &s);
+	for (uint32_t i = 0; blocks && i < blocks->n; i++)
+		add_site(&s, &a, blocks->v[i]);
+	if (s.n)
+		qsort(s.v, s.n, sizeof *s.v, site_order);
+	for (uint32_t i = 0; i < s.n; i++) {
+		const struct opt_site *x = &s.v[i];
+		uint32_t line, col;
+		diag_line_col(x->sp.file, x->sp.start, &line, &col);
+		fprintf(out, "%s:%u:%u: ", diag_file(x->sp.file)->name, line, col);
+		if (x->reason < 0) {
+			fprintf(out, ".block() in fn %s: spins on the spot\n", x->fn);
+			nb++;
+		} else {
+			fprintf(out, "%s trap in fn %s\n", ir_trap_name(x->reason), x->fn);
+			per[x->reason]++;
+		}
+	}
+	fprintf(out, "%u trap site%s", s.n - nb, s.n - nb == 1 ? "" : "s");
+	const char *sep = ": ";
+	for (int r = 0; r < IRT__COUNT; r++)
+		if (per[r]) {
+			fprintf(out, "%s%u %s", sep, per[r], ir_trap_name(r));
+			sep = ", ";
+		}
+	fprintf(out, "; %u .block() site%s\n", nb, nb == 1 ? "" : "s");
 	arena_free(&a);
 }

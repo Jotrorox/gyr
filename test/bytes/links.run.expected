@@ -1,0 +1,5 @@
+stop      break at 0x001e
+time      8461 cycles (8.461 ms), 8461 executed, 0 asleep (0.000 us)
+stack     265 bytes (lowest SP 0x0154)
+expect    2 met
+--- exit 0

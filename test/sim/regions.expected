@@ -1,0 +1,14 @@
+     cycle    pc  instruction                  cyc  effect
+         0  0000  ldi r16, 0x42                  1  r16=42
+         1  0002  sts 0x0100, r16                2  [0x0100]=42
+         3  0006  ldi r26, 0x00                  1  
+         4  0008  ldi r27, 0x01                  1  r27=01
+         5  000a  st X, r16                      2  [0x0100]=42
+         7  ----  break at 0x000c
+stop      break at 0x000c
+time      7 cycles (7.000 us), 7 executed, 0 asleep (0.000 us)
+stack     0 bytes
+--- stderr
+mote: error: at 0x0002 (cycle 1): store to 0x0100 hits region 'buf[0..4] (truncated)' [0x0100, 0x0104) at PC [0x0000, 0x0006)
+1 error generated.
+--- exit 1

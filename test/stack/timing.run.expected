@@ -1,0 +1,19 @@
+stop      break at 0x0038
+time      936 cycles (936.000 us), 936 executed, 0 asleep (0.000 us)
+stack     7 bytes (lowest SP 0x0258)
+profile     calls       min       max  function
+               1       858       858  0x003c main
+               1         7         7  0x00e0 straight
+               1       130       130  0x00e8 counted
+               1       232       232  0x0106 nested
+               1       120       120  0x0142 summed
+               2         9        16  0x0172 pick
+               2         8         9  0x018c bit
+               1        83        83  0x0198 times
+               1       139       139  0x01a0 twice
+               2        20       100  0x01b4 spin
+               1        74        74  0x01ce __mul2
+expect    1 met
+bound     stack 7 bytes (mote stack)
+timing    4 exact as computed, 0 differ; 7 data-dependent within their range, 0 outside
+--- exit 0

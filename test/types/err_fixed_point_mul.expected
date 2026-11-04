@@ -1,0 +1,6 @@
+--- stderr
+err_fixed_point_mul.mt:6:5: error: q<8,8> is fixed point: Phase 1 gives it + and - and comparisons, not '*'
+   6 |     w * h
+     |     ^~~~~
+1 error generated.
+--- exit 1

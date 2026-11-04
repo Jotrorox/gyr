@@ -14,7 +14,7 @@
 
 set -u
 
-TOTAL_MIN=85
+TOTAL_MIN=90
 FILE_MIN=70
 
 root=$(cd "$(dirname "$0")/.." && pwd)

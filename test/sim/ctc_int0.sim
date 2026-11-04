@@ -1,0 +1,19 @@
+# mote: sim ctc_int0.hex
+# Timer0 in CTC mode toggles PB0 every 100 cycles from the compare match
+# interrupt; INT0 counts the falling edges of PB2 (two) into 0x0060, and
+# ignores the rising one (docs/sim.md §8.2, §8.3). The timer starts with
+# the out at cycle 22 and counts that cycle: TCNT0 is 99 at 121, the match
+# at the next timer clock, 122, sets OCF0A and clears TCNT0; waking from
+# idle (4), the entry (4), rjmp (2) and sbi PINB (2) toggle PB0 at 134,
+# and every 100 cycles after, except when the INT0 handler delays it.
+until 3ms
+at 1000us: PB2 low
+at 1500us: PB2 high
+at 2000us: PB2 low
+expect PB0 low at 133cycles
+expect PB0 high at 134cycles
+expect PB0 high at 233cycles
+expect PB0 low at 234cycles
+expect PB0 toggles 29
+expect mem 0x0060 2
+expect stop sleep

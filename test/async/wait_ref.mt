@@ -1,4 +1,4 @@
-// mote: ir --verify
+// mote: ir --after async --verify
 // A flag reached through a parameter cannot be computed again after the
 // await, so its address is a field of the state (flag0, docs/async.md
 // §9); a reference to a static can (it is `global` again after the

@@ -1,0 +1,6 @@
+--- stderr
+err_intrinsic.mt:5:17: error: #[intrinsic] is for the standard library's built-ins; fn cli is not in it
+   5 | #[intrinsic] fn cli()
+     |                 ^~~
+1 error generated.
+--- exit 1

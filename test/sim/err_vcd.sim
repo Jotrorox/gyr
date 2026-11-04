@@ -1,0 +1,2 @@
+# mote: sim idle.hex --vcd no/such/dir/x.vcd
+# A VCD file that cannot be written: exit 2.

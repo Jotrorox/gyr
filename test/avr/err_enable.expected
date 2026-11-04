@@ -1,0 +1,15 @@
+--- stderr
+err_enable.mt:17:5: error: this write may enable the TIMER0_OVF interrupt (TIMSK.toie0), but the program binds no #[isr(TIMER0_OVF)], so it would run into vector 5, which has no handler; bind one with #[isr(TIMER0_OVF)] fn …, or leave TIMSK.toie0 0
+  17 |     TIMSK.toie0 = 1
+     |     ^~~~~~~~~~~~~~~
+err_enable.mt:19:5: error: this write may enable the ANA_COMP interrupt (ACSR.acie), but the program binds no #[isr(ANA_COMP)], so it would run into vector 7, which has no handler; bind one with #[isr(ANA_COMP)] fn …, or leave ACSR.acie 0
+  19 |     ACSR.acie = 1
+     |     ^~~~~~~~~~~~~
+err_enable.mt:21:5: error: this write may enable the INT0 interrupt (GIMSK.int0), but the program binds no #[isr(INT0)], so it would run into vector 1, which has no handler; bind one with #[isr(INT0)] fn …, or leave GIMSK.int0 0
+  21 |     GIMSK = 0x40
+     |     ^~~~~~~~~~~~
+err_enable.mt:23:5: error: this write may enable the WDT interrupt (WDTCR.wdie), but the program binds no #[isr(WDT)], so it would run into vector 12, which has no handler; bind one with #[isr(WDT)] fn …, or leave WDTCR.wdie 0
+  23 |     WDTCR.wdie = on
+     |     ^~~~~~~~~~~~~~~
+4 errors generated.
+--- exit 1

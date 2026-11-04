@@ -1,0 +1,3 @@
+# mote: sim regions.hex --regions bad.regions
+# Errors in a regions file (docs/sim.md §9.3), each at its line; nothing
+# runs.

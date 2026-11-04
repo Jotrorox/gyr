@@ -1,0 +1,8 @@
+stop      until (asleep, idle)
+time      3000 cycles (3.000 ms), 613 executed, 2387 asleep (2.387 ms)
+stack     3 bytes (lowest SP 0x025a)
+profile     calls       min       max  function
+              29         6         6  0x0044
+               2        13        13  0x0048
+expect    1 met
+--- exit 0

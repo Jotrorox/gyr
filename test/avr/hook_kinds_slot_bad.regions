@@ -1,0 +1,6 @@
+# A deliberately wrong side table for hook_kinds.mt (docs/avr.md §9): it
+# says `buf` is past its last use over all of main, so its initialisation
+# and every store poke makes into it hit it.
+version 1
+region 0x0022 0x010c 0x025b 0x025e buf of main (wrong: over all of main)
+region 0x0124 0x0140 0x025b 0x025e buf of main (wrong: over all of poke)

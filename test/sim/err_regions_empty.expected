@@ -1,0 +1,6 @@
+--- stderr
+empty.regions:1:1: error: a regions file starts with 'version 1'
+   1 | # just a comment
+     | ^
+1 error generated.
+--- exit 1

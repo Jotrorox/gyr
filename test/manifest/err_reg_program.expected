@@ -8,8 +8,8 @@ err_reg_program.mt:10:12: error: register 'INRAM' at 0x0200 is outside the I/O m
 err_reg_program.mt:13:5: error: register 'ALIAS' at 0x0038 overlaps 'PORTB' at 0x0038
   13 | reg ALIAS @0x38 : bits(u8) { b0: 1, _: 7 }
      |     ^~~~~
-../../std/hal/devices/attiny85/attiny85.mt:74:9: note: 'PORTB' is declared here
-  74 | pub reg PORTB @0x38 : bits(u8) { pb0..pb5: 1, _: 2 }
+../../std/hal/devices/attiny85/attiny85.mt:120:9: note: 'PORTB' is declared here
+ 120 | pub reg PORTB @0x38 : bits(u8) { pb0..pb5: 1, _: 2 }
      |         ^~~~~
 3 errors generated.
 --- exit 1

@@ -1,0 +1,8 @@
+flash 128 of 8192 bytes, ram 0 of 512 bytes, stack 6 bytes from 0x025f
+   size  addr    function
+     54  0x0046  hal.timer.after.poll
+     46  0x0018  main
+     12  0x0000  (vectors)
+     12  0x000c  __init
+      4  0x007c  hal.timer.tick.overflow
+--- exit 0

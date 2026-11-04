@@ -1,0 +1,6 @@
+--- stderr
+err_hook.mt:5:4: error: a #[trap] function is fn on_trap(t: Trap), with hal.power's Trap, and gives nothing back
+   5 | fn on_trap(code: u8) {}
+     |    ^~~~~~~
+1 error generated.
+--- exit 1

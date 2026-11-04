@@ -1,0 +1,17 @@
+# mote: sim edge.mt
+# edge.mt blocks on btn.edge() and toggles PB0 when PB2 reads low after a
+# change: the press at 10 ms and the one at 30 ms toggle it, the release
+# at 20 ms is a change that reads high. Each toggle follows its press
+# within the pin change interrupt (its synchroniser, entry, rjmp and
+# handler: about 15 cycles), one turn of the spinning loop and the poll
+# (under 50): within 100 cycles.
+until 50ms
+at 10ms: PB2 low
+at 20ms: PB2 high
+at 30ms: PB2 low
+expect PB0 toggles 2
+expect PB0 low at 10000cycles
+expect PB0 high at 10100cycles
+expect PB0 high at 29999cycles
+expect PB0 low at 30100cycles
+expect stop until

@@ -2,7 +2,7 @@ usage: mote <command> [options] [args...]
 
 project and build:
   new      create a project skeleton (mote.toml, src/main.mt)
-  build    compile for the targets in mote.toml
+  build    compile to an Intel HEX image (docs/avr.md)
   check    type-check without generating code
   run      build and run the host target
   test     run #[test] functions (simulator, native, or --on-device)
@@ -10,9 +10,9 @@ project and build:
   doc      generate documentation
 
 analysis:
-  size     per-function and per-static size table (--why, --checks, --tasks)
-  stack    worst-case call-stack depth per entry point
-  timing   cycle estimate of a function on the target core
+  size     per-function and per-static size table (--why, --checks, --traps, --tasks)
+  stack    worst-case call-stack depth per entry point and the path to it
+  timing   cycle estimate of every function, or of one (mote timing FN FILE)
   bench    run #[bench] functions with the cycle counter
   prof     sample a running host program
 
@@ -44,14 +44,28 @@ options:
   --layout        check: print struct and enum layouts
   --roots         check: print root summaries and instances
   --comptime      check: print every constant and comptime value
-  --manifest      check: print the target's device table
+  --manifest      check, sim: print the target's device table
   --after STAGE   ir: print the IR after STAGE: lower, reach, mono,
-                  mconst, checks, checkfree or async (default: the last)
+                  mconst, checks, checkfree, flatten, async or inline
+                  (default: the last)
   --verify        ir: run the IR verifier after every stage
   -v, --verbose   ir, size: each whole-program pass says what it did
   --why FN        size: print the call chain that keeps FN alive
   --checks        size: list the bounds and overflow checks that remain
+  --traps         size: every trap site and .block(), and the totals per reason
   --tasks         size: the state size and slots of every task
+  --script FILE   sim: the script that drives pins and states expectations
+  --until TIME    sim: run length (ns, us, ms, s or cycles; default 1s)
+  --vcd FILE      sim: write the pin timeline as a VCD file (- for stdout)
+  --trace         sim: print every instruction and event
+  --regions FILE  sim: the write hook's side table (default PROG.regions)
+  --disasm        sim: print the image's disassembly instead of running it
+  --profile       sim: time every call (and check mote timing's numbers)
+  --strict-timing an ISR over its cycle budget is an error, not a warning
+  --debug         build: also write the write hook's side table (.regions)
+  --asm           build: print the listing instead of writing the image
+  --sim           build, size, stack, timing: an image for the simulator,
+                  whose fn main may return (it stops at a break)
   -h, --help      show this help
   --version       show version
 --- exit 0

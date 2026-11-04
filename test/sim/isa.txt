@@ -1,0 +1,1511 @@
+# Single-instruction tests of the AVR simulator (docs/sim.md §11), run by
+# test/unit/test_sim.c. Each test is a tiny program and the state before
+# and after it; the expected registers, flags and cycles are worked out by
+# hand from the operation and flag formulas of the AVR Instruction Set
+# Manual (AVRe core, 16-bit PC) and the ATtiny85 datasheet, not taken from
+# the simulator.
+#
+#   test NAME          starts a test
+#   org ADDR           the byte address the code is loaded at and run from
+#                      (default 0)
+#   code W [W] TEXT    one instruction: its word(s) in hex as avr-as encodes
+#                      them, and the text avr-objdump prints for them, which
+#                      the simulator's decoder must print too
+#   set ASSIGN...      the state before; everything else is the power-on
+#                      state: registers, SREG, I/O and SRAM 0, SP 0x025f
+#   run N              the steps to take (default 1): instructions, or an
+#                      interrupt entry
+#   want ASSIGN...     the state after. Every byte of the data space (the
+#                      registers, I/O and SRAM) that no set or want names
+#                      must be unchanged; sreg (all eight flags, exactly)
+#                      and cycles must be given. Without pc, the PC must be
+#                      after the run's last instruction in the listing (on
+#                      the stopping one for stop=).
+#
+#   ASSIGN  rN=V  X=V  Y=V  Z=V  sp=V  sreg=FLAGS  [ADDR]=V  pc=ADDR
+#           cycles=N  stop=break|error
+#   FLAGS   the letters of ITHSVNZC that are set, or - for none
+#
+# I/O used below (data addresses): 0x31..0x33 GPIOR0..2 (plain bytes),
+# 0x36 PINB, 0x37 DDRB, 0x38 PORTB, 0x58 TIFR, 0x59 TIMSK, 0x5a GIFR,
+# 0x5b GIMSK, 0x5d/0x5e SP, 0x5f SREG. Vectors: PCINT0 2 (0x0004),
+# TIMER0_OVF 5 (0x000a).
+
+# ---- add, adc: H = Rd3.Rr3 + Rr3.!R3 + !R3.Rd3, V = Rd7.Rr7.!R7 + !Rd7.!Rr7.R7,
+#      C like H on bit 7, N = R7, S = N ^ V, Z = (R == 0)
+
+# ---- add, adc: H = Rd3.Rr3 + Rr3.!R3 + !R3.Rd3, V = Rd7.Rr7.!R7 + !Rd7.!Rr7.R7,
+#      C like H on bit 7, N = R7, S = N ^ V, Z = (R == 0)
+
+test add
+code 0f01 add r16, r17
+set r16=0x05 r17=0x0a
+want r16=0x0f sreg=- cycles=1
+
+test add_carry_zero_overflow
+code 0f01 add r16, r17
+set r16=0x80 r17=0x80
+want r16=0x00 sreg=SVZC cycles=1
+
+test add_half_carry
+code 0f01 add r16, r17
+set r16=0x08 r17=0x08
+want r16=0x10 sreg=H cycles=1
+
+test add_signed_overflow
+code 0f01 add r16, r17
+set r16=0x7f r17=0x01
+want r16=0x80 sreg=HVN cycles=1
+
+test add_wrap
+code 0f01 add r16, r17
+set r16=0xff r17=0x01
+want r16=0x00 sreg=HZC cycles=1
+
+test add_high_registers
+code 0df0 add r31, r0
+set r31=0x40 r0=0x40 sreg=ITC
+want r31=0x80 sreg=ITVN cycles=1
+
+test adc_carry_in
+code 1f01 adc r16, r17
+set r16=0xff r17=0x00 sreg=C
+want r16=0x00 sreg=HZC cycles=1
+
+test adc_no_carry
+code 1f01 adc r16, r17
+set r16=0x10 r17=0x20
+want r16=0x30 sreg=- cycles=1
+
+test rol_as_adc
+code 1f00 adc r16, r16
+set r16=0x81 sreg=C
+want r16=0x03 sreg=SVC cycles=1
+
+test rol_into_sign
+code 1f00 adc r16, r16
+set r16=0x40 sreg=C
+want r16=0x81 sreg=VN cycles=1
+
+test lsl_as_add
+code 0f00 add r16, r16
+set r16=0x81
+want r16=0x02 sreg=SVC cycles=1
+
+test add_adc_16bit
+code 0f86 add r24, r22
+code 1f97 adc r25, r23
+set r24=0xff r25=0x00 r22=0x01 r23=0x00
+run 2
+want r24=0x00 r25=0x01 sreg=- cycles=2
+
+# ---- sub, subi, sbc, sbci: H = !Rd3.Rr3 + Rr3.R3 + R3.!Rd3,
+#      V = Rd7.!Rr7.!R7 + !Rd7.Rr7.R7, C like H on bit 7; sbc/sbci/cpc keep Z
+#      only if the result is 0
+
+test sub
+code 1b01 sub r16, r17
+set r16=0x10 r17=0x01
+want r16=0x0f sreg=H cycles=1
+
+test sub_borrow
+code 1b01 sub r16, r17
+set r16=0x00 r17=0x01
+want r16=0xff sreg=HSNC cycles=1
+
+test sub_zero
+code 1b01 sub r16, r17
+set r16=0x42 r17=0x42
+want r16=0x00 sreg=Z cycles=1
+
+test sub_signed_overflow
+code 1b01 sub r16, r17
+set r16=0x80 r17=0x01
+want r16=0x7f sreg=HSV cycles=1
+
+test subi
+code 5045 subi r20, 0x05
+set r20=0x03
+want r20=0xfe sreg=HSNC cycles=1
+
+test subi_as_addi
+code 5fef subi r30, 0xFF
+set r30=0x7f
+want r30=0x80 sreg=VNC cycles=1
+
+test sbc_carry
+code 0b01 sbc r16, r17
+set r16=0x10 r17=0x0f sreg=C
+want r16=0x00 sreg=H cycles=1
+
+test sbc_zero_keeps_z
+code 0b01 sbc r16, r17
+set r16=0x10 r17=0x0f sreg=ZC
+want r16=0x00 sreg=HZ cycles=1
+
+test sbc_nonzero_clears_z
+code 0b01 sbc r16, r17
+set r16=0x10 r17=0x0e sreg=ZC
+want r16=0x01 sreg=H cycles=1
+
+test sub_sbc_16bit
+code 1b86 sub r24, r22
+code 0b97 sbc r25, r23
+set r24=0x00 r25=0x01 r22=0x01 r23=0x00
+run 2
+want r24=0xff r25=0x00 sreg=- cycles=2
+
+test sbci_borrow
+code 4010 sbci r17, 0x00
+set r17=0x00 sreg=ZC
+want r17=0xff sreg=HSNC cycles=1
+
+test sbci_zero_keeps_z
+code 4011 sbci r17, 0x01
+set r17=0x02 sreg=ZC
+want r17=0x00 sreg=Z cycles=1
+
+test sbci_zero_without_z
+code 4011 sbci r17, 0x01
+set r17=0x02 sreg=C
+want r17=0x00 sreg=- cycles=1
+
+# ---- cp, cpc, cpi: like sub, sbc, subi without the store
+
+test cp_equal
+code 1701 cp r16, r17
+set r16=0x33 r17=0x33
+want sreg=Z cycles=1
+
+test cp_less_unsigned
+code 1701 cp r16, r17
+set r16=0x01 r17=0x02
+want sreg=HSNC cycles=1
+
+test cp_less_signed
+code 1701 cp r16, r17
+set r16=0x80 r17=0x01
+want sreg=HSV cycles=1
+
+test cpc_equal_16bit
+code 1786 cp r24, r22
+code 0797 cpc r25, r23
+set r24=0x34 r25=0x12 r22=0x34 r23=0x12
+run 2
+want sreg=Z cycles=2
+
+test cpc_low_differs
+code 1786 cp r24, r22
+code 0797 cpc r25, r23
+set r24=0x35 r25=0x12 r22=0x34 r23=0x12
+run 2
+want sreg=- cycles=2
+
+test cpc_borrow_from_low
+code 1786 cp r24, r22
+code 0797 cpc r25, r23
+set r24=0x00 r25=0x01 r22=0xff r23=0x00
+run 2
+want sreg=- cycles=2
+
+test cpc_less_16bit
+code 1786 cp r24, r22
+code 0797 cpc r25, r23
+set r24=0xff r25=0x00 r22=0x00 r23=0x01
+run 2
+want sreg=HSNC cycles=2
+
+test cpi_equal
+code 3100 cpi r16, 0x10
+set r16=0x10
+want sreg=Z cycles=1
+
+test cpi_signed_overflow
+code 370f cpi r16, 0x7F
+set r16=0x80
+want sreg=HSV cycles=1
+
+test cpi_r31
+code 3fff cpi r31, 0xFF
+set r31=0x00
+want sreg=HC cycles=1
+
+# ---- and, andi, or, ori, eor: V = 0, N = R7, S = N, Z; H and C kept
+
+test and
+code 2301 and r16, r17
+set r16=0xf0 r17=0x3c sreg=HVC
+want r16=0x30 sreg=HC cycles=1
+
+test and_zero
+code 2301 and r16, r17
+set r16=0x0f r17=0xf0
+want r16=0x00 sreg=Z cycles=1
+
+test tst_as_and
+code 2055 and r5, r5
+set r5=0x80
+want sreg=SN cycles=1
+
+test andi_negative
+code 7800 andi r16, 0x80
+set r16=0xff
+want r16=0x80 sreg=SN cycles=1
+
+test cbr_as_andi
+code 7f4c andi r20, 0xFC
+set r20=0x03 sreg=V
+want r20=0x00 sreg=Z cycles=1
+
+test or
+code 2b01 or r16, r17
+set r16=0x80 r17=0x01
+want r16=0x81 sreg=SN cycles=1
+
+test ori_zero
+code 6000 ori r16, 0x00
+set r16=0x00 sreg=V
+want sreg=Z cycles=1
+
+test ori_sets_bits
+code 600f ori r16, 0x0F
+set r16=0x30 sreg=SNC
+want r16=0x3f sreg=C cycles=1
+
+test eor_clears
+code 2455 eor r5, r5
+set r5=0xaa sreg=SVN
+want r5=0x00 sreg=Z cycles=1
+
+test eor
+code 2412 eor r1, r2
+set r1=0xff r2=0x0f
+want r1=0xf0 sreg=SN cycles=1
+
+# ---- com: C = 1, V = 0; neg: H = R3 + Rd3, V = (R == 0x80), C = (R != 0)
+
+test com
+code 9500 com r16
+set r16=0x0f
+want r16=0xf0 sreg=SNC cycles=1
+
+test com_zero
+code 9500 com r16
+set r16=0xff sreg=H
+want r16=0x00 sreg=HZC cycles=1
+
+test neg_one
+code 9501 neg r16
+set r16=0x01
+want r16=0xff sreg=HSNC cycles=1
+
+test neg_zero
+code 9501 neg r16
+set r16=0x00 sreg=HC
+want r16=0x00 sreg=Z cycles=1
+
+test neg_most_negative
+code 9501 neg r16
+set r16=0x80
+want r16=0x80 sreg=VNC cycles=1
+
+test neg_half_from_result
+code 9501 neg r16
+set r16=0x08
+want r16=0xf8 sreg=HSNC cycles=1
+
+test neg_half_from_operand
+code 9401 neg r0
+set r0=0x0c
+want r0=0xf4 sreg=HSNC cycles=1
+
+test neg_no_half
+code 9501 neg r16
+set r16=0x10
+want r16=0xf0 sreg=SNC cycles=1
+
+test swap
+code 9502 swap r16
+set r16=0xa5 sreg=TC
+want r16=0x5a sreg=TC cycles=1
+
+# ---- inc, dec: V = (R == 0x80) / (R == 0x7f), N, S, Z; H and C kept
+
+test inc
+code 9503 inc r16
+set r16=0x0f sreg=HC
+want r16=0x10 sreg=HC cycles=1
+
+test inc_signed_overflow
+code 9503 inc r16
+set r16=0x7f
+want r16=0x80 sreg=VN cycles=1
+
+test inc_wrap_keeps_carry
+code 9503 inc r16
+set r16=0xff sreg=C
+want r16=0x00 sreg=ZC cycles=1
+
+test dec_to_zero
+code 950a dec r16
+set r16=0x01
+want r16=0x00 sreg=Z cycles=1
+
+test dec_signed_overflow
+code 950a dec r16
+set r16=0x80
+want r16=0x7f sreg=SV cycles=1
+
+test dec_wrap
+code 950a dec r16
+set r16=0x00 sreg=C
+want r16=0xff sreg=SNC cycles=1
+
+# ---- asr, lsr, ror: C = Rd0, N = R7, V = N ^ C, S = N ^ V, Z; H kept
+
+test asr_negative
+code 9505 asr r16
+set r16=0x81
+want r16=0xc0 sreg=SNC cycles=1
+
+test asr_positive
+code 9505 asr r16
+set r16=0x02
+want r16=0x01 sreg=- cycles=1
+
+test asr_to_zero
+code 9505 asr r16
+set r16=0x01
+want r16=0x00 sreg=SVZC cycles=1
+
+test lsr
+code 9506 lsr r16
+set r16=0x81
+want r16=0x40 sreg=SVC cycles=1
+
+test lsr_to_zero
+code 9506 lsr r16
+set r16=0x01
+want r16=0x00 sreg=SVZC cycles=1
+
+test lsr_keeps_half
+code 9506 lsr r16
+set r16=0x80 sreg=HN
+want r16=0x40 sreg=H cycles=1
+
+test ror_carry_in
+code 9507 ror r16
+set r16=0x02 sreg=C
+want r16=0x81 sreg=VN cycles=1
+
+test ror_carry_out
+code 9507 ror r16
+set r16=0x01
+want r16=0x00 sreg=SVZC cycles=1
+
+# ---- adiw, sbiw: V = !Rdh7.R15 / Rdh7.!R15, C = !R15.Rdh7 / R15.!Rdh7
+
+test adiw
+code 9601 adiw r24, 0x01
+set r24=0xff r25=0x00
+want r24=0x00 r25=0x01 sreg=- cycles=2
+
+test adiw_carry
+code 9601 adiw r24, 0x01
+set r24=0xff r25=0xff
+want r24=0x00 r25=0x00 sreg=ZC cycles=2
+
+test adiw_signed_overflow
+code 96ff adiw r30, 0x3f
+set Z=0x7fff
+want Z=0x803e sreg=VN cycles=2
+
+test adiw_x
+code 9690 adiw r26, 0x20
+set X=0x1000
+want X=0x1020 sreg=- cycles=2
+
+test adiw_y
+code 9660 adiw r28, 0x10
+set Y=0x00f0
+want Y=0x0100 sreg=- cycles=2
+
+test sbiw
+code 9701 sbiw r24, 0x01
+set r24=0x00 r25=0x01
+want r24=0xff r25=0x00 sreg=- cycles=2
+
+test sbiw_borrow
+code 9701 sbiw r24, 0x01
+set r24=0x00 r25=0x00
+want r24=0xff r25=0xff sreg=SNC cycles=2
+
+test sbiw_zero
+code 9725 sbiw r28, 0x05
+set Y=0x0005
+want Y=0x0000 sreg=Z cycles=2
+
+test sbiw_signed_overflow
+code 9711 sbiw r26, 0x01
+set X=0x8000
+want X=0x7fff sreg=SV cycles=2
+
+test sbiw_max
+code 97ff sbiw r30, 0x3f
+set Z=0x0100
+want Z=0x00c1 sreg=- cycles=2
+
+# ---- moves
+
+test mov_keeps_flags
+code 2e0f mov r0, r31
+set r31=0x5a sreg=ITHSVNZC
+want r0=0x5a sreg=ITHSVNZC cycles=1
+
+test movw
+code 01cf movw r24, r30
+set Z=0x1234
+want r24=0x34 r25=0x12 sreg=- cycles=1
+
+test movw_low
+code 0101 movw r0, r2
+set r2=0xab r3=0xcd
+want r0=0xab r1=0xcd sreg=- cycles=1
+
+test ldi
+code ef0f ldi r16, 0xFF
+want r16=0xff sreg=- cycles=1
+
+test ldi_r31
+code e0f0 ldi r31, 0x00
+set r31=0x77 sreg=Z
+want r31=0x00 sreg=Z cycles=1
+
+# ---- SREG bits: bset, bclr (sec ... sei, clc ... cli), bst, bld
+
+test sec
+code 9408 sec
+want sreg=C cycles=1
+
+test sez
+code 9418 sez
+want sreg=Z cycles=1
+
+test sen
+code 9428 sen
+want sreg=N cycles=1
+
+test sev
+code 9438 sev
+want sreg=V cycles=1
+
+test ses
+code 9448 ses
+want sreg=S cycles=1
+
+test seh
+code 9458 seh
+want sreg=H cycles=1
+
+test set
+code 9468 set
+want sreg=T cycles=1
+
+test sei
+code 9478 sei
+want sreg=I cycles=1
+
+test clc
+code 9488 clc
+set sreg=ITHSVNZC
+want sreg=ITHSVNZ cycles=1
+
+test clz
+code 9498 clz
+set sreg=ITHSVNZC
+want sreg=ITHSVNC cycles=1
+
+test cln
+code 94a8 cln
+set sreg=ITHSVNZC
+want sreg=ITHSVZC cycles=1
+
+test clv
+code 94b8 clv
+set sreg=ITHSVNZC
+want sreg=ITHSNZC cycles=1
+
+test cls
+code 94c8 cls
+set sreg=ITHSVNZC
+want sreg=ITHVNZC cycles=1
+
+test clh
+code 94d8 clh
+set sreg=ITHSVNZC
+want sreg=ITSVNZC cycles=1
+
+test clt
+code 94e8 clt
+set sreg=ITHSVNZC
+want sreg=IHSVNZC cycles=1
+
+test cli
+code 94f8 cli
+set sreg=ITHSVNZC
+want sreg=THSVNZC cycles=1
+
+test bst_set
+code fb03 bst r16, 3
+set r16=0x08
+want sreg=T cycles=1
+
+test bst_clear
+code fb07 bst r16, 7
+set r16=0x7f sreg=TZ
+want sreg=Z cycles=1
+
+test bld_set
+code f906 bld r16, 6
+set r16=0x00 sreg=T
+want r16=0x40 sreg=T cycles=1
+
+test bld_clear
+code f9f0 bld r31, 0
+set r31=0xff
+want r31=0xfe sreg=- cycles=1
+
+# ---- MCU control
+
+test nop
+code 0000 nop
+want sreg=- cycles=1
+
+test wdr
+code 95a8 wdr
+want sreg=- cycles=1
+
+test sleep_without_se
+code 9588 sleep
+want sreg=- cycles=1
+
+test break_stops_before
+code 9598 break
+want stop=break sreg=- cycles=0
+
+# ---- jumps and calls (rcall/icall 3 cycles, ret/reti 4: 2-byte PC)
+
+test rjmp_forward
+code c001 rjmp .+2
+code 9598 break
+code 0000 nop
+want pc=0x0004 sreg=- cycles=2
+
+test rjmp_back
+org 0x0010
+code cffe rjmp .-4
+want pc=0x000e sreg=- cycles=2
+
+test rjmp_self
+code cfff rjmp .-2
+want pc=0x0000 sreg=- cycles=2
+
+test rjmp_wraps_around_flash
+code cffe rjmp .-4
+want pc=0x1ffe sreg=- cycles=2
+
+test rjmp_farthest
+org 0x0100
+code c7ff rjmp .+4094
+want pc=0x1100 sreg=- cycles=2
+
+test rcall
+code d001 rcall .+2
+want pc=0x0004 sp=0x025d [0x025f]=0x01 [0x025e]=0x00 sreg=- cycles=3
+
+test rcall_from_high_address
+org 0x0300
+code dfff rcall .-2
+want pc=0x0300 sp=0x025d [0x025f]=0x81 [0x025e]=0x01 sreg=- cycles=3
+
+test rcall_ret
+code d001 rcall .+2
+code 9598 break
+code 9508 ret
+run 2
+want pc=0x0002 [0x025f]=0x01 [0x025e]=0x00 sreg=- cycles=7
+
+test ret
+code 9508 ret
+set sp=0x025d [0x025e]=0x01 [0x025f]=0x23
+want pc=0x0246 sp=0x025f sreg=- cycles=4
+
+test reti_sets_i
+code 9518 reti
+set sp=0x025d [0x025e]=0x00 [0x025f]=0x40 sreg=Z
+want pc=0x0080 sp=0x025f sreg=IZ cycles=4
+
+test icall
+code 9509 icall
+set Z=0x0040
+want pc=0x0080 sp=0x025d [0x025f]=0x01 [0x025e]=0x00 sreg=- cycles=3
+
+test ijmp
+code 9409 ijmp
+set Z=0x0100
+want pc=0x0200 sreg=- cycles=2
+
+# ---- conditional branches: 1 cycle, 2 when taken
+
+test brcs_taken
+code f008 brcs .+2
+set sreg=C
+want pc=0x0004 sreg=C cycles=2
+
+test breq_taken
+code f009 breq .+2
+set sreg=Z
+want pc=0x0004 sreg=Z cycles=2
+
+test brmi_taken
+code f00a brmi .+2
+set sreg=N
+want pc=0x0004 sreg=N cycles=2
+
+test brvs_taken
+code f00b brvs .+2
+set sreg=V
+want pc=0x0004 sreg=V cycles=2
+
+test brlt_taken
+code f00c brlt .+2
+set sreg=S
+want pc=0x0004 sreg=S cycles=2
+
+test brhs_taken
+code f00d brhs .+2
+set sreg=H
+want pc=0x0004 sreg=H cycles=2
+
+test brts_taken
+code f00e brts .+2
+set sreg=T
+want pc=0x0004 sreg=T cycles=2
+
+test brie_taken
+code f00f brie .+2
+set sreg=I
+want pc=0x0004 sreg=I cycles=2
+
+test brcc_taken
+code f408 brcc .+2
+set sreg=ITHSVNZ
+want pc=0x0004 sreg=ITHSVNZ cycles=2
+
+test brne_taken
+code f409 brne .+2
+set sreg=ITHSVNC
+want pc=0x0004 sreg=ITHSVNC cycles=2
+
+test brpl_taken
+code f40a brpl .+2
+set sreg=ITHSVZC
+want pc=0x0004 sreg=ITHSVZC cycles=2
+
+test brvc_taken
+code f40b brvc .+2
+set sreg=ITHSNZC
+want pc=0x0004 sreg=ITHSNZC cycles=2
+
+test brge_taken
+code f40c brge .+2
+set sreg=ITHVNZC
+want pc=0x0004 sreg=ITHVNZC cycles=2
+
+test brhc_taken
+code f40d brhc .+2
+set sreg=ITSVNZC
+want pc=0x0004 sreg=ITSVNZC cycles=2
+
+test brtc_taken
+code f40e brtc .+2
+set sreg=IHSVNZC
+want pc=0x0004 sreg=IHSVNZC cycles=2
+
+test brid_taken
+code f40f brid .+2
+set sreg=THSVNZC
+want pc=0x0004 sreg=THSVNZC cycles=2
+
+test breq_not_taken
+code f009 breq .+2
+set sreg=ITHSVNC
+want pc=0x0002 sreg=ITHSVNC cycles=1
+
+test brne_not_taken
+code f409 brne .+2
+set sreg=Z
+want pc=0x0002 sreg=Z cycles=1
+
+test brcs_not_taken
+code f008 brcs .+2
+want pc=0x0002 sreg=- cycles=1
+
+test brge_not_taken
+code f40c brge .+2
+set sreg=S
+want pc=0x0002 sreg=S cycles=1
+
+test brne_back
+org 0x0100
+code f601 brne .-128
+want pc=0x0082 sreg=- cycles=2
+
+test brne_farthest_forward
+code f5f9 brne .+126
+want pc=0x0080 sreg=- cycles=2
+
+test brne_loop
+code e003 ldi r16, 0x03
+code 950a dec r16
+code f7f1 brne .-4
+run 7
+want r16=0x00 pc=0x0006 sreg=Z cycles=9
+
+# ---- skips: 1 cycle, 2 over a one-word instruction, 3 over a two-word one
+
+test cpse_skips_one_word
+code 1301 cpse r16, r17
+code 0000 nop
+code 0000 nop
+set r16=0x12 r17=0x12
+want pc=0x0004 sreg=- cycles=2
+
+test cpse_skips_two_words
+code 1301 cpse r16, r17
+code 9000 0060 lds r0, 0x0060
+code 0000 nop
+set r16=0x12 r17=0x12
+want pc=0x0006 sreg=- cycles=3
+
+test cpse_no_skip
+code 1301 cpse r16, r17
+code 0000 nop
+set r16=0x12 r17=0x13
+want pc=0x0002 sreg=- cycles=1
+
+test sbrc_skips
+code fd03 sbrc r16, 3
+code 0000 nop
+set r16=0xf7
+want pc=0x0004 sreg=- cycles=2
+
+test sbrc_no_skip
+code fd03 sbrc r16, 3
+code 0000 nop
+set r16=0x08
+want pc=0x0002 sreg=- cycles=1
+
+test sbrs_skips_two_words
+code ff07 sbrs r16, 7
+code 9200 0060 sts 0x0060, r0
+set r16=0x80
+want pc=0x0006 sreg=- cycles=3
+
+test sbrs_no_skip
+code ff07 sbrs r16, 7
+code 9200 0060 sts 0x0060, r0
+set r16=0x7f
+want pc=0x0002 sreg=- cycles=1
+
+test sbic_skips
+code 998d sbic 0x11, 5
+code 0000 nop
+set [0x0031]=0xdf
+want pc=0x0004 sreg=- cycles=2
+
+test sbic_no_skip
+code 998d sbic 0x11, 5
+code 0000 nop
+set [0x0031]=0x20
+want pc=0x0002 sreg=- cycles=1
+
+test sbis_skips_two_words
+code 9b8d sbis 0x11, 5
+code 9000 0060 lds r0, 0x0060
+set [0x0031]=0x20
+want pc=0x0006 sreg=- cycles=3
+
+test sbis_no_skip
+code 9b88 sbis 0x11, 0
+code 0000 nop
+set [0x0031]=0xfe
+want pc=0x0002 sreg=- cycles=1
+
+# ---- I/O: in, out, sbi, cbi (sbi/cbi write only their bit, 2 cycles)
+
+test sbi
+code 9a8b sbi 0x11, 3
+want [0x0031]=0x08 sreg=- cycles=2
+
+test cbi
+code 9888 cbi 0x11, 0
+set [0x0031]=0xff
+want [0x0031]=0xfe sreg=- cycles=2
+
+test sbi_portb
+code 9ac1 sbi 0x18, 1
+want [0x0038]=0x02 sreg=- cycles=2
+
+test sbi_pinb_toggles_portb
+code 9ab2 sbi 0x16, 2
+set [0x0038]=0x05
+want [0x0038]=0x01 sreg=- cycles=2
+
+test cbi_pinb_does_nothing
+code 98b2 cbi 0x16, 2
+set [0x0038]=0x05
+want sreg=- cycles=2
+
+test out_pinb_toggles
+code bb06 out 0x16, r16
+set r16=0x03 [0x0038]=0x05
+want [0x0038]=0x06 sreg=- cycles=1
+
+test out_tifr_clears_flags
+code bf08 out 0x38, r16
+set r16=0x02 [0x0058]=0x1a
+want [0x0058]=0x18 sreg=- cycles=1
+
+test in_sreg
+code b70f in r16, 0x3f
+set sreg=ZC
+want r16=0x03 sreg=ZC cycles=1
+
+test in_spl
+code b70d in r16, 0x3d
+want r16=0x5f sreg=- cycles=1
+
+test out_sreg
+code bf0f out 0x3f, r16
+set r16=0x80
+want sreg=I cycles=1
+
+test out_spl
+code bf0d out 0x3d, r16
+set r16=0x50
+want sp=0x0250 sreg=- cycles=1
+
+test out_sph_keeps_two_bits
+code bf0e out 0x3e, r16
+set r16=0xff
+want sp=0x035f sreg=- cycles=1
+
+test out_portb_masks_pins
+code bb08 out 0x18, r16
+set r16=0xff
+want [0x0038]=0x3f sreg=- cycles=1
+
+test out_plain_register
+code bb02 out 0x12, r16
+set r16=0xa5
+want [0x0032]=0xa5 sreg=- cycles=1
+
+test in_plain_register
+code b3f3 in r31, 0x13
+set [0x0033]=0x99
+want r31=0x99 sreg=- cycles=1
+
+test in_pinb_needs_a_cycle
+code bb08 out 0x18, r16
+code b316 in r17, 0x16
+set r16=0x01 [0x0037]=0x01
+run 2
+want [0x0038]=0x01 r17=0x00 sreg=- cycles=2
+
+test in_pinb_after_nop
+code bb08 out 0x18, r16
+code 0000 nop
+code b316 in r17, 0x16
+set r16=0x01 [0x0037]=0x01
+run 3
+want [0x0038]=0x01 r17=0x01 sreg=- cycles=3
+
+# ---- loads and stores: every pointer mode, 2 cycles
+
+test ld_x
+code 910c ld r16, X
+set X=0x0060 [0x0060]=0x5a
+want r16=0x5a sreg=- cycles=2
+
+test ld_x_postinc
+code 910d ld r16, X+
+set X=0x0060 [0x0060]=0x5a
+want r16=0x5a X=0x0061 sreg=- cycles=2
+
+test ld_x_predec
+code 910e ld r16, -X
+set X=0x0061 [0x0060]=0x5a
+want r16=0x5a X=0x0060 sreg=- cycles=2
+
+test ld_y_postinc
+code 9009 ld r0, Y+
+set Y=0x01ff [0x01ff]=0x11
+want r0=0x11 Y=0x0200 sreg=- cycles=2
+
+test ld_y_predec
+code 900a ld r0, -Y
+set Y=0x0100 [0x00ff]=0x22
+want r0=0x22 Y=0x00ff sreg=- cycles=2
+
+test ld_z_postinc
+code 9101 ld r16, Z+
+set Z=0x0080 [0x0080]=0x33
+want r16=0x33 Z=0x0081 sreg=- cycles=2
+
+test ld_z_predec
+code 9102 ld r16, -Z
+set Z=0x0081 [0x0080]=0x44
+want r16=0x44 Z=0x0080 sreg=- cycles=2
+
+test ld_y_plain
+code 8108 ld r16, Y
+set Y=0x0100 [0x0100]=0x55
+want r16=0x55 sreg=- cycles=2
+
+test ld_z_plain
+code 8100 ld r16, Z
+set Z=0x025f [0x025f]=0x66
+want r16=0x66 sreg=- cycles=2
+
+test ld_register_file
+code 910c ld r16, X
+set X=0x0005 r5=0x77
+want r16=0x77 sreg=- cycles=2
+
+test ld_io_space
+code 8100 ld r16, Z
+set Z=0x005f sreg=HZ
+want r16=0x22 sreg=HZ cycles=2
+
+test ldd_y
+code 810d ldd r16, Y+5
+set Y=0x0100 [0x0105]=0x88
+want r16=0x88 sreg=- cycles=2
+
+test ldd_z_farthest
+code ad07 ldd r16, Z+63
+set Z=0x0200 [0x023f]=0x99
+want r16=0x99 sreg=- cycles=2
+
+test st_x
+code 930c st X, r16
+set X=0x0060 r16=0xa1
+want [0x0060]=0xa1 sreg=- cycles=2
+
+test st_x_postinc
+code 930d st X+, r16
+set X=0x0060 r16=0xa2
+want [0x0060]=0xa2 X=0x0061 sreg=- cycles=2
+
+test st_x_predec
+code 930e st -X, r16
+set X=0x0061 r16=0xa3
+want [0x0060]=0xa3 X=0x0060 sreg=- cycles=2
+
+test st_y_postinc
+code 9209 st Y+, r0
+set Y=0x0070 r0=0xa4
+want [0x0070]=0xa4 Y=0x0071 sreg=- cycles=2
+
+test st_y_predec
+code 921a st -Y, r1
+set Y=0x0071 r1=0xa5
+want [0x0070]=0xa5 Y=0x0070 sreg=- cycles=2
+
+test st_z_postinc
+code 9301 st Z+, r16
+set Z=0x00ff r16=0xa6
+want [0x00ff]=0xa6 Z=0x0100 sreg=- cycles=2
+
+test st_z_predec
+code 9302 st -Z, r16
+set Z=0x0100 r16=0xa7
+want [0x00ff]=0xa7 Z=0x00ff sreg=- cycles=2
+
+test st_y_plain
+code 8308 st Y, r16
+set Y=0x0123 r16=0xa8
+want [0x0123]=0xa8 sreg=- cycles=2
+
+test st_z_plain
+code 8300 st Z, r16
+set Z=0x0124 r16=0xa9
+want [0x0124]=0xa9 sreg=- cycles=2
+
+test st_register_file
+code 930c st X, r16
+set X=0x0001 r16=0xaa
+want r1=0xaa sreg=- cycles=2
+
+test std_y
+code 8309 std Y+1, r16
+set Y=0x0100 r16=0xab
+want [0x0101]=0xab sreg=- cycles=2
+
+test std_z_farthest
+code afd7 std Z+63, r29
+set Z=0x0200 r29=0xac
+want [0x023f]=0xac sreg=- cycles=2
+
+test lds
+code 9100 0100 lds r16, 0x0100
+set [0x0100]=0xb1
+want r16=0xb1 sreg=- cycles=2
+
+test lds_io
+code 9100 005f lds r16, 0x005F
+set sreg=TC
+want r16=0x41 sreg=TC cycles=2
+
+test sts
+code 9300 025f sts 0x025F, r16
+set r16=0xb2
+want [0x025f]=0xb2 sreg=- cycles=2
+
+test sts_register_file
+code 9300 001f sts 0x001F, r16
+set r16=0xb3
+want r31=0xb3 sreg=- cycles=2
+
+# ---- lpm: 3 cycles; the program reads its own code here
+
+test lpm_low_byte
+code 95c8 lpm
+set Z=0x0000
+want r0=0xc8 sreg=- cycles=3
+
+test lpm_high_byte
+code 95c8 lpm
+set Z=0x0001
+want r0=0x95 sreg=- cycles=3
+
+test lpm_z
+code 9104 lpm r16, Z
+set Z=0x0001
+want r16=0x91 sreg=- cycles=3
+
+test lpm_z_postinc
+code 9115 lpm r17, Z+
+set Z=0x0000
+want r17=0x15 Z=0x0001 sreg=- cycles=3
+
+test lpm_erased_flash
+code 9014 lpm r1, Z
+set Z=0x0100
+want r1=0xff sreg=- cycles=3
+
+# ---- the stack: push, pop (2 cycles)
+
+test push
+code 930f push r16
+set r16=0xab
+want [0x025f]=0xab sp=0x025e sreg=- cycles=2
+
+test pop
+code 911f pop r17
+set sp=0x025e [0x025f]=0xcd
+want r17=0xcd sp=0x025f sreg=- cycles=2
+
+test push_pop
+code 930f push r16
+code 911f pop r17
+set r16=0x5e
+run 2
+want r17=0x5e [0x025f]=0x5e sreg=- cycles=4
+
+# ---- interrupts: 4 cycles of entry; the instruction after sei runs first
+
+test interrupt_entry
+code 0000 nop
+set sreg=IZ [0x005b]=0x20 [0x005a]=0x20
+want pc=0x0004 sp=0x025d [0x025f]=0x00 [0x025e]=0x00 [0x005a]=0x00 sreg=Z cycles=4
+
+test sei_runs_one_more_instruction
+code 9478 sei
+code 0000 nop
+set [0x005b]=0x20 [0x005a]=0x20
+run 2
+want pc=0x0004 sreg=I cycles=2
+
+test sei_then_interrupt
+code 9478 sei
+code 0000 nop
+set [0x005b]=0x20 [0x005a]=0x20
+run 3
+want pc=0x0004 sp=0x025d [0x025f]=0x02 [0x025e]=0x00 [0x005a]=0x00 sreg=- cycles=6
+
+# Writing SREG with I set, as the prologue's `out SREG, r0` before `out SPL`
+# does (docs/sim.md §4): the next instruction runs before the interrupt.
+test out_sreg_runs_one_more_instruction
+code bf0f out 0x3f, r16
+code 0000 nop
+set r16=0x80 [0x005b]=0x20 [0x005a]=0x20
+run 2
+want pc=0x0004 sreg=I cycles=2
+
+test out_sreg_then_interrupt
+code bf0f out 0x3f, r16
+code 0000 nop
+set r16=0x80 [0x005b]=0x20 [0x005a]=0x20
+run 3
+want pc=0x0004 sp=0x025d [0x025f]=0x02 [0x025e]=0x00 [0x005a]=0x00 sreg=- cycles=6
+
+test interrupt_priority
+code 0000 nop
+set sreg=I [0x0059]=0x02 [0x0058]=0x02 [0x005b]=0x20 [0x005a]=0x20
+want pc=0x0004 sp=0x025d [0x025f]=0x00 [0x025e]=0x00 [0x005a]=0x00 sreg=- cycles=4
+
+test timer0_overflow_entry
+code 0000 nop
+set sreg=I [0x0059]=0x02 [0x0058]=0x02
+want pc=0x000a sp=0x025d [0x025f]=0x00 [0x025e]=0x00 [0x0058]=0x00 sreg=- cycles=4
+
+# ---- refused: not on the ATtiny85, undefined, or undefined combinations
+
+test mul_refused
+code 9f01 mul r16, r17
+want stop=error sreg=- cycles=0
+
+test muls_refused
+code 0201 muls r16, r17
+want stop=error sreg=- cycles=0
+
+test fmul_refused
+code 0309 fmul r16, r17
+want stop=error sreg=- cycles=0
+
+test jmp_refused
+code 940c 0080 jmp 0x100
+want stop=error sreg=- cycles=0
+
+test call_refused
+code 940e 0080 call 0x100
+want stop=error sreg=- cycles=0
+
+test elpm_refused
+code 95d8 elpm
+want stop=error sreg=- cycles=0
+
+test eijmp_refused
+code 9419 eijmp
+want stop=error sreg=- cycles=0
+
+test spm_refused
+code 95e8 spm
+want stop=error sreg=- cycles=0
+
+test erased_flash_refused
+code ffff .word 0xffff
+want stop=error sreg=- cycles=0
+
+test undefined_opcode_refused
+code 0001 .word 0x0001
+want stop=error sreg=- cycles=0
+
+test ld_x_postinc_r26_refused
+code 91ad ld r26, X+
+set X=0x0060
+want stop=error sreg=- cycles=0
+
+test st_z_predec_r31_refused
+code 93f2 st -Z, r31
+set Z=0x0100
+want stop=error sreg=- cycles=0
+
+test lpm_r30_postinc_refused
+code 91e5 lpm r30, Z+
+want stop=error sreg=- cycles=0
+
+test stack_overflow_refused
+code 920f push r0
+set sp=0x005f
+want stop=error sreg=- cycles=0
+
+test stack_underflow_refused
+code 900f pop r0
+want stop=error sreg=- cycles=0
+
+test load_unmapped_refused
+code 9000 0260 lds r0, 0x0260
+want stop=error sreg=- cycles=0
+
+test store_unmapped_refused
+code 920c st X, r0
+set X=0x0300
+want stop=error sreg=- cycles=0
+
+# ---- peripherals through their registers (docs/sim.md §8): 0x35 PCMSK,
+#      0x41 WDTCR, 0x49 OCR0A, 0x48 OCR0B, 0x4a TCCR0A, 0x4c GTCCR,
+#      0x52 TCNT0, 0x53 TCCR0B, 0x54 MCUSR, 0x55 MCUCR
+
+test wde_cannot_be_cleared_directly
+code bd01 out 0x21, r16
+code b511 in r17, 0x21
+set r16=0x00 [0x0041]=0x08
+run 2
+want r17=0x08 sreg=- cycles=2
+
+test wdp_cannot_change_directly
+code bd01 out 0x21, r16
+set r16=0x0f [0x0041]=0x08
+want sreg=- cycles=1
+
+test watchdog_timed_sequence
+code bd01 out 0x21, r16
+code bd11 out 0x21, r17
+code b521 in r18, 0x21
+set r16=0x18 r17=0x07 [0x0041]=0x08
+run 3
+want [0x0041]=0x07 r18=0x07 sreg=- cycles=3
+
+test wdce_reads_one_in_the_window
+code bd01 out 0x21, r16
+code b511 in r17, 0x21
+set r16=0x18
+run 2
+want [0x0041]=0x08 r17=0x18 sreg=- cycles=2
+
+test watchdog_window_is_four_cycles
+code bd01 out 0x21, r16
+code 0000 nop
+code 0000 nop
+code 0000 nop
+code 0000 nop
+code bd11 out 0x21, r17
+set r16=0x18 r17=0x00
+run 6
+want [0x0041]=0x08 sreg=- cycles=6
+
+test wde_reads_one_while_wdrf
+code b511 in r17, 0x21
+set [0x0054]=0x08
+want r17=0x08 sreg=- cycles=1
+
+test mcusr_flags_clear_by_zero
+code bf04 out 0x34, r16
+set r16=0x05 [0x0054]=0x0f
+want [0x0054]=0x05 sreg=- cycles=1
+
+test wdif_clears_by_one
+code bd01 out 0x21, r16
+set r16=0x80 [0x0041]=0xc0
+want [0x0041]=0x00 sreg=- cycles=1
+
+test gifr_clears_by_one
+code bf0a out 0x3a, r16
+set r16=0x40 [0x005a]=0x60
+want [0x005a]=0x20 sreg=- cycles=1
+
+test psr0_clears_itself
+code bd0c out 0x2c, r16
+set r16=0x01
+want sreg=- cycles=1
+
+test tsm_holds_psr0
+code bd0c out 0x2c, r16
+set r16=0x81
+want [0x004c]=0x81 sreg=- cycles=1
+
+test timer0_prescaler_8_first_clock
+# the prescaler runs from cycle 0: its multiple of 8 comes at the end of
+# cycle 7; TCNT0 = 0 = OCR0A = OCR0B at that clock is a match on both
+code bf03 out 0x33, r16
+code 0000 nop
+code 0000 nop
+code 0000 nop
+code 0000 nop
+code 0000 nop
+code 0000 nop
+code 0000 nop
+set r16=0x02
+run 8
+want [0x0053]=0x02 [0x0052]=0x01 [0x0058]=0x18 sreg=- cycles=8
+
+test timer0_prescaler_8_not_yet
+code bf03 out 0x33, r16
+code 0000 nop
+code 0000 nop
+code 0000 nop
+code 0000 nop
+code 0000 nop
+code 0000 nop
+set r16=0x02
+run 7
+want [0x0053]=0x02 sreg=- cycles=7
+
+test timer0_held_by_tsm
+code bf03 out 0x33, r16
+code 0000 nop
+code 0000 nop
+code 0000 nop
+code 0000 nop
+code 0000 nop
+code 0000 nop
+code 0000 nop
+set r16=0x01 [0x004c]=0x81
+run 8
+want [0x0053]=0x01 sreg=- cycles=8
+
+test timer0_write_blocks_compare
+code bf02 out 0x32, r16
+code bf13 out 0x33, r17
+code be13 out 0x33, r1
+set r16=0x05 r17=0x01 [0x0049]=0x05
+run 3
+want [0x0052]=0x06 sreg=- cycles=3
+
+test timer0_compare_match_a
+code bf02 out 0x32, r16
+code bf13 out 0x33, r17
+code 0000 nop
+code be13 out 0x33, r1
+set r16=0x04 r17=0x01 [0x0049]=0x05
+run 4
+want [0x0052]=0x06 [0x0058]=0x10 sreg=- cycles=4
+
+test timer0_compare_match_b
+code bf02 out 0x32, r16
+code bf13 out 0x33, r17
+code 0000 nop
+code be13 out 0x33, r1
+set r16=0x04 r17=0x01 [0x0048]=0x05
+run 4
+want [0x0052]=0x06 [0x0058]=0x08 sreg=- cycles=4
+
+test timer0_overflow_flag
+code bf02 out 0x32, r16
+code bf13 out 0x33, r17
+code 0000 nop
+code be13 out 0x33, r1
+set r16=0xfe r17=0x01
+run 4
+want [0x0052]=0x00 [0x0058]=0x02 sreg=- cycles=4
+
+test timer0_ctc_clears_at_ocr0a
+code bf02 out 0x32, r16
+code bf13 out 0x33, r17
+code 0000 nop
+code be13 out 0x33, r1
+set r16=0x04 r17=0x01 [0x0049]=0x05 [0x004a]=0x02
+run 4
+want [0x0052]=0x00 [0x0058]=0x10 sreg=- cycles=4
+
+test timer0_ctc_wraps_through_max
+code bf02 out 0x32, r16
+code bf13 out 0x33, r17
+code 0000 nop
+code be13 out 0x33, r1
+set r16=0xfe r17=0x01 [0x0049]=0x05 [0x004a]=0x02
+run 4
+want [0x0052]=0x00 [0x0058]=0x02 sreg=- cycles=4
+
+test timer0_compb_entry
+code 0000 nop
+set sreg=I [0x0059]=0x08 [0x0058]=0x08
+want pc=0x0016 sp=0x025d [0x0058]=0x00 sreg=- cycles=4
+
+test int0_low_level_is_pending
+code 0000 nop
+set sreg=I [0x005b]=0x40
+want pc=0x0002 sp=0x025d sreg=- cycles=4
+
+test int0_low_level_released_by_pullup
+code bb08 out 0x18, r16
+code 9478 sei
+code 0000 nop
+code 0000 nop
+set r16=0x04 [0x005b]=0x40
+run 4
+want [0x0038]=0x04 pc=0x0008 sreg=I cycles=4
+
+test int0_rising_edge
+code bb08 out 0x18, r16
+code b71a in r17, 0x3a
+set r16=0x04 [0x0055]=0x03
+run 2
+want [0x0038]=0x04 [0x005a]=0x40 r17=0x40 sreg=- cycles=2
+
+test int0_falling_edge_ignores_rising
+code bb08 out 0x18, r16
+code b71a in r17, 0x3a
+set r16=0x04 [0x0055]=0x02
+run 2
+want [0x0038]=0x04 r17=0x00 sreg=- cycles=2
+
+test int0_any_change
+code bb08 out 0x18, r16
+code b71a in r17, 0x3a
+set r16=0x04 [0x0055]=0x01
+run 2
+want [0x0038]=0x04 [0x005a]=0x40 r17=0x40 sreg=- cycles=2
+
+test pcint_on_an_output
+code bb08 out 0x18, r16
+code b71a in r17, 0x3a
+set r16=0x01 [0x0037]=0x01 [0x0035]=0x01
+run 2
+want [0x0038]=0x01 [0x005a]=0x20 r17=0x20 sreg=- cycles=2
+
+test pullup_reads_high
+code bb08 out 0x18, r16
+code 0000 nop
+code b316 in r17, 0x16
+set r16=0x04
+run 3
+want [0x0038]=0x04 r17=0x04 sreg=- cycles=3
+
+test pud_disables_pullups
+code bb08 out 0x18, r16
+code 0000 nop
+code b316 in r17, 0x16
+set r16=0x04 [0x0055]=0x40
+run 3
+want [0x0038]=0x04 r17=0x00 sreg=- cycles=3
+
+test sleep_stops_the_core
+code 9588 sleep
+code 0000 nop
+set [0x0055]=0x20
+run 2
+want pc=0x0002 sreg=- cycles=1
+
+test sei_sleep_wakes_at_once
+code 9478 sei
+code 9588 sleep
+code 0000 nop
+set [0x0055]=0x20 [0x005b]=0x20 [0x005a]=0x20
+run 4
+want pc=0x0004 sp=0x025d [0x025f]=0x02 [0x005a]=0x00 sreg=- cycles=10
+
+test sleep_reserved_mode_refused
+code 9588 sleep
+set [0x0055]=0x38
+want stop=error sreg=- cycles=0
+
+test timer0_external_clock_refused
+code bf03 out 0x33, r16
+set r16=0x06
+want stop=error [0x0053]=0x06 sreg=- cycles=0
+
+test timer0_reserved_mode_refused
+code bf03 out 0x33, r16
+set r16=0x08
+want stop=error [0x0053]=0x08 sreg=- cycles=0
+
+test watchdog_reserved_prescaler_refused
+code bd01 out 0x21, r16
+code bd11 out 0x21, r17
+set r16=0x18 r17=0x22
+run 2
+want stop=error [0x0041]=0x22 sreg=- cycles=1

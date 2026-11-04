@@ -1,0 +1,26 @@
+# mote: sim after.mt
+# after.mt blocks on timer.after(500.ms()) in a plain fn main and toggles
+# PB0 after each wait.
+#
+# When (1 cycle = 1 us at the ATtiny85's 1 MHz): the block starts Timer0
+# at clock / 64 before its loop, at cycle 21 (the vector's rjmp, the
+# startup's 6 cycles, the pin's set-up and the state's tag), before the
+# prescaler's first count at 64, so tick k comes at T(k) = 64 +
+# (256k - 1) x 64 = 16384k (as in test/exec/accept.run.sim). A wait counts
+# 500 ms / 16.384 ms + 1 = 31 ticks from the first turn after it starts;
+# the tick that started it was latched away by that turn, so wait j ends
+# with tick 31j: T(31) = 507904, T(62) = 1015808, T(93) = 1523712. From
+# the tick the toggle takes the interrupt (4 cycles to enter, the vector's
+# rjmp 2, the handler's sbi and reti 6), what is left of the spinning
+# turn, the next turn's latch and the poll that counts down to 0 and
+# returns (about 40), and the toggle: under 100 cycles. T(124) comes after
+# 2 s, so PB0 toggles three times.
+until 2s
+expect PB0 toggles 3
+expect PB0 low at 507904cycles
+expect PB0 high at 508004cycles
+expect PB0 high at 1015808cycles
+expect PB0 low at 1015908cycles
+expect PB0 low at 1523712cycles
+expect PB0 high at 1523812cycles
+expect stop until

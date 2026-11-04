@@ -8,7 +8,7 @@
 // them reach a register. Fields are listed from bit 0 up; _ is reserved
 // space, written as 0.
 
-use hal.device.{Arch, Device, ExtInt, Io, Memory, Pin, Sense}
+use hal.device.{Arch, Device, Edge, Enable, ExtInt, Io, Memory, Pin, Pull, Sense, Sleep, Wake}
 
 pub const DEVICE: Device = Device {
     name: "attiny85",
@@ -66,6 +66,52 @@ pub const INTERRUPTS: [ExtInt; 2] = [
     },
 ]
 
+// The names a program uses for the facts above (docs/manifest.md §9):
+// what an input can be pulled to, what a pin interrupt can be asked to
+// sense, and the interrupts that wake the part. `pcint.enable(btn, edge =
+// falling)` is refused here because PCINT0 senses only `change`.
+pub const pullup: Pull = Pull.Up
+pub const low: Edge = Edge.Low
+pub const change: Edge = Edge.Change
+pub const falling: Edge = Edge.Falling
+pub const rising: Edge = Edge.Rising
+pub const INT0: Wake = Wake { vector: 1 }
+pub const PCINT0: Wake = Wake { vector: 2 }
+pub const TIMER1_COMPA: Wake = Wake { vector: 3 }
+pub const TIMER1_OVF: Wake = Wake { vector: 4 }
+pub const TIMER0_OVF: Wake = Wake { vector: 5 }
+pub const EE_RDY: Wake = Wake { vector: 6 }
+pub const ANA_COMP: Wake = Wake { vector: 7 }
+pub const ADC: Wake = Wake { vector: 8 }
+pub const TIMER1_COMPB: Wake = Wake { vector: 9 }
+pub const TIMER0_COMPA: Wake = Wake { vector: 10 }
+pub const TIMER0_COMPB: Wake = Wake { vector: 11 }
+pub const WDT: Wake = Wake { vector: 12 }
+pub const USI_START: Wake = Wake { vector: 13 }
+pub const USI_OVF: Wake = Wake { vector: 14 }
+
+// The sleep modes, in the order of MCUCR.sm (datasheet 7.1): Timer0 and
+// INT0's edges stop in AdcNoise and PowerDown, which only a low level on
+// INT0, a pin change or the watchdog wake; power-down also stops the
+// system clock and takes 6 cycles to start again.
+pub enum Mode { Idle, AdcNoise, PowerDown }
+
+// What wakes the part from each mode (datasheet 7.1, table 7-1): idle
+// keeps every clock but the CPU's, so any interrupt; ADC noise reduction
+// INT0 (its low level only), a pin change, the USI start condition, the
+// ADC, the watchdog and EEPROM ready (SPM ready has no vector here);
+// power-down INT0 (its low level only), a pin change, the USI start
+// condition and the watchdog. power.sleep's wake_on is checked against it.
+pub const SLEEP: [Sleep; 3] = [
+    Sleep {
+        mode: "Idle",
+        wake_on: [INT0, PCINT0, TIMER1_COMPA, TIMER1_OVF, TIMER0_OVF, EE_RDY, ANA_COMP, ADC,
+                  TIMER1_COMPB, TIMER0_COMPA, TIMER0_COMPB, WDT, USI_START, USI_OVF],
+    },
+    Sleep { mode: "AdcNoise", wake_on: [INT0, PCINT0, EE_RDY, ADC, WDT, USI_START] },
+    Sleep { mode: "PowerDown", wake_on: [INT0, PCINT0, WDT, USI_START] },
+]
+
 // ---- ports -------------------------------------------------------------------
 
 // Writing a 1 to a PINB bit toggles the PORTB bit (datasheet 10.2.2).
@@ -99,7 +145,53 @@ pub reg MCUSR @0x54 : bits(u8) { porf: 1, extrf: 1, borf: 1, wdrf: 1, _: 4 }
 pub reg GIMSK @0x5B : bits(u8) { _: 5, pcie: 1, int0: 1, _: 1 }
 pub reg GIFR @0x5A : bits(u8) { _: 5, pcif: 1, intf0: 1, _: 1 } access w1c
 pub reg PCMSK @0x35 : bits(u8) { pcint0..pcint5: 1, _: 2 }
+// Three bytes of I/O space with no function of their own, which sbi, cbi,
+// sbis and sbic reach. The micro executor keeps its ready mask and its
+// event bits there (docs/exec.md §3).
+pub reg GPIOR0 @0x31 : bits(u8) { b0..b7: 1 }
+pub reg GPIOR1 @0x32 : bits(u8) { b0..b7: 1 }
+pub reg GPIOR2 @0x33 : bits(u8) { b0..b7: 1 }
 pub reg WDTCR @0x41 : bits(u8) { wdp: 3, wde: 1, wdce: 1, wdp3: 1, wdie: 1, wdif: 1 } access { wdif: w1c }
+
+// ---- what enables each interrupt ---------------------------------------------
+
+// The registers of the peripherals Phase 1 has no driver for, declared for
+// their interrupt enables (datasheet 17.7.1, 16.2.2, 5.5.3): EEPE and ADSC
+// clear themselves, ACI and ADIF are cleared by writing a one.
+pub reg EECR @0x3C : bits(u8) { eere: 1, eepe: 1, eempe: 1, eerie: 1, eepm: 2, _: 2 }
+pub reg ACSR @0x28 : bits(u8) { acis: 2, _: 1, acie: 1, aci: 1, aco: 1, acbg: 1, acd: 1 } access { aci: w1c, aco: ro }
+pub reg ADCSRA @0x26 : bits(u8) { adps: 3, adie: 1, adif: 1, adate: 1, adsc: 1, aden: 1 } access { adif: w1c }
+
+// The field that turns on each vector's interrupt (docs/manifest.md §12).
+pub const ENABLES: [Enable; 14] = [
+    Enable { vector: "INT0", reg: "GIMSK", field: "int0" },
+    Enable { vector: "PCINT0", reg: "GIMSK", field: "pcie" },
+    Enable { vector: "TIMER1_COMPA", reg: "TIMSK", field: "ocie1a" },
+    Enable { vector: "TIMER1_OVF", reg: "TIMSK", field: "toie1" },
+    Enable { vector: "TIMER0_OVF", reg: "TIMSK", field: "toie0" },
+    Enable { vector: "EE_RDY", reg: "EECR", field: "eerie" },
+    Enable { vector: "ANA_COMP", reg: "ACSR", field: "acie" },
+    Enable { vector: "ADC", reg: "ADCSRA", field: "adie" },
+    Enable { vector: "TIMER1_COMPB", reg: "TIMSK", field: "ocie1b" },
+    Enable { vector: "TIMER0_COMPA", reg: "TIMSK", field: "ocie0a" },
+    Enable { vector: "TIMER0_COMPB", reg: "TIMSK", field: "ocie0b" },
+    Enable { vector: "WDT", reg: "WDTCR", field: "wdie" },
+    Enable { vector: "USI_START", reg: "USICR", field: "usisie" },
+    Enable { vector: "USI_OVF", reg: "USICR", field: "usioie" },
+]
+
+// ---- the tick ------------------------------------------------------------------
+
+// doc.pdf: the micro executor has "u16 ticks from one 8-bit timer overflow
+// ISR", and an executor's hardware timer comes "from the manifest". Here
+// it is Timer0 at clock / 64 with its overflow interrupt (hal.timer.tick's
+// TICK is 256 × 64 cycles). .block() on timer.after, where no executor
+// runs, calls this before its loop (docs/exec.md §3.3); the executor writes
+// the same registers whole at reset (docs/exec.md §3).
+pub fn tick_start() {
+    TCCR0B = 3                  // cs0: clock / 64
+    TIMSK.toie0 = 1
+}
 
 // ---- universal serial interface -----------------------------------------------
 

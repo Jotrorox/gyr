@@ -56,6 +56,21 @@ struct mf_irq {
 	uint32_t npins;
 };
 
+struct mf_sleep {
+	const char *mode;      /* interned; a variant of the manifest's enum Mode */
+	uint64_t wake;         /* bit v: vector v wakes the part from it */
+};
+
+/* ENABLES (docs/manifest.md §12): the field that turns on a vector's
+ * interrupt. */
+struct mf_enable {
+	uint32_t vector;       /* its number in VECTORS */
+	const char *reg;       /* interned: the device's register */
+	const char *field;     /* interned: the field */
+	uint16_t addr;         /* the register's data address */
+	uint16_t mask;         /* the field's bits in the register */
+};
+
 struct manifest {
 	struct module *mod;    /* hal.devices.NAME */
 	const char *name;      /* "attiny85" */
@@ -72,10 +87,15 @@ struct manifest {
 	uint32_t nvectors;
 	struct mf_irq *irqs;
 	uint32_t nirqs;
+	struct mf_sleep *sleeps;   /* SLEEP: the sleep modes and their wake sources */
+	uint32_t nsleeps;
 	struct mf_pin *pins;   /* declaration order */
 	uint32_t npins;
 	struct mf_reg *regs;   /* by address */
 	uint32_t nregs;
+	struct mf_enable *enables;  /* ENABLES, in its order */
+	uint32_t nenables;
+	uint8_t enables_complete;   /* every vector but the reset has an enable */
 };
 
 struct manifest_opts {

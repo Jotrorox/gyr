@@ -1,4 +1,4 @@
-// mote: ir --std ../../std --target attiny85 --verify
+// mote: ir --after async --std ../../std --target attiny85 --verify
 // Cancelling a task that holds a claimed pin releases the pin
 // (docs/async.md §7). blink owns `led`, an affine Output made by a
 // #[claim] function, at its await; main cancels it through its handle.

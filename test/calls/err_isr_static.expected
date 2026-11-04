@@ -1,0 +1,12 @@
+--- stderr
+err_isr_static.mt:13:5: error: ISR 'tick' touches static var 'count' (tick -> count); data an ISR shares must be an Atomic<T> or a Critical<T>
+  13 |     count = count +% 1
+     |     ^~~~~
+err_isr_static.mt:15:13: error: ISR 'tick' touches static var 'buf' (tick -> buf); data an ISR shares must be an Atomic<T> or a Critical<T>
+  15 |     let b = buf[0]
+     |             ^~~
+err_isr_static.mt:21:13: error: ISR 'edge' touches the Pool 'pool' (edge -> pool); data an ISR shares must be an Atomic<T> or a Critical<T>
+  21 |     let n = pool[0]
+     |             ^~~~
+3 errors generated.
+--- exit 1

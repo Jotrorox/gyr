@@ -1,0 +1,6 @@
+--- stderr
+err_wake.mt:21:56: error: TIMER0_OVF does not wake the attiny85 from Mode.PowerDown, which only INT0, PCINT0, WDT and USI_START wake; sleep in Mode.Idle
+  21 |         power.sleep(Mode.PowerDown, wake_on = [PCINT0, TIMER0_OVF])
+     |                                                        ^~~~~~~~~~
+1 error generated.
+--- exit 1

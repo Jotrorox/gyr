@@ -1,0 +1,6 @@
+stop      until (in reset)
+time      30000 cycles (30.000 ms), 16262 executed, 0 asleep (0.000 us), 13738 in reset (13.738 ms)
+stack     5 bytes (lowest SP 0x0258)
+reset     watchdog at 16262 (16.262 ms), reserved 0x025e: 1f 10
+expect    2 met
+--- exit 0

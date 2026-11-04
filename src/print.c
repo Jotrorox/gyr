@@ -251,6 +251,10 @@ static void pr_param(struct out *o, const struct node *x)
 		put(o, ": ");
 		pr(o, x->a);
 	}
+	if (x->b) {
+		put(o, " = ");
+		pr(o, x->b);
+	}
 }
 
 static void pr_binding(struct out *o, const struct node *x)

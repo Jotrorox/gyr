@@ -1,0 +1,81 @@
+00000000 <(vectors)>:
+
+00000000 <__init>:
+   0:	11 24       	eor	r1, r1
+
+00000002 <main>:
+; frame 0: 0 pushed, 0 locals (0 spilled), 0 return address
+; loop 0x0036..0x004e (bb3): 8 trips
+; loop 0x0022..0x0056 (bb1): 14 trips
+; loop 0x0056..0x0058 (bb9): trips unknown
+; bb0
+   2:	b9 9a       	sbi	0x17, 1	; 23
+   4:	c1 9a       	sbi	0x18, 1	; 24
+   6:	aa b5       	in	r26, 0x2a	; 42
+   8:	ac 7f       	andi	r26, 0xFC	; 252
+   a:	a2 60       	ori	r26, 0x02	; 2
+   c:	aa bd       	out	0x2a, r26	; 42
+   e:	a7 e6       	ldi	r26, 0x67	; 103
+  10:	a9 bd       	out	0x29, r26	; 41
+  12:	a3 b7       	in	r26, 0x33	; 51
+  14:	a8 70       	andi	r26, 0x08	; 8
+  16:	a1 60       	ori	r26, 0x01	; 1
+  18:	a3 bf       	out	0x33, r26	; 51
+  1a:	1e d0       	rcall	.+60     	;  0x58
+  1c:	04 e6       	ldi	r16, 0x64	; 100
+  1e:	10 e0       	ldi	r17, 0x00	; 0
+  20:	f1 2c       	mov	r15, r1
+; bb1
+  22:	be e0       	ldi	r27, 0x0E	; 14
+  24:	fb 16       	cp	r15, r27
+  26:	b8 f4       	brcc	.+46     	;  0x56
+; bb2
+  28:	f8 01       	movw	r30, r16
+  2a:	ef 0d       	add	r30, r15
+  2c:	f1 1d       	adc	r31, r1
+  2e:	e5 90       	lpm	r14, Z+
+  30:	c1 98       	cbi	0x18, 1	; 24
+  32:	12 d0       	rcall	.+36     	;  0x58
+  34:	d1 2c       	mov	r13, r1
+; bb3
+  36:	b8 e0       	ldi	r27, 0x08	; 8
+  38:	db 16       	cp	r13, r27
+  3a:	48 f4       	brcc	.+18     	;  0x4e
+; bb4
+  3c:	e0 fe       	sbrs	r14, 0
+  3e:	02 c0       	rjmp	.+4      	;  0x44
+; bb5
+  40:	c1 9a       	sbi	0x18, 1	; 24
+  42:	01 c0       	rjmp	.+2      	;  0x46
+; bb6
+  44:	c1 98       	cbi	0x18, 1	; 24
+; bb7
+  46:	e6 94       	lsr	r14
+  48:	07 d0       	rcall	.+14     	;  0x58
+  4a:	d3 94       	inc	r13
+  4c:	f4 cf       	rjmp	.-24     	;  0x36
+; bb8
+  4e:	c1 9a       	sbi	0x18, 1	; 24
+  50:	03 d0       	rcall	.+6      	;  0x58
+  52:	f3 94       	inc	r15
+  54:	e6 cf       	rjmp	.-52     	;  0x22
+; bb9
+  56:	ff cf       	rjmp	.-2      	;  0x56
+
+00000058 <wait_bit>:
+; frame 2: 0 pushed, 0 locals (0 spilled), 2 return address
+; loop 0x0058..0x005e (bb1): trips unknown
+; bb0
+; bb1
+  58:	88 b7       	in	r24, 0x38	; 56
+  5a:	84 ff       	sbrs	r24, 4
+  5c:	fd cf       	rjmp	.-6      	;  0x58
+; bb2
+  5e:	a0 e1       	ldi	r26, 0x10	; 16
+  60:	a8 bf       	out	0x38, r26	; 56
+  62:	08 95       	ret
+
+00000064 <@str.0>:
+  64:	.byte	0x48, 0x65, 0x6c, 0x6c, 0x6f, 0x2c, 0x20, 0x77
+  6c:	.byte	0x6f, 0x72, 0x6c, 0x64, 0x21, 0x0a
+--- exit 0

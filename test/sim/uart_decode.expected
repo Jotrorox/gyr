@@ -1,0 +1,6 @@
+stop      until (asleep, power-down)
+time      6000 cycles (6.000 ms), 3 executed, 5997 asleep (5.997 ms)
+stack     0 bytes
+uart PB4  "U\x00" (2 bytes at 10000 baud, 1 framing error)
+expect    2 met
+--- exit 0

@@ -27,15 +27,40 @@ pins
 interrupts
   INT0    low change falling rising; PB2
   PCINT0  change; PB0 PB1 PB2 PB3 PB4 PB5
+sleep
+  Idle       INT0 PCINT0 TIMER1_COMPA TIMER1_OVF TIMER0_OVF EE_RDY ANA_COMP ADC TIMER1_COMPB TIMER0_COMPA TIMER0_COMPB WDT USI_START USI_OVF
+  AdcNoise   INT0 PCINT0 EE_RDY ADC WDT USI_START
+  PowerDown  INT0 PCINT0 WDT USI_START
+enables
+  INT0         GIMSK.int0
+  PCINT0       GIMSK.pcie
+  TIMER1_COMPA TIMSK.ocie1a
+  TIMER1_OVF   TIMSK.toie1
+  TIMER0_OVF   TIMSK.toie0
+  EE_RDY       EECR.eerie
+  ANA_COMP     ACSR.acie
+  ADC          ADCSRA.adie
+  TIMER1_COMPB TIMSK.ocie1b
+  TIMER0_COMPA TIMSK.ocie0a
+  TIMER0_COMPB TIMSK.ocie0b
+  WDT          WDTCR.wdie
+  USI_START    USICR.usisie
+  USI_OVF      USICR.usioie
 registers
+  0x0026  ADCSRA  sbi     adps 0..2, adie 3, adif 4 w1c, adate 5, adsc 6, aden 7
+  0x0028  ACSR    sbi     acis 0..1, acie 3, aci 4 w1c, aco 5 ro, acbg 6, acd 7
   0x002D  USICR   sbi     usitc 0 wo, usiclk 1 wo, usics 2..3, usiwm 4..5, usioie 6, usisie 7
   0x002E  USISR   sbi     usicnt 0..3, usidc 4 ro, usipf 5 w1c, usioif 6 w1c, usisif 7 w1c
   0x002F  USIDR   sbi     u8
   0x0030  USIBR   sbi     u8 ro
+  0x0031  GPIOR0  sbi     b0 0, b1 1, b2 2, b3 3, b4 4, b5 5, b6 6, b7 7
+  0x0032  GPIOR1  sbi     b0 0, b1 1, b2 2, b3 3, b4 4, b5 5, b6 6, b7 7
+  0x0033  GPIOR2  sbi     b0 0, b1 1, b2 2, b3 3, b4 4, b5 5, b6 6, b7 7
   0x0035  PCMSK   sbi     pcint0 0, pcint1 1, pcint2 2, pcint3 3, pcint4 4, pcint5 5
   0x0036  PINB    sbi     pinb0 0 w1t, pinb1 1 w1t, pinb2 2 w1t, pinb3 3 w1t, pinb4 4 w1t, pinb5 5 w1t
   0x0037  DDRB    sbi     ddb0 0, ddb1 1, ddb2 2, ddb3 3, ddb4 4, ddb5 5
   0x0038  PORTB   sbi     pb0 0, pb1 1, pb2 2, pb3 3, pb4 4, pb5 5
+  0x003C  EECR    sbi     eere 0, eepe 1, eempe 2, eerie 3, eepm 4..5
   0x0041  WDTCR   in/out  wdp 0..2, wde 3, wdce 4, wdp3 5, wdie 6, wdif 7 w1c
   0x0048  OCR0B   in/out  u8
   0x0049  OCR0A   in/out  u8

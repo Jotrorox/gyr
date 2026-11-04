@@ -1,0 +1,7 @@
+# mote: sim sub64.mt
+# One trap, one watchdog reset 16 ms later: the high byte of the reserved
+# word (0x025f) is the reason code 1 in bits 4-7 (the faulting word
+# address of this small program is below 0x100, so bits 0-3 are 0).
+until 30ms
+expect resets 1
+expect mem 0x025f 0x10

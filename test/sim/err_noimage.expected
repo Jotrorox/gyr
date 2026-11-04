@@ -1,0 +1,4 @@
+--- stderr
+mote: error: sim: no image given (an Intel HEX file, or a program's .mt files)
+1 error generated.
+--- exit 2

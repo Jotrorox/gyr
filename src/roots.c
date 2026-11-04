@@ -887,8 +887,16 @@ static int link_root(struct lctx *L, struct node *x, int locs)
 static int load_place(struct lctx *L, struct node *x, int locs, struct type *t)
 {
 	int v = e_load(L, x->sp, locs, t);
-	if (link_only(t))
+	if (link_only(t)) {
+		/* A pool link names its pool in its type (Pool, docs/bytes.md
+		 * §5.1): wherever it is read from, that is its root. */
+		struct type *u = t && t->kind == TY_OPTION ? t->a : t;
+		struct decl *pd = u && u->kind == TY_REF && (u->flags & REF_POOL) ? real_decl(u->decl)
+			: NULL;
+		if (pd && pd->kind == DK_STATIC)
+			return e_union(L, x->sp, v, e_root(L, x->sp, static_ent(L->g, pd), 1));
 		v = e_union(L, x->sp, v, link_root(L, x, locs));
+	}
 	return v;
 }
 
@@ -2120,7 +2128,7 @@ static void store_effect(struct an *A, int d, const rset *v)
 }
 
 /* A truncation point of the locations in T (§5). */
-static void trunc(struct an *A, const lset *T, span sp)
+static void truncate_at(struct an *A, const lset *T, span sp)
 {
 	struct cfg *g = A->g;
 	struct st *s = &A->cur;
@@ -2319,7 +2327,7 @@ static rset call(struct an *A, struct op *o)
 	for (uint32_t i = 0; i < S->ntr; i++) {
 		rset t = image(A, &S->tr[i].a, av);
 		lset T = rs_idx(&t, g->nent);
-		trunc(A, &T, o->sp);
+		truncate_at(A, &T, o->sp);
 	}
 	for (uint32_t i = 0; i < S->nal; i++) {
 		struct sentry *e = &S->al[i];
@@ -2468,7 +2476,7 @@ static void exec(struct an *A, struct op *o)
 	case O_TRUNC: {
 		w = read_temp(A, o->a, o->sp);
 		lset T = rs_idx(&w, g->nent);
-		trunc(A, &T, o->sp);
+		truncate_at(A, &T, o->sp);
 		return;
 	}
 	case O_CALL:

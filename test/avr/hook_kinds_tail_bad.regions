@@ -1,0 +1,6 @@
+# A deliberately wrong side table for hook_kinds.mt (docs/avr.md §9): it
+# says the elements of `stack` beyond its length are free over all of
+# main, so each push, which stores its element at the length before it
+# sets the new one, hits it at the address the length gives then.
+version 1
+tail 0x0022 0x010c 0x0060 1 0x0061 1 0x0065 stack[len..4] (wrong: over all of main)

@@ -1,0 +1,14 @@
+cycles on the attiny85 at 1000000 Hz, from a function's first instruction to its return
+     best   worst  function
+        -       -  __init               does not return
+        -       -  main                 does not return
+       24      24  tick                 exact
+       11      11  on_change            exact
+isr TIMER0_OVF tick: 24 cycles, exact; budget 40 cycles, met (interrupt response and vector jump: 6 more)
+isr PCINT0 on_change: 11 cycles, exact; budget 12 cycles, met (interrupt response and vector jump: 6 more)
+--- stderr
+budgets.mt:14:3: warning: #[ram] has no effect on the attiny85: an AVR core executes only from flash, so fn tick stays there (where its cycle counts are exact already)
+  14 | #[ram]                                   // placed in SRAM, so the budget is exact even on an XIP part
+     |   ^~~
+1 warning generated.
+--- exit 0

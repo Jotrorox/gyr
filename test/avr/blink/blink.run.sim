@@ -1,0 +1,9 @@
+# mote: sim blink.mt --vcd -
+# PB0 becomes an output (low) at cycle 3 (`eor r1, r1` and `sbi DDRB, 0`:
+# no vector table, docs/avr.md §4, and PORTB keeps its reset value, §6.2)
+# and toggles every 500 004 cycles from cycle 5: the delay's exact 500 000
+# cycles (500 ms at the manifest's 1 MHz) plus the 4 of the loop around it
+# (the sbi of the toggle, the jump back); gpio and timer are inlined
+# (docs/passes.md §9).
+until 2100ms
+expect PB0 toggles at 5cycles 500009cycles 1000013cycles 1500017cycles 2000021cycles

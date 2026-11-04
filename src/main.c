@@ -12,7 +12,7 @@ static const char usage_text[] =
 	"\n"
 	"project and build:\n"
 	"  new      create a project skeleton (mote.toml, src/main.mt)\n"
-	"  build    compile for the targets in mote.toml\n"
+	"  build    compile to an Intel HEX image (docs/avr.md)\n"
 	"  check    type-check without generating code\n"
 	"  run      build and run the host target\n"
 	"  test     run #[test] functions (simulator, native, or --on-device)\n"
@@ -20,9 +20,9 @@ static const char usage_text[] =
 	"  doc      generate documentation\n"
 	"\n"
 	"analysis:\n"
-	"  size     per-function and per-static size table (--why, --checks, --tasks)\n"
-	"  stack    worst-case call-stack depth per entry point\n"
-	"  timing   cycle estimate of a function on the target core\n"
+	"  size     per-function and per-static size table (--why, --checks, --traps, --tasks)\n"
+	"  stack    worst-case call-stack depth per entry point and the path to it\n"
+	"  timing   cycle estimate of every function, or of one (mote timing FN FILE)\n"
 	"  bench    run #[bench] functions with the cycle counter\n"
 	"  prof     sample a running host program\n"
 	"\n"
@@ -54,14 +54,28 @@ static const char usage_text[] =
 	"  --layout        check: print struct and enum layouts\n"
 	"  --roots         check: print root summaries and instances\n"
 	"  --comptime      check: print every constant and comptime value\n"
-	"  --manifest      check: print the target's device table\n"
+	"  --manifest      check, sim: print the target's device table\n"
 	"  --after STAGE   ir: print the IR after STAGE: lower, reach, mono,\n"
-	"                  mconst, checks, checkfree or async (default: the last)\n"
+	"                  mconst, checks, checkfree, flatten, async or inline\n"
+	"                  (default: the last)\n"
 	"  --verify        ir: run the IR verifier after every stage\n"
 	"  -v, --verbose   ir, size: each whole-program pass says what it did\n"
 	"  --why FN        size: print the call chain that keeps FN alive\n"
 	"  --checks        size: list the bounds and overflow checks that remain\n"
+	"  --traps         size: every trap site and .block(), and the totals per reason\n"
 	"  --tasks         size: the state size and slots of every task\n"
+	"  --script FILE   sim: the script that drives pins and states expectations\n"
+	"  --until TIME    sim: run length (ns, us, ms, s or cycles; default 1s)\n"
+	"  --vcd FILE      sim: write the pin timeline as a VCD file (- for stdout)\n"
+	"  --trace         sim: print every instruction and event\n"
+	"  --regions FILE  sim: the write hook's side table (default PROG.regions)\n"
+	"  --disasm        sim: print the image's disassembly instead of running it\n"
+	"  --profile       sim: time every call (and check mote timing's numbers)\n"
+	"  --strict-timing an ISR over its cycle budget is an error, not a warning\n"
+	"  --debug         build: also write the write hook's side table (.regions)\n"
+	"  --asm           build: print the listing instead of writing the image\n"
+	"  --sim           build, size, stack, timing: an image for the simulator,\n"
+	"                  whose fn main may return (it stops at a break)\n"
 	"  -h, --help      show this help\n"
 	"  --version       show version\n";
 
@@ -94,6 +108,28 @@ static int parse_args(int argc, char **argv, struct opts *o)
 			} else if (strcmp(a, "--version") == 0) {
 				printf("mote %s (%s)\n", MOTE_VERSION, MOTE_REV);
 				return EXIT_OK;
+			} else if (strcmp(a, "--script") == 0 || strcmp(a, "--until") == 0 ||
+				   strcmp(a, "--vcd") == 0 || strcmp(a, "--regions") == 0) {
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				const char **dst = a[2] == 's' ? &o->script
+					: a[2] == 'u' ? &o->until
+					: a[2] == 'v' ? &o->vcd : &o->regions;
+				*dst = argv[++i];
+			} else if (strcmp(a, "--trace") == 0) {
+				o->trace = 1;
+			} else if (strcmp(a, "--disasm") == 0) {
+				o->disasm = 1;
+			} else if (strcmp(a, "--debug") == 0) {
+				o->debug = 1;
+			} else if (strcmp(a, "--asm") == 0) {
+				o->asm_ = 1;
+			} else if (strcmp(a, "--strict-timing") == 0) {
+				o->strict_timing = 1;
+			} else if (strcmp(a, "--profile") == 0) {
+				o->profile = 1;
+			} else if (strcmp(a, "--sim") == 0) {
+				o->sim = 1;
 			} else if (strcmp(a, "--target") == 0 || strcmp(a, "--host") == 0 ||
 				   strcmp(a, "--std") == 0 || strcmp(a, "-o") == 0 ||
 				   strcmp(a, "--after") == 0 || strcmp(a, "--why") == 0) {
@@ -121,6 +157,8 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->verbose = 1;
 			} else if (strcmp(a, "--checks") == 0) {
 				o->checks = 1;
+			} else if (strcmp(a, "--traps") == 0) {
+				o->traps = 1;
 			} else if (strcmp(a, "--tasks") == 0) {
 				o->tasks = 1;
 			} else if (strncmp(a, "--why=", 6) == 0) {

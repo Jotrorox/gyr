@@ -1,0 +1,4 @@
+--- stderr
+mote: error: the program names no device: give --target NAME (the AVR backend needs a device manifest)
+1 error generated.
+--- exit 1

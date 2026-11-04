@@ -1,0 +1,29 @@
+     cycle    pc  instruction                  cyc  effect
+         0  0000  rjmp .+4 -> 0x0006             2  
+         2  0006  ldi r16, 0x02                  1  r16=02
+         3  0008  out 0x3e, r16                  1  
+         4  000a  ldi r16, 0x5D                  1  r16=5d
+         5  000c  out 0x3d, r16                  1  sp=025d
+         6  000e  ldi r16, 0x01                  1  r16=01
+         7  0010  out 0x17, r16                  1  DDRB=01
+         8  0012  ldi r16, 0x04                  1  r16=04
+         9  0014  out 0x18, r16                  1  PORTB=04
+        10  0016  out 0x15, r16                  1  PCMSK=04
+        11  0018  ldi r16, 0x20                  1  r16=20
+        12  001a  out 0x3b, r16                  1  GIMSK=20
+        13  001c  ldi r16, 0x30                  1  r16=30
+        14  001e  out 0x35, r16                  1  MCUCR=30
+        15  0020  sei                            1  sreg=I
+        16  0022  sleep                          1  
+        17  ----  sleep (power-down)
+     10000  ----  PB2 low (script)
+     10000  ----  wake from power-down (PCINT0)
+     10010  ----  interrupt PCINT0 (vector 2) from 0x0024
+     10014  0004  rjmp .+34 -> 0x0028            2  
+     10016  0028  reti                           4  sreg=I sp=025d
+     10020  0024  sbi 0x18, 0                    2  PORTB=05
+     10022  ----  break at 0x0026
+stop      break at 0x0026
+time      10022 cycles (10.022 ms), 33 executed, 9989 asleep (9.989 ms)
+stack     2 bytes (lowest SP 0x025b)
+--- exit 0

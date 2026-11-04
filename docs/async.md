@@ -8,12 +8,15 @@ report `mote size --tasks`. The code follows this file; when they
 disagree, the code is wrong or this file is changed first, in the same
 commit.
 
-The pass is `int pass_async(struct ir_program *)`, stage `async`, the
-last middle-end stage: it runs after `checkfree` (docs/passes.md) on the
-pre-lowering async form of docs/ir.md §2 and leaves a program with no
-async instruction at all (docs/ir.md §6, rule 5). `mote ir` prints its
-output (it is the default stage); `mote ir --after checkfree` prints the
-form before it.
+The pass is `int pass_async(struct ir_program *)`, stage `async`: it
+runs after `flatten` (docs/passes.md §9.1; before it, `checkfree`) on the
+pre-lowering async form of
+docs/ir.md §2 and leaves a program with no async instruction at all
+(docs/ir.md §6, rule 5). `mote ir --after async` prints its output (the
+last stage, `inline`, docs/passes.md §9, inlines and folds after it;
+it keeps the machines' poll and cancel functions and copies them into
+nothing);
+`mote ir --after flatten` prints the form before it.
 
 ## 1. Words
 
@@ -122,6 +125,22 @@ The dump (§7 of docs/ir.md) and `mote size --tasks` print each field's
 offset and, after a field that overlaps earlier ones,
 `(shares bytes with …)`.
 
+### 2.2 Leaf waits are no level of their own
+
+An awaited async function whose only suspension points are leaf waits
+(`Atomic<bool>.wait()`, `pending()`, §9) — no nested future, spawn,
+select, cancel or `.block()`, no affine parameter or local, a scalar or
+no result — is not a nested state: stage `flatten`, which runs before
+this pass (docs/passes.md §9.1), copies its body into the machine that
+awaits it, so its locals are that machine's (a count `left` of
+`timer.after` is a field of the task) and its points are that machine's
+points, with the span of the `await` (so the owned values of §7 are the
+caller's there). This is how doc.pdf's micro executor has "1 state byte
+and a 2-byte deadline per task": `timer.after` and `pin.edge` are written
+in Mote (docs/exec.md §4, §5) and cost no tag byte. Every other awaited
+call stays a nested state with one tag byte per level, as above. With
+`[target] opt = "debug"` nothing is copied (test/async runs so).
+
 ## 3. Tags
 
 The tag is one byte at offset 0:
@@ -210,9 +229,14 @@ It returns `true` when the future is **ready** — it completed (tag
 DONE; the result is in `ret`), or it was cancelled (tag IDLE), or it was
 IDLE or DONE already — and `false` when it is **pending**. A pending
 poll has stored everything it needs in the state, so the next poll goes
-on from there.
+on from there. In a program that runs on the micro executor, the poll
+function of a task that nothing else polls (no future of it is awaited,
+nothing blocks on it) gives nothing back: only the executor calls it,
+and it does not look (docs/exec.md §3.2).
 
-- **Entry.** The tag is loaded; a task that can be cancelled through a
+- **Entry.** The tag is loaded (on the micro executor, `async fn main`
+  treats IDLE as START: its zero-filled slot starts at its first poll,
+  docs/exec.md §1); a task that can be cancelled through a
   handle first tests the CANCEL bit and, if set, calls `F.cancel(s)` (or
   stores IDLE, when it has no cancel function, §7) and returns `true`. Then a chain of `cbr` on the tag dispatches: START to
   the start block, which loads the parameters held in the state and
@@ -301,6 +325,24 @@ result is affine is not supported, so nothing affine is dropped). The
 spawn looks for one among its candidate slots (its own slot, or the N
 slots of a pool, lowest index first).
 
+- On the micro executor a spawn that starts a task calls
+  `exec.event.ready(k)` with the slot's index in the whole table, `k`
+  (docs/exec.md §3.1). A site of `async fn main` (which nothing spawns)
+  that is the only spawn instruction of its site number runs at most once
+  (main runs once, the site is outside any loop), and only it spawns into
+  its fixed slot: that slot is free, so the search is left out and the
+  spawn is always `Ok`. Nothing spawns `async fn main` (doc.pdf: "An
+  async fn main is the first task"): `spawn main()` is a type error,
+  `async fn main is the program's first task; it cannot be spawned`.
+- **Auto-started tasks.** On the micro executor, a task with one slot, no
+  parameter and the result `never`, spawned by one spawn of `async fn
+  main` (which nothing spawns) that every path of main from its entry
+  passes before any suspension point or return, in a program with no
+  `cancel`, and polled by nothing but the executor, is started by its
+  first poll: main is slot 0 and polled first in the first round, where
+  every slot is ready, so the task's slot is polled right after the spawn.
+  Its poll treats IDLE as START (as main's does) and the spawn builds
+  nothing and calls no `ready` (docs/exec.md §3.1).
 - `spawn` (no wait) writes its Result in place, through the `sret`
   address of the instruction (docs/ir.md §2). If it finds a free slot,
   it builds `G`'s state there with the arguments exactly as `future`
@@ -314,7 +356,19 @@ slots of a pool, lowest index first).
   holds the arguments, an affine value when an argument is, to be
   consumed on every path (`or_else`, `match`), so an affine argument is
   never lost; a Result with nothing affine in it may be dropped
-  (`spawn blink()`).
+  (`spawn blink()`). So may the Result of a spawn that is always `Ok`,
+  whatever its arguments: doc.pdf, "A spawn site that runs once gets a
+  static slot and needs no annotation", writes `spawn
+  blink(gpio.pin(GP25).output())` as a statement of `async fn main`. The
+  affine check (`affine.c`, `always_ok`) accepts the drop exactly where
+  the lowering above leaves the search out: a spawn written in the root
+  module's `async fn main`, in no `loop`, `while` or `for` (a branch, a
+  match arm or an `or_else` block runs at most once), of a function
+  without `#[pool(N)]`. Anywhere else dropping it is the error `the
+  result of this spawn is dropped, but its error Busy<G> holds the affine
+  arguments when no slot is free; …` (`test/types/ok_spawn_once*.mt`,
+  `err_spawn_once_*.mt`, `err_spawn_busy_leak.mt`, `err_spawn_main.mt`;
+  `test/exec/conc.mt` builds doc.pdf's `main`).
 - `await spawn` is a suspension point: pending while no candidate slot
   is free; then it builds the state in the slot it found, and its
   result is the slot index. It never fails.
@@ -353,7 +407,9 @@ the handle names the new task.
   `cancelled`.
 - `h.cancel()`: when the slot's state is neither IDLE nor DONE, sets its
   CANCEL bit; the task's next poll runs its cancel function (§7) and
-  leaves it IDLE — "stops it at its next await point".
+  leaves it IDLE — "stops it at its next await point". On the micro
+  executor it then calls `exec.event.wake()`, as a task's `ret` does
+  (DONE), so the next round polls who waits (docs/exec.md §3.1).
 
 ## 7. Cancellation
 
@@ -445,11 +501,12 @@ in the arm block the other arm's future is cancelled by calling its
 cancel function (a wait needs nothing; a handle is not cancelled). If no
 arm is ready, it is pending.
 
-## 9. The leaf wait: `Atomic<bool>.wait()`
+## 9. The leaf waits: `Atomic<bool>.wait()` and `pending()`
 
 The micro executor waits on `timer.after`, `pin.edge` and an
-`Atomic<bool>` flag; the first two are written in Mote by task 18 on
-top of the third, so the third is the one primitive the language needs.
+`Atomic<bool>` flag; the first two are written in Mote (docs/exec.md §4,
+§5) on top of the second leaf, `pending()` below, because a flag that one
+waiter clears cannot tell every task about a tick.
 `flag.wait()` on an `Atomic<bool>` (through any reference to it, usually
 a `static`) is a `Future<()>`:
 
@@ -468,12 +525,39 @@ a `static`) is a `Future<()>`:
 A Tier 0 `UartRx.read()` "completes immediately or waits on a flag":
 it is an async fn whose body awaits `RX_READY.wait()`.
 
+**`pending()`** (`exec.event`, an `#[intrinsic] async fn`, docs/exec.md
+§2) is the other leaf: `%f: Future<()> = intrinsic pending()`, pending at
+its first poll and ready when it is polled again. At its point the poll
+stores the tag and returns pending; the resume block goes straight on
+after the point. It holds nothing. The waits written in Mote suspend on
+it in a loop that tests their condition each time the task is polled:
+`loop { await event.pending(); if event.ticked() { … } }` (docs/exec.md
+§4, §5). As an arm of a `select` it would be ready at once (the arms are
+polled from the point); `.block()` on it returns at once.
+
+**Wakes.** On the micro executor a store of anything but an immediate
+`false` into an `Atomic<bool>` that some machine waits on (a static
+named by a `wait()`, or any `Atomic<bool>` when one waits on a flag that
+is no static) is followed by a call of `exec.event.wake()`, wherever it
+is (an ISR, a task, a plain function): the executor has no wakers, and
+this is how a hand-off reaches the task (docs/exec.md §3.1).
+
 ## 10. `.block()`
 
 Outside async code, `intrinsic block(%f)` on the future of an async
 call becomes a loop that calls `G.poll` on the future's state (a slot
 of the frame, built by the `future` instruction) until it returns true,
 then reads `ret`: it spins on the spot. On a wait it spins on the flag.
+
+When `G`'s machine suspends on `pending()` (itself, or a machine it
+nests: `timer.after`, `pin.edge`), the loop does what the executor's
+round would (docs/exec.md §3.3): it calls `exec.event.spin()` before each
+poll, and, when the program binds `hal.timer.tick`'s handler, the
+manifest's `tick_start()` once before the loop. Both are hooks like
+`ready` and `wake` (§13), lowered by this pass when a block needs them
+and dropped when nothing calls them. In a program that runs the micro
+executor such a block is an error: doc.pdf, ".block() is allowed only
+outside an executor".
 
 ## 11. `mote size --tasks`
 
@@ -521,23 +605,31 @@ there, which its cancel glue closes when the machine has a cancel
 function (omitted when none). The last line appears only when
 the program has tasks.
 
-## 13. What task 18's executor can rely on
+## 13. What the micro executor relies on
+
+The executor is `exec.micro.run` (docs/exec.md); this pass gives it:
 
 - For every slot `j` of every task in `ir_program.tasks`, its state is
-  `@G.slots[j]`, its tag the byte at offset 0.
+  `@G.slots[j]`, its tag the byte at offset 0. Slots start IDLE (the
+  statics are zero-filled).
+- `exec.micro.slots()` becomes the number of slots, an immediate;
+  `exec.micro.poll(j)` becomes the call of the poll function of slot `j`
+  with the slot's address (with a constant `j` a direct call; else a chain
+  of tests), `false` when there is no slot `j` (docs/exec.md §2).
 - A slot whose low 7 tag bits are START or a suspension is **live**:
-  the executor polls it by calling `G.poll` with its address; the poll
-  returns `true` when the task is no longer live (DONE or IDLE), `false`
-  when it waits.
-- Polling never blocks and never allocates; a pending poll has saved
-  everything in the state. A waiting task can be polled any number of
-  times (round robin); a wait on a flag is re-tested on each poll.
-- Slots start IDLE (the statics are zero-filled). `async fn main` is
-  task 0, slot 0: the executor starts it by storing START (`0x01`) into
-  its tag. Tasks that `main` spawns become START in their slots when
-  `spawn` runs.
-- Cancellation is handled inside `poll` (the CANCEL bit); the executor
-  needs nothing for it.
+  polling it runs it to its next point; the poll of a slot that is not
+  live returns at once. Polling never blocks and never allocates; a
+  pending poll has saved everything in the state. A waiting task can be
+  polled any number of times (round robin); a wait on a flag, a count or
+  a pin is re-tested on each poll.
+- `async fn main` is task 0, slot 0, started by its first poll (§5, the
+  entry); tasks that `main` spawns become START in their slots when
+  `spawn` runs, which calls `exec.event.ready(k)` (§6).
+- Where something a task may wait for happens — a flag some task waits on
+  is set, a task finishes, a task is cancelled — this pass adds a call of
+  `exec.event.wake()` (§6, §9). Cancellation is handled inside `poll`
+  (the CANCEL bit).
+- The hooks the pass did not call are dropped after it.
 
 ## 14. Errors
 
@@ -554,6 +646,7 @@ the program has tasks.
 | `the state of async fn G has no fixed size …` | the function |
 | `cancelling G at point P would drop 'x' of affine type T, which has no close or release function in its module` (or `before its first poll`) | the point (the function) |
 | `async lowering names a function or static 'N', which the program already has` | the function |
+| `.block() on G, a wait on the micro executor's events, is allowed only outside an executor, …` | the block (§10, docs/exec.md §3.3) |
 | `a handle in a static is not supported by the Phase 1 async lowering` | the static |
 | `a handle stored outside the function's own memory is not supported …` | the store |
 | `a handle read from memory that no spawn of this function wrote is not supported …` | the load |

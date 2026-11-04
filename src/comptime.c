@@ -1753,6 +1753,21 @@ static struct cval *method_call(struct ev *ev, struct node *x)
 			return x->n == 1 ? eval(ev, x->list[0]) : ct_error(ev, x->sp, "unwrap_or "
 									     "takes one value");
 		}
+		if (!strcmp(m, "unwrap") || !strcmp(m, "expect")) {
+			if (ok)
+				return &v->u.agg.e[0];
+			if (m[0] == 'e' && x->n == 1 && x->list[0]->kind == N_STRING) {
+				char buf[128];
+				const struct source_file *sf = diag_file(x->list[0]->sp.file);
+				uint32_t s0 = x->list[0]->sp.start, e0 = x->list[0]->sp.end, n = 0;
+				for (uint32_t i = s0; i < e0 && i < sf->len && n + 1 < sizeof buf; i++)
+					buf[n++] = sf->text[i];
+				buf[n] = 0;
+				return ct_error(ev, x->sp, "expect(%s) found %s", buf,
+						v->kind == CV_OPTION ? "None" : "Err");
+			}
+			return ct_error(ev, x->sp, "unwrap found %s", v->kind == CV_OPTION ? "None" : "Err");
+		}
 		if (v->kind == CV_RESULT && (!strcmp(m, "ok") || !strcmp(m, "err"))) {
 			int want = m[0] == 'o' ? 0 : 1;
 			return some(ev, CV_OPTION, v->tag == (uint32_t)want,
@@ -1855,6 +1870,10 @@ static struct cval *qty_op(struct ev *ev, struct node *x, struct cval *l, struct
 	case TOK_LT_EQ: return cv_bool(ev, a <= b, x->sp);
 	case TOK_GT: return cv_bool(ev, a > b, x->sp);
 	case TOK_GT_EQ: return cv_bool(ev, a >= b, x->sp);
+	case TOK_SLASH:   /* a ratio: a number (docs/exec.md §2) */
+		if (b == 0)
+			return ct_error(ev, x->sp, "division by zero");
+		return cv_int(ev, (uint64_t)a / (uint64_t)b, x->ty, x->sp);
 	case TOK_PLUS: case TOK_MINUS: {
 		uint64_t out;
 		if (int_op(ev, x->sp, op, (uint64_t)a, (uint64_t)b, 0, NULL, &out) != 0)
@@ -2652,6 +2671,7 @@ int comptime_run(struct program *p, const struct comptime_opts *o)
 	if (ct_project_load(pr, p) != 0)
 		goto done;
 	p->mono_budget = pr->mono_budget;
+	p->opt = pr->opt;
 
 	struct ev ev = {.p = p, .proj = pr, .env = env};
 	ev.tc.p = p;

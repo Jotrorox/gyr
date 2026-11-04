@@ -1,0 +1,5 @@
+# mote: sim calls.mt
+# Every check runs (`checks`, at 0x006d: 12) and none fails (`fails`, after
+# it), the three with stack arguments (docs/avr.md §5) included.
+expect stop break
+expect mem 0x006d 12 0

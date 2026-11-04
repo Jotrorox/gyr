@@ -1,0 +1,24 @@
+flash 54 of 8192 bytes, ram 1 of 512 bytes, stack 2 bytes from 0x025f
+   size  addr    function
+     30  0x0000  (vectors)
+     14  0x0026  main
+      8  0x001e  __init
+      2  0x0034  changed
+   size  addr    static
+      1  0x0060  @mask (ram .bss)
+--- stderr
+reach: entry points: main, changed (isr PCINT0)
+reach: kept 2 functions and 1 static
+reach: not reached: hal.devices.attiny85.tick_start
+reach: vectors: PCINT0 -> changed
+mono: 0 instances kept, 0 merged
+mconst: folded 0 loads of constants, 0 operations, 0 branches, 0 parameters and 0 results; deleted 0 checks on constants; 0 register writes became field_rmw; dropped 0 functions and 0 statics
+checks: removed 0 of 0 checks; 0 remain
+checkfree: 0 #[checkfree] functions, 0 refused
+flatten: no async fn
+inline: inlined 0 calls of 0 functions; removed 0 functions
+inline: 0 slots became 0 registers, 0 unread slots went; 0 copies went; folded 0 loads of constants and 0 operations; 0 register writes became field_rmw; dropped 0 statics
+avr: vector table: all 15 vectors, unused ones at reset: fn main writes TIMSK with a value computed at run time, which may enable TIMER1_COMPA
+avr: main: 14 bytes at 0x0026, frame 0 (0 pushed, 0 locals, 0 spilled)
+avr: changed: 2 bytes at 0x0034, frame 2 (0 pushed, 0 locals, 0 spilled)
+--- exit 0

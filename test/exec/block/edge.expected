@@ -1,0 +1,8 @@
+flash 112 of 8192 bytes, ram 0 of 512 bytes, stack 5 bytes from 0x025f
+   size  addr    function
+     50  0x0012  main
+     40  0x0044  hal.gpio.edge.poll
+     12  0x0006  __init
+      6  0x0000  (vectors)
+      4  0x006c  hal.gpio.edge.changed
+--- exit 0

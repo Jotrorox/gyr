@@ -1,0 +1,2 @@
+# mote: sim idle.hex --regions missing.regions
+# A regions file that cannot be read: exit 2.

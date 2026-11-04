@@ -371,6 +371,43 @@ static void toml_build_key(struct toml *t, struct ct_project *pr)
 	}
 }
 
+/* [target] belongs to the backend; the key read so far is opt (docs/avr.md
+ * §1): "size", "speed" or "debug". device and clock are left to later
+ * tasks (--target gives the device). */
+static void toml_target_key(struct toml *t, struct ct_project *pr)
+{
+	uint32_t ka = t->i;
+	while (t->i < t->len && (t->s[t->i] == '_' || (t->s[t->i] >= 'a' && t->s[t->i] <= 'z')))
+		t->i++;
+	uint32_t kb = t->i;
+	skip_ws(t, 0);
+	if (kb - ka != 3 || strncmp(t->s + ka, "opt", 3) || t->i >= t->len || t->s[t->i] != '=') {
+		skip_line(t);
+		return;
+	}
+	t->i++;
+	skip_ws(t, 0);
+	char v[16];
+	uint32_t va = t->i;
+	if (t->i >= t->len || t->s[t->i] != '"' || toml_string(t, v, sizeof v) != 0 ||
+	    (strcmp(v, "size") && strcmp(v, "speed") && strcmp(v, "debug"))) {
+		if (!t->errors) {
+			error_at(tspan(t, va, t->i), "[target] opt must be \"size\", \"speed\" or "
+				 "\"debug\"");
+			t->errors++;
+		}
+		skip_line(t);
+		return;
+	}
+	pr->opt = v[0] == 's' ? (v[1] == 'i' ? 1 : 2) : 3;
+	skip_ws(t, 0);
+	if (t->i < t->len && t->s[t->i] != '\n') {
+		error_at(tspan(t, t->i, t->i + 1), "unexpected text after the value in [target]");
+		t->errors++;
+		skip_line(t);
+	}
+}
+
 static int toml_load(struct ct_project *pr, const char *path)
 {
 	int file = diag_load_file(path);
@@ -378,7 +415,7 @@ static int toml_load(struct ct_project *pr, const char *path)
 		return -1;
 	const struct source_file *f = diag_file((uint32_t)file);
 	struct toml t = {(uint32_t)file, f->text, 0, f->len, 0};
-	int in_comptime = 0, in_build = 0;
+	int in_comptime = 0, in_build = 0, in_target = 0;
 	while (t.i < t.len) {
 		skip_ws(&t, 1);
 		if (t.i >= t.len)
@@ -394,6 +431,7 @@ static int toml_load(struct ct_project *pr, const char *path)
 				a++;
 			in_comptime = b - a == 8 && !strncmp(t.s + a, "comptime", 8);
 			in_build = b - a == 5 && !strncmp(t.s + a, "build", 5);
+			in_target = b - a == 6 && !strncmp(t.s + a, "target", 6);
 			if (b - a > 9 && !strncmp(t.s + a, "comptime.", 9)) {
 				error_at(tspan(&t, a, b), "[comptime] takes keys, not subtables: write "
 					 "'allow = [...]' under [comptime]");
@@ -404,6 +442,10 @@ static int toml_load(struct ct_project *pr, const char *path)
 		}
 		if (in_build) {
 			toml_build_key(&t, pr);
+			continue;
+		}
+		if (in_target) {
+			toml_target_key(&t, pr);
 			continue;
 		}
 		if (!in_comptime) {

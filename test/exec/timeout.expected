@@ -1,0 +1,10 @@
+flash 382 of 8192 bytes, ram 13 of 512 bytes, stack 2 bytes from 0x025f
+   size  addr    function
+    350  0x0018  exec.micro.run
+     12  0x0000  (vectors)
+     12  0x000c  __init
+      4  0x0176  hal.gpio.edge.changed
+      4  0x017a  hal.timer.tick.overflow
+   size  addr    static
+     13  0x0060  @main.slots (ram .bss)
+--- exit 0

@@ -1,0 +1,6 @@
+--- stderr
+err_notick.mt:12:9: error: .block() on a wait for time needs the tick started, and the manifest of notick has no fn tick_start()
+  12 |         timer.after(500.ms()).block()
+     |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

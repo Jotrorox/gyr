@@ -1,0 +1,16 @@
+# mote: sim toggle.hex --vcd -
+# A scripted pin toggle and its echo, on the right cycles (docs/sim.md
+# §8.1, §9.6). PB2 rises at cycle 1200: the polling loop (6 cycles per
+# pass from cycle 2) reads PINB at 1202, the first pass that sees the
+# level of cycle 1200 or later, takes 1 + 2 to reach `sbi`, and PB0 rises
+# when the `sbi` ends: 1207. The high loop takes 7 cycles from 1209; PB2
+# falls at 2000, the pass at 2007 is the first to see it, and PB0 falls
+# when `cbi` ends: 2007 + 2 + 2 = 2011.
+until 3ms
+at 0us: PB2 low
+at 1200us: PB2 high
+at 2000us: PB2 low
+expect PB2 toggles at 1200cycles 2000cycles
+expect PB0 toggles at 1207cycles 2011cycles
+expect PB0 high at 2010cycles
+expect PB0 low at 2011cycles

@@ -1,0 +1,6 @@
+# mote: sim wake.mt
+until 200ms
+expect resets 1
+expect mem 0x0060 1
+expect PB0 high at 199ms
+print mem 0x025e 2

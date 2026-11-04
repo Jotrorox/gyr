@@ -1,0 +1,12 @@
+stop      until
+time      20000 cycles (20.000 ms), 20000 executed, 0 asleep (0.000 us)
+stack     32 bytes (lowest SP 0x023f)
+profile     calls       min       max  function
+              77        80        80  0x0076 tick
+              70        91       180  0x00c6 wide
+              77         5         5  0x00fa bump
+              70        48       137  0x00fe leaf
+              70        39       128  0x0106 __mul2
+bound     stack 32 bytes (mote stack)
+timing    2 exact as computed, 0 differ; 3 data-dependent within their range, 0 outside
+--- exit 0

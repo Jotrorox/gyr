@@ -1,4 +1,4 @@
-// mote: ir --verify
+// mote: ir --after async --verify
 // An instance of a generic async fn: in pass<T>, x has the generic type
 // T, which the type checker cannot call affine; in the instance
 // pass<File> it is, so pass<File>.cancel closes x both before the first

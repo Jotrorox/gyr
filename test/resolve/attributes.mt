@@ -5,21 +5,21 @@
 #[ram]
 fn tick() {}
 
-// error@+1: unknown attribute 'inline'; known attributes are bench, checkfree, claim, dispatch, executor, isr, isr_safe, pool, ram, recursive, secure, test, thread and trap
+// error@+1: unknown attribute 'inline'; known attributes are bench, checkfree, claim, dispatch, executor, intrinsic, isr, isr_safe, pool, ram, recursive, secure, sense, test, thread, trap and wake
 #[inline]
 fn fast() {}
 
-// error@+2: unknown attribute 'thraed'; known attributes are bench, checkfree, claim, dispatch, executor, isr, isr_safe, pool, ram, recursive, secure, test, thread and trap
+// error@+2: unknown attribute 'thraed'; known attributes are bench, checkfree, claim, dispatch, executor, intrinsic, isr, isr_safe, pool, ram, recursive, secure, sense, test, thread, trap and wake
 #[pool(4)]
 #[thraed]
 fn worker() {}
 
 trait Bus {
-    // error@+1: unknown attribute 'deprecated'; known attributes are bench, checkfree, claim, dispatch, executor, isr, isr_safe, pool, ram, recursive, secure, test, thread and trap
+    // error@+1: unknown attribute 'deprecated'; known attributes are bench, checkfree, claim, dispatch, executor, intrinsic, isr, isr_safe, pool, ram, recursive, secure, sense, test, thread, trap and wake
     #[deprecated]
     fn send(&mut self, b: u8)
 }
 
-// error@+1: unknown attribute 'section'; known attributes are bench, checkfree, claim, dispatch, executor, isr, isr_safe, pool, ram, recursive, secure, test, thread and trap
+// error@+1: unknown attribute 'section'; known attributes are bench, checkfree, claim, dispatch, executor, intrinsic, isr, isr_safe, pool, ram, recursive, secure, sense, test, thread, trap and wake
 #[section(".noinit")]
 static buf: [u8; 16] = undefined

@@ -1,0 +1,4 @@
+# mote: sim pool_bytes.mt
+# Every check runs (`checks`, at 0x0081: 11) and none fails (`fails`, after it).
+expect stop break
+expect mem 0x0081 11 0

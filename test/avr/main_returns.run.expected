@@ -1,0 +1,5 @@
+stop      break at 0x000a
+time      14 cycles (14.000 us), 14 executed, 0 asleep (0.000 us)
+stack     2 bytes (lowest SP 0x025d)
+expect    2 met
+--- exit 0

@@ -1,0 +1,18 @@
+# mote: sim minutes.mt
+# minutes.mt waits timer.after(18.min()) and toggles PB0.
+#
+# When (1 cycle = 1 us at the ATtiny85's 1 MHz): the executor starts
+# Timer0 at clock / 64 at reset, so tick k comes at T(k) = 16384k (as in
+# test/exec/accept.run.sim). The wait counts 18 x 60 s / 16.384 ms + 1 =
+# 65917.96... + 1, rounded down: 65 918 ticks, from main's first poll,
+# before tick 1, so it ends in the round of tick 65 918, at T(65918) =
+# 1 080 000 512 cycles (1080.0005 s). The toggle follows within the round
+# (waking, the handler, the latch and main's poll: under 100 cycles). A
+# two-byte count cut at 65 535 would have toggled at T(65535) =
+# 1 073 725 440 (1073.7 s). This run takes 2 s or so of the simulator's
+# time; one hour (hour.mt) would take seven.
+until 1081s
+expect PB0 toggles 1
+expect PB0 low at 1080000512cycles
+expect PB0 high at 1080000612cycles
+expect stop until

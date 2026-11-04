@@ -1,0 +1,34 @@
+00000000 <(vectors)>:
+
+00000000 <__init>:
+   0:	11 24       	eor	r1, r1
+
+00000002 <main>:
+; frame 0: 0 pushed, 0 locals (0 spilled), 0 return address
+; loop 0x0006..0x000a (bb1): trips unknown
+; loop 0x0006..0x001a (bb1): trips unknown
+; loop 0x001c..0x0022 (bb4): trips unknown
+; loop 0x0006..0x0022 (bb1): trips unknown
+; loop 0x000e..0x0012: 4999 trips
+; bb0
+   2:	b8 9a       	sbi	0x17, 0	; 23
+   4:	c2 9a       	sbi	0x18, 2	; 24
+; bb1
+   6:	b2 99       	sbic	0x16, 2	; 22
+   8:	fe cf       	rjmp	.-4      	;  0x6
+; bb2
+   a:	a7 e8       	ldi	r26, 0x87	; 135
+   c:	b3 e1       	ldi	r27, 0x13	; 19
+   e:	11 97       	sbiw	r26, 0x01	; 1
+  10:	f1 f7       	brne	.-4      	;  0xe
+  12:	00 c0       	rjmp	.+0      	;  0x14
+  14:	00 00       	nop
+  16:	b2 99       	sbic	0x16, 2	; 22
+  18:	f6 cf       	rjmp	.-20     	;  0x6
+; bb3
+  1a:	b0 9a       	sbi	0x16, 0	; 22
+; bb4
+  1c:	b2 9b       	sbis	0x16, 2	; 22
+  1e:	fe cf       	rjmp	.-4      	;  0x1c
+  20:	f2 cf       	rjmp	.-28     	;  0x6
+--- exit 0

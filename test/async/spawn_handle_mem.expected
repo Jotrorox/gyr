@@ -23,98 +23,82 @@ bb0:
   %16: &mut ram u8 = field %0, tag
   %17: u8 = load.ram %16
   %18: bool = eq %17, 1
-  cbr %18, bb1, bb10
+  cbr %18, bb1, bb6
 bb1:
   %1: &mut ram Option<u8> = addr $0
   %2: &mut ram Result<u8, Busy<worker>> = addr $1
   %20: &mut ram [worker.state; 1] = global @worker.slots
   %21: &mut ram worker.state = elem %20, 0
   %22: &mut ram u8 = field %21, tag
-  %23: u8 = load.ram %22
-  %24: u8 = and %23, 127
-  %25: bool = eq %24, 0
-  cbr %25, bb3, bb2
-bb2:
-  %26: bool = eq %24, 127
-  cbr %26, bb3, bb4
-bb3:
-  %27: &mut ram [worker.state; 1] = global @worker.slots
-  %28: &mut ram worker.state = elem %27, 0
-  %29: &mut ram u8 = field %28, tag
-  store.ram %29, 1
+  store.ram %22, 1
   set_tag %2, 0
-  %30: &mut ram u8 = payload %2, Ok.0
-  store.ram %30, 0
-  br bb5
-bb4:
-  set_tag %2, 1
-  br bb5
-bb5:
+  %23: &mut ram u8 = payload %2, Ok.0
+  store.ram %23, 0
   %3: u8 = get_tag.ram %2
   %4: bool = eq %3, 0
-  cbr %4, bb6, bb7
-bb6:
+  cbr %4, bb2, bb3
+bb2:
   set_tag %1, 1
   %5: &mut ram u8 = payload %1, Some.0
   %6: &mut ram u8 = payload %2, Ok.0
   %7: u8 = load.ram %6
   store.ram %5, %7
-  br bb8
-bb7:
+  br bb4
+bb3:
   %8: &mut ram Busy<worker> = payload %2, Err.0
   %9: &mut ram Busy<worker> = addr $2
   memcpy.ram %9, %8 : Busy<worker>
   set_tag %1, 0
-  br bb8
-bb8:
+  br bb4
+bb4:
   %10: u8 = get_tag.ram %1
   %11: bool = eq %10, 1
-  cbr %11, bb9, bb14
-bb9:
+  cbr %11, bb5, bb10
+bb5:
   %12: &mut ram u8 = payload %1, Some.0
   %14: u8 = load.ram %12
   %13: u8 = copy %14
-  br bb12
-bb10:
+  br bb8
+bb6:
   %19: bool = eq %17, 2
-  cbr %19, bb11, bb18
-bb11:
-  %38: &mut ram u8 = field %0, h
-  %39: u8 = load.ram %38
-  %13: u8 = copy %39
-  br bb12
-bb12:
-  %40: &mut ram [worker.state; 1] = global @worker.slots
-  %41: usize = cast %13
-  %42: &mut ram worker.state = elem %40, %41
-  %43: &mut ram u8 = field %42, tag
-  %44: u8 = load.ram %43
-  %45: u8 = and %44, 127
-  %46: bool = eq %45, 127
-  cbr %46, bb13, bb15
-bb13:
-  %32: &mut ram [worker.state; 1] = global @worker.slots
-  %33: usize = cast %13
-  %34: &mut ram worker.state = elem %32, %33
-  %36: &mut ram u8 = field %34, tag
-  store.ram %36, 0
-  br bb14
-bb14:
-  %37: &mut ram u8 = field %0, tag
-  store.ram %37, 127
+  cbr %19, bb7, bb14
+bb7:
+  %31: &mut ram u8 = field %0, h
+  %32: u8 = load.ram %31
+  %13: u8 = copy %32
+  br bb8
+bb8:
+  %33: &mut ram [worker.state; 1] = global @worker.slots
+  %34: usize = cast %13
+  %35: &mut ram worker.state = elem %33, %34
+  %36: &mut ram u8 = field %35, tag
+  %37: u8 = load.ram %36
+  %38: u8 = and %37, 127
+  %39: bool = eq %38, 127
+  cbr %39, bb9, bb11
+bb9:
+  %25: &mut ram [worker.state; 1] = global @worker.slots
+  %26: usize = cast %13
+  %27: &mut ram worker.state = elem %25, %26
+  %29: &mut ram u8 = field %27, tag
+  store.ram %29, 0
+  br bb10
+bb10:
+  %30: &mut ram u8 = field %0, tag
+  store.ram %30, 127
   ret true
-bb15:
-  %47: bool = eq %45, 0
-  cbr %47, bb16, bb17
-bb16:
+bb11:
+  %40: bool = eq %38, 0
+  cbr %40, bb12, bb13
+bb12:
   trap cancelled @18:17
-bb17:
-  %48: &mut ram u8 = field %0, h
-  store.ram %48, %13
-  %49: &mut ram u8 = field %0, tag
-  store.ram %49, 2
+bb13:
+  %41: &mut ram u8 = field %0, h
+  store.ram %41, %13
+  %42: &mut ram u8 = field %0, tag
+  store.ram %42, 2
   ret false
-bb18:
+bb14:
   ret true
 }
 

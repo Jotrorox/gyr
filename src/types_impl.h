@@ -43,6 +43,21 @@ struct type *t_named(int kind, struct decl *d, struct type **args, uint32_t n);
 struct type *t_wrap(int kind, struct type *a);   /* FUTURE, HANDLE, RANGE */
 struct type *t_opaque(const char *name, struct type **args, uint32_t n);
 struct type *t_unitq(const char *name);
+struct type *t_value(uint32_t v);                 /* TY_VALUE */
+struct type *t_generic_of(struct decl *d);        /* TY_GENERIC of a parameter */
+struct type *t_pool(struct type *elem, uint32_t n);  /* Pool(T, N) */
+int is_pool(const struct type *t);
+uint32_t pool_len_size(const struct type *t);     /* 1 or 2 */
+struct type *t_fixed(uint32_t i, uint32_t f);     /* q<I,F>, or NULL */
+/* The integer type of a value generic (<N: usize>), or NULL for a type
+ * parameter or anything else. */
+struct type *value_generic(const struct decl *d);
+struct type *type_arg(struct tc *c, struct node *x);
+/* Why t has no fixed-size byte image (to_bytes) or, with links, cannot be
+ * verified from bytes (from_bytes: every in-array link needs an array of
+ * its target around it), or NULL (docs/bytes.md §2). Messages may be
+ * written into buf. */
+const char *wire_why(struct type *t, int links, char *buf, size_t n);
 
 /* Type expressions and declarations. */
 struct type *ty_expr(struct tc *c, struct node *x);

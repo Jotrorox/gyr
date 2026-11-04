@@ -1,4 +1,4 @@
-// mote: ir --std ../../std --target attiny85 --verify
+// mote: ir --after async --std ../../std --target attiny85 --verify
 // Heartbeat + console on the micro executor (docs/async.md): async main
 // spawns two tasks, and each task is one poll function over its own
 // state. The waits are Atomic<bool> flags that the interrupts set (§9):

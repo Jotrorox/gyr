@@ -1,0 +1,13 @@
+# mote: sim pwm.hex
+# Timer0's PWM modes (docs/sim.md §8.3). Phase correct with top 0xff: the
+# timer starts with the out at cycle 13, counts 0 .. 255 .. 0 and sets TOV0
+# at bottom, 511 timer clocks later: 524, then every 510; the interrupt (up
+# to 1 cycle of latency in the wait loop, entry 4, rjmp 2, sbi 2) toggles
+# PB0 at 532. After four periods the program writes OCR0A = 49 and selects
+# fast PWM with top OCR0A: the write went to the buffer, so the first
+# period still uses the old top (0), runs to MAX and wraps; from then on
+# TOV0 comes every 50 cycles: 4 + 14 toggles by 3 ms.
+until 3ms
+expect PB0 low at 531cycles
+expect PB0 high at 532cycles
+expect PB0 toggles 18

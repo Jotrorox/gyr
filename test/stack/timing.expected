@@ -1,0 +1,16 @@
+cycles on the attiny85 at 1000000 Hz, from a function's first instruction to its return
+     best   worst  function
+        -       -  __init               does not return
+      689       -  main                 unbounded: calls twice, which is unbounded
+        7       7  straight             exact
+      130     130  counted              exact
+      232     232  nested               exact
+      120     120  summed               exact
+        9      16  pick                 data-dependent
+        8       9  bit                  data-dependent
+       22     317  times                data-dependent
+       39       -  twice                unbounded: calls spin, which is unbounded
+       10       -  spin                 unbounded: the loop at 0x01b8 (bb1) has no constant trip count
+       13     308  __mul2               data-dependent
+        4       4  __bad_interrupt      exact
+--- exit 0

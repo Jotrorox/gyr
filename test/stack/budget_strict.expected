@@ -1,0 +1,6 @@
+--- stderr
+budget_strict.mt:7:4: error: the isr tick (TIMER0_OVF) takes 24 cycles, over its budget of 20 cycles
+   7 | fn tick() { ticks.add(1) }
+     |    ^~~~
+1 error generated.
+--- exit 1

@@ -1,9 +1,10 @@
-// mote: ir --after mono
-// An instance whose size passes [build] mono_budget (12 here) is warned
-// about by name, at its function, and the build goes on: a warning is not
-// an error. Until the backend exists the size is the instance's count of
-// IR instructions. small<u8> stays under the budget; a plain function is
-// never measured, however large.
+// mote: size -v --target attiny85
+// An instance whose size passes [build] mono_budget (12 bytes here) is
+// warned about by name, at its function, and the build goes on: a warning
+// is not an error. The size is the instance's bytes from the AVR backend
+// (docs/passes.md §3, docs/avr.md §11). small<u8> stays under the budget;
+// a plain function is never measured, however large. -v shows the
+// backend's sizes of the instances (avr: sizes) and each function's frame.
 fn small<T: Int>(a: T) -> T { a }
 
 fn big<T: Int>(xs: &[T]) -> T {

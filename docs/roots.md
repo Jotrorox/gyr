@@ -53,7 +53,10 @@ generic parameter, a `Pool` until `std.collections` types it) are
 **unknown**: they may carry references or links.
 
 **Relative links** (`&<u8 in pool> T`, `&<u16> T`) are references like any
-other for root inference: a link is an interior reference rooted at the
+other for root inference (and reading an in-array link field gives the
+reference it stands for, typed so: `n.next` is a `?&Node`, docs/bytes.md
+§5; a pool link, which names its static pool in its type, is rooted at
+that static wherever it is read from, a local `Option` included): a link is an interior reference rooted at the
 pool its type names (for `&<u16> T`, the array that holds it), and
 `pool.push` returns one. What is special about a link is only this:
 
@@ -203,7 +206,7 @@ Built-in methods it does know:
 | `pool.free(link)` | truncation point of `pool` |
 | `pool.push(v)` | weak store; returns a link (no root) |
 | `a.len()`, `a.is_empty()`, `is_some`, ... | nothing |
-| `o.unwrap_or(v)`, `o.ok()`, `f.block()`, ... | union of receiver and arguments |
+| `o.unwrap_or(v)`, `o.unwrap()`, `r.expect(m)`, `o.ok()`, `f.block()`, ... | union of receiver and arguments |
 
 A method call auto-borrows its receiver when the parameter is a
 reference: `d.read()` for `fn read(d: &mut Driver)` passes the root of `d`.

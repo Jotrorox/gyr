@@ -1,0 +1,59 @@
+00000000 <(vectors)>:
+
+00000000 <__init>:
+   0:	11 24       	eor	r1, r1
+   2:	10 92 60 00 	sts	0x0060, r1	;  0x800060
+   6:	10 92 61 00 	sts	0x0061, r1	;  0x800061
+
+0000000a <exec.micro.run>:
+; frame 0: 0 pushed, 0 locals (0 spilled), 0 return address
+; loop 0x000e..0x0026 (bb1): trips unknown
+; loop 0x000e..0x002c (bb1): trips unknown
+; loop 0x000e..0x0038 (bb1): trips unknown
+; loop 0x000e..0x004e (bb1): trips unknown
+; loop 0x000e..0x0056 (bb1): trips unknown
+; bb0
+   a:	a0 e3       	ldi	r26, 0x30	; 48
+   c:	a5 bf       	out	0x35, r26	; 53
+; bb1
+   e:	f8 94       	cli
+  10:	82 b3       	in	r24, 0x12	; 18
+  12:	12 ba       	out	0x12, r1	; 18
+  14:	83 bb       	out	0x13, r24	; 19
+  16:	81 11       	cpse	r24, r1
+; bb2
+  18:	11 ba       	out	0x11, r1	; 17
+; bb3
+  1a:	81 b3       	in	r24, 0x11	; 17
+  1c:	81 30       	cpi	r24, 0x01	; 1
+  1e:	19 f4       	brne	.+6      	;  0x26
+; bb4
+  20:	78 94       	sei
+  22:	88 95       	sleep
+  24:	f4 cf       	rjmp	.-24     	;  0xe
+; bb5
+  26:	78 94       	sei
+  28:	88 99       	sbic	0x11, 0	; 17
+  2a:	f1 cf       	rjmp	.-30     	;  0xe
+; bb6
+  2c:	88 9a       	sbi	0x11, 0	; 17
+  2e:	60 91 61 00 	lds	r22, 0x0061	;  0x800061
+  32:	62 30       	cpi	r22, 0x02	; 2
+  34:	08 f0       	brcs	.+2      	;  0x38
+; bb7
+  36:	59 f7       	brne	.-42     	;  0xe
+; bb8
+  38:	40 91 60 00 	lds	r20, 0x0060	;  0x800060
+  3c:	44 23       	and	r20, r20
+  3e:	39 f0       	breq	.+14     	;  0x4e
+; bb9
+  40:	10 92 60 00 	sts	0x0060, r1	;  0x800060
+  44:	af e7       	ldi	r26, 0x7F	; 127
+  46:	a0 93 61 00 	sts	0x0061, r26	;  0x800061
+  4a:	90 9a       	sbi	0x12, 0	; 18
+  4c:	e0 cf       	rjmp	.-64     	;  0xe
+; bb10
+  4e:	a2 e0       	ldi	r26, 0x02	; 2
+  50:	a0 93 61 00 	sts	0x0061, r26	;  0x800061
+  54:	dc cf       	rjmp	.-72     	;  0xe
+--- exit 0

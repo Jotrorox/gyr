@@ -1,0 +1,6 @@
+# mote: sim loops.mt
+# sum (0x0060) and fletcher (0x0061) of DATA, worked out outside the
+# compiler: 0x09 and 0x9a; the set bits of 0xa5: 4; the l's of the
+# string: 3.
+expect stop break
+expect mem 0x0060 0x09 0x9a 4 3

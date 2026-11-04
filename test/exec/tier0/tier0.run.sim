@@ -1,0 +1,14 @@
+# mote: sim tier0.mt
+# doc.pdf's Tier 0 example in the simulator: the part sleeps in
+# power-down; pressing the button (PB2 low at 50 ms, bouncing up at 52 ms
+# and down again at 55 ms) wakes it through PCINT0, the 20 ms delay waits
+# the bounce out and the pin reads low, so the LED on PB0 toggles once;
+# the release at 200 ms wakes it too, but the level test finds the pin
+# high and leaves the LED alone.
+until 400ms
+at 50ms: PB2 low
+at 52ms: PB2 high
+at 55ms: PB2 low
+at 200ms: PB2 high
+expect PB0 toggles 1
+expect stop sleep

@@ -1,0 +1,22 @@
+# mote: sim timeout.mt
+# timeout.mt's select of btn.edge() and timer.after(2.s()): the press at
+# 100 ms wins (PB0), then no change comes for 2 s and the timer wins
+# (PB1).
+#
+# When (1 cycle = 1 us at 1 MHz; tick k at T(k) = 16384k, as in
+# accept.run.sim): the press at 100 000 lies between T(6) = 98 304 and
+# T(7) = 114 688; PB0 toggles in that round, within 100 cycles. The next
+# select starts in the same round, and its timer counts 2 s / 16.384 ms +
+# 1 = 123 ticks from there: ticks 7 to 129, so PB1 toggles in the round of
+# T(129) = 2 113 536, within 200 cycles (the round polls main's select,
+# whose edge arm is pending before its timer arm counts down to 0; the
+# path is the listing's, 164 cycles). The select after it is still
+# waiting at 3 s (its timer ends at T(252)).
+until 3s
+at 100ms: PB2 low
+expect PB0 toggles 1
+expect PB0 low at 100000cycles
+expect PB0 high at 100100cycles
+expect PB1 toggles 1
+expect PB1 low at 2113536cycles
+expect PB1 high at 2113736cycles

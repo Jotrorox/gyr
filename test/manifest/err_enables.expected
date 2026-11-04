@@ -1,0 +1,18 @@
+--- stderr
+err_enables.mt:30:11: error: ENABLES: register GIMSK has no field 'int1' (for vector INT0)
+  30 | pub const ENABLES: [Enable; 4] = [
+     |           ^~~~~~~
+err_enables.mt:30:11: error: ENABLES: 'TIMSK0' is no register of tiny (for vector TIMER0_OVF)
+  30 | pub const ENABLES: [Enable; 4] = [
+     |           ^~~~~~~
+err_enables.mt:30:11: error: ENABLES names 'NOPE', which is not in VECTORS
+  30 | pub const ENABLES: [Enable; 4] = [
+     |           ^~~~~~~
+err_enables.mt:30:11: error: ENABLES names the reset vector, which nothing enables
+  30 | pub const ENABLES: [Enable; 4] = [
+     |           ^~~~~~~
+err_enables.mt:30:11: error: ENABLES does not say which field enables vector 3, WDT
+  30 | pub const ENABLES: [Enable; 4] = [
+     |           ^~~~~~~
+5 errors generated.
+--- exit 1

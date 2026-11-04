@@ -1,0 +1,6 @@
+--- stderr
+err_value_generic_type_param.mt:4:27: error: 'T' is a type parameter; an array length takes a value parameter, as in <N: usize>
+   4 | fn fill<T>(x: u8) -> [u8; T] { [x; 4] }
+     |                           ^
+1 error generated.
+--- exit 1

@@ -61,6 +61,8 @@ enum type_kind {
 	TY_TYPE,     /* a type as a comptime value */
 	TY_OPAQUE,   /* name: Atomic, Critical, Str; list: arguments */
 	TY_BITS,     /* node: the bits(...) { } node; a: base */
+	TY_VALUE,    /* len: a comptime integer as a generic argument (Buf<u8, 4>,
+		      * q<8,8>); only types mention it */
 };
 
 enum array_mode {
@@ -72,22 +74,30 @@ enum array_mode {
 };
 
 enum { REF_MUT = 1 };
+/* struct type.flags of a TY_REF: a link into a named pool (&<u8 in pool>
+ * T), decl the pool's; Phase 1 has no Pool, so no code for these
+ * (docs/bytes.md §5). */
+enum { REF_POOL = 1 };
 enum { FN_ASYNC = 1 };
-enum { INT_SIGNED = 1, INT_ENDIAN = 2, INT_VAR = 4 };  /* struct type.flags */
+/* struct type.flags of a TY_INT. INT_FIXED: q<I,F>, fixed point, signed,
+ * bits = I + F, len = F (docs/bytes.md §4). */
+enum { INT_SIGNED = 1, INT_ENDIAN = 2, INT_VAR = 4, INT_FIXED = 8 };
 
 struct type {
 	uint8_t kind;
 	uint8_t sub;
 	uint8_t flags;
 	uint16_t bits;         /* TY_INT, TY_FLOAT: width (varint: 0) */
-	uint32_t len;          /* TY_ARRAY: N for FIXED and CAP */
+	uint32_t len;          /* TY_ARRAY: N for FIXED and CAP; TY_VALUE: the value;
+				* a q<I,F>: F */
 	const char *name;      /* interned */
 	struct type *a, *b;
 	struct type **list;
 	uint32_t n;
 	struct decl *decl;     /* TY_STRUCT, TY_ENUM, TY_GENERIC; TY_ARRAY: a
 				* comptime parameter that sizes it */
-	struct node *node;     /* TY_BITS */
+	struct node *node;     /* TY_BITS; TY_ARRAY sized by a value generic: the
+				* length expression (interned by its structure) */
 	uint32_t *offs;        /* TY_TUPLE with a name: explicit field offsets, or NULL */
 	uint32_t hash;
 	/* Layout, filled by type_layout(). */
@@ -186,8 +196,10 @@ int is_or_else(const struct node *call);
 /* Does t hold an affine value at any depth? */
 int type_is_affine(const struct type *t);
 
-/* affine.c: checks one function body after types are known. */
-void affine_check_fn(struct node *fn);
+/* affine.c: checks one function body after types are known; async_main
+ * when fn is the program's async fn main (its once-run spawns, §6 of
+ * docs/async.md). */
+void affine_check_fn(struct node *fn, int async_main);
 
 /* affine.c, for async lowering (docs/async.md §7): runs the same dataflow
  * over a function that checked cleanly, printing nothing, and calls
@@ -199,5 +211,10 @@ void affine_check_fn(struct node *fn);
  * the caller keeps those whose instance type is affine. */
 void affine_suspensions(struct node *fn,
 			void (*at)(void *ctx, struct node *x, struct decl **d, int n), void *ctx);
+
+/* The unsigned integer of `bits` bits (8, 16, 32 or 64), or NULL: the
+ * representation of a unit quantity of that size (a / b of two of them,
+ * docs/exec.md §2). */
+struct type *t_uint_bits(uint32_t bits);
 
 #endif

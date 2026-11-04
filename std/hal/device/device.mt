@@ -61,3 +61,41 @@ pub struct ExtInt {
     pub sense: Sense,
     pub pins: [Pin],
 }
+
+// How an input pin is held when nothing drives it. A manifest names the
+// ones its part has (the ATtiny85: `pullup`), and `input(pullup)` takes
+// one (docs/exec.md §4).
+pub enum Pull { Floating, Up, Down }
+
+// What a pin interrupt is asked to detect. A manifest names the senses
+// as constants (`change`, `falling`, ...); which interrupt can detect
+// which is its INTERRUPTS table, and #[sense] checks a call against it
+// (docs/manifest.md §9).
+pub enum Edge { Low, Change, Falling, Rising }
+
+// A source that can wake the part: its vector's number in VECTORS. A
+// manifest names its wake sources after their vectors (`PCINT0`), for
+// power.sleep(mode, wake_on = [...]).
+pub struct Wake {
+    pub vector: u8,
+}
+
+// The field that turns on a vector's interrupt: the vector's name in
+// VECTORS, a register of the device and one of its fields. A manifest
+// lists, in ENABLES, the enable field of every vector but the reset
+// (docs/manifest.md §12); the backend checks that a program sets no
+// enable of a vector it does not bind (docs/avr.md §4).
+pub struct Enable {
+    pub vector: Str,
+    pub reg: Str,
+    pub field: Str,
+}
+
+// A sleep mode, by the name of its variant of the manifest's enum Mode,
+// and the sources that wake the part from it (the datasheet's table of
+// sleep modes). A manifest lists every mode in its SLEEP, and
+// power.sleep's wake_on is checked against it (docs/manifest.md §10).
+pub struct Sleep {
+    pub mode: Str,
+    pub wake_on: [Wake],
+}

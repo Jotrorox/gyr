@@ -691,6 +691,11 @@ static void expand_ranges(struct parser *p, struct vec *v)
 static int space_follows(struct parser *p)
 {
 	uint32_t i = (uint32_t)(tok(p) - p->t);
+	/* &Pool(Node, 16) is a type function's result, not a space before a
+	 * tuple type (&ram (u8, u16)): the '(' touches the name. */
+	if (p->t[i].kind == TOK_IDENT && p->t[i + 1].kind == TOK_LPAREN &&
+	    p->t[i].sp.end == p->t[i + 1].sp.start)
+		return 0;
 	return p->t[i].kind == TOK_IDENT && starts_type(p->t[i + 1].kind);
 }
 
@@ -948,6 +953,10 @@ static struct node *parse_param(struct parser *p)
 	x->nsp = name->sp;
 	if (accept(p, TOK_COLON)) {
 		x->a = parse_type(p);
+		/* A default value (docs/exec.md §2): pcint.enable(btn) leaves out
+		 * `edge = change`. */
+		if (!p->panic && accept(p, TOK_EQ))
+			x->b = parse_expr(p);
 	} else if (!p->panic && (at(p, TOK_COMMA) || at(p, TOK_RPAREN))) {
 		soft(p, name->sp, "parameter '%s' has no type; write '%s: T'", x->name, x->name);
 	} else {
@@ -2257,6 +2266,16 @@ static struct node *parse_use_tree(struct parser *p)
 	return x;
 }
 
+/* Does the item x carry the attribute named name? (#[intrinsic] items
+ * have no body, docs/exec.md §2.) */
+static int has_attr(const struct node *x, const char *name)
+{
+	for (uint32_t i = 0; x->attrs && i < x->attrs->n; i++)
+		if (x->attrs->list[i]->name && !strcmp(x->attrs->list[i]->name, name))
+			return 1;
+	return 0;
+}
+
 static struct node *parse_fn(struct parser *p, struct node *x, int in_trait)
 {
 	x->kind = N_FN;
@@ -2286,7 +2305,7 @@ static struct node *parse_fn(struct parser *p, struct node *x, int in_trait)
 	if (!p->panic && p->t[past_nl(p)].kind == TOK_LBRACE) {
 		p->pos = past_nl(p);
 		x->c = parse_block(p);
-	} else if (!p->panic && !in_trait && !(x->flags & NF_EXTERN)) {
+	} else if (!p->panic && !in_trait && !(x->flags & NF_EXTERN) && !has_attr(x, "intrinsic")) {
 		err_expected(p, "'{' and the function body");
 	}
 	return x;

@@ -1,0 +1,6 @@
+# [target] opt = "debug" turns pass inline off (docs/passes.md §9).
+[project]
+name = "inline-debug"
+
+[target]
+opt = "debug"

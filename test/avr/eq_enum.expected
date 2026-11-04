@@ -1,0 +1,14 @@
+flash 1954 of 8192 bytes, ram 6 of 512 bytes, stack 10 bytes from 0x025f
+   size  addr    function
+   1882  0x0026  main
+     38  0x0000  __init
+     30  0x0780  check
+      0  0x0000  (vectors)
+   size  addr    static
+      4  0x079e  (.data image) (flash)
+      2  0x0062  @w (ram .data)
+      1  0x0060  @a8 (ram .data)
+      1  0x0061  @b8 (ram .data)
+      1  0x0064  @checks (ram .bss)
+      1  0x0065  @fails (ram .bss)
+--- exit 0

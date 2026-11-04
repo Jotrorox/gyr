@@ -16,6 +16,6 @@ fn main() {
     let led = output(LED)
     let relay = blinker(PB1)
     let button = output(p = PB3)
-    // error@+1: pin PB0 is claimed twice
+    // error@+1: PB0 already claimed by `led`
     let again = output(PB0)
 }

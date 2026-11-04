@@ -1,0 +1,13 @@
+stack of main: 13 bytes
+      0  main            no frame
+      9  wide            5 stack arguments, 2 return address, 2 pushed
+      2  leaf            2 return address
+      2  __mul2          2 return address
+stack of __bad_interrupt (unused vectors): 2 bytes
+      2  __bad_interrupt 2 interrupt return address
+stack of isr TIMER0_OVF (vector 5): 19 bytes
+     17  tick            2 interrupt return address, 15 pushed
+      2  bump            2 return address
+worst case 32 bytes: main 13 + isr TIMER0_OVF 19 (one interrupt level)
+stack from 0x025f down to 0x023f; statics end at 0x0063, 476 bytes spare
+--- exit 0

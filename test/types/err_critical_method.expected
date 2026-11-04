@@ -1,0 +1,6 @@
+--- stderr
+err_critical_method.mt:8:14: error: Critical<u16> has no method 'frobnicate' (it has get and set)
+   8 |     loop { c.frobnicate(1, 2, 3) }
+     |              ^~~~~~~~~~
+1 error generated.
+--- exit 1

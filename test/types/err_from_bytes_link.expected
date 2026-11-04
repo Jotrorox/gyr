@@ -1,0 +1,6 @@
+--- stderr
+err_from_bytes_link.mt:10:5: error: from_bytes cannot verify Node: its link &<u16> Node has no array of Node around it to point into
+  10 |     bytes.from_bytes<Node>(b).is_ok()
+     |     ^~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

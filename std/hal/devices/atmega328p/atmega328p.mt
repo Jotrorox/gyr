@@ -8,7 +8,7 @@
 // extended I/O: only lds and sts reach them, which DEVICE.io states.
 // Fields are listed from bit 0 up; _ is reserved space, written as 0.
 
-use hal.device.{Arch, Device, ExtInt, Io, Memory, Pin, Sense}
+use hal.device.{Arch, Device, Edge, Enable, ExtInt, Io, Memory, Pin, Pull, Sense, Sleep, Wake}
 
 pub const DEVICE: Device = Device {
     name: "atmega328p",
@@ -110,6 +110,74 @@ pub const INTERRUPTS: [ExtInt; 5] = [
     },
 ]
 
+// The names a program uses for the facts above (docs/manifest.md §9), as
+// the ATtiny85's manifest gives them: what an input can be pulled to, the
+// senses of the pin interrupts, and the wake sources, after their vectors.
+pub const pullup: Pull = Pull.Up
+pub const low: Edge = Edge.Low
+pub const change: Edge = Edge.Change
+pub const falling: Edge = Edge.Falling
+pub const rising: Edge = Edge.Rising
+pub const INT0: Wake = Wake { vector: 1 }
+pub const INT1: Wake = Wake { vector: 2 }
+pub const PCINT0: Wake = Wake { vector: 3 }
+pub const PCINT1: Wake = Wake { vector: 4 }
+pub const PCINT2: Wake = Wake { vector: 5 }
+pub const WDT: Wake = Wake { vector: 6 }
+pub const TIMER2_COMPA: Wake = Wake { vector: 7 }
+pub const TIMER2_COMPB: Wake = Wake { vector: 8 }
+pub const TIMER2_OVF: Wake = Wake { vector: 9 }
+pub const TIMER1_CAPT: Wake = Wake { vector: 10 }
+pub const TIMER1_COMPA: Wake = Wake { vector: 11 }
+pub const TIMER1_COMPB: Wake = Wake { vector: 12 }
+pub const TIMER1_OVF: Wake = Wake { vector: 13 }
+pub const TIMER0_COMPA: Wake = Wake { vector: 14 }
+pub const TIMER0_COMPB: Wake = Wake { vector: 15 }
+pub const TIMER0_OVF: Wake = Wake { vector: 16 }
+pub const SPI_STC: Wake = Wake { vector: 17 }
+pub const USART_RX: Wake = Wake { vector: 18 }
+pub const USART_UDRE: Wake = Wake { vector: 19 }
+pub const USART_TX: Wake = Wake { vector: 20 }
+pub const ADC: Wake = Wake { vector: 21 }
+pub const EE_READY: Wake = Wake { vector: 22 }
+pub const ANALOG_COMP: Wake = Wake { vector: 23 }
+pub const TWI: Wake = Wake { vector: 24 }
+pub const SPM_READY: Wake = Wake { vector: 25 }
+
+// The sleep modes, by the value of SMCR.sm (datasheet 10.11.1).
+pub enum Mode { Idle = 0, AdcNoise = 1, PowerDown = 2, PowerSave = 3, Standby = 6, ExtendedStandby = 7 }
+
+// What wakes the part from each mode (datasheet 10.1, table 10-1): idle
+// any interrupt; ADC noise reduction INT0/INT1 (their low level only), the
+// pin changes, the TWI address match, Timer2 (on its asynchronous clock),
+// SPM and EEPROM ready, the ADC and the watchdog; power-down and standby
+// INT0/INT1 (low level), the pin changes, the TWI address match and the
+// watchdog; power-save and extended standby those and Timer2.
+pub const SLEEP: [Sleep; 6] = [
+    Sleep {
+        mode: "Idle",
+        wake_on: [INT0, INT1, PCINT0, PCINT1, PCINT2, WDT, TIMER2_COMPA, TIMER2_COMPB, TIMER2_OVF,
+                  TIMER1_CAPT, TIMER1_COMPA, TIMER1_COMPB, TIMER1_OVF, TIMER0_COMPA, TIMER0_COMPB,
+                  TIMER0_OVF, SPI_STC, USART_RX, USART_UDRE, USART_TX, ADC, EE_READY, ANALOG_COMP,
+                  TWI, SPM_READY],
+    },
+    Sleep {
+        mode: "AdcNoise",
+        wake_on: [INT0, INT1, PCINT0, PCINT1, PCINT2, WDT, TIMER2_COMPA, TIMER2_COMPB, TIMER2_OVF,
+                  ADC, EE_READY, TWI, SPM_READY],
+    },
+    Sleep { mode: "PowerDown", wake_on: [INT0, INT1, PCINT0, PCINT1, PCINT2, WDT, TWI] },
+    Sleep {
+        mode: "PowerSave",
+        wake_on: [INT0, INT1, PCINT0, PCINT1, PCINT2, WDT, TIMER2_COMPA, TIMER2_COMPB, TIMER2_OVF, TWI],
+    },
+    Sleep { mode: "Standby", wake_on: [INT0, INT1, PCINT0, PCINT1, PCINT2, WDT, TWI] },
+    Sleep {
+        mode: "ExtendedStandby",
+        wake_on: [INT0, INT1, PCINT0, PCINT1, PCINT2, WDT, TIMER2_COMPA, TIMER2_COMPB, TIMER2_OVF, TWI],
+    },
+]
+
 // ---- ports -------------------------------------------------------------------
 
 // Writing a 1 to a PINx bit toggles the PORTx bit (datasheet 13.2.2).
@@ -133,6 +201,15 @@ pub reg OCR0A @0x47 : u8
 pub reg OCR0B @0x48 : u8
 pub reg TIMSK0 @0x6E : bits(u8) { toie0: 1, ocie0a: 1, ocie0b: 1, _: 5 }
 pub reg TIFR0 @0x35 : bits(u8) { tov0: 1, ocf0a: 1, ocf0b: 1, _: 5 } access w1c
+
+// The tick (doc.pdf: an executor's hardware timer comes "from the
+// manifest"): Timer0 at clock / 64 with its overflow interrupt, as on the
+// ATtiny85. .block() on timer.after calls this before its loop
+// (docs/exec.md §3.3).
+pub fn tick_start() {
+    TCCR0B = 3                  // cs0: clock / 64
+    TIMSK0.toie0 = 1
+}
 
 // ---- timer/counter 1 (16-bit) ----------------------------------------------------
 
@@ -167,6 +244,11 @@ pub reg PCMSK2 @0x6D : bits(u8) { pcint16..pcint23: 1 }
 
 // sm: sleep mode (0 idle, 1 ADC noise reduction, 2 power-down,
 // 3 power-save, 6 standby, 7 extended standby).
+// Three bytes of I/O space with no function of their own (GPIOR0 within
+// sbi's reach); the micro executor's events live there (docs/exec.md §3).
+pub reg GPIOR0 @0x3E : bits(u8) { b0..b7: 1 }
+pub reg GPIOR1 @0x4A : bits(u8) { b0..b7: 1 }
+pub reg GPIOR2 @0x4B : bits(u8) { b0..b7: 1 }
 pub reg SMCR @0x53 : bits(u8) { se: 1, sm: 3, _: 4 }
 pub reg MCUCR @0x55 : bits(u8) { ivce: 1, ivsel: 1, _: 2, pud: 1, bodse: 1, bods: 1, _: 1 }
 // Reset flags, cleared by writing 0.
@@ -198,3 +280,44 @@ pub reg TWAR @0xBA : bits(u8) { twgce: 1, twa: 7 }
 pub reg TWDR @0xBB : u8
 // TWINT is a flag: writing 1 clears it and starts the next operation.
 pub reg TWCR @0xBC : bits(u8) { twie: 1, _: 1, twen: 1, twwc: 1, twsto: 1, twsta: 1, twea: 1, twint: 1 } access { twwc: ro, twint: w1c }
+
+// ---- what enables each interrupt ---------------------------------------------
+
+// The registers of the peripherals Phase 1 has no driver for, declared for
+// their interrupt enables (datasheet 18.11, 23.3.2, 24.9.2, 8.6.3, 27.9.1):
+// EEPE, ADSC and SPMEN clear themselves, the interrupt
+// flags (ACI, ADIF) are cleared by writing a one.
+pub reg TIMSK2 @0x70 : bits(u8) { toie2: 1, ocie2a: 1, ocie2b: 1, _: 5 }
+pub reg EECR @0x3F : bits(u8) { eere: 1, eepe: 1, eempe: 1, eerie: 1, eepm: 2, _: 2 }
+pub reg ACSR @0x50 : bits(u8) { acis: 2, acic: 1, acie: 1, aci: 1, aco: 1, acbg: 1, acd: 1 } access { aci: w1c, aco: ro }
+pub reg ADCSRA @0x7A : bits(u8) { adps: 3, adie: 1, adif: 1, adate: 1, adsc: 1, aden: 1 } access { adif: w1c }
+pub reg SPMCSR @0x57 : bits(u8) { spmen: 1, pgers: 1, pgwrt: 1, blbset: 1, rwwsre: 1, sigrd: 1, rwwsb: 1, spmie: 1 } access { rwwsb: ro }
+
+// The field that turns on each vector's interrupt (docs/manifest.md §12).
+pub const ENABLES: [Enable; 25] = [
+    Enable { vector: "INT0", reg: "EIMSK", field: "int0" },
+    Enable { vector: "INT1", reg: "EIMSK", field: "int1" },
+    Enable { vector: "PCINT0", reg: "PCICR", field: "pcie0" },
+    Enable { vector: "PCINT1", reg: "PCICR", field: "pcie1" },
+    Enable { vector: "PCINT2", reg: "PCICR", field: "pcie2" },
+    Enable { vector: "WDT", reg: "WDTCSR", field: "wdie" },
+    Enable { vector: "TIMER2_COMPA", reg: "TIMSK2", field: "ocie2a" },
+    Enable { vector: "TIMER2_COMPB", reg: "TIMSK2", field: "ocie2b" },
+    Enable { vector: "TIMER2_OVF", reg: "TIMSK2", field: "toie2" },
+    Enable { vector: "TIMER1_CAPT", reg: "TIMSK1", field: "icie1" },
+    Enable { vector: "TIMER1_COMPA", reg: "TIMSK1", field: "ocie1a" },
+    Enable { vector: "TIMER1_COMPB", reg: "TIMSK1", field: "ocie1b" },
+    Enable { vector: "TIMER1_OVF", reg: "TIMSK1", field: "toie1" },
+    Enable { vector: "TIMER0_COMPA", reg: "TIMSK0", field: "ocie0a" },
+    Enable { vector: "TIMER0_COMPB", reg: "TIMSK0", field: "ocie0b" },
+    Enable { vector: "TIMER0_OVF", reg: "TIMSK0", field: "toie0" },
+    Enable { vector: "SPI_STC", reg: "SPCR", field: "spie" },
+    Enable { vector: "USART_RX", reg: "UCSR0B", field: "rxcie0" },
+    Enable { vector: "USART_UDRE", reg: "UCSR0B", field: "udrie0" },
+    Enable { vector: "USART_TX", reg: "UCSR0B", field: "txcie0" },
+    Enable { vector: "ADC", reg: "ADCSRA", field: "adie" },
+    Enable { vector: "EE_READY", reg: "EECR", field: "eerie" },
+    Enable { vector: "ANALOG_COMP", reg: "ACSR", field: "acie" },
+    Enable { vector: "TWI", reg: "TWCR", field: "twie" },
+    Enable { vector: "SPM_READY", reg: "SPMCSR", field: "spmie" },
+]

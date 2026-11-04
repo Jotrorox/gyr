@@ -1,0 +1,4 @@
+--- stderr
+mote: error: sim: --until '12' is not a time (a number and ns, us, ms, s or cycles)
+1 error generated.
+--- exit 2

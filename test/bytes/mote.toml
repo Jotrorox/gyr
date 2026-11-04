@@ -1,0 +1,9 @@
+# test/bytes is about std.bytes (docs/bytes.md). A verifier from_bytes
+# makes for a struct with links, and put_varint with its u32 shifts, pass
+# the default monomorphisation budget of 256 bytes on the ATtiny85; the
+# warning is right, and not what these cases are about.
+[project]
+name = "bytes"
+
+[build]
+mono_budget = 512

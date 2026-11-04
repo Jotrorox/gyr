@@ -1,0 +1,10 @@
+# mote: sim idle.hex
+# Errors of `at TIME: mem ADDR VALUE...`, each at its line; nothing runs
+# (docs/sim.md §9.1).
+at 0us: mem             # // error@+0: at TIME: mem ADDR VALUE... (ADDR up to RAMEND 0x025f)
+at 0us: mem 0x0300 1    # // error@+0: at TIME: mem ADDR VALUE... (ADDR up to RAMEND 0x025f)
+at 0us: mem 0x0060      # // error@+0: at TIME: mem ADDR VALUE... (1 to 16 bytes, each up to 255, within the data space)
+at 0us: mem 0x0060 256  # // error@+0: at TIME: mem ADDR VALUE... (1 to 16 bytes, each up to 255, within the data space)
+at 0us: mem 0x025f 1 2  # // error@+0: at TIME: mem ADDR VALUE... (1 to 16 bytes, each up to 255, within the data space)
+at 0us: mem 0x0060 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 # // error@+0: at TIME: mem ADDR VALUE... (1 to 16 bytes, each up to 255, within the data space)
+at 1ms: mem 0x0031 0x5a

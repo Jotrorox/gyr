@@ -1,0 +1,13 @@
+# mote: sim bits.mt
+# The button (PB2, pulled up from cycle 5) is pressed at 10 ms and
+# released at 50 ms, bounces low for 5 ms at 60 ms (released before the
+# 20 ms debounce ends: no toggle) and is pressed again at 100 ms. The LED
+# (PB0) toggles once per real press, 20 ms of delay after the press is
+# seen plus the few cycles of the loop.
+at 10ms: PB2 low
+at 50ms: PB2 high
+at 60ms: PB2 low
+at 65ms: PB2 high
+at 100ms: PB2 low
+until 150ms
+expect PB0 toggles at 20011cycles 120008cycles

@@ -1,0 +1,6 @@
+--- stderr
+err_autoborrow_mut.mt:11:10: error: expected &mut Count, found Count
+  11 |     bump(c)
+     |          ^
+1 error generated.
+--- exit 1

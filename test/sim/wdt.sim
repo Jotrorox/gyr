@@ -1,0 +1,14 @@
+# mote: sim wdt.hex
+# A watchdog reset keeps the SRAM and sets MCUSR.WDRF (docs/sim.md §8.5,
+# §9.4). The out to WDTCR ends at 11 and the watchdog counts from its
+# start, 10: the 16 ms timeout (16000 cycles) comes at 16010, inside an
+# rjmp, so the reset is taken at the boundary 16011; the reset delay of
+# 14 + 64000 cycles follows, and the second boot finds MCUSR = PORF | WDRF
+# and the reason code 0xab 0xcd in the reserved bytes.
+until 200ms
+print mem 0x025e 2
+expect resets 1
+expect mem 0x0060 0x09
+expect mem 0x0061 0xab
+expect mem 0x025e 0xab 0xcd
+expect stop break

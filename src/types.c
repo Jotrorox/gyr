@@ -3,6 +3,7 @@
  * are in check.c, the affine dataflow pass in affine.c. */
 
 #include "types_impl.h"
+#include "lex.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -25,6 +26,60 @@ static uint32_t mix(uint32_t h, uintptr_t v)
 	return h * 0x01000193u;
 }
 
+/* A value generic's length expression ([u8; ..N + 3]) is part of an array
+ * type by its structure, so two spellings of one expression are one type.
+ * The recursion follows the expression, which the parser bounds. */
+static const struct node *len_strip(const struct node *x)
+{
+	while (x && x->kind == N_PAREN)
+		x = x->a;
+	return x;
+}
+
+static uint32_t len_hash(const struct node *x)
+{
+	x = len_strip(x);
+	if (!x)
+		return 0;
+	uint32_t h = mix(2166136261u, x->kind);
+	uint64_t v;
+	switch (x->kind) {
+	case N_INT:
+		return mix(h, int_literal(x, &v) == 0 ? (uint32_t)v : 0);
+	case N_IDENT: case N_MEMBER:
+		return mix(h, (uint32_t)(uintptr_t)x->decl);
+	case N_BINARY:
+		return mix(mix(mix(h, x->op), len_hash(x->a)), len_hash(x->b));
+	case N_UNARY:
+		return mix(mix(h, x->op), len_hash(x->a));
+	default:
+		return mix(h, (uint32_t)(uintptr_t)x);
+	}
+}
+
+static int len_eq(const struct node *a, const struct node *b)
+{
+	a = len_strip(a);
+	b = len_strip(b);
+	if (a == b)
+		return 1;
+	if (!a || !b || a->kind != b->kind)
+		return 0;
+	uint64_t u, v;
+	switch (a->kind) {
+	case N_INT:
+		return int_literal(a, &u) == 0 && int_literal(b, &v) == 0 && u == v;
+	case N_IDENT: case N_MEMBER:
+		return a->decl && a->decl == b->decl;
+	case N_BINARY:
+		return a->op == b->op && len_eq(a->a, b->a) && len_eq(a->b, b->b);
+	case N_UNARY:
+		return a->op == b->op && len_eq(a->a, b->a);
+	default:
+		return 0;
+	}
+}
+
 static uint32_t key_hash(const struct type *k)
 {
 	uint32_t h = 2166136261u;
@@ -37,7 +92,7 @@ static uint32_t key_hash(const struct type *k)
 	h = mix(h, (uintptr_t)k->a);
 	h = mix(h, (uintptr_t)k->b);
 	h = mix(h, (uintptr_t)k->decl);
-	h = mix(h, (uintptr_t)k->node);
+	h = mix(h, k->kind == TY_ARRAY ? len_hash(k->node) : (uintptr_t)k->node);
 	for (uint32_t i = 0; i < k->n; i++)
 		h = mix(h, (uintptr_t)k->list[i]);
 	for (uint32_t i = 0; k->offs && i < k->n; i++)
@@ -49,7 +104,9 @@ static int key_eq(const struct type *x, const struct type *k)
 {
 	if (x->kind != k->kind || x->sub != k->sub || x->flags != k->flags ||
 	    x->bits != k->bits || x->len != k->len || x->name != k->name || x->a != k->a ||
-	    x->b != k->b || x->decl != k->decl || x->node != k->node || x->n != k->n)
+	    x->b != k->b || x->decl != k->decl || x->n != k->n)
+		return 0;
+	if (x->kind == TY_ARRAY ? !len_eq(x->node, k->node) : x->node != k->node)
 		return 0;
 	for (uint32_t i = 0; i < k->n; i++)
 		if (x->list[i] != k->list[i])
@@ -132,7 +189,7 @@ static const struct {
 	{"i16le", 16, INT_ENDIAN | INT_SIGNED}, {"i16be", 16, INT_ENDIAN | INT_SIGNED},
 	{"i32le", 32, INT_ENDIAN | INT_SIGNED}, {"i32be", 32, INT_ENDIAN | INT_SIGNED},
 	{"i64le", 64, INT_ENDIAN | INT_SIGNED}, {"i64be", 64, INT_ENDIAN | INT_SIGNED},
-	{"varint", 0, INT_VAR},
+	{"varint", 32, INT_VAR},  /* its value; inline in a record it is LEB128 */
 };
 
 static intern_table *names;  /* the program's, for interning type names */
@@ -148,6 +205,13 @@ static struct type *t_int_named(const char *name)
 		}
 	}
 	return NULL;
+}
+
+/* The unsigned integer of `bits` bits (8, 16, 32, 64), or NULL. */
+struct type *t_uint_bits(uint32_t bits)
+{
+	return bits == 8 ? t_int_named("u8") : bits == 16 ? t_int_named("u16")
+		: bits == 32 ? t_int_named("u32") : bits == 64 ? t_int_named("u64") : NULL;
 }
 
 static void init_types(struct program *p)
@@ -174,6 +238,50 @@ struct type *t_ref(struct type *target, int mut, const char *space, struct type 
 {
 	struct type k = {.kind = TY_REF, .a = target, .sub = (uint8_t)(mut ? REF_MUT : 0),
 			 .name = space, .b = link};
+	return type_intern(&k);
+}
+
+/* Pool(T, N) (docs/bytes.md §5.1): an opaque type over T and the value N. */
+struct type *t_pool(struct type *elem, uint32_t n)
+{
+	struct type *args[2] = {elem, t_value(n)};
+	return t_opaque("Pool", args, 2);
+}
+
+int is_pool(const struct type *t)
+{
+	return t && t->kind == TY_OPAQUE && t->n == 2 && t->name && !strcmp(t->name, "Pool");
+}
+
+/* The bytes of a pool's length: 1 up to 255 slots, else 2. */
+uint32_t pool_len_size(const struct type *t)
+{
+	return t->list[1]->len > 0xff ? 2 : 1;
+}
+
+struct type *t_generic_of(struct decl *d)
+{
+	struct type k = {.kind = TY_GENERIC, .decl = d};
+	return type_intern(&k);
+}
+
+struct type *t_value(uint32_t v)
+{
+	struct type k = {.kind = TY_VALUE, .len = v};
+	return type_intern(&k);
+}
+
+/* q<I,F>: I + F bits, signed; NULL unless I >= 1 and I + F is 8, 16, 32
+ * or 64. */
+struct type *t_fixed(uint32_t i, uint32_t f)
+{
+	uint32_t bits = i + f;
+	if (i < 1 || f > 64 || (bits != 8 && bits != 16 && bits != 32 && bits != 64))
+		return NULL;
+	char name[32];
+	snprintf(name, sizeof name, "q<%u,%u>", i, f);
+	struct type k = {.kind = TY_INT, .bits = (uint16_t)bits, .len = f,
+			 .flags = INT_SIGNED | INT_FIXED, .name = intern_cstr(names, name)};
 	return type_intern(&k);
 }
 
@@ -288,6 +396,51 @@ static void put(struct sbuf *b, const char *s)
 
 static void put_type(struct sbuf *b, const struct type *t);
 
+/* A length expression as written (len_hash's kinds). */
+static void put_len(struct sbuf *b, const struct node *x)
+{
+	char num[32];
+	uint64_t v;
+	if (!x) {
+		put(b, "?");
+		return;
+	}
+	switch (x->kind) {
+	case N_PAREN:
+		put(b, "(");
+		put_len(b, x->a);
+		put(b, ")");
+		return;
+	case N_INT:
+		snprintf(num, sizeof num, "%llu",
+			 (unsigned long long)(int_literal(x, &v) == 0 ? v : 0));
+		put(b, num);
+		return;
+	case N_IDENT:
+		put(b, x->name ? x->name : "?");
+		return;
+	case N_MEMBER:
+		put_len(b, x->a);
+		put(b, ".");
+		put(b, x->name ? x->name : "?");
+		return;
+	case N_BINARY:
+		put_len(b, x->a);
+		put(b, " ");
+		put(b, tok_spelling(x->op));
+		put(b, " ");
+		put_len(b, x->b);
+		return;
+	case N_UNARY:
+		put(b, tok_spelling(x->op));
+		put_len(b, x->a);
+		return;
+	default:
+		put(b, "?");
+		return;
+	}
+}
+
 static void put_list(struct sbuf *b, struct type **l, uint32_t n)
 {
 	for (uint32_t i = 0; i < n; i++) {
@@ -310,6 +463,10 @@ static void put_type(struct sbuf *b, const struct type *t)
 	case TY_NEVER: put(b, "never"); return;
 	case TY_BOOL: put(b, "bool"); return;
 	case TY_INTLIT: put(b, "integer literal"); return;
+	case TY_VALUE:
+		snprintf(num, sizeof num, "%u", t->len);
+		put(b, num);
+		return;
 	case TY_TYPE: put(b, "type"); return;
 	case TY_INT: case TY_FLOAT: case TY_UNITQ:
 		put(b, t->name);
@@ -325,7 +482,9 @@ static void put_type(struct sbuf *b, const struct type *t)
 		default: break;
 		}
 		if (t->sub == ARR_FIXED || t->sub == ARR_CAP) {
-			if (t->decl) {
+			if (t->node) {
+				put_len(b, t->node);
+			} else if (t->decl) {
 				put(b, t->decl->name);
 			} else {
 				snprintf(num, sizeof num, "%u", t->len);
@@ -338,6 +497,10 @@ static void put_type(struct sbuf *b, const struct type *t)
 		if (t->b) {
 			put(b, "&<");
 			put_type(b, t->b);
+			if (t->flags & REF_POOL) {
+				put(b, " in ");
+				put(b, t->decl ? t->decl->name : "?");
+			}
 			put(b, "> ");
 		} else {
 			put(b, "&");
@@ -389,6 +552,12 @@ static void put_type(struct sbuf *b, const struct type *t)
 		}
 		return;
 	case TY_STRUCT: case TY_ENUM: case TY_OPAQUE:
+		if (is_pool(t)) {  /* doc.pdf's spelling: Pool(Node, 64) */
+			put(b, "Pool(");
+			put_list(b, t->list, t->n);
+			put(b, ")");
+			return;
+		}
 		put(b, t->name);
 		if (t->n) {
 			put(b, "<");
@@ -469,6 +638,17 @@ int is_int(const struct type *t)
 	return t && (t->kind == TY_INT || t->kind == TY_INTLIT);
 }
 
+struct type *value_generic(const struct decl *d)
+{
+	if (!d || d->kind != DK_GENERIC || !d->node)
+		return NULL;
+	struct node *b = d->node->a;
+	if (!b || b->kind != N_IDENT || !b->decl || b->decl->kind != DK_BUILTIN)
+		return NULL;
+	struct type *t = t_int_named(b->name);
+	return t && !(t->flags & (INT_ENDIAN | INT_VAR)) ? t : NULL;
+}
+
 int has_int_bound(const struct type *t)
 {
 	if (!t || t->kind != TY_GENERIC || !t->decl->node)
@@ -543,6 +723,11 @@ int int_fits(const struct type *t, int64_t v, int neg)
 	if (t->kind != TY_INT || (t->flags & INT_VAR))
 		return 1;
 	unsigned bits = t->bits;
+	if (t->flags & INT_FIXED) {  /* q<I,F>: the value's integer part */
+		bits -= t->len;
+		if (bits >= 64)
+			return 1;
+	}
 	if (t->flags & INT_SIGNED) {
 		if (bits >= 64)
 			return 1;
@@ -689,8 +874,28 @@ static struct type *type_name(struct tc *c, struct node *x, struct type **args, 
 				return t_result(args[0], args[1]);
 			if (!strcmp(s, "Handle") && n == 1)
 				return t_wrap(TY_HANDLE, args[0]);
-			if ((!strcmp(s, "Atomic") || !strcmp(s, "Critical")) && n == 1)
+			if ((!strcmp(s, "Atomic") || !strcmp(s, "Critical")) && n == 1) {
+				/* What the AVR moves with interrupts masked, a register's
+				 * worth (docs/exec.md §12). */
+				int k = args[0]->kind;
+				if (k != TY_INT && k != TY_BOOL && k != TY_UNITQ && k != TY_BITS &&
+				    k != TY_ERROR && k != TY_GENERIC) {
+					error_at(x->sp, "%s<T> holds an integer, a bool, a unit quantity or a "
+						 "bits value in Phase 1, not %s", s, tys(args[0]));
+					return t_error;
+				}
 				return t_opaque(s, args, n);
+			}
+			if (!strcmp(s, "q") && n == 2) {  /* fixed point (docs/bytes.md §4) */
+				struct type *q = args[0]->kind == TY_VALUE && args[1]->kind == TY_VALUE
+					? t_fixed(args[0]->len, args[1]->len) : NULL;
+				if (q)
+					return q;
+				if (args[0]->kind != TY_ERROR && args[1]->kind != TY_ERROR)
+					error_at(x->sp, "q<I,F> takes two constants with I >= 1 and I + F "
+						 "of 8, 16, 32 or 64 bits");
+				return t_error;
+			}
 			error_at(x->sp, "'%s' does not take %u type argument%s", s, n, n == 1 ? "" : "s");
 			return t_error;
 		}
@@ -734,6 +939,16 @@ static struct type *array_type(struct tc *c, struct node *x)
 	int64_t v = 0;
 	struct decl *sym = NULL;
 	int r = const_int(c, x->b, &v, &sym);
+	if (r == 1 && sym && sym->kind == DK_GENERIC) {
+		if (!value_generic(sym)) {
+			error_at(x->b->sp, "'%s' is a type parameter; an array length takes a value "
+				 "parameter, as in <N: usize>", sym->name);
+			return t_error;
+		}
+		struct type k = {.kind = TY_ARRAY, .a = elem, .sub = (uint8_t)mode, .decl = sym,
+				 .node = x->b};
+		return type_intern(&k);
+	}
 	if (r == 1)
 		return t_array(elem, mode, 0, sym);
 	if (r != 0) {
@@ -745,6 +960,38 @@ static struct type *array_type(struct tc *c, struct node *x)
 		return t_error;
 	}
 	return t_array(elem, mode, (uint32_t)v, NULL);
+}
+
+/* A generic argument: a type, or a constant (Buf<u8, 4>, q<8,8>, a value
+ * parameter N of the enclosing generic). */
+struct type *type_arg(struct tc *c, struct node *x)
+{
+	int64_t v;
+	struct decl *sym = NULL;
+	struct node *u = x;
+	while (u && u->kind == N_PAREN)
+		u = u->a;
+	if (u && (u->kind == N_INT || u->kind == N_BINARY || u->kind == N_UNARY ||
+		  ((u->kind == N_IDENT || u->kind == N_MEMBER) && u->decl &&
+		   (u->decl->kind == DK_CONST || value_generic(u->decl))))) {
+		int r = const_int(c, u, &v, &sym);
+		if (r == 0) {
+			if (v < 0 || v > 0xffffff) {
+				error_at(x->sp, "generic argument %lld is out of range", (long long)v);
+				return x->ty = t_error;
+			}
+			return x->ty = t_value((uint32_t)v);
+		}
+		if (r == 1 && sym && value_generic(sym) && (u->kind == N_IDENT)) {
+			struct type k = {.kind = TY_GENERIC, .decl = sym};
+			return x->ty = type_intern(&k);
+		}
+		if (u->kind != N_IDENT && u->kind != N_MEMBER) {
+			error_at(x->sp, "a generic argument must be a type or a constant");
+			return x->ty = t_error;
+		}
+	}
+	return ty_expr(c, x);
 }
 
 struct type *ty_expr(struct tc *c, struct node *x)
@@ -760,12 +1007,30 @@ struct type *ty_expr(struct tc *c, struct node *x)
 		struct type *args[16];
 		uint32_t n = x->n < 16 ? x->n : 16;
 		for (uint32_t i = 0; i < n; i++)
-			args[i] = ty_expr(c, x->list[i]);
+			args[i] = type_arg(c, x->list[i]);
 		t = type_name(c, x->a, args, n);
 		break;
 	}
-	case N_CALL:  /* a type function, Pool(Node, 64): evaluated at comptime */
+	case N_CALL:  /* a type function: evaluated at comptime; Pool(Node, 64) is built in */
 		t = t_error;
+		if (x->a && x->a->decl && x->a->decl->kind == DK_BUILTIN &&
+		    !strcmp(x->a->decl->name, "Pool")) {
+			struct type *args[3] = {0};
+			uint32_t n = x->n < 3 ? x->n : 3;
+			for (uint32_t i = 0; i < n; i++)
+				args[i] = type_arg(c, x->list[i]);
+			if (x->n != 2 || args[1]->kind != TY_VALUE || args[0]->kind == TY_VALUE ||
+			    args[1]->len == 0 || args[1]->len > 0xffff) {
+				if (x->n == 3)
+					error_at(x->sp, "Pool(T, N, gen) is not in Phase 1: its generation "
+						 "bytes are not; write Pool(T, N)");
+				else if (!(n > 1 && args[1]->kind == TY_ERROR))
+					error_at(x->sp, "Pool takes a type and a number of slots from 1 to "
+						 "65535, as in Pool(Node, 64)");
+			} else {
+				t = t_pool(args[0], args[1]->len);
+			}
+		}
 		break;
 	case N_TY_ARRAY:
 		t = array_type(c, x);
@@ -786,6 +1051,12 @@ struct type *ty_expr(struct tc *c, struct node *x)
 			error_at(x->c->sp, "a relative link is stored as an unsigned integer, not %s",
 				 tys(link));
 		t = t_ref(target, x->flags & NF_MUT, space, link);
+		if (link && x->d) {  /* &<u8 in pool> T: a slot number in that pool */
+			struct type k = *t;
+			k.flags = REF_POOL;
+			k.decl = x->d->decl;
+			t = type_intern(&k);
+		}
 		if (x->flags & NF_OPT)
 			t = t_option(t);
 		break;
@@ -835,11 +1106,118 @@ struct type *ty_expr(struct tc *c, struct node *x)
 
 /* ---- generics ------------------------------------------------------------ */
 
+/* The value of a length expression under the bindings, or -1. */
+static int len_eval(const struct node *x, const struct node *gens, struct type **args,
+		    uint32_t n, int64_t *v)
+{
+	x = len_strip(x);
+	if (!x)
+		return -1;
+	int64_t a, b;
+	uint64_t u;
+	switch (x->kind) {
+	case N_INT:
+		if (int_literal(x, &u) != 0 || u > INT64_MAX)
+			return -1;
+		*v = (int64_t)u;
+		return 0;
+	case N_IDENT: case N_MEMBER:
+		if (x->decl && x->decl->kind == DK_GENERIC) {
+			for (uint32_t i = 0; i < gens->n && i < n; i++)
+				if (gens->list[i]->decl == x->decl && args[i] &&
+				    args[i]->kind == TY_VALUE) {
+					*v = args[i]->len;
+					return 0;
+				}
+			return -1;
+		}
+		return const_int(NULL, (struct node *)x, v, NULL) == 0 ? 0 : -1;
+	case N_UNARY:
+		if (x->op != TOK_MINUS || len_eval(x->a, gens, args, n, &a) != 0)
+			return -1;
+		*v = -a;
+		return 0;
+	case N_BINARY:
+		if (len_eval(x->a, gens, args, n, &a) != 0 || len_eval(x->b, gens, args, n, &b) != 0)
+			return -1;
+		switch (x->op) {
+		case TOK_PLUS: case TOK_PLUS_WRAP: *v = a + b; return 0;
+		case TOK_MINUS: case TOK_MINUS_WRAP: *v = a - b; return 0;
+		case TOK_STAR: case TOK_STAR_WRAP: *v = a * b; return 0;
+		case TOK_SLASH: if (!b) return -1; *v = a / b; return 0;
+		case TOK_PERCENT: if (!b) return -1; *v = a % b; return 0;
+		case TOK_SHL: *v = (int64_t)((uint64_t)a << (b & 63)); return 0;
+		case TOK_SHR: *v = a >> (b & 63); return 0;
+		default: return -1;
+		}
+	default:
+		return -1;
+	}
+}
+
+/* The length expression with each value generic that the bindings map to
+ * another value generic renamed (a struct's <N> inside a function's
+ * <M>: Buf<T, M>'s [T; ..N + 1] is [T; ..M + 1]); a copy in the types'
+ * arena when anything changes. *any: the first generic it still names. */
+static const struct node *len_rename(const struct node *x, const struct node *gens,
+				     struct type **args, uint32_t n, struct decl **any)
+{
+	x = len_strip(x);
+	if (!x)
+		return x;
+	switch (x->kind) {
+	case N_IDENT: case N_MEMBER:
+		if (!x->decl || x->decl->kind != DK_GENERIC)
+			return x;
+		for (uint32_t i = 0; i < gens->n && i < n; i++)
+			if (gens->list[i]->decl == x->decl && args[i] &&
+			    args[i]->kind == TY_GENERIC) {
+				struct node *c = arena_alloc(&tab.a, sizeof *c);
+				*c = *x;
+				c->kind = N_IDENT;
+				c->decl = args[i]->decl;
+				c->name = args[i]->decl->name;
+				if (!*any)
+					*any = c->decl;
+				return c;
+			}
+		if (!*any)
+			*any = x->decl;
+		return x;
+	case N_UNARY: case N_BINARY: {
+		const struct node *a = len_rename(x->a, gens, args, n, any);
+		const struct node *b = x->kind == N_BINARY ? len_rename(x->b, gens, args, n, any) : NULL;
+		if (a == len_strip(x->a) && (x->kind == N_UNARY || b == len_strip(x->b)))
+			return x;
+		struct node *c = arena_alloc(&tab.a, sizeof *c);
+		*c = *x;
+		c->a = (struct node *)a;
+		c->b = (struct node *)b;
+		return c;
+	}
+	default:
+		return x;
+	}
+}
+
 struct type *subst(struct type *t, const struct node *gens, struct type **args, uint32_t n)
 {
 	if (!t || !gens || !n)
 		return t;
 	struct type k, *l[16];
+	if (t->kind == TY_ARRAY && t->node) {  /* sized by a value generic */
+		int64_t v;
+		struct type *e = subst(t->a, gens, args, n);
+		if (len_eval(t->node, gens, args, n, &v) == 0 && v >= 0 && v <= 0xffffff)
+			return t_array(e, t->sub, (uint32_t)v, NULL);
+		struct decl *any = NULL;
+		k = *t;
+		k.a = e;
+		k.node = (struct node *)len_rename(t->node, gens, args, n, &any);
+		if (any)
+			k.decl = any;
+		return type_intern(&k);
+	}
 	switch (t->kind) {
 	case TY_GENERIC:
 		for (uint32_t i = 0; i < gens->n && i < n; i++)
@@ -882,9 +1260,16 @@ static const char *layout_name(struct node *s)
 	return s && s->kind == N_STRUCT && s->b ? s->b->name : NULL;
 }
 
-/* Lays out fields in order. pack: alignment 1, no padding. offs gets each
- * field's offset, UINT32_MAX after a variable-size field. */
-static int lay_fields(struct type **ft, uint32_t n, int pack, uint32_t *offs,
+static int is_varint(const struct type *t)
+{
+	return t->kind == TY_INT && (t->flags & INT_VAR);
+}
+
+/* Lays out fields in order. pack: alignment 1, no padding. rec: a
+ * record (struct, variant), in which a varint is inline and variable
+ * width (type_layout). offs gets each field's offset, UINT32_MAX after a
+ * variable-size field. */
+static int lay_fields(struct type **ft, uint32_t n, int pack, int rec, uint32_t *offs,
 		      uint32_t *size, uint32_t *align, int *var)
 {
 	uint32_t off = 0, al = 1;
@@ -904,7 +1289,7 @@ static int lay_fields(struct type **ft, uint32_t n, int pack, uint32_t *offs,
 				offs[i] = off;
 			off += ft[i]->size;
 		}
-		if (ft[i]->varsize)
+		if (ft[i]->varsize || (rec && is_varint(ft[i])))
 			*var = 1;
 	}
 	*size = align_up(off, al);
@@ -968,10 +1353,13 @@ int type_layout(struct type *t)
 		size = 1;
 		break;
 	case TY_INT:
-		if (t->flags & INT_VAR)
-			var = 1;
-		else
-			size = align = t->bits / 8;
+		/* A varint is held as its value, a u32's range, in registers,
+		 * slots, tuples, Option and Result (4 bytes, align 1); inline in
+		 * a record (a struct or an array) it is its variable-width
+		 * coding, which makes the record variable-size (docs/bytes.md
+		 * §3). */
+		size = t->bits / 8;
+		align = t->flags & INT_VAR ? 1 : size;
 		break;
 	case TY_FLOAT:
 		size = align = t->bits / 8;
@@ -985,7 +1373,7 @@ int type_layout(struct type *t)
 		if ((rc = type_layout(t->a)) != 0)
 			break;
 		align = t->a->align;
-		if (t->a->varsize || t->decl) {
+		if (t->a->varsize || t->decl || is_varint(t->a)) {
 			var = 1;
 		} else if (t->sub == ARR_FIXED) {
 			size = align_up(t->a->size, t->a->align) * t->len;
@@ -1031,7 +1419,7 @@ int type_layout(struct type *t)
 		var = t->a->varsize || t->b->varsize;
 		break;
 	case TY_TUPLE:  /* a named one is a state struct: byte-aligned (types.h) */
-		rc = lay_fields(t->list, t->n, t->name != NULL, NULL, &size, &align, &var);
+		rc = lay_fields(t->list, t->n, t->name != NULL, 0, NULL, &size, &align, &var);
 		if (rc == 0 && t->offs) {
 			size = 0;
 			for (uint32_t i = 0; i < t->n; i++)
@@ -1043,7 +1431,7 @@ int type_layout(struct type *t)
 		const char *l = layout_name(struct_node(t));
 		int pack = l && (!strcmp(l, "wire") || !strcmp(l, "packed"));
 		uint32_t n = struct_fields(t, ft);
-		rc = lay_fields(ft, n, pack, NULL, &size, &align, &var);
+		rc = lay_fields(ft, n, pack, 1, NULL, &size, &align, &var);
 		break;
 	}
 	case TY_ENUM: {
@@ -1053,7 +1441,7 @@ int type_layout(struct type *t)
 			uint32_t s, a;
 			int v;
 			uint32_t n = variant_fields(t, e->list[i], ft);
-			rc = lay_fields(ft, n, 0, NULL, &s, &a, &v);
+			rc = lay_fields(ft, n, 0, 1, NULL, &s, &a, &v);
 			if (s > psize)
 				psize = s;
 			if (a > palign)
@@ -1065,7 +1453,12 @@ int type_layout(struct type *t)
 		break;
 	}
 	case TY_OPAQUE:
-		if (t->n) {
+		if (is_pool(t)) {  /* the N slots, then the length; alignment 1 */
+			if ((rc = type_layout(t->list[0])) == 0) {
+				size = t->list[0]->size * t->list[1]->len + pool_len_size(t);
+				var = t->list[0]->varsize;
+			}
+		} else if (t->n) {
 			if ((rc = type_layout(t->list[0])) == 0) {
 				size = t->list[0]->size;
 				align = t->list[0]->align;
@@ -1152,6 +1545,162 @@ static const char *wire_violation(struct type *t)
 	default:
 		return NULL;
 	}
+}
+
+/* ---- byte images (docs/bytes.md §2) ---------------------------------------- */
+
+struct wire_walk {
+	int links;                 /* from_bytes: links need an array of their target */
+	struct type *arrays[64];   /* element types of the arrays around, outermost first */
+	uint8_t pools[64];         /* which of them are Pools */
+	uint32_t narrays;
+	char *buf;
+	size_t n;
+};
+
+static const char *wire_walk(struct wire_walk *w, struct type *t, uint32_t depth)
+{
+	if (!t || depth > 64)
+		return NULL;
+	if (type_layout(t) != 0)
+		return "it has no size";
+	switch (t->kind) {
+	case TY_BOOL: case TY_UNITQ: case TY_BITS:
+		return NULL;
+	case TY_INT:
+		if (t->flags & INT_VAR) {
+			snprintf(w->buf, w->n, "a varint has no fixed size");
+			return w->buf;
+		}
+		if (t->name == t_usize->name || !strcmp(t->name, "isize")) {
+			snprintf(w->buf, w->n, "%s depends on the target", t->name);
+			return w->buf;
+		}
+		return NULL;
+	case TY_REF:
+		if (!t->b)
+			return "a plain reference is an address, not bytes";
+		if (t->flags & REF_POOL) {
+			if (!w->links)
+				return NULL;
+			for (uint32_t i = w->narrays; i-- > 0;)
+				if (w->arrays[i] == t->a && w->pools[i])
+					return NULL;
+			snprintf(w->buf, w->n, "its link %s has no Pool of %s around it to number slots "
+				 "in", tys(t), tys(t->a));
+			return w->buf;
+		}
+		if (t->b->bits > 16) {
+			snprintf(w->buf, w->n, "a link of %s is wider than Phase 1's u8 and u16 links",
+				 tys(t->b));
+			return w->buf;
+		}
+		if (w->links) {
+			for (uint32_t i = w->narrays; i-- > 0;)
+				if (w->arrays[i] == t->a && !w->pools[i])
+					return NULL;
+			snprintf(w->buf, w->n, "its link %s has no array of %s around it to point into",
+				 tys(t), tys(t->a));
+			return w->buf;
+		}
+		return NULL;
+	case TY_ARRAY: {
+		if (t->sub != ARR_FIXED && t->sub != ARR_CAP)
+			return "a variable-size array";
+		if (w->narrays >= 64)
+			return "arrays nest too deep";
+		w->pools[w->narrays] = 0;
+		w->arrays[w->narrays++] = t->a;
+		const char *r = wire_walk(w, t->a, depth + 1);
+		w->narrays--;
+		return r;
+	}
+	case TY_OPAQUE: {
+		if (!is_pool(t)) {
+			snprintf(w->buf, w->n, "%s has no byte image", tys(t));
+			return w->buf;
+		}
+		if (w->narrays >= 64)
+			return "arrays nest too deep";
+		w->pools[w->narrays] = 1;
+		w->arrays[w->narrays++] = t->list[0];
+		const char *r = wire_walk(w, t->list[0], depth + 1);
+		w->narrays--;
+		return r;
+	}
+	case TY_OPTION:
+		return wire_walk(w, t->a, depth + 1);
+	case TY_RESULT: {
+		const char *r = wire_walk(w, t->a, depth + 1);
+		return r ? r : wire_walk(w, t->b, depth + 1);
+	}
+	case TY_TUPLE:
+		for (uint32_t i = 0; i < t->n; i++) {
+			const char *r = wire_walk(w, t->list[i], depth + 1);
+			if (r)
+				return r;
+		}
+		return NULL;
+	case TY_STRUCT: {
+		const char *l = layout_name(struct_node(t));
+		struct type *ft[MAX_FIELDS];
+		uint32_t n = struct_fields(t, ft);
+		if (!l || strcmp(l, "wire")) {
+			/* Wire layout by construction (doc.pdf's tree Node): Mote's
+			 * layout puts every field where wire would, no padding. */
+			uint32_t o1[MAX_FIELDS], o2[MAX_FIELDS], s1, s2, a1, a2;
+			int v1, v2, same = !l;
+			if (same && (lay_fields(ft, n, 0, 1, o1, &s1, &a1, &v1) != 0 ||
+				     lay_fields(ft, n, 1, 1, o2, &s2, &a2, &v2) != 0 || s1 != s2))
+				same = 0;
+			for (uint32_t i = 0; same && i < n; i++)
+				same = o1[i] == o2[i];
+			if (!same) {
+				if (l)
+					snprintf(w->buf, w->n, "struct %s has layout %s, not wire",
+						 t->name, l);
+				else
+					snprintf(w->buf, w->n, "struct %s has padding; declare it wire",
+						 t->name);
+				return w->buf;
+			}
+		}
+		for (uint32_t i = 0; i < n; i++) {
+			const char *r = wire_walk(w, ft[i], depth + 1);
+			if (r)
+				return r;
+		}
+		return NULL;
+	}
+	case TY_ENUM: {
+		struct node *e = struct_node(t);
+		struct type *ft[MAX_FIELDS];
+		for (uint32_t k = 0; e && k < e->n; k++) {
+			uint32_t n = variant_fields(t, e->list[k], ft);
+			for (uint32_t i = 0; i < n; i++) {
+				const char *r = wire_walk(w, ft[i], depth + 1);
+				if (r)
+					return r;
+			}
+		}
+		return NULL;
+	}
+	default:
+		snprintf(w->buf, w->n, "%s has no byte image", tys(t));
+		return w->buf;
+	}
+}
+
+const char *wire_why(struct type *t, int links, char *buf, size_t n)
+{
+	struct wire_walk w = {.links = links, .buf = buf, .n = n};
+	if (t && (t->kind == TY_ERROR || t->kind == TY_GENERIC))
+		return NULL;
+	if (t && t->varsize && type_layout(t) == 0) {
+		snprintf(buf, n, "%s has no fixed size", tys(t));
+		return buf;
+	}
+	return wire_walk(&w, t, 0);
 }
 
 static void field_rules(struct tc *c, struct node *owner, struct node *f, const char *layout)
@@ -1492,10 +2041,45 @@ static void stage_sigs(struct tc *c, struct node *x)
 
 /* ---- stage 3: bodies ----------------------------------------------------- */
 
+static int has_attr_kind(const struct node *x, int kind)
+{
+	for (uint32_t i = 0; x->attrs && i < x->attrs->n; i++)
+		if (x->attrs->list[i]->op == kind + 1)
+			return 1;
+	return 0;
+}
+
+/* A parameter's default is checked against its type, as an argument
+ * would be (docs/exec.md §2). */
+static void check_defaults(struct tc *c, struct node *x)
+{
+	struct type *ft = x->decl ? decl_type(c, x->decl) : x->ty;
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct node *prm = x->list[i];
+		if (prm->kind != N_PARAM || !prm->b || prm->b->ty)   /* a call checked it first */
+			continue;
+		c->fn = NULL;
+		c->ret = NULL;
+		c->is_async = 0;
+		check_init(c, prm->b, ft && ft->kind == TY_FN && i < ft->n ? ft->list[i] : NULL);
+	}
+}
+
 static void stage_bodies(struct tc *c, struct node *x)
 {
 	switch (x->kind) {
 	case N_FN:
+		check_defaults(c, x);
+		if (has_attr_kind(x, ATTR_INTRINSIC)) {
+			/* A built-in of the standard library (docs/exec.md §2): its
+			 * calls lower to an IR intrinsic. */
+			if (x->c)
+				error_at(x->nsp, "#[intrinsic] fn %s has a body; a built-in has none",
+					 x->name);
+			else if (!c->mod->std)
+				error_at(x->nsp, "#[intrinsic] is for the standard library's built-ins; "
+					 "fn %s is not in it", x->name);
+		}
 		if (x->c)
 			check_fn_body(c, x);
 		break;
@@ -1544,7 +2128,7 @@ uint32_t type_fields(struct type *t, struct type **ft, uint32_t *offs, uint32_t 
 	} else {
 		return 0;
 	}
-	if (lay_fields(all, n, pack, o, &size, &align, &var) != 0)
+	if (lay_fields(all, n, pack, t->kind == TY_STRUCT, o, &size, &align, &var) != 0)
 		return 0;
 	if (t->kind == TY_TUPLE && t->offs)  /* a state struct's own offsets */
 		memcpy(o, t->offs, n * sizeof *o);
@@ -1569,7 +2153,7 @@ uint32_t type_variant(struct type *e, uint32_t k, int64_t *tag, uint32_t *tag_si
 		int var;
 		prev = variant_value(NULL, en->list[i], prev);
 		m = variant_fields(e, en->list[i], all);
-		lay_fields(all, m, 0, o, &s, &a, &var);
+		lay_fields(all, m, 0, 1, o, &s, &a, &var);
 		if (a > palign)
 			palign = a;
 		if (i == k) {
@@ -1610,7 +2194,7 @@ static void dump_item(FILE *out, struct node *x)
 		uint32_t n = struct_fields(t, ft), s, a;
 		int var;
 		int pack = l && (!strcmp(l, "wire") || !strcmp(l, "packed"));
-		lay_fields(ft, n, pack, offs, &s, &a, &var);
+		lay_fields(ft, n, pack, 1, offs, &s, &a, &var);
 		for (uint32_t i = 0; i < n; i++) {
 			if (offs[i] == UINT32_MAX)
 				fprintf(out, "    ?  %s: %s\n", x->list[i]->name, tys(ft[i]));
@@ -1624,7 +2208,7 @@ static void dump_item(FILE *out, struct node *x)
 			uint32_t n = variant_fields(t, v, ft), s, a;
 			int var;
 			prev = variant_value(NULL, v, prev);
-			lay_fields(ft, n, 0, NULL, &s, &a, &var);
+			lay_fields(ft, n, 0, 1, NULL, &s, &a, &var);
 			fprintf(out, "  %3lld  %s", (long long)prev, v->name);
 			if (n)
 				fprintf(out, var ? ": payload variable" : ": payload %u", s);

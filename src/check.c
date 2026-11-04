@@ -38,6 +38,9 @@ static int assignable(struct type *g, struct type *w)
 	}
 	switch (w->kind) {
 	case TY_REF:
+		/* A pool link is a reference into its pool's slot. */
+		if (!w->b && g->b && (g->flags & REF_POOL) && ty_match(w->a, g->a))
+			return 1;
 		if (w->b || g->b)
 			return 0;
 		if ((w->sub & REF_MUT) && !(g->sub & REF_MUT))
@@ -171,6 +174,19 @@ static void place_of(struct tc *c, struct node *x, struct place *pl)
 	}
 	if (x->kind == N_MEMBER || x->kind == N_INDEX) {
 		struct type *bt = x->a->ty;
+		if (bt && x->kind == N_INDEX && is_pool(strip_refs(bt))) {
+			/* A pool's slots are written through it, as an Atomic's
+			 * value is: doc.pdf's `static pool` takes push and &mut
+			 * pool[1]. Its space still counts. */
+			place_of(c, x->a, pl);
+			pl->ok = pl->mut = 1;
+			return;
+		}
+		if (bt && bt->kind == TY_REF && (bt->flags & REF_POOL)) {  /* through a pool link */
+			pl->ok = pl->mut = 1;
+			pl->space = sp_ram;
+			return;
+		}
 		if (bt && bt->kind == TY_REF) {
 			pl->ok = 1;
 			pl->via_ref = 1;
@@ -302,7 +318,11 @@ static struct type *ident(struct tc *c, struct node *x, struct type *want)
 			return t_error;
 		}
 		return t_type;
-	case DK_STRUCT: case DK_ENUM: case DK_TYPE: case DK_GENERIC:
+	case DK_GENERIC: {
+		struct type *vt = value_generic(d);  /* <N: usize>: a constant of the instance */
+		return vt ? vt : t_type;
+	}
+	case DK_STRUCT: case DK_ENUM: case DK_TYPE:
 		return t_type;
 	case DK_MODULE:
 		error_at(x->sp, "module '%s' is not a value", d->name);
@@ -313,6 +333,8 @@ static struct type *ident(struct tc *c, struct node *x, struct type *want)
 }
 
 /* ---- methods ------------------------------------------------------------- */
+
+#define MAX_ARGS 64
 
 static const struct {
 	const char *name, *unit;
@@ -408,6 +430,42 @@ static struct type *or_else(struct tc *c, struct node *x, struct type *rt, struc
 	return t_option(t->a);
 }
 
+/* v.to_bytes() on a wire value of fixed size: its bytes, [u8; size], a
+ * copy of the value as it is laid out (docs/bytes.md §2). */
+static struct type *to_bytes(struct tc *c, struct node *x, struct type *t)
+{
+	char buf[160];
+	argc_is(x, 0, "to_bytes");
+	const char *why = wire_why(t, 0, buf, sizeof buf);
+	if (why) {
+		error_at(x->a->nsp, "%s has no byte image for to_bytes: %s", tys(t), why);
+		return t_error;
+	}
+	if (t->kind == TY_ERROR || t->kind == TY_GENERIC || type_layout(t) != 0)
+		return t_error;
+	(void)c;
+	return t_array(t_u8, ARR_FIXED, t->size, NULL);
+}
+
+/* o.unwrap(), r.expect("why"): the payload of Some or Ok, else a trap
+ * (docs/bytes.md §2). expect's message is a string literal; a part drops
+ * it, comptime prints it. Both take the receiver by value. */
+static struct type *unwrap(struct tc *c, struct node *x, struct type *t)
+{
+	const char *m = x->a->name;
+	if (!argc_is(x, m[0] == 'u' ? 0 : 1, m)) {
+		args_loose(c, x);
+	} else if (m[0] == 'e') {
+		struct node *msg = x->list[0];
+		expr(c, msg, NULL);
+		if (msg->kind != N_STRING)
+			error_at(msg->sp, "expect takes the message as a string literal, as in "
+				 ".expect(\"ble init\")");
+	}
+	x->a->op = 1;
+	return t->a;
+}
+
 static struct type *method(struct tc *c, struct node *x, struct type *want)
 {
 	struct node *callee = x->a, *recv = callee->a;
@@ -455,6 +513,8 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 		args_loose(c, x);
 		return t_error;
 	case TY_OPTION:
+		if (!strcmp(m, "unwrap") || !strcmp(m, "expect"))
+			return unwrap(c, x, t);
 		if (!strcmp(m, "is_some") || !strcmp(m, "is_none")) {
 			argc_is(x, 0, m);
 			return t_bool;
@@ -468,6 +528,8 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 						   ? want->b : NULL));
 		break;
 	case TY_RESULT:
+		if (!strcmp(m, "unwrap") || !strcmp(m, "expect"))
+			return unwrap(c, x, t);
 		if (!strcmp(m, "is_ok") || !strcmp(m, "is_err")) {
 			argc_is(x, 0, m);
 			return t_bool;
@@ -522,9 +584,44 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 		}
 		if (!strcmp(m, "as_str") && argc_is(x, 0, m))
 			return t_opaque("Str", NULL, 0);
+		if (!strcmp(m, "to_bytes"))
+			return to_bytes(c, x, t);
 		args_loose(c, x);  /* iteration helpers come with std */
 		return t_error;
 	case TY_OPAQUE:
+		if (is_pool(t)) {
+			if (!strcmp(m, "to_bytes"))
+				return to_bytes(c, x, t);
+			if (!strcmp(m, "push") && argc_is(x, 1, m)) {
+				/* The link to the slot it filled names the pool: the
+				 * receiver is a static (docs/bytes.md §5.1). */
+				expect(c, x->list[0], t->list[0]);
+				struct node *r = recv;
+				while (r && r->kind == N_PAREN)
+					r = r->a;
+				struct decl *pd = r && (r->kind == N_IDENT || r->kind == N_MEMBER) ? r->decl
+					: NULL;
+				if (!pd || pd->kind != DK_STATIC) {
+					error_at(recv->sp, "push gives a link that names its pool, so the "
+						 "pool must be a static");
+					return t_error;
+				}
+				if (pd->node && pd->node->d && strcmp(pd->node->d->name, "ram")) {
+					error_at(recv->sp, "cannot push into a pool in %s; a Pool that "
+						 "grows lives in ram", pd->node->d->name);
+					return t_error;
+				}
+				struct type k = *t_ref(t->list[0], 0, NULL,
+						       t_uint_bits(pool_len_size(t) * 8));
+				k.flags = REF_POOL;
+				k.decl = pd;
+				return type_intern(&k);
+			}
+			error_at(callee->nsp, "%s has no method '%s' in Phase 1 (it has push, len, "
+				 "indexing and to_bytes)", tys(t), m);
+			args_loose(c, x);
+			return t_error;
+		}
 		if (t->n && !strcmp(t->name, "Atomic")) {
 			if (!strcmp(m, "load") && argc_is(x, 0, m))
 				return t->list[0];
@@ -542,14 +639,37 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 				expect(c, x->list[0], t->list[0]);
 				return t_unit;
 			}
-			break;
+			if (!strcmp(m, "swap") && argc_is(x, 1, m)) {  /* doc.pdf: changed.swap(false) */
+				expect(c, x->list[0], t->list[0]);
+				return t->list[0];
+			}
+			error_at(callee->nsp, "%s has no method '%s' (it has load, store, add, sub, swap "
+				 "and, on Atomic<bool>, wait)", tys(t), m);
+			args_loose(c, x);
+			return t_error;
 		}
+		if (t->n && !strcmp(t->name, "Critical")) {  /* docs/exec.md §12 */
+			if (!strcmp(m, "get") && argc_is(x, 0, m))
+				return t->list[0];
+			if (!strcmp(m, "set") && argc_is(x, 1, m)) {
+				expect(c, x->list[0], t->list[0]);
+				return t_unit;
+			}
+			if (strcmp(m, "get") && strcmp(m, "set"))
+				error_at(callee->nsp, "%s has no method '%s' (it has get and set)", tys(t), m);
+			args_loose(c, x);
+			return t_error;
+		}
+		if (t->n)
+			break;
 		args_loose(c, x);
 		return t_error;
 	case TY_STRUCT: case TY_ENUM: {
 		struct decl *fd = find_method(c, t, m);
 		if (fd)
 			return apply(c, x, fd, decl_type(c, fd), recv, want);
+		if (!strcmp(m, "to_bytes"))
+			return to_bytes(c, x, t);
 		if (!strcmp(m, "leak") && type_is_affine(t)) {
 			argc_is(x, 0, m);
 			callee->op = 1;
@@ -559,7 +679,44 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 		args_loose(c, x);
 		return t_error;
 	}
-	case TY_UNITQ: case TY_BOOL: case TY_UNIT:
+	case TY_UNITQ:
+		/* d.spin(): busy-waits d (docs/ir.md §4, docs/avr.md §6.8). */
+		if (!strcmp(m, "spin") && t->name && !strcmp(t->name, "Duration")) {
+			argc_is(x, 0, m);
+			return t_unit;
+		}
+		break;
+	case TY_GENERIC: {
+		/* R: UartRx: the trait's signature, with self a reference to R;
+		 * each instance calls the method of its own type (static
+		 * dispatch, docs/bytes.md §6.1). */
+		struct node *b = t->decl->node ? t->decl->node->a : NULL;
+		struct decl *td = b && b->decl && b->decl->kind == DK_TRAIT ? b->decl : NULL;
+		struct node *tm = NULL;
+		for (uint32_t i = 0; td && i < td->node->n; i++)
+			if (td->node->list[i]->kind == N_FN && td->node->list[i]->name == m)
+				tm = td->node->list[i];
+		struct type *ft = tm ? tm->ty : NULL;
+		if (!ft || ft->kind != TY_FN || !ft->n || !tm->n ||
+		    !(tm->list[0]->flags & NF_SELF)) {
+			if (td)
+				error_at(callee->nsp, "'%s' is bounded by %s, which has no method '%s' "
+					 "taking self", t->decl->name, td->name, m);
+			else
+				error_at(callee->nsp, "'%s' has no bound that gives it a method '%s'; "
+					 "bound it by a trait, as in <%s: Trait>", t->decl->name, m,
+					 t->decl->name);
+			args_loose(c, x);
+			return t_error;
+		}
+		struct type *ps[MAX_ARGS];
+		uint32_t n = ft->n < MAX_ARGS ? ft->n : MAX_ARGS;
+		memcpy(ps, ft->list, n * sizeof *ps);
+		uint32_t sf = tm->list[0]->flags;
+		ps[0] = sf & NF_REF ? t_ref(t, (sf & NF_MUT) != 0, NULL, NULL) : t;
+		return apply(c, x, NULL, t_fn(ps, n, ft->a, (ft->sub & FN_ASYNC) != 0), recv, want);
+	}
+	case TY_BOOL: case TY_UNIT:
 		break;
 	default:
 		args_loose(c, x);
@@ -578,12 +735,28 @@ static int has_generic(const struct type *t)
 		return 0;
 	if (t->kind == TY_GENERIC)
 		return 1;
+	if (t->kind == TY_ARRAY && t->node)  /* sized by a value generic */
+		return 1;
 	if (has_generic(t->a) || has_generic(t->b))
 		return 1;
 	for (uint32_t i = 0; i < t->n; i++)
 		if (has_generic(t->list[i]))
 			return 1;
 	return 0;
+}
+
+/* [T; N] against an array of a known length: N is that length. */
+static void unify_len(const struct type *p, const struct type *a, const struct node *gens,
+		      struct type **out)
+{
+	const struct node *x = p->node;
+	while (x && x->kind == N_PAREN)
+		x = x->a;
+	if (!x || x->kind != N_IDENT || p->sub != a->sub || a->node || a->decl)
+		return;
+	for (uint32_t i = 0; i < gens->n; i++)
+		if (gens->list[i]->decl == x->decl && !out[i])
+			out[i] = t_value(a->len);
 }
 
 static void unify(const struct type *p, struct type *a, const struct node *gens, struct type **out)
@@ -604,6 +777,7 @@ static void unify(const struct type *p, struct type *a, const struct node *gens,
 		return;
 	}
 	if (p->kind == TY_ARRAY && a->kind == TY_ARRAY) {
+		unify_len(p, a, gens, out);
 		unify(p->a, a->a, gens, out);
 		return;
 	}
@@ -648,7 +822,28 @@ static void trailing(struct tc *c, struct node *tb, struct type *pt)
 	block(c, tb->a, fnt ? fnt->a : NULL);
 }
 
-#define MAX_ARGS 64
+
+/* A generic bounded by a trait, given a struct or enum: the type has a
+ * method for each of the trait's methods without a default (static
+ * dispatch: a type implements a trait by having its methods). */
+static void bound_met(struct tc *c, struct node *x, struct node *g, struct type *a)
+{
+	struct node *b = g->a;
+	struct decl *td = b && b->decl && b->decl->kind == DK_TRAIT ? b->decl : NULL;
+	struct type *t = strip_refs(a);
+	if (!td || !t || (t->kind != TY_STRUCT && t->kind != TY_ENUM))
+		return;
+	for (uint32_t i = 0; i < td->node->n; i++) {
+		struct node *m = td->node->list[i];
+		if (m->kind != N_FN || m->c || !m->name)
+			continue;
+		if (!find_method(c, t, m->name)) {
+			error_at(x->sp, "%s does not implement %s, which '%s' needs: it has no method "
+				 "'%s'", tys(t), td->name, g->name, m->name);
+			return;
+		}
+	}
+}
 
 /* Checks a call of a function of type ft (fd: its decl, for parameter
  * names and generics; recv: the receiver of a method call, passed as
@@ -662,6 +857,7 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 	struct type *done[MAX_ARGS] = {0};
 	uint32_t np = ft->n < MAX_ARGS ? ft->n : MAX_ARGS, pos = 0, given = 0;
 	int bad = 0;
+	struct node *gnamed[16] = {0};  /* value generics given by name: max = 32 */
 
 	if (recv) {
 		slot[0] = recv;
@@ -677,6 +873,16 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 			for (uint32_t j = 0; fnode && j < np; j++)
 				if (fnode->list[j]->name == a->name)
 					k = j;
+			int gi = -1;
+			for (uint32_t j = 0; k == np && fnode && fnode->a && j < fnode->a->n && j < 16; j++)
+				if (fnode->a->list[j]->name == a->name &&
+				    value_generic(fnode->a->list[j]->decl))
+					gi = (int)j;
+			if (gi >= 0 && !gnamed[gi]) {
+				gnamed[gi] = a;
+				given--;
+				continue;
+			}
 			if (k == np) {
 				error_at(a->sp, "%s has no parameter '%s'", what, a->name);
 				expr(c, a->a, NULL);
@@ -702,6 +908,30 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 			slot[np - 1] = x->b;
 		else
 			bad = 2;
+	}
+	/* A parameter left out takes its default (docs/exec.md §2): the call
+	 * gets the argument `name = default`, so every later pass sees it as
+	 * if it were written there. */
+	for (uint32_t j = 0; !bad && fnode && j < np && j < fnode->n; j++) {
+		struct node *prm = fnode->list[j];
+		if (slot[j] || !prm->b || prm->kind != N_PARAM)
+			continue;
+		struct node *na = arena_alloc(&c->p->a, sizeof *na);
+		na->kind = N_NAMED_ARG;
+		na->sp = x->sp;
+		na->name = prm->name;
+		na->nsp = x->sp;
+		na->a = prm->b;
+		struct node **nl = arena_alloc(&c->p->a, (x->n + 1) * sizeof *nl);
+		if (x->n)
+			memcpy(nl, x->list, x->n * sizeof *nl);
+		nl[x->n] = na;
+		x->list = nl;
+		x->n++;
+		slot[j] = prm->b;
+		if (prm->b->ty)   /* checked already (here or at the declaration) */
+			done[j] = j < ft->n ? ft->list[j] : prm->b->ty;
+		given++;
 	}
 	if (bad || given != np) {
 		uint32_t need = np - (recv ? 1 : 0), got = given - (recv ? 1 : 0);
@@ -743,6 +973,20 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 	if (gens && gens->n) {
 		struct type *ga[16] = {0};
 		uint32_t ng = gens->n < 16 ? gens->n : 16;
+		for (uint32_t i = 0; i < ng; i++) {
+			struct node *a = gnamed[i];
+			int64_t v;
+			if (!a)
+				continue;
+			expr(c, a->a, value_generic(gens->list[i]->decl));
+			if (const_int(c, a->a, &v, NULL) != 0 || v < 0 || v > 0xffffff) {
+				error_at(a->a->sp, "'%s' sizes a type, so it takes a constant", a->name);
+				continue;
+			}
+			/* The named argument binds the value generic: later passes
+			 * skip it (its type, a TY_VALUE, says so). */
+			ga[i] = a->ty = t_value((uint32_t)v);
+		}
 		for (uint32_t j = 0; j < np; j++) {
 			if (!slot[j] || !has_generic(ps[j]) || slot[j]->kind == N_TRAILING)
 				continue;
@@ -757,6 +1001,8 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 		for (uint32_t i = 0; i < ng; i++)
 			if (!ga[i])
 				ga[i] = t_error;
+		for (uint32_t i = 0; i < ng; i++)
+			bound_met(c, x, gens->list[i], ga[i]);
 		for (uint32_t j = 0; j < np; j++)
 			ps[j] = subst(ps[j], gens, ga, ng);
 		ret = subst(ret, gens, ga, ng);
@@ -783,6 +1029,29 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 				x->a->op = 1;  /* takes the receiver by value (affine.c) */
 			}
 			continue;
+		}
+		/* A place of type T for a parameter &T is borrowed, as a receiver
+		 * is (docs/exec.md §2): pcint.enable(btn) keeps btn. The call gets
+		 * the `&` written out, so later passes see a borrow. */
+		struct type *pt = ps[j];
+		if (pt->kind == TY_REF && !(pt->sub & REF_MUT) && !done[j] &&
+		    (a->kind == N_IDENT || a->kind == N_MEMBER || a->kind == N_INDEX) && a->decl != NULL &&
+		    (a->decl->kind == DK_LOCAL || a->decl->kind == DK_PARAM || a->decl->kind == DK_STATIC)) {
+			struct type *at = expr(c, a, NULL);
+			if (at->kind != TY_REF && at->kind != TY_ERROR && ty_match(strip_refs(pt), at)) {
+				struct node *b = arena_alloc(&c->p->a, sizeof *b);
+				b->kind = N_UNARY;
+				b->op = TOK_AMP;
+				b->sp = a->sp;
+				b->a = a;
+				for (uint32_t i = 0; i < x->n; i++) {
+					if (x->list[i] == a)
+						x->list[i] = b;
+					else if (x->list[i]->kind == N_NAMED_ARG && x->list[i]->a == a)
+						x->list[i]->a = b;
+				}
+				slot[j] = a = b;
+			}
 		}
 		if (done[j])
 			coerce(c, a, done[j], ps[j]);
@@ -879,6 +1148,13 @@ static struct node *variant_of(struct tc *c, struct node *callee, struct type *w
 	return v;
 }
 
+/* Is d the standard library's built-in from_bytes (std/bytes)? */
+static int is_from_bytes(const struct decl *d)
+{
+	return d && d->kind == DK_FN && d->node && !d->node->c && d->mod && d->mod->std &&
+	       !strcmp(d->name, "from_bytes");
+}
+
 static struct type *call(struct tc *c, struct node *x, struct type *want)
 {
 	struct node *callee = x->a;
@@ -916,12 +1192,29 @@ static struct type *call(struct tc *c, struct node *x, struct type *want)
 		if (tt) {  /* Atomic.new(0), Pool.new(): associated functions */
 			callee->a->ty = t_type;
 			if (tt->kind == TY_TYPE && callee->a->decl &&
-			    !strcmp(callee->a->decl->name, "Atomic") && !strcmp(callee->name, "new") &&
-			    argc_is(x, 1, "Atomic.new")) {
-				struct type *in = want && want->kind == TY_OPAQUE && want->n ? want->list[0]
-					: NULL;
+			    !strcmp(callee->a->decl->name, "Pool") && !strcmp(callee->name, "new") &&
+			    argc_is(x, 0, "Pool.new")) {  /* an empty pool */
+				if (want && is_pool(want))
+					return want;
+				error_at(x->sp, "Pool.new() takes its type from where it goes, as in "
+					 "static pool: Pool(Node, 64) = Pool.new()");
+				return t_error;
+			}
+			const char *cell = callee->a->decl ? callee->a->decl->name : NULL;
+			if (cell && strcmp(cell, "Atomic") && strcmp(cell, "Critical"))
+				cell = NULL;
+			if (tt->kind == TY_TYPE && cell && !strcmp(callee->name, "new") &&
+			    argc_is(x, 1, cell[0] == 'A' ? "Atomic.new" : "Critical.new")) {
+				struct type *in = want && want->kind == TY_OPAQUE && want->n &&
+					!strcmp(want->name, cell) ? want->list[0] : NULL;
 				struct type *a = expect(c, x->list[0], in);
-				return in ? want : t_opaque("Atomic", &a, 1);
+				return in ? want : t_opaque(cell, &a, 1);
+			}
+			if (tt->kind == TY_TYPE && cell && strcmp(callee->name, "new")) {
+				error_at(callee->nsp, "%s has no associated function '%s'; a %s is made "
+					 "with %s.new(v)", cell, callee->name, cell, cell);
+				args_loose(c, x);
+				return t_error;
 			}
 			args_loose(c, x);
 			return t_error;
@@ -930,6 +1223,17 @@ static struct type *call(struct tc *c, struct node *x, struct type *want)
 	}
 
 	struct type *ft = expr(c, callee, NULL);
+	if (ft->kind == TY_FN && callee->kind == N_INST && is_from_bytes(callee->a->decl)) {
+		/* bytes.from_bytes<T>: T must be a wire value the verifier can walk
+		 * (docs/bytes.md §2). */
+		struct type *r = apply(c, x, NULL, ft, NULL, want);
+		struct type *tt = callee->n == 1 ? callee->list[0]->ty : NULL;
+		char buf[160];
+		const char *why = wire_why(tt, 1, buf, sizeof buf);
+		if (why)
+			error_at(callee->sp, "from_bytes cannot verify %s: %s", tys(tt), why);
+		return r;
+	}
 	if (ft->kind == TY_FN)
 		return apply(c, x, cd && cd->kind == DK_FN ? cd : NULL, ft, NULL, want);
 	if (ft->kind != TY_ERROR && ft->kind != TY_TYPE)
@@ -1047,6 +1351,13 @@ static int arith_ok(struct node *x, struct type *t, int op)
 				 "using '%s'", s);
 			return 0;
 		}
+		if ((t->flags & INT_FIXED) && op != TOK_PLUS && op != TOK_MINUS &&
+		    op != TOK_PLUS_WRAP && op != TOK_MINUS_WRAP && op != TOK_PLUS_TRY &&
+		    op != TOK_MINUS_TRY && !is_compare(op)) {
+			error_at(x->sp, "%s is fixed point: Phase 1 gives it + and - and comparisons, "
+				 "not '%s'", tys(t), s);
+			return 0;
+		}
 		return 1;
 	case TY_GENERIC:
 		if (has_int_bound(t))
@@ -1095,6 +1406,13 @@ static struct type *binary(struct tc *c, struct node *x, struct type *want)
 	if (is_try_op(op) && want && want->kind == TY_OPTION)
 		hint = want->a;
 	struct type *t = operands(c, x, x->a, x->b, hint, op);
+	if (op == TOK_SLASH && t->kind == TY_UNITQ) {
+		/* A ratio of two quantities of one unit is a plain number: how many
+		 * b fit in a, rounded down, in the unit's representation
+		 * (docs/exec.md §2): d / TICK, clock / 1.hz(). */
+		struct type *r = type_layout(t) == 0 ? t_uint_bits(t->size * 8) : NULL;
+		return r ? r : t_error;
+	}
 	if ((is_wrap_op(op) || is_try_op(op) || op == TOK_AMP || op == TOK_PIPE ||
 	     op == TOK_CARET || op == TOK_SHL || op == TOK_SHR || op == TOK_PERCENT) &&
 	    (t->kind == TY_UNITQ || t->kind == TY_FLOAT)) {
@@ -1185,6 +1503,22 @@ static struct type *cast(struct tc *c, struct node *x)
 	struct type *to = ty_expr(c, x->b);
 	if (from->kind == TY_ERROR || to->kind == TY_ERROR)
 		return to;
+	if (to->kind == TY_INT && from->kind == TY_INT &&
+	    ((to->flags | from->flags) & INT_FIXED) && from != to) {
+		/* q<I,F> and an integer of its width: the raw bits (docs/bytes.md §4) */
+		if (to->bits != from->bits || ((to->flags & from->flags) & INT_FIXED) ||
+		    ((to->flags | from->flags) & (INT_ENDIAN | INT_VAR)))
+			error_at(x->sp, "'as' converts %s only to and from an integer of its %u bits "
+				 "(its raw bits); cannot convert %s to %s",
+				 tys(to->flags & INT_FIXED ? to : from),
+				 (to->flags & INT_FIXED ? to : from)->bits, tys(from), tys(to));
+		return to;
+	}
+	if (to->kind == TY_INT && (to->flags & INT_FIXED) && from->kind != TY_INT) {
+		error_at(x->sp, "'as' converts %s only to and from an integer of its %u bits",
+			 tys(to), to->bits);
+		return to;
+	}
 	if (to->kind == TY_INT &&
 	    (from->kind == TY_INT || from->kind == TY_INTLIT || from->kind == TY_BOOL ||
 	     from->kind == TY_BITS))
@@ -1382,6 +1716,18 @@ static struct type *struct_lit(struct tc *c, struct node *x, struct type *want)
 
 /* ---- member and index ---------------------------------------------------- */
 
+/* The reference a link (&<uW> T, ?&<uW> T) stands for, in space sp; any
+ * other type as it is. */
+static struct type *delink(struct type *t, const char *sp)
+{
+	if (t && t->kind == TY_REF && t->b && !(t->flags & REF_POOL))
+		return t_ref(t->a, t->sub & REF_MUT, sp, NULL);
+	if (t && t->kind == TY_OPTION && t->a->kind == TY_REF && t->a->b &&
+	    !(t->a->flags & REF_POOL))
+		return t_option(t_ref(t->a->a, t->a->sub & REF_MUT, sp, NULL));
+	return t;  /* a pool link stays one: Pool is not typed in Phase 1 */
+}
+
 static struct type *member(struct tc *c, struct node *x, struct type *want)
 {
 	if (x->decl)  /* an item of a module */
@@ -1407,7 +1753,9 @@ static struct type *member(struct tc *c, struct node *x, struct type *want)
 		if (t->decl->mod != c->mod && !(f->flags & NF_PUB))
 			error_at(x->nsp, "field '%s' of %s is private to module '%s'", x->name, tys(t),
 				 t->decl->mod->name);
-		return field_type(t, f);
+		/* A relative link reads and writes as the reference it stores
+		 * (docs/bytes.md §5): n.next is a ?&Node. */
+		return delink(field_type(t, f), bt->kind == TY_REF ? bt->name : NULL);
 	}
 	case TY_TUPLE: {
 		int k = tuple_field(t, x->name);
@@ -1439,7 +1787,13 @@ static struct type *member(struct tc *c, struct node *x, struct type *want)
 			if (t->node->list[i]->name == x->name)
 				return t->a;
 		break;
-	case TY_ERROR: case TY_OPAQUE: case TY_GENERIC:
+	case TY_OPAQUE:
+		if (is_pool(t) && !strcmp(x->name, "len"))
+			return t_usize;  /* the slots in use, numbered 1 ..= len */
+		if (is_pool(t))
+			break;
+		return t_error;
+	case TY_ERROR: case TY_GENERIC:
 		return t_error;
 	default:
 		break;
@@ -1451,7 +1805,18 @@ static struct type *member(struct tc *c, struct node *x, struct type *want)
 static struct type *index_expr(struct tc *c, struct node *x)
 {
 	struct type *t = strip_refs(expr(c, x->a, NULL));
-	struct type *it = strip_refs(expr(c, x->b, x->b->kind == N_RANGE ? NULL : t_usize));
+	struct type *it = expr(c, x->b, x->b->kind == N_RANGE ? NULL : t_usize);
+	if (is_pool(t)) {  /* pool[1], pool[link]: slots count from 1 (docs/bytes.md §5.1) */
+		if (!is_int(it) && it->kind != TY_ERROR &&
+		    !(it->kind == TY_REF && (it->flags & REF_POOL) && it->a == t->list[0])) {
+			error_at(x->b->sp, "a Pool is indexed by a slot number from 1 or a link to "
+				 "its %s, not %s", tys(t->list[0]), tys(it));
+			return t_error;
+		}
+		return t->list[0];
+	}
+	if (it->kind != TY_REF || !(it->flags & REF_POOL))
+		it = strip_refs(it);
 	if (t->kind == TY_ERROR || t->kind == TY_OPAQUE || t->kind == TY_GENERIC)
 		return t_error;
 	if (t->kind != TY_ARRAY) {
@@ -2472,6 +2837,13 @@ static struct type *block(struct tc *c, struct node *x, struct type *want)
 
 /* ---- expressions --------------------------------------------------------- */
 
+/* Is fn the program's async fn main: `async fn main` of the root module? */
+static int is_async_main(const struct module *mod, const struct node *fn)
+{
+	return mod && !strcmp(mod->name, "main") && fn->name && !strcmp(fn->name, "main") &&
+	       (fn->flags & NF_ASYNC);
+}
+
 static struct type *expr1(struct tc *c, struct node *x, struct type *want)
 {
 	struct loopctx lc;
@@ -2484,6 +2856,21 @@ static struct type *expr1(struct tc *c, struct node *x, struct type *want)
 	case N_DECIMAL:
 		if (want && want->kind == TY_FLOAT)
 			return want;
+		if (want && want->kind == TY_INT && (want->flags & INT_FIXED)) {
+			/* 21.5 as a q<8,8>: rounded to the nearest step (docs/bytes.md §4) */
+			int64_t ip = 0;
+			const struct source_file *f = diag_file(x->sp.file);
+			for (const char *p = f->text + x->sp.start, *e = f->text + x->sp.end;
+			     p < e && *p != '.' && ip < INT64_C(1) << 62; p++)
+				if (*p >= '0' && *p <= '9')
+					ip = ip * 10 + (*p - '0');
+			if (!int_fits(want, ip + 1, 0) && !int_fits(want, ip, 0)) {
+				error_at(x->sp, "%.*s does not fit in %s", (int)(x->sp.end - x->sp.start),
+					 f->text + x->sp.start, tys(want));
+				return t_error;
+			}
+			return want;
+		}
 		error_at(x->sp, "a decimal literal needs a unit or a float type, as in 3.3.v()");
 		return t_error;
 	case N_STRING: case N_BYTES:
@@ -2585,7 +2972,7 @@ static struct type *expr1(struct tc *c, struct node *x, struct type *want)
 			struct type *ga[16];
 			uint32_t n = x->n < 16 ? x->n : 16;
 			for (uint32_t i = 0; i < n; i++)
-				ga[i] = ty_expr(c, x->list[i]);
+				ga[i] = type_arg(c, x->list[i]);
 			if (n != d->node->a->n) {
 				error_at(x->sp, "'%s' takes %u type argument%s, found %u", d->name,
 					 d->node->a->n, d->node->a->n == 1 ? "" : "s", n);
@@ -2667,6 +3054,16 @@ static struct type *expr1(struct tc *c, struct node *x, struct type *want)
 		t = expr(c, x->a, NULL);
 		struct type *busy = c->spawn_busy ? c->spawn_busy : t_error;
 		c->spawn_call = saved;
+		{
+			/* async fn main is the first task (doc.pdf); nothing spawns
+			 * it, so its once-run spawns are always Ok (docs/async.md §6). */
+			struct node *cal = x->a->kind == N_CALL ? x->a->a : x->a;
+			struct decl *cd = cal && (cal->kind == N_IDENT || cal->kind == N_MEMBER)
+				? cal->decl : NULL;
+			if (cd && cd->kind == DK_FN && cd->node && cd->mod && is_async_main(cd->mod, cd->node))
+				error_at(x->sp, "async fn main is the program's first task; it cannot be "
+					 "spawned");
+		}
 		if (t->kind == TY_FUTURE)
 			return t_result(t_wrap(TY_HANDLE, t->a), busy);
 		if (t->kind != TY_ERROR) {
@@ -2766,5 +3163,5 @@ void check_fn_body(struct tc *c, struct node *fn)
 	if (diag_error_count() == before)
 		reg_check_fn(c, fn);
 	if (diag_error_count() == before)
-		affine_check_fn(fn);
+		affine_check_fn(fn, is_async_main(c->mod, fn));
 }

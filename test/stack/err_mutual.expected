@@ -1,0 +1,6 @@
+--- stderr
+err_mutual.mt:12:4: error: recursion without a bound: pong calls ping, which calls pong; #[recursive(max_depth = N)] tells mote stack how deep it goes
+  12 | fn pong(k: u8) -> u8 {
+     |    ^~~~
+1 error generated.
+--- exit 1

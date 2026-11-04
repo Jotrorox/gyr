@@ -1,0 +1,6 @@
+--- stderr
+err_to_bytes_not_wire.mt:8:15: error: Plain has no byte image for to_bytes: struct Plain has padding; declare it wire
+   8 |     let b = p.to_bytes()
+     |               ^~~~~~~~
+1 error generated.
+--- exit 1

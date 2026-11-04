@@ -1,0 +1,11 @@
+flash 444 of 8192 bytes, ram 1 of 510 bytes (+2 reserved), stack 6 bytes from 0x025d
+   size  addr    function
+    304  0x0038  main
+     56  0x0000  __init
+     50  0x0168  std.bytes.from_bytes<Frame>
+     30  0x019a  __trap
+      4  0x01b8  __trap_unwrap
+      0  0x0000  (vectors)
+   size  addr    static
+      1  0x0060  @SEEN (ram .bss)
+--- exit 0

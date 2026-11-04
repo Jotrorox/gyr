@@ -1,0 +1,6 @@
+# mote: sim hook.mt --regions hook_bad.regions
+# With the table the build makes, the program runs silently (the corpus
+# runs it so, test/sim_corpus.sh); with hook_bad.regions every store main
+# makes into buf's elements is reported (docs/sim.md §9.3), and the run
+# goes on to its end.
+expect stop break

@@ -41,11 +41,17 @@ lib_src = files(
   'src/affine.c',
   'src/arena.c',
   'src/async.c',
+  'src/avr.c',
+  'src/avr_out.c',
+  'src/avr_ra.c',
+  'src/avr_rt.c',
+  'src/calls.c',
   'src/check.c',
   'src/comptime.c',
   'src/comptime_io.c',
   'src/diag.c',
   'src/driver.c',
+  'src/inline.c',
   'src/intern.c',
   'src/ir.c',
   'src/ir_lower.c',
@@ -57,6 +63,8 @@ lib_src = files(
   'src/print.c',
   'src/resolve.c',
   'src/roots.c',
+  'src/sim_avr.c',
+  'src/stack.c',
   'src/types.c',
 )
 
@@ -138,6 +146,15 @@ test_opt = executable('test_opt', 'test/unit/test_opt.c',
 )
 test('opt', test_opt,
   args : [meson.project_source_root() / 'test/opt'],
+  suite : 'unit',
+)
+
+test_sim = executable('test_sim', 'test/unit/test_sim.c',
+  include_directories : inc,
+  link_with : motelib,
+)
+test('sim', test_sim,
+  args : [meson.project_source_root() / 'test/sim/isa.txt'],
   suite : 'unit',
 )
 

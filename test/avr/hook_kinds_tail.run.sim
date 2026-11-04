@@ -1,0 +1,5 @@
+# mote: sim hook_kinds.mt --regions hook_kinds_tail_bad.regions
+# A tail region is checked against the length at each store (docs/sim.md
+# §9.3): the first push stores at 0x0061 (length 0), the second at 0x0062
+# (length 1), and both are reported; the run goes on.
+until 2ms

@@ -1,0 +1,6 @@
+--- stderr
+err_delay.mt:6:5: error: a delay of more than 6 x 2^32 cycles is not supported by the AVR backend
+   6 |     100000.s().spin()
+     |     ^~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

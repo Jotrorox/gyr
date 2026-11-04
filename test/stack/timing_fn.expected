@@ -1,0 +1,11 @@
+cycles on the attiny85 at 1000000 Hz, from a function's first instruction to its return
+     best   worst  function
+      159     159  scale                exact
+  entry  0x0050..0x005e  13 cycles
+  bb0    0x005e..0x0066  4 cycles
+  bb1    0x0066..0x006e  4 cycles
+  bb2    0x006e..0x0084  14 cycles
+  bb3    0x0084..0x0094  17 cycles
+  loop  0x0066..0x0084 (bb1): 5 trips, 24 cycles a pass (counted)
+  call  0x0074 halve: 3 + 6 cycles
+--- exit 0

@@ -1,0 +1,9 @@
+flash 92 of 8192 bytes, ram 1 of 512 bytes, stack 3 bytes from 0x025f
+   size  addr    function
+     66  0x000e  main
+     12  0x0050  on_change
+      8  0x0006  __init
+      6  0x0000  (vectors)
+   size  addr    static
+      1  0x0060  @changed (ram .bss)
+--- exit 0

@@ -1,0 +1,8 @@
+# The programs here test mote stack and mote timing (docs/stack.md) on
+# calls between functions, so their calls must stay calls: [target] opt =
+# "debug" turns pass inline off (docs/passes.md §9).
+[project]
+name = "stack"
+
+[target]
+opt = "debug"

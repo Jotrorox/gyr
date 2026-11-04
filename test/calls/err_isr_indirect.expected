@@ -1,0 +1,15 @@
+--- stderr
+err_isr_indirect.mt:28:21: error: ISR 'tick' uses 'seven', which is not #[isr_safe] (tick -> seven)
+  28 |     let a = through(seven)
+     |                     ^~~~~
+err_isr_indirect.mt:23:4: note: #[isr_safe] on 'seven' would say it touches no static var and calls only #[isr_safe] functions
+  23 | fn seven() -> u8 { 7 }
+     |    ^~~~~
+err_isr_indirect.mt:12:5: error: ISR 'tick' calls through a function value, which cannot be checked for #[isr_safe] (tick -> through)
+  12 |     f()
+     |     ^~~
+err_isr_indirect.mt:18:5: error: ISR 'tick' calls 'read' through the bound of 'S', which cannot be checked for #[isr_safe] (tick -> bounded)
+  18 |     s.read()
+     |     ^~~~~~~~
+3 errors generated.
+--- exit 1

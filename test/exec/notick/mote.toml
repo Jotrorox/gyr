@@ -1,0 +1,4 @@
+# Marks test/exec/notick as a project root, so --target notick finds
+# hal/devices/notick here (a project's module comes before std's).
+[project]
+name = "notick"

@@ -1,4 +1,4 @@
-// mote: ir --verify -v
+// mote: ir --after async --verify -v
 // Cancellation glue (docs/async.md §7). Each cancel function switches on
 // the tag: at START it closes the affine parameters, at a point it first
 // cancels the nested futures live there (guarded holds a File of its own,

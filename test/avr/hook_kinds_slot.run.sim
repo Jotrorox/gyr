@@ -1,0 +1,4 @@
+# mote: sim hook_kinds.mt --regions hook_kinds_slot_bad.regions
+# The stores into main's slot `buf`, by main and by poke through the
+# reference it was given, hit the wrong region (docs/sim.md §9.3).
+until 2ms

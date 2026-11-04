@@ -1,0 +1,14 @@
+# mote: sim fuzz.mt
+# One run of the fuzz with a fixed seed (test/fuzz_bytes.sh runs it with
+# random ones): the seed goes into GPIOR0..2 before the first instruction.
+# All 24 rounds run (`rounds`, at 0x0064) and main returns; no check fails
+# (`fails`, at 0x006a), no trap resets the part, and the write hook, the
+# build's side table, reports nothing. `oks` and `frames` say how many
+# slices from_bytes accepted and how many frames Framed delivered.
+at 0us: mem 0x31 0x12 0x34 0x56
+until 10s
+expect stop break
+expect resets 0
+expect mem 0x0064 24 0
+expect mem 0x006a 0
+print mem 0x0066 4

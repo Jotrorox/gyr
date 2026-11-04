@@ -1,0 +1,36 @@
+00000000 <(vectors)>:
+   0:	0e c0       	rjmp	.+28     	;  0x1e
+   2:	11 c0       	rjmp	.+34     	;  0x26
+   4:	10 c0       	rjmp	.+32     	;  0x26
+   6:	0f c0       	rjmp	.+30     	;  0x26
+   8:	0e c0       	rjmp	.+28     	;  0x26
+   a:	0c c0       	rjmp	.+24     	;  0x24
+   c:	0c c0       	rjmp	.+24     	;  0x26
+   e:	0b c0       	rjmp	.+22     	;  0x26
+  10:	0a c0       	rjmp	.+20     	;  0x26
+  12:	09 c0       	rjmp	.+18     	;  0x26
+  14:	08 c0       	rjmp	.+16     	;  0x26
+  16:	07 c0       	rjmp	.+14     	;  0x26
+  18:	06 c0       	rjmp	.+12     	;  0x26
+  1a:	05 c0       	rjmp	.+10     	;  0x26
+  1c:	04 c0       	rjmp	.+8      	;  0x26
+
+0000001e <__init>:
+  1e:	11 24       	eor	r1, r1
+  20:	78 94       	sei
+
+00000022 <main>:
+; frame 0: 0 pushed, 0 locals (0 spilled), 0 return address
+; loop 0x0022..0x0024 (bb1): trips unknown
+; bb0
+; bb1
+  22:	ff cf       	rjmp	.-2      	;  0x22
+
+00000024 <tick>:
+; frame 2: 0 pushed, 0 locals (0 spilled), 2 return address
+; bb0
+  24:	18 95       	reti
+
+00000026 <__bad_interrupt>:
+  26:	18 95       	reti
+--- exit 0

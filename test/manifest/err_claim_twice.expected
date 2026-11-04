@@ -1,5 +1,5 @@
 --- stderr
-err_claim_twice.mt:20:24: error: pin PB0 is claimed twice
+err_claim_twice.mt:20:24: error: PB0 already claimed by `led`
   20 |     let again = output(PB0)
      |                        ^~~
 err_claim_twice.mt:16:22: note: PB0 is first claimed here

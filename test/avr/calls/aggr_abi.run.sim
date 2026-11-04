@@ -1,0 +1,4 @@
+# mote: sim aggr_abi.mt
+# Every check runs (`checks`: 19) and none fails (`fails`, after it).
+expect stop break
+expect mem 0x0061 19 0

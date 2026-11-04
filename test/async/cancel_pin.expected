@@ -14,7 +14,7 @@ static @TICK: Atomic<bool> in ram = false
 static var @main.slots: [main.state; 1] in ram
 static var @blink.slots: [blink.state; 1] in ram
 
-fn main.poll(%0 s: &mut ram main.state) -> bool {
+fn main.poll(%0 s: &mut ram main.state) {
   var %8 h: u8
   slot $0 _: Output
   slot $1 _: Pin
@@ -23,8 +23,8 @@ fn main.poll(%0 s: &mut ram main.state) -> bool {
 bb0:
   %14: &mut ram u8 = field %0, tag
   %15: u8 = load.ram %14
-  %16: bool = eq %15, 1
-  cbr %16, bb1, bb8
+  %16: bool = le %15, 1
+  cbr %16, bb1, bb4
 bb1:
   %1: &mut ram Output = addr $0
   %2: &mut ram Pin = addr $1
@@ -34,86 +34,236 @@ bb1:
   %4: &mut ram Result<u8, Busy<blink>> = addr $2
   %18: &mut ram [blink.state; 1] = global @blink.slots
   %19: &mut ram blink.state = elem %18, 0
-  %20: &mut ram u8 = field %19, tag
-  %21: u8 = load.ram %20
-  %22: u8 = and %21, 127
-  %23: bool = eq %22, 0
-  cbr %23, bb3, bb2
-bb2:
-  %24: bool = eq %22, 127
-  cbr %24, bb3, bb4
-bb3:
-  %25: &mut ram [blink.state; 1] = global @blink.slots
-  %26: &mut ram blink.state = elem %25, 0
-  %27: &mut ram Output = field %26, led
-  memcpy.ram %27, %1 : Output
-  %28: &mut ram u8 = field %26, tag
-  store.ram %28, 1
+  %20: &mut ram Output = field %19, led
+  memcpy.ram %20, %1 : Output
+  %21: &mut ram u8 = field %19, tag
+  store.ram %21, 1
+  call @exec.event.ready(1)
   set_tag %4, 0
-  %29: &mut ram u8 = payload %4, Ok.0
-  store.ram %29, 0
-  br bb5
-bb4:
-  set_tag %4, 1
-  %30: &mut ram Busy<blink> = payload %4, Err.0
-  %31: &mut ram Output = field %30, led
-  memcpy.ram %31, %1 : Output
-  br bb5
-bb5:
+  %22: &mut ram u8 = payload %4, Ok.0
+  store.ram %22, 0
   %5: u8 = get_tag.ram %4
   %6: bool = eq %5, 0
-  cbr %6, bb6, bb7
-bb6:
+  cbr %6, bb2, bb3
+bb2:
   %7: &mut ram u8 = payload %4, Ok.0
   %9: u8 = load.ram %7
   %8: u8 = copy %9
-  br bb10
-bb7:
+  br bb6
+bb3:
   %11: &mut ram Busy<blink> = payload %4, Err.0
   %12: &mut ram Busy<blink> = addr $3
   memcpy.ram %12, %11 : Busy<blink>
-  br bb14
-bb8:
+  br bb10
+bb4:
   %17: bool = eq %15, 2
-  cbr %17, bb9, bb16
+  cbr %17, bb5, bb12
+bb5:
+  %35: &mut ram u8 = field %0, h
+  %36: u8 = load.ram %35
+  %8: u8 = copy %36
+  br bb6
+bb6:
+  %37: &mut ram Atomic<bool> = global @TICK
+  %38: bool = intrinsic atomic_load(%37)
+  cbr %38, bb7, bb11
+bb7:
+  intrinsic atomic_store(%37, 0)
+  %25: &mut ram [blink.state; 1] = global @blink.slots
+  %26: usize = cast %8
+  %27: &mut ram blink.state = elem %25, %26
+  %28: &mut ram u8 = field %27, tag
+  %29: u8 = load.ram %28
+  %30: u8 = and %29, 127
+  %31: bool = eq %30, 0
+  cbr %31, bb10, bb8
+bb8:
+  %32: bool = eq %30, 127
+  cbr %32, bb10, bb9
 bb9:
-  %42: &mut ram u8 = field %0, h
-  %43: u8 = load.ram %42
-  %8: u8 = copy %43
+  %33: u8 = or %29, 128
+  store.ram %28, %33
+  call @exec.event.wake()
   br bb10
 bb10:
-  %44: &mut ram Atomic<bool> = global @TICK
-  %45: bool = intrinsic atomic_load(%44)
-  cbr %45, bb11, bb15
+  %34: &mut ram u8 = field %0, tag
+  store.ram %34, 127
+  call @exec.event.wake()
+  ret
 bb11:
-  intrinsic atomic_store(%44, 0)
-  %32: &mut ram [blink.state; 1] = global @blink.slots
-  %33: usize = cast %8
-  %34: &mut ram blink.state = elem %32, %33
-  %35: &mut ram u8 = field %34, tag
-  %36: u8 = load.ram %35
-  %37: u8 = and %36, 127
-  %38: bool = eq %37, 0
-  cbr %38, bb14, bb12
+  %39: &mut ram u8 = field %0, h
+  store.ram %39, %8
+  %40: &mut ram u8 = field %0, tag
+  store.ram %40, 2
+  ret
 bb12:
-  %39: bool = eq %37, 127
-  cbr %39, bb14, bb13
+  ret
+}
+
+fn exec.micro.run() -> never start {
+  var %0 tick: bool
+  var %7 ev: u8
+bb0:
+  %4: bool = copy false
+  %0: bool = copy %4
+  cbr %0, bb1, bb2
+bb1:
+  store.io TCCR0B@0x53, 3
+  store.io TIMSK@0x59, 2
+  br bb2
+bb2:
+  cbr %0, bb3, bb4
+bb3:
+  %5: u8 = copy 0
+  br bb5
+bb4:
+  %5: u8 = copy 16
+  br bb5
+bb5:
+  %6: u8 = or 32, %5
+  store.io MCUCR@0x55, %6
+  br bb6
+bb6:
+  intrinsic cli()
+  %8: u8 = load.io GPIOR1@0x32
+  %7: u8 = copy %8
+  store.io GPIOR1@0x32, 0
+  store.io GPIOR2@0x33, %7
+  %9: bool = ne %7, 0
+  cbr %9, bb7, bb8
+bb7:
+  store.io GPIOR0@0x31, 0
+  br bb8
+bb8:
+  %10: u8 = load.io GPIOR0@0x31
+  %11: u8 = copy 2
+  check_sub 8, %11 : u8 @43:37
+  %12: u8 = sub 8, %11
+  check_shift %12 : u8 @43:28
+  %13: u8 = shr 255, %12
+  %14: bool = eq %10, %13
+  cbr %14, bb9, bb10
+bb9:
+  intrinsic cpu_sleep(1)
+  br bb6
+bb10:
+  intrinsic sei()
+  %15: u8 = copy 2
+  %16: bool = gt %15, 0
+  cbr %16, bb11, bb13
+bb11:
+  %17: u8 = load.io GPIOR0@0x31
+  %18: u8 = and %17, 1
+  %19: bool = eq %18, 0
+  cbr %19, bb12, bb13
+bb12:
+  field_rmw.io GPIOR0@0x31, 1, mask 0x01, shift 0, width 1, keep 0xfe
+  %70: &mut ram [main.state; 1] = global @main.slots
+  %71: &mut ram main.state = elem %70, 0
+  call @main.poll(%71)
+  %20: bool = copy false
+  br bb13
 bb13:
-  %40: u8 = or %36, 128
-  store.ram %35, %40
-  br bb14
+  %21: u8 = copy 2
+  %22: bool = gt %21, 1
+  cbr %22, bb14, bb16
 bb14:
-  %41: &mut ram u8 = field %0, tag
-  store.ram %41, 127
-  ret true
+  %23: u8 = load.io GPIOR0@0x31
+  %24: u8 = shr %23, 1
+  %25: u8 = and %24, 1
+  %26: bool = eq %25, 0
+  cbr %26, bb15, bb16
 bb15:
-  %46: &mut ram u8 = field %0, h
-  store.ram %46, %8
-  %47: &mut ram u8 = field %0, tag
-  store.ram %47, 2
-  ret false
+  field_rmw.io GPIOR0@0x31, 1, mask 0x02, shift 1, width 1, keep 0xfd
+  %72: &mut ram [blink.state; 1] = global @blink.slots
+  %73: &mut ram blink.state = elem %72, 0
+  call @blink.poll(%73)
+  %27: bool = copy false
+  br bb16
 bb16:
-  ret true
+  %28: u8 = copy 2
+  %29: bool = gt %28, 2
+  cbr %29, bb17, bb19
+bb17:
+  %30: u8 = load.io GPIOR0@0x31
+  %31: u8 = shr %30, 2
+  %32: u8 = and %31, 1
+  %33: bool = eq %32, 0
+  cbr %33, bb18, bb19
+bb18:
+  field_rmw.io GPIOR0@0x31, 1, mask 0x04, shift 2, width 1, keep 0xfb
+  %34: bool = copy false
+  br bb19
+bb19:
+  %35: u8 = copy 2
+  %36: bool = gt %35, 3
+  cbr %36, bb20, bb22
+bb20:
+  %37: u8 = load.io GPIOR0@0x31
+  %38: u8 = shr %37, 3
+  %39: u8 = and %38, 1
+  %40: bool = eq %39, 0
+  cbr %40, bb21, bb22
+bb21:
+  field_rmw.io GPIOR0@0x31, 1, mask 0x08, shift 3, width 1, keep 0xf7
+  %41: bool = copy false
+  br bb22
+bb22:
+  %42: u8 = copy 2
+  %43: bool = gt %42, 4
+  cbr %43, bb23, bb25
+bb23:
+  %44: u8 = load.io GPIOR0@0x31
+  %45: u8 = shr %44, 4
+  %46: u8 = and %45, 1
+  %47: bool = eq %46, 0
+  cbr %47, bb24, bb25
+bb24:
+  field_rmw.io GPIOR0@0x31, 1, mask 0x10, shift 4, width 1, keep 0xef
+  %48: bool = copy false
+  br bb25
+bb25:
+  %49: u8 = copy 2
+  %50: bool = gt %49, 5
+  cbr %50, bb26, bb28
+bb26:
+  %51: u8 = load.io GPIOR0@0x31
+  %52: u8 = shr %51, 5
+  %53: u8 = and %52, 1
+  %54: bool = eq %53, 0
+  cbr %54, bb27, bb28
+bb27:
+  field_rmw.io GPIOR0@0x31, 1, mask 0x20, shift 5, width 1, keep 0xdf
+  %55: bool = copy false
+  br bb28
+bb28:
+  %56: u8 = copy 2
+  %57: bool = gt %56, 6
+  cbr %57, bb29, bb31
+bb29:
+  %58: u8 = load.io GPIOR0@0x31
+  %59: u8 = shr %58, 6
+  %60: u8 = and %59, 1
+  %61: bool = eq %60, 0
+  cbr %61, bb30, bb31
+bb30:
+  field_rmw.io GPIOR0@0x31, 1, mask 0x40, shift 6, width 1, keep 0xbf
+  %62: bool = copy false
+  br bb31
+bb31:
+  %63: u8 = copy 2
+  %64: bool = gt %63, 7
+  cbr %64, bb32, bb6
+bb32:
+  %65: u8 = load.io GPIOR0@0x31
+  %66: u8 = shr %65, 7
+  %67: u8 = and %66, 1
+  %68: bool = eq %67, 0
+  cbr %68, bb33, bb6
+bb33:
+  field_rmw.io GPIOR0@0x31, 1, mask 0x80, shift 7, width 1, keep 0x7f
+  %69: bool = copy false
+  br bb6
 }
 
 fn output(%0 ret: &mut ram Output sret, %1 p: &mut ram Pin byval) -> Output {
@@ -123,7 +273,7 @@ bb0:
   ret
 }
 
-fn blink.poll(%0 s: &mut ram blink.state) -> bool {
+fn blink.poll(%0 s: &mut ram blink.state) {
   var %1 led: &mut ram Output
 bb0:
   %3: &mut ram u8 = field %0, tag
@@ -133,7 +283,7 @@ bb0:
   cbr %6, bb1, bb2
 bb1:
   call @blink.cancel(%0)
-  ret true
+  ret
 bb2:
   %7: bool = eq %4, 1
   cbr %7, bb3, bb4
@@ -161,9 +311,9 @@ bb8:
 bb9:
   %13: &mut ram u8 = field %0, tag
   store.ram %13, 2
-  ret false
+  ret
 bb10:
-  ret true
+  ret
 }
 
 fn blink.cancel(%0 s: &mut ram blink.state) {
@@ -213,6 +363,24 @@ bb0:
   %3: &mut ram Pin = addr $0
   memcpy.ram %3, %2 : Pin
   memcpy.ram %0, %3 : Pin
+  ret
+}
+
+fn exec.event.ready(%0 slot: u8) {
+bb0:
+  %1: u8 = load.io GPIOR0@0x31
+  %2: u8 = and %0, 7
+  check_shift %2 : u8 @27:46
+  %3: u8 = shl 1, %2
+  %4: u8 = not %3
+  %5: u8 = and %1, %4
+  store.io GPIOR0@0x31, %5
+  ret
+}
+
+fn exec.event.wake() {
+bb0:
+  field_rmw.io GPIOR1@0x32, 1, mask 0x01, shift 0, width 1, keep 0xfe
   ret
 }
 --- exit 0

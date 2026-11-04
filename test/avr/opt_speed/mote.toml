@@ -1,0 +1,8 @@
+# [target] opt (doc.pdf: size | speed | debug; size is the default for
+# parts with less than 1 MB of RAM). With speed, unused vectors point at a
+# one-instruction default handler instead of the reset vector.
+[project]
+name = "opt-speed"
+
+[target]
+opt = "speed"

@@ -1,0 +1,43 @@
+# mote: sim accept.mt
+# The button of accept.mt pressed at 100 ms, bouncing (released at 104 ms,
+# pressed again at 112 ms), released at 300 ms and pressed at 500 ms. The
+# relay on PB1 must toggle exactly twice, once per press.
+#
+# When (1 cycle = 1 us at the ATtiny85's 1 MHz):
+# - Ticks. The executor starts Timer0 at cycle 25 (TCCR0B = 3: clock /
+#   64), the first thing it does, since the program binds the tick's
+#   vector. The prescaler runs from reset, so the timer counts at
+#   multiples of 64, first at cycle 64, and overflows on every 256th
+#   count: tick k comes at T(k) = 64 + (256k - 1) x 64 = 16384k.
+# - Debounce. timer.after(20.ms()) counts 20 ms / 16.384 ms + 1 = 2 ticks,
+#   from the round of the edge: a press between T(k-1) and T(k) toggles
+#   the relay in the round of tick T(k+1). The press at 100 ms lies
+#   between T(6) = 98304 and T(7) = 114688, so tick 8, T(8) = 131072; the
+#   bounce at 104 and 112 ms comes while the task counts and is not
+#   waited for; the release at 300 ms is a change, but the pin reads high
+#   20 ms later; the press at 500 ms lies between T(30) and T(31) =
+#   507904, so tick 32, T(32) = 524288.
+# - From the overflow to the end of the relay's sbi, 73 cycles (the
+#   listing of accept.mt; the tasks' polls are inlined into the
+#   executor's loop): waking from idle and the interrupt entry 8, the
+#   vector's rjmp 2, the handler (sbi GPIOR1, reti) 6, back into the loop
+#   2, the round up to slot 0 (cli, latch the events, all ready, the mask
+#   test, sei, slot 0's bit) 15, the heartbeat (its own count goes from
+#   18 to 17, stored with its tag) 18, slot 1's bit 4, the button from its
+#   tag through the dispatch, the count to 0 and the level test to the
+#   end of `sbi PINB, 1` 18.
+# So PB1 toggles at 131072 + 73 = 131145 and 524288 + 73 = 524361. The
+# heartbeat on PB0: high at cycle 57 (its first toggle), then every 31
+# ticks (500 ms / 16.384 ms + 1), at T(31) + 47 = 507951 and T(62) + 47 =
+# 1015855 (the same path, ending at the heartbeat's sbi).
+until 1100ms
+at 100ms: PB2 low
+at 104ms: PB2 high
+at 112ms: PB2 low
+at 300ms: PB2 high
+at 500ms: PB2 low
+at 600ms: PB2 high
+expect PB1 toggles 2
+expect PB1 toggles at 131145cycles 524361cycles
+expect PB0 toggles at 57cycles 507951cycles 1015855cycles
+expect stop sleep

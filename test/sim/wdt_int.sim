@@ -1,0 +1,11 @@
+# mote: sim wdt_int.hex --vcd -
+# The watchdog in interrupt-and-reset mode wakes the core from power-down
+# (docs/sim.md §5, §8.5): the first timeout, 16000 cycles after the out to
+# WDTCR started (cycle 12), interrupts at 16012 (wake-up 6 + 4, entry 4,
+# rjmp 2, sbi 2: PB0 toggles at 16030); the interrupt cleared WDIE, so the
+# next timeout, at 32012, resets the part (PB0 floats again: a toggle of
+# its logic level), and the second boot stops.
+until 200ms
+expect PB0 toggles at 16030cycles 32012cycles
+expect resets 1
+expect stop break

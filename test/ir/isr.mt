@@ -5,14 +5,14 @@
 use hal.devices.attiny85.{TIFR, PORTB}
 
 static ticks: Atomic<u16> = Atomic.new(0)
-static var seen: u8 = 0
+static seen: Atomic<u8> = Atomic.new(0)
 
 #[isr(TIMER0_OVF)]
 fn tick() {
     TIFR.tov0 = 1
     ticks.add(1)
-    if seen > 9 { return }
-    seen += 1
+    if seen.load() > 9 { return }
+    seen.add(1)
 }
 
 #[isr(PCINT0)]

@@ -52,6 +52,13 @@ lowering (tuples with a name and explicit field offsets, `blink.state`,
 whose fields may share bytes; printed by their name; docs/async.md §2). They live in memory (slots, statics, or memory a
 reference points at) and are handled by address.
 
+An immediate of a big-endian type (`u16be` …) holds what the type's
+registers hold, the value's bytes in memory order: lowering reverses the
+bytes when it folds a constant into one (`0xcafe as u16be`, a literal
+given that type, a constant of it), as the `cast` it replaces would. A
+`varint` is a 32-bit unsigned scalar, a `q<I,F>` the signed integer of
+its raw bits (docs/bytes.md §3, §4).
+
 Every value carries its Mote type, and no instruction converts implicitly:
 an 8-bit `add` takes two `u8` and gives a `u8`. There is no integer
 promotion anywhere in the IR; widening is an explicit `cast`.
@@ -95,8 +102,22 @@ opcode, its dump form, and what the verifier requires (§6).
 | `neg` | `%d: T = neg a` | two's-complement negation |
 | `not` | `%d: T = not a` | bitwise for integers, logical for `bool` |
 | `eq` `ne` `lt` `le` `gt` `ge` | `%d: bool = lt a, b` | operands of one type; ordering is signed or unsigned by that type |
-| `cast` | `%d: U = cast a` | integer to integer (truncates, zero- or sign-extends, swaps byte order), `bool` to integer |
+| `cast` | `%d: U = cast a` | integer to integer (truncates, zero- or sign-extends, swaps byte order), `bool` to integer, a unit quantity to its representation (§4); a pool link to the integer of its width and back; and between addresses: a reference (not a slice) to a reference of the same space (the same address viewed as another type's: a byte image, docs/bytes.md §2), a reference to `usize` and back (relative links, docs/bytes.md §5) |
 | `ovf_add` `ovf_sub` `ovf_mul` | `%d: bool = ovf_add a, b` | true when `a op b` does not fit the operands' type (for `+?` and friends) |
+
+**Equality of aggregates.** `==`/`!=` on a fieldless enum compares the
+two tags (`get_tag`, `eq`). On an enum with payloads, an `Option`, a
+`Result` or a tuple there is no single instruction: lowering compares
+structurally, in branches, and writes the `bool` in a join block
+(doc.pdf compares `power.wake_cause() == Some(Cause.Watchdog)`). For
+two values at `pa` and `pb`: the tags first (`get_tag` of both, `eq`;
+different variants are unequal), then, for the variant they share, its
+payload fields in order through `payload`; a variant without a payload
+(or whose payload is `()`) is equal by its tag alone. A payload field is
+compared the same way: a scalar by `load` and `eq`; a struct or tuple
+field by field (`field`); a nested enum, `Option` or `Result` by its tag
+and its payload. The first difference branches to the "unequal" block.
+`test/avr/eq_enum.mt` runs every shape on the simulator.
 
 ### Memory
 
@@ -143,7 +164,11 @@ a place that the call's arguments also mention goes through a temporary.
 Arguments: a scalar parameter takes a register or immediate of exactly its
 type; an aggregate parameter is passed **by address** (`&mut ram T`) of a
 copy the caller owns (`byval` in the function header), so a callee may
-write its `var` parameter without touching the caller's variable.
+write its `var` parameter without touching the caller's variable. Both
+aggregate rules are the IR's, not a machine convention: the AVR backend
+passes aggregates by value and returns those of up to 8 bytes in
+registers, as avr-gcc does, and turns the addresses into that on its own
+copy of each function (docs/avr.md §5).
 
 ### Checks and traps
 
@@ -164,8 +189,9 @@ shared trap label.
 | `trap` | `trap REASON @L:C` | always (a terminator) |
 
 Trap reasons (`enum ir_trap`): `overflow`, `div_zero`, `shift`, `bounds`,
-`unreachable`, and from async lowering `cancelled` (an `await` of a
-handle whose task was cancelled; docs/async.md §6). A `spawn` that finds
+`unreachable`, from async lowering `cancelled` (an `await` of a
+handle whose task was cancelled; docs/async.md §6), and `unwrap` (the
+`None`/`Err` arm of `.unwrap()` and `.expect(msg)`, docs/bytes.md §2). A `spawn` that finds
 no free slot does not trap: it returns `Err(Busy)`. Checks carry the reason they trap with: `overflow` for
 add/sub/mul/neg, `div_zero` for div (whose signed `MIN / -1` case is an
 overflow, reported under the same check), `shift`, `bounds` for
@@ -246,13 +272,17 @@ sees them.
 | `spawn` | `spawn @f(a, …) site N -> [%r]` / `%h: Handle<T> = spawn @f(a, …) site N wait` | start a task; `N` numbers spawn sites in the program. The plain form writes the spawn's `Result<Handle<T>, Busy<f>>` in place at `%r` (the aggregate rule, like an `sret` call): task 13 fills it, `Ok` with the handle or `Err` with the arguments (docs/async.md §6). `wait` is `await spawn`: it waits for a free slot, never fails, and gives the handle |
 | `cancel` | `cancel %h` | cancel a task (`h.cancel()`) or drop a future (the arm of a `select` that lost) |
 | `intrinsic wait` | `%f: Future<()> = intrinsic wait(p)` | the future of `flag.wait()` on the `Atomic<bool>` at `p`: ready when the flag is true, which it then clears (docs/async.md §9) |
+| `intrinsic pending` | `%f: Future<()> = intrinsic pending()` | the future of `exec.event.pending()`: pending at its first poll, ready at the next (docs/async.md §9) |
+| `intrinsic slots` | `%n: u8 = intrinsic slots()` | the number of task slots (`exec.micro.slots()`); async lowering makes it an immediate |
+| `intrinsic poll` | `%r: bool = intrinsic poll(j)` | the poll of task slot `j` (`exec.micro.poll(j)`); async lowering makes it a call of that slot's poll function (docs/async.md §13) |
 
 `await e` lowers to the operand's future, `await_point`, and in the
 resume block `await_take`. `select` evaluates each arm's future, then
 `select`; each arm's block starts with `await_take` of its own future and
 `cancel` of every other arm's future (not of a handle), then binds the
 arm's pattern. `.block()` outside async code is the intrinsic `block`;
-the intrinsics `block` and `wait` are async instructions too, for rule 5.
+the intrinsics `block`, `wait`, `pending`, `slots` and `poll` are async
+instructions too, for rule 5.
 
 What task 13 relies on: every local of an async function is a register or
 a slot with its Mote type (registers are named after their local in the
@@ -306,13 +336,28 @@ What the type checker accepts on built-in types lowers as follows.
 | `b.name` on a `Busy<f>` | `field` of the parameter's index |
 | `500.ms()`, `3.3.v()`, … on literals | an immediate in the unit's base (ns, Hz, mV, cycles) |
 | `x.ms()`, … on an integer value | `intrinsic unit.ms(x)` |
-| `Atomic.new(v)` in a static's initialiser | the inner value (an `Atomic<T>` has `T`'s layout) |
+| `Atomic.new(v)`, `Critical.new(v)` in a static's initialiser | the inner value (an `Atomic<T>` or a `Critical<T>` has `T`'s layout) |
 | `a.load()`, `store`, `add`, `sub` on `Atomic<T>` | `intrinsic atomic_load(p)`, `atomic_store(p, v)`, `atomic_add`, `atomic_sub` |
+| `c.get()`, `c.set(v)` on `Critical<T>` | `intrinsic atomic_load(p)`, `atomic_store(p, v)` (docs/exec.md §12) |
+| `o.unwrap()`, `r.expect("why")` | `get_tag`, a branch, and `trap unwrap` on `None`/`Err`; the message is dropped |
 | `a.as_str()`, a string as `Str` | `mkslice`, then `intrinsic as_str(s)` |
 | `f.block()` | `intrinsic block(f)` |
+| `d.spin()` on a `Duration` | `intrinsic spin(d)`: busy-waits `d`; the backend makes it a counted loop whose count comes from the clock when `d` is an immediate (docs/avr.md §6.8) |
 | `flag.wait()` on `Atomic<bool>` | `intrinsic wait(p)`, a `Future<()>` |
+| `a.swap(v)` on `Atomic<T>` | `intrinsic atomic_swap(p, v)`: the old value; `v` stored in the same step |
+| `a / b` of two quantities of one unit | `cast` of each to the unit's representation (`u64` for `Duration`, `u32` for `Frequency` and `Cycles`, `u16` for `Voltage`), `check_div` and `div` (two immediates fold); a cast may take a unit quantity for this |
+| a call of an `#[intrinsic] fn NAME` of the standard library | `intrinsic NAME(args)`, the arguments as scalar operands, a `Future` for an async one: `pending`, `slots`, `poll`, `cli`, `sei`, `cpu_sleep` (an immediate bool: `sei` first), `boot` (the boot record, `u16`) (docs/exec.md §2) |
+| an argument a default fills in, a place borrowed for a `&T` parameter | nothing of its own: the type checker wrote them into the call (docs/exec.md §2) |
 | `h.cancel()` | `cancel` |
 | `x.leak()` | nothing (the value is consumed without being closed) |
+| `v.to_bytes()` on a wire value | the value's address `cast` to `&S [u8; size]`, then the copy any value makes (`memcpy.S`) (docs/bytes.md §2) |
+| `bytes.from_bytes<T>(data)` | a `call` of the instance `std.bytes.from_bytes<T>`, whose body lowering makes for T: the verifier of docs/bytes.md §2 (`synth_from_bytes`) |
+| reading a link field (`n.next`, of type `&<uW> T` or `?&<uW> T`) | the field's address and its W bits (`cast`, `load`), both as `usize` (`cast`, sign-extending a `u8` through `i8`), `add`, `cast` to `&S T`; for `?&` a test of 0 and an `Option<&T>` in a slot (docs/bytes.md §5) |
+| storing into a link field | `sub` of the target's and the field's addresses as `usize`; `ne 0` and, for W = 8, `intrinsic fits.i8` with a `trap overflow` when either fails; the `cast` to W bits stored through the field's address `cast` to `&mut S uW`; `None` stores 0 |
+| `Pool(T, N)` (docs/bytes.md §5.1): `pool.len`, `pool[k]`, `pool.push(v)`, `Pool.new()` | the pool's address `cast` to `&S [T; N]` and `elem` k − 1 (after `check_lt` k − 1, len); the length's address as the pool's plus N × size(T) (`cast` to `usize`, `add`, `cast` back), `load` and `cast` to `usize`; push: `check_lt len, N`, the value into slot len + 1, the length stored, and the link `cast` from the slot number; `Pool.new()` stores length 0 (a static: zero-filled) |
+| a pool link used as a reference (`cur = n`, `n.key`) | its slot in the static its type names: `global`, `cast` of the link to its integer and to `usize`, then as `pool[k]` (checked) |
+| an integer or decimal literal of type `q<I,F>` | the immediate of its raw bits (v × 2^F, a decimal rounded to the nearest step) |
+| a value generic `N` in a body | the immediate of the instance's value (§5) |
 
 Some values need a word on how they are held:
 
@@ -356,6 +401,18 @@ ram. The all-ram instance of a function without type arguments has the
 plain name. Outside the root module a name is qualified by its module
 (`crc16.compute`).
 
+A value generic (`<N: usize>`, docs/bytes.md §6.2) is a type argument
+too: its value is a `TY_VALUE` in `targs`, the name prints it
+(`std.bytes.frame<13>`), and substitution evaluates the array lengths
+that mention it, so the instance's types have fixed sizes. Lowering
+recomputes it as the checker does: from an argument's array length, the
+explicit arguments, or a named argument the checker marked as binding it
+(the argument's type is the `TY_VALUE`). A method call on a value of a
+generic type bounded by a trait (docs/bytes.md §6.1) is lowered in the
+instance, where the receiver's type is concrete, as a call of that type's
+method. `std.bytes.from_bytes<T>` is an instance like any other; only its
+body is made by lowering instead of lowered from the tree.
+
 `ir_lower()` lowers every non-generic function with a body in every loaded
 module, then every instance that a lowered call reaches, until none is
 pending; this is `mote ir --after lower`. Type arguments of a call are
@@ -372,8 +429,9 @@ more. `pass_reach` lowers the plain functions the entry points reach,
 reached, then merging identical instances by redirecting callee pointers
 and recording each survivor's `merged` list). Functions that are not
 lowered at all: generic functions themselves, type functions (`-> type`),
-functions with a `fn` parameter (always expanded inline), and trait
-methods (Phase 1 has no implementations).
+functions with a `fn` parameter (always expanded inline), and the
+methods a trait declares (a call through a bound calls the type's own
+method instead, docs/bytes.md §6.1).
 
 ## 6. The verifier
 
@@ -404,7 +462,9 @@ The rules:
    binary arithmetic takes two operands of the result's type (an integer,
    or a unit quantity for `add`/`sub`); comparisons take two operands of
    one type and give `bool`; `cast` goes between integers (or from
-   `bool`); `cbr`'s condition is `bool`; checks take integers (`usize` for
+   `bool`), or between two references (not slices) of one space, or
+   between such a reference and `usize`, or between a pool link and the
+   integer of its width; `cbr`'s condition is `bool`; checks take integers (`usize` for
    `check_lt`/`check_le`); `load`/`store` take a reference whose space is
    the instruction's space and whose target is the value's type (or an
    immediate address in `io`); `store` never writes flash or eeprom;
@@ -443,7 +503,8 @@ The rules:
 
 Task 12 and task 13 call the verifier after each of their passes (the
 driver does, per stage); `wait` takes a reference to an `Atomic<bool>`
-and gives a `Future<()>`.
+and gives a `Future<()>`; `spin` takes a `Duration` (a register of that
+type, or an immediate) and gives nothing.
 
 ## 7. The dump
 
@@ -451,8 +512,10 @@ and gives a `Future<()>`.
 runs the front end exactly as `mote check` does, then lowers and runs the
 whole-program passes. `--after` names the stage whose output is printed:
 `lower` (task 11's eager lowering of everything), `reach`, `mono`,
-`mconst`, `checks`, `checkfree` (docs/passes.md) or `async`
-(docs/async.md); the default is the last. The dump:
+`mconst`, `checks`, `checkfree` (docs/passes.md), `flatten`
+(docs/passes.md §9.1), `async` (docs/async.md) or `inline` (docs/passes.md
+§9); the default is the last,
+which is what the backend consumes. The dump:
 
 ```
 static @count: Atomic<u8> in ram = 0
@@ -469,8 +532,9 @@ bb0:
 - statics first, in the order they were created: `static [var] @name: T
   in SPACE [= value]`;
 - then functions in lowering order. The header is `fn name(params) -> T`
-  followed by flags (`async`, `isr(VECTOR)`, `main`, `checkfree`,
-  `pool(N)`); a parameter is `%N name: T`, with `byval` for an aggregate
+  followed by flags (`async`, `isr(VECTOR)`, `main`, `start` (the micro
+  executor's run, docs/exec.md §1), `trap` (the `#[trap]` hook),
+  `checkfree`, `pool(N)`); a parameter is `%N name: T`, with `byval` for an aggregate
   passed by address and `sret` for the result's destination;
 - the body lists named registers (`var %N name: T`) and slots (`slot $N
   name: T`), then the blocks. A block is `bbN:` and its instructions,
@@ -498,14 +562,26 @@ Each of these is reported at the expression with `… is not supported by
 the Phase 1 IR` (and lowering of that function stops); the front end
 accepts them, but Phase 1 has no code for them:
 
-- anything the type checker could not type yet (`TY_ERROR`): `Pool` and
-  other std collections, iteration helpers, methods on a generic
-  receiver, associated functions other than `Atomic.new`, `io.*` outside
-  comptime, `impl Trait` parameters, trait methods;
+- anything the type checker could not type yet (`TY_ERROR`): the std
+  collections other than the built-in `Pool(T, N)`, iteration helpers, methods on a generic
+  receiver that no trait bound gives (one bounded by a trait is
+  supported, docs/bytes.md §6.1), associated functions other than
+  `Atomic.new`, `io.*` outside comptime, `impl Trait` parameters, a
+  trait's default method bodies;
 - floating-point values (`f32`, `f64`);
 - grow-only and growable arrays (`[T; >..]`, `[T; >..<]`: data stacks),
-  `varint`, and frozen arrays (`[T]`) by value outside a static;
-- relative links (`&<u8 in pool> T`);
+  and frozen arrays (`[T]`) by value outside a static;
+- a varint inside a record (a struct, an enum payload, an array): it is
+  inline and variable-width there, so the record has no fixed size; a
+  varint value (a local, a parameter, a result, in an `Option`) is
+  supported, as a 32-bit unsigned scalar (docs/bytes.md §3);
+- relative links wider than 16 bits, an in-array link value outside a
+  field (a local declared with such a type), and a reference to a link
+  field; in-array links (`&<u8> T`, `&<u16> T`, `?&<…> T`) in their
+  fields, and pool links (`&<u8 in pool> T`, values anywhere) are
+  supported (docs/bytes.md §5);
+- of `Pool(T, N)`, what Phase 1 does not have: `free`, `Pool(T, N, gen)`,
+  iteration, `push` on a pool that is not a static (docs/bytes.md §5.1);
 - calls of functions without a body (`extern "C"` is Phase 2);
 - `program`, `shader` and `core` blocks (parsed as opaque; Phase 1 has no
   `core` entry points);
@@ -516,17 +592,22 @@ accepts them, but Phase 1 has no code for them:
   the comptime interpreter does not do);
 - a generic function whose type arguments cannot be recomputed from the
   call;
-- functions with comptime (`T: type`) parameters;
+- functions with comptime (`T: type`) parameters (value generics,
+  `<N: usize>`, are supported: §5), and arrays sized by a comptime
+  parameter outside an instance that fixes it;
 - integers without a width where a value is needed (`let a = [1, 2]`):
   give the binding a type;
-- `==`/`!=` on aggregates other than fieldless enums;
+- `==`/`!=` on structs and arrays (the type checker refuses structs at
+  the top level), and on enums, `Option`s, `Result`s and tuples whose
+  values hold a reference, a slice, a `Str` or an array (see "Equality
+  of aggregates", §2), or that nest deeper than `EQ_MAX_DEPTH` (16);
 - storing a reference whose space is not ram into a location whose type
   names no space, or returning one through a result type that names no
   space when the instance cannot tell its space;
 - a range used as a value other than in `for`, indexing or a pattern;
 - one value that is a reference to different spaces on different paths
   (an `if` choosing between a ram and a flash reference);
-- `Atomic.new` outside a static's initialiser;
+- `Atomic.new` and `Critical.new` outside a static's initialiser;
 - a unit quantity whose value does not fit its type's layout (Frequency
   is 4 bytes of Hz, Voltage 2 bytes of mV, Cycles 4 bytes; a Duration is
   8 bytes of ns and holds any value comptime makes);
@@ -543,9 +624,11 @@ Task 12 (docs/passes.md) records on the structures:
   module has no `main` (library mode); `vectors`: each bound vector with
   its number and handler; `checks`: the checks that remain, with their
   function, reason, span and text; `log`: where `-v` reports go;
-- `ir_func.size`: the size estimate of an instance (IR instructions until
-  the backend counts bytes); `merged`: the names of the instances merged
-  into it; `mark`: scratch for whichever pass is running;
+- `ir_func.size`: the size of an instance: pass_mono's estimate (IR
+  instructions), replaced by its bytes when the AVR backend runs
+  (docs/avr.md §8); `merged`: the names of the instances merged into it;
+  `mark`: scratch for whichever pass is running (the backend numbers the
+  functions with it);
 - `ir_static.id`: the static's creation order, which keeps the order of
   the dump when a pass drops statics and a later lowering refers to one
   again.

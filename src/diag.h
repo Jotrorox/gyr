@@ -62,6 +62,9 @@ void error_plain(const char *fmt, ...) DIAG_PRINTF(1, 2);
  * DIAG_MAX_ERRORS warnings the rest are counted but suppressed. Notes
  * after it attach to it. */
 void warning_at(span sp, const char *fmt, ...) DIAG_PRINTF(2, 3);
+/* A warning without a source location (the simulator's run-time
+ * warnings); counted like warning_at. */
+void warning_plain(const char *fmt, ...) DIAG_PRINTF(1, 2);
 
 int diag_error_count(void);
 int diag_warning_count(void);

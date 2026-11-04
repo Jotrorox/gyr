@@ -41,6 +41,39 @@ interrupts
   PCINT0  change; PB0 PB1 PB2 PB3 PB4 PB5 PB6 PB7
   PCINT1  change; PC0 PC1 PC2 PC3 PC4 PC5 PC6
   PCINT2  change; PD0 PD1 PD2 PD3 PD4 PD5 PD6 PD7
+sleep
+  Idle             INT0 INT1 PCINT0 PCINT1 PCINT2 WDT TIMER2_COMPA TIMER2_COMPB TIMER2_OVF TIMER1_CAPT TIMER1_COMPA TIMER1_COMPB TIMER1_OVF TIMER0_COMPA TIMER0_COMPB TIMER0_OVF SPI_STC USART_RX USART_UDRE USART_TX ADC EE_READY ANALOG_COMP TWI SPM_READY
+  AdcNoise         INT0 INT1 PCINT0 PCINT1 PCINT2 WDT TIMER2_COMPA TIMER2_COMPB TIMER2_OVF ADC EE_READY TWI SPM_READY
+  PowerDown        INT0 INT1 PCINT0 PCINT1 PCINT2 WDT TWI
+  PowerSave        INT0 INT1 PCINT0 PCINT1 PCINT2 WDT TIMER2_COMPA TIMER2_COMPB TIMER2_OVF TWI
+  Standby          INT0 INT1 PCINT0 PCINT1 PCINT2 WDT TWI
+  ExtendedStandby  INT0 INT1 PCINT0 PCINT1 PCINT2 WDT TIMER2_COMPA TIMER2_COMPB TIMER2_OVF TWI
+enables
+  INT0         EIMSK.int0
+  INT1         EIMSK.int1
+  PCINT0       PCICR.pcie0
+  PCINT1       PCICR.pcie1
+  PCINT2       PCICR.pcie2
+  WDT          WDTCSR.wdie
+  TIMER2_COMPA TIMSK2.ocie2a
+  TIMER2_COMPB TIMSK2.ocie2b
+  TIMER2_OVF   TIMSK2.toie2
+  TIMER1_CAPT  TIMSK1.icie1
+  TIMER1_COMPA TIMSK1.ocie1a
+  TIMER1_COMPB TIMSK1.ocie1b
+  TIMER1_OVF   TIMSK1.toie1
+  TIMER0_COMPA TIMSK0.ocie0a
+  TIMER0_COMPB TIMSK0.ocie0b
+  TIMER0_OVF   TIMSK0.toie0
+  SPI_STC      SPCR.spie
+  USART_RX     UCSR0B.rxcie0
+  USART_UDRE   UCSR0B.udrie0
+  USART_TX     UCSR0B.txcie0
+  ADC          ADCSRA.adie
+  EE_READY     EECR.eerie
+  ANALOG_COMP  ACSR.acie
+  TWI          TWCR.twie
+  SPM_READY    SPMCSR.spmie
 registers
   0x0023  PINB    sbi     pinb0 0 w1t, pinb1 1 w1t, pinb2 2 w1t, pinb3 3 w1t, pinb4 4 w1t, pinb5 5 w1t, pinb6 6 w1t, pinb7 7 w1t
   0x0024  DDRB    sbi     ddb0 0, ddb1 1, ddb2 2, ddb3 3, ddb4 4, ddb5 5, ddb6 6, ddb7 7
@@ -56,18 +89,24 @@ registers
   0x003B  PCIFR   sbi     pcif0 0 w1c, pcif1 1 w1c, pcif2 2 w1c
   0x003C  EIFR    sbi     intf0 0 w1c, intf1 1 w1c
   0x003D  EIMSK   sbi     int0 0, int1 1
+  0x003E  GPIOR0  sbi     b0 0, b1 1, b2 2, b3 3, b4 4, b5 5, b6 6, b7 7
+  0x003F  EECR    sbi     eere 0, eepe 1, eempe 2, eerie 3, eepm 4..5
   0x0043  GTCCR   in/out  psrsync 0, psrasy 1, tsm 7
   0x0044  TCCR0A  in/out  wgm0 0..1, com0b 4..5, com0a 6..7
   0x0045  TCCR0B  in/out  cs0 0..2, wgm02 3, foc0b 6 wo, foc0a 7 wo
   0x0046  TCNT0   in/out  u8
   0x0047  OCR0A   in/out  u8
   0x0048  OCR0B   in/out  u8
+  0x004A  GPIOR1  in/out  b0 0, b1 1, b2 2, b3 3, b4 4, b5 5, b6 6, b7 7
+  0x004B  GPIOR2  in/out  b0 0, b1 1, b2 2, b3 3, b4 4, b5 5, b6 6, b7 7
   0x004C  SPCR    in/out  spr 0..1, cpha 2, cpol 3, mstr 4, dord 5, spe 6, spie 7
   0x004D  SPSR    in/out  spi2x 0, wcol 6 ro, spif 7 ro
   0x004E  SPDR    in/out  u8
+  0x0050  ACSR    in/out  acis 0..1, acic 2, acie 3, aci 4 w1c, aco 5 ro, acbg 6, acd 7
   0x0053  SMCR    in/out  se 0, sm 1..3
   0x0054  MCUSR   in/out  porf 0, extrf 1, borf 2, wdrf 3
   0x0055  MCUCR   in/out  ivce 0, ivsel 1, pud 4, bodse 5, bods 6
+  0x0057  SPMCSR  in/out  spmen 0, pgers 1, pgwrt 2, blbset 3, rwwsre 4, sigrd 5, rwwsb 6 ro, spmie 7
   0x0060  WDTCSR  lds/sts wdp 0..2, wde 3, wdce 4, wdp3 5, wdie 6, wdif 7 w1c
   0x0068  PCICR   lds/sts pcie0 0, pcie1 1, pcie2 2
   0x0069  EICRA   lds/sts isc0 0..1, isc1 2..3
@@ -76,6 +115,8 @@ registers
   0x006D  PCMSK2  lds/sts pcint16 0, pcint17 1, pcint18 2, pcint19 3, pcint20 4, pcint21 5, pcint22 6, pcint23 7
   0x006E  TIMSK0  lds/sts toie0 0, ocie0a 1, ocie0b 2
   0x006F  TIMSK1  lds/sts toie1 0, ocie1a 1, ocie1b 2, icie1 5
+  0x0070  TIMSK2  lds/sts toie2 0, ocie2a 1, ocie2b 2
+  0x007A  ADCSRA  lds/sts adps 0..2, adie 3, adif 4 w1c, adate 5, adsc 6, aden 7
   0x0080  TCCR1A  lds/sts wgm1 0..1, com1b 4..5, com1a 6..7
   0x0081  TCCR1B  lds/sts cs1 0..2, wgm12 3, wgm13 4, ices1 6, icnc1 7
   0x0082  TCCR1C  lds/sts foc1b 6 wo, foc1a 7 wo

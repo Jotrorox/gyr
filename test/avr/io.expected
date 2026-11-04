@@ -1,0 +1,68 @@
+00000000 <(vectors)>:
+
+00000000 <__init>:
+; loop 0x000a..0x0012: 1 trips
+; loop 0x0012..0x0018: 4 trips
+   0:	11 24       	eor	r1, r1
+   2:	a0 e6       	ldi	r26, 0x60	; 96
+   4:	b0 e0       	ldi	r27, 0x00	; 0
+   6:	e8 e7       	ldi	r30, 0x78	; 120
+   8:	f0 e0       	ldi	r31, 0x00	; 0
+   a:	05 90       	lpm	r0, Z+
+   c:	0d 92       	st	X+, r0
+   e:	a1 36       	cpi	r26, 0x61	; 97
+  10:	e1 f7       	brne	.-8      	;  0xa
+  12:	1d 92       	st	X+, r1
+  14:	a5 36       	cpi	r26, 0x65	; 101
+  16:	e9 f7       	brne	.-6      	;  0x12
+  18:	03 d0       	rcall	.+6      	;  0x20
+  1a:	f8 94       	cli
+  1c:	98 95       	break
+  1e:	fe cf       	rjmp	.-4      	;  0x1c
+
+00000020 <main>:
+; frame 2: 0 pushed, 0 locals (0 spilled), 2 return address
+; bb0
+  20:	b8 9a       	sbi	0x17, 0	; 23
+  22:	bb 9a       	sbi	0x17, 3	; 23
+  24:	c0 9a       	sbi	0x18, 0	; 24
+  26:	c3 9a       	sbi	0x18, 3	; 24
+  28:	c0 98       	cbi	0x18, 0	; 24
+  2a:	aa b5       	in	r26, 0x2a	; 42
+  2c:	ac 7f       	andi	r26, 0xFC	; 252
+  2e:	a2 60       	ori	r26, 0x02	; 2
+  30:	aa bd       	out	0x2a, r26	; 42
+  32:	a3 b7       	in	r26, 0x33	; 51
+  34:	a8 70       	andi	r26, 0x08	; 8
+  36:	a3 60       	ori	r26, 0x03	; 3
+  38:	a3 bf       	out	0x33, r26	; 51
+  3a:	a3 b7       	in	r26, 0x33	; 51
+  3c:	a8 70       	andi	r26, 0x08	; 8
+  3e:	a1 60       	ori	r26, 0x01	; 1
+  40:	a3 bf       	out	0x33, r26	; 51
+  42:	a2 e0       	ldi	r26, 0x02	; 2
+  44:	a8 bf       	out	0x38, r26	; 56
+  46:	60 91 60 00 	lds	r22, 0x0060	;  0x800060
+  4a:	e6 2f       	mov	r30, r22
+  4c:	ee 0f       	add	r30, r30
+  4e:	ee 0f       	add	r30, r30
+  50:	ee 0f       	add	r30, r30
+  52:	ee 0f       	add	r30, r30
+  54:	e0 71       	andi	r30, 0x10	; 16
+  56:	a8 b3       	in	r26, 0x18	; 24
+  58:	af 7e       	andi	r26, 0xEF	; 239
+  5a:	ae 2b       	or	r26, r30
+  5c:	a8 bb       	out	0x18, r26	; 24
+  5e:	48 b3       	in	r20, 0x18	; 24
+  60:	40 93 61 00 	sts	0x0061, r20	;  0x800061
+  64:	43 b7       	in	r20, 0x33	; 51
+  66:	40 93 62 00 	sts	0x0062, r20	;  0x800062
+  6a:	4a b5       	in	r20, 0x2a	; 42
+  6c:	40 93 63 00 	sts	0x0063, r20	;  0x800063
+  70:	67 b3       	in	r22, 0x17	; 23
+  72:	60 93 64 00 	sts	0x0064, r22	;  0x800064
+  76:	08 95       	ret
+
+00000078 <.data>:
+  78:	.byte	0x01
+--- exit 0

@@ -78,8 +78,8 @@ static const char *const builtin_names[] = {
 	"u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "usize", "isize",
 	"u16le", "u16be", "u32le", "u32be", "u64le", "u64be",
 	"i16le", "i16be", "i32le", "i32be", "i64le", "i64be",
-	"varint", "f32", "f64", "bool", "never", "type", "Str", "Int",
-	"Option", "Some", "None", "Result", "Ok", "Err", "Atomic", "Critical",
+	"varint", "f32", "f64", "bool", "never", "type", "Str", "Int", "q",
+	"Option", "Some", "None", "Result", "Ok", "Err", "Atomic", "Critical", "Pool",
 	"core", "io",
 	/* Units: opaque quantities made only by the unit methods. */
 	"Duration", "Frequency", "Voltage", "Cycles",
@@ -263,6 +263,8 @@ static struct module *find_module_named(struct program *p, const char *const *na
 		found = load_dir(p, cands[c], dir, dotted);
 		if (!found)
 			free(dir);
+		else if (c >= 1)
+			found->std = 1;
 	}
 	for (int c = 0; c < NCANDS; c++)
 		free(cands[c]);
@@ -566,8 +568,14 @@ int program_load(struct program *p, const char *const *files, int nfiles, const 
 	p->error.kind = DK_ERROR;
 	p->std = std;
 	add_builtins(p);
-	if (nfiles == 0)
-		return -1;
+	if (nfiles == 0) {
+		/* No program, only modules added with program_add_module() (mote
+		 * sim loads a device manifest this way): an empty root module in
+		 * the current directory. */
+		p->root = p->proj = "";
+		new_module(p, intern_cstr(&p->names, "main"), NULL);
+		return 0;
+	}
 	find_root(p, files[0]);
 
 	struct module *root = new_module(p, intern_cstr(&p->names, "main"), NULL);

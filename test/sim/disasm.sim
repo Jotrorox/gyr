@@ -1,0 +1,3 @@
+# mote: sim --disasm disasm.hex
+# The static disassembly: line for line what avr-objdump -D -m avr25
+# prints for disasm.hex (docs/sim.md §9, --disasm).

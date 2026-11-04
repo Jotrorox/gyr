@@ -1,0 +1,6 @@
+--- stderr
+err_names.mt:6:13: error: 'falling' is not defined
+   6 |     let e = falling
+     |             ^~~~~~~
+1 error generated.
+--- exit 1

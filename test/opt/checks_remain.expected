@@ -1,0 +1,11 @@
+checks_remain.mt:7:36: bounds check in fn at: index 'i' of 'a' is not proven in bounds (index 0..=255, length 16)
+checks_remain.mt:8:56: bounds check in fn window: the start of slice 'xs[lo..hi]' is not proven to be at most its end (start 0..=65535, end 0..=65535)
+checks_remain.mt:8:56: bounds check in fn window: the end of slice 'xs[lo..hi]' is not proven to be within the length (end 0..=65535, length 0..=65535)
+checks_remain.mt:9:33: overflow check in fn add: 'a + b' is not proven to fit u16 (operands 0..=65535 and 0..=65535)
+checks_remain.mt:10:26: overflow check in fn negate: '-x' is not proven to fit i8 (operand -128..=127)
+checks_remain.mt:11:43: division check in fn ratio: 'a / b' is not proven free of overflow (MIN / -1) (dividend -128..=127, divisor -128..=-1)
+checks_remain.mt:12:32: shift check in fn shift: 'x << n' is not proven to shift by less than 8 (amount 0..=255)
+checks_remain.mt:13:31: overflow check in fn twice<i16>: 'x * 2' is not proven to fit i16 (operands -32768..=32767 and 2)
+checks_remain.mt:13:31: overflow check in fn twice<u8>: 'x * 2' is not proven to fit u8 (operands 0..=255 and 2)
+9 checks remain
+--- exit 0

@@ -117,7 +117,9 @@ enum node_kind {
 	X(POSTFIX, "postfix")     /* UNARY .await */                        \
 	X(NOPAREN, "noparen")     /* CALL x.f { } with no argument list */  \
 	X(RECORD, "record")       /* VARIANT { fields } */                  \
-	X(TUPLE, "tuple")         /* VARIANT (types) */
+	X(TUPLE, "tuple")         /* VARIANT (types) */                     \
+	X(IMPLICIT, "implicit")   /* IDENT: the `it` of a block written     \
+				   * without parameters (the resolver's) */
 
 enum {
 #define X(name, s) NF_BIT_##name,

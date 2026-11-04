@@ -1,0 +1,158 @@
+fn ramp(%0 ret: &mut ram [u8; 4] sret) -> [u8; 4] {
+bb0:
+  %1: &mut ram u8 = elem %0, 0
+  store.ram %1, 1
+  %2: &mut ram u8 = elem %0, 1
+  store.ram %2, 2
+  %3: &mut ram u8 = elem %0, 2
+  store.ram %3, 3
+  %4: &mut ram u8 = elem %0, 3
+  store.ram %4, 4
+  ret
+}
+
+fn zeros(%0 ret: &mut ram [u16; 16] sret) -> [u16; 16] {
+bb0:
+  fill %0, 0 : [u16; 16]
+  ret
+}
+
+fn pick(%0 i: usize) -> u8 {
+  slot $0 a: [u8; 4]
+bb0:
+  %1: &mut ram [u8; 4] = addr $0
+  call @ramp() -> [%1]
+  check_lt %0, 4 @12:5
+  %2: &mut ram u8 = elem %1, %0
+  %3: u8 = load.ram %2
+  %4: &mut ram u8 = elem %1, 3
+  %5: u8 = load.ram %4
+  %6: u8 = add %3, %5
+  ret %6
+}
+
+fn store(%0 ret: &mut ram [u8; 4] sret, %1 i: u8, %2 v: u8) -> [u8; 4] {
+  slot $0 a: [u8; 4]
+bb0:
+  %3: &mut ram [u8; 4] = addr $0
+  call @ramp() -> [%3]
+  %4: usize = cast %1
+  check_lt %4, 4 @17:5
+  %5: &mut ram u8 = elem %3, %4
+  store.ram %5, %2
+  %6: &mut ram u8 = elem %3, 0
+  %7: &mut ram u8 = elem %3, 1
+  %8: u8 = load.ram %7
+  store.ram %6, %8
+  memcpy.ram %0, %3 : [u8; 4]
+  ret
+}
+
+fn grid(%0 ret: &mut ram [[u8; 2]; 3] sret) -> [[u8; 2]; 3] {
+bb0:
+  %1: &mut ram [u8; 2] = elem %0, 0
+  %2: &mut ram u8 = elem %1, 0
+  store.ram %2, 1
+  %3: &mut ram u8 = elem %1, 1
+  store.ram %3, 2
+  %4: &mut ram [u8; 2] = elem %0, 1
+  %5: &mut ram u8 = elem %4, 0
+  store.ram %5, 3
+  %6: &mut ram u8 = elem %4, 1
+  store.ram %6, 4
+  %7: &mut ram [u8; 2] = elem %0, 2
+  %8: &mut ram u8 = elem %7, 0
+  store.ram %8, 5
+  %9: &mut ram u8 = elem %7, 1
+  store.ram %9, 6
+  ret
+}
+
+fn corner(%0 g: &ram [[u8; 2]; 3], %1 r: usize) -> u8 {
+bb0:
+  check_lt %1, 3 @24:47
+  %2: &ram [u8; 2] = elem %0, %1
+  %3: &ram u8 = elem %2, 1
+  %4: u8 = load.ram %3
+  ret %4
+}
+
+fn queue() -> usize {
+  slot $0 q: [u8; ..4]
+  slot $1 full: Option<()>
+  slot $2 top: Option<u8>
+bb0:
+  %0: &mut ram [u8; ..4] = addr $0
+  set_len %0, 1
+  %1: &mut ram u8 = elem %0, 0
+  store.ram %1, 7
+  %2: &mut ram Option<()> = addr $1
+  %3: usize = len %0
+  %4: bool = ge %3, 4
+  cbr %4, bb1, bb2
+bb1:
+  set_tag %2, 0
+  br bb3
+bb2:
+  %5: &mut ram u8 = elem %0, %3
+  store.ram %5, 8
+  %6: usize = add %3, 1
+  set_len %0, %6
+  set_tag %2, 1
+  br bb3
+bb3:
+  %7: &mut ram Option<u8> = addr $2
+  %8: usize = len %0
+  %9: bool = eq %8, 0
+  cbr %9, bb4, bb5
+bb4:
+  set_tag %7, 0
+  br bb6
+bb5:
+  %10: usize = sub %8, 1
+  set_len %0, %10
+  set_tag %7, 1
+  %11: &mut ram u8 = payload %7, Some.0
+  %12: &mut ram u8 = elem %0, %10
+  %13: u8 = load.ram %12
+  store.ram %11, %13
+  br bb6
+bb6:
+  %14: usize = len %0
+  %15: bool = eq %14, 0
+  cbr %15, bb7, bb8
+bb7:
+  ret 0
+bb8:
+  set_len %0, 0
+  %16: usize = len %0
+  ret %16
+}
+
+fn points(%0 ret: &mut ram [(u8, u8); 2] sret) -> [(u8, u8); 2] {
+bb0:
+  %1: &mut ram (u8, u8) = elem %0, 0
+  %2: &mut ram u8 = field %1, 0
+  store.ram %2, 1
+  %3: &mut ram u8 = field %1, 1
+  store.ram %3, 2
+  %4: &mut ram (u8, u8) = elem %0, 1
+  %5: &mut ram u8 = field %4, 0
+  store.ram %5, 3
+  %6: &mut ram u8 = field %4, 1
+  store.ram %6, 4
+  ret
+}
+
+fn fill_pairs(%0 ret: &mut ram [(u8, u8); 3] sret) -> [(u8, u8); 3] {
+  slot $0 _: (u8, u8)
+bb0:
+  %1: &mut ram (u8, u8) = addr $0
+  %2: &mut ram u8 = field %1, 0
+  store.ram %2, 0
+  %3: &mut ram u8 = field %1, 1
+  store.ram %3, 1
+  fill %0, %1 : [(u8, u8); 3]
+  ret
+}
+--- exit 0

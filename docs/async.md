@@ -1,0 +1,580 @@
+# Async lowering — the specification of `src/async.c`
+
+This file is the spec of async lowering (Phase 1, task 13): how every
+`async fn` becomes a state machine before the backend sees it, how
+`spawn`, `await`, `select`, `Handle.cancel()` and `.block()` lower, what
+the micro executor (task 18, `std/exec/micro.mt`) can rely on, and the
+report `mote size --tasks`. The code follows this file; when they
+disagree, the code is wrong or this file is changed first, in the same
+commit.
+
+The pass is `int pass_async(struct ir_program *)`, stage `async`, the
+last middle-end stage: it runs after `checkfree` (docs/passes.md) on the
+pre-lowering async form of docs/ir.md §2 and leaves a program with no
+async instruction at all (docs/ir.md §6, rule 5). `mote ir` prints its
+output (it is the default stage); `mote ir --after checkfree` prints the
+form before it.
+
+## 1. Words
+
+- A **machine** is one async function instance (docs/ir.md §5): its
+  **state struct** and its **poll function**, and its **cancel function**
+  when something can cancel it (§7).
+- A **suspension point** of a machine is a place where its poll function
+  may return "pending": an `await_point`, a `select`, and a
+  `spawn … wait` (`await spawn`, which waits for a free slot). Each ends
+  a block: a `spawn … wait` ends the block it is in, and what follows it
+  moves to a new block at the end of the function. Points are numbered
+  from 0 in the order of the blocks they end (the passes left the blocks
+  in `ir_prune`'s reverse postorder); point `p` has the **tag** `2 + p`.
+- A **task** is a machine that runs on its own: every async function that
+  some `spawn` names, and `async fn main`. A task has **slots**: static
+  instances of its state (§6).
+- A **nested** state is the state of a future that a machine awaits (or
+  selects on), stored as a field of the machine's own state: an awaited
+  call does not make a task.
+
+## 2. The state struct
+
+One per machine, named `F.state` after the function (`blink.state`,
+`sum<u8>.state`). It is a struct the IR can type: a **tuple type with a
+name and explicit offsets** (`type_intern` with `kind = TY_TUPLE`,
+`name` and `offs` set; types.h), which `type_str` prints as its name.
+Each field sits at its own byte offset (AVR has no alignment; the
+fields' own types keep their layouts), and fields that never hold a
+value at the same time **share bytes** (§2.1), so the state is the
+concept's tagged union: a nested state lives in the bytes another one
+used before it. Its size is the end of the last byte any field uses.
+Every access to it is a `field` instruction on a `&mut ram F.state`,
+which `type_fields` resolves to the field's type and offset, so the
+verifier type-checks it like any other struct. Fields, in this order:
+
+| field | name in the dump | type | present when |
+|---|---|---|---|
+| tag | `tag` | `u8` | always, at offset 0 (§3) |
+| result | `ret` | the function's result type | the result is not `()` or `never` |
+| parameters | the parameter's name | its type (an aggregate parameter, `byval` in the IR, is held **by value**) | the parameter is live at the start (§4) |
+| registers | the local's name, or `rN` | its type (a `Handle<T>` is `u8`, §6) | live across at least one suspension point and not rematerialisable (§4) |
+| slots | the local's name, or `sN` | its type (every `Handle<T>` in it a `u8`, §6) | lives in the state (§4) |
+| nested states | `futN` | `G.state` of the awaited machine | one per `future` of an async function in the body, in instruction order |
+| wait flags | `flagN` | `&Atomic<bool>` | one per `Atomic<bool>.wait()` whose flag is not rematerialisable (§9) |
+
+A field that holds a local keeps the local's name (`rN` or `sN` for a
+temporary register or slot, `futN`/`flagN` numbered by the futures of
+the function in instruction order); when a name repeats, the later field
+gets `.K` appended, `K` its field index. The state of a machine with no
+parameters, no result and no suspension point is the tag alone: 1 byte.
+
+A machine's state includes the states of the machines it awaits, so a
+chain `main → console → read_line → rx.read` is one struct with one tag
+byte per level, built in place. A cycle (an async function that awaits
+itself, directly or through others) has no finite state and is an
+error naming the function and the call that closes the cycle.
+
+The numbers in §11 are this layout's sizes; `mote size --tasks` prints
+them field by field.
+
+### 2.1 Shared bytes
+
+Two fields share bytes only when they never hold a value at the same
+time. The pass builds an **interference** relation between the fields
+(not the tag) and places them first fit:
+
+- **Memory liveness.** Fields that the poll function touches in memory
+  while it runs — slots, aggregate parameters, the result, nested
+  states, wait flags — get a liveness of their own over the function's
+  instructions: a backward dataflow (worklist over blocks, then each
+  block instruction by instruction) where a field is live where it may
+  be touched later before it is written whole. An instruction touches
+  the fields its operands may point into (through `addr`, the
+  parameters' and result's addresses, and the derivations of §4), the
+  nested state or flag of each future it uses, and, at a point, the
+  values its cancel glue closes. Whole writes: `future` writes its
+  nested state, `intrinsic wait` its flag, `ret v` the result, and the
+  whole writes of a slot listed in §4.
+- **Per instruction:** every field an instruction touches interferes
+  with every field live after it and with every other field it touches
+  (so a `memcpy` never reads and writes overlapping bytes).
+- **Per point:** every field held across a point interferes with every
+  other one held there: the memory fields live after it, the futures it
+  waits for, the values its cancel glue closes, and the fields of the
+  registers and scalar parameters it stores. A register's field holds a
+  value only while the task is suspended (it is stored at the point and
+  reloaded on resume), so points are all it needs.
+- **At START:** the parameters the caller writes and the memory fields
+  live on entry interfere with each other.
+- **Escapes:** a field whose address escapes (§4) interferes with every
+  field: the escaped address may be used anywhere.
+- **The result** of a function that returns a scalar is written once,
+  by `ret`, when every other field is dead (nothing reads them after
+  DONE), so it may share bytes with any of them. An aggregate result is
+  written through its address wherever the body likes, so it is live
+  from the start and shares bytes with nothing it might meet.
+- **Placement.** The tag is alone at offset 0. The other fields, in
+  field order, each take the lowest offset from 1 at which it overlaps
+  no earlier field it interferes with (on a clash it moves to the end of
+  the clashing field and tries again). Deterministic, and sound by
+  construction: a nested state awaited after another one has finished
+  takes its bytes; two arms of a `select`, a future built before another
+  is awaited and awaited after it, and an escaped buffer do not share.
+
+The dump (§7 of docs/ir.md) and `mote size --tasks` print each field's
+offset and, after a field that overlaps earlier ones,
+`(shares bytes with …)`.
+
+## 3. Tags
+
+The tag is one byte at offset 0:
+
+| value | meaning |
+|---|---|
+| `0x00` IDLE | no future here: a free task slot, a cancelled or joined task |
+| `0x01` START | built with its arguments, not polled yet |
+| `0x02 + p` | suspended at point `p` (`p` < 125) |
+| `0x7f` DONE | completed; the `ret` field holds the result |
+| bit `0x80` CANCEL | set by `Handle.cancel()` on a task (§7); the low 7 bits keep the state |
+
+So a zero-filled slot is IDLE, and a machine has at most
+`ASYNC_MAX_POINTS` (125) suspension points.
+
+## 4. Liveness: what the state holds
+
+A backward dataflow over the CFG of the function (an iterative worklist
+over blocks, no recursion) gives, per block, the registers live on entry.
+
+- **Registers across a point.** For an `await_point` the registers live
+  on entry to its resume block; for a `select` the union over its arm
+  blocks; for a `spawn … wait` the registers live after it. Of those, a
+  register of type `Future<T>` is not held (its future is a nested state,
+  or a wait), and a register is **rematerialised** instead of held when
+  every write of it is `global @s` of one static or `addr $s` of one
+  slot: after the point it is computed again (`global`, or `field` of
+  the slot's field in the state). Every other one is a field.
+- **Parameters.** The parameters live on entry to the function, and the
+  affine ones, are held in the state: the caller writes them when it
+  builds the future (§5), and the poll function reads them at START. A
+  scalar parameter that is live across a point keeps the same field. (A
+  parameter that `pass_mconst` found constant at every call site was
+  folded into the body before this pass, and is not held.) An aggregate
+  parameter is held by value, and its register (an address in the IR) is
+  rematerialised as the address of its field; the `sret` address of an
+  aggregate result is rematerialised as the address of `ret`.
+- **Slots.** A slot lives in the state when (a) it is **live across**
+  some suspension point: accessed on some path before the point, and
+  read on some path after it before it is written whole; or (b) a value
+  derived from it **escapes**; or (c) it holds an affine local that is
+  owned at some point (§7). Every other slot stays in the poll
+  function's frame.
+  - An **access** is `addr $s`, or any use of a register derived from
+    the slot: through `addr`, `field`, `elem`, `payload`, `mkslice`,
+    `copy`, or any instruction with a reference (or `Str`) result one of
+    whose operands is derived from it (a flow-insensitive fixpoint).
+  - A **whole write** goes through a register that is always the slot's
+    address (every write of it is `addr $s`): an aggregate result written
+    in place (`call`, `await_take`, `intrinsic` with that `sret`, and a
+    plain `spawn`'s Result), a
+    `memcpy` or `fill` into it, a `store` into a scalar slot, a `set_tag`
+    on an enum or `Option<()>` that is nothing but its tag.
+  - "Before" is a forward may-dataflow over accesses, "after" a backward
+    liveness with whole writes as kills, both at block granularity
+    (every point ends a block). So a temporary that each iteration of a
+    loop builds afresh (the `Option<()>` of a `push`) is not held, while a
+    buffer filled before an await and read after it is.
+  - A value **escapes** when it is stored to memory, passed as a
+    reference argument (not a `byval` copy) of a `call`, `future` or
+    `spawn`, or used by any instruction other than a plain memory access
+    (`load`, `store` as its address, `memcpy`, `fill` as its destination,
+    `field`, `elem`, `payload`, `len`, `set_len`, `get_tag`, `set_tag`,
+    `mkslice`, `copy`, `eq`/`ne`, the atomics). (b) is what keeps
+    `spawn worker(&mut x)` in `async fn main` sound when main has no
+    await at all: `x` is in main's state, a static. A function whose
+    slots times registers or blocks exceed 2^20 bit-words is not
+    analysed: all its slots are held, which is sound.
+
+## 5. The poll function
+
+For machine `F`:
+
+```
+fn F.poll(%0 s: &mut ram F.state) -> bool
+```
+
+Its body is the function's own, with its blocks and instructions,
+renumbered: register `%N` of the async function is `%M` of the poll
+function, densely after `%0` (futures have no register any more); a
+register that is reloaded after a point is written there with `copy`.
+Unreachable blocks are dropped and instructions without side effects
+whose result nobody reads are deleted afterwards.
+
+It returns `true` when the future is **ready** — it completed (tag
+DONE; the result is in `ret`), or it was cancelled (tag IDLE), or it was
+IDLE or DONE already — and `false` when it is **pending**. A pending
+poll has stored everything it needs in the state, so the next poll goes
+on from there.
+
+- **Entry.** The tag is loaded; a task that can be cancelled through a
+  handle first tests the CANCEL bit and, if set, calls `F.cancel(s)` (or
+  stores IDLE, when it has no cancel function, §7) and returns `true`. Then a chain of `cbr` on the tag dispatches: START to
+  the start block, which loads the parameters held in the state and
+  continues at the function's entry; `2 + p` to the resume block of point
+  `p`, which reloads the registers held at `p` and polls again; any
+  other tag returns `true`.
+- **A suspension point** `p` becomes: poll what it waits for; if that is
+  ready, continue at the resume block; if not, store the registers held
+  at `p` into their fields, store tag `2 + p` and return `false`. The
+  first poll happens right away, so a future that is ready at once costs
+  no suspension.
+  - an awaited async call: `call @G.poll(field s, futN)`;
+  - an awaited handle: the slot's tag (§6): DONE is ready, IDLE (the
+    task was cancelled) traps with reason `cancelled`, anything else is
+    pending;
+  - a wait on an `Atomic<bool>` (§9);
+  - `select` (§8); `spawn … wait`: a free slot (§6).
+- **`await_take`** becomes a read of the nested state's `ret` (a `load`,
+  or a `memcpy` into the destination of an aggregate); of a handle's
+  slot `ret`, after which that slot's tag is set IDLE (the task is
+  joined and its slot free); nothing for a wait or a `()` result.
+- **`future @G(args)`** builds `G`'s state in place, in its nested field
+  (or, in a function that is not async, in a new slot of the frame,
+  which `.block()` polls): each argument whose parameter is held is
+  stored into its field (an aggregate one copied with `memcpy`), then
+  the nested tag is set to START. The future register disappears; so do
+  `copy`s of it.
+- **`ret v`** stores `v` into `ret` (an aggregate result was already
+  written there through the rematerialised `sret`), stores tag DONE and
+  returns `true`.
+
+The poll function is a plain function of the IR: the backend needs
+nothing new for it, and the worst-case stack of a task is the deepest
+single poll (task 17).
+
+## 6. Spawn, slots and tasks
+
+### Sites and slots
+
+Each `spawn @G(...) site N` is a **spawn site**. A site is **in a loop**
+when its block lies on a cycle of the CFG of the function that contains
+it.
+
+- `G` without `#[pool(N)]`: each site gets **one static slot** of its
+  own. A site in a loop is an error at the spawn that names the fix:
+  `#[pool(N)]` on `async fn G`.
+- `G` with `#[pool(N)]`: `G` has **N slots**, shared by all its sites.
+  More sites than slots is an error naming the fix (raise `N`).
+- `async fn main` is a task with one slot of its own (slot 0 of
+  `@main.slots`), before the slots of any site that spawns `main`.
+
+The slots of a task are one static per task, `static var
+@G.slots: [G.state; S] in ram`, zero-filled (every slot IDLE).
+
+**The micro executor and pools.** Phase 1 has only the micro executor
+(Tier 0: at most 8 tasks). The concept says the micro executor has "no
+pools" and also that `#[pool(N)]` "reserves N static instances". Both
+hold here: `#[pool(N)]` reserves N **static** slots, fixed at compile
+time and counted against the 8-task limit; what the micro executor does
+not have is a dynamic pool or any table that grows. So the total over
+all tasks — `async fn main`'s slot, one per site of each function
+without a pool, N per pooled function — is at most `ASYNC_MAX_TASKS`
+(8); more is an error naming the limit.
+
+### The task table
+
+`ir_program.tasks` lists the tasks: `async fn main` first, then the
+spawned functions in program order. Each entry names the machine (its
+state type and size, its poll and cancel functions), its slot count,
+its static, the global index of its first slot (slots are numbered
+0, 1, … over the whole table), and whether it is `main`. This is what
+`mote size --tasks` prints and what task 18's executor iterates.
+
+### Lowering a spawn
+
+As the concept has it, `spawn G(args)` returns `Result<Handle<T>,
+Busy<G>>`, and `await spawn G(args)` a `Handle<T>`. `Busy<G>` (types.h)
+is a tuple of `G`'s parameter types whose fields are named after the
+parameters, printed `Busy<G>`: the arguments, handed back, so
+`spawn client(sock).or_else { it.sock.close() }` can close an affine
+socket the pool had no room for.
+
+A free slot is one whose state is IDLE or DONE (a completed task's
+result is dropped when its slot is reused; spawning a function whose
+result is affine is not supported, so nothing affine is dropped). The
+spawn looks for one among its candidate slots (its own slot, or the N
+slots of a pool, lowest index first).
+
+- `spawn` (no wait) writes its Result in place, through the `sret`
+  address of the instruction (docs/ir.md §2). If it finds a free slot,
+  it builds `G`'s state there with the arguments exactly as `future`
+  does (§5), stores tag START — which is what makes the executor poll
+  it — and writes `Ok(index)`: `set_tag` 0 and the slot index into the
+  `Ok` payload. If every candidate is busy, it writes `Err(Busy)`:
+  `set_tag` 1, and each argument into its field of the `Busy` payload,
+  in parameter order (a scalar with `store`, an aggregate passed `byval`
+  with `memcpy`). The arguments are moved into the Busy instead of a
+  state, and nothing traps. The type checker makes the Result, which
+  holds the arguments, an affine value when an argument is, to be
+  consumed on every path (`or_else`, `match`), so an affine argument is
+  never lost; a Result with nothing affine in it may be dropped
+  (`spawn blink()`).
+- `await spawn` is a suspension point: pending while no candidate slot
+  is free; then it builds the state in the slot it found, and its
+  result is the slot index. It never fails.
+
+"In a loop" is decided on the CFG of the function that contains the
+site. A site outside any loop can still run twice when its function
+does (a plain function called from two places, an async fn awaited in a
+loop): the second spawn finds the slot free only once the first task has
+completed or been joined, and otherwise returns `Err(Busy)` (`spawn`) or
+waits (`await spawn`). The type checker's root rule already limits what
+such a task may borrow (docs/roots.md, S4).
+
+### Handles
+
+A `Handle<T>` is the **index of the slot** in its task's `@G.slots`, a
+`u8`, one byte in memory as well: after the pass every `Handle<T>` in a
+type — of a register, a slot, a state field, a `memcpy` — is `u8`, with
+the same layout, so a `Result<Handle<T>, Busy<G>>` keeps its bytes as a
+`Result<u8, Busy<G>>`.
+
+Each handle must come from the spawns of one function, in the function
+that uses it: from a `spawn … wait`, directly or through `copy`, or
+through the function's own memory. For that the pass follows, per slot,
+the task whose handles the slot holds — written there by a spawn's
+Result, by a `memcpy` from such a slot (a `match` or `if let` copies the
+Result), or by a `store` of a handle (the `Option<Handle<T>>` that
+`or_else` gives) — and a handle `load`ed from it (the `Ok` payload) is
+one of that task. A handle that is passed to a call, stored anywhere but
+the function's own slots, read from memory no spawn of the function
+wrote, returned, taken as a parameter or held in a static is not
+supported by the Phase 1 async lowering. A handle does not carry a
+generation: after its task is joined or cancelled and the slot reused,
+the handle names the new task.
+
+- `await h`: pending until the slot is DONE, then its result; IDLE traps
+  `cancelled`.
+- `h.cancel()`: when the slot's state is neither IDLE nor DONE, sets its
+  CANCEL bit; the task's next poll runs its cancel function (§7) and
+  leaves it IDLE — "stops it at its next await point".
+
+## 7. Cancellation
+
+### The cancel function
+
+```
+fn F.cancel(%0 s: &mut ram F.state)
+```
+
+It runs the glue of the state the tag names and leaves the tag IDLE. A
+machine **can be cancelled** when it is a task some `cancel` names
+(its poll then tests the CANCEL bit on entry), a machine whose future
+is cancelled in the arm of a `select` that lost, or a machine nested in
+a cancellable one at a point where its future is live. A cancellable
+machine gets a cancel function only when it has **glue**: an affine
+value to close in some state, or a nested machine with glue. Without
+glue a cancelled state is simply dead: nothing is called, and a task's
+poll that finds the CANCEL bit just stores IDLE and returns `true`. A
+machine nothing can cancel gets no cancel function and no CANCEL test.
+
+The glue for each state (a chain of `cbr` on the tag, without the CANCEL
+bit):
+
+- **START**: close the affine parameters held in the state.
+- **point `p`**: first cancel every nested future live at `p` — the
+  ones `p` waits for, then the others in order — by calling its
+  machine's cancel function when it has one (innermost first, since that
+  one cancels its own nested states before it closes its locals); a
+  future that was built but not awaited yet is live too, and its START
+  glue closes the arguments it holds. Then close every affine local
+  owned at `p`; at a `spawn … wait` point, also the affine arguments the
+  waiting spawn holds (in their temporaries, which then live in the
+  state).
+- IDLE and DONE: nothing.
+
+**Owned at `p`** comes from the type checker's affine analysis
+(`affine.c`, `affine_suspensions`), run again over the function: at
+every `await` (after its operand, whose arguments it consumed) and every
+`select` (after all its arms' futures) it reports the locals and
+parameters that are OWNED there. It follows values whose type is affine
+and, for generic functions, values whose type mentions a generic
+parameter; the pass keeps those whose type in the instance is affine. It
+matches them to the IR's points by span (an `await spawn` by the span of
+the spawned call) and to the IR's slots by declaration
+(`ir_slot.decl`), parameters by position. These are exactly the values
+that would otherwise leak, without any destructor.
+
+### Closing a value
+
+Closing a value of affine type `T`:
+
+- a struct declared `affine`: call its **closer**, the function of
+  `T`'s declaring module named `close`, else `release`, that takes
+  exactly one parameter, of type `T` by value (the concept's
+  `File.close()` and `led.release()`; the type checker already accepts
+  it as a method). Its result is discarded: what a closer hands back
+  (`release` returns the raw `Pin`) is not affine, or is left as it is.
+  The value is passed by the address of its field in the state (the
+  closer's `byval` copy is the state itself, dead from here on).
+- a tuple: close each affine element in order; `Option<T>`: close the
+  payload when the tag is `Some`; `Result<T, E>`: close the payload of
+  the variant the tag names. So a spawn's Result, or a `Busy<G>` (a
+  tuple), owned at a point closes the arguments it holds, field by
+  field. The type checker tracks a Busy's affine fields one by one
+  (`it.sock` consumes that field) and refuses a Busy that is partly
+  consumed at an `await` or a `select` (affine.c), so the glue never
+  closes a field twice.
+- anything else (an array of affine values) is not supported by the
+  Phase 1 async lowering.
+
+A struct with no closer that is owned at a point of a cancellable
+machine is an error naming the type, the local and the point (one per
+value: the first point, else the start): there is no sound way to drop
+it (`.leak()` is the program's decision, not the compiler's).
+
+A closer that is not lowered yet (nothing reached it) is lowered by the
+pass, with the plain functions it calls; the whole-program passes have
+run already, so their checks stay as lowering made them. A closer that
+needs a generic instance, or reaches async code, is not supported.
+
+## 8. select
+
+On the micro executor a `select` has at most `ASYNC_MAX_SELECT` (2)
+arms; more is an error naming the limit. Each arm's future (a call of an
+async function, a wait, or a handle) has its nested state (or slot) like
+any awaited future. The point polls the arms in order and continues at
+the arm block of the **first** that is ready, without polling the rest;
+in the arm block the other arm's future is cancelled by calling its
+cancel function (a wait needs nothing; a handle is not cancelled). If no
+arm is ready, it is pending.
+
+## 9. The leaf wait: `Atomic<bool>.wait()`
+
+The micro executor waits on `timer.after`, `pin.edge` and an
+`Atomic<bool>` flag; the first two are written in Mote by task 18 on
+top of the third, so the third is the one primitive the language needs.
+`flag.wait()` on an `Atomic<bool>` (through any reference to it, usually
+a `static`) is a `Future<()>`:
+
+- it is ready when the flag is true, and then **clears** it
+  (test-and-clear: an interrupt sets the flag, one waiter wakes); it is
+  pending while the flag is false;
+- the type checker accepts it on `Atomic<bool>` only (`err_async_wait`);
+  lowering gives `%f: Future<()> = intrinsic wait(p)` (docs/ir.md §4);
+- in a state machine it needs no tag: the point loads the flag with
+  `intrinsic atomic_load`, and when true stores false with
+  `intrinsic atomic_store`. The flag's address is held in a `flagN`
+  field unless it is rematerialisable (a static's `global`, the usual
+  case), so `await TICK.wait()` adds nothing to the state;
+- `.block()` on it spins until the flag is true, then clears it.
+
+A Tier 0 `UartRx.read()` "completes immediately or waits on a flag":
+it is an async fn whose body awaits `RX_READY.wait()`.
+
+## 10. `.block()`
+
+Outside async code, `intrinsic block(%f)` on the future of an async
+call becomes a loop that calls `G.poll` on the future's state (a slot
+of the frame, built by the `future` instruction) until it returns true,
+then reads `ret`: it spins on the spot. On a wait it spins on the flag.
+
+## 11. `mote size --tasks`
+
+`mote size --tasks FILE…` runs the passes through `async` and prints the
+task table: per task, its state size, slots and RAM, and its state
+field by field with byte offsets, nested states indented under the
+field that holds them:
+
+```
+task main: 2 bytes x 1 slot = 2 bytes (@main.slots, poll main.poll)
+  0   1  tag: u8
+  1   1  h: u8
+task worker: 6 bytes x 1 slot = 6 bytes (@worker.slots, poll worker.poll)
+  0   1  tag: u8
+  1   2  ret: u16
+  1   1  n: u8  (shares bytes with ret)
+  2   2  total: u16  (shares bytes with ret)
+  4   1  i: u8
+  5   1  fut0: step.state
+           5   1  tag: u8
+2 tasks, 2 of 8 slots, 8 bytes
+```
+
+The columns are the offset in the task's state (`%3u`), the size in
+bytes (`%3u`), and the field with its type, followed by
+`(shares bytes with …)` naming the earlier fields of the same state
+whose bytes it overlaps (§2.1); a nested state's fields follow its
+field, indented by nine more spaces, with offsets in the task's state. The last line counts the tasks, the slots against the
+limit, and the RAM of all slots. A program without tasks prints
+`no tasks`. Errors of the passes are reported as by `mote ir` (exit 1).
+
+## 12. `-v`
+
+With `-v`, the pass reports on stderr, per machine in program order:
+
+```
+async: worker: state 8 bytes, 1 point; cancel function
+async:   point 0 (tag 2) at glue.mt:30:5: holds -; affine maybe, pair
+async: tasks: main 1 slot, worker 1 slot; 2 of 8 slots, 12 bytes
+```
+
+A point lists the registers it stores when it is pending (`holds -`
+when none; slots in the state need no store) and the affine values owned
+there, which its cancel glue closes when the machine has a cancel
+function (omitted when none). The last line appears only when
+the program has tasks.
+
+## 13. What task 18's executor can rely on
+
+- For every slot `j` of every task in `ir_program.tasks`, its state is
+  `@G.slots[j]`, its tag the byte at offset 0.
+- A slot whose low 7 tag bits are START or a suspension is **live**:
+  the executor polls it by calling `G.poll` with its address; the poll
+  returns `true` when the task is no longer live (DONE or IDLE), `false`
+  when it waits.
+- Polling never blocks and never allocates; a pending poll has saved
+  everything in the state. A waiting task can be polled any number of
+  times (round robin); a wait on a flag is re-tested on each poll.
+- Slots start IDLE (the statics are zero-filled). `async fn main` is
+  task 0, slot 0: the executor starts it by storing START (`0x01`) into
+  its tag. Tasks that `main` spawns become START in their slots when
+  `spawn` runs.
+- Cancellation is handled inside `poll` (the CANCEL bit); the executor
+  needs nothing for it.
+
+## 14. Errors
+
+| error | at |
+|---|---|
+| `the spawn of G is inside a loop, so it needs more than one slot; add #[pool(N)] to async fn G to reserve N slots` | the spawn |
+| `async fn G has K spawn sites but #[pool(N)] reserves only N slots; raise N in #[pool(N)]` | each site after the first N |
+| `the program needs K task slots, more than the micro executor's ASYNC_MAX_TASKS (8)` | the first site of the task that passes the limit (its function, for main) |
+| `a select with K arms; the micro executor polls at most ASYNC_MAX_SELECT (2)` | the select |
+| `async fn G has more than ASYNC_MAX_POINTS (125) suspension points` | the function |
+| `the state of async fn G needs more than ASYNC_MAX_FIELDS (256) fields` | the function |
+| `async fn G awaits itself; a recursive async fn has no finite state`, or `… awaits itself (through F); …` | the future that closes the cycle |
+| `async states nest deeper than ASYNC_MAX_NEST (32) levels` | the function |
+| `the state of async fn G has no fixed size …` | the function |
+| `cancelling G at point P would drop 'x' of affine type T, which has no close or release function in its module` (or `before its first poll`) | the point (the function) |
+| `async lowering names a function or static 'N', which the program already has` | the function |
+| `a handle in a static is not supported by the Phase 1 async lowering` | the static |
+| `a handle stored outside the function's own memory is not supported …` | the store |
+| `a handle read from memory that no spawn of this function wrote is not supported …` | the load |
+| `… is not supported by the Phase 1 async lowering` | the instruction |
+
+What is not supported by the Phase 1 async lowering: a future or a
+handle as a parameter or a result, used as a value (passed, stored,
+returned), read from memory, or coming from more than one call (a
+future) or from the spawns of more than one function (a handle) — but a
+handle may be stored into, and read back from, the slots of the
+function whose spawns made it (§6); a handle in a static;
+`.block()` on a handle; spawning a function whose result is affine;
+closing an array of affine values; a closer that needs a generic
+instance or reaches async code; a state with no fixed size.
+
+## 15. Limits
+
+| limit | value | where |
+|---|---|---|
+| `ASYNC_MAX_TASKS` | 8 | task slots in a program (the micro executor) |
+| `ASYNC_MAX_SELECT` | 2 | arms of one `select` (the micro executor) |
+| `ASYNC_MAX_POINTS` | 125 | suspension points of one async function (the tag's range) |
+| `ASYNC_MAX_FIELDS` | 256 | fields of one state struct (`type_fields`) |
+| `ASYNC_MAX_NEST` | 32 | nested states inside one another |

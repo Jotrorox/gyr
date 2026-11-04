@@ -57,6 +57,12 @@ struct opts {
 	int roots;           /* --roots: mote check prints root summaries */
 	int comptime;        /* --comptime: mote check prints comptime values */
 	int manifest;        /* --manifest: mote check prints the device table */
+	const char *after;   /* --after STAGE: mote ir prints the IR after it */
+	int verify;          /* --verify: mote ir verifies after every stage */
+	int verbose;         /* -v: the whole-program passes report what they did */
+	const char *why;     /* --why FN: mote size prints the chain keeping FN alive */
+	int checks;          /* --checks: mote size lists the checks that remain */
+	int tasks;           /* --tasks: mote size prints the task table */
 	int ninputs;
 	const char *inputs[OPTS_MAX_INPUTS];
 };

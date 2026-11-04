@@ -13,7 +13,7 @@ project and build:
   doc      generate documentation
 
 analysis:
-  size     per-function and per-static size table
+  size     per-function and per-static size table (--why, --checks, --tasks)
   stack    worst-case call-stack depth per entry point
   timing   cycle estimate of a function on the target core
   bench    run #[bench] functions with the cycle counter
@@ -35,7 +35,7 @@ targets and interop:
 compiler internals:
   lex      print the token stream
   parse    parse and print the source back (--ast: the tree)
-  ir       print the intermediate representation
+  ir       print the intermediate representation (docs/ir.md)
 
 options:
   --target NAME   target device (e.g. attiny85)
@@ -48,6 +48,13 @@ options:
   --roots         check: print root summaries and instances
   --comptime      check: print every constant and comptime value
   --manifest      check: print the target's device table
+  --after STAGE   ir: print the IR after STAGE: lower, reach, mono,
+                  mconst, checks, checkfree or async (default: the last)
+  --verify        ir: run the IR verifier after every stage
+  -v, --verbose   ir, size: each whole-program pass says what it did
+  --why FN        size: print the call chain that keeps FN alive
+  --checks        size: list the bounds and overflow checks that remain
+  --tasks         size: the state size and slots of every task
   -h, --help      show this help
   --version       show version
 --- exit 2

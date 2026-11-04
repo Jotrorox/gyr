@@ -1,0 +1,6 @@
+--- stderr
+err_trailing_it_none.mt:11:27: error: 'it' names the one value a block is given, but this block is given none
+  11 |     twice() { let w: u8 = it }
+     |                           ^~
+1 error generated.
+--- exit 1

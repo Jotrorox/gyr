@@ -13,6 +13,7 @@ static struct source_file *files;
 static uint32_t nfiles, files_cap;
 
 static int nerrors;
+static int nwarnings;
 static int last_suppressed;  /* notes follow the fate of their error */
 
 uint32_t diag_add_file(const char *name, const char *text, size_t len)
@@ -214,15 +215,34 @@ void error_plain(const char *fmt, ...)
 	va_end(ap);
 }
 
+void warning_at(span sp, const char *fmt, ...)
+{
+	nwarnings++;
+	last_suppressed = nwarnings > DIAG_MAX_ERRORS;
+	if (last_suppressed)
+		return;
+	va_list ap;
+	va_start(ap, fmt);
+	emit("warning", sp, fmt, ap);
+	va_end(ap);
+}
+
 int diag_error_count(void)
 {
 	return nerrors;
+}
+
+int diag_warning_count(void)
+{
+	return nwarnings;
 }
 
 void diag_summary(void)
 {
 	if (nerrors)
 		fprintf(stderr, "%d error%s generated.\n", nerrors, nerrors == 1 ? "" : "s");
+	if (nwarnings)
+		fprintf(stderr, "%d warning%s generated.\n", nwarnings, nwarnings == 1 ? "" : "s");
 }
 
 void diag_reset(void)
@@ -232,5 +252,6 @@ void diag_reset(void)
 	nfiles = files_cap = 0;
 	arena_free(&diag_arena);
 	nerrors = 0;
+	nwarnings = 0;
 	last_suppressed = 0;
 }

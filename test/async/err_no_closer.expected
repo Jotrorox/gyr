@@ -1,0 +1,6 @@
+--- stderr
+err_no_closer.mt:13:5: error: cancelling keep at point 0 would drop 't' of affine type Token, which has no close or release function in its module
+  13 |     await GO.wait()
+     |     ^~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

@@ -1,0 +1,185 @@
+static @GREETING: [u8; 5] in flash = "hello"
+static @CAL: u16 in eeprom = 4660
+static var @last: u16 in ram = 0
+static @CRC_TABLE: [u16; 256] in flash = [
+      0, 4129, 8258, 12387, 16516, 20645, 24774, 28903, 33032, 37161, 41290, 45419, 49548, 53677, 57806, 61935,
+      4657, 528, 12915, 8786, 21173, 17044, 29431, 25302, 37689, 33560, 45947, 41818, 54205, 50076, 62463, 58334,
+      9314, 13379, 1056, 5121, 25830, 29895, 17572, 21637, 42346, 46411, 34088, 38153, 58862, 62927, 50604, 54669,
+      13907, 9842, 5649, 1584, 30423, 26358, 22165, 18100, 46939, 42874, 38681, 34616, 63455, 59390, 55197, 51132,
+      18628, 22757, 26758, 30887, 2112, 6241, 10242, 14371, 51660, 55789, 59790, 63919, 35144, 39273, 43274, 47403,
+      23285, 19156, 31415, 27286, 6769, 2640, 14899, 10770, 56317, 52188, 64447, 60318, 39801, 35672, 47931, 43802,
+      27814, 31879, 19684, 23749, 11298, 15363, 3168, 7233, 60846, 64911, 52716, 56781, 44330, 48395, 36200, 40265,
+      32407, 28342, 24277, 20212, 15891, 11826, 7761, 3696, 65439, 61374, 57309, 53244, 48923, 44858, 40793, 36728,
+      37256, 33193, 45514, 41451, 53516, 49453, 61774, 57711, 4224, 161, 12482, 8419, 20484, 16421, 28742, 24679,
+      33721, 37784, 41979, 46042, 49981, 54044, 58239, 62302, 689, 4752, 8947, 13010, 16949, 21012, 25207, 29270,
+      46570, 42443, 38312, 34185, 62830, 58703, 54572, 50445, 13538, 9411, 5280, 1153, 29798, 25671, 21540, 17413,
+      42971, 47098, 34713, 38840, 59231, 63358, 50973, 55100, 9939, 14066, 1681, 5808, 26199, 30326, 17941, 22068,
+      55628, 51565, 63758, 59695, 39368, 35305, 47498, 43435, 22596, 18533, 30726, 26663, 6336, 2273, 14466, 10403,
+      52093, 56156, 60223, 64286, 35833, 39896, 43963, 48026, 19061, 23124, 27191, 31254, 2801, 6864, 10931, 14994,
+      64814, 60687, 56684, 52557, 48554, 44427, 40424, 36297, 31782, 27655, 23652, 19525, 15522, 11395, 7392, 3265,
+      61215, 65342, 53085, 57212, 44955, 49082, 36825, 40952, 28183, 32310, 20053, 24180, 11923, 16050, 3793, 7920,
+  ]
+static @STEPS: [u8; 4] in flash = [1, 2, 4, 8]
+
+fn checksum(%0 data: &ram [u8]) -> u16 {
+bb0:
+  %1: &flash [u16; 256] = global @CRC_TABLE
+  %2: u16 = call @crc16.compute(%1, 65535, %0)
+  ret %2
+}
+
+fn check_greeting() -> u16 {
+bb0:
+  %0: &flash [u16; 256] = global @CRC_TABLE
+  %1: &flash [u8; 5] = global @GREETING
+  %2: &flash [u8] = mkslice %1, 0, 5
+  %3: u16 = call @crc16.compute[flash](%0, 0, %2)
+  ret %3
+}
+
+fn step(%0 i: usize) -> u8 {
+bb0:
+  %1: &flash [u8; 4] = global @STEPS
+  check_lt %0, 4 @18:27
+  %2: &flash u8 = elem %1, %0
+  %3: u8 = load.flash %2
+  %4: u8 = mul %3, 3
+  ret %4
+}
+
+fn first_letter() -> u8 {
+bb0:
+  %0: &flash [u8; 5] = global @GREETING
+  %1: &flash u8 = elem %0, 0
+  %2: u8 = load.flash %1
+  ret %2
+}
+
+fn copy_steps(%0 ret: &mut ram [u8; 4] sret) -> [u8; 4] {
+bb0:
+  %1: &flash [u8; 4] = global @STEPS
+  memcpy.flash %0, %1 : [u8; 4]
+  ret
+}
+
+fn calibrated(%0 x: u16) -> u16 {
+bb0:
+  %1: &mut ram u16 = global @last
+  %2: &eeprom u16 = global @CAL
+  %3: u16 = load.eeprom %2
+  %4: u16 = add %0, %3
+  store.ram %1, %4
+  %5: &mut ram u16 = global @last
+  %6: u16 = load.ram %5
+  ret %6
+}
+
+fn crc16.build_table(%0 ret: &mut ram [u16; 256] sret, %1 poly: u16) -> [u16; 256] {
+  var %5 i: usize
+  var %6 crc: u16
+  slot $0 table: [u16; 256]
+bb0:
+  %2: &mut ram [u16; 256] = addr $0
+  fill %2, 0 : [u16; 256]
+  %3: usize = copy 0
+  br bb1
+bb1:
+  %4: bool = lt %3, 256
+  cbr %4, bb2, bb9
+bb2:
+  %5: usize = copy %3
+  %7: u16 = cast %5
+  %8: u16 = shl %7, 8
+  %6: u16 = copy %8
+  %9: usize = copy 0
+  br bb3
+bb3:
+  %10: bool = lt %9, 8
+  cbr %10, bb4, bb8
+bb4:
+  %11: u16 = and %6, 32768
+  %12: bool = ne %11, 0
+  cbr %12, bb5, bb6
+bb5:
+  %13: u16 = shl %6, 1
+  %14: u16 = xor %13, %1
+  %6: u16 = copy %14
+  br bb7
+bb6:
+  %15: u16 = shl %6, 1
+  %6: u16 = copy %15
+  br bb7
+bb7:
+  %9: usize = add %9, 1
+  br bb3
+bb8:
+  check_lt %5, 256 @23:9
+  %16: &mut ram u16 = elem %2, %5
+  store.ram %16, %6
+  %3: usize = add %3, 1
+  br bb1
+bb9:
+  memcpy.ram %0, %2 : [u16; 256]
+  ret
+}
+
+fn crc16.update(%0 table: &flash [u16; 256], %1 crc: u16, %2 byte: u8) -> u16 {
+  var %3 i: u8
+bb0:
+  %4: u16 = shr %1, 8
+  %5: u8 = cast %4
+  %6: u8 = xor %5, %2
+  %3: u8 = copy %6
+  %7: u16 = shl %1, 8
+  %8: usize = cast %3
+  check_lt %8, 256 @31:18
+  %9: &flash u16 = elem %0, %8
+  %10: u16 = load.flash %9
+  %11: u16 = xor %7, %10
+  ret %11
+}
+
+fn crc16.compute(%0 table: &flash [u16; 256], %1 init: u16, %2 data: &ram [u8]) -> u16 {
+  var %3 crc: u16
+  var %8 b: u8
+bb0:
+  %3: u16 = copy %1
+  %4: usize = len %2
+  %5: usize = copy 0
+  br bb1
+bb1:
+  %6: bool = lt %5, %4
+  cbr %6, bb2, bb3
+bb2:
+  %7: &ram u8 = elem %2, %5
+  %9: u8 = load.ram %7
+  %8: u8 = copy %9
+  %3: u16 = call @crc16.update(%0, %3, %8)
+  %5: usize = add %5, 1
+  br bb1
+bb3:
+  ret %3
+}
+
+fn crc16.compute[flash](%0 table: &flash [u16; 256], %1 init: u16, %2 data: &flash [u8]) -> u16 {
+  var %3 crc: u16
+  var %8 b: u8
+bb0:
+  %3: u16 = copy %1
+  %4: usize = len %2
+  %5: usize = copy 0
+  br bb1
+bb1:
+  %6: bool = lt %5, %4
+  cbr %6, bb2, bb3
+bb2:
+  %7: &flash u8 = elem %2, %5
+  %9: u8 = load.flash %7
+  %8: u8 = copy %9
+  %3: u16 = call @crc16.update(%0, %3, %8)
+  %5: usize = add %5, 1
+  br bb1
+bb3:
+  ret %3
+}
+--- exit 0

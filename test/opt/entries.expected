@@ -1,0 +1,39 @@
+vector - INT0 -> @edge
+
+fn main() -> never main {
+bb0:
+  br bb1
+bb1:
+  br bb1
+}
+
+fn edge() isr(INT0) {
+  var %0 a: u8
+bb0:
+  isr_enter
+  %0: u8 = call @helper()
+  isr_exit
+}
+
+fn worker() {
+  var %0 b: u8
+bb0:
+  %0: u8 = call @helper()
+  ret
+}
+
+fn helper() -> u8 {
+bb0:
+  %0: u8 = call @id<u8>(7)
+  ret %0
+}
+
+fn id<u8>(%0 x: u8) -> u8 {
+  // pending: instantiated by pass mono
+}
+--- stderr
+reach: entry points: main, edge (isr INT0), worker (thread)
+reach: kept 5 functions (1 instance pending) and 0 statics
+reach: not reached: unused
+reach: vectors: INT0 -> edge
+--- exit 0

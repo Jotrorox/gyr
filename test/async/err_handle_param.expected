@@ -1,0 +1,9 @@
+--- stderr
+err_handle_param.mt:11:19: error: a future or a handle used as a value (passed, stored or returned) is not supported by the Phase 1 async lowering
+  11 |     let x = await join(await spawn worker())
+     |                   ^~~~~~~~~~~~~~~~~~~~~~~~~~
+err_handle_param.mt:7:10: error: a future or a handle as a parameter is not supported by the Phase 1 async lowering
+   7 | async fn join(h: Handle<u8>) -> u8 { await h }
+     |          ^~~~
+2 errors generated.
+--- exit 1

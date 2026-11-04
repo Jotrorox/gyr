@@ -1,0 +1,162 @@
+state get.state: 2 bytes {
+  0 tag: u8
+  1 ret: u8
+  1 k: u8  (shares bytes with ret)
+}
+state pair.state: 5 bytes {
+  0 tag: u8
+  1 ret: Pair
+  3 fut0: get.state
+}
+
+static @READY: Atomic<bool> in ram = false
+static @DATA: Atomic<u8> in ram = 0
+
+fn get.poll(%0 s: &mut ram get.state) -> bool {
+  var %1 k: u8
+bb0:
+  %6: &mut ram u8 = field %0, tag
+  %7: u8 = load.ram %6
+  %8: bool = eq %7, 1
+  cbr %8, bb1, bb2
+bb1:
+  %10: &mut ram u8 = field %0, k
+  %11: u8 = load.ram %10
+  %1: u8 = copy %11
+  br bb4
+bb2:
+  %9: bool = eq %7, 2
+  cbr %9, bb3, bb7
+bb3:
+  %14: &mut ram u8 = field %0, k
+  %15: u8 = load.ram %14
+  %1: u8 = copy %15
+  br bb4
+bb4:
+  %16: &mut ram Atomic<bool> = global @READY
+  %17: bool = intrinsic atomic_load(%16)
+  cbr %17, bb5, bb6
+bb5:
+  intrinsic atomic_store(%16, 0)
+  %3: &mut ram Atomic<u8> = global @DATA
+  %4: u8 = intrinsic atomic_load(%3)
+  %5: u8 = add %4, %1
+  %12: &mut ram u8 = field %0, ret
+  store.ram %12, %5
+  %13: &mut ram u8 = field %0, tag
+  store.ram %13, 127
+  ret true
+bb6:
+  %18: &mut ram u8 = field %0, k
+  store.ram %18, %1
+  %19: &mut ram u8 = field %0, tag
+  store.ram %19, 2
+  ret false
+bb7:
+  ret true
+}
+
+fn pair.poll(%0 s: &mut ram pair.state) -> bool {
+  var %1 ret: &mut ram Pair
+  var %2 a: u8
+bb0:
+  %5: &mut ram u8 = field %0, tag
+  %6: u8 = load.ram %5
+  %7: bool = eq %6, 1
+  cbr %7, bb1, bb2
+bb1:
+  %9: &mut ram Pair = field %0, ret
+  %1: &mut ram Pair = copy %9
+  %10: &mut ram get.state = field %0, fut0
+  %11: &mut ram u8 = field %10, k
+  store.ram %11, 1
+  %12: &mut ram u8 = field %10, tag
+  store.ram %12, 1
+  br bb4
+bb2:
+  %8: bool = eq %6, 2
+  cbr %8, bb3, bb7
+bb3:
+  %16: &mut ram Pair = field %0, ret
+  %1: &mut ram Pair = copy %16
+  br bb4
+bb4:
+  %17: &mut ram get.state = field %0, fut0
+  %18: bool = call @get.poll(%17)
+  cbr %18, bb5, bb6
+bb5:
+  %13: &mut ram get.state = field %0, fut0
+  %14: &mut ram u8 = field %13, ret
+  %2: u8 = load.ram %14
+  %3: &mut ram u8 = field %1, a
+  store.ram %3, %2
+  %4: &mut ram u8 = field %1, b
+  store.ram %4, 2
+  %15: &mut ram u8 = field %0, tag
+  store.ram %15, 127
+  ret true
+bb6:
+  %19: &mut ram u8 = field %0, tag
+  store.ram %19, 2
+  ret false
+bb7:
+  ret true
+}
+
+fn sync_get(%0 k: u8) -> u8 {
+  slot $0 _: get.state
+bb0:
+  %2: &mut ram get.state = addr $0
+  %3: &mut ram u8 = field %2, k
+  store.ram %3, %0
+  %4: &mut ram u8 = field %2, tag
+  store.ram %4, 1
+  br bb1
+bb1:
+  %5: &mut ram get.state = addr $0
+  %6: bool = call @get.poll(%5)
+  cbr %6, bb2, bb1
+bb2:
+  %7: &mut ram get.state = addr $0
+  %8: &mut ram u8 = field %7, ret
+  %1: u8 = load.ram %8
+  ret %1
+}
+
+fn sync_pair() -> u8 {
+  slot $0 p: Pair
+  slot $1 _: Pair
+  slot $2 _: pair.state
+bb0:
+  %0: &mut ram Pair = addr $0
+  %4: &mut ram pair.state = addr $2
+  %5: &mut ram u8 = field %4, tag
+  store.ram %5, 1
+  %1: &mut ram Pair = addr $1
+  br bb1
+bb1:
+  %6: &mut ram pair.state = addr $2
+  %7: bool = call @pair.poll(%6)
+  cbr %7, bb2, bb1
+bb2:
+  %8: &mut ram pair.state = addr $2
+  %9: &mut ram Pair = field %8, ret
+  memcpy.ram %1, %9 : Pair
+  memcpy.ram %0, %1 : Pair
+  %2: &mut ram u8 = field %0, a
+  %3: u8 = load.ram %2
+  ret %3
+}
+
+fn sync_wait() {
+bb0:
+  %0: &mut ram Atomic<bool> = global @READY
+  br bb1
+bb1:
+  %1: bool = intrinsic atomic_load(%0)
+  cbr %1, bb2, bb1
+bb2:
+  intrinsic atomic_store(%0, 0)
+  ret
+}
+--- exit 0

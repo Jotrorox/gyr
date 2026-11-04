@@ -2,8 +2,9 @@
 #define MOTE_TYPES_IMPL_H
 
 /* Internals shared by types.c (types, layouts, declarations, signatures)
- * and check.c (bodies), and by comptime.c, which evaluates type
- * expressions as values. Not for other passes. */
+ * and check.c (bodies), by comptime.c, which evaluates type expressions
+ * as values, and by ir_lower.c, which substitutes and builds types while
+ * lowering. Not for other passes. */
 
 #include "types.h"
 
@@ -22,6 +23,10 @@ struct tc {
 	int is_async;
 	struct loopctx *loop;
 	const char *underscore;
+	/* N_SPAWN: the call being spawned, and the Busy<f> apply() builds
+	 * for it from f's parameter types as the call instantiates them. */
+	struct node *spawn_call;
+	struct type *spawn_busy;
 };
 
 extern struct type *t_error, *t_unit, *t_never, *t_bool, *t_intlit, *t_usize, *t_u8, *t_type;
@@ -32,6 +37,7 @@ struct type *t_ref(struct type *target, int mut, const char *space, struct type 
 struct type *t_option(struct type *a);
 struct type *t_result(struct type *ok, struct type *err);
 struct type *t_tuple(struct type **elems, uint32_t n);
+struct type *t_busy(struct decl *fn, struct type **params, uint32_t n);  /* types.h */
 struct type *t_fn(struct type **params, uint32_t n, struct type *ret, int async);
 struct type *t_named(int kind, struct decl *d, struct type **args, uint32_t n);
 struct type *t_wrap(int kind, struct type *a);   /* FUTURE, HANDLE, RANGE */

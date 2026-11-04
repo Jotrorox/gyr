@@ -1,0 +1,29 @@
+task main: 1 byte x 1 slot = 1 byte (@main.slots, poll main.poll)
+  0   1  tag: u8
+task sel: 5 bytes x 1 slot = 5 bytes (@sel.slots, poll sel.poll)
+  0   1  tag: u8
+  1   2  fut0: a.state
+           1   1  tag: u8
+           2   1  ret: u8
+  3   2  fut1: b.state
+           3   1  tag: u8
+           4   1  ret: u8
+task early: 5 bytes x 1 slot = 5 bytes (@early.slots, poll early.poll)
+  0   1  tag: u8
+  1   2  fut0: a.state
+           1   1  tag: u8
+           2   1  ret: u8
+  3   2  fut1: b.state
+           3   1  tag: u8
+           4   1  ret: u8
+task lend: 8 bytes x 1 slot = 8 bytes (@lend.slots, poll lend.poll)
+  0   1  tag: u8
+  1   4  buf: [u8; 4]
+  5   3  fut0: fill.state
+           5   1  tag: u8
+           6   2  into: &mut ram [u8; 4]
+  5   2  fut1: a.state  (shares bytes with fut0)
+           5   1  tag: u8
+           6   1  ret: u8
+4 tasks, 4 of 8 slots, 19 bytes
+--- exit 0

@@ -1,0 +1,195 @@
+fn guarded(%0 a: &ram [u8; 16], %1 i: usize) -> u8 {
+bb0:
+  %3: bool = lt %1, 16
+  cbr %3, bb1, bb2
+bb1:
+  %4: &ram u8 = elem %0, %1
+  %5: u8 = load.ram %4
+  %2: u8 = copy %5
+  br bb3
+bb2:
+  %2: u8 = copy 0
+  br bb3
+bb3:
+  ret %2
+}
+
+fn masked(%0 a: &ram [u8; 16], %1 i: usize) -> u8 {
+bb0:
+  %2: usize = and %1, 15
+  %3: &ram u8 = elem %0, %2
+  %4: u8 = load.ram %3
+  ret %4
+}
+
+fn by_byte(%0 a: &ram [u16; 256], %1 b: u8) -> u16 {
+bb0:
+  %2: usize = cast %1
+  %3: &ram u16 = elem %0, %2
+  %4: u16 = load.ram %3
+  ret %4
+}
+
+fn in_slice(%0 xs: &ram [u8], %1 i: usize) -> u8 {
+bb0:
+  %3: usize = len %0
+  %4: bool = lt %1, %3
+  cbr %4, bb1, bb2
+bb1:
+  %6: &ram u8 = elem %0, %1
+  %7: u8 = load.ram %6
+  %2: u8 = copy %7
+  br bb3
+bb2:
+  %2: u8 = copy 0
+  br bb3
+bb3:
+  ret %2
+}
+
+fn widen(%0 a: u8, %1 b: u8) -> u16 {
+bb0:
+  %2: u16 = cast %0
+  %3: u16 = cast %1
+  %4: u16 = add %2, %3
+  ret %4
+}
+
+fn halves(%0 a: u8) -> u8 {
+bb0:
+  %1: u8 = div %0, 2
+  %2: u8 = div %0, 2
+  %3: u8 = add %1, %2
+  ret %3
+}
+
+fn by_nonzero(%0 a: u8, %1 b: u8) -> u8 {
+bb0:
+  %2: u8 = or %1, 1
+  %3: u8 = div %0, %2
+  ret %3
+}
+
+fn if_nonzero(%0 a: u8, %1 b: u8) -> u8 {
+bb0:
+  %3: bool = ne %1, 0
+  cbr %3, bb1, bb2
+bb1:
+  %4: u8 = div %0, %1
+  %2: u8 = copy %4
+  br bb3
+bb2:
+  %2: u8 = copy 0
+  br bb3
+bb3:
+  ret %2
+}
+
+fn positive(%0 a: i8, %1 b: i8) -> i8 {
+bb0:
+  %3: bool = gt %1, 0
+  cbr %3, bb1, bb2
+bb1:
+  %4: i8 = div %0, %1
+  %2: i8 = copy %4
+  br bb3
+bb2:
+  %2: i8 = copy 0
+  br bb3
+bb3:
+  ret %2
+}
+
+fn shift(%0 x: u8, %1 n: u8) -> u8 {
+bb0:
+  %2: u8 = and %1, 7
+  %3: u8 = shl %0, %2
+  ret %3
+}
+
+fn count_up(%0 n: u8) -> u8 {
+  var %1 i: u8
+bb0:
+  %1: u8 = copy 0
+  br bb1
+bb1:
+  %2: bool = lt %1, 100
+  cbr %2, bb2, bb3
+bb2:
+  %3: u8 = add %1, 1
+  %1: u8 = copy %3
+  br bb1
+bb3:
+  ret %1
+}
+
+fn queue_len() -> usize {
+  slot $0 q: [u8; ..8]
+  slot $1 r: Option<()>
+bb0:
+  %0: &mut ram [u8; ..8] = addr $0
+  set_len %0, 0
+  %1: &mut ram Option<()> = addr $1
+  %2: usize = len %0
+  %3: bool = ge %2, 8
+  cbr %3, bb1, bb2
+bb1:
+  set_tag %1, 0
+  br bb3
+bb2:
+  %4: &mut ram u8 = elem %0, %2
+  store.ram %4, 1
+  %5: usize = add %2, 1
+  set_len %0, %5
+  set_tag %1, 1
+  br bb3
+bb3:
+  %6: usize = len %0
+  %7: usize = mul %6, 2
+  ret %7
+}
+
+fn signed_neg(%0 x: i8) -> i8 {
+bb0:
+  %2: bool = gt %0, -100
+  cbr %2, bb1, bb2
+bb1:
+  %3: i8 = neg %0
+  %1: i8 = copy %3
+  br bb3
+bb2:
+  %1: i8 = copy 0
+  br bb3
+bb3:
+  ret %1
+}
+
+fn unguarded(%0 a: &ram [u8; 16], %1 i: usize) -> u8 {
+bb0:
+  check_lt %1, 16 @33:46
+  %2: &ram u8 = elem %0, %1
+  %3: u8 = load.ram %2
+  ret %3
+}
+
+fn sum(%0 a: u8, %1 b: u8) -> u8 {
+bb0:
+  check_add %0, %1 : u8 @34:30
+  %2: u8 = add %0, %1
+  ret %2
+}
+
+fn ratio(%0 a: u8, %1 b: u8) -> u8 {
+bb0:
+  check_div %0, %1 : u8 @35:32
+  %2: u8 = div %0, %1
+  ret %2
+}
+--- stderr
+reach: entry points: guarded, masked, by_byte, in_slice, widen, halves, by_nonzero, if_nonzero, positive, shift, count_up, queue_len, signed_neg, unguarded, sum, ratio
+reach: library mode: no fn main, so every function of the root module is an entry point
+reach: kept 16 functions and 0 statics
+mono: 0 instances kept, 0 merged
+mconst: folded 0 loads of constants, 0 operations, 0 branches, 0 parameters and 0 results; deleted 0 checks on constants; 0 register writes became field_rmw; dropped 0 functions and 0 statics
+checks: removed 13 of 16 checks; 3 remain
+--- exit 0

@@ -88,6 +88,13 @@ parameter) to the set of roots of the references it holds. Values flow:
   joined (set union). Loops iterate to a fixpoint.
 - struct, tuple, array literals, `Some`, `Ok`, `Err`, enum variants: the
   union of their parts.
+- `spawn f(args)`: its `Result<Handle<T>, Busy<f>>` holds the union of the
+  arguments' roots (the `Busy` hands them back when no slot is free), so a
+  reference read back out of it (`b.r`, `it.r`) is rooted where the
+  argument was.
+- `r.or_else { e => body }` on a `Result`: a branch that runs the block
+  (at most once, one scope deeper) with `e` holding `r`'s roots, joined
+  with the path that skips it; the value holds `r`'s roots.
 - calls: §4.
 
 ## 3. The store, return and escape rules
@@ -123,6 +130,8 @@ hold a root declared inside the block (or loop body) it leaves.
 the outer locals of `async fn main` (whose frame lives as long as the
 program on a part, and is cancelled last on a host). A parameter's target
 passed to `spawn` becomes a constraint "must be static" on the caller.
+The rule holds whatever the spawn returns: the arguments a `Busy` hands
+back keep their roots (§2), and S1–S3 apply to them like to any value.
 
 ## 4. Calls: summaries and specialisation
 

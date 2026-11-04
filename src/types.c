@@ -40,6 +40,8 @@ static uint32_t key_hash(const struct type *k)
 	h = mix(h, (uintptr_t)k->node);
 	for (uint32_t i = 0; i < k->n; i++)
 		h = mix(h, (uintptr_t)k->list[i]);
+	for (uint32_t i = 0; k->offs && i < k->n; i++)
+		h = mix(h, k->offs[i] + 1);
 	return h;
 }
 
@@ -51,6 +53,11 @@ static int key_eq(const struct type *x, const struct type *k)
 		return 0;
 	for (uint32_t i = 0; i < k->n; i++)
 		if (x->list[i] != k->list[i])
+			return 0;
+	if (!x->offs != !k->offs)
+		return 0;
+	for (uint32_t i = 0; k->offs && i < k->n; i++)
+		if (x->offs[i] != k->offs[i])
 			return 0;
 	return 1;
 }
@@ -86,6 +93,10 @@ struct type *type_intern(const struct type *key)
 	if (key->n) {
 		t->list = arena_alloc(&tab.a, key->n * sizeof *t->list);
 		memcpy(t->list, key->list, key->n * sizeof *t->list);
+	}
+	if (key->n && key->offs) {
+		t->offs = arena_alloc(&tab.a, key->n * sizeof *t->offs);
+		memcpy(t->offs, key->offs, key->n * sizeof *t->offs);
 	}
 	tab.slots[i] = t;
 	tab.count++;
@@ -184,6 +195,45 @@ struct type *t_tuple(struct type **elems, uint32_t n)
 		return t_unit;
 	struct type k = {.kind = TY_TUPLE, .list = elems, .n = n};
 	return type_intern(&k);
+}
+
+struct type *t_busy(struct decl *fn, struct type **params, uint32_t n)
+{
+	struct type k = {.kind = TY_TUPLE, .list = params, .n = n, .decl = fn};
+	return type_intern(&k);
+}
+
+int type_is_busy(const struct type *t)
+{
+	return t && t->kind == TY_TUPLE && t->decl;
+}
+
+const char *busy_field_name(const struct type *t, uint32_t k)
+{
+	const struct node *fn = t->decl->node;
+	return fn && fn->kind == N_FN && k < fn->n ? fn->list[k]->name : NULL;
+}
+
+int tuple_field(const struct type *t, const char *name)
+{
+	if (!t || t->kind != TY_TUPLE || !name)
+		return -1;
+	if (t->decl) {
+		for (uint32_t k = 0; k < t->n; k++)
+			if (busy_field_name(t, k) == name)
+				return (int)k;
+		return -1;
+	}
+	char *end;
+	unsigned long k = strtoul(name, &end, 10);
+	return *end || end == name || k >= t->n ? -1 : (int)k;
+}
+
+int is_or_else(const struct node *x)
+{
+	const struct node *m = x && x->kind == N_CALL ? x->a : NULL;
+	return m && m->kind == N_MEMBER && !m->decl && x->b && m->name && m->op == 1 &&
+	       !strcmp(m->name, "or_else") && m->a->ty && m->a->ty->kind == TY_RESULT;
 }
 
 struct type *t_fn(struct type **params, uint32_t n, struct type *ret, int async)
@@ -313,6 +363,16 @@ static void put_type(struct sbuf *b, const struct type *t)
 		put(b, ">");
 		return;
 	case TY_TUPLE:
+		if (t->name) {  /* a state struct (types.h) */
+			put(b, t->name);
+			return;
+		}
+		if (t->decl) {  /* Busy<f> (types.h) */
+			put(b, "Busy<");
+			put(b, t->decl->name);
+			put(b, ">");
+			return;
+		}
 		put(b, "(");
 		put_list(b, t->list, t->n);
 		if (t->n == 1)
@@ -917,7 +977,9 @@ int type_layout(struct type *t)
 		size = align = t->bits / 8;
 		break;
 	case TY_UNITQ:
-		size = align = t->name[0] == 'V' ? 2 : 4;
+		/* Duration: u64 ns (292 years, the comptime unit, so nothing
+		 * converts); Frequency: u32 Hz; Voltage: u16 mV; Cycles: u32. */
+		size = align = t->name[0] == 'D' ? 8 : t->name[0] == 'V' ? 2 : 4;
 		break;
 	case TY_ARRAY:
 		if ((rc = type_layout(t->a)) != 0)
@@ -968,8 +1030,14 @@ int type_layout(struct type *t)
 		size = align_up(align_up(1, align) + size, align);
 		var = t->a->varsize || t->b->varsize;
 		break;
-	case TY_TUPLE:
-		rc = lay_fields(t->list, t->n, 0, NULL, &size, &align, &var);
+	case TY_TUPLE:  /* a named one is a state struct: byte-aligned (types.h) */
+		rc = lay_fields(t->list, t->n, t->name != NULL, NULL, &size, &align, &var);
+		if (rc == 0 && t->offs) {
+			size = 0;
+			for (uint32_t i = 0; i < t->n; i++)
+				if (t->offs[i] + t->list[i]->size > size)
+					size = t->offs[i] + t->list[i]->size;
+		}
 		break;
 	case TY_STRUCT: {
 		const char *l = layout_name(struct_node(t));
@@ -1013,7 +1081,10 @@ int type_layout(struct type *t)
 			align = t->a->align;
 		}
 		break;
-	case TY_FUTURE: case TY_HANDLE:
+	case TY_HANDLE:  /* the u8 index of a task slot (docs/async.md §6) */
+		size = align = 1;
+		break;
+	case TY_FUTURE:
 		var = 1;
 		break;
 	default:  /* unit, never, error, generics, comptime-only kinds */
@@ -1465,6 +1536,7 @@ uint32_t type_fields(struct type *t, struct type **ft, uint32_t *offs, uint32_t 
 	if (t->kind == TY_TUPLE) {
 		n = t->n < MAX_FIELDS ? t->n : MAX_FIELDS;
 		memcpy(all, t->list, n * sizeof *all);
+		pack = t->name != NULL;
 	} else if (t->kind == TY_STRUCT) {
 		const char *l = layout_name(struct_node(t));
 		pack = l && (!strcmp(l, "wire") || !strcmp(l, "packed"));
@@ -1474,6 +1546,8 @@ uint32_t type_fields(struct type *t, struct type **ft, uint32_t *offs, uint32_t 
 	}
 	if (lay_fields(all, n, pack, o, &size, &align, &var) != 0)
 		return 0;
+	if (t->kind == TY_TUPLE && t->offs)  /* a state struct's own offsets */
+		memcpy(o, t->offs, n * sizeof *o);
 	if (n > max)
 		n = max;
 	memcpy(ft, all, n * sizeof *ft);

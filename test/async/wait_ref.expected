@@ -1,0 +1,415 @@
+task 0 main: 1 slot from 0 in @main.slots, poll @main.poll, main
+task 1 counter: 1 slot from 1 in @counter.slots, poll @counter.poll
+task 2 race: 1 slot from 2 in @race.slots, poll @race.poll, cancel @race.cancel
+state main.state: 1 byte {
+  0 tag: u8
+}
+state counter.state: 4 bytes {
+  0 tag: u8
+  1 fut0: on.state
+}
+state race.state: 5 bytes {
+  0 tag: u8
+  1 r: Result<File, u8>
+  3 fut0: guard.state
+}
+state on.state: 3 bytes {
+  0 tag: u8
+  1 flag: &ram Atomic<bool>
+}
+state guard.state: 2 bytes {
+  0 tag: u8
+  1 f: File
+}
+
+static @COUNT: Atomic<u8> in ram = 0
+static @GO: Atomic<bool> in ram = false
+static @STOP: Atomic<bool> in ram = false
+static var @main.slots: [main.state; 1] in ram
+static var @counter.slots: [counter.state; 1] in ram
+static var @race.slots: [race.state; 1] in ram
+
+fn main.poll(%0 s: &mut ram main.state) -> bool {
+  var %8 h: u8
+  slot $0 _: Result<u8, Busy<counter>>
+  slot $1 _: Result<File, u8>
+  slot $2 _: Result<u8, Busy<race>>
+  slot $3 b: Busy<race>
+  slot $4 f: File
+  slot $5 _: File
+bb0:
+  %18: &mut ram u8 = field %0, tag
+  %19: u8 = load.ram %18
+  %20: bool = eq %19, 1
+  cbr %20, bb1, bb16
+bb1:
+  %1: &mut ram Result<u8, Busy<counter>> = addr $0
+  %21: &mut ram [counter.state; 1] = global @counter.slots
+  %22: &mut ram counter.state = elem %21, 0
+  %23: &mut ram u8 = field %22, tag
+  %24: u8 = load.ram %23
+  %25: u8 = and %24, 127
+  %26: bool = eq %25, 0
+  cbr %26, bb3, bb2
+bb2:
+  %27: bool = eq %25, 127
+  cbr %27, bb3, bb4
+bb3:
+  %28: &mut ram [counter.state; 1] = global @counter.slots
+  %29: &mut ram counter.state = elem %28, 0
+  %30: &mut ram u8 = field %29, tag
+  store.ram %30, 1
+  set_tag %1, 0
+  %31: &mut ram u8 = payload %1, Ok.0
+  store.ram %31, 0
+  br bb5
+bb4:
+  set_tag %1, 1
+  br bb5
+bb5:
+  %2: &mut ram Result<File, u8> = addr $1
+  set_tag %2, 0
+  %3: &mut ram File = payload %2, Ok.0
+  call @open() -> [%3]
+  %4: &mut ram Result<u8, Busy<race>> = addr $2
+  %33: &mut ram [race.state; 1] = global @race.slots
+  %34: &mut ram race.state = elem %33, 0
+  %35: &mut ram u8 = field %34, tag
+  %36: u8 = load.ram %35
+  %37: u8 = and %36, 127
+  %38: bool = eq %37, 0
+  cbr %38, bb7, bb6
+bb6:
+  %39: bool = eq %37, 127
+  cbr %39, bb7, bb8
+bb7:
+  %40: &mut ram [race.state; 1] = global @race.slots
+  %41: &mut ram race.state = elem %40, 0
+  %42: &mut ram Result<File, u8> = field %41, r
+  memcpy.ram %42, %2 : Result<File, u8>
+  %43: &mut ram u8 = field %41, tag
+  store.ram %43, 1
+  set_tag %4, 0
+  %44: &mut ram u8 = payload %4, Ok.0
+  store.ram %44, 0
+  br bb9
+bb8:
+  set_tag %4, 1
+  %45: &mut ram Busy<race> = payload %4, Err.0
+  %46: &mut ram Result<File, u8> = field %45, r
+  memcpy.ram %46, %2 : Result<File, u8>
+  br bb9
+bb9:
+  %5: u8 = get_tag.ram %4
+  %6: bool = eq %5, 0
+  cbr %6, bb10, bb13
+bb10:
+  %7: &mut ram u8 = payload %4, Ok.0
+  %9: u8 = load.ram %7
+  %8: u8 = copy %9
+  %47: &mut ram [race.state; 1] = global @race.slots
+  %48: usize = cast %8
+  %49: &mut ram race.state = elem %47, %48
+  %50: &mut ram u8 = field %49, tag
+  %51: u8 = load.ram %50
+  %52: u8 = and %51, 127
+  %53: bool = eq %52, 0
+  cbr %53, bb15, bb11
+bb11:
+  %54: bool = eq %52, 127
+  cbr %54, bb15, bb12
+bb12:
+  %55: u8 = or %51, 128
+  store.ram %50, %55
+  br bb15
+bb13:
+  %10: &mut ram Busy<race> = payload %4, Err.0
+  %11: &mut ram Busy<race> = addr $3
+  memcpy.ram %11, %10 : Busy<race>
+  %12: &mut ram Result<File, u8> = field %11, r
+  %13: u8 = get_tag.ram %12
+  %14: bool = eq %13, 0
+  cbr %14, bb14, bb15
+bb14:
+  %15: &mut ram File = payload %12, Ok.0
+  %16: &mut ram File = addr $4
+  memcpy.ram %16, %15 : File
+  %17: &mut ram File = addr $5
+  memcpy.ram %17, %16 : File
+  call @close(%17)
+  br bb15
+bb15:
+  %56: &mut ram u8 = field %0, tag
+  store.ram %56, 127
+  ret true
+bb16:
+  ret true
+}
+
+fn counter.poll(%0 s: &mut ram counter.state) -> bool {
+  var %1 c: &ram Atomic<u8>
+bb0:
+  %4: &mut ram u8 = field %0, tag
+  %5: u8 = load.ram %4
+  %6: bool = eq %5, 1
+  cbr %6, bb1, bb2
+bb1:
+  %2: &mut ram Atomic<u8> = global @COUNT
+  %1: &ram Atomic<u8> = copy %2
+  %3: &mut ram Atomic<bool> = global @GO
+  %8: &mut ram on.state = field %0, fut0
+  %9: &mut ram &ram Atomic<bool> = field %8, flag
+  store.ram %9, %3
+  %10: &mut ram u8 = field %8, tag
+  store.ram %10, 1
+  br bb4
+bb2:
+  %7: bool = eq %5, 2
+  cbr %7, bb3, bb7
+bb3:
+  %12: &ram Atomic<u8> = global @COUNT
+  %1: &ram Atomic<u8> = copy %12
+  br bb4
+bb4:
+  %13: &mut ram on.state = field %0, fut0
+  %14: bool = call @on.poll(%13)
+  cbr %14, bb5, bb6
+bb5:
+  intrinsic atomic_add(%1, 1)
+  %11: &mut ram u8 = field %0, tag
+  store.ram %11, 127
+  ret true
+bb6:
+  %15: &mut ram u8 = field %0, tag
+  store.ram %15, 2
+  ret false
+bb7:
+  ret true
+}
+
+fn open(%0 ret: &mut ram File sret) -> File {
+bb0:
+  %1: &mut ram u8 = field %0, fd
+  store.ram %1, 3
+  ret
+}
+
+fn race.poll(%0 s: &mut ram race.state) -> bool {
+  var %1 r: &mut ram Result<File, u8>
+  slot $0 f: File
+  slot $1 _: File
+bb0:
+  %9: &mut ram u8 = field %0, tag
+  %10: u8 = load.ram %9
+  %11: u8 = and %10, 128
+  %12: bool = ne %11, 0
+  cbr %12, bb1, bb2
+bb1:
+  call @race.cancel(%0)
+  ret true
+bb2:
+  %13: bool = eq %10, 1
+  cbr %13, bb3, bb4
+bb3:
+  %16: &mut ram Result<File, u8> = field %0, r
+  %1: &mut ram Result<File, u8> = copy %16
+  %17: &mut ram guard.state = field %0, fut0
+  %18: &mut ram u8 = field %17, tag
+  store.ram %18, 1
+  br bb6
+bb4:
+  %14: bool = eq %10, 2
+  cbr %14, bb5, bb10
+bb5:
+  %21: &mut ram Result<File, u8> = field %0, r
+  %1: &mut ram Result<File, u8> = copy %21
+  br bb6
+bb6:
+  %22: &mut ram guard.state = field %0, fut0
+  %23: bool = call @guard.poll(%22)
+  cbr %23, bb12, bb7
+bb7:
+  %24: &mut ram Atomic<bool> = global @STOP
+  %25: bool = intrinsic atomic_load(%24)
+  cbr %25, bb8, bb9
+bb8:
+  intrinsic atomic_store(%24, 0)
+  %19: &mut ram guard.state = field %0, fut0
+  call @guard.cancel(%19)
+  br bb12
+bb9:
+  %26: &mut ram u8 = field %0, tag
+  store.ram %26, 2
+  ret false
+bb10:
+  %15: bool = eq %10, 3
+  cbr %15, bb11, bb17
+bb11:
+  %27: &mut ram Result<File, u8> = field %0, r
+  %1: &mut ram Result<File, u8> = copy %27
+  br bb12
+bb12:
+  %28: &mut ram Atomic<bool> = global @GO
+  %29: bool = intrinsic atomic_load(%28)
+  cbr %29, bb13, bb16
+bb13:
+  intrinsic atomic_store(%28, 0)
+  %4: u8 = get_tag.ram %1
+  %5: bool = eq %4, 0
+  cbr %5, bb14, bb15
+bb14:
+  %6: &mut ram File = payload %1, Ok.0
+  %7: &mut ram File = addr $0
+  memcpy.ram %7, %6 : File
+  %8: &mut ram File = addr $1
+  memcpy.ram %8, %7 : File
+  call @close(%8)
+  br bb15
+bb15:
+  %20: &mut ram u8 = field %0, tag
+  store.ram %20, 127
+  ret true
+bb16:
+  %30: &mut ram u8 = field %0, tag
+  store.ram %30, 3
+  ret false
+bb17:
+  ret true
+}
+
+fn race.cancel(%0 s: &mut ram race.state) {
+bb0:
+  %1: &mut ram u8 = field %0, tag
+  %2: u8 = load.ram %1
+  %3: u8 = and %2, 127
+  %4: bool = eq %3, 1
+  cbr %4, bb1, bb3
+bb1:
+  %5: &mut ram Result<File, u8> = field %0, r
+  %6: u8 = get_tag.ram %5
+  %7: bool = eq %6, 0
+  cbr %7, bb2, bb9
+bb2:
+  %8: &mut ram File = payload %5, Ok.0
+  call @close(%8)
+  br bb9
+bb3:
+  %9: bool = eq %3, 2
+  cbr %9, bb4, bb6
+bb4:
+  %10: &mut ram guard.state = field %0, fut0
+  call @guard.cancel(%10)
+  %11: &mut ram Result<File, u8> = field %0, r
+  %12: u8 = get_tag.ram %11
+  %13: bool = eq %12, 0
+  cbr %13, bb5, bb9
+bb5:
+  %14: &mut ram File = payload %11, Ok.0
+  call @close(%14)
+  br bb9
+bb6:
+  %15: bool = eq %3, 3
+  cbr %15, bb7, bb9
+bb7:
+  %16: &mut ram Result<File, u8> = field %0, r
+  %17: u8 = get_tag.ram %16
+  %18: bool = eq %17, 0
+  cbr %18, bb8, bb9
+bb8:
+  %19: &mut ram File = payload %16, Ok.0
+  call @close(%19)
+  br bb9
+bb9:
+  store.ram %1, 0
+  ret
+}
+
+fn close(%0 f: &mut ram File byval) {
+  var %2 fd: u8
+bb0:
+  ret
+}
+
+fn on.poll(%0 s: &mut ram on.state) -> bool {
+  var %1 flag: &ram Atomic<bool>
+bb0:
+  %2: &mut ram u8 = field %0, tag
+  %3: u8 = load.ram %2
+  %4: bool = eq %3, 1
+  cbr %4, bb2, bb1
+bb1:
+  %5: bool = eq %3, 2
+  cbr %5, bb2, bb5
+bb2:
+  %9: &mut ram &ram Atomic<bool> = field %0, flag
+  %10: &ram Atomic<bool> = load.ram %9
+  %11: bool = intrinsic atomic_load(%10)
+  cbr %11, bb3, bb4
+bb3:
+  intrinsic atomic_store(%10, 0)
+  %8: &mut ram u8 = field %0, tag
+  store.ram %8, 127
+  ret true
+bb4:
+  %12: &mut ram u8 = field %0, tag
+  store.ram %12, 2
+  ret false
+bb5:
+  ret true
+}
+
+fn guard.poll(%0 s: &mut ram guard.state) -> bool {
+  slot $0 _: File
+bb0:
+  %4: &mut ram u8 = field %0, tag
+  %5: u8 = load.ram %4
+  %6: bool = eq %5, 1
+  cbr %6, bb1, bb2
+bb1:
+  %8: &mut ram File = field %0, f
+  %1: &mut ram File = copy %8
+  call @open() -> [%1]
+  br bb4
+bb2:
+  %7: bool = eq %5, 2
+  cbr %7, bb3, bb7
+bb3:
+  %10: &mut ram File = field %0, f
+  %1: &mut ram File = copy %10
+  br bb4
+bb4:
+  %11: &mut ram Atomic<bool> = global @GO
+  %12: bool = intrinsic atomic_load(%11)
+  cbr %12, bb5, bb6
+bb5:
+  intrinsic atomic_store(%11, 0)
+  %3: &mut ram File = addr $0
+  memcpy.ram %3, %1 : File
+  call @close(%3)
+  %9: &mut ram u8 = field %0, tag
+  store.ram %9, 127
+  ret true
+bb6:
+  %13: &mut ram u8 = field %0, tag
+  store.ram %13, 2
+  ret false
+bb7:
+  ret true
+}
+
+fn guard.cancel(%0 s: &mut ram guard.state) {
+bb0:
+  %1: &mut ram u8 = field %0, tag
+  %2: u8 = load.ram %1
+  %3: u8 = and %2, 127
+  %4: bool = eq %3, 2
+  cbr %4, bb1, bb2
+bb1:
+  %5: &mut ram File = field %0, f
+  call @close(%5)
+  br bb2
+bb2:
+  store.ram %1, 0
+  ret
+}
+--- exit 0

@@ -1,0 +1,8 @@
+sum<u8> is kept alive by:
+  edge (entry point: isr INT0)
+  -> sum<u8>, called at why_instance.mt:10:17
+sum<i16> is kept alive by:
+  edge (entry point: isr INT0)
+  -> twice, called at why_instance.mt:11:13
+  -> sum<i16>, called at why_instance.mt:6:27
+--- exit 0

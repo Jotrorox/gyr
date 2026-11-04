@@ -1,0 +1,9 @@
+--- stderr
+err_handle_static.mt:8:12: error: a handle in a static is not supported by the Phase 1 async lowering
+   8 | static var LAST: Option<Handle<u8>> = None
+     |            ^~~~
+err_handle_static.mt:13:17: error: a handle stored outside the function's own memory is not supported by the Phase 1 async lowering
+  13 |     LAST = Some(h)
+     |                 ^
+2 errors generated.
+--- exit 1

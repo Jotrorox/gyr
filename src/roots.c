@@ -1161,15 +1161,19 @@ static int lapply(struct lctx *L, struct node *x, struct decl *fd, struct node *
 	o->dst = dst;
 	o->flag = (uint8_t)((fnode->flags & NF_ASYNC) != 0);
 	def_temp(L, dst, i);
+	int res = e_union(L, x->sp, dst, bv);
 	if (spawn) {
 		i = emit(L, O_SPAWN, x->sp);
 		o = opat(L, i);
 		o->args = args;
 		o->n = np;
+		/* The spawn's Result: its Busy hands the arguments back. */
+		for (uint32_t j = 0; j < np; j++)
+			res = e_union(L, x->sp, res, slot[j]);
 	}
 	if (x->ty && x->ty->kind == TY_NEVER)
 		dead(L);
-	return e_union(L, x->sp, dst, bv);
+	return res;
 }
 
 static int args_union(struct lctx *L, struct node *x, int v)
@@ -1179,15 +1183,44 @@ static int args_union(struct lctx *L, struct node *x, int v)
 	return v;
 }
 
-static int lmethod(struct lctx *L, struct node *x)
+/* r.or_else { e => body } on a Result: the block runs at most once, with
+ * e (the error) holding what r holds; the value is r's Ok part. */
+static int lor_else(struct lctx *L, struct node *x)
+{
+	struct node *tb = x->b;
+	int rv = lv(L, x->a->a);
+	int pre = L->cur, body = new_block(L), after = new_block(L);
+	edge(L, pre, body);
+	edge(L, pre, after);
+	L->cur = body;
+	L->depth++;
+	for (uint32_t i = 0; i < tb->n; i++) {
+		struct decl *d = tb->list[i]->decl;
+		declare(L, d, L->depth);
+		if (d && has_refs(d->ty) && rv >= 0)
+			e_def(L, tb->list[i]->sp, local_ent(L, d), rv);
+	}
+	if (tb->a && tb->a->kind == N_BLOCK)
+		lblock(L, tb->a, 0);
+	else
+		lv(L, tb->a);
+	L->depth--;
+	edge(L, L->cur, after);
+	L->cur = after;
+	return keep(x->ty, rv);
+}
+
+static int lmethod(struct lctx *L, struct node *x, int spawn)
 {
 	struct node *callee = x->a, *recv = callee->a;
 	const char *m = callee->name;
 	struct type *t = strip(recv->ty);
+	if (is_or_else(x))
+		return lor_else(L, x);
 	if (t && (t->kind == TY_STRUCT || t->kind == TY_ENUM)) {
 		struct decl *md = method_decl(L, t, m);
 		if (md)
-			return lapply(L, x, md, recv, 0);
+			return lapply(L, x, md, recv, spawn);
 		lv(L, recv);  /* .leak() */
 		args_union(L, x, -1);
 		return -1;
@@ -1238,7 +1271,7 @@ static int lcall(struct lctx *L, struct node *x, int spawn)
 	if (callee->kind == N_MEMBER && !cd) {
 		if (callee->a->ty && callee->a->ty->kind == TY_TYPE)  /* variants, Pool.new() */
 			return keep(x->ty, args_union(L, x, -1));
-		return lmethod(L, x);
+		return lmethod(L, x, spawn);
 	}
 	if (cd && cd->kind == DK_FN && cd->node && cd->node->kind == N_FN)
 		return lapply(L, x, cd, NULL, spawn);
@@ -1678,12 +1711,8 @@ static int lv(struct lctx *L, struct node *x)
 	}
 	case N_CALL:
 		return lcall(L, x, 0);
-	case N_SPAWN:
-		if (x->a && x->a->kind == N_CALL)
-			lcall(L, x->a, 1);
-		else
-			lv(L, x->a);
-		return -1;
+	case N_SPAWN:  /* Result<Handle, Busy>: the Busy holds the arguments */
+		return keep(x->ty, x->a && x->a->kind == N_CALL ? lcall(L, x->a, 1) : lv(L, x->a));
 	case N_BLOCK:
 		return lblock(L, x, 1);
 	case N_BINDING: {

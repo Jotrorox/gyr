@@ -1,0 +1,35 @@
+fn halt() -> never {
+bb0:
+  br bb1
+bb1:
+  br bb1
+}
+
+fn check(%0 x: u8) -> u8 {
+bb0:
+  %1: bool = eq %0, 0
+  cbr %1, bb1, bb2
+bb1:
+  call @halt()
+  trap unreachable @8:17
+bb2:
+  ret %0
+}
+
+fn give_up(%0 x: u8) -> u8 {
+bb0:
+  call @halt()
+  trap unreachable @13:5
+}
+
+fn main() -> never main {
+  var %0 n: u8
+bb0:
+  %0: u8 = copy 0
+  br bb1
+bb1:
+  %1: u8 = add %0, 1
+  %0: u8 = call @check(%1)
+  br bb1
+}
+--- exit 0

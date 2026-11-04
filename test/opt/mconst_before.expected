@@ -1,0 +1,80 @@
+static @LED: Pin in flash = Pin { port: 66, bit: 3 }
+static @hal.devices.attiny85.DEVICE: Device in flash = Device { name: "attiny85", arch: Arch.Avr25, osc: 8.mhz(), clock: 1.mhz(), signature: [30, 147, 11], flash: Memory { start: 0, size: 8192, page: 64 }, sram: Memory { start: 96, size: 512, page: 0 }, eeprom: Memory { start: 0, size: 512, page: 4 }, io: Io { base: 32, bit_end: 64, end: 96 }, reserved: 2 }
+static @hal.devices.attiny85.PB0: Pin in flash = Pin { port: 66, bit: 0 }
+
+fn main() -> never main {
+  var %6 mask: u8
+  slot $0 _: Pin
+bb0:
+  %0: &mut ram Pin = addr $0
+  %1: &flash Pin = global @LED
+  memcpy.flash %0, %1 : Pin
+  call @led_init(%0)
+  %2: &flash Device = global @hal.devices.attiny85.DEVICE
+  %3: &flash Frequency = field %2, clock
+  %4: Frequency = load.flash %3
+  %5: u8 = call @prescaler(%4)
+  field_rmw.io TCCR0B@0x53, %5, mask 0x07, shift 0, width 3, keep 0x08
+  %7: &flash Pin = global @hal.devices.attiny85.PB0
+  %8: &flash u8 = field %7, bit
+  %9: u8 = load.flash %8
+  check_shift %9 : u8 @27:20
+  %10: u8 = shl 1, %9
+  %6: u8 = copy %10
+  %11: u8 = load.io PORTB@0x38
+  %12: u8 = or %11, %6
+  store.io PORTB@0x38, %12
+  br bb1
+bb1:
+  br bb1
+}
+
+fn led_init(%0 p: &mut ram Pin byval) {
+  slot $0 _: Pin
+bb0:
+  %1: u8 = load.io DDRB@0x37
+  %2: &mut ram u8 = field %0, bit
+  %3: u8 = load.ram %2
+  check_shift %3 : u8 @16:20
+  %4: u8 = shl 1, %3
+  %5: u8 = or %1, %4
+  store.io DDRB@0x37, %5
+  %6: &mut ram Pin = addr $0
+  memcpy.ram %6, %0 : Pin
+  call @set_low(%6)
+  ret
+}
+
+fn prescaler(%0 clock: Frequency) -> u8 {
+bb0:
+  %2: bool = gt %0, 8000000
+  cbr %2, bb1, bb2
+bb1:
+  %1: u8 = copy 5
+  br bb5
+bb2:
+  %3: bool = gt %0, 1000000
+  cbr %3, bb3, bb4
+bb3:
+  %1: u8 = copy 4
+  br bb5
+bb4:
+  %1: u8 = copy 3
+  br bb5
+bb5:
+  ret %1
+}
+
+fn set_low(%0 p: &mut ram Pin byval) {
+bb0:
+  %1: u8 = load.io PORTB@0x38
+  %2: &mut ram u8 = field %0, bit
+  %3: u8 = load.ram %2
+  check_shift %3 : u8 @11:23
+  %4: u8 = shl 1, %3
+  %5: u8 = not %4
+  %6: u8 = and %1, %5
+  store.io PORTB@0x38, %6
+  ret
+}
+--- exit 0

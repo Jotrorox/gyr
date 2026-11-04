@@ -1,0 +1,8 @@
+# The monomorphisation budget of docs/passes.md §3, lowered so that one
+# instance in budget.mt passes it.
+[package]
+name = "budget"
+
+[build]
+mono_budget = 12   # IR instructions per instance until the backend counts bytes
+opt = "size"       # not read yet: later tasks own the other [build] keys

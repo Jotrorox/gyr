@@ -1,0 +1,6 @@
+--- stderr
+err_pool_sites.mt:10:11: error: async fn worker has 2 spawn sites but #[pool(1)] reserves only 1 slot; raise N in #[pool(N)]
+  10 |     spawn worker()
+     |           ^~~~~~~~
+1 error generated.
+--- exit 1

@@ -179,9 +179,10 @@ static int allowed(const struct ct_project *pr, const char *path)
 
 /* ---- mote.toml ----------------------------------------------------------- */
 
-/* Just enough TOML for [comptime]: tables, `key = value` with integers
- * (underscores allowed), basic strings and arrays of strings, which may
- * span lines; comments. Other tables are skipped: later tasks own them. */
+/* Just enough TOML for [comptime] and the [build] keys read so far:
+ * tables, `key = value` with integers (underscores allowed), basic
+ * strings and arrays of strings, which may span lines; comments. Other
+ * tables are skipped: later tasks own them. */
 
 struct toml {
 	uint32_t file;
@@ -267,6 +268,31 @@ static int add_allow(struct toml *t, struct ct_project *pr, const char *dir, uin
 	return 0;
 }
 
+/* A positive integer at t->i (underscores allowed) for [table] key. */
+static int toml_positive(struct toml *t, const char *table, const char *key, uint64_t *out)
+{
+	uint32_t a = t->i;
+	uint64_t v = 0;
+	int digits = 0, bad = 0;
+	while (t->i < t->len && ((t->s[t->i] >= '0' && t->s[t->i] <= '9') || t->s[t->i] == '_')) {
+		if (t->s[t->i] != '_') {
+			unsigned d = (unsigned)(t->s[t->i] - '0');
+			bad |= v > (UINT64_MAX - d) / 10;
+			v = v * 10 + d;
+			digits++;
+		}
+		t->i++;
+	}
+	if (!digits || bad || v == 0) {
+		error_at(tspan(t, a, t->i), "[%s] %s must be a positive integer", table, key);
+		t->errors++;
+		skip_line(t);
+		return -1;
+	}
+	*out = v;
+	return 0;
+}
+
 static void toml_comptime_key(struct toml *t, struct ct_project *pr, const char *key,
 			      uint32_t ka, uint32_t kb)
 {
@@ -303,24 +329,9 @@ static void toml_comptime_key(struct toml *t, struct ct_project *pr, const char 
 		}
 	}
 	if (!strcmp(key, "budget") || !strcmp(key, "memory")) {
-		uint32_t a = t->i;
-		uint64_t v = 0;
-		int digits = 0, bad = 0;
-		while (t->i < t->len && ((t->s[t->i] >= '0' && t->s[t->i] <= '9') || t->s[t->i] == '_')) {
-			if (t->s[t->i] != '_') {
-				unsigned d = (unsigned)(t->s[t->i] - '0');
-				bad |= v > (UINT64_MAX - d) / 10;
-				v = v * 10 + d;
-				digits++;
-			}
-			t->i++;
-		}
-		if (!digits || bad || v == 0) {
-			error_at(tspan(t, a, t->i), "[comptime] %s must be a positive integer", key);
-			t->errors++;
-			skip_line(t);
+		uint64_t v;
+		if (toml_positive(t, "comptime", key, &v) != 0)
 			return;
-		}
 		if (key[0] == 'b')
 			pr->budget = v;
 		else
@@ -333,6 +344,33 @@ static void toml_comptime_key(struct toml *t, struct ct_project *pr, const char 
 	skip_line(t);
 }
 
+/* [build] belongs to the passes after comptime; the key read so far is
+ * mono_budget (docs/passes.md §3). Other keys are left to the tasks that
+ * own them. */
+static void toml_build_key(struct toml *t, struct ct_project *pr)
+{
+	uint32_t ka = t->i;
+	while (t->i < t->len && (t->s[t->i] == '_' || (t->s[t->i] >= 'a' && t->s[t->i] <= 'z')))
+		t->i++;
+	uint32_t kb = t->i;
+	skip_ws(t, 0);
+	if (kb - ka != 11 || strncmp(t->s + ka, "mono_budget", 11) || t->i >= t->len ||
+	    t->s[t->i] != '=') {
+		skip_line(t);
+		return;
+	}
+	t->i++;
+	skip_ws(t, 0);
+	if (toml_positive(t, "build", "mono_budget", &pr->mono_budget) != 0)
+		return;
+	skip_ws(t, 0);
+	if (t->i < t->len && t->s[t->i] != '\n') {
+		error_at(tspan(t, t->i, t->i + 1), "unexpected text after the value in [build]");
+		t->errors++;
+		skip_line(t);
+	}
+}
+
 static int toml_load(struct ct_project *pr, const char *path)
 {
 	int file = diag_load_file(path);
@@ -340,7 +378,7 @@ static int toml_load(struct ct_project *pr, const char *path)
 		return -1;
 	const struct source_file *f = diag_file((uint32_t)file);
 	struct toml t = {(uint32_t)file, f->text, 0, f->len, 0};
-	int in_comptime = 0;
+	int in_comptime = 0, in_build = 0;
 	while (t.i < t.len) {
 		skip_ws(&t, 1);
 		if (t.i >= t.len)
@@ -355,12 +393,17 @@ static int toml_load(struct ct_project *pr, const char *path)
 			while (a < b && (t.s[a] == ' ' || t.s[a] == '\t'))
 				a++;
 			in_comptime = b - a == 8 && !strncmp(t.s + a, "comptime", 8);
+			in_build = b - a == 5 && !strncmp(t.s + a, "build", 5);
 			if (b - a > 9 && !strncmp(t.s + a, "comptime.", 9)) {
 				error_at(tspan(&t, a, b), "[comptime] takes keys, not subtables: write "
 					 "'allow = [...]' under [comptime]");
 				t.errors++;
 			}
 			skip_line(&t);
+			continue;
+		}
+		if (in_build) {
+			toml_build_key(&t, pr);
 			continue;
 		}
 		if (!in_comptime) {

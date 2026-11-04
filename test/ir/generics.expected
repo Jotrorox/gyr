@@ -1,0 +1,89 @@
+fn f(%0 x: u8, %1 y: u8) -> u8 {
+bb0:
+  %2: u8 = call @sum<u8>(%0, %1)
+  ret %2
+}
+
+fn g(%0 x: i8) -> i8 {
+bb0:
+  %1: i8 = call @sum<i8>(%0, -1)
+  ret %1
+}
+
+fn h() -> u16 {
+  var %0 a: u16
+  var %1 b: u16
+bb0:
+  %0: u16 = call @zero<u16>()
+  %1: u16 = call @zero<u16>()
+  check_add %0, %1 : u16 @18:5
+  %2: u16 = add %0, %1
+  ret %2
+}
+
+fn k() -> u8 {
+  slot $0 p: Pair<u8>
+  slot $1 q: Pair<u16>
+  slot $2 _: Pair<u8>
+  slot $3 _: Pair<u16>
+bb0:
+  %0: &mut ram Pair<u8> = addr $0
+  %1: &mut ram u8 = field %0, a
+  store.ram %1, 1
+  %2: &mut ram u8 = field %0, b
+  store.ram %2, 2
+  %3: &mut ram Pair<u16> = addr $1
+  call @pair<u16>(7) -> [%3]
+  %4: &mut ram Pair<u8> = addr $2
+  memcpy.ram %4, %0 : Pair<u8>
+  %5: u8 = call @first<u8>(%4)
+  %6: &mut ram Pair<u16> = addr $3
+  memcpy.ram %6, %3 : Pair<u16>
+  %7: u16 = call @first<u16>(%6)
+  %8: u8 = cast %7
+  %9: u8 = add %5, %8
+  ret %9
+}
+
+fn sum<u8>(%0 a: u8, %1 b: u8) -> u8 {
+bb0:
+  check_add %0, %1 : u8 @8:35
+  %2: u8 = add %0, %1
+  ret %2
+}
+
+fn sum<i8>(%0 a: i8, %1 b: i8) -> i8 {
+bb0:
+  check_add %0, %1 : i8 @8:35
+  %2: i8 = add %0, %1
+  ret %2
+}
+
+fn zero<u16>() -> u16 {
+bb0:
+  ret 0
+}
+
+fn pair<u16>(%0 ret: &mut ram Pair<u16> sret, %1 x: u16) -> Pair<u16> {
+bb0:
+  %2: &mut ram u16 = field %0, a
+  store.ram %2, %1
+  %3: &mut ram u16 = field %0, b
+  store.ram %3, %1
+  ret
+}
+
+fn first<u8>(%0 p: &mut ram Pair<u8> byval) -> u8 {
+bb0:
+  %1: &mut ram u8 = field %0, a
+  %2: u8 = load.ram %1
+  ret %2
+}
+
+fn first<u16>(%0 p: &mut ram Pair<u16> byval) -> u16 {
+bb0:
+  %1: &mut ram u16 = field %0, a
+  %2: u16 = load.ram %1
+  ret %2
+}
+--- exit 0

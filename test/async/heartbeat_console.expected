@@ -1,0 +1,237 @@
+vector 2 PCINT0 -> @received
+vector 5 TIMER0_OVF -> @timer
+
+task 0 main: 1 slot from 0 in @main.slots, poll @main.poll, main
+task 1 heartbeat: 1 slot from 1 in @heartbeat.slots, poll @heartbeat.poll
+task 2 console: 1 slot from 2 in @console.slots, poll @console.poll
+state main.state: 1 byte {
+  0 tag: u8
+}
+state heartbeat.state: 1 byte {
+  0 tag: u8
+}
+state console.state: 12 bytes {
+  0 tag: u8
+  1 line: [u8; ..8]
+  10 fut0: read_byte.state
+}
+state read_byte.state: 2 bytes {
+  0 tag: u8
+  1 ret: u8
+}
+
+static @TICK: Atomic<bool> in ram = false
+static @RX_READY: Atomic<bool> in ram = false
+static @RX: Atomic<u8> in ram = 0
+static var @main.slots: [main.state; 1] in ram
+static var @heartbeat.slots: [heartbeat.state; 1] in ram
+static var @console.slots: [console.state; 1] in ram
+
+fn main.poll(%0 s: &mut ram main.state) -> bool {
+  slot $0 _: Result<u8, Busy<heartbeat>>
+  slot $1 _: Result<u8, Busy<console>>
+bb0:
+  %3: &mut ram u8 = field %0, tag
+  %4: u8 = load.ram %3
+  %5: bool = eq %4, 1
+  cbr %5, bb1, bb10
+bb1:
+  %1: &mut ram Result<u8, Busy<heartbeat>> = addr $0
+  %6: &mut ram [heartbeat.state; 1] = global @heartbeat.slots
+  %7: &mut ram heartbeat.state = elem %6, 0
+  %8: &mut ram u8 = field %7, tag
+  %9: u8 = load.ram %8
+  %10: u8 = and %9, 127
+  %11: bool = eq %10, 0
+  cbr %11, bb3, bb2
+bb2:
+  %12: bool = eq %10, 127
+  cbr %12, bb3, bb4
+bb3:
+  %13: &mut ram [heartbeat.state; 1] = global @heartbeat.slots
+  %14: &mut ram heartbeat.state = elem %13, 0
+  %15: &mut ram u8 = field %14, tag
+  store.ram %15, 1
+  set_tag %1, 0
+  %16: &mut ram u8 = payload %1, Ok.0
+  store.ram %16, 0
+  br bb5
+bb4:
+  set_tag %1, 1
+  br bb5
+bb5:
+  %2: &mut ram Result<u8, Busy<console>> = addr $1
+  %18: &mut ram [console.state; 1] = global @console.slots
+  %19: &mut ram console.state = elem %18, 0
+  %20: &mut ram u8 = field %19, tag
+  %21: u8 = load.ram %20
+  %22: u8 = and %21, 127
+  %23: bool = eq %22, 0
+  cbr %23, bb7, bb6
+bb6:
+  %24: bool = eq %22, 127
+  cbr %24, bb7, bb8
+bb7:
+  %25: &mut ram [console.state; 1] = global @console.slots
+  %26: &mut ram console.state = elem %25, 0
+  %27: &mut ram u8 = field %26, tag
+  store.ram %27, 1
+  set_tag %2, 0
+  %28: &mut ram u8 = payload %2, Ok.0
+  store.ram %28, 0
+  br bb9
+bb8:
+  set_tag %2, 1
+  br bb9
+bb9:
+  %30: &mut ram u8 = field %0, tag
+  store.ram %30, 127
+  ret true
+bb10:
+  ret true
+}
+
+fn timer() isr(TIMER0_OVF) {
+bb0:
+  isr_enter
+  %0: &mut ram Atomic<bool> = global @TICK
+  intrinsic atomic_store(%0, 1)
+  isr_exit
+}
+
+fn received() isr(PCINT0) {
+bb0:
+  isr_enter
+  %0: &mut ram Atomic<bool> = global @RX_READY
+  intrinsic atomic_store(%0, 1)
+  isr_exit
+}
+
+fn heartbeat.poll(%0 s: &mut ram heartbeat.state) -> bool {
+bb0:
+  %5: &mut ram u8 = field %0, tag
+  %6: u8 = load.ram %5
+  %7: bool = eq %6, 1
+  cbr %7, bb4, bb1
+bb1:
+  %8: bool = eq %6, 2
+  cbr %8, bb2, bb6
+bb2:
+  %9: &mut ram Atomic<bool> = global @TICK
+  %10: bool = intrinsic atomic_load(%9)
+  cbr %10, bb3, bb5
+bb3:
+  intrinsic atomic_store(%9, 0)
+  br bb4
+bb4:
+  %1: u8 = load.io PORTB@0x38
+  %2: u8 = and %1, 1
+  %3: u8 = xor %2, 1
+  field_rmw.io PORTB@0x38, %3, mask 0x01, shift 0, width 1, keep 0x3e
+  br bb2
+bb5:
+  %11: &mut ram u8 = field %0, tag
+  store.ram %11, 2
+  ret false
+bb6:
+  ret true
+}
+
+fn console.poll(%0 s: &mut ram console.state) -> bool {
+  var %2 b: u8
+  slot $0 _: Option<()>
+bb0:
+  %11: &mut ram u8 = field %0, tag
+  %12: u8 = load.ram %11
+  %13: bool = eq %12, 1
+  cbr %13, bb1, bb2
+bb1:
+  %15: &mut ram [u8; ..8] = field %0, line
+  %1: &mut ram [u8; ..8] = copy %15
+  set_len %1, 0
+  br bb12
+bb2:
+  %14: bool = eq %12, 2
+  cbr %14, bb3, bb14
+bb3:
+  %20: &mut ram [u8; ..8] = field %0, line
+  %1: &mut ram [u8; ..8] = copy %20
+  br bb4
+bb4:
+  %21: &mut ram read_byte.state = field %0, fut0
+  %22: bool = call @read_byte.poll(%21)
+  cbr %22, bb5, bb13
+bb5:
+  %18: &mut ram read_byte.state = field %0, fut0
+  %19: &mut ram u8 = field %18, ret
+  %2: u8 = load.ram %19
+  %3: bool = eq %2, 10
+  cbr %3, bb6, bb7
+bb6:
+  set_len %1, 0
+  br bb12
+bb7:
+  %4: &mut ram Option<()> = addr $0
+  %5: usize = len %1
+  %6: bool = ge %5, 8
+  cbr %6, bb8, bb9
+bb8:
+  set_tag %4, 0
+  br bb10
+bb9:
+  %7: &mut ram u8 = elem %1, %5
+  store.ram %7, %2
+  %8: usize = add %5, 1
+  set_len %1, %8
+  set_tag %4, 1
+  br bb10
+bb10:
+  %9: u8 = get_tag.ram %4
+  %10: bool = eq %9, 0
+  cbr %10, bb11, bb12
+bb11:
+  set_len %1, 0
+  br bb12
+bb12:
+  %16: &mut ram read_byte.state = field %0, fut0
+  %17: &mut ram u8 = field %16, tag
+  store.ram %17, 1
+  br bb4
+bb13:
+  %23: &mut ram u8 = field %0, tag
+  store.ram %23, 2
+  ret false
+bb14:
+  ret true
+}
+
+fn read_byte.poll(%0 s: &mut ram read_byte.state) -> bool {
+bb0:
+  %4: &mut ram u8 = field %0, tag
+  %5: u8 = load.ram %4
+  %6: bool = eq %5, 1
+  cbr %6, bb2, bb1
+bb1:
+  %7: bool = eq %5, 2
+  cbr %7, bb2, bb5
+bb2:
+  %10: &mut ram Atomic<bool> = global @RX_READY
+  %11: bool = intrinsic atomic_load(%10)
+  cbr %11, bb3, bb4
+bb3:
+  intrinsic atomic_store(%10, 0)
+  %2: &mut ram Atomic<u8> = global @RX
+  %3: u8 = intrinsic atomic_load(%2)
+  %8: &mut ram u8 = field %0, ret
+  store.ram %8, %3
+  %9: &mut ram u8 = field %0, tag
+  store.ram %9, 127
+  ret true
+bb4:
+  %12: &mut ram u8 = field %0, tag
+  store.ram %12, 2
+  ret false
+bb5:
+  ret true
+}
+--- exit 0

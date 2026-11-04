@@ -1,0 +1,218 @@
+task 0 main: 1 slot from 0 in @main.slots, poll @main.poll, main
+task 1 blink: 1 slot from 1 in @blink.slots, poll @blink.poll, cancel @blink.cancel
+state main.state: 2 bytes {
+  0 tag: u8
+  1 h: u8
+}
+state blink.state: 3 bytes {
+  0 tag: u8
+  1 led: Output
+}
+
+static @hal.devices.attiny85.PB0: Pin in flash = Pin { port: 66, bit: 0 }
+static @TICK: Atomic<bool> in ram = false
+static var @main.slots: [main.state; 1] in ram
+static var @blink.slots: [blink.state; 1] in ram
+
+fn main.poll(%0 s: &mut ram main.state) -> bool {
+  var %8 h: u8
+  slot $0 _: Output
+  slot $1 _: Pin
+  slot $2 _: Result<u8, Busy<blink>>
+  slot $3 b: Busy<blink>
+bb0:
+  %14: &mut ram u8 = field %0, tag
+  %15: u8 = load.ram %14
+  %16: bool = eq %15, 1
+  cbr %16, bb1, bb8
+bb1:
+  %1: &mut ram Output = addr $0
+  %2: &mut ram Pin = addr $1
+  %3: &flash Pin = global @hal.devices.attiny85.PB0
+  memcpy.flash %2, %3 : Pin
+  call @output(%2) -> [%1]
+  %4: &mut ram Result<u8, Busy<blink>> = addr $2
+  %18: &mut ram [blink.state; 1] = global @blink.slots
+  %19: &mut ram blink.state = elem %18, 0
+  %20: &mut ram u8 = field %19, tag
+  %21: u8 = load.ram %20
+  %22: u8 = and %21, 127
+  %23: bool = eq %22, 0
+  cbr %23, bb3, bb2
+bb2:
+  %24: bool = eq %22, 127
+  cbr %24, bb3, bb4
+bb3:
+  %25: &mut ram [blink.state; 1] = global @blink.slots
+  %26: &mut ram blink.state = elem %25, 0
+  %27: &mut ram Output = field %26, led
+  memcpy.ram %27, %1 : Output
+  %28: &mut ram u8 = field %26, tag
+  store.ram %28, 1
+  set_tag %4, 0
+  %29: &mut ram u8 = payload %4, Ok.0
+  store.ram %29, 0
+  br bb5
+bb4:
+  set_tag %4, 1
+  %30: &mut ram Busy<blink> = payload %4, Err.0
+  %31: &mut ram Output = field %30, led
+  memcpy.ram %31, %1 : Output
+  br bb5
+bb5:
+  %5: u8 = get_tag.ram %4
+  %6: bool = eq %5, 0
+  cbr %6, bb6, bb7
+bb6:
+  %7: &mut ram u8 = payload %4, Ok.0
+  %9: u8 = load.ram %7
+  %8: u8 = copy %9
+  br bb10
+bb7:
+  %11: &mut ram Busy<blink> = payload %4, Err.0
+  %12: &mut ram Busy<blink> = addr $3
+  memcpy.ram %12, %11 : Busy<blink>
+  br bb14
+bb8:
+  %17: bool = eq %15, 2
+  cbr %17, bb9, bb16
+bb9:
+  %42: &mut ram u8 = field %0, h
+  %43: u8 = load.ram %42
+  %8: u8 = copy %43
+  br bb10
+bb10:
+  %44: &mut ram Atomic<bool> = global @TICK
+  %45: bool = intrinsic atomic_load(%44)
+  cbr %45, bb11, bb15
+bb11:
+  intrinsic atomic_store(%44, 0)
+  %32: &mut ram [blink.state; 1] = global @blink.slots
+  %33: usize = cast %8
+  %34: &mut ram blink.state = elem %32, %33
+  %35: &mut ram u8 = field %34, tag
+  %36: u8 = load.ram %35
+  %37: u8 = and %36, 127
+  %38: bool = eq %37, 0
+  cbr %38, bb14, bb12
+bb12:
+  %39: bool = eq %37, 127
+  cbr %39, bb14, bb13
+bb13:
+  %40: u8 = or %36, 128
+  store.ram %35, %40
+  br bb14
+bb14:
+  %41: &mut ram u8 = field %0, tag
+  store.ram %41, 127
+  ret true
+bb15:
+  %46: &mut ram u8 = field %0, h
+  store.ram %46, %8
+  %47: &mut ram u8 = field %0, tag
+  store.ram %47, 2
+  ret false
+bb16:
+  ret true
+}
+
+fn output(%0 ret: &mut ram Output sret, %1 p: &mut ram Pin byval) -> Output {
+bb0:
+  %2: &mut ram Pin = field %0, pin
+  memcpy.ram %2, %1 : Pin
+  ret
+}
+
+fn blink.poll(%0 s: &mut ram blink.state) -> bool {
+  var %1 led: &mut ram Output
+bb0:
+  %3: &mut ram u8 = field %0, tag
+  %4: u8 = load.ram %3
+  %5: u8 = and %4, 128
+  %6: bool = ne %5, 0
+  cbr %6, bb1, bb2
+bb1:
+  call @blink.cancel(%0)
+  ret true
+bb2:
+  %7: bool = eq %4, 1
+  cbr %7, bb3, bb4
+bb3:
+  %9: &mut ram Output = field %0, led
+  %1: &mut ram Output = copy %9
+  br bb8
+bb4:
+  %8: bool = eq %4, 2
+  cbr %8, bb5, bb10
+bb5:
+  %10: &mut ram Output = field %0, led
+  %1: &mut ram Output = copy %10
+  br bb6
+bb6:
+  %11: &mut ram Atomic<bool> = global @TICK
+  %12: bool = intrinsic atomic_load(%11)
+  cbr %12, bb7, bb9
+bb7:
+  intrinsic atomic_store(%11, 0)
+  br bb8
+bb8:
+  call @toggle(%1)
+  br bb6
+bb9:
+  %13: &mut ram u8 = field %0, tag
+  store.ram %13, 2
+  ret false
+bb10:
+  ret true
+}
+
+fn blink.cancel(%0 s: &mut ram blink.state) {
+  slot $0 _: Pin
+  slot $1 _: Pin
+bb0:
+  %1: &mut ram u8 = field %0, tag
+  %2: u8 = load.ram %1
+  %3: u8 = and %2, 127
+  %4: bool = eq %3, 1
+  cbr %4, bb1, bb2
+bb1:
+  %5: &mut ram Output = field %0, led
+  %6: &mut ram Pin = addr $0
+  call @release(%5) -> [%6]
+  br bb4
+bb2:
+  %7: bool = eq %3, 2
+  cbr %7, bb3, bb4
+bb3:
+  %8: &mut ram Output = field %0, led
+  %9: &mut ram Pin = addr $1
+  call @release(%8) -> [%9]
+  br bb4
+bb4:
+  store.ram %1, 0
+  ret
+}
+
+fn toggle(%0 o: &ram Output) {
+bb0:
+  %1: u8 = load.io PORTB@0x38
+  %2: &ram Pin = field %0, pin
+  %3: &ram u8 = field %2, bit
+  %4: u8 = load.ram %3
+  check_shift %4 : u8 @24:34
+  %5: u8 = shl 1, %4
+  %6: u8 = xor %1, %5
+  store.io PORTB@0x38, %6
+  ret
+}
+
+fn release(%0 ret: &mut ram Pin sret, %1 o: &mut ram Output byval) -> Pin {
+  slot $0 pin: Pin
+bb0:
+  %2: &mut ram Pin = field %1, pin
+  %3: &mut ram Pin = addr $0
+  memcpy.ram %3, %2 : Pin
+  memcpy.ram %0, %3 : Pin
+  ret
+}
+--- exit 0

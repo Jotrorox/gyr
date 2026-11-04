@@ -1,0 +1,47 @@
+static var @count: u32 in ram = 0
+static @config: Config in ram = Config { rate: 200, mode: 1, retry: None }
+static var @level: Level in ram = Level.High(3)
+static @table: [i8; 4] in ram = [-1, 0, 1, 2]
+static var @buffer: [u8; 8] in ram
+static var @pending: Option<u16> in ram = None
+static @pair: (u8, bool) in ram = (7, true)
+static var @ring: [u8; 4] in ram = [0, 0, 0, 0]
+
+fn tick() -> u32 {
+bb0:
+  %0: &mut ram u32 = global @count
+  %1: u32 = load.ram %0
+  check_add %1, 1 : u32 @20:5
+  %2: u32 = add %1, 1
+  store.ram %0, %2
+  %3: &mut ram u32 = global @count
+  %4: u32 = load.ram %3
+  ret %4
+}
+
+fn rate() -> u16 {
+bb0:
+  %0: &ram Config = global @config
+  %1: &ram u16 = field %0, rate
+  %2: u16 = load.ram %1
+  ret %2
+}
+
+fn bump() {
+bb0:
+  %0: &mut ram Level = global @level
+  set_tag %0, 0
+  %1: &mut ram [u8; 8] = global @buffer
+  %2: &mut ram u8 = elem %1, 0
+  %3: &ram [i8; 4] = global @table
+  %4: &ram i8 = elem %3, 1
+  %5: i8 = load.ram %4
+  %6: u8 = cast %5
+  store.ram %2, %6
+  %7: &mut ram Option<u16> = global @pending
+  set_tag %7, 1
+  %8: &mut ram u16 = payload %7, Some.0
+  store.ram %8, 3
+  ret
+}
+--- exit 0

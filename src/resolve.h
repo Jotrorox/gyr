@@ -106,6 +106,9 @@ struct program {
 	/* The target's device facts, set by the manifest pass (manifest.h);
 	 * NULL when the program loads no device manifest. */
 	struct manifest *manifest;
+	/* [build] mono_budget of mote.toml (docs/passes.md §3), set by
+	 * comptime_run() when it reads mote.toml; 0 when not given. */
+	uint64_t mono_budget;
 };
 
 /* Loads the root module from files (and, when imports are bound, every

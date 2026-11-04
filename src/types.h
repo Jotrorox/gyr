@@ -30,7 +30,11 @@
  * coerces; [] and "..." take their type from context; `?` needs a
  * Result-returning function; a match over a fixed enum, Option, Result
  * or bool covers every case; references carry a memory space checked at
- * every store; `await` only in async bodies, `.block()` only outside. */
+ * every store; `await` only in async bodies, `.block()` only outside;
+ * `spawn f(..)` is a Result<Handle<T>, Busy<f>> (below) and `await spawn
+ * f(..)` a Handle<T>; `r.or_else { e => .. }` on a Result<T, E> runs the
+ * block with the error and gives Option<T>; a block written without
+ * parameters for a function that passes one value names it `it`. */
 
 enum type_kind {
 	TY_ERROR,    /* after an error, or not modelled yet: matches anything */
@@ -40,18 +44,19 @@ enum type_kind {
 	TY_INT,      /* name: u8, i16, usize, u16be, varint, ... */
 	TY_INTLIT,   /* an integer literal before context gives it a width */
 	TY_FLOAT,    /* f32, f64 */
-	TY_UNITQ,    /* Duration, Frequency, Voltage, Cycles */
+	TY_UNITQ,    /* Duration (8 bytes, ns), Frequency (4, Hz), Voltage (2, mV),
+		      * Cycles (4) */
 	TY_ARRAY,    /* a: element; sub: enum array_mode; len */
 	TY_REF,      /* a: target; sub: REF_MUT; name: space or NULL; b: link width */
 	TY_OPTION,   /* a */
 	TY_RESULT,   /* a: ok, b: err */
-	TY_TUPLE,    /* list */
+	TY_TUPLE,    /* list; decl: the async fn of a Busy<f> (below) */
 	TY_FN,       /* list: params, a: result; sub: FN_ASYNC */
 	TY_STRUCT,   /* decl; list: generic arguments */
 	TY_ENUM,     /* decl; list: generic arguments */
 	TY_GENERIC,  /* decl: the generic parameter */
 	TY_FUTURE,   /* a: what awaiting it yields */
-	TY_HANDLE,   /* a: what the spawned task returns */
+	TY_HANDLE,   /* a: what the spawned task returns; 1 byte, a slot index */
 	TY_RANGE,    /* a: bound type */
 	TY_TYPE,     /* a type as a comptime value */
 	TY_OPAQUE,   /* name: Atomic, Critical, Str; list: arguments */
@@ -83,6 +88,7 @@ struct type {
 	struct decl *decl;     /* TY_STRUCT, TY_ENUM, TY_GENERIC; TY_ARRAY: a
 				* comptime parameter that sizes it */
 	struct node *node;     /* TY_BITS */
+	uint32_t *offs;        /* TY_TUPLE with a name: explicit field offsets, or NULL */
 	uint32_t hash;
 	/* Layout, filled by type_layout(). */
 	uint8_t laid;          /* 0 no, 1 in progress, 2 done */
@@ -134,7 +140,13 @@ int types_check(struct program *p, int dump, FILE *out);
 const char *type_str(const struct type *t, char *buf, size_t n);
 
 /* Interning, for passes and tests. A key is built in a struct type on the
- * stack and passed in; its list is copied. */
+ * stack and passed in; its list is copied.
+ *
+ * A TY_TUPLE with a name is a state struct made by async lowering
+ * (docs/async.md §2): type_str prints it as its name, and its fields are
+ * byte-aligned: at the offsets in offs when it has them (fields may then
+ * share bytes; the size is the end of the last byte any field uses),
+ * else packed one after another. The front end never makes one. */
 struct type *type_intern(const struct type *key);
 void types_reset(void);
 
@@ -154,10 +166,38 @@ uint32_t type_fields(struct type *t, struct type **ft, uint32_t *offs, uint32_t 
 uint32_t type_variant(struct type *e, uint32_t k, int64_t *tag, uint32_t *tag_size,
 		      uint32_t *payload_off, struct type **ft, uint32_t *offs, uint32_t max);
 
+/* Busy<f>: what `spawn f(args)` hands back when no task slot is free,
+ * the error of its Result<Handle<T>, Busy<f>> (docs/async.md §6). It is a
+ * TY_TUPLE with decl set to the async fn f and no name: list holds f's
+ * parameter types (instantiated), in order, so it has a tuple's layout,
+ * and its fields are named after f's parameters. type_str prints it as
+ * Busy<f>; it is affine when a parameter is. t_busy (types_impl.h)
+ * makes one. */
+int type_is_busy(const struct type *t);
+const char *busy_field_name(const struct type *t, uint32_t k);
+/* The index of the field of tuple t named name (a Busy: a parameter
+ * name; any other tuple: 0, 1, ...), or -1. */
+int tuple_field(const struct type *t, const char *name);
+
+/* Is call `r.or_else { e => ... }` on a Result (check.c), the method the
+ * passes model as a branch rather than a call? */
+int is_or_else(const struct node *call);
+
 /* Does t hold an affine value at any depth? */
 int type_is_affine(const struct type *t);
 
 /* affine.c: checks one function body after types are known. */
 void affine_check_fn(struct node *fn);
+
+/* affine.c, for async lowering (docs/async.md §7): runs the same dataflow
+ * over a function that checked cleanly, printing nothing, and calls
+ * at(ctx, x, d, n) at every suspension point with the n affine locals and
+ * parameters OWNED there: at each `await` (x its N_UNARY node, after the
+ * operand, whose arguments the future consumed) and each `select` (x the
+ * N_SELECT, after every arm's future). Values whose type mentions a
+ * generic parameter are followed too (an instance may make them affine);
+ * the caller keeps those whose instance type is affine. */
+void affine_suspensions(struct node *fn,
+			void (*at)(void *ctx, struct node *x, struct decl **d, int n), void *ctx);
 
 #endif

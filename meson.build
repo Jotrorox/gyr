@@ -40,15 +40,19 @@ rev_h = vcs_tag(
 lib_src = files(
   'src/affine.c',
   'src/arena.c',
+  'src/async.c',
   'src/check.c',
   'src/comptime.c',
   'src/comptime_io.c',
   'src/diag.c',
   'src/driver.c',
   'src/intern.c',
+  'src/ir.c',
+  'src/ir_lower.c',
   'src/lex.c',
   'src/manifest.c',
   'src/module.c',
+  'src/opt.c',
   'src/parse.c',
   'src/print.c',
   'src/resolve.c',
@@ -117,6 +121,31 @@ test_manifest = executable('test_manifest', 'test/unit/test_manifest.c',
 test('manifest', test_manifest,
   args : [meson.project_source_root() / 'test/manifest', meson.project_source_root() / 'std'],
   suite : 'unit',
+)
+
+test_ir = executable('test_ir', 'test/unit/test_ir.c',
+  include_directories : inc,
+  link_with : motelib,
+)
+test('ir', test_ir,
+  args : [meson.project_source_root() / 'test/ir'],
+  suite : 'unit',
+)
+
+test_opt = executable('test_opt', 'test/unit/test_opt.c',
+  include_directories : inc,
+  link_with : motelib,
+)
+test('opt', test_opt,
+  args : [meson.project_source_root() / 'test/opt'],
+  suite : 'unit',
+)
+
+test('ir_corpus', find_program('sh'),
+  args : [meson.project_source_root() / 'test/ir_corpus.sh', mote.full_path(),
+          meson.project_source_root()],
+  depends : mote,
+  suite : 'golden',
 )
 
 # Two builds of an unchanged tree: identical output and mote.lock.

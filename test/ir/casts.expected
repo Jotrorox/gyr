@@ -1,0 +1,83 @@
+fn widen(%0 x: u8) -> u32 {
+bb0:
+  %1: u32 = cast %0
+  ret %1
+}
+
+fn narrow(%0 x: u16) -> u8 {
+bb0:
+  %1: u8 = cast %0
+  ret %1
+}
+
+fn signed(%0 x: i8) -> i16 {
+bb0:
+  %1: i16 = cast %0
+  ret %1
+}
+
+fn reinterpret(%0 x: i8) -> u8 {
+bb0:
+  %1: u8 = cast %0
+  ret %1
+}
+
+fn flag(%0 b: bool) -> u8 {
+bb0:
+  %1: u8 = cast %0
+  ret %1
+}
+
+fn code(%0 m: &mut ram Mode byval) -> u8 {
+bb0:
+  %1: u8 = get_tag.ram %0
+  ret %1
+}
+
+fn wire(%0 x: u16be) -> u16 {
+bb0:
+  %1: u16 = cast %0
+  ret %1
+}
+
+fn same(%0 x: u8) -> u8 {
+bb0:
+  ret %0
+}
+
+fn literal() -> u8 {
+bb0:
+  ret 44
+}
+
+fn small(%0 big: u16) -> u8 {
+  slot $0 n: Option<u8>
+bb0:
+  %1: &mut ram Option<u8> = addr $0
+  %2: bool = intrinsic fits.u8(%0)
+  cbr %2, bb1, bb2
+bb1:
+  set_tag %1, 1
+  %3: u8 = cast %0
+  %4: &mut ram u8 = payload %1, Some.0
+  store.ram %4, %3
+  br bb3
+bb2:
+  set_tag %1, 0
+  br bb3
+bb3:
+  %6: u8 = get_tag.ram %1
+  %7: bool = eq %6, 1
+  cbr %7, bb4, bb5
+bb4:
+  %8: &mut ram u8 = payload %1, Some.0
+  %9: u8 = load.ram %8
+  %5: u8 = copy %9
+  br bb6
+bb5:
+  %5: u8 = copy 255
+  br bb6
+bb6:
+  ret %5
+}
+--- exit 0

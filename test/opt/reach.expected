@@ -1,0 +1,57 @@
+vector 5 TIMER0_OVF -> @tick
+
+static var @count: u8 in ram = 0
+static @str.0: [u8; 2] in flash = "hi"
+
+fn main() -> never main {
+  var %0 n: usize
+bb0:
+  %0: usize = call @greet()
+  br bb1
+bb1:
+  call @blink()
+  br bb1
+}
+
+fn tick() isr(TIMER0_OVF) {
+bb0:
+  isr_enter
+  field_rmw.io TIFR@0x58, 1, mask 0x02, shift 1, width 1, keep 0x00
+  %0: &mut ram u8 = global @count
+  %1: u8 = load.ram %0
+  %2: u8 = add %1, 1
+  store.ram %0, %2
+  isr_exit
+}
+
+fn greet() -> usize {
+bb0:
+  %0: &flash [u8; 2] = global @str.0
+  %1: &flash [u8] = mkslice %0, 0, 2
+  %2: usize = len %1
+  ret %2
+}
+
+fn blink() {
+bb0:
+  call @led(1)
+  call @led(0)
+  ret
+}
+
+fn led(%0 on: bool) {
+bb0:
+  %1: u8 = cast %0
+  field_rmw.io PORTB@0x38, %1, mask 0x01, shift 0, width 1, keep 0x3e
+  ret
+}
+--- stderr
+reach: entry points: main, tick (isr TIMER0_OVF)
+reach: kept 5 functions and 2 statics
+reach: not reached: also_unused, unused
+reach: vectors: TIMER0_OVF -> tick
+mono: 0 instances kept, 0 merged
+mconst: folded 0 loads of constants, 0 operations, 0 branches, 0 parameters and 0 results; deleted 0 checks on constants; 0 register writes became field_rmw; dropped 0 functions and 0 statics
+checks: removed 0 of 0 checks; 0 remain
+checkfree: 0 #[checkfree] functions, 0 refused
+--- exit 0

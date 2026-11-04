@@ -1,0 +1,9 @@
+fn worker(r)
+  instance (r: Pa)
+  instance (r: S)
+fn start(r)
+  returns r
+  spawns r
+  instance (r: S)
+fn main()
+--- exit 0

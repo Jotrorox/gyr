@@ -111,12 +111,13 @@ struct ct_project {
 	char *allow[CT_MAX_ALLOW];    /* canonical directories from [comptime] allow */
 	int nallow;
 	uint64_t budget, memory;      /* 0 if mote.toml does not set them */
+	uint64_t mono_budget;         /* [build] mono_budget; 0 if not set */
 	struct ct_read reads[CT_MAX_READS];
 	int nreads;
 };
 
-/* Reads [comptime] from the project's mote.toml, if any. Errors go
- * through diag; returns 0 or -1. */
+/* Reads [comptime] (and [build] mono_budget) from the project's
+ * mote.toml, if any. Errors go through diag; returns 0 or -1. */
 int ct_project_load(struct ct_project *pr, const struct program *p);
 void ct_project_free(struct ct_project *pr);
 

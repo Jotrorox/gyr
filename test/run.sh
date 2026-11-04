@@ -46,6 +46,9 @@ if [ $# -eq 0 ]; then
 	run unit:resolve "$OUT/test_resolve" "$root/test/resolve"
 	run unit:comptime "$OUT/test_comptime" "$root/test/comptime" "$root/std"
 	run unit:manifest "$OUT/test_manifest" "$root/test/manifest" "$root/std"
+	run unit:ir "$OUT/test_ir" "$root/test/ir"
+	run unit:opt "$OUT/test_opt" "$root/test/opt"
+	run ir_corpus sh "$root/test/ir_corpus.sh" "$OUT/mote" "$root"
 	run comptime_repro sh "$root/test/comptime_repro.sh" "$OUT/mote" "$root"
 fi
 

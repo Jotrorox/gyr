@@ -56,7 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cmd: [lex, parse, check]
+        cmd: [lex, parse, check, ir]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

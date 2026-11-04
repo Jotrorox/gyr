@@ -1,0 +1,2417 @@
+/* The whole-program passes: reachability, monomorphisation, manifest
+ * constant propagation, check elimination, #[checkfree], and the reports
+ * built on them. docs/passes.md is the spec; the section numbers below
+ * refer to it.
+ *
+ * Layout of this file:
+ *
+ *   1. common: the log, types as machine integers, instruction kinds;
+ *   2. the walk over the call graph that pass_reach and pass_mono share;
+ *   3. pass_reach;
+ *   4. pass_mono: instantiation, merging, sizes;
+ *   5. pass_mconst: constant propagation and register writes;
+ *   6. pass_checks: value ranges;
+ *   7. pass_checkfree;
+ *   8. reports: --why and --checks.
+ *
+ * Every pass keeps its own tables in an arena it frees when it ends; what
+ * it leaves on the program lives in the program's arena. Nothing here
+ * recurses: the analyses are worklists over blocks, the walk is a queue. */
+
+#include "opt.h"
+#include "ast.h"
+#include "comptime.h"
+#include "manifest.h"
+
+#include <assert.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---- 1. common ------------------------------------------------------------ */
+
+static void vlog(const struct ir_program *ir, const char *fmt, ...) DIAG_PRINTF(2, 3);
+static void vlog(const struct ir_program *ir, const char *fmt, ...)
+{
+	if (!ir->log)
+		return;
+	va_list ap;
+	va_start(ap, fmt);
+	vfprintf(ir->log, fmt, ap);
+	va_end(ap);
+}
+
+static void *grow(arena *a, void *p, uint32_t n, uint32_t *cap, size_t sz)
+{
+	if (n < *cap)
+		return p;
+	uint32_t nc = *cap ? *cap * 2 : 8;
+	void *q = arena_alloc(a, nc * sz);
+	if (p)
+		memcpy(q, p, (size_t)*cap * sz);
+	*cap = nc;
+	return q;
+}
+
+static const char *plural(uint32_t n, const char *one, const char *many)
+{
+	return n == 1 ? one : many;
+}
+
+static const struct type *norm(const struct type *t)
+{
+	return t && t->kind == TY_BITS ? t->a : t;
+}
+
+/* A type as a machine integer: its width and sign. Integers with a byte
+ * order or without a width are not machine integers here. */
+struct ity {
+	int ok;
+	int bits;
+	int sgn;
+};
+
+static struct ity ity_of(const struct type *t)
+{
+	struct ity r = {0, 0, 0};
+	t = norm(t);
+	if (!t)
+		return r;
+	if (t->kind == TY_INT && t->bits > 0 && t->bits <= 64 &&
+	    !(t->flags & (INT_ENDIAN | INT_VAR))) {
+		r.ok = 1;
+		r.bits = t->bits;
+		r.sgn = (t->flags & INT_SIGNED) != 0;
+	} else if (t->kind == TY_UNITQ && type_layout((struct type *)t) == 0 && t->size >= 1 &&
+		   t->size <= 8) {
+		r.ok = 1;
+		r.bits = (int)t->size * 8;
+	} else if (t->kind == TY_BOOL) {
+		r.ok = 1;
+		r.bits = 1;
+	}
+	return r;
+}
+
+static uint64_t width_mask(int bits)
+{
+	return bits >= 64 ? ~UINT64_C(0) : (UINT64_C(1) << bits) - 1;
+}
+
+/* The value v (any bits) as the canonical immediate of type it: the low
+ * bits, sign-extended for a signed type. */
+static int64_t canon(struct ity it, uint64_t v)
+{
+	uint64_t m = width_mask(it.bits);
+	v &= m;
+	if (it.sgn && it.bits < 64 && (v >> (it.bits - 1)) & 1)
+		v |= ~m;
+	return (int64_t)v;
+}
+
+static int64_t ity_min(struct ity it)
+{
+	if (!it.sgn)
+		return 0;
+	return it.bits >= 64 ? INT64_MIN : -(INT64_C(1) << (it.bits - 1));
+}
+
+static int64_t ity_max(struct ity it)
+{
+	if (it.bits >= 64)
+		return INT64_MAX;
+	return it.sgn ? (INT64_C(1) << (it.bits - 1)) - 1 : (int64_t)width_mask(it.bits);
+}
+
+static const struct type *reg_ty(const struct ir_func *f, uint32_t r)
+{
+	return r < f->nregs ? f->regs[r].ty : NULL;
+}
+
+/* Does in only compute its result: no memory write, no I/O, no call,
+ * no trap? Such an instruction may be deleted when nobody reads it. */
+static int pure(const struct ir_insn *in)
+{
+	unsigned fl = ir_op_flags(in->op);
+	if (fl & (IR_BIN | IR_CMP))
+		return 1;
+	switch (in->op) {
+	case IR_COPY: case IR_SHL: case IR_SHR: case IR_NEG: case IR_NOT: case IR_CAST:
+	case IR_OVF_ADD: case IR_OVF_SUB: case IR_OVF_MUL: case IR_ADDR: case IR_GLOBAL:
+	case IR_FIELD: case IR_ELEM: case IR_PAYLOAD: case IR_LEN: case IR_MKSLICE:
+		return 1;
+	case IR_LOAD: case IR_GET_TAG:
+		return in->space != IRS_IO;
+	case IR_INTRINSIC:
+		return in->aux == IRI_FITS || in->aux == IRI_UNIT || in->aux == IRI_AS_STR;
+	default:
+		return 0;
+	}
+}
+
+/* An instance: a function made for type arguments, or for a space other
+ * than ram (§2). */
+static int is_instance(const struct ir_func *f)
+{
+	if (f->ntargs)
+		return 1;
+	for (uint32_t i = 0; i < f->nspaces; i++)
+		if (f->spaces[i] != IRS_RAM)
+			return 1;
+	return 0;
+}
+
+static int has_callee(const struct ir_insn *in)
+{
+	return (in->op == IR_CALL || in->op == IR_FUTURE || in->op == IR_SPAWN) && in->callee;
+}
+
+static struct node *attr_of(const struct node *fn, int kind)
+{
+	for (uint32_t i = 0; fn && fn->attrs && i < fn->attrs->n; i++)
+		if (fn->attrs->list[i]->op == kind + 1)
+			return fn->attrs->list[i];
+	return NULL;
+}
+
+/* How an entry point is an entry point, for -v and --why. */
+static void entry_desc(const struct ir_func *f, char *buf, size_t n)
+{
+	if (f->flags & IRF_MAIN)
+		snprintf(buf, n, "fn main");
+	else if (f->flags & IRF_ISR)
+		snprintf(buf, n, "isr %s", f->vector ? f->vector : "?");
+	else if (attr_of(f->fn, ATTR_THREAD))
+		snprintf(buf, n, "thread");
+	else
+		snprintf(buf, n, "library mode");
+}
+
+/* The source text of sp, white space runs as one space, at most 48
+ * characters (then "..."). */
+static const char *span_text(span sp, char *buf, size_t n)
+{
+	const struct source_file *sf = diag_file(sp.file);
+	uint32_t end = sp.end > sf->len ? sf->len : sp.end;
+	size_t k = 0;
+	int space = 0;
+	for (uint32_t i = sp.start; i < end && k + 4 < n; i++) {
+		char c = sf->text[i];
+		if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+			space = 1;
+			continue;
+		}
+		if (space && k)
+			buf[k++] = ' ';
+		space = 0;
+		if (k >= 48) {
+			memcpy(buf + k, "...", 3);
+			k += 3;
+			break;
+		}
+		buf[k++] = c;
+	}
+	buf[k] = 0;
+	return buf;
+}
+
+/* ---- 2. the walk ------------------------------------------------------------ */
+
+enum { WALK_REACH, WALK_MONO };
+
+struct walk {
+	uint32_t kept, pending, statics;
+	uint32_t dropped_funcs, dropped_statics;
+	struct ir_func **lowered;   /* what this walk lowered, in order */
+	uint32_t nlowered, caplowered;
+	int errors;
+};
+
+static int static_by_id(const void *a, const void *b)
+{
+	const struct ir_static *x = *(struct ir_static *const *)a, *y = *(struct ir_static *const *)b;
+	return x->id < y->id ? -1 : x->id > y->id;
+}
+
+/* Keeps the statics the kept functions reference, in creation order (a
+ * static a later lowering refers to again comes back). */
+static uint32_t sweep_statics(struct ir_program *ir, arena *a)
+{
+	uint32_t n = 0, cap = 0;
+	struct ir_static **list = NULL;
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		struct ir_func *f = ir->funcs[i];
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+				struct ir_insn *in = &f->blocks[b].ins[k];
+				if (in->op == IR_GLOBAL && in->glob) {
+					list = grow(a, list, n, &cap, sizeof *list);
+					list[n++] = in->glob;
+				}
+			}
+	}
+	if (n)
+		qsort(list, n, sizeof *list, static_by_id);
+	uint32_t m = 0;
+	for (uint32_t i = 0; i < n; i++)
+		if (!m || list[m - 1] != list[i])
+			list[m++] = list[i];
+	uint32_t before = ir->nstatics;
+	ir->statics = arena_alloc(&ir->a, (m ? m : 1) * sizeof *ir->statics);
+	if (m)
+		memcpy(ir->statics, list, m * sizeof *list);
+	ir->nstatics = ir->capstatics = m;
+	return before > m ? before - m : 0;
+}
+
+/* From the entry points over call, future and spawn, breadth first:
+ * marks what is reached (f->mark = 1), lowers reached bodies (WALK_REACH:
+ * not instances; WALK_MONO: everything), then drops what was not reached
+ * and the statics nobody references. */
+static void walk(struct ir_program *ir, int mode, arena *a, struct walk *w)
+{
+	memset(w, 0, sizeof *w);
+	for (uint32_t i = 0; i < ir->nfuncs; i++)
+		ir->funcs[i]->mark = 0;
+	uint32_t n = 0, cap = 0, head = 0;
+	struct ir_func **q = NULL;
+	for (uint32_t i = 0; i < ir->nentries; i++)
+		if (!ir->entries[i]->mark) {
+			ir->entries[i]->mark = 1;
+			q = grow(a, q, n, &cap, sizeof *q);
+			q[n++] = ir->entries[i];
+		}
+	while (head < n) {
+		struct ir_func *g = q[head++];
+		if (!(g->flags & (IRF_LOWERED | IRF_FAILED))) {
+			if (mode == WALK_REACH && is_instance(g)) {
+				w->pending++;
+				continue;
+			}
+			if (ir_lower_body(ir, g) != 0) {
+				w->errors++;
+				continue;
+			}
+			w->lowered = grow(a, w->lowered, w->nlowered, &w->caplowered, sizeof *w->lowered);
+			w->lowered[w->nlowered++] = g;
+		}
+		if (g->flags & IRF_FAILED)
+			continue;
+		for (uint32_t b = 0; b < g->nblocks; b++)
+			for (uint32_t k = 0; k < g->blocks[b].n; k++) {
+				struct ir_insn *in = &g->blocks[b].ins[k];
+				if (has_callee(in) && !in->callee->mark) {
+					in->callee->mark = 1;
+					q = grow(a, q, n, &cap, sizeof *q);
+					q[n++] = in->callee;
+				}
+			}
+	}
+	uint32_t m = 0;
+	for (uint32_t i = 0; i < ir->nfuncs; i++)
+		if (ir->funcs[i]->mark)
+			ir->funcs[m++] = ir->funcs[i];
+	w->dropped_funcs = ir->nfuncs - m;
+	ir->nfuncs = m;
+	w->kept = m;
+	w->dropped_statics = sweep_statics(ir, a);
+	w->statics = ir->nstatics;
+}
+
+/* ---- 3. pass_reach ------------------------------------------------------------ */
+
+static int is_root(const struct module *m)
+{
+	return m && !strcmp(m->name, "main");
+}
+
+static void add_entry(struct ir_program *ir, struct ir_func *f, uint32_t *cap)
+{
+	for (uint32_t i = 0; i < ir->nentries; i++)
+		if (ir->entries[i] == f)
+			return;
+	ir->entries = grow(&ir->a, ir->entries, ir->nentries, cap, sizeof *ir->entries);
+	ir->entries[ir->nentries++] = f;
+}
+
+/* The entry point for the function node x, or NULL (an error was
+ * reported if its signature cannot be lowered). */
+static struct ir_func *entry_of(struct ir_program *ir, struct node *x, int *errors)
+{
+	if (!x->decl || !ir_lowered_alone(x))
+		return NULL;
+	struct ir_func *f = ir_lower_entry(ir, x->decl);
+	if (!f)
+		(*errors)++;
+	return f;
+}
+
+/* The functions with a body that would get an IR function of their own,
+ * in module and declaration order, that no kept function comes from. */
+static void log_unreached(const struct ir_program *ir)
+{
+	struct program *p = ir->p;
+	int first = 1;
+	for (uint32_t i = 0; i < p->nmods; i++)
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; k < root->n; k++) {
+				struct node *x = root->list[k];
+				if (x->kind != N_FN || !ir_lowered_alone(x))
+					continue;
+				int kept = 0;
+				for (uint32_t j = 0; j < ir->nfuncs && !kept; j++)
+					kept = ir->funcs[j]->decl == x->decl;
+				if (kept)
+					continue;
+				vlog(ir, "%s%s%s%s", first ? "reach: not reached: " : ", ",
+				     is_root(p->mods[i]) ? "" : p->mods[i]->name,
+				     is_root(p->mods[i]) ? "" : ".", x->decl->name);
+				first = 0;
+			}
+		}
+	if (!first)
+		vlog(ir, "\n");
+}
+
+static int vector_cmp(const void *a, const void *b)
+{
+	const struct ir_vector *x = a, *y = b;
+	if (x->number != y->number)
+		return x->number < y->number ? -1 : 1;
+	return strcmp(x->name, y->name);
+}
+
+int pass_reach(struct ir_program *ir)
+{
+	struct program *p = ir->p;
+	int errors = 0;
+	uint32_t cap = 0;
+	ir->nentries = 0;
+	/* fn main of the root module, or library mode. */
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		if (!is_root(p->mods[i]))
+			continue;
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; k < root->n; k++) {
+				struct node *x = root->list[k];
+				struct ir_func *f;
+				if (x->kind == N_FN && x->name && !strcmp(x->name, "main") &&
+				    (f = entry_of(ir, x, &errors)))
+					add_entry(ir, f, &cap);
+			}
+		}
+	}
+	ir->library = ir->nentries == 0;
+	for (uint32_t i = 0; i < p->nmods && ir->library; i++) {
+		if (!is_root(p->mods[i]))
+			continue;
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; k < root->n; k++) {
+				struct node *x = root->list[k];
+				struct ir_func *f;
+				if (x->kind == N_FN && (f = entry_of(ir, x, &errors)))
+					add_entry(ir, f, &cap);
+			}
+		}
+	}
+	/* Interrupt handlers and threads, everywhere. */
+	for (uint32_t i = 0; i < p->nmods; i++)
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; k < root->n; k++) {
+				struct node *x = root->list[k];
+				struct ir_func *f;
+				if (x->kind == N_FN && (attr_of(x, ATTR_ISR) || attr_of(x, ATTR_THREAD)) &&
+				    (f = entry_of(ir, x, &errors)))
+					add_entry(ir, f, &cap);
+			}
+		}
+
+	arena a = {0};
+	struct walk w;
+	walk(ir, WALK_REACH, &a, &w);
+	errors += w.errors;
+
+	/* The vectors the kept handlers bind. */
+	ir->nvectors = 0;
+	uint32_t nv = 0;
+	for (uint32_t i = 0; i < ir->nentries; i++)
+		nv += (ir->entries[i]->flags & IRF_ISR) && ir->entries[i]->vector;
+	ir->vectors = arena_alloc(&ir->a, (nv ? nv : 1) * sizeof *ir->vectors);
+	for (uint32_t i = 0; i < ir->nentries; i++) {
+		struct ir_func *f = ir->entries[i];
+		if (!(f->flags & IRF_ISR) || !f->vector)
+			continue;
+		struct ir_vector *v = &ir->vectors[ir->nvectors++];
+		v->name = f->vector;
+		v->number = p->manifest ? manifest_vector(p->manifest, f->vector) : -1;
+		v->fn = f;
+	}
+	if (ir->nvectors)
+		qsort(ir->vectors, ir->nvectors, sizeof *ir->vectors, vector_cmp);
+
+	if (ir->log) {
+		char d[128];
+		vlog(ir, "reach: entry points:");
+		for (uint32_t i = 0; i < ir->nentries; i++) {
+			entry_desc(ir->entries[i], d, sizeof d);
+			vlog(ir, "%s %s", i ? "," : "", ir->entries[i]->name);
+			if (ir->entries[i]->flags & IRF_ISR || attr_of(ir->entries[i]->fn, ATTR_THREAD))
+				vlog(ir, " (%s)", d);
+		}
+		vlog(ir, "%s\n", ir->nentries ? "" : " none");
+		if (ir->library)
+			vlog(ir, "reach: library mode: no fn main, so every function of the root "
+			     "module is an entry point\n");
+		vlog(ir, "reach: kept %u %s", w.kept, plural(w.kept, "function", "functions"));
+		if (w.pending)
+			vlog(ir, " (%u %s pending)", w.pending, plural(w.pending, "instance", "instances"));
+		vlog(ir, " and %u %s\n", w.statics, plural(w.statics, "static", "statics"));
+		log_unreached(ir);
+		for (uint32_t i = 0; i < ir->nvectors; i++)
+			vlog(ir, "%s%s -> %s%s", i ? ", " : "reach: vectors: ", ir->vectors[i].name,
+			     ir->vectors[i].fn->name, i + 1 == ir->nvectors ? "\n" : "");
+	}
+	arena_free(&a);
+	return errors;
+}
+
+/* ---- 4. pass_mono ---------------------------------------------------------- */
+
+/* The width an immediate operand k of in is compared at (§3), or 64. */
+static int imm_width(const struct ir_func *f, const struct ir_insn *in, uint32_t k)
+{
+	const struct type *t = NULL;
+	unsigned fl = ir_op_flags(in->op);
+	if (fl & IR_CHECK) {
+		t = in->op == IR_CHECK_SHIFT ? NULL : in->ty;
+		if (in->op == IR_CHECK_LT || in->op == IR_CHECK_LE)
+			t = NULL;
+	} else if ((fl & IR_CMP) || in->op == IR_OVF_ADD || in->op == IR_OVF_SUB ||
+		   in->op == IR_OVF_MUL) {
+		for (uint32_t i = 0; i < in->n && !t; i++)
+			if (in->a[i].kind == IRO_REG)
+				t = reg_ty(f, in->a[i].reg);
+	} else if (in->op == IR_CALL && in->callee) {
+		uint32_t pi = k + (in->callee->sret ? 1 : 0);
+		t = pi < in->callee->nparams ? reg_ty(in->callee, pi) : NULL;
+	} else if (in->op == IR_STORE && k == 1 && in->a[0].kind == IRO_REG) {
+		const struct type *r = reg_ty(f, in->a[0].reg);
+		t = r && r->kind == TY_REF ? r->a : NULL;
+	} else if (in->op == IR_RET) {
+		t = f->ret;
+	} else if (in->op == IR_FIELD_RMW && k == 1) {
+		return (int)in->j;
+	} else if ((in->op == IR_SHL || in->op == IR_SHR) && k == 1) {
+		t = NULL;
+	} else if (in->dst != IR_NONE) {
+		t = reg_ty(f, in->dst);
+	}
+	struct ity it = ity_of(t);
+	return it.ok ? it.bits : 64;
+}
+
+static int strict_eq(const struct type *a, const struct type *b)
+{
+	return norm(a) == norm(b);
+}
+
+static int opnd_ty_eq(const struct ir_func *f, const struct ir_insn *a, const struct ir_func *g,
+		      const struct ir_insn *b, uint32_t k)
+{
+	if (k >= a->n || a->a[k].kind != IRO_REG)
+		return 1;
+	return strict_eq(reg_ty(f, a->a[k].reg), reg_ty(g, b->a[k].reg));
+}
+
+static int str_eq(const char *a, const char *b)
+{
+	return a == b || (a && b && !strcmp(a, b));
+}
+
+struct mono {
+	struct ir_func **funcs;   /* by index (f->mark) */
+	uint32_t *rep;            /* the function each was merged into, or itself */
+	uint32_t *hash;
+};
+
+static uint32_t rep_of(const struct mono *m, const struct ir_func *f)
+{
+	uint32_t i = f->mark;
+	while (m->rep[i] != i)
+		i = m->rep[i];
+	return i;
+}
+
+static int insn_eq(const struct mono *m, const struct ir_func *f, const struct ir_insn *a,
+		   const struct ir_func *g, const struct ir_insn *b)
+{
+	if (a->op != b->op || a->space != b->space || a->aux != b->aux || a->dst != b->dst ||
+	    a->n != b->n || a->k != b->k || a->j != b->j || a->mask != b->mask ||
+	    a->keep != b->keep || a->sret != b->sret || a->nsucc != b->nsucc ||
+	    a->glob != b->glob || !str_eq(a->name, b->name))
+		return 0;
+	for (uint32_t i = 0; i < a->nsucc; i++)
+		if (a->succ[i] != b->succ[i])
+			return 0;
+	for (uint32_t i = 0; i < a->n; i++) {
+		if (a->a[i].kind != b->a[i].kind)
+			return 0;
+		if (a->a[i].kind == IRO_REG && a->a[i].reg != b->a[i].reg)
+			return 0;
+		if (a->a[i].kind == IRO_IMM && a->a[i].imm != b->a[i].imm &&
+		    (((uint64_t)a->a[i].imm ^ (uint64_t)b->a[i].imm) & width_mask(imm_width(f, a, i))))
+			return 0;
+	}
+	if ((a->callee == NULL) != (b->callee == NULL) ||
+	    (a->callee && rep_of(m, a->callee) != rep_of(m, b->callee)))
+		return 0;
+	if (a->ty || b->ty) {
+		if (ir_op_flags(a->op) & IR_CHECK) {
+			if (!strict_eq(a->ty, b->ty))
+				return 0;
+		} else if (!ir_same_rep(a->ty, b->ty)) {
+			return 0;
+		}
+	}
+	/* Where the meaning depends on signedness or type, the type itself. */
+	switch (a->op) {
+	case IR_LT: case IR_LE: case IR_GT: case IR_GE:
+	case IR_OVF_ADD: case IR_OVF_SUB: case IR_OVF_MUL:
+		return opnd_ty_eq(f, a, g, b, 0) && opnd_ty_eq(f, a, g, b, 1);
+	case IR_SHR: case IR_DIV: case IR_REM:
+		return strict_eq(reg_ty(f, a->dst), reg_ty(g, b->dst));
+	case IR_CAST: case IR_INTRINSIC:
+		return (a->dst == IR_NONE || strict_eq(reg_ty(f, a->dst), reg_ty(g, b->dst))) &&
+		       opnd_ty_eq(f, a, g, b, 0);
+	default:
+		return 1;
+	}
+}
+
+static int same_type_or_rep(const struct type *a, const struct type *b)
+{
+	return a == b || ir_same_rep(a, b);
+}
+
+/* Would f and g be the same machine code (§3)? */
+static int func_eq(const struct mono *m, const struct ir_func *f, const struct ir_func *g)
+{
+	if (f->decl != g->decl || f->nparams != g->nparams || f->sret != g->sret ||
+	    f->nregs != g->nregs || f->nslots != g->nslots || f->nblocks != g->nblocks ||
+	    f->flags != g->flags || f->pool != g->pool || !str_eq(f->vector, g->vector) ||
+	    !same_type_or_rep(f->ret, g->ret))
+		return 0;
+	for (uint32_t i = 0; i < f->nparams; i++)
+		if ((f->byval ? f->byval[i] : 0) != (g->byval ? g->byval[i] : 0))
+			return 0;
+	for (uint32_t i = 0; i < f->nregs; i++)
+		if (!same_type_or_rep(f->regs[i].ty, g->regs[i].ty))
+			return 0;
+	for (uint32_t i = 0; i < f->nslots; i++)
+		if (!same_type_or_rep(f->slots[i].ty, g->slots[i].ty))
+			return 0;
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		if (f->blocks[b].n != g->blocks[b].n)
+			return 0;
+		for (uint32_t k = 0; k < f->blocks[b].n; k++)
+			if (!insn_eq(m, f, &f->blocks[b].ins[k], g, &g->blocks[b].ins[k]))
+				return 0;
+	}
+	return 1;
+}
+
+static uint32_t mix(uint32_t h, uint32_t v)
+{
+	return (h ^ v) * 16777619u;
+}
+
+/* A hash over what func_eq compares exactly (not immediates, types or
+ * callees, which it compares loosely). */
+static uint32_t func_hash(const struct ir_func *f)
+{
+	uint32_t h = 2166136261u;
+	h = mix(h, (uint32_t)(uintptr_t)f->decl);
+	h = mix(h, f->nregs);
+	h = mix(h, f->nblocks);
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+			const struct ir_insn *in = &f->blocks[b].ins[k];
+			h = mix(h, in->op);
+			h = mix(h, in->dst);
+			h = mix(h, in->n);
+			h = mix(h, in->k);
+			for (uint32_t i = 0; i < in->n; i++)
+				h = mix(h, in->a[i].kind == IRO_REG ? in->a[i].reg : 0xffffffu);
+			for (uint32_t i = 0; i < in->nsucc; i++)
+				h = mix(h, in->succ[i]);
+		}
+	return h;
+}
+
+static uint32_t insn_count(const struct ir_func *f)
+{
+	uint32_t n = 0;
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		n += f->blocks[b].n;
+	return n;
+}
+
+int pass_mono(struct ir_program *ir)
+{
+	arena a = {0};
+	struct walk w;
+	walk(ir, WALK_MONO, &a, &w);
+	if (w.errors) {
+		arena_free(&a);
+		return w.errors;
+	}
+	if (ir->log && w.nlowered) {
+		uint32_t shown = 0;
+		for (uint32_t i = 0; i < w.nlowered; i++)
+			if (is_instance(w.lowered[i]))
+				vlog(ir, "%s%s", shown++ ? ", " : "mono: instantiated ", w.lowered[i]->name);
+		if (shown)
+			vlog(ir, "\n");
+	}
+
+	/* Merging (§3). */
+	uint32_t n = ir->nfuncs;
+	struct mono m;
+	m.funcs = ir->funcs;
+	m.rep = arena_alloc(&a, (n ? n : 1) * sizeof *m.rep);
+	m.hash = arena_alloc(&a, (n ? n : 1) * sizeof *m.hash);
+	for (uint32_t i = 0; i < n; i++) {
+		ir->funcs[i]->mark = i;
+		m.rep[i] = i;
+		m.hash[i] = is_instance(ir->funcs[i]) ? func_hash(ir->funcs[i]) : 0;
+	}
+	int changed = 1;
+	uint32_t merges = 0;
+	while (changed) {
+		changed = 0;
+		for (uint32_t i = 0; i < n; i++) {
+			struct ir_func *f = ir->funcs[i];
+			if (m.rep[i] != i || !is_instance(f) || (f->flags & IRF_ASYNC) ||
+			    !(f->flags & IRF_LOWERED))
+				continue;
+			for (uint32_t j = 0; j < i; j++) {
+				struct ir_func *g = ir->funcs[j];
+				if (m.rep[j] != j || m.hash[j] != m.hash[i] || g->decl != f->decl ||
+				    !is_instance(g) || !func_eq(&m, g, f))
+					continue;
+				m.rep[i] = j;
+				merges++;
+				changed = 1;
+				vlog(ir, "mono: merged %s into %s\n", f->name, g->name);
+				break;
+			}
+		}
+	}
+	if (merges) {
+		/* The survivors list what they absorbed; callers go to them. */
+		for (uint32_t i = 0; i < n; i++) {
+			uint32_t r = rep_of(&m, ir->funcs[i]);
+			if (r == i)
+				continue;
+			struct ir_func *s = ir->funcs[r];
+			const char **l = arena_alloc(&ir->a, (s->nmerged + 1) * sizeof *l);
+			if (s->nmerged)
+				memcpy(l, s->merged, s->nmerged * sizeof *l);
+			l[s->nmerged++] = ir->funcs[i]->name;
+			s->merged = l;
+		}
+		for (uint32_t i = 0; i < n; i++) {
+			struct ir_func *f = ir->funcs[i];
+			for (uint32_t b = 0; b < f->nblocks; b++)
+				for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+					struct ir_insn *in = &f->blocks[b].ins[k];
+					if (has_callee(in))
+						in->callee = ir->funcs[rep_of(&m, in->callee)];
+				}
+		}
+		uint32_t kept = 0;
+		for (uint32_t i = 0; i < n; i++)
+			if (m.rep[i] == i)
+				ir->funcs[kept++] = ir->funcs[i];
+		ir->nfuncs = kept;
+	}
+
+	uint32_t ninst = 0;
+	for (uint32_t i = 0; i < ir->nfuncs; i++)
+		ninst += is_instance(ir->funcs[i]);
+	vlog(ir, "mono: %u %s kept, %u merged\n", ninst, plural(ninst, "instance", "instances"), merges);
+
+	/* Sizes and the budget. */
+	uint64_t budget = ir->p->mono_budget ? ir->p->mono_budget : OPT_MONO_BUDGET;
+	uint32_t shown = 0;
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		struct ir_func *f = ir->funcs[i];
+		f->size = insn_count(f);
+		if (is_instance(f))
+			vlog(ir, "%s%s %u", shown++ ? ", " : "mono: sizes (IR instructions): ", f->name,
+			     f->size);
+	}
+	if (shown)
+		vlog(ir, "\n");
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		struct ir_func *f = ir->funcs[i];
+		if (is_instance(f) && f->size > budget)
+			warning_at(f->sp, "the instance '%s' has %u IR instructions, more than the "
+				   "monomorphisation budget of %llu ([build] mono_budget in mote.toml)",
+				   f->name, f->size, (unsigned long long)budget);
+	}
+	arena_free(&a);
+	return 0;
+}
+
+/* ---- intervals (§5), shared by pass_mconst and pass_checks ----------------- */
+
+struct iv {
+	uint8_t ok;            /* a tracked value: lo..=hi holds it */
+	int64_t lo, hi;
+	uint32_t lenof;        /* equals the length of the slice in this register */
+	uint32_t ltlen;        /* is below the length of the slice in this register */
+};
+
+/* The types the range analysis tracks: integers and unit quantities of
+ * at most 32 bits, so that sums and differences of bounds fit int64. */
+static struct ity tracked_ity(const struct type *t)
+{
+	struct ity it = ity_of(t);
+	if (!it.ok || it.bits > 32 || norm(t)->kind == TY_BOOL)
+		it.ok = 0;
+	return it;
+}
+
+static struct iv iv_none(void)
+{
+	struct iv v = {0, 0, 0, IR_NONE, IR_NONE};
+	return v;
+}
+
+static struct iv iv_range(int64_t lo, int64_t hi)
+{
+	struct iv v = {1, lo, hi, IR_NONE, IR_NONE};
+	return v;
+}
+
+static struct iv iv_full(struct ity it)
+{
+	return iv_range(ity_min(it), ity_max(it));
+}
+
+static int64_t min64(int64_t a, int64_t b)
+{
+	return a < b ? a : b;
+}
+
+static int64_t max64(int64_t a, int64_t b)
+{
+	return a > b ? a : b;
+}
+
+static int mul_ok(int64_t a, int64_t b, int64_t *r)
+{
+	if (a == 0 || b == 0) {
+		*r = 0;
+		return 1;
+	}
+	if (a == INT64_MIN || b == INT64_MIN)
+		return 0;
+	int64_t aa = a < 0 ? -a : a, bb = b < 0 ? -b : b;
+	if (aa > INT64_MAX / bb)
+		return 0;
+	*r = a * b;
+	return 1;
+}
+
+/* The exact interval of x op y for add, sub, mul; 0 if it may not be
+ * computed in int64. */
+static int exact(int op, const struct iv *x, const struct iv *y, int64_t *lo, int64_t *hi)
+{
+	if (!x->ok || !y->ok)
+		return 0;
+	int64_t lim = INT64_C(1) << 40;
+	if (x->lo < -lim || x->hi > lim || y->lo < -lim || y->hi > lim)
+		return 0;
+	if (op == IR_ADD) {
+		*lo = x->lo + y->lo;
+		*hi = x->hi + y->hi;
+		return 1;
+	}
+	if (op == IR_SUB) {
+		*lo = x->lo - y->hi;
+		*hi = x->hi - y->lo;
+		return 1;
+	}
+	int64_t p[4];
+	if (!mul_ok(x->lo, y->lo, &p[0]) || !mul_ok(x->lo, y->hi, &p[1]) ||
+	    !mul_ok(x->hi, y->lo, &p[2]) || !mul_ok(x->hi, y->hi, &p[3]))
+		return 0;
+	*lo = min64(min64(p[0], p[1]), min64(p[2], p[3]));
+	*hi = max64(max64(p[0], p[1]), max64(p[2], p[3]));
+	return 1;
+}
+
+static int check_arith(int op)
+{
+	return op == IR_CHECK_ADD ? IR_ADD : op == IR_CHECK_SUB ? IR_SUB : IR_MUL;
+}
+
+/* Can the check in never fail, given its operands' intervals (§5)? */
+static int proven(const struct ir_insn *in, const struct iv *x, const struct iv *y)
+{
+	struct ity t = ity_of(in->ty);
+	int64_t lo = 0, hi = 0;
+	switch (in->op) {
+	case IR_CHECK_LT:
+		if (x->ok && y->ok && x->lo >= 0 && x->hi < y->lo)
+			return 1;
+		return x->ltlen != IR_NONE && x->ltlen == y->lenof;
+	case IR_CHECK_LE:
+		if (x->ok && y->ok && x->hi <= y->lo)
+			return 1;
+		return (x->lenof != IR_NONE && x->lenof == y->lenof) ||
+		       (y->lenof != IR_NONE && x->ltlen == y->lenof);
+	case IR_CHECK_ADD: case IR_CHECK_SUB: case IR_CHECK_MUL:
+		if (!t.ok || t.bits > 32 || !exact(check_arith(in->op), x, y, &lo, &hi))
+			return 0;
+		return lo >= ity_min(t) && hi <= ity_max(t);
+	case IR_CHECK_DIV:
+		if (!t.ok || !y->ok || !(y->lo > 0 || y->hi < 0))
+			return 0;
+		return !t.sgn || (x->ok && x->lo > ity_min(t)) || y->lo > -1 || y->hi < -1;
+	case IR_CHECK_NEG:
+		return t.ok && x->ok && x->lo > ity_min(t);
+	case IR_CHECK_SHIFT:
+		return t.ok && x->ok && x->lo >= 0 && x->hi < t.bits;
+	default:
+		return 0;
+	}
+}
+
+/* Is the check, whose operands are all immediates, sure to pass? */
+static int const_check_passes(const struct ir_insn *in)
+{
+	struct iv v[2];
+	for (uint32_t k = 0; k < 2; k++) {
+		v[k] = iv_none();
+		if (k < in->n) {
+			if (in->a[k].kind != IRO_IMM)
+				return 0;
+			v[k] = iv_range(in->a[k].imm, in->a[k].imm);
+		}
+	}
+	return proven(in, &v[0], &v[1]);
+}
+
+/* ---- 5. pass_mconst --------------------------------------------------------- */
+
+enum { L_TOP, L_CONST, L_ADDR, L_BOT };
+
+/* A register's value: unknown yet, one constant, the address of a part
+ * of a constant (the cval it points at), or varying. */
+struct lv {
+	uint8_t k;
+	int64_t c;
+	const struct cval *cv;
+};
+
+static const struct lv LTOP = {L_TOP, 0, NULL};
+static const struct lv LBOT = {L_BOT, 0, NULL};
+
+static struct lv lconst(int64_t c)
+{
+	struct lv v = {L_CONST, c, NULL};
+	return v;
+}
+
+static struct lv laddr(const struct cval *cv)
+{
+	struct lv v = {L_ADDR, 0, cv};
+	return cv ? v : LBOT;
+}
+
+static int lv_eq(struct lv a, struct lv b)
+{
+	return a.k == b.k && (a.k != L_CONST || a.c == b.c) && (a.k != L_ADDR || a.cv == b.cv);
+}
+
+static struct lv meet(struct lv a, struct lv b)
+{
+	if (a.k == L_TOP)
+		return b;
+	if (b.k == L_TOP || lv_eq(a, b))
+		return a;
+	return LBOT;
+}
+
+/* A value as a constant of type t (its canonical immediate). */
+static struct lv as_type(struct lv v, const struct type *t)
+{
+	struct ity it = ity_of(t);
+	if (v.k == L_CONST && it.ok)
+		v.c = canon(it, (uint64_t)v.c);
+	return v;
+}
+
+struct mcf {
+	struct lv *val;        /* per register */
+	uint8_t *exec;         /* per block: executable */
+	struct lv *param;      /* per parameter: what the executable call sites pass */
+	struct lv ret;         /* what the executable rets return */
+	uint8_t executed;      /* an entry point, or called from executable code */
+	uint64_t ro;           /* byval parameters (bit k) only read through */
+};
+
+struct mc {
+	struct ir_program *ir;
+	struct mcf *fs;        /* by f->mark */
+	int changed;           /* a parameter, result or executed function moved */
+	uint32_t loads, ops, branches, params, results, checks, rmw;
+};
+
+static struct lv opv(const struct mc *m, const struct ir_func *f, const struct ir_opnd *o,
+		     const struct type *as)
+{
+	if (o->kind == IRO_IMM)
+		return as_type(lconst(o->imm), as);
+	return m->fs[f->mark].val[o->reg];
+}
+
+static const struct type *opnd_type(const struct ir_func *f, const struct ir_insn *in)
+{
+	for (uint32_t i = 0; i < in->n; i++)
+		if (in->a[i].kind == IRO_REG)
+			return reg_ty(f, in->a[i].reg);
+	return NULL;
+}
+
+static int fold_bin(int op, struct ity it, int64_t a, int64_t b, int64_t *r)
+{
+	uint64_t ua = (uint64_t)a, ub = (uint64_t)b, m = width_mask(it.bits);
+	switch (op) {
+	case IR_ADD: *r = canon(it, ua + ub); return 1;
+	case IR_SUB: *r = canon(it, ua - ub); return 1;
+	case IR_MUL: *r = canon(it, ua * ub); return 1;
+	case IR_AND: *r = canon(it, ua & ub); return 1;
+	case IR_OR: *r = canon(it, ua | ub); return 1;
+	case IR_XOR: *r = canon(it, ua ^ ub); return 1;
+	case IR_DIV: case IR_REM:
+		if (b == 0)
+			return 0;
+		if (it.sgn) {
+			if (a == ity_min(it) && b == -1)
+				return 0;
+			*r = canon(it, (uint64_t)(op == IR_DIV ? a / b : a % b));
+		} else {
+			*r = canon(it, op == IR_DIV ? (ua & m) / (ub & m) : (ua & m) % (ub & m));
+		}
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+static int cmp_fold(int op, struct ity it, int64_t a, int64_t b)
+{
+	int lt, eq = a == b;
+	if (it.ok && !it.sgn)
+		lt = ((uint64_t)a & width_mask(it.bits)) < ((uint64_t)b & width_mask(it.bits));
+	else
+		lt = a < b;
+	switch (op) {
+	case IR_EQ: return eq;
+	case IR_NE: return !eq;
+	case IR_LT: return lt;
+	case IR_LE: return lt || eq;
+	case IR_GT: return !lt && !eq;
+	default: return !lt;
+	}
+}
+
+/* Is the static's value fixed for the whole run (§4)? */
+static int constant_static(const struct ir_static *s)
+{
+	return s && !s->var && !s->shared && s->init &&
+	       (s->space == IRS_FLASH || s->space == IRS_RAM) &&
+	       !(s->ty->kind == TY_OPAQUE && s->ty->n);
+}
+
+/* The value the instruction gives, from its operands' values. */
+static struct lv eval(const struct mc *m, const struct ir_func *f, const struct ir_insn *in)
+{
+	const struct type *dt = in->dst != IR_NONE ? reg_ty(f, in->dst) : NULL;
+	struct ity it = ity_of(dt);
+	unsigned fl = ir_op_flags(in->op);
+	struct lv x = in->n > 0 ? opv(m, f, &in->a[0], dt) : LBOT;
+	struct lv y = in->n > 1 ? opv(m, f, &in->a[1], dt) : LBOT;
+	int64_t r = 0;
+	if (fl & IR_BIN) {
+		if (!it.ok || x.k == L_BOT || y.k == L_BOT)
+			return LBOT;
+		if (x.k == L_TOP || y.k == L_TOP)
+			return LTOP;
+		if (x.k != L_CONST || y.k != L_CONST)
+			return LBOT;
+		return fold_bin(in->op, it, x.c, y.c, &r) ? lconst(r) : LBOT;
+	}
+	if (fl & IR_CMP) {
+		const struct type *ot = opnd_type(f, in);
+		struct ity oi = ity_of(ot);
+		x = opv(m, f, &in->a[0], ot);
+		y = opv(m, f, &in->a[1], ot);
+		if ((ot && !oi.ok) || x.k == L_BOT || y.k == L_BOT)
+			return LBOT;
+		if (x.k == L_TOP || y.k == L_TOP)
+			return LTOP;
+		if (x.k != L_CONST || y.k != L_CONST)
+			return LBOT;
+		return lconst(cmp_fold(in->op, oi, x.c, y.c));
+	}
+	switch (in->op) {
+	case IR_COPY:
+		return x;
+	case IR_SHL: case IR_SHR: {
+		const struct type *at = in->a[1].kind == IRO_REG ? reg_ty(f, in->a[1].reg) : NULL;
+		y = opv(m, f, &in->a[1], at);
+		if (!it.ok || x.k == L_BOT || y.k == L_BOT)
+			return LBOT;
+		if (x.k == L_TOP || y.k == L_TOP)
+			return LTOP;
+		if (x.k != L_CONST || y.k != L_CONST || y.c < 0 || y.c >= it.bits)
+			return LBOT;
+		uint64_t ua = (uint64_t)x.c;
+		if (in->op == IR_SHL)
+			return lconst(canon(it, ua << y.c));
+		if (it.sgn && x.c < 0)
+			return lconst(canon(it, ~(~ua >> y.c)));
+		return lconst(canon(it, (ua & width_mask(it.bits)) >> y.c));
+	}
+	case IR_NEG: case IR_NOT:
+		if (!it.ok || x.k != L_CONST)
+			return x.k == L_TOP ? LTOP : LBOT;
+		return lconst(canon(it, in->op == IR_NEG ? 0 - (uint64_t)x.c : ~(uint64_t)x.c));
+	case IR_CAST: {
+		const struct type *st = in->a[0].kind == IRO_REG ? reg_ty(f, in->a[0].reg) : NULL;
+		x = opv(m, f, &in->a[0], st);
+		if (!it.ok || (st && !ity_of(st).ok) || x.k != L_CONST)
+			return x.k == L_TOP ? LTOP : LBOT;
+		return lconst(canon(it, (uint64_t)x.c));
+	}
+	case IR_OVF_ADD: case IR_OVF_SUB: case IR_OVF_MUL: {
+		const struct type *ot = opnd_type(f, in);
+		struct ity oi = ity_of(ot);
+		x = opv(m, f, &in->a[0], ot);
+		y = opv(m, f, &in->a[1], ot);
+		if (!oi.ok || oi.bits > 32 || x.k == L_BOT || y.k == L_BOT)
+			return LBOT;
+		if (x.k == L_TOP || y.k == L_TOP)
+			return LTOP;
+		struct iv a = iv_range(x.c, x.c), b = iv_range(y.c, y.c);
+		int64_t lo = 0, hi = 0;
+		int op = in->op == IR_OVF_ADD ? IR_ADD : in->op == IR_OVF_SUB ? IR_SUB : IR_MUL;
+		if (!exact(op, &a, &b, &lo, &hi))
+			return LBOT;
+		return lconst(lo < ity_min(oi) || lo > ity_max(oi));
+	}
+	case IR_GLOBAL:
+		return constant_static(in->glob) ? laddr(in->glob->init) : LBOT;
+	case IR_FIELD:
+		if (x.k != L_ADDR)
+			return x.k == L_TOP ? LTOP : LBOT;
+		if ((x.cv->kind == CV_STRUCT || x.cv->kind == CV_TUPLE) && in->k < x.cv->u.agg.n)
+			return laddr(&x.cv->u.agg.e[in->k]);
+		return LBOT;
+	case IR_PAYLOAD:
+		if (x.k != L_ADDR)
+			return x.k == L_TOP ? LTOP : LBOT;
+		if ((x.cv->kind == CV_OPTION || x.cv->kind == CV_RESULT || x.cv->kind == CV_ENUM) &&
+		    x.cv->tag == in->k && in->j < x.cv->u.agg.n)
+			return laddr(&x.cv->u.agg.e[in->j]);
+		return LBOT;
+	case IR_ELEM:
+		y = opv(m, f, &in->a[1], NULL);
+		if (x.k == L_TOP || y.k == L_TOP)
+			return x.k == L_BOT || y.k == L_BOT ? LBOT : LTOP;
+		if (x.k == L_ADDR && y.k == L_CONST && x.cv->kind == CV_ARRAY && y.c >= 0 &&
+		    (uint64_t)y.c < x.cv->u.agg.n)
+			return laddr(&x.cv->u.agg.e[y.c]);
+		return LBOT;
+	case IR_LOAD:
+		if (in->space == IRS_IO || x.k != L_ADDR)
+			return x.k == L_TOP && in->space != IRS_IO ? LTOP : LBOT;
+		if (it.ok && (x.cv->kind == CV_INT || x.cv->kind == CV_QTY || x.cv->kind == CV_BOOL))
+			return lconst(canon(it, (uint64_t)x.cv->u.i));
+		return LBOT;
+	case IR_GET_TAG: {
+		if (in->space == IRS_IO || x.k != L_ADDR)
+			return x.k == L_TOP && in->space != IRS_IO ? LTOP : LBOT;
+		const struct type *pt = reg_ty(f, in->a[0].reg)->a;
+		if (!it.ok)
+			return LBOT;
+		if (x.cv->kind == CV_OPTION || x.cv->kind == CV_RESULT)
+			return lconst(canon(it, x.cv->tag));
+		if (x.cv->kind == CV_ENUM && pt && pt->kind == TY_ENUM &&
+		    type_layout((struct type *)pt) == 0) {
+			struct type *ft[256];
+			uint32_t offs[256], tsz, poff;
+			int64_t tag;
+			type_variant((struct type *)pt, x.cv->tag, &tag, &tsz, &poff, ft, offs, 256);
+			return lconst(canon(it, (uint64_t)tag));
+		}
+		return LBOT;
+	}
+	case IR_LEN:
+		if (x.k == L_ADDR && x.cv->kind == CV_ARRAY)
+			return lconst(x.cv->u.agg.n);
+		return x.k == L_TOP ? LTOP : LBOT;
+	case IR_CALL:
+		if (!in->callee || in->dst == IR_NONE)
+			return LBOT;
+		return as_type(m->fs[in->callee->mark].ret, dt);
+	default:
+		return LBOT;
+	}
+}
+
+/* The byval argument k of the call at f's block b, instruction i: the
+ * address of a constant when the slot it names was just filled by a
+ * memcpy from one, with nothing that writes memory in between (§4). */
+static struct lv byval_arg(const struct mc *m, const struct ir_func *f, uint32_t b, uint32_t i,
+			   uint32_t k)
+{
+	const struct ir_block *bb = &f->blocks[b];
+	const struct ir_opnd *o = &bb->ins[i].a[k];
+	if (o->kind != IRO_REG)
+		return LBOT;
+	for (uint32_t j = i; j-- > 0;) {
+		const struct ir_insn *in = &bb->ins[j];
+		if (in->op == IR_MEMCPY) {
+			if (in->a[0].kind == IRO_REG && in->a[0].reg == o->reg &&
+			    in->a[1].kind == IRO_REG) {
+				struct lv s = m->fs[f->mark].val[in->a[1].reg];
+				return s.k == L_ADDR || s.k == L_TOP ? s : LBOT;
+			}
+			return LBOT;
+		}
+		if (in->dst == o->reg || (!pure(in) && !(ir_op_flags(in->op) & IR_CHECK)))
+			return LBOT;
+	}
+	return LBOT;
+}
+
+/* Which byval parameters f only reads through (§4): no address derived
+ * from one is stored to, copied into, stored, passed on or returned. */
+static uint64_t readonly_byval(arena *a, const struct ir_func *f)
+{
+	uint64_t all = 0;
+	uint64_t *der = arena_alloc(a, (f->nregs ? f->nregs : 1) * sizeof *der);
+	for (uint32_t p = 0; p < f->nparams && p < 64; p++)
+		if (f->byval && f->byval[p] && !(f->sret && p == 0)) {
+			der[p] |= UINT64_C(1) << p;
+			all |= UINT64_C(1) << p;
+		}
+	if (!all)
+		return 0;
+	int changed = 1;
+	while (changed) {
+		changed = 0;
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+				const struct ir_insn *in = &f->blocks[b].ins[k];
+				if (in->dst == IR_NONE || !in->n || in->a[0].kind != IRO_REG)
+					continue;
+				if (in->op != IR_COPY && in->op != IR_FIELD && in->op != IR_ELEM &&
+				    in->op != IR_PAYLOAD && in->op != IR_MKSLICE)
+					continue;
+				uint64_t d = der[in->dst] | der[in->a[0].reg];
+				if (d != der[in->dst]) {
+					der[in->dst] = d;
+					changed = 1;
+				}
+			}
+	}
+	uint64_t bad = 0;
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+			const struct ir_insn *in = &f->blocks[b].ins[k];
+			for (uint32_t i = 0; i < in->n; i++) {
+				if (in->a[i].kind != IRO_REG || !der[in->a[i].reg])
+					continue;
+				int reads = (i == 0 && (in->op == IR_COPY || in->op == IR_FIELD ||
+							in->op == IR_ELEM || in->op == IR_PAYLOAD ||
+							in->op == IR_MKSLICE || in->op == IR_LOAD ||
+							in->op == IR_GET_TAG || in->op == IR_LEN)) ||
+					    (i == 1 && in->op == IR_MEMCPY);
+				if (!reads)
+					bad |= der[in->a[i].reg];
+			}
+			if (in->sret != IR_NONE)
+				bad |= der[in->sret];
+		}
+	return all & ~bad;
+}
+
+/* What an executable call site passes to g's parameters. */
+static void pass_args(struct mc *m, const struct ir_func *f, uint32_t b, uint32_t i)
+{
+	const struct ir_insn *in = &f->blocks[b].ins[i];
+	struct ir_func *g = in->callee;
+	struct mcf *G = &m->fs[g->mark];
+	if (!G->executed) {
+		G->executed = 1;
+		m->changed = 1;
+	}
+	uint32_t base = g->sret ? 1 : 0;
+	for (uint32_t k = 0; k < in->n && base + k < g->nparams; k++) {
+		uint32_t pi = base + k;
+		struct lv v;
+		if (g->byval && g->byval[pi])
+			v = pi < 64 && (G->ro >> pi & 1) ? byval_arg(m, f, b, i, k) : LBOT;
+		else
+			v = as_type(opv(m, f, &in->a[k], reg_ty(g, pi)), reg_ty(g, pi));
+		struct lv nv = meet(G->param[pi], v);
+		if (!lv_eq(nv, G->param[pi])) {
+			G->param[pi] = nv;
+			m->changed = 1;
+		}
+	}
+}
+
+static int mark_exec(struct mcf *F, uint32_t s)
+{
+	if (F->exec[s])
+		return 0;
+	F->exec[s] = 1;
+	return 1;
+}
+
+/* f's values and executable blocks, to a fixpoint for the current
+ * parameters and callee results. */
+static void analyze(struct mc *m, struct ir_func *f)
+{
+	struct mcf *F = &m->fs[f->mark];
+	for (uint32_t p = 0; p < f->nparams; p++)
+		F->val[p] = meet(F->val[p], F->param[p]);
+	F->exec[0] = 1;
+	int changed = 1;
+	while (changed) {
+		changed = 0;
+		for (uint32_t b = 0; b < f->nblocks; b++) {
+			if (!F->exec[b])
+				continue;
+			const struct ir_block *bb = &f->blocks[b];
+			for (uint32_t i = 0; i < bb->n; i++) {
+				const struct ir_insn *in = &bb->ins[i];
+				if (in->dst != IR_NONE && in->dst < f->nregs) {
+					struct lv nv = meet(F->val[in->dst], eval(m, f, in));
+					if (!lv_eq(nv, F->val[in->dst])) {
+						F->val[in->dst] = nv;
+						changed = 1;
+					}
+				}
+				if (has_callee(in))
+					pass_args(m, f, b, i);
+				if (in->op == IR_RET && in->n == 1) {
+					struct lv nv = meet(F->ret, opv(m, f, &in->a[0], f->ret));
+					if (!lv_eq(nv, F->ret)) {
+						F->ret = nv;
+						m->changed = 1;
+					}
+				}
+			}
+			const struct ir_insn *t = &bb->ins[bb->n - 1];
+			if (t->op == IR_CBR) {
+				struct lv c = opv(m, f, &t->a[0], NULL);
+				if (c.k == L_CONST)
+					changed |= mark_exec(F, t->succ[c.c ? 0 : 1]);
+				else if (c.k != L_TOP)
+					for (uint32_t k = 0; k < t->nsucc; k++)
+						changed |= mark_exec(F, t->succ[k]);
+			} else {
+				for (uint32_t k = 0; k < t->nsucc; k++)
+					changed |= mark_exec(F, t->succ[k]);
+			}
+		}
+	}
+}
+
+#define DEAD_OP IR__COUNT   /* an instruction to delete, inside one pass */
+
+static void compact(struct ir_func *f)
+{
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		struct ir_block *bb = &f->blocks[b];
+		uint32_t w = 0;
+		for (uint32_t i = 0; i < bb->n; i++)
+			if (bb->ins[i].op != DEAD_OP)
+				bb->ins[w++] = bb->ins[i];
+		bb->n = w;
+	}
+}
+
+static void become_copy(struct ir_program *ir, struct ir_insn *in, int64_t c)
+{
+	struct ir_opnd *o = arena_alloc(&ir->a, sizeof *o);
+	o->kind = IRO_IMM;
+	o->imm = c;
+	in->op = IR_COPY;
+	in->a = o;
+	in->n = 1;
+	in->ty = NULL;
+	in->space = 0;
+	in->aux = 0;
+	in->k = in->j = in->mask = in->keep = 0;
+	in->glob = NULL;
+	in->name = NULL;
+	in->callee = NULL;
+	in->sret = IR_NONE;
+}
+
+/* Deletes instructions without side effects whose result nobody reads,
+ * until none is left. Returns how many. */
+static uint32_t dce(arena *a, struct ir_func *f)
+{
+	uint32_t *uses = arena_alloc(a, (f->nregs ? f->nregs : 1) * sizeof *uses);
+	uint32_t total = 0, removed = 1;
+	while (removed) {
+		removed = 0;
+		memset(uses, 0, f->nregs * sizeof *uses);
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+				const struct ir_insn *in = &f->blocks[b].ins[i];
+				for (uint32_t k = 0; k < in->n; k++)
+					if (in->a[k].kind == IRO_REG && in->a[k].reg < f->nregs)
+						uses[in->a[k].reg]++;
+				if (in->sret != IR_NONE && in->sret < f->nregs)
+					uses[in->sret]++;
+			}
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+				struct ir_insn *in = &f->blocks[b].ins[i];
+				if (pure(in) && in->dst != IR_NONE && in->dst < f->nregs && !uses[in->dst]) {
+					in->op = DEAD_OP;
+					removed++;
+				}
+			}
+		compact(f);
+		total += removed;
+	}
+	return total;
+}
+
+static int ctz32(uint32_t x)
+{
+	int n = 0;
+	while (x && !(x & 1)) {
+		x >>= 1;
+		n++;
+	}
+	return n;
+}
+
+/* Register writes (§4): load.io R; or/and with one run of bits; store.io R
+ * becomes one field_rmw. Returns how many. */
+static uint32_t to_field_rmw(struct mc *m, arena *a, struct ir_func *f)
+{
+	const struct manifest *mf = m->ir->p->manifest;
+	if (!mf)
+		return 0;
+	uint32_t *uses = arena_alloc(a, (f->nregs ? f->nregs : 1) * sizeof *uses);
+	uint32_t *defs = arena_alloc(a, (f->nregs ? f->nregs : 1) * sizeof *defs);
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			for (uint32_t k = 0; k < in->n; k++)
+				if (in->a[k].kind == IRO_REG && in->a[k].reg < f->nregs)
+					uses[in->a[k].reg]++;
+			if (in->sret != IR_NONE && in->sret < f->nregs)
+				uses[in->sret]++;
+			if (in->dst < f->nregs)
+				defs[in->dst]++;
+		}
+	uint32_t made = 0;
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		struct ir_block *bb = &f->blocks[b];
+		for (uint32_t i = 0; i < bb->n; i++) {
+			struct ir_insn *st = &bb->ins[i];
+			if (st->op != IR_STORE || st->space != IRS_IO || st->n != 2 ||
+			    st->a[0].kind != IRO_IMM || st->a[1].kind != IRO_REG)
+				continue;
+			uint32_t vb = st->a[1].reg, j = i, l;
+			if (uses[vb] != 1 || defs[vb] != 1)
+				continue;
+			while (j-- > 0 && bb->ins[j].dst != vb)
+				;
+			if (j == UINT32_MAX)
+				continue;
+			struct ir_insn *op = &bb->ins[j];
+			if ((op->op != IR_OR && op->op != IR_AND) || op->n != 2)
+				continue;
+			int ri = op->a[0].kind == IRO_REG ? 0 : 1;
+			if (op->a[ri].kind != IRO_REG || op->a[1 - ri].kind != IRO_IMM)
+				continue;
+			uint32_t va = op->a[ri].reg;
+			if (uses[va] != 1 || defs[va] != 1)
+				continue;
+			l = j;
+			while (l-- > 0 && bb->ins[l].dst != va)
+				;
+			if (l == UINT32_MAX)
+				continue;
+			struct ir_insn *ld = &bb->ins[l];
+			if (ld->op != IR_LOAD || ld->space != IRS_IO || ld->a[0].kind != IRO_IMM ||
+			    ld->a[0].imm != st->a[0].imm)
+				continue;
+			int clean = 1;
+			for (uint32_t k = l + 1; k < i && clean; k++)
+				clean = k == j || pure(&bb->ins[k]);
+			const struct mf_reg *r = st->name ? manifest_reg(mf, st->name) : NULL;
+			if (!clean || !r || r->addr != st->a[0].imm || r->size != 1 || !r->decl ||
+			    !r->decl->reg)
+				continue;
+			const struct reg_info *info = r->decl->reg;
+			uint32_t c = (uint32_t)op->a[1 - ri].imm & 0xff;
+			uint32_t mask = op->op == IR_OR ? c : ~c & 0xff;
+			if (!mask)
+				continue;
+			int shift = ctz32(mask), width = 0;
+			while (width + shift < 8 && (mask >> (shift + width) & 1))
+				width++;
+			if (mask != (((1u << width) - 1) << shift))
+				continue;
+			uint32_t keep = 0;
+			int ok = 1;
+			if (info->n == 0) {
+				ok = info->access != RA_W1C && info->access != RA_W1T;
+				keep = info->access == RA_RW ? 0xff & ~mask : 0;
+			}
+			for (uint32_t k = 0; k < info->n && ok; k++) {
+				const struct reg_field *fd = &info->f[k];
+				uint32_t fm = (uint32_t)(((UINT64_C(1) << fd->width) - 1) << fd->lsb);
+				int reserved = !strcmp(fd->name, "_");
+				if ((fm & ~mask) && !reserved && (fd->access == RA_W1C || fd->access == RA_W1T))
+					ok = 0;
+				if (!reserved && fd->access == RA_RW)
+					keep |= fm & ~mask & 0xff;
+			}
+			if (!ok)
+				continue;
+			struct ir_opnd *o = arena_alloc(&m->ir->a, 2 * sizeof *o);
+			o[0].kind = IRO_IMM;
+			o[0].imm = st->a[0].imm;
+			o[1].kind = IRO_IMM;
+			o[1].imm = op->op == IR_OR ? (int64_t)(mask >> shift) : 0;
+			st->op = IR_FIELD_RMW;
+			st->a = o;
+			st->k = (uint32_t)shift;
+			st->j = (uint32_t)width;
+			st->mask = mask;
+			st->keep = keep;
+			op->op = DEAD_OP;
+			ld->op = DEAD_OP;
+			made++;
+		}
+	}
+	if (made)
+		compact(f);
+	return made;
+}
+
+static void rewrite(struct mc *m, struct ir_func *f)
+{
+	struct mcf *F = &m->fs[f->mark];
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		struct ir_block *bb = &f->blocks[b];
+		for (uint32_t i = 0; i < bb->n; i++) {
+			struct ir_insn *in = &bb->ins[i];
+			if (in->dst != IR_NONE && in->dst < f->nregs && F->val[in->dst].k == L_CONST &&
+			    F->exec[b]) {
+				if (in->op == IR_CALL)
+					m->results++;
+				if (pure(in) && !(in->op == IR_COPY && in->a[0].kind == IRO_IMM)) {
+					if (in->op == IR_LOAD || in->op == IR_GET_TAG || in->op == IR_LEN)
+						m->loads++;
+					else if (in->op != IR_COPY)
+						m->ops++;
+					become_copy(m->ir, in, F->val[in->dst].c);
+					continue;
+				}
+			}
+			if (in->op != IR_CAST && in->op != IR_INTRINSIC && in->op != IR_OVF_ADD &&
+			    in->op != IR_OVF_SUB && in->op != IR_OVF_MUL)
+				for (uint32_t k = 0; k < in->n; k++) {
+					struct ir_opnd *o = &in->a[k];
+					if (o->kind != IRO_REG || o->reg >= f->nregs ||
+					    F->val[o->reg].k != L_CONST || !ity_of(reg_ty(f, o->reg)).ok)
+						continue;
+					o->kind = IRO_IMM;
+					o->imm = canon(ity_of(reg_ty(f, o->reg)), (uint64_t)F->val[o->reg].c);
+					o->reg = 0;
+				}
+			if (in->op == IR_CBR && in->a[0].kind == IRO_IMM) {
+				uint32_t s = in->succ[in->a[0].imm ? 0 : 1];
+				in->op = IR_BR;
+				in->n = 0;
+				in->succ[0] = s;
+				in->nsucc = 1;
+				m->branches++;
+			} else if ((ir_op_flags(in->op) & IR_CHECK) && const_check_passes(in)) {
+				in->op = DEAD_OP;
+				m->checks++;
+			}
+		}
+	}
+	compact(f);
+}
+
+int pass_mconst(struct ir_program *ir)
+{
+	arena a = {0};
+	struct mc m;
+	memset(&m, 0, sizeof m);
+	m.ir = ir;
+	uint32_t n = ir->nfuncs;
+	m.fs = arena_alloc(&a, (n ? n : 1) * sizeof *m.fs);
+	for (uint32_t i = 0; i < n; i++) {
+		struct ir_func *f = ir->funcs[i];
+		struct mcf *F = &m.fs[i];
+		f->mark = i;
+		F->val = arena_alloc(&a, (f->nregs ? f->nregs : 1) * sizeof *F->val);
+		F->exec = arena_alloc(&a, (f->nblocks ? f->nblocks : 1));
+		F->param = arena_alloc(&a, (f->nparams ? f->nparams : 1) * sizeof *F->param);
+		F->ret = LTOP;
+		for (uint32_t r = 0; r < f->nregs; r++)
+			F->val[r] = LTOP;
+		for (uint32_t p = 0; p < f->nparams; p++)
+			F->param[p] = (f->sret && p == 0) ? LBOT : LTOP;
+		F->ro = readonly_byval(&a, f);
+	}
+	for (uint32_t i = 0; i < ir->nentries; i++) {
+		struct mcf *F = &m.fs[ir->entries[i]->mark];
+		F->executed = 1;
+		for (uint32_t p = 0; p < ir->entries[i]->nparams; p++)
+			F->param[p] = LBOT;
+	}
+	do {
+		m.changed = 0;
+		for (uint32_t i = 0; i < n; i++)
+			if (m.fs[i].executed && (ir->funcs[i]->flags & IRF_LOWERED))
+				analyze(&m, ir->funcs[i]);
+	} while (m.changed);
+
+	for (uint32_t i = 0; i < n; i++) {
+		struct ir_func *f = ir->funcs[i];
+		struct mcf *F = &m.fs[i];
+		if (!F->executed || !(f->flags & IRF_LOWERED))
+			continue;
+		for (uint32_t p = f->sret ? 1 : 0; p < f->nparams; p++)
+			m.params += F->param[p].k == L_CONST || F->param[p].k == L_ADDR;
+		rewrite(&m, f);
+		ir_prune(ir, f);
+		dce(&a, f);
+		m.rmw += to_field_rmw(&m, &a, f);
+		ir_prune(ir, f);
+	}
+	struct walk w;
+	walk(ir, WALK_MONO, &a, &w);
+	vlog(ir, "mconst: folded %u %s of constants, %u %s, %u %s, %u %s and %u %s; deleted %u "
+	     "%s on constants; %u register %s became field_rmw; dropped %u %s and %u %s\n",
+	     m.loads, plural(m.loads, "load", "loads"), m.ops, plural(m.ops, "operation", "operations"),
+	     m.branches, plural(m.branches, "branch", "branches"), m.params,
+	     plural(m.params, "parameter", "parameters"), m.results, plural(m.results, "result", "results"),
+	     m.checks, plural(m.checks, "check", "checks"), m.rmw, plural(m.rmw, "write", "writes"),
+	     w.dropped_funcs, plural(w.dropped_funcs, "function", "functions"), w.dropped_statics,
+	     plural(w.dropped_statics, "static", "statics"));
+	arena_free(&a);
+	return w.errors;
+}
+
+/* ---- 6. pass_checks ------------------------------------------------------------ */
+
+/* One function's range analysis: a state (an interval per tracked
+ * register) at the entry of each block. */
+struct rf {
+	struct ir_program *ir;
+	struct ir_func *f;
+	uint32_t *idx;         /* register -> tracked index, or IR_NONE */
+	struct ity *ty;        /* tracked index -> its type */
+	uint8_t *slice;        /* register -> holds a slice (facts may name it) */
+	uint32_t nt;
+	struct iv *in;         /* nblocks * nt */
+	uint8_t *reached, *head, *pending;
+	uint32_t total, removed;
+};
+
+static struct iv opiv(const struct rf *R, const struct iv *S, const struct ir_opnd *o)
+{
+	if (o->kind == IRO_IMM)
+		return iv_range(o->imm, o->imm);
+	uint32_t t = o->reg < R->f->nregs ? R->idx[o->reg] : IR_NONE;
+	return t == IR_NONE ? iv_none() : S[t];
+}
+
+/* The interval when it fits the type, else the type's range. */
+static struct iv fit(struct ity it, int64_t lo, int64_t hi)
+{
+	if (lo >= ity_min(it) && hi <= ity_max(it) && lo <= hi)
+		return iv_range(lo, hi);
+	return iv_full(it);
+}
+
+/* Register r gets value v: facts that name r as a slice no longer hold. */
+static void set_reg(const struct rf *R, struct iv *S, uint32_t r, struct iv v)
+{
+	if (r >= R->f->nregs)
+		return;
+	uint32_t t = R->idx[r];
+	if (t != IR_NONE) {
+		struct ity it = R->ty[t];
+		if (!v.ok)
+			v = iv_full(it);
+		v.lo = max64(v.lo, ity_min(it));
+		v.hi = min64(v.hi, ity_max(it));
+		if (v.lo > v.hi)
+			v = iv_full(it);
+		S[t] = v;
+	}
+	if (R->slice[r])
+		for (uint32_t k = 0; k < R->nt; k++) {
+			if (S[k].lenof == r)
+				S[k].lenof = IR_NONE;
+			if (S[k].ltlen == r)
+				S[k].ltlen = IR_NONE;
+		}
+}
+
+static int same_opnds(const struct ir_insn *a, const struct ir_insn *b)
+{
+	if (a->n != b->n)
+		return 0;
+	for (uint32_t k = 0; k < a->n; k++)
+		if (a->a[k].kind != b->a[k].kind || a->a[k].reg != b->a[k].reg ||
+		    (a->a[k].kind == IRO_IMM && a->a[k].imm != b->a[k].imm))
+			return 0;
+	return 1;
+}
+
+static uint64_t pow2_above(int64_t v)
+{
+	uint64_t p = 1;
+	while (p <= (uint64_t)v && p < (UINT64_C(1) << 62))
+		p <<= 1;
+	return p;
+}
+
+/* The interval of in's result in state S; prev is the instruction before
+ * it in the block, or NULL. */
+static struct iv value(const struct rf *R, const struct iv *S, const struct ir_insn *in,
+		       const struct ir_insn *prev)
+{
+	const struct ir_func *f = R->f;
+	uint32_t t = R->idx[in->dst];
+	if (t == IR_NONE && in->op != IR_COPY)
+		return iv_none();
+	struct ity it = t != IR_NONE ? R->ty[t] : ity_of(NULL);
+	struct iv x = in->n > 0 ? opiv(R, S, &in->a[0]) : iv_none();
+	struct iv y = in->n > 1 ? opiv(R, S, &in->a[1]) : iv_none();
+	int64_t lo = 0, hi = 0;
+	switch (in->op) {
+	case IR_COPY:
+		return x;
+	case IR_ADD: case IR_SUB: case IR_MUL:
+		if (!exact(in->op, &x, &y, &lo, &hi))
+			return iv_full(it);
+		/* Right after the check on the same operands the result fits. */
+		if (prev && (ir_op_flags(prev->op) & IR_CHECK) && prev->op != IR_CHECK_LT &&
+		    prev->op != IR_CHECK_LE && prev->op != IR_CHECK_DIV && prev->op != IR_CHECK_NEG &&
+		    prev->op != IR_CHECK_SHIFT && check_arith(prev->op) == in->op &&
+		    same_opnds(prev, in))
+			return iv_range(max64(lo, ity_min(it)), min64(hi, ity_max(it)));
+		return fit(it, lo, hi);
+	case IR_DIV:
+		if (x.ok && y.ok && x.lo >= 0 && y.lo > 0)
+			return iv_range(x.lo / y.hi, x.hi / y.lo);
+		return iv_full(it);
+	case IR_REM:
+		if (x.ok && y.ok && x.lo >= 0 && y.lo > 0)
+			return iv_range(0, min64(x.hi, y.hi - 1));
+		return iv_full(it);
+	case IR_AND:
+		if (x.ok && y.ok && x.lo >= 0 && y.lo >= 0)
+			return iv_range(0, min64(x.hi, y.hi));
+		if (x.ok && x.lo >= 0)
+			return iv_range(0, x.hi);
+		if (y.ok && y.lo >= 0)
+			return iv_range(0, y.hi);
+		return iv_full(it);
+	case IR_OR: case IR_XOR:
+		if (x.ok && y.ok && x.lo >= 0 && y.lo >= 0)
+			return fit(it, in->op == IR_OR ? max64(x.lo, y.lo) : 0,
+				   (int64_t)pow2_above(max64(x.hi, y.hi)) - 1);
+		return iv_full(it);
+	case IR_SHL:
+		if (x.ok && y.ok && x.lo >= 0 && y.lo == y.hi && y.lo >= 0 && y.lo < 32 &&
+		    x.hi < (INT64_C(1) << 32))
+			return fit(it, x.lo << y.lo, x.hi << y.lo);
+		return iv_full(it);
+	case IR_SHR:
+		if (x.ok && y.ok && x.lo >= 0 && y.lo >= 0 && y.lo < 64)
+			return iv_range(x.lo >> min64(y.hi, 63), x.hi >> y.lo);
+		return iv_full(it);
+	case IR_NEG:
+		return x.ok ? fit(it, -x.hi, -x.lo) : iv_full(it);
+	case IR_NOT:
+		if (!x.ok)
+			return iv_full(it);
+		return it.sgn ? iv_range(-x.hi - 1, -x.lo - 1)
+			      : iv_range(ity_max(it) - x.hi, ity_max(it) - x.lo);
+	case IR_CAST: {
+		const struct type *st = in->a[0].kind == IRO_REG ? reg_ty(f, in->a[0].reg) : NULL;
+		if (st && norm(st)->kind == TY_BOOL)
+			return iv_range(0, 1);
+		if (x.ok && x.lo >= ity_min(it) && x.hi <= ity_max(it))
+			return iv_range(x.lo, x.hi);
+		return iv_full(it);
+	}
+	case IR_LEN: {
+		const struct type *pt = in->a[0].kind == IRO_REG ? reg_ty(f, in->a[0].reg) : NULL;
+		pt = pt && pt->kind == TY_REF ? pt->a : NULL;
+		if (pt && pt->kind == TY_ARRAY && pt->sub == ARR_CAP)
+			return fit(it, 0, pt->len);
+		struct iv v = iv_full(it);
+		if (in->a[0].kind == IRO_REG && R->slice[in->a[0].reg])
+			v.lenof = in->a[0].reg;
+		return v;
+	}
+	default:
+		return iv_full(it);
+	}
+}
+
+static void narrow(const struct rf *R, struct iv *S, const struct ir_opnd *o, int64_t lo, int64_t hi)
+{
+	if (o->kind != IRO_REG || R->idx[o->reg] == IR_NONE)
+		return;
+	struct iv *v = &S[R->idx[o->reg]];
+	v->lo = max64(v->lo, lo);
+	v->hi = min64(v->hi, hi);
+}
+
+/* After a check passes, what it checked holds. 0 if it can never pass. */
+static int after_check(const struct rf *R, struct iv *S, const struct ir_insn *in)
+{
+	struct iv x = in->n > 0 ? opiv(R, S, &in->a[0]) : iv_none();
+	struct iv y = in->n > 1 ? opiv(R, S, &in->a[1]) : iv_none();
+	switch (in->op) {
+	case IR_CHECK_LT:
+		if (y.ok)
+			narrow(R, S, &in->a[0], INT64_MIN, y.hi - 1);
+		if (x.ok)
+			narrow(R, S, &in->a[1], x.lo + 1, INT64_MAX);
+		if (y.lenof != IR_NONE && in->a[0].kind == IRO_REG && R->idx[in->a[0].reg] != IR_NONE)
+			S[R->idx[in->a[0].reg]].ltlen = y.lenof;
+		break;
+	case IR_CHECK_LE:
+		if (y.ok)
+			narrow(R, S, &in->a[0], INT64_MIN, y.hi);
+		if (x.ok)
+			narrow(R, S, &in->a[1], x.lo, INT64_MAX);
+		break;
+	case IR_CHECK_SHIFT:
+		narrow(R, S, &in->a[0], 0, ity_of(in->ty).bits - 1);
+		break;
+	case IR_CHECK_DIV:
+		if (in->a[1].kind == IRO_REG && R->idx[in->a[1].reg] != IR_NONE) {
+			struct iv *v = &S[R->idx[in->a[1].reg]];
+			if (v->lo == 0)
+				v->lo = 1;
+			if (v->hi == 0)
+				v->hi = -1;
+		}
+		break;
+	default:
+		break;
+	}
+	for (uint32_t k = 0; k < in->n; k++)
+		if (in->a[k].kind == IRO_REG && R->idx[in->a[k].reg] != IR_NONE &&
+		    S[R->idx[in->a[k].reg]].lo > S[R->idx[in->a[k].reg]].hi)
+			return 0;
+	return 1;
+}
+
+/* One instruction's effect on S. 0 if what follows cannot run. */
+static int step(const struct rf *R, struct iv *S, const struct ir_block *bb, uint32_t i)
+{
+	const struct ir_insn *in = &bb->ins[i];
+	if (ir_op_flags(in->op) & IR_CHECK)
+		return after_check(R, S, in);
+	if (in->dst != IR_NONE && in->dst < R->f->nregs)
+		set_reg(R, S, in->dst, value(R, S, in, i ? &bb->ins[i - 1] : NULL));
+	return 1;
+}
+
+static int negate(int op)
+{
+	switch (op) {
+	case IR_LT: return IR_GE;
+	case IR_LE: return IR_GT;
+	case IR_GT: return IR_LE;
+	case IR_GE: return IR_LT;
+	case IR_EQ: return IR_NE;
+	default: return IR_EQ;
+	}
+}
+
+/* Narrows S by `a op b` holding. 0 if it cannot hold. */
+static int refine(const struct rf *R, struct iv *S, int op, const struct ir_opnd *a,
+		  const struct ir_opnd *b)
+{
+	if (op == IR_GT || op == IR_GE) {
+		const struct ir_opnd *t = a;
+		a = b;
+		b = t;
+		op = op == IR_GT ? IR_LT : IR_LE;
+	}
+	struct iv x = opiv(R, S, a), y = opiv(R, S, b), nx = x, ny = y;
+	if (!x.ok || !y.ok)
+		return 1;
+	switch (op) {
+	case IR_LT:
+		nx.hi = min64(x.hi, y.hi - 1);
+		ny.lo = max64(y.lo, x.lo + 1);
+		if (y.lenof != IR_NONE)
+			nx.ltlen = y.lenof;
+		break;
+	case IR_LE:
+		nx.hi = min64(x.hi, y.hi);
+		ny.lo = max64(y.lo, x.lo);
+		break;
+	case IR_EQ:
+		nx.lo = ny.lo = max64(x.lo, y.lo);
+		nx.hi = ny.hi = min64(x.hi, y.hi);
+		break;
+	default:  /* IR_NE */
+		if (y.lo == y.hi && x.lo == y.lo)
+			nx.lo++;
+		if (y.lo == y.hi && x.hi == y.lo)
+			nx.hi--;
+		if (x.lo == x.hi && y.lo == x.lo)
+			ny.lo++;
+		if (x.lo == x.hi && y.hi == x.lo)
+			ny.hi--;
+		break;
+	}
+	if (nx.lo > nx.hi || ny.lo > ny.hi)
+		return 0;
+	if (a->kind == IRO_REG && R->idx[a->reg] != IR_NONE)
+		S[R->idx[a->reg]] = nx;
+	if (b->kind == IRO_REG && R->idx[b->reg] != IR_NONE)
+		S[R->idx[b->reg]] = ny;
+	return 1;
+}
+
+/* Joins S into the entry state of block s; widens at a loop head. 1 if
+ * the state moved. */
+static int join(struct rf *R, uint32_t s, const struct iv *S)
+{
+	struct iv *D = R->in + (size_t)s * R->nt;
+	if (!R->reached[s]) {
+		memcpy(D, S, R->nt * sizeof *D);
+		R->reached[s] = 1;
+		return 1;
+	}
+	int moved = 0;
+	for (uint32_t t = 0; t < R->nt; t++) {
+		struct iv o = D[t], v = S[t], nv = o;
+		nv.lo = min64(o.lo, v.lo);
+		nv.hi = max64(o.hi, v.hi);
+		if (R->head[s]) {
+			if (nv.lo < o.lo)
+				nv.lo = ity_min(R->ty[t]);
+			if (nv.hi > o.hi)
+				nv.hi = ity_max(R->ty[t]);
+		}
+		if (o.lenof != v.lenof)
+			nv.lenof = IR_NONE;
+		if (o.ltlen != v.ltlen)
+			nv.ltlen = IR_NONE;
+		if (nv.lo != o.lo || nv.hi != o.hi || nv.lenof != o.lenof || nv.ltlen != o.ltlen) {
+			D[t] = nv;
+			moved = 1;
+		}
+	}
+	return moved;
+}
+
+/* The blocks with an incoming back edge of a depth-first walk. */
+static void loop_heads(arena *a, const struct ir_func *f, uint8_t *head)
+{
+	uint32_t nb = f->nblocks;
+	uint32_t *stack = arena_alloc(a, nb * sizeof *stack), *next = arena_alloc(a, nb * sizeof *next);
+	uint8_t *state = arena_alloc(a, nb);   /* 0 new, 1 on the stack, 2 done */
+	uint32_t sp = 0;
+	stack[sp++] = 0;
+	state[0] = 1;
+	while (sp) {
+		uint32_t b = stack[sp - 1];
+		const struct ir_insn *t = &f->blocks[b].ins[f->blocks[b].n - 1];
+		if (next[b] < t->nsucc) {
+			uint32_t s = t->succ[next[b]++];
+			if (state[s] == 1)
+				head[s] = 1;
+			else if (state[s] == 0) {
+				state[s] = 1;
+				stack[sp++] = s;
+			}
+			continue;
+		}
+		state[b] = 2;
+		sp--;
+	}
+}
+
+/* The comparison a cbr at the end of bb branches on, when its operands
+ * were not written between it and the branch; NULL otherwise. */
+static const struct ir_insn *branch_cmp(const struct ir_block *bb)
+{
+	const struct ir_insn *t = &bb->ins[bb->n - 1];
+	if (t->op != IR_CBR || t->a[0].kind != IRO_REG)
+		return NULL;
+	uint32_t c = t->a[0].reg, j = bb->n - 1;
+	while (j-- > 0 && bb->ins[j].dst != c)
+		;
+	if (j == UINT32_MAX || !(ir_op_flags(bb->ins[j].op) & IR_CMP))
+		return NULL;
+	const struct ir_insn *cmp = &bb->ins[j];
+	for (uint32_t k = j + 1; k + 1 < bb->n; k++)
+		for (uint32_t o = 0; o < cmp->n; o++)
+			if (cmp->a[o].kind == IRO_REG && bb->ins[k].dst == cmp->a[o].reg)
+				return NULL;
+	return cmp;
+}
+
+static const char *iv_str(const struct iv *v, char *buf, size_t n)
+{
+	if (!v->ok)
+		snprintf(buf, n, "unknown");
+	else if (v->lo == v->hi)
+		snprintf(buf, n, "%lld", (long long)v->lo);
+	else
+		snprintf(buf, n, "%lld..=%lld", (long long)v->lo, (long long)v->hi);
+	return buf;
+}
+
+/* "buf[i]" -> base "buf", index "i"; 0 if the text is no indexing. */
+static int split_index(const char *t, char *base, char *idx, size_t n)
+{
+	size_t len = strlen(t);
+	if (len < 3 || t[len - 1] != ']')
+		return 0;
+	int depth = 0;
+	for (size_t k = len; k-- > 0;) {
+		if (t[k] == ']')
+			depth++;
+		else if (t[k] == '[' && --depth == 0) {
+			if (k == 0)
+				return 0;
+			snprintf(base, n, "%.*s", (int)k, t);
+			snprintf(idx, n, "%.*s", (int)(len - k - 2), t + k + 1);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* The reason a check remains (§5). A check_le is the start of a slice
+ * against its end (start) or the end against the length. */
+static const char *reason(struct ir_program *ir, const struct ir_insn *in, const struct iv *x,
+			  const struct iv *y, int start)
+{
+	char text[64], base[64], idx[64], a[64], b[64], tb[128], out[512];
+	span_text(in->sp, text, sizeof text);
+	struct ity t = ity_of(in->ty);
+	const char *tn = in->ty ? type_str(in->ty, tb, sizeof tb) : "?";
+	switch (in->op) {
+	case IR_CHECK_LT:
+		if (!split_index(text, base, idx, sizeof base)) {
+			snprintf(base, sizeof base, "%s", text);
+			snprintf(idx, sizeof idx, "?");
+		}
+		snprintf(out, sizeof out, "index '%s' of '%s' is not proven in bounds (index %s, length %s)",
+			 idx, base, iv_str(x, a, sizeof a), iv_str(y, b, sizeof b));
+		break;
+	case IR_CHECK_LE:
+		if (start)
+			snprintf(out, sizeof out, "the start of slice '%s' is not proven to be at most its "
+				 "end (start %s, end %s)", text, iv_str(x, a, sizeof a), iv_str(y, b, sizeof b));
+		else
+			snprintf(out, sizeof out, "the end of slice '%s' is not proven to be within the "
+				 "length (end %s, length %s)", text, iv_str(x, a, sizeof a),
+				 iv_str(y, b, sizeof b));
+		break;
+	case IR_CHECK_ADD: case IR_CHECK_SUB: case IR_CHECK_MUL:
+		snprintf(out, sizeof out, "'%s' is not proven to fit %s (operands %s and %s)", text, tn,
+			 iv_str(x, a, sizeof a), iv_str(y, b, sizeof b));
+		break;
+	case IR_CHECK_NEG:
+		snprintf(out, sizeof out, "'%s' is not proven to fit %s (operand %s)", text, tn,
+			 iv_str(x, a, sizeof a));
+		break;
+	case IR_CHECK_DIV:
+		if (!y->ok || (y->lo <= 0 && y->hi >= 0))
+			snprintf(out, sizeof out, "'%s' is not proven free of a zero divisor (divisor %s)",
+				 text, iv_str(y, b, sizeof b));
+		else
+			snprintf(out, sizeof out, "'%s' is not proven free of overflow (MIN / -1) "
+				 "(dividend %s, divisor %s)", text, iv_str(x, a, sizeof a),
+				 iv_str(y, b, sizeof b));
+		break;
+	default:
+		snprintf(out, sizeof out, "'%s' is not proven to shift by less than %d (amount %s)", text,
+			 t.ok ? t.bits : 0, iv_str(x, a, sizeof a));
+		break;
+	}
+	return arena_strndup(&ir->a, out, strlen(out));
+}
+
+static void record(struct ir_program *ir, struct ir_func *f, const struct ir_insn *in,
+		   const struct iv *x, const struct iv *y, int start)
+{
+	ir->checks = grow(&ir->a, ir->checks, ir->nchecks, &ir->capchecks, sizeof *ir->checks);
+	struct ir_check *c = &ir->checks[ir->nchecks++];
+	c->f = f;
+	c->op = in->op;
+	c->reason = in->aux;
+	c->sp = in->sp;
+	c->why = reason(ir, in, x, y, start);
+}
+
+static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struct rf *R, int *errors)
+{
+	uint32_t nb = f->nblocks;
+	memset(R, 0, sizeof *R);
+	R->ir = ir;
+	R->f = f;
+	R->idx = arena_alloc(a, (f->nregs ? f->nregs : 1) * sizeof *R->idx);
+	R->ty = arena_alloc(a, (f->nregs ? f->nregs : 1) * sizeof *R->ty);
+	R->slice = arena_alloc(a, f->nregs ? f->nregs : 1);
+	uint32_t nchk = 0;
+	for (uint32_t b = 0; b < nb; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++)
+			nchk += (ir_op_flags(f->blocks[b].ins[i].op) & IR_CHECK) != 0;
+	R->total = nchk;
+	if (!nchk)
+		return;
+	for (uint32_t r = 0; r < f->nregs; r++) {
+		const struct type *t = f->regs[r].ty;
+		struct ity it = tracked_ity(t);
+		R->idx[r] = IR_NONE;
+		if (it.ok) {
+			R->ty[R->nt] = it;
+			R->idx[r] = R->nt++;
+		}
+		R->slice[r] = t && t->kind == TY_REF && t->a && t->a->kind == TY_ARRAY &&
+			      t->a->sub == ARR_FROZEN;
+	}
+	if ((uint64_t)nb * (R->nt ? R->nt : 1) > OPT_RANGE_MAX_CELLS) {
+		error_at(f->sp, "fn %s needs more than OPT_RANGE_MAX_CELLS (%u) register states for "
+			 "check elimination", f->name, OPT_RANGE_MAX_CELLS);
+		(*errors)++;
+		return;
+	}
+	uint32_t nt = R->nt ? R->nt : 1;
+	R->in = arena_alloc(a, (size_t)nb * nt * sizeof *R->in);
+	R->reached = arena_alloc(a, nb);
+	R->head = arena_alloc(a, nb);
+	R->pending = arena_alloc(a, nb);
+	struct iv *S = arena_alloc(a, nt * sizeof *S), *E = arena_alloc(a, nt * sizeof *E);
+	loop_heads(a, f, R->head);
+	for (uint32_t t = 0; t < R->nt; t++)
+		R->in[t] = iv_full(R->ty[t]);
+	R->reached[0] = 1;
+	R->pending[0] = 1;
+	for (;;) {
+		uint32_t b = 0;
+		while (b < nb && !R->pending[b])
+			b++;
+		if (b == nb)
+			break;
+		R->pending[b] = 0;
+		const struct ir_block *bb = &f->blocks[b];
+		memcpy(S, R->in + (size_t)b * nt, R->nt * sizeof *S);
+		int live = 1;
+		for (uint32_t i = 0; i + 1 < bb->n && live; i++)
+			live = step(R, S, bb, i);
+		if (!live)
+			continue;
+		const struct ir_insn *t = &bb->ins[bb->n - 1];
+		const struct ir_insn *cmp = branch_cmp(bb);
+		for (uint32_t k = 0; k < t->nsucc; k++) {
+			memcpy(E, S, R->nt * sizeof *E);
+			if (cmp && !refine(R, E, k == 0 ? cmp->op : negate(cmp->op), &cmp->a[0], &cmp->a[1]))
+				continue;
+			if (join(R, t->succ[k], E))
+				R->pending[t->succ[k]] = 1;
+		}
+	}
+	/* Decide every check in the state before it. */
+	for (uint32_t b = 0; b < nb; b++) {
+		struct ir_block *bb = &f->blocks[b];
+		int live = R->reached[b];
+		if (live)
+			memcpy(S, R->in + (size_t)b * nt, R->nt * sizeof *S);
+		for (uint32_t i = 0; i + 1 < bb->n; i++) {
+			struct ir_insn *in = &bb->ins[i];
+			if (ir_op_flags(in->op) & IR_CHECK) {
+				struct iv x = iv_none(), y = iv_none();
+				if (live) {
+					x = in->n > 0 ? opiv(R, S, &in->a[0]) : iv_none();
+					y = in->n > 1 ? opiv(R, S, &in->a[1]) : iv_none();
+				}
+				if (live && !proven(in, &x, &y)) {
+					/* Lowering checks a slice's start against its end, then
+					 * the end against the length. */
+					const struct ir_insn *nx = &bb->ins[i + 1];
+					int start = in->op == IR_CHECK_LE && nx->op == IR_CHECK_LE &&
+						    nx->a[0].kind == in->a[1].kind && nx->a[0].reg == in->a[1].reg &&
+						    nx->a[0].imm == in->a[1].imm;
+					record(ir, f, in, &x, &y, start);
+					live = step(R, S, bb, i);
+					continue;
+				}
+				R->removed++;
+				live = live && step(R, S, bb, i);
+				in->op = DEAD_OP;
+				continue;
+			}
+			if (live)
+				live = step(R, S, bb, i);
+		}
+	}
+	if (R->removed) {
+		compact(f);
+		dce(a, f);  /* the lengths and casts only a deleted check read */
+	}
+}
+
+int pass_checks(struct ir_program *ir)
+{
+	int errors = 0;
+	uint32_t total = 0, removed = 0;
+	ir->nchecks = 0;
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		struct ir_func *f = ir->funcs[i];
+		if (!(f->flags & IRF_LOWERED))
+			continue;
+		arena a = {0};
+		struct rf R;
+		check_func(ir, f, &a, &R, &errors);
+		total += R.total;
+		removed += R.removed;
+		arena_free(&a);
+	}
+	uint32_t left = total - removed;
+	vlog(ir, "checks: removed %u of %u %s; %u %s\n", removed, total,
+	     plural(total, "check", "checks"), left, plural(left, "remains", "remain"));
+	return errors;
+}
+
+/* ---- 7. pass_checkfree --------------------------------------------------------- */
+
+static const char *kind_word(int reason)
+{
+	switch (reason) {
+	case IRT_BOUNDS: return "bounds";
+	case IRT_OVERFLOW: return "overflow";
+	case IRT_DIV_ZERO: return "division";
+	case IRT_SHIFT: return "shift";
+	default: return ir_trap_name(reason);
+	}
+}
+
+int pass_checkfree(struct ir_program *ir)
+{
+	int errors = 0;
+	uint32_t kernels = 0, refused = 0;
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		struct ir_func *f = ir->funcs[i];
+		if (!(f->flags & IRF_CHECKFREE))
+			continue;
+		kernels++;
+		int bad = 0;
+		for (uint32_t k = 0; k < ir->nchecks; k++) {
+			const struct ir_check *c = &ir->checks[k];
+			if (c->f != f)
+				continue;
+			const char *w = kind_word(c->reason);
+			error_at(c->sp, "#[checkfree] fn %s still has a%s %s check: %s", f->name,
+				 w[0] == 'o' ? "n" : "", w, c->why);
+			errors++;
+			bad = 1;
+		}
+		refused += bad;
+	}
+	vlog(ir, "checkfree: %u #[checkfree] %s, %u refused\n", kernels,
+	     plural(kernels, "function", "functions"), refused);
+	return errors;
+}
+
+/* ---- 8. reports ------------------------------------------------------------------ */
+
+/* The base name of an IR function: sum<u8> -> sum, first[flash] -> first. */
+static size_t base_len(const char *name)
+{
+	return strcspn(name, "<[");
+}
+
+static void print_chain(const struct ir_program *ir, uint32_t target, const uint32_t *parent,
+			const span *at, FILE *out)
+{
+	uint32_t n = 0;
+	uint32_t chain[IR_MAX_FUNCS];
+	for (uint32_t i = target; i != IR_NONE && n < IR_MAX_FUNCS; i = parent[i])
+		chain[n++] = i;
+	fprintf(out, "%s is kept alive by:\n", ir->funcs[target]->name);
+	char d[128];
+	entry_desc(ir->funcs[chain[n - 1]], d, sizeof d);
+	fprintf(out, "  %s (entry point: %s)\n", ir->funcs[chain[n - 1]]->name, d);
+	for (uint32_t k = n - 1; k-- > 0;) {
+		uint32_t line, col;
+		span sp = at[chain[k]];
+		diag_line_col(sp.file, sp.start, &line, &col);
+		fprintf(out, "  -> %s, called at %s:%u:%u\n", ir->funcs[chain[k]]->name,
+			diag_file(sp.file)->name, line, col);
+	}
+}
+
+int opt_why(const struct ir_program *ir, const char *name, FILE *out)
+{
+	uint32_t n = ir->nfuncs;
+	arena a = {0};
+	uint32_t *parent = arena_alloc(&a, (n ? n : 1) * sizeof *parent);
+	uint8_t *seen = arena_alloc(&a, n ? n : 1);
+	span *at = arena_alloc(&a, (n ? n : 1) * sizeof *at);
+	uint32_t *q = arena_alloc(&a, (n ? n : 1) * sizeof *q), qn = 0;
+	for (uint32_t i = 0; i < n; i++) {
+		ir->funcs[i]->mark = i;
+		parent[i] = IR_NONE;
+	}
+	for (uint32_t i = 0; i < ir->nentries; i++) {
+		uint32_t e = ir->entries[i]->mark;
+		if (e < n && ir->funcs[e] == ir->entries[i] && !seen[e]) {
+			seen[e] = 1;
+			q[qn++] = e;
+		}
+	}
+	for (uint32_t h = 0; h < qn; h++) {
+		const struct ir_func *g = ir->funcs[q[h]];
+		for (uint32_t b = 0; b < g->nblocks; b++)
+			for (uint32_t k = 0; k < g->blocks[b].n; k++) {
+				const struct ir_insn *in = &g->blocks[b].ins[k];
+				if (!has_callee(in))
+					continue;
+				uint32_t c = in->callee->mark;
+				if (c < n && ir->funcs[c] == in->callee && !seen[c]) {
+					seen[c] = 1;
+					parent[c] = q[h];
+					at[c] = in->sp;
+					q[qn++] = c;
+				}
+			}
+	}
+	int found = 0;
+	for (uint32_t i = 0; i < n && !found; i++)
+		if (!strcmp(ir->funcs[i]->name, name) && seen[i]) {
+			print_chain(ir, i, parent, at, out);
+			found = 1;
+		}
+	for (uint32_t i = 0; i < n && !found; i++)
+		for (uint32_t k = 0; k < ir->funcs[i]->nmerged && !found; k++)
+			if (!strcmp(ir->funcs[i]->merged[k], name) && seen[i]) {
+				fprintf(out, "%s was merged into %s (the same machine code)\n", name,
+					ir->funcs[i]->name);
+				print_chain(ir, i, parent, at, out);
+				found = 1;
+			}
+	size_t nl = strlen(name);
+	for (uint32_t i = 0; i < n && !found; i++)
+		if (seen[i] && is_instance(ir->funcs[i]) && base_len(ir->funcs[i]->name) == nl &&
+		    !strncmp(ir->funcs[i]->name, name, nl))
+			for (uint32_t j = i; j < n; j++)
+				if (seen[j] && is_instance(ir->funcs[j]) &&
+				    base_len(ir->funcs[j]->name) == nl &&
+				    !strncmp(ir->funcs[j]->name, name, nl)) {
+					print_chain(ir, j, parent, at, out);
+					found = 1;
+				}
+	arena_free(&a);
+	if (found)
+		return 0;
+	/* Not kept: is it a function of the program at all? */
+	const struct program *p = ir->p;
+	for (uint32_t i = 0; i < p->nmods; i++)
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			const struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; k < root->n; k++) {
+				const struct node *x = root->list[k];
+				if (x->kind != N_FN || !x->name)
+					continue;
+				char q2[512];
+				snprintf(q2, sizeof q2, "%s%s%s", is_root(p->mods[i]) ? "" : p->mods[i]->name,
+					 is_root(p->mods[i]) ? "" : ".", x->name);
+				size_t bl = base_len(name);
+				if (strlen(q2) == bl && !strncmp(q2, name, bl)) {
+					fprintf(out, "'%s' is not kept: no entry point reaches it\n", name);
+					return 0;
+				}
+			}
+		}
+	return -1;
+}
+
+struct check_ref {
+	const struct ir_check *c;
+	uint32_t i;            /* the order it was recorded in, for ties */
+};
+
+static int check_order(const void *pa, const void *pb)
+{
+	const struct check_ref *x = pa, *y = pb;
+	const struct ir_check *a = x->c, *b = y->c;
+	if (a->sp.file != b->sp.file)
+		return a->sp.file < b->sp.file ? -1 : 1;
+	if (a->sp.start != b->sp.start)
+		return a->sp.start < b->sp.start ? -1 : 1;
+	int d = strcmp(a->f->name, b->f->name);
+	if (d)
+		return d;
+	return x->i < y->i ? -1 : x->i > y->i;
+}
+
+void opt_print_checks(const struct ir_program *ir, FILE *out)
+{
+	arena a = {0};
+	uint32_t n = ir->nchecks;
+	struct check_ref *c = arena_alloc(&a, (n ? n : 1) * sizeof *c);
+	for (uint32_t i = 0; i < n; i++) {
+		c[i].c = &ir->checks[i];
+		c[i].i = i;
+	}
+	if (n)
+		qsort(c, n, sizeof *c, check_order);
+	for (uint32_t i = 0; i < n; i++) {
+		const struct ir_check *k = c[i].c;
+		uint32_t line, col;
+		diag_line_col(k->sp.file, k->sp.start, &line, &col);
+		fprintf(out, "%s:%u:%u: %s check in fn %s: %s\n", diag_file(k->sp.file)->name, line,
+			col, kind_word(k->reason), k->f->name, k->why);
+	}
+	fprintf(out, "%u %s\n", n, n == 1 ? "check remains" : "checks remain");
+	arena_free(&a);
+}

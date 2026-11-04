@@ -1,0 +1,5 @@
+led is kept alive by:
+  main (entry point: fn main)
+  -> blink, called at why.mt:17:5
+  -> led, called at why.mt:9:13
+--- exit 0

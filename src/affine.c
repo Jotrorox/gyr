@@ -16,17 +16,36 @@
  * call argument, a returned or assigned value, a field of a literal, a
  * destructuring binding, a method that takes it by value such as
  * .leak()). Borrowing uses (& and &mut, field reads, methods taking a
- * reference) need it OWNED but leave it so. The errors:
+ * reference) need it OWNED but leave it so.
+ *
+ * A Busy<f> (types.h), the arguments a spawn hands back, is tracked
+ * field by field: each affine field is a cell of its own, `b.sock` in a
+ * value position consumes that field, and `b` consumes every field. The
+ * error of `spawn f(..)` is the only way to get one, so its fields are
+ * independent values, closed one by one (`it.sock.close()`).
+ *
+ * `r.or_else { e => body }` on a Result consumes r and runs the block at
+ * most once, with e owned: a branch joined with the path that skips it.
+ *
+ * The errors:
  *
  *   - a use after the value was consumed (a double close);
  *   - an affine value moved out of a field or an element (destructure
  *     the container instead, which consumes it and binds the parts);
  *   - a scope end, return or `?` with the value still OWNED (a leak);
  *   - a join where one path consumed it and another did not;
- *   - a loop body that consumes a value from outside the loop. */
+ *   - a loop body that consumes a value from outside the loop;
+ *   - an expression whose affine value is dropped: a statement (or a
+ *     block's last expression whose value nobody takes: the body of a
+ *     function returning (), a loop body, an `if` without else, an
+ *     or_else block), a `_` pattern, the variant an `if let` or
+ *     `while let` on a Result does not match;
+ *   - a Busy partly consumed at an await or a select (its cancel glue could not tell
+ *     which fields to close). */
 
 #include "types.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #define MAX_TRACKED 64
@@ -47,16 +66,22 @@ struct floop {
 
 struct af {
 	struct decl *d[MAX_TRACKED];
+	int16_t fld[MAX_TRACKED];  /* -1: the whole value; k: field k of a Busy */
 	uint8_t reported[MAX_TRACKED];
 	int n;
 	struct floop *loop;
 	const char *underscore;
+	/* affine_suspensions(): report owned values, print nothing. */
+	int quiet;
+	void (*at)(void *ctx, struct node *x, struct decl **d, int n);
+	void *ctx;
 };
 
 enum { M_VALUE, M_PLACE };
 
 static void flow(struct af *A, struct node *x, struct state *st, int mode);
 
+/* The first cell of d (its only one unless it is a Busy). */
 static int idx(struct af *A, struct decl *d)
 {
 	for (int i = 0; i < A->n; i++)
@@ -65,27 +90,90 @@ static int idx(struct af *A, struct decl *d)
 	return -1;
 }
 
-static void track(struct af *A, struct decl *d, struct state *st)
+/* The cell of field k of Busy d, or -1. */
+static int idx_field(struct af *A, struct decl *d, int k)
 {
-	if (!d || !d->ty || !type_is_affine(d->ty))
-		return;
-	int i = idx(A, d);
+	for (int i = 0; i < A->n; i++)
+		if (A->d[i] == d && A->fld[i] == k)
+			return i;
+	return -1;
+}
+
+/* What a message calls cell i: the local, or local.field. */
+static const char *cell_name(struct af *A, int i)
+{
+	static char buf[2][160];
+	static int k;
+	if (A->fld[i] < 0)
+		return A->d[i]->name;
+	k ^= 1;
+	snprintf(buf[k], sizeof buf[k], "%s.%s", A->d[i]->name,
+		 busy_field_name(A->d[i]->ty, (uint32_t)A->fld[i]));
+	return buf[k];
+}
+
+static struct type *cell_ty(struct af *A, int i)
+{
+	return A->fld[i] < 0 ? A->d[i]->ty : A->d[i]->ty->list[A->fld[i]];
+}
+
+/* Does t mention a generic parameter, so that an instance of the
+ * function may make it affine? */
+static int has_generic(const struct type *t, int depth)
+{
+	if (!t || depth > 32)
+		return 0;
+	if (t->kind == TY_GENERIC)
+		return 1;
+	if (has_generic(t->a, depth + 1) || has_generic(t->b, depth + 1))
+		return 1;
+	for (uint32_t i = 0; i < t->n; i++)
+		if (has_generic(t->list[i], depth + 1))
+			return 1;
+	return 0;
+}
+
+/* affine_suspensions() also follows generic values: an instance of the
+ * function may be affine there, which its caller tells. */
+static int followed(struct af *A, const struct type *t)
+{
+	return t && (type_is_affine(t) || (A->quiet && has_generic(t, 0)));
+}
+
+static void track_cell(struct af *A, struct decl *d, int k, struct state *st)
+{
+	int i = k < 0 ? idx(A, d) : idx_field(A, d, k);
 	if (i < 0) {
 		if (A->n == MAX_TRACKED) {
-			error_at(d->sp, "too many affine values in one function (limit %d)",
-				 MAX_TRACKED);
+			if (!A->quiet)
+				error_at(d->sp, "too many affine values in one function (limit %d)",
+					 MAX_TRACKED);
 			return;
 		}
 		i = A->n++;
 		A->d[i] = d;
+		A->fld[i] = (int16_t)k;
 	}
 	st->s[i] = S_OWNED;
+}
+
+static void track(struct af *A, struct decl *d, struct state *st)
+{
+	if (!d || !followed(A, d->ty))
+		return;
+	if (type_is_busy(d->ty)) {
+		for (uint32_t k = 0; k < d->ty->n && k < 0x7fff; k++)
+			if (followed(A, d->ty->list[k]))
+				track_cell(A, d, (int)k, st);
+		return;
+	}
+	track_cell(A, d, -1, st);
 }
 
 /* Reports once per local, so one mistake gives one error. */
 static int first(struct af *A, int i)
 {
-	if (A->reported[i])
+	if (A->quiet || A->reported[i])
 		return 0;
 	A->reported[i] = 1;
 	return 1;
@@ -100,10 +188,10 @@ static void leak_check(struct af *A, struct state *st, int from, span at, const 
 			continue;
 		if (how)
 			error_at(at, "%s while '%s' still holds an affine %s; consume it first", how,
-				 A->d[i]->name, A->d[i]->ty->name ? A->d[i]->ty->name : "value");
+				 cell_name(A, i), cell_ty(A, i)->name ? cell_ty(A, i)->name : "value");
 		else
 			error_at(A->d[i]->sp, "'%s' holds an affine value that is not consumed on "
-				 "every path; pass it on, close it or call .leak()", A->d[i]->name);
+				 "every path; pass it on, close it or call .leak()", cell_name(A, i));
 	}
 }
 
@@ -129,16 +217,83 @@ static void join(struct af *A, struct state *into, const struct state *b, struct
 			continue;
 		if (into->s[i] != S_OUT && b->s[i] != S_OUT && first(A, i))
 			error_at(at->sp, "'%s' is consumed on some paths through this %s but not on "
-				 "others", A->d[i]->name, what);
+				 "others", cell_name(A, i), what);
 		into->s[i] = S_MOVED;
 	}
 }
 
-/* Declares the affine variables a pattern binds. */
-static void bind(struct af *A, struct node *x, struct state *st)
+/* An affine value no one takes: x is a statement, a block's last
+ * expression whose value is dropped, or a `_` pattern. */
+static void discard(struct af *A, struct node *x, const struct state *st)
+{
+	while (x && x->kind == N_PAREN)
+		x = x->a;
+	if (!x || !x->ty || !st->live || A->quiet || !type_is_affine(x->ty))
+		return;
+	char buf[160];
+	type_str(x->ty, buf, sizeof buf);
+	if (x->kind == N_SPAWN && x->ty->kind == TY_RESULT && type_is_busy(x->ty->b))
+		error_at(x->sp, "the result of this spawn is dropped, but its error %s holds the "
+			 "affine arguments when no slot is free; handle it with .or_else { ... } or "
+			 "match, or write 'await spawn' to wait for a slot",
+			 type_str(x->ty->b, buf, sizeof buf));
+	else if (x->kind == N_IDENT && x->decl == NULL)
+		error_at(x->sp, "'_' drops a value of affine type %s; bind it and consume it", buf);
+	else
+		error_at(x->sp, "this drops a value of affine type %s; pass it on, close it or call "
+			 ".leak()", buf);
+}
+
+/* The last expression of a block (or the expression) body, whose value
+ * nobody takes. */
+static void discard_tail(struct af *A, struct node *body, const struct state *st)
+{
+	if (body && body->kind == N_BLOCK)
+		body = body->n ? body->list[body->n - 1] : NULL;
+	discard(A, body, st);
+}
+
+/* `if let P = e` or `while let P = e` on a Result: the variant P does
+ * not match is dropped. */
+static void let_drops(struct af *A, struct node *cnd, const struct state *st)
+{
+	struct node *p = cnd->a, *e = cnd->b;
+	while (p && p->kind == N_PAREN)
+		p = p->a;
+	if (!p || !e || !e->ty || e->ty->kind != TY_RESULT || A->quiet || !st->live ||
+	    p->kind != N_CALL || p->a->kind != N_IDENT || !p->a->decl ||
+	    p->a->decl->kind != DK_BUILTIN)
+		return;
+	int ok = !strcmp(p->a->decl->name, "Ok");
+	if (!ok && strcmp(p->a->decl->name, "Err"))
+		return;
+	struct type *other = ok ? e->ty->b : e->ty->a;
+	if (!type_is_affine(other))
+		return;
+	char buf[160];
+	type_str(other, buf, sizeof buf);
+	error_at(cnd->sp, "this drops the %s value, of affine type %s, when the pattern does not "
+		 "match; use match to handle both cases", ok ? "Err" : "Ok", buf);
+}
+
+/* Does a pattern match a value of type t by value (so a `_` in it drops
+ * what it matches), rather than through a reference? */
+static int by_value(const struct type *t)
+{
+	return t && t->kind != TY_REF;
+}
+
+/* Declares the affine variables a pattern binds; byval: it matches a
+ * value, not a reference. */
+static void bind(struct af *A, struct node *x, struct state *st, int byval)
 {
 	if (!x)
 		return;
+	if (x->kind == N_IDENT && !x->decl && x->name && !strcmp(x->name, "_")) {
+		if (byval)
+			discard(A, x, st);
+		return;
+	}
 	if (x->kind == N_IDENT && x->decl && x->decl->kind == DK_LOCAL && x->decl->node == x) {
 		track(A, x->decl, st);
 		return;
@@ -147,41 +302,99 @@ static void bind(struct af *A, struct node *x, struct state *st)
 		track(A, x->decl, st);
 		return;
 	}
-	bind(A, x->a, st);
+	bind(A, x->a, st, byval);
 	if (x->kind == N_BINARY) {  /* a | b binds the same names */
 		return;
 	}
 	for (uint32_t i = 0; i < x->n; i++)
-		bind(A, x->list[i], st);
+		bind(A, x->list[i], st, byval);
 }
 
-static void use_ident(struct af *A, struct node *x, struct state *st, int mode)
+/* A suspension point (affine_suspensions): the values owned there. */
+static void suspend(struct af *A, struct node *x, const struct state *st)
 {
-	int i = x->decl ? idx(A, x->decl) : -1;
+	struct decl *d[MAX_TRACKED];
+	int n = 0;
+	if (!st->live)
+		return;
+	/* A Busy with some fields consumed and others owned: the glue
+	 * closes values whole, so it would close a field twice. */
+	for (int i = 0; i < A->n; i++) {
+		if (A->fld[i] < 0 || st->s[i] != S_OWNED)
+			continue;
+		for (int j = 0; j < A->n; j++)
+			if (A->d[j] == A->d[i] && st->s[j] == S_MOVED && first(A, j)) {
+				error_at(x->sp, "'%s' is consumed but '%s' is still owned here; a "
+					 "suspension point needs all of a Busy, or none of it",
+					 cell_name(A, j), cell_name(A, i));
+				break;
+			}
+	}
+	if (!A->at)
+		return;
+	for (int i = 0; i < A->n; i++) {
+		if (st->s[i] != S_OWNED || (A->fld[i] >= 0 && idx(A, A->d[i]) != i &&
+					     st->s[idx(A, A->d[i])] == S_OWNED))
+			continue;
+		d[n++] = A->d[i];
+	}
+	A->at(A->ctx, x, d, n);
+}
+
+static void use_cell(struct af *A, int i, struct node *x, struct state *st, int mode)
+{
 	if (i < 0 || st->s[i] == S_OUT)
 		return;
 	if (st->s[i] == S_MOVED) {
 		if (first(A, i))
-			error_at(x->sp, "'%s' is used after it was consumed", x->name);
+			error_at(x->sp, "'%s' is used after it was consumed", cell_name(A, i));
 		return;
 	}
 	if (mode == M_VALUE)
 		st->s[i] = S_MOVED;
 }
 
+static void use_ident(struct af *A, struct node *x, struct state *st, int mode)
+{
+	if (!x->decl)
+		return;
+	for (int i = 0; i < A->n; i++)
+		if (A->d[i] == x->decl)
+			use_cell(A, i, x, st, mode);
+}
+
+/* b.name of a Busy b tracked field by field: that field's cell. Returns
+ * 0 when x is not such a field. */
+static int use_busy_field(struct af *A, struct node *x, struct state *st, int mode)
+{
+	struct node *b = x->a;
+	while (b && b->kind == N_PAREN)
+		b = b->a;
+	if (!b || b->kind != N_IDENT || !b->decl || !type_is_busy(b->decl->ty) ||
+	    b->decl->ty != b->ty)
+		return 0;
+	int k = tuple_field(b->ty, x->name);
+	if (k < 0)
+		return 0;
+	use_cell(A, idx_field(A, b->decl, k), x, st, mode);
+	return 1;
+}
+
 static void body_once(struct af *A, struct node *body, struct state *st, int from_scope);
 
 /* A loop body: runs from the entry state; every back edge must bring
  * the state back to it. */
-static void loop_flow(struct af *A, struct node *x, struct node *pattern, struct node *body,
-		      struct state *st, int exits_normally)
+static void loop_flow(struct af *A, struct node *x, struct node *pattern, int byval,
+		      struct node *body, struct state *st, int exits_normally)
 {
 	struct floop fl = {.up = A->loop};
 	struct state entry = *st, in = *st;
 	int mark = A->n;
 	A->loop = &fl;
-	bind(A, pattern, &in);
-	body_once(A, body, &in, mark);
+	bind(A, pattern, &in, byval);
+	flow(A, body, &in, M_VALUE);
+	discard_tail(A, body, &in);
+	scope_end(A, &in, mark);
 	A->loop = fl.up;
 	if (fl.has_cont)
 		join(A, &in, &fl.cont, x, "loop");
@@ -189,7 +402,7 @@ static void loop_flow(struct af *A, struct node *x, struct node *pattern, struct
 		for (int i = 0; i < mark; i++)
 			if (entry.s[i] == S_OWNED && in.s[i] == S_MOVED && first(A, i))
 				error_at(A->d[i]->sp, "'%s' is consumed inside a loop, so the next "
-					 "iteration would use it again", A->d[i]->name);
+					 "iteration would use it again", cell_name(A, i));
 	}
 	struct state out = entry;
 	out.live = exits_normally && entry.live;
@@ -215,12 +428,15 @@ static void branch_flow(struct af *A, struct node *x, struct state *st)
 	struct node *cnd = x->a;
 	if (cnd->kind == N_LET_COND) {
 		flow(A, cnd->b, &t, M_VALUE);
+		let_drops(A, cnd, &t);
 		e = t;
-		bind(A, cnd->a, &t);
+		bind(A, cnd->a, &t, by_value(cnd->b->ty));
 	} else {
 		flow(A, cnd, &t, M_VALUE);
 		e = t;
 	}
+	if (!x->c)
+		discard_tail(A, x->b, &t);
 	body_once(A, x->b, &t, mark);
 	if (x->c)
 		body_once(A, x->c, &e, A->n);
@@ -265,9 +481,11 @@ static void flow(struct af *A, struct node *x, struct state *st, int mode)
 		return;
 	case N_UNARY:
 		flow(A, x->a, st, x->op == TOK_AMP ? M_PLACE : M_VALUE);
+		if (x->op == TOK_KW_AWAIT)
+			suspend(A, x, st);
 		return;
 	case N_MEMBER:
-		if (!x->decl) {
+		if (!x->decl && !use_busy_field(A, x, st, mode)) {
 			move_out(x, mode, "a field");
 			flow(A, x->a, st, M_PLACE);
 		}
@@ -279,6 +497,21 @@ static void flow(struct af *A, struct node *x, struct state *st, int mode)
 		return;
 	case N_CALL: {
 		struct node *callee = x->a;
+		if (is_or_else(x)) {  /* a branch: the block runs at most once */
+			flow(A, callee->a, st, M_VALUE);
+			struct state in = *st, out = *st;
+			int mark = A->n;
+			for (uint32_t i = 0; i < x->b->n; i++)
+				track(A, x->b->list[i]->decl, &in);
+			flow(A, x->b->a, &in, M_VALUE);
+			discard_tail(A, x->b->a, &in);
+			scope_end(A, &in, mark);
+			out.live = 0;
+			join(A, &out, st, x, "or_else");
+			join(A, &out, &in, x, "or_else");
+			*st = out;
+			return;
+		}
 		if (callee->kind == N_MEMBER && !callee->decl)
 			flow(A, callee->a, st, consumes_receiver(callee) ? M_VALUE : M_PLACE);
 		else if (callee->kind != N_IDENT && callee->kind != N_MEMBER)
@@ -296,7 +529,7 @@ static void flow(struct af *A, struct node *x, struct state *st, int mode)
 			for (int i = 0; i < mark && in.live; i++)
 				if (st->s[i] == S_OWNED && in.s[i] == S_MOVED && first(A, i))
 					error_at(A->d[i]->sp, "'%s' is consumed inside a block that may run "
-						 "any number of times", A->d[i]->name);
+						 "any number of times", cell_name(A, i));
 		}
 		if (x->ty && x->ty->kind == TY_NEVER)
 			st->live = 0;
@@ -308,26 +541,31 @@ static void flow(struct af *A, struct node *x, struct state *st, int mode)
 		return;
 	case N_BLOCK: {
 		int mark = A->n;
-		for (uint32_t i = 0; i < x->n && st->live; i++)
+		for (uint32_t i = 0; i < x->n && st->live; i++) {
 			flow(A, x->list[i], st, M_VALUE);
+			if (i + 1 < x->n)
+				discard(A, x->list[i], st);
+		}
 		scope_end(A, st, mark);
 		return;
 	}
 	case N_BINDING:
 		flow(A, x->c, st, M_VALUE);
-		bind(A, x->a, st);
+		bind(A, x->a, st, x->c && by_value(x->c->ty));
 		return;
 	case N_ASSIGN:
 		flow(A, x->b, st, M_VALUE);
-		if (x->op == TOK_EQ && x->a->kind == N_IDENT && x->a->decl) {
-			int i = idx(A, x->a->decl);
-			if (i >= 0) {
+		if (x->op == TOK_EQ && x->a->kind == N_IDENT && x->a->decl &&
+		    idx(A, x->a->decl) >= 0) {
+			for (int i = 0; i < A->n; i++) {
+				if (A->d[i] != x->a->decl)
+					continue;
 				if (st->s[i] == S_OWNED && first(A, i))
 					error_at(x->sp, "assigning to '%s' drops the affine value it holds; "
 						 "consume it first", x->a->name);
 				st->s[i] = S_OWNED;
-				return;
 			}
+			return;
 		}
 		flow(A, x->a, st, M_PLACE);
 		return;
@@ -364,24 +602,31 @@ static void flow(struct af *A, struct node *x, struct state *st, int mode)
 		struct node *cnd = x->a;
 		if (cnd->kind == N_LET_COND) {
 			flow(A, cnd->b, st, M_VALUE);
-			loop_flow(A, x, cnd->a, x->b, st, 1);
+			let_drops(A, cnd, st);
+			loop_flow(A, x, cnd->a, by_value(cnd->b->ty), x->b, st, 1);
 		} else {
 			flow(A, cnd, st, M_VALUE);
-			loop_flow(A, x, NULL, x->b, st, 1);
+			loop_flow(A, x, NULL, 0, x->b, st, 1);
 		}
 		return;
 	}
 	case N_FOR:
 		flow(A, x->b, st, M_PLACE);
-		loop_flow(A, x, x->a, x->c, st, 1);
+		loop_flow(A, x, x->a, 0, x->c, st, 1);
 		return;
 	case N_LOOP:
-		loop_flow(A, x, NULL, x->a, st, 0);
+		loop_flow(A, x, NULL, 0, x->a, st, 0);
 		return;
 	case N_MATCH: case N_SELECT: {
 		int sel = x->kind == N_SELECT;
 		if (!sel)
 			flow(A, x->a, st, M_VALUE);
+		if (sel) {  /* every arm's future is built before it waits */
+			struct state all = *st;
+			for (uint32_t i = 0; i < x->n; i++)
+				flow(A, x->list[i]->b, &all, M_VALUE);
+			suspend(A, x, &all);
+		}
 		struct state out = *st;
 		out.live = 0;
 		for (uint32_t i = 0; i < x->n; i++) {
@@ -390,7 +635,7 @@ static void flow(struct af *A, struct node *x, struct state *st, int mode)
 			int mark = A->n;
 			if (sel)
 				flow(A, arm->b, &in, M_VALUE);
-			bind(A, arm->a, &in);
+			bind(A, arm->a, &in, sel || by_value(x->a->ty));
 			if (!sel)
 				flow(A, arm->b, &in, M_VALUE);
 			body_once(A, arm->c, &in, mark);
@@ -417,15 +662,33 @@ static void flow(struct af *A, struct node *x, struct state *st, int mode)
 	}
 }
 
-void affine_check_fn(struct node *fn)
+static void run(struct node *fn, int quiet,
+		void (*at)(void *, struct node *, struct decl **, int), void *ctx)
 {
 	struct af A;
 	struct state st;
 	memset(&A, 0, sizeof A);
+	A.quiet = quiet;
+	A.at = at;
+	A.ctx = ctx;
 	memset(&st, 0, sizeof st);
 	st.live = 1;
 	for (uint32_t i = 0; i < fn->n; i++)
 		track(&A, fn->list[i]->decl, &st);
 	flow(&A, fn->c, &st, M_VALUE);
+	struct type *ft = fn->decl && fn->decl->ty ? fn->decl->ty : fn->ty;
+	if (ft && ft->kind == TY_FN && ft->a && ft->a->kind == TY_UNIT)
+		discard_tail(&A, fn->c, &st);
 	leak_check(&A, &st, 0, (span){0, 0, 0}, NULL);
+}
+
+void affine_check_fn(struct node *fn)
+{
+	run(fn, 0, NULL, NULL);
+}
+
+void affine_suspensions(struct node *fn,
+			void (*at)(void *ctx, struct node *x, struct decl **d, int n), void *ctx)
+{
+	run(fn, 1, at, ctx);
 }

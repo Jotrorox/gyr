@@ -1,0 +1,3 @@
+--- stderr
+mote: 'size' without --why, --checks or --tasks is not implemented yet: per-function sizes need the AVR backend (task 15)
+--- exit 3

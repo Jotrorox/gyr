@@ -1,0 +1,576 @@
+# IR — the specification of `src/ir.c` and `src/ir_lower.c`
+
+This file is the spec of the intermediate representation (Phase 1, task
+11): the instruction set, how the typed AST is lowered to it, the dump
+that `mote ir` prints, and the verifier's rules. The code follows this
+file; when they disagree, the code is wrong or this file is changed first,
+in the same commit.
+
+The IR sits between the front end (`mote check`: resolver, types, roots,
+comptime, manifest) and the whole-program passes (task 12, docs/passes.md),
+async lowering (task 13, docs/async.md) and the AVR backend (task 15). Lowering runs only on a program
+the front end accepted, and reads only what the front end left on the
+tree: `node->ty`, `decl->ty`, `node->val`/`decl->val` (comptime values),
+`decl->reg` and the register addresses, `p->manifest`.
+
+## 1. Shape
+
+A **program** (`struct ir_program`) is a list of functions and a list of
+statics.
+
+A **function** (`struct ir_func`) is one monomorphised Mote function: a
+name, its Mote result type, its parameters, a table of virtual registers,
+a table of stack slots, and a list of basic blocks. Block 0 is the entry.
+
+- **Registers** `%N` hold scalars. Each register has exactly one Mote type
+  for its whole life, set when it is created. The IR is **not SSA**: a
+  register may be written by several instructions (`copy` writes it), and
+  a loop updates the same register on every iteration, so there are no
+  phis. The backend's allocator computes liveness.
+- **Slots** `$N` are stack memory for aggregates and for scalars whose
+  address is taken. A slot has a Mote type; `addr $N` gives its address.
+- A **block** `bbN` is a list of instructions that ends in exactly one
+  terminator and has none before it.
+
+**Scalars** are the values that live in registers: integers (exact width,
+including the byte-order types such as `u16be`), `bool`, unit quantities
+(`Duration`, `Frequency`, `Voltage`, `Cycles`, as unsigned integers of
+8 bytes of ns, 4 of Hz, 2 of mV and 4 of cycles), references (a slice `&[T]` is a reference: pointer and
+length, one register), and, before task 13, futures and handles (after
+it, a handle is the `u8` index of a task slot and no future remains; in
+memory, as the `Ok` of a spawn's `Result`, a handle is that one byte
+already). A
+`bits(uN) {…}` value is its `uN`: the IR type of a bit-field value is its
+base integer. Unit and `never` have no value and no register.
+
+**Aggregates** are everything else: structs, tuples, arrays, enums,
+`Option`, `Result`, `Atomic<T>`, `Str`, `Busy<f>` (the error of a
+`spawn`'s `Result`: a tuple of `f`'s parameter types whose fields are
+named after the parameters, printed `Busy<f>`; types.h), and the state
+structs of async
+lowering (tuples with a name and explicit field offsets, `blink.state`,
+whose fields may share bytes; printed by their name; docs/async.md §2). They live in memory (slots, statics, or memory a
+reference points at) and are handled by address.
+
+Every value carries its Mote type, and no instruction converts implicitly:
+an 8-bit `add` takes two `u8` and gives a `u8`. There is no integer
+promotion anywhere in the IR; widening is an explicit `cast`.
+
+### Memory spaces
+
+Every instruction that touches memory names its space:
+
+| space | what it is | written in the dump |
+|---|---|---|
+| ram | SRAM: slots, `static`s without `in`, `static … in ram` | `.ram` |
+| flash | program memory: `const`s, `static … in flash`, string literals | `.flash` |
+| eeprom | `static … in eeprom` | `.eeprom` |
+| mapped | `in mapped` memory | `.mapped` |
+| io | hardware registers (`reg` declarations), by data-space address | `.io` |
+
+A reference type names its space (`&flash [u8]`). Inside the IR every
+reference register has a concrete space: a parameter written `&T` (no
+space) is space-generic in Mote, and lowering instantiates the function
+per space of its arguments (§5), so a load through it is `load.flash` in
+one instance and `load.ram` in the other. A reference with no space that
+is read out of memory (a struct field of type `&T`, a slot holding a
+reference) is a ram reference; storing a non-ram reference into such a
+location is reported (§8), so a ram load is never emitted for flash.
+
+## 2. Instructions
+
+Operands are registers (`%3`) or immediates (`5`, `true`). An immediate
+takes the type of the operation it appears in. The table gives each
+opcode, its dump form, and what the verifier requires (§6).
+
+### Values and arithmetic
+
+| opcode | dump | meaning |
+|---|---|---|
+| `copy` | `%d: T = copy x` | `%d ← x`; the only way to write a register a second time |
+| `add` `sub` `mul` | `%d: T = add a, b` | two's-complement, wrapping, in exactly `T` (an integer, or a unit quantity for `add`/`sub`) |
+| `div` `rem` | `%d: T = div a, b` | signed or unsigned by `T`; a zero divisor is excluded by a `check_div` before it |
+| `and` `or` `xor` | `%d: T = and a, b` | bitwise, `T` an integer |
+| `shl` `shr` | `%d: T = shl a, n` | `n` is any integer type; `shr` is arithmetic for signed `T` |
+| `neg` | `%d: T = neg a` | two's-complement negation |
+| `not` | `%d: T = not a` | bitwise for integers, logical for `bool` |
+| `eq` `ne` `lt` `le` `gt` `ge` | `%d: bool = lt a, b` | operands of one type; ordering is signed or unsigned by that type |
+| `cast` | `%d: U = cast a` | integer to integer (truncates, zero- or sign-extends, swaps byte order), `bool` to integer |
+| `ovf_add` `ovf_sub` `ovf_mul` | `%d: bool = ovf_add a, b` | true when `a op b` does not fit the operands' type (for `+?` and friends) |
+
+### Memory
+
+| opcode | dump | meaning |
+|---|---|---|
+| `addr` | `%d: &mut ram T = addr $s` | address of slot `$s` |
+| `global` | `%d: &S T = global @name` | address of a static |
+| `field` | `%d: &S F = field p, k` | address of field `k` of the struct or tuple `p` points at |
+| `elem` | `%d: &S T = elem p, i` | address of element `i` (`usize`) of the array or slice `p` points at; bounds are checked before, by `check_lt` |
+| `payload` | `%d: &S F = payload p, V.k` | address of payload field `k` of variant `V` of the enum, `Option` or `Result` at `p` |
+| `load` | `%d: T = load.S p` | reads a scalar `T` through `p: &S T`; with an immediate address, reads a hardware register (`load.io PORTB@0x38`) |
+| `store` | `store.S p, v` | writes a scalar; `p` may be an immediate register address in `io` |
+| `memcpy` | `memcpy.S dst, src : T` | copies a whole aggregate `T` from `src` (space `S`) to `dst` (ram) |
+| `fill` | `fill dst, v : [T; N]` | writes `v` into every element of a fixed array (`[v; N]`) |
+| `len` | `%d: usize = len p` | the length of the slice `p`, or of the `[T; ..N]` `p` points at (its prefix) |
+| `set_len` | `set_len p, n` | sets the length of the `[T; ..N]` at `p` (`push`, `pop`, `clear`, literals) |
+| `mkslice` | `%d: &S [T] = mkslice p, lo, hi` | the slice of elements `lo..hi` of the array or slice at `p`; bounds are checked before |
+| `get_tag` | `%d: uN = get_tag.S p` | the stored tag of the enum, `Option` or `Result` at `p` (enums: the variant's declared value; `Option`: 0 `None`, 1 `Some`; `Result`: 0 `Ok`, 1 `Err`) |
+| `set_tag` | `set_tag p, k` | stores tag `k` at `p` (ram) |
+
+Layouts (field offsets, tag size, payload offset, the `[T; ..N]` prefix,
+the null niche of `Option<&T>`) are not spelt out in the IR: the backend
+takes them from `type_layout`, `type_fields` and `type_variant`, which the
+type checker already computed. The IR names fields and variants.
+
+### Calls
+
+Every call carries its **destination**. A call whose result is a scalar
+writes a register (`-> %d`); a call whose result is an aggregate writes
+its result **in place** into memory the caller names (`-> [%p]`, the
+callee's hidden first parameter `sret`); a call returning unit or `never`
+has none. In-place construction is an IR rule, not an optimisation:
+`let p = make()` passes the address of `p`'s own slot, `return make()`
+passes the function's own `sret`, a struct literal's field initialised by
+a call passes the field's address, and an array returned from a call
+writes its elements straight into the destination. Only an assignment to
+a place that the call's arguments also mention goes through a temporary.
+
+| opcode | dump | meaning |
+|---|---|---|
+| `call` | `%d: T = call @f(a, b)` / `call @f(a) -> [%p]` | direct call of an IR function |
+| `intrinsic` | `%d: T = intrinsic NAME(a, …)` | a built-in the backend expands (§4) |
+
+Arguments: a scalar parameter takes a register or immediate of exactly its
+type; an aggregate parameter is passed **by address** (`&mut ram T`) of a
+copy the caller owns (`byval` in the function header), so a callee may
+write its `var` parameter without touching the caller's variable.
+
+### Checks and traps
+
+A check is one instruction that traps when its condition fails. It keeps
+the span of the expression that needs it, so task 12 can delete the ones it
+proves unnecessary and report the ones that remain (`mote size --checks`),
+and the backend turns each remaining one into a conditional branch to the
+shared trap label.
+
+| opcode | dump | traps when |
+|---|---|---|
+| `check_add` `check_sub` `check_mul` | `check_add a, b : T @L:C` | `a op b` does not fit `T` |
+| `check_div` | `check_div a, b : T @L:C` | `b` is 0, or `T` is signed and `a / b` is `MIN / -1` |
+| `check_neg` | `check_neg a : T @L:C` | `T` is signed and `a` is `MIN` |
+| `check_shift` | `check_shift n : T @L:C` | the shift amount `n` is not below the width of `T` |
+| `check_lt` | `check_lt i, n @L:C` | not `i < n` (`usize`): an index against a length |
+| `check_le` | `check_le a, b @L:C` | not `a <= b` (`usize`): slice bounds |
+| `trap` | `trap REASON @L:C` | always (a terminator) |
+
+Trap reasons (`enum ir_trap`): `overflow`, `div_zero`, `shift`, `bounds`,
+`unreachable`, and from async lowering `cancelled` (an `await` of a
+handle whose task was cancelled; docs/async.md §6). A `spawn` that finds
+no free slot does not trap: it returns `Err(Busy)`. Checks carry the reason they trap with: `overflow` for
+add/sub/mul/neg, `div_zero` for div (whose signed `MIN / -1` case is an
+overflow, reported under the same check), `shift`, `bounds` for
+`check_lt`/`check_le`. `trap unreachable` ends the block after a call of a
+`-> never` function.
+
+Which operations get a check:
+
+- `+ - *` (and `+= -= *=`) on integers: `check_add`/`check_sub`/
+  `check_mul`, then the wrapping op. `+% -% *%` get none. `+? -? *?` get
+  none: they branch on `ovf_*` and build `Some`/`None`.
+- `/ %`: `check_div`. Unary `-` on a signed integer: `check_neg`.
+- `<< >>` with an amount that is not an immediate below the width:
+  `check_shift`.
+- indexing `a[i]`: `check_lt i, len`; slicing `a[lo..hi]`: `check_le lo,
+  hi` and `check_le hi, len` (a missing bound is 0 or the length).
+- `as` never traps: narrowing truncates (the concept documents it), and
+  `.try_into()` gives an `Option`.
+- `push` on a full `[T; ..N]` does not trap: it returns `None`.
+- A `for` loop's own indexing gets no check: the loop compares the index
+  with the length before every element.
+
+Unit-quantity `+`/`-` (Duration, …) are checked like integers of their
+representation.
+
+An operation that cannot trap gets no check: `/` and `%` by a non-zero
+immediate (not `-1` for a signed type), a shift by an immediate below the
+width, an index that is an immediate below a fixed length, and an
+operation on two immediates, which lowering folds to its value when the
+value fits (otherwise the check stays, with immediate operands). Every
+other check is left for task 12 to prove away.
+
+### Registers (hardware)
+
+| opcode | dump | meaning |
+|---|---|---|
+| `load.io` | `%d: u8 = load.io PORTB@0x38` | read a whole register |
+| `store.io` | `store.io PORTB@0x38, v` | write a whole register |
+| `field_rmw` | `field_rmw.io PORTB@0x38, v, mask 0x01, shift 0, width 1, keep 0x3e` | write field bits `mask` (`width` bits at `shift`) with `v`, keeping the register bits in `keep` |
+
+A register's address comes from its declaration (`reg NAME @addr`), as
+the comptime interpreter evaluated it; with a device, it is the address
+`p->manifest` lists. Field reads are explicit: `load.io`, `shr`, `and`.
+
+`field_rmw` is the instruction for `R.f = v`. `keep` is the set of the
+register's other bits that are `rw`: the backend reads the register, keeps
+`keep`, merges `(v << shift) & mask` and writes. Every bit not in `keep`
+and not in `mask` is written as 0, so a `w1c` flag or a `w1t` toggle is
+never written back with the value read (docs/manifest.md §8). When `keep`
+is 0 the write needs no read: `TIFR.tov0 = 1` is a plain write of
+`0x02`. Whether a one-bit `field_rmw` becomes `sbi`/`cbi` is the
+backend's decision from the manifest (`struct mf_reg.bit`); the IR only
+carries the address. A compound assignment to a field (`PORTB.pb1 ^= 1`)
+is a field read, the operation, and a `field_rmw`; to a whole register
+(`PORTB |= 0x04`) a `load.io`, the operation and a `store.io`. The type
+checker has already refused these on `w1c`/`w1t` bits.
+
+### Interrupts
+
+| opcode | dump | meaning |
+|---|---|---|
+| `isr_enter` | `isr_enter` | first instruction of an `#[isr]` function |
+| `isr_exit` | `isr_exit` | the terminator that leaves an `#[isr]` function (`reti`); `ret` is not used in one |
+
+### Async (pre-lowering form, removed by task 13)
+
+Async functions are lowered like any other function, with their flag set,
+and these instructions mark what task 13 (docs/async.md) turns into state
+machines. None of them survives task 13 (§6, rule 5); the backend never
+sees them.
+
+| opcode | dump | meaning |
+|---|---|---|
+| `future` | `%f: Future<T> = future @f(a, …)` | calling an `async fn`: makes its future (its state, once task 13 sizes it) without running it |
+| `await_point` | `await_point #k %f -> bbN` | **terminator**: suspend until `%f` (a future or handle) is ready, then continue at `bbN`. `k` numbers the await points of a function from 0 |
+| `await_take` | `%v: T = await_take %f` / `await_take %f -> [%p]` | the result of a ready future or handle |
+| `select` | `select %f0 -> bbA, %f1 -> bbB` | **terminator**: suspend until one of the futures is ready, continue at its block |
+| `spawn` | `spawn @f(a, …) site N -> [%r]` / `%h: Handle<T> = spawn @f(a, …) site N wait` | start a task; `N` numbers spawn sites in the program. The plain form writes the spawn's `Result<Handle<T>, Busy<f>>` in place at `%r` (the aggregate rule, like an `sret` call): task 13 fills it, `Ok` with the handle or `Err` with the arguments (docs/async.md §6). `wait` is `await spawn`: it waits for a free slot, never fails, and gives the handle |
+| `cancel` | `cancel %h` | cancel a task (`h.cancel()`) or drop a future (the arm of a `select` that lost) |
+| `intrinsic wait` | `%f: Future<()> = intrinsic wait(p)` | the future of `flag.wait()` on the `Atomic<bool>` at `p`: ready when the flag is true, which it then clears (docs/async.md §9) |
+
+`await e` lowers to the operand's future, `await_point`, and in the
+resume block `await_take`. `select` evaluates each arm's future, then
+`select`; each arm's block starts with `await_take` of its own future and
+`cancel` of every other arm's future (not of a handle), then binds the
+arm's pattern. `.block()` outside async code is the intrinsic `block`;
+the intrinsics `block` and `wait` are async instructions too, for rule 5.
+
+What task 13 relies on: every local of an async function is a register or
+a slot with its Mote type (registers are named after their local in the
+header, §7), so the set live across an `await_point` is computable, and
+`type_is_affine()` on a local's type says whether cancel glue must close
+it.
+
+### Terminators
+
+| opcode | dump |
+|---|---|
+| `br` | `br bbN` |
+| `cbr` | `cbr c, bbT, bbF` (`c: bool`) |
+| `ret` | `ret` / `ret v` |
+| `trap` | `trap REASON` |
+| `isr_exit` | `isr_exit` |
+| `await_point` | `await_point #k f -> bbN` |
+| `select` | `select f0 -> bbA, f1 -> bbB, …` |
+
+## 3. Statics and constants
+
+Each `static` is an IR static (`@name`, module-qualified outside the root
+module) with its type, space, mutability and its initial value as a
+comptime value (`struct cval`, printed as Mote source). The initial value
+of a static is folded here, not by the comptime interpreter (which leaves
+statics alone, docs/comptime.md): literals, constants (their comptime
+value), `comptime e`, arrays, `[v; N]`, struct and tuple literals,
+variants, `Some`/`None`/`Ok`/`Err`, `Atomic.new(v)`, strings, and
+`undefined` (no value: the static is zero-filled). Anything else is
+reported (§8).
+
+A `const` is never re-evaluated: a scalar constant becomes an immediate
+where it is used; an aggregate one (an array, a struct) becomes a flash
+static named after the constant, emitted once on first use. A string
+literal becomes an anonymous flash static `@str.N`. A `comptime e` in a
+body uses `node->val` the same way (an aggregate one is `@comptime.N`).
+
+## 4. Built-ins
+
+What the type checker accepts on built-in types lowers as follows.
+
+| construct | lowers to |
+|---|---|
+| `a.len()`, `a.len`, `a.is_empty()` | `len` (an immediate for `[T; N]`) |
+| `a.push(v)` on `[T; ..N]` | `len`, compare with `N`, `elem`, store, `set_len`; the `Option<()>` result |
+| `a.pop()`, `a.clear()` | `len`, `set_len`, the element into an `Option` |
+| `o.is_some()`, `is_none`, `r.is_ok()`, `is_err` | `get_tag`, `eq` |
+| `o.unwrap_or(v)`, `r.unwrap_or(v)`, `o.ok_or(e)`, `r.ok()`, `r.err()` | `get_tag` and a branch |
+| `x.try_into()` | `intrinsic fits.U(x)`, a branch, `cast` into `Some` |
+| `r.or_else { e => body }` | `get_tag` and a branch: `Some` of the `Ok` payload, or `e` bound to a copy of the `Err` payload, the block, and `None`; nothing is built when the value is dropped |
+| `b.name` on a `Busy<f>` | `field` of the parameter's index |
+| `500.ms()`, `3.3.v()`, … on literals | an immediate in the unit's base (ns, Hz, mV, cycles) |
+| `x.ms()`, … on an integer value | `intrinsic unit.ms(x)` |
+| `Atomic.new(v)` in a static's initialiser | the inner value (an `Atomic<T>` has `T`'s layout) |
+| `a.load()`, `store`, `add`, `sub` on `Atomic<T>` | `intrinsic atomic_load(p)`, `atomic_store(p, v)`, `atomic_add`, `atomic_sub` |
+| `a.as_str()`, a string as `Str` | `mkslice`, then `intrinsic as_str(s)` |
+| `f.block()` | `intrinsic block(f)` |
+| `flag.wait()` on `Atomic<bool>` | `intrinsic wait(p)`, a `Future<()>` |
+| `h.cancel()` | `cancel` |
+| `x.leak()` | nothing (the value is consumed without being closed) |
+
+Some values need a word on how they are held:
+
+- An index or slice bound of any integer type (the checker accepts any)
+  is converted to `usize` with `cast` before its check: a negative signed
+  index becomes a huge one and fails `check_lt`.
+- An untyped integer (`let k = 3 * 4`) is folded to an immediate. A `for`
+  over a range whose bounds are untyped counts in a `usize` register; where
+  the counter is used as another integer type it is converted with `cast`.
+- A scalar local declared `= undefined` (or with no value) starts as 0, so
+  every path defines its register; tracking reads of undefined memory is
+  not Phase 1 work.
+- A `let` whose pattern is a tuple and whose value is a tuple literal binds
+  element by element, without building the tuple.
+- A `[T]` local initialised by a literal is a `[T; N]` of the literal's
+  length.
+
+Function values and trailing blocks are compile-time entities (the
+concept: "a higher-order function compiles to exactly the loop it looks
+like; no closure objects or function pointers"). A function with a
+parameter of `fn` type is never a function of its own in the IR: each of
+its calls is expanded **inline** in the caller, with each `fn` parameter
+bound to what the call passes — a named function (so `f(x)` in the body is
+a direct `call` of it) or the trailing block (so `f(x)` expands the
+block's body in place, with the block's parameters bound to the
+arguments). A `return` inside an expanded function goes to the end of its
+expansion; a `return` inside a trailing block leaves the function that
+contains the block, as the concept says. Expansion nests at most
+`IR_MAX_INLINE` (8) deep, which also bounds how far lowering recurses
+beyond the AST. A local of `fn` type bound to a named function is the
+same compile-time binding.
+
+## 5. Monomorphisation: what lowering does and what task 12 owns
+
+A function is identified by its declaration, its type arguments, and the
+space of each of its space-generic reference parameters (a parameter whose
+type is `&T`/`&mut T` with no space). Each distinct combination is one
+`struct ir_func`, named `name<T, U>` for type arguments and `name[flash]`
+(one space per space-generic parameter, in order) when any of those is not
+ram. The all-ram instance of a function without type arguments has the
+plain name. Outside the root module a name is qualified by its module
+(`crc16.compute`).
+
+`ir_lower()` lowers every non-generic function with a body in every loaded
+module, then every instance that a lowered call reaches, until none is
+pending; this is `mote ir --after lower`. Type arguments of a call are
+recomputed from the call's typed arguments and result (the checker's
+unification, repeated). `ir_lower_fn(prog, decl, targs, n)` lowers one
+instance, with everything it reaches, and returns it.
+
+The whole-program passes (task 12, docs/passes.md) lower **on demand**
+instead: `ir_lower_start()` makes an empty program, `ir_lower_entry()`
+makes an entry point's signature, and `ir_lower_body()` lowers one
+function's body, whose calls make their callees' signatures and nothing
+more. `pass_reach` lowers the plain functions the entry points reach,
+`pass_mono` the instances (it owns monomorphisation: instantiating what is
+reached, then merging identical instances by redirecting callee pointers
+and recording each survivor's `merged` list). Functions that are not
+lowered at all: generic functions themselves, type functions (`-> type`),
+functions with a `fn` parameter (always expanded inline), and trait
+methods (Phase 1 has no implementations).
+
+## 6. The verifier
+
+`ir_verify(prog, f, msg, n)` checks one function (or, with `f == NULL`,
+every function) and returns 0, or -1 with a message that names the
+function, the block, and the instruction as the dump prints it:
+
+```
+ir: fn pick, bb2, instruction 1 '%5: u8 = add %3, 1': register %3 may be used before it is defined
+```
+
+It runs after every stage in builds with `MOTE_DEBUG` (`DEBUG=1`), and in
+any build with `mote ir --verify`. A failure is a compiler bug: the driver
+prints the message and aborts. With `f == NULL` it checks every function
+whose body is lowered; a function reached but not instantiated yet (after
+`pass_reach`) has only its signature, which calls are checked against.
+The rules:
+
+1. **Blocks.** Every block has at least one instruction, ends in exactly
+   one terminator, and has no terminator before it. Every successor is a
+   block of the function.
+2. **Definitions.** Every register is defined on every path from the entry
+   before each use: a forward must-dataflow over the CFG (iterative
+   worklist, no recursion), where the entry defines the parameters.
+   Blocks unreachable from the entry are not checked (lowering removes
+   them anyway). An instruction with a destination defines it.
+3. **Types.** Registers have types; operands must agree with the opcode:
+   binary arithmetic takes two operands of the result's type (an integer,
+   or a unit quantity for `add`/`sub`); comparisons take two operands of
+   one type and give `bool`; `cast` goes between integers (or from
+   `bool`); `cbr`'s condition is `bool`; checks take integers (`usize` for
+   `check_lt`/`check_le`); `load`/`store` take a reference whose space is
+   the instruction's space and whose target is the value's type (or an
+   immediate address in `io`); `store` never writes flash or eeprom;
+   `memcpy`'s destination is a ram reference and both sides point at its
+   type; `field`, `elem`, `payload`, `get_tag`, `len` and `mkslice` take a
+   reference to the right kind of aggregate and give the right
+   reference type; `call` passes one argument per parameter, each of the
+   parameter's type, and its destination matches the callee's result
+   (a register of the result type, an `sret` address, or none); `ret`
+   returns the function's result type (nothing for unit, `never` or an
+   `sret` function); `future` and `spawn … wait` call an async function
+   and give a `Future<T>`/`Handle<T>` of its result; a plain `spawn` has
+   no register destination and writes through a ram reference to
+   `Result<Handle<T>, Busy<f>>`, where `T` is the callee's result and
+   `Busy<f>` has one field per parameter of the callee, of the type it
+   takes (an aggregate passed `byval`: the type it points at);
+   `await_take` reads a future or handle of its result type. One relaxation: a `call` of a function that
+   absorbed merged instances (`ir_func.merged`, docs/passes.md §3) may
+   pass arguments, and receive a result or an `sret` destination, whose
+   types only have the same **representation** as the callee's
+   (`ir_same_rep`: integers of one width and byte order whatever their
+   sign, references of one space to targets of the same representation,
+   arrays of one mode and length, structs and tuples of one layout with
+   fields of the same representation, `Option`/`Result` of one size over
+   payloads of the same representation), since the caller still uses the
+   types of the instance that was merged away.
+4. **Placement.** `isr_enter` only as the first instruction of an `#[isr]`
+   function's entry; `isr_exit` only in one, and `ret` never in one;
+   `await_point` and `select` only in async functions.
+5. **After async lowering** (`ir_program.async_lowered`, set by stage
+   `async`): no async instruction (`future`, `await_point`, `await_take`,
+   `spawn`, `cancel`, `select`, the intrinsics `block` and `wait`), no
+   register of type `Future<T>` or `Handle<T>`, and no function flagged
+   async. (The pass makes every `Handle<T>` in a type, in a register, a
+   slot or an instruction, the `u8` slot index: `Result<u8, Busy<f>>`.)
+
+Task 12 and task 13 call the verifier after each of their passes (the
+driver does, per stage); `wait` takes a reference to an `Atomic<bool>`
+and gives a `Future<()>`.
+
+## 7. The dump
+
+`mote ir FILE… [--target NAME] [--std DIR] [--after STAGE] [--verify] [-v]`
+runs the front end exactly as `mote check` does, then lowers and runs the
+whole-program passes. `--after` names the stage whose output is printed:
+`lower` (task 11's eager lowering of everything), `reach`, `mono`,
+`mconst`, `checks`, `checkfree` (docs/passes.md) or `async`
+(docs/async.md); the default is the last. The dump:
+
+```
+static @count: Atomic<u8> in ram = 0
+
+fn tick() isr(TIMER0_OVF) {
+  var %0 t: u8
+bb0:
+  isr_enter
+  …
+  isr_exit
+}
+```
+
+- statics first, in the order they were created: `static [var] @name: T
+  in SPACE [= value]`;
+- then functions in lowering order. The header is `fn name(params) -> T`
+  followed by flags (`async`, `isr(VECTOR)`, `main`, `checkfree`,
+  `pool(N)`); a parameter is `%N name: T`, with `byval` for an aggregate
+  passed by address and `sret` for the result's destination;
+- the body lists named registers (`var %N name: T`) and slots (`slot $N
+  name: T`), then the blocks. A block is `bbN:` and its instructions,
+  indented by two spaces;
+- an instruction with a result prints `%N: T = …`; checks and traps end
+  with `@line:col` of their span;
+- after the passes: the table of bound vectors first (`vector 5
+  TIMER0_OVF -> @tick`), a reached function not instantiated yet with
+  the body `// pending: instantiated by pass mono`, and a comment line
+  `// merged: sum<i8>` above a function that absorbed merged instances
+  (docs/passes.md §8);
+- after async lowering, between the vectors and the statics: the task
+  table, one line per task (`task 1 blink: 1 slot from 1 in
+  @blink.slots, poll @blink.poll, cancel @blink.cancel`, and `, main`
+  for async main), then each state struct with its size and its fields
+  at their offsets (`state blink.state: 3 bytes {` … `  1 led: Output`
+  … `}`), a field that overlaps earlier ones followed by
+  `(shares bytes with …)`, then a blank line;
+- an immediate operand of `ret` in a function returning `bool` prints as
+  `true`/`false`.
+
+## 8. Not supported by the Phase 1 IR
+
+Each of these is reported at the expression with `… is not supported by
+the Phase 1 IR` (and lowering of that function stops); the front end
+accepts them, but Phase 1 has no code for them:
+
+- anything the type checker could not type yet (`TY_ERROR`): `Pool` and
+  other std collections, iteration helpers, methods on a generic
+  receiver, associated functions other than `Atomic.new`, `io.*` outside
+  comptime, `impl Trait` parameters, trait methods;
+- floating-point values (`f32`, `f64`);
+- grow-only and growable arrays (`[T; >..]`, `[T; >..<]`: data stacks),
+  `varint`, and frozen arrays (`[T]`) by value outside a static;
+- relative links (`&<u8 in pool> T`);
+- calls of functions without a body (`extern "C"` is Phase 2);
+- `program`, `shader` and `core` blocks (parsed as opaque; Phase 1 has no
+  `core` entry points);
+- a function value that is not a compile-time binding (stored in a
+  struct or static, returned, or a local bound to anything but a named
+  function), and expansion deeper than `IR_MAX_INLINE`;
+- `comptime e` inside a generic function (evaluated per instance, which
+  the comptime interpreter does not do);
+- a generic function whose type arguments cannot be recomputed from the
+  call;
+- functions with comptime (`T: type`) parameters;
+- integers without a width where a value is needed (`let a = [1, 2]`):
+  give the binding a type;
+- `==`/`!=` on aggregates other than fieldless enums;
+- storing a reference whose space is not ram into a location whose type
+  names no space, or returning one through a result type that names no
+  space when the instance cannot tell its space;
+- a range used as a value other than in `for`, indexing or a pattern;
+- one value that is a reference to different spaces on different paths
+  (an `if` choosing between a ram and a flash reference);
+- `Atomic.new` outside a static's initialiser;
+- a unit quantity whose value does not fit its type's layout (Frequency
+  is 4 bytes of Hz, Voltage 2 bytes of mV, Cycles 4 bytes; a Duration is
+  8 bytes of ns and holds any value comptime makes);
+- a static initialiser that is not a constant expression (§3).
+
+`return e from f`, variable-mode enums and `extern` functions are already
+refused by the front end.
+
+## 9. What the passes add to the program
+
+Task 12 (docs/passes.md) records on the structures:
+
+- `ir_program.entries`, `library`: the entry points and whether the root
+  module has no `main` (library mode); `vectors`: each bound vector with
+  its number and handler; `checks`: the checks that remain, with their
+  function, reason, span and text; `log`: where `-v` reports go;
+- `ir_func.size`: the size estimate of an instance (IR instructions until
+  the backend counts bytes); `merged`: the names of the instances merged
+  into it; `mark`: scratch for whichever pass is running;
+- `ir_static.id`: the static's creation order, which keeps the order of
+  the dump when a pass drops statics and a later lowering refers to one
+  again.
+
+Task 13 (docs/async.md) records:
+
+- `ir_slot.decl`: the local or parameter declaration a slot holds (set
+  by lowering for every local bound to a slot), which is how the affine
+  values the type checker finds owned at an await are found in the IR;
+- `ir_program.async_lowered` (rule 5), `states`: each machine's state
+  struct field by field (`struct ir_state`: name, type, size, fields
+  with kind and offset, poll and cancel functions), and `tasks`: the task
+  table (`struct ir_task`: the machine, its slot count, the global index
+  of its first slot, the static that holds the slots, and whether it is
+  async main).
+
+## 10. Limits
+
+| limit | value | where |
+|---|---|---|
+| `IR_MAX_INLINE` | 8 | nested expansions of functions with `fn` parameters |
+| `IR_MAX_ARGS` | 64 | arguments of one call |
+| `IR_MAX_FUNCS` | 4096 | functions (instances) in a program |
+| `IR_MAX_REGS` | 65536 | registers in one function |
+| `IR_MAX_BLOCKS` | 65536 | blocks in one function |
+
+Hitting a limit is an error naming it. Tables below a limit grow by
+doubling in the IR program's arena.

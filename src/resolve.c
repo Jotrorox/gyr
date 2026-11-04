@@ -82,6 +82,24 @@ static struct decl *declare_local(struct resolver *r, enum decl_kind k, const ch
 	return d;
 }
 
+/* A block written without parameters, { it > 0 }, takes its one
+ * parameter as `it`: the resolver gives it an IDENT flagged implicit,
+ * which the type checker drops again when the block's function type
+ * takes no parameter or several. */
+static void implicit_it(struct resolver *r, struct node *tb)
+{
+	struct node *it = arena_alloc(&r->p->a, sizeof *it);
+	memset(it, 0, sizeof *it);
+	it->kind = N_IDENT;
+	it->flags = NF_IMPLICIT;
+	it->name = intern_cstr(&r->p->names, "it");
+	it->sp = (span){tb->sp.file, tb->sp.start, tb->sp.start + 1};
+	it->nsp = it->sp;
+	tb->list = arena_alloc(&r->p->a, sizeof *tb->list);
+	tb->list[0] = it;
+	tb->n = 1;
+}
+
 /* ---- names --------------------------------------------------------------- */
 
 static void ident(struct resolver *r, struct node *x)
@@ -257,6 +275,8 @@ static void expr(struct resolver *r, struct node *x)
 		}
 		break;
 	case N_TRAILING:  /* { a, b => body } */
+		if (x->n == 0)
+			implicit_it(r, x);
 		for (uint32_t i = 0; i < x->n; i++)
 			x->list[i]->decl = declare_local(r, DK_PARAM, x->list[i]->name,
 							 x->list[i]->sp, x->list[i], mark);

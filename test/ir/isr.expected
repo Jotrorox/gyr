@@ -1,0 +1,68 @@
+static @ticks: Atomic<u16> in ram = 0
+static var @seen: u8 in ram = 0
+
+fn tick() isr(TIMER0_OVF) {
+bb0:
+  isr_enter
+  field_rmw.io TIFR@0x58, 1, mask 0x02, shift 1, width 1, keep 0x00
+  %0: &mut ram Atomic<u16> = global @ticks
+  intrinsic atomic_add(%0, 1)
+  %1: &mut ram u8 = global @seen
+  %2: u8 = load.ram %1
+  %3: bool = gt %2, 9
+  cbr %3, bb1, bb2
+bb1:
+  isr_exit
+bb2:
+  %4: &mut ram u8 = global @seen
+  %5: u8 = load.ram %4
+  check_add %5, 1 : u8 @15:5
+  %6: u8 = add %5, 1
+  store.ram %4, %6
+  isr_exit
+}
+
+fn changed() isr(PCINT0) {
+bb0:
+  isr_enter
+  %0: u8 = load.io PORTB@0x38
+  %1: u8 = shr %0, 4
+  %2: u8 = and %1, 1
+  %3: u8 = xor %2, 1
+  field_rmw.io PORTB@0x38, %3, mask 0x10, shift 4, width 1, keep 0x2f
+  isr_exit
+}
+
+fn now() -> u16 {
+bb0:
+  %0: &mut ram Atomic<u16> = global @ticks
+  %1: u16 = intrinsic atomic_load(%0)
+  ret %1
+}
+
+fn reset() {
+bb0:
+  %0: &mut ram Atomic<u16> = global @ticks
+  intrinsic atomic_store(%0, 0)
+  ret
+}
+
+fn back() {
+bb0:
+  %0: &mut ram Atomic<u16> = global @ticks
+  intrinsic atomic_sub(%0, 1)
+  ret
+}
+
+fn main() -> never main {
+bb0:
+  br bb1
+bb1:
+  %0: u16 = call @now()
+  %1: bool = gt %0, 1000
+  cbr %1, bb2, bb1
+bb2:
+  call @reset()
+  br bb1
+}
+--- exit 0

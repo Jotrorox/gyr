@@ -1,0 +1,60 @@
+fn main() -> never main {
+  var %8 x: u8
+  var %10 y: i8
+  slot $0 a: [u8; 3]
+  slot $1 b: [i8; 3]
+bb0:
+  %0: &mut ram [u8; 3] = addr $0
+  %1: &mut ram u8 = elem %0, 0
+  store.ram %1, 1
+  %2: &mut ram u8 = elem %0, 1
+  store.ram %2, 2
+  %3: &mut ram u8 = elem %0, 2
+  store.ram %3, 3
+  %4: &mut ram [i8; 3] = addr $1
+  %5: &mut ram i8 = elem %4, 0
+  store.ram %5, 1
+  %6: &mut ram i8 = elem %4, 1
+  store.ram %6, -2
+  %7: &mut ram i8 = elem %4, 2
+  store.ram %7, 3
+  %9: &mut ram [u8] = mkslice %0, 0, 3
+  %8: u8 = call @sum<u8>(%9)
+  %11: &mut ram [i8] = mkslice %4, 0, 3
+  %10: i8 = call @sum<u8>(%11)
+  br bb1
+bb1:
+  br bb1
+}
+
+// merged: sum<i8>
+fn sum<u8>(%0 xs: &ram [u8]) -> u8 {
+  var %1 s: u8
+  var %6 x: u8
+bb0:
+  %1: u8 = copy 0
+  %2: usize = len %0
+  %3: usize = copy 0
+  br bb1
+bb1:
+  %4: bool = lt %3, %2
+  cbr %4, bb2, bb3
+bb2:
+  %5: &ram u8 = elem %0, %3
+  %7: u8 = load.ram %5
+  %6: u8 = copy %7
+  %8: u8 = add %1, %6
+  %1: u8 = copy %8
+  %3: usize = add %3, 1
+  br bb1
+bb3:
+  ret %1
+}
+--- stderr
+reach: entry points: main
+reach: kept 3 functions (2 instances pending) and 0 statics
+mono: instantiated sum<u8>, sum<i8>
+mono: merged sum<i8> into sum<u8>
+mono: 1 instance kept, 1 merged
+mono: sizes (IR instructions): sum<u8> 14
+--- exit 0

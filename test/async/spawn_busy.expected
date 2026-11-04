@@ -1,0 +1,171 @@
+task 0 main: 1 slot from 0 in @main.slots, poll @main.poll, main
+task 1 client: 2 slots from 1 in @client.slots, poll @client.poll
+state main.state: 1 byte {
+  0 tag: u8
+}
+state client.state: 3 bytes {
+  0 tag: u8
+  1 sock: Sock
+  2 id: u8
+}
+
+static @GO: Atomic<bool> in ram = false
+static @ID: Atomic<u8> in ram = 3
+static @COUNT: Atomic<u8> in ram = 0
+static var @main.slots: [main.state; 1] in ram
+static var @client.slots: [client.state; 2] in ram
+
+fn main.poll(%0 s: &mut ram main.state) -> bool {
+  slot $0 sock: Sock
+  slot $1 _: Sock
+  slot $2 _: Result<u8, Busy<client>>
+  slot $3 it: Busy<client>
+  slot $4 _: Sock
+bb0:
+  %13: &mut ram u8 = field %0, tag
+  %14: u8 = load.ram %13
+  %15: bool = eq %14, 1
+  cbr %15, bb2, bb1
+bb1:
+  %16: bool = eq %14, 2
+  cbr %16, bb2, bb13
+bb2:
+  %38: &mut ram Atomic<bool> = global @GO
+  %39: bool = intrinsic atomic_load(%38)
+  cbr %39, bb3, bb12
+bb3:
+  intrinsic atomic_store(%38, 0)
+  %2: &mut ram Sock = addr $0
+  call @accept() -> [%2]
+  %3: &mut ram Sock = addr $1
+  memcpy.ram %3, %2 : Sock
+  %4: &mut ram Atomic<u8> = global @ID
+  %5: u8 = intrinsic atomic_load(%4)
+  %6: &mut ram Result<u8, Busy<client>> = addr $2
+  %17: u8 = copy 0
+  br bb4
+bb4:
+  %18: bool = lt %17, 2
+  cbr %18, bb5, bb9
+bb5:
+  %19: &mut ram [client.state; 2] = global @client.slots
+  %20: usize = cast %17
+  %21: &mut ram client.state = elem %19, %20
+  %22: &mut ram u8 = field %21, tag
+  %23: u8 = load.ram %22
+  %24: u8 = and %23, 127
+  %25: bool = eq %24, 0
+  cbr %25, bb7, bb6
+bb6:
+  %26: bool = eq %24, 127
+  cbr %26, bb7, bb8
+bb7:
+  %28: &mut ram [client.state; 2] = global @client.slots
+  %29: usize = cast %17
+  %30: &mut ram client.state = elem %28, %29
+  %31: &mut ram Sock = field %30, sock
+  memcpy.ram %31, %3 : Sock
+  %32: &mut ram u8 = field %30, id
+  store.ram %32, %5
+  %33: &mut ram u8 = field %30, tag
+  store.ram %33, 1
+  set_tag %6, 0
+  %34: &mut ram u8 = payload %6, Ok.0
+  store.ram %34, %17
+  br bb10
+bb8:
+  %27: u8 = add %17, 1
+  %17: u8 = copy %27
+  br bb4
+bb9:
+  set_tag %6, 1
+  %35: &mut ram Busy<client> = payload %6, Err.0
+  %36: &mut ram Sock = field %35, sock
+  memcpy.ram %36, %3 : Sock
+  %37: &mut ram u8 = field %35, id
+  store.ram %37, %5
+  br bb10
+bb10:
+  %7: u8 = get_tag.ram %6
+  %8: bool = eq %7, 0
+  cbr %8, bb2, bb11
+bb11:
+  %9: &mut ram Busy<client> = payload %6, Err.0
+  %10: &mut ram Busy<client> = addr $3
+  memcpy.ram %10, %9 : Busy<client>
+  %11: &mut ram Sock = addr $4
+  %12: &mut ram Sock = field %10, sock
+  memcpy.ram %11, %12 : Sock
+  call @close(%11)
+  br bb2
+bb12:
+  %40: &mut ram u8 = field %0, tag
+  store.ram %40, 2
+  ret false
+bb13:
+  ret true
+}
+
+fn accept(%0 ret: &mut ram Sock sret) -> Sock {
+bb0:
+  %1: &mut ram u8 = field %0, fd
+  store.ram %1, 1
+  ret
+}
+
+fn client.poll(%0 s: &mut ram client.state) -> bool {
+  var %1 sock: &mut ram Sock
+  var %2 id: u8
+  slot $0 _: Sock
+bb0:
+  %6: &mut ram u8 = field %0, tag
+  %7: u8 = load.ram %6
+  %8: bool = eq %7, 1
+  cbr %8, bb1, bb2
+bb1:
+  %10: &mut ram Sock = field %0, sock
+  %1: &mut ram Sock = copy %10
+  %11: &mut ram u8 = field %0, id
+  %12: u8 = load.ram %11
+  %2: u8 = copy %12
+  br bb4
+bb2:
+  %9: bool = eq %7, 2
+  cbr %9, bb3, bb7
+bb3:
+  %14: &mut ram Sock = field %0, sock
+  %1: &mut ram Sock = copy %14
+  %15: &mut ram u8 = field %0, id
+  %16: u8 = load.ram %15
+  %2: u8 = copy %16
+  br bb4
+bb4:
+  %17: &mut ram Atomic<bool> = global @GO
+  %18: bool = intrinsic atomic_load(%17)
+  cbr %18, bb5, bb6
+bb5:
+  intrinsic atomic_store(%17, 0)
+  %4: &mut ram Atomic<u8> = global @COUNT
+  intrinsic atomic_add(%4, %2)
+  %5: &mut ram Sock = addr $0
+  memcpy.ram %5, %1 : Sock
+  call @close(%5)
+  %13: &mut ram u8 = field %0, tag
+  store.ram %13, 127
+  ret true
+bb6:
+  %19: &mut ram u8 = field %0, id
+  store.ram %19, %2
+  %20: &mut ram u8 = field %0, tag
+  store.ram %20, 2
+  ret false
+bb7:
+  ret true
+}
+
+fn close(%0 s: &mut ram Sock byval) {
+  var %2 fd: u8
+bb0:
+  ret
+}
+--- exit 0

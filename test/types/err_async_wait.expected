@@ -1,0 +1,6 @@
+--- stderr
+err_async_wait.mt:7:17: error: 'wait' waits on an Atomic<bool> flag, not Atomic<u8>
+   7 |     await COUNT.wait()
+     |                 ^~~~
+1 error generated.
+--- exit 1

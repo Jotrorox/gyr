@@ -20,7 +20,7 @@ static const char usage_text[] =
 	"  doc      generate documentation\n"
 	"\n"
 	"analysis:\n"
-	"  size     per-function and per-static size table\n"
+	"  size     per-function and per-static size table (--why, --checks, --tasks)\n"
 	"  stack    worst-case call-stack depth per entry point\n"
 	"  timing   cycle estimate of a function on the target core\n"
 	"  bench    run #[bench] functions with the cycle counter\n"
@@ -42,7 +42,7 @@ static const char usage_text[] =
 	"compiler internals:\n"
 	"  lex      print the token stream\n"
 	"  parse    parse and print the source back (--ast: the tree)\n"
-	"  ir       print the intermediate representation\n"
+	"  ir       print the intermediate representation (docs/ir.md)\n"
 	"\n"
 	"options:\n"
 	"  --target NAME   target device (e.g. attiny85)\n"
@@ -55,6 +55,13 @@ static const char usage_text[] =
 	"  --roots         check: print root summaries and instances\n"
 	"  --comptime      check: print every constant and comptime value\n"
 	"  --manifest      check: print the target's device table\n"
+	"  --after STAGE   ir: print the IR after STAGE: lower, reach, mono,\n"
+	"                  mconst, checks, checkfree or async (default: the last)\n"
+	"  --verify        ir: run the IR verifier after every stage\n"
+	"  -v, --verbose   ir, size: each whole-program pass says what it did\n"
+	"  --why FN        size: print the call chain that keeps FN alive\n"
+	"  --checks        size: list the bounds and overflow checks that remain\n"
+	"  --tasks         size: the state size and slots of every task\n"
 	"  -h, --help      show this help\n"
 	"  --version       show version\n";
 
@@ -88,11 +95,14 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				printf("mote %s (%s)\n", MOTE_VERSION, MOTE_REV);
 				return EXIT_OK;
 			} else if (strcmp(a, "--target") == 0 || strcmp(a, "--host") == 0 ||
-				   strcmp(a, "--std") == 0 || strcmp(a, "-o") == 0) {
+				   strcmp(a, "--std") == 0 || strcmp(a, "-o") == 0 ||
+				   strcmp(a, "--after") == 0 || strcmp(a, "--why") == 0) {
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);
 				const char **dst = a[1] == 'o' ? &o->output
 					: a[2] == 't' ? &o->target
+					: a[2] == 'a' ? &o->after
+					: a[2] == 'w' ? &o->why
 					: a[2] == 's' ? &o->std : &o->host;
 				*dst = argv[++i];
 			} else if (strcmp(a, "--ast") == 0) {
@@ -105,6 +115,18 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->comptime = 1;
 			} else if (strcmp(a, "--manifest") == 0) {
 				o->manifest = 1;
+			} else if (strcmp(a, "--verify") == 0) {
+				o->verify = 1;
+			} else if (strcmp(a, "-v") == 0 || strcmp(a, "--verbose") == 0) {
+				o->verbose = 1;
+			} else if (strcmp(a, "--checks") == 0) {
+				o->checks = 1;
+			} else if (strcmp(a, "--tasks") == 0) {
+				o->tasks = 1;
+			} else if (strncmp(a, "--why=", 6) == 0) {
+				o->why = a + 6;
+			} else if (strncmp(a, "--after=", 8) == 0) {
+				o->after = a + 8;
 			} else if (strncmp(a, "--target=", 9) == 0) {
 				o->target = a + 9;
 			} else if (strncmp(a, "--host=", 7) == 0) {

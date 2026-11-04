@@ -1,0 +1,6 @@
+--- stderr
+err_recursive_through.mt:9:11: error: async fn ping awaits itself (through pong); a recursive async fn has no finite state
+   9 |     await ping(n)
+     |           ^~~~~~~
+1 error generated.
+--- exit 1

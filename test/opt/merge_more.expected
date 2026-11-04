@@ -1,0 +1,93 @@
+fn main() -> never main {
+  var %10 x: u8
+  var %13 y: i8
+  var %16 h: u8
+  var %17 g: i8
+  slot $0 p: Pair<u8>
+  slot $1 q: Pair<i8>
+  slot $2 s: Pair<u8>
+  slot $3 _: Pair<u8>
+  slot $4 t: Pair<i8>
+  slot $5 _: Pair<i8>
+bb0:
+  %0: &mut ram Pair<u8> = addr $0
+  %1: &mut ram u8 = field %0, a
+  store.ram %1, 1
+  %2: &mut ram u8 = field %0, b
+  store.ram %2, 2
+  %3: &mut ram Pair<i8> = addr $1
+  %4: &mut ram i8 = field %3, a
+  store.ram %4, -1
+  %5: &mut ram i8 = field %3, b
+  store.ram %5, 2
+  %6: &mut ram Pair<u8> = addr $2
+  %7: &mut ram Pair<u8> = addr $3
+  memcpy.ram %7, %0 : Pair<u8>
+  call @swap<u8>(%7) -> [%6]
+  %8: &mut ram Pair<i8> = addr $4
+  %9: &mut ram Pair<i8> = addr $5
+  memcpy.ram %9, %3 : Pair<i8>
+  call @swap<u8>(%9) -> [%8]
+  %11: u8 = call @outer<u8>(5)
+  %12: u8 = add %11, 1
+  %10: u8 = copy %12
+  %14: i8 = call @outer<u8>(-5)
+  %15: i8 = add %14, 1
+  %13: i8 = copy %15
+  %16: u8 = call @half<u8>(%10)
+  %17: i8 = call @half<i8>(%13)
+  br bb1
+bb1:
+  br bb1
+}
+
+// merged: swap<i8>
+fn swap<u8>(%0 ret: &mut ram Pair<u8> sret, %1 p: &mut ram Pair<u8> byval) -> Pair<u8> {
+bb0:
+  %2: &mut ram u8 = field %0, a
+  %3: &mut ram u8 = field %1, b
+  %4: u8 = load.ram %3
+  store.ram %2, %4
+  %5: &mut ram u8 = field %0, b
+  %6: &mut ram u8 = field %1, a
+  %7: u8 = load.ram %6
+  store.ram %5, %7
+  ret
+}
+
+// merged: outer<i8>
+fn outer<u8>(%0 a: u8) -> u8 {
+bb0:
+  %1: u8 = call @inner<u8>(%0)
+  %2: u8 = mul %1, 3
+  ret %2
+}
+
+fn half<u8>(%0 a: u8) -> u8 {
+bb0:
+  %1: u8 = shr %0, 1
+  ret %1
+}
+
+fn half<i8>(%0 a: i8) -> i8 {
+bb0:
+  %1: i8 = shr %0, 1
+  ret %1
+}
+
+// merged: inner<i8>
+fn inner<u8>(%0 a: u8) -> u8 {
+bb0:
+  %1: u8 = add %0, 1
+  ret %1
+}
+--- stderr
+reach: entry points: main
+reach: kept 7 functions (6 instances pending) and 0 statics
+mono: instantiated swap<u8>, swap<i8>, outer<u8>, outer<i8>, half<u8>, half<i8>, inner<u8>, inner<i8>
+mono: merged swap<i8> into swap<u8>
+mono: merged inner<i8> into inner<u8>
+mono: merged outer<i8> into outer<u8>
+mono: 5 instances kept, 3 merged
+mono: sizes (IR instructions): swap<u8> 9, outer<u8> 3, half<u8> 2, half<i8> 2, inner<u8> 2
+--- exit 0

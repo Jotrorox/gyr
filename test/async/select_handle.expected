@@ -1,0 +1,135 @@
+task 0 main: 1 slot from 0 in @main.slots, poll @main.poll, main
+task 1 worker: 1 slot from 1 in @worker.slots, poll @worker.poll
+state main.state: 2 bytes {
+  0 tag: u8
+  1 h: u8
+}
+state worker.state: 2 bytes {
+  0 tag: u8
+  1 ret: u8
+}
+
+static @TICK: Atomic<bool> in ram = false
+static var @main.slots: [main.state; 1] in ram
+static var @worker.slots: [worker.state; 1] in ram
+
+fn main.poll(%0 s: &mut ram main.state) -> bool {
+  var %5 h: u8
+  var %9 v: u8
+  slot $0 _: Result<u8, Busy<worker>>
+bb0:
+  %10: &mut ram u8 = field %0, tag
+  %11: u8 = load.ram %10
+  %12: bool = eq %11, 1
+  cbr %12, bb1, bb7
+bb1:
+  %1: &mut ram Result<u8, Busy<worker>> = addr $0
+  %14: &mut ram [worker.state; 1] = global @worker.slots
+  %15: &mut ram worker.state = elem %14, 0
+  %16: &mut ram u8 = field %15, tag
+  %17: u8 = load.ram %16
+  %18: u8 = and %17, 127
+  %19: bool = eq %18, 0
+  cbr %19, bb3, bb2
+bb2:
+  %20: bool = eq %18, 127
+  cbr %20, bb3, bb4
+bb3:
+  %21: &mut ram [worker.state; 1] = global @worker.slots
+  %22: &mut ram worker.state = elem %21, 0
+  %23: &mut ram u8 = field %22, tag
+  store.ram %23, 1
+  set_tag %1, 0
+  %24: &mut ram u8 = payload %1, Ok.0
+  store.ram %24, 0
+  br bb5
+bb4:
+  set_tag %1, 1
+  br bb5
+bb5:
+  %2: u8 = get_tag.ram %1
+  %3: bool = eq %2, 0
+  cbr %3, bb6, bb15
+bb6:
+  %4: &mut ram u8 = payload %1, Ok.0
+  %6: u8 = load.ram %4
+  %5: u8 = copy %6
+  br bb9
+bb7:
+  %13: bool = eq %11, 2
+  cbr %13, bb8, bb17
+bb8:
+  %32: &mut ram u8 = field %0, h
+  %33: u8 = load.ram %32
+  %5: u8 = copy %33
+  br bb9
+bb9:
+  %34: &mut ram [worker.state; 1] = global @worker.slots
+  %35: usize = cast %5
+  %36: &mut ram worker.state = elem %34, %35
+  %37: &mut ram u8 = field %36, tag
+  %38: u8 = load.ram %37
+  %39: u8 = and %38, 127
+  %40: bool = eq %39, 127
+  cbr %40, bb10, bb11
+bb10:
+  %26: &mut ram [worker.state; 1] = global @worker.slots
+  %27: usize = cast %5
+  %28: &mut ram worker.state = elem %26, %27
+  %30: &mut ram u8 = field %28, tag
+  store.ram %30, 0
+  br bb15
+bb11:
+  %41: bool = eq %39, 0
+  cbr %41, bb12, bb13
+bb12:
+  trap cancelled @16:9
+bb13:
+  %42: &mut ram Atomic<bool> = global @TICK
+  %43: bool = intrinsic atomic_load(%42)
+  cbr %43, bb14, bb16
+bb14:
+  intrinsic atomic_store(%42, 0)
+  br bb15
+bb15:
+  %31: &mut ram u8 = field %0, tag
+  store.ram %31, 127
+  ret true
+bb16:
+  %44: &mut ram u8 = field %0, h
+  store.ram %44, %5
+  %45: &mut ram u8 = field %0, tag
+  store.ram %45, 2
+  ret false
+bb17:
+  ret true
+}
+
+fn worker.poll(%0 s: &mut ram worker.state) -> bool {
+bb0:
+  %2: &mut ram u8 = field %0, tag
+  %3: u8 = load.ram %2
+  %4: bool = eq %3, 1
+  cbr %4, bb2, bb1
+bb1:
+  %5: bool = eq %3, 2
+  cbr %5, bb2, bb5
+bb2:
+  %8: &mut ram Atomic<bool> = global @TICK
+  %9: bool = intrinsic atomic_load(%8)
+  cbr %9, bb3, bb4
+bb3:
+  intrinsic atomic_store(%8, 0)
+  %6: &mut ram u8 = field %0, ret
+  store.ram %6, 7
+  %7: &mut ram u8 = field %0, tag
+  store.ram %7, 127
+  ret true
+bb4:
+  %10: &mut ram u8 = field %0, tag
+  store.ram %10, 2
+  ret false
+bb5:
+  ret true
+}
+--- exit 0

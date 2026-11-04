@@ -1,0 +1,39 @@
+static @LED: Pin in flash = Pin { port: 66, bit: 3 }
+
+fn main() -> never main {
+  var %6 mask: u8
+  slot $0 _: Pin
+bb0:
+  %0: &mut ram Pin = addr $0
+  %1: &flash Pin = global @LED
+  memcpy.flash %0, %1 : Pin
+  call @led_init(%0)
+  %5: u8 = call @prescaler(1000000)
+  field_rmw.io TCCR0B@0x53, 3, mask 0x07, shift 0, width 3, keep 0x08
+  field_rmw.io PORTB@0x38, 1, mask 0x01, shift 0, width 1, keep 0x3e
+  br bb1
+bb1:
+  br bb1
+}
+
+fn led_init(%0 p: &mut ram Pin byval) {
+  slot $0 _: Pin
+bb0:
+  field_rmw.io DDRB@0x37, 1, mask 0x08, shift 3, width 1, keep 0x37
+  %6: &mut ram Pin = addr $0
+  memcpy.ram %6, %0 : Pin
+  call @set_low(%6)
+  ret
+}
+
+fn prescaler(%0 clock: Frequency) -> u8 {
+bb0:
+  ret 3
+}
+
+fn set_low(%0 p: &mut ram Pin byval) {
+bb0:
+  field_rmw.io PORTB@0x38, 0, mask 0x08, shift 3, width 1, keep 0x37
+  ret
+}
+--- exit 0

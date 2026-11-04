@@ -1,0 +1,589 @@
+task 0 main: 1 slot from 0 in @main.slots, poll @main.poll, main
+task 1 worker: 1 slot from 1 in @worker.slots, poll @worker.poll, cancel @worker.cancel
+task 2 spawner: 1 slot from 2 in @spawner.slots, poll @spawner.poll, cancel @spawner.cancel
+task 3 keeper: 1 slot from 3 in @keeper.slots, poll @keeper.poll
+state main.state: 4 bytes {
+  0 tag: u8
+  1 w: u8
+  2 s: u8
+  3 fut0: step.state
+}
+state worker.state: 8 bytes {
+  0 tag: u8
+  1 maybe: Option<File>
+  3 pair: (File, u8)
+  5 fut0: guarded.state
+}
+state spawner.state: 2 bytes {
+  0 tag: u8
+  1 s0: File
+}
+state step.state: 1 byte {
+  0 tag: u8
+}
+state guarded.state: 3 bytes {
+  0 tag: u8
+  1 f: File
+  2 fut0: step.state
+}
+state keeper.state: 3 bytes {
+  0 tag: u8
+  1 f: File
+  2 fut0: step.state
+}
+
+static @GO: Atomic<bool> in ram = false
+static var @main.slots: [main.state; 1] in ram
+static var @worker.slots: [worker.state; 1] in ram
+static var @spawner.slots: [spawner.state; 1] in ram
+static var @keeper.slots: [keeper.state; 1] in ram
+
+fn main.poll(%0 s: &mut ram main.state) -> bool {
+  var %10 w: u8
+  var %16 s: u8
+  var %30 n: u8
+  slot $0 _: Option<File>
+  slot $1 _: (File, u8)
+  slot $2 _: Result<u8, Busy<worker>>
+  slot $3 _: Result<u8, Busy<spawner>>
+  slot $4 b: Busy<worker>
+  slot $5 f: File
+  slot $6 _: File
+  slot $7 g: File
+  slot $8 _: File
+bb0:
+  %33: &mut ram u8 = field %0, tag
+  %34: u8 = load.ram %33
+  %35: bool = eq %34, 1
+  cbr %35, bb1, bb15
+bb1:
+  %1: &mut ram Option<File> = addr $0
+  set_tag %1, 1
+  %2: &mut ram File = payload %1, Some.0
+  call @open() -> [%2]
+  %3: &mut ram (File, u8) = addr $1
+  %4: &mut ram File = field %3, 0
+  call @open() -> [%4]
+  %5: &mut ram u8 = field %3, 1
+  store.ram %5, 1
+  %6: &mut ram Result<u8, Busy<worker>> = addr $2
+  %37: &mut ram [worker.state; 1] = global @worker.slots
+  %38: &mut ram worker.state = elem %37, 0
+  %39: &mut ram u8 = field %38, tag
+  %40: u8 = load.ram %39
+  %41: u8 = and %40, 127
+  %42: bool = eq %41, 0
+  cbr %42, bb3, bb2
+bb2:
+  %43: bool = eq %41, 127
+  cbr %43, bb3, bb4
+bb3:
+  %44: &mut ram [worker.state; 1] = global @worker.slots
+  %45: &mut ram worker.state = elem %44, 0
+  %46: &mut ram Option<File> = field %45, maybe
+  memcpy.ram %46, %1 : Option<File>
+  %47: &mut ram (File, u8) = field %45, pair
+  memcpy.ram %47, %3 : (File, u8)
+  %48: &mut ram u8 = field %45, tag
+  store.ram %48, 1
+  set_tag %6, 0
+  %49: &mut ram u8 = payload %6, Ok.0
+  store.ram %49, 0
+  br bb5
+bb4:
+  set_tag %6, 1
+  %50: &mut ram Busy<worker> = payload %6, Err.0
+  %51: &mut ram Option<File> = field %50, maybe
+  memcpy.ram %51, %1 : Option<File>
+  %52: &mut ram (File, u8) = field %50, pair
+  memcpy.ram %52, %3 : (File, u8)
+  br bb5
+bb5:
+  %7: u8 = get_tag.ram %6
+  %8: bool = eq %7, 0
+  cbr %8, bb6, bb12
+bb6:
+  %9: &mut ram u8 = payload %6, Ok.0
+  %11: u8 = load.ram %9
+  %10: u8 = copy %11
+  %12: &mut ram Result<u8, Busy<spawner>> = addr $3
+  %53: &mut ram [spawner.state; 1] = global @spawner.slots
+  %54: &mut ram spawner.state = elem %53, 0
+  %55: &mut ram u8 = field %54, tag
+  %56: u8 = load.ram %55
+  %57: u8 = and %56, 127
+  %58: bool = eq %57, 0
+  cbr %58, bb8, bb7
+bb7:
+  %59: bool = eq %57, 127
+  cbr %59, bb8, bb9
+bb8:
+  %60: &mut ram [spawner.state; 1] = global @spawner.slots
+  %61: &mut ram spawner.state = elem %60, 0
+  %62: &mut ram u8 = field %61, tag
+  store.ram %62, 1
+  set_tag %12, 0
+  %63: &mut ram u8 = payload %12, Ok.0
+  store.ram %63, 0
+  br bb10
+bb9:
+  set_tag %12, 1
+  br bb10
+bb10:
+  %13: u8 = get_tag.ram %12
+  %14: bool = eq %13, 0
+  cbr %14, bb11, bb24
+bb11:
+  %15: &mut ram u8 = payload %12, Ok.0
+  %17: u8 = load.ram %15
+  %16: u8 = copy %17
+  %65: &mut ram step.state = field %0, fut0
+  %66: &mut ram u8 = field %65, tag
+  store.ram %66, 1
+  br bb17
+bb12:
+  %18: &mut ram Busy<worker> = payload %6, Err.0
+  %19: &mut ram Busy<worker> = addr $4
+  memcpy.ram %19, %18 : Busy<worker>
+  %20: &mut ram Option<File> = field %19, maybe
+  %21: u8 = get_tag.ram %20
+  %22: bool = eq %21, 1
+  cbr %22, bb13, bb14
+bb13:
+  %23: &mut ram File = payload %20, Some.0
+  %24: &mut ram File = addr $5
+  memcpy.ram %24, %23 : File
+  %25: &mut ram File = addr $6
+  memcpy.ram %25, %24 : File
+  call @close(%25)
+  br bb14
+bb14:
+  %26: &mut ram (File, u8) = field %19, pair
+  %27: &mut ram File = field %26, 0
+  %28: &mut ram File = addr $7
+  memcpy.ram %28, %27 : File
+  %32: &mut ram File = addr $8
+  memcpy.ram %32, %28 : File
+  call @close(%32)
+  br bb24
+bb15:
+  %36: bool = eq %34, 2
+  cbr %36, bb16, bb26
+bb16:
+  %86: &mut ram u8 = field %0, w
+  %87: u8 = load.ram %86
+  %10: u8 = copy %87
+  %88: &mut ram u8 = field %0, s
+  %89: u8 = load.ram %88
+  %16: u8 = copy %89
+  br bb17
+bb17:
+  %90: &mut ram step.state = field %0, fut0
+  %91: bool = call @step.poll(%90)
+  cbr %91, bb18, bb25
+bb18:
+  %67: &mut ram [worker.state; 1] = global @worker.slots
+  %68: usize = cast %10
+  %69: &mut ram worker.state = elem %67, %68
+  %70: &mut ram u8 = field %69, tag
+  %71: u8 = load.ram %70
+  %72: u8 = and %71, 127
+  %73: bool = eq %72, 0
+  cbr %73, bb21, bb19
+bb19:
+  %74: bool = eq %72, 127
+  cbr %74, bb21, bb20
+bb20:
+  %75: u8 = or %71, 128
+  store.ram %70, %75
+  br bb21
+bb21:
+  %76: &mut ram [spawner.state; 1] = global @spawner.slots
+  %77: usize = cast %16
+  %78: &mut ram spawner.state = elem %76, %77
+  %79: &mut ram u8 = field %78, tag
+  %80: u8 = load.ram %79
+  %81: u8 = and %80, 127
+  %82: bool = eq %81, 0
+  cbr %82, bb24, bb22
+bb22:
+  %83: bool = eq %81, 127
+  cbr %83, bb24, bb23
+bb23:
+  %84: u8 = or %80, 128
+  store.ram %79, %84
+  br bb24
+bb24:
+  %85: &mut ram u8 = field %0, tag
+  store.ram %85, 127
+  ret true
+bb25:
+  %92: &mut ram u8 = field %0, w
+  store.ram %92, %10
+  %93: &mut ram u8 = field %0, s
+  store.ram %93, %16
+  %94: &mut ram u8 = field %0, tag
+  store.ram %94, 2
+  ret false
+bb26:
+  ret true
+}
+
+fn open(%0 ret: &mut ram File sret) -> File {
+bb0:
+  %1: &mut ram u8 = field %0, fd
+  store.ram %1, 3
+  ret
+}
+
+fn worker.poll(%0 s: &mut ram worker.state) -> bool {
+  var %1 maybe: &mut ram Option<File>
+  var %2 pair: &mut ram (File, u8)
+  var %11 n: u8
+  slot $0 f: File
+  slot $1 _: File
+  slot $2 g: File
+  slot $3 _: File
+bb0:
+  %14: &mut ram u8 = field %0, tag
+  %15: u8 = load.ram %14
+  %16: u8 = and %15, 128
+  %17: bool = ne %16, 0
+  cbr %17, bb1, bb2
+bb1:
+  call @worker.cancel(%0)
+  ret true
+bb2:
+  %18: bool = eq %15, 1
+  cbr %18, bb3, bb4
+bb3:
+  %20: &mut ram Option<File> = field %0, maybe
+  %1: &mut ram Option<File> = copy %20
+  %21: &mut ram (File, u8) = field %0, pair
+  %2: &mut ram (File, u8) = copy %21
+  %22: &mut ram guarded.state = field %0, fut0
+  %23: &mut ram u8 = field %22, tag
+  store.ram %23, 1
+  br bb6
+bb4:
+  %19: bool = eq %15, 2
+  cbr %19, bb5, bb11
+bb5:
+  %25: &mut ram Option<File> = field %0, maybe
+  %1: &mut ram Option<File> = copy %25
+  %26: &mut ram (File, u8) = field %0, pair
+  %2: &mut ram (File, u8) = copy %26
+  br bb6
+bb6:
+  %27: &mut ram guarded.state = field %0, fut0
+  %28: bool = call @guarded.poll(%27)
+  cbr %28, bb7, bb10
+bb7:
+  %3: u8 = get_tag.ram %1
+  %4: bool = eq %3, 1
+  cbr %4, bb8, bb9
+bb8:
+  %5: &mut ram File = payload %1, Some.0
+  %6: &mut ram File = addr $0
+  memcpy.ram %6, %5 : File
+  %7: &mut ram File = addr $1
+  memcpy.ram %7, %6 : File
+  call @close(%7)
+  br bb9
+bb9:
+  %8: &mut ram File = field %2, 0
+  %9: &mut ram File = addr $2
+  memcpy.ram %9, %8 : File
+  %13: &mut ram File = addr $3
+  memcpy.ram %13, %9 : File
+  call @close(%13)
+  %24: &mut ram u8 = field %0, tag
+  store.ram %24, 127
+  ret true
+bb10:
+  %29: &mut ram u8 = field %0, tag
+  store.ram %29, 2
+  ret false
+bb11:
+  ret true
+}
+
+fn worker.cancel(%0 s: &mut ram worker.state) {
+bb0:
+  %1: &mut ram u8 = field %0, tag
+  %2: u8 = load.ram %1
+  %3: u8 = and %2, 127
+  %4: bool = eq %3, 1
+  cbr %4, bb1, bb4
+bb1:
+  %5: &mut ram Option<File> = field %0, maybe
+  %6: u8 = get_tag.ram %5
+  %7: bool = eq %6, 1
+  cbr %7, bb2, bb3
+bb2:
+  %8: &mut ram File = payload %5, Some.0
+  call @close(%8)
+  br bb3
+bb3:
+  %9: &mut ram (File, u8) = field %0, pair
+  %10: &mut ram File = field %9, 0
+  call @close(%10)
+  br bb8
+bb4:
+  %11: bool = eq %3, 2
+  cbr %11, bb5, bb8
+bb5:
+  %12: &mut ram guarded.state = field %0, fut0
+  call @guarded.cancel(%12)
+  %13: &mut ram Option<File> = field %0, maybe
+  %14: u8 = get_tag.ram %13
+  %15: bool = eq %14, 1
+  cbr %15, bb6, bb7
+bb6:
+  %16: &mut ram File = payload %13, Some.0
+  call @close(%16)
+  br bb7
+bb7:
+  %17: &mut ram (File, u8) = field %0, pair
+  %18: &mut ram File = field %17, 0
+  call @close(%18)
+  br bb8
+bb8:
+  store.ram %1, 0
+  ret
+}
+
+fn spawner.poll(%0 s: &mut ram spawner.state) -> bool {
+  var %1 k: u8
+bb0:
+  %5: &mut ram u8 = field %0, tag
+  %6: u8 = load.ram %5
+  %7: u8 = and %6, 128
+  %8: bool = ne %7, 0
+  cbr %8, bb1, bb2
+bb1:
+  call @spawner.cancel(%0)
+  ret true
+bb2:
+  %9: bool = eq %6, 1
+  cbr %9, bb3, bb4
+bb3:
+  %11: &mut ram File = field %0, s0
+  %2: &mut ram File = copy %11
+  call @open() -> [%2]
+  br bb6
+bb4:
+  %10: bool = eq %6, 2
+  cbr %10, bb5, bb13
+bb5:
+  %18: &mut ram File = field %0, s0
+  %2: &mut ram File = copy %18
+  br bb6
+bb6:
+  %19: u8 = copy 0
+  br bb7
+bb7:
+  %20: bool = lt %19, 1
+  cbr %20, bb8, bb12
+bb8:
+  %21: &mut ram [keeper.state; 1] = global @keeper.slots
+  %22: usize = cast %19
+  %23: &mut ram keeper.state = elem %21, %22
+  %24: &mut ram u8 = field %23, tag
+  %25: u8 = load.ram %24
+  %26: u8 = and %25, 127
+  %27: bool = eq %26, 0
+  cbr %27, bb10, bb9
+bb9:
+  %28: bool = eq %26, 127
+  cbr %28, bb10, bb11
+bb10:
+  %4: u8 = copy %19
+  %12: &mut ram [keeper.state; 1] = global @keeper.slots
+  %13: usize = cast %4
+  %14: &mut ram keeper.state = elem %12, %13
+  %15: &mut ram File = field %14, f
+  memcpy.ram %15, %2 : File
+  %16: &mut ram u8 = field %14, tag
+  store.ram %16, 1
+  %17: &mut ram u8 = field %0, tag
+  store.ram %17, 127
+  ret true
+bb11:
+  %29: u8 = add %19, 1
+  %19: u8 = copy %29
+  br bb7
+bb12:
+  %30: &mut ram u8 = field %0, tag
+  store.ram %30, 2
+  ret false
+bb13:
+  ret true
+}
+
+fn spawner.cancel(%0 s: &mut ram spawner.state) {
+bb0:
+  %1: &mut ram u8 = field %0, tag
+  %2: u8 = load.ram %1
+  %3: u8 = and %2, 127
+  %4: bool = eq %3, 2
+  cbr %4, bb1, bb2
+bb1:
+  %5: &mut ram File = field %0, s0
+  call @close(%5)
+  br bb2
+bb2:
+  store.ram %1, 0
+  ret
+}
+
+fn step.poll(%0 s: &mut ram step.state) -> bool {
+bb0:
+  %2: &mut ram u8 = field %0, tag
+  %3: u8 = load.ram %2
+  %4: bool = eq %3, 1
+  cbr %4, bb2, bb1
+bb1:
+  %5: bool = eq %3, 2
+  cbr %5, bb2, bb5
+bb2:
+  %7: &mut ram Atomic<bool> = global @GO
+  %8: bool = intrinsic atomic_load(%7)
+  cbr %8, bb3, bb4
+bb3:
+  intrinsic atomic_store(%7, 0)
+  %6: &mut ram u8 = field %0, tag
+  store.ram %6, 127
+  ret true
+bb4:
+  %9: &mut ram u8 = field %0, tag
+  store.ram %9, 2
+  ret false
+bb5:
+  ret true
+}
+
+fn close(%0 f: &mut ram File byval) {
+  var %2 fd: u8
+bb0:
+  ret
+}
+
+fn guarded.poll(%0 s: &mut ram guarded.state) -> bool {
+  slot $0 _: File
+bb0:
+  %3: &mut ram u8 = field %0, tag
+  %4: u8 = load.ram %3
+  %5: bool = eq %4, 1
+  cbr %5, bb1, bb2
+bb1:
+  %7: &mut ram File = field %0, f
+  %1: &mut ram File = copy %7
+  call @open() -> [%1]
+  %8: &mut ram step.state = field %0, fut0
+  %9: &mut ram u8 = field %8, tag
+  store.ram %9, 1
+  br bb4
+bb2:
+  %6: bool = eq %4, 2
+  cbr %6, bb3, bb7
+bb3:
+  %11: &mut ram File = field %0, f
+  %1: &mut ram File = copy %11
+  br bb4
+bb4:
+  %12: &mut ram step.state = field %0, fut0
+  %13: bool = call @step.poll(%12)
+  cbr %13, bb5, bb6
+bb5:
+  %2: &mut ram File = addr $0
+  memcpy.ram %2, %1 : File
+  call @close(%2)
+  %10: &mut ram u8 = field %0, tag
+  store.ram %10, 127
+  ret true
+bb6:
+  %14: &mut ram u8 = field %0, tag
+  store.ram %14, 2
+  ret false
+bb7:
+  ret true
+}
+
+fn guarded.cancel(%0 s: &mut ram guarded.state) {
+bb0:
+  %1: &mut ram u8 = field %0, tag
+  %2: u8 = load.ram %1
+  %3: u8 = and %2, 127
+  %4: bool = eq %3, 2
+  cbr %4, bb1, bb2
+bb1:
+  %5: &mut ram File = field %0, f
+  call @close(%5)
+  br bb2
+bb2:
+  store.ram %1, 0
+  ret
+}
+
+fn keeper.poll(%0 s: &mut ram keeper.state) -> bool {
+  var %1 f: &mut ram File
+  slot $0 _: File
+bb0:
+  %3: &mut ram u8 = field %0, tag
+  %4: u8 = load.ram %3
+  %5: bool = eq %4, 1
+  cbr %5, bb1, bb2
+bb1:
+  %7: &mut ram File = field %0, f
+  %1: &mut ram File = copy %7
+  %8: &mut ram step.state = field %0, fut0
+  %9: &mut ram u8 = field %8, tag
+  store.ram %9, 1
+  br bb4
+bb2:
+  %6: bool = eq %4, 2
+  cbr %6, bb3, bb7
+bb3:
+  %11: &mut ram File = field %0, f
+  %1: &mut ram File = copy %11
+  br bb4
+bb4:
+  %12: &mut ram step.state = field %0, fut0
+  %13: bool = call @step.poll(%12)
+  cbr %13, bb5, bb6
+bb5:
+  %2: &mut ram File = addr $0
+  memcpy.ram %2, %1 : File
+  call @close(%2)
+  %10: &mut ram u8 = field %0, tag
+  store.ram %10, 127
+  ret true
+bb6:
+  %14: &mut ram u8 = field %0, tag
+  store.ram %14, 2
+  ret false
+bb7:
+  ret true
+}
+--- stderr
+reach: entry points: main
+reach: kept 8 functions and 1 static
+mono: 0 instances kept, 0 merged
+mconst: folded 0 loads of constants, 0 operations, 0 branches, 0 parameters and 0 results; deleted 0 checks on constants; 0 register writes became field_rmw; dropped 0 functions and 0 statics
+checks: removed 0 of 0 checks; 0 remain
+checkfree: 0 #[checkfree] functions, 0 refused
+async: main: state 4 bytes, 1 point
+async:   point 0 (tag 2) at glue.mt:53:13: holds w, s
+async: worker: state 8 bytes, 1 point; cancel function
+async:   point 0 (tag 2) at glue.mt:31:5: holds -; affine maybe, pair
+async: spawner: state 2 bytes, 1 point; cancel function
+async:   point 0 (tag 2) at glue.mt:47:25: holds -; affine s0
+async: step: state 1 byte, 1 point
+async:   point 0 (tag 2) at glue.mt:22:19: holds -
+async: guarded: state 3 bytes, 1 point; cancel function
+async:   point 0 (tag 2) at glue.mt:26:5: holds -; affine f
+async: keeper: state 3 bytes, 1 point
+async:   point 0 (tag 2) at glue.mt:42:5: holds -; affine f
+async: tasks: main 1 slot, worker 1 slot, spawner 1 slot, keeper 1 slot; 4 of 8 slots, 17 bytes
+--- exit 0

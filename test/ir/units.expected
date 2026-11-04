@@ -1,0 +1,50 @@
+fn wait(%0 d: Duration) -> Duration {
+bb0:
+  check_add %0, 500000000 : Duration @7:36
+  %1: Duration = add %0, 500000000
+  ret %1
+}
+
+fn longer(%0 d: Duration, %1 e: Duration) -> bool {
+bb0:
+  %2: bool = gt %0, %1
+  ret %2
+}
+
+fn clock() -> Frequency {
+bb0:
+  ret 8000000
+}
+
+fn supply() -> Voltage {
+bb0:
+  ret 3000
+}
+
+fn ticks(%0 n: u8) -> Duration {
+bb0:
+  %1: Duration = intrinsic unit.us(%0)
+  ret %1
+}
+
+fn budget() -> Cycles {
+bb0:
+  ret 40
+}
+
+fn configure(%0 mode: u8, %1 clock: Frequency) -> u8 {
+bb0:
+  ret %0
+}
+
+fn named() -> u8 {
+bb0:
+  %0: u8 = call @configure(1, 4000000)
+  ret %0
+}
+
+fn timeout() -> Duration {
+bb0:
+  ret 3900000000000
+}
+--- exit 0

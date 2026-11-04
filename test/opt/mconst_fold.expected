@@ -1,0 +1,72 @@
+static var @level: u8 in ram = 0
+
+fn main() -> never main {
+  var %0 a: u8
+  var %1 b: u8
+  var %5 c: u8
+  var %9 d: u16
+  var %13 f: u8
+  slot $0 e: Option<u8>
+bb0:
+  %0: u8 = call @pick(2)
+  %2: u8 = call @twice(3)
+  %3: u8 = call @twice(4)
+  %6: u8 = call @mode_code()
+  %7: u8 = call @limit()
+  %10: u16 = call @scaled()
+  %12: &mut ram Option<u8> = addr $0
+  call @add_opt(200) -> [%12]
+  %13: u8 = call @bump()
+  br bb1
+bb1:
+  br bb1
+}
+
+fn pick(%0 i: usize) -> u8 {
+bb0:
+  ret 30
+}
+
+fn twice(%0 x: u8) -> u8 {
+bb0:
+  %1: u8 = mul %0, 2
+  ret %1
+}
+
+fn mode_code() -> u8 {
+bb0:
+  ret 2
+}
+
+fn limit() -> u8 {
+bb0:
+  ret 9
+}
+
+fn scaled() -> u16 {
+bb0:
+  ret 101
+}
+
+fn add_opt(%0 ret: &mut ram Option<u8> sret, %1 a: u8) -> Option<u8> {
+bb0:
+  set_tag %0, 0
+  ret
+}
+
+fn bump() -> u8 {
+bb0:
+  %0: &mut ram u8 = global @level
+  %1: u8 = load.ram %0
+  %2: u8 = add %1, 1
+  store.ram %0, %2
+  %3: &mut ram u8 = global @level
+  %4: u8 = load.ram %3
+  ret %4
+}
+--- stderr
+reach: entry points: main
+reach: kept 8 functions and 5 statics
+mono: 0 instances kept, 0 merged
+mconst: folded 6 loads of constants, 8 operations, 4 branches, 2 parameters and 4 results; deleted 2 checks on constants; 0 register writes became field_rmw; dropped 0 functions and 4 statics
+--- exit 0

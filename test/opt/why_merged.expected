@@ -1,0 +1,5 @@
+sum<i8> was merged into sum<u8> (the same machine code)
+sum<u8> is kept alive by:
+  main (entry point: fn main)
+  -> sum<u8>, called at why_merged.mt:6:17
+--- exit 0

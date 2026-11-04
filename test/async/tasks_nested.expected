@@ -1,0 +1,16 @@
+task main: 2 bytes x 1 slot = 2 bytes (@main.slots, poll main.poll)
+  0   1  tag: u8
+  1   1  fut0: button.state
+           1   1  tag: u8
+task console: 23 bytes x 1 slot = 23 bytes (@console.slots, poll console.poll)
+  0   1  tag: u8
+  1  17  line: [u8; ..16]
+ 18   5  fut0: read_line.state
+          18   1  tag: u8
+          19   1  ret: u8
+          19   2  buf: &mut ram [u8; ..16]  (shares bytes with ret)
+          21   2  fut0: read_byte.state
+                   21   1  tag: u8
+                   22   1  ret: u8
+2 tasks, 2 of 8 slots, 25 bytes
+--- exit 0

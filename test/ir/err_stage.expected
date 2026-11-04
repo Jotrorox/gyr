@@ -1,0 +1,3 @@
+--- stderr
+mote: error: ir: unknown stage 'bogus' for --after; the stages are: lower, reach, mono, mconst, checks, checkfree, async
+--- exit 2

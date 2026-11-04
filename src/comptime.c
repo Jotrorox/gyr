@@ -2651,6 +2651,7 @@ int comptime_run(struct program *p, const struct comptime_opts *o)
 	FILE *out = o->out ? o->out : stdout;
 	if (ct_project_load(pr, p) != 0)
 		goto done;
+	p->mono_budget = pr->mono_budget;
 
 	struct ev ev = {.p = p, .proj = pr, .env = env};
 	ev.tc.p = p;

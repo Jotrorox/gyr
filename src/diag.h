@@ -57,10 +57,17 @@ void error_at(span sp, const char *fmt, ...) DIAG_PRINTF(2, 3);
 void note_at(span sp, const char *fmt, ...) DIAG_PRINTF(2, 3);
 /* Error without a source location (bad file, bad option, ...). */
 void error_plain(const char *fmt, ...) DIAG_PRINTF(1, 2);
+/* A warning: printed like an error with "warning:", but not counted as
+ * one, so the pass goes on and the exit code is not affected. After
+ * DIAG_MAX_ERRORS warnings the rest are counted but suppressed. Notes
+ * after it attach to it. */
+void warning_at(span sp, const char *fmt, ...) DIAG_PRINTF(2, 3);
 
 int diag_error_count(void);
+int diag_warning_count(void);
 
-/* Prints "N errors generated." style summary if any errors were reported. */
+/* Prints "N errors generated." and "N warnings generated." if any were
+ * reported. */
 void diag_summary(void);
 
 /* Drops all files and resets counters (for tests). */

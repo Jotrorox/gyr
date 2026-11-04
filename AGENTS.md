@@ -14,9 +14,13 @@ is the short version of the rules both of them set.
 | the whole suite (builds into `build-sh/`) | `./test/run.sh` |
 | the suite under the sanitizers | `DEBUG=1 OUT=build-sh-debug ./test/run.sh` |
 | golden cases under one path | `./test/run.sh test/roots` |
+| the IR of a program, verified | `./mote ir --verify FILE` |
+| what each whole-program pass did | `./mote ir -v FILE` (`--after reach`, `mono`, …) |
+| why a function is kept / which checks remain | `./mote size --why FN FILE`, `./mote size --checks FILE` |
+| the state size and slots of every task | `./mote size --tasks FILE` |
 | adopt new output on purpose | `UPDATE=1 ./test/run.sh` (then read the diff) |
 | coverage with enforced floors | `./test/coverage.sh` |
-| fuzz the lexer / parser / checker | `CMD=lex ./test/fuzz_lex.sh 60` (or `parse`, `check`) |
+| fuzz the lexer / parser / checker / middle end | `CMD=lex ./test/fuzz_lex.sh 60` (or `parse`, `check`, `ir`) |
 
 CI (`.github/workflows/ci.yml`) runs those same scripts and nothing else,
 one per job. `ci-finished` is the only required check. `meson.build` is
@@ -43,18 +47,24 @@ counts.
   defines), and hitting one is an error that names the limit.
 - **Every pass dumps text.** A pass takes an input, produces an output, and
   can print that output (`mote lex`, `mote parse --ast`, `mote check
-  --layout/--roots/--comptime/--manifest`). The golden tests diff those
-  dumps.
+  --layout/--roots/--comptime/--manifest`, `mote ir [--after STAGE]`,
+  with `-v` each whole-program pass's report, `mote size
+  --why/--checks/--tasks`).
+  The golden tests diff those dumps.
 - **`assert` stays on in release builds.** Never define `NDEBUG`.
 - **Errors are collected, not fatal** (`error_at`, `note_at` in
-  `src/diag.h`, capped at 20). Each pass decides whether to go on.
+  `src/diag.h`, capped at 20). Each pass decides whether to go on. A
+  `warning_at` is printed the same way and does not count as an error.
 
 ## Specs come first
 
 `docs/roots.md`, `docs/comptime.md` and `docs/manifest.md` are the specs of
-`src/roots.c`, `src/comptime.c` and `src/manifest.c`. When the code and its
-spec disagree, the code is wrong, or the spec is changed first, in the
-same commit.
+`src/roots.c`, `src/comptime.c` and `src/manifest.c`; `docs/ir.md` is the
+spec of `src/ir.c` and `src/ir_lower.c`; `docs/passes.md` is the spec of
+`src/opt.c` (the whole-program passes and `mote size --why/--checks`);
+`docs/async.md` is the spec of `src/async.c` (async lowering and `mote
+size --tasks`). When the code and its spec disagree, the code is wrong,
+or the spec is changed first, in the same commit.
 
 ## Tests
 
@@ -71,6 +81,9 @@ same commit.
   syntactically valid.
 - **Type tests** (`test/types/`) are named `ok_*` (must pass) or `err_*`
   (exactly one annotated error). Keep the two halves balanced.
+- **IR tests** (`test/ir/`) are `mote ir --verify` dumps; `test_ir` fails
+  if some opcode or intrinsic appears in none of them, and
+  `test/ir_corpus.sh` lowers every accepted `check` case of the suite.
 - **Unit tests** are `test/unit/test_*.c`, using `test/unit/check.h`.
   `test/run.sh` builds every one of them; give a new one its arguments in
   `test/run.sh`.

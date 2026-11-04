@@ -1,0 +1,6 @@
+--- stderr
+err_affine_drop_stmt.mt:8:5: error: this drops a value of affine type File; pass it on, close it or call .leak()
+   8 |     open()
+     |     ^~~~~~
+1 error generated.
+--- exit 1

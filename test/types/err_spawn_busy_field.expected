@@ -1,0 +1,6 @@
+--- stderr
+err_spawn_busy_field.mt:12:50: error: Busy<client> has no field 'conn'; its fields are the parameters of client: 'sock', 'id'
+  12 |     spawn client(accept(), 1).or_else { close(it.conn) }
+     |                                                  ^~~~
+1 error generated.
+--- exit 1

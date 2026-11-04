@@ -1,0 +1,3 @@
+# Marks test/async/clash as a project root, so `use lib` finds lib/.
+[project]
+name = "async-clash"

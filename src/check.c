@@ -55,7 +55,7 @@ static int assignable(struct type *g, struct type *w)
 	case TY_RESULT:
 		return assignable(g->a, w->a) && assignable(g->b, w->b);
 	case TY_TUPLE:
-		if (g->n != w->n)
+		if (g->n != w->n || g->decl != w->decl)
 			return 0;
 		for (uint32_t i = 0; i < w->n; i++)
 			if (!assignable(g->list[i], w->list[i]))
@@ -270,6 +270,16 @@ static struct type *ident(struct tc *c, struct node *x, struct type *want)
 		return t_error;
 	switch (d->kind) {
 	case DK_LOCAL: case DK_PARAM:
+		if (!d->ty && d->node && (d->node->flags & NF_IMPLICIT)) {
+			if (d->node->op == 0)
+				error_at(x->sp, "'it' names the one value a block is given, but this "
+					 "block is given none");
+			else
+				error_at(x->sp, "'it' names the one value a block is given, but this "
+					 "block is given %u; name them, as in { a, b => ... }",
+					 d->node->op);
+			return t_error;
+		}
 		return d->ty ? d->ty : t_error;
 	case DK_CONST: case DK_STATIC: case DK_FN: case DK_REG:
 		return decl_type(c, d);
@@ -369,6 +379,35 @@ static struct decl *find_method(struct tc *c, struct type *t, const char *name)
 	return NULL;
 }
 
+/* r.or_else { e => body } on a Result<T, E>: when r is Err(e), runs the
+ * block with the error (named, or `it`); the value is Some(v) for Ok(v),
+ * else None after the block. It takes r by value, and the block's own
+ * value is dropped. */
+static struct type *or_else(struct tc *c, struct node *x, struct type *rt, struct type *t)
+{
+	struct node *tb = x->b;
+	if (x->n || !tb) {
+		error_at(x->sp, "'or_else' takes a block, as in r.or_else { e => ... }");
+		args_loose(c, x);
+		return t_error;
+	}
+	if (rt->kind == TY_REF)
+		error_at(x->a->a->sp, "'or_else' takes the Result by value, not %s", tys(rt));
+	if (tb->n != 1)
+		error_at(tb->sp, "the block of 'or_else' takes the error, one parameter; it names %u",
+			 tb->n);
+	for (uint32_t i = 0; i < tb->n; i++) {
+		struct node *prm = tb->list[i];
+		prm->ty = i == 0 ? t->b : t_error;
+		if (prm->decl)
+			prm->decl->ty = prm->ty;
+	}
+	tb->ty = t_error;
+	block(c, tb->a, NULL);
+	x->a->op = 1;  /* takes the receiver by value (affine.c) */
+	return t_option(t->a);
+}
+
 static struct type *method(struct tc *c, struct node *x, struct type *want)
 {
 	struct node *callee = x->a, *recv = callee->a;
@@ -441,6 +480,14 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 			expect(c, x->list[0], t->a);
 			return t->a;
 		}
+		if (!strcmp(m, "or_else"))
+			return or_else(c, x, rt, t);
+		if (type_is_busy(t->b) && !strcmp(m, "cancel")) {
+			error_at(callee->nsp, "%s has no method 'cancel'; the handle of a spawn is its "
+				 "Ok value: match it first", tys(t));
+			args_loose(c, x);
+			return t_error;
+		}
 		break;
 	case TY_ARRAY:
 		if (!strcmp(m, "len") && argc_is(x, 0, m))
@@ -481,6 +528,15 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 		if (t->n && !strcmp(t->name, "Atomic")) {
 			if (!strcmp(m, "load") && argc_is(x, 0, m))
 				return t->list[0];
+			if (!strcmp(m, "wait")) {  /* the leaf wait (docs/async.md §9) */
+				argc_is(x, 0, m);
+				if (t->list[0] != t_bool) {
+					error_at(callee->nsp, "'wait' waits on an Atomic<bool> flag, not %s",
+						 tys(t));
+					return t_error;
+				}
+				return t_wrap(TY_FUTURE, t_unit);
+			}
 			if ((!strcmp(m, "store") || !strcmp(m, "add") || !strcmp(m, "sub")) &&
 			    argc_is(x, 1, m)) {
 				expect(c, x->list[0], t->list[0]);
@@ -559,12 +615,25 @@ static void unify(const struct type *p, struct type *a, const struct node *gens,
 		unify(p->list[i], a->list[i], gens, out);
 }
 
+/* The implicit `it` of a block whose function passes n != 1 values: the
+ * block takes no parameter, and a use of `it` in it is an error. */
+static void drop_it(struct node *tb, uint32_t n)
+{
+	struct node *it = tb->list[0];
+	it->op = (uint16_t)(n < 0xffff ? n : 0xffff);
+	if (it->decl)
+		it->decl->ty = NULL;
+	tb->n = 0;
+}
+
 /* A trailing block passed for a parameter of type fn(...) -> R. */
 static void trailing(struct tc *c, struct node *tb, struct type *pt)
 {
 	struct type *fnt = pt && pt->kind == TY_FN ? pt : NULL;
 	if (pt && !fnt && pt->kind != TY_ERROR)
 		error_at(tb->sp, "a block was given where %s is expected", tys(pt));
+	if (fnt && fnt->n != 1 && tb->n == 1 && (tb->list[0]->flags & NF_IMPLICIT))
+		drop_it(tb, fnt->n);
 	if (fnt && tb->n && tb->n != fnt->n)
 		error_at(tb->sp, "the block takes %u parameter%s but the function passes %u",
 			 tb->n, tb->n == 1 ? "" : "s", fnt->n);
@@ -720,6 +789,8 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 		else
 			expect(c, a, ps[j]);
 	}
+	if (x == c->spawn_call && fnode && (ft->sub & FN_ASYNC))
+		c->spawn_busy = t_busy(fd, ps, np);
 	return ft->sub & FN_ASYNC ? t_wrap(TY_FUTURE, ret) : ret;
 }
 
@@ -1087,11 +1158,18 @@ static struct type *unary(struct tc *c, struct node *x, struct type *want)
 			error_at(x->sp, "'await' is only allowed in an async fn%s",
 				 c->fn ? "; call .block() to wait here" : "");
 		t = expr(c, x->a, NULL);
-		if (x->a->kind == N_SPAWN)  /* await spawn: waits for a free slot */
+		if (x->a->kind == N_SPAWN) {  /* await spawn: waits for a free slot, never fails */
+			if (t->kind == TY_RESULT)
+				x->a->ty = t = t->a;
 			return t;
+		}
 		if (t->kind == TY_FUTURE || t->kind == TY_HANDLE)
 			return t->a;
-		if (t->kind != TY_ERROR)
+		if (t->kind == TY_RESULT && type_is_busy(t->b))
+			error_at(x->a->sp, "'await' needs a future, found %s; the handle of a spawn is "
+				 "its Ok value: match it, or write 'await spawn' to wait for a slot",
+				 tys(t));
+		else if (t->kind != TY_ERROR)
 			error_at(x->a->sp, "'await' needs a future, found %s", tys(t));
 		return t_error;
 	case TOK_KW_COMPTIME:
@@ -1332,11 +1410,25 @@ static struct type *member(struct tc *c, struct node *x, struct type *want)
 		return field_type(t, f);
 	}
 	case TY_TUPLE: {
-		char *end;
-		unsigned long k = strtoul(x->name, &end, 10);
-		if (*end || k >= t->n)
-			break;
-		return t->list[k];
+		int k = tuple_field(t, x->name);
+		if (k >= 0)
+			return t->list[k];
+		if (type_is_busy(t)) {
+			char names[256];
+			size_t len = 0;
+			names[0] = 0;
+			for (uint32_t i = 0; i < t->n && len + 1 < sizeof names; i++)
+				len += (size_t)snprintf(names + len, sizeof names - len, "%s'%s'",
+							i ? ", " : "", busy_field_name(t, i));
+			if (t->n)
+				error_at(x->nsp, "%s has no field '%s'; its fields are the parameters of "
+					 "%s: %s", tys(t), x->name, t->decl->name, names);
+			else
+				error_at(x->nsp, "%s has no field '%s'; %s takes no parameters", tys(t),
+					 x->name, t->decl->name);
+			return t_error;
+		}
+		break;
 	}
 	case TY_ARRAY:
 		if (!strcmp(x->name, "len"))
@@ -2567,9 +2659,16 @@ static struct type *expr1(struct tc *c, struct node *x, struct type *want)
 	case N_SELECT:
 		return select_expr(c, x, want);
 	case N_SPAWN: {
+		/* Result<Handle<T>, Busy<f>>: Busy hands the arguments back when
+		 * no slot is free (docs/async.md §6). */
+		struct node *saved = c->spawn_call;
+		c->spawn_call = x->a;
+		c->spawn_busy = NULL;
 		t = expr(c, x->a, NULL);
+		struct type *busy = c->spawn_busy ? c->spawn_busy : t_error;
+		c->spawn_call = saved;
 		if (t->kind == TY_FUTURE)
-			return t_wrap(TY_HANDLE, t->a);
+			return t_result(t_wrap(TY_HANDLE, t->a), busy);
 		if (t->kind != TY_ERROR) {
 			struct node *cal = x->a->kind == N_CALL ? x->a->a : x->a;
 			const char *nm = cal->kind == N_IDENT || cal->kind == N_MEMBER ? cal->name : NULL;

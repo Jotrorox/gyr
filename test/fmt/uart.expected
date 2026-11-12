@@ -1,0 +1,6 @@
+cycles on the attiny85 at 1000000 Hz, from a function's first instruction to its return
+     best   worst  function
+        -       -  __init               does not return
+     2124    2124  main                 exact
+     1053    1053  __uart_tx_104        exact
+--- exit 0

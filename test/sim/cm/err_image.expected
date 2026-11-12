@@ -1,0 +1,6 @@
+--- stderr
+bad.hex:2:1: error: data at 0x30000000 is in no memory region of the m0plus-test
+   2 | :0100000055AA
+     | ^~~~~~~~~~~~~
+1 error generated.
+--- exit 1

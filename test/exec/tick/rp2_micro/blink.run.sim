@@ -1,0 +1,5 @@
+# mote: sim blink.mt
+# blink.mt's LED from the startup's end (some 1.1 ms in): a toggle every
+# 3 ticks of 100 us, about 300 us: 13 toggles by 5 ms.
+until 5ms
+expect GPIO25 toggles 13

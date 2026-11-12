@@ -4,6 +4,7 @@
 #define _XOPEN_SOURCE 700
 
 #include "resolve.h"
+#include "deps.h"
 #include "lex.h"
 
 #include <dirent.h>
@@ -85,6 +86,10 @@ static const char *const builtin_names[] = {
 	"Duration", "Frequency", "Voltage", "Cycles",
 	/* What spawn returns. */
 	"Handle",
+	/* A program's handle as a type, Program<P, Loaded> (docs/program.md §4). */
+	"Program", "Loaded", "Running",
+	/* assert(c): traps when c is false (docs/tools.md §2.3). */
+	"assert",
 };
 
 static void add_builtins(struct program *p)
@@ -175,6 +180,8 @@ static int cmp_cstr(const void *a, const void *b)
 
 /* Loads the .mt files of dir (shown in diagnostics as path) as a module.
  * NULL if dir holds none, so it is not a module. */
+static int file_wanted(const char *family, const char *const *files, size_t n, size_t i);
+
 static struct module *load_dir(struct program *p, const char *path, char *dir, const char *name)
 {
 	DIR *d = opendir(dir);
@@ -206,17 +213,72 @@ static struct module *load_dir(struct program *p, const char *path, char *dir, c
 	struct module *m = new_module(p, intern_cstr(&p->names, name), dir);
 	for (size_t i = 0; i < n; i++) {
 		char *fp = xstrcat3(path, "/", names[i]);
-		int unreadable;
-		struct node *root = load_file(p, fp, &unreadable);
-		if (root) {
-			add_file(m, root);
-			declare_items(p, m, root);
+		if (file_wanted(p->family ? p->family : "avr", (const char *const *)names, n, i)) {
+			int unreadable;
+			struct node *root = load_file(p, fp, &unreadable);
+			if (root) {
+				add_file(m, root);
+				declare_items(p, m, root);
+			}
 		}
 		free(fp);
-		free(names[i]);
 	}
+	for (size_t i = 0; i < n; i++)
+		free(names[i]);
 	free(names);
 	return m;
+}
+
+/* The families a module directory's NAME.FAMILY.mt files name (docs/
+ * manifest.md §19). */
+static const char *const families[] = {"avr", "arm"};
+
+/* NAME.FAMILY.mt: the family's index and, in *stem, NAME's length; -1
+ * for any other file (*stem: the length before ".mt"). */
+static int variant_of(const char *file, size_t *stem)
+{
+	const char *slash = strrchr(file, '/');
+	if (slash)
+		file = slash + 1;
+	size_t len = strlen(file);
+	*stem = len >= 3 ? len - 3 : 0;
+	for (int k = 0; k < (int)(sizeof families / sizeof *families); k++) {
+		size_t fl = strlen(families[k]);
+		if (len > fl + 4 && file[len - 4 - fl] == '.' && !strncmp(file + len - 3 - fl, families[k], fl)) {
+			*stem = len - 4 - fl;
+			return k;
+		}
+	}
+	return -1;
+}
+
+static int same_stem(const char *a, size_t na, const char *b, size_t nb)
+{
+	const char *sa = strrchr(a, '/'), *sb = strrchr(b, '/');
+	a = sa ? sa + 1 : a;
+	b = sb ? sb + 1 : b;
+	return na == nb && !strncmp(a, b, na);
+}
+
+/* Whether files[i] of a module directory is loaded for the family (1) or
+ * skipped (0): NAME.FAMILY.mt is loaded for its family only, and NAME.mt
+ * for every family that has no NAME.FAMILY.mt of its own. */
+static int file_wanted(const char *family, const char *const *files, size_t n, size_t i)
+{
+	size_t stem;
+	int v = variant_of(files[i], &stem);
+	if (v >= 0)
+		return !strcmp(families[v], family);
+	int variants = 0, mine = 0;
+	for (size_t j = 0; j < n; j++) {
+		size_t sj;
+		int vj = variant_of(files[j], &sj);
+		if (vj < 0 || !same_stem(files[i], stem, files[j], sj))
+			continue;
+		variants = 1;
+		mine |= !strcmp(families[vj], family);
+	}
+	return !variants || !mine;
 }
 
 /* The module for path segments names[0..k), loading it on first use;
@@ -236,20 +298,40 @@ static struct module *find_module_named(struct program *p, const char *const *na
 					 names[i]);
 
 	/* `use std.bytes` names std/bytes explicitly; `use bytes`, `use hal.x`
-	 * and `use sht40` (std/drivers/sht40) find the same directories when
-	 * the project has no module of that name. */
-	enum { NCANDS = 4 };
-	char *cands[NCANDS] = {xstrcat3(p->root, rel, ""), NULL, NULL, NULL};
+	 * and `use sht40` (std/drivers/sht40, as `use drivers.sht40` does) find
+	 * the same directories when the project has no module of that name. */
+	enum { NCANDS = 5, FIRST_STD = 2 };
+	char *cands[NCANDS] = {NULL, xstrcat3(p->root, rel, ""), NULL, NULL, NULL};
+	/* A [deps] entry comes first, for `use NAME…` and `use drivers.NAME…`
+	 * (docs/deps.md §3): the package, or src/REST below it. */
+	uint32_t skip = k > 1 && !strcmp(names[0], "drivers");
+	const struct dep *dp = deps_find(p, names[skip]);
+	if (dp) {
+		const char *rest = rel;
+		for (uint32_t s = 0; s <= skip; s++)
+			rest += strlen(names[s]) + (s + 1 < k);
+		cands[0] = xstrcat3(dp->shown, *rest ? "/src/" : "", rest);
+	}
 	if (p->std) {
-		cands[1] = xstrcat3(p->std, "/", rel);
-		cands[2] = xstrcat3(p->std, "/drivers/", rel);
+		cands[2] = xstrcat3(p->std, "/", rel);
+		cands[3] = xstrcat3(p->std, "/drivers/", rel);
 		if (k > 1 && !strcmp(names[0], "std"))
-			cands[3] = xstrcat3(p->std, "/", rel + 4);
+			cands[4] = xstrcat3(p->std, "/", rel + 4);
 	}
 	struct module *found = NULL;
 	for (int c = 0; c < NCANDS && !found; c++) {
 		if (!cands[c] || !is_dir(cands[c][0] ? cands[c] : "."))
 			continue;
+		/* A package (docs/drivers.md §1): a directory with a mote.toml and
+		 * a src/ directory is the module of its src/. */
+		char *toml = xstrcat3(cands[c], "/mote.toml", ""), *src = xstrcat3(cands[c], "/src", "");
+		if (cands[c][0] && is_file(toml) && is_dir(src)) {
+			free(cands[c]);
+			cands[c] = src;
+			src = NULL;
+		}
+		free(toml);
+		free(src);
 		char *dir = realpath(cands[c][0] ? cands[c] : ".", NULL);
 		if (!dir)
 			continue;
@@ -263,7 +345,7 @@ static struct module *find_module_named(struct program *p, const char *const *na
 		found = load_dir(p, cands[c], dir, dotted);
 		if (!found)
 			free(dir);
-		else if (c >= 1)
+		else if (c >= FIRST_STD)
 			found->std = 1;
 	}
 	for (int c = 0; c < NCANDS; c++)
@@ -330,7 +412,7 @@ static void declare(struct program *p, struct module *m, enum decl_kind k, const
 	struct decl *d = new_decl(p, k, name, sp, node, m);
 	d->pub = (node->flags & NF_PUB) != 0;
 	struct decl *old = symtab_put(&m->items, d);
-	if (old)
+	if (old && !(node->kind == N_FN && node->op == TOK_KW_CORE))   /* cores_check names it */
 		resolve_dup(name, sp, old->sp);
 	if (node->kind == N_IDENT)
 		node->decl = old ? old : d;
@@ -371,7 +453,7 @@ static void declare_items(struct program *p, struct module *m, struct node *file
 		case N_BINDING:
 			declare_pattern(p, m, x->op == TOK_KW_CONST ? DK_CONST : DK_STATIC, x, x->a);
 			break;
-		case N_OPAQUE:
+		case N_OPAQUE: case N_PROGRAM:
 			if (x->op != TOK_KW_CORE) {
 				const char *text = diag_file(x->aux.file)->text + x->aux.start;
 				x->name = intern(&p->names, text, x->aux.end - x->aux.start);
@@ -563,6 +645,12 @@ static int load_siblings(struct program *p, struct module *root, const char *con
 
 int program_load(struct program *p, const char *const *files, int nfiles, const char *std)
 {
+	return program_load_deps(p, files, nfiles, std, NULL);
+}
+
+int program_load_deps(struct program *p, const char *const *files, int nfiles, const char *std,
+		      const struct deps_opts *dop)
+{
 	memset(p, 0, sizeof *p);
 	intern_init(&p->names);
 	p->error.kind = DK_ERROR;
@@ -576,7 +664,11 @@ int program_load(struct program *p, const char *const *files, int nfiles, const 
 		new_module(p, intern_cstr(&p->names, "main"), NULL);
 		return 0;
 	}
+	p->family = dop && dop->family ? dop->family : NULL;
 	find_root(p, files[0]);
+	/* Dependencies before any use is bound (docs/deps.md §1). */
+	if (dop && p->toml)
+		p->dep_errors = deps_resolve(p, dop);
 
 	struct module *root = new_module(p, intern_cstr(&p->names, "main"), NULL);
 	for (int i = 0; i < nfiles; i++) {
@@ -591,10 +683,35 @@ int program_load(struct program *p, const char *const *files, int nfiles, const 
 	}
 	if (load_siblings(p, root, files, nfiles) != 0)
 		return -1;
-	/* Binding imports loads modules, which appends to p->mods. */
-	for (uint32_t i = 0; i < p->nmods; i++)
+	/* Binding imports loads modules, which appends to p->mods. A
+	 * dependency that did not resolve would only make a cascade of
+	 * missing modules. */
+	for (uint32_t i = 0; i < p->nmods && !p->dep_errors; i++)
 		bind_imports(p, p->mods[i]);
 	return 0;
+}
+
+struct node *program_add_root_text(struct program *p, const char *name, const char *text,
+				   size_t len)
+{
+	int before = diag_error_count();
+	uint32_t file = diag_add_file(name, text, len);
+	uint32_t n;
+	struct token *toks = lex(&p->a, file, &n);
+	struct node *root = parse_file(&p->a, &p->names, file, toks, n);
+	if (diag_error_count() != before)
+		p->parse_errors++;
+	struct module *m = p->mods[0];
+	add_file(m, root);
+	declare_items(p, m, root);
+	uint32_t first = p->nmods;
+	struct src_file *f = &m->files[m->nfiles - 1];
+	for (uint32_t j = 0; j < root->n; j++)
+		if (root->list[j]->kind == N_USE && root->list[j]->a)
+			bind_tree(p, m, f, root->list[j]->a, NULL, 0);
+	for (uint32_t i = first; i < p->nmods; i++)
+		bind_imports(p, p->mods[i]);
+	return root;
 }
 
 struct module *program_add_module(struct program *p, const char *dotted)

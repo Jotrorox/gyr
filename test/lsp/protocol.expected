@@ -1,0 +1,25 @@
+{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"the server is not initialized"}}
+{"jsonrpc":"2.0","id":2,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"hoverProvider":true,"definitionProvider":true},"serverInfo":{"name":"mote"}}}
+{"jsonrpc":"2.0","id":3,"error":{"code":-32600,"message":"initialize was already called"}}
+{"jsonrpc":"2.0","id":"four","result":null}
+{"jsonrpc":"2.0","id":5,"error":{"code":-32601,"message":"method not found"}}
+{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error: unexpected end of input at byte 33"}}
+{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"a message is a JSON object"}}
+{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"an id is an integer or a string"}}
+{"jsonrpc":"2.0","id":8,"error":{"code":-32600,"message":"a request names its method"}}
+{"jsonrpc":"2.0","id":9,"error":{"code":-32602,"message":"hover needs textDocument.uri and a position"}}
+{"jsonrpc":"2.0","id":10,"error":{"code":-32602,"message":"definition needs textDocument.uri and a position"}}
+{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error: lone high surrogate in a \\u escape at byte 54"}}
+{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error: invalid UTF-8 in a string at byte 35"}}
+{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error: invalid UTF-8 in a string at byte 35"}}
+{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error: nesting deeper than 64 (JSON_MAX_DEPTH) at byte 64"}}
+{"jsonrpc":"2.0","id":14,"result":null}
+{"jsonrpc":"2.0","id":15,"result":null}
+{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error: a message needs a Content-Length header"}}
+{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error: Content-Length is not a number"}}
+{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error: a header line is longer than 1024 bytes (LSP_MAX_HEADER)"}}
+{"jsonrpc":"2.0","id":16,"result":null}
+{"jsonrpc":"2.0","id":17,"result":null}
+{"jsonrpc":"2.0","id":18,"result":null}
+{"jsonrpc":"2.0","id":19,"error":{"code":-32600,"message":"the server is shut down"}}
+--- exit 0

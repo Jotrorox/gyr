@@ -20,11 +20,23 @@ use hal.cpu
 // next round. Async lowering calls it where a flag some task waits on is
 // set, a task finishes or is cancelled; an ISR may call it (one sbi).
 #[isr_safe]
-pub fn wake() { GPIOR1.b0 = 1 }
+pub fn wake() {
+    if exec_full() {
+        wake_bits(0xFFFF_FFFF)   // the full executor: every task (docs/exec.md §14.3)
+    } else {
+        GPIOR1.b0 = 1
+    }
+}
 
 // Slot `slot` is ready: async lowering calls this where a spawn starts a
 // task.
-pub fn ready(slot: u8) { GPIOR0 = GPIOR0 & ~(1 << (slot & 7)) }
+pub fn ready(slot: u8) {
+    if exec_full() {
+        wake_bits((1 as u32) << slot)   // its waker (docs/exec.md §14.3)
+    } else {
+        GPIOR0 = GPIOR0 & ~(1 << (slot & 7))
+    }
+}
 
 // The round's events: a tick of hal.timer's clock, a pin change.
 pub fn ticked() -> bool { GPIOR2.b2 == 1 }

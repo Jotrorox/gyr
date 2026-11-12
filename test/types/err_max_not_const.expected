@@ -1,0 +1,6 @@
+--- stderr
+err_max_not_const.mt:5:33: error: 'max =' needs a constant: a literal, a const or comptime
+   5 |     var a: [u8; >..] = [] max = n
+     |                                 ^
+1 error generated.
+--- exit 1

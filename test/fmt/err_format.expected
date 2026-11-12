@@ -1,0 +1,6 @@
+--- stderr
+err_format.mt:4:4: error: #[format] is for std.fmt's log levels; fn note is not in the standard library
+   4 | fn note(x: u8) {} // error@+0: #[format] is for std.fmt's log levels; fn note is not in the standard library
+     |    ^~~~
+1 error generated.
+--- exit 1

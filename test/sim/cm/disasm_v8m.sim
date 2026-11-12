@@ -1,0 +1,5 @@
+# mote: sim --disasm disasm_v8m.hex --machine m33.machine
+# The disassembly of every ARMv8-M Main and FPv5-SP instruction form the
+# simulator decodes (docs/sim_cm.md §3.1, §3.3, §9): line for line what
+# arm-none-eabi-objdump -D -b ihex -m armv8-m.main -M force-thumb prints
+# for disasm_v8m.hex (assembled from disasm_v8m.s), IT blocks included.

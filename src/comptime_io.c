@@ -371,22 +371,163 @@ static void toml_build_key(struct toml *t, struct ct_project *pr)
 	}
 }
 
-/* [target] belongs to the backend; the key read so far is opt (docs/avr.md
- * §1): "size", "speed" or "debug". device and clock are left to later
- * tasks (--target gives the device). */
-static void toml_target_key(struct toml *t, struct ct_project *pr)
+int ct_parse_clock(const char *s, uint32_t *hz)
 {
-	uint32_t ka = t->i;
-	while (t->i < t->len && (t->s[t->i] == '_' || (t->s[t->i] >= 'a' && t->s[t->i] <= 'z')))
+	uint64_t whole = 0, frac = 0, fdiv = 1;
+	int digits = 0;
+	const char *q = s;
+	for (; (*q >= '0' && *q <= '9') || *q == '_'; q++) {
+		if (*q == '_')
+			continue;
+		if (whole > UINT32_MAX)
+			return -1;
+		whole = whole * 10 + (uint64_t)(*q - '0');
+		digits++;
+	}
+	if (*q == '.') {
+		for (q++; *q >= '0' && *q <= '9'; q++) {
+			if (fdiv >= 1000000000u)
+				return -1;
+			frac = frac * 10 + (uint64_t)(*q - '0');
+			fdiv *= 10;
+		}
+	}
+	while (*q == ' ')
+		q++;
+	uint64_t unit = !strcmp(q, "Hz") ? 1 : !strcmp(q, "kHz") ? 1000 : !strcmp(q, "MHz") ? 1000000
+		: 0;
+	if (!digits || !unit || whole > UINT32_MAX || (frac * unit) % fdiv)
+		return -1;
+	uint64_t v = whole * unit + frac * unit / fdiv;
+	if (v == 0 || v > UINT32_MAX)
+		return -1;
+	*hz = (uint32_t)v;
+	return 0;
+}
+
+/* The key at t->i and its '='; *ka, *kb its span. Returns 0, or -1 (the
+ * line skipped) when there is no 'key ='. */
+static int toml_key(struct toml *t, char *key, size_t cap, uint32_t *ka, uint32_t *kb,
+		    const char *table)
+{
+	*ka = t->i;
+	while (t->i < t->len && (t->s[t->i] == '_' || t->s[t->i] == '-' ||
+				 (t->s[t->i] >= 'a' && t->s[t->i] <= 'z') ||
+				 (t->s[t->i] >= 'A' && t->s[t->i] <= 'Z') ||
+				 (t->s[t->i] >= '0' && t->s[t->i] <= '9')))
 		t->i++;
-	uint32_t kb = t->i;
+	*kb = t->i;
+	snprintf(key, cap, "%.*s", (int)(*kb - *ka), t->s + *ka);
 	skip_ws(t, 0);
-	if (kb - ka != 3 || strncmp(t->s + ka, "opt", 3) || t->i >= t->len || t->s[t->i] != '=') {
+	if (*kb == *ka || t->i >= t->len || t->s[t->i] != '=') {
+		error_at(tspan(t, *ka, t->i), "expected 'key = value' in [%s]", table);
+		t->errors++;
 		skip_line(t);
-		return;
+		return -1;
 	}
 	t->i++;
 	skip_ws(t, 0);
+	return 0;
+}
+
+/* The rest of the line after a value: nothing but a comment. */
+static void toml_eol(struct toml *t, const char *table)
+{
+	skip_ws(t, 0);
+	if (t->i < t->len && t->s[t->i] != '\n') {
+		error_at(tspan(t, t->i, t->i + 1), "unexpected text after the value in [%s]", table);
+		t->errors++;
+		skip_line(t);
+	}
+}
+
+/* A string value for [table] key into v; reports what it should be. */
+static int toml_str_value(struct toml *t, char *v, size_t cap, const char *table, const char *key,
+			  const char *what)
+{
+	uint32_t va = t->i;
+	if (t->i < t->len && t->s[t->i] == '"')
+		return toml_string(t, v, cap);
+	skip_line(t);
+	error_at(tspan(t, va, t->i), "[%s] %s must be %s", table, key, what);
+	t->errors++;
+	return -1;
+}
+
+/* A clock value ("16.5MHz") for [table] clock. */
+static void toml_clock(struct toml *t, const char *table, uint32_t *hz)
+{
+	char v[64];
+	uint32_t va = t->i;
+	static const char what[] = "a clock in Hz, kHz or MHz, as in clock = \"16.5MHz\"";
+	if (toml_str_value(t, v, sizeof v, table, "clock", what) != 0)
+		return;
+	if (!strcmp(v, "dynamic")) {
+		error_at(tspan(t, va, t->i), "[%s] clock = \"dynamic\" (a clock changed at run time) "
+			 "is not in Phase 1", table);
+		t->errors++;
+		return;
+	}
+	if (ct_parse_clock(v, hz) != 0) {
+		error_at(tspan(t, va, t->i), "[%s] clock must be %s, not \"%s\"", table, what, v);
+		t->errors++;
+		return;
+	}
+	toml_eol(t, table);
+}
+
+/* [target] (docs/manifest.md §13, docs/avr.md §1): opt ("size", "speed"
+ * or "debug"), device (the part, as --target names it) and clock (the
+ * system clock the part runs at). Other keys are left to the tasks that
+ * own them. */
+static void toml_target_key(struct toml *t, struct ct_project *pr)
+{
+	char key[64];
+	uint32_t ka, kb;
+	if (toml_key(t, key, sizeof key, &ka, &kb, "target") != 0)
+		return;
+	if (!strcmp(key, "clock")) {
+		toml_clock(t, "target", &pr->cfg.clock);
+		return;
+	}
+	if (!strcmp(key, "device")) {
+		char v[64];
+		uint32_t va = t->i;
+		if (toml_str_value(t, v, sizeof v, "target", "device", "a part's name, as in device = "
+				   "\"attiny85\"") != 0)
+			return;
+		if (!v[0] || strlen(v) >= sizeof pr->cfg.device || strchr(v, '.') || strchr(v, '/')) {
+			error_at(tspan(t, va, t->i), "[target] device must be a part's name, as in "
+				 "device = \"attiny85\"");
+			t->errors++;
+			return;
+		}
+		snprintf(pr->cfg.device, sizeof pr->cfg.device, "%s", v);
+		toml_eol(t, "target");
+		return;
+	}
+	if (!strcmp(key, "boot2")) {
+		/* the second-stage loader of the manifest's BOOT2 (docs/manifest.md
+		 * §16.6); the manifest pass checks the name */
+		char v[64];
+		uint32_t va = t->i;
+		if (toml_str_value(t, v, sizeof v, "target", "boot2", "a second-stage loader's name, as "
+				   "in boot2 = \"w25q080\"") != 0)
+			return;
+		if (!v[0] || strlen(v) >= sizeof pr->cfg.boot2) {
+			error_at(tspan(t, va, t->i), "[target] boot2 must name a second-stage loader of "
+				 "the part's BOOT2, as in boot2 = \"w25q080\"");
+			t->errors++;
+			return;
+		}
+		snprintf(pr->cfg.boot2, sizeof pr->cfg.boot2, "%s", v);
+		toml_eol(t, "target");
+		return;
+	}
+	if (strcmp(key, "opt")) {
+		skip_line(t);
+		return;
+	}
 	char v[16];
 	uint32_t va = t->i;
 	if (t->i >= t->len || t->s[t->i] != '"' || toml_string(t, v, sizeof v) != 0 ||
@@ -400,12 +541,510 @@ static void toml_target_key(struct toml *t, struct ct_project *pr)
 		return;
 	}
 	pr->opt = v[0] == 's' ? (v[1] == 'i' ? 1 : 2) : 3;
-	skip_ws(t, 0);
-	if (t->i < t->len && t->s[t->i] != '\n') {
-		error_at(tspan(t, t->i, t->i + 1), "unexpected text after the value in [target]");
+	toml_eol(t, "target");
+}
+
+/* [target.PART]: the overrides for one part; Phase 1 has clock. */
+static void toml_part_key(struct toml *t, struct ct_project *pr, const char *part, const char *table)
+{
+	char key[64];
+	uint32_t ka, kb;
+	if (toml_key(t, key, sizeof key, &ka, &kb, table) != 0)
+		return;
+	if (strcmp(key, "clock")) {
+		error_at(tspan(t, ka, kb), "unknown key '%s' in [%s]; Phase 1 overrides clock", key,
+			 table);
 		t->errors++;
 		skip_line(t);
+		return;
 	}
+	uint32_t i = 0;
+	while (i < pr->cfg.nclocks && strcmp(pr->cfg.clocks[i].part, part))
+		i++;
+	if (i == CFG_MAX_CLOCKS) {
+		error_at(tspan(t, ka, kb), "mote.toml overrides the clock of more than CFG_MAX_CLOCKS "
+			 "= %d parts", CFG_MAX_CLOCKS);
+		t->errors++;
+		skip_line(t);
+		return;
+	}
+	uint32_t hz = 0;
+	toml_clock(t, table, &hz);
+	if (!hz)
+		return;
+	if (i == pr->cfg.nclocks)
+		pr->cfg.nclocks++;
+	snprintf(pr->cfg.clocks[i].part, sizeof pr->cfg.clocks[i].part, "%s", part);
+	pr->cfg.clocks[i].hz = hz;
+}
+
+/* An integer (decimal, or 0x hexadecimal; underscores allowed). */
+static int toml_uint(struct toml *t, uint64_t *out)
+{
+	uint64_t v = 0;
+	int base = 10, digits = 0;
+	if (t->i + 1 < t->len && t->s[t->i] == '0' && t->s[t->i + 1] == 'x') {
+		base = 16;
+		t->i += 2;
+	}
+	for (; t->i < t->len; t->i++) {
+		char c = t->s[t->i];
+		int d = c >= '0' && c <= '9' ? c - '0' : base == 16 && c >= 'a' && c <= 'f' ? c - 'a' + 10
+			: base == 16 && c >= 'A' && c <= 'F' ? c - 'A' + 10 : c == '_' ? -2 : -1;
+		if (d == -1)
+			break;
+		if (d == -2)
+			continue;
+		if (v > (UINT32_MAX - (uint64_t)d) / (uint64_t)base)
+			return -1;
+		v = v * (uint64_t)base + (uint64_t)d;
+		digits++;
+	}
+	*out = v;
+	return digits ? 0 : -1;
+}
+
+/* [flash] (docs/flash.md §2): programmer ("stk500v1" or "micronucleus")
+ * and bootloader (where a resident bootloader starts). */
+static void toml_flash_key(struct toml *t, struct ct_project *pr)
+{
+	char key[64];
+	uint32_t ka, kb;
+	if (toml_key(t, key, sizeof key, &ka, &kb, "flash") != 0)
+		return;
+	if (!strcmp(key, "programmer")) {
+		char v[32];
+		uint32_t va = t->i;
+		static const char what[] = "\"stk500v1\" (an Arduino running ArduinoISP), "
+			"\"arduino\" (a bootloader speaking STK500v1, as the Uno's optiboot), "
+			"\"micronucleus\" (a USB bootloader, through avrdude), \"uf2\" (a UF2 file "
+			"copied to the boot ROM's USB drive) or \"cmsis-dap\" (a debug probe over SWD)";
+		if (toml_str_value(t, v, sizeof v, "flash", "programmer", what) != 0)
+			return;
+		if (strcmp(v, "stk500v1") && strcmp(v, "arduino") && strcmp(v, "micronucleus") &&
+		    strcmp(v, "uf2") && strcmp(v, "cmsis-dap")) {
+			error_at(tspan(t, va, t->i), "[flash] programmer must be %s, not \"%s\"", what, v);
+			t->errors++;
+			return;
+		}
+		snprintf(pr->cfg.programmer, sizeof pr->cfg.programmer, "%s", v);
+		toml_eol(t, "flash");
+		return;
+	}
+	if (!strcmp(key, "bootloader")) {
+		uint32_t va = t->i;
+		uint64_t v;
+		if (toml_uint(t, &v) != 0 || v == 0) {
+			skip_line(t);
+			error_at(tspan(t, va, t->i), "[flash] bootloader must be the address where the "
+				 "bootloader starts, as in bootloader = 0x1780");
+			t->errors++;
+			return;
+		}
+		pr->cfg.bootloader = (uint32_t)v;
+		toml_eol(t, "flash");
+		return;
+	}
+	if (!strcmp(key, "baud")) {
+		uint32_t va = t->i;
+		uint64_t v;
+		if (toml_uint(t, &v) != 0 || v == 0 || v > 1000000) {
+			skip_line(t);
+			error_at(tspan(t, va, t->i), "[flash] baud must be the programmer's rate, as in "
+				 "baud = 115200");
+			t->errors++;
+			return;
+		}
+		pr->cfg.baud = (uint32_t)v;
+		toml_eol(t, "flash");
+		return;
+	}
+	error_at(tspan(t, ka, kb), "unknown key '%s' in [flash]; expected programmer, bootloader "
+		 "or baud", key);
+	t->errors++;
+	skip_line(t);
+}
+
+/* A size ("4 KB", "512 B", "1.5 KB"; KB is 1024 bytes) in bytes, 1 to
+ * 65535; 0 when v is not one. */
+static uint32_t mem_size(const char *v)
+{
+	const char *q = v;
+	uint64_t whole = 0, frac = 0, fdiv = 1;
+	int digits = 0;
+	for (; *q >= '0' && *q <= '9'; q++, digits++)
+		if (whole < 1000000)
+			whole = whole * 10 + (uint64_t)(*q - '0');
+	if (*q == '.')
+		for (q++; *q >= '0' && *q <= '9'; q++)
+			if (fdiv < 1000000) {
+				frac = frac * 10 + (uint64_t)(*q - '0');
+				fdiv *= 10;
+			}
+	while (*q == ' ')
+		q++;
+	uint64_t unit = !strcmp(q, "B") ? 1 : !strcmp(q, "KB") || !strcmp(q, "KiB") ? 1024 : 0;
+	uint64_t bytes = whole * unit + frac * unit / fdiv;
+	if (!digits || !unit || (frac * unit) % fdiv || bytes == 0 || bytes > 65535)
+		return 0;
+	return (uint32_t)bytes;
+}
+
+/* [memory] stacks = { clients = "4 KB", … }: the named stacks (docs/
+ * stacks.md §11.1), at most CFG_MAX_PINNED. */
+static void toml_stacks(struct toml *t, struct ct_project *pr)
+{
+	static const char what[] = "a table of named sizes, as in stacks = { clients = \"4 KB\" }";
+	uint32_t va = t->i;
+	if (t->i >= t->len || t->s[t->i] != '{') {
+		skip_line(t);
+		error_at(tspan(t, va, t->i), "[memory] stacks must be %s", what);
+		t->errors++;
+		return;
+	}
+	t->i++;
+	for (;;) {
+		skip_ws(t, 0);
+		if (t->i < t->len && t->s[t->i] == '}') {
+			t->i++;
+			break;
+		}
+		uint32_t ka = t->i;
+		while (t->i < t->len && (t->s[t->i] == '_' || (t->s[t->i] >= 'a' && t->s[t->i] <= 'z') ||
+					 (t->s[t->i] >= 'A' && t->s[t->i] <= 'Z') ||
+					 (t->s[t->i] >= '0' && t->s[t->i] <= '9')))
+			t->i++;
+		uint32_t kb = t->i;
+		skip_ws(t, 0);
+		char v[64];
+		if (kb == ka || kb - ka >= sizeof pr->cfg.pinned[0].name || t->i >= t->len ||
+		    t->s[t->i] != '=') {
+			skip_line(t);
+			error_at(tspan(t, va, t->i), "[memory] stacks must be %s", what);
+			t->errors++;
+			return;
+		}
+		t->i++;
+		skip_ws(t, 0);
+		uint32_t sa = t->i;
+		if (t->i >= t->len || t->s[t->i] != '"' || toml_string(t, v, sizeof v) != 0) {
+			skip_line(t);
+			error_at(tspan(t, va, t->i), "[memory] stacks must be %s", what);
+			t->errors++;
+			return;
+		}
+		uint32_t bytes = mem_size(v);
+		if (!bytes) {
+			error_at(tspan(t, sa, t->i), "the stack '%.*s' must have a size in B or KB, at most "
+				 "65535 bytes, not \"%s\"", (int)(kb - ka), t->s + ka, v);
+			t->errors++;
+		} else if (pr->cfg.npinned == CFG_MAX_PINNED) {
+			error_at(tspan(t, ka, kb), "more than CFG_MAX_PINNED (%d) named stacks",
+				 CFG_MAX_PINNED);
+			t->errors++;
+		} else {
+			uint32_t k = pr->cfg.npinned++;
+			snprintf(pr->cfg.pinned[k].name, sizeof pr->cfg.pinned[k].name, "%.*s",
+				 (int)(kb - ka), t->s + ka);
+			pr->cfg.pinned[k].bytes = bytes;
+			pr->cfg.pinned[k].sp = tspan(t, ka, t->i);
+		}
+		skip_ws(t, 0);
+		if (t->i < t->len && t->s[t->i] == ',')
+			t->i++;
+	}
+	toml_eol(t, "memory");
+}
+
+/* [memory] (docs/stacks.md §5): data, the region the data stacks are
+ * split from, and stacks = { name = "N KB", … }, the named stacks pinned in
+ * it, each holding one #[pool(dynamic, stack = name)] (§11.1). */
+static void toml_memory_key(struct toml *t, struct ct_project *pr)
+{
+	char key[64];
+	uint32_t ka, kb;
+	if (toml_key(t, key, sizeof key, &ka, &kb, "memory") != 0)
+		return;
+	if (!strcmp(key, "stacks")) {
+		toml_stacks(t, pr);
+		return;
+	}
+	if (strcmp(key, "data")) {
+		error_at(tspan(t, ka, kb), "unknown key '%s' in [memory]; expected data or stacks", key);
+		t->errors++;
+		skip_line(t);
+		return;
+	}
+	char v[64];
+	uint32_t va = t->i;
+	static const char what[] = "a size in B or KB, at most 65535 bytes, as in data = \"4 KB\"";
+	if (toml_str_value(t, v, sizeof v, "memory", "data", what) != 0)
+		return;
+	uint32_t bytes = mem_size(v);
+	if (!bytes) {
+		error_at(tspan(t, va, t->i), "[memory] data must be %s, not \"%s\"", what, v);
+		t->errors++;
+		return;
+	}
+	pr->cfg.data = bytes;
+	pr->cfg.data_sp = tspan(t, va, t->i);
+	toml_eol(t, "memory");
+}
+
+/* [std] (docs/exec.md §14.1): exec, the executor async fn main runs on
+ * ("full" or "micro"; without it, full where the part's CAPS has
+ * datastacks), and tick, the full executor's time resolution ("1us",
+ * "250us", "1ms": a whole number of microseconds). */
+static void toml_std_key(struct toml *t, struct ct_project *pr)
+{
+	char key[64], v[64];
+	uint32_t ka, kb;
+	if (toml_key(t, key, sizeof key, &ka, &kb, "std") != 0)
+		return;
+	uint32_t va = t->i;
+	if (!strcmp(key, "exec")) {
+		static const char what[] = "\"full\" or \"micro\", as in exec = \"full\"";
+		if (toml_str_value(t, v, sizeof v, "std", "exec", what) != 0)
+			return;
+		if (strcmp(v, "full") && strcmp(v, "micro")) {
+			error_at(tspan(t, va, t->i), "[std] exec must be %s, not \"%s\"", what, v);
+			t->errors++;
+			return;
+		}
+		pr->cfg.exec = v[0] == 'f' ? CFG_EXEC_FULL : CFG_EXEC_MICRO;
+		pr->cfg.exec_sp = tspan(t, va, t->i);
+		toml_eol(t, "std");
+		return;
+	}
+	if (!strcmp(key, "tick")) {
+		static const char what[] = "a whole number of microseconds, as in tick = \"1us\" or "
+			"tick = \"1ms\"";
+		if (toml_str_value(t, v, sizeof v, "std", "tick", what) != 0)
+			return;
+		const char *q = v;
+		uint64_t n = 0;
+		int digits = 0;
+		for (; *q >= '0' && *q <= '9'; q++, digits++)
+			if (n < 100000000)
+				n = n * 10 + (uint64_t)(*q - '0');
+		while (*q == ' ')
+			q++;
+		uint64_t us = !strcmp(q, "us") ? n : !strcmp(q, "ms") ? n * 1000 : !strcmp(q, "s")
+			? n * 1000000 : 0;
+		if (!digits || us == 0 || us > 1000000) {
+			error_at(tspan(t, va, t->i), "[std] tick must be %s, from 1us to 1s, not \"%s\"",
+				 what, v);
+			t->errors++;
+			return;
+		}
+		pr->cfg.tick_us = (uint32_t)us;
+		pr->cfg.tick_sp = tspan(t, va, t->i);
+		toml_eol(t, "std");
+		return;
+	}
+	error_at(tspan(t, ka, kb), "unknown key '%s' in [std]; expected exec or tick", key);
+	t->errors++;
+	skip_line(t);
+}
+
+/* [std] exec, read before the program is resolved (the front end loads
+ * the executor it names): CFG_EXEC_*. The full read reports what is
+ * wrong with it. */
+int ct_toml_exec(const struct program *p)
+{
+	if (!p->toml)
+		return CFG_EXEC_DEFAULT;
+	char path[CT_MAX_PATH + 16];
+	snprintf(path, sizeof path, "%smote.toml", p->proj ? p->proj : "");
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return CFG_EXEC_DEFAULT;
+	char line[512];
+	int in_std = 0, r = CFG_EXEC_DEFAULT;
+	while (fgets(line, sizeof line, f)) {
+		char *s = line;
+		while (*s == ' ' || *s == '\t')
+			s++;
+		if (*s == '[') {
+			in_std = !strncmp(s, "[std]", 5);
+			continue;
+		}
+		if (!in_std || strncmp(s, "exec", 4))
+			continue;
+		s += 4;
+		while (*s == ' ' || *s == '\t')
+			s++;
+		if (*s++ != '=')
+			continue;
+		while (*s == ' ' || *s == '\t')
+			s++;
+		if (!strncmp(s, "\"full\"", 6))
+			r = CFG_EXEC_FULL;
+		else if (!strncmp(s, "\"micro\"", 7))
+			r = CFG_EXEC_MICRO;
+	}
+	fclose(f);
+	return r;
+}
+
+void ct_toml_device(const struct program *p, char *buf, size_t cap)
+{
+	buf[0] = 0;
+	if (!p->toml)
+		return;
+	char path[CT_MAX_PATH + 16];
+	snprintf(path, sizeof path, "%smote.toml", p->proj ? p->proj : "");
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return;
+	char line[512];
+	int in_target = 0;
+	while (fgets(line, sizeof line, f)) {
+		char *s = line;
+		while (*s == ' ' || *s == '\t')
+			s++;
+		if (*s == '[') {
+			in_target = !strncmp(s, "[target]", 8);
+			continue;
+		}
+		if (!in_target || strncmp(s, "device", 6))
+			continue;
+		s += 6;
+		while (*s == ' ' || *s == '\t')
+			s++;
+		if (*s++ != '=')
+			continue;
+		while (*s == ' ' || *s == '\t')
+			s++;
+		char *e = *s == '"' ? strchr(s + 1, '"') : NULL;
+		if (e && (size_t)(e - s - 1) < cap)
+			snprintf(buf, cap, "%.*s", (int)(e - s - 1), s + 1);
+	}
+	fclose(f);
+}
+
+/* [program.NAME] tables (docs/program.md §10.2): engine = "NAME" and
+ * block = N. With report, the file goes through diag and what is wrong
+ * is an error at it; without, it is read quietly (the driver's look
+ * before the program is resolved). */
+int ct_toml_programs(const struct program *p, struct ct_program_cfg *v, int max, int report)
+{
+	if (!p->toml)
+		return 0;
+	char path[CT_MAX_PATH + 16];
+	snprintf(path, sizeof path, "%smote.toml", p->proj ? p->proj : "");
+	struct toml t = {0, NULL, 0, 0, 0};
+	char *own = NULL;
+	if (report) {
+		int file = diag_load_file(path);
+		if (file < 0)
+			return -1;
+		const struct source_file *f = diag_file((uint32_t)file);
+		t.file = (uint32_t)file;
+		t.s = f->text;
+		t.len = f->len;
+	} else {
+		FILE *f = fopen(path, "rb");
+		if (!f)
+			return 0;
+		size_t cap = 4096, len = 0;
+		own = malloc(cap);
+		while (own && (len += fread(own + len, 1, cap - len, f)) == cap)
+			own = realloc(own, cap *= 2);
+		fclose(f);
+		if (!own)
+			return 0;
+		t.s = own;
+		t.len = (uint32_t)len;
+	}
+	int n = 0, cur = -1;
+	while (t.i < t.len) {
+		skip_ws(&t, 1);
+		if (t.i >= t.len)
+			break;
+		if (t.s[t.i] == '[') {
+			uint32_t a = ++t.i;
+			while (t.i < t.len && t.s[t.i] != ']' && t.s[t.i] != '\n')
+				t.i++;
+			uint32_t b = t.i;
+			skip_line(&t);
+			cur = -1;
+			if (b - a <= 8 || strncmp(t.s + a, "program.", 8))
+				continue;
+			if (n == max || b - a - 8 >= sizeof v[0].name) {
+				if (report)
+					error_at(tspan(&t, a, b), "mote.toml has more than CT_MAX_PROGRAMS = %d "
+						 "[program.NAME] tables, or a name longer than 31 bytes", max);
+				t.errors++;
+				continue;
+			}
+			cur = n++;
+			memset(&v[cur], 0, sizeof v[cur]);
+			snprintf(v[cur].name, sizeof v[cur].name, "%.*s", (int)(b - a - 8), t.s + a + 8);
+			v[cur].block = -1;
+			v[cur].sp = tspan(&t, a, b);
+			continue;
+		}
+		if (cur < 0) {
+			skip_line(&t);
+			continue;
+		}
+		char key[32], table[48];
+		uint32_t ka, kb;
+		snprintf(table, sizeof table, "program.%s", v[cur].name);
+		uint32_t at = t.i;
+		while (t.i < t.len && t.s[t.i] != '=' && t.s[t.i] != '\n')
+			t.i++;
+		ka = at;
+		kb = t.i;
+		while (kb > ka && (t.s[kb - 1] == ' ' || t.s[kb - 1] == '\t'))
+			kb--;
+		snprintf(key, sizeof key, "%.*s", (int)(kb - ka), t.s + ka);
+		if (t.i >= t.len || t.s[t.i] != '=') {
+			if (report)
+				error_at(tspan(&t, ka, t.i), "expected 'key = value' in [%s]", table);
+			t.errors++;
+			continue;
+		}
+		t.i++;
+		skip_ws(&t, 0);
+		uint32_t va = t.i;
+		if (!strcmp(key, "engine") && t.i < t.len && t.s[t.i] == '"') {
+			char e[64];
+			if (toml_string(&t, e, sizeof e) == 0)
+				snprintf(v[cur].engine, sizeof v[cur].engine, "%s", e);
+			v[cur].engine_sp = tspan(&t, va, t.i);
+		} else if (!strcmp(key, "block") && t.i < t.len && t.s[t.i] >= '0' && t.s[t.i] <= '9') {
+			uint64_t b;
+			if (toml_uint(&t, &b) == 0 && b < 256)
+				v[cur].block = (int)b;
+		} else if (!strcmp(key, "mode") && t.i < t.len && t.s[t.i] == '"') {
+			char e[16];
+			int ok = toml_string(&t, e, sizeof e) == 0;
+			v[cur].mode_sp = tspan(&t, va, t.i);
+			if (ok && (!strcmp(e, "burst") || !strcmp(e, "isr"))) {
+				v[cur].mode = !strcmp(e, "burst") ? 1 : 2;
+			} else {
+				if (report)
+					error_at(v[cur].mode_sp, "[%s] mode is \"burst\" or \"isr\", the cpu "
+						 "engine's two ways of running a body (docs/program.md §17.11)",
+						 table);
+				t.errors++;
+			}
+		} else {
+			if (report)
+				error_at(tspan(&t, ka, t.i), !strcmp(key, "engine") ? "[%s] engine must be a "
+					 "string, as in engine = \"pio\"" : !strcmp(key, "block") ? "[%s] block "
+					 "must be a number, as in block = 0" : !strcmp(key, "mode") ? "[%s] mode "
+					 "must be a string, as in mode = \"isr\"" : "unknown key '%s' in [%s]; "
+					 "expected engine, block or mode", !strcmp(key, "engine") ||
+					 !strcmp(key, "block") || !strcmp(key, "mode") ? table : key, table);
+			t.errors++;
+		}
+		skip_line(&t);
+	}
+	free(own);
+	return n;
 }
 
 static int toml_load(struct ct_project *pr, const char *path)
@@ -415,7 +1054,8 @@ static int toml_load(struct ct_project *pr, const char *path)
 		return -1;
 	const struct source_file *f = diag_file((uint32_t)file);
 	struct toml t = {(uint32_t)file, f->text, 0, f->len, 0};
-	int in_comptime = 0, in_build = 0, in_target = 0;
+	int in_comptime = 0, in_build = 0, in_target = 0, in_flash = 0, in_memory = 0, in_std = 0;
+	char part[40] = "", table[48] = "";
 	while (t.i < t.len) {
 		skip_ws(&t, 1);
 		if (t.i >= t.len)
@@ -432,6 +1072,14 @@ static int toml_load(struct ct_project *pr, const char *path)
 			in_comptime = b - a == 8 && !strncmp(t.s + a, "comptime", 8);
 			in_build = b - a == 5 && !strncmp(t.s + a, "build", 5);
 			in_target = b - a == 6 && !strncmp(t.s + a, "target", 6);
+			in_flash = b - a == 5 && !strncmp(t.s + a, "flash", 5);
+			in_memory = b - a == 6 && !strncmp(t.s + a, "memory", 6);
+			in_std = b - a == 3 && !strncmp(t.s + a, "std", 3);
+			part[0] = 0;
+			if (b - a > 7 && b - a < 7 + sizeof part && !strncmp(t.s + a, "target.", 7)) {
+				snprintf(part, sizeof part, "%.*s", (int)(b - a - 7), t.s + a + 7);
+				snprintf(table, sizeof table, "target.%s", part);
+			}
 			if (b - a > 9 && !strncmp(t.s + a, "comptime.", 9)) {
 				error_at(tspan(&t, a, b), "[comptime] takes keys, not subtables: write "
 					 "'allow = [...]' under [comptime]");
@@ -446,6 +1094,22 @@ static int toml_load(struct ct_project *pr, const char *path)
 		}
 		if (in_target) {
 			toml_target_key(&t, pr);
+			continue;
+		}
+		if (in_flash) {
+			toml_flash_key(&t, pr);
+			continue;
+		}
+		if (in_memory) {
+			toml_memory_key(&t, pr);
+			continue;
+		}
+		if (in_std) {
+			toml_std_key(&t, pr);
+			continue;
+		}
+		if (part[0]) {
+			toml_part_key(&t, pr, part, table);
 			continue;
 		}
 		if (!in_comptime) {
@@ -491,6 +1155,7 @@ int ct_project_load(struct ct_project *pr, const struct program *p)
 	}
 	pr->dir = dir;
 	pr->prefix = prefix;
+	pr->lock_deps = p->lock_deps;
 	if (!p->toml)
 		return 0;
 	char path[CT_MAX_PATH + 16];
@@ -611,13 +1276,15 @@ char *ct_lock_text(const struct ct_project *pr, size_t *len)
 		abort();
 	memcpy(sorted, pr->reads, (size_t)pr->nreads * sizeof *sorted);
 	qsort(sorted, (size_t)pr->nreads, sizeof *sorted, read_cmp);
-	size_t cap = 256 + (size_t)pr->nreads * (CT_MAX_PATH + PATH_MAX + 160), n = 0;
+	size_t cap = 256 + (pr->lock_deps ? strlen(pr->lock_deps) : 0) +
+		     (size_t)pr->nreads * (CT_MAX_PATH + PATH_MAX + 160), n = 0;
 	char *s = malloc(cap);
 	if (!s)
 		abort();
 	n += (size_t)snprintf(s + n, cap - n,
-			      "# mote.lock: files read at compile time, written by mote. Do not edit.\n"
-			      "version = 1\n");
+			      "# mote.lock: the dependencies and the files read at compile time, written "
+			      "by mote. Do not edit.\n"
+			      "version = 1\n%s", pr->lock_deps ? pr->lock_deps : "");
 	for (int i = 0; i < pr->nreads; i++) {
 		char hex[65];
 		for (int j = 0; j < 32; j++)
@@ -636,7 +1303,7 @@ int ct_write_lock(struct ct_project *pr)
 	snprintf(path, sizeof path, "%smote.lock", pr->prefix);
 	struct stat st;
 	int exists = stat(path, &st) == 0;
-	if (!pr->nreads && !exists)
+	if (!pr->nreads && !exists && !(pr->lock_deps && *pr->lock_deps))
 		return 0;
 	size_t len;
 	char *text = ct_lock_text(pr, &len);
@@ -668,4 +1335,377 @@ int ct_write_lock(struct ct_project *pr)
 	}
 	free(text);
 	return 0;
+}
+
+/* ---- a package's mote.toml (docs/drivers.md §1) ------------------------------- */
+
+/* ["a", "b"] on one line into n slots of cap bytes; 0 or -1. */
+static int toml_str_list(struct toml *t, char *slots, size_t cap, int max, int *n,
+			 const char *table, const char *key)
+{
+	uint32_t a = t->i;
+	if (t->i >= t->len || t->s[t->i] != '[') {
+		skip_line(t);
+		error_at(tspan(t, a, t->i), "[%s] %s must be a list of strings, as in [\"a\", \"b\"]",
+			 table, key);
+		t->errors++;
+		return -1;
+	}
+	t->i++;
+	for (;;) {
+		skip_ws(t, 0);
+		if (t->i < t->len && t->s[t->i] == ']') {
+			t->i++;
+			return 0;
+		}
+		char v[128];
+		if (t->i >= t->len || t->s[t->i] != '"') {
+			skip_line(t);
+			error_at(tspan(t, a, t->i), "[%s] %s must be a list of strings, as in [\"a\", "
+				 "\"b\"], on one line", table, key);
+			t->errors++;
+			return -1;
+		}
+		if (toml_string(t, v, sizeof v) != 0) {
+			skip_line(t);
+			return -1;
+		}
+		if (*n == max) {
+			error_at(tspan(t, a, t->i), "[%s] %s lists more than CT_MAX_PKG = %d entries", table,
+				 key, max);
+			t->errors++;
+			skip_line(t);
+			return -1;
+		}
+		snprintf(slots + (size_t)*n * cap, cap, "%s", v);
+		(*n)++;
+		skip_ws(t, 0);
+		if (t->i < t->len && t->s[t->i] == ',')
+			t->i++;
+	}
+}
+
+/* A size as doc.pdf writes one: "500 B", "1.5 KB", "1 KiB" (K = 1024),
+ * into bytes (rounded down); 0, or -1. */
+int ct_parse_size(const char *v, uint64_t *out)
+{
+	uint64_t whole = 0, frac = 0, scale = 1;
+	const char *p = v;
+	int digits = 0;
+	while (*p >= '0' && *p <= '9' && whole < 1000000000) {
+		whole = whole * 10 + (uint64_t)(*p++ - '0');
+		digits++;
+	}
+	if (*p == '.') {
+		p++;
+		while (*p >= '0' && *p <= '9' && scale < 1000000) {
+			frac = frac * 10 + (uint64_t)(*p++ - '0');
+			scale *= 10;
+		}
+	}
+	while (*p == ' ')
+		p++;
+	uint64_t unit = 0;
+	if (!strcmp(p, "B"))
+		unit = 1;
+	else if (!strcmp(p, "KB") || !strcmp(p, "kB") || !strcmp(p, "KiB"))
+		unit = 1024;
+	if (!digits || !unit || (unit == 1 && frac))
+		return -1;
+	*out = whole * unit + frac * unit / scale;
+	return 0;
+}
+
+int ct_package_load(const char *path, struct ct_package *pk)
+{
+	memset(pk, 0, sizeof *pk);
+	pk->tier = -1;
+	int file = diag_load_file(path);
+	if (file < 0)
+		return -1;
+	const struct source_file *f = diag_file((uint32_t)file);
+	struct toml t = {(uint32_t)file, f->text, 0, f->len, 0};
+	char table[48] = "";
+	while (t.i < t.len) {
+		skip_ws(&t, 1);
+		if (t.i >= t.len)
+			break;
+		if (t.s[t.i] == '[') {
+			uint32_t a = ++t.i;
+			while (t.i < t.len && t.s[t.i] != ']' && t.s[t.i] != '\n')
+				t.i++;
+			snprintf(table, sizeof table, "%.*s", (int)(t.i - a), t.s + a);
+			skip_line(&t);
+			continue;
+		}
+		int pkg = !strcmp(table, "package"), size = !strcmp(table, "size"),
+		    hw = !strcmp(table, "hardware"), exs = !strcmp(table, "examples");
+		if (!pkg && !size && !hw && !exs) {
+			skip_line(&t);
+			continue;
+		}
+		char key[64], v[128];
+		uint32_t ka, kb;
+		if (toml_key(&t, key, sizeof key, &ka, &kb, table) != 0)
+			continue;
+		if (pkg && (!strcmp(key, "name") || !strcmp(key, "version"))) {
+			char *dst = key[0] == 'n' ? pk->name : pk->version;
+			if (toml_str_value(&t, v, sizeof v, table, key, "a string") != 0)
+				continue;
+			snprintf(dst, key[0] == 'n' ? sizeof pk->name : sizeof pk->version, "%s", v);
+		} else if (pkg && !strcmp(key, "tier")) {
+			uint32_t a = t.i;
+			pk->tier_sp = tspan(&t, ka, kb);
+			if (t.i < t.len && t.s[t.i] >= '0' && t.s[t.i] <= '3' &&
+			    (t.i + 1 >= t.len || t.s[t.i + 1] < '0' || t.s[t.i + 1] > '9')) {
+				pk->tier = t.s[t.i++] - '0';
+			} else {
+				skip_line(&t);
+				error_at(tspan(&t, a, t.i), "[package] tier is 0, 1, 2 or 3 (doc.pdf's tiers)");
+				t.errors++;
+				continue;
+			}
+		} else if (pkg && !strcmp(key, "requires")) {
+			pk->requires_sp = tspan(&t, ka, kb);
+			if (toml_str_list(&t, &pk->requires[0][0], sizeof pk->requires[0], CT_MAX_PKG,
+					  &pk->nrequires, table, key) != 0)
+				continue;
+		} else if (pkg && !strcmp(key, "features")) {
+			char tmp[CT_MAX_PKG][96];
+			int n = 0;
+			if (toml_str_list(&t, &tmp[0][0], sizeof tmp[0], CT_MAX_PKG, &n, table, key) != 0)
+				continue;
+		} else if (size) {
+			uint64_t bytes;
+			if (toml_str_value(&t, v, sizeof v, table, key, "a size, as in \"1.2 KB\"") != 0)
+				continue;
+			if (ct_parse_size(v, &bytes) != 0) {
+				error_at(tspan(&t, ka, t.i), "[size] %s: '%s' is not a size (\"500 B\", "
+					 "\"1.5 KB\"; K is 1024)", key, v);
+				t.errors++;
+				continue;
+			}
+			if (!strcmp(key, "ram")) {
+				pk->ram = bytes;
+			} else if (pk->nsize == CT_MAX_PKG) {
+				error_at(tspan(&t, ka, kb), "[size] lists more than CT_MAX_PKG = %d budgets",
+					 CT_MAX_PKG);
+				t.errors++;
+				continue;
+			} else {
+				struct ct_budget *b = &pk->size[pk->nsize++];
+				snprintf(b->part, sizeof b->part, "%s", key);
+				b->bytes = bytes;
+				b->sp = tspan(&t, ka, kb);
+			}
+		} else if (hw && !strcmp(key, "tested_on")) {
+			if (toml_str_list(&t, &pk->tested_on[0][0], sizeof pk->tested_on[0], CT_MAX_PKG,
+					  &pk->ntested, table, key) != 0)
+				continue;
+		} else if (hw && !strcmp(key, "boards")) {
+			if (toml_str_list(&t, &pk->boards[0][0], sizeof pk->boards[0], CT_MAX_PKG,
+					  &pk->nboards, table, key) != 0)
+				continue;
+		} else if (exs) {
+			if (pk->nexamples == CT_MAX_PKG) {
+				error_at(tspan(&t, ka, kb), "[examples] lists more than CT_MAX_PKG = %d "
+					 "examples", CT_MAX_PKG);
+				t.errors++;
+				skip_line(&t);
+				continue;
+			}
+			struct ct_example *e = &pk->examples[pk->nexamples];
+			snprintf(e->name, sizeof e->name, "%s", key);
+			if (toml_str_list(&t, &e->parts[0][0], sizeof e->parts[0], CT_MAX_PKG, &e->nparts,
+					  table, key) != 0)
+				continue;
+			pk->nexamples++;
+		} else {
+			error_at(tspan(&t, ka, kb), "unknown key '%s' in [%s]", key, table);
+			t.errors++;
+			skip_line(&t);
+			continue;
+		}
+		toml_eol(&t, table);
+	}
+	return t.errors ? -1 : 0;
+}
+
+/* ---- [deps] (docs/deps.md §2) ----------------------------------------------- */
+
+static int is_hex_id(const char *s)
+{
+	size_t n = strlen(s);
+	if (n != 40 && n != 64)
+		return 0;
+	for (size_t i = 0; i < n; i++)
+		if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f')))
+			return 0;
+	return 1;
+}
+
+/* The inline table `{ key = "value", ... }` of one entry at t->i into d.
+ * Returns 0, or -1 after reporting (the line skipped). */
+static int toml_dep_entry(struct toml *t, struct ct_dep *d, uint32_t ka, uint32_t kb)
+{
+	uint32_t a = t->i;
+	if (t->i < t->len && t->s[t->i] == '"') {
+		skip_line(t);
+		error_at(tspan(t, a, t->i), "dependency '%s' is a version, which needs a registry, and "
+			 "there is none in Phase 2: write { path = \"...\" } or { git = \"...\", tag = "
+			 "\"...\" }", d->name);
+		t->errors++;
+		return -1;
+	}
+	if (t->i >= t->len || t->s[t->i] != '{') {
+		skip_line(t);
+		error_at(tspan(t, a, t->i), "dependency '%s' must be an inline table on one line, as in "
+			 "{ path = \"../%s\" }", d->name, d->name);
+		t->errors++;
+		return -1;
+	}
+	t->i++;
+	int path = 0;
+	for (;;) {
+		skip_ws(t, 0);
+		if (t->i < t->len && t->s[t->i] == '}') {
+			t->i++;
+			break;
+		}
+		char key[64], v[CT_MAX_PATH];
+		uint32_t ia, ib;
+		if (toml_key(t, key, sizeof key, &ia, &ib, "deps") != 0)
+			return -1;
+		if (toml_str_value(t, v, sizeof v, "deps", key, "a string") != 0) {
+			skip_line(t);
+			return -1;
+		}
+		if (!strcmp(key, "path") || !strcmp(key, "git")) {
+			if (d->src[0]) {
+				skip_line(t);
+				error_at(tspan(t, ia, ib), "dependency '%s' has both path and git (or one twice): "
+					 "it is one or the other", d->name);
+				t->errors++;
+				return -1;
+			}
+			d->git = key[0] == 'g';
+			path = !d->git;
+			snprintf(d->src, sizeof d->src, "%s", v);
+			if (!v[0]) {
+				skip_line(t);
+				error_at(tspan(t, ia, ib), "dependency '%s': %s is empty", d->name, key);
+				t->errors++;
+				return -1;
+			}
+		} else if (!strcmp(key, "tag")) {
+			snprintf(d->tag, sizeof d->tag, "%s", v);
+		} else if (!strcmp(key, "rev")) {
+			if (!is_hex_id(v)) {
+				skip_line(t);
+				error_at(tspan(t, ia, t->i), "dependency '%s': rev must be a full commit id (40 "
+					 "hex digits), not '%s'", d->name, v);
+				t->errors++;
+				return -1;
+			}
+			snprintf(d->rev, sizeof d->rev, "%s", v);
+		} else if (!strcmp(key, "branch")) {
+			skip_line(t);
+			error_at(tspan(t, ia, ib), "dependency '%s' follows a branch, which moves, so the "
+				 "build would not be reproducible: pin a tag = or a rev =", d->name);
+			t->errors++;
+			return -1;
+		} else {
+			skip_line(t);
+			error_at(tspan(t, ia, ib), "unknown key '%s' in dependency '%s'; expected path, or "
+				 "git with tag or rev", key, d->name);
+			t->errors++;
+			return -1;
+		}
+		skip_ws(t, 0);
+		if (t->i < t->len && t->s[t->i] == ',')
+			t->i++;
+	}
+	const char *bad = !d->src[0] ? "needs path = \"...\" or git = \"...\""
+		: path && (d->tag[0] || d->rev[0]) ? "is a path, so it takes no tag or rev"
+		: d->git && !d->tag[0] && !d->rev[0] ? "is a git repository and needs a tag = or a "
+						       "rev = to pin it"
+		: d->git && d->tag[0] && d->rev[0] ? "has both a tag and a rev: pin one" : NULL;
+	if (bad) {
+		error_at(tspan(t, ka, kb), "dependency '%s' %s", d->name, bad);
+		t->errors++;
+		skip_line(t);
+		return -1;
+	}
+	toml_eol(t, "deps");
+	return 0;
+}
+
+int ct_deps_load(const char *path, struct ct_dep *deps, int max, int *n)
+{
+	*n = 0;
+	int file = diag_load_file(path);
+	if (file < 0)
+		return -1;
+	const struct source_file *f = diag_file((uint32_t)file);
+	struct toml t = {(uint32_t)file, f->text, 0, f->len, 0};
+	int in_deps = 0, nseen = 0;
+	struct {
+		char name[64];
+		span sp;
+	} seen[2 * CT_MAX_DEPS];   /* every key, with errors or not, for "listed twice" */
+	while (t.i < t.len) {
+		skip_ws(&t, 1);
+		if (t.i >= t.len)
+			break;
+		if (t.s[t.i] == '[') {
+			uint32_t a = ++t.i;
+			while (t.i < t.len && t.s[t.i] != ']' && t.s[t.i] != '\n')
+				t.i++;
+			in_deps = t.i - a == 4 && !strncmp(t.s + a, "deps", 4);
+			if (t.i - a > 5 && !strncmp(t.s + a, "deps.", 5)) {
+				error_at(tspan(&t, a, t.i), "[deps] takes one line per dependency, as in name = "
+					 "{ path = \"...\" }, not subtables");
+				t.errors++;
+			}
+			skip_line(&t);
+			continue;
+		}
+		if (!in_deps) {
+			skip_line(&t);
+			continue;
+		}
+		char key[64];
+		uint32_t ka, kb;
+		if (toml_key(&t, key, sizeof key, &ka, &kb, "deps") != 0)
+			continue;
+		struct ct_dep d;
+		memset(&d, 0, sizeof d);
+		for (size_t i = 0; key[i]; i++)
+			d.name[i] = key[i] == '-' ? '_' : key[i];
+		d.sp = tspan(&t, ka, kb);
+		int dup = -1;
+		for (int i = 0; i < nseen && dup < 0; i++)
+			if (!strcmp(seen[i].name, d.name))
+				dup = i;
+		if (dup >= 0) {
+			error_at(d.sp, "dependency '%s' is listed twice in [deps]", d.name);
+			note_at(seen[dup].sp, "'%s' is first listed here", d.name);
+			t.errors++;
+			skip_line(&t);
+			continue;
+		}
+		if (nseen < 2 * CT_MAX_DEPS) {
+			snprintf(seen[nseen].name, sizeof seen[nseen].name, "%s", d.name);
+			seen[nseen++].sp = d.sp;
+		}
+		if (toml_dep_entry(&t, &d, ka, kb) != 0)
+			continue;
+		if (*n == max) {
+			error_at(d.sp, "[deps] lists more than CT_MAX_DEPS = %d dependencies", max);
+			t.errors++;
+			continue;
+		}
+		deps[(*n)++] = d;
+	}
+	return t.errors ? -1 : 0;
 }

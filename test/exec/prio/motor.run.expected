@@ -1,0 +1,9 @@
+stop      until
+time      750000 cycles (6.000 ms), 614223 executed, 0 asleep (0.000 us)
+core 1    held
+stack     core 0: 52 bytes (lowest MSP 0x20041fcc)
+exception core 0: 11 taken, 4 tail-chained, nested 1 deep
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+timer     4850 us counted, 0 alarms fired
+expect    6 met
+--- exit 0

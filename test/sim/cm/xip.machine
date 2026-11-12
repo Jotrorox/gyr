@@ -1,0 +1,11 @@
+# The test machine with access costs (docs/sim_cm.md §2, §6): its flash
+# behind a cache whose every 8-byte line costs 10 cycles the first time it
+# is read, an SRAM with one wait state, and a single-cycle region like the
+# RP2040's SIO, where a load or store takes 1 cycle.
+version 1
+machine m0plus-xip
+clock 1000000
+boot 0x10000000
+region flash 0x10000000 0x10000 rx miss 10 line 8
+region sram 0x20000000 0x8000 rwx wait 1
+region sio 0xd0000000 0x100 rw cost 1

@@ -1,0 +1,12 @@
+# mote: sim timer1_sleep.mt
+# Timer/Counter1 at clk/8 wakes the core from idle (docs/sim.md §8.3.1,
+# §3): the prescaler runs from reset, so the timer's clocks end cycles
+# 8k + 7; TCCR1B's sts ends at cycle 20 and the clock of cycle 23 is the
+# first that counts. TCNT1 = 125 at the clock of cycle 1023 sets OCF1A;
+# the core wakes at 1024 (4 cycles), takes the interrupt (4), jmp (3),
+# compa's prologue (7) and sbi PINB (2): PB0 toggles at 1044. compa moves
+# OCR1A 125 counts on, so the next ones come 1000 cycles apart, and the
+# core sleeps in between, across matches computed in one step each.
+until 6000cycles
+expect PB0 toggles at 1044cycles 2044cycles 3044cycles 4044cycles 5044cycles
+expect stop sleep

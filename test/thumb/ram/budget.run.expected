@@ -1,0 +1,15 @@
+stop      until (asleep, wfi)
+time      375000 cycles (3.000 ms), 10083 executed, 219671 asleep (1.757 ms)
+core 1    held
+stack     core 0: 32 bytes (lowest MSP 0x20041fe0)
+exception core 0: 17 taken, 0 tail-chained, nested 1 deep
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+timer     1769 us counted, 17 alarms fired
+profile     calls       min       max  function
+               1      5945      5945  0x1000022c hal.devices.rp2040.clock_init
+              17        30        30  0x20000004 alarm
+expect    1 met
+bound     stack 36 bytes (mote stack)
+timing    1 exact as computed, 0 differ; 1 data-dependent within their range, 0 outside
+xip       0 bounded within worst + XIP miss cost, 0 over; 1 in SRAM without a miss, 0 with one
+--- exit 0

@@ -1,0 +1,14 @@
+# std.str's tests build text on a data stack: a part with datastacks
+# (docs/stacks.md §8).
+[project]
+name = "str_tests"
+
+[target]
+device = "atmega328p"
+
+[memory]
+data = "256 B"
+
+# parse_u32 in a flash instance is a u32 multiply and add on an 8-bit part
+[build]
+mono_budget = 1024

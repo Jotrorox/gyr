@@ -2,6 +2,7 @@
  * specification is docs/sim.md; section numbers below refer to it. */
 
 #include "sim_avr.h"
+#include "sim_i2c.h"
 
 #include <assert.h>
 #include <inttypes.h>
@@ -9,30 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* ---- 64-bit arithmetic ------------------------------------------------------ */
-
-/* floor(a * b / c) with a 128-bit intermediate. The result must fit. */
-static uint64_t muldiv(uint64_t a, uint64_t b, uint64_t c)
-{
-	uint64_t al = a & 0xFFFFFFFFu, ah = a >> 32, bl = b & 0xFFFFFFFFu, bh = b >> 32;
-	uint64_t p0 = al * bl, p1 = al * bh, p2 = ah * bl, p3 = ah * bh;
-	uint64_t mid = (p0 >> 32) + (p1 & 0xFFFFFFFFu) + (p2 & 0xFFFFFFFFu);
-	uint64_t lo = (p0 & 0xFFFFFFFFu) | (mid << 32);
-	uint64_t hi = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
-	if (hi == 0)
-		return lo / c;
-	uint64_t q = 0, rem = 0;
-	for (int i = 127; i >= 0; i--) {
-		uint64_t top = rem >> 63;
-		rem = (rem << 1) | ((i >= 64 ? hi >> (i - 64) : lo >> i) & 1);
-		q <<= 1;
-		if (top || rem >= c) {
-			rem -= c;
-			q |= 1;
-		}
-	}
-	return q;
-}
+#define muldiv simc_muldiv
 
 /* ---- the decoder (§3, §10) ---------------------------------------------------- */
 
@@ -457,41 +435,59 @@ void avr_text(const struct avr_insn *i, uint32_t pc, struct avr_text *t)
 
 /* ---- the device (§2) ------------------------------------------------------------ */
 
-const char *const sim_reg_names[SIM_REG__COUNT] = {
-	"PINB", "DDRB", "PORTB",
-	"TCCR0A", "TCCR0B", "TCNT0", "OCR0A", "OCR0B", "TIMSK", "TIFR", "GTCCR",
-	"MCUCR", "MCUSR", "GIMSK", "GIFR", "PCMSK", "WDTCR",
+const char *const sim_reg_roles[SIM_REG__COUNT] = {
+	"timer0.control_a", "timer0.control_b", "timer0.count", "timer0.compare_a",
+	"timer0.compare_b", "timer0.prescaler",
+	"sleep", "pull_ups", "int_sense", "reset_flags", "watchdog",
+	"timer1.control_a", "timer1.control_b", "timer1.count", "timer1.compare_a", "timer1.compare_b",
+	"timer1.top",
 };
 
-const char *const sim_vec_names[SIM_VEC__COUNT] = {
-	"INT0", "PCINT0", "TIMER0_OVF", "TIMER0_COMPA", "TIMER0_COMPB", "WDT",
-};
-
-void sim_device_attiny85(struct sim_device *d)
+/* The model that owns data address a (docs/sim.md §8), or 0. */
+enum { P_GPIO = 1, P_EXTINT, P_TIMER0, P_WDT, P_USART, P_USI, P_TIMER1 };
+static int owner_of(const struct sim_device *d, uint16_t a)
 {
-	static const uint16_t regs[SIM_REG__COUNT] = {
-		0x36, 0x37, 0x38, 0x4A, 0x53, 0x52, 0x49, 0x48, 0x59, 0x58, 0x4C,
-		0x55, 0x54, 0x5B, 0x5A, 0x35, 0x41,
-	};
-	static const uint8_t vecs[SIM_VEC__COUNT] = {1, 2, 5, 10, 11, 12};
-	memset(d, 0, sizeof *d);
-	snprintf(d->name, sizeof d->name, "attiny85");
-	d->clock_hz = 1000000;
-	d->flash_size = 8192;
-	d->sram_start = 0x60;
-	d->sram_size = 512;
-	d->reserved = 2;
-	d->io_base = 0x20;
-	d->io_bit_end = 0x40;
-	d->io_end = 0x60;
-	memcpy(d->reg, regs, sizeof regs);
-	memcpy(d->vec, vecs, sizeof vecs);
-	d->npins = 6;
-	for (int p = 0; p < 6; p++)
-		snprintf(d->pin_names[p], sizeof d->pin_names[p], "PB%d", p);
-	d->int0_pin = 2;
-	d->wake_cycles = 6;
-	d->reset_delay = 14 + d->clock_hz * 64 / 1000;
+	if (!a)
+		return 0;
+	for (unsigned k = 0; k < d->nports; k++)
+		if (a == d->ports[k].pin || a == d->ports[k].ddr || a == d->ports[k].port)
+			return P_GPIO;
+	if (a == d->reg[SIM_PUD])
+		return P_GPIO;
+	for (unsigned k = 0; k < d->nusarts; k++) {
+		const struct sim_usart *u = &d->usarts[k];
+		if (a == u->ctrl_a || a == u->ctrl_b || a == u->ctrl_c || a == u->data || a == u->baud ||
+		    a == u->baud + 1)
+			return P_USART;
+	}
+	if (d->usi.control && (a == d->usi.data || a == d->usi.buffer || a == d->usi.status ||
+			       a == d->usi.control))
+		return P_USI;
+	if (a == d->reg[SIM_WDT] || a == d->reg[SIM_RSTF])
+		return P_WDT;
+	for (int r = SIM_T0A; r <= SIM_T0PS; r++)
+		if (a == d->reg[r])
+			return P_TIMER0;
+	for (int r = SIM_T1A; r <= SIM_T1TOP; r++)
+		if (d->reg[r] && (a == d->reg[r] ||
+				  (!d->t1_small && r >= SIM_T1CNT && r <= SIM_T1OCB && a == d->reg[r] + 1)))
+			return P_TIMER1;
+	for (unsigned k = 0; k < d->nirqs; k++)
+		if (a == d->irqs[k].fl && d->irqs[k].src != SIM_WDTI)
+			return P_EXTINT;
+	return 0;
+}
+
+/* A register a model reads and stores as written: an interrupt's enable,
+ * a pin change mask, the sleep and INT0 sense controls. */
+static int plain_of(const struct sim_device *d, uint16_t a)
+{
+	if (a && (a == d->reg[SIM_SLEEP] || a == d->reg[SIM_ISC]))
+		return 1;
+	for (unsigned k = 0; k < d->nirqs; k++)
+		if (a == d->irqs[k].en || (d->irqs[k].pcmsk && a == d->irqs[k].pcmsk))
+			return 1;
+	return 0;
 }
 
 void sim_device_print(FILE *out, const struct sim_device *d)
@@ -499,28 +495,48 @@ void sim_device_print(FILE *out, const struct sim_device *d)
 	unsigned ramend = (unsigned)d->sram_start + d->sram_size - 1;
 	fprintf(out, "device     %s (simulator model)\n", d->name);
 	fprintf(out, "clock      %" PRIu64 " Hz\n", d->clock_hz);
-	fprintf(out, "flash      %" PRIu32 " bytes\n", d->flash_size);
+	fprintf(out, "flash      %" PRIu32 " bytes, %s, %u-word vectors\n", d->flash_size,
+		d->avr5 ? "avr5 (jmp, call, mul)" : "avr25", d->vector_words);
 	fprintf(out, "sram       0x%04x..0x%04x (%u bytes), %u reserved at 0x%04x\n",
 		d->sram_start, ramend, d->sram_size, d->reserved, ramend + 1 - d->reserved);
-	fprintf(out, "io         0x%04x..0x%04x (sbi/cbi below 0x%04x)\n", d->io_base,
+	fprintf(out, "io         0x%04x..0x%04x (sbi/cbi below 0x%04x)", d->io_base,
 		d->io_end - 1u, d->io_bit_end);
-	fprintf(out, "pins      ");
+	if (d->sram_start > d->io_end)
+		fprintf(out, ", extended 0x%04x..0x%04x", d->io_end, d->sram_start - 1u);
+	fprintf(out, "\npins      ");
 	for (unsigned p = 0; p < d->npins; p++)
-		fprintf(out, " %s", d->pin_names[p]);
-	fprintf(out, " (INT0 on %s)\n", d->pin_names[d->int0_pin]);
+		if (d->pin_names[p][0])
+			fprintf(out, " %s", d->pin_names[p]);
+	if (d->int0_pin != 0xFF)
+		fprintf(out, " (INT0 on %s)", d->pin_names[d->int0_pin]);
+	fprintf(out, "\n");
 	fprintf(out, "wake       %" PRIu32 " cycles from power-down\n", d->wake_cycles);
 	fprintf(out, "reset      %" PRIu64 " cycles from a watchdog reset to the first instruction\n",
 		d->reset_delay);
-	fprintf(out, "registers ");
+	fprintf(out, "ports     ");
+	for (unsigned k = 0; k < d->nports; k++)
+		fprintf(out, " %c (PIN 0x%02x DDR 0x%02x PORT 0x%02x)", d->ports[k].letter,
+			d->ports[k].pin, d->ports[k].ddr, d->ports[k].port);
+	fprintf(out, "\nregisters ");
 	for (int r = 0; r < SIM_REG__COUNT; r++)
-		fprintf(out, " %s 0x%02x", sim_reg_names[r], d->reg[r]);
+		if (d->reg[r])
+			fprintf(out, " %s %s 0x%02x", sim_reg_roles[r], d->reg_name[r], d->reg[r]);
 	fprintf(out, "\nvectors   ");
-	for (int v = 0; v < SIM_VEC__COUNT; v++)
-		fprintf(out, " %s %u", sim_vec_names[v], d->vec[v]);
+	for (unsigned v = 0; v < d->nirqs; v++)
+		fprintf(out, " %s %u", d->irqs[v].name, d->irqs[v].vec);
+	for (unsigned u = 0; u < d->nusarts; u++)
+		fprintf(out, "\nusart      data 0x%02x, tx %s", d->usarts[u].data,
+			d->pin_names[d->usarts[u].tx]);
+	if (d->usi.control)
+		fprintf(out, "\nusi        data 0x%02x, buffer 0x%02x, status 0x%02x, control 0x%02x, "
+			"sda %s, scl %s", d->usi.data, d->usi.buffer, d->usi.status, d->usi.control,
+			d->pin_names[d->usi.sda], d->pin_names[d->usi.scl]);
 	/* The general purpose I/O registers are bytes and nothing else:
 	 * modelled as plain bytes (§2). */
 	int plain = 0, other = 0;
 	for (uint32_t u = 0; u < d->nunmodelled; u++) {
+		if (owner_of(d, d->unmodelled_addr[u]) || plain_of(d, d->unmodelled_addr[u]))
+			continue;
 		if (!strncmp(d->unmodelled_name[u], "GPIOR", 5))
 			plain++;
 		else
@@ -536,72 +552,41 @@ void sim_device_print(FILE *out, const struct sim_device *d)
 	if (!other)
 		fprintf(out, " none");
 	for (uint32_t u = 0; u < d->nunmodelled; u++)
-		if (strncmp(d->unmodelled_name[u], "GPIOR", 5))
+		if (strncmp(d->unmodelled_name[u], "GPIOR", 5) && !owner_of(d, d->unmodelled_addr[u]) &&
+		    !plain_of(d, d->unmodelled_addr[u]))
 			fprintf(out, " %s 0x%02x", d->unmodelled_name[u], d->unmodelled_addr[u]);
 	fprintf(out, "\n");
 }
 
 /* ---- the simulator's state ---------------------------------------------------------- */
 
-enum { SREG_ADDR = 0x5F, SPH_ADDR = 0x5E, SPL_ADDR = 0x5D, SP_MASK = 0x3FF };
+enum { SREG_ADDR = 0x5F, SPH_ADDR = 0x5E, SPL_ADDR = 0x5D };
 enum { FC = 0, FZ, FN, FV, FS, FH, FT, FI };
-enum { ST_RUN, ST_SLEEP, ST_RESET };
+enum { ST_RUN, ST_SLEEP, ST_RESET, ST_BOOT };
 enum { SM_IDLE = 0, SM_ADC = 1, SM_PDOWN = 2 };
 enum { PIN_LOW = 0, PIN_HIGH = 1, PIN_Z = 2 };
 enum { SIG_SLEEP = SIM_MAX_PINS, NSIGS };
 enum { RESET_WATCHDOG = 1 };
+/* How the core reached micronucleus's entry (docs/sim.md §12). */
+enum { MN_JUMP, MN_POWER_ON, MN_RESET };
 
-/* bits of the modelled registers (datasheet 2586) */
+struct boot_rec {         /* a run of the micronucleus model */
+	uint64_t t, end;          /* entered, left (or cut short) */
+	uint8_t from;             /* MN_* */
+	uint8_t cut;              /* a watchdog reset ended it */
+};
+
+/* Bits of the Timer/Counter block, the same on every AVR part that has
+ * it (docs/sim.md §8.3); every other bit is the manifest's (sim_device). */
 enum {
-	GIMSK_INT0 = 0x40, GIMSK_PCIE = 0x20, GIFR_INTF0 = 0x40, GIFR_PCIF = 0x20,
-	TIMSK_OCIE0A = 0x10, TIMSK_OCIE0B = 0x08, TIMSK_TOIE0 = 0x02,
-	TIFR_OCF0A = 0x10, TIFR_OCF0B = 0x08, TIFR_TOV0 = 0x02,
-	MCUCR_SE = 0x20, MCUCR_PUD = 0x40,
-	MCUSR_PORF = 0x01, MCUSR_WDRF = 0x08,
-	WDTCR_WDIF = 0x80, WDTCR_WDIE = 0x40, WDTCR_WDP3 = 0x20, WDTCR_WDCE = 0x10,
-	WDTCR_WDE = 0x08,
-	GTCCR_PSR0 = 0x01, GTCCR_TSM = 0x80,
-};
-
-struct ev {               /* a scripted pin level, or bytes written into data memory */
-	uint64_t t;
-	uint32_t order;
-	uint8_t pin, level;
-	span sp;
-	uint8_t mem;             /* at TIME: mem ADDR VALUE...: n bytes at addr */
-	uint8_t n;
-	uint16_t addr;
-	uint8_t val[16];
-};
-
-enum {
-	X_TOGGLES, X_TOGGLES_AT, X_LEVEL, X_UART, X_MEM, X_CYCLES, X_STOP, X_RESETS,
-};
-
-struct expect {
-	span sp;
-	uint8_t kind, pin, level;
-	uint64_t n;               /* toggles, cycles, resets, stop; level: the time */
-	uint64_t *times;          /* toggles at */
-	uint32_t ntimes;
-	uint16_t addr;
-	uint8_t *bytes;           /* uart text, mem bytes */
-	uint32_t nbytes;
-};
-
-struct region {
-	uint32_t pc_lo, pc_hi;    /* byte addresses, [lo, hi) */
-	uint32_t lo, hi;          /* data addresses, [lo, hi) */
-	const char *name;
-	/* A tail region: lo is elem0 + len x esize, with len the len_bytes
-	 * little-endian bytes at len_addr when the store happens. */
-	uint8_t tail, len_bytes;
-	uint32_t len_addr, elem0, esize;
-};
-
-struct change {
-	uint64_t t;
-	uint8_t sig, v;
+	T0B_CS = 0x07, T0B_WGM2 = 0x08, T0A_WGM = 0x03, T0A_COM = 0xF0,
+	T0PS_PSR = 0x01, T0PS_TSM = 0x80,
+	/* The USART block (docs/sim.md §8.6). */
+	UA_UDRE = 0x20, UA_TXC = 0x40, UA_U2X = 0x02, UB_TXEN = 0x08,
+	/* The USI (docs/sim.md §8.7). */
+	USI_SIF = 0x80, USI_OIF = 0x40, USI_PF = 0x20, USI_DC = 0x10, USI_CNT = 0x0F,
+	USI_SIE = 0x80, USI_OIE = 0x40, USI_WM = 0x30, USI_CS = 0x0C, USI_CS1 = 0x08,
+	USI_CS0 = 0x04, USI_CLK = 0x02, USI_TC = 0x01,
 };
 
 struct reset_rec {
@@ -610,22 +595,12 @@ struct reset_rec {
 	uint8_t reserved[8];
 };
 
-struct uart {
-	uint8_t pin;
-	uint8_t level;            /* logic level the decoder last saw */
-	uint8_t busy, nbit, shift, full;
-	uint32_t baud;
-	uint64_t t0;
-	uint8_t *bytes;
-	uint32_t n, framing;
-};
-
 struct sim_gpio {
 	uint8_t drive[SIM_MAX_PINS];      /* scripted: PIN_LOW, PIN_HIGH, PIN_Z */
 	uint8_t level[SIM_MAX_PINS];      /* electrical: PIN_LOW, PIN_HIGH, PIN_Z */
 	uint8_t prev_logic[SIM_MAX_PINS]; /* logic level before the last change */
 	uint64_t changed_at[SIM_MAX_PINS];
-	uint8_t warned;                   /* contention warned, per pin */
+	uint32_t warned;                  /* contention warned, per pin */
 };
 
 struct sim_timer0 {
@@ -633,6 +608,12 @@ struct sim_timer0 {
 	uint8_t block;            /* TCNT0 written: no compare match at the next timer clock */
 	uint8_t down;             /* phase correct: counting down */
 	uint8_t ocr[2];           /* effective OCR0A/OCR0B in the PWM modes */
+};
+
+struct sim_timer1 {
+	uint8_t temp;             /* TEMP: the high byte of a 16-bit access (docs/sim.md §8.3.1) */
+	uint8_t block;            /* TCNT1 written: no compare match at the next timer clock */
+	uint16_t presc;           /* the ATtiny85's: Timer1's own 14-bit prescaler (§8.3.2) */
 };
 
 struct sim_wdt {
@@ -645,6 +626,7 @@ struct sim {
 	arena *a;
 	struct sim_device dev;
 	uint32_t ramend, data_size;
+	uint32_t spmask;          /* the SP bits the part has (0x3ff with RAMEND 0x25f) */
 	uint32_t flash_words, pcmask;
 	uint16_t *flash;
 	uint8_t *loaded;          /* per flash byte: loaded from the image */
@@ -653,8 +635,7 @@ struct sim {
 	uint8_t *data;            /* the data space */
 
 	uint32_t pc, ipc;         /* word addresses: next, and the current instruction */
-	uint64_t now, cycles, asleep, in_reset, until, t_end;
-	int until_set;
+	uint64_t now, cycles, asleep, in_reset, t_end;
 	uint8_t state, sleep_mode, inhibit, sleep_req, reset_pending;
 	uint64_t reset_left;
 	enum sim_stop stop;
@@ -662,29 +643,40 @@ struct sim {
 
 	struct sim_gpio gpio;
 	struct sim_timer0 t0;
+	struct sim_timer1 t1;
 	struct sim_wdt wdt;
-	uint8_t io_owner[0x40];   /* by I/O address: 1 + periphs[] index, 0 plain */
-	const char *io_name[0x40];
+	uint8_t io_owner[SIM_IO_SPAN];   /* by data address - 0x20: 1 + periphs[] index, 0 plain */
+	const char *io_name[SIM_IO_SPAN];
 	uint8_t warned_unmodelled[SIM_MAX_UNMODELLED];
-	uint8_t unmodelled_at[0x40];  /* 1 + index into dev.unmodelled_*, 0 none */
+	uint8_t unmodelled_at[SIM_IO_SPAN];  /* 1 + index into dev.unmodelled_*, 0 none */
 
-	struct ev *ev;
-	uint32_t nev, nextev;
-	struct expect *ex;
-	uint32_t nex;
-	int failed;
-	struct { uint16_t addr, count; } print[SIM_MAX_PRINTS];
-	uint32_t nprint;
-	struct uart uart[SIM_MAX_UARTS];
-	uint32_t nuart;
-	struct region *regions;
-	uint32_t nregions;
+	struct simc_host host;    /* what the script knows of the part */
+	struct simc_script sc;    /* the script, its decoders, the regions and the timeline */
 
-	struct change *ch;
-	uint32_t nch, capch;
-	int ch_full;
 	struct reset_rec resets[SIM_MAX_RESETS];
 	uint32_t nresets;
+	/* The micronucleus 1.06 model (docs/sim.md §12): word addresses of
+	 * its entry and of its USB handler's own path (0: off), its runs. */
+	uint32_t mn_boot, mn_usb;
+	uint8_t sleep_sig;        /* the timeline keeps the sleep signal (a VCD is written) */
+	uint32_t ext_pullup;      /* pins a resistor on the board pulls up (D- behind micronucleus) */
+	struct sim_usart_state {  /* docs/sim.md §8.6 */
+		uint8_t level;            /* the TX line */
+		uint8_t full, shifting;   /* a byte in UDR; a byte in the shift register */
+		uint8_t buf, shift, bit;  /* the bytes, and the bit being sent (0 start .. 9 stop) */
+		uint64_t next;            /* when the next bit starts */
+	} us[SIM_MAX_USARTS];
+	struct {                  /* the USI (docs/sim.md §8.7) */
+		uint8_t clk;              /* USICLK as last written: the counter's clock select */
+		uint8_t latch;            /* the output latch between USIDR bit 7 and SDA */
+	} usi;
+	struct sim_i2c *bus;      /* the script's i2c bus (§8.8), or NULL */
+	uint8_t bus_sda, bus_scl; /* its pins */
+	uint8_t bus_lv[2];        /* its lines, SDA and SCL */
+	uint8_t mn_from;          /* MN_*: how the next entry is reached */
+	uint64_t boot_left, in_boot;
+	struct boot_rec boots[SIM_MAX_RESETS];
+	uint32_t nboots;
 	uint16_t min_sp;
 	uint32_t stack_top;     /* the image's, when known (sim_set_stack_top); else 0 */
 
@@ -727,7 +719,7 @@ static uint16_t get_sp(const struct sim *s)
 
 static void set_sp(struct sim *s, uint32_t sp)
 {
-	sp &= SP_MASK;
+	sp &= s->spmask;   /* the bits SPH has: up to RAMEND's highest */
 	s->data[SPL_ADDR] = (uint8_t)sp;
 	s->data[SPH_ADDR] = (uint8_t)(sp >> 8);
 }
@@ -781,114 +773,181 @@ static void trace_event(struct sim *s, uint64_t t, const char *fmt, ...)
 
 static void record(struct sim *s, uint64_t t, int sig, int v)
 {
-	if (s->ch_full)
+	if (sig == SIG_SLEEP && !s->sleep_sig)
 		return;
-	if (s->nch == SIM_MAX_CHANGES) {
-		error_plain("the pin timeline is full (SIM_MAX_CHANGES = %d changes); later changes "
-			    "are not recorded", SIM_MAX_CHANGES);
-		s->ch_full = 1;
-		return;
-	}
-	if (s->nch && s->ch[s->nch - 1].t > t) {
-		/* Changes are recorded in time order (§7); anything else is a bug. */
-		fprintf(stderr, "mote: internal error: pin change at %" PRIu64 " after %" PRIu64 "\n",
-			t, s->ch[s->nch - 1].t);
-		abort();
-	}
-	if (s->nch == s->capch) {
-		uint32_t cap = s->capch ? 2 * s->capch : 256;
-		struct change *n = arena_alloc(s->a, cap * sizeof *n);
-		if (s->nch)
-			memcpy(n, s->ch, s->nch * sizeof *n);
-		s->ch = n;
-		s->capch = cap;
-	}
-	s->ch[s->nch++] = (struct change){t, (uint8_t)sig, (uint8_t)v};
+	simc_record(&s->sc.tl, t, sig, v);
 }
 
 /* ---- GPIO and pin interrupts (§8.1, §8.2) ------------------------------------------- */
 
 static int clkio_runs(const struct sim *s)
 {
-	return s->state == ST_RUN || (s->state == ST_SLEEP && s->sleep_mode == SM_IDLE);
+	/* (In the bootloader the core runs too: the prescaler counts on.) */
+	return s->state == ST_RUN || s->state == ST_BOOT ||
+	       (s->state == ST_SLEEP && s->sleep_mode == SM_IDLE);
 }
 
-static uint64_t uart_sample(const struct sim *s, const struct uart *u, unsigned i)
+static uint8_t rd(const struct sim *s, uint16_t addr)
 {
-	return u->t0 + muldiv(2 * (uint64_t)i + 1, s->dev.clock_hz, 2 * (uint64_t)u->baud);
+	return addr ? s->data[addr] : 0;
 }
 
-/* Processes the decoder's samples before time t, at the level it holds. */
-static void uart_advance(struct sim *s, struct uart *u, uint64_t t)
-{
-	while (u->busy) {
-		uint64_t st = uart_sample(s, u, u->nbit);
-		if (st >= t)
-			return;
-		if (u->nbit == 0) {
-			if (u->level) {
-				u->busy = 0;  /* a glitch, not a start bit */
-				return;
-			}
-		} else if (u->nbit <= 8) {
-			u->shift = (uint8_t)(u->shift | (u->level << (u->nbit - 1)));
-		} else {
-			if (!u->level)
-				u->framing++;
-			if (u->n == SIM_MAX_UART_BYTES) {
-				if (!u->full)
-					error_plain("uart %s keeps at most SIM_MAX_UART_BYTES = %d bytes",
-						    s->dev.pin_names[u->pin], SIM_MAX_UART_BYTES);
-				u->full = 1;
-			} else {
-				u->bytes[u->n++] = u->shift;
-			}
-			u->busy = 0;
-			return;
-		}
-		u->nbit++;
-	}
-}
-
-static void uart_edge(struct sim *s, struct uart *u, uint64_t t, int level)
-{
-	uart_advance(s, u, t);
-	if (!u->busy && u->level && !level) {
-		u->busy = 1;
-		u->t0 = t;
-		u->nbit = 0;
-		u->shift = 0;
-	}
-	u->level = (uint8_t)level;
-}
+static void usart_line(struct sim *s, uint64_t t);
 
 static void pin_logic_changed(struct sim *s, int p, int level, uint64_t t)
 {
-	if (reg(s, SIM_PCMSK) & (1u << p))
-		*regp(s, SIM_GIFR) |= GIFR_PCIF;
-	if (p == s->dev.int0_pin && clkio_runs(s)) {
-		unsigned isc = reg(s, SIM_MCUCR) & 3;
-		if (isc == 1 || (isc == 2 && !level) || (isc == 3 && level))
-			*regp(s, SIM_GIFR) |= GIFR_INTF0;
+	const struct sim_device *d = &s->dev;
+	for (unsigned k = 0; k < d->nirqs; k++) {
+		const struct sim_irq *q = &d->irqs[k];
+		if (q->src == SIM_PCINT) {
+			for (unsigned b = 0; b < 8; b++)
+				if (q->pins[b] == p && (rd(s, q->pcmsk) & (1u << b)))
+					s->data[q->fl] |= q->fl_mask;
+		} else if (q->src == SIM_INT0 && p == d->int0_pin && clkio_runs(s)) {
+			unsigned isc = rd(s, d->reg[SIM_ISC]) & 3;
+			if (isc == 1 || (isc == 2 && !level) || (isc == 3 && level))
+				s->data[q->fl] |= q->fl_mask;
+		}
 	}
-	for (uint32_t u = 0; u < s->nuart; u++)
-		if (s->uart[u].pin == p)
-			uart_edge(s, &s->uart[u], t, level);
+	simc_uart_pin(&s->sc, p, t, level);
+}
+
+/* The USART that drives pin p (its TX, while TXEN), or -1. */
+static int usart_on(const struct sim *s, int p)
+{
+	for (unsigned u = 0; u < s->dev.nusarts; u++)
+		if (s->dev.usarts[u].tx == p && (rd(s, s->dev.usarts[u].ctrl_b) & UB_TXEN))
+			return (int)u;
+	return -1;
+}
+
+/* ---- the USI in two-wire mode and the i2c bus (§8.7, §8.8) ------------------------- */
+
+static int usi_twowire(const struct sim *s)
+{
+	return s->dev.usi.control && (s->data[s->dev.usi.control] & USI_WM) >= 0x20;
+}
+
+static int usi_pin(const struct sim *s, int p)
+{
+	return s->dev.usi.control && (p == s->dev.usi.sda || p == s->dev.usi.scl);
+}
+
+/* The output latch follows USIDR bit 7 while it is open: always with the
+ * software clock, while SCL is low when the external clock shifts on its
+ * rising edge (high on its falling edge). */
+static void usi_latch(struct sim *s, int scl)
+{
+	uint8_t cr = s->data[s->dev.usi.control];
+	if (!(cr & USI_CS1) || scl == ((cr & USI_CS0) != 0))
+		s->usi.latch = (uint8_t)(s->data[s->dev.usi.data] >> 7);
+}
+
+static void usi_count(struct sim *s)
+{
+	uint8_t *sr = &s->data[s->dev.usi.status];
+	uint8_t c = (uint8_t)((*sr + 1) & USI_CNT);
+	*sr = (uint8_t)((*sr & ~USI_CNT) | c);
+	if (c == 0) {
+		*sr |= USI_OIF;
+		s->data[s->dev.usi.buffer] = s->data[s->dev.usi.data];
+	}
+}
+
+static int pin_logic(const struct sim *s, int p)
+{
+	return s->gpio.level[p] == PIN_HIGH;
+}
+
+static void usi_shift(struct sim *s, int in)
+{
+	uint8_t *dr = &s->data[s->dev.usi.data];
+	*dr = (uint8_t)(*dr << 1 | (in & 1));
+}
+
+/* Whether the part pulls pin p low: a scripted low; an output driving
+ * low; in two-wire mode the USI's pins are open drain, SDA low while
+ * PORT or the latch is 0, SCL while PORT is 0 or the USI holds it (a
+ * start detected; a counter overflow in mode 3). */
+static int pulls_low(const struct sim *s, int p)
+{
+	const struct sim_port *pt = &s->dev.ports[p / 8];
+	unsigned m = 1u << (p % 8);
+	if (s->gpio.drive[p] == PIN_LOW)
+		return 1;
+	if (!(s->data[pt->ddr] & m))
+		return 0;
+	if (!(s->data[pt->port] & m))
+		return 1;
+	if (!usi_twowire(s) || !usi_pin(s, p))
+		return 0;
+	if (p == s->dev.usi.sda)
+		return !s->usi.latch;
+	uint8_t sr = s->data[s->dev.usi.status];
+	return (sr & USI_SIF) || ((s->data[s->dev.usi.control] & USI_WM) == 0x30 && (sr & USI_OIF));
+}
+
+/* The USI sees what happened on the bus: a start or a stop sets its flag;
+ * the external clock shifts the data register on one edge and, unless
+ * USICLK selected the USITC strobe, counts both. */
+static void usi_edges(struct sim *s, unsigned ev, int sda, int scl)
+{
+	if (!usi_twowire(s) || s->bus_sda != s->dev.usi.sda || s->bus_scl != s->dev.usi.scl)
+		return;
+	uint8_t cr = s->data[s->dev.usi.control];
+	uint8_t *sr = &s->data[s->dev.usi.status];
+	if (ev & SIM_I2C_START)
+		*sr |= USI_SIF;
+	if (ev & SIM_I2C_STOP)
+		*sr |= USI_PF;
+	if ((cr & USI_CS1) && (ev & (SIM_I2C_RISE | SIM_I2C_FALL))) {
+		if (((ev & SIM_I2C_RISE) && !(cr & USI_CS0)) || ((ev & SIM_I2C_FALL) && (cr & USI_CS0)))
+			usi_shift(s, sda);
+		if (!s->usi.clk)
+			usi_count(s);
+	}
+	usi_latch(s, scl);
+}
+
+/* The bus's lines at time t from what the part pulls; the USI's answer
+ * may pull again (its latch, its start hold), so until nothing moves. */
+static void bus_update(struct sim *s, uint64_t t)
+{
+	for (int k = 0; k < 8; k++) {
+		int sda, scl;
+		unsigned ev = sim_i2c_lines(s->bus, t, pulls_low(s, s->bus_sda),
+					    pulls_low(s, s->bus_scl), &sda, &scl);
+		s->bus_lv[0] = (uint8_t)sda;
+		s->bus_lv[1] = (uint8_t)scl;
+		if (!ev)
+			return;
+		usi_edges(s, ev, sda, scl);
+	}
 }
 
 /* Recomputes every pin's level at time t (§8.1). */
 static void pins_update(struct sim *s, uint64_t t)
 {
 	struct sim_gpio *g = &s->gpio;
-	uint8_t ddr = reg(s, SIM_DDRB), port = reg(s, SIM_PORTB);
-	int pud = (reg(s, SIM_MCUCR) & MCUCR_PUD) != 0;
+	int pud = (rd(s, s->dev.reg[SIM_PUD]) & s->dev.pud) != 0;
+	if (s->bus)
+		bus_update(s, t);
 	for (int p = 0; p < s->dev.npins; p++) {
-		unsigned m = 1u << p;
-		int v;
-		if (ddr & m) {
-			v = (port & m) ? PIN_HIGH : PIN_LOW;
-			if (g->drive[p] != PIN_Z && g->drive[p] != v && !(g->warned & m)) {
-				g->warned |= (uint8_t)m;
+		if (!s->dev.pin_names[p][0])
+			continue;
+		const struct sim_port *pt = &s->dev.ports[p / 8];
+		uint8_t ddr = s->data[pt->ddr], port = s->data[pt->port];
+		unsigned m = 1u << (p % 8);
+		int v, u = usart_on(s, p);
+		if (s->bus && (p == s->bus_sda || p == s->bus_scl)) {
+			v = s->bus_lv[p == s->bus_scl] ? PIN_HIGH : PIN_LOW;
+		} else if (usi_twowire(s) && usi_pin(s, p)) {
+			/* open drain, and no bus: low, or what the script drives */
+			v = pulls_low(s, p) ? PIN_LOW : g->drive[p] == PIN_HIGH ? PIN_HIGH : PIN_Z;
+		} else if (u >= 0 || (ddr & m)) {
+			v = u >= 0 ? (s->us[u].level ? PIN_HIGH : PIN_LOW) : (port & m) ? PIN_HIGH : PIN_LOW;
+			if (g->drive[p] != PIN_Z && g->drive[p] != v && !(g->warned & (1u << p))) {
+				g->warned |= 1u << p;
 				warning_plain("%s is an output driving %s while the script drives it %s at "
 					      "cycle %" PRIu64 "; the output wins", s->dev.pin_names[p],
 					      v ? "high" : "low", g->drive[p] ? "high" : "low", t);
@@ -896,7 +955,7 @@ static void pins_update(struct sim *s, uint64_t t)
 		} else if (g->drive[p] != PIN_Z) {
 			v = g->drive[p];
 		} else {
-			v = (port & m) && !pud ? PIN_HIGH : PIN_Z;
+			v = ((port & m) && !pud) || (s->ext_pullup & (1u << p)) ? PIN_HIGH : PIN_Z;
 		}
 		if (v == g->level[p])
 			continue;
@@ -911,21 +970,19 @@ static void pins_update(struct sim *s, uint64_t t)
 	}
 }
 
-/* PINB through the synchroniser: the levels of the cycle before now. */
-static uint8_t pins_read(const struct sim *s)
+/* PINx through the synchroniser: the levels of the cycle before now. */
+static uint8_t pins_read(const struct sim *s, unsigned port)
 {
 	const struct sim_gpio *g = &s->gpio;
 	uint8_t v = 0;
-	for (int p = 0; p < s->dev.npins; p++) {
+	for (unsigned b = 0; b < 8; b++) {
+		unsigned p = 8 * port + b;
+		if (p >= s->dev.npins || !s->dev.pin_names[p][0])
+			continue;
 		int l = g->changed_at[p] >= s->now ? g->prev_logic[p] : g->level[p] == PIN_HIGH;
-		v = (uint8_t)(v | (l << p));
+		v = (uint8_t)(v | (l << b));
 	}
 	return v;
-}
-
-static uint8_t pin_mask(const struct sim *s)
-{
-	return (uint8_t)((1u << s->dev.npins) - 1);
 }
 
 static uint8_t merge(uint8_t old, uint8_t v, uint8_t mask)
@@ -935,19 +992,27 @@ static uint8_t merge(uint8_t old, uint8_t v, uint8_t mask)
 
 static uint8_t gpio_read(struct sim *s, uint16_t addr)
 {
-	if (addr == s->dev.reg[SIM_PINB])
-		return pins_read(s);
+	for (unsigned k = 0; k < s->dev.nports; k++)
+		if (addr == s->dev.ports[k].pin)
+			return pins_read(s, k);
 	return s->data[addr];
 }
 
 static void gpio_write(struct sim *s, uint16_t addr, uint8_t v, uint8_t mask)
 {
-	if (addr == s->dev.reg[SIM_PINB])
-		*regp(s, SIM_PORTB) ^= (uint8_t)(v & mask & pin_mask(s));
-	else if (addr == s->dev.reg[SIM_MCUCR])
+	int done = 0;
+	for (unsigned k = 0; k < s->dev.nports && !done; k++) {
+		const struct sim_port *pt = &s->dev.ports[k];
+		if (addr == pt->pin) {
+			s->data[pt->port] ^= (uint8_t)(v & mask & pt->mask);
+			done = 1;
+		} else if (addr == pt->ddr || addr == pt->port) {
+			s->data[addr] = merge(s->data[addr], v, mask) & pt->mask;
+			done = 1;
+		}
+	}
+	if (!done)   /* the register holding pud */
 		s->data[addr] = merge(s->data[addr], v, mask);
-	else
-		s->data[addr] = merge(s->data[addr], v, mask) & pin_mask(s);
 	pins_update(s, s->t_end);
 }
 
@@ -957,6 +1022,9 @@ static void gpio_reset(struct sim *s)
 	pins_update(s, s->now);
 }
 
+/* A register that holds interrupt flags (FLAGS): a flag is cleared by
+ * writing a one to it (and every bit of the register is a flag, the
+ * models' and the others'); the rest of it is stored. */
 static uint8_t extint_read(struct sim *s, uint16_t addr)
 {
 	return s->data[addr];
@@ -964,8 +1032,11 @@ static uint8_t extint_read(struct sim *s, uint16_t addr)
 
 static void extint_write(struct sim *s, uint16_t addr, uint8_t v, uint8_t mask)
 {
-	if (addr == s->dev.reg[SIM_GIFR])
-		s->data[addr] &= (uint8_t)~(v & mask & (GIFR_INTF0 | GIFR_PCIF));
+	int flags = 0;
+	for (unsigned k = 0; k < s->dev.nirqs; k++)
+		flags |= s->dev.irqs[k].fl == addr && s->dev.irqs[k].src != SIM_WDTI;
+	if (flags)
+		s->data[addr] &= (uint8_t)~(v & mask);
 	else
 		s->data[addr] = merge(s->data[addr], v, mask);
 }
@@ -974,7 +1045,7 @@ static void extint_write(struct sim *s, uint16_t addr, uint8_t v, uint8_t mask)
 
 static unsigned t0_wgm(const struct sim *s)
 {
-	return ((reg(s, SIM_TCCR0B) >> 1) & 4) | (reg(s, SIM_TCCR0A) & 3);
+	return ((reg(s, SIM_T0B) >> 1) & 4) | (reg(s, SIM_T0A) & 3);
 }
 
 static int t0_pwm(unsigned wgm)
@@ -985,7 +1056,15 @@ static int t0_pwm(unsigned wgm)
 static unsigned t0_div(const struct sim *s)
 {
 	static const uint16_t by[8] = {0, 1, 8, 64, 256, 1024, 0, 0};
-	return by[reg(s, SIM_TCCR0B) & 7];
+	return by[reg(s, SIM_T0B) & 7];
+}
+
+/* Sets the flag of the interrupt source src (FLAGS, docs/sim.md §4). */
+static void raise_flag(struct sim *s, int src)
+{
+	for (unsigned k = 0; k < s->dev.nirqs; k++)
+		if (s->dev.irqs[k].src == src)
+			s->data[s->dev.irqs[k].fl] |= s->dev.irqs[k].fl_mask;
 }
 
 static void t0_tick(struct sim *s)
@@ -993,34 +1072,34 @@ static void t0_tick(struct sim *s)
 	struct sim_timer0 *t = &s->t0;
 	unsigned wgm = t0_wgm(s);
 	int pwm = t0_pwm(wgm);
-	uint8_t *tcnt = regp(s, SIM_TCNT0), *tifr = regp(s, SIM_TIFR);
-	uint8_t ocra = pwm ? t->ocr[0] : reg(s, SIM_OCR0A);
-	uint8_t ocrb = pwm ? t->ocr[1] : reg(s, SIM_OCR0B);
+	uint8_t *tcnt = regp(s, SIM_T0CNT);
+	uint8_t ocra = pwm ? t->ocr[0] : reg(s, SIM_T0OCA);
+	uint8_t ocrb = pwm ? t->ocr[1] : reg(s, SIM_T0OCB);
 	if (!t->block) {
 		if (*tcnt == ocra)
-			*tifr |= TIFR_OCF0A;
+			raise_flag(s, SIM_T0CMPA);
 		if (*tcnt == ocrb)
-			*tifr |= TIFR_OCF0B;
+			raise_flag(s, SIM_T0CMPB);
 	}
 	t->block = 0;
 	uint8_t top = (wgm & 4) ? ocra : 0xFF;
 	switch (wgm) {
 	case 0:
 		if (++*tcnt == 0)
-			*tifr |= TIFR_TOV0;
+			raise_flag(s, SIM_T0OVF);
 		break;
 	case 2:
 		if (*tcnt == ocra)
 			*tcnt = 0;
 		else if (++*tcnt == 0)
-			*tifr |= TIFR_TOV0;
+			raise_flag(s, SIM_T0OVF);
 		break;
 	case 3: case 7:
 		if (*tcnt == top) {
 			*tcnt = 0;
-			*tifr |= TIFR_TOV0;
-			t->ocr[0] = reg(s, SIM_OCR0A);
-			t->ocr[1] = reg(s, SIM_OCR0B);
+			raise_flag(s, SIM_T0OVF);
+			t->ocr[0] = reg(s, SIM_T0OCA);
+			t->ocr[1] = reg(s, SIM_T0OCB);
 		} else {
 			++*tcnt;
 		}
@@ -1029,8 +1108,8 @@ static void t0_tick(struct sim *s)
 		if (!t->down) {
 			if (*tcnt >= top) {
 				t->down = 1;
-				t->ocr[0] = reg(s, SIM_OCR0A);
-				t->ocr[1] = reg(s, SIM_OCR0B);
+				t->ocr[0] = reg(s, SIM_T0OCA);
+				t->ocr[1] = reg(s, SIM_T0OCB);
 				if (*tcnt)
 					--*tcnt;
 			} else {
@@ -1038,7 +1117,7 @@ static void t0_tick(struct sim *s)
 			}
 		} else if (*tcnt == 0) {
 			t->down = 0;
-			*tifr |= TIFR_TOV0;
+			raise_flag(s, SIM_T0OVF);
 			++*tcnt;
 		} else {
 			--*tcnt;
@@ -1050,26 +1129,56 @@ static void t0_tick(struct sim *s)
 /* Cycles until the next timer clock; 0 when there is none to come. */
 static uint64_t t0_next(const struct sim *s)
 {
+	if (!s->dev.reg[SIM_T0B])
+		return 0;
 	unsigned n = t0_div(s);
-	if (!n || (reg(s, SIM_GTCCR) & GTCCR_TSM))
+	if (!n || (reg(s, SIM_T0PS) & T0PS_TSM))
 		return 0;
 	return n - (s->t0.presc & (n - 1));
+}
+
+/* Cycles until the next timer clock that sets a flag (an overflow or a
+ * compare match, in normal mode), for time that runs while the core
+ * waits: the clocks between change TCNT0 only, which t0_step does in
+ * one go. In the other modes, the next timer clock. */
+static uint64_t t0_wait(const struct sim *s)
+{
+	uint64_t first = t0_next(s);
+	if (!first || t0_wgm(s) != 0 || s->t0.block)
+		return first;
+	unsigned by = t0_div(s), tcnt = reg(s, SIM_T0CNT);
+	unsigned j = 256 - tcnt;
+	unsigned a = ((reg(s, SIM_T0OCA) - tcnt) & 0xFF) + 1, b = ((reg(s, SIM_T0OCB) - tcnt) & 0xFF) + 1;
+	if (a < j)
+		j = a;
+	if (b < j)
+		j = b;
+	return first + (uint64_t)(j - 1) * by;
 }
 
 static void t0_step(struct sim *s, uint32_t n)
 {
 	struct sim_timer0 *t = &s->t0;
-	if (reg(s, SIM_GTCCR) & GTCCR_TSM)
+	if (!s->dev.reg[SIM_T0B])
+		return;   /* the part has no Timer/Counter0 */
+	if (reg(s, SIM_T0PS) & T0PS_TSM)
 		return;  /* prescaler held in reset */
 	unsigned by = t0_div(s);
 	if (!by) {
 		t->presc = (uint16_t)((t->presc + n) & 1023);
 		return;
 	}
-	while (n--) {
-		t->presc = (uint16_t)((t->presc + 1) & 1023);
-		if ((t->presc & (by - 1)) == 0)
-			t0_tick(s);
+	/* From timer clock to timer clock (the prescaler's output is a carry
+	 * out of its low bits), not cycle by cycle. */
+	while (n) {
+		uint32_t to = by - (t->presc & (by - 1));
+		if (n < to) {
+			t->presc = (uint16_t)((t->presc + n) & 1023);
+			return;
+		}
+		t->presc = (uint16_t)((t->presc + to) & 1023);
+		n -= to;
+		t0_tick(s);
 	}
 }
 
@@ -1082,48 +1191,44 @@ static void t0_write(struct sim *s, uint16_t addr, uint8_t v, uint8_t mask)
 {
 	const struct sim_device *d = &s->dev;
 	uint8_t *p = &s->data[addr];
-	if (addr == d->reg[SIM_TIFR]) {
-		*p &= (uint8_t)~(v & mask);  /* every flag, Timer1's too, is cleared by a 1 */
-		return;
-	}
-	if (addr == d->reg[SIM_GTCCR]) {
+	if (addr == d->reg[SIM_T0PS]) {
 		*p = merge(*p, v, mask);
-		if (*p & GTCCR_PSR0) {
+		if (*p & T0PS_PSR) {
 			s->t0.presc = 0;
-			if (!(*p & GTCCR_TSM))
-				*p &= (uint8_t)~GTCCR_PSR0;
+			if (!(*p & T0PS_TSM))
+				*p &= (uint8_t)~T0PS_PSR;
 		}
 		return;
 	}
-	if (addr == d->reg[SIM_TCNT0]) {
+	if (addr == d->reg[SIM_T0CNT]) {
 		*p = merge(*p, v, mask);
 		s->t0.block = 1;
 		return;
 	}
 	int was_pwm = t0_pwm(t0_wgm(s));
-	if (addr == d->reg[SIM_TCCR0B])
+	if (addr == d->reg[SIM_T0B])
 		*p = merge(*p, v, mask) & 0x0F;  /* FOC0A/FOC0B are strobes (§8.3) */
 	else
 		*p = merge(*p, v, mask);
 	unsigned wgm = t0_wgm(s);
-	if (addr == d->reg[SIM_TCCR0A] || addr == d->reg[SIM_TCCR0B]) {
-		uint8_t a = reg(s, SIM_TCCR0A), cs = reg(s, SIM_TCCR0B) & 7;
+	if (addr == d->reg[SIM_T0A] || addr == d->reg[SIM_T0B]) {
+		uint8_t a = reg(s, SIM_T0A), cs = reg(s, SIM_T0B) & 7;
 		if (a & 0xF0)
-			fail(s, "TCCR0A = 0x%02x drives the output compare pins (COM0A/COM0B), which the "
-			     "simulator does not model", a);
+			fail(s, "%s = 0x%02x drives the output compare pins (COM0A/COM0B), which the "
+			     "simulator does not model", d->reg_name[SIM_T0A], a);
 		else if (cs >= 6)
-			fail(s, "TCCR0B selects the external clock on T0 (CS0 = %u), which the simulator "
-			     "does not model", cs);
+			fail(s, "%s selects the external clock on T0 (CS0 = %u), which the simulator "
+			     "does not model", d->reg_name[SIM_T0B], cs);
 		else if (wgm == 4 || wgm == 6)
 			fail(s, "Timer0 waveform mode %u is reserved", wgm);
 		if (t0_pwm(wgm) && !was_pwm) {
-			s->t0.ocr[0] = reg(s, SIM_OCR0A);
-			s->t0.ocr[1] = reg(s, SIM_OCR0B);
+			s->t0.ocr[0] = reg(s, SIM_T0OCA);
+			s->t0.ocr[1] = reg(s, SIM_T0OCB);
 		}
 	}
-	if (!t0_pwm(wgm) && addr == d->reg[SIM_OCR0A])
+	if (!t0_pwm(wgm) && addr == d->reg[SIM_T0OCA])
 		s->t0.ocr[0] = *p;
-	if (!t0_pwm(wgm) && addr == d->reg[SIM_OCR0B])
+	if (!t0_pwm(wgm) && addr == d->reg[SIM_T0OCB])
 		s->t0.ocr[1] = *p;
 }
 
@@ -1132,22 +1237,219 @@ static void t0_reset(struct sim *s)
 	memset(&s->t0, 0, sizeof s->t0);
 }
 
+/* ---- Timer1, the 16-bit Timer/Counter (§8.3.1) ----------------------------------------- */
+
+/* TCNT1, OCR1A and OCR1B are two bytes, the low one at the register's
+ * address; ICR1 and input capture are not modelled. Timer1 counts from
+ * the prescaler Timer0 has (one 10-bit prescaler, GTCCR's PSRSYNC and
+ * TSM), in normal mode (WGM 0) or CTC with OCR1A as TOP (WGM 4). */
+static unsigned t1_wgm(const struct sim *s)
+{
+	if (s->dev.t1_small)   /* TCCR1's CTC1: CTC with OCR1C as TOP */
+		return reg(s, SIM_T1B) & 0x80 ? 4 : 0;
+	return ((reg(s, SIM_T1B) >> 1) & 0x0C) | (reg(s, SIM_T1A) & 3);
+}
+
+static unsigned t1_div(const struct sim *s)
+{
+	static const uint16_t by[8] = {0, 1, 8, 64, 256, 1024, 0, 0};
+	if (s->dev.t1_small) {   /* CS13:0: the clock divided by 2^(cs - 1) */
+		unsigned cs = reg(s, SIM_T1B) & 15;
+		return cs ? 1u << (cs - 1) : 0;
+	}
+	return by[reg(s, SIM_T1B) & 7];
+}
+
+static uint32_t t1_get(const struct sim *s, int r)
+{
+	uint16_t a = s->dev.reg[r];
+	if (s->dev.t1_small)
+		return s->data[a];
+	return (uint32_t)s->data[a] | (uint32_t)s->data[a + 1] << 8;
+}
+
+/* The counter's last value before it wraps: 0xFFFF, the ATtiny85's 0xFF. */
+static uint32_t t1_max(const struct sim *s)
+{
+	return s->dev.t1_small ? 0xFF : 0xFFFF;
+}
+
+/* The prescaler the timer counts from: Timer0's, the ATtiny85's own. */
+static uint16_t t1_presc(const struct sim *s)
+{
+	return s->dev.t1_small ? s->t1.presc : s->t0.presc;
+}
+
+static int t1_held(const struct sim *s)
+{
+	return s->dev.reg[SIM_T0PS] && (reg(s, SIM_T0PS) & T0PS_TSM);
+}
+
+/* The timer clocks in the next n cycles, from the shared prescaler. */
+static uint64_t t1_ticks(const struct sim *s, uint64_t n)
+{
+	if (!s->dev.reg[SIM_T1B] || t1_held(s))
+		return 0;
+	unsigned by = t1_div(s);
+	if (!by)
+		return 0;
+	return ((t1_presc(s) & (by - 1)) + n) / by;
+}
+
+/* k timer clocks: the flags each sets, TCNT1 after them. A compare match
+ * is flagged at the timer clock at which TCNT1 equals OCR1x, as Timer0's
+ * (§8.3), except at the first clock after TCNT1 was written. */
+static void t1_advance(struct sim *s, uint64_t k)
+{
+	if (!k)
+		return;
+	uint32_t c = t1_get(s, SIM_T1CNT), a = t1_get(s, SIM_T1OCA), b = t1_get(s, SIM_T1OCB);
+	uint32_t max = t1_max(s);
+	if (t1_wgm(s) == 0) {
+		/* the counts seen at the k clocks are c, c + 1, ..., c + k - 1 */
+		uint64_t da = (a - c) & max, db = (b - c) & max;
+		if (s->t1.block) {
+			da = da ? da : max + 1;
+			db = db ? db : max + 1;
+		}
+		if (da < k)
+			raise_flag(s, SIM_T1CMPA);
+		if (db < k)
+			raise_flag(s, SIM_T1CMPB);
+		if (c + k > max)
+			raise_flag(s, SIM_T1OVF);
+		c = (uint32_t)((c + k) & max);
+	} else if (s->dev.t1_small) {   /* CTC1: cleared after OCR1C, TOV1 set there */
+		uint32_t top = t1_get(s, SIM_T1TOP);
+		for (uint64_t i = 0; i < k; i++) {
+			int blk = s->t1.block && i == 0;
+			if (!blk && c == a)
+				raise_flag(s, SIM_T1CMPA);
+			if (!blk && c == b)
+				raise_flag(s, SIM_T1CMPB);
+			if (c == top) {
+				c = 0;
+				raise_flag(s, SIM_T1OVF);
+			} else {
+				c = (c + 1) & max;
+			}
+		}
+	} else {   /* CTC: cleared at the clock after TOP, OCF1A set there */
+		for (uint64_t i = 0; i < k; i++) {
+			int blk = s->t1.block && i == 0;
+			if (!blk && c == b)
+				raise_flag(s, SIM_T1CMPB);
+			if (c == a) {
+				if (!blk)
+					raise_flag(s, SIM_T1CMPA);
+				c = 0;
+			} else if (++c > 0xFFFF) {
+				c = 0;
+				raise_flag(s, SIM_T1OVF);
+			}
+		}
+	}
+	s->t1.block = 0;
+	s->data[s->dev.reg[SIM_T1CNT]] = (uint8_t)c;
+	if (!s->dev.t1_small)
+		s->data[s->dev.reg[SIM_T1CNT] + 1] = (uint8_t)(c >> 8);
+}
+
+/* Cycles to the next timer clock that sets a flag, for time that runs
+ * while the core waits (0: none to come). */
+static uint64_t t1_wait(const struct sim *s)
+{
+	if (!s->dev.reg[SIM_T1B] || t1_held(s))
+		return 0;
+	unsigned by = t1_div(s);
+	if (!by)
+		return 0;
+	uint64_t first = by - (t1_presc(s) & (by - 1));
+	if (s->t1.block || t1_wgm(s) != 0)
+		return first;
+	uint32_t c = t1_get(s, SIM_T1CNT), max = t1_max(s);
+	uint64_t j = max + 1 - c;
+	uint64_t a = ((t1_get(s, SIM_T1OCA) - c) & max) + 1, b = ((t1_get(s, SIM_T1OCB) - c) & max) + 1;
+	if (a < j)
+		j = a;
+	if (b < j)
+		j = b;
+	return first + (j - 1) * by;
+}
+
+static uint8_t t1_read(struct sim *s, uint16_t addr)
+{
+	uint16_t cnt = s->dev.reg[SIM_T1CNT];
+	if (s->dev.t1_small)   /* 8 bits: no TEMP */
+		return s->data[addr];
+	if (addr == cnt)   /* reading the low byte latches the high one in TEMP */
+		s->t1.temp = s->data[cnt + 1];
+	if (addr == cnt + 1)
+		return s->t1.temp;
+	return s->data[addr];   /* OCR1A and OCR1B are read directly */
+}
+
+static void t1_write(struct sim *s, uint16_t addr, uint8_t v, uint8_t mask)
+{
+	const struct sim_device *d = &s->dev;
+	uint8_t *p = &s->data[addr];
+	if (d->t1_small) {   /* the ATtiny85's: 8 bits, no TEMP (§8.3.2) */
+		*p = merge(*p, v, mask);
+		if (addr == d->reg[SIM_T1CNT])
+			s->t1.block = 1;
+		if (addr == d->reg[SIM_T1B] && (*p & 0x70))
+			fail(s, "%s = 0x%02x drives OC1A or runs PWM1A, which the simulator does not "
+			     "model (CS1 and CTC1 are)", d->reg_name[SIM_T1B], *p);
+		return;
+	}
+	for (int r = SIM_T1CNT; r <= SIM_T1OCB; r++) {
+		if (addr == d->reg[r] + 1) {   /* the high byte goes to TEMP */
+			s->t1.temp = merge(s->t1.temp, v, mask);
+			return;
+		}
+		if (addr == d->reg[r]) {       /* the low byte writes both */
+			*p = merge(*p, v, mask);
+			s->data[addr + 1] = s->t1.temp;
+			if (r == SIM_T1CNT)
+				s->t1.block = 1;
+			return;
+		}
+	}
+	*p = merge(*p, v, mask);
+	uint8_t a = reg(s, SIM_T1A), cs = reg(s, SIM_T1B) & 7;
+	unsigned wgm = t1_wgm(s);
+	if (a & 0xF0)
+		fail(s, "%s = 0x%02x drives the output compare pins (COM1A/COM1B), which the simulator "
+		     "does not model", d->reg_name[SIM_T1A], a);
+	else if (cs >= 6)
+		fail(s, "%s selects the external clock on T1 (CS1 = %u), which the simulator does not "
+		     "model", d->reg_name[SIM_T1B], cs);
+	else if (wgm != 0 && wgm != 4)
+		fail(s, "Timer1 waveform mode %u is not modelled (normal mode, 0, and CTC on OCR1A, 4, are)",
+		     wgm);
+}
+
+static void t1_reset(struct sim *s)
+{
+	memset(&s->t1, 0, sizeof s->t1);
+}
+
 /* ---- the watchdog (§8.5) -------------------------------------------------------------- */
 
 static int wdt_wde(const struct sim *s)
 {
-	return (reg(s, SIM_WDTCR) & WDTCR_WDE) || (reg(s, SIM_MCUSR) & MCUSR_WDRF);
+	return (reg(s, SIM_WDT) & s->dev.wde) || (reg(s, SIM_RSTF) & s->dev.wdrf);
 }
 
 static int wdt_runs(const struct sim *s)
 {
-	return wdt_wde(s) || (reg(s, SIM_WDTCR) & WDTCR_WDIE);
+	return wdt_wde(s) || (reg(s, SIM_WDT) & s->dev.wdie);
 }
 
 static unsigned wdt_wdp(const struct sim *s)
 {
-	uint8_t v = reg(s, SIM_WDTCR);
-	return (v & 7) | ((v & WDTCR_WDP3) >> 2);
+	uint8_t v = reg(s, SIM_WDT);
+	return (v & 7) | ((v & s->dev.wdp3) >> 2);
 }
 
 static uint64_t wdt_period(const struct sim *s)
@@ -1161,14 +1463,14 @@ static uint64_t wdt_period(const struct sim *s)
 
 static void wdt_timeout(struct sim *s, uint64_t t)
 {
-	uint8_t *w = regp(s, SIM_WDTCR);
-	int wde = wdt_wde(s), wdie = (*w & WDTCR_WDIE) != 0;
-	if (wde && (!wdie || (*w & WDTCR_WDIF))) {
+	uint8_t *w = regp(s, SIM_WDT);
+	int wde = wdt_wde(s), wdie = (*w & s->dev.wdie) != 0;
+	if (wde && (!wdie || (*w & s->dev.wdif))) {
 		if (!s->reset_pending)
 			trace_event(s, t, "watchdog timeout: reset");
 		s->reset_pending = 1;
 	} else if (wdie) {
-		*w |= WDTCR_WDIF;
+		*w |= s->dev.wdif;
 		trace_event(s, t, "watchdog timeout: WDIF");
 	}
 }
@@ -1196,11 +1498,11 @@ static void wdt_step(struct sim *s, uint64_t n)
 static uint8_t wdt_read(struct sim *s, uint16_t addr)
 {
 	uint8_t v = s->data[addr];
-	if (addr == s->dev.reg[SIM_WDTCR]) {
-		if (reg(s, SIM_MCUSR) & MCUSR_WDRF)
-			v |= WDTCR_WDE;
+	if (addr == s->dev.reg[SIM_WDT]) {
+		if (reg(s, SIM_RSTF) & s->dev.wdrf)
+			v |= s->dev.wde;
 		if (s->wdt.window && s->now <= s->wdt.window_end)
-			v |= WDTCR_WDCE;
+			v |= s->dev.wdce;
 	}
 	return v;
 }
@@ -1208,24 +1510,24 @@ static uint8_t wdt_read(struct sim *s, uint16_t addr)
 static void wdt_write(struct sim *s, uint16_t addr, uint8_t v, uint8_t mask)
 {
 	uint8_t *p = &s->data[addr];
-	if (addr == s->dev.reg[SIM_MCUSR]) {
+	if (addr == s->dev.reg[SIM_RSTF]) {
 		*p &= (uint8_t)~(~v & mask & 0x0F);  /* flags are cleared by writing 0 */
 		return;
 	}
 	uint8_t old = *p, nv = merge(old, v, mask);
 	int open = s->wdt.window && s->t_end <= s->wdt.window_end;
-	uint8_t keep = WDTCR_WDE | 7 | WDTCR_WDP3;
-	uint8_t res = (uint8_t)(nv & WDTCR_WDIE);
+	uint8_t keep = s->dev.wde | 7 | s->dev.wdp3;
+	uint8_t res = (uint8_t)(nv & s->dev.wdie);
 	if (open) {
 		res |= nv & keep;
 		s->wdt.window = 0;
 	} else {
-		res |= (old & keep) | (nv & WDTCR_WDE);
+		res |= (old & keep) | (nv & s->dev.wde);
 	}
-	res |= old & WDTCR_WDIF;
-	if (v & mask & WDTCR_WDIF)
-		res &= (uint8_t)~WDTCR_WDIF;
-	if ((nv & (WDTCR_WDCE | WDTCR_WDE)) == (WDTCR_WDCE | WDTCR_WDE) && (mask & WDTCR_WDCE)) {
+	res |= old & s->dev.wdif;
+	if (v & mask & s->dev.wdif)
+		res &= (uint8_t)~s->dev.wdif;
+	if ((nv & (s->dev.wdce | s->dev.wde)) == (s->dev.wdce | s->dev.wde) && (mask & s->dev.wdce)) {
 		s->wdt.window = 1;
 		s->wdt.window_end = s->t_end + 4;
 	}
@@ -1235,12 +1537,193 @@ static void wdt_write(struct sim *s, uint16_t addr, uint8_t v, uint8_t mask)
 		s->wdt.count = 0;
 	unsigned wdp = wdt_wdp(s);
 	if (wdp > 9)
-		fail(s, "WDTCR = 0x%02x selects the reserved watchdog prescaler %u", res, wdp);
+		fail(s, "%s = 0x%02x selects the reserved watchdog prescaler %u",
+		     s->dev.reg_name[SIM_WDT], res, wdp);
 }
 
 static void wdt_reset(struct sim *s)
 {
 	memset(&s->wdt, 0, sizeof s->wdt);
+}
+
+/* ---- the USART's transmitter (§8.6) --------------------------------------------- */
+
+/* Cycles per bit: (16, or 8 with U2X) x (UBRR + 1). */
+static uint64_t usart_bit(const struct sim *s, const struct sim_usart *u)
+{
+	unsigned ubrr = (unsigned)(s->data[u->baud] | s->data[u->baud + 1] << 8) & 0x0FFF;
+	return (uint64_t)((s->data[u->ctrl_a] & UA_U2X) ? 8 : 16) * (ubrr + 1);
+}
+
+/* The time of the next edge any transmitter makes, or UINT64_MAX. */
+static uint64_t usart_next(const struct sim *s)
+{
+	uint64_t t = UINT64_MAX;
+	for (unsigned k = 0; k < s->dev.nusarts; k++)
+		if (s->us[k].shifting && s->us[k].next < t)
+			t = s->us[k].next;
+	return t;
+}
+
+/* The transmitter of USART k at its next bit: the start bit, eight bits
+ * least significant first, the stop bit; then the next byte from UDR, or
+ * idle with TXC set. */
+static void usart_step(struct sim *s, unsigned k)
+{
+	struct sim_usart_state *u = &s->us[k];
+	const struct sim_usart *d = &s->dev.usarts[k];
+	uint64_t t = u->next;
+	if (u->bit == 10) {
+		if (u->full) {
+			u->shift = u->buf;
+			u->full = 0;
+			u->bit = 0;
+		} else {
+			u->shifting = 0;
+			s->data[d->ctrl_a] |= UA_TXC;
+			return;
+		}
+	}
+	u->level = (uint8_t)(u->bit == 0 ? 0 : u->bit == 9 ? 1 : (u->shift >> (u->bit - 1)) & 1);
+	u->bit++;
+	u->next = t + usart_bit(s, d);
+	pins_update(s, t);
+}
+
+static void usart_line(struct sim *s, uint64_t t)
+{
+	uint64_t n;
+	while ((n = usart_next(s)) <= t)
+		for (unsigned k = 0; k < s->dev.nusarts; k++)
+			if (s->us[k].shifting && s->us[k].next == n)
+				usart_step(s, k);
+}
+
+static int usart_of(const struct sim *s, uint16_t addr)
+{
+	for (unsigned k = 0; k < s->dev.nusarts; k++) {
+		const struct sim_usart *d = &s->dev.usarts[k];
+		if (addr == d->ctrl_a || addr == d->ctrl_b || addr == d->ctrl_c || addr == d->data ||
+		    addr == d->baud || addr == d->baud + 1)
+			return (int)k;
+	}
+	return -1;
+}
+
+static uint8_t usart_read(struct sim *s, uint16_t addr)
+{
+	int k = usart_of(s, addr);
+	const struct sim_usart *d = &s->dev.usarts[k];
+	if (addr == d->ctrl_a)
+		return (uint8_t)((s->data[addr] & ~UA_UDRE) | (s->us[k].full ? 0 : UA_UDRE));
+	if (addr == d->data)
+		return 0;   /* the receiver is not modelled */
+	return s->data[addr];
+}
+
+static void usart_write(struct sim *s, uint16_t addr, uint8_t v, uint8_t mask)
+{
+	int k = usart_of(s, addr);
+	const struct sim_usart *d = &s->dev.usarts[k];
+	struct sim_usart_state *u = &s->us[k];
+	if (addr == d->ctrl_a) {   /* TXC is cleared by writing a one; UDRE reads only */
+		uint8_t keep = s->data[addr] & UA_TXC & (uint8_t)~(v & mask);
+		s->data[addr] = (uint8_t)((merge(s->data[addr], v, mask) & ~(UA_TXC | UA_UDRE)) | keep);
+		return;
+	}
+	if (addr == d->data) {
+		if (!(s->data[d->ctrl_b] & UB_TXEN) || u->full)
+			return;   /* (a full UDR drops the byte, as on the part) */
+		u->buf = v;
+		u->full = 1;
+		if (!u->shifting) {   /* into the shift register at once: its start bit begins */
+			u->shifting = 1;
+			u->bit = 10;
+			u->next = s->t_end;
+		}
+		return;
+	}
+	s->data[addr] = merge(s->data[addr], v, mask);
+	if (addr == d->ctrl_b) {
+		if (!(s->data[addr] & UB_TXEN))
+			u->shifting = u->full = 0;
+		u->level = 1;
+		pins_update(s, s->t_end);
+	}
+	if (addr == d->ctrl_c && s->data[addr] != 0x06)
+		fail(s, "%s = 0x%02x: the simulator models 8N1 only (0x06)", s->io_name[addr - 0x20],
+		     s->data[addr]);
+}
+
+static void usart_reset(struct sim *s)
+{
+	memset(s->us, 0, sizeof s->us);
+	for (unsigned k = 0; k < s->dev.nusarts; k++) {
+		s->us[k].level = 1;
+		s->data[s->dev.usarts[k].ctrl_a] = UA_UDRE;
+		s->data[s->dev.usarts[k].ctrl_c] = 0x06;   /* 8N1 at reset */
+	}
+}
+
+/* ---- the USI's registers (§8.7) -------------------------------------------------------- */
+
+static uint8_t usi_read(struct sim *s, uint16_t addr)
+{
+	const struct sim_usi *u = &s->dev.usi;
+	if (addr == u->status) {
+		int dc = usi_twowire(s) && s->usi.latch != pin_logic(s, u->sda);
+		return (uint8_t)((s->data[addr] & ~USI_DC) | (dc ? USI_DC : 0));
+	}
+	if (addr == u->control)
+		return s->data[addr] & (uint8_t)~(USI_TC | USI_CLK);   /* strobes read 0 */
+	return s->data[addr];
+}
+
+static void usi_write(struct sim *s, uint16_t addr, uint8_t v, uint8_t mask)
+{
+	const struct sim_usi *u = &s->dev.usi;
+	uint8_t w = v & mask;
+	if (addr == u->buffer)
+		return;   /* read only */
+	if (addr == u->status) {
+		/* the flags are cleared by writing 1, USIDC reads only; the counter is set */
+		uint8_t flags = s->data[addr] & (USI_SIF | USI_OIF | USI_PF) & (uint8_t)~w;
+		s->data[addr] = (uint8_t)(flags | (merge(s->data[addr], v, mask) & USI_CNT));
+	} else if (addr == u->data) {
+		s->data[addr] = merge(s->data[addr], v, mask);
+	} else {
+		uint8_t old = s->data[addr];
+		s->data[addr] = merge(s->data[addr], v, mask) & (uint8_t)~(USI_TC | USI_CLK);
+		if (mask & USI_CLK)
+			s->usi.clk = (v & USI_CLK) != 0;
+		uint8_t cr = s->data[addr];
+		if ((cr & USI_WM) == 0x10)
+			fail(s, "%s = 0x%02x: the USI's three-wire mode is not modelled", s->io_name[addr - 0x20],
+			     cr);
+		else if ((cr & USI_CS) == 0x04)
+			fail(s, "%s = 0x%02x: the USI clocked by Timer0's compare match is not modelled",
+			     s->io_name[addr - 0x20], cr);
+		else if ((cr & (USI_SIE | USI_OIE)) && !(old & (USI_SIE | USI_OIE)))
+			fail(s, "%s = 0x%02x: the USI's interrupts are not modelled", s->io_name[addr - 0x20],
+			     cr);
+		if (w & USI_TC) {   /* toggles SCL's PORT bit, whatever its DDR */
+			s->data[s->dev.ports[u->scl / 8].port] ^= (uint8_t)(1u << (u->scl % 8));
+			if ((cr & USI_CS1) && s->usi.clk)
+				usi_count(s);
+		}
+		if ((w & USI_CLK) && !(cr & USI_CS1)) {   /* the software clock strobe */
+			usi_shift(s, pin_logic(s, u->sda));
+			usi_count(s);
+		}
+	}
+	usi_latch(s, s->bus && s->bus_scl == u->scl ? s->bus_lv[1] : pin_logic(s, u->scl));
+	pins_update(s, s->t_end);
+}
+
+static void usi_reset(struct sim *s)
+{
+	s->usi.clk = 0;
+	s->usi.latch = 0;
 }
 
 /* ---- I/O dispatch (§8) ------------------------------------------------------------------ */
@@ -1255,17 +1738,12 @@ static const struct periph {
 	{"extint", NULL, extint_read, extint_write},
 	{"timer0", t0_reset, t0_read, t0_write},
 	{"watchdog", wdt_reset, wdt_read, wdt_write},
+	{"usart", usart_reset, usart_read, usart_write},
+	{"usi", usi_reset, usi_read, usi_write},
+	{"timer1", t1_reset, t1_read, t1_write},
 };
-enum { P_GPIO = 1, P_EXTINT, P_TIMER0, P_WDT };
 
-static const uint8_t reg_owner[SIM_REG__COUNT] = {
-	[SIM_PINB] = P_GPIO, [SIM_DDRB] = P_GPIO, [SIM_PORTB] = P_GPIO, [SIM_MCUCR] = P_GPIO,
-	[SIM_TCCR0A] = P_TIMER0, [SIM_TCCR0B] = P_TIMER0, [SIM_TCNT0] = P_TIMER0,
-	[SIM_OCR0A] = P_TIMER0, [SIM_OCR0B] = P_TIMER0, [SIM_TIMSK] = P_TIMER0,
-	[SIM_TIFR] = P_TIMER0, [SIM_GTCCR] = P_TIMER0,
-	[SIM_GIMSK] = P_EXTINT, [SIM_GIFR] = P_EXTINT, [SIM_PCMSK] = P_EXTINT,
-	[SIM_WDTCR] = P_WDT, [SIM_MCUSR] = P_WDT,
-};
+
 
 static void trace_store(struct sim *s, uint16_t addr, uint8_t v)
 {
@@ -1315,31 +1793,14 @@ static void io_write(struct sim *s, uint16_t addr, uint8_t v, uint8_t mask)
 
 static void check_regions(struct sim *s, uint32_t addr)
 {
-	uint32_t pc = 2 * s->ipc;
-	for (uint32_t k = 0; k < s->nregions; k++) {
-		const struct region *r = &s->regions[k];
-		if (pc < r->pc_lo || pc >= r->pc_hi)
-			continue;
-		uint32_t lo = r->lo;
-		if (r->tail) {
-			uint32_t len = 0;
-			for (uint32_t i = r->len_bytes; i-- > 0;)
-				len = len << 8 | (r->len_addr + i < s->data_size ? s->data[r->len_addr + i] : 0);
-			lo = r->elem0 + len * r->esize;
-		}
-		if (addr >= lo && addr < r->hi)
-			error_plain("at 0x%04" PRIx32 " (cycle %" PRIu64 "): store to 0x%04" PRIx32
-				    " hits region '%s' [0x%04" PRIx32 ", 0x%04" PRIx32 ") at PC [0x%04"
-				    PRIx32 ", 0x%04" PRIx32 ")", pc, s->cycles, addr, r->name, lo,
-				    r->hi, r->pc_lo, r->pc_hi);
-	}
+	simc_check_regions(&s->sc, 2 * s->ipc, addr, s->cycles);
 }
 
 static uint8_t data_read(struct sim *s, uint32_t addr)
 {
 	if (addr < 0x20)
 		return s->data[addr];
-	if (addr < s->dev.io_end)
+	if (addr < s->dev.sram_start)
 		return io_read(s, (uint16_t)addr);
 	if (addr <= s->ramend)
 		return s->data[addr];
@@ -1352,7 +1813,7 @@ static void data_write(struct sim *s, uint32_t addr, uint8_t v)
 {
 	if (addr < 0x20) {
 		s->data[addr] = v;
-	} else if (addr < s->dev.io_end) {
+	} else if (addr < s->dev.sram_start) {
 		io_write(s, (uint16_t)addr, v, 0xFF);
 	} else if (addr <= s->ramend) {
 		check_regions(s, addr);
@@ -1385,7 +1846,7 @@ static void push8(struct sim *s, uint8_t v)
 
 static uint8_t pop8(struct sim *s)
 {
-	uint16_t sp = (uint16_t)((get_sp(s) + 1u) & SP_MASK);
+	uint16_t sp = (uint16_t)((get_sp(s) + 1u) & s->spmask);
 	if (sp > s->ramend || sp < s->dev.sram_start) {
 		fail(s, "stack underflow: pop from 0x%04x, outside the SRAM 0x%04x..0x%04" PRIx32, sp,
 		     s->dev.sram_start, s->ramend);
@@ -1406,75 +1867,48 @@ static void push_pc(struct sim *s, uint32_t pc)
 
 static int irq_pending(const struct sim *s, int v)
 {
-	switch (v) {
-	case SIM_V_INT0:
-		if (!(reg(s, SIM_GIMSK) & GIMSK_INT0))
-			return 0;
-		if ((reg(s, SIM_MCUCR) & 3) == 0)
-			return s->gpio.level[s->dev.int0_pin] != PIN_HIGH;
-		return (reg(s, SIM_GIFR) & GIFR_INTF0) != 0;
-	case SIM_V_PCINT0:
-		return (reg(s, SIM_GIMSK) & GIMSK_PCIE) && (reg(s, SIM_GIFR) & GIFR_PCIF);
-	case SIM_V_TIMER0_OVF:
-		return (reg(s, SIM_TIMSK) & TIMSK_TOIE0) && (reg(s, SIM_TIFR) & TIFR_TOV0);
-	case SIM_V_TIMER0_COMPA:
-		return (reg(s, SIM_TIMSK) & TIMSK_OCIE0A) && (reg(s, SIM_TIFR) & TIFR_OCF0A);
-	case SIM_V_TIMER0_COMPB:
-		return (reg(s, SIM_TIMSK) & TIMSK_OCIE0B) && (reg(s, SIM_TIFR) & TIFR_OCF0B);
-	default:
-		return (reg(s, SIM_WDTCR) & WDTCR_WDIE) && (reg(s, SIM_WDTCR) & WDTCR_WDIF);
-	}
+	const struct sim_irq *q = &s->dev.irqs[v];
+	if (!(s->data[q->en] & q->en_mask))
+		return 0;
+	if (q->src == SIM_INT0 && (rd(s, s->dev.reg[SIM_ISC]) & 3) == 0)
+		return s->gpio.level[s->dev.int0_pin] != PIN_HIGH;   /* the low level */
+	if (q->src == SIM_WDTI)
+		return (s->data[q->fl] & q->fl_mask) != 0;
+	return (s->data[q->fl] & q->fl_mask) != 0;
 }
 
 /* The pending enabled interrupt with the lowest vector number, or -1. */
 static int irq_next(const struct sim *s)
 {
 	int best = -1;
-	for (int v = 0; v < SIM_VEC__COUNT; v++)
-		if (irq_pending(s, v) && (best < 0 || s->dev.vec[v] < s->dev.vec[best]))
+	for (int v = 0; v < s->dev.nirqs; v++)
+		if (irq_pending(s, v) && (best < 0 || s->dev.irqs[v].vec < s->dev.irqs[best].vec))
 			best = v;
 	return best;
 }
 
 static void irq_enter(struct sim *s, int v)
 {
+	const struct sim_irq *q = &s->dev.irqs[v];
 	uint32_t ret = s->pc;
 	s->ipc = ret;
 	s->t_end = s->now + 4;
 	push_pc(s, ret);
 	s->data[SREG_ADDR] &= (uint8_t)~(1u << FI);
-	switch (v) {
-	case SIM_V_INT0:
-		if (reg(s, SIM_MCUCR) & 3)
-			*regp(s, SIM_GIFR) &= (uint8_t)~GIFR_INTF0;
-		break;
-	case SIM_V_PCINT0:
-		*regp(s, SIM_GIFR) &= (uint8_t)~GIFR_PCIF;
-		break;
-	case SIM_V_TIMER0_OVF:
-		*regp(s, SIM_TIFR) &= (uint8_t)~TIFR_TOV0;
-		break;
-	case SIM_V_TIMER0_COMPA:
-		*regp(s, SIM_TIFR) &= (uint8_t)~TIFR_OCF0A;
-		break;
-	case SIM_V_TIMER0_COMPB:
-		*regp(s, SIM_TIFR) &= (uint8_t)~TIFR_OCF0B;
-		break;
-	default:
-		*regp(s, SIM_WDTCR) &= (uint8_t)~WDTCR_WDIF;
-		if (wdt_wde(s))
-			*regp(s, SIM_WDTCR) &= (uint8_t)~WDTCR_WDIE;
-		break;
-	}
-	s->pc = s->dev.vec[v] & s->pcmask;
+	/* Entering clears the flag, but a level-sensed INT0 has none, and
+	 * the watchdog's WDIE goes in reset-and-interrupt mode (§8.5). */
+	if (q->src != SIM_INT0 || (rd(s, s->dev.reg[SIM_ISC]) & 3))
+		s->data[q->fl] &= (uint8_t)~q->fl_mask;
+	if (q->src == SIM_WDTI && wdt_wde(s))
+		*regp(s, SIM_WDT) &= (uint8_t)~s->dev.wdie;
+	s->pc = (uint32_t)(q->vec * s->dev.vector_words) & s->pcmask;
 	if (s->prof_on && prof_push(s, UINT32_MAX)) {
 		struct prof_frame *f = &s->pstk[s->npstk - 1];
 		f->isr = 1;
 		f->istart = s->waking ? s->wake_mark : s->cycles;
 	}
 	s->waking = 0;
-	trace_event(s, s->now, "interrupt %s (vector %u) from 0x%04" PRIx32, sim_vec_names[v],
-		    s->dev.vec[v], 2 * ret);
+	trace_event(s, s->now, "interrupt %s (vector %u) from 0x%04" PRIx32, q->name, q->vec, 2 * ret);
 	s->inhibit = 0;
 }
 
@@ -1517,13 +1951,14 @@ static void prof_insn(struct sim *s, const struct avr_insn *i)
 {
 	if (s->npstk) {
 		struct prof_frame *top = &s->pstk[s->npstk - 1];
-		if (top->isr && top->entry == UINT32_MAX) {   /* the vector's jump just ran */
+		if (top->isr && top->entry == UINT32_MAX &&   /* the vector's jump just ran */
+		    !(s->mn_boot && s->pc >= s->mn_boot - 3)) {   /* (and micronucleus's forwarder) */
 			top->entry = s->pc;
 			top->start = s->cycles;
 			top->isr0 = s->isr_total;
 		}
 	}
-	if (i->op == AVR_RCALL || i->op == AVR_ICALL) {
+	if (i->op == AVR_RCALL || i->op == AVR_ICALL || i->op == AVR_CALL) {
 		prof_push(s, s->pc);
 		return;
 	}
@@ -1588,11 +2023,17 @@ static void prof_report(const struct sim *s, FILE *out)
 static void advance(struct sim *s, uint64_t n)
 {
 	if (clkio_runs(s)) {
+		uint64_t k1 = t1_ticks(s, n);   /* before Timer0 moves the shared prescaler */
+		if (!s->dev.reg[SIM_T0B] && !t1_held(s))
+			s->t0.presc = (uint16_t)((s->t0.presc + n) & 1023);
+		if (s->dev.t1_small && !t1_held(s))   /* the ATtiny85's own prescaler */
+			s->t1.presc = (uint16_t)((s->t1.presc + n) & 16383);
 		while (n > 0xFFFFFFFFu) {
 			t0_step(s, 0xFFFFFFFFu);
 			n -= 0xFFFFFFFFu;
 		}
 		t0_step(s, (uint32_t)n);
+		t1_advance(s, k1);
 	}
 	if (s->state != ST_RESET)
 		wdt_step(s, n);
@@ -1601,18 +2042,33 @@ static void advance(struct sim *s, uint64_t n)
 
 static void apply_events(struct sim *s, uint64_t upto)
 {
-	while (s->nextev < s->nev && s->ev[s->nextev].t <= upto) {
-		const struct ev *e = &s->ev[s->nextev++];
+	for (;;) {
+		/* The script's events and the transmitters' edges, in time order. */
+		uint64_t tu = usart_next(s), te = s->sc.nextev < s->sc.nev ? s->sc.ev[s->sc.nextev].t : UINT64_MAX;
+		if (tu <= upto && tu < te) {
+			usart_line(s, tu);
+			continue;
+		}
+		if (te > upto)
+			break;
+		const struct simc_ev *e = &s->sc.ev[s->sc.nextev++];
 		static const char *const lv[3] = {"low", "high", "z"};
-		if (e->mem) {  /* as stores would write them, by no instruction */
+		if (e->kind == SIMC_EV_MEM) {  /* as stores would write them, by no instruction */
 			for (uint32_t k = 0; k < e->n; k++) {
-				if (e->addr + k >= s->dev.io_end)
+				if (e->addr + k >= s->dev.sram_start)
 					s->data[e->addr + k] = e->val[k];
 				else
 					data_write(s, e->addr + k, e->val[k]);
 			}
 			trace_event(s, e->t, "mem 0x%04x: %u byte%s (script)", e->addr, e->n,
 				    e->n == 1 ? "" : "s");
+			continue;
+		}
+		if (e->kind == SIMC_EV_EXT) {
+			sim_i2c_set(s->bus, e->dev, e->x, e->y);
+			trace_event(s, e->t, "%s %d: %d.%03d C, %d.%03d %%RH (script)",
+				    sim_i2c_kind_name(sim_i2c_kind(s->bus, e->dev)), e->dev,
+				    e->x / 1000, abs(e->x % 1000), e->y / 1000, abs(e->y % 1000));
 			continue;
 		}
 		s->gpio.drive[e->pin] = e->level;
@@ -1640,9 +2096,15 @@ static void do_reset(struct sim *s)
 	}
 	s->nresets++;
 	trace_event(s, s->now, "reset (watchdog)");
-	uint8_t mcusr = (uint8_t)(reg(s, SIM_MCUSR) | MCUSR_WDRF);
-	memset(s->data + s->dev.io_base, 0, (size_t)(s->dev.io_end - s->dev.io_base));
-	*regp(s, SIM_MCUSR) = mcusr;
+	if (s->state == ST_BOOT && s->nboots && s->nboots <= SIM_MAX_RESETS) {
+		s->boots[s->nboots - 1].end = s->now;
+		s->boots[s->nboots - 1].cut = 1;
+	}
+	s->mn_from = MN_RESET;
+	s->boot_left = 0;
+	uint8_t mcusr = (uint8_t)(reg(s, SIM_RSTF) | s->dev.wdrf);
+	memset(s->data + s->dev.io_base, 0, (size_t)(s->dev.sram_start - s->dev.io_base));
+	*regp(s, SIM_RSTF) = mcusr;
 	set_sp(s, ramend);
 	s->npstk = 0;   /* the profile's open calls end with the reset */
 	s->waking = 0;
@@ -1661,17 +2123,191 @@ static void do_reset(struct sim *s)
 	}
 }
 
+
+/* ---- the micronucleus 1.06 model (docs/sim.md §12, docs/hw.md) ----------------------- */
+
+/* The bootloader runs (docs/hw.md §3, §8): its startup and
+ * wdt_disable(), which cannot clear WDE while MCUSR.WDRF is set (it never
+ * clears MCUSR); 8 265 000 cycles of USB disconnect (500.9 ms); 0.4 s of
+ * the host's enumeration, whose requests restart its count; the 5 s it
+ * then listens (50 000 polls of at least 100 us); the 10 ms before it
+ * leaves: 5.911 s, which the board's runs on a macOS host bear out
+ * (5.77 .. 6.07 s, docs/hw.md §8). The program does not run meanwhile. */
+#define MN_RUN_NS 5911000000ull
+
+static void mn_exit(struct sim *s);
+static void predecode(struct sim *s, uint32_t from, uint32_t to);
+static void host_init(struct sim *s);
+
+/* Words of the bootloader's own flash: not the image's, so not loaded
+ * (the disassembly and the image's size leave them out). */
+static void mn_put(struct sim *s, uint32_t at, const uint16_t *w, uint32_t n)
+{
+	for (uint32_t k = 0; k < n && at + k < s->flash_words; k++)
+		s->flash[at + k] = w[k];
+	predecode(s, at, at + n);
+}
+
+static void mn_enter(struct sim *s, uint32_t pc)
+{
+	if (pc == s->mn_usb) {
+		fail(s, "PCINT0 went to micronucleus's USB handler: the two bytes at RAMEND hold its magic "
+		     "word B0 07 (docs/hw.md §3)");
+		return;
+	}
+	if (s->nboots < SIM_MAX_RESETS) {
+		struct boot_rec *r = &s->boots[s->nboots];
+		r->t = s->now;
+		r->end = 0;
+		r->from = s->mn_from;
+		r->cut = 0;
+	}
+	s->nboots++;
+	trace_event(s, s->now, "micronucleus (modelled) after %s",
+		    s->mn_from == MN_POWER_ON ? "power-on" : s->mn_from == MN_RESET ? "a watchdog reset"
+		    : "a jump to 0");
+	s->mn_from = MN_JUMP;
+	*regp(s, SIM_WDT) = 0;   /* wdt_disable(): WDE stays while WDRF is set */
+	s->data[SREG_ADDR] = 0;
+	s->state = ST_BOOT;
+	s->boot_left = s->dev.clock_hz / 1000000000u * MN_RUN_NS +
+		       (s->dev.clock_hz % 1000000000u) * MN_RUN_NS / 1000000000u;
+	s->t_end = s->now;
+	s->npstk = 0;
+}
+
+/* What leaveBootloader() leaves (docs/hw.md §3, from the v1.06 release
+ * binary): GIMSK and PCMSK 0, the magic word at RAMEND and RAMEND - 1
+ * cleared, SP at 0x0258 below main's frame and the magic word, Z on the
+ * calibration byte at B - 6, interrupts off; then the jump to the
+ * program's reset vector below the bootloader. Registers and RAM the
+ * bootloader used hold its values; the model writes 0xa5 there. */
+static void mn_exit(struct sim *s)
+{
+	uint32_t b = 2 * s->mn_boot, ramend = s->ramend;
+	for (int r = 0; r < 32; r++)
+		s->data[r] = 0xa5;
+	s->data[1] = 0;
+	s->data[30] = (uint8_t)(b - 6);
+	s->data[31] = (uint8_t)((b - 6) >> 8);
+	for (uint32_t a = s->dev.sram_start; a < s->dev.sram_start + 0x3c && a <= ramend; a++)
+		s->data[a] = 0xa5;   /* its .data and .bss */
+	s->data[ramend] = s->data[ramend - 1] = 0;
+	s->data[ramend - 2] = 0x01;   /* main's return address, 0x1802 / 2 */
+	s->data[ramend - 3] = 0x0c;
+	s->data[ramend - 4] = s->data[ramend - 5] = s->data[ramend - 6] = 0xa5;   /* r17, r28, r29 */
+	set_sp(s, ramend - 7);
+	/* GIMSK and PCMSK, as it calls them: the enable of its PCINT0 and
+	 * its mask (docs/hw.md §3). */
+	for (unsigned k = 0; k < s->dev.nirqs; k++)
+		if (s->dev.irqs[k].src == SIM_PCINT || s->dev.irqs[k].src == SIM_INT0) {
+			s->data[s->dev.irqs[k].en] = 0;
+			if (s->dev.irqs[k].pcmsk)
+				s->data[s->dev.irqs[k].pcmsk] = 0;
+		}
+	s->data[SREG_ADDR] = 1u << FZ;
+	s->state = ST_RUN;
+	s->cycles += 2;   /* its rjmp to B - 4 */
+	advance(s, 2);
+	s->pc = s->mn_boot - 2;
+	if (s->nboots && s->nboots <= SIM_MAX_RESETS)
+		s->boots[s->nboots - 1].end = s->now;
+	trace_event(s, s->now, "micronucleus leaves (modelled): rjmp 0x%04" PRIx32, b - 4);
+}
+
+int sim_set_micronucleus(struct sim *s, uint32_t boot)
+{
+	uint32_t B = boot / 2;
+	if (s->dev.vector_words != 1) {
+		error_plain("the micronucleus 1.x model is for parts with one-word vectors, and the %s's "
+			    "are two", s->dev.name);
+		return -1;
+	}
+	if (boot % 64 || boot < 64 || boot >= s->dev.flash_size) {
+		error_plain("micronucleus at 0x%04" PRIx32 " is not a page of the flash", boot);
+		return -1;
+	}
+	if (s->image_bytes > boot - 6) {
+		error_plain("the image is %" PRIu32 " bytes, and micronucleus at 0x%04" PRIx32 " keeps the 6 "
+			    "below it", s->image_bytes, boot);
+		return -1;
+	}
+	uint16_t w0 = s->flash[0], w2 = s->flash[2];
+	if ((w0 & 0xF000) != 0xC000 || (w2 & 0xF000) != 0xC000) {
+		error_plain("the image's word %d is 0x%04x, not the rjmp micronucleus moves below itself "
+			    "(docs/hw.md §2)", (w0 & 0xF000) != 0xC000 ? 0 : 2,
+			    (w0 & 0xF000) != 0xC000 ? w0 : w2);
+		return -1;
+	}
+	/* What writeWordToPageBuffer() makes of words 0 and 2, and the
+	 * table it writes below itself. */
+	uint16_t fw[64];
+	uint16_t up = (uint16_t)((s->dev.flash_size - boot) / 2);
+	uint16_t to_b = (uint16_t)(0xC000 + B - 1);
+	s->flash[0] = s->flash[2] = to_b;
+	predecode(s, 0, 3);
+	fw[0] = (uint16_t)(w0 + up + 2);
+	fw[1] = (uint16_t)(w2 + up + 1 + 2);
+	mn_put(s, B - 2, fw, 2);
+	/* The bootloader: its entry (the model takes over there), its PCINT0
+	 * vector, and the forwarder of its USB handler, as the release
+	 * binary has them (0x185e). */
+	uint32_t F = B + 0x6f, n = 0;
+	uint16_t lo = (uint16_t)s->ramend, lo1 = (uint16_t)(s->ramend - 1);
+	fw[n++] = 0x93CF;                 /* push r28 */
+	fw[n++] = 0xB7CF;                 /* in r28, SREG */
+	fw[n++] = 0x93CF;                 /* push r28 */
+	fw[n++] = 0x91C0, fw[n++] = lo;   /* lds r28, RAMEND */
+	fw[n++] = 0x3BC0;                 /* cpi r28, 0xb0 */
+	fw[n++] = 0xF421;                 /* brne .+8 */
+	fw[n++] = 0x91C0, fw[n++] = lo1;  /* lds r28, RAMEND - 1 */
+	fw[n++] = 0x30C7;                 /* cpi r28, 0x07 */
+	fw[n++] = 0xF021;                 /* breq .+8: its USB code */
+	fw[n++] = 0x91CF;                 /* pop r28 */
+	fw[n++] = 0xBFCF;                 /* out SREG, r28 */
+	fw[n++] = 0x91CF;                 /* pop r28 */
+	fw[n] = (uint16_t)(0xC000 | (((B - 1) - (F + n + 1)) & 0xFFF));   /* rjmp B - 2 */
+	n++;
+	fw[n++] = 0x27CC;                 /* eor r28, r28: its USB code (not modelled) */
+	mn_put(s, F, fw, n);
+	s->mn_usb = F + n - 1;
+	uint16_t entry = 0xCFFF, vec = (uint16_t)(0xC000 | ((F - (B + 3)) & 0xFFF));
+	mn_put(s, B, &entry, 1);
+	mn_put(s, B + 2, &vec, 1);
+	s->mn_boot = B;
+	/* A low-speed USB device pulls D- (PB3, USB_CFG_DMINUS_BIT) up
+	 * through 1.5 kOhm; on the board it is a resistor to 5 V. */
+	for (unsigned k = 0; k < s->dev.nports; k++)
+		if (s->dev.ports[k].letter == 'B')
+			s->ext_pullup = 1u << (8 * k + 3);
+	pins_update(s, s->now);
+	return 0;
+}
+
 /* Asleep or in reset: time runs to the next thing that can happen. */
 static void wait_step(struct sim *s)
 {
-	uint64_t next = s->until;
-	if (s->nextev < s->nev && s->ev[s->nextev].t < next)
-		next = s->ev[s->nextev].t;
+	uint64_t next = s->sc.until;
+	if (s->sc.nextev < s->sc.nev && s->sc.ev[s->sc.nextev].t < next)
+		next = s->sc.ev[s->sc.nextev].t;
+	if (usart_next(s) < next)
+		next = usart_next(s);
 	if (s->state == ST_RESET) {
 		if (s->now + s->reset_left < next)
 			next = s->now + s->reset_left;
+	} else if (s->state == ST_BOOT) {
+		if (s->now + s->boot_left < next)
+			next = s->now + s->boot_left;
+		if (wdt_runs(s)) {
+			uint64_t w = wdt_period(s) - s->wdt.count;
+			if (s->now + w < next)
+				next = s->now + w;
+		}
 	} else {
-		uint64_t t = clkio_runs(s) ? t0_next(s) : 0;
+		uint64_t t = clkio_runs(s) ? t0_wait(s) : 0;
+		if (t && s->now + t < next)
+			next = s->now + t;
+		t = clkio_runs(s) ? t1_wait(s) : 0;
 		if (t && s->now + t < next)
 			next = s->now + t;
 		if (wdt_runs(s)) {
@@ -1692,6 +2328,12 @@ static void wait_step(struct sim *s)
 			record(s, s->now, SIG_SLEEP, 0);
 			trace_event(s, s->now, "out of reset");
 		}
+	} else if (s->state == ST_BOOT) {
+		s->in_boot += d;
+		s->boot_left -= d < s->boot_left ? d : s->boot_left;
+		advance(s, d);
+		if (!s->boot_left && !s->reset_pending)
+			mn_exit(s);
 	} else {
 		s->asleep += d;
 		advance(s, d);
@@ -1702,7 +2344,7 @@ static const char *const sleep_names[3] = {"idle", "ADC noise reduction", "power
 
 static void wake(struct sim *s, int v)
 {
-	trace_event(s, s->now, "wake from %s (%s)", sleep_names[s->sleep_mode], sim_vec_names[v]);
+	trace_event(s, s->now, "wake from %s (%s)", sleep_names[s->sleep_mode], s->dev.irqs[v].name);
 	uint32_t start = s->sleep_mode == SM_PDOWN ? s->dev.wake_cycles : 0;
 	s->asleep += start;
 	advance(s, start);
@@ -1876,19 +2518,30 @@ static void trace_insn(struct sim *s, const struct avr_insn *i, uint32_t pc, uin
 		eff[0] ? eff + 1 : "");
 }
 
+/* What an avr5 core has beyond avr25 (§3): jmp, call and the multiplier. */
+static int avr5_has(const struct sim *s, int op)
+{
+	return s->dev.avr5 && (op == AVR_JMP || op == AVR_CALL || op == AVR_MUL || op == AVR_MULS ||
+			       op == AVR_MULSU || op == AVR_FMUL || op == AVR_FMULS || op == AVR_FMULSU);
+}
+
 static void exec(struct sim *s)
 {
 	uint32_t pc = s->pc;
 	const struct avr_insn *i = &s->dec[pc];
 	uint8_t *r = s->data;
 	s->ipc = pc;
+	if (s->mn_boot && (pc == s->mn_boot || pc == s->mn_usb)) {
+		mn_enter(s, pc);
+		return;
+	}
 	if (i->op == AVR_BREAK) {
 		s->stop = SIM_STOP_BREAK;
 		s->stop_pc = pc;
 		trace_event(s, s->now, "break at 0x%04" PRIx32, 2 * pc);
 		return;
 	}
-	if (ops[i->op].flags & (F_NOT25 | F_NOSIM)) {
+	if ((ops[i->op].flags & F_NOSIM) || ((ops[i->op].flags & F_NOT25) && !avr5_has(s, i->op))) {
 		refuse(s, i);
 		return;
 	}
@@ -2081,6 +2734,29 @@ static void exec(struct sim *s)
 		push_pc(s, next);
 		next = pair(s, 30) & s->pcmask;
 		break;
+	case AVR_JMP:   /* avr5 (§3) */
+		next = k & s->pcmask;
+		break;
+	case AVR_CALL:
+		push_pc(s, next);
+		next = k & s->pcmask;
+		break;
+	case AVR_MUL: case AVR_MULS: case AVR_MULSU: case AVR_FMUL: case AVR_FMULS:
+	case AVR_FMULSU: {
+		int32_t x = r[d], y = r[rr];
+		if (i->op == AVR_MULS || i->op == AVR_FMULS)
+			x = (int8_t)r[d], y = (int8_t)r[rr];
+		else if (i->op == AVR_MULSU || i->op == AVR_FMULSU)
+			x = (int8_t)r[d];
+		uint32_t prod = (uint32_t)(x * y) & 0xFFFF;
+		unsigned c = (prod >> 15) & 1;
+		if (i->op == AVR_FMUL || i->op == AVR_FMULS || i->op == AVR_FMULSU)
+			prod = (prod << 1) & 0xFFFF;
+		r[0] = (uint8_t)prod;
+		r[1] = (uint8_t)(prod >> 8);
+		set_flags(s, (1u << FC) | (1u << FZ), (c << FC) | ((prod == 0) << FZ));
+		break;
+	}
 	case AVR_IJMP:
 		next = pair(s, 30) & s->pcmask;
 		break;
@@ -2097,10 +2773,11 @@ static void exec(struct sim *s)
 			next = (pc + 1 + (uint32_t)(int32_t)i->rel) & s->pcmask;
 		break;
 	case AVR_SLEEP:
-		if (reg(s, SIM_MCUCR) & MCUCR_SE) {
-			unsigned sm = (reg(s, SIM_MCUCR) >> 3) & 3;
-			if (sm == 3)
-				fail(s, "sleep with MCUCR.SM = 3, a reserved sleep mode");
+		if (s->dev.reg[SIM_SLEEP] && (reg(s, SIM_SLEEP) & s->dev.se)) {
+			unsigned sm = (reg(s, SIM_SLEEP) & s->dev.sm_mask) >> s->dev.sm_lsb;
+			if (sm > 2)   /* idle, ADC noise reduction and power-down are modelled */
+				fail(s, "sleep with %s.SM = %u, a sleep mode the simulator does not model",
+				     s->dev.reg_name[SIM_SLEEP], sm);
 			else
 				s->sleep_req = (uint8_t)(1 + sm);
 		}
@@ -2148,7 +2825,7 @@ enum sim_stop sim_step(struct sim *s)
 		do_reset(s);
 		return s->stop;
 	}
-	if (s->state == ST_RESET) {
+	if (s->state == ST_RESET || s->state == ST_BOOT) {
 		wait_step(s);
 	} else if (s->state == ST_SLEEP) {
 		int v = irq_next(s);
@@ -2171,14 +2848,14 @@ enum sim_stop sim_step(struct sim *s)
 
 static void finish(struct sim *s)
 {
-	for (uint32_t u = 0; u < s->nuart; u++)
-		uart_advance(s, &s->uart[u], s->now + 1);
+	usart_line(s, s->now);
+	simc_uart_finish(&s->sc, s->now);
 }
 
 enum sim_stop sim_run(struct sim *s)
 {
 	while (s->stop == SIM_RUNNING) {
-		if (s->now >= s->until) {
+		if (s->now >= s->sc.until) {
 			s->stop = SIM_STOP_UNTIL;
 			break;
 		}
@@ -2193,9 +2870,10 @@ enum sim_stop sim_run(struct sim *s)
 static void power_on(struct sim *s)
 {
 	memset(s->data, 0, s->data_size);
-	*regp(s, SIM_MCUSR) = MCUSR_PORF;
+	*regp(s, SIM_RSTF) = s->dev.porf;
 	set_sp(s, s->ramend);
 	s->pc = s->ipc = 0;
+	s->mn_from = MN_POWER_ON;
 	s->state = ST_RUN;
 	s->min_sp = 0xFFFF;
 	for (int p = 0; p < SIM_MAX_PINS; p++) {
@@ -2211,8 +2889,11 @@ struct sim *sim_new(arena *a, const struct sim_device *dev)
 	s->a = a;
 	s->dev = *dev;
 	assert(dev->flash_size >= 2 && (dev->flash_size & (dev->flash_size - 1)) == 0);
-	assert(dev->npins <= SIM_MAX_PINS && dev->io_end == 0x60 && dev->io_base == 0x20);
+	assert(dev->npins <= SIM_MAX_PINS && dev->io_base == 0x20 && dev->io_end <= dev->sram_start &&
+	       dev->sram_start <= 0x20 + SIM_IO_SPAN && dev->vector_words >= 1 && dev->vector_words <= 2);
 	s->ramend = (uint32_t)dev->sram_start + dev->sram_size - 1;
+	for (s->spmask = 0xFF; s->spmask < s->ramend; s->spmask = s->spmask << 1 | 1)
+		;
 	s->data_size = s->ramend + 1;
 	s->flash_words = dev->flash_size / 2;
 	s->pcmask = s->flash_words - 1;
@@ -2224,23 +2905,24 @@ struct sim *sim_new(arena *a, const struct sim_device *dev)
 		s->flash[w] = 0xFFFF;
 	for (uint32_t w = 0; w < s->flash_words; w++)
 		avr_decode(0xFFFF, 0xFFFF, &s->dec[w]);
-	s->until = dev->clock_hz;  /* 1 s */
-	for (int r = 0; r < SIM_REG__COUNT; r++) {
-		uint16_t addr = dev->reg[r];
-		assert(addr >= 0x20 && addr < 0x60);
-		s->io_owner[addr - 0x20] = reg_owner[r];
-		s->io_name[addr - 0x20] = sim_reg_names[r];
-	}
+	host_init(s);
+	/* Every register the manifest names: its name for the trace, its
+	 * model, and a warning when the program writes one no model owns. */
 	for (uint32_t u = 0; u < dev->nunmodelled; u++) {
 		uint16_t addr = dev->unmodelled_addr[u];
-		if (addr >= 0x20 && addr < 0x60 && !s->io_owner[addr - 0x20]) {
-			/* The general purpose I/O registers are bytes with no function:
-			 * storing is all they do, so they are modelled (docs/sim.md §8). */
-			if (strncmp(s->dev.unmodelled_name[u], "GPIOR", 5) != 0)
-				s->unmodelled_at[addr - 0x20] = (uint8_t)(u + 1);
-			s->io_name[addr - 0x20] = s->dev.unmodelled_name[u];
-		}
+		if (addr < 0x20 || addr >= dev->sram_start)
+			continue;
+		s->io_name[addr - 0x20] = s->dev.unmodelled_name[u];
+		s->io_owner[addr - 0x20] = (uint8_t)owner_of(dev, addr);
+		/* The general purpose I/O registers are bytes with no function:
+		 * storing is all they do, so they are modelled (docs/sim.md §8). */
+		if (!s->io_owner[addr - 0x20] && !plain_of(dev, addr) &&
+		    strncmp(s->dev.unmodelled_name[u], "GPIOR", 5) != 0)
+			s->unmodelled_at[addr - 0x20] = (uint8_t)(u + 1);
 	}
+	for (uint32_t io = 0x20; io < dev->sram_start; io++)   /* a register's second byte */
+		if (!s->io_owner[io - 0x20])
+			s->io_owner[io - 0x20] = (uint8_t)owner_of(dev, (uint16_t)io);
 	s->io_name[SREG_ADDR - 0x20] = "SREG";
 	s->io_name[SPL_ADDR - 0x20] = "SPL";
 	s->io_name[SPH_ADDR - 0x20] = "SPH";
@@ -2265,622 +2947,312 @@ void sim_load_words(struct sim *s, uint32_t at, const uint16_t *w, uint32_t n)
 	predecode(s, at, at + n);
 }
 
-/* ---- text files ------------------------------------------------------------------------ */
-
-struct line {
-	const char *text;         /* the file's text */
-	uint32_t file, pos, end;  /* the line is [pos, end) */
-};
-
-static span sp_of(const struct line *l, uint32_t a, uint32_t b)
-{
-	return (span){l->file, a, b};
-}
-
-/* The next whitespace-separated token of the line, before any '#'
- * (comments) when hash is set; a quoted string is one token. Returns 0 at
- * the end. */
-static int token(struct line *l, int hash, uint32_t *a, uint32_t *b)
-{
-	const char *t = l->text;
-	while (l->pos < l->end && (t[l->pos] == ' ' || t[l->pos] == '\t' || t[l->pos] == '\r'))
-		l->pos++;
-	if (l->pos >= l->end || (hash && t[l->pos] == '#'))
-		return 0;
-	*a = l->pos;
-	if (t[l->pos] == '"') {
-		l->pos++;
-		while (l->pos < l->end && t[l->pos] != '"') {
-			if (t[l->pos] == '\\' && l->pos + 1 < l->end)
-				l->pos++;
-			l->pos++;
-		}
-		if (l->pos < l->end)
-			l->pos++;
-	} else {
-		while (l->pos < l->end && t[l->pos] != ' ' && t[l->pos] != '\t' && t[l->pos] != '\r')
-			l->pos++;
-	}
-	*b = l->pos;
-	return 1;
-}
-
-static int tok_is(const struct line *l, uint32_t a, uint32_t b, const char *w)
-{
-	size_t n = strlen(w);
-	return b - a == n && memcmp(l->text + a, w, n) == 0;
-}
-
-static int parse_num(const char *t, uint32_t a, uint32_t b, uint64_t *out)
-{
-	uint64_t v = 0;
-	int base = 10;
-	if (b - a > 2 && t[a] == '0' && (t[a + 1] == 'x' || t[a + 1] == 'X')) {
-		base = 16;
-		a += 2;
-	}
-	if (a >= b)
-		return -1;
-	for (uint32_t k = a; k < b; k++) {
-		int c = (unsigned char)t[k], dv;
-		if (c >= '0' && c <= '9')
-			dv = c - '0';
-		else if (base == 16 && c >= 'a' && c <= 'f')
-			dv = c - 'a' + 10;
-		else if (base == 16 && c >= 'A' && c <= 'F')
-			dv = c - 'A' + 10;
-		else
-			return -1;
-		if (v > (UINT64_MAX - (uint64_t)dv) / (uint64_t)base)
-			return -1;
-		v = v * (uint64_t)base + (uint64_t)dv;
-	}
-	*out = v;
-	return 0;
-}
-
-/* N[.F]unit -> cycles (§7). */
-static int parse_time(const struct sim *s, const char *t, uint32_t a, uint32_t b, uint64_t *out)
-{
-	static const struct { const char *u; uint64_t ps; } units[] = {
-		{"ns", 1000ull}, {"us", 1000000ull}, {"ms", 1000000000ull}, {"s", 1000000000000ull},
-		{"cycles", 0},
-	};
-	uint32_t p = a;
-	while (p < b && t[p] >= '0' && t[p] <= '9')
-		p++;
-	if (p == a)
-		return -1;
-	uint64_t ip = 0, frac = 0, scale = 1;
-	if (parse_num(t, a, p, &ip) != 0)
-		return -1;
-	if (p < b && t[p] == '.') {
-		uint32_t f = ++p;
-		while (p < b && t[p] >= '0' && t[p] <= '9')
-			p++;
-		if (p == f || p - f > 12 || parse_num(t, f, p, &frac) != 0)
-			return -1;
-		for (uint32_t k = f; k < p; k++)
-			scale *= 10;
-	}
-	for (size_t u = 0; u < sizeof units / sizeof units[0]; u++) {
-		if (b - p != strlen(units[u].u) || memcmp(t + p, units[u].u, b - p) != 0)
-			continue;
-		if (!units[u].ps) {
-			if (scale != 1)
-				return -1;
-			*out = ip;
-			return 0;
-		}
-		/* picoseconds, then cycles */
-		uint64_t ps_hi = ip, ps_frac = muldiv(frac, units[u].ps, scale);
-		if (ps_hi > UINT64_MAX / units[u].ps)
-			return -1;
-		uint64_t ps = ps_hi * units[u].ps + ps_frac;
-		*out = muldiv(ps, s->dev.clock_hz, 1000000000000ull);
-		return 0;
-	}
-	return -1;
-}
-
-int sim_parse_time(const struct sim *s, const char *text, uint64_t *cycles)
-{
-	return parse_time(s, text, 0, (uint32_t)strlen(text), cycles);
-}
-
-/* Iterates over the lines of a source-map file. */
-static int next_line(const struct source_file *f, uint32_t file, uint32_t *pos, struct line *l)
-{
-	if (*pos >= f->len)
-		return 0;
-	uint32_t e = *pos;
-	while (e < f->len && f->text[e] != '\n')
-		e++;
-	*l = (struct line){f->text, file, *pos, e};
-	*pos = e + 1;
-	return 1;
-}
-
 /* ---- Intel HEX (§9) ---------------------------------------------------------------------- */
 
-static int hexval(int c)
+struct hex_load {
+	struct sim *s;
+	uint8_t *img, *seen;
+	uint32_t lo, hi;
+};
+
+static int hex_put(void *ctx, uint32_t at, uint8_t b, span sp)
 {
-	return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10
-	     : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+	struct hex_load *h = ctx;
+	if (at >= h->s->dev.flash_size) {
+		error_at(sp, "data at 0x%04" PRIx32 " is beyond the %" PRIu32 "-byte flash of the %s", at,
+			 h->s->dev.flash_size, h->s->dev.name);
+		return -1;
+	}
+	h->img[at] = b;
+	h->seen[at] = 1;
+	if (at < h->lo)
+		h->lo = at;
+	if (at + 1 > h->hi)
+		h->hi = at + 1;
+	return 0;
 }
 
 int sim_load_hex(struct sim *s, uint32_t file)
 {
-	const struct source_file *f = diag_file(file);
-	int before = diag_error_count(), eof = 0;
-	uint32_t pos = 0, base = 0, lo = UINT32_MAX, hi = 0;
-	struct line l;
-	uint8_t *img = arena_alloc(s->a, s->dev.flash_size);
-	uint8_t *seen = arena_alloc(s->a, s->dev.flash_size);
-	while (!eof && next_line(f, file, &pos, &l)) {
-		uint32_t e = l.end;
-		while (e > l.pos && (l.text[e - 1] == '\r' || l.text[e - 1] == ' '))
-			e--;
-		if (e == l.pos)
-			continue;
-		span sp = sp_of(&l, l.pos, e);
-		if (l.text[l.pos] != ':' || (e - l.pos) % 2 != 1 || e - l.pos < 11) {
-			error_at(sp, "not an Intel HEX record");
-			continue;
-		}
-		uint8_t rec[262];
-		uint32_t n = (e - l.pos - 1) / 2, sum = 0;
-		int bad = n > sizeof rec;
-		for (uint32_t k = 0; k < n && !bad; k++) {
-			int h = hexval(l.text[l.pos + 1 + 2 * k]), g = hexval(l.text[l.pos + 2 + 2 * k]);
-			if (h < 0 || g < 0)
-				bad = 1;
-			else
-				rec[k] = (uint8_t)(h * 16 + g);
-		}
-		if (bad || rec[0] + 5u != n) {
-			error_at(sp, "not an Intel HEX record");
-			continue;
-		}
-		for (uint32_t k = 0; k < n; k++)
-			sum += rec[k];
-		if (sum & 0xFF) {
-			error_at(sp, "bad checksum 0x%02x (the record's bytes must sum to 0)", rec[n - 1]);
-			continue;
-		}
-		uint32_t addr = (uint32_t)(rec[1] << 8 | rec[2]), len = rec[0];
-		switch (rec[3]) {
-		case 0x00:
-			for (uint32_t k = 0; k < len; k++) {
-				uint32_t at = base + addr + k;
-				if (at >= s->dev.flash_size) {
-					error_at(sp, "data at 0x%04" PRIx32 " is beyond the %" PRIu32
-						 "-byte flash of the %s", at, s->dev.flash_size, s->dev.name);
-					break;
-				}
-				img[at] = rec[4 + k];
-				seen[at] = 1;
-				if (at < lo)
-					lo = at;
-				if (at + 1 > hi)
-					hi = at + 1;
-			}
-			break;
-		case 0x01:
-			eof = 1;
-			break;
-		case 0x02:
-			base = (uint32_t)(rec[4] << 8 | rec[5]) << 4;
-			break;
-		case 0x04:
-			base = (uint32_t)(rec[4] << 8 | rec[5]) << 16;
-			break;
-		case 0x03: case 0x05:
-			break;
-		default:
-			error_at(sp, "unknown Intel HEX record type 0x%02x", rec[3]);
-			break;
-		}
-	}
-	if (!eof && diag_error_count() == before)
-		error_at((span){file, f->len, f->len}, "no end-of-file record");
-	if (diag_error_count() != before)
-		return diag_error_count() - before;
+	struct hex_load h = {s, arena_alloc(s->a, s->dev.flash_size), arena_alloc(s->a, s->dev.flash_size),
+			     UINT32_MAX, 0};
+	int errors = simc_read_hex(file, hex_put, &h);
+	if (errors)
+		return errors;
 	for (uint32_t b = 0; b < s->dev.flash_size; b += 2) {
-		if (!seen[b] && !seen[b + 1])
+		if (!h.seen[b] && !h.seen[b + 1])
 			continue;
 		uint16_t w = s->flash[b / 2];
-		if (seen[b])
-			w = (uint16_t)((w & 0xFF00) | img[b]);
-		if (seen[b + 1])
-			w = (uint16_t)((w & 0x00FF) | (img[b + 1] << 8));
+		if (h.seen[b])
+			w = (uint16_t)((w & 0xFF00) | h.img[b]);
+		if (h.seen[b + 1])
+			w = (uint16_t)((w & 0x00FF) | (h.img[b + 1] << 8));
 		s->flash[b / 2] = w;
-		s->loaded[b] = seen[b];
-		s->loaded[b + 1] = seen[b + 1];
+		s->loaded[b] = h.seen[b];
+		s->loaded[b + 1] = h.seen[b + 1];
 	}
-	if (hi > s->image_bytes)
-		s->image_bytes = hi;
-	if (lo != UINT32_MAX)
-		predecode(s, lo / 2, (hi + 1) / 2 + 1);
+	if (h.hi > s->image_bytes)
+		s->image_bytes = h.hi;
+	if (h.lo != UINT32_MAX)
+		predecode(s, h.lo / 2, (h.hi + 1) / 2 + 1);
 	return 0;
 }
 
-/* ---- scripts (§9.1) ---------------------------------------------------------------------- */
+/* ---- scripts (§9.1): what only this simulator's scripts say ----------------------------- */
 
-static int pin_of(const struct sim *s, const struct line *l, uint32_t a, uint32_t b)
+static const char *host_pin_name(void *ctx, int pin)
+{
+	return ((struct sim *)ctx)->dev.pin_names[pin];
+}
+
+static int host_pin_logic(void *ctx, int pin)
+{
+	return ((struct sim *)ctx)->gpio.level[pin] == PIN_HIGH;
+}
+
+static uint8_t host_peek(void *ctx, uint32_t addr)
+{
+	return ((struct sim *)ctx)->data[addr];
+}
+
+static int sim_pin_of(const struct sim *s, const struct simc_line *l, uint32_t a, uint32_t b)
 {
 	for (int p = 0; p < s->dev.npins; p++)
-		if (tok_is(l, a, b, s->dev.pin_names[p]))
+		if (simc_tok_is(l, a, b, s->dev.pin_names[p]))
 			return p;
 	return -1;
 }
 
-static int level_of(const struct line *l, uint32_t a, uint32_t b)
+/* A decimal with an optional sign and up to three decimals ("-10.25")
+ * in thousandths, within [lo, hi] thousandths; 0, or -1. */
+static int parse_milli(const char *t, uint32_t a, uint32_t b, int32_t lo, int32_t hi,
+		       int32_t *out)
 {
-	return tok_is(l, a, b, "low") ? PIN_LOW : tok_is(l, a, b, "high") ? PIN_HIGH
-	     : tok_is(l, a, b, "z") ? PIN_Z : -1;
-}
-
-/* A quoted string with escapes into bytes; returns the length, or -1. */
-static int unquote(struct sim *s, const struct line *l, uint32_t a, uint32_t b, uint8_t **out)
-{
-	const char *t = l->text;
-	if (b - a < 2 || t[a] != '"' || t[b - 1] != '"')
+	int neg = a < b && t[a] == '-';
+	int64_t v = 0;
+	int digits = 0, frac = -1;
+	for (uint32_t k = a + (uint32_t)neg; k < b; k++) {
+		if (t[k] == '.' && frac < 0) {
+			frac = 0;
+			continue;
+		}
+		if (t[k] < '0' || t[k] > '9' || frac == 3 || v > 10000000)
+			return -1;
+		v = v * 10 + (t[k] - '0');
+		digits++;
+		if (frac >= 0)
+			frac++;
+	}
+	if (!digits)
 		return -1;
-	uint8_t *buf = arena_alloc(s->a, b - a);
-	int n = 0;
-	for (uint32_t k = a + 1; k < b - 1; k++) {
-		int c = (unsigned char)t[k];
-		if (c == '\\') {
-			if (++k >= b - 1)
-				return -1;
-			c = t[k];
-			if (c == 'n')
-				c = '\n';
-			else if (c == 'r')
-				c = '\r';
-			else if (c == 't')
-				c = '\t';
-			else if (c == 'x') {
-				if (k + 2 >= b || hexval(t[k + 1]) < 0 || hexval(t[k + 2]) < 0)
-					return -1;
-				c = hexval(t[k + 1]) * 16 + hexval(t[k + 2]);
-				k += 2;
-			} else if (c != '\\' && c != '"') {
-				return -1;
-			}
-		}
-		buf[n++] = (uint8_t)c;
-	}
-	*out = buf;
-	return n;
-}
-
-static struct expect *new_expect(struct sim *s, span sp, int kind)
-{
-	if (s->nex == SIM_MAX_EXPECTS) {
-		error_at(sp, "too many expectations (SIM_MAX_EXPECTS = %d)", SIM_MAX_EXPECTS);
-		return NULL;
-	}
-	if (!s->ex)
-		s->ex = arena_alloc(s->a, SIM_MAX_EXPECTS * sizeof *s->ex);
-	struct expect *x = &s->ex[s->nex++];
-	memset(x, 0, sizeof *x);
-	x->sp = sp;
-	x->kind = (uint8_t)kind;
-	return x;
-}
-
-/* Parses the rest of an `expect` line. Returns 0 or -1 (error reported). */
-static int parse_expect(struct sim *s, struct line *l, span stmt)
-{
-	uint32_t a, b;
-	uint64_t v;
-	const char *t = l->text;
-	if (!token(l, 1, &a, &b)) {
-		error_at(stmt, "expect what? (a pin, uart, mem, cycles, stop or resets)");
+	for (int f = frac < 0 ? 0 : frac; f < 3; f++)
+		v *= 10;
+	if (neg)
+		v = -v;
+	if (v < lo || v > hi)
 		return -1;
-	}
-	struct expect *x;
-	int p = pin_of(s, l, a, b);
-	if (p >= 0) {
-		uint32_t pa = a, pb = b;
-		if (!token(l, 1, &a, &b)) {
-			error_at(sp_of(l, pa, pb), "expect %.*s: toggles, high, low or z", (int)(pb - pa),
-				 t + pa);
-			return -1;
-		}
-		if (tok_is(l, a, b, "toggles")) {
-			uint32_t c, e;
-			if (!token(l, 1, &c, &e)) {
-				error_at(sp_of(l, a, b), "toggles: a count or 'at' and times");
-				return -1;
-			}
-			if (tok_is(l, c, e, "at")) {
-				if (!(x = new_expect(s, stmt, X_TOGGLES_AT)))
-					return -1;
-				x->pin = (uint8_t)p;
-				x->times = arena_alloc(s->a, (l->end - l->pos + 1) * sizeof *x->times);
-				while (token(l, 1, &c, &e)) {
-					if (parse_time(s, t, c, e, &x->times[x->ntimes]) != 0) {
-						error_at(sp_of(l, c, e), "not a time: '%.*s'", (int)(e - c), t + c);
-						return -1;
-					}
-					x->ntimes++;
-				}
-				if (!x->ntimes) {
-					error_at(sp_of(l, a, b), "toggles at: at least one time");
-					return -1;
-				}
-				return 0;
-			}
-			if (parse_num(t, c, e, &v) != 0) {
-				error_at(sp_of(l, c, e), "not a count: '%.*s'", (int)(e - c), t + c);
-				return -1;
-			}
-			if (!(x = new_expect(s, stmt, X_TOGGLES)))
-				return -1;
-			x->pin = (uint8_t)p;
-			x->n = v;
-		} else {
-			int lv = level_of(l, a, b);
-			uint32_t c, e;
-			if (lv < 0) {
-				error_at(sp_of(l, a, b), "expect a pin to toggle or to be high, low or z");
-				return -1;
-			}
-			if (!token(l, 1, &c, &e) || !tok_is(l, c, e, "at") || !token(l, 1, &c, &e) ||
-			    parse_time(s, t, c, e, &v) != 0) {
-				error_at(stmt, "expect %.*s %.*s at TIME", (int)(pb - pa), t + pa,
-					 (int)(b - a), t + a);
-				return -1;
-			}
-			if (!(x = new_expect(s, stmt, X_LEVEL)))
-				return -1;
-			x->pin = (uint8_t)p;
-			x->level = (uint8_t)lv;
-			x->n = v;
-		}
-	} else if (tok_is(l, a, b, "uart")) {
-		uint32_t c, e;
-		if (!token(l, 1, &c, &e) || (p = pin_of(s, l, c, e)) < 0) {
-			error_at(stmt, "expect uart PIN \"TEXT\"");
-			return -1;
-		}
-		uint32_t u = 0;
-		while (u < s->nuart && s->uart[u].pin != p)
-			u++;
-		if (u == s->nuart) {
-			error_at(sp_of(l, c, e), "no uart is declared on %.*s", (int)(e - c), t + c);
-			return -1;
-		}
-		uint8_t *bytes;
-		int n;
-		if (!token(l, 1, &c, &e) || (n = unquote(s, l, c, e, &bytes)) < 0) {
-			error_at(stmt, "expect uart PIN \"TEXT\": a quoted string (escapes \\n \\r \\t "
-				 "\\\\ \\\" \\xNN)");
-			return -1;
-		}
-		if (!(x = new_expect(s, stmt, X_UART)))
-			return -1;
-		x->pin = (uint8_t)p;
-		x->bytes = bytes;
-		x->nbytes = (uint32_t)n;
-	} else if (tok_is(l, a, b, "mem")) {
-		uint32_t c, e;
-		if (!token(l, 1, &c, &e) || parse_num(t, c, e, &v) != 0 || v > s->ramend) {
-			error_at(stmt, "expect mem ADDR VALUE...: ADDR a data address up to 0x%04" PRIx32,
-				 s->ramend);
-			return -1;
-		}
-		if (!(x = new_expect(s, stmt, X_MEM)))
-			return -1;
-		x->addr = (uint16_t)v;
-		x->bytes = arena_alloc(s->a, l->end - l->pos + 1);
-		while (token(l, 1, &c, &e)) {
-			if (parse_num(t, c, e, &v) != 0 || v > 255 || x->addr + x->nbytes > s->ramend) {
-				error_at(sp_of(l, c, e), "not a byte at a data address: '%.*s'",
-					 (int)(e - c), t + c);
-				return -1;
-			}
-			x->bytes[x->nbytes++] = (uint8_t)v;
-		}
-		if (!x->nbytes) {
-			error_at(stmt, "expect mem ADDR VALUE...: at least one value");
-			return -1;
-		}
-	} else if (tok_is(l, a, b, "cycles") || tok_is(l, a, b, "resets")) {
-		int cyc = tok_is(l, a, b, "cycles");
-		uint32_t c, e;
-		if (!token(l, 1, &c, &e) || parse_num(t, c, e, &v) != 0) {
-			error_at(stmt, "expect %s N", cyc ? "cycles" : "resets");
-			return -1;
-		}
-		if (!(x = new_expect(s, stmt, cyc ? X_CYCLES : X_RESETS)))
-			return -1;
-		x->n = v;
-	} else if (tok_is(l, a, b, "stop")) {
-		static const char *const why[] = {"until", "break", "error", "sleep"};
-		uint32_t c, e;
-		int w = -1;
-		if (token(l, 1, &c, &e))
-			for (int k = 0; k < 4; k++)
-				if (tok_is(l, c, e, why[k]))
-					w = k;
-		if (w < 0) {
-			error_at(stmt, "expect stop break, until, sleep or error");
-			return -1;
-		}
-		if (!(x = new_expect(s, stmt, X_STOP)))
-			return -1;
-		x->n = (uint64_t)w;
-	} else {
-		error_at(sp_of(l, a, b), "expect what? '%.*s' is not a pin, uart, mem, cycles, stop or "
-			 "resets", (int)(b - a), t + a);
-		return -1;
-	}
-	if (token(l, 1, &a, &b)) {
-		error_at(sp_of(l, a, b), "unexpected '%.*s' at the end of the expectation",
-			 (int)(b - a), t + a);
-		return -1;
-	}
+	*out = (int32_t)v;
 	return 0;
 }
 
-static int ev_cmp(const void *pa, const void *pb)
+/* The kind of sensor a statement's word names (sht40, aht20), or -1. */
+static int sensor_kind(const struct simc_line *l, uint32_t a, uint32_t b)
 {
-	const struct ev *a = pa, *b = pb;
-	if (a->t != b->t)
-		return a->t < b->t ? -1 : 1;
-	return a->order < b->order ? -1 : a->order > b->order;
+	for (int k = 0; k < SIM_I2C__KINDS; k++)
+		if (simc_tok_is(l, a, b, sim_i2c_kind_name(k)))
+			return k;
+	return -1;
+}
+
+/* A sensor's address, the device at it in *dev (or -1); 0, or -1. */
+static int sensor_addr(const struct sim *s, const struct simc_line *l, uint32_t a, uint32_t b,
+		      uint8_t *addr, int *dev)
+{
+	uint64_t v;
+	if (simc_parse_num(l->text, a, b, &v) != 0 || v > 0x7F)
+		return -1;
+	*addr = (uint8_t)v;
+	*dev = s->bus ? sim_i2c_find(s->bus, (uint8_t)v) : -1;
+	return 0;
+}
+
+/* T RH of a sensor statement: degrees Celsius from -45 to 130 and percent
+ * from -6 to 119, the SHT40's range (an AHT20 holds them to its own); 0,
+ * or -1. */
+static int sensor_values(struct simc_line *l, int32_t *t_mc, int32_t *rh_m)
+{
+	uint32_t a, b;
+	return simc_token(l, 1, &a, &b) && parse_milli(l->text, a, b, -45000, 130000, t_mc) == 0 &&
+	       simc_token(l, 1, &a, &b) && parse_milli(l->text, a, b, -6000, 119000, rh_m) == 0 ? 0 : -1;
+}
+
+/* i2c SDA SCL; sht40|aht20 ADDR [T RH]. */
+static int host_statement(void *ctx, struct simc_script *sc, struct simc_line *l, uint32_t a,
+			  uint32_t b, span stmt)
+{
+	struct sim *s = ctx;
+	uint32_t c, e;
+	if (simc_tok_is(l, a, b, "i2c")) {
+		int ps = -1, pc = -1;
+		if (!simc_token(l, 1, &c, &e) || (ps = sim_pin_of(s, l, c, e)) < 0 ||
+		    !simc_token(l, 1, &c, &e) || (pc = sim_pin_of(s, l, c, e)) < 0 || ps == pc) {
+			error_at(stmt, "i2c SDA SCL (two pins of the %s)", s->dev.name);
+			return -1;
+		}
+		if (s->bus) {
+			error_at(stmt, "an i2c bus is already declared (the simulator models one)");
+			return -1;
+		}
+		s->bus = sim_i2c_new(s->a, s->dev.clock_hz);
+		s->bus_sda = (uint8_t)ps;
+		s->bus_scl = (uint8_t)pc;
+		pins_update(s, s->now);
+		return 1;
+	}
+	int kind = sensor_kind(l, a, b);
+	if (kind < 0)
+		return 0;
+	const char *name = sim_i2c_kind_name(kind);
+	uint8_t addr;
+	int dev;
+	int32_t tv = 25000, rv = 50000;
+	if (!simc_token(l, 1, &c, &e) || sensor_addr(s, l, c, e, &addr, &dev) != 0) {
+		error_at(stmt, "%s ADDR [T RH] (a 7-bit address; T degrees C, RH %%)", name);
+		return -1;
+	}
+	struct simc_line rest = *l;
+	if (simc_token(&rest, 1, &c, &e) && sensor_values(l, &tv, &rv) != 0) {
+		error_at(stmt, "%s ADDR [T RH] (T from -45 to 130 degrees C, RH from -6 to "
+			 "119 %%, up to three decimals)", name);
+		return -1;
+	}
+	if (!s->bus) {
+		error_at(stmt, "%s needs the bus it is on: an 'i2c SDA SCL' statement before "
+			 "it", name);
+		return -1;
+	}
+	if (sim_i2c_add(s->bus, kind, addr, tv, rv) < 0) {
+		error_at(stmt, dev >= 0 ? "a device is already attached at 0x%02x"
+			 : "too many devices on the bus at 0x%02x (SIM_I2C_MAX_DEVICES = 8)", addr);
+		return -1;
+	}
+	(void)sc;
+	return 1;
+}
+
+/* at TIME: sht40|aht20 ADDR T RH: what it measures from then on. */
+static int host_at(void *ctx, struct simc_script *sc, struct simc_line *l, uint32_t a, uint32_t b,
+		   span stmt, struct simc_ev *m)
+{
+	struct sim *s = ctx;
+	int kind = sensor_kind(l, a, b);
+	if (kind < 0)
+		return 0;
+	const char *name = sim_i2c_kind_name(kind);
+	uint8_t addr;
+	int dev;
+	uint32_t c, e;
+	if (!simc_token(l, 1, &c, &e) || sensor_addr(s, l, c, e, &addr, &dev) != 0 ||
+	    sensor_values(l, &m->x, &m->y) != 0) {
+		error_at(stmt, "at TIME: %s ADDR T RH (T from -45 to 130 degrees C, RH "
+			 "from -6 to 119 %%, up to three decimals)", name);
+		return -1;
+	}
+	if (dev < 0 || sim_i2c_kind(s->bus, dev) != kind) {
+		error_at(stmt, "no %s is attached at 0x%02x (an %s statement before "
+			 "this one attaches it)", name, addr, name);
+		return -1;
+	}
+	m->dev = (uint8_t)dev;
+	if (simc_token(l, 1, &c, &e)) {
+		error_at(simc_span(l, c, e), "unexpected '%.*s' at the end of the statement",
+			 (int)(e - c), l->text + c);
+		return -1;
+	}
+	(void)sc;
+	return 1;
+}
+
+/* expect sht40|aht20 ADDR reads N. */
+static int host_expect(void *ctx, struct simc_script *sc, struct simc_line *l, uint32_t a,
+		       uint32_t b, span stmt)
+{
+	struct sim *s = ctx;
+	int kind = sensor_kind(l, a, b);
+	if (kind < 0)
+		return 0;
+	const char *name = sim_i2c_kind_name(kind);
+	uint32_t c, e;
+	uint8_t addr;
+	int dev;
+	uint64_t v;
+	if (!simc_token(l, 1, &c, &e) || sensor_addr(s, l, c, e, &addr, &dev) != 0 ||
+	    !simc_token(l, 1, &c, &e) || !simc_tok_is(l, c, e, "reads") || !simc_token(l, 1, &c, &e) ||
+	    simc_parse_num(l->text, c, e, &v) != 0) {
+		error_at(stmt, "expect %s ADDR reads N", name);
+		return -1;
+	}
+	if (dev < 0 || sim_i2c_kind(s->bus, dev) != kind) {
+		error_at(stmt, "no %s is attached at 0x%02x", name, addr);
+		return -1;
+	}
+	struct simc_expect *x = simc_new_expect(sc, stmt, SIMC_X_EXT);
+	if (!x)
+		return -1;
+	x->addr = (uint32_t)dev;
+	x->n = v;
+	return 1;
+}
+
+static void host_check(void *ctx, const struct simc_expect *x)
+{
+	struct sim *s = ctx;
+	if (sim_i2c_reads(s->bus, (int)x->addr) != x->n)
+		error_at(x->sp, "expectation failed: %" PRIu32 " measurements read out",
+			 sim_i2c_reads(s->bus, (int)x->addr));
+}
+
+static void host_init(struct sim *s)
+{
+	struct simc_host *h = &s->host;
+	h->ctx = s;
+	h->name = s->dev.name;
+	h->clock_hz = s->dev.clock_hz;
+	h->npins = s->dev.npins;
+	h->pin_name = host_pin_name;
+	h->pin_logic = host_pin_logic;
+	h->mem_top = s->ramend;
+	h->peek = host_peek;
+	h->statements = "until, at, uart, i2c, sht40, aht20, print, expect";
+	h->expects = "a pin, uart, mem, cycles, stop, resets, sht40 or aht20";
+	h->statement = host_statement;
+	h->at_ext = host_at;
+	h->expect_ext = host_expect;
+	h->check_ext = host_check;
+	simc_script_init(&s->sc, s->a, h);
+	s->sc.until = s->dev.clock_hz;  /* 1 s */
 }
 
 int sim_load_script(struct sim *s, uint32_t file)
 {
-	const struct source_file *f = diag_file(file);
-	int before = diag_error_count();
-	uint32_t pos = 0;
-	struct line l;
-	if (!s->ev)
-		s->ev = arena_alloc(s->a, SIM_MAX_EVENTS * sizeof *s->ev);
-	while (next_line(f, file, &pos, &l)) {
-		uint32_t a, b, c, e;
-		uint64_t v;
-		const char *t = l.text;
-		if (!token(&l, 1, &a, &b))
-			continue;
-		struct line rest = l;
-		uint32_t lend = b;
-		while (token(&rest, 1, &c, &e))
-			lend = e;
-		span stmt = sp_of(&l, a, lend);  /* the statement without its comment */
-		if (tok_is(&l, a, b, "until")) {
-			if (!token(&l, 1, &c, &e) || parse_time(s, t, c, e, &v) != 0) {
-				error_at(stmt, "until TIME (a number and ns, us, ms, s or cycles)");
-				continue;
-			}
-			if (!s->until_set)
-				s->until = v;
-		} else if (tok_is(&l, a, b, "at")) {
-			if (!token(&l, 1, &c, &e) || e - c < 2 || t[e - 1] != ':' ||
-			    parse_time(s, t, c, e - 1, &v) != 0) {
-				error_at(stmt, "at TIME: PIN high|low|z (the time ends with ':')");
-				continue;
-			}
-			int p, lv;
-			rest = l;
-			if (token(&rest, 1, &c, &e) && tok_is(&rest, c, e, "mem")) {
-				/* at TIME: mem ADDR VALUE...: bytes into data memory */
-				struct ev m = {v, s->nev, 0, 0, stmt, 1, 0, 0, {0}};
-				l = rest;
-				uint64_t ad, x;
-				if (!token(&l, 1, &c, &e) || parse_num(t, c, e, &ad) != 0 || ad > s->ramend) {
-					error_at(stmt, "at TIME: mem ADDR VALUE... (ADDR up to RAMEND 0x%04x)",
-						 (unsigned)s->ramend);
-					continue;
-				}
-				int bad = 0;
-				while (token(&l, 1, &c, &e)) {
-					if (parse_num(t, c, e, &x) != 0 || x > 255 || m.n == 16 ||
-					    ad + m.n > s->ramend) {
-						bad = 1;
-						break;
-					}
-					m.val[m.n++] = (uint8_t)x;
-				}
-				if (bad || !m.n) {
-					error_at(stmt, "at TIME: mem ADDR VALUE... (1 to 16 bytes, each up to "
-						 "255, within the data space)");
-					continue;
-				}
-				m.addr = (uint16_t)ad;
-				if (s->nev == SIM_MAX_EVENTS) {
-					error_at(stmt, "too many 'at' statements (SIM_MAX_EVENTS = %d)",
-						 SIM_MAX_EVENTS);
-					continue;
-				}
-				s->ev[s->nev++] = m;
-				continue;
-			}
-			if (!token(&l, 1, &c, &e) || (p = pin_of(s, &l, c, e)) < 0) {
-				error_at(stmt, "at TIME: PIN high|low|z, with PIN a pin of the %s",
-					 s->dev.name);
-				continue;
-			}
-			if (!token(&l, 1, &c, &e) || (lv = level_of(&l, c, e)) < 0) {
-				error_at(stmt, "at TIME: PIN high|low|z");
-				continue;
-			}
-			if (s->nev == SIM_MAX_EVENTS) {
-				error_at(stmt, "too many 'at' statements (SIM_MAX_EVENTS = %d)",
-					 SIM_MAX_EVENTS);
-				continue;
-			}
-			s->ev[s->nev] = (struct ev){v, s->nev, (uint8_t)p, (uint8_t)lv, stmt, 0, 0, 0, {0}};
-			s->nev++;
-		} else if (tok_is(&l, a, b, "uart")) {
-			int p;
-			if (!token(&l, 1, &c, &e) || (p = pin_of(s, &l, c, e)) < 0 ||
-			    !token(&l, 1, &c, &e) || parse_num(t, c, e, &v) != 0 || v == 0 ||
-			    v > s->dev.clock_hz) {
-				error_at(stmt, "uart PIN BAUD (a baud rate up to the clock)");
-				continue;
-			}
-			if (s->nuart == SIM_MAX_UARTS) {
-				error_at(stmt, "too many uart decoders (SIM_MAX_UARTS = %d)", SIM_MAX_UARTS);
-				continue;
-			}
-			int dup = 0;
-			for (uint32_t u = 0; u < s->nuart; u++)
-				dup |= s->uart[u].pin == p;
-			if (dup) {
-				error_at(stmt, "a uart is already declared on %s", s->dev.pin_names[p]);
-				continue;
-			}
-			struct uart *u = &s->uart[s->nuart++];
-			memset(u, 0, sizeof *u);
-			u->pin = (uint8_t)p;
-			u->baud = (uint32_t)v;
-			u->level = s->gpio.level[p] == PIN_HIGH;
-			u->bytes = arena_alloc(s->a, SIM_MAX_UART_BYTES);
-		} else if (tok_is(&l, a, b, "print")) {
-			uint64_t n = 1;
-			if (!token(&l, 1, &c, &e) || !tok_is(&l, c, e, "mem") || !token(&l, 1, &c, &e) ||
-			    parse_num(t, c, e, &v) != 0 || v > s->ramend ||
-			    (token(&l, 1, &c, &e) && (parse_num(t, c, e, &n) != 0 || n == 0 ||
-						      v + n > s->ramend + 1 || n > 256))) {
-				error_at(stmt, "print mem ADDR [COUNT] (data addresses up to 0x%04" PRIx32
-					 ", at most 256 bytes)", s->ramend);
-				continue;
-			}
-			if (s->nprint == SIM_MAX_PRINTS) {
-				error_at(stmt, "too many print statements (SIM_MAX_PRINTS = %d)",
-					 SIM_MAX_PRINTS);
-				continue;
-			}
-			s->print[s->nprint].addr = (uint16_t)v;
-			s->print[s->nprint].count = (uint16_t)n;
-			s->nprint++;
-		} else if (tok_is(&l, a, b, "expect")) {
-			if (parse_expect(s, &l, stmt) != 0)
-				continue;
-		} else {
-			error_at(sp_of(&l, a, b), "unknown statement '%.*s' (until, at, uart, print, "
-				 "expect)", (int)(b - a), t + a);
-			continue;
-		}
-		if (token(&l, 1, &c, &e))
-			error_at(sp_of(&l, c, e), "unexpected '%.*s' at the end of the statement",
-				 (int)(e - c), t + c);
-	}
-	qsort(s->ev, s->nev, sizeof *s->ev, ev_cmp);
-	return diag_error_count() - before;
+	return simc_load_script(&s->sc, file);
+}
+
+int sim_parse_time(const struct sim *s, const char *text, uint64_t *cycles)
+{
+	return simc_parse_time(s->dev.clock_hz, text, 0, (uint32_t)strlen(text), cycles);
 }
 
 void sim_set_until(struct sim *s, uint64_t cycles)
 {
-	s->until = cycles;
-	s->until_set = 1;
+	s->sc.until = cycles;
+	s->sc.until_set = 1;
+}
+
+void sim_set_vcd(struct sim *s)
+{
+	s->sleep_sig = 1;
+	s->sc.tl.keep = 1;
 }
 
 void sim_set_trace(struct sim *s, FILE *out)
@@ -2894,156 +3266,15 @@ void sim_set_trace(struct sim *s, FILE *out)
 
 int sim_load_regions(struct sim *s, uint32_t file)
 {
-	const struct source_file *f = diag_file(file);
-	int before = diag_error_count(), version = 0;
-	uint32_t pos = 0;
-	struct line l;
-	if (!s->regions)
-		s->regions = arena_alloc(s->a, SIM_MAX_REGIONS * sizeof *s->regions);
-	while (next_line(f, file, &pos, &l)) {
-		uint32_t a, b, c, e;
-		uint64_t v[4];
-		const char *t = l.text;
-		if (!token(&l, 1, &a, &b))
-			continue;
-		uint32_t lend = l.end;
-		while (lend > a && (t[lend - 1] == '\r' || t[lend - 1] == ' '))
-			lend--;
-		span stmt = sp_of(&l, a, lend);
-		if (tok_is(&l, a, b, "version")) {
-			uint64_t n;
-			if (version || !token(&l, 1, &c, &e) || parse_num(t, c, e, &n) != 0 || n != 1 ||
-			    token(&l, 1, &c, &e)) {
-				error_at(stmt, "a regions file starts with 'version 1', once");
-				return diag_error_count() - before;
-			}
-			version = 1;
-			continue;
-		}
-		if (!version) {
-			error_at(stmt, "a regions file starts with 'version 1'");
-			return diag_error_count() - before;
-		}
-		int tail = tok_is(&l, a, b, "tail");
-		if (!tail && !tok_is(&l, a, b, "region")) {
-			error_at(sp_of(&l, a, b), "unknown statement '%.*s' (version, region, tail)",
-				 (int)(b - a), t + a);
-			continue;
-		}
-		int ok = 1, nv = tail ? 7 : 4;
-		uint64_t w[7];
-		for (int k = 0; k < nv && ok; k++)
-			ok = token(&l, 0, &c, &e) && parse_num(t, c, e, &w[k]) == 0;
-		while (ok && l.pos < lend && (t[l.pos] == ' ' || t[l.pos] == '\t'))
-			l.pos++;
-		if (!ok || l.pos >= lend) {
-			error_at(stmt, tail ? "tail PC_LO PC_HI LEN_ADDR LEN_BYTES ELEM0 ELEM_SIZE ADDR_HI NAME"
-				 : "region PC_LO PC_HI ADDR_LO ADDR_HI NAME");
-			continue;
-		}
-		v[0] = w[0];
-		v[1] = w[1];
-		v[2] = tail ? w[4] : w[2];
-		v[3] = tail ? w[6] : w[3];
-		if (v[0] >= v[1] || v[1] > s->dev.flash_size || v[2] >= v[3] || v[3] > s->data_size) {
-			error_at(stmt, "a region's ranges [PC_LO, PC_HI) and [ADDR_LO, ADDR_HI) must be "
-				 "non-empty, within the flash (0x%04" PRIx32 ") and the data space "
-				 "(0x%04" PRIx32 ")", s->dev.flash_size, s->data_size);
-			continue;
-		}
-		if (tail && (w[3] < 1 || w[3] > 2 || w[2] + w[3] > s->data_size || !w[5] || w[5] > 0xFFFF)) {
-			error_at(stmt, "a tail's length is 1 or 2 bytes within the data space and its "
-				 "elements have a size");
-			continue;
-		}
-		if (s->nregions == SIM_MAX_REGIONS) {
-			error_at(stmt, "too many regions (SIM_MAX_REGIONS = %d)", SIM_MAX_REGIONS);
-			return diag_error_count() - before;
-		}
-		struct region *r = &s->regions[s->nregions++];
-		r->pc_lo = (uint32_t)v[0];
-		r->pc_hi = (uint32_t)v[1];
-		r->lo = (uint32_t)v[2];
-		r->hi = (uint32_t)v[3];
-		r->tail = (uint8_t)tail;
-		if (tail) {
-			r->len_addr = (uint32_t)w[2];
-			r->len_bytes = (uint8_t)w[3];
-			r->elem0 = (uint32_t)w[4];
-			r->esize = (uint32_t)w[5];
-		}
-		r->name = arena_strndup(s->a, t + l.pos, lend - l.pos);
-	}
-	if (!version && diag_error_count() == before)
-		error_at((span){file, 0, 0}, "a regions file starts with 'version 1'");
-	return diag_error_count() - before;
+	return simc_load_regions(&s->sc, file, s->dev.flash_size, s->data_size);
 }
 
 /* ---- after the run ------------------------------------------------------------------------ */
 
 static void fmt_time(const struct sim *s, uint64_t cycles, char *buf, size_t n)
 {
-	uint64_t ns = muldiv(cycles, 1000000000ull, s->dev.clock_hz);
-	if (ns >= 1000000000ull)
-		snprintf(buf, n, "%" PRIu64 ".%03" PRIu64 " s", ns / 1000000000ull,
-			 ns % 1000000000ull / 1000000ull);
-	else if (ns >= 1000000ull)
-		snprintf(buf, n, "%" PRIu64 ".%03" PRIu64 " ms", ns / 1000000ull, ns % 1000000ull / 1000ull);
-	else
-		snprintf(buf, n, "%" PRIu64 ".%03" PRIu64 " us", ns / 1000ull, ns % 1000ull);
+	simc_fmt_time(s->dev.clock_hz, cycles, buf, n);
 }
-
-static void put_string(FILE *out, const uint8_t *b, uint32_t n)
-{
-	fputc('"', out);
-	for (uint32_t k = 0; k < n; k++) {
-		int c = b[k];
-		if (c == '\n')
-			fputs("\\n", out);
-		else if (c == '\r')
-			fputs("\\r", out);
-		else if (c == '\t')
-			fputs("\\t", out);
-		else if (c == '"' || c == '\\')
-			fprintf(out, "\\%c", c);
-		else if (c < 0x20 || c > 0x7E)
-			fprintf(out, "\\x%02x", c);
-		else
-			fputc(c, out);
-	}
-	fputc('"', out);
-}
-
-/* The pin's logic toggles: their count, and their times into t[0..max). */
-static uint64_t toggles(const struct sim *s, int pin, uint64_t *t, uint32_t max)
-{
-	uint64_t n = 0;
-	int logic = 0;
-	for (uint32_t k = 0; k < s->nch; k++) {
-		if (s->ch[k].sig != pin)
-			continue;
-		int l = s->ch[k].v == PIN_HIGH;
-		if (l != logic) {
-			if (n < max)
-				t[n] = s->ch[k].t;
-			n++;
-			logic = l;
-		}
-	}
-	return n;
-}
-
-static int level_at(const struct sim *s, int sig, uint64_t t)
-{
-	int v = sig == SIG_SLEEP ? 0 : PIN_Z;
-	for (uint32_t k = 0; k < s->nch && s->ch[k].t <= t; k++)
-		if (s->ch[k].sig == sig)
-			v = s->ch[k].v;
-	return v;
-}
-
-static const char *const level_names[3] = {"low", "high", "z"};
-static const char *const stop_names[] = {"until", "break", "error", "sleep"};
 
 static int stop_kind(const struct sim *s)
 {
@@ -3059,77 +3290,7 @@ static int stop_kind(const struct sim *s)
 
 int sim_check(struct sim *s)
 {
-	int failed = 0;
-	for (uint32_t k = 0; k < s->nex; k++) {
-		const struct expect *x = &s->ex[k];
-		const char *pin = s->dev.pin_names[x->pin];
-		int before = diag_error_count();
-		switch (x->kind) {
-		case X_TOGGLES: {
-			uint64_t n = toggles(s, x->pin, NULL, 0);
-			if (n != x->n)
-				error_at(x->sp, "expectation failed: %s toggled %" PRIu64 " times", pin, n);
-			break;
-		}
-		case X_TOGGLES_AT: {
-			uint64_t got[16];
-			uint64_t n = toggles(s, x->pin, got, 16);
-			int ok = n == x->ntimes;
-			for (uint32_t j = 0; ok && j < x->ntimes; j++)
-				ok = j >= 16 || got[j] == x->times[j];
-			if (!ok) {
-				char list[256];
-				size_t m = 0;
-				list[0] = '\0';
-				for (uint64_t j = 0; j < n && j < 16 && m < sizeof list; j++)
-					m += (size_t)snprintf(list + m, sizeof list - m, " %" PRIu64, got[j]);
-				error_at(x->sp, "expectation failed: %s toggled %" PRIu64 " times, at cycles%s%s",
-					 pin, n, n ? list : " (none)", n > 16 ? " ..." : "");
-			}
-			break;
-		}
-		case X_LEVEL: {
-			int v = level_at(s, x->pin, x->n);
-			if (v != x->level)
-				error_at(x->sp, "expectation failed: %s is %s at cycle %" PRIu64, pin,
-					 level_names[v], x->n);
-			break;
-		}
-		case X_UART: {
-			const struct uart *u = s->uart;
-			while (u->pin != x->pin)
-				u++;
-			if (u->n != x->nbytes || memcmp(u->bytes, x->bytes, u->n) != 0)
-				error_at(x->sp, "expectation failed: uart %s decoded %" PRIu32 " bytes", pin,
-					 u->n);
-			break;
-		}
-		case X_MEM:
-			for (uint32_t j = 0; j < x->nbytes; j++)
-				if (s->data[x->addr + j] != x->bytes[j]) {
-					error_at(x->sp, "expectation failed: mem 0x%04x is 0x%02x",
-						 (unsigned)(x->addr + j), s->data[x->addr + j]);
-					break;
-				}
-			break;
-		case X_CYCLES:
-			if (s->cycles != x->n)
-				error_at(x->sp, "expectation failed: %" PRIu64 " cycles executed", s->cycles);
-			break;
-		case X_RESETS:
-			if (s->nresets != x->n)
-				error_at(x->sp, "expectation failed: %" PRIu32 " resets", s->nresets);
-			break;
-		default: /* X_STOP */
-			if ((uint64_t)stop_kind(s) != x->n)
-				error_at(x->sp, "expectation failed: the run stopped by %s",
-					 stop_names[stop_kind(s)]);
-			break;
-		}
-		failed += diag_error_count() != before;
-	}
-	s->failed = failed;
-	return failed;
+	return simc_check(&s->sc, s->cycles, s->nresets, stop_kind(s));
 }
 
 void sim_report(struct sim *s, FILE *out)
@@ -3147,6 +3308,8 @@ void sim_report(struct sim *s, FILE *out)
 			fprintf(out, "stop      until (asleep, %s)\n", sleep_names[s->sleep_mode]);
 		else if (s->state == ST_RESET)
 			fprintf(out, "stop      until (in reset)\n");
+		else if (s->state == ST_BOOT)
+			fprintf(out, "stop      until (in the bootloader)\n");
 		else
 			fprintf(out, "stop      until\n");
 		break;
@@ -3159,6 +3322,10 @@ void sim_report(struct sim *s, FILE *out)
 		fmt_time(s, s->in_reset, b, sizeof b);
 		fprintf(out, ", %" PRIu64 " in reset (%s)", s->in_reset, b);
 	}
+	if (s->nboots) {
+		fmt_time(s, s->in_boot, b, sizeof b);
+		fprintf(out, ", %" PRIu64 " in the bootloader (%s)", s->in_boot, b);
+	}
 	fputc('\n', out);
 	uint32_t top = s->stack_top ? s->stack_top : s->ramend - s->dev.reserved;
 	if (s->min_sp == 0xFFFF || s->min_sp >= top)
@@ -3166,17 +3333,9 @@ void sim_report(struct sim *s, FILE *out)
 	else
 		fprintf(out, "stack     %" PRIu32 " bytes (lowest SP 0x%04x)\n", top - s->min_sp,
 			s->min_sp);
-	for (uint32_t u = 0; u < s->nuart; u++) {
-		const struct uart *d = &s->uart[u];
-		fprintf(out, "uart %-4s ", s->dev.pin_names[d->pin]);
-		put_string(out, d->bytes, d->n);
-		fprintf(out, " (%" PRIu32 " byte%s at %" PRIu32 " baud", d->n, d->n == 1 ? "" : "s",
-			d->baud);
-		if (d->framing)
-			fprintf(out, ", %" PRIu32 " framing error%s", d->framing,
-				d->framing == 1 ? "" : "s");
-		fprintf(out, ")\n");
-	}
+	simc_report_uarts(&s->sc, out);
+	if (s->bus)
+		sim_i2c_report(s->bus, out, s->dev.pin_names[s->bus_sda], s->dev.pin_names[s->bus_scl]);
 	for (uint32_t k = 0; k < s->nresets && k < SIM_MAX_RESETS; k++) {
 		const struct reset_rec *r = &s->resets[k];
 		fmt_time(s, r->t, a, sizeof a);
@@ -3191,85 +3350,38 @@ void sim_report(struct sim *s, FILE *out)
 	if (s->nresets > SIM_MAX_RESETS)
 		fprintf(out, "reset     ... %" PRIu32 " more (SIM_MAX_RESETS = %d are listed)\n",
 			s->nresets - SIM_MAX_RESETS, SIM_MAX_RESETS);
-	for (uint32_t k = 0; k < s->nprint; k++) {
-		fprintf(out, "mem       0x%04x:", s->print[k].addr);
-		for (unsigned j = 0; j < s->print[k].count; j++)
-			fprintf(out, " %02x", s->data[s->print[k].addr + j]);
-		fputc('\n', out);
+	static const char *const from[] = {"a jump to 0", "power-on", "a watchdog reset"};
+	for (uint32_t k = 0; k < s->nboots && k < SIM_MAX_RESETS; k++) {
+		const struct boot_rec *r = &s->boots[k];
+		fmt_time(s, r->t, a, sizeof a);
+		fprintf(out, "boot      micronucleus at %" PRIu64 " (%s), after %s", r->t, a, from[r->from]);
+		fmt_time(s, r->end, b, sizeof b);
+		if (r->cut)
+			fprintf(out, "; reset by the watchdog at %" PRIu64 " (%s): WDRF is set, so it cannot "
+				"stop the watchdog\n", r->end, b);
+		else if (r->end)
+			fprintf(out, "; the program from %" PRIu64 " (%s)\n", r->end, b);
+		else
+			fprintf(out, "; still in it\n");
 	}
+	if (s->nboots > SIM_MAX_RESETS)
+		fprintf(out, "boot      ... %" PRIu32 " more (SIM_MAX_RESETS = %d are listed)\n",
+			s->nboots - SIM_MAX_RESETS, SIM_MAX_RESETS);
+	simc_report_mems(&s->sc, out);
 	if (s->prof_on)
 		prof_report(s, out);
-	if (s->nex && !s->failed)
-		fprintf(out, "expect    %" PRIu32 " met\n", s->nex);
-	else if (s->nex)
-		fprintf(out, "expect    %" PRIu32 " met, %d failed\n", s->nex - (uint32_t)s->failed,
-			s->failed);
+	simc_report_expect(&s->sc, out);
 }
 
 void sim_write_vcd(struct sim *s, FILE *out)
 {
-	static const char *const units[] = {"s", "ms", "us", "ns", "ps", "fs"};
-	uint64_t fs = 1000000000000000ull, period = 0, unit = 1;
-	int exact = fs % s->dev.clock_hz == 0;
-	if (exact)
-		period = fs / s->dev.clock_hz;
-	/* the largest 10^k fs (k <= 15) dividing the period */
-	if (exact)
-		for (uint64_t u = fs; u >= 1; u /= 10)
-			if (period % u == 0) {
-				unit = u;
-				break;
-			}
-	/* unit = m * 1000^e fs, m in {1, 10, 100} */
-	int e = 0;
-	uint64_t m = unit;
-	while (m >= 1000) {
-		m /= 1000;
-		e++;
-	}
-	fprintf(out, "$version mote sim $end\n");
-	fprintf(out, "$comment %s at %" PRIu64 " Hz; times are cycles x %" PRIu64 " $end\n",
-		s->dev.name, s->dev.clock_hz, exact ? period / unit : 0);
-	fprintf(out, "$timescale %" PRIu64 " %s $end\n", m, units[5 - e]);
-	fprintf(out, "$scope module %s $end\n", s->dev.name);
+	struct simc_vcd_sig sigs[SIM_MAX_PINS + 1];
+	int n = 0;
 	for (int p = 0; p < s->dev.npins; p++)
-		fprintf(out, "$var wire 1 %c %s $end\n", '!' + p, s->dev.pin_names[p]);
-	fprintf(out, "$var wire 1 %c sleep $end\n", '!' + s->dev.npins);
-	fprintf(out, "$upscope $end\n$enddefinitions $end\n");
-	static const char vch[3] = {'0', '1', 'z'};
-	uint32_t k0 = 0;
-	int init[NSIGS];
-	for (int g = 0; g < NSIGS; g++)
-		init[g] = g == SIG_SLEEP ? 0 : PIN_Z;
-	while (k0 < s->nch && s->ch[k0].t == 0) {
-		init[s->ch[k0].sig] = s->ch[k0].v;
-		k0++;
-	}
-	fprintf(out, "#0\n$dumpvars\n");
-	for (int p = 0; p < s->dev.npins; p++)
-		fprintf(out, "%c%c\n", vch[init[p]], '!' + p);
-	fprintf(out, "%c%c\n$end\n", vch[init[SIG_SLEEP]], '!' + s->dev.npins);
-	uint64_t last = 0;
-	int cur[NSIGS];
-	memcpy(cur, init, sizeof cur);
-	for (uint32_t j = k0; j < s->nch; j++) {
-		const struct change *c = &s->ch[j];
-		if (cur[c->sig] == c->v)
-			continue;
-		cur[c->sig] = c->v;
-		uint64_t t = exact ? c->t * (period / unit)
-			   : muldiv(c->t, fs, s->dev.clock_hz);
-		if (t != last) {
-			fprintf(out, "#%" PRIu64 "\n", t);
-			last = t;
-		}
-		fprintf(out, "%c%c\n", vch[c->v], '!' + (c->sig == SIG_SLEEP ? s->dev.npins : c->sig));
-	}
-	uint64_t tend = exact ? s->now * (period / unit) : muldiv(s->now, fs, s->dev.clock_hz);
-	if (tend > last)
-		fprintf(out, "#%" PRIu64 "\n", tend);
+		sigs[n++] = (struct simc_vcd_sig){p, s->dev.pin_names[p], PIN_Z};
+	sigs[n++] = (struct simc_vcd_sig){SIG_SLEEP, "sleep", 0};
+	simc_write_vcd(out, s->dev.name, s->dev.clock_hz, sigs, n, &s->sc.tl, s->now);
 }
-
 void sim_disasm(struct sim *s, FILE *out)
 {
 	for (uint32_t w = 0; w < s->flash_words; w++) {
@@ -3304,6 +3416,7 @@ void sim_disasm(struct sim *s, FILE *out)
 	}
 }
 
+
 /* ---- accessors ---------------------------------------------------------------------------- */
 
 uint8_t *sim_data(struct sim *s) { return s->data; }
@@ -3317,4 +3430,16 @@ uint32_t sim_resets(const struct sim *s) { return s->nresets; }
 uint16_t sim_lowest_sp(const struct sim *s) { return s->min_sp; }
 
 void sim_set_stack_top(struct sim *s, uint32_t top) { s->stack_top = top; }
+
+int sim_log_uart(struct sim *s, const char *pin, uint32_t baud)
+{
+	return simc_log_uart(&s->sc, pin, baud);
+}
+
+uint32_t sim_uart_bytes(const struct sim *s, int u, const uint8_t **bytes, const uint64_t **times)
+{
+	return simc_uart_bytes(&s->sc, u, bytes, times);
+}
+
+uint64_t sim_clock(const struct sim *s) { return s->dev.clock_hz; }
 enum sim_stop sim_stopped(const struct sim *s) { return s->stop; }

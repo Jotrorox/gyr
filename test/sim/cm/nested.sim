@@ -1,0 +1,51 @@
+# mote: sim nested.hex --machine m0plus.machine --trace
+# Nested interrupts, the two stack frames and a tail-chain (docs/sim_cm.md
+# §4, §11). At 1 MHz a cycle is a microsecond. Entry takes 15 cycles from
+# the end of the last instruction to the handler's first; a return 15
+# after its instruction; a tail-chain 11 after it.
+#
+# The main program runs 0..13 (ldr 2, ldr 2, str 2, ldr 2, movs 1, str 2,
+# wfi 2) and sleeps. IRQ0 (priority 0xc0) is pended at 100: it wakes the
+# core and is entered at 100..115, stacking frame 1 at 0x20007fe0 (the
+# MSP 0x20008000 is 8-aligned): r0 0xe000e100, r1 7, r2 r3 r12 0, lr
+# 0xffffffff (the reset value), the return address 0x100000ce (after the
+# wfi), xPSR 0x01000000 (T; movs r1, #7 cleared N and Z). Its handler
+# pushes {r4, lr} (3: SP 0x20007fd8), loads the flag's address (2) and
+# polls in 5-cycle passes from 120: ldr 2, cmp 1, beq 2. IRQ1 (0x40) is
+# pended at 130, a pass's start: it preempts there, 130..145, stacking
+# frame 2 at 0x20007fb8: r0 0x20000000, r1 0, r2 r3 r12 0, lr 0xfffffff9
+# (IRQ0's EXC_RETURN), the return address 0x100000dc (the ldr that did not
+# run), xPSR 0x61000010 (Z and C from cmp r1, #0; IPSR 16).
+#
+# IRQ1 records the MSP 0x20007fb8 (ldr 2, mov 1, str 2), pends IRQ2 (ldr
+# 2, movs 1, str 2: priority 0x80 does not preempt IRQ1), sets the flag
+# (ldr 2, movs 1, str 2) and returns: bx lr ends at 162. IRQ2 is pending
+# above IRQ0's 0xc0, the priority the return goes back to, so it is
+# tail-chained: 162..173, the frame left as it is, LR still 0xfffffff1.
+# IRQ2 records the same MSP (ldr 2, mov 1, str 2) and returns at 180: the
+# unstacking of frame 2 takes 180..195 and IRQ0 goes on at 0x100000dc: ldr
+# 2, cmp 1, beq not taken 1, ldr 2, movs 1, str 2 (done = 1), pop {r4, pc}
+# 5 (3 + 2 words) to 209, an EXC_RETURN: frame 1 is unstacked 209..224.
+# The main program reads done (ldr 2, ldr 2, cmp 1, beq not taken 1) and
+# stops at the bkpt at 230.
+#
+# Executed: 13 + 15 + 15 + 15 + 17 + 11 + 7 + 15 + 14 + 15 + 6 = 143;
+# asleep 100 - 13 = 87; three exceptions, one tail-chained, nested two
+# deep. The frames stay in the SRAM after the run.
+at 100us: irq 0
+at 130us: irq 1
+expect stop break
+expect cycles 143
+expect asleep 87
+expect exceptions 3
+expect tailchains 1
+expect mem 0x20000008 0xb8 0x7f 0x00 0x20 0xb8 0x7f 0x00 0x20
+# frame 1: r0 r1 r2 r3 r12 lr pc xpsr
+expect mem 0x20007fe0 0x00 0xe1 0x00 0xe0 0x07 0 0 0 0 0 0 0 0 0 0 0
+expect mem 0x20007ff0 0 0 0 0 0xff 0xff 0xff 0xff 0xce 0x00 0x00 0x10 0x00 0x00 0x00 0x01
+# frame 2
+expect mem 0x20007fb8 0x00 0x00 0x00 0x20 0 0 0 0 0 0 0 0 0 0 0 0
+expect mem 0x20007fc8 0 0 0 0 0xf9 0xff 0xff 0xff 0xdc 0x00 0x00 0x10 0x10 0x00 0x00 0x61
+# IRQ0's push {r4, lr}
+expect mem 0x20007fd8 0 0 0 0 0xf9 0xff 0xff 0xff
+expect sp 0x20008000

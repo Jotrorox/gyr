@@ -1,0 +1,6 @@
+--- stderr
+err_program_not.mt:8:16: error: 'Plain' is not a program
+   8 |     p: Program<Plain, Running>, // error@+0: 'Plain' is not a program
+     |                ^~~~~
+1 error generated.
+--- exit 1

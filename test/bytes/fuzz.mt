@@ -25,7 +25,7 @@
 // own: the script expects none of them.
 use std.bytes
 
-struct Sample wire { seq: u16, temp: q<8,8>, node: [u8; ..8] }
+struct Sample wire { seq: u16, temp: q<8, 8>, node: [u8; ..8] }
 
 const ROUNDS: u16 = 24
 const MARKER: u16 = 0xbeef
@@ -49,7 +49,7 @@ fn rand() -> u8 {
 
 fn sample(seq: u16) -> Sample {
     var s = Sample { seq: seq, temp: 0, node: [] }
-    s.temp = ((rand() as u16) << 8 | rand() as u16) as q<8,8>
+    s.temp = ((rand() as u16) << 8 | rand() as u16) as q<8, 8>
     let n = rand() % 9
     for _ in 0..n { s.node.push(rand()) }
     s

@@ -41,31 +41,72 @@ lib_src = files(
   'src/affine.c',
   'src/arena.c',
   'src/async.c',
+  'src/events.c',
   'src/avr.c',
   'src/avr_out.c',
   'src/avr_ra.c',
   'src/avr_rt.c',
   'src/calls.c',
+  'src/cores.c',
   'src/check.c',
   'src/comptime.c',
   'src/comptime_io.c',
+  'src/contract.c',
+  'src/dap.c',
+  'src/dap_gdb.c',
+  'src/debug.c',
+  'src/deps.c',
   'src/diag.c',
   'src/driver.c',
+  'src/dwarf.c',
+  'src/elf.c',
+  'src/elf_read.c',
+  'src/flash.c',
+  'src/flash_cdc.c',
+  'src/flash_dap.c',
+  'src/flash_stk500.c',
+  'src/flash_uf2.c',
+  'src/fmt.c',
+  'src/gdbstub.c',
   'src/inline.c',
   'src/intern.c',
   'src/ir.c',
   'src/ir_lower.c',
+  'src/json.c',
   'src/lex.c',
+  'src/lsp.c',
   'src/manifest.c',
+  'src/modreq.c',
   'src/module.c',
   'src/opt.c',
   'src/parse.c',
   'src/print.c',
+  'src/program.c',
   'src/resolve.c',
   'src/roots.c',
   'src/sim_avr.c',
+  'src/sim_cm.c',
+  'src/sim_cm_dec.c',
+  'src/sim_cm_io.c',
+  'src/sim_cm_prof.c',
+  'src/sim_cm_testio.c',
+  'src/sim_cm_v8.c',
+  'src/sim_cm_fp.c',
+  'src/sim_dma.c',
+  'src/sim_pio.c',
+  'src/sim_rp2.c',
+  'src/sim_common.c',
+  'src/sim_i2c.c',
   'src/stack.c',
+  'src/stacks.c',
+  'src/thumb.c',
+  'src/thumb_out.c',
+  'src/thumb_peep.c',
+  'src/thumb_ra.c',
+  'src/thumb_rt.c',
+  'src/thumb_sel.c',
   'src/types.c',
+  'src/uf2.c',
 )
 
 inc = include_directories('src')
@@ -78,13 +119,39 @@ mote = executable('mote', 'src/main.c', rev_h,
 )
 
 # Unit tests: one executable per file in test/unit/.
-foreach t : ['arena', 'intern', 'types']
+foreach t : ['arena', 'intern', 'types', 'flash', 'fmt', 'dwarf']
   exe = executable('test_' + t, 'test/unit/test_' + t + '.c',
     include_directories : inc,
     link_with : motelib,
   )
   test(t, exe, suite : 'unit')
 endforeach
+
+# test_rsp: the scripted gdb client test/debug.sh runs against mote sim --gdb.
+test_rsp = executable('test_rsp', 'test/unit/test_rsp.c',
+  include_directories : inc,
+  link_with : motelib,
+)
+
+test_uf2 = executable('test_uf2', 'test/unit/test_uf2.c',
+  include_directories : inc,
+  link_with : motelib,
+)
+test('uf2', test_uf2,
+  args : [mote.full_path(), meson.project_source_root() / 'test/thumb/blink/blink.mt'],
+  depends : mote,
+  suite : 'unit',
+)
+
+# test_dap: CMSIS-DAP against the fake probe and part (docs/flash.md §10.9).
+test_dap = executable('test_dap', 'test/unit/test_dap.c',
+  include_directories : inc,
+  link_with : motelib,
+)
+test('dap', test_dap,
+  args : [meson.project_source_root() / 'std'],
+  suite : 'unit',
+)
 
 test_lex = executable('test_lex', 'test/unit/test_lex.c',
   include_directories : inc,
@@ -155,6 +222,24 @@ test_sim = executable('test_sim', 'test/unit/test_sim.c',
 )
 test('sim', test_sim,
   args : [meson.project_source_root() / 'test/sim/isa.txt'],
+  suite : 'unit',
+)
+
+test_sim_cm = executable('test_sim_cm', 'test/unit/test_sim_cm.c',
+  include_directories : inc,
+  link_with : motelib,
+)
+test('sim_cm', test_sim_cm,
+  args : [meson.project_source_root() / 'test/sim/cm/isa.txt'],
+  suite : 'unit',
+)
+
+test_sim_pio = executable('test_sim_pio', 'test/unit/test_sim_pio.c',
+  include_directories : inc,
+  link_with : motelib,
+)
+test('sim_pio', test_sim_pio,
+  args : [meson.project_source_root() / 'test/sim/pio/pio.txt'],
   suite : 'unit',
 )
 

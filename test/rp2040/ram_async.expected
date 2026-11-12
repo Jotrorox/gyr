@@ -1,0 +1,25 @@
+flash 972 of 2097152 bytes, ram 92 of 270328 bytes (+8 reserved), stack 40 bytes from 0x20041ff8
+ramtext 52 bytes of code in SRAM at 0x20000028, in both figures: its image in flash at 0x10000398
+   size  addr        function
+    292  0x10000174  exec.micro.run
+    256  0x10000000  __boot2
+    148  0x10000298  hal.devices.rp2040.clock_init
+     68  0x10000100  (vectors)
+     64  0x10000350  __trap
+     48  0x10000144  __reset
+     48  0x20000028  settle.poll (in SRAM, .ramtext)
+     36  0x1000032c  hal.timer.tick.alarm
+      4  0x10000390  __trap_overflow
+      4  0x20000058  bump (in SRAM, .ramtext)
+      2  0x10000394  __bad_interrupt
+   size  addr        static
+     52  0x10000398  (.ramtext image) (flash)
+     12  0x2000001c  @main.slots (ram .bss)
+      4  0x20000004  @out (ram .bss)
+      1  0x2000000c  @exec.event.changes (ram .bss)
+      1  0x20000018  @exec.event.ready_not (ram .bss)
+      1  0x20000014  @exec.event.round (ram .bss)
+      1  0x20000010  @exec.event.ticks (ram .bss)
+      1  0x20000008  @exec.event.woken (ram .bss)
+      1  0x20000000  @flag (ram .bss)
+--- exit 0

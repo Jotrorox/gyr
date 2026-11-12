@@ -1,0 +1,884 @@
+/* sim_cm_io.c: the Cortex-M simulator's files and text — the .machine
+ * record, Intel HEX images, the script's own statements, the write
+ * hook's regions, the report, the trace, the VCD and the disassembly.
+ * The specification is docs/sim_cm.md (§2, §9, §10). */
+
+#include "sim_cm_impl.h"
+
+#include <inttypes.h>
+#include <string.h>
+
+/* ---- the machine record (§2) ------------------------------------------------------- */
+
+static int word_is(const struct simc_line *l, uint32_t a, uint32_t b, const char *w)
+{
+	return simc_tok_is(l, a, b, w);
+}
+
+/* The next token as a number up to max; 0, or -1. */
+static int num_tok(struct simc_line *l, uint64_t max, uint64_t *v)
+{
+	uint32_t a, b;
+	return simc_token(l, 1, &a, &b) && simc_parse_num(l->text, a, b, v) == 0 && *v <= max ? 0 : -1;
+}
+
+static int name_tok(struct simc_line *l, char *out, size_t n)
+{
+	uint32_t a, b;
+	if (!simc_token(l, 1, &a, &b) || b - a >= n)
+		return -1;
+	memcpy(out, l->text + a, b - a);
+	out[b - a] = '\0';
+	return 0;
+}
+
+static int overlaps(const struct cm_machine *m, uint32_t base, uint32_t size)
+{
+	for (int k = 0; k < m->nregions; k++) {
+		const struct cm_region *r = &m->regions[k];
+		if (base < r->base + (uint64_t)r->size && r->base < base + (uint64_t)size)
+			return 1;
+	}
+	return 0;
+}
+
+/* NAME BASE SIZE: a region's place, checked; 0, or -1 after reporting. */
+static int place(struct cm_machine *m, struct simc_line *l, span stmt, struct cm_region *r)
+{
+	uint64_t base, size;
+	if (name_tok(l, r->name, sizeof r->name) != 0 || num_tok(l, 0xFFFFFFFFu, &base) != 0 ||
+	    num_tok(l, 0xFFFFFFFFu, &size) != 0) {
+		error_at(stmt, "%s NAME BASE SIZE ... (a name of at most 15 characters, 32-bit numbers)",
+			 r->kind == CM_MEM_PERIPH ? "periph KIND" : "region");
+		return -1;
+	}
+	if (!size || base + size > 0x100000000ull || base + size > PPB_BASE) {
+		error_at(stmt, "a region is not empty and ends at the system space (0xe0000000) at the latest");
+		return -1;
+	}
+	if (overlaps(m, (uint32_t)base, (uint32_t)size)) {
+		error_at(stmt, "region '%s' overlaps another one", r->name);
+		return -1;
+	}
+	r->base = (uint32_t)base;
+	r->size = (uint32_t)size;
+	return 0;
+}
+
+int cm_machine_load(uint32_t file, struct cm_machine *m)
+{
+	const struct source_file *f = diag_file(file);
+	int before = diag_error_count(), version = 0, named = 0, clocked = 0, booted = 0;
+	uint32_t pos = 0;
+	struct simc_line l;
+	memset(m, 0, sizeof *m);
+	m->arch = CM_V6M;
+	m->ncores = 1;
+	m->prio_bits = 2;
+	m->nirqs = 32;
+	m->cpuid = 0x410CC601u;
+	while (simc_next_line(f, file, &pos, &l)) {
+		uint32_t a, b, c, e;
+		uint64_t v, w;
+		if (!simc_token(&l, 1, &a, &b))
+			continue;
+		struct simc_line rest = l;
+		uint32_t lend = b;
+		while (simc_token(&rest, 1, &c, &e))
+			lend = e;
+		span stmt = simc_span(&l, a, lend);
+		if (!version) {
+			if (!word_is(&l, a, b, "version") || num_tok(&l, 1, &v) != 0 || v != 1) {
+				error_at(stmt, "a machine record starts with 'version 1'");
+				return diag_error_count() - before;
+			}
+			version = 1;
+		} else if (word_is(&l, a, b, "machine")) {
+			if (name_tok(&l, m->name, sizeof m->name) != 0) {
+				error_at(stmt, "machine NAME (at most 31 characters)");
+				continue;
+			}
+			named = 1;
+		} else if (word_is(&l, a, b, "arch")) {
+			if (!simc_token(&l, 1, &c, &e) ||
+			    (!word_is(&l, c, e, "v6m") && !word_is(&l, c, e, "v8m-main"))) {
+				error_at(stmt, "arch v6m or v8m-main (the simulator models ARMv6-M and ARMv8-M "
+					 "Main)");
+				continue;
+			}
+			m->arch = word_is(&l, c, e, "v6m") ? CM_V6M : CM_V8M_MAIN;
+			if (m->arch == CM_V8M_MAIN && m->cpuid == 0x410CC601u)
+				m->cpuid = 0x411FD210u;   /* Cortex-M33 r1p0 */
+		} else if (word_is(&l, a, b, "fpu")) {
+			if (!simc_token(&l, 1, &c, &e) || !word_is(&l, c, e, "sp")) {
+				error_at(stmt, "fpu sp (ARMv8-M Main's FPv5 single-precision FPU)");
+				continue;
+			}
+			m->fpu = 1;
+		} else if (word_is(&l, a, b, "clock")) {
+			if (num_tok(&l, 1000000000000ull, &v) != 0 || !v) {
+				error_at(stmt, "clock HZ (a frequency in Hz)");
+				continue;
+			}
+			m->clock_hz = v;
+			clocked = 1;
+		} else if (word_is(&l, a, b, "cores")) {
+			if (num_tok(&l, CM_MAX_CORES, &v) != 0 || !v) {
+				error_at(stmt, "cores N (1 to CM_MAX_CORES = %d)", CM_MAX_CORES);
+				continue;
+			}
+			m->ncores = (uint8_t)v;
+		} else if (word_is(&l, a, b, "cpuid")) {
+			if (num_tok(&l, 0xFFFFFFFFu, &v) != 0) {
+				error_at(stmt, "cpuid VALUE (32 bits)");
+				continue;
+			}
+			m->cpuid = (uint32_t)v;
+		} else if (word_is(&l, a, b, "nvic")) {
+			int v8 = m->arch == CM_V8M_MAIN;
+			if (num_tok(&l, v8 ? CM_MAX_IRQS : CM_V6M_MAX_IRQS, &v) != 0 || num_tok(&l, 8, &w) != 0 ||
+			    (v8 ? w < 3 : w != 2)) {
+				error_at(stmt, "nvic IRQS BITS (ARMv6-M: up to %d interrupts and 2 priority bits; "
+					 "ARMv8-M Main, after its arch statement: up to CM_MAX_IRQS = %d and 3 to 8)",
+					 CM_V6M_MAX_IRQS, CM_MAX_IRQS);
+				continue;
+			}
+			m->nirqs = (uint8_t)v;
+			m->prio_bits = (uint8_t)w;
+		} else if (word_is(&l, a, b, "boot")) {
+			if (num_tok(&l, 0xFFFFFFFFu, &v) != 0 || (v & 0xFF)) {
+				error_at(stmt, "boot ADDR (the vector table at reset, aligned to 256 bytes)");
+				continue;
+			}
+			m->boot = (uint32_t)v;
+			booted = 1;
+		} else if (word_is(&l, a, b, "systick-ref")) {
+			if (num_tok(&l, 0xFFFFFFFFu, &v) != 0) {
+				error_at(stmt, "systick-ref CYCLES (processor cycles per reference tick; 0: none)");
+				continue;
+			}
+			m->systick_ref = (uint32_t)v;
+		} else if (word_is(&l, a, b, "region") || word_is(&l, a, b, "periph")) {
+			int dev = word_is(&l, a, b, "periph");
+			if (m->nregions == CM_MAX_REGIONS || (dev && m->nperiphs == CM_MAX_PERIPHS)) {
+				error_at(stmt, "too many %s (CM_MAX_REGIONS = %d, CM_MAX_PERIPHS = %d)",
+					 dev ? "peripherals" : "regions", CM_MAX_REGIONS, CM_MAX_PERIPHS);
+				continue;
+			}
+			struct cm_region r;
+			memset(&r, 0, sizeof r);
+			r.cost = 2;
+			struct cm_periph_cfg *p = dev ? &m->periphs[m->nperiphs] : NULL;
+			if (dev) {
+				memset(p, 0, sizeof *p);
+				r.kind = CM_MEM_PERIPH;
+				if (name_tok(&l, p->kind, sizeof p->kind) != 0) {
+					error_at(stmt, "periph KIND NAME BASE SIZE [cost N] [KEY VALUE]...");
+					continue;
+				}
+			} else {
+				r.kind = CM_MEM_RAM;
+			}
+			if (place(m, &l, stmt, &r) != 0)
+				continue;
+			int bad = 0;
+			if (!dev) {
+				char acc[8];
+				if (name_tok(&l, acc, sizeof acc) != 0 ||
+				    (strcmp(acc, "r") && strcmp(acc, "rw") && strcmp(acc, "rx") && strcmp(acc, "rwx"))) {
+					error_at(stmt, "region NAME BASE SIZE r|rw|rx|rwx [cost 1|2] [wait N] [miss N line N] "
+						 "(a line a power of two from 4 to 4096 dividing the size)");
+					continue;
+				}
+				r.kind = strchr(acc, 'w') ? CM_MEM_RAM : CM_MEM_ROM;
+				r.exec = strchr(acc, 'x') != NULL;
+			}
+			while (!bad && simc_token(&l, 1, &c, &e)) {
+				char key[16];
+				if (e - c >= sizeof key) {
+					bad = 1;
+					break;
+				}
+				memcpy(key, l.text + c, e - c);
+				key[e - c] = '\0';
+				if (num_tok(&l, 0xFFFFFFFFu, &v) != 0) {
+					bad = 1;
+					break;
+				}
+				if (!strcmp(key, "cost") && v >= 1 && v <= 2)
+					r.cost = (uint8_t)v;
+				else if (!dev && !strcmp(key, "wait") && v <= 255)
+					r.wait = (uint8_t)v;
+				else if (!dev && !strcmp(key, "miss") && v <= 1000)
+					r.miss = (uint16_t)v;
+				else if (!dev && !strcmp(key, "line") && v >= 4 && v <= 4096 && !(v & (v - 1)))
+					r.line = (uint16_t)v;
+				else if (dev && strcmp(key, "cost") && p->nparams < CM_MAX_PARAMS) {
+					snprintf(p->params[p->nparams].key, sizeof p->params[0].key, "%s", key);
+					p->params[p->nparams++].value = (uint32_t)v;
+				} else
+					bad = 1;
+			}
+			if (!bad && r.miss && (!r.line || r.size % r.line))
+				bad = 1;
+			if (bad) {
+				error_at(stmt, dev ? "periph KIND NAME BASE SIZE [cost 1|2] [KEY VALUE]... (at most "
+					 "CM_MAX_PARAMS = 4 parameters)"
+					 : "region NAME BASE SIZE r|rw|rx|rwx [cost 1|2] [wait N] [miss N line N] "
+					 "(a line a power of two from 4 to 4096 dividing the size)");
+				continue;
+			}
+			if (dev) {
+				snprintf(p->name, sizeof p->name, "%s", r.name);
+				p->base = r.base;
+				p->size = r.size;
+				r.periph = m->nperiphs++;
+			}
+			m->regions[m->nregions++] = r;
+			continue;
+		} else if (word_is(&l, a, b, "pins")) {
+			int bad = 0;
+			while (simc_token(&l, 1, &c, &e)) {
+				if (m->npins == CM_MAX_PINS || e - c >= sizeof m->pin_names[0]) {
+					bad = 1;
+					break;
+				}
+				memcpy(m->pin_names[m->npins], l.text + c, e - c);
+				m->pin_names[m->npins][e - c] = '\0';
+				m->npins++;
+			}
+			if (bad)
+				error_at(stmt, "pins NAME... (at most CM_MAX_PINS = %d, names of at most 11 "
+					 "characters)", CM_MAX_PINS);
+			continue;
+		} else if (word_is(&l, a, b, "irq")) {
+			if (num_tok(&l, CM_MAX_IRQS - 1, &v) != 0 ||
+			    name_tok(&l, m->irq_names[v], sizeof m->irq_names[0]) != 0) {
+				error_at(stmt, "irq N NAME (N below CM_MAX_IRQS = %d)", CM_MAX_IRQS);
+				continue;
+			}
+		} else {
+			error_at(simc_span(&l, a, b), "unknown statement '%.*s' (version, machine, arch, fpu, clock, "
+				 "cores, cpuid, nvic, boot, systick-ref, region, periph, pins, irq)",
+				 (int)(b - a), l.text + a);
+			continue;
+		}
+		if (simc_token(&l, 1, &c, &e))
+			error_at(simc_span(&l, c, e), "unexpected '%.*s' at the end of the statement",
+				 (int)(e - c), l.text + c);
+	}
+	if (diag_error_count() != before)
+		return diag_error_count() - before;
+	if (!version || !named || !clocked || !booted)
+		error_at((span){file, f->len, f->len}, "a machine record needs 'version 1', 'machine', "
+			 "'clock' and 'boot'");
+	else if (!m->nregions)
+		error_at((span){file, f->len, f->len}, "a machine record needs a region of memory");
+	else if (m->fpu && m->arch != CM_V8M_MAIN)
+		error_at((span){file, f->len, f->len}, "'fpu sp' needs 'arch v8m-main'");
+	return diag_error_count() - before;
+}
+
+static void print_size(char *buf, size_t n, uint32_t size)
+{
+	if (size >= 1024 && size % 1024 == 0)
+		snprintf(buf, n, "%" PRIu32 " KiB", size / 1024);
+	else
+		snprintf(buf, n, "%" PRIu32 " B", size);
+}
+
+void cm_machine_print(FILE *out, const struct cm_machine *m)
+{
+	fprintf(out, "machine   %s (%s, %u core%s, %" PRIu64 " Hz)\n", m->name,
+		m->arch == CM_V8M_MAIN ? (m->fpu ? "ARMv8-M Main with FPv5-SP" : "ARMv8-M Main") : "ARMv6-M",
+		m->ncores, m->ncores == 1 ? "" : "s", m->clock_hz);
+	if (m->core_hz && m->core_hz != m->clock_hz)
+		fprintf(out, "core      %" PRIu64 " Hz at reset, until the program changes clk_sys; the time base is the machine's clock\n", m->core_hz);
+	fprintf(out, "cpuid     0x%08" PRIx32 "\n", m->cpuid);
+	fprintf(out, "nvic      %u interrupts, %u priority bits (%u levels)\n", m->nirqs, m->prio_bits,
+		1u << m->prio_bits);
+	fprintf(out, "boot      0x%08" PRIx32 "\n", m->boot);
+	if (m->stage2_size)
+		fprintf(out, "stage2    %" PRIu32 " bytes at 0x%08" PRIx32 ", run at 0x%08" PRIx32 "%s, when "
+			"the image holds them\n", m->stage2_size, m->stage2_at, m->stage2_load,
+			m->stage2_crc ? " after their CRC-32 is checked" : "");
+	if (m->imagedef_scan)
+		fprintf(out, "imagedef  the boot ROM starts an image by its IMAGE_DEF block within %" PRIu32
+			" bytes at 0x%08" PRIx32 "\n", m->imagedef_scan, m->imagedef_at);
+	if (m->systick_ref)
+		fprintf(out, "systick   processor clock, or a reference tick every %" PRIu32 " cycles\n",
+			m->systick_ref);
+	else
+		fprintf(out, "systick   processor clock (no reference: CLKSOURCE reads 1)\n");
+	for (int k = 0; k < m->nregions; k++) {
+		const struct cm_region *r = &m->regions[k];
+		char sz[24];
+		print_size(sz, sizeof sz, r->size);
+		if (r->kind == CM_MEM_PERIPH) {
+			const struct cm_periph_cfg *p = &m->periphs[r->periph];
+			fprintf(out, "periph    %-9s 0x%08" PRIx32 "  %-8s %s, cost %u", r->name, r->base, sz,
+				p->kind, r->cost);
+			if (r->wait)
+				fprintf(out, ", wait %u", r->wait);
+			for (int j = 0; j < p->nparams; j++)
+				fprintf(out, ", %s %" PRIu32, p->params[j].key, p->params[j].value);
+			fputc('\n', out);
+			continue;
+		}
+		fprintf(out, "region    %-9s 0x%08" PRIx32 "  %-8s %-3s  cost %u", r->name, r->base, sz,
+			r->kind == CM_MEM_RAM ? (r->exec ? "rwx" : "rw") : (r->exec ? "rx" : "r"), r->cost);
+		if (r->wait)
+			fprintf(out, ", wait %u", r->wait);
+		if (r->miss)
+			fprintf(out, ", miss %u per %u-byte line", r->miss, r->line);
+		fputc('\n', out);
+	}
+	if (m->npins) {
+		fprintf(out, "pins     ");
+		for (int p = 0; p < m->npins; p++)
+			fprintf(out, " %s", m->pin_names[p]);
+		fputc('\n', out);
+	}
+	for (int n = 0; n < CM_MAX_IRQS; n++)
+		if (m->irq_names[n][0])
+			fprintf(out, "irq       %d %s\n", n, m->irq_names[n]);
+}
+
+/* ---- images (§9) --------------------------------------------------------------------- */
+
+static int hex_put(void *ctx, uint32_t addr, uint8_t b, span sp)
+{
+	struct cms *s = ctx;
+	if (cms_load_bytes(s, addr, &b, 1) != 0) {
+		error_at(sp, "data at 0x%08" PRIx32 " is in no memory region of the %s", addr, s->m.name);
+		return -1;
+	}
+	return 0;
+}
+
+int cms_load_hex(struct cms *s, uint32_t file)
+{
+	return simc_read_hex(file, hex_put, s);
+}
+
+int cms_load_regions(struct cms *s, uint32_t file)
+{
+	return simc_load_regions(&s->sc, file, 0xFFFFFFFFu, 0xFFFFFFFFu);
+}
+
+/* ---- the script's own statements (§9.1) ------------------------------------------------ */
+
+static const char *host_pin_name(void *ctx, int pin)
+{
+	return ((struct cms *)ctx)->m.pin_names[pin];
+}
+
+static int host_pin_logic(void *ctx, int pin)
+{
+	return cms_pin_logic(ctx, pin);
+}
+
+static int host_mem_ok(void *ctx, uint32_t addr)
+{
+	struct cms *s = ctx;
+	int r = cms_region_of(s, addr);
+	return r >= 0 && s->mem[r] != NULL;
+}
+
+static uint8_t host_peek(void *ctx, uint32_t addr)
+{
+	return cms_peek(ctx, addr);
+}
+
+/* An interrupt by number or by the machine's name for it; -1 when neither. */
+static int irq_of(const struct cms *s, const struct simc_line *l, uint32_t a, uint32_t b)
+{
+	uint64_t v;
+	if (simc_parse_num(l->text, a, b, &v) == 0)
+		return v < s->m.nirqs ? (int)v : -1;
+	for (int n = 0; n < s->m.nirqs; n++)
+		if (s->m.irq_names[n][0] && simc_tok_is(l, a, b, s->m.irq_names[n]))
+			return n;
+	return -1;
+}
+
+/* at TIME: irq N|NAME; at TIME: nmi. */
+static int host_at(void *ctx, struct simc_script *sc, struct simc_line *l, uint32_t a, uint32_t b,
+		   span stmt, struct simc_ev *m)
+{
+	struct cms *s = ctx;
+	uint32_t c, e;
+	(void)sc;
+	if (simc_tok_is(l, a, b, "nmi")) {
+		m->ext = 1;
+	} else if (simc_tok_is(l, a, b, "irq")) {
+		int n;
+		if (!simc_token(l, 1, &c, &e) || (n = irq_of(s, l, c, e)) < 0) {
+			error_at(stmt, "at TIME: irq N (an interrupt of the %s by number below %u, or by name)",
+				 s->m.name, s->m.nirqs);
+			return -1;
+		}
+		m->ext = 2;
+		m->x = n;
+	} else {
+		return 0;
+	}
+	if (simc_token(l, 1, &c, &e)) {
+		error_at(simc_span(l, c, e), "unexpected '%.*s' at the end of the statement", (int)(e - c),
+			 l->text + c);
+		return -1;
+	}
+	return 1;
+}
+
+enum { XC_REG = 1, XC_CYCLES, XC_ASLEEP, XC_EXC, XC_TAILS };
+
+static int reg_of(const struct simc_line *l, uint32_t a, uint32_t b)
+{
+	static const struct { const char *n; int r; } regs[] = {
+		{"sp", CMS_R_SP}, {"lr", CMS_R_LR}, {"pc", CMS_R_PC}, {"xpsr", CMS_R_XPSR},
+		{"msp", CMS_R_MSP}, {"psp", CMS_R_PSP}, {"primask", CMS_R_PRIMASK},
+		{"control", CMS_R_CONTROL}, {"basepri", CMS_R_BASEPRI}, {"faultmask", CMS_R_FAULTMASK},
+		{"msplim", CMS_R_MSPLIM}, {"psplim", CMS_R_PSPLIM}, {"fpscr", CMS_R_FPSCR},
+		{"fpccr", CMS_R_FPCCR}, {"cfsr", CMS_R_CFSR}, {"hfsr", CMS_R_HFSR},
+	};
+	for (int k = 0; k < 13; k++) {
+		char n[4];
+		snprintf(n, sizeof n, "r%d", k);
+		if (simc_tok_is(l, a, b, n))
+			return k;
+	}
+	for (int k = 0; k < 32; k++) {
+		char n[4];
+		snprintf(n, sizeof n, "s%d", k);
+		if (simc_tok_is(l, a, b, n))
+			return CMS_R_S0 + k;
+	}
+	for (size_t k = 0; k < sizeof regs / sizeof regs[0]; k++)
+		if (simc_tok_is(l, a, b, regs[k].n))
+			return regs[k].r;
+	return -1;
+}
+
+/* expect [core K] REG V | cycles N | asleep N | exceptions N | tailchains N. */
+static int host_expect(void *ctx, struct simc_script *sc, struct simc_line *l, uint32_t a,
+		       uint32_t b, span stmt)
+{
+	struct cms *s = ctx;
+	uint64_t core = 0, v;
+	uint32_t c, e;
+	int with_core = simc_tok_is(l, a, b, "core");
+	if (with_core) {
+		if (num_tok(l, s->m.ncores - 1u, &core) != 0 || !simc_token(l, 1, &a, &b)) {
+			error_at(stmt, "expect core K ... (a core of the %s, below %u)", s->m.name, s->m.ncores);
+			return -1;
+		}
+	}
+	int kind = 0, r = reg_of(l, a, b);
+	if (r >= 0)
+		kind = XC_REG;
+	else if (simc_tok_is(l, a, b, "asleep"))
+		kind = XC_ASLEEP;
+	else if (simc_tok_is(l, a, b, "exceptions"))
+		kind = XC_EXC;
+	else if (simc_tok_is(l, a, b, "tailchains"))
+		kind = XC_TAILS;
+	else if (with_core && simc_tok_is(l, a, b, "cycles"))
+		kind = XC_CYCLES;
+	if (!kind) {
+		if (!with_core)
+			return 0;
+		error_at(simc_span(l, a, b), "expect core K what? '%.*s' is not a register, cycles, asleep, "
+			 "exceptions or tailchains", (int)(b - a), l->text + a);
+		return -1;
+	}
+	if (!simc_token(l, 1, &c, &e) || simc_parse_num(l->text, c, e, &v) != 0 ||
+	    (kind == XC_REG && v > 0xFFFFFFFFu)) {
+		error_at(stmt, "expect %.*s %s", (int)(b - a), l->text + a, kind == XC_REG ? "VALUE (32 bits)"
+			 : "N");
+		return -1;
+	}
+	struct simc_expect *x = simc_new_expect(sc, stmt, SIMC_X_EXT);
+	if (!x)
+		return -1;
+	x->ext = (uint8_t)kind;
+	x->level = (uint8_t)core;
+	x->addr = (uint32_t)(r < 0 ? 0 : r);
+	x->n = v;
+	return 1;
+}
+
+static const char *const reg_text[CMS_R__COUNT] = {
+	"r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+	"sp", "lr", "pc", "xpsr", "msp", "psp", "primask", "control", "event",
+	"basepri", "faultmask", "msplim", "psplim", "fpscr", "cpacr", "fpccr", "fpcar", "cfsr", "hfsr",
+	"shcsr", "ccr", "monitor",
+	"s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15",
+	"s16", "s17", "s18", "s19", "s20", "s21", "s22", "s23", "s24", "s25", "s26", "s27", "s28", "s29",
+	"s30", "s31",
+};
+
+static void host_check(void *ctx, const struct simc_expect *x)
+{
+	struct cms *s = ctx;
+	int core = x->level;
+	char where[16] = "";
+	if (s->m.ncores > 1)
+		snprintf(where, sizeof where, "core %d ", core);
+	switch (x->ext) {
+	case XC_REG: {
+		uint32_t v = cms_reg(s, core, (int)x->addr);
+		if (v != x->n)
+			error_at(x->sp, "expectation failed: %s%s is 0x%08" PRIx32, where, reg_text[x->addr], v);
+		break;
+	}
+	case XC_CYCLES:
+		if (cms_cycles(s, core) != x->n)
+			error_at(x->sp, "expectation failed: %s%" PRIu64 " cycles executed", where,
+				 cms_cycles(s, core));
+		break;
+	case XC_ASLEEP:
+		if (cms_asleep(s, core) != x->n)
+			error_at(x->sp, "expectation failed: %s%" PRIu64 " cycles asleep", where,
+				 cms_asleep(s, core));
+		break;
+	case XC_EXC:
+		if (cms_exceptions(s, core) != x->n)
+			error_at(x->sp, "expectation failed: %s%" PRIu64 " exceptions taken", where,
+				 cms_exceptions(s, core));
+		break;
+	default:
+		if (cms_tailchains(s, core) != x->n)
+			error_at(x->sp, "expectation failed: %s%" PRIu64 " tail-chains", where,
+				 cms_tailchains(s, core));
+		break;
+	}
+}
+
+void cms_host_init(struct cms *s)
+{
+	struct simc_host *h = &s->host;
+	h->ctx = s;
+	h->name = s->m.name;
+	h->clock_hz = s->m.clock_hz;
+	h->npins = s->m.npins;
+	h->pin_name = host_pin_name;
+	h->pin_logic = host_pin_logic;
+	h->mem_rule = "an address in a memory region of the machine";
+	h->mem_ok = host_mem_ok;
+	h->peek = host_peek;
+	h->statements = "until, at, uart, print, expect";
+	h->expects = "a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, "
+		     "tailchains or core";
+	h->at_ext = host_at;
+	h->expect_ext = host_expect;
+	h->check_ext = host_check;
+	simc_script_init(&s->sc, s->a, h);
+	s->sc.until = s->m.clock_hz;  /* 1 s */
+}
+
+int cms_load_script(struct cms *s, uint32_t file)
+{
+	return simc_load_script(&s->sc, file);
+}
+
+int cms_parse_time(const struct cms *s, const char *text, uint64_t *cycles)
+{
+	return simc_parse_time(s->m.clock_hz, text, 0, (uint32_t)strlen(text), cycles);
+}
+
+void cms_set_until(struct cms *s, uint64_t cycles)
+{
+	s->sc.until = cycles;
+	s->sc.until_set = 1;
+}
+
+void cms_set_vcd(struct cms *s)
+{
+	s->sleep_sig = 1;
+	s->sc.tl.keep = 1;
+}
+
+void cms_set_trace(struct cms *s, FILE *out)
+{
+	s->trace = out;
+	if (!out)
+		return;
+	if (s->m.ncores > 1)
+		fprintf(out, "%10s  %s  %8s  %-32s %3s  %s\n", "cycle", "c", "pc", "instruction", "cyc",
+			"effect");
+	else
+		fprintf(out, "%10s  %8s  %-32s %3s  %s\n", "cycle", "pc", "instruction", "cyc", "effect");
+}
+
+/* ---- the trace (§9) ---------------------------------------------------------------------- */
+
+const char *cms_reg_name(struct cms *s, uint32_t addr)
+{
+	static const struct { uint32_t a; const char *n; } scs[] = {
+		{0xE000E010u, "SYST_CSR"}, {0xE000E014u, "SYST_RVR"}, {0xE000E018u, "SYST_CVR"},
+		{0xE000E100u, "NVIC_ISER"}, {0xE000E180u, "NVIC_ICER"}, {0xE000E200u, "NVIC_ISPR"},
+		{0xE000E280u, "NVIC_ICPR"}, {0xE000ED04u, "ICSR"}, {0xE000ED08u, "VTOR"},
+		{0xE000ED0Cu, "AIRCR"}, {0xE000ED10u, "SCR"}, {0xE000ED1Cu, "SHPR2"},
+		{0xE000ED20u, "SHPR3"},
+	};
+	static char buf[40];
+	for (size_t k = 0; k < sizeof scs / sizeof scs[0]; k++)
+		if (scs[k].a == addr)
+			return scs[k].n;
+	if (addr >= 0xE000E400u && addr < 0xE000E420u) {
+		snprintf(buf, sizeof buf, "NVIC_IPR%u", (unsigned)((addr - 0xE000E400u) / 4));
+		return buf;
+	}
+	int r = cms_region_of(s, addr);
+	if (r >= 0 && s->m.regions[r].kind == CM_MEM_PERIPH) {
+		struct cms_periph *p = &s->periph[s->m.regions[r].periph];
+		const char *n = p->ops->reg_name ? p->ops->reg_name(p, addr - s->m.regions[r].base) : NULL;
+		if (n) {
+			snprintf(buf, sizeof buf, "%s.%s", p->cfg->name, n);
+			return buf;
+		}
+	}
+	return NULL;
+}
+
+void cms_trace_insn(struct cms *s, struct cm_core *c, const struct cm_insn *i, uint64_t t0,
+		    unsigned cyc, const uint32_t *before)
+{
+	char text[64], eff[320];
+	size_t n = 0;
+	cm_text_line_it(i, c->ipc, c->itc, text, sizeof text);
+	eff[0] = '\0';
+	static const char *const rn[15] = {"r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9",
+					   "r10", "r11", "r12", "sp", "lr"};
+	uint32_t now[CMS_SNAP];
+	for (int k = 0; k < 13; k++)
+		now[k] = c->r[k];
+	now[13] = cms_sp(c);
+	now[14] = c->r[14];
+	now[15] = c->apsr;
+	now[16] = c->primask;
+	now[17] = c->control;
+	for (int k = 0; k < 32; k++)
+		now[18 + k] = c->s[k];
+	now[50] = c->fpscr;
+	for (int k = 0; k < 15 && n < sizeof eff; k++)
+		if (now[k] != before[k])
+			n += (size_t)snprintf(eff + n, sizeof eff - n, " %s=%08" PRIx32, rn[k], now[k]);
+	for (int k = 18; k < 50 && n < sizeof eff; k++)
+		if (now[k] != before[k])
+			n += (size_t)snprintf(eff + n, sizeof eff - n, " s%d=%08" PRIx32, k - 18, now[k]);
+	if (now[50] != before[50] && n < sizeof eff)
+		n += (size_t)snprintf(eff + n, sizeof eff - n, " fpscr=%08" PRIx32, now[50]);
+	if (now[15] != before[15] && n < sizeof eff) {
+		char f[5];
+		int k = 0;
+		static const char fl[] = "NZCV";
+		for (int b = 0; b < 4; b++)
+			if (now[15] & (0x80000000u >> b))
+				f[k++] = fl[b];
+		f[k] = '\0';
+		n += (size_t)snprintf(eff + n, sizeof eff - n, " apsr=%s", k ? f : "-");
+	}
+	if (now[16] != before[16] && n < sizeof eff)
+		n += (size_t)snprintf(eff + n, sizeof eff - n, " primask=%" PRIu32, now[16]);
+	if (now[17] != before[17] && n < sizeof eff)
+		n += (size_t)snprintf(eff + n, sizeof eff - n, " control=%" PRIu32, now[17]);
+	for (uint32_t k = 0; k < s->ntw && n < sizeof eff; k++) {
+		const char *name = cms_reg_name(s, s->tw[k].addr);
+		int w = 2 * s->tw[k].size;
+		if (name)
+			n += (size_t)snprintf(eff + n, sizeof eff - n, " %s=%0*" PRIx32, name, w, s->tw[k].v);
+		else
+			n += (size_t)snprintf(eff + n, sizeof eff - n, " [0x%08" PRIx32 "]=%0*" PRIx32,
+					      s->tw[k].addr, w, s->tw[k].v);
+	}
+	if (s->m.ncores > 1)
+		fprintf(s->trace, "%10" PRIu64 "  %u  %08" PRIx32 "  %-32s %3u  %s\n", t0, c->id, c->ipc,
+			text, cyc, eff[0] ? eff + 1 : "");
+	else
+		fprintf(s->trace, "%10" PRIu64 "  %08" PRIx32 "  %-32s %3u  %s\n", t0, c->ipc, text, cyc,
+			eff[0] ? eff + 1 : "");
+}
+
+/* ---- after the run (§9) --------------------------------------------------------------------- */
+
+static int stop_kind(const struct cms *s)
+{
+	switch (s->stop) {
+	case CMS_STOP_BREAK:
+		return 1;
+	case CMS_STOP_ERROR:
+		return 2;
+	default:
+		return cms_asleep_now(s, 0) ? 3 : 0;
+	}
+}
+
+int cms_check(struct cms *s)
+{
+	return simc_check(&s->sc, s->core[0].cycles, s->nresets, stop_kind(s));
+}
+
+static void fmt_time(const struct cms *s, uint64_t cycles, char *buf, size_t n)
+{
+	simc_fmt_time(s->m.clock_hz, cycles, buf, n);
+}
+
+static const char *sleep_name(const struct cm_core *c)
+{
+	return c->state == CS_WFI ? ((c->scr & 4) ? "wfi, deep" : "wfi")
+	     : ((c->scr & 4) ? "wfe, deep" : "wfe");
+}
+
+void cms_report(struct cms *s, FILE *out)
+{
+	char a[32], b[32];
+	char on[16] = "";
+	if (s->m.ncores > 1)
+		snprintf(on, sizeof on, " (core %u)", s->stop_core);
+	switch (s->stop) {
+	case CMS_STOP_BREAK:
+		fprintf(out, "stop      break at 0x%08" PRIx32 "%s\n", s->stop_pc, on);
+		break;
+	case CMS_STOP_ERROR:
+		fprintf(out, "stop      error at 0x%08" PRIx32 "%s\n", s->stop_pc, on);
+		break;
+	default:
+		if (cms_asleep_now(s, 0))
+			fprintf(out, "stop      until (asleep, %s)\n", sleep_name(&s->core[0]));
+		else
+			fprintf(out, "stop      until\n");
+		break;
+	}
+	const struct cm_core *c0 = &s->core[0];
+	fmt_time(s, s->now, a, sizeof a);
+	fmt_time(s, c0->asleep, b, sizeof b);
+	fprintf(out, "time      %" PRIu64 " cycles (%s), %" PRIu64 " executed, %" PRIu64 " asleep (%s)\n",
+		s->now, a, c0->cycles, c0->asleep, b);
+	if (s->booted_rom)
+		fprintf(out, "boot      the boot ROM's start: the second stage's CRC-32 0x%08" PRIx32 " checked, "
+			"%" PRIu32 " bytes copied to 0x%08" PRIx32 " and called with lr 0\n", s->stage2_crc,
+			s->m.stage2_size, s->m.stage2_load);
+	if (s->imagedef)
+		fprintf(out, "boot      the boot ROM's start: the IMAGE_DEF at 0x%08" PRIx32 ", entered through the "
+			"vector table at 0x%08" PRIx32 "\n", s->imagedef, s->core[0].vtor);
+	for (int k = 1; k < s->m.ncores; k++) {
+		const struct cm_core *c = &s->core[k];
+		if (c->state == CS_HELD && !c->cycles) {
+			fprintf(out, "core %d    held\n", k);
+			continue;
+		}
+		fmt_time(s, c->asleep, b, sizeof b);
+		fprintf(out, "core %d    %" PRIu64 " executed, %" PRIu64 " asleep (%s)%s\n", k, c->cycles,
+			c->asleep, b, c->state == CS_HELD ? ", held" : cms_asleep_now(s, k) ? ", asleep" : "");
+	}
+	for (int k = 0; k < s->m.ncores; k++) {
+		const struct cm_core *c = &s->core[k];
+		if (c->msp_top == 0xFFFFFFFFu)
+			continue;
+		fprintf(out, "stack     core %d: ", k);
+		if (c->msp_min >= c->msp_top)
+			fprintf(out, "0 bytes");
+		else
+			fprintf(out, "%" PRIu32 " bytes (lowest MSP 0x%08" PRIx32 ")", c->msp_top - c->msp_min,
+				c->msp_min);
+		if (c->psp_top != 0xFFFFFFFFu) {
+			if (c->psp_min >= c->psp_top)
+				fprintf(out, ", PSP 0 bytes (from 0x%08" PRIx32 ")", c->psp_top);
+			else
+				fprintf(out, ", PSP %" PRIu32 " bytes (lowest 0x%08" PRIx32 ", from 0x%08" PRIx32 ")",
+					c->psp_top - c->psp_min, c->psp_min, c->psp_top);
+		}
+		fputc('\n', out);
+	}
+	for (int k = 0; k < s->m.ncores; k++) {
+		const struct cm_core *c = &s->core[k];
+		if (!c->taken)
+			continue;
+		fprintf(out, "exception core %d: %" PRIu64 " taken, %" PRIu64 " tail-chained, nested %u deep\n",
+			k, c->taken, c->tails, c->max_depth);
+	}
+	for (uint32_t k = 0; k < s->nfaults && k < CMS_MAX_FAULTS; k++) {
+		const struct cm_fault_rec *f = &s->faults[k];
+		fprintf(out, "fault     core %u at 0x%08" PRIx32 " (cycle %" PRIu64 "): %s: %s\n", f->core,
+			f->pc, f->cycle, f->exc, f->why);
+	}
+	if (s->nfaults > CMS_MAX_FAULTS)
+		fprintf(out, "fault     ... %" PRIu32 " more (CMS_MAX_FAULTS = %d are listed)\n",
+			s->nfaults - CMS_MAX_FAULTS, CMS_MAX_FAULTS);
+	for (uint32_t k = 0; k < s->nresets && k < CMS_MAX_FAULTS; k++) {
+		fmt_time(s, s->resets[k].t, a, sizeof a);
+		fprintf(out, "reset     SYSRESETREQ at %" PRIu64 " (%s)\n", s->resets[k].t, a);
+	}
+	simc_report_uarts(&s->sc, out);
+	for (int k = 0; k < s->m.nperiphs; k++)
+		if (s->periph[k].ops->report)
+			s->periph[k].ops->report(&s->periph[k], out);
+	simc_report_mems(&s->sc, out);
+	if (s->prof)
+		cms_prof_report(s, out);
+	simc_report_expect(&s->sc, out);
+}
+
+void cms_write_vcd(struct cms *s, FILE *out)
+{
+	struct simc_vcd_sig sigs[CM_MAX_PINS + CM_MAX_CORES];
+	static const char *const sleeps[CM_MAX_CORES] = {"sleep0", "sleep1"};
+	int n = 0;
+	for (int p = 0; p < s->m.npins; p++)
+		sigs[n++] = (struct simc_vcd_sig){p, s->m.pin_names[p], SIMC_Z};
+	for (int k = 0; k < s->m.ncores; k++)
+		sigs[n++] = (struct simc_vcd_sig){CM_SIG_SLEEP + k, s->m.ncores == 1 ? "sleep" : sleeps[k], 0};
+	simc_write_vcd(out, s->m.name, s->m.clock_hz, sigs, n, &s->sc.tl, s->now);
+}
+
+/* --disasm: objdump -D's lines for the loaded halfwords (§9). */
+void cms_disasm(struct cms *s, FILE *out)
+{
+	for (int r = 0; r < s->m.nregions; r++) {
+		const struct cm_region *g = &s->m.regions[r];
+		if (!s->mem[r])
+			continue;
+		const uint8_t *ld = s->loaded[r], *mem = s->mem[r];
+		uint8_t it = 0;   /* an IT block, as objdump -m armv8-m.main tracks it */
+		for (uint32_t o = 0; o + 1 < g->size; o += 2) {
+			if (!ld[o] && !ld[o + 1])
+				continue;
+			uint16_t hw1 = (uint16_t)(mem[o] | mem[o + 1] << 8), hw2 = 0;
+			int two = cm_is32(hw1) && o + 3 < g->size && (ld[o + 2] || ld[o + 3]);
+			if (two)
+				hw2 = (uint16_t)(mem[o + 2] | mem[o + 3] << 8);
+			struct cm_insn i;
+			struct cm_text t;
+			uint32_t pc = g->base + o;
+			cm_decode(hw1, hw2, &i);
+			if (cm_is32(hw1) && !two) {
+				memset(&t, 0, sizeof t);
+				snprintf(t.mnem, sizeof t.mnem, ".short");
+				snprintf(t.ops, sizeof t.ops, "0x%04x", hw1);
+			} else if (s->m.arch == CM_V8M_MAIN) {
+				int itc = cm_it_text_cond(it);
+				cm_text_it(&i, pc, itc, &t);
+				if (itc >= 0)
+					cm_it_advance(&it);
+				if (i.op == CM_IT)
+					cm_it_start(&it, &i);
+			} else {
+				cm_text(&i, pc, &t);
+			}
+			if (two)
+				fprintf(out, "%8" PRIx32 ":\t%04x %04x \t", pc, hw1, hw2);
+			else
+				fprintf(out, "%8" PRIx32 ":\t%04x      \t", pc, hw1);
+			fputs(t.mnem, out);
+			if (t.ops[0] || t.tab || t.comment[0])
+				fprintf(out, "\t%s", t.ops);
+			if (t.comment[0])
+				fprintf(out, "\t%s", t.comment);
+			fputc('\n', out);
+			if (two)
+				o += 2;
+		}
+	}
+}

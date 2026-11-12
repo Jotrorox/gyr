@@ -1,0 +1,8 @@
+task main: 1 instance
+task reader: 1 instance, spawned at ok_channel.mt:27:11
+  @hal.uart.irq.RX, waited for at ok_channel.mt:13:23
+  @BYTES.tx, waited for at ok_channel.mt:14:15
+task printer: 1 instance, spawned at ok_channel.mt:28:11
+  @BYTES.rx, waited for at ok_channel.mt:21:23
+3 tasks, 3 waits on events
+--- exit 0

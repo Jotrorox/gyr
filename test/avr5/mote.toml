@@ -1,0 +1,12 @@
+# Marks test/avr5 as a project root, so --target big5 (and huge5) finds
+# hal/devices/NAME here (a project's module comes before std's). big5 is
+# a made-up avr5 part with 16 KiB of flash, 2-word vectors and its timer,
+# pin change, watchdog and serial registers in extended I/O: the backend,
+# the analysis and the simulator run it from its manifest alone
+# (docs/manifest.md §14), with no part named in src/.
+[project]
+name = "avr5"
+
+[target]
+device = "big5"
+clock = "16MHz"

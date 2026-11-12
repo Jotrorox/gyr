@@ -1,0 +1,6 @@
+stop      until
+time      40001 cycles (40.001 ms), 40001 executed, 0 asleep (0.000 us)
+stack     6 bytes (lowest SP 0x0259)
+log       0.000044 info  t 21.500 C, cold -10.250 C (f5c0)
+log       0.008584 info  small -0.500, fine 3.1416, wide -1234.50000
+--- exit 0

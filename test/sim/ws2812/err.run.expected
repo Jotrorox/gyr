@@ -1,0 +1,36 @@
+--- stderr
+err.run.sim:4:1: error: ws2812 PIN (a pin of the rp2350)
+   4 | ws2812 # // error@+0: ws2812 PIN (a pin of the rp2350)
+     | ^~~~~~
+err.run.sim:5:1: error: ws2812 PIN (a pin of the rp2350)
+   5 | ws2812 GPIO99 # // error@+0: ws2812 PIN (a pin of the rp2350)
+     | ^~~~~~~~~~~~~
+err.run.sim:7:1: error: a ws2812 decoder is already declared on GPIO2
+   7 | ws2812 GPIO2 # // error@+0: a ws2812 decoder is already declared on GPIO2
+     | ^~~~~~~~~~~~
+err.run.sim:9:1: error: too many ws2812 decoders (SIM_MAX_WS2812 = 2)
+   9 | ws2812 GPIO4 # // error@+0: too many ws2812 decoders (SIM_MAX_WS2812 = 2)
+     | ^~~~~~~~~~~~
+err.run.sim:10:15: error: no ws2812 decoder is declared on GPIO5
+  10 | expect ws2812 GPIO5 timing # // error@+0: no ws2812 decoder is declared on GPIO5
+     |               ^~~~~
+err.run.sim:11:1: error: expect ws2812 PIN frames N, frame K "RRGGBB ..." or timing
+  11 | expect ws2812 GPIO2 # // error@+0: expect ws2812 PIN frames N, frame K "RRGGBB ..." or timing
+     | ^~~~~~~~~~~~~~~~~~~
+err.run.sim:12:1: error: expect ws2812 PIN frames N, frame K "RRGGBB ..." or timing
+  12 | expect ws2812 GPIO2 pixels 3 # // error@+0: expect ws2812 PIN frames N, frame K "RRGGBB ..." or timing
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err.run.sim:13:1: error: expect ws2812 PIN frames N, frame K "RRGGBB ..." or timing
+  13 | expect ws2812 GPIO2 frames many # // error@+0: expect ws2812 PIN frames N, frame K "RRGGBB ..." or timing
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err.run.sim:14:27: error: a ws2812 decoder keeps the pixels of its first SIM_WS2812_FRAMES = 64 frames
+  14 | expect ws2812 GPIO2 frame 64 "000000" # // error@+0: a ws2812 decoder keeps the pixels of its first SIM_WS2812_FRAMES = 64 frames
+     |                           ^~
+err.run.sim:15:1: error: expect ws2812 PIN frames N, frame K "RRGGBB ..." or timing
+  15 | expect ws2812 GPIO2 frame 0 000000 # // error@+0: expect ws2812 PIN frames N, frame K "RRGGBB ..." or timing
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err.run.sim:16:30: error: not a pixel: '00000g' (six hex digits, RRGGBB)
+  16 | expect ws2812 GPIO2 frame 0 "00000g" # // error@+0: not a pixel: '00000g' (six hex digits, RRGGBB)
+     |                              ^~~~~~
+11 errors generated.
+--- exit 1

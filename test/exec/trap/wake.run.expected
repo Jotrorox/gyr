@@ -1,7 +1,7 @@
 stop      until
-time      200000 cycles (200.000 ms), 135986 executed, 0 asleep (0.000 us), 64014 in reset (64.014 ms)
+time      200001 cycles (200.001 ms), 135987 executed, 0 asleep (0.000 us), 64014 in reset (64.014 ms)
 stack     2 bytes (lowest SP 0x025b)
-reset     watchdog at 16093 (16.093 ms), reserved 0x025e: 82 10
-mem       0x025e: 82 90
+reset     watchdog at 16093 (16.093 ms), reserved 0x025e: 81 10
+mem       0x025e: 81 90
 expect    3 met
 --- exit 0

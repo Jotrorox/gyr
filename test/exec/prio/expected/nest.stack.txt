@@ -1,0 +1,30 @@
+stack of main: 104 bytes
+      0  __reset         no frame
+      0  exec.full.run   no frame
+     12  lower.poll      12 pushed
+     84  low_deep        12 pushed, 72 locals
+      8  __fill          8 pushed
+stack of __bad_interrupt (unused vectors): 36 bytes
+     36  __bad_interrupt 36 exception frame (4 of them realignment)
+stack of executor high (PENDSV, vector 13): 88 bytes
+     44  exec.full.run_high 36 exception frame (4 of them realignment), 8 pushed
+     12  upper.poll      12 pushed
+     24  exec.full.wait<u32>.poll 16 pushed, 8 locals
+      8  exec.full.try_take<u32> 8 pushed
+stack of isr TIMER_IRQ_0 (vector 15): 40 bytes
+     40  hal.timer.tick.alarm 36 exception frame (4 of them realignment), 4 pushed
+stack of isr TIMER_IRQ_3 (vector 18): 52 bytes
+     52  top             36 exception frame (4 of them realignment), 16 locals
+stack of executor mid (SPARE_IRQ_0, vector 41): 132 bytes
+     44  exec.full.run_mid 36 exception frame (4 of them realignment), 8 pushed
+     12  middle.poll     12 pushed
+     68  mid_deep        12 pushed, 56 locals
+      8  __fill          8 pushed
+priorities (NVIC), the most urgent first: an entry is preempted only by those above it
+  0x00    isr TIMER_IRQ_3                      52 bytes,   52 with those above
+  0x40    executor high (PENDSV)               88 bytes,  140 with those above
+  0x80    executor mid (SPARE_IRQ_0)          132 bytes,  272 with those above
+  thread  main                                104 bytes,  376 with those above
+worst case 376 bytes: main 104 + executor mid (SPARE_IRQ_0) 132 + executor high (PENDSV) 88 + isr TIMER_IRQ_3 52 (3 priorities nested)
+stack from 0x20041ff8 down to 0x20041e80; statics end at 0x2000006c, 269844 bytes spare
+--- exit 0

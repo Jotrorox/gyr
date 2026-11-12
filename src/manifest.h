@@ -36,10 +36,13 @@ struct mf_mem {
 struct mf_reg {
 	const char *name;      /* interned */
 	struct decl *decl;     /* decl->reg: the fields and their access */
-	uint16_t addr;         /* data-space address */
+	uint32_t addr;         /* data-space address (AVR), bus address (Cortex-M) */
 	uint8_t size;          /* bytes */
 	uint8_t inout;         /* in and out reach it */
 	uint8_t bit;           /* sbi, cbi, sbis and sbic reach it */
+	/* Its atomic aliases (docs/manifest.md §16): a store of m to set does
+	 * R |= m, to clr R &= ~m, to xor R ^= m, in one access; 0: none. */
+	uint32_t set, clr, xor;
 };
 
 struct mf_pin {
@@ -47,6 +50,14 @@ struct mf_pin {
 	struct decl *decl;
 	uint8_t port;          /* the port letter: 'B' */
 	uint8_t bit;
+};
+
+/* A pin claimed by a call of a #[claim] function (docs/manifest.md §8). */
+struct mf_claim {
+	uint8_t port, bit;
+	span sp;               /* the pin argument of the call */
+	const char *owner;     /* the binding the call initialises, or NULL */
+	struct decl *fn;       /* the #[claim] function called */
 };
 
 struct mf_irq {
@@ -67,8 +78,146 @@ struct mf_enable {
 	uint32_t vector;       /* its number in VECTORS */
 	const char *reg;       /* interned: the device's register */
 	const char *field;     /* interned: the field */
-	uint16_t addr;         /* the register's data address */
-	uint16_t mask;         /* the field's bits in the register */
+	uint32_t addr;         /* the register's address */
+	uint32_t mask;         /* the field's bits in the register */
+};
+
+/* The registers the runtime and the simulator find by what they do
+ * (docs/manifest.md §14): SYSTEM, TIMER0, PIN_CHANGES, USARTS, USI and FLAGS.
+ * A NULL register: the manifest does not say (the feature is absent). */
+struct mf_system {
+	const struct mf_reg *reset_flags;   /* porf, extrf, borf, wdrf */
+	const struct mf_reg *watchdog;      /* wdp, wde, wdce, wdie, wdif (wdp3) */
+	const struct mf_reg *sleep;         /* se, sm */
+	const struct mf_reg *pull_ups;      /* pud */
+	const struct mf_reg *int_sense;     /* isc0 */
+};
+
+struct mf_timer8 {
+	const struct mf_reg *control_a, *control_b, *count, *compare_a, *compare_b, *prescaler;
+	int overflow, match_a, match_b;   /* vector numbers, -1 when not named */
+};
+
+struct mf_timer16 {
+	const struct mf_reg *control_a, *control_b, *count, *compare_a, *compare_b;
+	int overflow, match_a, match_b;   /* vector numbers */
+	const struct mf_reg *top;   /* a Timer8Fast's (§14): OCR1C; NULL for a Timer16 */
+	uint8_t small;              /* a Timer8Fast: the ATtiny85's 8-bit Timer1 */
+};
+
+struct mf_pcint {
+	uint32_t vector;       /* a pin interrupt of INTERRUPTS */
+	const struct mf_reg *mask;
+};
+
+struct mf_usart {
+	const struct mf_reg *control_a, *control_b, *control_c, *baud, *data;
+	uint32_t tx;           /* index into manifest.pins */
+};
+
+/* The USI (docs/manifest.md §14): its registers and its two-wire pins. */
+struct mf_usi {
+	const struct mf_reg *data, *buffer, *status, *control;
+	uint32_t sda, scl;     /* indices into manifest.pins */
+};
+
+/* A Cortex-M part (docs/manifest.md §16): CORTEX, MEMORY and BLOCKS. */
+#define MF_MAX_STACKS 4
+#define MF_MAX_PARAMS 4
+struct mf_cortex {
+	uint8_t present;       /* the manifest declares CORTEX */
+	uint8_t prio_bits, irqs;
+	uint32_t vectors;      /* VTOR when the program starts */
+	uint32_t stacks[MF_MAX_STACKS];   /* each core's initial MSP */
+	uint32_t nstacks;
+	uint64_t systick_ref_hz;
+	uint32_t cpuid;
+	const char *launch;    /* interned: "sio-fifo", or "" */
+};
+
+/* EXECUTORS (docs/manifest.md §21): the software interrupts the priority
+ * executors run in (docs/exec.md §15), executor 1 (high) first, then 2
+ * (mid): a vector the program pends, and the NVIC priority the startup
+ * gives it, below the device interrupts' 0. */
+#define MF_MAX_EXECUTORS 2
+#define MF_MAX_CORE_VECTORS 8   /* CORE_VECTORS (§23) */
+struct mf_executor {
+	const char *level;     /* interned: "high", "mid" */
+	uint32_t vector;       /* its number in VECTORS: PendSV (13) or 15 + n */
+	uint8_t priority;      /* the priority byte (its top prio_bits bits) */
+};
+
+/* BOOT2 (docs/manifest.md §16.6): the second-stage loader [target] boot2
+ * picks (the first by default), placed at `at` (DEVICE.flash.start)
+ * before the vector table; the boot ROM copies it to `load` and runs it. */
+struct mf_boot2 {
+	uint8_t present;
+	uint8_t crc;           /* its last four bytes: the CRC-32/MPEG-2 of the others */
+	const char *name;      /* interned: "w25q080" */
+	const uint8_t *bytes;  /* in the program's arena */
+	uint32_t size, code;   /* bytes, and the instructions' bytes at the start */
+	uint32_t at, load;
+};
+
+/* UF2 (docs/flash.md §9): the part is flashed by copying a UF2 file to the
+ * USB drive its boot ROM shows. */
+struct mf_uf2 {
+	uint8_t present;
+	uint32_t family;       /* the UF2 family ID */
+	const char *board;     /* INFO_UF2.TXT's Board-ID (interned) */
+	const char *volume;    /* the drive's volume name (interned) */
+};
+
+/* SWD (docs/manifest.md §16.7, docs/flash.md §10): the part as a CMSIS-DAP
+ * probe reads it over SWD, and how its boot ROM's flash functions are found
+ * and called. */
+#define MF_MAX_ROMCALLS 4
+struct mf_swd {
+	uint8_t present;
+	uint32_t dpidr, targetid, targetsel, ap;
+	uint32_t rom_at, table, flags;
+	uint8_t magic[8];
+	uint32_t nmagic;
+	struct { char code[3]; uint32_t arg; } setup[MF_MAX_ROMCALLS];
+	uint32_t nsetup;
+	char functions[6][3];  /* connect, exit XIP, erase, program, flush, enter XIP */
+	uint32_t scratch, sector, block, block_cmd;
+};
+
+/* IMAGE_DEF (docs/manifest.md §20.2): the metadata block a boot ROM wants
+ * within the first `within` bytes of an image (the RP2350's), placed by
+ * the backend right after the vector table. */
+#define MF_MAX_IMAGEDEF 64
+struct mf_imagedef {
+	uint8_t present;
+	uint32_t words[MF_MAX_IMAGEDEF];
+	uint32_t nwords, within;
+};
+
+struct mf_region {         /* MEMORY */
+	const char *name;
+	uint32_t start, size;
+	uint8_t write, exec;   /* RAM; instructions may be fetched from it */
+	uint8_t cost, wait;
+	uint16_t miss, line;
+	uint8_t shared;        /* SHARED names it: every core reaches it (docs/cores.md §3) */
+};
+
+struct mf_block {          /* BLOCKS */
+	const char *model, *name;
+	uint32_t base, size;
+	uint8_t cost, wait;
+	uint32_t nparams;
+	struct { const char *key; uint32_t value; } params[MF_MAX_PARAMS];
+};
+
+/* CAPS (docs/manifest.md §17) and the tier computed from it. */
+struct mf_caps {
+	uint8_t present;
+	uint8_t softfloat, softfloat64, fpu32, fpu64, exact_timing, datastacks, dma, radio, usb;
+	uint8_t cores;
+	const char *programs;  /* interned: "pio", or "" */
+	uint8_t tier;          /* the presets it meets (deps_tier, docs/deps.md §7) */
 };
 
 struct manifest {
@@ -81,7 +230,7 @@ struct manifest {
 	struct mf_mem flash, sram, eeprom;
 	/* Data addresses: I/O address 0 is io_base; sbi/cbi reach
 	 * [io_base, io_bit_end), in/out reach [io_base, io_end). */
-	uint16_t io_base, io_bit_end, io_end;
+	uint32_t io_base, io_bit_end, io_end;
 	uint16_t reserved;     /* bytes at the top of SRAM kept for the runtime */
 	const char **vectors;  /* interned, by vector number */
 	uint32_t nvectors;
@@ -96,6 +245,40 @@ struct manifest {
 	struct mf_enable *enables;  /* ENABLES, in its order */
 	uint32_t nenables;
 	uint8_t enables_complete;   /* every vector but the reset has an enable */
+	struct mf_enable *flags;    /* FLAGS: the field a vector's pending interrupt sets */
+	uint32_t nflags;
+	struct mf_system sys;       /* SYSTEM */
+	struct mf_timer8 timer0;    /* TIMER0; control_b NULL when absent */
+	struct mf_timer16 timer1;   /* TIMER1; control_b NULL when absent */
+	struct mf_pcint *pcints;    /* PIN_CHANGES */
+	uint32_t npcints;
+	struct mf_usart *usarts;    /* USARTS */
+	uint32_t nusarts;
+	struct mf_usi usi;          /* USI; control NULL when absent */
+	uint8_t vector_words;       /* words per vector table entry: 1 (rjmp) or 2 (jmp) */
+	struct mf_cortex cortex;    /* CORTEX; present 0 on an AVR part */
+	struct mf_executor executors[MF_MAX_EXECUTORS];   /* EXECUTORS (§21) */
+	uint32_t nexecutors;
+	/* CORE_VECTORS (§23): a line each core takes on its own, core 0's and
+	 * core 1's vector numbers (docs/cores.md §2) */
+	struct { uint32_t vector, core1; } core_vectors[MF_MAX_CORE_VECTORS];
+	uint32_t ncore_vectors;
+	uint32_t core_number;       /* CORE_NUMBER (§23): where a core reads its number; 0: none */
+	struct mf_boot2 boot2;      /* BOOT2; present 0 when the part has none */
+	struct mf_uf2 uf2;          /* UF2; present 0 when it is not flashed by copy */
+	struct mf_swd swd;          /* SWD; present 0 when no probe flashes it */
+	struct mf_imagedef imagedef; /* IMAGE_DEF; present 0 when the boot ROM wants none */
+	struct mf_region *regions;  /* MEMORY */
+	uint32_t nregions;
+	struct mf_block *blocks;    /* BLOCKS */
+	uint32_t nblocks;
+	struct mf_caps caps;        /* CAPS */
+	struct { uint32_t start, end, xor, set, clr; } atomic[MF_MAX_PARAMS];  /* ATOMIC */
+	uint32_t natomic;
+	uint64_t xosc_hz;           /* XOSC: the crystal (0: none) */
+	struct { uint32_t refdiv, fbdiv, postdiv1, postdiv2; } pll;  /* PLL_SYS: for DEVICE.clock */
+	struct mf_claim *claims;    /* every pin the program claims, in program order */
+	uint32_t nclaims;
 };
 
 struct manifest_opts {
@@ -112,8 +295,20 @@ int manifest_check(struct program *p, const struct manifest_opts *o);
 
 /* Queries. Names are compared as strings; NULL or -1 when absent. */
 const struct mf_reg *manifest_reg(const struct manifest *m, const char *name);
+/* The bits of field `name` of register r (0 when it has none); *lsb gets
+ * its first bit. */
+uint32_t manifest_field(const struct mf_reg *r, const char *name, int *lsb);
+/* FLAGS' and ENABLES' entry of vector v, or NULL. */
+const struct mf_enable *manifest_flag(const struct manifest *m, uint32_t v);
+const struct mf_enable *manifest_enable(const struct manifest *m, uint32_t v);
 const struct mf_pin *manifest_pin(const struct manifest *m, const char *name);
 int manifest_vector(const struct manifest *m, const char *name);
+
+/* The vector core k's program binds a library's handler of vector name
+ * to (docs/cores.md §2, docs/manifest.md §23): CORE_VECTORS' line of core
+ * k for core 0's, else name itself (a line each core's NVIC has, which
+ * each core enables for itself). */
+const char *manifest_core_vector(const struct manifest *m, const char *name, uint32_t k);
 const struct mf_irq *manifest_irq(const struct manifest *m, const char *vector);
 /* Can the pin interrupt on vector detect sense (one SENSE_* bit)? 1 or
  * 0; -1 if the device has no pin interrupt on that vector. */

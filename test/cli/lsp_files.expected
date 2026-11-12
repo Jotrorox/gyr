@@ -1,0 +1,3 @@
+--- stderr
+mote: error: lsp: takes no files; it speaks LSP on stdin and stdout (docs/lsp.md)
+--- exit 2

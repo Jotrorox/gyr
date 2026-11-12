@@ -1,0 +1,8 @@
+# A deliberately wrong side table for hook.hex (docs/stacks.md §9): the
+# tail of data stack 0 starts two bytes below its top, so the hook fires
+# on the last bytes each push writes.
+version 1
+region 0x002a 0x0128 0x010e 0x08fa below the stack of main
+region 0x0128 0x014e 0x010e 0x08f8 below the stack of __mul1
+region 0x0170 0x0176 0x010e 0x08f8 below the stack of __trap_unreachable
+tail 0x002a 0x0176 0x010a 2 0x00fe 1 0x010a data stack 0 above its top, misplaced

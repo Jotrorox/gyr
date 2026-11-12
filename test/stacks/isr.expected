@@ -1,0 +1,6 @@
+data     14 of 1024 bytes ([memory] data), 2 stacks: 2 proven (14 bytes), 0 checked (0 bytes)
+proven   stack 0  at +0     6 bytes, the high-water mark
+  seen         tick           [u8; >..]      elem 1   4 (counted)           isr.mt:13:9
+proven   stack 1  at +6     8 bytes, the high-water mark
+  log          main           [u8; >..]      elem 1   6 (counted)           isr.mt:19:9
+--- exit 0

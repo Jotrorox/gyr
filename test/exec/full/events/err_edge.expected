@@ -1,0 +1,9 @@
+--- stderr
+err_edge.mt:15:15: error: the event @hal.gpio.edge.EDGES[main:main.btn.bit] has two waiters: task right waits for it here, and task left can be waiting for it at the same time; an event wakes one waiter, so give its waits to one task and hand on what it sees through a Channel or a Signal (docs/exec.md §14.6)
+  15 |         await b.edge(falling)
+     |               ^~~~~~~~~~~~~~~
+err_edge.mt:8:15: note: task left waits for @hal.gpio.edge.EDGES[main:main.btn.bit] here
+   8 |         await b.edge(falling)
+     |               ^~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

@@ -1,0 +1,3 @@
+# mote: sim --manifest --target huge5
+# huge5 has 128 KiB of flash, more than the 64 KiB the simulator models
+# (docs/sim.md §2): an error naming the part.

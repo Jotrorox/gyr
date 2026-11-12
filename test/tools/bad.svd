@@ -1,0 +1,17 @@
+<device>
+  <peripherals>
+    <peripheral>
+      <name>P</name>
+      <baseAddress>0x40000000</baseAddress>
+      <registers>
+        <register>
+          <name>R</name><addressOffset>0</addressOffset>
+          <fields>
+            <field><name>A</name><bitRange>[3:0]</bitRange></field>
+            <field><name>B</name><bitRange>[4:2]</bitRange></field>
+          </fields>
+        </register>
+      </registers>
+    </peripheral>
+  </peripherals>
+</device>

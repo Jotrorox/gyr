@@ -1,0 +1,6 @@
+--- stderr
+err_loop_empty.mt:6:5: error: this loop has an empty body: every iteration must take a cycle
+   6 |     loop {} // error@+0: this loop has an empty body: every iteration must take a cycle
+     |     ^~~~
+1 error generated.
+--- exit 1

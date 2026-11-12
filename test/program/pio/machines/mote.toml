@@ -1,0 +1,15 @@
+# Five programs on PIO block 1 (docs/program.md §10.2).
+[program.a]
+block = 1
+
+[program.b]
+block = 1
+
+[program.c]
+block = 1
+
+[program.d]
+block = 1
+
+[program.e]
+block = 1

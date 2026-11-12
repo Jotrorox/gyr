@@ -1,0 +1,24 @@
+flash 1456 of 4194304 bytes, ram 0 of 532472 bytes (+8 reserved), stack 64 bytes from 0x20081ff8
+   size  addr        function
+    784  0x10000028  main
+    140  0x10000338  hal.devices.rp2350.clock_init
+     62  0x100004aa  __trap
+     60  0x100003c4  hal.gpio.output
+     58  0x10000470  hal.engines.pio.pin
+     44  0x10000502  __umull
+     36  0x10000418  hal.gpio.banks_on
+     32  0x10000450  hal.gpio.function
+     24  0x10000400  hal.engines.pio.pop_u8_block<0, 0, 0>[flash]
+     20  0x10000010  __image_def
+     20  0x1000043c  hal.gpio.pad_v
+     16  0x10000000  (vectors)
+     16  0x100004ec  __ovf_umul32
+      4  0x10000024  __reset
+      4  0x100004e8  __trap_overflow
+      4  0x100004fc  __trap_shift
+      2  0x10000500  __bad_interrupt
+   size  addr        static
+    128  0x10000530  @sample4.image (flash)
+  slots  program
+      3  sample4: pio block 0, machine 0, slots 0..2
+--- exit 0

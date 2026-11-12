@@ -1,0 +1,60 @@
+machine   rp2040 (ARMv6-M, 2 cores, 125000000 Hz)
+core      6500000 Hz at reset, until the program changes clk_sys; the time base is the machine's clock
+cpuid     0x410cc601
+nvic      32 interrupts, 2 priority bits (4 levels)
+boot      0x10000100
+stage2    256 bytes at 0x10000000, run at 0x20041f00 after their CRC-32 is checked, when the image holds them
+systick   processor clock, or a reference tick every 125 cycles
+region    xip       0x10000000  2048 KiB rx   cost 2, miss 48 per 8-byte line
+region    sram      0x20000000  264 KiB  rwx  cost 2
+periph    CLOCKS    0x40008000  16 KiB   clocks, cost 2, wait 1, irq 17, rosc 6500000
+periph    RESETS    0x4000c000  16 KiB   resets, cost 2, wait 1
+periph    IO_BANK0  0x40014000  16 KiB   iobank, cost 2, wait 1, reset 5, irq 13
+periph    PADS_BANK0 0x4001c000  16 KiB   pads, cost 2, wait 1, reset 8
+periph    XOSC      0x40024000  16 KiB   xosc, cost 2, wait 1, hz 12000000
+periph    PLL_SYS   0x40028000  16 KiB   pll, cost 2, wait 1, reset 12
+periph    PLL_USB   0x4002c000  16 KiB   pll, cost 2, wait 1, reset 13
+periph    UART0     0x40034000  16 KiB   pl011, cost 2, wait 1, reset 22, irq 20, unit 0, dreq 20
+periph    UART1     0x40038000  16 KiB   pl011, cost 2, wait 1, reset 23, irq 21, unit 1, dreq 22
+periph    TIMER     0x40054000  16 KiB   timer, cost 2, wait 1, reset 21, irq 0
+periph    WATCHDOG  0x40058000  16 KiB   watchdog, cost 2, wait 1
+periph    XIP_SSI   0x18000000  256 B    ssi, cost 2, wait 1
+periph    PADS_QSPI 0x40020000  16 KiB   qspipads, cost 2, wait 1, reset 9
+periph    DMA       0x50000000  16 KiB   dma, cost 2, reset 2, irq 11, channels 12
+periph    PIO0      0x50200000  16 KiB   pio, cost 2, reset 10, irq 7, dreq 0
+periph    PIO1      0x50300000  16 KiB   pio, cost 2, reset 11, irq 9, dreq 8
+periph    SIO       0xd0000000  4 KiB    sio, cost 1, irq 15
+pins      GPIO0 GPIO1 GPIO2 GPIO3 GPIO4 GPIO5 GPIO6 GPIO7 GPIO8 GPIO9 GPIO10 GPIO11 GPIO12 GPIO13 GPIO14 GPIO15 GPIO16 GPIO17 GPIO18 GPIO19 GPIO20 GPIO21 GPIO22 GPIO23 GPIO24 GPIO25 GPIO26 GPIO27 GPIO28 GPIO29
+irq       0 TIMER_IRQ_0
+irq       1 TIMER_IRQ_1
+irq       2 TIMER_IRQ_2
+irq       3 TIMER_IRQ_3
+irq       4 PWM_IRQ_WRAP
+irq       5 USBCTRL_IRQ
+irq       6 XIP_IRQ
+irq       7 PIO0_IRQ_0
+irq       8 PIO0_IRQ_1
+irq       9 PIO1_IRQ_0
+irq       10 PIO1_IRQ_1
+irq       11 DMA_IRQ_0
+irq       12 DMA_IRQ_1
+irq       13 IO_IRQ_BANK0
+irq       14 IO_IRQ_QSPI
+irq       15 SIO_IRQ_PROC0
+irq       16 SIO_IRQ_PROC1
+irq       17 CLOCKS_IRQ
+irq       18 SPI0_IRQ
+irq       19 SPI1_IRQ
+irq       20 UART0_IRQ
+irq       21 UART1_IRQ
+irq       22 ADC_IRQ_FIFO
+irq       23 I2C0_IRQ
+irq       24 I2C1_IRQ
+irq       25 RTC_IRQ
+irq       26 SPARE_IRQ_0
+irq       27 SPARE_IRQ_1
+irq       28 SPARE_IRQ_2
+irq       29 SPARE_IRQ_3
+irq       30 SPARE_IRQ_4
+irq       31 SPARE_IRQ_5
+--- exit 0

@@ -1,0 +1,5 @@
+checks_checked.mt:7:5: data-stack check in fn main: the top after 'var xs: [u8; >..] = []' is not proven within its data stack (top 0..=65535, limit 1010)
+checks_checked.mt:10:9: data-stack check in fn main: the top after 'xs.push(i *% 3)' is not proven within its data stack (top 0..=65535, limit 1010)
+checks_checked.mt:15:21: data-stack check in fn main: the length at 'ys.push(x)' is not proven below its max = 12 (length 0..=65535)
+3 checks remain
+--- exit 0

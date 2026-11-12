@@ -1,0 +1,26 @@
+# mote: sim wfi.hex --machine m0plus.machine --vcd -
+# WFI stops the executed cycle counter until a scripted interrupt
+# (docs/sim_cm.md §7, §11); time goes on, and the VCD's sleep signal shows
+# it. At 1 MHz a cycle is a microsecond.
+#
+# ldr 2, movs 1, str 2 (IRQ3 enabled) and wfi 2 end at 7: asleep 7..1000.
+# IRQ3 is pended at 1000; it wakes the core, the entry takes 1000..1015,
+# the handler (ldr 2, ldr 2, adds 1, str 2, bx 2: count 1) 1015..1024, the
+# return 1024..1039. cpsid 1, wfi 2: asleep 1042..1500. The second IRQ3 at
+# 1500 wakes the core but PRIMASK keeps it pending: the program goes on at
+# 1500 (ldr 2, ldr 2: r1 1, movs 1: r4 1, cpsie 1 to 1506), and at the
+# boundary after cpsie it is taken: 1506..1521, the handler 1521..1530
+# (count 2), the return 1530..1545, ldr 2 (r1 2), bkpt at 1547.
+#
+# Executed: 7 + 15 + 9 + 15 + 3 + 6 + 15 + 9 + 15 + 2 = 96; asleep 993 +
+# 458 = 1451.
+until 2ms
+at 1ms: irq 3
+at 1500us: irq 3
+expect stop break
+expect cycles 96
+expect asleep 1451
+expect exceptions 2
+expect r4 1
+expect r1 2
+expect mem 0x20000000 2 0 0 0

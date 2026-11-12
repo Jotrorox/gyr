@@ -43,10 +43,16 @@ struct type *t_named(int kind, struct decl *d, struct type **args, uint32_t n);
 struct type *t_wrap(int kind, struct type *a);   /* FUTURE, HANDLE, RANGE */
 struct type *t_opaque(const char *name, struct type **args, uint32_t n);
 struct type *t_unitq(const char *name);
+/* Program types (docs/program.md §4); state is one of PT_*. */
+enum { PT_DECL, PT_LOADED, PT_RUNNING, PT_FIFO_IN, PT_FIFO_OUT };
+struct type *t_program(struct decl *d, int state, struct type *elem, uint32_t line);
 struct type *t_value(uint32_t v);                 /* TY_VALUE */
 struct type *t_generic_of(struct decl *d);        /* TY_GENERIC of a parameter */
-struct type *t_pool(struct type *elem, uint32_t n);  /* Pool(T, N) */
+struct type *t_pool(struct type *elem, uint32_t n, int gen);  /* Pool(T, N[, gen]) */
 int is_pool(const struct type *t);
+int pool_gen(const struct type *t);               /* Pool(T, N, gen) */
+int pool_decl_gen(const struct decl *d);          /* a static declared Pool(T, N, gen) */
+int pool_flag_arg(const struct node *x);          /* the bare flag gen */
 uint32_t pool_len_size(const struct type *t);     /* 1 or 2 */
 struct type *t_fixed(uint32_t i, uint32_t f);     /* q<I,F>, or NULL */
 /* The integer type of a value generic (<N: usize>), or NULL for a type
@@ -58,6 +64,9 @@ struct type *type_arg(struct tc *c, struct node *x);
  * its target around it), or NULL (docs/bytes.md §2). Messages may be
  * written into buf. */
 const char *wire_why(struct type *t, int links, char *buf, size_t n);
+
+/* The variant x writes out (E.V { … }, E.V(…), E.V) of enum e, or -1. */
+int written_variant(struct node *x, const struct type *e);
 
 /* Type expressions and declarations. */
 struct type *ty_expr(struct tc *c, struct node *x);
@@ -87,6 +96,8 @@ int known_space(const char *name);
 /* check.c */
 void check_fn_body(struct tc *c, struct node *fn);
 struct type *check_init(struct tc *c, struct node *init, struct type *want);
+/* A program's header lines (check.c, docs/program.md §3). */
+void program_header(struct tc *c, struct node *x);
 
 /* manifest.c, the type checker's side of registers: builds d->reg from
  * the reg declaration (once) and returns the register's type; checks

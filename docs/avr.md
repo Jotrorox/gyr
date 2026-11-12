@@ -32,13 +32,20 @@ The backend needs a device (`p->manifest`, docs/manifest.md): from
 `--target NAME` or a loaded `hal.devices.NAME`. It generates code for
 `Arch.Avr25` parts with at most 8 KiB of flash, where `rjmp`/`rcall`
 reach every word (the PC wraps at the end of the flash) and `jmp`/`call`
-do not exist. Another architecture or a larger flash is an error that
-names the device. Everything device-specific comes from the manifest:
-the vector count, the SRAM range and its reserved top bytes, the I/O
-ranges (which registers `in`/`out` and `sbi`/`cbi` reach), the clock
-(delay loops, §6.8), and the registers `SPL`/`SPH`/`SREG` (fixed data
-addresses `0x5D`, `0x5E`, `0x5F` on every AVRe part) and `WDTCR`/`MCUSR`
-(for the trap handler, §7).
+do not exist, and for `Arch.Avr5` parts with at most 64 KiB, where `lpm`
+reaches every byte and a return address is two bytes; there calls and
+jumps from part to part are `call` and `jmp` (§6.3) and a vector is two
+words (§4). The multiplier of `Avr5` is not used: the multiply helpers
+(§6.6) are the same on both. Another architecture or a larger flash is
+an error that names the device (`test/avr5/err_huge.mt`). Nothing in the
+backend names a part: everything device-specific comes from the
+manifest: the vector count and entry size, the SRAM range and its
+reserved top bytes, the I/O ranges (which registers `in`/`out` and
+`sbi`/`cbi` reach; registers above them, extended I/O, take `lds`/`sts`),
+the clock (delay loops, §6.8), the registers `SPL`/`SPH`/`SREG` (fixed
+data addresses `0x5D`, `0x5E`, `0x5F` on every AVRe part), and SYSTEM's
+watchdog and reset-flag registers and their fields (for the trap handler
+and `hal.cpu.restart`, §7; docs/manifest.md §14).
 
 **`#[ram]`.** doc.pdf's `#[ram]` places a function in SRAM, "so the
 budget is exact even on an XIP part". An AVR core fetches instructions
@@ -77,7 +84,16 @@ startup). The stack grows down from `RAMEND − reserved` (`0x025D` on the
 ATtiny85); the reserved bytes above it belong to the trap handler (§7)
 and are never written otherwise. A program with no trap handler and no
 reader of the boot record (§7) keeps nothing there: its stack grows down
-from `RAMEND` itself, and `mote size` says no bytes are reserved. The image may not overlap: statics that
+from `RAMEND` itself, and `mote size` says no bytes are reserved; unless
+the image is for micronucleus (`program.micronucleus`, docs/hw.md §4),
+which keeps them always, so that the stack never writes the bootloader's
+magic word. An image `mote test` builds (`program.test_image`, docs/tools.md
+§2.2) keeps two bytes more, always: the **test block**, the verdict at
+`RAMEND − DEVICE.reserved` and the selected test below it (`0x025D` and
+`0x025C` on the ATtiny85), so its stack grows down from `RAMEND −
+reserved − 2`; std.test's built-ins `test_verdict` and `test_case` are an
+`sts`/`lds` of them (`avr_image.test_verdict`, `test_case`), and an error
+in any other image. The image may not overlap: statics that
 do not fit the SRAM (with the stack room of main's frame) or code that
 does not fit the flash are errors naming the sizes.
 
@@ -122,7 +138,14 @@ something uses the stack — an `rcall` or a `push` anywhere in the image,
 a bound vector (an interrupt pushes the PC), or a main that returns;
 `Y` is loaded only then or when main has a frame. And `SP` keeps its
 reset value, `RAMEND` on these parts, when that is `SP0` (no reserved
-bytes kept, no frame of main). A program that sets neither (blink: two
+bytes kept, no frame of main). Behind a bootloader SP is not its reset
+value (micronucleus jumps to the startup with SP at 0x0258, docs/hw.md
+§3; the Uno's optiboot, the "arduino" programmer, with SP at RAMEND − 2,
+docs/hw.md §9), so SP is set whenever the stack is used (`program.
+bootloader`, set by the driver from the programmer; micronucleus also
+keeps the reserved bytes always); its high byte is RAMEND's after both,
+so the startup writes only `SPL` when SP0's high byte is RAMEND's (`ldi
+r28, lo8(SP0) ; out SPL, r28`; `test/avr5/isr_arduino.mt`). A program that sets neither (blink: two
 bit writes and a counted loop; uart, whose calls start below `RAMEND`)
 starts with `eor r1, r1` and falls into main. This decision and `mote
 stack`'s bound agree: `SP` is set exactly when the bound is larger than
@@ -229,7 +252,14 @@ changes nothing doc.pdf's rule describes (doc.pdf also drops "every
 function, static and vector not reachable from main, an isr …"). The
 startup follows right after the last entry; a program that binds no
 vector has no table at all, its startup at address 0, where the reset
-starts the core (blink: 26 bytes). Otherwise (a write the check cannot
+starts the core (blink: 26 bytes). An entry is one `rjmp` on an `Avr25`
+part and one `jmp` (two words) on an `Avr5` part, where vector `k` is at
+byte `4k` — unless the image is for a
+micronucleus bootloader (`program.micronucleus`, set by the driver from
+the programmer, docs/flash.md §2): micronucleus 1.x moves the `rjmp`s of
+words 0 and 2 below itself and puts jumps to itself there (docs/hw.md
+§2), so the table keeps vectors 0 to 2, unused ones `rjmp 0` (blink on
+the Digispark: 32 bytes, three `rjmp`s then the startup). Otherwise (a write the check cannot
 decide, or a manifest without `ENABLES`) the table is complete, unused
 entries `rjmp 0`. `mote size -v` reports which case holds (`avr: vector
 table: …`). `test/exec/tier0/tier0.mt` (three entries, `PCINT0` the
@@ -349,8 +379,13 @@ registers:
    consecutive registers; values of two bytes or more start at an even
    register (the pairs are units, for `movw` and `adiw`).
 3. Ranges are allocated in order of their start. A value live across a
-   call-like instruction gets call-saved registers (`r2`–`r17`) that no
-   call of the function uses for its arguments; any other value prefers
+   call-like instruction gets registers that instruction leaves alone and
+   that no call of the function uses for its arguments: for a call or an
+   arithmetic helper the call-saved ones (`r2`–`r17`); for the soft
+   UART's transmitter, which changes only `r0`, `r18`, `r19`, `r24`, `X`
+   (and `r20`, `Z` at slow bauds), also `r20`–`r23` (`avr_clobbers`,
+   §6.9), so a function that sends byte after byte needs no frame. Any
+   other value prefers
    call-used ones (`r18`–`r25`; one-byte values the upper ones, where
    `ldi`, `cpi`, `subi`, `andi` and `ori` work), then call-saved. A
    parameter, the result of a call and a returned value prefer the
@@ -446,7 +481,11 @@ else `ldi` into an upper scratch register). Carries flow through
   b ; ori r24, 16`).
 - `eq`/`ne x, 0` on a byte that the instruction just before computed
   with a flag-setting operation on it (`dec`, `subi`, `and`, …) uses its
-  `Z` flag: no `cpi`. A one-byte comparison with an immediate that is the
+  `Z` flag: no `cpi`; so does `eq`/`ne x, 0` on a value of several bytes
+  that the instructions just before computed by a subtraction, low byte
+  first (`subi`/`sub`, then `sbci`/`sbc` per byte: each keeps `Z` only
+  while its byte is 0 too): no `cpi ; cpc` (a two-byte count, `left -%=
+  1; if left == 0`). A one-byte comparison with an immediate that is the
   first instruction of a block whose only predecessor ended in a branch on
   the same comparison (same register, same immediate) reuses its flags:
   no `cpi` (a tag dispatch `tag <= 1`, then `tag == 2`). `cpi r, 0 ; breq
@@ -522,6 +561,16 @@ else `ldi` into an upper scratch register). Carries flow through
   elements counted in `r1`.
 
 ### 6.3 Calls
+
+On a part with more than 8 KiB of flash the PC does not wrap and
+`rjmp`/`rcall` reach 4 KiB either way, so every call and jump from one
+part of the image to another (a function, a helper, a trap stub, the
+vector table's entries, `__reboot`'s jump to 0) is `call`/`jmp` (two
+words, 4 and 3 cycles) — always, not only out of reach: one form whatever
+the layout, so the trap handler knows the length of the call it returns
+from (§7). Jumps inside a part stay `rjmp` and branches; a part larger
+than `rjmp`'s 4 KiB is an error at the jump. `mote stack` and `mote
+timing` follow `call` and `jmp` as `rcall` and `rjmp` (docs/stack.md §2).
 
 Arguments are moved into their registers as one parallel move (cycles
 broken through `r0`), then `rcall`, then the result is moved out of
@@ -624,6 +673,84 @@ at run time) it calls `__spin`, which subtracts the nanoseconds of one
 10-cycle pass from `d` until it borrows: accurate to one pass plus the
 call. Interrupts that run during a delay lengthen it.
 
+### 6.9 `uart_tx`: the soft UART transmitter
+
+`intrinsic uart_tx(mask, byte, baud)` (hal.uart's `write`, docs/fmt.md
+§2) sends `byte` on the pin of port B whose bit is set in `mask`: 8N1,
+least significant bit first. The baud is always an immediate (the value
+argument of `SoftTx<baud>`); the bit time is `c = round(clock / baud)`
+cycles of the configured clock, which must be at least 9 and within 2 %
+of the baud (`fmt_uart_cycles`; the manifest pass checks the same at
+each `soft_tx`, docs/fmt.md §2). The intrinsic is a call of the
+transmitter for `c`, `__uart_tx_C`, a helper made on first use (at most
+`AVR_MAX_UARTS` = 4 different bit times an image), with its own
+convention: the byte in `r24`, the mask in `r25` (a register or an
+immediate), which it keeps:
+
+```
+__uart_tx_C:
+    in   r0, SREG
+    push r0                ; the I bit, given back at the end
+    cli                    ; no interrupt inside a byte
+    in   r18, PORTB        ; r18: PORTB with the pin low
+    mov  r19, r18
+    or   r19, r25          ; r19: with the pin high
+    mov  r0, r25
+    com  r0
+    and  r18, r0
+    out  PORTB, r18        ; the start bit's edge
+    ldi  r27, 9            ; 8 data bits and the stop bit (r20 at slow bauds)
+    DELAY(C - 5)
+1:  mov  r0, r18
+    sbrc r24, 0
+    mov  r0, r19           ; 3 cycles whichever the bit is
+    out  PORTB, r0         ; this bit's edge
+    sec
+    ror  r24               ; the next bit; ones shift in, the last is the stop bit
+    DELAY(C - 9)
+    dec  r27
+    brne 1b
+    pop  r0
+    out  SREG, r0
+    ret
+```
+
+`DELAY(n)` is §6.8's exact loop; its counter is `r26` (`X`, and `Z` past
+4 × 65 536 cycles). The bit counter is `r27` when the delays fit `r26`
+alone (`C ≤ 775`, every baud from 1300 up at 1 MHz), else `r20`. So the
+transmitter changes `r0`, `r18`, `r19`, `r24`, `X` (and `r20`, `Z` when
+the bits are that slow) and keeps everything else, `r25` included:
+`avr_clobbers` tells the register allocator (§5), and a value live
+across it may stay in `r20`–`r23`. `fmt.put_u16` holds the logger's
+address and the value there and needs no frame (docs/fmt.md §3).
+
+Each edge is `C` cycles after the one before: from the start bit's
+`out`, `ldi` (1), the delay and the 4 cycles to the next `out`; in the
+loop, `sec`, `ror` (2), the delay, `dec` (1), the taken `brne` (2) and
+the 4. The stop bit lasts at least `C` (the rest of the last pass, `pop`,
+`out`, `ret`, and the caller's next call). With the two images of `PORTB`
+made with interrupts off, nothing else can change the port during the
+byte. The helper is `10 × C + 13` cycles (1053 at 104), exact for `mote
+timing` (its loops are counted: 9 passes, and the delays), and uses one
+byte of stack beyond its return address; interrupts wait at most that
+long. A `uart_tx` whose mask is an immediate with one bit records the pin
+and baud in the image (`avr_image.uarts`). `test/fmt/uart.run.sim` and
+`test/fmt/mhz16/uart.run.sim` assert every edge at its cycle at 1 MHz
+(104) and 16.5 MHz (143).
+
+### 6.10 `run_code`: the cpu engine's routine
+
+`intrinsic run_code(state, routine)` (docs/program.md §17.4) calls the
+code of a cpu engine Image, a flash constant aligned to a word (`struct
+ir_static.align`, which `avr_link` honours): the state in r24:r25 and the
+Image's address in r22:r23, as a call of two pointers; `movw r30, r22 ;
+lsr r31 ; ror r30 ; icall`, the routine's status back in r24. It clobbers
+what a call does (the routine keeps r2–r17 and Y, and leaves r1 zero).
+`mote stack` counts the `icall` as 22 bytes below the frame: its return
+address and the 20 the routine may push (docs/stack.md §3); `mote timing`
+cannot follow it (the routine's own timing is its contract).
+
+
 ## 7. Traps
 
 All checks share one handler, `__trap`, reached through one stub per
@@ -640,21 +767,47 @@ reason codes are `enum ir_trap`'s order plus one:
 | 6 | cancelled |
 | 7 | unwrap (`.unwrap()`, `.expect(msg)` on `None`/`Err`, docs/bytes.md §2) |
 
+A failed `assert(c)` (IR reason `assert`, docs/tools.md §2.3) calls
+`__trap_unreachable`: the word's three bits hold seven codes (bit 15 is
+the boot record's, below), so it shares code 5, and the image's trap
+sites tell the two apart. A stale pool link (IR reason `stale`,
+docs/bytes.md §5.2) calls `__trap_unwrap` and shares code 7 the same
+way: it is the ? form's None where a live link was demanded. A data
+stack's limit and an array's `max =` (IR reason `stack`, docs/stacks.md
+§7) call `__trap_bounds` and share code 4: they are a length past its
+bound. This is the one mapping of IR reasons to codes; the Thumb backend
+uses it unchanged (docs/thumb.md §7).
+
+**Trap sites.** The backend records every call of a trap stub with the
+IR check or trap it was made for: `avr_image.traps`, each with the byte
+address of the `rcall` (or `call`), the IR reason and the source span of
+the check, in address order. The word address in the reserved word is
+that `rcall`'s, so `mote test` names the line a test trapped at
+(docs/tools.md §2.4): on a part above 8 KiB it matches the address
+modulo 4096 words.
+
 The handler (doc.pdf: "a shared handler writes a reason code and the
 faulting address to a reserved RAM word … and resets through the
 watchdog"):
 
 1. `cli`; pops the return address of the check's `rcall` and subtracts
-   one: the **word address of the faulting `rcall`**;
+   one (two for a `call`, on a part above 8 KiB, §6.3): the **word
+   address of the faulting call**;
 2. writes the reserved word, little-endian at `RAMEND − 1`
    (`0x025E`/`0x025F` on the ATtiny85): bits 0–11 the word address (the
    byte address is twice it; 12 bits cover the 4096 words of an 8 KiB
-   part), bits 12–15 the reason code. The simulator's report shows it in
+   part, and on a larger part they are the word address modulo 4096),
+   bits 12–15 the reason code. The simulator's report shows it in
    each `reset` line (`reserved 0x025e: 23 11` is an overflow at byte
    address `0x0246`);
 3. starts the watchdog in reset mode with the shortest timeout through
    the timed sequence (`WDCE|WDE`, then `WDE`; 16 ms) and waits for it
-   in a loop.
+   in a loop; behind micronucleus, where a watchdog reset leaves the part
+   resetting every 16 ms, it jumps to `__reboot` instead, which puts the
+   I/O registers the program writes back at 0 and jumps into the
+   bootloader (docs/hw.md §5). The word does not survive that: the
+   bootloader clears it, so behind micronucleus only the `#[trap]` hook
+   sees it, and the startup does not stop a watchdog nobody started.
 
 So a program with a trap handler starts by clearing `MCUSR.WDRF` and
 stopping the watchdog (§3), which `WDRF` would otherwise keep running;
@@ -784,11 +937,17 @@ whole suite runs silently with it, test/sim_corpus.sh):
    cannot keep it (root inference, docs/roots.md), so a store there is a
    dangling reference.
 
+5. **Data stacks** (docs/stacks.md §7): per stack, a **tail** line over
+   the code after the startup (which clears `.bss`), the bytes from the
+   stack's top — the u16 at its `@ds.top<k>`, an offset from the start
+   of `@ds.region`, element size 1 — to the end of its share: `data
+   stack 0 above its top`. A push stores the top before it writes, so
+   only a store above a stack's top hits (`test/stacks/hook.run.sim`).
+
 Region names say what was freed. `test/avr/hook.mt` and
 `test/avr/hook_kinds.mt` show the tables; their `.run.sim` scripts run
 them with deliberately wrong tables, one per kind, and show the hook
 firing.
-
 ## 10. Not supported by the AVR backend
 
 Each of these is an error at the instruction's span, `… is not supported
@@ -817,8 +976,9 @@ mote sim FILE.mt [SCRIPT.sim] [sim options]
   doc.pdf's one-line bar ("prints flash, static RAM, data-stack regions
   and worst-case stack as a one-line bar"): the first line of `mote
   size` below, on stdout, or on stderr when the image itself goes to
-  stdout. Phase 1 has no data stacks (docs/ir.md §8), so the bar has no
-  field for them (`test/avr/blink/build.mt`, `test/avr/hex.mt`). `--debug` also
+  stdout. The data stacks' region is a static of `.bss` (docs/stacks.md
+  §7) and counts in the bar's ram (`test/avr/blink/build.mt`,
+  `test/avr/hex.mt`). `--debug` also
   writes the side table of §9 beside it (`OUT.regions`). `--asm` prints
   the listing instead of writing files (unless `-o` is given too): every
   part of §2 under a header `ADDRESS <name>:`, a `; bbN` line where an IR
@@ -850,23 +1010,41 @@ mote sim FILE.mt [SCRIPT.sim] [sim options]
   lines): the sizes in bytes of the instances, and each function's
   frame and spills. The monomorphisation budget (docs/passes.md §3) is
   checked here, in bytes.
+- `mote size --driver NAME` measures a driver in its examples against
+  its `[size]` budget (docs/drivers.md §4). It counts bytes by source:
+  every machine instruction keeps the source file of the IR instruction
+  it was selected for (`avr_mi.file`; a prologue's and an epilogue's are
+  their function's, the vectors', the startup's and the runtime's none),
+  so code the middle end copied into a caller still counts for the file
+  it came from (`avr_bytes_of_files`, with the flash statics declared
+  there). It keeps the position of that IR instruction too
+  (`avr_mi.pos`; `pro` marks the prologue): the line table of the ELF
+  file (docs/debug.md §4).
 - doc.pdf's other `mote size` flags: `--why`, `--checks`, `--tasks` and
   `--traps` (every trap site and `.block()`) report on the IR
   (docs/passes.md §7, docs/async.md §11); `--diff` (against the last
-  build) and `--unsafe` (every escape hatch in use) are not in Phase 1,
-  and neither is `--stacks` (Tier 0 has no data stacks).
+  build) and `--unsafe` (every escape hatch in use) are not in Phase 1;
+  `--stacks` prints the data stacks the front end placed (docs/stacks.md
+  §6).
 - `--sim` (also for `mote stack` and `mote timing`): the image is for
   the simulator, so `fn main` may return (§3); without it a returning
   `main` is an error.
 - `mote sim FILE.mt` builds the program (with the side table) and runs
   it as `mote sim PROG.hex` would (docs/sim.md §9); the target defaults
   to `attiny85`, and the image is one for the simulator (`--sim`, §3).
+- Every image also gets its record beside it, `OUT.fmt` (docs/fmt.md
+  §5: the part, the clock it is built for, the soft UART and the log
+  table), when `OUT` ends in `.hex`; `mote sim OUT.hex` runs at that
+  clock. And `OUT.elf`, the image as an ELF file with DWARF 5 line
+  tables, unless `--strip` (docs/debug.md). `mote flash`
+  (docs/flash.md) builds as `mote build` does and writes the same files.
 
 ## 12. Limits
 
 | limit | value | what |
 |---|---|---|
 | `AVR_MAX_SPILL` | 63 | bytes of spills in one frame (`ldd`/`std` reach `Y+63`) |
+| `AVR_MAX_UARTS` | 4 | different soft UART bit times in one image (§6.9) |
 | `AVR_MAX_FRAME` | 32767 | bytes of one frame |
 | `AVR_MAX_MI` | 1 << 20 | machine instructions of one function |
 | `AVR_MAX_LIVE_BITS` | 1 << 27 | liveness bits of one function (blocks × registers) |
@@ -932,6 +1110,11 @@ mote sim FILE.mt [SCRIPT.sim] [sim options]
   (doc.pdf: "Mote compiles a blinking LED to under 120 bytes"), when a
   program is more than 10 % larger than its C equivalent, or when a Mote
   row grows without the table being updated.
+
+- `test/hw/attiny85/` (docs/hw.md §12): the images behind micronucleus:
+  vectors 0 to 2, SP set (`accept/isp_behind.run.sim` shows the ISP image
+  without it behind the bootloader's model), `__reboot` (`probe/`), and
+  `test/ir/restart.mt`, `intrinsic restart`.
 
 ## 14. The HAL of Phase 1
 

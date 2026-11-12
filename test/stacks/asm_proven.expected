@@ -1,0 +1,77 @@
+00000000 <(vectors)>:
+
+00000000 <__init>:
+; loop 0x0006..0x000c: 8 trips
+   0:	11 24       	eor	r1, r1
+   2:	a0 e0       	ldi	r26, 0x00	; 0
+   4:	b1 e0       	ldi	r27, 0x01	; 1
+   6:	1d 92       	st	X+, r1
+   8:	a8 30       	cpi	r26, 0x08	; 8
+   a:	e9 f7       	brne	.-6      	;  0x6
+   c:	0e 94 0b 00 	call	0x16	;  0x16
+  10:	f8 94       	cli
+  12:	98 95       	break
+  14:	fe cf       	rjmp	.-4      	;  0x12
+
+00000016 <main>:
+; frame 2: 0 pushed, 0 locals (0 spilled), 2 return address
+; loop 0x0044..0x0088 (bb1): 4 trips
+; bb0
+  16:	60 91 06 01 	lds	r22, 0x0106	;  0x800106
+  1a:	70 91 07 01 	lds	r23, 0x0107	;  0x800107
+  1e:	46 2f       	mov	r20, r22
+  20:	57 2f       	mov	r21, r23
+  22:	9a 01       	movw	r18, r20
+  24:	2e 5f       	subi	r18, 0xFE	; 254
+  26:	3f 4f       	sbci	r19, 0xFF	; 255
+  28:	20 93 06 01 	sts	0x0106, r18	;  0x800106
+  2c:	30 93 07 01 	sts	0x0107, r19	;  0x800107
+  30:	80 e0       	ldi	r24, 0x00	; 0
+  32:	91 e0       	ldi	r25, 0x01	; 1
+  34:	dc 01       	movw	r26, r24
+  36:	a4 0f       	add	r26, r20
+  38:	b5 1f       	adc	r27, r21
+  3a:	9d 01       	movw	r18, r26
+  3c:	f9 01       	movw	r30, r18
+  3e:	10 82       	st	Z, r1
+  40:	11 82       	std	Z+1, r1	; 0x01
+  42:	81 2d       	mov	r24, r1
+; bb1
+  44:	84 30       	cpi	r24, 0x04	; 4
+  46:	00 f5       	brcc	.+64     	;  0x88
+; bb2
+  48:	98 2f       	mov	r25, r24
+  4a:	f9 01       	movw	r30, r18
+  4c:	40 81       	ld	r20, Z
+  4e:	51 81       	ldd	r21, Z+1	; 0x01
+  50:	d9 01       	movw	r26, r18
+  52:	a4 0f       	add	r26, r20
+  54:	b5 1f       	adc	r27, r21
+  56:	12 96       	adiw	r26, 0x02	; 2
+  58:	8d 01       	movw	r16, r26
+  5a:	e0 2e       	mov	r14, r16
+  5c:	f1 2e       	mov	r15, r17
+  5e:	a0 e0       	ldi	r26, 0x00	; 0
+  60:	b1 e0       	ldi	r27, 0x01	; 1
+  62:	6d 01       	movw	r12, r26
+  64:	ec 18       	sub	r14, r12
+  66:	fd 08       	sbc	r15, r13
+  68:	b1 e0       	ldi	r27, 0x01	; 1
+  6a:	eb 0e       	add	r14, r27
+  6c:	f1 1c       	adc	r15, r1
+  6e:	e0 92 06 01 	sts	0x0106, r14	;  0x800106
+  72:	f0 92 07 01 	sts	0x0107, r15	;  0x800107
+  76:	f8 01       	movw	r30, r16
+  78:	90 83       	st	Z, r25
+  7a:	4f 5f       	subi	r20, 0xFF	; 255
+  7c:	5f 4f       	sbci	r21, 0xFF	; 255
+  7e:	f9 01       	movw	r30, r18
+  80:	40 83       	st	Z, r20
+  82:	51 83       	std	Z+1, r21	; 0x01
+  84:	83 95       	inc	r24
+  86:	de cf       	rjmp	.-68     	;  0x44
+; bb3
+  88:	60 93 06 01 	sts	0x0106, r22	;  0x800106
+  8c:	70 93 07 01 	sts	0x0107, r23	;  0x800107
+  90:	08 95       	ret
+--- exit 0

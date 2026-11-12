@@ -1,0 +1,6 @@
+--- stderr
+err_flat.mt:18:14: error: 'mail' crosses cores, and what crosses must be flat, with no reference at any depth: Msg.body[_].data is a reference (docs/cores.md §4)
+  18 | static mail: shared Spsc<Msg, 4> = Spsc.new()
+     |              ^~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

@@ -1,0 +1,29 @@
+stop      until (asleep, wfi)
+time      87500000 cycles (700.000 ms), 1213795 executed, 86123414 asleep (688.987 ms)
+core 1    held
+stack     core 0: 72 bytes (lowest MSP 0x20041fb0)
+exception core 0: 141 taken, 0 tail-chained, nested 1 deep
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+UART0     tx "\x01\x00\x002\x00\x00\x00\x02\x00\x002\x00?\xb3\x9c<\x01\x00\x01d\x00\x00\x00\x02\x00\x01d\x00$\xeb\xa0\xa7\x03\x00c" (35 bytes), rx 0 bytes
+timer     698622 us counted, 141 alarms fired
+profile     calls       min       max  function
+               1      5637      5637  0x100008e0 hal.devices.rp2040.clock_init
+            5178        56       217  0x1000098e exec.event.schedule
+             244        12        12  0x10000a74 exec.event.alarm
+             368        26        64  0x10000a90 exec.event.remove
+             141        11        11  0x10000af0 hal.timer.tick.alarm
+              35        10        10  0x10000b04 hal.uart.write<115200>
+             101        17        17  0x10000b14 exec.event.ready
+             100       293       299  0x10000b78 __urem32
+             101        45        45  0x10000b96 __mul64
+             101       858       872  0x10000bac __udiv64
+             101        25        25  0x10000bd8 __umull
+expect    1 met
+log       0.002119 info  wave 0: spawned 50 busy 0
+log       0.202184 info  wave 0: 50 done, order 1016902463
+log       0.202965 info  wave 1: spawned 100 busy 0
+log       0.402963 info  wave 1: 100 done, order 2812341028
+log       0.403744 info  joined 99
+bound     stack 104 bytes (mote stack)
+timing    2 exact as computed, 0 differ; 9 data-dependent within their range, 0 outside
+--- exit 0

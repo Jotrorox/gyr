@@ -1,0 +1,4 @@
+# The cpu engine on the ATmega328P at an Arduino Uno's 16 MHz (docs/program.md §17).
+[target]
+device = "atmega328p"
+clock = "16MHz"

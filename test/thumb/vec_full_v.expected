@@ -1,0 +1,29 @@
+flash 656 of 2097152 bytes, ram 4 of 270336 bytes, stack 36 bytes from 0x20042000
+   size  addr        function
+    256  0x10000000  __boot2
+    192  0x10000100  (vectors)
+    148  0x100001f4  hal.devices.rp2040.clock_init
+     24  0x100001c0  __reset
+     16  0x100001d8  main
+     12  0x100001e8  tick
+      2  0x10000288  __bad_interrupt
+   size  addr        static
+      4  0x1000028c  (.data image) (flash)
+      4  0x20000000  @lines (ram .data)
+--- stderr
+reach: entry points: main, tick (isr TIMER_IRQ_0), hal.devices.rp2040.clock_init
+reach: kept 3 functions and 2 statics
+reach: not reached: hal.devices.rp2040.pll_for, hal.devices.rp2040.uart0_irq_on, hal.devices.rp2040.exec_tick, hal.devices.rp2040.tick_start, hal.devices.rp2040.exec_tick_ack, hal.devices.rp2040.tick_us, hal.devices.rp2040.tick_armed, hal.devices.rp2040.exec_clock, hal.devices.rp2040.exec_now, hal.devices.rp2040.exec_alarm, hal.devices.rp2040.exec_alarm_ack, hal.devices.rp2040.cpu_timer_now, hal.devices.rp2040.cpu_timer_set0, hal.devices.rp2040.cpu_timer_set1, hal.devices.rp2040.cpu_timer_on0, hal.devices.rp2040.cpu_timer_on1, hal.devices.rp2040.cpu_timer_ack0, hal.devices.rp2040.cpu_timer_ack1, hal.devices.rp2040.cpu_timer_off0, hal.devices.rp2040.cpu_timer_off1, hal.devices.rp2040.pio2_reset, hal.devices.rp2040.pio2_enabled, hal.devices.rp2040.pio2_ctrl, hal.devices.rp2040.pio2_fstat, hal.devices.rp2040.pio2_flags, hal.devices.rp2040.pio2_clear, hal.devices.rp2040.pio2_force, hal.devices.rp2040.pio2_nvic, hal.devices.rp2040.pio2_ints, hal.devices.rp2040.pio2_inte, hal.devices.rp2040.pio2_set_inte, hal.devices.rp2040.pio2_inte_on, hal.devices.rp2040.pio2_imem, hal.devices.rp2040.dma_ctrl, hal.devices.rp2040.dma_handoff, hal.devices.rp2040.dma_return, hal.devices.rp2040.core_launch, hal.devices.rp2040.fifo_irq_on, hal.devices.rp2040.fifo_irq_off
+reach: vectors: TIMER_IRQ_0 -> tick
+mono: 0 instances kept, 0 merged
+mconst: folded 4 loads of constants, 3 operations, 0 branches, 0 parameters and 0 results; deleted 0 checks on constants; 0 register writes became field_rmw; dropped 0 functions and 1 static
+checks: removed 0 of 0 checks; 0 remain
+checkfree: 0 #[checkfree] functions, 0 refused
+flatten: no async fn
+inline: inlined 0 calls of 0 functions; removed 0 functions
+inline: 0 slots became 0 registers, 0 unread slots went; 0 copies went; folded 0 loads of constants and 0 operations; 0 register writes became field_rmw; dropped 0 statics
+thumb: vector table: all 47 vectors, fn main writes NVIC_ISER with a value computed at run time
+thumb: main: 16 bytes at 0x100001d8, frame 0 (0 pushed, 0 locals, 0 spilled)
+thumb: tick: 12 bytes at 0x100001e8, frame 0 (0 pushed, 0 locals, 0 spilled)
+thumb: hal.devices.rp2040.clock_init: 148 bytes at 0x100001f4, frame 0 (0 pushed, 0 locals, 0 spilled)
+--- exit 0

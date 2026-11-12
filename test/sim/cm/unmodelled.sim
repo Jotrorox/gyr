@@ -1,0 +1,4 @@
+# mote: sim unmodelled.hex --machine m0plus.machine
+# A load from a System Control Space register the simulator does not
+# model is a simulator error that ends the run (docs/sim_cm.md §5, §6).
+expect stop error

@@ -1,0 +1,11 @@
+# The ws2812 driver on the RP2350 with [program.ws2812] engine = "cpu"
+# (docs/drivers.md §9.2): the driver's program on the cpu engine at
+# 150 MHz instead of PIO, the same source.
+[project]
+name = "ws2812_cpu"
+
+[target]
+device = "rp2350"
+
+[program.ws2812]
+engine = "cpu"

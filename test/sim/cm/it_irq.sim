@@ -1,0 +1,22 @@
+# mote: sim it_irq.hex --machine m33.machine --trace
+# An IT block across an interrupt (docs/sim_cm.md §3.1, §4.1). At 1 MHz a
+# cycle is a microsecond; entry takes 12 cycles, a return 10 after its
+# instruction, an instruction an IT block skips 1.
+#
+# ldr 2, movs 1, str 2, movs 1, cmp 1 (Z and C), itete 1, addeq 1 (r3 = 1),
+# addne skipped 1: 10 cycles. IRQ0, pended at 10, is entered at once,
+# 10..22, before the block's third instruction: the frame's xPSR is
+# 0x61000c00, Z and C, T, and ITSTATE 0x0c (EQ, one more after it: bits
+# 15..10 hold ITSTATE[7:2] = 3, bits 26..25 ITSTATE[1:0] = 0). The handler
+# reads it (ldr 2), clears Z (movs 1) and returns (bx 2, then 10): 37. The
+# block goes on with its ITSTATE and flags back: addeq runs (r3 = 2), addne
+# is skipped, and r4 stays 0, which it would not had the return lost
+# either. Executed: 10 + 12 + 5 + 10 + 2 = 39.
+at 10us: irq 0
+expect stop break
+expect cycles 39
+expect exceptions 1
+expect r3 2
+expect r4 0
+expect r5 0x61000c00
+expect xpsr 0x61000000

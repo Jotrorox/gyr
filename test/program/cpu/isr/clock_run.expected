@@ -1,0 +1,23 @@
+flash 5452 of 32768 bytes, ram 378 of 2046 bytes (+2 reserved), stack 120 bytes from 0x08fd
+   size  addr    function
+   2334  0x0054  exec.micro.run
+   1070  0x0972  hal.engines.cpu.tick0.fired
+    282  0x0e58  hal.engines.cpu.due
+    224  0x0f72  hal.engines.cpu.plan
+    196  0x113c  __mul8
+    188  0x1080  __smul8
+    160  0x1200  __div8
+    142  0x0da0  hal.engines.cpu.can_go
+    128  0x12a0  __udiv8
+     48  0x0000  (vectors)
+     42  0x0e2e  hal.engines.cpu.set_compare<0>
+     36  0x0030  __init
+     34  0x1052  __trap
+      6  0x1074  __trap_bounds
+      6  0x107a  __trap_overflow
+   size  addr    static
+    552  0x1320  @uart_tx.image (flash)
+    372  0x0100  @hal.engines.cpu.ISR (ram .bss)
+      6  0x0274  @main.slots (ram .bss)
+      4  0x1548  @str.0 (flash)
+--- exit 0

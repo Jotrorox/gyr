@@ -1,0 +1,7 @@
+# test/exec/full/select (docs/exec.md §14.8, docs/async.md §8): select with
+# three and five arms, with_timeout and join, on the full executor.
+[project]
+name = "select"
+
+[target]
+device = "rp2040"

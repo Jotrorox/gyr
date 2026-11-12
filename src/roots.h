@@ -20,4 +20,13 @@
  * Returns the number of errors reported. */
 int roots_check(struct program *p, int dump, FILE *out);
 
+/* mote lsp's hover (docs/lsp.md §6): when set, the reporting pass calls
+ * fn for every binding of a local that holds references and every
+ * assignment to one, with the local's decl and the roots it holds there,
+ * named as messages name them ("local 'buf'", "static 'BUS'", "the target
+ * of parameter 'p'", an interior one followed by " (interior)"), joined
+ * by ", ". NULL turns it off. */
+typedef void (*roots_observer_fn)(void *ctx, struct decl *local, const char *roots);
+void roots_observe(roots_observer_fn fn, void *ctx);
+
 #endif

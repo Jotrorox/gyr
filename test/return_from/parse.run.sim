@@ -1,0 +1,7 @@
+# mote: sim parse.mt
+# The parser on the ATtiny85: five records (two users, a zero id, an age
+# over 150, a record cut short), five checks (`checks`, at 0x0071: 5) and
+# none fails (`fails`, after it). A Cortex-M run of the same parse.mt
+# checks the same two bytes at its own addresses.
+expect stop break
+expect mem 0x0071 5 0

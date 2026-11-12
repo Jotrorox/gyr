@@ -1,0 +1,6 @@
+stop      break at 0x1000004a
+time      21 cycles (21.000 us), 21 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+mem       0x10000040: 05 20 00 21
+expect    6 met
+--- exit 0

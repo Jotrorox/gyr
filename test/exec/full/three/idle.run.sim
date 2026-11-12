@@ -1,0 +1,5 @@
+# mote: sim idle.mt
+# Ten seconds: GPIO25 toggles at main's start and once a second after.
+until 10100ms
+expect GPIO25 toggles 11
+expect stop sleep

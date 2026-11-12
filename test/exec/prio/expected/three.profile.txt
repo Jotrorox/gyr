@@ -1,0 +1,22 @@
+stop      until
+time      750002 cycles (6.000 ms), 613131 executed, 0 asleep (0.000 us)
+core 1    held
+stack     core 0: 144 bytes (lowest MSP 0x20041f68)
+exception core 0: 53 taken, 30 tail-chained, nested 2 deep
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+timer     4841 us counted, 13 alarms fired
+profile     calls       min       max  function
+              20       105       214  0x100003cc exec.full.run_high
+              15        90     40210  0x10000478 exec.full.run_mid
+               4       107       107  0x1000062c edge
+               1      5637      5637  0x100006ec hal.devices.rp2040.clock_init
+              20        25       166  0x10000780 exec.full.timer_queue_top
+               3        20        20  0x1000086c hal.gpio.banks_on
+              13        26        26  0x10000890 exec.event.remove
+              13        12        12  0x100008f0 exec.event.alarm
+              13        17        17  0x10000918 hal.timer.tick.alarm
+               2        69        69  0x10000938 exec.event.ready
+expect    8 met
+bound     stack 196 bytes (mote stack)
+timing    1 exact as computed, 0 differ; 9 data-dependent within their range, 0 outside
+--- exit 0

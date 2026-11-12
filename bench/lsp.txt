@@ -1,0 +1,7 @@
+# mote lsp, 100 edits of a 2000-line file (bench/lsp.sh); limits: 50 ms per check,
+# 100 edits per second, 2048 KB of peak RSS growth
+checks per session (didOpen + edits)              101
+median check of a 2000-line file               4.3 ms
+slowest check of 5 sessions                    4.9 ms
+edits per second, back to back                    222
+peak RSS growth, check 11 to 101                64 KB

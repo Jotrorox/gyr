@@ -1,0 +1,4 @@
+# mote: sim src/main.mt --programmer stk500v1 --bootloader micronucleus
+# The image for an ISP programmer has no vector table (docs/avr.md §4):
+# micronucleus would put its jumps over the startup's first and third
+# words, so the model refuses it (docs/hw.md §2).

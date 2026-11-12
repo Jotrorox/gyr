@@ -1,0 +1,28 @@
+UART0_CR @0x40070030 = 0x00000301
+  uarten  bit 0        1
+  siren   bit 1        0
+  sirlp   bit 2        0
+  lbe     bit 7        0
+  txe     bit 8        1
+  rxe     bit 9        1
+  dtr     bit 10       0
+  rts     bit 11       0
+  out1    bit 12       0
+  out2    bit 13       0
+  rtsen   bit 14       0
+  ctsen   bit 15       0
+UART0_LCR_H @0x4007002c = 0x00000070
+  brk   bit 0        0
+  pen   bit 1        0
+  eps   bit 2        0
+  stp2  bit 3        0
+  fen   bit 4        1
+  wlen  bits 5..6    3
+  sps   bit 7        0
+IO_BANK0_GPIO25_CTRL @0x400280cc = 0x00000005
+  funcsel  bits 0..4    5 (0x5)
+  outover  bits 12..13  0
+  oeover   bits 14..15  0
+  inover   bits 16..17  0
+  irqover  bits 28..29  0
+--- exit 0

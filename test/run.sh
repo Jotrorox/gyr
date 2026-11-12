@@ -49,9 +49,113 @@ if [ $# -eq 0 ]; then
 	run unit:ir "$OUT/test_ir" "$root/test/ir"
 	run unit:opt "$OUT/test_opt" "$root/test/opt"
 	run unit:sim "$OUT/test_sim" "$root/test/sim/isa.txt"
+	run unit:sim_cm "$OUT/test_sim_cm" "$root/test/sim/cm/isa.txt"
+	# and the PIO engine's dumps against its disassembler (docs/program.md §12.5)
+	run unit:sim_pio "$OUT/test_sim_pio" "$root/test/sim/pio/pio.txt" \
+		$(grep -l '^  pio: ' "$root"/test/program/*.expected "$root"/test/program/pio/*.expected)
+	run unit:flash "$OUT/test_flash"
+	run unit:fmt "$OUT/test_fmt"
+	# LEB128 and the DWARF line program against the ELF reader (docs/debug.md §10).
+	run unit:dwarf "$OUT/test_dwarf"
+	# UF2 files, the drive's checks, and the boot ROM's CRC over the first
+	# 256 bytes of an image mote builds (docs/flash.md §9).
+	run unit:uf2 "$OUT/test_uf2" "$OUT/mote" "$root/test/thumb/blink/blink.mt"
+	# CMSIS-DAP against the fake probe and part: every layer, the faults, the
+	# RP2 flash algorithm, the sysfs scan and the CDC port (docs/flash.md §10.9).
+	run unit:dap "$OUT/test_dap" "$root/std"
+	# tools/svd2mote against a miniature SVD (docs/manifest.md §16.4).
+	run tools:svd2mote sh "$root/test/svd2mote.sh" "$OUT"
 	run ir_corpus sh "$root/test/ir_corpus.sh" "$OUT/mote" "$root"
 	run sim_corpus sh "$root/test/sim_corpus.sh" "$OUT/mote" "$root"
+	# Every program the RP2040 accepts, built by the Thumb backend and run
+	# in the Cortex-M simulator (docs/thumb.md §13).
+	run thumb_corpus sh "$root/test/thumb_corpus.sh" "$OUT/mote" "$root"
+	run thumb_corpus:rp2350 sh "$root/test/thumb_corpus.sh" "$OUT/mote" "$root" rp2350
+	# Phase 1's simulator cases on the Cortex-M simulator with the AVR's
+	# expectations (docs/thumb.md §13), the AVR-specific ones counted.
+	run cm_corpus sh "$root/test/cm_corpus.sh" "$OUT/mote" "$root"
+	run cm_corpus:rp2350 sh "$root/test/cm_corpus.sh" "$OUT/mote" "$root" rp2350
 	run comptime_repro sh "$root/test/comptime_repro.sh" "$OUT/mote" "$root"
+	run flash sh "$root/test/flash.sh" "$OUT/mote" "$root" "$OUT/test_flash"
+	# mote build's UF2 file booted in the simulator through the second stage,
+	# and mote flash by copy to a fake BOOTSEL drive (docs/flash.md §9).
+	run flash:uf2 sh "$root/test/uf2.sh" "$OUT/mote" "$root"
+	# mote flash through a CMSIS-DAP probe, mote debug's probe server and the
+	# USB CDC monitor against the fake probe and part (docs/flash.md §10.9, §11.4).
+	run flash:dap sh "$root/test/dap.sh" "$OUT/mote" "$root" "$OUT"
+	# Git dependencies against repositories made on the fly (docs/deps.md §8).
+	run deps sh "$root/test/deps.sh" "$OUT/mote" "$root"
+	run hw sh "$root/test/hw.sh" "$OUT/mote" "$root"
+	# The Picos' gate without a board (docs/hw.md §13): the echo's sequence in the
+	# simulator on both parts, its logs and check_echo.sh, echo_host against a
+	# fake board on a pty, and test/hw/pico.sh --dry-run.
+	run hw:pico sh "$root/test/hw_pico.sh" "$OUT/mote" "$root"
+	# The PIO model's timing over its VCD, WS2812 among it (docs/sim_pio.md §10).
+	run pio:timing sh "$root/test/sim/pio/timing.sh" "$OUT/mote" "$root"
+	# Affine DMA on both parts: UART over DMA with the core asleep, RX,
+	# a copy, a cancelled wait, a PIO stream fed by DMA, the model's
+	# registers, the profile, the write hook and the cache hooks
+	# (docs/dma.md §9).
+	run dma sh "$root/test/dma/run.sh" "$OUT/mote" "$root"
+	# The cpu engine against PIO, VCD against VCD (docs/program.md §17.9).
+	run program:cpu sh "$root/test/program/cpu/compare.sh" "$OUT/mote" "$root"
+	run program:cpu_rp2350 sh "$root/test/program/cpu/compare.sh" "$OUT/mote" "$root" rp2350
+	# The cpu engine's isr mode on each part (docs/program.md §17.11).
+	run program:isr sh "$root/test/program/cpu/isr.sh" "$OUT/mote" "$root" m328p
+	run program:isr_rp2040 sh "$root/test/program/cpu/isr.sh" "$OUT/mote" "$root" rp2040
+	run program:isr_rp2350 sh "$root/test/program/cpu/isr.sh" "$OUT/mote" "$root" rp2350
+	# Scripted LSP sessions (docs/lsp.md §7): test/lsp/*.lsp against .expected.
+	run lsp sh "$root/test/lsp.sh" "$OUT/mote" "$root"
+	# The standard library's own tests (docs/tools.md §2): every
+	# std/**/tests directory, built and run in the simulator (the SHT40
+	# and AHT20 drivers', std/drivers/*/tests, among them).
+	run mote_test:std "$OUT/mote" test "$root/std"
+	# the same tests on the Cortex-M simulator (docs/tools.md §2.6)
+	run mote_test:std_rp2040 "$OUT/mote" test "$root/std" --target rp2040
+	run mote_test:std_rp2350 "$OUT/mote" test "$root/std" --target rp2350
+	# The SHT40, AHT20 and ws2812 drivers' bytes in their examples against their [size] budgets
+	# (docs/drivers.md §4): exit 1 over budget.
+	run size_driver:sht40 "$OUT/mote" size --driver sht40 --std "$root/std"
+	run size_driver:aht20 "$OUT/mote" size --driver aht20 --std "$root/std"
+	run size_driver:ws2812 "$OUT/mote" size --driver ws2812 --std "$root/std"
+	# The ws2812 driver and the Phase 2 gate in the simulators (docs/drivers.md
+	# §9, docs/hw.md §14): the cpu engine's and PIO's timelines compared, the
+	# two-core example on both parts with its evidence, the IR, check_ws2812.sh.
+	run drivers:ws2812 sh "$root/test/drivers/ws2812/run.sh" "$OUT/mote" "$root"
+	# return e from f against the same parser with '?' (docs/calls.md §5):
+	# the two ATtiny85 images within a few bytes.
+	run size:return_from sh "$root/test/return_from/size.sh" "$OUT/mote" "$root"
+	# Pool(T, N, gen) against Pool(T, N) (docs/bytes.md §5.2): one byte
+	# per slot and one per link of RAM, and nothing when gen is absent.
+	run size:pools sh "$root/test/pools/size.sh" "$OUT/mote" "$root"
+	# The Phase 2 gate's rehearsal (docs/exec.md §13.1): a data stack, a PIO
+	# program, the executor and a log in one RP2040 project, as gate.uf2.
+	run rp2040:gate sh "$root/test/rp2040/gate.sh" "$OUT/mote" "$root"
+	# test/rp2040's programs and the gate on the RP2350, with the gate's
+	# numbers: blink <= 400 B, echo <= 900 B, gate <= 4 KB (docs/thumb.md §13).
+	run rp2350 sh "$root/test/rp2350/run.sh" "$OUT/mote" "$root"
+	# The full executor on the RP2040 and the RP2350 (docs/exec.md §14.10):
+	# the three tasks in 3 KB, idle above 99 % asleep, storm, server, select.
+	run exec:full sh "$root/test/exec/full/run.sh" "$OUT/mote" "$root"
+	# The priority executors on both parts (docs/exec.md §15.8): a high task's
+	# latency under a spinning one, the three-level stack against the watermark.
+	run exec:prio sh "$root/test/exec/prio/run.sh" "$OUT/mote" "$root"
+	# Core blocks on both parts (docs/cores.md §10): frames through a ring at four
+	# speed pairs, the FIFO awaited asleep, size and stack per core, the write hook.
+	run cores sh "$root/test/cores/run.sh" "$OUT/mote" "$root"
+	# Core blocks with executors of their own on both parts (docs/cores.md §10): two
+	# executors, interrupts per core, Spsc both ways, the shared Channel and Watch.
+	run cores:exec sh "$root/test/cores/exec/run.sh" "$OUT/mote" "$root"
+	# Every data-stack program on the ATmega328P, the RP2040 and the RP2350, with the
+	# write hook on (docs/stacks.md §9).
+	run stacks:sim sh "$root/test/stacks/run.sh" "$OUT/mote" "$root"
+	# Every variable-mode program on the three parts, write hook on (docs/enums.md §10).
+	run enums:sim sh "$root/test/enums/run.sh" "$OUT/mote" "$root"
+	# The ELF files read by readelf and objdump, line tables against goldens
+	# (skipped without a readelf), and a debugger stopping at a source line
+	# of the gate through mote sim --gdb (docs/debug.md §10).
+	run debug:readelf sh "$root/test/dwarf.sh" "$OUT/mote" "$root"
+	run debug:gdb sh "$root/test/debug.sh" "$OUT/mote" "$root" "$OUT"
 fi
 
 # The golden runner prints one line per failure (or update) and a summary.

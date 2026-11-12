@@ -5,7 +5,7 @@
 // padding, which is wire layout by construction (doc.pdf's tree Node).
 struct Node wire { key: i16, next: ?&<u8> Node }
 struct Pool wire { nodes: [Node; 4], n: u8 }
-struct Sample wire { seq: u16, temp: q<8,8>, node: [u8; ..8] }
+struct Sample wire { seq: u16, temp: q<8, 8>, node: [u8; ..8] }
 struct Pair { key: i16, a: u8, b: u8 }
 
 fn images(p: &Pool, s: Sample, q: Pair) -> usize {

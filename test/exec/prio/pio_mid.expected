@@ -1,0 +1,6 @@
+task main: 1 instance, executor low
+task talk: 1 instance, spawned at pio_mid.mt:47:11, executor mid
+  @hal.engines.pio.irq0.TXW[0], waited for at pio_mid.mt:35:15
+task crunch: 1 instance, spawned at pio_mid.mt:48:11, executor low
+3 tasks, 1 wait on events
+--- exit 0

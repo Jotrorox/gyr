@@ -1,0 +1,12 @@
+# mote: sim trap.mt --target rp2040
+# The first boot traps (the bl of __trap_overflow at 0x1000017a) and resets
+# through AIRCR once; SRAM survives. The second boot's startup finds the
+# trap word valid with reason 1 and sets bit 15: the word below the stack
+# top (0x20041ffc) is 0x903d with its complement 0x6fc2 above it, bits
+# 0-11 the halfword offset 0x3d of the bl from the image's start
+# 0x10000100, and the address beside it (0x20041ff8) the bl's whole;
+# main stores the word in `word` (0x20000004) and stops.
+until 4ms
+expect resets 1
+expect mem 0x20041ff8 0x7a 0x01 0x00 0x10 0x3d 0x90 0xc2 0x6f
+expect mem 0x20000004 0x3d 0x90

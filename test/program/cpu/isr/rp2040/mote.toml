@@ -1,0 +1,7 @@
+# The rp2040 with its program on the cpu engine instead of PIO, which runs
+# it in isr mode from TIMER alarm 1 (docs/program.md §17.11).
+[target]
+device = "rp2040"
+
+[program.uart_tx]
+engine = "cpu"

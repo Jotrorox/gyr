@@ -23,6 +23,8 @@ dumped on its own with `mote ir --after x`. They run in this order:
 | `mconst` | `pass_mconst` | folds constants, manifest facts and constant parameters into immediates (§4) |
 | `checks` | `pass_checks` | deletes the checks a range analysis proves, records the rest (§5) |
 | `checkfree` | `pass_checkfree` | refuses a `#[checkfree]` function that still has a check (§6) |
+| `events` | `pass_events` | refuses two tasks that can wait for one event at once (docs/exec.md §14.6, `src/events.c`) |
+| `flatten` | `pass_flatten` | inlining before async lowering (§9.1) |
 | `async` | `pass_async` | turns async functions into state machines (docs/async.md, `src/async.c`) |
 | `inline` | `pass_inline` | inlines calls, replaces slots by registers, folds again (§9, `src/inline.c`) |
 
@@ -60,6 +62,7 @@ passes that lower.
 | `exec.micro.run` | when `main` is `async fn main` and the micro executor is loaded: what the reset starts (`IRF_START`, docs/exec.md §1) |
 | `#[isr(V)]` | every interrupt handler of the root module, and a library's handler when the program uses the library (below); it binds vector `V` |
 | `#[trap]` | the trap handler's hook, `fn on_trap(t: Trap)` (at most one, docs/exec.md §6) |
+| `clock_init` | on a Cortex-M part (a manifest with `CORTEX`), the device module's `fn clock_init()`, the start-up hook the startup calls before main (`IRF_INIT`, printed `init`; docs/thumb.md §3) |
 | `#[thread]` | every thread function of every loaded module (the concept's rule; threads are a hosted feature, and nothing in Phase 1 gives them meaning beyond being kept) |
 | `core` blocks | none in Phase 1: the parser keeps a `core` block opaque and the IR cannot lower it (docs/ir.md §8), so it contributes no entry point until it can |
 
@@ -87,7 +90,9 @@ for `delay` binds no `TIMER0_OVF`, and may bind it itself. Two bound
 handlers of one vector from different modules are an error at the
 program's (`vector V has two handlers: A, and B, which the program binds
 by using module M`); two in one module are the manifest pass's
-(docs/manifest.md §6).
+(docs/manifest.md §6). A standard-library handler of a vector the part
+does not have (docs/manifest.md §6) is an error when it would be bound
+here, naming the module that binds it.
 
 A wait on a pin change binds `hal.gpio.edge`'s handler for its vector V
 but does not turn V on. When that handler is bound and no kept function
@@ -133,6 +138,17 @@ every reached function whose body is not lowered yet: the instances
 generic function is therefore instantiated exactly when the program
 reaches it with those type arguments, and never otherwise. Then
 everything not reached is deleted again, as in §2.
+
+What only an instance reaches can use a library: a generic driver's
+async method awaiting a program's FIFO calls the engine's `wantedN()`
+(docs/program.md §14.2), whose module holds the block's interrupt
+handler (the ws2812 driver's `send<count>`, docs/drivers.md §9). So
+`pass_mono` binds library handlers as `pass_reach` does (§2, the same
+rule and refusals), walking again after each, then makes
+`ir_program.vectors` again and checks two handlers of one vector; `-v`
+says `mono: bound H, which only an instance's callees use`. A
+`hal.cpu.bound(v)` that `pass_reach` already folded is not revisited: a
+handler bound only here does not change it.
 
 ### Merging
 
@@ -221,6 +237,11 @@ What is a constant:
   in the result's width; signed or unsigned by type). Division and
   remainder by zero, and signed `MIN / -1`, are left alone; integers with a
   byte order (`u16be`) are not folded;
+- a **unit of a constant**, `intrinsic unit.M(c)` (`n.ns()`, `n.us()`,
+  … on a value that is a constant only here, such as a parameter every
+  call passes the same): `c` times the unit's scale (`ir_unit_scale`: 1
+  for `ns`, 1000 for `us`, …), so a delay computed from it is an immediate
+  and the exact counted loop of docs/avr.md §6.8 (`test/opt/mconst_unit.mt`);
 - **loads from constants**: `global` of a static that cannot change (a
   `const`, a flash static, a `static` that is neither `var`, `shared` nor
   an `Atomic`) gives a known address; `field`, `elem` with a constant
@@ -243,7 +264,9 @@ constant becomes an immediate (except in a `cast`, an `intrinsic` or an
 `ovf_*` that stays, whose operand's type would be lost with it; the
 operand of `intrinsic spin` is always a `Duration`, so it does become an
 immediate, which is how `timer.delay(500.ms())` turns into an exact
-counted loop, docs/avr.md §6.8); an instruction without side effects whose
+counted loop, docs/avr.md §6.8; those of `intrinsic uart_tx`, whose
+types are fixed, become immediates too, so a constant pin's mask reaches
+the backend, docs/avr.md §6.9); an instruction without side effects whose
 result is a constant becomes `copy` of it; a `cbr` on a constant becomes
 `br`; a check whose operands are all immediates and that cannot fail is
 deleted (64-bit unsigned ones included, decided exactly; one that always
@@ -455,6 +478,12 @@ k.mt:4:5: bounds check in fn kernel: index 'i' of 'buf' is not proven in bounds 
 
 or `0 checks remain`.
 
+A data stack's checks (docs/stacks.md §7) are listed as `data-stack
+check`: the top after a push or a declaration "is not proven within its
+data stack (top …, limit …)", the length at a push "is not proven below
+its max = N". The front end already left out every one it proved
+(docs/stacks.md §4), so they remain here (`test/stacks/checks_*.mt`).
+
 ### `mote size --traps FILE…`
 
 doc.pdf lists `mote size --traps` ("every trap site") and says `.block()`
@@ -519,9 +548,13 @@ holds across an await is what it needs: a pin built by `gpio.pin(PB0)
 .output()` in a task folds to immediates instead of three bytes of state.
 It differs from the inlining after async lowering in three ways:
 
-- a callee is small up to `OPT_INLINE_FLAT` (24) instead of 5: a value
-  held across an await costs RAM in the task's state, and copying a HAL
-  function lets its constant arguments fold;
+- a callee called from an async function is small up to
+  `OPT_INLINE_FLAT` (24) instead of 5: a value held across an await
+  costs RAM in the task's state, and copying a HAL function lets its
+  constant arguments fold. A plain function holds nothing across an
+  await, so its callees are small up to 5, as after async lowering (a
+  program with one async function, such as hal.uart's `write`, does not
+  have every 24-instruction helper copied into every plain caller);
 - an **awaited leaf wait** is copied too: a `future @G(args)` whose block
   ends in `await_point` of it, whose resume block starts with its
   `await_take` (or nothing, for `()`), where nothing else uses the future
@@ -568,7 +601,20 @@ qualifies when it
   except `br`, `ret`, `copy`, `field`, `payload`, `addr` and `global` (0:
   they fold away or are part of a load), a shift by a register (4: a
   loop), and `mul`, `div`, `rem`, `memcpy`, `fill` (2: a helper call or a
-  loop).
+  loop); or is **small at the call**: the call passes a constant for a
+  parameter the body never writes, and what is left of the body from its
+  entry when each branch on a comparison of such a parameter with a
+  constant goes the one way it can (copies and casts of known values
+  followed) has no loop and costs no more. A match on a pin number
+  (hal.gpio's `function` on the RP2040, docs/exec.md §13) is one store at
+  a call with a constant pin.
+
+After the clean-up (step 3), when a call now passes a constant that makes
+its callee small at the call (a pin loaded from a manifest's constant
+before the folding), or calls a callee whose own body the round made
+small (`hal.engines.pio`'s `pin` in test/program/pio/ws2812_load.mt),
+stage `inline` runs once more, at most twice more in all; `-v` prints a
+line per round.
 
 A call is not inlined when its operands do not have the callee's types (a
 call of an instance that absorbed merged ones, §3; a mutable reference
@@ -595,18 +641,25 @@ the kept functions its body went into (for `--why`, §7).
 **2. Slots to registers.** A slot is replaced by one register per scalar
 (a `var` named after the slot and the field path, `led.pin.bit`) when
 
-- its type is a scalar (integer, `bool`, unit quantity) or a struct or
-  tuple of such, field by field (not a state struct of docs/async.md; at
-  most `OPT_SROA_MAX_LEAVES` (32) scalars), and
+- its type is a scalar (integer, `bool`, unit quantity, a reference —
+  a slice's too —, or an enum without payloads, whose register holds its
+  tag) or a struct or tuple of such, field by field, where a field of no
+  bytes (`()`, a struct of them: a DMA channel's `z: ()`) has no scalar
+  and nothing to move (not a state struct of docs/async.md; at most
+  `OPT_SROA_MAX_LEAVES` (32) scalars), and
 - every register that holds an address in it is written once, by `addr`
   or by `field` or `copy` of such an address, and is used only by `field`
-  and `copy` (making another), `load.ram`/`store.ram` of a whole scalar,
-  and `memcpy` of a whole part of it (as destination, or as a ram source).
+  and `copy` (making another), `load.ram`/`store.ram` of a whole scalar
+  (an enum's: `get_tag.ram`/`set_tag`; a reference loaded or stored as
+  the same reference with `ram` named or not), and `memcpy` of a whole
+  part of it (as destination, or as a ram source; a part with an enum
+  between a replaced slot and memory keeps the slot, its register holding
+  the tag and not the value).
   Passing it to a call, storing it, comparing it, indexing it: the slot
   stays.
 
-Then a load is a `copy` from the scalar's register, a store a `copy`
-into it, and a `memcpy` part by part: register to register between two
+Then a load (an enum's `get_tag`) is a `copy` from the scalar's
+register, a store (a `set_tag`) a `copy` into it, and a `memcpy` part by part: register to register between two
 replaced slots, `field` chains and `load.S` from any other source (a
 flash constant among them, which the folding of step 4 then reads), and
 `field` chains and `store.ram` into any other destination. A scalar that
@@ -616,8 +669,18 @@ blocks, docs/ir.md §6 rule 2) gets `copy 0` at the entry.
 **3. Local clean-up**, per function:
 
 - *constant slices*: `len` of `%s = mkslice %p, lo, hi` with immediate
-  bounds (s written once, p written once, p a fixed array) is `hi − lo`;
+  bounds (s written once, p written once, p a fixed array; s reached
+  through copies of registers written once, as a slice that step 2 took
+  out of a struct is) is `hi − lo`;
   `elem %s, i` is `elem %p, lo + i` (with an immediate i, or lo = 0);
+- *constants through a `var`*, within a block: a register written more
+  than once (`var c = 1 | …; if f { c |= 16 }` once its branches fold) is
+  no constant to the folding, but between two of its writes its value is
+  known, so an `and`/`or`/`xor`/`add`/`sub`/`shl`/`shr` of an unsigned
+  integer whose operands are then known becomes a `copy` of the result,
+  and a `copy`'s or a `store`'s operand the known value (a DMA
+  channel's control word folds to one immediate); after the folding of
+  step 4;
 - *addresses computed twice*: in one block, a later `global @s` or
   `addr $k` (written only there) is replaced by an earlier one's register
   of the same type;
@@ -663,6 +726,17 @@ of instructions nobody reads (§4), and:
   (which the backend folds into the address, docs/avr.md §6.2). `for i in
   0..8` and `for x in DATA` over a short array count in a byte.
 
+Then a function nothing calls any more goes (stage `inline` only), and
+with it the callees only it called: the folding may have found the
+branch that held its last call dead, on a constant only async lowering
+knew (exec.full's `slots()`, docs/exec.md §14.4; `cpu.bound()`'s branch
+in a callee), which step 1 could not see. Entry points, handlers, the
+start, the trap handler, a Cortex-M manifest's `clock_init`, the
+machines' poll and cancel functions and functions without a body stay;
+the count joins `-v`'s "removed N functions" (the gate's rehearsal,
+`test/rp2040/gate`, loses `hal.engines.pio.pin` and the multiply helpers
+only it called: 120 bytes).
+
 Registers nothing writes or reads any more lose their name, so the dump
 does not list them. A constant the unread slots copied from flash is then
 unused, and the statics are swept again.
@@ -691,3 +765,20 @@ inline: 5 slots became 11 registers, 0 unread slots went; 11 copies went; folded
 
 The program's own limits (`IR_MAX_FUNCS` and the others in docs/ir.md §10)
 apply to what the passes lower.
+
+## Programs (task 36)
+
+Every stage runs once per program (docs/cores.md §2): `pass_reach` roots
+core N's program at its block (`IRF_CORE`; the item form's block is its
+async fn main, `IRF_MAIN`, and the executor's run `IRF_START | IRF_CORE`)
+and its `#[isr]` fns, and core 0's at fn main as before, with the
+manifest's `core_launch` (`IRF_LAUNCH`, docs/cores.md §6) when there are
+core blocks; in library mode a core block is no entry point. A block of
+statements binds no library handler (an error at the block); an executor
+core binds its own, at its own line of `CORE_VECTORS`, and
+`hal.cpu.bound(V)` asks for that line (`vector_bound`). While core N's
+stages run, the program's executor facts are its own (`cores_exec`:
+`exec_full`, `exec_levels`, `has_exec`), so its constant folding and async
+lowering see its executor or none; `-v` reports each program's passes in turn (`the program of
+core N:`). The programs are linked after the last stage (docs/ir.md §11),
+and then the identical copies merged (`ir_merge_copies`, docs/cores.md §2).

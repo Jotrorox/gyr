@@ -1,0 +1,2 @@
+const STEPS: [Step; ..8] = [Step { at: 0, len: 0 }, Step { at: 2, len: 1 }, Step { at: 4, len: 1 }, Step { at: 6, len: 2 }, Step { at: 8, len: 3 }, Step { at: 10, len: 5 }]
+--- exit 0

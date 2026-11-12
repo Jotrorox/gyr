@@ -8,3 +8,9 @@ pub async fn f(var n: u8, link: ?&<u8 in pool> Node) -> u8 {
     return Error.Bad from load
 }
 program p { wait 2 }
+program q {
+    clock 8.mhz(); balanced
+    out d: 2 pins
+    in tx: u8 shift left 4
+    loop { d = tx.next(2) }
+}

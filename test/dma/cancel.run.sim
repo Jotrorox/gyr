@@ -1,0 +1,11 @@
+# mote: sim cancel.mt --target rp2040
+# Five bytes of the eight come (from 2 ms); with_timeout gives up at 5 ms,
+# the cancel glue aborts the transfer, and main sends "T\n"; the three
+# bytes sent at 7 ms stay in the UART: the channel moved five.
+until 10ms
+at 0us: GPIO1 high
+at 2ms: uart GPIO1 115200 "five!"
+at 7ms: uart GPIO1 115200 "abc"
+uart GPIO0 115200
+expect uart GPIO0 "T\n"
+expect stop sleep

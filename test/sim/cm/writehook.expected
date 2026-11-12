@@ -1,0 +1,12 @@
+stop      break at 0x100000ce
+time      43 cycles (43.000 us), 43 executed, 0 asleep (0.000 us)
+stack     core 0: 40 bytes (lowest MSP 0x20007fd8)
+exception core 0: 1 taken, 0 tail-chained, nested 1 deep
+expect    3 met
+--- stderr
+mote: error: at 0x100000c4 (cycle 3): store to 0x20000100 hits region 'freed' [0x20000100, 0x20000104) at PC [0x100000c4, 0x100000ca)
+mote: error: at 0x100000c8 (cycle 7): store to 0x20000103 hits region 'freed' [0x20000100, 0x20000104) at PC [0x100000c4, 0x100000ca)
+mote: error: at 0x100000ca (cycle 9): store to 0x20007ffc hits region 'stack top' [0x20007ff0, 0x20008000) at PC [0x100000ca, 0x100000cc)
+mote: error: at 0x100000ce (cycle 11): store to 0x20007ff0 hits region 'the frame's return address' [0x20007ff0, 0x20007ff4) at PC [0x100000ce, 0x100000d0)
+4 errors generated.
+--- exit 1

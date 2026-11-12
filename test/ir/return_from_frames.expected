@@ -1,0 +1,320 @@
+fn need(%0 ret: &mut ram Result<(), E> sret, %1 c: bool) -> Result<(), E> {
+bb0:
+  %2: bool = not %1
+  cbr %2, bb1, bb2
+bb1:
+  %3: &mut ram E = payload %0, Err.0
+  set_tag %3, 0
+  set_tag %0, 1
+  ret
+bb2:
+  set_tag %0, 0
+  ret
+}
+
+fn fail(%0 ret: &mut ram Result<(), E> sret) -> Result<(), E> {
+bb0:
+  %1: &mut ram E = payload %0, Err.0
+  set_tag %1, 1
+  set_tag %0, 1
+  ret
+}
+
+fn plain(%0 ret: &mut ram Result<u8, Inner> sret, %1 x: u8) -> Result<u8, Inner> {
+bb0:
+  %2: bool = eq %1, 0
+  cbr %2, bb1, bb2
+bb1:
+  set_tag %0, 1
+  %3: &mut ram Inner = payload %0, Err.0
+  set_tag %3, 0
+  br bb3
+bb2:
+  set_tag %0, 0
+  %4: &mut ram u8 = payload %0, Ok.0
+  store.ram %4, %1
+  br bb3
+bb3:
+  ret
+}
+
+fn sub(%0 ret: &mut ram Result<Result<u8, Inner>, E> sret, %1 x: u8) -> Result<Result<u8, Inner>, E> {
+  var %3 y: u8
+  slot $0 _: Result<u8, Inner>
+bb0:
+  %2: &mut ram Result<u8, Inner> = payload %0, Ok.0
+  %4: &mut ram Result<u8, Inner> = addr $0
+  call @plain(%1) -> [%4]
+  %5: u8 = get_tag.ram %4
+  %6: bool = eq %5, 0
+  cbr %6, bb1, bb4
+bb1:
+  %9: &mut ram u8 = payload %4, Ok.0
+  %10: u8 = load.ram %9
+  %3: u8 = copy %10
+  %11: bool = eq %3, 9
+  cbr %11, bb2, bb3
+bb2:
+  %12: &mut ram E = payload %0, Err.0
+  set_tag %12, 2
+  set_tag %0, 1
+  ret
+bb3:
+  set_tag %2, 0
+  %13: &mut ram u8 = payload %2, Ok.0
+  store.ram %13, %3
+  set_tag %0, 0
+  ret
+bb4:
+  set_tag %2, 1
+  %7: &mut ram Inner = payload %2, Err.0
+  %8: &mut ram Inner = payload %4, Err.0
+  memcpy.ram %7, %8 : Inner
+  set_tag %0, 0
+  ret
+}
+
+fn top(%0 ret: &mut ram Result<u8, E> sret, %1 x: u8) -> Result<u8, E> {
+  var %23 v: u8
+  slot $0 _: Result<(), E>
+  slot $1 _: Result<(), E>
+  slot $2 _: Result<Result<u8, Inner>, E>
+bb0:
+  %2: bool = ne %1, 3
+  %3: &mut ram Result<(), E> = addr $0
+  call @need(%2) -> [%3]
+  %4: u8 = get_tag.ram %3
+  %5: bool = eq %4, 0
+  cbr %5, bb1, bb11
+bb1:
+  %8: bool = eq %1, 4
+  cbr %8, bb2, bb5
+bb2:
+  %9: &mut ram Result<(), E> = addr $1
+  call @fail() -> [%9]
+  %10: u8 = get_tag.ram %9
+  %11: bool = eq %10, 0
+  cbr %11, bb3, bb4
+bb3:
+  trap unreachable @39:9
+bb4:
+  set_tag %0, 1
+  %12: &mut ram E = payload %0, Err.0
+  %13: &mut ram E = payload %9, Err.0
+  memcpy.ram %12, %13 : E
+  ret
+bb5:
+  %14: &mut ram Result<Result<u8, Inner>, E> = addr $2
+  call @sub(%1) -> [%14]
+  %15: u8 = get_tag.ram %14
+  %16: bool = eq %15, 0
+  cbr %16, bb6, bb10
+bb6:
+  %19: &mut ram Result<u8, Inner> = payload %14, Ok.0
+  %20: u8 = get_tag.ram %19
+  %21: bool = eq %20, 0
+  cbr %21, bb7, bb8
+bb7:
+  %22: &mut ram u8 = payload %19, Ok.0
+  %24: u8 = load.ram %22
+  %23: u8 = copy %24
+  set_tag %0, 0
+  %25: &mut ram u8 = payload %0, Ok.0
+  store.ram %25, %23
+  br bb9
+bb8:
+  set_tag %0, 0
+  %26: &mut ram u8 = payload %0, Ok.0
+  store.ram %26, 0
+  br bb9
+bb9:
+  ret
+bb10:
+  set_tag %0, 1
+  %17: &mut ram E = payload %0, Err.0
+  %18: &mut ram E = payload %14, Err.0
+  memcpy.ram %17, %18 : E
+  ret
+bb11:
+  set_tag %0, 1
+  %6: &mut ram E = payload %0, Err.0
+  %7: &mut ram E = payload %3, Err.0
+  memcpy.ram %6, %7 : E
+  ret
+}
+
+fn pick(%0 ret: &mut ram Result<u8, Result<u8, E>> sret, %1 x: u8) -> Result<u8, Result<u8, E>> {
+bb0:
+  %2: bool = eq %1, 1
+  cbr %2, bb1, bb2
+bb1:
+  %3: &mut ram Result<u8, E> = payload %0, Err.0
+  %4: &mut ram E = payload %3, Err.0
+  set_tag %4, 3
+  set_tag %3, 1
+  set_tag %0, 1
+  ret
+bb2:
+  %5: bool = eq %1, 2
+  cbr %5, bb3, bb4
+bb3:
+  %6: &mut ram Result<u8, E> = payload %0, Err.0
+  set_tag %6, 0
+  %7: &mut ram u8 = payload %6, Ok.0
+  store.ram %7, 7
+  set_tag %0, 1
+  ret
+bb4:
+  %8: &mut ram u8 = payload %0, Ok.0
+  store.ram %8, %1
+  set_tag %0, 0
+  ret
+}
+
+fn mixed(%0 ret: &mut ram Result<u8, E> sret, %1 x: u8) -> Result<u8, E> {
+  slot $0 _: Result<u8, Result<u8, E>>
+bb0:
+  set_tag %0, 0
+  %2: &mut ram u8 = payload %0, Ok.0
+  %3: &mut ram Result<u8, Result<u8, E>> = addr $0
+  call @pick(%1) -> [%3]
+  %4: u8 = get_tag.ram %3
+  %5: bool = eq %4, 0
+  cbr %5, bb1, bb2
+bb1:
+  %7: &mut ram u8 = payload %3, Ok.0
+  %8: u8 = load.ram %7
+  store.ram %2, %8
+  ret
+bb2:
+  %6: &mut ram Result<u8, E> = payload %3, Err.0
+  memcpy.ram %0, %6 : Result<u8, E>
+  ret
+}
+
+fn visit(%0 ret: &mut ram Result<(), u8> sret, %1 x: u8) -> Result<(), u8> {
+bb0:
+  %2: bool = eq %1, 9
+  cbr %2, bb1, bb2
+bb1:
+  %3: &mut ram u8 = payload %0, Err.0
+  store.ram %3, %1
+  set_tag %0, 1
+  ret
+bb2:
+  set_tag %0, 0
+  ret
+}
+
+fn search(%0 xs: &ram [u8]) -> u8 {
+  var %1 xs: &ram [u8]
+  var %6 x: u8
+  var %8 x: u8
+  var %15 xs: &ram [u8]
+  var %20 x: u8
+  var %22 x: u8
+  slot $0 _: Result<(), u8>
+bb0:
+  %1: &ram [u8] = copy %0
+  %2: usize = len %1
+  %3: usize = copy 0
+  br bb1
+bb1:
+  %4: bool = lt %3, %2
+  cbr %4, bb2, bb5
+bb2:
+  %5: &ram u8 = elem %1, %3
+  %7: u8 = load.ram %5
+  %6: u8 = copy %7
+  %8: u8 = copy %6
+  %9: &mut ram Result<(), u8> = addr $0
+  call @visit(%8) -> [%9]
+  %10: u8 = get_tag.ram %9
+  %11: bool = eq %10, 0
+  cbr %11, bb3, bb4
+bb3:
+  %3: usize = add %3, 1
+  br bb1
+bb4:
+  %13: &mut ram u8 = payload %9, Err.0
+  %14: u8 = load.ram %13
+  %12: u8 = copy %14
+  ret %12
+bb5:
+  %15: &ram [u8] = copy %0
+  %16: usize = len %15
+  %17: usize = copy 0
+  br bb6
+bb6:
+  %18: bool = lt %17, %16
+  cbr %18, bb7, bb10
+bb7:
+  %19: &ram u8 = elem %15, %17
+  %21: u8 = load.ram %19
+  %20: u8 = copy %21
+  %22: u8 = copy %20
+  %23: bool = gt %22, 200
+  cbr %23, bb8, bb9
+bb8:
+  ret %22
+bb9:
+  %17: usize = add %17, 1
+  br bb6
+bb10:
+  ret 0
+}
+
+fn small(%0 ret: &mut ram Result<u8, E> sret, %1 x: u8) -> Result<u8, E> {
+bb0:
+  %2: bool = gt %1, 10
+  cbr %2, bb1, bb2
+bb1:
+  %3: &mut ram E = payload %0, Err.0
+  set_tag %3, 3
+  set_tag %0, 1
+  ret
+bb2:
+  %4: &mut ram u8 = payload %0, Ok.0
+  store.ram %4, %1
+  set_tag %0, 0
+  ret
+}
+
+fn inc(%0 x: u8) -> u8 {
+bb0:
+  check_add %0, 1 : u8 @94:23
+  %1: u8 = add %0, 1
+  ret %1
+}
+
+fn use_guard(%0 ret: &mut ram Result<u8, E> sret, %1 x: u8) -> Result<u8, E> {
+  var %2 x: u8
+  slot $0 _: Result<u8, E>
+  slot $1 _: Result<u8, E>
+bb0:
+  %2: u8 = copy %1
+  %3: &mut ram Result<u8, E> = addr $0
+  set_tag %3, 0
+  %4: &mut ram u8 = payload %3, Ok.0
+  %5: &mut ram Result<u8, E> = addr $1
+  call @small(%2) -> [%5]
+  %6: u8 = get_tag.ram %5
+  %7: bool = eq %6, 0
+  cbr %7, bb1, bb2
+bb1:
+  %10: &mut ram u8 = payload %5, Ok.0
+  %11: u8 = load.ram %10
+  %12: u8 = call @inc(%11)
+  store.ram %4, %12
+  br bb3
+bb2:
+  set_tag %3, 1
+  %8: &mut ram E = payload %3, Err.0
+  %9: &mut ram E = payload %5, Err.0
+  memcpy.ram %8, %9 : E
+  br bb3
+bb3:
+  memcpy.ram %0, %3 : Result<u8, E>
+  ret
+}
+--- exit 0

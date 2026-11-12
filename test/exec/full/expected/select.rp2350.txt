@@ -1,0 +1,40 @@
+stop      until (asleep, wfi)
+time      30000000 cycles (200.000 ms), 48459 executed, 29795113 asleep (198.634 ms)
+boot      the boot ROM's start: the IMAGE_DEF at 0x10000098, entered through the vector table at 0x10000000
+core 1    held
+stack     core 0: 88 bytes (lowest MSP 0x20081fa0)
+exception core 0: 8 taken, 0 tail-chained, nested 1 deep
+clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
+UART0     tx "\x02\x00\x03\x00\x05\x00\x04\x06\x00\x02\x07\x00\t\x08\x00\n\x00\x02\x0b\x00" (20 bytes), rx 0 bytes
+timer     TIMER0: 198873 us counted, 7 alarms fired
+timer     TIMER1: 0 us counted, 0 alarms fired
+profile     calls       min       max  function
+               1      9394      9394  0x10000790 hal.devices.rp2350.clock_init
+               5        30        46  0x1000081c hal.gpio.edge.poll
+               3        48      1000  0x10000884 exec.full.timeout_wait.poll
+              15        37      1007  0x100009b4 hal.timer.after.poll
+               6        91      1058  0x10000ae4 guarded.poll
+               2        47        47  0x10000d64 guarded.cancel
+               3        56        57  0x10000dcc exec.full.wait<u8>.poll
+               3        64       111  0x10000e34 exec.full.recv<u8, 4>.poll
+               2        16        16  0x10000ee0 hal.gpio.banks_on
+              20        31        59  0x10000f04 exec.event.schedule
+              11        12        12  0x10000f48 exec.event.alarm
+               1       530       530  0x10000f64 hal.gpio.edge.changed
+               7        11        11  0x10000fa0 hal.timer.tick.alarm
+               4       110       154  0x10000fb4 hal.gpio.edge.fire8
+               3        11        33  0x10000fec exec.event.fire
+              20        10        10  0x10001028 hal.uart.write<115200>
+              12       860       864  0x10001080 __udiv64
+expect    1 met
+log       0.011170 info  timeout
+log       0.030012 info  pressed
+log       0.038050 info  joined 4
+log       0.039071 info  select3 2
+log       0.039331 info  select5 9
+log       0.039591 info  guard released
+log       0.041143 info  select5 2
+log       0.041403 info  guard released
+bound     stack 144 bytes (mote stack)
+timing    1 exact as computed, 0 differ; 16 data-dependent within their range, 0 outside
+--- exit 0

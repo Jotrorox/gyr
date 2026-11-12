@@ -1,0 +1,6 @@
+programs
+  core 0   fn main and its tasks, the ISRs
+  core 1   its async fn main and its tasks, its ISRs
+statics
+  items          shared  core 0, core 1; core 0 sends (awaits); core 1 sends (awaits); core 0 receives (awaits)
+--- exit 0

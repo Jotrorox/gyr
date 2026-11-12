@@ -1,0 +1,23 @@
+# mote: sim src/main.mt
+# Blink on the Pico in the simulator: the evidence beside the board's
+# (Phase 2 task 29, docs/hw.md §13). The project's image from reset (the
+# second stage's boot is test/sim/rp2/boot2.sim's): clock_init waits for
+# the 12 MHz crystal (about 1 ms) and the PLL to 125 MHz (GPIO25
+# undriven), then main drives GPIO25 high at 1.131 ms and flips it every
+# 500 ms: the counted delay's 62 500 000 cycles at 125 MHz (docs/thumb.md
+# §6.8) and the loop's few (the edges 500.000 056 ms apart). The windows
+# below are 0.4 ms wide around 1.1 + k x 500 ms, so the period is 1 s
+# within 0.04 %: what the board's LED must show, its crystal (±30 ppm)
+# far inside it. The board's check is a person's look
+# (test/hw/rp2040/blink.sh); timing it needs a logic analyser.
+until 2100ms
+expect GPIO25 toggles 5
+expect GPIO25 z at 900us
+expect GPIO25 high at 1300us
+expect GPIO25 high at 500900us
+expect GPIO25 low at 501300us
+expect GPIO25 low at 1000900us
+expect GPIO25 high at 1001300us
+expect GPIO25 high at 1500900us
+expect GPIO25 low at 1501300us
+expect stop until

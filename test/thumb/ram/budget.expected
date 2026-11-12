@@ -1,0 +1,10 @@
+cycles on the rp2040 at 125000000 Hz, from a function's first instruction to its return
+code in SRAM (#[ram]) takes these cycles; from XIP flash each 8-byte line it reads costs a miss of 48 cycles the first time, so its worst case is bounded (mote timing FN: how many lines)
+     best   worst  function
+        -       -  __reset              does not return
+        -       -  main                 does not return
+       30      30  alarm                exact
+      114       -  hal.devices.rp2040.clock_init unbounded: the loop at 0x10000238 (bb1) has no constant trip count
+        -       -  __bad_interrupt      does not return
+isr TIMER_IRQ_0 alarm: 30 cycles, exact; budget 40 cycles, met (exception entry and return: 30 more)
+--- exit 0

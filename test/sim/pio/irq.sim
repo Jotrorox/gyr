@@ -1,0 +1,21 @@
+# mote: sim irq.hex --std ../../../std --target rp2040
+# Two machines of one block in an IRQ handshake (docs/sim_pio.md §10,
+# irq.s). Machine 1 pushes X after each decrement: 0xffffffff down. It
+# pushes four words, then a fifth round stalls it on the full FIFO and
+# machine 0 in its sixth IRQ wait: GPIO2 has toggled 6 times, GPIO3 pulsed
+# 5 times. The core reads the four words, which lets the fifth push
+# through; rounds 6 to 8 refill the FIFO (words 5 to 8), round 9 stalls on
+# the push again, machine 0 in its tenth IRQ wait at pc 3: GPIO2 10
+# toggles, GPIO3 9 pulses (18 toggles), FLEVEL's RX1 4 (0x4000), machine
+# 1 at its push (pc 9).
+until 1300us
+expect r0 0xffffffff
+expect r1 0xfffffffe
+expect r2 0xfffffffd
+expect r3 0xfffffffc
+expect r4 0x4000
+expect r5 3
+expect r6 9
+expect GPIO2 toggles 10
+expect GPIO3 toggles 18
+expect stop break

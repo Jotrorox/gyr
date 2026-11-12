@@ -1,0 +1,11 @@
+# The Phase 2 gate's rehearsal on two cores (docs/cores.md §10, task 36;
+# test/rp2350/run.sh): the concept's "RP2350: two tasks, PIO driving
+# WS2812 LEDs on core 1" as literally as the language allows. Core 1
+# loads the ws2812 program into PIO and drives 16 pixels from a shared
+# Spsc that core 0's animate task fills; core 0's console task echoes
+# UART0, both tasks on the full executor (the RP2350's default).
+[project]
+name = "two_cores"
+
+[target]
+device = "rp2350"

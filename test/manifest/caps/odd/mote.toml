@@ -1,0 +1,5 @@
+# Requirements that name no capability, or name one wrongly.
+[package]
+name = "odd"
+version = "0.1.0"
+requires = ["fpu33", "ram > 1 KB", "cores >= two", "dma = yes", "ram >= lots", "usb | radio"]

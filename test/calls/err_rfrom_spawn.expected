@@ -1,0 +1,9 @@
+--- stderr
+err_rfrom_spawn.mt:27:11: error: 'return ... from serve' cannot cross a spawn: 'worker' runs as a task of its own (worker -> check)
+  27 |     spawn worker(x)
+     |           ^~~~~~~~~
+err_rfrom_spawn.mt:29:19: error: 'return ... from serve' cannot cross an await: 'helper' is async (helper -> check)
+  29 |     let y = await helper(x)
+     |                   ^~~~~~~~~
+2 errors generated.
+--- exit 1

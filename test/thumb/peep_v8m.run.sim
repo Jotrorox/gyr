@@ -1,0 +1,5 @@
+# mote: sim peep_v8m.mt --target rp2350 --profile
+# out[0] = 5 + 6, out[1] = 2 × 3 + 2 × 1, out[2] = 0x1234 + 2, out[3] =
+# 0x89abcdef (read unaligned); every function within mote timing's range.
+expect stop break
+expect mem 0x20000008 11 0 0 0 8 0 0 0 0x36 0x12 0 0 0xef 0xcd 0xab 0x89

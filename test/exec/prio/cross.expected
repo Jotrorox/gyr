@@ -1,0 +1,31 @@
+task main: 1 byte x 1 slot = 1 byte (@main.slots, poll main.poll, executor low)
+  0   1  tag: u8
+task slow: 24 bytes x 1 slot = 24 bytes (@slow.slots, poll slow.poll, executor low)
+  0   1  tag: u8
+  4   4  at: u32
+  8   4  g: Guard<u32>
+ 12  12  fut0: exec.full.lock<u32>.state
+          12   1  tag: u8
+          16   4  ret: Guard<u32>
+          20   4  m: &ram Mutex<u32>
+task fast: 36 bytes x 1 slot = 36 bytes (@fast.slots, poll fast.poll, executor high)
+  0   1  tag: u8
+  4   8  led: Output
+  2   2  r12: u16
+ 12   8  l: Output
+ 20  16  fut0: exec.full.wait<u32>.state
+          20   1  tag: u8
+          24   4  ret: u32
+          24   4  s: &ram Signal<u32>  (shares bytes with ret)
+          28   8  s0: Option<u32>
+  4   8  fut1: exec.full.timeout_wait.state  (shares bytes with led)
+           4   1  tag: u8
+           8   4  at: u32
+ 20  12  fut2: exec.full.lock<u32>.state  (shares bytes with fut0)
+          20   1  tag: u8
+          24   4  ret: Guard<u32>
+          28   4  m: &ram Mutex<u32>
+task back: 1 byte x 1 slot = 1 byte (@back.slots, poll back.poll, executor low)
+  0   1  tag: u8
+4 tasks, 4 slots, 4 of 32 wakers, 62 bytes; executors: low in thread mode, high in PENDSV (priority 0x40)
+--- exit 0

@@ -1,0 +1,6 @@
+--- stderr
+err_next_bits.mt:7:24: error: expected a number of bits from 1 to 8, found '9'
+   7 |         data = tx.next(9) // error@+0: expected a number of bits from 1 to 8, found '9'
+     |                        ^
+1 error generated.
+--- exit 1

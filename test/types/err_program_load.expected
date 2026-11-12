@@ -1,0 +1,6 @@
+--- stderr
+err_program_load.mt:15:13: error: load needs pin group 'mosi' of program 'spi'
+  15 |     let h = spi.load(sck = p) // error@+0: load needs pin group 'mosi' of program 'spi'
+     |             ^~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

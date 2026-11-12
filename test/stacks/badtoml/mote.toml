@@ -1,0 +1,11 @@
+# test/stacks/badtoml: what [memory] takes (docs/stacks.md §5).
+[project]
+name = "badtoml"
+
+[target]
+device = "atmega328p"
+
+[memory]
+data = "96 KB"
+stacks = { clients = "96 KB", "x" }
+heap = "1 KB"

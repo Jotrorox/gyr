@@ -1,0 +1,12 @@
+# mote: sim bus.mt
+# hal.usi at 1 MHz on the simulator's bus with an SHT40 at 0x44 reading
+# 25 C and 50 %RH (docs/sim.md §8.8, §8.9): every step as the datasheet
+# says (GPIOR2 0x7f), the first measurement's temperature word 0x6666, no
+# timing violation (the report's shortest SCL phases are standard mode's
+# or longer).
+i2c PB0 PB2
+sht40 0x44 25 50
+until 200ms
+expect mem 0x31 0x66 0x66 0x7f
+expect sht40 0x44 reads 2
+expect stop break

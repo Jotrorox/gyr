@@ -1,0 +1,4 @@
+[package]
+name = "roomy"
+version = "0.1.0"
+requires = ["ram >= 1.2 KB", "std.exec"]

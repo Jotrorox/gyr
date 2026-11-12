@@ -3,6 +3,7 @@
  * typed AST with the builder functions here. */
 
 #include "ir.h"
+#include "calls.h"
 #include "comptime.h"
 
 #include <assert.h>
@@ -70,6 +71,22 @@ const char *ir_intrinsic_name(int id)
 	return id >= 0 && id < IRI__COUNT ? intrinsic_names[id] : "?";
 }
 
+int64_t ir_unit_scale(const char *name)
+{
+	static const struct { const char *n; int64_t s; } t[] = {
+		{"ns", 1}, {"us", 1000}, {"ms", 1000000}, {"s", 1000000000},
+		{"min", 60000000000LL}, {"h", 3600000000000LL},
+		{"hz", 1}, {"khz", 1000}, {"mhz", 1000000}, {"baud", 1},
+		{"v", 1000}, {"mv", 1}, {"cycles", 1},
+	};
+	const char *dot = name ? strchr(name, '.') : NULL;
+	const char *u = dot ? dot + 1 : name ? name : "";
+	for (size_t i = 0; i < sizeof t / sizeof *t; i++)
+		if (!strcmp(t[i].n, u))
+			return t[i].s;
+	return 1;
+}
+
 int ir_is_scalar(const struct type *t)
 {
 	if (!t)
@@ -78,6 +95,8 @@ int ir_is_scalar(const struct type *t)
 	case TY_INT: case TY_BOOL: case TY_UNITQ: case TY_REF: case TY_BITS:
 	case TY_FUTURE: case TY_HANDLE:
 		return 1;
+	case TY_FLOAT:  /* an f32, its bits (§2.6) */
+		return t->bits == 32;
 	case TY_OPAQUE:
 		return t->n == 0 && t->name && !strcmp(t->name, "Str");
 	default:
@@ -186,6 +205,7 @@ void ir_free(struct ir_program *ir)
 {
 	if (!ir)
 		return;
+	ir_free(ir->linked);
 	arena a = ir->a;  /* ir lives in its own arena */
 	arena_free(&a);
 }
@@ -253,6 +273,150 @@ struct ir_static *ir_static_new(struct ir_program *ir, const char *name, struct 
 			   sizeof *ir->statics);
 	ir->statics[ir->nstatics++] = s;
 	return s;
+}
+
+static const char *core_name(struct ir_program *ir, uint32_t k, const char *name)
+{
+	char buf[512];
+	snprintf(buf, sizeof buf, "core%u.%s", k, name);
+	return arena_strndup(&ir->a, buf, strlen(buf));
+}
+
+static int same_by_name(const struct ir_static *s)
+{
+	/* the data stacks' region and tops, and flash tables made from a
+	 * declaration without one of their own (a program's Image, a
+	 * variable-mode enum's sizes): one of each in the image; the async
+	 * lowering's own (an executor's ready masks and timer queue, a task's
+	 * slots) are each program's, as are string literals */
+	return !s->decl && (!strncmp(s->name, "ds.", 3) ||
+			    (s->space == IRS_FLASH && strncmp(s->name, "str.", 4) &&
+			     strncmp(s->name, "comptime.", 9)));
+}
+
+/* Whether k's static s is the one of ir's declaration: what the statics
+ * rule lets two programs reach is immutable or shared, one address for
+ * both; the standard library's mutable statics are each program's, as its
+ * code is (docs/cores.md §2, §3). */
+static int same_by_decl(const struct ir_static *s)
+{
+	return s->space == IRS_FLASH || !s->decl->mod || !s->decl->mod->std ||
+	       calls_shared_decl(s->decl);
+}
+
+void ir_link(struct ir_program *ir, struct ir_program *k)
+{
+	uint32_t core = k->core;
+	/* each static of k: one of ir's (by declaration, or by name for the
+	 * compiler's own), or a static of its own, appended */
+	struct ir_static **map = arena_alloc(&ir->a, (k->nstatic_ids + 1) * sizeof *map);
+	memset(map, 0, (k->nstatic_ids + 1) * sizeof *map);
+	for (uint32_t i = 0; i < k->nstatics; i++) {
+		struct ir_static *s = k->statics[i], *t = NULL;
+		for (uint32_t j = 0; j < ir->nstatics && !t; j++) {
+			struct ir_static *u = ir->statics[j];
+			if (s->decl ? u->decl == s->decl && same_by_decl(s) : (same_by_name(s) && !u->decl &&
+								       !strcmp(u->name, s->name)))
+				t = u;
+		}
+		if (!t) {
+			int clash = 0;
+			for (uint32_t j = 0; j < ir->nstatics && !clash; j++)
+				clash = !strcmp(ir->statics[j]->name, s->name);
+			if (clash)
+				s->name = core_name(ir, core, s->name);
+			ir->statics = grow(&ir->a, ir->statics, ir->nstatics, &ir->capstatics,
+					   sizeof *ir->statics);
+			ir->statics[ir->nstatics++] = s;
+			t = s;
+		}
+		map[s->id] = t;
+	}
+	for (uint32_t i = 0; i < k->nfuncs; i++) {
+		struct ir_func *f = k->funcs[i];
+		f->core = (uint8_t)core;
+		if (strncmp(f->name, "core.", 5))   /* its block keeps its name */
+			f->name = core_name(ir, core, f->name);
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t n = 0; n < f->blocks[b].n; n++) {
+				struct ir_insn *in = &f->blocks[b].ins[n];
+				if (in->glob && in->glob->id < k->nstatic_ids && map[in->glob->id] &&
+				    in->glob != map[in->glob->id])
+					in->glob = map[in->glob->id];
+			}
+		ir->funcs = grow(&ir->a, ir->funcs, ir->nfuncs, &ir->capfuncs, sizeof *ir->funcs);
+		ir->funcs[ir->nfuncs++] = f;
+	}
+	/* its vectors join ir's, by number; a vector both programs bind has
+	 * a handler of each, core 0's first, which the backend dispatches by
+	 * the core that takes it (docs/cores.md §2) */
+	for (uint32_t i = 0; i < k->nvectors; i++)
+		for (uint32_t j = 0; j < ir->nvectors; j++) {
+			/* one library handler bound by both programs to one line: right
+			 * where its module says each core's runs on what is its own
+			 * (PER_CORE: the IO bank's PROCn registers, a core's FIFO, the
+			 * NVIC's banked lines), else the two would take each other's
+			 * events (one INTE register for both cores) */
+			const struct ir_func *f = ir->vectors[j].fn, *g = k->vectors[i].fn;
+			if (ir->vectors[j].number != k->vectors[i].number || !f || !g || f->decl != g->decl ||
+			    !g->decl || !g->decl->mod || !g->decl->mod->std ||
+			    symtab_get(&g->decl->mod->items, intern_cstr(&ir->p->names, "PER_CORE")))
+				continue;
+			error_at(core < 4 && ir->p->cores[core] ? ir->p->cores[core]->nsp : g->sp, "vector %s has a handler in the programs of core "
+				 "0 and core %u, %s.%s, whose interrupt enables are one register for both "
+				 "cores: give the waits on this peripheral to one core's program "
+				 "(docs/cores.md §2)", k->vectors[i].name, core, g->decl->mod->name,
+				 g->decl->name);
+		}
+	if (k->nvectors) {
+		uint32_t n = ir->nvectors + k->nvectors, a = 0, b = 0, m = 0;
+		struct ir_vector *v = arena_alloc(&ir->a, n * sizeof *v);
+		while (a < ir->nvectors || b < k->nvectors)
+			v[m++] = b == k->nvectors || (a < ir->nvectors &&
+						      ir->vectors[a].number <= k->vectors[b].number)
+				? ir->vectors[a++] : k->vectors[b++];
+		ir->vectors = v;
+		ir->nvectors = n;
+	}
+	if (k->ds_region) {
+		ir->ds_region = map[k->ds_region->id];
+		for (uint32_t d = 0; d < IR_MAX_DS; d++)
+			if (k->ds_top[d]) {
+				ir->ds_top[d] = map[k->ds_top[d]->id];
+				ir->ds_base[d] = k->ds_base[d];
+				ir->ds_share[d] = k->ds_share[d];
+			}
+		if (k->nds > ir->nds)
+			ir->nds = k->nds;
+	}
+	for (uint32_t i = 0; i < k->nstatics; i++)   /* ids in ir's numbering */
+		if (map[k->statics[i]->id] == k->statics[i])
+			k->statics[i]->id = ir->nstatic_ids++;
+	for (uint32_t i = 0; i < k->nchecks; i++) {
+		ir->checks = grow(&ir->a, ir->checks, ir->nchecks, &ir->capchecks, sizeof *ir->checks);
+		ir->checks[ir->nchecks++] = k->checks[i];
+	}
+	if (k->nstates) {
+		struct ir_state **st = arena_alloc(&ir->a, (ir->nstates + k->nstates) * sizeof *st);
+		memcpy(st, ir->states, ir->nstates * sizeof *st);
+		memcpy(st + ir->nstates, k->states, k->nstates * sizeof *st);
+		ir->states = st;
+		ir->nstates += k->nstates;
+	}
+	if (k->ninlined) {
+		struct ir_inlined *in = arena_alloc(&ir->a, (ir->ninlined + k->ninlined) * sizeof *in);
+		memcpy(in, ir->inlined, ir->ninlined * sizeof *in);
+		memcpy(in + ir->ninlined, k->inlined, k->ninlined * sizeof *in);
+		ir->inlined = in;
+		ir->ninlined += k->ninlined;
+	}
+	struct ir_func **en = arena_alloc(&ir->a, (ir->nentries + k->nentries + 1) * sizeof *en);
+	memcpy(en, ir->entries, ir->nentries * sizeof *en);
+	memcpy(en + ir->nentries, k->entries, k->nentries * sizeof *en);
+	ir->entries = en;
+	ir->nentries += k->nentries;
+	k->linked = ir->linked;
+	ir->linked = k;
 }
 
 /* A block whose only predecessor ends in `br` to it joins that
@@ -424,6 +588,16 @@ static void put_opnd(struct sbuf *b, const struct ir_func *f, const struct ir_op
 		putf(b, "%%%u", o->reg);
 	} else if (as && as->kind == TY_BOOL) {
 		put(b, o->imm ? "true" : "false");
+	} else if (as && as->kind == TY_FLOAT) {
+		/* an f32's bits, printed as the number (§2.6) */
+		uint32_t w = (uint32_t)o->imm;
+		float x;
+		char t[40];
+		memcpy(&x, &w, 4);
+		snprintf(t, sizeof t, "%.9g", (double)x);
+		put(b, t);
+		if (!strpbrk(t, ".eni"))
+			put(b, ".0");
 	} else {
 		putf(b, "%lld", (long long)o->imm);
 	}
@@ -481,7 +655,8 @@ const char *ir_insn_str(const struct ir_func *f, const struct ir_insn *in, char 
 	}
 	put(&b, ir_op_name(in->op));
 	switch (in->op) {
-	case IR_LOAD: case IR_STORE: case IR_MEMCPY: case IR_GET_TAG: case IR_FIELD_RMW:
+	case IR_LOAD: case IR_STORE: case IR_MEMCPY: case IR_GET_TAG: case IR_NEXT_VARIANT:
+	case IR_FIELD_RMW:
 		putf(&b, ".%s", ir_space_name(in->space));
 		break;
 	default:
@@ -656,6 +831,14 @@ void ir_print_func(FILE *out, const struct ir_func *f)
 		fputs(" start", out);
 	if (f->flags & IRF_TRAP)
 		fputs(" trap", out);
+	if (f->flags & IRF_INIT)
+		fputs(" init", out);
+	if (f->flags & IRF_LAUNCH)
+		fputs(" launch", out);
+	if (f->flags & IRF_CORE)
+		fprintf(out, " core(%u)", f->core);
+	if (f->flags & IRF_RAM)
+		fputs(" ram", out);
 	if (f->flags & IRF_CHECKFREE)
 		fputs(" checkfree", out);
 	if (f->pool)
@@ -695,10 +878,17 @@ void ir_print(FILE *out, const struct ir_program *ir)
 	/* After async lowering: the task table and the state structs. */
 	for (uint32_t i = 0; i < ir->ntasks; i++) {
 		const struct ir_task *t = &ir->tasks[i];
-		fprintf(out, "task %u %s: %u slot%s from %u in @%s, poll @%s", i, t->m->name, t->slots,
-			t->slots == 1 ? "" : "s", t->first, t->st->name, t->m->poll->name);
+		if (t->dynstack)   /* docs/stacks.md §11.1 */
+			fprintf(out, "task %u %s: up to %u instances of %u bytes in data stack %u, waker %u, "
+				"poll @%s", i, t->m->name, t->slots, t->isize, t->dynstack - 1, t->first,
+				t->m->poll->name);
+		else
+			fprintf(out, "task %u %s: %u slot%s from %u in @%s, poll @%s", i, t->m->name,
+				t->slots, t->slots == 1 ? "" : "s", t->first, t->st->name, t->m->poll->name);
 		if (t->m->cancel)
 			fprintf(out, ", cancel @%s", t->m->cancel->name);
+		if (t->exec)   /* docs/exec.md §15 */
+			fprintf(out, ", executor %s", t->exec == 1 ? "high" : "mid");
 		fputs(t->main ? ", main\n" : "\n", out);
 	}
 	for (uint32_t i = 0; i < ir->nstates; i++) {
@@ -858,11 +1048,13 @@ static int imm_fits(const struct type *t, int64_t x)
 		int64_t hi = (int64_t)((UINT64_C(1) << t->bits) - 1);
 		return x >= lo && x <= hi;
 	}
+	if (t->kind == TY_FLOAT)  /* an f32's bits */
+		return x >= 0 && x <= (int64_t)UINT32_MAX;
 	return t->kind == TY_INT || t->kind == TY_UNITQ;
 }
 
 /* Operand k has type want: a register of exactly that type, or an
- * immediate of an integer, bool or unit type that fits. */
+ * immediate of an integer, bool, unit or f32 type that fits. */
 static int want_opnd(struct vctx *v, uint32_t k, const struct type *want, const char *what)
 {
 	want = norm(want);
@@ -872,7 +1064,8 @@ static int want_opnd(struct vctx *v, uint32_t k, const struct type *want, const 
 	if (v->bad)
 		return -1;
 	if (!t) {
-		if (!want || (want->kind != TY_INT && want->kind != TY_BOOL && want->kind != TY_UNITQ))
+		if (!want || (want->kind != TY_INT && want->kind != TY_BOOL && want->kind != TY_UNITQ &&
+			      !(want->kind == TY_FLOAT && want->bits == 32)))
 			return fail(v, "%s is an immediate, but must have type %s", what, ts(want));
 		if (!imm_fits(want, v->in->a[k].imm))
 			return fail(v, "the immediate %lld does not fit %s", (long long)v->in->a[k].imm,
@@ -1051,7 +1244,12 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 		if ((fl & IR_ASYNC) ||
 		    (in->op == IR_INTRINSIC && (in->aux == IRI_BLOCK || in->aux == IRI_WAIT ||
 						in->aux == IRI_PENDING || in->aux == IRI_SLOTS ||
-						in->aux == IRI_POLL)))
+						in->aux == IRI_POLL || in->aux == IRI_WAKE_BITS ||
+						in->aux == IRI_TAKE_READY || in->aux == IRI_TQ_WHEN ||
+						in->aux == IRI_TQ_SET_WHEN || in->aux == IRI_TQ_WHO ||
+						in->aux == IRI_TQ_SET_WHO || in->aux == IRI_TAKE_LEVEL ||
+						in->aux == IRI_POLL_LEVEL || in->aux == IRI_PEND_TOP ||
+						in->aux == IRI_LEVELS_START || in->aux == IRI_TOP)))
 			return fail(v, "an async instruction after async lowering");
 		if (in->dst != IR_NONE && in->dst < f->nregs && is_async_val(f->regs[in->dst].ty))
 			return fail(v, "a future or handle register after async lowering");
@@ -1065,7 +1263,9 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 		if (!(d = dst_type(v)))
 			return -1;
 		d = norm(d);
-		if (!is_intk(d) && !(d->kind == TY_UNITQ && (in->op == IR_ADD || in->op == IR_SUB)))
+		if (!is_intk(d) && !(d->kind == TY_UNITQ && (in->op == IR_ADD || in->op == IR_SUB)) &&
+		    !(d->kind == TY_FLOAT && (in->op == IR_ADD || in->op == IR_SUB ||
+					      in->op == IR_MUL || in->op == IR_DIV)))
 			return fail(v, "'%s' needs an integer result, found %s", ir_op_name(in->op),
 				    ts(d));
 		if (in->n != 2)
@@ -1091,7 +1291,7 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 			return -1;
 		ty = norm(ty);
 		int ordering = in->op != IR_EQ && in->op != IR_NE;
-		if (ordering && !is_intk(ty) && ty->kind != TY_UNITQ)
+		if (ordering && !is_intk(ty) && ty->kind != TY_UNITQ && ty->kind != TY_FLOAT)
 			return fail(v, "'%s' orders numbers, not %s", ir_op_name(in->op), ts(ty));
 		return 0;
 	}
@@ -1165,7 +1365,8 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 		if (!(d = dst_type(v)))
 			return -1;
 		d = norm(d);
-		if (!is_intk(d) && !(in->op == IR_NOT && d->kind == TY_BOOL))
+		if (!is_intk(d) && !(in->op == IR_NOT && d->kind == TY_BOOL) &&
+		    !(in->op == IR_NEG && d->kind == TY_FLOAT))
 			return fail(v, "'%s' needs an integer%s, not %s", ir_op_name(in->op),
 				    in->op == IR_NOT ? " or bool" : "", ts(d));
 		return in->n == 1 ? want_opnd(v, 0, d, "the operand")
@@ -1203,6 +1404,20 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 			if (thin_ref(d))
 				return fail(v, "cast gives %s from a reference of its space or a usize, "
 					    "not %s", ts(d), ts(t));
+		}
+		if (in->n == 1 && (is_intk(norm(d)) || norm(d)->kind == TY_FLOAT)) {
+			/* an f32 from or to an integer of at most 32 bits (§2.6) */
+			t = otype(v, 0);
+			if (v->bad)
+				return -1;
+			const struct type *ft = norm(d)->kind == TY_FLOAT ? norm(d)
+				: t && norm(t)->kind == TY_FLOAT ? norm(t) : NULL;
+			const struct type *it = ft == norm(d) ? (t ? norm(t) : NULL) : norm(d);
+			if (ft && it && !(is_intk(it) && it->bits <= 32))
+				return fail(v, "cast converts an f32 to and from an integer of at most 32 "
+					    "bits, not %s", ts(it));
+			if (ft)
+				return 0;
 		}
 		if (!is_intk(norm(d)))
 			return fail(v, "cast gives an integer, not %s", ts(d));
@@ -1399,6 +1614,22 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 				    ir_space_name(rspace(p)), ir_space_name(in->space));
 		return 0;
 	}
+	case IR_NEXT_VARIANT: {  /* docs/enums.md §8 */
+		const struct type *p = want_ref(v, 0, "the element");
+		if (!p)
+			return -1;
+		if (p->a->kind != TY_ENUM || !(p->a->flags & ENUM_VAR))
+			return fail(v, "next_variant steps over a variable-mode value, not %s", ts(p->a));
+		if (rspace(p) != in->space)
+			return fail(v, "the address is a %s reference but next_variant reads %s",
+				    ir_space_name(rspace(p)), ir_space_name(in->space));
+		if (!(d = dst_type(v)))
+			return -1;
+		if (!is_ref(d) || d->a != p->a || rspace(d) != rspace(p))
+			return fail(v, "next_variant gives %s, the type of its operand, not %s", ts(p),
+				    ts(d));
+		return 0;
+	}
 	case IR_SET_TAG: {
 		const struct type *p = want_ref(v, 0, "the value");
 		if (!p)
@@ -1441,7 +1672,8 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 		if (in->aux >= IRI__COUNT)
 			return fail(v, "unknown intrinsic %u", in->aux);
 		switch (in->aux) {
-		case IRI_ATOMIC_LOAD: case IRI_ATOMIC_STORE: case IRI_ATOMIC_ADD: case IRI_ATOMIC_SUB: {
+		case IRI_ATOMIC_LOAD: case IRI_ATOMIC_STORE: case IRI_ATOMIC_ADD: case IRI_ATOMIC_SUB:
+		case IRI_ATOMIC_OR: case IRI_ATOMIC_AND: {
 			const struct type *p = want_ref(v, 0, "the atomic");
 			if (!p)
 				return -1;
@@ -1485,6 +1717,22 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 							 !t->name || strcmp(t->name, "Duration")))
 				return v->bad ? -1 : fail(v, "spin takes a Duration");
 			return 0;
+		case IRI_LDREX: case IRI_STREX: {
+			/* docs/ir.md §2: an Atomic's exclusive load and store */
+			const struct type *p = want_ref(v, 0, "the atomic");
+			if (!p)
+				return -1;
+			if (p->a->kind != TY_OPAQUE || !p->a->n)
+				return fail(v, "%s is not an Atomic", ts(p->a));
+			if (in->aux == IRI_LDREX)
+				return in->n == 1 ? result_dst(v, p->a->list[0]) : fail(v, "ldrex takes the atomic");
+			if (in->n != 2 || want_opnd(v, 1, p->a->list[0], "the value"))
+				return v->bad ? -1 : fail(v, "strex takes the atomic and a value");
+			if (!(d = dst_type(v)))
+				return -1;
+			return d->kind == TY_INT && d->bits == 32 && !(d->flags & INT_SIGNED) ? 0
+				: fail(v, "strex gives its status, a u32, not %s", ts(d));
+		}
 		case IRI_ATOMIC_SWAP: {
 			const struct type *p = want_ref(v, 0, "the atomic");
 			if (!p)
@@ -1518,12 +1766,108 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 			if (in->a[0].kind == IRO_REG && (!(t = otype(v, 0)) || t->kind != TY_INT || t->bits != 8))
 				return v->bad ? -1 : fail(v, "bound takes a u8 vector number");
 			return 0;
-		case IRI_CLI: case IRI_SEI:
+		case IRI_WAKE_BITS:   /* the full executor's (docs/exec.md §14.2) */
+			if (in->n != 1 || in->dst != IR_NONE)
+				return fail(v, "wake_bits takes a mask and gives nothing");
+			if (in->a[0].kind == IRO_REG && (!(t = otype(v, 0)) || t->kind != TY_INT ||
+							 t->bits != 32))
+				return v->bad ? -1 : fail(v, "wake_bits takes a u32 mask");
+			return 0;
+		case IRI_TAKE_READY:
+			if (in->n || !(d = dst_type(v)))
+				return v->bad ? -1 : fail(v, "take_ready takes nothing");
+			return d->kind == TY_INT && d->bits == 32 ? 0
+				: fail(v, "take_ready gives u32, not %s", ts(d));
+		case IRI_TQ_WHEN: case IRI_TQ_WHO:
+			if (in->n != 1 || !(d = dst_type(v)))
+				return v->bad ? -1 : fail(v, "%s takes an index", ir_intrinsic_name(in->aux));
+			return d->kind == TY_INT && d->bits == (in->aux == IRI_TQ_WHEN ? 32 : 8) ? 0
+				: fail(v, "%s gives %s, not %s", ir_intrinsic_name(in->aux),
+				       in->aux == IRI_TQ_WHEN ? "u32" : "u8", ts(d));
+		case IRI_TQ_SET_WHEN: case IRI_TQ_SET_WHO:
+			return in->n == 2 && in->dst == IR_NONE ? 0
+				: fail(v, "%s takes an index and a value and gives nothing",
+				       ir_intrinsic_name(in->aux));
+		case IRI_MASK:   /* hal.cpu (docs/exec.md §14.7) */
+			if (in->n || !(d = dst_type(v)))
+				return v->bad ? -1 : fail(v, "mask takes nothing");
+			return d->kind == TY_INT && d->bits == 8 && !(d->flags & INT_SIGNED) ? 0
+				: fail(v, "mask gives u8, not %s", ts(d));
+		case IRI_UNMASK:
+			if (in->n != 1 || in->dst != IR_NONE)
+				return fail(v, "unmask takes what mask gave and gives nothing");
+			if (in->a[0].kind == IRO_REG && (!(t = otype(v, 0)) || t->kind != TY_INT || t->bits != 8))
+				return v->bad ? -1 : fail(v, "unmask takes a u8");
+			return 0;
+		case IRI_TAKE_LEVEL:   /* the priority executors' (docs/exec.md §15) */
+			if (in->n != 1 || in->a[0].kind != IRO_IMM || !(d = dst_type(v)))
+				return v->bad ? -1 : fail(v, "take_level takes an immediate executor");
+			return d->kind == TY_INT && d->bits == 32 ? 0
+				: fail(v, "take_level gives u32, not %s", ts(d));
+		case IRI_POLL_LEVEL:
+			if (in->n != 2 || in->a[0].kind != IRO_IMM || in->dst != IR_NONE)
+				return fail(v, "poll_level takes an immediate executor and a mask, and gives "
+					    "nothing");
+			if (in->a[1].kind == IRO_REG && (!(t = otype(v, 1)) || t->kind != TY_INT ||
+							 t->bits != 32))
+				return v->bad ? -1 : fail(v, "poll_level takes a u32 mask");
+			return 0;
+		case IRI_PEND_TOP: case IRI_LEVELS_START:
+			return !in->n && in->dst == IR_NONE ? 0
+				: fail(v, "%s takes and gives nothing", ir_intrinsic_name(in->aux));
+		case IRI_TOP:
+			if (in->n || !(d = dst_type(v)))
+				return v->bad ? -1 : fail(v, "top takes nothing");
+			return d->kind == TY_INT && d->bits == 8 && !(d->flags & INT_SIGNED) ? 0
+				: fail(v, "top gives u8, not %s", ts(d));
+		case IRI_MASK_TO:   /* hal.cpu (docs/exec.md §15.4) */
+			if (in->n != 1 || !(d = dst_type(v)))
+				return v->bad ? -1 : fail(v, "mask_to takes a priority");
+			if (in->a[0].kind == IRO_REG && (!(t = otype(v, 0)) || t->kind != TY_INT || t->bits != 8))
+				return v->bad ? -1 : fail(v, "mask_to takes a u8 priority");
+			return d->kind == TY_INT && d->bits == 8 && !(d->flags & INT_SIGNED) ? 0
+				: fail(v, "mask_to gives u8, not %s", ts(d));
+		case IRI_UNMASK_TO:
+			if (in->n != 1 || in->dst != IR_NONE)
+				return fail(v, "unmask_to takes what mask_to gave and gives nothing");
+			if (in->a[0].kind == IRO_REG && (!(t = otype(v, 0)) || t->kind != TY_INT || t->bits != 8))
+				return v->bad ? -1 : fail(v, "unmask_to takes a u8");
+			return 0;
+		case IRI_TEST_CASE:   /* std.test's harness (docs/tools.md §2) */
+			if (in->n || !(d = dst_type(v)))
+				return v->bad ? -1 : fail(v, "test_case takes nothing");
+			return d->kind == TY_INT && d->bits == 8 && !(d->flags & INT_SIGNED) ? 0
+				: fail(v, "test_case gives u8, not %s", ts(d));
+		case IRI_TEST_VERDICT:
+			if (in->n != 1 || in->dst != IR_NONE)
+				return fail(v, "test_verdict takes a verdict and gives nothing");
+			if (in->a[0].kind == IRO_REG && (!(t = otype(v, 0)) || t->kind != TY_INT || t->bits != 8))
+				return v->bad ? -1 : fail(v, "test_verdict takes a u8 verdict");
+			return 0;
+		case IRI_RUN_CODE:   /* the cpu engine's routine (docs/program.md §17.6) */
+			if (in->n != 2 || !(d = dst_type(v)))
+				return v->bad ? -1 : fail(v, "run_code takes a state and a routine, and gives "
+							   "the routine's status");
+			for (int k = 0; k < 2; k++)
+				if (in->a[k].kind != IRO_REG || !is_ref_t(otype(v, k)))
+					return v->bad ? -1 : fail(v, "run_code takes references");
+			return d->kind == TY_INT && d->bits == 8 && !(d->flags & INT_SIGNED) ? 0
+				: fail(v, "run_code gives u8, not %s", ts(d));
+		case IRI_CLI: case IRI_SEI: case IRI_RESTART: case IRI_SEV: case IRI_WFE: case IRI_FENCE:
 			return !in->n && in->dst == IR_NONE ? 0
 				: fail(v, "%s takes and gives nothing", ir_intrinsic_name(in->aux));
 		case IRI_SLEEP:
 			return in->n == 1 && in->a[0].kind == IRO_IMM && in->dst == IR_NONE ? 0
 				: fail(v, "sleep takes an immediate bool (sei first) and gives nothing");
+		case IRI_UART_TX:  /* hal.uart (docs/fmt.md §2): mask, byte, baud */
+			if (in->n != 3 || in->dst != IR_NONE || in->a[2].kind != IRO_IMM)
+				return fail(v, "uart_tx takes a pin mask, a byte and an immediate baud, and "
+					    "gives nothing");
+			for (int k = 0; k < 2; k++)
+				if (in->a[k].kind == IRO_REG && (!(t = otype(v, k)) || t->kind != TY_INT ||
+								 t->bits != 8))
+					return v->bad ? -1 : fail(v, "uart_tx takes u8 operands");
+			return 0;
 		case IRI_BLOCK:
 			t = otype(v, 0);
 			if (v->bad)
@@ -1592,12 +1936,16 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 	case IR_AWAIT_POINT:
 		if (!(f->flags & IRF_ASYNC))
 			return fail(v, "an await point outside an async function");
-		if (in->nsucc != 1 || in->n != 1)
-			return fail(v, "await_point takes a future and its resume block");
-		t = otype(v, 0);
-		if (v->bad)
-			return -1;
-		return is_async_val(t) ? 0 : fail(v, "await_point waits for a future or handle");
+		if (in->nsucc != 1 || in->n == 0)
+			return fail(v, "await_point takes its futures and its resume block");
+		for (uint32_t k = 0; k < in->n; k++) {   /* several: join (docs/ir.md §2) */
+			t = otype(v, k);
+			if (v->bad)
+				return -1;
+			if (!is_async_val(t))
+				return fail(v, "await_point waits for futures or handles");
+		}
+		return 0;
 	case IR_SELECT:
 		if (!(f->flags & IRF_ASYNC))
 			return fail(v, "select outside an async function");
@@ -1777,4 +2125,148 @@ int ir_verify(const struct ir_program *ir, const struct ir_func *f, char *msg, s
 			if (verify_func(ir, ir->funcs[i], msg, n))
 				return -1;
 	return 0;
+}
+
+/* ---- merging the identical copies of two programs (docs/cores.md §2) ------ */
+
+struct mpair {
+	struct ir_func *f, *g;   /* core 0's function, core k's copy of it */
+	int alive;
+};
+
+static int mp_find(const struct mpair *mp, uint32_t n, const struct ir_func *g)
+{
+	for (uint32_t i = 0; i < n; i++)
+		if (mp[i].g == g)
+			return (int)i;
+	return -1;
+}
+
+static int same_opnds(const struct ir_insn *a, const struct ir_insn *b)
+{
+	if (a->n != b->n)
+		return 0;
+	for (uint32_t i = 0; i < a->n; i++)
+		if (a->a[i].kind != b->a[i].kind || a->a[i].reg != b->a[i].reg ||
+		    a->a[i].imm != b->a[i].imm)
+			return 0;
+	return 1;
+}
+
+/* f's body and g's, instruction by instruction, the same: a callee the
+ * same function or a pair still alive, a static the same one. */
+static int same_body(const struct ir_func *f, const struct ir_func *g, const struct mpair *mp,
+		     uint32_t n)
+{
+	if (f->nparams != g->nparams || f->sret != g->sret || f->ret != g->ret ||
+	    f->nregs != g->nregs || f->nslots != g->nslots || f->nblocks != g->nblocks ||
+	    f->flags != g->flags || f->nawait != g->nawait || f->pool != g->pool)
+		return 0;
+	for (uint32_t i = 0; i < f->nparams; i++)
+		if ((f->byval ? f->byval[i] : 0) != (g->byval ? g->byval[i] : 0))
+			return 0;
+	for (uint32_t i = 0; i < f->nregs; i++)
+		if (f->regs[i].ty != g->regs[i].ty)
+			return 0;
+	for (uint32_t i = 0; i < f->nslots; i++)
+		if (f->slots[i].ty != g->slots[i].ty)
+			return 0;
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		const struct ir_block *x = &f->blocks[b], *y = &g->blocks[b];
+		if (x->n != y->n)
+			return 0;
+		for (uint32_t i = 0; i < x->n; i++) {
+			const struct ir_insn *p = &x->ins[i], *q = &y->ins[i];
+			if (p->op != q->op || p->space != q->space || p->aux != q->aux || p->dst != q->dst ||
+			    p->ty != q->ty || p->k != q->k || p->j != q->j || p->mask != q->mask ||
+			    p->keep != q->keep || p->sret != q->sret || p->nsucc != q->nsucc ||
+			    p->glob != q->glob || !same_opnds(p, q) ||
+			    (p->name != q->name && (!p->name || !q->name || strcmp(p->name, q->name))))
+				return 0;
+			for (uint32_t s = 0; s < p->nsucc; s++)
+				if (p->succ[s] != q->succ[s])
+					return 0;
+			if (p->callee != q->callee) {
+				int k = p->callee && q->callee ? mp_find(mp, n, q->callee) : -1;
+				if (k < 0 || !mp[k].alive || mp[k].f != p->callee)
+					return 0;
+			}
+		}
+	}
+	return 1;
+}
+
+uint32_t ir_merge_copies(struct ir_program *ir)
+{
+	const uint32_t no = IRF_ISR | IRF_MAIN | IRF_START | IRF_TRAP | IRF_INIT | IRF_CORE |
+		IRF_LAUNCH | IRF_RAM | IRF_ASYNC | IRF_FAILED;
+	arena a = {0};
+	struct mpair *mp = arena_alloc(&a, (ir->nfuncs + 1) * sizeof *mp);
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		struct ir_func *g = ir->funcs[i];
+		const char *dot = g->core ? strchr(g->name, '.') : NULL;
+		if (!dot || strncmp(g->name, "core", 4) || (g->flags & no) || !(g->flags & IRF_LOWERED))
+			continue;
+		int machine = 0;
+		for (uint32_t s = 0; s < ir->nstates && !machine; s++)
+			machine = ir->states[s]->poll == g || ir->states[s]->cancel == g;
+		for (uint32_t j = 0; j < ir->nfuncs && !machine; j++) {
+			struct ir_func *f = ir->funcs[j];
+			if (f->core || (f->flags & (no | IRF_SHARED)) || f->decl != g->decl ||
+			    strcmp(f->name, dot + 1))
+				continue;
+			for (uint32_t s = 0; s < ir->nstates; s++)
+				machine |= ir->states[s]->poll == f || ir->states[s]->cancel == f;
+			if (!machine)
+				mp[n++] = (struct mpair){f, g, 1};
+			break;
+		}
+	}
+	for (int changed = 1; changed;) {
+		changed = 0;
+		for (uint32_t i = 0; i < n; i++)
+			if (mp[i].alive && !same_body(mp[i].f, mp[i].g, mp, n)) {
+				mp[i].alive = 0;
+				changed = 1;
+			}
+	}
+	uint32_t merged = 0;
+	for (uint32_t i = 0; i < n; i++)
+		merged += mp[i].alive;
+	if (!merged) {
+		arena_free(&a);
+		return 0;
+	}
+	/* every call of a copy calls core 0's function, which both programs
+	 * now share; the copies and their checks go */
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		struct ir_func *f = ir->funcs[i];
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+				struct ir_insn *in = &f->blocks[b].ins[k];
+				int p = in->callee && in->callee->core ? mp_find(mp, n, in->callee) : -1;
+				if (p >= 0 && mp[p].alive)
+					in->callee = mp[p].f;
+			}
+	}
+	for (uint32_t i = 0; i < n; i++)
+		if (mp[i].alive)
+			mp[i].f->flags |= IRF_SHARED;
+	uint32_t m = 0;
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		int p = mp_find(mp, n, ir->funcs[i]);
+		if (p < 0 || !mp[p].alive)
+			ir->funcs[m++] = ir->funcs[i];
+	}
+	ir->nfuncs = m;
+	m = 0;
+	for (uint32_t i = 0; i < ir->nchecks; i++) {
+		int p = mp_find(mp, n, ir->checks[i].f);
+		if (p < 0 || !mp[p].alive)
+			ir->checks[m++] = ir->checks[i];
+	}
+	ir->nchecks = m;
+	arena_free(&a);
+	return merged;
 }

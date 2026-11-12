@@ -1,0 +1,34 @@
+stop      until (asleep, wfi)
+time      8750000 cycles (70.000 ms), 172850 executed, 7246277 asleep (57.970 ms)
+boot      the boot ROM's start: the second stage's CRC-32 0x7a4eb274 checked, 256 bytes copied to 0x20041f00 and called with lr 0
+core 1    held
+stack     core 0: 272 bytes (lowest MSP 0x20041ee8)
+exception core 0: 86 taken, 0 tail-chained, nested 1 deep
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+UART0     tx "\x01\x00\x02\x00\x00\x00\x01\x02\x00\x01\x00\x02\x02\x00\x02\x00\x03\x02\x00\x03\x00\x04\x02\x00\x04\x00\x05\x02\x00\x05\x00\x06\x02\x00\x06\x00\x07\x02\x00\x07\x00\x08\x02\x00\x08\x00\t\x02\x00\t\x00\n\x02\x00\n\x00\x0b\x02\x00\x0b\x00\x0c\x02\x00\x0c\x00\r\x02\x00\r\x00\x0e\x02\x00\x0e\x00\x0f\x02\x00\x0f\x00\x10\x02\x00\x10\x00\x01\x02\x00\x11\x00\x02\x02\x00\x12\x00\x03\x02\x00\x13\x00\x04" (102 bytes), rx 0 bytes
+timer     58764 us counted, 58 alarms fired
+XIP_SSI   flash commands 35 06 01 05 x845 eb; SR1 0x00, SR2 0x02, 1 status write (QE set at 34.304 us), continuous read
+XIP_SSI   XIP quad I/O 0xEB, no command, mode 0xa0: CTRLR0 0x005f0300, SPI_CTRLR0 0xa0002022, BAUDR 2, RX_SAMPLE_DLY 1; 169 cache misses served
+PIO0      sm0 14019 instructions, pc 0 (stalled)
+log       0.011261 info  gate: ws2812 on GPIO16, log on GPIO0
+log       0.011435 info  frame 0: 1 pixels
+log       0.014245 info  frame 1: 2 pixels
+log       0.017249 info  frame 2: 3 pixels
+log       0.020253 info  frame 3: 4 pixels
+log       0.023257 info  frame 4: 5 pixels
+log       0.026261 info  frame 5: 6 pixels
+log       0.029265 info  frame 6: 7 pixels
+log       0.032269 info  frame 7: 8 pixels
+log       0.035273 info  frame 8: 9 pixels
+log       0.038304 info  frame 9: 10 pixels
+log       0.041335 info  frame 10: 11 pixels
+log       0.044369 info  frame 11: 12 pixels
+log       0.047402 info  frame 12: 13 pixels
+log       0.050436 info  frame 13: 14 pixels
+log       0.053469 info  frame 14: 15 pixels
+log       0.056503 info  frame 15: 16 pixels
+log       0.059241 info  frame 16: 1 pixels
+log       0.062245 info  frame 17: 2 pixels
+log       0.065249 info  frame 18: 3 pixels
+log       0.068253 info  frame 19: 4 pixels
+--- exit 0

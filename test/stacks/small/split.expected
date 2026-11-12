@@ -1,0 +1,7 @@
+data     64 of 64 bytes ([memory] data), 2 stacks: 1 proven (10 bytes), 1 checked (54 bytes)
+proven   stack 1  at +54    10 bytes, the high-water mark
+  fixed        main           [u8; >..]      elem 1   8 (counted)           split.mt:19:9
+checked  stack 0  at +0     54 bytes, each push compares with the limit
+  q            drain          [u8; >..<]     elem 1   unbounded             split.mt:7:9
+  other        main           [u16; >..]     elem 2   unbounded             split.mt:21:9
+--- exit 0

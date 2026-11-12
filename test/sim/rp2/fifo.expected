@@ -1,0 +1,11 @@
+stop      break at 0x1000020a (core 0)
+time      24134 cycles (193.072 us), 1255 executed, 0 asleep (0.000 us)
+core 1    227 executed, 1194 asleep (9.552 us)
+stack     core 0: 0 bytes
+stack     core 1: 0 bytes
+clocks    clk_sys 6500000 Hz, clk_ref 6500000 Hz, clk_peri 0 Hz
+timer     0 us counted, 0 alarms fired
+sio       core 1 launched at 18576 by the bootrom's handshake (vector table 0x10000100, sp 0x20041000, entry 0x10000227)
+sio       fifo: core 0 wrote 9 words, core 1 3
+expect    4 met
+--- exit 0

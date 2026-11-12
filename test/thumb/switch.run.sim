@@ -1,0 +1,5 @@
+# mote: sim switch.mt --target rp2040
+# got[0..3] = 0x40..0x43, written by the indexed store; got[4] = 0: i = 4
+# is out of the chain's range, its else, and GPIO4 keeps its value.
+expect stop break
+expect mem 0x20000000 0x40 0 0 0 0x41 0 0 0 0x42 0 0 0 0x43 0 0 0 0 0 0 0

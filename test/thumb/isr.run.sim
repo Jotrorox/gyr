@@ -1,0 +1,9 @@
+# mote: sim isr.mt --target rp2040 --until 3ms
+# TIMER's alarm 0 fires every 100 us once main has armed it (after
+# clock_init's ~1.15 ms): 18 interrupts by 3 ms, each a 15-cycle entry, the
+# handler, and the return; main wakes from wfi after each and adds the
+# count to `total`, so `ticks` (0x20000008) is 18 and `total` (0x20000000)
+# 1 + 2 + ... + 18 = 171. The run ends asleep.
+expect stop sleep
+expect exceptions 18
+expect mem 0x20000000 171 0 0 0 0 0 0 0 18 0 0 0

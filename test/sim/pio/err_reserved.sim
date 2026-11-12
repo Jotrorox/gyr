@@ -1,0 +1,5 @@
+# mote: sim gate.hex --std ../../../std --target rp2040
+# A reserved encoding is a simulator error naming the block, the machine
+# and the word (docs/sim_pio.md §4): MOV from source 4 (gate.s, run 1).
+at 0us: mem 0x20000100 1
+expect stop error

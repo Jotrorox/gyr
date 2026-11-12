@@ -12,3 +12,139 @@
 pub trait UartRx {
     async fn read(&mut self) -> u8
 }
+
+// A byte sink (doc.pdf, "Hardware buses via traits": SpiBus, I2cBus,
+// UartTx / UartRx, "one async trait on every tier; .block() where there
+// is no executor"; its examples write `await tx.write(b)`). A Tier 0
+// implementation completes immediately: hal.uart's soft UART sends the
+// byte before its first poll returns, so `.block()` on it is the plain
+// call (docs/async.md §10). std.fmt's logger is written against it.
+pub trait UartTx {
+    async fn write(&mut self, b: u8)
+}
+
+// Why an I2C transaction failed: the device did not acknowledge its
+// address or a byte the master wrote.
+pub enum I2cError { Nack }
+
+// An I2C master (doc.pdf, "Hardware buses via traits": SpiBus, I2cBus,
+// UartTx / UartRx, "one async trait on every tier"; the SHT40 driver
+// "requires only hal.I2cBus"). addr is the device's 7-bit address
+// (0x44 for the SHT40), not shifted. A transaction is a start, the
+// address with the direction bit, the bytes, and a stop; write_read is a
+// write and a read with a repeated start between them and no stop. A
+// Tier 0 bus completes each transaction before its first poll returns,
+// so `.block()` on it is the plain call; std.test.MockI2c is one that
+// tests run against (docs/tools.md §2.5).
+pub trait I2cBus {
+    async fn write(&mut self, addr: u8, data: &[u8]) -> Result<(), I2cError>
+    async fn read(&mut self, addr: u8, buf: &mut [u8]) -> Result<(), I2cError>
+    async fn write_read(&mut self, addr: u8, data: &[u8], buf: &mut [u8]) -> Result<(), I2cError>
+}
+
+// ---- DMA (docs/dma.md) ----------------------------------------------------------
+
+// Which way a transfer moves data: from memory to a peripheral's data
+// register, or from it into memory.
+pub enum DmaDir { ToPeripheral, FromPeripheral }
+
+// What a peripheral's HAL hands the DMA (hal.uart's tx_dma, a program
+// stream's dma_to): its data register's bus address, the DREQ that paces
+// the transfers (0x3F: none, as fast as the bus goes) and the direction.
+// So hal.dma names no peripheral.
+pub struct DmaTarget {
+    pub addr: u32,
+    pub dreq: u8,
+    pub dir: DmaDir,
+}
+
+// A buffer a DMA may own (docs/dma.md §1): a static claimed once, by
+// dma_buffer (dma_buffer16, dma_buffer32), as a pin is claimed. After the
+// claim the static's name may not be used anywhere in the program, so
+// this affine handle is the only way to its memory; a transfer takes it
+// by value and gives it back when the channel is done with it, so nothing
+// can touch the buffer in between: it is not there to touch. Its methods
+// copy elements in and out and never hand out a reference into it.
+pub affine struct DmaBuf<T> {
+    s: &mut [T],
+    size: u8,
+}
+
+// The bus address a reference holds (a number: nothing can be reached
+// through it). docs/dma.md §2.
+#[intrinsic]
+fn addr_of<T>(r: &T) -> u32
+
+// Claims the static s for the DMA: bytes, halfwords or words. s is
+// `&mut NAME` of a static var, which nothing else in the program may name
+// (docs/manifest.md §7); it must not be empty.
+#[claim(s)]
+pub fn dma_buffer(s: &mut [u8]) -> DmaBuf<u8> {
+    DmaBuf { s: s, size: 1 }
+}
+
+#[claim(s)]
+pub fn dma_buffer16(s: &mut [u16]) -> DmaBuf<u16> {
+    DmaBuf { s: s, size: 2 }
+}
+
+#[claim(s)]
+pub fn dma_buffer32(s: &mut [u32]) -> DmaBuf<u32> {
+    DmaBuf { s: s, size: 4 }
+}
+
+// The elements, their size in bytes, and the bus address of the first.
+pub fn len<T>(b: &DmaBuf<T>) -> u32 { b.s.len() as u32 }
+
+pub fn size<T>(b: &DmaBuf<T>) -> u8 { b.size }
+
+pub fn addr<T>(b: &DmaBuf<T>) -> u32 { addr_of(&b.s[0]) }
+
+// Element i, and storing v there.
+pub fn get<T>(b: &DmaBuf<T>, i: u32) -> T { b.s[i] }
+
+pub fn set<T>(b: &mut DmaBuf<T>, i: u32, v: T) { b.s[i] = v }
+
+// Every element v; src copied in from element at on; elements at.. copied
+// out into dst.
+pub fn fill<T>(b: &mut DmaBuf<T>, v: T) {
+    var i: u32 = 0
+    while i < b.s.len() as u32 {
+        b.s[i] = v
+        i += 1
+    }
+}
+
+pub fn write<T>(b: &mut DmaBuf<T>, at: u32, src: &[T]) {
+    var i: u32 = 0
+    while i < src.len() as u32 {
+        b.s[at + i] = src[i]
+        i += 1
+    }
+}
+
+pub fn read<T>(b: &DmaBuf<T>, at: u32, dst: &mut [T]) {
+    var i: u32 = 0
+    while i < dst.len() as u32 {
+        dst[i] = b.s[at + i]
+        i += 1
+    }
+}
+
+// The closer (docs/async.md §7): a buffer given up for good, which a
+// cancelled task's glue calls. Its static stays claimed and is never
+// reached again.
+pub fn release<T>(b: DmaBuf<T>) {
+    let DmaBuf { s, size } = b
+}
+
+// A DMA channel as drivers see it (doc.pdf, "Hardware buses via traits";
+// docs/dma.md §4): send moves a buffer's bytes to a peripheral, receive
+// fills one from it, each paced by the target's DREQ, and gives the
+// buffer back when the channel is done with it. hal.dma's Channel is one;
+// its start and done are the same handoff, split so the program runs
+// while the bytes move.
+pub trait Dma {
+    async fn send(&mut self, buf: DmaBuf<u8>, to: DmaTarget) -> DmaBuf<u8>
+    async fn receive(&mut self, buf: DmaBuf<u8>, at: DmaTarget) -> DmaBuf<u8>
+}

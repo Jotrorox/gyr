@@ -1,0 +1,12 @@
+# mote: sim scb.hex --machine ref.machine
+# The System Control Block's registers through a program (docs/sim_cm.md
+# §4, §5, §7): one SYSRESETREQ reset (the SRAM keeps the boot count 2),
+# the vector table moved by VTOR, SysTick on the reference clock with its
+# COUNTFLAG read and cleared, WFE woken by SEVONPEND, ICSR, and three
+# SysTick entries with SLEEPONEXIT sleeping between them.
+expect stop break
+expect resets 1
+expect mem 0x20000000 2 0 0 0 0x40 0x40 0 0 4 0 0 0 0 0 0 0
+expect mem 0x20000010 0x03 0 0x01 0 3 0 0 0 0x00 0xf0 0x00 0x04 0x0f 0 0 0
+expect mem 0x20000020 3 0 0 0
+expect exceptions 3

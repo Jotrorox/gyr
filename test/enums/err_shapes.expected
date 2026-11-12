@@ -1,0 +1,33 @@
+--- stderr
+err_shapes.mt:17:47: error: an element of a sequential array's literal is a variant written out (as in Shape.Circle); push other values
+  17 |     var shapes: [Shape..; ..64] = [Shape.Dot, some]
+     |                                               ^~~~
+err_shapes.mt:19:34: error: the elements take 18 bytes but [Shape..; ..10] holds at most 10
+  19 |     var small: [Shape..; ..10] = [Shape.Circle { r: 1 }, Shape.Circle { r: 2 }]
+     |                                  ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_shapes.mt:21:20: error: a sequential array of Shape.. counts bytes, not elements: count them in a for loop, or take byte_len()
+  21 |     let n = shapes.len()
+     |                    ^~~
+err_shapes.mt:23:16: error: a sequential array cannot pop: the size of its last element is not stored; clear() it, or keep the fixed mode, [Shape; ..N]
+  23 |     _ = shapes.pop()
+     |                ^~~
+err_shapes.mt:25:17: error: cannot index [Shape..; ..64]: a sequential array's elements differ in size, so it is iterated, not indexed; build an index array of references while iterating (var idx: [&Shape..; ..N] = []; for s in &shapes { idx.push(s) }) and index that
+  25 |     let part = &shapes[0..9]
+     |                 ^~~~~~~~~~~~
+err_shapes.mt:28:9: error: a variable-mode value never changes variant: write its payload fields in place (match s { Shape.V { f } => f = … })
+  28 |         s = Shape.Dot
+     |         ^~~~~~~~~~~~~
+err_shapes.mt:32:26: error: cannot borrow payload field 'r' (q<32,32>): a payload is packed, so it may be unaligned; copy it out, or give the field a type of alignment 1
+  32 |                 _ = take(&r)
+     |                          ^~
+err_shapes.mt:41:17: error: cannot assign to payload field 'r': it is reached through a & reference; match on a &mut
+  41 |                 r = 1
+     |                 ^
+err_shapes.mt:47:16: error: a variable-mode value has no operators: match it
+  47 |             if s == t {
+     |                ^~~~~~
+err_shapes.mt:69:22: error: cannot borrow payload field 'v' (V): a payload is packed, so it may be unaligned; copy it out, or give the field a type of alignment 1
+  69 |                 t += v.total()
+     |                      ^
+10 errors generated.
+--- exit 1

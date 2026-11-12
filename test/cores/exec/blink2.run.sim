@@ -1,0 +1,9 @@
+# mote: sim blink2.mt
+# Two executors, each with its own timer queue on its own TIMER alarm
+# (alarm 0 for core 0, alarm 3 for core 1: CORE_VECTORS): from core 1's
+# launch at 1.165 ms (145650 cycles at 125 MHz) to 4 ms, GPIO1 (150 us)
+# toggles 19 times and GPIO2 (100 us) 28: 1 + 2835 / period, less the
+# executor's few microseconds a round that each period adds.
+until 4ms
+expect GPIO1 toggles 19
+expect GPIO2 toggles 28

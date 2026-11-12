@@ -1,0 +1,7 @@
+stop      break at 0x0016
+time      33694 cycles (33.694 ms), 33694 executed, 0 asleep (0.000 us)
+stack     49 bytes (lowest SP 0x022c)
+i2c       SDA PB0, SCL PB2: 22 transactions, 14 not acknowledged; SCL at most 27.7 kHz (high 26.000 us, low 10.000 us at least)
+sht40     0x44: 3 measurements, 2 read out, 13 headers not acknowledged
+expect    3 met
+--- exit 0

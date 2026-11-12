@@ -1,0 +1,6 @@
+--- stderr
+err_spsc_one_core.mt:4:5: error: sync cannot be used on the atmega328p: it needs cores, and the atmega328p does not have cores (its CAPS, docs/manifest.md §17)
+   4 | use sync.Spsc
+     |     ^~~~
+1 error generated.
+--- exit 1

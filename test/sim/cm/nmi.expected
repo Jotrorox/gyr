@@ -1,0 +1,6 @@
+stop      break at 0x100000ca
+time      38 cycles (38.000 us), 21 executed, 17 asleep (17.000 us)
+stack     core 0: 32 bytes (lowest MSP 0x20007fe0)
+exception core 0: 1 taken, 0 tail-chained, nested 1 deep
+expect    4 met
+--- exit 0

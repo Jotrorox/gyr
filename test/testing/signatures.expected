@@ -1,0 +1,27 @@
+--- stderr
+signatures.mt:9:10: error: #[test] fn later is async: a test is a plain fn, which calls async code with .block()
+   9 | async fn later() {} // error@+0: #[test] fn later is async: a test is a plain fn, which calls async code with .block()
+     |          ^~~~~
+signatures.mt:12:15: error: #[test] fn value returns a value: a test returns nothing and fails by assert(c) or a trap
+  12 | fn value() -> u8 { 1 } // error@+0: #[test] fn value returns a value: a test returns nothing and fails by assert(c) or a trap
+     |               ^~
+signatures.mt:15:15: error: a #[test] fn takes nothing, or the bus it talks to as `bus: &mut B` with <B: I2cBus>; the harness passes a MockI2c
+  15 | fn two(a: u8, b: u8) {} // error@+0: a #[test] fn takes nothing, or the bus it talks to as `bus: &mut B` with <B: I2cBus>; the harness passes a MockI2c
+     |               ^~~~~
+signatures.mt:18:22: error: a #[test] fn takes nothing, or the bus it talks to as `bus: &mut B` with <B: I2cBus>; the harness passes a MockI2c
+  18 | fn by_ref<B: I2cBus>(bus: &B) {} // error@+0: a #[test] fn takes nothing, or the bus it talks to as `bus: &mut B` with <B: I2cBus>; the harness passes a MockI2c
+     |                      ^~~~~~~
+signatures.mt:20:3: error: #[test] fn no_script takes a bus, so its attribute names the MockI2c's script: #[test(i2c = SCRIPT)]
+  20 | #[test] // error@+0: #[test] fn no_script takes a bus, so its attribute names the MockI2c's script: #[test(i2c = SCRIPT)]
+     |   ^~~~~
+signatures.mt:23:8: error: #[test] takes an argument only for a test that takes a bus: #[test(i2c = SCRIPT)] with a parameter `bus: &mut B`, B: I2cBus
+  23 | #[test(i2c = X)] // error@+0: #[test] takes an argument only for a test that takes a bus: #[test(i2c = SCRIPT)] with a parameter `bus: &mut B`, B: I2cBus
+     |        ^~~~~~~
+signatures.mt:27:11: error: #[test] fn generic is generic, and takes no bus to bind it to
+  27 | fn generic<T>() {} // error@+0: #[test] fn generic is generic, and takes no bus to bind it to
+     |           ^~~
+signatures.mt:29:3: error: #[test] marks a fn
+  29 | #[test] // error@+0: #[test] marks a fn
+     |   ^~~~~
+8 errors generated.
+--- exit 1

@@ -1,0 +1,6 @@
+--- stderr
+err_unbalanced_open.mt:10:9: error: unbalanced branches in balanced program 'p': the 'if' branch takes 2 or more cycles, and there is no 'else' branch (0 cycles)
+  10 |         if sel { // error@+0: unbalanced branches in balanced program 'p': the 'if' branch takes 2 or more cycles, and there is no 'else' branch (0 cycles)
+     |         ^~
+1 error generated.
+--- exit 1

@@ -1,0 +1,19 @@
+# mote: sim iobank.hex --std ../../../std --target rp2040
+# The IO bank's function select, overrides and edge interrupts, the pads'
+# output disable and pulls (docs/sim_rp2.md §5). GPIO3 (function none) and
+# GPIO4 (OD) stay undriven though the SIO drives both; GPIO_IN read
+# 0x02000020 at the program's store (GPIO25 driven high, GPIO5 pulled up,
+# GPIO2 pulled down). The set-up takes the core, on the ring oscillator
+# and missing the XIP cache, until about 110 us; then GPIO2's two rising
+# edges flip GPIO25 twice, and the fall between latches nothing (only
+# edge_high is enabled).
+until 300us
+at 150us: GPIO2 high
+at 180us: GPIO2 low
+at 220us: GPIO2 high
+expect GPIO3 z at 300us
+expect GPIO4 z at 300us
+expect GPIO25 toggles 3
+expect mem 0x20000000 0x20 0 0 2
+expect exceptions 2
+expect stop sleep

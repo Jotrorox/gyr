@@ -1,0 +1,12 @@
+# Blink on a Raspberry Pi Pico 2 (an RP2350 board): the LED is on GPIO25,
+# clk_sys is the PLL's 150 MHz (clock_init, before main), and the image
+# is flashed by copy: held in BOOTSEL, the boot ROM shows the RP2350
+# drive, and `mote flash test/hw/rp2350/blink` copies blink.uf2 to it
+# (docs/flash.md §9). The boot ROM finds the IMAGE_DEF block after the
+# vector table and enters the image through it; no second stage
+# (docs/thumb.md §2.1).
+[project]
+name = "blink"
+
+[target]
+device = "rp2350"

@@ -1,0 +1,766 @@
+vector 11 TIMER1_COMPA -> @hal.engines.cpu.tick0.fired
+
+static @sampler.image: Image in flash = Image { code: [
+      49252, 49289, 37248, 132, 37264, 133, 44942, 44959, 57473, 44941, 58498, 44939, 57730, 41864, 57472, 41865,
+      57494, 49258, 3140, 37276, 8595, 62529, 59523, 44939, 57731, 41864, 57472, 41865, 57494, 49246, 37248, 132,
+      37264, 133, 44942, 44959, 57473, 44941, 37992, 63552, 37276, 8595, 61505, 59523, 44939, 57992, 41864, 57472,
+      41865, 57494, 49225, 37248, 132, 37264, 133, 44942, 44959, 57473, 44941, 37978, 61497, 53204, 58254, 41864,
+      57472, 41865, 57493, 49208, 42376, 12184, 38291, 28819, 42361, 6039, 61585, 510, 38512, 3976, 3976, 4072,
+      7665, 33344, 33297, 33298, 33299, 42376, 38275, 28803, 42888, 9284, 57480, 11864, 53216, 59524, 44941, 58500,
+      41864, 57472, 41865, 57490, 49175, 37439, 37455, 37471, 37839, 37855, 492, 463, 46607, 41485, 38136, 42410,
+      10171, 43066, 510, 23776, 20479, 36929, 36945, 41448, 41465, 4072, 8185, 37897, 510, 23776, 20479, 37441,
+      37457, 41882, 40973, 48655, 12169, 37343, 37327, 36959, 36943, 36927, 38152, 57480, 11864, 9284, 57474, 41864,
+      57472, 41865, 57488, 53224, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65535, 65535, 1, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 8448, 0, 0, 0, 48128, 2, 2304, 0, 49156,
+  ], len: 148, drive: 0, counts: [1, 0, 0, 0, 0, 0, 0, 0], ins: 255, outs: 0, adj: [0, 0, 0, 0], cycles: 3, hz: 1000000, clock: 0, regs: 2, start: 1, stack: 5 }
+static var @hal.engines.cpu.ISR: Shared in ram
+
+fn main() -> never main {
+  var %78 s: u8
+  var %88 k: usize
+  var %114 st: &mut ram State
+  var %123 w: u32
+  var %124 g: u8
+  var %126 n: u8
+  var %131 p: u8
+  var %141 m: u8
+  var %142 j: u8
+  var %162 s: u8
+  var %193 st: &ram State
+  var %203 s: u8
+  var %205 st: &mut ram State
+  var %209 w: u32
+  var %226 s: u8
+  slot $0 _: Option<u32>
+bb0:
+  %1: &flash Image = global @sampler.image
+  %78: u8 = intrinsic mask()
+  %158: &mut ram Shared = global @hal.engines.cpu.ISR
+  %159: &mut ram [Clock; 2] = field %158, clk
+  %160: &mut ram Clock = elem %159, 0
+  %161: &mut ram bool = field %160, on
+  store.ram %161, 0
+  field_rmw.io TIMSK1@0x6f, 0, mask 0x02, shift 1, width 1, keep 0x25
+  %81: &mut ram [Clock; 2] = field %158, clk
+  %82: &mut ram Clock = elem %81, 0
+  %83: &mut ram u32 = field %82, p0
+  store.ram %83, 16777215
+  %85: &mut ram [Option<&flash Image>; 2] = field %158, img
+  %86: &mut ram Option<&flash Image> = elem %85, 0
+  set_tag %86, 1
+  %87: &mut ram &flash Image = payload %86, Some.0
+  store.ram %87, %1
+  %88: usize = copy 1
+  br bb1
+bb1:
+  %94: bool = le %88, 4
+  cbr %94, bb2, bb3
+bb2:
+  %95: &mut ram Shared = global @hal.engines.cpu.ISR
+  %96: &mut ram [[u32; 17]; 2] = field %95, dt
+  %97: &mut ram [u32; 17] = elem %96, 0
+  %98: &mut ram u32 = elem %97, %88
+  %99: &flash [u16; 256] = field %1, code
+  %100: usize = mul 2, %88
+  %101: usize = sub 255, %100
+  %102: &flash u16 = elem %99, %101
+  %103: u16 = load.flash %102
+  %104: u32 = cast %103
+  %105: &flash [u16; 256] = field %1, code
+  %106: usize = mul 2, %88
+  %107: usize = sub 256, %106
+  %108: &flash u16 = elem %105, %107
+  %109: u16 = load.flash %108
+  %110: u32 = cast %109
+  %111: u32 = shl %110, 16
+  %112: u32 = or %104, %111
+  store.ram %98, %112
+  %88: usize = add %88, 1
+  br bb1
+bb3:
+  %115: &mut ram Shared = global @hal.engines.cpu.ISR
+  %116: &mut ram [State; 2] = field %115, st
+  %114: &mut ram State = elem %116, 0
+  %118: &mut ram u8 = field %114, run
+  store.ram %118, 0
+  %119: &mut ram u8 = field %114, head
+  store.ram %119, 0
+  %120: &mut ram u8 = field %114, tail
+  store.ram %120, 0
+  %121: &mut ram u8 = field %114, ohead
+  store.ram %121, 0
+  %122: &mut ram u8 = field %114, otail
+  store.ram %122, 0
+  %123: u32 = copy 24
+  %124: u8 = copy 0
+  br bb4
+bb4:
+  %125: bool = lt %124, 8
+  cbr %125, bb5, bb14
+bb5:
+  %127: &flash [u8; 8] = field %1, counts
+  %128: usize = cast %124
+  %129: &flash u8 = elem %127, %128
+  %126: u8 = load.flash %129
+  %131: u8 = cast %123
+  %133: bool = eq %124, 3
+  cbr %133, bb6, bb7
+bb6:
+  %123: u32 = copy 0
+  br bb8
+bb7:
+  %123: u32 = shr %123, 8
+  br bb8
+bb8:
+  %135: bool = ne %126, 0
+  cbr %135, bb9, bb13
+bb9:
+  %136: &mut ram [u8; 8] = field %114, ptr
+  %137: usize = cast %124
+  %138: &mut ram u8 = elem %136, %137
+  %139: u8 = shr %131, 3
+  %140: u8 = add %139, 32
+  store.ram %138, %140
+  %141: u8 = copy 0
+  %142: u8 = copy 0
+  br bb10
+bb10:
+  %143: bool = lt %142, %126
+  cbr %143, bb11, bb12
+bb11:
+  %144: u8 = shl %141, 1
+  %141: u8 = or %144, 1
+  %142: u8 = add %142, 1
+  br bb10
+bb12:
+  %147: &mut ram [u8; 8] = field %114, mask
+  %148: usize = cast %124
+  check_lt %148, 8 @531:13
+  %149: &mut ram u8 = elem %147, %148
+  %150: u8 = and %131, 7
+  %151: u8 = shl %141, %150
+  store.ram %149, %151
+  br bb13
+bb13:
+  check_add %124, 1 : u8 @533:9
+  %124: u8 = add %124, 1
+  br bb4
+bb14:
+  %153: &mut ram u16 = field %114, res
+  store.ram %153, 1
+  %156: &mut ram u8 = field %114, status
+  store.ram %156, 0
+  %157: u8 = intrinsic run_code(%114, %1)
+  intrinsic unmask(%78)
+  %162: u8 = intrinsic mask()
+  %164: &mut ram Shared = global @hal.engines.cpu.ISR
+  %165: &mut ram [State; 2] = field %164, st
+  %166: &mut ram State = elem %165, 0
+  %167: &mut ram u8 = field %166, run
+  store.ram %167, 1
+  %168: bool = call @hal.engines.cpu.can_go(0)
+  cbr %168, bb15, bb19
+bb15:
+  call @hal.engines.cpu.on<0>()
+  br bb16
+bb16:
+  %169: bool = call @hal.engines.cpu.soon(0)
+  cbr %169, bb17, bb18
+bb17:
+  %171: &mut ram Shared = global @hal.engines.cpu.ISR
+  %172: &mut ram [Clock; 2] = field %171, clk
+  %173: &mut ram Clock = elem %172, 0
+  %174: &mut ram u32 = field %173, hw
+  %175: u32 = load.ram %174
+  %169: bool = call @hal.engines.cpu.set_compare<0>(%175)
+  br bb18
+bb18:
+  cbr %169, bb16, bb19
+bb19:
+  intrinsic unmask(%162)
+  br bb20
+bb20:
+  %181: &mut ram Option<u32> = addr $0
+  %194: &mut ram Shared = global @hal.engines.cpu.ISR
+  %195: &mut ram [State; 2] = field %194, st
+  %196: &mut ram State = elem %195, 0
+  %193: &ram State = copy %196
+  %197: &ram u8 = field %193, ohead
+  %198: u8 = load.ram %197
+  %199: &ram u8 = field %193, otail
+  %200: u8 = load.ram %199
+  %190: bool = eq %198, %200
+  cbr %190, bb21, bb22
+bb21:
+  set_tag %181, 0
+  br bb28
+bb22:
+  %203: u8 = intrinsic mask()
+  %206: &mut ram Shared = global @hal.engines.cpu.ISR
+  %207: &mut ram [State; 2] = field %206, st
+  %205: &mut ram State = elem %207, 0
+  %210: &mut ram [u32; 4] = field %205, oring
+  %211: &mut ram u8 = field %205, otail
+  %212: u8 = load.ram %211
+  %213: usize = cast %212
+  check_lt %213, 4 @774:13
+  %214: &mut ram u32 = elem %210, %213
+  %215: u32 = load.ram %214
+  %209: u32 = shr %215, 0
+  %221: &mut ram u8 = field %205, otail
+  %222: &mut ram u8 = field %205, otail
+  %223: u8 = load.ram %222
+  check_add %223, 1 : u8 @775:17
+  %224: u8 = add %223, 1
+  %225: u8 = and %224, 3
+  store.ram %221, %225
+  intrinsic unmask(%203)
+  %226: u8 = intrinsic mask()
+  %228: bool = call @hal.engines.cpu.can_go(0)
+  cbr %228, bb23, bb27
+bb23:
+  call @hal.engines.cpu.on<0>()
+  br bb24
+bb24:
+  %229: bool = call @hal.engines.cpu.soon(0)
+  cbr %229, bb25, bb26
+bb25:
+  %231: &mut ram Shared = global @hal.engines.cpu.ISR
+  %232: &mut ram [Clock; 2] = field %231, clk
+  %233: &mut ram Clock = elem %232, 0
+  %234: &mut ram u32 = field %233, hw
+  %235: u32 = load.ram %234
+  %229: bool = call @hal.engines.cpu.set_compare<0>(%235)
+  br bb26
+bb26:
+  cbr %229, bb24, bb27
+bb27:
+  intrinsic unmask(%226)
+  set_tag %181, 1
+  %192: &mut ram u32 = payload %181, Some.0
+  store.ram %192, %209
+  br bb28
+bb28:
+  %182: u8 = get_tag.ram %181
+  %183: bool = eq %182, 1
+  cbr %183, bb29, bb30
+bb29:
+  br bb20
+bb30:
+  br bb20
+}
+
+fn hal.engines.cpu.tick0.fired() isr(TIMER1_COMPA) {
+  var %0 c: &mut ram Clock
+  var %17 img: &flash Image
+  var %26 st: &mut ram State
+  var %30 tail: u8
+  var %33 ohead: u8
+  var %40 s: u8
+  var %42 raised: bool
+  var %76 a: u8
+  var %93 r: u8
+  var %98 raw: u32
+  var %109 base: u32
+  var %128 k: u8
+  var %154 c: &mut ram Clock
+  var %159 late: u32
+  var %176 s: u32
+bb0:
+  isr_enter
+  %1: &mut ram Shared = global @hal.engines.cpu.ISR
+  %2: &mut ram [Clock; 2] = field %1, clk
+  %0: &mut ram Clock = elem %2, 0
+  %4: &mut ram bool = field %0, on
+  %5: bool = load.ram %4
+  %6: bool = not %5
+  cbr %6, bb38, bb1
+bb1:
+  %9: &mut ram bool = field %0, more
+  %8: bool = load.ram %9
+  cbr %8, bb2, bb3
+bb2:
+  %11: bool = call @hal.engines.cpu.due(0)
+  %8: bool = not %11
+  br bb3
+bb3:
+  %7: bool = copy %8
+  cbr %7, bb4, bb5
+bb4:
+  %13: &mut ram u32 = field %0, hw
+  %14: u32 = load.ram %13
+  %15: bool = call @hal.engines.cpu.set_compare<0>(%14)
+  %7: bool = not %15
+  br bb5
+bb5:
+  cbr %7, bb38, bb6
+bb6:
+  %18: &mut ram Shared = global @hal.engines.cpu.ISR
+  %19: &mut ram [Option<&flash Image>; 2] = field %18, img
+  %20: &mut ram Option<&flash Image> = elem %19, 0
+  %21: u8 = get_tag.ram %20
+  %22: bool = eq %21, 1
+  cbr %22, bb7, bb38
+bb7:
+  %23: &mut ram &flash Image = payload %20, Some.0
+  %17: &flash Image = load.ram %23
+  br bb8
+bb8:
+  %155: &mut ram Shared = global @hal.engines.cpu.ISR
+  %156: &mut ram [Clock; 2] = field %155, clk
+  %154: &mut ram Clock = elem %156, 0
+  %160: &mut ram u32 = field %154, at
+  %161: u32 = load.ram %160
+  %189: u16 = load.io TCNT1@0x84
+  %162: u32 = cast %189
+  %196: u32 = sub %162, %161
+  %197: u32 = and %196, 65535
+  %198: u32 = add %161, %197
+  %163: u32 = and %198, 16777215
+  %164: &mut ram u32 = field %154, when
+  %165: u32 = load.ram %164
+  %166: u32 = shr %165, 8
+  %167: u32 = sub %163, %166
+  %159: u32 = and %167, 16777215
+  %169: bool = ge %159, 8388608
+  cbr %169, bb13, bb9
+bb9:
+  %170: &mut ram u32 = field %154, p0
+  %171: u32 = load.ram %170
+  %172: bool = lt %159, %171
+  cbr %172, bb10, bb11
+bb10:
+  %173: &mut ram u32 = field %154, p0
+  store.ram %173, %159
+  br bb11
+bb11:
+  %174: &mut ram bool = field %154, lead
+  %175: bool = load.ram %174
+  cbr %175, bb12, bb13
+bb12:
+  %177: &mut ram u32 = field %154, p0
+  %178: u32 = load.ram %177
+  check_sub %159, %178 : u32 @596:18
+  %179: u32 = sub %159, %178
+  %176: u32 = shl %179, 8
+  %181: &mut ram u32 = field %154, anchor
+  %182: &mut ram u32 = field %154, anchor
+  %183: u32 = load.ram %182
+  %184: u32 = add %183, %176
+  store.ram %181, %184
+  %185: &mut ram u32 = field %154, when
+  %186: &mut ram u32 = field %154, when
+  %187: u32 = load.ram %186
+  %188: u32 = add %187, %176
+  store.ram %185, %188
+  br bb13
+bb13:
+  %27: &mut ram Shared = global @hal.engines.cpu.ISR
+  %28: &mut ram [State; 2] = field %27, st
+  %26: &mut ram State = elem %28, 0
+  %31: &mut ram u8 = field %26, tail
+  %30: u8 = load.ram %31
+  %34: &mut ram u8 = field %26, ohead
+  %33: u8 = load.ram %34
+  %36: &mut ram u8 = field %26, flags
+  %38: &mut ram u8 = field %27, flags
+  %39: u8 = load.ram %38
+  store.ram %36, %39
+  %40: u8 = intrinsic run_code(%26, %17)
+  %43: &mut ram u8 = field %26, flags
+  %44: u8 = load.ram %43
+  %46: &mut ram u8 = field %27, flags
+  %47: u8 = load.ram %46
+  %42: bool = ne %44, %47
+  %50: &mut ram u8 = field %27, flags
+  %51: &mut ram u8 = field %26, flags
+  %52: u8 = load.ram %51
+  store.ram %50, %52
+  %55: &mut ram u8 = field %26, tail
+  %56: u8 = load.ram %55
+  %54: bool = ne %56, %30
+  cbr %54, bb15, bb14
+bb14:
+  %58: &mut ram u8 = field %26, ohead
+  %59: u8 = load.ram %58
+  %54: bool = ne %59, %33
+  br bb15
+bb15:
+  %53: bool = copy %54
+  cbr %53, bb17, bb16
+bb16:
+  %53: bool = copy %42
+  br bb17
+bb17:
+  cbr %53, bb18, bb19
+bb18:
+  field_rmw.io GPIOR1@0x4a, 1, mask 0x01, shift 0, width 1, keep 0xfe
+  br bb19
+bb19:
+  %70: bool = ne %40, 6
+  cbr %70, bb20, bb22
+bb20:
+  %71: &mut ram bool = field %0, on
+  store.ram %71, 0
+  field_rmw.io TIMSK1@0x6f, 0, mask 0x02, shift 1, width 1, keep 0x25
+  %72: bool = eq %40, 3
+  cbr %72, bb21, bb38
+bb21:
+  %73: &mut ram u8 = field %26, seen
+  %74: &mut ram u8 = field %26, flags
+  %75: u8 = load.ram %74
+  store.ram %73, %75
+  br bb38
+bb22:
+  %77: &mut ram [u8; 24] = field %26, regs
+  %78: &mut ram u8 = elem %77, 1
+  %76: u8 = load.ram %78
+  %80: bool = ne %76, 0
+  cbr %80, bb23, bb24
+bb23:
+  %81: &mut ram u32 = field %0, anchor
+  %82: &mut ram u32 = field %0, anchor
+  %83: u32 = load.ram %82
+  %84: &mut ram Shared = global @hal.engines.cpu.ISR
+  %85: &mut ram [[u32; 17]; 2] = field %84, dt
+  %86: &mut ram [u32; 17] = elem %85, 0
+  %87: usize = cast %76
+  check_lt %87, 17 @731:36
+  %88: &mut ram u32 = elem %86, %87
+  %89: u32 = load.ram %88
+  %90: u32 = add %83, %89
+  store.ram %81, %90
+  %91: &mut ram [u8; 24] = field %26, regs
+  %92: &mut ram u8 = elem %91, 1
+  store.ram %92, 0
+  br bb24
+bb24:
+  %94: &mut ram [u8; 24] = field %26, regs
+  %95: &mut ram u8 = elem %94, 2
+  %93: u8 = load.ram %95
+  %97: bool = ne %93, 0
+  cbr %97, bb25, bb29
+bb25:
+  %99: &mut ram [u8; 24] = field %26, regs
+  %100: &mut ram u8 = elem %99, 3
+  %101: u8 = load.ram %100
+  %102: u32 = cast %101
+  %103: &mut ram [u8; 24] = field %26, regs
+  %104: &mut ram u8 = elem %103, 4
+  %105: u8 = load.ram %104
+  %106: u32 = cast %105
+  %107: u32 = shl %106, 8
+  %98: u32 = or %102, %107
+  %110: bool = ge %93, 128
+  cbr %110, bb26, bb27
+bb26:
+  %111: &mut ram u32 = field %0, when
+  %109: u32 = load.ram %111
+  br bb28
+bb27:
+  %113: &mut ram u32 = field %0, at
+  %114: u32 = load.ram %113
+  %209: u32 = sub %98, %114
+  %210: u32 = and %209, 65535
+  %211: u32 = add %114, %210
+  %115: u32 = and %211, 16777215
+  %109: u32 = shl %115, 8
+  br bb28
+bb28:
+  %117: &mut ram u32 = field %0, anchor
+  %118: &mut ram Shared = global @hal.engines.cpu.ISR
+  %119: &mut ram [[u32; 17]; 2] = field %118, dt
+  %120: &mut ram [u32; 17] = elem %119, 0
+  %121: u8 = and %93, 63
+  %122: usize = cast %121
+  check_lt %122, 17 @738:32
+  %123: &mut ram u32 = elem %120, %122
+  %124: u32 = load.ram %123
+  %125: u32 = add %109, %124
+  store.ram %117, %125
+  %126: &mut ram [u8; 24] = field %26, regs
+  %127: &mut ram u8 = elem %126, 2
+  store.ram %127, 0
+  br bb29
+bb29:
+  %129: &mut ram [u8; 24] = field %26, regs
+  %130: &mut ram u8 = elem %129, 0
+  %128: u8 = load.ram %130
+  %132: &mut ram bool = field %0, poll
+  %133: bool = ge %128, 128
+  store.ram %132, %133
+  %134: &mut ram bool = field %0, lead
+  %135: u8 = and %128, 64
+  %136: bool = ne %135, 0
+  store.ram %134, %136
+  %137: &mut ram u32 = field %0, when
+  %139: bool = ge %128, 128
+  cbr %139, bb30, bb31
+bb30:
+  %140: &mut ram u32 = field %0, when
+  %138: u32 = load.ram %140
+  br bb32
+bb31:
+  %142: &mut ram u32 = field %0, anchor
+  %138: u32 = load.ram %142
+  br bb32
+bb32:
+  %144: &mut ram Shared = global @hal.engines.cpu.ISR
+  %145: &mut ram [[u32; 17]; 2] = field %144, dt
+  %146: &mut ram [u32; 17] = elem %145, 0
+  %147: u8 = and %128, 63
+  %148: usize = cast %147
+  check_lt %148, 17 @744:65
+  %149: &mut ram u32 = elem %146, %148
+  %150: u32 = load.ram %149
+  %151: u32 = add %138, %150
+  store.ram %137, %151
+  br bb33
+bb33:
+  %214: bool = call @hal.engines.cpu.due(0)
+  cbr %214, bb34, bb35
+bb34:
+  %152: bool = copy false
+  br bb37
+bb35:
+  %215: &mut ram Shared = global @hal.engines.cpu.ISR
+  %216: &mut ram [Clock; 2] = field %215, clk
+  %217: &mut ram Clock = elem %216, 0
+  %218: &mut ram u32 = field %217, hw
+  %219: u32 = load.ram %218
+  %220: bool = call @hal.engines.cpu.set_compare<0>(%219)
+  %221: bool = not %220
+  cbr %221, bb36, bb33
+bb36:
+  %152: bool = copy true
+  br bb37
+bb37:
+  cbr %152, bb38, bb8
+bb38:
+  isr_exit
+}
+
+fn hal.engines.cpu.can_go(%0 m: u32) -> bool {
+  var %1 st: &ram State
+bb0:
+  %2: &mut ram Shared = global @hal.engines.cpu.ISR
+  %3: &mut ram [State; 2] = field %2, st
+  %5: &mut ram State = elem %3, 0
+  %1: &ram State = copy %5
+  %7: &ram u8 = field %1, run
+  %8: u8 = load.ram %7
+  %6: bool = eq %8, 0
+  cbr %6, bb2, bb1
+bb1:
+  %10: &mut ram Shared = global @hal.engines.cpu.ISR
+  %11: &mut ram [Clock; 2] = field %10, clk
+  %13: &mut ram Clock = elem %11, 0
+  %14: &mut ram bool = field %13, on
+  %6: bool = load.ram %14
+  br bb2
+bb2:
+  cbr %6, bb3, bb4
+bb3:
+  ret false
+bb4:
+  %16: &ram u8 = field %1, status
+  %17: u8 = load.ram %16
+  %18: bool = eq %17, 1
+  cbr %18, bb5, bb6
+bb5:
+  %19: &ram u8 = field %1, head
+  %20: u8 = load.ram %19
+  %21: &ram u8 = field %1, tail
+  %22: u8 = load.ram %21
+  %23: bool = ne %20, %22
+  ret %23
+bb6:
+  %24: &ram u8 = field %1, status
+  %25: u8 = load.ram %24
+  %26: bool = eq %25, 2
+  cbr %26, bb7, bb8
+bb7:
+  %27: &ram u8 = field %1, ohead
+  %28: u8 = load.ram %27
+  check_add %28, 1 : u8 @651:17
+  %29: u8 = add %28, 1
+  %30: u8 = and %29, 3
+  %31: &ram u8 = field %1, otail
+  %32: u8 = load.ram %31
+  %33: bool = ne %30, %32
+  ret %33
+bb8:
+  %34: &ram u8 = field %1, status
+  %35: u8 = load.ram %34
+  %36: bool = eq %35, 3
+  cbr %36, bb9, bb10
+bb9:
+  %37: &ram u8 = field %1, flags
+  %38: u8 = load.ram %37
+  %39: &ram u8 = field %1, seen
+  %40: u8 = load.ram %39
+  %41: bool = ne %38, %40
+  ret %41
+bb10:
+  %42: &ram u8 = field %1, status
+  %43: u8 = load.ram %42
+  %44: bool = eq %43, 0
+  ret %44
+}
+
+fn hal.engines.cpu.on<0>() {
+bb0:
+  %0: u8 = load.io TCCR1B@0x81
+  %1: u8 = and %0, 7
+  %2: bool = eq %1, 0
+  cbr %2, bb1, bb2
+bb1:
+  store.io TCCR1B@0x81, 1
+  br bb2
+bb2:
+  %3: u8 = load.io SMCR@0x53
+  %4: u8 = and %3, 1
+  %5: bool = eq %4, 1
+  cbr %5, bb3, bb4
+bb3:
+  field_rmw.io SMCR@0x53, 0, mask 0x0e, shift 1, width 3, keep 0x01
+  br bb4
+bb4:
+  field_rmw.io TIMSK1@0x6f, 1, mask 0x02, shift 1, width 1, keep 0x25
+  ret
+}
+
+fn hal.engines.cpu.soon(%0 m: u32) -> bool {
+  var %3 c: &mut ram Clock
+  var %8 hw: u32
+  var %9 now: u32
+bb0:
+  %1: bool = call @hal.engines.cpu.can_go(0)
+  %2: bool = not %1
+  cbr %2, bb1, bb2
+bb1:
+  ret false
+bb2:
+  %4: &mut ram Shared = global @hal.engines.cpu.ISR
+  %5: &mut ram [Clock; 2] = field %4, clk
+  %3: &mut ram Clock = elem %5, 0
+  %21: u16 = load.io TCNT1@0x84
+  %8: u32 = cast %21
+  %9: u32 = and %8, 16777215
+  %11: &mut ram u32 = field %3, at
+  store.ram %11, %9
+  %12: &mut ram u32 = field %3, when
+  %13: u32 = add %9, 58
+  %14: u32 = shl %13, 8
+  store.ram %12, %14
+  %15: &mut ram u32 = field %3, anchor
+  %16: &mut ram u32 = field %3, when
+  %17: u32 = load.ram %16
+  store.ram %15, %17
+  %18: &mut ram bool = field %3, poll
+  store.ram %18, 0
+  %19: &mut ram bool = field %3, lead
+  store.ram %19, 0
+  %20: bool = call @hal.engines.cpu.plan(0, %9, %8)
+  ret %20
+}
+
+fn hal.engines.cpu.set_compare<0>(%0 at: u32) -> bool {
+bb0:
+  %2: u16 = cast %0
+  store.io OCR1A@0x88, %2
+  store.io TIFR1@0x36, 2
+  %3: u16 = cast %0
+  %4: u16 = load.io TCNT1@0x84
+  %5: u16 = sub %3, %4
+  %6: i16 = cast %5
+  %1: bool = lt %6, 2
+  ret %1
+}
+
+fn hal.engines.cpu.due(%0 m: u32) -> bool {
+  var %1 c: &mut ram Clock
+  var %6 hw: u32
+  var %7 now: u32
+bb0:
+  %2: &mut ram Shared = global @hal.engines.cpu.ISR
+  %3: &mut ram [Clock; 2] = field %2, clk
+  %1: &mut ram Clock = elem %3, 0
+  %19: u16 = load.io TCNT1@0x84
+  %6: u32 = cast %19
+  %8: &mut ram u32 = field %1, at
+  %9: u32 = load.ram %8
+  %26: u32 = sub %6, %9
+  %27: u32 = and %26, 65535
+  %28: u32 = add %9, %27
+  %7: u32 = and %28, 16777215
+  %10: bool = call @hal.engines.cpu.plan(0, %7, %6)
+  cbr %10, bb1, bb2
+bb1:
+  ret false
+bb2:
+  %11: &mut ram bool = field %1, poll
+  %12: bool = load.ram %11
+  %13: bool = not %12
+  cbr %13, bb3, bb4
+bb3:
+  ret true
+bb4:
+  %14: &mut ram u32 = field %1, when
+  %15: u32 = add %7, 58
+  %16: u32 = shl %15, 8
+  store.ram %14, %16
+  %17: bool = call @hal.engines.cpu.plan(0, %7, %6)
+  %18: bool = not %17
+  ret %18
+}
+
+fn hal.engines.cpu.plan(%0 m: u32, %1 now: u32, %2 hw: u32) -> bool {
+  var %3 c: &mut ram Clock
+  var %8 d: u32
+bb0:
+  %4: &mut ram Shared = global @hal.engines.cpu.ISR
+  %5: &mut ram [Clock; 2] = field %4, clk
+  %3: &mut ram Clock = elem %5, 0
+  %9: &mut ram u32 = field %3, when
+  %10: u32 = load.ram %9
+  %11: u32 = shr %10, 8
+  %12: u32 = sub %11, %1
+  %8: u32 = and %12, 16777215
+  %14: bool = ge %8, 8388608
+  cbr %14, bb2, bb1
+bb1:
+  %14: bool = lt %8, 2
+  br bb2
+bb2:
+  cbr %14, bb3, bb4
+bb3:
+  ret false
+bb4:
+  %17: &mut ram bool = field %3, more
+  %18: bool = gt %8, 32767
+  store.ram %17, %18
+  %19: &mut ram bool = field %3, more
+  %20: bool = load.ram %19
+  cbr %20, bb5, bb6
+bb5:
+  %8: u32 = copy 16383
+  br bb6
+bb6:
+  %21: &mut ram u32 = field %3, at
+  %22: u32 = add %1, %8
+  %23: u32 = and %22, 16777215
+  store.ram %21, %23
+  %24: &mut ram u32 = field %3, hw
+  %25: u32 = add %2, %8
+  store.ram %24, %25
+  %26: &mut ram bool = field %3, on
+  store.ram %26, 1
+  ret true
+}
+--- exit 0

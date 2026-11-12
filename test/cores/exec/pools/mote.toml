@@ -1,0 +1,11 @@
+# test/cores/exec/pools (docs/cores.md §2, docs/stacks.md §11): data
+# stacks per program with an executor on core 1: its dynamic pool on a
+# pinned stack and a growing array of its tasks, beside core 0's.
+[project]
+name = "cores_pools"
+
+[target]
+device = "rp2040"
+
+[memory]
+stacks = { clients = "240 B" }

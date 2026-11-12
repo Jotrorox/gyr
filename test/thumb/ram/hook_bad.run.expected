@@ -1,0 +1,11 @@
+stop      break at 0x100001de (core 0)
+time      148075 cycles (1.184 ms), 8481 executed, 0 asleep (0.000 us)
+core 1    held
+stack     core 0: 8 bytes (lowest MSP 0x20041ff8)
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+timer     1 us counted, 0 alarms fired
+expect    1 met
+--- stderr
+mote: error: at 0x100001ce (cycle 301): store to 0x20000004 hits region '.ramtext (wrong: from __reset)' [0x20000004, 0x20000008) at PC [0x100001c0, 0x100002c6)
+1 error generated.
+--- exit 1

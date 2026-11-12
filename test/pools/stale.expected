@@ -1,0 +1,8 @@
+stale.mt:17:13: bounds trap in fn main
+stale.mt:18:5: bounds trap in fn main
+stale.mt:18:5: stale trap in fn main
+stale.mt:19:14: bounds trap in fn main
+stale.mt:20:9: bounds trap in fn main
+stale.mt:20:9: stale trap in fn main
+6 trap sites: 4 bounds, 2 stale; 0 .block() sites
+--- exit 0

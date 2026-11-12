@@ -1,0 +1,13 @@
+flash 1220 of 8192 bytes, ram 0 of 510 bytes (+2 reserved), stack 49 bytes from 0x025d
+   size  addr    function
+    686  0x001a  main
+    266  0x02c8  hal.usi.run
+    106  0x03d2  hal.usi.put
+     44  0x0454  hal.usi.transfer
+     34  0x0480  hal.usi.scl_high
+     30  0x04a2  __trap
+     26  0x0000  __init
+     24  0x043c  hal.usi.send
+      4  0x04c0  __trap_overflow
+      0  0x0000  (vectors)
+--- exit 0

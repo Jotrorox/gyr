@@ -1,0 +1,9 @@
+--- stderr
+badexec.mt:38:11: error: EXECUTORS[0] is the high executor's, not 'mid': high first, then mid
+  38 | pub const EXECUTORS: [Executor; 2] = [
+     |           ^~~~~~~~~
+badexec.mt:38:11: error: EXECUTORS: the mid executor's vector 'SVCALL' is no vector the program can pend: PendSV or an external interrupt of VECTORS
+  38 | pub const EXECUTORS: [Executor; 2] = [
+     |           ^~~~~~~~~
+2 errors generated.
+--- exit 1

@@ -1,0 +1,6 @@
+--- stderr
+err_static.mt:9:5: error: static var 'COUNT' is touched by tasks of two executors, low (task main) and high (task motor), through bump; a higher executor preempts a lower one anywhere, so what their tasks share must be an Atomic<T>, a Critical<T> or a sync primitive (docs/exec.md §15.5)
+   9 |     COUNT += 1
+     |     ^~~~~
+1 error generated.
+--- exit 1

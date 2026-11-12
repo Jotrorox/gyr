@@ -1,0 +1,16 @@
+program answer @9:9
+  clock 76800 Hz
+  out b: 1 pin
+     13..  @12:5    loop (forever: an iteration)
+      1..  @13:9      wait irq 0
+        1  @14:9      b = 1
+       10  @15:9      wait 10
+        1  @16:9      b = 0
+     13..  total
+  cpu: 208 bytes of code at 16000000 Hz (208.333 core cycles a program cycle), isr mode; keeps 0 registers, pushes 3 bytes
+  mode       isr: shortest gap 2291 cycles (@16:9) >= minimum 924; 4 steps in its table
+  contract   program  core  from its anchor (region start, loop head or exit)
+  @14:9          0     0  write
+  @16:9          0     0  write
+  placed     cpu slot 0
+--- exit 0

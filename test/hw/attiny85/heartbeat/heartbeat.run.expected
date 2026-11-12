@@ -1,0 +1,13 @@
+stop      until (asleep, idle)
+time      132000000 cycles (8.000 s), 370567 executed, 34097933 asleep (2.066 s), 97531500 in the bootloader (5.911 s)
+stack     4 bytes (lowest SP 0x0259)
+boot      micronucleus at 2 (0.121 us), after power-on; the program from 97531504 (5.911 s)
+expect    2 met
+log       5.911020 info  heartbeat: led PB1, button PB0
+log       5.911196 info  led PB1 toggle 1
+log       6.411471 info  led PB1 toggle 2
+log       6.619996 info  button PB0 toggle 1
+log       6.911928 info  led PB1 toggle 3
+log       7.412385 info  led PB1 toggle 4
+log       7.912842 info  led PB1 toggle 5
+--- exit 0

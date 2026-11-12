@@ -1,0 +1,14 @@
+# mote: sim clocks.hex --std ../../../std --target rp2040 --vcd -
+# The startup's clock sequence on the simulator (docs/sim_rp2.md §4), and
+# the core's clock following it (§2): GPIO25 is high for one call of
+# blink, 401 core cycles (movs 1, 100 turns of subs 1 + nop 1 + bne 2 less
+# the last bne's taken cycle, the CLR's 1). Before the sequence the core
+# runs from the ring oscillator at 6.5 MHz and the loop's line misses the
+# XIP cache once (48): 449 core cycles, 8635 cycles of time at 250/13 a
+# cycle (6884 to 15519). The crystal is stable 47 x 256 of its cycles
+# after its enable (1.003 ms), the PLL locked 20 us after the VCO powers
+# up; afterwards clk_sys is 125 MHz, the time base, and the same call is
+# 401 cycles of time (153924 to 154325). The tick runs at 1 us from clk_ref.
+expect GPIO25 toggles at 6884cycles 15519cycles 153924cycles 154325cycles
+expect cycles 8946
+expect stop break

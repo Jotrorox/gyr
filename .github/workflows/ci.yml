@@ -61,7 +61,10 @@ jobs:
           - { cmd: parse, args: "" }
           - { cmd: check, args: "" }
           - { cmd: ir, args: "" }
+          - { cmd: fmt, args: "-o -" }
           - { cmd: build, args: "--target attiny85 --asm" }
+          - { cmd: build, args: "--target rp2040 --asm" }
+          - { cmd: lsp, args: "" }
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -90,9 +93,43 @@ jobs:
       - uses: actions/checkout@v4
       - run: ./bench/size.sh
 
+  # mote fmt --check over the whole tree (docs/tools.md §4): every .mt
+  # file but the lexer's, parser's and formatter's own golden inputs.
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./test/fmt.sh
+
+  # mote check within doc.pdf's 300 ms (docs/tools.md §3): the median of
+  # batches of runs on the acceptance program and on all of std/.
+  check-speed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./bench/check.sh
+
+  # mote lsp (docs/lsp.md §8): 100 edits of a 2 000-line file, every check
+  # within 50 ms, at least 100 edits per second, no growth of the RSS.
+  lsp-speed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./bench/lsp.sh
+
+  # The ELF files through GNU's tools (docs/debug.md §10): readelf's line
+  # tables against the goldens, objdump -d -l, and gdb-multiarch stopping at
+  # a source line of the gate on mote sim --gdb, none of it skipped.
+  debuggers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y gdb-multiarch binutils-arm-none-eabi
+      - run: ./test/debuggers.sh
+
   ci-finished:
     if: always()
-    needs: [build, build-debug, test, fuzz, fuzz-bytes, coverage, size]
+    needs: [build, build-debug, test, fuzz, fuzz-bytes, coverage, size, fmt, check-speed, lsp-speed, debuggers]
     runs-on: ubuntu-latest
     steps:
       - run: |

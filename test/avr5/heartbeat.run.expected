@@ -1,0 +1,11 @@
+stop      until (asleep, idle)
+time      17600000 cycles (1.100 s), 229246 executed, 17370754 asleep (1.085 s)
+stack     4 bytes (lowest SP 0x08f9)
+uart PD1  "\x01\x00\x01\x00\x02\x00\x01\x00\x01\x00\x02\x00\x02\x00\x02\x00\x01\x00\x03\x00" (20 bytes at 38400 baud)
+expect    2 met
+log       0.000022 info  led PB5 toggle 1
+log       0.119823 info  button PB0 toggle 1
+log       0.500751 info  led PB5 toggle 2
+log       0.520207 info  button PB0 toggle 2
+log       1.001486 info  led PB5 toggle 3
+--- exit 0

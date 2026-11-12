@@ -1,0 +1,6 @@
+flash 40 of 8192 bytes, ram 0 of 510 bytes (+2 reserved), stack 0 bytes from 0x025d
+   size  addr    function
+     32  0x0008  main
+      6  0x0000  (vectors)
+      2  0x0006  __init
+--- exit 0

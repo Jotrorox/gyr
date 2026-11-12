@@ -1,0 +1,9 @@
+driver    tiny 1.0.0, tier 0, requires hal.I2cBus, ram >= 64 B
+hardware  tested on attiny85
+attiny85  over.mt: the driver's code 26 bytes, 0 bytes of RAM (the image 424 bytes)
+--- stderr
+tiny/mote.toml:10:1: error: the tiny driver has 26 bytes on the attiny85, more than its budget of 10
+  10 | attiny85 = "10 B"
+     | ^~~~~~~~
+1 error generated.
+--- exit 1

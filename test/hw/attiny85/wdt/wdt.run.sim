@@ -1,0 +1,12 @@
+# mote: sim src/main.mt
+# A watchdog reset behind the micronucleus model (docs/hw.md §5): the
+# program starts at 5.911 s, holds the LED on for 1 s, and starts the
+# watchdog with its 16 ms timeout: the reset comes at 6.927 s. After the
+# reset's 64 ms the bootloader starts, but WDRF is set and it never
+# clears MCUSR, so the watchdog keeps running and resets it 16 ms later,
+# every 80 ms from then on: the board never comes back on the bus.
+until 7200ms
+expect PB1 high at 6500ms
+expect PB1 z at 7000ms
+expect resets 4
+expect stop until

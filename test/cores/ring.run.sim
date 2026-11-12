@@ -1,0 +1,9 @@
+# mote: sim ring.mt
+# Twenty frames from core 1, each awaited by core 0's executor through the
+# doorbell (docs/cores.md §5): all in order, none bad, core 0 asleep in
+# between (19 doorbell interrupts: the first frame was there before core
+# 0 first waited).
+until 3ms
+expect GPIO1 toggles 20
+expect GPIO2 toggles 20
+expect GPIO3 toggles 0

@@ -1,0 +1,6 @@
+--- stderr
+err_asm_follow.mt:8:5: error: an asm block is a program's whole body: nothing may follow it
+   8 |     data = 1 // error@+0: an asm block is a program's whole body: nothing may follow it
+     |     ^~~~
+1 error generated.
+--- exit 1

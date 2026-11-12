@@ -1,0 +1,80 @@
+00000000 <(vectors)>:
+   0:	0c 94 1c 00 	jmp	0x38	;  0x38
+   4:	0c 94 00 00 	jmp	0x0	;  0x0
+   8:	0c 94 00 00 	jmp	0x0	;  0x0
+   c:	0c 94 00 00 	jmp	0x0	;  0x0
+  10:	0c 94 00 00 	jmp	0x0	;  0x0
+  14:	0c 94 00 00 	jmp	0x0	;  0x0
+  18:	0c 94 00 00 	jmp	0x0	;  0x0
+  1c:	0c 94 00 00 	jmp	0x0	;  0x0
+  20:	0c 94 00 00 	jmp	0x0	;  0x0
+  24:	0c 94 00 00 	jmp	0x0	;  0x0
+  28:	0c 94 00 00 	jmp	0x0	;  0x0
+  2c:	0c 94 3c 00 	jmp	0x78	;  0x78
+  30:	0c 94 50 00 	jmp	0xa0	;  0xa0
+  34:	0c 94 52 00 	jmp	0xa4	;  0xa4
+
+00000038 <__init>:
+  38:	11 24       	eor	r1, r1
+  3a:	78 94       	sei
+
+0000003c <main>:
+; frame 0: 0 pushed, 0 locals (0 spilled), 0 return address
+; loop 0x0062..0x0078 (bb1): trips unknown
+; bb0
+  3c:	a7 e0       	ldi	r26, 0x07	; 7
+  3e:	a4 b9       	out	0x04, r26	; 4
+  40:	a3 e0       	ldi	r26, 0x03	; 3
+  42:	a0 93 89 00 	sts	0x0089, r26	;  0x800089
+  46:	a8 ee       	ldi	r26, 0xE8	; 232
+  48:	a0 93 88 00 	sts	0x0088, r26	;  0x800088
+  4c:	a0 e8       	ldi	r26, 0x80	; 128
+  4e:	a0 93 8b 00 	sts	0x008B, r26	;  0x80008b
+  52:	10 92 8a 00 	sts	0x008A, r1	;  0x80008a
+  56:	a7 e0       	ldi	r26, 0x07	; 7
+  58:	a0 93 6f 00 	sts	0x006F, r26	;  0x80006f
+  5c:	a1 e0       	ldi	r26, 0x01	; 1
+  5e:	a0 93 81 00 	sts	0x0081, r26	;  0x800081
+; bb1
+  62:	80 91 84 00 	lds	r24, 0x0084	;  0x800084
+  66:	90 91 85 00 	lds	r25, 0x0085	;  0x800085
+  6a:	68 2f       	mov	r22, r24
+  6c:	6a bd       	out	0x2a, r22	; 42
+  6e:	89 2f       	mov	r24, r25
+  70:	91 2d       	mov	r25, r1
+  72:	68 2f       	mov	r22, r24
+  74:	6b bd       	out	0x2b, r22	; 43
+  76:	f5 cf       	rjmp	.-22     	;  0x62
+
+00000078 <compa>:
+; frame 5: 3 pushed, 0 locals (0 spilled), 2 return address
+  78:	8f 93       	push	r24
+  7a:	8f b7       	in	r24, 0x3f	; 63
+  7c:	8f 93       	push	r24
+  7e:	9f 93       	push	r25
+; bb0
+  80:	18 9a       	sbi	0x03, 0	; 3
+  82:	80 91 88 00 	lds	r24, 0x0088	;  0x800088
+  86:	90 91 89 00 	lds	r25, 0x0089	;  0x800089
+  8a:	88 51       	subi	r24, 0x18	; 24
+  8c:	9c 4f       	sbci	r25, 0xFC	; 252
+  8e:	90 93 89 00 	sts	0x0089, r25	;  0x800089
+  92:	80 93 88 00 	sts	0x0088, r24	;  0x800088
+  96:	9f 91       	pop	r25
+  98:	8f 91       	pop	r24
+  9a:	8f bf       	out	0x3f, r24	; 63
+  9c:	8f 91       	pop	r24
+  9e:	18 95       	reti
+
+000000a0 <compb>:
+; frame 2: 0 pushed, 0 locals (0 spilled), 2 return address
+; bb0
+  a0:	19 9a       	sbi	0x03, 1	; 3
+  a2:	18 95       	reti
+
+000000a4 <ovf>:
+; frame 2: 0 pushed, 0 locals (0 spilled), 2 return address
+; bb0
+  a4:	1a 9a       	sbi	0x03, 2	; 3
+  a6:	18 95       	reti
+--- exit 0

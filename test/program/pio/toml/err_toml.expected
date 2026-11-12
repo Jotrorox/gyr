@@ -1,0 +1,15 @@
+--- stderr
+mote.toml:6:1: error: [program.q] block must be a number, as in block = 0
+   6 | block = "first"
+     | ^~~~~~~~
+mote.toml:9:1: error: unknown key 'speed' in [program.r]; expected engine, block or mode
+   9 | speed = 3
+     | ^~~~~~~~
+mote.toml:11:2: error: [program.nope]: the program has no program block of that name
+  11 | [program.nope]
+     |  ^~~~~~~~~~~~
+mote.toml:3:10: error: program 'p' asks for engine 'rmt'; the rp2040 has 'pio' (its CAPS.programs) and 'cpu', which every part has (docs/program.md §10.2)
+   3 | engine = "rmt"
+     |          ^~~~~
+4 errors generated.
+--- exit 1

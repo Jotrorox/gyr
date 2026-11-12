@@ -45,6 +45,8 @@ struct parser {
 	uint32_t err_open;     /* p->nopen when the error was reported */
 	uint32_t opens[MAX_OPEN];
 	uint32_t nopen;
+	struct node *hoist[16];  /* a core block's item form: its other fns, for the file (docs/cores.md §1) */
+	uint32_t nhoist;
 };
 
 /* ---- node construction --------------------------------------------------- */
@@ -476,7 +478,9 @@ static struct node *parse_attrs(struct parser *p)
 		p->nlskip = 1;
 		push_open(p, p->pos - 1);
 		struct node *a = mk(p, N_ATTR, cur_span(p));
-		struct node *name = parse_name(p, "attribute name");
+		/* #[comptime] (docs/comptime.md §7): the keyword as a name. */
+		struct node *name = at(p, TOK_KW_COMPTIME) ? ident_from(p, advance(p))
+			: parse_name(p, "attribute name");
 		a->name = name->name;
 		a->nsp = name->sp;
 		if (at(p, TOK_LPAREN)) {
@@ -2031,6 +2035,19 @@ static struct node *parse_binding(struct parser *p)
 	if (!p->panic && accept(p, TOK_EQ)) {
 		skip_nl(p);
 		x->c = parse_expr(p);
+		/* `var xs: [T; >..] = [] max = 64`: the bound of a growing
+		 * array (docs/stacks.md §2), kept as the binding's one list
+		 * element. */
+		if (!p->panic && t->kind != TOK_KW_STATIC && t->kind != TOK_KW_CONST &&
+		    at(p, TOK_IDENT) && p->pos + 1 < p->n && p->t[p->pos + 1].kind == TOK_EQ &&
+		    p->t[p->pos].sp.end - p->t[p->pos].sp.start == 3 &&
+		    !memcmp(p->src + p->t[p->pos].sp.start, "max", 3)) {
+			advance(p);
+			advance(p);
+			struct vec v = {0};
+			vpush(&v, parse_expr(p));
+			set_list(p, x, &v);
+		}
 	} else if (!p->panic) {
 		if (at(p, TOK_NEWLINE) || at(p, TOK_SEMI) || at(p, TOK_RBRACE) || at(p, TOK_EOF)) {
 			const char *name = x->a->kind == N_IDENT ? x->a->name : "the binding";
@@ -2044,11 +2061,182 @@ static struct node *parse_binding(struct parser *p)
 	return x;
 }
 
+/* ---- program NAME { header lines; body } (docs/program.md §2) ------------ */
+
+static int tok_is(struct parser *p, uint32_t i, const char *word)
+{
+	const struct token *t = &p->t[i];
+	size_t n = strlen(word);
+	return t->kind == TOK_IDENT && t->sp.end - t->sp.start == n &&
+	       !memcmp(p->src + t->sp.start, word, n);
+}
+
+/* Does a header line start at token i? `clock EXPR`, `balanced`, and
+ * `in|out|inout NAME:`. Anything else starts the body. */
+static int header_at(struct parser *p, uint32_t i)
+{
+	enum tok_kind next = p->t[i + 1].kind;
+	if (tok_is(p, i, "clock"))
+		return next == TOK_INT || next == TOK_DECIMAL || next == TOK_IDENT ||
+		       next == TOK_LPAREN;
+	if (tok_is(p, i, "balanced"))
+		return next == TOK_NEWLINE || next == TOK_SEMI || next == TOK_RBRACE;
+	if (p->t[i].kind == TOK_KW_IN || tok_is(p, i, "out") || tok_is(p, i, "inout"))
+		return next == TOK_IDENT && p->t[i + 2].kind == TOK_COLON;
+	return 0;
+}
+
+/* One header line; the position is at its first token. */
+static struct node *parse_header(struct parser *p)
+{
+	struct token *first = advance(p);
+	struct node *x;
+	if (first->kind == TOK_IDENT && tok_is(p, (uint32_t)(first - p->t), "clock")) {
+		x = mk(p, N_PROG_CLOCK, first->sp);
+		x->a = parse_expr(p);
+	} else if (first->kind == TOK_IDENT && tok_is(p, (uint32_t)(first - p->t), "balanced")) {
+		x = mk(p, N_PROG_FLAG, first->sp);
+		x->name = intern_tok(p, first);
+		x->nsp = first->sp;
+	} else {
+		struct token *name = advance(p);
+		advance(p);  /* the colon */
+		uint32_t i = (uint32_t)(tok(p) - p->t);
+		if (at(p, TOK_INT) && (tok_is(p, i + 1, "pin") || tok_is(p, i + 1, "pins"))) {
+			x = mk(p, N_PROG_PINS, first->sp);
+			x->a = literal(p, N_INT);
+			advance(p);
+		} else {
+			x = mk(p, N_PROG_STREAM, first->sp);
+			x->a = parse_type(p);
+			if (!p->panic && at(p, TOK_IDENT) && tok_is(p, p->pos, "shift")) {
+				advance(p);
+				if (at(p, TOK_IDENT) && (tok_is(p, p->pos, "left") ||
+							 tok_is(p, p->pos, "right")))
+					x->b = ident_from(p, advance(p));
+				else
+					err_expected(p, "'left' or 'right' after 'shift'");
+				if (!p->panic && at(p, TOK_INT))
+					x->c = literal(p, N_INT);
+			}
+		}
+		x->aux = first->sp;
+		x->name = intern_tok(p, name);
+		x->nsp = name->sp;
+	}
+	if (!p->panic && !at(p, TOK_NEWLINE) && !at(p, TOK_SEMI) && !at(p, TOK_RBRACE))
+		err_expected(p, "the end of the header line");
+	x->sp = join(x->sp, prev_span(p));
+	return x;
+}
+
+/* program NAME { header lines; body }: the header lines are parsed here,
+ * for the type checker; the body is kept as tokens for std.program's
+ * parser (docs/program.md §2). Brackets in the body must nest, and their
+ * nesting counts against MAX_DEPTH. */
+static struct node *parse_program(struct parser *p, struct token *kw)
+{
+	struct node *x = mk(p, N_PROGRAM, kw->sp);
+	if (!at(p, TOK_IDENT)) {
+		err_expected(p, "a name after 'program'");
+		return x;
+	}
+	struct token *name = advance(p);
+	x->aux = x->nsp = name->sp;  /* no name: as an opaque block, the dump shows aux */
+	if (!at(p, TOK_LBRACE)) {
+		err_expected(p, "'{'");
+		return x;
+	}
+	uint32_t open = p->pos;
+	int saved_nl = p->nlskip;
+	p->nlskip = 0;
+	advance(p);
+	struct vec heads = {0};
+	for (;;) {
+		while (at(p, TOK_NEWLINE) || at(p, TOK_SEMI))
+			advance(p);
+		if (!header_at(p, p->pos))
+			break;
+		struct node *h = parse_header(p);
+		if (p->panic) {  /* the rest of the line */
+			while (!at(p, TOK_NEWLINE) && !at(p, TOK_EOF) && !at(p, TOK_RBRACE))
+				p->pos++;
+			p->panic = 0;
+			continue;
+		}
+		vpush(&heads, h);
+	}
+	set_list(p, x, &heads);
+	p->nlskip = saved_nl;
+	/* The body: brackets must close in order. After a mismatch the scan
+	 * goes on to the program's closing brace: a `}` closes the innermost
+	 * open `{`, a `)` or `]` what it matches, if anything. */
+	enum tok_kind stack[MAX_DEPTH];
+	uint32_t at_[MAX_DEPTH];
+	int depth = 0, room = MAX_DEPTH - p->depth, bad = 0;
+	uint32_t i = p->pos;
+	for (;; i++) {
+		enum tok_kind k = p->t[i].kind;
+		if (k == TOK_EOF) {
+			err(p, p->t[open].sp, "'{' is never closed");
+			p->pos = i;
+			return x;
+		}
+		if (k == TOK_LBRACE || k == TOK_LPAREN || k == TOK_LBRACKET) {
+			if (depth + 1 >= room) {
+				if (!bad)
+					err(p, p->t[i].sp, "nesting is too deep");
+				bad = 1;
+				depth++;
+				continue;
+			}
+			stack[depth] = k == TOK_LBRACE ? TOK_RBRACE : k == TOK_LPAREN ? TOK_RPAREN
+				: TOK_RBRACKET;
+			at_[depth++] = i;
+		} else if (k == TOK_RBRACE || k == TOK_RPAREN || k == TOK_RBRACKET) {
+			if (depth == 0 && k == TOK_RBRACE)
+				break;
+			if (depth >= room) {  /* too deep: not tracked */
+				depth--;
+				continue;
+			}
+			if (depth > 0 && stack[depth - 1] == k) {
+				depth--;
+				continue;
+			}
+			if (!bad) {
+				uint32_t line, col;
+				span o = depth ? p->t[at_[depth - 1]].sp : p->t[open].sp;
+				diag_line_col(o.file, o.start, &line, &col);
+				err(p, p->t[i].sp, "'%s' does not close the '%.*s' at %u:%u", tok_spelling(k),
+				    (int)(o.end - o.start), p->src + o.start, line, col);
+			}
+			bad = 1;
+			int d = depth;
+			while (d > 0 && stack[d - 1] != k)
+				d--;
+			if (d > 0)
+				depth = d - 1;
+			else if (k == TOK_RBRACE)
+				break;   /* closes the program */
+		}
+	}
+	x->ntoks = i - open + 1;
+	struct token *copy = arena_alloc(p->a, x->ntoks * sizeof *copy);
+	memcpy(copy, &p->t[open], x->ntoks * sizeof *copy);
+	x->toks = copy;
+	p->pos = i + 1;
+	x->sp = join(x->sp, p->t[i].sp);
+	return x;
+}
+
 /* program/shader/core NAME { ... }: kept as a token range for later
- * passes. */
+ * passes (a program's header lines are parsed, parse_program). */
 static struct node *parse_opaque(struct parser *p)
 {
 	struct token *kw = advance(p);
+	if (kw->kind == TOK_KW_PROGRAM)
+		return parse_program(p, kw);
 	struct node *x = mk(p, N_OPAQUE, kw->sp);
 	x->op = (uint16_t)kw->kind;
 	if (at(p, TOK_IDENT) || at(p, TOK_INT) || at(p, TOK_RESERVED)) {
@@ -2238,7 +2426,8 @@ static struct node *parse_use_tree(struct parser *p)
 	struct node *x = mk(p, N_USE_TREE, cur_span(p));
 	struct vec segs = {0};
 	for (;;) {
-		if (at(p, TOK_KW_CORE) || at(p, TOK_KW_SELF))
+		/* std.program (docs/program.md §5) is a module named by a keyword. */
+		if (at(p, TOK_KW_CORE) || at(p, TOK_KW_SELF) || at(p, TOK_KW_PROGRAM))
 			vpush(&segs, ident_from(p, advance(p)));
 		else
 			vpush(&segs, parse_name(p, "a module or item name"));
@@ -2491,6 +2680,113 @@ static struct node *parse_reg(struct parser *p, struct node *x)
 	return x;
 }
 
+/* `core N {`: 1 followed by statements, the body form of a core block
+ * (docs/cores.md §1); 2 followed by an item keyword, the item form (`core
+ * lp { async fn main() … }`); 0 when no block follows. */
+static int core_body_follows(struct parser *p)
+{
+	uint32_t i = p->pos;
+	enum tok_kind name = p->t[i + 1].kind;
+	if ((name != TOK_IDENT && name != TOK_INT && name != TOK_RESERVED) ||
+	    p->t[i + 2].kind != TOK_LBRACE)
+		return 0;
+	for (i += 3; p->t[i].kind == TOK_NEWLINE; i++)
+		;
+	return item_keyword(p->t[i].kind) ? 2 : 1;
+}
+
+static struct node *parse_item(struct parser *p, int in_trait);
+
+/* core N { statements }: a function the core runs, named "core.N", with
+ * op TOK_KW_CORE and aux the name token; no parameters, no result.
+ *
+ * core N { items } (form 2): the core runs an executor of its own
+ * (docs/cores.md §1). The items are its `async fn main()` and the #[isr]
+ * fns its core takes. main is the block itself: the block is async, its
+ * body is main's and its result type main's (b), and toks holds a copy of
+ * main's first token (where main stands among the items; what tells the
+ * printer the form). Each #[isr] fn goes to the file, after the block, as
+ * a copy named "core.N.NAME" that no identifier can name (p->hoist); the
+ * printer prints those copies inside the block. */
+static void parse_core(struct parser *p, struct node *x, int form)
+{
+	advance(p);
+	struct token *n = advance(p);
+	x->kind = N_FN;
+	x->op = TOK_KW_CORE;
+	x->aux = n->sp;
+	x->nsp = n->sp;
+	char name[80];
+	snprintf(name, sizeof name, "core.%.*s", (int)(n->sp.end - n->sp.start), p->src + n->sp.start);
+	x->name = intern_cstr(p->names, name);
+	if (form != 2) {
+		x->c = parse_block(p);
+		return;
+	}
+	uint32_t open = p->pos;
+	int saved = p->nlskip;
+	advance(p);
+	p->nlskip = 0;
+	for (;;) {
+		skip_nl(p);
+		if (at(p, TOK_RBRACE) || at(p, TOK_EOF))
+			break;
+		uint32_t start = p->pos;
+		struct node *it = parse_item(p, 0);
+		end_of_stmt(p, "the core block's item");
+		if (p->panic) {
+			sync(p, start, 0, 0);
+			continue;
+		}
+		if (it->kind == N_FN && it->name && !strcmp(it->name, "main")) {
+			if (x->toks)
+				soft(p, it->nsp, "a core block has one async fn main, where its program starts");
+			else if (!(it->flags & NF_ASYNC) || it->n || it->a || it->attrs ||
+				 (it->flags & NF_PUB) || !it->c ||
+				 (it->b && (it->b->kind != N_IDENT || !it->b->name ||
+					    strcmp(it->b->name, "never"))))
+				soft(p, it->nsp, "a core block's program starts at async fn main(), with no "
+				    "parameters or attributes, giving nothing or never: the core runs an "
+				    "executor of its own (docs/cores.md §1)");
+			struct token *t = arena_alloc(p->a, sizeof *t);
+			*t = p->t[start];
+			x->toks = t;
+			x->ntoks = 1;
+			x->flags |= NF_ASYNC;
+			x->b = it->b;
+			x->c = it->c;
+			continue;
+		}
+		if (it->kind != N_FN || !it->name || !has_attr(it, "isr") ||
+		    (it->flags & (NF_ASYNC | NF_PUB))) {
+			soft(p, it->kind == N_FN ? it->nsp : it->sp, "core %.*s { … } holds its async fn "
+			    "main and the #[isr] fns its core takes; everything else goes at the top level, "
+			    "where every program reaches it (docs/cores.md §1)",
+			    (int)(n->sp.end - n->sp.start), p->src + n->sp.start);
+			continue;
+		}
+		if (p->nhoist == sizeof p->hoist / sizeof *p->hoist) {
+			soft(p, it->nsp, "a core block holds at most 16 #[isr] fns");
+			continue;
+		}
+		char hn[160];
+		snprintf(hn, sizeof hn, "%s.%s", name, it->name);
+		it->name = intern_cstr(p->names, hn);
+		p->hoist[p->nhoist++] = it;
+	}
+	if (at(p, TOK_RBRACE))
+		x->sp = join(x->sp, tok(p)->sp);
+	if (!accept(p, TOK_RBRACE))
+		err(p, p->t[open].sp, "'{' is never closed");
+	p->nlskip = saved;
+	if (!x->toks)
+		soft(p, x->nsp, "core %.*s { … } with items starts its program at async fn main(), and "
+		    "has none (docs/cores.md §1)", (int)(n->sp.end - n->sp.start), p->src + n->sp.start);
+	if (!x->c)
+		x->c = mk(p, N_BLOCK, x->sp);
+}
+
+
 static struct node *parse_item(struct parser *p, int in_trait)
 {
 	struct node *attrs = parse_attrs(p);
@@ -2561,7 +2857,15 @@ static struct node *parse_item(struct parser *p, int in_trait)
 		x = b;
 		break;
 	}
-	case TOK_KW_PROGRAM: case TOK_KW_SHADER: case TOK_KW_CORE: {
+	case TOK_KW_CORE: {
+		int form = core_body_follows(p);
+		if (form) {
+			parse_core(p, x, form);
+			break;
+		}
+	}
+		/* fall through */
+	case TOK_KW_PROGRAM: case TOK_KW_SHADER: {
 		uint16_t flags = x->flags;
 		x = parse_opaque(p);
 		x->flags |= flags;
@@ -2641,10 +2945,14 @@ struct node *parse_file(arena *a, intern_table *names, uint32_t file,
 		uint32_t start = p.pos;
 		struct node *it = parse_item(&p, 0);
 		end_of_stmt(&p, "the item");
-		if (p.panic)
+		if (p.panic) {
 			sync_item(&p, start);
-		else
+		} else {
 			vpush(&v, it);
+			for (uint32_t i = 0; i < p.nhoist; i++)   /* a core block's fns */
+				vpush(&v, p.hoist[i]);
+		}
+		p.nhoist = 0;
 	}
 	set_list(&p, root, &v);
 	vec_arena = saved_vec_arena;

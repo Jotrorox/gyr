@@ -1,0 +1,75 @@
+flash 404 of 32768 bytes, ram 8 of 2046 bytes (+2 reserved), stack 16 bytes from 0x08fd
+elf32 avr executable, entry 0x00000000, flags 0x00000005
+sections:
+   1 .text            progbits   ax  0x00000000    396
+   2 .data            progbits   aw  0x00800100      4
+   3 .rodata          progbits   a   0x00000190      4
+   4 .bss             nobits     aw  0x00800104      4
+   5 .debug_abbrev    progbits       0x00000000     39
+   6 .debug_info      progbits       0x00000000     72
+   7 .debug_str       progbits       0x00000000     17
+   8 .debug_line_str  progbits       0x00000000  paths
+   9 .debug_line      progbits       0x00000000    197
+  10 .debug_aranges   progbits       0x00000000     40
+  11 .debug_rnglists  progbits       0x00000000     20
+  12 .symtab          symtab         0x00000000    160
+  13 .strtab          strtab         0x00000000     75
+  14 .shstrtab        strtab         0x00000000    148
+segments:
+  load vma 0x00000000 lma 0x00000000 file 396 mem 396 r-x
+  load vma 0x00800100 lma 0x0000018c file 4 mem 4 rw-
+  load vma 0x00000190 lma 0x00000190 file 4 mem 4 r--
+  load vma 0x00800104 lma 0x00800104 file 0 mem 4 rw-
+symbols:
+  0x00000000     44 func   global __init
+  0x0000002c    168 func   global main
+  0x000000d4    138 func   global weight
+  0x0000015e     34 func   global __trap
+  0x00000180      6 func   global __trap_overflow
+  0x00000186      6 func   global __trap_shift
+  0x00000190      4 object global STEPS
+  0x00800100      4 object global presses
+  0x00800104      4 object global seen
+units:
+  dump_atmega328p.mt (dir ., producer mote, language 0x000c)
+    ranges 0x0000002c..0x0000015e
+    fn main 0x0000002c..0x000000d4 decl 1:24:4
+    fn weight 0x000000d4..0x0000015e decl 1:14:4
+lines:
+  unit dump_atmega328p.mt
+    header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
+    dir 0 .
+    dir 1 ../../std/hal/gpio
+    dir 2 ../../std/hal/timer
+    file 0 dump_atmega328p.mt (dir 0)
+    file 1 dump_atmega328p.mt (dir 0)
+    file 2 gpio.mt (dir 1)
+    file 3 timer.mt (dir 2)
+    0x0000002c gpio.mt:34:5 prologue_end
+    0x0000002e gpio.mt:45:26
+    0x00000030 dump_atmega328p.mt:27:18
+    0x0000003a dump_atmega328p.mt:29:12
+    0x0000003e dump_atmega328p.mt:30:17
+    0x00000060 dump_atmega328p.mt:31:13
+    0x00000086 timer.mt:13:29
+    0x00000092 dump_atmega328p.mt:34:9
+    0x000000a0 dump_atmega328p.mt:35:22
+    0x000000a4 dump_atmega328p.mt:35:29
+    0x000000b0 dump_atmega328p.mt:35:28
+    0x000000b4 dump_atmega328p.mt:35:22
+    0x000000c4 dump_atmega328p.mt:35:12
+    0x000000d0 gpio.mt:51:29
+    0x000000d2 gpio.mt:51:27
+    0x000000d4 end
+    0x000000d4 dump_atmega328p.mt:14:4
+    0x000000ec dump_atmega328p.mt:15:20 prologue_end
+    0x000000f4 dump_atmega328p.mt:16:18
+    0x000000fc dump_atmega328p.mt:17:11
+    0x00000106 dump_atmega328p.mt:18:23
+    0x0000012c dump_atmega328p.mt:18:15
+    0x00000134 dump_atmega328p.mt:19:9
+    0x0000013e dump_atmega328p.mt:17:5
+    0x00000140 dump_atmega328p.mt:14:34
+    0x0000015e end
+check: ok, 1 units, 2 functions, 26 rows
+--- exit 0

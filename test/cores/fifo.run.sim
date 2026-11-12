@@ -1,0 +1,9 @@
+# mote: sim fifo.mt
+# Twenty words from core 1, each awaited by core 0's executor (docs/
+# cores.md §5): every one arrives in order (GPIO1 toggles 20 times, GPIO3
+# stays low), core 1 toggles GPIO2 per push, and core 0 sleeps through
+# the gaps (its asleep share is run.sh's to check).
+until 3ms
+expect GPIO1 toggles 20
+expect GPIO2 toggles 20
+expect GPIO3 toggles 0

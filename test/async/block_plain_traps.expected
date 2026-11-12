@@ -1,0 +1,4 @@
+block_plain_traps.mt:14:35: .block() in fn put<S>: spins on the spot
+block_plain_traps.mt:19:5: .block() in fn main: spins on the spot
+0 trap sites; 2 .block() sites
+--- exit 0

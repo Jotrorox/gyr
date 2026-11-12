@@ -1,0 +1,5 @@
+# The RP2040 at 133 MHz (docs/manifest.md §13, §16.3): PLL_SYS follows the
+# configured clock, 12 MHz × 133 = 1596 MHz / 6 / 2.
+[target]
+device = "rp2040"
+clock = "133MHz"

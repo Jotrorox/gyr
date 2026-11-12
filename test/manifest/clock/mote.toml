@@ -1,0 +1,11 @@
+# [target] clock for every part, and [target.attiny85] clock for the
+# ATtiny85, which wins (docs/manifest.md §10).
+[target]
+device = "attiny85"
+clock = "8MHz"
+
+[target.attiny85]
+clock = "16.5MHz"
+
+[target.atmega328p]
+clock = "16MHz"

@@ -1,0 +1,4 @@
+--- stderr
+mote: error: sim: --bootloader is none or micronucleus, not 'optiboot'
+1 error generated.
+--- exit 2

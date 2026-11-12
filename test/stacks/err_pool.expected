@@ -1,0 +1,6 @@
+--- stderr
+err_pool.mt:10:9: error: 'acc' is held across an await in 'worker', and task 'worker' runs several instances (#[pool]); their arrays would share one stack (docs/stacks.md §3.4)
+  10 |     var acc: [u8; >..] = []
+     |         ^~~
+1 error generated.
+--- exit 1

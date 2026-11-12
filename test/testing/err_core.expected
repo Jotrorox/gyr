@@ -1,0 +1,6 @@
+--- stderr
+err_core.mt:6:6: error: mote test runs one program, core 0's: a test file has no core block (test a core's functions from a #[test] fn; docs/cores.md §9)
+   6 | core 1 {
+     |      ^
+1 error generated.
+--- exit 1

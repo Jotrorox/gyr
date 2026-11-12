@@ -1,0 +1,9 @@
+# The ws2812 driver on an Uno's ATmega328P at 16 MHz (docs/drivers.md §9).
+[target]
+device = "atmega328p"
+clock = "16MHz"
+
+# write<N> holds the cpu engine's push, copied in: about 330 bytes on
+# the AVR (docs/drivers.md §9.4), over the default budget of 256.
+[build]
+mono_budget = 512

@@ -17,7 +17,7 @@
  *   FILE items · USE_TREE path segments · USE_GROUP trees · FN params ·
  *   GENERICS generics · STRUCT/VARIANT/TY_BITS fields · ENUM variants ·
  *   REG access entries (FIELD nodes whose type slot is the access kind) ·
- *   TRAIT items · BLOCK statements · TRAILING parameters · MATCH arms ·
+ *   TRAIT items · PROGRAM header lines · BLOCK statements · TRAILING parameters · MATCH arms ·
  *   SELECT arms · TUPLE/ARRAY/TY_TUPLE elements · STRUCT_LIT fields ·
  *   CALL arguments · INST/TY_FN type arguments · ATTR arguments
  *
@@ -43,6 +43,11 @@
 	X(TRAIT, "trait", "generics", NULL, NULL, NULL)                       \
 	X(REG, "reg", "addr", "type", "access", NULL)                         \
 	X(OPAQUE, "opaque", NULL, NULL, NULL, NULL)                           \
+	X(PROGRAM, "program", NULL, NULL, NULL, NULL)                         \
+	X(PROG_CLOCK, "prog_clock", "freq", NULL, NULL, NULL)                 \
+	X(PROG_PINS, "prog_pins", "count", NULL, NULL, NULL)                  \
+	X(PROG_STREAM, "prog_stream", "type", "shift", "bits", NULL)          \
+	X(PROG_FLAG, "prog_flag", NULL, NULL, NULL, NULL)                     \
 	X(BLOCK, "block", NULL, NULL, NULL, NULL)                             \
 	X(TRAILING, "trailing", "body", NULL, NULL, NULL)                     \
 	X(ASSIGN, "assign", "target", "value", NULL, NULL)                    \
@@ -143,11 +148,14 @@ struct node {
 	uint16_t flags;
 	uint16_t op;        /* token kind: operator, keyword or sub-kind */
 	span sp;
-	span aux;           /* FN: extern ABI string; OPAQUE: the name token */
+	span aux;           /* FN: extern ABI string; OPAQUE, PROGRAM: the name token;
+			     * PROG_PINS, PROG_STREAM: the direction word (in, out,
+			     * inout) — docs/program.md §2 */
 	span nsp;           /* span of name where it is declared (items, fields,
 			     * variants, params, generics, field patterns, ATTR) */
 	const char *name;   /* interned; NULL if the kind has none */
-	const struct token *toks;  /* OPAQUE: the braced body, braces included */
+	const struct token *toks;  /* OPAQUE, PROGRAM: the braced body, braces
+				    * included (a PROGRAM's header lines too) */
 	uint32_t ntoks;
 	struct node *a, *b, *c, *d;
 	struct node *attrs; /* items: list of ATTR, or NULL */
@@ -177,6 +185,12 @@ struct node *parse_file(arena *a, intern_table *names, uint32_t file,
  * output parses back to an equal tree. Returns a NUL-terminated string in
  * the arena. */
 char *ast_print(arena *a, const struct node *root, size_t *len);
+
+/* mote fmt (docs/tools.md §4): the printer in the source's layout. toks is
+ * the token array root was parsed from. The comments are kept; *nlost
+ * counts those it found no place for (the first at *lost). */
+char *ast_format(arena *a, const struct node *root, const struct token *toks, uint32_t ntoks,
+		 size_t *len, span *lost, uint32_t *nlost);
 
 /* S-expression dump without spans, for comparing trees and for
  * `mote parse --ast`. Returns a NUL-terminated string in the arena. */

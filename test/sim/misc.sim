@@ -1,5 +1,5 @@
 # mote: sim misc.hex
-# Warnings: USICR is in the manifest but not modelled (once), and the
+# Warnings: ADCSRA is in the manifest but not modelled (once), and the
 # script drives PB3 while it is an output (docs/sim.md §2, §8.1). Then
 # Timer0's output compare pins: a simulator error (§8.3).
 at 50us: PB3 high

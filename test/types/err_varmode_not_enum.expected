@@ -1,0 +1,6 @@
+--- stderr
+err_varmode_not_enum.mt:6:10: error: '..' makes the variable mode of an enum, and P is not one
+   6 | fn f(p: &P..) {}
+     |          ^~~
+1 error generated.
+--- exit 1

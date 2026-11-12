@@ -34,6 +34,49 @@ struct isa_test {
 	int run;
 };
 
+
+/* The ATtiny85 as mote sim builds it from its manifest (docs/sim.md §2),
+ * written out for the tests that run without one. */
+static void tiny85(struct sim_device *d)
+{
+	memset(d, 0, sizeof *d);
+	snprintf(d->name, sizeof d->name, "attiny85");
+	d->clock_hz = 1000000;
+	d->flash_size = 8192;
+	d->vector_words = 1;
+	d->sram_start = 0x60, d->sram_size = 512, d->reserved = 2;
+	d->io_base = 0x20, d->io_bit_end = 0x40, d->io_end = 0x60;
+	d->nports = 1;
+	d->ports[0] = (struct sim_port){'B', 0x36, 0x37, 0x38, 0x3F};
+	d->npins = 6;
+	for (int p = 0; p < 6; p++)
+		snprintf(d->pin_names[p], sizeof d->pin_names[p], "PB%d", p);
+	static const uint16_t regs[SIM_REG__COUNT] = {0x4A, 0x53, 0x52, 0x49, 0x48, 0x4C,
+						      0x55, 0x55, 0x55, 0x54, 0x41};
+	memcpy(d->reg, regs, sizeof regs);
+	d->se = 0x20, d->sm_lsb = 3, d->sm_mask = 0x18, d->pud = 0x40, d->porf = 0x01, d->wdrf = 0x08;
+	d->wdif = 0x80, d->wdie = 0x40, d->wdp3 = 0x20, d->wdce = 0x10, d->wde = 0x08, d->wdp = 0x07;
+	d->int0_pin = 2;
+	static const struct { uint8_t src, vec; uint16_t en, fl; uint8_t em, fm; } q[] = {
+		{SIM_INT0, 1, 0x5B, 0x5A, 0x40, 0x40}, {SIM_PCINT, 2, 0x5B, 0x5A, 0x20, 0x20},
+		{SIM_T0OVF, 5, 0x59, 0x58, 0x02, 0x02}, {SIM_T0CMPA, 10, 0x59, 0x58, 0x10, 0x10},
+		{SIM_T0CMPB, 11, 0x59, 0x58, 0x08, 0x08}, {SIM_WDTI, 12, 0x41, 0x41, 0x40, 0x80},
+	};
+	for (unsigned k = 0; k < sizeof q / sizeof q[0]; k++) {
+		struct sim_irq *r = &d->irqs[d->nirqs++];
+		memset(r, 0, sizeof *r);
+		r->src = q[k].src, r->vec = q[k].vec, r->en = q[k].en, r->fl = q[k].fl;
+		r->en_mask = q[k].em, r->fl_mask = q[k].fm;
+		memset(r->pins, 0xFF, sizeof r->pins);
+		snprintf(r->name, sizeof r->name, "vector %u", q[k].vec);
+	}
+	d->irqs[1].pcmsk = 0x35;
+	for (int b = 0; b < 6; b++)
+		d->irqs[1].pins[b] = (uint8_t)b;
+	d->wake_cycles = 6;
+	d->reset_delay = 14 + d->clock_hz * 64 / 1000;
+}
+
 static int sreg_of(const char *f, uint64_t *v)
 {
 	static const char letters[] = "CZNVSHTI";
@@ -135,7 +178,7 @@ static int run_test(const struct isa_test *t, const char *file)
 	}
 
 	struct sim_device dev;
-	sim_device_attiny85(&dev);
+	tiny85(&dev);
 	arena a = {0};
 	struct sim *s = sim_new(&a, &dev);
 	sim_load_words(s, t->org / 2, t->words, t->nwords);
@@ -339,7 +382,7 @@ static void test_cycle_table(void)
 static void test_time(void)
 {
 	struct sim_device dev;
-	sim_device_attiny85(&dev);
+	tiny85(&dev);
 	arena a = {0};
 	struct sim *s = sim_new(&a, &dev);
 	static const struct { const char *t; uint64_t c; } ok[] = {
@@ -382,7 +425,7 @@ static void test_api(void)
 		0x9598,  /* break */
 	};
 	struct sim_device dev;
-	sim_device_attiny85(&dev);
+	tiny85(&dev);
 	arena a = {0};
 	struct sim *s = sim_new(&a, &dev);
 	CHECK(sim_lowest_sp(s) == 0xFFFF);
@@ -410,7 +453,7 @@ static void test_vcd(uint64_t clock, const char *scale, const char *t2, const ch
 		0x9598,  /* break */
 	};
 	struct sim_device dev;
-	sim_device_attiny85(&dev);
+	tiny85(&dev);
 	dev.clock_hz = clock;
 	arena a = {0};
 	struct sim *s = sim_new(&a, &dev);

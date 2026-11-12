@@ -1,0 +1,6 @@
+stop      break at 0x100000ec
+time      93 cycles (93.000 us), 93 executed, 0 asleep (0.000 us)
+stack     core 0: 8 bytes (lowest MSP 0x20007ff8), PSP 48 bytes (lowest 0x20003fd0, from 0x20004000)
+exception core 0: 1 taken, 0 tail-chained, nested 1 deep
+expect    8 met
+--- exit 0

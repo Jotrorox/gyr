@@ -1,0 +1,8 @@
+# Core blocks with an executor of their own (docs/cores.md §1, §2, §4a,
+# §5; Phase 2 task 36): the golden cases run for the RP2040;
+# test/cores/exec/run.sh runs the programs on the RP2350 too.
+[project]
+name = "cores_exec"
+
+[target]
+device = "rp2040"

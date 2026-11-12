@@ -4,12 +4,13 @@
 // whose main is async and starts run() at reset (docs/exec.md §1).
 //
 // Its state is the three I/O bytes of exec.event (docs/exec.md §3), so it
-// costs no RAM. It drives the ATtiny85's Timer0 and sleep control by name:
-// it is written for that part.
+// costs no RAM. What it needs of the part, Timer0 and sleep control, is
+// the manifest's exec_tick() and exec_sleep(); everything else is the device prelude's
+// (GPIOR0..2, TIMER0_OVF), so it runs on any part whose manifest gives
+// them (the ATtiny85, the ATmega328P).
 
 use exec.event
 use hal.cpu
-use hal.devices.attiny85.{GPIOR0, GPIOR1, GPIOR2, MCUCR, Mode, TCCR0B, TIMER0_OVF, TIMSK}
 
 // Built-ins that async lowering replaces (docs/exec.md §2): the number of
 // task slots, and the poll of slot `slot` (a call of its task's poll
@@ -17,23 +18,13 @@ use hal.devices.attiny85.{GPIOR0, GPIOR1, GPIOR2, MCUCR, Mode, TCCR0B, TIMER0_OV
 #[intrinsic] fn slots() -> u8
 #[intrinsic] fn poll(slot: u8) -> bool
 
-// The manifest's sleep modes, as MCUCR's sm bits (3 and 4).
-const IDLE: u8 = (Mode.Idle as u8) << 3
-const POWER_DOWN: u8 = (Mode.PowerDown as u8) << 3
-
 pub fn run() -> never {
     // The clock of timer.after, when a task can wait for time (the tick's
-    // handler is bound): Timer0 at clock / 64 with its overflow interrupt.
-    // Timer0 runs in idle only, so then the executor sleeps in idle, else
-    // in power-down (docs/exec.md §4). `sleep` sleeps from here on.
-    // run is the first code after the startup, so these registers hold
-    // their reset value, 0, and are written whole.
+    // handler is bound), and the sleep mode it allows (docs/exec.md §4):
+    // the manifest's exec_tick and exec_sleep. `sleep` sleeps from here on.
     let tick = cpu.bound(TIMER0_OVF.vector)
-    if tick {
-        TCCR0B = 3
-        TIMSK = 0x02                // toie0
-    }
-    MCUCR = 0x20 | (if tick { IDLE } else { POWER_DOWN })   // se, and the mode
+    if tick { exec_tick() }
+    exec_sleep(if tick { Mode.Idle } else { Mode.PowerDown })
     loop {
         cpu.cli()
         let ev = GPIOR1 as u8

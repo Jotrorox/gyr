@@ -60,6 +60,9 @@ struct decl {
 	int busy;            /* type checker: computing ty (cycle guard) */
 	int mut;             /* type checker: a var binding, var parameter
 			      * or static var (assignable) */
+	int payload;         /* type checker: a name a pattern binds to a payload
+			      * field of a variable-mode value, the field itself:
+			      * 1 through a &, 2 through a &mut (docs/enums.md §5) */
 	/* Set by the comptime interpreter (comptime.h): a const's value, and
 	 * its state: 0 not evaluated, 1 evaluating, 2 done, 3 failed. */
 	struct cval *val;
@@ -91,19 +94,80 @@ struct module {
 	int std;             /* loaded from the standard library */
 };
 
+/* [target] and [flash] of mote.toml (docs/manifest.md §13, docs/flash.md
+ * §2), read with the rest of mote.toml by comptime_run(). */
+#define CFG_MAX_CLOCKS 8
+#define CFG_MAX_PINNED 8
+struct project_cfg {
+	char device[32];             /* [target] device; "" when not given */
+	uint32_t clock;              /* [target] clock in Hz; 0 when not given */
+	uint32_t nclocks;            /* [target.PART] clock overrides */
+	struct {
+		char part[32];
+		uint32_t hz;
+	} clocks[CFG_MAX_CLOCKS];
+	char boot2[32];              /* [target] boot2: the second-stage loader; "" when not given */
+	char programmer[16];         /* [flash] programmer; "" when not given */
+	uint32_t bootloader;         /* [flash] bootloader: its start address; 0 when not given */
+	uint32_t baud;               /* [flash] baud: the programmer's rate; 0 when not given */
+	uint32_t data;               /* [memory] data: the data-stack region in bytes; 0 when not
+				      * given (docs/stacks.md §5) */
+	span data_sp;                /* where it is given, for messages */
+	uint32_t npinned;            /* [memory] stacks: the named stacks (docs/stacks.md §11.1) */
+	struct {
+		char name[32];
+		uint32_t bytes;
+		span sp;
+	} pinned[CFG_MAX_PINNED];
+	uint8_t exec;                /* [std] exec: CFG_EXEC_* (docs/exec.md §14.1) */
+	uint32_t tick_us;            /* [std] tick in microseconds; 0 when not given */
+	span exec_sp, tick_sp;
+};
+enum { CFG_EXEC_DEFAULT, CFG_EXEC_MICRO, CFG_EXEC_FULL };
+
+struct fmt_table;
+struct ds_info;
+
 struct program {
 	arena a;
+	/* mote.toml's [target] and [flash] (comptime_run() fills it). */
+	struct project_cfg cfg;
 	intern_table names;
 	const char *root;    /* project root as a path prefix: "" or "../" */
 	const char *proj;    /* directory of mote.toml as a path prefix, else
 			      * the first input's directory */
 	int toml;            /* proj holds a mote.toml */
 	const char *std;     /* standard library root, NULL if none */
+	/* The part's family, which selects a module's NAME.FAMILY.mt files in
+	 * place of NAME.mt (docs/manifest.md §19): "avr" or "arm", from the
+	 * load options (deps_opts.family); NULL is "avr". */
+	const char *family;
+	/* async fn main runs on the full executor, exec.full (docs/exec.md
+	 * §14.1): set by the front end when it loads that module. */
+	int exec_full;
+	/* The priority executors the program's tasks name (docs/exec.md §15):
+	 * bit e for executor e (1 high, 2 mid), from #[executor(priority = …)]
+	 * on the async fns of its own modules; 0 without. Set by the front
+	 * end with exec_full, checked by calls_check. */
+	int exec_levels;
+	/* async fn main runs on an executor (either one): set by the driver
+	 * when it loads it (docs/cores.md §5 asks which program has one). */
+	int has_exec;
+	/* The executor's module is loaded (async fn main, or a core block's:
+	 * docs/cores.md §2); exec_full says which. */
+	int exec_loaded;
 	struct module **mods;
 	uint32_t nmods, capmods;
 	struct symtab builtins;
 	struct decl error;   /* the one DK_ERROR decl */
 	int parse_errors;    /* lex/parse errors while loading */
+	/* The project's dependencies (docs/deps.md), resolved by
+	 * program_load_deps(): NULL when there are none; dep_errors counts
+	 * what resolving them reported (nothing is bound then); lock_deps is
+	 * their [[dep]] entries for mote.lock. */
+	struct deps *deps;
+	int dep_errors;
+	const char *lock_deps;
 	/* The target's device facts, set by the manifest pass (manifest.h);
 	 * NULL when the program loads no device manifest. */
 	struct manifest *manifest;
@@ -116,6 +180,70 @@ struct program {
 	/* --strict-timing (docs/stack.md §5): an ISR over its budget is an
 	 * error, not a warning; set by the driver. */
 	int strict_timing;
+	/* --strict-events (docs/exec.md §14.6): a wait the two-waiters check
+	 * cannot follow is an error, not a warning. */
+	int strict_events;
+	/* The image is for a micronucleus 1.x bootloader ([flash] programmer
+	 * = "micronucleus"; set by the driver): its words 0 and 2 are rjmps
+	 * the bootloader moves into its own table, the startup sets SP and
+	 * keeps the top two bytes of SRAM, and a reset jumps into the
+	 * bootloader instead of using the watchdog (docs/hw.md §4). */
+	int micronucleus;
+	/* The image runs behind a bootloader that starts it with SP below
+	 * RAMEND (micronucleus, or the "arduino" programmer's optiboot): the
+	 * startup sets SP whenever the stack is used (docs/hw.md §4, §9). */
+	int bootloader;
+	/* The program is mote test's harness (docs/tools.md §2.2), set by the
+	 * driver: the image keeps the test block below the reserved bytes, and
+	 * std.test's test_case and test_verdict built-ins reach it. */
+	int test_image;
+	/* The image starts with the manifest's second-stage loader (BOOT2, docs/
+	 * thumb.md §2): set by the driver for an image for the part, not for
+	 * the simulator. */
+	int boot2;
+	/* The log table (docs/fmt.md §3): a site per log call the type
+	 * checker turned into a record; NULL until the first. */
+	struct fmt_table *logs;
+	/* The soft UART transmitters the program makes (docs/fmt.md §4): the
+	 * pin each hal.uart.soft_tx call claims and its baud, as the manifest
+	 * pass finds them. */
+	struct {
+		char pin[8];
+		uint32_t baud;
+		const void *decl;   /* the UART's struct declaration */
+	} soft_tx[4];
+	uint32_t nsoft_tx;
+	/* The `return … from` chains (docs/calls.md §5), set by calls_check()
+	 * in p->a: each member's and each target's role (calls.h). */
+	struct rfrom *rfrom;
+	uint32_t nrfrom;
+	/* The program blocks' engines, Images and places (docs/program.md
+	 * §10), set by program_bodies() in p->a; NULL when there are none. */
+	struct prog_table *progs;
+	/* The data stacks (docs/stacks.md), set by stacks_check() in p->a. */
+	struct ds_info *stacks;
+	/* The core blocks of the root module (docs/cores.md §1), by core
+	 * number, set by cores_check(): each one's function (N_FN, op
+	 * TOK_KW_CORE) is the entry of a program of its own. */
+	struct node *cores[4];
+	uint32_t ncores;
+	/* The priority levels each core block's program spawns tasks on (bit e
+	 * for executor e), set by calls_check (cores_exec). */
+	uint8_t core_levels[4];
+	/* The statics rule's findings (docs/cores.md §3), set by calls_check()
+	 * in p->a when there are core blocks: every static some program
+	 * reaches, with the programs (bit k: core k) and its kind. */
+	struct core_static *cstatics;
+	uint32_t ncstatics;
+};
+
+/* A static as the statics rule sees it (docs/cores.md §3). */
+struct core_static {
+	struct decl *d;
+	uint8_t progs;         /* bit k: the program of core k reaches it */
+	uint8_t kind;          /* 0 static var or Pool, 1 a cell, sync or shared static, 2 immutable */
+	uint8_t producers, consumers;  /* shared Spsc: the programs that push, that pop */
+	uint8_t waiters;       /* shared Spsc: the programs that await pop (bit k) or push (bit k + 4) */
 };
 
 /* Loads the root module from files (and, when imports are bound, every
@@ -124,6 +252,12 @@ struct program {
  * With no files the root module is empty, rooted in the current
  * directory, for program_add_module() to add to. */
 int program_load(struct program *p, const char *const *files, int nfiles, const char *std);
+
+/* program_load(), with the [deps] of the project's mote.toml resolved
+ * first (docs/deps.md §1; deps.h). d NULL: [deps] is not read. */
+struct deps_opts;
+int program_load_deps(struct program *p, const char *const *files, int nfiles, const char *std,
+		      const struct deps_opts *d);
 
 /* Resolves all signatures and bodies. Call only if program_load() reported
  * no lex or parse errors (p->parse_errors == 0). */
@@ -135,15 +269,21 @@ void program_resolve(struct program *p);
  * candidate directory holds one (nothing is reported). */
 struct module *program_add_module(struct program *p, const char *dotted);
 
+/* After program_load(): one more file of the root module, from text
+ * registered under name (mote test's harness, docs/tools.md §2.2); its
+ * imports are bound, loading what they name. Returns its tree. */
+struct node *program_add_root_text(struct program *p, const char *name, const char *text,
+				   size_t len);
+
 void program_free(struct program *p);
 
 /* Known attributes; ATTR nodes get op = ATTR_x + 1 after resolution. */
 #define ATTR_NAMES(X) \
 	X(BENCH, "bench") X(CHECKFREE, "checkfree") X(CLAIM, "claim") \
-	X(DISPATCH, "dispatch") \
-	X(EXECUTOR, "executor") X(INTRINSIC, "intrinsic") X(ISR, "isr") \
+	X(COMPTIME, "comptime") X(DISPATCH, "dispatch") \
+	X(EXECUTOR, "executor") X(FORMAT, "format") X(INTRINSIC, "intrinsic") X(ISR, "isr") \
 	X(ISR_SAFE, "isr_safe") X(POOL, "pool") X(RAM, "ram") X(RECURSIVE, "recursive") \
-	X(SECURE, "secure") X(SENSE, "sense") X(TEST, "test") X(THREAD, "thread") \
+	X(RESET, "reset") X(SECURE, "secure") X(SENSE, "sense") X(SYNC, "sync") X(TEST, "test") X(THREAD, "thread") \
 	X(TRAP, "trap") X(WAKE, "wake")
 
 enum attr_kind {

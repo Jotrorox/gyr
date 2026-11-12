@@ -1,0 +1,10 @@
+# mote: sim fifo2.mt
+# Twenty words through the FIFO 0 to 1, each answered through the FIFO 1 to
+# 0, each awaited by an executor: every word in order on
+# core 1 (GPIO2 20 times, GPIO4 never), every answer in order on core 0
+# (GPIO1 20 times, GPIO3 never).
+until 3ms
+expect GPIO1 toggles 20
+expect GPIO2 toggles 20
+expect GPIO3 toggles 0
+expect GPIO4 toggles 0

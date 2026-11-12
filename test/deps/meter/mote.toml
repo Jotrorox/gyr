@@ -1,0 +1,7 @@
+[package]
+name = "meter"
+version = "0.1.0"
+tier = 0
+
+[deps]
+gauge = { path = "../gauge" }

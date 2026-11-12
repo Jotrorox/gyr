@@ -1,0 +1,33 @@
+     cycle        pc  instruction                      cyc  effect
+         0  100000c0  ldr r0, [pc, #40]                  2  r0=e000e100
+         2  100000c2  movs r1, #1                        1  r1=00000001
+         3  100000c4  str r1, [r0, #0]                   2  NVIC_ISER=00000001
+         5  100000c6  mov.w r0, #536870912               1  r0=20000000
+         6  100000ca  movs r5, #0                        1  apsr=Z
+         7  100000cc  adds r5, #1                        1  r5=00000001 apsr=-
+         8  100000ce  ldrex r1, [r0]                     2  r1=00000000
+        10  100000d2  adds r1, #1                        1  r1=00000001
+        11  --------  irq 0 (script)
+        11  --------  IRQ0: entry, frame at 0x20007fe0 (msp)
+        23  100000de  mov.w r1, #536870912               1  r1=20000000
+        24  100000e2  ldr r2, [r1, #0]                   2  
+        26  100000e4  adds r2, #10                       1  r2=0000000a
+        27  100000e6  str r2, [r1, #0]                   2  [0x20000000]=0000000a
+        29  100000e8  bx lr                              2  
+        41  --------  IRQ0: return to Thread mode (msp)
+        41  100000d4  strex r2, r1, [r0]                 2  r2=00000001
+        43  100000d8  cmp r2, #0                         1  apsr=C
+        44  100000da  bne.n 0x100000cc                   2  
+        46  100000cc  adds r5, #1                        1  r5=00000002 apsr=-
+        47  100000ce  ldrex r1, [r0]                     2  r1=0000000a
+        49  100000d2  adds r1, #1                        1  r1=0000000b
+        50  100000d4  strex r2, r1, [r0]                 2  r2=00000000 [0x20000000]=0000000b
+        52  100000d8  cmp r2, #0                         1  apsr=ZC
+        53  100000da  bne.n 0x100000cc                   1  
+        54  --------  bkpt 0x00: the run stops
+stop      break at 0x100000dc
+time      54 cycles (54.000 us), 54 executed, 0 asleep (0.000 us)
+stack     core 0: 32 bytes (lowest MSP 0x20007fe0)
+exception core 0: 1 taken, 0 tail-chained, nested 1 deep
+expect    6 met
+--- exit 0

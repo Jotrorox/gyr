@@ -1,0 +1,11 @@
+# test/exec/full/notimer (docs/exec.md §14.4): the full executor under
+# opt = "debug" in a program that never waits for time.
+[project]
+name = "notimer"
+
+[target]
+device = "rp2040"
+opt = "debug"
+
+[std]
+exec = "full"

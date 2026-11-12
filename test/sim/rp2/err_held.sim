@@ -1,0 +1,5 @@
+# mote: sim err.hex --std ../../../std --target rp2040
+# UART0 is held in reset (RESETS_RESET bit 22, as the bootrom leaves it):
+# the load is a simulator error, not a silent 0 (docs/sim_rp2.md §3).
+at 0us: mem 0x20000100 0
+expect stop error

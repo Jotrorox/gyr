@@ -9,22 +9,39 @@
  * vectors and #[claim] pins over the whole program. */
 
 #include "manifest.h"
+#include "cores.h"
+#include "uf2.h"
+#include "fmt.h"
 #include "comptime.h"
+#include "deps.h"
 #include "types_impl.h"
 
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define MAX_REG_FIELDS 64
 
 /* ---- register declarations ---------------------------------------------- */
 
-static const char *const access_names[] = {"rw", "ro", "wo", "w1c", "w1t"};
+
+/* A UART's type (docs/fmt.md §4): a struct whose first generic parameter
+ * is a value named `baud` (hal.uart's SoftTx<baud>, a serial port's
+ * Usart<baud>), given here as a value. */
+static int uart_type(const struct type *t)
+{
+	const struct node *s = t && t->kind == TY_STRUCT && t->decl ? t->decl->node : NULL;
+	const struct node *g = s && s->kind == N_STRUCT ? s->a : NULL;
+	return g && g->n && g->list[0]->name && !strcmp(g->list[0]->name, "baud") && t->n &&
+	       t->list[0]->kind == TY_VALUE;
+}
+
+static const char *const access_names[] = {"rw", "ro", "wo", "w1c", "w1t", "w1s"};
 
 const char *reg_access_name(int access)
 {
-	return access >= 0 && access <= RA_W1T ? access_names[access] : "?";
+	return access >= 0 && access <= RA_W1S ? access_names[access] : "?";
 }
 
 /* The access kind an identifier names; reports and returns RA_RW if it
@@ -32,11 +49,11 @@ const char *reg_access_name(int access)
 static int access_kind(struct node *x)
 {
 	if (x && x->kind == N_IDENT)
-		for (int k = 0; k <= RA_W1T; k++)
+		for (int k = 0; k <= RA_W1S; k++)
 			if (!strcmp(x->name, access_names[k]))
 				return k;
 	if (x && x->kind == N_IDENT)
-		error_at(x->sp, "unknown access kind '%s'; expected rw, ro, wo, w1c or w1t", x->name);
+		error_at(x->sp, "unknown access kind '%s'; expected rw, ro, wo, w1c, w1t or w1s", x->name);
 	return RA_RW;
 }
 
@@ -100,6 +117,21 @@ struct type *reg_declare(struct tc *c, struct decl *d)
 				break;
 			}
 		f->access = (uint8_t)k;
+	}
+	/* #[reset(V)]: its value at reset (0 without one, docs/manifest.md §15). */
+	for (uint32_t i = 0; x->attrs && i < x->attrs->n; i++) {
+		struct node *a = x->attrs->list[i];
+		int64_t v;
+		if (a->op != ATTR_RESET + 1 || a->n != 1)
+			continue;
+		if (a->list[0]->kind != N_INT || const_int(c, a->list[0], &v, NULL) != 0)
+			error_at(a->list[0]->sp, "the reset value of register '%s' is an integer "
+				 "literal", d->name);
+		else if (v < 0 || (ri->size && ri->size < 8 && (uint64_t)v >> (8 * ri->size)))
+			error_at(a->list[0]->sp, "register '%s' is %u byte%s wide; its reset value "
+				 "%" PRId64 " does not fit", d->name, ri->size, ri->size == 1 ? "" : "s", v);
+		else
+			ri->reset = (uint64_t)v;
 	}
 	d->reg = ri;
 	d->ty = t;
@@ -615,7 +647,9 @@ static void read_vectors(struct program *p, struct manifest *m, struct decl *dev
 	m->vectors = arena_alloc(&p->a, (m->nvectors ? m->nvectors : 1) * sizeof *m->vectors);
 	for (uint32_t i = 0; i < m->nvectors; i++) {
 		m->vectors[i] = text(p, &d->val->u.agg.e[i]);
-		for (uint32_t j = 0; j < i; j++)
+		if (!*m->vectors[i] && i == 0)
+			error_at(d->sp, "VECTORS[0] is the reset; it cannot be a reserved entry (\"\")");
+		for (uint32_t j = 0; j < i && *m->vectors[i]; j++)
 			if (m->vectors[j] == m->vectors[i]) {
 				error_at(d->sp, "VECTORS lists '%s' twice (vectors %u and %u)",
 					 m->vectors[i], j, i);
@@ -793,13 +827,290 @@ static void read_enables(struct program *p, struct manifest *m)
 		q->reg = r->name;
 		q->field = ri->f[k].name;
 		q->addr = r->addr;
-		q->mask = (uint16_t)(((1u << ri->f[k].width) - 1) << ri->f[k].lsb);
+		q->mask = (uint32_t)(((UINT64_C(1) << ri->f[k].width) - 1) << ri->f[k].lsb);
 	}
 	for (uint32_t v = 1; v < m->nvectors; v++)
-		if (!named[v])
+		if (!named[v] && *m->vectors[v])
 			error_at(d->sp, "ENABLES does not say which field enables vector %u, %s", v,
 				 m->vectors[v]);
 	m->enables_complete = diag_error_count() == before;
+}
+
+/* ---- the registers found by what they do (docs/manifest.md §14) ------------ */
+
+uint32_t manifest_field(const struct mf_reg *r, const char *name, int *lsb)
+{
+	const struct reg_info *ri = r && r->decl ? r->decl->reg : NULL;
+	for (uint32_t j = 0; ri && j < ri->n; j++)
+		if (!strcmp(ri->f[j].name, name)) {
+			if (lsb)
+				*lsb = ri->f[j].lsb;
+			return (uint32_t)(((UINT64_C(1) << ri->f[j].width) - 1) << ri->f[j].lsb);
+		}
+	return 0;
+}
+
+const struct mf_enable *manifest_flag(const struct manifest *m, uint32_t v)
+{
+	for (uint32_t i = 0; i < m->nflags; i++)
+		if (m->flags[i].vector == v)
+			return &m->flags[i];
+	return NULL;
+}
+
+const struct mf_enable *manifest_enable(const struct manifest *m, uint32_t v)
+{
+	for (uint32_t i = 0; i < m->nenables; i++)
+		if (m->enables[i].vector == v)
+			return &m->enables[i];
+	return NULL;
+}
+
+/* The register a table names in field `fname` of value v: one of the
+ * device's own, with every field of `need` (space separated). NULL, after
+ * an error, when it is not. An empty name is no register. */
+static const struct mf_reg *named_reg(struct program *p, struct manifest *m, struct decl *d,
+				      const struct cval *v, struct type *t, const char *fname,
+				      const char *need)
+{
+	const struct cval *f = sfield(v, t, fname, NULL);
+	if (!f)
+		return NULL;
+	const char *rn = text(p, f);
+	if (!*rn)
+		return NULL;
+	const struct mf_reg *r = manifest_reg(m, rn);
+	if (!r || !r->decl || r->decl->mod != m->mod || !r->decl->reg) {
+		error_at(d->sp, "%s.%s: '%s' is no register of %s", d->name, fname, rn, m->name);
+		return NULL;
+	}
+	char buf[80];
+	snprintf(buf, sizeof buf, "%s", need);
+	for (char *w = strtok(buf, " "); w; w = strtok(NULL, " "))
+		if (!manifest_field(r, w, NULL)) {
+			error_at(d->sp, "%s.%s: register %s has no field '%s'", d->name, fname, rn, w);
+			return NULL;
+		}
+	return r;
+}
+
+static void read_system(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "SYSTEM");
+	if (d && !schema(d->ty, "System")) {
+		error_at(d->sp, "SYSTEM is the device's system registers, a System");
+		d = NULL;
+	}
+	if (d) {
+		struct type *t = d->ty;
+		m->sys.reset_flags = named_reg(p, m, d, d->val, t, "reset_flags", "porf wdrf");
+		m->sys.watchdog = named_reg(p, m, d, d->val, t, "watchdog", "wdp wde wdce wdie wdif");
+		m->sys.sleep = named_reg(p, m, d, d->val, t, "sleep", "se sm");
+		m->sys.pull_ups = named_reg(p, m, d, d->val, t, "pull_ups", "pud");
+		m->sys.int_sense = named_reg(p, m, d, d->val, t, "int_sense", "isc0");
+	}
+	if ((d = item(m->mod, p, "TIMER0")) != NULL) {
+		if (!schema(d->ty, "Timer8")) {
+			error_at(d->sp, "TIMER0 is the device's Timer/Counter0, a Timer8");
+		} else {
+			struct type *t = d->ty;
+			struct mf_timer8 *q = &m->timer0;
+			q->control_a = named_reg(p, m, d, d->val, t, "control_a", "");
+			q->control_b = named_reg(p, m, d, d->val, t, "control_b", "cs0");
+			q->count = named_reg(p, m, d, d->val, t, "count", "");
+			q->compare_a = named_reg(p, m, d, d->val, t, "compare_a", "");
+			q->compare_b = named_reg(p, m, d, d->val, t, "compare_b", "");
+			q->prescaler = named_reg(p, m, d, d->val, t, "prescaler", "tsm");
+			static const char *const vf[3] = {"overflow", "match_a", "match_b"};
+			int *vv[3] = {&q->overflow, &q->match_a, &q->match_b};
+			for (int k = 0; k < 3; k++) {
+				const char *vn = text(p, sfield(d->val, t, vf[k], NULL));
+				*vv[k] = manifest_vector(m, vn);
+				if (*vv[k] <= 0)
+					error_at(d->sp, "TIMER0.%s names '%s', which is no vector but the reset",
+						 vf[k], vn);
+			}
+			if (!q->control_a || !q->control_b || !q->count || !q->compare_a || !q->compare_b)
+				memset(q, 0, sizeof *q);
+		}
+	}
+	if ((d = item(m->mod, p, "TIMER1")) != NULL && schema(d->ty, "Timer8Fast")) {
+		/* the ATtiny85's Timer/Counter1: 8 bits, its own prescaler; its
+		 * one control register both control_a and control_b */
+		struct type *t = d->ty;
+		struct mf_timer16 *q = &m->timer1;
+		q->control_a = q->control_b = named_reg(p, m, d, d->val, t, "control", "cs1");
+		q->count = named_reg(p, m, d, d->val, t, "count", "");
+		q->compare_a = named_reg(p, m, d, d->val, t, "compare_a", "");
+		q->compare_b = named_reg(p, m, d, d->val, t, "compare_b", "");
+		q->top = named_reg(p, m, d, d->val, t, "top", "");
+		q->small = 1;
+		static const char *const vf[3] = {"overflow", "match_a", "match_b"};
+		int *vv[3] = {&q->overflow, &q->match_a, &q->match_b};
+		for (int k = 0; k < 3; k++) {
+			const char *vn = text(p, sfield(d->val, t, vf[k], NULL));
+			*vv[k] = manifest_vector(m, vn);
+			if (*vv[k] <= 0)
+				error_at(d->sp, "TIMER1.%s names '%s', which is no vector but the reset",
+					 vf[k], vn);
+		}
+		if (q->count && q->count->size != 1)
+			error_at(d->sp, "TIMER1.count names '%s', which is not an 8-bit register",
+				 q->count->name);
+		if (!q->control_b || !q->count || !q->compare_a || !q->compare_b || !q->top ||
+		    q->count->size != 1)
+			memset(q, 0, sizeof *q);
+	} else if (d) {
+		if (!schema(d->ty, "Timer16")) {
+			error_at(d->sp, "TIMER1 is the device's Timer/Counter1, a Timer16 (or the "
+				 "ATtiny85's 8-bit one, a Timer8Fast)");
+		} else {
+			struct type *t = d->ty;
+			struct mf_timer16 *q = &m->timer1;
+			q->control_a = named_reg(p, m, d, d->val, t, "control_a", "wgm1");
+			q->control_b = named_reg(p, m, d, d->val, t, "control_b", "cs1");
+			q->count = named_reg(p, m, d, d->val, t, "count", "");
+			q->compare_a = named_reg(p, m, d, d->val, t, "compare_a", "");
+			q->compare_b = named_reg(p, m, d, d->val, t, "compare_b", "");
+			static const char *const vf[3] = {"overflow", "match_a", "match_b"};
+			int *vv[3] = {&q->overflow, &q->match_a, &q->match_b};
+			for (int k = 0; k < 3; k++) {
+				const char *vn = text(p, sfield(d->val, t, vf[k], NULL));
+				*vv[k] = manifest_vector(m, vn);
+				if (*vv[k] <= 0)
+					error_at(d->sp, "TIMER1.%s names '%s', which is no vector but the reset",
+						 vf[k], vn);
+			}
+			if (q->count && q->count->size != 2)
+				error_at(d->sp, "TIMER1.count names '%s', which is not a 16-bit register",
+					 q->count->name);
+			if (!q->control_a || !q->control_b || !q->count || !q->compare_a || !q->compare_b ||
+			    q->count->size != 2)
+				memset(q, 0, sizeof *q);
+		}
+	}
+	if ((d = item(m->mod, p, "PIN_CHANGES")) != NULL) {
+		if (!d->ty || d->ty->kind != TY_ARRAY || !schema(d->ty->a, "PinChange") ||
+		    d->val->kind != CV_ARRAY) {
+			error_at(d->sp, "PIN_CHANGES is the mask register of each pin change "
+				 "interrupt, [PinChange; N]");
+		} else {
+			uint32_t n = d->val->u.agg.n;
+			m->pcints = arena_alloc(&p->a, (n ? n : 1) * sizeof *m->pcints);
+			for (uint32_t i = 0; i < n; i++) {
+				const struct cval *e = &d->val->u.agg.e[i];
+				const char *vec = text(p, sfield(e, d->ty->a, "vector", NULL));
+				const struct mf_irq *q = manifest_irq(m, vec);
+				const struct mf_reg *r = named_reg(p, m, d, e, d->ty->a, "mask", "");
+				if (!q) {
+					error_at(d->sp, "PIN_CHANGES names '%s', which is no pin interrupt of "
+						 "INTERRUPTS", vec);
+					continue;
+				}
+				if (r)
+					m->pcints[m->npcints++] = (struct mf_pcint){
+						(uint32_t)manifest_vector(m, vec), r};
+			}
+		}
+	}
+	if ((d = item(m->mod, p, "USARTS")) != NULL) {
+		if (!d->ty || d->ty->kind != TY_ARRAY || !schema(d->ty->a, "Usart") ||
+		    d->val->kind != CV_ARRAY) {
+			error_at(d->sp, "USARTS is the device's serial ports, [Usart; N]");
+		} else {
+			uint32_t n = d->val->u.agg.n;
+			m->usarts = arena_alloc(&p->a, (n ? n : 1) * sizeof *m->usarts);
+			for (uint32_t i = 0; i < n; i++) {
+				const struct cval *e = &d->val->u.agg.e[i];
+				struct type *t = d->ty->a, *pt = NULL;
+				struct mf_usart u;
+				u.control_a = named_reg(p, m, d, e, t, "control_a", "");
+				u.control_b = named_reg(p, m, d, e, t, "control_b", "");
+				u.control_c = named_reg(p, m, d, e, t, "control_c", "");
+				u.baud = named_reg(p, m, d, e, t, "baud", "");
+				u.data = named_reg(p, m, d, e, t, "data", "");
+				const struct cval *pin = sfield(e, t, "tx", &pt);
+				int k = pin_index(m, (uint8_t)ifield(pin, pt, "port"), (uint8_t)ifield(pin, pt, "bit"));
+				if (k < 0) {
+					error_at(d->sp, "USARTS: its tx is no pin of %s", m->name);
+					continue;
+				}
+				u.tx = (uint32_t)k;
+				if (u.control_a && u.control_b && u.control_c && u.baud && u.data)
+					m->usarts[m->nusarts++] = u;
+			}
+		}
+	}
+	if ((d = item(m->mod, p, "USI")) != NULL) {
+		if (!schema(d->ty, "Usi")) {
+			error_at(d->sp, "USI is the device's universal serial interface, a Usi");
+		} else {
+			struct type *t = d->ty, *pt = NULL;
+			struct mf_usi u;
+			u.data = named_reg(p, m, d, d->val, t, "data", "");
+			u.buffer = named_reg(p, m, d, d->val, t, "buffer", "");
+			u.status = named_reg(p, m, d, d->val, t, "status",
+					     "usicnt usidc usipf usioif usisif");
+			u.control = named_reg(p, m, d, d->val, t, "control",
+					      "usitc usiclk usics usiwm usioie usisie");
+			static const char *const pf[2] = {"sda", "scl"};
+			int k[2];
+			for (int j = 0; j < 2; j++) {
+				const struct cval *pin = sfield(d->val, t, pf[j], &pt);
+				k[j] = pin_index(m, (uint8_t)ifield(pin, pt, "port"),
+						 (uint8_t)ifield(pin, pt, "bit"));
+				if (k[j] < 0)
+					error_at(d->sp, "USI: its %s is no pin of %s", pf[j], m->name);
+			}
+			if (u.data && u.buffer && u.status && u.control && k[0] >= 0 && k[1] >= 0) {
+				u.sda = (uint32_t)k[0];
+				u.scl = (uint32_t)k[1];
+				m->usi = u;
+			}
+		}
+	}
+	if ((d = item(m->mod, p, "FLAGS")) != NULL) {
+		if (!d->ty || d->ty->kind != TY_ARRAY || !schema(d->ty->a, "Enable") ||
+		    d->val->kind != CV_ARRAY) {
+			error_at(d->sp, "FLAGS is the field each pending interrupt sets, [Enable; N]");
+			return;
+		}
+		uint32_t n = d->val->u.agg.n;
+		m->flags = arena_alloc(&p->a, (n ? n : 1) * sizeof *m->flags);
+		for (uint32_t i = 0; i < n; i++) {
+			const struct cval *e = &d->val->u.agg.e[i];
+			const char *vec = text(p, sfield(e, d->ty->a, "vector", NULL));
+			const char *fn = text(p, sfield(e, d->ty->a, "field", NULL));
+			int v = manifest_vector(m, vec);
+			const struct mf_reg *r = named_reg(p, m, d, e, d->ty->a, "reg", "");
+			uint32_t mask = r ? manifest_field(r, fn, NULL) : 0;
+			if (v <= 0)
+				error_at(d->sp, "FLAGS names '%s', which is no vector but the reset", vec);
+			else if (r && !mask)
+				error_at(d->sp, "FLAGS: register %s has no field '%s' (for vector %s)",
+					 r->name, fn, vec);
+			else if (r)
+				m->flags[m->nflags++] = (struct mf_enable){(uint32_t)v, r->name,
+					intern_cstr(&p->names, fn), r->addr, mask};
+		}
+	}
+}
+
+static int bus_part(const struct manifest *m);
+static const char *memory_at(const struct manifest *m, uint64_t addr, uint64_t n);
+
+/* The end of the I/O memory: on an AVR part, whose SRAM follows its I/O
+ * space, the start of SRAM (registers past io.end take lds/sts); on a part
+ * whose SRAM lies below it (a Cortex-M), io.end. */
+static uint64_t io_limit(const struct manifest *m)
+{
+	return !bus_part(m) && m->sram.start >= m->io_end ? m->sram.start : m->io_end;
+}
+
+/* Hex digits an address of the part is printed with: 4 below 64 KiB. */
+static int addr_digits(const struct manifest *m)
+{
+	return io_limit(m) > 0x10000 ? 8 : 4;
 }
 
 /* Every register the program declares, in any module: the device's own
@@ -825,16 +1136,24 @@ static void read_regs(struct program *p, struct manifest *m)
 				continue;
 			uint64_t addr = ival(d->val);
 			uint8_t size = d->reg->size ? d->reg->size : 1;
-			if (addr < m->io_base || addr + size > m->sram.start) {
-				error_at(x->a->sp, "register '%s' at 0x%04" PRIX64 " is outside the I/O "
-					 "memory of %s, 0x%04X..0x%04X", d->name, addr, m->name,
-					 m->io_base, m->sram.start ? m->sram.start - 1 : 0);
+			uint64_t limit = io_limit(m);
+			if (addr < m->io_base || addr + size > limit) {
+				error_at(x->a->sp, "register '%s' at 0x%0*" PRIX64 " is outside the I/O "
+					 "memory of %s, 0x%0*X..0x%0*" PRIX64, d->name, addr_digits(m), addr,
+					 m->name, addr_digits(m), m->io_base, addr_digits(m),
+					 limit ? limit - 1 : 0);
+				continue;
+			}
+			const char *mem = bus_part(m) ? memory_at(m, addr, size) : NULL;
+			if (mem) {
+				error_at(x->a->sp, "register '%s' at 0x%08" PRIX64 " lies in the memory "
+					 "'%s' of %s, not in its I/O space", d->name, addr, mem, m->name);
 				continue;
 			}
 			struct mf_reg *r = &m->regs[m->nregs++];
 			r->name = d->name;
 			r->decl = d;
-			r->addr = (uint16_t)addr;
+			r->addr = (uint32_t)addr;
 			r->size = size;
 			r->inout = addr + size <= m->io_end;
 			r->bit = size == 1 && addr + 1 <= m->io_bit_end;
@@ -845,11 +1164,754 @@ static void read_regs(struct program *p, struct manifest *m)
 	for (uint32_t i = 1; i < m->nregs; i++) {
 		struct mf_reg *a = &m->regs[i - 1], *b = &m->regs[i];
 		if (a->addr + a->size > b->addr) {
-			error_at(b->decl->sp, "register '%s' at 0x%04X overlaps '%s' at 0x%04X", b->name,
-				 b->addr, a->name, a->addr);
+			error_at(b->decl->sp, "register '%s' at 0x%0*X overlaps '%s' at 0x%0*X", b->name,
+				 addr_digits(m), b->addr, a->name, addr_digits(m), a->addr);
 			note_at(a->decl->sp, "'%s' is declared here", a->name);
 		}
 	}
+}
+
+/* ---- a part on a bus: CORTEX, MEMORY, BLOCKS, ATOMIC, ALIASES (§16) -------- */
+
+/* Is the part a Cortex-M, whose registers sit on a 32-bit bus beside its
+ * memories (not in an AVR's data space)? */
+static int bus_part(const struct manifest *m)
+{
+	return m->arch && !strncmp(m->arch, "Arm", 3);
+}
+
+/* A Str-array or slice constant's elements: its cval, or NULL. */
+static const struct cval *array_of(const struct cval *v)
+{
+	return v && v->kind == CV_ARRAY ? v : NULL;
+}
+
+/* The memory region of MEMORY (or DEVICE's flash and SRAM) holding
+ * [addr, addr + n), or NULL. */
+static const char *memory_at(const struct manifest *m, uint64_t addr, uint64_t n)
+{
+	for (uint32_t i = 0; i < m->nregions; i++)
+		if (addr < (uint64_t)m->regions[i].start + m->regions[i].size &&
+		    addr + n > m->regions[i].start)
+			return m->regions[i].name;
+	if (m->sram.size && addr < (uint64_t)m->sram.start + m->sram.size && addr + n > m->sram.start)
+		return "sram";
+	if (m->flash.size && addr < (uint64_t)m->flash.start + m->flash.size &&
+	    addr + n > m->flash.start)
+		return "flash";
+	return NULL;
+}
+
+static void read_memory(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "MEMORY");
+	if (!d)
+		return;
+	if (!d->ty || d->ty->kind != TY_ARRAY || !schema(d->ty->a, "Region") || !array_of(d->val)) {
+		error_at(d->sp, "MEMORY is the memory map, [Region; N]");
+		return;
+	}
+	uint32_t n = d->val->u.agg.n;
+	struct type *t = d->ty->a;
+	m->regions = arena_alloc(&p->a, (n ? n : 1) * sizeof *m->regions);
+	for (uint32_t i = 0; i < n; i++) {
+		const struct cval *e = &d->val->u.agg.e[i];
+		struct mf_region g = {0};
+		g.name = text(p, sfield(e, t, "name", NULL));
+		g.start = (uint32_t)ifield(e, t, "start");
+		g.size = (uint32_t)ifield(e, t, "size");
+		g.cost = (uint8_t)ifield(e, t, "cost");
+		g.wait = (uint8_t)ifield(e, t, "wait");
+		g.miss = (uint16_t)ifield(e, t, "miss");
+		g.line = (uint16_t)ifield(e, t, "line");
+		const char *acc = text(p, sfield(e, t, "access", NULL));
+		if (strcmp(acc, "r") && strcmp(acc, "rw") && strcmp(acc, "rx") && strcmp(acc, "rwx")) {
+			error_at(d->sp, "MEMORY: region '%s' has access '%s'; it is r, rw, rx or rwx",
+				 g.name, acc);
+			continue;
+		}
+		g.write = strchr(acc, 'w') != NULL;
+		g.exec = strchr(acc, 'x') != NULL;
+		if (!g.size || (uint64_t)g.start + g.size > UINT64_C(0x100000000) ||
+		    (g.miss && (!g.line || (g.line & (g.line - 1)))) || !g.cost) {
+			error_at(d->sp, "MEMORY: region '%s' needs a size within the 32-bit address space, "
+				 "a cost of at least 1, and with a miss cost a line that is a power of two",
+				 g.name);
+			continue;
+		}
+		const char *o = NULL;
+		for (uint32_t k = 0; k < m->nregions && !o; k++)
+			if (g.start < (uint64_t)m->regions[k].start + m->regions[k].size &&
+			    (uint64_t)g.start + g.size > m->regions[k].start)
+				o = m->regions[k].name;
+		if (o) {
+			error_at(d->sp, "MEMORY: region '%s' at 0x%08X overlaps '%s'", g.name, g.start, o);
+			continue;
+		}
+		m->regions[m->nregions++] = g;
+	}
+	/* DEVICE's flash and SRAM are regions of the map */
+	const struct mf_mem *mem[2] = {&m->flash, &m->sram};
+	for (int k = 0; k < 2; k++) {
+		int in = 0;
+		for (uint32_t i = 0; i < m->nregions; i++)
+			in |= mem[k]->start >= m->regions[i].start &&
+			      (uint64_t)mem[k]->start + mem[k]->size <=
+			      (uint64_t)m->regions[i].start + m->regions[i].size;
+		if (mem[k]->size && !in)
+			error_at(d->sp, "MEMORY has no region holding DEVICE.%s, 0x%08X, %u bytes",
+				 k ? "sram" : "flash", mem[k]->start, mem[k]->size);
+	}
+}
+
+static void read_cortex(struct program *p, struct manifest *m, struct decl *dev)
+{
+	struct decl *d = item(m->mod, p, "CORTEX");
+	if (!d) {
+		if (bus_part(m))
+			error_at(dev->sp, "%s is an %s part, which declares CORTEX: Cortex, its core's "
+				 "facts (docs/manifest.md §16)", m->name, m->arch);
+		return;
+	}
+	if (!schema(d->ty, "Cortex")) {
+		error_at(d->sp, "CORTEX is the device's Cortex-M core, a Cortex");
+		return;
+	}
+	if (!bus_part(m)) {
+		error_at(d->sp, "%s declares CORTEX, and its arch is %s, no Cortex-M", m->name, m->arch);
+		return;
+	}
+	struct mf_cortex *c = &m->cortex;
+	struct type *t = d->ty, *st = NULL;
+	c->prio_bits = (uint8_t)ifield(d->val, t, "prio_bits");
+	c->irqs = (uint8_t)ifield(d->val, t, "irqs");
+	c->vectors = (uint32_t)ifield(d->val, t, "vectors");
+	c->systick_ref_hz = ifield(d->val, t, "systick_ref");
+	c->cpuid = (uint32_t)ifield(d->val, t, "cpuid");
+	c->launch = text(p, sfield(d->val, t, "launch", NULL));
+	const struct cval *sv = array_of(sfield(d->val, t, "stacks", &st));
+	for (uint32_t i = 0; sv && i < sv->u.agg.n; i++) {
+		if (c->nstacks == MF_MAX_STACKS) {
+			error_at(d->sp, "CORTEX.stacks lists more than MF_MAX_STACKS = %d cores",
+				 MF_MAX_STACKS);
+			break;
+		}
+		c->stacks[c->nstacks++] = (uint32_t)ival(&sv->u.agg.e[i]);
+	}
+	int before = diag_error_count();
+	if (c->prio_bits < 1 || c->prio_bits > 8)
+		error_at(d->sp, "CORTEX.prio_bits is 1 to 8, not %u", c->prio_bits);
+	if (c->irqs > 32 && !strcmp(m->arch, "ArmV6m"))
+		error_at(d->sp, "CORTEX.irqs is %u; ARMv6-M has at most 32 external interrupts", c->irqs);
+	/* VECTORS: the exceptions by number less one, IRQ n at 15 + n */
+	static const struct { uint32_t at; const char *what; } sys[] = {
+		{1, "the NMI"}, {2, "the HardFault"}, {10, "SVCall"}, {13, "PendSV"}, {14, "SysTick"},
+	};
+	if (m->nvectors != 15u + c->irqs) {
+		error_at(d->sp, "VECTORS has %u entries; a Cortex-M part with %u external interrupts "
+			 "lists exceptions 1..%u, %u entries", m->nvectors, c->irqs, 15u + c->irqs,
+			 15u + c->irqs);
+	} else {
+		for (size_t k = 0; k < sizeof sys / sizeof sys[0]; k++)
+			if (!*m->vectors[sys[k].at])
+				error_at(d->sp, "VECTORS[%u] is exception %u, %s; it needs a name",
+					 sys[k].at, sys[k].at + 1, sys[k].what);
+		/* ARMv8-M Main adds MemManage, BusFault, UsageFault, SecureFault
+		 * (exceptions 4..7) and DebugMonitor (12) */
+		int v8 = !strcmp(m->arch, "ArmV8mMain");
+		for (uint32_t k = 3; k < 13; k++)
+			if (k != 10 && k != 13 && *m->vectors[k] && !(v8 && (k <= 6 || k == 11)))
+				error_at(d->sp, "VECTORS[%u] is exception %u, which %s reserves; write "
+					 "\"\" there, not '%s'", k, k + 1, v8 ? "ARMv8-M" : "ARMv6-M",
+					 m->vectors[k]);
+	}
+	if (c->vectors & 0xFF)
+		error_at(d->sp, "CORTEX.vectors 0x%08X is not 256-byte aligned, as VTOR needs",
+			 c->vectors);
+	int vx = 0;
+	for (uint32_t i = 0; i < m->nregions; i++)
+		if (m->regions[i].exec && c->vectors >= m->regions[i].start &&
+		    (uint64_t)c->vectors + 4u * (m->nvectors + 1u) <=
+		    (uint64_t)m->regions[i].start + m->regions[i].size)
+			vx = 1;
+	if (!vx)
+		error_at(d->sp, "CORTEX.vectors 0x%08X: the vector table is in no executable region of "
+			 "MEMORY", c->vectors);
+	for (uint32_t k = 0; k < c->nstacks; k++) {
+		int ok = 0;
+		for (uint32_t i = 0; i < m->nregions; i++)
+			if (m->regions[i].write && c->stacks[k] > m->regions[i].start &&
+			    c->stacks[k] <= (uint64_t)m->regions[i].start + m->regions[i].size)
+				ok = 1;
+		if (!ok || (c->stacks[k] & 7))
+			error_at(d->sp, "CORTEX.stacks[%u] 0x%08X is no 8-byte aligned stack top in a RAM "
+				 "region of MEMORY", k, c->stacks[k]);
+	}
+	if (*c->launch && strcmp(c->launch, "sio-fifo"))
+		error_at(d->sp, "CORTEX.launch is \"sio-fifo\" or \"\", not \"%s\"", c->launch);
+	c->present = diag_error_count() == before;
+}
+
+/* EXECUTORS (§21): the software interrupts of the priority executors,
+ * high first, then mid: a vector the program can pend (PendSV, or an
+ * external interrupt), at a priority below the device interrupts' 0 that
+ * the NVIC implements, high above mid. */
+/* SHARED: [Str; N] (docs/cores.md §3): the MEMORY regions every core of
+ * the part reaches, where a `shared` static may live; each a writable
+ * region of MEMORY. */
+static void read_shared(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "SHARED");
+	if (!d)
+		return;
+	if (!d->ty || d->ty->kind != TY_ARRAY || !array_of(d->val)) {
+		error_at(d->sp, "SHARED is the memory every core reaches, [Str; N] of MEMORY's names");
+		return;
+	}
+	for (uint32_t i = 0; i < d->val->u.agg.n; i++) {
+		const char *name = text(p, &d->val->u.agg.e[i]);
+		uint32_t k = 0;
+		while (k < m->nregions && strcmp(m->regions[k].name, name))
+			k++;
+		if (k == m->nregions || !m->regions[k].write)
+			error_at(d->sp, "SHARED names '%s', which is no writable region of MEMORY", name);
+		else
+			m->regions[k].shared = 1;
+	}
+}
+
+static void read_executors(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "EXECUTORS");
+	if (!d)
+		return;
+	if (!d->ty || d->ty->kind != TY_ARRAY || !schema(d->ty->a, "Executor") || !array_of(d->val)) {
+		error_at(d->sp, "EXECUTORS is the priority executors' software interrupts, [Executor; N]");
+		return;
+	}
+	if (!m->cortex.present) {
+		error_at(d->sp, "EXECUTORS needs CORTEX: a priority executor runs in a software "
+			 "interrupt of the NVIC");
+		return;
+	}
+	static const char *const want[MF_MAX_EXECUTORS] = {"high", "mid"};
+	uint32_t n = d->val->u.agg.n;
+	struct type *t = d->ty->a;
+	int before = diag_error_count();
+	if (n > MF_MAX_EXECUTORS)
+		error_at(d->sp, "EXECUTORS lists %u executors; there are at most MF_MAX_EXECUTORS = %d "
+			 "(high and mid: with thread mode's, three levels)", n, MF_MAX_EXECUTORS);
+	for (uint32_t i = 0; i < n && i < MF_MAX_EXECUTORS; i++) {
+		const struct cval *e = &d->val->u.agg.e[i];
+		struct mf_executor x = {0};
+		x.level = text(p, sfield(e, t, "level", NULL));
+		const char *vec = text(p, sfield(e, t, "vector", NULL));
+		uint64_t pr = ifield(e, t, "priority");
+		int v = *vec ? manifest_vector(m, vec) : -1;
+		uint32_t low = (1u << (8 - m->cortex.prio_bits)) - 1;
+		if (strcmp(x.level, want[i]))
+			error_at(d->sp, "EXECUTORS[%u] is the %s executor's, not '%s': high first, then mid",
+				 i, want[i], x.level);
+		else if (v != 13 && v < 15)
+			error_at(d->sp, "EXECUTORS: the %s executor's vector '%s' is no vector the program "
+				 "can pend: PendSV or an external interrupt of VECTORS", x.level, vec);
+		else if (!pr || pr > 255 || (pr & low))
+			error_at(d->sp, "EXECUTORS: the %s executor's priority 0x%02X is not one the NVIC's "
+				 "%u priority bits give, below the device interrupts' 0", x.level,
+				 (unsigned)pr, m->cortex.prio_bits);
+		else if (i && pr <= m->executors[0].priority)
+			error_at(d->sp, "EXECUTORS: the mid executor's priority 0x%02X is not below the high "
+				 "one's 0x%02X", (unsigned)pr, m->executors[0].priority);
+		else if (i && (uint32_t)v == m->executors[0].vector)
+			error_at(d->sp, "EXECUTORS: the two executors share the vector '%s'", vec);
+		x.vector = v < 0 ? 0 : (uint32_t)v;
+		x.priority = (uint8_t)pr;
+		m->executors[i] = x;
+	}
+	m->nexecutors = diag_error_count() == before ? (n > MF_MAX_EXECUTORS ? MF_MAX_EXECUTORS : n) : 0;
+}
+
+/* CORE_VECTORS: [CoreVector; N] (§23, docs/cores.md §2): the lines of
+ * which each core has one of its own, core 0's and core 1's (a TIMER
+ * alarm, the RP2040's SIO FIFO interrupts): a library's handler that core
+ * 1's program binds goes to core 1's. Each an external interrupt of
+ * VECTORS, no line twice. */
+static void read_core_vectors(struct program *p, struct manifest *m)
+{
+	struct decl *cn = item(m->mod, p, "CORE_NUMBER");
+	if (cn)
+		m->core_number = (uint32_t)ival(cn->val);
+	struct decl *d = item(m->mod, p, "CORE_VECTORS");
+	if (!d)
+		return;
+	if (!d->ty || d->ty->kind != TY_ARRAY || !schema(d->ty->a, "CoreVector") || !array_of(d->val)) {
+		error_at(d->sp, "CORE_VECTORS is the lines each core takes on its own, [CoreVector; N]");
+		return;
+	}
+	uint32_t n = d->val->u.agg.n;
+	struct type *t = d->ty->a;
+	int before = diag_error_count();
+	if (n > MF_MAX_CORE_VECTORS)
+		error_at(d->sp, "CORE_VECTORS lists %u lines; there are at most MF_MAX_CORE_VECTORS = %d",
+			 n, MF_MAX_CORE_VECTORS);
+	for (uint32_t i = 0; i < n && i < MF_MAX_CORE_VECTORS; i++) {
+		const struct cval *e = &d->val->u.agg.e[i];
+		const char *a = text(p, sfield(e, t, "vector", NULL)), *b = text(p, sfield(e, t, "core1", NULL));
+		int va = *a ? manifest_vector(m, a) : -1, vb = *b ? manifest_vector(m, b) : -1;
+		if (va < 15 || vb < 15)
+			error_at(d->sp, "CORE_VECTORS[%u]: '%s' is no external interrupt of VECTORS",
+				 i, va < 15 ? a : b);
+		for (uint32_t k = 0; k < i && va >= 15 && vb >= 15; k++)
+			if (m->core_vectors[k].vector == (uint32_t)va || m->core_vectors[k].core1 == (uint32_t)vb ||
+			    m->core_vectors[k].core1 == (uint32_t)va || m->core_vectors[k].vector == (uint32_t)vb)
+				error_at(d->sp, "CORE_VECTORS names a line twice ('%s' or '%s')", a, b);
+		m->core_vectors[i].vector = va < 0 ? 0 : (uint32_t)va;
+		m->core_vectors[i].core1 = vb < 0 ? 0 : (uint32_t)vb;
+	}
+	m->ncore_vectors = diag_error_count() == before ? (n > MF_MAX_CORE_VECTORS ? MF_MAX_CORE_VECTORS : n) : 0;
+}
+
+static void read_blocks(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "BLOCKS");
+	if (!d)
+		return;
+	if (!d->ty || d->ty->kind != TY_ARRAY || !schema(d->ty->a, "Block") || !array_of(d->val)) {
+		error_at(d->sp, "BLOCKS is the device's peripheral blocks, [Block; N]");
+		return;
+	}
+	uint32_t n = d->val->u.agg.n;
+	struct type *t = d->ty->a, *pt = NULL;
+	m->blocks = arena_alloc(&p->a, (n ? n : 1) * sizeof *m->blocks);
+	for (uint32_t i = 0; i < n; i++) {
+		const struct cval *e = &d->val->u.agg.e[i];
+		struct mf_block b;
+		memset(&b, 0, sizeof b);
+		b.model = text(p, sfield(e, t, "model", NULL));
+		b.name = text(p, sfield(e, t, "name", NULL));
+		b.base = (uint32_t)ifield(e, t, "base");
+		b.size = (uint32_t)ifield(e, t, "size");
+		b.cost = (uint8_t)ifield(e, t, "cost");
+		b.wait = (uint8_t)ifield(e, t, "wait");
+		const struct cval *pv = array_of(sfield(e, t, "params", &pt));
+		struct type *et = pt && pt->a ? pt->a : NULL;
+		for (uint32_t k = 0; pv && et && k < pv->u.agg.n; k++) {
+			if (b.nparams == MF_MAX_PARAMS) {
+				error_at(d->sp, "BLOCKS: '%s' has more than MF_MAX_PARAMS = %d parameters",
+					 b.name, MF_MAX_PARAMS);
+				break;
+			}
+			b.params[b.nparams].key = text(p, sfield(&pv->u.agg.e[k], et, "key", NULL));
+			b.params[b.nparams++].value = (uint32_t)ifield(&pv->u.agg.e[k], et, "value");
+		}
+		if (!b.size || b.base < m->io_base || (uint64_t)b.base + b.size > m->io_end || !b.cost) {
+			error_at(d->sp, "BLOCKS: '%s' at 0x%08X, %u bytes, cost %u: a block lies in the I/O "
+				 "space 0x%08X..0x%08X and costs at least 1", b.name, b.base, b.size, b.cost,
+				 m->io_base, m->io_end ? m->io_end - 1 : 0);
+			continue;
+		}
+		int clash = 0;
+		for (uint32_t k = 0; k < m->nblocks && !clash; k++)
+			if (b.base < m->blocks[k].base + m->blocks[k].size &&
+			    m->blocks[k].base < b.base + b.size) {
+				error_at(d->sp, "BLOCKS: '%s' overlaps '%s'", b.name, m->blocks[k].name);
+				clash = 1;
+			}
+		if (!clash)
+			m->blocks[m->nblocks++] = b;
+	}
+}
+
+/* The register declared at addr, or NULL (the table is sorted). */
+static struct mf_reg *reg_at(const struct manifest *m, uint64_t addr, uint64_t n)
+{
+	uint32_t lo = 0, hi = m->nregs;
+	while (lo < hi) {
+		uint32_t mid = (lo + hi) / 2;
+		struct mf_reg *r = &m->regs[mid];
+		if ((uint64_t)r->addr + r->size <= addr)
+			lo = mid + 1;
+		else if (r->addr >= addr + n)
+			hi = mid;
+		else
+			return r;
+	}
+	return NULL;
+}
+
+/* ATOMIC and ALIASES: the registers that have set, clear and xor
+ * aliases, and where they are. Read after the registers. */
+/* BOOT2 (§16.6): the second-stage loaders, [target] boot2 picking one by
+ * name (the first by default); its bytes fill the flash from its start to
+ * the vector table, and a CRC it carries must be right. */
+static void read_boot2(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "BOOT2");
+	const char *want = p->cfg.boot2[0] ? p->cfg.boot2 : NULL;
+	if (!d) {
+		if (want)
+			error_plain("[target] boot2 = \"%s\", and the %s has no second-stage loader (no "
+				    "BOOT2 in its manifest)", want, m->name);
+		return;
+	}
+	if (!d->ty || d->ty->kind != TY_ARRAY || !schema(d->ty->a, "Boot2") || !array_of(d->val) ||
+	    !d->val->u.agg.n) {
+		error_at(d->sp, "BOOT2 is the part's second-stage loaders, [Boot2; N], N at least 1");
+		return;
+	}
+	if (!m->cortex.present) {
+		error_at(d->sp, "BOOT2 needs CORTEX: the loader goes before the vector table");
+		return;
+	}
+	struct type *t = d->ty->a;
+	const struct cval *e = NULL;
+	char names[256] = "";
+	for (uint32_t i = 0; i < d->val->u.agg.n; i++) {
+		const char *nm = text(p, sfield(&d->val->u.agg.e[i], t, "name", NULL));
+		if ((!want && !i) || (want && !strcmp(want, nm)))
+			e = &d->val->u.agg.e[i];
+		snprintf(names + strlen(names), sizeof names - strlen(names), "%s\"%s\"", i ? ", " : "",
+			 nm);
+	}
+	if (!e) {
+		error_plain("[target] boot2 = \"%s\" is no second-stage loader of the %s; its BOOT2 has %s",
+			    want, m->name, names);
+		return;
+	}
+	struct mf_boot2 *b = &m->boot2;
+	struct type *it = NULL;
+	const struct cval *img = array_of(sfield(e, t, "image", &it));
+	b->name = text(p, sfield(e, t, "name", NULL));
+	b->code = (uint32_t)ifield(e, t, "code");
+	b->load = (uint32_t)ifield(e, t, "load");
+	b->crc = ifield(e, t, "crc") != 0;
+	b->at = m->flash.start;
+	b->size = img ? img->u.agg.n : 0;
+	uint8_t *bytes = arena_alloc(&p->a, b->size + 1);
+	for (uint32_t i = 0; i < b->size; i++)
+		bytes[i] = (uint8_t)ival(&img->u.agg.e[i]);
+	b->bytes = bytes;
+	uint32_t room = m->cortex.vectors - m->flash.start;
+	if (!b->size || m->cortex.vectors < m->flash.start || b->size > room) {
+		error_at(d->sp, "BOOT2 '%s' is %u bytes; it goes at the start of flash, 0x%08X, and must "
+			 "fit below the vector table at 0x%08X", b->name, b->size, m->flash.start,
+			 m->cortex.vectors);
+		return;
+	}
+	if (b->code > b->size || b->code % 2) {
+		error_at(d->sp, "BOOT2 '%s': code is %u, not an even number of its %u bytes", b->name,
+			 b->code, b->size);
+		return;
+	}
+	int ram = 0;
+	for (uint32_t i = 0; i < m->nregions; i++)
+		ram |= m->regions[i].write && m->regions[i].exec && b->load >= m->regions[i].start &&
+		       (uint64_t)b->load + b->size <= (uint64_t)m->regions[i].start + m->regions[i].size;
+	if (!ram || b->load % 4) {
+		error_at(d->sp, "BOOT2 '%s' is loaded at 0x%08X, which is no word-aligned place in an "
+			 "executable RAM region of MEMORY for its %u bytes", b->name, b->load, b->size);
+		return;
+	}
+	if (b->crc) {
+		uint32_t want_crc = b->size >= 4 ? crc32_mpeg2(bytes, b->size - 4) : 0;
+		uint32_t got = b->size >= 4 ? (uint32_t)bytes[b->size - 4] | (uint32_t)bytes[b->size - 3] << 8 |
+			(uint32_t)bytes[b->size - 2] << 16 | (uint32_t)bytes[b->size - 1] << 24 : 0;
+		if (b->size < 4 || got != want_crc) {
+			error_at(d->sp, "BOOT2 '%s': its last four bytes, 0x%08X, are not the CRC-32 of the "
+				 "others, 0x%08X, which the boot ROM checks", b->name, got, want_crc);
+			return;
+		}
+	}
+	b->present = 1;
+}
+
+/* UF2 (docs/flash.md §9): the part is flashed by copying a UF2 file. */
+static void read_uf2(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "UF2");
+	if (!d)
+		return;
+	if (!schema(d->ty, "Uf2")) {
+		error_at(d->sp, "UF2 is how the part is flashed by copy, a Uf2");
+		return;
+	}
+	struct mf_uf2 *u = &m->uf2;
+	u->family = (uint32_t)ifield(d->val, d->ty, "family");
+	u->board = text(p, sfield(d->val, d->ty, "board", NULL));
+	u->volume = text(p, sfield(d->val, d->ty, "volume", NULL));
+	if (!*u->board || !*u->volume || strchr(u->volume, '/')) {
+		error_at(d->sp, "UF2 needs the drive's Board-ID and its volume name (no '/')");
+		return;
+	}
+	u->present = 1;
+}
+
+/* SWD (§16.7, docs/flash.md §10): the part as a CMSIS-DAP probe reads it
+ * and how its boot ROM's flash functions are called. */
+static void read_swd(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "SWD");
+	if (!d)
+		return;
+	if (!schema(d->ty, "Swd")) {
+		error_at(d->sp, "SWD is how a debug probe reaches the part, a Swd");
+		return;
+	}
+	struct mf_swd *s = &m->swd;
+	struct type *t = d->ty, *st = NULL, *ft = NULL;
+	s->dpidr = (uint32_t)ifield(d->val, t, "dpidr");
+	s->targetid = (uint32_t)ifield(d->val, t, "targetid");
+	s->targetsel = (uint32_t)ifield(d->val, t, "targetsel");
+	s->ap = (uint32_t)ifield(d->val, t, "ap");
+	s->rom_at = (uint32_t)ifield(d->val, t, "rom_at");
+	s->table = (uint32_t)ifield(d->val, t, "table");
+	s->flags = (uint32_t)ifield(d->val, t, "flags");
+	s->scratch = (uint32_t)ifield(d->val, t, "scratch");
+	s->sector = (uint32_t)ifield(d->val, t, "sector");
+	s->block = (uint32_t)ifield(d->val, t, "block");
+	s->block_cmd = (uint32_t)ifield(d->val, t, "block_cmd");
+	const struct cval *mg = array_of(sfield(d->val, t, "rom_magic", NULL));
+	const struct cval *su = array_of(sfield(d->val, t, "setup", &st));
+	const struct cval *fn = array_of(sfield(d->val, t, "functions", &ft));
+	uint32_t nm = mg ? mg->u.agg.n : 0, ns = su ? su->u.agg.n : 0, nf = fn ? fn->u.agg.n : 0;
+	if (!nm || nm > sizeof s->magic || ns > MF_MAX_ROMCALLS || nf != 6) {
+		error_at(d->sp, "SWD needs 1 to %zu bytes of rom_magic, at most MF_MAX_ROMCALLS = %d setup "
+			 "calls and 6 functions (connect, exit XIP, erase, program, flush, enter XIP)",
+			 sizeof s->magic, MF_MAX_ROMCALLS);
+		return;
+	}
+	for (uint32_t i = 0; i < nm; i++)
+		s->magic[i] = (uint8_t)ival(&mg->u.agg.e[i]);
+	s->nmagic = nm;
+	for (uint32_t i = 0; i < ns + nf; i++) {
+		const struct cval *e = i < ns ? &su->u.agg.e[i] : &fn->u.agg.e[i - ns];
+		const char *code = text(p, i < ns && st ? sfield(e, st->a, "code", NULL) : e);
+		if (strlen(code) != 2) {
+			error_at(d->sp, "SWD: a boot ROM function's code is two letters, not '%s'", code);
+			return;
+		}
+		if (i < ns) {
+			memcpy(s->setup[i].code, code, 3);
+			s->setup[i].arg = st ? (uint32_t)ifield(e, st->a, "arg") : 0;
+		} else {
+			memcpy(s->functions[i - ns], code, 3);
+		}
+	}
+	s->nsetup = ns;
+	if (!s->sector || (s->sector & (s->sector - 1)) || s->sector < 256 || s->scratch % 4 ||
+	    !memory_at(m, s->scratch, 8192)) {
+		error_at(d->sp, "SWD: the sector is a power of two of at least 256 bytes, and scratch the "
+			 "word-aligned start of 8 KB of SRAM");
+		return;
+	}
+	s->present = 1;
+}
+
+/* IMAGE_DEF (§20.2): the block a boot ROM requires near the image's start.
+ * Checked as the RP2350's boot ROM parses a block (datasheet §5.9.3): the
+ * start marker, items of 1- or 2-byte sizes in words up to the LAST item
+ * whose size is the other items' words, the link word, the end marker. */
+static void read_imagedef(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "IMAGE_DEF");
+	if (!d)
+		return;
+	if (!schema(d->ty, "ImageDef")) {
+		error_at(d->sp, "IMAGE_DEF is the image's metadata block for the boot ROM, an ImageDef");
+		return;
+	}
+	if (!m->cortex.present) {
+		error_at(d->sp, "IMAGE_DEF needs CORTEX: the block goes after the vector table");
+		return;
+	}
+	struct mf_imagedef *b = &m->imagedef;
+	const struct cval *w = array_of(sfield(d->val, d->ty, "words", NULL));
+	b->within = (uint32_t)ifield(d->val, d->ty, "within");
+	uint32_t n = w ? w->u.agg.n : 0;
+	if (n > MF_MAX_IMAGEDEF) {
+		error_at(d->sp, "IMAGE_DEF has %u words, more than MF_MAX_IMAGEDEF = %d", n, MF_MAX_IMAGEDEF);
+		return;
+	}
+	for (uint32_t i = 0; i < n; i++)
+		b->words[i] = (uint32_t)ival(&w->u.agg.e[i]);
+	b->nwords = n;
+	/* the block's shape: start marker, items, LAST, link, end marker */
+	const char *why = NULL;
+	uint32_t at = 1, items = 0;
+	if (n < 5 || b->words[0] != 0xFFFFDED3u || b->words[n - 1] != 0xAB123579u)
+		why = "it starts with 0xffffded3 and ends with 0xab123579, around at least one item";
+	while (!why) {
+		if (at >= n - 2) {
+			why = "it has no LAST item (0x7f with the 2-byte size flag, 0xff)";
+			break;
+		}
+		uint32_t h = b->words[at], ty = h & 0x7F, big = h & 0x80;
+		uint32_t size = big ? (h >> 8) & 0xFFFF : (h >> 8) & 0xFF;
+		if (ty == 0x7F && big) {
+			if (size != items)
+				why = "its LAST item's size is not the words of the items before it";
+			else if (at + 3 != n)
+				why = "the LAST item is not followed by the link word and the end marker";
+			break;
+		}
+		if (!size) {
+			why = "an item has size 0";
+			break;
+		}
+		items += size;
+		at += size;
+	}
+	if (why) {
+		error_at(d->sp, "IMAGE_DEF is no metadata block the boot ROM accepts: %s", why);
+		return;
+	}
+	if (!b->within || (b->within & 3)) {
+		error_at(d->sp, "IMAGE_DEF.within is the bytes from the image's start the boot ROM searches, a "
+			 "multiple of 4");
+		return;
+	}
+	b->present = 1;
+}
+
+static void read_aliases(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "ATOMIC");
+	if (d && (!d->ty || d->ty->kind != TY_ARRAY || !schema(d->ty->a, "Atomic") ||
+		  !array_of(d->val))) {
+		error_at(d->sp, "ATOMIC is the ranges of peripheral space with atomic aliases, "
+			 "[Atomic; N]");
+		d = NULL;
+	}
+	for (uint32_t i = 0; d && i < d->val->u.agg.n; i++) {
+		const struct cval *e = &d->val->u.agg.e[i];
+		struct type *t = d->ty->a;
+		uint64_t start = ifield(e, t, "start"), end = ifield(e, t, "end");
+		uint32_t off[3] = {(uint32_t)ifield(e, t, "set"), (uint32_t)ifield(e, t, "clear"),
+				   (uint32_t)ifield(e, t, "xor")};
+		static const char *const kind[3] = {"set", "clear", "xor"};
+		if (start >= end || start < m->io_base || end > m->io_end || !off[0] || !off[1] ||
+		    !off[2]) {
+			error_at(d->sp, "ATOMIC[%u]: 0x%08" PRIX64 "..0x%08" PRIX64 " is no range of the I/O "
+				 "space with three alias offsets", i, start, end);
+			continue;
+		}
+		if (m->natomic == MF_MAX_PARAMS) {
+			error_at(d->sp, "ATOMIC lists more than MF_MAX_PARAMS = %d ranges", MF_MAX_PARAMS);
+			break;
+		}
+		m->atomic[m->natomic].start = (uint32_t)start, m->atomic[m->natomic].end = (uint32_t)end;
+		m->atomic[m->natomic].set = off[0], m->atomic[m->natomic].clr = off[1];
+		m->atomic[m->natomic++].xor = off[2];
+		for (uint32_t k = 0; k < m->nregs; k++) {
+			struct mf_reg *r = &m->regs[k];
+			if (r->addr < start || r->addr >= end)
+				continue;
+			uint32_t *slot[3] = {&r->set, &r->clr, &r->xor};
+			for (int j = 0; j < 3; j++) {
+				const struct mf_reg *o = reg_at(m, (uint64_t)r->addr + off[j], r->size);
+				if (o) {
+					error_at(o->decl->sp, "register '%s' at 0x%08X lies where the %s alias "
+						 "of '%s' is (0x%08X + 0x%X, ATOMIC)", o->name, o->addr, kind[j],
+						 r->name, r->addr, off[j]);
+					continue;
+				}
+				*slot[j] = r->addr + off[j];
+			}
+		}
+	}
+	if ((d = item(m->mod, p, "ALIASES")) == NULL)
+		return;
+	if (!d->ty || d->ty->kind != TY_ARRAY || !schema(d->ty->a, "Alias") || !array_of(d->val)) {
+		error_at(d->sp, "ALIASES is the registers whose set, clear and xor are registers of "
+			 "their own, [Alias; N]");
+		return;
+	}
+	for (uint32_t i = 0; i < d->val->u.agg.n; i++) {
+		const struct cval *e = &d->val->u.agg.e[i];
+		struct type *t = d->ty->a;
+		const struct mf_reg *r = named_reg(p, m, d, e, t, "reg", "");
+		const struct mf_reg *a[3] = {named_reg(p, m, d, e, t, "set", ""),
+					     named_reg(p, m, d, e, t, "clear", ""),
+					     named_reg(p, m, d, e, t, "xor", "")};
+		if (!r || !a[0] || !a[1] || !a[2])
+			continue;
+		struct mf_reg *w = reg_at(m, r->addr, r->size);
+		if (w->set) {
+			error_at(d->sp, "ALIASES: '%s' has atomic aliases already (ATOMIC)", r->name);
+			continue;
+		}
+		w->set = a[0]->addr, w->clr = a[1]->addr, w->xor = a[2]->addr;
+	}
+}
+
+/* ---- the capability set (§17) ------------------------------------------- */
+
+static void read_caps(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "CAPS");
+	if (!d)
+		return;
+	if (!schema(d->ty, "Caps")) {
+		error_at(d->sp, "CAPS is the device's capability set, a Caps");
+		return;
+	}
+	struct type *t = d->ty;
+	struct mf_caps *c = &m->caps;
+	c->softfloat = ifield(d->val, t, "softfloat") != 0;
+	c->softfloat64 = ifield(d->val, t, "softfloat64") != 0;
+	c->fpu32 = ifield(d->val, t, "fpu32") != 0;
+	c->fpu64 = ifield(d->val, t, "fpu64") != 0;
+	c->exact_timing = ifield(d->val, t, "exact_timing") != 0;
+	c->datastacks = ifield(d->val, t, "datastacks") != 0;
+	c->dma = ifield(d->val, t, "dma") != 0;
+	c->radio = ifield(d->val, t, "radio") != 0;
+	c->usb = ifield(d->val, t, "usb") != 0;
+	c->cores = (uint8_t)ifield(d->val, t, "cores");
+	c->programs = text(p, sfield(d->val, t, "programs", NULL));
+	int before = diag_error_count();
+	/* doc.pdf's table says what each needs */
+	if (c->softfloat && m->flash.size < 8192)
+		error_at(d->sp, "CAPS.softfloat needs 8 KB of flash for the soft f32 routines; %s has "
+			 "%u bytes", m->name, m->flash.size);
+	if (c->softfloat64 && (!c->softfloat || m->flash.size < 32768))
+		error_at(d->sp, "CAPS.softfloat64 needs softfloat and 32 KB of flash");
+	if (c->fpu64 && !c->fpu32)
+		error_at(d->sp, "CAPS.fpu64 needs fpu32");
+	if (c->datastacks && m->sram.size < 1024)
+		error_at(d->sp, "CAPS.datastacks needs 1 KB of RAM to spare; %s has %u bytes", m->name,
+			 m->sram.size);
+	if (c->cores < 1)
+		error_at(d->sp, "CAPS.cores is at least 1");
+	if (m->cortex.present && m->cortex.nstacks != c->cores)
+		error_at(d->sp, "CAPS.cores is %u, and CORTEX.stacks gives %u initial stacks", c->cores,
+			 m->cortex.nstacks);
+	/* the tiers are presets of the set (docs/deps.md §7) */
+	c->tier = deps_tier(m);
+	c->present = diag_error_count() == before;
+}
+
+/* XOSC and PLL_SYS: the crystal and the PLL settings that make DEVICE.clock. */
+static void read_clock(struct program *p, struct manifest *m)
+{
+	struct decl *x = item(m->mod, p, "XOSC"), *d = item(m->mod, p, "PLL_SYS");
+	if (x)
+		m->xosc_hz = ival(x->val);
+	if (!d)
+		return;
+	if (!schema(d->ty, "Pll") || !m->xosc_hz) {
+		error_at(d->sp, "PLL_SYS is the system PLL's settings, a Pll, from the crystal XOSC");
+		return;
+	}
+	m->pll.refdiv = (uint32_t)ifield(d->val, d->ty, "refdiv");
+	m->pll.fbdiv = (uint32_t)ifield(d->val, d->ty, "fbdiv");
+	m->pll.postdiv1 = (uint32_t)ifield(d->val, d->ty, "postdiv1");
+	m->pll.postdiv2 = (uint32_t)ifield(d->val, d->ty, "postdiv2");
+	uint64_t div = (uint64_t)m->pll.refdiv * m->pll.postdiv1 * m->pll.postdiv2;
+	uint64_t out = div ? m->xosc_hz * m->pll.fbdiv / div : 0;
+	if (!div || out * div != m->xosc_hz * m->pll.fbdiv || out != m->clock_hz)
+		error_at(d->sp, "PLL_SYS (refdiv %u, fbdiv %u, postdiv %u and %u) makes %" PRIu64 " Hz of "
+			 "the %" PRIu64 " Hz crystal, and DEVICE.clock is %" PRIu64 " Hz", m->pll.refdiv,
+			 m->pll.fbdiv, m->pll.postdiv1, m->pll.postdiv2, out, m->xosc_hz, m->clock_hz);
 }
 
 static struct manifest *read_device(struct program *p, struct module *mod, struct decl *dev)
@@ -876,13 +1938,19 @@ static struct manifest *read_device(struct program *p, struct module *mod, struc
 	if ((mv = sfield(v, t, "eeprom", &ft)) != NULL)
 		m->eeprom = mem_of(mv, ft);
 	if ((mv = sfield(v, t, "io", &ft)) != NULL) {
-		m->io_base = (uint16_t)ifield(mv, ft, "base");
-		m->io_bit_end = (uint16_t)ifield(mv, ft, "bit_end");
-		m->io_end = (uint16_t)ifield(mv, ft, "end");
+		m->io_base = (uint32_t)ifield(mv, ft, "base");
+		m->io_bit_end = (uint32_t)ifield(mv, ft, "bit_end");
+		m->io_end = (uint32_t)ifield(mv, ft, "end");
 	}
 	m->reserved = (uint16_t)ifield(v, t, "reserved");
 
-	if (!(m->io_base <= m->io_bit_end && m->io_bit_end <= m->io_end &&
+	if (bus_part(m)) {
+		/* a Cortex-M: registers and memories share the bus; read_regs keeps
+		 * every register out of the memories */
+		if (!(m->io_base <= m->io_bit_end && m->io_bit_end <= m->io_end))
+			error_at(dev->sp, "the I/O ranges of %s must nest: base 0x%08X <= bit_end 0x%08X "
+				 "<= end 0x%08X", m->name, m->io_base, m->io_bit_end, m->io_end);
+	} else if (!(m->io_base <= m->io_bit_end && m->io_bit_end <= m->io_end &&
 	      m->io_end <= m->sram.start))
 		error_at(dev->sp, "the I/O ranges of %s must nest: base 0x%04X <= bit_end 0x%04X <= "
 			 "end 0x%04X <= the start of SRAM 0x%04X", m->name, m->io_base, m->io_bit_end,
@@ -894,8 +1962,25 @@ static struct manifest *read_device(struct program *p, struct module *mod, struc
 	read_pins(p, m);
 	read_irqs(p, m);
 	read_sleeps(p, m);
+	read_memory(p, m);
 	read_regs(p, m);
 	read_enables(p, m);
+	read_system(p, m);
+	read_cortex(p, m, dev);
+	read_executors(p, m);
+	read_shared(p, m);
+	read_core_vectors(p, m);
+	read_boot2(p, m);
+	read_uf2(p, m);
+	read_swd(p, m);
+	read_imagedef(p, m);
+	read_blocks(p, m);
+	read_aliases(p, m);
+	read_caps(p, m);
+	read_clock(p, m);
+	/* A vector table entry: an rjmp on an Avr25 part, a jmp on an Avr5
+	 * one (docs/manifest.md §14). */
+	m->vector_words = m->arch && !strcmp(m->arch, "Avr5") ? 2 : 1;
 	return m;
 }
 
@@ -955,12 +2040,14 @@ static struct node *attr(struct node *fn, int kind)
 
 static void check_isrs(struct program *p, struct manifest *m)
 {
-	struct node **handler = arena_alloc(&p->a, (m->nvectors ? m->nvectors : 1) * sizeof *handler);
-	/* Two handlers of one vector in one module are refused here; a
+	uint32_t nv = m->nvectors ? m->nvectors : 1;
+	struct node **handler = arena_alloc(&p->a, 4 * nv * sizeof *handler);
+	/* Two handlers of one vector in one module are refused here, but one
+	 * of each core's program (a core block's own, docs/cores.md §2); a
 	 * library's handler is bound only when the program uses the library,
 	 * so a clash across modules is pass_reach's (docs/passes.md §2). */
 	for (uint32_t i = 0; i < p->nmods; i++) {
-		memset(handler, 0, (m->nvectors ? m->nvectors : 1) * sizeof *handler);
+		memset(handler, 0, 4 * nv * sizeof *handler);
 		for (uint32_t f = 0; f < p->mods[i]->nfiles; f++) {
 			struct node *root = p->mods[i]->files[f].root;
 			for (uint32_t k = 0; k < root->n; k++) {
@@ -974,18 +2061,24 @@ static void check_isrs(struct program *p, struct manifest *m)
 					continue;
 				}
 				int n = manifest_vector(m, v->name);
-				if (n < 0) {
+				if (n < 0 && p->mods[i]->std) {
+					/* a library module for several parts (the PIO engine's
+					 * irq2, PIO2_IRQ_0 of the RP2350 alone): never bound on
+					 * this part, which pass_reach checks if it is */
+					continue;
+				} else if (n < 0) {
 					error_at(v->sp, "'%s' is not an interrupt vector of %s; VECTORS in "
 						 "%s lists them", v->name, m->name, m->mod->name);
 				} else if (n == 0) {
 					error_at(v->sp, "vector '%s' starts the program; it cannot have an "
 						 "#[isr] handler", v->name);
-				} else if (handler[n]) {
+				} else if (handler[(cores_item_core(fn) & 3) * nv + (uint32_t)n]) {
+					struct node *h = handler[(cores_item_core(fn) & 3) * nv + (uint32_t)n];
 					error_at(v->sp, "vector '%s' already has a handler, '%s'", v->name,
-						 handler[n]->name);
-					note_at(handler[n]->nsp, "'%s' handles %s", handler[n]->name, v->name);
+						 h->name);
+					note_at(h->nsp, "'%s' handles %s", h->name, v->name);
 				} else {
-					handler[n] = fn;
+					handler[(cores_item_core(fn) & 3) * nv + (uint32_t)n] = fn;
 				}
 			}
 		}
@@ -994,48 +2087,90 @@ static void check_isrs(struct program *p, struct manifest *m)
 
 /* ---- #[claim] pins ---------------------------------------------------------- */
 
-struct claim {
-	uint8_t port, bit;
-	span sp;
-	const char *owner;  /* the binding it initialises, or NULL */
+#define CLAIM_MAX 4   /* pins one #[claim] function takes */
+
+/* What a #[claim] parameter claims: a pin, a DMA channel (a
+ * hal.device.DmaChannel constant, docs/dma.md §3), or a static var (a
+ * `&mut` parameter given `&mut NAME`, docs/dma.md §1). A channel's claim
+ * is kept with port CLAIM_DMA_PORT and bit its number. */
+enum { CLAIM_PIN, CLAIM_DMA, CLAIM_STATIC };
+#define CLAIM_DMA_PORT 0xFF
+
+/* A claimed static: nothing but the claim's argument may name it. */
+struct st_claim {
+	struct decl *d;
+	struct node *arg;      /* the NAME of the claim's `&mut NAME` */
+	const char *owner;
+	uint8_t dup;           /* a second claim of it, refused */
 };
 
 struct claims {
 	struct program *p;
 	struct manifest *m;
-	struct claim *v;
+	struct mf_claim *v;
 	uint32_t n, cap;
+	struct st_claim *sv;
+	uint32_t sn, scap;
 };
 
-/* The parameter #[claim(name)] names, or -1. Reports a malformed
- * attribute once, when report is set. */
-static int claim_param(struct node *fn, int report)
+/* The parameters #[claim(a, b, ...)] names, into idx (at most max);
+ * returns how many, 0 when the function claims nothing or the attribute
+ * is malformed (reported once, when report is set). */
+static int claim_params(struct node *fn, int report, int *idx, int *kind, int max)
 {
 	struct node *a = attr(fn, ATTR_CLAIM);
 	if (!a)
-		return -1;
-	struct node *v = a->n == 1 ? unparen(a->list[0]) : NULL;
-	if (!v || v->kind != N_IDENT) {
+		return 0;
+	if (a->n == 0 || (int)a->n > max) {
 		if (report)
-			error_at(a->sp, "#[claim] names the parameter that takes the pin, as in "
-				 "#[claim(pin)]");
-		return -1;
+			error_at(a->sp, "#[claim] names the parameters that take the pins, as in "
+				 "#[claim(pin)] (at most %d)", max);
+		return 0;
 	}
-	for (uint32_t i = 0; i < fn->n; i++) {
-		struct node *prm = fn->list[i];
-		if (prm->name != v->name)
-			continue;
-		if (!schema(prm->ty, "Pin")) {
+	int n = 0;
+	for (uint32_t j = 0; j < a->n; j++) {
+		struct node *v = unparen(a->list[j]);
+		if (!v || v->kind != N_IDENT) {
+			if (report)
+				error_at(a->sp, "#[claim] names the parameters that take the pins, as in "
+					 "#[claim(pin)]");
+			return 0;
+		}
+		int k = -1;
+		for (uint32_t i = 0; i < fn->n && k < 0; i++)
+			if (fn->list[i]->name == v->name)
+				k = (int)i;
+		if (k < 0) {
+			if (report)
+				error_at(v->sp, "'%s' has no parameter '%s' to claim", fn->name, v->name);
+			return 0;
+		}
+		struct node *prm = fn->list[k];
+		int kd = schema(prm->ty, "Pin") ? CLAIM_PIN : schema(prm->ty, "DmaChannel") ? CLAIM_DMA
+			: prm->ty && prm->ty->kind == TY_REF && (prm->ty->sub & REF_MUT) ? CLAIM_STATIC : -1;
+		if (kd < 0) {
 			if (report && prm->ty && prm->ty->kind != TY_ERROR)
 				error_at(v->sp, "#[claim(%s)] needs a parameter of type hal.device.Pin, "
+					 "hal.device.DmaChannel or a &mut that a static is given to, "
 					 "but '%s' is %s", v->name, v->name, tys(prm->ty));
-			return -1;
+			return 0;
 		}
-		return (int)i;
+		if (kind)
+			kind[n] = kd;
+		idx[n++] = k;
 	}
-	if (report)
-		error_at(v->sp, "'%s' has no parameter '%s' to claim", fn->name, v->name);
-	return -1;
+	return n;
+}
+
+/* Whether d is one of fn's #[claim] parameters. */
+static int claimed_param(struct node *fn, const struct decl *d)
+{
+	int idx[CLAIM_MAX];
+	int n = claim_params(fn, 0, idx, NULL, CLAIM_MAX);
+	for (int j = 0; j < n; j++)
+		if (fn->list[idx[j]]->decl == d)
+			return 1;
+	return 0;
 }
 
 static struct node *call_arg(struct node *call, struct node *fn, uint32_t k)
@@ -1063,49 +2198,225 @@ static void pin_name(const struct claims *cl, uint8_t port, uint8_t bit, char *b
 		snprintf(buf, n, "P%c%u", port, bit);
 }
 
-static void claim_call(struct claims *cl, struct node *x, struct node *in_fn, const char *owner)
+/* Claims one pin, the argument arg of a call of fd; its port and bit in
+ * *port and *bit. Returns 1 for a new claim, 0 for one passed on from the
+ * caller's own #[claim] parameter, -1 after an error. */
+/* Claims a static var: arg is `&mut NAME` (docs/dma.md §1). Returns as
+ * claim_pin does. */
+static int claim_static(struct claims *cl, struct node *arg, struct decl *fd, const char *owner)
 {
-	struct node *callee = unparen(x->a);
-	struct decl *fd = callee && (callee->kind == N_IDENT || callee->kind == N_MEMBER)
-		? callee->decl : NULL;
-	int k = fd && fd->kind == DK_FN && fd->node ? claim_param(fd->node, 0) : -1;
-	if (k < 0)
-		return;
-	struct node *arg = unparen(call_arg(x, fd->node, (uint32_t)k));
-	if (!arg)
-		return;  /* the type checker reported the arity */
-	struct decl *d = arg->kind == N_IDENT || arg->kind == N_MEMBER ? arg->decl : NULL;
-	if (d && d->kind == DK_PARAM && claim_param(in_fn, 0) >= 0 &&
-	    in_fn->list[claim_param(in_fn, 0)]->decl == d)
-		return;  /* passed on from a #[claim] parameter: claimed by our caller */
-	if (!d || d->kind != DK_CONST || !d->val || !schema(d->ty, "Pin")) {
-		error_at(arg->sp, "the pin given to '%s' must be a constant, so the compiler can "
-			 "check that it is claimed once", fd->name);
-		return;
+	struct node *s = arg->kind == N_UNARY && arg->op == TOK_AMP && (arg->flags & NF_MUT)
+		? unparen(arg->a) : NULL;
+	struct decl *d = s && (s->kind == N_IDENT || s->kind == N_MEMBER) ? s->decl : NULL;
+	if (!d || d->kind != DK_STATIC || !d->mut) {
+		error_at(arg->sp, "'%s' claims the static it is given: write &mut NAME of a static "
+			 "var, so the compiler can check that nothing else reaches it", fd->name);
+		return -1;
 	}
-	uint8_t port = (uint8_t)ifield(d->val, d->ty, "port");
-	uint8_t bit = (uint8_t)ifield(d->val, d->ty, "bit");
+	/* A buffer longer than the transfers one channel makes (the
+	 * manifest's DMA_COUNT_MAX, docs/dma.md §6) could not be moved whole. */
+	for (uint32_t i = 0; i < cl->p->nmods; i++) {
+		struct decl *mx = device_decl(cl->p, cl->p->mods[i])
+			? item(cl->p->mods[i], cl->p, "DMA_COUNT_MAX") : NULL;
+		if (mx && mx->val->kind == CV_INT && d->ty && d->ty->kind == TY_ARRAY &&
+		    (uint64_t)d->ty->len > (uint64_t)mx->val->u.i)
+			error_at(arg->sp, "static '%s' has %u elements, more than the %lld transfers one "
+				 "DMA channel makes (DMA_COUNT_MAX)", d->name, (unsigned)d->ty->len,
+				 (long long)mx->val->u.i);
+	}
+	int dup = 0;
+	for (uint32_t i = 0; i < cl->sn && !dup; i++)
+		if (cl->sv[i].d == d && !cl->sv[i].dup) {
+			if (cl->sv[i].owner)
+				error_at(arg->sp, "static '%s' already claimed by `%s`", d->name,
+					 cl->sv[i].owner);
+			else
+				error_at(arg->sp, "static '%s' already claimed", d->name);
+			note_at(cl->sv[i].arg->sp, "'%s' is first claimed here", d->name);
+			dup = 1;
+		}
+	if (cl->sn == cl->scap) {  /* grown in the program's arena by doubling */
+		uint32_t cap = cl->scap ? cl->scap * 2 : 8;
+		struct st_claim *v = arena_alloc(&cl->p->a, cap * sizeof *v);
+		if (cl->sn)
+			memcpy(v, cl->sv, cl->sn * sizeof *v);
+		cl->sv = v;
+		cl->scap = cap;
+	}
+	/* a second claim is kept too, so the use check below passes it by */
+	cl->sv[cl->sn++] = (struct st_claim){d, s, owner, (uint8_t)dup};
+	return dup ? -1 : 1;
+}
+
+/* Claims one pin or DMA channel (kind), the argument arg of a call of fd;
+ * its port and bit (a channel: CLAIM_DMA_PORT and its number) in *port
+ * and *bit. Returns 1 for a new claim, 0 for one passed on from the
+ * caller's own #[claim] parameter, -1 after an error. */
+static int claim_pin(struct claims *cl, struct node *arg, struct decl *fd, struct node *in_fn,
+		     const char *owner, int kind, uint8_t *port, uint8_t *bit)
+{
+	struct decl *d = arg->kind == N_IDENT || arg->kind == N_MEMBER ? arg->decl : NULL;
+	if (d && d->kind == DK_PARAM && in_fn && claimed_param(in_fn, d))
+		return 0;  /* passed on from a #[claim] parameter: claimed by our caller */
+	if (kind == CLAIM_STATIC)
+		return claim_static(cl, arg, fd, owner);
+	const char *what = kind == CLAIM_DMA ? "DmaChannel" : "Pin";
+	if (!d || d->kind != DK_CONST || !d->val || !schema(d->ty, what)) {
+		error_at(arg->sp, "the %s given to '%s' must be a constant, so the compiler can "
+			 "check that it is claimed once", kind == CLAIM_DMA ? "DMA channel" : "pin",
+			 fd->name);
+		return -1;
+	}
+	if (kind == CLAIM_DMA) {
+		*port = CLAIM_DMA_PORT;
+		*bit = (uint8_t)(d->ty->n == 1 && d->ty->list[0] ? d->ty->list[0]->len : 0);
+	} else {
+		*port = (uint8_t)ifield(d->val, d->ty, "port");
+		*bit = (uint8_t)ifield(d->val, d->ty, "bit");
+	}
 	for (uint32_t i = 0; i < cl->n; i++)
-		if (cl->v[i].port == port && cl->v[i].bit == bit) {
+		if (cl->v[i].port == *port && cl->v[i].bit == *bit) {
 			char name[32];
-			pin_name(cl, port, bit, name, sizeof name);
+			if (kind == CLAIM_DMA)
+				snprintf(name, sizeof name, "DMA%u", *bit);
+			else
+				pin_name(cl, *port, *bit, name, sizeof name);
 			/* doc.pdf: "error: PB0 already claimed by `led`" */
 			if (cl->v[i].owner)
 				error_at(arg->sp, "%s already claimed by `%s`", name, cl->v[i].owner);
 			else
 				error_at(arg->sp, "%s already claimed", name);
 			note_at(cl->v[i].sp, "%s is first claimed here", name);
-			return;
+			return -1;
 		}
 	if (cl->n == cl->cap) {  /* grown in the program's arena by doubling */
 		uint32_t cap = cl->cap ? cl->cap * 2 : 16;
-		struct claim *v = arena_alloc(&cl->p->a, cap * sizeof *v);
+		struct mf_claim *v = arena_alloc(&cl->p->a, cap * sizeof *v);
 		if (cl->n)
 			memcpy(v, cl->v, cl->n * sizeof *v);
 		cl->v = v;
 		cl->cap = cap;
 	}
-	cl->v[cl->n++] = (struct claim){port, bit, arg->sp, owner};
+	cl->v[cl->n++] = (struct mf_claim){*port, *bit, arg->sp, owner, fd};
+	return 1;
+}
+
+/* hal.usi's I2C master (docs/drivers.md §2): its pins are the USI's,
+ * SDA and SCL in that order. */
+static void usi_call(struct claims *cl, struct node *x, const uint8_t *port,
+		     const uint8_t *bit, int got)
+{
+	const struct manifest *m = cl->m;
+	if (!m)
+		return;
+	if (!m->usi.control) {
+		error_at(x->sp, "the %s has no USI (its manifest names none), so hal.usi cannot drive "
+			 "an I2C bus on it", m->name);
+		return;
+	}
+	static const char *const role[2] = {"SDA", "SCL"};
+	uint32_t want[2] = {m->usi.sda, m->usi.scl};
+	for (int j = 0; j < 2 && got == 3; j++)
+		if (m->pins[want[j]].port != port[j] || m->pins[want[j]].bit != bit[j])
+			error_at(x->sp, "the USI's %s is %s on the %s", role[j], m->pins[want[j]].name,
+				 m->name);
+}
+
+/* A program's pin group is its first pin and the ones after it in the same
+ * port (docs/program.md §14.1): each must be a pin of the part, so a
+ * group neither runs past the part's last pin (the RP2350A's GPIO29: its
+ * manifest describes bank 0's 30 GPIOs, and the PIO blocks reach them
+ * with GPIOBASE 0) nor out of an AVR port. */
+static void group_pins(struct claims *cl, struct node *a, struct decl *pd, uint8_t port,
+		       uint8_t bit)
+{
+	uint64_t n = 1;
+	for (uint32_t k = 0; pd->node && k < pd->node->n; k++)
+		if (pd->node->list[k]->kind == N_PROG_PINS && pd->node->list[k]->name == a->name &&
+		    pd->node->list[k]->a)
+			int_literal(pd->node->list[k]->a, &n);
+	if (!cl->m || !cl->m->npins)
+		return;
+	for (uint64_t j = 0; j < n && j < 32; j++) {
+		if (bit + j <= 0xFF && pin_index(cl->m, port, (uint8_t)(bit + j)) >= 0)
+			continue;
+		char first[32];
+		pin_name(cl, port, bit, first, sizeof first);
+		if (j == 0)
+			error_at(a->a->sp, "bit %u of port %c is no pin of the %s (its manifest's pins are "
+				 "%s to %s): program '%s' cannot drive it", bit, port, cl->m->name,
+				 cl->m->pins[0].name, cl->m->pins[cl->m->npins - 1].name, pd->name);
+		else
+			error_at(a->a->sp, "pin group '%s' of program '%s' takes %u pins from %s, bits %u "
+				 "to %u of its port, and bit %u is no pin of the %s (its manifest's pins are "
+				 "%s to %s)", a->name, pd->name, (unsigned)n, first, bit,
+				 (unsigned)(bit + n - 1), (unsigned)(bit + j), cl->m->name,
+				 cl->m->pins[0].name, cl->m->pins[cl->m->npins - 1].name);
+		return;
+	}
+}
+
+static void claim_call(struct claims *cl, struct node *x, struct node *in_fn, const char *owner)
+{
+	struct node *callee = unparen(x->a);
+	/* P.load(GROUP = pin, ...) claims every pin it is given: the program
+	 * holds them (docs/program.md §14.1). */
+	struct type *pt = callee && callee->kind == N_MEMBER && callee->name &&
+		!strcmp(callee->name, "load") && callee->a ? callee->a->ty : NULL;
+	if (pt && pt->kind == TY_OPAQUE && pt->decl && pt->decl->kind == DK_PROGRAM &&
+	    pt->sub == PT_DECL) {
+		for (uint32_t i = 0; i < x->n; i++) {
+			uint8_t port, bit;
+			struct node *a = x->list[i];
+			if (a->kind != N_NAMED_ARG || !a->a ||
+			    claim_pin(cl, unparen(a->a), pt->decl, in_fn, owner, CLAIM_PIN, &port,
+				      &bit) <= 0)
+				continue;
+			group_pins(cl, a, pt->decl, port, bit);
+		}
+		return;
+	}
+	struct decl *fd = callee && (callee->kind == N_IDENT || callee->kind == N_MEMBER)
+		? callee->decl : NULL;
+	int idx[CLAIM_MAX];
+	int kind[CLAIM_MAX] = {0};
+	int n = fd && fd->kind == DK_FN && fd->node ? claim_params(fd->node, 0, idx, kind, CLAIM_MAX) : 0;
+	if (n == 0)
+		return;
+	uint8_t port[CLAIM_MAX] = {0}, bit[CLAIM_MAX] = {0};
+	int news = 0, got = 0;
+	for (int j = 0; j < n; j++) {
+		struct node *arg = unparen(call_arg(x, fd->node, (uint32_t)idx[j]));
+		if (!arg)
+			return;  /* the type checker reported the arity */
+		int r = claim_pin(cl, arg, fd, in_fn, owner, kind[j], &port[j], &bit[j]);
+		news |= r > 0;
+		got |= r > 0 ? 1 << j : 0;
+	}
+	struct type *rt = x->ty;
+	struct program *p = cl->p;
+	if (news && rt && rt->kind == TY_STRUCT && rt->name && !strcmp(rt->name, "I2c") &&
+	    rt->decl && rt->decl->mod && !strcmp(rt->decl->mod->name, "hal.usi"))
+		usi_call(cl, x, port, bit, got);
+	if (n != 1 || !news)
+		return;
+	/* A UART that claims its pin (docs/fmt.md §4): its pin and baud go
+	 * into the log table's uart line. A soft UART transmitter (hal.uart's
+	 * SoftTx<baud>) has its bit time checked here, at the call, against
+	 * the clock (docs/avr.md §6.9). */
+	if (uart_type(rt)) {
+		uint64_t c;
+		char err[300];
+		if (rt->name && !strcmp(rt->name, "SoftTx") && rt->decl->mod &&
+		    !strcmp(rt->decl->mod->name, "hal.uart") && cl->m &&
+		    fmt_uart_cycles(cl->m->clock_hz, rt->list[0]->len, cl->m->name, &c, err, sizeof err) != 0)
+			error_at(x->sp, "%s", err);
+		if (p->nsoft_tx < sizeof p->soft_tx / sizeof *p->soft_tx) {
+			pin_name(cl, port[0], bit[0], p->soft_tx[p->nsoft_tx].pin, sizeof p->soft_tx[0].pin);
+			p->soft_tx[p->nsoft_tx].decl = rt->decl;
+			p->soft_tx[p->nsoft_tx++].baud = rt->list[0]->len;
+		}
+	}
 }
 
 /* owner: the name a `let`/`var` binds when x is (inside) its initialiser. */
@@ -1356,9 +2667,44 @@ static void check_senses(struct program *p, struct manifest *m)
 		}
 }
 
+/* A claimed static is reached through what its claim made alone
+ * (docs/dma.md §1): every other use of its name anywhere is an error,
+ * naming the claim. */
+static void static_uses(struct claims *cl, struct node *x, int depth)
+{
+	if (!x || depth > 400)
+		return;
+	if ((x->kind == N_IDENT || x->kind == N_MEMBER) && x->decl && x->decl->kind == DK_STATIC &&
+	    x != x->decl->node && !(x->decl->node && x->decl->node->a == x)) {
+		const struct st_claim *first = NULL;
+		int arg = 0;
+		for (uint32_t i = 0; i < cl->sn; i++) {
+			arg |= cl->sv[i].arg == x;
+			if (cl->sv[i].d == x->decl && !cl->sv[i].dup && !first)
+				first = &cl->sv[i];
+		}
+		if (first && !arg) {
+			if (first->owner)
+				error_at(x->sp, "static '%s' is claimed by `%s`, so nothing else may use it: "
+					 "reach it through `%s`", x->decl->name, first->owner, first->owner);
+			else
+				error_at(x->sp, "static '%s' is claimed, so nothing else may use it: reach "
+					 "it through what its claim gave", x->decl->name);
+			note_at(first->arg->sp, "'%s' is claimed here", x->decl->name);
+		}
+	}
+	static_uses(cl, x->a, depth + 1);
+	static_uses(cl, x->b, depth + 1);
+	static_uses(cl, x->c, depth + 1);
+	static_uses(cl, x->d, depth + 1);
+	for (uint32_t i = 0; i < x->n; i++)
+		static_uses(cl, x->list[i], depth + 1);
+}
+
 static void check_claims(struct program *p, struct manifest *m)
 {
-	struct claims cl = {p, m, NULL, 0, 0};
+	struct claims cl = {p, m, NULL, 0, 0, NULL, 0, 0};
+	int idx[CLAIM_MAX];
 	for (uint32_t i = 0; i < p->nmods; i++)
 		for (uint32_t f = 0; f < p->mods[i]->nfiles; f++) {
 			struct node *root = p->mods[i]->files[f].root;
@@ -1366,11 +2712,18 @@ static void check_claims(struct program *p, struct manifest *m)
 				struct node *fn = root->list[k];
 				if (fn->kind != N_FN)
 					continue;
-				claim_param(fn, 1);
+				claim_params(fn, 1, idx, NULL, CLAIM_MAX);
 				if (fn->c)
 					claim_walk(&cl, fn->c, fn, NULL, 0);
 			}
 		}
+	for (uint32_t i = 0; cl.sn && i < p->nmods; i++)
+		for (uint32_t f = 0; f < p->mods[i]->nfiles; f++)
+			static_uses(&cl, p->mods[i]->files[f].root, 0);
+	if (m) {  /* for mote lsp's hover (docs/lsp.md §6) */
+		m->claims = cl.v;
+		m->nclaims = cl.n;
+	}
 }
 
 /* ---- queries ---------------------------------------------------------------- */
@@ -1393,7 +2746,7 @@ const struct mf_pin *manifest_pin(const struct manifest *m, const char *name)
 
 int manifest_vector(const struct manifest *m, const char *name)
 {
-	for (uint32_t i = 0; m && i < m->nvectors; i++)
+	for (uint32_t i = 0; m && *name && i < m->nvectors; i++)
 		if (!strcmp(m->vectors[i], name))
 			return (int)i;
 	return -1;
@@ -1422,12 +2775,105 @@ static void print_mem(FILE *out, const char *name, struct mf_mem mem)
 		fprintf(out, ", pages of %u", mem.page);
 }
 
+static void print_bus(FILE *out, const struct manifest *m)
+{
+	const struct mf_cortex *c = &m->cortex;
+	if (c->present) {
+		fprintf(out, "cortex\n  prio_bits %u, irqs %u, vectors 0x%08X, systick_ref %" PRIu64
+			" Hz, cpuid 0x%08X, launch %s\n  stacks   ", c->prio_bits, c->irqs, c->vectors,
+			c->systick_ref_hz, c->cpuid, *c->launch ? c->launch : "-");
+		for (uint32_t k = 0; k < c->nstacks; k++)
+			fprintf(out, " core %u 0x%08X", k, c->stacks[k]);
+		fputc('\n', out);
+	}
+	for (uint32_t k = 0; k < m->nexecutors; k++)   /* §21 */
+		fprintf(out, "%s%s %s (vector %u) at priority 0x%02X%s", k ? ", " : "executors\n  ",
+			m->executors[k].level, m->vectors[m->executors[k].vector], m->executors[k].vector,
+			m->executors[k].priority, k + 1 == m->nexecutors ? "\n" : "");
+	if (m->core_number)
+		fprintf(out, "core number\n  at 0x%08X\n", m->core_number);
+	for (uint32_t k = 0; k < m->ncore_vectors; k++)   /* §23 */
+		fprintf(out, "%s%s -> %s%s", k ? ", " : "core vectors\n  core 0 -> core 1: ",
+			m->vectors[m->core_vectors[k].vector], m->vectors[m->core_vectors[k].core1],
+			k + 1 == m->ncore_vectors ? "\n" : "");
+	const struct mf_boot2 *b2 = &m->boot2;
+	if (b2->present)
+		fprintf(out, "boot2\n  %s, %u bytes (%u of code) at 0x%08X, run at 0x%08X%s\n", b2->name,
+			b2->size, b2->code, b2->at, b2->load, b2->crc ? ", its CRC-32 checked" : "");
+	if (m->uf2.present)
+		fprintf(out, "uf2\n  family 0x%08X, drive %s (Board-ID %s)\n", m->uf2.family,
+			m->uf2.volume, m->uf2.board);
+	if (m->swd.present) {
+		const struct mf_swd *w = &m->swd;
+		fprintf(out, "swd\n  dpidr 0x%08X, targetid 0x%08X, targetsel ", w->dpidr, w->targetid);
+		fprintf(out, w->targetsel ? "0x%08X" : "none", w->targetsel);
+		fprintf(out, ", ap 0x%X\n  boot rom: magic", w->ap);
+		for (uint32_t k = 0; k < w->nmagic; k++)
+			fprintf(out, " %02X", w->magic[k]);
+		fprintf(out, " at 0x%X, table at 0x%X, ", w->rom_at, w->table);
+		fprintf(out, w->flags ? "entries with flags, 0x%04X called" : "(code, address) pairs", w->flags);
+		fprintf(out, "; setup");
+		for (uint32_t k = 0; k < w->nsetup; k++)
+			fprintf(out, " %s(%u)", w->setup[k].code, w->setup[k].arg);
+		fprintf(out, "%s; flash", w->nsetup ? "" : " none");
+		for (int k = 0; k < 6; k++)
+			fprintf(out, " %s", w->functions[k]);
+		fprintf(out, "\n  scratch 0x%08X, sector %u, erase block %u (command 0x%02X)\n", w->scratch,
+			w->sector, w->block, w->block_cmd);
+	}
+	if (m->imagedef.present) {
+		fprintf(out, "imagedef\n  %u words within %u bytes of the image's start:", m->imagedef.nwords,
+			m->imagedef.within);
+		for (uint32_t k = 0; k < m->imagedef.nwords; k++)
+			fprintf(out, " 0x%08X", m->imagedef.words[k]);
+		fputc('\n', out);
+	}
+	if (m->nregions)
+		fprintf(out, "memory\n");
+	for (uint32_t i = 0; i < m->nregions; i++) {
+		const struct mf_region *g = &m->regions[i];
+		fprintf(out, "  %-9s  0x%08X, %u bytes, r%s%s, cost %u", g->name, g->start, g->size,
+			g->write ? "w" : "", g->exec ? "x" : "", g->cost);
+		if (g->wait)
+			fprintf(out, ", wait %u", g->wait);
+		if (g->miss)
+			fprintf(out, ", miss %u per %u-byte line", g->miss, g->line);
+		fputc('\n', out);
+	}
+	if (m->natomic)
+		fprintf(out, "aliases\n");
+	for (uint32_t i = 0; i < m->natomic; i++)
+		fprintf(out, "  0x%08X..0x%08X  xor +0x%X, set +0x%X, clear +0x%X\n", m->atomic[i].start,
+			m->atomic[i].end - 1, m->atomic[i].xor, m->atomic[i].set, m->atomic[i].clr);
+	for (uint32_t i = 0; i < m->nregs; i++) {
+		const struct mf_reg *r = &m->regs[i];
+		if (r->set && r->set - r->addr < 0x1000)
+			fprintf(out, "  %s  set 0x%08X, clear 0x%08X, xor 0x%08X\n", r->name, r->set,
+				r->clr, r->xor);
+	}
+	if (m->nblocks)
+		fprintf(out, "blocks\n");
+	for (uint32_t i = 0; i < m->nblocks; i++) {
+		const struct mf_block *b = &m->blocks[i];
+		fprintf(out, "  %-9s  %-8s 0x%08X, %u bytes, cost %u", b->name, b->model, b->base, b->size,
+			b->cost);
+		if (b->wait)
+			fprintf(out, ", wait %u", b->wait);
+		for (uint32_t k = 0; k < b->nparams; k++)
+			fprintf(out, ", %s %u", b->params[k].key, b->params[k].value);
+		fputc('\n', out);
+	}
+}
+
 static void print_reg(FILE *out, const struct mf_reg *r)
 {
 	const struct reg_info *ri = r->decl->reg;
 	char ty[64];
-	fprintf(out, "  0x%04X  %-7s %-7s ", r->addr, r->name,
-		r->bit ? "sbi" : r->inout ? "in/out" : "lds/sts");
+	if (r->addr > 0xFFFF || r->set)
+		fprintf(out, "  0x%08X  %-7s %-7s ", r->addr, r->name, r->set ? "atomic" : "ldr/str");
+	else
+		fprintf(out, "  0x%04X  %-7s %-7s ", r->addr, r->name,
+			r->bit ? "sbi" : r->inout ? "in/out" : "lds/sts");
 	if (!ri->n) {
 		fprintf(out, "%s", type_str(ri->ty, ty, sizeof ty));
 		if (ri->access != RA_RW)
@@ -1453,16 +2899,30 @@ void manifest_print(FILE *out, const struct manifest *m)
 	fprintf(out, "  %-9s  %s\n", "arch", m->arch);
 	fprintf(out, "  %-9s  %" PRIu64 " Hz (oscillator %" PRIu64 " Hz)\n", "clock", m->clock_hz,
 		m->osc_hz);
-	fprintf(out, "  %-9s  %02X %02X %02X\n", "signature", m->signature[0], m->signature[1],
-		m->signature[2]);
+	if (!bus_part(m))
+		fprintf(out, "  %-9s  %02X %02X %02X\n", "signature", m->signature[0], m->signature[1],
+			m->signature[2]);
 	print_mem(out, "flash", m->flash);
 	fputc('\n', out);
 	print_mem(out, "sram", m->sram);
 	fprintf(out, ", the top %u reserved\n", m->reserved);
-	print_mem(out, "eeprom", m->eeprom);
-	fputc('\n', out);
-	fprintf(out, "  %-9s  in/out 0x%04X..0x%04X, sbi/cbi 0x%04X..0x%04X\n", "io", m->io_base,
-		m->io_end - 1, m->io_base, m->io_bit_end - 1);
+	if (!bus_part(m)) {
+		print_mem(out, "eeprom", m->eeprom);
+		fputc('\n', out);
+		fprintf(out, "  %-9s  in/out 0x%04X..0x%04X, sbi/cbi 0x%04X..0x%04X\n", "io", m->io_base,
+			m->io_end - 1, m->io_base, m->io_bit_end - 1);
+	} else {
+		fprintf(out, "  %-9s  0x%08X..0x%08X\n", "io", m->io_base, m->io_end - 1);
+	}
+	if (m->caps.present) {
+		char caps[256];
+		deps_caps_text(m, caps, sizeof caps);
+		fprintf(out, "  %-9s  %s\n  %-9s  %u\n", "caps", caps, "tier", m->caps.tier);
+	}
+	if (m->pll.fbdiv)
+		fprintf(out, "  %-9s  crystal %" PRIu64 " Hz, PLL_SYS refdiv %u fbdiv %u postdiv %u %u\n",
+			"xosc", m->xosc_hz, m->pll.refdiv, m->pll.fbdiv, m->pll.postdiv1, m->pll.postdiv2);
+	print_bus(out, m);
 	fprintf(out, "vectors\n");
 	for (uint32_t i = 0; i < m->nvectors; i++)
 		fprintf(out, "  %2u  %s\n", i, m->vectors[i]);
@@ -1518,6 +2978,8 @@ int manifest_check(struct program *p, const struct manifest_opts *o)
 		p->manifest = read_device(p, dm, dev);
 		if (diag_error_count() == before)
 			check_isrs(p, p->manifest);
+		if (diag_error_count() == before)
+			deps_check_caps(p, p->manifest);
 	}
 	check_claims(p, p->manifest);  /* independent of the device table */
 	if (p->manifest)
@@ -1525,4 +2987,13 @@ int manifest_check(struct program *p, const struct manifest_opts *o)
 	if (o->dump && p->manifest && diag_error_count() == before)
 		manifest_print(o->out ? o->out : stdout, p->manifest);
 	return diag_error_count() - before;
+}
+
+const char *manifest_core_vector(const struct manifest *m, const char *name, uint32_t k)
+{
+	int v = m && name ? manifest_vector(m, name) : -1;
+	for (uint32_t i = 0; k && v >= 0 && i < m->ncore_vectors; i++)
+		if (m->core_vectors[i].vector == (uint32_t)v)
+			return m->vectors[m->core_vectors[i].core1];
+	return name;
 }

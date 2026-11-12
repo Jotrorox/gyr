@@ -1,0 +1,12 @@
+stop      until (asleep, wfi)
+time      625000 cycles (5.000 ms), 14655 executed, 474203 asleep (3.793 ms)
+core 1    held
+stack     core 0: 52 bytes (lowest MSP 0x20041fc4)
+exception core 0: 2 taken, 0 tail-chained, nested 1 deep
+uart GPIO0 "by DMA!\n" (8 bytes at 115200 baud)
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+UART0     tx "by DMA!\n" (8 bytes), rx 8 bytes
+timer     3847 us counted, 0 alarms fired
+DMA       ch0 8 transfers; ch1 8 transfers
+expect    2 met
+--- exit 0

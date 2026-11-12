@@ -1,0 +1,5 @@
+# A driver package stand-in (docs/drivers.md §1): `use meter` and
+# `use drivers.meter` reach src/, not this directory.
+[package]
+name = "meter"
+tier = 0

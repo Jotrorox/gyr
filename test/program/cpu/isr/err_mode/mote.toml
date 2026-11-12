@@ -1,0 +1,7 @@
+# [program.NAME] mode takes "burst" or "isr" (docs/program.md §17.11).
+[target]
+device = "atmega328p"
+clock = "16MHz"
+
+[program.uart_tx]
+mode = "fast"

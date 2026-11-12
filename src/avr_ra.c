@@ -8,7 +8,9 @@
  * instruction's uses and its definition share its position, so a result
  * never shares registers with an operand that dies at it. A register live
  * after a call-like instruction that does not define it is "across" a
- * call and must sit in call-saved registers the function's calls do not
+ * call and must sit in registers the call leaves alone (for a call or an
+ * arithmetic helper, the call-saved ones; the soft UART's transmitter
+ * keeps more, docs/avr.md §6.9) and that the function's calls do not
  * use for arguments, or in the frame. Ranges are then allocated in order
  * of their start over r2..r25; multi-byte values start at an even
  * register; a range that finds no room is spilled to the frame (Y+q, at
@@ -24,7 +26,8 @@ struct iv {
 	uint32_t v;             /* virtual register */
 	uint32_t start, end;
 	uint8_t size;
-	uint8_t across;         /* live across a call-like instruction */
+	uint32_t clob;          /* the registers the call-like instructions it is live
+				 * across may change (0: none) */
 	uint8_t hint;           /* preferred first register, 0 if none */
 	uint32_t share;         /* 1 + an operand that dies where this is defined and
 				 * whose registers it may take, or 0 */
@@ -212,7 +215,7 @@ int avr_ra_run(struct avr *A, struct ir_func *f, arena *tmp, struct avr_ra *out)
 					for (uint64_t m = live[w]; m; m &= m - 1) {
 						uint32_t v = w * 64 + (uint32_t)__builtin_ctzll(m);
 						if (v != x->dst)
-							ivs[v].across = 1;
+							ivs[v].clob |= avr_clobbers(A, f, x);
 					}
 			}
 			if (x->dst != IR_NONE && x->dst < nr)
@@ -339,7 +342,7 @@ int avr_ra_run(struct avr *A, struct ir_func *f, arena *tmp, struct avr_ra *out)
 	uint32_t nsp = 0;
 	uint64_t spill_busy = 0;
 	uint32_t busy = 0;
-	uint32_t crossing_ok = (MASK_CALL_SAVED & MASK_ALLOC) & ~argmask;
+
 	for (uint32_t i = 0; i < n; i++) {
 		struct iv *c = &order[i];
 		/* Expire. */
@@ -360,9 +363,9 @@ int avr_ra_run(struct avr *A, struct ir_func *f, arena *tmp, struct avr_ra *out)
 				k++;
 			}
 		}
-		uint32_t allowed = c->across ? crossing_ok : MASK_ALLOC;
+		uint32_t allowed = c->clob ? MASK_ALLOC & ~c->clob & ~argmask : MASK_ALLOC;
 		int hint = c->hint;
-		if (c->across && hint && !fits(0, crossing_ok, hint, c->size))
+		if (c->clob && hint && !fits(0, allowed, hint, c->size))
 			hint = 0;
 		int take = 0;
 		/* A call's result arrives after its arguments are gone: the

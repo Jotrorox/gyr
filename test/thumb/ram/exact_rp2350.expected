@@ -1,0 +1,16 @@
+cycles on the rp2350 at 150000000 Hz, from a function's first instruction to its return
+code in SRAM (#[ram]) takes these cycles; from XIP flash each 8-byte line it reads costs a miss of 48 cycles the first time, so its worst case is bounded (mote timing FN: how many lines)
+     best   worst  function
+        -       -  __reset              does not return
+      299    1172  main                 bounded (XIP miss cost 864: 18 lines)
+      124       -  hal.devices.rp2350.clock_init unbounded: the loop at 0x100001d8 (bb1) has no constant trip count
+      148     148  checksum             exact
+       11      20  share                data-dependent
+       64     256  mixed                bounded (XIP miss cost 192: 4 lines; it calls plain, which runs from XIP flash)
+       10      58  lookup               bounded (XIP miss cost 48: 1 line; it reads the flash constant TABLE)
+        7       7  fold                 exact
+       48     240  plain                bounded (XIP miss cost 192: 4 lines)
+        -       -  __trap               does not return
+        -       -  __trap_div_zero_ram  does not return
+        -       -  __bad_interrupt      does not return
+--- exit 0

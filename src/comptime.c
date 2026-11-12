@@ -2,6 +2,7 @@
  * implements are written down in docs/comptime.md. */
 
 #include "comptime.h"
+#include "program.h"
 #include "types_impl.h"
 
 #include <inttypes.h>
@@ -18,7 +19,7 @@
 #define CT_LEVELS 32         /* scratch arenas: one per nested loop iteration */
 #define LV_KEEP 255          /* the program's arena: results that outlive comptime */
 
-enum flow { F_NONE, F_BREAK, F_CONTINUE, F_RETURN, F_ABORT };
+enum flow { F_NONE, F_BREAK, F_CONTINUE, F_RETURN, F_ABORT, F_UNWIND };
 
 struct bind {
 	struct decl *d;
@@ -44,6 +45,7 @@ struct ev {
 	int depth, calls;
 	enum flow flow;
 	struct cval *flowval;    /* the value of break or return */
+	struct node *unwind;     /* F_UNWIND: the function `return … from` names */
 	struct bind *env;
 	uint32_t n, frame;       /* live bindings; first of the current call */
 	struct type *ret;        /* result type of the function running */
@@ -609,6 +611,59 @@ static struct cval *lookup(struct ev *ev, struct decl *d)
 
 /* ---- consts -------------------------------------------------------------- */
 
+/* The index of the field called name in the struct s, or -1. */
+static int field_named(const struct node *s, const char *name)
+{
+	for (uint32_t i = 0, k = 0; s && i < s->n; i++) {
+		if (s->list[i]->kind != N_FIELD)
+			continue;
+		if (!strcmp(s->list[i]->name, name))
+			return (int)k;
+		k++;
+	}
+	return -1;
+}
+
+/* The clock mote.toml configures (docs/manifest.md §13): a device
+ * manifest's DEVICE gets [target.PART] clock for its part, else [target]
+ * clock, in place of the factory clock the manifest states. Everything
+ * the clock derives is computed from DEVICE.clock, so it all follows. */
+static void configured_clock(struct ev *ev, struct decl *d, struct cval *v)
+{
+	if (!ev->proj || strcmp(d->name, "DEVICE") || !d->mod ||
+	    strncmp(d->mod->name, "hal.devices.", 12) || v->kind != CV_STRUCT || !d->ty)
+		return;
+	const struct project_cfg *cfg = &ev->proj->cfg;
+	struct node *s = d->ty->kind == TY_STRUCT ? struct_node(d->ty) : NULL;
+	int kn = field_named(s, "name"), kc = field_named(s, "clock");
+	if (kn < 0 || kc < 0 || (uint32_t)kn >= v->u.agg.n || (uint32_t)kc >= v->u.agg.n)
+		return;
+	const struct cval *nm = &v->u.agg.e[kn];
+	char part[32] = "";
+	for (uint32_t i = 0; nm->kind == CV_ARRAY && i < nm->u.agg.n && i + 1 < sizeof part; i++)
+		part[i] = (char)nm->u.agg.e[i].u.i;
+	uint32_t hz = cfg->clock;
+	for (uint32_t i = 0; i < cfg->nclocks; i++)
+		if (!strcmp(cfg->clocks[i].part, part))
+			hz = cfg->clocks[i].hz;
+	struct cval *c = &v->u.agg.e[kc];
+	if (hz && c->kind == CV_QTY)
+		c->u.i = hz;
+}
+
+/* [std] tick (docs/exec.md §14.4): STD_TICK_US of a device manifest, of
+ * hal.timer.tick and of exec.event gets it, in microseconds, in place of
+ * its 0; the constants that make the tick (an AVR's TICK_PRESCALER, an
+ * RP2's EXEC_TICK_US) follow. */
+static void configured_tick(struct ev *ev, struct decl *d, struct cval *v)
+{
+	if (!ev->proj || strcmp(d->name, "STD_TICK_US") || !d->mod || v->kind != CV_INT ||
+	    !ev->proj->cfg.tick_us || (strncmp(d->mod->name, "hal.devices.", 12) &&
+	    strcmp(d->mod->name, "hal.timer.tick") && strcmp(d->mod->name, "exec.event")))
+		return;
+	v->u.i = ev->proj->cfg.tick_us;
+}
+
 static struct cval *const_value(struct ev *ev, struct decl *d, span use)
 {
 	if (d->cstate == 2)
@@ -631,6 +686,9 @@ static struct cval *const_value(struct ev *ev, struct decl *d, span use)
 	ev->what_name = d->name;
 	uint64_t s0 = ev->steps;
 	struct cval *v = eval(ev, d->node->c);
+	if (ev->flow == F_UNWIND)
+		ct_error(ev, d->node->c->sp, "'return ... from %s' found no call of '%s' inside the "
+			 "value of '%s'", ev->unwind->name, ev->unwind->name, d->name);
 	if (ev->flow == F_NONE && (v = coerce(ev, d->node->c->sp, v, d->ty)))
 		v = copy(ev, v, LV_KEEP, d->node->c->sp);
 	d->csteps = ev->steps - s0;
@@ -647,6 +705,8 @@ static struct cval *const_value(struct ev *ev, struct decl *d, span use)
 		ev->flow = F_ABORT;
 		return NULL;
 	}
+	configured_clock(ev, d, v);
+	configured_tick(ev, d, v);
 	d->val = v;
 	d->cstate = 2;
 	return v;
@@ -1398,10 +1458,72 @@ static struct type *fn_type(struct node *fn)
 	return t && t->kind == TY_FN ? t : NULL;
 }
 
+/* ---- comptime built-ins (docs/comptime.md §7) ------------------------------ */
+
+static int is_intrinsic(const struct node *fn)
+{
+	for (uint32_t i = 0; fn->attrs && i < fn->attrs->n; i++)
+		if (fn->attrs->list[i]->op == ATTR_INTRINSIC + 1)
+			return 1;
+	return 0;
+}
+
+/* A Span value as a span: a struct whose first three fields are file,
+ * start and end (std.program's Span, docs/program.md §5). */
+static int span_of(struct cval *v, span *out)
+{
+	v = deref(v);
+	if (!v || v->kind != CV_STRUCT || v->u.agg.n < 3)
+		return -1;
+	out->file = (uint32_t)deref(&v->u.agg.e[0])->u.i;
+	out->start = (uint32_t)deref(&v->u.agg.e[1])->u.i;
+	out->end = (uint32_t)deref(&v->u.agg.e[2])->u.i;
+	return out->file < diag_file_count() ? 0 : -1;
+}
+
+/* A byte array's text, NUL-terminated and cut at cap. */
+static void bytes_text(struct cval *v, char *buf, size_t cap)
+{
+	size_t n = 0;
+	v = deref(v);
+	for (uint32_t i = 0; v && v->kind == CV_ARRAY && i < v->u.agg.n && n + 1 < cap; i++)
+		buf[n++] = (char)deref(&v->u.agg.e[i])->u.i;
+	buf[n] = 0;
+}
+
+/* error_at(at: Span, msg: &[u8]) -> never and error_note(at, msg, note_at,
+ * note) -> never: the error is the user's, at the span the library names
+ * (a token of a program body), with no note pointing into the library. */
+static struct cval *ct_intrinsic(struct ev *ev, struct node *at, struct node *fn,
+				 struct cval **args, uint32_t n)
+{
+	char msg[512], note[512];
+	span sp, nsp;
+	int err = !strcmp(fn->name, "error_at"), en = !strcmp(fn->name, "error_note");
+	if ((err && n == 2) || (en && n == 4)) {
+		if (span_of(args[0], &sp) != 0 || (en && span_of(args[2], &nsp) != 0))
+			return ct_error(ev, at->sp, "%s: the span names no file", fn->name);
+		bytes_text(args[1], msg, sizeof msg);
+		if (ev->flow != F_ABORT) {
+			error_at(sp, "%s", msg);
+			if (en) {
+				bytes_text(args[3], note, sizeof note);
+				note_at(nsp, "%s", note);
+			}
+		}
+		ev->flow = F_ABORT;
+		return NULL;
+	}
+	return ct_error(ev, at->sp, "'%s' is declared #[intrinsic], but the comptime interpreter "
+			"has no built-in of that name", fn->name);
+}
+
 static struct cval *call_fn(struct ev *ev, struct node *at, struct node *fn,
 			    struct cval **args, uint32_t n)
 {
 	const char *name = fn->name ? fn->name : "?";
+	if (!fn->c && fn->decl && fn->decl->mod && fn->decl->mod->std && is_intrinsic(fn))
+		return ct_intrinsic(ev, at, fn, args, n);
 	if (!fn->c)
 		return ct_error(ev, at->sp, "function '%s' has no body here and cannot run at "
 				"compile time", name);
@@ -1436,8 +1558,8 @@ static struct cval *call_fn(struct ev *ev, struct node *at, struct node *fn,
 		r = t ? type_val(ev, t, at->sp) : NULL;
 	} else {
 		r = eval(ev, fn->c);
-		if (ev->flow == F_RETURN) {
-			ev->flow = F_NONE;
+		if (ev->flow == F_RETURN || (ev->flow == F_UNWIND && ev->unwind == fn)) {
+			ev->flow = F_NONE;  /* return … from: the innermost call of f */
 			r = ev->flowval;
 		}
 	}
@@ -1810,6 +1932,14 @@ static struct cval *call(struct ev *ev, struct node *x)
 	if (cd && cd->kind == DK_IMPORT)
 		cd = cd->target;
 
+	if (cd && cd->kind == DK_BUILTIN && !strcmp(cd->name, "assert") && x->n == 1) {
+		struct cval *c = eval(ev, x->list[0]);
+		if (ev->flow || !c)
+			return NULL;
+		if (c->kind == CV_BOOL && !c->u.i)
+			return ct_error(ev, x->sp, "assertion failed");
+		return cv_new(ev, CV_UNIT, NULL, x->sp);
+	}
 	if (cd && cd->kind == DK_BUILTIN && (!strcmp(cd->name, "Some") || !strcmp(cd->name, "Ok") ||
 					     !strcmp(cd->name, "Err"))) {
 		if (x->n != 1)
@@ -2196,7 +2326,7 @@ static void iter_leave(struct ev *ev, int own, span at)
 {
 	if (!own)
 		return;
-	if ((ev->flow == F_BREAK || ev->flow == F_RETURN) && ev->flowval) {
+	if ((ev->flow == F_BREAK || ev->flow == F_RETURN || ev->flow == F_UNWIND) && ev->flowval) {
 		ev->level--;
 		struct cval *v = copy(ev, ev->flowval, ev->level, at);
 		ev->level++;
@@ -2305,6 +2435,41 @@ static struct cval *match_expr(struct ev *ev, struct node *x)
 		ev->n = top;
 	}
 	return ct_error(ev, x->sp, "no arm of this match matches at compile time");
+}
+
+static struct cval *flow_with(struct ev *ev, enum flow f, struct node *value, struct type *t,
+			      span at);
+
+/* return e from f (docs/comptime.md): leaves every call up to the
+ * innermost running call of f, whose result is e, or Err(e) when the
+ * checker marked it so (x->op). */
+static struct cval *return_from(struct ev *ev, struct node *x)
+{
+	struct node *fx = x->b;
+	while (fx && fx->kind == N_PAREN)
+		fx = fx->a;
+	struct decl *d = fx ? fx->decl : NULL;
+	while (d && d->kind == DK_IMPORT)
+		d = d->target;
+	struct type *ft = d && d->node ? fn_type(d->node) : NULL;
+	if (!ft || ft->kind != TY_FN)
+		return ct_error(ev, x->sp, "'return ... from' needs a function");
+	struct type *r = ft->a;
+	if (x->op == 1) {
+		flow_with(ev, F_UNWIND, x->a, r->b, x->sp);
+		if (ev->flow != F_UNWIND)
+			return NULL;
+		struct cval *v = some(ev, CV_RESULT, 1, ev->flowval, r, x->sp);
+		if (!v) {
+			ev->flow = F_ABORT;
+			return NULL;
+		}
+		ev->flowval = v;
+	} else if (!flow_with(ev, F_UNWIND, x->a, r, x->sp) && ev->flow != F_UNWIND) {
+		return NULL;
+	}
+	ev->unwind = d->node;
+	return NULL;
 }
 
 static struct cval *flow_with(struct ev *ev, enum flow f, struct node *value, struct type *t,
@@ -2491,6 +2656,8 @@ static struct cval *eval1(struct ev *ev, struct node *x)
 		return unit(ev);
 	}
 	case N_RETURN:
+		if (x->b)
+			return return_from(ev, x);
 		return flow_with(ev, F_RETURN, x->a, ev->ret, x->sp);
 	case N_BREAK:
 		return flow_with(ev, F_BREAK, x->a, NULL, x->sp);
@@ -2672,6 +2839,7 @@ int comptime_run(struct program *p, const struct comptime_opts *o)
 		goto done;
 	p->mono_budget = pr->mono_budget;
 	p->opt = pr->opt;
+	p->cfg = pr->cfg;
 
 	struct ev ev = {.p = p, .proj = pr, .env = env};
 	ev.tc.p = p;
@@ -2697,7 +2865,7 @@ int comptime_run(struct program *p, const struct comptime_opts *o)
 					ev_start(&ev, d->sp, "the address of register", d->name);
 					ev.tc.mod = m;
 					struct cval *v = eval(&ev, x->a);
-					if (!ev.flow && v && (v = coerce(&ev, x->a->sp, v, t_usize)))
+					if (!ev.flow && v && (v = coerce(&ev, x->a->sp, v, t_uint_bits(32))))
 						d->val = copy(&ev, v, LV_KEEP, x->a->sp);
 					d->cstate = d->val ? 2 : 3;
 				}
@@ -2711,9 +2879,16 @@ int comptime_run(struct program *p, const struct comptime_opts *o)
 		struct cval *v = eval(&ev, x->a);
 		if (!ev.flow && v && (v = coerce(&ev, x->sp, v, x->ty)))
 			x->val = copy(&ev, v, LV_KEEP, x->sp);
-		if (ev.flow == F_RETURN || ev.flow == F_BREAK || ev.flow == F_CONTINUE)
+		if (ev.flow == F_UNWIND)
+			ct_error(&ev, x->sp, "'return ... from %s' found no call of '%s' inside this "
+				 "comptime expression", ev.unwind->name, ev.unwind->name);
+		else if (ev.flow == F_RETURN || ev.flow == F_BREAK || ev.flow == F_CONTINUE)
 			ct_error(&ev, x->sp, "control cannot leave a comptime expression");
 	}
+
+	/* Program bodies, through std.program (docs/program.md §6). */
+	if (diag_error_count() == before && program_any(p))
+		program_bodies((struct ct_ev *)&ev, p, o->programs, out);
 
 	if (o->dump && diag_error_count() == before) {
 		for (uint32_t i = 0; i < p->nmods; i++) {
@@ -2752,6 +2927,104 @@ done:
 	ct_project_free(pr);
 	arena_free(&ctx);
 	return diag_error_count() - before;
+}
+
+/* ---- the interface program.c uses (docs/comptime.md §7) ------------------ */
+
+void ct_begin(struct ct_ev *c, span origin, const char *what, const char *name,
+	      struct module *m)
+{
+	struct ev *ev = (struct ev *)c;
+	ev_start(ev, origin, what, name);
+	ev->tc.mod = m;
+}
+
+int ct_failed(const struct ct_ev *c)
+{
+	return ((const struct ev *)c)->flow != F_NONE;
+}
+
+struct cval *ct_eval(struct ct_ev *c, struct node *x, struct type *t)
+{
+	struct ev *ev = (struct ev *)c;
+	struct cval *v = eval(ev, x);
+	if (!ev->flow && v)
+		v = coerce(ev, x->sp, v, t);
+	return ev->flow ? NULL : v;
+}
+
+struct cval *ct_call(struct ct_ev *c, span at, struct node *fn, struct cval **args, uint32_t n)
+{
+	struct ev *ev = (struct ev *)c;
+	struct node site = {.kind = N_CALL, .sp = at};
+	struct cval *r = call_fn(ev, &site, fn, args, n);
+	if (ev->flow == F_UNWIND)
+		return ct_error(ev, at, "'return ... from %s' found no call of '%s'", ev->unwind->name,
+				ev->unwind->name);
+	return ev->flow ? NULL : r;
+}
+
+struct cval *ct_agg(struct ct_ev *c, int kind, struct type *ty, uint32_t n, uint32_t cap,
+		    span at)
+{
+	return cv_agg((struct ev *)c, kind, ty, n, cap, at);
+}
+
+struct cval *ct_scalar(struct ct_ev *c, int kind, uint64_t bits, struct type *ty, span at)
+{
+	struct cval *v = cv_new((struct ev *)c, kind, ty, at);
+	if (v)
+		v->u.i = (int64_t)bits;
+	return v;
+}
+
+struct cval *ct_ref(struct ct_ev *c, struct cval *to, struct type *ty, span at)
+{
+	struct cval *v = cv_new((struct ev *)c, CV_REF, ty, at);
+	if (v)
+		v->u.ref = to;
+	return v;
+}
+
+int ct_store(struct ct_ev *c, struct cval *slot, const struct cval *v, span at)
+{
+	return copy_into((struct ev *)c, slot, v, slot->lvl, at);
+}
+
+struct cval *ct_keep(struct ct_ev *c, const struct cval *v, span at)
+{
+	return copy((struct ev *)c, v, LV_KEEP, at);
+}
+
+int ct_quantity(const char *method, const char *digits, size_t len, int64_t *base,
+		const char **unit)
+{
+	int k = unit_index(method);
+	int64_t whole = 0, frac = 0, div = 1, scale;
+	int after = 0;
+	if (k < 0)
+		return -1;
+	scale = units[k].scale;
+	for (size_t i = 0; i < len; i++) {
+		char ch = digits[i];
+		if (ch == '_')
+			continue;
+		if (ch == '.' && !after) {
+			after = 1;
+			continue;
+		}
+		if (ch < '0' || ch > '9' || div > INT64_MAX / 10 / scale || whole > INT64_MAX / 10)
+			return -2;
+		if (after)
+			frac = frac * 10 + (ch - '0'), div *= 10;
+		else
+			whole = whole * 10 + (ch - '0');
+	}
+	if ((frac * scale) % div || whole > (INT64_MAX - frac * scale / div) / scale)
+		return -2;
+	*base = whole * scale + frac * scale / div;
+	*unit = units[k].unit;
+	return 0;
 }
 
 uint64_t comptime_steps(const struct decl *d)

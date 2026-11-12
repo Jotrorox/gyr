@@ -1,0 +1,15 @@
+stop      until
+time      375001 cycles (2.500 ms), 164690 executed, 55904 asleep (372.693 us)
+boot      the boot ROM's start: the IMAGE_DEF at 0x10000080, entered through the vector table at 0x10000000
+core 1    held
+stack     core 0: 52 bytes (lowest MSP 0x20081fc4)
+exception core 0: 14 taken, 0 tail-chained, nested 1 deep
+ws2812 GPIO16: 2 frames of 16 pixels, each latched by 304.3 us low at least; highs 373..373 ns (0) and 873..873 ns (1), bits 1247..1253 ns; all within the datasheet's windows
+ws2812 GPIO16 frame 0: 0000ff 0001ff 0002ff 0003ff 0004ff 0005ff 0006ff 0007ff 0008ff 0009ff 000aff 000bff 000cff 000dff 000eff 000fff
+ws2812 GPIO16 frame 1: 0100fe 0101fe 0102fe 0103fe 0104fe 0105fe 0106fe 0107fe 0108fe 0109fe 010afe 010bfe 010cfe 010dfe 010efe 010ffe
+clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
+timer     TIMER0: 1387 us counted, 0 alarms fired
+timer     TIMER1: 0 us counted, 0 alarms fired
+PIO0      sm0 3075 instructions, pc 0 (stalled)
+expect    3 met
+--- exit 0

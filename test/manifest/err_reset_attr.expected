@@ -1,0 +1,9 @@
+--- stderr
+err_reset_attr.mt:5:3: error: #[reset] gives a register's value at reset: #[reset(V)]
+   5 | #[reset]
+     |   ^~~~~
+err_reset_attr.mt:9:3: error: #[reset] belongs on a reg declaration
+   9 | #[reset(1)]
+     |   ^~~~~
+2 errors generated.
+--- exit 1

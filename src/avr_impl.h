@@ -49,12 +49,19 @@ struct avr_mi {
 	uint8_t ptr, mode;
 	uint8_t set;        /* MI_BR: brbs */
 	uint8_t sym;        /* MI_RJMP: target is a symbol */
+	uint8_t lng;        /* MI_RJMP/MI_RCALL to a symbol: jmp/call (two words) */
 	uint16_t k;
 	uint32_t target;
 	int32_t addend;
 	int64_t trips;      /* MI_LOOP */
 	uint8_t argfix;     /* 1/2: k becomes lo8/hi8 of -(F + pushed + 3), the
 			     * offset of the stack arguments from Y (finish_func) */
+	uint32_t site;      /* MI_RCALL of a trap stub: 1 + its index in avr.sites */
+	uint32_t file;      /* 1 + the source file of the IR instruction it was selected
+			     * for (a prologue's: its function's); 0 in the runtime */
+	uint32_t pos;       /* 1 + the byte offset of that IR instruction's span in its file
+			     * (a prologue's: its function's); 0: none (docs/debug.md §4) */
+	uint8_t pro;        /* part of the prologue (docs/debug.md §4) */
 	/* Filled by relaxation. */
 	uint32_t addr;      /* byte offset in the part */
 	uint8_t words;
@@ -111,12 +118,20 @@ struct avr {
 	uint32_t sym_bad;       /* symbol of __bad_interrupt, or UINT32_MAX */
 	uint32_t trap_sym[IRT__COUNT];   /* trap stubs, UINT32_MAX until used */
 	uint32_t trap_main;     /* __trap */
+	int long_jumps;         /* the part is larger than rjmp's reach: jmp/call between parts */
+	uint32_t reboot_sym;    /* __reboot (docs/hw.md §5), UINT32_MAX until used */
+	uint8_t *io_written;    /* per data address below io_end: some IR function
+				 * stores to it (what __reboot puts back) */
 	uint32_t helper_sym[64];         /* helpers by id, UINT32_MAX until used */
+	uint32_t uart_cycles[AVR_MAX_UARTS];  /* the bit time of each uart helper */
+	uint32_t nuart_helpers;
 	uint32_t init_sym;
 	uint32_t *fn_sym;       /* per IR function index: its symbol */
 	uint16_t wdtcr, mcusr;  /* data addresses, 0 if the device has none */
 	uint32_t ramend;
 	struct avr_fn *cur;     /* the part being emitted */
+	uint32_t src_file;      /* avr_mi.file of what is emitted now */
+	uint32_t src_pos;       /* and its avr_mi.pos */
 	uint32_t nparts_max;    /* capacity of img->fns (fixed: pointers stay valid) */
 	uint8_t **pused;        /* per IR function index: which parameters it reads */
 	uint32_t main_frame;    /* bytes of main's frame */
@@ -136,6 +151,10 @@ struct avr {
 	 * a static address, resolved to PC ranges after layout. */
 	struct avr_mark *marks;
 	uint32_t nmarks, capmarks;
+	/* The trap sites (docs/avr.md §7): reason and span per trap call, its
+	 * address found after layout by the MI that names it. */
+	struct avr_trap_site *sites;
+	uint32_t nsites, capsites;
 };
 
 struct avr_mark {
@@ -182,17 +201,25 @@ uint32_t avr_part_index(struct avr *A, const struct avr_fn *fn);
 /* ---- avr_rt.c: the runtime (docs/avr.md §3, §4, §6.6, §6.8, §7) ------------- */
 
 /* Helpers, by id: kind | width index. */
-enum { H_MUL, H_SMUL, H_UDIV, H_UREM, H_DIV, H_REM, H_SPIN, H__KINDS };
+enum { H_MUL, H_SMUL, H_UDIV, H_UREM, H_DIV, H_REM, H_SPIN, H_UART, H_RUN, H__KINDS };
 /* The symbol of helper kind for operands of w bytes (1, 2, 4, 8), made on
  * first use. */
 uint32_t avr_helper(struct avr *A, int kind, uint32_t w);
 /* The symbol of the trap stub for reason, made on first use. */
 uint32_t avr_trap_stub(struct avr *A, int reason);
+/* The symbol of __reboot, the restart behind a micronucleus bootloader
+ * (docs/hw.md §5), made on first use. */
+#define AVR_REBOOT_PART (-100)
+uint32_t avr_reboot_sym(struct avr *A);
 /* Emits the vector table and the startup, after the functions. */
 void avr_emit_vectors(struct avr *A, struct avr_fn *vec);
 void avr_emit_init(struct avr *A, struct avr_fn *init);
 /* Emits the bodies of the runtime parts made on demand. */
 void avr_emit_runtime(struct avr *A);
+/* The symbol of the soft UART transmitter for bits of `cycles` cycles
+ * (docs/avr.md §6.9), made on first use; UINT32_MAX after reporting
+ * that more than AVR_MAX_UARTS bit times are used. */
+uint32_t avr_uart_helper(struct avr *A, uint32_t cycles);
 /* The exact-cycle delay of docs/avr.md §6.8, inline into A->cur. Returns
  * 0, or -1 when c is beyond the longest delay. */
 int avr_emit_delay(struct avr *A, uint64_t c);
@@ -224,6 +251,18 @@ uint8_t avr_ret_reg(uint32_t n);
 /* Does in call a function or a helper (so the call-used registers do not
  * survive it)? Sets *args to the mask of argument registers it uses. */
 int avr_calllike(struct avr *A, const struct ir_func *f, const struct ir_insn *in, uint32_t *args);
+
+/* The registers a call-like instruction (avr_calllike) may change: the
+ * call-used ones, or for the soft UART's transmitter its own few
+ * (docs/avr.md §6.9). */
+uint32_t avr_clobbers(struct avr *A, const struct ir_func *f, const struct ir_insn *in);
+
+/* The soft UART's transmitter (docs/avr.md §6.9): the byte in r24, the
+ * pin's mask in r25, which it keeps; it changes r0, r18, r19, r24 and X
+ * (and r20, Z for slow bauds: avr_uart_clobbers). */
+#define UART_BYTE_REG 24
+#define UART_MASK_REG 25
+uint32_t avr_uart_clobbers(uint32_t cycles);
 
 /* Register allocation of f (avr_ra.c). Temporaries in tmp; the result in
  * the image's arena. Returns 0, or -1 after an error. */

@@ -1,0 +1,85 @@
+device attiny85
+  arch       Avr25
+  clock      16500000 Hz (oscillator 8000000 Hz)
+  signature  1E 93 0B
+  flash      0x0000, 8192 bytes, pages of 64
+  sram       0x0060, 512 bytes, the top 2 reserved
+  eeprom     0x0000, 512 bytes, pages of 4
+  io         in/out 0x0020..0x005F, sbi/cbi 0x0020..0x003F
+  caps       ram = 512 B, flash = 8 KB, exact-timing, cores = 1
+  tier       0
+vectors
+   0  RESET
+   1  INT0
+   2  PCINT0
+   3  TIMER1_COMPA
+   4  TIMER1_OVF
+   5  TIMER0_OVF
+   6  EE_RDY
+   7  ANA_COMP
+   8  ADC
+   9  TIMER1_COMPB
+  10  TIMER0_COMPA
+  11  TIMER0_COMPB
+  12  WDT
+  13  USI_START
+  14  USI_OVF
+pins
+  PB0 PB1 PB2 PB3 PB4 PB5
+interrupts
+  INT0    low change falling rising; PB2
+  PCINT0  change; PB0 PB1 PB2 PB3 PB4 PB5
+sleep
+  Idle       INT0 PCINT0 TIMER1_COMPA TIMER1_OVF TIMER0_OVF EE_RDY ANA_COMP ADC TIMER1_COMPB TIMER0_COMPA TIMER0_COMPB WDT USI_START USI_OVF
+  AdcNoise   INT0 PCINT0 EE_RDY ADC WDT USI_START
+  PowerDown  INT0 PCINT0 WDT USI_START
+enables
+  INT0         GIMSK.int0
+  PCINT0       GIMSK.pcie
+  TIMER1_COMPA TIMSK.ocie1a
+  TIMER1_OVF   TIMSK.toie1
+  TIMER0_OVF   TIMSK.toie0
+  EE_RDY       EECR.eerie
+  ANA_COMP     ACSR.acie
+  ADC          ADCSRA.adie
+  TIMER1_COMPB TIMSK.ocie1b
+  TIMER0_COMPA TIMSK.ocie0a
+  TIMER0_COMPB TIMSK.ocie0b
+  WDT          WDTCR.wdie
+  USI_START    USICR.usisie
+  USI_OVF      USICR.usioie
+registers
+  0x0026  ADCSRA  sbi     adps 0..2, adie 3, adif 4 w1c, adate 5, adsc 6, aden 7
+  0x0028  ACSR    sbi     acis 0..1, acie 3, aci 4 w1c, aco 5 ro, acbg 6, acd 7
+  0x002D  USICR   sbi     usitc 0 wo, usiclk 1 wo, usics 2..3, usiwm 4..5, usioie 6, usisie 7
+  0x002E  USISR   sbi     usicnt 0..3, usidc 4 ro, usipf 5 w1c, usioif 6 w1c, usisif 7 w1c
+  0x002F  USIDR   sbi     u8
+  0x0030  USIBR   sbi     u8 ro
+  0x0031  GPIOR0  sbi     b0 0, b1 1, b2 2, b3 3, b4 4, b5 5, b6 6, b7 7
+  0x0032  GPIOR1  sbi     b0 0, b1 1, b2 2, b3 3, b4 4, b5 5, b6 6, b7 7
+  0x0033  GPIOR2  sbi     b0 0, b1 1, b2 2, b3 3, b4 4, b5 5, b6 6, b7 7
+  0x0035  PCMSK   sbi     pcint0 0, pcint1 1, pcint2 2, pcint3 3, pcint4 4, pcint5 5
+  0x0036  PINB    sbi     pinb0 0 w1t, pinb1 1 w1t, pinb2 2 w1t, pinb3 3 w1t, pinb4 4 w1t, pinb5 5 w1t
+  0x0037  DDRB    sbi     ddb0 0, ddb1 1, ddb2 2, ddb3 3, ddb4 4, ddb5 5
+  0x0038  PORTB   sbi     pb0 0, pb1 1, pb2 2, pb3 3, pb4 4, pb5 5
+  0x003C  EECR    sbi     eere 0, eepe 1, eempe 2, eerie 3, eepm 4..5
+  0x0041  WDTCR   in/out  wdp 0..2, wde 3, wdce 4, wdp3 5, wdie 6, wdif 7 w1c
+  0x0047  PLLCSR  in/out  plock 0 ro, plle 1, pcke 2, lsm 7
+  0x0048  OCR0B   in/out  u8
+  0x0049  OCR0A   in/out  u8
+  0x004A  TCCR0A  in/out  wgm0 0..1, com0b 4..5, com0a 6..7
+  0x004B  OCR1B   in/out  u8
+  0x004C  GTCCR   in/out  psr0 0, psr1 1, foc1a 2 wo, foc1b 3 wo, com1b 4..5, pwm1b 6, tsm 7
+  0x004D  OCR1C   in/out  u8
+  0x004E  OCR1A   in/out  u8
+  0x004F  TCNT1   in/out  u8
+  0x0050  TCCR1   in/out  cs1 0..3, com1a 4..5, pwm1a 6, ctc1 7
+  0x0052  TCNT0   in/out  u8
+  0x0053  TCCR0B  in/out  cs0 0..2, wgm02 3, foc0b 6 wo, foc0a 7 wo
+  0x0054  MCUSR   in/out  porf 0, extrf 1, borf 2, wdrf 3
+  0x0055  MCUCR   in/out  isc0 0..1, bodse 2, sm 3..4, se 5, pud 6, bods 7
+  0x0058  TIFR    in/out  tov0 1 w1c, tov1 2 w1c, ocf0b 3 w1c, ocf0a 4 w1c, ocf1b 5 w1c, ocf1a 6 w1c
+  0x0059  TIMSK   in/out  toie0 1, toie1 2, ocie0b 3, ocie0a 4, ocie1b 5, ocie1a 6
+  0x005A  GIFR    in/out  pcif 5 w1c, intf0 6 w1c
+  0x005B  GIMSK   in/out  pcie 5, int0 6
+--- exit 0

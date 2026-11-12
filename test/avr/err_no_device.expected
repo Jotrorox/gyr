@@ -1,4 +1,4 @@
 --- stderr
-mote: error: the program names no device: give --target NAME (the AVR backend needs a device manifest)
+mote: error: no target part: give --target NAME or [target] device in mote.toml
 1 error generated.
 --- exit 1

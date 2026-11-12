@@ -1,0 +1,6 @@
+# Both programs on PIO block 0 (docs/program.md §10.2).
+[program.a]
+block = 0
+
+[program.b]
+block = 0

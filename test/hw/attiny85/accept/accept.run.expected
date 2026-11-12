@@ -1,0 +1,6 @@
+stop      until (asleep, idle)
+time      115500000 cycles (7.000 s), 94770 executed, 17873730 asleep (1.083 s), 97531500 in the bootloader (5.911 s)
+stack     4 bytes (lowest SP 0x0259)
+boot      micronucleus at 2 (0.121 us), after power-on; the program from 97531504 (5.911 s)
+expect    3 met
+--- exit 0

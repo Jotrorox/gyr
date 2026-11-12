@@ -1,0 +1,14 @@
+# mote: sim ../../../../std/drivers/sht40/examples/log_temp.mt
+# log_temp, the third hardware program (docs/drivers.md §5), against the
+# simulator's SHT40 (docs/sim.md §8.9) behind the micronucleus model: the
+# program starts at 5.911 s, logs its first line, and reads every 2 s plus
+# the reading itself. Each reading is the command, about 51 reads the
+# sensor does not acknowledge while it measures (8.3 ms), and the six
+# bytes; the log on PB1 at 115200 baud prints each temperature as the
+# q<8,8> it is. The sensor reads 21.5 C, then -10.25 C from 9 s on: four
+# readings by 12 s.
+i2c PB0 PB2
+sht40 0x44 21.5 40
+at 9s: sht40 0x44 -10.25 80
+until 12s
+expect sht40 0x44 reads 4

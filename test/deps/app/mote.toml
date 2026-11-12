@@ -1,0 +1,6 @@
+[target]
+device = "attiny85"
+
+[deps]
+meter = { path = "../meter" }
+sht40 = { path = "../sht40" }

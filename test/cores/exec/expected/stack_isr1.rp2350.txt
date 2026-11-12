@@ -1,0 +1,16 @@
+stack of main: 12 bytes
+      0  __reset         no frame
+     12  hal.devices.rp2350.core_launch 12 pushed
+stack of __bad_interrupt (unused vectors): 36 bytes
+     36  __bad_interrupt 36 exception frame (4 of them realignment)
+stack of isr IO_IRQ_BANK0 (vector 36): 36 bytes
+     36  edge0           36 exception frame (4 of them realignment)
+stack of isr IO_IRQ_BANK0 (vector 36, core 1): 36 bytes
+     36  core.1.edge1    36 exception frame (4 of them realignment)
+worst case 48 bytes: main 12 + __bad_interrupt 36 (one interrupt level)
+stack of core 1: 0 bytes
+      0  __core1         no frame
+worst case of core 1 36 bytes: core 1 0 + its interrupt entries 36 (1 level)
+core 0: 48 bytes, stack from 0x20081ff8 down to 0x20081fc8; the next core's stack at 0x20081000, 4040 bytes spare
+core 1: 36 bytes, stack from 0x20081000 down to 0x20080fdc; statics end at 0x20000038, 528292 bytes spare
+--- exit 0

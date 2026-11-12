@@ -1,0 +1,11 @@
+# mote: sim gate.hex --std ../../../std --target rp2040
+# The PIO's pins reach a pad only through its function (docs/sim_pio.md §7,
+# gate.s): GPIO_IN as GPIO8 and GPIO9 move between the SIO, PIO0 and PIO1,
+# and PIO0 goes back into reset.
+at 0us: mem 0x20000100 0
+expect r8 0x200
+expect r9 0x300
+expect r10 0x100
+expect r11 0x300
+expect r12 0x200
+expect stop break

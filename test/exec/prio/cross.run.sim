@@ -1,0 +1,19 @@
+# mote: sim cross.mt
+# cross.mt (docs/exec.md §15.5): main starts the low task, which takes the
+# Mutex at about 1.28 ms (the clock's start-up first), and the high one,
+# whose with_timeout gives up 1 ms after it started (GPIO25 toggles at
+# 2.23 ms); its lock waits until the low task releases it 2 ms after it
+# took it (GPIO25 toggles at 3.26 ms), then the Channel's value (3) and
+# the low task the high one spawned (100) reach DONE, and the core sleeps.
+# Each toggle is expected within 50 us either side: the start-up before
+# the tasks moves with the code's size and speed (a window of 2 us once
+# held a toggle at 2.25 ms and failed when the start-up got 18 us faster),
+# and 50 us still tells a timeout of 1 ms and a hold of 2 ms apart.
+until 5ms
+expect GPIO25 toggles 2
+expect GPIO25 low at 2185us
+expect GPIO25 high at 2285us
+expect GPIO25 high at 3210us
+expect GPIO25 low at 3310us
+expect mem 0x20000028 103 0 0 0
+expect stop sleep

@@ -1,0 +1,6 @@
+--- stderr
+err_index.mt:10:13: error: cannot index [Shape..; ..64]: a sequential array's elements differ in size, so it is iterated, not indexed; build an index array of references while iterating (var idx: [&Shape..; ..N] = []; for s in &shapes { idx.push(s) }) and index that
+  10 |     let s = shapes[1]
+     |             ^~~~~~~~~
+1 error generated.
+--- exit 1

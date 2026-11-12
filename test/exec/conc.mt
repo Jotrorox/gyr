@@ -22,8 +22,8 @@ async fn main() {                       // on a part: set up, spawn, hand over t
     spawn blink(gpio.pin(PB0).output())
     loop {
         select {
-            _ = btn.edge()          => power.reset(),
-            _ = timer.after(1.h())  => {},
+            _ = btn.edge() => power.reset(),
+            _ = timer.after(1.h()) => {}
         }
     }
 }

@@ -1,0 +1,5 @@
+# The write hook's side table for writehook.hex (docs/sim.md §9.3).
+version 1
+region 0x100000c4 0x100000ca 0x20000100 0x20000104 freed
+region 0x100000ca 0x100000cc 0x20007ff0 0x20008000 stack top
+region 0x100000ce 0x100000d0 0x20007ff0 0x20007ff4 the frame's return address

@@ -1,0 +1,6 @@
+--- stderr
+err_varmode_fixed_array.mt:6:18: error: an array of Shape.. is sequential: its capacity is in bytes, as in [Shape..; ..N] or [Shape..; >..]
+   6 | static var four: [Shape..; 4] = []
+     |                  ^~~~~~~~~~~~
+1 error generated.
+--- exit 1

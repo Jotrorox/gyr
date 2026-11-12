@@ -1,0 +1,6 @@
+--- stderr
+err_program_state.mt:17:41: error: a program's handle is Loaded or Running
+  17 | fn started(h: &Holder) -> Program<idle, Started> { // error@+0: a program's handle is Loaded or Running
+     |                                         ^~~~~~~
+1 error generated.
+--- exit 1

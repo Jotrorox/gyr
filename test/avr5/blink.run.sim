@@ -1,0 +1,8 @@
+# mote: sim blink.mt
+# blink.mt on big5 at 16 MHz, from the listing (mote build --asm blink.mt):
+# the startup's eor (1) and sbi DDRB (2) make PB5 an output, low; the
+# loop's sbi PINB (2) toggles it at the end of cycle 5. One pass is that
+# sbi, the exact delay of 500 ms = 8 000 000 cycles (docs/avr.md §6.8) and
+# the rjmp back (2): 8 000 004 cycles. So PB5 toggles at 5 + k x 8 000 004.
+until 1200ms
+expect PB5 toggles at 5cycles 8000009cycles 16000013cycles

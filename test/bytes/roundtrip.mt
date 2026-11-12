@@ -18,7 +18,7 @@ fn check(ok: bool) {
 }
 
 // doc.pdf's frame.Sample: 2 + 2 + 9 bytes.
-struct Sample wire { seq: u16, temp: q<8,8>, node: [u8; ..8] }
+struct Sample wire { seq: u16, temp: q<8, 8>, node: [u8; ..8] }
 
 // Byte order in the type, an enum with payloads, bit fields, a bool.
 enum Kind { Ping, Data(u8), Range { lo: i8, hi: i8 } }

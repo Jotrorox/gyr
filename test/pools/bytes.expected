@@ -1,0 +1,17 @@
+flash 4238 of 8192 bytes, ram 48 of 510 bytes (+2 reserved), stack 363 bytes from 0x025d
+   size  addr    function
+   3450  0x0024  main
+    362  0x0dbc  std.bytes.from_bytes<Pool(Node, 4, gen)>
+    322  0x0f26  std.bytes.from_bytes<Pool(Cell, 4, gen)>
+     36  0x0000  __init
+     30  0x1068  __trap
+     30  0x0d9e  check
+      4  0x1086  __trap_bounds
+      4  0x108a  __trap_unwrap
+      0  0x0000  (vectors)
+   size  addr    static
+     29  0x0060  @pool (ram .bss)
+     17  0x007d  @cells (ram .bss)
+      1  0x008e  @checks (ram .bss)
+      1  0x008f  @fails (ram .bss)
+--- exit 0

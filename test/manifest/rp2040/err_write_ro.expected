@@ -1,0 +1,18 @@
+--- stderr
+err_write_ro.mt:6:5: error: cannot write 'TIMER_TIMELR': the register is read-only
+   6 |     TIMER_TIMELR = 0
+     |     ^~~~~~~~~~~~
+err_write_ro.mt:8:5: error: cannot write 'RESETS_RESET_DONE.uart0': the field is read-only
+   8 |     RESETS_RESET_DONE.uart0 = 1
+     |     ^~~~~~~~~~~~~~~~~~~~~~~
+err_write_ro.mt:10:5: error: cannot write 'XOSC_STATUS.stable': the field is read-only
+  10 |     XOSC_STATUS.stable = 1
+     |     ^~~~~~~~~~~~~~~~~~
+err_write_ro.mt:12:5: error: cannot write 'SIO_GPIO_IN': the register is read-only
+  12 |     SIO_GPIO_IN = 0
+     |     ^~~~~~~~~~~
+err_write_ro.mt:14:5: error: cannot write 'PLL_SYS_CS.lock': the field is read-only
+  14 |     PLL_SYS_CS.lock = 1
+     |     ^~~~~~~~~~~~~~~
+5 errors generated.
+--- exit 1

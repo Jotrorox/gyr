@@ -1,0 +1,4 @@
+# A second stage the RP2040 has not got.
+[target]
+device = "rp2040"
+boot2 = "w25q128"

@@ -1,0 +1,7 @@
+# mote: sim ssi.hex --std ../../../std --target rp2040
+# XIP set up as quad I/O without a command (the W25Q080 second stage's
+# final set-up) while the flash's QE is clear and it is not in
+# continuous-read mode: the next miss is a read the flash would not
+# answer (docs/sim_rp2.md §9).
+at 0us: mem 0x20002000 3
+expect stop error

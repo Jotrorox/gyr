@@ -1,0 +1,11 @@
+# The examples' board: a Raspberry Pi Pico 2 (RP2350A, 150 MHz from its
+# 12 MHz crystal), flashed by copy (docs/flash.md §9) or through a debug
+# probe (docs/flash.md §10). two_cores.mt is the Phase 2 gate
+# (docs/hw.md §14): `mote build std/drivers/ws2812/examples/two_cores.mt`,
+# `mote flash …`, test/hw/ws2812.sh. The same file builds unchanged for a
+# Pico with --target rp2040.
+[project]
+name = "ws2812_examples"
+
+[target]
+device = "rp2350"

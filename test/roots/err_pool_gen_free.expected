@@ -1,0 +1,9 @@
+--- stderr
+err_pool_gen_free.mt:16:5: error: 'r' is used after static 'pool' was truncated on line 13
+  16 |     r.key
+     |     ^
+err_pool_gen_free.mt:13:10: note: static 'pool' is truncated here
+  13 |     pool.free(l)
+     |          ^~~~
+1 error generated.
+--- exit 1

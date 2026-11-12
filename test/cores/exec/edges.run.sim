@@ -1,0 +1,17 @@
+# mote: sim edges.mt
+# Five falling edges after core 1's launch: two of GPIO4, core 0's, toggle
+# GPIO1; three of GPIO5, core 1's, toggle GPIO2 (each core takes IO_IRQ_BANK0
+# through the dispatch stub and reads its own PROCn_INTS0).
+until 3ms
+at 1500us: GPIO4 low
+at 1510us: GPIO4 z
+at 1600us: GPIO5 low
+at 1610us: GPIO5 z
+at 1700us: GPIO5 low
+at 1710us: GPIO5 z
+at 1800us: GPIO4 low
+at 1810us: GPIO4 z
+at 1900us: GPIO5 low
+at 1910us: GPIO5 z
+expect GPIO1 toggles 2
+expect GPIO2 toggles 3

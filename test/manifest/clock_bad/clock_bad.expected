@@ -1,0 +1,24 @@
+--- stderr
+mote.toml:3:9: error: [target] clock must be a clock in Hz, kHz or MHz, as in clock = "16.5MHz", not "16.5"
+   3 | clock = "16.5"
+     |         ^~~~~~
+mote.toml:7:9: error: [target.attiny85] clock = "dynamic" (a clock changed at run time) is not in Phase 1
+   7 | clock = "dynamic"
+     |         ^~~~~~~~~
+mote.toml:8:1: error: unknown key 'speed' in [target.attiny85]; Phase 1 overrides clock
+   8 | speed = 3
+     | ^~~~~
+mote.toml:11:14: error: [flash] programmer must be "stk500v1" (an Arduino running ArduinoISP), "arduino" (a bootloader speaking STK500v1, as the Uno's optiboot), "micronucleus" (a USB bootloader, through avrdude), "uf2" (a UF2 file copied to the boot ROM's USB drive) or "cmsis-dap" (a debug probe over SWD), not "usbasp"
+  11 | programmer = "usbasp"
+     |              ^~~~~~~~
+mote.toml:12:14: error: [flash] bootloader must be the address where the bootloader starts, as in bootloader = 0x1780
+  12 | bootloader = "0x1780"
+     |              ^~~~~~~~
+mote.toml:13:1: error: unknown key 'port' in [flash]; expected programmer, bootloader or baud
+  13 | port = "/dev/ttyUSB0"
+     | ^~~~
+mote.toml:14:8: error: [flash] baud must be the programmer's rate, as in baud = 115200
+  14 | baud = 0
+     |        ^
+7 errors generated.
+--- exit 1

@@ -1,0 +1,12 @@
+# mote: sim aht20.mt
+# hal.usi at 1 MHz on the simulator's bus with an AHT20 at 0x38 reading
+# 25 C and 50 %RH (docs/sim.md §8.10): every step as the section says
+# (GPIOR2 0xff), the first measurement's humidity, S_RH = 2^19, in its
+# first two bytes 0x80 0x00; two measurements read out; no timing
+# violation.
+i2c PB0 PB2
+aht20 0x38 25 50
+until 400ms
+expect mem 0x31 0x80 0x00 0xff
+expect aht20 0x38 reads 2
+expect stop break

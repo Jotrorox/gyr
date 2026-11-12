@@ -23,7 +23,9 @@ static uint32_t mi_words(const struct avr_mi *m)
 		return m->op == AVR_LDS || m->op == AVR_STS ? 2 : 1;
 	case MI_BR:
 		return m->words ? m->words : 1;
-	case MI_RJMP: case MI_RCALL: case MI_LDI_SYM:
+	case MI_RJMP: case MI_RCALL:
+		return m->lng ? 2 : 1;
+	case MI_LDI_SYM:
 		return 1;
 	default:
 		return 0;
@@ -202,6 +204,7 @@ static int enc_op(const struct avr_mi *m, int rel, uint16_t *w)
 	case AVR_RCALL: w[0] = (uint16_t)(0xD000 | (rel & 0xFFF)); break;
 	case AVR_RET: w[0] = 0x9508; break;
 	case AVR_RETI: w[0] = 0x9518; break;
+	case AVR_ICALL: w[0] = 0x9509; break;
 	case AVR_NOP: w[0] = 0x0000; break;
 	case AVR_BREAK: w[0] = 0x9598; break;
 	case AVR_SLEEP: w[0] = 0x9588; break;
@@ -229,7 +232,7 @@ static void check_word(const struct avr_fn *fn, const struct avr_mi *m, uint32_t
 {
 	struct avr_insn d;
 	int len = avr_decode(w[0], n > 1 ? w[1] : 0, &d);
-	int ok = len == n && d.op == m->op && avr_avr25(d.op);
+	int ok = len == n && d.op == m->op && (avr_avr25(d.op) || d.op == AVR_JMP || d.op == AVR_CALL);
 	switch (m->op) {
 	case AVR_ADD: case AVR_ADC: case AVR_SUB: case AVR_SBC: case AVR_AND: case AVR_EOR:
 	case AVR_OR: case AVR_MOV: case AVR_CP: case AVR_CPC: case AVR_CPSE: case AVR_MOVW:
@@ -264,6 +267,9 @@ static void check_word(const struct avr_fn *fn, const struct avr_mi *m, uint32_t
 	case AVR_RJMP: case AVR_RCALL:
 		ok = ok && ((d.rel - rel) & 0xFFF) == 0;
 		break;
+	case AVR_JMP: case AVR_CALL:
+		ok = ok && d.k == (uint16_t)rel;
+		break;
 	case AVR_BRBS: case AVR_BRBC:
 		ok = ok && d.b == m->b && d.rel == rel;
 		break;
@@ -294,7 +300,15 @@ static uint32_t sym_val(const struct avr *A, uint32_t s)
 static int rel_to(const struct avr *A, uint32_t pc, uint32_t target, int bits)
 {
 	long rel = ((long)target - (long)pc - 2) / 2;
-	if (bits == 12) {
+	if (bits == 12 && A->m->flash.size > 8192) {
+		/* No wrap above 8 KiB; jumps between parts are jmp (§6.3), so
+		 * only a part larger than rjmp's reach gets here. */
+		if (rel < -2048 || rel > 2047) {
+			error_plain("a jump at 0x%04" PRIx32 " to 0x%04" PRIx32 " is out of rjmp's reach (4 KiB): "
+				    "a function that large is not supported", pc, target);
+			return 0;
+		}
+	} else if (bits == 12) {
 		long words = (long)(A->m->flash.size / 2);
 		rel %= words;
 		if (rel >= 2048)
@@ -343,6 +357,15 @@ static void encode_fn(struct avr *A, struct avr_fn *fn)
 		case MI_RJMP: case MI_RCALL: {
 			uint32_t t = m->kind == MI_RCALL || m->sym ? sym_val(A, m->target)
 				: fn->addr + fn->mi[fn->label_at[m->target]].addr;
+			if (m->lng) {   /* jmp/call: the word address, absolute */
+				op.op = m->kind == MI_RCALL ? AVR_CALL : AVR_JMP;
+				rel = (int)(t / 2);
+				w[0] = (uint16_t)((op.op == AVR_CALL ? 0x940E : 0x940C) |
+						  ((t / 2 >> 13) & 0x1F0) | ((t / 2 >> 16) & 1));
+				w[1] = (uint16_t)(t / 2);
+				n = 2;
+				break;
+			}
 			op.op = m->kind == MI_RCALL ? AVR_RCALL : AVR_RJMP;
 			rel = rel_to(A, pc, t, 12);
 			n = enc_op(&op, rel, w);
@@ -518,6 +541,34 @@ static void regions(struct avr *A)
 			r->esize = mk->esize;
 		}
 	}
+	/* 3. Each data stack above its top (docs/stacks.md §7), over all the
+	 * code: the top is a u16 offset into the region. */
+	const struct ir_program *ir = A->ir;
+	uint32_t code = 0;   /* after the startup, which clears .bss */
+	for (uint32_t i = 0; i < img->nfns; i++)
+		if (!strcmp(img->fns[i].name, "__init"))
+			code = img->fns[i].addr + img->fns[i].size;
+	for (uint32_t k = 0; ir->ds_region && k < ir->nds; k++) {
+		const struct ir_static *top = ir->ds_top[k];
+		uint32_t ri = ir->ds_region->id < A->nids ? A->static_of_id[ir->ds_region->id]
+			: UINT32_MAX;
+		uint32_t ti = top && top->id < A->nids ? A->static_of_id[top->id] : UINT32_MAX;
+		if (ri == UINT32_MAX || ti == UINT32_MAX)
+			continue;
+		uint32_t base = img->statics[ri].addr, n0 = img->nregions;
+		char *name = arena_alloc(A->a, 32);
+		snprintf(name, 32, "data stack %u above its top", k);
+		add_region(A, code, img->code_end, base + ir->ds_base[k],
+			   base + ir->ds_base[k] + ir->ds_share[k], name);
+		if (img->nregions > n0) {
+			struct avr_region *r = &img->regions[n0];
+			r->tail = 1;
+			r->len_bytes = 2;
+			r->len_addr = img->statics[ti].addr;
+			r->elem0 = base;
+			r->esize = 1;
+		}
+	}
 }
 
 /* ---- the link ------------------------------------------------------------------ */
@@ -539,6 +590,8 @@ int avr_link(struct avr *A)
 		struct avr_static *s = &img->statics[i];
 		if (s->space != IRS_FLASH)
 			continue;
+		if (s->ir && s->ir->align > 1)
+			addr = (addr + s->ir->align - 1) / s->ir->align * s->ir->align;
 		s->addr = addr;
 		addr += s->size;
 	}

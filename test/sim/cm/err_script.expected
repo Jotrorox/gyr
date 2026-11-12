@@ -1,0 +1,54 @@
+--- stderr
+err_script.sim:4:1: error: at TIME: irq N (an interrupt of the m0plus-test by number below 32, or by name)
+   4 | at 5us: irq 40          # // error@+0: at TIME: irq N (an interrupt of the m0plus-test by number below 32, or by name)
+     | ^~~~~~~~~~~~~~
+err_script.sim:5:1: error: at TIME: irq N (an interrupt of the m0plus-test by number below 32, or by name)
+   5 | at 5us: irq             # // error@+0: at TIME: irq N (an interrupt of the m0plus-test by number below 32, or by name)
+     | ^~~~~~~~~~~
+err_script.sim:7:1: error: at TIME: irq N (an interrupt of the m0plus-test by number below 32, or by name)
+   7 | at 5us: irq FOO         # // error@+0: at TIME: irq N (an interrupt of the m0plus-test by number below 32, or by name)
+     | ^~~~~~~~~~~~~~~
+err_script.sim:8:13: error: unexpected 'now' at the end of the statement
+   8 | at 5us: nmi now         # // error@+0: unexpected 'now' at the end of the statement
+     |             ^~~
+err_script.sim:9:1: error: expect core K ... (a core of the m0plus-test, below 1)
+   9 | expect core 3 r0 1      # // error@+0: expect core K ... (a core of the m0plus-test, below 1)
+     | ^~~~~~~~~~~~~~~~~~
+err_script.sim:10:15: error: expect core K what? 'bogus' is not a register, cycles, asleep, exceptions or tailchains
+  10 | expect core 0 bogus 1   # // error@+0: expect core K what? 'bogus' is not a register, cycles, asleep, exceptions or tailchains
+     |               ^~~~~
+err_script.sim:11:1: error: expect r0 VALUE (32 bits)
+  11 | expect r0               # // error@+0: expect r0 VALUE (32 bits)
+     | ^~~~~~~~~
+err_script.sim:12:1: error: expect r0 VALUE (32 bits)
+  12 | expect r0 0x100000000   # // error@+0: expect r0 VALUE (32 bits)
+     | ^~~~~~~~~~~~~~~~~~~~~
+err_script.sim:13:1: error: expect asleep N
+  13 | expect asleep           # // error@+0: expect asleep N
+     | ^~~~~~~~~~~~~
+err_script.sim:14:8: error: expect what? 'frobs' is not a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains or core
+  14 | expect frobs 3          # // error@+0: expect what? 'frobs' is not a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains or core
+     |        ^~~~~
+err_script.sim:15:1: error: expect what? (a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains or core)
+  15 | expect                  # // error@+0: expect what? (a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains or core)
+     | ^~~~~~
+err_script.sim:16:1: error: expect mem ADDR VALUE...: ADDR an address in a memory region of the machine
+  16 | expect mem 0x30000000 1 # // error@+0: expect mem ADDR VALUE...: ADDR an address in a memory region of the machine
+     | ^~~~~~~~~~~~~~~~~~~~~~~
+err_script.sim:17:25: error: not a byte at a data address: '2'
+  17 | expect mem 0x20007fff 1 2 # // error@+0: not a byte at a data address: '2'
+     |                         ^
+err_script.sim:18:1: error: at TIME: mem ADDR VALUE... (ADDR an address in a memory region of the machine)
+  18 | at 1us: mem 0x30000000 1  # // error@+0: at TIME: mem ADDR VALUE... (ADDR an address in a memory region of the machine)
+     | ^~~~~~~~~~~~~~~~~~~~~~~~
+err_script.sim:19:1: error: print mem ADDR [COUNT] (ADDR an address in a memory region of the machine, at most 256 bytes)
+  19 | print mem 0x20007fff 2  # // error@+0: print mem ADDR [COUNT] (ADDR an address in a memory region of the machine, at most 256 bytes)
+     | ^~~~~~~~~~~~~~~~~~~~~~
+err_script.sim:20:1: error: unknown statement 'i2c' (until, at, uart, print, expect)
+  20 | i2c P0 P1               # // error@+0: unknown statement 'i2c' (until, at, uart, print, expect)
+     | ^~~
+err_script.sim:21:16: error: unexpected 'extra' at the end of the expectation
+  21 | expect r12 0x5 extra    # // error@+0: unexpected 'extra' at the end of the expectation
+     |                ^~~~~
+17 errors generated.
+--- exit 1

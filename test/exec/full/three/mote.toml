@@ -1,0 +1,7 @@
+# test/exec/full/three (docs/exec.md §14.10): doc.pdf's "3 cooperative
+# tasks + 2 ISRs" row of the size table on the full executor.
+[project]
+name = "three"
+
+[target]
+device = "rp2040"

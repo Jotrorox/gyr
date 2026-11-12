@@ -1,0 +1,11 @@
+stop      until (asleep, idle)
+time      32000000 cycles (2.000 s), 388243 executed, 31611757 asleep (1.975 s)
+stack     6 bytes (lowest SP 0x08f7)
+expect    2 met
+log       0.000021 info  heartbeat: led PB5, button PB0
+log       0.000541 info  led PB5 toggle 1
+log       0.500750 info  led PB5 toggle 2
+log       1.001486 info  led PB5 toggle 3
+log       1.219599 info  button PB0 toggle 1
+log       1.502222 info  led PB5 toggle 4
+--- exit 0

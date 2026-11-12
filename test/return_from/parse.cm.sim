@@ -1,0 +1,7 @@
+# mote: sim parse.mt --target rp2040
+# Phase 2 task 32's example compiles and runs in both simulators: the same
+# parse.mt as parse.run.sim, built by the Thumb backend (docs/thumb.md) and run
+# on the RP2040's machine: 5 checks (`checks`, at 0x20000014 on the RP2040) and
+# none fails (`fails`, the word after it).
+expect stop break
+expect mem 0x20000014 5 0 0 0 0

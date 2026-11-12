@@ -1,0 +1,10 @@
+task main: 8 bytes x 1 slot = 8 bytes (@main.slots, poll main.poll)
+  0   1  tag: u8
+  4   4  at: u32
+1 task, 1 slot, 1 of 32 wakers (the full executor), 8 bytes
+the program of core 1:
+task core.1: 8 bytes x 1 slot = 8 bytes (@core.1.slots, poll core.1.poll)
+  0   1  tag: u8
+  4   4  at: u32
+1 task, 1 slot, 1 of 32 wakers (the full executor), 8 bytes
+--- exit 0

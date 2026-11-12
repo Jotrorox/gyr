@@ -1,0 +1,4 @@
+use blink
+
+fn main() -> never { loop {} }
+--- exit 0

@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"hoverProvider":true,"definitionProvider":true},"serverInfo":{"name":"mote"}}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/mote.toml","diagnostics":[{"range":{"start":{"line":4,"character":0},"end":{"line":4,"character":5}},"severity":1,"source":"mote","message":"dependency 'blink' is not fetched yet, and mote lsp does not fetch: run mote check or mote build once"}]}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/main.mt","diagnostics":[]}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/mote.toml","diagnostics":[]}}
+{"jsonrpc":"2.0","id":2,"result":null}
+--- exit 0

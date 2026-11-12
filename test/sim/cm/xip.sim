@@ -1,0 +1,20 @@
+# mote: sim xip.hex --machine xip.machine
+# The cycles of access costs (docs/sim_cm.md §6), from the listing: the
+# literals sit at 0x100000d4 (0x20000000) and 0x100000d8 (0xd0000000),
+# lines 0x100000d0 and 0x100000d8.
+#
+#   movs r0, #3          fetch misses line c0: 1 + 10 = 11
+#   ldr r2, =0x20000000  fetch hits; the literal misses line d0: 2 + 10 = 12
+#   subs, bne (3 times)  hits: 1 + 2, 1 + 2, 1 + 1 = 8
+#   str r0, [r2]         fetch misses line c8; the SRAM's wait state:
+#                        2 + 10 + 1 = 13
+#   ldr r1, =0xd0000000  fetch hits; the literal misses line d8: 2 + 10 = 12
+#   str r0, [r1]         the single-cycle region: 1
+#   ldr r3, [r1]         1
+#   bkpt                 (line d0, already read)
+#
+# 11 + 12 + 8 + 13 + 12 + 1 + 1 = 58.
+expect stop break
+expect cycles 58
+expect mem 0x20000000 0 0 0 0
+expect mem 0xd0000000 0 0 0 0

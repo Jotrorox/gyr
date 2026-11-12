@@ -1,0 +1,3 @@
+traps_proven.mt:12:5: assert trap in fn main
+1 trap site: 1 assert; 0 .block() sites
+--- exit 0

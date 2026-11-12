@@ -1,0 +1,24 @@
+stop      until (asleep, wfi)
+time      262500000 cycles (2.100 s), 23409 executed, 262339505 asleep (2.098 s)
+core 1    held
+stack     core 0: 68 bytes (lowest MSP 0x20041fb4)
+exception core 0: 10 taken, 0 tail-chained, nested 1 deep
+uart GPIO0 "hello\n" (6 bytes at 115200 baud)
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+UART0     tx "hello\n" (6 bytes), rx 6 bytes
+timer     2098839 us counted, 4 alarms fired
+profile     calls       min       max  function
+               5       129       129  0x10000640 sensor_edge
+               1       503       503  0x100006c8 uart_rx
+               1      5637      5637  0x10000738 hal.devices.rp2040.clock_init
+               5        20        20  0x100007cc hal.gpio.banks_on
+               4        26        26  0x100007f0 exec.event.remove
+               5        12        12  0x10000850 exec.event.alarm
+               4        11        11  0x1000086c hal.timer.tick.alarm
+               2        29        29  0x10000880 hal.uart.on
+              22        17        39  0x100008b4 exec.event.fire
+               3        24        24  0x100008f4 exec.event.ready
+expect    4 met
+bound     stack 72 bytes (mote stack)
+timing    2 exact as computed, 0 differ; 8 data-dependent within their range, 0 outside
+--- exit 0

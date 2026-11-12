@@ -1,0 +1,5 @@
+# mote: sim blink.mt
+# blink.mt's LED: a toggle at the start, then one every 7 ticks of
+# 16.384 ms (114.688 ms): 9 toggles in 1 s.
+until 1000ms
+expect PB5 toggles 9

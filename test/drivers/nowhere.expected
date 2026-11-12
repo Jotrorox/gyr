@@ -1,0 +1,4 @@
+--- stderr
+mote: error: size: no driver named 'nowhere' in the standard library's drivers/ (a driver is a mote.toml and a src/ directory, docs/drivers.md §1)
+1 error generated.
+--- exit 2

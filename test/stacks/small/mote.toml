@@ -1,0 +1,9 @@
+# test/stacks/small: a region of 64 bytes (docs/stacks.md §5).
+[project]
+name = "small"
+
+[target]
+device = "atmega328p"
+
+[memory]
+data = "64 B"

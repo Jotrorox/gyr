@@ -245,6 +245,8 @@ static void expr(struct resolver *r, struct node *x)
 	case N_BINDING: {  /* in a block: the value cannot see the new names */
 		expr(r, x->b);
 		expr(r, x->c);
+		if (x->n)  /* max = N (docs/stacks.md §2) */
+			expr(r, x->list[0]);
 		enum decl_kind k = x->op == TOK_KW_CONST ? DK_CONST
 			: x->op == TOK_KW_STATIC ? DK_STATIC : DK_LOCAL;
 		pattern(r, x->a, k, r->n, 0);
@@ -308,6 +310,18 @@ static void expr(struct resolver *r, struct node *x)
 		return;
 	case N_OPAQUE: case N_ERROR: case N_SELF: case N_FIELD:
 		return;
+	case N_CALL:  /* Pool(T, N, gen): gen is a flag, not a name (docs/bytes.md §5.2) */
+		if (x->a && x->a->kind == N_IDENT && x->n == 3 && x->list[2]->kind == N_IDENT &&
+		    !strcmp(x->a->name, "Pool") && !strcmp(x->list[2]->name, "gen")) {
+			ident(r, x->a);
+			if (x->a->decl && x->a->decl->kind == DK_BUILTIN) {
+				expr(r, x->list[0]);
+				expr(r, x->list[1]);
+				return;
+			}
+			x->a->decl = NULL;
+		}
+		/* fall through */
 	default:  /* operands, call arguments, field values, type arguments */
 		expr(r, x->a);
 		expr(r, x->b);
@@ -350,6 +364,14 @@ static void attrs(struct resolver *r, struct node *list)
 				error_at(a->nsp, "#[recursive] needs a bound: #[recursive(max_depth = N)]");
 		} else if (k == ATTR_ISR_SAFE && a->n) {
 			error_at(a->nsp, "#[isr_safe] takes no arguments");
+		} else if (k == ATTR_SYNC && ((a->n && !(a->n == 1 && a->list[0]->kind == N_IDENT &&
+							  !strcmp(a->list[0]->name, "cores"))) || !r->mod->std)) {
+			/* docs/exec.md §14.7: the full executor's sync primitives; with
+			 * cores, one made for two cores (docs/cores.md §4) */
+			error_at(a->nsp, a->n ? "#[sync] takes no arguments but cores" : "#[sync] is for the "
+				 "standard library's sync primitives; this item is not in it");
+		} else if (k == ATTR_RESET && (a->n != 1 || a->list[0]->kind == N_NAMED_ARG)) {
+			error_at(a->nsp, "#[reset] gives a register's value at reset: #[reset(V)]");
 		}
 		/* The arguments belong to the attribute (vectors, features,
 		 * priorities); they are checked when the attribute is applied. */
@@ -388,12 +410,41 @@ static void fields(struct resolver *r, struct node *x)
 		expr(r, x->list[i]->a);
 }
 
+/* #[ram] (docs/thumb.md §15) places a function's code in SRAM: it takes
+ * no arguments and needs code the part runs. */
+static void ram_attr(const struct node *x)
+{
+	const struct node *ram = NULL;
+	int ct = 0, intr = 0;
+	for (uint32_t i = 0; x->attrs && i < x->attrs->n; i++) {
+		int op = x->attrs->list[i]->op;
+		if (op == ATTR_RAM + 1)
+			ram = x->attrs->list[i];
+		ct |= op == ATTR_COMPTIME + 1;
+		intr |= op == ATTR_INTRINSIC + 1;
+	}
+	if (!ram)
+		return;
+	if (ram->n)
+		error_at(ram->nsp, "#[ram] takes no arguments");
+	else if (ct)
+		error_at(ram->nsp, "#[ram] on a #[comptime] fn: it runs in the compiler, so it has no "
+			 "code on the part to place in SRAM");
+	else if (intr)
+		error_at(ram->nsp, "#[ram] on an #[intrinsic] fn: the compiler expands it where it is "
+			 "called, so it has no code of its own to place in SRAM");
+	else if (!x->c)
+		error_at(ram->nsp, "#[ram] on a fn without a body: put it on the fn that has the code "
+			 "(an impl's method)");
+}
+
 /* Parameters see the generics and the parameters before them (so a
  * comptime N can size a later array); the result and body see all. */
 static void fn(struct resolver *r, struct node *x)
 {
 	uint32_t base = r->n;
 	attrs(r, x->attrs);
+	ram_attr(x);
 	generics(r, x->a, base);
 	for (uint32_t i = 0; i < x->n; i++) {
 		struct node *prm = x->list[i];
@@ -454,10 +505,24 @@ static void item(struct resolver *r, struct node *x)
 		expr(r, x->a);
 		expr(r, x->b);
 		break;
-	default:  /* use (bound in pass 1b), program/shader/core bodies */
+	case N_PROGRAM:  /* the header lines; the body is std.program's (docs/program.md) */
+		unique_names(x->list, x->n);
+		for (uint32_t i = 0; i < x->n; i++)
+			if (x->list[i]->kind == N_PROG_CLOCK || x->list[i]->kind == N_PROG_STREAM)
+				expr(r, x->list[i]->a);
+		break;
+	default:  /* use (bound in pass 1b), shader/core bodies */
 		break;
 	}
 	attrs(r, x->attrs);
+	for (uint32_t i = 0; x->attrs && i < x->attrs->n; i++)
+		if (x->attrs->list[i]->op == ATTR_RESET + 1 && x->kind != N_REG)
+			error_at(x->attrs->list[i]->nsp, "#[reset] belongs on a reg declaration");
+		else if (x->attrs->list[i]->op == ATTR_COMPTIME + 1 && x->kind != N_FN)
+			error_at(x->attrs->list[i]->nsp, "#[comptime] belongs on a fn");
+		else if (x->attrs->list[i]->op == ATTR_RAM + 1 && x->kind != N_FN)
+			error_at(x->attrs->list[i]->nsp, "#[ram] belongs on a fn: it places the fn's code "
+				 "in SRAM (a static is in SRAM unless it is in flash)");
 	r->n = base;
 }
 

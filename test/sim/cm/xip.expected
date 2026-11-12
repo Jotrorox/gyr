@@ -1,0 +1,5 @@
+stop      break at 0x100000d0
+time      58 cycles (58.000 us), 58 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+expect    4 met
+--- exit 0

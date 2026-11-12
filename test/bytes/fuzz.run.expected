@@ -1,6 +1,6 @@
 stop      break at 0x0020
-time      374005 cycles (374.005 ms), 374005 executed, 0 asleep (0.000 us)
-stack     346 bytes (lowest SP 0x0103)
+time      390371 cycles (390.371 ms), 390371 executed, 0 asleep (0.000 us)
+stack     348 bytes (lowest SP 0x0101)
 mem       0x0066: 25 00 27 00
 expect    4 met
 --- exit 0

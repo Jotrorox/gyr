@@ -1,0 +1,6 @@
+--- stderr
+err_rfrom_two.mt:23:4: error: 'both' is on the chains of both 'outer' and 'inner' (both); a function can carry one 'return ... from'
+  23 | fn both(x: u8) -> u8 {
+     |    ^~~~
+1 error generated.
+--- exit 1

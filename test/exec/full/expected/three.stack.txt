@@ -1,0 +1,15 @@
+stack of main: 16 bytes
+      0  __reset         no frame
+     12  exec.full.run   12 locals
+      4  exec.event.remove 4 pushed
+stack of __bad_interrupt (unused vectors): 36 bytes
+     36  __bad_interrupt 36 exception frame (4 of them realignment)
+stack of isr TIMER_IRQ_0 (vector 15): 36 bytes
+     36  hal.timer.tick.alarm 36 exception frame (4 of them realignment)
+stack of isr IO_IRQ_BANK0 (vector 28): 56 bytes
+     56  sensor_edge     36 exception frame (4 of them realignment), 20 pushed
+stack of isr UART0_IRQ (vector 35): 56 bytes
+     56  uart_rx         36 exception frame (4 of them realignment), 20 pushed
+worst case 72 bytes: main 16 + isr IO_IRQ_BANK0 56 (one interrupt level)
+stack from 0x20041ff8 down to 0x20041fb0; statics end at 0x20000080, 270128 bytes spare
+--- exit 0

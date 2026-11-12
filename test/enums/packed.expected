@@ -1,0 +1,4 @@
+data     29 of 1024 bytes ([memory] data), 1 stack: 1 proven (29 bytes), 0 checked (0 bytes)
+proven   stack 0  at +0     29 bytes, the high-water mark
+  shapes       main           [Shape..; >..] elem 1-17 27 (counted)          packed.mt:10:9
+--- exit 0

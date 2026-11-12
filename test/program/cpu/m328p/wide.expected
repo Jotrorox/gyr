@@ -1,0 +1,19 @@
+program bits @7:9
+  clock 1000000 Hz
+  in word: u8 shift right 8
+  out pins: 4 pins
+        9  @11:5    loop (forever: an iteration)
+        1  @12:9      let x = word.next(4)
+        1  @13:9      pins = x
+        3  @14:9      wait 3
+        1  @15:9      pins = 5
+        3  @16:9      wait 3
+        9  total
+  cpu: 286 bytes of code at 16000000 Hz (16 core cycles a program cycle), a burst; keeps 3 registers, pushes 8 bytes
+  mode       burst: shortest gap 64 cycles (@15:9) < isr minimum 924
+  contract   program  core  from its anchor (region start, loop head or exit)
+  @13:9          1    16  write
+  @15:9          5    80  write
+  @11:5          9   144  a pass
+  placed     cpu slot 0
+--- exit 0

@@ -1,0 +1,6 @@
+--- stderr
+mote.toml:2:1: error: dependency cycle: ping -> pong -> ping
+   2 | ping = { path = "../ping" }
+     | ^~~~
+1 error generated.
+--- exit 1

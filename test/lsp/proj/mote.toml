@@ -1,0 +1,6 @@
+# The project of the LSP sessions in test/lsp/ (docs/lsp.md §7).
+[project]
+name = "proj"
+
+[target]
+device = "attiny85"

@@ -1,0 +1,8 @@
+driver    leaky -, tier -, requires hal.I2cBus
+hardware  untested: [hardware] tested_on is empty (doc.pdf: a driver with no hardware test belongs in drivers/contrib/ until a board run is listed)
+--- stderr
+leaky/src/leaky.mt:4:5: error: a driver is written against hal.traits, never against a part or a host (doc.pdf): it uses hal.timer
+   4 | use hal.timer
+     |     ^~~~~~~~~
+1 error generated.
+--- exit 1

@@ -9,6 +9,7 @@
  * immediate, so all widths share one code path (docs/avr.md §6). */
 
 #include "avr_impl.h"
+#include "fmt.h"
 #include "comptime.h"
 #include "opt.h"
 #include "diag.h"
@@ -185,6 +186,14 @@ static int helper_of(const struct ir_func *f, const struct ir_insn *in, uint32_t
 			*w = 8;
 			return H_SPIN;
 		}
+		if (in->aux == IRI_UART_TX) {
+			*w = 1;
+			return H_UART;
+		}
+		if (in->aux == IRI_RUN_CODE) {   /* a call through Z (docs/avr.md §6.10) */
+			*w = 2;
+			return H_RUN;
+		}
 		return -1;
 	default:
 		return -1;
@@ -204,9 +213,35 @@ int avr_calllike(struct avr *A, const struct ir_func *f, const struct ir_insn *i
 	int h = helper_of(f, in, &w);
 	if (h < 0)
 		return 0;
+	if (h == H_UART) {
+		*args = REGBIT(UART_BYTE_REG) | REGBIT(UART_MASK_REG);
+		return 1;
+	}
 	sizes[0] = sizes[1] = w;
 	*args = avr_arg_regs(sizes, h == H_SPIN ? 1 : 2, base);
 	return 1;
+}
+
+/* The bit time of a uart_tx (docs/avr.md §6.9); 0 when it is no bit time
+ * the transmitter can make (the error comes when it is emitted). */
+static uint32_t uart_cycles_of(struct avr *A, const struct ir_insn *in)
+{
+	uint64_t c;
+	char err[300];
+	if (in->n < 3 || in->a[2].kind != IRO_IMM ||
+	    fmt_uart_cycles(A->m->clock_hz, (uint64_t)in->a[2].imm, A->m->name, &c, err, sizeof err))
+		return 0;
+	return (uint32_t)c;
+}
+
+uint32_t avr_clobbers(struct avr *A, const struct ir_func *f, const struct ir_insn *in)
+{
+	uint32_t w;
+	if (in->op == IR_INTRINSIC && helper_of(f, in, &w) == H_UART) {
+		uint32_t c = uart_cycles_of(A, in);
+		return c ? avr_uart_clobbers(c) : MASK_CALL_USED;
+	}
+	return MASK_CALL_USED;
 }
 
 /* ---- emission ------------------------------------------------------------- */
@@ -235,6 +270,8 @@ struct avr_mi *avr_mi(struct avr *A, int kind)
 	struct avr_mi *m = &fn->mi[fn->nmi++];
 	memset(m, 0, sizeof *m);
 	m->kind = (uint8_t)kind;
+	m->file = A->src_file;
+	m->pos = A->src_pos;
 	return m;
 }
 
@@ -406,11 +443,14 @@ void avr_rjmp_sym(struct avr *A, uint32_t sym)
 	struct avr_mi *m = avr_mi(A, MI_RJMP);
 	m->target = sym;
 	m->sym = 1;
+	m->lng = (uint8_t)A->long_jumps;
 }
 
 void avr_rcall(struct avr *A, uint32_t sym)
 {
-	avr_mi(A, MI_RCALL)->target = sym;
+	struct avr_mi *m = avr_mi(A, MI_RCALL);
+	m->target = sym;
+	m->lng = (uint8_t)A->long_jumps;
 }
 
 void avr_ldi_sym(struct avr *A, int d, uint32_t sym, int hi, int32_t addend)
@@ -997,6 +1037,19 @@ static struct cc compare(struct cg *g, int op, const struct type *t, struct ov a
 		default:
 			zset = 0;
 		}
+	/* x == 0 on bytes the subtraction just before computed, low byte
+	 * first: sub/subi sets Z by the low byte, and each sbc/sbci keeps it
+	 * only while its byte is 0 too, so Z holds the whole value's test
+	 * (the count of a two-byte wait, `left -%= 1; if left == 0`). */
+	if (!zset && (op == IR_EQ || op == IR_NE) && n > 1 && n <= cf->nmi && b.kind == OV_IMM &&
+	    !(b.imm & (n >= 8 ? ~0ull : (1ull << (8 * n)) - 1)) && a.kind == OV_REG) {
+		zset = 1;
+		for (uint32_t i = 0; i < n && zset; i++) {
+			const struct avr_mi *m = &cf->mi[cf->nmi - n + i];
+			zset = m->kind == MI_OP && m->d == a.reg + i &&
+			       (i ? m->op == AVR_SBCI || m->op == AVR_SBC : m->op == AVR_SUBI || m->op == AVR_SUB);
+		}
+	}
 	if (!zset)
 		arith_flags(g, IR_SUB, &a, &b, n);
 	if (n == 1 && a.kind == OV_REG && b.kind == OV_IMM && !zset) {
@@ -1945,12 +1998,32 @@ static void gen_entry(struct cg *g)
 
 /* ---- checks ---------------------------------------------------------------------- */
 
+/* A call of reason's trap stub, recorded as a trap site with the span of
+ * the IR instruction being generated (docs/avr.md §7). */
+static void trap_call(struct cg *g, int reason)
+{
+	struct avr *A = g->A;
+	avr_rcall(A, avr_trap_stub(A, reason));
+	if (A->nsites == A->capsites) {
+		uint32_t cap = A->capsites ? 2 * A->capsites : 16;
+		struct avr_trap_site *ns = arena_alloc(A->a, cap * sizeof *ns);
+		if (A->nsites)
+			memcpy(ns, A->sites, A->nsites * sizeof *ns);
+		A->sites = ns;
+		A->capsites = cap;
+	}
+	A->sites[A->nsites] = (struct avr_trap_site){0, (uint8_t)reason, g->sp};
+	A->nsites++;
+	if (A->cur->nmi)
+		A->cur->mi[A->cur->nmi - 1].site = A->nsites;
+}
+
 static void trap_unless(struct cg *g, struct cc ok, int reason)
 {
 	struct avr *A = g->A;
 	uint32_t l = avr_label(A);
 	avr_br(A, ok.bit, ok.set, l);
-	avr_rcall(A, avr_trap_stub(A, reason));
+	trap_call(g, reason);
 	avr_place(A, l);
 }
 
@@ -1995,7 +2068,7 @@ static void gen_check(struct cg *g, const struct ir_insn *in)
 			struct cc ok = {SR_Z, 0};
 			trap_unless(g, ok, in->aux);
 		} else if (!(b.imm & type_mask(n))) {
-			avr_rcall(A, avr_trap_stub(A, in->aux));
+			trap_call(g, in->aux);
 		}
 		if (!sgn)
 			break;
@@ -2013,7 +2086,7 @@ static void gen_check(struct cg *g, const struct ir_insn *in)
 			arith_flags(g, IR_SUB, &a, &mn, n);
 			avr_br(A, SR_Z, 0, ok);
 		}
-		avr_rcall(A, avr_trap_stub(A, in->aux));
+		trap_call(g, in->aux);
 		avr_place(A, ok);
 		break;
 	}
@@ -2124,22 +2197,6 @@ static void gen_field_rmw(struct cg *g, const struct ir_insn *in)
 }
 
 /* ---- intrinsics -------------------------------------------------------------------- */
-
-static int64_t unit_scale(const char *name)
-{
-	static const struct { const char *n; int64_t s; } t[] = {
-		{"ns", 1}, {"us", 1000}, {"ms", 1000000}, {"s", 1000000000},
-		{"min", 60000000000LL}, {"h", 3600000000000LL},
-		{"hz", 1}, {"khz", 1000}, {"mhz", 1000000}, {"baud", 1},
-		{"v", 1000}, {"mv", 1}, {"cycles", 1},
-	};
-	const char *dot = name ? strchr(name, '.') : NULL;
-	const char *u = dot ? dot + 1 : name ? name : "";
-	for (size_t i = 0; i < sizeof t / sizeof *t; i++)
-		if (!strcmp(t[i].n, u))
-			return t[i].s;
-	return 1;
-}
 
 /* The range of integer type named by name (fits.U): bits and signedness. */
 static void int_range(const char *name, uint32_t *bits, int *sgn)
@@ -2255,6 +2312,22 @@ static void gen_atomic(struct cg *g, const struct ir_insn *in)
 		struct ov v = ov_of(g, &in->a[1], n);
 		for (uint32_t i = 0; i < n; i++)
 			atom_st(g, abs, rd(g, &v, i, R_XL), i);
+	} else if (in->aux == IRI_ATOMIC_OR || in->aux == IRI_ATOMIC_AND) {
+		/* or, and (docs/exec.md §12): byte by byte; a constant byte that
+		 * changes nothing (0 for or, 0xFF for and) is left alone. */
+		struct ov v = ov_of(g, &in->a[1], n);
+		int orr = in->aux == IRI_ATOMIC_OR;
+		for (uint32_t i = 0; i < n; i++) {
+			int k = v.kind == OV_IMM ? (int)((v.imm >> (8 * i)) & 0xFF) : -1;
+			if (k == (orr ? 0 : 0xFF))
+				continue;
+			atom_ld(g, abs, R_XL, i);
+			if (k >= 0)
+				avr_op(A, orr ? AVR_ORI : AVR_ANDI, R_XL, 0, k);
+			else
+				avr_op(A, orr ? AVR_OR : AVR_AND, R_XL, rd(g, &v, i, R_TMP), 0);
+			atom_st(g, abs, R_XL, i);
+		}
 	} else {
 		struct ov v = ov_of(g, &in->a[1], n);
 		int add = in->aux == IRI_ATOMIC_ADD;
@@ -2274,16 +2347,89 @@ static void gen_atomic(struct cg *g, const struct ir_insn *in)
 		avr_out(A, 0x5F, R_XH);
 }
 
+/* uart_tx(mask, byte, baud): a call of the transmitter for the bit time
+ * the clock and the baud give (docs/avr.md §6.9), which must be within
+ * 2 % of the baud and at least the transmitter's 9 cycles. */
+static void gen_uart_tx(struct cg *g, const struct ir_insn *in)
+{
+	struct avr *A = g->A;
+	uint64_t baud = (uint64_t)in->a[2].imm, c;
+	char err[300];
+	if (fmt_uart_cycles(A->m->clock_hz, baud, A->m->name, &c, err, sizeof err) != 0) {
+		error_at(g->sp, "%s", err);
+		A->errors++;
+		return;
+	}
+	uint32_t sym = avr_uart_helper(A, (uint32_t)c);
+	if (sym == UINT32_MAX) {
+		error_at(g->sp, "the image sends on soft UARTs of more than AVR_MAX_UARTS = %d bit "
+			 "times", AVR_MAX_UARTS);
+		A->errors++;
+		return;
+	}
+	int pin = -1;
+	if (in->a[0].kind == IRO_IMM) {
+		uint64_t m = (uint64_t)in->a[0].imm & 0xFF;
+		for (int b = 0; b < 8; b++)
+			if (m == 1u << b)
+				pin = b;
+	}
+	struct avr_image *img = A->img;
+	uint32_t k = 0;
+	while (k < img->nuarts && (img->uarts[k].pin != pin || img->uarts[k].baud != baud))
+		k++;
+	if (k == img->nuarts && k < AVR_MAX_UARTS)
+		img->uarts[img->nuarts++] = (struct avr_uart){pin, (uint32_t)baud, (uint32_t)c};
+	struct ov byte = ov_of(g, &in->a[1], 1), mask = ov_of(g, &in->a[0], 1);
+	struct pm m[4];
+	int nm = pm_add(m, 0, &byte, 1, UART_BYTE_REG);
+	nm = pm_add(m, nm, &mask, 1, UART_MASK_REG);
+	pmove(A, m, nm);
+	avr_rcall(A, sym);
+	g->has_call = 1;
+}
+
 static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 {
 	struct avr *A = g->A;
 	switch (in->aux) {
 	case IRI_ATOMIC_LOAD: case IRI_ATOMIC_STORE: case IRI_ATOMIC_ADD: case IRI_ATOMIC_SUB:
-	case IRI_ATOMIC_SWAP:
+	case IRI_ATOMIC_SWAP: case IRI_ATOMIC_OR: case IRI_ATOMIC_AND:
 		gen_atomic(g, in);
+		return;
+	case IRI_SEV: case IRI_WFE: case IRI_FENCE:   /* one core: nothing to signal or order (docs/cores.md §5) */
 		return;
 	case IRI_CLI: case IRI_SEI:   /* the executor's (docs/exec.md §2) */
 		avr_sreg(A, in->aux == IRI_CLI ? AVR_BCLR : AVR_BSET, SR_I);
+		return;
+	case IRI_MASK: case IRI_MASK_TO: {   /* SREG, then cli (docs/exec.md §14.7): AVR has one
+					      * interrupt level, so mask_to masks all (§15.4) */
+		struct ov d = dst_ov(g, in);
+		int r = wd(&d, 0, R_XL);
+		avr_in(A, r, 0x5F);
+		wdone(g, &d, 0, r);
+		avr_sreg(A, AVR_BCLR, SR_I);
+		return;
+	}
+	case IRI_UNMASK: case IRI_UNMASK_TO: {   /* SREG back */
+		struct ov v = ov_of(g, &in->a[0], 1);
+		avr_out(A, 0x5F, rd(g, &v, 0, R_XL));
+		return;
+	}
+	case IRI_RESTART:   /* hal.cpu.restart (docs/hw.md §5) */
+		if (A->p->micronucleus) {
+			avr_rjmp_sym(A, avr_reboot_sym(A));
+		} else if (A->wdtcr) {
+			/* The watchdog in reset mode, its shortest timeout, by the
+			 * timed sequence; the caller then waits for it. */
+			int wde = 0, wdce = 0;
+			manifest_field(A->m->sys.watchdog, "wde", &wde);
+			manifest_field(A->m->sys.watchdog, "wdce", &wdce);
+			avr_op(A, AVR_LDI, R_XL, 0, (1 << wdce) | (1 << wde));
+			avr_out(A, A->wdtcr, R_XL);
+			avr_op(A, AVR_LDI, R_XL, 0, 1 << wde);
+			avr_out(A, A->wdtcr, R_XL);
+		}
 		return;
 	case IRI_SLEEP:   /* sei first when asked: `sei ; sleep` cannot be split */
 		if (in->a[0].imm)
@@ -2300,6 +2446,24 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 		}
 		return;
 	}
+	case IRI_TEST_CASE: case IRI_TEST_VERDICT: {   /* std.test (docs/tools.md §2.2) */
+		if (!A->img->test_case) {
+			error_at(in->sp, "%s reaches the test block, which only an image mote test builds "
+				 "has", ir_intrinsic_name(in->aux));
+			A->errors++;
+			return;
+		}
+		if (in->aux == IRI_TEST_VERDICT) {
+			struct ov v = ov_of(g, &in->a[0], 1);
+			avr_out(A, (uint16_t)A->img->test_verdict, rd(g, &v, 0, R_XL));
+			return;
+		}
+		struct ov d = dst_ov(g, in);
+		int r = wd(&d, 0, R_XL);
+		avr_in(A, r, (uint16_t)A->img->test_case);
+		wdone(g, &d, 0, r);
+		return;
+	}
 	case IRI_FITS:
 		gen_fits(g, in);
 		return;
@@ -2308,12 +2472,33 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 		copy_ov(g, &d, &s);
 		return;
 	}
+	case IRI_UART_TX:
+		gen_uart_tx(g, in);
+		return;
+	case IRI_RUN_CODE: {   /* the cpu engine's routine (docs/avr.md §6.10) */
+		struct ov ops[2] = {ov_of(g, &in->a[0], 2), ov_of(g, &in->a[1], 2)}, d = dst_ov(g, in);
+		uint32_t sizes[2] = {2, 2};
+		uint8_t base[2];
+		avr_arg_regs(sizes, 2, base);
+		struct pm m[8];
+		int k = pm_add(m, 0, &ops[0], 2, base[0]);
+		k = pm_add(m, k, &ops[1], 2, base[1]);
+		pmove(A, m, k);
+		/* Z: the routine's word address (its flash byte address halved) */
+		avr_op(A, AVR_MOVW, R_ZL, base[1], 0);
+		avr_op(A, AVR_LSR, R_ZH, 0, 0);
+		avr_op(A, AVR_ROR, R_ZL, 0, 0);
+		avr_op(A, AVR_ICALL, 0, 0, 0);
+		g->has_call = 1;
+		from_regs(g, &d, avr_ret_reg(1));
+		return;
+	}
 	case IRI_UNIT: {
 		struct ov d = dst_ov(g, in);
 		struct type *xt = opnd_type(g, &in->a[0], NULL);
 		struct ov x = ov_of(g, &in->a[0], xt ? avr_scalar_size(xt) : d.n);
 		cast_ov(g, &d, &x, xt, avr_rty(g->f, in->dst));
-		int64_t s = unit_scale(in->name);
+		int64_t s = ir_unit_scale(in->name);
 		int k = log2_exact((uint64_t)s);
 		if (k == 0)
 			return;
@@ -2481,6 +2666,8 @@ static void gen_insn(struct cg *g, uint32_t b, uint32_t i)
 	uint32_t next = b + 1;
 	g->sp = in->sp;
 	g->cur_block = b;
+	A->src_file = in->sp.file + 1;
+	A->src_pos = in->sp.start + 1;
 	uint32_t zh = g->z_holds;
 	g->z_holds = 0;
 	g->z_prev = g->z_base;
@@ -2781,7 +2968,7 @@ static void gen_insn(struct cg *g, uint32_t b, uint32_t i)
 		if (in->aux == IRT_UNREACHABLE && pv && pv->op == IR_CALL && pv->callee->ret &&
 		    pv->callee->ret->kind == TY_NEVER)
 			break;
-		avr_rcall(A, avr_trap_stub(A, in->aux));
+		trap_call(g, in->aux);
 		break;
 	}
 	default: {
@@ -2905,6 +3092,8 @@ static void finish_func(struct cg *g)
 {
 	struct avr *A = g->A;
 	struct avr_fn *fn = g->fn;
+	A->src_file = g->f->sp.file + 1;   /* the epilogue is its function's */
+	A->src_pos = g->f->sp.start + 1;
 	uint32_t written = 0;
 	for (uint32_t i = 0; i < fn->nmi; i++)
 		written |= mi_writes(&fn->mi[i]);
@@ -2976,8 +3165,12 @@ static void finish_func(struct cg *g)
 		}
 	}
 	fn->pushed = pushed;
+	for (uint32_t i = 0; i < fn->nmi; i++)
+		fn->mi[i].pro = 1;   /* the prologue (docs/debug.md §4) */
 	uint32_t argoff = (0x10000 - (g->frame + pushed + 3)) & 0xFFFF;
 	for (uint32_t i = 0; i < nbody; i++) {
+		/* an epilogue is at its return's position, when that is its function's file */
+		A->src_pos = body[i].file == A->src_file ? body[i].pos : g->f->sp.start + 1;
 		if (body[i].kind != MI_EPI) {
 			struct avr_mi *mi = avr_mi(A, body[i].kind);
 			*mi = body[i];
@@ -3152,7 +3345,8 @@ static int small_ram_access(struct cg *g, const struct ir_insn *in)
 {
 	if (in->op == IR_INTRINSIC && in->a[0].kind == IRO_REG &&
 	    (in->aux == IRI_ATOMIC_LOAD || in->aux == IRI_ATOMIC_STORE || in->aux == IRI_ATOMIC_ADD ||
-	     in->aux == IRI_ATOMIC_SUB || in->aux == IRI_ATOMIC_SWAP))
+	     in->aux == IRI_ATOMIC_SUB || in->aux == IRI_ATOMIC_SWAP || in->aux == IRI_ATOMIC_OR ||
+	     in->aux == IRI_ATOMIC_AND))
 		return 1;   /* an atomic on a static: lds/sts (docs/avr.md §6.5) */
 	if ((in->op != IR_LOAD && in->op != IR_STORE) || in->space != IRS_RAM ||
 	    in->a[0].kind != IRO_REG)
@@ -4183,6 +4377,8 @@ static void gen_func(struct avr *A, struct ir_func *f, struct avr_fn *fn, arena 
 	g.isr = (f->flags & IRF_ISR) != 0;
 	g.is_main = (f->flags & (IRF_MAIN | IRF_START)) != 0;
 	A->cur = fn;
+	A->src_file = f->sp.file + 1;
+	A->src_pos = f->sp.start + 1;
 	f = agg_regs(&g, f, tmp);
 	g.f = f;
 	f = disp_fields(&g, f, tmp);
@@ -4559,9 +4755,34 @@ static void vector_enables(struct avr *A)
 	struct enable_seen seen[64];
 	uint32_t nseen = 0;
 	arena tmp = {0};
+	/* The functions that can run: the entries, and what their live
+	 * blocks call, to a fixpoint. A function only a dead block calls (the
+	 * executor's exec_tick when nothing waits for time, kept as a call
+	 * with opt = "debug") cannot store anything. */
+	uint8_t *runs = arena_alloc(&tmp, ir->nfuncs + 1);
+	uint8_t **lives = arena_alloc(&tmp, (ir->nfuncs + 1) * sizeof *lives);
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
 		const struct ir_func *f = ir->funcs[i];
-		uint8_t *live = live_blocks(f, &tmp);
+		lives[i] = live_blocks(f, &tmp);
+		runs[i] = (f->flags & (IRF_MAIN | IRF_START | IRF_ISR | IRF_TRAP)) != 0;
+	}
+	for (int changed = 1; changed;) {
+		changed = 0;
+		for (uint32_t i = 0; i < ir->nfuncs; i++) {
+			const struct ir_func *f = ir->funcs[i];
+			for (uint32_t b = 0; runs[i] && b < f->nblocks; b++)
+				for (uint32_t k = 0; lives[i][b] && k < f->blocks[b].n; k++) {
+					const struct ir_func *c = f->blocks[b].ins[k].callee;
+					if (c && c->mark < ir->nfuncs && ir->funcs[c->mark] == c && !runs[c->mark])
+						runs[c->mark] = changed = 1;
+				}
+		}
+	}
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		const struct ir_func *f = ir->funcs[i];
+		if (!runs[i])
+			continue;
+		uint8_t *live = lives[i];
 		for (uint32_t b = 0; b < f->nblocks; b++)
 			for (uint32_t k = 0; live[b] && k < f->blocks[b].n; k++) {
 				const struct ir_insn *x = &f->blocks[b].ins[k];
@@ -4640,10 +4861,14 @@ struct avr_image *avr_build(struct ir_program *ir, int opt)
 			    "device manifest)");
 		return NULL;
 	}
-	if (!m->arch || strcmp(m->arch, "Avr25") != 0 || m->flash.size > 8192) {
-		error_plain("the AVR backend generates code for avr25 parts with at most 8 KiB of flash; "
-			    "%s is %s with %u bytes", m->name, m->arch ? m->arch : "of no known arch",
-			    m->flash.size);
+	/* Avr25 parts of at most 8 KiB, where rjmp and rcall reach every word
+	 * (the PC wraps), and Avr5 parts of at most 64 KiB, where lpm reaches
+	 * every byte and a return address is two bytes (docs/avr.md §1). */
+	int avr5 = m->arch && !strcmp(m->arch, "Avr5");
+	if (!m->arch || (strcmp(m->arch, "Avr25") && !avr5) || m->flash.size > (avr5 ? 65536u : 8192u)) {
+		error_plain("the AVR backend generates code for avr25 parts with at most 8 KiB of flash "
+			    "and avr5 parts with at most 64 KiB; %s is %s with %u bytes", m->name,
+			    m->arch ? m->arch : "of no known arch", m->flash.size);
 		return NULL;
 	}
 	/* fn main, or for async fn main the micro executor's run (docs/exec.md
@@ -4679,11 +4904,25 @@ struct avr_image *avr_build(struct ir_program *ir, int opt)
 	img->opt = opt >= 0 ? (enum avr_opt)opt : m->sram.size > (1u << 20) ? AVR_OPT_SPEED : AVR_OPT_SIZE;
 	img->sram_end = A.ramend + 1;
 	img->reserved = m->reserved;
+	img->micronucleus = (uint8_t)(p->micronucleus != 0);
+	img->bootloader = (uint8_t)(p->bootloader != 0);
 	img->stack_top = A.ramend - m->reserved;
-	const struct mf_reg *wd = manifest_reg(m, "WDTCR"), *ms = manifest_reg(m, "MCUSR");
-	A.wdtcr = wd ? wd->addr : 0;
-	A.mcusr = ms ? ms->addr : 0;
-	A.sym_bad = A.trap_main = A.on_trap = UINT32_MAX;
+	/* A test image keeps two bytes more: the verdict and, below it, the
+	 * selected test (docs/tools.md §2.2). */
+	if (p->test_image) {
+		img->reserved = m->reserved + 2;
+		img->stack_top = A.ramend - img->reserved;
+		img->test_verdict = A.ramend - m->reserved;
+		img->test_case = img->test_verdict - 1;
+	}
+	/* The watchdog and the reset flags, as the manifest's SYSTEM names them
+	 * (docs/manifest.md §14). */
+	A.wdtcr = m->sys.watchdog ? m->sys.watchdog->addr : 0;
+	A.mcusr = m->sys.reset_flags ? m->sys.reset_flags->addr : 0;
+	/* Above 8 KiB the PC does not wrap and rjmp/rcall reach 4 KiB: calls
+	 * and jumps from part to part are call and jmp (docs/avr.md §6.3). */
+	A.long_jumps = m->flash.size > 8192;
+	A.sym_bad = A.trap_main = A.on_trap = A.reboot_sym = UINT32_MAX;
 	for (int i = 0; i < IRT__COUNT; i++)
 		A.trap_sym[i] = UINT32_MAX;
 	for (size_t i = 0; i < sizeof A.helper_sym / sizeof *A.helper_sym; i++)
@@ -4727,16 +4966,19 @@ struct avr_image *avr_build(struct ir_program *ir, int opt)
 	/* The I/O registers a function other than main (or the executor's
 	 * run) writes: reset_values() leaves them alone. */
 	A.io_elsewhere = arena_alloc(A.a, (uint32_t)m->io_end + 1);
+	A.io_written = arena_alloc(A.a, (uint32_t)m->io_end + 1);
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
 		const struct ir_func *f = ir->funcs[i];
-		if (f->flags & (IRF_MAIN | IRF_START))
-			continue;
+		int elsewhere = !(f->flags & (IRF_MAIN | IRF_START));
 		for (uint32_t b = 0; b < f->nblocks; b++)
 			for (uint32_t k = 0; k < f->blocks[b].n; k++) {
 				const struct ir_insn *x = &f->blocks[b].ins[k];
 				if ((x->op == IR_FIELD_RMW || x->op == IR_STORE) && x->a[0].kind == IRO_IMM &&
-				    (uint64_t)x->a[0].imm < m->io_end)
-					A.io_elsewhere[x->a[0].imm] = 1;
+				    (uint64_t)x->a[0].imm < m->io_end) {
+					A.io_written[x->a[0].imm] = 1;
+					if (elsewhere)
+						A.io_elsewhere[x->a[0].imm] = 1;
+				}
 			}
 	}
 	vector_enables(&A);
@@ -4763,18 +5005,21 @@ struct avr_image *avr_build(struct ir_program *ir, int opt)
 	if (!A.errors && img->bss_start + img->bss_size + A.main_frame > img->stack_top) {
 		error_plain("the statics (%u bytes) and main's frame (%u bytes) do not fit the %u bytes "
 			    "of SRAM below the reserved bytes", img->data_size + img->bss_size,
-			    A.main_frame, m->sram.size - m->reserved);
+			    A.main_frame, m->sram.size - img->reserved);
 		A.errors++;
 	}
 	/* The reserved bytes hold the trap reason (§7): without a trap handler
 	 * or a reader of the boot record they are unused, and the stack starts
 	 * at RAMEND, where the reset leaves SP (§3). */
-	if (!A.errors && A.trap_main == UINT32_MAX && !A.boot_record) {
+	if (!A.errors && A.trap_main == UINT32_MAX && !A.boot_record && !p->micronucleus &&
+	    !p->test_image) {
 		img->stack_top = A.ramend;
 		img->reserved = 0;
 	}
 	if (!A.errors) {
 		img->sp0 = img->stack_top - A.main_frame;
+		A.src_file = 0;   /* the vectors, the startup and the runtime are no source's */
+		A.src_pos = 0;
 		A.cur = vec;
 		avr_emit_vectors(&A, vec);
 		A.cur = init;
@@ -4783,6 +5028,16 @@ struct avr_image *avr_build(struct ir_program *ir, int opt)
 	}
 	if (!A.errors)
 		avr_link(&A);
+	/* The trap sites at their addresses (docs/avr.md §7). */
+	img->traps = arena_alloc(A.a, (A.nsites + 1) * sizeof *img->traps);
+	for (uint32_t i = 0; !A.errors && i < img->nfns; i++)
+		for (uint32_t k = 0; k < img->fns[i].nmi; k++) {
+			const struct avr_mi *mi = &img->fns[i].mi[k];
+			if (mi->kind != MI_RCALL || !mi->site)
+				continue;
+			img->traps[img->ntraps] = A.sites[mi->site - 1];
+			img->traps[img->ntraps++].at = img->fns[i].addr + mi->addr;
+		}
 	if (A.errors || diag_error_count()) {
 		avr_free(img);
 		return NULL;
@@ -4803,7 +5058,11 @@ struct avr_image *avr_build(struct ir_program *ir, int opt)
 		for (uint32_t k = 0; k < ir->nvectors; k++)
 			if (ir->vectors[k].fn && ir->vectors[k].number > (int)last)
 				last = (uint32_t)ir->vectors[k].number;
-		if (A.vec_trunc && last)
+		if (A.vec_trunc && last < 2 && p->micronucleus)
+			fprintf(ir->log, "avr: vector table: ends at vector 2, %s, which micronucleus moves "
+				"below itself with vector 0; no unbound vector's interrupt can be enabled\n",
+				m->vectors[2]);
+		else if (A.vec_trunc && last)
 			fprintf(ir->log, "avr: vector table: ends at vector %u, %s, the last one bound: no "
 				"unbound vector's interrupt can be enabled\n", last, m->vectors[last]);
 		else if (A.vec_trunc)
@@ -4835,6 +5094,25 @@ void avr_free(struct avr_image *img)
 		return;
 	arena a = img->a;
 	arena_free(&a);
+}
+
+uint32_t avr_bytes_of_files(const struct avr_image *img, const uint8_t *files, uint32_t nfiles)
+{
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < img->nfns; i++) {
+		const struct avr_fn *fn = &img->fns[i];
+		for (uint32_t k = 0; k < fn->nmi; k++) {
+			uint32_t f = fn->mi[k].file;
+			if (f && f - 1 < nfiles && files[f - 1])
+				n += 2u * fn->mi[k].words;
+		}
+	}
+	for (uint32_t i = 0; i < img->nstatics; i++) {
+		const struct avr_static *st = &img->statics[i];
+		if (st->space == IRS_FLASH && st->ir && st->ir->sp.file < nfiles && files[st->ir->sp.file])
+			n += st->size;
+	}
+	return n;
 }
 
 const struct avr_fn *avr_fn_at(const struct avr_image *img, uint32_t pc)

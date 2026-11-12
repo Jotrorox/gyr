@@ -1,0 +1,4 @@
+--- stderr
+mote: error: [target] boot2 = "w25q080", and the attiny85 has no second-stage loader (no BOOT2 in its manifest)
+1 error generated.
+--- exit 1

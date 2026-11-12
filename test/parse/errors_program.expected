@@ -1,0 +1,15 @@
+--- stderr
+errors_program.mt:7:19: error: '}' does not close the '(' at 7:16
+   7 |         data = (1 } // error@+0: '}' does not close the '(' at 7:16
+     |                   ^
+errors_program.mt:13:209: error: nesting is too deep
+  13 |     wait ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+     |                                                                                                                                                                                                                 ^
+errors_program.mt:17:22: error: expected 'left' or 'right' after 'shift', found identifier 'up'
+  17 |     in tx: u32 shift up 3 // error@+0: expected 'left' or 'right' after 'shift', found identifier 'up'
+     |                      ^~
+errors_program.mt:22:19: error: expected the end of the header line, found integer literal
+  22 |     clock 8.mhz() 3 // error@+0: expected the end of the header line, found integer literal
+     |                   ^
+4 errors generated.
+--- exit 1

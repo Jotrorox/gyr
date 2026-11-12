@@ -1,0 +1,25 @@
+# mote: sim timer1.mt
+# Timer/Counter1 in normal mode at clk/1 (docs/sim.md §8.3.1), from the
+# listing (mote build --asm timer1.mt): reset's jmp (3) and 19 cycles of
+# main's set-up end with TCCR1B's sts at cycle 24, and the timer counts
+# from its last cycle: TCNT1 = 1000 at the timer clock of cycle 1023 sets
+# OCF1A; main's 12-cycle loop is between two instructions at 1024, so the
+# interrupt (4), the vector's jmp (3), compa's prologue (7) and sbi PINB
+# (2) toggle PB0 at 1040. Compare A moves OCR1A 1000 on, so the matches
+# stay 1000 cycles apart (2023, 3023, ...) whatever the handler takes;
+# each waits up to a cycle for the lds or rjmp main has in progress:
+# 2039, 3039, 4039, 5040 (139 toggles in all). OCR1B = 0x8000 matches at cycle 32 791 and
+# every 65 536 cycles: PB1 toggles 10 cycles later (an lds in progress,
+# the interrupt, jmp and sbi); the
+# overflow (TCNT1 0xFFFF to 0) at cycle 65 558, PB2 at 65 567. main reads
+# TCNT1 low byte first (the high byte latched in TEMP) into GPIOR1:GPIOR2.
+until 140000cycles
+expect PB0 toggles 139
+expect PB0 low at 1039cycles
+expect PB0 high at 1040cycles
+expect PB0 high at 2038cycles
+expect PB0 low at 2039cycles
+expect PB0 low at 5039cycles
+expect PB0 high at 5040cycles
+expect PB1 toggles at 32801cycles 98336cycles
+expect PB2 toggles at 65567cycles 131103cycles

@@ -1,0 +1,32 @@
+program pace @8:9
+  clock 76800 Hz
+  out a: 1 pin
+       43  @11:5    loop (forever: an iteration)
+        1  @12:9      a = 1
+       20  @13:9      wait 20
+        1  @14:9      a = 0
+        1  @15:9      irq set 1
+       20  @16:9      wait 20
+       43  total
+  cpu: 160 bytes of code at 16000000 Hz (208.333 core cycles a program cycle), isr mode; keeps 0 registers, pushes 3 bytes
+  mode       isr: shortest gap 4375 cycles (@14:9) >= minimum 924; 4 steps in its table
+  contract   program  core  from its anchor (region start, loop head or exit)
+  @12:9          0     0  write
+  @14:9          0     0  write
+  placed     cpu slot 0
+program echo @20:9
+  clock 76800 Hz
+  out b: 1 pin
+     13..  @23:5    loop (forever: an iteration)
+      1..  @24:9      wait irq 1
+        1  @25:9      b = 1
+       10  @26:9      wait 10
+        1  @27:9      b = 0
+     13..  total
+  cpu: 208 bytes of code at 16000000 Hz (208.333 core cycles a program cycle), isr mode; keeps 0 registers, pushes 3 bytes
+  mode       isr: shortest gap 2291 cycles (@27:9) >= minimum 924; 4 steps in its table
+  contract   program  core  from its anchor (region start, loop head or exit)
+  @25:9          0     0  write
+  @27:9          0     0  write
+  placed     cpu slot 1
+--- exit 0

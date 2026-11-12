@@ -1,0 +1,14 @@
+# mote: sim timeout.mt
+# test/exec/timeout.run.sim on the RP2040: the press at 100 ms wins the
+# select (GPIO25 toggles within 10 us), then no change comes for 2 s and
+# the timer wins: 2 s / 1 ms + 1 = 2001 ticks from the round of the press,
+# so GPIO15 toggles at 2100.2 ms (the AVR's 123 ticks of 16.384 ms: at
+# 2113.5 ms). Up to one tick of each part; a 0.2 ms window.
+until 3s
+at 100ms: GPIO2 low
+expect GPIO25 toggles 1
+expect GPIO25 low at 100000us
+expect GPIO25 high at 100010us
+expect GPIO15 toggles 1
+expect GPIO15 low at 2100100us
+expect GPIO15 high at 2100300us

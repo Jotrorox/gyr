@@ -1,0 +1,55 @@
+stop      until
+time      450000 cycles (3.000 ms), 293208 executed, 0 asleep (0.000 us)
+boot      the boot ROM's start: the IMAGE_DEF at 0x10000110, entered through the vector table at 0x10000000
+core 1    held
+stack     core 0: 368 bytes (lowest MSP 0x20081e88)
+exception core 0: 16 taken, 0 tail-chained, nested 3 deep
+clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
+timer     TIMER0: 1869 us counted, 0 alarms fired
+timer     TIMER1: 0 us counted, 0 alarms fired
+profile     calls       min       max  function
+               3        21       404  0x10000424 main.poll
+               7       127       367  0x100004bc exec.full.run_high
+               6       101       884  0x10000508 exec.full.run_mid
+               3        38        38  0x10000554 top
+               1      9861      9861  0x10000588 hal.devices.rp2350.clock_init
+               2        65       321  0x10000648 hal.timer.after.poll
+               6        18       258  0x10000694 upper.poll
+               6        18       801  0x100006e0 middle.poll
+               1        15        15  0x1000072c lower.poll
+               1        47        47  0x10000764 exec.full.clock_start
+               3         2         2  0x10000790 exec.full.timer_queue
+              30         6         6  0x100007a4 exec.event.set_current
+              13         6         6  0x100007b0 exec.event.current
+               7        24       238  0x100007bc exec.full.timer_queue_top
+               1         2         2  0x100007d6 hal.timer.tick.wanted
+               1         4         4  0x100007d8 exec.event.ticks_of
+               6        15        15  0x100007de exec.event.now
+               4        33        33  0x100007e6 exec.event.due
+               1       223       223  0x100007fc exec.event.queue
+              16        82        87  0x10000814 exec.full.wait<u32>.poll
+               3        33        33  0x10000864 high_deep
+               3       576       576  0x10000894 mid_deep
+               3       717       717  0x100008cc low_deep
+               1        23        23  0x10000900 hal.devices.rp2350.exec_clock
+               7        11        11  0x1000093c exec.event.take_fired
+               2        19        19  0x10000954 exec.event.lock
+               1       180       180  0x10000966 exec.event.expire
+               2         5         5  0x10000a40 exec.event.unlock
+               6         6         6  0x10000a46 hal.devices.rp2350.exec_now
+               1       176       176  0x10000a50 exec.event.schedule
+               6        98        98  0x10000bdc exec.full.signal<u32>
+               2         3         3  0x10000bf6 exec.event.exec_ceiling
+               1        27        27  0x10000bfa exec.event.remove
+               1        72        72  0x10000c74 exec.event.alarm
+               1         6         6  0x10000c8c hal.devices.rp2350.exec_alarm
+               1        12        12  0x10000c98 exec.event.alarm_fired
+              16        10        10  0x10000cc8 exec.event.register
+              16        27        30  0x10000cd8 exec.full.try_take<u32>
+               6        76        76  0x10000cfe exec.event.fire
+               3        63        67  0x10000d94 exec.event.ready
+               1        60        60  0x10000e1c exec.event.wake
+               6       439       583  0x10000ec8 __fill
+bound     stack 376 bytes (mote stack)
+timing    18 exact as computed, 0 differ; 24 data-dependent within their range, 0 outside
+--- exit 0

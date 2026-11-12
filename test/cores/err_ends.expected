@@ -1,0 +1,6 @@
+--- stderr
+err_ends.mt:12:8: error: 'pairs' has two producers, core 0 (main) and core 1 (core.1); a Spsc has one producing program and one consuming program (docs/cores.md §4)
+  12 | static pairs: shared Spsc<Pair, 4> = Spsc.new()
+     |        ^~~~~
+1 error generated.
+--- exit 1

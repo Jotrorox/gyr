@@ -1,0 +1,27 @@
+--- stderr
+bad/mote.toml:3:8: error: [package] name must be a string
+   3 | name = 7
+     |        ^
+bad/mote.toml:4:8: error: [package] tier is 0, 1, 2 or 3 (doc.pdf's tiers)
+   4 | tier = 9
+     |        ^
+bad/mote.toml:5:12: error: [package] requires must be a list of strings, as in ["a", "b"]
+   5 | requires = "hal.I2cBus"
+     |            ^~~~~~~~~~~~
+bad/mote.toml:6:1: error: unknown key 'color' in [package]
+   6 | color = "blue"
+     | ^~~~~
+bad/mote.toml:9:1: error: [size] attiny85: 'lots' is not a size ("500 B", "1.5 KB"; K is 1024)
+   9 | attiny85 = "lots"
+     | ^~~~~~~~~~~~~~~~~
+bad/mote.toml:10:1: error: [size] atmega328p: '1.5 B' is not a size ("500 B", "1.5 KB"; K is 1024)
+  10 | atmega328p = "1.5 B"
+     | ^~~~~~~~~~~~~~~~~~~~
+bad/mote.toml:13:7: error: [examples] uno must be a list of strings, as in ["a", "b"]
+  13 | uno = "atmega328p"
+     |       ^~~~~~~~~~~~
+bad/mote.toml:16:13: error: [hardware] tested_on must be a list of strings, as in ["a", "b"], on one line
+  16 | tested_on = ["attiny85"
+     |             ^~~~~~~~~~~
+8 errors generated.
+--- exit 1

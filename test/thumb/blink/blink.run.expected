@@ -1,0 +1,102 @@
+stop      until
+time      250000 cycles (2.000 ms), 118529 executed, 0 asleep (0.000 us)
+core 1    held
+stack     core 0: 0 bytes
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+timer     886 us counted, 0 alarms fired
+expect    2 met
+$version mote sim $end
+$comment rp2040 at 125000000 Hz; times are cycles x 8 $end
+$timescale 1 ns $end
+$scope module rp2040 $end
+$var wire 1 ! GPIO0 $end
+$var wire 1 " GPIO1 $end
+$var wire 1 # GPIO2 $end
+$var wire 1 $ GPIO3 $end
+$var wire 1 % GPIO4 $end
+$var wire 1 & GPIO5 $end
+$var wire 1 ' GPIO6 $end
+$var wire 1 ( GPIO7 $end
+$var wire 1 ) GPIO8 $end
+$var wire 1 * GPIO9 $end
+$var wire 1 + GPIO10 $end
+$var wire 1 , GPIO11 $end
+$var wire 1 - GPIO12 $end
+$var wire 1 . GPIO13 $end
+$var wire 1 / GPIO14 $end
+$var wire 1 0 GPIO15 $end
+$var wire 1 1 GPIO16 $end
+$var wire 1 2 GPIO17 $end
+$var wire 1 3 GPIO18 $end
+$var wire 1 4 GPIO19 $end
+$var wire 1 5 GPIO20 $end
+$var wire 1 6 GPIO21 $end
+$var wire 1 7 GPIO22 $end
+$var wire 1 8 GPIO23 $end
+$var wire 1 9 GPIO24 $end
+$var wire 1 : GPIO25 $end
+$var wire 1 ; GPIO26 $end
+$var wire 1 < GPIO27 $end
+$var wire 1 = GPIO28 $end
+$var wire 1 > GPIO29 $end
+$var wire 1 ? sleep0 $end
+$var wire 1 @ sleep1 $end
+$upscope $end
+$enddefinitions $end
+#0
+$dumpvars
+z!
+z"
+z#
+z$
+z%
+z&
+z'
+z(
+z)
+z*
+z+
+z,
+z-
+z.
+z/
+z0
+z1
+z2
+z3
+z4
+z5
+z6
+z7
+z8
+z9
+z:
+z;
+z<
+z=
+z>
+0?
+0@
+$end
+#1116960
+0:
+#1116968
+1:
+#1217376
+0:
+#1317400
+1:
+#1417424
+0:
+#1517448
+1:
+#1617472
+0:
+#1717496
+1:
+#1817520
+0:
+#1917544
+1:
+#2000000
+--- exit 0

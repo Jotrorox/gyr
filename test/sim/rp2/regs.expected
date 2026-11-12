@@ -1,0 +1,9 @@
+stop      break at 0x1000033c (core 0)
+time      93633 cycles (749.064 us), 4714 executed, 0 asleep (0.000 us)
+core 1    held
+stack     core 0: 0 bytes
+clocks    clk_sys 6500000 Hz, clk_ref 6500000 Hz, clk_peri 6500000 Hz
+UART0     tx "AB" (2 bytes), rx 0 bytes
+timer     21474836487 us counted, 0 alarms fired
+expect    10 met
+--- exit 0

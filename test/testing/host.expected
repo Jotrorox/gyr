@@ -1,0 +1,4 @@
+--- stderr
+mote: error: test: host targets (--host linux-x86_64) are not in Phase 1; mote test runs a part's tests in the simulator
+1 error generated.
+--- exit 2

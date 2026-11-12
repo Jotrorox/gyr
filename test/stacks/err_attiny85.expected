@@ -1,0 +1,6 @@
+--- stderr
+err_attiny85.mt:7:9: error: 'xs' needs a data stack, and the attiny85 has none (CAPS.datastacks is false): use [T; ..N]
+   7 |     var xs: [u8; >..] = []
+     |         ^~
+1 error generated.
+--- exit 1

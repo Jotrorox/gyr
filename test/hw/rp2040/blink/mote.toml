@@ -1,0 +1,11 @@
+# Blink on a Raspberry Pi Pico (an RP2040 board): the LED is on GPIO25,
+# clk_sys is the PLL's 125 MHz (clock_init, before main), and the image
+# is flashed by copy: held in BOOTSEL, the boot ROM shows the RPI-RP2
+# drive, and `mote flash test/hw/rp2040/blink` copies blink.uf2 to it
+# (docs/flash.md §9). The W25Q080 second stage (the default BOOT2) comes
+# first in the image.
+[project]
+name = "blink"
+
+[target]
+device = "rp2040"

@@ -1,0 +1,8 @@
+# mote: sim uart_tx.mt --target rp2040
+# The message goes out on GPIO0 at 115200 baud, each byte moved into the
+# TX FIFO by DMA0 (79 transfers), and the run ends asleep: main waited for
+# the transfer in WFI and was woken once, by DMA_IRQ_0.
+until 10ms
+uart GPIO0 115200
+expect uart GPIO0 "Mote moves these bytes by DMA, paced by the TX DREQ of UART0; the core sleeps.\n"
+expect stop sleep

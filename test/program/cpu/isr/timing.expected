@@ -1,0 +1,25 @@
+cycles on the atmega328p at 16000000 Hz, from a function's first instruction to its return
+     best   worst  function
+     2311       -  __init               unbounded: goes on in exec.micro.run, which is unbounded
+        0       -  exec.micro.run       unbounded: its control flow has a cycle that is not a loop
+       17      17  hal.timer.tick.overflow exact
+      145       -  hal.engines.cpu.tick0.fired unbounded: the loop at 0x0768 (bb8) has no constant trip count
+       19      49  hal.engines.cpu.can_go data-dependent
+       25      25  hal.engines.cpu.set_compare<0> exact
+      196     429  hal.engines.cpu.due  data-dependent
+       78     137  hal.engines.cpu.plan data-dependent
+        -       -  __trap               does not return
+        -       -  __trap_bounds        does not return
+        -       -  __trap_overflow      does not return
+isr TIMER0_OVF hal.timer.tick.overflow: 17 cycles, exact (interrupt response and vector jump: 6 more)
+isr TIMER1_COMPA hal.engines.cpu.tick0.fired: unbounded (interrupt response and vector jump: 6 more)
+program uart_tx on the cpu engine at 16000000 Hz: its cycle contract, counted with the instruction set's cycles
+     want  counted  at       what
+        0        0  @17:5    a pin write, 0 program cycles from its anchor
+        3        3  @19:9    a pin write, 0 program cycles from its anchor
+        5        5  @22:13   a pin write, 0 program cycles from its anchor
+        2        2  @25:9    a pin write, 0 program cycles from its anchor
+        2        2  @18:5    a pass of the loop, 0 program cycles from its anchor
+isr mode: shortest gap 1666 cycles >= minimum 924 (a yield's round trip 700, the step's code, 160 for other interrupts)
+jitter: each pin event comes its step's interrupt latency after its compare, up to 17 cycles later when the isr hal.timer.tick.overflow runs first (the allowance is 160)
+--- exit 0

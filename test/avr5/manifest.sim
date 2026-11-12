@@ -1,0 +1,4 @@
+# mote: sim --manifest
+# big5's device table as the simulator builds it from the manifest
+# (docs/sim.md §2): avr5, 2-word vectors, three ports, extended I/O, the
+# registers by what they do, the USART on PD1.

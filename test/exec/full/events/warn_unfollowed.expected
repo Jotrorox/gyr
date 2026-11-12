@@ -1,0 +1,10 @@
+task main: 1 instance
+task waiter: 1 instance, spawned at warn_unfollowed.mt:26:11
+  ? (a slot the check cannot follow), waited for at warn_unfollowed.mt:19:23
+2 tasks, 1 wait on events, some not followed
+--- stderr
+warn_unfollowed.mt:19:23: warning: the two-waiters check cannot tell which event this wait registers in (a reference it does not follow), so it is not checked (docs/exec.md §14.6)
+  19 |         let v = await s.sig.wait()
+     |                       ^~~~~~~~~~~~
+1 warning generated.
+--- exit 0

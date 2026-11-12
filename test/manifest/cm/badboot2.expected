@@ -1,0 +1,9 @@
+--- stderr
+badboot2.mt:39:11: error: BOOT2 'nocrc': its last four bytes, 0x04030201, are not the CRC-32 of the others, 0xC704DD7B, which the boot ROM checks
+  39 | pub const BOOT2: [Boot2; 1] = [Boot2 { name: "nocrc", image: [0, 0, 0, 0, 1, 2, 3, 4], code: 2, load: 0x20000000, crc: true }]
+     |           ^~~~~
+badboot2.mt:42:11: error: UF2 needs the drive's Board-ID and its volume name (no '/')
+  42 | pub const UF2: Uf2 = Uf2 { family: 0x12345678, board: "", volume: "X" }
+     |           ^~~
+2 errors generated.
+--- exit 1

@@ -1,0 +1,25 @@
+# mote: sim smoke.hex --machine m0plus.machine
+# The Cortex-M simulator's own script statements and their errors, each at
+# its line; nothing runs (docs/sim_cm.md §9.1).
+at 5us: irq 40          # // error@+0: at TIME: irq N (an interrupt of the m0plus-test by number below 32, or by name)
+at 5us: irq             # // error@+0: at TIME: irq N (an interrupt of the m0plus-test by number below 32, or by name)
+at 5us: irq IO
+at 5us: irq FOO         # // error@+0: at TIME: irq N (an interrupt of the m0plus-test by number below 32, or by name)
+at 5us: nmi now         # // error@+0: unexpected 'now' at the end of the statement
+expect core 3 r0 1      # // error@+0: expect core K ... (a core of the m0plus-test, below 1)
+expect core 0 bogus 1   # // error@+0: expect core K what? 'bogus' is not a register, cycles, asleep, exceptions or tailchains
+expect r0               # // error@+0: expect r0 VALUE (32 bits)
+expect r0 0x100000000   # // error@+0: expect r0 VALUE (32 bits)
+expect asleep           # // error@+0: expect asleep N
+expect frobs 3          # // error@+0: expect what? 'frobs' is not a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains or core
+expect                  # // error@+0: expect what? (a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains or core)
+expect mem 0x30000000 1 # // error@+0: expect mem ADDR VALUE...: ADDR an address in a memory region of the machine
+expect mem 0x20007fff 1 2 # // error@+0: not a byte at a data address: '2'
+at 1us: mem 0x30000000 1  # // error@+0: at TIME: mem ADDR VALUE... (ADDR an address in a memory region of the machine)
+print mem 0x20007fff 2  # // error@+0: print mem ADDR [COUNT] (ADDR an address in a memory region of the machine, at most 256 bytes)
+i2c P0 P1               # // error@+0: unknown statement 'i2c' (until, at, uart, print, expect)
+expect r12 0x5 extra    # // error@+0: unexpected 'extra' at the end of the expectation
+expect primask 1
+expect core 0 cycles 3
+expect core 0 xpsr 0x01000000
+print mem 0x10000000 4

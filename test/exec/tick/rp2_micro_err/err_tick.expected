@@ -1,0 +1,6 @@
+--- stderr
+mote.toml:11:8: error: [std] tick: the micro executor's tick is an alarm every tick, and one under 10us would leave the core no time between them; tick = "10us" to "1s" (docs/exec.md §13)
+  11 | tick = "5us"
+     |        ^~~~~
+1 error generated.
+--- exit 1

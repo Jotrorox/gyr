@@ -1,8 +1,9 @@
 # The front end's call graph — the specification of `src/calls.c`
 
 This file is the spec of the last front-end pass: the call graph of the
-typed program, and the two rules of doc.pdf it checks over the whole
-program, ISR safety (§2) and recursion (§3). The code follows this file;
+typed program, and the three rules of doc.pdf it checks over the whole
+program, ISR safety (§2), recursion (§3), `return e from f` (§5,
+Phase 2 task 32) and the executor levels (§6, task 35). The code follows this file;
 when they disagree, the code is wrong or this file is changed first, in
 the same commit.
 
@@ -25,8 +26,10 @@ the front end, records the body's **sites**:
 | static | a `static var` whose type is not `Atomic<T>` or `Critical<T>`, or a static `Pool` (`static` or `static var`) |
 | indirect | a call through a local, parameter, static or constant of `fn` type |
 | bound | `x.f(…)` where `x`'s type is a generic parameter: the method of its trait bound |
+| return-from | `return e from f` (§5): f, which is not a value here |
 
-The walk skips what the program does not run: a `comptime` expression,
+A call site remembers its call (and whether a `spawn` runs it); a value
+site the call it is an argument of. The walk skips what the program does not run: a `comptime` expression,
 the initialiser of a local `const` or `static`, and type expressions.
 Built-in methods (an `Atomic`'s, a `Critical`'s, `Option`'s, an array's,
 `d.spin()`, …), enum variants, struct literals and `Some`/`Ok`/`Err` are
@@ -96,7 +99,12 @@ breadth first).
   ISR or anywhere (docs/async.md §9) — are not checked here (the pass has
   run); `wake` is `#[isr_safe]` anyway.
 
-`Queue<T, N>` is not in Phase 1 (docs/exec.md §12).
+`Queue<T, N>` is not in Phase 1 (docs/exec.md §12). The full executor's
+sync primitives (docs/exec.md §14.7) are immutable statics of `#[sync]`
+structs: an ISR may name them and call their `#[isr_safe]` functions
+(`try_send`, `signal`, `set`, `publish`), which mask their few stores
+with `hal.cpu.mask`/`unmask` (both `#[isr_safe]`); a `Mutex`'s `lock` is
+not `#[isr_safe]`, so an ISR that locks one is refused here.
 
 doc.pdf states the call rule twice: "cannot call" in "Interrupts and
 signals", and "The compiler warns when an ISR body … calls anything but
@@ -155,3 +163,185 @@ spawning itself), `test/stack/err_recursive.mt` and `err_mutual.mt`
 The graph grows in the pass's arena (sites double), so it has no fixed
 limit; a path or cycle in a message is cut at `CALLS_PATH_TEXT` (256)
 characters.
+
+## 5. `return e from f`
+
+doc.pdf, "Errors": "`return e from f` returns `e` as the result of the
+innermost active call of `f`, however many frames up that is. Every
+function in between keeps its plain signature. It is checked statically:
+every call of the returning function must lie inside an `f` call, so
+nothing goes uncaught. … the chain may not cross an `extern "C"` call, a
+`#[dispatch]` body, an ISR, or a spawn; the compiler refuses those with
+the frame named." The type checker checks the return itself (§5.1); this
+pass checks where it can run (§5.2) and hands the IR the chains (§5.3,
+docs/ir.md §2 "return … from").
+
+### 5.1 The return (`src/check.c`)
+
+- `f` names a function with a body and no type parameters (`'return
+  ... from' names the function to return from`; `cannot name the generic
+  function 'f': which instance is active is not known where it returns`;
+  `cannot name 'f', which has no body`). It may be the function the
+  return is written in: then it is a plain return.
+- `e` has `f`'s result type R. When R is `Result<T, E>`, `e` may instead
+  have type E and returns `Err(e)`, which is doc.pdf's `return
+  Error.BadAge from load` (`needs R or its error E, found X`); the checker
+  marks such a return (`op` 1 on the N_RETURN). An Ok, an Err or a call
+  giving R is the whole result: `return Ok(1) from load` ends `load`
+  early with success.
+- `return from f` without a value needs an f that returns `()`.
+- What the return carries (E when it wraps, else R) holds no reference
+  (`cannot carry X, which holds a reference: it outlives every frame it
+  leaves`): every frame between it and f is gone when f returns it.
+- The affine pass treats it as a return: an affine value still owned is
+  dropped (`returning here while 'x' still holds an affine T`).
+
+### 5.2 The chain
+
+For each function f that some `return … from f` names, in the order
+those returns are declared, a breadth-first walk goes back from every
+function that contains one (other than f itself) through the callers.
+An edge from caller C to function M is a call or a value site of M in C
+(a function value is a compile-time binding, called where the function
+it is passed to is expanded, in C's frame: docs/ir.md §8), and a bound
+site `x.m(…)` in C to every method named `m` (a function whose first
+parameter is a struct or enum, or a reference to one): the front end
+cannot tell which type the bound is, so it assumes any. The walk does
+not pass f: a call in f lies inside an active f. Each function M it
+reaches is, in this order:
+
+1. an `#[isr]`: refused at its name, `'return ... from f' cannot cross
+   the ISR 'M' (M -> g -> h): an interrupt returns into whatever it
+   interrupted`;
+2. an async fn: its frame is a state machine the discriminant cannot
+   cross. Each site that runs it is refused: a spawn with `'return ...
+   from f' cannot cross a spawn: 'M' runs as a task of its own (M ->
+   h)`, a call (an await, or a future made to be awaited) with `cannot
+   cross an await: 'M' is async (M -> h)`, at M's name if nothing calls
+   it;
+3. an entry point, where no call of f can be active: `main` of the root
+   module, a `#[thread]`, the `#[trap]` hook, a `#[test]`. Each of its
+   returns to f and each of its calls into the chain is the escape, named
+   at the call: `call of 'g' outside any call of 'f': 'g' can return
+   from it (main -> g -> h)`, or `'return ... from f' outside any call
+   of 'f': 'main' does not run inside one`;
+4. on the chain of another target already: refused at its name, `'M' is
+   on the chains of both 'f1' and 'f2' (M -> h); a function can carry one
+   'return ... from'`: its hidden result has one payload. Chains nest
+   (`inner` on `outer`'s chain and the target of its own is fine); one
+   function between two targets is what is refused;
+5. otherwise a **member** of f's chain, and the walk goes on to its
+   callers.
+
+The parentheses are the path from M down to the function that returns
+(the walk's, shortest first). A function nothing calls is a member
+without an error: it never runs, and a program that calls it is checked
+where it does. A function called both inside f and outside it is a
+member, and the outside call is the error (step 3 on the caller that
+has it). A trailing block is part of the function it is written in: its
+calls are that function's, so a block passed to f is not inside f.
+
+`extern "C"` callbacks and `#[dispatch]` bodies are boundaries too, and
+will be refused where step 1 refuses an ISR (the hook is marked in
+`chain()`); neither exists yet in the language, so there is no test.
+
+Recursion: the walk visits a function once per target, and the return
+reaches the innermost active call of f at run time (the IR's check is in
+each frame, and the first f on the way up is the innermost one; the
+comptime interpreter unwinds to the innermost call too). Recursion
+itself needs `#[recursive(max_depth = N)]` as everywhere (§3).
+
+**Affine values.** A call into the chain may return early, as `?` may:
+in each member and each target, every call (or bound call) that runs a
+member of that chain, and every call through a function value when a
+member is bound to a local there, is a point where an affine value still
+owned is reported (`'g' may return from 'f' while 'x' still holds an
+affine T; consume it first`). The pass runs the affine dataflow again
+over those functions with these calls marked (`affine_check_unwind()`,
+types.h), after the chains are known and only when they have no error.
+
+### 5.3 What the IR gets
+
+When the pass found no error, `p->rfrom` (calls.h, in the program's
+arena) holds one entry per role: each member with its target and the
+**payload** its chain carries, and each target with the payload and
+whether it **wraps**. The payload is E when f's result is `Result<T, E>`
+and every return to f wraps (gives an E); otherwise it is R, and a
+return that gives an E puts `Err(e)` in it. `rfrom_find(p, fn,
+is_target)` looks a role up. The lowering is docs/ir.md §2, "return …
+from".
+
+Tests: `test/types/ok_return_from*.mt` and `err_return_from*.mt` (§5.1),
+`test/calls/err_rfrom_escape.mt` (escapes from main and a test, a member
+called inside and outside f, a return in main), `err_rfrom_isr.mt`,
+`err_rfrom_spawn.mt` (a spawn and an await), `err_rfrom_two.mt`,
+`err_rfrom_affine.mt`, `ok_rfrom_nested.mt`, `ok_rfrom_isr.mt` (the chain
+inside an ISR), `ok_rfrom_async.mt` (an async target),
+`ok_rfrom_recursive.mt`, `ok_rfrom_values.mt` (a function value, a trait
+bound, a generic member, a member nothing calls); the programs that run
+are in `test/return_from/` (docs/ir.md §2).
+
+## 6. Executor levels (Phase 2, task 35)
+
+`#[executor(priority = low | mid | high)]` (docs/exec.md §15.1) is checked
+here, on every function that carries it: the form (`priority = ` one of
+the three names; anything else, a number or a fourth name included, is
+an error), an async fn, not `async fn main`, a program on the full
+executor, and a part whose manifest names the level's software interrupt
+(EXECUTORS, docs/manifest.md §21). The errors are docs/exec.md §15.9's.
+
+Then, when the program names a priority level and nothing above failed,
+**what tasks of two executors share**: a higher executor preempts a lower
+one anywhere, as an interrupt does, so a static site (§1: a plain `static
+var`, a static `Pool`) of a module that is not the standard library's,
+in a function that tasks of two levels reach, is an error, once per
+static. A level is what a breadth-first walk reaches over call and value
+sites from its roots — the low level from `main` of the root module, a
+priority level from every async fn that names it — not following a
+`spawn` of an async fn of another level (that task runs there; an async
+fn awaited runs on its caller's level):
+
+| error | at |
+|---|---|
+| `static var 'S' is touched by tasks of two executors, A (task T) and B (task U), through F; a higher executor preempts a lower one anywhere, so what their tasks share must be an Atomic<T>, a Critical<T> or a sync primitive (docs/exec.md §15.5)` | the use of `S` in `F` |
+
+The task named for each level is the root its walk reached `F` from.
+Test: test/exec/prio/err_static.mt.
+
+## 7. Programs: the statics rule (Phase 2, task 36)
+
+With core blocks (docs/cores.md §1) the graph also gives each static the
+**programs** that reach it (docs/cores.md §3). Two more site kinds are
+recorded for it, ignored by §2–§6: a **cell** site (a static of a type
+that holds an `Atomic`, a `Critical` or a `#[sync]` primitive at any
+depth of arrays, or one declared `shared`) and a **plain** site (an
+immutable static); a method call on a shared `#[sync(cores)]` static by
+name also records its **end** (`push`, `try_push`, `send`, `try_send`,
+`set` produce; `pop`, `try_pop`, `recv`, `try_recv`, `get`, `version`,
+`changed`, `newer` consume; `push`, `pop`, `send`, `recv`, `changed`,
+`newer` await). A site inside the `then` or the `else` of an `if` on
+exec.event's `executor()`, `exec_full()` or `prio()` remembers which: the
+lowering keeps one branch per program (docs/exec.md §14.1), each with its
+own executor (`cores_exec`: a block of statements has none, so all three
+are false there; a block of the item form has core 0's kind, with the
+levels its own tasks name).
+
+`check_cores` first finds each core block's priority levels: the levels
+of the async fns its program spawns (`program.core_levels`). It then
+walks breadth first per program, core 0's from main of the root module
+and every ISR, trap hook and thread but a core block's `#[isr]` fns, core
+N's from its block (`program.cores[N]`) and those fns, over call and value sites (spawns included) whose
+branch the program keeps, and records each static site it meets: the
+static's programs, the first function of each program to touch it, its
+producers, consumers and awaiting ends (`program.cstatics`, for
+docs/cores.md §5 and the `--cores` dump). Then, for a static two programs
+reach, the errors of docs/cores.md §3 at the second program's first site,
+naming both programs with the path from each one's root (`core 0 (main ->
+bump) and core 1 (core.1 -> bump)`), and the two-producers and
+two-consumers errors at the static, by the kind of the shared type (a
+Spsc one end of each, a Channel one receiver, a Watch one writer,
+`cores_shared_kind`). The standard library's mutable statics two programs
+reach are no error: they are each program's (ir_link keeps a copy per
+program, docs/cores.md §2). Core blocks are entry points of §3 too.
+
+Tests: test/cores/err_static.mt, err_cells.mt, err_ends.mt, err_ends2.mt.

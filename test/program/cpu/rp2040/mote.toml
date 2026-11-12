@@ -1,0 +1,6 @@
+# The RP2040 asked for the cpu engine instead of its PIO (docs/program.md §10.2, §17.1).
+[target]
+device = "rp2040"
+
+[program.ws2812]
+engine = "cpu"

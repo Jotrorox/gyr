@@ -1,0 +1,6 @@
+--- stderr
+err_static.mt:5:12: error: a static cannot be a growing array: 'log' would hold its data stack for the whole program; declare it in main, or use [T; ..N] (docs/stacks.md §2)
+   5 | static var log: [u8; >..] = []
+     |            ^~~
+1 error generated.
+--- exit 1

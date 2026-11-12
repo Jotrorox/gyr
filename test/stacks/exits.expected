@@ -1,0 +1,8 @@
+data     1024 of 1024 bytes ([memory] data), 1 stack: 0 proven (0 bytes), 1 checked (1024 bytes)
+checked  stack 0  at +0     1024 bytes, each push compares with the limit
+  xs           fill           [u8; >..]      elem 1   unbounded             exits.mt:8:9
+  xs           early          [u8; >..]      elem 1   unbounded             exits.mt:18:9
+  xs           breaks         [u8; >..]      elem 1   unbounded             exits.mt:32:13
+  xs           checked        [u8; >..]      elem 1   unbounded             exits.mt:47:9
+  ys           tries          [u8; >..]      elem 1   unbounded             exits.mt:58:9
+--- exit 0

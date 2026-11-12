@@ -1,0 +1,13 @@
+# mote: sim timer.hex --std ../../../std --target rp2040 --vcd -
+# TIMER's alarm 0 waking the core every 100 us (docs/sim_rp2.md §7). The
+# core sleeps in wfi from 97.6 us; ALARM0 matches at 183.264 us and then
+# every 100 us exactly (12 500 cycles of the 125 MHz time base): the
+# microsecond ticks are the watchdog's, every 12 cycles of the 12 MHz
+# clk_ref. GPIO25 flips 20 core cycles after each wake-up, the entry's 15,
+# movs 1, the store to TIMER_INTR (an APB register: 2 and a wait state)
+# and the SIO's store 1: 208 cycles of time at 125/12 a core cycle. The
+# first handler's fetches miss the XIP cache (5.664 us instead of 1.664).
+until 600us
+expect GPIO25 toggles at 23616cycles 35616cycles 48116cycles 60616cycles 73116cycles
+expect exceptions 5
+expect stop sleep

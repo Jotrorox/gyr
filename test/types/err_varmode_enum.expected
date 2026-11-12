@@ -1,5 +1,5 @@
 --- stderr
-err_varmode_enum.mt:4:15: error: variable-mode enums are not in Phase 1; use the fixed mode
+err_varmode_enum.mt:4:15: error: Shape.. has no size of its own: a variable-mode value lives in a sequential array ([Shape..; ..N], [Shape..; >..]) and is reached by reference (&Shape..)
    4 | struct S { s: Shape.. }
      |               ^~~~~~~
 1 error generated.

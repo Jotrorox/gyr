@@ -1,0 +1,6 @@
+stop      break at 0x0006
+time      2129 cycles (2.129 ms), 2129 executed, 0 asleep (0.000 us)
+stack     5 bytes (lowest SP 0x025a)
+uart PB2  "U\n" (2 bytes at 9600 baud)
+expect    2 met
+--- exit 0

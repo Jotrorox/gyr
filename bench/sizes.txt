@@ -3,13 +3,21 @@
 # .data), and Mote / C. Regenerate with UPDATE=1 bench/size.sh in the
 # commit that changes a size; CI fails when a Mote row grows otherwise,
 # when blink passes 120 bytes, or when a ratio passes 1.10. Where Mote
-# is larger, the reason is in the notes below the table.
-program      mote  avr-gcc  ratio
-blink          26       80   0.33
-counter        30       80   0.38
-uart          114      162   0.70
-checksum       76      120   0.63
-debounce       34       90   0.38
+# is larger, the reason is in the notes below the table. The last three
+# columns are the RP2040's (Phase 2, task 25): mote size --target rp2040
+# of bench/rp2040/ less the 256 bytes of boot2, arm-none-eabi-gcc -Os of
+# bench/c/rp2040/ (the bytes of the binary, from 0x10000100: no boot2
+# either), and Mote / C, which may not pass 1.00. The last three are the
+# RP2350's (task 27): mote size --target rp2350 (the image, IMAGE_DEF
+# block included; no second stage), arm-none-eabi-gcc -mcpu=cortex-m33
+# -Os of bench/c/rp2350/ (its vector table and IMAGE_DEF too), and
+# Mote / C, which may not pass 1.00 either (tasks 25/27's size work).
+program      mote  avr-gcc  ratio  rp2040  arm-gcc  ratio  rp2350  m33-gcc  ratio
+blink          26       80   0.33     244      300   0.81     264      276   0.96
+counter        30       80   0.38     256      332   0.77     264      296   0.89
+uart          114      162   0.70     366      442   0.83     382      394   0.97
+checksum       76      120   0.63     304      384   0.79     316      340   0.93
+debounce       34       90   0.38     292      356   0.82     308      308   1.00
 # notes (kept by UPDATE=1)
 # - No program is larger than its C equivalent. What makes the
 #   difference (task 16, docs/passes.md §9, docs/avr.md §3, §5, §6): the
@@ -33,3 +41,42 @@ debounce       34       90   0.38
 #   ends at the last vector the program binds when no unbound one can be
 #   enabled (opt = "size", docs/avr.md §4), and none of the five binds or
 #   enables one, so they have no table at all.
+# - The RP2040 columns (Phase 2, task 25): no program is larger than its
+#   arm-none-eabi-gcc -Os equivalent (bench/c/rp2040/*.c: bare metal, the
+#   clock sequence of Mote's startup store for store, the same 16-byte
+#   vector table, a counted subs ; bne delay as Mote's), so the threshold
+#   is 1.00. Neither column counts the 256-byte second stage a part
+#   image carries in front (task 26, docs/thumb.md §2): Mote's is
+#   subtracted, gcc's rp2040.ld starts after it. Both images carry the
+#   clock sequence (Mote's clock_init, 164 bytes, docs/manifest.md §16.3;
+#   gcc's inlined into its reset handler), which is most of blink.
+#   Where Mote is smaller: a peripheral's registers share one literal
+#   for their block's 128-byte window and a base loaded once serves the
+#   stores after it (docs/thumb.md §2, §6.9), where gcc loads each
+#   register's address; hal.gpio's configuration of a pin known at
+#   compile time folds to one store per register. Since tasks 25/27's
+#   size work (docs/thumb.md §6.13) a wait loop reads through the base
+#   register it was entered with, a base or constant used through a
+#   function is loaded once into a register it leaves free, a counted
+#   loop tests at its bottom, and a short-array index is a register
+#   offset. What is left: the startup branches over its pool, and there
+#   are no tail calls or ldm/stm copies.
+# - The RP2350 columns (task 27, and the size work of tasks 25/27): no
+#   program is larger than its arm-none-eabi-gcc -mcpu=cortex-m33 -Os
+#   equivalent, so the threshold is 1.00 here too. Both images carry the
+#   16-byte vector table and the 20-byte IMAGE_DEF block and no second
+#   stage. What closed the gap (docs/thumb.md §6.1, §6.8, §6.13): the
+#   clock's six wait loops read through the base register they are
+#   entered with (the known registers at a label, the reader renamed),
+#   bases are derived from a register that holds a nearby one (add.w,
+#   sub.w) or made by mov.w when a literal has one load, a peripheral's
+#   base or a constant used through a function goes once into a register
+#   the function leaves free and stays there across calls that do not
+#   change it (what each function's code writes), a counted loop tests
+#   at its bottom without a uxtb, an index is a register offset, and an
+#   exact delay's last two cycles are one b. debounce is at 1.00: gcc
+#   inlines banks_on once where Mote calls it twice (the HAL's output()
+#   and input() each take the banks out of reset), 8 bytes, and makes
+#   the pads' base by sub.w from another and keeps it, 4; Mote's exact
+#   delay keeps a b for its last two cycles, 2. Not used:
+#   UBFX (lsls ; lsrs is as short), LDRD/STRD, TBB/TBH, UMULL, tail calls.

@@ -1,0 +1,36 @@
+fn check(%0 x: u8) {
+bb0:
+  %1: bool = eq %0, 3
+  cbr %1, bb1, bb2
+bb1:
+  ret
+bb2:
+  trap assert @9:19
+}
+
+fn harness() {
+bb0:
+  %0: u8 = call @std.test.begin()
+  %1: bool = eq %0, 0
+  cbr %1, bb1, bb2
+bb1:
+  call @check(3)
+  br bb2
+bb2:
+  call @std.test.pass()
+  ret
+}
+
+fn std.test.begin() -> u8 {
+bb0:
+  intrinsic test_verdict(1)
+  %0: u8 = intrinsic test_case()
+  ret %0
+}
+
+fn std.test.pass() {
+bb0:
+  intrinsic test_verdict(2)
+  ret
+}
+--- exit 0

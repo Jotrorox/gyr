@@ -1,0 +1,6 @@
+--- stderr
+err_forever.mt:7:5: error: program 'blink' would hold the CPU for ever on the cpu engine: this loop never waits for the CPU (a stream's next() or push(), irq wait N or wait irq N), and the engine runs a body with interrupts masked from one such wait to the next
+   7 |     loop { led = 1; wait 3; led = 0; wait 3 } // error@+0: program 'blink' would hold the CPU for ever on the cpu engine: this loop never waits for the CPU (a stream's next() or push(), irq wait N or wait irq N), and the engine runs a body with interrupts masked from one such wait to the next
+     |     ^~~~
+1 error generated.
+--- exit 1

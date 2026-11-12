@@ -1,0 +1,9 @@
+enum Shape: size 24, align 8, tag 1
+    0  Circle: payload 8
+    1  Rect: payload 16
+    2  Dot
+enum Shape..: variable size 1 to 17, align 1, tag 1
+    0  Circle: 9 bytes
+    1  Rect: 17 bytes
+    2  Dot: 1 byte
+--- exit 0

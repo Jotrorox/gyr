@@ -1,0 +1,25 @@
+program uart_tx @5:9
+  clock 76800 Hz
+  out line: 1 pin
+  in data: u16 shift right 9
+        1  @9:5     line = 1
+       80  @10:5    loop (forever: an iteration)
+        1  @11:9      line = data.next(1)
+        6  @12:9      wait 6
+       65  @13:9      loop 8
+        1  @14:13       line = data.next(1)
+        6  @15:13       wait 6
+        1  @17:9      line = 1
+        7  @18:9      wait 7
+       81  total
+  cpu: 296 bytes of code at 16000000 Hz (208.333 core cycles a program cycle), a burst; keeps 4 registers, pushes 7 bytes
+  mode       burst (mote.toml)
+  contract   program  core  from its anchor (region start, loop head or exit)
+  @9:5           0     0  write
+  @11:9          0     3  write
+  @14:13         0     5  write
+  @13:9          8  1666  a pass
+  @17:9          0    11  write
+  @10:5          8  1675  a pass
+  placed     cpu slot 0
+--- exit 0

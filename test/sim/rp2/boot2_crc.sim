@@ -1,0 +1,6 @@
+# mote: sim boot2_crc.uf2 --std ../../../std --target rp2040
+# boot2.uf2 with one byte of its second stage changed (flash byte 2): the
+# CRC-32 of the first 252 bytes no longer matches bytes 252..255, so the
+# boot ROM refuses the image, as the part would by coming up as a USB
+# drive (docs/sim_rp2.md §2.1).
+until 1ms

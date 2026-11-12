@@ -1,0 +1,5 @@
+[package]
+name = "pong"
+
+[deps]
+ping = { path = "../ping" }

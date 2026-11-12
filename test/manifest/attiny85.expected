@@ -6,6 +6,8 @@ device attiny85
   sram       0x0060, 512 bytes, the top 2 reserved
   eeprom     0x0000, 512 bytes, pages of 4
   io         in/out 0x0020..0x005F, sbi/cbi 0x0020..0x003F
+  caps       ram = 512 B, flash = 8 KB, exact-timing, cores = 1
+  tier       0
 vectors
    0  RESET
    1  INT0
@@ -62,10 +64,16 @@ registers
   0x0038  PORTB   sbi     pb0 0, pb1 1, pb2 2, pb3 3, pb4 4, pb5 5
   0x003C  EECR    sbi     eere 0, eepe 1, eempe 2, eerie 3, eepm 4..5
   0x0041  WDTCR   in/out  wdp 0..2, wde 3, wdce 4, wdp3 5, wdie 6, wdif 7 w1c
+  0x0047  PLLCSR  in/out  plock 0 ro, plle 1, pcke 2, lsm 7
   0x0048  OCR0B   in/out  u8
   0x0049  OCR0A   in/out  u8
   0x004A  TCCR0A  in/out  wgm0 0..1, com0b 4..5, com0a 6..7
+  0x004B  OCR1B   in/out  u8
   0x004C  GTCCR   in/out  psr0 0, psr1 1, foc1a 2 wo, foc1b 3 wo, com1b 4..5, pwm1b 6, tsm 7
+  0x004D  OCR1C   in/out  u8
+  0x004E  OCR1A   in/out  u8
+  0x004F  TCNT1   in/out  u8
+  0x0050  TCCR1   in/out  cs1 0..3, com1a 4..5, pwm1a 6, ctc1 7
   0x0052  TCNT0   in/out  u8
   0x0053  TCCR0B  in/out  cs0 0..2, wgm02 3, foc0b 6 wo, foc0a 7 wo
   0x0054  MCUSR   in/out  porf 0, extrf 1, borf 2, wdrf 3

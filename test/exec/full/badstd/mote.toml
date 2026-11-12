@@ -1,0 +1,12 @@
+# test/exec/full/badstd (docs/exec.md §14.1): [std] takes exec ("full" or
+# "micro") and tick (a whole number of microseconds).
+[project]
+name = "badstd"
+
+[target]
+device = "rp2040"
+
+[std]
+exec = "fast"
+tick = "3 days"
+features = { ssd1306 = ["text"] }

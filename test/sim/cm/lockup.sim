@@ -1,0 +1,6 @@
+# mote: sim lockup.hex --machine m0plus.machine
+# udf in Thread mode takes a HardFault (entry 15 cycles); the udf in its
+# handler cannot be taken at execution priority -1: a lockup, which ends
+# the run with a simulator error (docs/sim_cm.md §4, §6).
+expect stop error
+expect cycles 15

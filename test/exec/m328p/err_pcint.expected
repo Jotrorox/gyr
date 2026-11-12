@@ -1,9 +1,0 @@
---- stderr
-err_pcint.mt:7:1: error: module hal.pcint is written for the attiny85 (it uses hal.devices.attiny85), and the program's device is the atmega328p
-   7 | use hal.{gpio, pcint}
-     | ^~~~~~~~~~~~~~~~~~~~~
-../../../std/hal/pcint/pcint.mt:9:1: note: hal.pcint names its part here
-   9 | use hal.devices.attiny85.{GIMSK, PCMSK}
-     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-1 error generated.
---- exit 1

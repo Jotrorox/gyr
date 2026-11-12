@@ -1,7 +1,7 @@
 // mote: check
 // Mistakes in reg declarations, reported by the type checker.
 
-// error@+1: unknown access kind 'rx'; expected rw, ro, wo, w1c or w1t
+// error@+1: unknown access kind 'rx'; expected rw, ro, wo, w1c, w1t or w1s
 reg A @0x50 : u8 access rx
 
 // error@+1: register 'B' has no field 'c'

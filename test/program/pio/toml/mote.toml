@@ -1,0 +1,12 @@
+# [program.NAME] tables written wrongly (docs/program.md §10.2).
+[program.p]
+engine = "rmt"
+
+[program.q]
+block = "first"
+
+[program.r]
+speed = 3
+
+[program.nope]
+block = 1

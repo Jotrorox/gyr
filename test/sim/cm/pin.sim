@@ -1,0 +1,16 @@
+# mote: sim pin.hex --machine m0plus.machine --vcd -
+# A scripted pin's rising edge interrupts through the test I/O block
+# (docs/sim_cm.md §8.1) on a level-sensitive line (§5). At 1 MHz a cycle
+# is a microsecond. The setup (ldr 2, movs 1, str 2: P0 low at 5; movs 1,
+# str 2, ldr 2, movs 1, str 2) and wfi 2 end at 15. P7 rises at 50: IRQ5
+# is entered at 50..65; the handler's ldr 2, movs 1, str 2 (the edge
+# cleared), ldr 2, movs 1, eors 1 and the str 2 that toggles P0 end at 76.
+# The fall at 80 latches nothing; the rise at 120 toggles P0 at 146.
+until 200us
+at 50us: P7 high
+at 80us: P7 low
+at 120us: P7 high
+expect P0 toggles at 76us 146us
+expect P7 toggles 3
+expect exceptions 2
+expect stop sleep

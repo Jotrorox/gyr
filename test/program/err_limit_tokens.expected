@@ -1,0 +1,6 @@
+--- stderr
+err_limit_tokens.mt:5:5: error: this program body has more than PROG_MAX_TOKENS = 2048 tokens
+   5 |     wait 1 // error@+0: this program body has more than PROG_MAX_TOKENS = 2048 tokens
+     |     ^~~~
+1 error generated.
+--- exit 1

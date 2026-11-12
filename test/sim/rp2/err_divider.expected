@@ -1,0 +1,11 @@
+stop      error at 0x10000200 (core 0)
+time      5826 cycles (46.608 us), 303 executed, 0 asleep (0.000 us)
+core 1    held
+stack     core 0: 0 bytes
+clocks    clk_sys 6500000 Hz, clk_ref 6500000 Hz, clk_peri 0 Hz
+timer     0 us counted, 0 alarms fired
+expect    1 met
+--- stderr
+mote: error: at 0x10000200 (core 0, cycle 303): SIO DIV_QUOTIENT read before DIV_CSR.READY: the hardware divider takes 8 cycles after its operands are written
+1 error generated.
+--- exit 1

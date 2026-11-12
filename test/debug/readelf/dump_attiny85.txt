@@ -1,0 +1,27 @@
+CU dump_attiny85.mt
+gpio.mt 34 0x28
+gpio.mt 45 0x2a
+dump_attiny85.mt 27 0x2c
+dump_attiny85.mt 29 0x36
+dump_attiny85.mt 30 0x3a
+dump_attiny85.mt 31 0x5a
+timer.mt 13 0x7e
+dump_attiny85.mt 34 0x8a
+dump_attiny85.mt 35 0x98
+dump_attiny85.mt 35 0x9c
+dump_attiny85.mt 35 0xa8
+dump_attiny85.mt 35 0xac
+dump_attiny85.mt 35 0xbc
+gpio.mt 51 0xc6
+gpio.mt 51 0xc8
+gpio.mt - 0xca
+dump_attiny85.mt 14 0xca
+dump_attiny85.mt 15 0xe2
+dump_attiny85.mt 16 0xea
+dump_attiny85.mt 17 0xf2
+dump_attiny85.mt 18 0xfc
+dump_attiny85.mt 18 0x120
+dump_attiny85.mt 19 0x128
+dump_attiny85.mt 17 0x132
+dump_attiny85.mt 14 0x134
+dump_attiny85.mt - 0x152

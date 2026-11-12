@@ -5,12 +5,13 @@ project and build:
   build    compile to an Intel HEX image (docs/avr.md)
   check    type-check without generating code
   run      build and run the host target
-  test     run #[test] functions (simulator, native, or --on-device)
-  fmt      format source files
+  test     run #[test] functions in the simulator (docs/tools.md)
+  fmt      format source files in place (--check: only say which)
   doc      generate documentation
 
 analysis:
-  size     per-function and per-static size table (--why, --checks, --traps, --tasks)
+  size     per-function and per-static size table (--why, --checks, --traps, --tasks, --events,
+           --stacks, --driver NAME: a driver's bytes against its [size] budget)
   stack    worst-case call-stack depth per entry point and the path to it
   timing   cycle estimate of every function, or of one (mote timing FN FILE)
   bench    run #[bench] functions with the cycle counter
@@ -37,7 +38,9 @@ compiler internals:
 options:
   --target NAME   target device (e.g. attiny85)
   --host NAME     target host (e.g. linux-x86_64)
-  -o FILE         output file
+  --exec E        the executor of async fn main: full or micro (default: [std]
+                  exec of mote.toml, else the part's)
+  -o FILE         output file (fmt: - prints the one file given)
   --std DIR       standard library root (default: $MOTE_STD, else
                   the std/ beside or above the mote binary)
   --ast           parse: print the syntax tree instead of source
@@ -45,6 +48,11 @@ options:
   --roots         check: print root summaries and instances
   --comptime      check: print every constant and comptime value
   --manifest      check, sim: print the target's device table
+  --logs          check: print the log table of the program's log calls
+  --programs      check: print each program block's header and sequence AST
+  --cores         check: print each core's program and the statics it reaches
+  --deps          check: print the resolved dependency table ([deps])
+  --locked        refuse a dependency that mote.lock does not record
   --after STAGE   ir: print the IR after STAGE: lower, reach, mono,
                   mconst, checks, checkfree, flatten, async or inline
                   (default: the last)
@@ -54,18 +62,57 @@ options:
   --checks        size: list the bounds and overflow checks that remain
   --traps         size: every trap site and .block(), and the totals per reason
   --tasks         size: the state size and slots of every task
+  --events        size: each task's events, as the two-waiters check sees them
+  --stacks        size: each data stack, proven or checked, and its arrays
+  --driver NAME   size: build a driver's examples for each part of its [size]
+                  table and check its bytes against the budget
   --script FILE   sim: the script that drives pins and states expectations
-  --until TIME    sim: run length (ns, us, ms, s or cycles; default 1s)
+  --until TIME    sim: run length (ns, us, ms, s or cycles; default 1s);
+                  test: each test's limit (default 1s); flash --monitor:
+                  stop after TIME (ns, us, ms, s or min)
   --vcd FILE      sim: write the pin timeline as a VCD file (- for stdout)
   --trace         sim: print every instruction and event
   --regions FILE  sim: the write hook's side table (default PROG.regions)
   --disasm        sim: print the image's disassembly instead of running it
-  --profile       sim: time every call (and check mote timing's numbers)
+  --profile       sim: time every call (and check mote timing's numbers);
+                  lsp: each check's time and peak RSS on stderr
+  --xip           sim --profile: also count the calls checked against the XIP
+                  bound (worst + XIP miss cost) with the cache's misses
+  --bootloader B  sim: none (start the image from reset) or micronucleus
+                  (behind the bootloader's model; default: the image's)
+  --log FILE      sim: write the decoded log as flash --monitor prints it
+  --machine FILE  sim: run the Cortex-M simulator on this machine record
   --strict-timing an ISR over its cycle budget is an error, not a warning
+  --strict-events a wait the two-waiters check cannot follow is an error
   --debug         build: also write the write hook's side table (.regions)
   --asm           build: print the listing instead of writing the image
+  --strip         build, flash: write no PROG.elf beside the image
+  --dump          debug: decode an ELF file (or a program's) and check its
+                  line table; --line FILE:LINE: only that line's addresses
+  --decode        debug: decode REGISTER=VALUE arguments by field
+  --regs D        debug: print the register helper for gdb or lldb
+  --debugger D    debug: gdb, lldb or a path (default: $MOTE_GDB, $MOTE_LLDB,
+                  else the first gdb or lldb found)
+  --connect H:P   debug: the gdb server to debug through (default: [debug]
+                  target of mote.toml); --sim: the simulator's
+  --gdb PORT      sim: serve the GDB protocol on localhost:PORT (0: any)
   --sim           build, size, stack, timing: an image for the simulator,
                   whose fn main may return (it stops at a break)
+  --port PATH     flash: the serial port (default: $MOTE_PORT)
+  --programmer P  flash: stk500v1 (ArduinoISP), micronucleus (through
+                  avrdude), uf2 (a copy to the boot ROM's USB drive) or
+                  cmsis-dap (a debug probe over SWD);
+                  default: [flash] programmer of mote.toml, else the part's
+  --drive PATH    flash: the boot ROM's USB drive (default: $MOTE_DRIVE,
+                  else the volume found where the system mounts it)
+  --probe PATH    flash, debug: the CMSIS-DAP probe (default: $MOTE_PROBE, else
+                  the one found in /sys/class/hidraw, Linux)
+  --dry-run       flash: say what would be written, write nothing
+  --monitor       flash: decode the deferred log from the port (after
+                  writing; alone with a .fmt or .hex, or after --dry-run)
+  --baud N        flash --monitor: the rate when the log table names none
+  --on-device     test: run on hardware (not in Phase 1: the simulator runs them)
+  --check         fmt: change nothing; name each file that is not formatted
   -h, --help      show this help
   --version       show version
 --- exit 0

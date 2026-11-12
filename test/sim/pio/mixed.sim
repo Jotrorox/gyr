@@ -1,0 +1,8 @@
+# mote: sim mixed.hex --std ../../../std --target rp2040
+# The PIO's pins beside the core's (docs/sim_pio.md §2, mixed.s): the core
+# toggles GPIO25 100 times, 6 cycles apart, by 3-cycle stores; meanwhile
+# PIO0 toggles GPIO16 every 7 cycles, so its edges fall inside the stores.
+# test/sim/pio/timing.sh checks the VCD: every GPIO16 edge 56 ns after the
+# last, every GPIO25 edge 48 ns after the one before.
+expect GPIO25 toggles 100
+expect stop break

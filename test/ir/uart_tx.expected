@@ -1,0 +1,24 @@
+static @str.0: [u8; 3] in flash = "ok\n"
+
+fn main() -> never main {
+  var %9 b: u8
+bb0:
+  field_rmw.io PORTB@0x38, 1, mask 0x04, shift 2, width 1, keep 0x3b
+  field_rmw.io DDRB@0x37, 1, mask 0x04, shift 2, width 1, keep 0x3b
+  %3: &flash [u8; 3] = global @str.0
+  %6: u8 = copy 0
+  br bb1
+bb1:
+  %7: bool = lt %6, 3
+  cbr %7, bb2, bb3
+bb2:
+  %25: usize = cast %6
+  %8: &flash u8 = elem %3, %25
+  %9: u8 = load.flash %8
+  intrinsic uart_tx(4, %9, 9600)
+  %6: u8 = add %6, 1
+  br bb1
+bb3:
+  br bb3
+}
+--- exit 0

@@ -15,12 +15,13 @@ static const char usage_text[] =
 	"  build    compile to an Intel HEX image (docs/avr.md)\n"
 	"  check    type-check without generating code\n"
 	"  run      build and run the host target\n"
-	"  test     run #[test] functions (simulator, native, or --on-device)\n"
-	"  fmt      format source files\n"
+	"  test     run #[test] functions in the simulator (docs/tools.md)\n"
+	"  fmt      format source files in place (--check: only say which)\n"
 	"  doc      generate documentation\n"
 	"\n"
 	"analysis:\n"
-	"  size     per-function and per-static size table (--why, --checks, --traps, --tasks)\n"
+	"  size     per-function and per-static size table (--why, --checks, --traps, --tasks, --events,\n"
+	"           --stacks, --driver NAME: a driver's bytes against its [size] budget)\n"
 	"  stack    worst-case call-stack depth per entry point and the path to it\n"
 	"  timing   cycle estimate of every function, or of one (mote timing FN FILE)\n"
 	"  bench    run #[bench] functions with the cycle counter\n"
@@ -43,11 +44,16 @@ static const char usage_text[] =
 	"  lex      print the token stream\n"
 	"  parse    parse and print the source back (--ast: the tree)\n"
 	"  ir       print the intermediate representation (docs/ir.md)\n"
-	"\n"
+	"\n";
+
+/* The options, apart: one literal of it all is longer than C11 promises. */
+static const char usage_opts[] =
 	"options:\n"
 	"  --target NAME   target device (e.g. attiny85)\n"
 	"  --host NAME     target host (e.g. linux-x86_64)\n"
-	"  -o FILE         output file\n"
+	"  --exec E        the executor of async fn main: full or micro (default: [std]\n"
+	"                  exec of mote.toml, else the part's)\n"
+	"  -o FILE         output file (fmt: - prints the one file given)\n"
 	"  --std DIR       standard library root (default: $MOTE_STD, else\n"
 	"                  the std/ beside or above the mote binary)\n"
 	"  --ast           parse: print the syntax tree instead of source\n"
@@ -55,6 +61,11 @@ static const char usage_text[] =
 	"  --roots         check: print root summaries and instances\n"
 	"  --comptime      check: print every constant and comptime value\n"
 	"  --manifest      check, sim: print the target's device table\n"
+	"  --logs          check: print the log table of the program's log calls\n"
+	"  --programs      check: print each program block's header and sequence AST\n"
+	"  --cores         check: print each core's program and the statics it reaches\n"
+	"  --deps          check: print the resolved dependency table ([deps])\n"
+	"  --locked        refuse a dependency that mote.lock does not record\n"
 	"  --after STAGE   ir: print the IR after STAGE: lower, reach, mono,\n"
 	"                  mconst, checks, checkfree, flatten, async or inline\n"
 	"                  (default: the last)\n"
@@ -64,24 +75,69 @@ static const char usage_text[] =
 	"  --checks        size: list the bounds and overflow checks that remain\n"
 	"  --traps         size: every trap site and .block(), and the totals per reason\n"
 	"  --tasks         size: the state size and slots of every task\n"
+	"  --events        size: each task's events, as the two-waiters check sees them\n"
+	"  --stacks        size: each data stack, proven or checked, and its arrays\n"
+	"  --driver NAME   size: build a driver's examples for each part of its [size]\n"
+	"                  table and check its bytes against the budget\n"
+	;
+
+// And the simulator's, the builder's and the flasher's.
+static const char usage_opts2[] =
 	"  --script FILE   sim: the script that drives pins and states expectations\n"
-	"  --until TIME    sim: run length (ns, us, ms, s or cycles; default 1s)\n"
+	"  --until TIME    sim: run length (ns, us, ms, s or cycles; default 1s);\n"
+	"                  test: each test's limit (default 1s); flash --monitor:\n"
+	"                  stop after TIME (ns, us, ms, s or min)\n"
 	"  --vcd FILE      sim: write the pin timeline as a VCD file (- for stdout)\n"
 	"  --trace         sim: print every instruction and event\n"
 	"  --regions FILE  sim: the write hook's side table (default PROG.regions)\n"
 	"  --disasm        sim: print the image's disassembly instead of running it\n"
-	"  --profile       sim: time every call (and check mote timing's numbers)\n"
+	"  --profile       sim: time every call (and check mote timing's numbers);\n"
+	"                  lsp: each check's time and peak RSS on stderr\n"
+	"  --xip           sim --profile: also count the calls checked against the XIP\n"
+	"                  bound (worst + XIP miss cost) with the cache's misses\n"
+	"  --bootloader B  sim: none (start the image from reset) or micronucleus\n"
+	"                  (behind the bootloader's model; default: the image's)\n"
+	"  --log FILE      sim: write the decoded log as flash --monitor prints it\n"
+	"  --machine FILE  sim: run the Cortex-M simulator on this machine record\n"
 	"  --strict-timing an ISR over its cycle budget is an error, not a warning\n"
+	"  --strict-events a wait the two-waiters check cannot follow is an error\n"
 	"  --debug         build: also write the write hook's side table (.regions)\n"
 	"  --asm           build: print the listing instead of writing the image\n"
+	"  --strip         build, flash: write no PROG.elf beside the image\n"
+	"  --dump          debug: decode an ELF file (or a program's) and check its\n"
+	"                  line table; --line FILE:LINE: only that line's addresses\n"
+	"  --decode        debug: decode REGISTER=VALUE arguments by field\n"
+	"  --regs D        debug: print the register helper for gdb or lldb\n"
+	"  --debugger D    debug: gdb, lldb or a path (default: $MOTE_GDB, $MOTE_LLDB,\n"
+	"                  else the first gdb or lldb found)\n"
+	"  --connect H:P   debug: the gdb server to debug through (default: [debug]\n"
+	"                  target of mote.toml); --sim: the simulator's\n"
+	"  --gdb PORT      sim: serve the GDB protocol on localhost:PORT (0: any)\n"
 	"  --sim           build, size, stack, timing: an image for the simulator,\n"
 	"                  whose fn main may return (it stops at a break)\n"
+	"  --port PATH     flash: the serial port (default: $MOTE_PORT)\n"
+	"  --programmer P  flash: stk500v1 (ArduinoISP), micronucleus (through\n"
+	"                  avrdude), uf2 (a copy to the boot ROM's USB drive) or\n"
+	"                  cmsis-dap (a debug probe over SWD);\n"
+	"                  default: [flash] programmer of mote.toml, else the part's\n"
+	"  --drive PATH    flash: the boot ROM's USB drive (default: $MOTE_DRIVE,\n"
+	"                  else the volume found where the system mounts it)\n"
+	"  --probe PATH    flash, debug: the CMSIS-DAP probe (default: $MOTE_PROBE, else\n"
+	"                  the one found in /sys/class/hidraw, Linux)\n"
+	"  --dry-run       flash: say what would be written, write nothing\n"
+	"  --monitor       flash: decode the deferred log from the port (after\n"
+	"                  writing; alone with a .fmt or .hex, or after --dry-run)\n"
+	"  --baud N        flash --monitor: the rate when the log table names none\n"
+	"  --on-device     test: run on hardware (not in Phase 1: the simulator runs them)\n"
+	"  --check         fmt: change nothing; name each file that is not formatted\n"
 	"  -h, --help      show this help\n"
 	"  --version       show version\n";
 
 static void usage(FILE *f)
 {
 	fputs(usage_text, f);
+	fputs(usage_opts, f);
+	fputs(usage_opts2, f);
 }
 
 static int bad_usage(const char *what, const char *arg)
@@ -124,12 +180,76 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->debug = 1;
 			} else if (strcmp(a, "--asm") == 0) {
 				o->asm_ = 1;
+			} else if (strcmp(a, "--strip") == 0) {
+				o->strip = 1;
+			} else if (strcmp(a, "--dump") == 0) {
+				o->dump = 1;
+			} else if (strcmp(a, "--decode") == 0) {
+				o->decode = 1;
+			} else if (strcmp(a, "--line") == 0 || strcmp(a, "--regs") == 0 ||
+				   strcmp(a, "--debugger") == 0 || strcmp(a, "--connect") == 0 ||
+				   strcmp(a, "--gdb") == 0) {   /* docs/debug.md §7, §9 */
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				const char **dst = a[2] == 'l' ? &o->line : a[2] == 'r' ? &o->regs
+					: a[2] == 'c' ? &o->connect : a[3] == 'e' ? &o->debugger : &o->gdb;
+				*dst = argv[++i];
 			} else if (strcmp(a, "--strict-timing") == 0) {
 				o->strict_timing = 1;
+			} else if (strcmp(a, "--strict-events") == 0) {
+				o->strict_events = 1;
 			} else if (strcmp(a, "--profile") == 0) {
 				o->profile = 1;
+			} else if (strcmp(a, "--xip") == 0) {
+				o->xip = 1;
 			} else if (strcmp(a, "--sim") == 0) {
 				o->sim = 1;
+			} else if (strcmp(a, "--dry-run") == 0) {
+				o->dry_run = 1;
+			} else if (strcmp(a, "--monitor") == 0) {
+				o->monitor = 1;
+			} else if (strcmp(a, "--on-device") == 0) {
+				o->on_device = 1;
+			} else if (strcmp(a, "--deps") == 0) {
+				o->deps = 1;
+			} else if (strcmp(a, "--locked") == 0) {
+				o->locked = 1;
+			} else if (strcmp(a, "--check") == 0) {
+				o->fmt_check = 1;
+			} else if (strcmp(a, "--driver") == 0) {
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				o->driver = argv[++i];
+			} else if (strcmp(a, "--machine") == 0) {
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				o->machine = argv[++i];
+			} else if (strcmp(a, "--probe") == 0) {   /* docs/flash.md §10.1 */
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				o->probe = argv[++i];
+			} else if (strcmp(a, "--drive") == 0) {
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				o->drive = argv[++i];
+			} else if (strcmp(a, "--exec") == 0) {   /* docs/exec.md §14.1 */
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				a = argv[++i];
+				if (strcmp(a, "full") && strcmp(a, "micro"))
+					return bad_usage("--exec takes full or micro, not", a);
+				o->exec = a[0] == 'f' ? 2 : 1;
+			} else if (strcmp(a, "--bootloader") == 0 || strcmp(a, "--log") == 0) {
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				*(a[2] == 'b' ? &o->bootloader : &o->log) = argv[++i];
+			} else if (strcmp(a, "--port") == 0 || strcmp(a, "--programmer") == 0 ||
+				   strcmp(a, "--baud") == 0) {
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				const char **dst = a[2] == 'b' ? &o->baud : a[5] == 't' ? &o->port
+					: &o->programmer;
+				*dst = argv[++i];
 			} else if (strcmp(a, "--target") == 0 || strcmp(a, "--host") == 0 ||
 				   strcmp(a, "--std") == 0 || strcmp(a, "-o") == 0 ||
 				   strcmp(a, "--after") == 0 || strcmp(a, "--why") == 0) {
@@ -151,6 +271,12 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->comptime = 1;
 			} else if (strcmp(a, "--manifest") == 0) {
 				o->manifest = 1;
+			} else if (strcmp(a, "--logs") == 0) {
+				o->logs = 1;
+			} else if (strcmp(a, "--programs") == 0) {
+				o->programs = 1;
+			} else if (strcmp(a, "--cores") == 0) {
+				o->cores = 1;
 			} else if (strcmp(a, "--verify") == 0) {
 				o->verify = 1;
 			} else if (strcmp(a, "-v") == 0 || strcmp(a, "--verbose") == 0) {
@@ -161,6 +287,10 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->traps = 1;
 			} else if (strcmp(a, "--tasks") == 0) {
 				o->tasks = 1;
+			} else if (strcmp(a, "--events") == 0) {   /* docs/exec.md §14.6 */
+				o->events = 1;
+			} else if (strcmp(a, "--stacks") == 0) {
+				o->stacks = 1;
 			} else if (strncmp(a, "--why=", 6) == 0) {
 				o->why = a + 6;
 			} else if (strncmp(a, "--after=", 8) == 0) {

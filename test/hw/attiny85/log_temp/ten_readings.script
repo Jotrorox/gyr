@@ -1,0 +1,10 @@
+# Ten readings of log_temp (std/drivers/sht40/examples) behind the
+# micronucleus model, for test/hw.sh: the SHT40 on PB0/PB2 reads 21.5 C,
+# 22.25 C from 12 s on, 23 C from 18 s on (a room warming up); the
+# program starts at 5.911 s and reads every 2 s plus the reading.
+i2c PB0 PB2
+sht40 0x44 21.5 40
+at 12s: sht40 0x44 22.25 41
+at 18s: sht40 0x44 23 42
+until 25s
+expect sht40 0x44 reads 10

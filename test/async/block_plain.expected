@@ -1,0 +1,69 @@
+state wait_flag.state: 1 byte {
+  0 tag: u8
+}
+
+static @READY: Atomic<bool> in ram = false
+static var @OUT: u8 in ram = 0
+
+fn main() main {
+  slot $0 s: S
+  slot $1 _: wait_flag.state
+bb0:
+  %0: &mut ram S = addr $0
+  %1: &mut ram u8 = field %0, m
+  store.ram %1, 3
+  call @put<S>(%0, 5)
+  %2: &mut ram wait_flag.state = addr $1
+  %3: &mut ram u8 = field %2, tag
+  store.ram %3, 1
+  br bb1
+bb1:
+  %4: &mut ram wait_flag.state = addr $1
+  %5: bool = call @wait_flag.poll(%4)
+  cbr %5, bb2, bb1
+bb2:
+  ret
+}
+
+fn put<S>(%0 t: &mut ram S, %1 b: u8) {
+bb0:
+  call @write(%0, 5)
+  ret
+}
+
+fn wait_flag.poll(%0 s: &mut ram wait_flag.state) -> bool {
+bb0:
+  %2: &mut ram u8 = field %0, tag
+  %3: u8 = load.ram %2
+  %4: bool = eq %3, 1
+  cbr %4, bb2, bb1
+bb1:
+  %5: bool = eq %3, 2
+  cbr %5, bb2, bb5
+bb2:
+  %7: &mut ram Atomic<bool> = global @READY
+  %8: bool = intrinsic atomic_load(%7)
+  cbr %8, bb3, bb4
+bb3:
+  intrinsic atomic_store(%7, 0)
+  %6: &mut ram u8 = field %0, tag
+  store.ram %6, 127
+  ret true
+bb4:
+  %9: &mut ram u8 = field %0, tag
+  store.ram %9, 2
+  ret false
+bb5:
+  ret true
+}
+
+fn write(%0 s: &mut ram S, %1 b: u8) {
+bb0:
+  %2: &mut ram u8 = global @OUT
+  %3: &mut ram u8 = field %0, m
+  %4: u8 = load.ram %3
+  %5: u8 = add 5, %4
+  store.ram %2, %5
+  ret
+}
+--- exit 0

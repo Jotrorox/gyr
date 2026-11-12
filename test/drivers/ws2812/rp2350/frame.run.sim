@@ -1,0 +1,10 @@
+# mote: sim frame.mt
+# The two frames on GPIO16, each 4 x 24 bits of 1.25 us, then the driver's
+# latch: the words the engine still holds and 300 us more, so frame 1
+# starts at least 300 us after frame 0's last bit; 3 ms holds both.
+until 3ms
+ws2812 GPIO16
+expect ws2812 GPIO16 frames 2
+expect ws2812 GPIO16 frame 0 "ff0000 00ff00 0000ff 123456"
+expect ws2812 GPIO16 frame 1 "010203 808080 000000 ffffff"
+expect ws2812 GPIO16 timing

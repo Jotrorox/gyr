@@ -1,0 +1,22 @@
+task main: 1 byte x 1 slot = 1 byte (@main.slots, poll main.poll, executor low)
+  0   1  tag: u8
+task control0: 20 bytes x 1 slot = 20 bytes (@control0.slots, poll control0.poll, executor high)
+  0   1  tag: u8
+  4   8  out: Output
+  4   4  o.mask: u32  (shares bytes with out)
+ 12   8  s0: Option<u32>
+task crunch0: 1 byte x 1 slot = 1 byte (@crunch0.slots, poll crunch0.poll, executor low)
+  0   1  tag: u8
+3 tasks, 3 slots, 3 of 32 wakers, 22 bytes; executors: low in thread mode, high in PENDSV (priority 0x40)
+the program of core 1:
+task core.1: 1 byte x 1 slot = 1 byte (@core.1.slots, poll core.1.poll, executor low)
+  0   1  tag: u8
+task control1: 20 bytes x 1 slot = 20 bytes (@control1.slots, poll core1.control1.poll, executor high)
+  0   1  tag: u8
+  4   8  out: Output
+  4   4  o.mask: u32  (shares bytes with out)
+ 12   8  s0: Option<u32>
+task crunch1: 1 byte x 1 slot = 1 byte (@crunch1.slots, poll core1.crunch1.poll, executor low)
+  0   1  tag: u8
+3 tasks, 3 slots, 3 of 32 wakers, 22 bytes; executors: low in thread mode, high in PENDSV (priority 0x40)
+--- exit 0

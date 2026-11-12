@@ -1,0 +1,4 @@
+[deps]
+meter = { path = "../nowhere" }
+notoml = { path = "../notoml" }
+nosrc = { path = "../nosrc/" }

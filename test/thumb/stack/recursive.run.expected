@@ -1,0 +1,8 @@
+stop      break at 0x100001d8 (core 0)
+time      147868 cycles (1.182 ms), 9222 executed, 0 asleep (0.000 us)
+core 1    held
+stack     core 0: 48 bytes (lowest MSP 0x20041fd0)
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+timer     8 us counted, 0 alarms fired
+expect    1 met
+--- exit 0

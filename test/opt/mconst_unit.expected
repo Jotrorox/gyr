@@ -1,0 +1,23 @@
+static var @OUT: u8 in ram = 0
+
+fn main() -> never main {
+bb0:
+  call @wait(10000)
+  call @wait(10000)
+  br bb1
+bb1:
+  br bb1
+}
+
+fn wait(%0 n: u64) {
+bb0:
+  intrinsic spin(5000)
+  %3: &mut ram u8 = global @OUT
+  %4: &mut ram u8 = global @OUT
+  %5: u8 = load.ram %4
+  %6: u8 = add %5, 1
+  store.ram %3, %6
+  intrinsic spin(10000000)
+  ret
+}
+--- exit 0

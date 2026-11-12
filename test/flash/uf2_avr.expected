@@ -1,0 +1,4 @@
+--- stderr
+mote: error: flash: the attiny85 is not flashed by copying a UF2 file (its manifest has no UF2); use stk500v1, arduino or micronucleus
+1 error generated.
+--- exit 1

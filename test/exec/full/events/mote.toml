@@ -1,0 +1,10 @@
+# test/exec/full/events (docs/exec.md §14.6): the two-waiters check, on
+# the RP2040 and the full executor.
+[project]
+name = "events"
+
+[target]
+device = "rp2040"
+
+[std]
+exec = "full"

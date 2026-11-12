@@ -1,0 +1,7 @@
+# test/exec/full/watch (docs/exec.md §14.7): Watch's changed(), a Mutex's
+# guard by its generic closer, on the full executor.
+[project]
+name = "watch"
+
+[target]
+device = "rp2040"

@@ -1,0 +1,14 @@
+flash 691 of 32768 bytes, ram 100 of 2046 bytes (+2 reserved), stack 4 bytes from 0x08fd
+   size  addr    function
+    516  0x0036  main
+     54  0x0000  __init
+     34  0x023a  __trap
+      6  0x025c  __trap_overflow
+      6  0x0262  __trap_unreachable
+      0  0x0000  (vectors)
+   size  addr    static
+     72  0x0268  (.data image) (flash)
+     72  0x0100  @fixed (ram .data)
+     28  0x0148  @packed (ram .bss)
+      3  0x02b0  @Shape..sizes (flash)
+--- exit 0

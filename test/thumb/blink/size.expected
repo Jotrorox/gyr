@@ -1,0 +1,9 @@
+flash 504 of 2097152 bytes, ram 0 of 270336 bytes, stack 0 bytes from 0x20042000
+   size  addr        function
+    256  0x10000000  __boot2
+    148  0x10000160  hal.devices.rp2040.clock_init
+     76  0x10000114  main
+     16  0x10000100  (vectors)
+      4  0x10000110  __reset
+      2  0x100001f4  __bad_interrupt
+--- exit 0

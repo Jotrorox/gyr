@@ -1,0 +1,13 @@
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"hoverProvider":true,"definitionProvider":true},"serverInfo":{"name":"mote"}}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/main.mt","diagnostics":[]}}
+{"jsonrpc":"2.0","id":2,"result":{"contents":{"kind":"markdown","value":"```mote\nu16\n```"},"range":{"start":{"line":19,"character":12},"end":{"line":19,"character":22}}}}
+{"jsonrpc":"2.0","id":3,"result":{"contents":{"kind":"markdown","value":"```mote\nreg GPIOR0 @0x31: u8\n  b0  bit 0       rw\n  b1  bit 1       rw\n  b2  bit 2       rw\n  b3  bit 3       rw\n  b4  bit 4       rw\n  b5  bit 5       rw\n  b6  bit 6       rw\n  b7  bit 7       rw\n```\nreset value 0x00"},"range":{"start":{"line":20,"character":4},"end":{"line":20,"character":10}}}}
+{"jsonrpc":"2.0","id":4,"result":{"contents":{"kind":"markdown","value":"```mote\nconst PB1: Pin\n```\nport B, bit 1; claimed by `out`, a call of led.claim at main.mt:17:25"},"range":{"start":{"line":16,"character":24},"end":{"line":16,"character":27}}}}
+{"jsonrpc":"2.0","id":5,"result":{"contents":{"kind":"markdown","value":"```mote\nlet r: &ram [u8; 4]\n```\nroot: local 'samples'"},"range":{"start":{"line":18,"character":8},"end":{"line":18,"character":9}}}}
+{"jsonrpc":"2.0","id":6,"result":{"uri":"$DIR/proj/src/main.mt","range":{"start":{"line":7,"character":3},"end":{"line":7,"character":6}}}}
+{"jsonrpc":"2.0","id":7,"result":{"uri":"$DIR/proj/src/led/led.mt","range":{"start":{"line":9,"character":7},"end":{"line":9,"character":12}}}}
+{"jsonrpc":"2.0","id":8,"result":{"uri":"$STD/hal/devices/attiny85/attiny85.mt","range":{"start":{"line":160,"character":8},"end":{"line":160,"character":14}}}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/main.mt","diagnostics":[{"range":{"start":{"line":19,"character":12},"end":{"line":19,"character":25}},"severity":1,"source":"mote","message":"mismatched types: u16 + bool"}]}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/main.mt","diagnostics":[]}}
+{"jsonrpc":"2.0","id":9,"result":null}
+--- exit 0

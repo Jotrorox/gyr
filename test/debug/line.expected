@@ -1,0 +1,3 @@
+flash 444 of 2097152 bytes, ram 0 of 270336 bytes, stack 0 bytes from 0x20042000
+line.mt:13: 0x10000118 in main
+--- exit 0

@@ -1,0 +1,4 @@
+const SHORT: Result<u8, Error> = Err(Error.Short)
+const OLD: Result<u8, Error> = Err(Error.BadAge)
+const NEST: u8 = 43
+--- exit 0

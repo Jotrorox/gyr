@@ -1,0 +1,12 @@
+# mote: sim echo.mt
+# The echo with its ring buffer: "Mote\n" arrives on GPIO1 at 115200 baud
+# from 5 ms (a frame every 86.8 us, ten bits), and comes back on GPIO0:
+# each byte is read in the round after the receive interrupt (or the
+# receive timeout, 32 bit times after the last), put in the ring, and
+# written by main. Then "ring" again at 20 ms.
+until 30ms
+at 5ms: uart GPIO1 115200 "Mote\n"
+at 20ms: uart GPIO1 115200 "ring"
+uart GPIO0 115200
+expect uart GPIO0 "Mote\nring"
+expect stop sleep

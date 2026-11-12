@@ -1,0 +1,36 @@
+--- stderr
+err_asm.mt:8:9: error: 'jump' is not a pioasm instruction: one of jmp, wait, in, out, push, pull, mov, irq, set, nop
+   8 |         jump 0 // error@+0: 'jump' is not a pioasm instruction: one of jmp, wait, in, out, push, pull, mov, irq, set, nop
+     |         ^~~~
+err_asm.mt:15:12: error: 'pindirs' is not a source of 'in': one of pins, x, y, null, isr, osr
+  15 |         in pindirs, 1 // error@+0: 'pindirs' is not a source of 'in': one of pins, x, y, null, isr, osr
+     |            ^~~~~~~
+err_asm.mt:23:13: error: no label 'nowhere' in this asm block
+  23 |         jmp nowhere // error@+0: no label 'nowhere' in this asm block
+     |             ^~~~~~~
+err_asm.mt:31:29: error: the delay is 0 to 15, not 16
+  31 |         set pins, 1 side 1 [16] // error@+0: the delay is 0 to 15, not 16
+     |                             ^~
+err_asm.mt:39:9: error: this instruction needs 'side N': the .side_set is not opt
+  39 |         set pins, 1 // error@+0: this instruction needs 'side N': the .side_set is not opt
+     |         ^~~
+err_asm.mt:46:19: error: a set's value is 0 to 31, not 32
+  46 |         set pins, 32 // error@+0: a set's value is 0 to 31, not 32
+     |                   ^~
+err_asm.mt:53:21: error: 'side' needs a .side_set directive before the first instruction
+  53 |         set pins, 1 side 0 // error@+0: 'side' needs a .side_set directive before the first instruction
+     |                     ^~~~
+err_asm.mt:61:17: error: 'N' is defined twice
+  61 |         .define N 4 // error@+0: 'N' is defined twice
+     |                 ^
+err_asm.mt:69:19: error: 'M' is not defined: a value is a number, a .define'd name or an expression of them
+  69 |         set pins, M // error@+0: 'M' is not defined: a value is a number, a .define'd name or an expression of them
+     |                   ^
+err_asm.mt:76:21: error: 'ifempty' belongs to pull; push takes iffull
+  76 |         push iffull ifempty // error@+0: 'ifempty' belongs to pull; push takes iffull
+     |                     ^~~~~~~
+err_asm.mt:83:21: error: expected the end of the line, found 'nop'
+  83 |         set pins, 1 nop // error@+0: expected the end of the line, found 'nop'
+     |                     ^~~
+11 errors generated.
+--- exit 1

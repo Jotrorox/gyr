@@ -1,0 +1,8 @@
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"hoverProvider":true,"definitionProvider":true},"serverInfo":{"name":"mote"}}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/text/rp2040.mt","diagnostics":[]}}
+{"jsonrpc":"2.0","id":2,"result":{"contents":{"kind":"markdown","value":"```mote\nreg UART0_CR @0x40034030: u32\n  uarten  bit 0       rw\n  siren   bit 1       rw\n  sirlp   bit 2       rw\n  _       bits 3..6   reserved\n  lbe     bit 7       rw\n  txe     bit 8       rw\n  rxe     bit 9       rw\n  dtr     bit 10      rw\n  rts     bit 11      rw\n  out1    bit 12      rw\n  out2    bit 13      rw\n  rtsen   bit 14      rw\n  ctsen   bit 15      rw\n  _       bits 16..31  reserved\n```\nreset value 0x00000300"},"range":{"start":{"line":7,"character":4},"end":{"line":7,"character":12}}}}
+{"jsonrpc":"2.0","id":3,"result":{"contents":{"kind":"markdown","value":"```mote\nreg PLL_SYS_CS @0x40028000: u32\n  refdiv  bits 0..5   rw\n  _       bits 6..7   reserved\n  bypass  bit 8       rw\n  _       bits 9..30  reserved\n  lock    bit 31      ro  <-\n```\nreset value 0x00000001"},"range":{"start":{"line":8,"character":10},"end":{"line":8,"character":25}}}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/text/rp2040.mt","diagnostics":[{"range":{"start":{"line":13,"character":4},"end":{"line":13,"character":19}},"severity":1,"source":"mote","message":"cannot write 'PLL_SYS_CS.lock': the field is read-only"}]}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/text/rp2040.mt","diagnostics":[]}}
+{"jsonrpc":"2.0","id":4,"result":null}
+--- exit 0

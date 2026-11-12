@@ -1,0 +1,5 @@
+# mote: sim frame.mt
+# Both checks of frame.mt run (`checks`, at 0x20000010: 2) and neither fails
+# (`fails`, the word after it).
+expect stop break
+expect mem 0x20000010 2 0 0 0 0

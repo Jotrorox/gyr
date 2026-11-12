@@ -1,0 +1,5 @@
+[target]
+device = "attiny85"
+
+[deps]
+roomy = { path = "../roomy" }

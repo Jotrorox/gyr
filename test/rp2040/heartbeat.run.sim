@@ -1,0 +1,12 @@
+# mote: sim heartbeat.mt
+# test/hw/attiny85/heartbeat.run.sim's run on the RP2040: one bouncing
+# press of GPIO2 at 600 ms, the log decoded from GPIO0 at 115200 baud.
+until 2700ms
+at 600000us: GPIO2 low
+at 600400us: GPIO2 z
+at 600900us: GPIO2 low
+at 601600us: GPIO2 z
+at 602300us: GPIO2 low
+at 780000us: GPIO2 z
+expect GPIO25 toggles 6
+expect stop sleep

@@ -1,6 +1,6 @@
 --- stderr
-err_expect_syntax.sim:4:1: error: expect what? (a pin, uart, mem, cycles, stop or resets)
-   4 | expect                  # // error@+0: expect what? (a pin, uart, mem, cycles, stop or resets)
+err_expect_syntax.sim:4:1: error: expect what? (a pin, uart, mem, cycles, stop, resets, sht40 or aht20)
+   4 | expect                  # // error@+0: expect what? (a pin, uart, mem, cycles, stop, resets, sht40 or aht20)
      | ^~~~~~
 err_expect_syntax.sim:5:8: error: expect PB0: toggles, high, low or z
    5 | expect PB0              # // error@+0: expect PB0: toggles, high, low or z
@@ -50,8 +50,8 @@ err_expect_syntax.sim:19:1: error: expect cycles N
 err_expect_syntax.sim:20:1: error: expect stop break, until, sleep or error
   20 | expect stop now         # // error@+0: expect stop break, until, sleep or error
      | ^~~~~~~~~~~~~~~
-err_expect_syntax.sim:21:8: error: expect what? 'banana' is not a pin, uart, mem, cycles, stop or resets
-  21 | expect banana           # // error@+0: expect what? 'banana' is not a pin, uart, mem, cycles, stop or resets
+err_expect_syntax.sim:21:8: error: expect what? 'banana' is not a pin, uart, mem, cycles, stop, resets, sht40 or aht20
+  21 | expect banana           # // error@+0: expect what? 'banana' is not a pin, uart, mem, cycles, stop, resets, sht40 or aht20
      |        ^~~~~~
 err_expect_syntax.sim:22:17: error: unexpected '6' at the end of the expectation
   22 | expect cycles 5 6       # // error@+0: unexpected '6' at the end of the expectation

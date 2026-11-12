@@ -1,0 +1,22 @@
+program ws2812.ws2812 @25:9
+  clock 8000000 Hz
+  out data: 1 pin
+  in tx: u32 shift left 24
+       10  @29:5    loop (forever: an iteration)
+        1  @30:9      let b = tx.next(1)
+        1  @31:9      data = 1
+        2  @32:9      wait 2
+        1  @33:9      data = b
+        3  @34:9      wait 3
+        1  @35:9      data = 0
+        1  @36:9      wait 1
+       10  total
+  cpu: 232 bytes of code at 16000000 Hz (2 core cycles a program cycle), a burst; keeps 5 registers, pushes 8 bytes
+  mode       burst: shortest gap 6 cycles (@33:9) < isr minimum 924
+  contract   program  core  from its anchor (region start, loop head or exit)
+  @31:9          1     2  write
+  @33:9          4     8  write
+  @35:9          8    16  write
+  @29:5         10    20  a pass
+  placed     cpu slot 0
+--- exit 0

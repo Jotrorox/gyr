@@ -1,0 +1,14 @@
+flash 824 of 2097152 bytes, ram 0 of 270336 bytes, stack 0 bytes from 0x20042000
+   size  addr        function
+    256  0x10000000  __boot2
+    244  0x10000114  main
+    148  0x10000208  hal.devices.rp2040.clock_init
+     24  0x1000029c  hal.engines.pio.push_block<0, 0, 0>[flash]
+     16  0x10000100  (vectors)
+      4  0x10000110  __reset
+      2  0x100002b4  __bad_interrupt
+   size  addr        static
+    128  0x100002b8  @ws2812.image (flash)
+  slots  program
+      4  ws2812: pio block 0, machine 0, slots 0..3
+--- exit 0

@@ -1,0 +1,42 @@
+--- stderr
+err.machine:4:1: error: arch v6m or v8m-main (the simulator models ARMv6-M and ARMv8-M Main)
+   4 | arch v7m
+     | ^~~~~~~~
+err.machine:5:1: error: clock HZ (a frequency in Hz)
+   5 | clock 0
+     | ^~~~~~~
+err.machine:6:1: error: cores N (1 to CM_MAX_CORES = 2)
+   6 | cores 3
+     | ^~~~~~~
+err.machine:7:1: error: nvic IRQS BITS (ARMv6-M: up to 32 interrupts and 2 priority bits; ARMv8-M Main, after its arch statement: up to CM_MAX_IRQS = 64 and 3 to 8)
+   7 | nvic 32 3
+     | ^~~~~~~~~
+err.machine:8:1: error: boot ADDR (the vector table at reset, aligned to 256 bytes)
+   8 | boot 0x10000004
+     | ^~~~~~~~~~~~~~~
+err.machine:9:1: error: region NAME BASE SIZE r|rw|rx|rwx [cost 1|2] [wait N] [miss N line N] (a line a power of two from 4 to 4096 dividing the size)
+   9 | region flash 0x10000000 0x10000 rx miss 10
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err.machine:11:1: error: region NAME BASE SIZE r|rw|rx|rwx [cost 1|2] [wait N] [miss N line N] (a line a power of two from 4 to 4096 dividing the size)
+  11 | region ram2 0x21000000 0x100 rwz
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err.machine:12:1: error: region 'over' overlaps another one
+  12 | region over 0x20007000 0x2000 rw
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err.machine:13:1: error: a region is not empty and ends at the system space (0xe0000000) at the latest
+  13 | region sys 0xe0000000 0x100 rw
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err.machine:14:1: error: periph KIND NAME BASE SIZE [cost 1|2] [KEY VALUE]... (at most CM_MAX_PARAMS = 4 parameters)
+  14 | periph testio io 0x40000000 0x100 cost 3
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err.machine:15:1: error: pins NAME... (at most CM_MAX_PINS = 32, names of at most 11 characters)
+  15 | pins P0 P1 P2 P3 P4 P5 P6 P7 P8 P9 P10 P11 P12 P13 P14 P15 P16 P17 P18 P19 P20 P21 P22 P23 P24 P25 P26 P27 P28 P29 P30 P31 P32
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err.machine:16:1: error: irq N NAME (N below CM_MAX_IRQS = 64)
+  16 | irq 64 BIG
+     | ^~~~~~~~~~
+err.machine:17:1: error: unknown statement 'frobnicate' (version, machine, arch, fpu, clock, cores, cpuid, nvic, boot, systick-ref, region, periph, pins, irq)
+  17 | frobnicate 1
+     | ^~~~~~~~~~
+13 errors generated.
+--- exit 1

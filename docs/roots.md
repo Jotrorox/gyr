@@ -230,6 +230,14 @@ stack.pop()
 let v = top.x       // error: 'top' is used after 'stack' was truncated ...
 ```
 
+A sequential array of a variable-mode enum is one root for all its
+elements (docs/enums.md §6): `for s in a` gives each `s` an interior
+reference rooted at `a`, a name `match` binds to a payload field holds
+the reference it was matched through, and `clear()` ends them all. That
+is the shrink-and-regrow case doc.pdf names (`test/roots/
+err_varmode_regrow.mt`, `err_varmode_payload.mt`, `err_varmode_loop.mt`,
+`ok_varmode_grow.mt`).
+
 **T2.** A loop `for x in a` over a shrinkable `a` holds an interior
 reference for the whole loop: truncating `a` in the body is an error at
 the loop.
@@ -318,3 +326,26 @@ for "a static"; a `[]` suffix marks an interior root. Instance labels: `S`
 static, `P` caller-owned, `L<rank><id>` a caller local (rank 0 is the
 outermost scope among the arguments, the letter tells roots apart), `*`
 interior, `-` no root.
+
+## 10. What mote lsp reads
+
+`roots_observe()` gives mote lsp's hover (docs/lsp.md §6) the root sets
+this pass computes and otherwise drops: in the reporting round, for every
+binding of a local whose type carries references (an `O_DEF`) and every
+strong store into one (an assignment, `O_STORE` to a local), the local
+and its roots there, named as the messages of §3 name them. It changes
+nothing the pass decides.
+
+## 11. Data stacks: the one-on-top rule
+
+The second half of root inference is in `src/stacks.c`, whose spec is
+docs/stacks.md: which growing array each push grows (its §3.1), what is
+above it there (§3.2: lexical scopes, the arrays a callee keeps, sibling
+scopes and arrays no longer pushed sharing a stack), contexts, tasks and
+recursion (§3.3–3.5), and the one-on-top error, which names the array on
+top (§3.6). It runs at the end of the front end, after comptime, because
+its bounds need constants (`test/roots/err_on_top_match.mt`,
+`ok_on_top_shapes.mt`). Root inference itself is unchanged: growth never
+moves memory, so a push is no truncation point, and `pop` and `clear` on
+a growing array are (§5).
+

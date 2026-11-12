@@ -95,10 +95,7 @@ const FONT: [Glyph] in flash = comptime io.read_bytes("font.bin").as([Glyph])
 
 fn sum<T: Int>(xs: &[T]) -> T { xs.fold(0) { a, b => a + b } }
 fn Ring(T: type, N: usize) -> type { Queue(T, N) }
-
-core 1 {
-    pio_dma_loop(&audio_queue)
-}
+core 1 { pio_dma_loop(&audio_queue) }
 
 #[thread]
 fn worker() {

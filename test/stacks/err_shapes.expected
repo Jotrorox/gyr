@@ -1,0 +1,21 @@
+--- stderr
+err_shapes.mt:6:13: error: a growing array is passed by reference: write 'xs: &mut [u8; >..]'
+   6 | fn by_value(xs: [u8; >..]) {}
+     |             ^~~~~~~~~~~~~
+err_shapes.mt:13:29: error: 'two' returns a growing array, which is built in place in its caller's variable: every return gives the same local, declared in its outer block
+  13 |     if a.len() > 3 { return b }
+     |                             ^
+err_shapes.mt:18:10: error: an async fn cannot return a growing array: its result would live in its task's state, not on a data stack
+  18 | async fn later() -> [u8; >..] {
+     |          ^~~~~
+err_shapes.mt:26:24: error: a growing array starts empty ([]), from a literal, or from a call that returns one; 'y' cannot be a copy of another value
+  26 |     var y: [u8; >..] = x
+     |                        ^
+err_shapes.mt:28:5: error: a growing array is not assigned: 'x' grows with push and shrinks at the end of its scope (or with pop and clear)
+  28 |     x = [3]
+     |     ^~~~~~~
+err_shapes.mt:33:13: error: the growing array 'two' returns is built in place in a local: initialise one with it (var xs = two(...))
+  33 |     let n = two().len()
+     |             ^~~~~
+6 errors generated.
+--- exit 1

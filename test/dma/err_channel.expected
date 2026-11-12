@@ -1,0 +1,9 @@
+--- stderr
+err_channel.mt:8:29: error: DMA3 already claimed by `tx_ch`
+   8 |     let rx_ch = dma.channel(DMA3) // error@+0: DMA3 already claimed by `tx_ch`
+     |                             ^~~~
+err_channel.mt:7:29: note: DMA3 is first claimed here
+   7 |     let tx_ch = dma.channel(DMA3)
+     |                             ^~~~
+1 error generated.
+--- exit 1

@@ -1,0 +1,18 @@
+# mote: sim after.mt
+# test/exec/block/after.run.sim on the RP2040: timer.after(500.ms())
+# counts 500 ms / TICK + 1 = 501 ticks of TIMER's 1 ms alarm, the first of
+# which comes within a tick of the wait's start (docs/exec.md §4), so each
+# wait lasts 501 ms less what was left of the tick it began in; the waits
+# follow each other in the round that ends the last, so GPIO25 toggles
+# every 501 ms from about 1.2 ms (the startup's clock_init) on. The AVR's
+# tick is 16.384 ms, its wait 31 ticks, 507.9 ms: the timelines agree up
+# to one tick of each part. Each window is 0.2 ms wide around the tick.
+until 2s
+expect GPIO25 toggles 3
+expect GPIO25 low at 502100us
+expect GPIO25 high at 502300us
+expect GPIO25 high at 1003100us
+expect GPIO25 low at 1003300us
+expect GPIO25 low at 1504100us
+expect GPIO25 high at 1504300us
+expect stop until

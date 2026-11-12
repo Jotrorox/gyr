@@ -69,4 +69,129 @@ bb0:
   field_rmw.io TIMSK@0x59, 1, mask 0x02, shift 1, width 1, keep 0x7c
   ret
 }
+
+fn hal.devices.attiny85.exec_tick() {
+bb0:
+  store.io TCCR0B@0x53, 3
+  store.io TIMSK@0x59, 2
+  ret
+}
+
+fn hal.devices.attiny85.exec_sleep(%0 mode: &mut ram Mode byval) {
+bb0:
+  %1: u8 = get_tag.ram %0
+  %2: u8 = shl %1, 3
+  %3: u8 = or 32, %2
+  store.io MCUCR@0x55, %3
+  ret
+}
+
+fn hal.devices.attiny85.pcint_on(%0 mask: u8) {
+bb0:
+  %1: u8 = load.io PCMSK@0x35
+  %2: u8 = or %1, %0
+  store.io PCMSK@0x35, %2
+  field_rmw.io GIMSK@0x5b, 1, mask 0x20, shift 5, width 1, keep 0x40
+  ret
+}
+
+fn hal.devices.attiny85.pcint_off(%0 mask: u8) {
+bb0:
+  %1: u8 = load.io PCMSK@0x35
+  %2: u8 = not %0
+  %3: u8 = and %1, %2
+  store.io PCMSK@0x35, %3
+  ret
+}
+
+fn hal.devices.attiny85.cpu_timer_now() -> u32 {
+bb0:
+  %0: u8 = load.io TCNT1@0x4f
+  %1: u32 = cast %0
+  ret %1
+}
+
+fn hal.devices.attiny85.cpu_timer_set0(%0 at: u32) -> bool {
+bb0:
+  %1: u8 = cast %0
+  store.io OCR1A@0x4e, %1
+  store.io TIFR@0x58, 64
+  %2: u8 = cast %0
+  %3: u8 = load.io TCNT1@0x4f
+  %4: u8 = sub %2, %3
+  %5: i8 = cast %4
+  %6: bool = lt %5, 2
+  ret %6
+}
+
+fn hal.devices.attiny85.cpu_timer_set1(%0 at: u32) -> bool {
+bb0:
+  %1: u8 = cast %0
+  store.io OCR1B@0x4b, %1
+  store.io TIFR@0x58, 32
+  %2: u8 = cast %0
+  %3: u8 = load.io TCNT1@0x4f
+  %4: u8 = sub %2, %3
+  %5: i8 = cast %4
+  %6: bool = lt %5, 2
+  ret %6
+}
+
+fn hal.devices.attiny85.cpu_timer_on0() {
+bb0:
+  call @hal.devices.attiny85.timer1_on()
+  field_rmw.io TIMSK@0x59, 1, mask 0x40, shift 6, width 1, keep 0x3e
+  ret
+}
+
+fn hal.devices.attiny85.cpu_timer_on1() {
+bb0:
+  call @hal.devices.attiny85.timer1_on()
+  field_rmw.io TIMSK@0x59, 1, mask 0x20, shift 5, width 1, keep 0x5e
+  ret
+}
+
+fn hal.devices.attiny85.timer1_on() {
+bb0:
+  %0: u8 = load.io TCCR1@0x50
+  %1: u8 = and %0, 15
+  %2: bool = eq %1, 0
+  cbr %2, bb1, bb2
+bb1:
+  store.io TCCR1@0x50, 7
+  br bb2
+bb2:
+  %3: u8 = load.io MCUCR@0x55
+  %4: u8 = shr %3, 5
+  %5: u8 = and %4, 1
+  %6: bool = eq %5, 1
+  cbr %6, bb3, bb4
+bb3:
+  field_rmw.io MCUCR@0x55, 0, mask 0x18, shift 3, width 2, keep 0xe7
+  br bb4
+bb4:
+  ret
+}
+
+fn hal.devices.attiny85.cpu_timer_ack0() {
+bb0:
+  ret
+}
+
+fn hal.devices.attiny85.cpu_timer_ack1() {
+bb0:
+  ret
+}
+
+fn hal.devices.attiny85.cpu_timer_off0() {
+bb0:
+  field_rmw.io TIMSK@0x59, 0, mask 0x40, shift 6, width 1, keep 0x3e
+  ret
+}
+
+fn hal.devices.attiny85.cpu_timer_off1() {
+bb0:
+  field_rmw.io TIMSK@0x59, 0, mask 0x20, shift 5, width 1, keep 0x5e
+  ret
+}
 --- exit 0

@@ -1,0 +1,11 @@
+TCCR0A @0x4a = 0x81
+  wgm0   bits 0..1    1
+  com0b  bits 4..5    0
+  com0a  bits 6..7    2
+--- stderr
+mote: error: debug --decode: the attiny85 has no register NOPE
+mote: error: debug --decode: 0x1ff does not fit TCCR0A's 8 bits
+mote: error: debug --decode: 'TCCR0A' is not REGISTER=VALUE
+mote: error: debug --decode: 'PORTB=7x' is not REGISTER=VALUE
+4 errors generated.
+--- exit 1

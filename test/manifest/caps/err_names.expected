@@ -1,0 +1,18 @@
+--- stderr
+odd/mote.toml:5:1: error: unknown capability 'fpu33' in [package] requires (docs/deps.md §7 lists them)
+   5 | requires = ["fpu33", "ram > 1 KB", "cores >= two", "dma = yes", "ram >= lots", "usb | radio"]
+     | ^~~~~~~~
+odd/mote.toml:5:1: error: 'ram > 1 KB' in [package] requires is written wrongly: a capability is compared with >= or =, as in "ram >= 1.2 KB"
+   5 | requires = ["fpu33", "ram > 1 KB", "cores >= two", "dma = yes", "ram >= lots", "usb | radio"]
+     | ^~~~~~~~
+odd/mote.toml:5:1: error: 'cores >= two' in [package] requires is written wrongly: 'two' is not a number of cores
+   5 | requires = ["fpu33", "ram > 1 KB", "cores >= two", "dma = yes", "ram >= lots", "usb | radio"]
+     | ^~~~~~~~
+odd/mote.toml:5:1: error: 'dma = yes' in [package] requires is written wrongly: dma takes no value
+   5 | requires = ["fpu33", "ram > 1 KB", "cores >= two", "dma = yes", "ram >= lots", "usb | radio"]
+     | ^~~~~~~~
+odd/mote.toml:5:1: error: 'ram >= lots' in [package] requires is written wrongly: 'lots' is not a size ("1.2 KB", "500 B")
+   5 | requires = ["fpu33", "ram > 1 KB", "cores >= two", "dma = yes", "ram >= lots", "usb | radio"]
+     | ^~~~~~~~
+5 errors generated.
+--- exit 1

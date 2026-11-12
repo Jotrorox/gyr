@@ -6,6 +6,8 @@ device atmega328p
   sram       0x0100, 2048 bytes, the top 2 reserved
   eeprom     0x0000, 1024 bytes, pages of 4
   io         in/out 0x0020..0x005F, sbi/cbi 0x0020..0x003F
+  caps       ram = 2 KB, flash = 32 KB, softfloat, softfloat64, exact-timing, datastacks, cores = 1
+  tier       1
 vectors
    0  RESET
    1  INT0

@@ -1,0 +1,6 @@
+--- stderr
+err_follow.mt:9:5: error: cannot tell which growing array this push grows: push onto a local array, a parameter, or a local reference to one of them (docs/stacks.md §3.1)
+   9 |     pick(&mut a).push(1)
+     |     ^~~~~~~~~~~~
+1 error generated.
+--- exit 1

@@ -1,5 +1,6 @@
 /* Parser round trip. For every .mt file under the given directory that is
- * not a syntax error case (a lex or parse test with "// error@" annotations):
+ * not a syntax error case (a lex, parse or fmt test with "// error@"
+ * annotations):
  *
  *     parse -> dump1, print1
  *     parse(print1) -> dump2, print2
@@ -74,11 +75,12 @@ static void roundtrip(const char *path)
 	CHECK(src != NULL);
 	if (!src)
 		return;
-	/* A syntax error case is a lex or parse test with error annotations;
-	 * every other file, semantic error cases included, must parse cleanly
-	 * and round-trip. */
+	/* A syntax error case is a lex, parse or fmt test with error
+	 * annotations; every other file, semantic error cases included, must
+	 * parse cleanly and round-trip. */
 	if (strstr(src, "// error@") &&
-	    (!strncmp(src, "// mote: lex", 12) || !strncmp(src, "// mote: parse", 14))) {
+	    (!strncmp(src, "// mote: lex", 12) || !strncmp(src, "// mote: parse", 14) ||
+	     !strncmp(src, "// mote: fmt", 12))) {
 		syntax_cases++;
 		free(src);
 		return;
@@ -112,6 +114,26 @@ static void roundtrip(const char *path)
 	CHECK(same_tree);
 	CHECK(stable);
 	roundtrips++;
+
+	/* mote fmt's layout (docs/tools.md §4) means the same tree too; a
+	 * file with a comment it cannot place is left out. */
+	size_t nf;
+	span lost;
+	uint32_t nlost, ntok = 0;
+	while (p1.toks[ntok].kind != TOK_EOF)
+		ntok++;
+	char *formatted = ast_format(&p1.a, p1.root, p1.toks, ntok + 1, &nf, &lost, &nlost);
+	if (!nlost) {
+		struct parsed p3;
+		int ok3 = parse_text(&p3, "formatted.mt", formatted, nf);
+		size_t d3;
+		char *dump3 = ok3 ? ast_dump(&p3.a, p3.root, &d3) : NULL;
+		int same = ok3 && d3 == d1 && memcmp(dump1, dump3, d1) == 0;
+		if (!same)
+			fprintf(stderr, "  %s: formatting changed the tree:\n%s\n", path, formatted);
+		CHECK(same);
+		parsed_free(&p3);
+	}
 
 	parsed_free(&p1);
 	parsed_free(&p2);

@@ -1,0 +1,9 @@
+--- stderr
+err_claim.mt:17:24: error: GPIO2 already claimed by `x`
+  17 |     let y = q.load(b = GPIO2).start() // error@+0: GPIO2 already claimed by `x`
+     |                        ^~~~~
+err_claim.mt:16:24: note: GPIO2 is first claimed here
+  16 |     let x = p.load(a = GPIO2).start()
+     |                        ^~~~~
+1 error generated.
+--- exit 1

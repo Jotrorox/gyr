@@ -1,0 +1,8 @@
+const SUM: u32 = 4294967295
+const LOOP: u32 = 41
+const std.program.MAX_STMTS: usize = 256
+const std.program.MAX_EXPRS: usize = 256
+const std.program.MAX_VARS: usize = 8
+const std.program.MAX_NEST: u32 = 16
+const std.program.UNBOUNDED: u32 = 4294967295
+--- exit 0

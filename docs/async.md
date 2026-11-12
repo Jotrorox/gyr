@@ -44,7 +44,9 @@ One per machine, named `F.state` after the function (`blink.state`,
 name and explicit offsets** (`type_intern` with `kind = TY_TUPLE`,
 `name` and `offs` set; types.h), which `type_str` prints as its name.
 Each field sits at its own byte offset (AVR has no alignment; the
-fields' own types keep their layouts), and fields that never hold a
+fields' own types keep their layouts; on a 32-bit part, whose loads need
+aligned addresses, first fit keeps each field at an offset its alignment
+divides and the state is aligned as its largest field, docs/thumb.md §1), and fields that never hold a
 value at the same time **share bytes** (§2.1), so the state is the
 concept's tagged union: a nested state lives in the bytes another one
 used before it. Its size is the end of the last byte any field uses.
@@ -301,14 +303,34 @@ all tasks — `async fn main`'s slot, one per site of each function
 without a pool, N per pooled function — is at most `ASYNC_MAX_TASKS`
 (8); more is an error naming the limit.
 
+**The full executor** (docs/exec.md §14) lifts the 8-slot limit to
+`EXEC_MAX_WAKERS` (32) wakers, and adds `#[pool(dynamic, stack = …)]`:
+the task's instances come from its pinned data stack, one waker for all
+of them (docs/exec.md §14.9). Every static slot's waker is its global
+index; the dynamic pools' wakers follow the static slots, and their
+tasks come last in the table.
+
 ### The task table
 
 `ir_program.tasks` lists the tasks: `async fn main` first, then the
 spawned functions in program order. Each entry names the machine (its
 state type and size, its poll and cancel functions), its slot count,
 its static, the global index of its first slot (slots are numbered
-0, 1, … over the whole table), and whether it is `main`. This is what
-`mote size --tasks` prints and what task 18's executor iterates.
+0, 1, … over the whole table), whether it is `main`, and its executor
+(`ir_task.exec`: 0 thread mode, 1 high, 2 mid, docs/exec.md §15). This is
+what `mote size --tasks` prints and what task 18's executor iterates.
+
+**Executor instances** (docs/exec.md §15.3). With priority executors the
+full executor's statics are made per instance: each task's wakers belong
+to the instance of its async fn's `#[executor(priority = …)]`, and each
+instance with wakers gets its ready mask (`@exec.ready`,
+`@exec.ready.high`, `@exec.ready.mid`, each as wide as its highest
+waker). The waker numbering, the timer queue and `CURRENT` stay one per
+program. The built-ins that touch a ready mask take the instance as an
+immediate operand (`take_level(e)`, `poll_level(e, m)`, expanded at
+their call), `wake_bits(m)` routes each instance's bits to its mask and
+pends a priority instance's vector, and `exec.full.poll(j)` in thread
+mode's loop polls only thread mode's wakers.
 
 ### Lowering a spawn
 
@@ -485,21 +507,40 @@ machine is an error naming the type, the local and the point (one per
 value: the first point, else the start): there is no sound way to drop
 it (`.leak()` is the program's decision, not the compiler's).
 
-A closer that is not lowered yet (nothing reached it) is lowered by the
-pass, with the plain functions it calls; the whole-program passes have
-run already, so their checks stay as lowering made them. A closer that
-needs a generic instance, or reaches async code, is not supported.
+A generic struct's closer is generic too (`fn release<T>(g: Guard<T>)`,
+`fn close<T, n: u8>(t: Transfer<T, n>)`): its one parameter is the
+struct with the function's generic parameters, and the closer of a value
+of type `S<A, B>` is the instance whose type arguments unify that
+parameter with `S<A, B>` (`ir_lower_closer`, src/ir_lower.c); one whose
+type arguments the value's type does not tell (`release<T, U>(b:
+Box<T>)`) is no closer (`test/async/err_closer_generic.mt`). A closer
+that is not lowered yet (nothing reached it) is lowered by the pass,
+generic instances included, with the functions it calls; the
+whole-program passes have run already, so their checks stay as lowering
+made them (`test/async/glue_closer_generic.mt`). A closer that reaches
+async code is not supported.
 
 ## 8. select
 
 On the micro executor a `select` has at most `ASYNC_MAX_SELECT` (2)
-arms; more is an error naming the limit. Each arm's future (a call of an
+arms; more is an error naming the limit (and the full executor's). On
+the full executor (docs/exec.md §14.8) it has up to `EXEC_MAX_SELECT`
+(16); the lowering is the same for any number: the arms are polled in
+order, the first ready one wins (arm order is the priority), the others
+are cancelled in its arm block. Each arm's future (a call of an
 async function, a wait, or a handle) has its nested state (or slot) like
 any awaited future. The point polls the arms in order and continues at
 the arm block of the **first** that is ready, without polling the rest;
 in the arm block the other arm's future is cancelled by calling its
 cancel function (a wait needs nothing; a handle is not cancelled). If no
 arm is ready, it is pending.
+
+**join** (exec.full's `join(a, b, …)`, docs/exec.md §14.8) is an
+`await_point` on several futures (docs/ir.md §2): the point polls every
+one of them each time — one that is done answers at once — and is ready
+when all are; the `await_take`s follow. `with_timeout(d, f)` is lowered
+to a `select` of `f` and `exec.full.timeout_wait(d)` before this pass
+sees it. A flag's `wait()` cannot be joined (it is ready once).
 
 ## 9. The leaf waits: `Atomic<bool>.wait()` and `pending()`
 
@@ -544,10 +585,37 @@ this is how a hand-off reaches the task (docs/exec.md §3.1).
 
 ## 10. `.block()`
 
-Outside async code, `intrinsic block(%f)` on the future of an async
-call becomes a loop that calls `G.poll` on the future's state (a slot
-of the frame, built by the `future` instruction) until it returns true,
-then reads `ret`: it spins on the spot. On a wait it spins on the flag.
+**A call that never suspends.** doc.pdf: "a Tier 0 implementation
+completes immediately or waits on a flag … Code without an executor …
+call rx.read().block()". First (`plain_calls`), a `block(%f)` right after
+`%f = future @G(args)`, where nothing else uses `%f` and `G` never
+suspends — after monomorphisation its body has no await, select, spawn,
+cancel, nested future, wait, pending or block, and its result is none, a
+scalar, or an aggregate it returns through its sret parameter (a
+`Result`, as every `hal.traits.I2cBus` method's) — is the plain call: the
+two instructions become `%r = call @G(args)` (the block's result; for an
+aggregate `call @G(args) -> [%d]`, the block's destination, whose `addr`
+moves before the future when it stands between them), with no state slot
+and no poll. This is
+done only when every future of `G` in the program is such a block; then
+`G` is no machine at all and becomes a plain function (its `async` flag
+is dropped), which pass inline may copy like any other. So
+`tx.write(b).block()` on hal.uart's soft UART costs what the call of its
+transmitter costs (docs/fmt.md §2, `test/async/block_plain.mt`). A
+function whose only blocks were such calls never suspends once they are
+calls, so the pass runs again until no block changes: the SHT40 driver's
+`read_celsius`, whose bus calls stage flatten copied in as blocks, is a
+plain call too (`test/async/block_plain_result.mt`,
+`test/exec/block_rounds.mt`; docs/drivers.md §3). `mote
+size --traps` reads the IR before this pass, so it still lists each such
+`.block()` (doc.pdf: "reported by mote size"); `-v` says how many became
+calls (`async: N .block() of a call that never suspends made the call`).
+
+Otherwise, outside async code, `intrinsic block(%f)` on the future of an
+async call becomes a loop that calls `G.poll` on the future's state (a
+slot of the frame, built by the `future` instruction) until it returns
+true, then reads `ret`: it spins on the spot. On a wait it spins on the
+flag.
 
 When `G`'s machine suspends on `pending()` (itself, or a machine it
 nests: `timer.after`, `pin.edge`), the loop does what the executor's
@@ -557,7 +625,32 @@ manifest's `tick_start()` once before the loop. Both are hooks like
 `ready` and `wake` (§13), lowered by this pass when a block needs them
 and dropped when nothing calls them. In a program that runs the micro
 executor such a block is an error: doc.pdf, ".block() is allowed only
-outside an executor".
+outside an executor". In a core block's program of statements (docs/cores.md §5), which runs
+no executor and no tick, the loop calls neither hook: each turn tests the
+wait's condition again; a block that would reach the executor's round
+(`exec.event`'s `round`, `ticked`, `changed`) is an error there, since no
+tick or event ever comes.
+
+### 10.1 A future nobody takes
+
+Calling an async function builds its future; nothing runs until
+something polls it. A statement whose value is a future that nothing
+takes — a call of an async fn, or of an async trait method through a
+bound (`t.write(b)`), that is not awaited, not `.block()`ed, not
+spawned, not bound to a name and not passed on — would never run, so the
+type checker refuses it at the call: `the future of NAME is dropped:
+await it, call .block() on it, or spawn it`. A value is discarded where
+it is a statement of a block, the last statement of the body of a
+function that gives `()` or never returns, of a loop's body, or of the
+`then` of an `if` without `else` (`dropped_future`, src/check.c;
+`test/types/err_dropped_future.mt`, `test/async/err_dropped.mt`).
+
+The opt-out is `_ = f()`: an assignment to `_` evaluates its right side
+and drops the value, on purpose (doc.pdf spells a value nobody wants
+`_`, as in its select arms `_ = timer.after(1.h()) => …`). It takes any
+value but an affine one (`H is affine and cannot be dropped with '_ =';
+pass it on, close it or call .leak()`); lowering evaluates the right
+side for what it does and keeps nothing (`test/types/ok_dropped_future.mt`).
 
 ## 11. `mote size --tasks`
 
@@ -580,6 +673,15 @@ task worker: 6 bytes x 1 slot = 6 bytes (@worker.slots, poll worker.poll)
            5   1  tag: u8
 2 tasks, 2 of 8 slots, 8 bytes
 ```
+
+On the full executor the last line counts wakers instead (`4 tasks, 4
+slots, 4 of 32 wakers (the full executor), 27 bytes`), and a dynamic
+pool's line gives its instances (`task client: 24 bytes, up to 50
+instances of 24 bytes in data stack 0 (#[pool(dynamic)], waker 1, poll
+client.poll)`, docs/exec.md §14.9). With priority executors each task
+line ends in its executor (`, executor high`) and the last line names
+the executors (`3 tasks, 3 slots, 3 of 32 wakers, 22 bytes; executors:
+low in thread mode, high in PENDSV (priority 0x40)`, docs/exec.md §15.7).
 
 The columns are the offset in the task's state (`%3u`), the size in
 bytes (`%3u`), and the field with its type, followed by
@@ -644,7 +746,7 @@ The executor is `exec.micro.run` (docs/exec.md); this pass gives it:
 | `async fn G awaits itself; a recursive async fn has no finite state`, or `… awaits itself (through F); …` | the future that closes the cycle |
 | `async states nest deeper than ASYNC_MAX_NEST (32) levels` | the function |
 | `the state of async fn G has no fixed size …` | the function |
-| `cancelling G at point P would drop 'x' of affine type T, which has no close or release function in its module` (or `before its first poll`) | the point (the function) |
+| `cancelling G at point P would drop 'x' of affine type T, which has no close or release function in its module` (or `before its first poll`) | the point (the function); for a machine of the standard library, the future of the program that makes it cancellable (the first, walking out through the machines that cancel it, made in a module of the program), with a note at the point |
 | `async lowering names a function or static 'N', which the program already has` | the function |
 | `.block() on G, a wait on the micro executor's events, is allowed only outside an executor, …` | the block (§10, docs/exec.md §3.3) |
 | `a handle in a static is not supported by the Phase 1 async lowering` | the static |
@@ -668,6 +770,8 @@ instance or reaches async code; a state with no fixed size.
 |---|---|---|
 | `ASYNC_MAX_TASKS` | 8 | task slots in a program (the micro executor) |
 | `ASYNC_MAX_SELECT` | 2 | arms of one `select` (the micro executor) |
+| `EXEC_MAX_SELECT` | 16 | arms of one `select` (the full executor, docs/exec.md §14.8) |
+| `EXEC_MAX_WAKERS` | 32 | wakers: static task slots plus dynamic pools (the full executor, docs/exec.md §14.3) |
 | `ASYNC_MAX_POINTS` | 125 | suspension points of one async function (the tag's range) |
 | `ASYNC_MAX_FIELDS` | 256 | fields of one state struct (`type_fields`) |
 | `ASYNC_MAX_NEST` | 32 | nested states inside one another |

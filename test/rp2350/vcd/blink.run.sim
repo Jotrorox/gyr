@@ -1,0 +1,8 @@
+# mote: sim blink.mt --target rp2350 --vcd -
+# The VCD of the RP2350 (docs/sim.md §9.6): clk_sys is 150 MHz, a period
+# of 6 666 666.67 fs that no timescale divides, so the times are in fs,
+# each cycles x 10^15 / 150000000 rounded down, as the $comment says (it
+# once said "times are cycles x 0"). GPIO25 toggles every 200 us from
+# about 1.1 ms on.
+until 1800us
+expect GPIO25 toggles 4

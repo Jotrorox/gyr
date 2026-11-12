@@ -1,0 +1,6 @@
+--- stderr
+err_pio_both.mt:25:6: error: vector PIO0_IRQ_0 has a handler in the programs of core 0 and core 1, hal.engines.pio.irq0.woken, whose interrupt enables are one register for both cores: give the waits on this peripheral to one core's program (docs/cores.md §2)
+  25 | core 1 {
+     |      ^
+1 error generated.
+--- exit 1

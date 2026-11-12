@@ -1,0 +1,16 @@
+# mote: sim src/main.mt
+# Two seconds of the logged heartbeat behind the micronucleus model, with
+# one bouncing press at 6.6 s (ten_minutes.script runs ten minutes for
+# test/hw.sh): the log, decoded from PB2 at 115200 baud, starts with the
+# program's first line, then a record per heartbeat toggle, 0.500457 s
+# apart, and one for the press, 20.85 ms (21 ticks) after its first edge
+# plus the round that sends it.
+until 8000ms
+at 6600000us: PB0 low
+at 6600400us: PB0 z
+at 6600900us: PB0 low
+at 6601600us: PB0 z
+at 6602300us: PB0 low
+at 6780000us: PB0 z
+expect PB1 toggles 5
+expect stop sleep

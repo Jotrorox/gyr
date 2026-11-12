@@ -1,0 +1,8 @@
+# mote: sim pendsv.hex --machine m0plus.machine --trace
+# SVCall (priority 0x40) pends PendSV (0xc0), which waits for it; at the
+# SVC handler's return PendSV is tail-chained (docs/sim_cm.md §4, §5).
+# The log: 1 (main), 2 (SVCall), 14 (PendSV, its IPSR), 4 (main again).
+expect stop break
+expect mem 0x20000000 4 0 0 0 1 2 14 4
+expect exceptions 2
+expect tailchains 1

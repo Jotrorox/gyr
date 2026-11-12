@@ -1,0 +1,284 @@
+static @A: Atomic<u8> in ram = 0
+static var @exec.event.CURRENT: u8 in ram = 0
+static var @exec.event.QUEUED: u8 in ram = 0
+static @exec.event.FIRED: Atomic<bool> in ram = false
+
+fn main() -> never main {
+  var %0 s: u8
+  var %4 m: u32
+bb0:
+  %1: u8 = intrinsic mask()
+  %0: u8 = copy %1
+  %2: &mut ram Atomic<u8> = global @A
+  intrinsic atomic_or(%2, 129)
+  %3: &mut ram Atomic<u8> = global @A
+  intrinsic atomic_and(%3, 15)
+  intrinsic unmask(%0)
+  intrinsic wake_bits(3)
+  %5: u32 = intrinsic take_ready()
+  %4: u32 = copy %5
+  call @exec.event.schedule(%4)
+  br bb1
+bb1:
+  br bb1
+}
+
+fn hal.devices.rp2040.clock_init() init {
+bb0:
+  store.io XOSC_STARTUP@0x4002400c, 47
+  store.io XOSC_CTRL@0x40024000, 16431776
+  br bb1
+bb1:
+  %0: u32 = load.io XOSC_STATUS@0x40024004
+  %1: u32 = shr %0, 31
+  %2: u32 = and %1, 1
+  %3: bool = eq %2, 0
+  cbr %3, bb1, bb2
+bb2:
+  store.io CLOCKS_CLK_SYS_CTRL@0x4000803c, 0
+  br bb3
+bb3:
+  %4: u32 = load.io CLOCKS_CLK_SYS_SELECTED@0x40008044
+  %5: bool = ne %4, 1
+  cbr %5, bb3, bb4
+bb4:
+  store.io CLOCKS_CLK_REF_CTRL@0x40008030, 2
+  br bb5
+bb5:
+  %6: u32 = load.io CLOCKS_CLK_REF_SELECTED@0x40008038
+  %7: bool = ne %6, 4
+  cbr %7, bb5, bb6
+bb6:
+  field_rmw.io RESETS_RESET@0x4000c000, 1, mask 0x1000, shift 12, width 1, keep 0x1ffefff
+  field_rmw.io RESETS_RESET@0x4000c000, 0, mask 0x1000, shift 12, width 1, keep 0x1ffefff
+  br bb7
+bb7:
+  %8: u32 = load.io RESETS_RESET_DONE@0x4000c008
+  %9: u32 = shr %8, 12
+  %10: u32 = and %9, 1
+  %11: bool = eq %10, 0
+  cbr %11, bb7, bb8
+bb8:
+  store.io PLL_SYS_CS@0x40028000, 1
+  store.io PLL_SYS_FBDIV_INT@0x40028008, 125
+  store.io PLL_SYS_PWR@0x40028004, 12
+  br bb9
+bb9:
+  %18: u32 = load.io PLL_SYS_CS@0x40028000
+  %19: u32 = shr %18, 31
+  %20: u32 = and %19, 1
+  %21: bool = eq %20, 0
+  cbr %21, bb9, bb10
+bb10:
+  store.io PLL_SYS_PRIM@0x4002800c, 401408
+  store.io PLL_SYS_PWR@0x40028004, 4
+  store.io CLOCKS_CLK_SYS_CTRL@0x4000803c, 1
+  br bb11
+bb11:
+  %31: u32 = load.io CLOCKS_CLK_SYS_SELECTED@0x40008044
+  %32: bool = ne %31, 2
+  cbr %32, bb11, bb12
+bb12:
+  store.io CLOCKS_CLK_PERI_CTRL@0x40008048, 2048
+  store.io WATCHDOG_TICK@0x4005802c, 524
+  ret
+}
+
+fn exec.event.schedule(%0 at: u32) {
+  var %1 w: u8
+  var %4 t: u32
+  var %5 rel: i32
+  var %19 i: u8
+  var %30 k: u8
+bb0:
+  %2: &mut ram u8 = global @exec.event.CURRENT
+  %3: u8 = load.ram %2
+  %1: u8 = copy %3
+  %4: u32 = call @exec.event.now()
+  %6: u32 = sub %0, %4
+  %7: i32 = cast %6
+  %5: i32 = copy %7
+  %8: u8 = intrinsic slots()
+  %9: bool = eq %8, 1
+  cbr %9, bb1, bb6
+bb1:
+  %11: &mut ram u8 = global @exec.event.QUEUED
+  %12: u8 = load.ram %11
+  %13: bool = ne %12, 0
+  %10: bool = copy %13
+  cbr %10, bb2, bb3
+bb2:
+  %14: u32 = intrinsic tq_when(0)
+  %15: u32 = sub %14, %4
+  %16: i32 = cast %15
+  %17: bool = le %16, %5
+  %10: bool = copy %17
+  br bb3
+bb3:
+  cbr %10, bb4, bb5
+bb4:
+  ret
+bb5:
+  intrinsic tq_set_when(0, %0)
+  intrinsic tq_set_who(0, %1)
+  %18: &mut ram u8 = global @exec.event.QUEUED
+  store.ram %18, 1
+  call @exec.event.alarm(%0)
+  ret
+bb6:
+  %19: u8 = copy 0
+  br bb7
+bb7:
+  %20: &mut ram u8 = global @exec.event.QUEUED
+  %21: u8 = load.ram %20
+  %22: bool = lt %19, %21
+  cbr %22, bb8, bb13
+bb8:
+  %23: u8 = intrinsic tq_who(%19)
+  %24: bool = eq %23, %1
+  cbr %24, bb9, bb12
+bb9:
+  %25: u32 = intrinsic tq_when(%19)
+  %26: u32 = sub %25, %4
+  %27: i32 = cast %26
+  %28: bool = le %27, %5
+  cbr %28, bb10, bb11
+bb10:
+  ret
+bb11:
+  call @exec.event.remove(%19)
+  br bb13
+bb12:
+  %29: u8 = add %19, 1
+  %19: u8 = copy %29
+  br bb7
+bb13:
+  %31: &mut ram u8 = global @exec.event.QUEUED
+  %32: u8 = load.ram %31
+  %30: u8 = copy %32
+  br bb14
+bb14:
+  %34: bool = gt %30, 0
+  %33: bool = copy %34
+  cbr %33, bb15, bb16
+bb15:
+  check_sub %30, 1 : u8 @179:29
+  %35: u8 = sub %30, 1
+  %36: u32 = intrinsic tq_when(%35)
+  %37: u32 = sub %36, %4
+  %38: i32 = cast %37
+  %39: bool = gt %38, %5
+  %33: bool = copy %39
+  br bb16
+bb16:
+  cbr %33, bb17, bb18
+bb17:
+  check_sub %30, 1 : u8 @180:32
+  %40: u8 = sub %30, 1
+  %41: u32 = intrinsic tq_when(%40)
+  intrinsic tq_set_when(%30, %41)
+  check_sub %30, 1 : u8 @181:30
+  %42: u8 = sub %30, 1
+  %43: u8 = intrinsic tq_who(%42)
+  intrinsic tq_set_who(%30, %43)
+  check_sub %30, 1 : u8 @182:9
+  %44: u8 = sub %30, 1
+  %30: u8 = copy %44
+  br bb14
+bb18:
+  intrinsic tq_set_when(%30, %0)
+  intrinsic tq_set_who(%30, %1)
+  %45: &mut ram u8 = global @exec.event.QUEUED
+  %46: u8 = load.ram %45
+  check_add %46, 1 : u8 @186:5
+  %47: u8 = add %46, 1
+  store.ram %45, %47
+  %48: bool = eq %30, 0
+  cbr %48, bb19, bb20
+bb19:
+  call @exec.event.alarm(%0)
+  br bb20
+bb20:
+  ret
+}
+
+fn exec.event.now() -> u32 {
+bb0:
+  %0: u32 = call @hal.devices.rp2040.exec_now()
+  ret %0
+}
+
+fn exec.event.alarm(%0 at: u32) {
+bb0:
+  call @hal.devices.rp2040.exec_alarm(%0)
+  %1: bool = call @exec.event.due(%0)
+  cbr %1, bb1, bb2
+bb1:
+  call @exec.event.alarm_fired()
+  br bb2
+bb2:
+  ret
+}
+
+fn exec.event.remove(%0 i: u8) {
+  var %1 k: u8
+bb0:
+  %1: u8 = copy %0
+  br bb1
+bb1:
+  check_add %1, 1 : u8 @194:11
+  %2: u8 = add %1, 1
+  %3: &mut ram u8 = global @exec.event.QUEUED
+  %4: u8 = load.ram %3
+  %5: bool = lt %2, %4
+  cbr %5, bb2, bb3
+bb2:
+  check_add %1, 1 : u8 @195:32
+  %6: u8 = add %1, 1
+  %7: u32 = intrinsic tq_when(%6)
+  intrinsic tq_set_when(%1, %7)
+  check_add %1, 1 : u8 @196:30
+  %8: u8 = add %1, 1
+  %9: u8 = intrinsic tq_who(%8)
+  intrinsic tq_set_who(%1, %9)
+  check_add %1, 1 : u8 @197:9
+  %10: u8 = add %1, 1
+  %1: u8 = copy %10
+  br bb1
+bb3:
+  %11: &mut ram u8 = global @exec.event.QUEUED
+  %12: u8 = load.ram %11
+  check_sub %12, 1 : u8 @199:5
+  %13: u8 = sub %12, 1
+  store.ram %11, %13
+  ret
+}
+
+fn hal.devices.rp2040.exec_now() -> u32 {
+bb0:
+  %0: u32 = load.io TIMER_TIMERAWL@0x40054028
+  ret %0
+}
+
+fn hal.devices.rp2040.exec_alarm(%0 at: u32) {
+bb0:
+  store.io TIMER_ALARM0@0x40054010, %0
+  ret
+}
+
+fn exec.event.due(%0 at: u32) -> bool {
+bb0:
+  %1: u32 = call @exec.event.now()
+  %2: u32 = sub %1, %0
+  %3: i32 = cast %2
+  %4: bool = ge %3, 0
+  ret %4
+}
+
+fn exec.event.alarm_fired() {
+bb0:
+  %0: &mut ram Atomic<bool> = global @exec.event.FIRED
+  intrinsic atomic_store(%0, 1)
+  ret
+}
+--- exit 0

@@ -1,0 +1,11 @@
+stack of main: 30 bytes
+      8  exec.micro.run  8 locals
+stack of isr TIMER1_COMPA (vector 11): 59 bytes
+     33  hal.engines.cpu.tick0.fired 2 interrupt return address, 31 pushed
+     16  hal.engines.cpu.due 2 return address, 14 pushed
+     10  hal.engines.cpu.plan 2 return address, 8 pushed
+stack of isr TIMER0_OVF (vector 16): 4 bytes
+      4  hal.timer.tick.overflow 2 interrupt return address, 2 pushed
+worst case 89 bytes: main 30 + isr TIMER1_COMPA 59 (one interrupt level)
+stack from 0x08fd down to 0x08a4; statics end at 0x027f, 1573 bytes spare
+--- exit 0

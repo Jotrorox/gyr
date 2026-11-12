@@ -26,7 +26,7 @@ fn load(data: &[u8]) -> Result<Box, bytes.Error> { bytes.from_bytes<Box>(data) }
 
 fn wide(v: varint) -> u32 { v as u32 }
 
-fn half() -> q<8,8> { 0.5 }
+fn half() -> q<8, 8> { 0.5 }
 
 fn cap<N: usize>(a: [u8; N]) -> usize { N + a.len() }
 

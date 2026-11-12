@@ -1,0 +1,4 @@
+--- stderr
+mote: error: flash: no programmer 'usbasp' (stk500v1: an Arduino running ArduinoISP; arduino: a bootloader speaking STK500v1, as the Uno's optiboot; micronucleus: a USB bootloader, through avrdude)
+1 error generated.
+--- exit 1

@@ -1,0 +1,10 @@
+stop      break at 0x10000204 (core 0)
+time      7923 cycles (63.384 us), 412 executed, 0 asleep (0.000 us)
+core 1    held
+stack     core 0: 0 bytes
+clocks    clk_sys 6500000 Hz, clk_ref 6500000 Hz, clk_peri 0 Hz
+timer     0 us counted, 0 alarms fired
+XIP_SSI   flash commands 9f; SR1 0x00, SR2 0x00
+XIP_SSI   XIP command 0x03: CTRLR0 0x001f0300, SPI_CTRLR0 0x03000218, BAUDR 6, RX_SAMPLE_DLY 0; 4 cache misses served
+expect    4 met
+--- exit 0

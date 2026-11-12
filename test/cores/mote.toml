@@ -1,0 +1,8 @@
+# Core blocks as separate programs (docs/cores.md, Phase 2 task 36): the
+# golden cases run for the RP2040; test/cores/run.sh runs the programs on
+# the RP2350 too.
+[project]
+name = "cores"
+
+[target]
+device = "rp2040"

@@ -1,0 +1,9 @@
+stop      break at 0x100002d0 (core 0)
+time      48134 cycles (385.072 us), 2503 executed, 0 asleep (0.000 us)
+core 1    held
+stack     core 0: 0 bytes
+clocks    clk_sys 6500000 Hz, clk_ref 6500000 Hz, clk_peri 0 Hz
+timer     0 us counted, 0 alarms fired
+PIO0      sm0 95 instructions, pc 0; sm1 88 instructions, pc 0; sm2 5 instructions, pc 0 (disabled)
+expect    5 met
+--- exit 0

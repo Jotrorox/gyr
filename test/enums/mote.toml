@@ -1,0 +1,16 @@
+# test/enums (docs/enums.md §10): the variable-mode cases, built for the
+# ATmega328P (alignment 1, datastacks) unless the directive names another
+# part; test/enums/run.sh runs every program on it, on the RP2040 and on
+# the RP2350, with the write hook on. One region of 1 KiB for the growing
+# ones.
+[project]
+name = "enums"
+
+[target]
+device = "atmega328p"
+
+[target.atmega328p]
+clock = "16MHz"
+
+[memory]
+data = "1 KB"

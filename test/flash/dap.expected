@@ -1,0 +1,9 @@
+flash 456 of 2097152 bytes, ram 0 of 270336 bytes, stack 0 bytes from 0x20042000
+uf2 dap.uf2: 2 blocks of 256 bytes, family 0xe48bff56 (rp2040)
+  0x10000000..0x10000200  blocks 0..1  crc32 0x698e2216
+cmsis-dap: would flash through the probe /dev/hidraw7
+  connect over SWD (multidrop TARGETSEL 0x01002927); check DPIDR 0x0bc12477, TARGETID 0x01002927, the CPUID part 0xc60 and the boot ROM's magic 4D 75 01 at 0x10
+  halt at the reset vector; call the boot ROM's IF CX FC through a trampoline at 0x20000000
+  compare 1 sector of 4096 (0x10000000..0x10001000) with the image; erase and program those that differ (EX RE RP FC CX)
+  read every sector back to verify; reset and run
+--- exit 0

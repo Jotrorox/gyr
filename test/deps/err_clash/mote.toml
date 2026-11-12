@@ -1,0 +1,6 @@
+[deps]
+bytes = { path = "../meter" }
+std = { path = "../meter" }
+local = { path = "../gauge" }
+gauge = { path = "../sht40" }
+meter = { path = "../meter" }

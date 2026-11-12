@@ -21,6 +21,37 @@
 # Without avr-gcc the C column comes from the table, so the script runs
 # (and CI runs it) anywhere.
 #
+# The Cortex-M columns (Phase 2, task 25): the same five programs for the
+# RP2040 (bench/rp2040/*.mt, `mote size --target rp2040`: the image from
+# CORTEX.vectors, its vector table, startup, clock_init and code: the
+# image's flash less its `__boot2` row, the 256 bytes of the second stage
+# the part image carries in front, docs/thumb.md §2, which the C side's
+# rp2040.ld leaves out the same way) against bare-metal C (bench/c/rp2040/*.c, no pico-sdk: the
+# same clock sequence and vector table, bench/c/rp2040/rp2040.h) built with
+# arm-none-eabi-gcc -mcpu=cortex-m0plus -mthumb -Os -ffreestanding
+# -nostdlib and bench/c/rp2040/rp2040.ld, the bytes of the binary (ARM_GCC,
+# else arm-none-eabi-gcc on the PATH; ARM_OBJCOPY, else arm-none-eabi-objcopy
+# beside it); without it the column comes from the table. Fails when a
+# program is larger than its arm-none-eabi-gcc -Os equivalent (the
+# threshold where task 25 left it: every ratio at most 1.00), or grows.
+#
+# The RP2350's columns (task 27): bench/rp2350/PROG.mt where it exists
+# (uart, which names TIMER0), else bench/rp2040/PROG.mt, with `mote size
+# --target rp2350` (the whole image: vector table, IMAGE_DEF block,
+# startup, clock_init, code), against bench/c/rp2350/*.c (the same bare
+# metal for the RP2350: its clock sequence store for store, its vector
+# table and IMAGE_DEF block) built with arm-none-eabi-gcc -mcpu=cortex-m33
+# -mthumb -Os and bench/c/rp2350/rp2350.ld. Fails when a row grows, or
+# when a program is larger than its arm-none-eabi-gcc -Os equivalent (the
+# threshold where tasks 25/27's size work left it: every ratio at most
+# 1.00, as the RP2040's).
+#
+# The Phase 2 gate (task 29, docs/hw.md §13): bench/sizes.md, written with
+# the table by UPDATE=1, has the five programs' columns again and the
+# gate's rows: the programs of the concept's table on the RP2040 and the
+# RP2350, each against its line in bench/gates.txt. Fails when a gate
+# program is over its line on the RP2350 or grows past bench/sizes.md.
+#
 # env: MOTE  the mote binary (default: built into build-bench/ by build.sh)
 
 set -u
@@ -45,6 +76,15 @@ if [ -n "$gcc" ] && [ -z "$objcopy" ] && [ -x "$(dirname "$gcc")/avr-objcopy" ];
 	objcopy=$(dirname "$gcc")/avr-objcopy
 fi
 [ -n "$objcopy" ] || gcc=
+agcc=${ARM_GCC:-$(command -v arm-none-eabi-gcc 2>/dev/null || true)}
+aobjcopy=${ARM_OBJCOPY:-}
+if [ -n "$agcc" ] && [ -z "$aobjcopy" ]; then
+	aobjcopy=$(command -v arm-none-eabi-objcopy 2>/dev/null || true)
+	if [ -z "$aobjcopy" ] && [ -x "$(dirname "$agcc")/arm-none-eabi-objcopy" ]; then
+		aobjcopy=$(dirname "$agcc")/arm-none-eabi-objcopy
+	fi
+fi
+[ -n "$aobjcopy" ] || agcc=
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/bench.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 
@@ -73,7 +113,6 @@ for prog in blink counter uart checksum debounce; do
 	[ -n "$c" ] || c=-
 	was=$(old "$prog" 2)
 	if [ "$c" = - ]; then ratio=-; else ratio=$(awk -v m="$mote" -v c="$c" 'BEGIN { printf "%.2f", m / c }'); fi
-	printf '%-10s %6s %8s %6s\n' "$prog" "$mote" "$c" "$ratio" >>"$tmp/rows"
 	if [ -n "$was" ] && [ "$mote" -gt "$was" ] && [ "$update" != 1 ]; then
 		echo "size.sh: bench/$prog.mt grew from $was to $mote bytes; update $table (UPDATE=1 bench/size.sh) in the same commit"
 		fail=1
@@ -91,7 +130,135 @@ for prog in blink counter uart checksum debounce; do
 		echo "size.sh: bench/$prog.mt is $mote bytes, more than 10 % over avr-gcc's $c"
 		fail=1
 	fi
+	# the Cortex-M columns
+	cm=$("$MOTE" size --target rp2040 "bench/rp2040/$prog.mt" 2>"$tmp/err" |
+		awk 'NR == 1 && $1 == "flash" { f = $2 } $NF == "__boot2" { b = $1 } END { if (f != "") print f - b }')
+	if [ -z "$cm" ]; then
+		echo "size.sh: mote could not build bench/rp2040/$prog.mt:" >&2
+		cat "$tmp/err" >&2
+		exit 2
+	fi
+	ac=
+	if [ -n "$agcc" ]; then
+		"$agcc" -mcpu=cortex-m0plus -mthumb -Os -ffreestanding -nostdlib -ffunction-sections \
+			-fdata-sections -Wl,--gc-sections -Wl,-T,bench/c/rp2040/rp2040.ld \
+			-o "$tmp/$prog.arm.elf" "bench/c/rp2040/$prog.c" &&
+			"$aobjcopy" -O binary "$tmp/$prog.arm.elf" "$tmp/$prog.arm.bin" &&
+			ac=$(wc -c <"$tmp/$prog.arm.bin" | tr -d ' ')
+	fi
+	[ -n "$ac" ] || ac=$(old "$prog" 6)
+	[ -n "$ac" ] || ac=-
+	cwas=$(old "$prog" 5)
+	if [ "$ac" = - ]; then cratio=-; else cratio=$(awk -v m="$cm" -v c="$ac" 'BEGIN { printf "%.2f", m / c }'); fi
+	printf '%-10s %6s %8s %6s %7s %8s %6s' "$prog" "$mote" "$c" "$ratio" "$cm" "$ac" "$cratio" >>"$tmp/rows"
+	if [ -n "$cwas" ] && [ "$cm" -gt "$cwas" ] && [ "$update" != 1 ]; then
+		echo "size.sh: bench/rp2040/$prog.mt grew from $cwas to $cm bytes; update $table (UPDATE=1 bench/size.sh) in the same commit"
+		fail=1
+	elif [ -n "$cwas" ] && [ "$cm" -lt "$cwas" ] && [ "$update" != 1 ]; then
+		echo "size.sh: bench/rp2040/$prog.mt shrank from $cwas to $cm bytes; UPDATE=1 bench/size.sh records it"
+	elif [ -z "$cwas" ] && [ "$update" != 1 ]; then
+		echo "size.sh: bench/rp2040/$prog.mt has no row in $table; UPDATE=1 bench/size.sh adds it"
+		fail=1
+	fi
+	if [ "$ac" != - ] && [ "$cm" -gt "$ac" ]; then
+		echo "size.sh: bench/rp2040/$prog.mt is $cm bytes, more than arm-none-eabi-gcc's $ac"
+		fail=1
+	fi
+	# the RP2350's columns: bench/rp2350/PROG.mt where the program names
+	# the part's registers, else bench/rp2040's built for the RP2350
+	src=bench/rp2350/$prog.mt
+	[ -f "$src" ] || src=bench/rp2040/$prog.mt
+	m3=$("$MOTE" size --target rp2350 "$src" 2>"$tmp/err" | awk 'NR == 1 && $1 == "flash" { print $2 }')
+	if [ -z "$m3" ]; then
+		echo "size.sh: mote could not build $src for the rp2350:" >&2
+		cat "$tmp/err" >&2
+		exit 2
+	fi
+	a3=
+	if [ -n "$agcc" ]; then
+		"$agcc" -mcpu=cortex-m33 -mthumb -Os -ffreestanding -nostdlib -ffunction-sections \
+			-fdata-sections -Wl,--gc-sections -Wl,-T,bench/c/rp2350/rp2350.ld \
+			-o "$tmp/$prog.m33.elf" "bench/c/rp2350/$prog.c" &&
+			"$aobjcopy" -O binary "$tmp/$prog.m33.elf" "$tmp/$prog.m33.bin" &&
+			a3=$(wc -c <"$tmp/$prog.m33.bin" | tr -d ' ')
+	fi
+	[ -n "$a3" ] || a3=$(old "$prog" 9)
+	[ -n "$a3" ] || a3=-
+	was3=$(old "$prog" 8)
+	if [ "$a3" = - ]; then r3=-; else r3=$(awk -v m="$m3" -v c="$a3" 'BEGIN { printf "%.2f", m / c }'); fi
+	printf ' %7s %8s %6s\n' "$m3" "$a3" "$r3" >>"$tmp/rows"
+	if [ -n "$was3" ] && [ "$m3" -gt "$was3" ] && [ "$update" != 1 ]; then
+		echo "size.sh: $src for the rp2350 grew from $was3 to $m3 bytes; update $table (UPDATE=1 bench/size.sh) in the same commit"
+		fail=1
+	elif [ -n "$was3" ] && [ "$m3" -lt "$was3" ] && [ "$update" != 1 ]; then
+		echo "size.sh: $src for the rp2350 shrank from $was3 to $m3 bytes; UPDATE=1 bench/size.sh records it"
+	elif [ -z "$was3" ] && [ "$update" != 1 ]; then
+		echo "size.sh: $src has no rp2350 row in $table; UPDATE=1 bench/size.sh adds it"
+		fail=1
+	fi
+	if [ "$a3" != - ] && [ "$m3" -gt "$a3" ]; then
+		echo "size.sh: $src is $m3 bytes for the rp2350, more than arm-none-eabi-gcc's $a3"
+		fail=1
+	fi
 done
+
+# The Phase 2 gate's rows (task 29, docs/hw.md §13): the programs of the
+# concept's table on both Cortex-M parts, the line from bench/gates.txt
+# (the one place of the numbers, which test/rp2350/run.sh and
+# test/exec/full/run.sh enforce), into bench/sizes.md with the five
+# programs above. Fails when one is over its line, or larger than
+# bench/sizes.md says without UPDATE=1; a row that shrank is reported.
+md=bench/sizes.md
+lim() { awk -v n="$1" '$1 == n { print $2 }' bench/gates.txt; }
+# oldmd KEY COLUMN: the committed number (5 = RP2040, 6 = RP2350), or empty.
+oldmd() {
+	[ -f "$md" ] && awk -F'|' -v k="\`$1\`" -v c="$2" '{ x = $2; gsub(/ /, "", x) }
+		x == k { v = $c; gsub(/[^0-9]/, "", v); print v }' "$md"
+}
+: >"$tmp/gaterows"
+# gaterow KEY LINE DIR "RP2040 ARGS" "RP2350 ARGS": mote size's flash
+# bytes of each, run in DIR, checked and kept for the table
+gaterow() {
+	key=$1 line=-
+	[ "$2" = - ] || line=$(lim "$2")
+	printf '%s' "$key" >>"$tmp/gaterows"
+	for part in rp2040 rp2350; do
+		if [ "$part" = rp2040 ]; then args=$4 col=5; else args=$5 col=6; fi
+		# shellcheck disable=SC2086
+		n=$(cd "$3" && "$MOTE" size $args 2>"$tmp/err" | awk 'NR == 1 && $1 == "flash" { print $2 }')
+		if [ -z "$n" ]; then
+			echo "size.sh: mote could not build $args:" >&2
+			cat "$tmp/err" >&2
+			exit 2
+		fi
+		was=$(oldmd "$key" "$col")
+		if [ -n "$was" ] && [ "$n" -gt "$was" ] && [ "$update" != 1 ]; then
+			echo "size.sh: $args grew from $was to $n bytes; update $md (UPDATE=1 bench/size.sh) in the same commit"
+			fail=1
+		elif [ -n "$was" ] && [ "$n" -lt "$was" ] && [ "$update" != 1 ]; then
+			echo "size.sh: $args shrank from $was to $n bytes; UPDATE=1 bench/size.sh records it"
+		elif [ -z "$was" ] && [ "$update" != 1 ]; then
+			echo "size.sh: $args has no number in $md; UPDATE=1 bench/size.sh adds it"
+			fail=1
+		fi
+		if [ "$part" = rp2350 ] && [ "$line" != - ] && [ "$n" -gt "$line" ]; then
+			echo "size.sh: $args is $n bytes, over its line of $line (bench/gates.txt)"
+			fail=1
+		fi
+		printf ' %s' "$n" >>"$tmp/gaterows"
+	done
+	printf ' %s\n' "$line" >>"$tmp/gaterows"
+}
+gaterow blink blink "$root" "test/hw/rp2040/blink" "test/hw/rp2350/blink"
+gaterow echo echo "$root" "test/hw/echo --target rp2040" "test/hw/echo --target rp2350"
+gaterow echo_micro - "$root" "test/hw/echo --target rp2040 --exec micro" "test/hw/echo --target rp2350 --exec micro"
+gaterow three three "$root/test/exec/full/three" "three.mt --target rp2040" "three.mt --target rp2350"
+gaterow gate gate "$root" "std/drivers/ws2812/examples/two_cores.mt --target rp2040" \
+	"std/drivers/ws2812/examples/two_cores.mt --target rp2350"
+gaterow rehearsal rehearsal "$root" "test/rp2040/gate --target rp2040" "test/rp2040/gate --target rp2350"
+gaterow rehearsal_full rehearsal "$root" "test/rp2040/gate --target rp2040 --exec full" \
+	"test/rp2040/gate --target rp2350 --exec full"
+gaterow two_cores two_cores "$root" "test/rp2350/two_cores --target rp2040" "test/rp2350/two_cores --target rp2350"
 
 if [ "$update" = 1 ]; then
 	{
@@ -100,13 +267,75 @@ if [ "$update" = 1 ]; then
 		echo "# .data), and Mote / C. Regenerate with UPDATE=1 bench/size.sh in the"
 		echo "# commit that changes a size; CI fails when a Mote row grows otherwise,"
 		echo "# when blink passes 120 bytes, or when a ratio passes 1.10. Where Mote"
-		echo "# is larger, the reason is in the notes below the table."
-		printf '%-10s %6s %8s %6s\n' program mote avr-gcc ratio
+		echo "# is larger, the reason is in the notes below the table. The last three"
+		echo "# columns are the RP2040's (Phase 2, task 25): mote size --target rp2040"
+		echo "# of bench/rp2040/ less the 256 bytes of boot2, arm-none-eabi-gcc -Os of"
+		echo "# bench/c/rp2040/ (the bytes of the binary, from 0x10000100: no boot2"
+		echo "# either), and Mote / C, which may not pass 1.00. The last three are the"
+		echo "# RP2350's (task 27): mote size --target rp2350 (the image, IMAGE_DEF"
+		echo "# block included; no second stage), arm-none-eabi-gcc -mcpu=cortex-m33"
+		echo "# -Os of bench/c/rp2350/ (its vector table and IMAGE_DEF too), and"
+		echo "# Mote / C, which may not pass 1.00 either (tasks 25/27's size work)."
+		printf '%-10s %6s %8s %6s %7s %8s %6s %7s %8s %6s\n' program mote avr-gcc ratio rp2040 arm-gcc \
+			ratio rp2350 m33-gcc ratio
 		cat "$tmp/rows"
 		[ -f "$table" ] && sed -n '/^# notes/,$p' "$table"
 	} >"$tmp/table"
 	cp "$tmp/table" "$table"
 	echo "size.sh: wrote $table"
 fi
+# The gate's lines per core (docs/cores.md §8): "core 0 N, core 1 N, shared N"
+percore() {
+	(cd "$root" && "$MOTE" size std/drivers/ws2812/examples/two_cores.mt --target "$1" 2>/dev/null) |
+		awk '$1 == "core" { printf "%score %s %s", s, $2, $4; s = ", " } $1 == "shared" { printf ", shared %s", $3 }'
+}
+if [ "$update" = 1 ]; then
+	# g KEY COLUMN: a gate row's number (2 = RP2040, 3 = RP2350, 4 = line)
+	g() { awk -v k="$1" -v c="$2" '$1 == k { print $c }' "$tmp/gaterows"; }
+	avrblink=$(awk '$1 == "blink" { print $2 }' "$tmp/rows")
+	{
+		echo "# Flash sizes"
+		echo
+		echo "Written by \`UPDATE=1 bench/size.sh\` with \`bench/sizes.txt\`; not edited by hand. CI runs"
+		echo "\`bench/size.sh\`, which fails when a number here grows without this file being"
+		echo "rewritten in the same commit, or when a gate program passes its line. Bytes of"
+		echo "flash as \`mote size\` counts them: the whole image (vector table, IMAGE_DEF block,"
+		echo "startup, clock set-up, code, flash data; on the RP2040 the 256-byte second stage"
+		echo "too, in the gate's rows)."
+		echo
+		echo "## The Phase 2 gate"
+		echo
+		echo "The concept's table of sizes (\"size and speed targets the project commits to\"),"
+		echo "its RP2350 (Cortex-M33) column: the line each program stays under. The lines are"
+		echo "in \`bench/gates.txt\`, the one place of the numbers: \`test/rp2350/run.sh\` and"
+		echo "\`test/exec/full/run.sh\` enforce them in the suite, and this script measures each"
+		echo "program here. The RP2350 is the reference part; the RP2040 is shown beside it."
+		echo
+		echo "| | program | ATtiny85 | RP2040 | RP2350 | line | measured by | enforced by |"
+		echo "|---|---|---:|---:|---:|---:|---|---|"
+		echo "| \`blink\` | Blink: the LED on GPIO25 every 500 ms, flashed by copy (\`test/hw/rp2350/blink\`, \`test/hw/rp2040/blink\`) | $avrblink (\`bench/blink.mt\`; Phase 1's line, 120) | $(g blink 2) | **$(g blink 3)** | $(g blink 4) | \`mote size test/hw/rp2350/blink\` | \`test/rp2350/run.sh\` |"
+		echo "| \`echo\` | UART echo with ring buffer, on the full executor, the parts' default (\`test/hw/echo\`; docs/hw.md §13) | — (soft UART over USI, line 400: not built) | $(g echo 2) | **$(g echo 3)** | $(g echo 4) | \`mote size test/hw/echo --target rp2350\` | \`test/rp2350/run.sh\` |"
+		echo "| \`echo_micro\` | the same echo on the micro executor (two cooperative tasks and one interrupt: the micro executor's kind of program) | — | $(g echo_micro 2) | $(g echo_micro 3) | — | \`mote size test/hw/echo --target rp2350 --exec micro\` | — |"
+		echo "| \`three\` | 3 cooperative tasks + 2 ISRs, on the full executor (\`test/exec/full/three/three.mt\`) | — (line 400, micro executor) | $(g three 2) | **$(g three 3)** | $(g three 4) | \`mote size --target rp2350 three.mt\` in \`test/exec/full/three\` | \`test/exec/full/run.sh\` |"
+		echo "| \`gate\` | WS2812 on 2 cores, 16 LEDs: the Phase 2 gate (task 42, docs/hw.md §14), the concept's two-core example \`std/drivers/ws2812/examples/two_cores.mt\`: core 1 drives the strip through the ws2812 driver (PIO) from the \`Spsc\` core 0's animate task fills and logs each frame, core 0's console task echoes UART0; per core on the RP2350: $(percore rp2350); on the RP2040: $(percore rp2040) | — | $(g gate 2) | **$(g gate 3)** | $(g gate 4) | \`mote size std/drivers/ws2812/examples/two_cores.mt\` | \`test/rp2350/run.sh\`, \`test/drivers/ws2812/run.sh\` |"
+		echo "| \`rehearsal\` | the gate's first rehearsal \`test/rp2040/gate\` (one core, the micro executor, a data stack, a log) | — | $(g rehearsal 2) | $(g rehearsal 3) | $(g rehearsal 4) | \`mote size test/rp2040/gate --target rp2350\` | \`test/rp2350/run.sh\` |"
+		echo "| \`rehearsal_full\` | the rehearsal on the full executor | — | $(g rehearsal_full 2) | $(g rehearsal_full 3) | $(g rehearsal_full 4) | \`mote size test/rp2040/gate --target rp2350 --exec full\` | \`test/rp2350/run.sh\` |"
+		echo "| \`two_cores\` | the rehearsal on two cores (\`test/rp2350/two_cores\`, docs/cores.md §10): core 0 an animate and a console task on the full executor, core 1 driving 16 WS2812 pixels by PIO from the \`Spsc\` ring core 0 fills; line per core in \`mote size\` | — | $(g two_cores 2) | **$(g two_cores 3)** | $(g two_cores 4) | \`mote size test/rp2350/two_cores --target rp2350\` | \`test/rp2350/run.sh\` |"
+		echo
+		echo "## The five bench programs against C"
+		echo
+		echo "\`bench/*.mt\` (ATtiny85), \`bench/rp2040/*.mt\` and \`bench/rp2350/*.mt\` against the"
+		echo "same programs in C (\`bench/c/\`) built with avr-gcc and arm-none-eabi-gcc -Os, as"
+		echo "\`bench/size.sh\` says; the RP2040's column leaves the second stage out on both"
+		echo "sides. The ratio is Mote / C. The notes on what makes each difference are in"
+		echo "\`bench/sizes.txt\`."
+		echo
+		echo "| program | ATtiny85 | avr-gcc | ratio | RP2040 | arm-gcc | ratio | RP2350 | m33-gcc | ratio |"
+		echo "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+		awk '{ printf "| %s |", $1; for (i = 2; i <= NF; i++) printf " %s |", $i; printf "\n" }' "$tmp/rows"
+	} >"$md"
+	echo "size.sh: wrote $md"
+fi
+cat "$tmp/gaterows"
 cat "$tmp/rows"
 exit $fail

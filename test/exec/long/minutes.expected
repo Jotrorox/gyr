@@ -1,9 +1,9 @@
-flash 150 of 8192 bytes, ram 5 of 512 bytes, stack 2 bytes from 0x025f
+flash 142 of 8192 bytes, ram 5 of 512 bytes, stack 2 bytes from 0x025f
    size  addr    function
-    122  0x0018  exec.micro.run
+    114  0x0018  exec.micro.run
      12  0x0000  (vectors)
      12  0x000c  __init
-      4  0x0092  hal.timer.tick.overflow
+      4  0x008a  hal.timer.tick.overflow
    size  addr    static
       5  0x0060  @main.slots (ram .bss)
 --- exit 0

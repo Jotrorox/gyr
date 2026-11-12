@@ -1,0 +1,809 @@
+# Single-instruction tests of the PIO engine (docs/sim_pio.md §10), run by
+# test/unit/test_sim_pio.c. Each test is one instruction word on a state
+# machine in a known state; the expected state is worked out by hand from
+# the RP2040 datasheet's chapter 3 (§3.4 the instruction set, §3.5.1
+# side-set, §3.5.2 delay, §3.5.4 autopush and autopull, §3.5.6 output
+# priority, §3.7 the registers' fields and reset values), never taken from
+# the simulator. The word is encoded by hand: bits 15..13 the opcode, 12..8
+# delay and side-set, 7..0 the operands (§3.4.1); its pioasm text is what
+# the disassembler must print for it.
+#
+#   test NAME          starts a test: one PIO block out of reset (every
+#                      machine: CLKDIV 0x00010000, EXECCTRL 0x0001f000 (wrap
+#                      31 -> 0), SHIFTCTRL 0x000c0000 (both shifts right,
+#                      thresholds 32), PINCTRL 0x14000000 (SET_COUNT 5),
+#                      x = y = ISR = 0, ISR count 0, OSR count 32 (empty),
+#                      pc 0, FIFOs empty, flags 0, pads 0)
+#   code WORD TEXT     the instruction at the machine's pc, hex, and its text
+#   mem ADDR WORD TEXT another instruction in the memory
+#   set ASSIGN...      the state before (smN.NAME: machine N's)
+#   run N              N cycles of the clocked machines
+#   want ASSIGN...     the state after. Without a run before it, the
+#                      machine runs until its instruction and delay are
+#                      done, and cycles= is how many cycles that took.
+#                      Every field no want names (of every machine: x, y,
+#                      isr, osr, the counts, pc, the pending EXEC'd
+#                      instruction, both FIFOs; the flags, the pads,
+#                      FDEBUG) must be what it was before the run; a stall
+#                      (stalled=1), a delay left (delay=N) and a reserved
+#                      encoding (bad=1) must be named.
+#
+#   ASSIGN  x= y= isr= osr= isr_n= osr_n= pc= delay= exec=WORD|- tx=W,W,..|-
+#           rx=... (FIFO contents, oldest first) in= (the GPIO inputs the
+#           machines see) irq= (the eight flags) padout= padoe= fdebug=
+#           sm= (the machine the code runs on, default 0) mask= (the
+#           machines clocked, default the code's) en= (CTRL.SM_ENABLE,
+#           default mask) cycles= stalled= bad=, and the configuration
+#           fields by their datasheet names: side_en side_pindir jmp_pin
+#           out_en_sel inline_en sticky wrap_top wrap_bottom status_sel
+#           status_n fjoin_rx fjoin_tx pull_thresh push_thresh out_right
+#           in_right autopull autopush sideset (SIDESET_COUNT) set_count
+#           out_count in_base sideset_base set_base out_base
+
+# ---- JMP (§3.4.2): 000 delay cond[7:5] address[4:0]; the PC is the
+#      address when the condition holds, else the next one (wrapping at
+#      WRAP_TOP to WRAP_BOTTOM); X-- and Y-- decrement either way and test
+#      the value before
+
+test jmp_always
+code 0005 jmp 5
+want pc=5 cycles=1
+
+test jmp_always_delay
+code 0705 jmp 5 [7]
+want pc=5 cycles=8
+
+test jmp_not_x_taken
+code 0023 jmp !x, 3
+want pc=3 cycles=1
+
+test jmp_not_x_not_taken
+set x=1
+code 0023 jmp !x, 3
+want pc=1 cycles=1
+
+test jmp_x_dec_taken
+set x=5
+code 0047 jmp x--, 7
+want x=4 pc=7 cycles=1
+
+test jmp_x_dec_zero_not_taken
+code 0047 jmp x--, 7
+want x=0xffffffff pc=1 cycles=1
+
+test jmp_not_y_taken
+code 0069 jmp !y, 9
+want pc=9 cycles=1
+
+test jmp_y_dec_one_taken
+set y=1
+code 0082 jmp y--, 2
+want y=0 pc=2 cycles=1
+
+test jmp_y_dec_zero_not_taken
+code 0082 jmp y--, 2
+want y=0xffffffff pc=1 cycles=1
+
+test jmp_x_ne_y_taken
+set x=1 y=2
+code 00a4 jmp x!=y, 4
+want pc=4 cycles=1
+
+test jmp_x_ne_y_equal
+set x=7 y=7
+code 00a4 jmp x!=y, 4
+want pc=1 cycles=1
+
+test jmp_pin_high
+set jmp_pin=5 in=0x20
+code 00c6 jmp pin, 6
+want pc=6 cycles=1
+
+test jmp_pin_low
+set jmp_pin=5 in=0x10
+code 00c6 jmp pin, 6
+want pc=1 cycles=1
+
+# JMP_PIN is a GPIO number, not relative to IN_BASE
+test jmp_pin_absolute
+set jmp_pin=0 in_base=5 in=0x1
+code 00c6 jmp pin, 6
+want pc=6 cycles=1
+
+# !OSRE: the bits shifted out since the last PULL are below PULL_THRESH
+test jmp_not_osre_full
+set osr_n=0
+code 00e8 jmp !osre, 8
+want pc=8 cycles=1
+
+test jmp_not_osre_empty
+code 00e8 jmp !osre, 8
+want pc=1 cycles=1
+
+test jmp_not_osre_at_threshold
+set pull_thresh=8 osr_n=8
+code 00e8 jmp !osre, 8
+want pc=1 cycles=1
+
+test jmp_not_osre_below_threshold
+set pull_thresh=8 osr_n=7
+code 00e8 jmp !osre, 8
+want pc=8 cycles=1
+
+test jmp_not_taken_wraps
+set pc=4 wrap_top=4 wrap_bottom=2 x=1
+code 0020 jmp !x, 0
+want pc=2 cycles=1
+
+test jmp_taken_ignores_wrap
+set pc=31 wrap_top=31
+code 0010 jmp 16
+want pc=16 cycles=1
+
+test wrap_at_top
+set pc=4 wrap_top=4 wrap_bottom=2
+code a042 nop
+want pc=2 cycles=1
+
+test wrap_default_31_to_0
+set pc=31
+code a042 nop
+want pc=0 cycles=1
+
+# ---- WAIT (§3.4.3): 001 delay pol[7] source[6:5] index[4:0]; stalls
+#      until the source is pol; WAIT 1 IRQ clears the flag
+
+test wait_gpio_high_met
+set in=0x8
+code 2083 wait 1 gpio 3
+want pc=1 cycles=1
+
+test wait_gpio_high_stalls
+code 2083 wait 1 gpio 3
+run 3
+want stalled=1
+set in=0x8
+run 1
+want pc=1
+
+test wait_gpio_low_met
+set in=0xfffffff7
+code 2003 wait 0 gpio 3
+want pc=1 cycles=1
+
+# PIN counts from IN_BASE, modulo 32: 30 + 2 is GPIO0
+test wait_pin_relative_wraps
+set in_base=30 in=0x1
+code 20a2 wait 1 pin 2
+want pc=1 cycles=1
+
+test wait_pin_relative_stalls
+set in_base=30 in=0x4
+code 20a2 wait 1 pin 2
+run 2
+want stalled=1
+
+test wait_irq_met_clears
+set irq=0x04
+code 20c2 wait 1 irq 2
+want pc=1 irq=0 cycles=1
+
+test wait_irq_stalls
+code 20c2 wait 1 irq 2
+run 2
+want stalled=1
+
+# rel on machine 2: (7 & 4) | ((7 + 2) & 3) = flag 5
+test wait_irq_rel
+set sm=2 irq=0x20
+code 20d7 wait 1 irq 7 rel
+want pc=1 irq=0 cycles=1
+
+test wait_0_irq_keeps_flags
+set irq=0x01
+code 2041 wait 0 irq 1
+want pc=1 cycles=1
+
+test wait_reserved_source
+code 2060 .word 0x2060
+want stalled=1 bad=1 cycles=1
+
+# a delay starts when the stall ends: the met cycle, then 7
+test wait_delay_after_stall
+code 2783 wait 1 gpio 3 [7]
+run 2
+want stalled=1
+set in=0x8
+want pc=1 cycles=8
+
+# ---- IN (§3.4.4): 010 delay source[7:5] count[4:0] (0 is 32); shifts the
+#      source's count low bits into the ISR (right: in at the top), the
+#      count saturating at 32; autopush at PUSH_THRESH (§3.5.4)
+
+# rotr(0x000abcd0, 4) = 0x0000abcd; right: 0xcd in at the top
+test in_pins_right
+set in_base=4 in=0x000abcd0
+code 4008 in pins, 8
+want isr=0xcd000000 isr_n=8 cycles=1
+
+test in_pins_right_wraps
+set in_base=31 in=0x80000001
+code 4002 in pins, 2
+want isr=0xc0000000 isr_n=2 cycles=1
+
+test in_pins_left
+set in_right=0 isr=0x1 isr_n=4 in=0x5
+code 4003 in pins, 3
+want isr=0xd isr_n=7 cycles=1
+
+test in_x_32
+set x=0x12345678
+code 4020 in x, 32
+want isr=0x12345678 isr_n=32 cycles=1
+
+test in_y_right
+set y=0x3 isr=0x80000000 isr_n=1
+code 4042 in y, 2
+want isr=0xe0000000 isr_n=3 cycles=1
+
+test in_null_left
+set in_right=0 isr=0xff isr_n=8
+code 4064 in null, 4
+want isr=0xff0 isr_n=12 cycles=1
+
+test in_isr_left
+set in_right=0 isr=0x3 isr_n=2
+code 40c2 in isr, 2
+want isr=0xf isr_n=4 cycles=1
+
+test in_osr_keeps_osr
+set osr=0xf0f0f0f5
+code 40e4 in osr, 4
+want isr=0x50000000 isr_n=4 cycles=1
+
+test in_count_saturates
+set isr_n=30 x=0xff
+code 4028 in x, 8
+want isr=0xff000000 isr_n=32 cycles=1
+
+test in_reserved_source
+code 4080 .word 0x4080
+want stalled=1 bad=1 cycles=1
+
+test in_autopush_left
+set in_right=0 autopush=1 push_thresh=8 x=0xa5
+code 4028 in x, 8
+want rx=0xa5 cycles=1
+
+test in_autopush_right
+set autopush=1 push_thresh=8 x=0xa5
+code 4028 in x, 8
+want rx=0xa5000000 cycles=1
+
+test in_autopush_below_threshold
+set in_right=0 autopush=1 push_thresh=16 x=0xa5
+code 4028 in x, 8
+want isr=0xa5 isr_n=8 cycles=1
+
+test in_autopush_at_32
+set in_right=0 autopush=1 isr=0x123456 isr_n=24 x=0xff
+code 4028 in x, 8
+want rx=0x123456ff isr=0 isr_n=0 cycles=1
+
+# a full RX FIFO stalls the IN before it shifts, and sets RXSTALL
+test in_autopush_full_stalls
+set in_right=0 autopush=1 push_thresh=8 x=0xa5 rx=1,2,3,4
+code 4028 in x, 8
+run 2
+want stalled=1 fdebug=0x1
+set rx=2,3,4
+run 1
+want rx=2,3,4,0xa5 pc=1
+
+# ---- OUT (§3.4.5): 011 delay destination[7:5] count[4:0]; shifts count
+#      bits out of the OSR (right: the low ones), the count saturating;
+#      autopull (§3.5.4): an empty OSR refills and stalls, or stalls on an
+#      empty FIFO; the OUT that empties it refills it at once
+
+test out_x_right
+set osr=0x12345678 osr_n=0
+code 6024 out x, 4
+want x=0x8 osr=0x01234567 osr_n=4 cycles=1
+
+test out_x_left
+set out_right=0 osr=0x12345678 osr_n=0
+code 6024 out x, 4
+want x=0x1 osr=0x23456780 osr_n=4 cycles=1
+
+test out_y_32
+set osr=0xdeadbeef osr_n=0
+code 6040 out y, 32
+want y=0xdeadbeef osr=0 osr_n=32 cycles=1
+
+test out_null
+set osr=0xff osr_n=0
+code 6068 out null, 8
+want osr=0 osr_n=8 cycles=1
+
+test out_count_saturates
+set osr=0xff osr_n=30
+code 6024 out x, 4
+want x=0xf osr=0xf osr_n=32 cycles=1
+
+test out_pins
+set out_base=2 out_count=4 osr=0x5 osr_n=0
+code 6004 out pins, 4
+want padout=0x14 osr=0 osr_n=4 cycles=1
+
+# OUT_COUNT pins are written; those above the bit count get 0
+test out_pins_fewer_bits
+set out_count=4 osr=0x3 osr_n=0 padout=0xf
+code 6002 out pins, 2
+want padout=0x3 osr=0 osr_n=2 cycles=1
+
+test out_pins_wrap
+set out_base=30 out_count=4 osr=0xf osr_n=0
+code 6004 out pins, 4
+want padout=0xc0000003 osr=0 osr_n=4 cycles=1
+
+test out_pindirs
+set out_base=1 out_count=2 osr=0x2 osr_n=0
+code 6082 out pindirs, 2
+want padoe=0x4 osr=0 osr_n=2 cycles=1
+
+test out_pc
+set osr=0x13 osr_n=0
+code 60a5 out pc, 5
+want pc=0x13 osr=0 osr_n=5 cycles=1
+
+test out_isr_sets_count
+set osr=0xab osr_n=0
+code 60c8 out isr, 8
+want isr=0xab isr_n=8 osr=0 osr_n=8 cycles=1
+
+# the EXEC'd word runs on the next cycle, the OUT's own delay ignored;
+# it does not move the PC
+test out_exec
+set osr=0xe001 osr_n=0
+code 63f0 out exec, 16 [3]
+want osr=0 osr_n=16 exec=0xe001 pc=1 cycles=1
+run 1
+want padout=0x1 exec=-
+
+test out_exec_executee_delay
+set osr=0xe301 osr_n=0
+code 60f0 out exec, 16
+want osr=0 osr_n=16 exec=0xe301 pc=1 cycles=1
+want padout=0x1 exec=- cycles=4
+
+test out_autopull_refills
+set autopull=1 pull_thresh=8 tx=0x11 osr=0xab osr_n=0
+code 6028 out x, 8
+want x=0xab osr=0x11 osr_n=0 tx=- cycles=1
+
+test out_autopull_empty_stalls
+set autopull=1 pull_thresh=8 osr_n=8
+code 6028 out x, 8
+run 2
+want stalled=1 fdebug=0x01000000
+set tx=0x22
+run 1
+want osr=0x22 osr_n=0 tx=- stalled=1
+run 1
+want x=0x22 osr=0 osr_n=8 pc=1
+
+test out_autopull_32
+set autopull=1 osr=0xaaaa5555 osr_n=0 tx=0x1
+code 6060 out null, 32
+want osr=0x1 osr_n=0 tx=- cycles=1
+
+# the WS2812 program's first word stalls on an empty FIFO with its
+# side-set done: the line low
+test out_autopull_side_set_while_stalled
+set sideset=1 autopull=1 pull_thresh=24 osr_n=24 padout=0x1
+code 6221 out x, 1 side 0 [2]
+run 3
+want padout=0 stalled=1 fdebug=0x01000000
+
+# INLINE_OUT_EN: data bit OUT_EN_SEL enables the write
+test out_inline_enable_off
+set inline_en=1 out_en_sel=3 out_count=3 osr=0x7 osr_n=0
+code 6004 out pins, 4
+want osr=0 osr_n=4 cycles=1
+
+test out_inline_enable_on
+set inline_en=1 out_en_sel=3 out_count=3 osr=0xf osr_n=0
+code 6004 out pins, 4
+want padout=0x7 osr=0 osr_n=4 cycles=1
+
+test out_count_above_32
+set out_count=40 osr_n=0
+code 6004 out pins, 4
+want osr_n=4 stalled=1 bad=1 cycles=1
+
+# ---- PUSH and PULL (§3.4.6, §3.4.7): 100 delay 0/1[7] IfF/IfE[6] Blk[5]
+#      00000
+
+test push
+set isr=0x55 isr_n=8
+code 8020 push block
+want rx=0x55 isr=0 isr_n=0 cycles=1
+
+test push_iffull_below
+set push_thresh=16 isr=0x55 isr_n=8
+code 8060 push iffull block
+want pc=1 cycles=1
+
+test push_iffull_at
+set push_thresh=8 isr=0x55 isr_n=8
+code 8060 push iffull block
+want rx=0x55 isr=0 isr_n=0 cycles=1
+
+test push_block_full_stalls
+set isr=0x55 isr_n=8 rx=1,2,3,4
+code 8020 push block
+run 2
+want stalled=1 fdebug=0x1
+
+# a non-blocking PUSH to a full FIFO drops the word and sets RXSTALL
+test push_noblock_full_drops
+set isr=0x55 isr_n=8 rx=1,2,3,4
+code 8000 push noblock
+want isr=0 isr_n=0 fdebug=0x1 cycles=1
+
+test push_joined_rx_8
+set fjoin_rx=1 isr=0x55 rx=1,2,3,4
+code 8020 push block
+want rx=1,2,3,4,0x55 isr=0 cycles=1
+
+# FJOIN_TX: the RX FIFO is gone, always full
+test push_joined_tx_drops
+set fjoin_tx=1 isr=0x5
+code 8000 push noblock
+want isr=0 fdebug=0x1 cycles=1
+
+test push_reserved_bits
+code 8001 .word 0x8001
+want stalled=1 bad=1 cycles=1
+
+test pull
+set tx=0x99
+code 80a0 pull block
+want osr=0x99 osr_n=0 tx=- cycles=1
+
+test pull_block_empty_stalls
+code 80a0 pull block
+run 2
+want stalled=1 fdebug=0x01000000
+
+test pull_noblock_empty_copies_x
+set x=0x77
+code 8080 pull noblock
+want osr=0x77 osr_n=0 cycles=1
+
+test pull_ifempty_not_empty
+set pull_thresh=8 osr_n=4 tx=0x99
+code 80e0 pull ifempty block
+want pc=1 cycles=1
+
+test pull_ifempty_empty
+set pull_thresh=8 osr_n=8 tx=0x99
+code 80e0 pull ifempty block
+want osr=0x99 osr_n=0 tx=- cycles=1
+
+# with autopull, PULL of a full OSR (nothing shifted out) does nothing
+test pull_autopull_full_noop
+set autopull=1 osr=0x12 osr_n=0 tx=0x99
+code 80a0 pull block
+want pc=1 cycles=1
+
+test pull_autopull_partial
+set autopull=1 osr=0x12 osr_n=4 tx=0x99
+code 80a0 pull block
+want osr=0x99 osr_n=0 tx=- cycles=1
+
+test pull_joined_tx_8
+set fjoin_tx=1 tx=1,2,3,4,5
+code 80a0 pull block
+want osr=1 osr_n=0 tx=2,3,4,5 cycles=1
+
+# ---- MOV (§3.4.8): 101 delay destination[7:5] op[4:3] source[2:0]
+
+test mov_x_y
+set y=0x1234
+code a022 mov x, y
+want x=0x1234 cycles=1
+
+test mov_y_invert_x
+set x=0x0f0f0f0f
+code a049 mov y, ~x
+want y=0xf0f0f0f0 cycles=1
+
+test mov_x_reverse_y
+set y=0x1
+code a032 mov x, ::y
+want x=0x80000000 cycles=1
+
+test mov_x_reverse_y_pattern
+set y=0x12345678
+code a032 mov x, ::y
+want x=0x1e6a2c48 cycles=1
+
+test mov_x_pins
+set in_base=8 in=0x1200
+code a020 mov x, pins
+want x=0x12 cycles=1
+
+test mov_x_null
+set x=9
+code a023 mov x, null
+want x=0 cycles=1
+
+test mov_isr_x_resets_count
+set x=7 isr_n=12
+code a0c1 mov isr, x
+want isr=7 isr_n=0 cycles=1
+
+test mov_osr_null_full
+set osr=5
+code a0e3 mov osr, null
+want osr=0 osr_n=0 cycles=1
+
+test mov_osr_isr
+set isr=0xcafe
+code a0e6 mov osr, isr
+want osr=0xcafe osr_n=0 cycles=1
+
+test mov_isr_osr
+set osr=0xbeef
+code a0c7 mov isr, osr
+want isr=0xbeef cycles=1
+
+test mov_pins_x
+set out_base=4 out_count=4 x=0xa
+code a001 mov pins, x
+want padout=0xa0 cycles=1
+
+test mov_pins_wrap
+set out_base=31 out_count=2 x=0x3
+code a001 mov pins, x
+want padout=0x80000001 cycles=1
+
+test mov_pc_y
+set y=0x1d
+code a0a2 mov pc, y
+want pc=0x1d cycles=1
+
+test mov_exec_x
+set x=0xe021
+code a381 mov exec, x [3]
+want exec=0xe021 pc=1 cycles=1
+want x=1 exec=- cycles=1
+
+# STATUS: all ones when the FIFO STATUS_SEL picks holds fewer than STATUS_N
+test mov_status_tx_below
+set status_n=2 tx=0x1
+code a025 mov x, status
+want x=0xffffffff cycles=1
+
+test mov_status_tx_at
+set status_n=2 tx=1,2
+code a025 mov x, status
+want x=0 cycles=1
+
+test mov_status_rx
+set status_sel=1 status_n=1
+code a025 mov x, status
+want x=0xffffffff cycles=1
+
+test mov_status_rx_at
+set status_sel=1 status_n=1 rx=5
+code a025 mov x, status
+want x=0 cycles=1
+
+test mov_reserved_op
+code a038 .word 0xa038
+want stalled=1 bad=1 cycles=1
+
+test mov_reserved_destination
+code a061 .word 0xa061
+want stalled=1 bad=1 cycles=1
+
+test mov_reserved_source
+code a024 .word 0xa024
+want stalled=1 bad=1 cycles=1
+
+# ---- IRQ (§3.4.9): 110 delay 0[7] Clr[6] Wait[5] index[4:0] (bit 4: rel)
+
+test irq_set
+code c003 irq nowait 3
+want irq=0x08 cycles=1
+
+test irq_clear
+set irq=0xff
+code c045 irq clear 5
+want irq=0xdf cycles=1
+
+# rel on machine 3: (1 & 4) | ((1 + 3) & 3) = flag 0
+test irq_set_rel
+set sm=3
+code c011 irq nowait 1 rel
+want irq=0x01 cycles=1
+
+# rel on machine 1: (6 & 4) | ((6 + 1) & 3) = flag 7
+test irq_set_rel_high
+set sm=1
+code c016 irq nowait 6 rel
+want irq=0x80 cycles=1
+
+# IRQ wait raises the flag, then stalls until it drops
+test irq_wait
+code c022 irq wait 2
+run 3
+want irq=0x04 stalled=1
+set irq=0
+run 1
+want pc=1
+
+test irq_wait_rel
+set sm=1
+code c031 irq wait 1 rel
+run 2
+want irq=0x04 stalled=1
+
+# with Clr, Wait does nothing
+test irq_clear_with_wait
+set irq=0x02
+code c061 irq clear 1
+want irq=0 cycles=1
+
+test irq_reserved_bit7
+code c080 .word 0xc080
+want stalled=1 bad=1 cycles=1
+
+test irq_reserved_index_bit3
+code c008 .word 0xc008
+want stalled=1 bad=1 cycles=1
+
+# machine 0 clears flag 0 while machine 1 raises it: the raise wins
+test irq_raise_wins
+set mask=0x3 sm1.pc=5
+code c040 irq clear 0
+mem 5 c000 irq nowait 0
+run 1
+want irq=0x01 pc=1 sm1.pc=6
+
+# ---- SET (§3.4.10): 111 delay destination[7:5] data[4:0]
+
+test set_pins
+set set_base=3 set_count=2
+code e003 set pins, 3
+want padout=0x18 cycles=1
+
+test set_pins_count_1
+set set_count=1
+code e01f set pins, 31
+want padout=0x1 cycles=1
+
+test set_pins_wrap
+set set_base=31 set_count=2
+code e003 set pins, 3
+want padout=0x80000001 cycles=1
+
+test set_pindirs
+code e09f set pindirs, 31
+want padoe=0x1f cycles=1
+
+test set_x
+set x=0xffffffff
+code e035 set x, 21
+want x=21 cycles=1
+
+test set_y
+code e05f set y, 31
+want y=31 cycles=1
+
+test set_reserved
+code e060 .word 0xe060
+want stalled=1 bad=1 cycles=1
+
+test set_count_above_5
+set set_count=6
+code e001 set pins, 1
+want stalled=1 bad=1 cycles=1
+
+# ---- side-set (§3.5.1) and delay (§3.5.2): SIDESET_COUNT bits at the
+#      top of 12..8 (the enable bit first with SIDE_EN), the delay below
+
+# two side-set bits, three delay bits: field 11 001
+test side_set_two_pins
+set sideset=2 sideset_base=8
+code b942 nop side 3 [1]
+want padout=0x300 cycles=2
+
+# SIDE_EN: field 1 1 000, the enable bit and one pin
+test side_set_optional_on
+set sideset=2 side_en=1 sideset_base=8
+code b842 nop side 1
+want padout=0x100 cycles=1
+
+test side_set_optional_off
+set sideset=2 side_en=1 sideset_base=8 padout=0x100
+code a742 nop [7]
+want cycles=8
+
+test side_set_pindirs
+set sideset=1 side_pindir=1 sideset_base=2
+code b042 nop side 1
+want padoe=0x4 cycles=1
+
+test side_set_wrap
+set sideset=2 sideset_base=31
+code b842 nop side 3
+want padout=0x80000001 cycles=1
+
+# side-set wins over SET on the same pin
+test side_set_beats_set
+set sideset=1 set_count=1
+code f000 set pins, 0 side 1
+want padout=0x1 cycles=1
+
+test side_set_count_above_5
+code a042 nop
+set sideset=6
+want stalled=1 bad=1 cycles=1
+
+test delay_31
+code bf42 nop [31]
+want pc=1 cycles=32
+
+# ---- several machines (§3.5.6): the higher machine wins a pin written in
+#      the same cycle; OUT_STICKY asserts the last OUT/SET every cycle
+
+test priority_higher_machine_wins
+set mask=0x3 sm1.pc=4
+code e000 set pins, 0
+mem 4 e001 set pins, 1
+run 1
+want padout=0x1 pc=1 sm1.pc=5
+
+test priority_lower_loses
+set mask=0x3 sm1.pc=4 padout=0x1
+code e001 set pins, 1
+mem 4 e000 set pins, 0
+run 1
+want padout=0 pc=1 sm1.pc=5
+
+# machine 1 sticks pin 0 high; machine 0's SETs a cycle later lose to it
+test sticky_reasserts
+set mask=0x3 sm=1 sm0.pc=4 sm1.sticky=1 sm1.out_count=1 sm1.osr=1 sm1.osr_n=0
+code 6001 out pins, 1
+mem 1 a042 nop
+mem 4 e000 set pins, 0
+mem 5 e000 set pins, 0
+run 2
+want padout=0x1 sm0.pc=6 pc=2 osr=0 osr_n=1
+
+test not_sticky
+set mask=0x3 sm=1 sm0.pc=4 sm1.out_count=1 sm1.osr=1 sm1.osr_n=0
+code 6001 out pins, 1
+mem 1 a042 nop
+mem 4 e000 set pins, 0
+mem 5 e000 set pins, 0
+run 2
+want padout=0 sm0.pc=6 pc=2 osr=0 osr_n=1
+
+# ---- EXEC'd and forced instructions (§3.5.5): run instead of imem[pc],
+#      without moving the PC unless they jump
+
+test exec_jmp
+set exec=0x0007
+want pc=7 exec=- cycles=1
+
+test exec_stalls_then_runs
+set exec=0x80a0
+run 2
+want stalled=1 exec=0x80a0 fdebug=0x01000000
+set tx=7
+run 1
+want osr=7 osr_n=0 tx=- exec=-

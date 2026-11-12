@@ -1,0 +1,10 @@
+# mote: sim src/main.mt --bootloader none
+# The image of blink.run.sim (the one mote flash writes behind micronucleus:
+# vectors 0..2 rjmps, docs/hw.md §2) started from reset instead of from
+# the bootloader's exit state: the toggles are blink.run.sim's, each
+# 97 531 504 cycles earlier, so the program behaves the same from either
+# state. From the listing: rjmp to the startup (2), eor (1), sbi DDRB (2),
+# sbi PINB (2): PB1 toggles at 7 + k x 8 250 004 (blink.run.sim's
+# comment).
+until 2100ms
+expect PB1 toggles at 7cycles 8250011cycles 16500015cycles 24750019cycles 33000023cycles

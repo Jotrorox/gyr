@@ -1,0 +1,106 @@
+# mote: sim idle.mt --target rp2350
+# What the decoder counts as faults (docs/sim.md §9.10): in frame 0 the
+# third high is 1200 ns (outside both windows, decoded as a 1; the low
+# after it, 50 ns, is outside too) and the
+# frame has 23 bits; frame 1 is cut short by the end of the run, 10 us
+# after its last bit. The expectations that fail say what was decoded.
+until 138us
+ws2812 GPIO16
+at 10000ns: GPIO16 high
+at 10875ns: GPIO16 low
+at 11250ns: GPIO16 high
+at 12125ns: GPIO16 low
+at 12500ns: GPIO16 high
+at 13700ns: GPIO16 low
+at 13750ns: GPIO16 high
+at 14625ns: GPIO16 low
+at 15000ns: GPIO16 high
+at 15875ns: GPIO16 low
+at 16250ns: GPIO16 high
+at 17125ns: GPIO16 low
+at 17500ns: GPIO16 high
+at 18375ns: GPIO16 low
+at 18750ns: GPIO16 high
+at 19625ns: GPIO16 low
+at 20000ns: GPIO16 high
+at 20875ns: GPIO16 low
+at 21250ns: GPIO16 high
+at 22125ns: GPIO16 low
+at 22500ns: GPIO16 high
+at 23375ns: GPIO16 low
+at 23750ns: GPIO16 high
+at 24625ns: GPIO16 low
+at 25000ns: GPIO16 high
+at 25875ns: GPIO16 low
+at 26250ns: GPIO16 high
+at 27125ns: GPIO16 low
+at 27500ns: GPIO16 high
+at 28375ns: GPIO16 low
+at 28750ns: GPIO16 high
+at 29625ns: GPIO16 low
+at 30000ns: GPIO16 high
+at 30875ns: GPIO16 low
+at 31250ns: GPIO16 high
+at 32125ns: GPIO16 low
+at 32500ns: GPIO16 high
+at 33375ns: GPIO16 low
+at 33750ns: GPIO16 high
+at 34625ns: GPIO16 low
+at 35000ns: GPIO16 high
+at 35875ns: GPIO16 low
+at 36250ns: GPIO16 high
+at 37125ns: GPIO16 low
+at 37500ns: GPIO16 high
+at 38375ns: GPIO16 low
+at 98750ns: GPIO16 high
+at 99625ns: GPIO16 low
+at 100000ns: GPIO16 high
+at 100375ns: GPIO16 low
+at 101250ns: GPIO16 high
+at 102125ns: GPIO16 low
+at 102500ns: GPIO16 high
+at 102875ns: GPIO16 low
+at 103750ns: GPIO16 high
+at 104125ns: GPIO16 low
+at 105000ns: GPIO16 high
+at 105375ns: GPIO16 low
+at 106250ns: GPIO16 high
+at 106625ns: GPIO16 low
+at 107500ns: GPIO16 high
+at 107875ns: GPIO16 low
+at 108750ns: GPIO16 high
+at 109625ns: GPIO16 low
+at 110000ns: GPIO16 high
+at 110375ns: GPIO16 low
+at 111250ns: GPIO16 high
+at 112125ns: GPIO16 low
+at 112500ns: GPIO16 high
+at 112875ns: GPIO16 low
+at 113750ns: GPIO16 high
+at 114125ns: GPIO16 low
+at 115000ns: GPIO16 high
+at 115375ns: GPIO16 low
+at 116250ns: GPIO16 high
+at 116625ns: GPIO16 low
+at 117500ns: GPIO16 high
+at 117875ns: GPIO16 low
+at 118750ns: GPIO16 high
+at 119625ns: GPIO16 low
+at 120000ns: GPIO16 high
+at 120375ns: GPIO16 low
+at 121250ns: GPIO16 high
+at 122125ns: GPIO16 low
+at 122500ns: GPIO16 high
+at 122875ns: GPIO16 low
+at 123750ns: GPIO16 high
+at 124125ns: GPIO16 low
+at 125000ns: GPIO16 high
+at 125375ns: GPIO16 low
+at 126250ns: GPIO16 high
+at 126625ns: GPIO16 low
+at 127500ns: GPIO16 high
+at 127875ns: GPIO16 low
+expect ws2812 GPIO16 timing # // error@+0: expectation failed: ws2812 GPIO16: 2 outside the datasheet's windows, the first at 12.500 us a high of 1200 ns (T0H 250 to 550 ns, T1H 650 to 950)
+expect ws2812 GPIO16 frames 2 # // error@+0: expectation failed: ws2812 GPIO16 decoded 1 frames
+expect ws2812 GPIO16 frame 0 "ffffff" # // error@+0: expectation failed: ws2812 GPIO16 frame 0 has 0 pixels
+expect ws2812 GPIO16 frame 3 "000000" # // error@+0: expectation failed: ws2812 GPIO16 decoded 1 frames, so no frame 3

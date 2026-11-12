@@ -1,0 +1,7 @@
+task main: 1 instance, executor low
+task control: 1 instance, spawned at three.mt:56:11, executor high
+  @KICK.waiter, waited for at three.mt:26:23
+task logger: 1 instance, spawned at three.mt:57:11, executor mid
+task crunch: 1 instance, spawned at three.mt:58:11, executor low
+4 tasks, 1 wait on events
+--- exit 0

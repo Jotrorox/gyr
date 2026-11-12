@@ -1,0 +1,15 @@
+stack of main: 0 bytes
+      0  __reset         no frame
+stack of __bad_interrupt (unused vectors): 108 bytes
+    108  __bad_interrupt 108 exception frame (4 of them realignment)
+stack of executor high (PENDSV, vector 13): 132 bytes
+    132  exec.full.run_high 108 exception frame (4 of them realignment), 24 pushed
+stack of isr IO_IRQ_BANK0 (vector 36): 108 bytes
+    108  edge            108 exception frame (4 of them realignment)
+priorities (NVIC), the most urgent first: an entry is preempted only by those above it
+  0x00    __bad_interrupt                     108 bytes,  108 with those above
+  0x40    executor high (PENDSV)              132 bytes,  240 with those above
+  thread  main                                  0 bytes,  240 with those above
+worst case 240 bytes: main 0 + executor high (PENDSV) 132 + __bad_interrupt 108 (2 priorities nested)
+stack from 0x20082000 down to 0x20081f10; statics end at 0x20000030, 532192 bytes spare
+--- exit 0

@@ -1,0 +1,5 @@
+stop      until (asleep, idle)
+time      6000 cycles (375.000 us), 241 executed, 5759 asleep (359.937 us)
+stack     5 bytes (lowest SP 0x08fa)
+expect    2 met
+--- exit 0

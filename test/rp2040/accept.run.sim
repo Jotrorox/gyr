@@ -1,0 +1,27 @@
+# mote: sim accept.mt
+# test/exec/accept.run.sim's presses on the RP2040: the press at 100 ms
+# (bouncing at 104 and 112 ms) and the one at 500 ms each toggle the relay
+# on GPIO15 once, after the button task's debounce, timer.after(20.ms()):
+# 21 ticks of 1 ms from the round of the first edge, so at 120.2 ms and
+# 520.2 ms (the AVR's 2 ticks of 16.384 ms: 131.1 ms and 524.4 ms); the
+# releases toggle nothing. GPIO25 blinks every 501 ms (the AVR's 507.9 ms).
+# The timelines agree up to one tick of each part; the windows are 0.2 ms
+# wide around the tick.
+until 1100ms
+at 100ms: GPIO2 low
+at 104ms: GPIO2 z
+at 112ms: GPIO2 low
+at 300ms: GPIO2 z
+at 500ms: GPIO2 low
+at 600ms: GPIO2 z
+expect GPIO15 toggles 2
+expect GPIO15 low at 120100us
+expect GPIO15 high at 120300us
+expect GPIO15 high at 520100us
+expect GPIO15 low at 520300us
+expect GPIO25 toggles 3
+expect GPIO25 high at 502100us
+expect GPIO25 low at 502300us
+expect GPIO25 low at 1003100us
+expect GPIO25 high at 1003300us
+expect stop sleep

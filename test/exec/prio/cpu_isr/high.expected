@@ -1,0 +1,6 @@
+task main: 1 instance, executor low
+task talk: 1 instance, spawned at high.mt:44:11, executor high
+  @hal.engines.cpu.ISR.pushw[0], waited for at high.mt:32:15
+task crunch: 1 instance, spawned at high.mt:45:11, executor low
+3 tasks, 1 wait on events
+--- exit 0

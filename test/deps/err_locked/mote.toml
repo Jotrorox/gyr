@@ -1,0 +1,3 @@
+[deps]
+meter = { path = "../meter" }
+gauge = { path = "../gauge" }

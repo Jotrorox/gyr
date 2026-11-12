@@ -1,0 +1,6 @@
+--- stderr
+badcm4.mt:19:11: error: CORTEX is the device's Cortex-M core, a Cortex
+  19 | pub const CORTEX: u8 = 1
+     |           ^~~~~~
+1 error generated.
+--- exit 1

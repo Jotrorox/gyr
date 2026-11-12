@@ -110,7 +110,7 @@ pub const SLEEP: [Sleep; 3] = [
     Sleep {
         mode: "Idle",
         wake_on: [INT0, PCINT0, TIMER1_COMPA, TIMER1_OVF, TIMER0_OVF, EE_RDY, ANA_COMP, ADC,
-                  TIMER1_COMPB, TIMER0_COMPA, TIMER0_COMPB, WDT, USI_START, USI_OVF],
+            TIMER1_COMPB, TIMER0_COMPA, TIMER0_COMPB, WDT, USI_START, USI_OVF],
     },
     Sleep { mode: "AdcNoise", wake_on: [INT0, PCINT0, EE_RDY, ADC, WDT, USI_START] },
     Sleep { mode: "PowerDown", wake_on: [INT0, PCINT0, WDT, USI_START] },

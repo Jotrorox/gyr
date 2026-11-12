@@ -1,0 +1,14 @@
+# test/exec/full/server (docs/exec.md §14.9, docs/stacks.md §11.1): a
+# server-shaped program whose client tasks come from a dynamic pool on a
+# pinned data stack, on the RP2040 and the full executor.
+[project]
+name = "server"
+
+[target]
+device = "rp2040"
+
+[std]
+exec = "full"
+
+[memory]
+stacks = { clients = "1200 B" }

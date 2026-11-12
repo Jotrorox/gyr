@@ -1,0 +1,51 @@
+00000000 <(vectors)>:
+
+00000000 <__init>:
+   0:	11 24       	eor	r1, r1
+   2:	14 be       	out	0x34, r1	; 52
+   4:	88 e1       	ldi	r24, 0x18	; 24
+   6:	80 93 60 00 	sts	0x0060, r24	;  0x800060
+   a:	10 92 60 00 	sts	0x0060, r1	;  0x800060
+   e:	cd ef       	ldi	r28, 0xFD	; 253
+  10:	d8 e0       	ldi	r29, 0x08	; 8
+  12:	de bf       	out	0x3e, r29	; 62
+  14:	cd bf       	out	0x3d, r28	; 61
+
+00000016 <main>:
+; frame 0: 0 pushed, 0 locals (0 spilled), 0 return address
+; loop 0x001a..0x001e (bb1): trips unknown
+; loop 0x001a..0x002e (bb1): trips unknown
+; bb0
+  16:	28 9a       	sbi	0x05, 0	; 5
+  18:	8a ef       	ldi	r24, 0xFA	; 250
+; bb1
+  1a:	18 9b       	sbis	0x03, 0	; 3
+  1c:	fe cf       	rjmp	.-4      	;  0x1a
+; bb2
+  1e:	08 2e       	mov	r0, r24
+  20:	b1 e0       	ldi	r27, 0x01	; 1
+  22:	0b 0e       	add	r0, r27
+  24:	10 f4       	brcc	.+4      	;  0x2a
+  26:	0e 94 28 00 	call	0x50	;  0x50
+  2a:	83 95       	inc	r24
+  2c:	f6 cf       	rjmp	.-20     	;  0x1a
+
+0000002e <__trap>:
+  2e:	f8 94       	cli
+  30:	ff 91       	pop	r31
+  32:	ef 91       	pop	r30
+  34:	32 97       	sbiw	r30, 0x02	; 2
+  36:	ff 70       	andi	r31, 0x0F	; 15
+  38:	f8 2b       	or	r31, r24
+  3a:	e0 93 fe 08 	sts	0x08FE, r30	;  0x8008fe
+  3e:	f0 93 ff 08 	sts	0x08FF, r31	;  0x8008ff
+  42:	88 e1       	ldi	r24, 0x18	; 24
+  44:	80 93 60 00 	sts	0x0060, r24	;  0x800060
+  48:	88 e0       	ldi	r24, 0x08	; 8
+  4a:	80 93 60 00 	sts	0x0060, r24	;  0x800060
+  4e:	ff cf       	rjmp	.-2      	;  0x4e
+
+00000050 <__trap_overflow>:
+  50:	80 e1       	ldi	r24, 0x10	; 16
+  52:	0c 94 17 00 	jmp	0x2e	;  0x2e
+--- exit 0

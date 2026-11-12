@@ -1,0 +1,9 @@
+# mote: sim or_and.mt
+# 440 SysTick interrupts (2 tail-chained) during main's 500 rounds: flags
+# (0x20000000) ends 0x3c, word (0x20000004) 0x80000000 (main's and keeps
+# the handler's bit 31, its or of bit 0 is and-ed away), isrs
+# (0x20000008) 440 (0x1b8), and ok (0x2000000c) 1: every or and and
+# landed, and the nested masks gave 0, 1 and 1.
+expect stop break
+expect exceptions 440
+expect mem 0x20000000 0x3c 0 0 0 0 0 0 0x80 0xb8 0x01 0 0 1 0 0 0

@@ -1,0 +1,15 @@
+--- stderr
+err_read_wo.mt:6:13: error: cannot read 'SIO_GPIO_OUT_SET': the register is write-only
+   6 |     let a = SIO_GPIO_OUT_SET
+     |             ^~~~~~~~~~~~~~~~
+err_read_wo.mt:8:13: error: cannot read 'TIMER_TIMEHW': the register is write-only
+   8 |     let b = TIMER_TIMEHW
+     |             ^~~~~~~~~~~~
+err_read_wo.mt:10:13: error: cannot read 'SIO_FIFO_WR': the register is write-only
+  10 |     let c = SIO_FIFO_WR
+     |             ^~~~~~~~~~~
+err_read_wo.mt:12:5: error: cannot read 'SIO_GPIO_OE_CLR': the register is write-only
+  12 |     SIO_GPIO_OE_CLR |= 1
+     |     ^~~~~~~~~~~~~~~
+4 errors generated.
+--- exit 1

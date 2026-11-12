@@ -1,0 +1,5 @@
+# mote: sim frames.mt
+# Every check runs (`checks`, at 0x0062: 26) and none fails (`fails`,
+# after it).
+expect stop break
+expect mem 0x0062 26 0

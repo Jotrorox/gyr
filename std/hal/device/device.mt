@@ -6,8 +6,12 @@
 // rules are in docs/manifest.md.
 
 // The core's instruction set, as the AVR families name it: Avr25 has no
-// MUL and no JMP/CALL (8 KB of flash or less), Avr5 has both.
-pub enum Arch { Avr25, Avr5 }
+// MUL and no JMP/CALL (8 KB of flash or less), Avr5 has both. ArmV6m is
+// the Cortex-M0+'s ARMv6-M (Thumb-1 with BL, the barriers, MRS and MSR);
+// ArmV8mMain the Cortex-M33's ARMv8-M Mainline (Thumb-2, hardware divide,
+// the exclusives; its FPU is CAPS.fpu32). Such a part also declares
+// CORTEX (docs/manifest.md §16, §20).
+pub enum Arch { Avr25, Avr5, ArmV6m, ArmV8mMain }
 
 // A memory: where it starts in its own address space, its size in bytes,
 // and the size of a programming page (0 when it has none).
@@ -19,11 +23,13 @@ pub struct Memory {
 
 // The I/O space, in data addresses: I/O address 0 is at base; sbi, cbi,
 // sbis and sbic reach [base, bit_end); in and out reach [base, end).
-// Registers between end and the start of SRAM take lds and sts.
+// Registers between end and the start of SRAM take lds and sts. On a part
+// whose SRAM is below its I/O space (a Cortex-M), registers lie in [base,
+// end), and bit_end = base: no instruction reaches a bit.
 pub struct Io {
-    pub base: u16,
-    pub bit_end: u16,
-    pub end: u16,
+    pub base: u32,
+    pub bit_end: u32,
+    pub end: u32,
 }
 
 pub struct Device {
@@ -45,6 +51,11 @@ pub struct Pin {
     pub port: u8,
     pub bit: u8,
 }
+
+// A DMA channel (docs/dma.md §3): a part with DMA names one constant per
+// channel, DMA0 and up; hal.dma's channel() claims one as a function
+// claims a pin, once per program. n is its number.
+pub struct DmaChannel<n: u8> {}
 
 // What a pin interrupt can detect.
 pub struct Sense {
@@ -98,4 +109,277 @@ pub struct Enable {
 pub struct Sleep {
     pub mode: Str,
     pub wake_on: [Wake],
+}
+
+// The registers the runtime and the simulator find by what they do, by
+// name (docs/manifest.md §14). A name "" says the part has none. The
+// fields each must have are named in the comments.
+pub struct System {
+    pub reset_flags: Str,   // why the part reset: porf, wdrf (extrf, borf)
+    pub watchdog: Str,      // wdp, wde, wdce, wdie, wdif (wdp3)
+    pub sleep: Str,         // se, sm
+    pub pull_ups: Str,      // pud: the pull-ups of every port off
+    pub int_sense: Str,     // isc0: what INT0 senses (0 low, 1 change, 2 falling, 3 rising)
+}
+
+// An 8-bit Timer/Counter with two compare units (the AVR's Timer/Counter0
+// block): its registers, and its three vectors by name (their enables and
+// flags are the vectors' ENABLES and FLAGS).
+pub struct Timer8 {
+    pub control_a: Str,     // wgm (bits 0-1), com (bits 4-7)
+    pub control_b: Str,     // cs0 (bits 0-2), wgm2 (bit 3), foc (bits 6-7)
+    pub count: Str,
+    pub compare_a: Str,
+    pub compare_b: Str,
+    pub prescaler: Str,     // tsm (bit 7) and the prescaler's reset (bit 0)
+    pub overflow: Str,      // the vector of the overflow
+    pub match_a: Str,       // of compare match A
+    pub match_b: Str,       // of compare match B
+}
+
+// The 16-bit Timer/Counter with two compare units (the ATmega's
+// Timer/Counter1 block): its registers (the 16-bit ones two bytes, the low
+// one first, written through the block's TEMP), and its three vectors by
+// name. Its prescaler is TIMER0's. The cpu engine's isr mode counts on it
+// (docs/program.md §17.11).
+pub struct Timer16 {
+    pub control_a: Str,     // wgm1 (bits 0-1), com1b, com1a (bits 4-7)
+    pub control_b: Str,     // cs1 (bits 0-2), wgm12, wgm13 (bits 3-4)
+    pub count: Str,
+    pub compare_a: Str,
+    pub compare_b: Str,
+    pub overflow: Str,
+    pub match_a: Str,
+    pub match_b: Str,
+}
+
+// The ATtiny85's Timer/Counter1 (docs/manifest.md §14, docs/sim.md §8.3.2):
+// 8 bits on a prescaler of its own, one control register (cs1: bits 0-3,
+// the clock divided by 2^(cs1 - 1); com1a 4-5, pwm1a 6, ctc1 7), and OCR1C,
+// its TOP in CTC mode. The cpu engine's isr mode counts on it there.
+pub struct Timer8Fast {
+    pub control: Str,
+    pub count: Str,
+    pub compare_a: Str,
+    pub compare_b: Str,
+    pub top: Str,
+    pub overflow: Str,
+    pub match_a: Str,
+    pub match_b: Str,
+}
+
+// A pin change interrupt of INTERRUPTS and the register whose bits enable
+// its pins (bit k: pins[k]).
+pub struct PinChange {
+    pub vector: Str,
+    pub mask: Str,
+}
+
+// A serial port (the AVR's USART block): its registers and its TX pin.
+pub struct Usart {
+    pub control_a: Str,     // udre (bit 5), u2x (bit 1), txc (bit 6)
+    pub control_b: Str,     // txen (bit 3)
+    pub control_c: Str,
+    pub baud: Str,          // 12 bits: bit time (16 or, with u2x, 8) x (baud + 1) cycles
+    pub data: Str,
+    pub tx: Pin,
+}
+
+// The AVR's Universal Serial Interface (USI): its registers and its two
+// pins in two-wire mode, SDA (DI) and SCL (USCK). The fields each register
+// must have are named in the comments; hal.usi drives it as an I2C master
+// and the simulator models its two-wire mode (docs/drivers.md §2,
+// docs/sim.md §8.7).
+pub struct Usi {
+    pub data: Str,          // the shift register (8 bits, the MSB drives SDA)
+    pub buffer: Str,        // the shift register as it was at the counter's last overflow
+    pub status: Str,        // usicnt (bits 0-3), usidc, usipf, usioif, usisif
+    pub control: Str,       // usitc, usiclk, usics (2), usiwm (2), usioie, usisie
+    pub sda: Pin,
+    pub scl: Pin,
+}
+
+// ---- the capability set (docs/manifest.md §17) ---------------------------------
+
+// What a library may rely on, per doc.pdf's capability table: a driver's
+// mote.toml says `requires = ["ram >= 1.2 KB", "dma"]` or `tier = N` in
+// The executor async fn main runs on when mote.toml does not say
+// ([std] exec, docs/exec.md §14.1): a manifest may state EXEC: Exec; without
+// it the full executor runs where CAPS has datastacks.
+pub enum Exec { Micro, Full }
+
+// these terms, and the compiler refuses a part that lacks one, naming it.
+// RAM and flash are DEVICE.sram.size and DEVICE.flash.size; the tier is
+// computed from the set with the presets of docs/deps.md §7, never stated.
+pub struct Caps {
+    pub softfloat: bool,        // flash for the soft f32 routines (>= 8 KB)
+    pub softfloat64: bool,      // and for soft f64 (>= 32 KB)
+    pub fpu32: bool,            // hardware f32
+    pub fpu64: bool,            // hardware f64
+    pub exact_timing: bool,     // the core runs from SRAM or uncached flash: cycle counts are exact
+    pub datastacks: bool,       // RAM to spare for a [memory] data region (>= 1 KB)
+    pub dma: bool,
+    pub cores: u8,              // cores that run Mote programs (`core N { }` blocks)
+    pub programs: Str,          // the engine of the `program` construct: "pio", or "" for none
+    pub radio: bool,
+    pub usb: bool,
+}
+
+// ---- a Cortex-M part (docs/manifest.md §16) ------------------------------------
+
+// The core and what its startup needs. VECTORS holds the exceptions by
+// number less one: VECTORS[0] is the reset (exception 1), VECTORS[2] the
+// HardFault, VECTORS[14] SysTick, VECTORS[15 + n] external interrupt n;
+// "" is a reserved entry, which no #[isr] can name.
+pub struct Cortex {
+    pub prio_bits: u8,          // implemented priority bits of the NVIC: 2 on ARMv6-M
+    pub irqs: u8,               // external interrupts the NVIC has
+    pub vectors: u32,           // the vector table when the program starts (VTOR)
+    pub stacks: [u32],          // each core's initial MSP, core 0 first
+    pub systick_ref: Frequency, // SysTick's reference clock; 0: none
+    pub cpuid: u32,             // what CPUID reads
+    pub launch: Str,            // how core 0 starts a held core: "sio-fifo" (the RP2 bootrom's handshake)
+}
+
+// A line each core of the part takes on its own (docs/manifest.md §23,
+// docs/cores.md §2): `vector` core 0's, `core1` core 1's (a TIMER alarm per
+// core, the RP2040's two SIO FIFO interrupts). A library's handler of
+// `vector` that core 1's program binds goes to `core1`.
+pub struct CoreVector {
+    pub vector: Str,
+    pub core1: Str,
+}
+
+// A priority executor's software interrupt (docs/manifest.md §21,
+// docs/exec.md §15): the executor of `#[executor(priority = level)]`
+// tasks runs in the handler of `vector`, which the program pends to wake
+// them, at NVIC priority `priority` (a byte whose low bits the NVIC does not
+// implement are 0), below the device interrupts' 0.
+pub struct Executor {
+    pub level: Str,             // "high" or "mid"
+    pub vector: Str,            // PendSV, or an external interrupt nothing else raises
+    pub priority: u8,
+}
+
+// A region of the memory map: its access ("r", "rw", "rx" or "rwx": w is
+// RAM, x lets instructions be fetched) and what an access costs beyond
+// the core's own cycles, for the simulator and later for mote timing: a
+// single load or store takes `cost` cycles plus `wait`, and with `miss` a
+// cache sits in front, whose first access to each `line`-byte line costs
+// `miss` more (docs/sim_cm.md §6).
+pub struct Region {
+    pub name: Str,
+    pub start: u32,
+    pub size: u32,
+    pub access: Str,
+    pub cost: u8,
+    pub wait: u8,
+    pub miss: u16,
+    pub line: u16,
+}
+
+// A parameter of a peripheral block: its interrupt, its reset bit, ...
+pub struct Param {
+    pub key: Str,
+    pub value: u32,
+}
+
+// A peripheral block by what it is: the model the simulator runs for it
+// (docs/sim_rp2.md), its name, where it sits and what an access to it
+// costs, and its parameters.
+pub struct Block {
+    pub model: Str,
+    pub name: Str,
+    pub base: u32,
+    pub size: u32,
+    pub cost: u8,
+    pub wait: u8,
+    pub params: [Param],
+}
+
+// The atomic register aliases of a range of peripheral space: a store to
+// a register's address + xor flips the bits written, + set sets them and
+// + clear clears them, each in one bus access (RP2040 datasheet §2.1.2):
+// every register in [start, end) has them.
+pub struct Atomic {
+    pub start: u32,
+    pub end: u32,
+    pub xor: u32,
+    pub set: u32,
+    pub clear: u32,
+}
+
+// A register whose set, clear and xor are registers of their own (the
+// RP2040's SIO: GPIO_OUT_SET, GPIO_OUT_CLR, GPIO_OUT_XOR), by name.
+pub struct Alias {
+    pub reg: Str,
+    pub set: Str,
+    pub clear: Str,
+    pub xor: Str,
+}
+
+// A second-stage loader (docs/manifest.md §16.6): code the boot ROM copies
+// out of flash and runs before the program, to set up the flash for
+// execute-in-place. Its bytes go at DEVICE.flash.start, before the vector
+// table at CORTEX.vectors; the boot ROM copies them to `load` and calls
+// them there.
+pub struct Boot2 {
+    pub name: Str,              // as [target] boot2 names it: "w25q080"
+    pub image: [u8],            // the bytes
+    pub code: u32,              // the instructions' bytes at its start; the rest is data
+    pub load: u32,              // where the boot ROM copies it and runs it
+    pub crc: bool,              // its last four bytes are the CRC-32 the boot ROM checks
+}
+
+// Flashing by copy (docs/flash.md §9): held in BOOTSEL, the boot ROM shows
+// a USB drive, and writes the UF2 blocks of its family copied to it into
+// flash.
+pub struct Uf2 {
+    pub family: u32,            // the part's UF2 family ID
+    pub board: Str,             // the Board-ID the drive's INFO_UF2.TXT gives
+    pub volume: Str,            // the drive's volume name
+}
+
+// Flashing and debugging through a CMSIS-DAP probe over SWD (docs/flash.md
+// §10, docs/manifest.md §16.7): the part as the probe reads it, and how
+// its boot ROM's flash functions are found and called.
+pub struct Swd {
+    pub dpidr: u32,             // what the SW-DP's DPIDR reads (bits 15:12: 2 ADIv5, 3 ADIv6)
+    pub targetid: u32,          // what its TARGETID reads
+    pub targetsel: u32,         // the TARGETSEL that selects core 0's DP on a multidrop bus; 0: not multidrop
+    pub ap: u32,                // core 0's MEM-AP: its number (ADIv5) or its base address (ADIv6)
+    pub rom_at: u32,            // where the boot ROM holds its magic
+    pub rom_magic: [u8],        // the magic
+    pub table: u32,             // the address of the halfword that points at its function table
+    pub flags: u32,             // 0: (code, address) pairs; else entries carry flags, and these are called
+    pub setup: [RomCall],       // called first, each with its argument in r0
+    pub functions: [Str],       // connect, exit XIP, erase, program, flush the cache, enter XIP
+    pub scratch: u32,           // SRAM the flash algorithm may use (8 KB): trampoline, stack, a sector
+    pub sector: u32,            // bytes one erase clears
+    pub block: u32,             // the erase function's block size and block command
+    pub block_cmd: u32,
+}
+
+// A boot ROM function called with one argument (Swd.setup).
+pub struct RomCall {
+    pub code: Str,              // its two-letter code: "SR"
+    pub arg: u32,
+}
+
+// A PLL's settings: out = ref / refdiv * fbdiv / (postdiv1 * postdiv2).
+pub struct Pll {
+    pub refdiv: u32,
+    pub fbdiv: u32,
+    pub postdiv1: u32,
+    pub postdiv2: u32,
+}
+
+// An image's metadata block (docs/manifest.md §20.2): words the boot ROM
+// of a part looks for within the first `within` bytes of an image before
+// it starts it (the RP2350's IMAGE_DEF, its datasheet §5.9), from its
+// start marker to its end marker. The backend puts them right after the
+// vector table.
+pub struct ImageDef {
+    pub words: [u32],
+    pub within: u32,
 }

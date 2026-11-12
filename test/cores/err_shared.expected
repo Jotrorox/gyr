@@ -1,0 +1,18 @@
+--- stderr
+err_shared.mt:10:8: error: 'flag' is declared shared, and Atomic<bool> is no sync type made for two cores: a shared static is a sync.Spsc, a sync.Channel or a sync.Watch (docs/cores.md §3)
+  10 | static flag: shared Atomic<bool> = Atomic.new(false)
+     |        ^~~~
+err_shared.mt:12:8: error: 'ch' is declared shared, and Channel<u8, 4> is the full executor's, for the tasks of one program: between cores use sync.Spsc, sync.Channel or sync.Watch (docs/cores.md §4)
+  12 | static ch: shared Channel<u8, 4> = Channel.new()
+     |        ^~
+err_shared.mt:14:19: error: shared static 'q' is not var: its type's functions change it
+  14 | static shared var q: Spsc<u32, 4> = Spsc.new()
+     |                   ^
+err_shared.mt:16:34: error: 'r' is in flash, which is no region of the rp2040's MEMORY
+  16 | static r: shared Spsc<u32, 4> in flash = Spsc.new()
+     |                                  ^~~~~
+err_shared.mt:18:34: error: shared static 'x' is in xip, which the rp2040's cores do not all reach (SHARED in its manifest names the regions they do)
+  18 | static x: shared Spsc<u32, 4> in xip = Spsc.new()
+     |                                  ^~~
+5 errors generated.
+--- exit 1

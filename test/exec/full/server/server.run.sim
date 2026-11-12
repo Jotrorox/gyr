@@ -1,0 +1,3 @@
+# mote: sim server.mt
+until 700ms
+expect stop sleep

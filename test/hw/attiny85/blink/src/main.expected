@@ -1,0 +1,5 @@
+flash 32 of 8192 bytes, ram 0 of 510 bytes (+2 reserved), stack 0 bytes from 0x025d
+micronucleus: 32 bytes below the bootloader at 0x1780 (room for 6010), words 0 and 2 rjmps
+would run: avrdude -c micronucleus -p attiny85 -V -x wait=60 -U flash:w:main.hex:i
+micronucleus cannot read flash back: the image is not verified
+--- exit 0

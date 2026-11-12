@@ -1,0 +1,8 @@
+task main: 1 instance
+task button: 1 instance, spawned at ok_sequential.mt:26:11
+  @hal.gpio.edge.EDGES[main:main.$5.bit], waited for at ok_sequential.mt:14:15
+  @hal.gpio.edge.EDGES[main:main.$5.bit], waited for at ok_sequential.mt:15:15
+  @hal.gpio.edge.EDGES[main:main.$5.bit], waited for at ok_sequential.mt:17:17
+  @hal.gpio.edge.EDGES[main:main.$5.bit], waited for at ok_sequential.mt:18:17
+2 tasks, 4 waits on events
+--- exit 0

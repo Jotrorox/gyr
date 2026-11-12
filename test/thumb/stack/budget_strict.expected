@@ -1,0 +1,6 @@
+--- stderr
+budget_strict.mt:12:4: error: the isr alarm (TIMER_IRQ_0) takes 21 cycles, over its budget of 10 cycles
+  12 | fn alarm() {
+     |    ^~~~~
+1 error generated.
+--- exit 1

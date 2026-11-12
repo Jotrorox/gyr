@@ -1,0 +1,14 @@
+# mote: sim uart.hex --std ../../../std --target rp2040
+# UART0 as a byte source and sink (docs/sim_rp2.md §8): the script sends
+# "Mote\n" as 8N1 frames on GPIO1 at 115 200 baud (the shared `at TIME:
+# uart` statement, docs/sim.md §9.1), the PL011 model samples each bit in
+# its middle, its receive interrupt echoes the byte, and the model's
+# transmitter drives GPIO0 at the configured 115 163 baud, which the
+# script's decoder reads back.
+until 1ms
+at 0us: GPIO1 high
+at 100us: uart GPIO1 115200 "Mote\n"
+uart GPIO0 115200
+expect uart GPIO0 "Mote\n"
+expect exceptions 5
+expect stop sleep

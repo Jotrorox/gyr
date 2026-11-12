@@ -1,9 +1,0 @@
---- stderr
-err_async.mt:8:10: error: module exec.micro is written for the attiny85 (it uses hal.devices.attiny85), and the program's device is the atmega328p
-   8 | async fn main() -> never {
-     |          ^~~~
-../../../std/exec/micro/micro.mt:12:1: note: exec.micro names its part here
-  12 | use hal.devices.attiny85.{GPIOR0, GPIOR1, GPIOR2, MCUCR, Mode, TCCR0B, TIMER0_OVF, TIMSK}
-     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-1 error generated.
---- exit 1

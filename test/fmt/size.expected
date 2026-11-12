@@ -1,0 +1,10 @@
+flash 172 of 8192 bytes, ram 2 of 512 bytes, stack 6 bytes from 0x025f
+   size  addr    function
+     68  0x0012  main
+     58  0x0072  __uart_tx_104
+     28  0x0056  fmt.put_u16<SoftTx<9600>>
+     18  0x0000  __init
+      0  0x0000  (vectors)
+   size  addr    static
+      2  0x0060  @N (ram .bss)
+--- exit 0

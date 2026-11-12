@@ -1,0 +1,14 @@
+# mote: sim blink.mt --target rp2040 --vcd -
+# Runs blink.mt for 2 ms. The startup's clock_init (the crystal's start-up,
+# about 1 ms, then the PLL) brings clk_sys to 125 MHz; main then gives
+# GPIO25 to the SIO and enables its output, which drives it low (it was
+# z). From cycle 139621 it flips every 12503 cycles: the delay's exact
+# 12500 (100 us at 125 MHz: the count's ldr 2, 4166 passes of subs ; bne,
+# 3 cycles each but 2 for the last, one nop) plus the 3 of the loop around
+# it (the SIO's single-cycle str, b 2: the SIO's address and the pin's
+# mask stay in registers, docs/thumb.md §6.13); the first period is 48
+# cycles longer, the delay loop's first fetch missing the XIP cache
+# (docs/sim_cm.md §6). The VCD shows each edge.
+until 2ms
+expect GPIO25 low at 139620cycles
+expect GPIO25 toggles at 139621cycles 152172cycles 164675cycles 177178cycles 189681cycles 202184cycles 214687cycles 227190cycles 239693cycles

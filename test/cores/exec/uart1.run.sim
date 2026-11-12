@@ -1,0 +1,10 @@
+# mote: sim uart1.mt
+# UART0 is core 1's: "hi core 1\n" at 115200 baud from 1.5 ms comes back
+# on GPIO0, through core 1's executor asleep between bytes; core 0's blink
+# (every 200 us from its start) toggles GPIO25 1 + 3000 / 200 = 16 times
+# in 3 ms of its own (the first at the start, before core 1's launch).
+until 4ms
+uart GPIO0 115200
+at 1500us: uart GPIO1 115200 "hi core 1\n"
+expect uart GPIO0 "hi core 1\n"
+expect GPIO25 toggles 15

@@ -1,0 +1,6 @@
+# test/stacks/default: no [memory] table (docs/stacks.md §5).
+[project]
+name = "default"
+
+[target]
+device = "atmega328p"

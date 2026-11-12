@@ -11,7 +11,7 @@
 // 0, 1, 3, 4, 5, and `done`.
 use std.bytes
 
-struct Sample wire { seq: u16, temp: q<8,8>, node: [u8; ..8] }
+struct Sample wire { seq: u16, temp: q<8, 8>, node: [u8; ..8] }
 
 // The serial line: a byte source over the stream (hal.traits.UartRx).
 // A real one waits for a byte; this one has them all.

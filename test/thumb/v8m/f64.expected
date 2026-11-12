@@ -1,0 +1,6 @@
+--- stderr
+f64.mt:8:5: error: f64 (no part has a double-precision FPU, and there is no software floating point) is not supported by the Phase 1 IR
+   8 |     let y = half(3.0)
+     |     ^~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

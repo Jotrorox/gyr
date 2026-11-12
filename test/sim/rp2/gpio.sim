@@ -1,0 +1,19 @@
+# mote: sim gpio.hex --std ../../../std --target rp2040 --vcd -
+# The plan's case (Phase 2 task 24): a store to SIO.GPIO_OUT_SET drives
+# GPIO25, and the VCD shows it (docs/sim_rp2.md §5, §6). The machine is
+# the RP2040's manifest's; the core runs from the ring oscillator, 6.5
+# MHz, so with the 125 MHz time base a core cycle is 250/13 cycles of time
+# (§2). A first access to each 8-byte line of XIP flash costs 48 cycles
+# more (MEMORY), an APB register 2 + 1, the SIO 1. The setup up to the
+# OUT_SET is 410 core cycles (the trace's cyc column: four literal loads
+# that miss, 98 and 50, the reset release and its poll, GPIO25_CTRL, OE_SET,
+# which drives the pin low); OUT_SET ends at core cycle 411, time 7903
+# (411 x 250 / 13, rounded down). The delay loop brings the CLR to 490
+# (9423), the first XOR to 491 (9442); the second XOR's next fetch misses,
+# so it ends at 540 (10384).
+expect GPIO25 toggles at 7903cycles 9423cycles 9442cycles 10384cycles
+expect GPIO25 low at 11000cycles
+expect cycles 542
+expect r2 0
+expect r3 0
+expect stop break

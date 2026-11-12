@@ -1,0 +1,206 @@
+static var @ds.region: [u8; 512] in ram
+static var @ds.top0: u16 in ram
+static var @ds.top1: u16 in ram = 10
+static var @ds.top2: u16 in ram = 20
+static @str.0: [u8; 2] in flash = "ab"
+
+fn main() main {
+  var %16 n: u8
+  var %30 i: usize
+bb0:
+  %0: &mut ram u16 = global @ds.top0
+  %1: u16 = load.ram %0
+  %2: usize = cast %1
+  %3: usize = add %2, 2
+  %4: u16 = cast %3
+  store.ram %0, %4
+  %5: &mut ram [u8; 512] = global @ds.region
+  %6: &mut ram u8 = elem %5, %2
+  %7: &mut ram [u16; ..65535] = cast %6
+  set_len %7, 0
+  %8: &mut ram u16 = global @ds.top1
+  %9: u16 = load.ram %8
+  %10: usize = cast %9
+  %11: usize = add %10, 2
+  %12: u16 = cast %11
+  store.ram %8, %12
+  %13: &mut ram [u8; 512] = global @ds.region
+  %14: &mut ram u8 = elem %13, %10
+  %15: &mut ram [u16; ..65535] = cast %14
+  set_len %15, 0
+  call @append{ds0}(%7, 2)
+  %16: u8 = copy 0
+  br bb1
+bb1:
+  %17: bool = lt %16, 3
+  cbr %17, bb2, bb3
+bb2:
+  %18: u16 = cast %16
+  call @append{ds1 max 4}(%15, %18)
+  check_add %16, 1 : u8 @29:9
+  %19: u8 = add %16, 1
+  %16: u8 = copy %19
+  br bb1
+bb3:
+  %20: &mut ram u16 = global @ds.top2
+  %21: u16 = load.ram %20
+  %22: usize = cast %21
+  %23: usize = add %22, 2
+  check_le %23, 512 @31:5
+  %24: u16 = cast %23
+  store.ram %20, %24
+  %25: &mut ram [u8; 512] = global @ds.region
+  %26: &mut ram u8 = elem %25, %22
+  %27: &mut ram [u8; ..65535] = cast %26
+  set_len %27, 0
+  call @grown{ds2}(3) -> [%27]
+  %28: usize = copy 0
+  br bb4
+bb4:
+  %29: bool = lt %28, 2
+  cbr %29, bb5, bb8
+bb5:
+  %30: usize = copy %28
+  %31: &mut ram u16 = global @ds.top0
+  %32: u16 = load.ram %31
+  %33: usize = cast %32
+  %34: usize = add %33, 2
+  %35: u16 = cast %34
+  store.ram %31, %35
+  %36: &mut ram [u8; 512] = global @ds.region
+  %37: &mut ram u8 = elem %36, %33
+  %38: &mut ram [u8; ..65535] = cast %37
+  set_len %38, 0
+  %39: &mut ram u8 = elem %38, 0
+  %40: usize = cast %39
+  %41: &mut ram [u8; 512] = global @ds.region
+  %42: usize = cast %41
+  %43: usize = sub %40, %42
+  %44: usize = add %43, 2
+  %45: u16 = cast %44
+  %46: &mut ram u16 = global @ds.top0
+  store.ram %46, %45
+  %47: &mut ram [u8; 2] = cast %39
+  %48: &flash [u8; 2] = global @str.0
+  %49: &flash [u8; 2] = cast %48
+  memcpy.flash %47, %49 : [u8; 2]
+  set_len %38, 2
+  %50: usize = len %38
+  %51: bool = gt %50, %30
+  cbr %51, bb6, bb7
+bb6:
+  %52: &mut ram u16 = global @ds.top0
+  store.ram %52, %32
+  br bb8
+bb7:
+  %53: &mut ram u16 = global @ds.top0
+  store.ram %53, %32
+  %28: usize = add %28, 1
+  br bb4
+bb8:
+  %54: usize = len %27
+  %55: u16 = cast %54
+  %56: usize = len %7
+  %57: &mut ram u16 = elem %7, %56
+  %58: usize = cast %57
+  %59: &mut ram [u8; 512] = global @ds.region
+  %60: usize = cast %59
+  %61: usize = sub %58, %60
+  %62: usize = add %61, 2
+  %63: u16 = cast %62
+  %64: &mut ram u16 = global @ds.top0
+  store.ram %64, %63
+  store.ram %57, %55
+  %65: usize = add %56, 1
+  set_len %7, %65
+  %66: &mut ram u16 = global @ds.top0
+  store.ram %66, %1
+  %67: &mut ram u16 = global @ds.top1
+  store.ram %67, %9
+  %68: &mut ram u16 = global @ds.top2
+  store.ram %68, %21
+  ret
+}
+
+fn append{ds0}(%0 to: &mut ram [u16; ..65535], %1 v: u16) {
+bb0:
+  %2: usize = len %0
+  %3: &mut ram u16 = elem %0, %2
+  %4: usize = cast %3
+  %5: &mut ram [u8; 512] = global @ds.region
+  %6: usize = cast %5
+  %7: usize = sub %4, %6
+  %8: usize = add %7, 2
+  %9: u16 = cast %8
+  %10: &mut ram u16 = global @ds.top0
+  store.ram %10, %9
+  store.ram %3, %1
+  %11: usize = add %2, 1
+  set_len %0, %11
+  ret
+}
+
+fn append{ds1 max 4}(%0 to: &mut ram [u16; ..65535], %1 v: u16) {
+bb0:
+  %2: usize = len %0
+  check_lt %2, 4 @10:42
+  %3: &mut ram u16 = elem %0, %2
+  %4: usize = cast %3
+  %5: &mut ram [u8; 512] = global @ds.region
+  %6: usize = cast %5
+  %7: usize = sub %4, %6
+  %8: usize = add %7, 2
+  %9: u16 = cast %8
+  %10: &mut ram u16 = global @ds.top1
+  store.ram %10, %9
+  store.ram %3, %1
+  %11: usize = add %2, 1
+  set_len %0, %11
+  ret
+}
+
+fn grown{ds2}(%0 ret: &mut ram [u8; ..65535] sret, %1 n: u8) -> [u8; ..65535] {
+  var %12 i: u8
+bb0:
+  %2: usize = len %0
+  %3: &mut ram u8 = elem %0, %2
+  %4: usize = cast %3
+  %5: &mut ram [u8; 512] = global @ds.region
+  %6: usize = cast %5
+  %7: usize = sub %4, %6
+  %8: usize = add %7, 1
+  check_le %8, 512 @13:27
+  %9: u16 = cast %8
+  %10: &mut ram u16 = global @ds.top2
+  store.ram %10, %9
+  store.ram %3, 1
+  %11: usize = add %2, 1
+  set_len %0, %11
+  %12: u8 = copy 0
+  br bb1
+bb1:
+  %13: bool = lt %12, %1
+  cbr %13, bb2, bb3
+bb2:
+  %14: usize = len %0
+  %15: &mut ram u8 = elem %0, %14
+  %16: usize = cast %15
+  %17: &mut ram [u8; 512] = global @ds.region
+  %18: usize = cast %17
+  %19: usize = sub %16, %18
+  %20: usize = add %19, 1
+  check_le %20, 512 @16:9
+  %21: u16 = cast %20
+  %22: &mut ram u16 = global @ds.top2
+  store.ram %22, %21
+  store.ram %15, %12
+  %23: usize = add %14, 1
+  set_len %0, %23
+  check_add %12, 1 : u8 @17:9
+  %24: u8 = add %12, 1
+  %12: u8 = copy %24
+  br bb1
+bb3:
+  ret
+}
+--- exit 0

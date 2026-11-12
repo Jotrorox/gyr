@@ -1,0 +1,19 @@
+# mote: sim systick.hex --machine m0plus.machine --vcd -
+# SysTick (docs/sim_cm.md §7) toggling a pin (§8.1). At 1 MHz a cycle is a
+# microsecond. P0 becomes a low output when the str to io.OE ends at 5.
+# The str that enables SysTick (RVR 99) starts at 12: the counter takes its
+# first processor clock in that store's first cycle, loading 99 from RVR at
+# the end of cycle 12, and counts from 1 to 0 at the end of cycle 111, 100
+# clocks after the store began: the interrupt is pending at 112, every 100
+# cycles after. The core is asleep (wfi ends at 16), so each is taken at
+# once: entry 15 (to 127), the handler's ldr 2, ldr 2, movs 1, eors 1 and
+# the str 2 that toggles P0 ends at 135; then bx 2, the return 15, b 2,
+# wfi 2: 44 executed per period. P0 toggles at 135 + 100 k, nine times
+# before 1 ms; executed 16 + 9 x 44 = 412, the rest asleep.
+until 1ms
+expect P0 toggles at 135us 235us 335us 435us 535us 635us 735us 835us 935us
+expect P0 low at 5us
+expect cycles 412
+expect asleep 588
+expect exceptions 9
+expect stop sleep

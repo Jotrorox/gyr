@@ -1,0 +1,28 @@
+stop      break at 0x1000004a
+time      21 cycles (21.000 us), 21 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+expect    1 met, 7 failed
+--- stderr
+err_expect.sim:4:1: error: expectation failed: r0 is 0x00000000
+   4 | expect r0 1                 # // error@+0: expectation failed: r0 is 0x00000000
+     | ^~~~~~~~~~~
+err_expect.sim:5:1: error: expectation failed: 21 cycles executed
+   5 | expect core 0 cycles 5      # // error@+0: expectation failed: 21 cycles executed
+     | ^~~~~~~~~~~~~~~~~~~~~~
+err_expect.sim:6:1: error: expectation failed: 0 cycles asleep
+   6 | expect asleep 3             # // error@+0: expectation failed: 0 cycles asleep
+     | ^~~~~~~~~~~~~~~
+err_expect.sim:7:1: error: expectation failed: 0 exceptions taken
+   7 | expect exceptions 1         # // error@+0: expectation failed: 0 exceptions taken
+     | ^~~~~~~~~~~~~~~~~~~
+err_expect.sim:8:1: error: expectation failed: 0 tail-chains
+   8 | expect tailchains 2         # // error@+0: expectation failed: 0 tail-chains
+     | ^~~~~~~~~~~~~~~~~~~
+err_expect.sim:9:1: error: expectation failed: 21 cycles executed
+   9 | expect cycles 3             # // error@+0: expectation failed: 21 cycles executed
+     | ^~~~~~~~~~~~~~~
+err_expect.sim:10:1: error: expectation failed: the run stopped by break
+  10 | expect stop until           # // error@+0: expectation failed: the run stopped by break
+     | ^~~~~~~~~~~~~~~~~
+7 errors generated.
+--- exit 1

@@ -1,0 +1,14 @@
+# test/exec/full/m328p (docs/exec.md §14.4): the full executor on the
+# ATmega328P (asked for: the part's manifest says EXEC = Exec.Micro), so
+# the engine runs on the AVR simulator too: Timer0's overflow is its tick.
+[project]
+name = "m328p"
+
+[target]
+device = "atmega328p"
+
+[target.atmega328p]
+clock = "16MHz"
+
+[std]
+exec = "full"

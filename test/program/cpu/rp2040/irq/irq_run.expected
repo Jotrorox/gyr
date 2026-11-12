@@ -1,0 +1,22 @@
+flash 2084 of 2097152 bytes, ram 1256 of 270328 bytes (+8 reserved), stack 44 bytes from 0x20041ff8
+   size  addr        function
+    760  0x1000012c  main
+    256  0x10000000  __boot2
+    156  0x100004b8  hal.engines.cpu.kick<0>[flash]
+    148  0x10000424  hal.devices.rp2040.clock_init
+     64  0x10000564  __trap
+     44  0x100005d0  __umull
+     34  0x100005ac  __shl64
+     28  0x10000110  __reset
+     16  0x10000100  (vectors)
+     16  0x10000554  __ovf_umul32
+      4  0x100005a4  __trap_overflow
+      4  0x100005a8  __trap_shift
+      2  0x100005ce  __bad_interrupt
+   size  addr        static
+   1024  0x20000000  @hal.engines.cpu.CODE (ram .bss)
+    552  0x100005fc  @pulse.image (flash)
+    232  0x20000400  @hal.engines.cpu.STATE (ram .bss)
+  bytes  program
+    188  pulse: cpu slot 0
+--- exit 0

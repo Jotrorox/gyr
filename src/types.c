@@ -160,11 +160,22 @@ struct type *type_intern(const struct type *key)
 	return t;
 }
 
+/* The E.. types the program names, in the order of first use, for their
+ * checks (varmode_check, after each stage) and --layout. */
+#define TYPES_MAX_VARENUMS 64
+static struct varenum {
+	struct type *t;
+	span sp;
+	int checked;
+} varenums[TYPES_MAX_VARENUMS];
+static uint32_t nvarenums;
+
 void types_reset(void)
 {
 	arena_free(&tab.a);
 	memset(&tab, 0, sizeof tab);
 	t_error = NULL;
+	nvarenums = 0;
 }
 
 static struct type *t_simple(int kind)
@@ -183,7 +194,7 @@ static const struct {
 	{"u8", 8, 0}, {"u16", 16, 0}, {"u32", 32, 0}, {"u64", 64, 0},
 	{"i8", 8, INT_SIGNED}, {"i16", 16, INT_SIGNED}, {"i32", 32, INT_SIGNED},
 	{"i64", 64, INT_SIGNED},
-	{"usize", TARGET_USIZE_BITS, 0}, {"isize", TARGET_USIZE_BITS, INT_SIGNED},
+	{"usize", 0, 0}, {"isize", 0, INT_SIGNED},   /* 0: the address width */
 	{"u16le", 16, INT_ENDIAN}, {"u16be", 16, INT_ENDIAN}, {"u32le", 32, INT_ENDIAN},
 	{"u32be", 32, INT_ENDIAN}, {"u64le", 64, INT_ENDIAN}, {"u64be", 64, INT_ENDIAN},
 	{"i16le", 16, INT_ENDIAN | INT_SIGNED}, {"i16be", 16, INT_ENDIAN | INT_SIGNED},
@@ -194,11 +205,19 @@ static const struct {
 
 static intern_table *names;  /* the program's, for interning type names */
 
+unsigned target_ptr_size = 2;
+
+void types_set_ptr_size(unsigned bytes)
+{
+	target_ptr_size = bytes == 4 ? 4 : 2;
+}
+
 static struct type *t_int_named(const char *name)
 {
 	for (size_t i = 0; i < sizeof int_types / sizeof *int_types; i++) {
 		if (strcmp(int_types[i].name, name) == 0) {
-			struct type k = {.kind = TY_INT, .bits = int_types[i].bits,
+			struct type k = {.kind = TY_INT, .bits = int_types[i].bits ? int_types[i].bits
+							 : (uint16_t)TARGET_USIZE_BITS,
 					 .flags = int_types[i].flags,
 					 .name = intern_cstr(names, int_types[i].name)};
 			return type_intern(&k);
@@ -241,16 +260,47 @@ struct type *t_ref(struct type *target, int mut, const char *space, struct type 
 	return type_intern(&k);
 }
 
-/* Pool(T, N) (docs/bytes.md §5.1): an opaque type over T and the value N. */
-struct type *t_pool(struct type *elem, uint32_t n)
+/* Pool(T, N) (docs/bytes.md §5.1): an opaque type over T and the value N;
+ * Pool(T, N, gen) (§5.2) has a third argument, the flag. */
+struct type *t_pool(struct type *elem, uint32_t n, int gen)
 {
-	struct type *args[2] = {elem, t_value(n)};
-	return t_opaque("Pool", args, 2);
+	struct type *args[3] = {elem, t_value(n), t_value(1)};
+	return t_opaque("Pool", args, gen ? 3 : 2);
 }
 
 int is_pool(const struct type *t)
 {
-	return t && t->kind == TY_OPAQUE && t->n == 2 && t->name && !strcmp(t->name, "Pool");
+	return t && t->kind == TY_OPAQUE && (t->n == 2 || t->n == 3) && t->name &&
+	       !strcmp(t->name, "Pool");
+}
+
+/* Pool(T, N, gen): one generation byte per slot (docs/bytes.md §5.2). */
+int pool_gen(const struct type *t)
+{
+	return is_pool(t) && t->n == 3;
+}
+
+/* Is the pool static d declared Pool(T, N, gen)? Its links are two bytes
+ * then. Read from its declared type, which a link may meet before the
+ * static's own type is made (a struct naming the pool its slots are in). */
+int pool_decl_gen(const struct decl *d)
+{
+	if (!d)
+		return 0;
+	if (d->ty && is_pool(d->ty))
+		return pool_gen(d->ty);
+	struct node *s = d->node, *ty = s ? s->b : NULL;
+	while (ty && ty->kind == N_PAREN)
+		ty = ty->a;
+	return ty && ty->kind == N_CALL && ty->n == 3 && ty->a && ty->a->kind == N_IDENT &&
+	       ty->a->decl && ty->a->decl->kind == DK_BUILTIN && !strcmp(ty->a->name, "Pool") &&
+	       pool_flag_arg(ty->list[2]);
+}
+
+/* The bare flag gen, Pool's third argument. */
+int pool_flag_arg(const struct node *x)
+{
+	return x && x->kind == N_IDENT && x->name && !strcmp(x->name, "gen");
 }
 
 /* The bytes of a pool's length: 1 up to 255 slots, else 2. */
@@ -357,6 +407,36 @@ struct type *t_named(int kind, struct decl *d, struct type **args, uint32_t n)
 	return type_intern(&k);
 }
 
+/* E.. of the enum type e (docs/enums.md §1): the same declaration and
+ * arguments, flagged. */
+struct type *t_varmode(struct type *e)
+{
+	struct type k = *e;
+	k.flags |= ENUM_VAR;
+	k.laid = 0;
+	return type_intern(&k);
+}
+
+struct type *t_fixed_of(struct type *e)
+{
+	if (!is_varenum(e))
+		return e;
+	struct type k = *e;
+	k.flags &= (uint8_t)~ENUM_VAR;
+	k.laid = 0;
+	return type_intern(&k);
+}
+
+int is_varenum(const struct type *t)
+{
+	return t && t->kind == TY_ENUM && (t->flags & ENUM_VAR);
+}
+
+int is_seq(const struct type *t)
+{
+	return t && t->kind == TY_ARRAY && is_varenum(t->a);
+}
+
 struct type *t_wrap(int kind, struct type *a)
 {
 	struct type k = {.kind = (uint8_t)kind, .a = a};
@@ -366,6 +446,18 @@ struct type *t_wrap(int kind, struct type *a)
 struct type *t_opaque(const char *name, struct type **args, uint32_t n)
 {
 	struct type k = {.kind = TY_OPAQUE, .name = intern_cstr(names, name), .list = args, .n = n};
+	return type_intern(&k);
+}
+
+/* A program declaration's types (docs/program.md §4): the declaration
+ * itself (PT_DECL), its handle Program<P, Loaded> or Program<P, Running>,
+ * and a stream's Fifo<T> (PT_FIFO_IN: the CPU writes it, PT_FIFO_OUT: the
+ * CPU reads it; elem is T, line the header line's index). */
+struct type *t_program(struct decl *d, int state, struct type *elem, uint32_t line)
+{
+	static const char *const nm[] = {"program", "Program", "Program", "Fifo", "Fifo"};
+	struct type k = {.kind = TY_OPAQUE, .name = intern_cstr(names, nm[state]), .decl = d,
+			 .sub = (uint8_t)state, .a = elem, .len = line};
 	return type_intern(&k);
 }
 
@@ -496,7 +588,8 @@ static void put_type(struct sbuf *b, const struct type *t)
 	case TY_REF:
 		if (t->b) {
 			put(b, "&<");
-			put_type(b, t->b);
+			/* a generational link holds a u16, written as its slot's u8 */
+			put_type(b, (t->flags & REF_GEN) ? t_u8 : t->b);
 			if (t->flags & REF_POOL) {
 				put(b, " in ");
 				put(b, t->decl ? t->decl->name : "?");
@@ -552,10 +645,25 @@ static void put_type(struct sbuf *b, const struct type *t)
 		}
 		return;
 	case TY_STRUCT: case TY_ENUM: case TY_OPAQUE:
-		if (is_pool(t)) {  /* doc.pdf's spelling: Pool(Node, 64) */
+		if (is_pool(t)) {  /* doc.pdf's spelling: Pool(Node, 64), Pool(Node, 64, gen) */
 			put(b, "Pool(");
-			put_list(b, t->list, t->n);
-			put(b, ")");
+			put_list(b, t->list, 2);
+			put(b, t->n == 3 ? ", gen)" : ")");
+			return;
+		}
+		if (t->kind == TY_OPAQUE && t->decl) {  /* program types */
+			if (t->sub == PT_DECL) {
+				put(b, "program ");
+				put(b, t->decl->name);
+			} else if (t->sub >= PT_FIFO_IN) {
+				put(b, "Fifo<");
+				put_type(b, t->a);
+				put(b, ">");
+			} else {
+				put(b, "Program<");
+				put(b, t->decl->name);
+				put(b, t->sub == PT_LOADED ? ", Loaded>" : ", Running>");
+			}
 			return;
 		}
 		put(b, t->name);
@@ -564,6 +672,8 @@ static void put_type(struct sbuf *b, const struct type *t)
 			put_list(b, t->list, t->n);
 			put(b, ">");
 		}
+		if (is_varenum(t))
+			put(b, "..");
 		return;
 	case TY_GENERIC:
 		put(b, t->decl->name);
@@ -834,6 +944,10 @@ static struct type *named_builtin(struct tc *c, struct node *x, const char *name
 		error_at(x->sp, "'%s' needs type arguments, as in %s<u8>", name, name);
 		return t_error;
 	}
+	if (!strcmp(name, "Program")) {
+		error_at(x->sp, "'Program' needs a program and its state, as in Program<P, Running>");
+		return t_error;
+	}
 	error_at(x->sp, "'%s' is not a type", name);
 	return t_error;
 }
@@ -925,10 +1039,49 @@ static struct type *type_name(struct tc *c, struct node *x, struct type **args, 
 	}
 }
 
+/* E.. where the variable mode may appear: as the element of an array or
+ * the target of a reference (docs/enums.md §1). */
+static struct type *varmode_type(struct tc *c, struct node *x)
+{
+	struct type *e = ty_expr(c, x->a);
+	if (e->kind == TY_ERROR)
+		return e;
+	if (e->kind != TY_ENUM || is_varenum(e)) {
+		error_at(x->sp, "'..' makes the variable mode of an enum, and %s is not one", tys(e));
+		return t_error;
+	}
+	struct type *v = t_varmode(e);
+	for (uint32_t i = 0; i < nvarenums; i++)
+		if (varenums[i].t == v)
+			return v;
+	if (nvarenums == TYPES_MAX_VARENUMS) {
+		error_at(x->sp, "more than %d variable-mode enum types in one program "
+			 "(TYPES_MAX_VARENUMS)", TYPES_MAX_VARENUMS);
+		return t_error;
+	}
+	varenums[nvarenums].t = v;
+	varenums[nvarenums].sp = x->sp;
+	varenums[nvarenums++].checked = 0;
+	return v;
+}
+
+/* A type node, where E.. may stand: an array's element, a reference's
+ * target. */
+static struct type *ty_elem(struct tc *c, struct node *x)
+{
+	return x && x->kind == N_TY_VARMODE ? varmode_type(c, x) : ty_expr(c, x);
+}
+
 static struct type *array_type(struct tc *c, struct node *x)
 {
-	struct type *elem = ty_expr(c, x->a);
+	struct type *elem = ty_elem(c, x->a);
 	int mode;
+	if (is_varenum(elem) && x->op != 0 && x->op != TOK_GROW && x->op != TOK_GROW_SHRINK &&
+	    x->op != TOK_DOTDOT) {
+		error_at(x->sp, "an array of %s is sequential: its capacity is in bytes, as in "
+			 "[%s; ..N] or [%s; >..]", tys(elem), tys(elem), tys(elem));
+		return t_error;
+	}
 	switch (x->op) {
 	case 0: return t_array(elem, ARR_FROZEN, 0, NULL);
 	case TOK_GROW: return t_array(elem, ARR_GROW, 0, NULL);
@@ -994,6 +1147,34 @@ struct type *type_arg(struct tc *c, struct node *x)
 	return ty_expr(c, x);
 }
 
+/* Program<P, Loaded> and Program<P, Running>: a program's handle named as a
+ * type, for a struct's field or a function's result (docs/program.md §4).
+ * P names a program declaration; the state is one of the two names. */
+static struct type *program_type(struct node *x)
+{
+	struct node *p = x->n == 2 ? x->list[0] : NULL, *s = x->n == 2 ? x->list[1] : NULL;
+	if (!p || !s) {
+		error_at(x->sp, "Program takes a program and its state, as in Program<P, Running>");
+		return t_error;
+	}
+	if ((p->kind != N_IDENT && p->kind != N_MEMBER) || !p->decl) {
+		if (p->kind != N_IDENT && p->kind != N_MEMBER)
+			error_at(p->sp, "Program<P, …> takes a program's name");
+		return t_error;
+	}
+	if (p->decl->kind != DK_PROGRAM) {
+		error_at(p->sp, "'%s' is not a program", p->decl->name);
+		return t_error;
+	}
+	const char *st = s->kind == N_IDENT && s->decl && s->decl->kind == DK_BUILTIN
+		? s->decl->name : NULL;
+	if (!st || (strcmp(st, "Loaded") && strcmp(st, "Running"))) {
+		error_at(s->sp, "a program's handle is Loaded or Running");
+		return t_error;
+	}
+	return t_program(p->decl, st[0] == 'L' ? PT_LOADED : PT_RUNNING, NULL, 0);
+}
+
 struct type *ty_expr(struct tc *c, struct node *x)
 {
 	struct type *t;
@@ -1006,6 +1187,11 @@ struct type *ty_expr(struct tc *c, struct node *x)
 	case N_INST: {
 		struct type *args[16];
 		uint32_t n = x->n < 16 ? x->n : 16;
+		if (x->a && x->a->decl && x->a->decl->kind == DK_BUILTIN &&
+		    !strcmp(x->a->decl->name, "Program")) {
+			t = program_type(x);
+			break;
+		}
 		for (uint32_t i = 0; i < n; i++)
 			args[i] = type_arg(c, x->list[i]);
 		t = type_name(c, x->a, args, n);
@@ -1015,20 +1201,24 @@ struct type *ty_expr(struct tc *c, struct node *x)
 		t = t_error;
 		if (x->a && x->a->decl && x->a->decl->kind == DK_BUILTIN &&
 		    !strcmp(x->a->decl->name, "Pool")) {
-			struct type *args[3] = {0};
-			uint32_t n = x->n < 3 ? x->n : 3;
+			struct type *args[2] = {0};
+			uint32_t n = x->n < 2 ? x->n : 2;
+			int gen = x->n == 3 && pool_flag_arg(x->list[2]);
 			for (uint32_t i = 0; i < n; i++)
 				args[i] = type_arg(c, x->list[i]);
-			if (x->n != 2 || args[1]->kind != TY_VALUE || args[0]->kind == TY_VALUE ||
-			    args[1]->len == 0 || args[1]->len > 0xffff) {
-				if (x->n == 3)
-					error_at(x->sp, "Pool(T, N, gen) is not in Phase 1: its generation "
-						 "bytes are not; write Pool(T, N)");
-				else if (!(n > 1 && args[1]->kind == TY_ERROR))
+			if (x->n == 3 && !gen) {
+				error_at(x->list[2]->sp, "Pool's third argument is the flag gen, as in "
+					 "Pool(Node, 64, gen)");
+			} else if ((x->n != 2 && !gen) || args[1]->kind != TY_VALUE ||
+				   args[0]->kind == TY_VALUE || args[1]->len == 0 || args[1]->len > 0xffff) {
+				if (!(n > 1 && args[1]->kind == TY_ERROR))
 					error_at(x->sp, "Pool takes a type and a number of slots from 1 to "
 						 "65535, as in Pool(Node, 64)");
+			} else if (gen && args[1]->len > 0xff) {
+				error_at(x->list[1]->sp, "Pool(T, N, gen) has at most 255 slots: its links "
+					 "are the slot's number in one byte and its generation in a second");
 			} else {
-				t = t_pool(args[0], args[1]->len);
+				t = t_pool(args[0], args[1]->len, gen);
 			}
 		}
 		break;
@@ -1036,7 +1226,7 @@ struct type *ty_expr(struct tc *c, struct node *x)
 		t = array_type(c, x);
 		break;
 	case N_TY_REF: {
-		struct type *target = ty_expr(c, x->a);
+		struct type *target = ty_elem(c, x->a);
 		struct type *link = x->c ? ty_expr(c, x->c) : NULL;
 		const char *space = x->b ? x->b->name : NULL;
 		if (space && !known_space(space)) {
@@ -1055,6 +1245,14 @@ struct type *ty_expr(struct tc *c, struct node *x)
 			struct type k = *t;
 			k.flags = REF_POOL;
 			k.decl = x->d->decl;
+			if (pool_decl_gen(k.decl)) {  /* and its generation (docs/bytes.md §5.2) */
+				if (link->kind == TY_INT && link->bits != 8)
+					error_at(x->c->sp, "a link into the generational pool '%s' is "
+						 "&<u8 in %s>: one byte of slot number, one of generation",
+						 k.decl->name, k.decl->name);
+				k.b = t_uint_bits(16);
+				k.flags |= REF_GEN;
+			}
 			t = type_intern(&k);
 		}
 		if (x->flags & NF_OPT)
@@ -1089,8 +1287,13 @@ struct type *ty_expr(struct tc *c, struct node *x)
 		t = ty_expr(c, x->a);
 		break;
 	case N_TY_VARMODE:
-		error_at(x->sp, "variable-mode enums are not in Phase 1; use the fixed mode");
-		t = t_error;
+		t = varmode_type(c, x);
+		if (t->kind != TY_ERROR) {
+			error_at(x->sp, "%s has no size of its own: a variable-mode value lives in a "
+				 "sequential array ([%s; ..N], [%s; >..]) and is reached by reference "
+				 "(&%s)", tys(t), tys(t), tys(t), tys(t));
+			t = t_error;
+		}
 		break;
 	case N_ERROR:
 		t = t_error;
@@ -1372,6 +1575,18 @@ int type_layout(struct type *t)
 	case TY_ARRAY:
 		if ((rc = type_layout(t->a)) != 0)
 			break;
+		if (is_seq(t)) {
+			/* a sequential array is laid out as [u8; ..N]: N bytes and
+			 * their length (docs/enums.md §2) */
+			if (t->sub == ARR_CAP && !t->decl) {
+				uint32_t pre = t->len > 0xff ? 2 : 1;
+				align = pre;
+				size = align_up(pre + t->len, pre);
+			} else {
+				var = 1;
+			}
+			break;
+		}
 		align = t->a->align;
 		if (t->a->varsize || t->decl || is_varint(t->a)) {
 			var = 1;
@@ -1389,8 +1604,12 @@ int type_layout(struct type *t)
 		break;
 	case TY_REF:
 		if (t->b) {
+			/* a generational pool link is two bytes, slot and
+			 * generation: alignment 1 (docs/bytes.md §5.2) */
 			if ((rc = type_layout(t->b)) == 0)
 				size = align = t->b->size;
+			if (t->flags & REF_GEN)
+				align = 1;
 		} else {
 			struct type *tg = t->a;
 			int fat = tg->kind == TY_ARRAY && tg->sub != ARR_FIXED && tg->sub != ARR_CAP;
@@ -1419,12 +1638,17 @@ int type_layout(struct type *t)
 		var = t->a->varsize || t->b->varsize;
 		break;
 	case TY_TUPLE:  /* a named one is a state struct: byte-aligned (types.h) */
-		rc = lay_fields(t->list, t->n, t->name != NULL, 0, NULL, &size, &align, &var);
+		/* a state struct is byte-aligned on a part whose loads take any
+		 * address; on a 32-bit part its fields keep their alignment
+		 * (docs/thumb.md §2) */
+		rc = lay_fields(t->list, t->n, t->name != NULL && TARGET_PTR_SIZE == 2, 0, NULL, &size,
+				&align, &var);
 		if (rc == 0 && t->offs) {
 			size = 0;
 			for (uint32_t i = 0; i < t->n; i++)
 				if (t->offs[i] + t->list[i]->size > size)
 					size = t->offs[i] + t->list[i]->size;
+			size = align_up(size, align);
 		}
 		break;
 	case TY_STRUCT: {
@@ -1436,6 +1660,20 @@ int type_layout(struct type *t)
 	}
 	case TY_ENUM: {
 		struct node *e = struct_node(t);
+		if (is_varenum(t)) {
+			/* E..: each value at the size of its variant; size is the
+			 * largest, alignment 1 (docs/enums.md §2) */
+			size = 1;
+			for (uint32_t i = 0; i < e->n && rc == 0; i++) {
+				uint32_t s, a, n = variant_fields(t, e->list[i], ft);
+				int v;
+				rc = lay_fields(ft, n, 1, 1, NULL, &s, &a, &v);
+				if (1 + s > size)
+					size = 1 + s;
+			}
+			var = 1;
+			break;
+		}
 		uint32_t tag = enum_tag_size(t), psize = 0, palign = 1;
 		for (uint32_t i = 0; i < e->n && rc == 0; i++) {
 			uint32_t s, a;
@@ -1453,9 +1691,10 @@ int type_layout(struct type *t)
 		break;
 	}
 	case TY_OPAQUE:
-		if (is_pool(t)) {  /* the N slots, then the length; alignment 1 */
+		if (is_pool(t)) {  /* the N slots, [the N generations,] the length; alignment 1 */
 			if ((rc = type_layout(t->list[0])) == 0) {
-				size = t->list[0]->size * t->list[1]->len + pool_len_size(t);
+				size = (t->list[0]->size + (t->n == 3)) * t->list[1]->len +
+				       pool_len_size(t);
 				var = t->list[0]->varsize;
 			}
 		} else if (t->n) {
@@ -1463,6 +1702,9 @@ int type_layout(struct type *t)
 				size = t->list[0]->size;
 				align = t->list[0]->align;
 			}
+		} else if (t->decl) {  /* a program's handle: its engine knows its place */
+			size = 0;
+			align = 1;
 		} else {  /* Str: a view */
 			size = 2 * TARGET_PTR_SIZE;
 			align = TARGET_PTR_SIZE;
@@ -1986,6 +2228,9 @@ struct type *decl_type(struct tc *c, struct decl *d)
 	case DK_REG:
 		t = reg_declare(c, d);
 		break;
+	case DK_PROGRAM:
+		t = t_program(d, PT_DECL, NULL, 0);
+		break;
 	default:
 		break;
 	}
@@ -1998,7 +2243,10 @@ static void sig_binding(struct tc *c, struct node *x)
 {
 	struct decl *d = x->decl;
 	const char *space = x->d ? x->d->name : NULL;
-	if (space && !known_space(space))
+	/* a shared static's `in` names a region of the manifest, which the cores
+	 * pass checks (docs/cores.md §3) */
+	int shared = x->op == TOK_KW_STATIC && ((x->flags & NF_SHARED) || (x->b && x->b->kind == N_TY_SHARED));
+	if (space && !shared && !known_space(space))
 		error_at(x->d->sp, "unknown memory space '%s'; expected flash, ram, eeprom or "
 			 "mapped", space);
 	if (x->op == TOK_KW_STATIC && (x->flags & NF_VAR) && space && !strcmp(space, "flash"))
@@ -2080,6 +2328,9 @@ static void stage_bodies(struct tc *c, struct node *x)
 				error_at(x->nsp, "#[intrinsic] is for the standard library's built-ins; "
 					 "fn %s is not in it", x->name);
 		}
+		if (has_attr_kind(x, ATTR_FORMAT) && !c->mod->std)
+			error_at(x->nsp, "#[format] is for std.fmt's log levels; fn %s is not in the "
+				 "standard library", x->name);
 		if (x->c)
 			check_fn_body(c, x);
 		break;
@@ -2098,12 +2349,18 @@ static void stage_bodies(struct tc *c, struct node *x)
 			decl_type(c, x->decl);
 		}
 		break;
-	case N_REG:  /* the address: evaluated by the comptime interpreter */
+	case N_REG:  /* the address, a u32: evaluated by the comptime interpreter */
 		c->fn = NULL;
 		c->ret = NULL;
 		c->is_async = 0;
 		if (x->a)
-			check_init(c, x->a, t_usize);
+			check_init(c, x->a, t_uint_bits(32));
+		break;
+	case N_PROGRAM:
+		c->fn = NULL;
+		c->ret = NULL;
+		c->is_async = 0;
+		program_header(c, x);
 		break;
 	default:
 		break;
@@ -2146,6 +2403,7 @@ uint32_t type_variant(struct type *e, uint32_t k, int64_t *tag, uint32_t *tag_si
 	struct type *all[MAX_FIELDS];
 	uint32_t o[MAX_FIELDS], palign = 1, n = 0;
 	int64_t prev = -1;
+	int vm = is_varenum(e);
 	if (!en || k >= en->n)
 		return 0;
 	for (uint32_t i = 0; i < en->n; i++) {
@@ -2153,7 +2411,7 @@ uint32_t type_variant(struct type *e, uint32_t k, int64_t *tag, uint32_t *tag_si
 		int var;
 		prev = variant_value(NULL, en->list[i], prev);
 		m = variant_fields(e, en->list[i], all);
-		lay_fields(all, m, 0, 1, o, &s, &a, &var);
+		lay_fields(all, m, vm, 1, o, &s, &a, &var);
 		if (a > palign)
 			palign = a;
 		if (i == k) {
@@ -2163,9 +2421,121 @@ uint32_t type_variant(struct type *e, uint32_t k, int64_t *tag, uint32_t *tag_si
 			memcpy(offs, o, n * sizeof *offs);
 		}
 	}
-	*tag_size = enum_tag_size(e);
-	*payload_off = align_up(*tag_size, palign);
+	*tag_size = vm ? 1 : enum_tag_size(e);
+	*payload_off = vm ? 1 : align_up(*tag_size, palign);
 	return n;
+}
+
+/* The variant an expression writes out: E.V { … }, E.V(…) or E.V of
+ * the enum e (fixed or variable mode), or -1 (docs/enums.md §3). */
+int written_variant(struct node *x, const struct type *e)
+{
+	while (x && x->kind == N_PAREN)
+		x = x->a;
+	if (!x || !e || e->kind != TY_ENUM)
+		return -1;
+	struct node *m = x->kind == N_STRUCT_LIT || x->kind == N_CALL ? x->a : x;
+	struct decl *d = m && m->kind == N_MEMBER && !m->decl && m->a ? m->a->decl : NULL;
+	while (d && d->kind == DK_IMPORT)
+		d = d->target;
+	if (!d || d->kind != DK_ENUM || d != e->decl)
+		return -1;
+	struct node *en = struct_node(e);
+	for (uint32_t k = 0; en && k < en->n; k++)
+		if (en->list[k]->name == m->name)
+			return (int)k;
+	return -1;
+}
+
+uint32_t type_variant_count(const struct type *e)
+{
+	struct node *en = struct_node(e);
+	return en ? en->n : 0;
+}
+
+/* The bytes of variant k of E..: its tag and its payload, packed. */
+uint32_t type_variant_size(struct type *e, uint32_t k)
+{
+	struct node *en = struct_node(e);
+	struct type *ft[MAX_FIELDS];
+	uint32_t s = 0, a;
+	int var;
+	if (!en || k >= en->n)
+		return 1;
+	uint32_t n = variant_fields(e, en->list[k], ft);
+	if (lay_fields(ft, n, 1, 1, NULL, &s, &a, &var) != 0)
+		return 1;
+	return 1 + s;
+}
+
+/* ---- the variable mode ----------------------------------------------------- */
+
+/* E.. stores its tag in one byte and every payload as its bytes
+ * (docs/enums.md §2): each field needs a byte image, no link. */
+static void varmode_check(struct varenum *ve)
+{
+	struct type *v = ve->t, *ft[MAX_FIELDS];
+	struct node *e = struct_node(v);
+	char buf[160];
+	int64_t prev = -1;
+	ve->checked = 1;
+	for (uint32_t i = 0; e && i < e->n; i++) {
+		struct node *var = e->list[i];
+		prev = variant_value(NULL, var, prev);
+		if (prev > 0xff) {
+			error_at(ve->sp, "%s stores its tag in one byte, and %s.%s has the value %lld",
+				 tys(v), e->name, var->name, (long long)prev);
+			return;
+		}
+		uint32_t n = variant_fields(v, var, ft);
+		for (uint32_t j = 0; j < n; j++) {
+			struct type *f = ft[j];
+			const char *why = NULL;
+			if (f->kind == TY_REF && f->b)
+				why = "a payload of the variable mode holds bytes, not links";
+			else
+				why = wire_why(f, 0, buf, sizeof buf);
+			if (!why)
+				continue;
+			char fname[32];
+			if (var->list[j]->kind == N_FIELD)
+				snprintf(fname, sizeof fname, "'%s'", var->list[j]->name);
+			else
+				snprintf(fname, sizeof fname, "%u", j);
+			error_at(ve->sp, "%s stores each payload as its bytes, and field %s of %s.%s (%s) "
+				 "cannot be: %s", tys(v), fname, e->name, var->name, tys(f), why);
+			return;
+		}
+	}
+}
+
+static void varmode_checks(void)
+{
+	for (uint32_t i = 0; i < nvarenums; i++)
+		if (!varenums[i].checked)
+			varmode_check(&varenums[i]);
+}
+
+/* --layout: E.. of a non-generic enum the program uses, after the enum. */
+static void dump_varmode(FILE *out, struct node *x)
+{
+	for (uint32_t i = 0; i < nvarenums; i++) {
+		struct type *v = varenums[i].t;
+		if (v->decl != x->decl || v->n || type_layout(v) != 0)
+			continue;
+		uint32_t lo = UINT32_MAX;
+		for (uint32_t k = 0; k < x->n; k++)
+			if (type_variant_size(v, k) < lo)
+				lo = type_variant_size(v, k);
+		fprintf(out, "enum %s..: variable size %u to %u, align 1, tag 1\n", x->name, lo, v->size);
+		int64_t prev = -1;
+		for (uint32_t k = 0; k < x->n; k++) {
+			prev = variant_value(NULL, x->list[k], prev);
+			uint32_t vs = type_variant_size(v, k);
+			fprintf(out, "  %3lld  %s: %u byte%s\n", (long long)prev, x->list[k]->name, vs,
+				vs == 1 ? "" : "s");
+		}
+	}
 }
 
 /* ---- dump ---------------------------------------------------------------- */
@@ -2214,6 +2584,7 @@ static void dump_item(FILE *out, struct node *x)
 				fprintf(out, var ? ": payload variable" : ": payload %u", s);
 			fputc('\n', out);
 		}
+		dump_varmode(out, x);
 	}
 }
 
@@ -2224,12 +2595,17 @@ int types_check(struct program *p, int dump, FILE *out)
 	struct tc c = {.p = p, .underscore = intern_cstr(&p->names, "_")};
 	int before = diag_error_count();
 	init_types(p);
+	nvarenums = 0;
 	each_item(&c, decl_field_types);
 	each_item(&c, stage_decls);
+	varmode_checks();
 	if (diag_error_count() == before) {
 		each_item(&c, stage_sigs);
-		if (diag_error_count() == before)
+		varmode_checks();
+		if (diag_error_count() == before) {
 			each_item(&c, stage_bodies);
+			varmode_checks();
+		}
 	}
 	if (dump && diag_error_count() == before) {
 		for (uint32_t i = 0; i < p->nmods; i++)

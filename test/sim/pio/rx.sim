@@ -1,0 +1,60 @@
+# mote: sim rx.hex --std ../../../std --target rp2040
+# A receiving program with autopush, read by the core (docs/sim_pio.md §10,
+# rx.s): the script clocks 0xa5 then 0x3c in on GPIO4 (clock) and GPIO5
+# (data, set 0.5 us before each rising edge), one bit every 2 us from
+# 1200 us, when the setup (the crystal's 1 ms start among it) is long done.
+# The machine sees each pin two clk_sys cycles late (the synchroniser),
+# which at these speeds changes nothing.
+until 1300us
+at 1200us: GPIO5 high
+at 1200.5us: GPIO4 high
+at 1201.5us: GPIO4 low
+at 1202us: GPIO5 low
+at 1202.5us: GPIO4 high
+at 1203.5us: GPIO4 low
+at 1204us: GPIO5 high
+at 1204.5us: GPIO4 high
+at 1205.5us: GPIO4 low
+at 1206us: GPIO5 low
+at 1206.5us: GPIO4 high
+at 1207.5us: GPIO4 low
+at 1208us: GPIO5 low
+at 1208.5us: GPIO4 high
+at 1209.5us: GPIO4 low
+at 1210us: GPIO5 high
+at 1210.5us: GPIO4 high
+at 1211.5us: GPIO4 low
+at 1212us: GPIO5 low
+at 1212.5us: GPIO4 high
+at 1213.5us: GPIO4 low
+at 1214us: GPIO5 high
+at 1214.5us: GPIO4 high
+at 1215.5us: GPIO4 low
+at 1216us: GPIO5 low
+at 1216.5us: GPIO4 high
+at 1217.5us: GPIO4 low
+at 1218us: GPIO5 low
+at 1218.5us: GPIO4 high
+at 1219.5us: GPIO4 low
+at 1220us: GPIO5 high
+at 1220.5us: GPIO4 high
+at 1221.5us: GPIO4 low
+at 1222us: GPIO5 high
+at 1222.5us: GPIO4 high
+at 1223.5us: GPIO4 low
+at 1224us: GPIO5 high
+at 1224.5us: GPIO4 high
+at 1225.5us: GPIO4 low
+at 1226us: GPIO5 high
+at 1226.5us: GPIO4 high
+at 1227.5us: GPIO4 low
+at 1228us: GPIO5 low
+at 1228.5us: GPIO4 high
+at 1229.5us: GPIO4 low
+at 1230us: GPIO5 low
+at 1230.5us: GPIO4 high
+at 1231.5us: GPIO4 low
+expect r4 0xa5
+expect r5 0x3c
+expect r3 0
+expect stop break

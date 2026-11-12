@@ -1,0 +1,11 @@
+# mote: sim smoke.bin --machine m0plus.machine
+# A raw binary is loaded at the machine's boot address (docs/sim_cm.md
+# §9): smoke.bin is smoke.hex's bytes. movs 1, movs 1, five passes of adds
+# 1, subs 1, bne 2 (the last not taken: 1): 21 cycles.
+expect stop break
+expect cycles 21
+expect r1 15
+expect core 0 cycles 21
+expect xpsr 0x61000000
+expect pc 0x1000004a
+print mem 0x10000040 4

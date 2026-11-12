@@ -8,7 +8,7 @@
 // them reach a register. Fields are listed from bit 0 up; _ is reserved
 // space, written as 0.
 
-use hal.device.{Arch, Device, Edge, Enable, ExtInt, Io, Memory, Pin, Pull, Sense, Sleep, Wake}
+use hal.device.{Timer8Fast, Arch, Caps, Device, Edge, Enable, ExtInt, Io, Memory, PinChange, Pin, Pull, Sense, Sleep, System, Timer8, Usi, Wake}
 
 pub const DEVICE: Device = Device {
     name: "attiny85",
@@ -106,7 +106,7 @@ pub const SLEEP: [Sleep; 3] = [
     Sleep {
         mode: "Idle",
         wake_on: [INT0, PCINT0, TIMER1_COMPA, TIMER1_OVF, TIMER0_OVF, EE_RDY, ANA_COMP, ADC,
-                  TIMER1_COMPB, TIMER0_COMPA, TIMER0_COMPB, WDT, USI_START, USI_OVF],
+            TIMER1_COMPB, TIMER0_COMPA, TIMER0_COMPB, WDT, USI_START, USI_OVF],
     },
     Sleep { mode: "AdcNoise", wake_on: [INT0, PCINT0, EE_RDY, ADC, WDT, USI_START] },
     Sleep { mode: "PowerDown", wake_on: [INT0, PCINT0, WDT, USI_START] },
@@ -131,6 +131,16 @@ pub reg OCR0B @0x48 : u8
 // Shared with timer 1.
 pub reg TIMSK @0x59 : bits(u8) { _: 1, toie0: 1, toie1: 1, ocie0b: 1, ocie0a: 1, ocie1b: 1, ocie1a: 1, _: 1 }
 pub reg TIFR @0x58 : bits(u8) { _: 1, tov0: 1, tov1: 1, ocf0b: 1, ocf0a: 1, ocf1b: 1, ocf1a: 1, _: 1 } access w1c
+// Timer/Counter1 (datasheet §12): 8 bits on its own prescaler; cs1 the
+// clock divided by 2^(cs1 - 1) (0 stopped), ctc1 clears it after OCR1C;
+// com1a and pwm1a drive OC1A, which the cpu engine leaves alone. PLLCSR's
+// pcke would clock it from the PLL (64 MHz), which it does not use.
+pub reg TCCR1 @0x50 : bits(u8) { cs1: 4, com1a: 2, pwm1a: 1, ctc1: 1 }
+pub reg TCNT1 @0x4F : u8
+pub reg OCR1A @0x4E : u8
+pub reg OCR1B @0x4B : u8
+pub reg OCR1C @0x4D : u8
+pub reg PLLCSR @0x47 : bits(u8) { plock: 1, plle: 1, pcke: 1, _: 4, lsm: 1 } access { plock: ro }
 // PSR0 and PSR1 clear themselves once the prescaler is reset; FOC1A and
 // FOC1B are strobes.
 pub reg GTCCR @0x4C : bits(u8) { psr0: 1, psr1: 1, foc1a: 1, foc1b: 1, com1b: 2, pwm1b: 1, tsm: 1 } access { foc1a: wo, foc1b: wo }
@@ -182,6 +192,16 @@ pub const ENABLES: [Enable; 14] = [
 
 // ---- the tick ------------------------------------------------------------------
 
+// [std] tick (docs/exec.md §14.4), configured from mote.toml as DEVICE.clock
+// is (0: not given): Timer0's prescaler makes the tick, 256 of its counts,
+// 256 × TICK_PRESCALER cycles; 64 when no tick is asked for. The compiler
+// accepts only a tick the prescaler can make (8, 64, 256 or 1024).
+pub const STD_TICK_US: u32 = 0
+pub const TICK_PRESCALER: u32 = if STD_TICK_US == 0 { 64 } else { (STD_TICK_US as u64 * (DEVICE.clock / 1.hz()) as u64 / 256_000_000) as u32 }
+
+// Timer0's clock select for TICK_PRESCALER (cs0: 2 is /8, 3 /64, 4 /256, 5 /1024).
+pub const TICK_CS: u8 = if TICK_PRESCALER == 8 { 2 } else if TICK_PRESCALER == 256 { 4 } else if TICK_PRESCALER == 1024 { 5 } else { 3 }
+
 // doc.pdf: the micro executor has "u16 ticks from one 8-bit timer overflow
 // ISR", and an executor's hardware timer comes "from the manifest". Here
 // it is Timer0 at clock / 64 with its overflow interrupt (hal.timer.tick's
@@ -189,9 +209,98 @@ pub const ENABLES: [Enable; 14] = [
 // runs, calls this before its loop (docs/exec.md §3.3); the executor writes
 // the same registers whole at reset (docs/exec.md §3).
 pub fn tick_start() {
-    TCCR0B = 3                  // cs0: clock / 64
+    TCCR0B = TICK_CS            // cs0: clock / TICK_PRESCALER (64 by default)
     TIMSK.toie0 = 1
 }
+
+// ---- what the micro executor and hal.pcint need of the part --------------------
+
+// The executor's set-up (docs/exec.md §3), which runs first after the
+// startup, so these registers hold their reset value, 0, and are written
+// whole: with the tick (a task can wait for time), Timer0 at clock / 64
+// with its overflow interrupt; and sleep enabled in `mode` (idle with the
+// tick, Timer0 runs there; else power-down).
+pub fn exec_tick() {
+    TCCR0B = TICK_CS            // cs0: clock / TICK_PRESCALER (64 by default)
+    TIMSK = 0x02                // toie0
+}
+pub fn exec_sleep(mode: Mode) { MCUCR = 0x20 | (mode as u8) << 3 }   // se, and sm (bits 3, 4)
+
+// hal.pcint's: the pins of `mask` (port B) raise PCINT0, or no longer do.
+pub fn pcint_on(mask: u8) {
+    PCMSK = PCMSK | mask
+    GIMSK.pcie = 1
+}
+pub fn pcint_off(mask: u8) { PCMSK = PCMSK & ~mask }
+
+// ---- the cpu engine's timer --------------------------------------------------
+
+// The cpu engine's isr mode (docs/program.md §17.11) runs a program's
+// steps from Timer1's compare A (state slot 0) or B (slot 1), the timer in
+// normal mode at clk/64 (cs1 = 7), so a tick is 64 core cycles, 8 µs at 8
+// MHz, and its 8 bits wrap every 2 ms: a step further off goes in chunks
+// (docs/program.md §17.11.5). The micro executor's Timer0 is left alone.
+// CPU_TIMER_COUNT is TCNT1's address, which a routine reads at a region's
+// start.
+pub const CPU_TIMER_HZ: u32 = (DEVICE.clock / 1.hz()) as u32 / 64
+pub const CPU_TIMER_COUNT: u32 = 0x4F
+pub const CPU_TIMER_BITS: u32 = 8
+
+#[isr_safe]
+pub fn cpu_timer_now() -> u32 { TCNT1 as u32 }
+
+// Compare A at at's low 8 bits: its flag cleared and its interrupt on;
+// whether the count is past it already (the match then comes a wrap
+// later, so the caller runs the step at once).
+#[isr_safe]
+pub fn cpu_timer_set0(at: u32) -> bool {
+    OCR1A = at as u8
+    TIFR = 0x40
+    ((at as u8 -% TCNT1) as i8) < 2
+}
+
+#[isr_safe]
+pub fn cpu_timer_set1(at: u32) -> bool {
+    OCR1B = at as u8
+    TIFR = 0x20
+    ((at as u8 -% TCNT1) as i8) < 2
+}
+
+// Compare A's (B's) interrupt on, the timer started if it was not.
+#[isr_safe]
+pub fn cpu_timer_on0() {
+    timer1_on()
+    TIMSK.ocie1a = 1
+}
+#[isr_safe]
+pub fn cpu_timer_on1() {
+    timer1_on()
+    TIMSK.ocie1b = 1
+}
+
+// Timer1 running at clk/64, and sleep (when the executor enabled it) in
+// idle, the deepest mode whose clock counts Timer1: the executors choose
+// power-down when no task waits for time (docs/exec.md §3).
+#[isr_safe]
+fn timer1_on() {
+    if TCCR1.cs1 == 0 {
+        TCCR1 = 7
+    }
+    if MCUCR.se == 1 {
+        MCUCR.sm = 0
+    }
+}
+
+// The compare's flag is cleared by its interrupt's entry: nothing to do.
+#[isr_safe]
+pub fn cpu_timer_ack0() {}
+#[isr_safe]
+pub fn cpu_timer_ack1() {}
+
+#[isr_safe]
+pub fn cpu_timer_off0() { TIMSK.ocie1a = 0 }
+#[isr_safe]
+pub fn cpu_timer_off1() { TIMSK.ocie1b = 0 }
 
 // ---- universal serial interface -----------------------------------------------
 
@@ -201,3 +310,85 @@ pub reg USIBR @0x30 : u8 access ro
 pub reg USISR @0x2E : bits(u8) { usicnt: 4, usidc: 1, usipf: 1, usioif: 1, usisif: 1 } access { usidc: ro, usipf: w1c, usioif: w1c, usisif: w1c }
 // USICLK and USITC are strobes: they read as 0.
 pub reg USICR @0x2D : bits(u8) { usitc: 1, usiclk: 1, usics: 2, usiwm: 2, usioie: 1, usisie: 1 } access { usitc: wo, usiclk: wo }
+
+// ---- the registers by what they do (docs/manifest.md §14) ----------------------
+
+pub const SYSTEM: System = System {
+    reset_flags: "MCUSR",
+    watchdog: "WDTCR",
+    sleep: "MCUCR",
+    pull_ups: "MCUCR",
+    int_sense: "MCUCR",
+}
+
+pub const TIMER0: Timer8 = Timer8 {
+    control_a: "TCCR0A",
+    control_b: "TCCR0B",
+    count: "TCNT0",
+    compare_a: "OCR0A",
+    compare_b: "OCR0B",
+    prescaler: "GTCCR",
+    overflow: "TIMER0_OVF",
+    match_a: "TIMER0_COMPA",
+    match_b: "TIMER0_COMPB",
+}
+
+// Timer/Counter1, 8 bits on its own prescaler: the cpu engine's isr mode
+// runs its programs from compare A and B (docs/program.md §17.11).
+pub const TIMER1: Timer8Fast = Timer8Fast {
+    control: "TCCR1",
+    count: "TCNT1",
+    compare_a: "OCR1A",
+    compare_b: "OCR1B",
+    top: "OCR1C",
+    overflow: "TIMER1_OVF",
+    match_a: "TIMER1_COMPA",
+    match_b: "TIMER1_COMPB",
+}
+
+// The USI and its two-wire pins (datasheet 15.3.4: SDA is PB0, DI; SCL is
+// PB2, USCK).
+pub const USI: Usi = Usi {
+    data: "USIDR",
+    buffer: "USIBR",
+    status: "USISR",
+    control: "USICR",
+    sda: PB0,
+    scl: PB2,
+}
+
+pub const PIN_CHANGES: [PinChange; 1] = [PinChange { vector: "PCINT0", mask: "PCMSK" }]
+
+// The field each vector's pending interrupt sets (its flag; FLAGS lists
+// the ones the simulator models).
+pub const FLAGS: [Enable; 9] = [
+    Enable { vector: "INT0", reg: "GIFR", field: "intf0" },
+    Enable { vector: "PCINT0", reg: "GIFR", field: "pcif" },
+    Enable { vector: "TIMER0_OVF", reg: "TIFR", field: "tov0" },
+    Enable { vector: "TIMER0_COMPA", reg: "TIFR", field: "ocf0a" },
+    Enable { vector: "TIMER0_COMPB", reg: "TIFR", field: "ocf0b" },
+    Enable { vector: "TIMER1_OVF", reg: "TIFR", field: "tov1" },
+    Enable { vector: "TIMER1_COMPA", reg: "TIFR", field: "ocf1a" },
+    Enable { vector: "TIMER1_COMPB", reg: "TIFR", field: "ocf1b" },
+    Enable { vector: "WDT", reg: "WDTCR", field: "wdif" },
+]
+
+// ---- the capability set ------------------------------------------------------
+
+// The capability set (docs/manifest.md §17): 512 bytes of RAM, so no data
+// stacks, and 8 KB of flash, which doc.pdf's table does not count as room
+// for the soft f32 routines ("ATmega328 and up"); the core runs from its
+// flash with no cache, so cycle counts are exact. Tier 0.
+pub const CAPS: Caps = Caps {
+    softfloat: false,
+    softfloat64: false,
+    fpu32: false,
+    fpu64: false,
+    exact_timing: true,
+    datastacks: false,
+    dma: false,
+    cores: 1,
+    programs: "",
+    radio: false,
+    usb: false,
+}

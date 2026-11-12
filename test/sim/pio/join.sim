@@ -1,0 +1,18 @@
+# mote: sim join.hex --std ../../../std --target rp2040
+# FIFO join from the system's side (docs/sim_pio.md §8, join.s):
+# DBG_CFGINFO 32 instructions, 4 machines, FIFOs of 4. With FJOIN_TX, TX0
+# holds 8 (FLEVEL 0x8) and FSTAT has TX0 full (bit 16), RX0 full and empty
+# at once (bits 0 and 8), the other machines' FIFOs empty (0x0e010f01); the
+# ninth word sets TXOVER0 (bit 16). FJOIN_RX flushes both (FLEVEL 0); the
+# eight forced pushes fill RX0 (FLEVEL 0x80), FSTAT RX0 full, TX0 full and
+# empty (0x0f010e01), and the words come out in order.
+expect r8 0x00200404
+expect r9 0x8
+expect r10 0x0e010f01
+expect r11 0x10000
+expect r12 0
+expect r4 0x80
+expect r5 0x0f010e01
+expect r6 0
+expect r7 1
+expect stop break

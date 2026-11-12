@@ -1,0 +1,4 @@
+# The ATmega328P at 16 MHz: the simulator's Timer/Counter1 (docs/sim.md §8.3.1).
+[target]
+device = "atmega328p"
+clock = "16MHz"

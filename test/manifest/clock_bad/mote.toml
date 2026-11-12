@@ -1,0 +1,14 @@
+[target]
+device = "attiny85"
+clock = "16.5"
+opt = "size"
+
+[target.attiny85]
+clock = "dynamic"
+speed = 3
+
+[flash]
+programmer = "usbasp"
+bootloader = "0x1780"
+port = "/dev/ttyUSB0"
+baud = 0

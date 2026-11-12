@@ -1,0 +1,10 @@
+# test/exec/full/tick (docs/exec.md §14.4): the RP2040 counts TIMER's
+# microseconds, so [std] tick = "1us" is its one tick.
+[project]
+name = "tick"
+
+[target]
+device = "rp2040"
+
+[std]
+tick = "250us"

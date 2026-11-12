@@ -1,0 +1,23 @@
+cycles on the rp2350 at 150000000 Hz, from a function's first instruction to its return
+code in SRAM (#[ram]) takes these cycles; from XIP flash each 8-byte line it reads costs a miss of 48 cycles the first time, so its worst case is bounded (mote timing FN: how many lines)
+     best   worst  function
+      253       -  __reset              unbounded: calls hal.devices.rp2350.clock_init, which is unbounded
+        0       -  exec.full.run        unbounded: its control flow has a cycle that is not a loop
+       53       -  sensor_edge          unbounded: the loop at 0x10000590 (bb1) has no constant trip count
+       25       -  uart_rx              unbounded: the loop at 0x100005fe (bb1) has no constant trip count
+       84       -  hal.devices.rp2350.clock_init unbounded: the loop at 0x10000672 (bb1) has no constant trip count
+       16       -  hal.gpio.banks_on    unbounded: the loop at 0x10000700 (bb1) has no constant trip count
+       26       -  exec.event.remove    unbounded: the loop at 0x1000071a (bb1) has no constant trip count
+       12     208  exec.event.alarm     bounded (XIP miss cost 192: 4 lines)
+       11     155  hal.timer.tick.alarm bounded (XIP miss cost 144: 3 lines)
+       25       -  hal.uart.on          unbounded: the loop at 0x100007b0 (bb1) has no constant trip count
+       11       -  exec.event.fire      unbounded: the loop at 0x100007d8 (bb1) has no constant trip count
+       24     312  exec.event.ready     bounded (XIP miss cost 288: 6 lines)
+        -       -  __trap               does not return
+        -       -  __trap_shift         does not return
+        -       -  __trap_overflow      does not return
+        -       -  __bad_interrupt      does not return
+isr IO_IRQ_BANK0 sensor_edge: unbounded (exception entry and return: 22 more)
+isr UART0_IRQ uart_rx: unbounded (exception entry and return: 22 more)
+isr TIMER_IRQ_0 hal.timer.tick.alarm: up to 155 cycles, bounded (XIP miss cost 144: 3 lines) (exception entry and return: 22 more)
+--- exit 0

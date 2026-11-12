@@ -1,0 +1,8 @@
+stop      until
+time      30000 cycles (30.000 ms), 30000 executed, 0 asleep (0.000 us)
+stack     6 bytes (lowest SP 0x0259)
+log       0.000044 info  hello
+log       0.002179 warn  count = 1234 (4d2), delta -5, ok true
+log       0.010708 error big DEADBEEF = 3735928559, bits 101
+log       0.022445 debug {t} = 250 µs, -300
+--- exit 0

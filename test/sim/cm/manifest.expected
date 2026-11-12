@@ -1,0 +1,9 @@
+machine   m0plus-xip (ARMv6-M, 1 core, 1000000 Hz)
+cpuid     0x410cc601
+nvic      32 interrupts, 2 priority bits (4 levels)
+boot      0x10000000
+systick   processor clock (no reference: CLKSOURCE reads 1)
+region    flash     0x10000000  64 KiB   rx   cost 2, miss 10 per 8-byte line
+region    sram      0x20000000  32 KiB   rwx  cost 2, wait 1
+region    sio       0xd0000000  256 B    rw   cost 1
+--- exit 0

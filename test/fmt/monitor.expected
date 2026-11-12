@@ -1,0 +1,10 @@
+flash 252 of 8192 bytes, ram 0 of 512 bytes, stack 6 bytes from 0x025f
+stk500v1: would write the attiny85 (signature 1E 93 0B) on hello.sim-capture at 19200 baud: 252 bytes in 4 pages of 64, then read them back to verify
+# monitor hello.sim-capture at 9600 baud, log table of the program (built, not written); times are the bytes' places at the baud (a capture)
+0.000000 ?     skipped 95 bytes that start no record
+0.098958 info  hello
+0.101041 warn  count = 1234 (4d2), delta -5, ok true
+0.109375 error big DEADBEEF = 3735928559, bits 101
+0.120833 debug {t} = 250 µs, -300
+# 4 records, 95 bytes dropped; end of input
+--- exit 0

@@ -1,0 +1,9 @@
+--- stderr
+err_blocks.mt:57:9: error: program 'c' needs 20 instruction slots and a state machine of the PIO engine: PIO0 has 12 of 32 slots free ('a' takes 0..19); PIO1 has 12 of 32 slots free ('b' takes 0..19)
+  57 | program c { // error@+0: program 'c' needs 20 instruction slots and a state machine of the PIO engine: PIO0 has 12 of 32 slots free ('a' takes 0..19); PIO1 has 12 of 32 slots free ('b' takes 0..19)
+     |         ^
+err_blocks.mt:5:9: note: 'a' is placed first
+   5 | program a {
+     |         ^
+1 error generated.
+--- exit 1

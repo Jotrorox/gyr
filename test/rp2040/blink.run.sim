@@ -1,0 +1,15 @@
+# mote: sim blink.mt
+# test/hw/attiny85/blink.run.sim's timeline on the RP2040: GPIO25 toggles
+# every 500 ms of counted cycles (62 500 000 at 125 MHz, docs/thumb.md
+# §6.8) plus the loop's few cycles (7, 56 ns: the edges are 500.000056 ms
+# apart), from about 1.1 ms on: the startup's clock_init waits for the
+# crystal (1 ms) and the PLL first, where the ATtiny85 starts at once. The
+# tolerance against the AVR's timeline is that start and the loop's
+# cycles; the windows below are 0.3 ms wide.
+until 1600ms
+expect GPIO25 toggles 4
+expect GPIO25 high at 501000us
+expect GPIO25 low at 501300us
+expect GPIO25 high at 1001300us
+expect GPIO25 low at 1501300us
+expect stop until

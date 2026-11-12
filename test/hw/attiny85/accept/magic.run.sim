@@ -1,0 +1,8 @@
+# mote: sim src/main.mt
+# The bootloader's magic word at RAMEND (B0 07, docs/hw.md §3), which the
+# program's reserved bytes keep out of the stack, written there by the
+# script: the next pin change goes to micronucleus's USB handler, which
+# the model does not run, and the simulator says so.
+until 6100ms
+at 6000ms: mem 0x025e 0x07 0xb0
+at 6050ms: PB0 low

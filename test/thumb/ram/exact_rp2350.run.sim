@@ -1,0 +1,4 @@
+# mote: sim exact.mt --target rp2350 --profile --xip
+# exact.mt in the RP2350's simulator with the XIP cache on: the same checks
+# with the Cortex-M33's cycles.
+expect stop break

@@ -25,6 +25,21 @@ struct out {
 	size_t col0;    /* column at which the buffer's first line starts */
 	size_t limit;   /* trial render: give up past this many bytes (0: none) */
 	int over;       /* the trial render went past limit or broke a line */
+	struct fmt_src *src;   /* mote fmt: the source's layout; NULL: canonical */
+};
+
+/* What mote fmt keeps of the source (docs/tools.md §4): its text, its
+ * tokens (to find the delimiters of a list), its comments, the next
+ * comment to print, and the first comment it could not place. */
+struct fmt_src {
+	const char *text;
+	uint32_t len;
+	const struct token *t;
+	uint32_t nt;
+	span *cm;
+	uint32_t ncm, ci;
+	uint32_t nlost;
+	span lost;
 };
 
 static void put_n(struct out *o, const char *s, size_t n)
@@ -88,6 +103,308 @@ static void pr_list(struct out *o, struct node *const *v, uint32_t n, const char
 	}
 }
 
+/* ---- mote fmt: the source's layout (docs/tools.md §4) ------------------- */
+
+/* The extent of x in the source: its span and every child's. */
+static void extent(const struct node *x, uint32_t *lo, uint32_t *hi, int depth)
+{
+	if (!x || depth > 400)
+		return;
+	if (x->sp.end > x->sp.start || x->sp.start) {
+		if (x->sp.start < *lo)
+			*lo = x->sp.start;
+		if (x->sp.end > *hi)
+			*hi = x->sp.end;
+	}
+	if ((x->kind == N_OPAQUE || x->kind == N_PROGRAM) && x->ntoks &&
+	    x->toks[x->ntoks - 1].sp.end > *hi)
+		*hi = x->toks[x->ntoks - 1].sp.end;
+	const struct node *k[5] = {x->a, x->b, x->c, x->d, x->attrs};
+	for (int i = 0; i < 5; i++)
+		extent(k[i], lo, hi, depth + 1);
+	for (uint32_t i = 0; i < x->n; i++)
+		extent(x->list[i], lo, hi, depth + 1);
+}
+
+static uint32_t x_start(const struct node *x)
+{
+	uint32_t lo = UINT32_MAX, hi = 0;
+	extent(x, &lo, &hi, 0);
+	return lo;
+}
+
+static uint32_t x_end(const struct node *x)
+{
+	uint32_t lo = UINT32_MAX, hi = 0;
+	extent(x, &lo, &hi, 0);
+	return hi;
+}
+
+static int has_nl(const struct out *o, uint32_t a, uint32_t b)
+{
+	return a < b && memchr(o->src->text + a, '\n', b - a) != NULL;
+}
+
+/* A line holding only white space strictly inside [a, b). */
+static int has_blank(const struct out *o, uint32_t a, uint32_t b)
+{
+	const char *t = o->src->text;
+	int seen = 0, empty = 0;
+	for (uint32_t i = a; i < b; i++) {
+		if (t[i] == '\n') {
+			if (seen && empty)
+				return 1;
+			seen = 1;
+			empty = 1;
+		} else if (t[i] != ' ' && t[i] != '\t' && t[i] != '\r') {
+			empty = 0;
+		}
+	}
+	return 0;
+}
+
+/* The index of the first token, not a NEWLINE, that starts at or after off. */
+static uint32_t tok_from(const struct out *o, uint32_t off)
+{
+	const struct fmt_src *f = o->src;
+	uint32_t lo = 0, hi = f->nt;
+	while (lo < hi) {
+		uint32_t mid = (lo + hi) / 2;
+		if (f->t[mid].sp.start < off)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	while (lo + 1 < f->nt && f->t[lo].kind == TOK_NEWLINE)
+		lo++;
+	return lo;
+}
+
+/* The first token of kind k at or after off. */
+static uint32_t tok_find(const struct out *o, uint32_t off, enum tok_kind k)
+{
+	uint32_t i = tok_from(o, off);
+	while (i + 1 < o->src->nt && o->src->t[i].kind != k)
+		i++;
+	return i;
+}
+
+/* The closer of the bracket at token i ('<' closes at the first '>' at
+ * its depth). */
+static uint32_t tok_close(const struct out *o, uint32_t i)
+{
+	const struct token *t = o->src->t;
+	int depth = 0;
+	enum tok_kind open = t[i].kind;
+	for (uint32_t j = i; j + 1 < o->src->nt; j++) {
+		enum tok_kind k = t[j].kind;
+		if (open == TOK_LT) {
+			depth += k == TOK_LT;
+			depth -= k == TOK_GT;
+			if (k == TOK_GT && depth == 0)
+				return j;
+			continue;
+		}
+		depth += k == TOK_LPAREN || k == TOK_LBRACKET || k == TOK_LBRACE;
+		depth -= k == TOK_RPAREN || k == TOK_RBRACKET || k == TOK_RBRACE;
+		if (depth == 0)
+			return j;
+	}
+	return o->src->nt - 1;
+}
+
+/* Comments that start before off and were not printed: lost. */
+static void lost_before(struct out *o, uint32_t off)
+{
+	struct fmt_src *f = o->src;
+	while (f->ci < f->ncm && f->cm[f->ci].start < off) {
+		if (!f->nlost++)
+			f->lost = f->cm[f->ci];
+		f->ci++;
+	}
+}
+
+static size_t out_col(const struct out *o)
+{
+	size_t c = o->n;
+	while (c > 0 && o->s[c - 1] != '\n')
+		c--;
+	return o->n - c;
+}
+
+static void put_comment(struct out *o, span c)
+{
+	const char *t = o->src->text;
+	uint32_t e = c.end;
+	while (e > c.start && (t[e - 1] == ' ' || t[e - 1] == '\t' || t[e - 1] == '\r'))
+		e--;
+	put_n(o, t + c.start, e - c.start);
+}
+
+/* A comment after code on its line: its column is kept when the code ends
+ * before it (comments aligned by hand stay aligned), else one space. */
+static void put_trailing(struct out *o, span c)
+{
+	uint32_t ls = c.start;
+	while (ls > 0 && o->src->text[ls - 1] != '\n')
+		ls--;
+	size_t want = c.start - ls, col = out_col(o);
+	put(o, " ");
+	for (col++; col < want; col++)
+		put(o, " ");
+	put_comment(o, c);
+}
+
+/* The line break the source has between a (where what was printed ends)
+ * and b (where what comes next starts), with the comments between them: a
+ * comment on a's line stays there, every other on a line of its own at the
+ * current indentation, and one blank line is kept for one or more, except
+ * right after an opening delimiter (at_open) and right before a closer
+ * (at_close). With dedent, the indentation drops by one before the last
+ * line break (the closer's line). */
+static void vbreak(struct out *o, uint32_t a, uint32_t b, int at_open, int at_close, int dedent)
+{
+	struct fmt_src *f = o->src;
+	lost_before(o, a);
+	uint32_t prev = a;
+	int lines = 0;   /* own-line comments printed */
+	while (f->ci < f->ncm && f->cm[f->ci].start < b) {
+		span c = f->cm[f->ci++];
+		if (prev == a && !has_nl(o, a, c.start)) {
+			put_trailing(o, c);
+		} else {
+			if (has_blank(o, prev, c.start) && (!at_open || lines))
+				put(o, "\n");
+			nl(o);
+			put_comment(o, c);
+			lines++;
+		}
+		prev = c.end;
+	}
+	if (has_blank(o, prev, b) && !at_close && (!at_open || lines))
+		put(o, "\n");
+	if (dedent)
+		o->indent--;
+	nl(o);
+}
+
+static void pr_attrs(struct out *o, const struct node *attrs, uint32_t next);
+
+/* x with its attributes, if it has any (an item). */
+static void fl_item(struct out *o, const struct node *x)
+{
+	if (x->attrs && x->attrs->n) {
+		uint32_t last = x->attrs->list[x->attrs->n - 1]->sp.end;
+		pr_attrs(o, x->attrs, o->src->t[tok_from(o, last)].sp.start);
+	}
+	pr(o, x);
+}
+
+enum {
+	FL_PAD = 1,      /* "{ a, b }": a space inside the delimiters on one line */
+	FL_COMMA = 2,    /* elements separated by commas */
+	FL_TUPLE1 = 4,   /* a one-element tuple keeps its comma */
+	FL_LINES = 8,    /* statements and items: always one per line */
+};
+
+/* The list v[0..n) between the delimiter of kind ok first found at or
+ * after offset from and its closer, as the source breaks it: an element
+ * that starts a line there starts one here, at one more indentation; a
+ * closer on its own line stays on its own line, after a comma. */
+static void fl_delim(struct out *o, uint32_t from, enum tok_kind ok, const char *open,
+		     const char *close, struct node *const *v, uint32_t n, int flags)
+{
+	uint32_t oi = tok_find(o, from, ok), zi = tok_close(o, oi);
+	uint32_t a = o->src->t[oi].sp.end, z = o->src->t[zi].sp.start;
+	if (ok == TOK_LT && n) {
+		/* The parser splits a `>>` that closes two lists in place, so
+		 * the closer is found in the text: the `>` after the last one. */
+		const char *t = o->src->text;
+		z = x_end(v[n - 1]);
+		while (z < o->src->len && t[z] != '>')
+			z++;
+	}
+	put(o, open);
+	if (n == 0) {
+		struct fmt_src *f = o->src;
+		lost_before(o, a);
+		if (f->ci < f->ncm && f->cm[f->ci].start < z) {
+			o->indent++;
+			vbreak(o, a, z, 1, 1, 1);
+		}
+		put(o, close);
+		return;
+	}
+	int broken = 0;
+	uint32_t prev_end = a;
+	for (uint32_t i = 0; i <= n && !broken; i++) {
+		uint32_t s = i < n ? x_start(v[i]) : z;
+		broken = has_nl(o, prev_end, s);
+		if (i < n)
+			prev_end = x_end(v[i]);
+	}
+	if (broken)
+		o->indent++;
+	uint32_t s0 = x_start(v[0]);
+	if (has_nl(o, a, s0))
+		vbreak(o, a, s0, 1, 0, 0);
+	else if (flags & FL_PAD)
+		put(o, " ");
+	for (uint32_t i = 0, j = 0; i < n; i = j) {
+		/* A range of bit fields (pb0..pb5: 1) is one field per name in
+		 * the tree, all with its span: it is printed as written. */
+		for (j = i + 1; j < n && v[i]->kind == N_FIELD && v[j]->sp.start == v[i]->sp.start; j++)
+			;
+		if (j > i + 1)
+			put_span(o, v[i]->sp);
+		else
+			fl_item(o, v[i]);
+		uint32_t e = x_end(v[i]);
+		/* An arm whose body is a block ends its line without a comma. */
+		int block_arm = (v[i]->kind == N_ARM || v[i]->kind == N_SELECT_ARM) && v[i]->c &&
+				v[i]->c->kind == N_BLOCK;
+		if (j < n) {
+			uint32_t s = x_start(v[j]);
+			if ((flags & FL_COMMA) && !(block_arm && has_nl(o, e, s)))
+				put(o, ",");
+			if (has_nl(o, e, s))
+				vbreak(o, e, s, 0, 0, 0);
+			else if (flags & FL_LINES)
+				put(o, "; ");   /* statements on one line, as written */
+			else
+				put(o, " ");
+			continue;
+		}
+		if (has_nl(o, e, z)) {
+			if ((flags & FL_COMMA) && !block_arm)
+				put(o, ",");
+			vbreak(o, e, z, 0, 1, 1);
+		} else {
+			if ((flags & FL_TUPLE1) && n == 1)
+				put(o, ",");
+			if (flags & FL_PAD)
+				put(o, " ");
+			if (broken)
+				o->indent--;
+		}
+	}
+	put(o, close);
+}
+
+/* The break the source may have after an operator, between a and b. */
+static void fl_cont(struct out *o, uint32_t a, const struct node *rhs)
+{
+	if (o->src && has_nl(o, a, x_start(rhs))) {
+		o->indent++;
+		vbreak(o, a, x_start(rhs), 0, 0, 0);
+		pr(o, rhs);
+		o->indent--;
+		return;
+	}
+	put(o, " ");
+	pr(o, rhs);
+}
+
 /* Prints x into a fresh buffer in arena a, if it fits on one line in at
  * most limit bytes; returns NULL otherwise. The render stops as soon as it
  * cannot fit, so trying a one-line form costs O(limit), not the size of x:
@@ -141,6 +458,10 @@ static void pr_body(struct out *o, struct node *const *v, uint32_t n)
 
 static void pr_block(struct out *o, const struct node *b)
 {
+	if (o->src) {
+		fl_delim(o, b->sp.start, TOK_LBRACE, "{", "}", b->list, b->n, FL_PAD | FL_LINES);
+		return;
+	}
 	put(o, "{");
 	pr_body(o, b->list, b->n);
 }
@@ -176,7 +497,9 @@ static void pr_inline_braces(struct out *o, struct node *const *v, uint32_t n)
 	put(o, " }");
 }
 
-static void pr_attrs(struct out *o, const struct node *attrs)
+/* The attributes of an item that starts (after them) at next; in fmt mode
+ * each stays on its line or on the item's, as in the source. */
+static void pr_attrs(struct out *o, const struct node *attrs, uint32_t next)
 {
 	if (!attrs)
 		return;
@@ -184,12 +507,22 @@ static void pr_attrs(struct out *o, const struct node *attrs)
 		const struct node *a = attrs->list[i];
 		put(o, "#[");
 		put(o, a->name);
-		if (a->n) {
+		if (a->n && o->src) {
+			fl_delim(o, a->nsp.end, TOK_LPAREN, "(", ")", a->list, a->n, FL_COMMA);
+		} else if (a->n) {
 			put(o, "(");
 			pr_list(o, a->list, a->n, ", ");
 			put(o, ")");
 		}
 		put(o, "]");
+		if (o->src) {
+			uint32_t b = i + 1 < attrs->n ? attrs->list[i + 1]->sp.start : next;
+			if (has_nl(o, a->sp.end, b))
+				vbreak(o, a->sp.end, b, 0, 0, 0);
+			else
+				put(o, " ");
+			continue;
+		}
 		nl(o);
 	}
 }
@@ -198,6 +531,10 @@ static void pr_generics(struct out *o, const struct node *g)
 {
 	if (!g)
 		return;
+	if (o->src) {
+		fl_delim(o, g->sp.start, TOK_LT, "<", ">", g->list, g->n, FL_COMMA);
+		return;
+	}
 	put(o, "<");
 	for (uint32_t i = 0; i < g->n; i++) {
 		if (i)
@@ -211,8 +548,79 @@ static void pr_generics(struct out *o, const struct node *g)
 	put(o, ">");
 }
 
+/* core N { items } (docs/cores.md §1): its async fn main, which is the
+ * block itself (toks[0] where it starts), and its #[isr] fns, the
+ * parser's copies named core.N.NAME that follow it in the file, in the
+ * order of the source. */
+/* The item-form core blocks of the file being printed, each with the
+ * #[isr] fns that follow it there (set by pr_items). */
+static struct core_ent {
+	const struct node *core;
+	struct node *const *isrs;
+	uint32_t n;
+} core_tab[4];
+static uint32_t ncore_tab;
+
+static void pr_core_items(struct out *o, const struct node *x)
+{
+	struct node *const *isrs = NULL;
+	uint32_t nisrs = 0;
+	for (uint32_t i = 0; i < ncore_tab; i++)
+		if (core_tab[i].core == x) {
+			isrs = core_tab[i].isrs;
+			nisrs = core_tab[i].n;
+		}
+	uint32_t n = nisrs + 1;
+	struct node **v = arena_alloc(o->a, n * sizeof *v);
+	struct node *m = arena_alloc(o->a, sizeof *m);
+	memset(m, 0, sizeof *m);
+	m->kind = N_FN;
+	m->flags = NF_ASYNC;
+	m->name = "main";
+	m->sp = (span){x->toks[0].sp.file, x->toks[0].sp.start, x->c ? x->c->sp.end : x->toks[0].sp.end};
+	m->nsp = x->toks[0].sp;
+	m->b = x->b;
+	m->c = x->c;
+	uint32_t k = 0;
+	for (uint32_t i = 0; i < nisrs; i++) {
+		struct node *h = arena_alloc(o->a, sizeof *h);
+		*h = *isrs[i];
+		const char *dot = strchr(h->name + 5, '.');
+		h->name = dot ? dot + 1 : h->name;
+		if (m && x_start(h) > m->sp.start) {
+			v[k++] = m;
+			m = NULL;
+		}
+		v[k++] = h;
+	}
+	if (m)
+		v[k++] = m;
+	if (o->src) {
+		fl_delim(o, x->aux.end, TOK_LBRACE, "{", "}", v, n, FL_PAD | FL_LINES);
+		return;
+	}
+	put(o, "{");
+	o->indent++;
+	nl(o);
+	pr_items(o, v, n);
+	o->indent--;
+	nl(o);
+	put(o, "}");
+}
+
 static void pr_fn(struct out *o, const struct node *x)
 {
+	if (x->op == TOK_KW_CORE) {   /* core N { … } (docs/cores.md §1) */
+		put(o, "core ");
+		put_span(o, x->aux);
+		put(o, " ");
+		if (!x->toks) {
+			pr_block(o, x->c);
+			return;
+		}
+		pr_core_items(o, x);
+		return;
+	}
 	if (x->flags & NF_PUB)
 		put(o, "pub ");
 	if (x->flags & NF_EXTERN) {
@@ -227,12 +635,30 @@ static void pr_fn(struct out *o, const struct node *x)
 	put(o, "fn ");
 	put(o, x->name);
 	pr_generics(o, x->a);
-	put(o, "(");
-	pr_list(o, x->list, x->n, ", ");
-	put(o, ")");
-	if (x->b) {
-		put(o, " -> ");
-		pr(o, x->b);
+	if (o->src) {
+		uint32_t from = x->a ? x_end(x->a) : x->nsp.end;
+		uint32_t close = tok_close(o, tok_find(o, from, TOK_LPAREN));
+		fl_delim(o, from, TOK_LPAREN, "(", ")", x->list, x->n, FL_COMMA);
+		uint32_t ce = o->src->t[close].sp.end;
+		uint32_t arrow = x->b ? o->src->t[tok_find(o, ce, TOK_ARROW)].sp.start : 0;
+		if (x->b && has_nl(o, ce, arrow)) {
+			o->indent++;
+			vbreak(o, ce, arrow, 0, 0, 0);
+			put(o, "-> ");
+			pr(o, x->b);
+			o->indent--;
+		} else if (x->b) {
+			put(o, " -> ");
+			pr(o, x->b);
+		}
+	} else {
+		put(o, "(");
+		pr_list(o, x->list, x->n, ", ");
+		put(o, ")");
+		if (x->b) {
+			put(o, " -> ");
+			pr(o, x->b);
+		}
 	}
 	if (x->c) {
 		put(o, " ");
@@ -277,15 +703,21 @@ static void pr_binding(struct out *o, const struct node *x)
 		pr(o, x->d);
 	}
 	if (x->c) {
-		put(o, " = ");
-		pr(o, x->c);
+		put(o, " =");
+		fl_cont(o, x->d ? x_end(x->d) : x->b ? x_end(x->b) : x_end(x->a), x->c);
+	}
+	if (x->n) {  /* max = N on a growing array (docs/stacks.md §2) */
+		put(o, " max = ");
+		pr(o, x->list[0]);
 	}
 }
 
 static void pr_use_tree(struct out *o, const struct node *x)
 {
 	pr_list(o, x->list, x->n, ".");
-	if (x->a) {
+	if (x->a && o->src) {
+		fl_delim(o, x_end(x->list[x->n - 1]), TOK_LBRACE, ".{", "}", x->a->list, x->a->n, FL_COMMA);
+	} else if (x->a) {
 		put(o, ".{");
 		pr_list(o, x->a->list, x->a->n, ", ");
 		put(o, "}");
@@ -349,6 +781,46 @@ static void pr_if(struct out *o, const struct node *x)
 
 static void pr_trailing(struct out *o, const struct node *t)
 {
+	if (o->src && t->n) {
+		put(o, "{ ");
+		pr_list(o, t->list, t->n, ", ");
+		put(o, " =>");
+		uint32_t arrow = tok_find(o, x_end(t->list[t->n - 1]), TOK_FAT_ARROW);
+		uint32_t open = tok_find(o, t->sp.start, TOK_LBRACE);
+		/* The body between `=>` and the closer: as a block from `=>`. */
+		struct fmt_src *f = o->src;
+		uint32_t zi = tok_close(o, open);
+		uint32_t a = f->t[arrow].sp.end, z = f->t[zi].sp.start;
+		struct node *const *v = t->a->list;
+		uint32_t n = t->a->n;
+		int broken = n > 1 || (n && (has_nl(o, a, x_start(v[0])) || has_nl(o, x_end(v[n - 1]), z)));
+		if (!n) {
+			put(o, " }");
+			return;
+		}
+		if (!broken) {
+			put(o, " ");
+			pr(o, v[0]);
+			put(o, " }");
+			return;
+		}
+		o->indent++;
+		for (uint32_t i = 0; i < n; i++) {
+			uint32_t pe = i ? x_end(v[i - 1]) : a, s0 = x_start(v[i]);
+			if (has_nl(o, pe, s0))
+				vbreak(o, pe, s0, i == 0, 0, 0);
+			else
+				nl(o);
+			pr(o, v[i]);
+		}
+		vbreak(o, x_end(v[n - 1]), z, 0, 1, 1);
+		put(o, "}");
+		return;
+	}
+	if (o->src) {
+		fl_delim(o, t->sp.start, TOK_LBRACE, "{", "}", t->a->list, t->a->n, FL_PAD | FL_LINES);
+		return;
+	}
 	put(o, "{");
 	if (t->n) {
 		put(o, " ");
@@ -364,12 +836,18 @@ static void pr_opaque(struct out *o, const struct node *x)
 {
 	if (x->flags & NF_PUB)
 		put(o, "pub ");
-	put_tok(o, (enum tok_kind)x->op);
+	if (x->kind == N_PROGRAM)
+		put(o, "program");
+	else
+		put_tok(o, (enum tok_kind)x->op);
 	put(o, " ");
 	put_span(o, x->aux);
 	put(o, " ");
 	span body = {x->toks[0].sp.file, x->toks[0].sp.start, x->toks[x->ntoks - 1].sp.end};
 	put_span(o, body);
+	if (o->src)   /* the comments inside are printed with it */
+		while (o->src->ci < o->src->ncm && o->src->cm[o->src->ci].start < body.end)
+			o->src->ci++;
 }
 
 static void pr(struct out *o, const struct node *x)
@@ -378,7 +856,10 @@ static void pr(struct out *o, const struct node *x)
 		return;
 	switch ((enum node_kind)x->kind) {
 	case N_ERROR: put(o, "<error>"); break;
-	case N_FILE: pr_items(o, x->list, x->n); break;
+	case N_FILE:
+		ncore_tab = 0;   /* a file's own core blocks (pr_core_items) */
+		pr_items(o, x->list, x->n);
+		break;
 	case N_ATTR: break;
 	case N_USE:
 		if (x->flags & NF_PUB)
@@ -387,11 +868,22 @@ static void pr(struct out *o, const struct node *x)
 		pr_use_tree(o, x->a);
 		break;
 	case N_USE_TREE: pr_use_tree(o, x); break;
-	case N_USE_GROUP: pr_inline_braces(o, x->list, x->n); break;
+	case N_USE_GROUP:
+		if (o->src)
+			fl_delim(o, x->sp.start, TOK_LBRACE, "{", "}", x->list, x->n, FL_PAD | FL_COMMA);
+		else
+			pr_inline_braces(o, x->list, x->n);
+		break;
 	case N_FN: pr_fn(o, x); break;
 	case N_PARAM: pr_param(o, x); break;
 	case N_GENERICS: pr_generics(o, x); break;
-	case N_GENERIC: put(o, x->name); break;
+	case N_GENERIC:
+		put(o, x->name);
+		if (o->src && x->a) {   /* fmt prints a generic list element by element */
+			put(o, ": ");
+			pr(o, x->a);
+		}
+		break;
 	case N_BINDING: pr_binding(o, x); break;
 	case N_STRUCT:
 		if (x->flags & NF_PUB)
@@ -406,7 +898,11 @@ static void pr(struct out *o, const struct node *x)
 			pr(o, x->b);
 		}
 		put(o, " ");
-		pr_lines(o, x->list, x->n);
+		if (o->src)
+			fl_delim(o, x->b ? x_end(x->b) : x->a ? x_end(x->a) : x->nsp.end, TOK_LBRACE, "{", "}",
+				 x->list, x->n, FL_PAD | FL_COMMA);
+		else
+			pr_lines(o, x->list, x->n);
 		break;
 	case N_FIELD:
 		if (x->flags & NF_PUB)
@@ -422,11 +918,21 @@ static void pr(struct out *o, const struct node *x)
 		put(o, x->name);
 		pr_generics(o, x->a);
 		put(o, " ");
-		pr_lines(o, x->list, x->n);
+		if (o->src)
+			fl_delim(o, x->a ? x_end(x->a) : x->nsp.end, TOK_LBRACE, "{", "}", x->list, x->n,
+				 FL_PAD | FL_COMMA);
+		else
+			pr_lines(o, x->list, x->n);
 		break;
 	case N_VARIANT:
 		put(o, x->name);
-		if (x->flags & NF_RECORD) {
+		if ((x->flags & (NF_RECORD | NF_TUPLE)) && o->src) {
+			int rec = (x->flags & NF_RECORD) != 0;
+			if (rec)
+				put(o, " ");
+			fl_delim(o, x->nsp.end, rec ? TOK_LBRACE : TOK_LPAREN, rec ? "{" : "(", rec ? "}" : ")",
+				 x->list, x->n, FL_COMMA | (rec ? FL_PAD : 0));
+		} else if (x->flags & NF_RECORD) {
 			put(o, " ");
 			pr_inline_braces(o, x->list, x->n);
 		} else if (x->flags & NF_TUPLE) {
@@ -454,6 +960,12 @@ static void pr(struct out *o, const struct node *x)
 		put(o, "trait ");
 		put(o, x->name);
 		pr_generics(o, x->a);
+		if (o->src) {
+			put(o, " ");
+			fl_delim(o, x->a ? x_end(x->a) : x->nsp.end, TOK_LBRACE, "{", "}", x->list, x->n,
+				 FL_PAD | FL_LINES);
+			break;
+		}
 		put(o, " {");
 		if (x->n) {
 			o->indent++;
@@ -479,20 +991,24 @@ static void pr(struct out *o, const struct node *x)
 			put(o, " ");
 			pr(o, x->c);
 		}
-		if (x->n) {
+		if (x->n && o->src) {
+			put(o, " ");
+			fl_delim(o, x_end(x->c ? x->c : x->b), TOK_LBRACE, "{", "}", x->list, x->n,
+				 FL_PAD | FL_COMMA);
+		} else if (x->n) {
 			put(o, " ");
 			pr_inline_braces(o, x->list, x->n);
 		}
 		break;
-	case N_OPAQUE: pr_opaque(o, x); break;
+	case N_OPAQUE: case N_PROGRAM: pr_opaque(o, x); break;
+	case N_PROG_CLOCK: case N_PROG_PINS: case N_PROG_STREAM: case N_PROG_FLAG: break;
 	case N_BLOCK: pr_block(o, x); break;
 	case N_TRAILING: pr_trailing(o, x); break;
 	case N_ASSIGN:
 		pr(o, x->a);
 		put(o, " ");
 		put_tok(o, (enum tok_kind)x->op);
-		put(o, " ");
-		pr(o, x->b);
+		fl_cont(o, x_end(x->a), x->b);
 		break;
 	case N_RETURN:
 		put(o, "return");
@@ -542,7 +1058,10 @@ static void pr(struct out *o, const struct node *x)
 		put(o, "match ");
 		pr(o, x->a);
 		put(o, " ");
-		pr_lines(o, x->list, x->n);
+		if (o->src)
+			fl_delim(o, x_end(x->a), TOK_LBRACE, "{", "}", x->list, x->n, FL_PAD | FL_COMMA);
+		else
+			pr_lines(o, x->list, x->n);
 		break;
 	case N_ARM:
 		pr(o, x->a);
@@ -550,19 +1069,22 @@ static void pr(struct out *o, const struct node *x)
 			put(o, " if ");
 			pr(o, x->b);
 		}
-		put(o, " => ");
-		pr(o, x->c);
+		put(o, " =>");
+		fl_cont(o, x_end(x->b ? x->b : x->a), x->c);
 		break;
 	case N_SELECT:
 		put(o, "select ");
-		pr_lines(o, x->list, x->n);
+		if (o->src)
+			fl_delim(o, x->sp.start, TOK_LBRACE, "{", "}", x->list, x->n, FL_PAD | FL_COMMA);
+		else
+			pr_lines(o, x->list, x->n);
 		break;
 	case N_SELECT_ARM:
 		pr(o, x->a);
 		put(o, " = ");
 		pr(o, x->b);
-		put(o, " => ");
-		pr(o, x->c);
+		put(o, " =>");
+		fl_cont(o, x_end(x->b), x->c);
 		break;
 	case N_IDENT: put(o, x->name); break;
 	case N_INT: case N_DECIMAL: case N_STRING: case N_BYTE: case N_BYTES:
@@ -572,11 +1094,20 @@ static void pr(struct out *o, const struct node *x)
 	case N_UNDEFINED: put(o, "undefined"); break;
 	case N_SELF: put(o, "self"); break;
 	case N_PAREN:
+		if (o->src) {
+			fl_delim(o, x->sp.start, TOK_LPAREN, "(", ")", &x->a, 1, 0);
+			break;
+		}
 		put(o, "(");
 		pr(o, x->a);
 		put(o, ")");
 		break;
 	case N_TUPLE: case N_TY_TUPLE:
+		if (o->src) {
+			fl_delim(o, x->sp.start, TOK_LPAREN, "(", ")", x->list, x->n,
+				 FL_COMMA | (x->kind == N_TUPLE ? FL_TUPLE1 : 0));
+			break;
+		}
 		put(o, "(");
 		pr_list(o, x->list, x->n, ", ");
 		if (x->n == 1 && x->kind == N_TUPLE)
@@ -584,6 +1115,10 @@ static void pr(struct out *o, const struct node *x)
 		put(o, ")");
 		break;
 	case N_ARRAY:
+		if (o->src) {
+			fl_delim(o, x->sp.start, TOK_LBRACKET, "[", "]", x->list, x->n, FL_COMMA);
+			break;
+		}
 		put(o, "[");
 		pr_list(o, x->list, x->n, ", ");
 		put(o, "]");
@@ -598,7 +1133,10 @@ static void pr(struct out *o, const struct node *x)
 	case N_STRUCT_LIT:
 		pr(o, x->a);
 		put(o, " ");
-		pr_inline_braces(o, x->list, x->n);
+		if (o->src)
+			fl_delim(o, x_end(x->a), TOK_LBRACE, "{", "}", x->list, x->n, FL_PAD | FL_COMMA);
+		else
+			pr_inline_braces(o, x->list, x->n);
 		break;
 	case N_FIELD_INIT:
 		if (x->flags & NF_AT)
@@ -613,8 +1151,7 @@ static void pr(struct out *o, const struct node *x)
 		pr(o, x->a);
 		put(o, " ");
 		put_tok(o, (enum tok_kind)x->op);
-		put(o, " ");
-		pr(o, x->b);
+		fl_cont(o, x_end(x->a), x->b);
 		break;
 	case N_UNARY:
 		if (x->flags & NF_POSTFIX) {
@@ -651,7 +1188,9 @@ static void pr(struct out *o, const struct node *x)
 		break;
 	case N_CALL:
 		pr(o, x->a);
-		if (!(x->flags & NF_NOPAREN)) {
+		if (!(x->flags & NF_NOPAREN) && o->src) {
+			fl_delim(o, x_end(x->a), TOK_LPAREN, "(", ")", x->list, x->n, FL_COMMA);
+		} else if (!(x->flags & NF_NOPAREN)) {
 			put(o, "(");
 			pr_list(o, x->list, x->n, ", ");
 			put(o, ")");
@@ -679,6 +1218,10 @@ static void pr(struct out *o, const struct node *x)
 		break;
 	case N_INST:
 		pr(o, x->a);
+		if (o->src) {
+			fl_delim(o, x_end(x->a), TOK_LT, "<", ">", x->list, x->n, FL_COMMA);
+			break;
+		}
 		put(o, "<");
 		pr_list(o, x->list, x->n, ", ");
 		put(o, ">");
@@ -695,9 +1238,14 @@ static void pr(struct out *o, const struct node *x)
 		pr(o, x->a);
 		break;
 	case N_TY_FN:
-		put(o, "fn(");
-		pr_list(o, x->list, x->n, ", ");
-		put(o, ")");
+		if (o->src) {
+			put(o, "fn");
+			fl_delim(o, x->sp.start, TOK_LPAREN, "(", ")", x->list, x->n, FL_COMMA);
+		} else {
+			put(o, "fn(");
+			pr_list(o, x->list, x->n, ", ");
+			put(o, ")");
+		}
 		if (x->a) {
 			put(o, " -> ");
 			pr(o, x->a);
@@ -707,7 +1255,10 @@ static void pr(struct out *o, const struct node *x)
 		put(o, "bits(");
 		pr(o, x->a);
 		put(o, ") ");
-		pr_inline_braces(o, x->list, x->n);
+		if (o->src)
+			fl_delim(o, x_end(x->a), TOK_LBRACE, "{", "}", x->list, x->n, FL_PAD | FL_COMMA);
+		else
+			pr_inline_braces(o, x->list, x->n);
 		break;
 	case N_TY_SHARED:
 		put(o, "shared ");
@@ -724,8 +1275,41 @@ static void pr(struct out *o, const struct node *x)
 /* Items with their attributes, separated by a blank line unless both
  * neighbours are one-line items of the same kind (a run of use or const
  * lines stays together). */
+static void fl_items(struct out *o, struct node *const *items, uint32_t n);
+
+/* A copy of a core block's fn the parser put in the file (docs/cores.md
+ * §1): the block prints it. */
+static int hoisted(const struct node *x)
+{
+	return x->kind == N_FN && x->op != TOK_KW_CORE && x->name && !strncmp(x->name, "core.", 5);
+}
+
 static void pr_items(struct out *o, struct node *const *items, uint32_t n)
 {
+	uint32_t nh = 0;
+	for (uint32_t i = 0; i < n; i++)
+		nh += hoisted(items[i]);
+	if (nh) {
+		struct node **kept = arena_alloc(o->a, n * sizeof *kept);
+		uint32_t m = 0;
+		for (uint32_t i = 0; i < n; i++) {
+			if (!hoisted(items[i]))
+				kept[m++] = items[i];
+			const struct node *c = items[i];
+			if (c->kind == N_FN && c->op == TOK_KW_CORE && c->toks && ncore_tab < 4) {
+				uint32_t j = i + 1;
+				while (j < n && hoisted(items[j]))
+					j++;
+				core_tab[ncore_tab++] = (struct core_ent){c, items + i + 1, j - i - 1};
+			}
+		}
+		items = kept;
+		n = m;
+	}
+	if (o->src) {
+		fl_items(o, items, n);
+		return;
+	}
 	int prev_kind = -1, prev_short = 0;
 	for (uint32_t i = 0; i < n; i++) {
 		const struct node *it = items[i];
@@ -734,7 +1318,7 @@ static void pr_items(struct out *o, struct node *const *items, uint32_t n)
 		t.indent = o->indent;
 		t.col0 = (size_t)o->indent * 4;
 		put(&t, "");
-		pr_attrs(&t, it->attrs);
+		pr_attrs(&t, it->attrs, 0);
 		pr(&t, it);
 		int is_short = !it->attrs && !memchr(t.s, '\n', t.n);
 		int kind = it->kind == N_BINDING ? 1000 + it->op : it->kind;
@@ -747,6 +1331,97 @@ static void pr_items(struct out *o, struct node *const *items, uint32_t n)
 		prev_kind = kind;
 		prev_short = is_short;
 	}
+}
+
+/* The items of a file in fmt mode: the comments before the first, between
+ * them and after the last are kept, and so is one blank line where the
+ * source has one or more (none at the top). */
+static void fl_items(struct out *o, struct node *const *items, uint32_t n)
+{
+	struct fmt_src *f = o->src;
+	uint32_t start = n ? x_start(items[0]) : f->len, prev = 0;
+	int any = 0;
+	while (f->ci < f->ncm && f->cm[f->ci].start < start) {
+		span c = f->cm[f->ci++];
+		if (any) {
+			if (has_blank(o, prev, c.start))
+				put(o, "\n");
+			nl(o);
+		}
+		put_comment(o, c);
+		prev = c.end;
+		any = 1;
+	}
+	if (any && n) {
+		if (has_blank(o, prev, start))
+			put(o, "\n");
+		nl(o);
+	}
+	for (uint32_t i = 0; i < n; i++) {
+		const struct node *it = items[i];
+		if (i)
+			vbreak(o, x_end(items[i - 1]), x_start(it), 0, 0, 0);
+		fl_item(o, it);
+	}
+	if (n) {
+		prev = x_end(items[n - 1]);
+		uint32_t a = prev;
+		lost_before(o, a);
+		while (f->ci < f->ncm) {
+			span c = f->cm[f->ci++];
+			if (prev == a && !has_nl(o, a, c.start)) {
+				put_trailing(o, c);
+			} else {
+				if (has_blank(o, prev, c.start))
+					put(o, "\n");
+				nl(o);
+				put_comment(o, c);
+			}
+			prev = c.end;
+		}
+	}
+}
+
+char *ast_format(arena *a, const struct node *root, const struct token *toks, uint32_t ntoks,
+		 size_t *len, span *lost, uint32_t *nlost)
+{
+	const struct source_file *sf = diag_file(root->sp.file);
+	struct fmt_src f = {sf->text, sf->len, toks, ntoks, NULL, 0, 0, 0, {0, 0, 0}};
+	uint32_t cap = 16;
+	f.cm = arena_alloc(a, cap * sizeof *f.cm);
+	for (uint32_t i = 0, from = 0; i <= ntoks; i++) {
+		uint32_t to = i < ntoks ? toks[i].sp.start : sf->len;
+		for (uint32_t j = from; j + 1 < to; j++) {
+			if (sf->text[j] != '/' || sf->text[j + 1] != '/')
+				continue;
+			uint32_t e = j;
+			while (e < sf->len && sf->text[e] != '\n')
+				e++;
+			if (f.ncm == cap) {
+				span *bigger = arena_alloc(a, 2 * cap * sizeof *bigger);
+				memcpy(bigger, f.cm, cap * sizeof *bigger);
+				f.cm = bigger;
+				cap *= 2;
+			}
+			f.cm[f.ncm++] = (span){root->sp.file, j, e};
+			j = e;
+		}
+		if (i < ntoks && toks[i].sp.end > from)
+			from = toks[i].sp.end;
+	}
+	struct out o = {0};
+	o.a = a;
+	o.src = &f;
+	put(&o, "");
+	pr(&o, root);
+	if (o.n)
+		put(&o, "\n");
+	lost_before(&o, sf->len + 1);
+	*lost = f.lost;
+	*nlost = f.nlost;
+	if (len)
+		*len = o.n;
+	return o.s;
 }
 
 char *ast_print(arena *a, const struct node *root, size_t *len)
@@ -806,7 +1481,7 @@ static void dump(struct out *o, const struct node *x)
 		put(o, " ");
 		put_span(o, x->aux);
 	}
-	if (x->kind == N_OPAQUE) {
+	if ((x->kind == N_OPAQUE || x->kind == N_PROGRAM) && x->ntoks) {
 		put(o, " {");
 		for (uint32_t i = 1; i + 1 < x->ntoks; i++) {
 			if (x->toks[i].kind == TOK_NEWLINE)

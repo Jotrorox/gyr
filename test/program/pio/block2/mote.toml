@@ -1,0 +1,6 @@
+# Programs pinned to the RP2350's third PIO block (docs/program.md §14.5).
+[target]
+device = "rp2350"
+
+[program.nibbles]
+block = 2

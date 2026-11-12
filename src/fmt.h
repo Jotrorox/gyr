@@ -1,0 +1,118 @@
+#ifndef MOTE_FMT_H
+#define MOTE_FMT_H
+
+/* Deferred logging (std.fmt): the log table and its decoder. The
+ * specification is docs/fmt.md.
+ *
+ * The type checker turns each log call `log.info("x = {}", x)` into a
+ * record (an ID, then the arguments in wire layout) and adds a site to
+ * the program's table: the ID, the level, the format string as written,
+ * the argument types and the source location. The driver writes the
+ * table beside the image (PROG.fmt, text); `mote sim` and `mote flash
+ * --monitor` read it back and decode the byte stream with
+ * fmt_decoder_feed(), the one decoder both use. */
+
+#include "arena.h"
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+/* Fixed limits; hitting one is an error naming it. */
+#define FMT_MAX_SITES 4096    /* log calls in a program (IDs 1 ..= FMT_MAX_SITES) */
+#define FMT_MAX_ARGS 16       /* arguments of one log call */
+#define FMT_MAX_TEXT 1024     /* bytes of a format string as written */
+
+/* The argument types a record carries, and their sizes in wire layout. */
+enum fmt_kind { FK_U8, FK_U16, FK_U32, FK_U64, FK_I8, FK_I16, FK_I32, FK_I64, FK_BOOL,
+		FK_Q8, FK_Q16, FK_Q32,   /* q<I,F> of 8, 16, 32 bits: its raw bits, F in fmt_site.frac */
+		FK__COUNT };
+extern const char *const fmt_kind_names[FK__COUNT];
+uint32_t fmt_kind_size(int kind);
+
+enum fmt_level { FL_TRACE, FL_DEBUG, FL_INFO, FL_WARN, FL_ERROR, FL__COUNT };
+extern const char *const fmt_level_names[FL__COUNT];
+
+struct fmt_site {
+	uint16_t id;
+	uint8_t level;                 /* enum fmt_level */
+	uint8_t nargs;
+	uint8_t args[FMT_MAX_ARGS];    /* enum fmt_kind */
+	uint8_t frac[FMT_MAX_ARGS];    /* FK_Q*: the fraction bits F of q<I,F> */
+	const char *text;              /* the format string as written between its quotes */
+	const char *loc;               /* "main.mt:12:5" */
+};
+
+struct fmt_table {
+	arena *a;                      /* where sites and their text live */
+	struct fmt_site *sites;        /* by ID - 1 */
+	uint32_t n, cap;
+	/* The soft UART the logger sends on (docs/fmt.md §4): its pin's name
+	 * ("" when the image does not say) and baud (0: none). */
+	char pin[8];
+	uint32_t baud;
+	const void *sink;              /* the sink's struct declaration, to tell two UARTs at one baud apart */
+	uint32_t nuarts;               /* soft UARTs in the image */
+	/* The part and the clock the image is built for (docs/fmt.md §5):
+	 * mote sim PROG.hex runs at that clock. "" and 0 when not known. */
+	char part[32];
+	uint64_t clock;
+	/* The bootloader the image is built for (docs/fmt.md §5, docs/hw.md):
+	 * micronucleus's start address, 0 for none. */
+	uint32_t micronucleus;
+};
+
+/* Checks a format string as written (escapes still in it): its
+ * placeholders are {} and {:x}, {:X}, {:b}; {{ and }} are braces.
+ * Returns the number of placeholders, or -1 with a message in err. */
+int fmt_scan(const char *text, size_t len, char *err, size_t errlen);
+
+/* Adds a site with the next ID and returns it, or NULL when the table
+ * has FMT_MAX_SITES already. text and loc are copied. */
+struct fmt_site *fmt_add(struct fmt_table *t, int level, const char *text, size_t len,
+			 const char *loc);
+
+/* A copy of src's sites and uart into dst, allocated in dst->a. */
+void fmt_copy(struct fmt_table *dst, const struct fmt_table *src);
+
+/* The table as text (docs/fmt.md §5). */
+void fmt_write(const struct fmt_table *t, FILE *out);
+
+/* Reads a table written by fmt_write from source-map file `file`,
+ * reporting errors at its lines; returns the number reported. */
+int fmt_read(struct fmt_table *t, uint32_t file);
+
+/* The decoder (docs/fmt.md §6): fed the bytes of the stream with the
+ * time each arrived (ns), it prints one line per record, "TIME LEVEL
+ * text" with the format string filled in, and a line for bytes it had
+ * to skip to find the next record. */
+struct fmt_decoder {
+	const struct fmt_table *t;
+	FILE *out;
+	const char *prefix;            /* printed before each line ("" for none) */
+	uint8_t buf[2 + 8 * FMT_MAX_ARGS];
+	uint64_t times[2 + 8 * FMT_MAX_ARGS];   /* when each byte of buf came */
+	uint32_t n;                    /* bytes of the record so far */
+	uint32_t need;                 /* its length, once the ID is known (0: not yet) */
+	const struct fmt_site *site;
+	uint64_t skipped;              /* bytes dropped since the last record */
+	uint64_t skip_time;
+	uint64_t records, dropped;     /* totals */
+};
+
+void fmt_decoder_init(struct fmt_decoder *d, const struct fmt_table *t, FILE *out,
+		      const char *prefix);
+void fmt_decoder_feed(struct fmt_decoder *d, uint8_t b, uint64_t t_ns);
+/* The end of the stream: a record cut short is reported. */
+void fmt_decoder_finish(struct fmt_decoder *d, uint64_t t_ns);
+
+/* The soft UART's bit time (docs/avr.md §6.9): round(hz / baud) cycles,
+ * which must be at least the transmitter's 9 and within 2 % of the baud.
+ * Returns 0 with *cycles, or -1 with the reason in err. */
+int fmt_uart_cycles(uint64_t hz, uint64_t baud, const char *part, uint64_t *cycles, char *err,
+		    size_t errlen);
+
+/* "12.345678" (seconds, to the microsecond, rounded down). */
+void fmt_time(uint64_t t_ns, char *buf, size_t n);
+
+#endif

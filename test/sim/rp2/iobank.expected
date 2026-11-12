@@ -1,0 +1,9 @@
+stop      until (asleep, wfi)
+time      37500 cycles (300.000 us), 966 executed, 18924 asleep (151.392 us)
+core 1    held
+stack     core 0: 32 bytes (lowest MSP 0x20041fe0)
+exception core 0: 2 taken, 0 tail-chained, nested 1 deep
+clocks    clk_sys 6500000 Hz, clk_ref 6500000 Hz, clk_peri 0 Hz
+timer     0 us counted, 0 alarms fired
+expect    6 met
+--- exit 0

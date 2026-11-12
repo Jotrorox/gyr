@@ -1,0 +1,13 @@
+# test/exec/full/micro (docs/exec.md §14.1): what the micro executor
+# refuses that the full one runs, on an RP2040 that asks for it.
+[project]
+name = "micro"
+
+[target]
+device = "rp2040"
+
+[std]
+exec = "micro"
+
+[memory]
+stacks = { clients = "256 B" }

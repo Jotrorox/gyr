@@ -1,0 +1,12 @@
+--- stderr
+err_pools.mt:12:3: error: the stack 'clients' holds the pool of async fn client already; a pinned stack holds one pool for the program's life (docs/stacks.md §11.1)
+  12 | #[pool(dynamic, stack = clients)]
+     |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_pools.mt:18:3: error: no stack 'workers' in mote.toml: name it in [memory], as in stacks = { workers = "1 KB" }
+  18 | #[pool(dynamic, stack = workers)]
+     |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_pools.mt:24:3: error: #[pool(dynamic)] names the stack its instances come from: #[pool(dynamic, stack = NAME)], NAME in mote.toml's [memory] stacks
+  24 | #[pool(dynamic)]
+     |   ^~~~~~~~~~~~~~
+3 errors generated.
+--- exit 1

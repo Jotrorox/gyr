@@ -1,0 +1,6 @@
+# the image's record (docs/fmt.md §5): its part and clock, the log UART, and the log table: ID, level, source, format, argument types
+fmt 1
+part attiny85
+clock 16500000
+uart PB2 115200
+1 info log.mt:10:5 "count = {}, fast {}" u16 bool

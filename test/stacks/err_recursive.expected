@@ -1,0 +1,6 @@
+--- stderr
+err_recursive.mt:10:13: error: a recursive function cannot hold a growing array across its recursive call: 'path' is in scope at this call of 'walk'
+  10 |     let d = walk(n - 1)
+     |             ^~~~~~~~~~~
+1 error generated.
+--- exit 1

@@ -1,0 +1,10 @@
+# mote: sim frames.mt
+# Both cores at their pace (docs/cores.md §10): core 0 offers a frame
+# every 4 us and some (the startup's clocks, then core 1's launch) before
+# core 1 takes its first; core 1 takes each in well under 4 us, so after
+# the first two nothing is dropped. The counts are the run's; run.sh
+# checks the sums (pushed + dropped = 40, consumed = pushed, none bad).
+until 3ms
+at 0us: GPIO10 low
+at 0us: GPIO11 low
+expect GPIO3 toggles 0

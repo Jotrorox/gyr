@@ -1,0 +1,202 @@
+static @pool: Pool(Cell, 4, gen) in ram
+
+fn add(%0 v: u8) -> &<u8 in pool> Cell {
+  slot $0 _: Cell
+bb0:
+  %1: &mut ram Cell = addr $0
+  %2: &mut ram u8 = field %1, v
+  store.ram %2, %0
+  %3: &mut ram Option<&<u8 in pool> Cell> = field %1, next
+  set_tag %3, 0
+  %4: &mut ram Pool(Cell, 4, gen) = global @pool
+  %7: usize = cast %4
+  %8: usize = add %7, 16
+  %9: &mut ram u8 = cast %8
+  %10: u8 = load.ram %9
+  %11: usize = cast %10
+  %12: bool = lt %11, 4
+  cbr %12, bb1, bb2
+bb1:
+  %13: usize = add %11, 1
+  %5: usize = copy %13
+  %14: usize = cast %4
+  %15: usize = add %14, 16
+  %16: &mut ram u8 = cast %15
+  %17: u8 = cast %5
+  store.ram %16, %17
+  br bb6
+bb2:
+  %6: usize = copy 0
+  br bb3
+bb3:
+  %18: bool = lt %6, 4
+  cbr %18, bb4, bb8
+bb4:
+  %19: usize = cast %4
+  %20: usize = add %19, 12
+  %21: &mut ram [u8; 4] = cast %20
+  %22: &mut ram u8 = elem %21, %6
+  %23: u8 = load.ram %22
+  %24: u8 = and %23, 1
+  %25: bool = eq %24, 0
+  cbr %25, bb5, bb7
+bb5:
+  %27: usize = add %6, 1
+  %5: usize = copy %27
+  br bb6
+bb6:
+  %28: usize = sub %5, 1
+  %29: usize = cast %4
+  %30: usize = add %29, 12
+  %31: &mut ram [u8; 4] = cast %30
+  %32: &mut ram u8 = elem %31, %28
+  %33: u8 = load.ram %32
+  %34: u8 = add %33, 1
+  %35: u8 = or %34, 1
+  store.ram %32, %35
+  %36: usize = sub %5, 1
+  %37: &mut ram [Cell; 4] = cast %4
+  %38: &mut ram Cell = elem %37, %36
+  memcpy.ram %38, %1 : Cell
+  %39: u16 = cast %35
+  %40: u16 = shl %39, 8
+  %41: u16 = cast %5
+  %42: u16 = or %40, %41
+  %43: &<u8 in pool> Cell = cast %42
+  ret %43
+bb7:
+  %26: usize = add %6, 1
+  %6: usize = copy %26
+  br bb3
+bb8:
+  trap bounds @16:39
+}
+
+fn read(%0 l: &<u8 in pool> Cell) -> u8 {
+bb0:
+  %1: &mut ram Pool(Cell, 4, gen) = global @pool
+  %2: u16 = cast %0
+  %3: u16 = shr %2, 8
+  %4: u8 = cast %3
+  %5: u16 = cast %0
+  %6: u8 = cast %5
+  %7: usize = cast %6
+  %8: usize = sub %7, 1
+  %9: usize = cast %1
+  %10: usize = add %9, 16
+  %11: &mut ram u8 = cast %10
+  %12: u8 = load.ram %11
+  %13: usize = cast %12
+  check_lt %8, %13 @18:40
+  %14: usize = cast %1
+  %15: usize = add %14, 12
+  %16: &mut ram [u8; 4] = cast %15
+  %17: &mut ram u8 = elem %16, %8
+  %18: u8 = load.ram %17
+  %19: bool = eq %18, %4
+  cbr %19, bb1, bb2
+bb1:
+  %20: &mut ram [Cell; 4] = cast %1
+  %21: &mut ram Cell = elem %20, %8
+  %22: &mut ram u8 = field %21, v
+  %23: u8 = load.ram %22
+  ret %23
+bb2:
+  trap stale @18:40
+}
+
+fn drop(%0 l: &<u8 in pool> Cell) {
+bb0:
+  %1: &mut ram Pool(Cell, 4, gen) = global @pool
+  %2: u16 = cast %0
+  %3: u16 = shr %2, 8
+  %4: u8 = cast %3
+  %5: u16 = cast %0
+  %6: u8 = cast %5
+  %7: usize = cast %6
+  %8: usize = sub %7, 1
+  %9: usize = cast %1
+  %10: usize = add %9, 16
+  %11: &mut ram u8 = cast %10
+  %12: u8 = load.ram %11
+  %13: usize = cast %12
+  check_lt %8, %13 @20:34
+  %14: usize = cast %1
+  %15: usize = add %14, 12
+  %16: &mut ram [u8; 4] = cast %15
+  %17: &mut ram u8 = elem %16, %8
+  %18: u8 = load.ram %17
+  %19: bool = eq %18, %4
+  cbr %19, bb1, bb2
+bb1:
+  %20: u8 = add %4, 1
+  %21: usize = cast %1
+  %22: usize = add %21, 12
+  %23: &mut ram [u8; 4] = cast %22
+  %24: &mut ram u8 = elem %23, %8
+  store.ram %24, %20
+  ret
+bb2:
+  trap stale @20:34
+}
+
+fn live(%0 o: &mut ram Option<&<u8 in pool> Cell> byval) -> bool {
+bb0:
+  %1: &mut ram &<u8 in pool> Cell = payload %0, Some.0
+  %2: &<u8 in pool> Cell = load.ram %1
+  %3: u8 = copy 0
+  %4: u16 = cast %2
+  %5: u8 = cast %4
+  %6: u8 = sub %5, 1
+  %7: &mut ram Pool(Cell, 4, gen) = global @pool
+  %8: usize = cast %7
+  %9: usize = add %8, 16
+  %10: &mut ram u8 = cast %9
+  %11: u8 = load.ram %10
+  %12: bool = lt %6, %11
+  cbr %12, bb1, bb3
+bb1:
+  %13: usize = cast %6
+  %14: usize = cast %7
+  %15: usize = add %14, 12
+  %16: &mut ram [u8; 4] = cast %15
+  %17: &mut ram u8 = elem %16, %13
+  %18: u8 = load.ram %17
+  %19: u16 = cast %2
+  %20: u16 = shr %19, 8
+  %21: u8 = cast %20
+  %22: bool = eq %18, %21
+  cbr %22, bb2, bb3
+bb2:
+  %3: u8 = copy 1
+  br bb3
+bb3:
+  %23: bool = eq %3, 1
+  ret %23
+}
+
+fn main() -> u8 main {
+  var %0 a: &<u8 in pool> Cell
+  slot $0 o: Option<&<u8 in pool> Cell>
+  slot $1 _: Option<&<u8 in pool> Cell>
+bb0:
+  %0: &<u8 in pool> Cell = call @add(1)
+  %1: &mut ram Option<&<u8 in pool> Cell> = addr $0
+  set_tag %1, 1
+  %2: &mut ram &<u8 in pool> Cell = payload %1, Some.0
+  store.ram %2, %0
+  call @drop(%0)
+  %4: &mut ram Option<&<u8 in pool> Cell> = addr $1
+  memcpy.ram %4, %1 : Option<&<u8 in pool> Cell>
+  %5: bool = call @live(%4)
+  cbr %5, bb1, bb2
+bb1:
+  %3: u8 = call @read(%0)
+  br bb3
+bb2:
+  %3: u8 = copy 0
+  br bb3
+bb3:
+  ret %3
+}
+--- exit 0

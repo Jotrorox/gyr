@@ -1,0 +1,5 @@
+stop      until
+time      10000 cycles (1.250 ms), 10000 executed, 0 asleep (0.000 us)
+stack     4 bytes (lowest SP 0x025b)
+expect    6 met
+--- exit 0

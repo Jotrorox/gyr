@@ -1,0 +1,6 @@
+--- stderr
+badimagedef.mt:37:11: error: IMAGE_DEF is no metadata block the boot ROM accepts: its LAST item's size is not the words of the items before it
+  37 | pub const IMAGE_DEF: ImageDef = ImageDef { words: [0xFFFFDED3, 0x10210142, 0x000002FF, 0, 0xAB123579], within: 4096 }
+     |           ^~~~~~~~~
+1 error generated.
+--- exit 1

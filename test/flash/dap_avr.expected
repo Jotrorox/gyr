@@ -1,0 +1,4 @@
+--- stderr
+mote: error: flash: the attiny85 has no SWD in its manifest: a CMSIS-DAP probe flashes the Cortex-M parts (docs/flash.md §10); use stk500v1, arduino or micronucleus
+1 error generated.
+--- exit 1

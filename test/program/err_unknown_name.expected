@@ -1,0 +1,6 @@
+--- stderr
+err_unknown_name.mt:6:16: error: unknown name 'levle': not a pin group, a stream or a variable of program 'p'
+   6 |         data = levle // error@+0: unknown name 'levle': not a pin group, a stream or a variable of program 'p'
+     |                ^~~~~
+1 error generated.
+--- exit 1

@@ -1,0 +1,16 @@
+# mote: sim tier0.mt
+# test/exec/tier0/tier0.run.sim on the RP2040: the core sleeps in WFI; the
+# press (GPIO2 low at 50 ms, bouncing up at 52 ms and down at 55 ms) wakes
+# it through IO_IRQ_BANK0, the 20 ms delay waits the bounce out and the
+# pin reads low, so the LED on GPIO25 toggles once, 20 ms after the first
+# edge; the release at 200 ms wakes it too, and the level test leaves the
+# LED alone. The same as the AVR's, which sleeps in power-down.
+until 400ms
+at 50ms: GPIO2 low
+at 52ms: GPIO2 z
+at 55ms: GPIO2 low
+at 200ms: GPIO2 z
+expect GPIO25 toggles 1
+expect GPIO25 low at 70000us
+expect GPIO25 high at 70020us
+expect stop sleep

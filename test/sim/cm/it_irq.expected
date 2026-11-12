@@ -1,0 +1,24 @@
+     cycle        pc  instruction                      cyc  effect
+         0  100000c0  ldr r0, [pc, #28]                  2  r0=e000e100
+         2  100000c2  movs r1, #1                        1  r1=00000001
+         3  100000c4  str r1, [r0, #0]                   2  NVIC_ISER=00000001
+         5  100000c6  movs r2, #0                        1  apsr=Z
+         6  100000c8  cmp r2, #0                         1  apsr=ZC
+         7  100000ca  itete eq                           1  
+         8  100000cc  addeq r3, #1                       1  r3=00000001
+         9  100000ce  addne r4, #1                       1  
+        10  --------  irq 0 (script)
+        10  --------  IRQ0: entry, frame at 0x20007fe0 (msp)
+        22  100000d6  ldr r5, [sp, #28]                  2  r5=61000c00
+        24  100000d8  movs r6, #1                        1  r6=00000001 apsr=C
+        25  100000da  bx lr                              2  
+        37  --------  IRQ0: return to Thread mode (msp)
+        37  100000d0  addeq r3, #1                       1  r3=00000002
+        38  100000d2  addne r4, #1                       1  
+        39  --------  bkpt 0x00: the run stops
+stop      break at 0x100000d4
+time      39 cycles (39.000 us), 39 executed, 0 asleep (0.000 us)
+stack     core 0: 32 bytes (lowest MSP 0x20007fe0)
+exception core 0: 1 taken, 0 tail-chained, nested 1 deep
+expect    7 met
+--- exit 0

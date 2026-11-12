@@ -1,0 +1,6 @@
+--- stderr
+err_dynamic.mt:13:19: error: #[pool(dynamic, stack = …)] on async fn client needs the full executor, [std] exec = "full" in mote.toml: the micro executor has no dynamic pools
+  13 |     let _ = spawn client()
+     |                   ^~~~~~~~
+1 error generated.
+--- exit 1

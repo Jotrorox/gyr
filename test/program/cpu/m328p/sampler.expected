@@ -1,0 +1,15 @@
+program sampler @5:9
+  in clk: 1 pin
+  in din: 1 pin
+  out rx: u8 shift left 8
+      3..  @9:5     loop (forever: an iteration)
+      1..  @10:9      wait clk == 1
+        1  @11:9      rx.push(din, 1)
+      1..  @12:9      wait clk == 0
+      3..  total
+  cpu: 264 bytes of code at 16000000 Hz (1 core cycles a program cycle), a burst; keeps 2 registers, pushes 6 bytes
+  mode       burst: a pin waited for at @10:9 has its next event 0 cycles on, too soon to poll it from the timer
+  contract   program  core  from its anchor (region start, loop head or exit)
+  @11:17         0     0  read
+  placed     nowhere: the program is not loaded
+--- exit 0

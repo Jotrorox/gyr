@@ -1,0 +1,6 @@
+--- stderr
+no_library.mt:4:9: error: program bodies are parsed by std.program, which no standard library loaded here has (use --std DIR or MOTE_STD)
+   4 | program p { // error@+0: program bodies are parsed by std.program, which no standard library loaded here has (use --std DIR or MOTE_STD)
+     |         ^
+1 error generated.
+--- exit 1

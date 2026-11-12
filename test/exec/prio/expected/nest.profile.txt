@@ -1,0 +1,54 @@
+stop      until
+time      375001 cycles (3.000 ms), 235808 executed, 0 asleep (0.000 us)
+core 1    held
+stack     core 0: 368 bytes (lowest MSP 0x20041e88)
+exception core 0: 16 taken, 0 tail-chained, nested 3 deep
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+timer     1820 us counted, 0 alarms fired
+profile     calls       min       max  function
+               3        21       432  0x100004c0 main.poll
+               7       135       384  0x10000558 exec.full.run_high
+               6       103      1202  0x100005a4 exec.full.run_mid
+               3        38        38  0x100005f0 top
+               1      5945      5945  0x10000624 hal.devices.rp2040.clock_init
+               2        67       326  0x100006d4 hal.timer.after.poll
+               6        18       267  0x10000722 upper.poll
+               6        18      1117  0x10000770 middle.poll
+               1        15        15  0x100007c0 lower.poll
+               1        51        51  0x100007f8 exec.full.clock_start
+               3         2         2  0x10000824 exec.full.timer_queue
+              30         6         6  0x1000083a exec.event.set_current
+              13         6         6  0x10000844 exec.event.current
+               7        30       251  0x10000850 exec.full.timer_queue_top
+               1         2         2  0x1000086c hal.timer.tick.wanted
+               1         4         4  0x1000086e exec.event.ticks_of
+               6        15        15  0x10000874 exec.event.now
+               4        33        33  0x1000087c exec.event.due
+               1       226       226  0x10000892 exec.event.queue
+              16        83        88  0x100008aa exec.full.wait<u32>.poll
+               3        33        33  0x100008fa high_deep
+               3       883       883  0x10000928 mid_deep
+               3       731       731  0x10000960 low_deep
+               1        24        24  0x10000994 hal.devices.rp2040.exec_clock
+               7        16        16  0x100009d0 exec.event.take_fired
+               2        17        17  0x100009e8 exec.event.lock
+               1       189       189  0x100009f8 exec.event.expire
+               2         5         5  0x10000adc exec.event.unlock
+               6         6         6  0x10000ae2 hal.devices.rp2040.exec_now
+               1       181       181  0x10000aec exec.event.schedule
+               6       112       112  0x10000c88 exec.full.signal<u32>
+               2         3         3  0x10000ca2 exec.event.exec_ceiling
+               1        27        27  0x10000ca6 exec.event.remove
+               1        74        74  0x10000d20 exec.event.alarm
+               1         6         6  0x10000d3a hal.devices.rp2040.exec_alarm
+               1        13        13  0x10000d44 exec.event.alarm_fired
+              16        10        10  0x10000d74 exec.event.register
+              16        28        31  0x10000d84 exec.full.try_take<u32>
+               6        90        90  0x10000dac exec.event.fire
+               3        70        75  0x10000e50 exec.event.ready
+               1        62        62  0x10000ee0 exec.event.wake
+               6       439       583  0x10000f8c __fill
+               3       292       292  0x10000fa4 __urem32
+bound     stack 376 bytes (mote stack)
+timing    19 exact as computed, 0 differ; 24 data-dependent within their range, 0 outside
+--- exit 0

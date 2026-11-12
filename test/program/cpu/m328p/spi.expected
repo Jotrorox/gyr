@@ -1,0 +1,24 @@
+program spi @5:9
+  clock 1000000 Hz
+  out sck: 1 pin
+  out mosi: 1 pin
+  in miso: 1 pin
+  in tx: u8 shift left 8
+  out rx: u8 shift left 8
+       41  @12:5    loop (forever: an iteration)
+       41  @13:9      loop 8
+        1  @14:13       mosi = tx.next(1)
+        1  @15:13       sck = 1
+        1  @16:13       rx.push(miso, 1)
+        1  @17:13       sck = 0
+       41  total
+  cpu: 376 bytes of code at 16000000 Hz (16 core cycles a program cycle), a burst; keeps 5 registers, pushes 10 bytes
+  mode       burst: shortest gap 16 cycles (@15:13) < isr minimum 924
+  contract   program  core  from its anchor (region start, loop head or exit)
+  @14:13         0     6  write
+  @15:13         1    22  write
+  @16:21         2    38  read
+  @17:13         3    54  write
+  @13:9          5    80  a pass
+  placed     nowhere: the program is not loaded
+--- exit 0

@@ -1,0 +1,17 @@
+# mote: sim timer1.mt
+# The ATtiny85's Timer/Counter1 in normal mode at clk/8 (docs/sim.md
+# §8.3.2). Its own prescaler runs from reset; TCCR1's out (listing:
+# mote build --asm timer1.mt) starts the count, and compare A's match at
+# TCNT1 = 100 toggles PB0 at cycle 829 (the 800 cycles of 100 counts after
+# the start and the prescaler's phase, the interrupt and the handler up
+# to its out); OCR1A moves 100 counts on, so the next ones come 800
+# cycles apart (a cycle later when an rjmp is in progress): 1630, 2429.
+# Compare B at 0x80 and the overflow, once a wrap of the 8 bits (2048
+# cycles), half a wrap apart: PB1 at 1049, 3097; PB2 at 2064, 4113.
+until 10000cycles
+expect PB0 toggles 12
+expect PB0 toggles at 829cycles 1630cycles 2429cycles 3230cycles 4029cycles 4830cycles 5629cycles 6430cycles 7229cycles 8030cycles 8829cycles 9630cycles
+expect PB1 toggles 5
+expect PB1 toggles at 1049cycles 3097cycles 5144cycles 7192cycles 9241cycles
+expect PB2 toggles 4
+expect PB2 toggles at 2064cycles 4113cycles 6161cycles 8208cycles

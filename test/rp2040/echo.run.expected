@@ -1,0 +1,11 @@
+stop      until (asleep, wfi)
+time      3750000 cycles (30.000 ms), 11982 executed, 3602573 asleep (28.820 ms)
+core 1    held
+stack     core 0: 32 bytes (lowest MSP 0x20041fe0)
+exception core 0: 2 taken, 0 tail-chained, nested 1 deep
+uart GPIO0 "Mote\nring" (9 bytes at 115200 baud)
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+UART0     tx "Mote\nring" (9 bytes), rx 9 bytes
+timer     28852 us counted, 0 alarms fired
+expect    2 met
+--- exit 0

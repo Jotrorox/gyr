@@ -1,0 +1,21 @@
+# mote: sim boot2.uf2 --std ../../../std --target rp2040
+# A full image booted as the RP2040 boots it (docs/sim_rp2.md §2.1, §9):
+# boot2.uf2 is test/thumb/blink/blink.mt built for the part (`mote build
+# --target rp2040 -o boot2.uf2 blink.mt`), the W25Q080 second stage first.
+# The boot ROM's start checks its CRC-32, copies it to 0x20041F00 and calls
+# it with lr 0; it reads status register 2 (0x35), finds QE clear (a fresh
+# flash), sends a write enable (0x06) and the status write (0x01: SR1 0,
+# SR2 0x02), polls status register 1 (0x05) while the write is busy, the
+# 10 ms tW of the model, does the dummy 0xEB read with mode bits 0xA0 that
+# leaves the flash in continuous-read mode, sets up XIP as quad I/O
+# without a command, and enters main through the vector table at
+# 0x10000100 (VTOR, MSP, reset vector). The report's XIP_SSI lines show
+# all of it; the cache misses after that are served by that XIP set-up.
+# The second stage polls at the ring oscillator's 6.5 MHz, so when main
+# starts is the simulator's measurement (cycle 1409643, when OE_SET drives
+# GPIO25 low), not worked out by hand; from there the LED toggles as in
+# test/thumb/blink/blink.run.sim: the first period 12555 cycles (the delay
+# loop's first fetch misses the cache, 48 more), then every 12507.
+until 11.6ms
+expect GPIO25 low at 1409650cycles
+expect GPIO25 toggles at 1409696cycles 1422251cycles 1434758cycles 1447265cycles

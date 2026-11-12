@@ -1,0 +1,14 @@
+# mote: sim psp.hex --machine m0plus.machine
+# The MSP and the PSP (docs/sim_cm.md §3, §4): an SVC from Thread mode on
+# the PSP stacks its frame there (0x20003ff0 - 32), returns with
+# 0xfffffffd, and the handler runs on the MSP. The watermark (§9.5): the
+# MSP 8 bytes below 0x20008000 (the handler's push), the PSP 48 below
+# 0x20004000 (16 pushed, the 32-byte frame).
+expect stop break
+expect mem 0x20000000 0xfd 0xff 0xff 0xff 0xd0 0x3f 0x00 0x20 0xf8 0x7f 0x00 0x20 0 0 0 0
+expect r0 2
+expect r2 0x20004000
+expect r3 0x20008000
+expect control 0
+expect psp 0x20004000
+expect msp 0x20008000

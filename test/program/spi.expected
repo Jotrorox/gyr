@@ -1,0 +1,28 @@
+program spi @5:9
+  clock 4000000 Hz
+  out sck: 1 pin
+  out mosi: 1 pin
+  in miso: 1 pin
+  in tx: u8 shift left 8
+  out rx: u8 shift left 8
+       41  @12:5    loop (forever: an iteration)
+       41  @13:9      loop 8
+        1  @14:13       mosi = tx.next(1)
+        1  @15:13       sck = 1
+        1  @16:13       rx.push(miso, 1)
+        1  @17:13       sck = 0
+       41  total
+  pio: 6 instructions, wrap 0..5
+     0  e027  set x, 7
+     1  6001  out pins, 1
+     2  e001  set pins, 1
+     3  4001  in pins, 1
+     4  e000  set pins, 0
+     5  0041  jmp x--, 1
+  CLKDIV    0x001f4000  31 + 64/256: 4000000 Hz from 125000000 Hz
+  EXECCTRL  0x00005000  wrap 5 -> 0
+  SHIFTCTRL 0x10830000  tx: autopull 8 left (word << 24), rx: autopush 8 left
+  PINCTRL   0x04100000  out mosi, set sck, in miso
+  load      sck out, mosi out
+  placed    nowhere: the program is not loaded
+--- exit 0

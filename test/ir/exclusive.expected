@@ -1,0 +1,126 @@
+static @hits: Atomic<u32> in ram = 0
+static @level: Atomic<u16> in ram = 0
+static @flag: Atomic<u8> in ram = 0
+static @wide: Critical<u32> in ram = 0
+static @hal.devices.rp2350.PLL_SYS: Pll in flash = Pll { refdiv: 1, fbdiv: 125, postdiv1: 5, postdiv2: 2 }
+
+fn main() -> u32 main {
+  var %10 was: u8
+bb0:
+  %0: &mut ram Atomic<u32> = global @hits
+  br bb1
+bb1:
+  %1: u32 = intrinsic ldrex(%0)
+  %2: u32 = add %1, 1
+  %3: u32 = intrinsic strex(%0, %2)
+  %4: bool = ne %3, 0
+  cbr %4, bb1, bb2
+bb2:
+  %5: &mut ram Atomic<u16> = global @level
+  br bb3
+bb3:
+  %6: u16 = intrinsic ldrex(%5)
+  %7: u16 = sub %6, 2
+  %8: u32 = intrinsic strex(%5, %7)
+  %9: bool = ne %8, 0
+  cbr %9, bb3, bb4
+bb4:
+  %11: &mut ram Atomic<u8> = global @flag
+  br bb5
+bb5:
+  %12: u8 = intrinsic ldrex(%11)
+  %13: u32 = intrinsic strex(%11, 1)
+  %14: bool = ne %13, 0
+  cbr %14, bb5, bb6
+bb6:
+  %10: u8 = copy %12
+  %15: &mut ram Critical<u32> = global @wide
+  %16: &mut ram Atomic<u32> = global @hits
+  %17: u32 = intrinsic atomic_load(%16)
+  %18: u32 = cast %10
+  %19: u32 = add %17, %18
+  intrinsic atomic_store(%15, %19)
+  %20: &mut ram Critical<u32> = global @wide
+  %21: u32 = intrinsic atomic_load(%20)
+  ret %21
+}
+
+fn hal.devices.rp2350.clock_init() init {
+bb0:
+  store.io XOSC_STARTUP@0x4004800c, 47
+  store.io XOSC_CTRL@0x40048000, 16431776
+  br bb1
+bb1:
+  %0: u32 = load.io XOSC_STATUS@0x40048004
+  %1: u32 = shr %0, 31
+  %2: u32 = and %1, 1
+  %3: bool = eq %2, 0
+  cbr %3, bb1, bb2
+bb2:
+  store.io CLOCKS_CLK_SYS_CTRL@0x4001003c, 0
+  br bb3
+bb3:
+  %4: u32 = load.io CLOCKS_CLK_SYS_SELECTED@0x40010044
+  %5: bool = ne %4, 1
+  cbr %5, bb3, bb4
+bb4:
+  store.io CLOCKS_CLK_REF_CTRL@0x40010030, 2
+  br bb5
+bb5:
+  %6: u32 = load.io CLOCKS_CLK_REF_SELECTED@0x40010038
+  %7: bool = ne %6, 4
+  cbr %7, bb5, bb6
+bb6:
+  field_rmw.io RESETS_RESET@0x40020000, 1, mask 0x4000, shift 14, width 1, keep 0x1fffbfff
+  field_rmw.io RESETS_RESET@0x40020000, 0, mask 0x4000, shift 14, width 1, keep 0x1fffbfff
+  br bb7
+bb7:
+  %8: u32 = load.io RESETS_RESET_DONE@0x40020008
+  %9: u32 = shr %8, 14
+  %10: u32 = and %9, 1
+  %11: bool = eq %10, 0
+  cbr %11, bb7, bb8
+bb8:
+  %12: &flash Pll = global @hal.devices.rp2350.PLL_SYS
+  %13: &flash u32 = field %12, refdiv
+  %14: u32 = load.flash %13
+  store.io PLL_SYS_CS@0x40050000, %14
+  %15: &flash Pll = global @hal.devices.rp2350.PLL_SYS
+  %16: &flash u32 = field %15, fbdiv
+  %17: u32 = load.flash %16
+  store.io PLL_SYS_FBDIV_INT@0x40050008, %17
+  store.io PLL_SYS_PWR@0x40050004, 12
+  br bb9
+bb9:
+  %18: u32 = load.io PLL_SYS_CS@0x40050000
+  %19: u32 = shr %18, 31
+  %20: u32 = and %19, 1
+  %21: bool = eq %20, 0
+  cbr %21, bb9, bb10
+bb10:
+  %22: &flash Pll = global @hal.devices.rp2350.PLL_SYS
+  %23: &flash u32 = field %22, postdiv1
+  %24: u32 = load.flash %23
+  %25: u32 = shl %24, 16
+  %26: &flash Pll = global @hal.devices.rp2350.PLL_SYS
+  %27: &flash u32 = field %26, postdiv2
+  %28: u32 = load.flash %27
+  %29: u32 = shl %28, 12
+  %30: u32 = or %25, %29
+  store.io PLL_SYS_PRIM@0x4005000c, %30
+  store.io PLL_SYS_PWR@0x40050004, 4
+  store.io CLOCKS_CLK_SYS_CTRL@0x4001003c, 1
+  br bb11
+bb11:
+  %31: u32 = load.io CLOCKS_CLK_SYS_SELECTED@0x40010044
+  %32: bool = ne %31, 2
+  cbr %32, bb11, bb12
+bb12:
+  store.io CLOCKS_CLK_PERI_CTRL@0x40010048, 2048
+  store.io TICKS_PROC0_CYCLES@0x40108004, 12
+  store.io TICKS_PROC0_CTRL@0x40108000, 1
+  store.io TICKS_TIMER0_CYCLES@0x4010801c, 12
+  store.io TICKS_TIMER0_CTRL@0x40108018, 1
+  ret
+}
+--- exit 0

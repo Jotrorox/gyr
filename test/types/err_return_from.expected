@@ -1,6 +1,6 @@
 --- stderr
-err_return_from.mt:6:5: error: 'return ... from' is not in Phase 1; return a Result and use '?'
-   6 |     return E.Bad from load
-     |     ^~~~~~~~~~~~~~~~~~~~~~
+err_return_from.mt:7:24: error: 'return ... from load' needs Result<u8, E> or its error E, found bool
+   7 |     if x == 0 { return true from load }
+     |                        ^~~~
 1 error generated.
 --- exit 1

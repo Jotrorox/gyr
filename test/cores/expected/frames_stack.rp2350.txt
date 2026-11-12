@@ -1,0 +1,11 @@
+stack of main: 100 bytes
+      0  __reset         no frame
+     12  hal.devices.rp2350.core_launch 12 pushed
+worst case 100 bytes: main (no interrupts)
+stack of core 1: 240 bytes
+      0  __core1         no frame
+    164  core.1          28 pushed, 136 locals
+     76  core1.sync.pop<Frame, 2>.poll 28 pushed, 48 locals
+core 0: 100 bytes, stack from 0x20081ff8 down to 0x20081f94; the next core's stack at 0x20081000, 3988 bytes spare
+core 1: 240 bytes, stack from 0x20081000 down to 0x20080f10; statics end at 0x2000003c, 528084 bytes spare
+--- exit 0

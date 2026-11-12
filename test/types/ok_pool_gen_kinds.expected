@@ -1,0 +1,5 @@
+struct Node: size 6, align 2
+    0  key: i16
+    2  near: Option<&<u8 in hot> Node>
+    4  far: Option<&<u8 in cold> Node>
+--- exit 0

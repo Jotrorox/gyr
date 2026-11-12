@@ -81,6 +81,7 @@ enum ir_space {
 	X(SET_LEN, "set_len", 0)                    \
 	X(MKSLICE, "mkslice", 0)                    \
 	X(GET_TAG, "get_tag", 0)                    \
+	X(NEXT_VARIANT, "next_variant", 0)          \
 	X(SET_TAG, "set_tag", 0)                    \
 	X(CALL, "call", 0)                          \
 	X(INTRINSIC, "intrinsic", 0)                \
@@ -117,7 +118,7 @@ enum ir_op {
 #define IR_TRAPS(X) \
 	X(OVERFLOW, "overflow") X(DIV_ZERO, "div_zero") X(SHIFT, "shift") \
 	X(BOUNDS, "bounds") X(UNREACHABLE, "unreachable") X(CANCELLED, "cancelled") \
-	X(UNWRAP, "unwrap")
+	X(UNWRAP, "unwrap") X(ASSERT, "assert") X(STALE, "stale") X(STACK, "stack")
 
 enum ir_trap {
 #define X(name, s) IRT_##name,
@@ -134,7 +135,20 @@ enum ir_trap {
 	X(BLOCK, "block") X(WAIT, "wait") X(SPIN, "spin")                \
 	X(ATOMIC_SWAP, "atomic_swap") X(PENDING, "pending")              \
 	X(SLOTS, "slots") X(POLL, "poll") X(CLI, "cli") X(SEI, "sei")    \
-	X(SLEEP, "cpu_sleep") X(BOOT, "boot") X(BOUND, "bound")
+	X(SLEEP, "cpu_sleep") X(BOOT, "boot") X(BOUND, "bound")  \
+	X(UART_TX, "uart_tx") X(RESTART, "restart")                  \
+	X(TEST_CASE, "test_case") X(TEST_VERDICT, "test_verdict")      \
+	X(LDREX, "ldrex") X(STREX, "strex")                            \
+	X(ATOMIC_OR, "atomic_or") X(ATOMIC_AND, "atomic_and")          \
+	X(WAKE_BITS, "wake_bits") X(TAKE_READY, "take_ready")          \
+	X(TQ_WHEN, "tq_when") X(TQ_SET_WHEN, "tq_set_when")          \
+	X(TQ_WHO, "tq_who") X(TQ_SET_WHO, "tq_set_who")              \
+	X(MASK, "mask") X(UNMASK, "unmask")                            \
+	X(RUN_CODE, "run_code")                                        \
+	X(TAKE_LEVEL, "take_level") X(POLL_LEVEL, "poll_level")        \
+	X(PEND_TOP, "pend_top") X(LEVELS_START, "levels_start")        \
+	X(TOP, "top") X(MASK_TO, "mask_to") X(UNMASK_TO, "unmask_to")      \
+	X(SEV, "sev") X(WFE, "wfe") X(FENCE, "fence")
 
 enum ir_intrinsic {
 #define X(name, s) IRI_##name,
@@ -156,7 +170,8 @@ struct ir_static;
 
 struct ir_insn {
 	uint16_t op;           /* enum ir_op */
-	uint8_t space;         /* LOAD, STORE, MEMCPY (source), GET_TAG, FIELD_RMW */
+	uint8_t space;         /* LOAD, STORE, MEMCPY (source), GET_TAG, NEXT_VARIANT,
+				* FIELD_RMW */
 	uint8_t aux;           /* checks, TRAP: enum ir_trap; INTRINSIC: enum
 				* ir_intrinsic; SPAWN: 1 = wait for a slot */
 	uint32_t dst;          /* result register, or IR_NONE */
@@ -207,6 +222,16 @@ enum {
 	IRF_START = 64,        /* exec.micro.run: what the reset runs when main is async
 				* (docs/exec.md §1) */
 	IRF_TRAP = 128,        /* #[trap] fn on_trap(t: Trap): the trap handler calls it */
+	IRF_INIT = 256,        /* a Cortex-M manifest's fn clock_init(): the startup calls it
+				 * before main (docs/thumb.md §3) */
+	IRF_RAM = 512,         /* #[ram]: its code runs from SRAM on a part with XIP flash
+				 * (docs/thumb.md §15) */
+	IRF_CORE = 1024,       /* a core block's function: the entry of that core's program
+				 * (docs/cores.md §2); ir_func.core is the core */
+	IRF_LAUNCH = 2048,     /* the manifest's fn core_launch(): the startup calls it to
+				 * start the other cores (docs/cores.md §6) */
+	IRF_SHARED = 4096,     /* core 0's function that every program calls: ir_merge_copies
+				 * found core k's copy the same and removed it (docs/cores.md §2) */
 };
 
 struct ir_func {
@@ -217,6 +242,9 @@ struct ir_func {
 	uint32_t ntargs;
 	uint8_t *spaces;       /* enum ir_space of each space-generic parameter */
 	uint32_t nspaces;
+	uint32_t *dskey;       /* per parameter a push reaches through (docs/stacks.md
+				* §7): its stack | the max it checks << 8 */
+	uint32_t ndskey;
 	struct type *ret;      /* the Mote result type */
 	uint32_t nparams;      /* registers 0 .. nparams-1 are the parameters */
 	uint8_t *byval;        /* per parameter: an aggregate passed by address */
@@ -224,6 +252,15 @@ struct ir_func {
 	uint32_t flags;        /* IRF_* */
 	const char *vector;    /* #[isr(VECTOR)] */
 	uint32_t pool;         /* #[pool(N)], 0 if none */
+	uint32_t dynstack;     /* #[pool(dynamic, stack = …)]: its data stack + 1, 0 if none */
+	/* The executor (docs/exec.md §15): of an async fn, the one its tasks run
+	 * on, #[executor(priority = …)] (0 thread mode, 1 high, 2 mid); of
+	 * exec.full's run_high or run_mid, which pass_reach binds to the
+	 * manifest's EXECUTORS vector, the one it runs (1, 2); else 0. */
+	uint8_t exec;
+	/* The program (core) it belongs to (docs/cores.md §2): 0 for fn main's,
+	 * k for the block of core k, set when the programs are linked. */
+	uint8_t core;
 	struct ir_reg *regs;
 	uint32_t nregs, capregs;
 	struct ir_slot *slots;
@@ -246,6 +283,7 @@ struct ir_static {
 	uint8_t space;         /* enum ir_space */
 	uint8_t var;           /* static var */
 	uint8_t shared;        /* static shared */
+	uint8_t align;         /* flash: start at a multiple of it (a program's Image holds code, docs/program.md §17) */
 	struct cval *init;     /* NULL: zero-filled */
 	span sp;
 	uint32_t id;           /* creation order in the program */
@@ -308,6 +346,11 @@ struct ir_task {
 	uint32_t first;        /* global index of its first slot */
 	struct ir_static *st;  /* static var @F.slots: [F.state; slots] */
 	int main;              /* async fn main: task 0, slot 0 */
+	/* #[pool(dynamic, stack = …)] (docs/stacks.md §11.1): its data stack + 1
+	 * (0: none), the bytes of an instance there; slots is the capacity,
+	 * first the waker of them all, st NULL. */
+	uint32_t dynstack, isize;
+	uint8_t exec;          /* its executor (docs/exec.md §15): 0 thread mode, 1 high, 2 mid */
 };
 
 /* pass_inline (docs/passes.md §9): a function inlined at every call and
@@ -319,9 +362,14 @@ struct ir_inlined {
 	uint32_t ninto;
 };
 
+#define IR_MAX_DS 16   /* data stacks: DS_MAX_STACKS (stacks.h) */
+
 struct ir_program {
 	arena a;
 	struct program *p;
+	/* The core whose program this is (docs/cores.md §2): 0, fn main's; k, the
+	 * block of core k, which pass_reach roots alone. */
+	uint8_t core;
 	struct ir_func **funcs;
 	uint32_t nfuncs, capfuncs;
 	struct ir_static **statics;
@@ -349,6 +397,15 @@ struct ir_program {
 	/* pass_inline (docs/passes.md §9). */
 	struct ir_inlined *inlined;    /* the functions it removed */
 	uint32_t ninlined;
+	/* Data stacks (docs/stacks.md §7): the region and each stack's top
+	 * (a u16 offset into it), made on first use; a stack's base and share
+	 * in the region. ds_top[k] is NULL for a stack no lowered code uses. */
+	struct ir_static *ds_region, *ds_top[IR_MAX_DS];
+	uint32_t ds_base[IR_MAX_DS], ds_share[IR_MAX_DS];
+	uint32_t nds;
+	/* The core programs ir_link moved into this one (docs/cores.md §2), freed
+	 * with it. */
+	struct ir_program *linked;
 };
 
 /* ---- ir_lower.c ------------------------------------------------------------ */
@@ -378,17 +435,40 @@ struct ir_program *ir_lower_start(struct program *p);
 struct ir_func *ir_lower_entry(struct ir_program *ir, struct decl *fn);
 int ir_lower_body(struct ir_program *ir, struct ir_func *g);
 
+/* The closer fn (docs/async.md §7: `close` or `release` of a struct's
+ * module, one parameter) for a value of type t, which may be an instance
+ * of a generic struct: fn's type arguments unified from t, the instance
+ * lowered, its callees' signatures made. NULL if it cannot be. */
+struct ir_func *ir_lower_closer(struct ir_program *ir, struct decl *fn, struct type *t);
+
 /* Does the function node get an IR function of its own (§5): not
  * generic, with a body, no fn or type parameter, not a type function? */
 int ir_lowered_alone(const struct node *fn);
 /* Is d the standard library's from_bytes, whose body lowering makes per
  * type (docs/bytes.md §2)? */
 int ir_is_from_bytes(const struct decl *d);
+/* Rewrites every next_variant into what it stands for (docs/enums.md §8):
+ * what both backends run first. */
+void ir_select_variants(struct ir_program *ir);
 
 /* ---- ir.c: builder ----------------------------------------------------------- */
 
 struct ir_program *ir_new(struct program *p);
 void ir_free(struct ir_program *ir);
+
+/* Links the program of core k (pass_reach rooted it at the core's block, every
+ * stage ran) into ir, core 0's (docs/cores.md §2): its functions, named
+ * coreK.NAME (its block keeps core.K), each with core = k; its statics, but
+ * one of a declaration ir has too (shared, immutable: the same), and the data
+ * stacks' region and tops, which are the one region's; its checks, machines and
+ * inlined functions. k is freed with ir. */
+void ir_link(struct ir_program *ir, struct ir_program *k);
+/* After every link: each function of a core program whose body is the same
+ * as core 0's instance of it (calling the same, or copies found the same,
+ * and touching the same statics, so none of a program's own) is dropped,
+ * its calls going to core 0's, flagged IRF_SHARED (docs/cores.md §2).
+ * Returns how many it dropped. */
+uint32_t ir_merge_copies(struct ir_program *ir);
 
 struct ir_func *ir_func_new(struct ir_program *ir, const char *name);
 uint32_t ir_reg_new(struct ir_program *ir, struct ir_func *f, struct type *ty, const char *name);
@@ -415,6 +495,9 @@ const char *ir_space_name(int space);
 int ir_space_of(const char *name);   /* "flash" -> IRS_FLASH; NULL -> IRS_NONE */
 const char *ir_trap_name(int reason);
 const char *ir_intrinsic_name(int id);
+/* The scale of a unit intrinsic's method ("unit.us": 1000, a Duration
+ * being nanoseconds; "unit.khz": 1000, a Frequency hertz); 1 when unknown. */
+int64_t ir_unit_scale(const char *name);
 /* Is t a scalar (a register value) in the IR? */
 int ir_is_scalar(const struct type *t);
 /* Do a and b have the same machine representation (docs/ir.md §6):

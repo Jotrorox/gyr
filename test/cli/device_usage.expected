@@ -1,0 +1,4 @@
+--- stderr
+mote: error: device: the subcommand is list (mote device list)
+1 error generated.
+--- exit 2

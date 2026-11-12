@@ -1,0 +1,54 @@
+stop      until (asleep, wfi)
+time      200 cycles (200.000 us), 109 executed, 91 asleep (91.000 us)
+stack     core 0: 32 bytes (lowest MSP 0x20007fe0)
+exception core 0: 2 taken, 0 tail-chained, nested 1 deep
+expect    4 met
+$version mote sim $end
+$comment m0plus-test at 1000000 Hz; times are cycles x 1 $end
+$timescale 1 us $end
+$scope module m0plus-test $end
+$var wire 1 ! P0 $end
+$var wire 1 " P1 $end
+$var wire 1 # P2 $end
+$var wire 1 $ P3 $end
+$var wire 1 % P4 $end
+$var wire 1 & P5 $end
+$var wire 1 ' P6 $end
+$var wire 1 ( P7 $end
+$var wire 1 ) sleep $end
+$upscope $end
+$enddefinitions $end
+#0
+$dumpvars
+z!
+z"
+z#
+z$
+z%
+z&
+z'
+z(
+0)
+$end
+#5
+0!
+#15
+1)
+#50
+1(
+0)
+#76
+1!
+#80
+0(
+#97
+1)
+#120
+1(
+0)
+#146
+0!
+#167
+1)
+#200
+--- exit 0

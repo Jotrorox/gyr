@@ -1,0 +1,7 @@
+# mote: sim nest.mt
+# nest.mt runs its three rounds of nesting (docs/stack.md §10.3): thread
+# mode, then the mid and the high executor and TIMER_IRQ_3 on top, three
+# exceptions deep; the watermark (stack core 0) is checked against mote
+# stack's bound (the bound line) by mote sim itself, and run.sh checks
+# that it lies within 8 bytes below it.
+until 3ms

@@ -1,0 +1,3 @@
+# mote: sim smoke.hex --machine err.machine
+# A machine record's errors are reported at its lines (err.machine) and
+# nothing runs (docs/sim_cm.md §2).

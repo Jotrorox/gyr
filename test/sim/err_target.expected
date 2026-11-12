@@ -1,4 +1,0 @@
---- stderr
-mote: error: the simulator has no model of atmega328p (it models the attiny85)
-1 error generated.
---- exit 1

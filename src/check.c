@@ -4,13 +4,29 @@
  * Locals get decl->ty when their binding is checked. */
 
 #include "types_impl.h"
+#include "calls.h"
+#include "fmt.h"
+#include "program.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+
+/* A UART's type (docs/fmt.md §4): a struct whose first generic parameter
+ * is a value named `baud` (hal.uart's SoftTx<baud>, a serial port's
+ * Usart<baud>), given here as a value. */
+static int uart_type(const struct type *t)
+{
+	const struct node *s = t && t->kind == TY_STRUCT && t->decl ? t->decl->node : NULL;
+	const struct node *g = s && s->kind == N_STRUCT ? s->a : NULL;
+	return g && g->n && g->list[0]->name && !strcmp(g->list[0]->name, "baud") && t->n &&
+	       t->list[0]->kind == TY_VALUE;
+}
+
 static struct type *expr(struct tc *c, struct node *x, struct type *want);
 static struct type *block(struct tc *c, struct node *x, struct type *want);
+static struct type *discarded_block(struct tc *c, struct node *x);
 static void bind_pattern(struct tc *c, struct node *x, struct type *t);
 
 static const char *sp_ram, *sp_flash, *sp_eeprom;
@@ -139,6 +155,17 @@ struct place {
 	int via_ref;
 };
 
+/* A struct of the standard library declared #[sync]: one of the full
+ * executor's primitives (docs/exec.md §14.7). */
+static int sync_type(const struct type *t)
+{
+	const struct node *n = t && t->kind == TY_STRUCT && t->decl ? t->decl->node : NULL;
+	for (uint32_t i = 0; n && n->attrs && i < n->attrs->n; i++)
+		if (n->attrs->list[i]->op == ATTR_SYNC + 1)
+			return 1;
+	return 0;
+}
+
 static void place_of(struct tc *c, struct node *x, struct place *pl)
 {
 	memset(pl, 0, sizeof *pl);
@@ -158,7 +185,8 @@ static void place_of(struct tc *c, struct node *x, struct place *pl)
 		case DK_STATIC:
 			pl->ok = 1;
 			pl->mut = d->mut;
-			pl->space = d->node && d->node->d ? iname(c, d->node->d->name) : sp_ram;
+			pl->space = d->node && d->node->d && !calls_shared_decl(d) ? iname(c, d->node->d->name)
+				: sp_ram;   /* a shared static's `in` names a region of RAM */
 			return;
 		case DK_CONST:
 			pl->ok = 1;
@@ -174,6 +202,17 @@ static void place_of(struct tc *c, struct node *x, struct place *pl)
 	}
 	if (x->kind == N_MEMBER || x->kind == N_INDEX) {
 		struct type *bt = x->a->ty;
+		if (bt && x->kind == N_MEMBER && sync_type(strip_refs(bt))) {
+			/* A sync primitive's fields are written through any
+			 * reference to it (docs/exec.md §14.7): only its module's
+			 * functions can name them. */
+			place_of(c, x->a, pl);
+			pl->ok = pl->mut = 1;
+			pl->via_ref = 0;
+			if (pl->space != sp_flash && pl->space != sp_eeprom)
+				pl->space = sp_ram;
+			return;
+		}
 		if (bt && x->kind == N_INDEX && is_pool(strip_refs(bt))) {
 			/* A pool's slots are written through it, as an Atomic's
 			 * value is: doc.pdf's `static pool` takes push and &mut
@@ -232,7 +271,10 @@ static int check_writable(struct tc *c, struct node *x, const char *verb)
 		error_at(x->sp, "cannot write through a & reference; it needs &mut");
 	} else if (pl.root) {
 		struct decl *d = pl.root;
-		if (d->kind == DK_PARAM && d->node && d->node->kind == N_PARAM)
+		if (d->payload)
+			error_at(x->sp, "cannot %s payload field '%s': it is reached through a & "
+				 "reference; match on a &mut", verb, d->name);
+		else if (d->kind == DK_PARAM && d->node && d->node->kind == N_PARAM)
 			error_at(x->sp, "cannot %s parameter '%s'; declare it 'var %s'", verb, d->name,
 				 d->name);
 		else if (d->kind == DK_PARAM)
@@ -270,7 +312,7 @@ static struct type *named_type(struct tc *c, struct node *x)
 	case DK_BUILTIN: {
 		const char *s = d->name;
 		if (!strcmp(s, "Some") || !strcmp(s, "None") || !strcmp(s, "Ok") || !strcmp(s, "Err") ||
-		    !strcmp(s, "core") || !strcmp(s, "io"))
+		    !strcmp(s, "core") || !strcmp(s, "io") || !strcmp(s, "assert"))
 			return NULL;
 		return t_type;
 	}
@@ -297,7 +339,7 @@ static struct type *ident(struct tc *c, struct node *x, struct type *want)
 			return t_error;
 		}
 		return d->ty ? d->ty : t_error;
-	case DK_CONST: case DK_STATIC: case DK_FN: case DK_REG:
+	case DK_CONST: case DK_STATIC: case DK_FN: case DK_REG: case DK_PROGRAM:
 		return decl_type(c, d);
 	case DK_BUILTIN:
 		if (!strcmp(d->name, "None")) {
@@ -313,6 +355,10 @@ static struct type *ident(struct tc *c, struct node *x, struct type *want)
 		}
 		if (!strcmp(d->name, "core") || !strcmp(d->name, "io"))
 			return t_error;
+		if (!strcmp(d->name, "assert")) {
+			error_at(x->sp, "'assert' is called with the condition, as in assert(x == 1)");
+			return t_error;
+		}
 		if (!strcmp(d->name, "Some") || !strcmp(d->name, "Ok") || !strcmp(d->name, "Err")) {
 			error_at(x->sp, "'%s' needs its value, as in %s(x)", d->name, d->name);
 			return t_error;
@@ -447,6 +493,33 @@ static struct type *to_bytes(struct tc *c, struct node *x, struct type *t)
 	return t_array(t_u8, ARR_FIXED, t->size, NULL);
 }
 
+/* pool.free(link) on a static Pool(T, N, gen), link one of its own
+ * (docs/bytes.md §5.2); a plain Pool has no free (§5.1). */
+static struct type *pool_free(struct tc *c, struct node *x, struct node *recv, struct type *t)
+{
+	if (!pool_gen(t)) {
+		error_at(x->a->nsp, "free needs Pool(T, N, gen): %s is push-only, and a slot freed "
+			 "under a live link would read the next occupant", tys(t));
+		args_loose(c, x);
+		return t_unit;
+	}
+	struct node *r = recv;
+	while (r && r->kind == N_PAREN)
+		r = r->a;
+	struct decl *pd = r && (r->kind == N_IDENT || r->kind == N_MEMBER) ? r->decl : NULL;
+	struct type *lt = expr(c, x->list[0], NULL);
+	if (lt->kind == TY_ERROR)
+		return t_unit;
+	if (lt->kind != TY_REF || !(lt->flags & REF_GEN) || lt->a != t->list[0]) {
+		error_at(x->list[0]->sp, "free takes a link to a slot of %s, not %s", tys(t), tys(lt));
+		return t_unit;
+	}
+	if (!pd || pd->kind != DK_STATIC || lt->decl != pd)
+		error_at(x->list[0]->sp, "free takes a link into the pool it frees, and %s is a link "
+			 "into '%s'", tys(lt), lt->decl ? lt->decl->name : "?");
+	return t_unit;
+}
+
 /* o.unwrap(), r.expect("why"): the payload of Some or Ok, else a trap
  * (docs/bytes.md §2). expect's message is a string literal; a part drops
  * it, comptime prints it. Both take the receiver by value. */
@@ -466,6 +539,545 @@ static struct type *unwrap(struct tc *c, struct node *x, struct type *t)
 	return t->a;
 }
 
+/* ---- log calls (docs/fmt.md §3) ------------------------------------------ */
+
+static int fn_has_attr(const struct node *fn, int kind)
+{
+	for (uint32_t i = 0; fn && fn->attrs && i < fn->attrs->n; i++)
+		if (fn->attrs->list[i]->op == kind + 1)
+			return 1;
+	return 0;
+}
+
+/* The record kind of a log argument's type, or -1. */
+static int log_kind(const struct type *t)
+{
+	if (t->kind == TY_BOOL)
+		return FK_BOOL;
+	if (t->kind == TY_INT && (t->flags & INT_FIXED))   /* q<I,F>: its raw bits */
+		return t->bits == 8 ? FK_Q8 : t->bits == 16 ? FK_Q16 : t->bits == 32 ? FK_Q32 : -1;
+	if (t->kind != TY_INT || (t->flags & (INT_ENDIAN | INT_VAR | INT_FIXED)) ||
+	    t->name == t_usize->name || !strcmp(t->name, "isize"))
+		return -1;
+	int k = t->bits == 8 ? 0 : t->bits == 16 ? 1 : t->bits == 32 ? 2 : t->bits == 64 ? 3 : -1;
+	return k < 0 ? -1 : (t->flags & INT_SIGNED) ? FK_I8 + k : FK_U8 + k;
+}
+
+static struct node *synth(struct tc *c, int kind, span sp)
+{
+	struct node *n = arena_alloc(&c->p->a, sizeof *n);
+	memset(n, 0, sizeof *n);
+	n->kind = (uint16_t)kind;
+	n->sp = n->nsp = sp;
+	return n;
+}
+
+/* recv.NAME(args) as a method call node. */
+static struct node *synth_call(struct tc *c, struct node *recv, const char *name, struct node **args,
+			       uint32_t n, span sp)
+{
+	struct node *r = synth(c, N_IDENT, sp);
+	*r = *recv;
+	struct node *m = synth(c, N_MEMBER, sp);
+	m->a = r;
+	m->name = iname(c, name);
+	struct node *x = synth(c, N_CALL, sp);
+	x->a = m;
+	x->list = arena_alloc(&c->p->a, (n + 1) * sizeof *x->list);
+	for (uint32_t i = 0; i < n; i++)
+		x->list[i] = args[i];
+	x->n = n;
+	return x;
+}
+
+/* log.info("x = {}", x): a call of a #[format] level of std.fmt is a
+ * deferred log record. Checks the format string against the arguments,
+ * gives the call the next ID in the program's log table, and becomes the
+ * block { log.start(ID); log.put_u16(x) } that sends it. */
+static struct type *log_call(struct tc *c, struct node *x, struct decl *fd)
+{
+	struct node *callee = x->a, *recv = callee->a, *f = x->n ? x->list[0] : NULL;
+	char err[256];
+	if (!f || f->kind != N_STRING) {
+		error_at(f ? f->sp : x->sp, "a log call's first argument is its format string, a "
+			 "string literal, as in %s(\"t = {}\", t)", fd->name);
+		args_loose(c, x);
+		return t_error;
+	}
+	const struct source_file *sf = diag_file(f->sp.file);
+	const char *ts = sf->text + f->sp.start, *te = sf->text + f->sp.end;
+	while (ts < te && *ts != '"')
+		ts++;
+	ts++;
+	te--;
+	int holes = te - ts > FMT_MAX_TEXT ? -2 : fmt_scan(ts, (size_t)(te - ts), err, sizeof err);
+	if (holes < 0) {
+		if (holes == -2)
+			error_at(f->sp, "a format string longer than FMT_MAX_TEXT = %d bytes", FMT_MAX_TEXT);
+		else
+			error_at(f->sp, "%s", err);
+		args_loose(c, x);
+		return t_error;
+	}
+	uint32_t nargs = x->n - 1;
+	if ((uint32_t)holes != nargs) {
+		error_at(x->sp, "the format string has %d placeholder%s, and the call gives %u "
+			 "argument%s", holes, holes == 1 ? "" : "s", nargs, nargs == 1 ? "" : "s");
+		args_loose(c, x);
+		return t_error;
+	}
+	if (nargs > FMT_MAX_ARGS) {
+		error_at(x->sp, "a log call takes at most FMT_MAX_ARGS = %d arguments", FMT_MAX_ARGS);
+		args_loose(c, x);
+		return t_error;
+	}
+	struct node *r = recv;
+	while (r->kind == N_MEMBER || r->kind == N_PAREN)
+		r = r->a;
+	if (r->kind != N_IDENT && r->kind != N_SELF) {
+		error_at(recv->sp, "log through a variable or a field: the call writes to the logger "
+			 "once per argument");
+		args_loose(c, x);
+		return t_error;
+	}
+	uint8_t kinds[FMT_MAX_ARGS], fracs[FMT_MAX_ARGS];
+	int bad = 0;
+	for (uint32_t i = 0; i < nargs; i++) {
+		struct node *a = x->list[i + 1];
+		struct type *t = expr(c, a, NULL);
+		int k = t->kind == TY_ERROR ? -2 : log_kind(t);
+		if (t->kind == TY_INTLIT) {
+			error_at(a->sp, "the type of log argument %u is not known: give it one, as in (5 "
+				 "as u16)", i + 1);
+			bad = 1;
+		} else if (k == -1) {
+			error_at(a->sp, "log argument %u is %s; a record carries u8 .. u64, i8 .. i64, "
+				 "bool and q<I,F> of 8, 16 or 32 bits", i + 1, tys(t));
+			bad = 1;
+		} else if (k < 0) {
+			bad = 1;
+		} else {
+			kinds[i] = (uint8_t)k;
+			fracs[i] = k >= FK_Q8 ? (uint8_t)t->len : 0;
+		}
+	}
+	if (bad)
+		return t_error;
+	if (!c->p->logs) {
+		c->p->logs = arena_alloc(&c->p->a, sizeof *c->p->logs);
+		memset(c->p->logs, 0, sizeof *c->p->logs);
+		c->p->logs->a = &c->p->a;
+	}
+	uint32_t line, col;
+	diag_line_col(x->sp.file, x->sp.start, &line, &col);
+	const char *fname = diag_file(x->sp.file)->name, *slash = strrchr(fname, '/');
+	char loc[300];
+	snprintf(loc, sizeof loc, "%s:%u:%u", slash ? slash + 1 : fname, line, col);
+	int level = 0;
+	for (int k = 0; k < FL__COUNT; k++)
+		if (!strcmp(fmt_level_names[k], fd->name))
+			level = k;
+	struct fmt_site *s = fmt_add(c->p->logs, level, ts, (size_t)(te - ts), loc);
+	if (!s) {
+		error_at(x->sp, "the program makes more than FMT_MAX_SITES = %d log calls",
+			 FMT_MAX_SITES);
+		return t_error;
+	}
+	s->nargs = (uint8_t)nargs;
+	memcpy(s->args, kinds, nargs);
+	memcpy(s->frac, fracs, nargs);
+	/* The logger's baud, when its sink is a UART (docs/fmt.md §4). */
+	struct type *lt = strip_refs(recv->ty), *st = lt && lt->n ? lt->list[0] : NULL;
+	if (uart_type(st) && !c->p->logs->baud) {
+		c->p->logs->baud = st->list[0]->len;
+		c->p->logs->sink = st->decl;
+	}
+
+	/* The record: the ID as an integer literal (its digits are a source
+	 * file of their own), then the arguments. */
+	char digits[8];
+	int dl = snprintf(digits, sizeof digits, "%u", s->id);
+	struct node *id = synth(c, N_INT, x->sp);
+	id->sp = (span){diag_add_file("<log ID>", digits, (size_t)dl), 0, (uint32_t)dl};
+	struct node **stmts = arena_alloc(&c->p->a, (nargs + 1) * sizeof *stmts);
+	stmts[0] = synth_call(c, recv, "start", &id, 1, x->sp);
+	for (uint32_t i = 0; i < nargs; i++) {
+		char name[16];
+		struct node *arg = x->list[i + 1];
+		int k = kinds[i];
+		if (k >= FK_Q8) {
+			/* a q<I,F> goes as its raw bits: put_iN(arg as iN) */
+			k = FK_I8 + (k - FK_Q8);
+			struct node *cast = synth(c, N_CAST, arg->sp), *ty = synth(c, N_IDENT, arg->sp);
+			ty->name = iname(c, fmt_kind_names[k]);
+			ty->decl = symtab_get(&c->p->builtins, ty->name);
+			cast->a = arg;
+			cast->b = ty;
+			arg = cast;
+		}
+		snprintf(name, sizeof name, "put_%s", fmt_kind_names[k]);
+		stmts[i + 1] = synth_call(c, recv, name, &arg, 1, arg->sp);
+	}
+	x->kind = N_BLOCK;
+	x->flags = 0;
+	x->a = x->b = NULL;
+	x->list = stmts;
+	x->n = nargs + 1;
+	for (uint32_t i = 0; i <= nargs; i++)
+		expr(c, stmts[i], NULL);
+	x->ty = t_unit;
+	return t_unit;
+}
+
+/* ---- programs (docs/program.md §3, §4) ------------------------------------ */
+
+/* The header lines: one clock, a Frequency; pin groups of 1 to 32 pins;
+ * streams of u8, u16 or u32 that shift 1 to their width of bits. */
+void program_header(struct tc *c, struct node *x)
+{
+	struct node *clock = NULL;
+	uint32_t npins = 0, nstreams = 0;
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct node *h = x->list[i];
+		uint64_t v = 0;
+		switch (h->kind) {
+		case N_PROG_CLOCK:
+			if (clock) {
+				error_at(h->sp, "a program has one clock line");
+				note_at(clock->sp, "the first is here");
+			}
+			clock = h;
+			check_init(c, h->a, t_unitq("Frequency"));
+			break;
+		case N_PROG_PINS:
+			if (++npins > PROG_MAX_PINS)
+				error_at(h->sp, "a program has at most PROG_MAX_PINS = %d pin groups",
+					 PROG_MAX_PINS);
+			if (int_literal(h->a, &v) != 0 || v < 1 || v > PROG_MAX_GROUP)
+				error_at(h->a->sp, "a pin group has 1 to %d pins", PROG_MAX_GROUP);
+			break;
+		case N_PROG_STREAM: {
+			struct type *t = ty_expr(c, h->a);
+			h->ty = t;
+			if (++nstreams > PROG_MAX_STREAMS)
+				error_at(h->sp, "a program has at most PROG_MAX_STREAMS = %d streams",
+					 PROG_MAX_STREAMS);
+			if (prog_dir(h) == PD_INOUT) {
+				error_at(h->aux, "a stream is 'in' (from the CPU) or 'out' (to the CPU); "
+					 "'inout' is for pins");
+				break;
+			}
+			if (t->kind == TY_ERROR)
+				break;
+			if (t->kind != TY_INT || (t->flags & (INT_SIGNED | INT_ENDIAN | INT_VAR | INT_FIXED)) ||
+			    (t->bits != 8 && t->bits != 16 && t->bits != 32)) {
+				error_at(h->a->sp, "a stream carries u8, u16 or u32, not %s", tys(t));
+				break;
+			}
+			if (h->c && (int_literal(h->c, &v) != 0 || v < 1 || v > t->bits))
+				error_at(h->c->sp, "a %s stream shifts 1 to %u bits", tys(t), t->bits);
+			break;
+		}
+		default:
+			break;
+		}
+	}
+}
+
+/* The header line of program d named name, or NULL. */
+static struct node *prog_line(struct decl *d, const char *name, uint32_t *index)
+{
+	struct node *x = d->node;
+	for (uint32_t i = 0; x && i < x->n; i++)
+		if (x->list[i]->name == name &&
+		    (x->list[i]->kind == N_PROG_PINS || x->list[i]->kind == N_PROG_STREAM)) {
+			if (index)
+				*index = i;
+			return x->list[i];
+		}
+	return NULL;
+}
+
+/* The names of program d's lines of one kind, "'a', 'b'", for messages. */
+static const char *prog_names(struct decl *d, int kind, char *buf, size_t n)
+{
+	size_t len = 0;
+	buf[0] = 0;
+	for (uint32_t i = 0; d->node && i < d->node->n && len + 1 < n; i++)
+		if (d->node->list[i]->kind == kind)
+			len += (size_t)snprintf(buf + len, n - len, "%s'%s'", len ? ", " : "",
+						d->node->list[i]->name);
+	return len ? buf : "none";
+}
+
+/* P.load(PIN = pin, ...): every pin group of the header, by name, once. */
+static struct type *prog_load_call(struct tc *c, struct node *x, struct decl *d)
+{
+	char names[256];
+	struct node *given[64] = {0};
+	int bad = 0;
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct node *a = x->list[i];
+		uint32_t k;
+		struct node *line = a->kind == N_NAMED_ARG ? prog_line(d, a->name, &k) : NULL;
+		struct type *t = expr(c, a->kind == N_NAMED_ARG ? a->a : a, NULL);
+		if (a->kind != N_NAMED_ARG) {
+			const char *first = "NAME";
+			for (uint32_t j = 0; d->node && j < d->node->n; j++)
+				if (d->node->list[j]->kind == N_PROG_PINS) {
+					first = d->node->list[j]->name;
+					break;
+				}
+			error_at(a->sp, "load takes the pins by name, as in load(%s = PIN)", first);
+			bad = 1;
+			continue;
+		}
+		if (!line || line->kind != N_PROG_PINS) {
+			error_at(a->sp, "program '%s' has no pin group '%s'; its pins are %s", d->name,
+				 a->name, prog_names(d, N_PROG_PINS, names, sizeof names));
+			bad = 1;
+			continue;
+		}
+		if (k < 64 && given[k]) {
+			error_at(a->sp, "pin group '%s' is given twice", a->name);
+			bad = 1;
+			continue;
+		}
+		if (k < 64)
+			given[k] = a;
+		struct type *st = strip_refs(t);
+		if (st->kind != TY_ERROR && (st->kind != TY_STRUCT || strcmp(st->name, "Pin"))) {
+			error_at(a->a->sp, "pin group '%s' takes a Pin, not %s", a->name, tys(t));
+			bad = 1;
+		}
+	}
+	for (uint32_t i = 0; !bad && d->node && i < d->node->n && i < 64; i++)
+		if (d->node->list[i]->kind == N_PROG_PINS && !given[i])
+			error_at(x->sp, "load needs pin group '%s' of program '%s'",
+				 d->node->list[i]->name, d->name);
+	if (x->b)
+		args_loose(c, x);
+	return t_program(d, PT_LOADED, NULL, 0);
+}
+
+/* h.NAME: a stream of the program, on a Loaded or Running handle. */
+static struct type *program_member(struct node *x, struct type *t)
+{
+	struct decl *d = t->decl;
+	uint32_t k;
+	struct node *line = t->sub == PT_LOADED || t->sub == PT_RUNNING
+		? prog_line(d, x->name, &k) : NULL;
+	char names[256];
+	if (line && line->kind == N_PROG_STREAM && line->ty)
+		return t_program(d, prog_dir(line) == PD_IN ? PT_FIFO_IN : PT_FIFO_OUT, line->ty, k);
+	if (line && line->kind == N_PROG_PINS)
+		error_at(x->nsp, "'%s' is a pin group of program '%s', not a stream; the CPU reaches "
+			 "the program through its streams: %s", x->name, d->name,
+			 prog_names(d, N_PROG_STREAM, names, sizeof names));
+	else if (t->sub == PT_LOADED || t->sub == PT_RUNNING)
+		error_at(x->nsp, "program '%s' has no stream '%s'; its streams are %s", d->name,
+			 x->name, prog_names(d, N_PROG_STREAM, names, sizeof names));
+	else
+		error_at(x->nsp, "%s has no field '%s'", tys(t), x->name);
+	return t_error;
+}
+
+/* The handle's methods (docs/program.md §4): name, state, arguments. */
+static struct type *program_method(struct tc *c, struct node *x, struct type *t)
+{
+	static const char *const methods[] = {
+		"load", "start, set_clock, irq_set, irq_clear",
+		"stop, restart, set_clock, irq, irq_set, irq_clear",
+		"push, try_push, dma_to", "pop, try_pop, dma_from",
+	};
+	struct node *callee = x->a;
+	const char *m = callee->name;
+	struct decl *d = t->decl;
+	int s = t->sub, handle = s == PT_LOADED || s == PT_RUNNING;
+	if (s == PT_DECL && !strcmp(m, "load"))
+		return prog_load_call(c, x, d);
+	if (handle && !strcmp(m, s == PT_LOADED ? "start" : "stop"))
+		return argc_is(x, 0, m) ? t_program(d, s == PT_LOADED ? PT_RUNNING : PT_LOADED,
+						    NULL, 0) : t_error;
+	if (handle && !strcmp(m, "set_clock")) {
+		if (argc_is(x, 1, m))
+			expect(c, x->list[0], t_unitq("Frequency"));
+		return t_unit;
+	}
+	if (s == PT_RUNNING && !strcmp(m, "restart")) {
+		argc_is(x, 0, m);
+		return t_unit;
+	}
+	int irq = s == PT_RUNNING && !strcmp(m, "irq");
+	if (irq || (handle && (!strcmp(m, "irq_set") || !strcmp(m, "irq_clear")))) {
+		uint64_t n;
+		if (argc_is(x, 1, m)) {
+			expect(c, x->list[0], t_u8);
+			struct node *a = x->list[0];
+			if (a->kind == N_INT && int_literal(a, &n) == 0 && n > 7)
+				error_at(a->sp, "a program has flags 0 to 7 (irq N in its body), not %llu",
+					 (unsigned long long)n);
+		}
+		return irq ? t_wrap(TY_FUTURE, t_unit) : t_unit;
+	}
+	if (s == PT_FIFO_IN && (!strcmp(m, "push") || !strcmp(m, "try_push"))) {
+		if (argc_is(x, 1, m))
+			expect(c, x->list[0], t->a);
+		return m[0] == 'p' ? t_wrap(TY_FUTURE, t_unit) : t_bool;
+	}
+	if (s == PT_FIFO_OUT && (!strcmp(m, "pop") || !strcmp(m, "try_pop"))) {
+		argc_is(x, 0, m);
+		return m[0] == 'p' ? t_wrap(TY_FUTURE, t->a) : t_option(t->a);
+	}
+	/* the FIFO as a DMA's other end (docs/program.md §14.4): hal.traits'
+	 * DmaTarget, loaded with the engines */
+	if ((s == PT_FIFO_IN && !strcmp(m, "dma_to")) || (s == PT_FIFO_OUT && !strcmp(m, "dma_from"))) {
+		argc_is(x, 0, m);
+		for (uint32_t i = 0; i < c->p->nmods; i++) {
+			struct decl *td = strcmp(c->p->mods[i]->name, "hal.traits") ? NULL
+				: symtab_get(&c->p->mods[i]->items, intern_cstr(&c->p->names, "DmaTarget"));
+			if (td && td->kind == DK_STRUCT)
+				return t_named(TY_STRUCT, td, NULL, 0);
+		}
+		error_at(callee->nsp, "'%s' gives a hal.traits.DmaTarget, and no hal.traits with one "
+			 "is loaded", m);
+		return t_error;
+	}
+	error_at(callee->nsp, "%s has no method '%s'; its methods are %s", tys(t), m,
+		 methods[s]);
+	args_loose(c, x);
+	return t_error;
+}
+
+/* ---- the variable mode (docs/enums.md) ------------------------------------ */
+
+/* Is t of alignment 1 on every target, so that a reference into a packed
+ * payload is never unaligned (docs/enums.md §5)? */
+static int align_one(struct type *t, int depth)
+{
+	if (!t || depth > 32)
+		return 0;
+	switch (t->kind) {
+	case TY_BOOL:
+		return 1;
+	case TY_INT:
+		return t->bits == 8;
+	case TY_BITS:
+		return align_one(t->a, depth + 1);
+	case TY_ARRAY:
+		return (t->sub == ARR_FIXED || (t->sub == ARR_CAP && t->len <= 0xff)) &&
+		       align_one(t->a, depth + 1);
+	case TY_STRUCT: {
+		struct node *sn = struct_node(t);
+		const char *l = sn && sn->b ? sn->b->name : NULL;
+		return l && (!strcmp(l, "wire") || !strcmp(l, "packed"));
+	}
+	case TY_TUPLE: case TY_ENUM: case TY_OPTION: {
+		if (t->kind == TY_TUPLE) {
+			for (uint32_t i = 0; i < t->n; i++)
+				if (!align_one(t->list[i], depth + 1))
+					return 0;
+			return 1;
+		}
+		if (t->kind == TY_OPTION)
+			return t->a->kind != TY_REF && align_one(t->a, depth + 1);
+		struct node *e = struct_node(t);
+		int64_t tag;
+		uint32_t ts, po, offs[256];
+		struct type *ft[256];
+		for (uint32_t k = 0; e && k < e->n; k++) {
+			uint32_t n = type_variant(t, k, &tag, &ts, &po, ft, offs, 256);
+			if (ts != 1)
+				return 0;
+			for (uint32_t i = 0; i < n; i++)
+				if (!align_one(ft[i], depth + 1))
+					return 0;
+		}
+		return 1;
+	}
+	default:
+		return 0;
+	}
+}
+
+/* May the place x (of type t) be borrowed? Not a payload field of a
+ * variable-mode value, or a part of one, that may be unaligned or is not
+ * in ram (docs/enums.md §5); reported at sp. */
+static int payload_borrow(struct node *x, struct type *t, span sp)
+{
+	struct node *r = x;
+	while (r->kind == N_PAREN ||
+	       ((r->kind == N_MEMBER || r->kind == N_INDEX) && !r->decl && r->a->ty &&
+		r->a->ty->kind != TY_REF))
+		r = r->a;
+	if (r->kind != N_IDENT || !r->decl || !r->decl->payload ||
+	    (r->decl->payload != 3 && align_one(t, 0)))
+		return 1;
+	if (r->decl->payload == 3)
+		error_at(sp, "cannot borrow payload field '%s': it is reached through a reference that "
+			 "names no ram; copy it out", r->name);
+	else
+		error_at(sp, "cannot borrow payload field '%s' (%s): a payload is packed, so it may be "
+			 "unaligned; copy it out, or give the field a type of alignment 1", r->name, tys(t));
+	return 0;
+}
+
+/* Methods of a sequential array (docs/enums.md §3). */
+static struct type *seq_method(struct tc *c, struct node *x, struct type *rt, struct type *t)
+{
+	struct node *callee = x->a, *recv = callee->a;
+	const char *m = callee->name;
+	if (!strcmp(m, "is_empty") && argc_is(x, 0, m))
+		return t_bool;
+	if (!strcmp(m, "byte_len") && argc_is(x, 0, m))
+		return t_usize;
+	if (!strcmp(m, "to_bytes"))
+		return to_bytes(c, x, t);
+	if (!strcmp(m, "len")) {
+		error_at(callee->nsp, "a sequential array of %s counts bytes, not elements: count "
+			 "them in a for loop, or take byte_len()", tys(t->a));
+		args_loose(c, x);
+		return t_error;
+	}
+	if (!strcmp(m, "pop")) {
+		error_at(callee->nsp, "a sequential array cannot pop: the size of its last element "
+			 "is not stored; clear() it, or keep the fixed mode, [%s; ..N]",
+			 tys(t_fixed_of(t->a)));
+		args_loose(c, x);
+		return t_error;
+	}
+	if (!strcmp(m, "push") || !strcmp(m, "clear")) {
+		int push = m[0] == 'p';
+		if (t->sub == ARR_FROZEN) {
+			error_at(callee->nsp, "cannot %s: the length of %s is fixed", m, tys(t));
+			args_loose(c, x);
+			return t_error;
+		}
+		if (!push && t->sub == ARR_GROW) {
+			error_at(callee->nsp, "cannot clear a grow-only array %s; use [%s; >..<]", tys(t),
+				 tys(t->a));
+			return t_error;
+		}
+		if (rt->kind == TY_REF) {
+			if (!(rt->sub & REF_MUT))
+				error_at(recv->sp, "cannot write through a & reference; it needs &mut");
+		} else {
+			check_writable(c, recv, "modify");
+		}
+		if (!push) {
+			argc_is(x, 0, m);
+			return t_unit;
+		}
+		if (argc_is(x, 1, m))
+			expect(c, x->list[0], t_fixed_of(t->a));
+		return t->sub == ARR_CAP ? t_option(t_unit) : t_unit;
+	}
+	error_at(callee->nsp, "%s has no method '%s' (a sequential array has push, clear, "
+		 "is_empty, byte_len and to_bytes, and is iterated)", tys(t), m);
+	args_loose(c, x);
+	return t_error;
+}
+
 static struct type *method(struct tc *c, struct node *x, struct type *want)
 {
 	struct node *callee = x->a, *recv = callee->a;
@@ -481,6 +1093,8 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 	struct type *rt = expr(c, recv, NULL);
 	struct type *t = strip_refs(rt);
 
+	if (t->kind == TY_OPAQUE && t->decl && t->decl->kind == DK_PROGRAM)
+		return program_method(c, x, t);
 	switch (t->kind) {
 	case TY_INT: case TY_INTLIT:
 		if (unit) {
@@ -552,6 +1166,8 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 		}
 		break;
 	case TY_ARRAY:
+		if (is_seq(t))
+			return seq_method(c, x, rt, t);
 		if (!strcmp(m, "len") && argc_is(x, 0, m))
 			return t_usize;
 		if (!strcmp(m, "is_empty") && argc_is(x, 0, m))
@@ -611,14 +1227,17 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 						 "grows lives in ram", pd->node->d->name);
 					return t_error;
 				}
+				/* a generational link: slot and generation (§5.2) */
 				struct type k = *t_ref(t->list[0], 0, NULL,
-						       t_uint_bits(pool_len_size(t) * 8));
-				k.flags = REF_POOL;
+						       t_uint_bits(pool_gen(t) ? 16 : pool_len_size(t) * 8));
+				k.flags = REF_POOL | (pool_gen(t) ? REF_GEN : 0);
 				k.decl = pd;
 				return type_intern(&k);
 			}
+			if (!strcmp(m, "free") && argc_is(x, 1, m))
+				return pool_free(c, x, recv, t);
 			error_at(callee->nsp, "%s has no method '%s' in Phase 1 (it has push, len, "
-				 "indexing and to_bytes)", tys(t), m);
+				 "indexing%s and to_bytes)", tys(t), m, pool_gen(t) ? ", free" : "");
 			args_loose(c, x);
 			return t_error;
 		}
@@ -634,8 +1253,8 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 				}
 				return t_wrap(TY_FUTURE, t_unit);
 			}
-			if ((!strcmp(m, "store") || !strcmp(m, "add") || !strcmp(m, "sub")) &&
-			    argc_is(x, 1, m)) {
+			if ((!strcmp(m, "store") || !strcmp(m, "add") || !strcmp(m, "sub") ||
+			     !strcmp(m, "or") || !strcmp(m, "and")) && argc_is(x, 1, m)) {
 				expect(c, x->list[0], t->list[0]);
 				return t_unit;
 			}
@@ -643,8 +1262,8 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 				expect(c, x->list[0], t->list[0]);
 				return t->list[0];
 			}
-			error_at(callee->nsp, "%s has no method '%s' (it has load, store, add, sub, swap "
-				 "and, on Atomic<bool>, wait)", tys(t), m);
+			error_at(callee->nsp, "%s has no method '%s' (it has load, store, add, sub, or, "
+				 "and, swap and, on Atomic<bool>, wait)", tys(t), m);
 			args_loose(c, x);
 			return t_error;
 		}
@@ -666,8 +1285,17 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 		return t_error;
 	case TY_STRUCT: case TY_ENUM: {
 		struct decl *fd = find_method(c, t, m);
-		if (fd)
-			return apply(c, x, fd, decl_type(c, fd), recv, want);
+		if (fd && fn_has_attr(fd->node, ATTR_FORMAT))
+			return log_call(c, x, fd);
+		if (fd) {
+			struct type *ft = decl_type(c, fd);
+			if (rt->kind != TY_REF && ft->kind == TY_FN && ft->n && ft->list[0]->kind == TY_REF &&
+			    !payload_borrow(recv, rt, recv->sp)) {  /* the receiver borrowed */
+				args_loose(c, x);
+				return t_error;
+			}
+			return apply(c, x, fd, ft, recv, want);
+		}
 		if (!strcmp(m, "to_bytes"))
 			return to_bytes(c, x, t);
 		if (!strcmp(m, "leak") && type_is_affine(t)) {
@@ -1001,8 +1629,14 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 		for (uint32_t i = 0; i < ng; i++)
 			if (!ga[i])
 				ga[i] = t_error;
-		for (uint32_t i = 0; i < ng; i++)
+		for (uint32_t i = 0; i < ng; i++) {
+			if (is_varenum(ga[i])) {  /* its body would index and copy it (docs/enums.md §1) */
+				error_at(x->sp, "a generic parameter cannot stand for the variable mode %s: "
+					 "write the function for %s", tys(ga[i]), tys(ga[i]));
+				ga[i] = t_error;
+			}
 			bound_met(c, x, gens->list[i], ga[i]);
+		}
 		for (uint32_t j = 0; j < np; j++)
 			ps[j] = subst(ps[j], gens, ga, ng);
 		ret = subst(ret, gens, ga, ng);
@@ -1155,6 +1789,53 @@ static int is_from_bytes(const struct decl *d)
 	       !strcmp(d->name, "from_bytes");
 }
 
+/* with_timeout(d, f): a Future<Result<T, Timeout>> for f a Future<T>, d
+ * a Duration (the declaration's parameter); join(a, b, …): a
+ * Future<(A, B, …)> for two to EXEC_JOIN_MAX futures. */
+#define EXEC_JOIN_MAX 8
+static struct type *wait_fn(struct tc *c, struct node *x, struct decl *sd)
+{
+	int wt = !strcmp(sd->name, "with_timeout");
+	x->a->ty = sd->ty;
+	if (x->b)
+		error_at(x->b->sp, "%s takes no block", sd->name);
+	if (wt) {
+		if (!argc_is(x, 2, sd->name) || x->list[0]->kind == N_NAMED_ARG ||
+		    x->list[1]->kind == N_NAMED_ARG || !sd->ty->n || !sd->ty->a ||
+		    sd->ty->a->kind != TY_RESULT) {
+			args_loose(c, x);
+			return t_error;
+		}
+		expect(c, x->list[0], sd->ty->list[0]);
+		struct type *f = expr(c, x->list[1], NULL);
+		if (f->kind == TY_ERROR)
+			return t_error;
+		if (f->kind != TY_FUTURE) {
+			error_at(x->list[1]->sp, "with_timeout waits for a future (an async call), not "
+				 "%s", tys(f));
+			return t_error;
+		}
+		return t_wrap(TY_FUTURE, t_result(f->a, sd->ty->a->b));
+	}
+	if (x->n < 2 || x->n > EXEC_JOIN_MAX) {
+		error_at(x->sp, "join waits for 2 to %d futures, not %u", EXEC_JOIN_MAX, x->n);
+		args_loose(c, x);
+		return t_error;
+	}
+	struct type *el[EXEC_JOIN_MAX];
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct type *f = x->list[i]->kind == N_NAMED_ARG ? t_error : expr(c, x->list[i], NULL);
+		if (f->kind == TY_ERROR)
+			return t_error;
+		if (f->kind != TY_FUTURE) {
+			error_at(x->list[i]->sp, "join waits for futures (async calls), not %s", tys(f));
+			return t_error;
+		}
+		el[i] = f->a;
+	}
+	return t_wrap(TY_FUTURE, t_tuple(el, x->n));
+}
+
 static struct type *call(struct tc *c, struct node *x, struct type *want)
 {
 	struct node *callee = x->a;
@@ -1163,6 +1844,30 @@ static struct type *call(struct tc *c, struct node *x, struct type *want)
 	if (cd && cd->kind == DK_BUILTIN &&
 	    (!strcmp(cd->name, "Some") || !strcmp(cd->name, "Ok") || !strcmp(cd->name, "Err")))
 		return constructor(c, x, cd->name, want);
+
+	/* assert(c): c is a bool; a false one traps (docs/tools.md §2.3). */
+	if (cd && cd->kind == DK_BUILTIN && !strcmp(cd->name, "assert")) {
+		if (x->b)
+			error_at(x->b->sp, "assert takes no block");
+		if (argc_is(x, 1, "assert") && x->list[0]->kind != N_NAMED_ARG)
+			expect(c, x->list[0], t_bool);
+		else
+			args_loose(c, x);
+		return t_unit;
+	}
+
+	/* exec.full's with_timeout(d, f) and join(a, b, …) take futures
+	 * (docs/exec.md §14.8): a future cannot be a parameter's type, so
+	 * they are typed here and lowered where they are awaited. */
+	{
+		struct decl *sd = cd;
+		while (sd && sd->kind == DK_IMPORT)
+			sd = sd->target;
+		if (sd && sd->kind == DK_FN && sd->node && !sd->node->c && sd->mod &&
+		    !strcmp(sd->mod->name, "exec.full") && sd->ty && sd->ty->kind == TY_FN &&
+		    (!strcmp(sd->name, "with_timeout") || !strcmp(sd->name, "join")))
+			return wait_fn(c, x, sd);
+	}
 
 	if (callee->kind == N_MEMBER && !cd) {
 		struct type *et = NULL;
@@ -1209,6 +1914,16 @@ static struct type *call(struct tc *c, struct node *x, struct type *want)
 					!strcmp(want->name, cell) ? want->list[0] : NULL;
 				struct type *a = expect(c, x->list[0], in);
 				return in ? want : t_opaque(cell, &a, 1);
+			}
+			if (tt->kind == TY_STRUCT && sync_type(tt) && !strcmp(callee->name, "new") &&
+			    argc_is(x, 0, "new")) {
+				/* a sync primitive's zero value (docs/exec.md §14.7) */
+				if (want && want->kind == TY_STRUCT && want->decl == tt->decl)
+					return want;
+				error_at(x->sp, "%s.new() takes its type from where it goes, as in "
+					 "static s: %s<…> = %s.new()", tt->decl->name, tt->decl->name,
+					 tt->decl->name);
+				return t_error;
 			}
 			if (tt->kind == TY_TYPE && cell && strcmp(callee->name, "new")) {
 				error_at(callee->nsp, "%s has no associated function '%s'; a %s is made "
@@ -1313,6 +2028,11 @@ static struct type *operands(struct tc *c, struct node *x, struct node *a, struc
 			return r;
 		}
 		return l;
+	}
+	if (is_varenum(l)) {  /* docs/enums.md §4 */
+		error_at(x->sp, "a variable-mode value has no operators: match it");
+		expr(c, b, NULL);
+		return t_error;
 	}
 	r = operand_type(expr(c, b, l->kind == TY_ERROR ? NULL : l));
 	if (r->kind == TY_INTLIT && l->kind == TY_UNITQ && op != TOK_PLUS && op != TOK_MINUS &&
@@ -1434,7 +2154,8 @@ static struct type *unary(struct tc *c, struct node *x, struct type *want)
 			x->a->ty = t_intlit;
 			return t_intlit;
 		}
-		t = strip_refs(expr(c, x->a, want && is_int(want) ? want : NULL));
+		t = strip_refs(expr(c, x->a, want && (is_int(want) || want->kind == TY_FLOAT) ? want
+				    : NULL));
 		if (t->kind == TY_INT && !(t->flags & INT_SIGNED) && !(t->flags & INT_ENDIAN)) {
 			error_at(x->sp, "cannot negate %s: it is unsigned", tys(t));
 			return t_error;
@@ -1462,6 +2183,8 @@ static struct type *unary(struct tc *c, struct node *x, struct type *want)
 		struct type *inner = want && want->kind == TY_REF ? want->a : NULL;
 		t = expr(c, x->a, inner);
 		int mut = (x->flags & NF_MUT) != 0;
+		if (!payload_borrow(x->a, t, x->sp))
+			return t_error;
 		if (mut && !check_writable(c, x->a, "borrow as &mut"))
 			return t_ref(t, 1, NULL, NULL);  /* reported; no second error */
 		struct place pl;
@@ -1525,6 +2248,10 @@ static struct type *cast(struct tc *c, struct node *x)
 		return to;
 	if (to->kind == TY_BITS && (from->kind == TY_INT || from->kind == TY_INTLIT))
 		return to;
+	if ((to->kind == TY_FLOAT && (from->kind == TY_INT || from->kind == TY_INTLIT ||
+				      from->kind == TY_FLOAT)) ||
+	    (from->kind == TY_FLOAT && to->kind == TY_INT))
+		return to;  /* a float and a number (docs/ir.md §2.6) */
 	if (to->kind == TY_INT && from->kind == TY_ENUM) {
 		struct node *e = struct_node(from);
 		int payload = 0;
@@ -1623,6 +2350,33 @@ static struct type *array_lit(struct tc *c, struct node *x, struct type *want)
 			error_at(x->sp, "[] is empty but %s has %u elements", tys(arr), arr->len);
 			return t_error;
 		}
+		return arr;
+	}
+	if (arr && is_seq(arr)) {  /* each element a variant written out (docs/enums.md §3) */
+		struct type *fe = t_fixed_of(arr->a);
+		uint32_t bytes = 0;
+		if (!c->fn) {
+			error_at(x->sp, "a static or constant sequential array starts empty ([]) and is "
+				 "filled at run time");
+			return arr;
+		}
+		for (uint32_t i = 0; i < x->n; i++) {
+			expect(c, x->list[i], fe);
+			int k = written_variant(x->list[i], fe);
+			if (k < 0) {
+				error_at(x->list[i]->sp, "an element of a sequential array's literal is a "
+					 "variant written out (as in %s.%s); push other values", fe->name,
+					 struct_node(fe)->list[0]->name);
+				continue;
+			}
+			bytes += type_variant_size(arr->a, (uint32_t)k);
+		}
+		if (arr->sub == ARR_CAP && !arr->decl && bytes > arr->len)
+			error_at(x->sp, "the elements take %u bytes but %s holds at most %u", bytes,
+				 tys(arr), arr->len);
+		if (arr->sub == ARR_FROZEN)
+			error_at(x->sp, "a literal of %s needs a capacity: [%s; ..N] or [%s; >..]",
+				 tys(arr), tys(arr->a), tys(arr->a));
 		return arr;
 	}
 	if (arr) {
@@ -1779,6 +2533,11 @@ static struct type *member(struct tc *c, struct node *x, struct type *want)
 		break;
 	}
 	case TY_ARRAY:
+		if (!strcmp(x->name, "len") && is_seq(t)) {
+			error_at(x->nsp, "a sequential array of %s counts bytes, not elements: count "
+				 "them in a for loop, or take byte_len()", tys(t->a));
+			return t_error;
+		}
 		if (!strcmp(x->name, "len"))
 			return t_usize;
 		break;
@@ -1788,6 +2547,8 @@ static struct type *member(struct tc *c, struct node *x, struct type *want)
 				return t->a;
 		break;
 	case TY_OPAQUE:
+		if (t->decl && t->decl->kind == DK_PROGRAM)
+			return program_member(x, t);
 		if (is_pool(t) && !strcmp(x->name, "len"))
 			return t_usize;  /* the slots in use, numbered 1 ..= len */
 		if (is_pool(t))
@@ -1807,6 +2568,13 @@ static struct type *index_expr(struct tc *c, struct node *x)
 	struct type *t = strip_refs(expr(c, x->a, NULL));
 	struct type *it = expr(c, x->b, x->b->kind == N_RANGE ? NULL : t_usize);
 	if (is_pool(t)) {  /* pool[1], pool[link]: slots count from 1 (docs/bytes.md §5.1) */
+		if (it->kind == TY_REF && (it->flags & REF_POOL) && it->a == t->list[0] &&
+		    !(it->flags & REF_GEN) != !pool_gen(t)) {  /* §5.2 */
+			error_at(x->b->sp, "%s is indexed by a link into a %s pool, and %s is a link "
+				 "into a %s one", tys(t), pool_gen(t) ? "generational" : "plain", tys(it),
+				 pool_gen(t) ? "plain" : "generational");
+			return t_error;
+		}
 		if (!is_int(it) && it->kind != TY_ERROR &&
 		    !(it->kind == TY_REF && (it->flags & REF_POOL) && it->a == t->list[0])) {
 			error_at(x->b->sp, "a Pool is indexed by a slot number from 1 or a link to "
@@ -1821,6 +2589,17 @@ static struct type *index_expr(struct tc *c, struct node *x)
 		return t_error;
 	if (t->kind != TY_ARRAY) {
 		error_at(x->a->sp, "cannot index %s", tys(t));
+		return t_error;
+	}
+	if (is_seq(t)) {  /* docs/enums.md §3 */
+		struct node *r = x->a;
+		while (r->kind == N_PAREN || (r->kind == N_UNARY && r->op == TOK_AMP))
+			r = r->a;
+		const char *nm = r->kind == N_IDENT ? r->name : "xs";
+		error_at(x->sp, "cannot index %s: a sequential array's elements differ in size, so "
+			 "it is iterated, not indexed; build an index array of references while "
+			 "iterating (var idx: [&%s; ..N] = []; for s in &%s { idx.push(s) }) and index "
+			 "that", tys(t), tys(t->a), nm);
 		return t_error;
 	}
 	if (it->kind == TY_RANGE)
@@ -1860,7 +2639,7 @@ static struct type *if_expr(struct tc *c, struct node *x, struct type *want)
 {
 	cond(c, x->a);
 	if (!x->c) {
-		block(c, x->b, NULL);
+		discarded_block(c, x->b);
 		return t_unit;
 	}
 	struct type *a = expr(c, x->b, want);
@@ -1875,7 +2654,7 @@ static struct type *loop_body(struct tc *c, struct node *body, int value_ok, str
 	lc->up = c->loop;
 	lc->value_ok = value_ok;
 	c->loop = lc;
-	block(c, body, NULL);
+	discarded_block(c, body);
 	c->loop = lc->up;
 	return lc->brk;
 }
@@ -1885,7 +2664,11 @@ static struct type *element_of(struct tc *c, struct node *at, struct type *t)
 	struct type *s = strip_refs(t);
 	switch (s->kind) {
 	case TY_RANGE: return s->a;
-	case TY_ARRAY: return s->a;
+	case TY_ARRAY:
+		if (is_seq(s))  /* references into the payloads (docs/enums.md §4) */
+			return t_ref(s->a, t->kind == TY_REF && (t->sub & REF_MUT),
+				     t->kind == TY_REF ? t->name : sp_ram, NULL);
+		return s->a;
 	case TY_ERROR: case TY_OPAQUE: case TY_GENERIC: return t_error;
 	default:
 		error_at(at->sp, "cannot iterate over %s", tys(s));
@@ -1914,6 +2697,30 @@ static void bind_decl(struct decl *d, struct type *t)
 {
 	if (d)
 		d->ty = t;
+}
+
+/* A name bound to a payload field of the variable-mode value t points
+ * at: the field itself, in place (docs/enums.md §5). Returns 0 when p is
+ * not a plain name. */
+static int payload_bind(struct tc *c, struct node *p, struct decl *d, struct type *ft,
+			struct type *t)
+{
+	(void)c;
+	if (p) {
+		while (p->kind == N_PAREN)
+			p = p->a;
+		if (!is_binding(p))
+			return 0;
+		p->ty = ft;
+		d = p->decl;
+	}
+	if (!d)
+		return 0;
+	int mut = t->kind == TY_REF && (t->sub & REF_MUT);
+	d->ty = ft;
+	d->mut = mut;
+	d->payload = mut ? 2 : t->kind == TY_REF && t->name == sp_ram ? 1 : 3;
+	return 1;
 }
 
 static void bind_pattern(struct tc *c, struct node *x, struct type *t)
@@ -2012,7 +2819,9 @@ static void bind_pattern(struct tc *c, struct node *x, struct type *t)
 		for (uint32_t i = 0; i < x->n; i++) {
 			if (x->list[i]->kind == N_REST)
 				continue;
-			bind_pattern(c, x->list[i], k < v->n ? field_type(et, v->list[k]) : t_error);
+			struct type *ft = k < v->n ? field_type(is_varenum(s) ? s : et, v->list[k]) : t_error;
+			if (!(is_varenum(s) && payload_bind(c, x->list[i], NULL, ft, t)))
+				bind_pattern(c, x->list[i], ft);
 			k++;
 		}
 		if (k > v->n || (k < v->n && !(x->n && x->list[x->n - 1]->kind == N_REST)))
@@ -2037,10 +2846,12 @@ static void bind_pattern(struct tc *c, struct node *x, struct type *t)
 			if (fp->kind != N_FIELD_INIT)
 				continue;
 			struct node *f = fields ? find_field(fields, fp->name) : NULL;
-			struct type *ft = f ? field_type(st, f) : t_error;
+			struct type *ft = f ? field_type(is_varenum(s) && et ? s : st, f) : t_error;
 			if (fields && !f)
 				error_at(fp->nsp, "%s has no field '%s'", tys(st), fp->name);
-			if (fp->a)
+			if (is_varenum(s) && et && payload_bind(c, fp->a, fp->a ? NULL : fp->decl, ft, t))
+				;
+			else if (fp->a)
 				bind_pattern(c, fp->a, ft);
 			else
 				bind_decl(fp->decl, ft);
@@ -2762,6 +3573,22 @@ static void local_binding(struct tc *c, struct node *x)
 			 "'var %s: u8 = ...'", x->a->name, x->a->name);
 	if (refutable(c, x->a, t))
 		error_at(x->a->sp, "this pattern can fail; use 'if let' or 'match'");
+	if (x->n) {  /* max = N: the bound of a growing array (docs/stacks.md §2) */
+		struct node *m = x->list[0];
+		while (m->kind == N_PAREN)
+			m = m->a;
+		expect(c, x->list[0], t_usize);
+		struct decl *md = m->kind == N_IDENT || m->kind == N_MEMBER ? m->decl : NULL;
+		while (md && md->kind == DK_IMPORT)
+			md = md->target;
+		if (t->kind != TY_ARRAY || (t->sub != ARR_GROW && t->sub != ARR_SHRINK)) {
+			if (t->kind != TY_ERROR)
+				error_at(m->sp, "'max =' bounds a growing array ([T; >..] or [T; >..<]), "
+					 "not %s", tys(t));
+		} else if (m->kind != N_INT && !(m->kind == N_UNARY && m->op == TOK_KW_COMPTIME) && !(md && md->kind == DK_CONST)) {
+			error_at(m->sp, "'max =' needs a constant: a literal, a const or comptime");
+		}
+	}
 	bind_pattern(c, x->a, t);
 	int mut = x->op == TOK_KW_VAR || (x->op == TOK_KW_STATIC && (x->flags & NF_VAR));
 	if (is_binding(x->a))
@@ -2771,6 +3598,17 @@ static void local_binding(struct tc *c, struct node *x)
 
 static void assign(struct tc *c, struct node *x)
 {
+	/* `_ = v`: v is evaluated and dropped, on purpose (docs/async.md
+	 * §10.1): how a future is dropped without the error of a bare call.
+	 * An affine value cannot be dropped this way. */
+	if (x->op == TOK_EQ && x->a->kind == N_IDENT && x->a->name == c->underscore) {
+		struct type *t = expr(c, x->b, NULL);
+		x->a->ty = t;
+		if (type_is_affine(t))
+			error_at(x->b->sp, "%s is affine and cannot be dropped with '_ ='; pass it on, close "
+				 "it or call .leak()", tys(t));
+		return;
+	}
 	struct type *tt = expr(c, x->a, NULL);
 	int op = compound_op(x->op);
 	if (op) {
@@ -2790,6 +3628,12 @@ static void assign(struct tc *c, struct node *x)
 		if (!(tt->sub & REF_MUT)) {
 			coerce(c, x->b, v, tt);
 			check_writable(c, x->a, "assign to");
+			return;
+		}
+		if (is_varenum(tt->a)) {
+			error_at(x->sp, "a variable-mode value never changes variant: write its payload "
+				 "fields in place (match %s { %s.V { f } => f = … })",
+				 x->a->kind == N_IDENT ? x->a->name : "it", tt->a->name);
 			return;
 		}
 		if (tt->name == sp_flash || tt->name == sp_eeprom) {
@@ -2812,6 +3656,34 @@ static int is_value_stmt(struct node *s)
 	       s->kind != N_FOR && s->kind != N_OPAQUE;
 }
 
+/* A statement whose value, a future, nobody takes (docs/async.md
+ * §10.1): a call of an async fn or an async trait method that is not
+ * awaited, blocked on, spawned, bound or passed on would never run. */
+static void dropped_future(struct node *s, struct type *t)
+{
+	while (s->kind == N_PAREN)
+		s = s->a;
+	if (!t || t->kind != TY_FUTURE || s->kind != N_CALL)
+		return;
+	const struct node *callee = s->a;
+	while (callee && callee->kind == N_INST)
+		callee = callee->a;
+	const char *name = callee && (callee->kind == N_IDENT || callee->kind == N_MEMBER)
+		? callee->name : NULL;
+	error_at(s->sp, "the future of %s is dropped: await it, call .block() on it, or spawn it",
+		 name ? name : "this call");
+}
+
+/* A block whose value nobody takes (a unit or never function's body, a
+ * loop's body, an if without else): its last statement is a statement. */
+static struct type *discarded_block(struct tc *c, struct node *x)
+{
+	struct type *t = block(c, x, NULL);
+	if (x && x->kind == N_BLOCK && x->n && is_value_stmt(x->list[x->n - 1]))
+		dropped_future(x->list[x->n - 1], x->list[x->n - 1]->ty);
+	return t;
+}
+
 static struct type *block(struct tc *c, struct node *x, struct type *want)
 {
 	if (!x)
@@ -2824,9 +3696,12 @@ static struct type *block(struct tc *c, struct node *x, struct type *want)
 		struct node *s = x->list[i];
 		if (i + 1 == x->n && is_value_stmt(s)) {
 			t = want ? expect(c, s, want) : expr(c, s, NULL);
+			if (want && want->kind == TY_UNIT)
+				dropped_future(s, s->ty);
 			break;
 		}
 		struct type *st = expr(c, s, NULL);
+		dropped_future(s, st);
 		if (st->kind == TY_NEVER)
 			diverged = 1;
 	}
@@ -2837,11 +3712,117 @@ static struct type *block(struct tc *c, struct node *x, struct type *want)
 
 /* ---- expressions --------------------------------------------------------- */
 
-/* Is fn the program's async fn main: `async fn main` of the root module? */
+/* Is fn a program's async fn main: `async fn main` of the root module, or
+ * the block of a core whose program starts at one (docs/cores.md §1)? */
 static int is_async_main(const struct module *mod, const struct node *fn)
 {
-	return mod && !strcmp(mod->name, "main") && fn->name && !strcmp(fn->name, "main") &&
-	       (fn->flags & NF_ASYNC);
+	return mod && !strcmp(mod->name, "main") && fn->name && (fn->flags & NF_ASYNC) &&
+	       (!strcmp(fn->name, "main") || (fn->kind == N_FN && fn->op == TOK_KW_CORE));
+}
+
+/* Does a value of type t hold a reference? (A `return … from` value may
+ * not: it outlives every frame it leaves, docs/calls.md §5.) */
+static int holds_ref(const struct type *t, int depth)
+{
+	if (!t || depth > 16)
+		return 0;
+	switch (t->kind) {
+	case TY_REF:
+		return 1;
+	case TY_ARRAY: case TY_OPTION:
+		return holds_ref(t->a, depth + 1);
+	case TY_RESULT:
+		return holds_ref(t->a, depth + 1) || holds_ref(t->b, depth + 1);
+	case TY_OPAQUE:
+		if (!strcmp(t->name, "Str"))
+			return 1;
+		/* fall through */
+	case TY_TUPLE:
+		for (uint32_t i = 0; i < t->n; i++)
+			if (holds_ref(t->list[i], depth + 1))
+				return 1;
+		return 0;
+	case TY_STRUCT: case TY_ENUM: {
+		const struct node *sn = t->decl ? t->decl->node : NULL;
+		for (uint32_t i = 0; sn && i < sn->n; i++) {
+			const struct node *m = sn->list[i];
+			if (m->kind == N_FIELD && m->a && holds_ref(m->a->ty, depth + 1))
+				return 1;
+			for (uint32_t k = 0; m->kind == N_VARIANT && k < m->n; k++) {
+				const struct node *f = m->list[k];
+				const struct node *ty = f->kind == N_FIELD ? f->a : f;
+				if (ty && holds_ref(ty->ty, depth + 1))
+					return 1;
+			}
+		}
+		return 0;
+	}
+	default:
+		return 0;
+	}
+}
+
+/* `return e from f` (docs/calls.md §5): f is a function with a body and
+ * no type parameters; e has f's result type R, or, when R is
+ * Result<T, E>, the type E, which returns Err(e) (x->op = 1 records it);
+ * what it carries holds no reference. Whether the return can reach an
+ * active f is calls_check()'s. */
+static void return_from(struct tc *c, struct node *x)
+{
+	struct node *fx = x->b;
+	while (fx && fx->kind == N_PAREN)
+		fx = fx->a;
+	struct decl *d = fx && (fx->kind == N_IDENT || fx->kind == N_MEMBER) ? fx->decl : NULL;
+	while (d && d->kind == DK_IMPORT)
+		d = d->target;
+	x->op = 0;
+	if (!d || d->kind != DK_FN || !d->node) {
+		error_at(x->b->sp, "'return ... from' names the function to return from");
+		if (x->a)
+			expr(c, x->a, NULL);
+		return;
+	}
+	struct type *ft = decl_type(c, d);
+	if (d->node->a && d->node->a->n) {
+		error_at(x->b->sp, "'return ... from' cannot name the generic function '%s': which "
+			 "instance is active is not known where it returns", d->name);
+		ft = NULL;
+	} else if (!d->node->c) {
+		error_at(x->b->sp, "'return ... from' cannot name '%s', which has no body", d->name);
+		ft = NULL;
+	}
+	if (!ft || ft->kind != TY_FN) {
+		if (x->a)
+			expr(c, x->a, NULL);
+		return;
+	}
+	fx->ty = ft;
+	struct type *r = ft->a, *carried = r;
+	if (!x->a) {
+		if (r->kind != TY_UNIT && r->kind != TY_ERROR)
+			error_at(x->sp, "'return from %s' needs a value of type %s", d->name, tys(r));
+		return;
+	}
+	struct type *t = expr(c, x->a, r);
+	if (t->kind == TY_ERROR || r->kind == TY_ERROR)
+		return;
+	if (!assignable(t, r) && r->kind == TY_RESULT && assignable(t, r->b)) {
+		coerce(c, x->a, t, r->b);
+		x->op = 1;  /* Err(e) */
+		carried = r->b;
+	} else if (!assignable(t, r)) {
+		if (r->kind == TY_RESULT)
+			error_at(x->a->sp, "'return ... from %s' needs %s or its error %s, found %s",
+				 d->name, tys(r), tys(r->b), tys(t));
+		else
+			coerce(c, x->a, t, r);
+		return;
+	} else {
+		coerce(c, x->a, t, r);
+	}
+	if (holds_ref(carried, 0))
+		error_at(x->a->sp, "'return ... from %s' cannot carry %s, which holds a reference: "
+			 "it outlives every frame it leaves", d->name, tys(carried));
 }
 
 static struct type *expr1(struct tc *c, struct node *x, struct type *want)
@@ -2992,7 +3973,7 @@ static struct type *expr1(struct tc *c, struct node *x, struct type *want)
 		return t_unit;
 	case N_RETURN:
 		if (x->b) {
-			error_at(x->sp, "'return ... from' is not in Phase 1; return a Result and use '?'");
+			return_from(c, x);
 			return t_never;
 		}
 		if (x->a) {
@@ -3145,12 +4126,12 @@ void check_fn_body(struct tc *c, struct node *fn)
 	struct type *t;
 	int tail = body->n && is_value_stmt(body->list[body->n - 1]);
 	if (ret->kind == TY_NEVER) {
-		t = block(c, body, NULL);
+		t = discarded_block(c, body);
 		if (t->kind != TY_NEVER && t->kind != TY_ERROR)
 			error_at(fn->nsp, "function '%s' is declared '-> never' but its body can "
 				 "finish; end it with a loop", fn->name);
 	} else if (ret->kind == TY_UNIT || ret->kind == TY_ERROR) {
-		block(c, body, NULL);
+		discarded_block(c, body);
 	} else {
 		t = block(c, body, tail ? ret : NULL);
 		if (!tail && t->kind != TY_NEVER)

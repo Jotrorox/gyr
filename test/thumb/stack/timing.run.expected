@@ -1,0 +1,19 @@
+stop      break at 0x100001e4 (core 0)
+time      151409 cycles (1.211 ms), 9919 executed, 0 asleep (0.000 us)
+core 1    held
+stack     core 0: 12 bytes (lowest MSP 0x20041ff4)
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+timer     12 us counted, 0 alarms fired
+profile     calls       min       max  function
+               1       353       353  0x100001f4 main
+               1      5945      5945  0x10000244 hal.devices.rp2040.clock_init
+               1         5         5  0x100002f4 straight
+               1        87        87  0x100002fc counted
+               1        75        75  0x10000310 summed
+               2         7        12  0x10000330 pick
+               1       114       114  0x10000346 twice
+               2        16        80  0x1000035a spin
+expect    1 met
+bound     stack 12 bytes (mote stack)
+timing    3 exact as computed, 0 differ; 5 data-dependent within their range, 0 outside
+--- exit 0

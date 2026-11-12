@@ -1,0 +1,50 @@
+00000000 <(vectors)>:
+   0:	0c 94 22 00 	jmp	0x44	;  0x44
+   4:	0c 94 00 00 	jmp	0x0	;  0x0
+   8:	0c 94 00 00 	jmp	0x0	;  0x0
+   c:	0c 94 00 00 	jmp	0x0	;  0x0
+  10:	0c 94 00 00 	jmp	0x0	;  0x0
+  14:	0c 94 00 00 	jmp	0x0	;  0x0
+  18:	0c 94 00 00 	jmp	0x0	;  0x0
+  1c:	0c 94 00 00 	jmp	0x0	;  0x0
+  20:	0c 94 00 00 	jmp	0x0	;  0x0
+  24:	0c 94 00 00 	jmp	0x0	;  0x0
+  28:	0c 94 00 00 	jmp	0x0	;  0x0
+  2c:	0c 94 00 00 	jmp	0x0	;  0x0
+  30:	0c 94 00 00 	jmp	0x0	;  0x0
+  34:	0c 94 00 00 	jmp	0x0	;  0x0
+  38:	0c 94 00 00 	jmp	0x0	;  0x0
+  3c:	0c 94 00 00 	jmp	0x0	;  0x0
+  40:	0c 94 2e 00 	jmp	0x5c	;  0x5c
+
+00000044 <__init>:
+  44:	11 24       	eor	r1, r1
+  46:	cf ef       	ldi	r28, 0xFF	; 255
+  48:	cd bf       	out	0x3d, r28	; 61
+  4a:	10 92 00 01 	sts	0x0100, r1	;  0x800100
+  4e:	78 94       	sei
+
+00000050 <main>:
+; frame 0: 0 pushed, 0 locals (0 spilled), 0 return address
+; loop 0x005a..0x005c (bb1): trips unknown
+; bb0
+  50:	a0 91 6e 00 	lds	r26, 0x006E	;  0x80006e
+  54:	a1 60       	ori	r26, 0x01	; 1
+  56:	a0 93 6e 00 	sts	0x006E, r26	;  0x80006e
+; bb1
+  5a:	ff cf       	rjmp	.-2      	;  0x5a
+
+0000005c <tick>:
+; frame 4: 2 pushed, 0 locals (0 spilled), 2 return address
+  5c:	af 93       	push	r26
+  5e:	af b7       	in	r26, 0x3f	; 63
+  60:	af 93       	push	r26
+; bb0
+  62:	a0 91 00 01 	lds	r26, 0x0100	;  0x800100
+  66:	af 5f       	subi	r26, 0xFF	; 255
+  68:	a0 93 00 01 	sts	0x0100, r26	;  0x800100
+  6c:	af 91       	pop	r26
+  6e:	af bf       	out	0x3f, r26	; 63
+  70:	af 91       	pop	r26
+  72:	18 95       	reti
+--- exit 0

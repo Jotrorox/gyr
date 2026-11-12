@@ -807,6 +807,15 @@ static int hidden(struct lctx *L, const char *what)
 
 /* ---- places and values --------------------------------------------------- */
 
+/* A name bound to a payload field of a variable-mode value (check.c,
+ * docs/enums.md §6) holds the reference to the element it was matched
+ * through: reading or writing the field reads that reference, so the
+ * truncation rule (T1) applies to it. Returns the element's locations. */
+static int alias_locs(struct lctx *L, struct decl *d, span sp)
+{
+	return e_unary(L, O_LOAD, sp, e_root(L, sp, local_ent(L, d), 0), LD_PLAIN);
+}
+
 /* For a place expression: a temp holding the set of locations the place
  * is stored in (*isplace = 1). Otherwise its value (*isplace = 0). */
 static int lv_or_loc(struct lctx *L, struct node *x, int *isplace)
@@ -819,6 +828,10 @@ static int lv_or_loc(struct lctx *L, struct node *x, int *isplace)
 		return lv_or_loc(L, x->a, isplace);
 	case N_IDENT: case N_SELF: case N_MEMBER: {
 		struct decl *d = name_decl(L, x);
+		if (d && d->payload) {  /* the payload's locations (docs/enums.md §6) */
+			*isplace = 1;
+			return alias_locs(L, d, x->sp);
+		}
 		if (d && (d->kind == DK_LOCAL || d->kind == DK_PARAM)) {
 			*isplace = 1;
 			return e_root(L, x->sp, local_ent(L, d), 0);
@@ -1353,7 +1366,7 @@ static void bind_one(struct lctx *L, struct decl *d, span sp, int v)
 	if (!d)
 		return;
 	declare(L, d, L->depth);
-	if (has_refs(d->ty))
+	if (has_refs(d->ty) || d->payload)
 		e_def(L, sp, local_ent(L, d), v);
 }
 
@@ -1383,8 +1396,19 @@ static void bind_pat(struct lctx *L, struct node *p, int v, int l)
 			cl = v;
 			cv = e_load(L, p->sp, v, p->ty->a);
 		}
+		/* payload fields of a variable-mode value: names hold the
+		 * reference (the element's locations, cl) */
+		int vm = is_ref(p->ty) && strip(p->ty)->kind == TY_ENUM && (strip(p->ty)->flags & ENUM_VAR);
 		for (uint32_t i = 0; i < p->n; i++) {
 			struct node *e = p->list[i];
+			struct node *q = e->kind == N_FIELD_INIT ? e->a : e;
+			while (q && q->kind == N_PAREN)
+				q = q->a;
+			if (vm && ((q && is_bind(q) && q->decl->payload) ||
+				   (e->kind == N_FIELD_INIT && !e->a && e->decl && e->decl->payload))) {
+				bind_one(L, q ? q->decl : e->decl, e->sp, cl);
+				continue;
+			}
 			if (p->kind == N_STRUCT_LIT) {
 				if (e->kind != N_FIELD_INIT)
 					continue;
@@ -1565,7 +1589,9 @@ static int lfor(struct lctx *L, struct node *x)
 		e_def(L, it->sp, slot, e_interior(L, it->sp, elocs));
 	}
 	struct type *et = x->a ? x->a->ty : NULL;
-	int ev = elocs >= 0 && has_refs(et) ? load_place(L, it, elocs, et) : evals;
+	int seq = s && s->kind == TY_ARRAY && s->a && s->a->kind == TY_ENUM &&
+		  (s->a->flags & ENUM_VAR);
+	int ev = elocs >= 0 && has_refs(et) && !seq ? load_place(L, it, elocs, et) : evals;
 	int iref = slot >= 0 ? e_root(L, it->sp, slot, 0) : -1;
 	int pre = L->cur, head = new_block(L), body = new_block(L), exit = new_block(L);
 	edge(L, pre, head);
@@ -1575,6 +1601,8 @@ static int lfor(struct lctx *L, struct node *x)
 	edge(L, head, exit);
 	L->cur = body;
 	L->depth++;
+	if (seq)  /* each element: a reference into the array (docs/enums.md §6) */
+		ev = elocs >= 0 ? e_interior(L, it->sp, elocs) : -1;
 	bind_pat(L, x->a, ev, elocs >= 0 ? e_interior(L, it->sp, elocs) : -1);
 	struct lloop lp = {NULL, head, exit, -1, L->depth};
 	loop_body(L, x->c, &lp);
@@ -1665,6 +1693,10 @@ static int lv(struct lctx *L, struct node *x)
 		return -1;
 	case N_IDENT: case N_SELF: {
 		struct decl *d = name_decl(L, x);
+		if (d && d->payload) {  /* a payload field: read through its reference */
+			int t = alias_locs(L, d, x->sp);
+			return has_refs(x->ty) ? load_place(L, x, t, x->ty) : -1;
+		}
 		if (!d || !has_refs(x->ty))
 			return -1;
 		if (d->kind == DK_LOCAL || d->kind == DK_PARAM)
@@ -2416,6 +2448,32 @@ static void callv(struct an *A, struct op *o)
 	write_temp(A, o->dst, &res);
 }
 
+static roots_observer_fn observer;  /* mote lsp's hover */
+static void *observer_ctx;
+
+void roots_observe(roots_observer_fn fn, void *ctx)
+{
+	observer = fn;
+	observer_ctx = ctx;
+}
+
+/* Tells the observer what local ent holds after a binding or store. */
+static void observe(struct an *A, int ent, const rset *v)
+{
+	struct cfg *g = A->g;
+	if (!observer || !A->report || ent < 0 || g->ent[ent].kind != E_LOCAL || !g->ent[ent].decl)
+		return;
+	char buf[512];
+	size_t n = 0;
+	buf[0] = '\0';
+	for (int i = 0; i < g->nent; i++)
+		for (int in = 0; in < 2; in++)
+			if (rs_get(v, i, in) && n < sizeof buf)
+				n += (size_t)snprintf(buf + n, sizeof buf - n, "%s%s%s", n ? ", " : "",
+						      desc(g, i), in ? " (interior)" : "");
+	observer(observer_ctx, g->ent[ent].decl, buf);
+}
+
 static void exec(struct an *A, struct op *o)
 {
 	struct cfg *g = A->g;
@@ -2456,12 +2514,14 @@ static void exec(struct an *A, struct op *o)
 	case O_DEF:
 		s->held[o->ent] = read_temp(A, o->a, o->sp);
 		clear_poison(s, o->ent);
+		observe(A, o->ent, &s->held[o->ent]);
 		return;
 	case O_STORE:
 		v = read_temp(A, o->b, o->sp);
 		if (o->ent >= 0) {
 			s1(A, &v, o->ent, o->sp, NULL, o->flag);
 			s->held[o->ent] = v;
+			observe(A, o->ent, &v);
 			clear_poison(s, o->ent);
 			return;
 		}

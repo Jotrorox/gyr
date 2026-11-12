@@ -12,9 +12,32 @@
  *   - an ISR, and everything it calls, calls only #[isr_safe] functions
  *     and touches no plain static var (§2);
  *   - a function that a runtime entry point reaches may be recursive
- *     only with #[recursive(max_depth = N)] (§3).
+ *     only with #[recursive(max_depth = N)] (§3);
+ *   - every `return e from f` runs inside an active f: the functions
+ *     between them form f's chain, which crosses no ISR, spawn or await
+ *     (§5).
  *
- * Returns the number of errors it reported. */
+ * Returns the number of errors it reported. On success, p->rfrom holds
+ * the chains for the IR's lowering (docs/ir.md §2, "return … from"). */
 int calls_check(struct program *p);
+
+/* Whether static d is declared shared (`static S: shared T`, `static
+ * shared S: T`; docs/cores.md §3). */
+int calls_shared_decl(const struct decl *d);
+
+/* One role of a function in a `return … from` chain (§5): a member of
+ * target's chain (its IR result is Result<T, payload>, T its own), or
+ * the target itself (is_target; wrap: payload is the E of its result
+ * Result<T, E>, so the value it returns is Err(payload)). */
+struct rfrom {
+	struct node *fn;
+	struct node *target;
+	struct type *payload;
+	uint8_t is_target, wrap;
+};
+
+/* The member role of fn, or its target role (is_target), in p->rfrom;
+ * NULL when it has none. */
+const struct rfrom *rfrom_find(const struct program *p, const struct node *fn, int is_target);
 
 #endif

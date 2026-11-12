@@ -75,10 +75,16 @@ enum array_mode {
 
 enum { REF_MUT = 1 };
 /* struct type.flags of a TY_REF: a link into a named pool (&<u8 in pool>
- * T), decl the pool's; Phase 1 has no Pool, so no code for these
- * (docs/bytes.md §5). */
-enum { REF_POOL = 1 };
+ * T), decl the pool's (docs/bytes.md §5); REF_GEN with it, a link into a
+ * Pool(T, N, gen), whose b is the u16 of slot number and generation
+ * (§5.2). */
+enum { REF_POOL = 1, REF_GEN = 2 };
 enum { FN_ASYNC = 1 };
+/* struct type.flags of a TY_ENUM: ENUM_VAR, the variable mode E.. of the
+ * enum (docs/enums.md): a value is its tag byte followed by exactly its
+ * variant's payload, packed; it lives only in a sequential array and is
+ * reached by reference. */
+enum { ENUM_VAR = 1 };
 /* struct type.flags of a TY_INT. INT_FIXED: q<I,F>, fixed point, signed,
  * bits = I + F, len = F (docs/bytes.md §4). */
 enum { INT_SIGNED = 1, INT_ENDIAN = 2, INT_VAR = 4, INT_FIXED = 8 };
@@ -120,6 +126,7 @@ enum reg_access {
 	RA_WO,   /* write-only: reads as 0 (a strobe) */
 	RA_W1C,  /* write one to clear: a flag; writing back what was read clears it */
 	RA_W1T,  /* write one to toggle; writing back what was read toggles it */
+	RA_W1S,  /* write one to set, zero does nothing; reads the state (an NVIC enable) */
 };
 
 struct reg_field {
@@ -134,13 +141,19 @@ struct reg_info {
 	uint8_t access;      /* a register without fields: its access */
 	uint32_t n;          /* fields, bit 0 first, reserved ones included */
 	struct reg_field *f;
+	uint64_t reset;      /* its value at reset: #[reset(V)], else 0 */
 };
 
 const char *reg_access_name(int access);
 
-/* Target facts for layouts. Phase 1 targets AVR: 16-bit addresses. */
-#define TARGET_PTR_SIZE 2
-#define TARGET_USIZE_BITS 16
+/* Target facts for layouts: the bytes of an address, 2 on an AVR part (and
+ * with no part), 4 on a Cortex-M part (docs/thumb.md §2). usize and isize
+ * are that wide. The driver sets it from the device manifest before the
+ * type checker runs (types_set_ptr_size); it holds until it is set again. */
+extern unsigned target_ptr_size;
+#define TARGET_PTR_SIZE target_ptr_size
+#define TARGET_USIZE_BITS (target_ptr_size * 8)
+void types_set_ptr_size(unsigned bytes);
 
 /* Type-checks the resolved program p. With dump set, prints every
  * struct's and enum's layout to out. Returns the number of errors. */
@@ -176,6 +189,20 @@ uint32_t type_fields(struct type *t, struct type **ft, uint32_t *offs, uint32_t 
 uint32_t type_variant(struct type *e, uint32_t k, int64_t *tag, uint32_t *tag_size,
 		      uint32_t *payload_off, struct type **ft, uint32_t *offs, uint32_t max);
 
+/* The variable mode (docs/enums.md). t_varmode(e) is E.. of the fixed
+ * enum type e; is_varenum(t) says whether t is one; is_seq(t) whether t
+ * is an array of one (a sequential array, counted in bytes);
+ * type_variant_size(e, k) is the bytes of variant k of E.. (the tag and
+ * the packed payload), and type_variant_count(e) the variants;
+ * t_fixed_of(E..) is E. type_variant() of an E.. gives a tag of 1 byte,
+ * the payload at 1 and its fields packed. */
+struct type *t_varmode(struct type *e);
+struct type *t_fixed_of(struct type *e);
+int is_varenum(const struct type *t);
+int is_seq(const struct type *t);
+uint32_t type_variant_size(struct type *e, uint32_t k);
+uint32_t type_variant_count(const struct type *e);
+
 /* Busy<f>: what `spawn f(args)` hands back when no task slot is free,
  * the error of its Result<Handle<T>, Busy<f>> (docs/async.md §6). It is a
  * TY_TUPLE with decl set to the async fn f and no name: list holds f's
@@ -200,6 +227,12 @@ int type_is_affine(const struct type *t);
  * when fn is the program's async fn main (its once-run spawns, §6 of
  * docs/async.md). */
 void affine_check_fn(struct node *fn, int async_main);
+
+/* affine.c, for calls_check() (docs/calls.md §5): the same check, where
+ * each of the n calls may also return early through a `return … from`
+ * chain; an affine value owned there is reported with how[i]. */
+void affine_check_unwind(struct node *fn, int async_main, struct node *const *calls,
+			 const char *const *how, uint32_t n);
 
 /* affine.c, for async lowering (docs/async.md §7): runs the same dataflow
  * over a function that checked cleanly, printing nothing, and calls

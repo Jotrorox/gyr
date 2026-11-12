@@ -1,0 +1,4 @@
+test      more.mt (attiny85, 1 test, 116 bytes of flash)
+ok        counts  145 cycles
+result    1 passed, 0 failed
+--- exit 0

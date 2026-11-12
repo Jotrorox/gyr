@@ -1,0 +1,4 @@
+[package]
+name = "typo"
+version = "0.1.0"
+requires = ["programz", "hal.NoSuchBus"]

@@ -1,0 +1,4 @@
+data     1003 of 1024 bytes ([memory] data), 1 stack: 1 proven (1003 bytes), 0 checked (0 bytes)
+proven   stack 0  at +0     1003 bytes, the high-water mark
+  bytes        main           [u8; >..]      elem 1   1001 (counted)        ref_1000.mt:8:9
+--- exit 0

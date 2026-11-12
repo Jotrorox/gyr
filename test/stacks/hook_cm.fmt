@@ -1,0 +1,4 @@
+# the image's record (docs/fmt.md §5): its part and clock, the log UART, and the log table: ID, level, source, format, argument types
+fmt 1
+part rp2040
+clock 125000000

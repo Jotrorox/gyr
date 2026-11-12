@@ -1,0 +1,7 @@
+# test/exec/full/storm (docs/exec.md §14.10): a Channel fed by an ISR
+# under a scripted interrupt storm, on the RP2040 and the full executor.
+[project]
+name = "storm"
+
+[target]
+device = "rp2040"

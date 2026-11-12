@@ -1,0 +1,4 @@
+# mote: sim layout.mt --target rp2350 --profile --xip
+# layout.mt on the RP2350's simulator: the same result.
+expect stop break
+expect mem 0x20000018 4 0 0 0

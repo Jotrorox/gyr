@@ -1,0 +1,8 @@
+stop      error at 0x100000c2
+time      2 cycles (2.000 us), 2 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+expect    1 met
+--- stderr
+mote: error: at 0x100000c2 (cycle 2): load from 0xe000ed24: a register of the private peripheral bus the simulator does not model
+1 error generated.
+--- exit 1

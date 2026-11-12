@@ -1,0 +1,9 @@
+# mote: sim plain.mt
+# The tree of test/bytes/pool.mt in eight slots: seven keys (`len`,
+# 0x0060), in order by the links (`keys` at 0x0083), three left links down
+# to -5 (`leftmost`, 0x0082); the pool's length, its last byte (0x0081), 7.
+expect stop break
+expect mem 0x0060 7
+expect mem 0x0083 7 0 0xfb 0xff 20 0 30 0 40 0 50 0 60 0 70 0
+expect mem 0x0082 3
+expect mem 0x0081 7

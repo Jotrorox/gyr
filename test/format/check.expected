@@ -1,0 +1,4 @@
+check.mt
+--- stderr
+mote fmt --check: 1 file not formatted (mote fmt FILE formats it)
+--- exit 1

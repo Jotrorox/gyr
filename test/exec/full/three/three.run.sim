@@ -1,0 +1,22 @@
+# mote: sim three.mt
+# Two seconds of the three tasks: GPIO25 blinks every 500 ms from main's
+# spawn; five edges of the sensor (GPIO2) set GPIO15 high on odd counts
+# and low on even ones; "hello\n" arrives on GPIO1 at 115200 baud and is
+# echoed on GPIO0.
+until 2100ms
+uart GPIO0 115200
+at 100ms: GPIO2 low
+at 101ms: GPIO2 z
+at 200ms: GPIO2 low
+at 201ms: GPIO2 z
+at 300ms: GPIO2 low
+at 301ms: GPIO2 z
+at 400ms: GPIO2 low
+at 401ms: GPIO2 z
+at 500ms: GPIO2 low
+at 501ms: GPIO2 z
+at 700ms: uart GPIO1 115200 "hello\n"
+expect uart GPIO0 "hello\n"
+expect GPIO15 toggles 5
+expect GPIO25 toggles 5
+expect stop sleep

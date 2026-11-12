@@ -1,0 +1,6 @@
+# A tier 1 package: RAM to spare and the soft f32 routines.
+[package]
+name = "soft"
+version = "0.1.0"
+tier = 1
+requires = ["ram >= 1.5 KB", "softfloat", "flash >= 16 KB"]

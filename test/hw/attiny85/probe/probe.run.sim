@@ -1,0 +1,17 @@
+# mote: sim src/main.mt
+# The probe behind the micronucleus model (docs/sim.md §12): each run
+# holds D- (PB3) low, for the host the board unplugged, then jumps into
+# the bootloader, which the model runs for 5.911 s with PB3 released and
+# pulled high by the board's 1.5 kOhm (the USB side of the bootloader is
+# not modelled); the boot lines of the report time it. timer.after(60.s()) counts
+# 60 s / 992.97 us + 1 = 60 425 ticks of 16 384 cycles: 990 003 200
+# cycles, 60.000 194 s; the report shows each run from the bootloader's
+# exit to the next entry, 990 003 278 cycles: those ticks less the
+# first's phase, plus the startup, the executor's set-up and the jump.
+# test/hw/usb_period.sh times the same absences on the board.
+until 140s
+expect PB3 low at 30s
+expect PB3 high at 68s
+expect PB3 low at 100s
+expect PB3 high at 133s
+expect stop sleep

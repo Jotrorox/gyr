@@ -1,0 +1,18 @@
+--- stderr
+mote.toml:2:1: error: dependency 'bytes' has the name of the standard library's module std.bytes; only drivers (std/drivers/NAME) can be shadowed
+   2 | bytes = { path = "../meter" }
+     | ^~~~~
+mote.toml:3:1: error: dependency 'std' has the name of the standard library's module std; only drivers (std/drivers/NAME) can be shadowed
+   3 | std = { path = "../meter" }
+     | ^~~
+mote.toml:4:1: error: dependency 'local' clashes with the project's own module local
+   4 | local = { path = "../gauge" }
+     | ^~~~~
+../meter/mote.toml:7:1: error: dependency 'gauge' is asked for twice, from different places
+   7 | gauge = { path = "../gauge" }
+     | ^~~~~
+mote.toml:5:1: note: 'gauge' is first asked for here
+   5 | gauge = { path = "../sht40" }
+     | ^~~~~
+4 errors generated.
+--- exit 1

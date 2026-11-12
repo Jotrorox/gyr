@@ -1,0 +1,15 @@
+--- stderr
+err_attr.mt:6:3: error: #[ram] takes no arguments
+   6 | #[ram(true)]
+     |   ^~~
+err_attr.mt:10:3: error: #[ram] on a #[comptime] fn: it runs in the compiler, so it has no code on the part to place in SRAM
+  10 | #[ram]
+     |   ^~~
+err_attr.mt:15:3: error: #[ram] belongs on a fn: it places the fn's code in SRAM (a static is in SRAM unless it is in flash)
+  15 | #[ram]
+     |   ^~~
+err_attr.mt:20:7: error: #[ram] on a fn without a body: put it on the fn that has the code (an impl's method)
+  20 |     #[ram]
+     |       ^~~
+4 errors generated.
+--- exit 1

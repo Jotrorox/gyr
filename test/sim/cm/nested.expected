@@ -1,0 +1,58 @@
+     cycle        pc  instruction                      cyc  effect
+         0  100000c0  ldr r0, [pc, #68]                  2  r0=e000e400
+         2  100000c2  ldr r1, [pc, #72]                  2  r1=008040c0
+         4  100000c4  str r1, [r0, #0]                   2  NVIC_IPR0=008040c0
+         6  100000c6  ldr r0, [pc, #72]                  2  r0=e000e100
+         8  100000c8  movs r1, #7                        1  r1=00000007
+         9  100000ca  str r1, [r0, #0]                   2  NVIC_ISER=00000007
+        11  100000cc  wfi                                2  
+        13  --------  wfi: asleep
+       100  --------  irq 0 (script)
+       100  --------  wake (IRQ0)
+       100  --------  IRQ0: entry, frame at 0x20007fe0 (msp)
+       115  100000d8  push {r4, lr}                      3  sp=20007fd8 [0x20007fd8]=00000000 [0x20007fdc]=fffffff9
+       118  100000da  ldr r0, [pc, #60]                  2  r0=20000000
+       120  100000dc  ldr r1, [r0, #0]                   2  r1=00000000
+       122  100000de  cmp r1, #0                         1  apsr=ZC
+       123  100000e0  beq.n 0x100000dc                   2  
+       125  100000dc  ldr r1, [r0, #0]                   2  
+       127  100000de  cmp r1, #0                         1  
+       128  100000e0  beq.n 0x100000dc                   2  
+       130  --------  irq 1 (script)
+       130  --------  IRQ1: entry, frame at 0x20007fb8 (msp)
+       145  100000ea  ldr r1, [pc, #48]                  2  r1=20000008
+       147  100000ec  mov r0, sp                         1  r0=20007fb8
+       148  100000ee  str r0, [r1, #0]                   2  [0x20000008]=20007fb8
+       150  100000f0  ldr r0, [pc, #44]                  2  r0=e000e200
+       152  100000f2  movs r1, #4                        1  r1=00000004 apsr=C
+       153  100000f4  str r1, [r0, #0]                   2  NVIC_ISPR=00000004
+       155  100000f6  ldr r0, [pc, #32]                  2  r0=20000000
+       157  100000f8  movs r1, #1                        1  r1=00000001
+       158  100000fa  str r1, [r0, #0]                   2  [0x20000000]=00000001
+       160  100000fc  bx lr                              2  
+       162  --------  IRQ1: return, tail-chain
+       162  --------  IRQ2: tail-chained
+       173  100000fe  ldr r1, [pc, #28]                  2  r1=20000008
+       175  10000100  mov r0, sp                         1  r0=20007fb8
+       176  10000102  str r0, [r1, #4]                   2  [0x2000000c]=20007fb8
+       178  10000104  bx lr                              2  
+       195  --------  IRQ2: return to a handler (msp)
+       195  100000dc  ldr r1, [r0, #0]                   2  r1=00000001
+       197  100000de  cmp r1, #0                         1  apsr=C
+       198  100000e0  beq.n 0x100000dc                   1  
+       199  100000e2  ldr r0, [pc, #48]                  2  r0=20000004
+       201  100000e4  movs r1, #1                        1  
+       202  100000e6  str r1, [r0, #0]                   2  [0x20000004]=00000001
+       204  100000e8  pop {r4, pc}                       5  sp=20007fe0
+       224  --------  IRQ0: return to Thread mode (msp)
+       224  100000ce  ldr r0, [pc, #68]                  2  r0=20000004
+       226  100000d0  ldr r1, [r0, #0]                   2  r1=00000001
+       228  100000d2  cmp r1, #0                         1  apsr=C
+       229  100000d4  beq.n 0x100000cc                   1  
+       230  --------  bkpt 0x00: the run stops
+stop      break at 0x100000d6
+time      230 cycles (230.000 us), 143 executed, 87 asleep (87.000 us)
+stack     core 0: 72 bytes (lowest MSP 0x20007fb8)
+exception core 0: 3 taken, 1 tail-chained, nested 2 deep
+expect    12 met
+--- exit 0

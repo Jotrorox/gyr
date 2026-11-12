@@ -1,0 +1,14 @@
+flash 487 of 8192 bytes, ram 7 of 510 bytes (+2 reserved), stack 8 bytes from 0x025d
+   size  addr    function
+    208  0x0028  exec.micro.run
+    204  0x00f8  serve.poll
+     40  0x0000  __init
+     30  0x01c4  __trap
+      4  0x01e2  __trap_overflow
+      0  0x0000  (vectors)
+   size  addr    static
+      5  0x0062  @main.slots (ram .bss)
+      1  0x01e6  (.data image) (flash)
+      1  0x0061  @out (ram .bss)
+      1  0x0060  @two (ram .data)
+--- exit 0

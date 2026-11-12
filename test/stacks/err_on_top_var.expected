@@ -1,0 +1,9 @@
+--- stderr
+err_on_top_var.mt:13:5: error: this call of 'grow' pushes onto 'old' while 'new' is on top of its data stack
+  13 |     grow(r)
+     |     ^~~~~~~
+err_on_top_var.mt:10:9: note: 'new' is declared after 'old' and is still in scope; the two share a stack because one reference may point to either (docs/stacks.md §3.1)
+  10 |     var new: [u16; >..] = []
+     |         ^~~
+1 error generated.
+--- exit 1

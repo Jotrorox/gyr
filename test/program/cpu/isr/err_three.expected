@@ -1,0 +1,6 @@
+--- stderr
+err_three.mt:40:9: error: program 'c' needs a state slot of the cpu engine, which runs 2 programs on this part, each in isr mode on a compare of its own: 'a' (isr mode, compare 0), 'b' (isr mode, compare 1)
+  40 | program c {
+     |         ^
+1 error generated.
+--- exit 1

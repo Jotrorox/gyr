@@ -1,0 +1,8 @@
+# mote: sim watch.mt
+# The writer fast, core 1 fast: both readers end at the latest value
+# (GPIO2, GPIO5 high), nothing torn or back (GPIO3, GPIO6 low).
+until 8ms
+expect GPIO2 high at 8ms
+expect GPIO3 low at 8ms
+expect GPIO5 high at 8ms
+expect GPIO6 low at 8ms

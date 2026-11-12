@@ -1,0 +1,6 @@
+--- stderr
+mote.toml:7:10: error: program 'ws2812' asks for engine 'pio', which needs the capability programs = "pio": the atmega328p's CAPS has no 'programs'; 'cpu', which every part has, runs it (docs/program.md §10.2)
+   7 | engine = "pio"
+     |          ^~~~~
+1 error generated.
+--- exit 1

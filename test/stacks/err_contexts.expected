@@ -1,0 +1,6 @@
+--- stderr
+err_contexts.mt:12:4: error: 'count' declares the growing array 'xs' and runs both in main and in ISR 'tick': arrays of two contexts never share a stack (docs/stacks.md §3.3)
+  12 | fn count() -> u8 {
+     |    ^~~~~
+1 error generated.
+--- exit 1

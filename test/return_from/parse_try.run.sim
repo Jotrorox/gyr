@@ -1,0 +1,4 @@
+# mote: sim parse_try.mt
+# parse.mt with Result and '?': the same five checks, none fails.
+expect stop break
+expect mem 0x0071 5 0

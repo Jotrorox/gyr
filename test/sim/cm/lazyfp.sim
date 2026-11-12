@@ -1,0 +1,25 @@
+# mote: sim lazyfp.hex --machine m33.machine --trace
+# Lazy FP stacking (docs/sim_cm.md §3.3, §4.1): Thread mode's VMOVs set
+# CONTROL.FPCA, so both interrupts reserve the extended frame of 26 words
+# at 0x20008000 - 0x68 = 0x20007f98 (EXC_RETURN 0xffffffe9, FPCAR the S0
+# slot at 0x20007fb8). IRQ0 never uses the FPU: the slot it logs is still
+# 0, and its return finds FPCCR.LSPACT set and loads nothing. IRQ1's
+# first VMOV makes the lazy save (17 cycles more): Thread mode's S0 (1.0)
+# lands in the slot, which IRQ1 logs; its return loads S0-S15 and FPSCR
+# back (17 cycles more), so Thread mode's VADD gives 1.0 + 2.0 = 3.0.
+#
+# Cycles (GNU as makes the ldr of 0x00f00000 and of 0x20000000 a mov.w,
+# 1 cycle): ldr 2, mov.w 1, str 2, ldr 2, movs 1, str 2, vmov 1, vmov 1
+# (12); ldr 2, movs 1, str 2 (17): IRQ0 is pended by the store and taken
+# 17..29; mov.w 1, mov 1, str 2, str.w 2, ldr 2, str 2, bx 2 (41), return
+# 10 (51). ldr 2, movs 1, str 2 (56): IRQ1 56..68; vmov 1 + 17, vmov 1,
+# mov.w 1, ldr 2, str 2, bx 2 (94), return 10 + 17 (121); vadd 1: 122.
+expect stop break
+expect cycles 122
+expect exceptions 2
+expect s2 0x40400000
+expect s0 0x3f800000
+expect s1 0x40000000
+expect mem 0x20000000 0x98 0x7f 0x00 0x20 0xe9 0xff 0xff 0xff 0 0 0 0 0x00 0x00 0x80 0x3f
+expect mem 0x20007fb8 0x00 0x00 0x80 0x3f 0x00 0x00 0x00 0x40
+expect control 4

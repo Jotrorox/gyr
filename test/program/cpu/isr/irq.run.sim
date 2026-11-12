@@ -1,0 +1,8 @@
+# mote: sim irq.mt
+# irq.mt: pace pulses PB1 every 40 program cycles (8333 core cycles) and
+# raises flag 1 at the end of each pulse; echo answers each with a pulse
+# on PB2 (docs/program.md §17.11). In 10 ms pace has begun 18 pulses (the
+# last still high) and ended 17, and echo has answered all 17.
+until 10ms
+expect PB1 toggles 35
+expect PB2 toggles 34

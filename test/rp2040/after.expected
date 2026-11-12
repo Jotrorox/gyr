@@ -1,0 +1,18 @@
+flash 876 of 2097152 bytes, ram 16 of 270328 bytes (+8 reserved), stack 40 bytes from 0x20041ff8
+   size  addr        function
+    256  0x10000000  __boot2
+    212  0x1000015c  main
+    148  0x10000230  hal.devices.rp2040.clock_init
+     68  0x10000100  (vectors)
+     64  0x10000324  __trap
+     58  0x100002c4  hal.timer.after.poll
+     38  0x100002fe  hal.timer.tick.alarm
+     24  0x10000144  __reset
+      4  0x10000364  __trap_overflow
+      2  0x10000368  __bad_interrupt
+   size  addr        static
+      1  0x2000000c  @exec.event.changes (ram .bss)
+      1  0x20000000  @exec.event.round (ram .bss)
+      1  0x20000004  @exec.event.ticks (ram .bss)
+      1  0x20000008  @exec.event.woken (ram .bss)
+--- exit 0

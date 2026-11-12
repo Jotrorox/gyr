@@ -1,0 +1,4 @@
+--- stderr
+mote: error: fmt: -o takes '-' and one file: mote fmt FILE -o - prints it formatted
+1 error generated.
+--- exit 2

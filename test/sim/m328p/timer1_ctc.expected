@@ -1,0 +1,55 @@
+00000000 <(vectors)>:
+   0:	0c 94 18 00 	jmp	0x30	;  0x30
+   4:	0c 94 00 00 	jmp	0x0	;  0x0
+   8:	0c 94 00 00 	jmp	0x0	;  0x0
+   c:	0c 94 00 00 	jmp	0x0	;  0x0
+  10:	0c 94 00 00 	jmp	0x0	;  0x0
+  14:	0c 94 00 00 	jmp	0x0	;  0x0
+  18:	0c 94 00 00 	jmp	0x0	;  0x0
+  1c:	0c 94 00 00 	jmp	0x0	;  0x0
+  20:	0c 94 00 00 	jmp	0x0	;  0x0
+  24:	0c 94 00 00 	jmp	0x0	;  0x0
+  28:	0c 94 00 00 	jmp	0x0	;  0x0
+  2c:	0c 94 3d 00 	jmp	0x7a	;  0x7a
+
+00000030 <__init>:
+  30:	11 24       	eor	r1, r1
+  32:	78 94       	sei
+
+00000034 <main>:
+; frame 0: 0 pushed, 0 locals (0 spilled), 0 return address
+; loop 0x0078..0x007a (bb1): trips unknown
+; bb0
+  34:	a1 e0       	ldi	r26, 0x01	; 1
+  36:	a4 b9       	out	0x04, r26	; 4
+  38:	a2 e1       	ldi	r26, 0x12	; 18
+  3a:	a0 93 85 00 	sts	0x0085, r26	;  0x800085
+  3e:	a4 e3       	ldi	r26, 0x34	; 52
+  40:	a0 93 84 00 	sts	0x0084, r26	;  0x800084
+  44:	80 91 84 00 	lds	r24, 0x0084	;  0x800084
+  48:	90 91 85 00 	lds	r25, 0x0085	;  0x800085
+  4c:	68 2f       	mov	r22, r24
+  4e:	6a bd       	out	0x2a, r22	; 42
+  50:	89 2f       	mov	r24, r25
+  52:	91 2d       	mov	r25, r1
+  54:	68 2f       	mov	r22, r24
+  56:	6b bd       	out	0x2b, r22	; 43
+  58:	a1 e0       	ldi	r26, 0x01	; 1
+  5a:	a0 93 89 00 	sts	0x0089, r26	;  0x800089
+  5e:	a3 ef       	ldi	r26, 0xF3	; 243
+  60:	a0 93 88 00 	sts	0x0088, r26	;  0x800088
+  64:	10 92 85 00 	sts	0x0085, r1	;  0x800085
+  68:	10 92 84 00 	sts	0x0084, r1	;  0x800084
+  6c:	a2 e0       	ldi	r26, 0x02	; 2
+  6e:	a0 93 6f 00 	sts	0x006F, r26	;  0x80006f
+  72:	a9 e0       	ldi	r26, 0x09	; 9
+  74:	a0 93 81 00 	sts	0x0081, r26	;  0x800081
+; bb1
+  78:	ff cf       	rjmp	.-2      	;  0x78
+
+0000007a <compa>:
+; frame 2: 0 pushed, 0 locals (0 spilled), 2 return address
+; bb0
+  7a:	18 9a       	sbi	0x03, 0	; 3
+  7c:	18 95       	reti
+--- exit 0

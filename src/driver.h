@@ -45,9 +45,16 @@ enum cmd {
 
 #define OPTS_MAX_INPUTS 64
 
+struct program;
+
 struct opts {
 	enum cmd cmd;
 	const char *target;  /* --target NAME (a device), NULL if not given */
+	int exec;            /* --exec full|micro: 2, 1; 0 when not given (docs/exec.md §14.1) */
+	const char *fallback_target; /* the part when neither --target nor mote.toml names one
+					(internal: mote sim's attiny85) */
+	int need_part;       /* internal: the command builds an image, so a program that
+				names no part is one error, not a cascade (docs/flash.md §1) */
 	const char *host;    /* --host NAME (an OS/ISA pair), NULL if not given */
 	const char *output;  /* -o FILE, NULL if not given */
 	const char *std;     /* --std DIR (standard library root), NULL if not given */
@@ -57,13 +64,18 @@ struct opts {
 	int roots;           /* --roots: mote check prints root summaries */
 	int comptime;        /* --comptime: mote check prints comptime values */
 	int manifest;        /* --manifest: mote check prints the device table */
+	int logs;            /* --logs: mote check prints the log table (docs/fmt.md §5) */
+	int programs;        /* --programs: mote check prints program bodies (docs/program.md §6) */
+	int cores;           /* --cores: mote check prints the programs and their statics (docs/cores.md §7) */
 	const char *after;   /* --after STAGE: mote ir prints the IR after it */
 	int verify;          /* --verify: mote ir verifies after every stage */
 	int verbose;         /* -v: the whole-program passes report what they did */
 	const char *why;     /* --why FN: mote size prints the chain keeping FN alive */
 	int checks;          /* --checks: mote size lists the checks that remain */
 	int tasks;           /* --tasks: mote size prints the task table */
+	int events;          /* --events: mote size prints each task's events (docs/exec.md §14.6) */
 	int traps;           /* --traps: mote size lists every trap site */
+	int stacks;          /* --stacks: mote size prints the data stacks (docs/stacks.md §6) */
 	const char *script;  /* --script FILE: mote sim's script (docs/sim.md §9.1) */
 	const char *until;   /* --until TIME: how long mote sim runs */
 	const char *vcd;     /* --vcd FILE: mote sim writes the pin timeline ("-": stdout) */
@@ -72,10 +84,45 @@ struct opts {
 	int disasm;          /* --disasm: mote sim prints the image's disassembly */
 	int debug;           /* --debug: mote build writes the write hook's side table */
 	int asm_;            /* --asm: mote build prints the listing */
+	int strip;           /* --strip: mote build writes no PROG.elf (docs/debug.md §2) */
+	/* mote debug (docs/debug.md §7, §8) and mote sim --gdb (§9) */
+	int dump;            /* --dump: decode an ELF file (or a program's) */
+	const char *line;    /* --line FILE:LINE: with --dump, that line's addresses */
+	const char *regs;    /* --regs gdb|lldb: print the register helper */
+	int decode;          /* --decode: REG=VALUE arguments, decoded by field */
+	const char *debugger; /* --debugger gdb|lldb|PATH */
+	const char *connect; /* --connect HOST:PORT: the gdb server to debug through */
+	const char *gdb;     /* --gdb PORT: mote sim serves the GDB protocol on localhost:PORT */
+	int gdb_fd;          /* internal: 1 + a socket already listening (mote debug --sim) */
 	int strict_timing;   /* --strict-timing: an ISR over its budget is an error */
+	int strict_events;   /* --strict-events: an unchecked wait is an error */
 	int profile;         /* --profile: mote sim times every call */
+	int xip;             /* --xip: and prints the XIP bound's line (docs/stack.md §10.2) */
 	int sim;             /* --sim (and mote sim PROG.mt): an image for the simulator, whose
 				fn main may return (docs/avr.md §3) */
+	const char *port;    /* --port PATH: mote flash's serial port (else $MOTE_PORT) */
+	const char *programmer; /* --programmer NAME: stk500v1 or micronucleus */
+	const char *probe;   /* --probe PATH: the CMSIS-DAP probe's device file (docs/flash.md §10.1) */
+	const char *drive;   /* --drive PATH: mote flash's UF2 drive (else $MOTE_DRIVE, else found) */
+	const char *baud;    /* --baud N: the monitor's rate, when the log table names none */
+	int dry_run;         /* --dry-run: mote flash says what it would write, writes nothing */
+	int monitor;         /* --monitor: mote flash decodes the deferred log from the port */
+	const char *bootloader; /* --bootloader none|micronucleus: mote sim starts the image from
+				   reset, or behind the micronucleus model (docs/sim.md §12) */
+	const char *log;     /* --log FILE: mote sim writes the decoded log as the monitor does */
+	const char *machine; /* --machine FILE: mote sim runs the Cortex-M simulator on this machine
+				record (docs/sim_cm.md §2) */
+	const char *project; /* the project directory an input named (its name names the image) */
+	int on_device;       /* --on-device: mote test on hardware (not in Phase 1) */
+	const char *driver;  /* --driver NAME|DIR: mote size measures a driver (docs/drivers.md §4) */
+	int fmt_check;       /* --check: mote fmt changes nothing, names what it would */
+	int no_lock;         /* internal: mote lsp's checks write no mote.lock (docs/lsp.md §4) */
+	int locked;          /* --locked: refuse a dependency mote.lock does not record (docs/deps.md §5) */
+	int deps;            /* --deps: mote check prints the dependency table (docs/deps.md §6) */
+	/* internal: mote test's, run on the loaded program before it is
+	 * resolved (it adds the harness, docs/tools.md §2.2) */
+	void (*load_hook)(struct program *p, void *ctx);
+	void *hook_ctx;
 	int ninputs;
 	const char *inputs[OPTS_MAX_INPUTS];
 };
@@ -86,6 +133,20 @@ enum cmd cmd_lookup(const char *name);
 
 /* Runs the subcommand described by o; returns the process exit code. */
 int driver_run(const struct opts *o);
+
+/* The front end as mote check runs it, without its dumps (docs/lsp.md
+ * §4): program_load() into p (its result in *loaded), then every stage
+ * while the one before reported nothing; 1 when all ran clean. The
+ * caller frees p (program_free, types_reset). */
+int driver_front_end(const struct opts *o, struct program *p, int *loaded);
+/* The standard library's directory: --std, $MOTE_STD or beside the binary;
+ * NULL when none is found. */
+const char *driver_std_dir(const struct opts *o);
+/* The Cortex-M simulator's machine for a part's manifest (docs/sim_rp2.md
+ * §2): 0, or -1 after reporting. (The fake target of test/unit/test_dap.c.) */
+struct manifest;
+struct cm_machine;
+int driver_cm_machine(const struct manifest *mf, struct cm_machine *m);
 
 /* Subcommands. Each returns a process exit code. */
 int cmd_new(const struct opts *o);

@@ -1,0 +1,24 @@
+stack of main: 12 bytes
+      0  __reset         no frame
+     12  hal.devices.rp2040.core_launch 12 pushed
+stack of __bad_interrupt (unused vectors): 36 bytes
+     36  __bad_interrupt 36 exception frame (4 of them realignment)
+stack of executor high (PENDSV, vector 13): 56 bytes
+     56  exec.full.run_high 36 exception frame (4 of them realignment), 20 pushed
+stack of executor high (PENDSV, vector 13, core 1): 56 bytes
+     56  core1.exec.full.run_high 36 exception frame (4 of them realignment), 20 pushed
+stack of isr IO_IRQ_BANK0 (vector 28): 36 bytes
+     36  edge0           36 exception frame (4 of them realignment)
+stack of isr IO_IRQ_BANK0 (vector 28, core 1): 36 bytes
+     36  core.1.edge1    36 exception frame (4 of them realignment)
+priorities (NVIC), the most urgent first: an entry is preempted only by those above it
+  0x00    __bad_interrupt                      36 bytes,   36 with those above
+  0x40    executor high (PENDSV)               56 bytes,   92 with those above
+  thread  main                                 12 bytes,  104 with those above
+worst case 104 bytes: main 12 + executor high (PENDSV) 56 + __bad_interrupt 36 (2 priorities nested)
+stack of core 1: 0 bytes
+      0  __core1         no frame
+worst case of core 1 92 bytes: core 1 0 + its interrupt entries 92 (2 levels)
+core 0: 104 bytes, stack from 0x20041ff8 down to 0x20041f90; the next core's stack at 0x20041000, 3984 bytes spare
+core 1: 92 bytes, stack from 0x20041000 down to 0x20040fa4; statics end at 0x20000068, 266044 bytes spare
+--- exit 0

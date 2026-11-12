@@ -1,0 +1,1622 @@
+/* mote lsp: the language server (docs/lsp.md). JSON-RPC over stdin and
+ * stdout with Content-Length framing; every open document is an overlay
+ * over the file system for the front end, which runs on every change and
+ * whose diagnostics are published per file; hover and definition read the
+ * last check's tree.
+ *
+ * Like the file I/O of diag.c and driver.c, this is infrastructure under
+ * the passes: the documents and the messages are malloc'd buffers that
+ * live as long as the client keeps them; everything a check makes is in
+ * an arena freed before the next one. */
+
+#define _XOPEN_SOURCE 700  /* realpath, clock_gettime, getrusage */
+#if defined(__APPLE__)
+#define _DARWIN_C_SOURCE   /* ru_maxrss, which macOS hides from strict POSIX */
+#endif
+
+#include "driver.h"
+#include "diag.h"
+#include "json.h"
+#include "manifest.h"
+#include "resolve.h"
+#include "roots.h"
+#include "types.h"
+
+#include "comptime.h"
+
+#include <inttypes.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#define LSP_MAX_DOCS 64         /* open documents */
+#define LSP_MAX_HEADER 1024     /* bytes of one header line */
+#define LSP_MAX_PATH 4096
+
+/* JSON-RPC and LSP error codes. */
+enum {
+	RPC_PARSE_ERROR = -32700,
+	RPC_INVALID_REQUEST = -32600,
+	RPC_METHOD_NOT_FOUND = -32601,
+	RPC_INVALID_PARAMS = -32602,
+	RPC_NOT_INITIALIZED = -32002,
+};
+
+struct doc {
+	char *uri;              /* as the client sent it */
+	char *path;             /* the file path it names, absolute; NULL: not a file: URI */
+	char *real;             /* realpath of path when the file exists, else path */
+	char *text;             /* the buffer, NUL-terminated */
+	size_t len;
+	char *cover;            /* the root whose last check loaded this file, or NULL */
+	int fresh;              /* opened since the last publication: it gets one, [] if clean */
+};
+
+struct range {
+	uint32_t l0, c0, l1, c1;
+};
+
+struct related {
+	const char *uri;
+	struct range r;
+	const char *msg;
+};
+
+struct diagnostic {
+	const char *uri;
+	struct range r;
+	int severity;           /* 1 error, 2 warning */
+	const char *msg;
+	struct related *rel;
+	uint32_t nrel, caprel;
+};
+
+/* A file the live program loaded: its diag id and canonical path. */
+struct loaded {
+	uint32_t id;
+	const char *real;
+	const char *uri;
+};
+
+/* The roots a local of the live program may hold (from roots_observe). */
+struct rootinfo {
+	struct decl *d;
+	char *text;
+};
+
+/* What was last published for a URI. */
+struct published {
+	char *uri;
+	char *json;             /* the diagnostics array */
+};
+
+struct server {
+	const struct opts *o;
+	struct doc docs[LSP_MAX_DOCS];
+	int ndocs;
+	int initialized, shut_down;
+	int utf8;               /* position encoding: 1 utf-8, 0 utf-16 */
+	int profile;            /* --profile: each check's time and RSS on stderr */
+	struct jw out;
+	/* The cycle: every check after one change, and what they reported. */
+	arena cycle;
+	struct diagnostic *diags;
+	uint32_t ndiags, capdiags;
+	const char *cur_root;   /* the root of the check running (cycle arena) */
+	const char *cur_root_uri;
+	/* The live program: the last check's, kept for hover and definition. */
+	int live;
+	struct program prog;
+	arena live_a;
+	const char *live_root;  /* live arena */
+	struct loaded *files;
+	uint32_t nfiles;
+	struct rootinfo *roots;
+	uint32_t nroots, caproots;
+	/* What is published now. */
+	struct published *pub;
+	uint32_t npub, cappub;
+	uint32_t checks;
+};
+
+/* ---- small helpers ------------------------------------------------------- */
+
+static char *xstrdup(const char *s)
+{
+	size_t n = strlen(s);
+	char *d = malloc(n + 1);
+	if (!d)
+		abort();
+	memcpy(d, s, n + 1);
+	return d;
+}
+
+static void *grow(arena *a, void *p, uint32_t n, uint32_t *cap, size_t sz)
+{
+	if (n < *cap)
+		return p;
+	uint32_t c = *cap ? *cap * 2 : 8;
+	void *q = arena_alloc(a, c * sz);
+	if (n)
+		memcpy(q, p, n * sz);
+	*cap = c;
+	return q;
+}
+
+/* realpath of path, or path made absolute when it does not exist. */
+static char *canonical(const char *path)
+{
+	char *r = realpath(path, NULL);
+	if (r)
+		return r;
+	if (path[0] == '/')
+		return xstrdup(path);
+	char cwd[LSP_MAX_PATH];
+	if (!getcwd(cwd, sizeof cwd))
+		return xstrdup(path);
+	size_t n = strlen(cwd) + strlen(path) + 2;
+	char *a = malloc(n);
+	if (!a)
+		abort();
+	snprintf(a, n, "%s/%s", cwd, path);
+	return a;
+}
+
+/* file:///a%20b → /a b; NULL for any other URI. */
+static char *uri_path(const char *uri)
+{
+	if (strncmp(uri, "file://", 7) != 0)
+		return NULL;
+	const char *p = uri + 7;
+	if (!strncmp(p, "localhost/", 10))
+		p += 9;
+	if (*p != '/')
+		return NULL;
+	char *out = malloc(strlen(p) + 1);
+	if (!out)
+		abort();
+	size_t n = 0;
+	for (; *p; p++) {
+		int h1, h2;
+		if (*p == '%' && p[1] && p[2] &&
+		    (h1 = (p[1] >= '0' && p[1] <= '9') ? p[1] - '0' : (p[1] | 32) >= 'a' && (p[1] | 32) <= 'f' ? (p[1] | 32) - 'a' + 10 : -1) >= 0 &&
+		    (h2 = (p[2] >= '0' && p[2] <= '9') ? p[2] - '0' : (p[2] | 32) >= 'a' && (p[2] | 32) <= 'f' ? (p[2] | 32) - 'a' + 10 : -1) >= 0) {
+			out[n++] = (char)(h1 << 4 | h2);
+			p += 2;
+		} else {
+			out[n++] = *p;
+		}
+	}
+	out[n] = '\0';
+	if (strlen(out) != n || n == 0) {  /* a %00 */
+		free(out);
+		return NULL;
+	}
+	return out;
+}
+
+/* /a b → file:///a%20b, in a. */
+static const char *path_uri(arena *a, const char *path)
+{
+	static const char hex[] = "0123456789ABCDEF";
+	size_t n = strlen(path);
+	char *u = arena_alloc(a, 7 + 3 * n + 1), *q = u;
+	memcpy(q, "file://", 7);
+	q += 7;
+	for (const unsigned char *p = (const unsigned char *)path; *p; p++) {
+		unsigned c = *p;
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+		    c == '/' || c == '-' || c == '.' || c == '_' || c == '~') {
+			*q++ = (char)c;
+		} else {
+			*q++ = '%';
+			*q++ = hex[c >> 4];
+			*q++ = hex[c & 15];
+		}
+	}
+	*q = '\0';
+	return u;
+}
+
+static struct doc *doc_by_uri(struct server *s, const char *uri)
+{
+	for (int i = 0; i < s->ndocs; i++)
+		if (!strcmp(s->docs[i].uri, uri))
+			return &s->docs[i];
+	return NULL;
+}
+
+static struct doc *doc_by_real(struct server *s, const char *real)
+{
+	for (int i = 0; i < s->ndocs; i++)
+		if (s->docs[i].real && !strcmp(s->docs[i].real, real))
+			return &s->docs[i];
+	return NULL;
+}
+
+/* The URI diagnostics of the file at real go to: the open document's own
+ * URI when it is open (clients match by string), else file://real. */
+static const char *real_uri(struct server *s, arena *a, const char *real)
+{
+	struct doc *d = doc_by_real(s, real);
+	return d ? arena_strndup(a, d->uri, strlen(d->uri)) : path_uri(a, real);
+}
+
+/* ---- positions (docs/lsp.md §3) ------------------------------------------ */
+
+/* The length of the UTF-8 sequence at s[0..n): 1 for an invalid byte. */
+static size_t u8len(const unsigned char *s, size_t n)
+{
+	unsigned c = s[0];
+	size_t k = c < 0x80 ? 1 : c >= 0xC2 && c <= 0xDF ? 2 : c >= 0xE0 && c <= 0xEF ? 3
+		: c >= 0xF0 && c <= 0xF4 ? 4 : 1;
+	if (k > n)
+		return 1;
+	for (size_t i = 1; i < k; i++)
+		if ((s[i] & 0xC0) != 0x80)
+			return 1;
+	return k;
+}
+
+/* Code units of text[from..to) in the server's encoding. */
+static uint32_t units(const struct server *s, const char *text, size_t from, size_t to)
+{
+	uint32_t u = 0;
+	for (size_t i = from; i < to;) {
+		size_t k = u8len((const unsigned char *)text + i, to - i);
+		u += s->utf8 ? (uint32_t)k : k == 4 ? 2 : 1;
+		i += k;
+	}
+	return u;
+}
+
+/* The byte offset of LSP position (line, ch) in text: past the end of a
+ * line is its end (before \r\n), past the last line is the end. */
+static size_t offset_of(const struct server *s, const char *text, size_t len, int64_t line,
+			int64_t ch)
+{
+	size_t i = 0;
+	for (int64_t l = 0; l < line; l++) {
+		const char *nl = memchr(text + i, '\n', len - i);
+		if (!nl)
+			return len;
+		i = (size_t)(nl - text) + 1;
+	}
+	const char *nl = memchr(text + i, '\n', len - i);
+	size_t end = nl ? (size_t)(nl - text) : len;
+	if (end > i && text[end - 1] == '\r')
+		end--;
+	int64_t u = 0;
+	while (i < end) {
+		size_t k = u8len((const unsigned char *)text + i, end - i);
+		int64_t w = s->utf8 ? (int64_t)k : k == 4 ? 2 : 1;
+		if (u + w > ch)
+			break;
+		u += w;
+		i += k;
+	}
+	return i;
+}
+
+/* The LSP position of byte off of diag file f. */
+static void pos_of(const struct server *s, uint32_t f, uint32_t off, uint32_t *line, uint32_t *ch)
+{
+	const struct source_file *sf = diag_file(f);
+	uint32_t l, c;
+	if (off > sf->len)
+		off = sf->len;
+	diag_line_col(f, off, &l, &c);
+	*line = l - 1;
+	*ch = units(s, sf->text, off - (c - 1), off);
+}
+
+static struct range range_of(const struct server *s, span sp)
+{
+	struct range r;
+	uint32_t end = sp.end < sp.start ? sp.start : sp.end;
+	pos_of(s, sp.file, sp.start, &r.l0, &r.c0);
+	pos_of(s, sp.file, end, &r.l1, &r.c1);
+	return r;
+}
+
+static void jw_pos(struct jw *w, uint32_t line, uint32_t ch)
+{
+	jw_obj(w);
+	jw_key(w, "line");
+	jw_int(w, line);
+	jw_key(w, "character");
+	jw_int(w, ch);
+	jw_end(w);
+}
+
+static void jw_range(struct jw *w, struct range r)
+{
+	jw_obj(w);
+	jw_key(w, "start");
+	jw_pos(w, r.l0, r.c0);
+	jw_key(w, "end");
+	jw_pos(w, r.l1, r.c1);
+	jw_end(w);
+}
+
+/* ---- output -------------------------------------------------------------- */
+
+static void send(struct server *s)
+{
+	printf("Content-Length: %zu\r\n\r\n", s->out.len);
+	fwrite(s->out.buf, 1, s->out.len, stdout);
+	fflush(stdout);
+	jw_reset(&s->out);
+}
+
+static void begin_response(struct server *s, const struct json *id)
+{
+	jw_reset(&s->out);
+	jw_obj(&s->out);
+	jw_key(&s->out, "jsonrpc");
+	jw_str(&s->out, "2.0");
+	jw_key(&s->out, "id");
+	jw_value(&s->out, id, 0);
+	jw_key(&s->out, "result");
+}
+
+static void end_response(struct server *s)
+{
+	jw_end(&s->out);
+	send(s);
+}
+
+static void respond_null(struct server *s, const struct json *id)
+{
+	begin_response(s, id);
+	jw_null(&s->out);
+	end_response(s);
+}
+
+static void respond_error(struct server *s, const struct json *id, int code, const char *msg)
+{
+	jw_reset(&s->out);
+	jw_obj(&s->out);
+	jw_key(&s->out, "jsonrpc");
+	jw_str(&s->out, "2.0");
+	jw_key(&s->out, "id");
+	jw_value(&s->out, id, 0);
+	jw_key(&s->out, "error");
+	jw_obj(&s->out);
+	jw_key(&s->out, "code");
+	jw_int(&s->out, code);
+	jw_key(&s->out, "message");
+	jw_str(&s->out, msg);
+	jw_end(&s->out);
+	jw_end(&s->out);
+	send(s);
+}
+
+static void begin_notification(struct server *s, const char *method)
+{
+	jw_reset(&s->out);
+	jw_obj(&s->out);
+	jw_key(&s->out, "jsonrpc");
+	jw_str(&s->out, "2.0");
+	jw_key(&s->out, "method");
+	jw_str(&s->out, method);
+	jw_key(&s->out, "params");
+}
+
+static void show_message(struct server *s, int type, const char *msg)
+{
+	begin_notification(s, "window/showMessage");
+	jw_obj(&s->out);
+	jw_key(&s->out, "type");
+	jw_int(&s->out, type);
+	jw_key(&s->out, "message");
+	jw_str(&s->out, msg);
+	jw_end(&s->out);
+	jw_end(&s->out);
+	send(s);
+}
+
+/* ---- the overlay and the sink (docs/lsp.md §4) --------------------------- */
+
+static const char *overlay(void *ctx, const char *path, size_t *len)
+{
+	struct server *s = ctx;
+	if (s->ndocs == 0)
+		return NULL;
+	char *real = canonical(path);
+	struct doc *d = doc_by_real(s, real);
+	free(real);
+	if (!d)
+		return NULL;
+	*len = d->len;
+	return d->text;
+}
+
+/* The URI of diag file f, from the live arena's cache. */
+static const char *file_uri(struct server *s, uint32_t f)
+{
+	for (uint32_t i = 0; i < s->nfiles; i++)
+		if (s->files[i].id == f)
+			return s->files[i].uri;
+	char *real = canonical(diag_file(f)->name);
+	const char *uri = real_uri(s, &s->live_a, real);
+	uint32_t cap = s->nfiles;  /* exact: grown one at a time, rarely */
+	struct loaded *nf = arena_alloc(&s->live_a, (cap + 1) * sizeof *nf);
+	if (s->nfiles)
+		memcpy(nf, s->files, s->nfiles * sizeof *nf);
+	nf[s->nfiles].id = f;
+	nf[s->nfiles].real = arena_strndup(&s->live_a, real, strlen(real));
+	nf[s->nfiles].uri = uri;
+	s->files = nf;
+	s->nfiles++;
+	free(real);
+	return uri;
+}
+
+static void sink(void *ctx, const char *level, span sp, const char *msg)
+{
+	struct server *s = ctx;
+	int located = sp.file != UINT32_MAX;
+	const char *uri = located ? file_uri(s, sp.file) : s->cur_root_uri;
+	struct range r = {0, 0, 0, 0};
+	if (located)
+		r = range_of(s, sp);
+	char *m = arena_strndup(&s->cycle, msg, strlen(msg));
+	const char *u = arena_strndup(&s->cycle, uri, strlen(uri));
+	if (!strcmp(level, "note")) {
+		if (!s->ndiags)
+			return;
+		struct diagnostic *d = &s->diags[s->ndiags - 1];
+		d->rel = grow(&s->cycle, d->rel, d->nrel, &d->caprel, sizeof *d->rel);
+		d->rel[d->nrel++] = (struct related){u, r, m};
+		return;
+	}
+	s->diags = grow(&s->cycle, s->diags, s->ndiags, &s->capdiags, sizeof *s->diags);
+	s->diags[s->ndiags++] = (struct diagnostic){u, r, strcmp(level, "warning") ? 1 : 2, m,
+						   NULL, 0, 0};
+}
+
+static void observe_root(void *ctx, struct decl *d, const char *roots)
+{
+	struct server *s = ctx;
+	if (!roots[0])
+		return;
+	struct rootinfo *ri = NULL;
+	for (uint32_t i = 0; i < s->nroots && !ri; i++)
+		if (s->roots[i].d == d)
+			ri = &s->roots[i];
+	if (!ri) {
+		s->roots = grow(&s->live_a, s->roots, s->nroots, &s->caproots, sizeof *s->roots);
+		ri = &s->roots[s->nroots++];
+		ri->d = d;
+		ri->text = arena_strndup(&s->live_a, roots, strlen(roots));
+		return;
+	}
+	/* The union: each root named once, in the order first seen. */
+	char buf[1024];
+	snprintf(buf, sizeof buf, "%s", ri->text);
+	const char *p = roots;
+	while (*p) {
+		const char *e = strstr(p, ", ");
+		size_t n = e ? (size_t)(e - p) : strlen(p);
+		int seen = 0;
+		for (const char *q = buf; *q && !seen;) {
+			const char *qe = strstr(q, ", ");
+			size_t qn = qe ? (size_t)(qe - q) : strlen(q);
+			seen = qn == n && !strncmp(q, p, n);
+			q += qn + (qe ? 2 : 0);
+		}
+		if (!seen && strlen(buf) + n + 3 < sizeof buf)
+			snprintf(buf + strlen(buf), sizeof buf - strlen(buf), ", %.*s", (int)n, p);
+		p += n + (e ? 2 : 0);
+	}
+	ri->text = arena_strndup(&s->live_a, buf, strlen(buf));
+}
+
+/* ---- checks (docs/lsp.md §4) --------------------------------------------- */
+
+static void drop_live(struct server *s)
+{
+	if (s->live) {
+		types_reset();
+		program_free(&s->prog);
+		s->live = 0;
+	}
+	arena_free(&s->live_a);
+	s->files = NULL;
+	s->nfiles = 0;
+	s->roots = NULL;
+	s->nroots = s->caproots = 0;
+	s->live_root = NULL;
+}
+
+/* The project root of a document: src/main.mt of the nearest mote.toml
+ * above it, when that exists and the document is under its src/. */
+static char *project_main(const char *real)
+{
+	char dir[LSP_MAX_PATH];
+	snprintf(dir, sizeof dir, "%s", real);
+	for (int depth = 0; depth < 32; depth++) {
+		char *slash = strrchr(dir, '/');
+		if (!slash || slash == dir)
+			return NULL;
+		*slash = '\0';
+		char probe[LSP_MAX_PATH + 32];
+		struct stat st;
+		snprintf(probe, sizeof probe, "%s/mote.toml", dir);
+		if (stat(probe, &st) != 0 || !S_ISREG(st.st_mode))
+			continue;
+		snprintf(probe, sizeof probe, "%s/src/main.mt", dir);
+		size_t n = strlen(dir);
+		if (stat(probe, &st) != 0 || strncmp(real, dir, n) != 0 ||
+		    strncmp(real + n, "/src/", 5) != 0)
+			return NULL;
+		return canonical(probe);
+	}
+	return NULL;
+}
+
+/* Runs the front end on root, collecting its diagnostics into the cycle;
+ * the program stays live. */
+static void check(struct server *s, const char *root)
+{
+	drop_live(s);
+	diag_reset();
+	s->live_root = arena_strndup(&s->live_a, root, strlen(root));
+	s->cur_root = s->live_root;
+	s->cur_root_uri = real_uri(s, &s->cycle, root);
+	struct opts o = *s->o;
+	o.cmd = CMD_CHECK;
+	o.ninputs = 1;
+	o.inputs[0] = s->live_root;
+	o.no_lock = 1;
+	o.need_part = 0;
+	o.load_hook = NULL;
+	struct timespec t0, t1;
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	diag_set_sink(sink, s);
+	diag_set_reader(overlay, s);
+	roots_observe(observe_root, s);
+	int loaded;
+	driver_front_end(&o, &s->prog, &loaded);
+	s->live = 1;
+	/* Every file it loaded, for the cover of other documents and for
+	 * hover's routing. */
+	for (uint32_t f = 0; f < diag_file_count(); f++)
+		file_uri(s, f);
+	roots_observe(NULL, NULL);
+	diag_set_reader(NULL, NULL);
+	diag_set_sink(NULL, NULL);
+	clock_gettime(CLOCK_MONOTONIC, &t1);
+	s->checks++;
+	if (s->profile) {
+		struct rusage ru;
+		getrusage(RUSAGE_SELF, &ru);
+		long kb = ru.ru_maxrss;
+#ifdef __APPLE__
+		kb /= 1024;  /* bytes there, kilobytes elsewhere */
+#endif
+		const char *slash = strrchr(root, '/');
+		fprintf(stderr, "lsp: check %u of %s: %.3f ms, peak RSS %ld KB\n", s->checks,
+			slash ? slash + 1 : root,
+			(double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6,
+			kb);
+	}
+}
+
+/* Did the live program load the file at real? */
+static int live_loaded(const struct server *s, const char *real)
+{
+	for (uint32_t i = 0; s->live && i < s->nfiles; i++)
+		if (!strcmp(s->files[i].real, real))
+			return 1;
+	return 0;
+}
+
+/* The root a document is checked under (docs/lsp.md §4.1); malloc'd. */
+static char *doc_root(struct server *s, const struct doc *d)
+{
+	char *pm = project_main(d->real);
+	if (pm)
+		return pm;
+	if (d->cover)
+		for (int i = 0; i < s->ndocs; i++) {
+			if (&s->docs[i] == d || !s->docs[i].real)
+				continue;
+			char *r = project_main(s->docs[i].real);
+			int same = !strcmp(r ? r : s->docs[i].real, d->cover);
+			free(r);
+			if (same)
+				return xstrdup(d->cover);
+		}
+	return xstrdup(d->real);
+}
+
+static char *diag_json(struct server *s, const struct diagnostic *d)
+{
+	struct jw w = {0};
+	jw_obj(&w);
+	jw_key(&w, "range");
+	jw_range(&w, d->r);
+	jw_key(&w, "severity");
+	jw_int(&w, d->severity);
+	jw_key(&w, "source");
+	jw_str(&w, "mote");
+	jw_key(&w, "message");
+	jw_str(&w, d->msg);
+	if (d->nrel) {
+		jw_key(&w, "relatedInformation");
+		jw_arr(&w);
+		for (uint32_t i = 0; i < d->nrel; i++) {
+			jw_obj(&w);
+			jw_key(&w, "location");
+			jw_obj(&w);
+			jw_key(&w, "uri");
+			jw_str(&w, d->rel[i].uri);
+			jw_key(&w, "range");
+			jw_range(&w, d->rel[i].r);
+			jw_end(&w);
+			jw_key(&w, "message");
+			jw_str(&w, d->rel[i].msg);
+			jw_end(&w);
+		}
+		jw_end(&w);
+	}
+	jw_end(&w);
+	char *r = arena_strndup(&s->cycle, w.buf, w.len);
+	jw_free(&w);
+	return r;
+}
+
+static void publish(struct server *s, const char *uri, const char *json)
+{
+	begin_notification(s, "textDocument/publishDiagnostics");
+	jw_obj(&s->out);
+	jw_key(&s->out, "uri");
+	jw_str(&s->out, uri);
+	jw_key(&s->out, "diagnostics");
+	jw_json(&s->out, json, strlen(json));
+	jw_end(&s->out);
+	jw_end(&s->out);
+	send(s);
+}
+
+/* Publishes what the cycle found, per URI, against what is published:
+ * a changed list is sent, a URI with none now is sent [] once. */
+static void publish_cycle(struct server *s)
+{
+	uint32_t nuri = 0, capuri = 0;
+	const char **uris = NULL;
+	for (uint32_t i = 0; i < s->ndiags; i++) {
+		uint32_t k = 0;
+		while (k < nuri && strcmp(uris[k], s->diags[i].uri))
+			k++;
+		if (k == nuri) {
+			uris = grow(&s->cycle, uris, nuri, &capuri, sizeof *uris);
+			uris[nuri++] = s->diags[i].uri;
+		}
+	}
+	for (uint32_t k = 0; k < nuri; k++) {
+		/* Its diagnostics in report order, each once (two roots may load
+		 * one file). */
+		struct jw w = {0};
+		char **seen = arena_alloc(&s->cycle, (s->ndiags + 1) * sizeof *seen);
+		uint32_t nseen = 0;
+		jw_arr(&w);
+		for (uint32_t i = 0; i < s->ndiags; i++) {
+			if (strcmp(s->diags[i].uri, uris[k]))
+				continue;
+			char *j = diag_json(s, &s->diags[i]);
+			int dup = 0;
+			for (uint32_t t = 0; t < nseen && !dup; t++)
+				dup = !strcmp(seen[t], j);
+			if (dup)
+				continue;
+			seen[nseen++] = j;
+			jw_json(&w, j, strlen(j));
+		}
+		jw_end(&w);
+		uint32_t p = 0;
+		while (p < s->npub && strcmp(s->pub[p].uri, uris[k]))
+			p++;
+		if (p < s->npub && !strcmp(s->pub[p].json, w.buf)) {
+			jw_free(&w);
+			continue;
+		}
+		publish(s, uris[k], w.buf);
+		if (p == s->npub) {
+			if (s->npub == s->cappub) {
+				s->cappub = s->cappub ? s->cappub * 2 : 8;
+				s->pub = realloc(s->pub, s->cappub * sizeof *s->pub);
+				if (!s->pub)
+					abort();
+			}
+			s->pub[s->npub].uri = xstrdup(uris[k]);
+			s->pub[s->npub].json = NULL;
+			s->npub++;
+		}
+		free(s->pub[p].json);
+		s->pub[p].json = xstrdup(w.buf);
+		jw_free(&w);
+	}
+	/* A document just opened and clean: [] once, so the client knows. */
+	for (int i = 0; i < s->ndocs; i++) {
+		struct doc *d = &s->docs[i];
+		uint32_t k = 0;
+		while (k < nuri && strcmp(uris[k], d->uri))
+			k++;
+		if (d->fresh && k == nuri && d->real)
+			publish(s, d->uri, "[]");
+		d->fresh = 0;
+	}
+	/* Cleared: published before, nothing now. */
+	for (uint32_t p = 0; p < s->npub;) {
+		uint32_t k = 0;
+		while (k < nuri && strcmp(uris[k], s->pub[p].uri))
+			k++;
+		if (k < nuri) {
+			p++;
+			continue;
+		}
+		publish(s, s->pub[p].uri, "[]");
+		free(s->pub[p].uri);
+		free(s->pub[p].json);
+		s->pub[p] = s->pub[--s->npub];
+	}
+}
+
+/* Is path one of the n roots? */
+static int is_root(char *const *roots, int n, const char *path)
+{
+	for (int k = 0; k < n; k++)
+		if (!strcmp(roots[k], path))
+			return 1;
+	return 0;
+}
+
+/* Re-checks every root of the open documents and publishes (docs/lsp.md
+ * §4.1). Project roots go first; a document that is its own root is
+ * checked after them, and not at all when a check before it loaded it.
+ * When a check finds that it loads a document that was checked as its
+ * own root, the round is run again with the new covers, once. */
+static void cycle(struct server *s)
+{
+	for (int round = 0; round < 2; round++) {
+		arena_free(&s->cycle);
+		s->diags = NULL;
+		s->ndiags = s->capdiags = 0;
+		char *roots[LSP_MAX_DOCS];
+		int nroots = 0, again = 0;
+		for (int i = 0; i < s->ndocs; i++) {
+			if (!s->docs[i].real)
+				continue;
+			char *r = doc_root(s, &s->docs[i]);
+			if (is_root(roots, nroots, r))
+				free(r);
+			else
+				roots[nroots++] = r;
+		}
+		const char *done[LSP_MAX_DOCS];
+		int ndone = 0;
+		for (int pass = 0; pass < 2; pass++)
+			for (int k = 0; k < nroots; k++) {
+				char *pm = project_main(roots[k]);
+				int own = pm == NULL;
+				free(pm);
+				if (own != (pass == 1))
+					continue;
+				int skip = 0;
+				for (int t = 0; t < ndone && !skip; t++)
+					skip = !strcmp(done[t], roots[k]);
+				if (skip)
+					continue;
+				check(s, roots[k]);
+				for (int i = 0; i < s->ndocs; i++) {
+					struct doc *x = &s->docs[i];
+					if (!x->real || !strcmp(x->real, roots[k]) || !live_loaded(s, x->real))
+						continue;
+					if (!x->cover || strcmp(x->cover, roots[k])) {
+						free(x->cover);
+						x->cover = xstrdup(roots[k]);
+						again |= is_root(roots, nroots, x->real);
+					}
+					if (ndone < LSP_MAX_DOCS)
+						done[ndone++] = x->real;
+				}
+			}
+		for (int k = 0; k < nroots; k++)
+			free(roots[k]);
+		if (!again)
+			break;
+	}
+	publish_cycle(s);
+}
+
+/* ---- hover and definition (docs/lsp.md §5, §6) --------------------------- */
+
+/* The node at a position: the smallest name or expression around it. */
+struct hit {
+	struct node *n;
+	span sp;               /* what is hovered: a declared name's span or the node's */
+	struct decl *d;        /* what it names or declares; NULL for a plain expression */
+	uint32_t width;
+};
+
+static void consider(struct hit *h, struct node *x, span sp, struct decl *d, uint32_t off)
+{
+	if (sp.end <= sp.start || off < sp.start || off >= sp.end)
+		return;
+	uint32_t w = sp.end - sp.start;
+	if (!h->n || w < h->width || (w == h->width && d && !h->d))
+		*h = (struct hit){x, sp, d, w};
+}
+
+/* The recursion follows the tree, whose depth the parser bounds. */
+static void find_at(struct node *x, uint32_t file, uint32_t off, struct hit *h)
+{
+	if (!x)
+		return;
+	if (x->sp.file == file) {
+		if (x->decl && x->nsp.end > x->nsp.start)
+			consider(h, x, x->nsp, x->decl, off);
+		if (x->decl && (x->kind == N_IDENT || x->kind == N_MEMBER || x->kind == N_SELF))
+			consider(h, x, x->sp, x->decl, off);
+		else if (x->ty)
+			consider(h, x, x->sp, NULL, off);
+	}
+	find_at(x->a, file, off, h);
+	find_at(x->b, file, off, h);
+	find_at(x->c, file, off, h);
+	find_at(x->d, file, off, h);
+	find_at(x->attrs, file, off, h);
+	for (uint32_t i = 0; i < x->n; i++)
+		find_at(x->list[i], file, off, h);
+}
+
+static struct decl *real_decl(struct decl *d)
+{
+	for (int k = 0; d && d->kind == DK_IMPORT && k < 16; k++)
+		d = d->target;
+	return d;
+}
+
+/* A text being built, cut at its size. */
+struct sb {
+	char b[4096];
+	size_t n;
+};
+
+DIAG_PRINTF(2, 3)
+static void sbf(struct sb *b, const char *fmt, ...)
+{
+	va_list ap;
+	va_start(ap, fmt);
+	if (b->n < sizeof b->b) {
+		int w = vsnprintf(b->b + b->n, sizeof b->b - b->n, fmt, ap);
+		b->n += w > 0 ? (size_t)w : 0;
+		if (b->n >= sizeof b->b)
+			b->n = sizeof b->b - 1;
+	}
+	va_end(ap);
+}
+
+static const char *tystr(const struct type *t, char *buf, size_t n)
+{
+	return t ? type_str(t, buf, n) : "?";
+}
+
+/* Does a value of type t hold a reference (docs/roots.md §1)? */
+static int holds_ref(const struct type *t, int depth)
+{
+	if (!t || depth > 12)
+		return 0;
+	switch (t->kind) {
+	case TY_REF:
+		return 1;
+	case TY_ARRAY: case TY_OPTION: case TY_FUTURE: case TY_HANDLE:
+		return holds_ref(t->a, depth + 1);
+	case TY_RESULT:
+		return holds_ref(t->a, depth + 1) || holds_ref(t->b, depth + 1);
+	case TY_OPAQUE:
+		if (!strcmp(t->name, "Str"))
+			return 1;
+		/* fall through */
+	case TY_TUPLE:
+		for (uint32_t i = 0; i < t->n; i++)
+			if (holds_ref(t->list[i], depth + 1))
+				return 1;
+		return 0;
+	case TY_STRUCT: {
+		const struct node *sn = t->decl ? t->decl->node : NULL;
+		for (uint32_t i = 0; sn && i < sn->n; i++)
+			if (sn->list[i]->kind == N_FIELD && sn->list[i]->a &&
+			    holds_ref(sn->list[i]->a->ty, depth + 1))
+				return 1;
+		return 0;
+	}
+	default:
+		return 0;
+	}
+}
+
+static const char *base_name(const char *path)
+{
+	const char *s = strrchr(path, '/');
+	return s ? s + 1 : path;
+}
+
+/* "main.mt:7:28": where sp starts, as error messages say it. */
+static void where(struct sb *b, span sp)
+{
+	uint32_t l, c;
+	diag_line_col(sp.file, sp.start, &l, &c);
+	sbf(b, "%s:%u:%u", base_name(diag_file(sp.file)->name), l, c);
+}
+
+/* One line of Mote that declares d. */
+static void decl_line(struct sb *b, struct decl *d)
+{
+	char t[256];
+	switch (d->kind) {
+	case DK_FN: {
+		const struct node *fn = d->node;
+		sbf(b, "%sfn %s(", fn && (fn->flags & NF_ASYNC) ? "async " : "", d->name);
+		for (uint32_t i = 0; fn && i < fn->n; i++) {
+			const struct node *prm = fn->list[i];
+			sbf(b, "%s%s: %s", i ? ", " : "", prm->name ? prm->name : "_",
+			    tystr(prm->decl ? prm->decl->ty : NULL, t, sizeof t));
+		}
+		sbf(b, ")");
+		if (d->ty && d->ty->kind == TY_FN && d->ty->a && d->ty->a->kind != TY_UNIT)
+			sbf(b, " -> %s", tystr(d->ty->a, t, sizeof t));
+		return;
+	}
+	case DK_STRUCT: case DK_ENUM: case DK_TRAIT: case DK_TYPE: {
+		static const char *const kw[] = {[DK_STRUCT] = "struct", [DK_ENUM] = "enum",
+						 [DK_TRAIT] = "trait", [DK_TYPE] = "type"};
+		sbf(b, "%s %s", kw[d->kind], d->name);
+		if (d->ty && d->ty->laid == 2 && !d->ty->varsize && d->kind != DK_TRAIT)
+			sbf(b, "  // %u byte%s, align %u", d->ty->size, d->ty->size == 1 ? "" : "s",
+			    d->ty->align);
+		return;
+	}
+	case DK_CONST:
+		sbf(b, "const %s: %s", d->name, tystr(d->ty, t, sizeof t));
+		if (d->val && d->val->kind == CV_INT)
+			sbf(b, " = %" PRId64, d->val->u.i);
+		return;
+	case DK_STATIC:
+		sbf(b, "static %s%s: %s", d->mut ? "var " : "", d->name, tystr(d->ty, t, sizeof t));
+		return;
+	case DK_LOCAL:
+		sbf(b, "%s %s: %s", d->mut ? "var" : "let", d->name, tystr(d->ty, t, sizeof t));
+		return;
+	case DK_PARAM:
+		sbf(b, "%s%s: %s  // parameter", d->mut ? "var " : "", d->name,
+		    tystr(d->ty, t, sizeof t));
+		return;
+	case DK_MODULE:
+		sbf(b, "module %s", d->mod ? d->mod->name : d->name);
+		return;
+	case DK_GENERIC:
+		sbf(b, "%s  // generic parameter", d->name);
+		return;
+	case DK_PROGRAM:
+		sbf(b, "program %s", d->name);
+		return;
+	default:
+		sbf(b, "%s: %s", d->name, tystr(d->ty, t, sizeof t));
+		return;
+	}
+}
+
+/* A register: its address, width, fields and reset value. */
+static void hover_reg(struct server *s, struct sb *b, struct decl *d, const char *field)
+{
+	const struct reg_info *ri = d->reg;
+	const struct manifest *m = s->prog.manifest;
+	const struct mf_reg *mr = NULL;
+	for (uint32_t i = 0; m && i < m->nregs && !mr; i++)
+		if (m->regs[i].decl == d)
+			mr = &m->regs[i];
+	unsigned bytes = ri->size ? ri->size : 1;
+	sbf(b, "```mote\nreg %s", d->name);
+	if (mr)
+		sbf(b, " @0x%02X", mr->addr);
+	sbf(b, ": u%u\n", 8 * bytes);
+	int w = 1;
+	for (uint32_t i = 0; i < ri->n; i++)
+		if ((int)strlen(ri->f[i].name) > w)
+			w = (int)strlen(ri->f[i].name);
+	for (uint32_t i = 0; i < ri->n; i++) {
+		const struct reg_field *f = &ri->f[i];
+		char pos[32];
+		if (f->width == 1)
+			snprintf(pos, sizeof pos, "bit %u", f->lsb);
+		else
+			snprintf(pos, sizeof pos, "bits %u..%u", f->lsb, f->lsb + f->width - 1);
+		sbf(b, "  %-*s  %-10s  %s%s\n", w, f->name, pos,
+		    strcmp(f->name, "_") ? reg_access_name(f->access) : "reserved",
+		    field && !strcmp(field, f->name) ? "  <-" : "");
+	}
+	if (!ri->n)
+		sbf(b, "  %s\n", reg_access_name(ri->access));
+	sbf(b, "```\nreset value 0x%0*" PRIX64, 2 * (int)bytes, ri->reset);
+}
+
+/* The port and bit of a hal.device.Pin constant, from its value. */
+static int pin_of(const struct decl *d, unsigned *port, unsigned *bit)
+{
+	const struct type *t = d->ty;
+	const struct node *sn = t && t->kind == TY_STRUCT && t->decl ? t->decl->node : NULL;
+	const struct cval *v = d->val;
+	if (!sn || !v || v->kind != CV_STRUCT)
+		return 0;
+	int got = 0;
+	for (uint32_t i = 0, k = 0; i < sn->n; i++) {
+		if (sn->list[i]->kind != N_FIELD)
+			continue;
+		if (k < v->u.agg.n && !strcmp(sn->list[i]->name, "port"))
+			*port = (unsigned)v->u.agg.e[k].u.i, got |= 1;
+		if (k < v->u.agg.n && !strcmp(sn->list[i]->name, "bit"))
+			*bit = (unsigned)v->u.agg.e[k].u.i, got |= 2;
+		k++;
+	}
+	return got == 3;
+}
+
+static int is_pin(const struct decl *d)
+{
+	const struct type *t = d->ty;
+	return d->kind == DK_CONST && t && t->kind == TY_STRUCT && t->decl &&
+	       !strcmp(t->decl->name, "Pin") && t->decl->mod &&
+	       !strcmp(t->decl->mod->name, "hal.device");
+}
+
+/* A pin: which it is, and what claimed it. */
+static void hover_pin(struct server *s, struct sb *b, struct decl *d)
+{
+	sbf(b, "```mote\n");
+	decl_line(b, d);
+	sbf(b, "\n```\n");
+	unsigned port = 0, bit = 0;
+	const struct manifest *m = s->prog.manifest;
+	if (!pin_of(d, &port, &bit) || !m) {
+		sbf(b, "not known: the program does not get as far as the manifest check");
+		return;
+	}
+	sbf(b, "port %c, bit %u; ", (char)port, bit);
+	for (uint32_t i = 0; i < m->nclaims; i++) {
+		const struct mf_claim *c = &m->claims[i];
+		if (c->port != port || c->bit != bit)
+			continue;
+		if (c->owner)
+			sbf(b, "claimed by `%s`, ", c->owner);
+		else
+			sbf(b, "claimed by ");
+		sbf(b, "a call of %s%s%s at ", c->fn->mod ? c->fn->mod->name : "",
+		    c->fn->mod ? "." : "", c->fn->name);
+		where(b, c->sp);
+		return;
+	}
+	sbf(b, "not claimed by the program");
+}
+
+static const char *root_of(const struct server *s, const struct decl *d)
+{
+	for (uint32_t i = 0; i < s->nroots; i++)
+		if (s->roots[i].d == d)
+			return s->roots[i].text;
+	return NULL;
+}
+
+/* The hover text of what h found; 0 when there is nothing to say. */
+static int hover_text(struct server *s, const struct hit *h, struct sb *b)
+{
+	struct decl *d = real_decl(h->d);
+	char t[256];
+	if (!d) {
+		/* A plain expression: its type; a register's field: the register. */
+		struct node *x = h->n;
+		struct decl *rd = x->kind == N_MEMBER && x->a && x->a->decl ? real_decl(x->a->decl) : NULL;
+		if (rd && rd->kind == DK_REG && rd->reg) {
+			hover_reg(s, b, rd, x->name);
+			return 1;
+		}
+		sbf(b, "```mote\n%s\n```", tystr(x->ty, t, sizeof t));
+		return 1;
+	}
+	if (d->kind == DK_ERROR)
+		return 0;
+	if (d->kind == DK_REG && d->reg) {
+		hover_reg(s, b, d, NULL);
+		return 1;
+	}
+	if (is_pin(d)) {
+		hover_pin(s, b, d);
+		return 1;
+	}
+	sbf(b, "```mote\n");
+	if (d->kind == DK_BUILTIN)
+		sbf(b, "%s  // built in", d->name);
+	else
+		decl_line(b, d);
+	sbf(b, "\n```");
+	if ((d->kind == DK_LOCAL || d->kind == DK_PARAM || d->kind == DK_STATIC ||
+	     d->kind == DK_CONST) && holds_ref(d->ty, 0)) {
+		const char *r = root_of(s, d);
+		if (d->kind == DK_PARAM)
+			sbf(b, "\nroot: the target of parameter '%s' (the caller's)", d->name);
+		else if (d->kind != DK_LOCAL)
+			sbf(b, "\nroot: a static");
+		else if (r)
+			sbf(b, "\nroot: %s", r);
+		else
+			sbf(b, "\nroot: not inferred (the program has errors before root inference)");
+	}
+	return 1;
+}
+
+/* The live program for document d, checking its root when the live one
+ * does not load it. The diag id of its file, or -1. */
+static int64_t live_file(struct server *s, struct doc *d)
+{
+	if (!d->real)
+		return -1;
+	if (!live_loaded(s, d->real)) {
+		char *r = doc_root(s, d);
+		check(s, r);
+		free(r);
+	}
+	for (uint32_t i = 0; i < s->nfiles; i++)
+		if (!strcmp(s->files[i].real, d->real))
+			return s->files[i].id;
+	return -1;
+}
+
+/* What is at the position params name: 0 found, -1 bad params, 1 nothing. */
+static int lookup(struct server *s, const struct json *params, struct hit *h)
+{
+	const struct json *td = json_get(params, "textDocument");
+	const struct json *pos = json_get(params, "position");
+	const char *uri = json_get_str(td, "uri");
+	int64_t line, ch;
+	if (!uri || json_get_int(pos, "line", &line) != 0 ||
+	    json_get_int(pos, "character", &ch) != 0 || line < 0 || ch < 0)
+		return -1;
+	struct doc *d = doc_by_uri(s, uri);
+	int64_t f = d ? live_file(s, d) : -1;
+	if (f < 0)
+		return 1;
+	uint32_t off = (uint32_t)offset_of(s, d->text, d->len, line, ch);
+	memset(h, 0, sizeof *h);
+	for (uint32_t i = 0; i < s->prog.nmods; i++)
+		for (uint32_t j = 0; j < s->prog.mods[i]->nfiles; j++) {
+			struct node *root = s->prog.mods[i]->files[j].root;
+			if (root && root->n && root->list[0]->sp.file == (uint32_t)f)
+				find_at(root, (uint32_t)f, off, h);
+		}
+	return h->n ? 0 : 1;
+}
+
+static void req_hover(struct server *s, const struct json *id, const struct json *params)
+{
+	struct hit h;
+	int r = lookup(s, params, &h);
+	if (r < 0) {
+		respond_error(s, id, RPC_INVALID_PARAMS, "hover needs textDocument.uri and a position");
+		return;
+	}
+	static struct sb b;
+	b.n = 0;
+	b.b[0] = '\0';
+	if (r > 0 || !hover_text(s, &h, &b)) {
+		respond_null(s, id);
+		return;
+	}
+	begin_response(s, id);
+	jw_obj(&s->out);
+	jw_key(&s->out, "contents");
+	jw_obj(&s->out);
+	jw_key(&s->out, "kind");
+	jw_str(&s->out, "markdown");
+	jw_key(&s->out, "value");
+	jw_strn(&s->out, b.b, b.n);
+	jw_end(&s->out);
+	jw_key(&s->out, "range");
+	jw_range(&s->out, range_of(s, h.sp));
+	jw_end(&s->out);
+	end_response(s);
+}
+
+static void req_definition(struct server *s, const struct json *id, const struct json *params)
+{
+	struct hit h;
+	int r = lookup(s, params, &h);
+	if (r < 0) {
+		respond_error(s, id, RPC_INVALID_PARAMS,
+			      "definition needs textDocument.uri and a position");
+		return;
+	}
+	struct decl *d = r == 0 ? real_decl(h.d) : NULL;
+	span sp = {UINT32_MAX, 0, 0};
+	if (d && d->kind == DK_MODULE && d->mod && d->mod->nfiles && d->mod->files[0].root &&
+	    d->mod->files[0].root->n)
+		sp = (span){d->mod->files[0].root->list[0]->sp.file, 0, 0};
+	else if (d && d->kind != DK_BUILTIN && d->kind != DK_ERROR && d->kind != DK_MODULE &&
+		 d->sp.end > d->sp.start)
+		sp = d->sp;
+	if (sp.file == UINT32_MAX || sp.file >= diag_file_count()) {
+		respond_null(s, id);
+		return;
+	}
+	begin_response(s, id);
+	jw_obj(&s->out);
+	jw_key(&s->out, "uri");
+	jw_str(&s->out, file_uri(s, sp.file));
+	jw_key(&s->out, "range");
+	jw_range(&s->out, range_of(s, sp));
+	jw_end(&s->out);
+	end_response(s);
+}
+
+/* ---- documents ----------------------------------------------------------- */
+
+static void set_text(struct doc *d, const char *text, size_t len)
+{
+	char *t = malloc(len + 1);
+	if (!t)
+		abort();
+	memcpy(t, text, len);
+	t[len] = '\0';
+	free(d->text);
+	d->text = t;
+	d->len = len;
+}
+
+static void free_doc(struct doc *d)
+{
+	free(d->uri);
+	free(d->path);
+	free(d->real);
+	free(d->text);
+	free(d->cover);
+	memset(d, 0, sizeof *d);
+}
+
+static int did_open(struct server *s, const struct json *params)
+{
+	const struct json *td = json_get(params, "textDocument");
+	const char *uri = json_get_str(td, "uri");
+	const struct json *text = json_get(td, "text");
+	if (!uri || !text || text->kind != JSON_STRING)
+		return 0;
+	struct doc *d = doc_by_uri(s, uri);
+	if (!d) {
+		if (s->ndocs == LSP_MAX_DOCS) {
+			char msg[512];
+			snprintf(msg, sizeof msg, "mote lsp: too many open documents (the limit is %d, "
+				 "LSP_MAX_DOCS); %s is not checked", LSP_MAX_DOCS, uri);
+			show_message(s, 1, msg);
+			return 0;
+		}
+		d = &s->docs[s->ndocs++];
+		d->uri = xstrdup(uri);
+		d->path = uri_path(uri);
+		d->real = d->path ? canonical(d->path) : NULL;
+	}
+	set_text(d, text->s, text->len);
+	d->fresh = 1;
+	return 1;
+}
+
+static int did_change(struct server *s, const struct json *params)
+{
+	const struct json *td = json_get(params, "textDocument");
+	const struct json *ch = json_get(params, "contentChanges");
+	struct doc *d = doc_by_uri(s, json_get_str(td, "uri") ? json_get_str(td, "uri") : "");
+	if (!d || !ch || ch->kind != JSON_ARRAY)
+		return 0;
+	for (uint32_t i = 0; i < ch->n; i++) {
+		const struct json *c = ch->v[i];
+		const struct json *text = json_get(c, "text");
+		const struct json *r = json_get(c, "range");
+		if (!text || text->kind != JSON_STRING)
+			continue;
+		if (!r) {
+			set_text(d, text->s, text->len);
+			continue;
+		}
+		/* An incremental change, which a client may send anyway. */
+		const struct json *a = json_get(r, "start"), *e = json_get(r, "end");
+		int64_t al, ac, el, ec;
+		if (json_get_int(a, "line", &al) || json_get_int(a, "character", &ac) ||
+		    json_get_int(e, "line", &el) || json_get_int(e, "character", &ec) || al < 0 ||
+		    ac < 0 || el < 0 || ec < 0)
+			continue;
+		size_t from = offset_of(s, d->text, d->len, al, ac);
+		size_t to = offset_of(s, d->text, d->len, el, ec);
+		if (to < from) {
+			size_t t = from;
+			from = to;
+			to = t;
+		}
+		size_t n = from + text->len + (d->len - to);
+		char *t = malloc(n + 1);
+		if (!t)
+			abort();
+		memcpy(t, d->text, from);
+		memcpy(t + from, text->s, text->len);
+		memcpy(t + from + text->len, d->text + to, d->len - to);
+		t[n] = '\0';
+		free(d->text);
+		d->text = t;
+		d->len = n;
+	}
+	return 1;
+}
+
+static int did_close(struct server *s, const struct json *params)
+{
+	const char *uri = json_get_str(json_get(params, "textDocument"), "uri");
+	struct doc *d = uri ? doc_by_uri(s, uri) : NULL;
+	if (!d)
+		return 0;
+	free_doc(d);
+	int i = (int)(d - s->docs);
+	memmove(&s->docs[i], &s->docs[i + 1], (size_t)(s->ndocs - i - 1) * sizeof *d);
+	s->ndocs--;
+	memset(&s->docs[s->ndocs], 0, sizeof *d);
+	/* The live program read its text: it is checked again below. */
+	return 1;
+}
+
+/* ---- the protocol (docs/lsp.md §1) --------------------------------------- */
+
+static void req_initialize(struct server *s, const struct json *id, const struct json *params)
+{
+	const struct json *enc = json_get(json_get(json_get(params, "capabilities"), "general"),
+					  "positionEncodings");
+	s->utf8 = 0;
+	for (uint32_t i = 0; enc && enc->kind == JSON_ARRAY && i < enc->n; i++)
+		if (enc->v[i]->kind == JSON_STRING && !strcmp(enc->v[i]->s, "utf-8"))
+			s->utf8 = 1;
+	s->initialized = 1;
+	begin_response(s, id);
+	struct jw *w = &s->out;
+	jw_obj(w);
+	jw_key(w, "capabilities");
+	jw_obj(w);
+	jw_key(w, "positionEncoding");
+	jw_str(w, s->utf8 ? "utf-8" : "utf-16");
+	jw_key(w, "textDocumentSync");
+	jw_obj(w);
+	jw_key(w, "openClose");
+	jw_bool(w, 1);
+	jw_key(w, "change");
+	jw_int(w, 1);  /* full: every didChange carries the whole text */
+	jw_end(w);
+	jw_key(w, "hoverProvider");
+	jw_bool(w, 1);
+	jw_key(w, "definitionProvider");
+	jw_bool(w, 1);
+	jw_end(w);
+	jw_key(w, "serverInfo");
+	jw_obj(w);
+	jw_key(w, "name");
+	jw_str(w, "mote");
+	jw_end(w);
+	jw_end(w);
+	end_response(s);
+}
+
+/* One message. Returns -1 to go on, else the exit code. */
+static int dispatch(struct server *s, const char *body, size_t len, arena *a)
+{
+	char err[160];
+	struct json *m = json_parse(a, body, len, err, sizeof err);
+	if (!m) {
+		char msg[200];
+		snprintf(msg, sizeof msg, "parse error: %s", err);
+		respond_error(s, NULL, RPC_PARSE_ERROR, msg);
+		return -1;
+	}
+	const struct json *id = json_get(m, "id");
+	const char *method = json_get_str(m, "method");
+	const struct json *params = json_get(m, "params");
+	if (m->kind != JSON_OBJECT) {
+		respond_error(s, NULL, RPC_INVALID_REQUEST, "a message is a JSON object");
+		return -1;
+	}
+	if (id && id->kind != JSON_STRING && !(id->kind == JSON_NUMBER && id->is_int)) {
+		respond_error(s, NULL, RPC_INVALID_REQUEST, "an id is an integer or a string");
+		return -1;
+	}
+	if (!method) {
+		if (id && (json_get(m, "result") || json_get(m, "error")))
+			return -1;  /* a response: this server sends no requests */
+		respond_error(s, id, RPC_INVALID_REQUEST, "a request names its method");
+		return -1;
+	}
+	if (!id) {  /* a notification */
+		if (!strcmp(method, "exit"))
+			return s->shut_down ? EXIT_OK : EXIT_ERRORS;
+		if (!s->initialized || s->shut_down)
+			return -1;
+		int changed = 0;
+		if (!strcmp(method, "textDocument/didOpen"))
+			changed = did_open(s, params);
+		else if (!strcmp(method, "textDocument/didChange"))
+			changed = did_change(s, params);
+		else if (!strcmp(method, "textDocument/didClose"))
+			changed = did_close(s, params);
+		if (changed)
+			cycle(s);
+		return -1;  /* initialized, didSave, $/..., anything else: nothing to do */
+	}
+	if (!strcmp(method, "initialize")) {
+		if (s->initialized)
+			respond_error(s, id, RPC_INVALID_REQUEST, "initialize was already called");
+		else
+			req_initialize(s, id, params);
+		return -1;
+	}
+	if (!s->initialized) {
+		respond_error(s, id, RPC_NOT_INITIALIZED, "the server is not initialized");
+		return -1;
+	}
+	if (s->shut_down) {
+		respond_error(s, id, RPC_INVALID_REQUEST, "the server is shut down");
+		return -1;
+	}
+	if (!strcmp(method, "shutdown")) {
+		s->shut_down = 1;
+		respond_null(s, id);
+	} else if (!strcmp(method, "textDocument/hover")) {
+		req_hover(s, id, params);
+	} else if (!strcmp(method, "textDocument/definition")) {
+		req_definition(s, id, params);
+	} else if (!strncmp(method, "$/", 2)) {
+		respond_error(s, id, RPC_METHOD_NOT_FOUND, "method not found");
+	} else {
+		respond_null(s, id);  /* everything else is null (docs/lsp.md §1) */
+	}
+	return -1;
+}
+
+/* Reads one framed message: 1 with *body (malloc'd) and *len, 0 at the
+ * end of the input, -1 for a frame that is refused (err says why). */
+static int read_message(FILE *in, char **body, size_t *len, char *err, size_t errn)
+{
+	char line[LSP_MAX_HEADER + 1];
+	long long clen = -1;
+	int any = 0;
+	err[0] = '\0';
+	for (;;) {
+		size_t n = 0;
+		int c, over = 0;
+		while ((c = getc(in)) != EOF && c != '\n') {
+			if (n < LSP_MAX_HEADER)
+				line[n++] = (char)c;
+			else
+				over = 1;
+		}
+		if (c == EOF)
+			return 0;
+		if (n && line[n - 1] == '\r')
+			n--;
+		line[n] = '\0';
+		if (n == 0) {
+			if (!any)
+				continue;  /* blank lines between messages */
+			break;
+		}
+		any = 1;
+		if (over) {
+			snprintf(err, errn, "a header line is longer than %d bytes (LSP_MAX_HEADER)",
+				 LSP_MAX_HEADER);
+			continue;
+		}
+		static const char cl[] = "content-length:";
+		size_t k = 0;
+		while (k < sizeof cl - 1 && (line[k] | 32) == cl[k])
+			k++;
+		if (k < sizeof cl - 1)
+			continue;  /* Content-Type and the rest */
+		const char *p = line + k;
+		while (*p == ' ' || *p == '\t')
+			p++;
+		long long v = 0;
+		int digits = 0;
+		for (; *p >= '0' && *p <= '9' && v <= (long long)JSON_MAX_BYTES * 16; p++, digits++)
+			v = v * 10 + (*p - '0');
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (!digits || *p) {
+			snprintf(err, errn, "Content-Length is not a number");
+			continue;
+		}
+		clen = v;
+	}
+	if (err[0]) {
+		/* Refused; the body, when its length is known, is skipped. */
+		for (long long i = 0; i < clen && clen <= (long long)JSON_MAX_BYTES; i++)
+			if (getc(in) == EOF)
+				return 0;
+		return -1;
+	}
+	if (clen < 0) {
+		snprintf(err, errn, "a message needs a Content-Length header");
+		return -1;
+	}
+	if (clen > (long long)JSON_MAX_BYTES) {
+		for (long long i = 0; i < clen; i++)
+			if (getc(in) == EOF)
+				return 0;
+		snprintf(err, errn, "a message of %lld bytes is over the limit of %u (JSON_MAX_BYTES)",
+			 clen, JSON_MAX_BYTES);
+		return -1;
+	}
+	char *b = malloc((size_t)clen + 1);
+	if (!b)
+		abort();
+	size_t got = fread(b, 1, (size_t)clen, in);
+	if (got != (size_t)clen) {
+		free(b);
+		return 0;
+	}
+	b[clen] = '\0';
+	*body = b;
+	*len = (size_t)clen;
+	return 1;
+}
+
+int cmd_lsp(const struct opts *o)
+{
+	if (o->ninputs) {
+		error_plain("lsp: takes no files; it speaks LSP on stdin and stdout (docs/lsp.md)");
+		return EXIT_USAGE;
+	}
+	struct server *s = calloc(1, sizeof *s);
+	if (!s)
+		abort();
+	s->o = o;
+	s->profile = o->profile;
+	arena a = {0};
+	int rc = -1;
+	while (rc < 0) {
+		char *body = NULL, err[160];
+		size_t len = 0;
+		int r = read_message(stdin, &body, &len, err, sizeof err);
+		if (r == 0) {
+			rc = s->shut_down ? EXIT_OK : EXIT_ERRORS;
+		} else if (r < 0) {
+			char msg[200];
+			snprintf(msg, sizeof msg, "parse error: %s", err);
+			respond_error(s, NULL, RPC_PARSE_ERROR, msg);
+		} else {
+			rc = dispatch(s, body, len, &a);
+			free(body);
+			arena_reset(&a);
+		}
+	}
+	arena_free(&a);
+	drop_live(s);
+	diag_reset();
+	arena_free(&s->cycle);
+	for (int i = 0; i < s->ndocs; i++)
+		free_doc(&s->docs[i]);
+	for (uint32_t i = 0; i < s->npub; i++) {
+		free(s->pub[i].uri);
+		free(s->pub[i].json);
+	}
+	free(s->pub);
+	jw_free(&s->out);
+	free(s);
+	return rc;
+}

@@ -1,0 +1,20 @@
+# mote: sim src/main.mt
+# The acceptance program behind the micronucleus model (docs/sim.md §12),
+# as the board runs it: the program starts at 5.911 s, when the model
+# leaves the bootloader. The button on PB0 is pressed 100 ms later,
+# bounces (open at +104 ms, closed again at +112 ms), is released at
+# +300 ms and pressed again at +500 ms, as in test/exec/accept.run.sim.
+# The relay on PB2 must toggle exactly twice, once per press; the
+# heartbeat on PB1 toggles at the start and every 504 ticks (0.500457 s),
+# so three times by +1.089 s. reset.run.sim runs the same image from
+# reset with the same presses and sees the same toggles.
+until 7000ms
+at 6011ms: PB0 low
+at 6015ms: PB0 z
+at 6023ms: PB0 low
+at 6211ms: PB0 z
+at 6411ms: PB0 low
+at 6511ms: PB0 z
+expect PB2 toggles 2
+expect PB1 toggles 3
+expect stop sleep

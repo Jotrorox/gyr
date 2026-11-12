@@ -1,0 +1,12 @@
+# [std] tick on an AVR part (docs/exec.md §14.4): 1 ms is no tick Timer0
+# makes at 16 MHz.
+[project]
+name = "tick_avr"
+
+[target]
+device = "atmega328p"
+clock = "16MHz"
+
+[std]
+exec = "full"
+tick = "1ms"

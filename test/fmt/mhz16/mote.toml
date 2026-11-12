@@ -1,0 +1,5 @@
+# The Digispark's clock (docs/manifest.md §10): the ATtiny85 on its PLL,
+# tuned by the micronucleus bootloader to 16.5 MHz.
+[target]
+device = "attiny85"
+clock = "16.5MHz"

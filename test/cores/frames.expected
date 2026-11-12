@@ -1,0 +1,25 @@
+flash 1608 of 2097152 bytes, ram 60 of 270328 bytes (+8 reserved), stack 100 bytes from 0x20041ff8
+core 0   flash 588 bytes, ram 0 bytes, stack 100 bytes from 0x20041ff8
+core 1   flash 472 bytes, ram 0 bytes, stack 240 bytes from 0x20041000
+shared   flash 548 bytes (startup, runtime, vectors, functions both call), ram 60 bytes (statics both use)
+   size  addr        function
+    320  0x10000140  main
+    256  0x10000000  __boot2
+    252  0x10000460  core1.sync.pop<Frame, 2>.poll
+    212  0x1000038c  core.1
+    148  0x10000280  hal.devices.rp2040.clock_init
+    120  0x10000314  hal.devices.rp2040.core_launch
+     62  0x100005fa  __trap
+     52  0x1000055c  hal.gpio.output
+     48  0x10000110  __reset
+     36  0x10000590  hal.gpio.banks_on
+     30  0x100005dc  __memcpy
+     20  0x100005b4  hal.gpio.function
+     20  0x100005c8  sync.lock
+     16  0x10000100  (vectors)
+      8  0x1000063e  __core1
+      4  0x10000638  __trap_overflow
+      2  0x1000063c  __bad_interrupt
+   size  addr        static
+     60  0x20000000  @frames (ram .bss)
+--- exit 0

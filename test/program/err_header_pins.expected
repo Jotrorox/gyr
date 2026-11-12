@@ -1,0 +1,6 @@
+--- stderr
+err_header_pins.mt:4:15: error: a pin group has 1 to 32 pins
+   4 |     out data: 0 pins // error@+0: a pin group has 1 to 32 pins
+     |               ^
+1 error generated.
+--- exit 1

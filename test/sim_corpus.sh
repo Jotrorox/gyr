@@ -85,6 +85,11 @@ for f in $(find . -name '*.mt' | sort); do
 	nasync=$((nasync + async))
 	out=$(cd "$dir" && "$mote" sim $args --until 20ms --profile "$base" 2>&1)
 	rc=$?
+	# a part of another architecture (its mote.toml's device): no AVR program
+	if printf '%s\n' "$out" | grep -q 'the AVR backend generates code for\|are the AVR simulator'; then
+		other=$((other + 1))
+		continue
+	fi
 	# timing    N exact as computed, D differ; R data-dependent within their range, O outside
 	set -- $(printf '%s\n' "$out" | awk '$1 == "timing" { print $2, $6, $8, $14 }')
 	if [ $# -eq 4 ]; then
@@ -93,7 +98,7 @@ for f in $(find . -name '*.mt' | sort); do
 		inrange=$((inrange + $3))
 		outside=$((outside + $4))
 	fi
-	if [ "$rc" -ne 0 ] || [ $# -ne 4 ] || printf '%s\n' "$out" | grep -q 'error'; then
+	if [ "$rc" -ne 0 ] || [ $# -ne 4 ] || printf '%s\n' "$out" | grep -q 'error:'; then
 		echo "FAIL $f (exit $rc)"
 		printf '%s\n' "$out" | sed 's/^/  /' | head -n 12
 		fail=1

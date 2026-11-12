@@ -1,0 +1,39 @@
+--- stderr
+badcm2.mt:31:11: error: MEMORY has no region holding DEVICE.flash, 0x10000000, 4096 bytes
+  31 | pub const MEMORY: [Region; 1] = [Region { name: "sram", start: 0x20000000, size: 0x8000, access: "rw", cost: 2, wait: 0, miss: 0, line: 0 }]
+     |           ^~~~~~
+badcm2.mt:21:11: error: VECTORS[1] is exception 2, the NMI; it needs a name
+  21 | pub const CORTEX: Cortex = Cortex {
+     |           ^~~~~~
+badcm2.mt:21:11: error: VECTORS[4] is exception 5, which ARMv6-M reserves; write "" there, not 'MEMFAULT'
+  21 | pub const CORTEX: Cortex = Cortex {
+     |           ^~~~~~
+badcm2.mt:21:11: error: CORTEX.vectors 0x20000000: the vector table is in no executable region of MEMORY
+  21 | pub const CORTEX: Cortex = Cortex {
+     |           ^~~~~~
+badcm2.mt:33:11: error: BLOCKS is the device's peripheral blocks, [Block; N]
+  33 | pub const BLOCKS: [u8; 1] = [1]
+     |           ^~~~~~
+badcm2.mt:34:11: error: ATOMIC is the ranges of peripheral space with atomic aliases, [Atomic; N]
+  34 | pub const ATOMIC: [u8; 1] = [1]
+     |           ^~~~~~
+badcm2.mt:35:11: error: ALIASES is the registers whose set, clear and xor are registers of their own, [Alias; N]
+  35 | pub const ALIASES: u8 = 1
+     |           ^~~~~~~
+badcm2.mt:38:11: error: CAPS.softfloat needs 8 KB of flash for the soft f32 routines; badcm2 has 4096 bytes
+  38 | pub const CAPS: Caps = Caps {
+     |           ^~~~
+badcm2.mt:38:11: error: CAPS.softfloat64 needs softfloat and 32 KB of flash
+  38 | pub const CAPS: Caps = Caps {
+     |           ^~~~
+badcm2.mt:38:11: error: CAPS.fpu64 needs fpu32
+  38 | pub const CAPS: Caps = Caps {
+     |           ^~~~
+badcm2.mt:38:11: error: CAPS.cores is at least 1
+  38 | pub const CAPS: Caps = Caps {
+     |           ^~~~
+badcm2.mt:52:11: error: PLL_SYS is the system PLL's settings, a Pll, from the crystal XOSC
+  52 | pub const PLL_SYS: Pll = Pll { refdiv: 1, fbdiv: 100, postdiv1: 5, postdiv2: 5 }
+     |           ^~~~~~~
+12 errors generated.
+--- exit 1

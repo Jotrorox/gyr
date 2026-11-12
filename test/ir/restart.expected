@@ -1,0 +1,11 @@
+fn main() -> never main {
+bb0:
+  field_rmw.io PORTB@0x38, 0, mask 0x02, shift 1, width 1, keep 0x3d
+  field_rmw.io DDRB@0x37, 1, mask 0x02, shift 1, width 1, keep 0x3d
+  field_rmw.io PORTB@0x38, 1, mask 0x02, shift 1, width 1, keep 0x3d
+  intrinsic restart()
+  br bb1
+bb1:
+  br bb1
+}
+--- exit 0

@@ -1,0 +1,19 @@
+# The test machine with two cores (docs/sim_cm.md §2, §3): as m0plus.machine,
+# an ARMv6-M core at 1 MHz, so a cycle is a microsecond; 64 KiB of flash
+# at the RP2040's XIP address with zero-wait access, 32 KiB of SRAM, and
+# the test I/O block (docs/sim_cm.md §8.1) on eight pins, its interrupt
+# line on IRQ 5. No part is this machine; it exists until the RP2040's
+# manifest (Phase 2 task 24) can describe a real one.
+version 1
+machine m0plus-dual
+arch v6m
+clock 1000000
+cores 2
+cpuid 0x410cc601
+nvic 32 2
+boot 0x10000000
+region flash 0x10000000 0x10000 rx
+region sram 0x20000000 0x8000 rwx
+periph testio io 0x40000000 0x100 irq 5
+pins P0 P1 P2 P3 P4 P5 P6 P7
+irq 5 IO

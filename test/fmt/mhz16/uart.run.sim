@@ -1,0 +1,11 @@
+# mote: sim uart.mt
+# The same program as ../uart.mt, at 16.5 MHz (mote.toml) and 115200
+# baud: the instructions before the first edge are the same, so PB2 rises
+# at cycle 6 and the start bit falls at 24; every later edge is one bit,
+# 143 cycles, after the one before (24 + 9 x 143 = 1311 for the stop bit),
+# and '\n' starts at 1311 + (143 + 2) + 5 + 11 = 1472. The decoder samples
+# at 16 500 000 / 115200 cycles a bit, kept exact (docs/sim.md §9.7).
+until 1ms
+uart PB2 115200
+expect uart PB2 "U\n"
+expect PB2 toggles at 6cycles 24cycles 167cycles 310cycles 453cycles 596cycles 739cycles 882cycles 1025cycles 1168cycles 1311cycles 1472cycles 1758cycles 1901cycles 2044cycles 2187cycles 2759cycles

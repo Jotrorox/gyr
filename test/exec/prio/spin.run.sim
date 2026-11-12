@@ -1,0 +1,15 @@
+# mote: sim spin.mt
+# spin.mt, motor.mt without the attribute (docs/exec.md §15.6): the same
+# edges, and the control task, a task of thread mode, is never polled
+# again once the spinning task runs: GPIO25 never toggles, so no bound
+# holds (motor.run.sim's 350 cycles).
+until 6ms
+at 2ms: GPIO2 low
+at 2100us: GPIO2 z
+at 3ms: GPIO2 low
+at 3100us: GPIO2 z
+at 4ms: GPIO2 low
+at 4100us: GPIO2 z
+at 5ms: GPIO2 low
+expect GPIO25 low at 6ms
+expect GPIO25 toggles 0

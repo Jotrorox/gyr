@@ -12,7 +12,7 @@ print mem 0x0300        # // error@+0: print mem ADDR [COUNT] (data addresses up
 print mem 0x0250 17     # // error@+0: print mem ADDR [COUNT] (data addresses up to 0x025f, at most 256 bytes)
 print stuff             # // error@+0: print mem ADDR [COUNT] (data addresses up to 0x025f, at most 256 bytes)
 until 5ms 6             # // error@+0: unexpected '6' at the end of the statement
-frobnicate              # // error@+0: unknown statement 'frobnicate' (until, at, uart, print, expect)
+frobnicate              # // error@+0: unknown statement 'frobnicate' (until, at, uart, i2c, sht40, aht20, print, expect)
 uart PB2 9600
 uart PB3 9600
 uart PB4 9600

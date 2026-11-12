@@ -1,0 +1,9 @@
+--- stderr
+err_uart.mt:8:23: error: the event @hal.uart.irq.RX has two waiters: task echo waits for it here, and task main can be waiting for it at the same time; an event wakes one waiter, so give its waits to one task and hand on what it sees through a Channel or a Signal (docs/exec.md §14.6)
+   8 |         let _ = await rx.read()
+     |                       ^~~~~~~~~
+err_uart.mt:17:23: note: task main waits for @hal.uart.irq.RX here
+  17 |         let _ = await rx.read()
+     |                       ^~~~~~~~~
+1 error generated.
+--- exit 1

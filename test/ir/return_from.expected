@@ -1,0 +1,88 @@
+fn byte(%0 ret: &mut ram Result<u8, E> sret, %1 data: &ram [u8], %2 i: usize) -> Result<u8, E> {
+bb0:
+  %3: usize = len %1
+  %4: bool = ge %2, %3
+  cbr %4, bb1, bb2
+bb1:
+  %5: &mut ram E = payload %0, Err.0
+  set_tag %5, 0
+  set_tag %0, 1
+  ret
+bb2:
+  %6: usize = len %1
+  check_lt %2, %6 @12:5
+  %7: &ram u8 = elem %1, %2
+  %8: u8 = load.ram %7
+  %9: &mut ram u8 = payload %0, Ok.0
+  store.ram %9, %8
+  set_tag %0, 0
+  ret
+}
+
+fn load(%0 ret: &mut ram Result<u8, E> sret, %1 data: &ram [u8]) -> Result<u8, E> {
+  slot $0 _: Result<u8, E>
+bb0:
+  set_tag %0, 0
+  %2: &mut ram u8 = payload %0, Ok.0
+  %3: &mut ram Result<u8, E> = addr $0
+  call @byte(%1, 0) -> [%3]
+  %4: u8 = get_tag.ram %3
+  %5: bool = eq %4, 0
+  cbr %5, bb1, bb2
+bb1:
+  %8: &mut ram u8 = payload %3, Ok.0
+  %9: u8 = load.ram %8
+  store.ram %2, %9
+  ret
+bb2:
+  set_tag %0, 1
+  %6: &mut ram E = payload %0, Err.0
+  %7: &mut ram E = payload %3, Err.0
+  memcpy.ram %6, %7 : E
+  ret
+}
+
+fn byte_try(%0 ret: &mut ram Result<u8, E> sret, %1 data: &ram [u8], %2 i: usize) -> Result<u8, E> {
+bb0:
+  %3: usize = len %1
+  %4: bool = ge %2, %3
+  cbr %4, bb1, bb2
+bb1:
+  set_tag %0, 1
+  %5: &mut ram E = payload %0, Err.0
+  set_tag %5, 0
+  ret
+bb2:
+  set_tag %0, 0
+  %6: &mut ram u8 = payload %0, Ok.0
+  %7: usize = len %1
+  check_lt %2, %7 @23:8
+  %8: &ram u8 = elem %1, %2
+  %9: u8 = load.ram %8
+  store.ram %6, %9
+  ret
+}
+
+fn load_try(%0 ret: &mut ram Result<u8, E> sret, %1 data: &ram [u8]) -> Result<u8, E> {
+  slot $0 _: Result<u8, E>
+bb0:
+  set_tag %0, 0
+  %2: &mut ram u8 = payload %0, Ok.0
+  %3: &mut ram Result<u8, E> = addr $0
+  call @byte_try(%1, 0) -> [%3]
+  %4: u8 = get_tag.ram %3
+  %5: bool = eq %4, 0
+  cbr %5, bb1, bb2
+bb1:
+  %8: &mut ram u8 = payload %3, Ok.0
+  %9: u8 = load.ram %8
+  store.ram %2, %9
+  ret
+bb2:
+  set_tag %0, 1
+  %6: &mut ram E = payload %0, Err.0
+  %7: &mut ram E = payload %3, Err.0
+  memcpy.ram %6, %7 : E
+  ret
+}
+--- exit 0

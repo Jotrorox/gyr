@@ -1,0 +1,141 @@
+10000000:	2005      	movs	r0, #5
+10000002:	0011      	movs	r1, r2
+10000004:	00c8      	lsls	r0, r1, #3
+10000006:	0808      	lsrs	r0, r1, #32
+10000008:	1048      	asrs	r0, r1, #1
+1000000a:	1888      	adds	r0, r1, r2
+1000000c:	1a88      	subs	r0, r1, r2
+1000000e:	1dc8      	adds	r0, r1, #7
+10000010:	1e08      	subs	r0, r1, #0
+10000012:	2bff      	cmp	r3, #255	@ 0xff
+10000014:	33c8      	adds	r3, #200	@ 0xc8
+10000016:	3b01      	subs	r3, #1
+10000018:	4008      	ands	r0, r1
+1000001a:	4048      	eors	r0, r1
+1000001c:	4088      	lsls	r0, r1
+1000001e:	40c8      	lsrs	r0, r1
+10000020:	4108      	asrs	r0, r1
+10000022:	4148      	adcs	r0, r1
+10000024:	4188      	sbcs	r0, r1
+10000026:	41c8      	rors	r0, r1
+10000028:	4208      	tst	r0, r1
+1000002a:	4248      	negs	r0, r1
+1000002c:	4248      	negs	r0, r1
+1000002e:	4288      	cmp	r0, r1
+10000030:	42c8      	cmn	r0, r1
+10000032:	4308      	orrs	r0, r1
+10000034:	4348      	muls	r0, r1
+10000036:	4388      	bics	r0, r1
+10000038:	43c8      	mvns	r0, r1
+1000003a:	4440      	add	r0, r8
+1000003c:	448d      	add	sp, r1
+1000003e:	448f      	add	pc, r1
+10000040:	44f9      	add	r9, pc
+10000042:	4588      	cmp	r8, r1
+10000044:	4680      	mov	r8, r0
+10000046:	46f7      	mov	pc, lr
+10000048:	4668      	mov	r0, sp
+1000004a:	4770      	bx	lr
+1000004c:	4798      	blx	r3
+1000004e:	4802      	ldr	r0, [pc, #8]	@ (0x10000058)
+10000050:	4927      	ldr	r1, [pc, #156]	@ (0x100000f0)
+10000052:	5088      	str	r0, [r1, r2]
+10000054:	5288      	strh	r0, [r1, r2]
+10000056:	5488      	strb	r0, [r1, r2]
+10000058:	5688      	ldrsb	r0, [r1, r2]
+1000005a:	5888      	ldr	r0, [r1, r2]
+1000005c:	5a88      	ldrh	r0, [r1, r2]
+1000005e:	5c88      	ldrb	r0, [r1, r2]
+10000060:	5e88      	ldrsh	r0, [r1, r2]
+10000062:	67c8      	str	r0, [r1, #124]	@ 0x7c
+10000064:	6808      	ldr	r0, [r1, #0]
+10000066:	77c8      	strb	r0, [r1, #31]
+10000068:	7848      	ldrb	r0, [r1, #1]
+1000006a:	87c8      	strh	r0, [r1, #62]	@ 0x3e
+1000006c:	8848      	ldrh	r0, [r1, #2]
+1000006e:	90ff      	str	r0, [sp, #1020]	@ 0x3fc
+10000070:	9801      	ldr	r0, [sp, #4]
+10000072:	a01f      	add	r0, pc, #124	@ (adr r0, 0x100000f0)
+10000074:	a8ff      	add	r0, sp, #1020	@ 0x3fc
+10000076:	b07f      	add	sp, #508	@ 0x1fc
+10000078:	b081      	sub	sp, #4
+1000007a:	b208      	sxth	r0, r1
+1000007c:	b248      	sxtb	r0, r1
+1000007e:	b288      	uxth	r0, r1
+10000080:	b2c8      	uxtb	r0, r1
+10000082:	b513      	push	{r0, r1, r4, lr}
+10000084:	b480      	push	{r7}
+10000086:	bd81      	pop	{r0, r7, pc}
+10000088:	bc10      	pop	{r4}
+1000008a:	b662      	cpsie	i
+1000008c:	b672      	cpsid	i
+1000008e:	ba08      	rev	r0, r1
+10000090:	ba48      	rev16	r0, r1
+10000092:	bac8      	revsh	r0, r1
+10000094:	beab      	bkpt	0x00ab
+10000096:	46c0      	nop			@ (mov r8, r8)
+10000098:	bf10      	yield
+1000009a:	bf20      	wfe
+1000009c:	bf30      	wfi
+1000009e:	bf40      	sev
+100000a0:	c006      	stmia	r0!, {r1, r2}
+100000a2:	c806      	ldmia	r0!, {r1, r2}
+100000a4:	c803      	ldmia	r0, {r0, r1}
+100000a6:	d0ab      	beq.n	0x10000000
+100000a8:	d101      	bne.n	0x100000ae
+100000aa:	d800      	bhi.n	0x100000ae
+100000ac:	e7ff      	b.n	0x100000ae
+100000ae:	de03      	udf	#3
+100000b0:	df0a      	svc	10
+100000b2:	e7a5      	b.n	0x10000000
+100000b4:	f7ff ffa4 	bl	0x10000000
+100000b8:	f380 8810 	msr	PRIMASK, r0
+100000bc:	f381 8808 	msr	MSP, r1
+100000c0:	f381 8809 	msr	PSP, r1
+100000c4:	f382 8814 	msr	CONTROL, r2
+100000c8:	f383 8800 	msr	CPSR_f, r3
+100000cc:	f3ef 8003 	mrs	r0, PSR
+100000d0:	f3ef 8005 	mrs	r0, IPSR
+100000d4:	f3ef 8110 	mrs	r1, PRIMASK
+100000d8:	f3ef 8214 	mrs	r2, CONTROL
+100000dc:	f3ef 8208 	mrs	r2, MSP
+100000e0:	f3bf 8f4f 	dsb	sy
+100000e4:	f3bf 8f5f 	dmb	sy
+100000e8:	f3bf 8f6f 	isb	sy
+100000ec:	f7f1 a234 	udf.w	#4660	@ 0x1234
+100000f0:	5678      	ldrsb	r0, [r7, r1]
+100000f2:	1234      	asrs	r4, r6, #8
+100000f4:	bf00      	nop
+100000f6:	bf50      	sevl
+100000f8:	bf60      	nop	{6}
+100000fa:	b662      	cpsie	i
+100000fc:	b664      	cpsie	a
+100000fe:	b672      	cpsid	i
+10000100:	de00      	udf	#0
+10000102:	deff      	udf	#255	@ 0xff
+10000104:	dfff      	svc	255	@ 0xff
+10000106:	be00      	bkpt	0x0000
+10000108:	4778      	bx	pc
+1000010a:	4600      	mov	r0, r0
+1000010c:	46c8      	mov	r8, r9
+1000010e:	c000      	stmia	r0!, {}
+10000110:	c8ff      	ldmia	r0, {r0, r1, r2, r3, r4, r5, r6, r7}
+10000112:	d0fe      	beq.n	0x10000112
+10000114:	e400      	b.n	0xffff918
+10000116:	e3ff      	b.n	0x10000918
+10000118:	f3bf 8f4e 	dsb	st
+1000011c:	f3bf 8f5e 	dmb	st
+10000120:	f3bf 8f61 	isb	#1
+10000124:	f3ef 8001 	mrs	r0, IAPSR
+10000128:	f3ef 8009 	mrs	r0, PSP
+1000012c:	f380 8801 	msr	IAPSR, r0
+10000130:	f380 8400 	msr	CPSR_s, r0
+10000134:	f380 8c00 	msr	CPSR_fs, r0
+10000138:	f000 f800 	bl	0x1000013c
+1000013c:	f3ff d7ff 	bl	0x1100013e
+10000140:	f400 d000 	bl	0xf000144
+10000144:	f7ff fffe 	bl	0x10000144
+10000148:	b6ff      			@ <UNDEFINED> instruction: 0xb6ff
+1000014a:	e800 e7fe 			@ <UNDEFINED> instruction: 0xe800e7fe
+1000014e:	b910      	cbnz	r0, 0x10000156
+--- exit 0

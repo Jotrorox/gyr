@@ -1,0 +1,4 @@
+--- stderr
+mote: error: test: --on-device runs tests on hardware, which is not in Phase 1; mote test runs them in the simulator
+1 error generated.
+--- exit 2

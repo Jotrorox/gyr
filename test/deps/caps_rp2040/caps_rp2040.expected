@@ -1,0 +1,4 @@
+deps     2 packages
+pixels   path ../pixels
+big      path ../big
+--- exit 0

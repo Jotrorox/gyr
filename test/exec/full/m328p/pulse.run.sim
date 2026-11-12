@@ -1,0 +1,13 @@
+# mote: sim pulse.mt
+# PB5 toggles every 100 ms (Timer0 ticks of 1.024 ms); three presses of
+# PB0 are six changes, each counted by the ISR and mirrored on PB4.
+until 1050ms
+at 150ms: PB0 low
+at 151ms: PB0 z
+at 250ms: PB0 low
+at 251ms: PB0 z
+at 350ms: PB0 low
+at 351ms: PB0 z
+expect PB4 toggles 6
+expect PB5 toggles 11
+expect stop sleep

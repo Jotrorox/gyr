@@ -1,0 +1,8 @@
+# mote: sim hook.hex --target atmega328p --regions hook_wrong.regions
+# The write hook on data stacks (docs/stacks.md §9, docs/sim.md §9.3):
+# hook.hex is scratch_loop.mt built with `mote build scratch_loop.mt --sim
+# --debug -o hook.hex`, whose own table (a tail line per stack, the top
+# read at each store) keeps the hook silent, as test/stacks/run.sh shows
+# for every program here. hook_wrong.regions misplaces the stack's tail
+# by two bytes, and the hook fires at the first stores below the top.
+expect stop break

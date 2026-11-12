@@ -1,0 +1,3 @@
+# mote: sim src/main.mt --log blink.log
+# blink sends no log: --log has nothing to write.
+until 1ms

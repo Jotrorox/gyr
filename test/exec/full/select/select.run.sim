@@ -1,0 +1,7 @@
+# mote: sim select.mt
+# The press at 30 ms ends the second with_timeout; the selects and the
+# join follow, each logged; the cancelled guarded() arms give the lock back.
+until 200ms
+at 30ms: GPIO2 low
+at 31ms: GPIO2 z
+expect stop sleep

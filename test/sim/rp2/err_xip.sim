@@ -1,0 +1,6 @@
+# mote: sim ssi.hex --std ../../../std --target rp2040
+# The SSI left disabled after the JEDEC ID: the next fetch from a flash
+# line not in the cache is an XIP read nothing can serve, a simulator
+# error (docs/sim_rp2.md §9).
+at 0us: mem 0x20002000 1
+expect stop error

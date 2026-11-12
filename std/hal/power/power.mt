@@ -3,7 +3,7 @@
 
 use hal.cpu
 use hal.device.Wake
-use hal.devices.attiny85.{MCUCR, Mode, WDTCR}
+use hal.devices.attiny85.{MCUCR, Mode}
 
 // Sleeps in `mode` (the manifest's enum Mode) until an interrupt wakes
 // the part, then goes on; the register sequence of the ATtiny85: MCUCR's
@@ -19,15 +19,17 @@ pub fn sleep(mode: Mode, wake_on: [Wake; ..8]) {
     MCUCR.se = 0
 }
 
-// Resets the part through the watchdog (its shortest timeout, 16 ms).
+// Resets the part: through the watchdog (its shortest timeout, 16 ms), or
+// behind a micronucleus bootloader by a jump into it (hal.cpu.restart,
+// docs/hw.md §5).
 pub fn reset() -> never {
-    WDTCR = 0x18
-    WDTCR = 0x08
+    cpu.restart()
     loop {}
 }
 
 // Why a trap stopped the program (docs/avr.md §7: the codes are the
-// order of the IR's trap reasons, from 1).
+// order of the IR's trap reasons, from 1; a failed assert shares
+// Unreachable, a stale pool link Unwrap).
 pub enum Reason { Overflow = 1, DivZero = 2, Shift = 3, Bounds = 4, Unreachable = 5, Cancelled = 6, Unwrap = 7 }
 
 // A trap: the reserved word the trap handler wrote, which holds the

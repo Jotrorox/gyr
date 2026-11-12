@@ -1,0 +1,9 @@
+stop      until
+time      500000 cycles (4.000 ms), 235981 executed, 0 asleep (0.000 us)
+core 1    held
+stack     core 0: 0 bytes
+reset     SYSRESETREQ at 149181 (1.193 ms)
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+timer     1761 us counted, 0 alarms fired
+expect    3 met
+--- exit 0

@@ -1,0 +1,4 @@
+# A clock no PLL setting makes exactly from the 12 MHz crystal.
+[target]
+device = "rp2040"
+clock = "133.33MHz"

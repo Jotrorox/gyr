@@ -1,0 +1,7 @@
+# mote: sim systick.mt
+# SysTick interrupts ten times (`ticks`, 0x20000000: 10); each wakes main
+# from wfi once (`wakes`, 0x20000004: 10); then main stops SysTick and
+# returns.
+expect stop break
+expect exceptions 10
+expect mem 0x20000000 10 0 0 0 10 0 0 0

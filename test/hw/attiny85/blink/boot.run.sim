@@ -1,0 +1,7 @@
+# mote: sim src/main.mt
+# Three seconds after power-on the model is still in the bootloader (it
+# runs 5.911 s, docs/sim.md §12): the LED has not moved, and the report
+# says where the run stopped.
+until 3s
+expect PB1 toggles 0
+expect stop until

@@ -1,0 +1,15 @@
+[deps]
+a = { git = "https://example.org/a.git", branch = "main" }
+b = "1.0"
+c = { git = "https://example.org/c.git" }
+d = { git = "https://example.org/d.git", rev = "abc123" }
+e = { path = "../meter", version = "1" }
+f = { path = "../meter", git = "../meter" }
+g = { path = "../meter", tag = "v1" }
+h = { git = "../x", tag = "v1", rev = "0123456789abcdef0123456789abcdef01234567" }
+i = { }
+a = { path = "../meter" }
+j = ../meter
+
+[deps.k]
+path = "../meter"

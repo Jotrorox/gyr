@@ -1,0 +1,9 @@
+enum Op: size 1, align 1, tag 1
+    1  Nop
+    7  Jump
+  255  Halt
+enum Op..: variable size 1 to 1, align 1, tag 1
+    1  Nop: 1 byte
+    7  Jump: 1 byte
+  255  Halt: 1 byte
+--- exit 0

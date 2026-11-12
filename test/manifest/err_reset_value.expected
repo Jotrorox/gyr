@@ -1,0 +1,9 @@
+--- stderr
+err_reset_value.mt:6:9: error: register 'A' is 1 byte wide; its reset value 256 does not fit
+   6 | #[reset(256)]
+     |         ^~~
+err_reset_value.mt:10:9: error: the reset value of register 'B' is an integer literal
+  10 | #[reset(A)]
+     |         ^
+2 errors generated.
+--- exit 1

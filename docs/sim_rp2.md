@@ -1,0 +1,566 @@
+# The RP2040's peripherals in the simulator — the specification of `src/sim_rp2.c`
+
+This file is the spec of the RP2 family's peripheral models on the
+Cortex-M simulator (Phase 2, task 24) and of how `mote sim` builds the
+simulator's machine from a Cortex-M part's manifest. The core, the bus,
+the NVIC and the peripheral interface are docs/sim_cm.md's; the manifest's
+facts are docs/manifest.md §16's. The code follows this file; when they
+disagree, the code is wrong or this file is changed first, in the same
+commit. Sources: the RP2040 datasheet (build-date 2024-07) for every
+register and its reset value; ARM's PL011 Technical Reference Manual
+(DDI 0183) for the UART. Where this file picks a number the documents do
+not give (a PLL's lock time, the XIP miss cost, an APB wait state), it says
+so; a measurement on the board (task 29) wins over it.
+
+| file | what |
+|---|---|
+| `src/sim_rp2.c` | the models: RESETS, XOSC, PLL, the watchdog's tick, CLOCKS, TIMER, PADS, SIO, PL011, IO bank, XIP_SSI with the QSPI flash and the QSPI pads (§9), and the stand-in `absent` |
+| `src/sim_cm.c` | the boot ROM's start (§2.1) and the cache-miss hook XIP_SSI serves (§9) |
+| `src/sim_pio.c` | the PIO blocks (`pio`): docs/sim_pio.md |
+| `src/sim_dma.c` | the DMA (`dma`, task 37): §13 |
+| `src/driver.c` | `cm_machine_from_manifest`, and `mote sim --target` choosing the Cortex-M simulator by the manifest's architecture (§2) |
+
+Nothing in `src/` names a part: a model is the kind of block it simulates,
+and the manifest's `BLOCKS` says which blocks a part has, where, and with
+which interrupts and reset bits.
+
+## 1. Words
+
+As docs/sim_cm.md §1. **Time** is cycles of the machine's clock, which for
+a manifest's machine is `DEVICE.clock` (125 MHz on the RP2040, or the
+configured `[target] clock`); the **core clock** is clk_sys, which the
+program sets (§4), and a core cycle takes clock / clk_sys cycles of time
+(docs/sim_cm.md §7.1).
+
+## 2. The machine from a manifest
+
+`mote sim PROG.hex --target rp2040` (or `[target] device` in mote.toml)
+loads the manifest through the front end, as `mote check --target` does;
+a manifest whose `DEVICE.arch` is an Arm architecture selects the
+Cortex-M simulator, `cm_machine_from_manifest` fills its `struct
+cm_machine`:
+
+| machine | from |
+|---|---|
+| name, clock | `DEVICE.name`, `DEVICE.clock` |
+| core clock at reset | `DEVICE.osc` when a `clocks` block exists (the part starts on its ring oscillator), else the clock |
+| arch | `ArmV6m`; another architecture is refused until the M33 (task 27) |
+| cores | `CAPS.cores` |
+| NVIC | `CORTEX.irqs`, `CORTEX.prio_bits` |
+| boot | `CORTEX.vectors`: the vector table a program without a second stage starts from (VTOR's reset value) |
+| stage2 | the manifest's `BOOT2` (docs/manifest.md §16.6): its size, `DEVICE.flash.start`, its load address and whether its CRC is checked; the boot ROM's start (§2.1) runs it when the image holds it |
+| UF2 family | `UF2.family`, which `mote sim PROG.uf2` checks the file's against |
+| CPUID, SysTick's reference | `CORTEX.cpuid`; every clock / `CORTEX.systick_ref` cycles |
+| memory regions | `MEMORY`: `w` RAM, else read-only; `x`, cost, wait, miss and line as docs/sim_cm.md §6. The bootrom is not in `MEMORY`: the simulator does not have its contents, so an access to it is a HardFault |
+| peripherals | `BLOCKS`: each block a peripheral region of its base and size, cost and wait, with the model its `model` names and its parameters (`reset`, `irq`, `unit`, `hz`); the `clocks` model also gets `rosc`, `DEVICE.osc` |
+| pins | the manifest's pins, in order (GPIO0..GPIO29) |
+| interrupt names | `VECTORS[15 + n]` for interrupt n |
+
+A block whose model the simulator has not got becomes the stand-in
+`absent`: every access to it is a simulator error naming the block (the
+RP2040's `DMA` was one until task 37; both parts' manifests now name
+only modelled blocks, and `test/sim/rp2/err_absent.sim`'s load from the
+DMA is the DMA model's refusal of a block held in reset). `mote sim --target rp2040 --manifest`
+prints the machine (`test/sim/rp2/manifest.sim`). A program's `.mt` files
+are built by the Thumb backend and run on this machine (docs/thumb.md §11).
+
+### 2.1 The boot ROM's start
+
+The simulator does not have the boot ROM's contents; it models what the
+boot ROM does to start a program from flash (datasheet §2.8.1):
+
+- **An image with a second stage** — any byte of the `stage2` range
+  (256 bytes from 0x10000000) put there by the image: an image `mote
+  build` made for the part, from a `.uf2`, a `.hex` or a raw `.bin` (a
+  `.bin` loads at the start of flash when its first 256 bytes pass the
+  CRC check, else at `boot`: a `--sim` image has no second stage). The
+  reset (and every system reset after it, `SYSRESETREQ` included) checks
+  the CRC-32 of the first 252 bytes against the last four, as the boot
+  ROM does; a mismatch refuses the image (`the boot ROM refuses the
+  image: the CRC-32 of the 252 bytes at 0x10000000 is …, and the second
+  stage's last four bytes hold …; the rp2040 would come up as a USB drive
+  instead (BOOTSEL)`, exit 1; `boot2_crc.sim`). Else it copies the 256
+  bytes to 0x20041F00 and starts core 0 there in Thumb state with `lr` 0
+  (enter the program when done), `VTOR` 0 (the boot ROM's own table, so
+  the second stage must set it) and the MSP at the load address (the
+  boot ROM's own stack pointer is not documented; the model's is just
+  below the copy). The second stage then runs on the models like any
+  code: it sets XIP_SSI up (§9), writes VTOR and enters the program
+  through its vector table. The report says so (`boot      the boot ROM's
+  start: the second stage's CRC-32 0x7a4eb274 checked, 256 bytes copied
+  to 0x20041f00 and called with lr 0`). `boot2.sim` boots the Pico's
+  blink from its `.uf2` into main.
+- **An image without one** (`mote sim FILE.mt`, whose image is
+  `--sim`'s, and the hand-written programs of this directory) starts at
+  the vector table at `boot`, as a debugger's load and reset would: core
+  0's MSP and PC from it, `VTOR` = `boot`. XIP_SSI is then as the boot ROM
+  leaves it before it calls a second stage (§9).
+
+### 2.2 The RP2350's boot ROM: the IMAGE_DEF
+
+A machine whose record has `imagedef` (from a manifest with `IMAGE_DEF`,
+docs/manifest.md §20.2; the RP2350) starts as the RP2350's boot ROM
+does from flash (datasheet §5.9): it scans `imagedef_scan` (4096) bytes
+from the start of flash, word by word, for a block from the start marker
+0xffffded3 through its items (one-byte or two-byte sizes in words) to
+the LAST item and the end marker 0xab123579, and takes the first block
+whose IMAGE_TYPE item says an executable for Arm on the RP2350. Its
+VECTOR_TABLE item, when present, gives the vector table (else the start
+of the image), its ENTRY_POINT item the PC and MSP (else the table's);
+core 0 starts there with `VTOR` the table's address. No block, or none
+of an Arm executable, refuses the image (`the boot ROM refuses the image:
+no IMAGE_DEF block of an Arm executable for the rp2350 in the first 4096
+bytes of flash; the rp2350 would come up as a USB drive instead
+(BOOTSEL)`, exit 1). The report says so (`boot      the boot ROM's start:
+the IMAGE_DEF at 0x10000010, entered through the vector table at
+0x10000000`). An image `mote sim FILE.mt` builds has the block too, so
+every program on the RP2350 starts this way; there is no second stage.
+
+`mote sim PROG.uf2` reads the file as `mote flash` writes it
+(docs/flash.md §9.1: every field checked), refuses another family than
+`UF2.family`, and loads each block at its address. Without `--target` it
+runs on the part the image's record beside it names (`PROG.fmt`'s
+`part`), so `mote sim blink.uf2` after `mote build` needs no option; the
+AVR simulator refuses a `.uf2`.
+
+**Bus conventions** shared by the APB models (every model but the SIO):
+a block's 16 KB holds four 4 KB windows, the registers at +0x0000 and
+their atomic aliases at +0x1000 (xor), +0x2000 (set) and +0x3000 (clear),
+as `ATOMIC` says (datasheet §2.1.2). A write through an alias is handed
+to the model as "these bits become this", so a write-1-to-clear register
+written through the set alias clears the bits written, as on the part;
+a read of an alias reads the register. A byte or halfword store is
+replicated across the word (datasheet §2.1.4); a narrow load takes its
+lane. A register a model does not implement is a simulator error naming
+the block, the address and the register when known, never a silent zero.
+
+## 3. RESETS
+
+`RESET` (rw), `RESET_DONE` (ro, the complement of `RESET`); `WDSEL` is
+not modelled. The state a program finds is the bootrom's: every block
+held in reset but `IO_QSPI` and `PADS_QSPI`, which it releases to reach
+the flash (`RESET` reads 0x01FFFDBF). A block with a `reset` parameter
+whose bit is set **does not respond**: an access is a simulator error
+(`... which is held in reset (RESETS_RESET bit 22): clear the bit and
+wait for RESET_DONE first`, `err_held.sim`). `RESET_DONE` follows `RESET`
+at once. Setting a bit puts the block back to its reset state (its model's
+`reset`), and a block in reset drives no pin.
+
+## 4. The clocks: XOSC, the PLLs, CLOCKS
+
+**XOSC** (`hz` its crystal): `CTRL` (`freq_range`, `enable`: 0xFAB starts
+it, 0xD1E stops it, anything else sets `STATUS.badwrite`), `STATUS`
+(`enabled`, `badwrite` w1c, `stable`), `STARTUP` (`delay`, `x4`), `COUNT`
+(counts down at the crystal's rate), `DORMANT` (writing the dormant key
+is an error: dormant is not modelled). `STATUS.stable` sets `delay × 256`
+(× 4 with `x4`) crystal cycles after the enable.
+
+**PLL** (`PLL_SYS`, `PLL_USB`; reset bits 12 and 13): `CS` (`refdiv`,
+`bypass`, `lock` ro), `PWR` (`pd`, `dsmpd`, `postdivpd`, `vcopd`; resets to
+0x2D), `FBDIV_INT`, `PRIM` (`postdiv1`, `postdiv2`). The reference is the
+XOSC. With `pd` and `vcopd` clear, `refdiv` ≥ 1, `fbdiv` 16..320 and the
+VCO (ref / refdiv × fbdiv) within 400..1600 MHz, `lock` sets **20 µs**
+later (`PLL_LOCK_US`, the model's figure); changing `refdiv`, `fbdiv`, `pd`
+or `vcopd` starts the lock again, `postdivpd` and `PRIM` do not. The
+output is VCO / (postdiv1 × postdiv2), the reference with `bypass`, and
+nothing while unlocked or powered down.
+
+**CLOCKS**: the register file of the block, with what the clocks need
+computed from it:
+- clk_ref: `CLK_REF_CTRL.src` 0 the ring oscillator (`rosc`), 2 the XOSC,
+  1 its aux (`auxsrc` 0, PLL_USB); divided by `CLK_REF_DIV.int` (0: 4).
+  `CLK_REF_SELECTED` reads `1 << src` at once (the glitchless mux).
+- clk_sys: `CLK_SYS_CTRL.src` 0 clk_ref, 1 its aux (`auxsrc` 0 PLL_SYS, 1
+  PLL_USB, 2 the ring oscillator, 3 the XOSC); divided by `CLK_SYS_DIV`
+  (24.8, `int` 0: 2^24). `CLK_SYS_SELECTED` reads `1 << src`.
+- clk_peri (the UARTs' clock): `CLK_PERI_CTRL.enable` and `auxsrc` (0
+  clk_sys, 1 PLL_SYS, 2 PLL_USB, 3 the ring oscillator, 4 the XOSC).
+- The other clocks' registers are kept and read back; their `SELECTED`
+  read 1; `ENABLED0/1` read what `WAKE_EN0/1` enable; the resus status
+  and interrupt read 0, forcing a resus is an error; the frequency counter
+  (`FC0_*`) is not modelled.
+
+Every change recomputes them: **clk_sys becomes the core clock**
+(`cms_set_core_clock`), so after the startup's switch to the PLL a core
+cycle is a cycle of time; clk_ref feeds the watchdog's tick (§7). A
+clk_sys of nothing (its source off or unlocked) stops the core: a
+simulator error naming the two control registers (`err_clksys.sim`).
+`clocks.sim` runs `clock_init()`'s sequence (docs/manifest.md §16.3).
+
+## 5. The IO bank and the pads
+
+**IO_BANK0** (reset bit 5, `irq` IO_IRQ_BANK0): `GPIOn_STATUS` (ro),
+`GPIOn_CTRL` (`funcsel`, `outover`, `oeover`, `inover`, `irqover`; reset
+0x1F, no function), `INTR0..3`, `PROCk_INTE/INTF/INTS0..3` for both
+cores, `DORMANT_WAKE_INTE/INTF/INTS`. The IO bank **drives the pins**: a
+pin is driven by the function its `funcsel` selects — 5 the SIO (§6), 2
+a UART by the bank's function map (pin p belongs to UART `((p + 4) >> 3) &
+1`, `p % 4` 0 its TX, 1 its RX: GPIO0/1 UART0, GPIO4/5 UART1, GPIO12/13
+UART0, …), 6 and 7 the first and second `pio` block (PIO0, PIO1;
+docs/sim_pio.md §7), 31 nothing — then `outover` (invert, low, high) and
+`oeover` (invert, off, on), then the pad's `od`. Another function is a
+simulator error until its model exists (`err_funcsel.sim`: PWM).
+
+A pin's **input** to the peripherals is its level, or its pad's pull when
+nothing drives it (`pue` up, else low), 0 without `ie`, then `inover`.
+For each pin the bank keeps `level_low` and `level_high` (following the
+input) and latches `edge_low` and `edge_high` (w1c) in `INTRn`; core k's
+IO_IRQ_BANK0 line is high while `(INTR | PROCk_INTF) & PROCk_INTE` is not
+0, a line to that core's NVIC only (`cms_irq_level_core`). `STATUS`
+reports the function's output and enable, what reaches the pad, the
+input, and (bits 24, 26) whether an enabled interrupt of the pin is
+pending for core 0. The bank takes its inputs again whenever one can change: at
+every change of a pin's level, `z` included (docs/sim_cm.md §9.4: a
+pulled-up pin the script lets go rises), and at every write of a pad
+(a pull or the input enable changed), so an edge is latched however it
+comes (test/rp2040/heartbeat.run.sim's button).
+
+**PADS_BANK0** (reset bit 8): `VOLTAGE_SELECT`, `GPIO0..29` (reset 0x56:
+`ie`, 4 mA, `pde`, `schmitt`), `SWCLK`, `SWD`. `od`, `ie`, `pue` and `pde`
+act as above; drive strength, slew and Schmitt are kept and do nothing.
+`iobank.sim` and `regs.sim` cover the overrides, the pulls and `od`.
+
+## 6. The SIO
+
+Single-cycle (`BLOCKS` cost 1), word accesses only (another size is an
+error), no atomic aliases; `irq` is SIO_IRQ_PROC0, `irq + 1` PROC1.
+
+- `CPUID`: the number of the core that reads it.
+- `GPIO_OUT`, `GPIO_OE` with their `_SET`, `_CLR`, `_XOR` (30 bits);
+  `GPIO_IN`: every pin's input (§5); the `GPIO_HI_*` registers are kept,
+  `GPIO_HI_IN` reads 0 (the QSPI pins are not modelled).
+- **The FIFOs**: two of 8 words, core 0 → core 1 and back. `FIFO_WR`
+  pushes to the other core's, or sets this core's `wof` when it is full;
+  `FIFO_RD` pops this core's, or reads 0 and sets `roe`. `FIFO_ST`: `vld`
+  (this core's has a word), `rdy` (the other's has room), `wof`, `roe`
+  (w1c). Core k's SIO_IRQ_PROCk is high, on its own NVIC only, while
+  `vld | wof | roe`.
+- **The held core's bootrom** (datasheet §2.8.2): while core 1 is held,
+  the words core 0 writes go to the bootrom's wait loop instead: each is
+  echoed into core 0's FIFO at once, and the sequence 0, 0, 1, vector
+  table, stack pointer, entry starts core 1 there (`cms_core_start`, then
+  `VTOR`); a 0 starts the sequence over, any other unexpected word resets
+  it. The report says when (`sio  core 1 launched at T by the bootrom's
+  handshake (…)`). The echo's latency is the model's: none. A core started
+  by a test (`cms_core_start`) uses the FIFO as a program would.
+  `fifo.sim` launches core 1 the pico-sdk's way and exchanges words.
+- **Spinlocks** `SPINLOCK0..31`: a read claims a free lock and returns `1
+  << n`, else 0; a write releases it; `SPINLOCK_ST` shows them.
+- **The divider**, one per core: writing a dividend or divisor (`U` or
+  `S`) starts a division whose `DIV_QUOTIENT` and `DIV_REMAINDER` are
+  ready 8 core cycles later (`DIV_CSR.ready`; `dirty` until the quotient
+  is read). Reading a result before then is a simulator error (the part
+  returns a partial result; `err_divider.sim`). Division by 0 gives the
+  quotient 0xFFFFFFFF (signed: −1, or 1 for a negative dividend) and the
+  dividend as remainder; writing a result register sets it, ready.
+- The interpolators (`INTERP0/1_*`) are not modelled.
+
+`sio.sim` covers the divider and the spinlocks.
+
+## 7. The watchdog's tick and TIMER
+
+**WATCHDOG**: `TICK` (`cycles`, `enable`; `running` reads 1 while it
+ticks; resets to 0x200, enabled with 0 cycles, which gives no ticks),
+`SCRATCH0..7`, `REASON` (0), `LOAD`, `CTRL` (setting `ENABLE` or
+`TRIGGER` is an error: the watchdog's reset is not modelled). The tick
+comes every `cycles` cycles of clk_ref; the count is kept in closed form
+and rebased when `TICK` or clk_ref changes.
+
+**TIMER** (reset bit 21, `irq` its first alarm's interrupt): the 64-bit
+microsecond count is the ticks plus an offset. A reset of the watchdog,
+whose ticks it counts, starts the count again from 0 with them (a
+SYSRESETREQ resets both). `TIMEHW` then `TIMELW` set
+it; reading `TIMELR` latches the high word into `TIMEHR`; `TIMERAWH/L`
+read without the latch. `ALARM0..3` arm on a write; an armed alarm matches
+on the tick at which the count's low word equals it — a full wrap ahead
+if it equals it when written, as on the part — then disarms and sets its
+`INTR` bit. `ARMED` (w1c disarms), `INTR` (w1c), `INTE`, `INTF`, `INTS`;
+alarm k's line is `irq + k`, high while its `INTS` bit is. `PAUSE` holds
+the count; `DBGPAUSE` is kept (no debugger halts it). `timer.sim` wakes
+the core every 100 µs.
+
+## 8. The PL011 UARTs
+
+`pl011` (`reset`, `irq`, `unit`: which UART the IO bank's function map
+gives it): `DR`, `RSR`, `FR`, `ILPR`, `IBRD`, `FBRD`, `LCR_H`, `CR` (reset
+0x300), `IFLS` (reset 0x12), `IMSC`, `RIS`, `MIS`, `ICR`, `DMACR`, and the
+identification registers. A bit lasts 16 × (`IBRD` + `FBRD` / 64) cycles of
+clk_peri, taken when a frame starts (the PL011's latch of the divisors on
+an `LCR_H` write is not modelled).
+
+- **Transmit**: `DR` writes go to the TX FIFO (32 deep with `LCR_H.fen`,
+  else one); with `CR.uarten` and `txe` the transmitter sends each as a
+  frame — a start bit, 5 to 8 data bits (`wlen`), the parity bit with
+  `pen` (even with `eps`, stick with `sps`), one or two stop bits (`stp2`)
+  — on its line, which drives the pin its function selects (§5), so the
+  script's `uart` decoder and the VCD see it. The line idles high.
+- **Receive**: with `uarten` and `rxe`, a falling edge on its RX pin
+  starts a frame, sampled in the middle of each bit; the byte goes to the
+  RX FIFO, or a framing error (stop bit low) sets `RIS.fe` and `DR`'s bit
+  8, a full FIFO loses it and sets `oe`. `at TIME: uart PIN BAUD "TEXT"`
+  (docs/sim.md §9.1) is the scripted source.
+- `FR`: `txfe`, `rxff`, `txff`, `rxfe`, `busy` (a frame on the line or a
+  byte waiting). `RIS`: `tx` while the TX FIFO is at or below its `IFLS`
+  level (empty without the FIFO), `rx` while the RX FIFO is at or above
+  its level (any byte without it), `rt` after 32 bit periods without a
+  frame while the RX FIFO holds data, and the error bits; `ICR` clears
+  `rt` and the errors (the levels follow the FIFOs). The line `irq` is
+  high while `RIS & IMSC` is not 0.
+- **DMA requests** (task 37, §13): with `DMACR.TXDMAE` the TX line (the
+  block's `dreq` parameter) is high while the TX FIFO has room; with
+  `RXDMAE` the RX line (`dreq` + 1) while the RX FIFO holds a byte (the
+  PL011's single requests; the burst requests and `DMAONERR` are not
+  modelled, and setting `DMAONERR` is an error). They change wherever the
+  FIFOs or `DMACR` do, and the DMA model hears each change at its time.
+- Loopback (`CR.lbe`), IrDA and the modem lines are not modelled;
+  enabling loopback is an error.
+
+The report line gives what was sent and how many bytes came in
+(`UART0  tx "Mote\n" (5 bytes), rx 5 bytes`). `uart.sim` echoes through
+the receive interrupt; `regs.sim` sends 8E2 frames with the FIFOs.
+
+## 9. XIP_SSI, the QSPI flash and the QSPI pads
+
+**XIP_SSI** (`ssi`: the Synopsys DW_apb_ssi of datasheet §4.10, word
+accesses only, no atomic aliases): `CTRLR0`, `CTRLR1`, `SSIENR`, `MWCR`,
+`SER`, `BAUDR`, `TXFTLR`, `RXFTLR`, `IMR`, `DMACR`, `DMATDLR`,
+`DMARDLR`, `RX_SAMPLE_DLY`, `SPI_CTRLR0`, `TXD_DRIVE_EDGE` kept and read
+back; `TXFLR`, `RXFLR`, `SR` (`busy`, `tfnf`, `tfe`, `rfne`, `rff`) from
+the FIFOs; `ISR`, `RISR` and the clearing reads (`TXOICR` … `ICR`) 0;
+`IDR` 0x51535049 and `SSI_VERSION_ID` 0x3430312A (the reset values). As
+the hardware, every register but `SSIENR`, `SER`, `IMR`, `DMACR` and
+`MWCR` may be written only while `SSIENR` is 0; a write while it is 1 is
+a simulator error (the DW block ignores it; `err_ssi_enabled.sim`).
+Clearing `SSIENR` empties both 16-word FIFOs and ends a transfer. The
+state a program finds is the boot ROM's before it calls a second stage
+(its `flash_enter_cmd_xip`): enabled, slave 0 selected, `CTRLR0`
+0x001F0300 and `SPI_CTRLR0` 0x03000218 (the serial 0x03 read), `BAUDR`
+6 (the model's: the datasheet does not give the boot ROM's divisor).
+
+Two kinds of transfer are modelled, each a chip-select of the flash:
+
+- **Transmit and receive** (`tmod` 0, standard frames of 8 bits): a word
+  written to `DR0` goes to the TX FIFO; the shifter takes one at a time,
+  8 SCK cycles of `BAUDR` core cycles each (SCK = clk_sys / `BAUDR`, taken
+  at the core clock of the moment), and puts the flash's answer to it in
+  the RX FIFO; the transfer lasts while the TX FIFO refills before the
+  shifter runs dry, and ends (chip select released) when it does. Reading
+  `DR0` with the RX FIFO empty, or a 17th TX word, is a simulator error.
+- **The enhanced EEPROM read** (`tmod` 3, dual or quad `spi_frf`): it
+  starts once the TX FIFO holds the command (when `inst_l` is not 0) and
+  the address word; the flash takes them as `SPI_CTRLR0` says and the
+  read lasts the command, address, `wait_cycles` and `CTRLR1.ndf + 1`
+  32-bit data clocks; its data words (0xFFFFFFFF: what is read is not
+  modelled) go to the RX FIFO. The flash must answer that read (below).
+  Other modes (transmit only, receive only, a standard EEPROM read) are
+  simulator errors.
+
+**The flash** is the W25Q family's command set, which the Pico's
+W25Q16JV and most QSPI NOR flash share: status registers SR1 (`BUSY`,
+`WEL`, the protection bits) and SR2 (`QE` bit 1 and its other writable
+bits, non-volatile: they survive a reset; at power-on 0, a fresh chip).
+Single-line commands: `0x05` and `0x35` read SR1 and SR2 on every byte
+after the command; `0x06` / `0x04` set / clear `WEL` when chip select is
+released; `0x01` writes SR1 and, with a second byte, SR2, if `WEL`, when
+chip select is released, then is busy for **10 ms** (`FLASH_TW_US`, the
+family's typical tW; the datasheet maximum is 15 ms) and clears `WEL`; a
+busy flash answers only the status reads; `0x9F` gives the JEDEC ID EF
+40 15. Any other command is a simulator error naming it. The quad read
+`0xEB` takes 24 address bits and 8 mode bits on four lines (`addr_l` 8,
+`trans_type` 1C2A, then 4 dummy clocks): it needs `QE` (without it the
+flash ignores the read: no data, counted in the report), and mode bits
+whose M5–4 are `10` (0xA0) leave the flash in **continuous-read mode**,
+where the next read is sent without a command (`inst_l` 0, `trans_type`
+2C2A) and the mode bits decide again. A single-line command while the
+flash is in that mode is a simulator error (the flash would take it for
+address bits); the system reset's model leaves the mode (the boot ROM
+sends the exit sequence).
+
+**XIP.** A cache miss in the XIP region (any memory region with a cache,
+docs/sim_cm.md §6) is a read through the SSI: XIP_SSI registers itself
+with `cms_set_miss_hook` and checks, at every miss, that the read it would
+make is one the flash answers: the SSI enabled and idle, `CTRLR0` 32-bit
+frames in EEPROM-read mode, an even `BAUDR` of 2 or more, and with
+`inst_l` 0 the continuous quad read (`spi_frf` quad, 2C2A, `addr_l` 8,
+`wait_cycles` 4, `QE`, the flash in continuous-read mode; `XIP_CMD`'s mode
+bits decide whether it stays), with `inst_l` 8 bits the serial `0x03`
+(`addr_l` 6, no wait) or `0x0B` (8 wait cycles) with the flash not in
+continuous-read mode. Anything else is a simulator error at the fetch or
+load that missed (`an XIP read at 0x10000200 misses the cache, and XIP_SSI
+cannot serve it: XIP_SSI is disabled (SSIENR 0) …`; `err_xip.sim`,
+`err_xip_quad.sim`). What the data is never depends on the SSI: flash
+reads return the image's bytes (`MEMORY`'s region) whatever the set-up,
+before and after the second stage; a hit costs nothing of the SSI, a miss
+the region's fixed `miss` cycles (docs/sim_cm.md §6), not the SSI's
+clocks. So a program that runs from flash while it turns XIP off works
+until its next miss, as on the part.
+
+The report has two lines once a program touched XIP_SSI (none
+otherwise): the flash's commands in runs (`35 06 01 05 x845 eb`, at most
+24 runs), SR1, SR2, the status writes and when QE was set, ignored quad
+reads, and whether it is in continuous-read mode; then the XIP set-up
+(`XIP quad I/O 0xEB, no command, mode 0xa0` or `XIP command 0x03`),
+`CTRLR0`, `SPI_CTRLR0`, `BAUDR`, `RX_SAMPLE_DLY` and the misses served.
+`ssi.sim` reads the JEDEC ID from SRAM and sets XIP up again; `boot2.sim`
+shows the W25Q080 second stage's whole sequence.
+
+**PADS_QSPI** (`qspipads`, `reset` 9: released by the boot ROM, §3):
+`VOLTAGE_SELECT` and the six pads `GPIO_QSPI_SCLK`, `SD0`..`SD3`, `SS`
+(reset 0x56, 0x52 × 4, 0x5A), kept through the atomic aliases and read
+back; they drive nothing the model sees (the second stage's drive and
+Schmitt settings).
+
+## 10. Tests
+
+`test/sim/rp2/*.sim` run the programs beside them (`*.hex`, assembled
+from the `*.s` with `test/sim/rp2/assemble.sh`, which needs the GNU Arm
+toolchain and is not part of the suite; the vector table at 0x10000100,
+`rp2.inc` and `rp2end.inc` shared) on the machine of the RP2040's
+manifest: `gpio.sim` (Phase 2 task 24's case: `SIO.GPIO_OUT_SET` drives
+GPIO25 in the VCD, its times derived), `clocks.sim` (the startup's clock
+sequence, the core clock changing), `timer.sim` (an alarm every 100 µs),
+`uart.sim` (an echo), `fifo.sim` (core 1 launched by the bootrom's
+handshake, words both ways), `sio.sim` (divider, spinlocks), `iobank.sim`
+(function select, pads, edge interrupts), `regs.sim` (a register tour),
+`manifest.sim`, and the refusals `err_held.sim`, `err_unmodelled.sim`,
+`err_absent.sim`, `err_divider.sim`, `err_clksys.sim`, `err_funcsel.sim`.
+The ones that state timing derive it in their comment. Task 26's: `ssi.sim`
+(`ssi.s`: the JEDEC ID, XIP set up again from SRAM, a miss served),
+`err_xip.sim`, `err_ssi_enabled.sim`, `err_xip_quad.sim` (§9's refusals),
+`boot2.sim` (`boot2.uf2`, test/thumb/blink/blink.mt built for the part:
+the boot ROM's start, the W25Q080 sequence, main's LED) and `boot2_crc.sim`
+(the same file with a byte of its second stage changed: refused).
+`test/uf2.sh` builds blink afresh and boots its `.uf2`, `.bin` and `.hex`.
+
+## 11. Limits
+
+docs/sim_cm.md §9.8's; the FIFOs are 8 words (`FIFO_DEPTH`), the UART's
+32 (`UART_FIFO`), and its report keeps the first 256 bytes sent
+(`UART_LOG`); XIP_SSI's FIFOs are 16 words (`SSI_FIFO`), its report lists
+24 runs of flash commands (`FLASH_CMDS`).
+
+## 12. The RP2350 (task 27)
+
+The RP2350's manifest (docs/manifest.md §20) names the same kinds of
+block at its own addresses, with a block parameter `layout 2` where the
+RP2350 moved registers; each model translates a layout-2 offset to the
+RP2040's and is otherwise the model above (datasheet: RP2350, build
+2024-08):
+
+| model | what layout 2 changes |
+|---|---|
+| `io_bank` | 48 GPIOs (`NBANKGPIO`), `INTR`/`INTE`/`INTF`/`INTS` banks of six words after the 48 control pairs, function 8 PIO2 |
+| `pads` | 48 pads; each pad's `ISO` bit (8), set at reset (0x116): an isolated pad drives nothing and reads nothing until cleared, which hal.gpio does (the manifest's `PAD_ISO`) |
+| `sio` | the GPIO registers interleaved with their high bank (`GPIO_OUT` 0x10, `GPIO_HI_OUT` 0x14, `OUT_SET` 0x18 …), no divider; its FIFO interrupt on IRQ+0 for both cores |
+| `timer` | `LOCKED` and `SOURCE` (0x34, 0x38: the tick source, the TICKS block's `TIMERn` generator), the interrupt registers 8 bytes up; two of them, `TIMER0` and `TIMER1`, each its own report line |
+| `xosc` | `COUNT` at 0x10 |
+| `clocks` | the dividers' fields: `INT` at [23:16] for clk_ref, 16.16 for clk_sys, [17:16] for clk_peri; the registers after 0x78 renumbered |
+| `watchdog` | no `TICK` register: its tick is the TICKS block's `WATCHDOG` generator |
+| `resets` | parameters `all` (the mask of the block's bits, 29 here) and `boot` (what the boot ROM leaves held: every block but the QSPI pads and IO) |
+| `pio` | the PIO v1's registers (docs/sim_pio.md §11) |
+
+**TICKS** (`ticks`, new): six tick generators (`PROC0`, `PROC1`,
+`TIMER0`, `TIMER1`, `RISCV`, `WATCHDOG`), each `CTRL` (enable, running),
+`CYCLES` (the divisor of clk_ref) and `COUNT`; a generator ticks every
+`CYCLES` clk_ref cycles while enabled, which is what TIMER0/1 count (1
+µs when clk_ref is 12 MHz and `CYCLES` 12, as clock_init sets) and the
+watchdog's tick. SysTick's external reference is not modelled.
+
+The ARMv8-M Main core with its FPU is docs/sim_cm.md §3.1–§4.1. Every
+program of test/rp2040 but hook.mt runs on the RP2350 with its own script
+(`test/rp2350/run.sh`), the gate's PIO and log included.
+
+## 13. The DMA (task 37, `src/sim_dma.c`)
+
+`dma` (parameters `reset`, `irq`: the first of its interrupt lines,
+`channels`: 12 or 16, `layout 2` on the RP2350: four lines and its
+`CTRL` field places; datasheets: RP2040 §2.5, RP2350 §12.6):
+
+- **Per channel**, at 0x40 × n: `READ_ADDR`, `WRITE_ADDR`, `TRANS_COUNT`
+  (a write sets the reload value, a read gives the transfers left),
+  `CTRL_TRIG`, and the aliases `AL1_CTRL`, `AL1_READ_ADDR`,
+  `AL1_WRITE_ADDR`, `AL1_TRANS_COUNT_TRIG`, `AL2_CTRL`, `AL2_TRANS_COUNT`,
+  `AL2_READ_ADDR`, `AL2_WRITE_ADDR_TRIG`, `AL3_CTRL`, `AL3_WRITE_ADDR`,
+  `AL3_TRANS_COUNT`, `AL3_READ_ADDR_TRIG`. A write to a `_TRIG` register
+  of a non-zero value triggers the channel, if `CTRL.EN` is set and it is
+  not busy: the count reloads and it is busy (`CTRL.BUSY`); a count of 0
+  completes at once. A zero written to a trigger register is a null
+  trigger: nothing starts, and with `IRQ_QUIET` the channel's interrupt is
+  raised.
+- **`CTRL`**: `EN`, `HIGH_PRIORITY` (served first), `DATA_SIZE` (3 is
+  reserved: an error), `INCR_READ`, `INCR_WRITE` (and the RP2350's
+  `INCR_READ_REV`, `INCR_WRITE_REV`: decrementing), `RING_SIZE` with
+  `RING_SEL` (the read, or the write, address wraps within 2^RING_SIZE
+  bytes), `CHAIN_TO` (a channel that completes triggers that one, unless
+  it is itself), `TREQ_SEL` (a DREQ number below 64; 0x3B..0x3E the
+  pacing timers; 0x3F unpaced; the rest reserved: an error), `IRQ_QUIET`,
+  `BSWAP` (the bytes of a halfword or word reversed), `BUSY` (read only),
+  `WRITE_ERROR`, `READ_ERROR` (write 1 to clear) and `AHB_ERROR`.
+  `SNIFF_EN` is an error (the sniffer is not modelled).
+- **Interrupts**: `INTR` (a channel's bit is raised when it completes,
+  unless `IRQ_QUIET`; write 1 to clear), and per line k at 0x400 + 0x10 k
+  `INTRk` (the same `INTR`), `INTEk`, `INTFk` (forced), `INTSk` (`INTR &
+  INTEk | INTFk`; write 1 to clear `INTR`'s bits); line k is level
+  interrupt `irq + k`, high while `INTSk` is not 0.
+- After the lines (0x420 on the RP2040, 0x440 on the RP2350): `TIMER0..3`
+  (`X` [31:16], `Y` [15:0]: a timer-paced channel makes its j-th transfer
+  in the first clk_sys cycle c, counted from its trigger, with (c + 1) X /
+  Y ≥ j; X = 0 or X > Y never), `MULTI_CHAN_TRIGGER` (triggers each
+  channel of its bits), `CHAN_ABORT` (each busy channel of its bits stops:
+  at once, or after the write it has in flight lands; it reads the
+  channels still stopping; no interrupt), `N_CHANNELS`. `SNIFF_CTRL`,
+  `SNIFF_DATA`, `FIFO_LEVELS`, the debug registers at 0x800 and the
+  RP2350's security registers are not modelled: an access is an error.
+  The RP2350's `TRANS_COUNT` modes other than 0 are an error. The atomic
+  aliases at +0x1000, +0x2000, +0x3000 work as on every block.
+
+**Moving data.** The DMA runs on clk_sys (cycles counted as the PIO's,
+docs/sim_pio.md §6). Each cycle, the writes due land first, then at most
+one channel reads: high-priority channels before the others, round robin
+within each. A channel may read when it is busy, has no write in flight
+and its TREQ allows it: unpaced always; a DREQ while that line is high; a
+timer as above. Its read is in that cycle and its write in the next, each
+of `DATA_SIZE` bytes through the bus (`cms_bus_access`, docs/sim_cm.md
+§8: memory, or the peripheral's read or write hook, exactly as a core's
+load or store reaches it; not the System Control Space); the addresses
+step after each, the count goes down at each write, and the last write
+completes the channel. So an unpaced channel moves one element a cycle,
+and a paced one samples its DREQ only after its last write landed, so it
+never overruns the FIFO that asked (the DREQ handshake's counter is not
+modelled: this is the behaviour it guarantees). Bus contention with the
+cores is not modelled: neither slows the other. A channel whose read or
+write faults (no region, a read-only region, a refusing block, a
+misaligned address) halts with its error flags and the run stops naming
+the channel and the address.
+
+**Requests.** The DREQ lines are the PIO blocks' (docs/sim_pio.md §8,
+numbered from each block's `dreq` parameter) and the PL011s' (§8: the
+block's `dreq` parameter, TX, and the next, RX), subscribed to at the
+DMA's reset; nothing else drives one, so a channel paced by another DREQ
+waits for ever.
+
+**On time.** While a channel is busy the model is exact (docs/sim_cm.md
+§8): each of its cycles is a step of its own, between the cores'
+instructions and while they sleep, and a sleeping core's time moves to
+the DMA's next cycle; a paced channel waiting for its DREQ has no next
+event until a request line rises. With no channel busy the model is not
+advanced at all.
+
+**The write hook.** A DMA write to RAM is checked against the side table
+(docs/sim.md §9.3) as if core 0's current instruction stored it (its PC,
+which is the WFI's while the core sleeps): a DMA writing into memory the
+table marks as freed at that point is a hit (`test/dma/run.sh`: a table
+marking uart_rx.mt's buffer freed gets the DMA's writes as hits; the
+build's own table is silent).
+
+The report line lists each channel that moved data: `DMA       ch0 79
+transfers; ch1 8 transfers (busy)`. `--trace` shows each trigger,
+completion and abort.
+
+Tests: `test/dma/model/regs.mt` (mote test, register level, on both
+parts: an unpaced copy, `CHAIN_TO`, an abort of a timer-paced channel, the
+trigger aliases, interrupts with a null trigger, `IRQ_QUIET` and `INTF0`,
+`MULTI_CHAN_TRIGGER` and `N_CHANNELS`, halfwords with `BSWAP`, bytes into
+a write ring), `test/dma/model/err_size.mt`, `err_fault.mt`,
+`err_sniff.mt`, `err_mode.mt` (the refusals), and the programs of
+docs/dma.md §9, which move data to and from UART0 and a PIO machine.

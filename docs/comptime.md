@@ -15,7 +15,9 @@ it meets has a type and every name a decl. It evaluates:
 - every `comptime e` in a function body, except in functions whose
   comptime expressions depend on comptime parameters (type functions,
   generic functions, functions with a `T: type` parameter); those run per
-  call, as part of whichever evaluation calls them.
+  call, as part of whichever evaluation calls them;
+- every `program` block's body, through std.program's parser (§7,
+  docs/program.md).
 
 Results stay on `decl->val` (constants) and `node->val` (`comptime`
 expressions) for the IR. `mote check --comptime` prints them.
@@ -89,9 +91,26 @@ memory = 16777216    # bytes per evaluation
 allow = ["../shared/assets"]
 ```
 
+The same read of mote.toml takes the tables later passes own: `[build]
+mono_budget` (docs/passes.md §3), `[target] opt` (docs/avr.md §1),
+`[target] device` and `clock` and `[target.PART] clock`
+(docs/manifest.md §13: the interpreter puts the configured clock into a
+manifest's `DEVICE` as it evaluates it), and `[flash]` (docs/flash.md
+§2).
+
 Fixed limits, each a clear error: 200 nested calls (so unbounded
 recursion names the function), 4 000 nested evaluations, 4 096 live locals,
 2²⁴ elements per value.
+
+`return e from f` (docs/calls.md §5) leaves every running call up to
+the innermost running call of f, whose result is e (`Err(e)` when the
+checker marked the return as wrapping), as a `return` leaves one call; a
+loop in between ends, its value moving up a level like a `return`'s. A
+return that finds no call of f running in its evaluation is an error at
+the evaluation: `'return ... from f' found no call of 'f' inside the
+value of 'C'` (or `inside this comptime expression`); docs/calls.md
+§5.2 checks function bodies, and a constant's initialiser is none
+(`test/comptime/return_from.mt`, `err_return_from.mt`).
 
 Anything that cannot run at compile time is an error at the expression:
 statics, extern and async functions, `await`, `spawn`, `select`, trailing
@@ -118,10 +137,11 @@ blocks, parameters of the function around a standalone `comptime`.
 
 ## 5. mote.lock
 
-Every file read is recorded in `mote.lock` beside `mote.toml`:
+Every file read is recorded in `mote.lock` beside `mote.toml`, after the
+project's dependencies (`[[dep]]`, docs/deps.md §5):
 
 ```toml
-# mote.lock: files read at compile time, written by mote. Do not edit.
+# mote.lock: the dependencies and the files read at compile time, written by mote. Do not edit.
 version = 1
 
 [[read]]
@@ -133,9 +153,12 @@ sha256 = "…"
 Entries are sorted by path; paths are relative to the project directory
 (with `../` for allowed directories outside it), so the file is the same
 on every machine. It is written only when the run reported no error, only
-if a file was read or a lock exists, and only when its content changes —
-an unchanged tree leaves it byte-identical, timestamp included. Nothing in
-Phase 1 reads it back; it records what a build depended on.
+if a file was read, a dependency resolved or a lock exists, and only when
+its content changes — an unchanged tree leaves it byte-identical,
+timestamp included. The `[[read]]` entries are not read back; they record
+what a build depended on. The `[[dep]]` entries are: they pin each git
+dependency's commit, and `--locked` refuses a dependency without one
+(docs/deps.md §5).
 
 ## 6. Layout
 
@@ -146,3 +169,41 @@ fixed and capped arrays (with the length prefix), fieldless and payload
 enums, `Option` and `Result` (a tag byte, `1` meaning `Some` / `Err`). A
 top-level `[T]` writes its elements. References, units and `varint` have
 no compile-time layout yet.
+
+## 7. Comptime-only functions, built-ins, and program bodies
+
+**`#[comptime]`** on a `fn` (only there: `#[comptime] belongs on a fn`)
+says only the interpreter runs it. The IR never lowers it, eagerly or on
+demand (`ir_lowered_alone` is false), so it may use what only the
+interpreter has (capped arrays of structs grown by `push`, recursion
+bounded by the 200 calls above, comparisons of byte slices); a call the
+IR would have to lower is an error at the call: `'square' is
+#[comptime]: it runs only at compile time, and this call is not inside a
+comptime evaluation` (`test/comptime/comptime_fn.mt`,
+`test/ir/err_comptime_call.mt`). The parser takes the keyword as the
+attribute's name.
+
+**Built-ins.** A standard-library `#[intrinsic]` function without a
+body is run by the interpreter when it knows the name:
+
+- `error_at(sp: Span, msg: &[u8]) -> never` reports msg as an error at
+  sp — a struct whose first three fields are `file`, `start` and `end`
+  (std.program's `Span`) — and ends the evaluation, with no "while
+  evaluating" note: the error is the user's, at their token;
+- `error_note(sp, msg, at, note) -> never` does the same with a note at
+  a second span.
+
+Any other name is `'f' is declared #[intrinsic], but the comptime
+interpreter has no built-in of that name`.
+
+**Program bodies** (docs/program.md §5). After the constants and
+comptime expressions, when they reported nothing and a program block
+exists, `comptime_run` hands its state to `program_bodies`
+(`src/program.c`) through a small interface (comptime.h): `ct_begin`
+starts one evaluation (budgets reset, its origin, its module),
+`ct_eval` evaluates an expression as a type, `ct_call` calls a function
+with argument values, `ct_agg`, `ct_scalar` and `ct_ref` make values in
+the evaluation's scratch level, `ct_store` copies one into a slot,
+`ct_keep` into the program's arena, and `ct_quantity` reads `375.ns()`
+with the interpreter's own unit table. Each program is one evaluation
+with the project's budgets, as a constant is.

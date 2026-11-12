@@ -1,0 +1,3074 @@
+# Single-instruction tests of the Cortex-M simulator (docs/sim_cm.md §11),
+# run by test/unit/test_sim_cm.c. Each test is a tiny program and the state
+# before and after it; the expected registers, flags and cycles are worked
+# out by hand from the ARMv6-M Architecture Reference Manual's pseudocode
+# (ARM DDI 0419: AddWithCarry, Shift_C, the exception entry and return of
+# B1.5) and the Cortex-M0+ TRM's cycle table, not taken from the simulator.
+#
+#   test NAME          starts a test
+#   org ADDR           where the code is loaded and run from (default
+#                      0x10000100, in the test machine's flash)
+#   code HW [HW] TEXT  one instruction: its halfwords in hex as
+#                      arm-none-eabi-as encodes them, and the text
+#                      arm-none-eabi-objdump -m armv6s-m prints, which the
+#                      decoder must print too
+#   set ASSIGN...      the state before; everything else is the reset state:
+#                      r0-r12, lr, psp 0, msp 0x20001000, APSR 0, Thread
+#                      mode, privileged, the SRAM 0
+#   run N              the steps to take (default 1): instructions, or an
+#                      exception entry
+#   want ASSIGN...     the state after. Every register (r0-r12, lr, msp,
+#                      psp, primask, control, the event register, apsr,
+#                      ipsr) and every SRAM byte no want names must be
+#                      unchanged; apsr (all four flags, exactly) and cycles
+#                      must be given. Without pc, the PC must be after the
+#                      run's last instruction (on it for stop=).
+#
+#   ASSIGN  rN=V lr=V sp=V (the MSP) msp=V psp=V apsr=FLAGS primask=V
+#           control=V ipsr=N (Handler mode in exception N, the one active)
+#           event=V enable=MASK pend=MASK (NVIC_ISER, NVIC_ISPR)
+#           prio0=V (NVIC_IPR0) [ADDR]=WORD h[ADDR]=HALF b[ADDR]=BYTE
+#           pc=ADDR cycles=N stop=break|error asleep=1
+#   FLAGS   the letters of NZCV that are set, or - for none
+#
+# The vector table at 0x10000000: the MSP 0x20001000, and exception k's
+# handler at 0x10000800 + 16 k (HardFault 0x10000830, SVCall 0x100008b0,
+# IRQ0 0x10000900, IRQ1 0x10000910). An exception from Thread mode on the
+# MSP stacks its frame at 0x20000fe0: r0, r1, r2, r3, r12, lr, the return
+# address, xPSR (T is bit 24); LR becomes 0xfffffff9. Entry takes 15
+# cycles, a return 15 after its instruction, a tail-chain 11 (§4).
+
+# ---- moves and shifts by an immediate: N = R31, Z = (R == 0), C the last
+#      bit shifted out (unchanged for a shift by 0), V unchanged
+
+test movs_imm
+code 2005 movs r0, #5
+want r0=5 apsr=- cycles=1
+
+test movs_imm_zero_keeps_c
+code 2000 movs r0, #0
+set r0=7 apsr=C
+want r0=0 apsr=ZC cycles=1
+
+test movs_imm_255_keeps_v
+code 23ff movs r3, #255
+set apsr=V
+want r3=255 apsr=V cycles=1
+
+test movs_reg_negative
+code 0011 movs r1, r2
+set r2=0x80000000
+want r1=0x80000000 apsr=N cycles=1
+
+test movs_reg_zero_keeps_c
+code 0011 movs r1, r2
+set r1=9 apsr=C
+want r1=0 apsr=ZC cycles=1
+
+test lsls_imm
+code 00c8 lsls r0, r1, #3
+set r1=0x10000001
+want r0=0x80000008 apsr=N cycles=1
+
+test lsls_imm_carry_out
+code 0048 lsls r0, r1, #1
+set r1=0x80000000
+want r0=0 apsr=ZC cycles=1
+
+test lsls_imm_31
+code 07c8 lsls r0, r1, #31
+set r1=3
+want r0=0x80000000 apsr=NC cycles=1
+
+test lsrs_imm_1
+code 0848 lsrs r0, r1, #1
+set r1=3
+want r0=1 apsr=C cycles=1
+
+test lsrs_imm_32
+code 0808 lsrs r0, r1, #32
+set r1=0x80000000
+want r0=0 apsr=ZC cycles=1
+
+test lsrs_imm_32_no_carry
+code 0808 lsrs r0, r1, #32
+set r1=0x7fffffff apsr=C
+want r0=0 apsr=Z cycles=1
+
+test asrs_imm_1
+code 1048 asrs r0, r1, #1
+set r1=0x80000001
+want r0=0xc0000000 apsr=NC cycles=1
+
+test asrs_imm_32_negative
+code 1008 asrs r0, r1, #32
+set r1=0x80000000
+want r0=0xffffffff apsr=NC cycles=1
+
+test asrs_imm_32_positive
+code 1008 asrs r0, r1, #32
+set r1=0x40000000 apsr=C
+want r0=0 apsr=Z cycles=1
+
+test asrs_imm_31
+code 17c8 asrs r0, r1, #31
+set r1=0x40000000
+want r0=0 apsr=ZC cycles=1
+
+# ---- add and subtract: AddWithCarry(x, y, c); a subtraction is
+#      x + NOT y + 1, so C is "no borrow"; V the signed overflow
+
+test adds_reg
+code 1888 adds r0, r1, r2
+set r1=2 r2=3
+want r0=5 apsr=- cycles=1
+
+test adds_reg_carry_zero
+code 1888 adds r0, r1, r2
+set r1=0xffffffff r2=1
+want r0=0 apsr=ZC cycles=1
+
+test adds_reg_overflow
+code 1888 adds r0, r1, r2
+set r1=0x7fffffff r2=1
+want r0=0x80000000 apsr=NV cycles=1
+
+test adds_reg_negative_overflow
+code 1888 adds r0, r1, r2
+set r1=0x80000000 r2=0x80000000
+want r0=0 apsr=ZCV cycles=1
+
+test subs_reg
+code 1a88 subs r0, r1, r2
+set r1=5 r2=3
+want r0=2 apsr=C cycles=1
+
+test subs_reg_borrow
+code 1a88 subs r0, r1, r2
+set r1=3 r2=5
+want r0=0xfffffffe apsr=N cycles=1
+
+test subs_reg_equal
+code 1a88 subs r0, r1, r2
+set r1=5 r2=5
+want r0=0 apsr=ZC cycles=1
+
+test subs_reg_overflow
+code 1a88 subs r0, r1, r2
+set r1=0x80000000 r2=1
+want r0=0x7fffffff apsr=CV cycles=1
+
+test adds_imm3
+code 1dc8 adds r0, r1, #7
+set r1=0xfffffff9
+want r0=0 apsr=ZC cycles=1
+
+test subs_imm3_zero
+code 1e08 subs r0, r1, #0
+set r0=4
+want r0=0 apsr=ZC cycles=1
+
+test subs_imm3_borrow
+code 1e88 subs r0, r1, #2
+set r1=1
+want r0=0xffffffff apsr=N cycles=1
+
+test cmp_imm_equal
+code 2bff cmp r3, #255
+set r3=255
+want apsr=ZC cycles=1
+
+test cmp_imm_lower
+code 2b01 cmp r3, #1
+want apsr=N cycles=1
+
+test cmp_imm_overflow
+code 2b01 cmp r3, #1
+set r3=0x80000000
+want apsr=CV cycles=1
+
+test adds_imm8
+code 33c8 adds r3, #200
+set r3=0xffffff38
+want r3=0 apsr=ZC cycles=1
+
+test adds_imm8_overflow
+code 3301 adds r3, #1
+set r3=0x7fffffff
+want r3=0x80000000 apsr=NV cycles=1
+
+test subs_imm8_borrow
+code 3b01 subs r3, #1
+want r3=0xffffffff apsr=N cycles=1
+
+test subs_imm8_zero
+code 3b01 subs r3, #1
+set r3=1
+want r3=0 apsr=ZC cycles=1
+
+# ---- data processing: logical operations set N and Z and keep C and V
+
+test ands
+code 4008 ands r0, r1
+set r0=0xf0f0 r1=0xff00 apsr=C
+want r0=0xf000 apsr=C cycles=1
+
+test ands_zero_keeps_cv
+code 4008 ands r0, r1
+set r0=0xf0 r1=0x0f apsr=CV
+want r0=0 apsr=ZCV cycles=1
+
+test eors
+code 4048 eors r0, r1
+set r0=0x80000000 r1=0
+want apsr=N cycles=1
+
+test eors_self_zero
+code 4040 eors r0, r0
+set r0=0x1234
+want r0=0 apsr=Z cycles=1
+
+test orrs
+code 4308 orrs r0, r1
+set r0=0xf0 r1=0x0f
+want r0=0xff apsr=- cycles=1
+
+test bics
+code 4388 bics r0, r1
+set r0=0xff r1=0x0f
+want r0=0xf0 apsr=- cycles=1
+
+test mvns
+code 43c8 mvns r0, r1
+want r0=0xffffffff apsr=N cycles=1
+
+test mvns_zero
+code 43c8 mvns r0, r1
+set r1=0xffffffff r0=3
+want r0=0 apsr=Z cycles=1
+
+test tst_zero
+code 4208 tst r0, r1
+set r0=0xf0 r1=0x0f
+want apsr=Z cycles=1
+
+test tst_negative
+code 4208 tst r0, r1
+set r0=0x80000000 r1=0xffffffff apsr=V
+want apsr=NV cycles=1
+
+# ---- shifts by a register: by Rm[7:0]; 0 keeps the value and C; 32 and
+#      above give 0 (LSL: C = bit 0 at 32, 0 above; LSR: bit 31 at 32, 0
+#      above), ASR the sign with C = bit 31; ROR by a multiple of 32 keeps
+#      the value with C = bit 31
+
+test lsls_reg_0
+code 4088 lsls r0, r1
+set r0=5 r1=0 apsr=C
+want apsr=C cycles=1
+
+test lsls_reg_1
+code 4088 lsls r0, r1
+set r0=0x80000001 r1=1
+want r0=2 apsr=C cycles=1
+
+test lsls_reg_32
+code 4088 lsls r0, r1
+set r0=1 r1=32
+want r0=0 apsr=ZC cycles=1
+
+test lsls_reg_33
+code 4088 lsls r0, r1
+set r0=0xffffffff r1=33 apsr=C
+want r0=0 apsr=Z cycles=1
+
+test lsls_reg_256_is_0
+code 4088 lsls r0, r1
+set r0=0x80000000 r1=0x100
+want apsr=N cycles=1
+
+test lsrs_reg_4
+code 40c8 lsrs r0, r1
+set r0=0x18 r1=4
+want r0=1 apsr=C cycles=1
+
+test lsrs_reg_32
+code 40c8 lsrs r0, r1
+set r0=0x80000000 r1=32
+want r0=0 apsr=ZC cycles=1
+
+test lsrs_reg_33
+code 40c8 lsrs r0, r1
+set r0=0xffffffff r1=33 apsr=C
+want r0=0 apsr=Z cycles=1
+
+test asrs_reg_32
+code 4108 asrs r0, r1
+set r0=0x80000000 r1=32
+want r0=0xffffffff apsr=NC cycles=1
+
+test asrs_reg_40
+code 4108 asrs r0, r1
+set r0=0x40000000 r1=40 apsr=C
+want r0=0 apsr=Z cycles=1
+
+test asrs_reg_0
+code 4108 asrs r0, r1
+set r0=0x80000000 r1=0 apsr=C
+want apsr=NC cycles=1
+
+test rors_reg_4
+code 41c8 rors r0, r1
+set r0=0x0000000f r1=4
+want r0=0xf0000000 apsr=NC cycles=1
+
+test rors_reg_32
+code 41c8 rors r0, r1
+set r0=0x80000001 r1=32
+want apsr=NC cycles=1
+
+test rors_reg_0
+code 41c8 rors r0, r1
+set r0=0x80000001 r1=0
+want apsr=N cycles=1
+
+test rors_reg_33
+code 41c8 rors r0, r1
+set r0=2 r1=33 apsr=C
+want r0=1 apsr=- cycles=1
+
+# ---- with carry, negate, compare
+
+test adcs_carry_in
+code 4148 adcs r0, r1
+set r0=1 r1=1 apsr=C
+want r0=3 apsr=- cycles=1
+
+test adcs_wrap
+code 4148 adcs r0, r1
+set r0=0xffffffff r1=0 apsr=C
+want r0=0 apsr=ZC cycles=1
+
+test adcs_overflow
+code 4148 adcs r0, r1
+set r0=0x7fffffff r1=0 apsr=C
+want r0=0x80000000 apsr=NV cycles=1
+
+test sbcs_no_borrow_in
+code 4188 sbcs r0, r1
+set r0=5 r1=3 apsr=C
+want r0=2 apsr=C cycles=1
+
+test sbcs_borrow_in
+code 4188 sbcs r0, r1
+set r0=5 r1=3
+want r0=1 apsr=C cycles=1
+
+test sbcs_to_zero
+code 4188 sbcs r0, r1
+set r0=3 r1=2
+want r0=0 apsr=ZC cycles=1
+
+test sbcs_underflow
+code 4188 sbcs r0, r1
+want r0=0xffffffff apsr=N cycles=1
+
+test negs
+code 4248 negs r0, r1
+set r1=1
+want r0=0xffffffff apsr=N cycles=1
+
+test negs_zero
+code 4248 negs r0, r1
+set r0=5
+want r0=0 apsr=ZC cycles=1
+
+test negs_min
+code 4248 negs r0, r1
+set r1=0x80000000
+want r0=0x80000000 apsr=NV cycles=1
+
+test cmp_reg_equal
+code 4288 cmp r0, r1
+set r0=5 r1=5
+want apsr=ZC cycles=1
+
+test cmp_reg_lower
+code 4288 cmp r0, r1
+set r0=1 r1=2
+want apsr=N cycles=1
+
+test cmp_reg_signed
+code 4288 cmp r0, r1
+set r0=0xffffffff r1=1
+want apsr=NC cycles=1
+
+test cmn
+code 42c8 cmn r0, r1
+set r0=0xffffffff r1=1
+want apsr=ZC cycles=1
+
+test cmn_overflow
+code 42c8 cmn r0, r1
+set r0=0x7fffffff r1=1
+want apsr=NV cycles=1
+
+# ---- MULS: the low 32 bits; N and Z, C and V unchanged; 1 cycle (the
+#      single-cycle multiplier)
+
+test muls
+code 4348 muls r0, r1
+set r0=6 r1=7
+want r0=42 apsr=- cycles=1
+
+test muls_wrap_keeps_cv
+code 4348 muls r0, r1
+set r0=0x10000 r1=0x10000 apsr=CV
+want r0=0 apsr=ZCV cycles=1
+
+test muls_negative
+code 4348 muls r0, r1
+set r0=0xffffffff r1=3
+want r0=0xfffffffd apsr=N cycles=1
+
+# ---- extend and reverse
+
+test sxth
+code b208 sxth r0, r1
+set r1=0x00008000
+want r0=0xffff8000 apsr=- cycles=1
+
+test sxth_positive
+code b208 sxth r0, r1
+set r1=0x12347fff
+want r0=0x7fff apsr=- cycles=1
+
+test sxtb
+code b248 sxtb r0, r1
+set r1=0x80
+want r0=0xffffff80 apsr=- cycles=1
+
+test uxth
+code b288 uxth r0, r1
+set r1=0xffff8000 apsr=NZCV
+want r0=0x8000 apsr=NZCV cycles=1
+
+test uxtb
+code b2c8 uxtb r0, r1
+set r1=0x12345680
+want r0=0x80 apsr=- cycles=1
+
+test rev
+code ba08 rev r0, r1
+set r1=0x12345678
+want r0=0x78563412 apsr=- cycles=1
+
+test rev16
+code ba48 rev16 r0, r1
+set r1=0x12345678
+want r0=0x34127856 apsr=- cycles=1
+
+test revsh_negative
+code bac8 revsh r0, r1
+set r1=0x12345680
+want r0=0xffff8056 apsr=- cycles=1
+
+test revsh_positive
+code bac8 revsh r0, r1
+set r1=0x00001234
+want r0=0x3412 apsr=- cycles=1
+
+# ---- the high registers: no flags but CMP; PC reads its address + 4; a
+#      write to the PC branches (2 cycles), with bit 0 cleared
+
+test add_high
+code 4440 add r0, r8
+set r0=1 r8=2 apsr=NZCV
+want r0=3 apsr=NZCV cycles=1
+
+test add_sp_reg
+code 448d add sp, r1
+set r1=8
+want sp=0x20001008 apsr=- cycles=1
+
+test add_reg_sp
+code 4468 add r0, sp
+set r0=4
+want r0=0x20001004 apsr=- cycles=1
+
+test add_pc_reg
+code 448f add pc, r1
+set r1=4
+want pc=0x10000108 apsr=- cycles=2
+
+test add_reads_pc
+code 44f9 add r9, pc
+want r9=0x10000104 apsr=- cycles=1
+
+test cmp_high
+code 4588 cmp r8, r1
+set r8=5 r1=5
+want apsr=ZC cycles=1
+
+test cmp_high_lower
+code 4588 cmp r8, r1
+set r8=1 r1=2
+want apsr=N cycles=1
+
+test mov_high
+code 4680 mov r8, r0
+set r0=0x55 apsr=Z
+want r8=0x55 apsr=Z cycles=1
+
+test mov_pc_lr
+code 46f7 mov pc, lr
+set lr=0x10000201
+want pc=0x10000200 apsr=- cycles=2
+
+test mov_sp_reg
+code 4685 mov sp, r0
+set r0=0x20000802
+want sp=0x20000800 apsr=- cycles=1
+
+test mov_reg_sp
+code 4668 mov r0, sp
+want r0=0x20001000 apsr=- cycles=1
+
+test nop_mov_r8_r8
+code 46c0 nop
+want apsr=- cycles=1
+
+# ---- BX and BLX: the T bit from bit 0; BLX sets LR to the next
+#      instruction's address with bit 0 set
+
+test bx_lr
+code 4770 bx lr
+set lr=0x10000301
+want pc=0x10000300 apsr=- cycles=2
+
+test blx_reg
+code 4798 blx r3
+set r3=0x10000401
+want pc=0x10000400 lr=0x10000103 apsr=- cycles=2
+
+test bx_even_address_faults
+code 4700 bx r0
+set r0=0x10000300 r1=1 apsr=Z
+run 2
+want pc=0x10000830 ipsr=3 lr=0xfffffff9 sp=0x20000fe0 apsr=Z cycles=17 [0x20000fe0]=0x10000300 [0x20000fe4]=1 [0x20000ff8]=0x10000300 [0x20000ffc]=0x40000000
+
+# ---- loads and stores: 2 cycles from the SRAM; literals from
+#      Align(PC, 4); the T bit and alignment: words on 4, halfwords on 2
+
+test ldr_literal
+code 4801 ldr r0, [pc, #4]
+set [0x10000108]=0x12345678
+want r0=0x12345678 apsr=- cycles=2
+
+test ldr_literal_aligns_pc
+org 0x10000102
+code 4800 ldr r0, [pc, #0]
+set [0x10000104]=0xcafef00d
+want r0=0xcafef00d apsr=- cycles=2
+
+test str_reg
+code 5088 str r0, [r1, r2]
+set r0=0x12345678 r1=0x20000100 r2=4
+want [0x20000104]=0x12345678 apsr=- cycles=2
+
+test strh_reg
+code 5288 strh r0, [r1, r2]
+set r0=0x12345678 r1=0x20000100 r2=4
+want h[0x20000104]=0x5678 apsr=- cycles=2
+
+test strb_reg
+code 5488 strb r0, [r1, r2]
+set r0=0x12345678 r1=0x20000100 r2=5
+want b[0x20000105]=0x78 apsr=- cycles=2
+
+test ldrsb_reg_negative
+code 5688 ldrsb r0, [r1, r2]
+set r1=0x20000100 r2=3 b[0x20000103]=0x80
+want r0=0xffffff80 apsr=- cycles=2
+
+test ldrsb_reg_positive
+code 5688 ldrsb r0, [r1, r2]
+set r1=0x20000100 r2=3 b[0x20000103]=0x7f
+want r0=0x7f apsr=- cycles=2
+
+test ldr_reg
+code 5888 ldr r0, [r1, r2]
+set r1=0x20000100 r2=8 [0x20000108]=0xdeadbeef
+want r0=0xdeadbeef apsr=- cycles=2
+
+test ldrh_reg
+code 5a88 ldrh r0, [r1, r2]
+set r1=0x20000100 r2=2 h[0x20000102]=0x8001
+want r0=0x8001 apsr=- cycles=2
+
+test ldrb_reg
+code 5c88 ldrb r0, [r1, r2]
+set r1=0x20000100 r2=1 b[0x20000101]=0xff
+want r0=0xff apsr=- cycles=2
+
+test ldrsh_reg
+code 5e88 ldrsh r0, [r1, r2]
+set r1=0x20000100 r2=2 h[0x20000102]=0x8001
+want r0=0xffff8001 apsr=- cycles=2
+
+test str_imm
+code 67c8 str r0, [r1, #124]
+set r0=0xa5a5a5a5 r1=0x20000100
+want [0x2000017c]=0xa5a5a5a5 apsr=- cycles=2
+
+test ldr_imm_0
+code 6808 ldr r0, [r1, #0]
+set r1=0x20000200 [0x20000200]=0x01020304
+want r0=0x01020304 apsr=- cycles=2
+
+test strb_imm
+code 77c8 strb r0, [r1, #31]
+set r0=0x1ff r1=0x20000100
+want b[0x2000011f]=0xff apsr=- cycles=2
+
+test ldrb_imm
+code 7848 ldrb r0, [r1, #1]
+set r1=0x20000100 [0x20000100]=0x44332211
+want r0=0x22 apsr=- cycles=2
+
+test strh_imm
+code 87c8 strh r0, [r1, #62]
+set r0=0xbeef r1=0x20000100
+want h[0x2000013e]=0xbeef apsr=- cycles=2
+
+test ldrh_imm
+code 8848 ldrh r0, [r1, #2]
+set r1=0x20000100 [0x20000100]=0x44332211
+want r0=0x4433 apsr=- cycles=2
+
+test str_sp
+code 90ff str r0, [sp, #1020]
+set r0=7
+want [0x200013fc]=7 apsr=- cycles=2
+
+test ldr_sp
+code 9801 ldr r0, [sp, #4]
+set [0x20001004]=0x99
+want r0=0x99 apsr=- cycles=2
+
+test ldrb_odd_address
+code 7808 ldrb r0, [r1, #0]
+set r1=0x20000101 [0x20000100]=0x0000ab00
+want r0=0xab apsr=- cycles=2
+
+test adr
+code a01f add r0, pc, #124
+want r0=0x10000180 apsr=- cycles=1
+
+test adr_aligns_pc
+org 0x10000102
+code a000 add r0, pc, #0
+want r0=0x10000104 apsr=- cycles=1
+
+test add_sp_relative
+code a8ff add r0, sp, #1020
+want r0=0x200013fc apsr=- cycles=1
+
+test add_sp_imm
+code b07f add sp, #508
+want sp=0x200011fc apsr=- cycles=1
+
+test sub_sp_imm
+code b081 sub sp, #4
+want sp=0x20000ffc apsr=- cycles=1
+
+# ---- faults of loads and stores: a HardFault, returning to the faulting
+#      instruction; the instruction counts no cycles, the entry 15
+
+test ldr_unaligned_faults
+code 6808 ldr r0, [r1, #0]
+set r1=0x20000102
+want pc=0x10000830 ipsr=3 lr=0xfffffff9 sp=0x20000fe0 apsr=- cycles=15 [0x20000fe4]=0x20000102 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000
+
+test ldrh_unaligned_faults
+code 8808 ldrh r0, [r1, #0]
+set r1=0x20000101 r0=3 apsr=N
+want pc=0x10000830 ipsr=3 lr=0xfffffff9 sp=0x20000fe0 apsr=N cycles=15 [0x20000fe0]=3 [0x20000fe4]=0x20000101 [0x20000ff8]=0x10000100 [0x20000ffc]=0x81000000
+
+test str_flash_faults
+code 6008 str r0, [r1, #0]
+set r1=0x10000400
+want pc=0x10000830 ipsr=3 lr=0xfffffff9 sp=0x20000fe0 apsr=- cycles=15 [0x20000fe4]=0x10000400 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000
+
+test ldr_unmapped_faults
+code 6808 ldr r0, [r1, #0]
+set r1=0x30000000
+want pc=0x10000830 ipsr=3 lr=0xfffffff9 sp=0x20000fe0 apsr=- cycles=15 [0x20000fe4]=0x30000000 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000
+
+test strh_peripheral_faults
+code 8008 strh r0, [r1, #0]
+set r1=0x40000000
+want pc=0x10000830 ipsr=3 lr=0xfffffff9 sp=0x20000fe0 apsr=- cycles=15 [0x20000fe4]=0x40000000 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000
+
+test ldrb_scs_faults
+code 7808 ldrb r0, [r1, #0]
+set r1=0xe000e010
+want pc=0x10000830 ipsr=3 lr=0xfffffff9 sp=0x20000fe0 apsr=- cycles=15 [0x20000fe4]=0xe000e010 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000
+
+test ldr_peripheral
+code 6848 ldr r0, [r1, #4]
+set r1=0x40000000 r0=9
+want r0=0 apsr=- cycles=2
+
+test frame_realigned
+code de00 udf #0
+set sp=0x20000ffc r12=0x1212 lr=0x10000a01 r2=2 r3=3
+want pc=0x10000830 ipsr=3 lr=0xfffffff9 sp=0x20000fd8 apsr=- cycles=15 [0x20000fe0]=0 [0x20000fd8]=0 [0x20000fdc]=0 [0x20000fe0]=2 [0x20000fe4]=3 [0x20000fe8]=0x1212 [0x20000fec]=0x10000a01 [0x20000ff0]=0x10000100 [0x20000ff4]=0x01000200
+
+# ---- PUSH, POP, LDM, STM: 1 + N cycles, POP with the PC 3 + N; the
+#      registers in ascending order from the lowest address
+
+test push
+code b513 push {r0, r1, r4, lr}
+set r0=0x10 r1=0x11 r4=0x14 lr=0x10000301
+want sp=0x20000ff0 [0x20000ff0]=0x10 [0x20000ff4]=0x11 [0x20000ff8]=0x14 [0x20000ffc]=0x10000301 apsr=- cycles=5
+
+test push_one
+code b480 push {r7}
+set r7=0x77
+want sp=0x20000ffc [0x20000ffc]=0x77 apsr=- cycles=2
+
+test pop
+code bc81 pop {r0, r7}
+set sp=0x20000ff0 [0x20000ff0]=0xa0 [0x20000ff4]=0xa7
+want r0=0xa0 r7=0xa7 sp=0x20000ff8 apsr=- cycles=3
+
+test pop_pc
+code bd81 pop {r0, r7, pc}
+set sp=0x20000ff0 [0x20000ff0]=1 [0x20000ff4]=7 [0x20000ff8]=0x10000401
+want r0=1 r7=7 sp=0x20000ffc pc=0x10000400 apsr=- cycles=6
+
+test pop_pc_arm_state_faults
+code bd00 pop {pc}
+set sp=0x20000ffc [0x20000ffc]=0x10000400
+run 2
+want sp=0x20000fe0 pc=0x10000830 ipsr=3 lr=0xfffffff9 apsr=- cycles=19 [0x20000ff8]=0x10000400 [0x20000ffc]=0
+
+test stmia
+code c006 stmia r0!, {r1, r2}
+set r0=0x20000100 r1=0x11 r2=0x22
+want r0=0x20000108 [0x20000100]=0x11 [0x20000104]=0x22 apsr=- cycles=3
+
+test stmia_base_lowest
+code c003 stmia r0!, {r0, r1}
+set r0=0x20000100 r1=0x11
+want r0=0x20000108 [0x20000100]=0x20000100 [0x20000104]=0x11 apsr=- cycles=3
+
+test ldmia_writeback
+code c806 ldmia r0!, {r1, r2}
+set r0=0x20000100 [0x20000100]=0x11 [0x20000104]=0x22
+want r0=0x20000108 r1=0x11 r2=0x22 apsr=- cycles=3
+
+test ldmia_base_loaded
+code c803 ldmia r0, {r0, r1}
+set r0=0x20000100 [0x20000100]=0x55 [0x20000104]=0x66
+want r0=0x55 r1=0x66 apsr=- cycles=3
+
+test ldmia_eight
+code c8ff ldmia r0, {r0, r1, r2, r3, r4, r5, r6, r7}
+set r0=0x20000100 [0x20000100]=10 [0x20000104]=11 [0x20000108]=12 [0x2000010c]=13 [0x20000110]=14 [0x20000114]=15 [0x20000118]=16 [0x2000011c]=17
+want r0=10 r1=11 r2=12 r3=13 r4=14 r5=15 r6=16 r7=17 apsr=- cycles=9
+
+test push_empty_is_unpredictable
+code b400 push {}
+want stop=error apsr=- cycles=0
+
+test stmia_base_not_lowest_is_unpredictable
+code c103 stmia r1!, {r0, r1}
+set r1=0x20000100
+want stop=error apsr=- cycles=0
+
+# ---- branches: B<c> 1 cycle not taken, 2 taken; B 2; BL 3, LR the next
+#      instruction | 1
+
+test beq_taken
+code d006 beq.n 0x10000110
+set apsr=Z
+want pc=0x10000110 apsr=Z cycles=2
+
+test beq_not_taken
+code d006 beq.n 0x10000110
+want apsr=- cycles=1
+
+test bne_taken
+code d106 bne.n 0x10000110
+want pc=0x10000110 apsr=- cycles=2
+
+test bne_not_taken
+code d106 bne.n 0x10000110
+set apsr=Z
+want apsr=Z cycles=1
+
+test bcs_taken
+code d206 bcs.n 0x10000110
+set apsr=C
+want pc=0x10000110 apsr=C cycles=2
+
+test bcs_not_taken
+code d206 bcs.n 0x10000110
+want apsr=- cycles=1
+
+test bcc_taken
+code d306 bcc.n 0x10000110
+want pc=0x10000110 apsr=- cycles=2
+
+test bcc_not_taken
+code d306 bcc.n 0x10000110
+set apsr=C
+want apsr=C cycles=1
+
+test bmi_taken
+code d406 bmi.n 0x10000110
+set apsr=N
+want pc=0x10000110 apsr=N cycles=2
+
+test bmi_not_taken
+code d406 bmi.n 0x10000110
+want apsr=- cycles=1
+
+test bpl_taken
+code d506 bpl.n 0x10000110
+want pc=0x10000110 apsr=- cycles=2
+
+test bpl_not_taken
+code d506 bpl.n 0x10000110
+set apsr=N
+want apsr=N cycles=1
+
+test bvs_taken
+code d606 bvs.n 0x10000110
+set apsr=V
+want pc=0x10000110 apsr=V cycles=2
+
+test bvs_not_taken
+code d606 bvs.n 0x10000110
+want apsr=- cycles=1
+
+test bvc_taken
+code d706 bvc.n 0x10000110
+want pc=0x10000110 apsr=- cycles=2
+
+test bvc_not_taken
+code d706 bvc.n 0x10000110
+set apsr=V
+want apsr=V cycles=1
+
+test bhi_taken
+code d806 bhi.n 0x10000110
+set apsr=C
+want pc=0x10000110 apsr=C cycles=2
+
+test bhi_not_taken_zero
+code d806 bhi.n 0x10000110
+set apsr=ZC
+want apsr=ZC cycles=1
+
+test bls_taken_no_carry
+code d906 bls.n 0x10000110
+want pc=0x10000110 apsr=- cycles=2
+
+test bls_taken_zero
+code d906 bls.n 0x10000110
+set apsr=ZC
+want pc=0x10000110 apsr=ZC cycles=2
+
+test bls_not_taken
+code d906 bls.n 0x10000110
+set apsr=C
+want apsr=C cycles=1
+
+test bge_taken_nv
+code da06 bge.n 0x10000110
+set apsr=NV
+want pc=0x10000110 apsr=NV cycles=2
+
+test bge_not_taken
+code da06 bge.n 0x10000110
+set apsr=N
+want apsr=N cycles=1
+
+test blt_taken
+code db06 blt.n 0x10000110
+set apsr=V
+want pc=0x10000110 apsr=V cycles=2
+
+test blt_not_taken
+code db06 blt.n 0x10000110
+want apsr=- cycles=1
+
+test bgt_taken
+code dc06 bgt.n 0x10000110
+want pc=0x10000110 apsr=- cycles=2
+
+test bgt_not_taken_zero
+code dc06 bgt.n 0x10000110
+set apsr=Z
+want apsr=Z cycles=1
+
+test ble_taken_zero
+code dd06 ble.n 0x10000110
+set apsr=Z
+want pc=0x10000110 apsr=Z cycles=2
+
+test ble_taken_n
+code dd06 ble.n 0x10000110
+set apsr=N
+want pc=0x10000110 apsr=N cycles=2
+
+test ble_not_taken
+code dd06 ble.n 0x10000110
+set apsr=NV
+want apsr=NV cycles=1
+
+test beq_backward
+code d080 beq.n 0x10000004
+set apsr=Z
+want pc=0x10000004 apsr=Z cycles=2
+
+test b_forward
+code e3fd b.n 0x100008fe
+want pc=0x100008fe apsr=- cycles=2
+
+test b_backward
+code e77e b.n 0x10000000
+want pc=0x10000000 apsr=- cycles=2
+
+test bl_forward
+code f000 f97e bl 0x10000400
+want pc=0x10000400 lr=0x10000105 apsr=- cycles=3
+
+test bl_backward
+code f7ff ff7e bl 0x10000000
+want pc=0x10000000 lr=0x10000105 apsr=- cycles=3
+
+# ---- special registers: MRS and MSR 3 cycles; unprivileged writes to
+#      the stack pointers, PRIMASK and CONTROL are ignored; CONTROL.SPSEL
+#      only in Thread mode
+
+test cpsid
+code b672 cpsid i
+want primask=1 apsr=- cycles=1
+
+test cpsie
+code b662 cpsie i
+set primask=1
+want primask=0 apsr=- cycles=1
+
+test cpsid_unprivileged_ignored
+code b672 cpsid i
+set control=1
+want apsr=- cycles=1
+
+test mrs_primask
+code f3ef 8110 mrs r1, PRIMASK
+set primask=1
+want r1=1 apsr=- cycles=3
+
+test mrs_control
+code f3ef 8214 mrs r2, CONTROL
+set control=3
+want r2=3 apsr=- cycles=3
+
+test mrs_msp
+code f3ef 8208 mrs r2, MSP
+want r2=0x20001000 apsr=- cycles=3
+
+test mrs_psp
+code f3ef 8009 mrs r0, PSP
+set psp=0x20000800
+want r0=0x20000800 apsr=- cycles=3
+
+test mrs_xpsr_thread
+code f3ef 8003 mrs r0, PSR
+set apsr=NZ
+want r0=0xc0000000 apsr=NZ cycles=3
+
+test mrs_ipsr_handler
+code f3ef 8005 mrs r0, IPSR
+set ipsr=11
+want r0=11 apsr=- cycles=3
+
+test mrs_epsr_reads_zero
+code f3ef 8006 mrs r0, EPSR
+want apsr=- cycles=3
+
+test msr_primask
+code f380 8810 msr PRIMASK, r0
+set r0=0xffffffff
+want primask=1 apsr=- cycles=3
+
+test msr_apsr
+code f383 8800 msr CPSR_f, r3
+set r3=0xf0000000
+want apsr=NZCV cycles=3
+
+test msr_msp_clears_low_bits
+code f381 8808 msr MSP, r1
+set r1=0x20000803
+want sp=0x20000800 apsr=- cycles=3
+
+test msr_psp
+code f381 8809 msr PSP, r1
+set r1=0x20000400
+want psp=0x20000400 apsr=- cycles=3
+
+test msr_control_spsel_thread
+code f382 8814 msr CONTROL, r2
+set r2=2
+want control=2 apsr=- cycles=3
+
+test msr_control_spsel_handler_ignored
+code f382 8814 msr CONTROL, r2
+set r2=2 ipsr=11
+want apsr=- cycles=3
+
+test msr_control_unprivileged_ignored
+code f382 8814 msr CONTROL, r2
+set control=1
+want apsr=- cycles=3
+
+test msr_msp_unprivileged_ignored
+code f381 8808 msr MSP, r1
+set control=1 r1=0x20000400
+want apsr=- cycles=3
+
+test psp_in_use
+code b401 push {r0}
+set control=2 psp=0x20000800 r0=0xab
+want psp=0x200007fc [0x200007fc]=0xab apsr=- cycles=2
+
+test msr_unpredictable_sysm
+code f380 8804 msr <unknown>, r0
+want stop=error apsr=- cycles=0
+
+# ---- barriers and hints
+
+test dsb
+code f3bf 8f4f dsb sy
+want apsr=- cycles=3
+
+test dmb
+code f3bf 8f5f dmb sy
+want apsr=- cycles=3
+
+test isb
+code f3bf 8f6f isb sy
+want apsr=- cycles=3
+
+test nop_hint
+code bf00 nop
+want apsr=- cycles=1
+
+test yield
+code bf10 yield
+want apsr=- cycles=1
+
+test unallocated_hint_is_nop
+code bf60 nop {6}
+want apsr=- cycles=1
+
+test sev_sets_event
+code bf40 sev
+want event=1 apsr=- cycles=1
+
+test wfi_sleeps
+code bf30 wfi
+want asleep=1 apsr=- cycles=2
+
+test wfe_sleeps
+code bf20 wfe
+want asleep=1 apsr=- cycles=2
+
+test wfe_with_event_continues
+code bf20 wfe
+set event=1
+want event=0 apsr=- cycles=2
+
+test sev_then_wfe
+code bf40 sev
+code bf20 wfe
+run 2
+want apsr=- cycles=3
+
+test wfi_masked_interrupt_wakes
+code bf30 wfi
+set primask=1 enable=1 pend=1
+run 2
+want apsr=- cycles=2
+
+# ---- exceptions: SVC, BKPT, UDF and what ARMv6-M does not have
+
+test svc
+code df0a svc 10
+set r0=1 r12=12 lr=0x10000a01
+want pc=0x100008b0 ipsr=11 lr=0xfffffff9 sp=0x20000fe0 apsr=- cycles=15 [0x20000fe0]=1 [0x20000ff0]=12 [0x20000ff4]=0x10000a01 [0x20000ff8]=0x10000102 [0x20000ffc]=0x01000000
+
+test svc_masked_escalates
+code df0a svc 10
+set primask=1
+want pc=0x10000830 ipsr=3 lr=0xfffffff9 sp=0x20000fe0 apsr=- cycles=15 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000
+
+test svc_from_psp
+code df01 svc 1
+set control=2 psp=0x20000800
+want pc=0x100008b0 ipsr=11 control=0 lr=0xfffffffd psp=0x200007e0 apsr=- cycles=15 [0x200007f8]=0x10000102 [0x200007fc]=0x01000000
+
+test svc_from_handler
+code df02 svc 2
+set ipsr=16 prio0=0xc0
+want pc=0x100008b0 ipsr=11 lr=0xfffffff1 sp=0x20000fe0 apsr=- cycles=15 [0x20000ff8]=0x10000102 [0x20000ffc]=0x01000010
+
+test bkpt_stops
+code beab bkpt 0x00ab
+want stop=break apsr=- cycles=0
+
+test udf
+code de03 udf #3
+want pc=0x10000830 ipsr=3 lr=0xfffffff9 sp=0x20000fe0 apsr=- cycles=15 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000
+
+test udf_w
+code f7f1 a234 udf.w #4660
+want pc=0x10000830 ipsr=3 lr=0xfffffff9 sp=0x20000fe0 apsr=- cycles=15 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000
+
+test cbz_undefined_on_v6m
+code b100 cbz r0, 0x10000104
+want pc=0x10000830 ipsr=3 lr=0xfffffff9 sp=0x20000fe0 apsr=- cycles=15 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000
+
+test it_undefined_on_v6m
+code bf08 it eq
+want pc=0x10000830 ipsr=3 lr=0xfffffff9 sp=0x20000fe0 apsr=- cycles=15 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000
+
+test thumb2_undefined_on_v6m
+code e800 e7fe @ <UNDEFINED> instruction: 0xe800e7fe
+want pc=0x10000830 ipsr=3 lr=0xfffffff9 sp=0x20000fe0 apsr=- cycles=15 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000
+
+test fault_in_hardfault_locks_up
+code de00 udf #0
+set ipsr=3
+want stop=error apsr=- cycles=0
+
+test add_pc_pc_is_unpredictable
+code 44ff add pc, pc
+want stop=error apsr=- cycles=0
+
+test cps_a_is_unpredictable
+code b664 cpsie a
+want stop=error apsr=- cycles=0
+
+# ---- interrupts: entry when enabled and pending above the execution
+#      priority; return by an EXC_RETURN in Handler mode; a tail-chain
+#      when another is pending above what the return goes back to
+
+test irq_entry
+code 2001 movs r0, #1
+set enable=1 pend=1 r0=0x44
+want event=1 pc=0x10000900 ipsr=16 lr=0xfffffff9 sp=0x20000fe0 apsr=- cycles=15 [0x20000fe0]=0x44 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000
+
+test irq_disabled_not_taken
+code 2001 movs r0, #1
+set pend=1
+want r0=1 apsr=- cycles=1
+
+test irq_masked_by_primask
+code 2001 movs r0, #1
+set enable=1 pend=1 primask=1
+want r0=1 apsr=- cycles=1
+
+test irq_same_priority_not_nested
+code 2001 movs r0, #1
+set enable=3 pend=2 ipsr=16
+want r0=1 apsr=- cycles=1
+
+test irq_higher_priority_nests
+code 2001 movs r0, #1
+set enable=3 pend=2 ipsr=16 prio0=0x40
+want event=1 pc=0x10000910 ipsr=17 lr=0xfffffff1 sp=0x20000fe0 apsr=- cycles=15 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000010
+
+test exception_return_to_thread
+code 4770 bx lr
+set ipsr=11 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe0]=10 [0x20000fe4]=11 [0x20000fe8]=12 [0x20000fec]=13 [0x20000ff0]=14 [0x20000ff4]=0x10000a01 [0x20000ff8]=0x10000200 [0x20000ffc]=0xa1000000
+want r0=10 r1=11 r2=12 r3=13 r12=14 lr=0x10000a01 pc=0x10000200 sp=0x20001000 ipsr=0 apsr=NC cycles=17
+
+test exception_return_to_psp
+code 4770 bx lr
+set ipsr=14 lr=0xfffffffd psp=0x200007e0 [0x200007f8]=0x10000300 [0x200007fc]=0x01000000
+want r0=0 lr=0 pc=0x10000300 psp=0x20000800 control=2 ipsr=0 apsr=- cycles=17
+
+test exception_return_realigns
+code 4770 bx lr
+set ipsr=11 lr=0xfffffff9 sp=0x20000fd8 [0x20000ff0]=0x10000200 [0x20000ff4]=0x01000200
+want lr=0 pc=0x10000200 sp=0x20000ffc ipsr=0 apsr=- cycles=17
+
+test exception_return_to_handler
+code 4770 bx lr
+set ipsr=17 lr=0xfffffff1 sp=0x20000fc0 [0x20000fd8]=0x10000600 [0x20000fdc]=0x01000010
+want lr=0 pc=0x10000600 sp=0x20000fe0 ipsr=16 apsr=- cycles=17
+
+test exception_return_by_pop
+code bd00 pop {pc}
+set ipsr=11 sp=0x20000fdc [0x20000fdc]=0xfffffff9 [0x20000ff8]=0x10000700 [0x20000ffc]=0x01000000
+want pc=0x10000700 sp=0x20001000 ipsr=0 apsr=- cycles=19
+
+test exception_return_bad_value_faults
+code 4770 bx lr
+set ipsr=11 lr=0xfffffff5
+want pc=0x10000830 ipsr=3 lr=0xfffffff1 sp=0x20000fe0 apsr=- cycles=17 [0x20000ff4]=0xfffffff5 [0x20000ff8]=0x10000100 [0x20000ffc]=0x0100000b
+
+test exception_tail_chain
+code 4770 bx lr
+set ipsr=16 lr=0xfffffff9 sp=0x20000fe0 enable=3 pend=2
+want event=1 pc=0x10000910 ipsr=17 apsr=- cycles=13
+
+test exception_return_primask_no_tail_chain
+code 4770 bx lr
+set ipsr=16 lr=0xfffffff9 sp=0x20000fe0 primask=1 enable=2 pend=2 [0x20000ff8]=0x10000600 [0x20000ffc]=0x01000000
+want lr=0 pc=0x10000600 sp=0x20001000 ipsr=0 apsr=- cycles=17
+
+# ======================================================================
+# ARMv8-M Main (docs/sim_cm.md §3.1-§3.3): the tests below run on the
+# test machine as a Cortex-M33 with the FPU and three priority bits
+# ("arch v8m"; CPACR gives CP10/CP11 full access unless a test sets it).
+# Expected values from the ARMv8-M Architecture Reference Manual's
+# pseudocode (ThumbExpandImm_C, Shift_C, AddWithCarry, SignedSatQ,
+# FPAdd, FPMulAdd, FPRound, FPToFixed, FPRoundInt, ExecuteFPCheck,
+# PushStack, ExceptionReturn); cycles from the table of §3.2 (32-bit
+# data processing 1, loads and stores 2, LDRD/STRD 3, LDM/STM 1 + N,
+# B.W 2, B<c>.W and CBZ 1 or 2 taken, TBB/TBH 4, MLA/MLS 2, divide
+# 2..11, VMLA/VFMA 3, VDIV/VSQRT 14, a lazy save 17), an exception's
+# entry 12, return 10, tail-chain 6; a skipped instruction in an IT
+# block takes 1.
+
+# ---- data processing with a modified immediate: C from bit 31 when the
+#      constant rotated, unchanged when it was a byte pattern
+
+test v8_and_w_imm
+arch v8m
+code f001 00ff and.w r0, r1, #255
+set r1=0x12345678
+want r0=0x78 apsr=- cycles=1
+
+test v8_ands_w_rotated_sets_c
+arch v8m
+code f011 4000 ands.w r0, r1, #2147483648
+set r1=0xf0000000 apsr=V
+want r0=0x80000000 apsr=NCV cycles=1
+
+test v8_ands_w_pattern_keeps_c
+arch v8m
+code f011 10ff ands.w r0, r1, #16711935
+set r1=0xff000000 apsr=C
+want r0=0 apsr=ZC cycles=1
+
+test v8_orr_w_imm_pattern
+arch v8m
+code f041 20ff orr.w r0, r1, #4278255360
+set r1=0xf
+want r0=0xff00ff0f apsr=- cycles=1
+
+test v8_orn_imm
+arch v8m
+code f061 0005 orn r0, r1, #5
+want r0=0xfffffffa apsr=- cycles=1
+
+test v8_eors_w_lsl_carry_out_zero
+arch v8m
+code ea91 1002 eors.w r0, r1, r2, lsl #4
+set r1=0xf0 r2=0x0f apsr=C
+want r0=0 apsr=Z cycles=1
+
+test v8_bics_w_lsr_carry_out
+arch v8m
+code ea31 0052 bics.w r0, r1, r2, lsr #1
+set r1=0xffffffff r2=3
+want r0=0xfffffffe apsr=NC cycles=1
+
+test v8_add_w_imm
+arch v8m
+code f501 7080 add.w r0, r1, #256
+set r1=5
+want r0=0x105 apsr=- cycles=1
+
+test v8_adds_w_overflow
+arch v8m
+code f111 0001 adds.w r0, r1, #1
+set r1=0x7fffffff
+want r0=0x80000000 apsr=NV cycles=1
+
+test v8_adds_w_carry_and_overflow
+arch v8m
+code f111 4000 adds.w r0, r1, #2147483648
+set r1=0x80000000
+want r0=0 apsr=ZCV cycles=1
+
+test v8_adc_w_reg_keeps_flags
+arch v8m
+code eb41 0002 adc.w r0, r1, r2
+set r1=1 r2=2 apsr=C
+want r0=4 apsr=C cycles=1
+
+test v8_sbcs_w_borrow
+arch v8m
+code eb71 0002 sbcs.w r0, r1, r2
+set r1=5 r2=5
+want r0=0xffffffff apsr=N cycles=1
+
+test v8_sub_w_asr_32
+arch v8m
+code eba1 0022 sub.w r0, r1, r2, asr #32
+set r1=10 r2=0x80000000
+want r0=11 apsr=- cycles=1
+
+test v8_rsbs_imm_zero
+arch v8m
+code f1d1 0000 rsbs r0, r1, #0
+set r1=1
+want r0=0xffffffff apsr=N cycles=1
+
+test v8_rsb_reg_lsl
+arch v8m
+code ebc1 0082 rsb r0, r1, r2, lsl #2
+set r1=3 r2=1
+want r0=1 apsr=- cycles=1
+
+test v8_tst_w_rotated_sets_c
+arch v8m
+code f010 4f7f tst.w r0, #4278190080
+set r0=0x01000000 apsr=Z
+want apsr=C cycles=1
+
+test v8_teq_reg_keeps_c_v
+arch v8m
+code ea90 0f01 teq r0, r1
+set r0=0x55 r1=0x55 apsr=CV
+want apsr=ZCV cycles=1
+
+test v8_cmp_w_imm
+arch v8m
+code f5b2 7f80 cmp.w r2, #256
+set r2=0x100
+want apsr=ZC cycles=1
+
+test v8_cmn_w_reg_shifted
+arch v8m
+code eb10 0f41 cmn.w r0, r1, lsl #1
+set r0=0xfffffffe r1=1
+want apsr=ZC cycles=1
+
+test v8_mov_w_imm
+arch v8m
+code f04f 1001 mov.w r0, #65537
+want r0=0x10001 apsr=- cycles=1
+
+test v8_movs_w_zero_keeps_c
+arch v8m
+code f05f 0900 movs.w r9, #0
+set r9=7 apsr=NC
+want r9=0 apsr=ZC cycles=1
+
+test v8_mvns_all_ones
+arch v8m
+code f07f 3aff mvns.w sl, #4294967295
+set r10=5 apsr=C
+want r10=0 apsr=ZC cycles=1
+
+test v8_mov_w_lsr
+arch v8m
+code ea4f 00d1 mov.w r0, r1, lsr #3
+set r1=0x80
+want r0=0x10 apsr=- cycles=1
+
+test v8_movs_w_ror_carry
+arch v8m
+code ea5f 0071 movs.w r0, r1, ror #1
+set r1=1
+want r0=0x80000000 apsr=NC cycles=1
+
+test v8_movs_w_rrx
+arch v8m
+code ea5f 0031 movs.w r0, r1, rrx
+set r1=3 apsr=C
+want r0=0x80000001 apsr=NC cycles=1
+
+test v8_mov_w_rrx_no_flags
+arch v8m
+code ea4f 0031 mov.w r0, r1, rrx
+set r1=2
+want r0=1 apsr=- cycles=1
+
+test v8_mvn_w_lsl
+arch v8m
+code ea6f 0081 mvn.w r0, r1, lsl #2
+set r1=1
+want r0=0xfffffffb apsr=- cycles=1
+
+test v8_lsls_w_reg_32
+arch v8m
+code fa11 f002 lsls.w r0, r1, r2
+set r1=1 r2=32
+want r0=0 apsr=ZC cycles=1
+
+test v8_lsr_w_reg_256_is_0
+arch v8m
+code fa21 f002 lsr.w r0, r1, r2
+set r1=0xffffffff r2=0x100
+want r0=0xffffffff apsr=- cycles=1
+
+test v8_asrs_w_reg_33
+arch v8m
+code fa51 f002 asrs.w r0, r1, r2
+set r1=0x80000000 r2=33
+want r0=0xffffffff apsr=NC cycles=1
+
+test v8_rors_w_reg_32
+arch v8m
+code fa71 f002 rors.w r0, r1, r2
+set r1=0x80000001 r2=32
+want r0=0x80000001 apsr=NC cycles=1
+
+test v8_movw
+arch v8m
+code f241 2034 movw r0, #4660
+set r0=0xffffffff
+want r0=0x1234 apsr=- cycles=1
+
+test v8_movt
+arch v8m
+code f2c5 6078 movt r0, #22136
+set r0=0x1234
+want r0=0x56781234 apsr=- cycles=1
+
+test v8_addw
+arch v8m
+code f601 70ff addw r0, r1, #4095
+set r1=1
+want r0=0x1000 apsr=- cycles=1
+
+test v8_subw_sp
+arch v8m
+code f2ad 0001 subw r0, sp, #1
+want r0=0x20000fff apsr=- cycles=1
+
+test v8_add_w_sp_imm
+arch v8m
+code f10d 0008 add.w r0, sp, #8
+want r0=0x20001008 apsr=- cycles=1
+
+test v8_sub_w_sp_sp
+arch v8m
+code f5ad 7d80 sub.w sp, sp, #256
+want sp=0x20000f00 apsr=- cycles=1
+
+test v8_adr_w_forward
+arch v8m
+code f20f 00fc addw r0, pc, #252
+want r0=0x10000200 apsr=- cycles=1
+
+test v8_adr_w_backward
+arch v8m
+code f2af 0014 subw r0, pc, #20
+want r0=0x100000f0 apsr=- cycles=1
+
+# ---- loads and stores: imm12, negative imm8, pre- and post-index,
+#      register shifted, literal; unaligned single accesses to memory are
+#      byte by byte with one cycle more (ARMv8-M allows them)
+
+test v8_ldr_w_imm12
+arch v8m
+code f8d1 0100 ldr.w r0, [r1, #256]
+set r1=0x20000000 [0x20000100]=0x11223344
+want r0=0x11223344 apsr=- cycles=2
+
+test v8_ldr_w_negative
+arch v8m
+code f851 0c04 ldr.w r0, [r1, #-4]
+set r1=0x20000104 [0x20000100]=0xaabbccdd
+want r0=0xaabbccdd apsr=- cycles=2
+
+test v8_ldr_w_pre_index
+arch v8m
+code f851 0f04 ldr.w r0, [r1, #4]!
+set r1=0x20000100 [0x20000104]=7
+want r0=7 r1=0x20000104 apsr=- cycles=2
+
+test v8_ldr_w_post_index
+arch v8m
+code f851 0b04 ldr.w r0, [r1], #4
+set r1=0x20000100 [0x20000100]=9
+want r0=9 r1=0x20000104 apsr=- cycles=2
+
+test v8_ldr_w_post_index_down
+arch v8m
+code f851 0904 ldr.w r0, [r1], #-4
+set r1=0x20000100 [0x20000100]=9
+want r0=9 r1=0x200000fc apsr=- cycles=2
+
+test v8_ldr_w_reg_lsl
+arch v8m
+code f851 0022 ldr.w r0, [r1, r2, lsl #2]
+set r1=0x20000100 r2=3 [0x2000010c]=5
+want r0=5 apsr=- cycles=2
+
+test v8_ldr_w_literal
+arch v8m
+code f8df 0000 ldr.w r0, [pc]
+code f241 2134 movw r1, #4660
+want r0=0x2134f241 apsr=- cycles=2
+
+test v8_ldr_w_pc_branches
+arch v8m
+code f8d0 f004 ldr.w pc, [r0, #4]
+set r0=0x20000000 [0x20000004]=0x10000201
+want pc=0x10000200 apsr=- cycles=4
+
+test v8_ldrb_w_pre_down
+arch v8m
+code f811 0d01 ldrb.w r0, [r1, #-1]!
+set r1=0x20000101 b[0x20000100]=0xab
+want r0=0xab r1=0x20000100 apsr=- cycles=2
+
+test v8_ldrsb_w
+arch v8m
+code f991 0001 ldrsb.w r0, [r1, #1]
+set r1=0x20000100 b[0x20000101]=0x80
+want r0=0xffffff80 apsr=- cycles=2
+
+test v8_ldrsb_post
+arch v8m
+code f911 0b02 ldrsb.w r0, [r1], #2
+set r1=0x20000100 b[0x20000100]=0x7f
+want r0=0x7f r1=0x20000102 apsr=- cycles=2
+
+test v8_ldrh_w
+arch v8m
+code f8b1 0002 ldrh.w r0, [r1, #2]
+set r1=0x20000100 h[0x20000102]=0x8001
+want r0=0x8001 apsr=- cycles=2
+
+test v8_ldrsh_w_reg
+arch v8m
+code f931 0002 ldrsh.w r0, [r1, r2]
+set r1=0x20000100 r2=2 h[0x20000102]=0x8001
+want r0=0xffff8001 apsr=- cycles=2
+
+test v8_ldrsh_pre_down
+arch v8m
+code f931 0d02 ldrsh.w r0, [r1, #-2]!
+set r1=0x20000102 h[0x20000100]=0x7fff
+want r0=0x7fff r1=0x20000100 apsr=- cycles=2
+
+test v8_str_w_imm12
+arch v8m
+code f8c1 0ffc str.w r0, [r1, #4092]
+set r0=0xdeadbeef r1=0x20000000
+want [0x20000ffc]=0xdeadbeef apsr=- cycles=2
+
+test v8_str_w_push_one
+arch v8m
+code f84d 4d04 str.w r4, [sp, #-4]!
+set r4=0x44
+want [0x20000ffc]=0x44 sp=0x20000ffc apsr=- cycles=2
+
+test v8_ldr_w_pop_one
+arch v8m
+code f85d 4b04 ldr.w r4, [sp], #4
+set [0x20001000]=0x55
+want r4=0x55 sp=0x20001004 apsr=- cycles=2
+
+test v8_strb_w_reg_lsl
+arch v8m
+code f801 0032 strb.w r0, [r1, r2, lsl #3]
+set r0=0x1234 r1=0x20000100 r2=1
+want b[0x20000108]=0x34 apsr=- cycles=2
+
+test v8_strh_w_down
+arch v8m
+code f821 0c02 strh.w r0, [r1, #-2]
+set r0=0xabcd1234 r1=0x20000102
+want h[0x20000100]=0x1234 apsr=- cycles=2
+
+test v8_ldrt_plain_when_privileged
+arch v8m
+code f851 0e04 ldrt r0, [r1, #4]
+set r1=0x20000100 [0x20000104]=3
+want r0=3 apsr=- cycles=2
+
+test v8_strbt
+arch v8m
+code f801 0e00 strbt r0, [r1]
+set r0=0x99 r1=0x20000100
+want b[0x20000100]=0x99 apsr=- cycles=2
+
+test v8_pld_is_a_hint
+arch v8m
+code f890 f004 pld [r0, #4]
+set r0=0x30000000
+want apsr=- cycles=1
+
+test v8_ldr_unaligned
+arch v8m
+code f8d1 0000 ldr.w r0, [r1]
+set r1=0x20000101 [0x20000100]=0x44332211 [0x20000104]=0x88776655
+want r0=0x55443322 apsr=- cycles=3
+
+test v8_ldrh_16bit_unaligned
+arch v8m
+code 8808 ldrh r0, [r1, #0]
+set r1=0x20000101 [0x20000100]=0x44332211
+want r0=0x3322 apsr=- cycles=3
+
+test v8_str_16bit_unaligned
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0xaabbccdd r1=0x20000102
+want b[0x20000102]=0xdd b[0x20000103]=0xcc b[0x20000104]=0xbb b[0x20000105]=0xaa apsr=- cycles=3
+
+test v8_ldr_unaligned_trap_escalates
+arch v8m
+code f8d1 0000 ldr.w r0, [r1]
+set r1=0x20000101 ccr=0x209
+want cfsr=0x01000000 hfsr=0x40000000 ipsr=3 pc=0x10000830 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe4]=0x20000101 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_ldr_unaligned_trap_usagefault
+arch v8m
+code f8d1 0000 ldr.w r0, [r1]
+set r1=0x20000101 ccr=0x209 shcsr=0x40000
+want cfsr=0x01000000 ipsr=6 pc=0x10000860 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe4]=0x20000101 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_ldm_unaligned_faults
+arch v8m
+code e890 0006 ldmia.w r0, {r1, r2}
+set r0=0x20000102
+want cfsr=0x01000000 hfsr=0x40000000 ipsr=3 pc=0x10000830 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe0]=0x20000102 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_ldrd_imm
+arch v8m
+code e9d2 0102 ldrd r0, r1, [r2, #8]
+set r2=0x20000100 [0x20000108]=1 [0x2000010c]=2
+want r0=1 r1=2 apsr=- cycles=3
+
+test v8_ldrd_pre_down
+arch v8m
+code e972 0102 ldrd r0, r1, [r2, #-8]!
+set r2=0x20000108 [0x20000100]=1 [0x20000104]=2
+want r0=1 r1=2 r2=0x20000100 apsr=- cycles=3
+
+test v8_ldrd_post_down
+arch v8m
+code e872 0102 ldrd r0, r1, [r2], #-8
+set r2=0x20000100 [0x20000100]=1 [0x20000104]=2
+want r0=1 r1=2 r2=0x200000f8 apsr=- cycles=3
+
+test v8_strd_sp_pre
+arch v8m
+code e96d 4504 strd r4, r5, [sp, #-16]!
+set r4=4 r5=5
+want [0x20000ff0]=4 [0x20000ff4]=5 sp=0x20000ff0 apsr=- cycles=3
+
+test v8_ldrd_literal
+arch v8m
+code e9df 0100 ldrd r0, r1, [pc]
+code f240 0201 movw r2, #1
+code f240 0302 movw r3, #2
+want r0=0x0201f240 r1=0x0302f240 apsr=- cycles=3
+
+test v8_ldrd_unaligned_faults
+arch v8m
+code e9d2 0100 ldrd r0, r1, [r2]
+set r2=0x20000102
+want cfsr=0x01000000 hfsr=0x40000000 ipsr=3 pc=0x10000830 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe8]=0x20000102 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_push_w
+arch v8m
+code e92d 41f0 stmdb sp!, {r4, r5, r6, r7, r8, lr}
+set r4=4 r5=5 r6=6 r7=7 r8=8 lr=0x10000401
+want sp=0x20000fe8 [0x20000fe8]=4 [0x20000fec]=5 [0x20000ff0]=6 [0x20000ff4]=7 [0x20000ff8]=8 [0x20000ffc]=0x10000401 apsr=- cycles=7
+
+test v8_pop_w_pc
+arch v8m
+code e8bd 8030 ldmia.w sp!, {r4, r5, pc}
+set [0x20001000]=0x14 [0x20001004]=0x15 [0x20001008]=0x10000301
+want r4=0x14 r5=0x15 sp=0x2000100c pc=0x10000300 apsr=- cycles=6
+
+test v8_ldmia_w_writeback
+arch v8m
+code e8b0 0106 ldmia.w r0!, {r1, r2, r8}
+set r0=0x20000100 [0x20000100]=1 [0x20000104]=2 [0x20000108]=3
+want r1=1 r2=2 r8=3 r0=0x2000010c apsr=- cycles=4
+
+test v8_ldmdb_writeback
+arch v8m
+code e930 0006 ldmdb r0!, {r1, r2}
+set r0=0x20000108 [0x20000100]=1 [0x20000104]=2
+want r1=1 r2=2 r0=0x20000100 apsr=- cycles=3
+
+test v8_stmia_w_no_writeback
+arch v8m
+code e880 0102 stmia.w r0, {r1, r8}
+set r0=0x20000100 r1=0x11 r8=0x88
+want [0x20000100]=0x11 [0x20000104]=0x88 apsr=- cycles=3
+
+test v8_stmdb_writeback
+arch v8m
+code e920 0106 stmdb r0!, {r1, r2, r8}
+set r0=0x20000110 r1=1 r2=2 r8=8
+want [0x20000104]=1 [0x20000108]=2 [0x2000010c]=8 r0=0x20000104 apsr=- cycles=4
+
+# ---- branches: B.W, B<c>.W (1, taken 2), CBZ/CBNZ (1, taken 2), TBB/TBH
+
+test v8_b_w_forward
+arch v8m
+code f000 bffe b.w 0x10001100
+want pc=0x10001100 apsr=- cycles=2
+
+test v8_b_w_backward
+arch v8m
+code f7ff bf7e b.w 0x10000000
+want pc=0x10000000 apsr=- cycles=2
+
+test v8_beq_w_taken
+arch v8m
+code f000 87fe beq.w 0x10001100
+set apsr=Z
+want pc=0x10001100 apsr=Z cycles=2
+
+test v8_beq_w_not_taken
+arch v8m
+code f000 87fe beq.w 0x10001100
+want apsr=- cycles=1
+
+test v8_bhi_w_far
+arch v8m
+code f23f a7fe bhi.w 0x10080100
+set apsr=C
+want pc=0x10080100 apsr=C cycles=2
+
+test v8_ble_w_backward
+arch v8m
+code f77f af7e ble.w 0x10000000
+set apsr=Z
+want pc=0x10000000 apsr=Z cycles=2
+
+test v8_cbz_taken
+arch v8m
+code b140 cbz r0, 0x10000114
+want pc=0x10000114 apsr=- cycles=2
+
+test v8_cbz_not_taken
+arch v8m
+code b140 cbz r0, 0x10000114
+set r0=1
+want apsr=- cycles=1
+
+test v8_cbnz_taken
+arch v8m
+code bbff cbnz r7, 0x10000182
+set r7=5
+want pc=0x10000182 apsr=- cycles=2
+
+test v8_cbnz_not_taken
+arch v8m
+code bbff cbnz r7, 0x10000182
+want apsr=- cycles=1
+
+test v8_tbb
+arch v8m
+code e8df f000 tbb [pc, r0]
+code 0503 lsls r3, r0, #20
+set r0=1
+want pc=0x1000010e apsr=- cycles=4
+
+test v8_tbh
+arch v8m
+code e8d1 f010 tbh [r1, r0, lsl #1]
+set r0=2 r1=0x20000100 h[0x20000104]=0x10
+want pc=0x10000124 apsr=- cycles=4
+
+# ---- IT blocks: a failing condition skips the instruction in one cycle;
+#      the 16-bit flag-setting forms do not set the flags inside a block
+
+test v8_it_taken
+arch v8m
+code bf08 it eq
+code 2001 moveq r0, #1
+run 2
+set apsr=Z
+want r0=1 apsr=Z cycles=2
+
+test v8_it_skipped
+arch v8m
+code bf08 it eq
+code 2001 moveq r0, #1
+run 2
+want apsr=- cycles=2
+
+test v8_ite_then
+arch v8m
+code bf14 ite ne
+code 3001 addne r0, #1
+code 3801 subeq r0, #1
+run 3
+set r0=5
+want r0=6 apsr=- cycles=3
+
+test v8_ite_else
+arch v8m
+code bf14 ite ne
+code 3001 addne r0, #1
+code 3801 subeq r0, #1
+run 3
+set r0=5 apsr=Z
+want r0=4 apsr=Z cycles=3
+
+test v8_it_16bit_sets_no_flags
+arch v8m
+code bf18 it ne
+code 3001 addne r0, #1
+run 2
+set r0=0xffffffff
+want r0=0 apsr=- cycles=2
+
+test v8_itt_32bit_sets_flags
+arch v8m
+code bf1c itt ne
+code ea11 0002 andsne.w r0, r1, r2
+code 00c8 lslne r0, r1, #3
+run 3
+set r0=9 r1=0xf0 r2=0x0f
+want r0=0 apsr=Z cycles=3
+
+test v8_itet_branch_last
+arch v8m
+code bfca itet gt
+code 4608 movgt r0, r1
+code 2001 movle r0, #1
+code e00e bgt.n 0x10000126
+run 4
+set r1=7
+want r0=7 pc=0x10000126 apsr=- cycles=5
+
+test v8_itet_branch_skipped
+arch v8m
+code bfca itet gt
+code 4608 movgt r0, r1
+code 2001 movle r0, #1
+code e00e bgt.n 0x10000126
+run 4
+set r1=7 apsr=Z
+want r0=1 apsr=Z cycles=4
+
+test v8_itstate_after_it
+arch v8m
+code bfca itet gt
+code 4608 movgt r0, r1
+want it=0xca apsr=- cycles=1
+
+test v8_it_skipped_load_no_fault
+arch v8m
+code bf08 it eq
+code 6808 ldreq r0, [r1, #0]
+run 2
+set r1=0x30000000
+want apsr=- cycles=2
+
+test v8_it_inside_it_unpredictable
+arch v8m
+code bf08 it eq
+code bf18 it ne
+run 2
+set apsr=Z
+want stop=error it=0x08 apsr=Z cycles=1
+
+test v8_cbz_inside_it_unpredictable
+arch v8m
+code bf08 it eq
+code b100 cbz r0, 0x10000106
+run 2
+set apsr=Z
+want stop=error it=0x08 apsr=Z cycles=1
+
+test v8_branch_not_last_unpredictable
+arch v8m
+code bf04 itt eq
+code e7fe beq.n 0x10000102
+code 2001 moveq r0, #1
+run 2
+set apsr=Z
+want stop=error it=0x04 apsr=Z cycles=1
+
+# ---- multiply and divide: SDIV/UDIV's cycles are 2 when the quotient is
+#      0 or the divisor 0, else 3 + (clz(divisor) - clz(dividend) + 3) / 4
+#      of the magnitudes (§3.2); division by 0 gives 0 unless
+#      CCR.DIV_0_TRP, then a UsageFault
+
+test v8_mul_w_keeps_flags
+arch v8m
+code fb01 f002 mul.w r0, r1, r2
+set r1=7 r2=6 apsr=NZCV
+want r0=42 apsr=NZCV cycles=1
+
+test v8_mla
+arch v8m
+code fb01 3002 mla r0, r1, r2, r3
+set r1=3 r2=4 r3=5
+want r0=17 apsr=- cycles=2
+
+test v8_mls
+arch v8m
+code fb01 3012 mls r0, r1, r2, r3
+set r1=3 r2=4 r3=5
+want r0=0xfffffff9 apsr=- cycles=2
+
+test v8_umull
+arch v8m
+code fba2 0103 umull r0, r1, r2, r3
+set r2=0xffffffff r3=0xffffffff
+want r0=1 r1=0xfffffffe apsr=- cycles=1
+
+test v8_smull
+arch v8m
+code fb82 0103 smull r0, r1, r2, r3
+set r2=0xffffffff r3=2
+want r0=0xfffffffe r1=0xffffffff apsr=- cycles=1
+
+test v8_umlal_carries
+arch v8m
+code fbe2 0103 umlal r0, r1, r2, r3
+set r0=0xffffffff r2=1 r3=1
+want r0=0 r1=1 apsr=- cycles=1
+
+test v8_smlal
+arch v8m
+code fbc2 0103 smlal r0, r1, r2, r3
+set r2=0xfffffffe r3=3
+want r0=0xfffffffa r1=0xffffffff apsr=- cycles=1
+
+test v8_udiv
+arch v8m
+code fbb1 f0f2 udiv r0, r1, r2
+set r1=100 r2=7
+want r0=14 apsr=- cycles=4
+
+test v8_udiv_slowest
+arch v8m
+code fbb1 f0f2 udiv r0, r1, r2
+set r1=0xffffffff r2=1
+want r0=0xffffffff apsr=- cycles=11
+
+test v8_udiv_quotient_zero
+arch v8m
+code fbb1 f0f2 udiv r0, r1, r2
+set r0=9 r1=3 r2=7
+want r0=0 apsr=- cycles=2
+
+test v8_udiv_by_zero
+arch v8m
+code fbb1 f0f2 udiv r0, r1, r2
+set r0=9 r1=5
+want r0=0 apsr=- cycles=2
+
+test v8_udiv_by_zero_traps
+arch v8m
+code fbb1 f0f2 udiv r0, r1, r2
+set r1=5 ccr=0x211
+want cfsr=0x02000000 hfsr=0x40000000 ipsr=3 pc=0x10000830 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe4]=5 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_sdiv_towards_zero
+arch v8m
+code fb91 f0f2 sdiv r0, r1, r2
+set r1=0xfffffff9 r2=2
+want r0=0xfffffffd apsr=- cycles=4
+
+test v8_sdiv_overflow
+arch v8m
+code fb91 f0f2 sdiv r0, r1, r2
+set r1=0x80000000 r2=0xffffffff
+want r0=0x80000000 apsr=- cycles=11
+
+test v8_sdiv_by_zero
+arch v8m
+code fb91 f0f2 sdiv r0, r1, r2
+set r0=1 r1=0x80000000
+want r0=0 apsr=- cycles=2
+
+# ---- bit fields, counts, reversals, extends, saturation (Q)
+
+test v8_bfi
+arch v8m
+code f361 00c6 bfi r0, r1, #3, #4
+set r0=0xffffffff
+want r0=0xffffff87 apsr=- cycles=1
+
+test v8_bfi_whole_word
+arch v8m
+code f361 001f bfi r0, r1, #0, #32
+set r1=0x12345678
+want r0=0x12345678 apsr=- cycles=1
+
+test v8_bfi_inserts_low_bits
+arch v8m
+code f361 200f bfi r0, r1, #8, #8
+set r0=0x11223344 r1=0xfffffa5
+want r0=0x1122a544 apsr=- cycles=1
+
+test v8_bfc
+arch v8m
+code f36f 00c6 bfc r0, #3, #4
+set r0=0xffffffff
+want r0=0xffffff87 apsr=- cycles=1
+
+test v8_ubfx
+arch v8m
+code f3c1 00c3 ubfx r0, r1, #3, #4
+set r1=0xf8
+want r0=0xf apsr=- cycles=1
+
+test v8_ubfx_top_bit
+arch v8m
+code f3c1 70c0 ubfx r0, r1, #31, #1
+set r1=0x80000000
+want r0=1 apsr=- cycles=1
+
+test v8_sbfx
+arch v8m
+code f341 00c3 sbfx r0, r1, #3, #4
+set r1=0x40
+want r0=0xfffffff8 apsr=- cycles=1
+
+test v8_clz
+arch v8m
+code fab1 f081 clz r0, r1
+set r1=0x00010000
+want r0=15 apsr=- cycles=1
+
+test v8_clz_zero
+arch v8m
+code fab1 f081 clz r0, r1
+want r0=32 apsr=- cycles=1
+
+test v8_rbit
+arch v8m
+code fa91 f0a1 rbit r0, r1
+set r1=0x00000003
+want r0=0xc0000000 apsr=- cycles=1
+
+test v8_rev_w
+arch v8m
+code fa91 f081 rev.w r0, r1
+set r1=0x12345678
+want r0=0x78563412 apsr=- cycles=1
+
+test v8_rev16_w
+arch v8m
+code fa91 f091 rev16.w r0, r1
+set r1=0x12345678
+want r0=0x34127856 apsr=- cycles=1
+
+test v8_revsh_w
+arch v8m
+code fa91 f0b1 revsh.w r0, r1
+set r1=0x12340080
+want r0=0xffff8000 apsr=- cycles=1
+
+test v8_sxtb_w_ror
+arch v8m
+code fa4f f091 sxtb.w r0, r1, ror #8
+set r1=0x8000
+want r0=0xffffff80 apsr=- cycles=1
+
+test v8_uxth_w_ror
+arch v8m
+code fa1f f9b1 uxth.w r9, r1, ror #24
+set r1=0x12345678
+want r9=0x7812 apsr=- cycles=1
+
+test v8_ssat_high
+arch v8m
+code f301 0007 ssat r0, #8, r1
+set r1=200
+want r0=127 apsr=Q cycles=1
+
+test v8_ssat_low
+arch v8m
+code f301 0007 ssat r0, #8, r1
+set r1=0xfffffed4
+want r0=0xffffff80 apsr=Q cycles=1
+
+test v8_ssat_in_range
+arch v8m
+code f301 0007 ssat r0, #8, r1
+set r1=100
+want r0=100 apsr=- cycles=1
+
+test v8_ssat_asr
+arch v8m
+code f321 00df ssat r0, #32, r1, asr #3
+set r1=0x80000000
+want r0=0xf0000000 apsr=- cycles=1
+
+test v8_usat_lsl
+arch v8m
+code f381 1008 usat r0, #8, r1, lsl #4
+set r1=0x20
+want r0=255 apsr=Q cycles=1
+
+test v8_usat_negative
+arch v8m
+code f381 0000 usat r0, #0, r1
+set r0=7 r1=0xffffffff
+want r0=0 apsr=Q cycles=1
+
+test v8_usat_zero
+arch v8m
+code f381 0000 usat r0, #0, r1
+set r0=7
+want r0=0 apsr=- cycles=1
+
+# ---- exclusives, acquire and release: the local monitor (want monitor),
+#      cleared by CLREX, STREX and an exception's entry
+
+test v8_ldrex
+arch v8m
+code e851 0f01 ldrex r0, [r1, #4]
+set r1=0x20000100 [0x20000104]=0x77
+want r0=0x77 monitor=1 apsr=- cycles=2
+
+test v8_strex_succeeds
+arch v8m
+code e851 0f00 ldrex r0, [r1]
+code e841 3200 strex r2, r3, [r1]
+run 2
+set r0=5 r1=0x20000100 r2=9 r3=0x99
+want r0=0 r2=0 [0x20000100]=0x99 apsr=- cycles=4
+
+test v8_strex_fails_open_monitor
+arch v8m
+code e841 3200 strex r2, r3, [r1]
+set r1=0x20000100 r3=0x99
+want r2=1 apsr=- cycles=2
+
+test v8_strex_fails_other_address
+arch v8m
+code e851 0f00 ldrex r0, [r1]
+code e844 3200 strex r2, r3, [r4]
+run 2
+set r1=0x20000100 r3=0x99 r4=0x20000104
+want r2=1 apsr=- cycles=4
+
+test v8_clrex
+arch v8m
+code e851 0f00 ldrex r0, [r1]
+code f3bf 8f2f clrex
+code e841 3200 strex r2, r3, [r1]
+run 3
+set r1=0x20000100 r3=0x99
+want r2=1 apsr=- cycles=5
+
+test v8_strexb
+arch v8m
+code e8d1 0f4f ldrexb r0, [r1]
+code e8c1 3f42 strexb r2, r3, [r1]
+run 2
+set r1=0x20000101 r3=0x1ff [0x20000100]=0x44332211
+want r0=0x22 r2=0 b[0x20000101]=0xff apsr=- cycles=4
+
+test v8_strexh_size_mismatch_fails
+arch v8m
+code e851 0f00 ldrex r0, [r1]
+code e8c1 3f52 strexh r2, r3, [r1]
+run 2
+set r1=0x20000100 r3=0x99
+want r2=1 apsr=- cycles=4
+
+test v8_ldaex_stlex
+arch v8m
+code e8d1 0fef ldaex r0, [r1]
+code e8c1 3fe2 stlex r2, r3, [r1]
+run 2
+set r1=0x20000100 r3=7 [0x20000100]=3
+want r0=3 r2=0 [0x20000100]=7 apsr=- cycles=4
+
+test v8_stl_ldab
+arch v8m
+code e8c1 0faf stl r0, [r1]
+code e8d1 2f8f ldab r2, [r1]
+run 2
+set r0=0x1234 r1=0x20000100
+want [0x20000100]=0x1234 r2=0x34 apsr=- cycles=4
+
+test v8_ldrex_unaligned_faults
+arch v8m
+code e851 0f00 ldrex r0, [r1]
+set r1=0x20000102
+want cfsr=0x01000000 hfsr=0x40000000 ipsr=3 pc=0x10000830 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe4]=0x20000102 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_entry_clears_monitor
+arch v8m
+code e851 0f00 ldrex r0, [r1]
+code df00 svc 0
+run 2
+set r1=0x20000100
+want ipsr=11 pc=0x100008b0 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe4]=0x20000100 [0x20000ff8]=0x10000106 [0x20000ffc]=0x01000000 apsr=- cycles=14
+
+# ---- the special registers: BASEPRI (BASEPRI_MAX only raises the mask),
+#      FAULTMASK, MSPLIM and PSPLIM
+
+test v8_msr_basepri
+arch v8m
+code f380 8811 msr BASEPRI, r0
+set r0=0x45
+want basepri=0x40 apsr=- cycles=3
+
+test v8_mrs_basepri
+arch v8m
+code f3ef 8011 mrs r0, BASEPRI
+set basepri=0x60
+want r0=0x60 apsr=- cycles=3
+
+test v8_basepri_max_raises
+arch v8m
+code f380 8812 msr BASEPRI_MAX, r0
+set basepri=0x80 r0=0x40
+want basepri=0x40 apsr=- cycles=3
+
+test v8_basepri_max_does_not_lower
+arch v8m
+code f380 8812 msr BASEPRI_MAX, r0
+set basepri=0x40 r0=0x80
+want apsr=- cycles=3
+
+test v8_basepri_max_from_zero
+arch v8m
+code f380 8812 msr BASEPRI_MAX, r0
+set r0=0xa0
+want basepri=0xa0 apsr=- cycles=3
+
+test v8_basepri_masks_equal
+arch v8m
+code bf00 nop
+set basepri=0x40 enable=1 pend=1 prio0=0x40
+want apsr=- cycles=1
+
+test v8_basepri_lets_higher_in
+arch v8m
+code bf00 nop
+set basepri=0x40 enable=1 pend=1 prio0=0x20
+want ipsr=16 pc=0x10000900 lr=0xfffffff9 sp=0x20000fe0 event=1 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_cpsid_f
+arch v8m
+code b671 cpsid f
+want faultmask=1 apsr=- cycles=1
+
+test v8_cpsie_f
+arch v8m
+code b661 cpsie f
+set faultmask=1
+want faultmask=0 apsr=- cycles=1
+
+test v8_msr_faultmask
+arch v8m
+code f380 8813 msr FAULTMASK, r0
+set r0=1
+want faultmask=1 apsr=- cycles=3
+
+test v8_msr_msplim
+arch v8m
+code f380 880a msr MSPLIM, r0
+set r0=0x20000805
+want msplim=0x20000800 apsr=- cycles=3
+
+test v8_mrs_psplim
+arch v8m
+code f3ef 810b mrs r1, PSPLIM
+set psplim=0x20000400
+want r1=0x20000400 apsr=- cycles=3
+
+test v8_msr_apsr_writes_q
+arch v8m
+code f380 8800 msr CPSR_f, r0
+set r0=0xf8000000
+want apsr=NZCVQ cycles=3
+
+test v8_sp_below_msplim_faults
+arch v8m
+code b089 sub sp, #36
+set msplim=0x20000fe0
+want cfsr=0x00100000 hfsr=0x40000000 ipsr=3 pc=0x10000830 lr=0xfffffff9 sp=0x20000fe0 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_push_below_msplim_usagefault
+arch v8m
+code b5ff push {r0, r1, r2, r3, r4, r5, r6, r7, lr}
+set msplim=0x20000fe0 shcsr=0x40000
+want cfsr=0x00100000 ipsr=6 pc=0x10000860 lr=0xfffffff9 sp=0x20000fe0 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_frame_below_msplim
+arch v8m
+code df00 svc 0
+set msplim=0x20000ff0
+want cfsr=0x00100000 hfsr=0x40000000 ipsr=3 pc=0x10000830 lr=0xfffffff9 sp=0x20000ff0 apsr=- cycles=12
+
+# ---- faults on ARMv8-M: UsageFault, BusFault and MemManage, each
+#      escalated to HardFault (HFSR.FORCED) unless SHCSR enables it
+
+test v8_udf_escalates
+arch v8m
+code de00 udf #0
+want cfsr=0x00010000 hfsr=0x40000000 ipsr=3 pc=0x10000830 lr=0xfffffff9 sp=0x20000fe0 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_udf_usagefault
+arch v8m
+code de00 udf #0
+set shcsr=0x40000
+want cfsr=0x00010000 ipsr=6 pc=0x10000860 lr=0xfffffff9 sp=0x20000fe0 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_usagefault_priority_too_low_escalates
+arch v8m
+code de00 udf #0
+set shcsr=0x40000 shpr1=0x00400000 basepri=0x40
+want cfsr=0x00010000 hfsr=0x40000000 ipsr=3 pc=0x10000830 lr=0xfffffff9 sp=0x20000fe0 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_invstate
+arch v8m
+code 4700 bx r0
+run 2
+set r0=0x10000200
+want cfsr=0x00020000 hfsr=0x40000000 ipsr=3 pc=0x10000830 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe0]=0x10000200 [0x20000ff8]=0x10000200 apsr=- cycles=14
+
+test v8_busfault_load
+arch v8m
+code 6808 ldr r0, [r1, #0]
+set r1=0x30000000
+want cfsr=0x00008200 hfsr=0x40000000 ipsr=3 pc=0x10000830 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe4]=0x30000000 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_busfault_enabled
+arch v8m
+code 6008 str r0, [r1, #0]
+set r1=0x10000000 shcsr=0x20000
+want cfsr=0x00008200 ipsr=5 pc=0x10000850 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe4]=0x10000000 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_fetch_from_peripheral_memmanage
+arch v8m
+code 4700 bx r0
+run 2
+set r0=0x40000001
+want cfsr=0x00000001 hfsr=0x40000000 ipsr=3 pc=0x10000830 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe0]=0x40000001 [0x20000ff8]=0x40000000 [0x20000ffc]=0x01000000 apsr=- cycles=14
+
+test v8_bad_exc_return_invpc
+arch v8m
+code 4700 bx r0
+set r0=0xfffffff5 ipsr=16
+want cfsr=0x00040000 hfsr=0x40000000 ipsr=3 pc=0x10000830 lr=0xfffffff1 sp=0x20000fe0 [0x20000fe0]=0xfffffff5 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000010 apsr=- cycles=14
+
+test v8_exc_return_to_thread
+arch v8m
+code 4770 bx lr
+set lr=0xfffffff9 ipsr=11 msp=0x20000fe0 [0x20000ff8]=0x10000201 [0x20000ffc]=0x01000000
+want ipsr=0 pc=0x10000200 lr=0 sp=0x20001000 apsr=- cycles=12
+
+# ---- the FPU: IEEE single precision, FPSCR's flags (IOC 0x1, DZC 0x2,
+#      OFC 0x4, UFC 0x8, IXC 0x10, IDC 0x80) and roundings (RMode in bits
+#      23:22: 0 nearest, 0x400000 up, 0x800000 down, 0xc00000 to zero),
+#      FZ 0x1000000 and DN 0x2000000; the first FP instruction sets
+#      CONTROL.FPCA (control=4) with FPCCR.ASPEN, as reset leaves it.
+#      1.0 0x3f800000, 2.0 0x40000000, 3.0 0x40400000, -1.0 0xbf800000,
+#      infinity 0x7f800000, the default NaN 0x7fc00000.
+#      A test that sets FPSCR's controls starts with FPCA set (control=4),
+#      or its first FP instruction loads them from FPDSCR (0).
+
+test v8_vadd
+arch v8m
+code ee30 0a81 vadd.f32 s0, s1, s2
+set s1=0x3f800000 s2=0x40000000
+want s0=0x40400000 control=4 apsr=- cycles=1
+
+test v8_vadd_tie_to_even
+arch v8m
+code ee30 0a81 vadd.f32 s0, s1, s2
+set s1=0x3f800000 s2=0x33800000
+want s0=0x3f800000 fpscr=0x10 control=4 apsr=- cycles=1
+
+test v8_vadd_round_up
+arch v8m
+code ee30 0a81 vadd.f32 s0, s1, s2
+set s1=0x3f800000 s2=0x33800000 fpscr=0x400000 control=4
+want s0=0x3f800001 fpscr=0x400010 control=4 apsr=- cycles=1
+
+test v8_vadd_round_down_negative
+arch v8m
+code ee30 0a81 vadd.f32 s0, s1, s2
+set s1=0xbf800000 s2=0xb3800000 fpscr=0x800000 control=4
+want s0=0xbf800001 fpscr=0x800010 control=4 apsr=- cycles=1
+
+test v8_vadd_inf_minus_inf
+arch v8m
+code ee30 0a81 vadd.f32 s0, s1, s2
+set s1=0x7f800000 s2=0xff800000
+want s0=0x7fc00000 fpscr=1 control=4 apsr=- cycles=1
+
+test v8_vadd_snan_quietened
+arch v8m
+code ee30 0a81 vadd.f32 s0, s1, s2
+set s1=0x3f800000 s2=0x7f800001
+want s0=0x7fc00001 fpscr=1 control=4 apsr=- cycles=1
+
+test v8_vadd_first_snan_wins
+arch v8m
+code ee30 0a81 vadd.f32 s0, s1, s2
+set s1=0x7fc00002 s2=0xff800003
+want s0=0xffc00003 fpscr=1 control=4 apsr=- cycles=1
+
+test v8_vadd_qnan_propagates
+arch v8m
+code ee30 0a81 vadd.f32 s0, s1, s2
+set s1=0x3f800000 s2=0x7fc00005
+want s0=0x7fc00005 control=4 apsr=- cycles=1
+
+test v8_vadd_default_nan_mode
+arch v8m
+code ee30 0a81 vadd.f32 s0, s1, s2
+set s1=0x7fc00005 fpscr=0x2000000 control=4
+want s0=0x7fc00000 control=4 apsr=- cycles=1
+
+test v8_vadd_zeros_nearest
+arch v8m
+code ee30 0a81 vadd.f32 s0, s1, s2
+set s0=0xffffffff s2=0x80000000
+want s0=0 control=4 apsr=- cycles=1
+
+test v8_vadd_zeros_down
+arch v8m
+code ee30 0a81 vadd.f32 s0, s1, s2
+set s2=0x80000000 fpscr=0x800000 control=4
+want s0=0x80000000 control=4 apsr=- cycles=1
+
+test v8_vadd_overflow
+arch v8m
+code ee30 0a81 vadd.f32 s0, s1, s2
+set s1=0x7f7fffff s2=0x7f7fffff
+want s0=0x7f800000 fpscr=0x14 control=4 apsr=- cycles=1
+
+test v8_vadd_overflow_to_zero_mode
+arch v8m
+code ee30 0a81 vadd.f32 s0, s1, s2
+set s1=0x7f7fffff s2=0x7f7fffff fpscr=0xc00000 control=4
+want s0=0x7f7fffff fpscr=0xc00014 control=4 apsr=- cycles=1
+
+test v8_vadd_denormals
+arch v8m
+code ee30 0a81 vadd.f32 s0, s1, s2
+set s1=0x00000001 s2=0x007fffff
+want s0=0x00800000 control=4 apsr=- cycles=1
+
+test v8_vsub
+arch v8m
+code ee30 0ac1 vsub.f32 s0, s1, s2
+set s1=0x40400000 s2=0x3f800000
+want s0=0x40000000 control=4 apsr=- cycles=1
+
+test v8_vsub_cancel_down
+arch v8m
+code ee30 0ac1 vsub.f32 s0, s1, s2
+set s1=0x3f800000 s2=0x3f800000 fpscr=0x800000 control=4
+want s0=0x80000000 control=4 apsr=- cycles=1
+
+test v8_vmul
+arch v8m
+code ee20 0a81 vmul.f32 s0, s1, s2
+set s1=0x3fc00000 s2=0x40000000
+want s0=0x40400000 control=4 apsr=- cycles=1
+
+test v8_vmul_exact_subnormal
+arch v8m
+code ee20 0a81 vmul.f32 s0, s1, s2
+set s1=0x00800000 s2=0x3f000000
+want s0=0x00400000 control=4 apsr=- cycles=1
+
+test v8_vmul_underflow
+arch v8m
+code ee20 0a81 vmul.f32 s0, s1, s2
+set s1=0x00800001 s2=0x3f000000
+want s0=0x00400000 fpscr=0x18 control=4 apsr=- cycles=1
+
+test v8_vmul_flush_to_zero_input
+arch v8m
+code ee20 0a81 vmul.f32 s0, s1, s2
+set s0=0xffffffff s1=0x00400000 s2=0x40000000 fpscr=0x1000000 control=4
+want s0=0 fpscr=0x1000080 control=4 apsr=- cycles=1
+
+test v8_vmul_flush_to_zero_result
+arch v8m
+code ee20 0a81 vmul.f32 s0, s1, s2
+set s0=0xffffffff s1=0x00800000 s2=0x3f000000 fpscr=0x1000000 control=4
+want s0=0 fpscr=0x1000008 control=4 apsr=- cycles=1
+
+test v8_vmul_inf_by_zero
+arch v8m
+code ee20 0a81 vmul.f32 s0, s1, s2
+set s1=0x7f800000
+want s0=0x7fc00000 fpscr=1 control=4 apsr=- cycles=1
+
+test v8_vnmul
+arch v8m
+code ee20 0ac1 vnmul.f32 s0, s1, s2
+set s1=0x40000000 s2=0x40400000
+want s0=0xc0c00000 control=4 apsr=- cycles=1
+
+test v8_vdiv_inexact
+arch v8m
+code ee80 0a81 vdiv.f32 s0, s1, s2
+set s1=0x3f800000 s2=0x40400000
+want s0=0x3eaaaaab fpscr=0x10 control=4 apsr=- cycles=14
+
+test v8_vdiv_by_zero
+arch v8m
+code ee80 0a81 vdiv.f32 s0, s1, s2
+set s1=0xbf800000
+want s0=0xff800000 fpscr=2 control=4 apsr=- cycles=14
+
+test v8_vdiv_zero_by_zero
+arch v8m
+code ee80 0a81 vdiv.f32 s0, s1, s2
+want s0=0x7fc00000 fpscr=1 control=4 apsr=- cycles=14
+
+test v8_vsqrt_inexact
+arch v8m
+code eeb1 0ae0 vsqrt.f32 s0, s1
+set s1=0x40000000
+want s0=0x3fb504f3 fpscr=0x10 control=4 apsr=- cycles=14
+
+test v8_vsqrt_exact
+arch v8m
+code eeb1 0ae0 vsqrt.f32 s0, s1
+set s1=0x40800000
+want s0=0x40000000 control=4 apsr=- cycles=14
+
+test v8_vsqrt_negative
+arch v8m
+code eeb1 0ae0 vsqrt.f32 s0, s1
+set s1=0xbf800000
+want s0=0x7fc00000 fpscr=1 control=4 apsr=- cycles=14
+
+test v8_vsqrt_negative_zero
+arch v8m
+code eeb1 0ae0 vsqrt.f32 s0, s1
+set s1=0x80000000
+want s0=0x80000000 control=4 apsr=- cycles=14
+
+test v8_vabs_nan_no_flags
+arch v8m
+code eeb0 0ae0 vabs.f32 s0, s1
+set s1=0xff800001
+want s0=0x7f800001 control=4 apsr=- cycles=1
+
+test v8_vneg
+arch v8m
+code eef1 fa4f vneg.f32 s31, s30
+set s30=0x3f800000
+want s31=0xbf800000 control=4 apsr=- cycles=1
+
+test v8_vmov_reg
+arch v8m
+code eeb0 0a60 vmov.f32 s0, s1
+set s1=0x12345678
+want s0=0x12345678 control=4 apsr=- cycles=1
+
+test v8_vmov_imm
+arch v8m
+code eeb7 0a00 vmov.f32 s0, #112
+want s0=0x3f800000 control=4 apsr=- cycles=1
+
+test v8_vmov_imm_negative
+arch v8m
+code eebc 0a00 vmov.f32 s0, #192
+want s0=0xbe000000 control=4 apsr=- cycles=1
+
+test v8_vmla_rounds_twice
+arch v8m
+code ee00 0a81 vmla.f32 s0, s1, s2
+set s0=0xbf800002 s1=0x3f800001 s2=0x3f800001
+want s0=0 fpscr=0x10 control=4 apsr=- cycles=3
+
+test v8_vfma_rounds_once
+arch v8m
+code eea0 0a81 vfma.f32 s0, s1, s2
+set s0=0xbf800002 s1=0x3f800001 s2=0x3f800001
+want s0=0x28800000 control=4 apsr=- cycles=3
+
+test v8_vmla
+arch v8m
+code ee00 0a81 vmla.f32 s0, s1, s2
+set s0=0x3f800000 s1=0x40000000 s2=0x40400000
+want s0=0x40e00000 control=4 apsr=- cycles=3
+
+test v8_vmls
+arch v8m
+code ee00 0ac1 vmls.f32 s0, s1, s2
+set s0=0x3f800000 s1=0x40000000 s2=0x40400000
+want s0=0xc0a00000 control=4 apsr=- cycles=3
+
+test v8_vnmla
+arch v8m
+code ee10 0ac1 vnmla.f32 s0, s1, s2
+set s0=0x3f800000 s1=0x40000000 s2=0x40400000
+want s0=0xc0e00000 control=4 apsr=- cycles=3
+
+test v8_vnmls
+arch v8m
+code ee10 0a81 vnmls.f32 s0, s1, s2
+set s0=0x3f800000 s1=0x40000000 s2=0x40400000
+want s0=0x40a00000 control=4 apsr=- cycles=3
+
+test v8_vfms
+arch v8m
+code eea0 0ac1 vfms.f32 s0, s1, s2
+set s0=0x3f800000 s1=0x40000000 s2=0x40400000
+want s0=0xc0a00000 control=4 apsr=- cycles=3
+
+test v8_vfnma
+arch v8m
+code ee90 0ac1 vfnma.f32 s0, s1, s2
+set s0=0x3f800000 s1=0x40000000 s2=0x40400000
+want s0=0xc0e00000 control=4 apsr=- cycles=3
+
+test v8_vfnms
+arch v8m
+code ee90 0a81 vfnms.f32 s0, s1, s2
+set s0=0x3f800000 s1=0x40000000 s2=0x40400000
+want s0=0x40a00000 control=4 apsr=- cycles=3
+
+test v8_vfma_inf_times_zero_qnan_addend
+arch v8m
+code eea0 0a81 vfma.f32 s0, s1, s2
+set s0=0x7fc00001 s1=0x7f800000
+want s0=0x7fc00000 fpscr=1 control=4 apsr=- cycles=3
+
+test v8_vcmp_equal
+arch v8m
+code eeb4 0a60 vcmp.f32 s0, s1
+set s0=0x3f800000 s1=0x3f800000
+want fpscr=0x60000000 control=4 apsr=- cycles=1
+
+test v8_vcmp_less
+arch v8m
+code eeb4 0a60 vcmp.f32 s0, s1
+set s0=0xbf800000 s1=0x3f800000
+want fpscr=0x80000000 control=4 apsr=- cycles=1
+
+test v8_vcmp_greater_negatives
+arch v8m
+code eeb4 0a60 vcmp.f32 s0, s1
+set s0=0xbf800000 s1=0xc0000000
+want fpscr=0x20000000 control=4 apsr=- cycles=1
+
+test v8_vcmp_unordered_quiet
+arch v8m
+code eeb4 0a60 vcmp.f32 s0, s1
+set s1=0x7fc00000
+want fpscr=0x30000000 control=4 apsr=- cycles=1
+
+test v8_vcmpe_unordered_signals
+arch v8m
+code eeb4 0ae0 vcmpe.f32 s0, s1
+set s1=0x7fc00000
+want fpscr=0x30000001 control=4 apsr=- cycles=1
+
+test v8_vcmp_negative_zero
+arch v8m
+code eeb5 0a40 vcmp.f32 s0, #0.0
+set s0=0x80000000
+want fpscr=0x60000000 control=4 apsr=- cycles=1
+
+test v8_vmrs_apsr
+arch v8m
+code eef1 fa10 vmrs APSR_nzcv, fpscr
+set fpscr=0x80000000 apsr=ZC
+want apsr=N control=4 cycles=1
+
+test v8_vmrs_reg
+arch v8m
+code eef1 0a10 vmrs r0, fpscr
+set fpscr=0x03c00011 control=4
+want r0=0x03c00011 control=4 apsr=- cycles=1
+
+test v8_vmsr_writable_bits
+arch v8m
+code eee1 0a10 vmsr fpscr, r0
+set r0=0xffffffff
+want fpscr=0xf7c0009f control=4 apsr=- cycles=1
+
+test v8_vmov_core_to_s
+arch v8m
+code ee00 1a10 vmov s0, r1
+set r1=0x12345678
+want s0=0x12345678 control=4 apsr=- cycles=1
+
+test v8_vmov_s_to_core
+arch v8m
+code ee11 1a90 vmov r1, s3
+set s3=0x87654321
+want r1=0x87654321 control=4 apsr=- cycles=1
+
+test v8_vmov_two_to_core
+arch v8m
+code ec51 0a12 vmov r0, r1, s4, s5
+set s4=4 s5=5
+want r0=4 r1=5 control=4 apsr=- cycles=2
+
+test v8_vmov_two_from_core
+arch v8m
+code ec41 0a31 vmov s3, s4, r0, r1
+set r0=3 r1=4
+want s3=3 s4=4 control=4 apsr=- cycles=2
+
+test v8_vmov_d_to_core
+arch v8m
+code ec51 0b11 vmov r0, r1, d1
+set s2=0x22 s3=0x33
+want r0=0x22 r1=0x33 control=4 apsr=- cycles=2
+
+test v8_vldr
+arch v8m
+code ed90 0a01 vldr s0, [r0, #4]
+set r0=0x20000100 [0x20000104]=0x3f800000
+want s0=0x3f800000 control=4 apsr=- cycles=2
+
+test v8_vstr_down
+arch v8m
+code ed00 0a01 vstr s0, [r0, #-4]
+set r0=0x20000104 s0=0x40000000
+want [0x20000100]=0x40000000 control=4 apsr=- cycles=2
+
+test v8_vldr_literal
+arch v8m
+code eddf 0a00 vldr s1, [pc]
+code f241 2134 movw r1, #4660
+want s1=0x2134f241 control=4 apsr=- cycles=2
+
+test v8_vldr_double
+arch v8m
+code ed90 0b00 vldr d0, [r0]
+set r0=0x20000100 [0x20000100]=1 [0x20000104]=2
+want s0=1 s1=2 control=4 apsr=- cycles=3
+
+test v8_vldr_unaligned_faults
+arch v8m
+code ed90 0a00 vldr s0, [r0]
+set r0=0x20000102
+want cfsr=0x01000000 hfsr=0x40000000 ipsr=3 pc=0x10000830 lr=0xffffffe9 sp=0x20000f98 fpcar=0x20000fb8 fpccr=0xc0000019 [0x20000f98]=0x20000102 [0x20000fb0]=0x10000100 [0x20000fb4]=0x01000000 apsr=- cycles=12
+
+test v8_vpush
+arch v8m
+code ed2d 8a04 vpush {s16-s19}
+set s16=16 s17=17 s18=18 s19=19
+want sp=0x20000ff0 [0x20000ff0]=16 [0x20000ff4]=17 [0x20000ff8]=18 [0x20000ffc]=19 control=4 apsr=- cycles=5
+
+test v8_vpop
+arch v8m
+code ecbd 8a04 vpop {s16-s19}
+set [0x20001000]=16 [0x20001004]=17 [0x20001008]=18 [0x2000100c]=19
+want sp=0x20001010 s16=16 s17=17 s18=18 s19=19 control=4 apsr=- cycles=5
+
+test v8_vpush_double
+arch v8m
+code ed2d 8b04 vpush {d8-d9}
+set s16=16 s17=17 s18=18 s19=19
+want sp=0x20000ff0 [0x20000ff0]=16 [0x20000ff4]=17 [0x20000ff8]=18 [0x20000ffc]=19 control=4 apsr=- cycles=5
+
+test v8_vldmia_writeback
+arch v8m
+code ecb0 0a04 vldmia r0!, {s0-s3}
+set r0=0x20000100 [0x20000100]=1 [0x20000104]=2 [0x20000108]=3 [0x2000010c]=4
+want r0=0x20000110 s0=1 s1=2 s2=3 s3=4 control=4 apsr=- cycles=5
+
+test v8_vstmdb_writeback
+arch v8m
+code ed20 0a02 vstmdb r0!, {s0-s1}
+set r0=0x20000108 s0=1 s1=2
+want r0=0x20000100 [0x20000100]=1 [0x20000104]=2 control=4 apsr=- cycles=3
+
+# ---- conversions: VCVT to an integer rounds towards zero, VCVTR by
+#      FPSCR, VCVTA/N/P/M as named; out of range saturates with IOC (and
+#      no IXC); from an integer by FPSCR; fixed point to it towards zero,
+#      from it to nearest
+
+test v8_vcvt_s32_towards_zero
+arch v8m
+code eebd 0ae0 vcvt.s32.f32 s0, s1
+set s1=0xc0200000
+want s0=0xfffffffe fpscr=0x10 control=4 apsr=- cycles=1
+
+test v8_vcvtr_s32_nearest_even
+arch v8m
+code eebd 0a60 vcvtr.s32.f32 s0, s1
+set s1=0xc0200000
+want s0=0xfffffffe fpscr=0x10 control=4 apsr=- cycles=1
+
+test v8_vcvtr_s32_up
+arch v8m
+code eebd 0a60 vcvtr.s32.f32 s0, s1
+set s1=0xc0200000 fpscr=0x400000 control=4
+want s0=0xfffffffe fpscr=0x400010 control=4 apsr=- cycles=1
+
+test v8_vcvt_u32_negative_saturates
+arch v8m
+code eebc 0ae0 vcvt.u32.f32 s0, s1
+set s1=0xbf800000
+want fpscr=1 control=4 apsr=- cycles=1
+
+test v8_vcvt_s32_overflow
+arch v8m
+code eebd 0ae0 vcvt.s32.f32 s0, s1
+set s1=0x4f000000
+want s0=0x7fffffff fpscr=1 control=4 apsr=- cycles=1
+
+test v8_vcvt_s32_most_negative
+arch v8m
+code eebd 0ae0 vcvt.s32.f32 s0, s1
+set s1=0xcf000000
+want s0=0x80000000 control=4 apsr=- cycles=1
+
+test v8_vcvt_s32_nan
+arch v8m
+code eebd 0ae0 vcvt.s32.f32 s0, s1
+set s0=5 s1=0x7fc00000
+want s0=0 fpscr=1 control=4 apsr=- cycles=1
+
+test v8_vcvta_ties_away
+arch v8m
+code febc 0ae0 vcvta.s32.f32 s0, s1
+set s1=0xc0200000
+want s0=0xfffffffd fpscr=0x10 control=4 apsr=- cycles=1
+
+test v8_vcvtn_ties_even
+arch v8m
+code febd 0ae0 vcvtn.s32.f32 s0, s1
+set s1=0x40200000
+want s0=2 fpscr=0x10 control=4 apsr=- cycles=1
+
+test v8_vcvtp_up
+arch v8m
+code febe 0a60 vcvtp.u32.f32 s0, s1
+set s1=0x40066666
+want s0=3 fpscr=0x10 control=4 apsr=- cycles=1
+
+test v8_vcvtm_down
+arch v8m
+code febf 0a60 vcvtm.u32.f32 s0, s1
+set s1=0x4039999a
+want s0=2 fpscr=0x10 control=4 apsr=- cycles=1
+
+test v8_vcvt_f32_u32_rounds
+arch v8m
+code eeb8 0a60 vcvt.f32.u32 s0, s1
+set s1=0xffffffff
+want s0=0x4f800000 fpscr=0x10 control=4 apsr=- cycles=1
+
+test v8_vcvt_f32_s32
+arch v8m
+code eeb8 0aef vcvt.f32.s32 s0, s31
+set s31=0xffffffff
+want s0=0xbf800000 control=4 apsr=- cycles=1
+
+test v8_vcvt_f32_s32_tie
+arch v8m
+code eeb8 0ae0 vcvt.f32.s32 s0, s1
+set s1=16777217
+want s0=0x4b800000 fpscr=0x10 control=4 apsr=- cycles=1
+
+test v8_vcvt_u16_fixed
+arch v8m
+code eebf 0a44 vcvt.u16.f32 s0, s0, #8
+set s0=0x3fc00000
+want s0=0x180 control=4 apsr=- cycles=1
+
+test v8_vcvt_s16_fixed_sign_extends
+arch v8m
+code eefe 1a67 vcvt.s16.f32 s3, s3, #1
+set s3=0xc0400000
+want s3=0xfffffffa control=4 apsr=- cycles=1
+
+test v8_vcvt_from_u16_fixed
+arch v8m
+code eebb 0a40 vcvt.f32.u16 s0, s0, #16
+set s0=0xffff8000
+want s0=0x3f000000 control=4 apsr=- cycles=1
+
+test v8_vcvt_from_s32_fixed
+arch v8m
+code eeba 0ac8 vcvt.f32.s32 s0, s0, #16
+set s0=0xffff0000
+want s0=0xbf800000 control=4 apsr=- cycles=1
+
+test v8_vcvt_to_s32_fixed
+arch v8m
+code eebe 0aef vcvt.s32.f32 s0, s0, #1
+set s0=0xbfa00000
+want s0=0xfffffffe fpscr=0x10 control=4 apsr=- cycles=1
+
+test v8_vrintz
+arch v8m
+code eeb6 0ae0 vrintz.f32 s0, s1
+set s1=0xc02ccccd
+want s0=0xc0000000 control=4 apsr=- cycles=1
+
+test v8_vrintx_inexact
+arch v8m
+code eeb7 0a60 vrintx.f32 s0, s1
+set s1=0x40200000
+want s0=0x40000000 fpscr=0x10 control=4 apsr=- cycles=1
+
+test v8_vrinta
+arch v8m
+code feb8 0a60 vrinta.f32 s0, s1
+set s1=0x40200000
+want s0=0x40400000 control=4 apsr=- cycles=1
+
+test v8_vrintn
+arch v8m
+code feb9 0a60 vrintn.f32 s0, s1
+set s1=0x40600000
+want s0=0x40800000 control=4 apsr=- cycles=1
+
+test v8_vrintp_negative_half
+arch v8m
+code feba 0a60 vrintp.f32 s0, s1
+set s1=0xbf000000
+want s0=0x80000000 control=4 apsr=- cycles=1
+
+test v8_vrintm_negative_half
+arch v8m
+code febb 0a60 vrintm.f32 s0, s1
+set s1=0xbf000000
+want s0=0xbf800000 control=4 apsr=- cycles=1
+
+test v8_vrintr
+arch v8m
+code eeb6 0a60 vrintr.f32 s0, s1
+set s1=0x3fc00000
+want s0=0x40000000 control=4 apsr=- cycles=1
+
+test v8_vseleq_true
+arch v8m
+code fe00 0a81 vseleq.f32 s0, s1, s2
+set s1=1 s2=2 apsr=Z
+want s0=1 control=4 apsr=Z cycles=1
+
+test v8_vseleq_false
+arch v8m
+code fe00 0a81 vseleq.f32 s0, s1, s2
+set s1=1 s2=2
+want s0=2 control=4 apsr=- cycles=1
+
+test v8_vselgt
+arch v8m
+code fe3f faae vselgt.f32 s30, s31, s29
+set s31=1 s29=2 apsr=NV
+want s30=1 control=4 apsr=NV cycles=1
+
+test v8_vmaxnm_quiet_nan_loses
+arch v8m
+code fe80 0a81 vmaxnm.f32 s0, s1, s2
+set s1=0x3f800000 s2=0x7fc00000
+want s0=0x3f800000 control=4 apsr=- cycles=1
+
+test v8_vmaxnm_zeros
+arch v8m
+code fe80 0a81 vmaxnm.f32 s0, s1, s2
+set s0=7 s1=0x80000000
+want s0=0 control=4 apsr=- cycles=1
+
+test v8_vminnm_zeros
+arch v8m
+code fe80 0ac1 vminnm.f32 s0, s1, s2
+set s2=0x80000000
+want s0=0x80000000 control=4 apsr=- cycles=1
+
+test v8_vminnm_signalling_nan
+arch v8m
+code fe80 0ac1 vminnm.f32 s0, s1, s2
+set s1=0x7f800001 s2=0x3f800000
+want s0=0x7fc00001 fpscr=1 control=4 apsr=- cycles=1
+
+test v8_vadd_in_it_block_skipped
+arch v8m
+code bf08 it eq
+code ee30 0a81 vaddeq.f32 s0, s1, s2
+run 2
+set s1=0x3f800000
+want apsr=- cycles=2
+
+# ---- enabling the FPU (CPACR) and lazy stacking (FPCCR, CONTROL.FPCA,
+#      FPCAR): an FP instruction without CP10 access is a UsageFault NOCP;
+#      an exception taken with FPCA set reserves the extended frame (26
+#      words) and leaves the save of S0-S15 and FPSCR to the handler's
+#      first FP instruction; its return restores them only if it was made
+
+test v8_fp_disabled_nocp
+arch v8m
+code ee30 0a81 vadd.f32 s0, s1, s2
+set cpacr=0 s1=0x3f800000
+want cfsr=0x00080000 hfsr=0x40000000 ipsr=3 pc=0x10000830 lr=0xfffffff9 sp=0x20000fe0 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_fp_privileged_only_nocp
+arch v8m
+code eeb7 0a00 vmov.f32 s0, #112
+set cpacr=0x00500000 control=1 shcsr=0x40000
+want cfsr=0x00080000 ipsr=6 pc=0x10000860 lr=0xfffffff9 sp=0x20000fe0 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_fp_privileged_access
+arch v8m
+code eeb7 0a00 vmov.f32 s0, #112
+set cpacr=0x00500000
+want s0=0x3f800000 control=4 apsr=- cycles=1
+
+test v8_entry_reserves_extended_frame
+arch v8m
+code bf00 nop
+set control=4 enable=1 pend=1 s0=0x3f800000
+want ipsr=16 pc=0x10000900 lr=0xffffffe9 sp=0x20000f98 control=0 event=1 fpcar=0x20000fb8 fpccr=0xc0000019 [0x20000fb0]=0x10000100 [0x20000fb4]=0x01000000 apsr=- cycles=12
+
+test v8_entry_without_fpca_standard_frame
+arch v8m
+code bf00 nop
+set enable=1 pend=1 s0=0x3f800000
+want ipsr=16 pc=0x10000900 lr=0xfffffff9 sp=0x20000fe0 event=1 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_entry_lspen_clear_saves_at_once
+arch v8m
+code bf00 nop
+set control=4 enable=1 pend=1 fpccr=0x80000000 s0=0x3f800000 s15=0x15 fpscr=0x10
+want ipsr=16 pc=0x10000900 lr=0xffffffe9 sp=0x20000f98 control=0 event=1 [0x20000fb0]=0x10000100 [0x20000fb4]=0x01000000 [0x20000fb8]=0x3f800000 [0x20000ff4]=0x15 [0x20000ff8]=0x10 apsr=- cycles=29
+
+test v8_lazy_save_on_first_fp_instruction
+arch v8m
+code eef7 0a00 vmov.f32 s1, #112
+set ipsr=16 fpccr=0xc0000011 fpcar=0x20000100 s0=0x40000000 s1=0x11 fpscr=0x10
+want s1=0x3f800000 fpccr=0xc0000010 control=4 [0x20000100]=0x40000000 [0x20000104]=0x11 [0x20000140]=0x10 apsr=- cycles=18
+
+test v8_return_extended_never_saved
+arch v8m
+code 4770 bx lr
+set ipsr=16 lr=0xffffffe9 msp=0x20000f98 fpccr=0xc0000019 s0=0x3f800000 [0x20000fb0]=0x10000201 [0x20000fb4]=0x01000000 [0x20000fb8]=0x12345678
+want ipsr=0 pc=0x10000200 lr=0 sp=0x20001000 control=4 fpccr=0xc0000018 apsr=- cycles=12
+
+test v8_return_extended_restores
+arch v8m
+code 4770 bx lr
+set ipsr=16 lr=0xffffffe9 msp=0x20000f98 s0=0x3f800000 [0x20000fb0]=0x10000201 [0x20000fb4]=0x01000000 [0x20000fb8]=0x12345678 [0x20000ff8]=0x10
+want ipsr=0 pc=0x10000200 lr=0 sp=0x20001000 control=4 s0=0x12345678 fpscr=0x10 apsr=- cycles=29
+
+test v8_return_extended_to_handler
+arch v8m
+code 4770 bx lr
+set ipsr=16 lr=0xffffffe1 msp=0x20000f98 [0x20000fb0]=0x10000201 [0x20000fb4]=0x01000010 [0x20000fb8]=0x12345678
+want ipsr=16 pc=0x10000200 lr=0 sp=0x20001000 control=4 s0=0x12345678 apsr=- cycles=29

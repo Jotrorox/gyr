@@ -1,0 +1,14 @@
+# The examples' board: a Digispark (docs/hw.md §1), an ATtiny85 on its PLL
+# at 16.5 MHz behind the micronucleus bootloader at 0x1780, programmed
+# through avrdude (docs/flash.md §4). log_temp is the third hardware
+# program (test/hw/README.md): `mote flash std/drivers/sht40/examples`.
+[project]
+name = "log_temp"
+
+[target]
+device = "attiny85"
+clock = "16.5MHz"
+
+[flash]
+programmer = "micronucleus"
+bootloader = 0x1780

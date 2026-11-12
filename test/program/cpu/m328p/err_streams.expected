@@ -1,0 +1,6 @@
+--- stderr
+err_streams.mt:9:8: error: program 'two' has two in streams, 'a' and 'b': the cpu engine keeps one FIFO from the CPU, as a PIO state machine has one, so that a body runs on either engine
+   9 |     in b: u8 // error@+0: program 'two' has two in streams, 'a' and 'b': the cpu engine keeps one FIFO from the CPU, as a PIO state machine has one, so that a body runs on either engine
+     |        ^
+1 error generated.
+--- exit 1

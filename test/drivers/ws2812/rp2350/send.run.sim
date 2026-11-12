@@ -1,0 +1,9 @@
+# mote: sim send.mt
+# Frames 0 and 1 of send.mt: pixel i of frame n is (n, i, 255 - n); each
+# frame 16 x 30 us, then the latch, about 1 ms a frame. The core is asleep
+# while the FIFO is full (the report's "asleep", and PIO0_IRQ_0 taken).
+until 2500us
+ws2812 GPIO16
+expect ws2812 GPIO16 frame 0 "0000ff 0001ff 0002ff 0003ff 0004ff 0005ff 0006ff 0007ff 0008ff 0009ff 000aff 000bff 000cff 000dff 000eff 000fff"
+expect ws2812 GPIO16 frame 1 "0100fe 0101fe 0102fe 0103fe 0104fe 0105fe 0106fe 0107fe 0108fe 0109fe 010afe 010bfe 010cfe 010dfe 010efe 010ffe"
+expect ws2812 GPIO16 timing

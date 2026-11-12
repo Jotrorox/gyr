@@ -1,0 +1,9 @@
+stop      break at 0x100000ee
+time      141 cycles (141.000 us), 141 executed, 0 asleep (0.000 us)
+stack     core 0: 104 bytes (lowest MSP 0x20007f98)
+exception core 0: 3 taken, 0 tail-chained, nested 1 deep
+fault     core 0 at 0x100000cc (cycle 6): UsageFault: an FP instruction with CP10 not enabled in CPACR
+fault     core 0 at 0x100000e0 (cycle 56): UsageFault: UDIV by zero (CCR.DIV_0_TRP)
+fault     core 0 at 0x100000ea (cycle 101): UsageFault: the stack pointer would be 0x20006f00, below MSPLIM 0x20007000
+expect    7 met
+--- exit 0

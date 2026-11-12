@@ -1,0 +1,12 @@
+# std.bytes' tests, on the ATtiny85 (Tier 0) as without this file; the
+# verifier from_bytes makes for a sequential array (docs/enums.md §9) is
+# a loop with a branch per variant whose payload needs a test, above the
+# default budget on an 8-bit part.
+[project]
+name = "bytes_tests"
+
+[target]
+device = "attiny85"
+
+[build]
+mono_budget = 512

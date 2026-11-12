@@ -1,0 +1,159 @@
+task 0 main: 1 slot from 0 in @main.slots, poll @main.poll, main
+task 1 hold<u16>: 1 slot from 1 in @hold<u16>.slots, poll @hold<u16>.poll, cancel @hold<u16>.cancel
+state main.state: 1 byte {
+  0 tag: u8
+}
+state hold<u16>.state: 3 bytes {
+  0 tag: u8
+  1 b: Box<u16>
+}
+
+static @GO: Atomic<bool> in ram = false
+static var @main.slots: [main.state; 1] in ram
+static var @hold<u16>.slots: [hold<u16>.state; 1] in ram
+
+fn main.poll(%0 s: &mut ram main.state) -> bool {
+  var %6 h: u8
+  slot $0 _: Box<u16>
+  slot $1 _: Result<u8, Busy<hold>>
+  slot $2 b: Busy<hold>
+  slot $3 _: Box<u16>
+bb0:
+  %12: &mut ram u8 = field %0, tag
+  %13: u8 = load.ram %12
+  %14: bool = eq %13, 1
+  cbr %14, bb1, bb7
+bb1:
+  %1: &mut ram Box<u16> = addr $0
+  call @make<u16>(7) -> [%1]
+  %2: &mut ram Result<u8, Busy<hold>> = addr $1
+  %15: &mut ram [hold<u16>.state; 1] = global @hold<u16>.slots
+  %16: &mut ram hold<u16>.state = elem %15, 0
+  %17: &mut ram Box<u16> = field %16, b
+  memcpy.ram %17, %1 : Box<u16>
+  %18: &mut ram u8 = field %16, tag
+  store.ram %18, 1
+  set_tag %2, 0
+  %19: &mut ram u8 = payload %2, Ok.0
+  store.ram %19, 0
+  %3: u8 = get_tag.ram %2
+  %4: bool = eq %3, 0
+  cbr %4, bb2, bb5
+bb2:
+  %5: &mut ram u8 = payload %2, Ok.0
+  %7: u8 = load.ram %5
+  %6: u8 = copy %7
+  %22: &mut ram [hold<u16>.state; 1] = global @hold<u16>.slots
+  %23: usize = cast %6
+  %24: &mut ram hold<u16>.state = elem %22, %23
+  %25: &mut ram u8 = field %24, tag
+  %26: u8 = load.ram %25
+  %27: u8 = and %26, 127
+  %28: bool = eq %27, 0
+  cbr %28, bb6, bb3
+bb3:
+  %29: bool = eq %27, 127
+  cbr %29, bb6, bb4
+bb4:
+  %30: u8 = or %26, 128
+  store.ram %25, %30
+  br bb6
+bb5:
+  %8: &mut ram Busy<hold> = payload %2, Err.0
+  %9: &mut ram Busy<hold> = addr $2
+  memcpy.ram %9, %8 : Busy<hold>
+  %10: &mut ram Box<u16> = addr $3
+  %11: &mut ram Box<u16> = field %9, b
+  memcpy.ram %10, %11 : Box<u16>
+  call @close<u16>(%10)
+  br bb6
+bb6:
+  %31: &mut ram u8 = field %0, tag
+  store.ram %31, 127
+  ret true
+bb7:
+  ret true
+}
+
+fn make<u16>(%0 ret: &mut ram Box<u16> sret, %1 v: u16) -> Box<u16> {
+bb0:
+  %2: &mut ram u16 = field %0, v
+  store.ram %2, 7
+  ret
+}
+
+fn hold<u16>.poll(%0 s: &mut ram hold<u16>.state) -> bool {
+  var %1 b: &mut ram Box<u16>
+  slot $0 _: Box<u16>
+bb0:
+  %4: &mut ram u8 = field %0, tag
+  %5: u8 = load.ram %4
+  %6: u8 = and %5, 128
+  %7: bool = ne %6, 0
+  cbr %7, bb1, bb2
+bb1:
+  call @hold<u16>.cancel(%0)
+  ret true
+bb2:
+  %8: bool = eq %5, 1
+  cbr %8, bb3, bb4
+bb3:
+  %10: &mut ram Box<u16> = field %0, b
+  %1: &mut ram Box<u16> = copy %10
+  br bb6
+bb4:
+  %9: bool = eq %5, 2
+  cbr %9, bb5, bb9
+bb5:
+  %12: &mut ram Box<u16> = field %0, b
+  %1: &mut ram Box<u16> = copy %12
+  br bb6
+bb6:
+  %13: &mut ram Atomic<bool> = global @GO
+  %14: bool = intrinsic atomic_load(%13)
+  cbr %14, bb7, bb8
+bb7:
+  intrinsic atomic_store(%13, 0)
+  %3: &mut ram Box<u16> = addr $0
+  memcpy.ram %3, %1 : Box<u16>
+  call @close<u16>(%3)
+  %11: &mut ram u8 = field %0, tag
+  store.ram %11, 127
+  ret true
+bb8:
+  %15: &mut ram u8 = field %0, tag
+  store.ram %15, 2
+  ret false
+bb9:
+  ret true
+}
+
+fn hold<u16>.cancel(%0 s: &mut ram hold<u16>.state) {
+bb0:
+  %1: &mut ram u8 = field %0, tag
+  %2: u8 = load.ram %1
+  %3: u8 = and %2, 127
+  %4: bool = eq %3, 1
+  cbr %4, bb1, bb2
+bb1:
+  %5: &mut ram Box<u16> = field %0, b
+  call @close<u16>(%5)
+  br bb4
+bb2:
+  %6: bool = eq %3, 2
+  cbr %6, bb3, bb4
+bb3:
+  %7: &mut ram Box<u16> = field %0, b
+  call @close<u16>(%7)
+  br bb4
+bb4:
+  store.ram %1, 0
+  ret
+}
+
+fn close<u16>(%0 b: &mut ram Box<u16> byval) {
+  var %2 v: u16
+bb0:
+  ret
+}
+--- exit 0

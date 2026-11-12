@@ -1,0 +1,7 @@
+data     38 of 1024 bytes ([memory] data), 2 stacks: 2 proven (38 bytes), 0 checked (0 bytes)
+proven   stack 0  at +0     8 bytes, the high-water mark
+  tmp          squares        [u8; >..]      elem 1   6 (counted)           returned.mt:8:9
+proven   stack 1  at +8     30 bytes, the high-water mark
+  sq           main           [u16; >..]     elem 2   7 (counted)           returned.mt:20:9
+  more         main           [u16; >..]     elem 2   6 (counted)           returned.mt:24:9
+--- exit 0

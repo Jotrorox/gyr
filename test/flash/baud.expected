@@ -1,0 +1,9 @@
+flash 78 of 8192 bytes, ram 0 of 512 bytes, stack 3 bytes from 0x025f
+stk500v1: would write the attiny85 (signature 1E 93 0B) on ../fmt/hello.sim-capture at 19200 baud: 78 bytes in 2 pages of 64, then read them back to verify
+# monitor ../fmt/hello.sim-capture at 19200 baud, log table of the program (built, not written); times are the bytes' places at the baud (a capture)
+0.000000 ?     skipped 95 bytes that start no record
+0.049479 info  hello
+0.050520 ?     skipped 23 bytes that start no record
+0.062500 ?     the stream ends inside a record's ID (1 byte)
+# 1 record, 119 bytes dropped; end of input
+--- exit 0

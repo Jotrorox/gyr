@@ -1,0 +1,5 @@
+# A deliberately wrong side table for hook_cm.hex (docs/stacks.md §9):
+# the tail of data stack 0 starts two bytes below its top.
+version 1
+region 0x10000134 0x1000021c 0x20000018 0x20041fd0 below main's stack
+tail 0x10000134 0x1000035a 0x20000010 2 0x1ffffffe 1 0x20000010 data stack 0 above its top, misplaced

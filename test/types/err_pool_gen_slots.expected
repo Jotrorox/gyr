@@ -1,0 +1,6 @@
+--- stderr
+err_pool_gen_slots.mt:6:25: error: Pool(T, N, gen) has at most 255 slots: its links are the slot's number in one byte and its generation in a second
+   6 | static pool: Pool(Node, 300, gen) = Pool.new()
+     |                         ^~~
+1 error generated.
+--- exit 1

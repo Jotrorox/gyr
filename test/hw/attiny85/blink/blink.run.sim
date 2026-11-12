@@ -1,0 +1,24 @@
+# mote: sim src/main.mt
+# Blink on the Digispark, behind the micronucleus bootloader as the board
+# runs it (mote.toml's [flash]; the simulator's model of micronucleus
+# 1.06, docs/sim.md §12): the bootloader runs from power-on for 5.911 s
+# (its 500.9 ms USB disconnect, 0.4 s of the host's enumeration, the 5 s
+# it then listens, the 10 ms before it leaves; docs/hw.md §8), then jumps through the word it moved below itself to the
+# image's startup. reset.run.sim runs the same image from reset: the
+# toggles are the same, 97 531 504 cycles later.
+#
+# The cycles, at the Digispark's 16.5 MHz (mote.toml), from the listing
+# (mote build --asm src/main.mt): word 0, the bootloader's rjmp to itself
+# (2); the model's 97 531 500 cycles of bootloader (5.911 s); its exit's rjmp to
+# 0x177c (2): the program starts at cycle 97 531 504, where the rjmp
+# micronucleus moved there (2) jumps to the startup. Then as from reset:
+# eor (1) and sbi DDRB (2) make PB1 an output, low (PORTB is 0 behind
+# micronucleus as at reset, docs/hw.md §3, so `cbi PORTB, 1` stays out);
+# the loop's sbi PINB (2) toggles it at the end of cycle 97 531 504 + 7.
+# One pass is that sbi, the exact delay of 500 ms = 16 500 000 x 0.5 =
+# 8 250 000 cycles (docs/avr.md §6.8) and the rjmp back (2): 8 250 004
+# cycles. So PB1 toggles at 97 531 511 + k x 8 250 004: a period of
+# 1.000 000 485 s, which is what the board's LED shows if its clock is
+# 16.5 MHz.
+until 8200ms
+expect PB1 toggles at 97531511cycles 105781515cycles 114031519cycles 122281523cycles 130531527cycles

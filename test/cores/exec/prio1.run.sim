@@ -1,0 +1,18 @@
+# mote: sim prio1.mt
+# Five falling edges after core 1's launch: two of GPIO4, core 0's, toggle
+# GPIO1; three of GPIO5, core 1's, toggle GPIO2: each answered by its
+# core's high task in that core's PendSV (bound by both programs: the
+# dispatch stub) while a low task of the core spins and never awaits.
+until 3ms
+at 1500us: GPIO4 low
+at 1510us: GPIO4 z
+at 1600us: GPIO5 low
+at 1610us: GPIO5 z
+at 1700us: GPIO5 low
+at 1710us: GPIO5 z
+at 1800us: GPIO4 low
+at 1810us: GPIO4 z
+at 1900us: GPIO5 low
+at 1910us: GPIO5 z
+expect GPIO1 toggles 2
+expect GPIO2 toggles 3

@@ -1,0 +1,9 @@
+# mote: sim fifo.hex --std ../../../std --target rp2040
+# Core 1 started by the bootrom's FIFO handshake and the FIFOs between the
+# cores (docs/sim_rp2.md §6): the report says when and where core 1 began;
+# core 0 got 101, 102, 103 back; SIO_CPUID read 1 on core 1, 0 on core 0;
+# core 1 ends waiting in wfe for a word that does not come.
+expect mem 0x20000000 101 0 0 0 102 0 0 0 103 0 0 0
+expect mem 0x20000010 1 0 0 0 0 0 0 0
+expect core 1 sp 0x20041000
+expect stop break

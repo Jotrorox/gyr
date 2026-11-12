@@ -1,0 +1,110 @@
+static var @out: i16 in ram = 0
+static var @level: f32 in ram = 1048576000
+
+fn main() -> never main {
+  var %0 n: i32
+  var %18 k: f32
+  var %19 y: f32
+bb0:
+  br bb1
+bb1:
+  %1: &mut ram i16 = global @out
+  %2: i16 = load.ram %1
+  %0: i32 = cast %2
+  %4: &mut ram f32 = global @level
+  %5: f32 = cast %0
+  %18: f32 = copy 3.0
+  %20: f32 = mul %5, %18
+  %22: f32 = load.ram %4
+  %23: f32 = div %22, 4.0
+  %19: f32 = sub %20, %23
+  %26: bool = gt %19, 100.0
+  cbr %26, bb2, bb3
+bb2:
+  %25: f32 = neg %19
+  br bb4
+bb3:
+  %25: f32 = add %19, -2.5
+  br bb4
+bb4:
+  store.ram %4, %25
+  %7: &mut ram i16 = global @out
+  %8: &mut ram f32 = global @level
+  %9: f32 = load.ram %8
+  %10: i16 = cast %9
+  store.ram %7, %10
+  %12: f32 = load.ram %8
+  %13: bool = lt %12, 2.0
+  cbr %13, bb5, bb1
+bb5:
+  %14: &mut ram i16 = global @out
+  %16: i16 = load.ram %14
+  %17: i16 = add %16, 1
+  store.ram %14, %17
+  br bb1
+}
+
+fn hal.devices.rp2350.clock_init() init {
+bb0:
+  store.io XOSC_STARTUP@0x4004800c, 47
+  store.io XOSC_CTRL@0x40048000, 16431776
+  br bb1
+bb1:
+  %0: u32 = load.io XOSC_STATUS@0x40048004
+  %1: u32 = shr %0, 31
+  %2: u32 = and %1, 1
+  %3: bool = eq %2, 0
+  cbr %3, bb1, bb2
+bb2:
+  store.io CLOCKS_CLK_SYS_CTRL@0x4001003c, 0
+  br bb3
+bb3:
+  %4: u32 = load.io CLOCKS_CLK_SYS_SELECTED@0x40010044
+  %5: bool = ne %4, 1
+  cbr %5, bb3, bb4
+bb4:
+  store.io CLOCKS_CLK_REF_CTRL@0x40010030, 2
+  br bb5
+bb5:
+  %6: u32 = load.io CLOCKS_CLK_REF_SELECTED@0x40010038
+  %7: bool = ne %6, 4
+  cbr %7, bb5, bb6
+bb6:
+  field_rmw.io RESETS_RESET@0x40020000, 1, mask 0x4000, shift 14, width 1, keep 0x1fffbfff
+  field_rmw.io RESETS_RESET@0x40020000, 0, mask 0x4000, shift 14, width 1, keep 0x1fffbfff
+  br bb7
+bb7:
+  %8: u32 = load.io RESETS_RESET_DONE@0x40020008
+  %9: u32 = shr %8, 14
+  %10: u32 = and %9, 1
+  %11: bool = eq %10, 0
+  cbr %11, bb7, bb8
+bb8:
+  store.io PLL_SYS_CS@0x40050000, 1
+  store.io PLL_SYS_FBDIV_INT@0x40050008, 125
+  store.io PLL_SYS_PWR@0x40050004, 12
+  br bb9
+bb9:
+  %18: u32 = load.io PLL_SYS_CS@0x40050000
+  %19: u32 = shr %18, 31
+  %20: u32 = and %19, 1
+  %21: bool = eq %20, 0
+  cbr %21, bb9, bb10
+bb10:
+  store.io PLL_SYS_PRIM@0x4005000c, 335872
+  store.io PLL_SYS_PWR@0x40050004, 4
+  store.io CLOCKS_CLK_SYS_CTRL@0x4001003c, 1
+  br bb11
+bb11:
+  %31: u32 = load.io CLOCKS_CLK_SYS_SELECTED@0x40010044
+  %32: bool = ne %31, 2
+  cbr %32, bb11, bb12
+bb12:
+  store.io CLOCKS_CLK_PERI_CTRL@0x40010048, 2048
+  store.io TICKS_PROC0_CYCLES@0x40108004, 12
+  store.io TICKS_PROC0_CTRL@0x40108000, 1
+  store.io TICKS_TIMER0_CYCLES@0x4010801c, 12
+  store.io TICKS_TIMER0_CTRL@0x40108018, 1
+  ret
+}
+--- exit 0

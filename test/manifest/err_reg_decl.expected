@@ -1,5 +1,5 @@
 --- stderr
-err_reg_decl.mt:5:25: error: unknown access kind 'rx'; expected rw, ro, wo, w1c or w1t
+err_reg_decl.mt:5:25: error: unknown access kind 'rx'; expected rw, ro, wo, w1c, w1t or w1s
    5 | reg A @0x50 : u8 access rx
      |                         ^~
 err_reg_decl.mt:8:48: error: register 'B' has no field 'c'

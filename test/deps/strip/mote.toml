@@ -1,0 +1,5 @@
+[package]
+name = "strip"
+version = "0.1.0"
+tier = 0
+requires = ["programs | exact-timing", "hal.I2cBus", "flash >= 8 KB"]

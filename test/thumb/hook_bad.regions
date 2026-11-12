@@ -1,0 +1,5 @@
+# A deliberately wrong side table for hook.mt (docs/thumb.md §9): it says
+# main's own frame, where `mine` and `buf` live, is dead over all of main's
+# code, so main's first stores into it hit.
+version 1
+region 0x1000012a 0x10000194 0x20041fc8 0x20041fd0 mine[0..2] (wrong: main's live frame)

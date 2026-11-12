@@ -1,0 +1,8 @@
+# mote: sim fast.mt
+# The bit-banged master of fast.mt on a bus with an SHT40 at 0x44: every
+# standard-mode minimum is violated at least once; each kind is an error
+# (the first one, with its cycle), the report counts them all. Nobody
+# answers the address 0x7f.
+i2c PB0 PB2
+sht40 0x44
+expect stop break

@@ -1,0 +1,18 @@
+program uart_rx @9:9
+  clock 38400 Hz
+  in line: 1 pin
+  out data: u8 shift right 8
+     77..  @13:5    loop (forever: an iteration)
+      1..  @14:9      wait line == 0
+       10  @15:9      wait 10
+       65  @16:9      loop 8
+        1  @17:13       data.push(line, 1)
+        6  @18:13       wait 6
+      1..  @20:9      wait line == 1
+     77..  total
+  cpu: 352 bytes of code at 16000000 Hz (416.666 core cycles a program cycle), isr mode; keeps 2 registers, pushes 5 bytes
+  mode       isr: shortest gap 3333 cycles (@17:23) >= minimum 924; 5 steps in its table; a pin waited for polled every 1400 cycles
+  contract   program  core  from its anchor (region start, loop head or exit)
+  @17:23         0     0  read
+  placed     cpu slot 0
+--- exit 0

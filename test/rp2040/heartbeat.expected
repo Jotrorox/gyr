@@ -1,0 +1,28 @@
+flash 1664 of 2097152 bytes, ram 64 of 270328 bytes (+8 reserved), stack 40 bytes from 0x20041ff8
+   size  addr        function
+    856  0x10000194  exec.micro.run
+    256  0x10000000  __boot2
+    148  0x100004ec  hal.devices.rp2040.clock_init
+    120  0x10000100  (vectors)
+     64  0x10000634  __trap
+     48  0x100005a4  hal.gpio.edge.changed
+     44  0x10000608  exec.event.ready
+     36  0x10000580  hal.gpio.banks_on
+     36  0x100005d4  hal.timer.tick.alarm
+     28  0x10000178  __reset
+     16  0x100005f8  hal.uart.write<115200>
+      4  0x10000674  __trap_overflow
+      4  0x10000678  __trap_shift
+      2  0x1000067c  __bad_interrupt
+   size  addr        static
+     16  0x20000028  @button.slots (ram .bss)
+     12  0x2000001c  @main.slots (ram .bss)
+      6  0x20000038  @logger.slots (ram .bss)
+      1  0x20000000  @BEAT (ram .bss)
+      1  0x20000004  @PRESS (ram .bss)
+      1  0x2000000c  @exec.event.changes (ram .bss)
+      1  0x20000018  @exec.event.ready_not (ram .bss)
+      1  0x20000014  @exec.event.round (ram .bss)
+      1  0x20000010  @exec.event.ticks (ram .bss)
+      1  0x20000008  @exec.event.woken (ram .bss)
+--- exit 0

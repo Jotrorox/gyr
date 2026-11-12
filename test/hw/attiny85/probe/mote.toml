@@ -1,0 +1,16 @@
+# DESC on a Digispark (an ATtiny85 board): the LED is on PB1, the part
+# runs on its PLL at 16.5 MHz (the micronucleus bootloader tunes OSCCAL to
+# 16.5 MHz for USB and leaves it there), and the bootloader starts at
+# 0x1780 and is reached over USB through avrdude (docs/flash.md §4).
+# `mote flash test/hw/attiny85/blink` writes it; plug the board in when
+# avrdude waits for it.
+[project]
+name = "probe"
+
+[target]
+device = "attiny85"
+clock = "16.5MHz"
+
+[flash]
+programmer = "micronucleus"
+bootloader = 0x1780

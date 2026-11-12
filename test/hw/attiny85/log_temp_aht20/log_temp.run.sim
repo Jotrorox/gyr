@@ -1,0 +1,14 @@
+# mote: sim ../../../../std/drivers/aht20/examples/log_temp.mt
+# log_temp of the AHT20 driver, the stand-in for the third hardware
+# program on an AHT20 + BMP280 breakout (docs/drivers.md §8), against the
+# simulator's AHT20 (docs/sim.md §8.10) behind the micronucleus model: the
+# program starts at 5.911 s, logs its first line, reads the status once
+# (calibrated), then every 2 s plus the reading: the command, about 81
+# reads of seven bytes while the sensor measures (80 ms), the last with
+# the data; the log on PB1 at 115200 baud. The sensor reads 21.5 C, then
+# -10.25 C from 9 s on: three readings by 12 s.
+i2c PB0 PB2
+aht20 0x38 21.5 40
+at 9s: aht20 0x38 -10.25 80
+until 12s
+expect aht20 0x38 reads 3

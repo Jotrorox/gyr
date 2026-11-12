@@ -1,0 +1,11 @@
+# test/exec/prio/cpu_isr (docs/exec.md §15.3, docs/program.md §17.11): a
+# program on the cpu engine in isr mode, TIMER alarm 1, used from a high
+# task (and, with --target, on the RP2350).
+[project]
+name = "prio_cpu_isr"
+
+[target]
+device = "rp2040"
+
+[program.uart_tx]
+engine = "cpu"

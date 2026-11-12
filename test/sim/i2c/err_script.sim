@@ -1,0 +1,32 @@
+# mote: sim idle.mt
+# The bus's and the SHT40's statements, each refusal at its line
+# (docs/sim.md §9.1); nothing runs.
+sht40 0x44              # // error@+0: sht40 needs the bus it is on: an 'i2c SDA SCL' statement before it
+at 1ms: sht40 0x44 20 50 # // error@+0: no sht40 is attached at 0x44 (an sht40 statement before this one attaches it)
+i2c PB0                 # // error@+0: i2c SDA SCL (two pins of the attiny85)
+i2c PB0 PB0             # // error@+0: i2c SDA SCL (two pins of the attiny85)
+i2c PB0 PB2
+i2c PB3 PB4             # // error@+0: an i2c bus is already declared (the simulator models one)
+sht40 0x80              # // error@+0: sht40 ADDR [T RH] (a 7-bit address; T degrees C, RH %)
+sht40 0x44 200 50       # // error@+0: sht40 ADDR [T RH] (T from -45 to 130 degrees C, RH from -6 to 119 %, up to three decimals)
+sht40 0x44 20.1234 50   # // error@+0: sht40 ADDR [T RH] (T from -45 to 130 degrees C, RH from -6 to 119 %, up to three decimals)
+sht40 0x44 20           # // error@+0: sht40 ADDR [T RH] (T from -45 to 130 degrees C, RH from -6 to 119 %, up to three decimals)
+sht40 0x44 -45 -6
+sht40 0x44              # // error@+0: a device is already attached at 0x44
+sht40 0x45 20 x         # // error@+0: sht40 ADDR [T RH] (T from -45 to 130 degrees C, RH from -6 to 119 %, up to three decimals)
+sht40 0x46 .5 1.
+sht40 0x47
+sht40 0x48
+sht40 0x49
+sht40 0x4a
+sht40 0x4b
+sht40 0x4c
+sht40 0x4d              # // error@+0: too many devices on the bus at 0x4d (SIM_I2C_MAX_DEVICES = 8)
+at 2ms: sht40 0x44 1 2 3 # // error@+0: unexpected '3' at the end of the statement
+at 1ms: sht40 0x44 -46 0 # // error@+0: at TIME: sht40 ADDR T RH (T from -45 to 130 degrees C, RH from -6 to 119 %, up to three decimals)
+at 1ms: sht40 zz 1 2    # // error@+0: at TIME: sht40 ADDR T RH (T from -45 to 130 degrees C, RH from -6 to 119 %, up to three decimals)
+at 1ms: sht40 0x50 1 2  # // error@+0: no sht40 is attached at 0x50 (an sht40 statement before this one attaches it)
+expect sht40 0x44 reads # // error@+0: expect sht40 ADDR reads N
+expect sht40 0x44 writes 1 # // error@+0: expect sht40 ADDR reads N
+expect sht40 0x51 reads 1 # // error@+0: no sht40 is attached at 0x51
+expect sht40 0x44 reads 1 2 # // error@+0: unexpected '2' at the end of the expectation

@@ -1,0 +1,11 @@
+# mote: sim gen.mt
+# The same tree as plain.run.sim, in the generational pool: seven keys
+# (`len`, 0x0060), in order by the links (`keys` at 0x009b), three left
+# links down to -5 (`leftmost`, 0x009a). The pool's 8 generation bytes
+# (0x0091) are 1 for the seven slots pushed and 0 for the last, then its
+# length, 7.
+expect stop break
+expect mem 0x0060 7
+expect mem 0x009b 7 0 0xfb 0xff 20 0 30 0 40 0 50 0 60 0 70 0
+expect mem 0x009a 3
+expect mem 0x0091 1 1 1 1 1 1 1 0 7

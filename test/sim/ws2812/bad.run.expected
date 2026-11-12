@@ -1,0 +1,26 @@
+stop      until
+time      20700 cycles (138.000 us), 1518 executed, 0 asleep (0.000 us)
+boot      the boot ROM's start: the IMAGE_DEF at 0x10000010, entered through the vector table at 0x10000000
+core 1    held
+stack     core 0: 0 bytes
+ws2812 GPIO16: 1 frame of 0 pixels (1 not of whole pixels), each latched by 60.3 us low at least, the last cut short by the end of the run; highs 373..373 ns (0) and 873..873 ns (1), bits 1247..1253 ns; 2 outside the datasheet's windows, the first at 12.500 us a high of 1200 ns (T0H 250 to 550 ns, T1H 650 to 950)
+ws2812 GPIO16 frame 0:
+clocks    clk_sys 11000000 Hz, clk_ref 11000000 Hz, clk_peri 0 Hz
+timer     TIMER0: 0 us counted, 0 alarms fired
+timer     TIMER1: 0 us counted, 0 alarms fired
+expect    0 met, 4 failed
+--- stderr
+bad.run.sim:103:1: error: expectation failed: ws2812 GPIO16: 2 outside the datasheet's windows, the first at 12.500 us a high of 1200 ns (T0H 250 to 550 ns, T1H 650 to 950)
+ 103 | expect ws2812 GPIO16 timing # // error@+0: expectation failed: ws2812 GPIO16: 2 outside the datasheet's windows, the first at 12.500 us a high of 1200 ns (T0H 250 to 550 ns, T1H 650 to 950)
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+bad.run.sim:104:1: error: expectation failed: ws2812 GPIO16 decoded 1 frames
+ 104 | expect ws2812 GPIO16 frames 2 # // error@+0: expectation failed: ws2812 GPIO16 decoded 1 frames
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+bad.run.sim:105:1: error: expectation failed: ws2812 GPIO16 frame 0 has 0 pixels
+ 105 | expect ws2812 GPIO16 frame 0 "ffffff" # // error@+0: expectation failed: ws2812 GPIO16 frame 0 has 0 pixels
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+bad.run.sim:106:1: error: expectation failed: ws2812 GPIO16 decoded 1 frames, so no frame 3
+ 106 | expect ws2812 GPIO16 frame 3 "000000" # // error@+0: expectation failed: ws2812 GPIO16 decoded 1 frames, so no frame 3
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+4 errors generated.
+--- exit 1

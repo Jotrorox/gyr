@@ -209,10 +209,110 @@ static uint32_t body_cost(const struct ir_func *g, int *loops)
 	return c;
 }
 
-static int inlinable(struct inl *S, const struct ir_func *g)
+/* The cost of what is left of g's body at a call that passes constants
+ * (docs/passes.md §9, "small at the call"): from the entry, a branch on a
+ * comparison of a parameter the call passes a constant for (and that the
+ * body never writes) with a constant goes one way only, so the blocks it
+ * skips cost nothing; a match on a pin number is one store at the call
+ * with a constant pin. Returns UINT32_MAX when what is left loops. */
+static uint32_t folded_cost(struct inl *S, const struct ir_func *g, const struct ir_insn *call)
+{
+	uint32_t base = g->sret ? 1 : 0, nb = g->nblocks;
+	int64_t *val = arena_alloc(&S->a, (g->nregs + 1) * sizeof *val);
+	uint8_t *known = arena_alloc(&S->a, g->nregs + 1);
+	uint32_t *defs = arena_alloc(&S->a, (g->nregs + 1) * sizeof *defs);
+	for (uint32_t b = 0; b < nb; b++)
+		for (uint32_t k = 0; k < g->blocks[b].n; k++)
+			if (g->blocks[b].ins[k].dst < g->nregs)
+				defs[g->blocks[b].ins[k].dst]++;
+	int any = 0;
+	for (uint32_t k = 0; k < call->n && base + k < g->nparams; k++)
+		if (call->a[k].kind == IRO_IMM && !defs[base + k]) {
+			known[base + k] = 1;
+			val[base + k] = call->a[k].imm;
+			any = 1;
+		}
+	if (!any)
+		return UINT32_MAX;
+	uint8_t *seen = arena_alloc(&S->a, nb + 1);
+	uint32_t *q = arena_alloc(&S->a, (nb + 1) * sizeof *q), qh = 0, qt = 0, cost = 0;
+	q[qt++] = 0;
+	seen[0] = 1;
+	while (qh < qt) {
+		uint32_t b = q[qh++];
+		const struct ir_block *bl = &g->blocks[b];
+		for (uint32_t k = 0; k < bl->n; k++) {
+			const struct ir_insn *in = &bl->ins[k];
+			int64_t x = 0, y = 0;
+			int kx = in->n > 0 && (in->a[0].kind == IRO_IMM ||
+					       (in->a[0].kind == IRO_REG && known[in->a[0].reg]));
+			int ky = in->n > 1 && (in->a[1].kind == IRO_IMM ||
+					       (in->a[1].kind == IRO_REG && known[in->a[1].reg]));
+			if (kx)
+				x = in->a[0].kind == IRO_IMM ? in->a[0].imm : val[in->a[0].reg];
+			if (ky)
+				y = in->a[1].kind == IRO_IMM ? in->a[1].imm : val[in->a[1].reg];
+			/* a register set once from known values is known */
+			if (in->dst < g->nregs && defs[in->dst] == 1 && kx) {
+				if (in->op == IR_COPY || (in->op == IR_CAST && x >= 0 && x < 256)) {
+					known[in->dst] = 1, val[in->dst] = x;
+					continue;   /* folds away */
+				}
+				if ((in->op == IR_EQ || in->op == IR_NE) && ky) {
+					known[in->dst] = 1, val[in->dst] = (x == y) == (in->op == IR_EQ);
+					continue;
+				}
+			}
+			if (in->op == IR_CBR && kx) {
+				uint32_t to = in->succ[x ? 0 : 1];
+				if (to <= b)
+					return UINT32_MAX;
+				if (!seen[to]) {
+					seen[to] = 1;
+					q[qt++] = to;
+				}
+				continue;
+			}
+			for (uint32_t s = 0; s < in->nsucc; s++) {
+				if (in->succ[s] <= b)
+					return UINT32_MAX;
+				if (!seen[in->succ[s]]) {
+					seen[in->succ[s]] = 1;
+					q[qt++] = in->succ[s];
+				}
+			}
+			switch (in->op) {
+			case IR_BR: case IR_RET: case IR_COPY: case IR_FIELD: case IR_PAYLOAD:
+			case IR_ADDR: case IR_GLOBAL:
+				break;
+			case IR_SHL: case IR_SHR:
+				cost += in->a[1].kind == IRO_IMM ? 1 : 4;
+				break;
+			case IR_MUL: case IR_DIV: case IR_REM: case IR_MEMCPY: case IR_FILL:
+				cost += 2;
+				break;
+			default:
+				cost++;
+				break;
+			}
+		}
+	}
+	return cost;
+}
+
+/* A #[ram] function stays a function of its own where its caller runs
+ * from XIP flash: copied into the caller its code would run from flash
+ * (docs/thumb.md §15). Into a #[ram] caller it may go. */
+static int ram_split(const struct ir_func *f, const struct ir_func *g)
+{
+	return (g->flags & IRF_RAM) && !(f->flags & IRF_RAM);
+}
+
+static int inlinable(struct inl *S, const struct ir_func *f, const struct ir_func *g,
+		     const struct ir_insn *call)
 {
 	if (!(g->flags & IRF_LOWERED) || (g->flags & (IRF_MAIN | IRF_ISR | IRF_FAILED)) ||
-	    S->keep[g->mark] || S->rec[g->mark] || !g->nblocks)
+	    S->keep[g->mark] || S->rec[g->mark] || !g->nblocks || ram_split(f, g))
 		return 0;
 	if (S->sites[g->mark] == 1)
 		return 1;
@@ -223,10 +323,13 @@ static int inlinable(struct inl *S, const struct ir_func *g)
 		byval += g->byval && g->byval[p];
 	int loops;
 	/* Before async lowering a value held across an await costs RAM in the
-	 * task's state; copying a HAL function lets its constant arguments
-	 * fold, so nothing is held (docs/passes.md §9.1). */
-	uint32_t small = S->pre ? OPT_INLINE_FLAT : OPT_INLINE_SMALL;
-	return body_cost(g, &loops) <= small + 2 * byval && !loops;
+	 * task's state; copying a HAL function into an async function lets
+	 * its constant arguments fold, so nothing is held (docs/passes.md
+	 * §9.1). A plain function holds nothing across an await. */
+	uint32_t small = S->pre && (f->flags & IRF_ASYNC) ? OPT_INLINE_FLAT : OPT_INLINE_SMALL;
+	if (body_cost(g, &loops) <= small + 2 * byval && !loops)
+		return 1;
+	return folded_cost(S, g, call) <= small + 2 * byval;
 }
 
 /* Is a value of type got a parameter of type want: the same type, or a
@@ -600,7 +703,7 @@ static void inline_into(struct inl *S, struct ir_func *f)
 		for (uint32_t b = 0; b < f->nblocks && !found; b++)
 			for (uint32_t i = 0; i < f->blocks[b].n && !found; i++) {
 				const struct ir_insn *in = &f->blocks[b].ins[i];
-				if (!is_call(in) || in->callee == f || !inlinable(S, in->callee) ||
+				if (!is_call(in) || in->callee == f || !inlinable(S, f, in->callee, in) ||
 				    !exact_types(f, in))
 					continue;
 				const struct ir_func *g = in->callee;
@@ -617,7 +720,8 @@ static void inline_into(struct inl *S, struct ir_func *f)
 				uint32_t take;
 				const struct ir_insn *in = &f->blocks[b].ins[i];
 				if (in->op != IR_FUTURE || !in->callee || in->callee == f ||
-				    !leaf_wait(S, in->callee) || !awaited_call(f, b, i, &take))
+				    ram_split(f, in->callee) || !leaf_wait(S, in->callee) ||
+				    !awaited_call(f, b, i, &take))
 					continue;
 				const struct ir_func *g = in->callee;
 				if ((uint64_t)f->nregs + g->nregs > IR_MAX_REGS ||
@@ -646,6 +750,7 @@ struct node_t {
 	uint32_t first, n;     /* children (non-leaves) */
 	uint32_t lo, hi;       /* the leaves under it: [lo, hi) */
 	const char *name;      /* the field's name, or NULL (a tuple's) */
+	uint8_t empty;         /* no bytes (`()`, a struct of them): no leaf, nothing to move */
 };
 
 struct tree {
@@ -657,10 +762,56 @@ struct tree {
 	int ok;
 };
 
+/* The bytes of the tag of an enum without payloads (the whole value), or 0:
+ * such a field is a leaf whose register holds its tag (get_tag, set_tag). */
+static uint32_t enum_leaf(const struct type *t)
+{
+	t = norm(t);
+	if (!t || t->kind != TY_ENUM || type_layout((struct type *)t) != 0)
+		return 0;
+	uint32_t nv = type_variant_count(t);
+	uint32_t tsz = 0;
+	for (uint32_t k = 0; k < nv; k++) {
+		struct type *ft[1];
+		uint32_t offs[1], sz = 0, poff = 0;
+		int64_t tag;
+		if (type_variant((struct type *)t, k, &tag, &sz, &poff, ft, offs, 1) != 0)
+			return 0;   /* a payload */
+		tsz = sz;
+	}
+	return nv && (tsz == 1 || tsz == 2) && t->size == tsz ? tsz : 0;
+}
+
+/* A scalar a register holds: an integer, a bool, a unit quantity, a
+ * reference (a slice's too), or an enum without payloads (its tag). */
 static int leaf_type(const struct type *t)
 {
 	t = norm(t);
-	return t && (t->kind == TY_INT || t->kind == TY_BOOL || t->kind == TY_UNITQ);
+	return t && (t->kind == TY_INT || t->kind == TY_BOOL || t->kind == TY_UNITQ ||
+		     t->kind == TY_REF || enum_leaf(t));
+}
+
+/* Does a register of type got hold a leaf of type want? The same type,
+ * or the same reference where one names no space (a ram one, docs/ir.md
+ * §1) and the other ram. */
+static int leaf_same(const struct type *want, const struct type *got)
+{
+	want = norm(want);
+	got = norm(got);
+	if (want == got)
+		return 1;
+	if (!want || !got || want->kind != TY_REF || got->kind != TY_REF || want->a != got->a ||
+	    want->b != got->b || (want->sub & REF_MUT) != (got->sub & REF_MUT))
+		return 0;
+	int ws = ir_space_of(want->name), gs = ir_space_of(got->name);
+	return (ws ? ws : IRS_RAM) == (gs ? gs : IRS_RAM);
+}
+
+/* The type of the register of a leaf of type t. */
+static struct type *leaf_reg_type(const struct type *t)
+{
+	uint32_t e = enum_leaf(t);
+	return e ? t_uint_bits(8 * e) : (struct type *)t;
 }
 
 static const char *field_name(const struct type *t, uint32_t k)
@@ -686,11 +837,17 @@ static void build_tree(arena *a, struct tree *tr, struct type *t)
 	memset(tr, 0, sizeof *tr);
 	tr->ok = 1;
 	tr->nd = grow(a, tr->nd, tr->nn, &tr->cap, sizeof *tr->nd);
-	tr->nd[tr->nn++] = (struct node_t){t, UINT32_MAX, 0, 0, 0, 0, 0, NULL};
+	tr->nd[tr->nn++] = (struct node_t){t, UINT32_MAX, 0, 0, 0, 0, 0, NULL, 0};
 	for (uint32_t i = 0; i < tr->nn && tr->ok; i++) {
 		const struct type *nt = norm(tr->nd[i].ty);
 		if (leaf_type(nt)) {
 			tr->nleaves++;
+			continue;
+		}
+		if (nt && (nt->kind == TY_UNIT ||
+			   ((nt->kind == TY_STRUCT || nt->kind == TY_TUPLE) && !(nt->kind == TY_TUPLE && nt->name) &&
+			    type_layout((struct type *)nt) == 0 && nt->size == 0))) {
+			tr->nd[i].empty = 1;   /* a channel's `z: ()` */
 			continue;
 		}
 		if (!nt || (nt->kind != TY_STRUCT && nt->kind != TY_TUPLE) ||
@@ -713,18 +870,18 @@ static void build_tree(arena *a, struct tree *tr, struct type *t)
 				break;
 			}
 			tr->nd = grow(a, tr->nd, tr->nn, &tr->cap, sizeof *tr->nd);
-			tr->nd[tr->nn++] = (struct node_t){ft[k], i, k, 0, 0, 0, 0, field_name(nt, k)};
+			tr->nd[tr->nn++] = (struct node_t){ft[k], i, k, 0, 0, 0, 0, field_name(nt, k), 0};
 		}
 		if (tr->nn > 4 * OPT_SROA_MAX_LEAVES)
 			tr->ok = 0;
 	}
-	if (!tr->ok || tr->nleaves > OPT_SROA_MAX_LEAVES || !tr->nleaves) {
+	if (!tr->ok || tr->nleaves > OPT_SROA_MAX_LEAVES || (!tr->nleaves && !tr->nd[0].empty)) {
 		tr->ok = 0;
 		return;
 	}
 	/* Leaves in depth-first order, so a node's leaves are a range. Nodes
 	 * were made breadth first; walk them with an explicit stack. */
-	tr->leaf_node = arena_alloc(a, tr->nleaves * sizeof *tr->leaf_node);
+	tr->leaf_node = arena_alloc(a, (tr->nleaves + 1) * sizeof *tr->leaf_node);
 	uint32_t *stack = arena_alloc(a, tr->nn * 2 * sizeof *stack);
 	uint32_t sp = 0, nl = 0;
 	stack[sp++] = 0;
@@ -733,6 +890,11 @@ static void build_tree(arena *a, struct tree *tr, struct type *t)
 	while (sp) {
 		uint32_t nd = stack[sp - 2], c = stack[sp - 1];
 		struct node_t *x = &tr->nd[nd];
+		if (x->empty) {
+			x->lo = x->hi = nl;
+			sp -= 2;
+			continue;
+		}
 		if (!x->n) {
 			x->lo = nl;
 			tr->leaf_node[nl++] = nd;
@@ -992,11 +1154,18 @@ static uint32_t sroa(struct inl *S, struct ir_func *f)
 					ok = k == 0 && in->dst < nr && rs[in->dst] == s + 1;
 					break;
 				case IR_LOAD:
-					ok = k == 0 && in->space == IRS_RAM && !nd->n &&
-					     f->regs[in->dst].ty == nd->ty;
+					ok = k == 0 && in->space == IRS_RAM && !nd->n && !nd->empty && !enum_leaf(nd->ty) &&
+					     leaf_same(nd->ty, f->regs[in->dst].ty);
 					break;
 				case IR_STORE:
-					ok = k == 0 && in->space == IRS_RAM && !nd->n;
+					ok = k == 0 && in->space == IRS_RAM && !nd->n && !nd->empty && !enum_leaf(nd->ty);
+					break;
+				case IR_GET_TAG:
+					ok = k == 0 && in->space == IRS_RAM && !nd->n && enum_leaf(nd->ty) &&
+					     f->regs[in->dst].ty == leaf_reg_type(nd->ty);
+					break;
+				case IR_SET_TAG:
+					ok = k == 0 && !nd->n && enum_leaf(nd->ty);
 					break;
 				case IR_MEMCPY:
 					ok = in->ty == nd->ty && (k == 0 || in->space == IRS_RAM);
@@ -1008,12 +1177,43 @@ static uint32_t sroa(struct inl *S, struct ir_func *f)
 					bad[s] = 1;
 			}
 		}
+	/* A memcpy between a slot that goes and memory loads or stores each
+	 * leaf; an enum leaf's register holds its tag, which neither does, so
+	 * its slot stays (until no more slots stay for this). */
+	for (int changed = 1; changed;) {
+		changed = 0;
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+				const struct ir_insn *in = &f->blocks[b].ins[i];
+				if (in->op != IR_MEMCPY || in->n < 2)
+					continue;
+				uint32_t r[2] = {IR_NONE, IR_NONE};
+				int g[2] = {0, 0};
+				for (int k = 0; k < 2; k++) {
+					if (in->a[k].kind == IRO_REG && in->a[k].reg < nr && rs[in->a[k].reg]) {
+						r[k] = in->a[k].reg;
+						g[k] = !bad[rs[r[k]] - 1];
+					}
+				}
+				if (g[0] == g[1])
+					continue;
+				int k = g[0] ? 0 : 1;
+				const struct tree *t = &tr[rs[r[k]] - 1];
+				const struct node_t *nd = &t->nd[rn[r[k]]];
+				for (uint32_t l = nd->lo; l < nd->hi; l++)
+					if (enum_leaf(t->nd[t->leaf_node[l]].ty)) {
+						bad[rs[r[k]] - 1] = 1;
+						changed = 1;
+						break;
+					}
+			}
+	}
 	uint32_t done = 0, lo = f->nregs;
 	for (uint32_t s = 0; s < ns; s++) {
 		if (bad[s])
 			continue;
 		struct tree *t = &tr[s];
-		t->reg = arena_alloc(&S->a, t->nleaves * sizeof *t->reg);
+		t->reg = arena_alloc(&S->a, (t->nleaves + 1) * sizeof *t->reg);
 		for (uint32_t l = 0; l < t->nleaves; l++) {
 			const char *sn = f->slots[s].name;
 			const char *name = NULL;
@@ -1033,7 +1233,27 @@ static uint32_t sroa(struct inl *S, struct ir_func *f)
 				}
 				name = arena_strndup(&S->ir->a, buf, strlen(buf));
 			}
-			t->reg[l] = ir_reg_new(S->ir, f, (struct type *)t->nd[t->leaf_node[l]].ty, name);
+			struct type *lt = leaf_reg_type(t->nd[t->leaf_node[l]].ty);
+			/* a reference that names no space: the type its loads give (or
+			 * its stores take), the same one with "ram", so that the
+			 * copies the rewrite leaves coalesce */
+			const struct type *nl = norm(lt);
+			for (uint32_t b = 0; nl && nl->kind == TY_REF && !nl->name && b < f->nblocks; b++)
+				for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+					const struct ir_insn *in = &f->blocks[b].ins[i];
+					if ((in->op != IR_LOAD && in->op != IR_STORE) || in->a[0].kind != IRO_REG ||
+					    in->a[0].reg >= nr || rs[in->a[0].reg] != s + 1 ||
+					    rn[in->a[0].reg] != t->leaf_node[l])
+						continue;
+					const struct type *vt = in->op == IR_LOAD ? f->regs[in->dst].ty
+						: in->a[1].kind == IRO_REG ? f->regs[in->a[1].reg].ty : NULL;
+					if (vt && leaf_same(lt, vt)) {
+						lt = (struct type *)vt;
+						nl = NULL;
+						break;
+					}
+				}
+			t->reg[l] = ir_reg_new(S->ir, f, lt, name);
 		}
 		done++;
 		S->leaves += t->nleaves;
@@ -1067,6 +1287,23 @@ static uint32_t sroa(struct inl *S, struct ir_func *f)
 					in->op = IR_COPY;
 					in->space = 0;
 					in->a[0].reg = t->reg[t->nd[rn[r0]].lo];
+				}
+				continue;
+			case IR_GET_TAG:   /* an enum leaf: its register holds the tag */
+				if (g0) {
+					struct tree *t = &tr[rs[r0] - 1];
+					in->op = IR_COPY;
+					in->space = 0;
+					in->a[0].reg = t->reg[t->nd[rn[r0]].lo];
+				}
+				continue;
+			case IR_SET_TAG:
+				if (g0) {
+					struct tree *t = &tr[rs[r0] - 1];
+					struct ir_opnd v = {IRO_IMM, 0, (int64_t)in->k};
+					emit_copy(&S->ir->a, &q, t->reg[t->nd[rn[r0]].lo], v, in->sp);
+					splice(S, f, b, i, &q);
+					i += q.n - 1;
 				}
 				continue;
 			case IR_STORE:
@@ -1472,6 +1709,10 @@ static uint32_t slices(struct inl *S, struct ir_func *f)
 			if ((in->op != IR_LEN && in->op != IR_ELEM) || in->a[0].kind != IRO_REG)
 				continue;
 			uint32_t sr = in->a[0].reg;
+			/* through copies: a slice a split aggregate held (sroa) */
+			for (uint32_t hop = 0; hop < 8 && defs[sr] == 1 && def[sr] && def[sr]->op == IR_COPY &&
+			     def[sr]->a[0].kind == IRO_REG; hop++)
+				sr = def[sr]->a[0].reg;
 			const struct ir_insn *m = def[sr];
 			if (defs[sr] != 1 || !m || m->op != IR_MKSLICE || m->a[0].kind != IRO_REG ||
 			    m->a[1].kind != IRO_IMM || m->a[2].kind != IRO_IMM ||
@@ -1502,6 +1743,84 @@ static uint32_t slices(struct inl *S, struct ir_func *f)
 				made++;
 			}
 		}
+	return made;
+}
+
+/* Constants through a `var` within a block (docs/passes.md §9): a register
+ * written more than once (`var c = 1 | …; if f { c |= 16 }`, its branches
+ * folded) is not a constant to the folding, but between two of its writes
+ * in one block its value is known; and/or/xor/add/sub/shl/shr of an
+ * unsigned integer whose operands are then known become a `copy` of the
+ * result, and a `store`'s or a `copy`'s operand the known value. Returns
+ * how many instructions changed. */
+static uint32_t block_consts(struct inl *S, struct ir_func *f)
+{
+	uint32_t nr = f->nregs, made = 0;
+	if (!nr)
+		return 0;
+	uint8_t *known = arena_alloc(&S->a, nr);
+	uint64_t *val = arena_alloc(&S->a, nr * sizeof *val);
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		memset(known, 0, nr);
+		struct ir_block *bb = &f->blocks[b];
+		for (uint32_t i = 0; i < bb->n; i++) {
+			struct ir_insn *in = &bb->ins[i];
+			int op = in->op;
+			int fold = op == IR_AND || op == IR_OR || op == IR_XOR || op == IR_ADD ||
+				   op == IR_SUB || op == IR_SHL || op == IR_SHR;
+			if ((fold && in->n == 2) || (op == IR_COPY && in->n == 1) ||
+			    (op == IR_STORE && in->n == 2))
+				for (uint32_t k = op == IR_STORE ? 1 : 0; k < in->n; k++) {
+					struct ir_opnd *o = &in->a[k];
+					if (o->kind != IRO_REG || o->reg >= nr || !known[o->reg])
+						continue;
+					struct ir_opnd *na = arena_alloc(&S->ir->a, in->n * sizeof *na);
+					memcpy(na, in->a, in->n * sizeof *na);
+					na[k].kind = IRO_IMM;
+					na[k].imm = (int64_t)val[o->reg];
+					na[k].reg = 0;
+					in->a = na;
+					made++;
+				}
+			uint32_t d = in->dst;
+			if (d == IR_NONE || d >= nr)
+				continue;
+			known[d] = 0;
+			const struct type *t = norm(f->regs[d].ty);
+			if (!t || t->kind != TY_INT || t->bits == 0 || t->bits > 64 ||
+			    (t->flags & (INT_SIGNED | INT_ENDIAN | INT_VAR | INT_FIXED)))
+				continue;
+			uint64_t m = t->bits == 64 ? ~0ull : (1ull << t->bits) - 1;
+			if (op == IR_COPY && in->n == 1 && in->a[0].kind == IRO_IMM) {
+				known[d] = 1;
+				val[d] = (uint64_t)in->a[0].imm & m;
+				continue;
+			}
+			if (!fold || in->n != 2 || in->a[0].kind != IRO_IMM || in->a[1].kind != IRO_IMM)
+				continue;
+			uint64_t x = (uint64_t)in->a[0].imm & m, y = (uint64_t)in->a[1].imm, r;
+			switch (op) {
+			case IR_AND: r = x & y; break;
+			case IR_OR: r = x | y; break;
+			case IR_XOR: r = x ^ y; break;
+			case IR_ADD: r = x + y; break;
+			case IR_SUB: r = x - y; break;
+			case IR_SHL: if (y >= t->bits) continue; r = x << y; break;
+			default: if (y >= t->bits) continue; r = x >> y; break;
+			}
+			r &= m;
+			struct ir_opnd *o = arena_alloc(&S->ir->a, sizeof *o);
+			o->kind = IRO_IMM;
+			o->reg = 0;
+			o->imm = (int64_t)r;
+			in->op = IR_COPY;
+			in->a = o;
+			in->n = 1;
+			known[d] = 1;
+			val[d] = r;
+			made++;
+		}
+	}
 	return made;
 }
 
@@ -1680,6 +1999,45 @@ static int name_cmp(const void *a, const void *b)
 	return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
 
+/* After the folding (step 3): a function whose every call sat in a branch
+ * the folding found dead, on a constant only async lowering knew (exec.full's
+ * slots(), docs/passes.md §9), is called by nothing now and goes, and so
+ * do the callees only it called. Entry points, handlers, the start, the
+ * trap handler, the clock's init, a machine's poll and cancel and a function
+ * without a body stay. Returns how many went. */
+static uint32_t sweep_uncalled(struct inl *S)
+{
+	struct ir_program *ir = S->ir;
+	uint32_t gone = 0, *refs = arena_alloc(&S->a, (S->n ? S->n : 1) * sizeof *refs);
+	for (;;) {
+		memset(refs, 0, (S->n ? S->n : 1) * sizeof *refs);
+		for (uint32_t i = 0; i < ir->nfuncs; i++) {
+			const struct ir_func *f = ir->funcs[i];
+			for (uint32_t b = 0; b < f->nblocks; b++)
+				for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+					const struct ir_insn *in = &f->blocks[b].ins[k];
+					if (is_ref_insn(in) && in->callee != f && in->callee->mark < S->n)
+						refs[in->callee->mark]++;
+				}
+		}
+		uint32_t m = 0, before = ir->nfuncs;
+		for (uint32_t i = 0; i < before; i++) {
+			struct ir_func *f = ir->funcs[i];
+			int keep = f->mark >= S->n || refs[f->mark] || S->keep[f->mark] ||
+				   !(f->flags & IRF_LOWERED) ||
+				   (f->flags & (IRF_ISR | IRF_MAIN | IRF_START | IRF_TRAP | IRF_INIT));
+			for (uint32_t s = 0; !keep && s < ir->nstates; s++)
+				keep = ir->states[s]->poll == f || ir->states[s]->cancel == f;
+			if (keep)
+				ir->funcs[m++] = f;
+		}
+		ir->nfuncs = m;
+		gone += before - m;
+		if (m == before)
+			return gone;
+	}
+}
+
 /* What each removed function's body went into, among the kept
  * functions, for --why (ir_program.inlined). */
 static void record_inlined(struct inl *S, uint8_t *removed)
@@ -1825,6 +2183,7 @@ static int run_inline(struct ir_program *ir, int pre)
 		struct ir_func *f = ir->funcs[i];
 		if (!(f->flags & IRF_LOWERED))
 			continue;
+		block_consts(&S, f);
 		copies(&S, f);
 		if (stored_tags(&S, f))
 			copies(&S, f);
@@ -1833,8 +2192,33 @@ static int run_inline(struct ir_program *ir, int pre)
 		narrow(&S, f);
 		forget_unused(&S, f);
 	}
+	/* 4. What the folding left uncalled. */
+	if (!pre)
+		nremoved += sweep_uncalled(&S);
 	/* A constant the unread slots copied from flash is unused now. */
 	st.statics += opt_sweep_statics(ir);
+	/* Does a call pass a constant now that folds its callee small (a pin
+	 * loaded from a manifest's constant before the folding)? Then one
+	 * more round (pass_inline). */
+	int again = 0;
+	for (uint32_t i = 0; i < ir->nfuncs && !again && !pre; i++) {
+		struct ir_func *f = ir->funcs[i];
+		for (uint32_t b = 0; f->flags & IRF_LOWERED && b < f->nblocks && !again; b++)
+			for (uint32_t k = 0; k < f->blocks[b].n && !again; k++) {
+				const struct ir_insn *in = &f->blocks[b].ins[k];
+				if (!is_call(in) || in->callee == f || in->callee->mark >= S.n ||
+				    !exact_types(f, in))
+					continue;
+				const struct ir_func *g = in->callee;
+				int loops;
+				if (!(g->flags & IRF_LOWERED) || (g->flags & (IRF_MAIN | IRF_ISR | IRF_FAILED)) ||
+				    S.keep[g->mark] || S.rec[g->mark] || !g->nblocks || ram_split(f, g))
+					continue;
+				/* small now (its body folded after the round), or at the call */
+				again = (body_cost(g, &loops) <= OPT_INLINE_SMALL && !loops) ||
+					folded_cost(&S, g, in) <= OPT_INLINE_SMALL;
+			}
+	}
 
 	if (ir->log) {
 		fprintf(ir->log, "%s: inlined %u %s", who, S.calls, plural(S.calls, "call", "calls"));
@@ -1856,12 +2240,16 @@ static int run_inline(struct ir_program *ir, int pre)
 			plural(st.statics, "static", "statics"));
 	}
 	arena_free(&S.a);
-	return 0;
+	return again;
 }
 
 int pass_inline(struct ir_program *ir)
 {
-	return run_inline(ir, 0);
+	/* At most two more rounds (docs/passes.md §9, "small at the call"). */
+	for (int round = 0; round < 3; round++)
+		if (run_inline(ir, 0) <= 0)
+			break;
+	return 0;
 }
 
 /* Stage flatten (docs/passes.md §9.1): the same inlining before async
@@ -1877,5 +2265,6 @@ int pass_flatten(struct ir_program *ir)
 			fprintf(ir->log, "flatten: no async fn\n");
 		return 0;
 	}
-	return run_inline(ir, 1);
+	run_inline(ir, 1);
+	return 0;
 }

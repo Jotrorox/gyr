@@ -1,0 +1,16 @@
+# mote: sim src/main.mt
+# Two seconds of the logged heartbeat on the Uno's model with one
+# bouncing press at 1.2 s (ten_minutes.script runs ten minutes for
+# test/hw.sh): the log, decoded from PD1, where USART0 sends it at 38400
+# baud (UBRR0 51 with U2X0: 38 461.5 baud), starts with the program's
+# first line, then a record per heartbeat toggle, 0.500736 s apart (489
+# ticks of 1.024 ms), and one for the press.
+until 2000ms
+at 1200000us: PB0 low
+at 1200400us: PB0 z
+at 1200900us: PB0 low
+at 1201600us: PB0 z
+at 1202300us: PB0 low
+at 1380000us: PB0 z
+expect PB5 toggles 4
+expect stop sleep

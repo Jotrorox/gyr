@@ -1,0 +1,9 @@
+--- stderr
+err_header_dup.mt:5:8: error: duplicate definition of 'data'
+   5 |     in data: u8 // error@+0: duplicate definition of 'data'
+     |        ^~~~
+err_header_dup.mt:4:9: note: 'data' is first defined here
+   4 |     out data: 1 pin
+     |         ^~~~
+1 error generated.
+--- exit 1

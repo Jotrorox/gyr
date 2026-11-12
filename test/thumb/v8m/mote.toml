@@ -1,0 +1,10 @@
+# The listings of instruction selection on ARMv8-M Main (docs/thumb.md
+# §6.10): the RP2350's Cortex-M33 with Thumb-2, its divider, its bit-field
+# instructions, its exclusives and its FPU. As in test/thumb/sel,
+# [target] opt = "debug" keeps every call a call (docs/passes.md §9).
+[project]
+name = "v8m"
+
+[target]
+device = "rp2350"
+opt = "debug"

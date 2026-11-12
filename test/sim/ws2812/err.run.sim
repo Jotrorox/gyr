@@ -1,0 +1,16 @@
+# mote: sim idle.mt --target rp2350
+# The ws2812 statements' refusals (docs/sim.md §9.10); nothing runs.
+until 1ms
+ws2812 # // error@+0: ws2812 PIN (a pin of the rp2350)
+ws2812 GPIO99 # // error@+0: ws2812 PIN (a pin of the rp2350)
+ws2812 GPIO2
+ws2812 GPIO2 # // error@+0: a ws2812 decoder is already declared on GPIO2
+ws2812 GPIO3
+ws2812 GPIO4 # // error@+0: too many ws2812 decoders (SIM_MAX_WS2812 = 2)
+expect ws2812 GPIO5 timing # // error@+0: no ws2812 decoder is declared on GPIO5
+expect ws2812 GPIO2 # // error@+0: expect ws2812 PIN frames N, frame K "RRGGBB ..." or timing
+expect ws2812 GPIO2 pixels 3 # // error@+0: expect ws2812 PIN frames N, frame K "RRGGBB ..." or timing
+expect ws2812 GPIO2 frames many # // error@+0: expect ws2812 PIN frames N, frame K "RRGGBB ..." or timing
+expect ws2812 GPIO2 frame 64 "000000" # // error@+0: a ws2812 decoder keeps the pixels of its first SIM_WS2812_FRAMES = 64 frames
+expect ws2812 GPIO2 frame 0 000000 # // error@+0: expect ws2812 PIN frames N, frame K "RRGGBB ..." or timing
+expect ws2812 GPIO2 frame 0 "00000g" # // error@+0: not a pixel: '00000g' (six hex digits, RRGGBB)

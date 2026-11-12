@@ -22,7 +22,36 @@ pub fn delay(d: Duration) { d.spin() }
 // run time keeps all four. It is no level of its own: it is copied into
 // the task that awaits it, whose state keeps the count (docs/exec.md §4,
 // docs/passes.md §9.1).
+//
+// On the full executor (docs/exec.md §14.4) the wait is a deadline in the
+// timer queue, n = event.ticks_of(d) ticks of the executor's clock ahead,
+// and the task is polled once, when it comes. A deadline lies less than
+// 2^31 ticks ahead; a longer wait goes in steps of 2^30 ticks (17.9 min at
+// 1 µs), so no Duration is refused or cut short.
 pub async fn after(d: Duration) {
+    if event.exec_full() {
+        tick.wanted()
+        let n = event.ticks_of(d)
+        if n <= 0x7FFF_FFFF {
+            let at = event.now() +% n as u32
+            while !event.due(at) {
+                if event.prio() { event.queue(at) } else { event.schedule(at) }
+                await event.pending()
+            }
+        } else {
+            var left = n
+            while left > 0 {
+                let step = if left > 0x4000_0000 { 0x4000_0000 } else { left }
+                let at = event.now() +% step as u32
+                while !event.due(at) {
+                    if event.prio() { event.queue(at) } else { event.schedule(at) }
+                    await event.pending()
+                }
+                left -= step
+            }
+        }
+        return
+    }
     let n = d / tick.TICK + 1
     tick.wanted()
     if n <= 0xFF {

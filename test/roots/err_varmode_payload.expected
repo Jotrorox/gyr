@@ -1,0 +1,9 @@
+--- stderr
+err_varmode_payload.mt:17:13: error: 'r' is used after local 'shapes' was truncated on line 15
+  17 |             r = 5
+     |             ^
+err_varmode_payload.mt:15:20: note: local 'shapes' is truncated here
+  15 |             shapes.clear()
+     |                    ^~~~~
+1 error generated.
+--- exit 1

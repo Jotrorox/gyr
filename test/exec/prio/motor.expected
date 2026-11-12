@@ -1,0 +1,11 @@
+task main: 1 byte x 1 slot = 1 byte (@main.slots, poll main.poll, executor low)
+  0   1  tag: u8
+task control: 20 bytes x 1 slot = 20 bytes (@control.slots, poll control.poll, executor high)
+  0   1  tag: u8
+  4   8  out: Output
+  4   4  o.mask: u32  (shares bytes with out)
+ 12   8  s0: Option<u32>
+task crunch: 1 byte x 1 slot = 1 byte (@crunch.slots, poll crunch.poll, executor low)
+  0   1  tag: u8
+3 tasks, 3 slots, 3 of 32 wakers, 22 bytes; executors: low in thread mode, high in PENDSV (priority 0x40)
+--- exit 0

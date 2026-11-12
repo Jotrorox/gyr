@@ -1,0 +1,5 @@
+# A deliberately wrong side table for hook.mt (docs/thumb.md §9, §15): its
+# .ramtext range starts at __reset instead of the startup's end, so the
+# startup's own copy of .ramtext (one word, twice's add and bx lr) hits.
+version 1
+region 0x100001c0 0x100002c6 0x20000004 0x20000008 .ramtext (wrong: from __reset)

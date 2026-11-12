@@ -1,0 +1,6 @@
+--- stderr
+err_drop.mt:9:5: error: this drops a value of affine type Transfer<u8, 0>; pass it on, close it or call .leak()
+   9 |     dma.channel(DMA0).start(dma.buffer(&mut MSG), tx.tx_dma()) // error@+0: this drops a value of affine type Transfer<u8, 0>; pass it on, close it or call .leak()
+     |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

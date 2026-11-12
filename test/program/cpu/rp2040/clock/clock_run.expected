@@ -1,0 +1,37 @@
+flash 4704 of 2097152 bytes, ram 1476 of 270328 bytes (+8 reserved), stack 168 bytes from 0x20041ff8
+   size  addr        function
+   2160  0x10000164  exec.full.run
+    588  0x10000a68  hal.engines.cpu.tick0.fired
+    256  0x10000000  __boot2
+    148  0x100009d4  hal.devices.rp2040.clock_init
+    124  0x10000cb4  hal.engines.cpu.can_go
+     96  0x10000e30  hal.engines.cpu.plan
+     80  0x10000da0  hal.engines.cpu.due
+     80  0x10000d50  hal.engines.cpu.set_compare<0>
+     78  0x10000f0a  __ovf_smul64
+     72  0x10000100  (vectors)
+     64  0x10000ea0  __trap
+     64  0x10000df0  exec.event.fire
+     58  0x10000fd0  __ovf_umul64
+     48  0x10000f6e  __div64
+     44  0x10000fa4  __umull
+     42  0x1000100a  __udiv64
+     34  0x10000ee8  __shl64
+     32  0x10000d30  hal.engines.cpu.on<0>
+     28  0x10000148  __reset
+     22  0x10000f58  __mul64
+     16  0x10000e90  __ovf_umul32
+      4  0x10000f9e  __trap_bounds
+      4  0x10000ee0  __trap_overflow
+      4  0x10000ee4  __trap_shift
+      2  0x10000fa2  __bad_interrupt
+   size  addr        static
+   1460  0x20000004  @hal.engines.cpu.ISR (ram .bss)
+    552  0x10001034  @uart_tx.image (flash)
+      8  0x200005b8  @main.slots (ram .bss)
+      4  0x1000125c  @str.0 (flash)
+      1  0x20000000  @exec.event.CURRENT (ram .bss)
+      1  0x200005c0  @exec.ready (ram .bss)
+  bytes  program
+    340  uart_tx: cpu slot 0
+--- exit 0

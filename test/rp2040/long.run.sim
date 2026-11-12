@@ -1,0 +1,11 @@
+# mote: sim long.mt
+# test/exec/long/minutes.run.sim on the RP2040: timer.after(70.s())
+# counts 70 001 ticks of 1 ms in four bytes (beyond a u16's 65 535, which
+# would end the wait at 65.5 s), so GPIO25 first toggles at 70.001 s plus
+# the startup and what was left of the first tick, and not before: low
+# (driven at the start) until 70 s, high from 70.003 s.
+until 70500ms
+expect GPIO25 toggles 1
+expect GPIO25 low at 70000ms
+expect GPIO25 high at 70003ms
+expect stop sleep

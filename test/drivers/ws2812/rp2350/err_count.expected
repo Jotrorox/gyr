@@ -1,0 +1,6 @@
+--- stderr
+err_count.mt:10:17: error: expected &[Rgb; 4], found &ram [Rgb; 3]
+  10 |     strip.write(&three) // error@+0: expected &[Rgb; 4], found &ram [Rgb; 3]
+     |                 ^~~~~~
+1 error generated.
+--- exit 1

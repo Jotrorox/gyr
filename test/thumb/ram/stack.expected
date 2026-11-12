@@ -1,0 +1,11 @@
+stack of main: 20 bytes
+      0  __reset         no frame
+      8  main            4 pushed, 4 locals
+     12  tick_twice      8 pushed, 4 locals
+stack of __bad_interrupt (unused vectors): 36 bytes
+     36  __bad_interrupt 36 exception frame (4 of them realignment)
+stack of isr TIMER_IRQ_0 (vector 15): 36 bytes
+     36  alarm           36 exception frame (4 of them realignment)
+worst case 56 bytes: main 20 + __bad_interrupt 36 (one interrupt level)
+stack from 0x20041ff8 down to 0x20041fc0; statics end at 0x20000080, 270144 bytes spare
+--- exit 0

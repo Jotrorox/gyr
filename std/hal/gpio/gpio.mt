@@ -72,6 +72,16 @@ pub fn is_low(i: &Input) -> bool { PINB & i.mask == 0 }
 #[sense(e, PCINT0)]
 pub async fn edge(i: &Input, e: Edge = change) {
     changes.wanted()
+    // PCINT0's waker slot (docs/exec.md §14.5): one for the port, since its
+    // interrupt does not say which pin changed.
+    event.register(&changes.EDGE)
+    if event.exec_full() {
+        loop {
+            await event.pending()
+            if event.fired(&changes.EDGE) { return }
+            event.register(&changes.EDGE)
+        }
+    }
     loop {
         await event.pending()
         if event.changed() { return }

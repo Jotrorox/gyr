@@ -1,0 +1,7 @@
+programs
+  core 0   fn main and its tasks, the ISRs
+  core 1   its async fn main and its tasks, its ISRs
+statics
+  down           shared  core 0, core 1; core 0 pushes (awaits), core 1 pops (awaits), a ring of 2 x Frame in sram
+  up             shared  core 0, core 1; core 1 pushes (awaits), core 0 pops (awaits), a ring of 9 x u32 in sram
+--- exit 0

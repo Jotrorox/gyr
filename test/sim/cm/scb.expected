@@ -1,0 +1,7 @@
+stop      break at 0x10000144
+time      597 cycles (597.000 us), 552 executed, 45 asleep (45.000 us)
+stack     core 0: 32 bytes (lowest MSP 0x20007fe0)
+exception core 0: 3 taken, 0 tail-chained, nested 1 deep
+reset     SYSRESETREQ at 13 (13.000 us)
+expect    6 met
+--- exit 0

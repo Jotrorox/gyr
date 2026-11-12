@@ -1,0 +1,9 @@
+programs
+  core 0   fn main and its tasks, the ISRs
+  core 1   its block's statements, no executor
+statics
+  down           shared  core 0, core 1; core 0 pushes, core 1 pops, a ring of 4 x [u8; 16] in sram
+  NAMES          const   core 0, core 1
+  up             shared  core 0, core 1; core 1 pushes, core 0 pops (awaits), the SIO FIFO
+  TICKS          var     core 0
+--- exit 0

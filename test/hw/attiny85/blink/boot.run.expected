@@ -1,0 +1,6 @@
+stop      until (in the bootloader)
+time      49500000 cycles (3.000 s), 2 executed, 0 asleep (0.000 us), 49499998 in the bootloader (2.999 s)
+stack     0 bytes
+boot      micronucleus at 2 (0.121 us), after power-on; still in it
+expect    2 met
+--- exit 0

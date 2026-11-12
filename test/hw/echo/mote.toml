@@ -1,0 +1,15 @@
+# The UART echo with a ring buffer on a Raspberry Pi Pico 2 or Pico (Phase 2
+# task 29, docs/hw.md §13): the gate's second program, at most 900 bytes on
+# the RP2350 (the concept's table). One source for both parts: this file
+# names the RP2350, the Phase 2 reference part, and the Pico's image is
+# `--target rp2040` (test/hw/echo.sh, test/hw.sh). Flashed by copy to the
+# boot ROM's drive (docs/flash.md §9).
+[project]
+name = "echo"
+
+[target]
+device = "rp2350"
+
+# No [std] exec: the parts' default, the full executor (docs/exec.md
+# §14.1), on which the gate's 900 bytes hold (bench/sizes.md has the
+# number, and the micro executor's beside it).

@@ -1,0 +1,10 @@
+test      regs.mt (rp2040, 7 tests, 2812 bytes of flash)
+ok        copy_unpaced      13890 cycles
+ok        chain_to          14658 cycles
+ok        abort             13706 cycles
+ok        trigger_aliases   14584 cycles
+ok        interrupts        14173 cycles
+ok        multi_trigger     14859 cycles
+ok        sizes_bswap_ring  15868 cycles
+result    7 passed, 0 failed
+--- exit 0

@@ -1,0 +1,41 @@
+     cycle        pc  instruction                      cyc  effect
+         0  100000c0  ldr r0, [pc, #76]                  2  r0=e000ed88
+         2  100000c2  mov.w r1, #15728640                1  r1=00f00000
+         3  100000c6  str r1, [r0, #0]                   2  [0xe000ed88]=00f00000
+         5  100000c8  ldr r0, [pc, #72]                  2  r0=e000e100
+         7  100000ca  movs r1, #3                        1  r1=00000003
+         8  100000cc  str r1, [r0, #0]                   2  NVIC_ISER=00000003
+        10  100000ce  vmov.f32 s0, #112                  1  s0=3f800000 control=4
+        11  100000d2  vmov.f32 s1, #0                    1  s1=40000000
+        12  100000d6  ldr r0, [pc, #64]                  2  r0=e000e200
+        14  100000d8  movs r1, #1                        1  r1=00000001
+        15  100000da  str r1, [r0, #0]                   2  NVIC_ISPR=00000001
+        17  --------  IRQ0: entry, frame at 0x20007f98 (msp, extended)
+        29  100000e8  mov.w r1, #536870912               1  r1=20000000
+        30  100000ec  mov r0, sp                         1  r0=20007f98
+        31  100000ee  str r0, [r1, #0]                   2  [0x20000000]=20007f98
+        33  100000f0  str.w lr, [r1, #4]                 2  [0x20000004]=ffffffe9
+        35  100000f4  ldr r0, [sp, #32]                  2  r0=00000000
+        37  100000f6  str r0, [r1, #8]                   2  [0x20000008]=00000000
+        39  100000f8  bx lr                              2  
+        51  --------  IRQ0: return to Thread mode (msp, extended)
+        51  100000dc  ldr r0, [pc, #56]                  2  
+        53  100000de  movs r1, #2                        1  r1=00000002
+        54  100000e0  str r1, [r0, #0]                   2  NVIC_ISPR=00000002
+        56  --------  IRQ1: entry, frame at 0x20007f98 (msp, extended)
+        68  --------  lazy save of the FP state at 0x20007fb8
+        68  100000fa  vmov.f32 s0, #8                   18  s0=40400000 control=4 [0x20007fb8]=3f800000 [0x20007fbc]=40000000 [0x20007fc0]=00000000 [0x20007fc4]=00000000 [0x20007fc8]=00000000 [0x20007fcc]=00000000 [0x20007fd0]=00000000 [0x20007fd4]=00000000
+        86  100000fe  vmov.f32 s1, #8                    1  s1=40400000
+        87  10000102  mov.w r1, #536870912               1  r1=20000000
+        88  10000106  ldr r0, [sp, #32]                  2  r0=3f800000
+        90  10000108  str r0, [r1, #12]                  2  [0x2000000c]=3f800000
+        92  1000010a  bx lr                              2  
+       121  --------  IRQ1: return to Thread mode (msp, extended)
+       121  100000e2  vadd.f32 s2, s0, s1                1  s2=40400000
+       122  --------  bkpt 0x00: the run stops
+stop      break at 0x100000e6
+time      122 cycles (122.000 us), 122 executed, 0 asleep (0.000 us)
+stack     core 0: 104 bytes (lowest MSP 0x20007f98)
+exception core 0: 2 taken, 0 tail-chained, nested 1 deep
+expect    9 met
+--- exit 0

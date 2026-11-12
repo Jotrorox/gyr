@@ -1,0 +1,18 @@
+stack of main: 0 bytes
+      0  __reset         no frame
+stack of __bad_interrupt (unused vectors): 36 bytes
+     36  __bad_interrupt 36 exception frame (4 of them realignment)
+stack of executor high (PENDSV, vector 13): 108 bytes
+     48  exec.full.run_high 36 exception frame (4 of them realignment), 8 pushed, 4 locals
+     48  fast.poll       36 pushed, 12 locals
+      4  __ovf_umul32_ram 4 pushed
+      8  __umull_ram     8 pushed
+stack of isr DMA_IRQ_0 (vector 26): 44 bytes
+     44  hal.dma.irq.finished 36 exception frame (4 of them realignment), 8 pushed
+priorities (NVIC), the most urgent first: an entry is preempted only by those above it
+  0x00    isr DMA_IRQ_0                        44 bytes,   44 with those above
+  0x40    executor high (PENDSV)              108 bytes,  152 with those above
+  thread  main                                  0 bytes,  152 with those above
+worst case 152 bytes: main 0 + executor high (PENDSV) 108 + isr DMA_IRQ_0 44 (2 priorities nested)
+stack from 0x20041ff8 down to 0x20041f60; statics end at 0x200003b0, 269232 bytes spare
+--- exit 0

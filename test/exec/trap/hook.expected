@@ -1,10 +1,10 @@
-flash 170 of 8192 bytes, ram 1 of 510 bytes (+2 reserved), stack 4 bytes from 0x025d
+flash 168 of 8192 bytes, ram 1 of 510 bytes (+2 reserved), stack 4 bytes from 0x025d
    size  addr    function
-    100  0x0020  on_trap
-     34  0x0084  __trap
+     98  0x0020  on_trap
+     34  0x0082  __trap
      22  0x0000  __init
      10  0x0016  main
-      4  0x00a6  __trap_overflow
+      4  0x00a4  __trap_overflow
       0  0x0000  (vectors)
    size  addr    static
       1  0x0060  @SEEN (ram .bss)

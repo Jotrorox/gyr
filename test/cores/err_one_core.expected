@@ -1,0 +1,6 @@
+--- stderr
+err_one_core.mt:5:6: error: core 1 { … } needs a part with more than one core, and the atmega328p has one (CAPS.cores = 1)
+   5 | core 1 {
+     |      ^
+1 error generated.
+--- exit 1

@@ -1,0 +1,18 @@
+--- stderr
+err_w1c.mt:8:5: error: cannot read-modify-write 'TIMER_INTR': writing back the value read clears every bit of it that is set (alarm_0, alarm_1, alarm_2 and alarm_3 are write-one-to-clear); assign only the fields to change
+   8 |     TIMER_INTR |= 1
+     |     ^~~~~~~~~~~~~~~
+err_w1c.mt:10:5: error: cannot read-modify-write 'TIMER_ARMED': writing back the value read clears every bit of it that is set (armed is write-one-to-clear); assign only the fields to change
+  10 |     TIMER_ARMED = TIMER_ARMED
+     |     ^~~~~~~~~~~~~~~~~~~~~~~~~
+err_w1c.mt:13:5: error: cannot read-modify-write 'SIO_FIFO_ST': writing back the value read clears every bit of it that is set (wof and roe are write-one-to-clear); assign only the fields to change
+  13 |     SIO_FIFO_ST = st
+     |     ^~~~~~~~~~~~~~~~
+err_w1c.mt:11:5: note: 'st' holds a value read from 'SIO_FIFO_ST' here
+  11 |     let st = SIO_FIFO_ST
+     |     ^~~~~~~~~~~~~~~~~~~~
+err_w1c.mt:15:5: error: cannot read-modify-write 'NVIC_ICER.timer_irq_1': it is write-one-to-clear, so writing back the value read clears it whenever it is set; write 'NVIC_ICER.timer_irq_1 = 1' to clear it
+  15 |     NVIC_ICER.timer_irq_1 = NVIC_ICER.timer_irq_1
+     |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+4 errors generated.
+--- exit 1

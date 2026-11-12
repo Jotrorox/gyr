@@ -70,12 +70,37 @@ struct comptime_opts {
 	uint64_t memory;  /* bytes per evaluation; 0: [comptime] memory, else default */
 	int dump;         /* print every evaluated const and comptime expression */
 	int no_lock;      /* do not write mote.lock (tests) */
+	int programs;     /* print each program's header and sequence AST (docs/program.md §6) */
 	FILE *out;        /* where dump goes; NULL: stdout */
 };
 
 /* Evaluates the program's consts and comptime expressions. Returns the
  * number of errors reported. o may be NULL. */
 int comptime_run(struct program *p, const struct comptime_opts *o);
+
+/* What program.c needs of the interpreter (docs/comptime.md §7): one
+ * evaluation at a time on comptime_run()'s state, ct_begin() starting it
+ * (budgets reset, origin for the note under errors, m for names). Values
+ * made here live in the evaluation's scratch level, like the
+ * interpreter's own; ct_keep() copies one into the program's arena. */
+struct ct_ev;
+void ct_begin(struct ct_ev *c, span origin, const char *what, const char *name,
+	      struct module *m);
+int ct_failed(const struct ct_ev *c);   /* the evaluation reported an error */
+struct cval *ct_eval(struct ct_ev *c, struct node *x, struct type *t);
+struct cval *ct_call(struct ct_ev *c, span at, struct node *fn, struct cval **args, uint32_t n);
+struct cval *ct_agg(struct ct_ev *c, int kind, struct type *ty, uint32_t n, uint32_t cap,
+		    span at);
+struct cval *ct_scalar(struct ct_ev *c, int kind, uint64_t bits, struct type *ty, span at);
+struct cval *ct_ref(struct ct_ev *c, struct cval *to, struct type *ty, span at);
+int ct_store(struct ct_ev *c, struct cval *slot, const struct cval *v, span at);
+struct cval *ct_keep(struct ct_ev *c, const struct cval *v, span at);
+/* 375.ns(), 1.5.us(): digits (a decimal literal's text) and the unit
+ * method, as a value in the base unit (ns, Hz, mV, cycles) and the
+ * unit's name ("Duration"); -1 if method is no unit, -2 if the value is
+ * not a whole number of the base unit or too large. */
+int ct_quantity(const char *method, const char *digits, size_t len, int64_t *base,
+		const char **unit);
 
 /* Steps the last evaluation of d's initialiser took (0 if it did not
  * run); for the budget tests. */
@@ -113,13 +138,41 @@ struct ct_project {
 	uint64_t budget, memory;      /* 0 if mote.toml does not set them */
 	uint64_t mono_budget;         /* [build] mono_budget; 0 if not set */
 	int opt;                      /* [target] opt: 0 if not set, 1 size, 2 speed, 3 debug */
+	struct project_cfg cfg;       /* [target] device and clock, [flash] */
+	const char *lock_deps;        /* the [[dep]] entries of mote.lock (docs/deps.md §5), or NULL */
 	struct ct_read reads[CT_MAX_READS];
 	int nreads;
 };
 
-/* Reads [comptime] (and [build] mono_budget) from the project's
- * mote.toml, if any. Errors go through diag; returns 0 or -1. */
+/* Reads [comptime] (and [build] mono_budget, [target], [flash]) from the
+ * project's mote.toml, if any. Errors go through diag; returns 0 or -1. */
 int ct_project_load(struct ct_project *pr, const struct program *p);
+
+/* [target] device of the project's mote.toml into buf ("" when there is
+ * none), without reporting anything: the driver needs the part before
+ * the program is resolved, and ct_project_load() reports what is wrong
+ * with the file later. */
+void ct_toml_device(const struct program *p, char *buf, size_t cap);
+int ct_toml_exec(const struct program *p);
+
+/* mote.toml's [program.NAME] tables (docs/program.md §10.2) into v (at
+ * most max): the engine a program asks for and the block it is pinned
+ * to. With report, what is wrong is an error at the file (and the rest
+ * is read); returns the number of tables read. */
+#define CT_MAX_PROGRAMS 16
+struct ct_program_cfg {
+	char name[32];
+	char engine[16];     /* "" when not given */
+	int block;           /* -1 when not given */
+	int mode;            /* 0 not given, 1 "burst", 2 "isr" (the cpu engine's, docs/program.md §17.11) */
+	span sp, engine_sp, mode_sp;  /* the table's name, the engine's value, the mode's */
+};
+int ct_toml_programs(const struct program *p, struct ct_program_cfg *v, int max, int report);
+
+/* Parses a clock as mote.toml writes it ("16.5MHz", "8MHz", "128kHz",
+ * "1000000Hz") into Hz; returns 0, or -1 when it is not one (or not a
+ * whole number of Hz from 1 to 2^32 - 1). */
+int ct_parse_clock(const char *s, uint32_t *hz);
 void ct_project_free(struct ct_project *pr);
 
 /* Reads path (as given in Mote source: relative to the project
@@ -139,5 +192,60 @@ int ct_write_lock(struct ct_project *pr);
 char *ct_lock_text(const struct ct_project *pr, size_t *len);
 
 void ct_sha256(const uint8_t *data, size_t len, uint8_t out[32]);
+
+/* A package's mote.toml (docs/drivers.md §1): [package], [size] and
+ * [hardware]. Limits: CT_MAX_PKG entries per list, each an error naming
+ * the limit when passed. */
+#define CT_MAX_PKG 16
+struct ct_package {
+	char name[64], version[32];
+	int tier;                         /* -1 when not given */
+	char requires[CT_MAX_PKG][96];    /* "hal.I2cBus", "hal.I2cBus | hal.SpiBus" */
+	int nrequires;
+	span tier_sp, requires_sp;        /* the keys, for messages (0 when absent) */
+	struct ct_budget {
+		char part[40];                /* a [size] key: the part (or host) it is for */
+		uint64_t bytes;               /* "500 B", "1.5 KB" (KB = 1024 bytes) */
+		span sp;                      /* the key, for messages */
+	} size[CT_MAX_PKG];
+	int nsize;
+	uint64_t ram;                     /* [size] ram, 0 when not given */
+	char tested_on[CT_MAX_PKG][40];   /* [hardware] tested_on: the parts it ran on */
+	int ntested;
+	char boards[CT_MAX_PKG][64];      /* [hardware] boards */
+	int nboards;
+	/* [examples] NAME = ["part", ...]: examples/NAME.mt is built for those
+	 * parts only (docs/drivers.md §4); an example not listed, for every
+	 * part of [size] */
+	struct ct_example {
+		char name[64];
+		char parts[CT_MAX_PKG][40];
+		int nparts;
+	} examples[CT_MAX_PKG];
+	int nexamples;
+};
+
+/* Reads the package manifest at path (a mote.toml) into pk. Keys of other
+ * tables ([target], [build], ...) are the project's and skipped here.
+ * Errors are diagnostics at the file's lines; returns 0 or -1. */
+int ct_package_load(const char *path, struct ct_package *pk);
+/* A size as doc.pdf writes one, "500 B", "1.5 KB" (K = 1024), into bytes,
+ * rounded down: 0, or -1. */
+int ct_parse_size(const char *v, uint64_t *out);
+
+/* One entry of a [deps] table (docs/deps.md §2). */
+#define CT_MAX_DEPS 32
+struct ct_dep {
+	char name[64];                    /* the key, a '-' written as '_' */
+	char src[CT_MAX_PATH];            /* path = "..." or git = "..." as written */
+	char tag[128], rev[72];           /* git: one of them */
+	int git;
+	span sp;                          /* the key */
+};
+
+/* The [deps] table of the mote.toml at path into deps (at most max
+ * entries, CT_MAX_DEPS). Errors are diagnostics at the file's lines;
+ * returns 0 or -1 (the entries without errors are still in deps). */
+int ct_deps_load(const char *path, struct ct_dep *deps, int max, int *n);
 
 #endif

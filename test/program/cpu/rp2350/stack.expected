@@ -1,0 +1,8 @@
+stack of main: 56 bytes
+      0  __reset         no frame
+      0  main            no frame
+     12  hal.engines.cpu.push_block<0, 0, 0>[flash] 12 pushed
+      8  hal.engines.cpu.kick<0>[flash] 8 pushed
+worst case 56 bytes: main (no interrupts)
+stack from 0x20081ff8 down to 0x20081fc0; statics end at 0x200004e8, 531160 bytes spare
+--- exit 0

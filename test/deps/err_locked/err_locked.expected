@@ -1,0 +1,6 @@
+--- stderr
+mote.toml:2:1: error: --locked: dependency 'meter' (path "../meter") is not in mote.lock; run once without --locked to record it
+   2 | meter = { path = "../meter" }
+     | ^~~~~
+1 error generated.
+--- exit 1

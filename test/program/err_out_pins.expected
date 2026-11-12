@@ -1,0 +1,6 @@
+--- stderr
+err_out_pins.mt:7:12: error: 'data' is an 'out' pin group: the program drives it; make it 'inout' to read it
+   7 |         if data { // error@+0: 'data' is an 'out' pin group: the program drives it; make it 'inout' to read it
+     |            ^~~~
+1 error generated.
+--- exit 1

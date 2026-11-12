@@ -1,0 +1,4 @@
+# Marks test/drivers/ws2812/nocaps as a project root, so --target plain
+# finds hal/devices/plain here (a project's module comes before std's).
+[project]
+name = "nocaps"

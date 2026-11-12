@@ -61,16 +61,20 @@ pub reg TCNT1 @0x84 : u16
 pub reg USIBR @0x30 : u8 access ro
 ```
 
-- **Address**: a data-space address, an expression of type `usize`
-  evaluated by comptime. On AVR that is the I/O address plus 0x20, so one
-  number serves `lds`/`sts`, `in`/`out` and `sbi`/`cbi`. (The datasheet's
-  "0x18 (0x38)" is written `@0x38`.) A register must lie between the I/O
-  base and the start of SRAM, and must not overlap another.
-- **Type**: `bits(uN) { ... }` or a plain unsigned `uN`. Bit fields are
+- **Address**: an expression of type `u32` evaluated by comptime (a
+  32-bit address serves both families, before the target's `usize` is
+  known). On AVR it is a data-space address, the I/O address plus 0x20, so
+  one number serves `lds`/`sts`, `in`/`out` and `sbi`/`cbi` (the
+  datasheet's "0x18 (0x38)" is written `@0x38`), and a register lies
+  between the I/O base and the start of SRAM. On a Cortex-M part it is a
+  bus address within `DEVICE.io` and outside every memory (§16). A
+  register must not overlap another.
+- **Type**: `bits(uN) { ... }` or a plain unsigned `uN` (`u8` to `u64`; the
+  RP2040's are `u32`). Bit fields are
   listed **from bit 0 up**; `_` is reserved space. `pb0..pb5: 1` is six
   1-bit fields `pb0` … `pb5`. The names must differ only in a trailing
   number that counts up (a leading zero, `a00..a07`, keeps the width).
-- **Access**: `rw` (the default), `ro`, `wo`, `w1c` or `w1t`. `access K`
+- **Access**: `rw` (the default), `ro`, `wo`, `w1c`, `w1t` or `w1s`. `access K`
   sets every field (or a register without fields); `access { f: K, ... }`
   sets single fields (ranges allowed); `access K { ... }` does both.
 
@@ -81,6 +85,7 @@ pub reg USIBR @0x30 : u8 access ro
 | `wo` | write-only; reads as 0 (a strobe such as FOC0A, USITC) |
 | `w1c` | a flag: writing 1 clears it, writing 0 does nothing |
 | `w1t` | writing 1 toggles something (PINB toggles PORTB), 0 does nothing |
+| `w1s` | writing 1 sets something, 0 does nothing; reads give the state (the NVIC's `ISER`). Unlike `rw` it is not kept by a field write's read-modify-write (§8), so a field write of a register of `w1s` fields stores only that field |
 
 ## 3. Register access rules
 
@@ -121,7 +126,7 @@ compile-time value.
 
 | constant | type | holds |
 |---|---|---|
-| `DEVICE` | `Device` | name, `arch` (`Arch.Avr25`, `Arch.Avr5`), `osc` (internal oscillator), `clock` (system clock with factory fuses), `signature`, `flash`/`sram`/`eeprom` (`Memory { start, size, page }`), `io` (`Io { base, bit_end, end }`), `reserved` |
+| `DEVICE` | `Device` | name, `arch` (`Arch.Avr25`, `Arch.Avr5`, `Arch.ArmV6m` §16), `osc` (internal oscillator), `clock` (system clock with factory fuses; mote.toml may configure another, §13), `signature`, `flash`/`sram`/`eeprom` (`Memory { start, size, page }`), `io` (`Io { base, bit_end, end }`), `reserved` |
 | `VECTORS` | `[Str; N]` | the interrupt vectors by number; vector 0 is the reset |
 | `INTERRUPTS` | `[ExtInt; N]` | each pin interrupt: `vector`, `sense` (`Sense { low, change, falling, rising }`) and `pins`, in the order of their mask bits |
 | one per pin | `Pin` | `Pin { port: b'B', bit: 0 }` |
@@ -178,12 +183,20 @@ With a device, the first argument of every `#[isr(...)]` must name one of
 its vectors, not vector 0, and no vector has two handlers in one module.
 A library's handler is bound only when the program uses the library
 (docs/passes.md §2), so two handlers of one vector in different modules
-are pass_reach's error, and only when both are bound.
+are pass_reach's error, and only when both are bound. For the same
+reason a standard-library handler of a vector the part does not have is
+let through here (one module serves several parts: the PIO engine's
+`irq2` handles the RP2350's `PIO2_IRQ_0`, which the RP2040 lacks) and is
+an error only if pass_reach binds it (`'PIO2_IRQ_0' is not an interrupt
+vector of rp2040; the program binds this handler by using module …`),
+which nothing does on a part that lacks it.
 
 ## 7. Pin claims
 
 `#[claim(p)]` on a function says that calling it claims the pin passed as
-its parameter `p`, which must have type `hal.device.Pin`. At every call
+its parameter `p`, which must have type `hal.device.Pin`; `#[claim(a,
+b)]` claims each pin it names, at most `CLAIM_MAX` = 4 (hal.usi's
+`i2c(sda, scl)` claims both of its lines). At every call
 the argument must be a constant naming a pin (directly, as `PB0`, or
 through another constant, `const LED = PB0`), or the calling function's
 own `#[claim]` parameter, which passes the caller's claim on and is not a
@@ -192,7 +205,30 @@ claim is an error in doc.pdf's wording, `PB0 already claimed by `led``,
 naming the binding whose initialiser holds the first claim (`PB0 already
 claimed` when the first claim initialises no `let` or `var`), with a note
 at the first claim (`PB0 is first claimed here`). Claims are counted per
-call site, reachable or not (reachability is task 12).
+call site, reachable or not (reachability is task 12). Every claim made is
+kept on the manifest (`manifest.claims`: the pin, the argument's span,
+the binding and the `#[claim]` function), for mote lsp's hover over a pin
+(docs/lsp.md §6).
+
+**DMA channels and buffers** (task 37, docs/dma.md §1, §3) are claimed
+the same way. A `#[claim]` parameter of type `hal.device.DmaChannel<n>`
+takes a constant of the manifest (`DMA0` …), claimed once (`DMA3 already
+claimed by `tx_ch``), kept on `manifest.claims` with port 0xFF and the
+channel as its bit. A `#[claim]` parameter of a `&mut` type takes `&mut
+NAME` of a `static var` (`'f' claims the static it is given: …`), each
+static once (`static 'S' already claimed by `b``), longer than the
+manifest's `DMA_COUNT_MAX` never (`static 'S' has N elements, more than
+…`); and after the claims every other use of a claimed static's name
+anywhere in the program is an error at the use (`static 'S' is claimed by
+`b`, so nothing else may use it: reach it through `b``), with a note at
+the claim. Tests: `test/dma/err_channel.mt`, `err_static.mt`,
+`err_count.mt`.
+
+hal.usi's master (a claiming call whose result is `hal.usi.I2c`) is
+checked against the manifest's `USI` table (§14): its two pins must be
+the USI's, SDA then SCL (`the USI's SDA is PB0 on the attiny85`), and a
+part without a `USI` has none to give (`the atmega328p has no USI …`).
+`test/manifest/err_claim_usi.mt`, `err_claim_many.mt`.
 
 ## 8. What later passes rely on
 
@@ -200,7 +236,8 @@ call site, reachable or not (reachability is task 12).
   this pass; the queries are `manifest_reg`, `manifest_pin`,
   `manifest_vector`, `manifest_irq` and `manifest_senses`.
 - A field write lowers to `field_rmw` (task 11) with the register's
-  address, the field's mask and width. The backend uses `sbi`/`cbi` for a
+  address, the field's mask and width (on a Cortex-M part the register may
+  have atomic aliases, §16.1). The AVR backend uses `sbi`/`cbi` for a
   1-bit write to an sbi-reachable register; that is safe on registers
   holding flags only because these parts' `sbi`/`cbi` touch the one bit,
   which task 15 confirms against each datasheet before relying on it. Otherwise it reads, keeps only the `rw` bits, merges the
@@ -354,3 +391,722 @@ set the enable of a vector the program does not bind is an error naming
 the vector, and the vector table ends at the last bound vector only when
 no unbound vector can be enabled. A manifest without `ENABLES` keeps the
 full table and checks nothing.
+
+## 13. The configured clock: `[target] device` and `clock`
+
+doc.pdf, "Power and clocks": "F_CPU and everything derived from it (baud
+divisors, delay loops, program timings) are comptime constants, so a clock
+change is a build-time choice: [target] clock = "8MHz""; and mote.toml's
+keys `[target] device`, `clock` and the per-target override
+`[target.attiny85] clock`. A manifest states the clock of a factory-fused
+part (the ATtiny85: 1 MHz, CKDIV8 programmed); a board may run it at
+another (the Digispark: the PLL, tuned by its bootloader to 16.5 MHz).
+
+```toml
+[target]
+device = "attiny85"     # the part, as --target names it
+clock = "16.5MHz"       # Hz, kHz or MHz; a decimal point is allowed
+
+[target.attiny85]       # for this part only; wins over [target] clock
+clock = "16.5MHz"
+```
+
+`[std] tick` reaches a manifest the same way (docs/exec.md §14.4): each
+part's `pub const STD_TICK_US: u32 = 0` gets the tick in microseconds,
+and the constants that make the tick are computed from it: an AVR's
+`TICK_PRESCALER` (Timer0's divider, 64 when no tick is given) and
+`TICK_CS` (its clock select), an RP2 part's `EXEC_TICK_US` (the micro
+executor's period, 1000 when none is given).
+
+`[target] boot2 = "generic_03h"` (Phase 2, task 26) picks the part's
+second-stage loader by name (§16.6); it is read into `program.cfg.boot2`,
+and the manifest pass refuses a name the part's `BOOT2` has not got, or
+any name for a part without `BOOT2`, with one error that lists the names
+(`test/thumb/boot2/bad`, `avr`).
+
+- **device** is the part when `--target` is not given (`--target` wins):
+  the driver loads `hal.devices.NAME` as it does for `--target`, before
+  the program is resolved (`ct_toml_device`, which only reads the key;
+  the full read below reports what is wrong with the file).
+- **clock** (`ct_parse_clock`) is a whole number of Hz from 1 to 2³² − 1
+  (a `Frequency` is a `u32`): `"16.5MHz"`, `"8MHz"`, `"128kHz"`,
+  `"1000000Hz"`. `"dynamic"` (doc.pdf's clock changed at run time) is not
+  in Phase 1. `[target.PART] clock` applies to the part named PART; it
+  takes no other key (`unknown key 'speed' in [target.attiny85]; Phase 1
+  overrides clock`); at most `CFG_MAX_CLOCKS` = 8 parts.
+
+The comptime interpreter reads them with the rest of mote.toml
+(`ct_project_load`, docs/comptime.md §3) into `program.cfg`. When it
+evaluates a device manifest's `DEVICE` (a const named `DEVICE` in a
+module `hal.devices.*`), it puts the configured clock — `[target.PART]
+clock` for the part `DEVICE.name` names, else `[target] clock` — into
+the value's `clock` field before anything reads it. Everything derives
+from that one value, so everything follows: `hal.timer.tick`'s `TICK`
+(992 969 ns at 16.5 MHz, `test/manifest/clock/tick.mt`), `delay`'s
+counted loops (docs/avr.md §6.8), the soft UART's bit time (docs/avr.md
+§6.9), the manifest pass's reading (`mote check --manifest` prints
+`clock 16500000 Hz`), `mote timing`'s header and its conversions
+(docs/stack.md), and the simulator's time base (`mote sim PROG.mt`
+builds its device from the manifest, docs/sim.md §2). `mote build`
+writes the clock into the image's record beside it (`PROG.fmt`,
+docs/fmt.md §5), and `mote sim PROG.hex`, which builds nothing, runs at
+that clock (`test/fmt/record`).
+
+**`[std]`** (Phase 2 task 34, docs/exec.md §14.1): `exec = "full"` or
+`"micro"`, the executor of `async fn main`, and `tick`, the full
+executor's resolution (`"1us"`; a whole number of microseconds), read
+into `program.cfg.exec` and `tick_us`; any other key is an error
+(`test/exec/full/badstd`). A manifest may state the part's default,
+`EXEC: Exec = Exec.Micro` (the ATmega328P's) or `Exec.Full`; without it
+the full executor runs where `CAPS.datastacks` is true.
+
+**`[memory] data`** (Phase 2 task 30) is the region the data stacks are
+split from: `data = "4 KB"` (`"N B"` or `"N KB"`, KB being 1024, a
+decimal point allowed, at most 65535 bytes), read with the rest into
+`program.cfg.data`; without it a program with growing arrays gets a
+quarter of the part's RAM. A part whose `CAPS.datastacks` is false
+refuses a growing array. Any other key of `[memory]` is an error. The
+region, the split and their errors are docs/stacks.md §5.
+
+Tests: `test/manifest/clock` (`[target.attiny85]` over `[target]`, the
+part from `device`, `TICK`), `test/manifest/clock_bad` (the refusals),
+`test/fmt/mhz16` (the soft UART at 16.5 MHz), `test/hw/attiny85/blink`
+(the LED's period at 16.5 MHz).
+
+## 14. What the runtime and the simulator find by what it does
+
+The backend, the micro executor and the simulator name no part
+(docs/avr.md §1, docs/sim.md §2): what differs from part to part comes
+from the manifest, as these constants (types in `hal.device`), each read
+by `src/manifest.c` (`read_system`) into `struct manifest` and checked
+against the device's own registers. A register is named by its
+manifest name; the fields each must have are checked (`SYSTEM.watchdog:
+register WDTCR has no field 'wdie'`). Each is optional: what a part does
+not state, the backend and the simulator do without (no watchdog: a trap
+stops in its loop, docs/avr.md §7; no `TIMER0`: no Timer0 model).
+
+| constant | type | what |
+|---|---|---|
+| `SYSTEM` | `System` | `reset_flags` (fields `porf`, `wdrf`), `watchdog` (`wdp`, `wde`, `wdce`, `wdie`, `wdif`, and `wdp3` when it has one), `sleep` (`se`, `sm`), `pull_ups` (`pud`), `int_sense` (`isc0`) |
+| `TIMER0` | `Timer8` | the AVR's 8-bit Timer/Counter0 block: `control_a`, `control_b` (`cs0`), `count`, `compare_a`, `compare_b`, `prescaler` (`tsm`), and its vectors `overflow`, `match_a`, `match_b` |
+| `TIMER1` | `Timer16` | the ATmega's 16-bit Timer/Counter1 block, on `TIMER0`'s prescaler: `control_a` (`wgm1`), `control_b` (`cs1`), `count` (a 16-bit register), `compare_a`, `compare_b`, and its vectors `overflow`, `match_a`, `match_b` (docs/sim.md §8.3.1) |
+| `TIMER1` | `Timer8Fast` | the ATtiny85's 8-bit Timer/Counter1, on a prescaler of its own: `control` (`cs1`), `count` (an 8-bit register), `compare_a`, `compare_b`, `top` (OCR1C) and the three vectors (docs/sim.md §8.3.2) |
+| `PIN_CHANGES` | `[PinChange; N]` | each pin change interrupt of `INTERRUPTS` and its mask register (bit k enables the interrupt's pins[k]) |
+| `USARTS` | `[Usart; N]` | each serial port: `control_a`, `control_b`, `control_c`, `baud`, `data`, and its `tx` pin |
+| `USI` | `Usi` | the Universal Serial Interface: `data`, `buffer`, `status` (`usicnt`, `usidc`, `usipf`, `usioif`, `usisif`), `control` (`usitc`, `usiclk`, `usics`, `usiwm`, `usioie`, `usisie`), and its two-wire pins `sda`, `scl` (the simulator's model, docs/sim.md §8.7; hal.usi's pins, docs/drivers.md §2) |
+| `FLAGS` | `[Enable; N]` | the field a vector's pending interrupt sets (its flag), for the vectors the simulator models; with `ENABLES` (§12), what makes each interrupt pending and enabled |
+
+The ATtiny85 names `MCUSR`, `WDTCR`, `MCUCR` (sleep, pull-ups and INT0's
+sense in one register), `TCCR0A` … `GTCCR`, one pin change bank
+(`PCINT0`, `PCMSK`), no USART and its USI (`USIDR`, `USIBR`, `USISR`,
+`USICR`; SDA PB0, SCL PB2); the ATmega328P `MCUSR`, `WDTCSR`,
+`SMCR`, `MCUCR`, `EICRA`, three banks (`PCMSK0..2`) and `USART0` on PD1.
+Ports are found by the AVR's names for them: `PINx`, `DDRx`, `PORTx` of
+each port letter its pins name (docs/avr.md §6.2, docs/sim.md §8.1).
+The ATmega328P also names `TIMER1` (`TCCR1A`, `TCCR1B`, `TCNT1`, `OCR1A`,
+`OCR1B`); the ATtiny85's Timer1, another design, is not named.
+
+**The vector table entry** follows from `DEVICE.arch`: one word (`rjmp`)
+on `Avr25`, two (`jmp`) on `Avr5` (docs/avr.md §4).
+
+On a Cortex-M part the micro executor finds the same by what it does
+(§16.2): the tick's hooks `exec_tick`, `tick_start`, `exec_tick_ack` and
+its period `EXEC_TICK_US`, the `Wake` constant of its vector; TIMER, the
+IO bank and UART0 are found by the HAL's Arm files through the device
+prelude (§19).
+
+**Hooks.** Three functions every manifest of a part that runs the micro
+executor and `hal.pcint` gives, written with its own register names:
+`exec_tick()` (Timer0 at clock / 64 with its overflow interrupt, written
+whole) and `exec_sleep(mode: Mode)` (sleep enabled in `mode`), which
+`exec.micro.run` calls (docs/exec.md §3), and `pcint_on(mask: u8)` /
+`pcint_off(mask: u8)` (the pins of port B raise `PCINT0`, or no longer
+do), which `hal.pcint` calls. They are reached through the device
+prelude (§1), so neither module names a part (docs/exec.md §7).
+
+The full executor's clock (docs/exec.md §14.4) adds four hooks on a
+Cortex-M part, the RP2040's over TIMER: `exec_clock()` (TIMER out of
+reset, alarm 0's interrupt on), `exec_now() -> u32` (the 1 µs count's
+low word), `exec_alarm(at: u32)` (alarm 0 armed at `at`) and
+`exec_alarm_ack()` (`#[isr_safe]`, acknowledged); an AVR part's full
+executor uses `exec_tick` and `exec_sleep`.
+
+**DMA** (task 37, docs/dma.md §5, §6): a part with DMA gives
+`DMA_CHANNELS`, `DMA_COUNT_MAX`, a `DmaChannel<k>` constant `DMAk` per
+channel, the DREQ numbers `DREQ_UART0_TX`, `DREQ_UART0_RX`, `DREQ_PIO0`,
+`DREQ_PIO1` and the addresses `UART0_DR_ADDR`, `PIO0_BASE`, `PIO1_BASE`;
+the hooks `dma_ctrl(size, incr_read, incr_write, treq, chain) -> u32` (a
+channel's `CTRL` with the part's field places), `dma_go<n>(read, write,
+count, ctrl)`, `dma_busy<n>() -> bool` and `dma_left<n>() -> u32` (channel
+n's registers by name); and the **cache hooks** `dma_handoff(addr: u32,
+len: u32, writes: bool)` and `dma_return(addr, len, writes)`, which
+hal.dma calls with a buffer's bus address, its length in bytes and
+whether the DMA writes it, before the channel may touch it and after it
+has let it go. They are empty on the RP2040 and the RP2350 (no data
+cache), and a part with a data cache cleans the lines at the handoff and
+invalidates them at the return. The simulator takes the DMA block's
+`channels` and `layout` and each PL011's `dreq` from `BLOCKS`
+(docs/sim_rp2.md §8, §13).
+
+The cpu engine's isr mode (docs/program.md §17.11) finds its timer the
+same way, on every part: `CPU_TIMER_HZ` (the timer's ticks a second; 0:
+the part has none for it, every body runs as a burst), `CPU_TIMER_COUNT`
+(its count register's address, which a routine reads at a region's
+start), `CPU_TIMER_BITS` (16 or 32), and `#[isr_safe]` hooks per compare
+channel (0 for state slot 0, 1 for slot 1): `cpu_timer_now() -> u32`,
+`cpu_timer_on0()` / `on1()` (the timer running, the channel's interrupt
+on), `cpu_timer_set0(at: u32) -> bool` / `set1` (the compare at `at`'s low
+bits, its flag cleared; true when the count has passed it already),
+`cpu_timer_ack0()` / `ack1()` and `cpu_timer_off0()` / `off1()`. The
+ATmega328P's are Timer1's (normal mode at clk/1, compare A and B), the
+RP2040's TIMER's alarms 1 and 2 (`TIMER_IRQ_1`, `_2`), the RP2350's
+TIMER0's; the ATtiny85's are stubs (`CPU_TIMER_HZ` 0). The handlers'
+vectors are named in the engine's family files (`tick0.avr.mt`,
+`tick0.arm.mt`), the same on every part of a family.
+
+Tests: `test/avr5/` (a made-up avr5 part, `hal/devices/big5`, built,
+analysed and simulated from these tables alone), `test/sim/manifest.sim`
+(the ATtiny85's table), `test/exec/m328p/` (the executor and `hal.pcint`
+on the ATmega328P).
+
+## 15. Reset values: `#[reset(V)]`
+
+A register's value after a reset is 0 unless its declaration carries
+`#[reset(V)]`, `V` an integer literal that fits the register's width
+(`#[reset(0x06)] pub reg UCSR0C …`). The type checker reads it into the
+register's field table (`reg_info.reset`); nothing generates code from it
+yet: it is the datasheet's fact, for mote lsp's hover over a register
+(docs/lsp.md §6), and the simulator still resets every register to 0 but
+the ones docs/sim.md names. The ATtiny85's registers all reset to 0
+(`MCUSR` to the cause of the reset, which no number says); the
+ATmega328P's `UCSR0A` (0x20, `UDRE0` set), `UCSR0C` (0x06, 8N1), `TWSR`
+(0xF8), `TWAR` (0xFE) and `TWDR` (0xFF) carry one.
+
+Errors: `#[reset]` without exactly one argument (`#[reset] gives a
+register's value at reset: #[reset(V)]`) or on anything but a `reg`
+(`#[reset] belongs on a reg declaration`), both the resolver's; an
+argument that is no integer literal (`the reset value of register 'B' is
+an integer literal`) or does not fit (`register 'A' is 1 byte wide; its
+reset value 256 does not fit`), the type checker's.
+`test/manifest/err_reset_attr.mt`, `err_reset_value.mt`; the hover in
+`test/lsp/regs.lsp`.
+
+## 16. A Cortex-M part: the RP2040
+
+`std/hal/devices/rp2040/` (Phase 2, task 24) is the first manifest of a
+32-bit part, in two files of the one module `hal.devices.rp2040`:
+`manifest.mt` states the facts, `regs.mt` declares the 820 registers
+(§16.4). What changes from an AVR part, all of it read by
+`src/manifest.c` into `struct manifest` and nothing of it naming a part:
+
+**The bus layout.** `DEVICE.arch` is `Arch.ArmV6m`; an architecture whose
+name starts with `Arm` is a *bus part*: its registers and its memories
+share one 32-bit address space. `DEVICE.io` (`Io` fields are `u32`) is the
+range registers may lie in, `bit_end = base` (no instruction reaches a
+bit), and the only nesting rule is `base <= bit_end <= end`; a register
+must lie in `[base, end)` and in no memory (`MEMORY`, `DEVICE.flash`,
+`DEVICE.sram`): `register 'X' at 0x20000010 lies in the memory 'sram' of
+P, not in its I/O space`. The RP2040's range is 0x14000000..0xE00FFFFF:
+XIP_SSI at 0x18000000, the APB and AHB peripherals, the SIO at
+0xD0000000 and the core's own PPB at 0xE0000000 (the NVIC, SysTick and the
+SCB, declared like any register so the HAL can name `NVIC_ISER`).
+`--manifest` prints such a part's registers with 8-digit addresses and the
+reach column `atomic` (it has aliases) or `ldr/str`.
+
+**VECTORS** holds the exceptions by number less one: `VECTORS[0]` is the
+reset (exception 1, so "vector 0 is the reset" holds as on AVR), `[1]`
+NMI, `[2]` HardFault, `[10]` SVCall, `[13]` PendSV, `[14]` SysTick,
+`[15 + n]` external interrupt n. `""` is a reserved entry: it may repeat,
+no `#[isr]` can name it, `ENABLES` need not cover it. The manifest pass
+checks a bus part's table against `CORTEX`: `15 + irqs` entries, the five
+system exceptions named, ARMv6-M's reserved entries (3..9, 11, 12) `""`.
+The vector table's entry for `VECTORS[k]` is at `CORTEX.vectors + 4 × (k +
+1)`; the word at `CORTEX.vectors` is the initial MSP. The RP2040 lists its
+26 interrupts by the datasheet's names (`TIMER_IRQ_0` … `RTC_IRQ`) and
+`""` for lines 26..31.
+
+| constant | type | holds |
+|---|---|---|
+| `CORTEX` | `Cortex` | `prio_bits` (NVIC priority bits, 2), `irqs` (external interrupts, 32; at most 32 on ARMv6-M), `vectors` (VTOR when the program starts: 0x10000100, after boot2; 256-byte aligned, in an executable region), `stacks` (each core's initial MSP, core 0 first, 8-aligned tops of RAM regions, as many as `CAPS.cores`: SCRATCH_Y's top 0x20042000 and SCRATCH_X's 0x20041000), `systick_ref` (SysTick's reference clock: the watchdog's 1 MHz tick), `cpuid`, `launch` (how core 0 starts the others: `"sio-fifo"`, the bootrom's FIFO handshake, task 36) |
+| `MEMORY` | `[Region; N]` | the memory map: `name`, `start`, `size`, `access` (`r`, `rw`, `rx`, `rwx`), and the simulator's access cost (`cost`, `wait`, and a cache's `miss` per `line`, docs/sim_cm.md §6); regions do not overlap, and `DEVICE.flash` and `DEVICE.sram` each lie in one. The RP2040: `xip` (2 MB, rx, a 48-cycle miss per 8-byte line, the model's figure), `sram` (264 KB, rwx) |
+| `BLOCKS` | `[Block; N]` | the peripheral blocks by what they are: `model` (the simulator's, docs/sim_rp2.md), `name`, `base`, `size`, `cost`, `wait` and `params` (`[Param]`, at most `MF_MAX_PARAMS` = 4: `reset` its bit in RESETS_RESET, `irq` its first interrupt, `unit`, `hz`, `dreq` its first DMA request line); inside `DEVICE.io`, not overlapping |
+| `ATOMIC` | `[Atomic; N]` | ranges of the I/O space whose registers have atomic aliases: a store to the register's address + `xor` flips the bits written, + `set` sets them, + `clear` clears them (RP2040 datasheet §2.1.2: 0x1000, 0x2000, 0x3000 over 0x40000000..0x503FFFFF) |
+| `ALIASES` | `[Alias; N]` | a register whose set, clear and xor are registers of their own, by name (the SIO's `GPIO_OUT`, `GPIO_OE`, `GPIO_HI_OUT`, `GPIO_HI_OE`) |
+| `XOSC`, `PLL_SYS` | `Frequency`, `Pll` | the crystal (12 MHz on the Pico) and the system PLL's settings that make `DEVICE.clock` (§16.3) |
+| `BOOT2` | `[Boot2; N]` | the second-stage loaders (§16.6) |
+| `UF2` | `Uf2` | how the part is flashed by copy: its UF2 family ID, its drive's Board-ID and volume name (§16.6, docs/flash.md §9) |
+
+**Atomic aliases on the register table.** Every register in an `ATOMIC`
+range gets `mf_reg.set`, `.clr` and `.xor` (its address plus the
+offsets); an `ALIASES` entry gives them the named registers' addresses.
+A declared register where an alias falls is an error (`register 'B' at
+0x40001000 lies where the xor alias of 'A' is (0x40000000 + 0x1000,
+ATOMIC)`), as is a register both tables give aliases. `--manifest` prints
+the ranges and the named aliases under `aliases`.
+
+The manifest pass's errors for these tables are at the constant
+(`test/manifest/cm/badcm*.mt`, `badavr.mt`: an ArmV6m part without
+`CORTEX`, `CORTEX` on an AVR part, a type that is not the table's, every
+check above).
+
+### 16.1 What the Thumb backend (task 25) can rely on
+
+After the manifest pass, for a part whose `p->manifest->arch` is
+`"ArmV6m"` and whose `cortex.present` is 1:
+- every register's 32-bit address (`mf_reg.addr`), size (`size`, 4 on the
+  RP2040) and field table (`decl->reg`: `lsb`, `width`, access per field;
+  `manifest_field` returns a 32-bit mask), and the IR's `field_rmw` with
+  the register's address, the field's mask and width, and `keep`, the
+  other `rw` bits;
+- `mf_reg.set`, `.clr`, `.xor`: nonzero when the register has atomic
+  aliases; a 1-bit (or any) field write of constant c to such a register
+  can be one store of `c << lsb` to `set` and of `~c << lsb & mask` to
+  `clr` (or of the mask to `set` or `clr` for a 1-bit field), with no
+  read: the alias does the read-modify-write in the peripheral. A `w1s`
+  field (the NVIC's ISER) keeps nothing, so its field write is one store
+  without a read anyway;
+- `cortex.vectors` (where the table goes), `cortex.stacks[0]` (the initial
+  MSP), `cortex.irqs` and the `VECTORS` layout above for the table's
+  length and each `#[isr]`'s slot, `cortex.prio_bits`;
+- `regions` (`MEMORY`: the flash to place code in, the SRAM for `.data`,
+  `.bss` and `.ramtext`, the XIP miss cost and line for `mote timing`'s
+  "bounded (XIP miss cost N)": the miss of the region the code runs from,
+  docs/stack.md §10.2), `DEVICE.flash`,
+  `DEVICE.sram`;
+- `caps.cores`, `cortex.launch`, `SHARED` and the hooks of §22 for task 36;
+- the clock: `clock_hz` (the configured clk_sys), `xosc_hz`, `pll`, and the
+  manifest's `fn clock_init()` (§16.3), which the startup calls before
+  `main`.
+The RP2040 manifest has no `ENABLES`: an interrupt is enabled at the NVIC
+(`NVIC_ISER` bit n for `VECTORS[15 + n]`) and in its block, and the
+backend may keep the full vector table.
+
+### 16.2 Pins and the names of the facts
+
+The RP2040's 30 GPIOs of bank 0 are `GPIO0..GPIO29`, `Pin { port: b'0',
+bit: n }`; `INTERRUPTS` gives all of them to `IO_IRQ_BANK0`, which senses
+low and high levels and either edge (so every `Edge`). `pullup`,
+`pulldown`, `low`, `change`, `falling` and `rising` are its prelude names.
+For the micro executor and the HAL (Phase 2 task 25, docs/exec.md §13)
+it names, as the AVR manifests do (§9–§11, §14):
+
+| name | what |
+|---|---|
+| `TIMER_IRQ_0` … `RTC_IRQ`, `SYSTICK`, `PENDSV` | `Wake` constants after the vectors (`Wake { vector: 15 }`): the micro executor asks `cpu.bound(TIMER_IRQ_0.vector)`, a program names its wake sources |
+| `enum Mode { Idle }` | the core's one sleep, WFI, from which every enabled interrupt wakes it with every clock running; there is no `SLEEP` table, so `#[wake]` checks nothing |
+| `EXEC_TICK_US` | the micro executor's tick, 1000 µs of TIMER's count (`hal.timer.tick`'s `TICK`) |
+| `fn exec_tick()` | TIMER out of reset, alarm 0 one period ahead, its interrupt on at TIMER and the NVIC (§14's hook) |
+| `fn tick_start()` | the same for `.block()` (§11), unless the tick runs already |
+| `fn exec_tick_ack()` | the tick's handler: alarm 0 acknowledged and armed one period after its last match (no drift), `#[isr_safe]` |
+
+### 16.3 The clock tree
+
+`DEVICE.clock` on the RP2040 is the clk_sys the startup configures,
+125 MHz (the pico-sdk's), and `DEVICE.osc` the ring oscillator it starts
+from (6.5 MHz nominal). `[target] clock` (§13) replaces `DEVICE.clock` as
+on AVR; the manifest computes `PLL_SYS` for it at comptime (`pll_for`:
+the highest VCO in 750..1600 MHz, `XOSC × fbdiv`, that `postdiv1 ×
+postdiv2` divides exactly, as the pico-sdk's `vcocalc.py` picks: 125 MHz
+is 1500 / 6 / 2, 133 MHz 1596 / 6 / 2), and the manifest pass checks that
+`XOSC / refdiv × fbdiv / (postdiv1 × postdiv2)` is `DEVICE.clock` exactly:
+`PLL_SYS (refdiv 1, fbdiv 0, postdiv 1 and 1) makes 0 Hz of the 12000000
+Hz crystal, and DEVICE.clock is 133330000 Hz` (`test/manifest/rp2040/
+clock_bad`, `clock133`). `--manifest` prints the crystal and the PLL
+under `xosc`.
+
+`pub fn clock_init()` is the hook the startup calls (task 25), written
+with the manifest's own register names: the crystal on and stable,
+clk_sys on clk_ref while clk_ref moves to the crystal, PLL_SYS out of
+reset and locked at `PLL_SYS`'s settings, clk_sys from the PLL through
+its glitchless mux, clk_peri from clk_sys, the watchdog's tick every
+`XOSC / 1 MHz` cycles of clk_ref. It type-checks against `regs.mt` with
+every program for the part (`test/manifest/rp2040/ok_regs.mt` calls it),
+and `test/sim/rp2/clocks.s` runs the same sequence on the simulator.
+
+### 16.4 regs.mt and tools/svd2mote
+
+`regs.mt` is generated from the SVD of the pico-sdk 2.0.0
+(`src/rp2040/hardware_regs/RP2040.svd`, BSD-3-Clause; sha256 recorded in
+the file's header) by `tools/svd2mote.c`, then formatted and corrected
+by hand, the corrections listed in its header (the NVIC's set and clear
+registers get a field per interrupt, `w1s` and `w1c`). The SVD itself is
+not in the tree (2.6 MB of data the build never reads); the header names
+the version, the hash and the command, which regenerate the file.
+
+`svd2mote FILE.svd [PERIPH[=PREFIX]]...` is libc-only C, a reader of the
+few XML elements a register file needs (peripheral, register, field;
+`derivedFrom`; `bitRange`, `bitOffset`/`bitWidth`, `lsb`/`msb`; `access`,
+`modifiedWriteValues`, `resetValue`, `size`; the device's defaults;
+comments and declarations skipped; `dim` and clusters refused). It
+prints a `reg` per register, named `PREFIX` (default `PERIPH_`) + its
+name, a numbered instance's family dropped (UART0's `UARTDR` is
+`UART0_DR`); fields lower case from bit 0 up, `_` for the bits no field
+covers, a keyword of Mote (or `access`, `bits`) with a trailing `_`, a
+leading digit with `f`; a register without fields or with one field over
+its whole width a plain `uN`; `read-only` `ro`, `write-only` `wo`,
+`oneToClear` `w1c`, `oneToToggle` `w1t`, `oneToSet` `w1s`, one kind for
+every field as `access K`, else `access { f: K }`; `#[reset(V)]` when not
+0. Overlapping fields, a field outside its register, two fields of one
+name and an unknown peripheral are errors (exit 1). `tools/build.sh`
+builds it (`OUT`, default `build-tools/`); `test/svd2mote.sh` (in
+`test/run.sh` as `tools:svd2mote`) converts `test/tools/mini.svd` and
+compares with `mini.expected`, and checks `bad.svd`'s refusal.
+
+### 16.5 The access rules on the RP2040
+
+§3's rules hold unchanged on 32-bit registers:
+`test/manifest/rp2040/ok_regs.mt` (whole writes of w1c and wo registers,
+field writes of w1s and rw fields, reads, `clock_init`),
+`err_write_ro.mt` (a read-only register or field: `TIMER_TIMELR`,
+`RESETS_RESET_DONE.uart0`, `XOSC_STATUS.stable`, `PLL_SYS_CS.lock`),
+`err_read_wo.mt` (`SIO_GPIO_OUT_SET`, `TIMER_TIMEHW`, `SIO_FIFO_WR`),
+`err_range.mt` (a constant wider than its field, a write of reserved
+bits) and `err_w1c.mt` (`TIMER_INTR |= 1`, `TIMER_ARMED = TIMER_ARMED`,
+the FIFO's error flags through a local, `NVIC_ICER`).
+
+### 16.6 The second stage and flashing by copy: `BOOT2`, `UF2`
+
+The RP2040's boot ROM (datasheet §2.8.1) reads the first 256 bytes of
+flash into SRAM at 0x20041F00, checks that their last four bytes are the
+CRC-32 of the other 252 (polynomial 0x04C11DB7, from 0xFFFFFFFF, most
+significant bit first, no reflection, no final XOR: CRC-32/MPEG-2), and
+calls them in Thumb state; a wrong CRC and the part comes up as its USB
+drive instead. Those bytes, the **second stage**, set the flash interface
+up for execute-in-place and enter the program through its vector table.
+A manifest states them by what they do:
+
+| field of `Boot2` | what |
+|---|---|
+| `name` | as `[target] boot2` names it |
+| `image` | the bytes (`[u8]`), placed at `DEVICE.flash.start` |
+| `code` | how many of them, from the start, are instructions (the listing's; the rest is the pool, zeros, the CRC) |
+| `load` | where the boot ROM copies them and runs them |
+| `crc` | the last four bytes are the CRC-32/MPEG-2 of the others, little-endian, and the boot ROM checks it |
+
+`BOOT2` lists a part's second stages; `[target] boot2` picks one (§13),
+the first by default. The manifest pass (`read_boot2`) refuses, at the
+constant: no `CORTEX`; an image that does not fit between
+`DEVICE.flash.start` and `CORTEX.vectors`; a `code` that is odd or larger
+than the image; a `load` that is not word-aligned in an executable RAM
+region of `MEMORY` for the image's length; with `crc`, last four bytes
+that are not the CRC of the others (it computes it again in C:
+`crc32_mpeg2`, docs/flash.md §9.1). It reads the chosen one into
+`manifest.boot2` (`name`, `bytes`, `size`, `code`, `at`, `load`, `crc`),
+which the Thumb backend puts in front of the image (docs/thumb.md §2) and
+the simulator's boot ROM start checks and copies (docs/sim_rp2.md §2.1).
+`--manifest` prints it under `boot2`.
+
+The RP2040's are two (`boot2.mt`, built by the comptime Thumb assembler,
+docs/thumb.md §14): `w25q080`, the pico-sdk's sequence for the Pico's
+flash (quad I/O, continuous read), and `generic_03h` (serial 0x03 reads,
+any flash). Both are 256 bytes loaded at 0x20041F00 with `crc: true`.
+The RP2350 needs none (its boot ROM sets up XIP itself and finds the
+image by its IMAGE_DEF block, §20.2): its manifest has no `BOOT2`; one
+would come only with a project asking for XIP tuning.
+
+`UF2` (a `Uf2`: `family`, `board`, `volume`) says the part is flashed by
+copying a UF2 file to the USB drive its boot ROM shows in BOOTSEL mode
+(docs/flash.md §9): the family ID its blocks carry (RP2040 0xE48BFF56),
+the `Board-ID:` the drive's `INFO_UF2.TXT` gives (`RPI-RP2`) and the
+drive's volume name (`RPI-RP2`). With it, `mote build` writes `NAME.uf2`
+and `mote flash`'s default programmer is `uf2`. The pass refuses an empty
+Board-ID or volume, or a volume with a `/`; `--manifest` prints it under
+`uf2`. Tests: `test/manifest/cm/badboot2*.mt` (a CRC that is wrong, a
+`UF2` without a Board-ID, an image too large, a load address in no RAM),
+`test/manifest/rp2040/clock133` (the dump).
+
+### 16.7 Flashing and debugging through a probe: `SWD`
+
+`SWD` (a `Swd`, task 43) says how a CMSIS-DAP probe reaches the part over
+SWD and how its boot ROM flashes it (docs/flash.md §10); `src/dap.c` and
+`src/flash_dap.c` name no part and read everything from it:
+
+| field of `Swd` | what | RP2040 | RP2350 |
+|---|---|---|---|
+| `dpidr` | what the SW-DP's DPIDR reads; bits 15:12 are its version (2: ADIv5, 3: ADIv6, whose APs are addressed by base) | 0x0BC12477 | 0x4C013477 |
+| `targetid` | what TARGETID reads (DP bank 2, DPv2 on) | 0x01002927 | 0x00040927 |
+| `targetsel` | the TARGETSEL that selects core 0's DP on a multidrop bus; 0: not multidrop | 0x01002927 (core 1's 0x11002927, the rescue DP's 0xF1002927) | 0 |
+| `ap` | core 0's MEM-AP: its number (ADIv5) or base address (ADIv6) | 0 | 0x2000 (core 1's 0x4000, the RP-AP 0x80000) |
+| `rom_at`, `rom_magic` | where the boot ROM holds its magic, and the bytes (the version byte follows) | 0x10, 'M' 'u' 1 | 0x10, 'M' 'u' 2 |
+| `table` | the address of the halfword pointing at the boot ROM's function table | 0x14 | 0x14 |
+| `flags` | 0: (code, address) halfword pairs; else entries carry flags (a halfword per flag set) and these are taken | 0 | 0x0004 (Arm Secure) |
+| `setup` | `[RomCall]` (`code`, `arg`): called first, the argument in r0 | none | `SR` 1 (the boot ROM's state, this core), `RA` (the flash's address translation) |
+| `functions` | the six two-letter codes: connect, exit XIP, erase, program, flush, enter XIP | IF EX RE RP FC CX | the same |
+| `scratch` | 8 KB of SRAM the flash algorithm may use (trampoline, stack, a sector) | 0x20000000 | 0x20000000 |
+| `sector`, `block`, `block_cmd` | bytes one erase clears; the erase function's block size and command | 4096, 65536, 0xD8 | the same |
+
+The CPUID the probe checks is `CORTEX.cpuid`'s part number (bits 15:4),
+the flash's place `DEVICE.flash`, and the image's UF2 family names a UF2
+file's part. The manifest pass (`read_swd`) refuses, at the constant, 1
+to 8 bytes of magic not given, more than `MF_MAX_ROMCALLS` (4) setup calls,
+other than six functions, a code that is not two letters, a sector that is
+not a power of two of at least 256 bytes, and a scratch that is not the
+word-aligned start of 8 KB in `MEMORY`; it reads it into `manifest.swd`,
+and `--manifest` prints it under `swd`. The RP2040's values are its
+datasheet's (§2.3.4.2, §2.8.3); the RP2350's are taken from OpenOCD's
+rp2350 configuration and rp2xxx flash driver and the RP2350 datasheet's
+SWD and boot ROM chapters as recalled, not checked on a board: docs/flash.md
+§10.5 lists them, and test/hw/rp2350/probe.sh checks them. Tests:
+`test/manifest/rp2040/clock133` (the dump), test/unit/test_dap.c and
+test/dap.sh (docs/flash.md §10.9).
+
+
+## 17. The capability set and the tiers
+
+doc.pdf, "Targets & tiers": "What a library can rely on is a capability
+set that each target's manifest declares; the four tiers are named
+presets of those sets". A manifest declares `CAPS: Caps` (`hal.device`):
+
+| field | meaning (doc.pdf's table) |
+|---|---|
+| `softfloat`, `softfloat64` | flash for the soft f32 routines (needs ≥ 8 KB), and for f64 (needs softfloat and ≥ 32 KB) |
+| `fpu32`, `fpu64` | hardware float (`fpu64` needs `fpu32`) |
+| `exact_timing` | the core runs from SRAM or uncached flash, so cycle counts are exact |
+| `datastacks` | RAM to spare for a `[memory] data` region (needs ≥ 1 KB) |
+| `dma`, `radio`, `usb` | the peripherals |
+| `cores` | cores that run Mote programs (≥ 1; a Cortex-M part's `CORTEX.stacks` has one per core) |
+| `programs` | the engine of the `program` construct (`"pio"`), `""` for none |
+
+`ram` and `flash` are `DEVICE.sram.size` and `DEVICE.flash.size`. The
+three parts: the ATtiny85 `ram = 512 B, flash = 8 KB, exact-timing,
+cores = 1` (no softfloat: doc.pdf gives it to "ATmega328 and up"); the
+ATmega328P `ram = 2 KB, flash = 32 KB, softfloat, softfloat64,
+exact-timing, datastacks, cores = 1`; the RP2040 `ram = 264 KB, flash =
+2 MB, softfloat, softfloat64, datastacks, dma, usb, cores = 2, programs =
+pio` (no `fpu32`; not `exact_timing`, it runs from the XIP cache). The
+manifest pass checks each claim against what it needs, at `CAPS`.
+`CAPS` is the one declaration of the set: nothing else in a manifest
+states a capability or a tier.
+
+**The tier** is computed, never stated, from the presets of docs/deps.md
+§7: tier 0, 1 and 2 for the three parts. `--manifest` prints the set
+(written as docs/deps.md §7 writes it) and the tier under `caps` and
+`tier`.
+
+**A package's `requires` and `tier`** are checked against the set by the
+manifest pass, through `deps_check_caps` (`src/deps.c`): the grammar, the
+presets, the check and its messages are docs/deps.md §7, for project
+dependencies and standard library drivers alike. Tests:
+`test/manifest/caps/` (`err_attiny85`, `err_atmega328p`, `ok_rp2040`,
+`err_names`, with the packages `fast`, `soft`, `odd`) and
+`test/deps/caps*/`.
+
+## 18. mote device list
+
+    mote device list [FILE.mt]
+
+loads every manifest of the standard library's `hal/devices/` (sorted, at
+most `DEVICE_MAX` = 64), as `--target NAME` loads it, and prints a line
+per device: its name, arch, clock, tier and capability set. With a
+program, each device's line is followed by whether `mote check --target
+NAME FILE` passes on it, or how many errors it reports and the first
+(a package's tier or requirement the part does not meet, a vector the part
+does not have): which parts the program can be built for. Exit 0 unless a
+manifest fails to load; `mote device` without `list` is a usage error
+(exit 2), `mote device add` is not implemented. At Phase 2 task 24 it
+lists the ATmega328P, the ATtiny85 and the RP2040, and since task 27 the
+RP2350 (`test/manifest/caps/list.mt`, `test/cli/device_usage.mt`); the
+architecture's column is ten characters wide (`ArmV8mMain`).
+
+## 19. A part's family: `NAME.avr.mt` and `NAME.arm.mt`
+
+The HAL offers the same modules on every part (`hal.gpio`, `hal.timer`,
+`hal.uart`, `hal.pcint`, `hal.power`, `exec.event`, `exec.micro`, …)
+though their registers differ beyond what a manifest's hooks can hide:
+an AVR port has `PORTB` and an RP2040 pin a `GPIOn_CTRL` and the SIO's
+masks. So a module directory may hold, beside `NAME.mt`, a file per
+**family** of parts: `NAME.avr.mt` and `NAME.arm.mt`. For a program
+whose part is of family F, a module loads `NAME.F.mt` in place of
+`NAME.mt` and skips the other families' files; a `NAME.mt` with no file
+for F is loaded as before (`src/module.c`, `file_wanted`). The family is
+the architecture's: `arm` for an `Arm*` `DEVICE.arch` (§16), `avr` for
+every other, and for a program without a part. The front end knows it
+before anything is loaded: `--target`'s manifest says it (its text is
+read for `arch: Arch.Arm`); when the part comes from mote.toml or from a
+`use` of its manifest and is of another family than that guess, the
+program is loaded once more with the right one (`driver.c`, `front_end`;
+the load options' `family`, `deps_opts.family`). So an AVR program loads
+exactly the files it did before Phase 2, in the same order.
+
+The standard library's Arm files (docs/exec.md §13): `std/exec/event/
+event.arm.mt`, `std/exec/micro/micro.arm.mt`, `std/hal/gpio/gpio.arm.mt`,
+`std/hal/gpio/edge/edge.arm.mt`, `std/hal/timer/tick/tick.arm.mt`,
+`std/hal/pcint/pcint.arm.mt`, `std/hal/power/power.arm.mt`,
+`std/hal/uart/uart.arm.mt` and `std/hal/uart/irq/irq.arm.mt` (a module
+of the Arm family only: on AVR it has no file). `hal.timer`, `hal.cpu`,
+`hal.traits`, `std.fmt` are one file for every part.
+
+## 20. A Cortex-M33 part: the RP2350 (task 27)
+
+`std/hal/devices/rp2350/` is the second Cortex-M manifest, in the same
+two files: `manifest.mt` and `regs.mt` (1474 registers, generated by
+tools/svd2mote from the pico-sdk 2.0.0's RP2350.svd, its sha256 and
+command line in the header, §16.4; two hand corrections, also named
+there: the NVIC's set/clear registers split into word 0, named by
+interrupt, and word 1 (`NVIC_ISER1` …), and TIMER0/1's `TIMERAWH`/`L`
+renamed from the SVD's `AWH`/`AWL`). Everything §16 says holds; what
+differs:
+
+**The architecture.** `DEVICE.arch` is `Arch.ArmV8mMain` (the enum
+`Arch` gained it): the Thumb backend selects Thumb-2 for it (docs/
+thumb.md §6.10), the simulator's core is ARMv8-M Main (docs/sim_cm.md
+§3.1), and the manifest pass's reserved vector entries are ARMv8-M's
+(MemManage, BusFault, UsageFault and SecureFault at 4..7 and the
+DebugMonitor at 12 may be named; 8..10 and 13 stay `""`). `CAPS.fpu32`
+is true for the first time: f32 in the IR (docs/ir.md §2.6), the FPU in
+the simulator. `CORTEX`: `prio_bits` 4, `irqs` 52, `vectors`
+0x10000000 (no second stage before it), `stacks` 0x20082000 (SRAM9's top)
+and 0x20081000, `cpuid` 0x411FD210. `DEVICE`: the 12 MHz crystal, 150
+MHz, flash 4 MB, SRAM 520 KB, I/O from 0x40000000.
+
+**The clock tree** (`clock_init`, §16.3's shape): the crystal, clk_ref
+from it, PLL_SYS 1500 MHz divided by 5 and 2 (`PLL_SYS`, checked by
+`pll_for` as on the RP2040), clk_sys from the PLL, clk_peri from clk_sys,
+and the TICKS block's PROC0 and TIMER0 generators at 1 µs from clk_ref
+(the RP2350 has no watchdog `TICK` register; docs/sim_rp2.md §12).
+
+**Vectors.** 67 entries: the 16 exceptions, then the datasheet's 52
+interrupts. TIMER0's four interrupts are named `TIMER_IRQ_0` …
+`TIMER_IRQ_3` (the datasheet's `TIMER0_IRQ_n`), so hal.timer and hal.power
+bind them by the RP2040's names; TIMER1's are `TIMER1_IRQ_n`.
+
+**What the shared HAL asks of a part** (the files of §19 are one per
+family, so the RP2040's and the RP2350's code is the same; a difference
+is a constant or a hook of the manifest):
+
+| name | RP2040 | RP2350 | used by |
+|---|---|---|---|
+| `PAD_ISO: bool` | false | true: a pad is isolated at reset (`ISO`, bit 8) | hal.gpio clears it when it gives a pin a function or makes it an output |
+| `BANKS_RESET: u32` | `1 << 5 \| 1 << 8` | `1 << 6 \| 1 << 9` | hal.gpio's `banks_on`: IO_BANK0 and PADS_BANK0 in RESETS |
+| `fn uart0_irq_on()` | `NVIC_ISER.uart0_irq = 1` | `NVIC_ISER1.uart0_irq = 1` | hal.uart.irq: UART0's interrupt is 20 on the one, 33 on the other |
+| `fn exec_tick()`, `tick_start()`, `exec_tick_ack()` | TIMER's alarm 0 | TIMER0's alarm 0 | hal.timer.tick (§11) |
+| `fn tick_us() -> u32`, `tick_armed() -> bool` | `TIMER_TIMERAWL`, `TIMER_INTE.alarm_0` | `TIMER0_…` | the standard library's tests (`std/hal/timer/tests`, `std/hal/power/tests`), which run on both parts |
+| `fn exec_clock()`, `exec_now() -> u32`, `exec_alarm(at)`, `exec_alarm_ack()` | TIMER's count and alarm 0 | TIMER0's | the full executor's clock (docs/exec.md §14.4) |
+| `PIO_BLOCKS: u32`, `PIO2_BASE`, `DREQ_PIO2`, `fn pio2_*` | 2; the hooks empty | 3; PIO2's registers | the PIO engine's third block (docs/program.md §14.5) |
+
+**BLOCKS** name the same models with the parameter `layout 2` where the
+RP2350 moved registers (docs/sim_rp2.md §12), the new `ticks` block, and
+RESETS's parameters `all` and `boot`; the PIO has three blocks.
+
+### 20.1 The UF2 family
+
+`UF2 { family: 0xE48BFF59, board: "RP2350", volume: "RP2350" }`: `mote
+build` writes `NAME.uf2` with the RP2350's family (its "ARM secure"
+image family) and `mote flash` copies it to the drive whose
+`INFO_UF2.TXT` says `Board-ID: RP2350`; an RP2040 image is refused there,
+naming both parts (docs/flash.md §9.2).
+The RP2350's `SWD` (§16.7) is an ADIv6 debug port with core 0's AP at
+0x2000, not multidrop, and a boot ROM table with flags; a probe flashes it
+as it does the RP2040 (docs/flash.md §10.5).
+
+### 20.2 The IMAGE_DEF block: `IMAGE_DEF`
+
+`pub const IMAGE_DEF: ImageDef` (`ImageDef { words: [u32], within: u32 }`,
+std/hal/device) is the metadata block the boot ROM needs to enter an
+image (datasheet §5.9.3), as words built from named constants: the start
+marker 0xffffded3, the IMAGE_TYPE item `0x42 | 1 << 8 | flags << 16` with
+the flags of an executable (1), secure (2 << 4), for Arm (0 << 8) on the
+RP2350 (1 << 12), the LAST item `0xff | 1 << 8` (its size: the items'
+one word), the link 0 and the end marker 0xab123579; `within` (4096) is
+how far into flash the boot ROM looks. The manifest pass checks the
+block's shape (`read_imagedef`: the markers, every item's size within
+the block, the LAST item's size, at most `MF_MAX_IMAGEDEF` = 64 words;
+`IMAGE_DEF needs CORTEX`) and `--manifest` prints it (`imagedef …`). The
+Thumb backend puts the words right after the vector table (docs/thumb.md
+§2.1); the simulator's boot ROM finds and checks them (docs/sim_rp2.md
+§2.2). A part without `IMAGE_DEF` (the RP2040) has no block.
+
+## 21. The priority executors' interrupts: `EXECUTORS` (task 35)
+
+`EXECUTORS: [Executor; N]` (`hal.device.Executor { level, vector,
+priority }`, N at most `MF_MAX_EXECUTORS` = 2) names the software
+interrupt each priority executor runs in (docs/exec.md §15.2), the high
+one first, then the mid one: `level` is `"high"`, `"mid"` in that order;
+`vector` a VECTORS name the program can pend, PendSV (exception 14) or
+an external interrupt (which the startup also enables); `priority` the
+NVIC priority byte the startup gives it, nonzero (the device interrupts
+keep 0, above every executor), its low `8 - CORTEX.prio_bits` bits 0, the
+mid one's below the high one's, and the two vectors distinct. The
+manifest pass reads it into `manifest.executors` (the vector's number)
+after CORTEX, which it needs; `--manifest` prints it under `executors`.
+The RP2040 and the RP2350: high in `PENDSV` at 0x40, mid in
+`SPARE_IRQ_0` at 0x80 — the RP2040's NVIC lines 26..31, which no
+peripheral drives (the pico-sdk's user IRQs), are named `SPARE_IRQ_0..5`
+in its VECTORS as the RP2350's datasheet names its own (lines 46..51).
+`exec.event`'s `exec_ceiling()` reads `EXECUTORS[0].priority` in the Arm
+family's file. A part without EXECUTORS (every AVR part) has one level:
+`#[executor(priority = …)]` is an error there.
+
+| error | at |
+|---|---|
+| `EXECUTORS is the priority executors' software interrupts, [Executor; N]` | the constant |
+| `EXECUTORS needs CORTEX: …` | the constant |
+| `EXECUTORS lists N executors; there are at most MF_MAX_EXECUTORS = 2 …` | the constant |
+| `EXECUTORS[K] is the L executor's, not 'X': high first, then mid` | the constant |
+| `EXECUTORS: the L executor's vector 'V' is no vector the program can pend: …` | the constant |
+| `EXECUTORS: the L executor's priority 0xPP is not one the NVIC's B priority bits give, …` | the constant |
+| `EXECUTORS: the mid executor's priority … is not below the high one's …`, `… share the vector …` | the constant |
+
+## 22. The cores (task 36)
+
+What a part with more than one core gives core blocks (docs/cores.md):
+
+- `CAPS.cores` (§17): how many cores run Mote programs; a core block's
+  number lies below it. A module of the standard library that needs two
+  cores says `pub const REQUIRES: Str = "cores"` (docs/dma.md §7): a
+  count capability is had when it is more than one (`src/modreq.c`).
+- `CORTEX.stacks[N]` (§16): core N's initial MSP, the top of its stack;
+  core 0's stack ends at core 1's top (docs/stack.md §10.4).
+- `CORTEX.launch` names the start method (`"sio-fifo"`), and the manifest
+  implements it as `pub fn core_launch(vectors: u32, sp: u32, entry:
+  u32)`: the startup calls it once per core block with the vector table,
+  the core's stack top and its entry (docs/cores.md §6). The RP2040's and
+  the RP2350's run the boot ROM's FIFO handshake (datasheet §2.8.2) with
+  `hal.cpu`'s `sev` and `wfe`.
+- `SHARED: [Str; N]`: the regions of MEMORY every core reaches, where a
+  `shared` static may live (`mf_region.shared`; a name that is no
+  writable region of MEMORY is an error at the constant). Both parts:
+  `["sram"]`.
+- `fn fifo_irq_on()`, `fn fifo_irq_off()` (`#[isr_safe]`): the program's
+  core's SIO FIFO interrupt on and off at that core's NVIC, for `sync.wake`
+  (docs/cores.md §5): `NVIC_ISER.sio_irq_proc0` (core 1's program:
+  `sio_irq_proc1`, by `hal.cpu.core_number()`) on the RP2040,
+  `NVIC_ISER.sio_irq_fifo` on the RP2350, whose NVIC is each core's. The RP2350's interrupt 25 (the datasheet's SIO_IRQ_FIFO,
+  each core's own) is named `SIO_IRQ_PROC0` in its VECTORS (and its Wake
+  constant), as the RP2040's line of core 0 is, so `sync.wake` binds it by
+  one name (as TIMER0's interrupts carry the RP2040's names, §20).
+
+These are at the end of each manifest file (`use hal.cpu` with them).
+
+## 23. A line per core: `CORE_VECTORS`, `CORE_NUMBER`, and the per-core hooks
+
+What lets a core block's program run an executor and take interrupts of
+its own (docs/cores.md §2), described by what each thing does:
+
+- `CORE_VECTORS: [CoreVector; N]` (`hal.device.CoreVector { vector,
+  core1 }`, at most `MF_MAX_CORE_VECTORS` = 8): the lines of which each
+  core has one of its own. A library's `#[isr(V)]` handler that core 1's
+  program binds is bound at `core1` where V is a row's `vector`, else at V
+  itself; and `hal.cpu.bound(V)` in that program asks for `core1`. Each
+  name an external interrupt of VECTORS, no line twice (errors at the
+  constant: `CORE_VECTORS[i]: 'X' is no external interrupt of VECTORS`,
+  `CORE_VECTORS names a line twice`). The RP2040: `TIMER_IRQ_0` →
+  `TIMER_IRQ_3` (TIMER's alarm 3 is core 1's executor's; alarm 0 core 0's,
+  1 and 2 the cpu engine's isr mode) and `SIO_IRQ_PROC0` →
+  `SIO_IRQ_PROC1`; the RP2350: `TIMER_IRQ_0` → `TIMER_IRQ_3` (its SIO FIFO
+  interrupt is one line each core's NVIC has, as is IO_IRQ_BANK0).
+  `mote check --manifest` prints them (`core vectors`).
+- `CORE_NUMBER: u32`: the address where a core reads its own number (SIO
+  CPUID, 0xD0000000, on both parts). A vector both programs bind leads to
+  a stub of the backend that reads it and goes on to that core's handler
+  (docs/thumb.md §16.2); without it such a program is refused (`vector V
+  has a handler in two programs, and the P's manifest gives no
+  CORE_NUMBER …`).
+- The hooks that touch a per-core line choose it with `if
+  cpu.core_number() == 0 { … } else { … }`, which the lowering folds
+  (docs/cores.md §2): `exec_clock`, `exec_alarm`, `exec_alarm_ack` (the
+  full executor), `exec_tick`, `tick_start`, `exec_tick_ack`,
+  `tick_armed` (the micro one) on alarm 0 or alarm 3, `fifo_irq_on`/`off`
+  (§22), and the HAL's pin interrupts (`hal.pcint`'s PROCn_INTEn,
+  `hal.gpio.edge`'s PROCn_INTSn). A program without core blocks gets the
+  code it got before: every size is unchanged.

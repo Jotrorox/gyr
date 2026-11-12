@@ -1,0 +1,6 @@
+flash 1876 of 2097152 bytes, ram 116 of 270328 bytes (+8 reserved), stack 64 bytes from 0x20041ff8
+uf2 gate.uf2: 8 blocks of 256 bytes, family 0xe48bff56 (rp2040)
+  0x10000000..0x10000800  blocks 0..7  crc32 0x9d07067d
+uf2: the drive at flash/uf2drive is the rp2040 (Board-ID RPI-RP2)
+uf2: would copy gate.uf2 (4096 bytes) to flash/uf2drive/gate.uf2, then wait for the drive to go
+--- exit 0

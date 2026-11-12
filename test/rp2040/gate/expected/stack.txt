@@ -1,0 +1,12 @@
+stack of main: 28 bytes
+      0  __reset         no frame
+     28  exec.micro.run  28 locals
+stack of __bad_interrupt (unused vectors): 36 bytes
+     36  __bad_interrupt 36 exception frame (4 of them realignment)
+stack of isr TIMER_IRQ_0 (vector 15): 36 bytes
+     36  hal.timer.tick.alarm 36 exception frame (4 of them realignment)
+stack of isr PIO0_IRQ_0 (vector 22): 36 bytes
+     36  hal.engines.pio.irq0.woken 36 exception frame (4 of them realignment)
+worst case 64 bytes: main 28 + __bad_interrupt 36 (one interrupt level)
+stack from 0x20041ff8 down to 0x20041fb8; statics end at 0x20000074, 270148 bytes spare
+--- exit 0

@@ -1,0 +1,11 @@
+# [std] tick on the RP2040's micro executor (docs/exec.md §13, §14.4): its
+# tick, an alarm of TIMER, every 100 µs instead of 1 ms.
+[project]
+name = "tick_rp2"
+
+[target]
+device = "rp2040"
+
+[std]
+exec = "micro"
+tick = "100us"

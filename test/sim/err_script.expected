@@ -32,8 +32,8 @@ err_script.sim:13:1: error: print mem ADDR [COUNT] (data addresses up to 0x025f,
 err_script.sim:14:11: error: unexpected '6' at the end of the statement
   14 | until 5ms 6             # // error@+0: unexpected '6' at the end of the statement
      |           ^
-err_script.sim:15:1: error: unknown statement 'frobnicate' (until, at, uart, print, expect)
-  15 | frobnicate              # // error@+0: unknown statement 'frobnicate' (until, at, uart, print, expect)
+err_script.sim:15:1: error: unknown statement 'frobnicate' (until, at, uart, i2c, sht40, aht20, print, expect)
+  15 | frobnicate              # // error@+0: unknown statement 'frobnicate' (until, at, uart, i2c, sht40, aht20, print, expect)
      | ^~~~~~~~~~
 err_script.sim:19:1: error: too many uart decoders (SIM_MAX_UARTS = 4)
   19 | uart PB5 9600           # // error@+0: too many uart decoders (SIM_MAX_UARTS = 4)

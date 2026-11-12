@@ -1,0 +1,9 @@
+stop      break at 0x100000d2
+time      158 cycles (158.000 us), 158 executed, 0 asleep (0.000 us)
+stack     core 0: 32 bytes (lowest MSP 0x20007fe0)
+exception core 0: 3 taken, 0 tail-chained, nested 1 deep
+fault     core 0 at 0x100000c2 (cycle 2): HardFault: word load from 0x30000000, which is in no region of the memory map
+fault     core 0 at 0x100000c6 (cycle 53): HardFault: unaligned word store to 0x20000101
+fault     core 0 at 0x100000cc (cycle 105): HardFault: word store to 0x10000000 in flash, which is read-only
+expect    4 met
+--- exit 0

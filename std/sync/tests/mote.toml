@@ -1,0 +1,6 @@
+# sync's ring under `mote test` (docs/cores.md §4): one program, so the
+# ring's two ends are both core 0's here, its counters under SIO spinlock
+# 31 all the same; on the RP2040 here, on the RP2350 by test/run.sh's
+# `mote test std --target rp2350`.
+[target]
+device = "rp2040"

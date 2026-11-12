@@ -1,0 +1,9 @@
+# mote: sim bus.mt
+# The same program with no bus declared: in two-wire mode the USI's pins
+# are open drain and nothing pulls them up, so they float (read 0); the
+# master's waits for SCL are bounded, every transaction ends, and the
+# program reaches its end (after 9.6 s of bounded waits) with nothing
+# read: SCL never rises, so the shift register never takes a bit in.
+until 10s
+expect stop break
+print mem 0x31 3

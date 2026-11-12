@@ -1,0 +1,17 @@
+# mote: sim uart.mt
+# The transmitter's edges, from the listing (mote build --sim --asm
+# uart.mt): the startup's eor and rcall take 4 cycles; main's sbi PORTB
+# (2) lifts PB2 through the pull-up at cycle 6; sbi DDRB, ldi, ldi and
+# rcall take 7 more, and the transmitter's in, push (2), cli, in, mov,
+# or, mov, com, and 10 more, so its out drops the start bit at cycle 24.
+# From there every edge of 'U' (0x55, LSB first: 1 0 1 0 1 0 1 0, then the
+# stop bit) is one bit, 104 cycles, after the one before: 128, 232, …
+# 960. The stop bit runs on through sec, ror, the delay (104 - 9), dec,
+# brne, pop (2), out SREG and ret (4): 106 cycles; then main's ldi, ldi
+# and rcall (5) and the transmitter's 10 again, and its out: '\n' (0x0A)
+# starts at 960 + 106 + 5 + 11 = 1082 and flips at bits 1 to 4 and the
+# stop bit: 1082 + 2, 3, 4, 5 and 9 bits.
+until 3ms
+uart PB2 9600
+expect uart PB2 "U\n"
+expect PB2 toggles at 6cycles 24cycles 128cycles 232cycles 336cycles 440cycles 544cycles 648cycles 752cycles 856cycles 960cycles 1082cycles 1290cycles 1394cycles 1498cycles 1602cycles 2018cycles

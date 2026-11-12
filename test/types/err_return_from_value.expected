@@ -1,0 +1,6 @@
+--- stderr
+err_return_from_value.mt:5:17: error: 'return from load' needs a value of type u8
+   5 |     if x == 0 { return from load }
+     |                 ^~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

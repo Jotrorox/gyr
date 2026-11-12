@@ -1,0 +1,18 @@
+# mote: sim src/main.mt
+# The acceptance program on the Uno's model (docs/sim.md §2: the
+# ATmega328P from its manifest, Timer0 and the pin change bank in
+# extended I/O, 2-word vectors). The button on PB0 is pressed at 100 ms,
+# bounces (open at 104 ms, closed again at 112 ms), is released at 300 ms
+# and pressed again at 500 ms, as in test/exec/accept.run.sim: the relay
+# on PB1 toggles exactly twice; the heartbeat on PB5 at the start and
+# every 489 ticks (500 ms / 1.024 ms + 1 at 16 MHz): three times by 1.1 s.
+until 1100ms
+at 100ms: PB0 low
+at 104ms: PB0 z
+at 112ms: PB0 low
+at 300ms: PB0 z
+at 500ms: PB0 low
+at 600ms: PB0 z
+expect PB1 toggles 2
+expect PB5 toggles 3
+expect stop sleep

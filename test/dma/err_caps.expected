@@ -1,0 +1,6 @@
+--- stderr
+err_caps.mt:4:9: error: hal.dma cannot be used on the atmega328p: it needs dma, and the atmega328p does not have dma (its CAPS, docs/manifest.md §17)
+   4 | use hal.dma // error@+0: hal.dma cannot be used on the atmega328p: it needs dma, and the atmega328p does not have dma (its CAPS, docs/manifest.md §17)
+     |         ^~~
+1 error generated.
+--- exit 1

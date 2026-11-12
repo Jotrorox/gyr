@@ -1,0 +1,6 @@
+# mote: sim irq_cpu.mt
+# irq_cpu.mt: main raises flag 0 five times, a millisecond apart, and the
+# program in isr mode answers each with a pulse on PB2 (docs/program.md
+# §17.11.3): ten toggles in 8 ms.
+until 8ms
+expect PB2 toggles 10

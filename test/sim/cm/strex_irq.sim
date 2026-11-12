@@ -1,0 +1,20 @@
+# mote: sim strex_irq.hex --machine m33.machine --trace
+# LDREX/STREX with an interrupt between them (docs/sim_cm.md §3.1): the
+# exception's entry clears the local exclusive monitor, so the STREX fails
+# and the loop retries; no increment is lost. Entry 12 cycles, return 10.
+#
+# ldr 2, movs 1, str 2, mov.w 1 (GNU as's for ldr r0, =0x20000000), movs
+# 1 (7); adds 1, ldrex 2 (10): the monitor tags 0x20000000; adds 1 (11).
+# IRQ0, pended at 11, is entered 11..23; its handler adds 10 to the
+# counter (mov.w 1, ldr 2, adds 1, str 2, bx 2: 31) and returns (41).
+# strex 2 (43) fails, r2 = 1: the entry cleared the monitor; cmp 1, bne
+# taken 2 (46); adds 1 (the second attempt), ldrex 2 reads 10, adds 1,
+# strex 2 succeeds, cmp 1, bne not taken 1: 54. The counter is 11, the
+# attempts 2.
+at 11us: irq 0
+expect stop break
+expect cycles 54
+expect exceptions 1
+expect r5 2
+expect r2 0
+expect mem 0x20000000 0x0b 0x00 0x00 0x00

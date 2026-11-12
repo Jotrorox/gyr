@@ -1,0 +1,8 @@
+stop      until
+time      262500001 cycles (2.100 s), 262368107 executed, 0 asleep (0.000 us)
+core 1    held
+stack     core 0: 0 bytes
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+timer     2098883 us counted, 0 alarms fired
+expect    10 met
+--- exit 0

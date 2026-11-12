@@ -1,0 +1,6 @@
+--- stderr
+err_header_shift.mt:4:26: error: a u8 stream shifts 1 to 8 bits
+   4 |     in tx: u8 shift left 9 // error@+0: a u8 stream shifts 1 to 8 bits
+     |                          ^
+1 error generated.
+--- exit 1

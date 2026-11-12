@@ -2,7 +2,7 @@
 // What the front end accepts but the Phase 1 IR has no code for is
 // reported at the construct (docs/ir.md §8), once per function.
 fn grow() -> usize {
-    // error@+1: a growable array (a data stack) is not supported by the Phase 1 IR
+    // error@+1: a growing array in a function no entry point reaches (docs/stacks.md §1) is not supported by the Phase 1 IR
     var g: [u8; >..] = []
     g.len
 }
@@ -30,5 +30,5 @@ fn loop_fn(f: fn() -> u8, n: u8) -> u8 { if n == 0 { 0 } else { loop_fn(f, n - f
 
 fn deep() -> u8 { loop_fn(one, 3) }
 
-// error@+1: floating point is not supported by the Phase 1 IR
+// error@+1: f32 on a part without a single-precision FPU (CAPS.fpu32) is not supported by the Phase 1 IR
 fn float(x: f32) -> u8 { 0 }

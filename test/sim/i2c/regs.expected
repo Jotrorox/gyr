@@ -1,0 +1,4 @@
+--- stderr
+mote: error: no target part: give --target NAME or [target] device in mote.toml
+1 error generated.
+--- exit 1

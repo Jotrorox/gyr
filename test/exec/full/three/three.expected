@@ -1,0 +1,35 @@
+flash 2412 of 2097152 bytes, ram 128 of 270328 bytes (+8 reserved), stack 72 bytes from 0x20041ff8
+   size  addr        function
+   1168  0x100001b0  exec.full.run
+    256  0x10000000  __boot2
+    148  0x10000100  (vectors)
+    148  0x10000738  hal.devices.rp2040.clock_init
+    136  0x10000640  sensor_edge
+    112  0x100006c8  uart_rx
+     96  0x100007f0  exec.event.remove
+     64  0x10000920  __trap
+     64  0x100008b4  exec.event.fire
+     52  0x10000880  hal.uart.on
+     44  0x100008f4  exec.event.ready
+     36  0x100007cc  hal.gpio.banks_on
+     28  0x10000194  __reset
+     28  0x10000850  exec.event.alarm
+     20  0x1000086c  hal.timer.tick.alarm
+      4  0x10000964  __trap_overflow
+      4  0x10000960  __trap_shift
+      2  0x10000968  __bad_interrupt
+   size  addr        static
+     28  0x20000004  @EDGES (ram .bss)
+     28  0x20000020  @RXQ (ram .bss)
+     16  0x2000006c  @exec.tq_when (ram .bss)
+     12  0x2000004c  @blink.slots (ram .bss)
+     12  0x20000058  @sensor.slots (ram .bss)
+      4  0x2000007c  @exec.tq_who (ram .bss)
+      2  0x20000000  @SEEN (ram .bss)
+      2  0x20000064  @console.slots (ram .bss)
+      1  0x2000003c  @exec.event.CURRENT (ram .bss)
+      1  0x20000040  @exec.event.FIRED (ram .bss)
+      1  0x20000044  @exec.event.QUEUED (ram .bss)
+      1  0x20000068  @exec.ready (ram .bss)
+      1  0x20000048  @main.slots (ram .bss)
+--- exit 0

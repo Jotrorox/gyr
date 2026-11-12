@@ -1,0 +1,7 @@
+# mote: sim f32_tasks.mt
+# 20 ms: the producer's sends every millisecond and more, each taking
+# TIMER_IRQ_0 over an FP context (the extended frame below main's stack),
+# and the write hook silent (it would stop the run with an error): the
+# run ends asleep, in WFI, at 20 ms.
+until 20ms
+expect stop sleep

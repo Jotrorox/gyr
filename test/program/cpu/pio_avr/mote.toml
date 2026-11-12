@@ -1,0 +1,7 @@
+# An AVR asked for the PIO engine, which needs CAPS.programs = "pio" (docs/program.md §10.2).
+[target]
+device = "atmega328p"
+clock = "16MHz"
+
+[program.ws2812]
+engine = "pio"

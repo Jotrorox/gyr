@@ -1,0 +1,8 @@
+stop      until (in the bootloader)
+time      16500 cycles (1.000 ms), 2 executed, 0 asleep (0.000 us), 16498 in the bootloader (999.878 us)
+stack     0 bytes
+boot      micronucleus at 2 (0.121 us), after power-on; still in it
+--- stderr
+mote: error: sim: --log 'blink.log': the program sends no log the simulator can decode
+1 error generated.
+--- exit 1

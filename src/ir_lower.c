@@ -23,7 +23,12 @@
  * its IR is left out. */
 
 #include "ir.h"
+#include "manifest.h"
 #include "comptime.h"
+#include "calls.h"
+#include "manifest.h"
+#include "program.h"
+#include "stacks.h"
 #include "types_impl.h"
 
 #include <assert.h>
@@ -76,12 +81,16 @@ struct binding {
 	struct node *tb;       /* B_BLOCK: the trailing block */
 	struct frame *tbf;     /* the frame it was written in */
 	struct loop *tbl;      /* the loops around it there */
+	int ds;                /* a growing array, or a reference a push goes
+				* through: its data stack; -1 none (docs/stacks.md §7) */
+	uint32_t dsmax;        /* the max its pushes compare with; 0 none */
 };
 
 struct loop {
 	struct loop *up;
 	uint32_t brk, cont;
 	struct dest d;         /* break values */
+	uint32_t dsn;          /* the data-stack marks made before it */
 };
 
 enum { R_NONE, R_REG, R_MEM };
@@ -105,6 +114,9 @@ struct frame {
 	uint32_t rblock;       /* inline: the block after the expansion */
 	int retspace;          /* a result `&T` with no space: its space */
 	struct loop *loop;
+	int hidden;            /* a member of a `return … from` chain: ret is
+				* its own T, the IR result Result<T, payload> */
+	uint32_t dsn;          /* the data-stack marks made before it */
 };
 
 struct glob {
@@ -126,6 +138,15 @@ struct lower {
 	const char *underscore;
 	const char *sp_names[IRS_IO + 1];
 	struct type *spawn_rt;  /* N_SPAWN: the Result type of the spawn being lowered */
+	/* Data stacks (docs/stacks.md §7): the marks of the growing arrays in
+	 * scope, innermost last; the array a growing call's result builds. */
+	struct dsmark {
+		uint32_t mark;     /* u16: the top before it */
+		int stack;
+	} *dsm;
+	uint32_t ndsm, capdsm;
+	int dsret;
+	uint32_t dsretmax;
 };
 
 /* ---- errors -------------------------------------------------------------- */
@@ -240,6 +261,8 @@ static struct ir_insn *emit(struct lower *L, const struct ir_insn *in)
 	return ir_append(L->ir, L->f, L->cur, in);
 }
 
+static struct type *gview(struct type *t);
+
 static uint32_t new_reg(struct lower *L, struct type *t, const char *name)
 {
 	if (L->f->nregs >= IR_MAX_REGS) {
@@ -247,7 +270,7 @@ static uint32_t new_reg(struct lower *L, struct type *t, const char *name)
 			 L->f->name, IR_MAX_REGS);
 		stop(L);
 	}
-	return ir_reg_new(L->ir, L->f, t, name);
+	return ir_reg_new(L->ir, L->f, gview(t), name);
 }
 
 static struct type *rty(struct lower *L, uint32_t r)
@@ -361,12 +384,28 @@ static struct val vnone(void)
 
 /* ---- 3. types ------------------------------------------------------------ */
 
+static int growing(const struct type *t)
+{
+	return t && t->kind == TY_ARRAY && (t->sub == ARR_GROW || t->sub == ARR_SHRINK);
+}
+
+/* A growing array in the IR is the [T; ..65535] it is laid out as: a
+ * length and its elements, on a data stack (docs/stacks.md §7). */
+static struct type *gview(struct type *t)
+{
+	if (growing(t))
+		return t_array(t->a, ARR_CAP, 65535, NULL);
+	if (t && t->kind == TY_REF && !t->b && growing(t->a))
+		return t_ref(gview(t->a), t->sub & REF_MUT, t->name, NULL);
+	return t;
+}
+
 static struct type *T(struct lower *L, struct type *t)
 {
 	struct frame *F = L->fr;
 	if (F && F->ntargs && t)
 		t = subst(t, F->gens, F->targs, F->ntargs);
-	return t;
+	return gview(t);
 }
 
 static struct type *nty(struct lower *L, struct node *x)
@@ -424,8 +463,33 @@ static struct type *concrete(struct lower *L, struct type *decl, struct type *ac
 	return decl;
 }
 
-/* Why the IR cannot hold a value of type t, or NULL. */
-static const char *bad_type(struct type *t, int depth)
+/* Whether the part has a single-precision FPU (CAPS.fpu32): f32 values
+ * and arithmetic in the IR (docs/ir.md §2.6). */
+static int fpu32(struct lower *L)
+{
+	const struct manifest *m = L->p->manifest;
+	return m && m->caps.present && m->caps.fpu32;
+}
+
+/* An f32's bits as an immediate, and back. */
+static int64_t f32_bits(float x)
+{
+	uint32_t w;
+	memcpy(&w, &x, 4);
+	return w;
+}
+
+static float f32_of(int64_t b)
+{
+	uint32_t w = (uint32_t)b;
+	float x;
+	memcpy(&x, &w, 4);
+	return x;
+}
+
+/* Why the IR cannot hold a value of type t, or NULL (f32: whether the
+ * part has its FPU). */
+static const char *bad_type(struct type *t, int depth, int f32)
 {
 	if (!t || depth > 64)
 		return NULL;
@@ -433,7 +497,11 @@ static const char *bad_type(struct type *t, int depth)
 	case TY_ERROR: return "a value whose type the checker could not model yet";
 	case TY_INTLIT: return "an integer without a width (give the binding a type)";
 	case TY_GENERIC: return "a value of a generic type outside an instance";
-	case TY_FLOAT: return "floating point";
+	case TY_FLOAT:  /* f32 on a part with an FPU (docs/ir.md §2.6) */
+		if (t->bits != 32)
+			return "f64 (no part has a double-precision FPU, and there is no software "
+			       "floating point)";
+		return f32 ? NULL : "f32 on a part without a single-precision FPU (CAPS.fpu32)";
 	case TY_TYPE: return "a type as a value";
 	case TY_RANGE: return "a range as a value";
 	case TY_FN: return "a function value outside a call";
@@ -442,26 +510,26 @@ static const char *bad_type(struct type *t, int depth)
 			return NULL;  /* a slot number: a value anywhere (docs/bytes.md §5.1) */
 		if (t->b)
 			return depth == 0 ? "a relative link outside a field" : NULL;
-		return bad_type(t->a, depth + 1);
+		return bad_type(t->a, depth + 1, f32);
 	case TY_ARRAY:
 		if (t->sub == ARR_GROW || t->sub == ARR_SHRINK)
 			return "a growable array (a data stack)";
 		if (t->decl)
 			return "an array sized by a comptime parameter";
-		return bad_type(t->a, depth + 1);
+		return bad_type(t->a, depth + 1, f32);
 	case TY_OPTION:
 		if (depth == 0 && t->a->kind == TY_REF && t->a->b && !(t->a->flags & REF_POOL))
 			return "a relative link outside a field";
-		return bad_type(t->a, depth + 1);
+		return bad_type(t->a, depth + 1, f32);
 	case TY_FUTURE: case TY_HANDLE:
-		return bad_type(t->a, depth + 1);
+		return bad_type(t->a, depth + 1, f32);
 	case TY_RESULT: {
-		const char *w = bad_type(t->a, depth + 1);
-		return w ? w : bad_type(t->b, depth + 1);
+		const char *w = bad_type(t->a, depth + 1, f32);
+		return w ? w : bad_type(t->b, depth + 1, f32);
 	}
 	case TY_TUPLE: case TY_OPAQUE:
 		for (uint32_t i = 0; i < t->n; i++) {
-			const char *w = bad_type(t->list[i], depth + 1);
+			const char *w = bad_type(t->list[i], depth + 1, f32);
 			if (w)
 				return w;
 		}
@@ -473,12 +541,12 @@ static const char *bad_type(struct type *t, int depth)
 			if (t->kind == TY_STRUCT) {
 				if (f->kind != N_FIELD)
 					continue;
-				const char *w = bad_type(field_type(t, f), depth + 1);
+				const char *w = bad_type(field_type(t, f), depth + 1, f32);
 				if (w)
 					return w;
 			} else {
 				for (uint32_t j = 0; j < f->n; j++) {
-					const char *w = bad_type(field_type(t, f->list[j]), depth + 1);
+					const char *w = bad_type(field_type(t, f->list[j]), depth + 1, f32);
 					if (w)
 						return w;
 				}
@@ -493,7 +561,7 @@ static const char *bad_type(struct type *t, int depth)
 
 static void need_type(struct lower *L, struct type *t, span sp)
 {
-	const char *w = bad_type(t, 0);
+	const char *w = bad_type(t, 0, fpu32(L));
 	if (w)
 		unsupported(L, sp, "%s", w);
 	if (!ir_is_scalar(t) && t->kind != TY_UNIT && t->kind != TY_NEVER &&
@@ -521,6 +589,18 @@ static struct node *attr(struct node *fn, int kind)
 			return fn->attrs->list[i];
 	return NULL;
 }
+
+/* A struct of the standard library declared #[sync] (docs/exec.md §14.7). */
+static int sync_type(const struct type *t)
+{
+	return t && t->kind == TY_STRUCT && t->decl && t->decl->node && attr(t->decl->node, ATTR_SYNC);
+}
+
+static struct ir_static *ds_top(struct lower *L, int k, span sp);
+struct dest;
+static struct decl *wait_fn_of(struct node *call);
+static struct val await_wait_fn(struct lower *L, struct node *call, struct decl *fd, struct dest *d,
+				span sp);
 
 static int is_type_fn(struct node *fn)
 {
@@ -551,7 +631,7 @@ static int space_generic(const struct type *t)
 }
 
 static const char *fn_name(struct lower *L, struct decl *fd, struct type **targs, uint32_t nt,
-			   const uint8_t *spaces, uint32_t ns)
+			   const uint8_t *spaces, uint32_t ns, const uint32_t *dskey, uint32_t nk)
 {
 	char buf[1024];
 	size_t n = 0;
@@ -570,26 +650,37 @@ static const char *fn_name(struct lower *L, struct decl *fd, struct type **targs
 		n += (size_t)snprintf(buf + n, sizeof buf - n, "%s%s", i ? "," : "[",
 				      ir_space_name(spaces[i]));
 	if (any && n < sizeof buf)
-		snprintf(buf + n, sizeof buf - n, "]");
+		n += (size_t)snprintf(buf + n, sizeof buf - n, "]");
+	/* the data stacks its pushes reach (docs/stacks.md §7) */
+	for (uint32_t i = 0; i < nk && n < sizeof buf; i++) {
+		n += (size_t)snprintf(buf + n, sizeof buf - n, "%sds%u", i ? "," : "{", dskey[i] & 0xFF);
+		if (dskey[i] >> 8 && n < sizeof buf)
+			n += (size_t)snprintf(buf + n, sizeof buf - n, " max %u", dskey[i] >> 8);
+	}
+	if (nk && n < sizeof buf)
+		snprintf(buf + n, sizeof buf - n, "}");
 	return aprintf(L, "%s", buf);
 }
 
 /* The instance of fd for these type arguments and parameter spaces,
  * created (with its signature, not yet its body) if it is new. NULL
  * after an error. */
-static struct ir_func *instance(struct lower *L, struct decl *fd, struct type **targs, uint32_t nt,
-				const uint8_t *spaces, uint32_t ns, span at)
+static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type **targs,
+				  uint32_t nt, const uint8_t *spaces, uint32_t ns,
+				  const uint32_t *dskey, uint32_t nk, span at)
 {
 	struct ir_program *ir = L->ir;
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
 		struct ir_func *g = ir->funcs[i];
-		if (g->decl != fd || g->ntargs != nt || g->nspaces != ns)
+		if (g->decl != fd || g->ntargs != nt || g->nspaces != ns || g->ndskey != nk)
 			continue;
 		int same = 1;
 		for (uint32_t k = 0; k < nt && same; k++)
 			same = g->targs[k] == targs[k];
 		for (uint32_t k = 0; k < ns && same; k++)
 			same = g->spaces[k] == spaces[k];
+		for (uint32_t k = 0; k < nk && same; k++)
+			same = g->dskey[k] == dskey[k];
 		if (same)
 			return g->flags & IRF_FAILED ? NULL : g;
 	}
@@ -599,7 +690,7 @@ static struct ir_func *instance(struct lower *L, struct decl *fd, struct type **
 		return NULL;
 	}
 	struct node *fn = fd->node;
-	struct ir_func *g = ir_func_new(ir, fn_name(L, fd, targs, nt, spaces, ns));
+	struct ir_func *g = ir_func_new(ir, fn_name(L, fd, targs, nt, spaces, ns, dskey, nk));
 	g->decl = fd;
 	g->fn = fn;
 	g->sp = fn->nsp;
@@ -613,6 +704,11 @@ static struct ir_func *instance(struct lower *L, struct decl *fd, struct type **
 		g->spaces = arena_alloc(&ir->a, ns);
 		memcpy(g->spaces, spaces, ns);
 	}
+	g->ndskey = nk;
+	if (nk) {
+		g->dskey = arena_alloc(&ir->a, nk * sizeof *g->dskey);
+		memcpy(g->dskey, dskey, nk * sizeof *dskey);
+	}
 	if (fn->flags & NF_ASYNC)
 		g->flags |= IRF_ASYNC;
 	struct node *a;
@@ -623,13 +719,30 @@ static struct ir_func *instance(struct lower *L, struct decl *fd, struct type **
 	}
 	if (attr(fn, ATTR_CHECKFREE))
 		g->flags |= IRF_CHECKFREE;
+	/* #[ram]: code in SRAM where code otherwise runs from XIP flash, a
+	 * Cortex-M part (docs/thumb.md §15); an AVR backend warns instead */
+	if (attr(fn, ATTR_RAM) && L->p->manifest && L->p->manifest->cortex.present)
+		g->flags |= IRF_RAM;
 	if (attr(fn, ATTR_TRAP))   /* the trap handler's hook: it must not trap (§8) */
 		g->flags |= IRF_TRAP | IRF_CHECKFREE;
+	if ((a = attr(fn, ATTR_EXECUTOR)) && a->n == 1 && a->list[0]->kind == N_NAMED_ARG) {
+		/* #[executor(priority = high | mid)] (docs/exec.md §15; calls_check
+		 * refused any other form) */
+		struct node *v = unparen(a->list[0]->a);
+		if (v && v->kind == N_IDENT && v->name)
+			g->exec = !strcmp(v->name, "high") ? 1 : !strcmp(v->name, "mid") ? 2 : 0;
+	}
 	if ((a = attr(fn, ATTR_POOL)) && a->n) {
 		struct node *v = unparen(a->list[0]);
 		uint64_t n;
 		if (v && v->kind == N_INT && int_literal(v, &n) == 0)
 			g->pool = (uint32_t)n;
+		const struct ds_info *ds = L->p->stacks;   /* docs/stacks.md §11.1 */
+		for (uint32_t k = 0; v && v->kind == N_IDENT && ds && k < ds->ns; k++)
+			if (ds->s[k].pool == fn) {
+				g->dynstack = k + 1;
+				ds_top(L, (int)k, fn->sp);
+			}
 	}
 	if (!strcmp(fd->name, "main") && fd->mod && !strcmp(fd->mod->name, "main"))
 		g->flags |= IRF_MAIN;
@@ -650,8 +763,14 @@ static struct ir_func *instance(struct lower *L, struct decl *fd, struct type **
 		}
 		ret = t_ref(ret->a, ret->sub & REF_MUT, spname(L, s ? s : IRS_RAM), NULL);
 	}
+	/* On a `return … from` chain: Result<T, payload> (§2, "return …
+	 * from"); a member that never returns plainly has Result<(), …>. */
+	const struct rfrom *rm = rfrom_find(L->p, fn, 0);
+	if (rm && !(fn->flags & NF_ASYNC))
+		ret = t_result(ret->kind == TY_NEVER ? t_unit : ret, rm->payload);
+	ret = gview(ret);  /* a growing result: built in the caller's array */
 	g->ret = ret;
-	const char *w = bad_type(ret, 0);
+	const char *w = bad_type(ret, 0, fpu32(L));
 	if (!w && !ir_is_scalar(ret) && ret->kind != TY_UNIT && ret->kind != TY_NEVER &&
 	    (type_layout(ret) != 0 || ret->varsize))
 		w = "a result whose size is not fixed";
@@ -672,7 +791,8 @@ static struct ir_func *instance(struct lower *L, struct decl *fd, struct type **
 		if (space_generic(ft->list[i]))
 			pt = t_ref(pt->a, pt->sub & REF_MUT, spname(L, si < ns ? spaces[si++] : IRS_RAM),
 				   NULL);
-		w = bad_type(pt, 0);
+		pt = gview(pt);
+		w = bad_type(pt, 0, fpu32(L));
 		if (!w && pt->kind == TY_UNIT)
 			w = "a parameter of type ()";
 		if (!w && !ir_is_scalar(pt) && (type_layout(pt) != 0 || pt->varsize))
@@ -692,6 +812,12 @@ static struct ir_func *instance(struct lower *L, struct decl *fd, struct type **
 	}
 	g->nparams = k;
 	return g;
+}
+
+static struct ir_func *instance(struct lower *L, struct decl *fd, struct type **targs, uint32_t nt,
+				const uint8_t *spaces, uint32_t ns, span at)
+{
+	return instance_k(L, fd, targs, nt, spaces, ns, NULL, 0, at);
 }
 
 /* ---- 5. statics and constants -------------------------------------------- */
@@ -940,6 +1066,34 @@ static int64_t decimal_raw(struct node *x, const struct type *t)
 	return ip * one + (fp * one * 2 + fd) / (2 * fd);
 }
 
+/* A decimal as the nearest f32 (docs/ir.md §2.6), its digits without
+ * the separators. */
+static int64_t decimal_f32(struct node *x)
+{
+	const struct source_file *f = diag_file(x->sp.file);
+	char t[80];
+	size_t n = 0;
+	for (const char *s = f->text + x->sp.start, *e = f->text + x->sp.end;
+	     s < e && n + 1 < sizeof t; s++)
+		if (*s != '_')
+			t[n++] = *s;
+	t[n] = 0;
+	return f32_bits(strtof(t, NULL));
+}
+
+/* An f32 constant as an integer of type t, at most 32 bits (docs/ir.md
+ * §2.6): toward zero, saturating at t's bounds, NaN 0. */
+static int64_t f32_to_int(int64_t bits, const struct type *t)
+{
+	double x = f32_of(bits);
+	unsigned w = t->bits ? t->bits : 32;
+	double p = (double)(INT64_C(1) << (w - 1));
+	double lo = t->flags & INT_SIGNED ? -p : 0, hi = t->flags & INT_SIGNED ? p - 1 : 2 * p - 1;
+	if (x != x)
+		return 0;
+	return (int64_t)(x <= lo ? lo : x >= hi ? hi : x);
+}
+
 static int literal_int(struct node *x, int64_t *v)
 {
 	uint64_t u;
@@ -1103,6 +1257,9 @@ static struct cval *fold(struct lower *L, struct node *x, struct type *t)
 		if (c->kind == N_MEMBER && !c->decl && c->a->decl && is_pool(t) &&
 		    !strcmp(real(c->a->decl)->name, "Pool") && !strcmp(c->name, "new") && x->n == 0)
 			return NULL;  /* zero-filled: length 0 */
+		if (c->kind == N_MEMBER && !c->decl && c->a->decl && sync_type(t) &&
+		    !strcmp(c->name, "new") && x->n == 0)
+			return NULL;  /* a sync primitive's zero value (docs/exec.md §14.7) */
 		if (c->kind == N_MEMBER && !c->decl && c->a->decl &&
 		    (!strcmp(real(c->a->decl)->name, "Atomic") ||
 		     !strcmp(real(c->a->decl)->name, "Critical")) && !strcmp(c->name, "new") &&
@@ -1125,6 +1282,11 @@ static struct cval *fold(struct lower *L, struct node *x, struct type *t)
 		if (t->kind == TY_INT && (t->flags & INT_FIXED)) {
 			struct cval *v = cv(L, CV_INT, t);
 			v->u.i = decimal_raw(x, t);
+			return v;
+		}
+		if (t->kind == TY_FLOAT && t->bits == 32 && fpu32(L)) {  /* its bits */
+			struct cval *v = cv(L, CV_INT, t);
+			v->u.i = decimal_f32(x);
 			return v;
 		}
 		break;
@@ -1154,11 +1316,11 @@ static struct ir_static *static_of(struct lower *L, struct decl *d)
 	int space = x && x->d ? ir_space_of(x->d->name) : IRS_RAM;
 	s = ir_static_new(L->ir, glob_name(L, d), d->ty, space ? space : IRS_RAM);
 	s->decl = d;
-	s->var = d->mut != 0;
+	s->var = d->mut != 0 || sync_type(d->ty);   /* a primitive changes (docs/exec.md §14.7) */
 	s->shared = x && (x->flags & NF_SHARED);
 	s->sp = d->sp;
 	add_glob(L, d, s);
-	if (x && x->c)
+	if (x && x->c && !is_seq(d->ty))  /* a sequential one starts empty: zeros */
 		s->init = fold(L, x->c, d->ty);
 	return s;
 }
@@ -1181,7 +1343,9 @@ static uint32_t field_addr(struct lower *L, uint32_t base, uint32_t k, const cha
 	struct type *bt = rty(L, base);
 	struct ir_opnd o = OR(base);
 	struct ir_insn in = mk(IR_FIELD, sp);
-	in.dst = new_reg(L, ref_to(L, ft, rsp(bt), bt->sub & REF_MUT), NULL);
+	/* a sync primitive's fields are written through any reference (docs/exec.md §14.7) */
+	int mut = (bt->sub & REF_MUT) || (bt->kind == TY_REF && sync_type(bt->a));
+	in.dst = new_reg(L, ref_to(L, ft, rsp(bt), mut), NULL);
 	in.a = &o;
 	in.n = 1;
 	in.k = k;
@@ -1305,9 +1469,13 @@ static void mcopy(struct lower *L, uint32_t dst, uint32_t src, struct type *t, s
 	emit(L, &in);
 }
 
+static uint32_t glink_tag(struct lower *L, uint32_t addr, span sp);
+
 static uint32_t get_tag(struct lower *L, uint32_t addr, span sp)
 {
 	struct type *at = rty(L, addr);
+	if (at->a->kind == TY_OPTION && at->a->a->kind == TY_REF && (at->a->a->flags & REF_GEN))
+		return glink_tag(L, addr, sp);  /* docs/bytes.md §5.2 */
 	struct ir_opnd o = OR(addr);
 	struct ir_insn in = mk(IR_GET_TAG, sp);
 	in.space = (uint8_t)rsp(at);
@@ -1386,6 +1554,15 @@ static uint32_t intrinsic(struct lower *L, int id, const char *suffix, struct ty
 	return in.dst;
 }
 
+/* Does the target have exclusive loads and stores (ARMv8-M Main's LDREX
+ * and STREX)? Its Atomic add, sub and swap of up to a word are then a
+ * loop of them (docs/ir.md §2.4), not a critical section. */
+static int exclusives(struct lower *L)
+{
+	const struct manifest *m = L->p->manifest;
+	return m && m->arch && !strcmp(m->arch, "ArmV8mMain");
+}
+
 /* ---- 6. values ----------------------------------------------------------- */
 
 static struct val ex(struct lower *L, struct node *x, struct dest *d);
@@ -1430,9 +1607,54 @@ static struct val pool_len(struct lower *L, uint32_t p, span sp)
 	return vreg(op1(L, IR_CAST, t_usize, vreg(n, rty(L, n)), sp), t_usize);
 }
 
+/* ---- Pool(T, N, gen) (docs/bytes.md §5.2) ---------------------------------
+ * After the N slots, N generation bytes, one per slot, then the length. A
+ * slot is live while its generation is odd. A link is a u16: the slot
+ * number in its low byte, the generation in its high one. */
+
+/* The address of generation byte i (a usize from 0, below N) of the
+ * Pool(T, N, gen) at p. */
+static uint32_t pool_gen_addr(struct lower *L, uint32_t p, struct val i, span sp)
+{
+	struct type *at = rty(L, p), *pt = at->a, *us = t_usize;
+	uint32_t n = pt->list[1]->len;
+	struct type *arr = t_array(t_u8, ARR_FIXED, n, NULL);
+	struct val a = vreg(op1(L, IR_CAST, us, vreg(p, at), sp), us);
+	struct val e = vreg(op2(L, IR_ADD, us, a, vimm(pt->list[0]->size * n, us), sp), us);
+	uint32_t g = op1(L, IR_CAST, ref_to(L, arr, rsp(at), at->sub & REF_MUT), e, sp);
+	return elem_addr(L, g, i, sp);
+}
+
+/* The generation a link of a Pool(T, N, gen) carries: its high byte. */
+static struct val glink_gen(struct lower *L, struct val v, span sp)
+{
+	struct type *w = ity(L, "u16");
+	struct val n = vreg(op1(L, IR_CAST, w, v, sp), w);
+	n = vreg(op2(L, IR_SHR, w, n, vimm(8, w), sp), w);
+	return vreg(op1(L, IR_CAST, t_u8, n, sp), t_u8);
+}
+
+/* Goes on when generation byte i of the pool at p is g, or with no g
+ * when it is odd (a live slot); else traps (stale). */
+static void pool_need_gen(struct lower *L, uint32_t p, struct val i, struct val *g, span sp)
+{
+	struct val cur = vreg(load(L, pool_gen_addr(L, p, i, sp), sp), t_u8);
+	struct val ok = g ? vreg(op2(L, IR_EQ, t_bool, cur, *g, sp), t_bool)
+		: vreg(op2(L, IR_NE, t_bool, vreg(op2(L, IR_AND, t_u8, cur, vimm(1, t_u8), sp), t_u8),
+			   vimm(0, t_u8), sp), t_bool);
+	uint32_t yes = new_block(L), no = new_block(L);
+	cbr(L, ok, yes, no, sp);
+	set_cur(L, no);
+	trap(L, IRT_STALE, sp);
+	set_cur(L, yes);
+}
+
 /* The address of slot k (1 ..= len, checked unless unchecked) of the pool
- * at p; k a usize. */
-static uint32_t pool_slot(struct lower *L, uint32_t p, struct val k, int checked, span sp)
+ * at p; k a usize. Checked, a slot of a Pool(T, N, gen) must also be live:
+ * of generation g, the one of the link it was named by, or with no g, any
+ * live one (§5.2). */
+static uint32_t pool_slot_gen(struct lower *L, uint32_t p, struct val k, int checked,
+			      struct val *g, span sp)
 {
 	struct type *at = rty(L, p), *pt = at->a, *us = t_usize;
 	struct type *arr = t_array(pt->list[0], ARR_FIXED, pt->list[1]->len, NULL);
@@ -1443,30 +1665,138 @@ static uint32_t pool_slot(struct lower *L, uint32_t p, struct val k, int checked
 		if (i.kind == V_IMM && i.imm < 0)
 			i = vimm((int64_t)(uint16_t)i.imm, us);
 		check(L, IR_CHECK_LT, IRT_BOUNDS, NULL, i, &n, sp);
+		if (pool_gen(pt))
+			pool_need_gen(L, p, i, g, sp);
 	}
 	uint32_t s = op1(L, IR_CAST, ref_to(L, arr, rsp(at), at->sub & REF_MUT), vreg(p, at), sp);
 	return elem_addr(L, s, i, sp);
 }
 
-/* The slot number a pool link holds, as a usize. */
+static uint32_t pool_slot(struct lower *L, uint32_t p, struct val k, int checked, span sp)
+{
+	return pool_slot_gen(L, p, k, checked, NULL, sp);
+}
+
+/* The slot number a pool link holds, as a usize (a generational link's
+ * low byte). */
 static struct val link_slot(struct lower *L, struct val v, span sp)
 {
 	struct type *lt = v.kind == V_REG ? rty(L, v.reg) : v.ty;
 	if (v.kind == V_IMM)
 		return vimm(v.imm, t_usize);
 	struct val n = vreg(op1(L, IR_CAST, lt->b, v, sp), lt->b);
+	if (lt->flags & REF_GEN)
+		n = vreg(op1(L, IR_CAST, t_u8, n, sp), t_u8);
 	return vreg(op1(L, IR_CAST, t_usize, n, sp), t_usize);
+}
+
+/* The address of the slot the pool link v (a register) names in the pool
+ * at p, checked against its length and, for a generational link, its
+ * generation. */
+static uint32_t pool_at_link(struct lower *L, uint32_t p, struct val v, span sp)
+{
+	struct type *lt = rty(L, v.reg);
+	if (!(lt->flags & REF_GEN))
+		return pool_slot(L, p, link_slot(L, v, sp), 1, sp);
+	struct val g = glink_gen(L, v, sp);
+	return pool_slot_gen(L, p, link_slot(L, v, sp), 1, &g, sp);
+}
+
+/* The static pool a pool link's type names. */
+static uint32_t link_pool(struct lower *L, struct type *lt, span sp)
+{
+	if (!lt->decl || lt->decl->kind != DK_STATIC)
+		unsupported(L, sp, "a link into a pool that is not a static");
+	return global(L, static_of(L, lt->decl), sp);
 }
 
 /* The address of the slot the pool link v (a register) names, in the
  * static pool its type names, checked against its length. */
 static uint32_t pool_deref(struct lower *L, struct val v, span sp)
 {
-	struct type *lt = rty(L, v.reg);
-	if (!lt->decl || lt->decl->kind != DK_STATIC)
-		unsupported(L, sp, "a link into a pool that is not a static");
-	uint32_t p = global(L, static_of(L, lt->decl), sp);
-	return pool_slot(L, p, link_slot(L, v, sp), 1, sp);
+	return pool_at_link(L, link_pool(L, rty(L, v.reg), sp), v, sp);
+}
+
+/* The tag of the Option<link of a Pool(T, N, gen)> at addr: Some (1) while
+ * the link is not null and its slot is live in the generation it carries,
+ * else None (0): the ? form reads a stale link as None (§5.2). */
+static uint32_t glink_tag(struct lower *L, uint32_t addr, span sp)
+{
+	struct type *lt = rty(L, addr)->a->a, *u16 = ity(L, "u16");
+	struct val v = vreg(load(L, payload_addr(L, addr, 1, 0, sp), sp), lt);
+	uint32_t tag = new_reg(L, t_u8, NULL);
+	copy_to(L, tag, vimm(0, t_u8), sp);
+	/* in bytes, as N <= 255: slot - 1 < len, which null (255) never is */
+	struct val k = vreg(op1(L, IR_CAST, t_u8, vreg(op1(L, IR_CAST, u16, v, sp), u16), sp), t_u8);
+	struct val i = vreg(op2(L, IR_SUB, t_u8, k, vimm(1, t_u8), sp), t_u8);
+	uint32_t p = link_pool(L, lt, sp);
+	struct val n = vreg(load(L, pool_len_addr(L, p, sp), sp), t_u8);
+	uint32_t in = new_block(L), live = new_block(L), join = new_block(L);
+	cbr(L, vreg(op2(L, IR_LT, t_bool, i, n, sp), t_bool), in, join, sp);
+	set_cur(L, in);
+	i = vreg(op1(L, IR_CAST, t_usize, i, sp), t_usize);
+	struct val cur = vreg(load(L, pool_gen_addr(L, p, i, sp), sp), t_u8);
+	cbr(L, vreg(op2(L, IR_EQ, t_bool, cur, glink_gen(L, v, sp), sp), t_bool), live, join, sp);
+	set_cur(L, live);
+	copy_to(L, tag, vimm(1, t_u8), sp);
+	br(L, join, sp);
+	set_cur(L, join);
+	return tag;
+}
+
+static struct val deliver(struct lower *L, struct val v, struct dest *d, span sp);
+
+/* push on the Pool(T, N, gen) at p: slot len + 1 while there is one, else
+ * the first free slot (an even generation), else a trap (bounds); the
+ * slot's generation goes up to the next odd number, v goes in, and the
+ * link carries both (docs/bytes.md §5.2). */
+static struct val pool_push_gen(struct lower *L, uint32_t p, struct val v, struct type *rt,
+				struct dest *d, span sp)
+{
+	struct type *pt = rty(L, p)->a, *us = t_usize, *w = ity(L, "u16");
+	uint32_t cap = pt->list[1]->len;
+	uint32_t k = new_reg(L, us, NULL), i = new_reg(L, us, NULL);
+	uint32_t app = new_block(L), full = new_block(L), head = new_block(L), body = new_block(L);
+	uint32_t step = new_block(L), found = new_block(L), none = new_block(L), have = new_block(L);
+	struct val n = pool_len(L, p, sp);
+	cbr(L, vreg(op2(L, IR_LT, t_bool, n, vimm(cap, us), sp), t_bool), app, full, sp);
+	set_cur(L, app);
+	copy_to(L, k, vreg(op2(L, IR_ADD, us, n, vimm(1, us), sp), us), sp);
+	store(L, pool_len_addr(L, p, sp), vreg(op1(L, IR_CAST, t_u8, vreg(k, us), sp), t_u8), sp);
+	br(L, have, sp);
+	set_cur(L, full);
+	copy_to(L, i, vimm(0, us), sp);
+	br(L, head, sp);
+	set_cur(L, head);
+	cbr(L, vreg(op2(L, IR_LT, t_bool, vreg(i, us), vimm(cap, us), sp), t_bool), body, none, sp);
+	set_cur(L, body);
+	struct val g = vreg(load(L, pool_gen_addr(L, p, vreg(i, us), sp), sp), t_u8);
+	struct val odd = vreg(op2(L, IR_AND, t_u8, g, vimm(1, t_u8), sp), t_u8);
+	cbr(L, vreg(op2(L, IR_EQ, t_bool, odd, vimm(0, t_u8), sp), t_bool), found, step, sp);
+	set_cur(L, step);
+	copy_to(L, i, vreg(op2(L, IR_ADD, us, vreg(i, us), vimm(1, us), sp), us), sp);
+	br(L, head, sp);
+	set_cur(L, found);
+	copy_to(L, k, vreg(op2(L, IR_ADD, us, vreg(i, us), vimm(1, us), sp), us), sp);
+	br(L, have, sp);
+	set_cur(L, none);
+	trap(L, IRT_BOUNDS, sp);
+	set_cur(L, have);
+	struct val j = vreg(op2(L, IR_SUB, us, vreg(k, us), vimm(1, us), sp), us);
+	uint32_t ga = pool_gen_addr(L, p, j, sp);
+	struct val ng = vreg(op2(L, IR_ADD, t_u8, vreg(load(L, ga, sp), t_u8), vimm(1, t_u8), sp),
+			     t_u8);
+	ng = vreg(op2(L, IR_OR, t_u8, ng, vimm(1, t_u8), sp), t_u8);
+	store(L, ga, ng, sp);
+	struct dest ed = {D_MEM, pool_slot(L, p, vreg(k, us), 0, sp), pt->list[0]};
+	deliver(L, v, &ed, sp);
+	if (!rt || rt->kind != TY_REF)
+		return vnone();
+	struct val hi = vreg(op1(L, IR_CAST, w, ng, sp), w);
+	hi = vreg(op2(L, IR_SHL, w, hi, vimm(8, w), sp), w);
+	struct val lo = vreg(op1(L, IR_CAST, w, vreg(k, us), sp), w);
+	struct val r = vreg(op1(L, IR_CAST, rt, vreg(op2(L, IR_OR, w, hi, lo, sp), w), sp), rt);
+	return deliver(L, r, d, sp);
 }
 
 static int is_pool_link(const struct type *t)
@@ -1522,6 +1852,13 @@ static struct val coerce(struct lower *L, struct val v, struct type *to, span sp
 			stop(L);
 		}
 		if (to->kind == TY_INT || to->kind == TY_BOOL || to->kind == TY_UNITQ) {
+			v.ty = to;
+			v.loose = 0;
+			return v;
+		}
+		if (to->kind == TY_FLOAT && v.ty && (v.ty == to || v.ty->kind == TY_INTLIT)) {
+			if (v.ty != to)  /* 2 as an f32 */
+				v.imm = f32_bits((float)v.imm);
 			v.ty = to;
 			v.loose = 0;
 			return v;
@@ -1646,6 +1983,7 @@ static struct binding *bind(struct lower *L, struct frame *F, struct decl *d, in
 	memset(b, 0, sizeof *b);
 	b->d = d;
 	b->kind = (uint8_t)kind;
+	b->ds = -1;
 	return b;
 }
 
@@ -1797,8 +2135,10 @@ static struct val link_read(struct lower *L, uint32_t field, struct type *t, spa
 	struct type *ft = rty(L, field);
 	uint32_t raw = load(L, op1(L, IR_CAST, ref_to(L, w, rsp(ft), 0), vreg(field, ft), sp), sp);
 	struct val off = vreg(raw, w);
-	if (w->bits < TARGET_USIZE_BITS)
-		off = vreg(op1(L, IR_CAST, ity(L, "i8"), off, sp), ity(L, "i8"));
+	if (w->bits < TARGET_USIZE_BITS) {   /* a signed displacement of W bits */
+		struct type *sw = ity(L, w->bits == 8 ? "i8" : "i16");
+		off = vreg(op1(L, IR_CAST, sw, off, sp), sw);
+	}
 	off = vreg(op1(L, IR_CAST, us, off, sp), us);
 	struct val at = vreg(op1(L, IR_CAST, us, vreg(field, ft), sp), us);
 	struct val tg = vreg(op2(L, IR_ADD, us, at, off, sp), us);
@@ -1834,9 +2174,10 @@ static void link_put(struct lower *L, uint32_t field, struct type *w, struct val
 	trap(L, IRT_OVERFLOW, sp);
 	set_cur(L, yes);
 	if (w->bits < TARGET_USIZE_BITS) {
-		struct type *si = ity(L, "i16");
+		struct type *si = ity(L, TARGET_USIZE_BITS == 16 ? "i16" : "i32");
 		struct ir_opnd o = opnd(vreg(op1(L, IR_CAST, si, dd, sp), si));
-		struct val f = vreg(intrinsic(L, IRI_FITS, "i8", t_bool, &o, 1, IR_NONE, sp), t_bool);
+		struct val f = vreg(intrinsic(L, IRI_FITS, w->bits == 8 ? "i8" : "i16", t_bool, &o, 1,
+					      IR_NONE, sp), t_bool);
 		uint32_t fits = new_block(L);
 		cbr(L, f, fits, no, sp);
 		set_cur(L, fits);
@@ -2200,10 +2541,14 @@ static void pl(struct lower *L, struct node *x, struct place *P)
 		uint32_t a = agg_addr(L, x->a, &at);
 		if (is_pool(at)) {  /* pool[k], pool[link] */
 			struct type *it = nty(L, x->b);
-			struct val k = is_pool_link(it) ? link_slot(L, rv(L, x->b, NULL), x->sp)
-				: index_val(L, x->b);
 			P->kind = PL_MEM;
-			P->reg = pool_slot(L, a, k, 1, x->sp);
+			if (is_pool_link(it)) {
+				struct val lv = rv(L, x->b, NULL);
+				P->reg = lv.kind == V_REG ? pool_at_link(L, a, lv, x->sp)
+					: pool_slot(L, a, link_slot(L, lv, x->sp), 1, x->sp);
+			} else {
+				P->reg = pool_slot(L, a, index_val(L, x->b), 1, x->sp);
+			}
 			P->ty = at->list[0];
 			return;
 		}
@@ -2239,6 +2584,453 @@ static void pl(struct lower *L, struct node *x, struct place *P)
 	P->kind = PL_VAL;
 	P->v = ex(L, x, NULL);
 	P->ty = P->v.ty;
+}
+
+/* ---- 7b. data stacks (docs/stacks.md §7) --------------------------------- */
+
+static int mentions(struct node *x, struct decl *d);
+static struct type *seq_sub(struct lower *L, struct type *t);
+static uint32_t seq_view(struct lower *L, uint32_t a, span sp);
+static struct val seq_push(struct lower *L, uint32_t h, struct type *st, int stack, uint32_t max,
+			   struct node *arg, struct type *rt, struct dest *d, span sp);
+
+static uint32_t ds_align(uint32_t v, uint32_t a)
+{
+	return a > 1 ? (v + a - 1) / a * a : v;
+}
+
+/* The region, made on first use: a [u8; N] in .bss holding every stack. */
+static struct ir_static *ds_region(struct lower *L, span sp)
+{
+	struct ir_program *ir = L->ir;
+	const struct ds_info *ds = L->p->stacks;
+	if (ir->ds_region)
+		return ir->ds_region;
+	if (!ds || !ds->has_region || !ds->region)
+		unsupported(L, sp, "a growing array without a part that has data stacks (give "
+			    "--target or [target] device)");
+	assert(ds->ns <= IR_MAX_DS);
+	ir->ds_region = ir_static_new(ir, "ds.region", t_array(t_u8, ARR_FIXED, ds->region, NULL),
+				      IRS_RAM);
+	ir->ds_region->var = 1;
+	ir->nds = ds->ns;
+	for (uint32_t k = 0; k < ds->ns; k++) {
+		ir->ds_base[k] = ds->s[k].base;
+		ir->ds_share[k] = ds->s[k].share;
+	}
+	return ir->ds_region;
+}
+
+/* Stack k's top: a u16 offset into the region, starting at the stack's base. */
+static struct ir_static *ds_top(struct lower *L, int k, span sp)
+{
+	struct ir_program *ir = L->ir;
+	ds_region(L, sp);
+	if (k < 0 || (uint32_t)k >= ir->nds)
+		unsupported(L, sp, "a push onto a caller's growing array in a function lowered "
+			    "without a call (its instances are per data stack, docs/stacks.md §7)");
+	if (!ir->ds_top[k]) {
+		struct type *u16 = ity(L, "u16");
+		struct ir_static *s = ir_static_new(ir, aprintf(L, "ds.top%d", k), u16, IRS_RAM);
+		s->var = 1;
+		if (ir->ds_base[k]) {
+			s->init = cv(L, CV_INT, u16);
+			s->init->u.i = ir->ds_base[k];
+		}
+		ir->ds_top[k] = s;
+	}
+	return ir->ds_top[k];
+}
+
+static int ds_checked(struct lower *L, int k)
+{
+	const struct ds_info *ds = L->p->stacks;
+	return ds && k >= 0 && (uint32_t)k < ds->ns && ds->s[k].checked;
+}
+
+/* The stack (and the max a push compares with) of the growing array x
+ * names: a local array, a parameter, a reference to one (§3.1). */
+static int ds_of(struct lower *L, struct node *x, uint32_t *max, int depth)
+{
+	x = unparen(x);
+	*max = 0;
+	if (!x || depth > 16)
+		return -1;
+	if (x->kind == N_UNARY && x->op == TOK_AMP)
+		return ds_of(L, x->a, max, depth + 1);
+	if (x->kind == N_IF && x->b)
+		return ds_of(L, x->b, max, depth + 1);
+	if (x->kind == N_MATCH && x->n)
+		return ds_of(L, x->list[0]->c, max, depth + 1);
+	if (x->kind == N_BLOCK) {
+		if (!x->n)
+			return -1;
+		return ds_of(L, x->list[x->n - 1], max, depth + 1);
+	}
+	struct decl *d = (x->kind == N_IDENT || x->kind == N_MEMBER) ? real(x->decl) : NULL;
+	if (x->kind == N_SELF) {
+		struct node *fn = L->fr->fn;
+		for (uint32_t i = 0; fn && i < fn->n; i++)
+			if (fn->list[i]->flags & NF_SELF)
+				d = fn->list[i]->decl;
+	}
+	struct binding *b = d ? lookup(L, d) : NULL;
+	if (!b)
+		return -1;
+	*max = b->dsmax;
+	return b->ds;
+}
+
+/* The marks from index from on, reset: one store per stack, of the
+ * outermost mark (the scope exit is the one-store free, §7). */
+static void ds_reset(struct lower *L, uint32_t from, span sp)
+{
+	if (ended(L) || from >= L->ndsm)
+		return;
+	for (int k = 0; k < IR_MAX_DS; k++)
+		for (uint32_t i = from; i < L->ndsm; i++)
+			if (L->dsm[i].stack == k) {
+				uint32_t t = global(L, ds_top(L, k, sp), sp);
+				store(L, t, vreg(L->dsm[i].mark, ity(L, "u16")), sp);
+				break;
+			}
+}
+
+/* A new growing array on stack k: its mark, its header aligned, the top
+ * past the header (stored before the header is written, so the write
+ * hook sees it below the top), length 0. Returns the header's address. */
+static uint32_t ds_alloc(struct lower *L, int k, struct type *view, span sp)
+{
+	struct type *u16 = ity(L, "u16"), *et = view->a;
+	const struct ds_info *ds = L->p->stacks;
+	type_layout(et);
+	uint32_t hdr = ds_align(2, et->align), a = ds ? ds->align : 1;
+	uint32_t top = global(L, ds_top(L, k, sp), sp);
+	uint32_t mark = load(L, top, sp);
+	struct val m = vreg(mark, u16);
+	if (t_usize != u16 && rty(L, mark) != t_usize)
+		m = vreg(op1(L, IR_CAST, t_usize, m, sp), t_usize);
+	else
+		m.ty = t_usize;
+	if (a > 1) {
+		m = vreg(op2(L, IR_ADD, t_usize, m, vimm(a - 1, t_usize), sp), t_usize);
+		m = vreg(op2(L, IR_AND, t_usize, m, vimm(-(int64_t)a, t_usize), sp), t_usize);
+	}
+	struct val nt = vreg(op2(L, IR_ADD, t_usize, m, vimm(hdr, t_usize), sp), t_usize);
+	if (ds_checked(L, k)) {
+		struct val lim = vimm(L->ir->ds_base[k] + L->ir->ds_share[k], t_usize);
+		check(L, IR_CHECK_LE, IRT_STACK, NULL, nt, &lim, sp);
+	}
+	struct val nt16 = rty(L, nt.reg) == u16 ? nt : vreg(op1(L, IR_CAST, u16, nt, sp), u16);
+	store(L, top, nt16, sp);
+	uint32_t r = global(L, ds_region(L, sp), sp);
+	uint32_t at = elem_addr(L, r, m, sp);
+	uint32_t h = op1(L, IR_CAST, ref_to(L, view, IRS_RAM, 1), vreg(at, NULL), sp);
+	set_len(L, h, vimm(0, t_usize), sp);
+	L->dsm = grow(&L->ir->a, L->dsm, L->ndsm, &L->capdsm, sizeof *L->dsm);
+	L->dsm[L->ndsm].mark = mark;
+	L->dsm[L->ndsm].stack = k;
+	L->ndsm++;
+	return h;
+}
+
+/* push(v) onto the array at h, on stack k (§7): the length, the max and
+ * limit checks, the top past the new element (first: the slot is the
+ * array's before anything is built in it), the element built in place,
+ * the length. */
+static void ds_push(struct lower *L, uint32_t h, int k, uint32_t max, struct node *arg,
+		    struct decl *root, span sp)
+{
+	struct type *u16 = ity(L, "u16"), *et = rty(L, h)->a->a;
+	type_layout(et);
+	uint32_t sz = ds_align(et->size, et->align);
+	int scalar = ir_is_scalar(norm(et));
+	struct val v = scalar ? rv(L, arg, et) : vnone();
+	if (scalar && v.kind == V_MEM)
+		v = coerce(L, v, et, sp);
+	struct val n = len_of(L, h, sp);
+	if (max) {
+		struct val mx = vimm(max, t_usize);
+		check(L, IR_CHECK_LT, IRT_STACK, NULL, n, &mx, sp);
+	}
+	uint32_t a = elem_addr(L, h, n, sp);
+	struct val ai = vreg(op1(L, IR_CAST, t_usize, vreg(a, NULL), sp), t_usize);
+	uint32_t r = global(L, ds_region(L, sp), sp);
+	struct val bi = vreg(op1(L, IR_CAST, t_usize, vreg(r, NULL), sp), t_usize);
+	struct val o = vreg(op2(L, IR_SUB, t_usize, ai, bi, sp), t_usize);
+	struct val o2 = vreg(op2(L, IR_ADD, t_usize, o, vimm(sz, t_usize), sp), t_usize);
+	if (ds_checked(L, k)) {
+		struct val lim = vimm(L->ir->ds_base[k] + L->ir->ds_share[k], t_usize);
+		check(L, IR_CHECK_LE, IRT_STACK, NULL, o2, &lim, sp);
+	}
+	struct val o16 = t_usize == u16 ? o2 : vreg(op1(L, IR_CAST, u16, o2, sp), u16);
+	store(L, global(L, ds_top(L, k, sp), sp), o16, sp);
+	if (scalar) {
+		store(L, a, v, sp);
+	} else if (root && mentions(arg, root)) {
+		uint32_t tmp = temp(L, et, NULL, sp);
+		into(L, arg, tmp, et);
+		mcopy(L, a, tmp, et, sp);
+	} else {
+		into(L, arg, a, et);
+	}
+	set_len(L, h, vreg(op2(L, IR_ADD, t_usize, n, vimm(1, t_usize), sp), t_usize), sp);
+}
+
+/* The initial value of a growing array (§2): [], a literal, a string. */
+static void ds_init(struct lower *L, uint32_t h, int k, uint32_t max, struct node *init,
+		    struct decl *d, span sp)
+{
+	init = unparen(init);
+	if (!init || (init->kind == N_ARRAY && !init->n))
+		return;
+	if (init->kind == N_ARRAY && d && is_seq(d->ty)) {  /* docs/enums.md §8 */
+		struct type *st = seq_sub(L, d->ty);
+		uint32_t bv = seq_view(L, h, sp);
+		for (uint32_t i = 0; i < init->n; i++)
+			seq_push(L, bv, st, k, max, init->list[i], NULL, NULL, init->list[i]->sp);
+		return;
+	}
+	if (init->kind == N_ARRAY) {
+		for (uint32_t i = 0; i < init->n; i++)
+			ds_push(L, h, k, max, init->list[i], d, init->list[i]->sp);
+		return;
+	}
+	if (init->kind == N_STRING || init->kind == N_BYTES) {
+		/* the bytes copied from flash in one go, the top past them */
+		uint32_t len;
+		struct ir_static *str = string_static(L, init, &len);
+		if (!len)
+			return;
+		struct type *u16 = ity(L, "u16"), *bt = t_array(t_u8, ARR_FIXED, len, NULL);
+		uint32_t a = elem_addr(L, h, vimm(0, t_usize), sp);
+		struct val ai = vreg(op1(L, IR_CAST, t_usize, vreg(a, NULL), sp), t_usize);
+		uint32_t r = global(L, ds_region(L, sp), sp);
+		struct val bi = vreg(op1(L, IR_CAST, t_usize, vreg(r, NULL), sp), t_usize);
+		struct val o = vreg(op2(L, IR_SUB, t_usize, ai, bi, sp), t_usize);
+		struct val o2 = vreg(op2(L, IR_ADD, t_usize, o, vimm(len, t_usize), sp), t_usize);
+		if (max && len > max)
+			unsupported(L, sp, "a string longer than the max = of the array it starts");
+		if (ds_checked(L, k)) {
+			struct val lim = vimm(L->ir->ds_base[k] + L->ir->ds_share[k], t_usize);
+			check(L, IR_CHECK_LE, IRT_STACK, NULL, o2, &lim, sp);
+		}
+		struct val o16 = t_usize == u16 ? o2 : vreg(op1(L, IR_CAST, u16, o2, sp), u16);
+		store(L, global(L, ds_top(L, k, sp), sp), o16, sp);
+		uint32_t dst = op1(L, IR_CAST, ref_to(L, bt, IRS_RAM, 1), vreg(a, NULL), sp);
+		uint32_t src = op1(L, IR_CAST, ref_to(L, bt, IRS_FLASH, 0),
+				   vreg(global(L, str, sp), NULL), sp);
+		mcopy(L, dst, src, bt, sp);
+		set_len(L, h, vimm(len, t_usize), sp);
+		(void)d;
+		return;
+	}
+	if (init->kind == N_ARRAY_REPEAT) {
+		struct type *et = rty(L, h)->a->a;
+		if (!ir_is_scalar(norm(et)))
+			unsupported(L, sp, "[v; N] of an aggregate as a growing array's initial value");
+		struct val cnt = rv(L, init->b, t_usize);
+		uint32_t i = new_reg(L, t_usize, NULL);
+		copy_to(L, i, vimm(0, t_usize), sp);
+		uint32_t head = new_block(L), body = new_block(L), exit = new_block(L);
+		br(L, head, sp);
+		set_cur(L, head);
+		cbr(L, vreg(op2(L, IR_LT, t_bool, vreg(i, t_usize), cnt, sp), t_bool), body, exit, sp);
+		set_cur(L, body);
+		ds_push(L, h, k, max, init->a, d, sp);
+		struct ir_opnd o[2] = {OR(i), OI(1)};
+		struct ir_insn in = mk(IR_ADD, sp);
+		in.dst = i;
+		in.a = o;
+		in.n = 2;
+		emit(L, &in);
+		br(L, head, sp);
+		set_cur(L, exit);
+		return;
+	}
+	unsupported(L, sp, "this initial value of a growing array");
+}
+
+/* ---- 7b. the variable mode (docs/enums.md §8) -------------------------------
+ * A sequential array keeps its own type in the IR ([E..; ..N], a growing
+ * one's [E..; ..65535], a slice &[E..]): laid out as [u8; ..N], its length
+ * counts bytes and element 0 is its first element. Elsewhere it is reached
+ * through its bytes view (a cast to [u8; ..N]); an element is a &S E..,
+ * read with get_tag and payload, stepped over with next_variant. */
+
+/* The sequential array type t names, with the frame's type arguments. */
+static struct type *seq_sub(struct lower *L, struct type *t)
+{
+	struct frame *F = L->fr;
+	t = strip_refs(t);
+	if (F && F->ntargs && t)
+		t = subst(t, F->gens, F->targs, F->ntargs);
+	return t;
+}
+
+/* The bytes view of the [E..; ..N] at a. */
+static uint32_t seq_view(struct lower *L, uint32_t a, span sp)
+{
+	struct type *at = rty(L, a);
+	if (!is_seq(at->a))
+		return a;
+	struct type *bt = t_array(t_u8, ARR_CAP, at->a->len, NULL);
+	return op1(L, IR_CAST, ref_to(L, bt, rsp(at), at->sub & REF_MUT), vreg(a, at), sp);
+}
+
+/* The element at byte offset off of the bytes view h, a reference to e. */
+static uint32_t seq_at(struct lower *L, uint32_t h, struct val off, struct type *e, int mut,
+		       span sp)
+{
+	struct type *ht = rty(L, h);
+	uint32_t b = elem_addr(L, h, off, sp);
+	return op1(L, IR_CAST, ref_to(L, e, rsp(ht), mut && (ht->sub & REF_MUT)), vreg(b, NULL), sp);
+}
+
+/* The element after the one at p (docs/ir.md §2). */
+static uint32_t next_variant(struct lower *L, uint32_t p, span sp)
+{
+	struct type *pt = rty(L, p);
+	struct ir_opnd o = OR(p);
+	struct ir_insn in = mk(IR_NEXT_VARIANT, sp);
+	in.space = (uint8_t)rsp(pt);
+	in.dst = new_reg(L, pt, NULL);
+	in.a = &o;
+	in.n = 1;
+	emit(L, &in);
+	return in.dst;
+}
+
+/* Writes variant k at e (a &ram E..): built by arg, which writes it out,
+ * or (arg NULL) copied field by field from the fixed-mode value at src. */
+static void seq_write(struct lower *L, uint32_t e, struct type *ev, uint32_t k, struct node *arg,
+		      uint32_t src, span sp)
+{
+	if (arg) {
+		into(L, arg, e, ev);
+		return;
+	}
+	set_tag(L, e, k, sp);
+	struct node *en = struct_node(ev);
+	struct type *st = rty(L, src)->a;
+	for (uint32_t j = 0; j < en->list[k]->n; j++) {
+		struct type *ft = payload_type(st, k, j);
+		if (ft->kind == TY_UNIT)
+			continue;
+		uint32_t fa = payload_addr(L, src, k, j, sp), da = payload_addr(L, e, k, j, sp);
+		if (ir_is_scalar(norm(ft)))
+			store(L, da, vreg(load(L, fa, sp), NULL), sp);
+		else
+			mcopy(L, da, fa, ft, sp);
+	}
+}
+
+/* Pushes variant k (written by arg, or copied from src) onto the
+ * sequential array whose bytes view is at h: onto a [E..; ..N] (stack <
+ * 0) when it fits, the Option<()> at res saying whether it did; onto
+ * data stack `stack` with its checks (docs/stacks.md §7, in bytes). */
+static void seq_push_k(struct lower *L, uint32_t h, struct type *ev, int stack, uint32_t max,
+		       uint32_t k, struct node *arg, uint32_t src, uint32_t res, span sp)
+{
+	struct type *u16 = ity(L, "u16");
+	uint32_t sz = type_variant_size(ev, k);
+	struct val n = len_of(L, h, sp);
+	if (stack < 0) {
+		uint32_t cap = rty(L, h)->a->len;
+		uint32_t yes = new_block(L), no = new_block(L), join = new_block(L);
+		struct val fits = sz > cap ? vimm(0, t_bool)
+			: vreg(op2(L, IR_LE, t_bool, n, vimm(cap - sz, t_usize), sp), t_bool);
+		cbr(L, fits, yes, no, sp);
+		set_cur(L, yes);
+		seq_write(L, seq_at(L, h, n, ev, 1, sp), ev, k, arg, src, sp);
+		set_len(L, h, vreg(op2(L, IR_ADD, t_usize, n, vimm(sz, t_usize), sp), t_usize), sp);
+		set_tag(L, res, 1, sp);
+		br(L, join, sp);
+		set_cur(L, no);
+		set_tag(L, res, 0, sp);
+		br(L, join, sp);
+		set_cur(L, join);
+		return;
+	}
+	if (max) {  /* max = counts bytes; the check names it (opt.c, its reason) */
+		struct val mx = vimm(sz > max ? 0 : max - sz, t_usize);
+		check(L, sz > max ? IR_CHECK_LT : IR_CHECK_LE, IRT_STACK, NULL, n, &mx, sp);
+		struct ir_block *bb = &L->f->blocks[L->cur];
+		bb->ins[bb->n - 1].name = aprintf(L, "%u", max);
+	}
+	uint32_t a = elem_addr(L, h, n, sp);
+	struct val ai = vreg(op1(L, IR_CAST, t_usize, vreg(a, NULL), sp), t_usize);
+	uint32_t r = global(L, ds_region(L, sp), sp);
+	struct val bi = vreg(op1(L, IR_CAST, t_usize, vreg(r, NULL), sp), t_usize);
+	struct val o = vreg(op2(L, IR_SUB, t_usize, ai, bi, sp), t_usize);
+	struct val o2 = vreg(op2(L, IR_ADD, t_usize, o, vimm(sz, t_usize), sp), t_usize);
+	if (ds_checked(L, stack)) {
+		struct val lim = vimm(L->ir->ds_base[stack] + L->ir->ds_share[stack], t_usize);
+		check(L, IR_CHECK_LE, IRT_STACK, NULL, o2, &lim, sp);
+	}
+	struct val o16 = t_usize == u16 ? o2 : vreg(op1(L, IR_CAST, u16, o2, sp), u16);
+	store(L, global(L, ds_top(L, stack, sp), sp), o16, sp);
+	uint32_t e = op1(L, IR_CAST, ref_to(L, ev, IRS_RAM, 1), vreg(a, NULL), sp);
+	seq_write(L, e, ev, k, arg, src, sp);
+	set_len(L, h, vreg(op2(L, IR_ADD, t_usize, n, vimm(sz, t_usize), sp), t_usize), sp);
+}
+
+/* push(arg) onto the sequential array of type st whose bytes view is at
+ * h (§3): the variant arg writes out, or the tag of the fixed-mode value
+ * it gives tested variant by variant. */
+static struct val seq_push(struct lower *L, uint32_t h, struct type *st, int stack, uint32_t max,
+			   struct node *arg, struct type *rt, struct dest *d, span sp)
+{
+	struct type *ev = st->a, *fe = t_fixed_of(ev);
+	struct dest dd = {0, 0, NULL};
+	if (stack < 0)
+		dd = need_dest(L, rt, d, sp);
+	uint32_t res = stack < 0 ? dd.reg : IR_NONE;
+	int k = written_variant(arg, fe);
+	if (k >= 0) {
+		seq_push_k(L, h, ev, stack, max, (uint32_t)k, arg, IR_NONE, res, sp);
+	} else {
+		uint32_t tmp = temp(L, fe, NULL, sp);
+		into(L, arg, tmp, fe);
+		uint32_t tag = get_tag(L, tmp, sp), join = new_block(L), nv = type_variant_count(ev);
+		struct type *tt = rty(L, tag);
+		for (uint32_t j = 0; j < nv; j++) {
+			uint32_t next = IR_NONE;
+			if (j + 1 < nv) {  /* the last variant is what remains */
+				uint32_t hit = new_block(L);
+				next = new_block(L);
+				cbr(L, vreg(op2(L, IR_EQ, t_bool, vreg(tag, tt), vimm(tag_of(fe, j), tt), sp),
+					    t_bool), hit, next, sp);
+				set_cur(L, hit);
+			}
+			seq_push_k(L, h, ev, stack, max, j, NULL, tmp, res, sp);
+			br(L, join, sp);
+			if (next != IR_NONE)
+				set_cur(L, next);
+		}
+		set_cur(L, join);
+	}
+	return stack < 0 ? dest_val(&dd) : vnone();
+}
+
+/* The literal [E.A { … }, E.B, …] of a sequential array, at dest d:
+ * the variants one after another (each written out, check.c). */
+static struct val seq_lit(struct lower *L, struct node *x, struct type *st, struct dest *d)
+{
+	span sp = x->sp;
+	struct dest dd = need_dest(L, st, d, sp);
+	uint32_t h = seq_view(L, dd.reg, sp), off = 0;
+	struct type *fe = t_fixed_of(st->a);
+	for (uint32_t i = 0; i < x->n; i++) {
+		int k = written_variant(x->list[i], fe);
+		if (k < 0)
+			unsupported(L, x->list[i]->sp, "this element of a sequential array's literal");
+		seq_write(L, seq_at(L, h, vimm(off, t_usize), st->a, 1, sp), st->a, (uint32_t)k,
+			  x->list[i], IR_NONE, sp);
+		off += type_variant_size(st->a, (uint32_t)k);
+	}
+	set_len(L, h, vimm(off, t_usize), sp);
+	return dest_val(&dd);
 }
 
 /* ---- 8. expressions ------------------------------------------------------ */
@@ -2312,6 +3104,11 @@ static struct val arith(struct lower *L, int op, struct type *t, struct val a, s
 	int iop = arith_op(op);
 	if (iop < 0)
 		unsupported(L, sp, "operator '%s'", tok_spelling(op));
+	if (t->kind == TY_FLOAT) {  /* f32: IEEE arithmetic, no checks (§2.6) */
+		if (iop != IR_ADD && iop != IR_SUB && iop != IR_MUL && iop != IR_DIV)
+			unsupported(L, sp, "operator '%s' on %s", tok_spelling(op), tys(t));
+		return vreg(op2(L, iop, t, a, b, sp), t);
+	}
 	int checked = op == TOK_PLUS || op == TOK_MINUS || op == TOK_STAR;
 	if (a.kind == V_IMM && b.kind == V_IMM && t->kind == TY_UNITQ && (iop == IR_ADD || iop == IR_SUB)) {
 		int64_t r = iop == IR_ADD ? a.imm + b.imm : a.imm - b.imm;
@@ -2527,6 +3324,12 @@ static struct val binary(struct lower *L, struct node *x, struct dest *d)
 		if (b.kind == V_REG && b.loose)
 			b.loose = 0;
 	}
+	if (cmp && a.kind == V_IMM && b.kind == V_IMM && t->kind == TY_FLOAT) {
+		float fa = f32_of(a.imm), fb = f32_of(b.imm);  /* IEEE: NaN is unordered */
+		int r = op == TOK_EQ_EQ ? fa == fb : op == TOK_BANG_EQ ? fa != fb : op == TOK_LT ? fa < fb
+			: op == TOK_LT_EQ ? fa <= fb : op == TOK_GT ? fa > fb : fa >= fb;
+		return deliver(L, vimm(r, t_bool), d, sp);
+	}
 	if (cmp && a.kind == V_IMM && b.kind == V_IMM)
 		return deliver(L, vimm(fold_int(L, op, a.imm, b.imm, sp), t_bool), d, sp);
 	if (cmp)
@@ -2568,6 +3371,8 @@ static struct val unary(struct lower *L, struct node *x, struct dest *d)
 				return deliver(L, vimm(-a.imm, t), d, sp);
 			t = t_usize;
 		}
+		if (t->kind == TY_FLOAT && a.kind == V_IMM)  /* -1.5: the sign bit */
+			return deliver(L, vimm(a.imm ^ INT64_C(0x80000000), t), d, sp);
 		if (t->kind == TY_INT && (t->flags & INT_SIGNED))
 			check(L, IR_CHECK_NEG, IRT_OVERFLOW, t, a, NULL, sp);
 		return deliver(L, vreg(op1(L, IR_NEG, t, a, sp), t), d, sp);
@@ -2616,6 +3421,9 @@ static struct val unary(struct lower *L, struct node *x, struct dest *d)
 			struct val h = call(L, in->a, NULL, M_WAIT);
 			return deliver(L, h, d, sp);
 		}
+		struct decl *wf = in->kind == N_CALL ? wait_fn_of(in) : NULL;
+		if (wf)
+			return await_wait_fn(L, in, wf, d, sp);
 		struct val f = rv(L, x->a, NULL);
 		if (f.kind != V_REG)
 			unsupported(L, sp, "awaiting this expression");
@@ -2673,6 +3481,25 @@ static struct val cast(struct lower *L, struct node *x, struct dest *d)
 			return deliver(L, vreg(tg, to), d, sp);
 		return deliver(L, vreg(op1(L, IR_CAST, to, vreg(tg, rty(L, tg)), sp), to), d, sp);
 	}
+	if (to->kind == TY_FLOAT || from->kind == TY_FLOAT) {
+		/* f32 to and from an integer of at most 32 bits (§2.6) */
+		struct type *it = to->kind == TY_FLOAT ? from : to;
+		need_type(L, to->kind == TY_FLOAT ? to : from, sp);
+		if (it->kind == TY_INT && (it->bits > 32 || (it->flags & (INT_FIXED | INT_ENDIAN |
+									  INT_VAR))))
+			unsupported(L, sp, "converting between f32 and %s", tys(it));
+		struct val f = rv(L, x->a, from->kind == TY_INTLIT ? NULL : from);
+		if (f.kind == V_IMM && from == to)
+			return deliver(L, f, d, sp);
+		if (f.kind == V_IMM && to->kind == TY_FLOAT)
+			return deliver(L, vimm(f32_bits(from->kind == TY_FLOAT ? f32_of(f.imm)
+							: (float)f.imm), to), d, sp);
+		if (f.kind == V_IMM)
+			return deliver(L, vimm(f32_to_int(f.imm, to), to), d, sp);
+		if (rty(L, f.reg) == to)
+			return deliver(L, f, d, sp);
+		return deliver(L, vreg(op1(L, IR_CAST, to, f, sp), to), d, sp);
+	}
 	struct val v = rv(L, x->a, from->kind == TY_INTLIT ? NULL : from);
 	if (v.kind == V_IMM) {
 		int64_t iv = be_swap(from, v.imm);  /* the value, whatever its byte order */
@@ -2725,6 +3552,8 @@ static struct val array_lit(struct lower *L, struct node *x, struct dest *d)
 {
 	struct type *t = d && d->kind == D_MEM ? d->ty : nty(L, x);
 	span sp = x->sp;
+	if (is_seq(t))
+		return seq_lit(L, x, seq_sub(L, t), d);
 	if (t->kind == TY_ARRAY && t->sub == ARR_FROZEN)  /* [5, 6] as a [u8]: its elements */
 		t = t_array(t->a, ARR_FIXED, x->n, NULL);
 	if (t->kind != TY_ARRAY || (t->sub != ARR_FIXED && t->sub != ARR_CAP))
@@ -2862,6 +3691,15 @@ static struct val member(struct lower *L, struct node *x, struct dest *d)
 	struct decl *ed = variant_enum(x);
 	if (ed)
 		return construct(L, x, nty(L, x), (uint32_t)variant_index(ed->node, x->name), NULL, 0, d);
+	struct type *bt = strip_refs(nty(L, x->a));
+	if (bt->kind == TY_OPAQUE && bt->decl && bt->decl->kind == DK_PROGRAM) {
+		struct node *r = unparen(x->a);   /* h.tx: a handle carries nothing (§14) */
+		while (r && r->kind == N_MEMBER)
+			r = unparen(r->a);
+		if (r && r->kind == N_CALL)
+			ex(L, r, NULL);
+		return vnone();
+	}
 	struct place P;
 	pl(L, x, &P);
 	return deliver(L, pl_read(L, &P, x->sp), d, x->sp);
@@ -3013,6 +3851,8 @@ static struct ir_opnd arg_val(struct lower *L, struct node *a, struct type *pt, 
 
 static struct val expand(struct lower *L, struct node *x, struct decl *fd, struct type **targs,
 			 uint32_t nt, struct node **slot, struct dest *d);
+static int is_core_call(const struct node *c);
+static int exec_full_cond(struct lower *L, const struct node *c);
 
 /* A call of a standard-library built-in, `#[intrinsic] fn NAME(...)`
  * without a body (docs/exec.md §2): the IR intrinsic of that name, with
@@ -3021,10 +3861,45 @@ static struct val intrinsic_call(struct lower *L, struct node *x, struct decl *f
 				 struct node **slot, struct dest *d, int mode)
 {
 	static const int known[] = {IRI_PENDING, IRI_SLOTS, IRI_POLL, IRI_CLI, IRI_SEI, IRI_SLEEP,
-				    IRI_BOOT, IRI_BOUND};
+				    IRI_BOOT, IRI_BOUND, IRI_UART_TX, IRI_RESTART,
+				    IRI_TEST_CASE, IRI_TEST_VERDICT, IRI_WAKE_BITS, IRI_TAKE_READY,
+				    IRI_TQ_WHEN, IRI_TQ_SET_WHEN, IRI_TQ_WHO, IRI_TQ_SET_WHO,
+				    IRI_MASK, IRI_UNMASK, IRI_RUN_CODE, IRI_TAKE_LEVEL, IRI_POLL_LEVEL,
+				    IRI_PEND_TOP, IRI_LEVELS_START, IRI_TOP, IRI_MASK_TO, IRI_UNMASK_TO,
+				    IRI_SEV, IRI_WFE, IRI_FENCE};
 	struct type *ft = fd->ty;
 	span sp = x->sp;
 	int id = -1;
+	int folded = exec_full_cond(L, x);
+	if (folded >= 0)   /* a constant (docs/exec.md §14.1, §15) */
+		return deliver(L, vimm(folded, t_bool), d, sp);
+	if (is_core_call(x))   /* hal.cpu.core_number(): the program's core (docs/cores.md §2) */
+		return deliver(L, vimm(L->ir->core, ity(L, "u8")), d, sp);
+	/* hal.traits.addr_of(r): the bus address a reference holds, as a u32
+	 * (docs/dma.md §2): a cast, no built-in of its own. */
+	if (!strcmp(fd->name, "addr_of") && ft->n == 1 && slot[0] && mode == M_CALL &&
+	    fd->mod && !strcmp(fd->mod->name, "hal.traits")) {
+		struct type *u32 = ity(L, "u32");
+		struct val r = rv(L, slot[0], nty(L, slot[0]));
+		struct val a = vreg(op1(L, IR_CAST, t_usize, r, sp), t_usize);
+		if (norm(t_usize) != u32)
+			a = vreg(op1(L, IR_CAST, u32, a, sp), u32);
+		return deliver(L, a, d, sp);
+	}
+	/* sync.word(v) and sync.of_word<T>(w): an integer of at most 4 bytes
+	 * as the u32 a FIFO carries, and back (docs/cores.md §4): casts. */
+	if ((!strcmp(fd->name, "word") || !strcmp(fd->name, "of_word")) && ft->n == 1 && slot[0] &&
+	    mode == M_CALL && fd->mod && !strcmp(fd->mod->name, "sync")) {
+		struct type *u32 = ity(L, "u32");
+		int to_word = fd->name[0] == 'w';
+		struct type *t = to_word ? nty(L, slot[0]) : nty(L, x);
+		if (t->kind != TY_INT || t->bits > 32)
+			unsupported(L, sp, "a FIFO word of a type that is not an integer of at most 4 bytes");
+		struct val r = rv(L, slot[0], to_word ? t : u32);
+		struct val a = t == u32 ? r : vreg(op1(L, IR_CAST, to_word ? u32 : t, r, sp),
+						   to_word ? u32 : t);
+		return deliver(L, a, d, sp);
+	}
 	for (size_t k = 0; k < sizeof known / sizeof *known; k++)
 		if (!strcmp(ir_intrinsic_name(known[k]), fd->name))
 			id = known[k];
@@ -3047,6 +3922,163 @@ static struct val intrinsic_call(struct lower *L, struct node *x, struct decl *f
 	return rt ? deliver(L, vreg(r, rt), d, sp) : vnone();
 }
 
+/* ---- return … from (§2): the chain's hidden Result ---------------------- */
+
+static void leave(struct lower *L, span sp);
+static void ret_val(struct lower *L, struct val v, span sp);
+static struct val emit_return(struct lower *L, struct node *value, span sp);
+static void copy_payload(struct lower *L, uint32_t src, uint32_t var, struct dest *dst, span sp);
+
+/* fd's role as a member of a `return … from` chain: an IR function whose
+ * result is Result<T, payload>. NULL when it has none (a function with
+ * fn parameters is expanded inline and unwinds with its caller). */
+static const struct rfrom *member_of(struct lower *L, struct decl *fd)
+{
+	if (!fd || !fd->node || (fd->node->flags & NF_ASYNC) || has_fn_param(fd->ty))
+		return NULL;
+	return rfrom_find(L->p, fd->node, 0);
+}
+
+/* The frame that a return to target lands in: target's own (the IR
+ * function, or an expansion of it), else NULL: the IR function must be
+ * a member of target's chain. */
+static struct frame *target_frame(struct lower *L, struct node *target)
+{
+	for (struct frame *F = L->fr; F; F = F->inl ? F->up : NULL)
+		if (F->fn == target)
+			return F;
+	return NULL;
+}
+
+/* A chain member returns its Err (leave() would set Ok). */
+static void unwind_ret(struct lower *L, span sp)
+{
+	ds_reset(L, 0, sp);
+	struct ir_insn in = mk(IR_RET, sp);
+	emit(L, &in);
+}
+
+/* An unwind reached the frame it returns from or passes through: in the
+ * target, the payload at a (variant 1 of a Result there) is the result,
+ * as Err(payload) when it wraps; in a member, it goes on up as the
+ * member's own Err. */
+static void unwind(struct lower *L, uint32_t a, struct node *target, span sp)
+{
+	struct frame *save = L->fr;
+	struct frame *F = target_frame(L, target);
+	const struct rfrom *tr = rfrom_find(L->p, target, 1);
+	if (F) {
+		L->fr = F;
+		if (tr && tr->wrap) {
+			set_tag(L, F->rd.reg, 1, sp);
+			struct dest ed = {D_MEM, payload_addr(L, F->rd.reg, 1, 0, sp), F->ret->b};
+			if (F->ret->b->kind != TY_UNIT)
+				copy_payload(L, a, 1, &ed, sp);
+			leave(L, sp);
+		} else if (F->rkind == R_NONE) {
+			leave(L, sp);
+		} else if (F->rkind == R_MEM || F->inl) {
+			copy_payload(L, a, 1, &F->rd, sp);
+			leave(L, sp);
+		} else {
+			struct dest dd = need_dest(L, F->ret, NULL, sp);
+			copy_payload(L, a, 1, &dd, sp);
+			ret_val(L, dest_val(&dd), sp);
+		}
+		L->fr = save;
+		return;
+	}
+	const struct rfrom *rm = member_of(L, L->f->decl);
+	if (!rm || rm->target != target)
+		unsupported(L, sp, "a return to '%s' from '%s', which is not on its chain",
+			    target->name, L->f->name);
+	struct type *p = rm->payload;
+	if (p->kind != TY_UNIT) {
+		struct dest ed = {D_MEM, payload_addr(L, 0, 1, 0, sp), p};
+		copy_payload(L, a, 1, &ed, sp);
+	}
+	set_tag(L, 0, 1, sp);
+	unwind_ret(L, sp);
+}
+
+/* A call of a chain member: its Result in a temporary, the check `?`
+ * makes, and its own T. */
+static struct val chain_call(struct lower *L, struct ir_insn *in, struct ir_func *g,
+			     struct node *target, int never, struct dest *d, span sp)
+{
+	uint32_t a = temp(L, g->ret, NULL, sp);
+	in->sret = a;
+	emit(L, in);
+	uint32_t okb = new_block(L), errb = new_block(L);
+	cbr(L, is_variant(L, a, 0, sp), okb, errb, sp);
+	set_cur(L, errb);
+	unwind(L, a, target, sp);
+	set_cur(L, okb);
+	if (never) {
+		trap(L, IRT_UNREACHABLE, sp);
+		return vnone();
+	}
+	struct type *t = g->ret->a;
+	if (t->kind == TY_UNIT)
+		return vnone();
+	return deliver(L, vmem(payload_addr(L, a, 0, 0, sp), t), d, sp);
+}
+
+/* return e from f: in f (or an expansion of it) a return, of Err(e) when
+ * the checker marked it so (x->op); in a member of f's chain, the
+ * member's Err with e as the payload f's chain carries. */
+static struct val return_from(struct lower *L, struct node *x)
+{
+	span sp = x->sp;
+	struct node *fx = unparen(x->b);
+	struct decl *fd = fx ? real(fx->decl) : NULL;
+	struct node *target = fd ? fd->node : NULL;
+	const struct rfrom *tr = target ? rfrom_find(L->p, target, 1) : NULL;
+	if (!tr)
+		unsupported(L, sp, "a 'return ... from' that mote check did not see");
+	struct frame *save = L->fr;
+	struct frame *F = target_frame(L, target);
+	if (F) {
+		L->fr = F;
+		if (x->op == 1) {
+			struct type *et = F->ret->b;
+			struct dest ed = {D_MEM, payload_addr(L, F->rd.reg, 1, 0, sp), et};
+			ex(L, x->a, et->kind == TY_UNIT ? NULL : &ed);
+			if (!ended(L)) {
+				set_tag(L, F->rd.reg, 1, sp);
+				leave(L, sp);
+			}
+		} else {
+			emit_return(L, x->a, sp);
+		}
+		L->fr = save;
+		return vnone();
+	}
+	const struct rfrom *rm = member_of(L, L->f->decl);
+	if (!rm || rm->target != target)
+		unsupported(L, sp, "a return to '%s' from '%s', which is not on its chain",
+			    target->name, L->f->name);
+	struct type *p = rm->payload;
+	if (x->a && p->kind != TY_UNIT) {
+		struct dest ed = {D_MEM, payload_addr(L, 0, 1, 0, sp), p};
+		if (x->op == 1 && !tr->wrap) {  /* Err(e) as the payload */
+			struct dest ed2 = {D_MEM, payload_addr(L, ed.reg, 1, 0, sp), p->b};
+			ex(L, x->a, p->b->kind == TY_UNIT ? NULL : &ed2);
+			if (!ended(L))
+				set_tag(L, ed.reg, 1, sp);
+		} else {
+			ex(L, x->a, &ed);
+		}
+	} else if (x->a) {
+		ex(L, x->a, NULL);
+	}
+	if (ended(L))
+		return vnone();
+	set_tag(L, 0, 1, sp);
+	unwind_ret(L, sp);
+	return vnone();
+}
+
 static struct val direct_call(struct lower *L, struct node *x, struct decl *fd, struct node *recv,
 			      struct type **xargs, uint32_t nx, struct dest *d, int mode)
 {
@@ -3054,6 +4086,14 @@ static struct val direct_call(struct lower *L, struct node *x, struct decl *fd, 
 	struct type *ft = fd->ty;
 	span sp = x->sp;
 	struct type *spawn_rt = mode == M_SPAWN ? L->spawn_rt : NULL;
+	int dsret = L->dsret;  /* the growing array a growing result builds */
+	uint32_t dsretmax = L->dsretmax;
+	L->dsret = -1;
+	if (attr(fnode, ATTR_COMPTIME)) {
+		error_at(sp, "'%s' is #[comptime]: it runs only at compile time, and this call is "
+			 "not inside a comptime evaluation", fd->name);
+		stop(L);
+	}
 	if (!fnode->c && !attr(fnode, ATTR_INTRINSIC))
 		unsupported(L, sp, "calling '%s', which has no body", fd->name);
 	if (is_type_fn(fnode) || has_type_param(ft))
@@ -3061,6 +4101,25 @@ static struct val direct_call(struct lower *L, struct node *x, struct decl *fd, 
 	if (ft->n > IR_MAX_ARGS) {
 		error_at(sp, "'%s' takes more than IR_MAX_ARGS (%d) arguments", fd->name, IR_MAX_ARGS);
 		stop(L);
+	}
+	/* An awaited end of a sync.Spsc, in a program with an executor, waits
+	 * on the SIO FIFO's interrupt: a call of sync.wake's plain wanted()
+	 * binds its handler (docs/cores.md §5), as a program's wait does
+	 * (docs/program.md §14.2): an instance's callees are reached only
+	 * after library handlers are bound. */
+	if ((fnode->flags & NF_ASYNC) && L->p->has_exec && fd->mod && !strcmp(fd->mod->name, "sync")) {
+		struct decl *wd = NULL;
+		for (uint32_t i = 0; i < L->p->nmods && !wd; i++)
+			if (!strcmp(L->p->mods[i]->name, "sync.wake"))
+				wd = symtab_get(&L->p->mods[i]->items, intern_cstr(&L->p->names, "wanted"));
+		if (wd && wd->kind == DK_FN && wd->node && ir_lowered_alone(wd->node)) {
+			struct ir_func *wf = instance(L, wd, NULL, 0, NULL, 0, sp);
+			if (!wf)
+				stop(L);
+			struct ir_insn wc = mk(IR_CALL, sp);
+			wc.callee = wf;
+			emit(L, &wc);
+		}
 	}
 	struct node *slot[IR_MAX_ARGS];
 	uint32_t np = ft->n;
@@ -3111,7 +4170,22 @@ static struct val direct_call(struct lower *L, struct node *x, struct decl *fd, 
 		if (space_generic(ft->list[j]))
 			spaces[ns++] = (uint8_t)rsp(actual);
 	}
-	struct ir_func *g = instance(L, fd, targs, nt, spaces, ns, sp);
+	/* One instance per data stack (and max) of each array its pushes
+	 * reach (docs/stacks.md §7). */
+	uint32_t pushed = ds_pushed(L->p, fnode), dskey[DS_RET + 1], nk = 0;
+	for (uint32_t b = 0; b <= DS_RET; b++) {
+		if (!(pushed >> b & 1))
+			continue;
+		uint32_t mx = 0;
+		int k = b == DS_RET ? dsret : b < np ? ds_of(L, slot[b], &mx, 0) : -1;
+		if (b == DS_RET)
+			mx = dsretmax;
+		if (k < 0)
+			unsupported(L, sp, "a call of '%s' whose growing array the data-stack pass did "
+				    "not place", fd->name);
+		dskey[nk++] = (uint32_t)k | mx << 8;
+	}
+	struct ir_func *g = instance_k(L, fd, targs, nt, spaces, ns, dskey, nk, sp);
 	if (!g)
 		stop(L);
 	struct ir_insn in = mk(IR_CALL, sp);
@@ -3141,6 +4215,9 @@ static struct val direct_call(struct lower *L, struct node *x, struct decl *fd, 
 	}
 	if (mode != M_CALL)
 		unsupported(L, sp, "spawning a function that is not async");
+	const struct rfrom *rm = member_of(L, fd);
+	if (rm)
+		return chain_call(L, &in, g, rm->target, fd->ty->a->kind == TY_NEVER, d, sp);
 	struct type *r = g->ret;
 	struct dest dd;
 	if (d && d->kind == D_MEM && !ir_is_scalar(norm(r)) && d->ty == r)
@@ -3185,6 +4262,7 @@ static struct val expand(struct lower *L, struct node *x, struct decl *fd, struc
 	}
 	F->depth = L->fr->depth + 1;
 	F->inl = 1;
+	F->dsn = L->ndsm;
 	/* Arguments are evaluated in the caller. */
 	for (uint32_t j = 0; j < ft->n; j++) {
 		struct node *prm = fnode->list[j];
@@ -3196,9 +4274,16 @@ static struct val expand(struct lower *L, struct node *x, struct decl *fd, struc
 			continue;
 		}
 		struct val v = rv(L, slot[j], pt);
+		uint32_t mx = 0;
+		int k = is_ref(pt) && growing(pt->a) ? ds_of(L, slot[j], &mx, 0) : -1;
 		struct frame *save = L->fr;
 		L->fr = F;
 		bind_val(L, prm->decl, v, pt, slot[j]->sp);
+		struct binding *pb = lookup(L, prm->decl);
+		if (pb) {
+			pb->ds = k;
+			pb->dsmax = mx;
+		}
 		L->fr = save;
 	}
 	scan_addressed(L, fnode->c);
@@ -3385,6 +4470,221 @@ static struct val to_bytes(struct lower *L, struct node *x, struct dest *d)
 	return deliver(L, vmem(r, rt), d, x->sp);
 }
 
+/* ---- a program's handle (docs/program.md §14) ------------------------------ */
+
+/* The program's Image as a flash static, `P.image`, once. */
+static struct ir_static *program_image(struct lower *L, const struct prog_use *u, span at)
+{
+	struct ir_static *s = find_glob(L, u->d);
+	if (s)
+		return s;
+	need_type(L, u->img_ty, at);
+	s = ir_static_new(L->ir, aprintf(L, "%s.image", glob_name(L, u->d)), u->img_ty, IRS_FLASH);
+	s->init = u->img;
+	s->sp = u->x->aux;
+	s->align = 2;
+	add_glob(L, u->d, s);
+	return s;
+}
+
+/* The index among lines of kind k of the program's header line `line`. */
+static uint32_t prog_index(struct decl *pd, uint32_t line, int kind)
+{
+	uint32_t n = 0;
+	for (uint32_t i = 0; pd->node && i < line && i < pd->node->n; i++)
+		n += pd->node->list[i]->kind == kind;
+	return n;
+}
+
+/* load's pins: the first pin (the Pin's bit) of group g < 4 in bits
+ * 8g..8g+7 of the first word, of groups 4 to 7 in the second's. */
+static void program_pins(struct lower *L, struct node *x, struct decl *pd, struct val *w)
+{
+	struct type *u32 = ity(L, "u32");
+	w[0] = w[1] = vimm(0, u32);
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct node *a = x->list[i];
+		uint32_t k;
+		for (k = 0; pd->node && k < pd->node->n; k++)
+			if (pd->node->list[k]->kind == N_PROG_PINS && pd->node->list[k]->name == a->name)
+				break;
+		uint32_t g = prog_index(pd, k, N_PROG_PINS);
+		struct type *pt = strip_refs(nty(L, a->a));
+		struct node *s = pt->kind == TY_STRUCT ? struct_node(pt) : NULL;
+		uint32_t f = 0;
+		while (s && f < s->n && strcmp(s->list[f]->name, "bit"))
+			f++;
+		if (!s || f == s->n || g >= 8)
+			unsupported(L, a->sp, "a pin without a 'bit'");
+		struct type *ft = field_type(pt, s->list[f]);
+		uint32_t base = agg_addr(L, a->a, &pt);
+		struct val bit = vreg(load(L, field_addr(L, base, f, "bit", ft, a->sp), a->sp), ft);
+		struct val v = vreg(op1(L, IR_CAST, u32, bit, a->sp), u32);
+		/* A port letter (an AVR pin): its PINx register's I/O address
+		 * times 8 beside the bit (docs/program.md §14), the one place the
+		 * cpu engine's runtime learns which port it drives. */
+		uint32_t pf = 0;
+		while (pf < s->n && strcmp(s->list[pf]->name, "port"))
+			pf++;
+		for (char letter = 'A'; pf < s->n && L->p->manifest && letter <= 'L'; letter++) {
+			char rn[8];
+			snprintf(rn, sizeof rn, "PIN%c", letter);
+			const struct mf_reg *pr = manifest_reg(L->p->manifest, rn);
+			if (!pr || pr->addr < 0x20 || pr->addr >= 0x40)
+				continue;
+			struct type *pft = field_type(pt, s->list[pf]);
+			struct val port = vreg(load(L, field_addr(L, base, pf, "port", pft, a->sp), a->sp), pft);
+			struct val is = vreg(op2(L, IR_EQ, t_bool, port, vimm((uint64_t)letter, pft), a->sp),
+					     t_bool);
+			struct val io = vreg(op1(L, IR_CAST, u32, is, a->sp), u32);
+			io = vreg(op1(L, IR_NEG, u32, io, a->sp), u32);
+			io = vreg(op2(L, IR_AND, u32, io, vimm((pr->addr - 0x20) << 3, u32), a->sp), u32);
+			v = vreg(op2(L, IR_OR, u32, v, io, a->sp), u32);
+		}
+		if (g % 4)
+			v = vreg(op2(L, IR_SHL, u32, v, vimm(8 * (g % 4), t_u8), a->sp), u32);
+		struct val *acc = &w[g / 4];
+		*acc = acc->kind == V_IMM && acc->imm == 0 ? v : vreg(op2(L, IR_OR, u32, *acc, v, a->sp), u32);
+	}
+}
+
+/* P.load(...), h.start(), h.tx.push(v), ...: a call of the engine's
+ * runtime function of that name for the program's place, `<block,
+ * machine, offset>(&P.image, ...)`; the receiver's own calls first. */
+static struct val program_call(struct lower *L, struct node *x, struct type *t, struct dest *d,
+			       int mode, int block)
+{
+	struct node *callee = x->a, *recv = unparen(callee->a);
+	const char *m = callee->name;
+	span sp = x->sp;
+	const struct prog_use *u = program_use(L->p, t->decl);
+	if (!u || !u->eng || !u->img || u->block < 0)
+		unsupported(L, callee->nsp, "'%s' on program '%s' (it needs an engine)", m,
+			    t->decl->name);
+	while (recv && recv->kind == N_MEMBER)
+		recv = unparen(recv->a);
+	if (recv && recv->kind == N_CALL)
+		ex(L, recv, NULL);
+	char name[16];
+	int fifo = t->sub == PT_FIFO_IN || t->sub == PT_FIFO_OUT;
+	if (t->sub == PT_FIFO_OUT && strcmp(m, "dma_from"))
+		snprintf(name, sizeof name, "%s_u%u", m, t->a ? t->a->bits : 32);
+	else
+		snprintf(name, sizeof name, "%s", m);
+	struct decl *fd = symtab_get(&u->eng->items, intern_cstr(&L->p->names, name));
+	if (block) {  /* .block() of a wait: the engine's plain NAME_block, which spins */
+		char bn[24];
+		snprintf(bn, sizeof bn, "%s_block", name);
+		struct decl *bd = symtab_get(&u->eng->items, intern_cstr(&L->p->names, bn));
+		if (bd && bd->kind == DK_FN)
+			fd = bd;
+	}
+	if (!fd || fd->kind != DK_FN || !fd->node || !fd->ty || fd->ty->kind != TY_FN ||
+	    fd->ty->n < 1 || fd->ty->n > 3)
+		unsupported(L, callee->nsp, "'%s' on program '%s': engine %s has no fn %s", m,
+			    t->decl->name, u->eng->name, name);
+	struct ir_opnd args[3];
+	uint32_t np = 1;
+	args[0] = OR(global(L, program_image(L, u, sp), sp));
+	if (t->sub == PT_DECL) {
+		struct val w[2];
+		program_pins(L, x, t->decl, w);
+		args[np++] = opnd(w[0]);
+		args[np++] = opnd(w[1]);
+	} else if (fifo) {
+		struct type *u32 = ity(L, "u32");
+		uint32_t k = prog_index(t->decl, t->len, N_PROG_STREAM);
+		args[np++] = opnd(vimm(k, u32));
+		if (t->sub == PT_FIFO_IN && x->n == 1) {
+			struct val v = rv(L, x->list[0], t->a);
+			if (v.kind == V_IMM)
+				v = vimm(v.imm, u32);
+			else if (norm(t->a) != u32)
+				v = vreg(op1(L, IR_CAST, u32, v, sp), u32);
+			args[np++] = opnd(v);
+		}
+	} else if (x->n == 1) {
+		args[np++] = opnd(rv(L, x->list[0], fd->ty->list[1]));
+	}
+	if (np != fd->ty->n)
+		unsupported(L, callee->nsp, "'%s' on program '%s': engine %s's %s takes %u arguments",
+			    m, t->decl->name, u->eng->name, name, fd->ty->n);
+	struct type *targs[3] = {t_value((uint32_t)u->block), t_value((uint32_t)u->machine),
+				 t_value((uint32_t)u->offset)};
+	uint8_t spaces[1] = {IRS_FLASH};
+	struct ir_func *g = instance(L, fd, targs, 3, spaces,
+				     space_generic(fd->ty->list[0]) ? 1 : 0, sp);
+	if (!g)
+		stop(L);
+	if (t->sub == PT_DECL) {
+		/* A program its engine runs from an interrupt binds the handler at
+		 * its load: the engine's plain `fn loadedN()` for block N, when it
+		 * has one (the cpu engine's isr mode, docs/program.md §17.11), as
+		 * wantedN() does for a wait. */
+		char ln[16];
+		snprintf(ln, sizeof ln, "loaded%d", u->block);
+		struct decl *ld = symtab_get(&u->eng->items, intern_cstr(&L->p->names, ln));
+		if (ld && ld->kind == DK_FN && ld->node && ld->ty && ld->ty->kind == TY_FN &&
+		    ld->ty->n == 0 && ir_lowered_alone(ld->node)) {
+			struct ir_func *lf = instance(L, ld, NULL, 0, NULL, 0, sp);
+			if (!lf)
+				stop(L);
+			struct ir_insn lc = mk(IR_CALL, sp);
+			lc.callee = lf;
+			emit(L, &lc);
+		}
+	}
+	struct ir_insn in = mk(IR_CALL, sp);
+	in.callee = g;
+	in.a = args;
+	in.n = np;
+	if (g->flags & IRF_ASYNC) {
+		if (mode == M_SPAWN)
+			unsupported(L, sp, "spawning '%s' of a program", m);
+		/* A wait uses the block's interrupt: a call of the engine's plain
+		 * `fn wantedN()` for block N, when it has one, binds its handler
+		 * (docs/program.md §14.2): an instance's callees are reached
+		 * only after library handlers are bound (docs/passes.md §2). */
+		char wn[16];
+		snprintf(wn, sizeof wn, "wanted%d", u->block);
+		struct decl *wd = symtab_get(&u->eng->items, intern_cstr(&L->p->names, wn));
+		if (wd && wd->kind == DK_FN && wd->node && wd->ty && wd->ty->kind == TY_FN &&
+		    wd->ty->n == 0 && ir_lowered_alone(wd->node)) {
+			struct ir_func *wf = instance(L, wd, NULL, 0, NULL, 0, sp);
+			if (!wf)
+				stop(L);
+			struct ir_insn wc = mk(IR_CALL, sp);
+			wc.callee = wf;
+			emit(L, &wc);
+		}
+		in.op = IR_FUTURE;
+		if (mode != M_CALL)
+			in.k = L->ir->nsites++;
+		in.aux = mode == M_WAIT;
+		in.dst = new_reg(L, t_wrap(mode == M_WAIT ? TY_HANDLE : TY_FUTURE, g->ret), NULL);
+		emit(L, &in);
+		return deliver(L, vreg(in.dst, rty(L, in.dst)), d, sp);
+	}
+	struct type *r = g->ret;
+	if (r->kind == TY_UNIT) {   /* the handle itself carries nothing */
+		emit(L, &in);
+		return vnone();
+	}
+	struct dest dd;
+	if (d && d->kind == D_MEM && !ir_is_scalar(norm(r)) && d->ty == r)
+		dd = *d;
+	else if (d && d->kind == D_REG && ir_is_scalar(norm(r)) && rty(L, d->reg) == norm(r))
+		dd = *d;
+	else
+		dd = need_dest(L, r, NULL, sp);
+	if (dd.kind == D_REG)
+		in.dst = dd.reg;
+	else if (dd.kind == D_MEM)
+		in.sret = dd.reg;
+	emit(L, &in);
+	return deliver(L, dest_val(&dd), d, sp);
+}
+
 static struct val method(struct lower *L, struct node *x, struct dest *d, int mode)
 {
 	struct node *callee = x->a, *recv = callee->a;
@@ -3396,6 +4696,47 @@ static struct val method(struct lower *L, struct node *x, struct dest *d, int mo
 	if (unit_scale(m, &scale) && recv->kind == N_DECIMAL)
 		return deliver(L, vimm(decimal_times(recv, scale), rt), d, sp);
 	struct type *t = norm(strip_refs(nty(L, recv)));
+	if (is_seq(strip_refs(recv->ty)) && strcmp(m, "to_bytes")) {
+		/* a sequential array (docs/enums.md §8) */
+		struct type *st = seq_sub(L, recv->ty), *at;
+		uint32_t h = seq_view(L, agg_addr(L, recv, &at), sp);
+		if (!strcmp(m, "push") && x->n == 1) {
+			uint32_t mx = 0;
+			int k = -1;
+			if (growing(st) && (k = ds_of(L, recv, &mx, 0)) < 0)
+				unsupported(L, sp, "a push onto a caller's growing array in a function "
+					    "lowered without a call (its instances are per data stack, "
+					    "docs/stacks.md §7)");
+			return seq_push(L, h, st, k, mx, x->list[0], rt, d, sp);
+		}
+		if (!strcmp(m, "clear")) {
+			set_len(L, h, vimm(0, t_usize), sp);
+			return vnone();
+		}
+		struct val n = len_of(L, h, sp);
+		if (!strcmp(m, "byte_len"))
+			return deliver(L, n, d, sp);
+		if (!strcmp(m, "is_empty"))
+			return deliver(L, vreg(op2(L, IR_EQ, t_bool, n, vimm(0, t_usize), sp), t_bool), d,
+				       sp);
+		unsupported(L, sp, "'%s' on a sequential array", m);
+	}
+	if (growing(strip_refs(recv->ty)) && !strcmp(m, "push") && x->n == 1) {
+		/* push onto a data stack (docs/stacks.md §7) */
+		struct type *at;
+		uint32_t h = agg_addr(L, recv, &at), mx = 0;
+		int k = ds_of(L, recv, &mx, 0);
+		if (k < 0)
+			unsupported(L, sp, "a push onto a caller's growing array in a function lowered "
+				    "without a call (its instances are per data stack, docs/stacks.md §7)");
+		struct node *rn = unparen(recv);
+		ds_push(L, h, k, mx, x->list[0], rn->kind == N_IDENT ? real(rn->decl) : NULL, sp);
+		return vnone();
+	}
+	/* A program's handle is an engine's (docs/program.md §14): a call of
+	 * its runtime for the program's place. */
+	if (t->kind == TY_OPAQUE && t->decl && t->decl->kind == DK_PROGRAM)
+		return program_call(L, x, t, d, mode, 0);
 	switch (t->kind) {
 	case TY_INT: case TY_INTLIT:
 		if (unit_scale(m, &scale)) {
@@ -3430,6 +4771,14 @@ static struct val method(struct lower *L, struct node *x, struct dest *d, int mo
 		break;
 	case TY_FUTURE:
 		if (!strcmp(m, "block")) {
+			/* A program handle's wait, blocked on: the engine's spinning
+			 * form, no future (docs/program.md §14.2) */
+			struct node *rc = unparen(recv);
+			if (rc->kind == N_CALL && rc->a && rc->a->kind == N_MEMBER) {
+				struct type *ht = norm(strip_refs(nty(L, rc->a->a)));
+				if (ht->kind == TY_OPAQUE && ht->decl && ht->decl->kind == DK_PROGRAM)
+					return program_call(L, rc, ht, d, M_CALL, 1);
+			}
 			struct val f = rv(L, recv, NULL);
 			struct ir_opnd o = opnd(f);
 			struct type *r = t->a;
@@ -3627,6 +4976,8 @@ static struct val method(struct lower *L, struct node *x, struct dest *d, int mo
 			}
 			struct type *at;
 			uint32_t a = agg_addr(L, recv, &at);
+			if (pool_gen(t))
+				return pool_push_gen(L, a, v, rt, d, sp);
 			struct val n = pool_len(L, a, sp), cap = vimm(t->list[1]->len, us);
 			check(L, IR_CHECK_LT, IRT_BOUNDS, NULL, n, &cap, sp);
 			struct val k = vreg(op2(L, IR_ADD, us, n, vimm(1, us), sp), us);
@@ -3639,6 +4990,24 @@ static struct val method(struct lower *L, struct node *x, struct dest *d, int mo
 			struct val r = vreg(op1(L, IR_CAST, rt, vreg(op1(L, IR_CAST, rt->b, k, sp), rt->b),
 					        sp), rt);
 			return deliver(L, r, d, sp);
+		}
+		if (pool_gen(t) && !strcmp(m, "free") && x->n == 1) {
+			/* The slot's generation goes up by one, to even: free
+			 * (docs/bytes.md §5.2); a stale link traps. */
+			struct val lv = rv(L, x->list[0], NULL);
+			struct type *at;
+			uint32_t a = agg_addr(L, recv, &at);
+			if (lv.kind != V_REG)
+				unsupported(L, sp, "freeing this link");
+			struct val g = glink_gen(L, lv, sp);
+			struct val i = vreg(op2(L, IR_SUB, t_usize, link_slot(L, lv, sp), vimm(1, t_usize),
+						 sp), t_usize);
+			struct val n = pool_len(L, a, sp);
+			check(L, IR_CHECK_LT, IRT_BOUNDS, NULL, i, &n, sp);
+			pool_need_gen(L, a, i, &g, sp);
+			struct val ng = vreg(op2(L, IR_ADD, t_u8, g, vimm(1, t_u8), sp), t_u8);
+			store(L, pool_gen_addr(L, a, i, sp), ng, sp);
+			return vnone();
 		}
 		if (t->n && (!strcmp(t->name, "Atomic") || !strcmp(t->name, "Critical"))) {
 			/* Critical<T>.get/set are an Atomic's load/store: the bytes
@@ -3657,13 +5026,38 @@ static struct val method(struct lower *L, struct node *x, struct dest *d, int mo
 				return deliver(L, vreg(intrinsic(L, IRI_WAIT, NULL, ft, o, 1, IR_NONE, sp),
 						       ft), d, sp);
 			}
+			int rmw = !strcmp(m, "swap") || !strcmp(m, "add") || !strcmp(m, "sub") ||
+				  !strcmp(m, "or") || !strcmp(m, "and");
+			uint32_t isz = norm(in)->size;
+			if (rmw && x->n == 1 && t->name[0] == 'A' && exclusives(L) &&
+			    (isz == 1 || isz == 2 || isz == 4)) {
+				/* ARMv8-M Main (docs/ir.md §2.4): ldrex, the new value,
+				 * strex, again while the store failed */
+				struct type *nt = norm(in), *u32 = t_uint_bits(32);
+				struct val v = rv(L, x->list[0], in);
+				uint32_t again = new_block(L), done = new_block(L);
+				br(L, again, sp);
+				set_cur(L, again);
+				struct ir_opnd lo[1] = {OR(a)};
+				uint32_t old = intrinsic(L, IRI_LDREX, NULL, nt, lo, 1, IR_NONE, sp);
+				int op = !strcmp(m, "add") ? IR_ADD : !strcmp(m, "sub") ? IR_SUB
+					: !strcmp(m, "or") ? IR_OR : IR_AND;
+				struct val nv = m[1] == 'w' ? v : vreg(op2(L, op, nt, vreg(old, nt), v, sp), nt);
+				struct ir_opnd so[2] = {OR(a), opnd(nv)};
+				uint32_t st = intrinsic(L, IRI_STREX, NULL, u32, so, 2, IR_NONE, sp);
+				cbr(L, vreg(op2(L, IR_NE, t_bool, vreg(st, u32), vimm(0, u32), sp), t_bool), again,
+				    done, sp);
+				set_cur(L, done);
+				return m[1] == 'w' ? deliver(L, vreg(old, nt), d, sp) : vnone();
+			}
 			if (!strcmp(m, "swap") && x->n == 1) {
 				o[1] = opnd(rv(L, x->list[0], in));
 				return deliver(L, vreg(intrinsic(L, IRI_ATOMIC_SWAP, NULL, norm(in), o, 2,
 								 IR_NONE, sp), norm(in)), d, sp);
 			}
 			int id = !strcmp(m, "store") ? IRI_ATOMIC_STORE : !strcmp(m, "add") ? IRI_ATOMIC_ADD
-				: !strcmp(m, "sub") ? IRI_ATOMIC_SUB : -1;
+				: !strcmp(m, "sub") ? IRI_ATOMIC_SUB : !strcmp(m, "or") ? IRI_ATOMIC_OR
+				: !strcmp(m, "and") ? IRI_ATOMIC_AND : -1;
 			if (id >= 0 && x->n == 1) {
 				o[1] = opnd(rv(L, x->list[0], in));
 				intrinsic(L, id, NULL, NULL, o, 2, IR_NONE, sp);
@@ -3699,6 +5093,16 @@ static struct val call(struct lower *L, struct node *x, struct dest *d, int mode
 	if (x->n > IR_MAX_ARGS) {
 		error_at(sp, "a call with more than IR_MAX_ARGS (%d) arguments", IR_MAX_ARGS);
 		stop(L);
+	}
+	if (cd && cd->kind == DK_BUILTIN && !strcmp(cd->name, "assert") && x->n == 1) {
+		/* assert(c): a false c traps with reason assert at the call
+		 * (docs/ir.md §4, docs/tools.md §2.3). */
+		uint32_t ok = new_block(L), bad = new_block(L);
+		cbr(L, rv(L, x->list[0], t_bool), ok, bad, sp);
+		set_cur(L, bad);
+		trap(L, IRT_ASSERT, sp);
+		set_cur(L, ok);
+		return vnone();
 	}
 	if (cd && cd->kind == DK_BUILTIN) {
 		int some = !strcmp(cd->name, "Some"), ok = !strcmp(cd->name, "Ok"),
@@ -3795,6 +5199,10 @@ static struct val ex1(struct lower *L, struct node *x, struct dest *d)
 		struct type *t = norm(nty(L, x));
 		if (t->kind == TY_INT && (t->flags & INT_FIXED))  /* 21.5 as a q<8,8> */
 			return deliver(L, vimm(decimal_raw(x, t), t), d, x->sp);
+		if (t->kind == TY_FLOAT) {  /* 1.5 as an f32: its bits */
+			need_type(L, t, x->sp);
+			return deliver(L, vimm(decimal_f32(x), t), d, x->sp);
+		}
 		unsupported(L, x->sp, "a decimal number other than with a unit method or as fixed "
 			    "point");
 		break;
@@ -3847,7 +5255,7 @@ static struct val ex1(struct lower *L, struct node *x, struct dest *d)
 		return vnone();
 	case N_RETURN:
 		if (x->b)
-			unsupported(L, x->sp, "'return ... from'");
+			return return_from(L, x);
 		return emit_return(L, x->a, x->sp);
 	case N_BREAK: {
 		struct loop *lp = L->fr->loop;
@@ -3859,6 +5267,7 @@ static struct val ex1(struct lower *L, struct node *x, struct dest *d)
 			else
 				ex(L, x->a, NULL);
 		}
+		ds_reset(L, lp->dsn, x->sp);
 		br(L, lp->brk, x->sp);
 		return vnone();
 	}
@@ -3866,6 +5275,7 @@ static struct val ex1(struct lower *L, struct node *x, struct dest *d)
 		struct loop *lp = L->fr->loop;
 		if (!lp)
 			unsupported(L, x->sp, "'continue' here");
+		ds_reset(L, lp->dsn, x->sp);
 		br(L, lp->cont, x->sp);
 		return vnone();
 	}
@@ -3962,6 +5372,24 @@ static int is_wild(struct lower *L, struct node *p)
 	return p->kind == N_IDENT && p->name == L->underscore;
 }
 
+/* A name bound to a payload field of a variable-mode value is the field
+ * itself: a binding in memory at the field's address (docs/enums.md §5). */
+static int alias_bind(struct lower *L, struct node *p, struct decl *d, uint32_t fa, struct type *ft)
+{
+	if (p) {
+		p = unparen(p);
+		if (!is_binding_ident(p))
+			return 0;
+		d = real(p->decl);
+	}
+	if (!d || !d->payload)
+		return 0;
+	struct binding *b = bind(L, L->fr, d, B_MEM);
+	b->ty = ft;
+	b->reg = fa;
+	return 1;
+}
+
 static void pat_fields(struct lower *L, struct node *p, uint32_t a, struct type *t, uint32_t var,
 		       int payload, uint32_t fail)
 {
@@ -3988,7 +5416,8 @@ static void pat_fields(struct lower *L, struct node *p, uint32_t a, struct type 
 			ft = t->list[n];
 			fa = field_addr(L, a, n, NULL, ft, e->sp);
 		}
-		pat(L, e, vmem(fa, ft), ft, fail);
+		if (!(payload && alias_bind(L, e, NULL, fa, ft)))
+			pat(L, e, vmem(fa, ft), ft, fail);
 		n++;
 	}
 }
@@ -4016,6 +5445,8 @@ static void pat_record(struct lower *L, struct node *p, uint32_t a, struct type 
 			ft = field_type(t, fnode);
 			fa = field_addr(L, a, (uint32_t)k, fp->name, ft, fp->sp);
 		}
+		if (var >= 0 && alias_bind(L, fp->a, fp->a ? NULL : real(fp->decl), fa, ft))
+			continue;
 		if (fp->a)
 			pat(L, fp->a, vmem(fa, ft), ft, fail);
 		else if (fp->decl)
@@ -4228,6 +5659,7 @@ static struct val block(struct lower *L, struct node *x, struct dest *d)
 	if (x->kind != N_BLOCK)
 		return ex(L, x, d);
 	struct val v = vnone();
+	uint32_t n0 = L->ndsm;
 	for (uint32_t i = 0; i < x->n; i++) {
 		struct node *s = x->list[i];
 		if (i + 1 == x->n && is_value_stmt(s))
@@ -4235,6 +5667,8 @@ static struct val block(struct lower *L, struct node *x, struct dest *d)
 		else
 			ex(L, s, NULL);
 	}
+	ds_reset(L, n0, x->sp);  /* the scope's growing arrays: one store per stack */
+	L->ndsm = n0;
 	return v;
 }
 
@@ -4243,10 +5677,13 @@ static struct val block(struct lower *L, struct node *x, struct dest *d)
 static void leave(struct lower *L, span sp)
 {
 	struct frame *F = L->fr;
+	ds_reset(L, F->dsn, sp);
 	if (F->inl) {
 		br(L, F->rblock, sp);
 		return;
 	}
+	if (F->hidden)  /* a plain return of a chain member: Ok */
+		set_tag(L, 0, 0, sp);
 	struct ir_insn in = mk(L->f->flags & IRF_ISR ? IR_ISR_EXIT : IR_RET, sp);
 	emit(L, &in);
 }
@@ -4255,6 +5692,12 @@ static void ret_val(struct lower *L, struct val v, span sp)
 {
 	struct frame *F = L->fr;
 	if (F->rkind == R_NONE || v.kind == V_NONE) {
+		leave(L, sp);
+		return;
+	}
+	if (F->hidden && !F->inl) {  /* a chain member's scalar T: Ok(v) */
+		v = coerce(L, v, F->ret, sp);
+		store(L, payload_addr(L, 0, 0, 0, sp), v, sp);
 		leave(L, sp);
 		return;
 	}
@@ -4268,6 +5711,7 @@ static void ret_val(struct lower *L, struct val v, span sp)
 		unsupported(L, sp, "returning a %s reference from '%s', whose result type does not "
 			    "name the space", ir_space_name(rsp(rty(L, v.reg))), L->f->name);
 	struct ir_opnd o = opnd(v);
+	ds_reset(L, F->dsn, sp);
 	struct ir_insn in = mk(IR_RET, sp);
 	in.a = &o;
 	in.n = 1;
@@ -4328,9 +5772,190 @@ static void cond_branch(struct lower *L, struct node *c, uint32_t t, uint32_t f)
 	cbr(L, rv(L, c, t_bool), t, f, c->sp);
 }
 
+/* exec.event.exec_full(), the standard library's `#[intrinsic] fn
+ * exec_full() -> bool`: whether async fn main runs on the full executor
+ * (docs/exec.md §14.1). 1 or 0 when cond is a call of it, else -1. The
+ * HAL writes `if event.exec_full() { … } else { … }`, and only the branch
+ * the program's executor takes is lowered, so a program on the micro
+ * executor gets exactly the IR it got before the full executor existed. */
+static int is_core_call(const struct node *c)
+{
+	while (c && c->kind == N_PAREN)
+		c = c->a;
+	struct decl *fd = c && c->kind == N_CALL && !c->n && c->a ? real(c->a->decl) : NULL;
+	return fd && fd->kind == DK_FN && fd->node && !fd->node->c && fd->name &&
+	       !strcmp(fd->name, "core_number") && fd->mod && !strcmp(fd->mod->name, "hal.cpu") &&
+	       attr(fd->node, ATTR_INTRINSIC);
+}
+
+static int exec_full_cond(struct lower *L, const struct node *c)
+{
+	while (c && c->kind == N_PAREN)
+		c = c->a;
+	/* hal.cpu.core_number() == K, != K: the program's core (docs/cores.md §2),
+	 * folded so that the HAL's per-core registers cost a program nothing */
+	if (c && c->kind == N_BINARY && (c->op == TOK_EQ_EQ || c->op == TOK_BANG_EQ) &&
+	    c->b && c->b->kind == N_INT && is_core_call(c->a)) {
+		uint64_t k;
+		if (int_literal(c->b, &k) == 0)
+			return (k == L->ir->core) == (c->op == TOK_EQ_EQ);
+	}
+	if (!c || c->kind != N_CALL || c->n || !c->a)
+		return -1;
+	const struct node *callee = c->a;
+	struct type *targ = NULL;
+	if (callee->kind == N_INST && callee->n == 1 && callee->a) {
+		targ = T(L, callee->list[0]->ty);
+		callee = callee->a;
+	}
+	struct decl *fd = real(callee->decl);
+	if (!fd || fd->kind != DK_FN || !fd->node || fd->node->c || !fd->name ||
+	    (strcmp(fd->name, "exec_full") && strcmp(fd->name, "prio") &&
+	     strcmp(fd->name, "executor") && strcmp(fd->name, "word_sized")) ||
+	    !attr(fd->node, ATTR_INTRINSIC))
+		return -1;
+	/* exec.event.executor(): whether the program runs an executor at all;
+	 * sync.word_sized<T>(): whether T is an integer of at most 4 bytes,
+	 * which a Spsc carries in a FIFO word (docs/cores.md §4) */
+	if (!strcmp(fd->name, "executor"))
+		return L->p->has_exec != 0;
+	if (!strcmp(fd->name, "word_sized"))
+		return targ && targ->kind == TY_INT && targ->bits && targ->bits <= 32 &&
+		       !(targ->flags & INT_ENDIAN);
+	/* exec.event.prio(): whether the program has priority executors
+	 * (docs/exec.md §15), folded the same way */
+	if (!strcmp(fd->name, "prio"))
+		return L->p->exec_levels != 0;
+	return L->p->exec_full != 0;
+}
+
+/* exec.full's with_timeout or join, when call calls it (docs/exec.md
+ * §14.8). */
+static struct decl *wait_fn_of(struct node *call)
+{
+	struct node *c = call->a;
+	struct decl *fd = c && (c->kind == N_IDENT || c->kind == N_MEMBER) ? real(c->decl) : NULL;
+	if (!fd || fd->kind != DK_FN || !fd->node || fd->node->c || !fd->mod ||
+	    strcmp(fd->mod->name, "exec.full") ||
+	    (strcmp(fd->name, "with_timeout") && strcmp(fd->name, "join")))
+		return NULL;
+	return fd;
+}
+
+/* The await of `R = await_take f` into its place: a register, or the
+ * address an aggregate goes to. */
+static void take_into(struct lower *L, struct ir_opnd *f, struct type *rt, uint32_t addr, span sp)
+{
+	struct ir_insn tk = mk(IR_AWAIT_TAKE, sp);
+	tk.a = f;
+	tk.n = 1;
+	if (rt->kind == TY_UNIT || rt->kind == TY_NEVER || addr == IR_NONE) {
+		emit(L, &tk);
+	} else if (ir_is_scalar(norm(rt))) {
+		tk.dst = new_reg(L, norm(rt), NULL);
+		emit(L, &tk);
+		store(L, addr, vreg(tk.dst, norm(rt)), sp);
+	} else {
+		tk.sret = addr;
+		emit(L, &tk);
+	}
+}
+
+/* await with_timeout(d, f): a select of f and exec.full's
+ * timeout_wait(d) (hal.timer.after), Ok(f's result) in the one arm and
+ * Err(Timeout.Elapsed) in the other, the losing future cancelled. await
+ * join(a, b, …): one await point on all the futures (docs/ir.md §2),
+ * their results into the tuple's fields. Both are awaited where they are
+ * called; the futures they take are built right there. */
+static struct val await_wait_fn(struct lower *L, struct node *call, struct decl *fd, struct dest *d,
+				span sp)
+{
+	struct type *ft = nty(L, call), *rt = ft && ft->kind == TY_FUTURE ? ft->a : NULL;
+	if (!rt)
+		unsupported(L, sp, "this %s", fd->name);
+	struct dest dd = need_dest(L, rt, d && d->kind && norm(d->ty) == norm(rt) ? d : NULL, sp);
+	if (dd.kind != D_MEM)
+		unsupported(L, sp, "this %s", fd->name);
+	if (!strcmp(fd->name, "join")) {
+		struct ir_opnd fs[IR_MAX_ARGS];
+		if (call->n > IR_MAX_ARGS)
+			unsupported(L, sp, "a join of more than %d futures", IR_MAX_ARGS);
+		for (uint32_t i = 0; i < call->n; i++) {
+			struct val f = rv(L, call->list[i], NULL);
+			if (f.kind != V_REG)
+				unsupported(L, call->list[i]->sp, "this future");
+			fs[i] = opnd(f);
+		}
+		uint32_t resume = new_block(L);
+		struct ir_insn ap = mk(IR_AWAIT_POINT, sp);
+		ap.a = fs;
+		ap.n = call->n;
+		ap.k = L->f->nawait++;
+		ap.succ = &resume;
+		ap.nsucc = 1;
+		emit(L, &ap);
+		set_cur(L, resume);
+		for (uint32_t i = 0; i < call->n; i++) {
+			struct type *et = rt->list[i];
+			uint32_t fa = et->kind == TY_UNIT ? IR_NONE : field_addr(L, dd.reg, i, NULL, et, sp);
+			take_into(L, &fs[i], et, fa, sp);
+		}
+		return dest_val(&dd);
+	}
+	struct decl *td = symtab_get(&fd->mod->items, intern_cstr(&L->p->names, "timeout_wait"));
+	if (!td || td->kind != DK_FN || !td->node || !ir_lowered_alone(td->node))
+		unsupported(L, sp, "with_timeout without exec.full's timeout_wait");
+	struct val dv = rv(L, call->list[0], fd->ty->list[0]);
+	struct val f = rv(L, call->list[1], NULL);
+	if (f.kind != V_REG)
+		unsupported(L, call->list[1]->sp, "this future");
+	struct ir_func *tg = instance(L, td, NULL, 0, NULL, 0, sp);
+	if (!tg)
+		stop(L);
+	struct ir_opnd ta = opnd(dv);
+	struct ir_insn fi = mk(IR_FUTURE, sp);
+	fi.callee = tg;
+	fi.a = &ta;
+	fi.n = 1;
+	fi.dst = new_reg(L, t_wrap(TY_FUTURE, tg->ret), NULL);
+	emit(L, &fi);
+	struct ir_opnd fs[2] = {opnd(f), OR(fi.dst)};
+	uint32_t arms[2] = {new_block(L), new_block(L)}, join = new_block(L);
+	struct ir_insn sel = mk(IR_SELECT, sp);
+	sel.a = fs;
+	sel.n = 2;
+	sel.succ = arms;
+	sel.nsucc = 2;
+	emit(L, &sel);
+	struct type *ok = rt->a;
+	for (uint32_t k = 0; k < 2; k++) {
+		set_cur(L, arms[k]);
+		if (k == 0) {
+			uint32_t pa = ok->kind == TY_UNIT ? IR_NONE : payload_addr(L, dd.reg, 0, 0, sp);
+			take_into(L, &fs[0], ok, pa, sp);
+		} else {
+			take_into(L, &fs[1], t_unit, IR_NONE, sp);
+			set_tag(L, payload_addr(L, dd.reg, 1, 0, sp), 0, sp);   /* Timeout.Elapsed */
+		}
+		struct ir_insn cn = mk(IR_CANCEL, sp);
+		cn.a = &fs[1 - k];
+		cn.n = 1;
+		emit(L, &cn);
+		set_tag(L, dd.reg, k, sp);
+		br(L, join, sp);
+	}
+	set_cur(L, join);
+	return dest_val(&dd);
+}
+
 static struct val if_expr(struct lower *L, struct node *x, struct dest *d)
 {
 	span sp = x->sp;
+	int full = exec_full_cond(L, x->a);
+	if (full == 1)
+		return block(L, x->b, d);
+	if (full == 0)
+		return x->c ? block(L, x->c, d) : vnone();
 	struct type *t = nty(L, x);
 	struct dest dd = {0, 0, NULL};
 	if (x->c)
@@ -4355,7 +5980,7 @@ static void while_loop(struct lower *L, struct node *x)
 	set_cur(L, head);
 	cond_branch(L, x->a, body, exit);
 	set_cur(L, body);
-	struct loop lp = {L->fr->loop, exit, head, {0, 0, NULL}};
+	struct loop lp = {L->fr->loop, exit, head, {0, 0, NULL}, L->ndsm};
 	L->fr->loop = &lp;
 	block(L, x->b, NULL);
 	L->fr->loop = lp.up;
@@ -4370,7 +5995,7 @@ static struct val loop_expr(struct lower *L, struct node *x, struct dest *d)
 	uint32_t head = new_block(L), exit = new_block(L);
 	br(L, head, x->sp);
 	set_cur(L, head);
-	struct loop lp = {L->fr->loop, exit, head, dd};
+	struct loop lp = {L->fr->loop, exit, head, dd, L->ndsm};
 	L->fr->loop = &lp;
 	block(L, x->a, NULL);
 	L->fr->loop = lp.up;
@@ -4381,10 +6006,50 @@ static struct val loop_expr(struct lower *L, struct node *x, struct dest *d)
 	return dest_val(&dd);
 }
 
+/* for s in xs over a sequential array (docs/enums.md §8): a reference
+ * to each element in turn, the next one by next_variant, up to the byte
+ * length taken once. */
+static void seq_for(struct lower *L, struct node *x)
+{
+	struct node *it = unparen(x->b);
+	span sp = x->sp;
+	struct type *st = seq_sub(L, it->ty), *at;
+	uint32_t h = agg_addr(L, it, &at);
+	struct type *ht = rty(L, h), *pt = x->a ? x->a->ty : NULL;
+	int mut = pt && pt->kind == TY_REF && (pt->sub & REF_MUT) && (ht->sub & REF_MUT);
+	struct type *et = ref_to(L, st->a, rsp(ht), mut);
+	uint32_t head = new_block(L), body = new_block(L), step = new_block(L), exit = new_block(L);
+	struct val n = len_of(L, h, sp);
+	uint32_t e0 = elem_addr(L, h, vimm(0, t_usize), sp);
+	uint32_t cur = new_reg(L, et, NULL);
+	copy_to(L, cur, vreg(rty(L, e0) == et ? e0 : op1(L, IR_CAST, et, vreg(e0, NULL), sp), et), sp);
+	struct val b0 = vreg(op1(L, IR_CAST, t_usize, vreg(cur, et), sp), t_usize);
+	struct val end = vreg(op2(L, IR_ADD, t_usize, b0, n, sp), t_usize);
+	br(L, head, sp);
+	set_cur(L, head);
+	struct val at_ = vreg(op1(L, IR_CAST, t_usize, vreg(cur, et), sp), t_usize);
+	cbr(L, vreg(op2(L, IR_LT, t_bool, at_, end, sp), t_bool), body, exit, sp);
+	set_cur(L, body);
+	pat(L, x->a, vreg(cur, et), et, IR_NONE);
+	struct loop lp = {L->fr->loop, exit, step, {0, 0, NULL}, L->ndsm};
+	L->fr->loop = &lp;
+	block(L, x->c, NULL);
+	L->fr->loop = lp.up;
+	br(L, step, sp);
+	set_cur(L, step);
+	copy_to(L, cur, vreg(next_variant(L, cur, sp), et), sp);
+	br(L, head, sp);
+	set_cur(L, exit);
+}
+
 static void for_loop(struct lower *L, struct node *x)
 {
 	struct node *it = unparen(x->b);
 	span sp = x->sp;
+	if (is_seq(strip_refs(it->ty))) {
+		seq_for(L, x);
+		return;
+	}
 	uint32_t head = new_block(L), body = new_block(L), step = new_block(L), exit = new_block(L);
 	uint32_t k;
 	struct val hi, elem_addr_base = vnone();
@@ -4429,7 +6094,7 @@ static void for_loop(struct lower *L, struct node *x)
 		ev = vmem(ea, at->a);
 		pat(L, x->a, ev, at->a, IR_NONE);
 	}
-	struct loop lp = {L->fr->loop, exit, step, {0, 0, NULL}};
+	struct loop lp = {L->fr->loop, exit, step, {0, 0, NULL}, L->ndsm};
 	L->fr->loop = &lp;
 	block(L, x->c, NULL);
 	L->fr->loop = lp.up;
@@ -4557,6 +6222,41 @@ static void binding_stmt(struct lower *L, struct node *x)
 	}
 	if (is_binding_ident(p)) {
 		struct decl *d = real(p->decl);
+		const struct ds_value *dv = growing(d->ty) || (is_ref(d->ty) && growing(d->ty->a))
+			? ds_value_of(L->p, d) : NULL;
+		if (growing(d->ty)) {  /* a growing array (docs/stacks.md §7) */
+			if (!dv)
+				unsupported(L, sp, "a growing array in a function no entry point reaches "
+					    "(docs/stacks.md §1)");
+			struct type *view = T(L, d->ty);
+			struct binding *b = bind(L, L->fr, d, B_MEM);
+			b->ty = view;
+			if (dv->kind == DSV_RET) {  /* the caller's array, built in place */
+				b->reg = 0;
+				int last = (ds_pushed(L->p, L->f->fn) >> DS_RET & 1) && L->f->ndskey;
+				b->ds = last ? (int)(L->f->dskey[L->f->ndskey - 1] & 0xFF) : -1;
+				b->dsmax = last ? L->f->dskey[L->f->ndskey - 1] >> 8 : 0;
+				ds_init(L, 0, b->ds, b->dsmax, x->c, d, sp);
+				return;
+			}
+			b->ds = dv->stack;
+			b->dsmax = dv->max_check ? dv->max : 0;
+			b->reg = ds_alloc(L, dv->stack, view, sp);
+			struct node *c = unparen(x->c);
+			if (c && c->kind == N_CALL) {
+				int save = L->dsret;
+				uint32_t savem = L->dsretmax;
+				L->dsret = b->ds;
+				L->dsretmax = b->dsmax;
+				struct dest dd = {D_MEM, b->reg, view};
+				ex(L, c, &dd);
+				L->dsret = save;
+				L->dsretmax = savem;
+				return;
+			}
+			ds_init(L, b->reg, b->ds, b->dsmax, c, d, sp);
+			return;
+		}
 		struct type *t = T(L, d->ty);
 		if (t->kind == TY_ARRAY && t->sub == ARR_FROZEN && init &&
 		    (init->kind == N_ARRAY || init->kind == N_STRING || init->kind == N_BYTES)) {
@@ -4581,6 +6281,17 @@ static void binding_stmt(struct lower *L, struct node *x)
 		}
 		if (t->kind == TY_INTLIT || space_generic(t)) {
 			bind_val(L, d, rv(L, x->c, t->kind == TY_INTLIT ? NULL : t), t, sp);
+			if (dv && dv->kind == DSV_REF) {  /* a reference pushed through */
+				struct binding *b = lookup(L, d);
+				uint32_t mx = 0;
+				if (b && dv->param >= 0) {
+					b->ds = ds_of(L, x->c, &mx, 0);
+					b->dsmax = mx;
+				} else if (b) {
+					b->ds = dv->stack;
+					b->dsmax = dv->max_check ? dv->max : 0;
+				}
+			}
 			return;
 		}
 		struct binding *b = new_local(L, d, t, sp);
@@ -4640,6 +6351,11 @@ static int compound_op(int op)
 
 static void assign(struct lower *L, struct node *x)
 {
+	/* `_ = v`: v for what it does, its value dropped (docs/async.md §10.1). */
+	if (x->op == TOK_EQ && x->a->kind == N_IDENT && x->a->name && !strcmp(x->a->name, "_")) {
+		ex(L, x->b, NULL);
+		return;
+	}
 	span sp = x->sp;
 	struct type *ta = nty(L, x->a), *tb = nty(L, x->b);
 	int op = compound_op(x->op);
@@ -4742,7 +6458,21 @@ static void lower_func(struct lower *L, struct ir_func *g)
 		emit(L, &in);
 	}
 	scan_addressed(L, fn->c);
-	if (g->sret) {
+	if (g->sret && member_of(L, g->decl)) {
+		/* Its own T, as Ok: an aggregate built in place in the payload,
+		 * a scalar stored there when it returns; every plain return
+		 * sets the tag Ok, an unwind Err (§2, "return … from"). */
+		root.hidden = 1;
+		root.ret = g->ret->a;
+		if (ir_is_scalar(root.ret)) {
+			root.rkind = R_REG;
+		} else if (root.ret->kind != TY_UNIT) {
+			root.rkind = R_MEM;
+			root.rd.kind = D_MEM;
+			root.rd.reg = payload_addr(L, 0, 0, 0, g->sp);
+			root.rd.ty = root.ret;
+		}
+	} else if (g->sret) {
 		root.rkind = R_MEM;
 		root.rd.kind = D_MEM;
 		root.rd.reg = 0;
@@ -4770,6 +6500,19 @@ static void lower_func(struct lower *L, struct ir_func *g)
 			b->ty = pt;
 		}
 	}
+	/* the stacks of the arrays its pushes reach, from the instance */
+	uint32_t pushed = ds_pushed(L->p, fn), ki = 0;
+	for (uint32_t i = 0; i < fn->n && i < DS_RET; i++) {
+		if (!(pushed >> i & 1))
+			continue;
+		struct binding *b = fn->list[i]->decl ? lookup(L, fn->list[i]->decl) : NULL;
+		if (b && ki < g->ndskey) {
+			b->ds = (int)(g->dskey[ki] & 0xFF);
+			b->dsmax = g->dskey[ki] >> 8;
+		}
+		ki++;
+	}
+	L->ndsm = 0;
 	if (ir_is_from_bytes(g->decl))
 		synth_from_bytes(L, g);
 	else
@@ -4892,6 +6635,18 @@ static void fb_pool_link(struct lower *L, struct fb *F, uint32_t p, struct type 
 		}
 	if (!a)  /* the checker refused it (wire_why) */
 		unsupported(L, sp, "a pool link with no Pool of its target around it");
+	if (lt->flags & REF_GEN) {
+		/* slot 1 ..= count in the low byte, an odd generation in the
+		 * high one: a link push made (docs/bytes.md §5.2) */
+		struct val v = vreg(op1(L, IR_CAST, lt, vreg(raw, w), sp), lt);
+		struct val i = vreg(op2(L, IR_SUB, us, link_slot(L, v, sp), vimm(1, us), sp), us);
+		fb_need(L, F, vreg(op2(L, IR_LT, t_bool, i, a->count, sp), t_bool), FB_LINK);
+		struct val odd = vreg(op2(L, IR_AND, t_u8, glink_gen(L, v, sp), vimm(1, t_u8), sp), t_u8);
+		fb_need(L, F, vreg(op2(L, IR_NE, t_bool, odd, vimm(0, t_u8), sp), t_bool), FB_LINK);
+		br(L, done, sp);
+		set_cur(L, done);
+		return;
+	}
 	struct val k = vreg(op1(L, IR_CAST, us, vreg(raw, w), sp), us);
 	fb_need(L, F, vreg(op2(L, IR_LE, t_bool, k, a->count, sp), t_bool), FB_LINK);
 	br(L, done, sp);
@@ -4980,6 +6735,70 @@ static void fb_elems(struct lower *L, struct fb *F, uint32_t p, struct type *at,
 	F->narrs--;
 }
 
+/* A sequential array (docs/enums.md §9): its length within N, then
+ * element by element a tag that names a variant, the element (next_variant)
+ * ending within the length, and the payload of a variant that needs a
+ * test walked; the last element ends at the length. */
+static void fb_seq(struct lower *L, struct fb *F, uint32_t p, struct type *t, uint32_t depth)
+{
+	span sp = F->sp;
+	struct type *ev = t->a, *us = t_usize;
+	uint32_t h = seq_view(L, p, sp), nv = type_variant_count(ev);
+	struct val n = len_of(L, h, sp);
+	fb_need(L, F, vreg(op2(L, IR_LE, t_bool, n, vimm(t->len, us), sp), t_bool), FB_LENGTH);
+	struct type *et = ref_to(L, ev, rsp(rty(L, h)), 0);
+	uint32_t cur = new_reg(L, et, NULL);
+	copy_to(L, cur, vreg(seq_at(L, h, vimm(0, us), ev, 0, sp), et), sp);
+	struct val end = vreg(op2(L, IR_ADD, us, vreg(op1(L, IR_CAST, us, vreg(cur, et), sp), us), n,
+				  sp), us);
+	uint32_t head = new_block(L), body = new_block(L), out = new_block(L);
+	br(L, head, sp);
+	set_cur(L, head);
+	struct val at = vreg(op1(L, IR_CAST, us, vreg(cur, et), sp), us);
+	cbr(L, vreg(op2(L, IR_LT, t_bool, at, end, sp), t_bool), body, out, sp);
+	set_cur(L, body);
+	uint32_t tag = get_tag(L, cur, sp);
+	struct type *tt = rty(L, tag);
+	int dense = 1;
+	for (uint32_t k = 0; k < nv; k++)
+		dense &= tag_of(ev, k) == (int64_t)k;
+	if (dense) {  /* tags 0 .. nv - 1 */
+		fb_need(L, F, vreg(op2(L, IR_LT, t_bool, vreg(tag, tt), vimm(nv, tt), sp), t_bool), FB_TAG);
+	} else {
+		uint32_t known = new_block(L);
+		for (uint32_t k = 0; k < nv; k++) {
+			uint32_t next = new_block(L);
+			cbr(L, vreg(op2(L, IR_EQ, t_bool, vreg(tag, tt), vimm(tag_of(ev, k), tt), sp),
+				    t_bool), known, next, sp);
+			set_cur(L, next);
+		}
+		br(L, fb_fail(L, F, FB_TAG), sp);
+		set_cur(L, known);
+	}
+	uint32_t nx = next_variant(L, cur, sp);
+	struct val nxu = vreg(op1(L, IR_CAST, us, vreg(nx, et), sp), us);
+	fb_need(L, F, vreg(op2(L, IR_LE, t_bool, nxu, end, sp), t_bool), FB_LENGTH);
+	for (uint32_t k = 0; k < nv; k++) {
+		uint32_t np = struct_node(ev)->list[k]->n, any = 0;
+		for (uint32_t j = 0; j < np; j++)
+			any |= (uint32_t)fb_tests(payload_type(ev, k, j), depth + 1);
+		if (!any)
+			continue;
+		uint32_t hit = new_block(L), next = new_block(L);
+		cbr(L, vreg(op2(L, IR_EQ, t_bool, vreg(tag, tt), vimm(tag_of(ev, k), tt), sp), t_bool),
+		    hit, next, sp);
+		set_cur(L, hit);
+		for (uint32_t j = 0; j < np; j++)
+			if (fb_tests(payload_type(ev, k, j), depth + 1))
+				fb_walk(L, F, payload_addr(L, cur, k, j, sp), payload_type(ev, k, j), depth + 1);
+		br(L, next, sp);
+		set_cur(L, next);
+	}
+	copy_to(L, cur, vreg(nx, et), sp);
+	br(L, head, sp);
+	set_cur(L, out);
+}
+
 static void fb_walk(struct lower *L, struct fb *F, uint32_t p, struct type *t, uint32_t depth)
 {
 	span sp = F->sp;
@@ -5044,6 +6863,10 @@ static void fb_walk(struct lower *L, struct fb *F, uint32_t p, struct type *t, u
 		return;
 	}
 	case TY_ARRAY:
+		if (is_seq(t)) {
+			fb_seq(L, F, p, t, depth);
+			return;
+		}
 		if (t->sub == ARR_CAP) {  /* the length within the capacity */
 			struct val n = len_of(L, p, sp);
 			fb_need(L, F, vreg(op2(L, IR_LE, t_bool, n, vimm(t->len, t_usize), sp), t_bool),
@@ -5108,6 +6931,149 @@ int ir_is_from_bytes(const struct decl *d)
 	       !strcmp(d->name, "from_bytes") && attr(d->node, ATTR_INTRINSIC);
 }
 
+/* ---- 10c. next_variant for the backends (docs/enums.md §8) -----------------
+ * The backends see next_variant as what it stands for, rewritten here
+ * before they run: the element's tag, its size from the enum's size table
+ * (the flash static @E..sizes: one entry per tag value up to the largest,
+ * a u8, or a u16 when a variant passes 255 bytes), added to the address.
+ * When every variant has one size there is no table: the address plus
+ * that size. */
+
+static struct lower *lower_new(struct ir_program *ir, struct program *p);
+
+static struct ir_insn sel_insn(struct ir_program *ir, int op, uint32_t dst, struct ir_opnd *a,
+			       uint32_t n, span sp)
+{
+	(void)ir;
+	struct ir_insn in;
+	memset(&in, 0, sizeof in);
+	in.op = (uint16_t)op;
+	in.dst = dst;
+	in.a = a;
+	in.n = n;
+	in.sret = IR_NONE;
+	in.sp = sp;
+	return in;
+}
+
+static struct ir_static *size_table(struct lower *L, struct type *ev)
+{
+	struct ir_program *ir = L->ir;
+	for (uint32_t i = 0; i < ir->nstatics; i++)
+		if (ir->statics[i]->decl == NULL && ir->statics[i]->space == IRS_FLASH &&
+		    ir->statics[i]->ty->kind == TY_ARRAY && ir->statics[i]->init &&
+		    ir->statics[i]->init->ty == ev)
+			return ir->statics[i];
+	struct node *en = struct_node(ev);
+	int64_t top = 0;
+	uint32_t big = 0;
+	for (uint32_t k = 0; k < en->n; k++) {
+		if (tag_of(ev, k) > top)
+			top = tag_of(ev, k);
+		if (type_variant_size(ev, k) > 0xff)
+			big = 1;
+	}
+	struct type *et = big ? ity(L, "u16") : t_u8;
+	struct type *t = t_array(et, ARR_FIXED, (uint32_t)top + 1, NULL);
+	const char *mod = ev->decl->mod && strcmp(ev->decl->mod->name, "main") ? ev->decl->mod->name
+		: NULL;
+	struct ir_static *st = ir_static_new(ir, mod ? aprintf(L, "%s.%ssizes", mod, tys(ev))
+					     : aprintf(L, "%ssizes", tys(ev)), t, IRS_FLASH);
+	struct cval *v = cv_agg(L, CV_ARRAY, t, (uint32_t)top + 1);
+	v->ty = ev;  /* finds it again; the backends read the elements */
+	for (uint32_t i = 0; i <= (uint32_t)top; i++) {
+		v->u.agg.e[i].kind = CV_INT;
+		v->u.agg.e[i].ty = et;
+		v->u.agg.e[i].u.i = 0;
+	}
+	for (uint32_t k = 0; k < en->n; k++)
+		v->u.agg.e[tag_of(ev, k)].u.i = type_variant_size(ev, k);
+	st->init = v;
+	return st;
+}
+
+static void select_one(struct lower *L, struct ir_func *f, uint32_t b, const struct ir_insn *nv)
+{
+	struct ir_program *ir = L->ir;
+	struct type *pt = f->regs[nv->a[0].reg].ty, *ev = pt->a, *us = t_usize;
+	span sp = nv->sp;
+	uint32_t n = type_variant_count(ev), same = type_variant_size(ev, 0);
+	for (uint32_t k = 1; k < n; k++)
+		if (type_variant_size(ev, k) != same)
+			same = 0;
+	struct ir_opnd o[2];
+	struct ir_insn in;
+	uint32_t pu = ir_reg_new(ir, f, us, NULL);
+	o[0] = nv->a[0];
+	in = sel_insn(ir, IR_CAST, pu, o, 1, sp);
+	ir_append(ir, f, b, &in);
+	struct ir_opnd size = OI(same);
+	if (!same) {
+		uint32_t tag = ir_reg_new(ir, f, t_u8, NULL), ix = ir_reg_new(ir, f, us, NULL);
+		o[0] = nv->a[0];
+		in = sel_insn(ir, IR_GET_TAG, tag, o, 1, sp);
+		in.space = nv->space;
+		ir_append(ir, f, b, &in);
+		o[0] = OR(tag);
+		in = sel_insn(ir, IR_CAST, ix, o, 1, sp);
+		ir_append(ir, f, b, &in);
+		struct ir_static *st = size_table(L, ev);
+		uint32_t g = ir_reg_new(ir, f, ref_to(L, st->ty, IRS_FLASH, 0), NULL);
+		in = sel_insn(ir, IR_GLOBAL, g, NULL, 0, sp);
+		in.glob = st;
+		ir_append(ir, f, b, &in);
+		uint32_t e = ir_reg_new(ir, f, ref_to(L, st->ty->a, IRS_FLASH, 0), NULL);
+		o[0] = OR(g);
+		o[1] = OR(ix);
+		in = sel_insn(ir, IR_ELEM, e, o, 2, sp);
+		ir_append(ir, f, b, &in);
+		uint32_t sz = ir_reg_new(ir, f, st->ty->a, NULL);
+		o[0] = OR(e);
+		in = sel_insn(ir, IR_LOAD, sz, o, 1, sp);
+		in.space = IRS_FLASH;
+		ir_append(ir, f, b, &in);
+		uint32_t su = ir_reg_new(ir, f, us, NULL);
+		o[0] = OR(sz);
+		in = sel_insn(ir, IR_CAST, su, o, 1, sp);
+		ir_append(ir, f, b, &in);
+		size = OR(su);
+	}
+	uint32_t q = ir_reg_new(ir, f, us, NULL);
+	o[0] = OR(pu);
+	o[1] = size;
+	in = sel_insn(ir, IR_ADD, q, o, 2, sp);
+	ir_append(ir, f, b, &in);
+	o[0] = OR(q);
+	in = sel_insn(ir, IR_CAST, nv->dst, o, 1, sp);
+	ir_append(ir, f, b, &in);
+}
+
+void ir_select_variants(struct ir_program *ir)
+{
+	struct lower *L = ir->L ? ir->L : lower_new(ir, ir->p);
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		struct ir_func *f = ir->funcs[i];
+		for (uint32_t b = 0; b < f->nblocks; b++) {
+			struct ir_block *bb = &f->blocks[b];
+			uint32_t k = 0;
+			while (k < bb->n && bb->ins[k].op != IR_NEXT_VARIANT)
+				k++;
+			if (k == bb->n)
+				continue;
+			struct ir_insn *old = bb->ins;
+			uint32_t n = bb->n;
+			bb->ins = NULL;
+			bb->n = bb->cap = 0;
+			for (k = 0; k < n; k++) {
+				if (old[k].op == IR_NEXT_VARIANT)
+					select_one(L, f, b, &old[k]);
+				else
+					ir_append(ir, f, b, &old[k]);
+			}
+		}
+	}
+}
+
 /* ---- 11. the program ----------------------------------------------------- */
 
 static void lower_pending(struct lower *L)
@@ -5125,6 +7091,7 @@ static struct lower *lower_new(struct ir_program *ir, struct program *p)
 	L->ir = ir;
 	L->p = p;
 	L->underscore = intern_cstr(&p->names, "_");
+	L->dsret = -1;
 	for (int s = IRS_RAM; s <= IRS_IO; s++)
 		L->sp_names[s] = intern_cstr(&p->names, ir_space_name(s));
 	ir->L = L;
@@ -5136,7 +7103,8 @@ int ir_lowered_alone(const struct node *fn)
 {
 	struct decl *d = fn->decl;
 	return d && d->ty && d->ty->kind == TY_FN && fn->c && !(fn->a && fn->a->n) &&
-	       !is_type_fn((struct node *)fn) && !has_fn_param(d->ty) && !has_type_param(d->ty);
+	       !is_type_fn((struct node *)fn) && !has_fn_param(d->ty) && !has_type_param(d->ty) &&
+	       !attr((struct node *)fn, ATTR_COMPTIME);  /* only the interpreter runs it (docs/comptime.md §7) */
 }
 
 /* The all-ram spaces of fd's space-generic parameters. */
@@ -5204,6 +7172,32 @@ struct ir_func *ir_lower_fn(struct ir_program *ir, struct decl *fn, struct type 
 	struct ir_func *g = instance(L, fn, targs, n, spaces, ns, fn->sp);
 	if (g)
 		lower_pending(L);
+	return g && (g->flags & IRF_LOWERED) ? g : NULL;
+}
+
+struct ir_func *ir_lower_closer(struct ir_program *ir, struct decl *fn, struct type *t)
+{
+	struct lower *L = ir->L ? ir->L : lower_new(ir, ir->p);
+	fn = real(fn);
+	if (!fn || fn->kind != DK_FN || !fn->node || !fn->node->c || !fn->ty ||
+	    fn->ty->kind != TY_FN || fn->ty->n != 1 || has_fn_param(fn->ty) ||
+	    is_type_fn(fn->node))
+		return NULL;
+	const struct node *gens = fn->node->a;
+	uint32_t nt = gens ? gens->n : 0;
+	struct type *targs[16] = {0};
+	if (nt > 16)
+		return NULL;
+	if (nt)
+		unify(fn->ty->list[0], t, gens, targs);
+	for (uint32_t i = 0; i < nt; i++)
+		if (!targs[i] || has_generic(targs[i]))
+			return NULL;
+	uint8_t spaces[IR_MAX_ARGS];
+	uint32_t ns = ram_spaces(fn, spaces);
+	struct ir_func *g = instance(L, fn, targs, nt, spaces, ns, fn->node->nsp);
+	if (g && !(g->flags & (IRF_LOWERED | IRF_FAILED)))
+		lower_func(L, g);
 	return g && (g->flags & IRF_LOWERED) ? g : NULL;
 }
 

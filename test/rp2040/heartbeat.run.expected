@@ -1,0 +1,18 @@
+stop      until (asleep, wfi)
+time      337500000 cycles (2.700 s), 695243 executed, 336668706 asleep (2.693 s)
+core 1    held
+stack     core 0: 32 bytes (lowest MSP 0x20041fd8)
+exception core 0: 2704 taken, 0 tail-chained, nested 1 deep
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+UART0     tx "\x01\x00\x02\x00\x01\x00\x02\x00\x02\x00\x03\x00\x01\x00\x02\x00\x03\x00\x02\x00\x04\x00\x02\x00\x05\x00\x02\x00\x06\x00" (30 bytes), rx 0 bytes
+timer     2698847 us counted, 2698 alarms fired
+expect    2 met
+log       0.001187 info  heartbeat: led GPIO25, button GPIO2
+log       0.001361 info  led GPIO25 toggle 1
+log       0.502154 info  led GPIO25 toggle 2
+log       0.620155 info  button GPIO2 toggle 1
+log       1.003154 info  led GPIO25 toggle 3
+log       1.504154 info  led GPIO25 toggle 4
+log       2.005154 info  led GPIO25 toggle 5
+log       2.506154 info  led GPIO25 toggle 6
+--- exit 0

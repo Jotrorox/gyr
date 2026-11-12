@@ -1,0 +1,6 @@
+# mote: sim trait.mt --target rp2350
+# The text by DMA through the trait, then its first byte by the CPU.
+until 3ms
+uart GPIO0 115200
+expect uart GPIO0 "Mote\nM"
+expect stop sleep

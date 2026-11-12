@@ -1,0 +1,7 @@
+# mote: sim exact.mt --profile --xip
+# exact.mt in the simulator with the XIP cache on (docs/stack.md §10.2):
+# every function wholly in SRAM takes exactly the cycles mote timing
+# computes (checksum 156, fold 8, eight calls) or lies in its range (share
+# and the division helper), without a miss; those in flash, or that call
+# into it or read a flash constant, within worst + XIP miss cost.
+expect stop break

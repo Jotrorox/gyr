@@ -1,0 +1,6 @@
+--- stderr
+err_wait_unit.mt:8:14: error: a wait takes cycles or a duration, not a frequency: '4.mhz()'
+   8 |         wait 4.mhz() // error@+0: a wait takes cycles or a duration, not a frequency: '4.mhz()'
+     |              ^~~~~~~
+1 error generated.
+--- exit 1

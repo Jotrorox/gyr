@@ -1,0 +1,28 @@
+# mote: sim regs.hex --std ../../../std --target rp2040
+# The models' registers one by one (docs/sim_rp2.md §3-§8), worked out
+# from the datasheet: 0 XOSC_STATUS 0x01000000 (badwrite) after enable
+# 0x123, 1 cleared by its w1c; 2 PLL_SYS_CS 0x101 (bypass, refdiv 1, not
+# locked); 3 PLL_SYS_PWR 0x2D with pd cleared and postdivpd flipped: 0x24;
+# 4 SCRATCH0, 5 REASON 0; 6 CLK_GPOUT0_SELECTED 1, 7 ENABLED0 0xFFFFFFFF;
+# 8 CLK_REF_DIV after a byte store of 2: 0x02020202; 9 TIMELR 7, 10 TIMEHR
+# 5, 11 TIMERAWH 5 (no ticks: TICK.cycles is 0); 12 INTS 2 (INTF); 13
+# ARMED 2, 14 0 after its w1c; 15 PAUSE 1; 16 PADS GPIO6 0x56; 17
+# GPIO6_STATUS 0x000A2200 (outtopad, oetopad, infrompad, intoperi); 18
+# GPIO_IN 0xC0; 19 PROC0_INTS0 1 (GPIO0 low, level_low enabled); 20
+# UART0_FR 0x18 (busy, RX empty), 21 RIS 0x20 (TX at or below its level),
+# 22 PERIPHID0 0x11, 23 FR 0x90 when done; 24 GPIO_HI_OUT 0x3F; 25 FIFO_ST
+# 0x0A (rdy, roe) after an empty read, 26 0x02 after its w1c; 27
+# RESET_DONE's IO_BANK0 bit 0 back in reset. GPIO0 rises when UART0 takes
+# it (idle high), "A" and "B" in 8E2 frames toggle it 6 times each, and it
+# falls when the IO bank goes back into reset and lets it go.
+until 5ms
+expect mem 0x20000000 0 0 0 1 0 0 0 0 1 1 0 0 0x24 0 0 0
+expect mem 0x20000010 0x78 0x56 0x34 0x12 0 0 0 0 1 0 0 0 0xff 0xff 0xff 0xff
+expect mem 0x20000020 2 2 2 2 7 0 0 0 5 0 0 0 5 0 0 0
+expect mem 0x20000030 2 0 0 0 2 0 0 0 0 0 0 0 1 0 0 0
+expect mem 0x20000040 0x56 0 0 0 0 0x22 0x0a 0 0xc0 0 0 0 1 0 0 0
+expect mem 0x20000050 0x18 0 0 0 0x20 0 0 0 0x11 0 0 0 0x90 0 0 0
+expect mem 0x20000060 0x3f 0 0 0 0x0a 0 0 0 2 0 0 0 0 0 0 0
+expect GPIO0 toggles 14
+expect GPIO6 z at 749us
+expect stop break

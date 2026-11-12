@@ -1,0 +1,16 @@
+# Board log: test/hw/usb_period.sh -r test/hw/attiny85/probe.board.events against
+# test/hw/attiny85/probe on a real Digispark (ATtiny85, micronucleus V1.6 as
+# avrdude reports it), macOS host, 2026-11-05. Flashed with
+# ./mote flash test/hw/attiny85/probe -o $S/probe.hex; the raw transitions are
+# probe.board.events beside this file, re-checked by test/hw.sh with -f.
+usb_period: polling for micronucleus (16d0:0753) every 0.05 s, clock resolution 1e-09 s; the probe runs 60 s
+window    each absence within 59.250 .. 64.250 s
+     0.000 present at the start
+     4.241 gone: the probe starts
+    65.083 back: absence 1 lasted 60.841 s, within the window
+    70.058 gone: the probe starts (the bootloader was there 4.976 s)
+   130.824 back: absence 2 lasted 60.766 s, within the window
+   136.083 gone: the probe starts (the bootloader was there 5.258 s)
+   196.907 back: absence 3 lasted 60.824 s, within the window
+measured  3 absences, mean 60.810 s; the probe ran 60.000 s plus the way back onto the bus
+ok        every absence is the probe's run time within the tolerance

@@ -32,7 +32,9 @@
  *   - a use after the value was consumed (a double close);
  *   - an affine value moved out of a field or an element (destructure
  *     the container instead, which consumes it and binds the parts);
- *   - a scope end, return or `?` with the value still OWNED (a leak);
+ *   - a scope end, return or `?` with the value still OWNED (a leak),
+ *     or a call that may return early through a `return … from` chain
+ *     (affine_check_unwind(), docs/calls.md §5.2);
  *   - a join where one path consumed it and another did not;
  *   - a loop body that consumes a value from outside the loop;
  *   - an expression whose affine value is dropped: a statement (or a
@@ -68,6 +70,12 @@ struct af {
 	struct decl *d[MAX_TRACKED];
 	int16_t fld[MAX_TRACKED];  /* -1: the whole value; k: field k of a Busy */
 	uint8_t reported[MAX_TRACKED];
+	/* Where each value was last consumed, and the binding the consuming
+	 * expression initialises when that holds an affine value too (the
+	 * transfer `t` of `let t = ch.start(buf, …)`, docs/dma.md §1). */
+	struct node *mv_at[MAX_TRACKED];
+	const char *mv_into[MAX_TRACKED];
+	const char *into;
 	int n;
 	struct floop *loop;
 	const char *underscore;
@@ -77,6 +85,11 @@ struct af {
 	int quiet;
 	void (*at)(void *ctx, struct node *x, struct decl **d, int n);
 	void *ctx;
+	/* affine_check_unwind(): the calls that may return early through a
+	 * `return … from` chain (docs/calls.md §5), and what each says. */
+	struct node *const *unw;
+	const char *const *unw_how;
+	uint32_t nunw;
 };
 
 enum { M_VALUE, M_PLACE };
@@ -376,12 +389,24 @@ static void use_cell(struct af *A, int i, struct node *x, struct state *st, int 
 	if (i < 0 || st->s[i] == S_OUT)
 		return;
 	if (st->s[i] == S_MOVED) {
-		if (first(A, i))
+		if (!first(A, i))
+			return;
+		if (A->mv_into[i]) {
+			error_at(x->sp, "'%s' is used after it moved into '%s', which holds it now; it "
+				 "is not there to use until '%s' gives it back", cell_name(A, i),
+				 A->mv_into[i], A->mv_into[i]);
+			note_at(A->mv_at[i]->sp, "'%s' moves into '%s' here", cell_name(A, i),
+				A->mv_into[i]);
+		} else {
 			error_at(x->sp, "'%s' is used after it was consumed", cell_name(A, i));
+		}
 		return;
 	}
-	if (mode == M_VALUE)
+	if (mode == M_VALUE) {
 		st->s[i] = S_MOVED;
+		A->mv_at[i] = x;
+		A->mv_into[i] = A->into;
+	}
 }
 
 static void use_ident(struct af *A, struct node *x, struct state *st, int mode)
@@ -561,6 +586,9 @@ static void flow(struct af *A, struct node *x, struct state *st, int mode)
 					error_at(A->d[i]->sp, "'%s' is consumed inside a block that may run "
 						 "any number of times", cell_name(A, i));
 		}
+		for (uint32_t i = 0; i < A->nunw; i++)
+			if (A->unw[i] == x)
+				leak_check(A, st, 0, x->sp, A->unw_how[i]);
 		if (x->ty && x->ty->kind == TY_NEVER)
 			st->live = 0;
 		return;
@@ -579,10 +607,18 @@ static void flow(struct af *A, struct node *x, struct state *st, int mode)
 		scope_end(A, st, mark);
 		return;
 	}
-	case N_BINDING:
+	case N_BINDING: {
+		const char *outer = A->into;
+		struct node *pat = x->a;
+		while (pat && pat->kind == N_PAREN)
+			pat = pat->a;
+		A->into = pat && pat->kind == N_IDENT && x->c && x->c->ty && type_is_affine(x->c->ty)
+			? pat->name : NULL;
 		flow(A, x->c, st, M_VALUE);
+		A->into = outer;
 		bind(A, x->a, st, x->c && by_value(x->c->ty));
 		return;
+	}
 	case N_ASSIGN:
 		flow(A, x->b, st, M_VALUE);
 		if (x->op == TOK_EQ && x->a->kind == N_IDENT && x->a->decl &&
@@ -693,11 +729,15 @@ static void flow(struct af *A, struct node *x, struct state *st, int mode)
 }
 
 static void run(struct node *fn, int quiet, int async_main,
-		void (*at)(void *, struct node *, struct decl **, int), void *ctx)
+		void (*at)(void *, struct node *, struct decl **, int), void *ctx,
+		struct node *const *unw, const char *const *how, uint32_t nunw)
 {
 	struct af A;
 	struct state st;
 	memset(&A, 0, sizeof A);
+	A.unw = unw;
+	A.unw_how = how;
+	A.nunw = nunw;
 	A.quiet = quiet;
 	A.async_main = async_main;
 	A.at = at;
@@ -715,11 +755,17 @@ static void run(struct node *fn, int quiet, int async_main,
 
 void affine_check_fn(struct node *fn, int async_main)
 {
-	run(fn, 0, async_main, NULL, NULL);
+	run(fn, 0, async_main, NULL, NULL, NULL, NULL, 0);
+}
+
+void affine_check_unwind(struct node *fn, int async_main, struct node *const *calls,
+			 const char *const *how, uint32_t n)
+{
+	run(fn, 0, async_main, NULL, NULL, calls, how, n);
 }
 
 void affine_suspensions(struct node *fn,
 			void (*at)(void *ctx, struct node *x, struct decl **d, int n), void *ctx)
 {
-	run(fn, 1, 0, at, ctx);
+	run(fn, 1, 0, at, ctx, NULL, NULL, 0);
 }

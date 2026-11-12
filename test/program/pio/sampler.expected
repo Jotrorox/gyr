@@ -1,0 +1,20 @@
+program sampler @8:9
+  in clk: 1 pin
+  in din: 1 pin
+  out rx: u8 shift left 8
+      3..  @12:5    loop (forever: an iteration)
+      1..  @13:9      wait clk == 1
+        1  @14:9      rx.push(din, 1)
+      1..  @15:9      wait clk == 0
+      3..  total
+  pio: 3 instructions, wrap 0..2
+     0  2080  wait 1 gpio 0
+     1  4001  in pins, 1
+     2  2000  wait 0 gpio 0
+  CLKDIV    0x00010000  1: clk_sys, 125000000 Hz
+  EXECCTRL  0x00002000  wrap 2 -> 0
+  SHIFTCTRL 0x80890000  rx: autopush 8 left, join rx
+  PINCTRL   0x00000000  in din
+  load      word 0 waits on clk, word 2 waits on clk
+  placed    PIO0 machine 0, slots 0..2
+--- exit 0

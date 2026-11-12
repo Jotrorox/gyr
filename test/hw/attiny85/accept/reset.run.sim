@@ -1,0 +1,15 @@
+# mote: sim src/main.mt --bootloader none
+# accept.run.sim's image and presses, from reset instead of from the
+# bootloader's exit state: pressed at 100 ms, bouncing at 104 and 112 ms,
+# released at 300 ms, pressed at 500 ms. The same two relay toggles and
+# three heartbeat toggles: the program behaves the same from either state.
+until 1089ms
+at 100ms: PB0 low
+at 104ms: PB0 z
+at 112ms: PB0 low
+at 300ms: PB0 z
+at 500ms: PB0 low
+at 600ms: PB0 z
+expect PB2 toggles 2
+expect PB1 toggles 3
+expect stop sleep

@@ -1,0 +1,6 @@
+programs
+  core 0   fn main and its tasks, the ISRs
+  core 1   its block's statements, no executor
+statics
+  q              shared  core 0, core 1; core 1 pushes, core 0 pops (awaits), a ring of 2 x [u32; 4] in sram
+--- exit 0

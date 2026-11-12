@@ -1,0 +1,12 @@
+# mote: sim ssi.hex --std ../../../std --target rp2040
+# XIP_SSI and the flash behind it (docs/sim_rp2.md §9), started at the
+# vector table (the image has no second stage): the SSI as the boot ROM
+# leaves it, serial 0x03 reads. Code in SRAM turns it off, makes it a
+# transmit-and-receive port of 8-bit frames and reads the flash's JEDEC ID
+# (0x9F, then three bytes clocked out: Winbond 0xEF, 0x40, 0x15 for 16
+# Mbit), sets XIP up again and jumps to a flash line it has not fetched:
+# the miss is served (the report's fourth).
+expect r4 0xef
+expect r5 0x40
+expect r6 0x15
+expect stop break

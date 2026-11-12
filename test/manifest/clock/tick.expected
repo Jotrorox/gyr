@@ -1,0 +1,6 @@
+fn main() -> u32 main {
+bb0:
+  intrinsic spin(10000)
+  ret 992969
+}
+--- exit 0

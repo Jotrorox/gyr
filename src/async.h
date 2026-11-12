@@ -24,6 +24,9 @@
 #define ASYNC_MAX_POINTS 125   /* suspension points of one function */
 #define ASYNC_MAX_FIELDS 256   /* fields of one state struct */
 #define ASYNC_MAX_NEST 32      /* nested states inside one another */
+#define EXEC_MAX_WAKERS 32     /* wakers (ready bits) of the full executor */
+#define EXEC_MAX_SELECT 16     /* arms of one select on the full executor */
+#define EXEC_MAX_LEVELS 3      /* executors: thread mode's, high and mid (docs/exec.md §15) */
 
 /* Tag values (docs/async.md §3). */
 #define ASYNC_IDLE 0x00

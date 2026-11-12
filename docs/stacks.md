@@ -1,0 +1,542 @@
+# Data stacks — the specification of `src/stacks.c`
+
+This file is the spec of static-backed data stacks (Phase 2, task 30):
+where a growing array (`[T; >..]`, `[T; >..<]`) may live, the one-on-top
+rule and the liveness behind it, the stack assignment, the bounds, the
+region and its split, `mote size --stacks`, and the shape the IR gives
+them (docs/ir.md §4 points here). The code follows this file; when they
+disagree, the code is wrong or this file is changed first, in the same
+commit.
+
+doc.pdf, "Memory model": "There is no heap allocator in Mote on any tier.
+A program has the native call stack, static data, and N data stacks,
+where the compiler works out N … At most one resizable value is live per
+stack and it is always on top, so growth advances a pointer, never moves
+anything and never invalidates a reference into the value. Freeing a
+value, however deeply nested, is one store to the stack top at scope
+exit."
+
+## 1. The pass
+
+`stacks_check(p)` is the second half of root inference: roots.c checks
+references, this pass checks data stacks. It runs at the end of the
+front end, after `calls_check` (docs/calls.md), because its bounds need
+the constants comptime computed, its region needs mote.toml's `[memory]`
+and the manifest's RAM, and its capability check the manifest's `CAPS`.
+`mote check` and every command that builds run it, so they refuse the
+same programs. It reports errors and leaves its result on `p->stacks`
+(`struct ds_info`, `src/stacks.h`) for the IR's lowering (§7) and for
+`mote size --stacks` (§6).
+
+It looks at the functions a **runtime entry point** reaches, as
+docs/calls.md §3 defines them (`main` of the root module, every
+`#[isr]`, `#[trap]` and `#[thread]` function), through calls, spawns,
+functions named as values and the functions a trailing block is given to.
+A growing array in a function nothing reaches is not placed (the IR's
+eager lowering, `mote ir --after lower`, refuses it: "a growing array in
+a function no entry point reaches"). A function only comptime runs is not
+reached: comptime keeps growing arrays as values of its own
+(`test/stacks/comptime.mt`).
+
+One walk over each body (bounded by the AST like every walk of the front
+end) collects the function's growing arrays, the local references
+through which it pushes, its pushes and its calls — each with the set of
+its growing arrays in scope at that point — its awaits, and the shapes §2
+refuses (reported only when the function is reached).
+
+## 2. What a growing array may be
+
+A growing array is a **local** binding (`let` or `var`) of type `[T; >..]`
+or `[T; >..<]`. Its value lives on a data stack: the binding holds the
+address of its length and elements there ("every member is laid out
+[length][elements…] inline").
+
+| shape | |
+|---|---|
+| `var xs: [T; >..] = []` | empty |
+| `= [a, b, c]` | a literal: three pushes |
+| `= "text"`, `= b"…"` (`[u8; …]`) | the bytes, copied from flash in one go |
+| `= [v; N]` | N pushes of a scalar `v` (an aggregate `v` is refused by the IR) |
+| `= f(…)` where `f` returns a growing array | built in place (below) |
+| `… max = N` after the initial value | the array's bound (§4.2) |
+
+`max = N` is a clause of the declaration, written after the initial value
+(`var line: [u8; >..] = [] max = 80`), N a literal, a `const` or
+`comptime`, above 0; the type checker refuses it on anything but a
+growing array and on a value that is not a constant (`test/types/
+ok_max_bound.mt`, `ok_max_shrink.mt`, `err_max_not_growing.mt`,
+`err_max_not_const.mt`). The parser keeps it as the binding's one list
+element; the formatter prints it back.
+
+Built-in methods: `push(v)` on both, `pop()` (an `Option<T>`) and
+`clear()` on `[T; >..<]`, `len()`, `is_empty()`, indexing (checked against
+the length), slicing (`&xs[a..b]`, a `&[T]`), `for x in xs`, `as_str()`
+on bytes; `&xs` is a reference to the growing array and coerces to `&[T]`.
+
+- **Growth never moves memory.** A reference into a growing array stays
+  valid while it grows (`test/stacks/ref_1000.mt`: a reference held
+  across a thousand pushes, written through and read back). A `for` loop
+  takes the length once, so pushing onto the array it walks is allowed
+  and the loop sees the elements it started with (`iterate.mt`).
+- **pop and clear** change the length only; the top comes back at the
+  next push or at the end of the scope. They stay truncation points for
+  references (docs/roots.md §5): no reference into the array lives across
+  one.
+- **Parameters** take a growing array by reference: `xs: &mut [T; >..]`
+  (pushed through) or `&[T; >..]`. By value is refused: "a growing array
+  is passed by reference".
+- **Results.** A function returning a growing array (`fn f() -> [T; >..]`)
+  builds it in place in its caller's variable (doc.pdf: "a function
+  returning a grow-only array by value writes its elements into the
+  caller's variable"): it returns one local, declared in its outer block
+  with `[]` or a literal, on every path (`return out`, or `out` as the
+  body's value); that local is the caller's array, so pushing onto it is
+  pushing onto the caller's. A call of such a function initialises a
+  local (`var xs = f(…)`); `test/stacks/returned.mt`.
+- **Refused**, with an error naming the array: a growing `static` (it
+  would hold its stack for the whole program); a copy of another array
+  (`var ys = xs`); an assignment to a growing local (`xs = …`); a function
+  returning a growing array any other way; a call of one whose result
+  does not initialise a local (`f().len()`); an async fn returning one
+  (its result would live in its task's state). `test/stacks/err_shapes.mt`.
+  An array of affine values is affine itself, so the type checker
+  already holds it to being consumed (`.leak()` drops it on purpose): the
+  one-store free never closes anything silently. A growing array inside a
+  struct, a tuple, an enum, an `Option` or another array, and a reference
+  to a growing array inside one of them, type-check (roots tests use
+  them) but are refused by the IR ("a growable array (a data stack) …
+  is not supported").
+- **Element types** are any sized type: records are built in place in
+  the slot a push reserves (`records.mt`). An element of a generic type
+  is sized per instance, which the front end does not know (§4.3).
+
+## 3. The one-on-top rule
+
+A push writes the element after the array's last one and moves its
+stack's top past it, so it is correct only when no other array is above
+it on that stack. **A push onto an array that is not the topmost live
+growing array of its stack is an error naming the array on top.** The
+pass places arrays on stacks so that this never happens, and reports it
+where two arrays must share a stack and the rule fails.
+
+### 3.1 What a push pushes onto
+
+The receiver of a push, and each argument a callee pushes through, is
+resolved to one of the function's own growing arrays, one of its
+parameters, or the array it returns:
+
+- a growing local, a parameter of type `&mut [T; >..]`, the returned
+  local;
+- `&x`, `&mut x`, `(x)` as `x`;
+- a local reference (`let r = &mut xs`, `var r = …`): the union of
+  everything it is initialised and assigned with, flow-insensitively, up
+  to 8 values and 16 references deep;
+- `if c { … } else { … }`, `match`, a block: the union of their values.
+
+A push through a struct field holding a reference, or onto an array
+inside a value, is left to the IR, which refuses it (§2). Anything else —
+a call's result, a reference read out of memory — is an error: "cannot
+tell which growing array this push grows". A call through a function
+value or a trait bound that passes `&mut` to a growing array is an error:
+the pass cannot see whether it grows it.
+
+A reference that may name two of the function's arrays **merges** them:
+they go on one stack (the IR needs one stack per push), and the
+one-on-top rule then decides whether that is allowed (`test/stacks/
+err_on_top.mt`, `err_on_top_var.mt`, `test/roots/err_on_top_match.mt`).
+A reference that may name a parameter's array and another one is an
+error.
+
+### 3.2 Liveness: what is above a push
+
+Scopes are lexical: a growing array is live from its declaration to the
+end of its block, where its stack's top goes back to the mark it took.
+At a push onto array A, the arrays above A are
+
+- the function's growing arrays in scope there that were declared after
+  A (in scope means its declaration dominates the push, so "declared
+  after" is "above");
+- when A is reached through a parameter or is the returned local: every
+  growing array of the function in scope there (all of them came after
+  the caller's array), and, through the caller's summary, the caller's
+  arrays declared after the one it passed and in scope at the call;
+- the arrays a callee keeps while it pushes onto a parameter (its
+  summary, below);
+- inside a trailing block: every array of the function the block is
+  given to and of its callees, which may run the block at any point of
+  their own.
+
+A function's **summary** is, per parameter and for its result, whether
+it pushes onto it (bits of `ds_pushed`) and the set of arrays that are
+above it at some such push (its own in scope, and its callees'
+summaries'), computed callee first over the components of the call graph
+and iterated to a fixpoint inside a recursive one.
+
+What this accepts, in the plan's words the programs that are "obviously
+fine" (`test/stacks/siblings.mt`, `below.mt`, `callee.mt`,
+`test/roots/ok_on_top_shapes.mt`):
+
+- arrays in sibling scopes (never live at once) share a stack, and the
+  stack holds the larger, not the sum;
+- an array that is no longer pushed sits under another one on the same
+  stack: only a push while another array is above matters, not being
+  live (`below.mt`);
+- a callee's array goes above its caller's when the caller's is not
+  pushed while the callee's exists;
+- a push's argument is built after the push reserved its slot (docs/ir.md
+  §4), so arrays the argument makes live above the slot: the push's
+  scope is that of the push, not of its argument.
+
+### 3.3 Contexts
+
+The contexts are main (and everything main reaches, tests included),
+each `#[trap]` hook and each `#[isr]`. An interrupt may land between a
+push's store of the top and its element, so **arrays of two contexts
+never share a stack**: every pair of arrays of different contexts
+interferes. A function that declares a growing array and is reached from
+two contexts is an error ("runs both in main and in ISR 'tick'",
+`test/stacks/err_contexts.mt`); `isr.mt` shows an ISR's array on its own
+stack. Each priority executor (docs/exec.md §15.5) is a context too, one
+for all of its level's tasks (they do not preempt each other): main's
+context follows a `spawn` only into a task of thread mode, and each
+level's context starts at the async fns that name it; the error then
+names "the high executor's tasks" (test/exec/prio/err_stacks.mt). The
+bounds (§4) add one task poll per executor above main's.
+
+### 3.4 Tasks and awaits
+
+An array in scope at an `await` (or a `select`) is **held**: its stack
+stays occupied while other tasks run. A held array interferes with every
+array of every other function, so its stack holds that function's arrays
+alone (`async_held.mt`). The function must have one live instance:
+
+- reached through awaits from one task root only (async `main`, or an
+  async fn a `spawn` runs);
+- not run by a task root with `#[pool(N)]`, N > 1 (`err_pool.mt`);
+- not reached from two arms of one `select`.
+
+An array of an async fn that is not held lives within one poll and
+shares stacks like any other. A call of an async fn that pushes through
+a parameter is treated as pushing while every array of the caller is
+above (its future may run later); a `spawn` that pushes through an
+argument, as pushing while every array of the program is above.
+
+### 3.5 Recursion
+
+doc.pdf: "a recursive function cannot hold a growable value across the
+recursive call, so worst-case depth stays exact." A call to a function
+of the caller's own component of the call graph while one of the caller's
+growing arrays is in scope is an error ("a recursive function cannot
+hold a growing array across its recursive call: 'path' is in scope at
+this call of 'walk'", `err_recursive.mt`). Pushing through a parameter in
+a recursive function is allowed; its count is unbounded (§4).
+
+### 3.6 Interference, colouring, the error
+
+Two arrays **interfere** when one is pushed while the other is above it
+(§3.2), when they belong to two contexts (§3.3), or when one is held
+(§3.4); merged arrays (§3.1) are one class. A push whose array is in the
+same class as an array above it is the one-on-top error, reported once
+per pair at the push or the call that pushes:
+
+    error: push onto 'a' while 'b' is on top of its data stack
+    note: 'b' is declared after 'a' and is still in scope; the two share a stack because one reference may point to either (docs/stacks.md §3.1)
+
+    error: this call of 'grow' pushes onto 'old' while 'new' is on top of its data stack
+
+The classes are coloured greedily in declaration order (functions in
+module and declaration order): a class takes the lowest stack no
+interfering class has, and a bounded class (§4) does not join an
+unbounded one's stack or the other way round, so that the bounded stay
+proven. The number of colours is the number of stacks, at most
+`DS_MAX_STACKS` (16). Two arrays live and growing at once land on two
+stacks (`two_live.mt`).
+
+## 4. Bounds
+
+### 4.1 Counts
+
+Each array's **count** is the most elements it can hold, or unbounded. A
+second walk over each body, callee first, adds up the pushes running a
+statement once makes, per array and per pushed parameter:
+
+- a sequence adds, a branch (`if`, `match`, `select`) takes the larger;
+- a `for` loop multiplies its body by its trips: a range of constants, a
+  fixed or capped array (`[T; N]`, `[T; ..N]`), or a growing array of the
+  function, by that array's count (the walk runs in rounds, up to 4, a
+  loop over an array taking the count of the round before, unbounded in
+  the first); a `while` or `loop` whose body pushes makes those counts
+  unbounded;
+- an array declared in a loop body is counted per iteration: its count is
+  taken at the end of its block, and the loop does not multiply it (the
+  scratch loop: `scratch_loop.mt`);
+- a literal initial value counts its elements, a string its bytes,
+  `[v; N]` N;
+- a call adds the callee's count for each parameter it pushes onto (and
+  for its result, to the array it initialises); a trailing block's
+  pushes are unbounded (its callee runs it as often as it likes); a
+  function in a recursive component pushes onto its parameters an
+  unbounded number of times;
+- `pop` and `clear` do not lower a count.
+
+Counts saturate at 2³² − 1 = unbounded.
+
+### 4.2 `max =`
+
+`max = N` bounds the array at N elements. When its count is at most N,
+nothing more is done; otherwise each push onto it (through any
+reference) compares its length with N and traps (`stack`) when it is
+reached, and the array's bound is N. A function that pushes through a
+parameter has one instance per stack and max it is given (§7).
+
+### 4.3 Bytes and high-water marks
+
+An array's part of its stack is its padding (`align − 1`: 0 on AVR, 3 on
+Cortex-M, §7), its 2-byte length (rounded up to the element's alignment)
+and its bound times the element's stride; unbounded when its bound is,
+or when its element type is generic (the front end does not size it).
+
+A function's **high-water mark** on each stack is the most its growing
+arrays in scope at any point plus, at a call, the callee's mark (a spawn
+runs nothing in place; a trailing block runs above its callee's mark),
+callee first, iterated over recursive components (32 rounds, then
+unbounded). A stack's need is main's mark, plus the largest mark of a
+task root other than main (one poll at a time runs above main), plus each
+other context's entry's.
+
+A stack is **proven** when every array on it has a bounded part and its
+need is known: no push onto it compares with the stack's limit. It is
+**checked** otherwise: each push, and each declaration (whose length
+must fit too), compares the new top with the limit and traps (`stack`)
+past it.
+
+## 5. The region
+
+`[memory] data = "N B"` or `"N KB"` (KB is 1024; at most 65535 bytes,
+the tops being u16 offsets) in mote.toml declares the region
+(docs/manifest.md §13). Without it, a program that has growing arrays on
+a part with `CAPS.datastacks` gets a quarter of the part's RAM (512 B on
+the ATmega328P; the RP2040's quarter, cut to 65535), rounded down to the
+alignment. `stacks = { name = "N KB", … }` pins named stacks in the
+region (§11.1); other keys of `[memory]` are errors.
+
+A growing array on a part whose `CAPS.datastacks` is false is an error
+naming the part: "'xs' needs a data stack, and the attiny85 has none
+(CAPS.datastacks is false): use [T; ..N]" (`err_attiny85.mt`). Without a
+part (plain `mote check`), the assignment and the rule run and no region
+exists.
+
+**The split.** Every proven stack gets exactly its need (rounded up to
+the alignment); the checked stacks share the rest equally, in units of
+the alignment, the first ones taking what does not divide. When every
+stack is proven, the region is the sum of the needs, not the declared
+size. Stacks are laid out in their order. Errors, at `[memory] data` (or
+at the first array when the region is the default):
+
+    error: the proven data stacks need 84 bytes and the region has 64 (stack 0 42, stack 1 42)
+    error: no room for data stack 2: the proven stacks take … of the region's … bytes and 1 checked stack share the rest
+
+A checked stack's share must hold one element of its largest array.
+
+## 6. `mote size --stacks`
+
+The front end's result, without building (it needs no part; without one
+it prints the stacks with no region). Proven stacks first, then checked
+ones, each with its arrays:
+
+```
+data     28 of 1024 bytes ([memory] data), 1 stack: 1 proven (28 bytes), 0 checked (0 bytes)
+proven   stack 0  at +0     28 bytes, the high-water mark
+  line         main           [u8; >..]      elem 1   max 16 (checked)      max.mt:17:9
+  nums         main           [u16; >..]     elem 2   4 (max, counted)      max.mt:20:9
+```
+
+Per array: its name, its function, its type, its element size (`?` for a
+generic one), its bound — `N (counted)`, `N (max, counted)` when it also
+declares a larger max, `max N (checked)` when the length is compared,
+`unbounded` — `held` when it is held across an await, and where it is
+declared. "a quarter of the RAM" replaces "[memory] data" for the
+default region. `test/stacks/*.mt` lock the output.
+
+`mote size --checks` lists the remaining data-stack checks ("data-stack
+check in fn main: the top after 'xs.push(…)' is not proven within its
+data stack (top …, limit 1010)", "the length at 'ys.push(x)' is not
+proven below its max = 12"), and `--traps` their trap sites (`stack`).
+
+## 7. The lowering
+
+The front end decides; the IR only follows (docs/ir.md §4). Nothing new
+reaches the backends but one trap reason.
+
+- **The view.** In the IR a growing array is the `[T; ..65535]` it is
+  laid out as — a 2-byte length, the elements after it at the element's
+  alignment — so `len`, `set_len`, `elem`, `mkslice`, `for` and indexing
+  are the `[T; ..N]` code the backends have. A reference to a growing
+  array is a reference to that view (one register); the type mapping is
+  `gview` in `src/ir_lower.c`.
+- **The region** is one static `@ds.region: [u8; region]` in `.bss` (the
+  startup clears it with the rest of `.bss`: one region in the RAM
+  layout, so the write hook's below-the-stack region and mote stack's
+  statics count need nothing new); **stack k's top** is `@ds.top<k>:
+  u16`, the offset of the stack's first free byte from the region's
+  start, initialised to the stack's base (in `.data` when not 0).
+  `ir->ds_region`, `ds_top[]`, `ds_base[]`, `ds_share[]` tell the
+  backends.
+- **A declaration** on stack k: the mark (`load` of the top), the
+  header's offset (the mark, aligned up to 4 on Cortex-M), the top past
+  the length, compared with the stack's limit on a checked stack, stored
+  — before the length is written, so the write hook sees it below the
+  top — then the header's address (`elem` of the region `cast` to the
+  view) and `set_len 0`.
+- **push(v)**: a scalar `v` is evaluated first; then the length, the max
+  compare (`check_lt len, N` with reason `stack`), the element's address
+  (`elem`), the new top as an offset (the address and the region's as
+  `usize`, `sub`, `add` the stride), the limit compare on a checked stack
+  (`check_le top, base + share`, reason `stack`), the top stored, the
+  element built in place (an aggregate argument that mentions the array
+  goes through a temporary), the length plus one stored. The slot is the
+  array's before anything is built in it.
+- **pop, clear** are the `[T; ..N]` code: the length only.
+- **Scope exits** reset: the end of a block, `break` and `continue` (the
+  loops' marks), every return of the function and of an inline expansion
+  (`leave`, a returned scalar, a `return … from` member's return, `?`'s
+  Err), each a `store` of the outermost mark per stack. `return e from f`
+  unwinds by each frame's own return, so every frame resets on the way
+  (`return_from.mt`). A trap needs nothing: the part resets.
+- **Instances.** A function that pushes through a parameter (or onto the
+  array it returns) is instantiated per data stack and max of each
+  (`ir_func.dskey`: stack | max << 8, in parameter order, the result
+  last), named `append{ds0}`, `append{ds1 max 4}`; the instance's pushes
+  name that stack. A call computes the keys from its arguments' bindings;
+  a local reference's binding carries the stack of what it names.
+- **A growing result** is the function's `sret`: the caller allocates its
+  array and passes its header; the callee's returned local is bound to
+  it, and returning it copies nothing (a value delivered onto its own
+  address is no copy).
+- **Trap reason** `stack` (`IRT_STACK`): it shares bounds' code in the
+  reserved word on both backends (docs/avr.md §7); the image's trap sites
+  tell them apart.
+
+**The write hook** (docs/sim.md §9.3, docs/avr.md §9, docs/thumb.md §9):
+each build's side table has, per stack, a `tail` line over all the code
+after the startup: the bytes from the stack's top (the u16 at the top's
+address, from the region's start, element size 1) to the end of its
+share. A store above a stack's top — into a freed array, or past the top
+before it moved — is a hit. The suite runs every program of
+`test/stacks` with it on, on both simulators, silently
+(`test/stacks/run.sh`); `hook.run.sim` and `hook_cm.run.sim` run a build
+with a deliberately misplaced tail and show it firing.
+
+## 8. std.str
+
+`std/str/str.mt`: text over byte arrays (doc.pdf, "Strings": `[u8; >..]`
+builds). The builders push onto their caller's array, on its stack, and
+declare no growing array of their own: `push_bytes`, `push_u32`,
+`push_i32`, `push_hex`, `push_repeat`; the queries take any byte slice:
+`eq`, `starts_with`, `ends_with`, `find`, `count`, `parse_u32`, `trim`.
+`std/str/tests` (with a mote.toml naming the ATmega328P) runs under
+`mote test std`.
+
+## 9. Tests
+
+`test/stacks/` (its mote.toml: the ATmega328P at 16 MHz, `[memory] data
+= "1 KB"`): the scratch loop (`scratch_loop.mt`), a grow-shrink stack
+used as a queue (`queue.mt`: the work list of a depth-first walk, pushed
+and popped at its top), two arrays live and growing at once on two stacks
+(`two_live.mt`), a reference held across a thousand pushes
+(`ref_1000.mt`), the liveness shapes (`siblings`, `below`, `callee`),
+parameters and instances (`params`), results (`returned`), every scope
+exit (`exits`, `return_from`), `max =` (`max`), the checks absent and
+present (`checks_proven`/`checks_checked` under `--checks`,
+`traps_proven`/`traps_checked` under `--traps`, `asm_proven`: the listing
+with no compare and no trap stub), generics, trailing blocks, records,
+pop and clear, strings, the marks through calls (`nested`), comptime, an
+ISR, a held array in a task, the region's split (`small/split.mt`) and
+default (`default/quarter.mt`), and the errors: the one-on-top rule
+(`err_on_top`, `err_on_top_var`), recursion, the ATtiny85, a static, the
+shapes of §2, what cannot be followed, a pooled task, two contexts, the
+region too small (`small/err_region.mt`), `[memory]` keys
+(`badtoml/err_toml.mt`). Every case with `fn main` runs on both parts
+(`test/stacks/run.sh`, `stacks:sim` in test/run.sh), an `async fn
+main` (`async_held.mt`) until its executor idles, in the ATmega328P's
+idle mode or the RP2040's WFI (docs/exec.md §13); `test/ir/
+data_stacks.mt` shows the lowering, `test/roots/err_on_top_match.mt` and
+`ok_on_top_shapes.mt` the rule with root inference.
+
+## 10. Limits
+
+`DS_MAX_STACKS` (16) stacks, `DS_MAX_VALUES` (256) growing arrays per
+program, `DS_MAX_FN_VALUES` (64) per function, 31 parameters a push can
+reach through, `DS_MAX_REFS` (64) local references per function (8
+values each), 64 contexts and 64 task roots, a region of at most 65535
+bytes (so an array holds at most 65533 elements). Hitting one is an error
+that names it.
+
+## 11. What later tasks rely on
+
+- **Task 31** (variable-mode enums, done: docs/enums.md §7): an array of
+  `Shape..` is sequential and lives on a data stack, counted in bytes. A growing array's IR view is a length and
+  sequential elements at a stride; the variable mode needs a byte-wise
+  view (`[u8; ..65535]` and `next_variant`), and its bytes per push are
+  the variant's size, not a stride: §4.3's bytes become a sum of variant
+  sizes per push, and the count walk can carry bytes instead of elements
+  for such arrays. Truncation stays the array's (docs/roots.md §5).
+- **Task 34** (`#[pool(dynamic, stack = …)]`, done: §11.1): a named stack holding one
+  pool for the program's life. The colouring takes classes; a pinned
+  stack is a class of its own that interferes with every other, sized by
+  `[memory] stacks = { name = "N KB" }` (refused today with that
+  pointer), placed by the split before the checked stacks. A task held
+  across an await already gets a stack of its own (§3.4); `ds_info.s[k]`
+  gives base and share, `ir->ds_top[k]` the top.
+- **Task 36** (`core` blocks, done: docs/cores.md §2): a split of the one
+  region. A core block is a context of §3.3 (`"the program of core.1"` in
+  the errors), so its arrays never share a stack with another core's;
+  its program is lowered apart and linked into core 0's, where the
+  region `@ds.region` and each stack's top `@ds.topK` are one static each
+  (`ir_link`), every stack used by one program. `mote size --stacks` lists
+  core 1's arrays under `core.1`. A block of the item form (an executor
+  of its own) is the same context, and its `#[isr]` fns contexts of their
+  own; its task pools and dynamic pools are its program's, placed in the
+  one region's split as any.
+
+### 11.1 Pinned stacks (task 34)
+
+`[memory] stacks = { clients = "1200 B", … }` (at most `CFG_MAX_PINNED`
+= 8, each a size as `data` takes) names stacks that each hold one
+`#[pool(dynamic, stack = NAME)]` of task instances for the program's life
+(doc.pdf: "holds exactly that one Pool … and nothing else, because its
+slots are freed in any order"; docs/exec.md §14.9). The pass (`pinned`,
+src/stacks.c) finds each `#[pool(dynamic, stack = NAME)]` async fn and
+gives the stack of that name, after the arrays' stacks, a share of
+exactly its size, counted with the proven stacks in the region; no array
+is ever coloured onto it, so it interferes with nothing. Its top,
+`@ds.top<k>`, is the end of the instances in use: a spawn moves it up by
+one instance, never down, so the write hook's tail line (§7) covers the
+instances never used. `mote size --stacks` prints it:
+
+```
+pinned   stack 0  at +0     1200 bytes, 'clients': the task pool of async fn client, instances drawn from it for the program's life
+```
+
+Errors: `#[pool(dynamic)] names the stack its instances come from: …`
+(no `stack =`), `no stack 'S' in mote.toml: name it in [memory], as in
+stacks = { S = "1 KB" }`, `the stack 'S' holds the pool of async fn F
+already; a pinned stack holds one pool …`, `the stack 'S' holds no
+#[pool(dynamic, stack = S)]: a pinned stack is a task pool's` (at
+mote.toml), on a function that is not async, and on a part without
+`CAPS.datastacks` (`test/exec/full/server/err_pools.mt`,
+`test/stacks/badtoml`).
+
+## 12. Known conservative rejections (by design)
+
+- Liveness is lexical: an array in scope but no longer used still sits
+  on its stack until the end of its block, and an array pushed while a
+  dead one declared after it is in scope gets a stack of its own (never
+  an error: only merged arrays can break the rule).
+- References are resolved flow-insensitively: a `var` reference assigned
+  two arrays merges them for every push through it (`err_on_top_var.mt`
+  is such a program, refused although its second push is fine).
+- Counts are sums along paths: two pushes in the two arms of an `if` in
+  a loop count twice the trips (`two_live.mt`: 20 each where 10 happen).
+- A held array interferes with every other function's arrays, and an
+  ISR's with every other context's, whether or not they could meet.

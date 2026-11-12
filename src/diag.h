@@ -73,7 +73,26 @@ int diag_warning_count(void);
  * reported. */
 void diag_summary(void);
 
-/* Drops all files and resets counters (for tests). */
+/* Drops all files and resets counters (for tests, and mote lsp before
+ * each check). */
 void diag_reset(void);
+
+/* The number of files registered since the last diag_reset(). */
+uint32_t diag_file_count(void);
+
+/* mote lsp (docs/lsp.md §4). A sink, when set, receives every error,
+ * note and warning instead of stderr: level is "error", "note" or
+ * "warning", sp.file is UINT32_MAX for one without a location, and msg is
+ * the formatted message (valid during the call). The counting and the
+ * DIAG_MAX_ERRORS cap are the same; the "too many errors" line is not
+ * passed on. NULL restores stderr. */
+typedef void (*diag_sink_fn)(void *ctx, const char *level, span sp, const char *msg);
+void diag_set_sink(diag_sink_fn fn, void *ctx);
+
+/* mote lsp's overlay (docs/lsp.md §4): when set, diag_load_file() asks
+ * read(ctx, path) first; a non-NULL result (with its length in *len) is
+ * the file's text instead of what is on disk. NULL turns it off. */
+typedef const char *(*diag_reader_fn)(void *ctx, const char *path, size_t *len);
+void diag_set_reader(diag_reader_fn fn, void *ctx);
 
 #endif

@@ -1,0 +1,57 @@
+00000000 <(vectors)>:
+   0:	0c 94 18 00 	jmp	0x30	;  0x30
+   4:	0c 94 00 00 	jmp	0x0	;  0x0
+   8:	0c 94 00 00 	jmp	0x0	;  0x0
+   c:	0c 94 00 00 	jmp	0x0	;  0x0
+  10:	0c 94 00 00 	jmp	0x0	;  0x0
+  14:	0c 94 00 00 	jmp	0x0	;  0x0
+  18:	0c 94 00 00 	jmp	0x0	;  0x0
+  1c:	0c 94 00 00 	jmp	0x0	;  0x0
+  20:	0c 94 00 00 	jmp	0x0	;  0x0
+  24:	0c 94 00 00 	jmp	0x0	;  0x0
+  28:	0c 94 00 00 	jmp	0x0	;  0x0
+  2c:	0c 94 2b 00 	jmp	0x56	;  0x56
+
+00000030 <__init>:
+  30:	11 24       	eor	r1, r1
+  32:	78 94       	sei
+
+00000034 <main>:
+; frame 0: 0 pushed, 0 locals (0 spilled), 0 return address
+; loop 0x0052..0x0056 (bb1): trips unknown
+; bb0
+  34:	a1 e0       	ldi	r26, 0x01	; 1
+  36:	a4 b9       	out	0x04, r26	; 4
+  38:	10 92 89 00 	sts	0x0089, r1	;  0x800089
+  3c:	ad e7       	ldi	r26, 0x7D	; 125
+  3e:	a0 93 88 00 	sts	0x0088, r26	;  0x800088
+  42:	a2 e0       	ldi	r26, 0x02	; 2
+  44:	a0 93 6f 00 	sts	0x006F, r26	;  0x80006f
+  48:	a1 e0       	ldi	r26, 0x01	; 1
+  4a:	a3 bf       	out	0x33, r26	; 51
+  4c:	a2 e0       	ldi	r26, 0x02	; 2
+  4e:	a0 93 81 00 	sts	0x0081, r26	;  0x800081
+; bb1
+  52:	88 95       	sleep
+  54:	fe cf       	rjmp	.-4      	;  0x52
+
+00000056 <compa>:
+; frame 5: 3 pushed, 0 locals (0 spilled), 2 return address
+  56:	8f 93       	push	r24
+  58:	8f b7       	in	r24, 0x3f	; 63
+  5a:	8f 93       	push	r24
+  5c:	9f 93       	push	r25
+; bb0
+  5e:	18 9a       	sbi	0x03, 0	; 3
+  60:	80 91 88 00 	lds	r24, 0x0088	;  0x800088
+  64:	90 91 89 00 	lds	r25, 0x0089	;  0x800089
+  68:	83 58       	subi	r24, 0x83	; 131
+  6a:	9f 4f       	sbci	r25, 0xFF	; 255
+  6c:	90 93 89 00 	sts	0x0089, r25	;  0x800089
+  70:	80 93 88 00 	sts	0x0088, r24	;  0x800088
+  74:	9f 91       	pop	r25
+  76:	8f 91       	pop	r24
+  78:	8f bf       	out	0x3f, r24	; 63
+  7a:	8f 91       	pop	r24
+  7c:	18 95       	reti
+--- exit 0

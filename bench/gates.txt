@@ -1,0 +1,14 @@
+# The Phase 2 size gates: the concept's table of sizes, its RP2350
+# (Cortex-M33) column, in flash bytes (mote size: the whole image). This
+# file is where the lines are; test/rp2350/run.sh (blink, echo, gate,
+# rehearsal, two_cores), test/drivers/ws2812/run.sh (gate) and
+# test/exec/full/run.sh (three) enforce them, and bench/size.sh measures
+# each program into bench/sizes.md. Thresholds only tighten.
+#
+# name   limit  program (built with --target rp2350)
+blink    400    test/hw/rp2350/blink
+echo     900    test/hw/echo
+three    3072   test/exec/full/three/three.mt
+gate     4096   std/drivers/ws2812/examples/two_cores.mt
+rehearsal 4096  test/rp2040/gate
+two_cores 4096  test/rp2350/two_cores

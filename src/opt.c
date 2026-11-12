@@ -21,6 +21,7 @@
 #include "opt.h"
 #include "ast.h"
 #include "comptime.h"
+#include "cores.h"
 #include "manifest.h"
 
 #include <assert.h>
@@ -140,7 +141,7 @@ static int pure(const struct ir_insn *in)
 	case IR_OVF_ADD: case IR_OVF_SUB: case IR_OVF_MUL: case IR_ADDR: case IR_GLOBAL:
 	case IR_FIELD: case IR_ELEM: case IR_PAYLOAD: case IR_LEN: case IR_MKSLICE:
 		return 1;
-	case IR_LOAD: case IR_GET_TAG:
+	case IR_LOAD: case IR_GET_TAG: case IR_NEXT_VARIANT:
 		return in->space != IRS_IO;
 	case IR_INTRINSIC:
 		return in->aux == IRI_FITS || in->aux == IRI_UNIT || in->aux == IRI_AS_STR;
@@ -187,6 +188,12 @@ static void entry_desc(const struct ir_func *f, char *buf, size_t n)
 		snprintf(buf, n, "thread");
 	else if (f->flags & IRF_TRAP)
 		snprintf(buf, n, "trap");
+	else if (f->flags & IRF_INIT)
+		snprintf(buf, n, "the start-up hook");
+	else if (f->flags & IRF_LAUNCH)
+		snprintf(buf, n, "the start method");
+	else if (f->flags & IRF_CORE)
+		snprintf(buf, n, "core %u", f->core);
 	else
 		snprintf(buf, n, "library mode");
 }
@@ -424,10 +431,16 @@ static int vector_clash(const struct ir_program *ir)
 			const struct ir_func *lib = f->decl && f->decl->mod && strcmp(f->decl->mod->name,
 				"main") ? f : g;
 			const struct ir_func *other = lib == f ? g : f;
-			error_at(other->fn ? other->fn->nsp : other->sp, "vector %s has two handlers: %s, "
-				 "and %s, which the program binds by using module %s", f->vector,
-				 other->name, lib->name,
-				 lib->decl && lib->decl->mod ? lib->decl->mod->name : "?");
+			if (lib->exec)   /* docs/exec.md §15.2 */
+				error_at(other->fn ? other->fn->nsp : other->sp, "vector %s has two handlers: "
+					 "%s, and the %s executor's %s, which a task with #[executor(priority = "
+					 "%s)] puts there", f->vector, other->name, lib->exec == 1 ? "high" : "mid",
+					 lib->name, lib->exec == 1 ? "high" : "mid");
+			else
+				error_at(other->fn ? other->fn->nsp : other->sp, "vector %s has two handlers: "
+					 "%s, and %s, which the program binds by using module %s", f->vector,
+					 other->name, lib->name,
+					 lib->decl && lib->decl->mod ? lib->decl->mod->name : "?");
 			if (lib->fn)
 				note_at(lib->fn->nsp, "%s handles %s", lib->name, f->vector);
 			errors++;
@@ -519,6 +532,20 @@ static int edge_unarmed(const struct ir_program *ir)
 	return errors;
 }
 
+/* hal.cpu.bound(v): whether the program binds vector v (docs/exec.md §2),
+ * in core k's program its own line of it (docs/cores.md §2). */
+static int vector_bound(const struct ir_program *ir, int64_t v)
+{
+	const struct manifest *m = ir->p->manifest;
+	for (uint32_t c = 0; ir->core && m && c < m->ncore_vectors; c++)
+		if (m->core_vectors[c].vector == (uint64_t)v)
+			v = m->core_vectors[c].core1;
+	int on = 0;
+	for (uint32_t k = 0; k < ir->nvectors; k++)
+		on |= ir->vectors[k].number == v;
+	return on;
+}
+
 static int vector_cmp(const void *a, const void *b)
 {
 	const struct ir_vector *x = a, *y = b;
@@ -527,14 +554,117 @@ static int vector_cmp(const void *a, const void *b)
 	return strcmp(x->name, y->name);
 }
 
+/* A library's interrupt handler is bound when the program uses the
+ * library: when a kept function other than a handler belongs to its
+ * module (docs/passes.md §2). Binding one may reach more, so repeat:
+ * pass_reach first, then pass_mono for what only an instance reaches (a
+ * generic driver's wait, docs/drivers.md §9). Returns the errors. */
+static int bind_handlers(struct ir_program *ir, int mode, arena *a, struct walk *w, uint32_t *cap,
+			 int errors)
+{
+	struct program *p = ir->p;
+	int before = errors;
+	for (int more = 1; more && !errors;) {
+		more = 0;
+		for (uint32_t i = 0; i < p->nmods; i++) {
+			if (is_root(p->mods[i]) || !module_used(ir, p->mods[i]))
+				continue;
+			for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+				struct node *root = p->mods[i]->files[fi].root;
+				for (uint32_t k = 0; k < root->n; k++) {
+					struct node *x = root->list[k];
+					struct ir_func *f;
+					if (x->kind != N_FN || !attr_of(x, ATTR_ISR) || !x->decl ||
+					    !ir_lowered_alone(x) || is_entry_decl(ir, x->decl))
+						continue;
+					if (ir->core && !p->has_exec) {
+						/* a core block's statements: their waits are
+						 * .block() forms, which poll (docs/cores.md §2) */
+						error_at(p->cores[ir->core]->nsp, "core %u uses %s, whose "
+							 "interrupt handler %s would wake an executor, and "
+							 "the core's block runs none: use the .block() forms, "
+							 "or give the core an executor of its own, core %u { "
+							 "async fn main() { … } } (docs/cores.md §2)",
+							 ir->core, p->mods[i]->name, x->name, ir->core);
+						errors++;
+						break;
+					}
+					/* the manifest pass let a library's handler of a
+					 * vector the part lacks through: an error only when
+					 * the program binds it */
+					struct node *av = attr_of(x, ATTR_ISR);
+					struct node *vn = av->n ? av->list[0] : NULL;
+					if (vn && vn->kind == N_IDENT && p->manifest &&
+					    manifest_vector(p->manifest, vn->name) < 0) {
+						error_at(vn->sp, "'%s' is not an interrupt vector of %s; the "
+							 "program binds this handler by using module %s",
+							 vn->name, p->manifest->name, p->mods[i]->name);
+						errors++;
+						continue;
+					}
+					if ((f = entry_of(ir, x, &errors))) {
+						/* core k's own line of it (docs/cores.md §2) */
+						if (ir->core && f->vector)
+							f->vector = manifest_core_vector(p->manifest, f->vector,
+											 ir->core);
+						f->core = ir->core;
+						add_entry(ir, f, cap);
+						more = 1;
+					}
+				}
+			}
+		}
+		if (more) {
+			walk(ir, mode, a, w);
+			errors += w->errors;
+		}
+	}
+	return errors - before;
+}
+
+/* ir->vectors: each vector a kept handler binds, by number. */
+static void build_vectors(struct ir_program *ir)
+{
+	struct program *p = ir->p;
+	ir->nvectors = 0;
+	uint32_t nv = 0;
+	for (uint32_t i = 0; i < ir->nentries; i++)
+		nv += (ir->entries[i]->flags & IRF_ISR) && ir->entries[i]->vector;
+	ir->vectors = arena_alloc(&ir->a, (nv ? nv : 1) * sizeof *ir->vectors);
+	for (uint32_t i = 0; i < ir->nentries; i++) {
+		struct ir_func *f = ir->entries[i];
+		if (!(f->flags & IRF_ISR) || !f->vector)
+			continue;
+		struct ir_vector *v = &ir->vectors[ir->nvectors++];
+		v->name = f->vector;
+		v->number = p->manifest ? manifest_vector(p->manifest, f->vector) : -1;
+		v->fn = f;
+	}
+	if (ir->nvectors)
+		qsort(ir->vectors, ir->nvectors, sizeof *ir->vectors, vector_cmp);
+}
+
 int pass_reach(struct ir_program *ir)
 {
 	struct program *p = ir->p;
 	int errors = 0;
 	uint32_t cap = 0;
 	ir->nentries = 0;
+	/* A core block's program (docs/cores.md §2): its block is its entry
+	 * point, what the core's entry part calls; in the item form (§1) the
+	 * block is the program's async fn main, and the entry part calls the
+	 * executor that runs it (below). */
+	if (ir->core) {
+		struct node *x = ir->core < sizeof p->cores / sizeof *p->cores ? p->cores[ir->core] : NULL;
+		struct ir_func *f = x ? entry_of(ir, x, &errors) : NULL;
+		if (f) {
+			f->flags |= (x->flags & NF_ASYNC) ? IRF_MAIN : IRF_CORE;
+			f->core = ir->core;
+			add_entry(ir, f, &cap);
+		}
+	}
 	/* fn main of the root module, or library mode. */
-	for (uint32_t i = 0; i < p->nmods; i++) {
+	for (uint32_t i = 0; i < p->nmods && !ir->core; i++) {
 		if (!is_root(p->mods[i]))
 			continue;
 		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
@@ -553,15 +683,37 @@ int pass_reach(struct ir_program *ir)
 	if (ir->nentries && (ir->entries[0]->flags & IRF_ASYNC)) {
 		struct ir_func *run = NULL;
 		for (uint32_t i = 0; i < p->nmods && !run; i++) {
-			if (strcmp(p->mods[i]->name, "exec.micro") != 0)
+			if (strcmp(p->mods[i]->name, p->exec_full ? "exec.full" : "exec.micro") != 0)
 				continue;
 			struct decl *d = symtab_get(&p->mods[i]->items, intern_cstr(&p->names, "run"));
 			if (d && d->kind == DK_FN && d->node && d->node->kind == N_FN &&
 			    (run = entry_of(ir, d->node, &errors)))
-				run->flags |= IRF_START;
+				run->flags |= ir->core ? IRF_START | IRF_CORE : IRF_START;
 		}
 		if (run)
 			add_entry(ir, run, &cap);
+		/* The priority executors (docs/exec.md §15): exec.full's run_high
+		 * and run_mid, each bound to the vector the manifest's EXECUTORS
+		 * names for it, as an interrupt handler is. */
+		const struct manifest *m = p->manifest;
+		for (uint32_t e = 1; run && p->exec_full && m && e <= m->nexecutors; e++) {
+			if (!(p->exec_levels >> e & 1))
+				continue;
+			for (uint32_t i = 0; i < p->nmods; i++) {
+				if (strcmp(p->mods[i]->name, "exec.full") != 0)
+					continue;
+				struct decl *d = symtab_get(&p->mods[i]->items, intern_cstr(&p->names,
+							    e == 1 ? "run_high" : "run_mid"));
+				struct ir_func *f;
+				if (d && d->kind == DK_FN && d->node && d->node->kind == N_FN &&
+				    (f = entry_of(ir, d->node, &errors))) {
+					f->flags |= IRF_ISR;
+					f->vector = m->vectors[m->executors[e - 1].vector];
+					f->exec = (uint8_t)e;
+					add_entry(ir, f, &cap);
+				}
+			}
+		}
 	}
 	ir->library = ir->nentries == 0;
 	for (uint32_t i = 0; i < p->nmods && ir->library; i++) {
@@ -572,57 +724,60 @@ int pass_reach(struct ir_program *ir)
 			for (uint32_t k = 0; k < root->n; k++) {
 				struct node *x = root->list[k];
 				struct ir_func *f;
-				if (x->kind == N_FN && (f = entry_of(ir, x, &errors)))
+				if (x->kind == N_FN && x->op != TOK_KW_CORE && (f = entry_of(ir, x, &errors)))
 					add_entry(ir, f, &cap);
 			}
 		}
 	}
-	/* Interrupt handlers of the root module and threads, everywhere. */
+	/* Interrupt handlers of the root module and threads, everywhere: core
+	 * 0's, but the #[isr] fns of a core block's item form, which are that
+	 * core's (docs/cores.md §2). */
 	for (uint32_t i = 0; i < p->nmods; i++)
 		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
 			struct node *root = p->mods[i]->files[fi].root;
 			for (uint32_t k = 0; k < root->n; k++) {
 				struct node *x = root->list[k];
 				struct ir_func *f;
-				if (x->kind == N_FN && ((attr_of(x, ATTR_ISR) && is_root(p->mods[i])) ||
-							attr_of(x, ATTR_THREAD) || attr_of(x, ATTR_TRAP)) &&
-				    (f = entry_of(ir, x, &errors)))
-					add_entry(ir, f, &cap);
+				int isr = attr_of(x, ATTR_ISR) && is_root(p->mods[i]);
+				if (x->kind != N_FN || cores_item_core(x) != ir->core ||
+				    (ir->core && !isr) ||
+				    (!isr && !attr_of(x, ATTR_THREAD) && !attr_of(x, ATTR_TRAP)) ||
+				    !(f = entry_of(ir, x, &errors)))
+					continue;
+				f->core = ir->core;
+				add_entry(ir, f, &cap);
 			}
 		}
+
+	/* A Cortex-M part's start-up hook, its manifest's fn clock_init()
+	 * (docs/manifest.md §16.3): the startup calls it before main
+	 * (docs/thumb.md §3). */
+	if (!ir->library && !ir->core && p->manifest && p->manifest->cortex.present &&
+	    p->manifest->mod) {
+		struct decl *d = symtab_get(&p->manifest->mod->items,
+					    intern_cstr(&p->names, "clock_init"));
+		struct ir_func *f;
+		if (d && d->kind == DK_FN && d->node && d->node->kind == N_FN &&
+		    (f = entry_of(ir, d->node, &errors))) {
+			f->flags |= IRF_INIT;
+			add_entry(ir, f, &cap);
+		}
+		/* The start method, when there are core blocks (docs/cores.md
+		 * §6): the startup calls the manifest's core_launch. */
+		d = p->ncores ? symtab_get(&p->manifest->mod->items,
+					   intern_cstr(&p->names, "core_launch")) : NULL;
+		if (d && d->kind == DK_FN && d->node && d->node->kind == N_FN &&
+		    (f = entry_of(ir, d->node, &errors))) {
+			f->flags |= IRF_LAUNCH;
+			add_entry(ir, f, &cap);
+		}
+	}
 
 	arena a = {0};
 	struct walk w;
 	walk(ir, WALK_REACH, &a, &w);
 	errors += w.errors;
-	/* A library's interrupt handler is bound when the program uses the
-	 * library: when a kept function other than a handler belongs to its
-	 * module (docs/passes.md §2). Binding one may reach more, so repeat. */
-	for (int more = 1; more && !errors;) {
-		more = 0;
-		for (uint32_t i = 0; i < p->nmods; i++) {
-			if (is_root(p->mods[i]) || !module_used(ir, p->mods[i]))
-				continue;
-			for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
-				struct node *root = p->mods[i]->files[fi].root;
-				for (uint32_t k = 0; k < root->n; k++) {
-					struct node *x = root->list[k];
-					struct ir_func *f;
-					if (x->kind != N_FN || !attr_of(x, ATTR_ISR) || !x->decl ||
-					    !ir_lowered_alone(x) || is_entry_decl(ir, x->decl))
-						continue;
-					if ((f = entry_of(ir, x, &errors))) {
-						add_entry(ir, f, &cap);
-						more = 1;
-					}
-				}
-			}
-		}
-		if (more) {
-			walk(ir, WALK_REACH, &a, &w);
-			errors += w.errors;
-		}
-	}
+	errors += bind_handlers(ir, WALK_REACH, &a, &w, &cap, errors);
 	errors += vector_clash(ir);
 	errors += edge_unarmed(ir);
 	/* The trap handler's hook (docs/avr.md §7): one, fn on_trap(t: Trap)
@@ -648,22 +803,7 @@ int pass_reach(struct ir_program *ir)
 	}
 
 	/* The vectors the kept handlers bind. */
-	ir->nvectors = 0;
-	uint32_t nv = 0;
-	for (uint32_t i = 0; i < ir->nentries; i++)
-		nv += (ir->entries[i]->flags & IRF_ISR) && ir->entries[i]->vector;
-	ir->vectors = arena_alloc(&ir->a, (nv ? nv : 1) * sizeof *ir->vectors);
-	for (uint32_t i = 0; i < ir->nentries; i++) {
-		struct ir_func *f = ir->entries[i];
-		if (!(f->flags & IRF_ISR) || !f->vector)
-			continue;
-		struct ir_vector *v = &ir->vectors[ir->nvectors++];
-		v->name = f->vector;
-		v->number = p->manifest ? manifest_vector(p->manifest, f->vector) : -1;
-		v->fn = f;
-	}
-	if (ir->nvectors)
-		qsort(ir->vectors, ir->nvectors, sizeof *ir->vectors, vector_cmp);
+	build_vectors(ir);
 	/* hal.cpu.bound(v): whether the program binds vector v, now that it
 	 * is known (docs/exec.md §2). */
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
@@ -674,9 +814,7 @@ int pass_reach(struct ir_program *ir)
 				if (in->op != IR_INTRINSIC || in->aux != IRI_BOUND || in->n != 1 ||
 				    in->a[0].kind != IRO_IMM)
 					continue;
-				int on = 0;
-				for (uint32_t v = 0; v < ir->nvectors; v++)
-					on |= ir->vectors[v].number == in->a[0].imm;
+				int on = vector_bound(ir, in->a[0].imm);
 				in->op = IR_COPY;
 				in->aux = 0;
 				in->a[0].imm = on;
@@ -907,6 +1045,20 @@ int pass_mono(struct ir_program *ir)
 				vlog(ir, "%s%s", shown++ ? ", " : "mono: instantiated ", w.lowered[i]->name);
 		if (shown)
 			vlog(ir, "\n");
+	}
+	/* A library's handler that only an instance's callees use (a generic
+	 * driver's wait): bound here, as pass_reach binds the others. */
+	uint32_t ne = ir->nentries, cap = ir->nentries;
+	int errors = bind_handlers(ir, WALK_MONO, &a, &w, &cap, 0);
+	if (!errors && ir->nentries != ne) {
+		errors = vector_clash(ir);
+		build_vectors(ir);
+		for (uint32_t i = ne; i < ir->nentries; i++)
+			vlog(ir, "mono: bound %s, which only an instance's callees use\n", ir->entries[i]->name);
+	}
+	if (errors) {
+		arena_free(&a);
+		return errors;
 	}
 
 	/* Merging (§3). */
@@ -1411,6 +1563,31 @@ static struct lv eval(const struct mc *m, const struct ir_func *f, const struct 
 		if (!in->callee || in->dst == IR_NONE)
 			return LBOT;
 		return as_type(m->fs[in->callee->mark].ret, dt);
+	case IR_INTRINSIC: {
+		/* hal.cpu.bound(v) of a constant vector is a constant, so the branch
+		 * on it folds in this same round (docs/exec.md §2): under opt =
+		 * "debug" no later round comes, and a call it guards (exec_clock's
+		 * interrupt enable) would stay in the image. */
+		if (in->aux == IRI_BOUND && in->n == 1 && it.ok) {
+			const struct type *bt = in->a[0].kind == IRO_REG ? reg_ty(f, in->a[0].reg) : NULL;
+			struct lv v = opv(m, f, &in->a[0], bt);
+			if (v.k == L_TOP)
+				return LTOP;
+			if (v.k != L_CONST)
+				return LBOT;
+			return lconst(vector_bound(m->ir, (int64_t)v.c));
+		}
+		/* A unit of a constant (`(n / 2).ns()`) is a constant. */
+		if (in->aux != IRI_UNIT || in->n != 1 || !it.ok)
+			return LBOT;
+		const struct type *st = in->a[0].kind == IRO_REG ? reg_ty(f, in->a[0].reg) : NULL;
+		x = opv(m, f, &in->a[0], st);
+		if (x.k == L_TOP)
+			return LTOP;
+		if (x.k != L_CONST || (st && !ity_of(st).ok))
+			return LBOT;
+		return lconst(canon(it, (uint64_t)x.c * (uint64_t)ir_unit_scale(in->name)));
+	}
 	default:
 		return LBOT;
 	}
@@ -1792,7 +1969,8 @@ static void rewrite(struct mc *m, struct ir_func *f)
 				}
 			}
 			if (in->op != IR_CAST &&
-			    (in->op != IR_INTRINSIC || in->aux == IRI_SPIN || in->aux == IRI_BOUND) &&
+			    (in->op != IR_INTRINSIC || in->aux == IRI_SPIN || in->aux == IRI_BOUND ||
+			     in->aux == IRI_UART_TX) &&
 			    in->op != IR_OVF_ADD && in->op != IR_OVF_SUB && in->op != IR_OVF_MUL)
 				for (uint32_t k = 0; k < in->n; k++) {
 					struct ir_opnd *o = &in->a[k];
@@ -1805,10 +1983,7 @@ static void rewrite(struct mc *m, struct ir_func *f)
 				}
 			if (in->op == IR_INTRINSIC && in->aux == IRI_BOUND && in->n == 1 &&
 			    in->a[0].kind == IRO_IMM) {
-				int on = 0;
-				for (uint32_t v = 0; v < m->ir->nvectors; v++)
-					on |= m->ir->vectors[v].number == in->a[0].imm;
-				become_copy(m->ir, in, on);
+				become_copy(m->ir, in, vector_bound(m->ir, in->a[0].imm));
 				m->ops++;
 			}
 			if (in->op == IR_CBR && in->a[0].kind == IRO_IMM) {
@@ -2355,6 +2530,20 @@ static const char *reason(struct ir_program *ir, const struct ir_insn *in, const
 	span_text(in->sp, text, sizeof text);
 	struct ity t = ity_of(in->ty);
 	const char *tn = in->ty ? type_str(in->ty, tb, sizeof tb) : "?";
+	if (in->aux == IRT_STACK) {  /* docs/stacks.md §7 */
+		if (in->name)  /* a sequential array's max = in bytes (docs/enums.md §7) */
+			snprintf(out, sizeof out, "the byte length at '%s' is not proven to leave room "
+				 "for the variant below its max = %s (length %s, at most %s)", text, in->name,
+				 iv_str(x, a, sizeof a), iv_str(y, b, sizeof b));
+		else if (in->op == IR_CHECK_LT)
+			snprintf(out, sizeof out, "the length at '%s' is not proven below its max = %s "
+				 "(length %s)", text, iv_str(y, b, sizeof b), iv_str(x, a, sizeof a));
+		else
+			snprintf(out, sizeof out, "the top after '%s' is not proven within its data "
+				 "stack (top %s, limit %s)", text, iv_str(x, a, sizeof a),
+				 iv_str(y, b, sizeof b));
+		return arena_strndup(&ir->a, out, strlen(out));
+	}
 	switch (in->op) {
 	case IR_CHECK_LT:
 		if (!split_index(text, base, idx, sizeof base)) {
@@ -2549,6 +2738,7 @@ static const char *kind_word(int reason)
 	case IRT_OVERFLOW: return "overflow";
 	case IRT_DIV_ZERO: return "division";
 	case IRT_SHIFT: return "shift";
+	case IRT_STACK: return "data-stack";
 	default: return ir_trap_name(reason);
 	}
 }

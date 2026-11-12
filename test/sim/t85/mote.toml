@@ -1,0 +1,4 @@
+# The ATtiny85 at 8 MHz: the simulator's 8-bit Timer/Counter1 (docs/sim.md §8.3.2).
+[target]
+device = "attiny85"
+clock = "8MHz"

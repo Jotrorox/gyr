@@ -1,0 +1,6 @@
+--- stderr
+err_budget_xip.mt:12:4: error: the isr alarm (TIMER_IRQ_0) has a budget of 40 cycles, but it runs from XIP flash, so its cycles are only bounded (up to 318 with the misses of XIP flash); mark it #[ram] to place it in SRAM, where its cycles are exact
+  12 | fn alarm() {
+     |    ^~~~~
+1 error generated.
+--- exit 1

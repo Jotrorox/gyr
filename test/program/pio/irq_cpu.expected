@@ -1,0 +1,13 @@
+flash 576 of 4194304 bytes, ram 0 of 532480 bytes, stack 0 bytes from 0x20082000
+   size  addr        function
+    264  0x10000028  main
+    140  0x10000130  hal.devices.rp2350.clock_init
+     20  0x10000010  __image_def
+     16  0x10000000  (vectors)
+      4  0x10000024  __reset
+      2  0x100001bc  __bad_interrupt
+   size  addr        static
+    128  0x100001c0  @pulse.image (flash)
+  slots  program
+      6  pulse: pio block 0, machine 0, slots 0..5
+--- exit 0

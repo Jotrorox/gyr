@@ -1,0 +1,24 @@
+flash 2300 of 4194304 bytes, ram 1256 of 532472 bytes (+8 reserved), stack 56 bytes from 0x20081ff8
+   size  addr        function
+   1128  0x10000040  main
+    152  0x10000590  hal.engines.cpu.kick<0>[flash]
+    140  0x100004a8  hal.devices.rp2350.clock_init
+     92  0x10000534  hal.engines.cpu.push_block<0, 0, 0>[flash]
+     64  0x10000638  __trap
+     44  0x100006a8  __umull
+     34  0x10000680  __shl64
+     28  0x10000024  __reset
+     20  0x10000010  __image_def
+     16  0x10000000  (vectors)
+     16  0x10000628  __ovf_umul32
+      4  0x100006a2  __trap_bounds
+      4  0x10000678  __trap_overflow
+      4  0x1000067c  __trap_shift
+      2  0x100006a6  __bad_interrupt
+   size  addr        static
+   1024  0x20000000  @hal.engines.cpu.CODE (ram .bss)
+    552  0x100006d4  @nibbles.image (flash)
+    232  0x20000400  @hal.engines.cpu.STATE (ram .bss)
+  bytes  program
+    190  nibbles: cpu slot 0
+--- exit 0

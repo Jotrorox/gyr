@@ -1,0 +1,6 @@
+--- stderr
+err_header_clock.mt:4:11: error: expected Frequency, found Duration
+   4 |     clock 125.ns() // error@+0: expected Frequency, found Duration
+     |           ^~~~~~~~
+1 error generated.
+--- exit 1

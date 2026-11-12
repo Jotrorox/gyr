@@ -18,21 +18,74 @@ is the short version of the rules both of them set.
 | what each whole-program pass did | `./mote ir -v FILE` (`--after reach`, `mono`, …, `flatten`, `async`, `inline`) |
 | why a function is kept / which checks remain / every trap site and `.block()` | `./mote size --why FN FILE`, `./mote size --checks FILE`, `./mote size --traps FILE` |
 | the state size and slots of every task | `./mote size --tasks FILE` |
+| each task's events, as the two-waiters check sees them | `./mote size --events FILE` (`--strict-events` on any command: a wait the check cannot follow is an error, not a warning) |
+| pick the executor of `async fn main` (else `[std] exec` in mote.toml, else the part's default) | `--exec full\|micro` on any command |
+| the priority executors' Done lines on the RP2040 and the RP2350: a high task's cycles after each edge under a spinning task (≤ 350), none without the attribute, the three-level stack against the watermark, the cost of one high task, stack and profiles locked | `test/exec/prio/run.sh ./mote .` (`UPDATE=1` rewrites `test/exec/prio/expected/`) |
+| the full executor's Done lines on each part of its TARGETS (the RP2040 and the RP2350): 3 tasks + 2 ISRs ≤ 3 KB, idle > 99 % asleep, the storm, the server and select, profiled, with --tasks, --events, stack and timing locked | `test/exec/full/run.sh ./mote .` (`UPDATE=1` rewrites `test/exec/full/expected/`) |
+| each data stack (proven or checked), its share of `[memory] data` and its growing arrays | `./mote size --stacks FILE` |
+| every data-stack program on the ATmega328P, the RP2040 and the RP2350, write hook on | `test/stacks/run.sh ./mote .` |
+| test/rp2040's programs on the RP2350 with their scripts, the gate built and booted through its IMAGE_DEF, and the gate's numbers (blink ≤ 400 B, echo ≤ 900 B, gate ≤ 4 KB, and ≤ 4 KB on the full executor on both parts); the corpora on the RP2350; blink on a real Pico 2 (hardware) | `sh test/rp2350/run.sh ./mote .`, `sh test/thumb_corpus.sh ./mote . rp2350`, `sh test/cm_corpus.sh ./mote . rp2350`, `test/hw/rp2350/blink.sh` |
+| every variable-mode enum program (`Shape..`) on the ATmega328P, the RP2040 and the RP2350, write hook on | `test/enums/run.sh ./mote .` |
+| the Phase 2 gate's rehearsal: an RP2040 project with a data stack, a PIO `program`, the executor and a log, built as `gate.uf2`, booted through its second stage, flashed by copy `--dry-run`, its analyses locked (`UPDATE=1` rewrites them) | `sh test/rp2040/gate.sh ./mote .` |
+| the Phase 2 gate (docs/hw.md §14): the ws2812 driver's two-core example `std/drivers/ws2812/examples/two_cores.mt` ≤ 4 KB on both parts with a line per core, booted from its UF2 file, its frames by the decoder and `vcd.awk` (`test/hw/PART/ws2812.vcd.txt`, `UPDATE=1`), the echo, the frame log (on the RP2350 its first records those of the committed ten minutes); the same with an async core 1 (`test/drivers/ws2812/async/`: core 1 asleep ≥ 90 %); the cpu engine's and PIO's timelines compared; the IR of both builds; `check_ws2812.sh` on the committed logs / the frame log of a board (ten minutes, the strip looked at; `--dry-run`: a fake drive and the simulator's log) / a frame log checked: numbers in order, the period's window, ten minutes / the simulator's ten minutes (hours: not in the suite) | `sh test/drivers/ws2812/run.sh ./mote .`, `test/hw/ws2812.sh [--dry-run] [-P PART] [-p PORT] [-d]`, `test/hw/check_ws2812.sh [-P PART] [-m SECONDS] LOG`, `sh test/hw/ws2812.sh --dry-run -T 600 -l test/hw/rp2350/ws2812.sim.log` |
 | build an Intel HEX image and print the one-line bar of flash, RAM and stack (and with `--debug` the write hook's side table; `--sim`: an image for the simulator, whose `fn main` may return) | `./mote build FILE --target attiny85 [-o OUT.hex] [--debug] [--sim]` |
 | the image as a listing (avr-objdump syntax, frames, loops, IR blocks) | `./mote build FILE --target attiny85 --asm [--debug]` |
 | the per-function and per-static byte table | `./mote size FILE --target attiny85` (`-v`: the backend's report) |
-| build a program and run it on the simulator | `./mote sim PROG.mt [SCRIPT.sim] [--until 50ms] [--vcd FILE]` |
-| run an image on the simulator | `./mote sim PROG.hex [SCRIPT.sim] [--until 50ms] [--vcd FILE]` |
+| build a program and run it on the simulator (a script's `ws2812 PIN` decodes WS2812 frames and checks their timing, `expect ws2812 PIN frame K "RRGGBB …"`) | `./mote sim PROG.mt [SCRIPT.sim] [--until 50ms] [--vcd FILE]` |
+| the same for a Cortex-M part (the Thumb backend, docs/thumb.md): a UF2 file for a part flashed by copy (`NAME.uf2`; the RP2040's second stage first), Intel HEX for `-o X.hex`, a raw binary for `-o X.bin`; the listing in arm-none-eabi-objdump syntax; the table; build and run on the Cortex-M simulator | `./mote build FILE --target rp2040 [-o OUT.uf2\|OUT.hex\|OUT.bin] [--asm] [--debug] [--sim]`, `./mote size FILE --target rp2040 [-v]`, `./mote sim PROG.mt --target rp2040 [SCRIPT.sim]` |
+| flash an RP2040 by copy (docs/flash.md §9): build `NAME.uf2`, find the BOOTSEL drive (`/Volumes`, `/media/USER`, `/run/media/USER`, or `--drive`/`MOTE_DRIVE`), check its `INFO_UF2.TXT`, copy, wait for it to go; a prebuilt `.uf2` as it is; `--dry-run` prints the UF2 block table read back / run a `.uf2` through the boot ROM's start and the second stage / blink on a real Pico (hardware) | `./mote flash PROG.mt\|DIR\|PROG.uf2 [--drive PATH] [--dry-run] [--monitor]`, `./mote sim PROG.uf2 [SCRIPT.sim]`, `test/hw/rp2040/blink.sh` |
+| the same without a board: the UF2 file read back and booted through the second stage, the copy to a fake BOOTSEL drive and its refusals, both parts' blink.sh on a fake drive / gdb at a source line of the gate on a real Pico 2 through OpenOCD or `mote debug --gdb` (hardware) | `sh test/uf2.sh ./mote .`, `test/hw/rp2350/gdb.sh [-p rp2040] [-t HOST:PORT]` |
+| run an image on the simulator (at the clock of its record, `PROG.fmt` beside it) | `./mote sim PROG.hex [SCRIPT.sim] [--until 50ms] [--vcd FILE]` |
+| run it behind the model of the micronucleus bootloader (the default for a micronucleus project or record) or from reset; write the decoded log as the monitor prints it | `./mote sim PROJECT_DIR [--bootloader none\|micronucleus] [--log FILE]` |
+| write a program to the part (STK500v1 to an Arduino running ArduinoISP, to a bootloader such as the Uno's optiboot with `--programmer arduino`, or micronucleus through avrdude: `[flash]` in mote.toml) and then decode its deferred log; `--dry-run` writes nothing | `./mote flash PROG.mt\|PROJECT_DIR [--port PATH] [--programmer P] [--dry-run] [--monitor]` (port: `--port` or `MOTE_PORT`; avrdude: `PATH` or `AVRDUDE`) |
+| decode the deferred log from a serial port, a FIFO or a capture | `./mote flash --monitor PROG.fmt --port PATH [--baud N] [--until 10min]` |
+| flash an RP2 part through a CMSIS-DAP v1 probe over SWD (docs/flash.md §10: the probe found in `/sys/class/hidraw` on Linux, else `--probe`/`MOTE_PROBE`; the part checked, the boot ROM's flash functions called, only the sectors that differ written, read back, reset); `--dry-run` prints the plan; with nothing named, a probe is used when the BOOTSEL drive is not there | `./mote flash PROG.mt\|DIR\|PROG.uf2 --programmer cmsis-dap [--probe PATH] [--dry-run] [--monitor]` (`MOTE_SYSFS`, `MOTE_DEV`, `MOTE_DAP_TIMEOUT_MS`, `MOTE_DAP_TRACE=1`: a line per command) |
+| the monitor over USB CDC (docs/flash.md §11): with no `--port`, the probe's UART bridge or the only `ttyACM*`/`cu.usbmodem*`; a port that goes away is waited for and reopened | `./mote flash --monitor PROG.fmt [--port PATH]` (`MOTE_MONITOR_WAIT_MS`) |
+| mote flash, mote debug's probe server and the CDC monitor against the fake probe and part (docs/flash.md §10.9, §11.4): both parts, read back, the wrong part, faults, the CDC port that goes away | `test/dap.sh ./mote . build-sh` (`build-sh` holds `test_dap` and `test_rsp`) |
+| a program's log table (what `mote build` writes beside the image as `PROG.fmt`) | `./mote check --logs FILE` |
+| each `program` block's header and the sequence AST std.program's parser makes of its body, with cycle costs (with an engine, `--target rp2040`: its PIO words, configuration registers and place) | `./mote check --programs FILE [--target rp2040]` |
+| a program's engine and slots (and its Image as a flash constant) / the PIO dumps against `pio_disasm` | `./mote size FILE --target rp2040`, `build-sh/test_sim_pio test/sim/pio/pio.txt test/program/pio/*.expected` |
+| a project's `[deps]` as resolved (path, git tag/rev and commit, cache hit or fetch); refuse a dependency `mote.lock` does not record (any command that loads a project; the cache: `$MOTE_HOME/deps`, default `~/.mote`; git: `GIT` or `PATH`) | `./mote check --deps FILE`, `./mote build --locked FILE` |
+| git dependencies against repositories the script makes (skipped without git) | `test/deps.sh ./mote .` |
+| check a heartbeat log (the monitor's, or the simulator's `--log`): period within the RC tolerance, ten presses, ten minutes | `test/hw/check_heartbeat.sh LOG` |
+| Phase 2 task 43 on a board: flash and verify through a CMSIS-DAP v1 probe on Linux, the wrong part refused, `--monitor` over the probe's CDC port, gdb through `mote debug --gdb` (wiring, firmware, udev: `test/hw/README.md`) | `test/hw/rp2350/probe.sh [-p rp2040] [-P /dev/hidrawN]` |
+| check a log_temp log (the SHT40 driver's example; the AHT20's with `-p 2.082`): ten readings, plausible temperatures, the period | `test/hw/check_temp.sh LOG` |
+| a driver's own bytes in its examples against its `[size]` budget (exit 1 over; AVR and Cortex-M parts, `[examples]` per part) | `./mote size --driver sht40`, `./mote size --driver ws2812` (or a package directory; `--target PART`) |
+| time the probe on a Digispark through USB alone (the hardware steps: `test/hw/README.md`) | `test/hw/usb_period.sh [-T 60]` |
+| the Picos' gate, every step for one board (sizes, blink by copy, the UART echo over a serial port, with `-w PORT` the WS2812 gate; `--dry-run`: a fake drive and a fake board on a pty) / the echo alone / check an echo log (the board's, or the simulator's from `echo_host vcd`): byte for byte, latency, pace / the same without a board, in the suite (docs/hw.md §13) | `test/hw/pico.sh [--dry-run] [-w PORT] rp2040\|rp2350`, `test/hw/echo.sh [-P PART] [-p PORT]`, `test/hw/check_echo.sh LOG`, `sh test/hw_pico.sh ./mote .` |
 | every instruction it executes / its disassembly | `./mote sim PROG.hex --trace`, `./mote sim --disasm PROG.hex` |
-| the worst-case stack of main and each ISR, and the path to it | `./mote stack FILE --target attiny85` |
-| the cycles of every function (exact, best..worst or unbounded), ISR budgets | `./mote timing [FN] FILE --target attiny85` (`--strict-timing`: over budget is an error) |
-| time every call in the simulator, checked against `mote timing` and `mote stack` | `./mote sim PROG.mt --profile` |
+| the worst-case stack of main and each ISR, and the path to it | `./mote stack FILE --target attiny85` (or `--target rp2040`: exception frames, priority levels) |
+| the cycles of every function (exact, best..worst or unbounded), ISR budgets | `./mote timing [FN] FILE --target attiny85` (`--strict-timing`: over budget is an error; `--target rp2040`: exact for code in SRAM (`#[ram]`), "bounded (XIP miss cost N)" from flash, and `--strict-timing` refuses a budget on an ISR not wholly in SRAM; then each loaded cpu-engine program's cycle contract, counted again) |
+| time every call in the simulator, checked against `mote timing` and `mote stack` | `./mote sim PROG.mt --profile` (`--target rp2040` too; with the XIP cache's misses against the bound, `--xip` prints the count) |
+| Phase 1's simulator cases on the Cortex-M simulator with the AVR's expectations, the AVR-specific ones counted by reason | `sh test/cm_corpus.sh ./mote .` |
 | reassemble the simulator test programs (needs avr-binutils; not in the suite) | `test/sim/assemble.sh` |
+| run an image on the Cortex-M simulator (a `.machine` record: memory map, cores, NVIC, peripherals; `--trace`, `--disasm`, `--vcd`, scripts as for the AVR) / print the machine / reassemble its test programs (needs arm-none-eabi; not in the suite) | `./mote sim PROG.hex\|PROG.bin --machine FILE [SCRIPT.sim]`, `./mote sim --machine FILE --manifest`, `test/sim/cm/assemble.sh` |
+| run an image on the RP2040's models, the machine from its manifest (the core starts on the ring oscillator; SIO, TIMER, UART0/1, RESETS, CLOCKS/XOSC/PLL, IO bank, pads, PIO0/1) / print that machine / reassemble its test programs (arm-none-eabi; not in the suite) | `./mote sim PROG.hex --target rp2040 [SCRIPT.sim]`, `./mote sim --target rp2040 --manifest`, `test/sim/rp2/assemble.sh` |
+| the PIO's single-instruction table / its timing over the VCD (the WS2812 widths, the FIFO-empty stall, PIO edges inside the core's stores; the PIO engine's programs loaded by Mote code: WS2812, edges at the cost model's cycles, a UART echo, an input program) / reassemble its test programs (arm-none-eabi; not in the suite) | `build-sh/test_sim_pio test/sim/pio/pio.txt`, `test/sim/pio/timing.sh ./mote .`, `test/sim/pio/assemble.sh` |
+| the cpu engine against PIO: the WS2812 body on the ATmega328P simulator and on PART's (rp2040, default, or rp2350) on the cpu engine, VCD against PART's PIO run (bits, highs and periods within the contract's 62.5 ns, idle low between words), and an input body | `test/program/cpu/compare.sh ./mote . [PART]` |
+| the cpu engine's isr mode on PART (m328p, default, rp2040, rp2350): a 9600-baud transmitter, each bit a timer interrupt's step, decoded, every edge within tolerance, the core asleep, a task running meanwhile (and `--profile` on the m328p); a receiver and a transmitter in isr mode at once, echoing a script's UART | `test/program/cpu/isr.sh ./mote . [PART]` |
+| every device manifest with its arch, clock, tier and capability set; with a program, whether it checks on each part | `./mote device list [FILE.mt]` |
+| build `tools/` (svd2mote: an SVD to `reg` declarations, how `std/hal/devices/rp2040/regs.mt` was made) | `tools/build.sh` (`OUT`, default `build-tools/`), `build-tools/svd2mote FILE.svd [PERIPH[=PREFIX]]...`; against a miniature SVD: `sh test/svd2mote.sh build-sh` (`UPDATE=1`) |
 | adopt new output on purpose | `UPDATE=1 ./test/run.sh` (then read the diff) |
 | coverage with enforced floors | `./test/coverage.sh` |
-| Mote against avr-gcc on five programs: the blink gate (≤ 120 bytes) and ≤ 1.10 × avr-gcc -Os | `bench/size.sh` (`UPDATE=1` rewrites `bench/sizes.txt`; `AVR_GCC=…`; without avr-gcc the C column comes from the table) |
-| fuzz the lexer / parser / checker / middle end / backend | `CMD=lex ./test/fuzz_lex.sh 60` (or `parse`, `check`, `ir`; `CMD=build ARGS="--target attiny85 --asm"`) |
+| Mote against avr-gcc on five programs: the blink gate (≤ 120 bytes) and ≤ 1.10 × avr-gcc -Os; the same five for the RP2040 against arm-none-eabi-gcc -Os, ≤ 1.00, and for the RP2350 against `-mcpu=cortex-m33`, ≤ 1.00 | `bench/size.sh` (`UPDATE=1` rewrites `bench/sizes.txt` and `bench/sizes.md`, with the Phase 2 gate's rows against `bench/gates.txt`; `AVR_GCC=…`, `ARM_GCC=…`; without a compiler its C column comes from the table) |
+| fuzz the lexer / parser / checker / middle end / backend / formatter / language server | `CMD=lex ./test/fuzz_lex.sh 60` (or `parse`, `check`, `ir`; `CMD=build ARGS="--target attiny85 --asm"`, or `--target rp2040`; `CMD=fmt ARGS="-o -"`; `CMD=lsp`) |
 | fuzz `from_bytes` and `Framed` inside the simulator, a new seed per run | `./test/fuzz_bytes.sh 60` (`SEED=a,b,c` for one seed) |
+| run the `#[test]` functions of every `tests/` directory under a path (or of the files given), in the simulator | `./mote test std` (`--until 10ms`: each test's cycle limit; `--target`, `--target rp2040` on the Cortex-M simulator); `./mote test std/drivers/sht40` for one driver |
+| affine DMA's Done lines on both parts: UART over DMA with the core asleep (over the VCD), RX, a copy, a cancelled wait, a PIO stream fed by DMA, the model's registers, the profile, the write hook; the cache hooks recorded | `test/dma/run.sh ./mote .`, `test/dma/hooks.sh ./mote . rp2350` |
+| type-check without code generation, and its speed against doc.pdf's 300 ms | `./mote check FILE`, `bench/check.sh` (`UPDATE=1` rewrites `bench/check.txt`) |
+| each core's program and the statics it reaches (core blocks) | `./mote check --cores FILE` (`mote size`, `mote stack`: a line per core) |
+| core blocks on both parts: frames through a ring at four speed pairs, the SIO FIFO and a ring awaited asleep on core 0, size and stack per core locked, the write hook | `sh test/cores/run.sh ./mote .` (`UPDATE=1` rewrites `test/cores/expected/`) |
+| `return e from f` against the same parser with `?` on the ATtiny85 (within 8 bytes) / `Pool(T, N, gen)` against `Pool(T, N)`: one byte per slot and per link, nothing without gen | `sh test/return_from/size.sh ./mote .`, `sh test/pools/size.sh ./mote .` |
+| core blocks with executors of their own on both parts: two executors on their own alarms, pin waits and handlers per core (the dispatch stub), a UART core 1 owns, priority executors per core, Spsc both ways asleep on both cores, the shared Channel at five speeds and Watch at four, core 1's pool on a pinned stack, the cost of an executor on core 1, sizes and stacks locked | `test/cores/exec/run.sh ./mote .` (`UPDATE=1` rewrites `test/cores/exec/expected/`) |
+| the language server on stdin/stdout (diagnostics as you type, hover, definition); its scripted sessions; its speed: 100 edits of a 2 000-line file, ≤ 50 ms per check | `./mote lsp [--target PART] [--profile]`, `test/lsp.sh ./mote . [test/lsp/X.lsp]` (`UPDATE=1`), `bench/lsp.sh` (`UPDATE=1` rewrites `bench/lsp.txt`) |
+| debug a program in gdb or lldb (the ELF file `mote build` writes beside every image as `PROG.elf` unless `--strip`, an init script, the manifest's register helper); `--sim`: on the simulator's GDB server; `--dry-run` prints what it would run | `./mote debug PROG.mt\|PROJECT_DIR\|PROG.elf [--debugger gdb\|lldb\|PATH] [--connect HOST:PORT] [--sim] [--dry-run]` (`[debug] target`, `debugger` in mote.toml; `MOTE_GDB`, `MOTE_LLDB`) |
+| a gdb server in front of a CMSIS-DAP probe (docs/debug.md §12; `mote debug PROG` starts one itself when a probe is there) | `./mote debug --gdb PORT [--probe PATH]` |
+| an ELF file (or a program's) decoded by mote's own reader, with the line table's checks; one line's addresses; a register value by field; the register helper | `./mote debug --dump FILE.elf\|PROG.mt [--line FILE:LINE]`, `./mote debug --decode --target PART REG=VALUE…`, `./mote debug --regs gdb\|lldb --target PART [REG…]` |
+| serve the GDB remote protocol on localhost in front of the Cortex-M simulator | `./mote sim PROG.mt --target rp2350 --gdb PORT` (0: a free port, printed on stderr) |
+| readelf's line tables of mote's ELF files against goldens, objdump -d -l (skipped without readelf); a debugger stopping at a source line of the gate through `mote sim --gdb`; both with nothing skipped (CI's debuggers job) | `test/dwarf.sh ./mote .` (`UPDATE=1`), `test/debug.sh ./mote . build-sh`, `test/debuggers.sh` |
+| format files in place / say which are not formatted / print one | `./mote fmt PATH…`, `./mote fmt --check PATH…`, `./mote fmt FILE -o -` |
+| the whole tree formatted (lex, parse and fmt golden inputs left out) | `test/fmt.sh` (`FIX=1` formats it) |
 
 CI (`.github/workflows/ci.yml`) runs those same scripts and nothing else,
 one per job. `ci-finished` is the only required check. `meson.build` is
@@ -50,7 +103,8 @@ counts.
   its arena, and a table that cannot grow has a limit. Only the
   infrastructure under the passes uses the C library's allocator: the
   arena itself, the string table (`intern.c`), and file and directory I/O
-  (`diag.c`, `module.c`, `comptime_io.c`, `driver.c`).
+  (`diag.c`, `module.c`, `comptime_io.c`, `driver.c`; `lsp.c` and `json.c`:
+  the language server's documents and messages).
 - **Bounded recursion.** Recursion goes no deeper than the AST, and the
   parser bounds the AST: every nesting level, and every link of a postfix
   or operator chain, counts against `MAX_DEPTH` in `src/parse.c`. A
@@ -59,12 +113,17 @@ counts.
   defines), and hitting one is an error that names the limit.
 - **Every pass dumps text.** A pass takes an input, produces an output, and
   can print that output (`mote lex`, `mote parse --ast`, `mote check
-  --layout/--roots/--comptime/--manifest`, `mote ir [--after STAGE]`,
+  --layout/--roots/--comptime/--manifest/--programs`, `mote ir [--after STAGE]`,
   with `-v` each whole-program pass's report, `mote size
-  --why/--checks/--traps/--tasks`, `mote sim` with its report, `--trace`,
+  --why/--checks/--traps/--tasks/--events`, `mote sim` with its report, `--trace`,
   `--vcd -` and `--disasm`, `mote build --asm [--debug]` (the backend's
-  listing and side table), plain `mote size`, `mote size -v`, `mote
-  stack`, `mote timing [FN]` and `mote sim --profile`).
+  listing and side table), plain `mote size`, `mote size -v`, `mote size
+  --driver`, `mote stack`, `mote timing [FN]`, `mote sim --profile`, `mote check --logs`, `mote check --deps`,
+  `mote flash --dry-run --monitor` on a capture, `mote flash --dry-run` of a
+UF2 part or file (its block table read back), `mote test`'s report,
+  `mote fmt FILE -o -`, `mote lsp`'s messages, `mote debug --dump` (an
+  ELF file's sections, symbols, DWARF units, line tables and frames),
+  `mote debug --dry-run`, `--regs` and `--decode`).
   The golden tests diff those dumps.
 - **`assert` stays on in release builds.** Never define `NDEBUG`.
 - **Errors are collected, not fatal** (`error_at`, `note_at` in
@@ -75,33 +134,177 @@ counts.
 
 `docs/roots.md`, `docs/comptime.md` and `docs/manifest.md` are the specs of
 `src/roots.c`, `src/comptime.c` and `src/manifest.c`; `docs/calls.md` is the
-spec of `src/calls.c` (the front end's call graph: ISR safety and
-recursion); `docs/ir.md` is the
-spec of `src/ir.c` and `src/ir_lower.c`; `docs/passes.md` is the spec of
+spec of `src/calls.c` (the front end's call graph: ISR safety,
+recursion, and the static check of `return e from f`, its chains and
+boundaries, §5); `docs/ir.md` is the
+spec of `src/ir.c` and `src/ir_lower.c` (with `return … from` lowered
+to `?`'s shape, §2); `docs/passes.md` is the spec of
 `src/opt.c` (the whole-program passes and `mote size --why/--checks/--traps`)
 and of `src/inline.c` (stages `flatten` and `inline`: inlining, the
 awaited leaf waits copied into their tasks, slots to registers, the
 clean-up, §9);
+`docs/stacks.md` is the spec of `src/stacks.c` (data stacks: what a
+growing array may be, the one-on-top rule and its liveness, the stack
+assignment, the bounds, `[memory] data` and the split, `mote size
+--stacks`, their lowering, the write hook's tails, `std.str`);
+`docs/enums.md` is the spec of variable-mode enums, `E..`, wherever their
+code is (`src/types.c`: the type, its packed layout, `--layout`;
+`src/check.c`: sequential arrays, payload names in `match`; `src/roots.c`,
+`src/stacks.c`: roots and bytes; `src/ir_lower.c`: their lowering,
+`next_variant` and `ir_select_variants`, the `from_bytes` walk);
 `docs/async.md` is the spec of `src/async.c` (async lowering and `mote
-size --tasks`); `docs/sim.md` is the spec of `src/sim_avr.c` (the AVR
-decoder and its cycle table, the ATtiny85 simulator, `mote sim` and its
-file formats); `docs/avr.md` is the spec of `src/avr.c`, `src/avr_ra.c`,
+size --tasks`); `docs/exec.md` §14 is the spec of the full executor
+(`std/exec/full`, `exec.event`'s wakers and timer queue, the sync
+primitives, `with_timeout`, `join`, dynamic pools, `[std] exec`) and of
+`src/events.c` (the two-waiters check, stage `events`, `mote size
+--events`), and §15 of the priority executors (`#[executor(priority =
+…)]`, `exec.full`'s `prio.mt`, the executor instances async lowering
+makes, the manifest's EXECUTORS in docs/manifest.md §21, the NVIC
+priorities of `mote stack` in docs/stack.md §10.3, the executor levels of
+`calls_check` in docs/calls.md §6); `docs/sim.md` is the spec of `src/sim_avr.c` (the AVR
+decoder and its cycle table, the ATtiny85 simulator with its USI, the
+ATmega328P's Timer1, `mote sim` and its file formats, the WS2812 decoder
+of §9.10 in `src/sim_common.c`) and of `src/sim_i2c.c` (the I2C bus and its
+mock devices: the SHT40 and the AHT20), and with `docs/sim_cm.md` of
+`src/sim_common.c` (what both simulators share: text files, Intel HEX,
+the `.sim` script, the write hook's regions, the timeline and its VCD);
+`docs/sim_cm.md` is the spec of `src/sim_cm.c`, `src/sim_cm_dec.c`,
+`src/sim_cm_io.c`, `src/sim_cm_testio.c`, `src/sim_cm_prof.c`,
+`src/sim_cm_v8.c` and `src/sim_cm_fp.c` (the Cortex-M
+simulator: the Thumb decoder and its Cortex-M0+ cycle table, the ARMv6-M
+cores, and ARMv8-M Main's Thumb-2, IT, exclusives, typed faults, stack
+limits and the FPv5 single-precision FPU with lazy stacking, the M33's
+cycle table, over one bus with per-region access costs, exceptions and
+tail-chaining, the NVIC, SysTick, the peripheral interface, the
+`.machine` record, `mote sim --machine`, `--profile`); `docs/sim_rp2.md` is the spec of `src/sim_rp2.c` (the RP2 family's
+peripheral models: RESETS, the clocks, TIMER, the IO bank and pads, the
+SIO with its FIFOs, the held core's bootrom, spinlocks and divider, the
+PL011, XIP_SSI with the QSPI flash behind it and the boot ROM's start
+through the second stage) and of `mote sim --target` building the machine
+from a Cortex-M manifest; `docs/sim_pio.md` is the spec of `src/sim_pio.c` (the RP2040's PIO:
+four state machines, every instruction, side-set, delay, the FIFOs with
+their DMA request lines, the IRQ flags, the clock dividers on clk_sys, the
+input synchroniser, pin priority; exact model steps on the Cortex-M
+simulator; the RP2350's PIO v1 registers); `docs/dma.md` is the spec of
+affine DMA: `hal.dma` (`std/hal/dma/`: channels claimed like pins,
+buffers as claimed statics behind `hal.traits.DmaBuf`, start/done/abort,
+`hal.dma.irq`'s waker slots, `hal.dma.mem`), `hal.traits`' `Dma`,
+`DmaTarget`, the cache hooks, the claims of channels and statics in
+`src/manifest.c`, "moved into" in `src/affine.c`, `addr_of`, and
+`REQUIRES` in `src/modreq.c`; docs/sim_rp2.md §13 is the spec of
+`src/sim_dma.c` (the DMA model: channels and aliases, chaining, pacing,
+interrupts, abort, transfers on clk_sys through `cms_bus_access`, the
+PL011's and PIO's DREQs); `docs/manifest.md` §16-§18 and
+§20 (the RP2350: `ArmV8mMain`, `IMAGE_DEF`, the HAL's hooks) are the spec of the Cortex-M facts of
+a manifest, the capability set `CAPS` and the tier computed from it, `mote device list`
+and `tools/svd2mote.c`; `docs/avr.md` is the spec of `src/avr.c`, `src/avr_ra.c`,
 `src/avr_rt.c` and `src/avr_out.c` (the AVR backend: instruction
 selection, register allocation, the runtime, the image and its records,
-the side table, `mote build` and plain `mote size`); `docs/stack.md` is
+the side table, `mote build` and plain `mote size`); `docs/thumb.md` is the spec of
+`src/thumb.c`, `src/thumb_sel.c`, `src/thumb_ra.c`, `src/thumb_peep.c`, `src/thumb_rt.c` and
+`src/thumb_out.c` (the Thumb backend for ARMv6-M, and ARMv8-M Main's
+Thumb-2, exclusives, f32 on the FPU and the IMAGE_DEF block: the AAPCS convention,
+selection, allocation, the clean-up after selection (§6.13), literal pools, branch relaxation, the startup with
+the manifest's `clock_init`, the vector table, the image, records and side
+table, the second stage in front of the image and its comptime
+assembler `std/hal/thumb` with `std/hal/devices/rp2040/boot2.mt` (§14),
+`#[ram]`'s `.ramtext`, its startup copy and far calls (§15),
+and `mote build`/`size`/`sim` for a Cortex-M part); `docs/stack.md` is
 the spec of `src/stack.c` (the worst-case stack and cycle analysis:
 `mote stack`, `mote timing`, ISR budgets, recursion bounds, and what
-`mote sim` checks against them); `docs/exec.md` is the spec of the micro
+`mote sim` checks against them, for AVR and, §10, for Thumb; §10.2: code
+in SRAM, the XIP bound and the ISR rule); `docs/exec.md` is the spec of the micro
 executor, `std/exec/micro`, and the HAL it needs (`hal.timer`,
-`hal.gpio`'s `edge`, `hal.pcint`, `hal.power`, `hal.cpu`), with the
+`hal.gpio`'s `edge`, `hal.pcint`, `hal.power`, `hal.cpu`; §13: the same on
+the RP2040, the HAL's Arm files and `hal.uart`'s PL011), with the
 compiler support each piece has in the specs above (`#[intrinsic]`,
 defaults, borrowed arguments, unit ratios, `#[sense]`, the boot record,
-`#[trap]`); `docs/bytes.md` is the spec of `std.bytes`
+`#[trap]`); `docs/fmt.md` is the spec of `src/fmt.c` (the log table and
+the one decoder `mote sim` and the monitor share) and of deferred logging:
+`std.fmt`, `hal.uart`'s soft UART transmitter, `hal.usart` (the ATmega328P's USART0), `hal.uart1` (the RP2 parts' UART1 transmitter), `hal.traits.UartTx`, and
+what the type checker makes of a log call; `docs/flash.md` is the spec of
+`src/flash.c`, `src/flash_stk500.c`, `src/uf2.c` and `src/flash_uf2.c`
+(`mote flash`: STK500v1, the micronucleus path through avrdude, `[flash]`,
+the serial port and `--monitor`, UF2 files and flashing by copy, §9) and of
+`src/dap.c`, `src/flash_dap.c` and `src/flash_cdc.c` (CMSIS-DAP v1 over hidraw
+and the sysfs scan, SWD and ADIv5/ADIv6, Cortex-M debug, the RP2 flash algorithm
+through the boot ROM, the wrong-part check, the fake probe of `test/unit/fake_dap.h`, §10;
+the monitor over USB CDC, §11);
+docs/manifest.md §16.6 is the spec of a manifest's `BOOT2` and `UF2`, §16.7 of its `SWD`; the clock mote.toml configures (`[target] device`, `clock`)
+is docs/manifest.md §13, and what the backend, the micro executor and the
+simulator find in a manifest by what it does (SYSTEM, TIMER0,
+PIN_CHANGES, USARTS, USI, FLAGS, the hooks: no part is named in src/) is
+docs/manifest.md §14; `docs/hw.md` is the spec of the hardware gate:
+what the micronucleus bootloader does to an image and leaves behind, what
+the backend does about it (`program.micronucleus`, `__reboot`,
+`hal.cpu.restart`), the simulator's model of it (docs/sim.md §12), and
+the programs and scripts of `test/hw/` (`check_heartbeat.sh`,
+`usb_period.sh`, `test/hw.sh`), and in its §13 the Picos' gate (blink and
+the UART echo `test/hw/echo`, `echo_host.c`, `check_echo.sh`, `echo.sh`,
+`pico.sh`, `test/hw_pico.sh`, `bench/gates.txt`, `bench/sizes.md`); `docs/drivers.md` is the spec of driver
+packages (their mote.toml, `use NAME` and `use drivers.NAME` reaching
+`src/` in `src/module.c`, `ct_package_load`, `[examples]`), of `hal.usi` (the ATtiny85's
+I2C master), of the ws2812 driver (`std/drivers/ws2812`: one API over
+the program on PIO or the cpu engine, its two-core example, §9) and the
+Phase 2 gate's evidence (docs/hw.md §14: `ws2812.sh`, `check_ws2812.sh`,
+`test/drivers/ws2812/`), of the SHT40 driver (`std/drivers/sht40`) and the AHT20 driver (`std/drivers/aht20`, its stand-in on an AHT20 + BMP280 breakout), of `mote size
+--driver` and of log_temp, the third hardware program, with
+`test/hw/check_temp.sh`; `docs/bytes.md` is the spec of `std.bytes`
 (`std/bytes/bytes.mt`: `to_bytes`, `from_bytes`, varint coding, COBS +
 CRC-8 framing, `hal.traits.UartRx`) and of the compiler support it rests
-on (`q<I,F>`, the varint value, relative links, `Pool(T, N)`, value generics, calls
+on (`q<I,F>`, the varint value, relative links, `Pool(T, N)` and the generational
+`Pool(T, N, gen)` with its `stale` trap, value generics, calls
 through a trait bound, the verifier `from_bytes` is made from), with the
-IR's part in `docs/ir.md`. When the code and its spec disagree, the code is wrong,
+IR's part in `docs/ir.md`; `docs/program.md` is the spec of the
+`program` construct: its header lines and body tokens in `src/parse.c`,
+its handle in `src/check.c`, `src/program.c` (each body handed to
+std.program at comptime and to its engine's lower and assign, engine
+selection, `[program.NAME]`, `mote check --programs`), `std/program/`
+(the sequence grammar, the AST, cycle costs, `balanced`), the engine
+interface and the PIO engine `std/hal/engines/pio/` (lowering, side-set
+and delays, budgeting, pioasm, the handle's runtime), the cpu engine
+`std/hal/engines/cpu/` (the body as cycle-counted AVR or Thumb code, the
+cycle contract, too slow, the runtime; run as a burst or, by a rule or
+`[program.NAME] mode`, in isr mode from a timer's compare interrupt, one
+step between two waits, with its step table, the timer hooks of the
+manifests and the `loadedN()` hook in `src/ir_lower.c`), the contract's check `src/contract.c`
+with `stack_code_path` in `src/stack.c`, the intrinsic `run_code` in the
+backends, the IR lowering of
+handle calls in `src/ir_lower.c` and load's pin claims in
+`src/manifest.c`, with `#[comptime]` and the comptime built-ins in
+`docs/comptime.md` §7;
+`docs/tools.md` is the spec of `mote test`
+(its harness, the test block, `assert`, `std/test` and its `MockI2c`,
+`hal.traits.I2cBus`), of what `mote check` runs and how fast, and of
+`mote fmt` (`ast_format` in `src/print.c`: the style, the comments, the
+checks before writing, the rule that leaves golden inputs out);
+`docs/cores.md` is the spec of `src/cores.c` and of core blocks as
+separate programs: the block and its item form (an executor of its own,
+`async fn main` and `#[isr]` fns inside), a program per core (`pass_reach`
+per program, each program's executor `cores_exec`, `ir_link` and
+`ir_merge_copies` in `src/ir.c`), interrupts on another core
+(`CORE_VECTORS`, `hal.cpu.core_number()`, the dispatch stub), the statics
+rule (`src/calls.c` §7), shared statics and flatness, `std/sync` (`Spsc`
+on the SIO FIFO or a ring, the shared `Channel` and `Watch`, `sync.wake`),
+the start method and the entry parts, and what `mote size`, `mote stack`,
+`--tasks`, `--events`, the side table, `mote sim` and `mote sim --gdb`
+show per core;
+`docs/lsp.md` is the spec of `src/lsp.c` and `src/json.c` (`mote lsp`: the
+protocol, the bounded JSON reader and writer, UTF-16 positions, checks on
+the open buffers through `diag.h`'s overlay and sink, the roots of a
+check, publishing, hover and definition, `test/lsp/`, `bench/lsp.sh`);
+`docs/deps.md` is the spec of `src/deps.c` (`[deps]`: path and git
+dependencies, `use drivers.x` reaching them first, the git cache, the
+`[[dep]]` entries of `mote.lock`, `--locked`, `mote check --deps`, and
+the one spec of a package's `requires` and `tier`: their grammar, the
+tier presets, and the check against a manifest's `CAPS`, docs/manifest.md §17), and
+docs/manifest.md §15 of `#[reset(V)]`;
+`docs/debug.md` is the spec of `src/elf.c`, `src/dwarf.c`, `src/elf_read.c`,
+`src/debug.c`, `src/gdbstub.c` and `src/dap_gdb.c` (the ELF file beside every image and
+its DWARF 5 lines, ranges and Arm frames, the line records the backends
+keep per instruction, `mote debug` with its init script, register helper,
+`--decode`, `--dump` and its checks, `mote sim --gdb`, and the gdb server in front of a
+CMSIS-DAP probe, §12). When the code and its spec disagree, the code is wrong,
 or the spec is changed first, in the same commit.
 
 ## Tests
@@ -124,18 +327,46 @@ or the spec is changed first, in the same commit.
   `test/sim/assemble.sh`. Nothing in the suite needs avr-binutils: commit
   the `.hex`. A case that states timing should say in its comment how
   the cycles were worked out, and assert them with `expect`.
+  The Cortex-M simulator's are the same in `test/sim/cm/` (docs/sim_cm.md
+  §11): `isa.txt` run by `test_sim_cm`, values from the ARMv6-M ARM's
+  pseudocode; programs assembled by `test/sim/cm/assemble.sh` (the GNU Arm
+  toolchain), the `.hex` committed.
+  The RP2040's models are tested the same way in `test/sim/rp2/`
+  (docs/sim_rp2.md §10), on the machine of the RP2040's manifest.
+  The PIO's in `test/sim/pio/` (docs/sim_pio.md §10): `pio.txt` run by
+  `test_sim_pio`, values from the RP2040 datasheet's chapter 3; programs
+  assembled by `test/sim/pio/assemble.sh`; `timing.sh` over their VCD.
 - **Round trip.** Every `.mt` file in `test/` that is not a syntax error
-  case (a `lex` or `parse` test with error annotations) must parse, print
+  case (a `lex`, `parse` or `fmt` test with error annotations) must parse, print
   and parse again to the same tree. So a semantic test must be
-  syntactically valid.
+  syntactically valid. `mote fmt`'s layout of it must parse to the same
+  tree too.
 - **Type tests** (`test/types/`) are named `ok_*` (must pass) or `err_*`
   (exactly one annotated error). Keep the two halves balanced.
 - **IR tests** (`test/ir/`) are `mote ir --verify` dumps; `test_ir` fails
   if some opcode or intrinsic appears in none of them, and
   `test/ir_corpus.sh` lowers every accepted `check` case of the suite.
+- **`mote test`** runs `#[test]` functions in the simulator
+  (docs/tools.md §2). The standard library's tests are in
+  `std/<module>/tests/*.mt`; `test/run.sh` runs them all (`mote test
+  std`). Golden cases of the command are in `test/testing/`, of `mote fmt`
+  in `test/format/`.
+- **Formatting.** Every `.mt` file in the tree is formatted (`test/fmt.sh`,
+  a CI job), except the golden inputs of `lex`, `parse` and `fmt`
+  (docs/tools.md §4.3). Run `FIX=1 test/fmt.sh` after editing Mote code.
+- **LSP sessions** (`test/lsp/*.lsp`, docs/lsp.md §7) are scripts of
+  messages for `mote lsp` (`open`, `change`, `close`, raw JSON), run by
+  `test/lsp.sh` against their `.expected`; the programs they open are
+  golden `mote check` cases too.
 - **Unit tests** are `test/unit/test_*.c`, using `test/unit/check.h`.
   `test/run.sh` builds every one of them; give a new one its arguments in
   `test/run.sh`.
+- **No hangs, no leftovers.** A script that talks to a FIFO, a pty, a
+  socket or a peer in the background sources `test/timeout.sh` and runs
+  through `bounded SECS CMD` and `reap PID SECS`, so a failing `mote`
+  fails its test instead of hanging the suite; a test builds into a temp
+  directory or with `-o /dev/null`: after `./test/run.sh`, `git status`
+  shows no new file.
 - **Coverage floors** are in `test/coverage.sh`: at least 90 % of the lines
   in `src/` as a whole and at least 70 % in every file. Raise them as the
   suite grows; never lower them.

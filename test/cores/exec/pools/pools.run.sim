@@ -1,0 +1,11 @@
+# mote: sim pools.mt
+# Core 1's twelve clients from the pinned stack, at most as many at once
+# as its 240 bytes hold, each summing its own growing array right (GPIO2
+# twelve times, GPIO3 never); core 0's rounds on GPIO1, every 200 us from
+# its main (30 of them by 20 ms on the RP2040, whose startup zeroes the
+# 64 KB of data stacks at the ring oscillator's clock first); the write
+# hook silent on the run.
+until 20ms
+expect GPIO2 toggles 12
+expect GPIO3 toggles 0
+expect GPIO1 toggles 30

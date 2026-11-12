@@ -1,0 +1,16 @@
+task main: 1 byte x 1 slot = 1 byte (@main.slots, poll main.poll)
+  0   1  tag: u8
+task blink: 12 bytes x 1 slot = 12 bytes (@blink.slots, poll blink.poll)
+  0   1  tag: u8
+  4   8  led: Output
+  4   4  at: u32  (shares bytes with led)
+  8   4  l.mask: u32  (shares bytes with led)
+task sensor: 12 bytes x 1 slot = 12 bytes (@sensor.slots, poll sensor.poll)
+  0   1  tag: u8
+  4   8  mark: Output
+  4   4  m.mask: u32  (shares bytes with mark)
+task console: 2 bytes x 1 slot = 2 bytes (@console.slots, poll console.poll)
+  0   1  tag: u8
+  1   1  tx: Tx<115200>
+4 tasks, 4 slots, 4 of 32 wakers (the full executor), 27 bytes
+--- exit 0

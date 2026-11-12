@@ -1,0 +1,10 @@
+# The listings of instruction selection (docs/thumb.md §6) keep every
+# call a call: [target] opt = "debug" turns pass inline off
+# (docs/passes.md §9), which would otherwise copy most of these functions
+# into main. The part is the RP2040.
+[project]
+name = "sel"
+
+[target]
+device = "rp2040"
+opt = "debug"

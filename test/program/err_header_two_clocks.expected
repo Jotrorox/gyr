@@ -1,0 +1,9 @@
+--- stderr
+err_header_two_clocks.mt:5:5: error: a program has one clock line
+   5 |     clock 4.mhz() // error@+0: a program has one clock line
+     |     ^~~~~~~~~~~~~
+err_header_two_clocks.mt:4:5: note: the first is here
+   4 |     clock 8.mhz()
+     |     ^~~~~~~~~~~~~
+1 error generated.
+--- exit 1

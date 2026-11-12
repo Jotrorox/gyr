@@ -1,0 +1,178 @@
+static var @TURN: u32 in ram = 0
+static var @SEEN: u32 in ram = 0
+
+fn main() -> never main {
+bb0:
+  br bb1
+bb1:
+  %2: &mut ram u32 = global @TURN
+  %3: u32 = load.ram %2
+  %4: bool = ne %3, 1
+  cbr %4, bb2, bb3
+bb2:
+  intrinsic wfe()
+  br bb1
+bb3:
+  %0: &mut ram u32 = global @TURN
+  store.ram %0, 0
+  br bb1
+}
+
+fn hal.devices.rp2040.clock_init() init {
+bb0:
+  store.io XOSC_STARTUP@0x4002400c, 47
+  store.io XOSC_CTRL@0x40024000, 16431776
+  br bb1
+bb1:
+  %0: u32 = load.io XOSC_STATUS@0x40024004
+  %1: u32 = shr %0, 31
+  %2: u32 = and %1, 1
+  %3: bool = eq %2, 0
+  cbr %3, bb1, bb2
+bb2:
+  store.io CLOCKS_CLK_SYS_CTRL@0x4000803c, 0
+  br bb3
+bb3:
+  %4: u32 = load.io CLOCKS_CLK_SYS_SELECTED@0x40008044
+  %5: bool = ne %4, 1
+  cbr %5, bb3, bb4
+bb4:
+  store.io CLOCKS_CLK_REF_CTRL@0x40008030, 2
+  br bb5
+bb5:
+  %6: u32 = load.io CLOCKS_CLK_REF_SELECTED@0x40008038
+  %7: bool = ne %6, 4
+  cbr %7, bb5, bb6
+bb6:
+  field_rmw.io RESETS_RESET@0x4000c000, 1, mask 0x1000, shift 12, width 1, keep 0x1ffefff
+  field_rmw.io RESETS_RESET@0x4000c000, 0, mask 0x1000, shift 12, width 1, keep 0x1ffefff
+  br bb7
+bb7:
+  %8: u32 = load.io RESETS_RESET_DONE@0x4000c008
+  %9: u32 = shr %8, 12
+  %10: u32 = and %9, 1
+  %11: bool = eq %10, 0
+  cbr %11, bb7, bb8
+bb8:
+  store.io PLL_SYS_CS@0x40028000, 1
+  store.io PLL_SYS_FBDIV_INT@0x40028008, 125
+  store.io PLL_SYS_PWR@0x40028004, 12
+  br bb9
+bb9:
+  %18: u32 = load.io PLL_SYS_CS@0x40028000
+  %19: u32 = shr %18, 31
+  %20: u32 = and %19, 1
+  %21: bool = eq %20, 0
+  cbr %21, bb9, bb10
+bb10:
+  store.io PLL_SYS_PRIM@0x4002800c, 401408
+  store.io PLL_SYS_PWR@0x40028004, 4
+  store.io CLOCKS_CLK_SYS_CTRL@0x4000803c, 1
+  br bb11
+bb11:
+  %31: u32 = load.io CLOCKS_CLK_SYS_SELECTED@0x40008044
+  %32: bool = ne %31, 2
+  cbr %32, bb11, bb12
+bb12:
+  store.io CLOCKS_CLK_PERI_CTRL@0x40008048, 2048
+  store.io WATCHDOG_TICK@0x4005802c, 524
+  ret
+}
+
+fn hal.devices.rp2040.core_launch(%0 vectors: u32, %1 sp: u32, %2 entry: u32) launch {
+  var %3 i: u32
+  var %5 w: u32
+bb0:
+  %3: u32 = copy 0
+  br bb1
+bb1:
+  %4: bool = lt %3, 6
+  cbr %4, bb2, bb22
+bb2:
+  %6: bool = lt %3, 2
+  cbr %6, bb3, bb4
+bb3:
+  %5: u32 = copy 0
+  br bb11
+bb4:
+  %7: bool = eq %3, 2
+  cbr %7, bb5, bb6
+bb5:
+  %5: u32 = copy 1
+  br bb11
+bb6:
+  %8: bool = eq %3, 3
+  cbr %8, bb7, bb8
+bb7:
+  %5: u32 = copy %0
+  br bb11
+bb8:
+  %9: bool = eq %3, 4
+  cbr %9, bb9, bb10
+bb9:
+  %5: u32 = copy %1
+  br bb11
+bb10:
+  %5: u32 = copy %2
+  br bb11
+bb11:
+  %10: bool = eq %5, 0
+  cbr %10, bb12, bb15
+bb12:
+  %11: u32 = load.io SIO_FIFO_ST@0xd0000050
+  %12: u32 = and %11, 1
+  %13: bool = eq %12, 1
+  cbr %13, bb13, bb14
+bb13:
+  %14: u32 = load.io SIO_FIFO_RD@0xd0000058
+  br bb12
+bb14:
+  intrinsic sev()
+  br bb15
+bb15:
+  %15: u32 = load.io SIO_FIFO_ST@0xd0000050
+  %16: u32 = shr %15, 1
+  %17: u32 = and %16, 1
+  %18: bool = eq %17, 0
+  cbr %18, bb15, bb16
+bb16:
+  store.io SIO_FIFO_WR@0xd0000054, %5
+  intrinsic sev()
+  br bb17
+bb17:
+  %19: u32 = load.io SIO_FIFO_ST@0xd0000050
+  %20: u32 = and %19, 1
+  %21: bool = eq %20, 0
+  cbr %21, bb18, bb19
+bb18:
+  intrinsic wfe()
+  br bb17
+bb19:
+  %22: u32 = load.io SIO_FIFO_RD@0xd0000058
+  %23: bool = eq %22, %5
+  cbr %23, bb20, bb21
+bb20:
+  check_add %3, 1 : u32 @813:31
+  %3: u32 = add %3, 1
+  br bb1
+bb21:
+  %3: u32 = copy 0
+  br bb1
+bb22:
+  ret
+}
+
+fn core.1() core(1) {
+bb0:
+  br bb1
+bb1:
+  %0: &mut ram u32 = global @SEEN
+  %1: u32 = load.ram %0
+  check_add %1, 1 : u32 @20:9
+  %2: u32 = add %1, 1
+  store.ram %0, %2
+  intrinsic fence()
+  intrinsic sev()
+  br bb1
+}
+--- exit 0

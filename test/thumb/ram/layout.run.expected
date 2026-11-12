@@ -1,0 +1,17 @@
+stop      break at 0x100001ec (core 0)
+time      167419 cycles (1.339 ms), 10032 executed, 0 asleep (0.000 us)
+core 1    held
+stack     core 0: 16 bytes (lowest MSP 0x20041fe8)
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+timer     6 us counted, 0 alarms fired
+profile     calls       min       max  function
+               1       362       362  0x10000204 main
+               1      5945      5945  0x1000022c hal.devices.rp2040.clock_init
+               1         4         4  0x100002dc slow
+               1       292       292  0x100002e2 __urem32
+               1        42        42  0x20000038 tick_twice
+expect    2 met
+bound     stack 56 bytes (mote stack)
+timing    2 exact as computed, 0 differ; 3 data-dependent within their range, 0 outside
+xip       4 bounded within worst + XIP miss cost, 0 over; 0 in SRAM without a miss, 0 with one
+--- exit 0

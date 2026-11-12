@@ -1,0 +1,30 @@
+flash 1876 of 2097152 bytes, ram 116 of 270328 bytes (+8 reserved), stack 64 bytes from 0x20041ff8
+   size  addr        function
+    980  0x1000017c  exec.micro.run
+    256  0x10000000  __boot2
+    148  0x10000550  hal.devices.rp2040.clock_init
+     96  0x10000100  (vectors)
+     64  0x10000670  __trap
+     38  0x100005fe  hal.timer.tick.alarm
+     36  0x1000063c  hal.gpio.banks_on
+     28  0x10000160  __reset
+     26  0x100006b4  __udiv32
+     26  0x100005e4  fmt.put_u16<Tx<115200>>
+     24  0x10000624  hal.engines.pio.irq0.woken
+     16  0x10000660  hal.uart.write<115200>
+      4  0x100006ce  __trap_bounds
+      4  0x100006b0  __trap_overflow
+      2  0x100006d2  __bad_interrupt
+   size  addr        static
+    128  0x100006d4  @ws2812.image (flash)
+     72  0x20000000  @ds.region (ram .bss)
+     20  0x20000060  @main.slots (ram .bss)
+      2  0x20000048  @ds.top0 (ram .bss)
+      1  0x20000050  @exec.event.changes (ram .bss)
+      1  0x2000005c  @exec.event.ready_not (ram .bss)
+      1  0x20000058  @exec.event.round (ram .bss)
+      1  0x20000054  @exec.event.ticks (ram .bss)
+      1  0x2000004c  @exec.event.woken (ram .bss)
+  slots  program
+      4  ws2812: pio block 0, machine 0, slots 0..3
+--- exit 0

@@ -1,0 +1,5 @@
+[target]
+device = "atmega328p"
+
+[deps]
+big = { path = "../big" }

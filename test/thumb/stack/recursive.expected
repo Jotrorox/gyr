@@ -1,0 +1,9 @@
+stack of main: 52 bytes
+      0  __reset         no frame
+      4  main            4 pushed
+     48  fact ×6        recursive: 6 × 8 bytes (each activation's frame and the stack arguments it pushes)
+recursion off the deepest paths: 44 bytes with what it calls
+     44  even ×6, odd ×5 recursive: 6 × 4 + 5 × 4 bytes (each activation's frame and the stack arguments it pushes)
+worst case 52 bytes: main (no interrupts)
+stack from 0x20042000 down to 0x20041fcc; statics end at 0x20000008, 270276 bytes spare
+--- exit 0

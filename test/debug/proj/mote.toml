@@ -1,0 +1,11 @@
+# mote debug's own table (docs/debug.md §7.1): [debug] target names the
+# gdb server (here OpenOCD's port), debugger the debugger to run.
+[project]
+name = "proj"
+
+[target]
+device = "rp2350"
+
+[debug]
+target = "localhost:3333"
+debugger = "gdb-multiarch"

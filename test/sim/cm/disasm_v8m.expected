@@ -1,0 +1,346 @@
+10000000:	f001 00ff 	and.w	r0, r1, #255	@ 0xff
+10000004:	f019 18ff 	ands.w	r8, r9, #16711935	@ 0xff00ff
+10000008:	ea01 00c2 	and.w	r0, r1, r2, lsl #3
+1000000c:	ea13 0224 	ands.w	r2, r3, r4, asr #32
+10000010:	ea06 15f7 	and.w	r5, r6, r7, ror #7
+10000014:	f021 00ff 	bic.w	r0, r1, #255	@ 0xff
+10000018:	f039 18ff 	bics.w	r8, r9, #16711935	@ 0xff00ff
+1000001c:	ea21 00c2 	bic.w	r0, r1, r2, lsl #3
+10000020:	ea33 0224 	bics.w	r2, r3, r4, asr #32
+10000024:	ea26 15f7 	bic.w	r5, r6, r7, ror #7
+10000028:	f041 00ff 	orr.w	r0, r1, #255	@ 0xff
+1000002c:	f059 18ff 	orrs.w	r8, r9, #16711935	@ 0xff00ff
+10000030:	ea41 00c2 	orr.w	r0, r1, r2, lsl #3
+10000034:	ea53 0224 	orrs.w	r2, r3, r4, asr #32
+10000038:	ea46 15f7 	orr.w	r5, r6, r7, ror #7
+1000003c:	f061 00ff 	orn	r0, r1, #255	@ 0xff
+10000040:	f079 18ff 	orns	r8, r9, #16711935	@ 0xff00ff
+10000044:	ea61 00c2 	orn	r0, r1, r2, lsl #3
+10000048:	ea73 0224 	orns	r2, r3, r4, asr #32
+1000004c:	ea66 15f7 	orn	r5, r6, r7, ror #7
+10000050:	f081 00ff 	eor.w	r0, r1, #255	@ 0xff
+10000054:	f099 18ff 	eors.w	r8, r9, #16711935	@ 0xff00ff
+10000058:	ea81 00c2 	eor.w	r0, r1, r2, lsl #3
+1000005c:	ea93 0224 	eors.w	r2, r3, r4, asr #32
+10000060:	ea86 15f7 	eor.w	r5, r6, r7, ror #7
+10000064:	f101 00ff 	add.w	r0, r1, #255	@ 0xff
+10000068:	f119 18ff 	adds.w	r8, r9, #16711935	@ 0xff00ff
+1000006c:	eb01 00c2 	add.w	r0, r1, r2, lsl #3
+10000070:	eb13 0224 	adds.w	r2, r3, r4, asr #32
+10000074:	eb06 15f7 	add.w	r5, r6, r7, ror #7
+10000078:	f141 00ff 	adc.w	r0, r1, #255	@ 0xff
+1000007c:	f159 18ff 	adcs.w	r8, r9, #16711935	@ 0xff00ff
+10000080:	eb41 00c2 	adc.w	r0, r1, r2, lsl #3
+10000084:	eb53 0224 	adcs.w	r2, r3, r4, asr #32
+10000088:	eb46 15f7 	adc.w	r5, r6, r7, ror #7
+1000008c:	f161 00ff 	sbc.w	r0, r1, #255	@ 0xff
+10000090:	f179 18ff 	sbcs.w	r8, r9, #16711935	@ 0xff00ff
+10000094:	eb61 00c2 	sbc.w	r0, r1, r2, lsl #3
+10000098:	eb73 0224 	sbcs.w	r2, r3, r4, asr #32
+1000009c:	eb66 15f7 	sbc.w	r5, r6, r7, ror #7
+100000a0:	f1a1 00ff 	sub.w	r0, r1, #255	@ 0xff
+100000a4:	f1b9 18ff 	subs.w	r8, r9, #16711935	@ 0xff00ff
+100000a8:	eba1 00c2 	sub.w	r0, r1, r2, lsl #3
+100000ac:	ebb3 0224 	subs.w	r2, r3, r4, asr #32
+100000b0:	eba6 15f7 	sub.w	r5, r6, r7, ror #7
+100000b4:	f1c1 00ff 	rsb	r0, r1, #255	@ 0xff
+100000b8:	f1d9 18ff 	rsbs	r8, r9, #16711935	@ 0xff00ff
+100000bc:	ebc1 00c2 	rsb	r0, r1, r2, lsl #3
+100000c0:	ebd3 0224 	rsbs	r2, r3, r4, asr #32
+100000c4:	ebc6 15f7 	rsb	r5, r6, r7, ror #7
+100000c8:	f10d 0008 	add.w	r0, sp, #8
+100000cc:	f5ad 7d80 	sub.w	sp, sp, #256	@ 0x100
+100000d0:	eb0d 0001 	add.w	r0, sp, r1
+100000d4:	f010 2fff 	tst.w	r0, #4278255360	@ 0xff00ff00
+100000d8:	f091 4f00 	teq	r1, #2147483648	@ 0x80000000
+100000dc:	f5b2 7f80 	cmp.w	r2, #256	@ 0x100
+100000e0:	f513 7fff 	cmn.w	r3, #510	@ 0x1fe
+100000e4:	ea10 0f41 	tst.w	r0, r1, lsl #1
+100000e8:	ea90 0f01 	teq	r0, r1
+100000ec:	ebb0 0f91 	cmp.w	r0, r1, lsr #2
+100000f0:	eb10 0f31 	cmn.w	r0, r1, rrx
+100000f4:	f04f 1001 	mov.w	r0, #65537	@ 0x10001
+100000f8:	f05f 0901 	movs.w	r9, #1
+100000fc:	f06f 0005 	mvn.w	r0, #5
+10000100:	f07f 3aff 	mvns.w	sl, #4294967295	@ 0xffffffff
+10000104:	ea4f 0001 	mov.w	r0, r1
+10000108:	ea5f 0001 	movs.w	r0, r1
+1000010c:	ea4f 00d1 	mov.w	r0, r1, lsr #3
+10000110:	ea4f 0021 	mov.w	r0, r1, asr #32
+10000114:	ea4f 0031 	mov.w	r0, r1, rrx
+10000118:	ea4f 00f1 	mov.w	r0, r1, ror #3
+1000011c:	ea6f 0081 	mvn.w	r0, r1, lsl #2
+10000120:	ea7f 0001 	mvns.w	r0, r1
+10000124:	fa01 f002 	lsl.w	r0, r1, r2
+10000128:	fa11 f002 	lsls.w	r0, r1, r2
+1000012c:	fa21 f002 	lsr.w	r0, r1, r2
+10000130:	fa41 f002 	asr.w	r0, r1, r2
+10000134:	fa61 f002 	ror.w	r0, r1, r2
+10000138:	fa71 f002 	rors.w	r0, r1, r2
+1000013c:	f241 2034 	movw	r0, #4660	@ 0x1234
+10000140:	f2c5 6078 	movt	r0, #22136	@ 0x5678
+10000144:	f601 70ff 	addw	r0, r1, #4095	@ 0xfff
+10000148:	f2ad 0001 	subw	r0, sp, #1
+1000014c:	f20f 00fc 	addw	r0, pc, #252	@ 0xfc
+10000150:	f2af 0014 	subw	r0, pc, #20
+10000154:	f8d1 0100 	ldr.w	r0, [r1, #256]	@ 0x100
+10000158:	f8d1 0000 	ldr.w	r0, [r1]
+1000015c:	f851 0c04 	ldr.w	r0, [r1, #-4]
+10000160:	f851 0f04 	ldr.w	r0, [r1, #4]!
+10000164:	f851 0b04 	ldr.w	r0, [r1], #4
+10000168:	f851 0904 	ldr.w	r0, [r1], #-4
+1000016c:	f851 0002 	ldr.w	r0, [r1, r2]
+10000170:	f851 0022 	ldr.w	r0, [r1, r2, lsl #2]
+10000174:	f85f 0008 	ldr.w	r0, [pc, #-8]	@ 0x10000170
+10000178:	f8df 0100 	ldr.w	r0, [pc, #256]	@ 0x1000027c
+1000017c:	f8d0 f004 	ldr.w	pc, [r0, #4]
+10000180:	f891 0001 	ldrb.w	r0, [r1, #1]
+10000184:	f811 0d01 	ldrb.w	r0, [r1, #-1]!
+10000188:	f991 0001 	ldrsb.w	r0, [r1, #1]
+1000018c:	f911 0b02 	ldrsb.w	r0, [r1], #2
+10000190:	f8b1 0002 	ldrh.w	r0, [r1, #2]
+10000194:	f931 0002 	ldrsh.w	r0, [r1, r2]
+10000198:	f931 0d02 	ldrsh.w	r0, [r1, #-2]!
+1000019c:	f8c1 0ffc 	str.w	r0, [r1, #4092]	@ 0xffc
+100001a0:	f84d 4d04 	str.w	r4, [sp, #-4]!
+100001a4:	f85d 4b04 	ldr.w	r4, [sp], #4
+100001a8:	f801 0032 	strb.w	r0, [r1, r2, lsl #3]
+100001ac:	f821 0c02 	strh.w	r0, [r1, #-2]
+100001b0:	f8a1 0002 	strh.w	r0, [r1, #2]
+100001b4:	f851 0e04 	ldrt	r0, [r1, #4]
+100001b8:	f801 0e00 	strbt	r0, [r1]
+100001bc:	f931 0e02 	ldrsht	r0, [r1, #2]
+100001c0:	f890 f004 	pld	[r0, #4]
+100001c4:	f810 f011 	pld	[r0, r1, lsl #1]
+100001c8:	f810 fc08 	pld	[r0, #-8]
+100001cc:	f910 fc04 	pli	[r0, #-4]
+100001d0:	f990 f100 	pli	[r0, #256]	@ 0x100
+100001d4:	e9d2 0102 	ldrd	r0, r1, [r2, #8]
+100001d8:	e972 0102 	ldrd	r0, r1, [r2, #-8]!
+100001dc:	e872 0102 	ldrd	r0, r1, [r2], #-8
+100001e0:	e9c2 0100 	strd	r0, r1, [r2]
+100001e4:	e96d 4504 	strd	r4, r5, [sp, #-16]!
+100001e8:	e9df 0102 	ldrd	r0, r1, [pc, #8]	@ 0x100001f4
+100001ec:	e92d 41f0 	stmdb	sp!, {r4, r5, r6, r7, r8, lr}
+100001f0:	e8bd 81f0 	ldmia.w	sp!, {r4, r5, r6, r7, r8, pc}
+100001f4:	e8b0 0106 	ldmia.w	r0!, {r1, r2, r8}
+100001f8:	e890 0102 	ldmia.w	r0, {r1, r8}
+100001fc:	e930 0006 	ldmdb	r0!, {r1, r2}
+10000200:	e910 0102 	ldmdb	r0, {r1, r8}
+10000204:	e8a0 0102 	stmia.w	r0!, {r1, r8}
+10000208:	e880 0102 	stmia.w	r0, {r1, r8}
+1000020c:	e920 0106 	stmdb	r0!, {r1, r2, r8}
+10000210:	f000 bffe 	b.w	0x10001210
+10000214:	f7fe bffe 	b.w	0xffff214
+10000218:	f000 87fe 	beq.w	0x10001218
+1000021c:	f47f aefe 	bne.w	0x1000001c
+10000220:	f23f a7fe 	bhi.w	0x10080220
+10000224:	f740 87fe 	ble.w	0xff01224
+10000228:	f000 f87e 	bl	0x10000328
+1000022c:	b140      	cbz	r0, 0x10000240
+1000022e:	bbff      	cbnz	r7, 0x100002b0
+10000230:	bf08      	it	eq
+10000232:	2001      	moveq	r0, #1
+10000234:	bf14      	ite	ne
+10000236:	3001      	addne	r0, #1
+10000238:	3801      	subeq	r0, #1
+1000023a:	bf1c      	itt	ne
+1000023c:	ea11 0002 	andsne.w	r0, r1, r2
+10000240:	00c8      	lslne	r0, r1, #3
+10000242:	bfca      	itet	gt
+10000244:	4608      	movgt	r0, r1
+10000246:	2001      	movle	r0, #1
+10000248:	e00e      	bgt.n	0x10000268
+1000024a:	bf21      	itttt	cs
+1000024c:	6808      	ldrcs	r0, [r1, #0]
+1000024e:	6048      	strcs	r0, [r1, #4]
+10000250:	4288      	cmpcs	r0, r1
+10000252:	f501 7080 	addcs.w	r0, r1, #256	@ 0x100
+10000256:	bfb9      	ittee	lt
+10000258:	4088      	lsllt	r0, r1
+1000025a:	0108      	lsllt	r0, r1, #4
+1000025c:	4248      	negge	r0, r1
+1000025e:	4348      	mulge	r0, r1
+10000260:	bf88      	it	hi
+10000262:	4770      	bxhi	lr
+10000264:	e8df f000 	tbb	[pc, r0]
+10000268:	e8d1 f000 	tbb	[r1, r0]
+1000026c:	e8d1 f010 	tbh	[r1, r0, lsl #1]
+10000270:	e8df f012 	tbh	[pc, r2, lsl #1]
+10000274:	fb01 f002 	mul.w	r0, r1, r2
+10000278:	fb01 3002 	mla	r0, r1, r2, r3
+1000027c:	fb01 3012 	mls	r0, r1, r2, r3
+10000280:	fba2 0103 	umull	r0, r1, r2, r3
+10000284:	fb82 0103 	smull	r0, r1, r2, r3
+10000288:	fbe2 0103 	umlal	r0, r1, r2, r3
+1000028c:	fbc2 0103 	smlal	r0, r1, r2, r3
+10000290:	fb91 f0f2 	sdiv	r0, r1, r2
+10000294:	fbb1 f0f2 	udiv	r0, r1, r2
+10000298:	f361 00c6 	bfi	r0, r1, #3, #4
+1000029c:	f361 001f 	bfi	r0, r1, #0, #32
+100002a0:	f36f 00c6 	bfc	r0, #3, #4
+100002a4:	f3c1 00c3 	ubfx	r0, r1, #3, #4
+100002a8:	f3c1 70c0 	ubfx	r0, r1, #31, #1
+100002ac:	f341 00c3 	sbfx	r0, r1, #3, #4
+100002b0:	fab1 f081 	clz	r0, r1
+100002b4:	fa91 f0a1 	rbit	r0, r1
+100002b8:	fa91 f081 	rev.w	r0, r1
+100002bc:	fa91 f091 	rev16.w	r0, r1
+100002c0:	fa91 f0b1 	revsh.w	r0, r1
+100002c4:	fa4f f091 	sxtb.w	r0, r1, ror #8
+100002c8:	fa0f f081 	sxth.w	r0, r1
+100002cc:	fa5f f0a1 	uxtb.w	r0, r1, ror #16
+100002d0:	fa1f f9b1 	uxth.w	r9, r1, ror #24
+100002d4:	f301 0007 	ssat	r0, #8, r1
+100002d8:	f321 00df 	ssat	r0, #32, r1, asr #3
+100002dc:	f301 70c0 	ssat	r0, #1, r1, lsl #31
+100002e0:	f381 1008 	usat	r0, #8, r1, lsl #4
+100002e4:	f381 0000 	usat	r0, #0, r1
+100002e8:	f3a1 005f 	usat	r0, #31, r1, asr #1
+100002ec:	e851 0f01 	ldrex	r0, [r1, #4]
+100002f0:	e851 0f00 	ldrex	r0, [r1]
+100002f4:	e841 0200 	strex	r2, r0, [r1]
+100002f8:	e841 02ff 	strex	r2, r0, [r1, #1020]	@ 0x3fc
+100002fc:	e8d1 0f4f 	ldrexb	r0, [r1]
+10000300:	e8d1 0f5f 	ldrexh	r0, [r1]
+10000304:	e8c1 0f42 	strexb	r2, r0, [r1]
+10000308:	e8c1 0f52 	strexh	r2, r0, [r1]
+1000030c:	f3bf 8f2f 	clrex
+10000310:	e8d1 0faf 	lda	r0, [r1]
+10000314:	e8d1 0f8f 	ldab	r0, [r1]
+10000318:	e8d1 0f9f 	ldah	r0, [r1]
+1000031c:	e8c1 0faf 	stl	r0, [r1]
+10000320:	e8c1 0f8f 	stlb	r0, [r1]
+10000324:	e8c1 0f9f 	stlh	r0, [r1]
+10000328:	e8d1 0fef 	ldaex	r0, [r1]
+1000032c:	e8d1 0fcf 	ldaexb	r0, [r1]
+10000330:	e8d1 0fdf 	ldaexh	r0, [r1]
+10000334:	e8c1 0fe2 	stlex	r2, r0, [r1]
+10000338:	e8c1 0fc2 	stlexb	r2, r0, [r1]
+1000033c:	e8c1 0fd2 	stlexh	r2, r0, [r1]
+10000340:	f3ef 8011 	mrs	r0, BASEPRI
+10000344:	f3ef 8012 	mrs	r0, BASEPRI_MAX
+10000348:	f3ef 8013 	mrs	r0, FAULTMASK
+1000034c:	f3ef 800a 	mrs	r0, MSPLIM
+10000350:	f3ef 800b 	mrs	r0, PSPLIM
+10000354:	f380 8811 	msr	BASEPRI, r0
+10000358:	f380 8812 	msr	BASEPRI_MAX, r0
+1000035c:	f380 8813 	msr	FAULTMASK, r0
+10000360:	f380 880a 	msr	MSPLIM, r0
+10000364:	f381 880b 	msr	PSPLIM, r1
+10000368:	b671      	cpsid	f
+1000036a:	b663      	cpsie	if
+1000036c:	f3af 8000 	nop.w
+10000370:	f3af 8001 	yield.w
+10000374:	f3af 8002 	wfe.w
+10000378:	f3af 8003 	wfi.w
+1000037c:	f3af 8004 	sev.w
+10000380:	f7f0 a001 	udf.w	#1
+10000384:	ee30 0a81 	vadd.f32	s0, s1, s2
+10000388:	ee78 fa27 	vadd.f32	s31, s16, s15
+1000038c:	ee30 0ac1 	vsub.f32	s0, s1, s2
+10000390:	ee78 fa67 	vsub.f32	s31, s16, s15
+10000394:	ee20 0a81 	vmul.f32	s0, s1, s2
+10000398:	ee68 fa27 	vmul.f32	s31, s16, s15
+1000039c:	ee20 0ac1 	vnmul.f32	s0, s1, s2
+100003a0:	ee68 fa67 	vnmul.f32	s31, s16, s15
+100003a4:	ee80 0a81 	vdiv.f32	s0, s1, s2
+100003a8:	eec8 fa27 	vdiv.f32	s31, s16, s15
+100003ac:	ee00 0a81 	vmla.f32	s0, s1, s2
+100003b0:	ee48 fa27 	vmla.f32	s31, s16, s15
+100003b4:	ee00 0ac1 	vmls.f32	s0, s1, s2
+100003b8:	ee48 fa67 	vmls.f32	s31, s16, s15
+100003bc:	ee10 0ac1 	vnmla.f32	s0, s1, s2
+100003c0:	ee58 fa67 	vnmla.f32	s31, s16, s15
+100003c4:	ee10 0a81 	vnmls.f32	s0, s1, s2
+100003c8:	ee58 fa27 	vnmls.f32	s31, s16, s15
+100003cc:	eea0 0a81 	vfma.f32	s0, s1, s2
+100003d0:	eee8 fa27 	vfma.f32	s31, s16, s15
+100003d4:	eea0 0ac1 	vfms.f32	s0, s1, s2
+100003d8:	eee8 fa67 	vfms.f32	s31, s16, s15
+100003dc:	ee90 0ac1 	vfnma.f32	s0, s1, s2
+100003e0:	eed8 fa67 	vfnma.f32	s31, s16, s15
+100003e4:	ee90 0a81 	vfnms.f32	s0, s1, s2
+100003e8:	eed8 fa27 	vfnms.f32	s31, s16, s15
+100003ec:	fe80 0a81 	vmaxnm.f32	s0, s1, s2
+100003f0:	fec8 fa27 	vmaxnm.f32	s31, s16, s15
+100003f4:	fe80 0ac1 	vminnm.f32	s0, s1, s2
+100003f8:	fec8 fa67 	vminnm.f32	s31, s16, s15
+100003fc:	fe00 0a81 	vseleq.f32	s0, s1, s2
+10000400:	fe52 1a22 	vselvs.f32	s3, s4, s5
+10000404:	fe20 0a81 	vselge.f32	s0, s1, s2
+10000408:	fe3f faae 	vselgt.f32	s30, s31, s29
+1000040c:	eeb1 0ae0 	vsqrt.f32	s0, s1
+10000410:	eeb0 0ae0 	vabs.f32	s0, s1
+10000414:	eef1 fa4f 	vneg.f32	s31, s30
+10000418:	eeb0 0a60 	vmov.f32	s0, s1
+1000041c:	eeb7 0a00 	vmov.f32	s0, #112	@ 0x3f800000  1.0
+10000420:	eebc 0a00 	vmov.f32	s0, #192	@ 0xbe000000 -0.125
+10000424:	eef3 2a0f 	vmov.f32	s5, #63	@ 0x41f80000  31.0
+10000428:	eef6 0a00 	vmov.f32	s1, #96	@ 0x3f000000  0.5
+1000042c:	eeb4 0a60 	vcmp.f32	s0, s1
+10000430:	eeb4 0ae0 	vcmpe.f32	s0, s1
+10000434:	eeb5 0a40 	vcmp.f32	s0, #0.0
+10000438:	eef5 1ac0 	vcmpe.f32	s3, #0.0
+1000043c:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+10000440:	eef1 0a10 	vmrs	r0, fpscr
+10000444:	eee1 0a10 	vmsr	fpscr, r0
+10000448:	ee00 1a10 	vmov	s0, r1
+1000044c:	ee0f ca90 	vmov	s31, ip
+10000450:	ee11 1a90 	vmov	r1, s3
+10000454:	ec51 0a12 	vmov	r0, r1, s4, s5
+10000458:	ec41 0a31 	vmov	s3, s4, r0, r1
+1000045c:	ec51 0b10 	vmov	r0, r1, d0
+10000460:	ec41 0b11 	vmov	d1, r0, r1
+10000464:	ed90 0a01 	vldr	s0, [r0, #4]
+10000468:	ed90 0a00 	vldr	s0, [r0]
+1000046c:	ed00 0a01 	vstr	s0, [r0, #-4]
+10000470:	edcd faff 	vstr	s31, [sp, #1020]	@ 0x3fc
+10000474:	eddf 0a02 	vldr	s1, [pc, #8]	@ 0x10000480
+10000478:	ed90 0b00 	vldr	d0, [r0]
+1000047c:	ed01 7b02 	vstr	d7, [r1, #-8]
+10000480:	ed2d 8a04 	vpush	{s16-s19}
+10000484:	ed2d 8a01 	vpush	{s16}
+10000488:	ecbd 8a04 	vpop	{s16-s19}
+1000048c:	ed2d 8b04 	vpush	{d8-d9}
+10000490:	ecbd 8b02 	vpop	{d8}
+10000494:	ecb0 0a04 	vldmia	r0!, {s0-s3}
+10000498:	ec90 0b04 	vldmia	r0, {d0-d1}
+1000049c:	ec80 0a02 	vstmia	r0, {s0-s1}
+100004a0:	ed20 0a04 	vstmdb	r0!, {s0-s3}
+100004a4:	ed31 2b06 	vldmdb	r1!, {d2-d4}
+100004a8:	eebd 0ae0 	vcvt.s32.f32	s0, s1
+100004ac:	eebd 0a60 	vcvtr.s32.f32	s0, s1
+100004b0:	eebc 0ae0 	vcvt.u32.f32	s0, s1
+100004b4:	eebc 1a61 	vcvtr.u32.f32	s2, s3
+100004b8:	eeb8 0a60 	vcvt.f32.u32	s0, s1
+100004bc:	eeb8 0aef 	vcvt.f32.s32	s0, s31
+100004c0:	febc 0ae0 	vcvta.s32.f32	s0, s1
+100004c4:	febd 0ae0 	vcvtn.s32.f32	s0, s1
+100004c8:	febe 0a60 	vcvtp.u32.f32	s0, s1
+100004cc:	febf 0a60 	vcvtm.u32.f32	s0, s1
+100004d0:	eebf 0a44 	vcvt.u16.f32	s0, s0, #8
+100004d4:	eefe 1a67 	vcvt.s16.f32	s3, s3, #1
+100004d8:	eebb 0a40 	vcvt.f32.u16	s0, s0, #16
+100004dc:	eebe 0aef 	vcvt.s32.f32	s0, s0, #1
+100004e0:	eeba 0ac8 	vcvt.f32.s32	s0, s0, #16
+100004e4:	eebb 2ac0 	vcvt.f32.u32	s4, s4, #32
+100004e8:	eeb6 0ae0 	vrintz.f32	s0, s1
+100004ec:	eeb6 0a60 	vrintr.f32	s0, s1
+100004f0:	eeb7 0a60 	vrintx.f32	s0, s1
+100004f4:	feb8 0a60 	vrinta.f32	s0, s1
+100004f8:	feb9 0a60 	vrintn.f32	s0, s1
+100004fc:	feba 0a60 	vrintp.f32	s0, s1
+10000500:	febb 0a60 	vrintm.f32	s0, s1
+10000504:	bf08      	it	eq
+10000506:	ee30 0a81 	vaddeq.f32	s0, s1, s2
+1000050a:	bf1c      	itt	ne
+1000050c:	ee10 0a90 	vmovne	r0, s1
+10000510:	ed90 1a00 	vldrne	s2, [r0]
+10000514:	bf4c      	ite	mi
+10000516:	eeb4 0a60 	vcmpmi.f32	s0, s1
+1000051a:	eebd 0ae0 	vcvtpl.s32.f32	s0, s1
+1000051e:	be00      	bkpt	0x0000
+10000520:	5678      	ldrsb	r0, [r7, r1]
+10000522:	1234      	asrs	r4, r6, #8
+--- exit 0

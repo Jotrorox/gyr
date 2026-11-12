@@ -1,0 +1,5 @@
+[target]
+device = "attiny85"
+
+[deps]
+blink = { git = "https://example.invalid/blink.git", tag = "v1.0" }

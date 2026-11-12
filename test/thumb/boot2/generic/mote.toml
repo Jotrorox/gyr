@@ -1,0 +1,5 @@
+# The generic second stage (docs/manifest.md §16.6): serial 0x03 reads,
+# which any flash answers.
+[target]
+device = "rp2040"
+boot2 = "generic_03h"

@@ -1,0 +1,16 @@
+flash 576 of 2097152 bytes, ram 40 of 270336 bytes, stack 20 bytes from 0x20042000
+ramtext 36 bytes of code in SRAM at 0x20000004, in both figures: its image in flash at 0x1000031c
+   size  addr        function
+    192  0x10000100  (vectors)
+    176  0x10000254  hal.devices.rp2040.clock_init
+     96  0x100001f4  main
+     52  0x100001c0  __reset
+     20  0x10000304  through<Doubler>
+     12  0x20000010  pick<u32> (in SRAM, .ramtext)
+     12  0x20000004  pick<u8> (in SRAM, .ramtext)
+     10  0x2000001c  apply (in SRAM, .ramtext)
+      2  0x10000318  __bad_interrupt
+   size  addr        static
+     36  0x1000031c  (.ramtext image) (flash)
+      4  0x20000000  @out (ram .bss)
+--- exit 0

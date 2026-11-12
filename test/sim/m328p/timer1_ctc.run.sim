@@ -1,0 +1,13 @@
+# mote: sim timer1_ctc.mt
+# Timer/Counter1 in CTC mode on OCR1A (docs/sim.md §8.3.1), from the
+# listing: TCNT1 = 0x1234 (high byte to TEMP, then the low byte writes
+# both) reads back as 0x34, 0x12 (the low byte's read latches the high
+# one) into GPIOR1 (0x4a) and GPIOR2 (0x4b). TCCR1B's sts ends at cycle
+# 39 and the timer counts from its last cycle: TCNT1 = 499 = TOP at the
+# timer clock of cycle 537 sets OCF1A and clears the count; main's rjmp
+# loop is between instructions there, so the interrupt (4), jmp (3) and
+# sbi PINB (2) toggle PB0 at 546. Every 500 cycles after that the match
+# comes again; every other one waits a cycle for an rjmp in progress.
+until 4000cycles
+expect PB0 toggles at 546cycles 1047cycles 1546cycles 2047cycles 2546cycles 3047cycles 3546cycles
+expect mem 0x004a 0x34 0x12

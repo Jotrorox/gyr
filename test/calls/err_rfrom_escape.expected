@@ -1,0 +1,12 @@
+--- stderr
+err_rfrom_escape.mt:40:13: error: call of 'first' outside any call of 'load': 'first' can return from it (main -> first -> field)
+  40 |     let f = first(&d)
+     |             ^~~~~~~~~
+err_rfrom_escape.mt:43:9: error: 'return ... from load' outside any call of 'load': 'main' does not run inside one
+  43 |         return Error.Bad from load
+     |         ^~~~~~~~~~~~~~~~~~~~~~~~~~
+err_rfrom_escape.mt:33:13: error: call of 'pair' outside any call of 'load': 'pair' can return from it (pair_of_two -> pair -> field)
+  33 |     let p = pair(&d)
+     |             ^~~~~~~~
+3 errors generated.
+--- exit 1

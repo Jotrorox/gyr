@@ -2,26 +2,42 @@
 
 #include "driver.h"
 #include "ast.h"
+#include "flash.h"
+#include "fmt.h"
 #include "async.h"
+#include "events.h"
 #include "avr.h"
 #include "comptime.h"
+#include "deps.h"
+#include "modreq.h"
 #include "diag.h"
+#include "elf.h"
+#include "gdbstub.h"
 #include "intern.h"
 #include "ir.h"
 #include "lex.h"
 #include "calls.h"
+#include "cores.h"
+#include "stacks.h"
 #include "manifest.h"
 #include "opt.h"
+#include "program.h"
+#include "contract.h"
 #include "resolve.h"
 #include "roots.h"
 #include "sim_avr.h"
+#include "sim_cm.h"
 #include "stack.h"
+#include "thumb.h"
+#include "uf2.h"
+#include "dap.h"
 #include "types.h"
 
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 #include <sys/stat.h>
 
 typedef int (*cmd_fn)(const struct opts *);
@@ -70,11 +86,41 @@ enum cmd cmd_lookup(const char *name)
 	return CMD_NONE;
 }
 
+/* A project directory as an input (mote flash test/hw/attiny85/blink):
+ * its src/main.mt, which makes src/ the root module (docs/flash.md §1);
+ * the directory's name names the image. */
+static char project_main[OPTS_MAX_INPUTS][4200];
+
 int driver_run(const struct opts *o)
 {
 	if (o->cmd <= CMD_NONE || o->cmd >= CMD__COUNT)
 		return EXIT_USAGE;
-	return cmds[o->cmd].fn(o);
+	struct opts d = *o;
+	for (int k = 0; k < d.ninputs; k++) {
+		struct stat st;
+		const char *in = d.inputs[k];
+		if (o->cmd == CMD_LEX || o->cmd == CMD_PARSE || o->cmd == CMD_TEST ||
+		    o->cmd == CMD_FMT || stat(in, &st) != 0 ||
+		    !S_ISDIR(st.st_mode))
+			continue;
+		size_t n = strlen(in);
+		while (n > 1 && in[n - 1] == '/')
+			n--;
+		snprintf(project_main[k], sizeof project_main[k], "%.*s/src/main.mt", (int)n, in);
+		if (stat(project_main[k], &st) != 0) {
+			error_plain("%.*s is a directory without src/main.mt, not a project", (int)n, in);
+			diag_summary();
+			return EXIT_USAGE;
+		}
+		d.inputs[k] = project_main[k];
+		if (!d.project)
+			d.project = in;
+	}
+	/* The commands that make an image need a part (docs/flash.md §1). */
+	d.need_part = o->cmd == CMD_BUILD || o->cmd == CMD_FLASH || o->cmd == CMD_STACK ||
+		      o->cmd == CMD_TIMING || (o->cmd == CMD_SIZE && !o->why && !o->checks &&
+					       !o->tasks && !o->traps && !o->stacks && !o->events);
+	return cmds[o->cmd].fn(&d);
 }
 
 /* Subcommands that later milestones fill in. */
@@ -87,19 +133,14 @@ static int not_yet(const struct opts *o)
 
 int cmd_new(const struct opts *o) { return not_yet(o); }
 int cmd_run(const struct opts *o) { return not_yet(o); }
-int cmd_test(const struct opts *o) { return not_yet(o); }
-int cmd_fmt(const struct opts *o) { return not_yet(o); }
 int cmd_doc(const struct opts *o) { return not_yet(o); }
 int cmd_bench(const struct opts *o) { return not_yet(o); }
 int cmd_prof(const struct opts *o) { return not_yet(o); }
-int cmd_flash(const struct opts *o) { return not_yet(o); }
-int cmd_debug(const struct opts *o) { return not_yet(o); }
 int cmd_sign(const struct opts *o) { return not_yet(o); }
 int cmd_fuse(const struct opts *o) { return not_yet(o); }
-int cmd_device(const struct opts *o) { return not_yet(o); }
+
 int cmd_host(const struct opts *o) { return not_yet(o); }
 int cmd_bindgen(const struct opts *o) { return not_yet(o); }
-int cmd_lsp(const struct opts *o) { return not_yet(o); }
 
 /* mote lex: one token per line, KIND text @line:col. NEWLINE prints its
  * text as \\n and EOF prints none. */
@@ -200,8 +241,11 @@ static const char *default_std(const char *argv0)
 }
 
 /* Does the root module declare `async fn main`? */
+/* 1: async fn main of the root module; 2: none, but a core block of the
+ * item form (docs/cores.md §1), whose program runs an executor; 0. */
 static int has_async_main(const struct program *p)
 {
+	int core = 0;
 	for (uint32_t i = 0; i < p->nmods; i++) {
 		if (strcmp(p->mods[i]->name, "main") != 0)
 			continue;
@@ -212,11 +256,43 @@ static int has_async_main(const struct program *p)
 				if (x->kind == N_FN && x->name && !strcmp(x->name, "main") &&
 				    (x->flags & NF_ASYNC))
 					return 1;
+				core |= x->kind == N_FN && x->op == TOK_KW_CORE && (x->flags & NF_ASYNC);
 			}
 		}
-		return 0;
+		return core ? 2 : 0;
 	}
 	return 0;
+}
+
+/* The priority executors the program's tasks name (docs/exec.md §15): bit
+ * 1 for #[executor(priority = high)], bit 2 for mid, on an async fn of a
+ * module that is not the standard library's. What is malformed sets no
+ * bit; calls_check reports it. */
+static int exec_levels_of(const struct program *p)
+{
+	int bits = 0;
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		if (p->mods[i]->std)
+			continue;
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			const struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; root && k < root->n; k++) {
+				const struct node *x = root->list[k];
+				if (x->kind != N_FN || !(x->flags & NF_ASYNC) || !x->attrs)
+					continue;
+				for (uint32_t j = 0; j < x->attrs->n; j++) {
+					const struct node *a = x->attrs->list[j];
+					const struct node *v = a->name && !strcmp(a->name, "executor") &&
+						a->n == 1 && a->list[0]->kind == N_NAMED_ARG &&
+						a->list[0]->name && !strcmp(a->list[0]->name, "priority")
+						? a->list[0]->a : NULL;
+					if (v && v->kind == N_IDENT && v->name)
+						bits |= !strcmp(v->name, "high") ? 2 : !strcmp(v->name, "mid") ? 4 : 0;
+				}
+			}
+		}
+	}
+	return bits;
 }
 
 /* Is a device manifest loaded (--target, or a hal.devices module some
@@ -273,8 +349,8 @@ static const struct node *root_cause(const struct program *p, const char *name)
 				const struct node *x = root->list[k];
 				if (x->kind == N_USE && tree_names(x->a, "", name, 0))
 					return x;
-				if (!strcmp(name, "exec.micro") && x->kind == N_FN && x->name &&
-				    !strcmp(x->name, "main"))
+				if ((!strcmp(name, "exec.micro") || !strcmp(name, "exec.full")) &&
+				    x->kind == N_FN && x->name && !strcmp(x->name, "main"))
 					return x;
 			}
 		}
@@ -328,6 +404,99 @@ static int part_mismatch(struct program *p, const char *target)
 	return errors;
 }
 
+/* The address width of the program's part (docs/thumb.md §2): 4 bytes when
+ * its device module's DEVICE names an Arm architecture (`arch: Arch.ArmV6m`),
+ * else 2. Read from the syntax, before the type checker needs it. */
+static unsigned device_ptr_size(const struct program *p, const char *target)
+{
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		if (strncmp(p->mods[i]->name, "hal.devices.", 12) != 0 ||
+		    (target && strcmp(p->mods[i]->name + 12, target) != 0))
+			continue;
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			const struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; root && k < root->n; k++) {
+				const struct node *x = root->list[k], *lit = x->c;
+				if (x->kind != N_BINDING || !x->a || !x->a->name ||
+				    strcmp(x->a->name, "DEVICE") || !lit || lit->kind != N_STRUCT_LIT)
+					continue;
+				for (uint32_t f = 0; f < lit->n; f++) {
+					const struct node *fi2 = lit->list[f];
+					if (fi2->kind == N_FIELD_INIT && fi2->name && !strcmp(fi2->name, "arch") &&
+					    fi2->a && fi2->a->kind == N_MEMBER && fi2->a->name)
+						return strncmp(fi2->a->name, "Arm", 3) ? 2 : 4;
+				}
+			}
+		}
+	}
+	return 2;
+}
+
+/* Does async fn main run on the full executor when nothing says which
+ * (docs/exec.md §14.1)? The manifest's `EXEC: Exec = Exec.Micro` or
+ * `Exec.Full` when it states one, else whether its CAPS claims datastacks
+ * (`CAPS: Caps = Caps { …, datastacks: true, … }`). Read from its tree
+ * before anything is resolved. */
+static int device_default_full(const struct program *p)
+{
+	int stated = -1, ds = 0;
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		if (strncmp(p->mods[i]->name, "hal.devices.", 12) != 0)
+			continue;
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			const struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; root && k < root->n; k++) {
+				const struct node *x = root->list[k], *lit = x->c;
+				if (x->kind == N_BINDING && x->a && x->a->name && !strcmp(x->a->name, "EXEC") &&
+				    lit && lit->kind == N_MEMBER && lit->name)
+					stated = !strcmp(lit->name, "Full") ? 1 : 0;
+				if (x->kind != N_BINDING || !x->a || !x->a->name ||
+				    strcmp(x->a->name, "CAPS") || !lit || lit->kind != N_STRUCT_LIT)
+					continue;
+				for (uint32_t f = 0; f < lit->n; f++) {
+					const struct node *fi2 = lit->list[f];
+					if (fi2->kind == N_FIELD_INIT && fi2->name &&
+					    !strcmp(fi2->name, "datastacks") && fi2->a && fi2->a->kind == N_BOOL)
+						ds = fi2->a->op == TOK_KW_TRUE;
+				}
+			}
+		}
+	}
+	return stated >= 0 ? stated : ds;
+}
+
+/* The family of the part --target names (docs/manifest.md §19): "arm"
+ * when its manifest's DEVICE names an Arm architecture, else "avr". Read
+ * from the manifest's text, before anything is loaded; a guess the front
+ * end corrects (it loads the program again) when it is wrong. */
+static int ends_with(const char *s, const char *suffix);
+
+static const char *target_family(const char *target, const char *std)
+{
+	if (!target || !std || !*std || strchr(target, '/') || strchr(target, '.'))
+		return "avr";
+	char dir[1024];
+	snprintf(dir, sizeof dir, "%s/hal/devices/%s", std, target);
+	DIR *d = opendir(dir);
+	struct dirent *e;
+	int arm = 0;
+	while (d && !arm && (e = readdir(d)) != NULL) {
+		if (!ends_with(e->d_name, ".mt"))
+			continue;
+		char path[2048];
+		snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+		FILE *f = fopen(path, "r");
+		char line[512];
+		while (f && !arm && fgets(line, sizeof line, f))
+			arm = strstr(line, "arch: Arch.Arm") != NULL;
+		if (f)
+			fclose(f);
+	}
+	if (d)
+		closedir(d);
+	return arm ? "arm" : "avr";
+}
+
 /* The front end, as mote check runs it: loads the files named as the root
  * module plus every module they use (and with --target NAME the device
  * manifest hal.devices.NAME), resolves names, type-checks, infers roots,
@@ -341,44 +510,125 @@ static int front_end(const struct opts *o, struct program *p, int *loaded, int d
 	const char *std = o->std ? o->std : getenv("MOTE_STD");
 	if (!std || !*std)
 		std = default_std(o->argv0);
-	int rc = program_load(p, o->inputs, o->ninputs, std && *std ? std : NULL);
-	int no_device = 0, ok = 0;
+	/* mote lsp (no_lock) never fetches (docs/deps.md §4). */
+	struct deps_opts dop = {.locked = o->locked, .no_fetch = o->no_lock,
+				.dump = dump && o->deps, .out = stdout};
+	/* The part's family selects the NAME.avr.mt or NAME.arm.mt files of
+	 * the modules loaded (docs/manifest.md §19): --target's manifest says
+	 * it, else AVR's; when the part turns out to be another family (from
+	 * mote.toml, or a use of its manifest), the program is loaded again. */
+	dop.family = target_family(o->target, std);
+	int rc, no_device = 0, ok = 0, again = 0;
+	static char toml_dev[32];
+	const char *target;
+reload:
+	rc = program_load_deps(p, o->inputs, o->ninputs, std && *std ? std : NULL, &dop);
+	no_device = 0;
 	*loaded = rc;
-	if (rc == 0 && o->target) {
+	int load_errors = diag_error_count();
+	if (rc == 0 && o->load_hook)
+		o->load_hook(p, o->hook_ctx);
+	/* The part: --target, else mote.toml's [target] device (docs/manifest.md
+	 * §13), else the caller's fallback (mote sim: the attiny85). */
+	target = o->target;
+	if (rc == 0 && !target) {
+		ct_toml_device(p, toml_dev, sizeof toml_dev);
+		target = toml_dev[0] ? toml_dev : o->fallback_target;
+	}
+	if (rc == 0 && target) {
 		char dotted[256];
-		snprintf(dotted, sizeof dotted, "hal.devices.%s", o->target);
-		no_device = strchr(o->target, '.') || strchr(o->target, '/') ||
+		snprintf(dotted, sizeof dotted, "hal.devices.%s", target);
+		no_device = strchr(target, '.') || strchr(target, '/') ||
 			    !program_add_module(p, dotted);
 		if (no_device)
 			error_plain("no device manifest for target '%s': hal/devices/%s is not a module "
-				    "of the standard library%s", o->target, o->target,
+				    "of the standard library%s", target, target,
 				    p->std ? "" : " (none was found: use --std DIR or MOTE_STD)");
+	}
+	/* An image needs a part: with none named, the HAL's registers would
+	 * only be a cascade of undefined names (docs/flash.md §1). */
+	if (rc == 0 && !target && o->need_part && !has_device(p)) {
+		error_plain("no target part: give --target NAME or [target] device in mote.toml");
+		no_device = 1;
+	}
+	if (rc == 0 && !again && load_errors == diag_error_count() &&
+	    strcmp(device_ptr_size(p, target) == 4 ? "arm" : "avr", dop.family)) {
+		dop.family = device_ptr_size(p, target) == 4 ? "arm" : "avr";
+		program_free(p);
+		again = 1;
+		goto reload;
 	}
 	/* async fn main on a part runs on the micro executor, std's
 	 * exec.micro (docs/exec.md §1): it is loaded as if imported. */
-	if (rc == 0 && !no_device && p->std && has_async_main(p) && has_device(p))
-		program_add_module(p, "exec.micro");
-	if (rc == 0 && !no_device && part_mismatch(p, o->target))
+	int am = rc == 0 && !no_device && p->std ? has_async_main(p) : 0;
+	if (am && has_device(p)) {
+		/* --exec, else [std] exec, else full where the part has data
+		 * stacks (docs/exec.md §14.1). */
+		int ex = o->exec ? o->exec : ct_toml_exec(p);
+		p->exec_full = ex == CFG_EXEC_FULL || (ex == CFG_EXEC_DEFAULT && device_default_full(p));
+		program_add_module(p, p->exec_full ? "exec.full" : "exec.micro");
+		p->has_exec = am == 1;
+		p->exec_loaded = 1;
+		p->exec_levels = exec_levels_of(p);   /* docs/exec.md §15 */
+	}
+	/* program blocks are parsed by std.program (docs/program.md §5): loaded
+	 * only when there is one, so other programs check as fast as before. */
+	if (rc == 0 && !no_device && p->std && program_any(p)) {
+		program_add_module(p, "std.program");
+		program_engines_load(p);   /* hal.engines.E (docs/program.md §10.2) */
+	}
+	if (rc == 0 && !no_device && part_mismatch(p, target))
 		no_device = 1;   /* nothing is resolved */
+	if (rc == 0 && !no_device && modules_require(p))
+		no_device = 1;   /* a module the part has not the capability for (docs/dma.md §7) */
+	/* Each package's requires against the grammar, whatever the part; the
+	 * manifest pass checks them and tier against the part's CAPS
+	 * (docs/deps.md §7). */
+	if (rc == 0 && !no_device && p->parse_errors == 0 && p->dep_errors == 0 &&
+	    deps_check_requires(p))
+		no_device = 1;
 	/* A syntax error leaves the tree incomplete, so resolving would only
 	 * add noise; import errors do not stop it. */
-	if (rc == 0 && p->parse_errors == 0 && !no_device) {
+	if (rc == 0 && p->parse_errors == 0 && p->dep_errors == 0 && !no_device) {
 		int before = diag_error_count();
+		types_set_ptr_size(device_ptr_size(p, target));
 		program_resolve(p);
 		if (diag_error_count() == before && types_check(p, dump && o->layout, stdout) == 0 &&
 		    roots_check(p, dump && o->roots, stdout) == 0) {
-			struct comptime_opts co = {.dump = dump && o->comptime, .out = stdout};
+			struct comptime_opts co = {.dump = dump && o->comptime, .out = stdout,
+						   .no_lock = o->no_lock,
+						   .programs = dump && o->programs};
 			if (comptime_run(p, &co) == 0) {
-				struct manifest_opts mo = {.target = o->target,
+				struct manifest_opts mo = {.target = target,
 							   .dump = dump && o->manifest, .out = stdout};
-				ok = manifest_check(p, &mo) == 0 && calls_check(p) == 0;
+				ok = manifest_check(p, &mo) == 0 && cores_check(p) == 0 &&
+				     calls_check(p) == 0 &&
+				     cores_after(p, dump && o->cores, stdout) == 0 &&
+				     stacks_check(p) == 0;
 			}
 		}
 	}
 	return ok;
 }
 
-/* mote check: the front end, without generating code. */
+/* mote lsp's check (docs/lsp.md §4): the front end as mote check runs
+ * it, without the dumps. */
+int driver_front_end(const struct opts *o, struct program *p, int *loaded)
+{
+	return front_end(o, p, loaded, 0);
+}
+
+/* The standard library's directory: --std, else $MOTE_STD, else the one
+ * beside the binary (NULL when none; docs/flash.md §10.7 lists its parts). */
+const char *driver_std_dir(const struct opts *o)
+{
+	const char *std = o->std ? o->std : getenv("MOTE_STD");
+	return std && *std ? std : default_std(o->argv0);
+}
+
+static struct fmt_table *image_record(struct program *p);
+/* mote check: the front end, without generating code (--logs: and the log
+ * table, docs/fmt.md §5). */
 int cmd_check(const struct opts *o)
 {
 	if (o->ninputs == 0) {
@@ -387,7 +637,8 @@ int cmd_check(const struct opts *o)
 	}
 	struct program p;
 	int rc;
-	front_end(o, &p, &rc, 1);
+	if (front_end(o, &p, &rc, 1) && o->logs)
+		fmt_write(image_record(&p), stdout);
 	types_reset();
 	program_free(&p);
 	fflush(stdout);
@@ -400,10 +651,10 @@ int cmd_check(const struct opts *o)
 /* The IR stages, in order; --after names one (docs/passes.md, and
  * docs/async.md for async). */
 static const char *const ir_stages[] = {"lower", "reach", "mono", "mconst", "checks",
-					"checkfree", "flatten", "async", "inline"};
+					"checkfree", "events", "flatten", "async", "inline"};
 static int (*const ir_passes[])(struct ir_program *) = {
-	NULL, pass_reach, pass_mono, pass_mconst, pass_checks, pass_checkfree, pass_flatten,
-	pass_async, pass_inline,
+	NULL, pass_reach, pass_mono, pass_mconst, pass_checks, pass_checkfree, pass_events,
+	pass_flatten, pass_async, pass_inline,
 };
 #define NSTAGES (sizeof ir_stages / sizeof *ir_stages)
 _Static_assert(sizeof ir_passes / sizeof *ir_passes == NSTAGES, "one pass per IR stage");
@@ -424,22 +675,64 @@ static void verify_stage(const struct ir_program *ir, const char *stage)
  * only if nothing before it reported an error, verifying after each with
  * verify. Stage 0 alone is task 11's eager lowering of everything; the
  * passes start from lowering on demand (docs/passes.md §1). */
+static struct ir_program *pipeline_one(const struct opts *o, struct program *p, size_t stop,
+				       int verify, uint32_t core)
+{
+	struct ir_program *ir = ir_lower_start(p);
+	ir->log = o->verbose ? stderr : NULL;
+	ir->core = (uint8_t)core;
+	/* Each program's executor (docs/cores.md §2): what the passes read of
+	 * the program's executor while they run on it is its own. */
+	int full = p->exec_full, levels = p->exec_levels, has = p->has_exec;
+	int pf, pl;
+	p->has_exec = cores_exec(p, core, &pf, &pl);
+	p->exec_full = pf;
+	p->exec_levels = pl;
+	if (core) {
+		if (ir->log)
+			fprintf(ir->log, "the program of core %u:\n", core);
+	}
+	for (size_t i = 1; i <= stop && diag_error_count() == 0; i++) {
+		ir_passes[i](ir);
+		ir->stage = ir_stages[i];
+		if (diag_error_count() == 0 && verify)
+			verify_stage(ir, ir_stages[i]);
+	}
+	p->exec_full = full;
+	p->exec_levels = levels;
+	p->has_exec = has;
+	return ir;
+}
+
+/* Every program's stages (docs/cores.md §2): core 0's, then each core
+ * block's, linked into core 0's when every stage ran. */
 static struct ir_program *pipeline(const struct opts *o, struct program *p, size_t stop,
 				   int verify)
 {
+	p->strict_events = o->strict_events;
 	if (stop == 0) {
 		struct ir_program *ir = ir_lower(p);
 		if (diag_error_count() == 0 && verify)
 			verify_stage(ir, "lower");
 		return ir;
 	}
-	struct ir_program *ir = ir_lower_start(p);
-	ir->log = o->verbose ? stderr : NULL;
-	for (size_t i = 1; i <= stop && diag_error_count() == 0; i++) {
-		ir_passes[i](ir);
-		ir->stage = ir_stages[i];
+	struct ir_program *ir = pipeline_one(o, p, stop, verify, 0);
+	for (uint32_t k = 1; k < sizeof p->cores / sizeof *p->cores && diag_error_count() == 0; k++) {
+		if (!p->cores[k])
+			continue;
+		struct ir_program *c = pipeline_one(o, p, stop, verify, k);
+		ir_link(ir, c);
 		if (diag_error_count() == 0 && verify)
-			verify_stage(ir, ir_stages[i]);
+			verify_stage(ir, "link");
+	}
+	/* the functions both programs compile alike, once (docs/cores.md §2) */
+	if (p->ncores && stop == NSTAGES - 1 && diag_error_count() == 0) {
+		uint32_t n = ir_merge_copies(ir);
+		if (ir->log && n)
+			fprintf(ir->log, "link: %u %s of core programs the same as core 0's, shared\n", n,
+				n == 1 ? "function" : "functions");
+		if (diag_error_count() == 0 && verify)
+			verify_stage(ir, "merge");
 	}
 	return ir;
 }
@@ -536,6 +829,16 @@ static void returning_main(const struct opts *o, const struct program *p)
 	}
 }
 
+/* The programmer (docs/flash.md §2): --programmer, else [flash]
+ * programmer of mote.toml, else uf2 for a part flashed by copy (its
+ * manifest's UF2, docs/flash.md §9), else STK500v1 (an Arduino running
+ * ArduinoISP). */
+static const char *programmer_of(const struct opts *o, const struct program *p)
+{
+	return o->programmer ? o->programmer : p->cfg.programmer[0] ? p->cfg.programmer
+		: p->manifest && p->manifest->uf2.present ? "uf2" : "stk500v1";
+}
+
 static struct avr_image *backend(const struct opts *o, struct program *p, struct ir_program **irp)
 {
 	returning_main(o, p);
@@ -549,6 +852,9 @@ static struct avr_image *backend(const struct opts *o, struct program *p, struct
 	if (diag_error_count())
 		return NULL;
 	p->strict_timing = o->strict_timing;
+	p->micronucleus = !strcmp(programmer_of(o, p), "micronucleus");
+	p->bootloader = p->micronucleus || !strcmp(programmer_of(o, p), "arduino");
+	ir_select_variants(ir);
 	return avr_build(ir, p->opt ? p->opt - 1 : -1);
 }
 
@@ -556,6 +862,197 @@ static int ends_with(const char *s, const char *suffix)
 {
 	size_t n = strlen(s), m = strlen(suffix);
 	return n >= m && strcmp(s + n - m, suffix) == 0;
+}
+
+/* The pipeline and the Thumb backend (docs/thumb.md) for a Cortex-M part:
+ * the image, or NULL after errors. */
+static struct thumb_image *backend_thumb(const struct opts *o, struct program *p,
+					 struct ir_program **irp)
+{
+	returning_main(o, p);
+	*irp = NULL;
+	if (diag_error_count())
+		return NULL;
+	struct ir_program *ir = pipeline(o, p, NSTAGES - 1, want_verify(o));
+	*irp = ir;
+	fflush(stderr);
+	if (diag_error_count())
+		return NULL;
+	p->strict_timing = o->strict_timing;
+	p->boot2 = !o->sim;   /* an image for the part starts with its second stage (docs/thumb.md §2) */
+	ir_select_variants(ir);
+	return thumb_build(ir, p->opt ? p->opt - 1 : -1);
+}
+
+/* The log table's uart line (docs/fmt.md §4): the UART the logger sends
+ * on, when the program makes exactly one at the logger's baud, or exactly
+ * one of them of the logger's sink's type (UART0 and UART1 at one baud). */
+static void log_uart(struct program *p)
+{
+	struct fmt_table *t = p->logs;
+	if (!t)
+		return;
+	t->nuarts = p->nsoft_tx;
+	int found = -1, n = 0, typed = -1, nt = 0;
+	for (uint32_t i = 0; i < p->nsoft_tx; i++)
+		if (p->soft_tx[i].baud == t->baud) {
+			found = (int)i;
+			n++;
+			if (t->sink && p->soft_tx[i].decl == t->sink) {
+				typed = (int)i;
+				nt++;
+			}
+		}
+	if (n == 1)
+		snprintf(t->pin, sizeof t->pin, "%s", p->soft_tx[found].pin);
+	else if (nt == 1)
+		snprintf(t->pin, sizeof t->pin, "%s", p->soft_tx[typed].pin);
+}
+
+/* The image's record (docs/fmt.md §5): the program's log table, or an
+ * empty one, with the part and the clock the image is built for. */
+static struct fmt_table *image_record(struct program *p)
+{
+	if (!p->logs) {
+		p->logs = arena_alloc(&p->a, sizeof *p->logs);
+		memset(p->logs, 0, sizeof *p->logs);
+		p->logs->a = &p->a;
+	}
+	log_uart(p);
+	if (p->manifest) {
+		snprintf(p->logs->part, sizeof p->logs->part, "%s", p->manifest->name);
+		p->logs->clock = p->manifest->clock_hz;
+	}
+	p->logs->micronucleus = p->micronucleus ? p->cfg.bootloader : 0;
+	return p->logs;
+}
+
+/* PATH with its .hex or .fmt (if any) replaced by ext. */
+static void beside(char *buf, size_t n, const char *path, const char *ext)
+{
+	size_t pl = strlen(path);
+	if (ends_with(path, ".hex") || ends_with(path, ".fmt") || ends_with(path, ".bin") ||
+	    ends_with(path, ".uf2"))
+		pl -= 4;
+	snprintf(buf, n, "%.*s%s", (int)pl, path, ext);
+}
+
+/* Writes the image's record beside the image at path, PROG.fmt
+ * (docs/fmt.md §5); 0, or -1 after reporting. */
+static int write_record(struct program *p, const char *path)
+{
+	if (!ends_with(path, ".hex") && !ends_with(path, ".bin") && !ends_with(path, ".uf2"))
+		return 0;   /* beside PROG.hex (or .bin, .uf2) only: -o /dev/null writes none */
+	struct fmt_table *t = image_record(p);
+	char tp[4300];
+	beside(tp, sizeof tp, path, ".fmt");
+	FILE *f = fopen(tp, "w");
+	if (!f) {
+		error_plain("cannot write '%s'", tp);
+		return -1;
+	}
+	fmt_write(t, f);
+	if (fclose(f) != 0) {
+		error_plain("cannot write '%s'", tp);
+		return -1;
+	}
+	return 0;
+}
+
+/* Where mote build (and mote flash) writes the image: -o, else NAME.hex
+ * in the current directory, NAME the first input's without .mt, or the
+ * project directory's name. */
+static void image_path(const struct opts *o, char *path, size_t cap)
+{
+	const char *in = o->project ? o->project : o->inputs[0];
+	size_t n = strlen(in);
+	while (n > 1 && in[n - 1] == '/')
+		n--;
+	const char *base = in;
+	for (size_t i = 0; i + 1 < n; i++)
+		if (in[i] == '/')
+			base = in + i + 1;
+	n -= (size_t)(base - in);
+	if (!o->project && n > 3 && !strncmp(base + n - 3, ".mt", 3))
+		n -= 3;
+	if (o->output)
+		snprintf(path, cap, "%s", o->output);
+	else
+		snprintf(path, cap, "%.*s.hex", (int)n, base);
+}
+
+/* mote build for a Cortex-M part (docs/thumb.md §11): the image as Intel
+ * HEX with extended linear addresses, or a raw binary for -o NAME.bin (its
+ * load address the part's CORTEX.vectors), the record beside it, the bar;
+ * with --asm the listing; with --debug the side table. Returns 1 when an
+ * output could not be written. */
+static int build_thumb(const struct opts *o, struct program *p)
+{
+	struct ir_program *ir = NULL;
+	struct thumb_image *img = backend_thumb(o, p, &ir);
+	int bad_out = 0;
+	if (img && o->asm_) {
+		thumb_print_asm(img, stdout);
+		if (o->debug) {
+			fputc('\n', stdout);
+			thumb_write_regions(img, stdout);
+		}
+	}
+	if (img && (!o->asm_ || o->output)) {
+		char path[4200];
+		image_path(o, path, sizeof path);
+		if (!o->output && p->manifest->uf2.present)
+			beside(path, sizeof path, path, ".uf2");   /* a part flashed by copy (docs/flash.md §9) */
+		int uf2 = ends_with(path, ".uf2");
+		FILE *f = NULL;
+		if (uf2 && !p->manifest->uf2.present)
+			error_plain("%s: the %s is not flashed by copying a UF2 file (its manifest has no UF2 "
+				    "family); write -o NAME.hex or NAME.bin", path, p->manifest->name);
+		else
+			f = strcmp(path, "-") ? fopen(path, "wb") : stdout;
+		if (!f) {
+			if (!uf2 || p->manifest->uf2.present)
+				error_plain("cannot write '%s'", path);
+			bad_out = 1;
+		} else {
+			int to_stdout = f == stdout;
+			if (ends_with(path, ".bin"))
+				thumb_write_bin(img, f);
+			else if (uf2)
+				thumb_write_uf2(img, f);
+			else
+				thumb_write_hex(img, f);
+			if (!to_stdout && fclose(f) != 0) {
+				error_plain("cannot write '%s'", path);
+				bad_out = 1;
+			}
+			if (!to_stdout && write_record(p, path) != 0)
+				bad_out = 1;
+			/* PROG.elf beside it unless --strip (docs/debug.md §2) */
+			if (!to_stdout && !o->strip && elf_beside_thumb(img, path) != 0)
+				bad_out = 1;
+			if (!bad_out)
+				thumb_print_bar(img, to_stdout ? stderr : stdout);
+		}
+		if (f && o->debug && strcmp(path, "-")) {
+			char rp[4300];
+			beside(rp, sizeof rp, path, ".regions");
+			FILE *r = fopen(rp, "w");
+			if (!r) {
+				error_plain("cannot write '%s'", rp);
+				bad_out = 1;
+			} else {
+				thumb_write_regions(img, r);
+				if (fclose(r) != 0) {
+					error_plain("cannot write '%s'", rp);
+					bad_out = 1;
+				}
+			}
+		}
+	}
+	thumb_free(img);
+	ir_free(ir);
+	return bad_out;
 }
 
 /* mote build: the Intel HEX image (and with --debug the write hook's side
@@ -568,7 +1065,10 @@ int cmd_build(const struct opts *o)
 	}
 	struct program p;
 	int rc, bad_out = 0;
-	if (front_end(o, &p, &rc, 0)) {
+	int fe = front_end(o, &p, &rc, 0);
+	if (fe && thumb_target(p.manifest)) {
+		bad_out = build_thumb(o, &p);
+	} else if (fe) {
 		struct ir_program *ir = NULL;
 		struct avr_image *img = backend(o, &p, &ir);
 		if (img && o->asm_) {
@@ -580,15 +1080,7 @@ int cmd_build(const struct opts *o)
 		}
 		if (img && (!o->asm_ || o->output)) {
 			char path[4200];
-			const char *in = o->inputs[0], *slash = strrchr(in, '/');
-			const char *base = slash ? slash + 1 : in;
-			size_t n = strlen(base);
-			if (ends_with(base, ".mt"))
-				n -= 3;
-			if (o->output)
-				snprintf(path, sizeof path, "%s", o->output);
-			else
-				snprintf(path, sizeof path, "%.*s.hex", (int)n, base);
+			image_path(o, path, sizeof path);
 			FILE *f = strcmp(path, "-") ? fopen(path, "w") : stdout;
 			if (!f) {
 				error_plain("cannot write '%s'", path);
@@ -600,6 +1092,11 @@ int cmd_build(const struct opts *o)
 					error_plain("cannot write '%s'", path);
 					bad_out = 1;
 				}
+				if (!to_stdout && write_record(&p, path) != 0)
+					bad_out = 1;
+				/* PROG.elf beside it unless --strip (docs/debug.md §2) */
+				if (!to_stdout && !o->strip && elf_beside_avr(img, path) != 0)
+					bad_out = 1;
 				/* doc.pdf: mote build "prints flash, static RAM,
 				 * data-stack regions and worst-case stack as a
 				 * one-line bar" (docs/avr.md §11); on stderr when the
@@ -658,21 +1155,315 @@ static void why_after_inline(const struct opts *o, struct ir_program *ir)
 		opt_why_inlined(ir, o->why, stdout);
 }
 
+/* ---- mote size --driver (docs/drivers.md §4) ------------------------------- */
+
+#define DRIVER_MAX_EXAMPLES 16   /* .mt files in a driver's examples/ */
+
+/* A use tree of the driver's that reaches into the HAL past hal.traits
+ * (doc.pdf: "A driver is written against hal.traits, never against a
+ * part or a host"): reported at it. hal.device, the types every manifest
+ * is written in (a Pin a driver claims), names no part. Returns the
+ * number reported. */
+static int driver_use(struct node *t, const char *first, int depth)
+{
+	if (!t || depth > 8 || t->n == 0)
+		return 0;
+	const char *a = first ? first : t->list[0]->name;
+	const char *b = first ? t->list[0]->name : t->n > 1 ? t->list[1]->name : NULL;
+	if (strcmp(a, "hal") != 0)
+		return 0;
+	if (b) {
+		if (strcmp(b, "traits") == 0 || strcmp(b, "device") == 0)
+			return 0;
+		error_at(t->sp, "a driver is written against hal.traits, never against a part or a "
+			 "host (doc.pdf): it uses hal.%s", b);
+		return 1;
+	}
+	int n = 0;
+	for (uint32_t i = 0; t->a && i < t->a->n; i++)
+		n += driver_use(t->a->list[i], a, depth + 1);
+	return n;
+}
+
+/* Is examples/FILE built for part ([examples] in the driver's mote.toml:
+ * an example listed there for its parts only, any other for every part)? */
+static int example_for(const struct ct_package *pk, const char *file, const char *part)
+{
+	size_t n = strlen(file);
+	if (n > 3 && !strcmp(file + n - 3, ".mt"))
+		n -= 3;   /* the name without ".mt"; a directory's is its name */
+	for (int i = 0; i < pk->nexamples; i++) {
+		const struct ct_example *e = &pk->examples[i];
+		if (strlen(e->name) != n || strncmp(e->name, file, n))
+			continue;
+		for (int j = 0; j < e->nparts; j++)
+			if (!strcmp(e->parts[j], part))
+				return 1;
+		return 0;
+	}
+	return 1;
+}
+
+static int cmp_names(const void *a, const void *b)
+{
+	return strcmp((const char *)a, (const char *)b);
+}
+
+/* mote size --driver NAME|DIR [FILE.mt...]: builds each example of the
+ * driver (or each program given) for each part of its [size] table and
+ * measures the driver's own bytes in it against the budget. */
+static int size_driver(const struct opts *o)
+{
+	char dir[2048], toml[2100], src[2100], exdir[2100];
+	struct stat st;
+	int named = 0;
+	if (strchr(o->driver, '/') || (stat(o->driver, &st) == 0 && S_ISDIR(st.st_mode))) {
+		snprintf(dir, sizeof dir, "%s", o->driver);
+	} else {
+		named = 1;
+		const char *std = o->std ? o->std : getenv("MOTE_STD");
+		if (!std || !*std)
+			std = default_std(o->argv0);
+		snprintf(dir, sizeof dir, "%s/drivers/%s", std && *std ? std : ".", o->driver);
+	}
+	size_t dl = strlen(dir);
+	while (dl > 1 && dir[dl - 1] == '/')
+		dir[--dl] = 0;
+	snprintf(toml, sizeof toml, "%s/mote.toml", dir);
+	snprintf(src, sizeof src, "%s/src", dir);
+	snprintf(exdir, sizeof exdir, "%s/examples", dir);
+	if (stat(toml, &st) != 0 || stat(src, &st) != 0 || !S_ISDIR(st.st_mode)) {
+		if (named)
+			error_plain("size: no driver named '%s' in the standard library's drivers/ (a driver "
+				    "is a mote.toml and a src/ directory, docs/drivers.md §1)", o->driver);
+		else
+			error_plain("size: no driver at %s (a driver is a mote.toml and a src/ directory, "
+				    "docs/drivers.md §1)", dir);
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	struct ct_package pk;
+	if (ct_package_load(toml, &pk) != 0) {
+		diag_summary();
+		return EXIT_ERRORS;
+	}
+	static char ex[DRIVER_MAX_EXAMPLES][256];
+	int nex = 0;
+	/* Programs given: the driver is measured in them instead. */
+	for (int k = 0; k < o->ninputs && nex < DRIVER_MAX_EXAMPLES; k++)
+		snprintf(ex[nex++], sizeof ex[0], "%s", o->inputs[k]);
+	DIR *d = o->ninputs ? NULL : opendir(exdir);
+	struct dirent *e;
+	while (d && (e = readdir(d)) != NULL) {
+		size_t n = strlen(e->d_name);
+		char sub[2400];
+		struct stat ss;
+		/* an example is a .mt file, or a project directory (its own
+		 * mote.toml: a board of its own, docs/drivers.md §4) */
+		snprintf(sub, sizeof sub, "%s/%s/mote.toml", exdir, e->d_name);
+		int proj = e->d_name[0] != '.' && n < sizeof ex[0] && stat(sub, &ss) == 0;
+		if (!proj && (e->d_name[0] == '.' || n < 4 || strcmp(e->d_name + n - 3, ".mt") ||
+			      n >= sizeof ex[0]))
+			continue;
+		if (nex == DRIVER_MAX_EXAMPLES) {
+			error_plain("size: %s has more than DRIVER_MAX_EXAMPLES = %d examples", exdir,
+				    DRIVER_MAX_EXAMPLES);
+			break;
+		}
+		snprintf(ex[nex++], sizeof ex[0], "%s", e->d_name);
+	}
+	if (d)
+		closedir(d);
+	if (!o->ninputs)
+		qsort(ex, (size_t)nex, sizeof ex[0], cmp_names);
+	if (!nex)
+		error_plain("size: %s has no examples/*.mt to measure the driver in", dir);
+	if (!pk.nsize)
+		error_plain("%s: [size] gives no budget, so there is nothing to check (doc.pdf: \"CI "
+			    "fails if a build exceeds these\")", toml);
+	if (diag_error_count()) {
+		diag_summary();
+		return EXIT_ERRORS;
+	}
+	char tier[8] = "-";
+	if (pk.tier >= 0)
+		snprintf(tier, sizeof tier, "%d", pk.tier);
+	printf("driver    %s %s, tier %s, requires", pk.name[0] ? pk.name : o->driver,
+	       pk.version[0] ? pk.version : "-", tier);
+	for (int r = 0; r < pk.nrequires; r++)
+		printf("%s %s", r ? "," : "", pk.requires[r]);
+	printf("%s\n", pk.nrequires ? "" : " nothing");
+	if (pk.ntested) {
+		printf("hardware  tested on");
+		for (int r = 0; r < pk.ntested; r++)
+			printf("%s %s", r ? "," : "", pk.tested_on[r]);
+		printf("\n");
+	} else {
+		printf("hardware  untested: [hardware] tested_on is empty (doc.pdf: a driver with no "
+		       "hardware test belongs in drivers/contrib/ until a board run is listed)\n");
+	}
+	char *rsrc = realpath(src, NULL);
+	int checked = 0, over = 0;
+	for (int b = 0; b < pk.nsize; b++) {
+		const struct ct_budget *bu = &pk.size[b];
+		if (o->target && strcmp(o->target, bu->part))
+			continue;
+		uint32_t most = 0, ram = 0;
+		int built = 0;
+		for (int k = 0; k < nex; k++) {
+			char path[2400];
+			snprintf(path, sizeof path, "%s%s%s", o->ninputs ? "" : exdir, o->ninputs ? "" : "/",
+				 ex[k]);
+			if (!o->ninputs && !example_for(&pk, ex[k], bu->part))
+				continue;
+			struct opts eo = *o;
+			char pmain[2400];
+			struct stat ps;
+			eo.inputs[0] = path;
+			if (!o->ninputs && stat(path, &ps) == 0 && S_ISDIR(ps.st_mode)) {
+				snprintf(pmain, sizeof pmain, "%s/%s/src/main.mt", exdir, ex[k]);
+				eo.project = path;
+				eo.inputs[0] = pmain;
+			}
+			eo.driver = NULL;
+			eo.target = bu->part;
+			eo.need_part = 1;
+			eo.ninputs = 1;
+			struct program p;
+			int rc;
+			if (!front_end(&eo, &p, &rc, 0) || rc != 0) {
+				types_reset();
+				program_free(&p);
+				continue;
+			}
+			struct module *m = NULL;
+			for (uint32_t i = 0; rsrc && i < p.nmods; i++)
+				if (p.mods[i]->dir && !strcmp(p.mods[i]->dir, rsrc))
+					m = p.mods[i];
+			if (!m) {
+				error_plain("size: %s does not use the driver (no `use %s`)", path,
+					    pk.name[0] ? pk.name : o->driver);
+				types_reset();
+				program_free(&p);
+				continue;
+			}
+			if (!checked) {
+				for (uint32_t j = 0; j < m->nfiles; j++)
+					for (uint32_t i = 0; i < m->files[j].root->n; i++)
+						if (m->files[j].root->list[i]->kind == N_USE)
+							driver_use(m->files[j].root->list[i]->a, NULL, 0);
+				checked = 1;
+			}
+			uint32_t nf = 0;
+			for (uint32_t j = 0; j < m->nfiles; j++)
+				if (m->files[j].root->sp.file + 1 > nf)
+					nf = m->files[j].root->sp.file + 1;
+			uint8_t *files = calloc(nf ? nf : 1, 1);
+			if (!files)
+				abort();
+			for (uint32_t j = 0; j < m->nfiles; j++)
+				files[m->files[j].root->sp.file] = 1;
+			struct ir_program *ir = NULL;
+			struct avr_image *img = NULL;
+			struct thumb_image *timg = NULL;
+			uint32_t n = 0, r = 0, whole = 0;
+			if (thumb_target(p.manifest)) {   /* the Thumb backend's image */
+				timg = backend_thumb(&eo, &p, &ir);
+				for (uint32_t i = 0; timg && i < timg->nstatics; i++) {
+					const struct thumb_static *sv = &timg->statics[i];
+					if (sv->space == IRS_RAM && sv->ir && sv->ir->sp.file < nf &&
+					    files[sv->ir->sp.file])
+						r += sv->size;
+				}
+				if (timg) {
+					n = thumb_bytes_of_files(timg, files, nf);
+					whole = thumb_flash_size(timg);
+				}
+			} else {
+				img = backend(&eo, &p, &ir);
+				for (uint32_t i = 0; img && i < img->nstatics; i++) {
+					const struct avr_static *sv = &img->statics[i];
+					if (sv->space == IRS_RAM && sv->ir && sv->ir->sp.file < nf &&
+					    files[sv->ir->sp.file])
+						r += sv->size;
+				}
+				if (img) {
+					n = avr_bytes_of_files(img, files, nf);
+					whole = img->flash_size;
+				}
+			}
+			if (img || timg) {
+				printf("%-9s %s: the driver's code %" PRIu32 " bytes, %" PRIu32 " bytes of RAM "
+				       "(the image %" PRIu32 " bytes)\n", bu->part, ex[k], n, r, whole);
+				if (n > most)
+					most = n;
+				if (r > ram)
+					ram = r;
+				built = 1;
+			}
+			free(files);
+			thumb_free(timg);
+			avr_free(img);
+			ir_free(ir);
+			types_reset();
+			program_free(&p);
+		}
+		if (!built)
+			continue;
+		if (most > bu->bytes) {
+			error_at(bu->sp, "the %s driver has %" PRIu32 " bytes on the %s, more than its "
+				 "budget of %" PRIu64, pk.name, most, bu->part, bu->bytes);
+			over = 1;
+		} else if (pk.ram && ram > pk.ram) {
+			error_plain("%s: the %s driver has %" PRIu32 " bytes of RAM, more than [size] ram = "
+				    "%" PRIu64, toml, pk.name, ram, pk.ram);
+			over = 1;
+		} else {
+			printf("%-9s under budget: %" PRIu32 " of %" PRIu64 " bytes\n", bu->part, most,
+			       bu->bytes);
+		}
+	}
+	free(rsrc);
+	if (o->target && !over && !diag_error_count()) {
+		int any = 0;
+		for (int b = 0; b < pk.nsize; b++)
+			any |= !strcmp(pk.size[b].part, o->target);
+		if (!any)
+			error_plain("%s: [size] gives no budget for %s", toml, o->target);
+	}
+	fflush(stdout);
+	diag_summary();
+	return diag_error_count() || over ? EXIT_ERRORS : EXIT_OK;
+}
+
 /* mote size: the per-function and per-static byte table (docs/avr.md
  * §11), or the reports that need only the IR (docs/passes.md §7,
  * docs/async.md §11), after the passes up to checks (--why, --checks) or
  * up to async (--tasks); each report flag adds one. */
 int cmd_size(const struct opts *o)
 {
+	if (o->driver)
+		return size_driver(o);
 	if (o->ninputs == 0) {
 		error_plain("size: no input files");
 		return EXIT_USAGE;
 	}
 	struct program p;
 	int rc;
-	int table = !o->why && !o->checks && !o->tasks && !o->traps;
+	int table = !o->why && !o->checks && !o->tasks && !o->traps && !o->stacks && !o->events;
 	if (front_end(o, &p, &rc, 0)) {
-		if (table) {
+		if (o->stacks) {  /* the front end's (docs/stacks.md §6) */
+			stacks_print(&p, stdout);
+		} else if (table && thumb_target(p.manifest)) {
+			struct ir_program *ir = NULL;
+			struct thumb_image *img = backend_thumb(o, &p, &ir);
+			if (img) {
+				thumb_print_size(img, stdout);
+				program_print_size(&p, stdout);
+			}
+			thumb_free(img);
+			ir_free(ir);
+		} else if (table) {
 			struct ir_program *ir = NULL;
 			struct avr_image *img = backend(o, &p, &ir);
 			if (img)
@@ -683,7 +1474,8 @@ int cmd_size(const struct opts *o)
 			/* --traps: the blocks before async lowering replaces them,
 			 * then the traps after it (docs/passes.md §7). */
 			size_t stop = 0;
-			while (strcmp(ir_stages[stop], o->tasks ? "async" : o->traps ? "flatten" : "checks"))
+			while (strcmp(ir_stages[stop], o->tasks ? "async" : o->traps ? "flatten"
+				      : o->events ? "events" : "checks"))
 				stop++;
 			struct ir_program *ir = pipeline(o, &p, stop, want_verify(o));
 			arena ta = {0};
@@ -709,6 +1501,8 @@ int cmd_size(const struct opts *o)
 					opt_print_traps(ir, &blocks, stdout);
 				if (o->tasks && diag_error_count() == 0)
 					async_print_tasks(ir, stdout);
+				if (o->events && diag_error_count() == 0)
+					events_print(ir, stdout);
 			}
 			arena_free(&ta);
 			ir_free(ir);
@@ -745,14 +1539,26 @@ static int analysis(const struct opts *o, int timing)
 	int rc;
 	if (front_end(&d, &p, &rc, 0)) {
 		struct ir_program *ir = NULL;
-		struct avr_image *img = backend(&d, &p, &ir);
+		struct avr_image *img = NULL;
+		struct thumb_image *timg = NULL;
+		const struct stack_info *si = NULL;
+		if (thumb_target(p.manifest)) {
+			timg = backend_thumb(&d, &p, &ir);
+			si = timg ? timg->stack : NULL;
+		} else {
+			img = backend(&d, &p, &ir);
+			si = img ? img->stack : NULL;
+		}
 		fflush(stderr);
-		if (img && !timing)
-			stack_print(img, stdout);
-		if (img && timing && timing_print(img, fn, stdout) != 0)
+		if (si && !timing)
+			stack_print(si, stdout);
+		if (si && timing && timing_print(si, fn, stdout) != 0)
 			error_plain("timing: no function named '%s' in the image (a function the middle end "
 				    "inlined everywhere has no code of its own: mote size --why %s)", fn, fn);
+		if (si && timing && !fn)
+			contract_print(&p, si, stdout);
 		avr_free(img);
+		thumb_free(timg);
 		ir_free(ir);
 	}
 	types_reset();
@@ -776,75 +1582,220 @@ int cmd_timing(const struct opts *o)
 
 /* ---- mote sim (docs/sim.md) ------------------------------------------------ */
 
-/* The simulator's device table from the manifest (docs/sim.md §2). */
+/* The simulator's device table from the manifest (docs/sim.md §2): the
+ * memory map, the ports (PINx, DDRx, PORTx of each port that has pins),
+ * and the models by kind with the registers the manifest's SYSTEM,
+ * TIMER0, TIMER1, PIN_CHANGES, USARTS, ENABLES and FLAGS name (docs/manifest.md
+ * §14). Nothing here names a part. */
+static uint8_t field_mask(const struct mf_reg *r, const char *name)
+{
+	return (uint8_t)manifest_field(r, name, NULL);
+}
+
+static void dev_reg(struct sim_device *dev, int role, const struct mf_reg *r)
+{
+	if (!r)
+		return;
+	dev->reg[role] = r->addr;
+	snprintf(dev->reg_name[role], sizeof dev->reg_name[role], "%s", r->name);
+}
+
+/* An interrupt source of vector v, from its ENABLES and FLAGS entries. */
+static struct sim_irq *dev_irq(const struct manifest *m, struct sim_device *dev, int src, int v)
+{
+	const struct mf_enable *en = v > 0 ? manifest_enable(m, (uint32_t)v) : NULL;
+	const struct mf_enable *fl = v > 0 ? manifest_flag(m, (uint32_t)v) : NULL;
+	if (!en || !fl) {
+		if (v > 0)
+			error_plain("the %s manifest gives vector %s no %s, which the simulator needs", m->name,
+				    m->vectors[v], !en ? "enable (ENABLES)" : "flag (FLAGS)");
+		return NULL;
+	}
+	if (dev->nirqs == SIM_MAX_IRQS) {
+		error_plain("the %s manifest has more than SIM_MAX_IRQS = %d interrupts the simulator "
+			    "models", m->name, SIM_MAX_IRQS);
+		return NULL;
+	}
+	struct sim_irq *q = &dev->irqs[dev->nirqs++];
+	memset(q, 0, sizeof *q);
+	q->src = (uint8_t)src;
+	q->vec = (uint8_t)v;
+	q->en = en->addr, q->en_mask = (uint8_t)en->mask;
+	q->fl = fl->addr, q->fl_mask = (uint8_t)fl->mask;
+	memset(q->pins, 0xFF, sizeof q->pins);
+	snprintf(q->name, sizeof q->name, "%s", m->vectors[v]);
+	return q;
+}
+
 static int device_from_manifest(const struct manifest *m, struct sim_device *dev)
 {
 	int before = diag_error_count();
-	if (strcmp(m->name, "attiny85") != 0) {
-		error_plain("the simulator has no model of %s (it models the attiny85)", m->name);
-		return -1;
-	}
-	sim_device_attiny85(dev);
+	memset(dev, 0, sizeof *dev);
+	snprintf(dev->name, sizeof dev->name, "%s", m->name);
 	dev->clock_hz = m->clock_hz;
 	dev->flash_size = m->flash.size;
+	dev->avr5 = m->arch && !strcmp(m->arch, "Avr5");
+	dev->vector_words = m->vector_words;
 	dev->sram_start = (uint16_t)m->sram.start;
 	dev->sram_size = (uint16_t)m->sram.size;
 	dev->reserved = m->reserved;
 	dev->io_base = m->io_base;
 	dev->io_bit_end = m->io_bit_end;
 	dev->io_end = m->io_end;
+	dev->wake_cycles = 6;
 	dev->reset_delay = 14 + m->clock_hz * 64 / 1000;
+	dev->int0_pin = 0xFF;
 	if (!m->clock_hz || m->flash.size < 2 || (m->flash.size & (m->flash.size - 1)) ||
-	    m->io_base != 0x20 || m->io_end != 0x60 || m->sram.start != m->io_end ||
-	    m->sram.size == 0 || m->sram.start + m->sram.size > 0x10000 || m->reserved > 8 ||
-	    m->reserved >= m->sram.size)
+	    m->flash.size > 65536 || m->io_base != 0x20 || m->sram.start < m->io_end ||
+	    m->sram.start > 0x20 + SIM_IO_SPAN || m->sram.size == 0 ||
+	    m->sram.start + m->sram.size > 0x10000 || m->reserved > 8 || m->reserved >= m->sram.size)
 		error_plain("the %s manifest's memory map is not one the simulator models (a power-of-two "
-			    "flash, I/O at 0x20..0x5f, SRAM right after it, at most 8 reserved bytes)",
-			    m->name);
-	for (int r = 0; r < SIM_REG__COUNT; r++) {
-		const struct mf_reg *mr = manifest_reg(m, sim_reg_names[r]);
-		if (!mr || mr->size != 1 || mr->addr < 0x20 || mr->addr >= 0x60)
-			error_plain("the %s manifest has no one-byte I/O register %s, which the simulator "
-				    "models", m->name, sim_reg_names[r]);
-		else
-			dev->reg[r] = mr->addr;
-	}
-	for (int v = 0; v < SIM_VEC__COUNT; v++) {
-		int n = manifest_vector(m, sim_vec_names[v]);
-		if (n < 0)
-			error_plain("the %s manifest has no vector %s, which the simulator models", m->name,
-				    sim_vec_names[v]);
-		else
-			dev->vec[v] = (uint8_t)n;
-	}
-	dev->npins = 0;
+			    "flash of at most 64 KiB, I/O from 0x20, SRAM from at most 0x%x, at most 8 "
+			    "reserved bytes)", m->name, 0x20 + SIM_IO_SPAN);
+	/* The ports, in the order their pins come; pin p is port p / 8. */
 	for (uint32_t k = 0; k < m->npins; k++) {
-		const struct mf_pin *p = &m->pins[k];
-		if (p->port != 'B' || p->bit >= SIM_MAX_PINS) {
-			error_plain("pin %s of the %s manifest is not on port B, the port the simulator "
-				    "models", p->name, m->name);
-			continue;
+		const struct mf_pin *pn = &m->pins[k];
+		unsigned port = 0;
+		while (port < dev->nports && dev->ports[port].letter != (char)pn->port)
+			port++;
+		if (port == dev->nports) {
+			if (dev->nports == SIM_MAX_PORTS) {
+				error_plain("the %s manifest has more than SIM_MAX_PORTS = %d ports", m->name,
+					    SIM_MAX_PORTS);
+				break;
+			}
+			struct sim_port *pt = &dev->ports[dev->nports++];
+			pt->letter = (char)pn->port;
+			char n[3][8];
+			snprintf(n[0], sizeof n[0], "PIN%c", pn->port);
+			snprintf(n[1], sizeof n[1], "DDR%c", pn->port);
+			snprintf(n[2], sizeof n[2], "PORT%c", pn->port);
+			const struct mf_reg *r[3] = {manifest_reg(m, n[0]), manifest_reg(m, n[1]),
+						     manifest_reg(m, n[2])};
+			for (int j = 0; j < 3; j++)
+				if (!r[j] || r[j]->size != 1)
+					error_plain("the %s manifest has pins on port %c and no one-byte register %s",
+						    m->name, pn->port, n[j]);
+			pt->pin = r[0] ? r[0]->addr : 0;
+			pt->ddr = r[1] ? r[1]->addr : 0;
+			pt->port = r[2] ? r[2]->addr : 0;
 		}
-		snprintf(dev->pin_names[p->bit], sizeof dev->pin_names[p->bit], "%s", p->name);
-		if (p->bit + 1 > dev->npins)
-			dev->npins = (uint8_t)(p->bit + 1);
+		if (pn->bit > 7)
+			continue;
+		unsigned p = 8 * port + pn->bit;
+		dev->ports[port].mask |= (uint8_t)(1u << pn->bit);
+		snprintf(dev->pin_names[p], sizeof dev->pin_names[p], "%s", pn->name);
+		if (p + 1 > dev->npins)
+			dev->npins = (uint8_t)(p + 1);
 	}
+	/* SYSTEM's registers and fields. */
+	const struct mf_system *sy = &m->sys;
+	dev_reg(dev, SIM_SLEEP, sy->sleep);
+	dev_reg(dev, SIM_PUD, sy->pull_ups);
+	dev_reg(dev, SIM_ISC, sy->int_sense);
+	dev_reg(dev, SIM_RSTF, sy->reset_flags);
+	dev_reg(dev, SIM_WDT, sy->watchdog);
+	if (sy->sleep) {
+		int lsb = 0;
+		dev->se = field_mask(sy->sleep, "se");
+		dev->sm_mask = (uint8_t)manifest_field(sy->sleep, "sm", &lsb);
+		dev->sm_lsb = (uint8_t)lsb;
+	}
+	dev->pud = field_mask(sy->pull_ups, "pud");
+	dev->porf = field_mask(sy->reset_flags, "porf");
+	dev->wdrf = field_mask(sy->reset_flags, "wdrf");
+	dev->wdif = field_mask(sy->watchdog, "wdif");
+	dev->wdie = field_mask(sy->watchdog, "wdie");
+	dev->wdp3 = field_mask(sy->watchdog, "wdp3");
+	dev->wdce = field_mask(sy->watchdog, "wdce");
+	dev->wde = field_mask(sy->watchdog, "wde");
+	dev->wdp = field_mask(sy->watchdog, "wdp");
+	if (!sy->sleep || !sy->reset_flags || !sy->watchdog || !sy->int_sense || !sy->pull_ups)
+		error_plain("the %s manifest's SYSTEM does not name the sleep, pull-up, INT0 sense, reset "
+			    "flag and watchdog registers the simulator models", m->name);
+	/* The interrupt sources: INT0, the pin change banks, Timer0, WDT. */
 	const struct mf_irq *int0 = manifest_irq(m, "INT0");
-	if (!int0 || int0->npins != 1 || m->pins[int0->pins[0]].port != 'B')
-		error_plain("the %s manifest's INT0 senses no pin of port B", m->name);
-	else
-		dev->int0_pin = m->pins[int0->pins[0]].bit;
+	if (int0 && int0->npins == 1 && dev_irq(m, dev, SIM_INT0, manifest_vector(m, "INT0"))) {
+		const struct mf_pin *pn = &m->pins[int0->pins[0]];
+		for (unsigned k = 0; k < dev->nports; k++)
+			if (dev->ports[k].letter == (char)pn->port)
+				dev->int0_pin = (uint8_t)(8 * k + pn->bit);
+	}
+	for (uint32_t k = 0; k < m->npcints; k++) {
+		struct sim_irq *q = dev_irq(m, dev, SIM_PCINT, (int)m->pcints[k].vector);
+		const struct mf_irq *pi = manifest_irq(m, m->vectors[m->pcints[k].vector]);
+		if (!q || !pi)
+			continue;
+		q->pcmsk = m->pcints[k].mask->addr;
+		for (uint32_t b = 0; b < pi->npins && b < 8; b++) {
+			const struct mf_pin *pn = &m->pins[pi->pins[b]];
+			for (unsigned j = 0; j < dev->nports; j++)
+				if (dev->ports[j].letter == (char)pn->port)
+					q->pins[b] = (uint8_t)(8 * j + pn->bit);
+		}
+	}
+	const struct mf_timer8 *t0 = &m->timer0;
+	if (t0->control_b) {
+		dev_reg(dev, SIM_T0A, t0->control_a);
+		dev_reg(dev, SIM_T0B, t0->control_b);
+		dev_reg(dev, SIM_T0CNT, t0->count);
+		dev_reg(dev, SIM_T0OCA, t0->compare_a);
+		dev_reg(dev, SIM_T0OCB, t0->compare_b);
+		dev_reg(dev, SIM_T0PS, t0->prescaler);
+		dev_irq(m, dev, SIM_T0OVF, t0->overflow);
+		dev_irq(m, dev, SIM_T0CMPA, t0->match_a);
+		dev_irq(m, dev, SIM_T0CMPB, t0->match_b);
+	}
+	const struct mf_timer16 *t1 = &m->timer1;
+	if (t1->control_b) {
+		dev_reg(dev, SIM_T1A, t1->control_a);
+		dev_reg(dev, SIM_T1B, t1->control_b);
+		dev_reg(dev, SIM_T1CNT, t1->count);
+		dev_reg(dev, SIM_T1OCA, t1->compare_a);
+		dev_reg(dev, SIM_T1OCB, t1->compare_b);
+		if (t1->small) {
+			dev_reg(dev, SIM_T1TOP, t1->top);
+			dev->t1_small = 1;
+		}
+		dev_irq(m, dev, SIM_T1OVF, t1->overflow);
+		dev_irq(m, dev, SIM_T1CMPA, t1->match_a);
+		dev_irq(m, dev, SIM_T1CMPB, t1->match_b);
+	}
+	for (uint32_t k = 0; sy->watchdog && k < m->nenables; k++)
+		if (m->enables[k].addr == sy->watchdog->addr)
+			dev_irq(m, dev, SIM_WDTI, (int)m->enables[k].vector);
+	for (uint32_t k = 0; k < m->nusarts && dev->nusarts < SIM_MAX_USARTS; k++) {
+		const struct mf_usart *u = &m->usarts[k];
+		const struct mf_pin *pn = &m->pins[u->tx];
+		struct sim_usart *d = &dev->usarts[dev->nusarts++];
+		*d = (struct sim_usart){u->control_a->addr, u->control_b->addr, u->control_c->addr,
+					u->baud->addr, u->data->addr, 0};
+		for (unsigned j = 0; j < dev->nports; j++)
+			if (dev->ports[j].letter == (char)pn->port)
+				d->tx = (uint8_t)(8 * j + pn->bit);
+	}
+	if (m->usi.control) {
+		const struct mf_usi *u = &m->usi;
+		const struct mf_pin *ps = &m->pins[u->sda], *pc = &m->pins[u->scl];
+		dev->usi = (struct sim_usi){u->data->addr, u->buffer->addr, u->status->addr,
+					    u->control->addr, 0, 0};
+		for (unsigned j = 0; j < dev->nports; j++) {
+			if (dev->ports[j].letter == (char)ps->port)
+				dev->usi.sda = (uint8_t)(8 * j + ps->bit);
+			if (dev->ports[j].letter == (char)pc->port)
+				dev->usi.scl = (uint8_t)(8 * j + pc->bit);
+		}
+	}
+	/* Every register, by name: the trace's names, and the ones no model
+	 * owns (stores to them are kept and warned about). */
 	dev->nunmodelled = 0;
 	for (uint32_t k = 0; k < m->nregs; k++) {
 		const struct mf_reg *mr = &m->regs[k];
-		int known = 0;
-		for (int r = 0; r < SIM_REG__COUNT; r++)
-			known |= dev->reg[r] == mr->addr;
-		if (known || mr->addr < 0x20 || mr->addr >= 0x60)
+		if (mr->addr < 0x20 || mr->addr >= m->sram.start)
 			continue;
 		if (dev->nunmodelled == SIM_MAX_UNMODELLED) {
-			error_plain("the %s manifest names more than SIM_MAX_UNMODELLED = %d registers the "
-				    "simulator does not model", m->name, SIM_MAX_UNMODELLED);
+			error_plain("the %s manifest names more than SIM_MAX_UNMODELLED = %d registers", m->name,
+				    SIM_MAX_UNMODELLED);
 			break;
 		}
 		snprintf(dev->unmodelled_name[dev->nunmodelled], sizeof dev->unmodelled_name[0], "%s",
@@ -854,20 +1805,120 @@ static int device_from_manifest(const struct manifest *m, struct sim_device *dev
 	return diag_error_count() == before ? 0 : -1;
 }
 
-/* Loads the target's manifest through the front end, with no program of
- * its own, as mote check --target does (docs/sim.md §2). */
-static int sim_device_load(const struct opts *o, struct sim_device *dev)
+/* The Cortex-M simulator's machine from a Cortex-M part's manifest
+ * (docs/sim_rp2.md §2): its memory map, its peripheral blocks by model,
+ * its pins and the names of its interrupts. A block whose model the
+ * simulator lacks is a stand-in that refuses every access. */
+static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine *m)
+{
+	memset(m, 0, sizeof *m);
+	snprintf(m->name, sizeof m->name, "%s", mf->name);
+	int v8 = !strcmp(mf->arch, "ArmV8mMain");
+	if (!mf->cortex.present || (strcmp(mf->arch, "ArmV6m") && !v8)) {
+		error_plain("the Cortex-M simulator runs ARMv6-M and ARMv8-M Main parts with CORTEX in their "
+			    "manifest; the %s is %s", mf->name, mf->arch);
+		return -1;
+	}
+	m->arch = v8 ? CM_V8M_MAIN : CM_V6M;
+	m->fpu = (uint8_t)(v8 && mf->caps.present && mf->caps.fpu32);
+	if (mf->imagedef.present) {
+		m->imagedef_at = mf->flash.start;
+		m->imagedef_scan = mf->imagedef.within;
+	}
+	m->ncores = (uint8_t)(mf->caps.present ? mf->caps.cores : 1);
+	m->prio_bits = mf->cortex.prio_bits;
+	m->nirqs = mf->cortex.irqs;
+	m->clock_hz = mf->clock_hz;
+	m->boot = mf->cortex.vectors;
+	if (mf->boot2.present && mf->boot2.size >= 4 && mf->boot2.size <= 1024) {
+		m->stage2_at = mf->boot2.at, m->stage2_size = mf->boot2.size;
+		m->stage2_load = mf->boot2.load, m->stage2_crc = mf->boot2.crc;
+	}
+	m->uf2_family = mf->uf2.present ? mf->uf2.family : 0;
+	m->cpuid = mf->cortex.cpuid;
+	m->systick_ref = mf->cortex.systick_ref_hz ? (uint32_t)(mf->clock_hz / mf->cortex.systick_ref_hz) : 0;
+	if (m->ncores < 1 || m->ncores > CM_MAX_CORES || m->nirqs > CM_MAX_IRQS) {
+		error_plain("the %s has %u cores and %u interrupts; the simulator models up to "
+			    "CM_MAX_CORES = %d and CM_MAX_IRQS = %d", mf->name, m->ncores, m->nirqs,
+			    CM_MAX_CORES, CM_MAX_IRQS);
+		return -1;
+	}
+	if (mf->nregions + mf->nblocks > CM_MAX_REGIONS || mf->nblocks > CM_MAX_PERIPHS) {
+		error_plain("the %s has %u memory regions and %u blocks; the simulator takes "
+			    "CM_MAX_REGIONS = %d in all and CM_MAX_PERIPHS = %d blocks", mf->name,
+			    mf->nregions, mf->nblocks, CM_MAX_REGIONS, CM_MAX_PERIPHS);
+		return -1;
+	}
+	for (uint32_t i = 0; i < mf->nregions; i++) {
+		const struct mf_region *g = &mf->regions[i];
+		struct cm_region *r = &m->regions[m->nregions++];
+		snprintf(r->name, sizeof r->name, "%s", g->name);
+		r->base = g->start, r->size = g->size;
+		r->kind = g->write ? CM_MEM_RAM : CM_MEM_ROM;
+		r->exec = g->exec, r->cost = g->cost, r->wait = g->wait;
+		r->miss = g->miss, r->line = g->line;
+	}
+	int clocks = 0;
+	for (uint32_t i = 0; i < mf->nblocks; i++) {
+		const struct mf_block *b = &mf->blocks[i];
+		struct cm_periph_cfg *c = &m->periphs[m->nperiphs];
+		int known = 0;
+		for (int j = 0; cms_periph_kinds[j]; j++)
+			known |= !strcmp(cms_periph_kinds[j]->kind, b->model) &&
+				 strcmp(b->model, "absent") && strcmp(b->model, "testio");
+		snprintf(c->kind, sizeof c->kind, "%s", known ? b->model : "absent");
+		snprintf(c->name, sizeof c->name, "%s", b->name);
+		c->base = b->base, c->size = b->size;
+		for (uint32_t k = 0; k < b->nparams; k++) {
+			snprintf(c->params[k].key, sizeof c->params[k].key, "%s", b->params[k].key);
+			c->params[k].value = b->params[k].value;
+		}
+		c->nparams = (uint8_t)b->nparams;
+		if (!strcmp(b->model, "clocks")) {
+			clocks = 1;
+			if (c->nparams < CM_MAX_PARAMS) {   /* the ring oscillator: DEVICE.osc */
+				snprintf(c->params[c->nparams].key, sizeof c->params[0].key, "rosc");
+				c->params[c->nparams++].value = (uint32_t)mf->osc_hz;
+			}
+		}
+		struct cm_region *r = &m->regions[m->nregions++];
+		snprintf(r->name, sizeof r->name, "%s", b->name);
+		r->base = b->base, r->size = b->size;
+		r->kind = CM_MEM_PERIPH;
+		r->cost = b->cost, r->wait = b->wait;
+		r->periph = m->nperiphs++;
+	}
+	/* a part with a clock tree starts on its oscillator (§7.1) */
+	m->core_hz = clocks && mf->osc_hz ? mf->osc_hz : 0;
+	for (uint32_t i = 0; i < mf->npins && i < CM_MAX_PINS; i++)
+		snprintf(m->pin_names[m->npins++], sizeof m->pin_names[0], "%s", mf->pins[i].name);
+	for (uint32_t n = 0; n < m->nirqs && 15 + n < mf->nvectors; n++)
+		snprintf(m->irq_names[n], sizeof m->irq_names[0], "%s", mf->vectors[15 + n]);
+	return 0;
+}
+
+int driver_cm_machine(const struct manifest *mf, struct cm_machine *m)
+{
+	return cm_machine_from_manifest(mf, m);
+}
+
+/* The target's machine for the Cortex-M simulator, when its manifest is a
+ * Cortex-M part's: 1 (m filled), 0 (an AVR part: dev filled), -1 after
+ * errors. */
+static int sim_target_load(const struct opts *o, struct sim_device *dev, struct cm_machine *m)
 {
 	struct opts d = *o;
 	d.ninputs = 0;
-	d.target = o->target ? o->target : "attiny85";
+	d.fallback_target = "attiny85";
 	struct program p;
 	int rc, res = -1;
 	if (front_end(&d, &p, &rc, 0)) {
-		if (p.manifest)
-			res = device_from_manifest(p.manifest, dev);
-		else
+		if (!p.manifest)
 			error_plain("no device manifest for target '%s'", d.target);
+		else if (!strncmp(p.manifest->arch, "Arm", 3))
+			res = cm_machine_from_manifest(p.manifest, m) == 0 ? 1 : -1;
+		else
+			res = device_from_manifest(p.manifest, dev);
 	}
 	types_reset();
 	program_free(&p);
@@ -890,26 +1941,38 @@ static int sim_load(struct sim *s, const char *path, int (*load)(struct sim *, u
 struct sim_checks {
 	uint64_t bound;
 	uint32_t stack_top;
+	/* core blocks (docs/cores.md §8): each other core's bound and initial MSP (0: none) */
+	uint64_t core_bound[4];
+	uint32_t core_top[4];
 	uint32_t n;
 	struct sim_sym *syms;     /* per part: address and name */
 	uint64_t *best, *worst;
 	uint8_t *status;
+	/* Thumb with an XIP cache (docs/stack.md §10.2): each part's XIP miss
+	 * cost, and whether it runs wholly from SRAM; NULL without */
+	uint64_t *xip;
+	uint8_t *resident;
 };
 
 static struct sim *sim_build(const struct opts *o, const char *const *mts, int nmt, arena *a,
-			     struct sim_checks *ck)
+			     struct sim_checks *ck, struct fmt_table *logs, struct cm_machine *cm,
+			     int *cortex)
 {
 	struct opts d = *o;
 	d.ninputs = 0;
 	for (int k = 0; k < nmt; k++)
 		d.inputs[d.ninputs++] = mts[k];
-	if (!d.target)
-		d.target = "attiny85";
+	d.fallback_target = "attiny85";
 	d.sim = 1;   /* main may return: the simulator stops at its break */
 	struct program p;
 	int rc;
 	struct sim *s = NULL;
-	if (front_end(&d, &p, &rc, 0)) {
+	int fe = front_end(&d, &p, &rc, 0);
+	*cortex = 0;
+	if (fe && thumb_target(p.manifest)) {
+		/* a Cortex-M part: its machine; cmd_sim_cm builds and runs it */
+		*cortex = cm_machine_from_manifest(p.manifest, cm) == 0 ? 1 : -1;
+	} else if (fe) {
 		struct ir_program *ir = NULL;
 		struct avr_image *img = backend(&d, &p, &ir);
 		struct sim_device dev;
@@ -920,6 +1983,16 @@ static struct sim *sim_build(const struct opts *o, const char *const *mts, int n
 			for (uint32_t i = 0; i < nw; i++)
 				w[i] = (uint16_t)(img->flash[2 * i] | img->flash[2 * i + 1] << 8);
 			sim_load_words(s, 0, w, nw);
+			int mn = o->bootloader ? !strcmp(o->bootloader, "micronucleus") : p.micronucleus;
+			if (mn && !p.cfg.bootloader) {
+				error_plain("sim: micronucleus needs to know where the bootloader starts: "
+					    "[flash] bootloader in mote.toml, as in bootloader = 0x1780");
+				s = NULL;
+			} else if (mn && sim_set_micronucleus(s, p.cfg.bootloader) != 0) {
+				s = NULL;
+			}
+		}
+		if (s) {
 			const struct stack_info *si = img->stack;
 			ck->bound = si->bound;
 			ck->stack_top = img->stack_top;
@@ -937,6 +2010,10 @@ static struct sim *sim_build(const struct opts *o, const char *const *mts, int n
 				ck->worst[i] = si->p[i].worst;
 				ck->status[i] = img->fns[i].kind == AVRF_VECTORS || !img->fns[i].size
 					? STS_NORETURN : si->p[i].status;
+			}
+			if (p.logs) {
+				log_uart(&p);
+				fmt_copy(logs, p.logs);
 			}
 			if (!o->regions) {
 				char *text = NULL;
@@ -966,10 +2043,23 @@ static struct sim *sim_build(const struct opts *o, const char *const *mts, int n
 /* The run against the build's analysis (docs/stack.md §6): the
  * watermark within the bound, and with the profile every part's measured
  * cycles within its best..worst (equal when exact). */
-static void sim_check_analysis(struct sim *s, const struct sim_checks *ck, int profile)
+/* A simulator's profile lookup: sim_profile or cms_profile. */
+typedef int (*profile_fn)(const void *s, uint32_t addr, uint64_t *calls, uint64_t *min, uint64_t *max);
+
+static int avr_profile(const void *s, uint32_t addr, uint64_t *calls, uint64_t *min, uint64_t *max)
 {
-	uint16_t low = sim_lowest_sp(s);
-	uint64_t used = low == 0xFFFF || low >= ck->stack_top ? 0 : ck->stack_top - low;
+	return sim_profile(s, addr, calls, min, max);
+}
+
+static int cm_profile(const void *s, uint32_t addr, uint64_t *calls, uint64_t *min, uint64_t *max)
+{
+	return cms_profile(s, addr, calls, min, max);
+}
+
+/* used: the stack the run reached below ck->stack_top. */
+static void sim_check_analysis(const void *s, profile_fn prof, uint64_t used,
+			       const struct sim_checks *ck, int profile)
+{
 	if (used > ck->bound)
 		error_plain("the stack reached %" PRIu64 " bytes, more than the bound of %" PRIu64 " bytes "
 			    "that mote stack computed", used, ck->bound);
@@ -978,7 +2068,7 @@ static void sim_check_analysis(struct sim *s, const struct sim_checks *ck, int p
 	uint32_t exact = 0, differ = 0, range = 0, outside = 0;
 	for (uint32_t i = 0; i < ck->n; i++) {
 		uint64_t calls, lo, hi;
-		if (ck->status[i] == STS_NORETURN || !sim_profile(s, ck->syms[i].addr, &calls, &lo, &hi))
+		if (ck->status[i] == STS_NORETURN || !prof(s, ck->syms[i].addr, &calls, &lo, &hi))
 			continue;
 		int ok = lo >= ck->best[i] && (ck->worst[i] == STACK_INF || hi <= ck->worst[i]);
 		if (ck->status[i] == STS_EXACT) {
@@ -1004,10 +2094,459 @@ static void sim_check_analysis(struct sim *s, const struct sim_checks *ck, int p
 	       "within their range, %" PRIu32 " outside\n", exact, differ, range, outside);
 }
 
+/* With the cache's misses (docs/stack.md §10.2): a part in XIP flash took
+ * at most its worst case and its XIP miss cost, and a part wholly in SRAM
+ * took no miss. */
+static void sim_check_xip(const struct cms *s, const struct sim_checks *ck, int print)
+{
+	uint32_t within = 0, over = 0, clean = 0, missed = 0;
+	for (uint32_t i = 0; i < ck->n; i++) {
+		uint64_t real, miss;
+		if (ck->status[i] == STS_NORETURN || ck->worst[i] == STACK_INF ||
+		    !cms_profile_misses(s, ck->syms[i].addr, &real, &miss))
+			continue;
+		if (ck->resident[i]) {
+			clean += !miss;
+			missed += miss != 0;
+			if (miss)
+				error_plain("%s took %" PRIu64 " cycles of XIP misses in the simulator, but mote "
+					    "timing has it wholly in SRAM", ck->syms[i].name, miss);
+			continue;
+		}
+		uint64_t bound = ck->worst[i] + ck->xip[i];
+		within += real <= bound;
+		over += real > bound;
+		if (real > bound)
+			error_plain("%s took up to %" PRIu64 " cycles with the XIP misses in the simulator, more "
+				    "than mote timing's bound of %" PRIu64, ck->syms[i].name, real, bound);
+	}
+	if (print)
+		printf("xip       %" PRIu32 " bounded within worst + XIP miss cost, %" PRIu32 " over; %"
+		       PRIu32 " in SRAM without a miss, %" PRIu32 " with one\n", within, over, clean, missed);
+}
+
+/* t cycles at hz in ns, without overflowing for any run the simulator makes. */
+static uint64_t cycles_ns(uint64_t t, uint64_t hz)
+{
+	return t / hz * 1000000000u + t % hz * 1000000000u / hz;
+}
+
+/* The deferred log the run sent (docs/fmt.md §6): the bytes of the log's
+ * uart decoder through the table, each record at the simulator time its
+ * first start bit fell. */
+static void print_log_bytes(const uint8_t *b, const uint64_t *t, uint32_t n, uint64_t hz,
+			    uint64_t now, const struct fmt_table *logs, FILE *out, const char *prefix)
+{
+	struct fmt_decoder d;
+	fmt_decoder_init(&d, logs, out, prefix);
+	for (uint32_t i = 0; i < n; i++)
+		fmt_decoder_feed(&d, b[i], cycles_ns(t[i], hz));
+	fmt_decoder_finish(&d, cycles_ns(now, hz));
+}
+
+static void sim_print_log(struct sim *s, int u, const struct fmt_table *logs, FILE *out,
+			  const char *prefix)
+{
+	const uint8_t *b;
+	const uint64_t *t;
+	uint32_t n = sim_uart_bytes(s, u, &b, &t);
+	uint64_t hz = sim_clock(s);
+	struct fmt_decoder d;
+	fmt_decoder_init(&d, logs, out, prefix);
+	for (uint32_t i = 0; i < n; i++)
+		fmt_decoder_feed(&d, b[i], cycles_ns(t[i], hz));
+	fmt_decoder_finish(&d, cycles_ns(sim_time(s), hz));
+	if (out != stdout)
+		fprintf(out, "# %" PRIu64 " record%s, %" PRIu64 " byte%s dropped; end of the run\n",
+			d.records, d.records == 1 ? "" : "s", d.dropped, d.dropped == 1 ? "" : "s");
+}
+
+/* --log FILE (docs/sim.md §9.7): the decoded log in the monitor's format
+ * (docs/flash.md §6), headed as simulator output: no board wrote it. */
+static void sim_write_log(struct sim *s, int u, const struct fmt_table *logs, const char *path,
+			  const char *image)
+{
+	FILE *f = fopen(path, "w");
+	if (!f) {
+		error_plain("cannot write '%s'", path);
+		return;
+	}
+	char t[32];
+	uint64_t hz = sim_clock(s), now = sim_time(s);
+	snprintf(t, sizeof t, "%" PRIu64 ".%06" PRIu64, now / hz, now % hz * 1000000u / hz);
+	fprintf(f, "# simulator output, not a board log: mote sim %s, %s s simulated; the log UART "
+		"%s at %" PRIu32 " baud decoded as mote flash --monitor does, times are the "
+		"simulator's (docs/sim.md §9.7)\n", image, t, logs->pin, logs->baud);
+	sim_print_log(s, u, logs, f, "");
+	if (fclose(f) != 0)
+		error_plain("cannot write '%s'", path);
+}
+
+/* --log FILE on a Cortex-M part: as sim_write_log, from the log UART's
+ * bytes and their times. */
+static void cm_write_log(const uint8_t *b, const uint64_t *t, uint32_t n, uint64_t hz, uint64_t now,
+			 const struct fmt_table *logs, const char *path, const char *image)
+{
+	FILE *f = fopen(path, "w");
+	if (!f) {
+		error_plain("cannot write '%s'", path);
+		return;
+	}
+	fprintf(f, "# simulator output, not a board log: mote sim %s, %" PRIu64 ".%06" PRIu64 " s "
+		"simulated; the log UART %s at %" PRIu32 " baud decoded as mote flash --monitor does, "
+		"times are the simulator's (docs/sim.md §9.7)\n", image, now / hz,
+		now % hz * 1000000u / hz, logs->pin, logs->baud);
+	struct fmt_decoder d;
+	fmt_decoder_init(&d, logs, f, "");
+	for (uint32_t i = 0; i < n; i++)
+		fmt_decoder_feed(&d, b[i], cycles_ns(t[i], hz));
+	fmt_decoder_finish(&d, cycles_ns(now, hz));
+	fprintf(f, "# %" PRIu64 " record%s, %" PRIu64 " byte%s dropped; end of the run\n",
+		d.records, d.records == 1 ? "" : "s", d.dropped, d.dropped == 1 ? "" : "s");
+	if (fclose(f) != 0)
+		error_plain("cannot write '%s'", path);
+}
+
+/* mote sim --machine FILE: the Cortex-M simulator (docs/sim_cm.md §9) on
+ * the machine a .machine record describes, running an Intel HEX image or
+ * a raw binary (at the machine's boot address). Until the Thumb backend
+ * (Phase 2 task 25) a program's .mt files cannot be given. */
+/* Builds the program in mts for the simulator (docs/thumb.md §11) and
+ * loads its image and side table into s. 0, or -1 after errors. */
+static int sim_build_thumb(const struct opts *o, const char *const *mts, int nmt, struct cms *s,
+			   arena *a, struct sim_checks *ck, struct fmt_table *logs)
+{
+	struct opts d = *o;
+	d.ninputs = 0;
+	for (int k = 0; k < nmt; k++)
+		d.inputs[d.ninputs++] = mts[k];
+	d.fallback_target = "attiny85";
+	d.sim = 1;
+	struct program p;
+	int rc, res = -1;
+	if (front_end(&d, &p, &rc, 0)) {
+		struct ir_program *ir = NULL;
+		struct thumb_image *img = backend_thumb(&d, &p, &ir);
+		if (img && cms_load_bytes(s, img->base, img->bytes, img->size) == 0 &&
+		    (!img->boot2_size || cms_load_bytes(s, img->boot2_at, img->boot2, img->boot2_size) == 0)) {
+			res = 0;
+			const struct stack_info *si = img->stack;
+			ck->bound = si->bound;
+			ck->stack_top = img->stack_top;
+			for (int k = 1; k < 4; k++) {
+				ck->core_bound[k] = img->core_bound[k];
+				ck->core_top[k] = img->core_part[k] ? img->core_top[k] : 0;
+			}
+			ck->n = img->nfns;
+			ck->syms = arena_alloc(a, (img->nfns + 1) * sizeof *ck->syms);
+			ck->best = arena_alloc(a, (img->nfns + 1) * sizeof *ck->best);
+			ck->worst = arena_alloc(a, (img->nfns + 1) * sizeof *ck->worst);
+			ck->status = arena_alloc(a, img->nfns + 1);
+			for (uint32_t i = 0; i < img->nfns; i++) {
+				const char *nm = img->fns[i].name;
+				ck->syms[i].addr = img->fns[i].addr;
+				ck->syms[i].name = arena_strndup(a, nm, strlen(nm));
+				ck->best[i] = si->p[i].best;
+				ck->worst[i] = si->p[i].worst;
+				ck->status[i] = img->fns[i].kind == THF_VECTORS || !img->fns[i].size
+					? STS_NORETURN : si->p[i].status;
+			}
+			if (si->img->xip_miss) {
+				ck->xip = arena_alloc(a, (img->nfns + 1) * sizeof *ck->xip);
+				ck->resident = arena_alloc(a, img->nfns + 1);
+				for (uint32_t i = 0; i < img->nfns; i++) {
+					ck->xip[i] = si->p[i].xip;
+					ck->resident[i] = si->p[i].resident;
+				}
+			}
+			if (p.logs) {
+				log_uart(&p);
+				fmt_copy(logs, p.logs);
+			}
+			if (!o->regions) {
+				char *text = NULL;
+				size_t len = 0;
+				FILE *f = open_memstream(&text, &len);
+				if (f) {
+					thumb_write_regions(img, f);
+					fclose(f);
+					char name[4200];
+					snprintf(name, sizeof name, "%.*s.regions", (int)(strlen(mts[0]) - 3), mts[0]);
+					uint32_t file = diag_add_file(name, text, len);
+					free(text);
+					if (cms_load_regions(s, file))
+						res = -1;
+				}
+			}
+		} else if (img) {
+			error_plain("sim: the image does not fit the simulator's memory at 0x%08x", img->base);
+		}
+		thumb_free(img);
+		ir_free(ir);
+	}
+	types_reset();
+	program_free(&p);
+	return res;
+}
+
+/* A file's bytes, read whole into a; NULL after reporting. */
+static uint8_t *read_whole(arena *a, const char *path, size_t *len)
+{
+	FILE *f = fopen(path, "rb");
+	if (!f) {
+		error_plain("cannot read '%s'", path);
+		return NULL;
+	}
+	size_t cap = 1 << 16, n = 0, r;
+	uint8_t *b = arena_alloc(a, cap);
+	while ((r = fread(b + n, 1, cap - n, f)) > 0) {
+		n += r;
+		if (n == cap) {
+			if (cap >= (size_t)UF2_MAX_BLOCKS * UF2_BLOCK + 1) {
+				fclose(f);
+				error_plain("'%s' is larger than UF2_MAX_BLOCKS = %d blocks", path,
+					    UF2_MAX_BLOCKS);
+				return NULL;
+			}
+			uint8_t *nb = arena_alloc(a, cap * 2);
+			memcpy(nb, b, n);
+			b = nb;
+			cap *= 2;
+		}
+	}
+	fclose(f);
+	*len = n;
+	return b;
+}
+
+/* mote sim PROG.uf2 (docs/sim_rp2.md §2.1): the blocks read back and
+ * checked (docs/flash.md §9.1), the family the machine's, each block's
+ * 256 bytes loaded at its address. 0, or 1 after reporting. */
+static int sim_load_uf2(struct cms *s, const struct cm_machine *m, const char *path)
+{
+	arena a = {0};
+	size_t len = 0;
+	uint8_t *b = read_whole(&a, path, &len);
+	struct uf2_file f;
+	char err[300];
+	int rc = 0;
+	if (!b) {
+		rc = 1;
+	} else if (uf2_read(&a, b, len, &f, err, sizeof err) != 0) {
+		error_plain("%s: %s", path, err);
+		rc = 1;
+	} else if (f.family != m->uf2_family) {
+		error_plain("%s is for UF2 family 0x%08" PRIx32 ", and the %s's is 0x%08" PRIx32, path,
+			    f.family, m->name, m->uf2_family);
+		rc = 1;
+	}
+	for (uint32_t k = 0; rc == 0 && k < f.n; k++)
+		if (cms_load_bytes(s, f.blocks[k].addr, f.blocks[k].data, UF2_PAYLOAD) != 0) {
+			error_plain("%s: block %u at 0x%08" PRIx32 " is in no memory of the %s", path, k,
+				    f.blocks[k].addr, m->name);
+			rc = 1;
+		}
+	arena_free(&a);
+	return rc;
+}
+
+static int cmd_sim_cm(const struct opts *o, const char *image, int nmt, const char *script,
+		      const struct cm_machine *mm, const char *const *mts)
+{
+	if (nmt && !mm) {
+		error_plain("sim: a program's .mt files run on the machine of their part's manifest "
+			    "(--target), not on a .machine record");
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	if (o->bootloader || (o->log && !nmt) || (o->profile && !nmt)) {
+		error_plain("sim: --bootloader is the AVR simulator's, and on a Cortex-M part --log and "
+			    "--profile need the program's .mt files (the log table, the names and the "
+			    "analysis)");
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	struct sim_checks ck;
+	memset(&ck, 0, sizeof ck);
+	struct cm_machine m;
+	arena la = {0};
+	struct fmt_table logs = {.a = &la};
+	if (mm) {
+		m = *mm;
+	} else {
+		int mf = diag_load_file(o->machine);
+		if (mf < 0) {
+			diag_summary();
+			return EXIT_USAGE;
+		}
+		if (cm_machine_load((uint32_t)mf, &m) != 0) {
+			diag_summary();
+			return EXIT_ERRORS;
+		}
+	}
+	if (o->manifest) {
+		cm_machine_print(stdout, &m);
+		return EXIT_OK;
+	}
+	arena a = {0};
+	struct cms *s = cms_new(&a, &m);
+	int rc = s ? 0 : 1;
+	if (rc == 0 && nmt) {
+		rc = sim_build_thumb(o, mts, nmt, s, &a, &ck, &logs) ? 1 : 0;
+		if (rc == 0 && o->profile)
+			cms_set_profile(s, ck.syms, ck.n);
+	} else if (rc == 0 && ends_with(image, ".bin")) {
+		/* A raw binary loads at the boot address, or at the start of
+		 * flash when it begins with a second stage whose CRC holds: an
+		 * image for the part (docs/thumb.md §2, docs/sim_rp2.md §2.1). */
+		arena ba = {0};
+		size_t n = 0;
+		uint8_t *b = read_whole(&ba, image, &n);
+		uint32_t at = m.boot, k2 = m.stage2_size;
+		if (b && k2 >= 4 && n >= k2 && m.stage2_crc &&
+		    crc32_mpeg2(b, k2 - 4) == ((uint32_t)b[k2 - 4] | (uint32_t)b[k2 - 3] << 8 |
+					      (uint32_t)b[k2 - 2] << 16 | (uint32_t)b[k2 - 1] << 24))
+			at = m.stage2_at;
+		if (!b) {
+			rc = -1;
+		} else if (cms_load_bytes(s, at, b, (uint32_t)n) != 0) {
+			error_plain("%s: the binary does not fit the memory at 0x%08" PRIx32 " of the %s",
+				    image, at, m.name);
+			rc = 1;
+		}
+		arena_free(&ba);
+	} else if (rc == 0 && ends_with(image, ".uf2")) {
+		rc = sim_load_uf2(s, &m, image);
+	} else if (rc == 0) {
+		int file = diag_load_file(image);
+		rc = file < 0 ? -1 : cms_load_hex(s, (uint32_t)file) ? 1 : 0;
+	}
+	/* An image's record beside it (docs/fmt.md §6): its log table, so the
+	 * log of PROG.uf2 (.hex, .bin) is decoded as a program's is. The
+	 * models keep their own clock: the record's is not the time base. */
+	if (rc == 0 && image && !o->disasm && !logs.n) {
+		char tp[4200];
+		struct stat fst;
+		beside(tp, sizeof tp, image, ".fmt");
+		if (stat(tp, &fst) == 0) {
+			int file = diag_load_file(tp);
+			if (file < 0 || fmt_read(&logs, (uint32_t)file) != 0)
+				rc = -1;
+		}
+	}
+	if (rc == 0 && o->disasm) {
+		cms_disasm(s, stdout);
+	} else if (rc == 0) {
+		char auto_regions[4200];
+		const char *regions = o->regions;
+		struct stat st;
+		if (!regions && image && ends_with(image, ".hex")) {
+			snprintf(auto_regions, sizeof auto_regions, "%.*s.regions", (int)(strlen(image) - 4), image);
+			if (stat(auto_regions, &st) == 0)
+				regions = auto_regions;
+		}
+		int file;
+		if (regions)
+			rc = (file = diag_load_file(regions)) < 0 ? -1 : cms_load_regions(s, (uint32_t)file) ? 1 : 0;
+		if (rc == 0 && script)
+			rc = (file = diag_load_file(script)) < 0 ? -1 : cms_load_script(s, (uint32_t)file) ? 1 : 0;
+		int log_u = -1;
+		if (rc == 0 && logs.n) {
+			if (logs.pin[0])
+				log_u = cms_log_uart(s, logs.pin, logs.baud);
+			if (log_u < 0)
+				warning_plain("the log table names %s, so the log is not decoded",
+					      !logs.baud ? "no log UART" : !logs.pin[0]
+					      ? "no pin for its log UART" : "a pin or baud the simulator cannot decode");
+		}
+		uint64_t until;
+		if (rc == 0 && o->until) {
+			if (cms_parse_time(s, o->until, &until) != 0) {
+				error_plain("sim: --until '%s' is not a time (a number and ns, us, ms, s or "
+					    "cycles)", o->until);
+				rc = -1;
+			} else {
+				cms_set_until(s, until);
+			}
+		}
+		FILE *vcd = NULL;
+		if (rc == 0 && o->vcd && strcmp(o->vcd, "-") != 0 && !(vcd = fopen(o->vcd, "w"))) {
+			error_plain("cannot write '%s'", o->vcd);
+			rc = -1;
+		}
+		if (rc == 0 && cms_reset(s) != 0)
+			rc = 1;
+		if (rc == 0) {
+			cms_set_trace(s, o->trace ? stdout : NULL);
+			if (o->vcd)
+				cms_set_vcd(s);
+			if (o->gdb || o->gdb_fd) {
+				/* the GDB protocol on localhost (docs/debug.md §9) */
+				int port = o->gdb ? atoi(o->gdb) : 0;
+				int lfd = o->gdb_fd ? o->gdb_fd - 1 : gdb_listen(port, &port);
+				if (lfd >= 0 && !o->gdb_fd)
+					fprintf(stderr, "gdb: listening on localhost:%d\n", port);
+				fflush(stderr);
+				if (lfd < 0 || gdb_serve(s, lfd, o->trace ? stderr : NULL) != 0)
+					rc = 1;
+			} else {
+				cms_run(s);
+			}
+			fflush(stdout);
+			cms_check(s);
+			cms_report(s, stdout);
+			if (log_u >= 0) {
+				const uint8_t *lb;
+				const uint64_t *lt;
+				uint32_t ln = cms_uart_bytes(s, log_u, &lb, &lt);
+				print_log_bytes(lb, lt, ln, m.clock_hz, cms_time(s), &logs, stdout, "log       ");
+				if (o->log)
+					cm_write_log(lb, lt, ln, m.clock_hz, cms_time(s), &logs, o->log, mts[0]);
+			} else if (o->log) {
+				error_plain("sim: --log %s: the program has no log the simulator can decode",
+					    o->log);
+			}
+			if (nmt && ck.syms) {
+				uint32_t low = cms_lowest_msp(s, 0);
+				sim_check_analysis(s, cm_profile, low == 0xFFFFFFFFu || low >= ck.stack_top ? 0
+						   : ck.stack_top - low, &ck, o->profile);
+				for (int k = 1; k < 4 && k < m.ncores; k++) {
+					/* each other core against its own bound (docs/cores.md §8) */
+					uint32_t lk = cms_lowest_msp(s, k);
+					if (!ck.core_top[k] || lk == 0xFFFFFFFFu || lk >= ck.core_top[k])
+						continue;
+					if (ck.core_top[k] - lk > ck.core_bound[k])
+						error_plain("the stack of core %d reached %u bytes, more than the bound of %"
+							    PRIu64 " bytes that mote stack computed", k,
+							    ck.core_top[k] - lk, ck.core_bound[k]);
+					else if (o->profile)
+						printf("bound     core %d: stack %" PRIu64 " bytes (mote stack)\n", k,
+						       ck.core_bound[k]);
+				}
+				if (o->profile && ck.xip)
+					sim_check_xip(s, &ck, o->xip);
+			}
+			if (o->vcd)
+				cms_write_vcd(s, vcd ? vcd : stdout);
+		}
+		if (vcd && fclose(vcd) != 0)
+			error_plain("cannot write '%s'", o->vcd);
+	}
+	arena_free(&a);
+	arena_free(&la);
+	fflush(stdout);
+	diag_summary();
+	if (rc < 0)
+		return EXIT_USAGE;
+	return diag_error_count() ? EXIT_ERRORS : EXIT_OK;
+}
+
 /* mote sim: runs an Intel HEX image, or a program it builds from .mt
  * files, on the simulator (docs/sim.md §9, docs/avr.md §11). */
 int cmd_sim(const struct opts *o)
 {
+	struct opts ot;           /* o with the target a UF2 image's record names */
+	char part[64] = "";
 	const char *hex = NULL, *script = o->script;
 	const char *mts[OPTS_MAX_INPUTS];
 	int nmt = 0;
@@ -1025,6 +2564,19 @@ int cmd_sim(const struct opts *o)
 			hex = in;
 		}
 	}
+	if (o->machine) {
+		if (!hex && !nmt && !o->manifest) {
+			error_plain("sim: no image given (an Intel HEX file or a raw binary)");
+			diag_summary();
+			return EXIT_USAGE;
+		}
+		return cmd_sim_cm(o, hex, nmt, script, NULL, mts);
+	}
+	if (o->bootloader && strcmp(o->bootloader, "none") && strcmp(o->bootloader, "micronucleus")) {
+		error_plain("sim: --bootloader is none or micronucleus, not '%s'", o->bootloader);
+		diag_summary();
+		return EXIT_USAGE;
+	}
 	if (!hex && !nmt && !o->manifest) {
 		error_plain("sim: no image given (an Intel HEX file, or a program's .mt files)");
 		diag_summary();
@@ -1035,8 +2587,16 @@ int cmd_sim(const struct opts *o)
 	int rc = 0;
 	struct sim_checks ck;
 	memset(&ck, 0, sizeof ck);
+	struct fmt_table logs = {.a = &a};
 	if (nmt && !o->manifest) {
-		s = sim_build(o, mts, nmt, &a, &ck);
+		/* a Cortex-M part's program runs on its machine (docs/thumb.md §11) */
+		struct cm_machine tcm;
+		int cortex;
+		s = sim_build(o, mts, nmt, &a, &ck, &logs, &tcm, &cortex);
+		if (cortex == 1) {
+			arena_free(&a);
+			return cmd_sim_cm(o, NULL, nmt, script, &tcm, mts);
+		}
 		if (!s) {
 			arena_free(&a);
 			fflush(stdout);
@@ -1045,16 +2605,84 @@ int cmd_sim(const struct opts *o)
 		}
 	} else {
 		struct sim_device dev;
-		if (sim_device_load(o, &dev) != 0) {
+		struct cm_machine cmm;
+		/* a UF2 image runs on the part its record names, when --target
+		 * does not name one (docs/sim_rp2.md §2.1) */
+		char rec[4200];
+		struct stat rst;
+		if (hex && ends_with(hex, ".uf2") && !o->target) {
+			beside(rec, sizeof rec, hex, ".fmt");
+			FILE *rf = stat(rec, &rst) == 0 ? fopen(rec, "r") : NULL;
+			char line[256];
+			while (rf && fgets(line, sizeof line, rf))
+				if (sscanf(line, "part %63s", part) == 1)
+					break;
+			if (rf)
+				fclose(rf);
+			if (part[0]) {
+				ot = *o;
+				ot.target = part;
+				o = &ot;
+			}
+		}
+		int kind = sim_target_load(o, &dev, &cmm);
+		if (kind < 0) {
 			diag_summary();
 			return EXIT_ERRORS;
+		}
+		if (kind == 1) {   /* a Cortex-M part (docs/sim_rp2.md §2) */
+			arena_free(&a);
+			return cmd_sim_cm(o, hex, 0, script, &cmm, mts);
 		}
 		if (o->manifest) {
 			sim_device_print(stdout, &dev);
 			return EXIT_OK;
 		}
+		if (hex && ends_with(hex, ".uf2")) {
+			error_plain("sim: %s is a UF2 image, which runs on a Cortex-M part's machine: give "
+				    "--target (the %s is an AVR part)", hex, dev.name);
+			arena_free(&a);
+			diag_summary();
+			return EXIT_USAGE;
+		}
+		/* The image's record beside it (docs/fmt.md §5, §6): its log
+		 * table, and the clock it was built for, which is the
+		 * simulator's time base. */
+		char tp[4200];
+		struct stat st;
+		beside(tp, sizeof tp, hex, ".fmt");
+		if (!o->disasm && ends_with(hex, ".hex") && stat(tp, &st) == 0) {
+			int file = diag_load_file(tp);
+			if (file < 0 || fmt_read(&logs, (uint32_t)file) != 0) {
+				arena_free(&a);
+				diag_summary();
+				return EXIT_ERRORS;
+			}
+			if (logs.part[0] && strcmp(logs.part, dev.name))
+				warning_plain("%s is an image for the %s, and the simulator runs the %s", hex,
+					      logs.part, dev.name);
+			if (logs.clock) {
+				dev.clock_hz = logs.clock;
+				dev.reset_delay = 14 + logs.clock * 64 / 1000;
+			}
+		}
 		s = sim_new(&a, &dev);
 		rc = sim_load(s, hex, sim_load_hex);
+		int mn = o->bootloader ? !strcmp(o->bootloader, "micronucleus") : logs.micronucleus != 0;
+		if (rc == 0 && mn && !o->disasm) {
+			if (!logs.micronucleus) {
+				error_plain("sim: the image's record names no micronucleus bootloader, so its "
+					    "address is not known");
+				rc = -1;
+			} else if (sim_set_micronucleus(s, logs.micronucleus) != 0) {
+				rc = -1;
+			}
+		}
+	}
+	if (rc == 0 && (o->gdb || o->gdb_fd)) {
+		error_plain("sim: --gdb is the Cortex-M simulator's; the AVR simulator has no gdb server "
+			    "(docs/debug.md §9)");
+		rc = -1;
 	}
 	if (rc == 0 && o->disasm) {
 		sim_disasm(s, stdout);
@@ -1072,6 +2700,15 @@ int cmd_sim(const struct opts *o)
 			rc = sim_load(s, regions, sim_load_regions);
 		if (rc == 0 && script)
 			rc = sim_load(s, script, sim_load_script);
+		int log_u = -1;
+		if (rc == 0 && logs.n) {
+			if (logs.pin[0])
+				log_u = sim_log_uart(s, logs.pin, logs.baud);
+			if (log_u < 0)
+				warning_plain("the log table names %s, so the log is not decoded",
+					      !logs.baud ? "no log UART" : !logs.pin[0]
+					      ? "no pin for its log UART" : "a pin or baud the simulator cannot decode");
+		}
 		uint64_t until;
 		if (rc == 0 && o->until) {
 			if (sim_parse_time(s, o->until, &until) != 0) {
@@ -1089,14 +2726,26 @@ int cmd_sim(const struct opts *o)
 		}
 		if (rc == 0) {
 			sim_set_trace(s, o->trace ? stdout : NULL);
+			if (o->vcd)
+				sim_set_vcd(s);
 			if (o->profile)
 				sim_set_profile(s, ck.syms, ck.n);
 			sim_run(s);
 			fflush(stdout);
 			sim_check(s);
 			sim_report(s, stdout);
-			if (ck.syms)
-				sim_check_analysis(s, &ck, o->profile);
+			if (log_u >= 0)
+				sim_print_log(s, log_u, &logs, stdout, "log       ");
+			if (log_u >= 0 && o->log)
+				sim_write_log(s, log_u, &logs, o->log, hex ? hex : mts[0]);
+			else if (o->log)
+				error_plain("sim: --log '%s': the program sends no log the simulator can decode",
+					    o->log);
+			if (ck.syms) {
+				uint16_t low = sim_lowest_sp(s);
+				sim_check_analysis(s, avr_profile, low == 0xFFFF || low >= ck.stack_top ? 0
+						   : ck.stack_top - low, &ck, o->profile);
+			}
 			if (o->vcd)
 				sim_write_vcd(s, vcd ? vcd : stdout);
 		}
@@ -1109,4 +2758,1546 @@ int cmd_sim(const struct opts *o)
 	if (rc < 0)
 		return EXIT_USAGE;
 	return diag_error_count() ? EXIT_ERRORS : EXIT_OK;
+}
+
+/* ---- mote flash (docs/flash.md) -------------------------------------------- */
+
+/* The parts the standard library has manifests for, by signature, to
+ * name what an STK500v1 programmer finds when it is not the image's part
+ * (docs/flash.md §3). */
+#define FLASH_MAX_PARTS 16
+static uint32_t known_parts(const struct opts *o, struct flash_part *parts, char (*names)[32])
+{
+	const char *std = o->std ? o->std : getenv("MOTE_STD");
+	if (!std || !*std)
+		std = default_std(o->argv0);
+	char dir[4200];
+	snprintf(dir, sizeof dir, "%s/hal/devices", std ? std : ".");
+	DIR *dp = std ? opendir(dir) : NULL;
+	uint32_t n = 0;
+	struct dirent *e;
+	while (dp && n < FLASH_MAX_PARTS && (e = readdir(dp)) != NULL) {
+		if (e->d_name[0] == '.' || strlen(e->d_name) >= 32)
+			continue;
+		struct opts d = *o;
+		d.ninputs = 0;
+		d.target = e->d_name;
+		d.need_part = 0;
+		struct program p;
+		int rc;
+		int before = diag_error_count();
+		if (front_end(&d, &p, &rc, 0) && p.manifest &&
+		    (p.manifest->signature[0] || p.manifest->signature[1] || p.manifest->signature[2])) {
+			snprintf(names[n], 32, "%s", p.manifest->name);
+			parts[n].name = names[n];
+			memcpy(parts[n].sig, p.manifest->signature, 3);
+			n++;
+		}
+		types_reset();
+		program_free(&p);
+		if (diag_error_count() != before)
+			break;
+	}
+	if (dp)
+		closedir(dp);
+	return n;
+}
+
+/* ---- mote device list (docs/manifest.md §18) ------------------------------- */
+
+static int cmp_name32(const void *a, const void *b)
+{
+	return strcmp((const char *)a, (const char *)b);
+}
+
+/* A frequency as "16.5 MHz", "125 MHz", "128 kHz". */
+static void hz_text(uint64_t hz, char *buf, size_t n)
+{
+	if (hz >= 1000000 && hz % 1000 == 0) {
+		char frac[8];
+		snprintf(frac, sizeof frac, "%06" PRIu64, hz % 1000000);
+		for (int k = 5; k >= 0 && frac[k] == '0'; k--)
+			frac[k] = 0;
+		snprintf(buf, n, "%" PRIu64 "%s%s MHz", hz / 1000000, frac[0] ? "." : "", frac);
+	} else if (hz >= 1000 && hz % 1000 == 0)
+		snprintf(buf, n, "%" PRIu64 " kHz", hz / 1000);
+	else
+		snprintf(buf, n, "%" PRIu64 " Hz", hz);
+}
+
+#define DEVICE_MAX 64
+/* The first error a check of a program reports, for mote device list. */
+struct first_error {
+	int n;
+	char text[512];
+};
+
+static void first_error_sink(void *ctx, const char *level, span sp, const char *msg)
+{
+	struct first_error *fe = ctx;
+	if (strcmp(level, "error") || fe->n++)
+		return;
+	const struct source_file *f = sp.file != UINT32_MAX ? diag_file(sp.file) : NULL;
+	if (f) {
+		uint32_t line = 1;
+		for (uint32_t i = 0; i < sp.start && i < f->len; i++)
+			line += f->text[i] == '\n';
+		const char *slash = strrchr(f->name, '/');
+		snprintf(fe->text, sizeof fe->text, "%s:%u: %s", slash ? slash + 1 : f->name, line, msg);
+	} else {
+		snprintf(fe->text, sizeof fe->text, "%s", msg);
+	}
+}
+
+/* mote device list [FILE.mt]: every manifest of the standard library's
+ * hal/devices, loaded as --target loads it, with its arch, clock, tier and
+ * capabilities; with a program, whether `mote check --target NAME FILE`
+ * passes on each, or its first error (a package's tier or requires the
+ * part does not meet, docs/deps.md §7). `add` comes later. */
+int cmd_device(const struct opts *o)
+{
+	if (o->ninputs < 1 || o->ninputs > 2 || strcmp(o->inputs[0], "list")) {
+		if (o->ninputs == 1 && !strcmp(o->inputs[0], "add"))
+			return not_yet(o);
+		error_plain("device: the subcommand is list (mote device list)");
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	const char *std = o->std ? o->std : getenv("MOTE_STD");
+	if (!std || !*std)
+		std = default_std(o->argv0);
+	char dir[4200];
+	snprintf(dir, sizeof dir, "%s/hal/devices", std ? std : ".");
+	DIR *dp = std ? opendir(dir) : NULL;
+	if (!dp) {
+		error_plain("device: no standard library's hal/devices at %s (use --std DIR or MOTE_STD)",
+			    dir);
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	static char names[DEVICE_MAX][32];
+	uint32_t n = 0;
+	struct dirent *e;
+	while ((e = readdir(dp)) != NULL) {
+		if (e->d_name[0] == '.' || strlen(e->d_name) >= 32)
+			continue;
+		if (n == DEVICE_MAX) {
+			error_plain("device: %s holds more than DEVICE_MAX = %d manifests", dir, DEVICE_MAX);
+			break;
+		}
+		snprintf(names[n++], 32, "%s", e->d_name);
+	}
+	closedir(dp);
+	qsort(names, n, sizeof names[0], cmp_name32);
+	for (uint32_t i = 0; i < n; i++) {
+		struct opts d = *o;
+		d.ninputs = 0;
+		d.target = names[i];
+		d.need_part = 0;
+		struct program p;
+		int rc;
+		if (front_end(&d, &p, &rc, 0) && p.manifest) {
+			const struct manifest *m = p.manifest;
+			char caps[256] = "no CAPS", clock[32];
+			if (m->caps.present)
+				deps_caps_text(m, caps, sizeof caps);
+			hz_text(m->clock_hz, clock, sizeof clock);
+			printf("%-11s %-10s %-9s", m->name, m->arch, clock);
+			if (m->caps.present)
+				printf(" tier %u", m->caps.tier);
+			printf("  %s\n", caps);
+		} else if (!diag_error_count()) {
+			error_plain("device: hal/devices/%s declares no DEVICE", names[i]);
+		}
+		types_reset();
+		program_free(&p);
+		if (o->ninputs == 2 && !diag_error_count()) {
+			d.inputs[0] = o->inputs[1];
+			d.ninputs = 1;
+			d.no_lock = 1;
+			struct first_error fe = {0, ""};
+			diag_set_sink(first_error_sink, &fe);
+			front_end(&d, &p, &rc, 0);
+			diag_set_sink(NULL, NULL);
+			types_reset();
+			program_free(&p);
+			if (fe.n)
+				printf("            %d error%s: %s\n", fe.n, fe.n == 1 ? "" : "s", fe.text);
+			else
+				printf("            %s checks\n", o->inputs[1]);
+			diag_reset();
+		}
+	}
+	fflush(stdout);
+	diag_summary();
+	return diag_error_count() ? EXIT_ERRORS : EXIT_OK;
+}
+
+static int write_hex(const struct avr_image *img, const char *path)
+{
+	FILE *f = fopen(path, "w");
+	if (!f) {
+		error_plain("cannot write '%s'", path);
+		return -1;
+	}
+	avr_write_hex(img, f);
+	if (fclose(f) != 0) {
+		error_plain("cannot write '%s'", path);
+		return -1;
+	}
+	return 0;
+}
+
+/* The timeouts of STK500v1 (docs/flash.md §3): MOTE_STK500_SETTLE_MS
+ * overrides the 2 s an Arduino takes to start its sketch after the port
+ * opens it (the suite's fake programmer starts at once). */
+static int settle_ms(int arduino)
+{
+	const char *s = getenv("MOTE_STK500_SETTLE_MS");
+	char *end;
+	long v = s && *s ? strtol(s, &end, 10) : -1;
+	/* optiboot listens about 1 s after the reset the open makes, so the
+	 * "arduino" programmer waits only for the reset (docs/flash.md §3). */
+	return s && *s && !*end && v >= 0 && v <= 60000 ? (int)v : arduino ? 50 : 2000;
+}
+
+/* ---- flashing by copy (docs/flash.md §9) ------------------------------------ */
+
+#define FLASH_MAX_UF2 16       /* manifests read to name a family or a Board-ID */
+
+struct uf2_part {
+	char name[32], board[32], volume[32];
+	uint32_t family;
+};
+
+/* The parts std's manifests flash by copy: their family, Board-ID and
+ * drive (docs/flash.md §9.2), as known_parts finds signatures. */
+static uint32_t known_uf2(const struct opts *o, struct uf2_part *parts)
+{
+	const char *std = o->std ? o->std : getenv("MOTE_STD");
+	if (!std || !*std)
+		std = default_std(o->argv0);
+	char dir[4200];
+	snprintf(dir, sizeof dir, "%s/hal/devices", std ? std : ".");
+	DIR *dp = std ? opendir(dir) : NULL;
+	uint32_t n = 0;
+	struct dirent *e;
+	while (dp && n < FLASH_MAX_UF2 && (e = readdir(dp)) != NULL) {
+		if (e->d_name[0] == '.' || strlen(e->d_name) >= 32)
+			continue;
+		struct opts d = *o;
+		d.ninputs = 0;
+		d.target = e->d_name;
+		d.need_part = 0;
+		struct program p;
+		int rc, before = diag_error_count();
+		if (front_end(&d, &p, &rc, 0) && p.manifest && p.manifest->uf2.present) {
+			const struct mf_uf2 *u = &p.manifest->uf2;
+			snprintf(parts[n].name, sizeof parts[n].name, "%s", p.manifest->name);
+			snprintf(parts[n].board, sizeof parts[n].board, "%s", u->board);
+			snprintf(parts[n].volume, sizeof parts[n].volume, "%s", u->volume);
+			parts[n++].family = u->family;
+		}
+		types_reset();
+		program_free(&p);
+		if (diag_error_count() != before)
+			break;
+	}
+	if (dp)
+		closedir(dp);
+	return n;
+}
+
+/* The milliseconds mote flash waits for the drive to go (docs/flash.md
+ * §9.2): MOTE_UF2_TIMEOUT_MS (0 to 600000; the suite shortens it), else
+ * UF2_TIMEOUT_MS. */
+static int uf2_timeout_ms(void)
+{
+	const char *s = getenv("MOTE_UF2_TIMEOUT_MS");
+	char *end;
+	long v = s && *s ? strtol(s, &end, 10) : -1;
+	return s && *s && !*end && v >= 0 && v <= 600000 ? (int)v : UF2_TIMEOUT_MS;
+}
+
+/* The UF2 file's n bytes (already checked) for part p copied to its
+ * drive, as name, and the wait for the drive to go; with --dry-run only
+ * what it would do. 0, or 1 after reporting. */
+static int flash_copy_uf2(const struct opts *o, const struct uf2_part *p, const uint8_t *b, size_t n,
+			  const char *name)
+{
+	struct uf2_part known[FLASH_MAX_UF2];
+	const char *boards[FLASH_MAX_UF2], *parts[FLASH_MAX_UF2];
+	uint32_t nk = known_uf2(o, known);
+	for (uint32_t k = 0; k < nk; k++)
+		boards[k] = known[k].board, parts[k] = known[k].name;
+	const char *drive = o->drive ? o->drive : getenv("MOTE_DRIVE");
+	struct uf2_flash_opts fo = {
+		.drive = drive && *drive ? drive : NULL, .volume = p->volume, .board = p->board,
+		.part = p->name, .root = getenv("MOTE_UF2_ROOT"), .boards = boards, .parts = parts,
+		.nparts = nk,
+	};
+	char path[1200], err[1600];
+	const char *will = o->dry_run ? "would " : "";
+	int found = uf2_find_drive(&fo, path, sizeof path, err, sizeof err), note = 0;
+	if (found < 0) {
+		error_plain("flash: %s", err);
+		return 1;
+	}
+	if (!found) {
+		printf("uf2: %scopy %s (%zu bytes) to the %s drive, which is not mounted\n", will, name, n,
+		       p->volume);
+		fflush(stdout);
+		if (o->dry_run)
+			return 0;
+		error_plain("flash: no %s drive: hold BOOTSEL while plugging the board in (it shows the "
+			    "drive), or give --drive PATH or MOTE_DRIVE", p->volume);
+		return 1;
+	}
+	if (uf2_check_drive(&fo, path, &note, err, sizeof err) != 0) {
+		error_plain("flash: %s", err);
+		return 1;
+	}
+	if (note)
+		printf("uf2: %s has no INFO_UF2.TXT; --drive names it, so the image goes there unchecked\n",
+		       path);
+	else
+		printf("uf2: the drive at %s is the %s (Board-ID %s)\n", path, p->name, p->board);
+	printf("uf2: %scopy %s (%zu bytes) to %s/%s, then wait for the drive to go\n", will, name, n,
+	       path, name);
+	fflush(stdout);
+	if (o->dry_run)
+		return 0;
+	if (uf2_copy(path, name, b, n, err, sizeof err) != 0 ||
+	    uf2_wait_gone(path, uf2_timeout_ms(), err, sizeof err) != 0) {
+		error_plain("flash: %s", err);
+		return 1;
+	}
+	printf("uf2: copied; the drive went: the %s runs the image\n", p->name);
+	fflush(stdout);
+	return 0;
+}
+
+/* The last component of a path. */
+static const char *base_name(const char *path)
+{
+	const char *b = strrchr(path, '/');
+	return b ? b + 1 : path;
+}
+
+/* Is a CMSIS-DAP probe there, and the boot ROM's drive not (the choice
+ * when nothing names a programmer, docs/flash.md §10.7)? */
+static int probe_there(const struct opts *o, const struct manifest *m)
+{
+	char path[512], usb[700], why[700], dpath[1200], err[1600];
+	if (dap_choose(o->probe, path, sizeof path, usb, sizeof usb, why, sizeof why) != 1)
+		return 0;
+	const char *drive = o->drive ? o->drive : getenv("MOTE_DRIVE");
+	struct uf2_flash_opts fo = {
+		.drive = drive && *drive ? drive : NULL, .volume = m->uf2.volume, .board = m->uf2.board,
+		.part = m->name, .root = getenv("MOTE_UF2_ROOT"),
+	};
+	return uf2_find_drive(&fo, dpath, sizeof dpath, err, sizeof err) == 0;
+}
+
+/* mote flash for a part flashed by copy (docs/flash.md §9): the image
+ * built for the part (its second stage first), written as PROG.uf2 with
+ * PROG.fmt beside it, read back and its block table printed, then copied
+ * to the boot ROM's drive. 0, or 1 after reporting. */
+static int flash_thumb(const struct opts *o, struct program *p, struct fmt_table *logs)
+{
+	struct ir_program *ir = NULL;
+	struct thumb_image *img = backend_thumb(o, p, &ir);
+	const struct manifest *m = p->manifest;
+	const char *prog = programmer_of(o, p);
+	int bad = !img;
+	char path[4200], err[400];
+	/* nothing said: the boot ROM's drive when it is there, else a probe
+	 * that is (docs/flash.md §10.7) */
+	if (img && !o->programmer && !p->cfg.programmer[0] && m->uf2.present && m->swd.present &&
+	    probe_there(o, m))
+		prog = "cmsis-dap";
+	int dap = !strcmp(prog, "cmsis-dap");
+	if (img && strcmp(prog, "uf2") && !dap) {
+		error_plain("flash: the %s is flashed by copying a UF2 file (programmer uf2) or through "
+			    "a debug probe (cmsis-dap), not by '%s'", m->name, prog);
+		bad = 1;
+	} else if (img && !m->uf2.present) {
+		error_plain("flash: the %s's manifest has no UF2 (family and drive), so mote cannot flash "
+			    "it by copy", m->name);
+		bad = 1;
+	}
+	if (!bad) {
+		image_path(o, path, sizeof path);
+		if (!o->output)
+			beside(path, sizeof path, path, ".uf2");
+		else if (!ends_with(path, ".uf2")) {
+			error_plain("flash: -o %s: the %s is flashed with a .uf2 file", path, m->name);
+			bad = 1;
+		}
+	}
+	arena a = {0};
+	uint8_t *uf2 = NULL;
+	size_t n = 0;
+	if (!bad) {
+		char *text = NULL;
+		FILE *f = open_memstream(&text, &n);
+		if (f) {
+			thumb_write_uf2(img, f);
+			fclose(f);
+			uf2 = arena_alloc(&a, n + 1);
+			memcpy(uf2, text, n);
+		}
+		free(text);
+		bad = !uf2;
+	}
+	if (!bad && !o->dry_run) {
+		FILE *f = fopen(path, "wb");
+		if (!f || fwrite(uf2, 1, n, f) != n || fclose(f) != 0) {
+			error_plain("cannot write '%s'", path);
+			bad = 1;
+		} else if (write_record(p, path) != 0 || (!o->strip && elf_beside_thumb(img, path) != 0)) {
+			bad = 1;
+		}
+	}
+	if (!bad) {
+		fmt_copy(logs, image_record(p));
+		thumb_print_bar(img, stdout);
+		struct uf2_file uf;
+		if (uf2_read(&a, uf2, n, &uf, err, sizeof err) != 0) {
+			error_plain("flash: the UF2 file mote wrote does not read back: %s", err);
+			bad = 1;
+		} else {
+			uf2_print(&uf, base_name(path), m->name, stdout);
+		}
+	}
+	struct dap_part dpart;
+	if (!bad && dap)
+		dap_part_of(m, &dpart);
+	struct uf2_part part;
+	if (!bad) {
+		snprintf(part.name, sizeof part.name, "%s", m->name);
+		snprintf(part.board, sizeof part.board, "%s", m->uf2.board);
+		snprintf(part.volume, sizeof part.volume, "%s", m->uf2.volume);
+		part.family = m->uf2.family;
+	}
+	thumb_free(img);
+	ir_free(ir);
+	if (!bad)
+		bad = dap ? flash_dap_run(o, &dpart, uf2, n) : flash_copy_uf2(o, &part, uf2, n, base_name(path));
+	arena_free(&a);
+	return bad;
+}
+
+/* mote flash PROG.uf2 (docs/flash.md §9.3): a UF2 file read and checked,
+ * its block table printed, its part found by its family (--target must
+ * agree), and copied as flash_copy_uf2 does. */
+static int flash_uf2_file(const struct opts *o, const char *file)
+{
+	arena a = {0};
+	size_t n = 0;
+	uint8_t *b = read_whole(&a, file, &n);
+	struct uf2_file uf;
+	char err[400];
+	int rc = EXIT_OK;
+	if (!b) {
+		rc = EXIT_USAGE;
+	} else if (uf2_read(&a, b, n, &uf, err, sizeof err) != 0) {
+		error_plain("flash: %s: %s", file, err);
+		rc = EXIT_ERRORS;
+	}
+	struct uf2_part known[FLASH_MAX_UF2];
+	const struct uf2_part *part = NULL;
+	uint32_t nk = rc == EXIT_OK ? known_uf2(o, known) : 0;
+	for (uint32_t k = 0; k < nk; k++)
+		if (known[k].family == uf.family && !part)
+			part = &known[k];
+	if (rc == EXIT_OK && !part) {
+		error_plain("flash: %s is for UF2 family 0x%08" PRIx32 ", which no manifest of the "
+			    "standard library names", file, uf.family);
+		rc = EXIT_ERRORS;
+	} else if (rc == EXIT_OK && o->target && strcmp(o->target, part->name)) {
+		error_plain("flash: %s is for the %s (UF2 family 0x%08" PRIx32 "), not the %s", file,
+			    part->name, uf.family, o->target);
+		rc = EXIT_ERRORS;
+	}
+	if (rc == EXIT_OK && o->programmer && !strcmp(o->programmer, "cmsis-dap")) {
+		/* through a probe (docs/flash.md §10.7): the part by its family */
+		struct dap_part dk[DAP_MAX_PARTS];
+		uint32_t nd = dap_known_parts(o, dk), k = 0;
+		while (k < nd && dk[k].family != uf.family)
+			k++;
+		uf2_print(&uf, base_name(file), part->name, stdout);
+		if (k == nd) {
+			error_plain("flash: the %s's manifest has no SWD, so a CMSIS-DAP probe cannot flash it",
+				    part->name);
+			rc = EXIT_ERRORS;
+		} else if (flash_dap_run(o, &dk[k], b, n) != 0) {
+			rc = EXIT_ERRORS;
+		}
+	} else if (rc == EXIT_OK) {
+		uf2_print(&uf, base_name(file), part->name, stdout);
+		if (flash_copy_uf2(o, part, b, n, base_name(file)) != 0)
+			rc = EXIT_ERRORS;
+	}
+	arena_free(&a);
+	return rc;
+}
+
+/* Builds the program, checks the image for the programmer, writes it
+ * (and its record) and hands it over: STK500v1 natively, micronucleus
+ * through avrdude, a copy for a part flashed by UF2. With --dry-run it
+ * says what it would do and writes nothing. Fills logs with the image's
+ * record for the monitor. */
+static int flash_program(const struct opts *o, struct fmt_table *logs)
+{
+	struct program p;
+	int lrc, bad = 0;
+	char err[600];
+	int fe = front_end(o, &p, &lrc, 0);
+	if (fe && thumb_target(p.manifest)) {
+		bad = flash_thumb(o, &p, logs);
+	} else if (fe) {
+		struct ir_program *ir = NULL;
+		struct avr_image *img = backend(o, &p, &ir);
+		const char *prog = programmer_of(o, &p);
+		int micro = !strcmp(prog, "micronucleus");
+		int arduino = !strcmp(prog, "arduino");
+		if (img && !strcmp(prog, "uf2")) {
+			error_plain("flash: the %s is not flashed by copying a UF2 file (its manifest has no "
+				    "UF2); use stk500v1, arduino or micronucleus", p.manifest->name);
+			bad = 1;
+		} else if (img && !strcmp(prog, "cmsis-dap")) {
+			error_plain("flash: the %s has no SWD in its manifest: a CMSIS-DAP probe flashes the "
+				    "Cortex-M parts (docs/flash.md §10); use stk500v1, arduino or micronucleus",
+				    p.manifest->name);
+			bad = 1;
+		} else if (img && !micro && !arduino && strcmp(prog, "stk500v1")) {
+			error_plain("flash: no programmer '%s' (stk500v1: an Arduino running ArduinoISP; "
+				    "arduino: a bootloader speaking STK500v1, as the Uno's optiboot; "
+				    "micronucleus: a USB bootloader, through avrdude)", prog);
+			bad = 1;
+		}
+		uint32_t boot = p.cfg.bootloader;
+		if (img && !bad && micro && !boot) {
+			error_plain("flash: micronucleus needs to know where the bootloader starts: "
+				    "[flash] bootloader in mote.toml, as in bootloader = 0x1780");
+			bad = 1;
+		}
+		if (img && !bad && micro &&
+		    micronucleus_check(img->flash, img->flash_size, boot, err, sizeof err) != 0) {
+			error_plain("flash: %s", err);
+			bad = 1;
+		}
+		char path[4200];
+		if (img && !bad) {
+			image_path(o, path, sizeof path);
+			if (!o->dry_run && (write_hex(img, path) != 0 || write_record(&p, path) != 0 ||
+					    (!o->strip && elf_beside_avr(img, path) != 0)))
+				bad = 1;
+			fmt_copy(logs, image_record(&p));
+		}
+		if (img && !bad) {
+			const struct manifest *m = p.manifest;
+			const char *will = o->dry_run ? "would " : "";
+			avr_print_bar(img, stdout);
+			if (micro) {
+				const char *argv[16];
+				char ubuf[4300];
+				const char *avrdude = getenv("AVRDUDE");
+				micronucleus_argv(avrdude && *avrdude ? avrdude : "avrdude", m->name, path,
+						  ubuf, sizeof ubuf, argv);
+				printf("micronucleus: %u bytes below the bootloader at 0x%04x (room for %u), "
+				       "words 0 and 2 rjmps\n", img->flash_size, boot, boot - 6);
+				printf("%srun:", will);
+				for (int k = 0; argv[k]; k++)
+					printf(" %s", argv[k]);
+				printf("\nmicronucleus cannot read flash back: the image is not verified\n");
+				fflush(stdout);
+				if (!o->dry_run && flash_spawn(argv, err, sizeof err) != 0) {
+					error_plain("flash: %s", err);
+					bad = 1;
+				}
+			} else {
+				const char *port = o->port ? o->port : getenv("MOTE_PORT");
+				uint32_t page = m->flash.page, pages = (img->flash_size + page - 1) / page;
+				uint32_t baud = p.cfg.baud ? p.cfg.baud : arduino ? STK500_ARDUINO_BAUD : STK500_BAUD;
+				printf("%s: %swrite the %s (signature %02X %02X %02X) on %s at %u baud: "
+				       "%u bytes in %u page%s of %u, then read them back to verify\n", prog, will,
+				       m->name, m->signature[0], m->signature[1], m->signature[2],
+				       port && *port ? port : "(no port: --port or MOTE_PORT)", baud,
+				       img->flash_size, pages, pages == 1 ? "" : "s", page);
+				fflush(stdout);
+				if (!o->dry_run && (!port || !*port)) {
+					error_plain("flash: no serial port: give --port PATH or set MOTE_PORT");
+					bad = 1;
+				} else if (!o->dry_run) {
+					struct flash_part parts[FLASH_MAX_PARTS];
+					char names[FLASH_MAX_PARTS][32];
+					struct stk500_opts so = {
+						.port = port, .part = m->name, .page = page,
+						.flash_size = m->flash.size, .eeprom_size = m->eeprom.size,
+						.settle_ms = settle_ms(arduino), .timeout_ms = 500, .parts = parts,
+						.baud = baud, .chip_erase = !arduino,
+						.log = stdout,
+					};
+					memcpy(so.sig, m->signature, 3);
+					so.nparts = known_parts(o, parts, names);
+					if (stk500_flash(&so, img->flash, img->flash_size, err, sizeof err) != 0) {
+						error_plain("flash: %s", err);
+						bad = 1;
+					}
+				}
+			}
+		}
+		avr_free(img);
+		ir_free(ir);
+	}
+	types_reset();
+	program_free(&p);
+	fflush(stdout);
+	if (lrc != 0)
+		return EXIT_USAGE;
+	return diag_error_count() || bad ? EXIT_ERRORS : EXIT_OK;
+}
+
+/* The monitor (docs/flash.md §6): the port at the log table's baud (or
+ * --baud), decoded until the input ends, --until passes or a signal. */
+static int flash_monitor(const struct opts *o, const struct fmt_table *logs, const char *tname)
+{
+	const char *port = o->port ? o->port : getenv("MOTE_PORT");
+	char err[600], found[700];
+	int chosen = 0;
+	if (!port || !*port) {
+		/* USB CDC (docs/flash.md §11): the probe's UART bridge, else the
+		 * only CDC port there is */
+		char probe[512], usb[700], why[700];
+		int hp = dap_choose(o->probe, probe, sizeof probe, usb, sizeof usb, why, sizeof why) == 1;
+		if (cdc_choose(hp ? usb : NULL, found, sizeof found, why, sizeof why) != 1) {
+			error_plain("flash --monitor: %s", why);
+			return EXIT_USAGE;
+		}
+		port = found;
+		chosen = 1;
+	}
+	uint32_t baud = logs->baud;
+	if (o->baud) {
+		char *end;
+		unsigned long v = strtoul(o->baud, &end, 10);
+		if (*end || !v || v > 4000000) {
+			error_plain("flash: --baud '%s' is not a baud rate", o->baud);
+			return EXIT_USAGE;
+		}
+		baud = (uint32_t)v;
+	}
+	if (!baud) {
+		error_plain("flash --monitor: the log table names no log UART, so its baud is not "
+			    "known: give --baud N");
+		return EXIT_USAGE;
+	}
+	uint64_t until = 0;
+	if (o->until) {
+		static const struct {
+			const char *u;
+			uint64_t ns;
+		} units[] = {{"ns", 1}, {"us", 1000}, {"ms", 1000000}, {"s", 1000000000ull},
+			     {"min", 60000000000ull}};
+		char *end;
+		unsigned long long v = strtoull(o->until, &end, 10);
+		for (size_t k = 0; k < sizeof units / sizeof *units && !until; k++)
+			if (!strcmp(end, units[k].u) && v)
+				until = v * units[k].ns;
+		if (!until) {
+			error_plain("flash: --until '%s' is not a time (a number and ns, us, ms, s or min)",
+				    o->until);
+			return EXIT_USAGE;
+		}
+	}
+	/* a port that goes is waited for, and one not there yet when it is a
+	 * device (docs/flash.md §11) */
+	const char *ws = getenv("MOTE_MONITOR_WAIT_MS"), *dev = getenv("MOTE_DEV");
+	char *wend;
+	long wv = ws && *ws ? strtol(ws, &wend, 10) : -1;
+	int wait = ws && *ws && !*wend && wv >= 0 && wv <= 600000 ? (int)wv : CDC_WAIT_MS;
+	int first = chosen || (ws && *ws) || !strncmp(port, "/dev/", 5) ||
+		    (dev && *dev && !strncmp(port, dev, strlen(dev)));
+	struct monitor_opts mo = {port, baud, until, tname, stdout, wait, first};
+	if (monitor_run(&mo, logs, err, sizeof err) != 0) {
+		error_plain("flash --monitor: %s", err);
+		return EXIT_ERRORS;
+	}
+	return EXIT_OK;
+}
+
+/* mote flash: build, check and write a program to the part, then with
+ * --monitor decode its deferred log; or with --monitor and a .fmt (or a
+ * .hex, whose .fmt is beside it) only the monitor (docs/flash.md). */
+int cmd_flash(const struct opts *o)
+{
+	const char *table = NULL;
+	int nmt = 0;
+	for (int k = 0; k < o->ninputs; k++) {
+		const char *in = o->inputs[k];
+		if (ends_with(in, ".mt")) {
+			nmt++;
+		} else if (ends_with(in, ".uf2") && o->ninputs == 1) {
+			/* a UF2 file as it is (docs/flash.md §9.3), then the monitor
+			 * with the record beside it */
+			int rc = flash_uf2_file(o, in);
+			if (rc == EXIT_OK && o->monitor && !o->dry_run) {
+				arena a = {0};
+				struct fmt_table logs = {.a = &a};
+				char tname[4200];
+				beside(tname, sizeof tname, in, ".fmt");
+				int file = diag_load_file(tname);
+				rc = file < 0 ? EXIT_USAGE : fmt_read(&logs, (uint32_t)file) != 0
+					? EXIT_ERRORS : flash_monitor(o, &logs, tname);
+				arena_free(&a);
+			}
+			fflush(stdout);
+			diag_summary();
+			return rc;
+		} else if ((ends_with(in, ".fmt") || ends_with(in, ".hex")) && !table) {
+			table = in;
+		} else {
+			error_plain("flash: '%s' is neither a program (.mt files or a project directory) nor "
+				    "a log table (.fmt, or the .hex beside one)", in);
+			diag_summary();
+			return EXIT_USAGE;
+		}
+	}
+	if ((table && nmt) || (!table && !nmt)) {
+		error_plain(table ? "flash: a program or a log table, not both"
+			    : "flash: no program given (its .mt files or its project directory)");
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	if (table && !o->monitor) {
+		error_plain("flash: '%s' is read only by --monitor, for its log table; mote flash writes "
+			    "a program it builds from its .mt files or project directory", table);
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	arena a = {0};
+	struct fmt_table logs = {.a = &a};
+	char tname[4200];
+	int rc = EXIT_OK;
+	if (nmt) {
+		rc = flash_program(o, &logs);
+		image_path(o, tname, sizeof tname);
+		beside(tname, sizeof tname, tname, ".fmt");
+		if (o->dry_run && o->monitor)
+			snprintf(tname, sizeof tname, "of the program (built, not written)");
+	} else {
+		beside(tname, sizeof tname, table, ".fmt");
+		int file = diag_load_file(tname);
+		if (file < 0)
+			rc = EXIT_USAGE;
+		else if (fmt_read(&logs, (uint32_t)file) != 0)
+			rc = EXIT_ERRORS;
+	}
+	if (rc == EXIT_OK && o->monitor)
+		rc = flash_monitor(o, &logs, tname);
+	arena_free(&a);
+	fflush(stdout);
+	diag_summary();
+	return rc;
+}
+
+/* ---- mote test (docs/tools.md §2) ------------------------------------------ */
+
+#define TEST_MAX 250          /* tests in one image: the selected test is a byte */
+#define TEST_MAX_ROOTS 64     /* test directories one run builds */
+#define TEST_MAX_DEPTH 16     /* directories below the one given */
+#define TEST_HARNESS "(mote test harness)"
+
+struct test_fn {
+	const struct node *fn;
+	const struct node *script;   /* #[test(i2c = SCRIPT)]: SCRIPT, or NULL */
+};
+
+struct test_set {
+	struct test_fn t[TEST_MAX];
+	uint32_t n;
+	int over;                    /* more than TEST_MAX: reported once */
+};
+
+static const struct node *test_attr(const struct node *x)
+{
+	for (uint32_t i = 0; x->attrs && i < x->attrs->n; i++)
+		if (x->attrs->list[i]->name && !strcmp(x->attrs->list[i]->name, "test"))
+			return x->attrs->list[i];
+	return NULL;
+}
+
+/* The last name of a type expression (I2cBus in hal.traits.I2cBus). */
+static const char *last_name(const struct node *t)
+{
+	return t && (t->kind == N_IDENT || t->kind == N_MEMBER) ? t->name : NULL;
+}
+
+/* A test's signature (docs/tools.md §2.1): nothing, or the bus it talks
+ * to as `bus: &mut B` with B: I2cBus and the script of its MockI2c in
+ * the attribute. Returns 0 and sets *script, or reports and returns -1. */
+static int test_signature(const struct node *x, const struct node *attr, const struct node **script)
+{
+	*script = NULL;
+	if (x->flags & NF_ASYNC) {
+		error_at(x->nsp, "#[test] fn %s is async: a test is a plain fn, which calls async code "
+			 "with .block()", x->name);
+		return -1;
+	}
+	if (x->b) {
+		error_at(x->b->sp, "#[test] fn %s returns a value: a test returns nothing and fails by "
+			 "assert(c) or a trap", x->name);
+		return -1;
+	}
+	if (!x->c) {
+		error_at(x->nsp, "#[test] fn %s has no body", x->name);
+		return -1;
+	}
+	if (x->n == 0) {
+		if (x->a) {
+			error_at(x->a->sp, "#[test] fn %s is generic, and takes no bus to bind it to",
+				 x->name);
+			return -1;
+		}
+		if (attr->n) {
+			error_at(attr->list[0]->sp, "#[test] takes an argument only for a test that takes a "
+				 "bus: #[test(i2c = SCRIPT)] with a parameter `bus: &mut B`, B: I2cBus");
+			return -1;
+		}
+		return 0;
+	}
+	const struct node *pm = x->list[0], *t = pm->a;
+	const struct node *g = x->a && x->a->n == 1 ? x->a->list[0] : NULL;
+	int ok = x->n == 1 && !(pm->flags & (NF_SELF | NF_VAR)) && t && t->kind == N_TY_REF &&
+		 (t->flags & NF_MUT) && !t->b && !t->c && t->a && t->a->kind == N_IDENT && g &&
+		 t->a->name == g->name && last_name(g->a) && !strcmp(last_name(g->a), "I2cBus");
+	if (!ok) {
+		error_at(x->n == 1 ? pm->sp : x->list[1]->sp, "a #[test] fn takes nothing, or the bus it "
+			 "talks to as `bus: &mut B` with <B: I2cBus>; the harness passes a MockI2c");
+		return -1;
+	}
+	const struct node *a = attr->n == 1 ? attr->list[0] : NULL;
+	if (!a || a->kind != N_NAMED_ARG || strcmp(a->name, "i2c") != 0) {
+		error_at(attr->n ? attr->list[0]->sp : attr->sp, "#[test] fn %s takes a bus, so its "
+			 "attribute names the MockI2c's script: #[test(i2c = SCRIPT)]", x->name);
+		return -1;
+	}
+	*script = a->a;
+	return 0;
+}
+
+static void put_span_to(FILE *f, span sp)
+{
+	fprintf(f, "%.*s", (int)(sp.end - sp.start), diag_file(sp.file)->text + sp.start);
+}
+
+/* front_end's hook: finds the #[test] functions of the root module and
+ * adds the harness, a fn main that runs the one the simulator selects
+ * (docs/tools.md §2.2). */
+static void test_hook(struct program *p, void *ctx)
+{
+	struct test_set *ts = ctx;
+	ts->n = 0;   /* a front end that loads the program again calls it again */
+	ts->over = 0;
+	p->test_image = 1;
+	const struct module *m = p->mods[0];
+	for (uint32_t fi = 0; fi < m->nfiles; fi++) {
+		const struct node *root = m->files[fi].root;
+		for (uint32_t k = 0; root && k < root->n; k++) {
+			const struct node *x = root->list[k], *attr = test_attr(x), *script;
+			if (!attr)
+				continue;
+			if (x->kind != N_FN) {
+				error_at(attr->sp, "#[test] marks a fn");
+				continue;
+			}
+			if (test_signature(x, attr, &script) != 0)
+				continue;
+			if (ts->n == TEST_MAX) {
+				if (!ts->over++)
+					error_at(x->nsp, "more than TEST_MAX = %d tests in one test directory",
+						 TEST_MAX);
+				continue;
+			}
+			ts->t[ts->n].fn = x;
+			ts->t[ts->n++].script = script;
+		}
+	}
+	if (!ts->n)
+		return;
+	char *text = NULL;
+	size_t len = 0;
+	FILE *f = open_memstream(&text, &len);
+	if (!f)
+		return;
+	fputs("// mote test's harness (docs/tools.md §2.2)\nuse std.test as mote_test__\n\n"
+	      "fn main() {\n    match mote_test__.begin() {\n", f);
+	for (uint32_t i = 0; i < ts->n; i++) {
+		const struct node *x = ts->t[i].fn;
+		if (!ts->t[i].script) {
+			fprintf(f, "        %u => %s(),\n", i, x->name);
+			continue;
+		}
+		fprintf(f, "        %u => {\n            var bus__ = mote_test__.mock_i2c(", i);
+		put_span_to(f, ts->t[i].script->sp);
+		fprintf(f, ")\n            %s(&mut bus__)\n            mote_test__.finish(&bus__)\n"
+			"        },\n", x->name);
+	}
+	fputs("        _ => {},\n    }\n    mote_test__.pass()\n}\n", f);
+	fclose(f);
+	program_add_root_text(p, TEST_HARNESS, text, len);
+	free(text);
+}
+
+/* One run of the image for test k (docs/tools.md §2.3). */
+struct test_run {
+	enum sim_stop stop;
+	int reset;                   /* a watchdog reset: the test trapped */
+	uint8_t verdict;
+	uint16_t word;               /* the reserved word after a trap */
+	uint64_t cycles;
+};
+
+static void test_run(const struct avr_image *img, const struct sim_device *dev,
+		     const uint16_t *w, uint32_t nw, uint32_t k, uint64_t limit, struct test_run *r)
+{
+	arena a = {0};
+	struct sim *s = sim_new(&a, dev);
+	sim_load_words(s, 0, w, nw);
+	sim_set_stack_top(s, img->stack_top);
+	uint8_t *data = sim_data(s);
+	data[img->test_case] = (uint8_t)k;
+	enum sim_stop st = SIM_RUNNING;
+	while (st == SIM_RUNNING && !sim_resets(s)) {
+		if (sim_time(s) >= limit) {
+			st = SIM_STOP_UNTIL;
+			break;
+		}
+		st = sim_step(s);
+	}
+	uint32_t top = img->sram_end - 1;
+	r->stop = st;
+	r->reset = sim_resets(s) != 0;
+	r->verdict = data[img->test_verdict];
+	r->word = (uint16_t)(data[top - 1] | data[top] << 8);
+	r->cycles = sim_cycles(s);
+	arena_free(&a);
+}
+
+/* The image's trap calls, by the key the trap word holds: the call's
+ * word (AVR) or halfword (Thumb) address from the image's start, modulo
+ * 4096 (docs/avr.md §7, docs/thumb.md §7). */
+struct test_site {
+	uint32_t key;
+	uint8_t reason;
+	span sp;
+};
+
+struct test_sites {
+	struct test_site *s;
+	uint32_t n;
+};
+
+/* The trap site of the trap word w, or NULL. */
+static const struct test_site *trap_site(const struct test_sites *ts, uint16_t w)
+{
+	for (uint32_t i = 0; i < ts->n; i++)
+		if (ts->s[i].key == (w & 0xFFFu))
+			return &ts->s[i];
+	return NULL;
+}
+
+/* One run of a Thumb image for test k (docs/tools.md §2.3, §2.6): until
+ * the break, the reset a trap makes, or the limit. */
+static void test_run_cm(const struct thumb_image *img, const struct cm_machine *m, uint32_t k,
+			uint64_t limit, struct test_run *r)
+{
+	arena a = {0};
+	struct cms *s = cms_new(&a, m);
+	memset(r, 0, sizeof *r);
+	r->stop = SIM_STOP_ERROR;
+	if (s && cms_load_bytes(s, img->base, img->bytes, img->size) == 0 && cms_reset(s) == 0) {
+		cms_poke(s, img->test_case, (uint8_t)k);
+		enum cms_stop st = CMS_RUNNING;
+		while (st == CMS_RUNNING && !cms_resets(s)) {
+			if (cms_time(s) >= limit) {
+				st = CMS_STOP_UNTIL;
+				break;
+			}
+			st = cms_step(s);
+		}
+		r->stop = st == CMS_STOP_BREAK ? SIM_STOP_BREAK : st == CMS_STOP_UNTIL ? SIM_STOP_UNTIL
+			: st == CMS_RUNNING ? SIM_RUNNING : SIM_STOP_ERROR;
+		r->reset = cms_resets(s) != 0;
+		r->verdict = cms_peek(s, img->test_verdict);
+		r->word = (uint16_t)(cms_peek(s, img->trap_word) | cms_peek(s, img->trap_word + 1) << 8);
+		r->cycles = cms_cycles(s, 0);
+	}
+	arena_free(&a);
+}
+
+static void site_text(char *buf, size_t n, span sp)
+{
+	uint32_t line, col;
+	diag_line_col(sp.file, sp.start, &line, &col);
+	snprintf(buf, n, "%s:%u:%u", diag_file(sp.file)->name, line, col);
+}
+
+/* The verdict of one run, on stdout and, for a failure, as an error at the
+ * most precise place (docs/tools.md §2.4). Returns 1 when it passed. */
+static int test_verdict(const struct test_sites *sites, const struct node *fn,
+			const struct test_run *r, uint64_t limit, uint64_t hz, int width)
+{
+	char why[300], at[256];
+	span sp = fn->nsp;
+	if (r->stop == SIM_STOP_BREAK && r->verdict == 2 && !r->reset) {
+		printf("ok        %-*s  %" PRIu64 " cycles\n", width, fn->name, r->cycles);
+		return 1;
+	}
+	if (r->verdict >= 0x80) {
+		snprintf(why, sizeof why, "MockI2c: transaction %u is not the script's next step",
+			 (r->verdict & 0x7F) + 1);
+	} else if (r->verdict >= 0x40) {
+		snprintf(why, sizeof why, "MockI2c: the test returned after %u transaction%s, with "
+			 "steps of the script left", r->verdict & 0x3F, (r->verdict & 0x3F) == 1 ? "" : "s");
+	} else if (r->reset) {
+		const struct test_site *ts = trap_site(sites, r->word);
+		int code = (r->word >> 12) & 7;
+		if (ts) {
+			sp = ts->sp;
+			site_text(at, sizeof at, sp);
+			if (ts->reason == IRT_ASSERT)
+				snprintf(why, sizeof why, "assertion failed at %s", at);
+			else
+				snprintf(why, sizeof why, "trap %s at %s", ir_trap_name(ts->reason), at);
+		} else {
+			snprintf(why, sizeof why, "trap %s at 0x%04x", code ? ir_trap_name(code - 1) : "?",
+				 (unsigned)(r->word & 0xFFF) * 2);
+		}
+	} else if (r->stop == SIM_STOP_UNTIL) {
+		snprintf(why, sizeof why, "no verdict in %" PRIu64 " cycles (%" PRIu64 " ms): a hang, or "
+			 "give it more with --until", limit, limit * 1000 / hz);
+	} else if (r->stop == SIM_STOP_ERROR) {
+		snprintf(why, sizeof why, "the simulator stopped with an error");
+	} else {
+		snprintf(why, sizeof why, "it stopped without a verdict (verdict byte 0x%02x)", r->verdict);
+	}
+	printf("FAIL      %-*s  %s\n", width, fn->name, why);
+	if (r->reset && !(r->verdict & 0xC0)) {
+		char *cut = strstr(why, " at ");
+		*cut = '\0';   /* the diagnostic says where */
+		error_at(sp, "%s in test %s", why, fn->name);
+	} else {
+		error_at(sp, "test %s: %s", fn->name, why);
+	}
+	return 0;
+}
+
+static int has_mt(const char *dir)
+{
+	DIR *d = opendir(dir);
+	struct dirent *e;
+	int found = 0;
+	while (d && !found && (e = readdir(d)) != NULL)
+		found = e->d_name[0] != '.' && ends_with(e->d_name, ".mt");
+	if (d)
+		closedir(d);
+	return found;
+}
+
+static int cmp_str(const void *a, const void *b)
+{
+	return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* The test directories at or below dir: each directory named tests that
+ * holds .mt files (docs/tools.md §2.1), in path order. */
+static int test_dirs(const char *dir, int depth, char (*roots)[1024], uint32_t *n)
+{
+	const char *base = strrchr(dir, '/');
+	base = base ? base + 1 : dir;
+	if (!strcmp(base, "tests") && has_mt(dir)) {
+		if (*n == TEST_MAX_ROOTS) {
+			error_plain("more than TEST_MAX_ROOTS = %d test directories", TEST_MAX_ROOTS);
+			return -1;
+		}
+		snprintf(roots[(*n)++], 1024, "%s", dir);
+	}
+	if (depth == TEST_MAX_DEPTH) {
+		error_plain("%s is more than TEST_MAX_DEPTH = %d directories deep", dir, TEST_MAX_DEPTH);
+		return -1;
+	}
+	DIR *d = opendir(dir);
+	if (!d)
+		return 0;
+	char *subs[256];
+	uint32_t ns = 0;
+	struct dirent *e;
+	while ((e = readdir(d)) != NULL && ns < 256) {
+		char path[1024];
+		struct stat st;
+		if (e->d_name[0] == '.' || snprintf(path, sizeof path, "%s/%s", dir, e->d_name) >=
+		    (int)sizeof path || stat(path, &st) != 0 || !S_ISDIR(st.st_mode))
+			continue;
+		subs[ns] = malloc(strlen(path) + 1);
+		if (!subs[ns])
+			abort();
+		strcpy(subs[ns++], path);
+	}
+	closedir(d);
+	qsort(subs, ns, sizeof *subs, cmp_str);
+	int rc = 0;
+	for (uint32_t i = 0; i < ns; i++) {
+		if (!rc)
+			rc = test_dirs(subs[i], depth + 1, roots, n);
+		free(subs[i]);
+	}
+	return rc;
+}
+
+static int cmp_row(const void *a, const void *b)
+{
+	return strcmp(a, b);
+}
+
+/* The .mt files of a test directory, in name order. */
+static uint32_t test_files(const char *dir, char (*files)[1024], uint32_t max)
+{
+	DIR *d = opendir(dir);
+	uint32_t n = 0;
+	struct dirent *e;
+	while (d && (e = readdir(d)) != NULL)
+		if (e->d_name[0] != '.' && ends_with(e->d_name, ".mt") && n < max)
+			snprintf(files[n++], 1024, "%s/%s", dir, e->d_name);
+	if (d)
+		closedir(d);
+	qsort(files, n, sizeof *files, cmp_row);
+	return n;
+}
+
+/* Builds the tests of one root (a test directory, or the files given) into
+ * one image and runs each in the simulator. Adds to *passed and *failed;
+ * returns -1 when nothing could run. */
+static int test_root(const struct opts *o, const char *label, const char *const *files, int nfiles,
+		     uint32_t *passed, uint32_t *failed)
+{
+	struct opts d = *o;
+	d.ninputs = 0;
+	for (int k = 0; k < nfiles; k++)
+		d.inputs[d.ninputs++] = files[k];
+	d.fallback_target = "attiny85";
+	d.need_part = 1;
+	d.sim = 1;
+	d.programmer = "stk500v1";   /* an image for the simulator: no bootloader */
+	d.project = NULL;
+	struct test_set *ts = calloc(1, sizeof *ts);
+	if (!ts)
+		abort();
+	d.load_hook = test_hook;
+	d.hook_ctx = ts;
+	struct program p;
+	int rc, res = -1;
+	int fe = front_end(&d, &p, &rc, 0);
+	if (fe && !ts->n && !diag_error_count()) {
+		printf("test      %s: no #[test] functions\n", label);
+		res = 0;
+	} else if (fe && thumb_target(p.manifest)) {
+		struct ir_program *ir = NULL;
+		struct thumb_image *img = backend_thumb(&d, &p, &ir);
+		struct cm_machine m;
+		if (img && cm_machine_from_manifest(p.manifest, &m) == 0) {
+			uint64_t limit = m.clock_hz;   /* 1 s of the part's time */
+			if (o->until) {
+				arena a = {0};
+				struct cms *s = cms_new(&a, &m);
+				if (!s || cms_parse_time(s, o->until, &limit) != 0)
+					error_plain("test: --until '%s' is not a time (a number and ns, us, ms, s or "
+						    "cycles)", o->until);
+				arena_free(&a);
+			}
+			struct test_sites sites = {calloc(img->ntraps + 1, sizeof *sites.s), img->ntraps};
+			if (!sites.s)
+				abort();
+			for (uint32_t i = 0; i < img->ntraps; i++)
+				sites.s[i] = (struct test_site){((img->traps[i].at - img->base) / 2) & 0xFFF,
+								img->traps[i].reason, img->traps[i].sp};
+			printf("test      %s (%s, %u test%s, %u bytes of flash)\n", label, m.name, ts->n,
+			       ts->n == 1 ? "" : "s", img->size);
+			int width = 0;
+			for (uint32_t k = 0; k < ts->n; k++)
+				if ((int)strlen(ts->t[k].fn->name) > width)
+					width = (int)strlen(ts->t[k].fn->name);
+			for (uint32_t k = 0; k < ts->n; k++) {
+				struct test_run r;
+				test_run_cm(img, &m, k, limit, &r);
+				if (test_verdict(&sites, ts->t[k].fn, &r, limit, m.clock_hz, width))
+					(*passed)++;
+				else
+					(*failed)++;
+			}
+			free(sites.s);
+			res = 0;
+		}
+		thumb_free(img);
+		ir_free(ir);
+	} else if (fe) {
+		struct ir_program *ir = NULL;
+		struct avr_image *img = backend(&d, &p, &ir);
+		struct sim_device dev;
+		if (img && device_from_manifest(p.manifest, &dev) == 0) {
+			uint64_t limit = dev.clock_hz;   /* 1 s of the part's time */
+			if (o->until) {
+				arena a = {0};
+				struct sim *s = sim_new(&a, &dev);
+				if (sim_parse_time(s, o->until, &limit) != 0)
+					error_plain("test: --until '%s' is not a time (a number and ns, us, ms, s or "
+						    "cycles)", o->until);
+				arena_free(&a);
+			}
+			uint32_t nw = (img->flash_size + 1) / 2;
+			uint16_t *w = malloc((nw + 1) * sizeof *w);
+			if (!w)
+				abort();
+			for (uint32_t i = 0; i < nw; i++)
+				w[i] = (uint16_t)(img->flash[2 * i] | img->flash[2 * i + 1] << 8);
+			printf("test      %s (%s, %u test%s, %u bytes of flash)\n", label, dev.name, ts->n,
+			       ts->n == 1 ? "" : "s", img->flash_size);
+			int width = 0;
+			for (uint32_t k = 0; k < ts->n; k++)
+				if ((int)strlen(ts->t[k].fn->name) > width)
+					width = (int)strlen(ts->t[k].fn->name);
+			struct test_sites sites = {calloc(img->ntraps + 1, sizeof *sites.s), img->ntraps};
+			if (!sites.s)
+				abort();
+			for (uint32_t i = 0; i < img->ntraps; i++)
+				sites.s[i] = (struct test_site){(img->traps[i].at / 2) & 0xFFF, img->traps[i].reason,
+								img->traps[i].sp};
+			for (uint32_t k = 0; k < ts->n; k++) {
+				struct test_run r;
+				test_run(img, &dev, w, nw, k, limit, &r);
+				if (test_verdict(&sites, ts->t[k].fn, &r, limit, dev.clock_hz, width))
+					(*passed)++;
+				else
+					(*failed)++;
+			}
+			free(w);
+			free(sites.s);
+			res = 0;
+		}
+		avr_free(img);
+		ir_free(ir);
+	}
+	free(ts);
+	types_reset();
+	program_free(&p);
+	fflush(stdout);
+	return rc != 0 ? -2 : res;
+}
+
+/* mote test (docs/tools.md §2): every test directory under each directory
+ * given (or the files given, as one), one image each, every test of it run
+ * in the simulator. */
+int cmd_test(const struct opts *o)
+{
+	if (o->on_device) {
+		error_plain("test: --on-device runs tests on hardware, which is not in Phase 1; mote test "
+			    "runs them in the simulator");
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	if (o->host) {
+		error_plain("test: host targets (--host %s) are not in Phase 1; mote test runs a part's "
+			    "tests in the simulator", o->host);
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	static char roots[TEST_MAX_ROOTS][1024];
+	static char files[OPTS_MAX_INPUTS][1024];
+	const char *given[OPTS_MAX_INPUTS];
+	int ngiven = 0, rc = 0;
+	uint32_t nroots = 0, passed = 0, failed = 0;
+	for (int k = 0; k < (o->ninputs ? o->ninputs : 1); k++) {
+		const char *in = o->ninputs ? o->inputs[k] : ".";
+		struct stat st;
+		if (stat(in, &st) != 0) {
+			error_plain("test: cannot read '%s'", in);
+			rc = -1;
+		} else if (S_ISDIR(st.st_mode)) {
+			char dir[1024];
+			size_t n = strlen(in);
+			while (n > 1 && in[n - 1] == '/')
+				n--;
+			snprintf(dir, sizeof dir, "%.*s", (int)n, in);
+			uint32_t before = nroots;
+			if (test_dirs(dir, 0, roots, &nroots) != 0)
+				rc = -1;
+			else if (nroots == before)
+				error_plain("test: no test directory (a tests/ with .mt files) at or under %s", dir);
+		} else {
+			given[ngiven++] = in;
+		}
+	}
+	if (rc != 0) {
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	if (ngiven) {
+		char label[1024];
+		snprintf(label, sizeof label, "%s%s", given[0], ngiven > 1 ? " …" : "");
+		if (test_root(o, label, given, ngiven, &passed, &failed) == -2)
+			rc = -1;
+	}
+	for (uint32_t r = 0; r < nroots && rc == 0; r++) {
+		uint32_t n = test_files(roots[r], files, OPTS_MAX_INPUTS);
+		const char *fl[OPTS_MAX_INPUTS];
+		for (uint32_t i = 0; i < n; i++)
+			fl[i] = files[i];
+		if (test_root(o, roots[r], fl, (int)n, &passed, &failed) == -2)
+			rc = -1;
+	}
+	if (passed + failed)
+		printf("result    %u passed, %u failed\n", passed, failed);
+	fflush(stdout);
+	diag_summary();
+	if (rc != 0)
+		return EXIT_USAGE;
+	return diag_error_count() || failed ? EXIT_ERRORS : EXIT_OK;
+}
+
+/* ---- mote fmt (docs/tools.md §4) ------------------------------------------- */
+
+#define FMT_MAX_DEPTH 16      /* directories below the one given */
+
+/* "prev-token\tcomment" per comment of text, in order: what each comment
+ * follows, commas, semicolons and line ends not counted (mote fmt may add
+ * a trailing comma, and drops a `;` that ends a line), into a malloc'd
+ * string. */
+static char *comment_trail(const char *text, const struct token *t, uint32_t nt, uint32_t len)
+{
+	char *out = NULL;
+	size_t n = 0;
+	FILE *f = open_memstream(&out, &n);
+	if (!f)
+		abort();
+	int prev = -1;
+	for (uint32_t i = 0, from = 0; i <= nt; i++) {
+		uint32_t to = i < nt ? t[i].sp.start : len;
+		for (uint32_t j = from; j + 1 < to; j++) {
+			if (text[j] != '/' || text[j + 1] != '/')
+				continue;
+			uint32_t e = j;
+			while (e < len && text[e] != '\n')
+				e++;
+			while (e > j && (text[e - 1] == ' ' || text[e - 1] == '\r' || text[e - 1] == '\t'))
+				e--;
+			if (prev >= 0)
+				fprintf(f, "%.*s", (int)(t[prev].sp.end - t[prev].sp.start), text + t[prev].sp.start);
+			fprintf(f, "\t%.*s\n", (int)(e - j), text + j);
+			j = e;
+		}
+		if (i < nt) {
+			if (t[i].sp.end > from)
+				from = t[i].sp.end;
+			if (t[i].kind != TOK_NEWLINE && t[i].kind != TOK_COMMA && t[i].kind != TOK_SEMI &&
+			    t[i].kind != TOK_EOF)
+				prev = (int)i;
+		}
+	}
+	fclose(f);
+	return out;
+}
+
+/* Formats the source file id: 0 with the text in *out (arena a), -1 after
+ * an error (a syntax error, or a layout it cannot keep: the file is left
+ * alone). */
+static int fmt_text(uint32_t id, arena *a, char **out, size_t *outlen)
+{
+	int before = diag_error_count();
+	const struct source_file *sf = diag_file(id);
+	uint32_t n;
+	struct token *toks = lex(a, id, &n);
+	intern_table names;
+	intern_init(&names);
+	struct node *root = parse_file(a, &names, id, toks, n);
+	if (diag_error_count() != before) {
+		intern_free(&names);
+		return -1;
+	}
+	size_t len;
+	span lost;
+	uint32_t nlost;
+	char *text = ast_format(a, root, toks, n, &len, &lost, &nlost);
+	if (nlost) {
+		error_at(lost, "mote fmt has no place for this comment (%u in all); the file is left "
+			 "as it is: put the comment on a line of its own", nlost);
+		intern_free(&names);
+		return -1;
+	}
+	/* The checks: the same tree, every comment after the same token, and
+	 * a second run changes nothing. */
+	char name[4200];
+	snprintf(name, sizeof name, "%s (formatted)", sf->name);
+	uint32_t id2 = diag_add_file(name, text, len);
+	uint32_t n2;
+	struct token *t2 = lex(a, id2, &n2);
+	struct node *r2 = parse_file(a, &names, id2, t2, n2);
+	size_t l1, l2, l3;
+	span lost2;
+	uint32_t nlost2;
+	const char *why = NULL;
+	if (diag_error_count() != before) {
+		why = "the formatted text does not parse";
+	} else {
+		char *d1 = ast_dump(a, root, &l1), *d2 = ast_dump(a, r2, &l2);
+		char *c1 = comment_trail(sf->text, toks, n, sf->len);
+		char *c2 = comment_trail(text, t2, n2, (uint32_t)len);
+		char *again = ast_format(a, r2, t2, n2, &l3, &lost2, &nlost2);
+		if (l1 != l2 || memcmp(d1, d2, l1) != 0)
+			why = "the formatted text parses to another tree";
+		else if (strcmp(c1, c2) != 0)
+			why = "a comment would follow other code";
+		else if (nlost2 || l3 != len || memcmp(again, text, len) != 0)
+			why = "a second run would change it again";
+		free(c1);
+		free(c2);
+	}
+	intern_free(&names);
+	/* A failed check is a bug of mote fmt, like a failed IR verifier: it
+	 * stops before writing anything. */
+	if (why) {
+		fflush(stdout);
+		fprintf(stderr, "mote: internal error: fmt: %s: %s; nothing was written\n", sf->name, why);
+		abort();
+	}
+	*out = text;
+	*outlen = len;
+	return 0;
+}
+
+/* Formats path: in place, or with check only says whether it would change
+ * (on stdout), or with to_stdout prints it. Returns 1 when it is (or was)
+ * not formatted, 0 when it is, -1 after an error. */
+static int fmt_file(const char *path, int check, int to_stdout)
+{
+	int id = diag_load_file(path);
+	if (id < 0)
+		return -1;
+	arena a = {0};
+	char *text;
+	size_t len;
+	int res = fmt_text((uint32_t)id, &a, &text, &len);
+	const struct source_file *sf = diag_file((uint32_t)id);
+	if (res == 0 && to_stdout) {
+		fwrite(text, 1, len, stdout);
+		res = len != sf->len || memcmp(text, sf->text, len) != 0;
+	} else if (res == 0 && (len != sf->len || memcmp(text, sf->text, len) != 0)) {
+		res = 1;
+		if (check) {
+			printf("%s\n", path);
+		} else {
+			FILE *f = fopen(path, "w");
+			if (!f || fwrite(text, 1, len, f) != len || fclose(f) != 0) {
+				error_plain("fmt: cannot write '%s'", path);
+				res = -1;
+			}
+		}
+	}
+	arena_free(&a);
+	return res;
+}
+
+/* Every .mt file at or below dir, in path order. */
+static int fmt_dir(const char *dir, int depth, int check, uint32_t *changed, int *bad)
+{
+	if (depth > FMT_MAX_DEPTH) {
+		error_plain("fmt: %s is more than FMT_MAX_DEPTH = %d directories deep", dir, FMT_MAX_DEPTH);
+		return -1;
+	}
+	DIR *d = opendir(dir);
+	if (!d) {
+		error_plain("fmt: cannot read '%s'", dir);
+		return -1;
+	}
+	char **names = NULL;
+	size_t n = 0, cap = 0;
+	struct dirent *e;
+	while ((e = readdir(d)) != NULL) {
+		if (e->d_name[0] == '.')
+			continue;
+		if (n == cap) {
+			cap = cap ? 2 * cap : 32;
+			names = realloc(names, cap * sizeof *names);
+			if (!names)
+				abort();
+		}
+		names[n] = malloc(strlen(dir) + strlen(e->d_name) + 2);
+		if (!names[n])
+			abort();
+		sprintf(names[n++], "%s/%s", dir, e->d_name);
+	}
+	closedir(d);
+	if (n)
+		qsort(names, n, sizeof *names, cmp_str);
+	int rc = 0;
+	for (size_t i = 0; i < n; i++) {
+		struct stat st;
+		if (rc == 0 && stat(names[i], &st) == 0) {
+			if (S_ISDIR(st.st_mode)) {
+				rc = fmt_dir(names[i], depth + 1, check, changed, bad);
+			} else if (ends_with(names[i], ".mt")) {
+				int r = fmt_file(names[i], check, 0);
+				*changed += r == 1;
+				*bad += r < 0;
+			}
+		}
+		free(names[i]);
+	}
+	free(names);
+	return rc;
+}
+
+/* mote fmt (docs/tools.md §4): formats the files given, and the .mt files
+ * under the directories given, in place; --check changes nothing and names
+ * each file that is not formatted; -o - prints the one file given. */
+int cmd_fmt(const struct opts *o)
+{
+	if (o->ninputs == 0) {
+		error_plain("fmt: no input files (give the files or directories to format)");
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	int to_stdout = o->output && !strcmp(o->output, "-");
+	if (o->output && (!to_stdout || o->ninputs != 1)) {
+		error_plain("fmt: -o takes '-' and one file: mote fmt FILE -o - prints it formatted");
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	uint32_t changed = 0;
+	int bad = 0, rc = 0;
+	for (int k = 0; k < o->ninputs && rc == 0; k++) {
+		struct stat st;
+		const char *in = o->inputs[k];
+		if (stat(in, &st) == 0 && S_ISDIR(st.st_mode) && !to_stdout) {
+			char dir[1024];
+			size_t n = strlen(in);
+			while (n > 1 && in[n - 1] == '/')
+				n--;
+			snprintf(dir, sizeof dir, "%.*s", (int)n, in);
+			rc = fmt_dir(dir, 0, o->fmt_check, &changed, &bad);
+		} else {
+			int r = fmt_file(in, o->fmt_check, to_stdout);
+			changed += r == 1 && !to_stdout;
+			bad += r < 0;
+		}
+	}
+	fflush(stdout);
+	if (o->fmt_check && changed)
+		fprintf(stderr, "mote fmt --check: %u file%s not formatted (mote fmt FILE formats it)\n",
+			changed, changed == 1 ? "" : "s");
+	diag_summary();
+	if (rc != 0)
+		return EXIT_USAGE;
+	return bad || diag_error_count() || (o->fmt_check && changed) ? EXIT_ERRORS : EXIT_OK;
 }

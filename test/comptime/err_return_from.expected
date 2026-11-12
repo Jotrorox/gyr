@@ -1,0 +1,12 @@
+--- stderr
+err_return_from.mt:20:19: error: 'return ... from load' found no call of 'load' inside the value of 'EMPTY'
+  20 | const EMPTY: u8 = byte(&[], 0)
+     |                   ^~~~~~~~~~~~
+err_return_from.mt:20:7: note: while evaluating constant 'EMPTY'
+  20 | const EMPTY: u8 = byte(&[], 0)
+     |       ^~~~~
+err_return_from.mt:24:13: error: 'return ... from load' found no call of 'load' inside this comptime expression
+  24 |     let b = comptime byte(&[], 1)
+     |             ^~~~~~~~~~~~~~~~~~~~~
+2 errors generated.
+--- exit 1

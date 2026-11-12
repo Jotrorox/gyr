@@ -1,0 +1,8 @@
+# mote: sim dma_high.mt
+# dma_high.mt (docs/exec.md §15.3): thread mode's crunch spins from the
+# start, so only the high executor runs the copy's task: DMA_IRQ_0 pends
+# it, the checksum 0xcc goes out on GPIO0 and GPIO25 toggles once.
+until 3ms
+uart GPIO0 115200
+expect uart GPIO0 "\xcc"
+expect GPIO25 toggles 1

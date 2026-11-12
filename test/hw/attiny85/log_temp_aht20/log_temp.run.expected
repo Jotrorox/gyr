@@ -1,0 +1,12 @@
+stop      until
+time      198000000 cycles (12.000 s), 100468500 executed, 0 asleep (0.000 us), 97531500 in the bootloader (5.911 s)
+stack     50 bytes (lowest SP 0x022b)
+i2c       SDA PB0, SCL PB2: 250 transactions, 0 not acknowledged; SCL at most 85.9 kHz (high 6.303 us, low 5.333 us at least)
+aht20     0x38: 3 measurements, 3 read out, 243 reads while busy
+boot      micronucleus at 2 (0.121 us), after power-on; the program from 97531504 (5.911 s)
+expect    1 met
+log       5.911003 info  log_temp: AHT20 at 0x38 on SDA PB0, SCL PB2
+log       5.992945 info  reading 1: 21.500 C
+log       8.074964 info  reading 2: 21.500 C
+log       10.156981 info  reading 3: -10.250 C
+--- exit 0

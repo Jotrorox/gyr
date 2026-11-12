@@ -1,0 +1,12 @@
+--- stderr
+mote.toml:10:8: error: [std] exec must be "full" or "micro", as in exec = "full", not "fast"
+  10 | exec = "fast"
+     |        ^~~~~~
+mote.toml:11:8: error: [std] tick must be a whole number of microseconds, as in tick = "1us" or tick = "1ms", from 1us to 1s, not "3 days"
+  11 | tick = "3 days"
+     |        ^~~~~~~~
+mote.toml:12:1: error: unknown key 'features' in [std]; expected exec or tick
+  12 | features = { ssd1306 = ["text"] }
+     | ^~~~~~~~
+3 errors generated.
+--- exit 1

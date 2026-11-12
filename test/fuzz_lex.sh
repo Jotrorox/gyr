@@ -12,6 +12,10 @@
 #        CMD=name    subcommand to fuzz (default lex)
 #        ARGS=...    options before the input, e.g. CMD=build ARGS="--target
 #                    attiny85 --asm" to fuzz the AVR backend too
+#
+# CMD=lsp fuzzes mote lsp's JSON reader and message loop (docs/lsp.md §7):
+# the seeds are the framed sessions of test/lsp/*.lsp (test/lsp.sh
+# --frames), and each input goes to the server's stdin.
 
 set -u
 
@@ -40,7 +44,17 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/fuzz_lex.XXXXXX") || exit 2
 trap 'rm -rf "$work"' EXIT
 failures=$build/fuzz-failures
 
-find "$root/test" -name '*.mt' | LC_ALL=C sort >"$work/seeds"
+if [ "$cmd" = lsp ]; then
+	k=0
+	for c in $(find "$root/test/lsp" -name '*.lsp' | LC_ALL=C sort); do
+		k=$((k + 1))
+		sh "$root/test/lsp.sh" --frames "$c" >"$work/seed.$k" || exit 2
+		echo "$work/seed.$k"
+	done >"$work/seeds"
+	args=${ARGS:-"--std $root/std"}
+else
+	find "$root/test" -name '*.mt' | LC_ALL=C sort >"$work/seeds"
+fi
 nseeds=$(wc -l <"$work/seeds" | tr -d ' ')
 if [ "$nseeds" -eq 0 ]; then
 	echo "fuzz_lex: no seed files under test/" >&2
@@ -188,8 +202,13 @@ mutate() {  # mutate in out
 # Returns 0 if it finished without a crash or sanitizer report.
 run_one() {
 	rm -f "$work/hung"
-	# shellcheck disable=SC2086
-	"$MOTE" "$cmd" $args "$1" >/dev/null 2>"$work/err" </dev/null &
+	if [ "$cmd" = lsp ]; then
+		# shellcheck disable=SC2086
+		(cd "$root/test/lsp" && exec "$MOTE" lsp $args) >/dev/null 2>"$work/err" <"$1" &
+	else
+		# shellcheck disable=SC2086
+		"$MOTE" "$cmd" $args "$1" >/dev/null 2>"$work/err" </dev/null &
+	fi
 	ro_pid=$!
 	(
 		trap 'kill "$ro_sleep" 2>/dev/null; exit 0' TERM

@@ -1,0 +1,15 @@
+# test/stacks (docs/stacks.md §9): the data-stack cases, built for the
+# ATmega328P (2 KiB of SRAM, datastacks) unless the directive names
+# another part; test/stacks/run.sh runs every program on it and on the
+# RP2040, with the write hook on. One region of 1 KiB for all of them.
+[project]
+name = "stacks"
+
+[target]
+device = "atmega328p"
+
+[target.atmega328p]
+clock = "16MHz"
+
+[memory]
+data = "1 KB"

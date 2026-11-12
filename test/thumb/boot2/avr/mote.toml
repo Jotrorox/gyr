@@ -1,0 +1,4 @@
+# A second stage for a part that has none.
+[target]
+device = "attiny85"
+boot2 = "w25q080"

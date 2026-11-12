@@ -1,0 +1,6 @@
+--- stderr
+err_program_stream.mt:15:13: error: Fifo<u8> has no method 'try_pop'; its methods are push, try_push, dma_to
+  15 |     h.level.try_pop() // error@+0: Fifo<u8> has no method 'try_pop'; its methods are push, try_push, dma_to
+     |             ^~~~~~~
+1 error generated.
+--- exit 1

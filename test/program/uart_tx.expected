@@ -1,0 +1,26 @@
+program uart_tx @6:9
+  clock 921600 Hz
+  out line: 1 pin
+  in data: u8 shift right 8
+       80  @10:5    loop (forever: an iteration)
+        1  @11:9      line = 0
+        6  @12:9      wait 6
+       65  @13:9      loop 8
+        1  @14:13       line = data.next(1)
+        6  @15:13       wait 6
+        1  @17:9      line = 1
+        7  @18:9      wait 7
+       80  total
+  pio: 5 instructions, wrap 0..4
+     0  a603  mov pins, null [6]
+     1  e027  set x, 7
+     2  6601  out pins, 1 [6]
+     3  0042  jmp x--, 2
+     4  a70b  mov pins, ~null [7]
+  CLKDIV    0x0087a200  135 + 162/256: 921600 Hz from 125000000 Hz
+  EXECCTRL  0x00004000  wrap 4 -> 0
+  SHIFTCTRL 0x500e0000  data: autopull 8 right, join tx
+  PINCTRL   0x00100000  out line
+  load      line out
+  placed    nowhere: the program is not loaded
+--- exit 0

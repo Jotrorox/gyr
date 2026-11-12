@@ -1,0 +1,10 @@
+# mote: sim writehook.hex --machine m0plus.machine
+# Every store to memory is checked against the regions (writehook.regions,
+# found beside the image): a hit is an error that does not end the run, at
+# most one per store (docs/sim.md §9.3, docs/sim_cm.md §9.3). The push
+# leaves the SP at 0x20007ffc, so the SVC's frame is realigned to
+# 0x20007fd8 and its return address word is at 0x20007ff0; the stacking
+# is checked with the PC it returns to, 0x100000ce.
+expect stop break
+expect mem 0x20000100 5 0 0 5 5 0 0 0
+expect mem 0x20007ff0 0xce 0x00 0x00 0x10 0x00 0x02 0x00 0x01

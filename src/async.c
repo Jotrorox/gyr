@@ -20,6 +20,7 @@
 
 #include "async.h"
 #include "ast.h"
+#include "cores.h"
 #include "diag.h"
 #include "intern.h"
 #include "manifest.h"
@@ -92,6 +93,11 @@ struct mach {
 	struct ir_state *st;
 	int mark;                  /* nesting order: 0 new, 1 on the stack, 2 done */
 	int needed;                /* something may cancel it */
+	/* what made it needed: the future instruction in the function that
+	 * cancels it (or whose machine is needed), for the error of §7 */
+	const struct ir_insn *why_in;
+	struct ir_func *why_f;
+	struct mach *why_m;
 	int glue;                  /* cancelling it closes something: a cancel function */
 	int flagged;               /* a handle may cancel it: the poll tests the bit */
 	int bad;                   /* reported: no code for it */
@@ -114,6 +120,7 @@ struct task {
 	struct ir_static *st;
 	uint32_t first;
 	int auto_start;            /* on the executor, started by its first poll (§6) */
+	uint32_t dyn, isize;       /* #[pool(dynamic)]: its data stack + 1, an instance's bytes */
 };
 
 struct closer {
@@ -153,7 +160,23 @@ struct ctx {
 	 * exec.event.spin(), and when hal.timer.tick's handler is bound the
 	 * loop starts the tick first with the manifest's tick_start(). */
 	struct ir_func *spin, *tick;
-	int executor;              /* the program runs the micro executor */
+	int executor;              /* the program runs an executor (micro or full) */
+	/* The full executor (docs/exec.md §14): its wakers (one ready bit
+	 * each: every static slot, then every dynamic pool), the ready mask
+	 * as wide as they need, the timer queue's two arrays. */
+	int full;
+	uint32_t nwakers;
+	struct ir_static *rdy, *tqwhen, *tqwho;
+	struct type *u32;
+	/* The executors (docs/exec.md §15): executor e's wakers (global ready
+	 * bits) and its ready mask; [0] is thread mode's, whose mask is rdy.
+	 * prio: the program has priority executors (1 high, 2 mid). */
+	int prio;
+	struct inst {
+		uint32_t mask;
+		struct ir_static *rdy;
+	} inst[EXEC_MAX_LEVELS];
+	struct ir_func *setcur;    /* exec.event.set_current, for poll_level */
 };
 
 static void vlog(const struct ir_program *ir, const char *fmt, ...) DIAG_PRINTF(2, 3);
@@ -390,7 +413,7 @@ static int mem_step(struct ctx *C, struct ir_func *f, struct fscan *S, struct hm
 				if (in->dst < nr)
 					changed |= join_slot(&H->rslot[in->dst], (int32_t)in->k);
 				break;
-			case IR_COPY: case IR_FIELD: case IR_ELEM: case IR_PAYLOAD:
+			case IR_COPY: case IR_FIELD: case IR_ELEM: case IR_PAYLOAD: case IR_NEXT_VARIANT:
 				if (in->dst < nr && r0 != IR_NONE && is_ref_ty(f->regs[in->dst].ty))
 					changed |= join_slot(&H->rslot[in->dst], s0);
 				break;
@@ -753,7 +776,7 @@ static int plain_use(const struct ir_insn *in, uint32_t k)
 {
 	switch (in->op) {
 	case IR_LOAD: case IR_FIELD: case IR_ELEM: case IR_PAYLOAD: case IR_LEN: case IR_SET_LEN:
-	case IR_GET_TAG: case IR_SET_TAG: case IR_MKSLICE: case IR_COPY:
+	case IR_GET_TAG: case IR_SET_TAG: case IR_MKSLICE: case IR_COPY: case IR_NEXT_VARIANT:
 		return k == 0 || in->op == IR_ELEM || in->op == IR_MKSLICE;
 	case IR_STORE: case IR_FILL:
 		return k == 0;
@@ -1030,9 +1053,15 @@ static int analyse(struct ctx *C, struct mach *M)
 			    f->name, ASYNC_MAX_POINTS);
 			return -1;
 		}
-		if (t->op == IR_SELECT && t->n > ASYNC_MAX_SELECT) {
+		if (t->op == IR_SELECT && !C->full && t->n > ASYNC_MAX_SELECT) {
 			err(C, t->sp, "a select with %u arms; the micro executor polls at most "
-			    "ASYNC_MAX_SELECT (%d)", t->n, ASYNC_MAX_SELECT);
+			    "ASYNC_MAX_SELECT (%d) (the full executor, [std] exec = \"full\", takes up "
+			    "to EXEC_MAX_SELECT (%d))", t->n, ASYNC_MAX_SELECT, EXEC_MAX_SELECT);
+			return -1;
+		}
+		if (t->op == IR_SELECT && C->full && t->n > EXEC_MAX_SELECT) {
+			err(C, t->sp, "a select with %u arms; the full executor polls at most "
+			    "EXEC_MAX_SELECT (%d)", t->n, EXEC_MAX_SELECT);
 			return -1;
 		}
 		M->ptof[b] = (int32_t)M->npts++;
@@ -1357,7 +1386,9 @@ static void overlap(struct ctx *C, struct mach *M, struct type **ft, uint32_t *o
 	offs[0] = 0;
 	for (uint32_t i = 1; i < nf; i++) {
 		type_layout(ft[i]);
-		uint32_t off = 1, sz = ft[i]->size;
+		/* on a 32-bit part a field keeps its alignment (docs/thumb.md §2) */
+		uint32_t al = TARGET_PTR_SIZE == 4 && ft[i]->align > 1 ? ft[i]->align : 1;
+		uint32_t off = al, sz = ft[i]->size;
 		for (int moved = 1; moved;) {
 			moved = 0;
 			for (uint32_t j = 1; j < i && sz; j++) {
@@ -1365,7 +1396,7 @@ static void overlap(struct ctx *C, struct mach *M, struct type **ft, uint32_t *o
 				if (!sj || !bit(intf + (size_t)i * fw, j))
 					continue;
 				if (off < offs[j] + sj && offs[j] < off + sz) {
-					off = offs[j] + sj;
+					off = (offs[j] + sj + al - 1) / al * al;
 					moved = 1;
 				}
 			}
@@ -1532,6 +1563,110 @@ static struct task *task_of(struct ctx *C, struct mach *M)
 	return T;
 }
 
+/* The full executor's statics (docs/exec.md §14.2), sized from the
+ * program: the ready mask, an Atomic as wide as the wakers need (u8 up
+ * to 8, u16 up to 16, else u32), and the timer queue, one entry per
+ * waker (a waker has at most one deadline queued): @exec.tq_when the
+ * deadlines in ticks, @exec.tq_who their wakers, kept sorted by deadline. */
+/* The ready mask of an executor whose highest waker is bit w - 1: an
+ * Atomic as wide as that needs. */
+static struct ir_static *ready_mask(struct ctx *C, const char *name, uint32_t w)
+{
+	struct ir_program *ir = C->ir;
+	int bits = w <= 8 ? 8 : w <= 16 ? 16 : 32;
+	struct type *mt = t_int(C, bits == 8 ? "u8" : bits == 16 ? "u16" : "u32", bits);
+	struct type *args[1] = {mt};
+	struct type ak = {.kind = TY_OPAQUE, .name = intern_cstr(&ir->p->names, "Atomic"),
+			  .list = args, .n = 1};
+	struct ir_static *s = ir_static_new(ir, name, type_intern(&ak), IRS_RAM);
+	s->var = 1;
+	return s;
+}
+
+/* Bits 0 .. w - 1 of m: how many the highest set bit needs. */
+static uint32_t width_of(uint32_t m)
+{
+	uint32_t w = 0;
+	while (w < 32 && (m >> w))
+		w++;
+	return w;
+}
+
+static int full_statics(struct ctx *C)
+{
+	struct ir_program *ir = C->ir;
+	uint32_t w = C->nwakers;
+	static const char *const names[] = {"exec.ready", "exec.tq_when", "exec.tq_who",
+					    "exec.ready.high", "exec.ready.mid"};
+	for (int k = 0; k < (C->prio ? 5 : 3); k++)
+		if (name_taken(C, names[k], (span){0, 0, 0}))
+			return -1;
+	/* Thread mode's mask, @exec.ready, as wide as its wakers need; each
+	 * priority executor's (docs/exec.md §15) as wide as its highest. */
+	C->rdy = ready_mask(C, names[0], C->prio ? width_of(C->inst[0].mask) : w);
+	C->inst[0].rdy = C->rdy;
+	for (int e = 1; C->prio && e < EXEC_MAX_LEVELS; e++)
+		if (C->inst[e].mask)
+			C->inst[e].rdy = ready_mask(C, names[2 + e], width_of(C->inst[e].mask));
+	struct type wk = {.kind = TY_ARRAY, .a = C->u32, .sub = ARR_FIXED, .len = w ? w : 1};
+	C->tqwhen = ir_static_new(ir, names[1], type_intern(&wk), IRS_RAM);
+	struct type ok = {.kind = TY_ARRAY, .a = C->u8, .sub = ARR_FIXED, .len = w ? w : 1};
+	C->tqwho = ir_static_new(ir, names[2], type_intern(&ok), IRS_RAM);
+	C->tqwhen->var = C->tqwho->var = 1;
+	return 0;
+}
+
+/* s is one of the program's statics again (a pass before this one may
+ * have dropped it, nothing referring to it yet). */
+static void keep_static(struct ir_program *ir, struct ir_static *s)
+{
+	for (uint32_t i = 0; i < ir->nstatics; i++)
+		if (ir->statics[i] == s)
+			return;
+	ir->statics = grow(&ir->a, ir->statics, ir->nstatics, &ir->capstatics, sizeof *ir->statics);
+	ir->statics[ir->nstatics++] = s;
+}
+
+/* A #[pool(dynamic, stack = …)] task (docs/stacks.md §11.1): its instances
+ * are drawn from its pinned data stack, as many as the stack holds (at
+ * most 255, a handle being a byte), each its state rounded up to the
+ * part's word; a spawn takes a free one below the stack's top or moves
+ * the top up by one, and the executor polls every one below the top. */
+static int dyn_task(struct ctx *C, struct task *T)
+{
+	struct ir_program *ir = C->ir;
+	struct ir_func *g = T->m->f;
+	uint32_t k = T->dyn - 1;
+	span at = T->nsites ? T->sites[0].in->sp : g->sp;
+	if (!C->full) {
+		err(C, at, "#[pool(dynamic, stack = …)] on async fn %s needs the full executor, "
+		    "[std] exec = \"full\" in mote.toml: the micro executor has no dynamic pools",
+		    g->name);
+		return -1;
+	}
+	if (type_is_affine(g->ret)) {
+		err(C, at, "spawning async fn %s, whose result has affine type %s, %s", g->name,
+		    tstr(g->ret), unsupported);
+		return -1;
+	}
+	if (k >= ir->nds || !ir->ds_region || !ir->ds_top[k]) {
+		err(C, g->sp, "the pinned data stack of async fn %s was not made", g->name);
+		return -1;
+	}
+	keep_static(ir, ir->ds_region);
+	keep_static(ir, ir->ds_top[k]);
+	uint32_t a = TARGET_USIZE_BITS / 8;
+	T->isize = (T->m->st->size + a - 1) / a * a;
+	uint32_t cap = ir->ds_share[k] / T->isize;
+	if (!cap) {
+		err(C, g->sp, "the pinned stack of async fn %s's pool holds %u bytes, less than one "
+		    "instance (%u bytes)", g->name, ir->ds_share[k], T->isize);
+		return -1;
+	}
+	T->slots = cap > 255 ? 255 : cap;
+	return 0;
+}
+
 static int tasks(struct ctx *C, struct ir_func **funcs, uint32_t nfuncs)
 {
 	struct ir_program *ir = C->ir;
@@ -1560,11 +1695,33 @@ static int tasks(struct ctx *C, struct ir_func **funcs, uint32_t nfuncs)
 			if (T && T->main == !pass)
 				C->tasks[C->ntasks++] = T;
 		}
+	/* The dynamic pools last: their wakers follow the static slots'. */
+	{
+		uint32_t n = 0;
+		struct task **dyn = arena_alloc(&C->a, (C->ntasks ? C->ntasks : 1) * sizeof *dyn);
+		uint32_t nd = 0;
+		for (uint32_t t = 0; t < C->ntasks; t++) {
+			struct task *T = C->tasks[t];
+			T->dyn = T->m->f->dynstack;
+			if (T->dyn && !T->main)
+				dyn[nd++] = T;
+			else
+				C->tasks[n++] = T;
+		}
+		memcpy(C->tasks + n, dyn, nd * sizeof *dyn);
+	}
 	int bad = 0;
 	for (uint32_t t = 0; t < C->ntasks; t++) {
 		struct task *T = C->tasks[t];
 		struct ir_func *g = T->m->f;
 		uint32_t pool = g->pool;
+		if (T->dyn && !T->main) {
+			if (dyn_task(C, T) != 0)
+				bad = 1;
+			for (uint32_t s = 0; s < T->nsites; s++)
+				C->siteslot[T->sites[s].in->k] = -1;
+			continue;
+		}
 		T->first = C->nslots;
 		T->slots = T->main ? 1 : 0;
 		for (uint32_t s = 0; s < T->nsites; s++) {
@@ -1590,7 +1747,14 @@ static int tasks(struct ctx *C, struct ir_func **funcs, uint32_t nfuncs)
 		}
 		if (pool)
 			T->slots = pool + (T->main ? 1 : 0);
-		if (!bad && C->nslots + T->slots > ASYNC_MAX_TASKS) {
+		if (!bad && C->full && C->nslots + T->slots > EXEC_MAX_WAKERS) {
+			span at = T->nsites ? T->sites[0].in->sp : g->sp;
+			err(C, at, "the program needs %u task slots, more than the full executor's "
+			    "EXEC_MAX_WAKERS (%d) ready bits; a #[pool(dynamic, stack = ...)] takes "
+			    "one for all its instances", C->nslots + T->slots, EXEC_MAX_WAKERS);
+			bad = 1;
+		}
+		if (!bad && !C->full && C->nslots + T->slots > ASYNC_MAX_TASKS) {
 			span at = T->nsites ? T->sites[0].in->sp : g->sp;
 			err(C, at, "the program needs %u task slots, more than the micro executor's "
 			    "ASYNC_MAX_TASKS (%d)", C->nslots + T->slots, ASYNC_MAX_TASKS);
@@ -1600,8 +1764,31 @@ static int tasks(struct ctx *C, struct ir_func **funcs, uint32_t nfuncs)
 	}
 	if (bad)
 		return -1;
+	/* Each dynamic pool's waker, after the static slots (§6, docs/exec.md
+	 * §14.3). */
+	uint32_t w = C->nslots;
+	for (uint32_t t = 0; t < C->ntasks; t++)
+		if (C->tasks[t]->dyn && !C->tasks[t]->main)
+			C->tasks[t]->first = w++;
+	C->nwakers = w;
+	/* Each executor's wakers (docs/exec.md §15): a task's slots, or its
+	 * dynamic pool's one waker, on the executor of its async fn. */
 	for (uint32_t t = 0; t < C->ntasks; t++) {
 		struct task *T = C->tasks[t];
+		uint32_t e = C->prio && !T->main ? T->m->f->exec : 0;
+		uint32_t n = T->dyn && !T->main ? 1 : T->slots;
+		for (uint32_t k = 0; k < n && e < EXEC_MAX_LEVELS && T->first + k < 32; k++)
+			C->inst[e].mask |= UINT32_C(1) << (T->first + k);
+	}
+	if (C->full && w > EXEC_MAX_WAKERS) {
+		err(C, C->tasks[C->ntasks - 1]->m->f->sp, "the program needs %u wakers, more than the "
+		    "full executor's EXEC_MAX_WAKERS (%d)", w, EXEC_MAX_WAKERS);
+		return -1;
+	}
+	for (uint32_t t = 0; t < C->ntasks; t++) {
+		struct task *T = C->tasks[t];
+		if (T->dyn && !T->main)
+			continue;
 		struct type key = {.kind = TY_ARRAY, .a = T->m->st->ty, .sub = ARR_FIXED,
 				   .len = T->slots};
 		const char *name = pname(C, "%s.slots", T->m->f->name);
@@ -1611,7 +1798,7 @@ static int tasks(struct ctx *C, struct ir_func **funcs, uint32_t nfuncs)
 		T->st->var = 1;
 		T->st->sp = T->m->f->sp;
 	}
-	return 0;
+	return C->full ? full_statics(C) : 0;
 }
 
 /* The function NAME of module MOD, lowered, or NULL. */
@@ -1686,6 +1873,23 @@ static int block_hooks(struct ctx *C, struct ir_func **funcs, uint32_t nfuncs,
 		return -1;
 	if (!any)
 		return 0;
+	if (ir->core) {
+		/* A core block's program has no executor and no tick (docs/cores.md
+		 * §5): a wait there re-tests its condition at each turn, which a
+		 * wait on the executor's events (time, a pin's edge) never sees. */
+		int events = 0;
+		for (uint32_t i = 0; i < ir->nstatics; i++)
+			events |= !strcmp(ir->statics[i]->name, "exec.event.round");
+		for (uint32_t i = 0; i < ir->nfuncs; i++)
+			if (events || !strcmp(ir->funcs[i]->name, "exec.event.ticked") ||
+			    !strcmp(ir->funcs[i]->name, "exec.event.changed")) {
+				err(C, first, ".block() on a wait for the executor's events (time, a pin's "
+				    "edge) never ends on core %u, which runs no executor and no tick: "
+				    "poll the hardware there (docs/cores.md §5)", ir->core);
+				return -1;
+			}
+		return 0;
+	}
 	C->spin = exec_hook(C, "spin");
 	/* The tick, when the program binds hal.timer.tick's handler: what
 	 * the executor's set-up does, docs/exec.md §4. */
@@ -1769,6 +1973,33 @@ static void auto_starts(struct ctx *C, struct ir_func **funcs, uint32_t nfuncs,
 
 /* ---- 6. cancellation ------------------------------------------------------ */
 
+/* The machine of function f, or NULL (a plain function). */
+static struct mach *mach_by_func(struct ctx *C, const struct ir_func *f)
+{
+	for (uint32_t i = 0; i < C->nm; i++)
+		if (C->m[i]->f == f)
+			return C->m[i];
+	return NULL;
+}
+
+/* Where the program's own code makes machine M cancellable: walking out
+ * through what made each machine needed, the first future made in a
+ * function of a module that is not the standard library's (the
+ * with_timeout or select a user wrote around a library's wait); 0 when
+ * the walk finds none. */
+static int user_site(const struct mach *M, span *at)
+{
+	for (uint32_t hop = 0; M && M->why_in && hop < ASYNC_MAX_NEST; hop++) {
+		const struct ir_func *f = M->why_f;
+		if (f && f->decl && f->decl->mod && !f->decl->mod->std) {
+			*at = M->why_in->sp;
+			return 1;
+		}
+		M = M->why_m;
+	}
+	return 0;
+}
+
 static void mark_cancels(struct ctx *C, struct ir_func **funcs, uint32_t nfuncs,
 			 struct fscan *scans)
 {
@@ -1787,7 +2018,13 @@ static void mark_cancels(struct ctx *C, struct ir_func **funcs, uint32_t nfuncs,
 					S->task[r]->flagged = 1;
 					S->task[r]->needed = 1;
 				} else if (S->fut[r] >= 0 && S->futs[S->fut[r]].kind == FS_NESTED) {
-					S->futs[S->fut[r]].g->needed = 1;
+					struct mach *g = S->futs[S->fut[r]].g;
+					if (!g->needed) {
+						g->why_in = S->futs[S->fut[r]].in;
+						g->why_f = f;
+						g->why_m = mach_by_func(C, f);
+					}
+					g->needed = 1;
 				}
 			}
 	}
@@ -1801,6 +2038,9 @@ static void mark_cancels(struct ctx *C, struct ir_func **funcs, uint32_t nfuncs,
 				for (uint32_t k = 0; k < M->pts[p].ncancels; k++) {
 					struct mach *g = M->S.futs[M->pts[p].cancels[k]].g;
 					if (!g->needed) {
+						g->why_in = M->S.futs[M->pts[p].cancels[k]].in;
+						g->why_f = M->f;
+						g->why_m = M;
 						g->needed = 1;
 						changed = 1;
 					}
@@ -1822,9 +2062,20 @@ static struct ir_func *find_closer(struct ctx *C, struct type *t)
 	for (int k = 0; k < 2 && mod && !fn; k++) {
 		struct decl *d = symtab_get(&mod->items, intern_cstr(&C->ir->p->names, names[k]));
 		if (!d || d->kind != DK_FN || !d->node || !d->ty || d->ty->kind != TY_FN ||
-		    d->ty->n != 1 || d->ty->list[0] != t || (d->node->flags & NF_ASYNC) ||
-		    (d->ty->a && d->ty->a->kind == TY_NEVER) || !ir_lowered_alone(d->node))
+		    d->ty->n != 1 || (d->node->flags & NF_ASYNC) ||
+		    (d->ty->a && d->ty->a->kind == TY_NEVER))
 			continue;
+		/* a generic struct's closer is generic too (fn release<T>(g:
+		 * Guard<T>)): the instance whose parameter is t */
+		struct type *pt = d->ty->list[0];
+		int generic = d->node->a && d->node->a->n;
+		if (generic ? pt->kind != TY_STRUCT || pt->decl != t->decl
+			    : pt != t || !ir_lowered_alone(d->node))
+			continue;
+		if (generic) {
+			fn = ir_lower_closer(C->ir, d, t);
+			continue;
+		}
 		fn = ir_lower_entry(C->ir, d);
 		if (fn && ir_lower_body(C->ir, fn) != 0)
 			fn = NULL;
@@ -1952,9 +2203,18 @@ static int check_closers(struct ctx *C)
 				if (seen[flds[k]])
 					continue;  /* one error per value */
 				seen[flds[k]] = 1;
-				if (can_close(C, M->fl[flds[k]].ty, at, M->f->name, where,
-					      M->fl[flds[k]].name, 0))
+				/* in a library's wait, the error goes to the program's
+				 * line that makes it cancellable, the note to the wait */
+				span uat;
+				int lib = M->f->decl && M->f->decl->mod && M->f->decl->mod->std &&
+					  user_site(M, &uat);
+				if (can_close(C, M->fl[flds[k]].ty, lib ? uat : at, M->f->name, where,
+					      M->fl[flds[k]].name, 0)) {
 					rc = -1;
+					if (lib)
+						note_at(at, "%s waits here holding '%s'", M->f->name,
+							M->fl[flds[k]].name);
+				}
 			}
 		}
 	}
@@ -2151,8 +2411,45 @@ static void e_idle_or_done(struct em *E, uint32_t s, uint32_t yes, uint32_t no, 
 }
 
 /* The address of slot idx (a u8 register or an immediate) of task T. */
+/* Instance i of a dynamic pool, at off = base + i × isize in the region
+ * (docs/stacks.md §11.1): its state's address. */
+static uint32_t e_dyn_at(struct em *E, struct task *T, struct ir_opnd off, span sp)
+{
+	struct ir_program *ir = E->C->ir;
+	struct ir_insn g = mk(IR_GLOBAL, sp);
+	g.glob = ir->ds_region;
+	g.dst = nreg(E, ref_to(E->C, ir->ds_region->ty));
+	put(E, &g);
+	struct ir_insn el = mk(IR_ELEM, sp);
+	el.a = (struct ir_opnd[]){R(g.dst), off};
+	el.n = 2;
+	el.dst = nreg(E, ref_to(E->C, ir->ds_region->ty->a));
+	put(E, &el);
+	struct ir_insn c = mk(IR_CAST, sp);
+	c.a = (struct ir_opnd[]){R(el.dst)};
+	c.n = 1;
+	c.dst = nreg(E, ref_to(E->C, T->m->st->ty));
+	put(E, &c);
+	return c.dst;
+}
+
+static uint32_t e_global(struct em *E, struct ir_static *g, span sp);
+static uint32_t e_cast(struct em *E, struct ir_opnd v, struct type *t, span sp);
+
 static uint32_t e_slot(struct em *E, struct task *T, struct ir_opnd idx, span sp)
 {
+	if (T->dyn && !T->main) {
+		uint32_t base = E->C->ir->ds_base[T->dyn - 1];
+		if (idx.kind == IRO_IMM)
+			return e_dyn_at(E, T, IMM(base + (int64_t)idx.imm * T->isize), sp);
+		struct ir_insn c = mk(IR_CAST, sp);
+		c.a = &idx;
+		c.n = 1;
+		c.dst = nreg(E, E->C->usize);
+		put(E, &c);
+		uint32_t m = e_op(E, IR_MUL, E->C->usize, R(c.dst), IMM(T->isize), sp);
+		return e_dyn_at(E, T, R(e_op(E, IR_ADD, E->C->usize, R(m), IMM(base), sp)), sp);
+	}
 	struct ir_insn g = mk(IR_GLOBAL, sp);
 	g.glob = T->st;
 	g.dst = nreg(E, ref_to(E->C, T->st->ty));
@@ -2314,6 +2611,41 @@ static struct ir_opnd e_find(struct em *E, struct task *T, uint32_t site, uint32
 	struct ctx *C = E->C;
 	uint32_t found = nblock(E);
 	*none = nblock(E);
+	if (T->dyn && !T->main) {
+		/* A dynamic pool (docs/stacks.md §11.1): the first free instance
+		 * below the stack's top, else the top moved up by one instance
+		 * when the stack has room (before the state is built there, so
+		 * the write hook sees it below the top), else none. */
+		struct ir_program *ir = C->ir;
+		struct type *u16 = t_int(C, "u16", 16);
+		uint32_t k = T->dyn - 1, base = ir->ds_base[k], end = base + T->slots * T->isize;
+		uint32_t i = nreg(E, C->u8), off = nreg(E, C->usize);
+		uint32_t head = nblock(E), body = nblock(E), next = nblock(E), up = nblock(E);
+		uint32_t bump = nblock(E);
+		e_copy(E, i, IMM(0), sp);
+		e_copy(E, off, IMM(base), sp);
+		e_br(E, head, sp);
+		E->cur = head;
+		uint32_t top = e_cast(E, R(e_load(E, e_global(E, ir->ds_top[k], sp), u16, sp)), C->usize,
+				      sp);
+		e_cbr(E, e_op(E, IR_LT, C->tbool, R(off), R(top), sp), body, up, sp);
+		E->cur = body;
+		uint32_t tp, tag, st = e_dyn_at(E, T, R(off), sp);
+		uint32_t s = e_state(E, st, &tp, &tag, sp, T->m->st);
+		e_idle_or_done(E, s, found, next, sp);
+		E->cur = next;
+		e_copy(E, i, R(e_op(E, IR_ADD, C->u8, R(i), IMM(1), sp)), sp);
+		e_copy(E, off, R(e_op(E, IR_ADD, C->usize, R(off), IMM(T->isize), sp)), sp);
+		e_br(E, head, sp);
+		E->cur = up;
+		e_cbr(E, e_op(E, IR_LT, C->tbool, R(off), IMM(end), sp), bump, *none, sp);
+		E->cur = bump;
+		uint32_t nt = e_op(E, IR_ADD, C->usize, R(off), IMM(T->isize), sp);
+		e_store(E, e_global(E, ir->ds_top[k], sp), R(e_cast(E, R(nt), u16, sp)), sp);
+		e_br(E, found, sp);
+		E->cur = found;
+		return R(i);
+	}
 	int32_t fixed = C->siteslot[site];
 	/* A site of async fn main outside any loop runs at most once, and only
 	 * it spawns into its slot: the slot is free (docs/async.md §6). */
@@ -2437,6 +2769,8 @@ static void e_spawn(struct em *E, const struct ir_insn *in)
 /* The index of T's slot idx in the whole task table. */
 static struct ir_opnd e_global_slot(struct em *E, struct task *T, struct ir_opnd idx, span sp)
 {
+	if (T->dyn && !T->main)   /* one waker for every instance */
+		return IMM(T->first);
 	if (!E->C->ready || !T->first)
 		return idx;
 	if (idx.kind == IRO_IMM)
@@ -2847,6 +3181,21 @@ static void build_poll(struct ctx *C, struct mach *M)
 			e_br(&E, E.bmap[pt->term->succ[0]], psp);
 			E.cur = none;
 			e_br(&E, pt->pend, psp);
+		} else if (pt->kind == PT_AWAIT && pt->term->n > 1) {
+			/* join (§8): every future is polled, and the point is ready
+			 * when all of them are; one that is done already is ready
+			 * at once when polled again. */
+			uint32_t all = nreg(&E, C->tbool);
+			e_copy(&E, all, IMM(1), psp);
+			for (uint32_t k = 0; k < pt->term->n; k++) {
+				uint32_t nx = nblock(&E), clr = nblock(&E);
+				e_ready(&E, pt->term->a[k].reg, nx, clr, psp);
+				E.cur = clr;
+				e_copy(&E, all, IMM(0), psp);
+				e_br(&E, nx, psp);
+				E.cur = nx;
+			}
+			e_cbr(&E, all, E.bmap[pt->term->succ[0]], pt->pend, psp);
 		} else {
 			for (uint32_t k = 0; k < pt->term->n; k++) {
 				uint32_t no = k + 1 < pt->term->n ? nblock(&E) : pt->pend;
@@ -2903,12 +3252,43 @@ static struct ir_static *glob_of(const struct ir_func *f, uint32_t r)
 	return g;
 }
 
+/* The poll of every instance of a dynamic pool below its stack's top
+ * (docs/stacks.md §11.1): its one waker stands for them all, and each
+ * polled instance tests its own condition (a free one returns at once). */
+static void e_poll_dyn(struct em *E, struct task *T, span sp)
+{
+	struct ctx *C = E->C;
+	struct ir_program *ir = C->ir;
+	uint32_t k = T->dyn - 1;
+	uint32_t off = nreg(E, C->usize), head = nblock(E), body = nblock(E), done = nblock(E);
+	e_copy(E, off, IMM(ir->ds_base[k]), sp);
+	e_br(E, head, sp);
+	E->cur = head;
+	uint32_t top = e_cast(E, R(e_load(E, e_global(E, ir->ds_top[k], sp), t_int(C, "u16", 16), sp)),
+			      C->usize, sp);
+	e_cbr(E, e_op(E, IR_LT, C->tbool, R(off), R(top), sp), body, done, sp);
+	E->cur = body;
+	e_call(E, T->m->st->poll, e_dyn_at(E, T, R(off), sp), sp);
+	e_copy(E, off, R(e_op(E, IR_ADD, C->usize, R(off), IMM(T->isize), sp)), sp);
+	e_br(E, head, sp);
+	E->cur = done;
+}
+
 /* The call of the poll of slot j of the task table, into register d. */
 static void e_poll_slot(struct em *E, uint32_t j, uint32_t d, span sp)
 {
 	struct ctx *C = E->C;
 	for (uint32_t t = 0; t < C->ntasks; t++) {
 		struct task *T = C->tasks[t];
+		if (T->dyn && !T->main) {
+			if (j == T->first) {
+				e_poll_dyn(E, T, sp);
+				if (d != IR_NONE)
+					e_copy(E, d, IMM(0), sp);
+				return;
+			}
+			continue;
+		}
 		if (j < T->first || j >= T->first + T->slots)
 			continue;
 		uint32_t r = e_call(E, T->m->st->poll, e_slot(E, T, IMM(j - T->first), sp), sp);
@@ -2918,6 +3298,312 @@ static void e_poll_slot(struct em *E, uint32_t j, uint32_t d, span sp)
 	}
 	if (d != IR_NONE)
 		e_copy(E, d, IMM(0), sp);
+}
+
+static uint32_t e_global(struct em *E, struct ir_static *g, span sp)
+{
+	struct ir_insn in = mk(IR_GLOBAL, sp);
+	in.glob = g;
+	in.dst = nreg(E, ref_to(E->C, g->ty));
+	put(E, &in);
+	return in.dst;
+}
+
+static uint32_t e_cast(struct em *E, struct ir_opnd v, struct type *t, span sp)
+{
+	struct ir_insn c = mk(IR_CAST, sp);
+	c.a = &v;
+	c.n = 1;
+	c.dst = nreg(E, t);
+	put(E, &c);
+	return c.dst;
+}
+
+/* The full executor's built-ins (docs/exec.md §14.2), expanded at their
+ * call: wake_bits(m) ORs m (cut to the wakers there are) into the ready
+ * mask, take_ready() swaps it with 0 and gives it as a u32, tq_when(i),
+ * tq_who(i) and their setters read and write entry i of the timer queue.
+ * They are in the branch of exec.event that only a program on the full
+ * executor lowers. */
+static void e_prio_builtin(struct em *E, const struct ir_insn *in);
+
+static void e_full_builtin(struct em *E, const struct ir_insn *in)
+{
+	struct ctx *C = E->C;
+	span sp = in->sp;
+	if (!C->rdy) {
+		err(C, sp, "%s belongs to the full executor, which this program does not run",
+		    ir_intrinsic_name(in->aux));
+		return;
+	}
+	if (in->aux == IRI_TAKE_LEVEL || in->aux == IRI_POLL_LEVEL || in->aux == IRI_PEND_TOP ||
+	    in->aux == IRI_LEVELS_START || (in->aux == IRI_WAKE_BITS && C->prio)) {
+		e_prio_builtin(E, in);
+		return;
+	}
+	struct type *mt = C->rdy->ty->list[0];
+	if (in->aux == IRI_WAKE_BITS || in->aux == IRI_TAKE_READY) {
+		uint32_t g = e_global(E, C->rdy, sp);
+		if (in->aux == IRI_TAKE_READY) {
+			/* The executor calls it with interrupts masked: a load and a
+			 * store of 0, which nothing can come between. */
+			struct ir_insn ld = mk(IR_INTRINSIC, sp);
+			ld.aux = IRI_ATOMIC_LOAD;
+			ld.a = (struct ir_opnd[]){R(g)};
+			ld.n = 1;
+			ld.dst = nreg(E, mt);
+			put(E, &ld);
+			struct ir_insn st = mk(IR_INTRINSIC, sp);
+			st.aux = IRI_ATOMIC_STORE;
+			st.a = (struct ir_opnd[]){R(g), IMM(0)};
+			st.n = 2;
+			put(E, &st);
+			if (in->dst != IR_NONE) {
+				if (mt == C->u32) {
+					e_copy(E, in->dst, R(ld.dst), sp);
+				} else {
+					struct ir_insn c = mk(IR_CAST, sp);
+					c.a = (struct ir_opnd[]){R(ld.dst)};
+					c.n = 1;
+					c.dst = in->dst;
+					put(E, &c);
+				}
+			}
+			return;
+		}
+		struct ir_insn at = mk(IR_INTRINSIC, sp);
+		at.aux = in->aux == IRI_WAKE_BITS ? IRI_ATOMIC_OR : IRI_ATOMIC_SWAP;
+		struct ir_opnd ops[2] = {R(g), IMM(0)};
+		if (in->aux == IRI_WAKE_BITS) {
+			uint64_t all = C->nwakers >= 32 ? 0xFFFFFFFFu : (UINT64_C(1) << C->nwakers) - 1;
+			if (in->a[0].kind == IRO_IMM) {
+				ops[1] = IMM((int64_t)((uint64_t)in->a[0].imm & all));
+			} else {
+				uint32_t m = e_op(E, IR_AND, C->u32, in->a[0], IMM((int64_t)all), sp);
+				ops[1] = R(mt == C->u32 ? m : e_cast(E, R(m), mt, sp));
+			}
+		} else {
+			at.dst = nreg(E, mt);
+		}
+		at.a = ops;
+		at.n = 2;
+		put(E, &at);
+		if (in->aux == IRI_TAKE_READY && in->dst != IR_NONE) {
+			if (mt == C->u32) {
+				e_copy(E, in->dst, R(at.dst), sp);
+			} else {
+				struct ir_insn c = mk(IR_CAST, sp);
+				c.a = (struct ir_opnd[]){R(at.dst)};
+				c.n = 1;
+				c.dst = in->dst;
+				put(E, &c);
+			}
+		}
+		return;
+	}
+	int when = in->aux == IRI_TQ_WHEN || in->aux == IRI_TQ_SET_WHEN;
+	struct ir_static *s = when ? C->tqwhen : C->tqwho;
+	uint32_t g = e_global(E, s, sp);
+	struct ir_opnd ix = in->a[0];
+	if (ix.kind == IRO_REG)
+		ix = R(e_cast(E, ix, C->usize, sp));
+	struct ir_insn el = mk(IR_ELEM, sp);
+	el.a = (struct ir_opnd[]){R(g), ix};
+	el.n = 2;
+	el.dst = nreg(E, ref_to(C, s->ty->a));
+	put(E, &el);
+	if (in->aux == IRI_TQ_WHEN || in->aux == IRI_TQ_WHO) {
+		struct ir_insn l = mk(IR_LOAD, sp);
+		l.space = IRS_RAM;
+		l.a = (struct ir_opnd[]){R(el.dst)};
+		l.n = 1;
+		l.dst = in->dst != IR_NONE ? in->dst : nreg(E, s->ty->a);
+		put(E, &l);
+	} else {
+		e_store(E, el.dst, in->a[1], sp);
+	}
+}
+
+/* ---- the priority executors (docs/exec.md §15) ---------------------------- */
+
+/* A store of v into the System Control Space word at addr (the NVIC's and
+ * the SCB's, ARMv6-M and ARMv8-M alike). */
+static void e_scs(struct em *E, uint32_t addr, uint32_t v, const char *name, span sp)
+{
+	struct ir_insn st = mk(IR_STORE, sp);
+	st.space = IRS_IO;
+	st.a = (struct ir_opnd[]){IMM(addr), IMM(v)};
+	st.n = 2;
+	st.name = name;
+	put(E, &st);
+}
+
+/* Pends executor e's software interrupt: PendSV through ICSR.PENDSVSET,
+ * an external interrupt n through NVIC_ISPR. */
+static void e_pend(struct em *E, int e, span sp)
+{
+	const struct mf_executor *x = &E->C->ir->p->manifest->executors[e - 1];
+	if (x->vector == 13) {
+		e_scs(E, 0xE000ED04u, UINT32_C(1) << 28, "ICSR", sp);
+	} else {
+		uint32_t n = x->vector - 15;
+		e_scs(E, 0xE000E200u + 4 * (n / 32), UINT32_C(1) << (n % 32), "NVIC_ISPR", sp);
+	}
+}
+
+/* The highest priority executor the program has (1 high, else 2 mid). */
+static int top_level(const struct ctx *C)
+{
+	return C->inst[1].rdy ? 1 : 2;
+}
+
+static void e_prio_builtin(struct em *E, const struct ir_insn *in)
+{
+	struct ctx *C = E->C;
+	span sp = in->sp;
+	if (!C->prio) {
+		err(C, sp, "%s belongs to the priority executors, which this program does not have",
+		    ir_intrinsic_name(in->aux));
+		return;
+	}
+	const struct manifest *m = C->ir->p->manifest;
+	int e = in->n && in->a[0].kind == IRO_IMM ? (int)in->a[0].imm : 0;
+	if ((in->aux == IRI_TAKE_LEVEL || in->aux == IRI_POLL_LEVEL) &&
+	    (e < 1 || e >= EXEC_MAX_LEVELS || !C->inst[e].rdy)) {
+		err(C, sp, "%s of executor %d, which the program does not have",
+		    ir_intrinsic_name(in->aux), e);
+		return;
+	}
+	switch (in->aux) {
+	case IRI_WAKE_BITS: {
+		/* Each executor's bits of m into its mask; a priority executor
+		 * whose bits are there is pended, so its tasks run before what
+		 * the interrupt or the lower executor was doing goes on. */
+		struct ir_opnd mo = in->a[0];
+		for (int k = 0; k < EXEC_MAX_LEVELS; k++) {
+			struct inst *I = &C->inst[k];
+			if (!I->rdy || !I->mask)
+				continue;
+			struct type *mt = I->rdy->ty->list[0];
+			struct ir_opnd x;
+			if (mo.kind == IRO_IMM) {
+				uint64_t v = (uint64_t)mo.imm & I->mask;
+				if (!v)
+					continue;
+				x = IMM((int64_t)v);
+			} else {
+				uint32_t r = e_op(E, IR_AND, C->u32, mo, IMM((int64_t)I->mask), sp);
+				x = R(mt == C->u32 ? r : e_cast(E, R(r), mt, sp));
+			}
+			uint32_t g = e_global(E, I->rdy, sp);
+			struct ir_insn at = mk(IR_INTRINSIC, sp);
+			at.aux = IRI_ATOMIC_OR;
+			at.a = (struct ir_opnd[]){R(g), x};
+			at.n = 2;
+			put(E, &at);
+			if (!k)
+				continue;
+			if (mo.kind == IRO_IMM) {
+				e_pend(E, k, sp);
+				continue;
+			}
+			uint32_t yes = nblock(E), join = nblock(E);
+			e_cbr(E, e_op(E, IR_NE, C->tbool, x, IMM(0), sp), yes, join, sp);
+			E->cur = yes;
+			e_pend(E, k, sp);
+			e_br(E, join, sp);
+			E->cur = join;
+		}
+		return;
+	}
+	case IRI_TAKE_LEVEL: {
+		/* An interrupt may set bits at any time: one atomic swap. */
+		struct ir_static *s = C->inst[e].rdy;
+		struct type *mt = s->ty->list[0];
+		struct ir_insn at = mk(IR_INTRINSIC, sp);
+		at.aux = IRI_ATOMIC_SWAP;
+		at.a = (struct ir_opnd[]){R(e_global(E, s, sp)), IMM(0)};
+		at.n = 2;
+		at.dst = nreg(E, mt);
+		put(E, &at);
+		if (in->dst != IR_NONE) {
+			if (mt == C->u32)
+				e_copy(E, in->dst, R(at.dst), sp);
+			else {
+				struct ir_insn c = mk(IR_CAST, sp);
+				c.a = (struct ir_opnd[]){R(at.dst)};
+				c.n = 1;
+				c.dst = in->dst;
+				put(E, &c);
+			}
+		}
+		return;
+	}
+	case IRI_POLL_LEVEL: {
+		/* For each of executor e's wakers whose bit m has, in waker
+		 * order: the waker being polled, then its poll. */
+		if (!C->setcur) {
+			err(C, sp, "poll_level needs exec.event.set_current");
+			return;
+		}
+		for (uint32_t j = 0; j < C->nwakers && j < 32; j++) {
+			if (!(C->inst[e].mask >> j & 1))
+				continue;
+			uint32_t yes = nblock(E), no = nblock(E);
+			uint32_t b = e_op(E, IR_AND, C->u32, in->a[1], IMM((int64_t)(UINT32_C(1) << j)), sp);
+			e_cbr(E, e_op(E, IR_NE, C->tbool, R(b), IMM(0), sp), yes, no, sp);
+			E->cur = yes;
+			struct ir_insn sc = mk(IR_CALL, sp);
+			sc.callee = C->setcur;
+			sc.a = (struct ir_opnd[]){IMM(j)};
+			sc.n = 1;
+			put(E, &sc);
+			e_poll_slot(E, j, IR_NONE, sp);
+			e_br(E, no, sp);
+			E->cur = no;
+		}
+		return;
+	}
+	case IRI_PEND_TOP:
+		e_pend(E, top_level(C), sp);
+		return;
+	case IRI_LEVELS_START: {
+		/* Each priority executor's priority (SHPR3 for PendSV, NVIC_IPR for
+		 * an interrupt) and an interrupt's enable bit: whole words, which
+		 * hold their reset 0 still (the executor's set-up runs first). */
+		struct scsw { uint32_t addr, v; const char *name; } w[2 * MF_MAX_EXECUTORS];
+		uint32_t nw = 0;
+		for (int k = 1; k < EXEC_MAX_LEVELS; k++) {
+			if (!C->inst[k].rdy)
+				continue;
+			const struct mf_executor *x = &m->executors[k - 1];
+			uint32_t at[2], v[2], n = 0;
+			const char *nm[2];
+			if (x->vector == 13) {
+				at[n] = 0xE000ED20u, v[n] = (uint32_t)x->priority << 16, nm[n++] = "SHPR3";
+			} else {
+				uint32_t q = x->vector - 15;
+				at[n] = 0xE000E400u + 4 * (q / 4), v[n] = (uint32_t)x->priority << (8 * (q % 4));
+				nm[n++] = "NVIC_IPR";
+				at[n] = 0xE000E100u + 4 * (q / 32), v[n] = UINT32_C(1) << (q % 32);
+				nm[n++] = "NVIC_ISER";
+			}
+			for (uint32_t i = 0; i < n; i++) {
+				uint32_t j = 0;
+				while (j < nw && w[j].addr != at[i])
+					j++;
+				if (j == nw)
+					w[nw++] = (struct scsw){at[i], 0, nm[i]};
+				w[j].v |= v[i];
+			}
+		}
+		for (uint32_t j = 0; j < nw; j++)
+			e_scs(E, w[j].addr, w[j].v, w[j].name, sp);
+		return;
+	}
+	default:
+		return;
+	}
 }
 
 /* Rewrites the executor's built-ins in every function: slots() is the
@@ -2936,10 +3622,14 @@ static void exec_rewrite(struct ctx *C)
 			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
 				struct ir_insn in = f->blocks[b].ins[i];
 				int any = 0;
-				if (in.op == IR_INTRINSIC && in.aux == IRI_SLOTS) {
+				if (in.op == IR_INTRINSIC && (in.aux == IRI_SLOTS || in.aux == IRI_TOP)) {
+					if (in.aux == IRI_TOP && !C->prio)
+						err(C, in.sp, "top belongs to the priority executors, which this "
+						    "program does not have");
 					struct ir_insn c = mk(IR_COPY, in.sp);
 					c.a = arena_alloc(&ir->a, sizeof *c.a);
-					c.a[0] = IMM(C->nslots);
+					c.a[0] = IMM(in.aux == IRI_TOP ? top_level(C)
+						     : C->full ? C->nwakers : C->nslots);
 					c.n = 1;
 					c.dst = in.dst;
 					f->blocks[b].ins[i] = c;
@@ -2957,7 +3647,13 @@ static void exec_rewrite(struct ctx *C)
 					int hit = waited(C, g, &any);
 					store = hit || any;
 				}
-				if (!(in.op == IR_INTRINSIC && in.aux == IRI_POLL) && !store)
+				int fx = in.op == IR_INTRINSIC &&
+					 (in.aux == IRI_WAKE_BITS || in.aux == IRI_TAKE_READY ||
+					  in.aux == IRI_TQ_WHEN || in.aux == IRI_TQ_SET_WHEN ||
+					  in.aux == IRI_TQ_WHO || in.aux == IRI_TQ_SET_WHO ||
+					  in.aux == IRI_TAKE_LEVEL || in.aux == IRI_POLL_LEVEL ||
+					  in.aux == IRI_PEND_TOP || in.aux == IRI_LEVELS_START);
+				if (!(in.op == IR_INTRINSIC && in.aux == IRI_POLL) && !store && !fx)
 					continue;
 				/* Split: the rest of the block goes on in cont. */
 				uint32_t cont = ir_block_new(ir, f);
@@ -2966,9 +3662,16 @@ static void exec_rewrite(struct ctx *C)
 					ir_append(ir, f, cont, &bb->ins[k]);
 				bb->n = i;
 				E.cur = b;
-				if (store) {
+				if (fx) {
+					e_full_builtin(&E, &in);
+				} else if (store) {
 					ir_append(ir, f, b, &in);
 					e_hook(&E, C->wake, IMM(0), in.sp);
+				} else if (in.a[0].kind == IRO_IMM && C->prio &&
+					   (in.a[0].imm >= 32 || !(C->inst[0].mask >> in.a[0].imm & 1))) {
+					/* thread mode's loop polls its own wakers only (§15) */
+					if (in.dst != IR_NONE)
+						e_copy(&E, in.dst, IMM(0), in.sp);
 				} else if (in.a[0].kind == IRO_IMM) {
 					e_poll_slot(&E, (uint32_t)in.a[0].imm, in.dst, in.sp);
 				} else {
@@ -3063,6 +3766,7 @@ static struct ir_func *new_fn(struct ctx *C, struct mach *M, const char *suffix,
 	g->ret = ret;
 	g->sp = M->f->sp;
 	g->nparams = 1;
+	g->flags = M->f->flags & IRF_RAM;   /* #[ram] async fn: its poll function in SRAM */
 	g->byval = arena_alloc(&C->ir->a, 1);
 	ir_reg_new(C->ir, g, ref_to(C, M->st->ty), "s");
 	return g;
@@ -3116,14 +3820,205 @@ static void report(struct ctx *C)
 	     plural(bytes, "byte", "bytes"));
 }
 
+/* ---- .block() on a call that never suspends (§10) ------------------------- */
+
+/* Does g, an async function, finish at its first poll whatever happens:
+ * no await, select, spawn, cancel, nested future, wait or block in it?
+ * And does its result come back as a call's would: none, a scalar, or an
+ * aggregate through its sret parameter (a Result), which the block's
+ * destination becomes? */
+static int never_suspends(const struct ir_func *g)
+{
+	if (!(g->flags & IRF_ASYNC) || !(g->flags & IRF_LOWERED) || (g->flags & IRF_FAILED) ||
+	    g->nawait)
+		return 0;
+	const struct type *r = g->ret;
+	if (!g->sret && r && r->kind != TY_UNIT && r->kind != TY_INT && r->kind != TY_BOOL &&
+	    r->kind != TY_UNITQ && r->kind != TY_REF)
+		return 0;
+	for (uint32_t b = 0; b < g->nblocks; b++)
+		for (uint32_t i = 0; i < g->blocks[b].n; i++) {
+			const struct ir_insn *in = &g->blocks[b].ins[i];
+			if ((ir_op_flags(in->op) & IR_ASYNC) ||
+			    (in->op == IR_INTRINSIC && (in->aux == IRI_BLOCK || in->aux == IRI_WAIT ||
+							in->aux == IRI_PENDING || in->aux == IRI_SLOTS ||
+							in->aux == IRI_POLL)))
+				return 0;
+		}
+	return 1;
+}
+
+static uint32_t reg_uses(const struct ir_func *f, uint32_t r)
+{
+	uint32_t n = 0;
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			for (uint32_t k = 0; k < in->n; k++)
+				n += in->a[k].kind == IRO_REG && in->a[k].reg == r;
+			n += in->sret == r;
+		}
+	return n;
+}
+
+/* Is the instruction at f's block b, index i, `block(%f)` right after
+ * `%f = future @G(...)`, %f used nowhere else, G never suspending? */
+static struct ir_func *plain_block(const struct ir_func *f, uint32_t b, uint32_t i)
+{
+	const struct ir_block *bl = &f->blocks[b];
+	const struct ir_insn *in = &bl->ins[i], *fu = i ? &bl->ins[i - 1] : NULL;
+	if (in->op != IR_INTRINSIC || in->aux != IRI_BLOCK || in->n != 1 ||
+	    in->a[0].kind != IRO_REG || !fu || fu->op != IR_FUTURE || fu->dst != in->a[0].reg ||
+	    !fu->callee || !never_suspends(fu->callee) || reg_uses(f, fu->dst) != 1)
+		return NULL;
+	return fu->callee;
+}
+
+/* doc.pdf: "Code without an executor, and tests, call rx.read().block(),
+ * which spins on the spot". When the function blocked on finishes at its
+ * first poll (§10), the future and the block are the plain call: no state
+ * slot, no poll. Only when every future of the function is such a block,
+ * so it is no machine at all and becomes a plain function. mote size
+ * --traps lists the block all the same (it reads the IR before this
+ * pass). Returns the number of blocks made calls. */
+static uint32_t plain_calls(struct ir_program *ir)
+{
+	uint32_t nf = ir->nfuncs, made = 0;
+	if (!nf)
+		return 0;
+	/* `%f = future ; %d = addr $s ; block(%f) -> [%d]`, the destination of
+	 * an aggregate result made between them, is the same with the addr
+	 * first: it does not read %f. */
+	for (uint32_t i = 0; i < nf; i++) {
+		struct ir_func *f = ir->funcs[i];
+		for (uint32_t b = 0; f->flags & IRF_LOWERED && b < f->nblocks; b++) {
+			struct ir_block *bl = &f->blocks[b];
+			for (uint32_t k = 2; k < bl->n; k++) {
+				struct ir_insn *in = &bl->ins[k], *ad = &bl->ins[k - 1], *fu = &bl->ins[k - 2];
+				if (in->op == IR_INTRINSIC && in->aux == IRI_BLOCK && ad->op == IR_ADDR &&
+				    fu->op == IR_FUTURE && fu->callee && never_suspends(fu->callee) &&
+				    in->sret == ad->dst && in->n == 1 &&
+				    in->a[0].kind == IRO_REG && in->a[0].reg == fu->dst) {
+					struct ir_insn t = *ad;
+					*ad = *fu;
+					*fu = t;
+				}
+			}
+		}
+	}
+	/* Per function: its futures, and how many are plain blocks. */
+	arena ta = {0};
+	uint32_t *futs = arena_alloc(&ta, nf * sizeof *futs), *plain = arena_alloc(&ta, nf * sizeof *plain);
+	memset(futs, 0, nf * sizeof *futs);
+	memset(plain, 0, nf * sizeof *plain);
+	for (uint32_t i = 0; i < nf; i++)
+		ir->funcs[i]->mark = i;
+	for (uint32_t i = 0; i < nf; i++) {
+		const struct ir_func *f = ir->funcs[i];
+		if (!(f->flags & IRF_LOWERED))
+			continue;
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+				const struct ir_insn *in = &f->blocks[b].ins[k];
+				if ((in->op == IR_FUTURE || in->op == IR_SPAWN) && in->callee)
+					futs[in->callee->mark]++;
+				struct ir_func *g = plain_block(f, b, k);
+				if (g)
+					plain[g->mark]++;
+			}
+	}
+	for (uint32_t i = 0; i < nf; i++) {
+		struct ir_func *f = ir->funcs[i];
+		if (!(f->flags & IRF_LOWERED))
+			continue;
+		for (uint32_t b = 0; b < f->nblocks; b++) {
+			struct ir_block *bl = &f->blocks[b];
+			for (uint32_t k = 0; k < bl->n; k++) {
+				struct ir_func *g = plain_block(f, b, k);
+				if (!g || plain[g->mark] != futs[g->mark])
+					continue;
+				struct ir_insn *fu = &bl->ins[k - 1];
+				fu->op = IR_CALL;
+				fu->dst = bl->ins[k].dst;
+				fu->sret = bl->ins[k].sret;   /* an aggregate result: the block's destination */
+				memmove(&bl->ins[k], &bl->ins[k + 1], (bl->n - k - 1) * sizeof *bl->ins);
+				bl->n--;
+				k--;
+				made++;
+			}
+		}
+	}
+	for (uint32_t i = 0; i < nf; i++)
+		if (futs[i] && plain[i] == futs[i])
+			ir->funcs[i]->flags &= ~(uint32_t)IRF_ASYNC;
+	arena_free(&ta);
+	if (made)
+		vlog(ir, "async: %u .block() of a call that never suspends made the call\n", made);
+	return made;
+}
+
 int pass_async(struct ir_program *ir)
 {
+	/* A function whose only blocks were such calls is one too, once they
+	 * are calls: again until nothing changes (each round makes at least
+	 * one block a call, so at most as many rounds as blocks). */
+	while (plain_calls(ir))
+		;
 	struct ctx Cx;
 	struct ctx *C = &Cx;
 	memset(C, 0, sizeof *C);
 	C->ir = ir;
 	C->u8 = t_int(C, "u8", 8);
+	C->u32 = t_int(C, "u32", 32);
 	C->usize = t_int(C, "usize", TARGET_USIZE_BITS);
+	/* async fn main runs on the full executor (docs/exec.md §14) */
+	for (uint32_t i = 0; i < ir->nfuncs; i++)
+		if ((ir->funcs[i]->flags & IRF_START) && ir->p->exec_full)
+			C->full = 1;
+	/* priority executors (docs/exec.md §15): calls_check has refused them
+	 * anywhere but on the full executor of a part that names their vectors */
+	C->prio = C->full && ir->p->exec_levels != 0;
+	/* [std] tick (docs/exec.md §14.4): what the part's timer can make. An
+	 * AVR's tick is Timer0's overflow, 256 counts of the clock divided by
+	 * 8, 64, 256 or 1024 (both executors); on a Cortex-M part the micro
+	 * executor's tick is an alarm every tick of the 1 µs count, at least
+	 * 10 µs apart, and the full executor's clock is that count itself. */
+	for (uint32_t i = 0; i < ir->nfuncs && ir->p->cfg.tick_us; i++) {
+		if (!(ir->funcs[i]->flags & IRF_START))
+			continue;
+		int arm = ir->p->family && !strcmp(ir->p->family, "arm");
+		uint64_t us = ir->p->cfg.tick_us, hz = ir->p->manifest ? ir->p->manifest->clock_hz : 0;
+		if (arm && C->full && us != 1) {
+			err(C, ir->p->cfg.tick_sp, "[std] tick: the full executor counts the part's 1 µs "
+			    "timer and its alarm interrupts only at a deadline, so a coarser tick would "
+			    "save nothing and lose resolution; tick = \"1us\" is the one tick here "
+			    "(docs/exec.md §14.4)");
+		} else if (arm && !C->full && us < 10) {
+			err(C, ir->p->cfg.tick_sp, "[std] tick: the micro executor's tick is an alarm "
+			    "every tick, and one under 10us would leave the core no time between them; "
+			    "tick = \"10us\" to \"1s\" (docs/exec.md §13)");
+		} else if (!arm && hz) {
+			static const uint32_t pre[4] = {8, 64, 256, 1024};
+			int ok = 0;
+			char list[160];
+			size_t len = 0;
+			list[0] = 0;
+			for (int k = 0; k < 4; k++) {
+				uint64_t num = 256000000ull * pre[k];
+				ok |= us * hz == num;
+				if (num % hz == 0)
+					len += (size_t)snprintf(list + len, sizeof list - len, "%s\"%lluus\"",
+								len ? (k == 3 ? " or " : ", ") : "",
+								(unsigned long long)(num / hz));
+			}
+			if (!ok)
+				err(C, ir->p->cfg.tick_sp, "[std] tick: the %s at %llu Hz counts Timer0's "
+				    "overflow, 256 counts of its clock divided by 8, 64, 256 or 1024: tick = "
+				    "%s (docs/exec.md §14.4)", ir->p->manifest->name,
+				    (unsigned long long)hz, len ? list : "none of them in whole microseconds");
+		}
+		break;
+	}
 	C->ram = intern_cstr(&ir->p->names, "ram");
 	{
 		struct type k = {.kind = TY_BOOL};
@@ -3199,9 +4094,7 @@ int pass_async(struct ir_program *ir)
 	/* What the closers reach, lowered now; none of it may be async. */
 	for (uint32_t i = nfuncs; i < ir->nfuncs; i++) {
 		struct ir_func *g = ir->funcs[i];
-		if (!(g->flags & (IRF_LOWERED | IRF_FAILED)) && (g->ntargs || g->nspaces)) {
-			err(C, g->sp, "the instance %s, which a closer needs, %s", g->name, unsupported);
-		} else if (ir_lower_body(ir, g) == 0) {
+		if (ir_lower_body(ir, g) == 0) {
 			struct fscan S;
 			memset(&S, 0, sizeof S);
 			if ((g->flags & IRF_ASYNC) || (scan_fn(C, g, &S) == 0 && S.busy))
@@ -3219,6 +4112,21 @@ int pass_async(struct ir_program *ir)
 			C->wake = exec_hook(C, "wake");
 		}
 	if (block_hooks(C, funcs, nfuncs, scans) != 0)
+		goto out;
+	/* What the hooks call, lowered now (exec.event.spin calls latch on a
+	 * Cortex-M part, tick_start the manifest's exec_tick): a function
+	 * without a body would be a call into nothing. */
+	for (uint32_t i = nfuncs; i < ir->nfuncs; i++) {
+		struct ir_func *g = ir->funcs[i];
+		if (g->flags & (IRF_LOWERED | IRF_FAILED))
+			continue;
+		if (g->ntargs || g->nspaces)
+			err(C, g->sp, "the instance %s, which the executor's hooks need, %s", g->name,
+			    unsupported);
+		else
+			ir_lower_body(ir, g);
+	}
+	if (C->errors || diag_error_count())
 		goto out;
 	auto_starts(C, funcs, nfuncs, scans);
 	if (diag_error_count())
@@ -3266,8 +4174,12 @@ int pass_async(struct ir_program *ir)
 	ir->tasks = arena_alloc(&ir->a, (C->ntasks ? C->ntasks : 1) * sizeof *ir->tasks);
 	for (uint32_t t = 0; t < C->ntasks; t++) {
 		const struct task *T = C->tasks[t];
-		ir->tasks[ir->ntasks++] = (struct ir_task){T->m->st, T->slots, T->first, T->st, T->main};
+		ir->tasks[ir->ntasks++] = (struct ir_task){T->m->st, T->slots, T->first, T->st, T->main,
+							  T->main ? 0 : T->dyn, T->isize,
+							  (uint8_t)(C->prio && !T->main ? T->m->f->exec : 0)};
 	}
+	if (C->prio)   /* poll_level sets the waker being polled (docs/exec.md §15) */
+		C->setcur = exec_hook(C, "set_current");
 	exec_rewrite(C);
 	/* A hook nothing calls goes (it was lowered for the rewrite). */
 	struct ir_func *hooks[] = {C->ready, C->wake, C->spin, C->tick};
@@ -3319,23 +4231,74 @@ static void print_fields(FILE *out, const struct ir_state *st, uint32_t base, in
 	}
 }
 
-void async_print_tasks(const struct ir_program *ir, FILE *out)
+/* ", executor high": a task's executor where the program has priority
+ * executors (docs/exec.md §15); "" otherwise. */
+static const char *level_text(int levels, uint8_t e)
+{
+	if (!levels)
+		return "";
+	return e == 1 ? ", executor high" : e == 2 ? ", executor mid" : ", executor low";
+}
+
+static void print_tasks(const struct ir_program *ir, int full, int levels, FILE *out)
 {
 	if (!ir->ntasks) {
 		fputs("no tasks\n", out);
 		return;
 	}
-	uint32_t bytes = 0, slots = 0;
+	uint32_t bytes = 0, slots = 0, dyn = 0;
 	for (uint32_t t = 0; t < ir->ntasks; t++) {
 		const struct ir_task *T = &ir->tasks[t];
+		if (T->dynstack) {   /* docs/stacks.md §11.1 */
+			fprintf(out, "task %s: %u %s, up to %u instances of %u bytes in data stack %u "
+				"(#[pool(dynamic)], waker %u, poll %s%s)\n", T->m->name, T->m->size,
+				plural(T->m->size, "byte", "bytes"), T->slots, T->isize, T->dynstack - 1,
+				T->first, T->m->poll->name, level_text(levels, T->exec));
+			print_fields(out, T->m, 0, 0, 0);
+			dyn++;
+			continue;
+		}
 		uint32_t total = T->slots * T->m->size;
-		fprintf(out, "task %s: %u %s x %u %s = %u %s (@%s, poll %s)\n", T->m->name, T->m->size,
+		fprintf(out, "task %s: %u %s x %u %s = %u %s (@%s, poll %s%s)\n", T->m->name, T->m->size,
 			plural(T->m->size, "byte", "bytes"), T->slots, plural(T->slots, "slot", "slots"),
-			total, plural(total, "byte", "bytes"), T->st->name, T->m->poll->name);
+			total, plural(total, "byte", "bytes"), T->st->name, T->m->poll->name,
+			level_text(levels, T->exec));
 		print_fields(out, T->m, 0, 0, 0);
 		bytes += total;
 		slots += T->slots;
 	}
-	fprintf(out, "%u %s, %u of %d slots, %u %s\n", ir->ntasks, plural(ir->ntasks, "task", "tasks"),
-		slots, ASYNC_MAX_TASKS, bytes, plural(bytes, "byte", "bytes"));
+	if (full && levels) {   /* docs/exec.md §15 */
+		const struct manifest *m = ir->p->manifest;
+		fprintf(out, "%u %s, %u %s, %u of %d wakers, %u %s; executors: low in thread mode",
+			ir->ntasks, plural(ir->ntasks, "task", "tasks"), slots, plural(slots, "slot", "slots"),
+			slots + dyn, EXEC_MAX_WAKERS, bytes, plural(bytes, "byte", "bytes"));
+		for (uint32_t e = 1; m && e <= m->nexecutors; e++)
+			if (levels >> e & 1)
+				fprintf(out, ", %s in %s (priority 0x%02X)", m->executors[e - 1].level,
+					m->vectors[m->executors[e - 1].vector], m->executors[e - 1].priority);
+		fputc('\n', out);
+	} else if (full) {   /* docs/exec.md §14.3 */
+		fprintf(out, "%u %s, %u %s, %u of %d wakers (the full executor), %u %s\n", ir->ntasks,
+			plural(ir->ntasks, "task", "tasks"), slots, plural(slots, "slot", "slots"),
+			slots + dyn, EXEC_MAX_WAKERS, bytes, plural(bytes, "byte", "bytes"));
+	} else {
+		fprintf(out, "%u %s, %u of %d slots, %u %s\n", ir->ntasks,
+			plural(ir->ntasks, "task", "tasks"), slots, ASYNC_MAX_TASKS, bytes,
+			plural(bytes, "byte", "bytes"));
+	}
+}
+
+/* Each program's tasks (docs/cores.md §8): core 0's, then each core
+ * block's that runs an executor, after "the program of core N:". */
+void async_print_tasks(const struct ir_program *ir, FILE *out)
+{
+	int full, levels;
+	cores_exec(ir->p, 0, &full, &levels);
+	print_tasks(ir, full, levels, out);
+	for (uint32_t k = 1; k < 4; k++)
+		for (const struct ir_program *c = ir->linked; c; c = c->linked)
+			if (c->core == k && cores_exec(ir->p, k, &full, &levels)) {
+				fprintf(out, "the program of core %u:\n", k);
+				print_tasks(c, full, levels, out);
+			}
 }

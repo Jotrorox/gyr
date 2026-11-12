@@ -1,0 +1,4 @@
+# The cpu engine on an ATtiny85 at 8 MHz (docs/program.md §17.3: too slow for WS2812).
+[target]
+device = "attiny85"
+clock = "8MHz"

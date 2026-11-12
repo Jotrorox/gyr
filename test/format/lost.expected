@@ -1,0 +1,6 @@
+--- stderr
+lost.mt:8:8: error: mote fmt has no place for this comment (1 in all); the file is left as it is: put the comment on a line of its own
+   8 |     p. // error@+0: mote fmt has no place for this comment (1 in all); the file is left as it is: put the comment on a line of its own
+     |        ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

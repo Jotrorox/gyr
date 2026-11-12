@@ -1,0 +1,6 @@
+--- stderr
+err_pool_free_other.mt:11:12: error: free takes a link into the pool it frees, and &<u8 in a> Node is a link into 'a'
+  11 |     b.free(l)
+     |            ^
+1 error generated.
+--- exit 1

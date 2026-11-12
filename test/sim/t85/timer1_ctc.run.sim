@@ -1,0 +1,10 @@
+# mote: sim timer1_ctc.mt
+# The ATtiny85's Timer/Counter1 with CTC1 at clk/16 (docs/sim.md §8.3.2):
+# cleared after OCR1C = 99, a wrap every 100 counts, 1600 cycles, with
+# TOV1 there (PB2 at 1608, 3208, ...); compare A at 50 half a wrap before
+# (PB0 at 824, 2424, ...).
+until 10000cycles
+expect PB0 toggles 6
+expect PB0 toggles at 824cycles 2424cycles 4024cycles 5624cycles 7224cycles 8824cycles
+expect PB2 toggles 6
+expect PB2 toggles at 1608cycles 3208cycles 4808cycles 6408cycles 8008cycles 9608cycles

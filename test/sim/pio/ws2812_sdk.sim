@@ -1,0 +1,13 @@
+# mote: sim ws2812.hex --std ../../../std --target rp2040
+# pico-sdk's ws2812.pio (T1 = 2, T2 = 5, T3 = 3) as four words through the
+# registers (ws2812.s): at 8 MHz its highs are T1 = 2 cycles (250 ns) for a
+# 0 and T1 + T2 = 7 (875 ns) for a 1, 10 cycles a bit, each edge within a
+# clk_sys cycle (docs/sim_pio.md §6); test/sim/pio/ws2812.sh decodes the VCD
+# and asserts the widths. 96 toggles for two words, the line low between
+# them while the FIFO is empty.
+until 1300us
+at 0us: mem 0x20000100 1
+expect GPIO16 toggles 96
+expect GPIO16 low at 1170us
+expect GPIO16 low at 1290us
+expect stop sleep

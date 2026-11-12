@@ -1,0 +1,6 @@
+--- stderr
+err_comptime_attr.mt:3:3: error: #[comptime] belongs on a fn
+   3 | #[comptime] // error@+0: #[comptime] belongs on a fn
+     |   ^~~~~~~~
+1 error generated.
+--- exit 1

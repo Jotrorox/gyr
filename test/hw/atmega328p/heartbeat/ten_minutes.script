@@ -1,0 +1,105 @@
+# Ten minutes of the logged heartbeat on the Uno's model with ten presses
+# of the button on PB0 (D8), each bouncing as in test/hw/attiny85/heartbeat/
+# ten_minutes.script: on a press the contact opens and closes again twice
+# within 2.3 ms, on the release once within 1.1 ms; the button task waits
+# 20 ms (20 ticks of 1.024 ms, and the one that may come at once) after
+# the first edge and reads the level, so every press toggles once and no
+# release does. test/hw.sh runs it with --log (heartbeat.sim.log beside
+# this directory: simulator output, not a board log) and checks it with
+# test/hw/check_heartbeat.sh -P atmega328p.
+#
+# The program starts at reset (the simulator does not model optiboot,
+# whose watchdog reset puts the program a few microseconds after it:
+# docs/hw.md §9); the heartbeat toggles every 489 ticks, 0.500736 s, so
+# 1200 times by 600.4 s.
+until 600500ms
+# press 1 at 20.300 s
+at 20300000us: PB0 low
+at 20300400us: PB0 z
+at 20300900us: PB0 low
+at 20301600us: PB0 z
+at 20302300us: PB0 low
+at 20480000us: PB0 z
+at 20480500us: PB0 low
+at 20481100us: PB0 z
+# press 2 at 71.900 s
+at 71900000us: PB0 low
+at 71900400us: PB0 z
+at 71900900us: PB0 low
+at 71901600us: PB0 z
+at 71902300us: PB0 low
+at 72080000us: PB0 z
+at 72080500us: PB0 low
+at 72081100us: PB0 z
+# press 3 at 133.400 s
+at 133400000us: PB0 low
+at 133400400us: PB0 z
+at 133400900us: PB0 low
+at 133401600us: PB0 z
+at 133402300us: PB0 low
+at 133580000us: PB0 z
+at 133580500us: PB0 low
+at 133581100us: PB0 z
+# press 4 at 190.070 s
+at 190070000us: PB0 low
+at 190070400us: PB0 z
+at 190070900us: PB0 low
+at 190071600us: PB0 z
+at 190072300us: PB0 low
+at 190250000us: PB0 z
+at 190250500us: PB0 low
+at 190251100us: PB0 z
+# press 5 at 248.600 s
+at 248600000us: PB0 low
+at 248600400us: PB0 z
+at 248600900us: PB0 low
+at 248601600us: PB0 z
+at 248602300us: PB0 low
+at 248780000us: PB0 z
+at 248780500us: PB0 low
+at 248781100us: PB0 z
+# press 6 at 301.200 s
+at 301200000us: PB0 low
+at 301200400us: PB0 z
+at 301200900us: PB0 low
+at 301201600us: PB0 z
+at 301202300us: PB0 low
+at 301380000us: PB0 z
+at 301380500us: PB0 low
+at 301381100us: PB0 z
+# press 7 at 365.550 s
+at 365550000us: PB0 low
+at 365550400us: PB0 z
+at 365550900us: PB0 low
+at 365551600us: PB0 z
+at 365552300us: PB0 low
+at 365730000us: PB0 z
+at 365730500us: PB0 low
+at 365731100us: PB0 z
+# press 8 at 420.900 s
+at 420900000us: PB0 low
+at 420900400us: PB0 z
+at 420900900us: PB0 low
+at 420901600us: PB0 z
+at 420902300us: PB0 low
+at 421080000us: PB0 z
+at 421080500us: PB0 low
+at 421081100us: PB0 z
+# press 9 at 489.300 s
+at 489300000us: PB0 low
+at 489300400us: PB0 z
+at 489300900us: PB0 low
+at 489301600us: PB0 z
+at 489302300us: PB0 low
+at 489480000us: PB0 z
+at 489480500us: PB0 low
+at 489481100us: PB0 z
+# press 10 at 551.750 s
+at 551750000us: PB0 low
+at 551750400us: PB0 z
+at 551750900us: PB0 low
+at 551751600us: PB0 z
+at 551752300us: PB0 low
+at 551930000us: PB0 z
+at 551930500us: PB0 low
+at 551931100us: PB0 z

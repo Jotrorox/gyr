@@ -1,0 +1,36 @@
+stop      break at 0x1000004a (core 0)
+time      21 cycles (21.000 us), 21 executed, 0 asleep (0.000 us)
+core 1    held
+stack     core 0: 0 bytes
+expect    3 met
+$version mote sim $end
+$comment m0plus-dual at 1000000 Hz; times are cycles x 1 $end
+$timescale 1 us $end
+$scope module m0plus-dual $end
+$var wire 1 ! P0 $end
+$var wire 1 " P1 $end
+$var wire 1 # P2 $end
+$var wire 1 $ P3 $end
+$var wire 1 % P4 $end
+$var wire 1 & P5 $end
+$var wire 1 ' P6 $end
+$var wire 1 ( P7 $end
+$var wire 1 ) sleep0 $end
+$var wire 1 * sleep1 $end
+$upscope $end
+$enddefinitions $end
+#0
+$dumpvars
+z!
+z"
+z#
+z$
+z%
+z&
+z'
+z(
+0)
+0*
+$end
+#21
+--- exit 0

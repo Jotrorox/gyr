@@ -1,0 +1,6 @@
+data     84 of 1024 bytes ([memory] data), 2 stacks: 2 proven (84 bytes), 0 checked (0 bytes)
+proven   stack 0  at +0     42 bytes, the high-water mark
+  evens        main           [u16; >..]     elem 2   20 (counted)          two_live.mt:7:9
+proven   stack 1  at +42    42 bytes, the high-water mark
+  odds         main           [u16; >..]     elem 2   20 (counted)          two_live.mt:8:9
+--- exit 0

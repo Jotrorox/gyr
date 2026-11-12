@@ -1,0 +1,9 @@
+--- stderr
+err_pins.mt:28:26: error: pin group 'd' of program 'bus' takes 4 pins from GPIO28, bits 28 to 31 of its port, and bit 30 is no pin of the rp2350 (its manifest's pins are GPIO0 to GPIO29)
+  28 |     let h = bus.load(d = GPIO28).start() // error@+0: pin group 'd' of program 'bus' takes 4 pins from GPIO28, bits 28 to 31 of its port, and bit 30 is no pin of the rp2350 (its manifest's pins are GPIO0 to GPIO29)
+     |                          ^~~~~~
+err_pins.mt:29:26: error: bit 33 of port 0 is no pin of the rp2350 (its manifest's pins are GPIO0 to GPIO29): program 'one' cannot drive it
+  29 |     let k = one.load(p = GPIO33).start() // error@+0: bit 33 of port 0 is no pin of the rp2350 (its manifest's pins are GPIO0 to GPIO29): program 'one' cannot drive it
+     |                          ^~~~~~
+2 errors generated.
+--- exit 1

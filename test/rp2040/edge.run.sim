@@ -1,0 +1,17 @@
+# mote: sim edge.mt
+# test/exec/block/edge.run.sim on the RP2040: the press at 10 ms and the
+# one at 30 ms toggle GPIO25, the release at 20 ms is a change that reads
+# high. Each toggle follows its press within the bank's interrupt (its
+# entry, 15 cycles, the handler's acknowledgement), one turn of the
+# spinning loop and the poll: within 10 us, the first missing the XIP
+# cache on the way (the AVR's: 100 cycles at 1 MHz, 100 us).
+until 50ms
+at 10ms: GPIO2 low
+at 20ms: GPIO2 z
+at 30ms: GPIO2 low
+expect GPIO25 toggles 2
+expect GPIO25 low at 10000us
+expect GPIO25 high at 10010us
+expect GPIO25 high at 29999us
+expect GPIO25 low at 30010us
+expect stop until

@@ -1,0 +1,11 @@
+# mote: sim nvic.hex --std ../../../std --target rp2040
+# PIO0's two interrupt lines (docs/sim_pio.md §7, nvic.s): flag 0 through
+# IRQ0_INTE on PIO0_IRQ_0 five times, then SM0_RXNEMPTY through IRQ1_INTE
+# on PIO0_IRQ_1 once: six exceptions. At the end the RX FIFO is empty,
+# every TX FIFO not full (INTR 0xf0) and flag 0 clear (IRQ0_INTS 0).
+expect exceptions 6
+expect r7 5
+expect r6 1
+expect r2 0xf0
+expect r3 0
+expect stop break

@@ -1,0 +1,9 @@
+stop      break at 0x0006
+time      2069 cycles (2.069 ms), 2069 executed, 0 asleep (0.000 us)
+stack     4 bytes (lowest SP 0x025b)
+i2c       SDA PB0, SCL PB2: 1 transaction, 0 not acknowledged, 1 timing violation
+expect    2 met
+--- stderr
+mote: error: i2c: at cycle 1000, from a start to SCL falling took 0 cycles (0.000 us); standard mode needs t_HD;STA >= 4.000 us
+1 error generated.
+--- exit 1

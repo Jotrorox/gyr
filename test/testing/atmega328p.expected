@@ -1,0 +1,10 @@
+test      atmega328p.mt (atmega328p, 2 tests, 188 bytes of flash)
+ok        passes   35 cycles
+FAIL      divides  trap div_zero at atmega328p.mt:14:13
+result    1 passed, 1 failed
+--- stderr
+atmega328p.mt:14:13: error: trap div_zero in test divides
+  14 |     let q = 100 / zero // error@+0: trap div_zero in test divides
+     |             ^~~~~~~~~~
+1 error generated.
+--- exit 1

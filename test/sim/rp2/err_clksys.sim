@@ -1,0 +1,5 @@
+# mote: sim err.hex --std ../../../std --target rp2040
+# clk_sys from a PLL that is powered down stops the core: an error
+# (docs/sim_rp2.md §4).
+at 0us: mem 0x20000100 4
+expect stop error

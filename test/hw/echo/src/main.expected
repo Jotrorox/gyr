@@ -1,0 +1,22 @@
+flash 864 of 4194304 bytes, ram 48 of 532480 bytes, stack 36 bytes from 0x20082000
+   size  addr        function
+    316  0x100000f8  exec.full.run
+    200  0x10000000  (vectors)
+    140  0x10000234  hal.devices.rp2350.clock_init
+     72  0x100002c0  hal.uart.irq.received
+     48  0x1000032c  hal.uart.on
+     36  0x10000308  hal.gpio.banks_on
+     28  0x100000dc  __reset
+     20  0x100000c8  __image_def
+      2  0x1000035c  __bad_interrupt
+   size  addr        static
+     16  0x2000000c  @ring (ram .bss)
+      1  0x20000000  @READY (ram .bss)
+      1  0x2000001c  @exec.event.CURRENT (ram .bss)
+      1  0x2000002c  @exec.ready (ram .bss)
+      1  0x20000020  @hal.uart.irq.RX (ram .bss)
+      1  0x20000008  @head (ram .bss)
+      1  0x20000024  @main.slots (ram .bss)
+      1  0x20000028  @reader.slots (ram .bss)
+      1  0x20000004  @tail (ram .bss)
+--- exit 0

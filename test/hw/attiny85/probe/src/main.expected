@@ -1,0 +1,11 @@
+flash 216 of 8192 bytes, ram 6 of 510 bytes (+2 reserved), stack 2 bytes from 0x025d
+   size  addr    function
+    162  0x001c  exec.micro.run
+     22  0x00c2  __reboot
+     16  0x000c  __init
+     12  0x0000  (vectors)
+      4  0x00be  hal.timer.tick.overflow
+   size  addr    static
+      3  0x0063  @heartbeat.slots (ram .bss)
+      3  0x0060  @main.slots (ram .bss)
+--- exit 0

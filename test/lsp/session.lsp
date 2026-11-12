@@ -1,0 +1,23 @@
+# mote: lsp
+# A session over the project in proj/ (docs/lsp.md §7): diagnostics as
+# main.mt is edited and fixed, the four kinds of hover, and definitions.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":"$DIR/proj","capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+open proj/src/main.mt
+# the type of an expression: sum(r) + 1
+{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"$DIR/proj/src/main.mt"},"position":{"line":19,"character":19}}}
+# a register: its fields and reset value
+{"jsonrpc":"2.0","id":3,"method":"textDocument/hover","params":{"textDocument":{"uri":"$DIR/proj/src/main.mt"},"position":{"line":20,"character":6}}}
+# a pin: what claimed it
+{"jsonrpc":"2.0","id":4,"method":"textDocument/hover","params":{"textDocument":{"uri":"$DIR/proj/src/main.mt"},"position":{"line":16,"character":25}}}
+# a reference: its inferred root
+{"jsonrpc":"2.0","id":5,"method":"textDocument/hover","params":{"textDocument":{"uri":"$DIR/proj/src/main.mt"},"position":{"line":18,"character":8}}}
+# definitions: a function of this file, one of the module led, a register of the manifest
+{"jsonrpc":"2.0","id":6,"method":"textDocument/definition","params":{"textDocument":{"uri":"$DIR/proj/src/main.mt"},"position":{"line":19,"character":13}}}
+{"jsonrpc":"2.0","id":7,"method":"textDocument/definition","params":{"textDocument":{"uri":"$DIR/proj/src/main.mt"},"position":{"line":22,"character":13}}}
+{"jsonrpc":"2.0","id":8,"method":"textDocument/definition","params":{"textDocument":{"uri":"$DIR/proj/src/main.mt"},"position":{"line":20,"character":4}}}
+# an edit that breaks the program, then the one that fixes it
+change proj/src/main.mt "let n = sum(r) + 1" "let n = sum(r) + true"
+change proj/src/main.mt "let n = sum(r) + true" "let n = sum(r) + 1"
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

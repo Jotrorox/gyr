@@ -1,0 +1,6 @@
+--- stderr
+err_varmode_payload.mt:7:20: error: Item.. stores each payload as its bytes, and field 0 of Item.Count (usize) cannot be: usize depends on the target
+   7 | static var items: [Item..; ..16] = []
+     |                    ^~~~~~
+1 error generated.
+--- exit 1

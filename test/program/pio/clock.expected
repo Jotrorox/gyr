@@ -1,0 +1,22 @@
+flash 1068 of 4194304 bytes, ram 28 of 532480 bytes, stack 48 bytes from 0x20082000
+   size  addr        function
+    444  0x100000b0  exec.full.run
+    140  0x1000026c  hal.devices.rp2350.clock_init
+    128  0x10000000  (vectors)
+    112  0x100002f8  hal.engines.pio.irq0.woken
+     60  0x10000368  exec.event.fire
+     28  0x10000094  __reset
+     20  0x10000080  __image_def
+      2  0x100003a4  __bad_interrupt
+   size  addr        static
+    128  0x100003a8  @uart_tx.image (flash)
+      8  0x20000010  @main.slots (ram .bss)
+      4  0x2000000c  @hal.engines.pio.irq0.FLAGW (ram .bss)
+      4  0x20000004  @hal.engines.pio.irq0.RXW (ram .bss)
+      4  0x20000008  @hal.engines.pio.irq0.TXW (ram .bss)
+      4  0x10000428  @str.0 (flash)
+      1  0x20000000  @exec.event.CURRENT (ram .bss)
+      1  0x20000018  @exec.ready (ram .bss)
+  slots  program
+      6  uart_tx: pio block 0, machine 0, slots 0..5
+--- exit 0

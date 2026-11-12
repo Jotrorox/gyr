@@ -1,0 +1,15 @@
+--- stderr
+mote.toml:9:8: error: [memory] data must be a size in B or KB, at most 65535 bytes, as in data = "4 KB", not "96 KB"
+   9 | data = "96 KB"
+     |        ^~~~~~~
+mote.toml:10:22: error: the stack 'clients' must have a size in B or KB, at most 65535 bytes, not "96 KB"
+  10 | stacks = { clients = "96 KB", "x" }
+     |                      ^~~~~~~
+mote.toml:10:10: error: [memory] stacks must be a table of named sizes, as in stacks = { clients = "4 KB" }
+  10 | stacks = { clients = "96 KB", "x" }
+     |          ^~~~~~~~~~~~~~~~~~~~~~~~~~
+mote.toml:11:1: error: unknown key 'heap' in [memory]; expected data or stacks
+  11 | heap = "1 KB"
+     | ^~~~
+4 errors generated.
+--- exit 1

@@ -1,0 +1,4 @@
+--- stderr
+mote: error: the huge5 manifest's memory map is not one the simulator models (a power-of-two flash of at most 64 KiB, I/O from 0x20, SRAM from at most 0x100, at most 8 reserved bytes)
+1 error generated.
+--- exit 1

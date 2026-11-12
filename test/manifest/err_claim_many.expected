@@ -1,0 +1,24 @@
+--- stderr
+err_claim_many.mt:11:3: error: #[claim] names the parameters that take the pins, as in #[claim(pin)] (at most 4)
+  11 | #[claim]
+     |   ^~~~~~
+err_claim_many.mt:15:3: error: #[claim] names the parameters that take the pins, as in #[claim(pin)] (at most 4)
+  15 | #[claim(a, b, c, d, e)]
+     |   ^~~~~~~~~~~~~~~~~~~~~
+err_claim_many.mt:18:3: error: #[claim] names the parameters that take the pins, as in #[claim(pin)]
+  18 | #[claim(1)] // error@+0: #[claim] names the parameters that take the pins, as in #[claim(pin)]
+     |   ^~~~~~~~~
+err_claim_many.mt:21:9: error: 'other' has no parameter 'q' to claim
+  21 | #[claim(q)] // error@+0: 'other' has no parameter 'q' to claim
+     |         ^
+err_claim_many.mt:24:9: error: #[claim(n)] needs a parameter of type hal.device.Pin, hal.device.DmaChannel or a &mut that a static is given to, but 'n' is u8
+  24 | #[claim(n)] // error@+0: #[claim(n)] needs a parameter of type hal.device.Pin, hal.device.DmaChannel or a &mut that a static is given to, but 'n' is u8
+     |         ^
+err_claim_many.mt:30:27: error: PB1 already claimed by `two`
+  30 |     let again = pair(PB3, PB1)
+     |                           ^~~
+err_claim_many.mt:28:25: note: PB1 is first claimed here
+  28 |     let two = pair(PB0, PB1)
+     |                         ^~~
+6 errors generated.
+--- exit 1

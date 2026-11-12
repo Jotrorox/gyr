@@ -1,0 +1,15 @@
+flash 1224 of 8192 bytes, ram 53 of 510 bytes (+2 reserved), stack 35 bytes from 0x025d
+   size  addr    function
+   1134  0x0024  main
+     36  0x0000  __init
+     30  0x0492  __trap
+      4  0x04b0  __trap_bounds
+      4  0x04b4  __trap_overflow
+      0  0x0000  (vectors)
+   size  addr    static
+     33  0x0061  @pool (ram .bss)
+     18  0x0083  @keys (ram .bss)
+     16  0x04b8  @KEYS (flash)
+      1  0x0082  @leftmost (ram .bss)
+      1  0x0060  @len (ram .bss)
+--- exit 0

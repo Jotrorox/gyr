@@ -1,0 +1,6 @@
+# mote: sim copy.mt --target rp2040
+# The copy's checksum, 0xcc, out on GPIO0; DMA2 made eight transfers.
+until 3ms
+uart GPIO0 115200
+expect uart GPIO0 "\xcc"
+expect stop sleep

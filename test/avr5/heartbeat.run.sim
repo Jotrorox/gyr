@@ -1,0 +1,20 @@
+# mote: sim heartbeat.mt
+# heartbeat.mt on the simulator's model of big5, built from its manifest
+# (docs/sim.md §2): Timer0, the pin change bank of port B and the USART in
+# extended I/O, 2-word vectors, call and jmp. The button on PB0 is pressed
+# at 100 ms, bounces at 104 and 112 ms, is released at 300 ms and pressed
+# again at 500 ms: two button records; the heartbeat toggles PB5 at the
+# start and every 489 ticks (500 ms / 1.024 ms + 1 at 16 MHz), three
+# times by 1.1 s, each a record. The log goes out on PD1 at 38400 baud
+# (UBRR 51 with U2X: 38461.5 baud, 0.16 % fast) and is decoded from the
+# pin, as the `uart` line shows too.
+until 1100ms
+uart PD1 38400
+at 100ms: PB0 low
+at 104ms: PB0 z
+at 112ms: PB0 low
+at 300ms: PB0 z
+at 500ms: PB0 low
+at 600ms: PB0 z
+expect PB5 toggles 3
+expect stop sleep

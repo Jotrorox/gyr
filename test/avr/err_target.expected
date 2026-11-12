@@ -1,4 +1,0 @@
---- stderr
-mote: error: the AVR backend generates code for avr25 parts with at most 8 KiB of flash; atmega328p is Avr5 with 32768 bytes
-1 error generated.
---- exit 1

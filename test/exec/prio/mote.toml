@@ -1,0 +1,7 @@
+# test/exec/prio (docs/exec.md §15): the priority executors on the RP2040
+# (and, with --target, the RP2350).
+[project]
+name = "prio"
+
+[target]
+device = "rp2040"

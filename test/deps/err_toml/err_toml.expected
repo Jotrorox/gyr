@@ -1,0 +1,42 @@
+--- stderr
+mote.toml:2:42: error: dependency 'a' follows a branch, which moves, so the build would not be reproducible: pin a tag = or a rev =
+   2 | a = { git = "https://example.org/a.git", branch = "main" }
+     |                                          ^~~~~~
+mote.toml:3:5: error: dependency 'b' is a version, which needs a registry, and there is none in Phase 2: write { path = "..." } or { git = "...", tag = "..." }
+   3 | b = "1.0"
+     |     ^~~~~
+mote.toml:4:1: error: dependency 'c' is a git repository and needs a tag = or a rev = to pin it
+   4 | c = { git = "https://example.org/c.git" }
+     | ^
+mote.toml:5:42: error: dependency 'd': rev must be a full commit id (40 hex digits), not 'abc123'
+   5 | d = { git = "https://example.org/d.git", rev = "abc123" }
+     |                                          ^~~~~~~~~~~~~~~~
+mote.toml:6:26: error: unknown key 'version' in dependency 'e'; expected path, or git with tag or rev
+   6 | e = { path = "../meter", version = "1" }
+     |                          ^~~~~~~
+mote.toml:7:26: error: dependency 'f' has both path and git (or one twice): it is one or the other
+   7 | f = { path = "../meter", git = "../meter" }
+     |                          ^~~
+mote.toml:8:1: error: dependency 'g' is a path, so it takes no tag or rev
+   8 | g = { path = "../meter", tag = "v1" }
+     | ^
+mote.toml:9:1: error: dependency 'h' has both a tag and a rev: pin one
+   9 | h = { git = "../x", tag = "v1", rev = "0123456789abcdef0123456789abcdef01234567" }
+     | ^
+mote.toml:10:1: error: dependency 'i' needs path = "..." or git = "..."
+  10 | i = { }
+     | ^
+mote.toml:11:1: error: dependency 'a' is listed twice in [deps]
+  11 | a = { path = "../meter" }
+     | ^
+mote.toml:2:1: note: 'a' is first listed here
+   2 | a = { git = "https://example.org/a.git", branch = "main" }
+     | ^
+mote.toml:12:5: error: dependency 'j' must be an inline table on one line, as in { path = "../j" }
+  12 | j = ../meter
+     |     ^~~~~~~~
+mote.toml:14:2: error: [deps] takes one line per dependency, as in name = { path = "..." }, not subtables
+  14 | [deps.k]
+     |  ^~~~~~
+12 errors generated.
+--- exit 1

@@ -1,0 +1,63 @@
+     cycle        pc  instruction                      cyc  effect
+         0  100000c0  ldr r0, [pc, #68]                  2  r0=e000ed20
+         2  100000c2  ldr r1, [pc, #72]                  2  r1=00c00000
+         4  100000c4  str r1, [r0, #0]                   2  SHPR3=00c00000
+         6  100000c6  ldr r0, [pc, #72]                  2  r0=e000ed1c
+         8  100000c8  ldr r1, [pc, #72]                  2  r1=40000000
+        10  100000ca  str r1, [r0, #0]                   2  SHPR2=40000000
+        12  100000cc  movs r0, #1                        1  r0=00000001
+        13  100000ce  bl 0x100000f8                      3  lr=100000d3
+        16  100000f8  ldr r1, [pc, #36]                  2  r1=20000000
+        18  100000fa  ldr r2, [r1, #0]                   2  
+        20  100000fc  ldr r3, [pc, #36]                  2  r3=20000004
+        22  100000fe  strb r0, [r3, r2]                  2  [0x20000004]=01
+        24  10000100  adds r2, #1                        1  r2=00000001
+        25  10000102  str r2, [r1, #0]                   2  [0x20000000]=00000001
+        27  10000104  bx lr                              2  
+        29  100000d2  svc 7                              0  
+        29  --------  svc 7
+        29  --------  SVCall: entry, frame at 0x20007fe0 (msp)
+        44  100000dc  push {lr}                          2  sp=20007fdc [0x20007fdc]=fffffff9
+        46  100000de  ldr r0, [pc, #56]                  2  r0=e000ed04
+        48  100000e0  ldr r1, [pc, #56]                  2  r1=10000000
+        50  100000e2  str r1, [r0, #0]                   2  ICSR=10000000
+        52  100000e4  movs r0, #2                        1  r0=00000002
+        53  100000e6  bl 0x100000f8                      3  lr=100000eb
+        56  100000f8  ldr r1, [pc, #36]                  2  r1=20000000
+        58  100000fa  ldr r2, [r1, #0]                   2  
+        60  100000fc  ldr r3, [pc, #36]                  2  
+        62  100000fe  strb r0, [r3, r2]                  2  [0x20000005]=02
+        64  10000100  adds r2, #1                        1  r2=00000002
+        65  10000102  str r2, [r1, #0]                   2  [0x20000000]=00000002
+        67  10000104  bx lr                              2  
+        69  100000ea  pop {pc}                           4  sp=20007fe0
+        73  --------  SVCall: return, tail-chain
+        73  --------  PendSV: tail-chained
+        84  100000ec  push {lr}                          2  sp=20007fdc [0x20007fdc]=fffffff9
+        86  100000ee  mrs r0, IPSR                       3  r0=0000000e
+        89  100000f2  bl 0x100000f8                      3  lr=100000f7
+        92  100000f8  ldr r1, [pc, #36]                  2  
+        94  100000fa  ldr r2, [r1, #0]                   2  
+        96  100000fc  ldr r3, [pc, #36]                  2  
+        98  100000fe  strb r0, [r3, r2]                  2  [0x20000006]=0e
+       100  10000100  adds r2, #1                        1  r2=00000003
+       101  10000102  str r2, [r1, #0]                   2  [0x20000000]=00000003
+       103  10000104  bx lr                              2  
+       105  100000f6  pop {pc}                           4  sp=20007fe0
+       124  --------  PendSV: return to Thread mode (msp)
+       124  100000d4  movs r0, #4                        1  r0=00000004
+       125  100000d6  bl 0x100000f8                      3  lr=100000db
+       128  100000f8  ldr r1, [pc, #36]                  2  
+       130  100000fa  ldr r2, [r1, #0]                   2  r2=00000003
+       132  100000fc  ldr r3, [pc, #36]                  2  
+       134  100000fe  strb r0, [r3, r2]                  2  [0x20000007]=04
+       136  10000100  adds r2, #1                        1  r2=00000004
+       137  10000102  str r2, [r1, #0]                   2  [0x20000000]=00000004
+       139  10000104  bx lr                              2  
+       141  --------  bkpt 0x00: the run stops
+stop      break at 0x100000da
+time      141 cycles (141.000 us), 141 executed, 0 asleep (0.000 us)
+stack     core 0: 36 bytes (lowest MSP 0x20007fdc)
+exception core 0: 2 taken, 1 tail-chained, nested 1 deep
+expect    4 met
+--- exit 0

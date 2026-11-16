@@ -8,7 +8,7 @@
 // the simulator models (docs/sim_rp2.md), the atomic aliases, the clock
 // tree, the image metadata the boot ROM requires and the capability set.
 
-use hal.device.{Alias, Arch, Atomic, Block, Caps, CoreVector, Cortex, Device, DmaChannel, Edge, Executor, ExtInt, ImageDef, Io, Memory, Param, Pin, Pll, Pull, Region, RomCall, Sense, Swd, Uf2, Wake}
+use hal.device.{Alias, Arch, Atomic, Block, Caps, CoreVector, Cortex, Device, DmaChannel, Edge, Executor, ExtInt, ImageDef, Io, Memory, Param, Pin, Pll, Protect, Pull, Region, RomCall, Sense, Swd, Uf2, Wake}
 
 // clock: what the startup configures, clk_sys from PLL_SYS at 150 MHz (the
 // pico-sdk's default for the part); [target] clock picks another, and
@@ -154,6 +154,11 @@ pub const CORE_VECTORS: [CoreVector; 1] = [
     CoreVector { vector: "TIMER_IRQ_0", core1: "TIMER_IRQ_3" },
 ]
 pub const CORE_NUMBER: u32 = 0xD0000000
+
+// Memory protection (docs/manifest.md §24): each Cortex-M33 has ARMv8-M's
+// MPU with eight regions (datasheet §3.7.2.1), aligned to 32 bytes; the
+// boot ROM is the 32 KB at 0 (§2.2), which hal.power.bootsel() calls.
+pub const PROTECT: Protect = Protect { kind: "pmsav8", regions: 8, granule: 32, rom_start: 0, rom_size: 32 * 1024 }
 
 // The priority executors (docs/manifest.md §21, docs/exec.md §15): the
 // high one runs in PendSV, the mid one in SPARE_IRQ_0, which only a

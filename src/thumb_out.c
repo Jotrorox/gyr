@@ -692,6 +692,7 @@ static uint32_t sym_addr(struct thumb *T, uint32_t s)
 	case TS_DATALOAD: return img->data_load;
 	case TS_RAMLOAD: return img->ramtext_load;
 	case TS_RAMEND: return img->ramtext_start + img->ramtext_size;
+	case TS_GUARD: return T->guard_word[y->idx];
 	default: return y->idx;
 	}
 }
@@ -734,7 +735,7 @@ int thumb_link(struct thumb *T)
 			fn->size = pos - fn->addr;
 		}
 		end = pos;
-		img->ramtext_size = align_up(rpos - img->ramtext_start, 4);
+		img->ramtext_size = align_up(rpos - img->ramtext_start, T->guard ? T->guard : 4);
 		int grew = 0;
 		for (uint32_t i = 0; i < nf; i++) {
 			struct thumb_fn *fn = &img->fns[i];
@@ -801,6 +802,12 @@ int thumb_link(struct thumb *T)
 		}
 	}
 	img->code_end = end;
+	/* the guards' words, now that the code in SRAM has its size */
+	if (T->guard && thumb_guard_table(T)) {
+		T->errors++;
+		arena_free(&tmp);
+		return -1;
+	}
 	/* Flash data: the .data image, then each flash static, word-aligned. */
 	uint32_t pos = align_up(end, 4);
 	img->data_load = pos;

@@ -8,6 +8,8 @@
 
 #include "thumb_impl.h"
 #include "diag.h"
+#include "guard.h"
+#include "stacks.h"
 
 #include <assert.h>
 #include <string.h>

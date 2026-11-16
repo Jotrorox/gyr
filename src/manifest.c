@@ -1707,6 +1707,68 @@ static void read_swd(struct program *p, struct manifest *m)
 	s->present = 1;
 }
 
+/* PROTECT (§24): the memory protection unit. Its kind is one this
+ * compiler knows, its regions 1 to MF_MAX_PROTECT, its granule a power of
+ * two of at least 4 bytes, its ROM aligned to the granule. */
+static const char *const protect_kinds[] = {"", "pmsav8", "pmsav6", "pmp"};
+
+/* [security] mpu = "guard" against the unit (docs/security.md §2). */
+static void check_guard(struct program *p, struct manifest *m)
+{
+	if (p->cfg.mpu != CFG_MPU_GUARD)
+		return;
+	if (m->protect.kind == MF_PROT_NONE)
+		error_at(p->cfg.mpu_sp, "[security] mpu = \"guard\": the %s has no memory protection unit "
+			 "(its manifest declares no PROTECT)", m->name);
+	else if (m->protect.kind == MF_PROT_PMSAV6)
+		error_at(p->cfg.mpu_sp, "[security] mpu = \"guard\": the %s's unit is ARMv6-M's MPU, on a core "
+			 "with no MemManage fault, no fault address register and no stack limit: a guard hit "
+			 "would be a HardFault that cannot name its region, one during exception entry a "
+			 "lockup, and its regions are powers of two of at least %u bytes (docs/security.md §2)",
+			 m->name, m->protect.granule);
+}
+
+static void read_protect(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "PROTECT");
+	if (!d) {
+		check_guard(p, m);
+		return;
+	}
+	if (!schema(d->ty, "Protect")) {
+		error_at(d->sp, "PROTECT is the part's memory protection unit, a Protect");
+		return;
+	}
+	struct mf_protect *t = &m->protect;
+	const char *kind = text(p, sfield(d->val, d->ty, "kind", NULL));
+	uint64_t regions = ifield(d->val, d->ty, "regions"), granule = ifield(d->val, d->ty, "granule");
+	t->rom_start = (uint32_t)ifield(d->val, d->ty, "rom_start");
+	t->rom_size = (uint32_t)ifield(d->val, d->ty, "rom_size");
+	int k = 0;
+	for (int i = 1; i < 4; i++)
+		k = !strcmp(kind, protect_kinds[i]) ? i : k;
+	if (!k) {
+		error_at(d->sp, "PROTECT.kind is \"pmsav8\" (ARMv8-M's MPU), \"pmsav6\" (ARMv6-M's) or \"pmp\" "
+			 "(RISC-V's), not \"%s\"", kind);
+		return;
+	}
+	if (!regions || regions > MF_MAX_PROTECT) {
+		error_at(d->sp, "PROTECT.regions is 1 to MF_MAX_PROTECT = %d, not %" PRIu64, MF_MAX_PROTECT,
+			 regions);
+		return;
+	}
+	if (granule < 4 || granule > 65536 || (granule & (granule - 1)) ||
+	    t->rom_start % granule || t->rom_size % granule) {
+		error_at(d->sp, "PROTECT.granule is a power of two from 4 to 65536 bytes, and the ROM starts "
+			 "and ends on it");
+		return;
+	}
+	t->regions = (uint8_t)regions;
+	t->granule = (uint32_t)granule;
+	t->kind = (uint8_t)k;
+	check_guard(p, m);
+}
+
 /* IMAGE_DEF (§20.2): the block a boot ROM requires near the image's start.
  * Checked as the RP2350's boot ROM parses a block (datasheet §5.9.3): the
  * start marker, items of 1- or 2-byte sizes in words up to the LAST item
@@ -1974,6 +2036,7 @@ static struct manifest *read_device(struct program *p, struct module *mod, struc
 	read_uf2(p, m);
 	read_swd(p, m);
 	read_imagedef(p, m);
+	read_protect(p, m);
 	read_blocks(p, m);
 	read_aliases(p, m);
 	read_caps(p, m);
@@ -2826,6 +2889,14 @@ static void print_bus(FILE *out, const struct manifest *m)
 			m->imagedef.within);
 		for (uint32_t k = 0; k < m->imagedef.nwords; k++)
 			fprintf(out, " 0x%08X", m->imagedef.words[k]);
+		fputc('\n', out);
+	}
+	if (m->protect.kind) {
+		fprintf(out, "protect\n  %s, %u regions, granule %u bytes", protect_kinds[m->protect.kind],
+			m->protect.regions, m->protect.granule);
+		if (m->protect.rom_size)
+			fprintf(out, ", rom 0x%08X..0x%08X", m->protect.rom_start,
+				m->protect.rom_start + m->protect.rom_size);
 		fputc('\n', out);
 	}
 	if (m->nregions)

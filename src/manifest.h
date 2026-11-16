@@ -194,6 +194,17 @@ struct mf_imagedef {
 	uint32_t nwords, within;
 };
 
+/* PROTECT (docs/manifest.md §24): the part's memory protection unit, which
+ * [security] mpu = "guard" programs (docs/security.md). */
+enum { MF_PROT_NONE, MF_PROT_PMSAV8, MF_PROT_PMSAV6, MF_PROT_PMP };
+#define MF_MAX_PROTECT 16      /* regions (PMP: entries) */
+struct mf_protect {
+	uint8_t kind;          /* MF_PROT_*; MF_PROT_NONE without PROTECT */
+	uint8_t regions;
+	uint32_t granule;      /* bytes: a region's alignment, a guard's size */
+	uint32_t rom_start, rom_size;   /* a boot ROM the image calls; size 0: none */
+};
+
 struct mf_region {         /* MEMORY */
 	const char *name;
 	uint32_t start, size;
@@ -268,6 +279,7 @@ struct manifest {
 	struct mf_uf2 uf2;          /* UF2; present 0 when it is not flashed by copy */
 	struct mf_swd swd;          /* SWD; present 0 when no probe flashes it */
 	struct mf_imagedef imagedef; /* IMAGE_DEF; present 0 when the boot ROM wants none */
+	struct mf_protect protect;  /* PROTECT; kind MF_PROT_NONE when the part has none */
 	struct mf_region *regions;  /* MEMORY */
 	uint32_t nregions;
 	struct mf_block *blocks;    /* BLOCKS */

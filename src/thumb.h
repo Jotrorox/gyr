@@ -27,6 +27,8 @@
 #include <stdio.h>
 
 struct stack_info;
+struct guard_table;
+struct guard_pmsav8;
 
 #define THUMB_MAX_FRAME (1u << 20)    /* bytes of one frame */
 #define THUMB_MAX_MI (1u << 20)       /* machine instructions of one function */
@@ -182,6 +184,11 @@ struct thumb_image {
 	uint32_t core_part[4], core_top[4];
 	uint64_t core_bound[4];
 	struct stack_info *stack; /* mote stack and mote timing (docs/stack.md §10) */
+	/* [security] mpu = "guard" (docs/security.md): the region table and its
+	 * MPU encoding; NULL in an image without guards. guard_flash: the bytes
+	 * of __mpu, __guard and the startup's calls of __mpu. */
+	struct guard_table *guard;
+	struct guard_pmsav8 *guard_mpu;
 	/* The second-stage loader (docs/thumb.md §2): the manifest's BOOT2
 	 * bytes at boot2_at (DEVICE.flash.start), the flash from their end to
 	 * base 0xFF; boot2_size 0 when the image has none (an image for the

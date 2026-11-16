@@ -1853,6 +1853,7 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 	}
 	m->arch = v8 ? CM_V8M_MAIN : CM_V6M;
 	m->fpu = (uint8_t)(v8 && mf->caps.present && mf->caps.fpu32);
+	m->mpu = v8 && mf->protect.kind == MF_PROT_PMSAV8 ? mf->protect.regions : 0;
 	if (mf->imagedef.present) {
 		m->imagedef_at = mf->flash.start;
 		m->imagedef_scan = mf->imagedef.within;

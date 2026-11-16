@@ -50,6 +50,7 @@ static void machine_arch(struct cm_machine *m, int v8)
 	snprintf(m->name, sizeof m->name, "m0plus-test");
 	m->arch = v8 ? CM_V8M_MAIN : CM_V6M;
 	m->fpu = (uint8_t)v8;
+	m->mpu = v8 ? 8 : 0;
 	m->ncores = 1;
 	m->prio_bits = v8 ? 3 : 2;
 	m->nirqs = 32;
@@ -137,6 +138,15 @@ static const struct { const char *n; int r; } reg_tab[] = {
 	{"psplim", CMS_R_PSPLIM}, {"fpscr", CMS_R_FPSCR}, {"cpacr", CMS_R_CPACR}, {"fpccr", CMS_R_FPCCR},
 	{"fpcar", CMS_R_FPCAR}, {"cfsr", CMS_R_CFSR}, {"hfsr", CMS_R_HFSR}, {"shcsr", CMS_R_SHCSR},
 	{"ccr", CMS_R_CCR}, {"monitor", CMS_R_MONITOR},
+	/* the MPU (docs/sim_cm.md §5.1) */
+	{"mmfar", CMS_R_MMFAR}, {"mpu_ctrl", CMS_R_MPU_CTRL}, {"mpu_rnr", CMS_R_MPU_RNR},
+	{"mair0", CMS_R_MPU_MAIR0},
+	{"rbar0", CMS_R_MPU_RBAR0}, {"rbar1", CMS_R_MPU_RBAR0 + 1}, {"rbar2", CMS_R_MPU_RBAR0 + 2},
+	{"rbar3", CMS_R_MPU_RBAR0 + 3}, {"rbar4", CMS_R_MPU_RBAR0 + 4}, {"rbar5", CMS_R_MPU_RBAR0 + 5},
+	{"rbar6", CMS_R_MPU_RBAR0 + 6}, {"rbar7", CMS_R_MPU_RBAR0 + 7},
+	{"rlar0", CMS_R_MPU_RLAR0}, {"rlar1", CMS_R_MPU_RLAR0 + 1}, {"rlar2", CMS_R_MPU_RLAR0 + 2},
+	{"rlar3", CMS_R_MPU_RLAR0 + 3}, {"rlar4", CMS_R_MPU_RLAR0 + 4}, {"rlar5", CMS_R_MPU_RLAR0 + 5},
+	{"rlar6", CMS_R_MPU_RLAR0 + 6}, {"rlar7", CMS_R_MPU_RLAR0 + 7},
 };
 #define NREGS (sizeof reg_tab / sizeof reg_tab[0])
 enum { V_APSR = 13 + 6, V_IPSR, V_IT, V_S0 = 13 + (int)NREGS, V__N = V_S0 + 32 };

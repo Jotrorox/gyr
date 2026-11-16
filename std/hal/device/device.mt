@@ -383,3 +383,18 @@ pub struct ImageDef {
     pub words: [u32],
     pub within: u32,
 }
+
+// The part's memory protection (docs/manifest.md §24, docs/security.md §2):
+// what `[security] mpu = "guard"` programs at startup. `kind` names the
+// unit: "pmsav8" (ARMv8-M's MPU), "pmsav6" (ARMv6-M's), "pmp" (RISC-V's
+// physical memory protection); `regions` is how many regions (PMP: entries)
+// it has, `granule` the bytes its regions are aligned to and the size of a
+// guard. `rom_start` and `rom_size` are a boot ROM the image calls or reads
+// (size 0: none), which the guards leave readable and executable.
+pub struct Protect {
+    pub kind: Str,
+    pub regions: u8,
+    pub granule: u32,
+    pub rom_start: u32,
+    pub rom_size: u32,
+}

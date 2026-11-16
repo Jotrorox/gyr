@@ -81,8 +81,17 @@ struct thumb_lit {
 	uint8_t fix;          /* an SP offset the pushed bytes are added to (TK_LIT fix) */
 };
 
+/* The words of a guard build that depend on the layout (TS_GUARD's idx):
+ * region k's RBAR and RLAR, core c's stack limit, row k's start and size. */
+#define TG_RBAR(k) (k)
+#define TG_RLAR(k) (16 + (k))
+#define TG_LIMIT(c) (32 + (c))
+#define TG_ROW_START(k) (36 + (k))
+#define TG_ROW_SIZE(k) (68 + (k))
+#define TG__COUNT 100
+
 /* Global symbols that TK_BL and literals name. */
-enum { TS_FN, TS_STATIC, TS_ABS, TS_DATALOAD, TS_RAMLOAD, TS_RAMEND };   /* .ramtext: where its
+enum { TS_FN, TS_STATIC, TS_ABS, TS_DATALOAD, TS_RAMLOAD, TS_RAMEND, TS_GUARD };   /* .ramtext: where its
 									      * bytes are, where it ends */
 struct thumb_sym {
 	uint8_t kind;
@@ -180,6 +189,13 @@ struct thumb {
 	struct thumb_trap_site *sites;
 	uint32_t nsites, capsites;
 	uint8_t has_ram;          /* a #[ram] function: the image has .ramtext */
+	/* [security] mpu = "guard" (docs/security.md): the granule (0: no
+	 * guards), the parts __mpu and __guard, and the words their literals
+	 * (symbols of kind TS_GUARD, by TG_*) get once the layout is known */
+	uint32_t guard;
+	uint32_t mpu_sym, guard_sym;
+	uint32_t guard_rows, guard_regions;   /* what the code was emitted for */
+	uint32_t guard_word[TG__COUNT];
 	uint32_t ram_loop;        /* the startup's TK_LOOP of its copy (its trips after layout) */
 };
 
@@ -208,6 +224,12 @@ uint32_t thumb_sym(struct thumb *T, int kind, uint32_t idx);
 uint32_t thumb_part_index(struct thumb *T, const struct thumb_fn *fn);
 
 /* ---- thumb_rt.c ------------------------------------------------------------------ */
+
+/* The guards (docs/security.md): the image's region table and its MPU
+ * encoding into img (with the layout as it is now: before thumb_link the
+ * code in SRAM counts as one granule), and after layout the words of
+ * T->guard_word. Returns the number of errors. */
+int thumb_guard_table(struct thumb *T);
 
 /* Helpers by id (docs/thumb.md §6.6). */
 enum {

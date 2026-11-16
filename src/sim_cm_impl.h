@@ -40,6 +40,14 @@ enum {
 #define BF_PRECISERR (1u << 9)
 #define BF_BFARVALID (1u << 15)
 #define MM_IACCVIOL (1u << 0)
+#define MM_DACCVIOL (1u << 1)
+#define MM_MUNSTKERR (1u << 3)
+#define MM_MSTKERR (1u << 4)
+#define MM_MMARVALID (1u << 7)
+
+/* The MPU (sim_cm_mpu.c, docs/sim_cm.md §5.1) */
+#define CM_MPU_MAX 16
+enum { CM_MPU_READ, CM_MPU_WRITE, CM_MPU_EXEC };
 
 /* FPCCR's bits (§3.3) */
 #define FPCCR_LSPACT 0x1u
@@ -89,6 +97,8 @@ struct cm_core {
 	uint32_t excl_addr;
 	uint32_t msplim, psplim;
 	uint32_t shpr1, shcsr, cfsr, hfsr, bfar, mmfar, ccr;
+	/* the MPU (§5.1): MPU_CTRL, MPU_RNR, each region's RBAR and RLAR, MAIR0/1 */
+	uint32_t mpu_ctrl, mpu_rnr, mpu_rbar[CM_MPU_MAX], mpu_rlar[CM_MPU_MAX], mpu_mair[2];
 	/* the FPU (§3.3) */
 	uint32_t s[32];
 	uint32_t fpscr, cpacr, fpccr, fpcar, fpdscr;
@@ -192,6 +202,13 @@ struct cms {
 	uint64_t bootsel_t;
 	uint32_t bootsel_args[4];
 };
+
+/* sim_cm_mpu.c: is the SCS offset off a register of the MPU; its registers;
+ * MPUCheck for a byte (0, or -1 with the reason in s->why) */
+int cms_mpu_reg(const struct cms *s, uint32_t off);
+int cms_mpu_read(struct cms *s, struct cm_core *c, uint32_t off, uint32_t *v);
+int cms_mpu_write(struct cms *s, struct cm_core *c, uint32_t off, uint32_t v);
+int cms_mpu_check(struct cms *s, const struct cm_core *c, uint32_t addr, int access, int priv, int negpri);
 
 /* sim_cm.c */
 int cms_region_of(const struct cms *s, uint32_t addr);

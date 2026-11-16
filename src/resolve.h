@@ -136,7 +136,10 @@ struct project_cfg {
 	uint8_t core_exec[4];        /* [core.N] exec: CFG_EXEC_* (docs/cores.md §2) */
 	uint32_t tick_us;            /* [std] tick in microseconds; 0 when not given */
 	span exec_sp, tick_sp;
+	uint8_t mpu;                 /* [security] mpu: CFG_MPU_* (docs/security.md §1) */
+	span mpu_sp;
 };
+enum { CFG_MPU_OFF, CFG_MPU_GUARD };
 enum { CFG_EXEC_DEFAULT, CFG_EXEC_MICRO, CFG_EXEC_FULL };
 
 struct fmt_table;

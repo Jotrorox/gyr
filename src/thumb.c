@@ -7,6 +7,7 @@
 #include "thumb_impl.h"
 #include "diag.h"
 #include "comptime.h"
+#include "guard.h"
 #include "opt.h"
 #include "stack.h"
 
@@ -629,7 +630,8 @@ static void layout_statics(struct thumb *T)
 			struct thumb_static *ts = &img->statics[i];
 			if (ts->space != IRS_RAM || (pass == 0) != (ts->init != NULL))
 				continue;
-			addr = align_up(addr, 4);
+			/* the data stacks' region on the guards' granule (docs/security.md §3) */
+			addr = align_up(addr, T->guard && ts->ir == T->ir->ds_region ? T->guard : 4);
 			ts->addr = addr;
 			addr += ts->size;
 		}
@@ -1595,7 +1597,14 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 	img->ram_end = m->sram.start + m->sram.size;
 	uint32_t top = m->cortex.nstacks ? m->cortex.stacks[0] : img->ram_end;
 	img->reserved = 0;
-	if (needs_trap_word(ir) || p->test_image) {
+	T.guard = guard_granule(p);
+	T.mpu_sym = T.guard_sym = UINT32_MAX;
+	if (T.guard && m->protect.kind != MF_PROT_PMSAV8) {
+		error_plain("[security] mpu = \"guard\": the Thumb backend programs ARMv8-M's MPU, which the "
+			    "%s does not have", m->name);
+		return NULL;
+	}
+	if (needs_trap_word(ir) || p->test_image || T.guard) {   /* a guard hit is a trap (docs/security.md §6) */
 		img->reserved = 8;
 		img->trap_word = top - 4;
 	}
@@ -1626,8 +1635,12 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 	for (uint32_t i = 0; i < ir->nfuncs; i++)
 		T.has_ram |= (ir->funcs[i]->flags & IRF_RAM) != 0;
 	img->ramtext_start = (img->bss_start + img->bss_size + 3) & ~3u;
+	if (T.guard && T.has_ram)   /* its region's start on the granule (docs/security.md §3) */
+		img->ramtext_start = align_up(img->bss_start + img->bss_size, T.guard);
 	params_used(&T);
 	vector_enables(&T, img->opt);
+	if (T.guard && T.vec_last < 5)
+		T.vec_last = 5;   /* HardFault, MemManage and UsageFault lead to __guard (docs/security.md §6) */
 	struct thumb_fn *vec = thumb_part(&T, "(vectors)", THF_VECTORS);
 	struct thumb_fn *init = thumb_part(&T, "__reset", THF_INIT);
 	T.reset_sym = thumb_sym(&T, TS_FN, thumb_part_index(&T, init));

@@ -1,0 +1,11 @@
+esp: signing key TMP/test3072.pem: RSA-3072, key digest a782c24a37fac43fca977dcb61c58bbc7da662de1ad66480fe16e3f5291d50d6
+bl.signed.bin: ESP image for the ESP32-C3 (chip ID 5), 3 segments, 11776 bytes (4608 more follow)
+  flash dio, 80 MHz, 2 MB (bytes 2-3: 02 1f); entry 0x403ce000; revisions 0.00 to 0.00 (byte 14: 3)
+  segment 0: 0x3fcd6100     908 bytes at 0x000020  loaded
+  segment 1: 0x403ce000    1704 bytes at 0x0003b4  loaded
+  segment 2: 0x403d0000    9068 bytes at 0x000a64  loaded
+  checksum 0x02 (ok)
+  sha256 e7bbd322b12b609ed444a0547cebdc54bbcf46aefed1e04449d9827791f3e8ab (ok)
+  signature sector at 0x003000 over 12288 bytes, sha256 681295fd1e6bcd9d5e672bec827f17e50007ff8b2f8a863e22b2d9fd5dc56efe: 1 block
+  signature block 0: RSA-3072, key digest a782c24a37fac43fca977dcb61c58bbc7da662de1ad66480fe16e3f5291d50d6, verified
+--- exit 0

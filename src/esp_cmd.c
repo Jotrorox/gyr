@@ -8,6 +8,7 @@
 #include "diag.h"
 #include "driver.h"
 #include "flash.h"
+#include "esp_secure.h"
 #include "flash_esp.h"
 #include "md5.h"
 #include "sha256.h"
@@ -76,6 +77,123 @@ static void hex_of(char *out, const uint8_t *b, size_t n)
 {
 	for (size_t i = 0; i < n; i++)
 		snprintf(out + 2 * i, 3, "%02x", b[i]);
+}
+
+/* ---- --secure: the key and the signing (docs/esp.md §13.4-§13.6) -------------------- */
+
+struct signer {
+	int on;                       /* --secure */
+	struct esp_sign_key k;
+	uint8_t salt[RSA_PSS_SALT];
+	int fixed_salt;               /* --salt: the same for every block */
+};
+
+/* The key of --key, else toml_key ([secure] key, relative to prefix, or
+ * beginning with ~/), and the salt. An exit code. */
+static int signer_open(const struct opts *o, const char *toml_key, const char *prefix,
+		       struct signer *sg)
+{
+	char path[2 * ESP_PATH_MAX], err[2 * ESP_PATH_MAX + RSA_ERR], h[2 * SHA256_LEN + 1];
+	const char *home = getenv("HOME");
+	memset(sg, 0, sizeof *sg);
+	if (!o->secure) {
+		if (o->key || o->salt) {
+			error_plain("%s signs nothing without --secure: --key and --salt go with it "
+				    "(docs/esp.md §13)", o->cmd == CMD_BUILD ? "build" : "flash");
+			return EXIT_USAGE;
+		}
+		if (toml_key && toml_key[0])
+			printf("esp: [secure] key is set and --secure was not given: the images are not "
+			       "signed\n");
+		return EXIT_OK;
+	}
+	if (o->key) {
+		snprintf(path, sizeof path, "%s", o->key);
+	} else if (toml_key && toml_key[0]) {
+		if (!strncmp(toml_key, "~/", 2) && home)
+			snprintf(path, sizeof path, "%s/%s", home, toml_key + 2);
+		else
+			snprintf(path, sizeof path, "%s%s", toml_key[0] == '/' ? "" : prefix, toml_key);
+	} else {
+		error_plain("--secure: no key: give --key KEY.pem%s", prefix ? ", or [secure] key = "
+			    "\"PATH\" in mote.toml" : "");
+		return EXIT_USAGE;
+	}
+	if (o->salt) {
+		size_t n = strlen(o->salt);
+		int bad = n != 2 * RSA_PSS_SALT;
+		for (size_t i = 0; i < n && !bad; i++) {
+			char d[2] = {o->salt[i], 0};
+			if (!isxdigit((unsigned char)d[0]))
+				bad = 1;
+			else
+				sg->salt[i / 2] = (uint8_t)(sg->salt[i / 2] << 4 | strtoul(d, NULL, 16));
+		}
+		if (bad) {
+			error_plain("--salt takes %d bytes as %d hex digits, not '%s'", RSA_PSS_SALT,
+				    2 * RSA_PSS_SALT, o->salt);
+			return EXIT_USAGE;
+		}
+		sg->fixed_salt = 1;
+	}
+	if (esp_secure_load_key(path, &sg->k, err, sizeof err) != 0) {
+		error_plain("--secure: %s", err);
+		return EXIT_ERRORS;
+	}
+	sg->on = 1;
+	hex_of(h, sg->k.digest, SHA256_LEN);
+	printf("esp: signing key %s: RSA-%d%s, key digest %s\n", o->key ? o->key : toml_key,
+	       RSA_SB2_BITS, sg->k.has_private ? "" : " (public half)", h);
+	fflush(stdout);
+	return EXIT_OK;
+}
+
+/* The image *b (*n bytes, called name) as --secure flashes or writes it:
+ * signed in a, or with append its next block; one that is signed already
+ * is kept when a block of the key verifies. note says which. 0, or 1
+ * after reporting. */
+static int signer_apply(arena *a, struct signer *sg, const char *name, const uint8_t **b,
+			size_t *n, int append, char *note, size_t notelen)
+{
+	static struct esp_sector sec;
+	char err[RSA_ERR + 200];
+	uint32_t len = 0;
+	int at = 0;
+	if (esp_secure_read(*b, *n, &sec) && !append) {
+		int mine = 0;
+		for (int i = 0; i < sec.n; i++)
+			mine |= sec.blk[i].ok && !memcmp(sec.blk[i].key, sg->k.digest, SHA256_LEN);
+		if (!esp_secure_ok(&sec)) {
+			esp_secure_print(&sec, stdout);
+			error_plain("--secure: %s is signed, and its signature does not verify", name);
+			return 1;
+		}
+		if (!mine) {
+			error_plain("--secure: %s is signed, but none of its %d block%s is this key's "
+				    "(mote build --secure adds a block)", name, sec.n, sec.n == 1 ? "" : "s");
+			return 1;
+		}
+		snprintf(note, notelen, "signed already");
+		return 0;
+	}
+	if (!sg->k.has_private) {
+		error_plain("--secure: signing %s takes the private key, and the key given is a "
+			    "public one", name);
+		return 1;
+	}
+	if (!sg->fixed_salt && rsa_random(sg->salt, sizeof sg->salt) != 0) {
+		error_plain("--secure: cannot read a salt from /dev/urandom");
+		return 1;
+	}
+	uint8_t *out = esp_secure_sign(a, *b, *n, &sg->k.key, sg->salt, &len, &at, err, sizeof err);
+	if (!out) {
+		error_plain("--secure: %s: %s", name, err);
+		return 1;
+	}
+	*b = out;
+	*n = len;
+	snprintf(note, notelen, at ? "signed: block %d added" : "signed", at);
+	return 0;
 }
 
 /* ---- an image description (docs/esp.md §3) ----------------------------------------- */
@@ -207,32 +325,64 @@ static uint8_t *espimg_build(arena *a, const char *path, uint32_t *len, int *has
 	return b;
 }
 
+/* The signature lines of a signed file after its image's dump; 1 when a
+ * block does not verify (reported). */
+static int print_sector(const char *name, const uint8_t *b, size_t n)
+{
+	static struct esp_sector sec;
+	if (!esp_secure_read(b, n, &sec))
+		return 0;
+	esp_secure_print(&sec, stdout);
+	if (esp_secure_ok(&sec))
+		return 0;
+	fflush(stdout);
+	error_plain("%s: its signature does not verify", name);
+	return 1;
+}
+
 int esp_cmd_build(const struct opts *o, int *rc)
 {
-	if (o->ninputs != 1 || !ends_with(o->inputs[0], ".espimg"))
+	int desc = o->ninputs == 1 && ends_with(o->inputs[0], ".espimg");
+	int bin = o->ninputs == 1 && o->secure && ends_with(o->inputs[0], ".bin");
+	if (!desc && !bin)
 		return 0;
 	const char *in = o->inputs[0];
 	arena a = {0};
 	uint32_t len = 0;
 	int hf;
 	struct esp_flash_cfg fc;
-	char out[ESP_PATH_MAX], err[400];
+	char out[ESP_PATH_MAX], err[400], note[64];
 	static struct esp_image im;
-	uint8_t *b = espimg_build(&a, in, &len, &hf, &fc);
+	static struct signer sg;
+	const uint8_t *b = NULL;
+	size_t n = 0;
+	*rc = signer_open(o, NULL, NULL, &sg);
+	if (*rc != EXIT_OK)
+		goto done;
 	*rc = EXIT_ERRORS;
-	if (b && esp_image_read(b, len, &im, err, sizeof err) != 0) {
-		error_plain("%s: the image written does not read back: %s", in, err);
+	if (desc) {
+		b = espimg_build(&a, in, &len, &hf, &fc);
+		n = len;
+	} else {
+		b = read_file(&a, in, &n);
+	}
+	if (b && sg.on && signer_apply(&a, &sg, base_name(in), &b, &n, 1, note, sizeof note) != 0)
+		b = NULL;
+	if (b && esp_image_read(b, n, &im, err, sizeof err) != 0) {
+		error_plain(desc ? "%s: the image written does not read back: %s" : "%s is not an ESP "
+			    "image: %s", in, err);
 		b = NULL;
 	}
 	if (b) {
 		if (o->output)
 			snprintf(out, sizeof out, "%s", o->output);
 		else
-			snprintf(out, sizeof out, "%.*s.bin", (int)(strlen(in) - 7), in);
+			snprintf(out, sizeof out, "%.*s%s", (int)(strlen(in) - (desc ? 7 : 4)), in,
+				 desc ? ".bin" : ".signed.bin");
 		*rc = EXIT_OK;
 		if (strcmp(out, "-")) {
 			FILE *f = fopen(out, "wb");
-			int ok = f && fwrite(b, 1, len, f) == len;
+			int ok = f && fwrite(b, 1, n, f) == n;
 			if (f && fclose(f) != 0)
 				ok = 0;
 			if (!ok) {
@@ -240,9 +390,15 @@ int esp_cmd_build(const struct opts *o, int *rc)
 				*rc = EXIT_USAGE;
 			}
 		}
-		if (*rc == EXIT_OK)
-			esp_image_print(&im, strcmp(out, "-") ? base_name(out) : "(not written)", stdout);
+		if (*rc == EXIT_OK) {
+			const char *name = strcmp(out, "-") ? base_name(out) : "(not written)";
+			esp_image_print(&im, name, stdout);
+			if (print_sector(name, b, n) != 0)
+				*rc = EXIT_ERRORS;
+		}
 	}
+done:
+	esp_secure_wipe_key(&sg.k);
 	arena_free(&a);
 	fflush(stdout);
 	diag_summary();
@@ -254,6 +410,7 @@ int esp_cmd_build(const struct opts *o, int *rc)
 struct esp_proj {
 	char device[32], programmer[16];
 	char app[ESP_PATH_MAX];
+	char key[ESP_PATH_MAX];       /* [secure] key (docs/esp.md §13.4) */
 	struct esp_flash_cfg flash;
 	uint32_t nvs_size, app_size;
 };
@@ -276,8 +433,8 @@ static uint32_t size_of(const char *v)
 	return x && x <= UINT32_MAX ? (uint32_t)x : 0;
 }
 
-/* Reads [target] device, [flash] programmer, [esp] and [partitions] of
- * PREFIXmote.toml. With report, what is wrong in [esp] and [partitions]
+/* Reads [target] device, [flash] programmer, [esp], [partitions] and
+ * [secure] of PREFIXmote.toml. With report, what is wrong in those three
  * is an error; returns their number, or -1 when there is no file. */
 static int proj_read(const char *prefix, struct esp_proj *pj, int report)
 {
@@ -300,7 +457,8 @@ static int proj_read(const char *prefix, struct esp_proj *pj, int report)
 			continue;
 		}
 		int esp = !strcmp(sect, "esp"), parts = !strcmp(sect, "partitions");
-		if ((!esp && !parts && strcmp(sect, "target") && strcmp(sect, "flash")) || *s == '#' ||
+		int sec = !strcmp(sect, "secure");
+		if ((!esp && !parts && !sec && strcmp(sect, "target") && strcmp(sect, "flash")) || *s == '#' ||
 		    !(eq = strchr(s, '=')))
 			continue;
 		/* the key, and the value without quotes, comment and blanks */
@@ -325,6 +483,10 @@ static int proj_read(const char *prefix, struct esp_proj *pj, int report)
 			snprintf(pj->programmer, sizeof pj->programmer, "%s", v);
 		} else if (esp && !strcmp(s, "app")) {
 			snprintf(pj->app, sizeof pj->app, "%s", v);
+		} else if (sec && !strcmp(s, "key")) {
+			snprintf(pj->key, sizeof pj->key, "%s", v);
+		} else if (sec) {
+			bad = "unknown key in [secure]; expected key, the signing key's file";
 		} else if (esp && !strcmp(s, "flash_mode")) {
 			if (esp_parse_mode(v, &pj->flash.mode) != 0)
 				bad = "[esp] flash_mode is \"qio\", \"qout\", \"dio\" or \"dout\"";
@@ -463,7 +625,7 @@ static int plan_run(const struct opts *o, const struct plan *pl)
 /* An application image read from b for the plan: checked, its dump
  * printed. 0, or 1 after reporting. */
 static int check_image(const char *name, const uint8_t *b, size_t n, const struct esp_chip **chip,
-		       const char *what)
+		       const char *what, int print)
 {
 	static struct esp_image im;
 	char err[400];
@@ -471,7 +633,10 @@ static int check_image(const char *name, const uint8_t *b, size_t n, const struc
 		error_plain("flash: %s is not %s: %s", name, what, err);
 		return 1;
 	}
-	esp_image_print(&im, name, stdout);
+	if (print)
+		esp_image_print(&im, name, stdout);
+	if (print && print_sector(name, b, n) != 0)
+		return 1;
 	if (!esp_image_ok(&im)) {
 		error_plain("flash: %s is damaged: its %s is not the one its bytes give", name,
 			    im.checksum != im.checksum_calc ? "checksum" : "appended SHA-256");
@@ -491,12 +656,33 @@ static int check_image(const char *name, const uint8_t *b, size_t n, const struc
 	return 0;
 }
 
+/* check_image, and with --secure the image signed (or found signed by
+ * the key) and its dump after that. */
+static int take_image(arena *a, struct signer *sg, const char *name, const uint8_t **b, size_t *n,
+		      const struct esp_chip **chip, const char *what, char *note, size_t notelen)
+{
+	char why[40];
+	if (check_image(name, *b, *n, chip, what, !sg->on) != 0)
+		return 1;
+	if (!sg->on)
+		return 0;
+	if (signer_apply(a, sg, name, b, n, 0, why, sizeof why) != 0)
+		return 1;
+	size_t at = strlen(note);
+	if (at && note[at - 1] == ')')
+		snprintf(note + at - 1, notelen - at + 1, "; %s)", why);
+	else
+		snprintf(note, notelen, "(%s)", why);
+	return check_image(name, *b, *n, chip, what, 1);
+}
+
 int esp_cmd_flash_project(const struct opts *o, const char *dir, const char *name,
 			  const uint8_t *app, size_t app_len, char *fmt, size_t fmtlen)
 {
 	static struct esp_proj pj;
 	static struct blobs bs;
 	static struct plan pl;
+	static struct signer sg;
 	char prefix[ESP_PATH_MAX], path[2 * ESP_PATH_MAX], err[600];
 	arena a = {0};
 	int rc = EXIT_ERRORS;
@@ -552,14 +738,19 @@ int esp_cmd_flash_project(const struct opts *o, const char *dir, const char *nam
 	}
 	pl.chip = chip;
 	pl.flash = pj.flash;
-	/* the bootloader, its flash bytes set to the project's */
+	/* --secure: the key (docs/esp.md §13.6) */
+	rc = signer_open(o, pj.key, prefix, &sg);
+	if (rc != EXIT_OK)
+		goto out;
+	rc = EXIT_ERRORS;
+	/* the bootloader, its flash bytes set to the project's, then signed */
 	size_t bn = 0, an = 0;
 	snprintf(path, sizeof path, "%s%s", prefix, boot->path);
 	uint8_t *bb = read_file(&a, path, &bn);
 	const struct esp_chip *c = chip;
-	if (!bb || check_image("bootloader.bin", bb, bn, &c, "a second-stage bootloader") != 0)
+	if (!bb || check_image("bootloader.bin", bb, bn, &c, "a second-stage bootloader", !sg.on) != 0)
 		goto out;
-	if (chip->boot_offset + bn > ESP_PT_OFFSET) {
+	if (!sg.on && chip->boot_offset + bn > ESP_PT_OFFSET) {
 		error_plain("flash: the bootloader's %zu bytes at 0x%" PRIx32 " run into the partition "
 			    "table at 0x%x", bn, chip->boot_offset, ESP_PT_OFFSET);
 		goto out;
@@ -572,7 +763,25 @@ int esp_cmd_flash_project(const struct opts *o, const char *dir, const char *nam
 			goto out;
 		}
 	}
-	pl.img[0] = (struct esp_flash_image){"bootloader.bin", chip->boot_offset, bb, (uint32_t)bn};
+	const uint8_t *bf = bb;
+	if (sg.on) {
+		char why[40];
+		size_t at = strlen(pl.note[0]);
+		if (signer_apply(&a, &sg, "bootloader.bin", &bf, &bn, 0, why, sizeof why) != 0 ||
+		    check_image("bootloader.bin", bf, bn, &c, "a second-stage bootloader", 1) != 0)
+			goto out;
+		if (at)
+			snprintf(pl.note[0] + at - 1, sizeof pl.note[0] - at + 1, "; %s)", why);
+		else
+			snprintf(pl.note[0], sizeof pl.note[0], "(%s)", why);
+		if (chip->boot_offset + bn > ESP_PT_OFFSET) {
+			error_plain("flash: the signed bootloader's %zu bytes at 0x%" PRIx32 " (its "
+				    "signature sector included) run into the partition table at 0x%x", bn,
+				    chip->boot_offset, ESP_PT_OFFSET);
+			goto out;
+		}
+	}
+	pl.img[0] = (struct esp_flash_image){"bootloader.bin", chip->boot_offset, bf, (uint32_t)bn};
 	/* the partition table */
 	struct esp_part parts[2];
 	static struct esp_ptable pt;
@@ -616,11 +825,12 @@ int esp_cmd_flash_project(const struct opts *o, const char *dir, const char *nam
 	snprintf(app_name, sizeof app_name, "%s", base_name(pj.app));
 	if (ends_with(app_name, ".espimg"))
 		snprintf(app_name + strlen(app_name) - 7, 8, ".bin");
-	if (!ab || check_image(app_name, ab, an, &c, "an application image") != 0)
+	if (!ab || take_image(&a, &sg, app_name, &ab, &an, &c, "an application image", pl.note[2],
+			      sizeof pl.note[2]) != 0)
 		goto out;
 	if (an > pj.app_size) {
-		error_plain("flash: %s has %zu bytes, and its partition %" PRIu32 " ([partitions] app)",
-			    app_name, an, pj.app_size);
+		error_plain("flash: %s has %zu bytes%s, and its partition %" PRIu32 " ([partitions] app)",
+			    app_name, an, sg.on ? " with its signature sector" : "", pj.app_size);
 		goto out;
 	}
 	pl.img[2] = (struct esp_flash_image){app_name, ESP_APP_OFFSET, ab, (uint32_t)an};
@@ -634,6 +844,7 @@ int esp_cmd_flash_project(const struct opts *o, const char *dir, const char *nam
 	size_t pn = strlen(path), ext = ends_with(path, ".espimg") ? 7 : ends_with(path, ".bin") ? 4 : 0;
 	snprintf(fmt, fmtlen, "%.*s.fmt", (int)(pn - ext), path);
 out:
+	esp_secure_wipe_key(&sg.k);
 	arena_free(&a);
 	return rc;
 }
@@ -642,12 +853,17 @@ out:
 static int flash_files(const struct opts *o, char *fmt, size_t fmtlen)
 {
 	static struct plan pl;
+	static struct signer sg;
 	arena a = {0};
 	int rc = EXIT_ERRORS;
 	const struct esp_chip *chip = NULL;
 	memset(&pl, 0, sizeof pl);
 	pl.flash = (struct esp_flash_cfg)ESP_FLASH_DEFAULT;
 	fmt[0] = 0;
+	rc = signer_open(o, NULL, NULL, &sg);
+	if (rc != EXIT_OK)
+		goto out;
+	rc = EXIT_ERRORS;
 	if (o->target && !(chip = esp_chip_by_name(o->target))) {
 		error_plain("flash: '%s' is no ESP part mote flashes (esp32c3, esp32c6)", o->target);
 		goto out;
@@ -671,19 +887,21 @@ static int flash_files(const struct opts *o, char *fmt, size_t fmtlen)
 				    "application image (.bin) nor OFFSET=FILE", in);
 			goto out;
 		}
-		uint8_t *b = read_file(&a, file, &n);
+		const uint8_t *b = read_file(&a, file, &n);
 		if (!b)
 			goto out;
 		static struct esp_image im;
-		char err[400];
+		char err[400], *note = pl.note[pl.n];
 		/* an image is checked and names the chip; another file goes as it is */
 		if (!eq) {
-			if (check_image(base_name(file), b, n, &chip, "an application image") != 0)
+			if (take_image(&a, &sg, base_name(file), &b, &n, &chip, "an application image", note,
+				       sizeof pl.note[0]) != 0)
 				goto out;
 			if (!fmt[0])
 				snprintf(fmt, fmtlen, "%.*s.fmt", (int)(strlen(file) - 4), file);
 		} else if (esp_image_read(b, n, &im, err, sizeof err) == 0 && im.chip) {
-			if (check_image(base_name(file), b, n, &chip, "an image") != 0)
+			if (take_image(&a, &sg, base_name(file), &b, &n, &chip, "an image", note,
+				       sizeof pl.note[0]) != 0)
 				goto out;
 			if (off == ESP_APP_OFFSET && !fmt[0] && ends_with(file, ".bin"))
 				snprintf(fmt, fmtlen, "%.*s.fmt", (int)(strlen(file) - 4), file);
@@ -706,6 +924,7 @@ static int flash_files(const struct opts *o, char *fmt, size_t fmtlen)
 	pl.chip = chip;
 	rc = plan_run(o, &pl);
 out:
+	esp_secure_wipe_key(&sg.k);
 	arena_free(&a);
 	return rc;
 }

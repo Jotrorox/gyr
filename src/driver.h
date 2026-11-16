@@ -124,6 +124,7 @@ struct opts {
 	int locked;          /* --locked: refuse a dependency mote.lock does not record (docs/deps.md §5) */
 	const char *key;     /* --key KEY.pem: mote crypto's RSA key (docs/crypto.md §8) */
 	const char *salt;    /* --salt HEX: its PSS salt, instead of 32 random bytes */
+	int secure;          /* --secure: mote build, flash sign ESP images for Secure Boot V2 (docs/esp.md §13) */
 	int deps;            /* --deps: mote check prints the dependency table (docs/deps.md §6) */
 	/* mote cparse (docs/cparse.md §7) */
 	const char *c_dirs[OPTS_MAX_C];  /* -I DIR, in order */

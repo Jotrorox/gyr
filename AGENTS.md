@@ -96,6 +96,8 @@ is the short version of the rules both of them set.
 | an ESP32-C3/-C6 application image from a description, written, read back and dumped (docs/esp.md §2, §3); the dump of an image on disk, of a partition table, and the flash plan of a project (its declared blobs against `mote.lock`, bootloader at 0x0, table at 0x8000, application at 0x10000) | `./mote build X.espimg [-o OUT.bin\|-]`, `./mote flash --dry-run IMAGE.bin`, `./mote flash --dry-run PROJECT_DIR [--locked]` |
 | flash an ESP part through its ROM loader (docs/esp.md §8, §9: SLIP, the USB-Serial-JTAG's reset sequence, the chip checked by name, the watchdogs, FLASH_BEGIN/DATA uncompressed, SPI_FLASH_MD5, the reset into the application); a project's three images, an application image alone, or files at offsets; then the monitor on the same port | `./mote flash PROJECT_DIR\|IMAGE.bin [--port PATH] [--monitor]`, `./mote flash --programmer esp --target esp32c3 0x0=BOOT.bin 0x8000=PT.bin 0x10000=APP.bin` (`MOTE_ESP_TIMEOUT_MS`, `MOTE_ESP_TRACE=1`: a line per command and line state, `MOTE_ESP_LINES=FILE`) |
 | the ESP image, partition table, MD5, SLIP and packets against bytes from Espressif's documentation, and Espressif's bootloader read back / mote flash's esp programmer, declared blobs and the dumps against the fake ROM loader (`test_esp --serve`), goldens in `test/esp/expected/` (`UPDATE=1`) / the same images through esptool's `image_info` (skipped without esptool; not in the suite) / blink on a real ESP32-C3 SuperMini (hardware; `--dry-run`: the fake) / reassemble its image (LLVM; not in the suite) | `build-sh/test_esp .`, `sh test/esp.sh ./mote . build-sh`, `sh test/esp/esptool.sh ./mote .`, `test/hw/esp32c3/blink.sh [-p PORT] [--dry-run]`, `test/hw/esp32c3/assemble.sh` |
+| sign an ESP image for Secure Boot V2 (docs/esp.md §13: an application padded to 64 KB by a padding segment, a bootloader with 0xFF to 4 KB, then the signature sector; a signed image gets its next block, up to three; the key: RSA-3072, PEM, not accessible to group or others, never copied) / flash a project with its bootloader and application signed (the key: `--key`, else `[secure] key` of mote.toml) / the verify command: every block parsed and verified, the key digest step three would burn, the plan (a signed image alone: no key needed). No command burns an eFuse | `./mote build --secure --key KEY.pem [--salt HEX] X.espimg\|IMAGE.bin [-o OUT.bin\|-]`, `./mote flash --secure [--key KEY.pem] PROJECT_DIR\|IMAGE.bin`, `./mote flash --secure --key KEY.pem --dry-run PROJECT_DIR`, `./mote flash --dry-run SIGNED.bin` |
+| signed ESP images without a board: the padding by hand, the sector made, extended and read back, each field changed in turn, the key file's rules / the dumps, the sector against `mote crypto` and the system's sha256, a signed three-image flash read back from the fake ROM loader, the limits, the refusals (in `test/esp.sh`, goldens `test/esp/expected/secure_*.txt`) / mote's signing against `espsecure.py` each way and esptool's secure padding (skipped without esptool; not in the suite) / a signed blink on an unfused ESP32-C3 SuperMini (hardware; `--dry-run`: the fake) | `build-sh/test_esp_secure .`, `sh test/esp.sh ./mote . build-sh`, `sh test/esp/espsecure.sh ./mote .` (`ESPSECURE=…/espsecure.py`), `test/hw/esp32c3/secure.sh [-p PORT] [-k KEY.pem] [--dry-run]` |
 | format files in place / say which are not formatted / print one | `./mote fmt PATH…`, `./mote fmt --check PATH…`, `./mote fmt FILE -o -` |
 | the whole tree formatted (lex, parse and fmt golden inputs left out) | `test/fmt.sh` (`FIX=1` formats it) |
 
@@ -379,7 +381,15 @@ the uncompressed flash, the MD5 verify) and of `src/esp_cmd.c` (`mote
 build X.espimg`, `mote flash` for an ESP project, an image or files at
 offsets, `[esp]` and `[partitions]` of mote.toml, the flash plan), with
 the fake ROM loader of `test/unit/fake_esp.h`, `test/esp.sh` and
-`test/hw/esp32c3/`. When the code and its spec disagree, the code is wrong,
+`test/hw/esp32c3/`; docs/esp.md §13 is the spec of `src/esp_secure.c`
+(images signed for Secure Boot V2: what a signature covers, the secure
+padding of an application and the 0xFF of a bootloader, the signature
+sector with up to three blocks, appending, the sector read back and
+verified, the signing key's file and its mode) and of `--secure` in
+`src/esp_cmd.c` (`mote build --secure`, `mote flash --secure`, `[secure]
+key`, the verify command), with what must be signed and the eFuse facts
+task 67's other steps need (§13.7, §13.8), `test/esp/espsecure.sh` and
+`test/hw/esp32c3/secure.sh`. When the code and its spec disagree, the code is wrong,
 or the spec is changed first, in the same commit.
 
 ## Tests

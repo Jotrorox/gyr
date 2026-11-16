@@ -74,6 +74,7 @@ lib_src = files(
   'src/flash_esp.c',
   'src/esp_cmd.c',
   'src/esp_image.c',
+  'src/esp_secure.c',
   'src/md5.c',
   'src/flash_stk500.c',
   'src/flash_uf2.c',
@@ -194,6 +195,17 @@ test_esp = executable('test_esp', 'test/unit/test_esp.c',
   link_with : motelib,
 )
 test('esp', test_esp,
+  args : [meson.project_source_root()],
+  suite : 'unit',
+)
+
+# test_esp_secure: Secure Boot V2's signature sector on ESP images
+# (docs/esp.md §13.9).
+test_esp_secure = executable('test_esp_secure', 'test/unit/test_esp_secure.c',
+  include_directories : inc,
+  link_with : motelib,
+)
+test('esp_secure', test_esp_secure,
   args : [meson.project_source_root()],
   suite : 'unit',
 )

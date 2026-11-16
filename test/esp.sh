@@ -28,6 +28,11 @@
 #     bit that will not program caught by SPI_FLASH_MD5;
 #  8. an application image alone, and the ESP32-C6;
 #  9. test/hw/esp32c3/blink.sh --dry-run: the board's script on the fake.
+# 10. signed images (docs/esp.md §13): the dumps of a signed description,
+#     bootloader and project under a fixed salt; the sector against mote
+#     crypto and the system's sha256; a second and third block; a signed
+#     three-image flash read back byte for byte; the size limits with the
+#     sector; the key's refusals; test/hw/esp32c3/secure.sh --dry-run.
 #
 # Goldens are test/esp/expected/*.txt (UPDATE=1 rewrites them).
 #
@@ -429,6 +434,200 @@ cmp -s "$root/test/hw/esp32c3/blink/mote.lock" "$tmp/lock.blink" ||
 	no "blink.sh --dry-run changed test/hw/esp32c3/blink/mote.lock"
 [ ! -e "$root/test/hw/esp32c3/blink.board.log" ] || ! grep -q "DRY RUN" "$root/test/hw/esp32c3/blink.board.log" ||
 	no "a dry run was logged to blink.board.log"
+
+# ---- 10. signed images (docs/esp.md §13) ----------------------------------------------------------
+# the test keys, with the mode a signing key must have; a fixed salt
+for k in test3072 second3072 third3072 test2048; do
+	cp "$root/test/crypto/$k.pem" "$tmp/$k.pem"
+	chmod 600 "$tmp/$k.pem"
+done
+cp "$root/test/crypto/test3072.pub.pem" "$tmp/pub.pem"
+key=$tmp/test3072.pem
+salt=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+# a description signed: the dump, then the file
+run "$mote" build --secure --key "$key" --salt $salt test/esp/proj/app.espimg -o -
+golden secure_build
+run "$mote" build --secure --key "$key" --salt $salt test/esp/proj/app.espimg -o "$tmp/sapp.bin"
+has "^--- exit 0" "mote build --secure did not write the signed application"
+ssize=$(($(wc -c <"$tmp/sapp.bin")))
+[ $((ssize % 65536)) -eq 4096 ] || no "the signed application ($ssize bytes) is not a multiple of 64 KB and a sector"
+# the sector by other means: its digest field is the system's SHA-256 of
+# the bytes before the sector; its first block is the one mote crypto
+# block makes of those bytes; the rest of the sector is 0xFF
+head -c $((ssize - 4096)) "$tmp/sapp.bin" >"$tmp/content.bin"
+dd if="$tmp/sapp.bin" bs=1 skip=$((ssize - 4096 + 4)) count=32 2>/dev/null | od -An -tx1 | tr -d ' \n' >"$tmp/field"
+[ "$(sha256hex "$tmp/content.bin")" = "$(cat "$tmp/field")" ] ||
+	no "the block's digest is not the SHA-256 of the padded image as the system's tool gives it"
+grep -q "sha256 $(cat "$tmp/field"): 1 block" "$exp/secure_build.txt" || no "the dump's digest of the content is not the system's"
+(cd "$root" && "$mote" crypto block --key "$key" --salt $salt -o "$tmp/block.bin" "$tmp/content.bin") >/dev/null 2>&1
+dd if="$tmp/sapp.bin" bs=1 skip=$((ssize - 4096)) count=1216 2>/dev/null | cmp - "$tmp/block.bin" ||
+	no "the sector's block is not the one mote crypto block makes of the content"
+dd if="$tmp/sapp.bin" bs=1 skip=$((ssize - 4096 + 1216)) 2>/dev/null | tr -d '\377' | wc -c | grep -q '^ *0$' ||
+	no "the sector after its block is not 0xFF"
+run "$mote" crypto dump-block "$tmp/sapp.bin"
+has "verified: R, M', the image's digest, the signature" "mote crypto dump-block does not verify the signed application"
+# the image inside is the unsigned one with one more padding segment: the
+# same bytes up to the old footer, but for the segment count
+cmp "$tmp/app.bin" "$tmp/sapp.bin" 2>/dev/null | grep -q "\(byte\|char\) 2," || no "the signed image does not differ from the unsigned one first in its segment count"
+# verified without a key, by mote flash --dry-run
+run "$mote" flash --dry-run "$tmp/sapp.bin"
+golden secure_dump
+# a changed byte under the signature: refused
+cp "$tmp/sapp.bin" "$tmp/bad.bin"
+printf '\125' | dd of="$tmp/bad.bin" bs=1 seek=$((0x15000)) conv=notrunc 2>/dev/null
+run "$mote" flash --dry-run "$tmp/bad.bin"
+has "^--- exit 1" "an image changed under its signature is flashed"
+cp "$tmp/sapp.bin" "$tmp/bad.bin"
+printf '\125' | dd of="$tmp/bad.bin" bs=1 seek=$((ssize - 4096 + 900)) conv=notrunc 2>/dev/null
+run "$mote" flash --dry-run "$tmp/bad.bin"
+golden secure_damaged
+# the bootloader, an image on disk: IMAGE.signed.bin beside it
+cp "$root/vendor/esp32c3/bootloader.bin" "$tmp/bl.bin"
+run "$mote" build --secure --key "$key" --salt $salt "$tmp/bl.bin"
+golden secure_boot
+[ $(($(wc -c <"$tmp/bl.signed.bin"))) -eq 16384 ] || no "the signed bootloader is not 12288 bytes and a sector"
+cmp -s "$tmp/bl.bin" "$root/vendor/esp32c3/bootloader.bin" || no "signing changed its input"
+dd if="$tmp/bl.signed.bin" bs=1 skip=11776 count=512 2>/dev/null | tr -d '\377' | wc -c | grep -q '^ *0$' ||
+	no "the bootloader is not padded with 0xFF to its sector"
+# key rotation: a second and a third block, each key once, no fourth
+run "$mote" build --secure --key "$tmp/second3072.pem" --salt $salt "$tmp/sapp.bin" -o "$tmp/sapp2.bin"
+golden secure_append
+run "$mote" build --secure --key "$tmp/second3072.pem" --salt $salt "$tmp/sapp2.bin" -o "$tmp/no.bin"
+has "signature block 1 is this key's already" "the same key signs twice"
+run "$mote" build --secure --key "$tmp/third3072.pem" --salt $salt "$tmp/sapp2.bin" -o "$tmp/sapp3.bin"
+has "signature block 2: RSA-3072, key digest .*, verified" "a third block is not appended"
+run "$mote" build --secure --key "$key" --salt $salt "$tmp/sapp3.bin" -o "$tmp/no.bin"
+has "RSA_SB2_BLOCKS = 3 signature blocks already" "a fourth block is not refused by the limit's name"
+[ ! -e "$tmp/no.bin" ] || no "a refused signature wrote a file"
+head -c $((ssize - 4096 + 1216)) "$tmp/sapp.bin" >"$tmp/first"
+head -c $((ssize - 4096 + 1216)) "$tmp/sapp3.bin" | cmp -s - "$tmp/first" ||
+	no "appending changed the content or the first block"
+# two signatures of one image with no --salt differ, and both verify
+(cd "$root" && "$mote" build --secure --key "$key" test/esp/proj/app.espimg -o "$tmp/r1.bin" &&
+	"$mote" build --secure --key "$key" test/esp/proj/app.espimg -o "$tmp/r2.bin") >/dev/null 2>&1
+cmp -s "$tmp/r1.bin" "$tmp/r2.bin" && no "two signatures without --salt are the same: the salt is not random"
+run "$mote" flash --dry-run "$tmp/r1.bin" "0x80000=$tmp/r2.bin"
+has "^--- exit 0" "a signature with a random salt does not verify"
+# a project: both images signed in memory, the key's digest, the plan
+cp "$root/test/esp/proj/mote.lock" "$tmp/lock.tree"
+run "$mote" flash --dry-run --secure --key "$key" --salt $salt test/esp/proj
+golden secure_project
+cmp -s "$root/test/esp/proj/mote.lock" "$tmp/lock.tree" || no "the signed dry run changed test/esp/proj/mote.lock"
+(cd "$root" && "$mote" crypto key "$key") | grep -q "key digest = $(sed -n 's/^esp: signing key .* key digest \([0-9a-f]*\)$/\1/p' "$exp/secure_project.txt")" ||
+	no "the dry run's key digest is not mote crypto key's"
+# [secure] key of mote.toml, relative to the project; without --secure it signs nothing and says so
+copy p10
+cp "$key" "$tmp/p10/k.pem"
+printf '\n[secure]\nkey = "../../../k.pem"\n' >>"$proj/mote.toml"
+run "$mote" flash --dry-run --secure --salt $salt "$proj"
+has "^esp: signing key ../../../k.pem: RSA-3072, key digest " "[secure] key is not the key"
+has "app.bin  *200704 bytes .*(signed)" "[secure] key did not sign the application"
+run "$mote" flash --dry-run "$proj"
+has "\[secure\] key is set and --secure was not given: the images are not signed" "a project with a key flashed unsigned does not say so"
+has "app.bin  *131152 bytes" "without --secure the application is not the unsigned one"
+printf 'salt = "00"\n' >>"$proj/mote.toml"
+run "$mote" flash --dry-run "$proj"
+has "unknown key in \[secure\]; expected key" "an unknown key of [secure] is not refused"
+# the signed three-image flash, read back
+copy p10
+fake c3
+(cd "$root" && MOTE_ESP_LINES="$tmp/lines" bounded 60 "$mote" flash --secure --key "$key" --salt $salt \
+	--port "$port" "$proj") >"$tmp/got" 2>&1
+echo "--- exit $?" >>"$tmp/got"
+done_fake
+golden secure_flash
+# the bootloader in flash: Espressif's with its flash bytes set (boot.want,
+# made in step 4 with dd and shasum), signed as an image on disk is
+cp "$tmp/boot.want" "$tmp/bw.bin"
+(cd "$root" && "$mote" build --secure --key "$key" --salt $salt "$tmp/bw.bin") >/dev/null 2>&1
+dd if="$tmp/dump" bs=1024 count=16 2>/dev/null | cmp - "$tmp/bw.signed.bin" ||
+	no "the signed bootloader read back is not Espressif's, flash bytes set, padded and signed"
+dd if="$tmp/dump" bs=1 skip=$((0x8000)) count=$((0xC00)) 2>/dev/null | cmp - "$tmp/pt.want" ||
+	no "the partition table of the signed flash is not the one written out in step 4"
+dd if="$tmp/dump" bs=1024 skip=64 2>/dev/null | cmp - "$tmp/sapp.bin" ||
+	no "the signed application read back is not mote build --secure's, byte for byte"
+dd if="$tmp/dump" bs=1024 skip=16 count=16 2>/dev/null | tr -d '\377' | wc -c | grep -q '^ *0$' ||
+	no "the flash between the signed bootloader and the partition table is not 0xFF"
+# what is in flash verifies as files: the two signed images cut out of the dump
+dd if="$tmp/dump" of="$tmp/flash.boot.bin" bs=1024 count=16 2>/dev/null
+dd if="$tmp/dump" of="$tmp/flash.app.bin" bs=1024 skip=64 2>/dev/null
+run "$mote" crypto dump-block "$tmp/flash.boot.bin"
+has "^--- exit 0" "the bootloader in flash does not verify"
+run "$mote" flash --dry-run --secure --key "$tmp/pub.pem" "$tmp/flash.app.bin"
+has "(public half)" "a public key is not taken to check a signed image"
+has "(signed already)" "the application in flash is not found signed by the key"
+# the size limits count the sector: the application's 196 KB fit a 196 KB
+# partition and not 192 KB, where the unsigned image's 129 KB do
+part secure_part_fits -e 's/^app = "1 MB"/app = "192 KB"/'
+copy p10
+sed -e 's/^app = "1 MB"/app = "192 KB"/' "$proj/mote.toml" >"$tmp/t" && cp "$tmp/t" "$proj/mote.toml"
+run "$mote" flash --dry-run --secure --key "$key" --salt $salt "$proj"
+has "app.bin has 200704 bytes with its signature sector, and its partition 196608" "a signed application over its partition is not refused"
+sed -e 's/^app = "192 KB"/app = "196 KB"/' "$proj/mote.toml" >"$tmp/t" && cp "$tmp/t" "$proj/mote.toml"
+run "$mote" flash --dry-run --secure --key "$key" --salt $salt "$proj"
+has "^--- exit 0" "a signed application that fills its partition is refused"
+# a bootloader of 28 756 bytes ends before 0x8000; padded and with its sector it does not
+mkdir -p "$tmp/big"
+printf 'chip esp32c3\nentry 0x403ce000\nsegment 0x403ce000 fill 28700 0\n' >"$tmp/big/boot.espimg"
+(cd "$root" && "$mote" build "$tmp/big/boot.espimg" -o "$tmp/big/bootloader.bin") >/dev/null 2>&1
+cp "$tmp/app.bin" "$tmp/big/app.bin"
+printf '[target]\ndevice = "esp32c3"\n[flash]\nprogrammer = "esp"\n[esp]\napp = "app.bin"\n[c]\nblobs = ["bootloader.bin"]\n' >"$tmp/big/mote.toml"
+run "$mote" flash --dry-run "$tmp/big"
+has "^--- exit 0" "a bootloader of 28 756 bytes is refused unsigned"
+run "$mote" flash --dry-run --secure --key "$key" --salt $salt "$tmp/big"
+has "the signed bootloader's 36864 bytes at 0x0 (its signature sector included) run into the partition table at 0x8000" \
+	"a signed bootloader that reaches the partition table is not refused"
+# the key's refusals (docs/esp.md §13.4)
+sec() {   # sec WANT WHY ARGS...: mote ARGS must fail with a line that has WANT
+	want=$1
+	why=$2
+	shift 2
+	run "$mote" "$@"
+	grep -q "^--- exit 0" "$tmp/got" && no "$why: it did not fail"
+	has "$want" "$why"
+}
+cp "$key" "$tmp/open.pem"
+chmod 644 "$tmp/open.pem"
+printf -- '-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIB\n-----END ENCRYPTED PRIVATE KEY-----\n' >"$tmp/enc.pem"
+chmod 600 "$tmp/enc.pem"
+sec "--secure: no key: give --key KEY.pem, or \[secure\] key" "a project signed without a key" flash --dry-run --secure test/esp/proj
+sec "--secure: no key: give --key KEY.pem$" "an image signed without a key" build --secure test/esp/proj/app.espimg -o -
+sec "flash signs nothing without --secure: --key and --salt go with it" "--key without --secure" flash --dry-run --key "$key" test/esp/proj
+sec "build signs nothing without --secure" "--salt without --secure" build --salt $salt test/esp/proj/app.espimg -o -
+sec "cannot read the key '$tmp/none.pem'" "a key file that is not there" flash --dry-run --secure --key "$tmp/none.pem" test/esp/proj
+sec "open.pem is accessible to others (mode 0644): a signing key is its owner's alone; chmod 600 " "a key others can read" \
+	flash --dry-run --secure --key "$tmp/open.pem" test/esp/proj
+sec "Secure Boot V2 takes an RSA key of 3072 bits; .*test2048.pem has 2048" "a 2048-bit key" \
+	flash --dry-run --secure --key "$tmp/test2048.pem" test/esp/proj
+sec "enc.pem: .*ncrypted" "an encrypted key" build --secure --key "$tmp/enc.pem" test/esp/proj/app.espimg -o -
+sec "signing bootloader.bin takes the private key, and the key given is a public one" "a public key to sign with" \
+	flash --dry-run --secure --key "$tmp/pub.pem" test/esp/proj
+sec "--salt takes 32 bytes as 64 hex digits, not 'abc'" "a short salt" build --secure --key "$key" --salt abc test/esp/proj/app.espimg -o -
+sec "sapp.bin is signed, but none of its 1 block is this key's" "an image signed by another key" \
+	flash --dry-run --secure --key "$tmp/second3072.pem" "$tmp/sapp.bin"
+sec "bad.bin is signed, and its signature does not verify" "a damaged signature under --secure" \
+	flash --dry-run --secure --key "$key" "$tmp/bad.bin"
+sec "build: --secure, --key and --salt sign ESP images .*'test/rp2040/accept.mt' is not one, and is not signed" \
+	"a Mote program built with --secure" build --secure --key "$key" test/rp2040/accept.mt -o /dev/null
+sec "flash: --secure, --key and --salt sign ESP images .*'test/rp2040/accept.mt' is not one" \
+	"a Mote program for an RP2 part flashed with --secure" flash --dry-run --secure --key "$key" test/rp2040/accept.mt
+cp "$tmp/pt.want" "$tmp/pt.want.bin"
+sec "pt.want.bin: " "a partition table signed as an image" build --secure --key "$key" "$tmp/pt.want.bin" -o -
+# the tree holds no key but the test keys, and no command copied one
+[ -z "$(cd "$root" && git status --porcelain 2>/dev/null | grep '\.pem$' | grep -v 'test/crypto/')" ] ||
+	no "a key file appeared in the tree"
+
+# ---- 11. the signed board script on the fake ----------------------------------------------------
+MOTE=$mote FAKE_ESP=$out/test_esp bounded 120 sh "$root/test/hw/esp32c3/secure.sh" --dry-run -l "$tmp/secure.log" \
+	>"$tmp/got" 2>&1 || { no "test/hw/esp32c3/secure.sh --dry-run failed:"; cat "$tmp/got"; }
+has "esp: 3 images written and verified on the ESP32-C3" "secure.sh --dry-run did not flash the three images"
+has "signature block 0: RSA-3072, key digest .*, verified" "secure.sh --dry-run verified no signature"
+grep -q "^# DRY RUN" "$tmp/secure.log" 2>/dev/null && grep -q "blink.bin .*(signed)" "$tmp/secure.log" ||
+	no "secure.sh --dry-run logged nothing (or not as a dry run)"
+cmp -s "$root/test/hw/esp32c3/blink/mote.lock" "$tmp/lock.blink" ||
+	no "secure.sh --dry-run changed test/hw/esp32c3/blink/mote.lock"
+[ ! -e "$root/test/hw/esp32c3/secure.board.log" ] || ! grep -q "DRY RUN" "$root/test/hw/esp32c3/secure.board.log" ||
+	no "a dry run was logged to secure.board.log"
 
 [ $fail -eq 0 ] && say "ok"
 exit $fail

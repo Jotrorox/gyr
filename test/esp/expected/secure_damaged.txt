@@ -1,0 +1,15 @@
+bad.bin: ESP image for the ESP32-C3 (chip ID 5), 6 segments, 196608 bytes (4096 more follow)
+  flash dio, 80 MHz, 4 MB (bytes 2-3: 02 2f); entry 0x42000020; revisions 0.03 to any (byte 14: 3)
+  segment 0: 0x3fc80000       8 bytes at 0x000020  loaded
+  segment 1: padding      65512 bytes at 0x000030
+  segment 2: 0x3c000020      64 bytes at 0x010020  mapped (DROM)
+  segment 3: padding      65456 bytes at 0x010068
+  segment 4: 0x42000020       8 bytes at 0x020020  mapped (IROM)
+  segment 5: padding      65440 bytes at 0x020030
+  checksum 0x92 (ok)
+  sha256 1aa0b7c95510c0699275bbc836dd0237c44e9831dae044e23b1438e7f8e924f0 (ok)
+  signature sector at 0x030000 over 196608 bytes, sha256 e0aef1a1b90f848d5751a6f6efc116875c76386654a90b79fa0fdcefec4e61e2: 1 block
+  signature block 0: the signature block's CRC32 is 0xA7CE6936; its first 1196 bytes give 0x74137648
+mote: error: bad.bin: its signature does not verify
+1 error generated.
+--- exit 1

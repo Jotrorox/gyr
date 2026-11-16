@@ -304,7 +304,9 @@ command Espressif's page gives). Task 67's board run is that test.
 
 ### 7.2 Where a block goes (for the image writer)
 
-Not built here; stated because the digest is the caller's. The block
+Not built here: `src/esp_secure.c` does it, and docs/esp.md §13.2 is the
+exact rule (the padding segment of an application, 0xFF for a
+bootloader, appending). Stated here because the digest is the caller's. The block
 "starts on a 4 KB aligned boundary and has a flash sector of its own";
 "the signature is calculated over all bytes in the image including the
 padding bytes". An application image is padded to the flash MMU page size
@@ -379,7 +381,9 @@ or a file that cannot be read or written.
 
 The names: `mote sign` is doc.pdf's command for host images and `mote
 fuse` and `mote flash --secure` are task 67's; `mote crypto` is none of
-them and stays the tool that shows the numbers.
+them and stays the tool that shows the numbers. Signing an image, with
+its padding and its sector, is `mote build --secure` and `mote flash
+--secure` (docs/esp.md §13), which also check the key file's mode.
 
 ## 9. Tests
 
@@ -434,7 +438,9 @@ them and stays the tool that shows the numbers.
   in both private forms.
 
 The fixtures `test/crypto/test3072.pem` (with `test3072.pk8.pem` and
-`test3072.pub.pem`, the same key) and `test2048.pem` are **test keys**,
+`test3072.pub.pem`, the same key), `second3072.pem` and `third3072.pem`
+(the second and third key of a signature sector, docs/esp.md §13.9) and
+`test2048.pem` are **test keys**,
 made once with `openssl genrsa` and public by being in this repository:
 each says so in its first lines. Nothing a device trusts is ever signed
 with them.

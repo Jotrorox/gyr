@@ -1095,6 +1095,12 @@ int cmd_build(const struct opts *o)
 	int esp_rc;
 	if (esp_cmd_build(o, &esp_rc))   /* an image description (docs/esp.md §3) */
 		return esp_rc;
+	if (o->secure || o->key || o->salt) {   /* signing is the ESP images' (docs/esp.md §13.5) */
+		error_plain("build: --secure, --key and --salt sign ESP images (an .espimg description, "
+			    "or with --secure an image .bin); '%s' is not one, and is not signed",
+			    o->inputs[0]);
+		return EXIT_USAGE;
+	}
 	struct program p;
 	int rc, bad_out = 0;
 	int fe = front_end(o, &p, &rc, 0);
@@ -3494,6 +3500,13 @@ int cmd_flash(const struct opts *o)
 		fflush(stdout);
 		diag_summary();
 		return esp_rc;
+	}
+	if (o->secure || o->key || o->salt) {   /* signing is the ESP images' (docs/esp.md §13.6) */
+		error_plain("flash: --secure, --key and --salt sign ESP images (a project for an ESP "
+			    "part, an image .bin, OFFSET=FILE); %s%s%s is not one, and is not signed",
+			    o->ninputs ? "'" : "", o->ninputs ? o->inputs[0] : "the program",
+			    o->ninputs ? "'" : "");
+		return EXIT_USAGE;
 	}
 	for (int k = 0; k < o->ninputs; k++) {
 		const char *in = o->inputs[k];

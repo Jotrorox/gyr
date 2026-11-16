@@ -138,6 +138,8 @@ static const char usage_opts2[] =
 	"  --baud N        flash --monitor: the rate when the log table names none\n"
 	"  --key FILE      crypto: the RSA key, PEM (sign, block: private; verify: either)\n"
 	"  --salt HEX      crypto sign, block: the PSS salt, 32 bytes (default: random)\n"
+	"  --secure        build, flash: sign ESP images for Secure Boot V2 with --key\n"
+	"                  (or [secure] key of mote.toml); nothing is fused (docs/esp.md §13)\n"
 	"  --on-device     test: run on hardware (not in Phase 1: the simulator runs them)\n"
 	"  --check         fmt: change nothing; name each file that is not formatted\n"
 	"  -h, --help      show this help\n"
@@ -242,6 +244,8 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->deps = 1;
 			} else if (strcmp(a, "--locked") == 0) {
 				o->locked = 1;
+			} else if (strcmp(a, "--secure") == 0) {   /* docs/esp.md §13 */
+				o->secure = 1;
 			} else if (strcmp(a, "--check") == 0) {
 				o->fmt_check = 1;
 			} else if (strcmp(a, "--driver") == 0) {

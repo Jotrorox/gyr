@@ -10,7 +10,9 @@ This is the spec of `src/esp_image.c` (the chips, the image writer and
 reader, the partition table), `src/md5.c`, `src/blobs.c` (`[c] blobs` and
 the `[[blob]]` entries of `mote.lock`), `src/flash_esp.c` (SLIP, the ROM
 loader's commands, the flash) and `src/esp_cmd.c` (the commands: `mote
-build X.espimg`, `mote flash` for an ESP part). The RV32 backend and the
+build X.espimg`, `mote flash` for an ESP part), and in §13 of
+`src/esp_secure.c` (images signed for Secure Boot V2: `mote build
+--secure`, `mote flash --secure`). The RV32 backend and the
 parts' manifests (tasks 48 and 56) do not exist yet: until they do, the
 commands here work on an image description, prebuilt images and a
 project's `mote.toml`, and §12 lists the entry points the backend's image
@@ -228,7 +230,8 @@ not disagree with `[esp]`. The second-stage bootloader is the declared
 blob whose file name is `bootloader.bin`: none, or two, is an error.
 `src/esp_cmd.c` reads these tables with its own small reader; the other
 tables are the front end's, which skips `[esp]`, `[partitions]` and
-`[c]`.
+`[c]`. `[secure] key = "PATH"` names the signing key of `--secure`
+(§13.4).
 
 ## 6. Declared blobs and `mote.lock`
 
@@ -460,3 +463,283 @@ fake. `--monitor` from a board waits for a Mote program for the part
   check`, `build` and the rest, and their entries kept in the lock the
   comptime pass writes.
 - A second-stage bootloader for the ESP32-C6 is not in `vendor/`.
+
+## 13. Signed images: Secure Boot V2 (`esp_secure.c`)
+
+Task 67's second step: an image with its signature sector, made on the
+host, flashed, and booted by an unfused board like an unsigned one. This
+section is the spec of `src/esp_secure.c` and of `--secure` in
+`src/esp_cmd.c`. The block itself (its layout, RSASSA-PSS, the key
+digest) is docs/crypto.md §7; here is where it goes and what it covers.
+Nothing in this section, and nothing in `src/`, writes an eFuse: reading
+them is task 67's first step and burning them its third.
+
+### 13.1 Sources
+
+| what | where |
+|---|---|
+| the sector, "secure padding", which images are signed, the eFuses | ESP-IDF Programming Guide for the ESP32-C3, "Secure Boot V2" (`docs/en/security/secure-boot-v2.rst` at v5.3.1) |
+| what the signer does with a file: the 0xFF padding to 4 KB, up to three blocks, appending | esptool v4.8.1, `espsecure/__init__.py` (`sign_secure_boot_v2`, `validate_signature_block`, `verify_signature_v2`) |
+| the padding segment of an application | esptool v4.8.1, `esptool/bin_image.py` (`ESP32FirmwareImage.save`, `secure_pad == "2"`: what `elf2image --secure-pad-v2` does) |
+| what the second-stage bootloader hashes and where it looks for the block | ESP-IDF v5.3.1, `components/bootloader_support/src/esp_image_format.c` (`process_appended_hash_and_sig`, `verify_secure_boot_signature`) |
+| the partition table is not signed under V2 | ESP-IDF v5.3.1, `components/partition_table/CMakeLists.txt` (signed only with `CONFIG_SECURE_SIGNED_APPS_ECDSA_SCHEME`, Secure Boot V1's) |
+| the eFuse fields and key purposes of §13.8 | ESP-IDF v5.3.1, `components/efuse/esp32c3/esp_efuse_table.csv`, `components/efuse/esp32c3/include/esp_efuse_chip.h` |
+| the same fields with their write- and read-protect bits, and how a digest is burned | esptool v4.8.1, `espefuse/efuse_defs/esp32c3.yaml`, `espefuse/efuse/esp32c3/fields.py` (`EfuseKeyPurposeField.KEY_PURPOSES`), `espefuse/efuse/esp32c3/operations.py` (`burn_key`, `burn_key_digest`); read from the installed package of §13.9's cross-check |
+
+### 13.2 A signed image
+
+    content | block 0 | [block 1 | block 2] | FF … to 4096
+
+The **content** is what the signature covers; it is a multiple of 4096
+bytes, so that the sector "starts on a 4 KB aligned boundary and has a
+flash sector of its own". The image's own footer does not change its
+meaning: the checksum byte and the appended SHA-256 (§2) are still those
+of the header and the segments, and the signature's digest is taken over
+the whole content, that digest included ("we calculate the signature
+hash over the whole file, which includes any 'simple' hash appended to
+the image", `esp_image_format.c`). An unfused chip's ROM and a bootloader
+built without Secure Boot read an image by its header and segments and
+never look at what follows: a signed image boots there as the unsigned
+one does. That is the claim a board has to confirm (§13.9).
+
+The content of an unsigned image (`esp_secure_content`):
+
+- **An image with a flash-mapped segment** (an application) gets
+  *secure padding*: "the application image is padded to the flash MMU
+  page size boundary to ensure that only verified contents are mapped".
+  As `elf2image --secure-pad-v2` does it, the padding is inside the
+  image: one more padding segment (load address 0, zeros) after the last
+  segment, of the length that makes the image, footer and digest
+  included, end on a multiple of 64 KB. With `end` the offset after the
+  last segment:
+
+      L = (0x10000 − ((end + 8) mod 0x10000) − 16 − 32) mod 0x10000
+
+  (8: the segment's header; 16: the checksum's block; 32: the digest).
+  The segment count goes up by one, the checksum byte stays (zeros XOR
+  to nothing), the appended SHA-256 is computed again. esptool writes an
+  empty segment when L is 0; mote writes none that is empty and takes
+  0x10000 then. An image that already ends on a multiple of 64 KB is
+  left as it is. Refused: an image without an appended SHA-256 (esptool:
+  "secure_pad only applies if a SHA-256 digest is also appended"), and
+  one that has `ESP_IMAGE_MAX_SEGMENTS` segments already.
+- **An image with none** (a second-stage bootloader: every segment is
+  loaded into RAM) is followed by 0xFF up to the next multiple of 4096,
+  as `espsecure.py sign_data --version 2` pads a file, and as the
+  bootloader hashes it ("End of the image needs to be padded all the way
+  to a 4KB boundary, after the simple hash").
+- Bytes that follow an unsigned image must be 0xFF (what `--pad-to-size`
+  leaves); they are dropped and the padding made again. Anything else
+  is refused. The image's checksum and digest must hold.
+
+**Signing** (`esp_secure_sign`): the content, then a sector of 0xFF with
+block 0 at its start: `rsa_sb2_block` for the SHA-256 of the content.
+**Appending** (key rotation): an image that is signed already gets its
+next block, at 1216 and at 2432, for the same content. Refused, each by
+name: a fourth block (`RSA_SB2_BLOCKS` = 3), a key one of the blocks
+already holds, and a sector with a block that does not verify (nothing
+is added to a signature that is not one).
+
+A file **is signed** (`esp_secure_read`) when its length is a multiple of
+4096, the image ends at or before its last 4096 bytes, and those begin
+with the magic byte 0xE7. The blocks are the slots from the first up to
+the first one that begins with 0xFF. Each is checked with
+`rsa_sb2_verify` against the SHA-256 of the bytes before the sector
+(format, CRC, R and M′, the digest, the signature); the bytes after the
+last block must be 0xFF. A block the ROM would skip as "invalid" (a
+wrong CRC) is an error here, not a skipped block: this is a verifier
+for what mote and `espsecure` write.
+
+Only RSA-3072 blocks (version 0x02) are made and verified. The ESP32-C3
+accepts nothing else. The ESP32-C6 also accepts ECDSA blocks (version
+0x03): mote makes none, and reads one as a block that is not RSA, an
+error. An RSA-signed image for the C6 is made the same way.
+
+### 13.3 The dump
+
+After the image's lines (§2), when the file is signed:
+
+    app.bin: ESP image for the ESP32-C3 (chip ID 5), 6 segments, 196608 bytes (4096 more follow)
+      …
+      segment 5: padding      65368 bytes at 0x020030
+      checksum 0x92 (ok)
+      sha256 5c…07 (ok)
+      signature sector at 0x030000 over 196608 bytes, sha256 9e…41: 1 block
+      signature block 0: RSA-3072, key digest 2b…f0, verified
+
+A block that does not verify reads `signature block 1: ` and the reason,
+and the command fails. The key digest is the one a `BLOCK_KEYn` of the
+eFuse would hold (docs/crypto.md §7.3). `mote crypto dump-block FILE`
+prints the same blocks field by field.
+
+### 13.4 The key
+
+`--key KEY.pem`, else `[secure] key = "PATH"` of the project's mote.toml
+(relative to the project directory, absolute, or beginning with `~/`).
+The file is read, used and wiped; mote never copies it, never writes it
+and records nothing of it in `mote.lock`: it is no blob. Keep it outside
+the tree.
+
+- It must be an RSA private key of **3072 bits** in a PEM form of
+  docs/crypto.md §5. Refused with the reason: no key named, a file that
+  cannot be read, an encrypted key (mote asks for no passphrase), a key
+  of another size ("Secure Boot V2 takes an RSA key of 3072 bits; K has
+  2048"), a key of another algorithm.
+- **A private key that others can read is an error**, as it is for ssh:
+  when the file's mode has any bit of group or others set (`mode & 077`),
+  the command stops with `K is accessible to others (mode 0644): a
+  signing key is its owner's alone; chmod 600 K`. A warning would scroll
+  by in a build log. A public key file is exempt.
+- A public key (`PUBLIC KEY`, `RSA PUBLIC KEY`) is enough where nothing
+  has to be signed: an image that is signed already is only checked to
+  hold a block of that key (§13.6).
+- The salt of each signature is 32 bytes of `/dev/urandom`; `--salt HEX`
+  (docs/crypto.md §8) fixes it for tests, and is then the salt of every
+  block the command makes.
+
+`mote crypto sign` and `block` show numbers and make nothing a device
+runs: they do not check the mode. The keys under `test/crypto/` are test
+keys (docs/crypto.md §9); the suite copies one and sets its mode.
+
+### 13.5 `mote build --secure`
+
+    mote build --secure --key KEY.pem [--salt HEX] X.espimg [-o OUT.bin|-]
+    mote build --secure --key KEY.pem [--salt HEX] IMAGE.bin [-o OUT.bin|-]
+
+A description is built and signed (`X.bin`). An image on disk, any ESP
+image, a bootloader too, is signed into `IMAGE.signed.bin` beside it
+(never over its input unless `-o` names it); one that is signed already
+gets its next block (§13.2). The dump of what was written follows, and
+a line with the key's digest. Without `--secure`, `mote build IMAGE.bin`
+is not a command, and `--key` without `--secure` is refused. `--secure`,
+`--key` and `--salt` on any other input of `mote build` or `mote flash`
+(a Mote program for an AVR or RP2 part, a UF2 file) are refused too,
+exit 2: what they ask for is not done there, and an image believed
+signed must not be one that is not.
+
+### 13.6 `mote flash --secure`
+
+    mote flash --secure [--key KEY.pem] PROJECT_DIR [--dry-run] …
+    mote flash --secure --key KEY.pem IMAGE.bin | OFFSET=FILE…
+
+- **A project**: the second-stage bootloader, after its flash bytes are
+  set (§2: the header is under the signature), and the application are
+  signed in memory; the partition table is not (Secure Boot V2 does not
+  sign it, §13.1). The files on disk are not changed. The checks of §7
+  are made on what is flashed: the signed bootloader ends at or before
+  0x8000, the signed application fits `[partitions] app`, sector
+  included (an image of exactly 64 KB needs 68 KB).
+- **`IMAGE.bin`, `OFFSET=FILE`**: every file that is an ESP image is
+  signed; another file goes as it is.
+- An image that is **signed already** is flashed as it is when all its
+  blocks verify and one of them holds the key's digest; otherwise it is
+  refused (sign it with `mote build --secure`, which appends).
+- A project that names `[secure] key` and is flashed without `--secure`
+  is flashed unsigned, and a line says so: signing is asked for, never
+  implied.
+- **`--dry-run` is the verify command**: each image's dump with its
+  signature blocks parsed and verified (§13.3), the line
+  `esp: signing key K: RSA-3072, key digest …`, which is the digest
+  step three would burn, and the plan; no port is opened. `mote flash
+  --dry-run SIGNED.bin` without `--secure` verifies a signed image's
+  blocks too, against no key.
+
+Exit codes as §9's: 1 for a key, an image or a signature that is not
+valid, 2 for a command line that is not one.
+
+### 13.7 What must be signed, and what this does not make secure
+
+From Espressif's guide: "these pieces of software include the second
+stage bootloader and each application binary"; the ROM verifies the
+bootloader's block and image against the eFuse's digests, the bootloader
+verifies the application's. So once a chip is fused, both images of the
+plan must carry a block of a key whose digest is in the eFuse, which is
+what `mote flash --secure PROJECT_DIR` flashes.
+
+What signing alone does not give, stated so that step three does not
+assume it:
+
+- `vendor/esp32c3/bootloader.bin` is built **without** Secure Boot: it
+  verifies no application signature. Signed and on a fused chip, the ROM
+  would accept it, and it would then boot any application: the chain
+  would end at the bootloader. Step three needs a second-stage
+  bootloader built with `CONFIG_SECURE_BOOT_V2_ENABLED`, as a declared
+  blob.
+- Such a bootloader **burns eFuses itself on its first boot** ("The
+  software bootloader will enable Secure Boot on the chip"). Flashing
+  one is therefore the irreversible act, whatever `mote fuse` does; it
+  must not enter `vendor/` or a test project before step three decides
+  how.
+- On an unfused chip nothing is verified at all. `--secure` there proves
+  the format is harmless, not that it is right: only a fused chip (or
+  `espsecure.py`, §13.9) checks a block.
+
+### 13.8 For steps one and three
+
+Facts from the sources of §13.1, for `mote fuse`; none is implemented:
+
+- The digest to burn is `rsa_sb2_key_digest` (docs/crypto.md §7.3): the
+  SHA-256 of the block's bytes 36 to 812. `mote crypto key`, `mote flash
+  --secure --dry-run` and every dump print it.
+- It goes into one of `BLOCK_KEY0`–`BLOCK_KEY5` (eFuse blocks 4 to 9, 256
+  bits each), whose `KEY_PURPOSE_n` (4 bits each in block 0, from bit 88)
+  is set to `SECURE_BOOT_DIGEST0`, `1` or `2`: the values 9, 10 and 11.
+  "The write-protection bit must be set, but the read-protection bit
+  must not": a read-protected digest reads as zeros and nothing boots.
+- `espefuse.py burn_key_digest` burns `espsecure`'s digest of the key,
+  that is `rsa_sb2_key_digest`, in its own byte order: espefuse reverses
+  the bytes only for the XTS-AES purposes, and a digest purpose is
+  `no_need_rd_protect`. The protect bits (`esp32c3.yaml`): `BLOCK_KEYn`
+  is write-protected by `WR_DIS` bit 23 + n and read-protected by
+  `RD_DIS` bit n (which must stay clear); `KEY_PURPOSE_n` by `WR_DIS`
+  bit 8 + n; `SECURE_BOOT_EN` by bit 15; `SECURE_BOOT_KEY_REVOKE0`–`2`
+  by bits 5 to 7; `SECURE_BOOT_AGGRESSIVE_REVOKE` by bit 16.
+- `SECURE_BOOT_EN` (block 0, bit 116) turns verification on.
+  `SECURE_BOOT_KEY_REVOKE0`–`2` (bits 85 to 87) revoke a digest slot;
+  unused slots should be revoked. `SECURE_BOOT_AGGRESSIVE_REVOKE` is bit
+  117.
+- Up to three digests, so up to three blocks in a sector: an image
+  signed by two keys (§13.2) boots on chips fused for either.
+- After Secure Boot is enabled no further eFuse can be read-protected,
+  so a flash-encryption key has to be burned and protected first.
+
+### 13.9 Tests, and what is open
+
+- `test/unit/test_esp_secure.c` (`test_esp_secure ROOT`): the padding
+  segment's length worked out by hand from §13.2 for three images, the
+  padded image read back; the 0xFF rule on Espressif's bootloader; an
+  image signed, read back and verified, then one byte changed at a time
+  in the content, the padding and each field of the block (magic,
+  version, reserved, digest, n, e, R, M′, signature, CRC, the block's
+  padding, the sector's remainder): every one fails; a second and a
+  third key appended, the fourth refused, the same key twice refused; a
+  2048-bit key refused; the key file's mode.
+- `test/esp.sh`, §10's script: the dumps of a signed description, a
+  signed image on disk and a signed project against
+  `test/esp/expected/secure_*.txt` under a fixed salt; the signed
+  application's sector against `mote crypto dump-block` and against a
+  block made by `mote crypto block` from the content (cut out with dd);
+  a signed three-image flash into the fake ROM loader, its flash read
+  back byte for byte against `mote build --secure`'s files; the size
+  limits; the refusals of §13.4; `test/hw/esp32c3/secure.sh --dry-run`.
+- `test/esp/espsecure.sh` (not in the suite; skipped with a reason
+  without `espsecure.py`): `espsecure.py verify_signature --version 2`
+  accepts mote's signed application and bootloader, with one block and
+  with two; mote verifies what `espsecure.py sign_data --version 2`
+  signs, and appends to it; the two tools' blocks for one content agree
+  in every byte but the signature and its CRC (the salt is random);
+  `espsecure.py digest_sbv2_public_key` gives mote's key digest;
+  esptool's own writer with `secure_pad = "2"` makes mote's padded image
+  byte for byte. Run once on 2026-11-16 with esptool 4.8.1 (pip, in a
+  throwaway venv; Python 3.9.6): every check passed (`espsecure.sh: ok
+  (espsecure.py 4.8.1)`), and a byte changed under the signature was
+  refused by `verify_signature` ("Signature block image digest does not
+  match").
+- **Open, a board away**: `test/hw/esp32c3/secure.sh [-p PORT] [-k
+  KEY.pem]` runs the verify command, flashes `test/hw/esp32c3/blink`
+  with its bootloader and application signed (by default with a copy of
+  the test key: an unfused chip trusts no key, and no chip may be fused
+  with that one's digest) and asks whether the LED blinks as after
+  `blink.sh`, appending to `test/hw/esp32c3/secure.board.log`. No board
+  has run it. "A signed image accepted by an unfused board" is that run;
+  the suite runs the script with `--dry-run`, on the fake ROM loader.

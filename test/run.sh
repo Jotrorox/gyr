@@ -75,6 +75,10 @@ if [ $# -eq 0 ]; then
 	# Espressif's documentation, MD5, SLIP and the ROM loader's packets, and
 	# Espressif's own bootloader read back (docs/esp.md §10).
 	run unit:esp "$OUT/test_esp" "$root"
+	# Signed ESP images: the secure padding by hand, the signature sector made,
+	# extended and read back, every field changed in turn, the key file's
+	# rules (docs/esp.md §13.9).
+	run unit:esp_secure "$OUT/test_esp_secure" "$root"
 	# tools/svd2mote against a miniature SVD (docs/manifest.md §16.4).
 	run tools:svd2mote sh "$root/test/svd2mote.sh" "$OUT"
 	run ir_corpus sh "$root/test/ir_corpus.sh" "$OUT/mote" "$root"

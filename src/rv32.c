@@ -576,10 +576,10 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 	T.a = &img->a;
 	T.backend = "RV32";
 	T.rvx = &R;
-	R.e = rv->e, R.m = rv->m, R.a = rv->a, R.c = rv->c;
-	R.zba = rv->zba, R.zbb = rv->zbb, R.zbs = rv->zbs;
-	R.masked = rv->masked;
-	R.timing = rv->timing == MF_TIMING_C3 ? RV_TIMING_C3 : RV_TIMING_HAZARD3;
+	R.e = rv->isa.e, R.m = rv->isa.m, R.a = rv->isa.a, R.c = rv->isa.c;
+	R.zba = R.zbb = R.zbs = rv->isa.zb;
+	R.masked = rv->isa.masked;
+	R.timing = !strcmp(rv->timing, "c3") ? RV_TIMING_C3 : RV_TIMING_HAZARD3;
 	img->opt = opt >= 0 ? opt : 0;
 	R.compress = (uint8_t)(R.c && img->opt == 0);
 	/* the registers values live in (docs/rv32.md §5): a0-a7 and t3-t6
@@ -598,11 +598,11 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 	for (int i = 0; i < RH__COUNT; i++)
 		R.helper[i] = UINT32_MAX;
 	img->rv = (uint8_t)(RV_ON | (R.e ? RV_E : 0) | (R.a ? 0 : RV_NO_A) | (R.m ? 0 : RV_NO_M) |
-			    (rv->zba || rv->zbb || rv->zbs || rv->zbkb ? RV_ZB : 0));
+			    (rv->isa.zb ? RV_ZB : 0));
 	img->rv_timing = R.timing;
 	img->base = rv->boot;
 	img->ram_end = m->sram.start + m->sram.size;
-	uint32_t top = rv->nstacks ? rv->stacks[0] : img->ram_end;
+	uint32_t top = rv->stack ? rv->stack : img->ram_end;
 	if (thumb_needs_trap_word(ir) || p->test_image) {
 		img->reserved = 16;   /* the trap word at top - 4, the address at top - 8; sp stays 16-byte aligned */
 		img->trap_word = top - 4;
@@ -660,10 +660,10 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 	/* a bound vector must be an external interrupt of the controller (docs/rv32.md §4) */
 	for (uint32_t v = 0; v < ir->nvectors; v++) {
 		const struct ir_vector *iv = &ir->vectors[v];
-		if (iv->fn && (iv->number < (int)rv->external || rv->irqc != MF_IRQC_XH3IRQ)) {
-			error_at(iv->fn->sp, "#[isr(%s)]: %s is no interrupt of %s's RISC-V core (its external "
-				 "interrupts are VECTORS[%u] and up%s)", iv->name, iv->name, m->name, rv->external,
-				 rv->irqc == MF_IRQC_XH3IRQ ? "" : "; RISCV.irqc is \"none\"");
+		if (iv->fn && (iv->number < 1 || strcmp(rv->irqc, "xh3irq"))) {
+			error_at(iv->fn->sp, "#[isr(%s)]: %s is no interrupt the RV32 backend serves on %s (its "
+				 "sources are VECTORS[1] and up, on an \"xh3irq\" controller; RISCV.irqc is \"%s\")",
+				 iv->name, iv->name, m->name, rv->irqc);
 			T.errors++;
 		}
 	}
@@ -720,7 +720,7 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 	if (ir->log && shown)
 		fputc('\n', ir->log);
 	if (ir->log) {
-		fprintf(ir->log, "rv32: %s, %u registers, %s forms\n", rv->isa, R.e ? 16 : 32,
+		fprintf(ir->log, "rv32: %s, %u registers, %s forms\n", rv->isa.text, R.e ? 16 : 32,
 			R.compress ? "compressed" : "32-bit");
 		if (R.masked_atomics)
 			fprintf(ir->log, "rv32: atomics: %u read-modify-write%s with interrupts masked (RISCV.atomics "

@@ -967,8 +967,8 @@ static int space_ok(struct cg *g, int sp)
 /* Is addr one of the manifest's enable words: 1 set, 2 clear; *w its number. */
 static int irq_word(const struct cg *g, uint32_t addr, uint32_t *w)
 {
-	const struct mf_riscv *rv = &g->T->m->riscv;
-	uint32_t n = (rv->irqs + 31u) / 32u;
+	const struct mf_rvhal *rv = &g->T->m->rvhal;
+	uint32_t n = (g->T->m->nvectors + 31u) / 32u;
 	if (rv->irq_set && addr >= rv->irq_set && addr < rv->irq_set + 4 * n && !(addr & 3)) {
 		*w = (addr - rv->irq_set) / 4;
 		return 1;
@@ -2447,7 +2447,7 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 			rv_csr(T, RV_CSRRSI, X_ZERO, 0, RV_CSR_MSTATUS, 8);
 		return;
 	case IRI_RESTART: {
-		const struct mf_riscv *rv = &T->m->riscv;
+		const struct mf_rvhal *rv = &T->m->rvhal;
 		if (!rv->reset_reg) {
 			unsupported(g, "hal.cpu.restart on a part whose RISCV names no reset register (reset_reg)");
 			return;

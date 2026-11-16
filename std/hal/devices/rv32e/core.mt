@@ -5,7 +5,7 @@
 // Its peripherals are periph.mt, the RP2040's blocks, and its registers
 // the RP2040's regs.mt.
 
-use hal.device.{Arch, Caps, Device, Io, Memory, Region, RiscV}
+use hal.device.{Arch, Caps, Device, Io, IrqEnables, Memory, Region, Reset, Riscv}
 
 pub const DEVICE: Device = Device {
     name: "rv32e",
@@ -37,25 +37,24 @@ pub const CAPS: Caps = Caps {
 }
 
 // The core (docs/manifest.md §24): 16 registers, multiply and divide by
-// the backend's routines, atomics = "masked"; Xh3irq over 32 external interrupts.
-// External interrupt n is VECTORS[15 + n], the RP2040's numbering; the
-// enable words are where a Cortex-M's NVIC_ISER and NVIC_ICER are, so the
-// HAL's stores to them are this controller's enables; a store of TRIGGER
-// to the watchdog's CTRL (its set alias) resets the part.
-pub const RISCV: RiscV = RiscV {
+// the backend's routines, atomics = "masked"; Xh3irq over the RP2040's 32 interrupts.
+// VECTORS[1 + n] is external interrupt n (periph.mt).
+pub const RISCV: Riscv = Riscv {
     isa: "rv32ec",
     atomics: "masked",
     irqc: "xh3irq",
-    irqs: 32,
-    external: 15,
+    lines: 0,
+    vector_align: 4,
     boot: 0x10000000,
-    stacks: [0x20000800],
+    stack: 0x20000800,
     timing: "hazard3",
-    irq_set: 0xE000E100,
-    irq_clear: 0xE000E180,
-    reset_reg: 0x4005A000,
-    reset_value: 0x80000000,
 }
+
+// Its HAL is the Arm family's (docs/manifest.md §24.4): the enables it
+// writes at the NVIC's words become Xh3irq's, and a store of TRIGGER to the
+// watchdog's CTRL (its set alias) resets the part.
+pub const IRQ_ENABLES: IrqEnables = IrqEnables { set: 0xE000E100, clear: 0xE000E180 }
+pub const RESET: Reset = Reset { reg: 0x4005A000, value: 0x80000000 }
 
 // The memory map: zero-wait flash and the SRAM.
 pub const MEMORY: [Region; 2] = [

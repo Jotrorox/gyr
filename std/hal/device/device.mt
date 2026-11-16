@@ -10,9 +10,8 @@
 // the Cortex-M0+'s ARMv6-M (Thumb-1 with BL, the barriers, MRS and MSR);
 // ArmV8mMain the Cortex-M33's ARMv8-M Mainline (Thumb-2, hardware divide,
 // the exclusives; its FPU is CAPS.fpu32). Such a part also declares
-// CORTEX (docs/manifest.md §16, §20). Rv32 is a RISC-V core of 32 bits;
-// which extensions it has is RISCV.isa, and such a part declares RISCV
-// (docs/manifest.md §24).
+// CORTEX (docs/manifest.md §16, §20). Rv32 is a 32-bit RISC-V core; such
+// a part declares RISCV, which says which RV32 (docs/manifest.md §24).
 pub enum Arch { Avr25, Avr5, ArmV6m, ArmV8mMain, Rv32 }
 
 // A memory: where it starts in its own address space, its size in bytes,
@@ -243,28 +242,6 @@ pub struct Cortex {
     pub launch: Str,            // how core 0 starts a held core: "sio-fifo" (the RP2 bootrom's handshake)
 }
 
-// ---- a RISC-V part (docs/manifest.md §24) -------------------------------------
-
-// The core and what the backend, the startup and the simulator need of it.
-// VECTORS[external + n] is external interrupt n of the controller; the
-// entries below `external` are not interrupts of a RISC-V core (a
-// manifest that shares its table with a Cortex-M core section keeps their
-// names there; a program cannot bind them).
-pub struct RiscV {
-    pub isa: Str,               // the -march string: "rv32imac_zba_zbb_zbs_zbkb", "rv32imc", "rv32ec"
-    pub atomics: Str,           // "a": LR/SC and the AMOs; "masked": interrupts off around a read-modify-write (no A, one core)
-    pub irqc: Str,              // the interrupt controller: "xh3irq" (Hazard3's), or "none"
-    pub irqs: u8,               // its external interrupt lines
-    pub external: u8,           // VECTORS' index of external interrupt 0
-    pub boot: u32,              // where the core starts: the image's first instruction
-    pub stacks: [u32],          // each core's initial sp, core 0 first
-    pub timing: Str,            // the cycle table: "hazard3" or "c3"
-    pub irq_set: u32,           // the enable words: a store of a mask to irq_set + 4w enables the external
-    pub irq_clear: u32,         //   interrupts 32w.. it names at the controller, to irq_clear + 4w disables them; 0: none
-    pub reset_reg: u32,         // a store of reset_value to this register resets the part (hal.cpu.restart,
-    pub reset_value: u32,       //   the trap handler); 0: the part has none
-}
-
 // A line each core of the part takes on its own (docs/manifest.md §23,
 // docs/cores.md §2): `vector` core 0's, `core1` core 1's (a TIMER alarm per
 // core, the RP2040's two SIO FIFO interrupts). A library's handler of
@@ -406,4 +383,53 @@ pub struct Pll {
 pub struct ImageDef {
     pub words: [u32],
     pub within: u32,
+}
+
+// ---- a RISC-V part (docs/manifest.md §24) --------------------------------------
+
+// The core the image starts on, and what its startup needs. VECTORS of
+// such a part holds the reset, then the interrupt sources by number:
+// VECTORS[1 + n] is source n of its interrupt controller.
+pub struct Riscv {
+    pub isa: Str,               // "rv32imc": rv32i or rv32e, then the letters m, a, c, then _zba_zbb_zbs_zbkb
+    pub atomics: Str,           // "masked": Atomic<T> masks interrupts (no A extension); "native": lr.w/sc.w and the AMOs
+    pub irqc: Str,              // the interrupt controller: "c3" (the ESP32-C3's interrupt matrix), "xh3irq", "none"
+    pub lines: u8,              // CPU interrupt lines the controller maps sources to (0: sources are lines)
+    pub vector_align: u32,      // the alignment mtvec's base needs (256 on the C3, whose table is 4 bytes a line)
+    pub boot: u32,              // where the core enters the image
+    pub stack: u32,             // its initial sp, the top of a RAM region
+    pub timing: Str,            // the simulator's cycle table: "c3" or "hazard3"
+}
+
+// The ESP32-C3's interrupt matrix by what its registers do
+// (docs/manifest.md §24.3), for the startup that routes every source the
+// program binds to a CPU line: source n's map register at map + 4 n takes
+// the line, line l's priority is at priority + 4 l, and enable, kind (1:
+// edge) and clear have a bit a line.
+pub struct IrqMatrix {
+    pub map: u32,
+    pub enable: u32,
+    pub kind: u32,
+    pub clear: u32,
+    pub priority: u32,
+    pub threshold: u32,
+}
+
+// A RISC-V part whose HAL is the Arm family's (docs/manifest.md §24.4: the
+// RV32 test parts, the RP2350's Hazard3 cores): the HAL enables an external
+// interrupt by a store of its bit to an NVIC's set word (set + 4w enables
+// interrupts 32w..32w+31) and disables it at the clear word; the RV32
+// backend turns each such store into the stores to the controller's own
+// enables (Xh3irq's meiea). Items IRQ_ENABLES: IrqEnables.
+pub struct IrqEnables {
+    pub set: u32,
+    pub clear: u32,
+}
+
+// How a RISC-V part resets itself (docs/manifest.md §24.4), which the
+// architecture does not say: a store of `value` to the register at `reg`
+// (hal.cpu.restart, and the trap handler after a trap). Item RESET: Reset.
+pub struct Reset {
+    pub reg: u32,
+    pub value: u32,
 }

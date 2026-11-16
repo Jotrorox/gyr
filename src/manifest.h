@@ -124,24 +124,6 @@ struct mf_usi {
 /* A Cortex-M part (docs/manifest.md §16): CORTEX, MEMORY and BLOCKS. */
 #define MF_MAX_STACKS 4
 #define MF_MAX_PARAMS 4
-/* A RISC-V part (docs/manifest.md §24): RISCV. */
-enum { MF_IRQC_NONE, MF_IRQC_XH3IRQ };
-enum { MF_TIMING_HAZARD3, MF_TIMING_C3 };
-struct mf_riscv {
-	uint8_t present;       /* the manifest declares RISCV */
-	const char *isa;       /* interned: "rv32imac_zba_zbb_zbs_zbkb" */
-	uint8_t e, m, a, c;    /* RV32E (16 registers); the M, A and C extensions */
-	uint8_t zba, zbb, zbs, zbkb;
-	uint8_t masked;        /* atomics = "masked" */
-	uint8_t irqc, timing;  /* MF_IRQC_*, MF_TIMING_* */
-	uint8_t irqs, external;
-	uint32_t boot;
-	uint32_t stacks[4];    /* MF_MAX_STACKS */
-	uint32_t nstacks;
-	uint32_t irq_set, irq_clear;
-	uint32_t reset_reg, reset_value;
-};
-
 struct mf_cortex {
 	uint8_t present;       /* the manifest declares CORTEX */
 	uint8_t prio_bits, irqs;
@@ -238,6 +220,41 @@ struct mf_caps {
 	uint8_t tier;          /* the presets it meets (deps_tier, docs/deps.md §7) */
 };
 
+/* ---- RISC-V parts and named cores (docs/manifest.md §24, §25) ----------------
+ * Everything below, to the end of this block, is Phase 3 task 56's. */
+
+/* An ISA string read apart: "rv32imc", "rv32imac_zba_zbb_zbs_zbkb", "rv32ec". */
+struct mf_isa {
+	const char *text;      /* interned, as the manifest wrote it */
+	uint8_t e, m, a, c, zb;
+	uint8_t registers;     /* 32, or 16 with e */
+	uint8_t masked;        /* atomics = "masked": Atomic<T> masks interrupts */
+};
+
+/* RISCV: the core the image starts on. */
+struct mf_riscv {
+	uint8_t present;
+	struct mf_isa isa;
+	const char *irqc;      /* interned: "c3", "xh3irq", "none" */
+	uint8_t lines;         /* CPU interrupt lines (0: the sources are the lines) */
+	uint32_t vector_align; /* what mtvec's base is aligned to */
+	uint32_t boot, stack;  /* where the core enters the image; its initial sp */
+	const char *timing;    /* interned: "c3", "hazard3" */
+	/* IRQ_MATRIX (§24.3): the interrupt matrix's registers by what they do;
+	 * matrix 0 when the part has none */
+	uint8_t matrix;
+	uint32_t mx_map, mx_enable, mx_kind, mx_clear, mx_priority, mx_threshold;
+};
+/* ---- (the end of task 56's block) ------------------------------------------- */
+
+/* IRQ_ENABLES and RESET (docs/manifest.md §24.4, Phase 3 task 48): a RISC-V
+ * part's HAL enables written as an NVIC's words, and its reset register;
+ * 0 when the part states none. */
+struct mf_rvhal {
+	uint32_t irq_set, irq_clear;
+	uint32_t reset_reg, reset_value;
+};
+
 struct manifest {
 	struct module *mod;    /* hal.devices.NAME */
 	const char *name;      /* "attiny85" */
@@ -275,7 +292,6 @@ struct manifest {
 	struct mf_usi usi;          /* USI; control NULL when absent */
 	uint8_t vector_words;       /* words per vector table entry: 1 (rjmp) or 2 (jmp) */
 	struct mf_cortex cortex;    /* CORTEX; present 0 on an AVR part */
-	struct mf_riscv riscv;      /* RISCV; present 0 on any but a RISC-V part */
 	struct mf_executor executors[MF_MAX_EXECUTORS];   /* EXECUTORS (§21) */
 	uint32_t nexecutors;
 	/* CORE_VECTORS (§23): a line each core takes on its own, core 0's and
@@ -292,6 +308,8 @@ struct manifest {
 	struct mf_block *blocks;    /* BLOCKS */
 	uint32_t nblocks;
 	struct mf_caps caps;        /* CAPS */
+	struct mf_riscv riscv;      /* RISCV (§24); present 0 on every other part */
+	struct mf_rvhal rvhal;      /* IRQ_ENABLES, RESET (§24.4) */
 	struct { uint32_t start, end, xor, set, clr; } atomic[MF_MAX_PARAMS];  /* ATOMIC */
 	uint32_t natomic;
 	uint64_t xosc_hz;           /* XOSC: the crystal (0: none) */

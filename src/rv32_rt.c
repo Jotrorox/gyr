@@ -621,7 +621,6 @@ static void emit_helper(struct thumb *T, int id)
 static void emit_trap(struct thumb *T)
 {
 	struct thumb_image *img = T->img;
-	const struct mf_riscv *rv = &T->m->riscv;
 	uint32_t hang = thumb_label(T);
 	rv_csr(T, RV_CSRRCI, X_ZERO, 0, RV_CSR_MSTATUS, 8);
 	E(RV_ADDI, T0, X_RA, 0, -4);            /* the jal that called the stub */
@@ -641,9 +640,9 @@ static void emit_trap(struct thumb *T)
 	E(RV_SW, 0, T1, T0, 0);
 	if (T->on_trap != UINT32_MAX)
 		rv_call(T, T->on_trap);             /* the Trap in a0, by value */
-	if (rv->reset_reg) {
-		rv_li(T, T0, rv->reset_reg);
-		rv_li(T, T1, rv->reset_value);
+	if (T->m->rvhal.reset_reg) {
+		rv_li(T, T0, T->m->rvhal.reset_reg);
+		rv_li(T, T1, T->m->rvhal.reset_value);
 		E(RV_SW, 0, T0, T1, 0);
 	}
 	rv_place(T, hang);
@@ -659,7 +658,6 @@ static void emit_trap(struct thumb *T)
 static void emit_irq(struct thumb *T, struct thumb_fn *fn)
 {
 	struct rv32 *R = T->rvx;
-	const struct mf_riscv *rv = &T->m->riscv;
 	const struct ir_program *ir = T->ir;
 	static const uint8_t saved[] = {X_RA, X_T0, X_T1, X_T2, X_A0, X_A1, X_A2, X_A3, X_A4, X_A5, X_GP, X_TP,
 					X_A6, X_A7, X_T3, X_T4, X_T5, X_T6};
@@ -696,14 +694,13 @@ static void emit_irq(struct thumb *T, struct thumb_fn *fn)
 	 * one it cannot enable: the enable words are checked, §4) */
 	uint32_t last = 0;
 	for (uint32_t v = 0; v < ir->nvectors; v++)
-		if (ir->vectors[v].fn && ir->vectors[v].number >= (int)rv->external &&
-		    (uint32_t)ir->vectors[v].number - rv->external > last)
-			last = (uint32_t)ir->vectors[v].number - rv->external;
+		if (ir->vectors[v].fn && ir->vectors[v].number >= 1 && (uint32_t)ir->vectors[v].number - 1 > last)
+			last = (uint32_t)ir->vectors[v].number - 1;
 	rv_place(T, table);
 	for (uint32_t n = 0; n <= last; n++) {
 		const struct ir_func *h = NULL;
 		for (uint32_t v = 0; v < ir->nvectors; v++)
-			if (ir->vectors[v].fn && ir->vectors[v].number == (int)(rv->external + n))
+			if (ir->vectors[v].fn && ir->vectors[v].number == (int)(1 + n))
 				h = ir->vectors[v].fn;
 		struct thumb_mi *m = thumb_mi(T, TK_B);
 		m->op = RV_JAL;

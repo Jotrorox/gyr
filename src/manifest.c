@@ -1175,14 +1175,16 @@ static void read_regs(struct program *p, struct manifest *m)
 
 /* Is the part a Cortex-M, whose registers sit on a 32-bit bus beside its
  * memories (not in an AVR's data space)? */
-static int bus_part(const struct manifest *m)
+static int arm_part(const struct manifest *m)
 {
-	return m->arch && (!strncmp(m->arch, "Arm", 3) || !strcmp(m->arch, "Rv32"));
+	return m->arch && !strncmp(m->arch, "Arm", 3);
 }
 
-static int rv_part(const struct manifest *m)
+/* A bus part (§16, §24): its registers and its memories share one 32-bit
+ * address space: a Cortex-M or a RISC-V part. */
+static int bus_part(const struct manifest *m)
 {
-	return m->arch && !strcmp(m->arch, "Rv32");
+	return arm_part(m) || (m->arch && !strncmp(m->arch, "Rv32", 4));
 }
 
 int manifest_bus_part(const struct manifest *m)
@@ -1278,7 +1280,7 @@ static void read_cortex(struct program *p, struct manifest *m, struct decl *dev)
 {
 	struct decl *d = item(m->mod, p, "CORTEX");
 	if (!d) {
-		if (bus_part(m) && !rv_part(m))
+		if (arm_part(m))
 			error_at(dev->sp, "%s is an %s part, which declares CORTEX: Cortex, its core's "
 				 "facts (docs/manifest.md §16)", m->name, m->arch);
 		return;
@@ -1287,7 +1289,7 @@ static void read_cortex(struct program *p, struct manifest *m, struct decl *dev)
 		error_at(d->sp, "CORTEX is the device's Cortex-M core, a Cortex");
 		return;
 	}
-	if (!bus_part(m) || rv_part(m)) {
+	if (!arm_part(m)) {
 		error_at(d->sp, "%s declares CORTEX, and its arch is %s, no Cortex-M", m->name, m->arch);
 		return;
 	}
@@ -1362,126 +1364,6 @@ static void read_cortex(struct program *p, struct manifest *m, struct decl *dev)
 	c->present = diag_error_count() == before;
 }
 
-/* RISCV (§24): a RISC-V part's core. The ISA string is rv32i or rv32e,
- * then of m, a, c those the core has, in that order, then _zba, _zbb,
- * _zbs, _zbkb. */
-static void read_riscv(struct program *p, struct manifest *m, struct decl *dev)
-{
-	struct decl *d = item(m->mod, p, "RISCV");
-	if (!d) {
-		if (rv_part(m))
-			error_at(dev->sp, "%s is an Rv32 part, which declares RISCV: RiscV, its core's "
-				 "facts (docs/manifest.md §24)", m->name);
-		return;
-	}
-	if (!schema(d->ty, "RiscV")) {
-		error_at(d->sp, "RISCV is the device's RISC-V core, a RiscV");
-		return;
-	}
-	if (!rv_part(m)) {
-		error_at(d->sp, "%s declares RISCV, and its arch is %s, no RISC-V", m->name, m->arch);
-		return;
-	}
-	struct mf_riscv *c = &m->riscv;
-	struct type *t = d->ty, *st = NULL;
-	int before = diag_error_count();
-	c->isa = text(p, sfield(d->val, t, "isa", NULL));
-	const char *s = c->isa;
-	int ok = !strncmp(s, "rv32", 4) && (s[4] == 'i' || s[4] == 'e');
-	if (ok) {
-		c->e = s[4] == 'e';
-		s += 5;
-		if (*s == 'm') c->m = 1, s++;
-		if (*s == 'a') c->a = 1, s++;
-		if (*s == 'c') c->c = 1, s++;
-		while (ok && *s) {
-			if (!strncmp(s, "_zbkb", 5)) c->zbkb = 1, s += 5;
-			else if (!strncmp(s, "_zba", 4)) c->zba = 1, s += 4;
-			else if (!strncmp(s, "_zbb", 4)) c->zbb = 1, s += 4;
-			else if (!strncmp(s, "_zbs", 4)) c->zbs = 1, s += 4;
-			else ok = 0;
-		}
-	}
-	if (!ok)
-		error_at(d->sp, "RISCV.isa \"%s\" is no ISA this compiler knows: rv32i or rv32e, then of "
-			 "m, a, c those the core has, then _zba, _zbb, _zbs, _zbkb", c->isa);
-	const char *at = text(p, sfield(d->val, t, "atomics", NULL));
-	if (!strcmp(at, "masked"))
-		c->masked = 1;
-	else if (strcmp(at, "a"))
-		error_at(d->sp, "RISCV.atomics is \"a\" or \"masked\", not \"%s\"", at);
-	if (ok && c->masked && c->a)
-		error_at(d->sp, "RISCV.atomics is \"masked\", and RISCV.isa %s has the A extension", c->isa);
-	if (ok && !c->masked && !c->a)
-		error_at(d->sp, "RISCV.atomics is \"a\", and RISCV.isa %s has no A extension: write "
-			 "\"masked\"", c->isa);
-	const char *ic = text(p, sfield(d->val, t, "irqc", NULL));
-	if (!strcmp(ic, "xh3irq"))
-		c->irqc = MF_IRQC_XH3IRQ;
-	else if (!strcmp(ic, "none"))
-		c->irqc = MF_IRQC_NONE;
-	else
-		error_at(d->sp, "RISCV.irqc is \"xh3irq\" or \"none\", not \"%s\"", ic);
-	const char *tm = text(p, sfield(d->val, t, "timing", NULL));
-	if (!strcmp(tm, "hazard3"))
-		c->timing = MF_TIMING_HAZARD3;
-	else if (!strcmp(tm, "c3"))
-		c->timing = MF_TIMING_C3;
-	else
-		error_at(d->sp, "RISCV.timing is \"hazard3\" or \"c3\", not \"%s\"", tm);
-	c->irqs = (uint8_t)ifield(d->val, t, "irqs");
-	c->external = (uint8_t)ifield(d->val, t, "external");
-	c->boot = (uint32_t)ifield(d->val, t, "boot");
-	c->irq_set = (uint32_t)ifield(d->val, t, "irq_set");
-	c->irq_clear = (uint32_t)ifield(d->val, t, "irq_clear");
-	c->reset_reg = (uint32_t)ifield(d->val, t, "reset_reg");
-	c->reset_value = (uint32_t)ifield(d->val, t, "reset_value");
-	const struct cval *sv = array_of(sfield(d->val, t, "stacks", &st));
-	for (uint32_t i = 0; sv && i < sv->u.agg.n; i++) {
-		if (c->nstacks == MF_MAX_STACKS) {
-			error_at(d->sp, "RISCV.stacks lists more than MF_MAX_STACKS = %d cores", MF_MAX_STACKS);
-			break;
-		}
-		c->stacks[c->nstacks++] = (uint32_t)ival(&sv->u.agg.e[i]);
-	}
-	if (c->irqs > 64)
-		error_at(d->sp, "RISCV.irqs is %u; the controllers have at most 64 external interrupts", c->irqs);
-	if (c->irqc == MF_IRQC_NONE && c->irqs)
-		error_at(d->sp, "RISCV.irqs is %u, and RISCV.irqc is \"none\": no controller, no lines", c->irqs);
-	if (m->nvectors != (uint32_t)c->external + c->irqs)
-		error_at(d->sp, "VECTORS has %u entries; a RISC-V part with external interrupt 0 at "
-			 "VECTORS[%u] and %u of them lists %u", m->nvectors, c->external, c->irqs,
-			 (uint32_t)c->external + c->irqs);
-	if (c->masked && c->nstacks > 1)
-		error_at(d->sp, "RISCV.atomics is \"masked\", which is sound on one core only; "
-			 "RISCV.stacks lists %u", c->nstacks);
-	if (c->boot & 3)
-		error_at(d->sp, "RISCV.boot 0x%08X is not word-aligned", c->boot);
-	int bx = 0;
-	for (uint32_t i = 0; i < m->nregions; i++)
-		if (m->regions[i].exec && c->boot >= m->regions[i].start &&
-		    c->boot < (uint64_t)m->regions[i].start + m->regions[i].size)
-			bx = 1;
-	if (!bx)
-		error_at(d->sp, "RISCV.boot 0x%08X is in no executable region of MEMORY", c->boot);
-	if (!c->nstacks)
-		error_at(d->sp, "RISCV.stacks gives no initial stack pointer");
-	for (uint32_t k = 0; k < c->nstacks; k++) {
-		int in = 0;
-		for (uint32_t i = 0; i < m->nregions; i++)
-			if (m->regions[i].write && c->stacks[k] > m->regions[i].start &&
-			    c->stacks[k] <= (uint64_t)m->regions[i].start + m->regions[i].size)
-				in = 1;
-		if (!in || (c->stacks[k] & 15))
-			error_at(d->sp, "RISCV.stacks[%u] 0x%08X is no 16-byte aligned stack top in a RAM "
-				 "region of MEMORY", k, c->stacks[k]);
-	}
-	if ((c->irq_set || c->irq_clear) && (c->irqc != MF_IRQC_XH3IRQ || !c->irq_set || !c->irq_clear))
-		error_at(d->sp, "RISCV.irq_set and irq_clear are the enable words of an \"xh3irq\" "
-			 "controller, both or neither");
-	c->present = diag_error_count() == before;
-}
-
 /* EXECUTORS (§21): the software interrupts of the priority executors,
  * high first, then mid: a vector the program can pend (PendSV, or an
  * external interrupt), at a priority below the device interrupts' 0 that
@@ -1522,7 +1404,7 @@ static void read_executors(struct program *p, struct manifest *m)
 	if (!m->cortex.present) {
 		/* a RISC-V part may state the table, which the HAL's files name; its
 		 * priority executors are not built yet (docs/manifest.md §24) */
-		if (!m->riscv.present)
+		if (arm_part(m) || !bus_part(m))
 			error_at(d->sp, "EXECUTORS needs CORTEX: a priority executor runs in a software "
 				 "interrupt of the NVIC");
 		return;
@@ -2018,9 +1900,6 @@ static void read_caps(struct program *p, struct manifest *m)
 	if (m->cortex.present && m->cortex.nstacks != c->cores)
 		error_at(d->sp, "CAPS.cores is %u, and CORTEX.stacks gives %u initial stacks", c->cores,
 			 m->cortex.nstacks);
-	if (m->riscv.present && m->riscv.nstacks != c->cores)
-		error_at(d->sp, "CAPS.cores is %u, and RISCV.stacks gives %u initial stacks", c->cores,
-			 m->riscv.nstacks);
 	/* the tiers are presets of the set (docs/deps.md §7) */
 	c->tier = deps_tier(m);
 	c->present = diag_error_count() == before;
@@ -2048,6 +1927,176 @@ static void read_clock(struct program *p, struct manifest *m)
 		error_at(d->sp, "PLL_SYS (refdiv %u, fbdiv %u, postdiv %u and %u) makes %" PRIu64 " Hz of "
 			 "the %" PRIu64 " Hz crystal, and DEVICE.clock is %" PRIu64 " Hz", m->pll.refdiv,
 			 m->pll.fbdiv, m->pll.postdiv1, m->pll.postdiv2, out, m->xosc_hz, m->clock_hz);
+}
+
+/* ==== RISC-V parts, named cores, mirrors and power modes ========================
+ * docs/manifest.md §24-§26 (Phase 3 task 56). Everything from here to the
+ * line of ='s below is this task's: RISCV (read_riscv), CORES (read_cores),
+ * MIRRORS (read_mirrors), POWER (read_power), RADIO and ACCEL (read_kinds),
+ * and their part of the dump (print_riscv, print_power). */
+
+/* An ISA string (§24.1): rv32, then i or e, then the letters m, a, c in
+ * that order, then any of _zba _zbb _zbs _zbkb, which come together. 0,
+ * or -1 with what is wrong in why. */
+static int isa_parse(const char *s, struct mf_isa *isa, const char **why)
+{
+	const char *t = s;
+	memset(isa, 0, sizeof *isa);
+	isa->text = s;
+	*why = "it starts with rv32i or rv32e";
+	if (strncmp(t, "rv32", 4) || (t[4] != 'i' && t[4] != 'e'))
+		return -1;
+	isa->e = t[4] == 'e';
+	isa->registers = isa->e ? 16 : 32;
+	t += 5;
+	if (*t == 'm')
+		isa->m = 1, t++;
+	if (*t == 'a')
+		isa->a = 1, t++;
+	if (*t == 'c')
+		isa->c = 1, t++;
+	*why = "after rv32i or rv32e come the letters m, a, c in that order, then _zba_zbb_zbs_zbkb";
+	unsigned zb = 0;
+	static const char *const z[] = {"_zba", "_zbb", "_zbs", "_zbkb"};
+	while (*t == '_') {
+		size_t k = 0, len = strcspn(t + 1, "_") + 1;
+		while (k < 4 && (strlen(z[k]) != len || strncmp(t, z[k], len)))
+			k++;
+		if (k == 4 || (zb >> k & 1))
+			return -1;
+		zb |= 1u << k;
+		t += len;
+	}
+	if (*t)
+		return -1;
+	*why = "the bit manipulation extensions come together: _zba_zbb_zbs_zbkb or none";
+	if (zb && zb != 15)
+		return -1;
+	isa->zb = zb != 0;
+	return 0;
+}
+
+/* atomics (§24.1): "masked" or "native", which needs the A extension. */
+static void isa_atomics(const struct decl *d, const char *what, struct mf_isa *isa, const char *atomics)
+{
+	if (!strcmp(atomics, "masked"))
+		isa->masked = 1;
+	else if (strcmp(atomics, "native"))
+		error_at(d->sp, "%s.atomics is \"masked\" or \"native\", not \"%s\"", what, atomics);
+	else if (!isa->a)
+		error_at(d->sp, "%s.atomics is \"native\", and %s has no A extension: write \"masked\" "
+			 "(Atomic<T> masks interrupts)", what, isa->text);
+}
+
+static void read_riscv(struct program *p, struct manifest *m, struct decl *dev)
+{
+	struct decl *d = item(m->mod, p, "RISCV");
+	int rv = m->arch && !strncmp(m->arch, "Rv32", 4);
+	if (!d) {
+		if (rv)
+			error_at(dev->sp, "%s is an %s part, which declares RISCV: Riscv, its core's facts "
+				 "(docs/manifest.md §24)", m->name, m->arch);
+		return;
+	}
+	if (!schema(d->ty, "Riscv")) {
+		error_at(d->sp, "RISCV is the device's RISC-V core, a Riscv");
+		return;
+	}
+	if (!rv) {
+		error_at(d->sp, "%s declares RISCV, and its arch is %s, no RISC-V", m->name, m->arch);
+		return;
+	}
+	struct mf_riscv *r = &m->riscv;
+	struct type *t = d->ty;
+	int before = diag_error_count();
+	const char *why;
+	if (isa_parse(text(p, sfield(d->val, t, "isa", NULL)), &r->isa, &why) != 0)
+		error_at(d->sp, "RISCV.isa \"%s\" is no ISA string: %s", r->isa.text, why);
+	else
+		isa_atomics(d, "RISCV", &r->isa, text(p, sfield(d->val, t, "atomics", NULL)));
+	r->irqc = text(p, sfield(d->val, t, "irqc", NULL));
+	r->lines = (uint8_t)ifield(d->val, t, "lines");
+	r->vector_align = (uint32_t)ifield(d->val, t, "vector_align");
+	r->boot = (uint32_t)ifield(d->val, t, "boot");
+	r->stack = (uint32_t)ifield(d->val, t, "stack");
+	r->timing = text(p, sfield(d->val, t, "timing", NULL));
+	if (strcmp(r->irqc, "c3") && strcmp(r->irqc, "xh3irq") && strcmp(r->irqc, "none"))
+		error_at(d->sp, "RISCV.irqc is \"c3\", \"xh3irq\" or \"none\", not \"%s\"", r->irqc);
+	if (strcmp(r->timing, "c3") && strcmp(r->timing, "hazard3"))
+		error_at(d->sp, "RISCV.timing is \"c3\" or \"hazard3\", not \"%s\"", r->timing);
+	if (r->vector_align < 4 || (r->vector_align & (r->vector_align - 1)))
+		error_at(d->sp, "RISCV.vector_align %u is no power of two of at least 4", r->vector_align);
+	if (r->lines > 31)
+		error_at(d->sp, "RISCV.lines is %u; mcause numbers at most 31 CPU interrupt lines", r->lines);
+	int bx = 0, sx = 0;
+	for (uint32_t i = 0; i < m->nregions; i++) {
+		const struct mf_region *g = &m->regions[i];
+		bx |= g->exec && r->boot >= g->start && r->boot < (uint64_t)g->start + g->size;
+		sx |= g->write && r->stack > g->start && r->stack <= (uint64_t)g->start + g->size;
+	}
+	if (!bx || (r->boot & 1))
+		error_at(d->sp, "RISCV.boot 0x%08X is no even address in an executable region of MEMORY",
+			 r->boot);
+	if (!sx || (r->stack & 15))
+		error_at(d->sp, "RISCV.stack 0x%08X is no 16-byte aligned stack top in a RAM region of "
+			 "MEMORY", r->stack);
+	if (m->nvectors && strcmp(m->vectors[0], "RESET"))
+		error_at(d->sp, "VECTORS[0] of a RISC-V part is \"RESET\"; VECTORS[1 + n] is interrupt "
+			 "source n");
+	r->present = diag_error_count() == before;
+	/* IRQ_MATRIX (§24.3) */
+	struct decl *x = item(m->mod, p, "IRQ_MATRIX");
+	if (!x)
+		return;
+	if (!schema(x->ty, "IrqMatrix") || strcmp(r->irqc, "c3")) {
+		error_at(x->sp, "IRQ_MATRIX is the interrupt matrix's registers, an IrqMatrix, of a part "
+			 "whose RISCV.irqc is \"c3\"");
+		return;
+	}
+	static const char *const f[] = {"map", "enable", "kind", "clear", "priority", "threshold"};
+	uint32_t *at[] = {&r->mx_map, &r->mx_enable, &r->mx_kind, &r->mx_clear, &r->mx_priority,
+			  &r->mx_threshold};
+	for (int k = 0; k < 6; k++) {
+		*at[k] = (uint32_t)ifield(x->val, x->ty, f[k]);
+		if ((*at[k] & 3) || *at[k] < m->io_base || *at[k] >= m->io_end)
+			error_at(x->sp, "IRQ_MATRIX.%s 0x%08X is no word in the I/O space of %s", f[k], *at[k],
+				 m->name);
+	}
+	r->matrix = 1;
+}
+
+/* IRQ_ENABLES and RESET (§24.4, Phase 3 task 48): the Arm family's HAL on a
+ * RISC-V part writes an NVIC's enable words, which the RV32 backend turns
+ * into the controller's; RESET is how the part resets itself. */
+static void read_rvhal(struct program *p, struct manifest *m)
+{
+	struct mf_rvhal *h = &m->rvhal;
+	struct decl *d = item(m->mod, p, "IRQ_ENABLES");
+	if (d) {
+		if (!schema(d->ty, "IrqEnables") || !m->riscv.present || strcmp(m->riscv.irqc, "xh3irq"))
+			error_at(d->sp, "IRQ_ENABLES is the HAL's enable words, an IrqEnables, of a RISC-V part "
+				 "whose RISCV.irqc is \"xh3irq\"");
+		else {
+			h->irq_set = (uint32_t)ifield(d->val, d->ty, "set");
+			h->irq_clear = (uint32_t)ifield(d->val, d->ty, "clear");
+			if (!h->irq_set || !h->irq_clear || ((h->irq_set | h->irq_clear) & 3))
+				error_at(d->sp, "IRQ_ENABLES.set 0x%08X and clear 0x%08X are two words", h->irq_set,
+					 h->irq_clear);
+		}
+	}
+	d = item(m->mod, p, "RESET");
+	if (d) {
+		if (!schema(d->ty, "Reset") || !m->riscv.present)
+			error_at(d->sp, "RESET is how a RISC-V part resets itself, a Reset");
+		else {
+			h->reset_reg = (uint32_t)ifield(d->val, d->ty, "reg");
+			h->reset_value = (uint32_t)ifield(d->val, d->ty, "value");
+			if (!h->reset_reg || (h->reset_reg & 3) || h->reset_reg < m->io_base ||
+			    h->reset_reg >= m->io_end)
+				error_at(d->sp, "RESET.reg 0x%08X is no word in the I/O space of %s", h->reset_reg,
+					 m->name);
+		}
+	}
 }
 
 static struct manifest *read_device(struct program *p, struct module *mod, struct decl *dev)
@@ -2103,7 +2152,6 @@ static struct manifest *read_device(struct program *p, struct module *mod, struc
 	read_enables(p, m);
 	read_system(p, m);
 	read_cortex(p, m, dev);
-	read_riscv(p, m, dev);
 	read_executors(p, m);
 	read_shared(p, m);
 	read_core_vectors(p, m);
@@ -2115,6 +2163,9 @@ static struct manifest *read_device(struct program *p, struct module *mod, struc
 	read_aliases(p, m);
 	read_caps(p, m);
 	read_clock(p, m);
+	/* a RISC-V part, named cores, mirrors, power modes (§24-§26) */
+	read_riscv(p, m, dev);
+	read_rvhal(p, m);
 	/* A vector table entry: an rjmp on an Avr25 part, a jmp on an Avr5
 	 * one (docs/manifest.md §14). */
 	m->vector_words = m->arch && !strcmp(m->arch, "Avr5") ? 2 : 1;
@@ -2912,6 +2963,34 @@ static void print_mem(FILE *out, const char *name, struct mf_mem mem)
 		fprintf(out, ", pages of %u", mem.page);
 }
 
+static void print_isa(FILE *out, const struct mf_isa *isa)
+{
+	fprintf(out, "%s (%u registers), atomics %s", isa->text, isa->registers,
+		isa->masked ? "masked" : "native");
+}
+
+static void print_riscv(FILE *out, const struct manifest *m)
+{
+	const struct mf_riscv *r = &m->riscv;
+	if (r->present) {
+		fprintf(out, "riscv\n  isa ");
+		print_isa(out, &r->isa);
+		fprintf(out, "\n  irqc %s", r->irqc);
+		if (r->lines)
+			fprintf(out, ", %u sources on %u lines", m->nvectors ? m->nvectors - 1 : 0, r->lines);
+		fprintf(out, ", mtvec aligned to %u\n  boot 0x%08X, stack 0x%08X, timing %s\n",
+			r->vector_align, r->boot, r->stack, r->timing);
+		if (r->matrix)
+			fprintf(out, "  matrix: map 0x%08X + 4 x source, priority 0x%08X + 4 x line, enable "
+				"0x%08X, kind 0x%08X, clear 0x%08X, threshold 0x%08X\n", r->mx_map,
+				r->mx_priority, r->mx_enable, r->mx_kind, r->mx_clear, r->mx_threshold);
+	}
+	if (m->rvhal.irq_set)
+		fprintf(out, "  enables: set 0x%08X, clear 0x%08X\n", m->rvhal.irq_set, m->rvhal.irq_clear);
+	if (m->rvhal.reset_reg)
+		fprintf(out, "  reset: 0x%08X to 0x%08X\n", m->rvhal.reset_value, m->rvhal.reset_reg);
+}
+
 static void print_bus(FILE *out, const struct manifest *m)
 {
 	const struct mf_cortex *c = &m->cortex;
@@ -2923,20 +3002,7 @@ static void print_bus(FILE *out, const struct manifest *m)
 			fprintf(out, " core %u 0x%08X", k, c->stacks[k]);
 		fputc('\n', out);
 	}
-	const struct mf_riscv *rv = &m->riscv;
-	if (rv->present) {   /* §24 */
-		fprintf(out, "riscv\n  isa %s (%u registers), atomics %s, irqc %s over %u interrupts from "
-			"VECTORS[%u], timing %s\n  boot 0x%08X, stacks", rv->isa, rv->e ? 16 : 32,
-			rv->masked ? "masked" : "a", rv->irqc == MF_IRQC_XH3IRQ ? "xh3irq" : "none", rv->irqs,
-			rv->external, rv->timing == MF_TIMING_C3 ? "c3" : "hazard3", rv->boot);
-		for (uint32_t k = 0; k < rv->nstacks; k++)
-			fprintf(out, " core %u 0x%08X", k, rv->stacks[k]);
-		fputc('\n', out);
-		if (rv->irq_set)
-			fprintf(out, "  enable words: set 0x%08X, clear 0x%08X\n", rv->irq_set, rv->irq_clear);
-		if (rv->reset_reg)
-			fprintf(out, "  reset: 0x%08X to 0x%08X\n", rv->reset_value, rv->reset_reg);
-	}
+	print_riscv(out, m);   /* §24 */
 	for (uint32_t k = 0; k < m->nexecutors; k++)   /* §21 */
 		fprintf(out, "%s%s %s (vector %u) at priority 0x%02X%s", k ? ", " : "executors\n  ",
 			m->executors[k].level, m->vectors[m->executors[k].vector], m->executors[k].vector,

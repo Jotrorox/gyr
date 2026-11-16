@@ -5,35 +5,20 @@
 // memories and capability set are its own core.mt, and the registers are
 // the RP2040's regs.mt (a link too). It is std/hal/devices/rp2040/
 // manifest.mt less what belongs to the Cortex-M core and the boot ROM
-// (CORTEX, the per-core vectors, the second stages, UF2, SWD); the
-// interrupt enables it writes, NVIC_ISER and NVIC_ICER, are the enable
-// words of RISCV.irq_set and irq_clear here, which the RV32 backend turns
-// into the controller's own (docs/rv32.md §4).
+// (CORTEX, the per-core vectors, the second stages, UF2, SWD) with the
+// vector table renumbered as a RISC-V part's; the interrupt enables it
+// writes, NVIC_ISER and NVIC_ICER, are IRQ_ENABLES here, which the RV32
+// backend turns into the controller's own (docs/rv32.md §4).
 
 use hal.device.{Alias, Atomic, Block, DmaChannel, Edge, Executor, ExtInt, Param, Pin, Pll, Pull, Sense, Wake}
 
-// The exceptions by number less one (docs/manifest.md §16): 1 the reset,
-// 2 NMI, 3 HardFault, 11 SVCall, 14 PendSV, 15 SysTick, and 16 + n the
-// interrupt n of datasheet §2.3.2. "" is reserved; the NVIC has 32 lines
-// and the part wires 26: lines 26..31 reach the NVIC from nothing, and a
-// program pends them through NVIC_ISPR (the pico-sdk's user IRQs), named
-// here as the RP2350's datasheet names its own, SPARE_IRQ_0..5.
-pub const VECTORS: [Str; 47] = [
+// The interrupt sources (docs/manifest.md §24): VECTORS[0] is the reset,
+// VECTORS[1 + n] the RP2040's interrupt n (datasheet §2.3.2), external
+// interrupt n of the Xh3irq controller; the part wires 26, and 26..31 are
+// pended by a program alone (the pico-sdk's user IRQs), named as the
+// RP2350's datasheet names its own, SPARE_IRQ_0..5.
+pub const VECTORS: [Str; 33] = [
     "RESET",
-    "NMI",
-    "HARDFAULT",
-    "",
-    "",
-    "",
-    "",
-    "",
-    "",
-    "",
-    "SVCALL",
-    "",
-    "",
-    "PENDSV",
-    "SYSTICK",
     "TIMER_IRQ_0",
     "TIMER_IRQ_1",
     "TIMER_IRQ_2",
@@ -69,12 +54,12 @@ pub const VECTORS: [Str; 47] = [
 ]
 
 
-// The priority executors (docs/manifest.md §21, docs/exec.md §15): the
-// high one runs in PendSV, the mid one in SPARE_IRQ_0, which only a
-// program's pend raises; below the device interrupts, which keep their
-// reset priority 0, and above thread mode.
+// The priority executors' interrupts (docs/manifest.md §21), which the
+// full executor's clock names: two spare interrupts. The RV32 backend
+// builds no priority executor yet (docs/rv32.md §10), so they are read
+// and not checked (docs/manifest.md §24.4).
 pub const EXECUTORS: [Executor; 2] = [
-    Executor { level: "high", vector: "PENDSV", priority: 0x40 },
+    Executor { level: "high", vector: "SPARE_IRQ_1", priority: 0x40 },
     Executor { level: "mid", vector: "SPARE_IRQ_0", priority: 0x80 },
 ]
 
@@ -247,35 +232,33 @@ pub fn clock_init() {
 // program names in power.sleep(Mode.Idle, wake_on = [...]), and how the
 // micro executor asks whether the program binds its tick
 // (cpu.bound(TIMER_IRQ_0.vector), docs/exec.md §13).
-pub const PENDSV: Wake = Wake { vector: 13 }
-pub const SYSTICK: Wake = Wake { vector: 14 }
-pub const TIMER_IRQ_0: Wake = Wake { vector: 15 }
-pub const TIMER_IRQ_1: Wake = Wake { vector: 16 }
-pub const TIMER_IRQ_2: Wake = Wake { vector: 17 }
-pub const TIMER_IRQ_3: Wake = Wake { vector: 18 }
-pub const PWM_IRQ_WRAP: Wake = Wake { vector: 19 }
-pub const USBCTRL_IRQ: Wake = Wake { vector: 20 }
-pub const XIP_IRQ: Wake = Wake { vector: 21 }
-pub const PIO0_IRQ_0: Wake = Wake { vector: 22 }
-pub const PIO0_IRQ_1: Wake = Wake { vector: 23 }
-pub const PIO1_IRQ_0: Wake = Wake { vector: 24 }
-pub const PIO1_IRQ_1: Wake = Wake { vector: 25 }
-pub const DMA_IRQ_0: Wake = Wake { vector: 26 }
-pub const DMA_IRQ_1: Wake = Wake { vector: 27 }
-pub const IO_IRQ_BANK0: Wake = Wake { vector: 28 }
-pub const IO_IRQ_QSPI: Wake = Wake { vector: 29 }
-pub const SIO_IRQ_PROC0: Wake = Wake { vector: 30 }
-pub const SIO_IRQ_PROC1: Wake = Wake { vector: 31 }
-pub const CLOCKS_IRQ: Wake = Wake { vector: 32 }
-pub const SPI0_IRQ: Wake = Wake { vector: 33 }
-pub const SPI1_IRQ: Wake = Wake { vector: 34 }
-pub const UART0_IRQ: Wake = Wake { vector: 35 }
-pub const UART1_IRQ: Wake = Wake { vector: 36 }
-pub const ADC_IRQ_FIFO: Wake = Wake { vector: 37 }
-pub const I2C0_IRQ: Wake = Wake { vector: 38 }
-pub const I2C1_IRQ: Wake = Wake { vector: 39 }
-pub const RTC_IRQ: Wake = Wake { vector: 40 }
-pub const SPARE_IRQ_0: Wake = Wake { vector: 41 }
+pub const TIMER_IRQ_0: Wake = Wake { vector: 1 }
+pub const TIMER_IRQ_1: Wake = Wake { vector: 2 }
+pub const TIMER_IRQ_2: Wake = Wake { vector: 3 }
+pub const TIMER_IRQ_3: Wake = Wake { vector: 4 }
+pub const PWM_IRQ_WRAP: Wake = Wake { vector: 5 }
+pub const USBCTRL_IRQ: Wake = Wake { vector: 6 }
+pub const XIP_IRQ: Wake = Wake { vector: 7 }
+pub const PIO0_IRQ_0: Wake = Wake { vector: 8 }
+pub const PIO0_IRQ_1: Wake = Wake { vector: 9 }
+pub const PIO1_IRQ_0: Wake = Wake { vector: 10 }
+pub const PIO1_IRQ_1: Wake = Wake { vector: 11 }
+pub const DMA_IRQ_0: Wake = Wake { vector: 12 }
+pub const DMA_IRQ_1: Wake = Wake { vector: 13 }
+pub const IO_IRQ_BANK0: Wake = Wake { vector: 14 }
+pub const IO_IRQ_QSPI: Wake = Wake { vector: 15 }
+pub const SIO_IRQ_PROC0: Wake = Wake { vector: 16 }
+pub const SIO_IRQ_PROC1: Wake = Wake { vector: 17 }
+pub const CLOCKS_IRQ: Wake = Wake { vector: 18 }
+pub const SPI0_IRQ: Wake = Wake { vector: 19 }
+pub const SPI1_IRQ: Wake = Wake { vector: 20 }
+pub const UART0_IRQ: Wake = Wake { vector: 21 }
+pub const UART1_IRQ: Wake = Wake { vector: 22 }
+pub const ADC_IRQ_FIFO: Wake = Wake { vector: 23 }
+pub const I2C0_IRQ: Wake = Wake { vector: 24 }
+pub const I2C1_IRQ: Wake = Wake { vector: 25 }
+pub const RTC_IRQ: Wake = Wake { vector: 26 }
+pub const SPARE_IRQ_0: Wake = Wake { vector: 27 }
 
 // The sleep the core has: WFI, from which any enabled interrupt wakes it
 // with every clock running (docs/exec.md §13). There is no SLEEP table:

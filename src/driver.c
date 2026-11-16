@@ -1851,12 +1851,13 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 	if (rv->present) {
 		/* a RISC-V part (docs/manifest.md §24, docs/sim_rv32.md §2): every
 		 * core an RV32 core with the flags of its ISA */
-		unsigned fl = RV_ON | (rv->e ? RV_E : 0) | (rv->a ? 0 : RV_NO_A) | (rv->m ? 0 : RV_NO_M) |
-			      (rv->zba || rv->zbb || rv->zbs || rv->zbkb ? RV_ZB : 0);
+		unsigned fl = RV_ON | (rv->isa.e ? RV_E : 0) | (rv->isa.a ? 0 : RV_NO_A) |
+			      (rv->isa.m ? 0 : RV_NO_M) | (rv->isa.zb ? RV_ZB : 0);
 		for (int k = 0; k < CM_MAX_CORES; k++)
 			m->rv[k] = (uint8_t)fl;
-		m->rv_irqc = rv->irqc == MF_IRQC_XH3IRQ ? RV_IRQC_XH3IRQ : RV_IRQC_NONE;
-		m->rv_timing = rv->timing == MF_TIMING_C3 ? RV_TIMING_C3 : RV_TIMING_HAZARD3;
+		m->rv_irqc = !strcmp(rv->irqc, "c3") ? RV_IRQC_C3 : !strcmp(rv->irqc, "xh3irq") ? RV_IRQC_XH3IRQ
+			: RV_IRQC_NONE;
+		m->rv_timing = !strcmp(rv->timing, "c3") ? RV_TIMING_C3 : RV_TIMING_HAZARD3;
 	} else if (!mf->cortex.present || (strcmp(mf->arch, "ArmV6m") && !v8)) {
 		error_plain("the Cortex-M simulator runs ARMv6-M and ARMv8-M Main parts with CORTEX in their "
 			    "manifest; the %s is %s", mf->name, mf->arch);
@@ -1870,7 +1871,8 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 	}
 	m->ncores = (uint8_t)(mf->caps.present ? mf->caps.cores : 1);
 	m->prio_bits = mf->cortex.prio_bits;
-	m->nirqs = rv->present ? (rv->irqs ? rv->irqs : 1) : mf->cortex.irqs;
+	/* a RISC-V part's VECTORS[1 + n] is source n (docs/manifest.md §24) */
+	m->nirqs = rv->present ? (uint8_t)(mf->nvectors > 1 ? mf->nvectors - 1 : 1) : mf->cortex.irqs;
 	m->clock_hz = mf->clock_hz;
 	m->boot = rv->present ? rv->boot : mf->cortex.vectors;
 	if (mf->boot2.present && mf->boot2.size >= 4 && mf->boot2.size <= 1024) {
@@ -1946,7 +1948,7 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 	m->core_hz = clocks && mf->osc_hz ? mf->osc_hz : 0;
 	for (uint32_t i = 0; i < mf->npins && i < CM_MAX_PINS; i++)
 		snprintf(m->pin_names[m->npins++], sizeof m->pin_names[0], "%s", mf->pins[i].name);
-	uint32_t ext = rv->present ? rv->external : 15;
+	uint32_t ext = rv->present ? 1 : 15;
 	for (uint32_t n = 0; n < m->nirqs && ext + n < mf->nvectors; n++)
 		snprintf(m->irq_names[n], sizeof m->irq_names[0], "%s", mf->vectors[ext + n]);
 	return 0;

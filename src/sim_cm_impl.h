@@ -299,6 +299,9 @@ const char *cm_sysm_name(unsigned s);
 
 /* sim_cm_prof.c: the profile's hooks (§9.9), called only with s->prof */
 void cms_prof_insn(struct cms *s, struct cm_core *c, const struct cm_insn *i, uint32_t next, int extra);
+/* An RV32 core's instruction (sim_rv32.c): call when it links (jal or jalr
+ * with rd != 0), ret when it is a jalr without a link. */
+void cms_prof_rv(struct cms *s, struct cm_core *c, int call, int ret, uint32_t next, int extra);
 void cms_prof_enter(struct cms *s, struct cm_core *c, unsigned cost, int tail);
 void cms_prof_exc_return(struct cms *s, struct cm_core *c);
 void cms_prof_resumed(struct cms *s, struct cm_core *c);

@@ -1,4 +1,5 @@
-/* The Cortex-M simulator's profile (docs/sim_cm.md §9.9): every call and
+/* The Cortex-M simulator's profile (docs/sim_cm.md §9.9), also of its RV32
+ * cores (docs/sim_rv32.md §9.9): every call and
  * every exception timed from its first instruction to the end of the
  * instruction that returns, without the exceptions that landed in it and
  * without the memory's extra cycles, so that each number is what mote
@@ -170,21 +171,25 @@ static uint32_t part_of(const struct cms_prof *p, uint32_t addr)
 	return lo ? p->starts[lo - 1] : 0;
 }
 
-void cms_prof_insn(struct cms *s, struct cm_core *c, const struct cm_insn *i, uint32_t next, int extra)
+/* One instruction of core c, either ISA's: call 1 when it calls (a bl or
+ * blx, an RV32 jal or jalr that links), 2 when it is a jump through a
+ * linking call (a bl to a place inside its own function); ret when it may
+ * return (docs/sim_cm.md §9.9, docs/sim_rv32.md §9.9). */
+static void prof_step(struct cms *s, struct cm_core *c, int call, int ret, uint32_t next, int extra)
 {
 	struct prof_core *pc = &s->prof->core[c->id];
 	pc->extra += extra;
 	pc->miss += s->ins_miss;
-	/* A bl to a place inside its own function, not its entry, is a far
+	/* A call to a place inside its own function, not its entry, is a far
 	 * jump (docs/thumb.md §6.3: Thumb-1's b reaches 2 KiB; docs/stack.md
 	 * §10 reads it so): no call, and no frame that would never return
 	 * (the full executor's run loop on the RP2040). */
-	if (i->op == CM_BL && s->prof->nstarts) {
+	if (call == 2 && s->prof->nstarts) {
 		uint32_t at = part_of(s->prof, c->ipc);
 		if (at && at == part_of(s->prof, c->pc) && c->pc != at)
 			return;
 	}
-	if (i->op == CM_BL || i->op == CM_BLX) {
+	if (call) {
 		struct prof_frame *f = push(s, c, c->pc);
 		if (f) {
 			f->ret = next;
@@ -192,9 +197,7 @@ void cms_prof_insn(struct cms *s, struct cm_core *c, const struct cm_insn *i, ui
 		}
 		return;
 	}
-	int may_return = i->op == CM_BX || (i->op == CM_POP && (i->list & 0x8000)) ||
-			 ((i->op == CM_MOV_HI || i->op == CM_ADD_HI) && i->rd == 15);
-	if (!may_return)
+	if (!ret)
 		return;
 	/* The call it returns from, and every frame above it (left without a
 	 * return: a bl used as a far jump). */
@@ -209,6 +212,19 @@ void cms_prof_insn(struct cms *s, struct cm_core *c, const struct cm_insn *i, ui
 		pc->n = k;
 		return;
 	}
+}
+
+void cms_prof_insn(struct cms *s, struct cm_core *c, const struct cm_insn *i, uint32_t next, int extra)
+{
+	int call = i->op == CM_BL ? 2 : i->op == CM_BLX;
+	int ret = i->op == CM_BX || (i->op == CM_POP && (i->list & 0x8000)) ||
+		  ((i->op == CM_MOV_HI || i->op == CM_ADD_HI) && i->rd == 15);
+	prof_step(s, c, call, ret, next, extra);
+}
+
+void cms_prof_rv(struct cms *s, struct cm_core *c, int call, int ret, uint32_t next, int extra)
+{
+	prof_step(s, c, call ? 2 : 0, ret, next, extra);
 }
 
 void cms_prof_enter(struct cms *s, struct cm_core *c, unsigned cost, int tail)

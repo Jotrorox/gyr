@@ -24,6 +24,7 @@
 #include "resolve.h"
 #include "sim_avr.h"
 #include "sim_cm.h"
+#include "sim_rv32.h"
 #include "types_impl.h"
 
 #include <assert.h>
@@ -73,7 +74,9 @@ struct tins {
 	uint8_t len, kind;
 	uint32_t target;
 	uint32_t cyc, cyc2;
-	uint32_t lo1, hi1;        /* hi1 set: a data-dependent or conditional one, lo1..hi1 */
+	uint32_t lo1, hi1;        /* hi1 set: a data-dependent or conditional one, lo1..hi1 (a
+				     branch's or a return's way out: RV32's predictor and fetch) */
+	uint32_t lo2, hi2;        /* hi2 set: a branch's taken way, lo2..hi2 (RV32) */
 	uint8_t itn;              /* IT: the instructions it makes conditional */
 	const char *opaque;
 	uint8_t pushes;           /* bytes it pushes beyond the frame while what it calls runs (icall) */
@@ -101,10 +104,16 @@ struct ctx {
 	uint32_t ncomp;
 };
 
-/* The width of an address in the reports: 4 hex digits on AVR, 8 on Thumb. */
+/* A part on a 32-bit bus: Thumb or RV32 (docs/stack.md §10, §11). */
+static int bus_isa(const struct stack_image *img)
+{
+	return img->isa != STACK_AVR;
+}
+
+/* The width of an address in the reports: 4 hex digits on AVR, 8 on Thumb and RV32. */
 static int aw(const struct stack_image *img)
 {
-	return img->isa == STACK_THUMB ? 8 : 4;
+	return bus_isa(img) ? 8 : 4;
 }
 
 static const struct stack_part *P(const struct ctx *c, uint32_t i)
@@ -313,6 +322,128 @@ static void decode_thumb(const struct stack_image *img, const struct stack_fn *f
 	}
 }
 
+/* RV32 (docs/stack.md §11): the cycles of a jump to target on Hazard3, one
+ * more when the instruction there is a 32-bit one at 4n + 2 (docs/sim_rv32.md
+ * §3.3). */
+static uint32_t rv_jump_extra(const struct stack_image *img, uint32_t target)
+{
+	if (img->rv_timing != RV_TIMING_HAZARD3 || !(target & 2) || !bytes_at(img, target, 2))
+		return 0;
+	return (half(img, target) & 3) == 3 ? RV_UNALIGNED_JUMP_CYCLES : 0;
+}
+
+static void rv_decode_at(const struct stack_image *img, uint32_t a, struct rv_insn *in)
+{
+	rv_decode((uint32_t)half(img, a) | (uint32_t)half(img, a + 2) << 16, in);
+	if (in->size != 2 && in->size != 4)
+		in->size = 2;
+}
+
+/* One RV32 instruction at a of part fn (docs/stack.md §11). A jal ra
+ * whose target is inside its own part is a far jump, as Thumb's bl. */
+static void decode_rv32(const struct stack_image *img, const struct stack_fn *fn, uint32_t a, struct tins *t)
+{
+	struct rv_insn in;
+	rv_decode_at(img, a, &in);
+	int tm = img->rv_timing, hz = tm == RV_TIMING_HAZARD3;
+	t->len = in.size;
+	t->cyc = rv_cycles(&in, tm);
+	uint32_t to = a + (uint32_t)in.imm;
+	switch (in.op) {
+	case RV_BEQ: case RV_BNE: case RV_BLT: case RV_BGE: case RV_BLTU: case RV_BGEU:
+		t->kind = TI_BRANCH;
+		t->target = to;
+		if (!hz) {   /* the C3's: no predictor, a taken branch 2 more */
+			t->cyc2 = t->cyc + 2;
+			break;
+		}
+		/* Hazard3's predictor: only the last taken backward branch is
+		 * predicted taken, so a forward branch costs 1 not taken and 2
+		 * taken; a backward one may be either way predicted */
+		t->cyc2 = t->cyc + 1 + rv_jump_extra(img, to);
+		if (in.imm < 0) {
+			t->lo1 = t->cyc, t->hi1 = t->cyc + 1;
+			t->lo2 = t->cyc, t->hi2 = t->cyc2;
+		}
+		break;
+	case RV_JAL:
+		t->cyc += rv_jump_extra(img, to);
+		t->target = to;
+		t->kind = in.rd == 0 || (to >= fn->addr && to < fn->addr + fn->size) ? TI_JUMP : TI_CALL;
+		break;
+	case RV_JALR:
+		if (in.rd == 0 && in.rs1 == 1 && in.imm == 0) {
+			/* a return: one more to a 32-bit instruction at 4n + 2 */
+			t->kind = TI_RET;
+			if (hz)
+				t->lo1 = t->cyc, t->hi1 = t->cyc + RV_UNALIGNED_JUMP_CYCLES;
+			break;
+		}
+		t->kind = TI_OPAQUE;
+		t->opaque = in.rd ? "an indirect call (jalr)" : "an indirect jump (jalr)";
+		/* a far call between flash and SRAM is a recorded call (docs/rv32.md §6.3) */
+		for (uint32_t k = 0; in.rd && k < fn->ncalls; k++)
+			if (fn->calls[k].at == a || fn->calls[k].at + 4 == a) {
+				t->kind = TI_CALL;
+				t->target = img->fns[fn->calls[k].fn].addr;
+				t->cyc += rv_jump_extra(img, t->target);
+			}
+		break;
+	case RV_MRET:
+		t->kind = TI_RET;
+		if (hz)
+			t->lo1 = t->cyc, t->hi1 = t->cyc + RV_UNALIGNED_JUMP_CYCLES;
+		break;
+	case RV_EBREAK: case RV_ECALL: case RV_UNDEF:
+		t->kind = TI_STOP;
+		break;
+	case RV_DIV: case RV_DIVU: case RV_REM: case RV_REMU:
+		t->kind = TI_SEQ;
+		t->lo1 = t->cyc;
+		t->hi1 = rv_cycles_max(&in, tm);
+		if (t->hi1 == t->lo1)
+			t->hi1 = 0;
+		break;
+	default:
+		t->kind = TI_SEQ;
+		break;
+	}
+}
+
+/* Hazard3's bubbles (docs/sim_rv32.md §3.3) are the way from one
+ * instruction to the next: after a load whose register the next one uses
+ * early, and between two exclusive accesses. They cost on the load's way
+ * on, which only the next instruction in the part follows. */
+static int rv_is_load(int op)
+{
+	return (op >= RV_LB && op <= RV_LHU) || op == RV_LR_W || op == RV_SC_W;
+}
+
+static int rv_is_excl(int op)
+{
+	return op == RV_LR_W || op == RV_SC_W || (op >= RV_AMOSWAP && op <= RV_AMOMAXU);
+}
+
+static void rv_bubbles(const struct stack_image *img, struct tpart *tp)
+{
+	if (img->rv_timing != RV_TIMING_HAZARD3)
+		return;
+	for (uint32_t k = 0; k + 1 < tp->n; k++) {
+		struct tins *t = &tp->ins[k];
+		if (t->kind != TI_SEQ || tp->ins[k + 1].addr != t->addr + t->len)
+			continue;
+		struct rv_insn a, b;
+		rv_decode_at(img, t->addr, &a);
+		rv_decode_at(img, t->addr + t->len, &b);
+		if ((rv_is_load(a.op) && a.rd && rv_uses_early(&b, a.rd)) ||
+		    ((a.op == RV_LR_W || a.op == RV_SC_W) && rv_is_excl(b.op))) {
+			t->cyc += RV_LOAD_USE_CYCLES;
+			if (t->hi1)
+				t->lo1 += RV_LOAD_USE_CYCLES, t->hi1 += RV_LOAD_USE_CYCLES;
+		}
+	}
+}
+
 static void decode_part(struct ctx *c, uint32_t f)
 {
 	const struct stack_image *img = c->img;
@@ -338,6 +469,8 @@ static void decode_part(struct ctx *c, uint32_t f)
 			t->len = 4;
 			t->kind = TI_WORD;
 			t->target = (uint32_t)(b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24) & ~1u;
+		} else if (img->isa == STACK_RV32) {
+			decode_rv32(img, fn, a, t);
 		} else if (img->isa == STACK_THUMB) {
 			decode_thumb(img, fn, a, t);
 			if (itn) {
@@ -360,6 +493,8 @@ static void decode_part(struct ctx *c, uint32_t f)
 		tp->at[(a - fn->addr) / 2] = tp->n++;
 		a += t->len;
 	}
+	if (img->isa == STACK_RV32)
+		rv_bubbles(img, tp);
 }
 
 /* The part a tail transfer of instruction t of part f goes to (a jump
@@ -385,7 +520,7 @@ static uint32_t tail_of(const struct ctx *c, uint32_t f, const struct tins *t)
 	default:
 		/* On Thumb only the startup falls into the next part, main
 		 * (docs/thumb.md §3); every other part ends in a transfer. */
-		return c->img->isa == STACK_THUMB && fn->kind != STK_INIT ? UINT32_MAX : part_starting(c, end);
+		return bus_isa(c->img) && fn->kind != STK_INIT ? UINT32_MAX : part_starting(c, end);
 	}
 }
 
@@ -672,6 +807,17 @@ static void interrupt_entries(struct ctx *c)
 		any |= img->fns[f].kind == STK_ISR;
 	si->entries = arena_alloc(c->a, 4 * (img->m->nvectors + 1) * sizeof *si->entries);
 	si->entry_vector = arena_alloc(c->a, 4 * (img->m->nvectors + 1) * sizeof *si->entry_vector);
+	if (any && img->isa == STACK_RV32) {
+		/* RV32 has no vector table: the trap entry calls each bound
+		 * handler from its jump table (docs/rv32.md §4), and they are the
+		 * entries */
+		for (uint32_t f = 0; f < img->nfns && si->nentries < 4 * (img->m->nvectors + 1); f++)
+			if (img->fns[f].kind == STK_ISR) {
+				si->entry_vector[si->nentries] = img->fns[f].vector;
+				si->entries[si->nentries++] = f;
+			}
+		return;
+	}
 	if (!any || !img->nfns || img->fns[0].kind != STK_VECTORS)
 		return;
 	const struct tpart *vt = &c->tp[0];
@@ -823,6 +969,11 @@ static void reason(struct ctx *c, struct ttime *r, uint32_t at, const char *fmt,
 }
 
 /* The edges of part f's instructions, with the callees' cycles. */
+static int img_rv(const struct ctx *c)
+{
+	return c->img->isa == STACK_RV32;
+}
+
 static void edges(struct ctx *c, uint32_t f, struct ttime *r)
 {
 	const struct stack_fn *fn = &c->img->fns[f];
@@ -840,6 +991,10 @@ static void edges(struct ctx *c, uint32_t f, struct ttime *r)
 		case TI_BRANCH: case TI_SKIP:
 			dest[0] = next, lo[0] = hi[0] = cyc;
 			dest[1] = t->target, lo[1] = hi[1] = t->cyc2;
+			if (t->hi1 && t->kind == TI_BRANCH && img_rv(c))
+				lo[0] = t->lo1, hi[0] = t->hi1;
+			if (t->hi2)
+				lo[1] = t->lo2, hi[1] = t->hi2;
 			nd = 2;
 			break;
 		case TI_JUMP:
@@ -889,6 +1044,8 @@ static void edges(struct ctx *c, uint32_t f, struct ttime *r)
 		if (ret) {
 			t->to[0] = TN_RET;
 			t->lo[0] = t->hi[0] = cyc;
+			if (t->hi1)
+				t->lo[0] = t->lo1, t->hi[0] = t->hi1;
 			t->n = 1;
 			continue;
 		}
@@ -1571,7 +1728,7 @@ static uint64_t isr_sum(struct ctx *c, const uint32_t *ent, uint32_t n, uint32_t
 		*nlevels = used;
 	}
 	int prio = 0;
-	for (uint32_t k = 0; k < n && img->isa == STACK_THUMB && !img->nested; k++)
+	for (uint32_t k = 0; k < n && bus_isa(img) && !img->nested; k++)
 		prio |= img->fns[ent[k]].prio != 0;
 	if (prio) {
 		/* NVIC priorities the analysis knows (docs/stack.md §10.3): the
@@ -1834,6 +1991,27 @@ static int sets_priority(const struct thumb_image *img)
  * .data and .ramtext images the startup copies; the first static's name
  * for the reason. A read through a reference passed in is the caller's,
  * whose pool names the constant. */
+/* A flash constant (or the load image of .data) the word v points into:
+ * its lines, once (docs/stack.md §10.2). */
+static void data_ref(const struct thumb_image *img, uint32_t v, uint8_t *seen, uint32_t line, struct stack_fn *d)
+{
+	uint32_t lo = 0, n = 0, idx = UINT32_MAX;
+	for (uint32_t i = 0; i < img->nstatics && !n; i++) {
+		const struct thumb_static *st = &img->statics[i];
+		if (st->space == IRS_FLASH && st->size && v >= st->addr && v - st->addr < st->size)
+			lo = st->addr, n = st->size, idx = i;
+	}
+	uint32_t imgs = img->data_size + img->ramtext_size;
+	if (!n && imgs && v >= img->data_load && v - img->data_load < imgs)
+		lo = img->data_load, n = imgs, idx = img->nstatics;
+	if (!n || seen[idx])
+		return;
+	seen[idx] = 1;
+	d->data_lines += (lo + n - 1) / line - lo / line + 1;
+	if (!d->data_name)
+		d->data_name = idx < img->nstatics ? img->statics[idx].name : ".data";
+}
+
 static void data_lines(const struct thumb_image *img, const struct thumb_fn *s, uint32_t line,
 		       struct stack_fn *d)
 {
@@ -1844,22 +2022,24 @@ static void data_lines(const struct thumb_image *img, const struct thumb_fn *s, 
 		for (uint32_t a = (s->pools[k].start + 3) & ~3u; a + 4 <= s->pools[k].end; a += 4) {
 			const uint8_t *b = thumb_bytes_at(img, a);
 			uint32_t v = b ? (uint32_t)(b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24) : 0;
-			uint32_t lo = 0, n = 0, idx = UINT32_MAX;
-			for (uint32_t i = 0; i < img->nstatics && !n; i++) {
-				const struct thumb_static *st = &img->statics[i];
-				if (st->space == IRS_FLASH && st->size && v >= st->addr && v - st->addr < st->size)
-					lo = st->addr, n = st->size, idx = i;
-			}
-			uint32_t imgs = img->data_size + img->ramtext_size;
-			if (!n && imgs && v >= img->data_load && v - img->data_load < imgs)
-				lo = img->data_load, n = imgs, idx = img->nstatics;
-			if (!n || seen[idx])
-				continue;
-			seen[idx] = 1;
-			d->data_lines += (lo + n - 1) / line - lo / line + 1;
-			if (!d->data_name)
-				d->data_name = idx < img->nstatics ? img->statics[idx].name : ".data";
+			data_ref(img, v, seen, line, d);
 		}
+	/* RV32 (docs/rv32.md §6.2): an address is auipc and the addi or load
+	 * after it */
+	for (uint32_t a = s->addr; img->rv && a + 4 <= s->addr + s->size;) {
+		const uint8_t *b = thumb_bytes_at(img, a), *c = thumb_bytes_at(img, a + 4);
+		struct rv_insn x, y;
+		rv_decode(b ? (uint32_t)(b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24) : 0, &x);
+		if (x.size != 2 && x.size != 4)
+			x.size = 2;
+		if (x.op == RV_AUIPC && x.size == 4 && c) {
+			rv_decode((uint32_t)(c[0] | c[1] << 8 | (a + 6 < s->addr + s->size ? c[2] << 16 |
+				  (uint32_t)c[3] << 24 : 0)), &y);
+			if (y.rs1 == x.rd && (y.op == RV_ADDI || (y.op >= RV_LB && y.op <= RV_LHU)))
+				data_ref(img, a + ((uint32_t)x.imm << 12) + (uint32_t)y.imm, seen, line, d);
+		}
+		a += x.size;
+	}
 	/* an instance with a reference into flash (`f[flash]`) may read any
 	 * flash constant: all their lines */
 	int flash_ref = 0;
@@ -1883,7 +2063,8 @@ int stack_analyse_thumb(struct thumb_image *img, uint32_t root, int strict)
 	struct stack_image *si_img = arena_alloc(a, sizeof *si_img);
 	memset(si_img, 0, sizeof *si_img);
 	const struct manifest *m = img->m;
-	si_img->isa = STACK_THUMB;
+	si_img->isa = img->rv ? STACK_RV32 : STACK_THUMB;
+	si_img->rv_timing = img->rv_timing;
 	si_img->m = m;
 	si_img->bytes = img->bytes;
 	si_img->base = img->base;
@@ -1928,7 +2109,7 @@ int stack_analyse_thumb(struct thumb_image *img, uint32_t root, int strict)
 		d->size = s->size;
 		/* An ISR's exception frame, and the 4 bytes the core may leave
 		 * below it to realign it (docs/sim_cm.md §4). */
-		d->entry = s->exc_frame ? s->exc_frame + 4 : 0;
+		d->entry = s->exc_frame ? s->exc_frame + (img->rv ? 0 : 4) : 0;
 		/* its priority: a priority executor's from the manifest, a device
 		 * interrupt's the reset's 0 (docs/stack.md §10.3) */
 		if (s->ir && s->ir->exec && s->ir->exec <= m->nexecutors)
@@ -1995,7 +2176,10 @@ static void frame_text(const struct stack_image *img, const struct stack_fn *fn,
 		len += (size_t)snprintf(buf + len, size - len, "%u stack argument%s", args,
 					args == 1 ? "" : "s");
 	if (fn->entry && len < size) {
-		if (img->isa == STACK_THUMB)
+		if (img->isa == STACK_RV32)
+			len += (size_t)snprintf(buf + len, size - len, "%s%u trap entry frame", len ? ", " : "",
+						fn->entry);
+		else if (img->isa == STACK_THUMB)
 			len += (size_t)snprintf(buf + len, size - len, "%s%u exception frame (4 of them "
 						"realignment)", len ? ", " : "", fn->entry);
 		else
@@ -2083,7 +2267,7 @@ static void print_path(const struct stack_info *si, uint32_t root, int isr, uint
 			continue;
 		}
 		uint32_t g = UINT32_MAX;
-		for (uint32_t k = 0; img->isa == STACK_THUMB && k < img->nfns; k++) {
+		for (uint32_t k = 0; bus_isa(img) && k < img->nfns; k++) {
 			const struct stack_fn *h = &img->fns[k];
 			if (h->addr == img->fns[f].addr + img->fns[f].size && img->fns[f].kind == STK_INIT &&
 			    si->p[k].depth + p->frame == p->depth && p->depth > p->frame)
@@ -2297,7 +2481,9 @@ static void isr_lines(const struct stack_info *si, FILE *out)
 		if (p->budget >= 0)
 			fprintf(out, "; budget %" PRId64 " cycles%s", p->budget,
 				p->status != STS_UNBOUNDED && worst <= (uint64_t)p->budget ? ", met" : ", not met");
-		if (img->isa == STACK_THUMB)
+		if (img->isa == STACK_RV32)
+			fprintf(out, " (trap entry: %u more)\n", rv_trap_cycles(img->rv_timing));
+		else if (img->isa == STACK_THUMB)
 			fprintf(out, " (exception entry and return: %u more%s)\n",
 				cm_exc_cycles(img->v8m ? CM_V8M_MAIN : CM_V6M, 0) +
 				cm_exc_cycles(img->v8m ? CM_V8M_MAIN : CM_V6M, 1),
@@ -2324,7 +2510,9 @@ static uint64_t range_cycles(const struct stack_image *img, const struct stack_f
 			continue;
 		struct tins t;
 		memset(&t, 0, sizeof t);
-		if (img->isa == STACK_THUMB)
+		if (img->isa == STACK_RV32)
+			decode_rv32(img, fn, a, &t);
+		else if (img->isa == STACK_THUMB)
 			decode_thumb(img, fn, a, &t);
 		else
 			decode_avr(img, a, fn->addr + fn->size, &t);
@@ -2383,7 +2571,13 @@ static void timing_detail(const struct stack_info *si, uint32_t f, FILE *out)
 		 * load ip */
 		struct cm_insn in;
 		cm_decode(img->isa == STACK_THUMB ? half(img, cl->at) : 0, 0, &in);
-		if (img->isa == STACK_THUMB && in.op == CM_BLX)
+		if (img->isa == STACK_RV32) {
+			struct tins t;
+			memset(&t, 0, sizeof t);
+			decode_rv32(img, &img->fns[f], cl->at, &t);
+			fprintf(out, "  call  0x%0*" PRIx32 " %s: %u + ", w, cl->at, img->fns[cl->fn].name,
+				t.cyc);
+		} else if (img->isa == STACK_THUMB && in.op == CM_BLX)
 			fprintf(out, "  call  0x%0*" PRIx32 " %s: far, %u + ", w, cl->at, img->fns[cl->fn].name,
 				cm_cycles(&in, 0));
 		else

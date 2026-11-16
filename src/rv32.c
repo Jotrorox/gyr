@@ -524,6 +524,52 @@ static void gen_func(struct thumb *T, struct ir_func *f, struct thumb_fn *fn, ar
 	}
 }
 
+/* ---- interrupt enables (docs/rv32.md §4) --------------------------------------------- */
+
+/* Every store of a constant to the manifest's set words (IRQ_ENABLES)
+ * enables sources the program must bind: the jump table of the trap entry
+ * ends at the last bound one. A value computed at run time makes the
+ * table hold every source, the unbound ones leading to __bad_trap. */
+static void vector_enables(struct thumb *T)
+{
+	struct ir_program *ir = T->ir;
+	const struct manifest *m = T->m;
+	uint32_t set = m->rvhal.irq_set, words = (m->nvectors + 31) / 32;
+	for (uint32_t i = 0; set && i < ir->nfuncs && !T->errors; i++) {
+		const struct ir_func *f = ir->funcs[i];
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+				const struct ir_insn *x = &f->blocks[b].ins[k];
+				if ((x->op != IR_FIELD_RMW && x->op != IR_STORE) || x->a[0].kind != IRO_IMM)
+					continue;
+				uint32_t a = (uint32_t)x->a[0].imm;
+				if (a < set || a >= set + 4 * words || (a & 3))
+					continue;
+				if (x->a[1].kind != IRO_IMM) {
+					T->rvx->irq_full = 1;
+					continue;
+				}
+				uint64_t bits = x->op == IR_FIELD_RMW ? ((uint64_t)x->a[1].imm << x->k) & x->mask
+					: (uint64_t)x->a[1].imm;
+				for (uint32_t n = 0; n < 32; n++) {
+					uint32_t vec = 1 + 32 * ((a - set) / 4) + n;
+					if (!(bits >> n & 1))
+						continue;
+					int bound = 0;
+					for (uint32_t v = 0; v < ir->nvectors; v++)
+						bound |= ir->vectors[v].fn && ir->vectors[v].number == (int)vec;
+					if (bound)
+						continue;
+					const char *name = vec < m->nvectors ? m->vectors[vec] : "?";
+					error_at(x->sp, "this write may enable the %s interrupt, but the program binds no "
+						 "#[isr(%s)], so the trap entry would find no handler for source %u; bind one "
+						 "with #[isr(%s)] fn …", name, name, vec - 1, name);
+					T->errors++;
+				}
+			}
+	}
+}
+
 /* ---- the driver ---------------------------------------------------------------------- */
 
 struct thumb_image *rv32_build(struct ir_program *ir, int opt)
@@ -603,11 +649,16 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 	img->base = rv->boot;
 	img->ram_end = m->sram.start + m->sram.size;
 	uint32_t top = rv->stack ? rv->stack : img->ram_end;
+	/* 16 bytes, so that sp stays 16-byte aligned: the trap word 4 bytes above
+	 * the stack top and the faulting call's address at it, as the Thumb
+	 * backend has them; a test image's verdict and case below the trap word
+	 * as there too (docs/rv32.md §3) */
 	if (thumb_needs_trap_word(ir) || p->test_image) {
-		img->reserved = 16;   /* the trap word at top - 4, the address at top - 8; sp stays 16-byte aligned */
-		img->trap_word = top - 4;
+		img->reserved = 16;
+		img->trap_word = top - 12;
 	}
 	if (p->test_image) {
+		img->trap_word = top - 4;
 		img->test_verdict = top - 12;
 		img->test_case = top - 16;
 	}
@@ -667,6 +718,7 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 			T.errors++;
 		}
 	}
+	vector_enables(&T);
 	R.abi = arena_alloc(T.a, (ir->nfuncs + 1) * sizeof *R.abi);
 	for (uint32_t i = 0; i < ir->nfuncs; i++)
 		abi_of(&T, ir->funcs[i], &R.abi[i]);

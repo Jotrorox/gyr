@@ -93,7 +93,14 @@ void rv_emit_init(struct thumb *T, struct thumb_fn *init)
 	struct rv32 *R = T->rvx;
 	const struct mf_riscv *rv = &T->m->riscv;
 	(void)init;
-	rv_li(T, X_SP, img->stack_top);
+	/* sp takes its value whole: built in t0 first, so that the simulator's
+	 * watermark never sees lui's half of it (docs/sim_rv32.md §7) */
+	if (rv_simm12((int32_t)img->stack_top) || !(img->stack_top & 0xFFF)) {
+		rv_li(T, X_SP, img->stack_top);
+	} else {
+		rv_li(T, T0, img->stack_top);
+		rv_mv(T, X_SP, T0);
+	}
 	/* the trap entry, when the program binds an interrupt: mtvec, direct */
 	int bound = 0;
 	for (uint32_t v = 0; v < T->ir->nvectors; v++)
@@ -691,12 +698,16 @@ static void emit_irq(struct thumb *T, struct thumb_fn *fn)
 	rv_j(T, bad);
 	/* the jump table: entry n is external interrupt n's handler; it ends
 	 * at the last one bound (an interrupt the program does not bind is
-	 * one it cannot enable: the enable words are checked, §4) */
+	 * one it cannot enable: the enable words are checked, §4), or holds
+	 * every source when an enable is computed at run time */
 	uint32_t last = 0;
 	for (uint32_t v = 0; v < ir->nvectors; v++)
 		if (ir->vectors[v].fn && ir->vectors[v].number >= 1 && (uint32_t)ir->vectors[v].number - 1 > last)
 			last = (uint32_t)ir->vectors[v].number - 1;
+	if (R->irq_full && T->m->nvectors > 1)
+		last = T->m->nvectors - 2;
 	rv_place(T, table);
+	uint32_t far[64], nfar = 0;   /* handlers in SRAM (#[ram]), beyond a jal's reach */
 	for (uint32_t n = 0; n <= last; n++) {
 		const struct ir_func *h = NULL;
 		for (uint32_t v = 0; v < ir->nvectors; v++)
@@ -705,12 +716,22 @@ static void emit_irq(struct thumb *T, struct thumb_fn *fn)
 		struct thumb_mi *m = thumb_mi(T, TK_B);
 		m->op = RV_JAL;
 		m->flags = 2;   /* a table entry: always the 4-byte jal */
-		if (h) {
+		if (h && (h->flags & IRF_RAM) && nfar < sizeof far / sizeof *far) {
+			/* through a veneer after the table: auipc t0 ; jalr zero, t0 */
+			m->target = thumb_label(T);
+			far[nfar++] = m->target;
+			far[nfar++] = T->fn_sym[h->mark];
+		} else if (h) {
 			m->target = UINT32_MAX;
 			m->imm = (int32_t)T->fn_sym[h->mark];
 		} else {
 			m->target = bad;
 		}
+	}
+	for (uint32_t k = 0; k + 1 < nfar; k += 2) {
+		rv_place(T, far[k]);
+		rv_la(T, T0, far[k + 1], 0);
+		E(RV_JALR, X_ZERO, T0, 0, 0);
 	}
 	(void)fn;
 }

@@ -942,6 +942,14 @@ static void store_n(struct cg *g, const struct addr *a, uint32_t off, uint32_t n
 static int abs_base(struct cg *g, uint32_t addr, int32_t *lo)
 {
 	struct rv32 *R = g->T->rvx;
+	/* the Arm family's HAL and registers on a RISC-V part (docs/rv32.md §4):
+	 * the private peripheral bus is a Cortex-M's own, no memory of an RV32
+	 * core; only the enable words of IRQ_ENABLES have a meaning there */
+	if (addr >= 0xE0000000u && addr < 0xE0100000u) {
+		error_at(g->sp, "an access to 0x%08X, in the Cortex-M private peripheral bus (SysTick, the "
+			 "NVIC, the SCB), is not supported by the RV32 backend: a RISC-V core has none", addr);
+		g->T->errors++;
+	}
 	int32_t l = (int32_t)(addr << 20) >> 20;
 	uint32_t hi = addr - (uint32_t)l;
 	*lo = l;

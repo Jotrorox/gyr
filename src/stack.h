@@ -31,7 +31,7 @@ enum stack_status {
 
 /* ---- the neutral image (docs/stack.md §2) ------------------------------------ */
 
-enum stack_isa { STACK_AVR, STACK_THUMB };
+enum stack_isa { STACK_AVR, STACK_THUMB, STACK_RV32 };
 
 enum stack_kind { STK_VECTORS, STK_INIT, STK_FUNC, STK_ISR, STK_RUNTIME, STK_HELPER, STK_CORE };
 
@@ -107,6 +107,7 @@ struct stack_image {
 	uint8_t nested;           /* Thumb: the program sets interrupt priorities */
 	uint8_t v8m, fp;          /* Thumb: ARMv8-M Main; the image uses the FPU */
 	uint16_t xip_miss, xip_line;  /* Thumb: the XIP cache's miss cost and line (0: none) */
+	uint8_t rv_timing;        /* RV32: the cycle table (RV_TIMING_*, sim_rv32.h) */
 	/* Thumb with core blocks (docs/cores.md §8): each other core's entry
 	 * part (0: none) and its initial MSP. */
 	uint32_t core_part[4], core_top[4];

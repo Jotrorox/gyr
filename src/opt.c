@@ -2796,6 +2796,22 @@ static void print_chain(const struct ir_program *ir, uint32_t target, const uint
 		fprintf(out, "  -> %s, called at %s:%u:%u\n", ir->funcs[chain[k]]->name,
 			diag_file(sp.file)->name, line, col);
 	}
+	/* a RISC-V part without the A extension (docs/rv32.md §6.5): each
+	 * Atomic<T> read-modify-write of FN runs with interrupts masked */
+	const struct manifest *m = ir->p ? ir->p->manifest : NULL;
+	const struct ir_func *f = ir->funcs[target];
+	uint32_t masked = 0;
+	for (uint32_t b = 0; m && m->riscv.present && m->riscv.isa.masked && b < f->nblocks; b++)
+		for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+			const struct ir_insn *in = &f->blocks[b].ins[k];
+			masked += in->op == IR_INTRINSIC &&
+				  (in->aux == IRI_ATOMIC_ADD || in->aux == IRI_ATOMIC_SUB || in->aux == IRI_ATOMIC_SWAP ||
+				   in->aux == IRI_ATOMIC_OR || in->aux == IRI_ATOMIC_AND);
+		}
+	if (masked)
+		fprintf(out, "%s's %u Atomic<T> read-modify-write%s run%s with interrupts masked: the %s has no A "
+			"extension (RISCV.atomics = \"masked\")\n", f->name, masked, masked == 1 ? "" : "s",
+			masked == 1 ? "s" : "", m->name);
 }
 
 int opt_why(const struct ir_program *ir, const char *name, FILE *out)

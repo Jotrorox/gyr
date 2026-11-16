@@ -696,19 +696,9 @@ pub fn fifo_irq_off() {
     if cpu.core_number() == 0 { NVIC_ICER.sio_irq_proc0 = 1 } else { NVIC_ICER.sio_irq_proc1 = 1 }
 }
 
-// ---- the boot ROM's USB boot (docs/manifest.md §20.3) -------------------------
+// ---- USB boot (docs/manifest.md §20.3) -----------------------------------------
 
-// hal.power.bootsel(): the boot ROM's reset_usb_boot ('U' 'B', datasheet
-// §2.8.3.1.5), found as the pico-sdk's rom_func_lookup finds it: the
-// halfword at 0x18 is rom_table_lookup(table, code), the one at 0x14 the
-// function table. Called with no activity pin and both interfaces (the
-// drive and PICOBOOT) on, it reboots through the watchdog into BOOTSEL and
-// does not return; this returns only when the table has no such function.
-pub fn rom_bootsel() {
-    let lookup = cpu.rom_u16(0x18) as u32 | 1
-    let table = cpu.rom_u16(0x14) as u32
-    let f = cpu.rom_call(lookup, table, b'U' as u32 | (b'B' as u32) << 8, 0, 0)
-    if f != 0 {
-        _ = cpu.rom_call(f | 1, 0, 0, 0, 0)
-    }
-}
+// hal.power.bootsel(): a test part has no boot ROM to reboot into USB boot,
+// so it returns at once, as rom_bootsel does on a part whose ROM lacks the
+// function.
+pub fn rom_bootsel() {}

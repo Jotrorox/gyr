@@ -32,7 +32,7 @@ pub const CAPS: Caps = Caps {
     datastacks: true,
     dma: true,
     cores: 1,
-    programs: "",
+    programs: "pio",
     radio: false,
     usb: false,
 }

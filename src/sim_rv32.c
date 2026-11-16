@@ -150,6 +150,8 @@ static void trap(struct cms *s, struct cm_core *c, uint32_t cause, uint32_t epc)
 	cms_trace_event(s, c->id, c->t, "%s%s: trap to 0x%08" PRIx32 ", mepc 0x%08" PRIx32,
 			cause_name(s, cause, name, sizeof name), what, c->pc, r->mepc);
 	spend(s, c, rv_trap_cycles(s->m.rv_timing));
+	if (s->prof)
+		cms_prof_enter(s, c, rv_trap_cycles(s->m.rv_timing), 0);
 	c->taken++;
 	if (++c->depth > c->max_depth)
 		c->max_depth = c->depth;
@@ -802,6 +804,15 @@ void cms_rv_exec(struct cms *s, struct cm_core *c)
 			r->mcycle += total;
 		if (!(inhibit & 4))
 			r->minstret++;
+	}
+	if (s->prof) {   /* --profile (§9.9): as from zero-wait memory */
+		if (i.op == RV_MRET) {
+			cms_prof_exc_return(s, c);
+			cms_prof_resumed(s, c);
+		} else {
+			cms_prof_rv(s, c, (i.op == RV_JAL || i.op == RV_JALR) && i.rd != 0,
+				    i.op == RV_JALR && i.rd == 0, next, (int)fx + x);
+		}
 	}
 	if (s->trace)
 		trace_insn(s, c, &i, t0, total, before);

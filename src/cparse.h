@@ -263,6 +263,10 @@ const char *cparse_builtin_header(const char *name);
  * or -1 after reporting what is wrong with the table. A file without [c]
  * gives 0. */
 int cparse_toml_headers(const char *path, arena *a, const char **dirs, int max);
+/* The same, and [c] defines into defs (*ndefs counts them, at most
+ * maxdefs) and [target] device into device (docs/bindgen.md §5). */
+int cparse_toml_c(const char *path, arena *a, const char **dirs, int max, const char **defs, int maxdefs,
+		  int *ndefs, char *device, size_t dcap);
 
 /* ---- between cpp.c and cparse.c -------------------------------------------- */
 

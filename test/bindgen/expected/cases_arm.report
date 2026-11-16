@@ -1,0 +1,40 @@
+bindgen: include/cases.h (abi arm): 8 types, 17 structs, 3 enums, 16 functions, 15 constants; 38 unsupported
+include/cases.h:21: ESCAPED: a string constant with bytes Mote's string literal would have to escape
+include/cases.h:22: HALF: a floating constant: a Mote constant is evaluated at compile time, which has no decimals without a unit
+include/cases.h:23: THIRD: a floating constant: a Mote constant is evaluated at compile time, which has no decimals without a unit
+include/cases.h:24: REGS: an address cast to volatile uint32_t *: Mote makes no pointer from an integer (a part's registers are its manifest's)
+include/cases.h:25: TWICE: a function-like macro
+include/cases.h:35: enum errors: its enumerator E_FAIL = -1 is outside the 0 to 65535 a Mote enum's tag holds: its enumerators are constants of type i32
+include/cases.h:36: enum keywordy: its enumerator 'match' is a Mote keyword
+include/cases.h:46: typedef real_t: double is 8 bytes on the arm ABI, and f64 does not cross the C boundary
+include/cases.h:47: typedef loop: 'loop' is a Mote keyword
+include/cases.h:48: typedef Result: 'Result' is a name of Mote's prelude
+include/cases.h:51: shape.on_draw: a function pointer as a field is kept as *u8
+include/cases.h:63: union number: a union: Mote has none
+include/cases.h:64: struct with_union: field n: union number cannot be written as a c struct (a union: Mote has none), so it is opaque
+include/cases.h:65: struct bits: bit-field a: Mote has no bit-fields
+include/cases.h:66: struct tight: field w is at offset 1, not at its natural 4 (packed, #pragma pack or aligned): layout c is the natural layout only
+include/cases.h:67: struct flexible: field data: a flexible array member: layout c allows fixed-size fields only
+include/cases.h:68: struct anonymous_member: an anonymous member
+include/cases.h:68: struct (anonymous): anonymous, and no typedef names it
+include/cases.h:70: struct with_double: field d: double is 8 bytes on the arm ABI, and f64 does not cross the C boundary
+include/cases.h:72: struct over_aligned: its size 8 and alignment 8 are not the natural 4 and 4 (aligned or packed): layout c is the natural layout only
+include/cases.h:73: struct Option: 'Option' is a name of Mote's prelude
+include/cases.h:92: printf_like: a variadic function: Mote declares none (docs/cabi.md §9)
+include/cases.h:93: no_prototype: declared without a prototype, so its parameters are not known
+include/cases.h:94: half: parameter 1 x: double is 8 bytes on the arm ABI, and f64 does not cross the C boundary
+include/cases.h:95: real: parameter 1 x: double is 8 bytes on the arm ABI, and f64 does not cross the C boundary
+include/cases.h:96: by_union: parameter 1 n: union number cannot be written as a c struct (a union: Mote has none), so it is opaque
+include/cases.h:97: by_bits: parameter 1 b: struct bits cannot be written as a c struct (bit-field a: Mote has no bit-fields), so it is opaque
+include/cases.h:98: by_va: parameter 1 ap: a va_list: Mote declares no variadic C function
+include/cases.h:99: returns_callback: its result: a function pointer as a result: one crosses only as a parameter of an extern function, made from a #[c_callback] fn
+include/cases.h:100: takes_fp_param: parameter 1 cb: a function pointer as a parameter: one crosses only as a parameter of an extern function, made from a #[c_callback] fn
+include/cases.h:101: inline_add: a function with a body (inline): it is compiled into its caller, and no archive has it
+include/cases.h:102: match: 'match' is already declared as something else
+include/cases.h:103: type: 'type' is a Mote keyword
+include/cases.h:104: stat: the name 'stat' is already another declaration's in Mote, which has one namespace where C has two
+include/cases.h:106: takes_variadic_cb: parameter 1 cb: a function pointer to a variadic function, which Mote cannot be
+include/cases.h:107: by_opaque: its result: struct empty_tag is only declared, so it has no layout to pass as a result
+include/cases.h:110: point: an object (int point): an extern "C" block declares functions only
+include/cases.h:112: counter: an object (int counter): an extern "C" block declares functions only
+include/cases.h:113: __int128 huge ( void ) ;: __int128 is not supported

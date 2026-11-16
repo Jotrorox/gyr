@@ -92,6 +92,7 @@ is the short version of the rules both of them set.
 | SHA-256 of files / an RSA key's public half with Secure Boot V2's R, M′ and key digest / an RSASSA-PSS signature (SHA-256, salt 32) made and verified / the 1216-byte Secure Boot V2 signature block of an image, made, and read back from a block or a signed image (docs/crypto.md §8) | `./mote crypto sha256 FILE…`, `./mote crypto key KEY.pem`, `./mote crypto sign --key KEY.pem [--salt HEX] [-o SIG] FILE`, `./mote crypto verify --key KEY.pem SIG FILE`, `./mote crypto block --key KEY.pem [--salt HEX] [-o OUT] FILE`, `./mote crypto dump-block FILE` |
 | mote crypto's files and refusals (`UPDATE=1` rewrites `test/crypto/expected/`) / mote's RSA-PSS against OpenSSL's, each way, with the test key and keys made on the spot (skipped without openssl) / the vector table `test/crypto/pss.txt` from NIST's and Wycheproof's files (not in the suite) | `sh test/crypto/run.sh ./mote .`, `sh test/crypto/openssl.sh ./mote .`, `test/crypto/extract.sh SIGGEN SIGVER WYCHEPROOF` |
 | C headers read by the bundled preprocessor and declaration parser (docs/cparse.md): declarations, layouts on the target's C ABI, macro constants, the skipped list (`-E`: the preprocessed tokens; `--skipped`; `--deps`: the files read; `--asserts`: the layouts as `_Static_assert` lines; `-v`: the bundled headers' too; search path: `-I`, then `[c] headers` of mote.toml, then the bundled headers) | `./mote cparse FILE.h… [--target PART \| --abi ilp32\|avr\|arm\|rv32] [-I DIR]… [-D NAME[=V]]…` |
+| a C header as a Mote module (docs/bindgen.md): extern "C" functions, `c` structs, enums, aliases and constants with the header's names, the unsupported as comments; `-o`: the module to a file and the report on stdout / `use c.NAME` makes it at compile time from `[c] headers`, hashed into mote.lock (`--locked`: a changed header refused) / the golden modules of esp_err.h and hardware/gpio.h, the cases, the lock and the committed form / the round trip into the fixture archives | `./mote bindgen FILE.h… [-o OUT.mt] [--report] [--target PART \| --abi NAME] [-I DIR]… [-D NAME[=V]]…`, `use c.NAME` in a project, `sh test/bindgen/run.sh ./mote .` (`UPDATE=1`), `./mote test test/bindgen/rp2040 test/bindgen/rp2350` |
 | an archive's or object's members, sections, symbols and relocations / C objects linked at given addresses: the link map, raw regions or Intel HEX (docs/link.md §8) | `./mote link --dump FILE.a\|FILE.o…`, `./mote link --isa thumb\|thumb2\|rv32\|rv32e [--flash A] [--data A] [--bss A] [--want SYM]… [--define SYM=ADDR]… [--map] [--flash-out F] [--data-out F] [-o OUT.hex [--word ADDR=SYM]…] FILE…` |
 | the linker against arm-none-eabi-ld and ld.lld on the committed fixtures of both ISAs (four variants), the RV32 crc32 run on the RV32 simulator through a hand-written caller, mote link's dumps, map, unresolved listing and refusals (`UPDATE=1` rewrites `test/link/expected/`) / the fixtures built again (arm-none-eabi-gcc, Homebrew LLVM; not in the suite) | `sh test/link/run.sh ./mote .`, `test/link/fixtures/build.sh` |
 | C called from Mote and Mote from C in the simulator (docs/cabi.md §10): crc32 from a `.a` (0xCBF43926), callbacks by pointer and by name, `c` structs by value, on the RP2040 and the RP2350 / every escape hatch of a program: extern declarations, callbacks, pointers that cross, linked objects; plain `mote size`'s line per linked object | `./mote test test/link/rp2040 test/link/rp2350`, `./mote size --unsafe FILE` |
@@ -145,7 +146,8 @@ UF2 part or file (its block table read back), `mote test`'s report,
   ELF file's sections, symbols, DWARF units, line tables and frames),
   `mote debug --dry-run`, `--regs` and `--decode`, `mote crypto key`,
   `sign`, `block` and `dump-block`, `mote cparse` with
-  `-E`, `--skipped`, `--deps` and `--asserts`, `mote link --dump` and the link
+  `-E`, `--skipped`, `--deps` and `--asserts`, `mote bindgen` (the module and its
+  report), `mote link --dump` and the link
   map, `mote size --unsafe`, `mote build X.espimg` and `mote flash
   --dry-run` of an ESP image or project: the image's and the partition
   table's dumps and the flash plan).
@@ -372,6 +374,13 @@ the bundled headers, the declarations read and how the rest is skipped,
 the four C ABIs and a part's from its manifest's arch, struct, union and
 bit-field layout, macros as constants, `mote cparse` and its dumps, the
 limits, `test/cparse/`);
+`docs/bindgen.md` is the spec of `src/bindgen.c` (`mote bindgen`: the
+C parser's declarations as a Mote module, `c` structs, enums with their
+values and the integer they cross as, aliases, constants, the
+unsupported comments and the report; `use c.NAME` generating the module
+of a header of `[c] headers` at compile time, `[c] defines`, the
+`[[header]]` entries of mote.lock and their refusal under `--locked`,
+`test/bindgen/`);
 `docs/link.md` is the spec of `src/link.c`, `src/link_reloc.c`,
 `src/link_dump.c` and `src/link_cmd.c` (the archive reader and
 relocation linker behind `src/link.h`: `ar` archives in both formats,

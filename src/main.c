@@ -40,6 +40,7 @@ static const char usage_text[] =
 	"  device   add or list device manifests\n"
 	"  host     add or list host manifests\n"
 	"  bindgen  generate extern \"C\" declarations from a C header\n"
+	"           (docs/bindgen.md; -o OUT.mt, --report, and cparse's -I, -D, --abi)\n"
 	"  lsp      language server\n"
 	"\n"
 	"compiler internals:\n"
@@ -205,6 +206,8 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->skipped = 1;
 			} else if (strcmp(a, "--asserts") == 0) {
 				o->asserts = 1;
+			} else if (strcmp(a, "--report") == 0) {   /* docs/bindgen.md §2 */
+				o->report = 1;
 			} else if (strcmp(a, "--abi") == 0) {
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);

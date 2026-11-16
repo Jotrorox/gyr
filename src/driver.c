@@ -148,7 +148,6 @@ int cmd_sign(const struct opts *o) { return not_yet(o); }
 int cmd_fuse(const struct opts *o) { return not_yet(o); }
 
 int cmd_host(const struct opts *o) { return not_yet(o); }
-int cmd_bindgen(const struct opts *o) { return not_yet(o); }
 
 /* mote lex: one token per line, KIND text @line:col. NEWLINE prints its
  * text as \\n and EOF prints none. */
@@ -525,7 +524,7 @@ static int front_end(const struct opts *o, struct program *p, int *loaded, int d
 	if (!std || !*std)
 		std = default_std(o->argv0);
 	/* mote lsp (no_lock) never fetches (docs/deps.md §4). */
-	struct deps_opts dop = {.locked = o->locked, .no_fetch = o->no_lock,
+	struct deps_opts dop = {.locked = o->locked, .no_fetch = o->no_lock, .target = o->target,
 				.dump = dump && o->deps, .out = stdout};
 	/* The part's family selects the NAME.avr.mt or NAME.arm.mt files of
 	 * the modules loaded (docs/manifest.md §19): --target's manifest says

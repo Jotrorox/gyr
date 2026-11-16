@@ -202,6 +202,10 @@ if [ $# -eq 0 ]; then
 	run cparse sh "$root/test/cparse/run.sh" "$OUT/mote" "$root"
 	# and its interface, src/cparse.h: literals against C11 6.4.4, the ABIs, the table.
 	run unit:cparse "$OUT/test_cparse" "$root/test/cparse"
+	# mote bindgen (docs/bindgen.md §7): esp_err.h and hardware/gpio.h as golden
+	# modules, formatted and type-checked; the cases, the committed form in the
+	# simulator, use c.NAME's [[header]] entries and --locked's refusal.
+	run bindgen sh "$root/test/bindgen/run.sh" "$OUT/mote" "$root"
 fi
 
 # The golden runner prints one line per failure (or update) and a summary.

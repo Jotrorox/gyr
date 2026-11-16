@@ -1,0 +1,6 @@
+--- stderr
+err_ram.mt:5:4: error: build --lib: #[ram] fn fast is copied to SRAM by the image's startup, and a library has none (docs/export.md §2)
+   5 | fn fast(x: u32) -> u32 { x * 3 }
+     |    ^~~~
+1 error generated.
+--- exit 1

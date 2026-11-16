@@ -379,8 +379,8 @@ static uint32_t tail_of(const struct ctx *c, uint32_t f, const struct tins *t)
 	if (t->kind == TI_JUMP) {
 		/* A jump to the image's start restarts the part (__reboot,
 		 * docs/hw.md §5): nothing runs on this frame. */
-		if (t->target == c->img->base && fn->addr != c->img->base)
-			return UINT32_MAX;
+		if (c->img->isa != STACK_THUMB && t->target == c->img->base && fn->addr != c->img->base)
+			return UINT32_MAX;   /* on Thumb the start is the vector table (or a library's code) */
 		return t->target >= fn->addr && t->target < end ? UINT32_MAX : part_starting(c, t->target);
 	}
 	if (next != end)
@@ -1885,6 +1885,16 @@ static void data_lines(const struct thumb_image *img, const struct thumb_fn *s, 
 	arena_free(&t);
 }
 
+/* Is part g a function C may call on top of a C call (docs/stack.md §12):
+ * a #[c_callback] fn, or an export in an image; a library's exports are
+ * C's entry points, which its C calls back beyond the bound
+ * (docs/export.md §2). */
+static int on_c_call(const struct thumb_image *img, uint32_t g)
+{
+	const struct ir_func *f = img->fns[g].ir;
+	return f && (f->flags & IRF_CCALLBACK) && !(img->lib && (f->flags & IRF_EXPORT));
+}
+
 int stack_analyse_thumb(struct thumb_image *img, uint32_t root, int strict)
 {
 	arena *a = &img->a;
@@ -1953,13 +1963,13 @@ int stack_analyse_thumb(struct thumb_image *img, uint32_t root, int strict)
 		 * of the C code's own stack (docs/stack.md §12): a call of each */
 		uint32_t ncb = 0;
 		for (uint32_t g = 0; s->kind == THF_CCALL && g < img->nfns; g++)
-			ncb += img->fns[g].ir && (img->fns[g].ir->flags & IRF_CCALLBACK);
+			ncb += on_c_call(img, g);
 		struct stack_call *cl = arena_alloc(a, (s->ncalls + ncb + 1) * sizeof *cl);
 		for (uint32_t i = 0; i < s->ncalls; i++)
 			cl[i] = (struct stack_call){s->calls[i].at, s->calls[i].fn, 0};
 		d->ncalls = s->ncalls;
 		for (uint32_t g = 0; ncb && g < img->nfns; g++)
-			if (img->fns[g].ir && (img->fns[g].ir->flags & IRF_CCALLBACK))
+			if (on_c_call(img, g))
 				cl[d->ncalls++] = (struct stack_call){s->addr, g, s->c_bound};
 		d->calls = cl;
 		struct stack_block *bl = arena_alloc(a, (s->nblocks + 1) * sizeof *bl);

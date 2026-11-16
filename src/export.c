@@ -1,0 +1,412 @@
+/* mote build --lib's outputs (docs/export.md §2-§4): the object of a
+ * library image as an ar archive (or alone), the C header that declares
+ * its exports, and the summary. The object itself is the backend's
+ * (thumb_object, src/thumb_lib.c); the writer elf_obj.c's; the types the
+ * header spells are the type checker's. */
+
+#include "export.h"
+
+#include "cabi.h"
+#include "diag.h"
+#include "elf.h"
+#include "manifest.h"
+#include "stack.h"
+#include "thumb.h"
+#include "types_impl.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+/* ---- text ------------------------------------------------------------------------ */
+
+#if defined(__GNUC__)
+__attribute__((format(printf, 2, 3)))
+#endif
+static void say(struct dbuf *b, const char *fmt, ...)
+{
+	char buf[1024];
+	va_list ap;
+	va_start(ap, fmt);
+	int n = vsnprintf(buf, sizeof buf, fmt, ap);
+	va_end(ap);
+	if (n < 0)
+		return;
+	if ((size_t)n >= sizeof buf)
+		n = sizeof buf - 1;
+	for (int i = 0; i < n; i++)
+		dbuf_byte(b, (uint8_t)buf[i]);
+}
+
+static const char *base_name(const char *path)
+{
+	const char *b = path;
+	for (const char *c = path; *c; c++)
+		if (*c == '/')
+			b = c + 1;
+	return b;
+}
+
+/* ---- C types (docs/export.md §4) ----------------------------------------------------- */
+
+static const char *struct_name(const struct type *t)
+{
+	const struct node *sn = struct_node(t);
+	return sn && sn->name ? sn->name : "?";
+}
+
+static int is_pointer(const struct type *t)
+{
+	return t->kind == TY_REF || t->kind == TY_PTR || (t->kind == TY_OPTION && t->a->kind == TY_REF);
+}
+
+/* The C type of t (not an array: a declarator's dimensions are decl's). */
+static void ctype(struct dbuf *b, const struct type *t)
+{
+	switch (t->kind) {
+	case TY_BOOL:
+		say(b, "bool");
+		return;
+	case TY_FLOAT:
+		say(b, "float");
+		return;
+	case TY_UNIT: case TY_NEVER:
+		say(b, "void");
+		return;
+	case TY_INT:
+		if (t->name && !strcmp(t->name, "usize"))
+			say(b, "size_t");
+		else if (t->name && !strcmp(t->name, "isize"))
+			say(b, "ptrdiff_t");
+		else
+			say(b, "%sint%u_t", t->flags & INT_SIGNED ? "" : "u", t->bits);
+		return;
+	case TY_STRUCT:
+		say(b, "%s", struct_name(t));
+		return;
+	case TY_OPTION:
+		ctype(b, t->a);
+		return;
+	case TY_REF: case TY_PTR: {
+		const struct type *p = t->a;
+		while (p->kind == TY_ARRAY)   /* a pointer to an array: to its first element */
+			p = p->a;
+		int cnst = !(t->sub & REF_MUT);
+		if (is_pointer(p)) {
+			ctype(b, p);
+			say(b, cnst ? " const *" : " *");
+		} else {
+			say(b, cnst ? "const " : "");
+			ctype(b, p);
+			say(b, " *");
+		}
+		return;
+	}
+	default:
+		say(b, "void /* ? */");
+		return;
+	}
+}
+
+/* A declaration of name with type t: `uint8_t buf[4][2]`. */
+static void decl(struct dbuf *b, const struct type *t, const char *name)
+{
+	const struct type *e = t;
+	while (e->kind == TY_ARRAY)
+		e = e->a;
+	ctype(b, e);
+	say(b, "%s%s", b->n && b->b[b->n - 1] == '*' ? "" : " ", name);
+	for (e = t; e->kind == TY_ARRAY; e = e->a)
+		say(b, "[%u]", e->len);
+}
+
+/* ---- the c structs a header declares ---------------------------------------------- */
+
+struct structs {
+	struct type *t[EXPORT_MAX_STRUCTS];
+	uint32_t n;
+	int full;
+};
+
+static int have(const struct structs *S, const struct type *t)
+{
+	for (uint32_t i = 0; i < S->n; i++)
+		if (S->t[i] == t)
+			return 1;
+	return 0;
+}
+
+/* Every c struct t reaches, by-value fields' structs before their holder
+ * (depth bounds the walk: a struct reaches itself only through a pointer,
+ * which needs only the typedef). */
+static void collect(struct structs *S, struct type *t, int byval, int depth)
+{
+	if (!t || depth > 64)
+		return;
+	switch (t->kind) {
+	case TY_REF: case TY_PTR: case TY_OPTION:
+		collect(S, t->a, 0, depth + 1);
+		return;
+	case TY_ARRAY:
+		collect(S, t->a, byval, depth + 1);
+		return;
+	case TY_STRUCT: {
+		if (have(S, t))
+			return;
+		if (type_layout(t) != 0)
+			return;
+		struct type *ft[64];
+		uint32_t offs[64];
+		uint32_t nf = type_fields(t, ft, offs, 64);
+		/* by-value fields first; pointer fields after it is placed */
+		for (uint32_t i = 0; i < nf; i++)
+			if (!is_pointer(ft[i]))
+				collect(S, ft[i], 1, depth + 1);
+		if (have(S, t))
+			return;
+		if (S->n == EXPORT_MAX_STRUCTS) {
+			S->full = 1;
+			return;
+		}
+		S->t[S->n++] = t;
+		for (uint32_t i = 0; i < nf; i++)
+			if (is_pointer(ft[i]))
+				collect(S, ft[i], 0, depth + 1);
+		return;
+	}
+	default:
+		return;
+	}
+}
+
+static void struct_def(struct dbuf *b, struct type *t)
+{
+	const struct node *sn = struct_node(t);
+	struct type *ft[64];
+	uint32_t offs[64];
+	uint32_t nf = type_fields(t, ft, offs, 64), k = 0;
+	say(b, "struct %s {\n", struct_name(t));
+	for (uint32_t i = 0; sn && i < sn->n && k < nf; i++) {
+		if (sn->list[i]->kind != N_FIELD)
+			continue;
+		say(b, "\t");
+		char nm[160];
+		snprintf(nm, sizeof nm, "%s%s", sn->list[i]->name, cabi_c_keyword(sn->list[i]->name) ? "_" : "");
+		decl(b, ft[k++], nm);
+		say(b, ";\n");
+	}
+	say(b, "};\n");
+}
+
+static void struct_asserts(struct dbuf *b, struct type *t)
+{
+	const struct node *sn = struct_node(t);
+	struct type *ft[64];
+	uint32_t offs[64];
+	uint32_t nf = type_fields(t, ft, offs, 64), k = 0;
+	const char *n = struct_name(t);
+	say(b, "_Static_assert(sizeof(%s) == %u && _Alignof(%s) == %u, \"%s as Mote lays it out\");\n", n,
+	    t->size, n, t->align, n);
+	for (uint32_t i = 0; sn && i < sn->n && k < nf; i++) {
+		if (sn->list[i]->kind != N_FIELD)
+			continue;
+		const char *f = sn->list[i]->name;
+		const char *u = cabi_c_keyword(f) ? "_" : "";
+		say(b, "_Static_assert(offsetof(%s, %s%s) == %u, \"%s.%s as Mote lays it out\");\n", n, f, u,
+		    offs[k++], n, f);
+	}
+}
+
+/* ---- the header ------------------------------------------------------------------- */
+
+static void prototype(struct dbuf *b, const struct ir_func *f)
+{
+	const struct node *fn = f->fn;
+	const struct type *ft = f->decl ? f->decl->ty : NULL;
+	ctype(b, ft->a);
+	say(b, "%s%s(", b->b[b->n - 1] == '*' ? "" : " ", f->decl->name);
+	uint32_t np = 0;
+	for (uint32_t i = 0; i < ft->n; i++) {
+		const struct type *t = ft->list[i];
+		const char *pn = i < fn->n && fn->list[i]->name ? fn->list[i]->name : "arg";
+		char nm[160];
+		snprintf(nm, sizeof nm, "%s%s", pn, cabi_c_keyword(pn) ? "_" : "");
+		if (np++)
+			say(b, ", ");
+		if (t->kind == TY_REF && t->a->kind == TY_ARRAY && t->a->sub == ARR_FROZEN) {
+			/* a slice: two parameters (docs/cabi.md §2) */
+			say(b, "%s", t->sub & REF_MUT ? "" : "const ");
+			ctype(b, t->a->a);
+			say(b, " *%s, size_t %s_len", nm, nm);
+			continue;
+		}
+		ctype(b, t);
+		say(b, "%s%s", b->b[b->n - 1] == '*' ? "" : " ", nm);
+	}
+	say(b, "%s);\n", np ? "" : "void");
+}
+
+static void header(struct dbuf *b, const char *hname, const char *oname, const char *aname,
+		   const char *root, const struct thumb_image *img, int *full)
+{
+	char guard[256];
+	size_t g = 0;
+	g += (size_t)snprintf(guard, sizeof guard, "MOTE_");
+	for (const char *c = hname; *c && g + 1 < sizeof guard; c++)
+		guard[g++] = (char)((*c >= 'a' && *c <= 'z') ? *c - 32
+			: ((*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9')) ? *c : '_');
+	guard[g] = 0;
+	say(b, "/* %s: the C interface of %s", hname, oname);
+	if (aname)
+		say(b, " (%s)", aname);
+	say(b, ", made by mote build --lib\n * from %s for the %s (docs/export.md §4). Do not edit. */\n",
+	    root, img->m->name);
+	say(b, "#ifndef %s\n#define %s\n\n", guard, guard);
+	say(b, "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n");
+	say(b, "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
+	struct structs *S = arena_alloc(b->a, sizeof *S);
+	memset(S, 0, sizeof *S);
+	for (uint32_t k = 0; k < img->nexports; k++) {
+		const struct ir_func *f = img->fns[img->exports[k]].ir;
+		const struct type *ft = f->decl->ty;
+		for (uint32_t i = 0; i < ft->n; i++)
+			collect(S, ft->list[i], 1, 0);
+		collect(S, ft->a, 1, 0);
+	}
+	*full = S->full;
+	for (uint32_t i = 0; i < S->n; i++)
+		say(b, "typedef struct %s %s;\n", struct_name(S->t[i]), struct_name(S->t[i]));
+	for (uint32_t i = 0; i < S->n; i++)
+		struct_def(b, S->t[i]);
+	if (S->n)
+		say(b, "\n");
+	for (uint32_t k = 0; k < img->nexports; k++) {
+		uint32_t part = img->exports[k];
+		const struct ir_func *f = img->fns[part].ir;
+		uint32_t line, col;
+		diag_line_col(f->fn->nsp.file, f->fn->nsp.start, &line, &col);
+		say(b, "/* %s:%u: ", base_name(diag_file(f->fn->nsp.file)->name), line);
+		uint64_t d = img->stack ? img->stack->p[part].depth : STACK_INF;
+		if (d == STACK_INF)
+			say(b, "stack unbounded (a recursion without a bound) */\n");
+		else
+			say(b, "stack %llu bytes */\n", (unsigned long long)d);
+		prototype(b, f);
+	}
+	if (img->trap_hook) {
+		say(b, "\n/* A check of the Mote code failed: code 1 overflow, 2 division by zero,\n"
+		    " * 3 shift, 4 bounds, 5 unreachable, 6 cancelled, 7 unwrap; pc the address\n"
+		    " * of the check. The library's own mote_trap is weak and returns, and the\n"
+		    " * library then resets the part (AIRCR.SYSRESETREQ); define it to do\n"
+		    " * otherwise. */\nvoid mote_trap(uint32_t code, uint32_t pc);\n");
+	}
+	if (S->n) {
+		say(b, "\n#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n");
+		for (uint32_t i = 0; i < S->n; i++)
+			struct_asserts(b, S->t[i]);
+		say(b, "#endif\n");
+	}
+	say(b, "\n#ifdef __cplusplus\n}\n#endif\n#endif\n");
+}
+
+/* ---- the files ------------------------------------------------------------------- */
+
+static int write_file(const char *path, const uint8_t *bytes, uint32_t n)
+{
+	FILE *f = fopen(path, "wb");
+	if (!f) {
+		error_plain("cannot write '%s'", path);
+		return -1;
+	}
+	size_t w = fwrite(bytes, 1, n, f);
+	if (fclose(f) != 0 || w != n) {
+		error_plain("cannot write '%s'", path);
+		return -1;
+	}
+	return 0;
+}
+
+int export_write(struct thumb_image *img, const char *out, FILE *report)
+{
+	arena a = {0};
+	int rc = -1;
+	size_t ol = strlen(out);
+	int is_obj = ol > 2 && !strcmp(out + ol - 2, ".o");
+	if (!is_obj && (ol < 2 || strcmp(out + ol - 2, ".a"))) {
+		error_plain("build --lib: '%s' is neither an archive (libNAME.a) nor an object (NAME.o)", out);
+		return -1;
+	}
+	/* NAME: the archive's base name without lib and .a, or the object's */
+	const char *bn = base_name(out);
+	size_t nl = strlen(bn) - 2;
+	if (!is_obj && nl > 3 && !strncmp(bn, "lib", 3)) {
+		bn += 3;
+		nl -= 3;
+	}
+	char name[256], oname[300], hpath[4400], hname[300];
+	snprintf(name, sizeof name, "%.*s", (int)nl, bn);
+	snprintf(oname, sizeof oname, "%s.o", name);
+	snprintf(hname, sizeof hname, "%s.h", name);
+	snprintf(hpath, sizeof hpath, "%.*s%s", (int)(base_name(out) - out), out, hname);
+
+	const struct ir_func *any = img->nexports ? img->fns[img->exports[0]].ir : NULL;
+	const char *root = any && any->fn ? base_name(diag_file(any->fn->nsp.file)->name) : "?";
+	struct obj_file o;
+	struct dbuf ob = {&a, NULL, 0, 0}, ab = {&a, NULL, 0, 0}, hb = {&a, NULL, 0, 0};
+	if (thumb_object(img, &a, root, &o) != 0 || obj_encode(&o, &ob) != 0)
+		goto done;
+	const char *syms[EXPORT_MAX + 1];
+	uint32_t nsyms = 0;
+	for (uint32_t i = 0; i < o.nsyms && nsyms < EXPORT_MAX + 1; i++)
+		if (o.syms[i].bind != ELF_STB_LOCAL && o.syms[i].sect)
+			syms[nsyms++] = o.syms[i].name;
+	int full = 0;
+	header(&hb, hname, oname, is_obj ? NULL : base_name(out), root, img, &full);
+	if (full) {
+		error_plain("build --lib: the exports' signatures name more than EXPORT_MAX_STRUCTS = %d c "
+			    "structs", EXPORT_MAX_STRUCTS);
+		goto done;
+	}
+	if (is_obj) {
+		if (write_file(out, ob.b, ob.n) != 0)
+			goto done;
+	} else {
+		struct ar_member m = {oname, ob.b, ob.n, syms, nsyms};
+		if (ar_encode(&a, &m, 1, &ab) != 0 || write_file(out, ab.b, ab.n) != 0)
+			goto done;
+	}
+	if (write_file(hpath, hb.b, hb.n) != 0)
+		goto done;
+
+	/* the summary (docs/export.md §2) */
+	fprintf(report, "%s: %s for the %s (%s, soft-float AAPCS)\n", base_name(out), oname, img->m->name,
+		img->v8m ? "ARMv8-M Main" : "ARMv6-M");
+	fprintf(report, " ");
+	for (uint32_t k = 0; k < o.nsects; k++)
+		fprintf(report, " %s %u", o.sects[k].name, o.sects[k].size);
+	fprintf(report, "\n%s: %u export%s\n", hname, img->nexports, img->nexports == 1 ? "" : "s");
+	for (uint32_t k = 0; k < img->nexports; k++) {
+		uint32_t part = img->exports[k];
+		const struct ir_func *f = img->fns[part].ir;
+		char ts[200];
+		type_str(f->decl->ty, ts, sizeof ts);
+		uint64_t d = img->stack ? img->stack->p[part].depth : STACK_INF;
+		char sd[48];
+		if (d == STACK_INF)
+			snprintf(sd, sizeof sd, "stack unbounded");
+		else
+			snprintf(sd, sizeof sd, "stack %llu bytes", (unsigned long long)d);
+		fprintf(report, "  %-18s %-28s %s\n", f->decl->name, ts, sd);
+	}
+	for (uint32_t i = 0; i < o.nsyms; i++)
+		if (o.syms[i].bind == ELF_STB_GLOBAL && !o.syms[i].sect)
+			fprintf(report, "  needs %s (extern \"C\", undefined in %s)\n", o.syms[i].name, oname);
+	if (img->trap_hook)
+		fprintf(report, "  mote_trap: weak in %s, the default resets the part\n", oname);
+	if (img->uses_fp)
+		fprintf(report, "  uses the FPU, which the C program's startup turns on\n");
+	rc = 0;
+done:
+	arena_free(&a);
+	return rc;
+}

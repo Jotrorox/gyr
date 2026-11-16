@@ -3045,6 +3045,12 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 		return;
 	}
 	case IRI_BOOT: {   /* the boot record (docs/thumb.md §7) */
+		if (T->img->lib) {
+			error_at(in->sp, "build --lib: hal.cpu.boot() reads the trap word the image's startup "
+				 "checks, and a library has none (docs/export.md §2)");
+			T->errors++;
+			return;
+		}
 		struct val d = dst_val(g, in);
 		uint32_t mark = g->taken;
 		T->boot_record = 1;

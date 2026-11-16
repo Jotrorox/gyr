@@ -1,0 +1,10 @@
+# A library project that names C files (docs/export.md §2): refused, a
+# library leaves its C to the project it is linked into.
+[project]
+name = "cfiles"
+
+[target]
+device = "rp2040"
+
+[c]
+archives = ["../../link/fixtures/thumb-m0plus/libcrc.a"]

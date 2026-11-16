@@ -1346,3 +1346,49 @@ and relocates them once every address is known:
 `test/link/rp2040/` and `test/link/rp2350/` run C from the fixture
 archives in the simulator through these stubs, and C calling back
 (docs/cabi.md §10).
+
+## 18. A library: no startup, relocations recorded (task 55)
+
+`mote build --lib` (docs/export.md) builds with `program.lib`, and
+`thumb_build` then makes a **library image**, which `thumb_object`
+(`src/thumb_lib.c`) turns into a relocatable object:
+
+- **No vector table, no startup**, no second stage, no IMAGE_DEF, no
+  reserved words below the stack top (no trap word: §7 does not apply);
+  the C objects of `[c]` are not linked (the extern functions the library
+  calls stay undefined: their call stubs, §17, load an address the C
+  project's linker fills in). `img->lib` is set; `img->base` is 0, so the
+  code lies at its `.text` offsets, and the listing and every record say
+  those.
+- **Order**: the exports first (`img->exports`, the program's order),
+  then every other function, then the runtime parts; the flash statics
+  after the code, word-aligned (`img->ro_start`, `ro_end`; no `.data`
+  image in flash: the C program's startup copies `.data`); the RAM
+  statics as in an image, at the part's SRAM start, `.data` (with an
+  initial value) then `.bss`.
+- **Addresses as literals only.** Every address of the image a function
+  needs is a literal word (§6.1); in library mode the two places that
+  knew a RAM static's address before layout give that up (`lit_known` on
+  ARMv8-M Main, §6.10, and the clean-up's `lit_kv`, §6.13), so no address
+  is made from another's by an add and each is its own word. At encoding
+  each pool word whose literal names a symbol (anything but `TS_ABS`) is
+  recorded in `img->relocs`: its address, the symbol and the value added.
+  `thumb_object` makes each an `R_ARM_ABS32` (docs/export.md §3) and
+  writes the addend into its copy of the word.
+- **The trap** (docs/export.md §5): `__trap` is `mov r1, lr ; subs r1,
+  #5 ; bl __trap_hook` and the reset; `__trap_hook` is `ldr r2,
+  =mote_trap ; bx r2`, its literal of the symbol kind `TS_HOOK` (the part
+  `mote_trap`, `bx lr`, which the object makes a weak global). No `cpsid
+  i`: the C program's interrupts are its own.
+- **What a library refuses** (docs/export.md §2): a `#[ram]` function
+  (no startup copies `.ramtext`), `hal.cpu.boot()` (no trap word);
+  `pass_reach` refuses interrupt handlers and the other entries before.
+- **`mote stack`** runs from the first export as its root; each export's
+  depth is read from its part (`stack_info.p[].depth`) for the header and
+  the summary. On Thumb a jump to `img->base` is not a restart (that is
+  the AVR's `__reboot`, docs/hw.md §5): in a library it is the first
+  export. A library's exports are not counted on top of a C call's bound
+  (docs/stack.md §12): they are C's entry points.
+- With the FPU in use the object's attributes say so and `img->uses_fp`
+  is set, but no CPACR write is made: the C program's startup turns the
+  FPU on.

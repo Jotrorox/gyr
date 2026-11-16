@@ -409,7 +409,7 @@ static struct kv lit_kv(const struct thumb *T, const struct thumb_fn *fn, uint32
 	if (L->sym == UINT32_MAX)
 		return (struct kv){1, L->value};
 	const struct thumb_sym *y = &T->syms[L->sym];
-	if (y->kind == TS_STATIC && T->img->statics[y->idx].space == IRS_RAM)
+	if (y->kind == TS_STATIC && T->img->statics[y->idx].space == IRS_RAM && !T->img->lib)
 		return (struct kv){1, T->img->statics[y->idx].addr + L->value};
 	return (struct kv){2, l};
 }

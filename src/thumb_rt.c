@@ -854,6 +854,40 @@ static void emit_trap(struct thumb *T)
 	thumb_b(T, C_AL, hang);
 }
 
+/* A library's __trap (docs/export.md §5, docs/thumb.md §18): the code in
+ * r0, the faulting bl's address in r1, a call of mote_trap through
+ * __trap_hook (ldr r2, =mote_trap ; bx r2: the literal is relocated
+ * against the global symbol, so a C definition wins), then the reset.
+ * mote_trap's own definition, weak in the object, returns. */
+static void emit_trap_lib(struct thumb *T)
+{
+	struct thumb_fn *self = T->cur;
+	struct thumb_fn *hook = thumb_part(T, "mote_trap", THF_RUNTIME);
+	uint32_t hi = thumb_part_index(T, hook);
+	struct thumb_fn *ven = thumb_part(T, "__trap_hook", THF_RUNTIME);
+	uint32_t vsym = thumb_sym(T, TS_FN, thumb_part_index(T, ven));
+	T->img->trap_hook = hi;
+	hook->vector = ven->vector = -1;
+	T->cur = self;
+	uint32_t hang = thumb_label(T);
+	MOV(R1, RLR);
+	OP(CM_SUB_I8, R1, R1, 0, 5);   /* the BL that called the stub */
+	thumb_bl(T, vsym);
+	thumb_lit(T, R2, 0xE000ED0Cu, UINT32_MAX);
+	thumb_lit(T, R3, 0x05FA0004u, UINT32_MAX);
+	OP(CM_DSB, 0, 0, 0, 15);
+	OP(CM_STR_I, R3, R2, 0, 0);    /* AIRCR.SYSRESETREQ */
+	OP(CM_DSB, 0, 0, 0, 15);
+	thumb_place(T, hang);
+	thumb_b(T, C_AL, hang);
+	T->cur = ven;
+	thumb_lit(T, R2, 0, thumb_sym(T, TS_HOOK, hi));
+	OP(CM_BX, 0, 0, R2, 0);
+	T->cur = hook;
+	OP(CM_BX, 0, 0, RLR, 0);
+	T->cur = self;
+}
+
 void thumb_emit_runtime(struct thumb *T)
 {
 	for (int more = 1; more && !T->errors;) {
@@ -873,7 +907,10 @@ void thumb_emit_runtime(struct thumb *T)
 				thumb_place(T, l);
 				thumb_b(T, C_AL, l);
 			} else if (fn->vector == -2) {
-				emit_trap(T);
+				if (T->img->lib)
+					emit_trap_lib(T);
+				else
+					emit_trap(T);
 			} else if (fn->vector <= -3) {
 				int reason = -3 - fn->vector;
 				OP(CM_MOV_I, R0, R0, 0, trap_codes[reason]);

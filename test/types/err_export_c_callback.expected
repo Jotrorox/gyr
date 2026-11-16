@@ -1,0 +1,6 @@
+--- stderr
+err_export_c_callback.mt:5:19: error: pub extern "C" fn mote_tick is exported: C can call it by name already; drop #[c_callback]
+   5 | pub extern "C" fn mote_tick(x: u32) -> u32 { x }
+     |                   ^~~~~~~~~
+1 error generated.
+--- exit 1

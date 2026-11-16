@@ -84,8 +84,9 @@ struct thumb_lit {
 /* Global symbols that TK_BL and literals name. */
 enum { TS_FN, TS_STATIC, TS_ABS, TS_DATALOAD, TS_RAMLOAD, TS_RAMEND,   /* .ramtext: where its
 									      * bytes are, where it ends */
-       TS_CSYM };    /* a function of the linked C objects: idx the IR function that names it,
+       TS_CSYM,      /* a function of the linked C objects: idx the IR function that names it,
 		      * its address with the Thumb bit (docs/thumb.md §17) */
+       TS_HOOK };    /* a library's trap hook mote_trap: idx its part (docs/thumb.md §18) */
 struct thumb_sym {
 	uint8_t kind;
 	uint32_t idx;         /* fns or statics index; TS_ABS: the value */

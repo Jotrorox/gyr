@@ -95,6 +95,7 @@ is the short version of the rules both of them set.
 | an archive's or object's members, sections, symbols and relocations / C objects linked at given addresses: the link map, raw regions or Intel HEX (docs/link.md §8) | `./mote link --dump FILE.a\|FILE.o…`, `./mote link --isa thumb\|thumb2\|rv32\|rv32e [--flash A] [--data A] [--bss A] [--want SYM]… [--define SYM=ADDR]… [--map] [--flash-out F] [--data-out F] [-o OUT.hex [--word ADDR=SYM]…] FILE…` |
 | the linker against arm-none-eabi-ld and ld.lld on the committed fixtures of both ISAs (four variants), the RV32 crc32 run on the RV32 simulator through a hand-written caller, mote link's dumps, map, unresolved listing and refusals (`UPDATE=1` rewrites `test/link/expected/`) / the fixtures built again (arm-none-eabi-gcc, Homebrew LLVM; not in the suite) | `sh test/link/run.sh ./mote .`, `test/link/fixtures/build.sh` |
 | C called from Mote and Mote from C in the simulator (docs/cabi.md §10): crc32 from a `.a` (0xCBF43926), callbacks by pointer and by name, `c` structs by value, on the RP2040 and the RP2350 / every escape hatch of a program: extern declarations, callbacks, pointers that cross, linked objects; plain `mote size`'s line per linked object | `./mote test test/link/rp2040 test/link/rp2350`, `./mote size --unsafe FILE` |
+| a program's exports (`pub extern "C" fn`) as an `ar` archive of a relocatable ELF object and a C header, for a C toolchain (docs/export.md); its tests: the dumps, the relink, Mote calling it, the C program linked by mote link and by arm-none-eabi-gcc on the simulator, readelf, the refusals (`UPDATE=1` rewrites `test/export/expected/`) / the C side built again (arm-none-eabi-gcc; not in the suite) / on a Pico or Pico 2 (hardware; `--dry-run`: a UF2 file on the simulator) | `./mote build --lib FILE --target rp2040\|rp2350 [-o libNAME.a\|NAME.o] [--asm]`, `sh test/export/run.sh ./mote .`, `test/export/c/build.sh`, `test/hw/export.sh [--dry-run] [-P PART]` |
 | its golden headers (`test/cparse/**/*.h`, at least 80) and the vendor headers (ESP-IDF's `esp_wifi.h`, `esp_bt.h`, `esp_err.h`, `esp_log.h` for the ESP32-C3, the pico-sdk's `hardware/*.h` for both Picos: no error, skipped lists golden) / the vendor run alone / its layouts and constants checked by the targets' C compilers (arm-none-eabi-gcc, clang; not in the suite) / the vendor subset copied again from the tags (git; not in the suite) | `sh test/cparse/run.sh ./mote .` (`UPDATE=1`), `sh test/cparse/vendor/run.sh ./mote`, `sh test/cparse/abi_check.sh ./mote .`, `sh test/cparse/vendor/fetch.sh ./mote` |
 | an ESP32-C3/-C6 application image from a description, written, read back and dumped (docs/esp.md §2, §3); the dump of an image on disk, of a partition table, and the flash plan of a project (its declared blobs against `mote.lock`, bootloader at 0x0, table at 0x8000, application at 0x10000) | `./mote build X.espimg [-o OUT.bin\|-]`, `./mote flash --dry-run IMAGE.bin`, `./mote flash --dry-run PROJECT_DIR [--locked]` |
 | flash an ESP part through its ROM loader (docs/esp.md §8, §9: SLIP, the USB-Serial-JTAG's reset sequence, the chip checked by name, the watchdogs, FLASH_BEGIN/DATA uncompressed, SPI_FLASH_MD5, the reset into the application); a project's three images, an application image alone, or files at offsets; then the monitor on the same port | `./mote flash PROJECT_DIR\|IMAGE.bin [--port PATH] [--monitor]`, `./mote flash --programmer esp --target esp32c3 0x0=BOOT.bin 0x8000=PT.bin 0x10000=APP.bin` (`MOTE_ESP_TIMEOUT_MS`, `MOTE_ESP_TRACE=1`: a line per command and line state, `MOTE_ESP_LINES=FILE`) |
@@ -391,6 +392,14 @@ and the link to a fixed point in `src/opt.c`; `src/cabi.c`: `[c]`, a
 program's link, `mote size --unsafe`; the Thumb call stub and image in
 docs/thumb.md §17; the C stack bound of `mote stack` in docs/stack.md
 §12);
+`docs/export.md` is the spec of C-ABI export wherever its code is (`pub
+extern "C" fn` in `src/types.c`, `src/calls.c`, `src/ir_lower.c`; the
+names C sees, `cabi_names` in `src/cabi.c`; a library's roots in
+`src/opt.c`), of `mote build --lib` (`src/export.c`: the archive, the
+header, the summary), of the Thumb backend's library mode (docs/thumb.md
+§18, `src/thumb_lib.c`: the relocatable object) and of the object and
+archive writer `src/elf_obj.c`, with `test/export/` and
+`test/hw/export.sh`;
 `docs/esp.md` is the spec of `src/esp_image.c` (the ESP32-C3's and -C6's
 chip table, the application image's writer, reader and dump: header,
 extended header, segments, the padding that keeps flash-mapped segments

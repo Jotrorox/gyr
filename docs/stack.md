@@ -715,7 +715,11 @@ call any `#[c_callback]` fn of the program on top of its own frames: the
 stub has a call to each callback, with the bound as the bytes below it,
 so its depth is its frame + the bound + the deepest callback's depth (a
 callback that makes the C call again is recursion, and needs
-`#[recursive]` as any). `mote stack` prints the bound as a line of its
+`#[recursive]` as any). An exported function (`pub extern "C" fn`,
+docs/export.md §1) counts as a callback in an image; in a library
+(`mote build --lib`) it does not: there the exports are C's entry
+points, and C calling one back from inside a C call is beyond the bound
+(docs/thumb.md §18). `mote stack` prints the bound as a line of its
 own in the path, `(C)`, then the callback the deepest path takes:
 
 ```

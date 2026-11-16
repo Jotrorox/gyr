@@ -764,6 +764,8 @@ static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type 
 	}
 	if (attr(fn, ATTR_C_CALLBACK))
 		g->flags |= IRF_CCALLBACK;
+	if (fn_is_c_export(fn))   /* docs/export.md §1: C calls it by its name */
+		g->flags |= IRF_CCALLBACK | IRF_EXPORT;
 
 	/* The signature, in the instance's types. */
 	struct type *ft = fd->ty;

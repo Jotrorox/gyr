@@ -180,6 +180,84 @@ int elf_line_rows(const uint8_t *prog, size_t n, uint32_t min_inst, int line_bas
  * one it reads. */
 int elf_dump(const uint8_t *b, size_t n, FILE *out, const char *query);
 
+/* The .ARM.attributes section's bytes (docs/debug.md §2): ARMv8-M Main
+ * or ARMv6-M, and the FPU's tags when fpu. */
+void elf_arm_attributes(struct dbuf *b, arena *a, int v8m, int fpu);
+
+/* ---- relocatable objects and archives (elf_obj.c, docs/export.md §3) ---- */
+
+#define EM_RISCV 243
+#define ELF_SHT_RELA 4
+#define ELF_SHT_REL 9
+#define ELF_SHF_INFO_LINK 0x40
+#define ELF_STB_LOCAL 0
+#define ELF_STB_GLOBAL 1
+#define ELF_STB_WEAK 2
+#define ELF_STT_SECTION 3
+#define ELF_STT_FILE 4
+#define ELF_SHN_ABS 0xFFF1u
+#define R_ARM_ABS32 2
+#define OBJ_MAX_SECTS 16
+#define OBJ_MAX_SYMS 65536
+#define OBJ_MAX_RELS (1u << 20)
+#define AR_MAX_MEMBERS 64
+#define OBJ_SECT_SYM 0x80000000u   /* obj_rel.sym: section k's own symbol, k = sym & ~OBJ_SECT_SYM */
+
+/* An allocated section (its index in the file: 1 + its position, the
+ * relocation sections come after the last). */
+struct obj_sect {
+	const char *name;
+	uint32_t type, flags, align, size;
+	const uint8_t *bytes;     /* NULL for NOBITS */
+};
+/* A symbol: sect 0 undefined, 1 + k section k, ELF_SHN_ABS absolute. */
+struct obj_sym {
+	const char *name;
+	uint32_t value, size;
+	uint8_t bind, type;
+	uint32_t sect;
+};
+/* A relocation in section sect (index into sects) at off: symbol sym
+ * (index into syms, or OBJ_SECT_SYM | section), its type; the addend is
+ * in the field (rela 0) or here (rela 1). */
+struct obj_rel {
+	uint32_t sect, off, sym, type;
+	int32_t addend;
+};
+struct obj_file {
+	arena *a;
+	uint16_t machine;
+	uint32_t flags;           /* e_flags */
+	uint8_t rela;             /* SHT_RELA (.rela.*) instead of SHT_REL (.rel.*) */
+	const char *file;         /* the STT_FILE symbol's name, or NULL */
+	const char *attr_name;    /* an attributes section (.ARM.attributes), or NULL */
+	uint32_t attr_type;
+	const uint8_t *attr;
+	uint32_t attr_size;
+	struct obj_sect sects[OBJ_MAX_SECTS];
+	uint32_t nsects;
+	struct obj_sym *syms;     /* any order: the writer puts the locals first */
+	uint32_t nsyms;
+	struct obj_rel *rels;
+	uint32_t nrels;
+};
+/* The ELF32 relocatable object of o into out; 0, or -1 after reporting
+ * a limit. */
+int obj_encode(const struct obj_file *o, struct dbuf *out);
+
+/* A member of an archive: its name, its bytes, the global symbols it
+ * defines (the symbol table's entries). */
+struct ar_member {
+	const char *name;
+	const uint8_t *bytes;
+	uint32_t size;
+	const char *const *syms;
+	uint32_t nsyms;
+};
+/* A System V/GNU ar archive of m[0 .. n) with its symbol table, dates,
+ * owners and modes fixed (docs/export.md §2); 0, or -1 after reporting. */
+int ar_encode(arena *a, const struct ar_member *m, uint32_t n, struct dbuf *out);
+
 /* Writes the ELF file of d to out; 0, or -1 on a write error. */
 int elf_write(const struct dbg_image *d, FILE *out);
 

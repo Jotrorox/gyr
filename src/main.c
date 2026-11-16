@@ -344,6 +344,8 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->stacks = 1;
 			} else if (strcmp(a, "--map") == 0) {   /* docs/link.md §8 */
 				o->map = 1;
+			} else if (strcmp(a, "--lib") == 0) {   /* docs/export.md §2 */
+				o->lib = 1;
 			} else if (strcmp(a, "--unsafe") == 0) {   /* docs/cabi.md §8 */
 				o->unsafe = 1;
 			} else if (strcmp(a, "--isa") == 0 || strcmp(a, "--flash") == 0 ||

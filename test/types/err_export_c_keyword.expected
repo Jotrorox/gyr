@@ -1,0 +1,6 @@
+--- stderr
+err_export_c_keyword.mt:4:19: error: 'register' is a C keyword: the header could not declare it
+   4 | pub extern "C" fn register(x: u32) -> u32 { x }
+     |                   ^~~~~~~~
+1 error generated.
+--- exit 1

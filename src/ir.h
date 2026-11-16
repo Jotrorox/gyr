@@ -238,6 +238,8 @@ enum {
 				 * a body, C symbol decl->name, called by the C convention */
 	IRF_CCALLBACK = 16384, /* a #[c_callback] fn (docs/cabi.md §6): C may call it, by the
 				 * address fnaddr gives or by its name, so it is an entry point */
+	IRF_EXPORT = 32768,    /* pub extern "C" fn (docs/export.md §1): exported by its name,
+				 * a library's entry point; IRF_CCALLBACK too */
 };
 
 struct ir_func {

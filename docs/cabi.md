@@ -35,7 +35,8 @@ body (one with a body is an error: `the function is C's`), optionally
 function in it, before the function's own (so `#[stack_bound]` on the
 block is each function's default). A block is not `pub` (its functions
 are, one by one). A single declaration `extern "C" fn f(…)` outside a
-block is the same thing. The ABI string, when written, must be `"C"`
+block is the same thing; one with a body is Mote code exported to C,
+`pub extern "C" fn` (docs/export.md §1). The ABI string, when written, must be `"C"`
 (`extern function 'f' names no ABI Mote knows: write extern "C"`); a bare
 `extern fn f()` is C's too; an extern function is
 not async and not generic, and takes no `self` and no defaults (C
@@ -274,8 +275,10 @@ result; and the linked objects with their bytes (docs/link.md §8). Task
   (the Thumb stub's copy loop); 64 parameters; 256 callbacks of a
   program; `CFG_MAX_C_FILES` = 32 files and `CFG_MAX_C_RAM` = 8
   ram_sections patterns in `[c]`.
-- An `extern "C" fn` with a body (task 55's export) is today an
-  ordinary Mote function whose signature must cross.
+- An `extern "C" fn` with a body is an export: `pub extern "C" fn`, Mote
+  code C calls by its name (docs/export.md §1); without `pub` it is an
+  error. `mote build --lib` makes a C archive of a program's exports
+  (docs/export.md §2).
 - Variadic C functions are not declared: `mote bindgen` (task 54)
   lists them as unsupported.
 

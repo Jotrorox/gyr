@@ -1155,3 +1155,27 @@ come back, or blinks, is diagnosed against them:
   the FPU's lazy stacking against the real core;
 - the host's side: macOS's mount latency and its jitter, and the volume
   name it mounts the drive under.
+
+## 16. A Mote library in a C program (Phase 3, task 55)
+
+`test/hw/export.sh` is the board step of docs/export.md §8: the Mote CRC
+of `test/export/crc.mt`, built with `mote build --lib`, linked into the
+C program `test/export/c/blink.c` by arm-none-eabi-gcc with its startup
+`start.S` and linker script `PART.ld` (on the RP2040 Mote's own second
+stage in front, `c/rp2040/boot2.bin`; on the RP2350 the IMAGE_DEF block
+after the vector table), made a UF2 file of the part's family (the
+script writes it, 256 bytes a block from 0x10000000) and copied to the
+BOOTSEL drive by `mote flash`. What the board shows: GPIO25 (the LED)
+blinks three times slowly when every value the C program read from the
+library is right (once when one is not), then fast for ever: the C
+program's `mote_trap`, reached through the library's checked division
+by zero. A person's yes goes to `test/hw/PART/export.board.log`.
+
+`--dry-run` builds the same file (with the committed objects and `mote
+link` when there is no cross compiler), reads its block table back
+with `mote flash --dry-run`, and runs it on the simulator with
+`test/export/c/PART/blink.sim`'s expectations; `test/export/run.sh`
+runs it for both parts. The plan names the Longan Nano (a GD32VF103,
+RV32): no manifest of that part exists and the RV32 backend is a
+follow-up (docs/phase3.md §2.2, docs/export.md §7), so the board step is
+the Picos', and still to be run.

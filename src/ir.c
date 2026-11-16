@@ -844,6 +844,8 @@ void ir_print_func(FILE *out, const struct ir_func *f)
 		fputs(" ram", out);
 	if (f->flags & IRF_EXTERN)
 		fputs(" extern", out);
+	if (f->flags & IRF_EXPORT)
+		fputs(" export", out);
 	if (f->flags & IRF_CCALLBACK)
 		fputs(" c_callback", out);
 	if (f->flags & IRF_CHECKFREE)

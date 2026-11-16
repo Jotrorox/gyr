@@ -1,0 +1,10 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+kr_functions.h:12: fn int no_prototype()
+kr_functions.h:13: fn int implicit_int_return(void)
+kr_functions.h:15: var int after
+skipped:
+  kr_functions.h:5: int old_style ( a , b: expected a type before 'a'
+  kr_functions.h:11: int identifier_list ( a , b: expected a type before 'a'
+  kr_functions.h:14: implicit ( void ) ;: expected a type before 'implicit'
+summary: 0 typedefs, 0 structs, 0 unions, 0 enums, 2 functions, 1 variables, 0 with a body, 0 constants, 3 skipped
+--- exit 0

@@ -1,0 +1,4 @@
+--- stderr
+mote: error: cparse: no C ABI named 'vax' (ilp32, avr, arm, rv32)
+1 error generated.
+--- exit 2

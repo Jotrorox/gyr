@@ -1,0 +1,29 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+not_constant.h:11: const USES_FUNCTION_LIKE = 3: int
+not_constant.h:35: const REDEFINED = 2: int
+skipped:
+  not_constant.h:9: FUNCTION_LIKE: a function-like macro
+  not_constant.h:10: NO_PARAMS: a function-like macro
+  not_constant.h:12: KEYWORD: 'unsigned' is not a constant
+  not_constant.h:13: ATTRIBUTE: '__attribute__' is not a constant
+  not_constant.h:14: IDENTIFIER: 'some_variable' is not a constant
+  not_constant.h:15: CALL: 'some_function' is not a constant
+  not_constant.h:16: INITIALIZER: expected a constant expression before '{'
+  not_constant.h:17: STATEMENT: 'do' is not a constant
+  not_constant.h:18: STRING_AND_INT: a string where an integer constant is expected
+  not_constant.h:19: TWO_INTS: '2' after the constant
+  not_constant.h:20: UNBALANCED: expected ')' at the end
+  not_constant.h:21: DIV_ZERO: division by zero in a constant expression
+  not_constant.h:22: TOO_BIG: integer constant '99999999999999999999999999' is too large
+  not_constant.h:23: BAD_SUFFIX: '12abc' is not an integer constant
+  not_constant.h:24: BAD_CHAR: malformed character constant ''
+  not_constant.h:25: COMPOUND: a compound literal is not a constant
+  not_constant.h:26: SIZEOF_EXPR: sizeof of an expression
+  not_constant.h:27: SIZEOF_INCOMPLETE: sizeof of an incomplete type
+  not_constant.h:28: ASSIGN: 'x' is not a constant
+  not_constant.h:29: COMMA: expected ')' before ','
+  not_constant.h:30: PARTIAL_CALL: the macro does not expand on its own
+  not_constant.h:37: DEFINES_TYPE: a type is defined in a macro
+  not_constant.h:38: OFFSET_BAD: offsetof of a type that is no complete struct or union
+summary: 0 typedefs, 0 structs, 0 unions, 0 enums, 0 functions, 0 variables, 0 with a body, 2 constants, 23 skipped
+--- exit 0

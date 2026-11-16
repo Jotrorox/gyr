@@ -1,0 +1,4 @@
+--- stderr
+mote: error: no device manifest for target 'no_such_part': hal/devices/no_such_part is not a module of the standard library
+1 error generated.
+--- exit 2

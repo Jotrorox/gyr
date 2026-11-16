@@ -1,0 +1,34 @@
+done
+--- stderr
+err_else_without_if.h:3:2: error: #endif without #if
+   3 | #endif
+     |  ^~~~~
+err_else_without_if.h:5:2: error: #else without #if
+   5 | #else
+     |  ^~~~
+err_else_without_if.h:7:2: error: #elif without #if
+   7 | #elif 1
+     |  ^~~~
+err_else_without_if.h:11:2: error: #else after #else
+  11 | #else
+     |  ^~~~
+err_else_without_if.h:13:2: error: #elif after #else
+  13 | #elif 1
+     |  ^~~~
+err_else_without_if.h:15:2: error: #elifdef after #else
+  15 | #elifdef X
+     |  ^~~~~~~
+err_else_without_if.h:18:2: error: #ifdef needs a macro name
+  18 | #ifdef
+     |  ^~~~~
+err_else_without_if.h:21:2: error: #ifndef needs a macro name
+  21 | #ifndef 3
+     |  ^~~~~~
+err_else_without_if.h:25:2: error: #elifdef needs a macro name
+  25 | #elifdef
+     |  ^~~~~~~
+err_else_without_if.h:28:2: error: #undef needs a macro name
+  28 | #undef
+     |  ^~~~~
+10 errors generated.
+--- exit 1

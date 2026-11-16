@@ -1,0 +1,28 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+incomplete.h:5: struct by_pointer: size 8, align 4
+       0       struct opaque *p
+       4       int n
+incomplete.h:13: var extern struct opaque extern_is_fine
+incomplete.h:14: fn struct opaque returns_it(void)
+incomplete.h:15: fn void takes_pointer(struct opaque *)
+incomplete.h:27: var int after
+skipped:
+  incomplete.h:6: struct by_value { struct opaque o: member 'o' has an incomplete type
+  incomplete.h:7: struct uses_failed { struct by_value v: member 'v' has an incomplete type
+  incomplete.h:8: union by_value_u { struct opaque o: member 'o' has an incomplete type
+  incomplete.h:9: struct self_by_value { struct self_by_value inner: member 'inner' has an incomplete type
+  incomplete.h:10: struct incomplete_array_inside { int a [: member 'a' is an array without a size
+  incomplete.h:11: struct function_member { int f (: member 'f' is a function
+  incomplete.h:12: struct void_member { void v ;: member 'v' has an incomplete type
+  incomplete.h:17: struct with_forward_enum { enum forward_enum e: member 'e' has an incomplete type
+  incomplete.h:18: struct bitfield_of_struct { struct by_pointer b: bit-field 'b' has a type that is no integer
+  incomplete.h:19: struct bitfield_too_wide { int a :: bit-field 'a' is wider than its type
+  incomplete.h:20: struct bitfield_negative { int a :: the bit-field's width is negative
+  incomplete.h:21: struct bitfield_named_zero { int a :: bit-field 'a' has no width
+  incomplete.h:22: struct bitfield_float { float f :: bit-field 'f' has a type that is no integer
+  incomplete.h:23: struct storage_inside { static int s: a storage class in a member declaration
+  incomplete.h:24: enum empty_enum { } ;: an enum without enumerators
+  incomplete.h:25: enum bad_enum { BAD = 1.5: '1.5' is not an integer constant
+  incomplete.h:26: enum reuses_value { REUSED = sizeof: sizeof of an incomplete type
+summary: 0 typedefs, 1 structs, 0 unions, 0 enums, 2 functions, 2 variables, 0 with a body, 0 constants, 17 skipped
+--- exit 0

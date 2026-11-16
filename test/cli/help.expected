@@ -34,6 +34,9 @@ compiler internals:
   lex      print the token stream
   parse    parse and print the source back (--ast: the tree)
   ir       print the intermediate representation (docs/ir.md)
+  cparse   print the declarations, constants and layouts of C headers
+           (docs/cparse.md; -I DIR, -D NAME[=V], --abi NAME, -E, --skipped,
+           --asserts, --deps: the files read, -v: the bundled headers' too)
 
 options:
   --target NAME   target device (e.g. attiny85)

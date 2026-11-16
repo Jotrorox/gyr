@@ -1,0 +1,23 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+unsupported_types.h:4: var int before
+unsupported_types.h:22: var int after
+skipped:
+  unsupported_types.h:5: __int128 i128 ;: __int128 is not supported
+  unsupported_types.h:6: unsigned __int128 u128 ;: __int128 is not supported
+  unsupported_types.h:7: _Complex double cd ;: _Complex is not supported
+  unsupported_types.h:8: double _Complex dc ;: _Complex is not supported
+  unsupported_types.h:9: __typeof__ ( before ) same_as_before ;: typeof is not supported
+  unsupported_types.h:10: typeof ( int ) plain_typeof ;: typeof is not supported
+  unsupported_types.h:11: _Float16 half ;: '_Float16' is not supported
+  unsupported_types.h:12: __float128 quad ;: '__float128' is not supported
+  unsupported_types.h:13: _Atomic ( int ) atomic_spec ;: _Atomic(type) is not supported
+  unsupported_types.h:14: void ( ^ block ) (: a block pointer
+  unsupported_types.h:15: si_int: the mode or vector_size attribute is not supported
+  unsupported_types.h:16: v4: the mode or vector_size attribute is not supported
+  unsupported_types.h:17: int long long long too_long ;: these type specifiers make no type
+  unsupported_types.h:18: unsigned float what ;: these type specifiers make no type
+  unsupported_types.h:19: short char sc ;: these type specifiers make no type
+  unsupported_types.h:20: signed unsigned su ;: these type specifiers make no type
+  unsupported_types.h:21: value_of_void: 'value_of_void' is declared void
+summary: 0 typedefs, 0 structs, 0 unions, 0 enums, 0 functions, 2 variables, 0 with a body, 0 constants, 17 skipped
+--- exit 0

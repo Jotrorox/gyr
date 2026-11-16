@@ -1,0 +1,21 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+depth.h:12: var int fine
+skipped:
+  depth.h:5: int ( ( ( ( (: nested deeper than CPARSE_MAX_DEPTH = 64
+  depth.h:7: extern int sized [ ( (: nested deeper than CPARSE_MAX_DEPTH = 64
+  depth.h:9: struct { struct { struct {: nested deeper than CPARSE_MAX_DEPTH = 64
+  depth.h:10: int * * * * *: type nested deeper than CPARSE_MAX_DEPTH = 64
+  depth.h:11: int many_dims [ 2 ] [: more than CPARSE_MAX_DEPTH = 64 array and function declarators
+summary: 0 typedefs, 0 structs, 0 unions, 0 enums, 0 functions, 1 variables, 0 with a body, 0 constants, 5 skipped
+--- stderr
+depth.h:5:69: error: declaration nested deeper than CPARSE_MAX_DEPTH = 64
+   5 | int ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((deep))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))));
+     |                                                                     ^
+depth.h:7:81: error: declaration nested deeper than CPARSE_MAX_DEPTH = 64
+   7 | extern int sized[((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))];
+     |                                                                                 ^
+depth.h:9:289: error: declaration nested deeper than CPARSE_MAX_DEPTH = 64
+   9 | struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { struct { int x; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m; } m;
+     |                                                                                                                                                                                                                                                                                                 ^~~~~~
+3 errors generated.
+--- exit 1

@@ -1,0 +1,13 @@
+after
+--- stderr
+err_unknown_directive.h:3:2: error: unknown directive #frobnicate
+   3 | #frobnicate 1 2 3
+     |  ^~~~~~~~~~
+err_unknown_directive.h:5:3: error: expected a directive name after '#'
+   5 | # "string"
+     |   ^~~~~~~~
+err_unknown_directive.h:7:2: error: unknown directive #import
+   7 | #import <x.h>
+     |  ^~~~~~
+3 errors generated.
+--- exit 1

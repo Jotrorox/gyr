@@ -1,0 +1,10 @@
+one
+--- stderr
+err_unterminated_if.h:6:2: error: this #if has no #endif
+   6 | #ifdef X
+     |  ^~~~~
+err_unterminated_if.h:3:2: error: this #if has no #endif
+   3 | #if 1
+     |  ^~
+2 errors generated.
+--- exit 1

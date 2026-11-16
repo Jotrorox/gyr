@@ -1,0 +1,7 @@
+x
+--- stderr
+<command line>:1:2: error: #define needs a macro name
+   1 | #define 1BAD 2
+     |  ^~~~~~
+1 error generated.
+--- exit 1

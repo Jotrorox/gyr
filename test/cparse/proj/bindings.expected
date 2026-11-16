@@ -1,0 +1,8 @@
+abi avr: char signed, short 2, int 2, long 4, long long 8/1, pointer 2, float 4, double 4/1, long double 8/1, enums int
+inc/more/vendor_types.h:2: typedef vendor_word = unsigned int: size 2, align 1
+inc/vendor.h:3: fn vendor_word vendor_read(void)
+bindings.h:6: struct reading: size 3, align 1
+       0       char channel
+       1       vendor_word value
+summary: 1 typedefs, 1 structs, 0 unions, 0 enums, 1 functions, 0 variables, 0 with a body, 0 constants, 0 skipped
+--- exit 0

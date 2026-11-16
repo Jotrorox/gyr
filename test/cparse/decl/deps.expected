@@ -1,0 +1,5 @@
+deps.h
+<stdint.h>
+inc/first.h
+<stdbool.h>
+--- exit 0

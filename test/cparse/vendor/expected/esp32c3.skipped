@@ -1,0 +1,499 @@
+abi rv32: char unsigned, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 16/16, enums int
+skipped:
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:1282: typedef struct xSTATIC_TCB { void *: member 'xDummy17' has an incomplete type
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:505: static inline __attribute__ ( ( always_inline: expected a type before 'StaticTask_t'
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:1485: BaseType_t xTaskGetStaticBuffers ( TaskHandle_t xTask ,: expected a type before 'StaticTask_t'
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:1627: void vApplicationGetIdleTaskMemory ( StaticTask_t * *: expected a type before 'StaticTask_t'
+  esp-idf/components/newlib/platform_include/assert.h:45: assert: a function-like macro
+  esp-idf/components/newlib/platform_include/assert.h:29: __FILENAME__: '__builtin_strrchr' is not a constant
+  esp-idf/components/esp_common/include/esp_compiler.h:28: likely: a function-like macro
+  esp-idf/components/esp_common/include/esp_compiler.h:31: unlikely: a function-like macro
+  esp-idf/components/esp_common/include/esp_compiler.h:52: ESP_COMPILER_DESIGNATED_INIT_AGGREGATE_TYPE_STR: a function-like macro
+  esp-idf/components/esp_common/include/esp_compiler.h:53: ESP_COMPILER_DESIGNATED_INIT_AGGREGATE_TYPE_EMPTY: a function-like macro
+  esp-idf/components/esp_common/include/esp_compiler.h:56: __COMPILER_PRAGMA__: a function-like macro
+  esp-idf/components/esp_common/include/esp_compiler.h:57: _COMPILER_PRAGMA_: a function-like macro
+  esp-idf/components/esp_common/include/esp_compiler.h:67: ESP_COMPILER_DIAGNOSTIC_PUSH_IGNORE: a function-like macro
+  esp-idf/components/esp_common/include/esp_compiler.h:71: ESP_COMPILER_DIAGNOSTIC_POP: a function-like macro
+  esp-idf/components/esp_common/include/esp_compiler.h:81: ESP_STATIC_ANALYZER_CHECK: a function-like macro
+  esp-idf/components/esp_common/include/esp_err.h:115: ESP_ERROR_CHECK: a function-like macro
+  esp-idf/components/esp_common/include/esp_err.h:135: ESP_ERROR_CHECK_WITHOUT_ABORT: a function-like macro
+  esp-idf/components/esp_event/include/esp_event_base.h:16: ESP_EVENT_DECLARE_BASE: a function-like macro
+  esp-idf/components/esp_event/include/esp_event_base.h:17: ESP_EVENT_DEFINE_BASE: a function-like macro
+  esp-idf/components/esp_wifi/include/esp_wifi_types_generic.h:188: WIFI_SCAN_PARAMS_DEFAULT_CONFIG: a function-like macro
+  esp-idf/components/esp_wifi/include/esp_wifi_types_generic.h:391: BIT: a function-like macro
+  esp-idf/components/esp_wifi/include/esp_wifi_types_generic.h:394: CHANNEL_TO_BIT_NUMBER: a function-like macro
+  esp-idf/components/esp_wifi/include/esp_wifi_types_generic.h:399: BIT_NUMBER_TO_CHANNEL: a function-like macro
+  esp-idf/components/esp_wifi/include/esp_wifi_types_generic.h:404: CHANNEL_TO_BIT: a function-like macro
+  esp-idf/components/freertos/config/riscv/include/freertos/FreeRTOSConfig_arch.h:47: configINIT_TLS_BLOCK: a function-like macro
+  esp-idf/components/freertos/config/riscv/include/freertos/FreeRTOSConfig_arch.h:49: configSET_TLS_BLOCK: a function-like macro
+  esp-idf/components/freertos/config/riscv/include/freertos/FreeRTOSConfig_arch.h:50: configDEINIT_TLS_BLOCK: a function-like macro
+  esp-idf/components/freertos/config/riscv/include/freertos/FreeRTOSConfig_arch.h:59: configTOTAL_HEAP_SIZE: expected a constant expression before '&'
+  esp-idf/components/freertos/config/include/freertos/FreeRTOSConfig.h:87: configUSE_TICKLESS_IDLE: 'CONFIG_FREERTOS_USE_TICKLESS_IDLE' is not a constant
+  esp-idf/components/freertos/config/include/freertos/FreeRTOSConfig.h:126: configSTACK_DEPTH_TYPE: 'uint32_t' is not a constant
+  esp-idf/components/freertos/config/include/freertos/FreeRTOSConfig.h:132: configASSERT: a function-like macro
+  esp-idf/components/freertos/config/include/freertos/FreeRTOSConfig.h:200: configLIST_VOLATILE: 'volatile' is not a constant
+  esp-idf/components/freertos/config/include/freertos/FreeRTOSConfig.h:272: configUSE_LIST_DATA_INTEGRITY_CHECK_BYTES: 'CONFIG_FREERTOS_USE_LIST_DATA_INTEGRITY_CHECK_BYTES' is not a constant
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/projdefs.h:46: pdMS_TO_TICKS: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/projdefs.h:55: pdTICKS_TO_MS: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc_caps.h:89: SOC_ADC_DIG_SUPPORTED_UNIT: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc_caps.h:91: SOC_ADC_CHANNEL_NUM: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc_caps.h:308: SOC_SPI_PERIPH_CS_NUM: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc_caps.h:323: SOC_SPI_PERIPH_SUPPORT_MULTILINE_MODE: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc_caps.h:329: SOC_SPI_SCT_SUPPORTED_PERIPH: a function-like macro
+  esp-idf/components/esp_common/include/esp_assert.h:13: ESP_STATIC_ASSERT: '_Static_assert' is not a constant
+  esp-idf/components/esp_common/include/esp_assert.h:18: TRY_STATIC_ASSERT: a function-like macro
+  esp-idf/components/esp_common/include/esp_bit_defs.h:82: BIT64: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:19: REG_UHCI_BASE: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:20: REG_UART_BASE: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:21: REG_UART_AHB_BASE: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:22: UART_FIFO_AHB_REG: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:23: REG_I2S_BASE: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:24: REG_TIMG_BASE: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:25: REG_SPI_MEM_BASE: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:26: REG_SPI_BASE: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:27: REG_I2C_BASE: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:30: ETS_UNCACHED_ADDR: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:31: ETS_CACHED_ADDR: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:36: REG_WRITE: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:41: REG_READ: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:46: REG_GET_BIT: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:51: REG_SET_BIT: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:56: REG_CLR_BIT: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:61: REG_SET_BITS: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:66: REG_GET_FIELD: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:71: REG_SET_FIELD: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:76: VALUE_GET_FIELD: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:79: VALUE_GET_FIELD2: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:82: VALUE_SET_FIELD: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:85: VALUE_SET_FIELD2: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:88: FIELD_TO_VALUE: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:91: FIELD_TO_VALUE2: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:94: READ_PERI_REG: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:99: WRITE_PERI_REG: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:104: CLEAR_PERI_REG_MASK: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:109: SET_PERI_REG_MASK: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:114: GET_PERI_REG_MASK: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:119: GET_PERI_REG_BITS: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:124: SET_PERI_REG_BITS: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:129: GET_PERI_REG_BITS2: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:178: MAP_DRAM_TO_IRAM: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/soc.h:179: MAP_IRAM_TO_DRAM: a function-like macro
+  esp-idf/components/soc/esp32c3/register/soc/interrupt_core0_reg.h:824: INTC_INT_PRIO_REG: a function-like macro
+  esp-idf/components/soc/esp32c3/include/soc/interrupt_reg.h:11: INTERRUPT_PRIO_REG: a function-like macro
+  esp-idf/components/esp_common/include/esp_attr.h:23: IRAM_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:26: DRAM_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:29: TCM_IRAM_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:32: TCM_DRAM_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:35: IRAM_8BIT_ACCESSIBLE: 'CONFIG_IDF_TARGET_ESP32' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:51: COREDUMP_IRAM_DATA_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:58: WORD_ALIGNED_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:61: DMA_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:67: DRAM_DMA_ALIGNED_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:71: PACKED_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:74: FORCE_INLINE_ATTR: 'static' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:78: DRAM_STR: a function-like macro
+  esp-idf/components/esp_common/include/esp_attr.h:84: RTC_DATA_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:89: RTC_NOINIT_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:92: RTC_RODATA_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:95: COREDUMP_RTC_DATA_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:98: RTC_SLOW_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:101: RTC_IRAM_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:104: RTC_FAST_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:107: COREDUMP_RTC_FAST_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:133: EXT_RAM_ATTR: '_Pragma' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:137: __NOINIT_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:144: EXT_RAM_NOINIT_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:150: COREDUMP_DRAM_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:153: NOINLINE_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_attr.h:177: FLAG_ATTR: a function-like macro
+  esp-idf/components/esp_common/include/esp_attr.h:188: _SECTION_ATTR_IMPL: a function-like macro
+  esp-idf/components/esp_common/include/esp_attr.h:189: _COUNTER_STRINGIFY: a function-like macro
+  esp-idf/components/esp_common/include/esp_attr.h:202: IDF_DEPRECATED: a function-like macro
+  esp-idf/components/riscv/include/riscv/encoding.h:104: MCONTROL_TYPE: a function-like macro
+  esp-idf/components/riscv/include/riscv/encoding.h:105: MCONTROL_DMODE: a function-like macro
+  esp-idf/components/riscv/include/riscv/encoding.h:106: MCONTROL_MASKMAX: a function-like macro
+  esp-idf/components/riscv/include/riscv/encoding.h:217: PTE_TABLE: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:52: CSR_PMACFG: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:53: CSR_PMAADDR: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:71: PMA_ENTRY_SET_TOR: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:77: PMA_ENTRY_SET_NAPOT: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:107: PMPADDR_NAPOT: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:124: PMP_ENTRY_SET: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:130: PMP_ENTRY_CFG_SET: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:135: PMP_ENTRY_CFG_RESET: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:140: PMA_ENTRY_CFG_RESET: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:146: PMA_RESET_AND_ENTRY_SET_TOR: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:152: PMA_RESET_AND_ENTRY_SET_NAPOT: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:194: RV_READ_CONST_CSR: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:197: RV_READ_CSR: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:200: RV_WRITE_CSR: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:203: RV_SWAP_CSR: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:207: RV_SET_CSR: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:211: RV_CLEAR_CSR: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:214: RV_SET_CSR_FIELD: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:215: RV_CLEAR_CSR_FIELD: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:217: RV_READ_MSTATUS_AND_DISABLE_INTR: a function-like macro
+  esp-idf/components/riscv/include/riscv/csr.h:220: _CSR_STRINGIFY: a function-like macro
+  esp-idf/components/esp_hw_support/include/esp_intr_types.h:30: ESP_INTR_CPU_AFFINITY_TO_CORE_ID: a function-like macro
+  esp-idf/components/esp_hw_support/include/esp_intr_alloc.h:79: ESP_INTR_ENABLE: a function-like macro
+  esp-idf/components/esp_hw_support/include/esp_intr_alloc.h:82: ESP_INTR_DISABLE: a function-like macro
+  esp-idf/components/esp_hw_support/include/spinlock.h:34: SPINLOCK_INITIALIZER: expected a constant expression before '{'
+  esp-idf/components/esp_common/include/esp_macros.h:46: CHOOSE_MACRO_VA_ARG_INN: a function-like macro
+  esp-idf/components/esp_common/include/esp_macros.h:47: CHOOSE_MACRO_VA_ARG: a function-like macro
+  esp-idf/components/esp_common/include/esp_macros.h:58: ESP_VA_NARG: a function-like macro
+  esp-idf/components/esp_common/include/esp_macros.h:60: ESP_NARG: a function-like macro
+  esp-idf/components/esp_common/include/esp_macros.h:61: ESP_GET_NTH_ARG: a function-like macro
+  esp-idf/components/esp_common/include/esp_macros.h:69: ESP_RSEQ_N: a function-like macro
+  esp-idf/components/esp_common/include/esp_macros.h:80: ESP_UNUSED: a function-like macro
+  esp-idf/components/esp_common/include/esp_macros.h:83: ESP_INFINITE_LOOP: a function-like macro
+  esp-idf/components/heap/include/esp_heap_caps.h:23: HEAP_IRAM_ATTR: '__attribute__' is not a constant
+  esp-idf/components/esp_common/include/esp_idf_version.h:25: ESP_IDF_VERSION_VAL: a function-like macro
+  esp-idf/components/newlib/platform_include/sys/reent.h:10: _REENT_SDIDINIT: a function-like macro
+  esp-idf/components/newlib/platform_include/sys/reent.h:11: _REENT_SGLUE: a function-like macro
+  esp-idf/components/newlib/platform_include/esp_newlib.h:67: esp_sync_counters_rtc_and_frc: 'esp_sync_timekeeping_timers' is not a constant
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:94: portCHAR: 'uint8_t' is not a constant
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:95: portFLOAT: 'float' is not a constant
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:96: portDOUBLE: 'double' is not a constant
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:97: portLONG: 'int32_t' is not a constant
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:98: portSHORT: 'int16_t' is not a constant
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:99: portSTACK_TYPE: 'uint8_t' is not a constant
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:100: portBASE_TYPE: 'int' is not a constant
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:115: portTASK_FUNCTION_PROTO: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:116: portTASK_FUNCTION: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:129: portNOP: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:200: portMUX_INITIALIZER_UNLOCKED: expected a constant expression before '{'
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:204: portMUX_INITIALIZE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:151: portGET_CORE_ID: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:475: portDISABLE_INTERRUPTS: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:477: portENABLE_INTERRUPTS: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:485: portSET_INTERRUPT_MASK_FROM_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:486: portCLEAR_INTERRUPT_MASK_FROM_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:491: portASSERT_IF_IN_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:530: portENTER_CRITICAL: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:531: portEXIT_CRITICAL: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:532: portTRY_ENTER_CRITICAL: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:540: portENTER_CRITICAL_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:541: portEXIT_CRITICAL_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:542: portTRY_ENTER_CRITICAL_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:545: portENTER_CRITICAL_SAFE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:552: portEXIT_CRITICAL_SAFE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:559: portTRY_ENTER_CRITICAL_SAFE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:570: portYIELD: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:571: portYIELD_FROM_ISR_NO_ARG: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:572: portYIELD_FROM_ISR_ARG: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:585: portYIELD_FROM_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:589: portEND_SWITCHING_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:596: portYIELD_WITHIN_API: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:604: portSUPPRESS_TICKS_AND_SLEEP: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:608: portCONFIGURE_TIMER_FOR_RUN_TIME_STATS: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:612: portGET_RUN_TIME_COUNTER_VALUE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:617: portCLEAN_UP_TCB: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:628: portRECORD_READY_PRIORITY: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:629: portRESET_READY_PRIORITY: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:630: portGET_HIGHEST_PRIORITY: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:748: portVALID_LIST_MEM: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:749: portVALID_TCB_MEM: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:750: portVALID_STACK_MEM: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h:758: os_task_switch_is_pended: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/portable.h:191: pvPortMallocStack: 'pvPortMalloc' is not a constant
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/portable.h:192: vPortFreeStack: 'vPortFree' is not a constant
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:93: configTLS_BLOCK_TYPE: 'struct' is not a constant
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:349: configPRECONDITION: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:356: portMEMORY_BARRIER: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:360: portSOFTWARE_BARRIER: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:393: portPRE_TASK_DELETE_HOOK: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:397: portSETUP_TCB: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:405: vQueueAddToRegistry: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:406: vQueueUnregisterQueue: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:407: pcQueueGetName: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:415: portPOINTER_SIZE_TYPE: 'uint32_t' is not a constant
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:423: traceSTART: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:430: traceEND: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:437: traceTASK_SWITCHED_IN: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:444: traceINCREASE_TICK_COUNT: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:449: traceLOW_POWER_IDLE_BEGIN: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:454: traceLOW_POWER_IDLE_END: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:461: traceTASK_SWITCHED_OUT: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:471: traceTASK_PRIORITY_INHERIT: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:480: traceTASK_PRIORITY_DISINHERIT: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:489: traceBLOCKING_ON_QUEUE_RECEIVE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:498: traceBLOCKING_ON_QUEUE_PEEK: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:507: traceBLOCKING_ON_QUEUE_SEND: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:525: traceMOVED_TASK_TO_READY_STATE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:529: tracePOST_MOVED_TASK_TO_READY_STATE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:533: traceQUEUE_CREATE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:537: traceQUEUE_CREATE_FAILED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:541: traceCREATE_MUTEX: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:545: traceCREATE_MUTEX_FAILED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:549: traceGIVE_MUTEX_RECURSIVE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:553: traceGIVE_MUTEX_RECURSIVE_FAILED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:557: traceTAKE_MUTEX_RECURSIVE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:561: traceTAKE_MUTEX_RECURSIVE_FAILED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:565: traceCREATE_COUNTING_SEMAPHORE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:569: traceCREATE_COUNTING_SEMAPHORE_FAILED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:573: traceQUEUE_SET_SEND: 'traceQUEUE_SEND' is not a constant
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:577: traceQUEUE_SEND: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:581: traceQUEUE_SEND_FAILED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:585: traceQUEUE_RECEIVE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:589: traceQUEUE_PEEK: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:593: traceQUEUE_PEEK_FAILED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:597: traceQUEUE_PEEK_FROM_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:601: traceQUEUE_RECEIVE_FAILED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:605: traceQUEUE_SEND_FROM_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:609: traceQUEUE_SEND_FROM_ISR_FAILED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:613: traceQUEUE_RECEIVE_FROM_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:617: traceQUEUE_RECEIVE_FROM_ISR_FAILED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:621: traceQUEUE_PEEK_FROM_ISR_FAILED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:625: traceQUEUE_DELETE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:629: traceTASK_CREATE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:633: traceTASK_CREATE_FAILED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:637: traceTASK_DELETE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:641: traceTASK_DELAY_UNTIL: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:645: traceTASK_DELAY: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:649: traceTASK_PRIORITY_SET: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:653: traceTASK_SUSPEND: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:657: traceTASK_RESUME: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:661: traceTASK_RESUME_FROM_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:665: traceTASK_INCREMENT_TICK: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:669: traceTIMER_CREATE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:673: traceTIMER_CREATE_FAILED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:677: traceTIMER_COMMAND_SEND: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:681: traceTIMER_EXPIRED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:685: traceTIMER_COMMAND_RECEIVED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:689: traceMALLOC: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:693: traceFREE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:697: traceEVENT_GROUP_CREATE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:701: traceEVENT_GROUP_CREATE_FAILED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:705: traceEVENT_GROUP_SYNC_BLOCK: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:709: traceEVENT_GROUP_SYNC_END: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:713: traceEVENT_GROUP_WAIT_BITS_BLOCK: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:717: traceEVENT_GROUP_WAIT_BITS_END: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:721: traceEVENT_GROUP_CLEAR_BITS: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:725: traceEVENT_GROUP_CLEAR_BITS_FROM_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:729: traceEVENT_GROUP_SET_BITS: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:733: traceEVENT_GROUP_SET_BITS_FROM_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:737: traceEVENT_GROUP_DELETE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:741: tracePEND_FUNC_CALL: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:745: tracePEND_FUNC_CALL_FROM_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:749: traceQUEUE_REGISTRY_ADD: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:753: traceTASK_NOTIFY_TAKE_BLOCK: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:757: traceTASK_NOTIFY_TAKE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:761: traceTASK_NOTIFY_WAIT_BLOCK: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:765: traceTASK_NOTIFY_WAIT: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:769: traceTASK_NOTIFY: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:773: traceTASK_NOTIFY_FROM_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:777: traceTASK_NOTIFY_GIVE_FROM_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:781: traceSTREAM_BUFFER_CREATE_FAILED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:785: traceSTREAM_BUFFER_CREATE_STATIC_FAILED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:789: traceSTREAM_BUFFER_CREATE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:793: traceSTREAM_BUFFER_DELETE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:797: traceSTREAM_BUFFER_RESET: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:801: traceBLOCKING_ON_STREAM_BUFFER_SEND: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:805: traceSTREAM_BUFFER_SEND: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:809: traceSTREAM_BUFFER_SEND_FAILED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:813: traceSTREAM_BUFFER_SEND_FROM_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:817: traceBLOCKING_ON_STREAM_BUFFER_RECEIVE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:821: traceSTREAM_BUFFER_RECEIVE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:825: traceSTREAM_BUFFER_RECEIVE_FAILED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:829: traceSTREAM_BUFFER_RECEIVE_FROM_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:883: configPRE_SUPPRESS_TICKS_AND_SLEEP_PROCESSING: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:887: configPRE_SLEEP_PROCESSING: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:891: configPOST_SLEEP_PROCESSING: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:899: portTASK_USES_FLOATING_POINT: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:903: portALLOCATE_SECURE_CONTEXT: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:923: portASSERT_IF_INTERRUPT_PRIORITY_INVALID: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:931: mtCOVERAGE_TEST_MARKER: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:935: mtCOVERAGE_TEST_DELAY: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:1008: configRUN_TIME_COUNTER_TYPE: 'uint32_t' is not a constant
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:1016: configMESSAGE_BUFFER_LENGTH_TYPE: 'size_t' is not a constant
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:1049: portTICK_TYPE_ENTER_CRITICAL: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:1050: portTICK_TYPE_EXIT_CRITICAL: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:1051: portTICK_TYPE_SET_INTERRUPT_MASK_FROM_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:1052: portTICK_TYPE_CLEAR_INTERRUPT_MASK_FROM_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:1073: configPRINTF: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:1080: configMAX: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h:1087: configMIN: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:118: listSET_FIRST_LIST_ITEM_INTEGRITY_CHECK_VALUE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:119: listSET_SECOND_LIST_ITEM_INTEGRITY_CHECK_VALUE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:120: listSET_LIST_INTEGRITY_CHECK_1_VALUE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:121: listSET_LIST_INTEGRITY_CHECK_2_VALUE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:122: listTEST_LIST_ITEM_INTEGRITY: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:123: listTEST_LIST_INTEGRITY: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:192: listSET_LIST_ITEM_OWNER: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:201: listGET_LIST_ITEM_OWNER: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:210: listSET_LIST_ITEM_VALUE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:220: listGET_LIST_ITEM_VALUE: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:229: listGET_ITEM_VALUE_OF_HEAD_ENTRY: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:237: listGET_HEAD_ENTRY: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:245: listGET_NEXT: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:253: listGET_END_MARKER: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:262: listLIST_IS_EMPTY: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:267: listCURRENT_LIST_LENGTH: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:289: listGET_OWNER_OF_NEXT_ENTRY: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:318: listREMOVE_ITEM: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:358: listINSERT_END: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:399: listGET_OWNER_OF_HEAD_ENTRY: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:410: listIS_CONTAINED_WITHIN: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:418: listLIST_ITEM_CONTAINER: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h:425: listLIST_IS_INITIALISED: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:216: taskVALID_CORE_ID: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:224: taskYIELD: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:236: taskENTER_CRITICAL: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:237: taskENTER_CRITICAL_FROM_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:238: taskENTER_CRITICAL_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:250: taskEXIT_CRITICAL: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:251: taskEXIT_CRITICAL_FROM_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:252: taskEXIT_CRITICAL_ISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:260: taskDISABLE_INTERRUPTS: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:269: taskENABLE_INTERRUPTS: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:905: vTaskDelayUntil: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:1997: xTaskNotify: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:2000: xTaskNotifyIndexed: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:2022: xTaskNotifyAndQuery: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:2025: xTaskNotifyAndQueryIndexed: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:2142: xTaskNotifyFromISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:2145: xTaskNotifyIndexedFromISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:2166: xTaskNotifyAndQueryIndexedFromISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:2169: xTaskNotifyAndQueryFromISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:2276: xTaskNotifyWait: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:2278: xTaskNotifyWaitIndexed: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:2348: xTaskNotifyGive: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:2351: xTaskNotifyGiveIndexed: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:2430: vTaskNotifyGiveFromISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:2432: vTaskNotifyGiveIndexedFromISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:2530: ulTaskNotifyTake: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:2533: ulTaskNotifyTakeIndexed: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:2588: xTaskNotifyStateClear: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:2590: xTaskNotifyStateClearIndexed: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:2647: ulTaskNotifyValueClear: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h:2649: ulTaskNotifyValueClearIndexed: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/queue.h:149: xQueueCreate: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/queue.h:225: xQueueCreateStatic: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/queue.h:247: xQueueGetStaticBuffers: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/queue.h:319: xQueueSendToFront: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/queue.h:393: xQueueSendToBack: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/queue.h:469: xQueueSend: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/queue.h:545: xQueueOverwrite: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/queue.h:925: xQueueSendToFrontFromISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/queue.h:988: xQueueSendToBackFromISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/queue.h:1067: xQueueOverwriteFromISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/queue.h:1133: xQueueSendFromISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/queue.h:1372: xQueueReset: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:96: vSemaphoreCreateBinary: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:161: xSemaphoreCreateBinary: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:217: xSemaphoreCreateBinaryStatic: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:279: xSemaphoreTake: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:367: xSemaphoreTakeRecursive: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:428: xSemaphoreGive: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:510: xSemaphoreGiveRecursive: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:595: xSemaphoreGiveFromISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:623: xSemaphoreTakeFromISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:678: xSemaphoreCreateMutex: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:736: xSemaphoreCreateMutexStatic: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:801: xSemaphoreCreateRecursiveMutex: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:871: xSemaphoreCreateRecursiveMutexStatic: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:948: xSemaphoreCreateCounting: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:1030: xSemaphoreCreateCountingStatic: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:1042: vSemaphoreDelete: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:1056: xSemaphoreGetMutexHolder: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:1067: xSemaphoreGetMutexHolderFromISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:1078: uxSemaphoreGetCount: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:1092: uxSemaphoreGetCountFromISR: a function-like macro
+  esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h:1108: xSemaphoreGetStaticBuffer: a function-like macro
+  hand/esp-idf/newlib/machine/endian.h:19: __bswap16: a function-like macro
+  hand/esp-idf/newlib/machine/endian.h:20: __bswap32: a function-like macro
+  hand/esp-idf/newlib/machine/endian.h:21: __bswap64: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:21: esp_netif_htonl: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:27: esp_netif_ip4_makeu32: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:33: ESP_IP6_ADDR_BLOCK1: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:34: ESP_IP6_ADDR_BLOCK2: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:35: ESP_IP6_ADDR_BLOCK3: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:36: ESP_IP6_ADDR_BLOCK4: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:37: ESP_IP6_ADDR_BLOCK5: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:38: ESP_IP6_ADDR_BLOCK6: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:39: ESP_IP6_ADDR_BLOCK7: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:40: ESP_IP6_ADDR_BLOCK8: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:43: esp_ip4_addr_get_byte: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:44: esp_ip4_addr1: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:45: esp_ip4_addr2: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:46: esp_ip4_addr3: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:47: esp_ip4_addr4: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:50: esp_ip4_addr1_16: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:51: esp_ip4_addr2_16: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:52: esp_ip4_addr3_16: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:53: esp_ip4_addr4_16: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:55: IP2STR: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:62: IPV62STR: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:75: ESP_IP4TOUINT32: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:80: ESP_IP4TOADDR: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:82: ESP_IP4ADDR_INIT: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:83: ESP_IP6ADDR_INIT: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_ip_addr.h:90: ESP_IP_IS_ANY: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_defaults.h:28: ESP_NETIF_IPV4_ONLY_FLAGS: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_defaults.h:45: ESP_NETIF_INHERENT_DEFAULT_WIFI_STA: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_defaults.h:59: ESP_NETIF_INHERENT_DEFAULT_WIFI_AP: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_defaults.h:73: ESP_NETIF_INHERENT_DEFAULT_WIFI_NAN: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_defaults.h:85: ESP_NETIF_INHERENT_DEFAULT_ETH: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_defaults.h:113: ESP_NETIF_INHERENT_DEFAULT_BR: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_defaults.h:126: ESP_NETIF_INHERENT_DEFAULT_BR_DHCPS: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_defaults.h:142: ESP_NETIF_DEFAULT_ETH: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_defaults.h:153: ESP_NETIF_DEFAULT_WIFI_AP: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_defaults.h:176: ESP_NETIF_DEFAULT_WIFI_STA: a function-like macro
+  esp-idf/components/esp_netif/include/esp_netif_defaults.h:198: ESP_NETIF_BASE_DEFAULT_WIFI_STA: expected a constant expression before '&'
+  esp-idf/components/esp_netif/include/esp_netif_defaults.h:204: ESP_NETIF_BASE_DEFAULT_WIFI_AP: expected a constant expression before '&'
+  esp-idf/components/esp_netif/include/esp_netif_defaults.h:217: ESP_NETIF_BASE_DEFAULT_ETH: expected a constant expression before '&'
+  esp-idf/components/esp_netif/include/esp_netif_defaults.h:227: ESP_NETIF_NETSTACK_DEFAULT_ETH: '_g_esp_netif_netstack_default_eth' is not a constant
+  esp-idf/components/esp_netif/include/esp_netif_defaults.h:228: ESP_NETIF_NETSTACK_DEFAULT_BR: '_g_esp_netif_netstack_default_br' is not a constant
+  esp-idf/components/esp_netif/include/esp_netif_defaults.h:229: ESP_NETIF_NETSTACK_DEFAULT_WIFI_STA: '_g_esp_netif_netstack_default_wifi_sta' is not a constant
+  esp-idf/components/esp_netif/include/esp_netif_defaults.h:231: ESP_NETIF_NETSTACK_DEFAULT_WIFI_AP: '_g_esp_netif_netstack_default_wifi_ap' is not a constant
+  esp-idf/components/esp_wifi/include/esp_wifi.h:192: WIFI_DEFAULT_RX_BA_WIN: 'CONFIG_ESP_WIFI_RX_BA_WIN' is not a constant
+  esp-idf/components/esp_wifi/include/esp_wifi.h:300: WIFI_INIT_CONFIG_DEFAULT: a function-like macro
+  esp-idf/components/esp_system/include/esp_task.h:58: ESP_TASK_MAIN_CORE: 'CONFIG_ESP_MAIN_TASK_AFFINITY' is not a constant
+  esp-idf/components/bt/include/esp32c3/include/esp_bt.h:141: CONFIG_BT_CTRL_BLE_MESH_SCAN_DUPL_EN: 'FALSE' is not a constant
+  esp-idf/components/bt/include/esp32c3/include/esp_bt.h:326: BT_CONTROLLER_INIT_CONFIG_DEFAULT: a function-like macro
+  esp-idf/components/log/include/esp_log_level.h:50: _ESP_LOG_ENABLED: a function-like macro
+  esp-idf/components/log/include/esp_log_level.h:55: _ESP_LOG_EARLY_ENABLED: a function-like macro
+  esp-idf/components/log/include/esp_log_color.h:43: LOG_ANSI_COLOR: a function-like macro
+  esp-idf/components/log/include/esp_log_color.h:44: LOG_ANSI_COLOR_BG: a function-like macro
+  esp-idf/components/log/include/esp_log_color.h:47: LOG_ANSI_COLOR_REGULAR: a function-like macro
+  esp-idf/components/log/include/esp_log_color.h:48: LOG_ANSI_COLOR_BOLD: a function-like macro
+  esp-idf/components/log/include/esp_log_color.h:49: LOG_ANSI_COLOR_ITALIC: a function-like macro
+  esp-idf/components/log/include/esp_log_color.h:50: LOG_ANSI_COLOR_UNDERLINE: a function-like macro
+  esp-idf/components/log/include/esp_log_color.h:51: LOG_ANSI_COLOR_BACKGROUND: a function-like macro
+  esp-idf/components/log/include/esp_log_color.h:52: LOG_ANSI_COLOR_REGULAR_BACKGROUND: a function-like macro
+  esp-idf/components/log/include/esp_log_color.h:53: LOG_ANSI_COLOR_BOLD_BACKGROUND: a function-like macro
+  esp-idf/components/log/include/esp_log_color.h:54: LOG_ANSI_COLOR_ITALIC_BACKGROUND: a function-like macro
+  esp-idf/components/log/include/esp_log_color.h:55: LOG_ANSI_COLOR_UNDERLINE_BACKGROUND: a function-like macro
+  esp-idf/components/log/include/esp_log_color.h:56: LOG_ANSI_COLOR_FORMAT: a function-like macro
+  esp-idf/components/log/include/esp_log_color.h:86: LOG_COLOR: a function-like macro
+  esp-idf/components/log/include/esp_log_color.h:87: LOG_BOLD: a function-like macro
+  esp-idf/components/log/include/esp_log_color.h:88: LOG_ITALIC: a function-like macro
+  esp-idf/components/log/include/esp_log_color.h:89: LOG_UNDERLINE: a function-like macro
+  esp-idf/components/log/include/esp_log_buffer.h:82: ESP_LOG_BUFFER_HEX_LEVEL: a function-like macro
+  esp-idf/components/log/include/esp_log_buffer.h:102: ESP_LOG_BUFFER_CHAR_LEVEL: a function-like macro
+  esp-idf/components/log/include/esp_log_buffer.h:123: ESP_LOG_BUFFER_HEXDUMP: a function-like macro
+  esp-idf/components/log/include/esp_log_buffer.h:136: ESP_LOG_BUFFER_HEX: a function-like macro
+  esp-idf/components/log/include/esp_log_buffer.h:149: ESP_LOG_BUFFER_CHAR: a function-like macro
+  esp-idf/components/log/include/esp_log.h:62: LOG_FORMAT: a function-like macro
+  esp-idf/components/log/include/esp_log.h:63: LOG_SYSTEM_TIME_FORMAT: a function-like macro
+  esp-idf/components/log/include/esp_log.h:88: ESP_EARLY_LOGE: a function-like macro
+  esp-idf/components/log/include/esp_log.h:90: ESP_EARLY_LOGW: a function-like macro
+  esp-idf/components/log/include/esp_log.h:92: ESP_EARLY_LOGI: a function-like macro
+  esp-idf/components/log/include/esp_log.h:94: ESP_EARLY_LOGD: a function-like macro
+  esp-idf/components/log/include/esp_log.h:96: ESP_EARLY_LOGV: a function-like macro
+  esp-idf/components/log/include/esp_log.h:99: ESP_LOG_EARLY_IMPL: a function-like macro
+  esp-idf/components/log/include/esp_log.h:112: ESP_LOGE: a function-like macro
+  esp-idf/components/log/include/esp_log.h:113: ESP_LOGW: a function-like macro
+  esp-idf/components/log/include/esp_log.h:114: ESP_LOGI: a function-like macro
+  esp-idf/components/log/include/esp_log.h:115: ESP_LOGD: a function-like macro
+  esp-idf/components/log/include/esp_log.h:116: ESP_LOGV: a function-like macro
+  esp-idf/components/log/include/esp_log.h:181: ESP_LOG_LEVEL: a function-like macro
+  esp-idf/components/log/include/esp_log.h:204: ESP_LOG_LEVEL_LOCAL: a function-like macro
+  esp-idf/components/log/include/esp_log.h:235: ESP_DRAM_LOGE: a function-like macro
+  esp-idf/components/log/include/esp_log.h:237: ESP_DRAM_LOGW: a function-like macro
+  esp-idf/components/log/include/esp_log.h:239: ESP_DRAM_LOGI: a function-like macro
+  esp-idf/components/log/include/esp_log.h:241: ESP_DRAM_LOGD: a function-like macro
+  esp-idf/components/log/include/esp_log.h:243: ESP_DRAM_LOGV: a function-like macro
+  esp-idf/components/log/include/esp_log.h:247: _ESP_LOG_DRAM_LOG_FORMAT: a function-like macro
+  esp-idf/components/log/include/esp_log.h:255: ESP_DRAM_LOG_IMPL: a function-like macro
+summary: 237 typedefs, 106 structs, 3 unions, 64 enums, 486 functions, 14 variables, 58 with a body, 2203 constants, 496 skipped

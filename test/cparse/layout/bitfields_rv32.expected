@@ -1,0 +1,91 @@
+abi rv32: char unsigned, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 16/16, enums int
+inc/bitfields.h:2: struct bf_simple: size 4, align 4
+       0.0 :3  unsigned int a
+       0.3 :5  unsigned int b
+       1.0 :8  unsigned int c
+inc/bitfields.h:3: struct bf_cross: size 8, align 4
+       0.0 :30 unsigned long a
+       4.0 :5  unsigned long b
+inc/bitfields.h:4: struct bf_char_units: size 2, align 1
+       0.0 :4  unsigned char a
+       1.0 :6  unsigned char b
+       1.6 :2  unsigned char c
+inc/bitfields.h:5: struct bf_mixed_types: size 4, align 4
+       0.0 :3  unsigned char a
+       0.3 :9  unsigned short b
+       1.4 :17 unsigned long c
+inc/bitfields.h:6: struct bf_then_plain: size 8, align 4
+       0.0 :3  unsigned int a
+       1       char c
+       2.0 :3  unsigned int b
+       4       int i
+inc/bitfields.h:7: struct bf_char_then_int: size 4, align 4
+       0       char c
+       1.0 :4  unsigned int a
+inc/bitfields.h:8: struct bf_zero: size 8, align 4
+       0.0 :3  unsigned int a
+       4.0 :0  unsigned int
+       4.0 :3  unsigned int b
+inc/bitfields.h:9: struct bf_zero_char: size 4, align 4
+       0.0 :3  unsigned int a
+       1.0 :0  unsigned char
+       1.0 :3  unsigned int b
+inc/bitfields.h:10: struct bf_unnamed: size 4, align 4
+       0.0 :3  unsigned int a
+       0.3 :7  unsigned int
+       1.2 :3  unsigned int b
+inc/bitfields.h:11: struct bf_long_long: size 16, align 8
+       0.0 :33 unsigned long long a
+       8.0 :33 unsigned long long b
+      13       char c
+inc/bitfields.h:12: struct bf_ll_small: size 8, align 8
+       0       char c
+       1.0 :3  unsigned long long a
+inc/bitfields.h:13: struct bf_bool: size 2, align 1
+       0.0 :1  _Bool a
+       0.1 :1  _Bool b
+       1       char c
+inc/bitfields.h:14: struct bf_signed: size 4, align 4
+       0.0 :4  int a
+       0.4 :4  signed char b
+       2.0 :12 short c
+inc/bitfields.h:15: struct bf_full: size 8, align 4
+       0.0 :32 unsigned long a
+       4.0 :1  unsigned long b
+inc/bitfields.h:16: struct bf_short_run: size 4, align 2
+       0.0 :7  unsigned short a
+       0.7 :7  unsigned short b
+       2.0 :7  unsigned short c
+inc/bitfields.h:17: struct bf_only_unnamed: size 2, align 1
+       0       char c
+       1.0 :5  int
+inc/bitfields.h:18: struct bf_only_zero: size 4, align 1
+       0       char c
+       4.0 :0  int
+inc/bitfields.h:19: struct bf_only_zero_ll: size 9, align 1
+       0       char c
+       8.0 :0  long long
+       8       char d
+inc/bitfields.h:20: struct bf_int_run: size 8, align 4
+       0.0 :10 int a
+       1.2 :10 int b
+       2.4 :10 int c
+       4.0 :10 int d
+inc/bitfields.h:21: struct bf_char_in_int: size 4, align 4
+       0.0 :9  unsigned int a
+       1.1 :7  unsigned char b
+       2.0 :2  unsigned char c
+inc/bitfields.h:22: struct bf_short_after_char: size 6, align 2
+       0       char c
+       2.0 :12 unsigned short a
+       4.0 :5  unsigned short b
+inc/bitfields.h:23: union bf_union: size 4, align 4
+       0.0 :3  unsigned int a
+       0.0 :20 unsigned long b
+       0       unsigned char c
+inc/bitfields.h:24: struct bf_after_array: size 4, align 4
+       0       char name[3]
+       3.0 :1  unsigned int flag
+       3.1 :4  unsigned int kind
+summary: 0 typedefs, 22 structs, 1 unions, 0 enums, 0 functions, 0 variables, 0 with a body, 0 constants, 0 skipped
+--- exit 0

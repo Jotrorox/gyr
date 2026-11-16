@@ -1,0 +1,6 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+skipped:
+  skipped_only.h:5: __int128 unsupported ;: __int128 is not supported
+  skipped_only.h:3: SQUARE: a function-like macro
+summary: 0 typedefs, 1 structs, 0 unions, 0 enums, 1 functions, 1 variables, 0 with a body, 0 constants, 2 skipped
+--- exit 0

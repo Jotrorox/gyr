@@ -1,0 +1,22 @@
+after
+--- stderr
+err_include_form.h:3:2: error: #include needs "FILE" or <FILE>
+   3 | #include
+     |  ^~~~~~~
+err_include_form.h:5:2: error: #include needs "FILE" or <FILE>
+   5 | #include 42
+     |  ^~~~~~~
+err_include_form.h:7:10: error: #include needs "FILE" or <FILE>
+   7 | #include "unterminated
+     |          ^~~~~~~~~~~~~
+err_include_form.h:9:10: error: #include needs "FILE" or <FILE>
+   9 | #include <unterminated
+     |          ^~~~~~~~~~~~~
+err_include_form.h:11:2: error: #include needs "FILE" or <FILE>
+  11 | #include NOT_A_MACRO
+     |  ^~~~~~~
+err_include_form.h:13:10: error: #include needs "FILE" or <FILE>
+  13 | #include ""
+     |          ^
+6 errors generated.
+--- exit 1

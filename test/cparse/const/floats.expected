@@ -1,0 +1,19 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+floats.h:5: const PI = 3.14159: float
+floats.h:6: const PI_F = 3.14159f: float
+floats.h:7: const HALF = .5: float
+floats.h:8: const WHOLE = 2.: float
+floats.h:9: const EXP = 1e10: float
+floats.h:10: const EXP_NEG = 1.5e-3: float
+floats.h:11: const EXP_PLUS = 2E+4F: float
+floats.h:12: const LONG_D = 1.0L: float
+floats.h:13: const HEX_FLOAT = 0x1.8p3: float
+floats.h:14: const NEG = -2.5: float
+floats.h:15: const PAREN = 9.81: float
+floats.h:16: const PAREN_NEG = -0.5f: float
+skipped:
+  floats.h:17: FLOAT_EXPR: '1.0' is not an integer constant
+  floats.h:18: FLOAT_CAST: a cast to a type that is neither an integer nor a pointer
+  floats.h:19: INT_TIMES_FLOAT: '1.5' is not an integer constant
+summary: 0 typedefs, 0 structs, 0 unions, 0 enums, 0 functions, 0 variables, 0 with a body, 12 constants, 3 skipped
+--- exit 0

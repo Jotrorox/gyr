@@ -1,0 +1,67 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+expressions.h:4: enum <anon 1>: int
+         TEN = 10
+         MINUS = -3
+expressions.h:60: enum color_t: unsigned int
+         C0 = 0
+         C1 = 1
+         C2 = 2
+expressions.h:61: typedef my_u16 = unsigned short: size 2, align 2
+expressions.h:5: const A = 6: int
+expressions.h:6: const B = 4: int
+expressions.h:7: const SUM = 10: int
+expressions.h:8: const DIFF = -2: int
+expressions.h:9: const PROD = 24: int
+expressions.h:10: const QUOT = 1: int
+expressions.h:11: const REM = 2: int
+expressions.h:12: const NEG_QUOT = -3: int
+expressions.h:13: const NEG_REM = -1: int
+expressions.h:14: const SHL = 1024: int
+expressions.h:15: const SHR = 256: int
+expressions.h:16: const SHR_NEG = -4: int
+expressions.h:17: const AND = 48: int
+expressions.h:18: const OR = 255: int
+expressions.h:19: const XOR = 240: int
+expressions.h:20: const NOT = -1: int
+expressions.h:21: const NOT_U = 4294967295 (0xffffffff): unsigned int
+expressions.h:22: const LNOT = 0: int
+expressions.h:23: const LNOT0 = 1: int
+expressions.h:24: const LT = 0: int
+expressions.h:25: const GE = 1: int
+expressions.h:26: const EQ = 1: int
+expressions.h:27: const NE = 0: int
+expressions.h:28: const LAND = 0: int
+expressions.h:29: const LOR = 1: int
+expressions.h:30: const COND = 100: int
+expressions.h:31: const COND_NESTED = 3: int
+expressions.h:32: const SHORT_CIRCUIT = 0: int
+expressions.h:33: const SHORT_COND = 5: int
+expressions.h:34: const PRECEDENCE = 5: int
+expressions.h:35: const MIXED_SIGN = 0: int
+expressions.h:36: const MIXED_SUM = 4294967295 (0xffffffff): unsigned int
+expressions.h:37: const MIXED_LONG = 2: unsigned long
+expressions.h:38: const MIXED_LL = 2: long long
+expressions.h:39: const MIXED_COND = 4294967295 (0xffffffff): unsigned int
+expressions.h:40: const WRAP_UNSIGNED = 4294967295 (0xffffffff): unsigned int
+expressions.h:41: const CAST_UCHAR = 255: unsigned char
+expressions.h:42: const CAST_SCHAR = -1: signed char
+expressions.h:43: const CAST_SHORT = -32768: short
+expressions.h:44: const CAST_UINT = 4294967295 (0xffffffff): unsigned int
+expressions.h:45: const CAST_LL = 1099511627776: long long
+expressions.h:46: const CAST_ULL = 18446744073709551615 (0xffffffffffffffff): unsigned long long
+expressions.h:47: const CAST_BOOL = 1: _Bool
+expressions.h:48: const CAST_CHAIN = 255: int
+expressions.h:49: const CAST_ENUM = 2: unsigned int
+expressions.h:50: const CAST_TYPEDEF = 4464: unsigned short
+expressions.h:51: const USES_ENUM = 17: int
+expressions.h:52: const USES_SIZEOF = 32 (0x20): unsigned int
+expressions.h:53: const USES_SIZEOF_SIGN = 0: int
+expressions.h:55: const BIT5 = 32 (0x20): unsigned long
+expressions.h:56: const MASK = 9: unsigned long
+expressions.h:57: const FIELD = 80 (0x50): unsigned long
+expressions.h:58: const CHAINED = 20: int
+skipped:
+  expressions.h:54: BIT: a function-like macro
+  expressions.h:59: EXTENSION: expected a type before '5'
+summary: 1 typedefs, 0 structs, 0 unions, 2 enums, 0 functions, 0 variables, 0 with a body, 53 constants, 2 skipped
+--- exit 0

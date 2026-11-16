@@ -1,0 +1,93 @@
+abi rv32: char unsigned, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 16/16, enums int
+inc/basic.h:2: struct scalars: size 72, align 8
+       0       char c
+       2       short s
+       4       char c2
+       8       int i
+      12       char c3
+      16       long l
+      20       char c4
+      24       long long ll
+      32       char c5
+      36       float f
+      40       char c6
+      48       double d
+      56       char c7
+      60       void *p
+      64       char c8
+inc/basic.h:6: struct has_long_double: size 48, align 16
+       0       char c
+      16       long double ld
+      32       char d
+inc/basic.h:7: struct padding_tail: size 8, align 4
+       0       int i
+       4       char c
+inc/basic.h:8: struct padding_none: size 8, align 4
+       0       char a
+       1       char b
+       2       short s
+       4       int i
+inc/basic.h:9: struct nested: size 16, align 4
+       0       char tag
+       4       struct padding_tail inner
+      12       char end
+inc/basic.h:10: struct arrays: size 32, align 8
+       0       char a[3]
+       4       short s[3]
+      10       char b
+      16       long long ll[2]
+inc/basic.h:11: struct pointers: size 16, align 4
+       0       char c
+       4       char *p
+       8       char d
+      12       void (*fn)(void)
+inc/basic.h:12: struct llong_first: size 16, align 8
+       0       long long ll
+       8       char c
+inc/basic.h:13: struct double_in_middle: size 24, align 8
+       0       char a
+       8       double d
+      16       char b
+inc/basic.h:14: union mixed: size 16, align 8
+       0       char c
+       0       int i
+       0       long long ll
+       0       char bytes[9]
+inc/basic.h:15: enum small: unsigned int
+         SMALL_A = 0
+         SMALL_B = 1
+inc/basic.h:16: enum medium: unsigned int
+         MEDIUM_A = 0
+         MEDIUM_B = 300
+inc/basic.h:17: enum large: unsigned int
+         LARGE_A = 0
+         LARGE_B = 70000
+inc/basic.h:18: enum negative: int
+         NEG_A = -1
+         NEG_B = 1
+inc/basic.h:19: enum huge: unsigned long long
+         HUGE_A = 4294967296
+inc/basic.h:20: struct enums: size 20, align 4
+       0       char c
+       4       enum small s
+       8       enum medium m
+      12       enum large l
+      16       enum negative n
+inc/basic.h:21: struct bools: size 12, align 4
+       0       _Bool a
+       1       _Bool b
+       4       int i
+       8       _Bool c
+inc/basic.h:22: struct <anon 1>: size 4, align 2
+       0       short s
+       2       char c
+inc/basic.h:22: typedef odd_t = struct <anon 1>: size 4, align 2
+inc/basic.h:23: struct of_odd: size 14, align 2
+       0       odd_t a[3]
+      12       char c
+inc/basic.h:24: typedef vector_t = int [5]: size 20, align 4
+inc/basic.h:25: struct with_vector: size 24, align 4
+       0       char c
+       4       vector_t v
+summary: 2 typedefs, 14 structs, 1 unions, 5 enums, 0 functions, 0 variables, 0 with a body, 0 constants, 0 skipped
+--- exit 0

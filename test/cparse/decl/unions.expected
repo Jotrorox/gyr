@@ -1,0 +1,34 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+unions.h:4: union number: size 4, align 4
+       0       int i
+       0       float f
+       0       unsigned char bytes[4]
+unions.h:5: union mixed: size 8, align 8
+       0       char c
+       0       short s
+       0       long long ll
+unions.h:6: union odd: size 6, align 2
+       0       char bytes[5]
+       0       short s
+unions.h:7: struct <anon 1>: size 2, align 1
+       0       unsigned char lo
+       1       unsigned char hi
+unions.h:7: union with_struct: size 2, align 2
+       0       struct <anon 1> part
+       0       unsigned short whole
+unions.h:8: union <anon 2>: size 4, align 4
+       0       void *p
+       0       unsigned long u
+unions.h:8: typedef word_t = union <anon 2>: size 4, align 4
+unions.h:11: union <anon 3>: size 8, align 8
+       0       int i
+       0       double d
+       0       char *s
+unions.h:9: struct tagged_union: size 16, align 8
+       0       int tag
+       8       union <anon 3> value
+unions.h:13: union of_unions: size 8, align 8
+       0       union number n
+       0       union mixed m
+summary: 1 typedefs, 2 structs, 7 unions, 0 enums, 0 functions, 0 variables, 0 with a body, 0 constants, 0 skipped
+--- exit 0

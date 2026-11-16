@@ -1,0 +1,7 @@
+deep
+--- stderr
+err_cond_depth.h:69:2: error: #if nested deeper in one file than CPP_MAX_COND_DEPTH = 64
+  69 | #if 1
+     |  ^~
+1 error generated.
+--- exit 1

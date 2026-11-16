@@ -1,0 +1,11 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+<stddef.h>:2: typedef size_t = unsigned int: size 4, align 4
+<stddef.h>:3: typedef ptrdiff_t = int: size 4, align 4
+<stddef.h>:4: typedef wchar_t = int: size 4, align 4
+<stddef.h>:5: struct <anon 1>: size 16, align 8
+       0       long long __ll
+       8       long double __ld
+<stddef.h>:5: typedef max_align_t = struct <anon 1>: size 16, align 8
+verbose.h:5: fn _Bool flag(size_t n)
+summary: 4 typedefs, 1 structs, 0 unions, 0 enums, 1 functions, 0 variables, 0 with a body, 0 constants, 0 skipped
+--- exit 0

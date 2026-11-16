@@ -1,0 +1,15 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+libc.h:12: typedef vprintf_like_t = int (*)(const char *, va_list): size 4, align 4
+libc.h:13: fn vprintf_like_t set_vprintf(vprintf_like_t func)
+libc.h:14: fn void log_write(int level, const char *tag, const char *format, ...)
+libc.h:15: fn void log_writev(int level, const char *tag, const char *format, va_list args)
+libc.h:16: var extern FILE *log_file
+libc.h:17: struct stamp: size 32, align 8
+       0       struct timeval tv
+      16       time_t seconds
+      24       ssize_t n
+      28       off_t at
+libc.h:18: const FMT = "value u and lld\n": string
+libc.h:19: const THE_END = -1: int
+summary: 1 typedefs, 1 structs, 0 unions, 0 enums, 3 functions, 1 variables, 0 with a body, 2 constants, 0 skipped
+--- exit 0

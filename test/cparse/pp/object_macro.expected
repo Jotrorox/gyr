@@ -1,0 +1,7 @@
+int x[16];
+int y[(16 + 1)];
+int z ;
+int self + 1;
+int a, b;
+16 16
+--- exit 0

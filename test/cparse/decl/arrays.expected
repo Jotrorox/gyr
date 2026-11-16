@@ -1,0 +1,30 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+arrays.h:5: enum <anon 1>: unsigned int
+         ROWS = 3
+         COLS = 8
+arrays.h:6: var extern int a[10]
+arrays.h:7: var extern int b[4]
+arrays.h:8: var extern int c[5]
+arrays.h:9: var extern int d[3][8]
+arrays.h:10: var extern int e[8]
+arrays.h:11: var extern int f[8]
+arrays.h:12: var extern int g[]
+arrays.h:13: var extern int h[][3]
+arrays.h:14: var extern char i[16]
+arrays.h:15: var extern unsigned char j[32]
+arrays.h:16: var extern int *k[5]
+arrays.h:17: var extern int (*l)[5]
+arrays.h:18: var extern int (*m[2])[3]
+arrays.h:19: var extern long long n[2][3][4]
+arrays.h:20: struct <anon 1>: size 12, align 4
+       0       int x
+       4       char y[5]
+arrays.h:20: var extern char o[12]
+arrays.h:21: var extern int q[4][4][4]
+arrays.h:22: typedef buf_t = char [64]: size 64, align 1
+arrays.h:23: var extern buf_t r[2]
+arrays.h:24: var extern int s[65]
+arrays.h:25: var extern int t[0]
+arrays.h:4: const N = 4: int
+summary: 1 typedefs, 1 structs, 0 unions, 1 enums, 0 functions, 19 variables, 0 with a body, 1 constants, 0 skipped
+--- exit 0

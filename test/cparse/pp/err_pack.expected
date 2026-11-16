@@ -1,0 +1,14 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+err_pack.h:9: struct s: size 8, align 4
+       0       char a
+       4       int b
+summary: 0 typedefs, 1 structs, 0 unions, 0 enums, 0 functions, 0 variables, 0 with a body, 0 constants, 0 skipped
+--- stderr
+err_pack.h:5:14: error: #pragma pack takes 1, 2, 4, 8 or 16
+   5 | #pragma pack(3)
+     |              ^
+err_pack.h:8:20: error: #pragma pack takes 1, 2, 4, 8 or 16
+   8 | #pragma pack(push, 32)
+     |                    ^~
+2 errors generated.
+--- exit 1

@@ -1,0 +1,24 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+qualifiers.h:4: var extern const int ci
+qualifiers.h:5: var extern const int ci2
+qualifiers.h:6: var extern volatile int vi
+qualifiers.h:7: var extern const volatile int cvi
+qualifiers.h:8: var extern const volatile int cvi2
+qualifiers.h:9: var extern const int gci
+qualifiers.h:10: var extern volatile int gvi
+qualifiers.h:11: var extern _Atomic int ai
+qualifiers.h:12: typedef vu32 = volatile unsigned int: size 4, align 4
+qualifiers.h:13: typedef cvu32 = const vu32: size 4, align 4
+qualifiers.h:14: var extern vu32 reg_a
+qualifiers.h:15: var extern cvu32 reg_b
+qualifiers.h:16: var extern const vu32 reg_c
+qualifiers.h:17: struct regs: size 12, align 4
+       0       vu32 ctrl
+       4       cvu32 status
+       8       volatile unsigned char data[4]
+qualifiers.h:18: fn void copy(char *restrict dst, const char *restrict src, unsigned int n)
+qualifiers.h:19: fn void copy2(char *restrict dst, const char *restrict src)
+qualifiers.h:20: var extern const struct regs *const base
+qualifiers.h:21: var extern const char *const volatile weird
+summary: 2 typedefs, 1 structs, 0 unions, 0 enums, 2 functions, 13 variables, 0 with a body, 0 constants, 0 skipped
+--- exit 0

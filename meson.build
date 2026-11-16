@@ -52,6 +52,11 @@ lib_src = files(
   'src/comptime.c',
   'src/comptime_io.c',
   'src/contract.c',
+  'src/cparse.c',
+  'src/cparse_cmd.c',
+  'src/cparse_dump.c',
+  'src/cparse_hdrs.c',
+  'src/cpp.c',
   'src/dap.c',
   'src/dap_gdb.c',
   'src/debug.c',
@@ -253,6 +258,23 @@ test('ir_corpus', find_program('sh'),
 # Two builds of an unchanged tree: identical output and mote.lock.
 test('comptime_repro', find_program('sh'),
   args : [meson.project_source_root() / 'test/comptime_repro.sh', mote.full_path(),
+          meson.project_source_root()],
+  depends : mote,
+  suite : 'golden',
+)
+
+# The bundled C parser (docs/cparse.md §9): its interface, its golden
+# headers and the vendor headers.
+test_cparse = executable('test_cparse', 'test/unit/test_cparse.c',
+  include_directories : inc,
+  link_with : motelib,
+)
+test('cparse_unit', test_cparse,
+  args : [meson.project_source_root() / 'test/cparse'],
+  suite : 'unit',
+)
+test('cparse', find_program('sh'),
+  args : [meson.project_source_root() / 'test/cparse/run.sh', mote.full_path(),
           meson.project_source_root()],
   depends : mote,
   suite : 'golden',

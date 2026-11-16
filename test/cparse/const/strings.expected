@@ -1,0 +1,18 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+strings.h:4: const VERSION_MAJOR = "1": string
+strings.h:5: const VERSION = "v1.2": string
+strings.h:6: const SIMPLE = "hello": string
+strings.h:7: const EMPTY_STRING = "": string
+strings.h:8: const ADJACENT = "one two": string
+strings.h:9: const ESCAPES = "tab\there\nnewline \"quoted\" back\\slash": string
+strings.h:10: const OCTAL_HEX = "AB\x00C": string
+strings.h:11: const QUESTION = "what?": string
+strings.h:12: const UNICODE = "café": string
+strings.h:14: const UTF8 = "utf8": string
+strings.h:15: const STRINGIZED_NAME = "name": string
+skipped:
+  strings.h:13: WIDE: a wide string
+  strings.h:16: STR: a function-like macro
+  strings.h:17: PAREN_STRING: a string where an integer constant is expected
+summary: 0 typedefs, 0 structs, 0 unions, 0 enums, 0 functions, 0 variables, 0 with a body, 11 constants, 3 skipped
+--- exit 0

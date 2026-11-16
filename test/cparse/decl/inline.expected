@@ -1,0 +1,15 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+inline.h:4: inline static inline int add(int a, int b)
+inline.h:5: inline static inline int twice(int a)
+inline.h:10: inline inline int plain_inline(void)
+inline.h:11: inline static int not_inline(int x)
+inline.h:12: inline int external_definition(void)
+inline.h:13: inline static inline const char *text(void)
+inline.h:14: inline static inline char brace(void)
+inline.h:15: inline static inline void nested(void)
+inline.h:21: inline static inline unsigned long long wide(unsigned int a)
+inline.h:22: inline static inline int gnu_inline(void)
+inline.h:24: fn int declared_after(void)
+inline.h:25: var int after_all
+summary: 0 typedefs, 0 structs, 0 unions, 0 enums, 1 functions, 1 variables, 10 with a body, 0 constants, 0 skipped
+--- exit 0

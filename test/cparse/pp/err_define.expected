@@ -1,0 +1,43 @@
+F G H I J K L M
+--- stderr
+err_define.h:4:2: error: #define needs a macro name
+   4 | #define
+     |  ^~~~~~
+err_define.h:6:2: error: #define needs a macro name
+   6 | #define 3 4
+     |  ^~~~~~
+err_define.h:8:9: error: 'defined' cannot be a macro name
+   8 | #define defined 1
+     |         ^~~~~~~
+err_define.h:10:14: error: macro 'F' names parameter 'a' twice
+  10 | #define F(a, a) a
+     |              ^
+err_define.h:12:9: error: the parameter list of macro 'G' has no ')'
+  12 | #define G(a, b
+     |         ^
+err_define.h:14:11: error: unexpected '1' in the parameter list of macro 'H'
+  14 | #define H(1) x
+     |           ^
+err_define.h:16:13: error: unexpected ',' in the parameter list of macro 'I'
+  16 | #define I(a,,b) x
+     |             ^
+err_define.h:18:13: error: unexpected ')' in the parameter list of macro 'J'
+  18 | #define J(a,) x
+     |             ^
+err_define.h:20:14: error: unexpected ',' in the parameter list of macro 'K'
+  20 | #define K(..., b) x
+     |              ^
+err_define.h:22:9: error: '##' at the start or the end of macro 'L'
+  22 | #define L ## x
+     |         ^
+err_define.h:24:9: error: '##' at the start or the end of macro 'M'
+  24 | #define M(a) a ##
+     |         ^
+err_define.h:26:9: error: '__LINE__' is built in and cannot be defined
+  26 | #define __LINE__ 5
+     |         ^~~~~~~~
+err_define.h:28:8: error: '__FILE__' is built in and cannot be undefined
+  28 | #undef __FILE__
+     |        ^~~~~~~~
+13 errors generated.
+--- exit 1

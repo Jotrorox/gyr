@@ -13,6 +13,12 @@
 #        ARGS=...    options before the input, e.g. CMD=build ARGS="--target
 #                    attiny85 --asm" to fuzz the AVR backend too
 #
+# CMD=cparse fuzzes the bundled C preprocessor and declaration parser
+# (docs/cparse.md §9.4): the seeds are the golden headers of test/cparse/
+# (not the vendor's), the dictionary is C's, and each input is read with
+# the test directories on the include path (ARGS="-E": the preprocessor
+# alone).
+#
 # CMD=lsp fuzzes mote lsp's JSON reader and message loop (docs/lsp.md §7):
 # the seeds are the framed sessions of test/lsp/*.lsp (test/lsp.sh
 # --frames), and each input goes to the server's stdin.
@@ -52,6 +58,9 @@ if [ "$cmd" = lsp ]; then
 		echo "$work/seed.$k"
 	done >"$work/seeds"
 	args=${ARGS:-"--std $root/std"}
+elif [ "$cmd" = cparse ]; then
+	find "$root/test/cparse" -name vendor -prune -o -name '*.h' -print | LC_ALL=C sort >"$work/seeds"
+	args="-I $root/test/cparse/pp -I $root/test/cparse/pp/inc/a -I $root/test/cparse/layout -I $root/test/cparse/decl ${ARGS:-}"
 else
 	find "$root/test" -name '*.mt' | LC_ALL=C sort >"$work/seeds"
 fi
@@ -122,6 +131,74 @@ program
 struct
 &mut
 &<u8 in pool>
+EOF
+# The C preprocessor's and declaration parser's instead.
+[ "$cmd" = cparse ] && cat >"$work/dict" <<'EOF'
+\n#define 
+\n#define F(a, b...) 
+\n#undef 
+\n#if 
+\n#ifdef 
+\n#ifndef 
+\n#elif 
+\n#else\n
+\n#endif\n
+\n#include "
+\n#include <
+\n#include_next <
+\n#pragma once\n
+\n#pragma pack(push, 1)\n
+\n#error 
+\n#line 
+#
+##
+\\\n
+__VA_ARGS__
+__VA_OPT__(
+defined(
+__has_include(
+__FILE__
+__LINE__
+__COUNTER__
+/*
+*/
+//
+"
+'
+L"
+(
+)
+,
+...
+0x
+18446744073709551616
+1e+
+/ 0
+<<
+? 
+: 
+struct 
+union 
+enum 
+typedef 
+{
+}
+[
+]
+;
+*
+: 3;
+__attribute__((packed))
+__attribute__((aligned(
+_Alignas(
+_Static_assert(
+sizeof(
+__builtin_offsetof(
+(*)(
+unsigned long long 
+\303\251
+\377
+\000
 EOF
 ndict=$(wc -l <"$work/dict" | tr -d ' ')
 

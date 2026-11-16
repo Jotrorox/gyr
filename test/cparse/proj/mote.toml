@@ -1,0 +1,14 @@
+[package]
+name = "cproj"
+
+[target]
+device = "attiny85"
+
+# The directories #include searches, after -I and before the bundled
+# headers (docs/cparse.md §7.3), relative to this file.
+[c]
+headers = [
+    "inc",      # the vendor's
+    "inc/more",
+]
+stack_bound = 128

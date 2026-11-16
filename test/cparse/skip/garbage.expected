@@ -1,0 +1,25 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+garbage.h:4: var int first
+garbage.h:8: var int missing_semicolon
+garbage.h:16: var int third
+garbage.h:18: var int fourth
+garbage.h:21: fn int ok_again(void)
+garbage.h:24: var int last
+skipped:
+  garbage.h:5: this is not C ;: expected a type before 'this'
+  garbage.h:6: 42 ;: expected a type before '42'
+  garbage.h:7: + - * / ;: expected a type before '+'
+  garbage.h:8: missing_semicolon: expected ';' before 'int'
+  garbage.h:10: x = 5 ;: expected a type before 'x'
+  garbage.h:11: if ( x ) { y: expected a type before 'if'
+  garbage.h:12: class Foo { public : int: expected a type before 'class'
+  garbage.h:13: namespace ns { int inside ;: expected a type before 'namespace'
+  garbage.h:14: template < typename T > T: expected a type before 'template'
+  garbage.h:15: int ( ( unbalanced ;: unbalanced brackets
+  garbage.h:17: }: expected a type before '}'
+  garbage.h:19: return 0 ;: expected a type before 'return'
+  garbage.h:20: "a string" ;: expected a type before '"a string"'
+  garbage.h:22: @ ` $ ;: expected a type before '@'
+  garbage.h:23: int 3bad ;: expected a name before '3bad'
+summary: 0 typedefs, 0 structs, 0 unions, 0 enums, 1 functions, 5 variables, 0 with a body, 0 constants, 15 skipped
+--- exit 0

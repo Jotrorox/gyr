@@ -1,0 +1,13 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+static_assert.h:5: struct s: size 8, align 4
+       0       char a
+       4       int b
+static_assert.h:13: struct with_assert: size 8, align 4
+       0       int x
+       4       int y
+static_assert.h:20: var int after
+skipped:
+  static_assert.h:9: _Static_assert: the assertion fails here
+  static_assert.h:10: _Static_assert: the assertion fails here
+summary: 0 typedefs, 2 structs, 0 unions, 0 enums, 0 functions, 1 variables, 0 with a body, 0 constants, 2 skipped
+--- exit 0

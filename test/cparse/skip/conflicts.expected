@@ -1,0 +1,26 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+conflicts.h:4: struct s: size 4, align 4
+       0       int a
+conflicts.h:8: typedef t = int: size 4, align 4
+conflicts.h:10: fn int f(int)
+conflicts.h:13: var extern int v
+conflicts.h:16: enum e1: unsigned int
+         DUP = 0
+conflicts.h:19: enum e3: unsigned int
+         E3 = 0
+conflicts.h:22: var int still_read
+skipped:
+  conflicts.h:5: struct s { int b ;: struct 's' is defined twice
+  conflicts.h:6: union s ;: 's' is declared as another kind of tag
+  conflicts.h:7: enum s { S_A } ;: 's' is declared as another kind of tag
+  conflicts.h:9: t: 't' is already declared with another type
+  conflicts.h:11: f: 'f' is already declared with another type
+  conflicts.h:12: f: 'f' is already declared with another type
+  conflicts.h:14: v: 'v' is already declared with another type
+  conflicts.h:15: t: 't' is already declared as something else
+  conflicts.h:17: enum e2 { DUP , OTHER: enumerator 'DUP' is already declared
+  conflicts.h:18: f: 'f' is already declared as something else
+  conflicts.h:20: enum e3 { E3_AGAIN } ;: enum 'e3' is defined twice
+  conflicts.h:21: struct nested_twice { struct nested_twice {: struct 'nested_twice' is defined twice
+summary: 1 typedefs, 1 structs, 0 unions, 2 enums, 1 functions, 2 variables, 0 with a body, 0 constants, 12 skipped
+--- exit 0

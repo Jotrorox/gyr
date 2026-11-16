@@ -1,0 +1,19 @@
+ok 1 1 2 0
+--- stderr
+err_macro_args.h:9:1: error: macro 'TWO' takes 2 arguments, not 1
+   9 | TWO(1)
+     | ^~~
+err_macro_args.h:11:1: error: macro 'TWO' takes 2 arguments, not 3
+  11 | TWO(1, 2, 3)
+     | ^~~
+err_macro_args.h:13:1: error: macro 'ZERO' takes 0 arguments, not 1
+  13 | ZERO(1)
+     | ^~~~
+err_macro_args.h:15:1: error: macro 'ONE' takes 1 argument, not 2
+  15 | ONE(1, 2)
+     | ^~~
+err_macro_args.h:18:1: error: the argument list of macro 'ONE' has no ')'
+  18 | ONE(1, (2
+     | ^~~
+5 errors generated.
+--- exit 1

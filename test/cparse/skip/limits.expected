@@ -1,0 +1,11 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+limits.h:5: var extern int a[2][2147483647]
+limits.h:9: var int after
+skipped:
+  limits.h:3: extern char too_big [ 0x7fffffff +: the array's size is negative
+  limits.h:4: struct big { char a [: the struct is larger than CPARSE_MAX_SIZE
+  limits.h:6: struct ok { int x ;: the alignment is not a power of two
+  limits.h:7: struct ok2 { int x ;: 'n' is not a constant
+  limits.h:8: int _Alignas ( 3 ) bad_alignas: the alignment is not a power of two
+summary: 0 typedefs, 0 structs, 0 unions, 0 enums, 0 functions, 2 variables, 0 with a body, 0 constants, 5 skipped
+--- exit 0

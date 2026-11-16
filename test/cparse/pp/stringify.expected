@@ -1,0 +1,9 @@
+"abc"
+"a + b"
+"\"quoted \\n\" 'c' '\\\\'"
+"N"
+"42"
+""
+"1" "2"
+"value of " "count"
+--- exit 0

@@ -1,0 +1,199 @@
+abi arm: char unsigned, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums short
+skipped:
+  pico-sdk/src/common/pico_base_headers/include/pico.h:22: __PICO_STRING: a function-like macro
+  pico-sdk/src/common/pico_base_headers/include/pico.h:23: __PICO_XSTRING: a function-like macro
+  pico-sdk/src/common/pico_base_headers/include/pico.h:24: __PICO_CONCAT1: a function-like macro
+  pico-sdk/src/common/pico_base_headers/include/pico/assert.h:32: PARAM_ASSERTIONS_ENABLED: a function-like macro
+  pico-sdk/src/common/pico_base_headers/include/pico/assert.h:34: invalid_params_if: a function-like macro
+  pico-sdk/src/common/pico_base_headers/include/pico/assert.h:35: valid_params_if: a function-like macro
+  pico-sdk/src/common/pico_base_headers/include/pico/assert.h:36: hard_assert_if: a function-like macro
+  pico-sdk/src/common/pico_base_headers/include/pico/assert.h:37: invalid_params_if_and_return: a function-like macro
+  pico-sdk/src/common/pico_base_headers/include/pico/assert.h:46: hard_assert: 'assert' is not a constant
+  pico-sdk/src/common/pico_base_headers/include/pico/types.h:91: ABSOLUTE_TIME_INITIALIZED_VAR: a function-like macro
+  pico-sdk/src/common/pico_base_headers/include/pico/types.h:96: PICO_INCLUDE_RTC_DATETIME: 'PICO_RP2040' is not a constant
+  pico-sdk/src/common/pico_base_headers/include/pico/types.h:118: bool_to_bit: a function-like macro
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/platform_defs.h:16: _u: a function-like macro
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/platform_defs.h:168: REG_FIELD_WIDTH: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_compiler/include/pico/platform/compiler.h:73: __weak: '__attribute__' is not a constant
+  pico-sdk/src/rp2_common/pico_platform_compiler/include/pico/platform/compiler.h:79: GCC_Like_Pragma: '_Pragma' is not a constant
+  pico-sdk/src/rp2_common/pico_platform_compiler/include/pico/platform/compiler.h:88: Clang_Pragma: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_compiler/include/pico/platform/compiler.h:93: GCC_Pragma: '_Pragma' is not a constant
+  pico-sdk/src/rp2_common/pico_platform_compiler/include/pico/platform/compiler.h:111: __packed_aligned: '__attribute__' is not a constant
+  pico-sdk/src/rp2_common/pico_platform_compiler/include/pico/platform/compiler.h:125: __force_inline: '__inline__' is not a constant
+  pico-sdk/src/rp2_common/pico_platform_compiler/include/pico/platform/compiler.h:132: count_of: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_compiler/include/pico/platform/compiler.h:139: MAX: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_compiler/include/pico/platform/compiler.h:146: MIN: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_compiler/include/pico/platform/compiler.h:155: pico_default_asm: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_compiler/include/pico/platform/compiler.h:156: pico_default_asm_volatile: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_compiler/include/pico/platform/compiler.h:157: pico_default_asm_goto: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_compiler/include/pico/platform/compiler.h:158: pico_default_asm_volatile_goto: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_compiler/include/pico/platform/compiler.h:183: __check_type_compatible: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_compiler/include/pico/platform/compiler.h:185: WRAPPER_FUNC: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_compiler/include/pico/platform/compiler.h:186: REAL_FUNC: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_sections/include/pico/platform/sections.h:25: __after_data: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_sections/include/pico/platform/sections.h:41: __not_in_flash: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_sections/include/pico/platform/sections.h:60: __scratch_x: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_sections/include/pico/platform/sections.h:79: __scratch_y: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_sections/include/pico/platform/sections.h:98: __uninitialized_ram: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_sections/include/pico/platform/sections.h:114: __in_flash: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_sections/include/pico/platform/sections.h:132: __not_in_flash_func: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_sections/include/pico/platform/sections.h:153: __time_critical_func: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_sections/include/pico/platform/sections.h:169: __no_inline_not_in_flash_func: a function-like macro
+  pico-sdk/src/rp2_common/pico_platform_panic/include/pico/platform/panic.h:36: panic_compact: a function-like macro
+  pico-sdk/src/rp2350/pico_platform/include/pico/platform.h:224: host_safe_hw_ptr: a function-like macro
+  pico-sdk/src/rp2350/pico_platform/include/pico/platform.h:225: native_safe_hw_ptr: a function-like macro
+  pico-sdk/src/rp2350/pico_platform/include/pico/platform.h:284: __fast_mul: a function-like macro
+  pico-sdk/src/rp2_common/hardware_base/include/hardware/address_mapped.h:55: check_hw_layout: a function-like macro
+  pico-sdk/src/rp2_common/hardware_base/include/hardware/address_mapped.h:56: check_hw_size: a function-like macro
+  pico-sdk/src/rp2_common/hardware_base/include/hardware/address_mapped.h:84: _REG_: a function-like macro
+  pico-sdk/src/rp2_common/hardware_base/include/hardware/address_mapped.h:87: hw_alias_check_addr: a function-like macro
+  pico-sdk/src/rp2_common/hardware_base/include/hardware/address_mapped.h:111: hw_set_alias_untyped: a function-like macro
+  pico-sdk/src/rp2_common/hardware_base/include/hardware/address_mapped.h:112: hw_clear_alias_untyped: a function-like macro
+  pico-sdk/src/rp2_common/hardware_base/include/hardware/address_mapped.h:113: hw_xor_alias_untyped: a function-like macro
+  pico-sdk/src/rp2_common/hardware_base/include/hardware/address_mapped.h:122: hw_set_alias: a function-like macro
+  pico-sdk/src/rp2_common/hardware_base/include/hardware/address_mapped.h:123: hw_clear_alias: a function-like macro
+  pico-sdk/src/rp2_common/hardware_base/include/hardware/address_mapped.h:124: hw_xor_alias: a function-like macro
+  pico-sdk/src/rp2_common/hardware_base/include/hardware/address_mapped.h:125: xip_noalloc_alias: a function-like macro
+  pico-sdk/src/rp2_common/hardware_base/include/hardware/address_mapped.h:126: xip_nocache_alias: a function-like macro
+  pico-sdk/src/rp2_common/hardware_base/include/hardware/address_mapped.h:127: xip_nocache_noalloc_alias: a function-like macro
+  pico-sdk/src/rp2350/hardware_structs/include/hardware/structs/interp.h:83: interp0_hw: expected a constant expression before '&'
+  pico-sdk/src/rp2350/hardware_structs/include/hardware/structs/interp.h:84: interp1_hw: expected a constant expression before '&'
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:130: isr_timer0_0: 'isr_irq0' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:131: isr_timer0_1: 'isr_irq1' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:132: isr_timer0_2: 'isr_irq2' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:133: isr_timer0_3: 'isr_irq3' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:134: isr_timer1_0: 'isr_irq4' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:135: isr_timer1_1: 'isr_irq5' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:136: isr_timer1_2: 'isr_irq6' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:137: isr_timer1_3: 'isr_irq7' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:138: isr_pwm_wrap_0: 'isr_irq8' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:139: isr_pwm_wrap_1: 'isr_irq9' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:140: isr_dma_0: 'isr_irq10' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:141: isr_dma_1: 'isr_irq11' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:142: isr_dma_2: 'isr_irq12' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:143: isr_dma_3: 'isr_irq13' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:144: isr_usbctrl: 'isr_irq14' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:145: isr_pio0_0: 'isr_irq15' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:146: isr_pio0_1: 'isr_irq16' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:147: isr_pio1_0: 'isr_irq17' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:148: isr_pio1_1: 'isr_irq18' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:149: isr_pio2_0: 'isr_irq19' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:150: isr_pio2_1: 'isr_irq20' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:151: isr_io_bank0: 'isr_irq21' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:152: isr_io_bank0_ns: 'isr_irq22' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:153: isr_io_qspi: 'isr_irq23' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:154: isr_io_qspi_ns: 'isr_irq24' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:155: isr_sio_fifo: 'isr_irq25' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:156: isr_sio_bell: 'isr_irq26' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:157: isr_sio_fifo_ns: 'isr_irq27' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:158: isr_sio_bell_ns: 'isr_irq28' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:159: isr_sio_mtimecmp: 'isr_irq29' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:160: isr_clocks: 'isr_irq30' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:161: isr_spi0: 'isr_irq31' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:162: isr_spi1: 'isr_irq32' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:163: isr_uart0: 'isr_irq33' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:164: isr_uart1: 'isr_irq34' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:165: isr_adc_fifo: 'isr_irq35' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:166: isr_i2c0: 'isr_irq36' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:167: isr_i2c1: 'isr_irq37' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:168: isr_otp: 'isr_irq38' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:169: isr_trng: 'isr_irq39' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:170: isr_proc0_cti: 'isr_irq40' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:171: isr_proc1_cti: 'isr_irq41' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:172: isr_pll_sys: 'isr_irq42' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:173: isr_pll_usb: 'isr_irq43' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:174: isr_powman_pow: 'isr_irq44' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:175: isr_powman_timer: 'isr_irq45' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:176: isr_spare_0: 'isr_irq46' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:177: isr_spare_1: 'isr_irq47' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:178: isr_spare_2: 'isr_irq48' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:179: isr_spare_3: 'isr_irq49' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:180: isr_spare_4: 'isr_irq50' is not a constant
+  pico-sdk/src/rp2350/hardware_regs/include/hardware/regs/intctrl.h:181: isr_spare_5: 'isr_irq51' is not a constant
+  pico-sdk/src/rp2350/pico_platform/include/pico/platform/cpu_regs.h:22: ARM_CPU_PREFIXED: a function-like macro
+  pico-sdk/src/rp2_common/hardware_gpio/include/hardware/gpio.h:1418: CU_REGISTER_DEBUG_PINS: a function-like macro
+  pico-sdk/src/rp2_common/hardware_gpio/include/hardware/gpio.h:1419: CU_SELECT_DEBUG_PINS: a function-like macro
+  pico-sdk/src/rp2_common/hardware_gpio/include/hardware/gpio.h:1420: DEBUG_PINS_ENABLED: a function-like macro
+  pico-sdk/src/rp2_common/hardware_gpio/include/hardware/gpio.h:1431: DEBUG_PINS_SET: a function-like macro
+  pico-sdk/src/rp2_common/hardware_gpio/include/hardware/gpio.h:1432: DEBUG_PINS_CLR: a function-like macro
+  pico-sdk/src/rp2_common/hardware_gpio/include/hardware/gpio.h:1433: DEBUG_PINS_XOR: a function-like macro
+  pico-sdk/src/rp2_common/hardware_sync_spin_lock/include/hardware/sync/spin_lock.h:88: SW_SPIN_LOCK_TYPE: 'volatile' is not a constant
+  pico-sdk/src/rp2_common/hardware_sync_spin_lock/include/hardware/sync/spin_lock.h:95: SW_SPIN_LOCK_INSTANCE: a function-like macro
+  pico-sdk/src/rp2_common/hardware_sync_spin_lock/include/hardware/sync/spin_lock.h:102: SW_SPIN_LOCK_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_sync_spin_lock/include/hardware/sync/spin_lock.h:109: SW_SPIN_LOCK_IS_LOCKED: a function-like macro
+  pico-sdk/src/rp2_common/hardware_sync_spin_lock/include/hardware/sync/spin_lock.h:114: SW_SPIN_LOCK_LOCK: a function-like macro
+  pico-sdk/src/rp2_common/hardware_sync_spin_lock/include/hardware/sync/spin_lock.h:158: SW_SPIN_TRY_LOCK: a function-like macro
+  pico-sdk/src/rp2_common/hardware_sync_spin_lock/include/hardware/sync/spin_lock.h:199: SW_SPIN_LOCK_UNLOCK: a function-like macro
+  pico-sdk/src/rp2_common/hardware_sync/include/hardware/sync.h:363: remove_volatile_cast: a function-like macro
+  pico-sdk/src/rp2_common/hardware_sync/include/hardware/sync.h:364: remove_volatile_cast_no_barrier: a function-like macro
+  pico-sdk/src/rp2_common/hardware_dma/include/hardware/dma.h:56: DMA_IRQ_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_riscv/include/hardware/riscv.h:26: _riscv_read_csr: a function-like macro
+  pico-sdk/src/rp2_common/hardware_riscv/include/hardware/riscv.h:32: _riscv_write_csr: a function-like macro
+  pico-sdk/src/rp2_common/hardware_riscv/include/hardware/riscv.h:40: _riscv_set_csr: a function-like macro
+  pico-sdk/src/rp2_common/hardware_riscv/include/hardware/riscv.h:48: _riscv_clear_csr: a function-like macro
+  pico-sdk/src/rp2_common/hardware_riscv/include/hardware/riscv.h:56: _riscv_read_write_csr: a function-like macro
+  pico-sdk/src/rp2_common/hardware_riscv/include/hardware/riscv.h:66: _riscv_read_set_csr: a function-like macro
+  pico-sdk/src/rp2_common/hardware_riscv/include/hardware/riscv.h:76: _riscv_read_clear_csr: a function-like macro
+  pico-sdk/src/rp2_common/hardware_riscv/include/hardware/riscv.h:88: riscv_read_csr: a function-like macro
+  pico-sdk/src/rp2_common/hardware_riscv/include/hardware/riscv.h:89: riscv_write_csr: a function-like macro
+  pico-sdk/src/rp2_common/hardware_riscv/include/hardware/riscv.h:90: riscv_set_csr: a function-like macro
+  pico-sdk/src/rp2_common/hardware_riscv/include/hardware/riscv.h:91: riscv_clear_csr: a function-like macro
+  pico-sdk/src/rp2_common/hardware_riscv/include/hardware/riscv.h:92: riscv_read_write_csr: a function-like macro
+  pico-sdk/src/rp2_common/hardware_riscv/include/hardware/riscv.h:93: riscv_read_set_csr: a function-like macro
+  pico-sdk/src/rp2_common/hardware_riscv/include/hardware/riscv.h:94: riscv_read_clear_csr: a function-like macro
+  pico-sdk/src/rp2_common/hardware_hazard3/include/hardware/hazard3/instructions.h:108: __hazard3_bextm: a function-like macro
+  pico-sdk/src/rp2_common/hardware_hazard3/include/hardware/hazard3/instructions.h:122: __hazard3_bextmi: a function-like macro
+  pico-sdk/src/rp2_common/hardware_hazard3/include/hardware/hazard3/instructions.h:135: __hazard3_block: a function-like macro
+  pico-sdk/src/rp2_common/hardware_hazard3/include/hardware/hazard3/instructions.h:141: __hazard3_unblock: a function-like macro
+  pico-sdk/src/rp2_common/hardware_hazard3/include/hardware/hazard3.h:33: hazard3_irqarray_read: a function-like macro
+  pico-sdk/src/rp2_common/hardware_hazard3/include/hardware/hazard3.h:39: hazard3_irqarray_write: a function-like macro
+  pico-sdk/src/rp2_common/hardware_hazard3/include/hardware/hazard3.h:45: hazard3_irqarray_set: a function-like macro
+  pico-sdk/src/rp2_common/hardware_hazard3/include/hardware/hazard3.h:51: hazard3_irqarray_clear: a function-like macro
+  pico-sdk/src/rp2_common/hardware_timer/include/hardware/timer.h:77: TIMER_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_timer/include/hardware/timer.h:93: TIMER_INSTANCE: a function-like macro
+  pico-sdk/src/rp2_common/hardware_timer/include/hardware/timer.h:111: TIMER_ALARM_IRQ_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_timer/include/hardware/timer.h:129: TIMER_ALARM_NUM_FROM_IRQ: a function-like macro
+  pico-sdk/src/rp2_common/hardware_timer/include/hardware/timer.h:147: TIMER_NUM_FROM_IRQ: a function-like macro
+  pico-sdk/src/rp2_common/hardware_timer/include/hardware/timer.h:182: PICO_DEFAULT_TIMER_INSTANCE: a function-like macro
+  pico-sdk/src/rp2_common/hardware_i2c/include/hardware/i2c.h:71: i2c0: expected a constant expression before '&'
+  pico-sdk/src/rp2_common/hardware_i2c/include/hardware/i2c.h:72: i2c1: expected a constant expression before '&'
+  pico-sdk/src/rp2_common/hardware_i2c/include/hardware/i2c.h:166: I2C_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_i2c/include/hardware/i2c.h:179: I2C_INSTANCE: a function-like macro
+  pico-sdk/src/rp2_common/hardware_i2c/include/hardware/i2c.h:195: I2C_DREQ_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_i2c/include/hardware/i2c.h:210: i2c_hw_index: a function-like macro
+  pico-sdk/src/rp2_common/hardware_interp/include/hardware/interp.h:46: interp0: expected a constant expression before '&'
+  pico-sdk/src/rp2_common/hardware_interp/include/hardware/interp.h:47: interp1: expected a constant expression before '&'
+  pico-sdk/src/rp2_common/hardware_interp/include/hardware/interp.h:79: interp_lane_claim: 'interp_claim_lane' is not a constant
+  pico-sdk/src/rp2_common/hardware_interp/include/hardware/interp.h:97: interp_lane_unclaim: 'interp_unclaim_lane' is not a constant
+  pico-sdk/src/rp2_common/hardware_interp/include/hardware/interp.h:445: interp_add_accumulater: a function-like macro
+  pico-sdk/src/rp2_common/hardware_pio/include/hardware/pio.h:178: PIO_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_pio/include/hardware/pio.h:194: PIO_INSTANCE: a function-like macro
+  pico-sdk/src/rp2_common/hardware_pio/include/hardware/pio.h:206: PIO_FUNCSEL_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_pio/include/hardware/pio.h:229: PIO_DREQ_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_pio/include/hardware/pio.h:241: PIO_IRQ_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_pll/include/hardware/pll.h:83: PLL_RESET_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_pwm/include/hardware/pwm.h:85: PWM_DREQ_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_pwm/include/hardware/pwm.h:95: PWM_GPIO_SLICE_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_pwm/include/hardware/pwm.h:580: PWM_DEFAULT_IRQ_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_pwm/include/hardware/pwm.h:583: isr_pwm_wrap: 'isr_irq8' is not a constant
+  pico-sdk/src/rp2_common/hardware_rcp/include/hardware/rcp.h:29: __rcpinline: '__inline__' is not a constant
+  pico-sdk/src/rp2_common/hardware_rcp/include/hardware/rcp.h:37: rcp_asm: 'pico_default_asm_volatile' is not a constant
+  pico-sdk/src/rp2_common/hardware_rcp/include/hardware/rcp.h:86: rcp_canary_get: a function-like macro
+  pico-sdk/src/rp2_common/hardware_rcp/include/hardware/rcp.h:96: rcp_canary_get_nodelay: a function-like macro
+  pico-sdk/src/rp2_common/hardware_rcp/include/hardware/rcp.h:107: rcp_canary_check: a function-like macro
+  pico-sdk/src/rp2_common/hardware_rcp/include/hardware/rcp.h:115: rcp_canary_check_nodelay: a function-like macro
+  pico-sdk/src/rp2_common/hardware_rcp/include/hardware/rcp.h:269: rcp_count_set: a function-like macro
+  pico-sdk/src/rp2_common/hardware_rcp/include/hardware/rcp.h:274: rcp_count_set_nodelay: a function-like macro
+  pico-sdk/src/rp2_common/hardware_rcp/include/hardware/rcp.h:281: rcp_count_check: a function-like macro
+  pico-sdk/src/rp2_common/hardware_rcp/include/hardware/rcp.h:286: rcp_count_check_nodelay: a function-like macro
+  pico-sdk/src/rp2_common/hardware_spi/include/hardware/spi.h:106: SPI_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_spi/include/hardware/spi.h:119: SPI_INSTANCE: a function-like macro
+  pico-sdk/src/rp2_common/hardware_spi/include/hardware/spi.h:135: SPI_DREQ_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_uart/include/hardware/uart.h:122: UART_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_uart/include/hardware/uart.h:135: UART_INSTANCE: a function-like macro
+  pico-sdk/src/rp2_common/hardware_uart/include/hardware/uart.h:152: UART_DREQ_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_uart/include/hardware/uart.h:166: UART_CLOCK_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_uart/include/hardware/uart.h:181: UART_FUNCSEL_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_uart/include/hardware/uart.h:196: UART_IRQ_NUM: a function-like macro
+  pico-sdk/src/rp2_common/hardware_uart/include/hardware/uart.h:209: UART_RESET_NUM: a function-like macro
+summary: 98 typedefs, 55 structs, 8 unions, 30 enums, 261 functions, 5 variables, 587 with a body, 41378 constants, 196 skipped

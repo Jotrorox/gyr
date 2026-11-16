@@ -1,0 +1,7 @@
+before
+--- stderr
+err_expand_depth.h:267:1: error: macro expansions nested deeper than CPP_MAX_EXPAND_DEPTH = 200
+ 267 | M0
+     | ^~
+1 error generated.
+--- exit 1

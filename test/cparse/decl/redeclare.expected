@@ -1,0 +1,13 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+redeclare.h:4: typedef uint = unsigned int: size 4, align 4
+redeclare.h:7: fn int f(int a)
+redeclare.h:10: fn int g()
+redeclare.h:12: var extern int v
+redeclare.h:14: var extern int arr[]
+redeclare.h:18: struct s: size 4, align 4
+       0       int a
+redeclare.h:20: enum e: unsigned int
+         E_A = 0
+redeclare.h:22: inline static inline int h(void)
+summary: 1 typedefs, 1 structs, 0 unions, 1 enums, 2 functions, 2 variables, 1 with a body, 0 constants, 0 skipped
+--- exit 0

@@ -1,0 +1,21 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+typedef_names.h:4: typedef value = int: size 4, align 4
+typedef_names.h:5: typedef value_s = struct value: size 4, align 4
+typedef_names.h:6: struct value: size 4, align 4
+       0       value value
+typedef_names.h:7: struct other: size 8, align 4
+       0       value_s value
+       4       int size
+typedef_names.h:8: fn void take(value value)
+typedef_names.h:9: fn void take2(value, value_s *value_s)
+typedef_names.h:10: typedef size = unsigned int: size 4, align 4
+typedef_names.h:11: fn void sized(size size)
+typedef_names.h:12: struct size: size 4, align 4
+       0       size size
+typedef_names.h:13: enum size_e: unsigned int
+         size_e = 0
+typedef_names.h:14: fn value identity(value v)
+typedef_names.h:15: var extern value (*indirect)(value)
+typedef_names.h:16: var extern value array[4]
+summary: 3 typedefs, 3 structs, 0 unions, 1 enums, 4 functions, 2 variables, 0 with a body, 0 constants, 0 skipped
+--- exit 0

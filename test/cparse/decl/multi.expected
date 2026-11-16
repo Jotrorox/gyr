@@ -1,0 +1,10 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+inc/first.h:2: typedef first_t = int: size 4, align 4
+inc/first.h:3: struct first: size 4, align 4
+       0       first_t a
+multi.h:5: struct second: size 8, align 4
+       0       struct first f
+       4       first_t b
+inc/first.h:1: const FROM_FIRST = 1: int
+summary: 1 typedefs, 2 structs, 0 unions, 0 enums, 0 functions, 0 variables, 0 with a body, 1 constants, 0 skipped
+--- exit 0

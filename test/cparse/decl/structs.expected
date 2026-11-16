@@ -1,0 +1,54 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+structs.h:6: struct point: size 8, align 4
+       0       int x
+       4       int y
+structs.h:7: struct rect: size 16, align 4
+       0       struct point min
+       8       struct point max
+structs.h:8: struct list: size 12, align 4
+       0       struct list *next
+       4       struct list *prev
+       8       void *item
+structs.h:9: struct tree: size 16, align 4
+       0       struct tree *left
+       4       struct tree *right
+       8       struct point at
+structs.h:10: struct uses_forward: size 4, align 4
+       0       struct forward *f
+structs.h:11: struct forward: size 1, align 1
+       0       char c
+structs.h:14: struct inner: size 4, align 2
+       0       short a
+       2       short b
+structs.h:15: struct <anon 1>: size 8, align 4
+       0       int anon_x
+       4       int anon_y
+structs.h:16: union <anon 2>: size 4, align 4
+       0       int as_int
+       0       float as_float
+structs.h:12: struct outer: size 24, align 4
+       0       int kind
+       4       struct inner in
+       8       struct <anon 1>
+      16       union <anon 2>
+      20       struct inner again
+structs.h:19: struct with_arrays: size 48, align 4
+       0       char name[16]
+      16       int values[4]
+      32       struct point pts[2]
+structs.h:20: struct <anon 3>: size 4, align 4
+       0       int a
+structs.h:20: typedef anon_t = struct <anon 3>: size 4, align 4
+structs.h:21: struct tagged: size 4, align 4
+       0       int a
+structs.h:21: typedef tagged_t = struct tagged: size 4, align 4
+structs.h:21: typedef tagged_ref = struct tagged *: size 4, align 4
+structs.h:22: struct empty_gnu: size 0, align 1
+structs.h:23: struct declared_inside: size 4, align 4
+       0       int v
+structs.h:23: struct holder: size 4, align 4
+       0       struct declared_inside *ptr
+structs.h:24: var extern struct declared_inside inside
+structs.h:25: fn struct point origin(void)
+summary: 3 typedefs, 15 structs, 1 unions, 0 enums, 1 functions, 1 variables, 0 with a body, 0 constants, 0 skipped
+--- exit 0

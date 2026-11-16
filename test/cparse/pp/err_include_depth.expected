@@ -1,0 +1,70 @@
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+depth
+--- stderr
+err_include_depth.h:6:10: error: #include nested deeper than CPP_MAX_INCLUDE_DEPTH = 64
+   6 | #include "err_include_depth.h"
+     |          ^~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

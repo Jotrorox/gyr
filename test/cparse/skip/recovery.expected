@@ -1,0 +1,26 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+recovery.h:5: var int after_struct
+recovery.h:7: var int after_enum
+recovery.h:9: var int after_init
+recovery.h:11: var int after_body
+recovery.h:13: var int after_inline
+recovery.h:15: var int after_typedef
+recovery.h:17: var int after_use
+recovery.h:18: var int good
+recovery.h:19: var int after_list
+recovery.h:20: struct ok: size 4, align 4
+       0       int a
+recovery.h:20: var struct ok ok_one
+recovery.h:21: var int last
+skipped:
+  recovery.h:4: struct bad_member { __int128 x ;: __int128 is not supported
+  recovery.h:6: enum bad_enum { A = 1: 'unknown_name' is not a constant
+  recovery.h:8: __int128 with_init = { 1 ,: __int128 is not supported
+  recovery.h:10: __int128 function_with_body ( void ) {: __int128 is not supported
+  recovery.h:12: static inline __int128 inline_with_body ( int: __int128 is not supported
+  recovery.h:14: typedef struct { _Complex double z: _Complex is not supported
+  recovery.h:16: bad_typedef_t uses_the_missing_typedef ;: expected a type before 'bad_typedef_t'
+  recovery.h:18: good: expected a name before '__int128'
+  recovery.h:20: ok_one: expected a name before '__int128'
+summary: 0 typedefs, 1 structs, 0 unions, 0 enums, 0 functions, 11 variables, 0 with a body, 0 constants, 9 skipped
+--- exit 0

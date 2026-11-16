@@ -1,0 +1,6 @@
+arm_v6m
+not_the_others
+char_is_unsigned
+4 4 4 8 8
+2147483647 2147483647L long unsigned int unsigned int
+--- exit 0

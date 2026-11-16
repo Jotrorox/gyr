@@ -1,0 +1,21 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+typedefs.h:4: typedef word = int: size 4, align 4
+typedefs.h:5: typedef word_ptr = word *: size 4, align 4
+typedefs.h:5: typedef word_pair = word [2]: size 8, align 4
+typedefs.h:5: typedef word_fn = word (*)(word): size 4, align 4
+typedefs.h:6: typedef word_ptr_ptr = word_ptr *: size 4, align 4
+typedefs.h:7: typedef cword = const word: size 4, align 4
+typedefs.h:8: typedef cword_ptr = cword *: size 4, align 4
+typedefs.h:10: typedef pairs = word_pair [3]: size 24, align 4
+typedefs.h:11: typedef node_t = struct node: size 8, align 4
+typedefs.h:12: typedef node_ref = node_t *: size 4, align 4
+typedefs.h:13: struct node: size 8, align 4
+       0       node_ref next
+       4       word value
+typedefs.h:14: typedef binary = int (int, int)
+typedefs.h:15: typedef binary_ptr = binary *: size 4, align 4
+typedefs.h:16: var extern word_pair g_pair
+typedefs.h:17: var extern pairs g_pairs
+typedefs.h:18: fn binary add
+summary: 12 typedefs, 1 structs, 0 unions, 0 enums, 1 functions, 2 variables, 0 with a body, 0 constants, 0 skipped
+--- exit 0

@@ -180,6 +180,12 @@ if [ $# -eq 0 ]; then
 	run http:corpus sh "$root/test/http/run.sh" "$OUT/mote" "$root"
 	run http:corpus_rp2350 sh "$root/test/http/run.sh" "$OUT/mote" "$root" rp2350
 	run size:fmt_write sh "$root/test/fmt/write/size.sh" "$OUT/mote" "$root"
+	# The bundled C preprocessor and declaration parser (docs/cparse.md §9): its
+	# golden headers (test/cparse/**/*.h, at least 80) and the vendor headers,
+	# ESP-IDF's for the ESP32-C3 and the pico-sdk's hardware/*.h, skipped lists golden.
+	run cparse sh "$root/test/cparse/run.sh" "$OUT/mote" "$root"
+	# and its interface, src/cparse.h: literals against C11 6.4.4, the ABIs, the table.
+	run unit:cparse "$OUT/test_cparse" "$root/test/cparse"
 fi
 
 # The golden runner prints one line per failure (or update) and a summary.

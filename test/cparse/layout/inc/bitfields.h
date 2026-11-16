@@ -1,0 +1,24 @@
+/* Included by the bitfields_* cases. */
+struct bf_simple { unsigned a : 3; unsigned b : 5; unsigned c : 8; };
+struct bf_cross { unsigned long a : 30; unsigned long b : 5; };
+struct bf_char_units { unsigned char a : 4; unsigned char b : 6; unsigned char c : 2; };
+struct bf_mixed_types { unsigned char a : 3; unsigned short b : 9; unsigned long c : 17; };
+struct bf_then_plain { unsigned a : 3; char c; unsigned b : 3; int i; };
+struct bf_char_then_int { char c; unsigned a : 4; };
+struct bf_zero { unsigned a : 3; unsigned : 0; unsigned b : 3; };
+struct bf_zero_char { unsigned a : 3; unsigned char : 0; unsigned b : 3; };
+struct bf_unnamed { unsigned a : 3; unsigned : 7; unsigned b : 3; };
+struct bf_long_long { unsigned long long a : 33; unsigned long long b : 33; char c; };
+struct bf_ll_small { char c; unsigned long long a : 3; };
+struct bf_bool { _Bool a : 1; _Bool b : 1; char c; };
+struct bf_signed { int a : 4; signed char b : 4; short c : 12; };
+struct bf_full { unsigned long a : 32; unsigned long b : 1; };
+struct bf_short_run { unsigned short a : 7; unsigned short b : 7; unsigned short c : 7; };
+struct bf_only_unnamed { char c; int : 5; };
+struct bf_only_zero { char c; int : 0; };
+struct bf_only_zero_ll { char c; long long : 0; char d; };
+struct bf_int_run { int a : 10; int b : 10; int c : 10; int d : 10; };
+struct bf_char_in_int { unsigned a : 9; unsigned char b : 7; unsigned char c : 2; };
+struct bf_short_after_char { char c; unsigned short a : 12; unsigned short b : 5; };
+union bf_union { unsigned a : 3; unsigned long b : 20; unsigned char c; };
+struct bf_after_array { char name[3]; unsigned flag : 1; unsigned kind : 4; };

@@ -1,0 +1,11 @@
+1
+int x;
+a b
+"// not a comment" c
+"/* nor this */" d
+'"' e
+f g
+h
+i
+two
+--- exit 0

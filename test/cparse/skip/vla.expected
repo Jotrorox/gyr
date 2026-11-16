@@ -1,0 +1,20 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+vla.h:3: var extern int n
+vla.h:10: var extern int huge[2147483647][2147483647]
+vla.h:11: var extern int fine[4]
+vla.h:18: var int after
+skipped:
+  vla.h:4: extern int by_variable [ n ]: 'n' is not a constant
+  vla.h:5: void star ( int rows ,: a variable length array
+  vla.h:6: extern int by_call [ size (: 'size' is not a constant
+  vla.h:7: extern int negative [ - 1: the array's size is negative
+  vla.h:8: extern int by_float [ 2.5 ]: '2.5' is not an integer constant
+  vla.h:9: extern int divided [ 4 /: division by zero in a constant expression
+  vla.h:12: void vla_param ( int rows ,: 'rows' is not a constant
+  vla.h:13: struct has_vla { int n ;: 'n' is not a constant
+  vla.h:14: extern void void_array [ 4 ]: an array of void
+  vla.h:15: extern int fn_array [ 4 ]: an array of functions
+  vla.h:16: int returns_array ( void ) [: a function returning an array
+  vla.h:17: int returns_function ( void ) (: a function returning a function
+summary: 0 typedefs, 0 structs, 0 unions, 0 enums, 0 functions, 4 variables, 0 with a body, 0 constants, 12 skipped
+--- exit 0

@@ -1,0 +1,282 @@
+/* mote cparse (docs/cparse.md §7): the bundled C parser as a command, the
+ * [c] headers of mote.toml, and the target's C ABI from its manifest. */
+
+#define _XOPEN_SOURCE 700  /* realpath */
+
+#include "cparse.h"
+#include "driver.h"
+#include "manifest.h"
+#include "resolve.h"
+#include "types.h"
+
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+/* ---- mote.toml ---------------------------------------------------------------- */
+
+struct toml {
+	uint32_t file;
+	const char *s;
+	uint32_t i, len;
+};
+
+static void toml_ws(struct toml *t, int newlines)
+{
+	for (;;) {
+		while (t->i < t->len && (t->s[t->i] == ' ' || t->s[t->i] == '\t' || t->s[t->i] == '\r' ||
+					 (newlines && t->s[t->i] == '\n')))
+			t->i++;
+		if (t->i < t->len && t->s[t->i] == '#') {
+			while (t->i < t->len && t->s[t->i] != '\n')
+				t->i++;
+			continue;
+		}
+		return;
+	}
+}
+
+static void toml_line(struct toml *t)
+{
+	while (t->i < t->len && t->s[t->i] != '\n')
+		t->i++;
+}
+
+/* A basic string at t->i into buf: 0, or -1. */
+static int toml_str(struct toml *t, char *buf, size_t cap)
+{
+	size_t n = 0;
+	if (t->i >= t->len || t->s[t->i] != '"')
+		return -1;
+	t->i++;
+	while (t->i < t->len && t->s[t->i] != '"' && t->s[t->i] != '\n') {
+		char c = t->s[t->i++];
+		if (c == '\\' && t->i < t->len)
+			c = t->s[t->i++];
+		if (n + 1 < cap)
+			buf[n++] = c;
+	}
+	if (t->i >= t->len || t->s[t->i] != '"')
+		return -1;
+	t->i++;
+	buf[n] = 0;
+	return 0;
+}
+
+/* [c] headers = ["dir", ...] (and, for the command, [target] device) of
+ * the mote.toml at path. The other keys of [c] are other tasks'. */
+static int toml_read(const char *path, arena *a, const char **dirs, int max, char *device, size_t dcap)
+{
+	int file = diag_load_file(path);
+	if (file < 0)
+		return -1;
+	const struct source_file *f = diag_file((uint32_t)file);
+	struct toml t = {(uint32_t)file, f->text, 0, f->len};
+	const char *slash = strrchr(path, '/');
+	int base = slash ? (int)(slash - path + 1) : 0;
+	int n = 0, bad = 0;
+	char table[32] = "";
+	while (t.i < t.len) {
+		toml_ws(&t, 1);
+		if (t.i >= t.len)
+			break;
+		if (t.s[t.i] == '[') {
+			uint32_t s = ++t.i;
+			while (t.i < t.len && t.s[t.i] != ']' && t.s[t.i] != '\n')
+				t.i++;
+			snprintf(table, sizeof table, "%.*s", (int)(t.i - s), t.s + s);
+			toml_line(&t);
+			continue;
+		}
+		uint32_t ka = t.i;
+		while (t.i < t.len && (t.s[t.i] == '_' || t.s[t.i] == '-' || (t.s[t.i] >= 'a' && t.s[t.i] <= 'z') ||
+				       (t.s[t.i] >= 'A' && t.s[t.i] <= 'Z') || (t.s[t.i] >= '0' && t.s[t.i] <= '9')))
+			t.i++;
+		uint32_t kb = t.i;
+		toml_ws(&t, 0);
+		int is_headers = !strcmp(table, "c") && kb - ka == 7 && !strncmp(t.s + ka, "headers", 7);
+		int is_device = device && !strcmp(table, "target") && kb - ka == 6 && !strncmp(t.s + ka, "device", 6);
+		if (t.i >= t.len || t.s[t.i] != '=' || (!is_headers && !is_device)) {
+			/* another table's line, which may be an array over several lines */
+			int depth = 0;
+			while (t.i < t.len && (t.s[t.i] != '\n' || depth > 0)) {
+				if (t.s[t.i] == '"') {
+					for (t.i++; t.i < t.len && t.s[t.i] != '"' && t.s[t.i] != '\n'; t.i++)
+						if (t.s[t.i] == '\\')
+							t.i++;
+				} else if (t.s[t.i] == '[') {
+					depth++;
+				} else if (t.s[t.i] == ']') {
+					depth--;
+				} else if (t.s[t.i] == '#') {
+					toml_line(&t);
+					continue;
+				}
+				if (t.i < t.len)
+					t.i++;
+			}
+			continue;
+		}
+		t.i++;
+		toml_ws(&t, 0);
+		span key = {t.file, ka, kb};
+		char v[1024];
+		if (is_device) {
+			if (toml_str(&t, v, sizeof v) == 0)
+				snprintf(device, dcap, "%s", v);
+			toml_line(&t);   /* what is wrong with [target] is mote check's to say */
+			continue;
+		}
+		if (t.i >= t.len || t.s[t.i] != '[') {
+			error_at(key, "[c] headers must be an array of directories, as in headers = [\"vendor/include\"]");
+			bad = 1;
+			toml_line(&t);
+			continue;
+		}
+		t.i++;
+		for (;;) {
+			toml_ws(&t, 1);
+			if (t.i < t.len && t.s[t.i] == ']') {
+				t.i++;
+				break;
+			}
+			uint32_t va = t.i;
+			if (toml_str(&t, v, sizeof v) != 0 || !v[0]) {
+				error_at((span){t.file, va, va + 1}, "[c] headers must be an array of directories, as in "
+					 "headers = [\"vendor/include\"]");
+				bad = 1;
+				toml_line(&t);
+				break;
+			}
+			if (n == max) {
+				error_at((span){t.file, va, t.i}, "[c] headers lists more than the %d directories there is "
+					 "room for (CPP_MAX_DIRS = %d with those of -I)", max, CPP_MAX_DIRS);
+				bad = 1;
+				toml_line(&t);
+				break;
+			}
+			/* relative to the mote.toml that lists it */
+			char full[2200];
+			if (v[0] == '/')
+				snprintf(full, sizeof full, "%s", v);
+			else
+				snprintf(full, sizeof full, "%.*s%s", base, path, v);
+			dirs[n++] = arena_strndup(a, full, strlen(full));
+			toml_ws(&t, 1);
+			if (t.i < t.len && t.s[t.i] == ',')
+				t.i++;
+		}
+	}
+	return bad ? -1 : n;
+}
+
+int cparse_toml_headers(const char *path, arena *a, const char **dirs, int max)
+{
+	return toml_read(path, a, dirs, max, NULL, 0);
+}
+
+/* The mote.toml of the project the header is in: in its directory or one
+ * above, as a program's is found. */
+static int find_toml(const char *input, char *path, size_t cap)
+{
+	const char *slash = strrchr(input, '/');
+	char up[160] = "";
+	for (int depth = 0; depth < 32; depth++) {
+		char dir[1400];
+		struct stat st;
+		snprintf(dir, sizeof dir, "%.*s%s", slash ? (int)(slash - input + 1) : 0, input, up);
+		snprintf(path, cap, "%smote.toml", dir);
+		if (stat(path, &st) == 0 && S_ISREG(st.st_mode))
+			return 1;
+		char *real = realpath(dir[0] ? dir : ".", NULL);
+		int top = !real || !strcmp(real, "/");
+		free(real);
+		if (top)
+			break;
+		strncat(up, "../", sizeof up - strlen(up) - 1);
+	}
+	return 0;
+}
+
+/* ---- the command ----------------------------------------------------------------- */
+
+/* The C ABI of a part: its manifest's arch says which (docs/cparse.md §4.1). */
+static const struct cabi *abi_of_target(const struct opts *o, const char *target, char *defines, size_t cap)
+{
+	struct opts d = *o;
+	struct program p;
+	int loaded;
+	const struct cabi *abi = NULL;
+	char arch[64] = "";
+	d.ninputs = 0;
+	d.target = target;
+	d.need_part = 0;
+	d.no_lock = 1;
+	if (driver_front_end(&d, &p, &loaded) && p.manifest)
+		snprintf(arch, sizeof arch, "%s", p.manifest->arch);
+	else if (!diag_error_count())
+		error_plain("cparse: hal/devices/%s declares no DEVICE", target);
+	types_reset();
+	program_free(&p);
+	if (!arch[0])
+		return NULL;
+	abi = cabi_of_arch(arch);
+	cabi_arch_defines(arch, defines, cap);
+	if (!abi)
+		error_plain("cparse: no C ABI is known for arch %s of target '%s' (give --abi NAME)", arch, target);
+	return abi;
+}
+
+int cmd_cparse(const struct opts *o)
+{
+	if (o->ninputs == 0) {
+		error_plain("cparse: no header (mote cparse FILE.h... [--target PART | --abi NAME] [-I DIR]... "
+			    "[-D NAME[=VALUE]]... [-E | --skipped | --deps | --asserts])");
+		return EXIT_USAGE;
+	}
+	arena a = {0};
+	const char *dirs[CPP_MAX_DIRS];
+	int ndirs = 0, rc = EXIT_OK;
+	char toml[1600], device[64] = "";
+	for (int i = 0; i < o->nc_dirs; i++)
+		dirs[ndirs++] = o->c_dirs[i];
+	if (find_toml(o->inputs[0], toml, sizeof toml)) {
+		int n = toml_read(toml, &a, dirs + ndirs, CPP_MAX_DIRS - ndirs, device, sizeof device);
+		if (n > 0)
+			ndirs += n;
+	}
+	const struct cabi *abi = cabi_default();
+	char arch_defines[200] = "";
+	if (o->abi) {
+		abi = cabi_find(o->abi);
+		if (!abi)
+			error_plain("cparse: no C ABI named '%s' (ilp32, avr, arm, rv32)", o->abi);
+	} else if (o->target || device[0]) {
+		abi = abi_of_target(o, o->target ? o->target : device, arch_defines, sizeof arch_defines);
+	}
+	if (!abi || diag_error_count()) {
+		diag_summary();
+		arena_free(&a);
+		return abi ? EXIT_ERRORS : EXIT_USAGE;
+	}
+	struct cparse t;
+	struct cparse_opts co = {.abi = abi, .dirs = dirs, .ndirs = ndirs, .defs = o->c_defs, .ndefs = o->nc_defs, .arch_defines = arch_defines,
+				 .pp_out = o->pp_only ? stdout : NULL};
+	if (cparse_run(&t, &co, o->inputs, o->ninputs) != 0)
+		rc = EXIT_USAGE;
+	if (o->pp_only)
+		;
+	else if (o->asserts)
+		cparse_dump_asserts(&t, stdout);
+	else
+		cparse_dump(&t, stdout, o->deps ? CPARSE_DUMP_FILES
+				: o->skipped ? CPARSE_DUMP_SKIPPED
+				: CPARSE_DUMP_DECLS | CPARSE_DUMP_SKIPPED | (o->verbose ? CPARSE_DUMP_BUILTIN : 0));
+	fflush(stdout);
+	cparse_free(&t);
+	arena_free(&a);
+	diag_summary();
+	if (rc == EXIT_OK && diag_error_count())
+		rc = EXIT_ERRORS;
+	return rc;
+}

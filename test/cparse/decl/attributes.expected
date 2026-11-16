@@ -1,0 +1,39 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+attributes.h:5: var static int a
+attributes.h:6: var static int b
+attributes.h:7: var static int c
+attributes.h:8: var int d = ...
+attributes.h:9: fn _Noreturn void f1(void)
+attributes.h:10: fn _Noreturn void f2(void)
+attributes.h:11: fn void f3(void)
+attributes.h:12: fn int f4(const char *fmt, ...)
+attributes.h:13: fn void *f5(unsigned int n)
+attributes.h:14: fn void f6(int a, int b)
+attributes.h:15: fn int f7(void)
+attributes.h:16: var extern int g
+attributes.h:17: typedef ext_ll = long long: size 8, align 8
+attributes.h:18: var extern int ext_var
+attributes.h:19: struct s1: size 5, align 1, packed
+       0       char a
+       1       int b
+attributes.h:20: struct s2: size 5, align 1, packed
+       0       char a
+       1       int b
+attributes.h:21: struct s3: size 5, align 1
+       0       char a
+       1       int b
+attributes.h:22: struct s4: size 8, align 8
+       0       char a
+attributes.h:23: typedef aligned_int = int: size 4, align 16
+attributes.h:24: enum small: unsigned char
+         SMALL_A = 0
+         SMALL_B = 1
+attributes.h:25: var void (*fp)(void)
+attributes.h:26: fn void isr(void)
+attributes.h:27: var int **pp2
+attributes.h:28: var extern int old
+attributes.h:29: inline static inline int inl(void)
+attributes.h:30: fn void f8(void)
+attributes.h:31: fn void f9(void)
+summary: 2 typedefs, 4 structs, 0 unions, 1 enums, 10 functions, 9 variables, 1 with a body, 0 constants, 0 skipped
+--- exit 0

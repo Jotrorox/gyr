@@ -1,0 +1,24 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+pointers.h:3: var extern int *p
+pointers.h:4: var extern const int *pc
+pointers.h:5: var extern const int *pc2
+pointers.h:6: var extern int *const cp
+pointers.h:7: var extern const int *const cpc
+pointers.h:8: var extern int **pp
+pointers.h:9: var extern int *const *pcp
+pointers.h:10: var extern int **const cpp
+pointers.h:11: var extern volatile int *pv
+pointers.h:12: var extern const volatile int *pcv
+pointers.h:13: var extern int *restrict pr
+pointers.h:14: var extern int *volatile vp
+pointers.h:15: var extern void *v
+pointers.h:16: var extern const void *cv
+pointers.h:17: var extern char **argv
+pointers.h:18: var extern const char *const names[4]
+pointers.h:19: var extern int *a
+pointers.h:19: var extern int b
+pointers.h:19: var extern int **c
+pointers.h:20: var extern struct opaque *handle
+pointers.h:21: var extern struct opaque **handles
+summary: 0 typedefs, 0 structs, 0 unions, 0 enums, 0 functions, 21 variables, 0 with a body, 0 constants, 0 skipped
+--- exit 0

@@ -1,0 +1,13 @@
+still_read
+--- stderr
+err_include_missing.h:5:10: error: cannot find the header "no/such/header.h"
+   5 | #include "no/such/header.h"
+     |          ^~~~~~~~~~~~~~~~~~
+err_include_missing.h:7:10: error: cannot find the header <no_such_system_header.h>
+   7 | #include <no_such_system_header.h>
+     |          ^~~~~~~~~~~~~~~~~~~~~~~~~
+err_include_missing.h:9:15: error: cannot find the header <next_of_nothing.h>
+   9 | #include_next <next_of_nothing.h>
+     |               ^~~~~~~~~~~~~~~~~~~
+3 errors generated.
+--- exit 1

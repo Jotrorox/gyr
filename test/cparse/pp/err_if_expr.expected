@@ -1,0 +1,55 @@
+done
+--- stderr
+err_if_expr.h:4:7: error: division by zero in #if expression
+   4 | #if 1 / 0
+     |       ^
+err_if_expr.h:7:7: error: division by zero in #if expression
+   7 | #if 1 % 0
+     |       ^
+err_if_expr.h:10:2: error: expected ')' in #if expression
+  10 | #if (1 + 2
+     |  ^~
+err_if_expr.h:13:2: error: #if without an expression
+  13 | #if
+     |  ^~
+err_if_expr.h:16:7: error: unexpected token after #if expression
+  16 | #if 1 2
+     |       ^
+err_if_expr.h:19:2: error: #if expression ends where a value is expected
+  19 | #if 1 +
+     |  ^~
+err_if_expr.h:22:5: error: unexpected operator in #if expression
+  22 | #if * 2
+     |     ^
+err_if_expr.h:25:5: error: not an integer constant in #if expression
+  25 | #if 1.5
+     |     ^~~
+err_if_expr.h:28:5: error: integer constant too large in #if expression
+  28 | #if 99999999999999999999999
+     |     ^~~~~~~~~~~~~~~~~~~~~~~
+err_if_expr.h:31:5: error: unexpected token in #if expression
+  31 | #if "string"
+     |     ^~~~~~~~
+err_if_expr.h:34:14: error: function-like macro is not defined in #if expression
+  34 | #if UNDEFINED(1)
+     |              ^
+err_if_expr.h:37:2: error: expected ':' in #if expression
+  37 | #if 1 ? 2
+     |  ^~
+err_if_expr.h:40:5: error: 'defined' needs a macro name
+  40 | #if defined
+     |     ^~~~~~~
+err_if_expr.h:43:5: error: 'defined' needs a macro name
+  43 | #if defined(X
+     |     ^~~~~~~
+err_if_expr.h:46:5: error: malformed character constant in #if expression
+  46 | #if '' == 0
+     |     ^~
+err_if_expr.h:49:5: error: '__has_include' needs "FILE" or <FILE> in parentheses
+  49 | #if __has_include(x)
+     |     ^~~~~~~~~~~~~
+err_if_expr.h:52:69: error: #if expression nested deeper than CPARSE_MAX_DEPTH = 64
+  52 | #if ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+     |                                                                     ^
+17 errors generated.
+--- exit 1

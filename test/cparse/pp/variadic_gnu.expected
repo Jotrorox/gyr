@@ -1,0 +1,12 @@
+printf("a");
+printf("a %d", 1);
+printf("a %d %d", 1, 2);
+printf("b");
+printf("b %d", 1);
+printf("c");
+printf("c %d", 1);
+n();
+n(1, 2, 3);
+1;
+1;
+--- exit 0

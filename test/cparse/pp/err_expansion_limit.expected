@@ -1,0 +1,7 @@
+before
+--- stderr
+err_expansion_limit.h:9:1: error: one macro's replacement has more than CPP_MAX_EXPANSION = 65536
+   9 | D16(D16(a))
+     | ^~~
+1 error generated.
+--- exit 1

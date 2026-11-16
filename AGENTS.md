@@ -72,7 +72,7 @@ is the short version of the rules both of them set.
 | adopt new output on purpose | `UPDATE=1 ./test/run.sh` (then read the diff) |
 | coverage with enforced floors | `./test/coverage.sh` |
 | Mote against avr-gcc on five programs: the blink gate (≤ 120 bytes) and ≤ 1.10 × avr-gcc -Os; the same five for the RP2040 against arm-none-eabi-gcc -Os, ≤ 1.00, and for the RP2350 against `-mcpu=cortex-m33`, ≤ 1.00 | `bench/size.sh` (`UPDATE=1` rewrites `bench/sizes.txt` and `bench/sizes.md`, with the Phase 2 gate's rows against `bench/gates.txt`; `AVR_GCC=…`, `ARM_GCC=…`; without a compiler its C column comes from the table) |
-| fuzz the lexer / parser / checker / middle end / backend / formatter / language server | `CMD=lex ./test/fuzz_lex.sh 60` (or `parse`, `check`, `ir`; `CMD=build ARGS="--target attiny85 --asm"`, or `--target rp2040`; `CMD=fmt ARGS="-o -"`; `CMD=lsp`) |
+| fuzz the lexer / parser / checker / middle end / backend / formatter / language server | `CMD=lex ./test/fuzz_lex.sh 60` (or `parse`, `check`, `ir`; `CMD=build ARGS="--target attiny85 --asm"`, or `--target rp2040`; `CMD=fmt ARGS="-o -"`; `CMD=lsp`; `CMD=cparse`, and `ARGS=-E`: the C preprocessor and declaration parser on mutated headers) |
 | fuzz `from_bytes` and `Framed` inside the simulator, a new seed per run | `./test/fuzz_bytes.sh 60` (`SEED=a,b,c` for one seed) |
 | run the `#[test]` functions of every `tests/` directory under a path (or of the files given), in the simulator | `./mote test std` (`--until 10ms`: each test's cycle limit; `--target`, `--target rp2040` on the Cortex-M simulator); `./mote test std/drivers/sht40` for one driver |
 | std.http's reader against the corpus of 40 raw requests (`test/http/corpus/*.http`, read into flash at comptime), whole, a byte a read and seven a read, against `test/http/corpus.txt`; the keep-alive server's size (≤ 16 KB with executor and pipe) / its tests alone / the keep-alive loop and its timeout on the full executor | `sh test/http/run.sh ./mote . [rp2350]`, `./mote test std/http`, `./test/run.sh test/http/keepalive` |
@@ -91,6 +91,8 @@ is the short version of the rules both of them set.
 | readelf's line tables of mote's ELF files against goldens, objdump -d -l (skipped without readelf); a debugger stopping at a source line of the gate through `mote sim --gdb`; both with nothing skipped (CI's debuggers job) | `test/dwarf.sh ./mote .` (`UPDATE=1`), `test/debug.sh ./mote . build-sh`, `test/debuggers.sh` |
 | SHA-256 of files / an RSA key's public half with Secure Boot V2's R, M′ and key digest / an RSASSA-PSS signature (SHA-256, salt 32) made and verified / the 1216-byte Secure Boot V2 signature block of an image, made, and read back from a block or a signed image (docs/crypto.md §8) | `./mote crypto sha256 FILE…`, `./mote crypto key KEY.pem`, `./mote crypto sign --key KEY.pem [--salt HEX] [-o SIG] FILE`, `./mote crypto verify --key KEY.pem SIG FILE`, `./mote crypto block --key KEY.pem [--salt HEX] [-o OUT] FILE`, `./mote crypto dump-block FILE` |
 | mote crypto's files and refusals (`UPDATE=1` rewrites `test/crypto/expected/`) / mote's RSA-PSS against OpenSSL's, each way, with the test key and keys made on the spot (skipped without openssl) / the vector table `test/crypto/pss.txt` from NIST's and Wycheproof's files (not in the suite) | `sh test/crypto/run.sh ./mote .`, `sh test/crypto/openssl.sh ./mote .`, `test/crypto/extract.sh SIGGEN SIGVER WYCHEPROOF` |
+| C headers read by the bundled preprocessor and declaration parser (docs/cparse.md): declarations, layouts on the target's C ABI, macro constants, the skipped list (`-E`: the preprocessed tokens; `--skipped`; `--deps`: the files read; `--asserts`: the layouts as `_Static_assert` lines; `-v`: the bundled headers' too; search path: `-I`, then `[c] headers` of mote.toml, then the bundled headers) | `./mote cparse FILE.h… [--target PART \| --abi ilp32\|avr\|arm\|rv32] [-I DIR]… [-D NAME[=V]]…` |
+| its golden headers (`test/cparse/**/*.h`, at least 80) and the vendor headers (ESP-IDF's `esp_wifi.h`, `esp_bt.h`, `esp_err.h`, `esp_log.h` for the ESP32-C3, the pico-sdk's `hardware/*.h` for both Picos: no error, skipped lists golden) / the vendor run alone / its layouts and constants checked by the targets' C compilers (arm-none-eabi-gcc, clang; not in the suite) / the vendor subset copied again from the tags (git; not in the suite) | `sh test/cparse/run.sh ./mote .` (`UPDATE=1`), `sh test/cparse/vendor/run.sh ./mote`, `sh test/cparse/abi_check.sh ./mote .`, `sh test/cparse/vendor/fetch.sh ./mote` |
 | format files in place / say which are not formatted / print one | `./mote fmt PATH…`, `./mote fmt --check PATH…`, `./mote fmt FILE -o -` |
 | the whole tree formatted (lex, parse and fmt golden inputs left out) | `test/fmt.sh` (`FIX=1` formats it) |
 
@@ -131,7 +133,8 @@ UF2 part or file (its block table read back), `mote test`'s report,
   `mote fmt FILE -o -`, `mote lsp`'s messages, `mote debug --dump` (an
   ELF file's sections, symbols, DWARF units, line tables and frames),
   `mote debug --dry-run`, `--regs` and `--decode`, `mote crypto key`,
-  `sign`, `block` and `dump-block`).
+  `sign`, `block` and `dump-block`, `mote cparse` with
+  `-E`, `--skipped`, `--deps` and `--asserts`).
   The golden tests diff those dumps.
 - **`assert` stays on in release builds.** Never define `NDEBUG`.
 - **Errors are collected, not fatal** (`error_at`, `note_at` in
@@ -346,7 +349,15 @@ CMSIS-DAP probe, §12);
 host's cryptography: SHA-256, the fixed-limit bignum and its Montgomery
 exponentiation with what is constant-time and what is not, RSA keys from
 PEM, RSASSA-PSS, the signature block of Espressif's Secure Boot V2, and
-`mote crypto`). When the code and its spec disagree, the code is wrong,
+`mote crypto`);
+`docs/cparse.md` is the spec of `src/cpp.c`, `src/cparse.c`,
+`src/cparse_dump.c`, `src/cparse_hdrs.c` and `src/cparse_cmd.c` (the
+bundled C preprocessor and declaration parser behind `src/cparse.h`: the
+directives and macro expansion, the search path with `[c] headers` and
+the bundled headers, the declarations read and how the rest is skipped,
+the four C ABIs and a part's from its manifest's arch, struct, union and
+bit-field layout, macros as constants, `mote cparse` and its dumps, the
+limits, `test/cparse/`). When the code and its spec disagree, the code is wrong,
 or the spec is changed first, in the same commit.
 
 ## Tests
@@ -404,6 +415,13 @@ or the spec is changed first, in the same commit.
   messages for `mote lsp` (`open`, `change`, `close`, raw JSON), run by
   `test/lsp.sh` against their `.expected`; the programs they open are
   golden `mote check` cases too.
+- **C headers** (`test/cparse/`, docs/cparse.md §9) are golden cases like
+  the `.mt` ones, with the command in a `//` comment on their first line;
+  those under `inc/` are what cases include. A case of `decl/`, `layout/`
+  or `const/` is valid C, so that `test/cparse/abi_check.sh` can have the
+  targets' compilers check its numbers. `test/cparse/vendor/` holds
+  third-party headers as test inputs, each tree with its licence, copied
+  by `vendor/fetch.sh`; nothing of them is compiled into `mote`.
 - **Unit tests** are `test/unit/test_*.c`, using `test/unit/check.h`.
   `test/run.sh` builds every one of them; give a new one its arguments in
   `test/run.sh`.

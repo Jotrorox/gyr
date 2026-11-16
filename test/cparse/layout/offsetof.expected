@@ -1,0 +1,41 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+offsetof.h:6: struct inner: size 8, align 4
+       0       char c
+       4       int i
+offsetof.h:10: struct <anon 2>: size 16, align 8
+       0       short anon_s
+       8       long long anon_ll
+offsetof.h:11: union <anon 3>: size 4, align 4
+       0       int u_i
+       0       char u_c
+offsetof.h:7: struct outer: size 64, align 8
+       0       char tag
+       4       struct inner in
+      16       struct <anon 2>
+      32       union <anon 3>
+      36       struct inner arr[3]
+      60       char tail
+offsetof.h:15: enum offsets: unsigned int
+         OFF_TAG = 0
+         OFF_IN = 4
+         OFF_IN_I = 8
+         OFF_ANON_S = 16
+         OFF_ANON_LL = 24
+         OFF_U_C = 32
+         OFF_ARR_2 = 52
+         OFF_ARR_2_I = 56
+         OFF_TAIL = 60
+         SIZE_OUTER = 64
+         ALIGN_OUTER = 8
+         SIZE_INNER_ARR = 32
+         SIZE_PTR = 4
+         SIZE_FN_PTR = 4
+offsetof.h:31: var extern char sized_by_struct[64]
+offsetof.h:32: var extern char sized_by_offset[61]
+offsetof.h:33: var extern struct outer one
+offsetof.h:34: var extern char sized_by_object[64]
+offsetof.h:35: var extern char sized_by_object2[64]
+offsetof.h:36: const OUTER_SIZE = 64 (0x40): unsigned int
+offsetof.h:37: const TAIL_OFFSET = 60 (0x3c): unsigned int
+summary: 0 typedefs, 3 structs, 1 unions, 1 enums, 0 functions, 5 variables, 0 with a body, 2 constants, 0 skipped
+--- exit 0

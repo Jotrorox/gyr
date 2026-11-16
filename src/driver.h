@@ -41,10 +41,12 @@ enum cmd {
 	CMD_LEX,
 	CMD_PARSE,
 	CMD_IR,
+	CMD_CPARSE,
 	CMD__COUNT
 };
 
 #define OPTS_MAX_INPUTS 64
+#define OPTS_MAX_C 128       /* -I and -D of mote cparse, each */
 
 struct program;
 
@@ -123,6 +125,15 @@ struct opts {
 	const char *key;     /* --key KEY.pem: mote crypto's RSA key (docs/crypto.md §8) */
 	const char *salt;    /* --salt HEX: its PSS salt, instead of 32 random bytes */
 	int deps;            /* --deps: mote check prints the dependency table (docs/deps.md §6) */
+	/* mote cparse (docs/cparse.md §7) */
+	const char *c_dirs[OPTS_MAX_C];  /* -I DIR, in order */
+	int nc_dirs;
+	const char *c_defs[OPTS_MAX_C];  /* -D NAME or NAME=VALUE */
+	int nc_defs;
+	const char *abi;     /* --abi NAME: the C ABI when no part's manifest says it */
+	int pp_only;         /* -E: print the preprocessed tokens */
+	int skipped;         /* --skipped: print the skipped list and the summary only */
+	int asserts;         /* --asserts: print the layouts as _Static_assert lines */
 	/* internal: mote test's, run on the loaded program before it is
 	 * resolved (it adds the harness, docs/tools.md §2.2) */
 	void (*load_hook)(struct program *p, void *ctx);
@@ -178,5 +189,6 @@ int cmd_lsp(const struct opts *o);
 int cmd_lex(const struct opts *o);
 int cmd_parse(const struct opts *o);
 int cmd_ir(const struct opts *o);
+int cmd_cparse(const struct opts *o);
 
 #endif

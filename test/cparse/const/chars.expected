@@ -1,0 +1,20 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+chars.h:4: const CH_A = 65: int
+chars.h:5: const CH_ZERO = 48: int
+chars.h:6: const CH_NUL = 0: int
+chars.h:7: const CH_NL = 10: int
+chars.h:8: const CH_TAB = 9: int
+chars.h:9: const CH_QUOTE = 39: int
+chars.h:10: const CH_DQUOTE = 34: int
+chars.h:11: const CH_BACKSLASH = 92: int
+chars.h:12: const CH_HEX = 65: int
+chars.h:13: const CH_OCT = 65: int
+chars.h:14: const CH_HIGH = -1: int
+chars.h:15: const CH_HIGH_OCT = -1: int
+chars.h:16: const CH_ARITH = 32: int
+chars.h:17: const CH_DIGIT = 7: int
+chars.h:18: const CH_WIDE = 65: int
+chars.h:19: const CH_WIDE_HIGH = 255: int
+chars.h:20: const CH_MULTI = 24930: int
+summary: 0 typedefs, 0 structs, 0 unions, 0 enums, 0 functions, 0 variables, 0 with a body, 17 constants, 0 skipped
+--- exit 0

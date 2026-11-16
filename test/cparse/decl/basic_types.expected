@@ -1,0 +1,39 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+basic_types.h:4: typedef t_void = void
+basic_types.h:5: typedef t_char = char: size 1, align 1
+basic_types.h:6: typedef t_schar = signed char: size 1, align 1
+basic_types.h:7: typedef t_uchar = unsigned char: size 1, align 1
+basic_types.h:8: typedef t_short = short: size 2, align 2
+basic_types.h:9: typedef t_short2 = short: size 2, align 2
+basic_types.h:10: typedef t_short3 = short: size 2, align 2
+basic_types.h:11: typedef t_short4 = short: size 2, align 2
+basic_types.h:12: typedef t_ushort = unsigned short: size 2, align 2
+basic_types.h:13: typedef t_ushort2 = unsigned short: size 2, align 2
+basic_types.h:14: typedef t_int = int: size 4, align 4
+basic_types.h:15: typedef t_int2 = int: size 4, align 4
+basic_types.h:16: typedef t_int3 = int: size 4, align 4
+basic_types.h:17: typedef t_uint = unsigned int: size 4, align 4
+basic_types.h:18: typedef t_uint2 = unsigned int: size 4, align 4
+basic_types.h:19: typedef t_long = long: size 4, align 4
+basic_types.h:20: typedef t_long2 = long: size 4, align 4
+basic_types.h:21: typedef t_long3 = long: size 4, align 4
+basic_types.h:22: typedef t_long4 = long: size 4, align 4
+basic_types.h:23: typedef t_ulong = unsigned long: size 4, align 4
+basic_types.h:24: typedef t_ulong2 = unsigned long: size 4, align 4
+basic_types.h:25: typedef t_llong = long long: size 8, align 8
+basic_types.h:26: typedef t_llong2 = long long: size 8, align 8
+basic_types.h:27: typedef t_llong3 = long long: size 8, align 8
+basic_types.h:28: typedef t_llong4 = long long: size 8, align 8
+basic_types.h:29: typedef t_ullong = unsigned long long: size 8, align 8
+basic_types.h:30: typedef t_ullong2 = unsigned long long: size 8, align 8
+basic_types.h:31: typedef t_float = float: size 4, align 4
+basic_types.h:32: typedef t_double = double: size 8, align 8
+basic_types.h:33: typedef t_ldouble = long double: size 8, align 8
+basic_types.h:34: typedef t_bool = _Bool: size 1, align 1
+basic_types.h:36: typedef t_ulong3 = unsigned long: size 4, align 4
+basic_types.h:37: typedef t_ullong3 = unsigned long long: size 8, align 8
+basic_types.h:38: typedef t_ushort3 = unsigned short: size 2, align 2
+basic_types.h:39: typedef t_ldouble2 = long double: size 8, align 8
+basic_types.h:40: typedef t_uchar2 = unsigned char: size 1, align 1
+summary: 36 typedefs, 0 structs, 0 unions, 0 enums, 0 functions, 0 variables, 0 with a body, 0 constants, 0 skipped
+--- exit 0

@@ -1,0 +1,37 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+integers.h:5: const DEC = 42: int
+integers.h:6: const DEC_MAX_INT = 2147483647: int
+integers.h:7: const DEC_OVER_INT = 2147483648: long long
+integers.h:8: const DEC_BIG = 9223372036854775807: long long
+integers.h:9: const HEX = 42: int
+integers.h:10: const HEX_MAX_INT = 2147483647: int
+integers.h:11: const HEX_OVER_INT = 2147483648 (0x80000000): unsigned int
+integers.h:12: const HEX_MAX_UINT = 4294967295 (0xffffffff): unsigned int
+integers.h:13: const HEX_OVER_UINT = 4294967296: long long
+integers.h:14: const HEX_MAX_LLONG = 9223372036854775807: long long
+integers.h:15: const HEX_OVER_LLONG = 9223372036854775808 (0x8000000000000000): unsigned long long
+integers.h:16: const HEX_MAX = 18446744073709551615 (0xffffffffffffffff): unsigned long long
+integers.h:17: const OCT = 42: int
+integers.h:18: const OCT_ZERO = 0: int
+integers.h:19: const OCT_OVER_INT = 2147483648 (0x80000000): unsigned int
+integers.h:20: const BIN = 42: int
+integers.h:21: const SUFFIX_U = 42 (0x2a): unsigned int
+integers.h:22: const SUFFIX_L = 42: long
+integers.h:23: const SUFFIX_UL = 42 (0x2a): unsigned long
+integers.h:24: const SUFFIX_LU = 42 (0x2a): unsigned long
+integers.h:25: const SUFFIX_LL = 42: long long
+integers.h:26: const SUFFIX_ULL = 42 (0x2a): unsigned long long
+integers.h:27: const SUFFIX_LLU = 42 (0x2a): unsigned long long
+integers.h:28: const SUFFIX_U_BIG = 4294967296 (0x100000000): unsigned long long
+integers.h:29: const SUFFIX_L_BIG = 4294967296: long long
+integers.h:30: const SUFFIX_L_HEX = 4294967295 (0xffffffff): unsigned long
+integers.h:31: const PAREN = 42: int
+integers.h:32: const PARENS = 42: int
+integers.h:33: const NEGATIVE = -42: int
+integers.h:34: const NEGATIVE_PAREN = -42: int
+integers.h:35: const INT_MIN_LIKE = -2147483648: int
+integers.h:36: const NEG_OVER = -2147483648: long long
+integers.h:37: const NEG_UNSIGNED = 4294967295 (0xffffffff): unsigned int
+integers.h:38: const UPPER_HEX = 11259375: int
+summary: 0 typedefs, 0 structs, 0 unions, 0 enums, 0 functions, 0 variables, 0 with a body, 34 constants, 0 skipped
+--- exit 0

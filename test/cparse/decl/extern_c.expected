@@ -1,0 +1,8 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+extern_c.h:5: fn int in_block(void)
+extern_c.h:6: typedef in_block_t = int: size 4, align 4
+extern_c.h:7: fn int nested_single(void)
+extern_c.h:9: fn int single(void)
+extern_c.h:10: fn int after(void)
+summary: 1 typedefs, 0 structs, 0 unions, 0 enums, 4 functions, 0 variables, 0 with a body, 0 constants, 0 skipped
+--- exit 0

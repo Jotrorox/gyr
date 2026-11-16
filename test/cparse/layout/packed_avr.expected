@@ -1,0 +1,80 @@
+abi avr: char signed, short 2, int 2, long 4, long long 8/1, pointer 2, float 4, double 4/1, long double 8/1, enums int
+inc/packed.h:2: struct plain: size 13, align 1
+       0       char c
+       1       int i
+       3       short s
+       5       long long ll
+inc/packed.h:3: struct packed: size 13, align 1, packed
+       0       char c
+       1       int i
+       3       short s
+       5       long long ll
+inc/packed.h:4: struct packed_after: size 13, align 1, packed
+       0       char c
+       1       int i
+       3       short s
+       5       long long ll
+inc/packed.h:5: struct packed_field: size 13, align 1
+       0       char c
+       1       int i
+       3       short s
+       5       long long ll
+inc/packed.h:6: struct aligned_struct: size 8, align 8
+       0       char c
+inc/packed.h:7: struct aligned_field: size 16, align 8
+       0       char c
+       8       int i
+      10       char d
+inc/packed.h:8: struct packed_aligned: size 4, align 2, packed
+       0       char c
+       1       int i
+inc/packed.h:9: struct packed_bits: size 7, align 1, packed
+       0       char c
+       1.0 :20 unsigned long a
+       3.4 :20 unsigned long b
+       6       char d
+inc/packed.h:10: struct packed_holds_plain: size 14, align 1, packed
+       0       char c
+       1       struct plain p
+inc/packed.h:11: struct holds_packed: size 16, align 1
+       0       char c
+       1       struct packed p
+      14       int i
+inc/packed.h:12: typedef int_a8 = int: size 2, align 8
+inc/packed.h:13: struct with_aligned_typedef: size 16, align 8
+       0       char c
+       8       int_a8 i
+      10       char d
+inc/packed.h:15: struct pack1: size 13, align 1
+       0       char c
+       1       int i
+       3       short s
+       5       long long ll
+inc/packed.h:17: struct pack2: size 13, align 1
+       0       char c
+       1       int i
+       3       short s
+       5       long long ll
+inc/packed.h:18: struct pack2_bits: size 6, align 1
+       0       char c
+       1.0 :20 unsigned long a
+       3.4 :20 unsigned long b
+inc/packed.h:20: struct pack1_again: size 9, align 1
+       0       char c
+       1       long long ll
+inc/packed.h:22: struct unpacked_again: size 9, align 1
+       0       char c
+       1       long long ll
+inc/packed.h:24: struct pack4: size 11, align 1
+       0       char c
+       1       long long ll
+       9       short s
+inc/packed.h:26: struct pack_reset: size 9, align 1
+       0       char c
+       1       long long ll
+inc/packed.h:27: struct alignas_field: size 16, align 8
+       0       char c
+       8       char d
+       9       char e
+summary: 1 typedefs, 19 structs, 0 unions, 0 enums, 0 functions, 0 variables, 0 with a body, 0 constants, 0 skipped
+--- exit 0

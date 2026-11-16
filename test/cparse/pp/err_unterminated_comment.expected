@@ -1,0 +1,7 @@
+before
+--- stderr
+err_unterminated_comment.h:4:1: error: unterminated comment
+   4 | /* this comment never ends
+     | ^~
+1 error generated.
+--- exit 1

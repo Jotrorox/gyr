@@ -1,0 +1,22 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+function_pointers.h:3: typedef callback_t = void (*)(void *arg): size 4, align 4
+function_pointers.h:4: typedef compare_t = int (*)(const void *, const void *): size 4, align 4
+function_pointers.h:5: typedef handler_t = void (*)(int event, void *data, unsigned int len): size 4, align 4
+function_pointers.h:6: typedef factory_t = callback_t (*)(int kind): size 4, align 4
+function_pointers.h:7: var extern void (*on_event)(int)
+function_pointers.h:8: var extern void (*handlers[8])(int)
+function_pointers.h:9: var extern void (*(*table)[4])(void)
+function_pointers.h:10: fn void set_callback(callback_t cb, void *arg)
+function_pointers.h:11: fn void set_raw(void (*cb)(int, char), int n)
+function_pointers.h:13: fn void (*signal(int sig, void (*func)(int)))(int)
+function_pointers.h:15: fn int (*rows(void))[3]
+function_pointers.h:17: var extern int (*(*pick)(int))(double)
+function_pointers.h:18: struct driver: size 16, align 4
+       0       int (*open)(const char *path)
+       4       int (*read)(void *buf, unsigned int len)
+       8       void (*close)(void)
+      12       handler_t on_data
+function_pointers.h:24: typedef varargs_t = int (*)(const char *, ...): size 4, align 4
+function_pointers.h:25: fn void qsort_like(void *base, unsigned int n, unsigned int size, int (*cmp)(const void *, const void *))
+summary: 5 typedefs, 1 structs, 0 unions, 0 enums, 5 functions, 4 variables, 0 with a body, 0 constants, 0 skipped
+--- exit 0

@@ -1,0 +1,6 @@
+--- stderr
+mote.toml:2:1: error: [c] headers must be an array of directories, as in headers = ["vendor/include"]
+   2 | headers = "inc"
+     | ^~~~~~~
+1 error generated.
+--- exit 1

@@ -46,6 +46,9 @@ static const char usage_text[] =
 	"  lex      print the token stream\n"
 	"  parse    parse and print the source back (--ast: the tree)\n"
 	"  ir       print the intermediate representation (docs/ir.md)\n"
+	"  cparse   print the declarations, constants and layouts of C headers\n"
+	"           (docs/cparse.md; -I DIR, -D NAME[=V], --abi NAME, -E, --skipped,\n"
+	"           --asserts, --deps: the files read, -v: the bundled headers' too)\n"
 	"\n";
 
 /* The options, apart: one literal of it all is longer than C11 promises. */
@@ -178,6 +181,24 @@ static int parse_args(int argc, char **argv, struct opts *o)
 					: a[2] == 'u' ? &o->until
 					: a[2] == 'v' ? &o->vcd : &o->regions;
 				*dst = argv[++i];
+			} else if (a[1] == 'I' || a[1] == 'D') {   /* docs/cparse.md §7 */
+				const char *v = a[2] ? a + 2 : i + 1 < argc ? argv[++i] : NULL;
+				int *n = a[1] == 'I' ? &o->nc_dirs : &o->nc_defs;
+				if (!v || !*v)
+					return bad_usage("missing argument for option", a);
+				if (*n == OPTS_MAX_C)
+					return bad_usage("more than OPTS_MAX_C = 128 of option", a);
+				(a[1] == 'I' ? o->c_dirs : o->c_defs)[(*n)++] = v;
+			} else if (strcmp(a, "-E") == 0) {
+				o->pp_only = 1;
+			} else if (strcmp(a, "--skipped") == 0) {
+				o->skipped = 1;
+			} else if (strcmp(a, "--asserts") == 0) {
+				o->asserts = 1;
+			} else if (strcmp(a, "--abi") == 0) {
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				o->abi = argv[++i];
 			} else if (strcmp(a, "--trace") == 0) {
 				o->trace = 1;
 			} else if (strcmp(a, "--disasm") == 0) {

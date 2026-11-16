@@ -1,0 +1,23 @@
+_Static_assert(LOW == 0LL, "LOW is not 0");
+_Static_assert(HIGH == 9LL, "HIGH is not 9");
+_Static_assert(sizeof(enum level) == 4, "sizeof(enum level) is not 4");
+_Static_assert(_Alignof(enum level) == 4, "_Alignof(enum level) is not 4");
+_Static_assert(sizeof(struct item) == 24, "sizeof(struct item) is not 24");
+_Static_assert(_Alignof(struct item) == 8, "_Alignof(struct item) is not 8");
+_Static_assert(__builtin_offsetof(struct item, tag) == 0, "offsetof(struct item, tag) is not 0");
+_Static_assert(__builtin_offsetof(struct item, big) == 8, "offsetof(struct item, big) is not 8");
+_Static_assert(__builtin_offsetof(struct item, s) == 16, "offsetof(struct item, s) is not 16");
+_Static_assert(sizeof(anon_t) == 8, "sizeof(anon_t) is not 8");
+_Static_assert(_Alignof(anon_t) == 4, "_Alignof(anon_t) is not 4");
+_Static_assert(__builtin_offsetof(anon_t, c) == 0, "offsetof(anon_t, c) is not 0");
+_Static_assert(__builtin_offsetof(anon_t, i) == 4, "offsetof(anon_t, i) is not 4");
+_Static_assert(sizeof(u16) == 2, "sizeof(u16) is not 2");
+_Static_assert(_Alignof(u16) == 2, "_Alignof(u16) is not 2");
+_Static_assert(sizeof(union u) == 4, "sizeof(union u) is not 4");
+_Static_assert(_Alignof(union u) == 2, "_Alignof(union u) is not 2");
+_Static_assert(__builtin_offsetof(union u, c) == 0, "offsetof(union u, c) is not 0");
+_Static_assert(__builtin_offsetof(union u, s) == 0, "offsetof(union u, s) is not 0");
+_Static_assert((LIMIT) == 256LL, "LIMIT is not 256LL");
+_Static_assert(_Generic((LIMIT), int: 1, default: 0), "LIMIT is not int");
+_Static_assert(sizeof(NAME) == 4, "NAME is not 4 bytes");
+--- exit 0

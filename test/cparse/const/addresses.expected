@@ -1,0 +1,20 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+addresses.h:5: struct <anon 1>: size 8, align 4
+       0       volatile unsigned int ctrl
+       4       volatile unsigned int status
+addresses.h:5: typedef uart_hw_t = struct <anon 1>: size 8, align 4
+addresses.h:6: const UART0_BASE = 1073954816: int
+addresses.h:7: const UART1_BASE = 1073971200 (0x40038000): unsigned int
+addresses.h:8: const uart0_hw = 0x40034000: address uart_hw_t *
+addresses.h:9: const uart1_hw = 0x40038000: address uart_hw_t *const
+addresses.h:10: const RAW_PTR = 0x20000000: address void *
+addresses.h:11: const NULL_LIKE = 0x0: address void *
+addresses.h:13: const PTR_AS_INT = 4096 (0x1000): unsigned long
+addresses.h:17: const FN_PTR = 0x8000000: address void (*)(void)
+skipped:
+  addresses.h:12: REG32: expected a constant expression before '*'
+  addresses.h:14: PTR_PLUS: arithmetic on an address
+  addresses.h:15: PTR_INDEX: expected a constant expression before '&'
+  addresses.h:16: PTR_COMPARE: arithmetic on an address
+summary: 1 typedefs, 1 structs, 0 unions, 0 enums, 0 functions, 0 variables, 0 with a body, 8 constants, 4 skipped
+--- exit 0

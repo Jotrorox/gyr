@@ -1,0 +1,9 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+asm.h:6: fn int labelled(void)
+asm.h:7: var extern int data
+asm.h:8: var int after
+skipped:
+  asm.h:4: __asm__ ( ".global sym\n" "sym: ret\n" ) ;: assembly at file scope
+  asm.h:5: asm ( "nop" ) ;: assembly at file scope
+summary: 0 typedefs, 0 structs, 0 unions, 0 enums, 1 functions, 2 variables, 0 with a body, 0 constants, 2 skipped
+--- exit 0

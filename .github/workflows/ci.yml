@@ -65,6 +65,8 @@ jobs:
           - { cmd: build, args: "--target attiny85 --asm" }
           - { cmd: build, args: "--target rp2040 --asm" }
           - { cmd: lsp, args: "" }
+          - { cmd: cparse, args: "" }
+          - { cmd: cparse, args: "-E" }
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

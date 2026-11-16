@@ -1,0 +1,32 @@
+abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 4, double 8/8, long double 8/8, enums int
+std_headers.h:9: struct packet: size 48, align 8
+       0       uint8_t kind
+       2       uint16_t length
+       4       uint32_t sequence
+       8       uint64_t stamp
+      16       int8_t delta
+      17       _Bool valid
+      20       size_t size
+      24       ptrdiff_t diff
+      28       uintptr_t address
+      32       wchar_t wide
+      40       intmax_t max
+std_headers.h:38: fn size_t packet_size(const struct packet *p)
+std_headers.h:22: const MY_U8_MAX = 255: int
+std_headers.h:23: const MY_I16_MIN = -32768: int
+std_headers.h:24: const MY_U32_MAX = 4294967295 (0xffffffff): unsigned int
+std_headers.h:25: const MY_I64_MAX = 9223372036854775807: long long
+std_headers.h:26: const MY_I64_MIN = -9223372036854775808: long long
+std_headers.h:27: const MY_U64_MAX = 18446744073709551615 (0xffffffffffffffff): unsigned long long
+std_headers.h:28: const MY_INT_MAX = 2147483647: int
+std_headers.h:29: const MY_INT_MIN = -2147483648: int
+std_headers.h:30: const MY_UINT_MAX = 4294967295 (0xffffffff): unsigned int
+std_headers.h:31: const MY_CHAR_BIT = 8: int
+std_headers.h:32: const MY_SIZE_MAX = 4294967295 (0xffffffff): unsigned int
+std_headers.h:33: const MY_C = 5: long long
+std_headers.h:34: const MY_UC = 7: unsigned int
+std_headers.h:35: const MY_TRUE = 1: int
+std_headers.h:36: const MY_NULL = 0x0: address void *
+std_headers.h:37: const MY_OFFSET = 4: unsigned int
+summary: 0 typedefs, 1 structs, 0 unions, 0 enums, 1 functions, 0 variables, 0 with a body, 16 constants, 0 skipped
+--- exit 0

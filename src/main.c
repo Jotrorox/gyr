@@ -40,7 +40,6 @@ static const char usage_text[] =
 	"  device   add or list device manifests\n"
 	"  host     add or list host manifests\n"
 	"  bindgen  generate extern \"C\" declarations from a C header\n"
-	"           (docs/bindgen.md; -o OUT.mt, --report, and cparse's -I, -D, --abi)\n"
 	"  lsp      language server\n"
 	"\n"
 	"compiler internals:\n"

@@ -1,0 +1,3 @@
+mote: error: flash: no program given (a project directory, an application image or OFFSET=FILE)
+1 error generated.
+--- exit 2

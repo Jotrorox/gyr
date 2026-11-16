@@ -1,0 +1,3 @@
+mote: error: TMP/p3/test/esp/proj/mote.toml:18: [c] blobs must be a list of paths, as in blobs = ["vendor/esp32c3/bootloader.bin"]
+1 error generated.
+--- exit 1

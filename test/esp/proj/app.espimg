@@ -1,0 +1,10 @@
+# An application image of every kind of segment (docs/esp.md §3): data
+# loaded into RAM, constants in DROM, code in IROM. Its bytes are no
+# program: the suite flashes it into the fake ROM loader's flash.
+chip esp32c3
+entry 0x42000020
+flash dio 80m 4MB
+revisions 3 any
+segment 0x3fc80000 hex 01 02 03 04 05
+segment 0x3c000020 fill 64 0xa5
+segment 0x42000020 hex 13 00 00 00 6f 00 00 00   # nop; j .

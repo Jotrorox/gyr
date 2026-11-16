@@ -1,0 +1,3 @@
+mote: error: TMP/p2/test/esp/proj/mote.toml:14: unknown key in [partitions]; expected nvs or app: mote writes those two partitions and nothing else, not ota = 1 MB
+1 error generated.
+--- exit 1

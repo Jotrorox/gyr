@@ -71,6 +71,10 @@ if [ $# -eq 0 ]; then
 	# CMSIS-DAP against the fake probe and part: every layer, the faults, the
 	# RP2 flash algorithm, the sysfs scan and the CDC port (docs/flash.md §10.9).
 	run unit:dap "$OUT/test_dap" "$root/std"
+	# The ESP32 image and partition table against bytes worked out from
+	# Espressif's documentation, MD5, SLIP and the ROM loader's packets, and
+	# Espressif's own bootloader read back (docs/esp.md §10).
+	run unit:esp "$OUT/test_esp" "$root"
 	# tools/svd2mote against a miniature SVD (docs/manifest.md §16.4).
 	run tools:svd2mote sh "$root/test/svd2mote.sh" "$OUT"
 	run ir_corpus sh "$root/test/ir_corpus.sh" "$OUT/mote" "$root"
@@ -91,6 +95,10 @@ if [ $# -eq 0 ]; then
 	# mote flash through a CMSIS-DAP probe, mote debug's probe server and the
 	# USB CDC monitor against the fake probe and part (docs/flash.md §10.9, §11.4).
 	run flash:dap sh "$root/test/dap.sh" "$OUT/mote" "$root" "$OUT"
+	# mote flash's esp programmer against the fake ROM loader: three images read
+	# back, the wrong chip, faults, --monitor; declared blobs and mote.lock; the
+	# dumps and plans (docs/esp.md §10).
+	run flash:esp sh "$root/test/esp.sh" "$OUT/mote" "$root" "$OUT"
 	# Git dependencies against repositories made on the fly (docs/deps.md §8).
 	run deps sh "$root/test/deps.sh" "$OUT/mote" "$root"
 	# mote crypto's files and refusals, and its RSA-PSS against OpenSSL's each

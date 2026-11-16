@@ -1,0 +1,19 @@
+app.bin: ESP image for the ESP32-C3 (chip ID 5), 5 segments, 131152 bytes
+  flash dio, 80 MHz, 4 MB (bytes 2-3: 02 2f); entry 0x42000020; revisions 0.03 to any (byte 14: 3)
+  segment 0: 0x3fc80000       8 bytes at 0x000020  loaded
+  segment 1: padding      65512 bytes at 0x000030
+  segment 2: 0x3c000020      64 bytes at 0x010020  mapped (DROM)
+  segment 3: padding      65456 bytes at 0x010068
+  segment 4: 0x42000020       8 bytes at 0x020020  mapped (IROM)
+  checksum 0x92 (ok)
+  sha256 ad93e3e273bd723f13059f3b7273f5ac0d0f874876d80adced1fa12f46222ee7 (ok)
+esp: plan for the ESP32-C3, flash dio 80 MHz 4 MB
+  0x010000  app.bin                131152 bytes  md5 50c454d6b84a860e78c17df4eff75fdf  sha256 4733e411b0a88357616e47da321a15c09f512f8212c46a534ee021cd138c4531
+esp: PORT is in download mode (the USB-Serial-JTAG reset sequence; SYNC answered)
+esp: the chip is the ESP32-C3 (chip ID 5)
+esp: the ROM talks through the USB-Serial-JTAG: RTC watchdog off, super watchdog feeding itself
+esp: app.bin: 131152 bytes at 0x010000 in 129 blocks of 1024
+esp: app.bin: md5 50c454d6b84a860e78c17df4eff75fdf verified
+esp: FLASH_END answered; reset into the application (RTS)
+esp: 1 image written and verified on the ESP32-C3
+--- exit 0

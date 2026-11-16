@@ -1,0 +1,3 @@
+mote: error: TMP/p3/test/esp/proj/mote.toml:18: blob '/etc/bootloader.bin' is an absolute path: a blob is named relative to the project, so that mote.lock reads the same on every machine
+1 error generated.
+--- exit 1

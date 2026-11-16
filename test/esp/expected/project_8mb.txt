@@ -1,0 +1,26 @@
+blob ../../../vendor/esp32c3/bootloader.bin: 11776 bytes, sha256 e800f0513c2737c03fe9167636e6be8f5aca12514f73ca6d7f6e5dabd23b4d04 (as mote.lock records)
+bootloader.bin: ESP image for the ESP32-C3 (chip ID 5), 3 segments, 11776 bytes
+  flash dio, 80 MHz, 2 MB (bytes 2-3: 02 1f); entry 0x403ce000; revisions 0.00 to 0.00 (byte 14: 3)
+  segment 0: 0x3fcd6100     908 bytes at 0x000020  loaded
+  segment 1: 0x403ce000    1704 bytes at 0x0003b4  loaded
+  segment 2: 0x403d0000    9068 bytes at 0x000a64  loaded
+  checksum 0x02 (ok)
+  sha256 e7bbd322b12b609ed444a0547cebdc54bbcf46aefed1e04449d9827791f3e8ab (ok)
+partition table: ESP partition table, 2 entries, md5 07b3d523ce1b7572e179b13a53216c5c (ok)
+  nvs      data nvs      0x009000  0x007000 (28 KB)
+  factory  app  factory  0x010000  0x600000 (6144 KB)
+app.bin: ESP image for the ESP32-C3 (chip ID 5), 5 segments, 131152 bytes
+  flash qio, 40 MHz, 8 MB (bytes 2-3: 00 30); entry 0x42000020; revisions 0.03 to any (byte 14: 3)
+  segment 0: 0x3fc80000       8 bytes at 0x000020  loaded
+  segment 1: padding      65512 bytes at 0x000030
+  segment 2: 0x3c000020      64 bytes at 0x010020  mapped (DROM)
+  segment 3: padding      65456 bytes at 0x010068
+  segment 4: 0x42000020       8 bytes at 0x020020  mapped (IROM)
+  checksum 0x92 (ok)
+  sha256 46347f279e80ff2ffa0ae80723814161af10e38c5fbad8dccd68efe82f82a237 (ok)
+esp: plan for the ESP32-C3, flash qio 40 MHz 8 MB
+  0x000000  bootloader.bin          11776 bytes  md5 7519dd146e8cfb9bd8dfd11d5c5d2f73  sha256 44e17ee3f405ebf60e12adb28230e55f2f384a28a6467fb75b2cf0d7312dab04  (flash bytes 02 1f -> 00 30)
+  0x008000  partition table          3072 bytes  md5 24e84d3b9ff5d031395c38855b93f707  sha256 2c6102b267b8c81f7538999cbb8677df54e71ece7655693e891f3a572a285785
+  0x010000  app.bin                131152 bytes  md5 a9ebe69eb7f00d1b58b8fd691121c164  sha256 06d805377e8bc1f299cd5f832035f3fa200b66e6d67168ae3392906a7aa81408
+esp: --dry-run: no port is opened, nothing is written
+--- exit 0

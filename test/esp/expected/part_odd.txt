@@ -1,0 +1,11 @@
+mote: error: flash: TMP/p2/test/esp/proj/mote.toml: [partitions] nvs = 5000 bytes is not a multiple of 4 KB
+blob ../../../vendor/esp32c3/bootloader.bin: 11776 bytes, sha256 e800f0513c2737c03fe9167636e6be8f5aca12514f73ca6d7f6e5dabd23b4d04 (as mote.lock records)
+bootloader.bin: ESP image for the ESP32-C3 (chip ID 5), 3 segments, 11776 bytes
+  flash dio, 80 MHz, 2 MB (bytes 2-3: 02 1f); entry 0x403ce000; revisions 0.00 to 0.00 (byte 14: 3)
+  segment 0: 0x3fcd6100     908 bytes at 0x000020  loaded
+  segment 1: 0x403ce000    1704 bytes at 0x0003b4  loaded
+  segment 2: 0x403d0000    9068 bytes at 0x000a64  loaded
+  checksum 0x02 (ok)
+  sha256 e7bbd322b12b609ed444a0547cebdc54bbcf46aefed1e04449d9827791f3e8ab (ok)
+1 error generated.
+--- exit 1

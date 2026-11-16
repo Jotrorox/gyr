@@ -467,6 +467,35 @@ checks the log from then on. The simulator's ten minutes are
 `test/hw/rp2350/ws2812.sim.log` (compare a failing board log with it: a
 difference is a simulator bug).
 
+## The ESP32-C3 SuperMini (`esp32c3/`)
+
+Phase 3, tasks 57 and 58 (docs/esp.md §11). Nothing is wired: the board's
+USB-C socket is the chip's USB-Serial-JTAG port, which shows up as
+`/dev/ttyACM*` (Linux) or `/dev/cu.usbmodem*` (macOS) and through which
+`mote flash` resets the chip into its ROM loader, with no button and no
+DTR/RTS circuit. If the reset sequence does not bring the loader up,
+hold BOOT (GPIO9) while plugging the board in.
+
+### 1. Blink through the ROM loader
+
+    test/hw/esp32c3/blink.sh [-p PORT]
+
+flashes `test/hw/esp32c3/blink`: Espressif's second-stage bootloader
+(`vendor/esp32c3/bootloader.bin`, a declared blob whose hash is in the
+project's `mote.lock`) at 0x0, the partition table at 0x8000, and at
+0x10000 a blink for the LED on GPIO8 assembled by hand
+(`blink/blink.S`, `assemble.sh`), since Mote has no backend for the part
+yet. Each image is verified by the ROM's MD5 of the flash; the board is
+then reset. A yes to "does the LED blink" is appended to
+`esp32c3/blink.board.log`.
+
+**Not run on a board yet.** `blink.sh --dry-run` runs the same command
+against the fake ROM loader (`test_esp --serve`), which `test/esp.sh`
+does in the suite; what a board would add is the evidence that the reset
+sequences, the watchdog writes, the bootloader blob and the blink image
+do on silicon what the sources of docs/esp.md §0 say. `--monitor` from a
+board waits for a Mote program for the part (task 56).
+
 ## Self-tests over USB alone (`selftest.sh`)
 
 A Pico 2 (or a Pico, `-P rp2040`) on its USB cable and nothing else: no

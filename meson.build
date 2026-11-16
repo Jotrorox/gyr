@@ -46,6 +46,7 @@ lib_src = files(
   'src/avr_out.c',
   'src/avr_ra.c',
   'src/avr_rt.c',
+  'src/blobs.c',
   'src/calls.c',
   'src/cores.c',
   'src/check.c',
@@ -70,6 +71,10 @@ lib_src = files(
   'src/flash.c',
   'src/flash_cdc.c',
   'src/flash_dap.c',
+  'src/flash_esp.c',
+  'src/esp_cmd.c',
+  'src/esp_image.c',
+  'src/md5.c',
   'src/flash_stk500.c',
   'src/flash_uf2.c',
   'src/fmt.c',
@@ -179,6 +184,17 @@ test_dap = executable('test_dap', 'test/unit/test_dap.c',
 )
 test('dap', test_dap,
   args : [meson.project_source_root() / 'std'],
+  suite : 'unit',
+)
+
+# test_esp: the ESP32 image, partition table, MD5, SLIP and the fake ROM
+# loader test/esp.sh serves (docs/esp.md §10).
+test_esp = executable('test_esp', 'test/unit/test_esp.c',
+  include_directories : inc,
+  link_with : motelib,
+)
+test('esp', test_esp,
+  args : [meson.project_source_root()],
   suite : 'unit',
 )
 

@@ -49,9 +49,10 @@ in that task's spec.
    not a part of `./test/run.sh` on the Mac.
 7. **Blobs in the tree.** Tasks 57, 60 and 64 need Espressif's
    `bootloader.bin` and archives under `vendor/esp32c3/`, with their
-   licence beside them and their hashes in `mote.lock`. Nothing vendors
-   them yet; AGENTS.md's "libc only" is about the compiler's own code and
-   should say so when the first blob lands.
+   licence beside them and their hashes in `mote.lock`. Done for the
+   bootloader (tasks 57 and 58, docs/esp.md §6, `vendor/esp32c3/README.md`):
+   `[c] blobs`, `[[blob]]` entries, and AGENTS.md's "libc only" says that
+   it is about the compiler's own code. The archives are tasks 60 and 64's.
 
 ## 3. Phase 2's evidence that is still a board away
 

@@ -1,0 +1,9 @@
+chip esp32
+entry zero
+flash dio fast 4MB
+revisions 3
+segment 0x3fc80000 hex 0g
+segment 0x3fc80000 fill 0 1
+segment 0x3fc80000 base64 AAAA
+segment 0x3fc80000 file no_such.bin
+boot now

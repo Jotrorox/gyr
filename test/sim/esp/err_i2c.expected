@@ -1,0 +1,42 @@
+--- stderr
+err_i2c.sim:4:1: error: sht40 needs the bus it is on: an 'i2c SDA SCL' statement before it
+   4 | sht40 0x44              # // error@+0: sht40 needs the bus it is on: an 'i2c SDA SCL' statement before it
+     | ^~~~~~~~~~
+err_i2c.sim:5:1: error: i2c SDA SCL (two pins of the esp32c3)
+   5 | i2c GPIO5               # // error@+0: i2c SDA SCL (two pins of the esp32c3)
+     | ^~~~~~~~~
+err_i2c.sim:7:1: error: an i2c bus is already declared (the simulator models one)
+   7 | i2c GPIO7 GPIO8         # // error@+0: an i2c bus is already declared (the simulator models one)
+     | ^~~~~~~~~~~~~~~
+err_i2c.sim:8:1: error: sht40 ADDR [T RH] (a 7-bit address; T degrees C, RH %)
+   8 | sht40 0x80              # // error@+0: sht40 ADDR [T RH] (a 7-bit address; T degrees C, RH %)
+     | ^~~~~~~~~~
+err_i2c.sim:9:1: error: sht40 ADDR [T RH] (T from -45 to 130 degrees C, RH from -6 to 119 %, up to three decimals)
+   9 | sht40 0x44 200 50       # // error@+0: sht40 ADDR [T RH] (T from -45 to 130 degrees C, RH from -6 to 119 %, up to three decimals)
+     | ^~~~~~~~~~~~~~~~~
+err_i2c.sim:11:1: error: a device is already attached at 0x38
+  11 | aht20 0x38              # // error@+0: a device is already attached at 0x38
+     | ^~~~~~~~~~
+err_i2c.sim:12:1: error: no sht40 is attached at 0x44 (an sht40 statement before this one attaches it)
+  12 | at 1ms: sht40 0x44 20 50 # // error@+0: no sht40 is attached at 0x44 (an sht40 statement before this one attaches it)
+     | ^~~~~~~~~~~~~~~~~~~~~~~~
+err_i2c.sim:13:1: error: at TIME: aht20 ADDR T RH (T from -45 to 130 degrees C, RH from -6 to 119 %, up to three decimals)
+  13 | at 1ms: aht20 0x38 -50 1 # // error@+0: at TIME: aht20 ADDR T RH (T from -45 to 130 degrees C, RH from -6 to 119 %, up to three decimals)
+     | ^~~~~~~~~~~~~~~~~~~~~~~~
+err_i2c.sim:14:1: error: expect aht20 ADDR reads N
+  14 | expect aht20 0x38 reads # // error@+0: expect aht20 ADDR reads N
+     | ^~~~~~~~~~~~~~~~~~~~~~~
+err_i2c.sim:15:1: error: no sht40 is attached at 0x45
+  15 | expect sht40 0x45 reads 1 # // error@+0: no sht40 is attached at 0x45
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~
+err_i2c.sim:16:1: error: at TIME: usbjtag "TEXT" (1 to 16 bytes the host sends; escapes as expect uart's)
+  16 | at 1ms: usbjtag ""      # // error@+0: at TIME: usbjtag "TEXT" (1 to 16 bytes the host sends; escapes as expect uart's)
+     | ^~~~~~~~~~~~~~~~~~
+err_i2c.sim:17:1: error: at TIME: usbjtag "TEXT" (1 to 16 bytes the host sends; escapes as expect uart's)
+  17 | at 1ms: usbjtag "0123456789abcdefg" # // error@+0: at TIME: usbjtag "TEXT" (1 to 16 bytes the host sends; escapes as expect uart's)
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_i2c.sim:18:1: error: expect usbjtag "TEXT": a quoted string (escapes as expect uart's)
+  18 | expect usbjtag          # // error@+0: expect usbjtag "TEXT": a quoted string (escapes as expect uart's)
+     | ^~~~~~~~~~~~~~
+13 errors generated.
+--- exit 1

@@ -1,0 +1,446 @@
+// ESP32-C3 (an ESP32-C3 SuperMini: one RV32IMC core at 160 MHz, 400 KB of
+// SRAM, 4 MB of flash behind the cache, Wi-Fi 4 and BLE 5, a USB-Serial-
+// JTAG port), from the ESP32-C3 Technical Reference Manual and ESP-IDF
+// v5.2.1's soc/ headers (soc.h, interrupts.h, gpio_sig_map.h, reg_base.h).
+// Its registers are regs.mt, generated from Espressif's SVD (docs/
+// manifest.md §24.4); this file states the part's facts by what they do:
+// the core, the memory map as the second-stage bootloader leaves it, the
+// interrupt sources, the peripheral blocks the simulator models (docs/
+// sim_esp.md), the sleep modes and the capability set. Addresses are bus
+// addresses.
+
+use hal.device.{Arch, Block, Caps, Device, Edge, ExtInt, Io, IrqMatrix, Memory, Mirror, Param, Pin, PowerMode, Pull, Region, Riscv, Sense, Sleep, Wake}
+
+// clock: what clock_init() configures, the CPU on the 480 MHz PLL divided
+// to 160 MHz; [target] clock = "80MHz" leaves it where the second stage
+// put it. osc: the 40 MHz crystal. flash: the SuperMini's 4 MB, seen
+// through the cache's instruction window (MEMORY); sram: the 384 KB the
+// program has (the other 16 KB of the 400 are the instruction cache's).
+pub const DEVICE: Device = Device {
+    name: "esp32c3",
+    arch: Arch.Rv32,
+    osc: 40.mhz(),
+    clock: 160.mhz(),
+    signature: [0, 0, 0],
+    flash: Memory { start: 0x42000000, size: 4 * 1024 * 1024, page: 4096 },
+    sram: Memory { start: 0x3FC80000, size: 384 * 1024, page: 0 },
+    eeprom: Memory { start: 0, size: 0, page: 0 },
+    io: Io { base: 0x60000000, bit_end: 0x60000000, end: 0x600D1000 },
+    reserved: 0,
+}
+
+// The HAL's files for this part are the ESP family's (docs/manifest.md
+// §19): hal.gpio is std/hal/gpio/gpio.esp.mt.
+pub const FAMILY: Str = "esp"
+
+// The capability set (docs/manifest.md §17): RAM for data stacks, the
+// GDMA, the radio (RADIO says what it speaks) and the RMT for the program
+// construct make it tier 2. No FPU (f32 is soft); code runs from flash
+// through the cache, so cycle counts are bounded, not exact. The USB-
+// Serial-JTAG is a fixed-function port, no USB device controller: usb is
+// false.
+pub const CAPS: Caps = Caps {
+    softfloat: true,
+    softfloat64: true,
+    fpu32: false,
+    fpu64: false,
+    exact_timing: false,
+    datastacks: true,
+    dma: true,
+    cores: 1,
+    programs: "rmt",
+    radio: true,
+    usb: false,
+}
+pub const RADIO: [Str; 2] = ["wifi", "ble"]
+pub const ACCEL: [Str; 4] = ["sha", "aes", "rsa", "rng"]
+
+// The core (docs/manifest.md §24): RV32IMC, no A extension, so Atomic<T>
+// masks interrupts. Its interrupt controller is the interrupt matrix: 62
+// peripheral sources (VECTORS[1 + n] is source n), each mapped to one of
+// 31 CPU lines; mtvec is vectored only, its base 256-byte aligned, line
+// l's entry 4 l bytes in. boot: where the core enters the image, the
+// first instruction of the flash-mapped code (the address the image's
+// header names as its entry, Phase 3 task 57; the simulator starts
+// there). stack: under the ROM's own data at the top of the SRAM, which
+// the ROM functions a radio blob calls still use (soc.h's
+// SOC_ROM_STACK_START).
+pub const RISCV: Riscv = Riscv {
+    isa: "rv32imc",
+    atomics: "masked",
+    irqc: "c3",
+    lines: 31,
+    vector_align: 256,
+    boot: 0x42000020,
+    stack: 0x3FCDE710,
+    timing: "c3",
+}
+
+// The interrupt matrix's registers by what they do (docs/manifest.md
+// §24.3): source n's map register is at map + 4 n and takes the CPU line;
+// line l's priority at priority + 4 l; the lines' enables, types (1: edge)
+// and edge clears a bit a line; the threshold under which a line is masked.
+pub const IRQ_MATRIX: IrqMatrix = IrqMatrix {
+    map: 0x600C2000,
+    enable: 0x600C2104,
+    kind: 0x600C2108,
+    clear: 0x600C210C,
+    priority: 0x600C2114,
+    threshold: 0x600C2194,
+}
+
+// The reset, then the interrupt sources by number (ESP-IDF's
+// soc/interrupts.h, ETS_*_INTR_SOURCE, without the prefix and suffix).
+pub const VECTORS: [Str; 63] = [
+    "RESET",
+    "WIFI_MAC",
+    "WIFI_MAC_NMI",
+    "WIFI_PWR",
+    "WIFI_BB",
+    "BT_MAC",
+    "BT_BB",
+    "BT_BB_NMI",
+    "RWBT",
+    "RWBLE",
+    "RWBT_NMI",
+    "RWBLE_NMI",
+    "I2C_MASTER",
+    "SLC0",
+    "SLC1",
+    "APB_CTRL",
+    "UHCI0",
+    "GPIO",
+    "GPIO_NMI",
+    "SPI1",
+    "SPI2",
+    "I2S1",
+    "UART0",
+    "UART1",
+    "LEDC",
+    "EFUSE",
+    "TWAI",
+    "USB_SERIAL_JTAG",
+    "RTC_CORE",
+    "RMT",
+    "I2C_EXT0",
+    "TIMER1_INTR",
+    "TIMER2_INTR",
+    "TG0_T0_LEVEL",
+    "TG0_WDT_LEVEL",
+    "TG1_T0_LEVEL",
+    "TG1_WDT_LEVEL",
+    "CACHE_IA",
+    "SYSTIMER_TARGET0",
+    "SYSTIMER_TARGET1",
+    "SYSTIMER_TARGET2",
+    "SPI_MEM_REJECT_CACHE",
+    "ICACHE_PRELOAD0",
+    "ICACHE_SYNC0",
+    "APB_ADC",
+    "DMA_CH0",
+    "DMA_CH1",
+    "DMA_CH2",
+    "RSA",
+    "AES",
+    "SHA",
+    "FROM_CPU_INTR0",
+    "FROM_CPU_INTR1",
+    "FROM_CPU_INTR2",
+    "FROM_CPU_INTR3",
+    "ASSIST_DEBUG",
+    "DMA_APBPERI_PMS",
+    "CORE0_IRAM0_PMS",
+    "CORE0_DRAM0_PMS",
+    "CORE0_PIF_PMS",
+    "CORE0_PIF_PMS_SIZE",
+    "BAK_PMS_VIOLATE",
+    "CACHE_CORE0_ACS",
+]
+
+// The memory map as the second-stage bootloader leaves it (TRM "System
+// and Memory"; soc.h). The flash is seen through the cache's MMU, 64 KB
+// pages mapped from the image's start: an image byte at file offset X is
+// at irom + X to execute and at drom + X to read, so drom is irom's bytes
+// again (MIRRORS). A miss costs a 32-byte line read in quad I/O mode at
+// 80 MHz, 84 clocks or 168 cycles of the 160 MHz core (the model's figure
+// until a board measures it). The SRAM is on both buses: iram (to
+// execute, and to copy #[ram] code to) is dram's bytes again. rtc_sram is
+// the 8 KB of RTC fast memory, which deep sleep keeps (POWER). The first
+// 16 KB of SRAM at 0x4037C000 are the instruction cache's and the mask
+// ROM at 0x40000000 is left out: the simulator does not have its contents.
+pub const MEMORY: [Region; 5] = [
+    Region { name: "drom", start: 0x3C000000, size: 4 * 1024 * 1024, access: "r", cost: 1, wait: 0, miss: 168, line: 32 },
+    Region { name: "dram", start: 0x3FC80000, size: 384 * 1024, access: "rw", cost: 1, wait: 0, miss: 0, line: 0 },
+    Region { name: "iram", start: 0x40380000, size: 384 * 1024, access: "rwx", cost: 1, wait: 0, miss: 0, line: 0 },
+    Region { name: "irom", start: 0x42000000, size: 4 * 1024 * 1024, access: "rx", cost: 1, wait: 0, miss: 168, line: 32 },
+    Region { name: "rtc_sram", start: 0x50000000, size: 8 * 1024, access: "rwx", cost: 1, wait: 0, miss: 0, line: 0 },
+]
+pub const MIRRORS: [Mirror; 2] = [
+    Mirror { region: "drom", of: "irom" },
+    Mirror { region: "iram", of: "dram" },
+]
+
+// The peripheral blocks by what they are (docs/sim_esp.md): `irq` is a
+// block's interrupt source, `unit` a UART's number (its signals in the
+// GPIO matrix: 6 for UART0, 9 for UART1), `hz` a clock it counts on.
+// The IO MUX has a register a pin of the GPIO block; its `gpio0` is the pins whose function 0 is the GPIO matrix
+// (GPIO0..3, 8..11, 18, 19; function 1 is on every pin), `txd` and `rxd`
+// UART0's pins on function 0 (io_mux_reg.h). espregs is a register file
+// that keeps what is written: the watchdogs, the cache and the bus control,
+// which a startup writes and nothing in the simulator depends on.
+pub const BLOCKS: [Block; 14] = [
+    Block { model: "espuart", name: "UART0", base: 0x60000000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 21 }, Param { key: "unit", value: 0 }, Param { key: "signal", value: 6 }] },
+    Block { model: "espgpio", name: "GPIO", base: 0x60004000, size: 0x1000, cost: 1, wait: 0, params: [Param { key: "irq", value: 16 }, Param { key: "pins", value: 22 }] },
+    Block { model: "espregs", name: "RTC_CNTL", base: 0x60008000, size: 0x800, cost: 1, wait: 0, params: [] },
+    Block { model: "espiomux", name: "IO_MUX", base: 0x60009000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "gpio0", value: 0x000C0F0F }, Param { key: "txd", value: 21 }, Param { key: "rxd", value: 20 }] },
+    Block { model: "espuart", name: "UART1", base: 0x60010000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 22 }, Param { key: "unit", value: 1 }, Param { key: "signal", value: 9 }] },
+    Block { model: "espi2c", name: "I2C0", base: 0x60013000, size: 0x200, cost: 1, wait: 0, params: [Param { key: "irq", value: 29 }, Param { key: "scl", value: 53 }, Param { key: "sda", value: 54 }, Param { key: "hz", value: 40_000_000 }] },
+    Block { model: "espregs", name: "TIMG0", base: 0x6001F000, size: 0x100, cost: 1, wait: 0, params: [] },
+    Block { model: "espregs", name: "TIMG1", base: 0x60020000, size: 0x100, cost: 1, wait: 0, params: [] },
+    Block { model: "systimer", name: "SYSTIMER", base: 0x60023000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 37 }, Param { key: "hz", value: 16_000_000 }] },
+    Block { model: "espregs", name: "APB_CTRL", base: 0x60026000, size: 0x100, cost: 1, wait: 0, params: [] },
+    Block { model: "usbjtag", name: "USB_DEVICE", base: 0x60043000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 26 }] },
+    Block { model: "espsys", name: "SYSTEM", base: 0x600C0000, size: 0x1000, cost: 1, wait: 0, params: [Param { key: "xtal", value: 40_000_000 }] },
+    Block { model: "intmatrix", name: "INTERRUPT_CORE0", base: 0x600C2000, size: 0x800, cost: 1, wait: 0, params: [] },
+    Block { model: "espregs", name: "EXTMEM", base: 0x600C4000, size: 0x1000, cost: 1, wait: 0, params: [] },
+]
+
+// GPIO0..GPIO21. On the SuperMini GPIO8 is the LED (active low), GPIO9
+// the BOOT button, GPIO18 and GPIO19 the USB-Serial-JTAG's D- and D+,
+// GPIO20 and GPIO21 UART0's RX and TX, and GPIO12..GPIO17 the flash.
+pub const GPIO0: Pin = Pin { port: b'0', bit: 0 }
+pub const GPIO1: Pin = Pin { port: b'0', bit: 1 }
+pub const GPIO2: Pin = Pin { port: b'0', bit: 2 }
+pub const GPIO3: Pin = Pin { port: b'0', bit: 3 }
+pub const GPIO4: Pin = Pin { port: b'0', bit: 4 }
+pub const GPIO5: Pin = Pin { port: b'0', bit: 5 }
+pub const GPIO6: Pin = Pin { port: b'0', bit: 6 }
+pub const GPIO7: Pin = Pin { port: b'0', bit: 7 }
+pub const GPIO8: Pin = Pin { port: b'0', bit: 8 }
+pub const GPIO9: Pin = Pin { port: b'0', bit: 9 }
+pub const GPIO10: Pin = Pin { port: b'0', bit: 10 }
+pub const GPIO11: Pin = Pin { port: b'0', bit: 11 }
+pub const GPIO12: Pin = Pin { port: b'0', bit: 12 }
+pub const GPIO13: Pin = Pin { port: b'0', bit: 13 }
+pub const GPIO14: Pin = Pin { port: b'0', bit: 14 }
+pub const GPIO15: Pin = Pin { port: b'0', bit: 15 }
+pub const GPIO16: Pin = Pin { port: b'0', bit: 16 }
+pub const GPIO17: Pin = Pin { port: b'0', bit: 17 }
+pub const GPIO18: Pin = Pin { port: b'0', bit: 18 }
+pub const GPIO19: Pin = Pin { port: b'0', bit: 19 }
+pub const GPIO20: Pin = Pin { port: b'0', bit: 20 }
+pub const GPIO21: Pin = Pin { port: b'0', bit: 21 }
+
+// Every GPIO interrupts on the one source GPIO, at a level or an edge of
+// either direction or both (GPIO_PINn's int_type, TRM "IO MUX and GPIO
+// Matrix").
+pub const INTERRUPTS: [ExtInt; 1] = [
+    ExtInt {
+        vector: "GPIO",
+        sense: Sense { low: true, change: true, falling: true, rising: true },
+        pins: [GPIO0, GPIO1, GPIO2, GPIO3, GPIO4, GPIO5, GPIO6, GPIO7, GPIO8, GPIO9, GPIO10,
+            GPIO11, GPIO12, GPIO13, GPIO14, GPIO15, GPIO16, GPIO17, GPIO18, GPIO19, GPIO20,
+            GPIO21],
+    },
+]
+
+// The names a program uses for the facts above (docs/manifest.md §9).
+pub const pullup: Pull = Pull.Up
+pub const pulldown: Pull = Pull.Down
+pub const low: Edge = Edge.Low
+pub const change: Edge = Edge.Change
+pub const falling: Edge = Edge.Falling
+pub const rising: Edge = Edge.Rising
+
+// The wake sources, after their vectors (docs/manifest.md §9).
+pub const WIFI_MAC: Wake = Wake { vector: 1 }
+pub const WIFI_MAC_NMI: Wake = Wake { vector: 2 }
+pub const WIFI_PWR: Wake = Wake { vector: 3 }
+pub const WIFI_BB: Wake = Wake { vector: 4 }
+pub const BT_MAC: Wake = Wake { vector: 5 }
+pub const BT_BB: Wake = Wake { vector: 6 }
+pub const BT_BB_NMI: Wake = Wake { vector: 7 }
+pub const RWBT: Wake = Wake { vector: 8 }
+pub const RWBLE: Wake = Wake { vector: 9 }
+pub const RWBT_NMI: Wake = Wake { vector: 10 }
+pub const RWBLE_NMI: Wake = Wake { vector: 11 }
+pub const I2C_MASTER: Wake = Wake { vector: 12 }
+pub const SLC0: Wake = Wake { vector: 13 }
+pub const SLC1: Wake = Wake { vector: 14 }
+pub const APB_CTRL: Wake = Wake { vector: 15 }
+pub const UHCI0: Wake = Wake { vector: 16 }
+pub const GPIO: Wake = Wake { vector: 17 }
+pub const GPIO_NMI: Wake = Wake { vector: 18 }
+pub const SPI1: Wake = Wake { vector: 19 }
+pub const SPI2: Wake = Wake { vector: 20 }
+pub const I2S1: Wake = Wake { vector: 21 }
+pub const UART0: Wake = Wake { vector: 22 }
+pub const UART1: Wake = Wake { vector: 23 }
+pub const LEDC: Wake = Wake { vector: 24 }
+pub const EFUSE: Wake = Wake { vector: 25 }
+pub const TWAI: Wake = Wake { vector: 26 }
+pub const USB_SERIAL_JTAG: Wake = Wake { vector: 27 }
+pub const RTC_CORE: Wake = Wake { vector: 28 }
+pub const RMT: Wake = Wake { vector: 29 }
+pub const I2C_EXT0: Wake = Wake { vector: 30 }
+pub const TIMER1_INTR: Wake = Wake { vector: 31 }
+pub const TIMER2_INTR: Wake = Wake { vector: 32 }
+pub const TG0_T0_LEVEL: Wake = Wake { vector: 33 }
+pub const TG0_WDT_LEVEL: Wake = Wake { vector: 34 }
+pub const TG1_T0_LEVEL: Wake = Wake { vector: 35 }
+pub const TG1_WDT_LEVEL: Wake = Wake { vector: 36 }
+pub const CACHE_IA: Wake = Wake { vector: 37 }
+pub const SYSTIMER_TARGET0: Wake = Wake { vector: 38 }
+pub const SYSTIMER_TARGET1: Wake = Wake { vector: 39 }
+pub const SYSTIMER_TARGET2: Wake = Wake { vector: 40 }
+pub const SPI_MEM_REJECT_CACHE: Wake = Wake { vector: 41 }
+pub const ICACHE_PRELOAD0: Wake = Wake { vector: 42 }
+pub const ICACHE_SYNC0: Wake = Wake { vector: 43 }
+pub const APB_ADC: Wake = Wake { vector: 44 }
+pub const DMA_CH0: Wake = Wake { vector: 45 }
+pub const DMA_CH1: Wake = Wake { vector: 46 }
+pub const DMA_CH2: Wake = Wake { vector: 47 }
+pub const RSA: Wake = Wake { vector: 48 }
+pub const AES: Wake = Wake { vector: 49 }
+pub const SHA: Wake = Wake { vector: 50 }
+pub const FROM_CPU_INTR0: Wake = Wake { vector: 51 }
+pub const FROM_CPU_INTR1: Wake = Wake { vector: 52 }
+pub const FROM_CPU_INTR2: Wake = Wake { vector: 53 }
+pub const FROM_CPU_INTR3: Wake = Wake { vector: 54 }
+pub const ASSIST_DEBUG: Wake = Wake { vector: 55 }
+pub const DMA_APBPERI_PMS: Wake = Wake { vector: 56 }
+pub const CORE0_IRAM0_PMS: Wake = Wake { vector: 57 }
+pub const CORE0_DRAM0_PMS: Wake = Wake { vector: 58 }
+pub const CORE0_PIF_PMS: Wake = Wake { vector: 59 }
+pub const CORE0_PIF_PMS_SIZE: Wake = Wake { vector: 60 }
+pub const BAK_PMS_VIOLATE: Wake = Wake { vector: 61 }
+pub const CACHE_CORE0_ACS: Wake = Wake { vector: 62 }
+
+// The sleep modes (docs/manifest.md §10, §26; TRM "Low-power Management").
+// Idle is wfi: every clock runs and every interrupt wakes the core.
+// LightSleep stops the clocks and keeps all memory; the RTC (its timer),
+// a GPIO or UART0's RX wake it and the program goes on. DeepSleep powers
+// the core and the SRAM down: only rtc_sram keeps its bytes and waking is
+// a reset (reset_on_wake), from the RTC timer or GPIO0..GPIO5.
+pub enum Mode { Idle, LightSleep, DeepSleep }
+
+pub const SLEEP: [Sleep; 3] = [
+    Sleep {
+        mode: "Idle",
+        wake_on: [WIFI_MAC, WIFI_MAC_NMI, WIFI_PWR, WIFI_BB, BT_MAC, BT_BB, BT_BB_NMI, RWBT, RWBLE,
+            RWBT_NMI, RWBLE_NMI, I2C_MASTER, SLC0, SLC1, APB_CTRL, UHCI0, GPIO, GPIO_NMI, SPI1,
+            SPI2, I2S1, UART0, UART1, LEDC, EFUSE, TWAI, USB_SERIAL_JTAG, RTC_CORE, RMT,
+            I2C_EXT0, TIMER1_INTR, TIMER2_INTR, TG0_T0_LEVEL, TG0_WDT_LEVEL, TG1_T0_LEVEL,
+            TG1_WDT_LEVEL, CACHE_IA, SYSTIMER_TARGET0, SYSTIMER_TARGET1, SYSTIMER_TARGET2,
+            SPI_MEM_REJECT_CACHE, ICACHE_PRELOAD0, ICACHE_SYNC0, APB_ADC, DMA_CH0, DMA_CH1,
+            DMA_CH2, RSA, AES, SHA, FROM_CPU_INTR0, FROM_CPU_INTR1, FROM_CPU_INTR2,
+            FROM_CPU_INTR3, ASSIST_DEBUG, DMA_APBPERI_PMS, CORE0_IRAM0_PMS, CORE0_DRAM0_PMS,
+            CORE0_PIF_PMS, CORE0_PIF_PMS_SIZE, BAK_PMS_VIOLATE, CACHE_CORE0_ACS],
+    },
+    Sleep { mode: "LightSleep", wake_on: [GPIO, UART0, RTC_CORE] },
+    Sleep { mode: "DeepSleep", wake_on: [GPIO, RTC_CORE] },
+]
+pub const POWER: [PowerMode; 2] = [
+    PowerMode { mode: "LightSleep", keeps: ["dram", "rtc_sram"], reset_on_wake: false },
+    PowerMode { mode: "DeepSleep", keeps: ["rtc_sram"], reset_on_wake: true },
+]
+
+// The default console (docs/manifest.md §24.5): the deferred log goes out
+// of the USB-Serial-JTAG port, hal.usbjtag's UartTx.
+pub const CONSOLE: Str = "usb-serial-jtag"
+
+// ---- the clock, the watchdogs ----------------------------------------------------
+
+// What the startup calls before main (docs/manifest.md §16.3's hook, on
+// this part): the second-stage bootloader left the CPU on the PLL at 80
+// MHz with the RTC watchdog running and the super watchdog fed by the ROM;
+// this turns the watchdogs off and takes the CPU to DEVICE.clock. The
+// write-protect keys are ESP-IDF's (wdt_ll.h's WDT_LL_KEY 0x50D83AA1 and
+// its super-watchdog key 0x8F1D312A), as recalled, not yet checked on a
+// board. pll_freq_sel 1 is the 480 MHz PLL, cpuperiod_sel 1 its sixth
+// (80 MHz) doubled, 160 MHz; soc_clk_sel 1 the PLL.
+pub fn clock_init() {
+    RTC_CNTL_WDTWPROTECT = 0x50D83AA1
+    RTC_CNTL_WDTCONFIG0 = 0
+    RTC_CNTL_WDTWPROTECT = 0
+    RTC_CNTL_SWD_WPROTECT = 0x8F1D312A
+    RTC_CNTL_SWD_CONF.swd_auto_feed_en = 1
+    RTC_CNTL_SWD_WPROTECT = 0
+    TIMG0_WDTWPROTECT = 0x50D83AA1
+    TIMG0_WDTCONFIG0 = 0
+    TIMG0_WDTWPROTECT = 0
+    SYSTEM_CPU_PER_CONF.pll_freq_sel = 1
+    SYSTEM_CPU_PER_CONF.cpuperiod_sel = if DEVICE.clock / 1.hz() == 160_000_000 { 1 } else { 0 }
+    SYSTEM_SYSCLK_CONF.soc_clk_sel = 1
+}
+
+// ---- what the executors and the HAL find here (docs/manifest.md §14) ---------------
+
+// SYSTIMER's unit 0 counts 16 MHz ticks in 52 bits from reset; its value
+// is read by asking for a snapshot (UNIT0_OP's update) and waiting for it.
+fn systimer_ticks() -> u64 {
+    SYSTIMER_UNIT0_OP = 1 << 30
+    while SYSTIMER_UNIT0_OP.timer_unit0_value_valid == 0 {}
+    (SYSTIMER_UNIT0_VALUE_HI as u64) << 32 | SYSTIMER_UNIT0_VALUE_LO as u64
+}
+
+// Comparator 0 at `ticks`, one shot on unit 0, working.
+fn systimer_target0(ticks: u64) {
+    SYSTIMER_TARGET0_CONF = 0
+    SYSTIMER_TARGET0_HI = (ticks >> 32) as u32 & 0xFFFFF
+    SYSTIMER_TARGET0_LO = ticks as u32
+    SYSTIMER_COMP0_LOAD = 1
+    SYSTIMER_CONF.target0_work_en = 1
+}
+
+// SYSTIMER clocked and out of reset, comparator 0's interrupt on at the
+// block. Routing the source SYSTIMER_TARGET0 to a CPU line is the
+// startup's, for every source the program binds (IRQ_MATRIX).
+fn systimer_on() {
+    SYSTEM_PERIP_CLK_EN0.systimer_clk_en = 1
+    SYSTEM_PERIP_RST_EN0.systimer_rst = 0
+    SYSTIMER_CONF.clk_en = 1
+    SYSTIMER_INT_CLR = 1
+    SYSTIMER_INT_ENA.target0_int_ena = 1
+}
+
+// [std] tick (docs/exec.md §14.4): the tick in microseconds, 0 when
+// mote.toml gives none.
+pub const STD_TICK_US: u32 = 0
+
+// The micro executor's tick (docs/manifest.md §14): comparator 0 every
+// EXEC_TICK_US, in the comparator's period mode, so it does not drift.
+pub const EXEC_TICK_US: u32 = if STD_TICK_US == 0 { 1000 } else { STD_TICK_US }
+
+pub fn exec_tick() {
+    systimer_on()
+    SYSTIMER_TARGET0_CONF = 1 << 30 | EXEC_TICK_US * 16
+    SYSTIMER_COMP0_LOAD = 1
+    SYSTIMER_CONF.target0_work_en = 1
+}
+
+pub fn tick_start() {
+    if SYSTIMER_INT_ENA.target0_int_ena == 0 { exec_tick() }
+}
+
+#[isr_safe]
+pub fn exec_tick_ack() { SYSTIMER_INT_CLR = 1 }
+
+pub fn tick_us() -> u32 { (systimer_ticks() >> 4) as u32 }
+pub fn tick_armed() -> bool { SYSTIMER_INT_ENA.target0_int_ena == 1 }
+
+// The full executor's clock (docs/exec.md §14.4): the count in
+// microseconds (its low word), and comparator 0 as the alarm that wakes
+// it when the count reaches `at`.
+pub fn exec_clock() { systimer_on() }
+
+pub fn exec_now() -> u32 { (systimer_ticks() >> 4) as u32 }
+
+pub fn exec_alarm(at: u32) {
+    let now = systimer_ticks()
+    let ahead = at -% (now >> 4) as u32
+    systimer_target0(now + ahead as u64 * 16)
+}
+
+#[isr_safe]
+pub fn exec_alarm_ack() { SYSTIMER_INT_CLR = 1 }

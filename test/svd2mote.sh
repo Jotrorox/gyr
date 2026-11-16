@@ -2,7 +2,9 @@
 # The test of tools/svd2mote (docs/manifest.md §16.4): builds it with
 # tools/build.sh, converts test/tools/mini.svd and compares the result with
 # mini.expected, and checks that bad.svd (overlapping fields) is refused
-# with its message. UPDATE=1 rewrites mini.expected.
+# with its message; the same for dim.svd (register arrays) and baddim.svd
+# (a dimIndex that does not count its elements). UPDATE=1 rewrites
+# mini.expected and dim.expected.
 #
 #   test/svd2mote.sh OUT_DIR
 set -u
@@ -27,4 +29,15 @@ if "$out/svd2mote" "$t/mini.svd" NOPE >"$out/nope.out" 2>&1; then
 	echo "svd2mote: an unknown peripheral was accepted"
 	exit 1
 fi
-echo "svd2mote: mini.svd as expected, bad.svd refused"
+"$out/svd2mote" "$t/dim.svd" >"$out/dim.out" 2>&1 || { cat "$out/dim.out"; exit 1; }
+if [ "${UPDATE:-}" = 1 ]; then
+	cp "$out/dim.out" "$t/dim.expected"
+fi
+diff -u "$t/dim.expected" "$out/dim.out" || exit 1
+if "$out/svd2mote" "$t/baddim.svd" >"$out/baddim.out" 2>&1; then
+	echo "svd2mote: baddim.svd was accepted"
+	exit 1
+fi
+grep -q "the dimIndex '2-5' of CH%s_CONF does not count its 2 elements" "$out/baddim.out" ||
+	{ cat "$out/baddim.out"; exit 1; }
+echo "svd2mote: mini.svd and dim.svd as expected, bad.svd and baddim.svd refused"

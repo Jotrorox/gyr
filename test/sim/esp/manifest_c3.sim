@@ -1,0 +1,4 @@
+# mote: sim --std ../../../std --target esp32c3 --manifest
+# The machine of the ESP32-C3's manifest (docs/sim_esp.md §2): the RV32IMC
+# core with the interrupt matrix, the memory map with its two mirrors, the
+# blocks by their models, the pins and the 62 interrupt sources' names.

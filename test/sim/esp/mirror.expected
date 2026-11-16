@@ -1,0 +1,6 @@
+stop      break at 0x4200004c
+time      1034 cycles (6.462 us), 517 executed, 0 asleep (0.000 us)
+GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
+SYSTEM    cpu 80000000 Hz, apb 80000000 Hz
+expect    2 met
+--- exit 0

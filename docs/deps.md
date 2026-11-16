@@ -246,9 +246,11 @@ rp2040      ram = 264 KB, flash = 2 MB, softfloat, softfloat64, datastacks, dma,
 alternative is. The names are doc.pdf's: `ram`, `flash`, `softfloat`,
 `softfloat64`, `fpu32`, `fpu64`, `exact-timing`, `datastacks`, `dma`,
 `radio`, `usb`, `cores`, `programs`, `mmu`, `os`, `threads`, `gpu`, and
-`accel.X`; `mmu`, `os`, `threads` and `gpu` are the hosts' (tier 3) and
-`accel.X` an accelerator's, which no device manifest declares yet, so
-they are never met on a part.
+`accel.X`; `mmu`, `os`, `threads` and `gpu` are the hosts' (tier 3), so
+they are never met on a part, and `accel.X` is met when the manifest's
+ACCEL lists X (docs/manifest.md §17: `accel.sha` on the ESP32-C3). The
+set prints `radio = [wifi, ble]` where the manifest's RADIO says what the
+radio speaks, and `accel = [sha, aes, rsa, rng]`.
 
 | alternative | met when |
 |---|---|

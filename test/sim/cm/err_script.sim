@@ -11,14 +11,14 @@ expect core 0 bogus 1   # // error@+0: expect core K what? 'bogus' is not a regi
 expect r0               # // error@+0: expect r0 VALUE (32 bits)
 expect r0 0x100000000   # // error@+0: expect r0 VALUE (32 bits)
 expect asleep           # // error@+0: expect asleep N
-expect frobs 3          # // error@+0: expect what? 'frobs' is not a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains, bootsel or core
+expect frobs 3          # // error@+0: expect what? 'frobs' is not a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains, bootsel, core, sht40, aht20 or usbjtag
 expect bootsel 2ms      # // error@+0: expect bootsel after TIME before TIME
-expect                  # // error@+0: expect what? (a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains, bootsel or core)
+expect                  # // error@+0: expect what? (a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains, bootsel, core, sht40, aht20 or usbjtag)
 expect mem 0x30000000 1 # // error@+0: expect mem ADDR VALUE...: ADDR an address in a memory region of the machine
 expect mem 0x20007fff 1 2 # // error@+0: not a byte at a data address: '2'
 at 1us: mem 0x30000000 1  # // error@+0: at TIME: mem ADDR VALUE... (ADDR an address in a memory region of the machine)
 print mem 0x20007fff 2  # // error@+0: print mem ADDR [COUNT] (ADDR an address in a memory region of the machine, at most 256 bytes)
-i2c P0 P1               # // error@+0: unknown statement 'i2c' (until, at, uart, print, expect)
+spi P0 P1               # // error@+0: unknown statement 'spi' (until, at, uart, i2c, sht40, aht20, print, expect)
 expect r12 0x5 extra    # // error@+0: unexpected 'extra' at the end of the expectation
 expect primask 1
 expect core 0 cycles 3

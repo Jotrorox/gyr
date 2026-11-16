@@ -1,5 +1,5 @@
 # mote: sim smoke.hex --machine hazard3.machine
 # An RV32 core has no r0: the Arm cores' register names are not its own
 # (docs/sim_rv32.md §9.1), and nothing runs.
-# // error@+1: expect what? 'r0' is not a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains, bootsel or core
+# // error@+1: expect what? 'r0' is not a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains, bootsel, core, sht40, aht20 or usbjtag
 expect r0 0

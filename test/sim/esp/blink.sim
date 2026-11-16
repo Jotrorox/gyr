@@ -1,0 +1,23 @@
+# mote: sim blink.hex --std ../../../std --target esp32c3 --vcd -
+# The plan's case (Phase 3 task 56): blink on the ESP32-C3, assembled by
+# hand, on the machine of its manifest (docs/sim_esp.md §10). The time
+# base is DEVICE.clock, 160 MHz; the core runs at the 80 MHz the second
+# stage leaves it at, so a core cycle is 2 cycles of time. The C3's
+# cycles are the model's (docs/sim_rv32.md §3.3): 1 an instruction, a
+# taken branch 3; the first fetch from each 32-byte line of the flash
+# window costs 168 more (MEMORY).
+#
+# lui misses (line 0x42000020): 169, then li 1 and the ENABLE_W1TS store
+# 1: GPIO8 is driven low at core cycle 171 (no change of its logic level).
+# li s1 1 and the OUT_W1TS store 1: high at the end of core cycle 173,
+# time 346. li t2 1, the loop of ten 9 x (1 + 3) + (1 + 1) = 38, and the
+# OUT_W1TC store, the first fetch from line 0x42000040, 169: low at 173 +
+# 1 + 38 + 169 = 381, time 762. li 1, the loop 38, addi 1, the taken bnez
+# 3, the store 1: high at 381 + 44 = 425, time 850. li 1, the loop 38, the
+# store 1: low at 465, time 930. li 1, the loop 38, addi 1, bnez not taken
+# 1: 506 core cycles when the ebreak stops the run.
+expect GPIO8 toggles at 346cycles 762cycles 850cycles 930cycles
+expect GPIO8 low at 1000cycles
+expect cycles 506
+expect s1 0
+expect stop break

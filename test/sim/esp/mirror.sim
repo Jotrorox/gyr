@@ -1,0 +1,7 @@
+# mote: sim mirror.hex --std ../../../std --target esp32c3
+# The ESP32-C3's mirrors (docs/sim_esp.md §2.1, docs/manifest.md §24.2):
+# the word stored at iram 0x40380000 is dram's first, copied to dram + 4;
+# drom + 0x20 holds the image's first word, `lui s0, 0x40380` (0x40380437:
+# imm 0x40380 << 12, rd 8, opcode 0x37), copied to dram + 8.
+expect mem 0x3FC80000 0x78 0x56 0x34 0x12 0x78 0x56 0x34 0x12 0x37 0x04 0x38 0x40
+expect stop break

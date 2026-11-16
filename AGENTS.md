@@ -64,6 +64,7 @@ is the short version of the rules both of them set.
 | run an image on the Cortex-M simulator (a `.machine` record: memory map, cores, NVIC, peripherals; `--trace`, `--disasm`, `--vcd`, scripts as for the AVR) / print the machine / reassemble its test programs (needs arm-none-eabi; not in the suite) | `./mote sim PROG.hex\|PROG.bin --machine FILE [SCRIPT.sim]`, `./mote sim --machine FILE --manifest`, `test/sim/cm/assemble.sh` |
 | run an image on the RP2040's models, the machine from its manifest (the core starts on the ring oscillator; SIO, TIMER, UART0/1, RESETS, CLOCKS/XOSC/PLL, IO bank, pads, PIO0/1) / print that machine / reassemble its test programs (arm-none-eabi; not in the suite) | `./mote sim PROG.hex --target rp2040 [SCRIPT.sim]`, `./mote sim --target rp2040 --manifest`, `test/sim/rp2/assemble.sh` |
 | run an image on RV32 cores (docs/sim_rv32.md: a `.machine` record with `arch rv32 [e] [no_a] [zb]`, `irqc none\|xh3irq\|c3`, `timing hazard3\|c3`, or `core N rv32 …` beside an Arm core; `--trace`, `--disasm` as llvm-objdump prints, `--vcd`, scripts and the write hook as for Cortex-M) / its single-instruction table and the mixed Hazard3 + Cortex-M33 test / reassemble its test programs and compare `--disasm` with llvm-objdump (Homebrew LLVM and lld; not in the suite) | `./mote sim PROG.hex\|PROG.bin --machine test/sim/rv32/hazard3.machine [SCRIPT.sim]`, `build-sh/test_sim_rv32 test/sim/rv32/isa.txt`, `test/sim/rv32/assemble.sh` |
+| run an image on the ESP32-C3's machine or the ESP32-C6's HP core's, built from the part's manifest (docs/sim_esp.md: SYSTEM's clock, the GPIO matrix and IO MUX, UART0/1, the I2C master on the script's bus, SYSTIMER through the interrupt matrix, the USB-Serial-JTAG with `at T: usbjtag "…"` and `expect usbjtag "…"`, mirrored regions) / print the machine / reassemble test/sim/esp's programs (Homebrew LLVM; not in the suite) | `./mote sim PROG.hex --target esp32c3\|esp32c6 [SCRIPT.sim]`, `./mote sim --target esp32c3 --manifest`, `test/sim/esp/assemble.sh` |
 | the PIO's single-instruction table / its timing over the VCD (the WS2812 widths, the FIFO-empty stall, PIO edges inside the core's stores; the PIO engine's programs loaded by Mote code: WS2812, edges at the cost model's cycles, a UART echo, an input program) / reassemble its test programs (arm-none-eabi; not in the suite) | `build-sh/test_sim_pio test/sim/pio/pio.txt`, `test/sim/pio/timing.sh ./mote .`, `test/sim/pio/assemble.sh` |
 | the cpu engine against PIO: the WS2812 body on the ATmega328P simulator and on PART's (rp2040, default, or rp2350) on the cpu engine, VCD against PART's PIO run (bits, highs and periods within the contract's 62.5 ns, idle low between words), and an input body | `test/program/cpu/compare.sh ./mote . [PART]` |
 | the cpu engine's isr mode on PART (m328p, default, rp2040, rp2350): a 9600-baud transmitter, each bit a timer interrupt's step, decoded, every edge within tolerance, the core asleep, a task running meanwhile (and `--profile` on the m328p); a receiver and a transmitter in isr mode at once, echoing a script's UART | `test/program/cpu/isr.sh ./mote . [PART]` |
@@ -207,7 +208,20 @@ its base form, Zba/Zbb/Zbs/Zbkb, Zicsr and the machine-mode CSRs, traps,
 `mret`, `wfi`, the flags `e`, `no_a` and `zb`, Hazard3's cycle table and
 Xh3irq, the ESP32-C3's interrupt matrix and its core's cycles, an RV32
 core beside an Arm core, and the machine record's `arch rv32`, `core`,
-`irqc`, `timing`, `irqs` and `entry`); `docs/sim_pio.md` is the spec of `src/sim_pio.c` (the RP2040's PIO:
+`irqc`, `timing`, `irqs` and `entry`); `docs/sim_esp.md` is the spec of `src/sim_esp.c` (the ESP32-C3's
+peripheral models: SYSTEM and the CPU clock, the GPIO matrix and IO MUX,
+the UARTs, the I2C master, SYSTIMER, the USB-Serial-JTAG, register
+files), of `src/sim_cm_i2c.c` (the script's I2C bus and mock sensors on
+the Cortex-M and RV32 machine), of mirrored regions and of the machine
+`mote sim --target` builds from a RISC-V part's manifest, with the
+ESP32-C6's HP core (§11); docs/manifest.md §24-§26 are the spec of a
+RISC-V part's manifest facts (`RISCV`, `MIRRORS`, `IRQ_MATRIX`,
+`CONSOLE`, regs.mt from Espressif's SVD, the ESP family's HAL files),
+of `CORES` (cores that differ, named core blocks, a core's executor from
+its section) and of `POWER` (what a sleep keeps, reset on wake), and
+§19 of a family a manifest states (`FAMILY`) and the ESP family's
+fallback on the Arm files;
+`docs/sim_pio.md` is the spec of `src/sim_pio.c` (the RP2040's PIO:
 four state machines, every instruction, side-set, delay, the FIFOs with
 their DMA request lines, the IRQ flags, the clock dividers on clk_sys, the
 input synchroniser, pin priority; exact model steps on the Cortex-M

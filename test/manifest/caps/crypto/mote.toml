@@ -1,0 +1,6 @@
+# A package that needs the SHA accelerator and a radio (docs/deps.md §7,
+# docs/manifest.md §17): ACCEL and CAPS.radio of the part's manifest.
+[package]
+name = "crypto"
+version = "0.1.0"
+requires = ["accel.sha", "radio"]

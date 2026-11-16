@@ -867,6 +867,17 @@ presets of those sets". A manifest declares `CAPS: Caps` (`hal.device`):
 | `cores` | cores that run Mote programs (≥ 1; a Cortex-M part's `CORTEX.stacks` has one per core) |
 | `programs` | the engine of the `program` construct (`"pio"`), `""` for none |
 
+Beside `CAPS`, `RADIO: [Str; N]` says what the radio speaks (`wifi`,
+`ble`, `802.15.4`; at most `MF_MAX_KINDS` = 8, none twice; listed exactly
+when `CAPS.radio` is true) and `ACCEL: [Str; N]` names the part's
+accelerators (`sha`, `aes`, `rsa`, `rng`, `ecc`, `hmac`, `ds`, `crc`).
+The set writes them `radio = [wifi, ble]` and `accel = [sha, aes, rsa,
+rng]`, and a package's `requires` may name `accel.X`, met when ACCEL lists
+X (docs/deps.md §7). Errors at the constant: `RADIO names 'X', which is
+no radio (…)`, `ACCEL names 'X', which is no accelerator (…)`, `… names
+'X' twice`, `RADIO lists what the radio speaks, and CAPS.radio is false`,
+`RADIO lists no radio, and CAPS.radio is true`.
+
 `ram` and `flash` are `DEVICE.sram.size` and `DEVICE.flash.size`. The
 three parts: the ATtiny85 `ram = 512 B, flash = 8 KB, exact-timing,
 cores = 1` (no softfloat: doc.pdf gives it to "ATmega328 and up"); the
@@ -906,9 +917,14 @@ manifest fails to load; `mote device` without `list` is a usage error
 (exit 2), `mote device add` is not implemented. At Phase 2 task 24 it
 lists the ATmega328P, the ATtiny85 and the RP2040, and since task 27 the
 RP2350 (`test/manifest/caps/list.mt`, `test/cli/device_usage.mt`); the
-architecture's column is ten characters wide (`ArmV8mMain`).
+architecture's column is ten characters wide (`ArmV8mMain`). Since Phase 3
+task 56 it lists the ESP32-C3 and the ESP32-C6 too, and a part that names
+its cores (CORES, §25) gets a line per core under its own: the core's
+name, ISA, clock, tier, its RAM region's size, its default executor and
+how it starts (`core lp   rv32imac   20 MHz    tier 0  16384 bytes in
+lp_sram, exec = micro, loaded by hp via PMU`).
 
-## 19. A part's family: `NAME.avr.mt` and `NAME.arm.mt`
+## 19. A part's family: `NAME.avr.mt`, `NAME.arm.mt` and `NAME.esp.mt`
 
 The HAL offers the same modules on every part (`hal.gpio`, `hal.timer`,
 `hal.uart`, `hal.pcint`, `hal.power`, `exec.event`, `exec.micro`, …)
@@ -935,6 +951,19 @@ event.arm.mt`, `std/exec/micro/micro.arm.mt`, `std/hal/gpio/gpio.arm.mt`,
 `std/hal/uart/uart.arm.mt` and `std/hal/uart/irq/irq.arm.mt` (a module
 of the Arm family only: on AVR it has no file). `hal.timer`, `hal.cpu`,
 `hal.traits`, `std.fmt` are one file for every part.
+
+**A family the manifest states** (Phase 3 task 56). A manifest may say
+its family: `pub const FAMILY: Str = "esp"` (the ESP32-C3 and -C6). The
+front end reads that line of `--target`'s manifest before anything is
+loaded, and the loaded manifest's FAMILY after (`target_family`,
+`device_family` in `src/driver.c`); without one the family is the
+architecture's as above. The ESP family **falls back on the Arm
+family's files** (`family_parent` in `src/module.c`): of `NAME.mt`,
+`NAME.arm.mt` and `NAME.esp.mt`, an ESP part loads its own file, else
+the Arm one, else `NAME.mt` — an ESP part's registers sit on a 32-bit bus
+as a Cortex-M part's do, and the Arm files that rest on the manifest's
+hooks alone (`exec.event`'s statics and wakes, the full executor's
+waker and queue) serve it unchanged. The ESP family's own files are §24.6's.
 
 ## 20. A Cortex-M33 part: the RP2350 (task 27)
 
@@ -1135,3 +1164,204 @@ its own (docs/cores.md §2), described by what each thing does:
   (§22), and the HAL's pin interrupts (`hal.pcint`'s PROCn_INTEn,
   `hal.gpio.edge`'s PROCn_INTSn). A program without core blocks gets the
   code it got before: every size is unchanged.
+
+## 24. A RISC-V part: the ESP32-C3 (Phase 3 task 56)
+
+`DEVICE.arch` `Arch.Rv32` is a 32-bit RISC-V core; such a part declares
+`RISCV` and is a bus part as a Cortex-M part is (§16: its registers and
+memories share one address space, `MEMORY` and `BLOCKS` describe them,
+the simulator's machine is built from them, docs/sim_esp.md §2). Every
+fact of this section, §25 and §26 is read by the block of `src/manifest.c`
+marked as task 56's (`read_riscv`, `read_mirrors`, `read_cores`,
+`read_power`, `read_kinds`, `print_riscv`, `print_power`); `src/manifest.h`
+marks its structures (`mf_isa`, `mf_riscv`, `mf_core`) the same way. The
+RV32 backend's own needs of a manifest (task 48) are its own section's.
+
+### 24.1 RISCV
+
+`RISCV: Riscv` (`hal.device.Riscv`), the core the image starts on:
+
+| field | meaning |
+|---|---|
+| `isa` | `rv32`, `i` or `e`, then `m`, `a`, `c` in that order (any of them), then `_zba_zbb_zbs_zbkb` (all four or none): `"rv32imc"` on the C3, `"rv32imac"` on the C6 |
+| `atomics` | `"masked"`: `Atomic<T>` masks interrupts around a read-modify-write (a part without A, one core); `"native"`: lr.w/sc.w and the AMOs, which needs `a` |
+| `irqc` | the interrupt controller: `"c3"` the ESP32-C3's interrupt matrix (§24.3), `"xh3irq"` Hazard3's, `"none"` |
+| `lines` | the CPU interrupt lines the controller maps sources to (31 on both parts; at most 31, mcause's); 0 where the sources are the lines |
+| `vector_align` | what mtvec's base is aligned to, a power of two ≥ 4 (256 on the C3: its table is vectored, 4 bytes a line) |
+| `boot` | where the core enters the image: an even address in an executable region (0x42000020, the first instruction of the flash-mapped code, which the application image's header names as its entry, docs/esp.md §2) |
+| `stack` | the initial sp: a 16-byte aligned top of a RAM region (0x3FCDE710 on the C3, under the ROM's own data, which ROM functions a radio blob calls still use: soc.h's `SOC_ROM_STACK_START`) |
+| `timing` | the simulator's cycle table, `"c3"` or `"hazard3"` (docs/sim_rv32.md §3.3) |
+
+`VECTORS[0]` of a RISC-V part is `"RESET"`, and `VECTORS[1 + n]` names
+interrupt source n of its controller (the C3's 62, from ESP-IDF's
+`soc/interrupts.h` without the `ETS_` and `_INTR_SOURCE`); a block's
+`irq` parameter is a source's number. `--manifest` prints `riscv`: the
+ISA with its registers and atomics, the controller with its sources and
+lines, mtvec's alignment, boot, stack and timing.
+
+| error (at the constant) | when |
+|---|---|
+| `P is an Rv32 part, which declares RISCV: Riscv, its core's facts …` | at DEVICE: no RISCV |
+| `RISCV is the device's RISC-V core, a Riscv`, `P declares RISCV, and its arch is A, no RISC-V` | |
+| `RISCV.isa "X" is no ISA string: …` | the order, the letters, the Zb* group |
+| `RISCV.atomics is "masked" or "native", not "X"`, `… is "native", and X has no A extension: write "masked" …` | |
+| `RISCV.irqc is "c3", "xh3irq" or "none", not "X"`, `RISCV.timing is "c3" or "hazard3", not "X"` | |
+| `RISCV.vector_align N is no power of two of at least 4`, `RISCV.lines is N; mcause numbers at most 31 CPU interrupt lines` | |
+| `RISCV.boot 0x… is no even address in an executable region of MEMORY`, `RISCV.stack 0x… is no 16-byte aligned stack top in a RAM region of MEMORY` | |
+| `VECTORS[0] of a RISC-V part is "RESET"; VECTORS[1 + n] is interrupt source n` | |
+
+### 24.2 MIRRORS
+
+`MIRRORS: [Mirror; N]` (`hal.device.Mirror { region, of }`): region
+`region` of MEMORY is region `of`'s bytes again at its own address, of
+the same size. The C3's flash is seen through the cache's MMU in two
+windows, `irom` (0x42000000, to execute) and `drom` (0x3C000000, to
+read), 64 KB pages mapped from the image's start, so an image byte at
+offset X is at irom + X and drom + X: `drom` mirrors `irom`. Its SRAM is
+on both buses: `iram` (0x40380000) mirrors `dram` (0x3FC80000). A mirror
+keeps its own access, cost and cache. `--manifest` prints `, the bytes of
+R` after a mirror's region. Errors at the constant: `MIRRORS names 'X',
+which is no region of MEMORY`, `MIRRORS: 'A' is the bytes of 'B' again,
+and a region is no mirror of itself` / `… it is a mirror already` / `…
+that region is itself a mirror: name the one that holds the bytes`,
+`MIRRORS: 'A' has N bytes and 'B' M; a mirror is as large as what it
+mirrors`.
+
+### 24.3 IRQ_MATRIX
+
+`IRQ_MATRIX: IrqMatrix` (`hal.device.IrqMatrix { map, enable, kind,
+clear, priority, threshold }`), on a part whose RISCV.irqc is `"c3"`: the
+interrupt matrix's registers by what they do, for the startup that routes
+every source the program binds to a CPU line. Source n's map register is
+at `map + 4 n` and takes the line; line l's priority is at `priority + 4
+l`; `enable`, `kind` (1: edge) and `clear` (an edge's) have a bit a line;
+`threshold` masks the lines below it. Each is a word in the I/O space.
+The C3: map 0x600C2000, enable 0x600C2104, kind 0x600C2108, clear
+0x600C210C, priority 0x600C2114, threshold 0x600C2194 (INTERRUPT_CORE0);
+the C6 keeps the map in INTMTX (0x60010000) and the rest in PLIC MX
+(0x20001000). `--manifest` prints `matrix: …`. Errors at the constant:
+`IRQ_MATRIX is the interrupt matrix's registers, an IrqMatrix, of a part
+whose RISCV.irqc is "c3"`, `IRQ_MATRIX.F 0x… is no word in the I/O space
+of P`.
+
+### 24.4 regs.mt from Espressif's SVD
+
+`std/hal/devices/esp32c3/regs.mt` and `…/esp32c6/regs.mt` are generated
+by `tools/svd2mote` (§16.4) from Espressif's SVD files (github.com/
+espressif/svd, the commit, licence and hash in each file's header), for
+the peripherals each header lists. The ESP SVDs describe register and
+field arrays with `dim`, `dimIncrement` and `dimIndex`; svd2mote expands
+an array into a `reg` per element (and a field per element), the index
+(dimIndex's `a-b` counted, or its comma list's words, or 0 .. dim − 1) in
+place of the name's `%s` or `[%s]`: `GPIO_FUNC%s_OUT_SEL_CFG` is
+`GPIO_FUNC0_OUT_SEL_CFG` … `GPIO_FUNC21_OUT_SEL_CFG`. Arrays of
+peripherals and clusters are still refused. Tested by `test/svd2mote.sh`
+(`test/tools/dim.svd`, `baddim.svd`).
+
+### 24.5 The console: `CONSOLE`
+
+`CONSOLE: Str` names the part's default console, where its deferred log
+goes when nothing else says: `"usb-serial-jtag"` on both ESP parts (a
+board needs nothing but its USB cable). Nothing reads it yet but the
+reader of a manifest: the monitor's decoding of a log from the
+USB-Serial-JTAG is a later task's (docs/sim_esp.md §8 keeps the bytes
+with their times for it).
+
+### 24.6 The ESP family's HAL files
+
+What `mote check` accepts for an ESP32-C3 program, by module (the ESP
+family's own files, §19; everything else is the Arm family's or the
+common one):
+
+| module | file | what |
+|---|---|---|
+| `hal.gpio` | `std/hal/gpio/gpio.esp.mt` | gpio.mt's interface on the GPIO matrix and IO MUX: `pin`, `output`, `input(pull)`, `set_high`, `set_low`, `toggle` (a read of GPIO_OUT, then W1TS or W1TC: no xor register), `is_high`, `release`, `close`; `iomux`, `matrix`, `out_sel`, `pad` for the other modules. No `edge` yet (the GPIO interrupt comes with the backend's startup) |
+| `hal.uart` | `std/hal/uart/uart.esp.mt` | UART0 as `UartTx` (`tx<baud>(pin)`, signal 6 through the matrix) and `UartRx` (`rx<baud>(pin)`); the divisor from the 80 MHz APB clock at comptime; the receiver spins on its FIFO |
+| `hal.usbjtag` | `std/hal/usbjtag/usbjtag.esp.mt` | the USB-Serial-JTAG as `UartTx` (`tx()`: no pin, no baud; a newline flushes the packet; with no host a byte waits at most 400 polls and is dropped) and `UartRx` (`rx()`) |
+| `hal.i2c` | `std/hal/i2c/i2c.esp.mt` | I2C0 as `I2cBus` (`i2c(sda, scl)`, 100 kHz, open drain through the matrix): a transaction is one command list, a longer one pieces ended by END; a NACK, a timeout or a lost arbitration is `Err(Nack)` |
+| `hal.timer.tick` | `std/hal/timer/tick/tick.esp.mt` | the micro executor's tick and the full executor's alarm: `#[isr(SYSTIMER_TARGET0)]` |
+| `exec.micro` | `std/exec/micro/micro.esp.mt` | micro.arm.mt's loop on `SYSTIMER_TARGET0` |
+| `exec.full` | `std/exec/full/start.esp.mt` | start.arm.mt's on `SYSTIMER_TARGET0` |
+| `exec.event` | `std/exec/event/clock.esp.mt` | clock.arm.mt's, with one executor level (`exec_ceiling` 0: no EXECUTORS on an ESP part) |
+
+The manifest's hooks they rest on: `clock_init` (the watchdogs off, the
+CPU to DEVICE.clock), `exec_tick`, `tick_start`, `exec_tick_ack`,
+`tick_us`, `tick_armed`, `exec_clock`, `exec_now`, `exec_alarm`,
+`exec_alarm_ack` on SYSTIMER's unit 0 and comparator 0 (sixteen 16 MHz
+ticks a microsecond). On the ESP32-C6 the GPIO and the executors check
+(its registers have the C3's names); UART0 and I2C0 need its PCR for
+their clocks, which these files do not know. Tests: `test/esp/hal/`.
+
+## 25. Cores that differ: `CORES`
+
+`CORES: [Core; N]` (`hal.device.Core`, N = CAPS.cores, at most
+`MF_MAX_CORES` = 4) describes each core of a part whose cores are not
+alike, the one the image starts on first; doc.pdf's `core lp { isa
+rv32imac, clock 20.mhz(), ram lp_sram, reaches [lp_sram], boot
+loaded_by(hp) via PMU, preset tier0 }`:
+
+| field | meaning |
+|---|---|
+| `name` | an identifier, as `core NAME { }` writes it: `"hp"`, `"lp"` |
+| `isa`, `atomics` | as RISCV's (§24.1); the first core's ISA is RISCV's |
+| `clock` | the core's own clock |
+| `ram`, `code` | the regions of MEMORY its data and stack live in (writable) and its code runs from (executable) |
+| `reaches` | every region of MEMORY it can address, its ram and code among them |
+| `vectors` | where its vector table goes; 0: where its program puts it |
+| `boot` | `"reset"`, or `"loaded_by(NAME)"`: core NAME, which starts at reset and reaches `code`, copies the core's image there and starts it |
+| `via` | what starts a loaded core (`"PMU"`); `""` for a reset core |
+| `tier` | the tier preset its program is compiled under (docs/deps.md §7), 0 to 3, at most the part's |
+| `exec` | the executor of its `async fn main` when nothing else says (`Exec.Micro`, `Exec.Full`) |
+| `peripherals` | the blocks of BLOCKS only this core may claim (no block given to two cores; at most `MF_MAX_CORE_PERIPHS` = 8) |
+
+The ESP32-C6: `hp`, RV32IMAC at 160 MHz, ram `hp_sram`, code `flash`,
+reaches `hp_sram`, `flash` and `lp_sram`, reset, tier 2, the full
+executor; `lp`, RV32IMAC at 20 MHz, ram and code `lp_sram`, reaches
+`lp_sram`, vectors 0x50000000, loaded by hp via PMU, tier 0, the micro
+executor, peripherals `LP_TIMER`, `LP_UART`, `LP_I2C0`, `LP_IO`. Its
+SHARED is `lp_sram` (docs/cores.md §3). `--manifest` prints `cores` and
+`shared`; `mote device list` a line per core (§18).
+
+What it changes for a program (docs/cores.md §1, §2): the core blocks are
+named by the cores' names (`core lp { … }`, core 1 of the image), a
+number is refused; `[core.lp]` in mote.toml and `--exec lp=…` name the
+block; and a core's default executor is its section's `exec` before the
+image's. The driver reads the names and executors from the manifest's
+tree before anything is resolved (`device_core_names` in `src/driver.c`,
+`cores_set_names` and `cores_number` in `src/cores.c`). What a loaded
+core's image is and how `core.lp.start()` loads it are task 59's.
+
+| error (at the constant) | when |
+|---|---|
+| `CORES is the part's cores, each on its own, [Core; N]` | |
+| `CORES lists N cores; a part has 1 to MF_MAX_CORES = 4`, `CORES lists N cores, and CAPS.cores is M` | |
+| `CORES[i] is named "X"; a core's name is an identifier …`, `CORES names two cores 'X'` | |
+| `CORES: core X's isa "…" is no ISA string: …`, `CORES: core X has no clock` | |
+| `CORES: core X's ram 'R' is no writable region of MEMORY`, `… code 'R' is no executable region …`, `CORES: core X reaches 'R', which is no region of MEMORY`, `CORES: core X does not reach its own ram 'R' …` | |
+| `CORES: core X's tier is N; the presets are 0 to 3`, `CORES: core X is compiled under tier N, and the P is tier M by its CAPS` | |
+| `CORES: core X's peripheral 'B' is no block of BLOCKS`, `CORES: the block 'B' is given to two cores …` | |
+| `CORES: core X starts at reset, so nothing starts it: its via is "", not "V"`, `CORES: core X's boot is "reset" or "loaded_by(NAME)" with another core's name, not "…"`, `CORES: core X is the first, the one the image starts on: its boot is "reset"`, `CORES: core X is loaded by core Y, which does not start at reset`, `CORES: core X is loaded by core Y; via says what starts it ("PMU")`, `CORES: core Y loads core X, and does not reach its code region 'R'` | |
+| `CORES: core X, the first, is I, and RISCV, the core the image starts on, is J` | |
+
+## 26. What a sleep keeps: `POWER`
+
+`POWER: [PowerMode; N]` (`hal.device.PowerMode { mode, keeps,
+reset_on_wake }`) says, for the modes of SLEEP (§10) it lists, which
+regions of MEMORY keep their bytes and whether waking is a reset;
+doc.pdf's `mode DeepSleep { keeps [lp_sram], reset_on_wake, … }`. A mode
+POWER does not list keeps everything and goes on after the sleep, as
+every Phase 1 and 2 mode does. A region a reset-on-wake mode keeps is a
+**kept region** (`mf_region.kept`): where task 59 places the statics that
+must survive the sleep, and what its `mote check` warning checks against.
+The C3: LightSleep keeps `dram` and `rtc_sram` and goes on; DeepSleep
+keeps `rtc_sram`, and waking is a reset. The C6: LightSleep keeps
+`hp_sram` and `lp_sram`; DeepSleep keeps `lp_sram`, and waking is a
+reset. `--manifest` prints `power`. Errors at the constant: `POWER is
+what the sleep modes keep and whether waking resets, [PowerMode; N]`,
+`POWER lists mode 'X', which SLEEP does not list`, `POWER lists mode 'X'
+twice`, `POWER: mode X keeps 'R', which is no writable region of MEMORY`.
+
+Tests (§24-§26): `test/manifest/esp32c3.mt`, `esp32c6.mt` (the dumps),
+`test/manifest/esp/` (`badrv`, `badisa`, `badisa2`, `badatomic`,
+`badpower`, `badcores`, `badboot`, `badboot2`), `test/cores/named/`,
+`test/esp/hal/`, `test/sim/esp/`.

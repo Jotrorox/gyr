@@ -1,0 +1,12 @@
+# A part that names its cores (docs/cores.md §1, §2; docs/manifest.md §25):
+# the ESP32-C6's HP core runs the program, `core lp { … }` is its LP
+# core's. [core.lp] names the LP core's block; the manifest's section
+# gives it the micro executor, and this says the full one.
+[project]
+name = "cores_named"
+
+[target]
+device = "esp32c6"
+
+[core.lp]
+exec = "full"

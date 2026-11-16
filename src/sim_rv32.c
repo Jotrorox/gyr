@@ -959,7 +959,7 @@ void cms_rv_disasm(struct cms *s, FILE *out)
 {
 	for (int g = 0; g < s->m.nregions; g++) {
 		const struct cm_region *rg = &s->m.regions[g];
-		if (!s->mem[g])
+		if (!s->mem[g] || rg->mirror)
 			continue;
 		const uint8_t *ld = s->loaded[g], *mem = s->mem[g];
 		for (uint32_t o = 0; o + 1 < rg->size; o += 2) {

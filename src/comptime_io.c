@@ -5,6 +5,7 @@
 #define _XOPEN_SOURCE 700
 
 #include "comptime.h"
+#include "cores.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -1009,8 +1010,10 @@ int ct_toml_exec(const struct program *p, uint32_t core)
 		return CFG_EXEC_DEFAULT;
 	char line[512];
 	int in_std = 0, r = CFG_EXEC_DEFAULT;
-	char want[16];
-	if (core)
+	char want[48];
+	if (core && core < 4 && p->core_names[core])   /* a named core's: [core.lp] */
+		snprintf(want, sizeof want, "[core.%s]", p->core_names[core]);
+	else if (core)
 		snprintf(want, sizeof want, "[core.%u]", core);
 	else
 		snprintf(want, sizeof want, "[std]");
@@ -1296,9 +1299,11 @@ static int toml_load(struct ct_project *pr, const char *path)
 			/* [core.N]: the block of core N, 1 to 3 (docs/cores.md §2) */
 			in_core = 0;
 			if (b - a > 5 && !strncmp(t.s + a, "core.", 5)) {
-				if (b - a == 6 && t.s[a + 5] >= '1' && t.s[a + 5] <= '3') {
-					in_core = (uint32_t)(t.s[a + 5] - '0');
-					snprintf(table, sizeof table, "core.%u", in_core);
+				/* a number, or the name of a core of a part that names them */
+				int cn = cores_number(t.s + a + 5, b - a - 5);
+				if (cn >= 1 && cn <= 3 && b - a < sizeof table) {
+					in_core = (uint32_t)cn;
+					snprintf(table, sizeof table, "%.*s", (int)(b - a), t.s + a);
 				} else {
 					error_at(tspan(&t, a, b), "[%.*s] names no core block: [core.N] is "
 						 "the block of core N, 1 to 3 (core 0's executor is [std] "

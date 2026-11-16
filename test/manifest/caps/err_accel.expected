@@ -1,0 +1,15 @@
+--- stderr
+err_accel.mt:4:5: error: package 'crypto' cannot be used on the rp2040: it requires accel.sha, and the rp2040 does not have accel.sha (it has: ram = 264 KB, flash = 2 MB, softfloat, softfloat64, datastacks, dma, usb, cores = 2, programs = pio)
+   4 | use crypto
+     |     ^~~~~~
+crypto/mote.toml:6:1: note: 'crypto' declares what it requires here
+   6 | requires = ["accel.sha", "radio"]
+     | ^~~~~~~~
+err_accel.mt:4:5: error: package 'crypto' cannot be used on the rp2040: it requires radio, and the rp2040 does not have radio (it has: ram = 264 KB, flash = 2 MB, softfloat, softfloat64, datastacks, dma, usb, cores = 2, programs = pio)
+   4 | use crypto
+     |     ^~~~~~
+crypto/mote.toml:6:1: note: 'crypto' declares what it requires here
+   6 | requires = ["accel.sha", "radio"]
+     | ^~~~~~~~
+2 errors generated.
+--- exit 1

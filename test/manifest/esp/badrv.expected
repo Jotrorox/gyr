@@ -1,0 +1,30 @@
+--- stderr
+badrv.mt:44:11: error: RISCV.isa "rv32icm" is no ISA string: after rv32i or rv32e come the letters m, a, c in that order, then _zba_zbb_zbs_zbkb
+  44 | pub const RISCV: Riscv = Riscv {
+     |           ^~~~~
+badrv.mt:44:11: error: RISCV.irqc is "c3", "xh3irq" or "none", not "plic"
+  44 | pub const RISCV: Riscv = Riscv {
+     |           ^~~~~
+badrv.mt:44:11: error: RISCV.timing is "c3" or "hazard3", not "fast"
+  44 | pub const RISCV: Riscv = Riscv {
+     |           ^~~~~
+badrv.mt:44:11: error: RISCV.vector_align 100 is no power of two of at least 4
+  44 | pub const RISCV: Riscv = Riscv {
+     |           ^~~~~
+badrv.mt:44:11: error: RISCV.lines is 40; mcause numbers at most 31 CPU interrupt lines
+  44 | pub const RISCV: Riscv = Riscv {
+     |           ^~~~~
+badrv.mt:44:11: error: RISCV.boot 0x3FC80000 is no even address in an executable region of MEMORY
+  44 | pub const RISCV: Riscv = Riscv {
+     |           ^~~~~
+badrv.mt:44:11: error: RISCV.stack 0x3FC8FFF8 is no 16-byte aligned stack top in a RAM region of MEMORY
+  44 | pub const RISCV: Riscv = Riscv {
+     |           ^~~~~
+badrv.mt:44:11: error: VECTORS[0] of a RISC-V part is "RESET"; VECTORS[1 + n] is interrupt source n
+  44 | pub const RISCV: Riscv = Riscv {
+     |           ^~~~~
+badrv.mt:55:11: error: IRQ_MATRIX is the interrupt matrix's registers, an IrqMatrix, of a part whose RISCV.irqc is "c3"
+  55 | pub const IRQ_MATRIX: IrqMatrix = IrqMatrix {
+     |           ^~~~~~~~~~
+9 errors generated.
+--- exit 1

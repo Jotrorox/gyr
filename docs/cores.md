@@ -89,7 +89,8 @@ manifest pass), each an error at the block's name:
 | error | when |
 |---|---|
 | `core 1 { … } needs a part with more than one core, and the atmega328p has one (CAPS.cores = 1)` | `CAPS.cores` < 2 |
-| `core lp: the rp2040's cores are numbered, 0 to 1 (CAPS.cores = 2)` | a name that is no number (no Phase 2 manifest names its cores) |
+| `core lp: the rp2040's cores are numbered, 0 to 1 (CAPS.cores = 2)` | a name that is no number on a part whose cores are numbered |
+| `core 1: the esp32c6's cores are named, hp and lp (its manifest's CORES)` | a number, or a name that is no core's, on a part that names its cores |
 | `core 0 runs the program outside every core block (fn main); a core block names another core` | `core 0` |
 | `there is no core 2: the rp2040 has 2 cores (CAPS.cores), numbered 0 to 1` | N ≥ `CAPS.cores` (or ≥ 4) |
 | `core 1 has two blocks; a core runs one program, its block's statements` | a second block, with a note at the first |
@@ -100,6 +101,16 @@ manifest pass), each an error at the block's name:
 | `mote test runs one program, core 0's: a test file has no core block …` | a test image (§9) |
 
 The blocks found are `program.cores[N]` (`ncores`).
+
+**A part that names its cores** (CORES, docs/manifest.md §25: the
+ESP32-C6's `hp` and `lp`) has its blocks named by them: `core lp { … }`
+is core 1's, the index of `lp` in CORES; `core hp`, the first core's, is
+the `core 0` error with its name, and a number is refused. The driver
+reads the names from the manifest's tree before anything is resolved
+(`device_core_names`) and gives them to `cores_set_names`; from then on
+`cores_number("lp")` is 1 wherever a block's name is read (`find_blocks`,
+`cores_item_core`, `has_async_main`, mote.toml's `[core.lp]`). The item
+form's handlers are `core.lp.NAME`.
 
 ## 2. A program per core
 
@@ -128,7 +139,13 @@ core**:
 
 `[core.N] exec = "full"` or `"micro"` in mote.toml (N from 1 to 3), or
 `--exec N=full|micro` on the command line, which wins, as `--exec` wins
-over `[std] exec`. So a small core beside a main one runs the micro
+over `[std] exec`. On a part that names its cores the name stands for N:
+`[core.lp] exec`, `--exec lp=micro` (an error for a name the part does
+not give a core, `--exec zz=…: the part names no such core …`, and for
+the first core's, `--exec hp=…: that is core 0, whose executor --exec
+full|micro picks`). With neither, a core whose manifest section states an
+executor (`Core.exec`, docs/manifest.md §25: the C6's LP core,
+`Exec.Micro`) runs that one; else the image's. So a small core beside a main one runs the micro
 executor while core 0 runs the full one (doc.pdf's LP core, "Tier 0,
 micro executor"), or the other way round. The driver reads the keys
 early (`ct_toml_exec(p, N)`), sets `program.exec_full` and
@@ -655,11 +672,9 @@ per core in `mote sim --gdb`; the second part of the task did all but
 `mote test`, which stays refused by decision (docs/tools.md §2.6: a test
 is one program's verdict). What is still not done:
 
-- **A core's executor from the manifest.** `[core.N] exec` and `--exec
-  N=…` pick a block's executor (§2); a part whose manifest gives a core a
-  preset of its own (Phase 3's ESP32-C6: its LP core at Tier 0 on the
-  micro executor) will state the default there, as `EXEC` states the
-  part's (docs/exec.md §14.1). No Phase 2 manifest has such a core.
+- **A core's executor from the manifest** is done (Phase 3 task 56,
+  §2): CORES states it per core. That a core's program is compiled under
+  its section's tier (the C6's LP core at Tier 0) is task 59's.
 - **A peripheral's waits from both programs on one interrupt whose
   enables are one register for both cores** (a PIO block's `IRQ0_INTE`,
   DMA's `INTE0`, the cpu engine's TIMER alarms 1 and 2): refused at link
@@ -705,6 +720,11 @@ is one program's verdict). What is still not done:
   `err_fifo.mt`, `err_spsc_one_core.mt`, `err_noexec.mt` (a block of
   statements waiting for a pin's edge), `err_ends2.mt` (a Channel's two
   receivers, a Watch's two writers); `test/testing/err_core.mt`;
+- named cores (Phase 3 task 56): `test/cores/named/` on the ESP32-C6
+  (its mote.toml: `[core.lp] exec = "full"`): `lp.mt` (`--cores`, the
+  full executor from mote.toml), `lp_exec.mt` (`--exec lp=micro`),
+  `err_core_1.mt`, `err_core_xx.mt`, `err_core_hp.mt`,
+  `err_exec_name.mt`; `err_named_one_core.mt` (`core lp` on the C3);
 - `pio_blocks.mt` (`mote size --target rp2350`): PIO blocks placed for the
   whole image, three 20-instruction programs, two loaded on core 0 and one
   on core 1, on PIO0, PIO1 and PIO2; `err_pio_blocks.mt`, a fourth on core

@@ -271,13 +271,22 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				/* --exec N=full|micro: core N's block (docs/cores.md §2) */
 				int *dst = &o->exec;
 				const char *v = a;
+				const char *eq = strchr(a, '=');
 				if (a[0] >= '1' && a[0] <= '3' && a[1] == '=') {
 					dst = &o->core_exec[a[0] - '0'];
 					v = a + 2;
+				} else if (eq && eq > a && eq - a < 16 && o->nexec_named < 3) {
+					/* --exec NAME=…: a core of a part that names its cores
+					 * (docs/cores.md §2), resolved once the manifest is read */
+					int k = o->nexec_named++;
+					snprintf(o->exec_named[k], sizeof o->exec_named[k], "%.*s", (int)(eq - a), a);
+					dst = &o->exec_named_v[k];
+					v = eq + 1;
 				}
 				if (strcmp(v, "full") && strcmp(v, "micro"))
 					return bad_usage("--exec takes full or micro, or N=full or N=micro "
-							 "for the block of core N (1 to 3), not", a);
+							 "for the block of core N (1 to 3) or of the core a part "
+							 "names N, not", a);
 				*dst = v[0] == 'f' ? 2 : 1;
 			} else if (strcmp(a, "--bootloader") == 0 || strcmp(a, "--log") == 0) {
 				if (i + 1 >= argc)

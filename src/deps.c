@@ -787,7 +787,7 @@ static const char *const tier_needs[4][TIER_NEEDS] = {
  * DEVICE declare (docs/manifest.md §17). At most 13. */
 #define CAPS_MAX 16
 struct cap {
-	char name[16], value[24];
+	char name[16], value[64];
 };
 
 struct caps {
@@ -814,10 +814,20 @@ static void caps_add(struct caps *cs, const char *name, const char *value)
 	snprintf(c->value, sizeof c->value, "%s", value);
 }
 
+/* "[sha, aes]": a list of RADIO or ACCEL as the set writes it. */
+static void kinds_text(const char *const *names, uint32_t n, char *buf, size_t cap)
+{
+	size_t k = (size_t)snprintf(buf, cap, "[");
+	for (uint32_t i = 0; i < n && k < cap; i++)
+		k += (size_t)snprintf(buf + k, cap - k, "%s%s", i ? ", " : "", names[i]);
+	if (k < cap)
+		snprintf(buf + k, cap - k, "]");
+}
+
 static void caps_of(const struct manifest *m, struct caps *cs)
 {
 	const struct mf_caps *c = &m->caps;
-	char v[24];
+	char v[64];
 	cs->part = m->name;
 	cs->n = 0;
 	size_text(m->sram.size, v, sizeof v);
@@ -828,9 +838,19 @@ static void caps_of(const struct manifest *m, struct caps *cs)
 					    "exact-timing", "datastacks", "dma", "radio", "usb"};
 	const uint8_t on[] = {c->softfloat, c->softfloat64, c->fpu32, c->fpu64, c->exact_timing,
 			      c->datastacks, c->dma, c->radio, c->usb};
-	for (size_t i = 0; i < sizeof on; i++)
-		if (on[i])
-			caps_add(cs, flags[i], "");
+	for (size_t i = 0; i < sizeof on; i++) {
+		if (!on[i])
+			continue;
+		/* radio = [wifi, ble] where RADIO says what it speaks (§17) */
+		v[0] = 0;
+		if (!strcmp(flags[i], "radio") && c->nradios)
+			kinds_text(c->radios, c->nradios, v, sizeof v);
+		caps_add(cs, flags[i], v);
+	}
+	if (c->naccels) {
+		kinds_text(c->accels, c->naccels, v, sizeof v);
+		caps_add(cs, "accel", v);
+	}
 	if (c->cores) {   /* 0: the manifest has no CAPS */
 		snprintf(v, sizeof v, "%u", c->cores);
 		caps_add(cs, "cores", v);
@@ -939,6 +959,15 @@ static int alt_met(const struct caps *cs, const char *alt)
 	if (!strcmp(name, "cores") && !op[0]) {
 		snprintf(op, sizeof op, ">=");
 		snprintf(value, sizeof value, "2");
+	}
+	/* accel.X: the list ACCEL gives the set holds X */
+	if (!strncmp(name, "accel.", 6)) {
+		const struct cap *ac = cap_get(cs, "accel");
+		size_t len = strlen(name + 6);
+		for (const char *s = ac ? ac->value + 1 : ""; *s; s += strcspn(s, ",]") + 1, s += strspn(s, " "))
+			if (!strncmp(s, name + 6, len) && (s[len] == ',' || s[len] == ']'))
+				return 1;
+		return 0;
 	}
 	const struct cap *c = cap_get(cs, name);
 	if (!c)

@@ -10,8 +10,9 @@
 // the Cortex-M0+'s ARMv6-M (Thumb-1 with BL, the barriers, MRS and MSR);
 // ArmV8mMain the Cortex-M33's ARMv8-M Mainline (Thumb-2, hardware divide,
 // the exclusives; its FPU is CAPS.fpu32). Such a part also declares
-// CORTEX (docs/manifest.md §16, §20).
-pub enum Arch { Avr25, Avr5, ArmV6m, ArmV8mMain }
+// CORTEX (docs/manifest.md §16, §20). Rv32 is a 32-bit RISC-V core; such
+// a part declares RISCV, which says which RV32 (docs/manifest.md §24).
+pub enum Arch { Avr25, Avr5, ArmV6m, ArmV8mMain, Rv32 }
 
 // A memory: where it starts in its own address space, its size in bytes,
 // and the size of a programming page (0 when it has none).
@@ -382,4 +383,75 @@ pub struct Pll {
 pub struct ImageDef {
     pub words: [u32],
     pub within: u32,
+}
+
+// ---- a RISC-V part (docs/manifest.md §24) --------------------------------------
+
+// The core the image starts on, and what its startup needs. VECTORS of
+// such a part holds the reset, then the interrupt sources by number:
+// VECTORS[1 + n] is source n of its interrupt controller.
+pub struct Riscv {
+    pub isa: Str,               // "rv32imc": rv32i or rv32e, then the letters m, a, c, then _zba_zbb_zbs_zbkb
+    pub atomics: Str,           // "masked": Atomic<T> masks interrupts (no A extension); "native": lr.w/sc.w and the AMOs
+    pub irqc: Str,              // the interrupt controller: "c3" (the ESP32-C3's interrupt matrix), "xh3irq", "none"
+    pub lines: u8,              // CPU interrupt lines the controller maps sources to (0: sources are lines)
+    pub vector_align: u32,      // the alignment mtvec's base needs (256 on the C3, whose table is 4 bytes a line)
+    pub boot: u32,              // where the core enters the image
+    pub stack: u32,             // its initial sp, the top of a RAM region
+    pub timing: Str,            // the simulator's cycle table: "c3" or "hazard3"
+}
+
+// The ESP32-C3's interrupt matrix by what its registers do
+// (docs/manifest.md §24.3), for the startup that routes every source the
+// program binds to a CPU line: source n's map register at map + 4 n takes
+// the line, line l's priority is at priority + 4 l, and enable, kind (1:
+// edge) and clear have a bit a line.
+pub struct IrqMatrix {
+    pub map: u32,
+    pub enable: u32,
+    pub kind: u32,
+    pub clear: u32,
+    pub priority: u32,
+    pub threshold: u32,
+}
+
+// A core of a part whose cores differ (docs/manifest.md §25): doc.pdf's
+// `core lp { isa rv32imac, clock 20.mhz(), ram lp_sram, reaches
+// [lp_sram], boot loaded_by(hp) via PMU, preset tier0 }`. CORES lists
+// them, the core the image starts on first; a core block names one
+// (`core lp { ... }`).
+pub struct Core {
+    pub name: Str,              // "hp", "lp": as `core NAME { }` writes it
+    pub isa: Str,               // as Riscv.isa
+    pub atomics: Str,           // as Riscv.atomics
+    pub clock: Frequency,       // the core's own clock
+    pub ram: Str,               // the region of MEMORY its data and stack live in
+    pub code: Str,              // the region its code runs from
+    pub reaches: [Str],         // the regions of MEMORY it can address
+    pub vectors: u32,           // where its vector table goes; 0: where its program puts it
+    pub boot: Str,              // "reset", or "loaded_by(NAME)": core NAME copies its image into `code` and starts it
+    pub via: Str,               // what starts a loaded core: "PMU"; "" for a reset core
+    pub tier: u8,               // the tier preset its program is compiled under (docs/deps.md §7)
+    pub exec: Exec,             // the executor of its async fn main when nothing else says
+    pub peripherals: [Str],     // the blocks of BLOCKS only this core may claim
+}
+
+// A region that is another's bytes again at a second address (the
+// ESP32-C3's SRAM on its instruction and data buses, its flash in the
+// instruction and data windows of the cache): `region` at its own start
+// holds the bytes of `of`, of the same size.
+pub struct Mirror {
+    pub region: Str,
+    pub of: Str,
+}
+
+// What a sleep mode of SLEEP does to the part beyond stopping it
+// (docs/manifest.md §26): the regions of MEMORY that keep their bytes,
+// and whether waking is a reset (doc.pdf: `mode DeepSleep { keeps
+// [lp_sram], reset_on_wake, ... }`). A mode POWER does not list keeps
+// everything and goes on after the sleep.
+pub struct PowerMode {
+    pub mode: Str,
+    pub keeps: [Str],
+    pub reset_on_wake: bool,
 }

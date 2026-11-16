@@ -231,7 +231,7 @@ static struct module *load_dir(struct program *p, const char *path, char *dir, c
 
 /* The families a module directory's NAME.FAMILY.mt files name (docs/
  * manifest.md §19). */
-static const char *const families[] = {"avr", "arm"};
+static const char *const families[] = {"avr", "arm", "esp"};
 
 /* NAME.FAMILY.mt: the family's index and, in *stem, NAME's length; -1
  * for any other file (*stem: the length before ".mt"). */
@@ -260,25 +260,48 @@ static int same_stem(const char *a, size_t na, const char *b, size_t nb)
 	return na == nb && !strncmp(a, b, na);
 }
 
+/* The family a family's files fall back on where a module has none of
+ * its own (docs/manifest.md §19): an ESP part's registers sit on a 32-bit
+ * bus as a Cortex-M part's do, so the Arm files that rest on the
+ * manifest's hooks alone (exec.event, exec.micro, the full executor's
+ * clock) serve it too. -1: none. */
+static int family_parent(int k)
+{
+	return !strcmp(families[k], "esp") ? 1 : -1;
+}
+
+/* The family's rank for a file of family v: 0 its own, 1 its parent's,
+ * -1 neither. */
+static int family_rank(const char *family, int v)
+{
+	if (!strcmp(families[v], family))
+		return 0;
+	for (int k = 0; k < (int)(sizeof families / sizeof *families); k++)
+		if (!strcmp(families[k], family))
+			return family_parent(k) == v ? 1 : -1;
+	return -1;
+}
+
 /* Whether files[i] of a module directory is loaded for the family (1) or
- * skipped (0): NAME.FAMILY.mt is loaded for its family only, and NAME.mt
- * for every family that has no NAME.FAMILY.mt of its own. */
+ * skipped (0): of NAME.mt and the NAME.FAMILY.mt beside it, the family's
+ * own file is loaded, else its parent's (family_parent), else NAME.mt. */
 static int file_wanted(const char *family, const char *const *files, size_t n, size_t i)
 {
 	size_t stem;
 	int v = variant_of(files[i], &stem);
-	if (v >= 0)
-		return !strcmp(families[v], family);
-	int variants = 0, mine = 0;
+	int rank = v >= 0 ? family_rank(family, v) : 2;
+	if (rank < 0)
+		return 0;
 	for (size_t j = 0; j < n; j++) {
 		size_t sj;
 		int vj = variant_of(files[j], &sj);
-		if (vj < 0 || !same_stem(files[i], stem, files[j], sj))
+		if (j == i || vj < 0 || !same_stem(files[i], stem, files[j], sj))
 			continue;
-		variants = 1;
-		mine |= !strcmp(families[vj], family);
+		int rj = family_rank(family, vj);
+		if (rj >= 0 && rj < rank)
+			return 0;   /* a closer file of the same name */
 	}
-	return !variants || !mine;
+	return 1;
 }
 
 /* The module for path segments names[0..k), loading it on first use;

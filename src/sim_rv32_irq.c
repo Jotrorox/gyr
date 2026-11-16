@@ -168,11 +168,66 @@ static const char *intmatrix_reg(struct cms_periph *p, uint32_t off)
 	return buf;
 }
 
+/* ---- the ESP32-C6's: the map in INTMTX, the lines' controls in PLIC MX ----------
+ * (docs/sim_esp.md §11; ESP-IDF's soc/esp32c6 interrupt_matrix_reg.h and
+ * plic_reg.h). An intmatrix with `layout 1` has the sources' map registers
+ * alone, as many as the machine has lines for; a plicmx block beside it
+ * holds the enables, types, clears, priorities and the threshold of the
+ * same 31 CPU lines at its own offsets. The core's side is the C3's. */
+
+enum { P_ENABLE = 0x00, P_TYPE = 0x04, P_CLEAR = 0x08, P_EIP = 0x0C, P_PRI = 0x10, P_THRESH = 0x90 };
+
+/* The C3's offset of a PLIC MX register (the two blocks hold the same
+ * registers), or -1. */
+static int plic_off(uint32_t off)
+{
+	if (off >= P_PRI && off < P_PRI + 4 * C3_LINES)
+		return (int)(R_PRI + (off - P_PRI));
+	return off == P_ENABLE ? R_ENABLE : off == P_TYPE ? R_TYPE : off == P_CLEAR ? R_CLEAR
+		: off == P_EIP ? R_EIP : off == P_THRESH ? R_THRESH : -1;
+}
+
+static int plicmx_read(struct cms_periph *p, uint32_t off, unsigned size, uint32_t *v)
+{
+	struct cms_periph *m = cms_find_periph(p->s, "intmatrix", 0);
+	int o = plic_off(off);
+	return m && o >= 0 ? intmatrix_read(m, (uint32_t)o, size, v) : -1;
+}
+
+static int plicmx_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t v)
+{
+	struct cms_periph *m = cms_find_periph(p->s, "intmatrix", 0);
+	int o = plic_off(off);
+	return m && o >= 0 ? intmatrix_write(m, (uint32_t)o, size, v) : -1;
+}
+
+const struct cms_periph_ops cms_plicmx_ops = {
+	.kind = "plicmx", .read = plicmx_read, .write = plicmx_write,
+};
+
+static int intmatrix_read1(struct cms_periph *p, uint32_t off, unsigned size, uint32_t *v)
+{
+	if (cms_param(p, "layout", 0) == 1 && off >= R_MAP + 4 * C3_SOURCES && off < R_DATE) {
+		/* sources past the simulator's lines keep no map; the status and
+		 * the clock gate read 0 */
+		*v = 0;
+		return size == 4 && !(off & 3) && off <= 0x140 ? 0 : -1;
+	}
+	return intmatrix_read(p, off, size, v);
+}
+
+static int intmatrix_write1(struct cms_periph *p, uint32_t off, unsigned size, uint32_t v)
+{
+	if (cms_param(p, "layout", 0) == 1 && off >= R_MAP + 4 * C3_SOURCES && off < R_DATE)
+		return size == 4 && !(off & 3) && off <= 0x140 ? 0 : -1;
+	return intmatrix_write(p, off, size, v);
+}
+
 const struct cms_periph_ops cms_intmatrix_ops = {
 	.kind = "intmatrix",
 	.state = sizeof(struct intmatrix),
 	.reset = intmatrix_reset,
-	.read = intmatrix_read,
-	.write = intmatrix_write,
+	.read = intmatrix_read1,
+	.write = intmatrix_write1,
 	.reg_name = intmatrix_reg,
 };

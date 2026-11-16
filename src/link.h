@@ -108,6 +108,14 @@ const uint8_t *link_bytes(const struct link *L, int region);
  * set for a Thumb function): 0, or -1 when no object defines it. */
 int link_symbol(const struct link *L, const char *name, uint32_t *addr);
 
+/* The global symbols of the link, by index k < link_nglobals(L): global
+ * k's name, the object that defines it and its address (the Thumb bit
+ * apart) when it is a function an object defines, 0; else -1. What
+ * mote sim --profile names C code by (docs/link.md §7). */
+uint32_t link_nglobals(const struct link *L);
+int link_function(const struct link *L, uint32_t k, const char **name, const char **obj,
+		  uint32_t *addr);
+
 /* Does a linked object reference the provided symbol name? */
 int link_referenced(const struct link *L, const char *name);
 /* The objects that reference symbol name, at most max of them into out

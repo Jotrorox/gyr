@@ -1,0 +1,6 @@
+--- stderr
+err_raw_ptr_outside.mt:5:9: error: a raw pointer (*u8) is C's: it is written in an extern "C" or #[c_callback] signature and in a c-layout struct, nowhere else
+   5 | fn f(p: *u8) {}
+     |         ^~~
+1 error generated.
+--- exit 1

@@ -1,0 +1,12 @@
+struct In c: size 3, align 1
+    0  a: u8
+    1  b: u16
+struct Out c: size 23, align 1
+    0  flag: bool
+    1  inner: In
+    4  p: *u8
+    6  q: *mut In
+    8  tail: [u16; 3]
+   14  last: u8
+   15  big: u64
+--- exit 0

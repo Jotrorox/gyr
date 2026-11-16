@@ -42,6 +42,10 @@ compiler internals:
   cparse   print the declarations, constants and layouts of C headers
            (docs/cparse.md; -I DIR, -D NAME[=V], --abi NAME, -E, --skipped,
            --asserts, --deps: the files read, -v: the bundled headers' too)
+  link     print an archive's or object's members, sections, symbols and
+           relocations (--dump), or link C objects at given addresses (--isa
+           thumb|rv32|rv32e, --flash, --data, --bss ADDR, --want SYM, --define
+           SYM=ADDR, --map, -o OUT.hex; docs/link.md)
 
 options:
   --target NAME   target device (e.g. attiny85)
@@ -74,6 +78,8 @@ options:
   --tasks         size: the state size and slots of every task
   --events        size: each task's events, as the two-waiters check sees them
   --stacks        size: each data stack, proven or checked, and its arrays
+  --unsafe        size: every extern "C" declaration, callback, pointer that
+                  crosses and linked C object (docs/cabi.md §8)
   --driver NAME   size: build a driver's examples for each part of its [size]
                   table and check its bytes against the budget
   --script FILE   sim: the script that drives pins and states expectations
@@ -97,6 +103,7 @@ options:
   --debug         build: also write the write hook's side table (.regions)
   --asm           build: print the listing instead of writing the image
   --strip         build, flash: write no PROG.elf beside the image
+  --map           build, link: print the link map of the C objects
   --dump          debug: decode an ELF file (or a program's) and check its
                   line table; --line FILE:LINE: only that line's addresses
   --decode        debug: decode REGISTER=VALUE arguments by field

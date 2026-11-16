@@ -1117,6 +1117,26 @@ int link_symbol(const struct link *L, const char *name, uint32_t *addr)
 	return 0;
 }
 
+uint32_t link_nglobals(const struct link *L)
+{
+	return L->nglobals;
+}
+
+int link_function(const struct link *L, uint32_t k, const char **name, const char **obj,
+		  uint32_t *addr)
+{
+	if (k >= L->nglobals)
+		return -1;
+	const struct lk_global *g = L->globals[k];
+	if (g->state != LG_DEF || g->obj->syms[g->sym].type != LK_STT_FUNC ||
+	    link_symbol(L, g->name, addr) != 0)
+		return -1;
+	*addr &= ~1u;
+	*name = g->name;
+	*obj = g->obj->name;
+	return 0;
+}
+
 uint32_t link_nobjects(const struct link *L)
 {
 	return L->nobjs;

@@ -877,9 +877,16 @@ static void chain(struct cg *g, uint32_t t, uint32_t *q, uint32_t *entries)
 		uint32_t m = q[qh++];
 		struct cfn *M = &g->f[m];
 		chain_text(g, m, path, sizeof path);
-		/* extern "C" callbacks and #[dispatch] bodies are boundaries
-		 * too (doc.pdf); neither exists yet. When they do, they are
-		 * refused here, as an ISR is. */
+		/* a #[c_callback] fn is a boundary (doc.pdf, docs/cabi.md §6):
+		 * C's frames may lie between it and any call of t; #[dispatch]
+		 * bodies will be too */
+		if (attr(M->fn, ATTR_C_CALLBACK)) {
+			error_at(M->fn->nsp, "'return ... from %s' cannot cross the #[c_callback] fn '%s' "
+				 "(%s): C called it, and C's frames lie between it and any call of '%s'", tn,
+				 fn_name(M), path, tn);
+			g->errors++;
+			continue;
+		}
 		if (attr(M->fn, ATTR_ISR)) {
 			error_at(M->fn->nsp, "'return ... from %s' cannot cross the ISR '%s' (%s): an "
 				 "interrupt returns into whatever it interrupted", tn, fn_name(M), path);

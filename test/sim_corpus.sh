@@ -86,7 +86,8 @@ for f in $(find . -name '*.mt' | sort); do
 	out=$(cd "$dir" && "$mote" sim $args --until 20ms --profile "$base" 2>&1)
 	rc=$?
 	# a part of another architecture (its mote.toml's device): no AVR program
-	if printf '%s\n' "$out" | grep -q 'the AVR backend generates code for\|are the AVR simulator'; then
+	# (or a program on the C boundary, which an AVR part does not link: docs/cabi.md §9)
+	if printf '%s\n' "$out" | grep -q 'the AVR backend generates code for\|are the AVR simulator\|links no C: the linker reads'; then
 		other=$((other + 1))
 		continue
 	fi

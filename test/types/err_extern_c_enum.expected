@@ -1,0 +1,6 @@
+--- stderr
+err_extern_c_enum.mt:7:20: error: parameter 'm' of extern "C" fn set_mode has type Mode, which has no C representation: an enum has Mote's layout, and a C enum's size is the compiler's choice; pass its integer
+   7 |     fn set_mode(m: Mode)
+     |                    ^~~~
+1 error generated.
+--- exit 1

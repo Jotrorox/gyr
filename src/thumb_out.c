@@ -8,6 +8,7 @@
  * second-stage loader in front of the image in each (§2). */
 
 #include "thumb_impl.h"
+#include "cabi.h"
 #include "diag.h"
 #include "uf2.h"
 
@@ -692,8 +693,31 @@ static uint32_t sym_addr(struct thumb *T, uint32_t s)
 	case TS_DATALOAD: return img->data_load;
 	case TS_RAMLOAD: return img->ramtext_load;
 	case TS_RAMEND: return img->ramtext_start + img->ramtext_size;
+	case TS_CSYM: {   /* a function of the linked C objects (docs/thumb.md §17) */
+		uint32_t v = 0;
+		const struct ir_func *f = y->idx < T->ir->nfuncs ? T->ir->funcs[y->idx] : NULL;
+		if (img->clink && f && f->decl)
+			link_symbol(img->clink, f->decl->name, &v);
+		return v;
+	}
 	default: return y->idx;
 	}
+}
+
+/* link_finish's lookup (docs/link.md §7): the address of the #[c_callback]
+ * fn named name, the Thumb bit apart. */
+static int c_callback_addr(void *ctx, const char *name, uint32_t *addr, int *thumb)
+{
+	const struct thumb_image *img = ctx;
+	for (uint32_t i = 0; i < img->nfns; i++) {
+		const struct ir_func *f = img->fns[i].ir;
+		if (f && (f->flags & IRF_CCALLBACK) && f->decl && !strcmp(f->decl->name, name)) {
+			*addr = img->fns[i].addr;
+			*thumb = 1;
+			return 0;
+		}
+	}
+	return -1;
 }
 
 int thumb_link(struct thumb *T)
@@ -831,6 +855,24 @@ int thumb_link(struct thumb *T)
 		pos = align_up(pos, 4);
 		s->addr = pos;
 		pos += s->size;
+	}
+	/* the linked C objects' code and constants after the flash statics,
+	 * then their relocations, now that every address is known
+	 * (docs/thumb.md §17, docs/link.md §7) */
+	if (img->clink) {
+		uint32_t base[LINK__NREGIONS];
+		uint32_t al = link_align(img->clink, LINK_FLASH);
+		pos = align_up(pos, al > 4 ? al : 4);
+		img->c_base[LINK_FLASH] = pos;
+		img->c_size[LINK_FLASH] = link_size(img->clink, LINK_FLASH);
+		pos += img->c_size[LINK_FLASH];
+		for (int r = 0; r < LINK__NREGIONS; r++)
+			base[r] = img->c_base[r];
+		if (link_finish(img->clink, base, c_callback_addr, img) != 0) {
+			T->errors++;
+			arena_free(&tmp);
+			return -1;
+		}
 	}
 	img->size = pos - img->base;
 	const struct manifest *m = T->m;
@@ -1009,6 +1051,13 @@ int thumb_link(struct thumb *T)
 		uint32_t at = s->space == IRS_FLASH ? s->addr : img->data_load + (s->addr - img->data_start);
 		memcpy(img->bytes + (at - img->base), s->init, s->size);
 	}
+	/* the C objects' bytes: their code, their .data's image */
+	if (img->clink && img->c_size[LINK_FLASH])
+		memcpy(img->bytes + (img->c_base[LINK_FLASH] - img->base),
+		       link_bytes(img->clink, LINK_FLASH), img->c_size[LINK_FLASH]);
+	if (img->clink && img->c_size[LINK_DATA])
+		memcpy(img->bytes + (img->data_load + (img->c_base[LINK_DATA] - img->data_start) - img->base),
+		       link_bytes(img->clink, LINK_DATA), img->c_size[LINK_DATA]);
 	/* Records: calls, blocks, loops. */
 	for (uint32_t i = 0; i < nf && !T->errors; i++) {
 		struct thumb_fn *fn = &img->fns[i];

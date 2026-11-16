@@ -1,0 +1,26 @@
+stop      until
+time      250001 cycles (2.000 ms), 114793 executed, 0 asleep (0.000 us)
+core 1    held
+stack     core 0: 80 bytes (lowest MSP 0x20041fa8)
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+timer     854 us counted, 0 alarms fired
+profile     calls       min       max  function
+               1      5637      5637  0x10000198 hal.devices.rp2040.clock_init
+               1       133       133  0x1000022c crc32
+               3        64        64  0x10000248 mix
+               1       263       263  0x1000026e fold
+               1        42        42  0x10000288 report
+               1        29        29  0x100002a4 crc32_calls
+               1        30        30  0x100002c0 bump
+               1         5         5  0x100002dc mote_report
+               3        38        38  0x10000328 __ovf_umul32
+               3        25        25  0x1000033a __umull
+               1       110       110  0x1000036c crc32 (C, libcrc.a(crc32.o))
+               1         6         6  0x10000390 crc32_calls (C, libcrc.a(crc32.o))
+               1        85        85  0x1000039c crc32_update (C, libcrc.a(crc32_update_table.o))
+               1       240       240  0x10000410 fold (C, libfold.a(fold.o))
+               1        19        19  0x10000428 report (C, libfold.a(fold.o))
+               1         7         7  0x100004ac bump (C, libfold.a(fold.o))
+bound     stack 1092 bytes (mote stack)
+timing    1 exact as computed, 0 differ; 9 data-dependent within their range, 0 outside
+--- exit 0

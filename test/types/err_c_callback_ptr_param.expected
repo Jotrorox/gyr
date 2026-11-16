@@ -1,0 +1,6 @@
+--- stderr
+err_c_callback_ptr_param.mt:6:15: error: parameter 'next' of #[c_callback] fn step is a function pointer, which Mote cannot call
+   6 | fn step(next: fn(u32) -> u32) {}
+     |               ^~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

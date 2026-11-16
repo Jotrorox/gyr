@@ -5,6 +5,7 @@
 
 #include "diag.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static const char *sec_type(uint32_t t)
@@ -181,6 +182,11 @@ int link_dump_file(const char *path, FILE *out)
 	return rc;
 }
 
+static int global_cmp(const void *x, const void *y)
+{
+	return strcmp((*(const struct lk_global *const *)x)->name, (*(const struct lk_global *const *)y)->name);
+}
+
 void link_print_map(const struct link *L, FILE *out)
 {
 	fprintf(out, "C objects: %u linked from %u file%s\n", L->nobjs, L->nin, L->nin == 1 ? "" : "s");
@@ -205,9 +211,14 @@ void link_print_map(const struct link *L, FILE *out)
 				L->base[s->region] + s->off, s->size, s->name);
 		}
 	}
-	fprintf(out, "symbols:\n");
+	fprintf(out, "symbols:\n");   /* by name */
+	arena a = {0};
+	const struct lk_global **by = arena_alloc(&a, ((size_t)L->nglobals + 1) * sizeof *by);
+	for (uint32_t i = 0; i < L->nglobals; i++)
+		by[i] = L->globals[i];
+	qsort(by, L->nglobals, sizeof *by, global_cmp);
 	for (uint32_t i = 0; i < L->nglobals; i++) {
-		const struct lk_global *g = L->globals[i];
+		const struct lk_global *g = by[i];
 		uint32_t addr = 0;
 		if (g->state == LG_DEF) {
 			if (link_symbol(L, g->name, &addr) != 0)
@@ -221,4 +232,5 @@ void link_print_map(const struct link *L, FILE *out)
 			fprintf(out, "  0x%08x  %s  undefined (weak)\n", 0u, g->name);
 		}
 	}
+	arena_free(&a);
 }

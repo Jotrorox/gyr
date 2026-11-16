@@ -1,0 +1,6 @@
+--- stderr
+err_extern_c_abi.mt:4:8: error: extern function 'f' names no ABI Mote knows: write extern "C"
+   4 | extern "Rust" fn f()
+     |        ^~~~~~
+1 error generated.
+--- exit 1

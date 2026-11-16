@@ -101,6 +101,10 @@ if [ $# -eq 0 ]; then
 	run flash:esp sh "$root/test/esp.sh" "$OUT/mote" "$root" "$OUT"
 	# Git dependencies against repositories made on the fly (docs/deps.md §8).
 	run deps sh "$root/test/deps.sh" "$OUT/mote" "$root"
+	# The linker against arm-none-eabi-ld and ld.lld on the committed fixtures,
+	# the RV32 crc32 on the RV32 simulator, mote link's dumps, map and refusals
+	# (docs/link.md §9).
+	run link sh "$root/test/link/run.sh" "$OUT/mote" "$root"
 	# mote crypto's files and refusals, and its RSA-PSS against OpenSSL's each
 	# way (skipped without openssl) (docs/crypto.md §9).
 	run crypto sh "$root/test/crypto/run.sh" "$OUT/mote" "$root"

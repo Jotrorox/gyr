@@ -15,8 +15,28 @@
 
 /* ---- [c] blobs of mote.toml --------------------------------------------------------- */
 
-/* The strings of `blobs = [ ... ]` under [c], which may run over lines.
- * Returns the number of errors reported. */
+/* The keys of [c] whose files are declared blobs: `blobs` (images flashed
+ * as they are, docs/esp.md §6), and `archives` and `objects` (C code the
+ * linker reads, docs/link.md §8). */
+static const char *const blob_keys[] = {"blobs", "archives", "objects"};
+
+/* Which of blob_keys s starts with, followed by blanks or '=': its
+ * length, or 0. */
+static size_t blob_key(const char *s, const char **key)
+{
+	for (size_t k = 0; k < sizeof blob_keys / sizeof blob_keys[0]; k++) {
+		size_t n = strlen(blob_keys[k]);
+		if (!strncmp(s, blob_keys[k], n) && (s[n] == ' ' || s[n] == '\t' || s[n] == '=')) {
+			*key = blob_keys[k];
+			return n;
+		}
+	}
+	return 0;
+}
+
+/* The strings of `blobs = [ ... ]`, `archives = [ ... ]` and `objects =
+ * [ ... ]` under [c], which may run over lines. Returns the number of
+ * errors reported. */
 static int toml_blobs(const char *prefix, struct blobs *bs)
 {
 	char path[BLOBS_MAX_PATH + 16], line[BLOBS_MAX_PATH + 256];
@@ -25,6 +45,8 @@ static int toml_blobs(const char *prefix, struct blobs *bs)
 	if (!f)
 		return 0;
 	int in_c = 0, in_list = 0, errors = 0, lineno = 0;
+	const char *key = "blobs";
+	size_t kn;
 	while (fgets(line, sizeof line, f) && !errors) {
 		char *s = line + strspn(line, " \t");
 		lineno++;
@@ -34,13 +56,13 @@ static int toml_blobs(const char *prefix, struct blobs *bs)
 				in_c = e && e - s == 2 && s[1] == 'c';
 				continue;
 			}
-			if (!in_c || strncmp(s, "blobs", 5) || (s[5] != ' ' && s[5] != '\t' && s[5] != '='))
+			if (!in_c || !(kn = blob_key(s, &key)))
 				continue;
-			s += 5;
+			s += kn;
 			s += strspn(s, " \t");
 			if (*s != '=' || s[1 + strspn(s + 1, " \t")] != '[') {
-				error_plain("%s:%d: [c] blobs must be a list of paths, as in blobs = "
-					    "[\"vendor/esp32c3/bootloader.bin\"]", path, lineno);
+				error_plain("%s:%d: [c] %s must be a list of paths, as in %s = "
+					    "[\"vendor/esp32c3/bootloader.bin\"]", path, lineno, key, key);
 				errors++;
 				break;
 			}
@@ -57,14 +79,14 @@ static int toml_blobs(const char *prefix, struct blobs *bs)
 			}
 			char *e = *s == '"' ? strchr(s + 1, '"') : NULL;
 			if (!e || e == s + 1) {
-				error_plain("%s:%d: [c] blobs must be a list of paths, as in blobs = "
-					    "[\"vendor/esp32c3/bootloader.bin\"]", path, lineno);
+				error_plain("%s:%d: [c] %s must be a list of paths, as in %s = "
+					    "[\"vendor/esp32c3/bootloader.bin\"]", path, lineno, key, key);
 				errors++;
 				break;
 			}
 			if (bs->n == BLOBS_MAX) {
-				error_plain("%s:%d: [c] blobs lists more than BLOBS_MAX = %d blobs", path, lineno,
-					    BLOBS_MAX);
+				error_plain("%s:%d: [c] blobs, archives and objects list more than BLOBS_MAX = "
+					    "%d files", path, lineno, BLOBS_MAX);
 				errors++;
 				break;
 			}
@@ -80,7 +102,7 @@ static int toml_blobs(const char *prefix, struct blobs *bs)
 		}
 	}
 	if (in_list && !errors) {
-		error_plain("%s: [c] blobs has no closing ']'", path);
+		error_plain("%s: [c] %s has no closing ']'", path, key);
 		errors++;
 	}
 	fclose(f);
@@ -169,7 +191,7 @@ int blobs_check(const char *prefix, int locked, struct blobs *bs)
 		snprintf(path, sizeof path, "%s%s", prefix, b->path);
 		for (int k = 0; k < i; k++)
 			if (!strcmp(bs->b[k].path, b->path)) {
-				error_plain("blob '%s' is listed twice in [c] blobs", b->path);
+				error_plain("blob '%s' is listed twice in [c]", b->path);
 				errors++;
 			}
 		if (hash_file(path, b) != 0) {

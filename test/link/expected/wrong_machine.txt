@@ -1,0 +1,4 @@
+--- stderr
+mote: error: libcrc.a(crc32.o): an object for machine 40, not RISC-V (243)
+1 error generated.
+--- exit 1

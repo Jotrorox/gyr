@@ -1,0 +1,11 @@
+stack of main: 1092 bytes
+      0  __reset         no frame
+     24  main            24 locals
+     20  crc32           16 pushed, 4 locals
+   1024  (C)             the C function's stack bound (#[stack_bound] or [c] stack_bound)
+     12  mix             12 pushed
+      4  __ovf_umul32    4 pushed
+      8  __umull         8 pushed
+worst case 1092 bytes: main (no interrupts)
+stack from 0x20041ff8 down to 0x20041bb4; statics end at 0x20000008, 269228 bytes spare
+--- exit 0

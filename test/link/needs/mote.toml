@@ -1,0 +1,10 @@
+# The unresolved-symbol listing of a program whose C objects want what
+# nothing defines (docs/link.md §5): the fixture libneeds.a.
+[project]
+name = "link_needs"
+
+[target]
+device = "rp2040"
+
+[c]
+archives = ["../fixtures/thumb-m0plus/libneeds.a"]

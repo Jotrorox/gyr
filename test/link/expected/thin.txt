@@ -1,0 +1,4 @@
+--- stderr
+mote: error: thin.a: a thin archive, which holds no members: not supported
+1 error generated.
+--- exit 1

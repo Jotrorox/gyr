@@ -88,6 +88,8 @@ static const char usage_opts[] =
 	"  --tasks         size: the state size and slots of every task\n"
 	"  --events        size: each task's events, as the two-waiters check sees them\n"
 	"  --stacks        size: each data stack, proven or checked, and its arrays\n"
+	"  --unsafe        size: every extern \"C\" declaration, callback, pointer that\n"
+	"                  crosses and linked C object (docs/cabi.md §8)\n"
 	"  --driver NAME   size: build a driver's examples for each part of its [size]\n"
 	"                  table and check its bytes against the budget\n"
 	;
@@ -115,6 +117,7 @@ static const char usage_opts2[] =
 	"  --debug         build: also write the write hook's side table (.regions)\n"
 	"  --asm           build: print the listing instead of writing the image\n"
 	"  --strip         build, flash: write no PROG.elf beside the image\n"
+	"  --map           build, link: print the link map of the C objects\n"
 	"  --dump          debug: decode an ELF file (or a program's) and check its\n"
 	"                  line table; --line FILE:LINE: only that line's addresses\n"
 	"  --decode        debug: decode REGISTER=VALUE arguments by field\n"

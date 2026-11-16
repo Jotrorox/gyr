@@ -659,6 +659,22 @@ static int c_entries(struct ir_program *ir, int mode, arena *a, struct walk *w, 
 					    rv ? strstr(m->arch, "e") != NULL : !strcmp(m->arch, "ArmV8mMain"),
 					    &failed)
 				: NULL;
+			if (m && m->arch && !strncmp(m->arch, "Avr", 3)) {
+				/* docs/cabi.md §9: the linker reads Thumb and RV32 objects */
+				const struct ir_func *at = NULL;
+				for (uint32_t i = 0; i < ir->nfuncs && !at; i++)
+					if (ir->funcs[i]->flags & (IRF_EXTERN | IRF_CCALLBACK))
+						at = ir->funcs[i];
+				if (at)
+					error_at(at->sp, "'%s' is on the C boundary, and the %s links no C: the "
+						 "linker reads Thumb and RV32 objects (docs/cabi.md §9)", at->name,
+						 m->name);
+				else
+					error_plain("[c] names C objects, and the %s links no C: the linker reads "
+						    "Thumb and RV32 objects (docs/cabi.md §9)", m->name);
+				errors++;
+				break;
+			}
 			struct decl *want[64];
 			uint32_t n = L ? cabi_wanted_callbacks(ir, L, want, 64) : 0;
 			errors += failed;

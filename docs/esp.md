@@ -235,7 +235,9 @@ tables are the front end's, which skips `[esp]`, `[partitions]` and
 A blob is a file the project did not build and Mote does not look into:
 the second-stage bootloader today, the radio archives later. `[c] blobs`
 lists them, as paths relative to the project directory (not absolute, so
-the lock reads the same on every machine). Every command that loads a
+the lock reads the same on every machine); `[c] archives` and `[c]
+objects`, the C code the linker reads (docs/link.md §8), are declared
+blobs too, hashed and checked the same way. Every command that loads a
 project hashes each blob (SHA-256) and compares it with its `[[blob]]`
 entry in `mote.lock`, between the `[[dep]]` and the `[[read]]` entries,
 sorted by path:
@@ -256,7 +258,7 @@ sha256 = "e800f0513c2737c03fe9167636e6be8f5aca12514f73ca6d7f6e5dabd23b4d04"
   mote.lock has … (M bytes); if it was replaced on purpose, delete its
   [[blob]] entry from mote.lock`. Nothing is flashed.
 - **A blob that cannot be read**, an absolute path, more than
-  `BLOBS_MAX` = 16 blobs: errors.
+  `BLOBS_MAX` = 48 files (blobs, archives and objects together, docs/link.md §8): errors.
 
 `--dry-run` never writes `mote.lock`: it says `(not in mote.lock yet)`.
 

@@ -19,6 +19,12 @@
 # the test directories on the include path (ARGS="-E": the preprocessor
 # alone).
 #
+# CMD=link fuzzes the archive and ELF reader (docs/link.md §10): the seeds
+# are the fixtures of test/link/fixtures (archives and objects of both
+# ISAs), the dictionary is ar's and ELF's, and each input is dumped
+# (ARGS="--isa thumb --want crc32", or rv32: linked, so that resolution
+# and the relocations run on it too).
+#
 # CMD=lsp fuzzes mote lsp's JSON reader and message loop (docs/lsp.md §7):
 # the seeds are the framed sessions of test/lsp/*.lsp (test/lsp.sh
 # --frames), and each input goes to the server's stdin.
@@ -58,6 +64,9 @@ if [ "$cmd" = lsp ]; then
 		echo "$work/seed.$k"
 	done >"$work/seeds"
 	args=${ARGS:-"--std $root/std"}
+elif [ "$cmd" = link ]; then
+	find "$root/test/link/fixtures" \( -name '*.a' -o -name '*.o' \) | LC_ALL=C sort >"$work/seeds"
+	args=${ARGS:-"--dump"}
 elif [ "$cmd" = cparse ]; then
 	find "$root/test/cparse" -name vendor -prune -o -name '*.h' -print | LC_ALL=C sort >"$work/seeds"
 	args="-I $root/test/cparse/pp -I $root/test/cparse/pp/inc/a -I $root/test/cparse/layout -I $root/test/cparse/decl ${ARGS:-}"
@@ -198,6 +207,38 @@ __builtin_offsetof(
 unsigned long long 
 \303\251
 \377
+\000
+EOF
+# ar's and ELF's instead: magics, member headers, header fields.
+[ "$cmd" = link ] && cat >"$work/dict" <<'EOF'
+!<arch>\n
+!<thin>\n
+/               
+//              
+/SYM64/         
+#1/20           
+__.SYMDEF       
+/0              
+/99999999       
+0           0     0     644     
+4294967295
+`\n
+\177ELF\001\001\001
+\177ELF\002
+\001\000
+\002\000
+\050\000
+\363\000
+\377\377\377\377
+\377\377
+\000\000\000\000
+\000\020\000\000
+.text
+.rel.text
+.rela.text
+.symtab
+.strtab
+.group
 \000
 EOF
 ndict=$(wc -l <"$work/dict" | tr -d ' ')

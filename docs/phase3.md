@@ -42,7 +42,11 @@ in that task's spec.
    test runs on the C3's machine, the part of the gate.
 5. **Task 53 depends on task 48** in the table while the text calls M10
    and M11 "dependency-free". The linker's Thumb-2 half can start on the
-   Thumb backend; only its RV32 half waits for task 48.
+   Thumb backend; only its RV32 half waits for task 48. Done that way:
+   the linker (docs/link.md) applies both ISAs' relocations and is tested
+   against arm-none-eabi-ld and ld.lld on committed fixtures; the RV32
+   crc32 runs on the RV32 simulator behind a hand-written caller, and the
+   RV32 backend's image step calls the interface of docs/link.md §7.
 6. **Task 62 on this machine.** `/dev/net/tun` is Linux's: on macOS the
    TAP tests run in a Linux VM, so they are a CI job (and a script that
    skips with a reason elsewhere, as `test/deps.sh` does without git),

@@ -1,0 +1,31 @@
+C objects: 3 linked from 2 files
+  libcrc.a  3384 bytes  sha256 b454254cd11124a4767152c8d8503ee105a246d211c1dd61cae496835ded85ae
+  libfold.a  1268 bytes  sha256 638557df4670b0049952d398f70d28605533d0e82ece924d54ceacd9e58bc492
+regions:
+  flash 0x1000036c     338 bytes  align 4
+  data  0x20000000       4 bytes  align 4
+  bss   0x20000004       4 bytes  align 4
+libcrc.a(crc32.o)
+  flash 0x1000036c      48  .text
+  data  0x20000000       4  .data
+  bss   0x20000004       4  .bss
+libcrc.a(crc32_update_table.o)
+  flash 0x1000039c      52  .text
+  flash 0x100003d0      64  .rodata
+libfold.a(fold.o)
+  flash 0x10000410     174  .text
+symbols:
+  0x100004ad  bump  libfold.a(fold.o)
+  0x1000036d  crc32  libcrc.a(crc32.o)
+  0x10000391  crc32_calls  libcrc.a(crc32.o)
+  0x1000039d  crc32_update  libcrc.a(crc32_update_table.o)
+  0x20000004  crc_calls  libcrc.a(crc32.o)
+  0x20000000  crc_seed  libcrc.a(crc32.o)
+  0x10000411  fold  libfold.a(fold.o)
+  0x10000445  measure  libfold.a(fold.o)
+  0x100002dd  mote_report  the Mote image
+  0x10000429  report  libfold.a(fold.o)
+  0x10000437  swap_pair  libfold.a(fold.o)
+  0x1000047b  wide  libfold.a(fold.o)
+flash 1214 of 2097152 bytes, ram 8 of 270328 bytes (+8 reserved), stack 1092 bytes from 0x20041ff8
+--- exit 0

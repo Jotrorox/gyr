@@ -1,0 +1,37 @@
+fn main() main {
+  slot $0 d: [u8; 2]
+bb0:
+  %0: &mut ram [u8; 2] = addr $0
+  %1: &mut ram u8 = elem %0, 0
+  store.ram %1, 1
+  %2: &mut ram u8 = elem %0, 1
+  store.ram %2, 2
+  %3: &mut ram [u8] = mkslice %0, 0, 2
+  %4: *u8 = fnaddr @twice
+  %5: u32 = call @each(%3, %4)
+  ret
+}
+
+fn twice(%0 x: u32) -> u32 c_callback {
+bb0:
+  %2: *mut u8 = call @next()
+  %3: usize = cast %2
+  %4: bool = eq %3, 0
+  cbr %4, bb1, bb2
+bb1:
+  %1: u32 = copy %0
+  br bb3
+bb2:
+  check_mul 2, %0 : u32 @14:38
+  %1: u32 = mul 2, %0
+  br bb3
+bb3:
+  ret %1
+}
+
+fn each(%0 data: &ram [u8], %1 f: *u8) -> u32 extern {
+}
+
+fn next() -> *mut u8 extern {
+}
+--- exit 0

@@ -241,9 +241,13 @@ member, and the outside call is the error (step 3 on the caller that
 has it). A trailing block is part of the function it is written in: its
 calls are that function's, so a block passed to f is not inside f.
 
-`extern "C"` callbacks and `#[dispatch]` bodies are boundaries too, and
-will be refused where step 1 refuses an ISR (the hook is marked in
-`chain()`); neither exists yet in the language, so there is no test.
+A `#[c_callback]` fn (docs/cabi.md §6) is a boundary too, refused
+before step 1 at its name: `'return ... from f' cannot cross the
+#[c_callback] fn 'M' (M -> h): C called it, and C's frames lie between
+it and any call of 'f'`. So a callback neither writes `return … from`
+itself nor calls a function that can return from beyond it
+(`test/types/err_c_callback_return_from.mt`). `#[dispatch]` bodies will
+be refused at the same place (the hook is marked in `chain()`).
 
 Recursion: the walk visits a function once per target, and the return
 reaches the innermost active call of f at run time (the IR's check is in

@@ -1,0 +1,7 @@
+test      fold.mt (rp2040, 4 tests, 1102 bytes of flash)
+ok        pointer    9583 cycles
+ok        by_name    9364 cycles
+ok        structs    10904 cycles
+ok        wide_args  9319 cycles
+result    4 passed, 0 failed
+--- exit 0

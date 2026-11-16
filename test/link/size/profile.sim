@@ -1,0 +1,5 @@
+# mote: sim main.mt --profile --until 2ms
+# The profile of a program that calls C (docs/cabi.md §7): each call stub
+# under the extern function's name, checked against mote timing (which
+# has it unbounded), and each linked C function under its name and object,
+# measured and checked against nothing.

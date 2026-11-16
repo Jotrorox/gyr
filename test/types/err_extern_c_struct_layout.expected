@@ -1,0 +1,6 @@
+--- stderr
+err_extern_c_struct_layout.mt:6:17: error: extern "C" fn get returns P, which has no C representation: struct P has Mote's own layout, not c
+   6 |     fn get() -> P
+     |                 ^
+1 error generated.
+--- exit 1

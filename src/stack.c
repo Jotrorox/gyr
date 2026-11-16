@@ -1949,11 +1949,19 @@ int stack_analyse_thumb(struct thumb_image *img, uint32_t root, int strict)
 			d->lines = (s->addr + s->size - 1) / si_img->xip_line - s->addr / si_img->xip_line + 1;
 		if (si_img->xip_line)
 			data_lines(img, s, si_img->xip_line, d);
-		struct stack_call *cl = arena_alloc(a, (s->ncalls + 1) * sizeof *cl);
+		/* the call of a C function may call every #[c_callback] fn on top
+		 * of the C code's own stack (docs/stack.md §12): a call of each */
+		uint32_t ncb = 0;
+		for (uint32_t g = 0; s->kind == THF_CCALL && g < img->nfns; g++)
+			ncb += img->fns[g].ir && (img->fns[g].ir->flags & IRF_CCALLBACK);
+		struct stack_call *cl = arena_alloc(a, (s->ncalls + ncb + 1) * sizeof *cl);
 		for (uint32_t i = 0; i < s->ncalls; i++)
 			cl[i] = (struct stack_call){s->calls[i].at, s->calls[i].fn, 0};
-		d->calls = cl;
 		d->ncalls = s->ncalls;
+		for (uint32_t g = 0; ncb && g < img->nfns; g++)
+			if (img->fns[g].ir && (img->fns[g].ir->flags & IRF_CCALLBACK))
+				cl[d->ncalls++] = (struct stack_call){s->addr, g, s->c_bound};
+		d->calls = cl;
 		struct stack_block *bl = arena_alloc(a, (s->nblocks + 1) * sizeof *bl);
 		for (uint32_t i = 0; i < s->nblocks; i++)
 			bl[i] = (struct stack_block){s->blocks[i].ir, s->blocks[i].start, s->blocks[i].end};
@@ -2084,6 +2092,16 @@ static void print_path(const struct stack_info *si, uint32_t root, int isr, uint
 				 ", %u bytes of stack arguments for a call", p->maxargs);
 		}
 		fprintf(out, "  %5" PRIu64 "  %-15s %s\n", own, img->fns[f].name, text);
+		if (img->fns[f].kind == STK_CCALL) {
+			/* the C code: the bound its declaration or [c] gives (docs/stack.md §12) */
+			fprintf(out, "  %5" PRIu32 "  %-15s the C function's stack bound (#[stack_bound] or "
+				"[c] stack_bound)\n", img->fns[f].c_bound, "(C)");
+			if (p->deep < 0)
+				return;
+			f = img->fns[f].calls[p->deep].fn;   /* a callback C calls on top of it */
+			args = 0;
+			continue;
+		}
 		/* The deepest way on: a call, or on Thumb a tail transfer (the
 		 * startup falling into main). */
 		if (p->deep >= 0) {

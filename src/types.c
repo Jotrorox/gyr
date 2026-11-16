@@ -2293,19 +2293,31 @@ const char *c_repr_why(struct type *t, int ret, int field, char *buf, size_t n)
 			return "a generic struct has no one layout";
 		if (sn->flags & NF_AFFINE)
 			return "an affine value cannot be handed to code that the compiler does not check";
-		for (uint32_t i = 0; i < sn->n; i++) {
+		/* a struct that reaches itself through a pointer (a list's next):
+		 * what is being checked is checked once */
+		static const struct type *open[32];
+		static uint32_t nopen;
+		for (uint32_t i = 0; i < nopen; i++)
+			if (open[i] == t)
+				return NULL;
+		if (nopen == sizeof open / sizeof open[0])
+			return "its fields nest more than 32 c structs deep";
+		open[nopen++] = t;
+		const char *w = NULL;
+		for (uint32_t i = 0; i < sn->n && !w; i++) {
 			struct type *ft = sn->list[i]->kind == N_FIELD ? field_type(t, sn->list[i]) : NULL;
 			char sub[200];
-			const char *w = ft ? c_repr_why(ft, 0, 1, sub, sizeof sub) : NULL;
+			w = ft ? c_repr_why(ft, 0, 1, sub, sizeof sub) : NULL;
 			if (w) {
 				char keep[200];   /* w may be buf itself, one level down */
 				snprintf(keep, sizeof keep, "%s", w);
 				snprintf(buf, n, "field '%s' of struct %s has type %s: %s", sn->list[i]->name,
 					 sn->name, tys(ft), keep);
-				return buf;
+				w = buf;
 			}
 		}
-		return NULL;
+		nopen--;
+		return w;
 	}
 	case TY_FN:
 		if (field)
@@ -2513,7 +2525,8 @@ static void stage_sigs(struct tc *c, struct node *x)
 		if (x->flags & NF_EXTERN) {
 			/* docs/cabi.md §1: the ABI is C's, and the function is C's */
 			const struct source_file *sf = diag_file(x->aux.file);
-			if (x->aux.end - x->aux.start != 3 || memcmp(sf->text + x->aux.start, "\"C\"", 3))
+			if (x->aux.end > x->aux.start &&   /* a bare extern fn is C's too */
+			    (x->aux.end - x->aux.start != 3 || memcmp(sf->text + x->aux.start, "\"C\"", 3)))
 				error_at(x->aux.end > x->aux.start ? x->aux : x->nsp, "extern function '%s' "
 					 "names no ABI Mote knows: write extern \"C\"", x->name);
 			else if (x->decl && x->decl->ty)
@@ -2864,8 +2877,9 @@ int types_check(struct program *p, int dump, FILE *out)
 		}
 	}
 	if (dump && diag_error_count() == before) {
+		/* the program's own items: a target's manifest and HAL are std's */
 		for (uint32_t i = 0; i < p->nmods; i++)
-			for (uint32_t j = 0; j < p->mods[i]->nfiles; j++) {
+			for (uint32_t j = 0; !p->mods[i]->std && j < p->mods[i]->nfiles; j++) {
 				struct node *root = p->mods[i]->files[j].root;
 				for (uint32_t k = 0; k < root->n; k++)
 					dump_item(out, root->list[k]);

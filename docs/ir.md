@@ -219,6 +219,7 @@ a place that the call's arguments also mention goes through a temporary.
 | opcode | dump | meaning |
 |---|---|---|
 | `call` | `%d: T = call @f(a, b)` / `call @f(a) -> [%p]` | direct call of an IR function |
+| `fnaddr` | `%d: *u8 = fnaddr @f` | the address of a `#[c_callback]` fn, as a raw pointer, for C to call (docs/cabi.md §6); the verifier requires the callee to be one |
 | `intrinsic` | `%d: T = intrinsic NAME(a, …)` | a built-in the backend expands (§4) |
 
 Arguments: a scalar parameter takes a register or immediate of exactly its
@@ -229,6 +230,15 @@ aggregate rules are the IR's, not a machine convention: the AVR backend
 passes aggregates by value and returns those of up to 8 bytes in
 registers, as avr-gcc does, and turns the addresses into that on its own
 copy of each function (docs/avr.md §5).
+
+An **extern "C" function** (docs/cabi.md §4) is an IR function with flag
+`extern` (`IRF_EXTERN`) and no blocks: a signature, called with `call`
+like any other; the verifier requires that it have no blocks. Its
+`fn(…)` parameters are raw pointers (`*u8`), which `fnaddr` gives; a
+`*T` argument from a reference is a `cast` of the same word (the cast
+rule of §2 allows a reference, a pointer or a `usize` to become a
+pointer, and a pointer a `usize`). A `#[c_callback]` fn has the flag
+`c_callback` (`IRF_CCALLBACK`), printed after its signature.
 
 ### `return … from`
 

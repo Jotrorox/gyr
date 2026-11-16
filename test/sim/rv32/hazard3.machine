@@ -1,0 +1,21 @@
+# The test machine of the RV32 simulator's cases (docs/sim_rv32.md §2): one
+# RV32IMAC core with the bit manipulation extensions and Hazard3's cycles
+# at 1 MHz, so a cycle is a microsecond, with Xh3irq over 52 external
+# interrupts as the RP2350 has them; 64 KiB of zero-wait flash at the
+# RP2350's XIP address, 32 KiB of SRAM, and the Cortex-M test machine's
+# I/O block (docs/sim_cm.md §8.1) on eight pins, its line on IRQ 5. No
+# part is this machine; the RP2350's manifest describes the real one
+# (Phase 3 task 49).
+version 1
+machine hazard3-test
+arch rv32 zb
+irqc xh3irq
+irqs 52
+timing hazard3
+clock 1000000
+boot 0x10000000
+region flash 0x10000000 0x10000 rx
+region sram 0x20000000 0x8000 rwx
+periph testio io 0x40000000 0x100 irq 5
+pins P0 P1 P2 P3 P4 P5 P6 P7
+irq 5 IO

@@ -1,0 +1,9 @@
+# mote: sim smoke.bin --machine hazard3.machine
+# A raw binary is loaded at the machine's boot address, where an RV32 core
+# starts (docs/sim_rv32.md §4, §9): smoke.bin is smoke.hex's bytes, and
+# takes smoke.sim's 27 cycles.
+expect stop break
+expect cycles 27
+expect core 0 cycles 27
+expect a1 0x1e
+print mem 0x10000000 4

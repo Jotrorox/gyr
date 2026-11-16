@@ -1,0 +1,22 @@
+# mote: sim smoke.hex --machine hazard3.machine --trace
+# The smallest program on the Hazard3 test machine, with its trace (docs/
+# sim_rv32.md §3.3, §9). At 1 MHz a cycle is a microsecond.
+#
+# lui 1, c.li 1, c.li 1; five passes of c.add 1, c.addi 1, c.bnez: the
+# first taken backward branch is mispredicted (2), the next three are
+# predicted (1 each), the last falls through against the prediction (2):
+# 5 x 2 + 2 + 3 + 2 = 17; lui 1, c.sw 1, c.jal 2, c.slli 1, c.jr 2: 27.
+expect stop break
+expect cycles 27
+expect a1 0x1e
+expect x10 0
+expect ra 0x10000016
+expect sp 0x20008000
+expect pc 0x10000016
+expect mstatus 0x1800
+expect fp 0
+expect x31 0
+expect mip 0
+expect mtval 0
+expect reservation 0
+expect mem 0x20000000 0x0f 0 0 0

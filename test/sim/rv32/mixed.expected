@@ -1,0 +1,7 @@
+stop      break at 0x10000026 (core 0)
+time      133 cycles (133.000 us), 133 executed, 0 asleep (0.000 us)
+core 1    68 executed, 65 asleep (65.000 us), asleep
+stack     core 0: 0 bytes
+stack     core 1: 0 bytes
+expect    9 met
+--- exit 0

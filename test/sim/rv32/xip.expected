@@ -1,0 +1,18 @@
+     cycle        pc  instruction                      cyc  effect
+         0  10000000  c.li a0, 0x3                      11  a0=00000003
+        11  10000002  lui a2, 0x20000                    1  a2=20000000
+        12  10000006  c.addi a0, -0x1                    1  a0=00000002
+        13  10000008  c.bnez a0, 0x10000006             12  
+        25  10000006  c.addi a0, -0x1                    1  a0=00000001
+        26  10000008  c.bnez a0, 0x10000006              1  
+        27  10000006  c.addi a0, -0x1                    1  a0=00000000
+        28  10000008  c.bnez a0, 0x10000006              2  
+        30  1000000a  c.sw a0, 0x0(a2)                   2  [0x20000000]=00000000
+        32  1000000c  lui a1, 0xd0000                    1  a1=d0000000
+        33  10000010  c.sw a2, 0x0(a1)                  11  [0xd0000000]=20000000
+        44  10000012  c.lw a3, 0x0(a1)                   1  a3=20000000
+        45  --------  ebreak: the run stops
+stop      break at 0x10000014
+time      45 cycles (45.000 us), 45 executed, 0 asleep (0.000 us)
+expect    4 met
+--- exit 0

@@ -1,0 +1,13 @@
+stop      error at 0x30000000
+time      55 cycles (55.000 us), 55 executed, 0 asleep (0.000 us)
+trap      core 0: 5 taken, nested 1 deep
+fault     core 0 at 0x10000014 (cycle 5): load access fault: word load from 0x30000000, which is in no region of the memory map
+fault     core 0 at 0x1000001c (cycle 17): store access fault: word store to 0x10000000 in flash, which is read-only
+fault     core 0 at 0x10000020 (cycle 28): load address misaligned: word load from 0x20000009, which is not aligned
+fault     core 0 at 0x10000030 (cycle 52): illegal instruction: 0x0000, which is no instruction of RV32
+fault     core 0 at 0x30000000 (cycle 55): instruction access fault: instruction fetch from 0x30000000, which is in no region of the memory map
+expect    6 met
+--- stderr
+mote: error: at 0x30000000 (cycle 55): lockup: instruction access fault at the trap vector 0x30000000 itself (instruction fetch from 0x30000000, which is in no region of the memory map); the core would trap forever
+1 error generated.
+--- exit 1

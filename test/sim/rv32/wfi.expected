@@ -1,0 +1,47 @@
+stop      break at 0x10000044
+time      1517 cycles (1.517 ms), 48 executed, 1469 asleep (1.469 ms)
+trap      core 0: 2 taken, nested 1 deep
+expect    13 met
+$version mote sim $end
+$comment hazard3-test at 1000000 Hz; times are cycles x 1 $end
+$timescale 1 us $end
+$scope module hazard3-test $end
+$var wire 1 ! P0 $end
+$var wire 1 " P1 $end
+$var wire 1 # P2 $end
+$var wire 1 $ P3 $end
+$var wire 1 % P4 $end
+$var wire 1 & P5 $end
+$var wire 1 ' P6 $end
+$var wire 1 ( P7 $end
+$var wire 1 ) sleep $end
+$upscope $end
+$enddefinitions $end
+#0
+$dumpvars
+z!
+z"
+z#
+z$
+z%
+z&
+z'
+z(
+0)
+$end
+#12
+0!
+#14
+1)
+#1000
+0)
+#1012
+1!
+#1017
+1)
+#1500
+0)
+#1514
+0!
+#1517
+--- exit 0

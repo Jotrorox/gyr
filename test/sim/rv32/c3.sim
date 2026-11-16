@@ -1,0 +1,27 @@
+# mote: sim c3.hex --machine c3.machine --trace
+# The ESP32-C3's interrupt matrix (docs/sim_rv32.md §6.2, §11): source 5,
+# the test I/O block's line, is mapped to CPU interrupt 7 at priority 2,
+# over the threshold 1. The cycles are the model's of the C3's core
+# (§3.3): a load 2, a jump 3, mret 3, trap entry 4.
+#
+# The setup's 17 instructions and wfi end at 18: asleep 18..100. P0 rises
+# at 100: the block's EDGE raises source 5, CPU interrupt 7 is taken,
+# 100..104, through the vector table's entry 7 (mtvec 0x10000100 + 4 x 7).
+# jal 3, c.lw 2, c.addi 1, c.sw 1, c.li 1, c.sw 1 (EDGE cleared: the line
+# falls), mret 3: 116. c.li 1, sw 1 (the threshold is 3 now), wfi 1:
+# asleep from 119. P0 rises again at 300: the line is pending in
+# CPU_INT_EIP_STATUS but priority 2 is under the threshold, so nothing
+# wakes the core.
+#
+# Executed 18 + 4 + 12 + 3 = 37; asleep 82 + 881 = 963.
+until 1ms
+at 100us: P0 high
+at 200us: P0 low
+at 300us: P0 high
+expect stop sleep
+expect cycles 37
+expect asleep 963
+expect exceptions 1
+expect mcause 0x80000007
+expect mepc 0x10000040
+expect mem 0x20000000 1 0 0 0

@@ -1,0 +1,5 @@
+# mote: sim --disasm disasm.hex --machine hazard3.machine
+# The disassembly of every instruction form the RV32 decoder knows (docs/
+# sim_rv32.md §9): line for line what llvm-objdump -d -M no-aliases prints
+# for disasm.s's ELF file, without its headers, labels and <symbol>
+# suffixes (test/sim/rv32/assemble.sh compares the two).

@@ -95,6 +95,9 @@ lib_src = files(
   'src/sim_cm_testio.c',
   'src/sim_cm_v8.c',
   'src/sim_cm_fp.c',
+  'src/sim_rv32.c',
+  'src/sim_rv32_dec.c',
+  'src/sim_rv32_irq.c',
   'src/sim_dma.c',
   'src/sim_pio.c',
   'src/sim_rp2.c',
@@ -252,6 +255,15 @@ test_sim_cm = executable('test_sim_cm', 'test/unit/test_sim_cm.c',
 )
 test('sim_cm', test_sim_cm,
   args : [meson.project_source_root() / 'test/sim/cm/isa.txt'],
+  suite : 'unit',
+)
+
+test_sim_rv32 = executable('test_sim_rv32', 'test/unit/test_sim_rv32.c',
+  include_directories : inc,
+  link_with : motelib,
+)
+test('sim_rv32', test_sim_rv32,
+  args : [meson.project_source_root() / 'test/sim/rv32/isa.txt'],
   suite : 'unit',
 )
 

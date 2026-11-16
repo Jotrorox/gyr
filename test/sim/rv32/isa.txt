@@ -1,0 +1,1735 @@
+# Single-instruction tests of the RV32 simulator (docs/sim_rv32.md §11),
+# run by test/unit/test_sim_rv32.c. Each test is a tiny program and the
+# state before and after it; the expected registers, memory and cycles are
+# worked out by hand from the RISC-V unprivileged specification (RV32I, M,
+# A, C, Zba/Zbb/Zbs/Zbkb), the privileged specification (the machine-mode
+# CSRs, traps, MRET, WFI) and the Hazard3 documentation (its cycle counts,
+# Xh3irq), not taken from the simulator.
+#
+#   test NAME          starts a test
+#   machine WORD...    the test machine's core, when not the default: e
+#                      (RV32E), no_a, nozb (no bit manipulation), none (no
+#                      interrupt controller: the lines ORed into mip.MEIP),
+#                      c3 (the ESP32-C3's: no A, the interrupt matrix at
+#                      0x600c2000, its cycle table). The default is the
+#                      Hazard3 of hazard3.machine: RV32IMAC with Zba, Zbb,
+#                      Zbs, Zbkb, Xh3irq over 52 interrupts, Hazard3's cycles
+#   org ADDR           where the code is loaded and run from (default
+#                      0x10000100, in the test machine's flash)
+#   code ENC TEXT      one instruction: its encoding in hex as clang
+#                      assembles it (4 digits: a compressed one), and the
+#                      text llvm-objdump -d -M no-aliases prints, which the
+#                      decoder must print too
+#   set ASSIGN...      the state before; everything else is the reset state:
+#                      every x register 0, mstatus 0x1800 (MPP reads 3),
+#                      mtvec 0x10000800 (direct; 0x10000801 on the c3
+#                      machine, which is vectored only), meicontext 0x8000
+#                      (noirq), the SRAM 0
+#   run N              the steps to take (default 1): instructions, trap
+#                      entries, a wake-up
+#   want ASSIGN...     the state after. Every register (x1-x31, mstatus,
+#                      mie, mtvec, mscratch, mepc, mcause, meicontext, the
+#                      reservation, the traps taken) and every SRAM byte no
+#                      want names must be unchanged; cycles must be given.
+#                      Without pc, the PC must be after the run's last
+#                      instruction (on it for stop=).
+#
+#   ASSIGN  REG=V (x0-x31 or the ABI names) pc=ADDR mstatus=V mie=V mtvec=V
+#           mscratch=V mepc=V mcause=V meicontext=V mip=V (set: the timer
+#           and software lines) resv=ADDR (the reserved word; 0: none)
+#           csr[ADDR]=V (set: written as CSRRW would; want: read as CSRRS
+#           with x0 would) irq=N (set: external interrupt line N held high)
+#           pulse=N (set: a pulse on it) io[ADDR]=WORD (set: a word stored
+#           to a peripheral) [ADDR]=WORD h[ADDR]=HALF b[ADDR]=BYTE (SRAM)
+#           cycles=N traps=N stop=break|error asleep=1
+#
+# The erased flash reads 0xff, so a jump's target there is a 32-bit
+# instruction: Hazard3 takes a cycle more to jump to one at 4n + 2.
+# Hazard3's cycles: 1 for everything but jumps (2), a mispredicted branch
+# (2), divides (18, 19 with a negative operand: the model's "sign
+# correction"), AMOs (4), an instruction that uses the register the one
+# before loaded (+1), trap entry (3). The ESP32-C3's are the model's (§3.3).
+
+# ---- RV32I: register-immediate ------------------------------------------------
+
+test addi
+code ffb58513 addi a0, a1, -0x5
+set a1=10
+want a0=5 cycles=1
+
+test addi_wraps
+code 00158513 addi a0, a1, 0x1
+set a1=0x7fffffff
+want a0=0x80000000 cycles=1
+
+test addi_to_x0_is_dropped
+code 00558013 addi zero, a1, 0x5
+set a1=10
+want cycles=1
+
+test slti_true
+code 0005a513 slti a0, a1, 0x0
+set a1=0xffffffff
+want a0=1 cycles=1
+
+test slti_false
+code 0055a513 slti a0, a1, 0x5
+set a1=5 a0=9
+want a0=0 cycles=1
+
+test sltiu_seqz
+code 0015b513 sltiu a0, a1, 0x1
+want a0=1 cycles=1
+
+test sltiu_immediate_is_sign_extended_then_unsigned
+code fff5b513 sltiu a0, a1, -0x1
+set a1=0xfffffffe
+want a0=1 cycles=1
+
+test xori_not
+code fff5c513 xori a0, a1, -0x1
+set a1=0x0f0f0f0f
+want a0=0xf0f0f0f0 cycles=1
+
+test ori
+code 0ff5e513 ori a0, a1, 0xff
+set a1=0x100
+want a0=0x1ff cycles=1
+
+test andi
+code 0f05f513 andi a0, a1, 0xf0
+set a1=0xabcdef12
+want a0=0x10 cycles=1
+
+test andi_negative
+code ff05f513 andi a0, a1, -0x10
+set a1=0xabcdef12
+want a0=0xabcdef10 cycles=1
+
+test slli
+code 00459513 slli a0, a1, 0x4
+set a1=0x80000001
+want a0=0x10 cycles=1
+
+test slli_31
+code 01f59513 slli a0, a1, 0x1f
+set a1=1
+want a0=0x80000000 cycles=1
+
+test srli
+code 01f5d513 srli a0, a1, 0x1f
+set a1=0x80000000
+want a0=1 cycles=1
+
+test srai_negative
+code 41f5d513 srai a0, a1, 0x1f
+set a1=0x80000000
+want a0=0xffffffff cycles=1
+
+test srai_positive
+code 4045d513 srai a0, a1, 0x4
+set a1=0x40000000
+want a0=0x04000000 cycles=1
+
+test lui
+code fffff537 lui a0, 0xfffff
+want a0=0xfffff000 cycles=1
+
+test auipc
+code 00001517 auipc a0, 0x1
+want a0=0x10001100 cycles=1
+
+# ---- RV32I: register-register ---------------------------------------------------
+
+test add
+code 00c58533 add a0, a1, a2
+set a1=7 a2=8
+want a0=15 cycles=1
+
+test add_wraps
+code 00c58533 add a0, a1, a2
+set a1=0xffffffff a2=2
+want a0=1 cycles=1
+
+test sub
+code 40c58533 sub a0, a1, a2
+set a1=5 a2=7
+want a0=0xfffffffe cycles=1
+
+test sll_uses_five_bits
+code 00c59533 sll a0, a1, a2
+set a1=1 a2=33
+want a0=2 cycles=1
+
+test slt_signed
+code 00c5a533 slt a0, a1, a2
+set a1=0x80000000 a2=1
+want a0=1 cycles=1
+
+test sltu_unsigned
+code 00c5b533 sltu a0, a1, a2
+set a1=0x80000000 a2=1 a0=9
+want a0=0 cycles=1
+
+test sltu_snez
+code 00b03533 sltu a0, zero, a1
+set a1=7
+want a0=1 cycles=1
+
+test xor
+code 00c5c533 xor a0, a1, a2
+set a1=0xff00ff00 a2=0x0ff00ff0
+want a0=0xf0f0f0f0 cycles=1
+
+test srl
+code 00c5d533 srl a0, a1, a2
+set a1=0xf0000000 a2=4
+want a0=0x0f000000 cycles=1
+
+test sra
+code 40c5d533 sra a0, a1, a2
+set a1=0xf0000000 a2=4
+want a0=0xff000000 cycles=1
+
+test or
+code 00c5e533 or a0, a1, a2
+set a1=0xf0 a2=0x0f
+want a0=0xff cycles=1
+
+test and
+code 00c5f533 and a0, a1, a2
+set a1=0xfc a2=0x3f
+want a0=0x3c cycles=1
+
+# ---- RV32I: jumps and branches --------------------------------------------------
+# Hazard3: a jump takes 2 cycles; a branch 1 when predicted right, 2 when
+# not. The predictor holds the last taken backward branch and predicts it
+# taken; every other branch is predicted not taken.
+
+test jal
+code 010000ef jal ra, 0x10000110
+want ra=0x10000104 pc=0x10000110 cycles=2
+
+test jal_backwards_without_link
+code ff9ff06f jal zero, 0x100000f8
+want pc=0x100000f8 cycles=2
+
+test jal_to_an_unaligned_32_bit_instruction
+code 0060006f jal zero, 0x10000106
+want pc=0x10000106 cycles=3
+
+test jal_to_an_unaligned_16_bit_instruction
+code 0060006f jal zero, 0x10000106
+code 0001 c.nop
+code 0001 c.nop
+want pc=0x10000106 cycles=2
+
+test jalr_clears_bit_0
+code 005580e7 jalr ra, 0x5(a1)
+set a1=0x10000200
+want ra=0x10000104 pc=0x10000204 cycles=2
+
+test jalr_reads_before_it_links
+code 000585e7 jalr a1, 0x0(a1)
+set a1=0x10000200
+want a1=0x10000104 pc=0x10000200 cycles=2
+
+test beq_taken_forward_is_mispredicted
+code 00b50463 beq a0, a1, 0x10000108
+set a0=3 a1=3
+want pc=0x10000108 cycles=2
+
+test beq_not_taken
+code 00b50463 beq a0, a1, 0x10000108
+set a0=1 a1=2
+want cycles=1
+
+test bne_taken
+code 00b51463 bne a0, a1, 0x10000108
+set a0=1 a1=2
+want pc=0x10000108 cycles=2
+
+test bne_not_taken
+code 00b51463 bne a0, a1, 0x10000108
+set a0=3 a1=3
+want cycles=1
+
+test blt_taken_signed
+code 00b54463 blt a0, a1, 0x10000108
+set a0=0xffffffff a1=1
+want pc=0x10000108 cycles=2
+
+test blt_not_taken
+code 00b54463 blt a0, a1, 0x10000108
+set a0=1 a1=0xffffffff
+want cycles=1
+
+test bge_taken_on_equal
+code 00b55463 bge a0, a1, 0x10000108
+set a0=5 a1=5
+want pc=0x10000108 cycles=2
+
+test bge_not_taken
+code 00b55463 bge a0, a1, 0x10000108
+set a0=0xffffffff a1=1
+want cycles=1
+
+test bltu_taken_unsigned
+code 00b56463 bltu a0, a1, 0x10000108
+set a0=1 a1=0xffffffff
+want pc=0x10000108 cycles=2
+
+test bltu_not_taken
+code 00b56463 bltu a0, a1, 0x10000108
+set a0=0xffffffff a1=1
+want cycles=1
+
+test bgeu_taken
+code 00b57463 bgeu a0, a1, 0x10000108
+set a0=0xffffffff a1=1
+want pc=0x10000108 cycles=2
+
+test bgeu_not_taken
+code 00b57463 bgeu a0, a1, 0x10000108
+set a1=1
+want cycles=1
+
+test branch_backward_first_time_is_mispredicted
+code fe051ee3 bne a0, zero, 0x100000fc
+set a0=1
+want pc=0x100000fc cycles=2
+
+# addi 1, bne taken and mispredicted 2, addi 1, bne taken and predicted 1
+test branch_backward_second_time_is_predicted
+code fff50513 addi a0, a0, -0x1
+code fe051ee3 bne a0, zero, 0x10000100
+set a0=3
+run 4
+want a0=1 pc=0x10000100 cycles=5
+
+# addi 1, bne taken (mispredicted) 2, addi 1, bne predicted taken but not taken 2
+test branch_predicted_taken_and_not_taken
+code fff50513 addi a0, a0, -0x1
+code fe051ee3 bne a0, zero, 0x10000100
+set a0=2
+run 4
+want a0=0 pc=0x10000108 cycles=6
+
+test branch_taken_to_an_unaligned_32_bit_instruction
+code 00a50363 beq a0, a0, 0x10000106
+want pc=0x10000106 cycles=3
+
+# ---- RV32I: loads and stores ----------------------------------------------------
+
+test lw
+code 0005a503 lw a0, 0x0(a1)
+set a1=0x20000100 [0x20000100]=0x12345678
+want a0=0x12345678 cycles=1
+
+test lw_negative_offset
+code ffc5a503 lw a0, -0x4(a1)
+set a1=0x20000104 [0x20000100]=0x12345678
+want a0=0x12345678 cycles=1
+
+test lh_sign_extends
+code 00059503 lh a0, 0x0(a1)
+set a1=0x20000100 h[0x20000100]=0x8001
+want a0=0xffff8001 cycles=1
+
+test lhu
+code 0005d503 lhu a0, 0x0(a1)
+set a1=0x20000100 h[0x20000100]=0x8001
+want a0=0x8001 cycles=1
+
+test lb_sign_extends
+code 00058503 lb a0, 0x0(a1)
+set a1=0x20000100 b[0x20000100]=0x80
+want a0=0xffffff80 cycles=1
+
+test lbu
+code 0005c503 lbu a0, 0x0(a1)
+set a1=0x20000100 b[0x20000100]=0x80
+want a0=0x80 cycles=1
+
+test lb_of_the_top_byte
+code 00358503 lb a0, 0x3(a1)
+set a1=0x20000100 [0x20000100]=0x12345678
+want a0=0x12 cycles=1
+
+test sw
+code 00a5a023 sw a0, 0x0(a1)
+set a0=0xdeadbeef a1=0x20000100
+want [0x20000100]=0xdeadbeef cycles=1
+
+test sh_stores_the_low_half
+code 00a59023 sh a0, 0x0(a1)
+set a0=0x12345678 a1=0x20000100 [0x20000100]=0xffffffff
+want [0x20000100]=0xffff5678 cycles=1
+
+test sb_stores_the_low_byte
+code 00a580a3 sb a0, 0x1(a1)
+set a0=0x1ff a1=0x20000100
+want b[0x20000101]=0xff cycles=1
+
+# the bubble between a load and the instruction that uses its register
+test load_use
+code 0005a503 lw a0, 0x0(a1)
+code 00150613 addi a2, a0, 0x1
+set a1=0x20000100 [0x20000100]=7
+run 2
+want a0=7 a2=8 cycles=3
+
+test load_then_an_independent_instruction
+code 0005a503 lw a0, 0x0(a1)
+code 00158613 addi a2, a1, 0x1
+set a1=0x20000100 [0x20000100]=7
+run 2
+want a0=7 a2=0x20000101 cycles=2
+
+test load_to_store_data_is_no_load_use
+code 0005a503 lw a0, 0x0(a1)
+code 00a5a223 sw a0, 0x4(a1)
+set a1=0x20000100 [0x20000100]=7
+run 2
+want a0=7 [0x20000104]=7 cycles=2
+
+test load_to_store_address_is_a_load_use
+code 0005a503 lw a0, 0x0(a1)
+code 00b52023 sw a1, 0x0(a0)
+set a1=0x20000100 [0x20000100]=0x20000200
+run 2
+want a0=0x20000200 [0x20000200]=0x20000100 cycles=3
+
+test lw_misaligned
+code 0005a503 lw a0, 0x0(a1)
+set a1=0x20000101
+want mepc=0x10000100 mcause=4 pc=0x10000800 traps=1 cycles=3
+
+test lh_misaligned
+code 00059503 lh a0, 0x0(a1)
+set a1=0x20000101
+want mepc=0x10000100 mcause=4 pc=0x10000800 traps=1 cycles=3
+
+test lb_at_any_address
+code 00058503 lb a0, 0x0(a1)
+set a1=0x20000103 b[0x20000103]=0x7f
+want a0=0x7f cycles=1
+
+test sw_misaligned
+code 00a5a023 sw a0, 0x0(a1)
+set a1=0x20000102
+want mepc=0x10000100 mcause=6 pc=0x10000800 traps=1 cycles=3
+
+test lw_from_no_region
+code 0005a503 lw a0, 0x0(a1)
+set a1=0x30000000
+want mepc=0x10000100 mcause=5 pc=0x10000800 traps=1 cycles=3
+
+test sw_to_read_only_memory
+code 00a5a023 sw a0, 0x0(a1)
+set a1=0x10000000
+want mepc=0x10000100 mcause=7 pc=0x10000800 traps=1 cycles=3
+
+test fetch_from_no_region
+code 0001 c.nop
+set pc=0x30000000
+want mepc=0x30000000 mcause=1 pc=0x10000800 traps=1 cycles=3
+
+test fence_is_a_nop
+code 0ff0000f fence iorw, iorw
+want cycles=1
+
+test fence_i_is_a_nop
+code 0000100f fence.i
+want cycles=1
+
+# ---- M ----------------------------------------------------------------------------
+# division: towards zero; by 0 the quotient is all ones and the remainder
+# the dividend; the overflow -2^31 / -1 gives -2^31 and remainder 0
+
+test mul
+code 02c58533 mul a0, a1, a2
+set a1=7 a2=6
+want a0=42 cycles=1
+
+test mul_keeps_the_low_word
+code 02c58533 mul a0, a1, a2
+set a1=0x10000 a2=0x10000 a0=5
+want a0=0 cycles=1
+
+test mul_negative
+code 02c58533 mul a0, a1, a2
+set a1=0xfffffffd a2=5
+want a0=0xfffffff1 cycles=1
+
+test mulh
+code 02c59533 mulh a0, a1, a2
+set a1=0xffffffff a2=0xffffffff a0=5
+want a0=0 cycles=1
+
+test mulh_negative
+code 02c59533 mulh a0, a1, a2
+set a1=0x80000000 a2=2
+want a0=0xffffffff cycles=1
+
+test mulhsu
+code 02c5a533 mulhsu a0, a1, a2
+set a1=0xffffffff a2=0xffffffff
+want a0=0xffffffff cycles=1
+
+test mulhu
+code 02c5b533 mulhu a0, a1, a2
+set a1=0xffffffff a2=0xffffffff
+want a0=0xfffffffe cycles=1
+
+test div
+code 02c5c533 div a0, a1, a2
+set a1=20 a2=3
+want a0=6 cycles=18
+
+test div_negative_rounds_towards_zero
+code 02c5c533 div a0, a1, a2
+set a1=0xffffffec a2=3
+want a0=0xfffffffa cycles=19
+
+test div_by_zero
+code 02c5c533 div a0, a1, a2
+set a1=5
+want a0=0xffffffff cycles=18
+
+test div_overflow
+code 02c5c533 div a0, a1, a2
+set a1=0x80000000 a2=0xffffffff
+want a0=0x80000000 cycles=19
+
+test divu
+code 02c5d533 divu a0, a1, a2
+set a1=0xfffffffe a2=2
+want a0=0x7fffffff cycles=18
+
+test divu_by_zero
+code 02c5d533 divu a0, a1, a2
+set a1=5
+want a0=0xffffffff cycles=18
+
+test rem
+code 02c5e533 rem a0, a1, a2
+set a1=20 a2=3
+want a0=2 cycles=18
+
+test rem_has_the_dividends_sign
+code 02c5e533 rem a0, a1, a2
+set a1=0xffffffec a2=3
+want a0=0xfffffffe cycles=19
+
+test rem_by_zero
+code 02c5e533 rem a0, a1, a2
+set a1=5
+want a0=5 cycles=18
+
+test rem_overflow
+code 02c5e533 rem a0, a1, a2
+set a1=0x80000000 a2=0xffffffff a0=9
+want a0=0 cycles=19
+
+test remu
+code 02c5f533 remu a0, a1, a2
+set a1=0xffffffff a2=16
+want a0=15 cycles=18
+
+test remu_by_zero
+code 02c5f533 remu a0, a1, a2
+set a1=7
+want a0=7 cycles=18
+
+# ---- A ----------------------------------------------------------------------------
+# LR.W reserves its word; SC.W stores and gives 0 only with a reservation
+# for the same word, and ends it either way. An AMO takes 4 cycles; LR.W or
+# SC.W followed by another exclusive access has a bubble between them.
+
+test lr_w
+code 1005a52f lr.w a0, (a1)
+set a1=0x20000100 [0x20000100]=5
+want a0=5 resv=0x20000100 cycles=1
+
+test sc_w_succeeds
+code 18c5a52f sc.w a0, a2, (a1)
+set a0=7 a1=0x20000100 a2=9 resv=0x20000100
+want a0=0 [0x20000100]=9 resv=0 cycles=1
+
+test sc_w_without_a_reservation_fails
+code 18c5a52f sc.w a0, a2, (a1)
+set a0=7 a1=0x20000100 a2=9
+want a0=1 cycles=1
+
+test sc_w_to_another_word_fails
+code 18c5a52f sc.w a0, a2, (a1)
+set a1=0x20000100 a2=9 resv=0x20000104
+want a0=1 resv=0 cycles=1
+
+# lr.w 1, a bubble and sc.w 1
+test lr_w_sc_w
+code 1005a52f lr.w a0, (a1)
+code 18c5a6af sc.w a3, a2, (a1)
+set a1=0x20000100 a2=9 a3=7 [0x20000100]=5
+run 2
+want a0=5 a3=0 [0x20000100]=9 cycles=3
+
+test lr_w_then_a_dependent_instruction
+code 1005a52f lr.w a0, (a1)
+code 00150513 addi a0, a0, 0x1
+set a1=0x20000100 [0x20000100]=5
+run 2
+want a0=6 resv=0x20000100 cycles=3
+
+test sc_w_then_a_dependent_branch
+code 18c5a52f sc.w a0, a2, (a1)
+code 00051463 bne a0, zero, 0x1000010c
+set a0=7 a1=0x20000100 a2=9 resv=0x20000100
+run 2
+want a0=0 [0x20000100]=9 resv=0 cycles=3
+
+test lr_w_misaligned
+code 1005a52f lr.w a0, (a1)
+set a1=0x20000102
+want mepc=0x10000100 mcause=4 pc=0x10000800 traps=1 cycles=3
+
+test sc_w_misaligned
+code 18c5a52f sc.w a0, a2, (a1)
+set a1=0x20000102
+want mepc=0x10000100 mcause=6 pc=0x10000800 traps=1 cycles=3
+
+test amoswap_w
+code 08c5a52f amoswap.w a0, a2, (a1)
+set a1=0x20000100 a2=9 [0x20000100]=5
+want a0=5 [0x20000100]=9 cycles=4
+
+test amoadd_w
+code 00c5a52f amoadd.w a0, a2, (a1)
+set a1=0x20000100 a2=9 [0x20000100]=5
+want a0=5 [0x20000100]=14 cycles=4
+
+test amoxor_w
+code 20c5a52f amoxor.w a0, a2, (a1)
+set a1=0x20000100 a2=0x0f [0x20000100]=0xff
+want a0=0xff [0x20000100]=0xf0 cycles=4
+
+test amoand_w
+code 60c5a52f amoand.w a0, a2, (a1)
+set a1=0x20000100 a2=0x3f [0x20000100]=0xfc
+want a0=0xfc [0x20000100]=0x3c cycles=4
+
+test amoor_w
+code 40c5a52f amoor.w a0, a2, (a1)
+set a1=0x20000100 a2=0x0f [0x20000100]=0xf0
+want a0=0xf0 [0x20000100]=0xff cycles=4
+
+test amomin_w_signed
+code 80c5a52f amomin.w a0, a2, (a1)
+set a1=0x20000100 a2=1 [0x20000100]=0xffffffff
+want a0=0xffffffff cycles=4
+
+test amomax_w_signed
+code a0c5a52f amomax.w a0, a2, (a1)
+set a1=0x20000100 a2=1 [0x20000100]=0xffffffff
+want a0=0xffffffff [0x20000100]=1 cycles=4
+
+test amominu_w
+code c0c5a52f amominu.w a0, a2, (a1)
+set a1=0x20000100 a2=1 [0x20000100]=0xffffffff
+want a0=0xffffffff [0x20000100]=1 cycles=4
+
+test amomaxu_w
+code e0c5a52f amomaxu.w a0, a2, (a1)
+set a1=0x20000100 a2=1 [0x20000100]=0xffffffff
+want a0=0xffffffff cycles=4
+
+test amo_ends_a_reservation
+code 00c5a52f amoadd.w a0, a2, (a1)
+set a1=0x20000100 a2=1 resv=0x20000100
+want [0x20000100]=1 resv=0 cycles=4
+
+test amo_with_rd_and_rs2_the_same
+code 00c5a62f amoadd.w a2, a2, (a1)
+set a1=0x20000100 a2=9 [0x20000100]=5
+want a2=5 [0x20000100]=14 cycles=4
+
+test amoswap_w_aqrl
+code 0ec5a52f amoswap.w.aqrl a0, a2, (a1)
+set a1=0x20000100 a2=9 [0x20000100]=5
+want a0=5 [0x20000100]=9 cycles=4
+
+test amo_to_read_only_memory
+code 00c5a52f amoadd.w a0, a2, (a1)
+set a1=0x10000000
+want mepc=0x10000100 mcause=7 pc=0x10000800 traps=1 cycles=3
+
+test amo_to_no_region_is_a_store_fault
+code 00c5a52f amoadd.w a0, a2, (a1)
+set a1=0x30000000
+want mepc=0x10000100 mcause=7 pc=0x10000800 traps=1 cycles=3
+
+test no_a_lr_w_is_illegal
+machine no_a
+code 1005a52f lr.w a0, (a1)
+set a1=0x20000100
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test no_a_sc_w_is_illegal
+machine no_a
+code 18c5a52f sc.w a0, a2, (a1)
+set a1=0x20000100
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test no_a_amoadd_w_is_illegal
+machine no_a
+code 00c5a52f amoadd.w a0, a2, (a1)
+set a1=0x20000100
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+# ---- Zba, Zbb, Zbs, Zbkb ----------------------------------------------------------
+
+test sh1add
+code 20c5a533 sh1add a0, a1, a2
+set a1=3 a2=10
+want a0=16 cycles=1
+
+test sh2add
+code 20c5c533 sh2add a0, a1, a2
+set a1=3 a2=10
+want a0=22 cycles=1
+
+test sh3add
+code 20c5e533 sh3add a0, a1, a2
+set a1=3 a2=10
+want a0=34 cycles=1
+
+test andn
+code 40c5f533 andn a0, a1, a2
+set a1=0xff a2=0x0f
+want a0=0xf0 cycles=1
+
+test orn
+code 40c5e533 orn a0, a1, a2
+set a1=0xf0 a2=0xffffff00
+want a0=0xff cycles=1
+
+test xnor
+code 40c5c533 xnor a0, a1, a2
+set a1=0xff00ff00 a2=0x0ff00ff0
+want a0=0x0f0f0f0f cycles=1
+
+test clz
+code 60059513 clz a0, a1
+set a1=0x00010000
+want a0=15 cycles=1
+
+test clz_of_zero
+code 60059513 clz a0, a1
+want a0=32 cycles=1
+
+test ctz
+code 60159513 ctz a0, a1
+set a1=0x00010000
+want a0=16 cycles=1
+
+test ctz_of_zero
+code 60159513 ctz a0, a1
+want a0=32 cycles=1
+
+test cpop
+code 60259513 cpop a0, a1
+set a1=0xf0f0f0f1
+want a0=17 cycles=1
+
+test max
+code 0ac5e533 max a0, a1, a2
+set a1=0xffffffff a2=1
+want a0=1 cycles=1
+
+test maxu
+code 0ac5f533 maxu a0, a1, a2
+set a1=0xffffffff a2=1
+want a0=0xffffffff cycles=1
+
+test min
+code 0ac5c533 min a0, a1, a2
+set a1=0xffffffff a2=1
+want a0=0xffffffff cycles=1
+
+test minu
+code 0ac5d533 minu a0, a1, a2
+set a1=0xffffffff a2=1
+want a0=1 cycles=1
+
+test sext_b
+code 60459513 sext.b a0, a1
+set a1=0x180
+want a0=0xffffff80 cycles=1
+
+test sext_h
+code 60559513 sext.h a0, a1
+set a1=0x18000
+want a0=0xffff8000 cycles=1
+
+test zext_h
+code 0805c533 zext.h a0, a1
+set a1=0xffff8001
+want a0=0x8001 cycles=1
+
+test rol
+code 60c59533 rol a0, a1, a2
+set a1=0x80000001 a2=4
+want a0=0x18 cycles=1
+
+test rol_by_a_multiple_of_32
+code 60c59533 rol a0, a1, a2
+set a1=0x80000001 a2=32
+want a0=0x80000001 cycles=1
+
+test ror
+code 60c5d533 ror a0, a1, a2
+set a1=0x80000001 a2=4
+want a0=0x18000000 cycles=1
+
+test rori
+code 6085d513 rori a0, a1, 0x8
+set a1=0x12345678
+want a0=0x78123456 cycles=1
+
+test orc_b
+code 2875d513 orc.b a0, a1
+set a1=0x00120034
+want a0=0x00ff00ff cycles=1
+
+test rev8
+code 6985d513 rev8 a0, a1
+set a1=0x12345678
+want a0=0x78563412 cycles=1
+
+test bclr_uses_five_bits
+code 48c59533 bclr a0, a1, a2
+set a1=0xff a2=35
+want a0=0xf7 cycles=1
+
+test bclri
+code 48759513 bclri a0, a1, 0x7
+set a1=0xff
+want a0=0x7f cycles=1
+
+test bext
+code 48c5d533 bext a0, a1, a2
+set a1=0x80 a2=7
+want a0=1 cycles=1
+
+test bexti
+code 4865d513 bexti a0, a1, 0x6
+set a1=0x80 a0=9
+want a0=0 cycles=1
+
+test binv
+code 68c59533 binv a0, a1, a2
+set a2=31
+want a0=0x80000000 cycles=1
+
+test binvi
+code 68059513 binvi a0, a1, 0x0
+set a1=0xf
+want a0=0xe cycles=1
+
+test bset
+code 28c59533 bset a0, a1, a2
+set a2=4
+want a0=0x10 cycles=1
+
+test bseti
+code 29f59513 bseti a0, a1, 0x1f
+want a0=0x80000000 cycles=1
+
+test pack
+code 08c5c533 pack a0, a1, a2
+set a1=0x1111abcd a2=0x22221234
+want a0=0x1234abcd cycles=1
+
+test packh
+code 08c5f533 packh a0, a1, a2
+set a1=0x1ab a2=0x2cd
+want a0=0xcdab cycles=1
+
+test brev8
+code 6875d513 brev8 a0, a1
+set a1=0x01020380
+want a0=0x8040c001 cycles=1
+
+test zip_low_half_to_even_bits
+code 08f59513 zip a0, a1
+set a1=0x0000ffff
+want a0=0x55555555 cycles=1
+
+test zip_high_half_to_odd_bits
+code 08f59513 zip a0, a1
+set a1=0xffff0000
+want a0=0xaaaaaaaa cycles=1
+
+test unzip
+code 08f5d513 unzip a0, a1
+set a1=0x55555555
+want a0=0x0000ffff cycles=1
+
+test unzip_odd_bits_to_the_high_half
+code 08f5d513 unzip a0, a1
+set a1=0x80000002
+want a0=0x80010000 cycles=1
+
+test nozb_clz_is_illegal
+machine nozb
+code 60059513 clz a0, a1
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test nozb_sh1add_is_illegal
+machine nozb
+code 20c5a533 sh1add a0, a1, a2
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test nozb_zext_h_is_illegal
+machine nozb
+code 0805c533 zext.h a0, a1
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test nozb_bseti_is_illegal
+machine nozb
+code 28359513 bseti a0, a1, 0x3
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+# ---- Zicsr and the machine-mode CSRs ---------------------------------------------
+
+test csrrw
+code 34059573 csrrw a0, mscratch, a1
+set a1=0x22 mscratch=0x11
+want a0=0x11 mscratch=0x22 cycles=1
+
+test csrrs
+code 3405a573 csrrs a0, mscratch, a1
+set a1=0x01 mscratch=0x10
+want a0=0x10 mscratch=0x11 cycles=1
+
+test csrrc
+code 3405b573 csrrc a0, mscratch, a1
+set a1=0x0f mscratch=0xff
+want a0=0xff mscratch=0xf0 cycles=1
+
+test csrrwi
+code 340fd573 csrrwi a0, mscratch, 0x1f
+set mscratch=0x11
+want a0=0x11 mscratch=31 cycles=1
+
+test csrrsi_sets_mstatus_mie
+code 30046073 csrrsi zero, mstatus, 0x8
+want mstatus=0x1808 cycles=1
+
+test csrrci_clears_mstatus_mie
+code 30047573 csrrci a0, mstatus, 0x8
+set mstatus=0x1808
+want a0=0x1808 mstatus=0x1800 cycles=1
+
+test csrrs_with_x0_reads_a_read_only_csr
+code f1102573 csrrs a0, mvendorid, zero
+set a0=5
+want a0=0 cycles=1
+
+test csrrw_to_a_read_only_csr_is_illegal
+code f1159073 csrrw zero, mvendorid, a1
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test a_csr_the_core_does_not_have_is_illegal
+code 7c002573 csrrs a0, 0x7c0, zero
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test mstatus_keeps_mie_and_mpie
+code 30059073 csrrw zero, mstatus, a1
+set a1=0xffffffff
+want mstatus=0x1888 cycles=1
+
+test mie_keeps_three_bits
+code 30459073 csrrw zero, mie, a1
+set a1=0xffffffff
+want mie=0x888 cycles=1
+
+test mtvec_bit_1_is_hardwired
+code 30559073 csrrw zero, mtvec, a1
+set a1=0x10000403
+want mtvec=0x10000401 cycles=1
+
+test mepc_bit_0_is_hardwired
+code 34159073 csrrw zero, mepc, a1
+set a1=0x10000203
+want mepc=0x10000202 cycles=1
+
+test mcause_keeps_the_interrupt_bit_and_four_more
+code 34259073 csrrw zero, mcause, a1
+set a1=0xffffffff
+want mcause=0x8000000f cycles=1
+
+test mtval_is_zero
+code 34359573 csrrw a0, mtval, a1
+set a0=5 a1=0xffffffff
+want a0=0 cycles=1
+
+test misa_of_the_hazard3
+code 30102573 csrrs a0, misa, zero
+want a0=0x40801107 cycles=1
+
+test misa_of_an_rv32e_core_without_a
+machine e no_a nozb none
+code 30102573 csrrs a0, misa, zero
+want a0=0x40001014 cycles=1
+
+test mhartid
+code f1402573 csrrs a0, mhartid, zero
+set a0=5
+want a0=0 cycles=1
+
+test mip_shows_the_timer_line
+code 34402573 csrrs a0, mip, zero
+set mip=0x80
+want a0=0x80 cycles=1
+
+test mip_meip_is_an_enabled_request
+code 34402573 csrrs a0, mip, zero
+set irq=5 csr[0xbe0]=0x00200000
+want a0=0x800 cycles=1
+
+test mip_meip_needs_meiea
+code 34402573 csrrs a0, mip, zero
+set irq=5 a0=9
+want a0=0 cycles=1
+
+# the counters start inhibited; the write that frees them counts from the
+# next instruction on, and a read sees the cycles before its own
+test mcycle
+code 32005073 csrrwi zero, mcountinhibit, 0x0
+code 00158593 addi a1, a1, 0x1
+code b0002573 csrrs a0, mcycle, zero
+run 3
+want a0=1 a1=1 cycles=3
+
+test minstret
+code 32005073 csrrwi zero, mcountinhibit, 0x0
+code 00158593 addi a1, a1, 0x1
+code b0202573 csrrs a0, minstret, zero
+run 3
+want a0=1 a1=1 cycles=3
+
+test mcycle_inhibited_at_reset
+code 00158593 addi a1, a1, 0x1
+code b0002573 csrrs a0, mcycle, zero
+set a0=5
+run 2
+want a0=0 a1=1 cycles=2
+
+test mcycle_written_then_read
+code 32005073 csrrwi zero, mcountinhibit, 0x0
+code b0059073 csrrw zero, mcycle, a1
+code b0002573 csrrs a0, mcycle, zero
+set a1=100
+run 3
+want a0=100 cycles=3
+
+# ---- traps, MRET, WFI ---------------------------------------------------------------
+# entry: mepc, mcause, mstatus.MPIE = MIE, MIE = 0, the PC from mtvec; 3
+# cycles to the handler's first instruction
+
+test ecall
+code 00000073 ecall
+set mstatus=0x1808
+want mepc=0x10000100 mcause=11 mstatus=0x1880 pc=0x10000800 traps=1 cycles=3
+
+test ecall_with_interrupts_off
+code 00000073 ecall
+set mstatus=0x1880
+want mepc=0x10000100 mcause=11 mstatus=0x1800 pc=0x10000800 traps=1 cycles=3
+
+test an_exception_goes_to_the_base_of_a_vectored_mtvec
+code 00000073 ecall
+set mtvec=0x10000801
+want mepc=0x10000100 mcause=11 pc=0x10000800 traps=1 cycles=3
+
+test mret
+code 30200073 mret
+set mepc=0x10000200 mstatus=0x1880
+want mstatus=0x1888 pc=0x10000200 cycles=2
+
+test mret_with_mpie_clear
+code 30200073 mret
+set mepc=0x10000200 mstatus=0x1808
+want mstatus=0x1880 pc=0x10000200 cycles=2
+
+test mret_to_an_unaligned_32_bit_instruction
+code 30200073 mret
+set mepc=0x10000202
+want mstatus=0x1880 pc=0x10000202 cycles=3
+
+test mret_ends_a_reservation
+code 30200073 mret
+set mepc=0x10000200 resv=0x20000100
+want mstatus=0x1880 resv=0 pc=0x10000200 cycles=2
+
+test ebreak_stops_the_run
+code 00100073 ebreak
+want stop=break cycles=0
+
+test c_ebreak_stops_the_run
+code 9002 c.ebreak
+want stop=break cycles=0
+
+test wfi
+code 10500073 wfi
+want asleep=1 cycles=1
+
+# asleep until a request is pending and enabled; with mstatus.MIE clear the
+# core wakes without taking it and goes on
+test wfi_wakes_without_taking_with_mie_clear
+code 10500073 wfi
+code 00150513 addi a0, a0, 0x1
+set irq=5 csr[0xbe0]=0x00200000 mie=0x800
+run 3
+want a0=1 cycles=2
+
+# a request that is already there is taken before the wfi (mepc is the wfi)
+test wfi_after_a_request_is_not_reached
+code 10500073 wfi
+set irq=5 csr[0xbe0]=0x00200000 mie=0x800 mstatus=0x1808
+want mepc=0x10000100 mcause=0x8000000b mstatus=0x1880 meicontext=0x00018001 pc=0x10000800 traps=1 cycles=3
+
+# wfi 1, the wake, csrrsi 1, the entry 3: the request is taken once
+# mstatus.MIE is set; Xh3irq saves the priority stack and sets preempt one
+# above the request's priority
+test wfi_wakes_and_the_interrupt_is_taken_when_enabled
+code 10500073 wfi
+code 30046073 csrrsi zero, mstatus, 0x8
+code 00150513 addi a0, a0, 0x1
+set irq=5 csr[0xbe0]=0x00200000 mie=0x800
+run 4
+want mepc=0x10000108 mcause=0x8000000b mstatus=0x1880 meicontext=0x00018001 pc=0x10000800 traps=1 cycles=5
+
+test wfi_stays_asleep_without_a_request
+code 10500073 wfi
+code 00150513 addi a0, a0, 0x1
+set mie=0x800 mstatus=0x1808
+run 3
+want pc=0x10000104 asleep=1 cycles=1
+
+# ---- interrupts and Xh3irq ----------------------------------------------------------
+# meiea, meipa, meifa: bits 31:16 a window of 16 interrupts, chosen by the
+# low 5 bits of the value written in the same instruction; meipra: four
+# 4-bit priorities per window, chosen by the low 7 bits. An external
+# interrupt is taken when it is pending, enabled in meiea, its priority at
+# least meicontext.preempt, and mie.MEIE and mstatus.MIE are set.
+
+test external_interrupt
+code 00150513 addi a0, a0, 0x1
+set irq=5 csr[0xbe0]=0x00200000 mie=0x800 mstatus=0x1808
+want mepc=0x10000100 mcause=0x8000000b mstatus=0x1880 meicontext=0x00018001 pc=0x10000800 traps=1 cycles=3
+
+test external_interrupt_vectored
+code 00150513 addi a0, a0, 0x1
+set irq=5 csr[0xbe0]=0x00200000 mie=0x800 mstatus=0x1808 mtvec=0x10000801
+want mepc=0x10000100 mcause=0x8000000b mstatus=0x1880 meicontext=0x00018001 pc=0x1000082c traps=1 cycles=3
+
+test external_interrupt_masked_by_mie_meie
+code 00150513 addi a0, a0, 0x1
+set irq=5 csr[0xbe0]=0x00200000 mstatus=0x1808
+want a0=1 cycles=1
+
+test external_interrupt_masked_by_mstatus_mie
+code 00150513 addi a0, a0, 0x1
+set irq=5 csr[0xbe0]=0x00200000 mie=0x800
+want a0=1 cycles=1
+
+test external_interrupt_masked_by_meiea
+code 00150513 addi a0, a0, 0x1
+set irq=5 mie=0x800 mstatus=0x1808
+want a0=1 cycles=1
+
+# preempt 1, the request's priority 0: not taken
+test external_interrupt_below_preempt
+code 00150513 addi a0, a0, 0x1
+set irq=5 csr[0xbe0]=0x00200000 mie=0x800 mstatus=0x1808 meicontext=0x00018000
+want a0=1 cycles=1
+
+# IRQ 5 at priority 3 (meipra window 1, the second nibble) against preempt
+# 2: taken; the stack is saved (ppreempt 2) and preempt becomes 4
+test external_interrupt_above_preempt
+code 00150513 addi a0, a0, 0x1
+set irq=5 csr[0xbe0]=0x00200000 csr[0xbe3]=0x00300001 mie=0x800 mstatus=0x1808 meicontext=0x00028000
+want mepc=0x10000100 mcause=0x8000000b mstatus=0x1880 meicontext=0x02048001 pc=0x10000800 traps=1 cycles=3
+
+test a_forced_interrupt_is_taken
+code 00150513 addi a0, a0, 0x1
+set csr[0xbe2]=0x00080000 csr[0xbe0]=0x00080000 mie=0x800 mstatus=0x1808
+want mepc=0x10000100 mcause=0x8000000b mstatus=0x1880 meicontext=0x00018001 pc=0x10000800 traps=1 cycles=3
+
+test timer_interrupt
+code 00150513 addi a0, a0, 0x1
+set mip=0x80 mie=0x80 mstatus=0x1808
+want mepc=0x10000100 mcause=0x80000007 mstatus=0x1880 pc=0x10000800 traps=1 cycles=3
+
+test timer_interrupt_vectored
+code 00150513 addi a0, a0, 0x1
+set mip=0x80 mie=0x80 mstatus=0x1808 mtvec=0x10000801
+want mepc=0x10000100 mcause=0x80000007 mstatus=0x1880 pc=0x1000081c traps=1 cycles=3
+
+test software_interrupt
+code 00150513 addi a0, a0, 0x1
+set mip=0x8 mie=0x8 mstatus=0x1808
+want mepc=0x10000100 mcause=0x80000003 mstatus=0x1880 pc=0x10000800 traps=1 cycles=3
+
+test timer_interrupt_masked_by_mie_mtie
+code 00150513 addi a0, a0, 0x1
+set mip=0x80 mie=0x8 mstatus=0x1808
+want a0=1 cycles=1
+
+test external_before_software_before_timer
+code 00150513 addi a0, a0, 0x1
+set irq=5 csr[0xbe0]=0x00200000 mip=0x88 mie=0x888 mstatus=0x1808
+want mepc=0x10000100 mcause=0x8000000b mstatus=0x1880 meicontext=0x00018001 pc=0x10000800 traps=1 cycles=3
+
+test software_before_timer
+code 00150513 addi a0, a0, 0x1
+set mip=0x88 mie=0x888 mstatus=0x1808
+want mepc=0x10000100 mcause=0x80000003 mstatus=0x1880 pc=0x10000800 traps=1 cycles=3
+
+test meinext
+code be402573 csrrs a0, 0xbe4, zero
+set irq=5 csr[0xbe0]=0x00200000
+want a0=0x14 cycles=1
+
+test meinext_without_a_request
+code be402573 csrrs a0, 0xbe4, zero
+want a0=0x80000000 cycles=1
+
+test meinext_update
+code be40e573 csrrsi a0, 0xbe4, 0x1
+set irq=5 csr[0xbe0]=0x00200000
+want a0=0x14 meicontext=0x00010050 cycles=1
+
+test meinext_update_without_a_request
+code be40e573 csrrsi a0, 0xbe4, 0x1
+want a0=0x80000000 meicontext=0x00108000 cycles=1
+
+# IRQ 5 at priority 1, IRQ 9 at priority 2 (window 2, the second nibble)
+test meinext_is_the_highest_priority
+code be402573 csrrs a0, 0xbe4, zero
+set irq=5 irq=9 csr[0xbe0]=0x02200000 csr[0xbe3]=0x00100001 csr[0xbe3]=0x00200002
+want a0=0x24 cycles=1
+
+test meinext_of_equals_is_the_lowest_number
+code be402573 csrrs a0, 0xbe4, zero
+set irq=5 irq=9 csr[0xbe0]=0x02200000
+want a0=0x14 cycles=1
+
+# IRQ 5 at priority 1 is below ppreempt 2: a preempted frame's, not shown
+test meinext_hides_requests_below_ppreempt
+code be402573 csrrs a0, 0xbe4, zero
+set irq=5 csr[0xbe0]=0x00200000 csr[0xbe3]=0x00100001 meicontext=0x02038000
+want a0=0x80000000 cycles=1
+
+test reading_meinext_clears_the_force_bit
+code be402573 csrrs a0, 0xbe4, zero
+code be1025f3 csrrs a1, 0xbe1, zero
+set csr[0xbe2]=0x00080000 csr[0xbe0]=0x00080000 a1=5
+run 2
+want a0=0xc a1=0 cycles=2
+
+test meipa
+code be102573 csrrs a0, 0xbe1, zero
+set irq=5
+want a0=0x00200000 cycles=1
+
+test meipa_window_1
+code be15a573 csrrs a0, 0xbe1, a1
+set irq=20 a1=1
+want a0=0x00100000 cycles=1
+
+test meifa_is_pending_in_meipa
+code be102573 csrrs a0, 0xbe1, zero
+set csr[0xbe2]=0x00080000
+want a0=0x00080000 cycles=1
+
+# csrrs with the window's index and the bits to set: IRQ 32 is bit 0 of window 2
+test meiea_set_in_a_window
+code be05a573 csrrs a0, 0xbe0, a1
+code be06a673 csrrs a2, 0xbe0, a3
+set a0=5 a1=0x00010002 a3=2
+run 2
+want a0=0 a2=0x00010000 cycles=2
+
+test meiea_cleared_in_a_window
+code be05b573 csrrc a0, 0xbe0, a1
+code be002673 csrrs a2, 0xbe0, zero
+set csr[0xbe0]=0x00210000 a1=0x00200000
+run 2
+want a0=0x00210000 a2=0x00010000 cycles=2
+
+test meiea_has_no_interrupt_beyond_the_machines
+code be059073 csrrw zero, 0xbe0, a1
+code be062573 csrrs a0, 0xbe0, a2
+set a1=0xffff0003 a2=3
+run 2
+want a0=0x000f0000 cycles=2
+
+test meipra_window
+code be35a573 csrrs a0, 0xbe3, a1
+set csr[0xbe3]=0x00300001 a1=1
+want a0=0x00300000 cycles=1
+
+# clearts: mie.MTIE and mie.MSIE are cleared and read in bits 3 and 2
+test meicontext_clearts
+code be516573 csrrsi a0, 0xbe5, 0x2
+set mie=0x888
+want a0=0x800c mie=0x800 cycles=1
+
+test meicontext_restores_the_saved_enables
+code be559073 csrrw zero, 0xbe5, a1
+set a1=0x800c mie=0x800
+want mie=0x888 cycles=1
+
+test meicontext_reads_no_saves_without_clearts
+code be502573 csrrs a0, 0xbe5, zero
+set mie=0x888
+want a0=0x8000 cycles=1
+
+# mret with mreteirq: preempt from ppreempt, ppreempt from pppreempt
+test mret_restores_the_priority_stack
+code 30200073 mret
+set mepc=0x10000200 mstatus=0x1880 meicontext=0x32048001
+want mstatus=0x1888 meicontext=0x03028000 pc=0x10000200 cycles=2
+
+test mret_without_mreteirq_keeps_the_stack
+code 30200073 mret
+set mepc=0x10000200 mstatus=0x1880 meicontext=0x32048000
+want mstatus=0x1888 pc=0x10000200 cycles=2
+
+test an_exception_clears_mreteirq
+code 00000073 ecall
+set meicontext=0x00018001
+want mepc=0x10000100 mcause=11 meicontext=0x00018000 pc=0x10000800 traps=1 cycles=3
+
+test no_xh3irq_csrs_without_the_controller
+machine none
+code be402573 csrrs a0, 0xbe4, zero
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test without_a_controller_a_line_is_meip
+machine none
+code 00150513 addi a0, a0, 0x1
+set irq=5 mie=0x800 mstatus=0x1808
+want mepc=0x10000100 mcause=0x8000000b mstatus=0x1880 pc=0x10000800 traps=1 cycles=3
+
+test without_a_controller_a_pulse_is_taken_once
+machine none
+org 0x10000800
+code 00150513 addi a0, a0, 0x1
+code 344025f3 csrrs a1, mip, zero
+set pulse=5 mie=0x800 mstatus=0x1808 pc=0x10000100 a1=5
+run 3
+want a0=1 a1=0 mepc=0x10000100 mcause=0x8000000b mstatus=0x1880 pc=0x10000808 traps=1 cycles=5
+
+# ---- the E subset ------------------------------------------------------------------
+# sixteen registers: an instruction that names x16-x31 is illegal
+
+test e_x15
+machine e
+code 00178793 addi a5, a5, 0x1
+want a5=1 cycles=1
+
+test e_rd_x20_is_illegal
+machine e
+code 00100a13 addi s4, zero, 0x1
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test e_rs1_x16_is_illegal
+machine e
+code 00b80533 add a0, a6, a1
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test e_rs2_x31_is_illegal
+machine e
+code 01f58533 add a0, a1, t6
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test e_store_of_x20_is_illegal
+machine e
+code 0145a023 sw s4, 0x0(a1)
+set a1=0x20000100
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test e_compressed_mv_from_x20_is_illegal
+machine e
+code 8552 c.mv a0, s4
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test e_a_csr_immediate_of_31_names_no_register
+machine e
+code 340fd073 csrrwi zero, mscratch, 0x1f
+want mscratch=31 cycles=1
+
+test e_a_shift_amount_of_20_names_no_register
+machine e
+code 01459513 slli a0, a1, 0x14
+set a1=1
+want a0=0x100000 cycles=1
+
+# ---- the ESP32-C3's core --------------------------------------------------------------
+# no A; the model's cycles: a taken branch or a jump 3, a load 2, a
+# multiply 2, a divide 34, trap entry 4; mtvec vectored only, from a
+# 256-byte boundary; the interrupt matrix maps source 5 to CPU line 7
+
+test c3_branch_taken
+machine c3
+code 00a50463 beq a0, a0, 0x10000108
+want pc=0x10000108 cycles=3
+
+test c3_branch_not_taken
+machine c3
+code 00a51463 bne a0, a0, 0x10000108
+want cycles=1
+
+test c3_load
+machine c3
+code 0005a503 lw a0, 0x0(a1)
+set a1=0x20000100 [0x20000100]=7
+want a0=7 cycles=2
+
+test c3_jal
+machine c3
+code 006000ef jal ra, 0x10000106
+want ra=0x10000104 pc=0x10000106 cycles=3
+
+test c3_mul
+machine c3
+code 02c58533 mul a0, a1, a2
+set a1=7 a2=6
+want a0=42 cycles=2
+
+test c3_div
+machine c3
+code 02c5c533 div a0, a1, a2
+set a1=0xffffffec a2=3
+want a0=0xfffffffa cycles=34
+
+test c3_lr_w_is_illegal
+machine c3
+code 1005a52f lr.w a0, (a1)
+set a1=0x20000100
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=4
+
+test c3_ecall
+machine c3
+code 00000073 ecall
+want mepc=0x10000100 mcause=11 pc=0x10000800 traps=1 cycles=4
+
+test c3_mtvec_is_vectored_from_a_256_byte_boundary
+machine c3
+code 30559073 csrrw zero, mtvec, a1
+set a1=0x100004fc
+want mtvec=0x10000401 cycles=1
+
+test c3_interrupt
+machine c3
+code 00150513 addi a0, a0, 0x1
+set irq=5 io[0x600c2014]=7 io[0x600c2104]=0x80 io[0x600c2130]=2 io[0x600c2194]=1 mstatus=0x1808
+want mepc=0x10000100 mcause=0x80000007 mstatus=0x1880 pc=0x1000081c traps=1 cycles=4
+
+test c3_interrupt_below_the_threshold
+machine c3
+code 00150513 addi a0, a0, 0x1
+set irq=5 io[0x600c2014]=7 io[0x600c2104]=0x80 io[0x600c2130]=2 io[0x600c2194]=3 mstatus=0x1808
+want a0=1 cycles=1
+
+test c3_interrupt_at_the_threshold
+machine c3
+code 00150513 addi a0, a0, 0x1
+set irq=5 io[0x600c2014]=7 io[0x600c2104]=0x80 io[0x600c2130]=3 io[0x600c2194]=3 mstatus=0x1808
+want mepc=0x10000100 mcause=0x80000007 mstatus=0x1880 pc=0x1000081c traps=1 cycles=4
+
+test c3_interrupt_of_priority_0_is_never_taken
+machine c3
+code 00150513 addi a0, a0, 0x1
+set irq=5 io[0x600c2014]=7 io[0x600c2104]=0x80 mstatus=0x1808
+want a0=1 cycles=1
+
+test c3_interrupt_line_not_enabled
+machine c3
+code 00150513 addi a0, a0, 0x1
+set irq=5 io[0x600c2014]=7 io[0x600c2130]=2 mstatus=0x1808
+want a0=1 cycles=1
+
+test c3_interrupt_masked_by_mstatus_mie
+machine c3
+code 00150513 addi a0, a0, 0x1
+set irq=5 io[0x600c2014]=7 io[0x600c2104]=0x80 io[0x600c2130]=2
+want a0=1 cycles=1
+
+# sources 5 and 6 on lines 7 (priority 2) and 3 (priority 5): line 3 first
+test c3_the_highest_priority_line_is_taken
+machine c3
+code 00150513 addi a0, a0, 0x1
+set irq=5 irq=6 io[0x600c2014]=7 io[0x600c2018]=3 io[0x600c2104]=0x88 io[0x600c2130]=2 io[0x600c2120]=5 mstatus=0x1808
+want mepc=0x10000100 mcause=0x80000003 mstatus=0x1880 pc=0x1000080c traps=1 cycles=4
+
+# an edge line latches a pulse; its handler's first instruction reads the
+# latch in CPU_INT_EIP_STATUS (0x110)
+test c3_edge_interrupt_is_latched
+machine c3
+org 0x1000081c
+code 1105a503 lw a0, 0x110(a1)
+set pulse=5 io[0x600c2014]=7 io[0x600c2104]=0x80 io[0x600c2108]=0x80 io[0x600c2130]=2 mstatus=0x1808 pc=0x10000100 a1=0x600c2000
+run 2
+want a0=0x80 mepc=0x10000100 mcause=0x80000007 mstatus=0x1880 pc=0x10000820 traps=1 cycles=6
+
+# ---- C: every compressed form, as the base instruction it abbreviates ---------------
+
+test c_addi4spn
+code 0028 c.addi4spn a0, sp, 0x8
+set sp=0x20001000
+want a0=0x20001008 cycles=1
+
+test c_addi4spn_largest
+code 1ffc c.addi4spn a5, sp, 0x3fc
+set sp=0x20001000
+want a5=0x200013fc cycles=1
+
+test c_lw
+code 41c8 c.lw a0, 0x4(a1)
+set a1=0x20000100 [0x20000104]=0x11223344
+want a0=0x11223344 cycles=1
+
+test c_lw_largest_offset
+code 5ce0 c.lw s0, 0x7c(s1)
+set s1=0x20000100 [0x2000017c]=0x11223344
+want s0=0x11223344 cycles=1
+
+test c_sw
+code c1a8 c.sw a0, 0x40(a1)
+set a0=0xdeadbeef a1=0x20000100
+want [0x20000140]=0xdeadbeef cycles=1
+
+test c_nop
+code 0001 c.nop
+want cycles=1
+
+test c_addi
+code 157d c.addi a0, -0x1
+set a0=5
+want a0=4 cycles=1
+
+test c_addi_largest
+code 0ffd c.addi t6, 0x1f
+set t6=1
+want t6=32 cycles=1
+
+test c_jal
+code 2005 c.jal 0x10000120
+want ra=0x10000102 pc=0x10000120 cycles=2
+
+test c_jal_farthest_back
+code 3001 c.jal 0xffff900
+want ra=0x10000102 pc=0x0ffff900 cycles=2
+
+test c_li
+code 5501 c.li a0, -0x20
+want a0=0xffffffe0 cycles=1
+
+test c_addi16sp
+code 7101 c.addi16sp sp, -0x200
+set sp=0x20001000
+want sp=0x20000e00 cycles=1
+
+test c_addi16sp_largest
+code 617d c.addi16sp sp, 0x1f0
+set sp=0x20001000
+want sp=0x200011f0 cycles=1
+
+test c_lui
+code 6505 c.lui a0, 0x1
+want a0=0x1000 cycles=1
+
+test c_lui_negative
+code 757d c.lui a0, 0xfffff
+want a0=0xfffff000 cycles=1
+
+test c_srli
+code 8105 c.srli a0, 0x1
+set a0=0x80000000
+want a0=0x40000000 cycles=1
+
+test c_srai
+code 857d c.srai a0, 0x1f
+set a0=0x80000000
+want a0=0xffffffff cycles=1
+
+test c_andi
+code 9941 c.andi a0, -0x10
+set a0=0x1234
+want a0=0x1230 cycles=1
+
+test c_sub
+code 8d0d c.sub a0, a1
+set a0=10 a1=3
+want a0=7 cycles=1
+
+test c_xor
+code 8d2d c.xor a0, a1
+set a0=0xff a1=0x0f
+want a0=0xf0 cycles=1
+
+test c_or
+code 8d4d c.or a0, a1
+set a0=0xf0 a1=0x0f
+want a0=0xff cycles=1
+
+test c_and
+code 8d6d c.and a0, a1
+set a0=0xfc a1=0x3f
+want a0=0x3c cycles=1
+
+test c_j
+code a801 c.j 0x10000110
+want pc=0x10000110 cycles=2
+
+test c_j_farthest_forward
+code affd c.j 0x100008fe
+want pc=0x100008fe cycles=3
+
+test c_beqz_taken
+code c501 c.beqz a0, 0x10000108
+want pc=0x10000108 cycles=2
+
+test c_beqz_not_taken
+code c501 c.beqz a0, 0x10000108
+set a0=1
+want cycles=1
+
+test c_bnez_taken_backwards
+code fd75 c.bnez a0, 0x100000fc
+set a0=1
+want pc=0x100000fc cycles=2
+
+test c_bnez_not_taken
+code f101 c.bnez a0, 0x10000000
+want cycles=1
+
+test c_slli
+code 057e c.slli a0, 0x1f
+set a0=1
+want a0=0x80000000 cycles=1
+
+test c_lwsp
+code 4522 c.lwsp a0, 0x8(sp)
+set sp=0x20000100 [0x20000108]=0x11223344
+want a0=0x11223344 cycles=1
+
+test c_lwsp_largest_offset
+code 5ffe c.lwsp t6, 0xfc(sp)
+set sp=0x20000100 [0x200001fc]=0x11223344
+want t6=0x11223344 cycles=1
+
+test c_jr
+code 8082 c.jr ra
+set ra=0x10000200
+want pc=0x10000200 cycles=2
+
+test c_mv
+code 852e c.mv a0, a1
+set a1=0x1234
+want a0=0x1234 cycles=1
+
+test c_jalr
+code 9502 c.jalr a0
+set a0=0x10000200
+want ra=0x10000102 pc=0x10000200 cycles=2
+
+test c_add
+code 952e c.add a0, a1
+set a0=7 a1=8
+want a0=15 cycles=1
+
+test c_swsp
+code c62a c.swsp a0, 0xc(sp)
+set a0=0xdeadbeef sp=0x20000100
+want [0x2000010c]=0xdeadbeef cycles=1
+
+test c_swsp_largest_offset
+code dffe c.swsp t6, 0xfc(sp)
+set t6=0xdeadbeef sp=0x20000100
+want [0x200001fc]=0xdeadbeef cycles=1
+
+test c_lw_then_a_dependent_c_add
+code 4188 c.lw a0, 0x0(a1)
+code 962a c.add a2, a0
+set a1=0x20000100 a2=1 [0x20000100]=7
+run 2
+want a0=7 a2=8 cycles=3
+
+# ---- encodings that are no instruction: illegal instruction (mcause 2) -----------------
+
+test illegal_all_zero
+code 0000 <unknown>
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test illegal_c_fld
+code 2000 <unknown>
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test illegal_c_lwsp_to_x0
+code 4002 <unknown>
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test illegal_c_jr_x0
+code 8002 <unknown>
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test illegal_c_addi16sp_of_zero
+code 6101 <unknown>
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test illegal_c_lui_of_zero
+code 6501 <unknown>
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test illegal_c_srli_by_32_or_more
+code 9105 <unknown>
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test illegal_c_subw_is_rv64s
+code 9d0d <unknown>
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test illegal_c_addi4spn_of_zero
+code 0008 <unknown>
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test illegal_all_ones
+code ffffffff <unknown>
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test illegal_opcode
+code 00000057 <unknown>
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test illegal_slli_by_32_or_more
+code 02059513 <unknown>
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test illegal_load_width
+code 0005b503 <unknown>
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test illegal_sret
+code 10200073 <unknown>
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test illegal_amo_width
+code 00c5b52f <unknown>
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3

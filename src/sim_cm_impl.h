@@ -9,6 +9,7 @@
  * docs/sim_cm.md. */
 
 #include "sim_cm.h"
+#include "sim_rv32.h"
 
 #include <stdarg.h>
 
@@ -57,6 +58,7 @@ enum {
 
 struct cm_core {
 	uint8_t id, state, handler, t_bit, primask, control, event;
+	uint8_t rv;               /* an RV32 core: RV_ON and its flags (struct rv_core holds its own state) */
 	uint32_t r[16];           /* r13 is msp or psp, r15 is pc */
 	uint32_t msp, psp;
 	uint32_t apsr;            /* N Z C V in bits 31..28, Q in 27 */
@@ -94,6 +96,31 @@ struct cm_core {
 	int16_t itc;              /* the running instruction's IT condition (-1: none), for the trace */
 };
 
+/* What an RV32 core has beyond a struct cm_core's id, state, pc, time,
+ * cycle counts, trap counts (taken, depth), reservation (excl) and
+ * watermark (msp_top, msp_min hold sp's): docs/sim_rv32.md §4-§6. The
+ * forced external interrupts (Xh3irq's meifa; a pulse elsewhere) are the
+ * struct cm_core's nvic_pend. */
+struct rv_core {
+	uint32_t x[32];
+	uint32_t mstatus;         /* MIE and MPIE */
+	uint32_t mie, mtvec, mscratch, mepc, mcause;
+	uint32_t mip_lines;       /* MTIP and MSIP as the models hold them */
+	uint64_t mcycle, minstret;
+	uint8_t inhibit;          /* mcountinhibit */
+	uint8_t cnt_written;      /* the running instruction wrote a counter */
+	/* Xh3irq (§6.1) */
+	uint64_t meiea;
+	uint8_t meipra[CM_MAX_IRQS];
+	uint8_t preempt, ppreempt, pppreempt, noirq, mreteirq;
+	uint16_t irq;
+	int16_t next;             /* meinext as the running instruction read it (-2: not read) */
+	/* Hazard3's timing (§3.3): the register the last instruction loaded,
+	 * whether it was an exclusive access, and the branch predictor */
+	uint8_t load_rd, excl_prev, bp_valid;
+	uint32_t bp_pc;
+};
+
 /* The trace's snapshot of a core (sim_cm.c, sim_cm_io.c): r0-r12, sp, lr,
  * APSR, PRIMASK, CONTROL, then S0-S31 and FPSCR. */
 #define CMS_SNAP 51
@@ -124,6 +151,7 @@ struct cms {
 	struct { const char *kind; int nth; struct cms_periph *p; } found[64];
 	int nfound;
 	struct cm_core core[CM_MAX_CORES];
+	struct rv_core rvc[CM_MAX_CORES];
 	uint64_t now;
 	enum cms_stop stop;
 	uint32_t stop_pc;
@@ -227,6 +255,38 @@ void cms_exec_fp(struct cms *s, struct cm_core *c, const struct cm_insn *i, stru
 int cms_fp_check(struct cms *s, struct cm_core *c);
 int cms_fp_store_state(struct cms *s, struct cm_core *c, uint32_t at, uint32_t hook_pc);
 int cms_fp_load_state(struct cms *s, struct cm_core *c, uint32_t at);
+
+/* What sim_cm.c gives the RV32 cores (sim_rv32.c): the bus as a core
+ * reaches it (extra: the wait states and cache misses of the access; a
+ * region's cost is the Cortex-M's and not counted), an instruction parcel's
+ * fetch, a core's cycles as time, a simulator error at the core, and a
+ * fault's record for the report. */
+int cmx_bus_read(struct cms *s, struct cm_core *c, uint32_t addr, unsigned size, uint32_t *v, int *extra);
+int cmx_bus_write(struct cms *s, struct cm_core *c, uint32_t addr, unsigned size, uint32_t v, int *extra,
+		  uint32_t hook_pc);
+int cmx_fetch16(struct cms *s, uint32_t addr, uint16_t *hw, unsigned *extra);
+uint64_t cmx_core_time(struct cms *s, struct cm_core *c, uint64_t n);
+void cmx_fail(struct cms *s, struct cm_core *c, const char *fmt, ...) DIAG_PRINTF(3, 4);
+void cmx_record_fault(struct cms *s, struct cm_core *c, const char *exc);
+
+/* sim_rv32.c: an RV32 core's part of the run (docs/sim_rv32.md §4-§7). */
+void cms_rv_reset(struct cms *s, struct cm_core *c);
+/* The interrupt the core would take now (its mcause without bit 31), or
+ * 0; wake: what wakes WFI (mstatus.MIE left out). */
+int cms_rv_pending(struct cms *s, struct cm_core *c, int wake);
+void cms_rv_interrupt(struct cms *s, struct cm_core *c, int cause);
+void cms_rv_exec(struct cms *s, struct cm_core *c);
+void cms_rv_start(struct cms *s, struct cm_core *c, uint32_t pc, uint32_t sp);
+void cms_rv_disasm(struct cms *s, FILE *out);
+/* An RV32 core's register by its name in a script (x5, t0, pc, mstatus,
+ * ...): its RVS_R_* number, or -1. */
+int cms_rv_reg_of(const char *name, size_t n);
+const char *cms_rv_reg_text(int r);
+/* sim_rv32_irq.c: the ESP32-C3's interrupt matrix for its core (§6.2): the
+ * CPU interrupt to take for these sources (0: none), and the pulsed
+ * sources of a line dropped when it is taken. */
+int rv_c3_best(struct cms_periph *p, uint64_t src);
+void rv_c3_taken(struct cms_periph *p, int line, uint64_t *pulses);
 
 /* sim_cm_dec.c: objdump's names and pieces, shared by the decoders' text. */
 const char *cm_reg_name(unsigned r);

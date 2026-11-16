@@ -1,0 +1,4 @@
+# The write hook's side table for writehook.hex (docs/sim.md §9.3).
+version 1
+region 0x10000010 0x10000014 0x20000104 0x20000108 freed
+region 0x10000018 0x1000001c 0x20000100 0x20000104 the counter

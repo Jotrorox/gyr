@@ -1,5 +1,5 @@
 --- stderr
-err.machine:4:1: error: arch v6m or v8m-main (the simulator models ARMv6-M and ARMv8-M Main)
+err.machine:4:1: error: arch v6m, v8m-main or rv32 [e] [no_a] [zb] (the simulator models ARMv6-M, ARMv8-M Main and RV32)
    4 | arch v7m
      | ^~~~~~~~
 err.machine:5:1: error: clock HZ (a frequency in Hz)
@@ -35,7 +35,7 @@ err.machine:15:1: error: pins NAME... (at most CM_MAX_PINS = 32, names of at mos
 err.machine:16:1: error: irq N NAME (N below CM_MAX_IRQS = 64)
   16 | irq 64 BIG
      | ^~~~~~~~~~
-err.machine:17:1: error: unknown statement 'frobnicate' (version, machine, arch, fpu, clock, cores, cpuid, nvic, boot, systick-ref, region, periph, pins, irq)
+err.machine:17:1: error: unknown statement 'frobnicate' (version, machine, arch, fpu, clock, cores, cpuid, nvic, boot, systick-ref, region, periph, pins, irq; core, irqc, timing, irqs, entry)
   17 | frobnicate 1
      | ^~~~~~~~~~
 13 errors generated.

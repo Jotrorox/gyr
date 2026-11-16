@@ -1,0 +1,20 @@
+# A test machine in the shape of the ESP32-C3 (docs/sim_rv32.md §2, §6.2):
+# RV32IMC without the A extension at 1 MHz, the model's cycle table of its
+# core, and its interrupt matrix at its address, 0x600c2000: 62 sources
+# mapped to 31 CPU interrupt lines. The test I/O block's line is source 5.
+# No part is this machine; the ESP32-C3's manifest describes the real one
+# (Phase 3 task 56).
+version 1
+machine c3-test
+arch rv32 no_a
+irqc c3
+irqs 62
+timing c3
+clock 1000000
+boot 0x10000000
+region flash 0x10000000 0x10000 rx
+region sram 0x20000000 0x8000 rwx
+periph testio io 0x40000000 0x100 irq 5
+periph intmatrix intmatrix 0x600c2000 0x800
+pins P0 P1 P2 P3 P4 P5 P6 P7
+irq 5 IO

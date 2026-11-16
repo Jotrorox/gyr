@@ -69,6 +69,10 @@ description from a **machine record**, UTF-8 text, one statement per line,
 | `pins NAME...` | the pins, in order (at most `CM_MAX_PINS` = 32) | none |
 | `irq N NAME` | the name of external interrupt N (below 64), for scripts and the trace | none |
 
+A machine's cores may also be RV32 cores, or one of each kind: the
+statements `arch rv32 …`, `core N …`, `irqc`, `timing`, `irqs` and
+`entry` are docs/sim_rv32.md §2's, with everything an RV32 core does.
+
 Regions (`CM_MAX_REGIONS` = 32, peripherals included; `CM_MAX_PERIPHS` =
 24) do not overlap and end at the system space, `0xe0000000`: the private
 peripheral bus there is the core's own (§5). Every error is at its line

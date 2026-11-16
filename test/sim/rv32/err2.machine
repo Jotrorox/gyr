@@ -1,0 +1,10 @@
+# A machine record whose RV32 statements do not fit together
+# (docs/sim_rv32.md §2): the ESP32-C3's controller without its interrupt
+# matrix.
+version 1
+machine bad
+arch rv32 no_a
+irqc c3
+clock 1000000
+boot 0x10000000
+region flash 0x10000000 0x10000 rx

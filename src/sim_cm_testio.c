@@ -6,6 +6,7 @@
  * listed in cms_periph_kinds[] below. */
 
 #include "sim_cm.h"
+#include "sim_rv32.h"
 
 #include <inttypes.h>
 #include <string.h>
@@ -153,6 +154,7 @@ const struct cms_periph_ops *const cms_periph_kinds[] = {
 	&cms_ssi_ops,
 	&cms_qspipads_ops,
 	&cms_dma_ops,
+	&cms_intmatrix_ops,
 	&cms_absent_ops,
 	NULL,
 };

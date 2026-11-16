@@ -1,0 +1,19 @@
+stop      break at 0x10000016
+time      27 cycles (27.000 us), 27 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+expect    1 met, 4 failed
+--- stderr
+err_expect.sim:4:1: error: expectation failed: a1 is 0x0000001e
+   4 | expect a1 0x1f              # // error@+0: expectation failed: a1 is 0x0000001e
+     | ^~~~~~~~~~~~~~
+err_expect.sim:5:1: error: expectation failed: a2 is 0x20000000
+   5 | expect x12 0                # // error@+0: expectation failed: a2 is 0x20000000
+     | ^~~~~~~~~~~~
+err_expect.sim:6:1: error: expectation failed: mstatus is 0x00001800
+   6 | expect mstatus 0x1808       # // error@+0: expectation failed: mstatus is 0x00001800
+     | ^~~~~~~~~~~~~~~~~~~~~
+err_expect.sim:7:1: error: expectation failed: 0 exceptions taken
+   7 | expect exceptions 1         # // error@+0: expectation failed: 0 exceptions taken
+     | ^~~~~~~~~~~~~~~~~~~
+4 errors generated.
+--- exit 1

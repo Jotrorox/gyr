@@ -1,0 +1,18 @@
+# mote: sim no_a.hex --machine c3.machine --trace
+# A core without the A extension (docs/sim_rv32.md §3.2), on the ESP32-C3
+# test machine: LR.W traps as an illegal instruction, mcause 2. The
+# handler records it and steps over it; the program then adds with
+# interrupts masked. The cycles are the model's of the C3's core (§3.3):
+# a load 2, mret 3, trap entry 4.
+#
+# The seven setup instructions end at 7; the trap's entry 7..11; the
+# handler's six single-cycle instructions and mret 3: 20; csrrci 1, c.lw
+# 2, c.addi 1, c.sw 1, csrw 1, and the ebreak at 26.
+expect stop break
+expect cycles 26
+expect exceptions 1
+expect t1 0x1888
+expect mstatus 0x1888
+expect mtvec 0x10000101
+expect mem 0x20000000 2 0 0 0 0x1a 0x00 0x00 0x10
+expect mem 0x20000100 1 0 0 0

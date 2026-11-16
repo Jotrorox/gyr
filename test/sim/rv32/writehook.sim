@@ -1,0 +1,8 @@
+# mote: sim writehook.hex --machine hazard3.machine
+# Every store to memory is checked against the regions (writehook.regions,
+# found beside the image): a hit is an error that does not end the run
+# (docs/sim.md §9.3, docs/sim_rv32.md §9.3). The stores of sw, sb and an
+# AMO are checked with their instruction's address.
+expect stop break
+expect cycles 10
+expect mem 0x20000100 10 0 0 5 5 0 0 0

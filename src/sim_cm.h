@@ -29,6 +29,8 @@
 /* ---- the decoder (§3) --------------------------------------------------------- */
 
 enum cm_arch { CM_V6M = 0, CM_V8M_MAIN = 1 };
+/* A core that is not an Arm core at all: an RV32 core (sim_rv32.h,
+ * docs/sim_rv32.md), named per core in cm_machine.rv[]. */
 
 enum cm_op {
 	CM_UNDEF,                 /* no instruction of an architecture the decoder knows */
@@ -217,6 +219,15 @@ struct cm_machine {
 	uint8_t arch;             /* CM_V6M or CM_V8M_MAIN */
 	uint8_t fpu;              /* ARMv8-M Main: the FPv5 single-precision FPU is there (docs/sim_cm.md §3.3) */
 	uint8_t ncores;
+	/* The cores that are RV32 (docs/sim_rv32.md §2): per core 0 for an Arm
+	 * core of arch, or RV_ON with its flags (sim_rv32.h); their interrupt
+	 * controller (RV_IRQC_*) and cycle table (RV_TIMING_*). */
+	uint8_t rv[CM_MAX_CORES];
+	uint8_t rv_irqc, rv_timing;
+	/* A core released at reset at entry_pc with the stack pointer entry_sp
+	 * (a test machine's stand-in for a launch protocol, docs/sim_rv32.md §2). */
+	uint8_t entry[CM_MAX_CORES];
+	uint32_t entry_pc[CM_MAX_CORES], entry_sp[CM_MAX_CORES];
 	uint8_t prio_bits;        /* implemented priority bits: 2 on the M0+ (four levels), 3..8 on ARMv8-M */
 	uint8_t nirqs;            /* external interrupts */
 	uint64_t clock_hz;

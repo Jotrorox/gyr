@@ -1,0 +1,6 @@
+--- stderr
+err2.machine:11:1: error: 'irqc c3' needs the interrupt matrix: a 'periph intmatrix'
+  11 | 
+     | ^
+1 error generated.
+--- exit 1

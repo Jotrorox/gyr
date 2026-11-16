@@ -87,6 +87,9 @@ is the short version of the rules both of them set.
 | readelf's line tables of mote's ELF files against goldens, objdump -d -l (skipped without readelf); a debugger stopping at a source line of the gate through `mote sim --gdb`; both with nothing skipped (CI's debuggers job) | `test/dwarf.sh ./mote .` (`UPDATE=1`), `test/debug.sh ./mote . build-sh`, `test/debuggers.sh` |
 | SHA-256 of files / an RSA key's public half with Secure Boot V2's R, M′ and key digest / an RSASSA-PSS signature (SHA-256, salt 32) made and verified / the 1216-byte Secure Boot V2 signature block of an image, made, and read back from a block or a signed image (docs/crypto.md §8) | `./mote crypto sha256 FILE…`, `./mote crypto key KEY.pem`, `./mote crypto sign --key KEY.pem [--salt HEX] [-o SIG] FILE`, `./mote crypto verify --key KEY.pem SIG FILE`, `./mote crypto block --key KEY.pem [--salt HEX] [-o OUT] FILE`, `./mote crypto dump-block FILE` |
 | mote crypto's files and refusals (`UPDATE=1` rewrites `test/crypto/expected/`) / mote's RSA-PSS against OpenSSL's, each way, with the test key and keys made on the spot (skipped without openssl) / the vector table `test/crypto/pss.txt` from NIST's and Wycheproof's files (not in the suite) | `sh test/crypto/run.sh ./mote .`, `sh test/crypto/openssl.sh ./mote .`, `test/crypto/extract.sh SIGGEN SIGVER WYCHEPROOF` |
+| an ESP32-C3/-C6 application image from a description, written, read back and dumped (docs/esp.md §2, §3); the dump of an image on disk, of a partition table, and the flash plan of a project (its declared blobs against `mote.lock`, bootloader at 0x0, table at 0x8000, application at 0x10000) | `./mote build X.espimg [-o OUT.bin\|-]`, `./mote flash --dry-run IMAGE.bin`, `./mote flash --dry-run PROJECT_DIR [--locked]` |
+| flash an ESP part through its ROM loader (docs/esp.md §8, §9: SLIP, the USB-Serial-JTAG's reset sequence, the chip checked by name, the watchdogs, FLASH_BEGIN/DATA uncompressed, SPI_FLASH_MD5, the reset into the application); a project's three images, an application image alone, or files at offsets; then the monitor on the same port | `./mote flash PROJECT_DIR\|IMAGE.bin [--port PATH] [--monitor]`, `./mote flash --programmer esp --target esp32c3 0x0=BOOT.bin 0x8000=PT.bin 0x10000=APP.bin` (`MOTE_ESP_TIMEOUT_MS`, `MOTE_ESP_TRACE=1`: a line per command and line state, `MOTE_ESP_LINES=FILE`) |
+| the ESP image, partition table, MD5, SLIP and packets against bytes from Espressif's documentation, and Espressif's bootloader read back / mote flash's esp programmer, declared blobs and the dumps against the fake ROM loader (`test_esp --serve`), goldens in `test/esp/expected/` (`UPDATE=1`) / the same images through esptool's `image_info` (skipped without esptool; not in the suite) / blink on a real ESP32-C3 SuperMini (hardware; `--dry-run`: the fake) / reassemble its image (LLVM; not in the suite) | `build-sh/test_esp .`, `sh test/esp.sh ./mote . build-sh`, `sh test/esp/esptool.sh ./mote .`, `test/hw/esp32c3/blink.sh [-p PORT] [--dry-run]`, `test/hw/esp32c3/assemble.sh` |
 | format files in place / say which are not formatted / print one | `./mote fmt PATH…`, `./mote fmt --check PATH…`, `./mote fmt FILE -o -` |
 | the whole tree formatted (lex, parse and fmt golden inputs left out) | `test/fmt.sh` (`FIX=1` formats it) |
 
@@ -98,7 +101,10 @@ counts.
 ## Ground rules
 
 - **libc only.** No third-party code, no dependency beyond a C11 compiler
-  and POSIX. The build must stay clean with `-Werror` under gcc and clang,
+  and POSIX. (That is the compiler's own code: `vendor/` holds declared
+  blobs, each with its source, licence and hash beside it and its hash in
+  the `mote.lock` of the project that names it, never linked into `mote`:
+  docs/esp.md §6.) The build must stay clean with `-Werror` under gcc and clang,
   in both normal and `DEBUG=1` mode.
 - **One arena per compilation.** Passes allocate from an arena
   (`src/arena.h`) and never pair `malloc` and `free`: a pass's own tables
@@ -127,7 +133,9 @@ UF2 part or file (its block table read back), `mote test`'s report,
   `mote fmt FILE -o -`, `mote lsp`'s messages, `mote debug --dump` (an
   ELF file's sections, symbols, DWARF units, line tables and frames),
   `mote debug --dry-run`, `--regs` and `--decode`, `mote crypto key`,
-  `sign`, `block` and `dump-block`).
+  `sign`, `block` and `dump-block`, `mote build X.espimg` and `mote flash
+  --dry-run` of an ESP image or project: the image's and the partition
+  table's dumps and the flash plan).
   The golden tests diff those dumps.
 - **`assert` stays on in release builds.** Never define `NDEBUG`.
 - **Errors are collected, not fatal** (`error_at`, `note_at` in
@@ -315,7 +323,21 @@ CMSIS-DAP probe, §12);
 host's cryptography: SHA-256, the fixed-limit bignum and its Montgomery
 exponentiation with what is constant-time and what is not, RSA keys from
 PEM, RSASSA-PSS, the signature block of Espressif's Secure Boot V2, and
-`mote crypto`). When the code and its spec disagree, the code is wrong,
+`mote crypto`);
+`docs/esp.md` is the spec of `src/esp_image.c` (the ESP32-C3's and -C6's
+chip table, the application image's writer, reader and dump: header,
+extended header, segments, the padding that keeps flash-mapped segments
+congruent modulo 64 KB, checksum and appended SHA-256; the partition
+table with its MD5 entry), of `src/md5.c`, of `src/blobs.c` (`[c] blobs`
+of mote.toml and the `[[blob]]` entries of `mote.lock`, refused when the
+file is not the one recorded, `--locked`), of `src/flash_esp.c` (SLIP,
+the ROM loader's commands, esptool's reset sequences for the
+USB-Serial-JTAG, the chip's identification and refusal, the watchdogs,
+the uncompressed flash, the MD5 verify) and of `src/esp_cmd.c` (`mote
+build X.espimg`, `mote flash` for an ESP project, an image or files at
+offsets, `[esp]` and `[partitions]` of mote.toml, the flash plan), with
+the fake ROM loader of `test/unit/fake_esp.h`, `test/esp.sh` and
+`test/hw/esp32c3/`. When the code and its spec disagree, the code is wrong,
 or the spec is changed first, in the same commit.
 
 ## Tests

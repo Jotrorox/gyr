@@ -1,0 +1,3 @@
+mote: error: --locked: blob '../../../vendor/esp32c3/bootloader.bin' is not in mote.lock; run once without --locked to record it
+1 error generated.
+--- exit 1

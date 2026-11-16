@@ -1,0 +1,752 @@
+/* The commands of an ESP part until the RV32 backend and the manifests
+ * exist (docs/esp.md §3, §5, §7, §9): mote build X.espimg, and mote flash
+ * for a project whose mote.toml says programmer = "esp", for an
+ * application image, and for OFFSET=FILE pairs. */
+
+#include "arena.h"
+#include "blobs.h"
+#include "diag.h"
+#include "driver.h"
+#include "flash.h"
+#include "flash_esp.h"
+#include "md5.h"
+#include "sha256.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#define ESP_PATH_MAX 2048
+#define ESPIMG_LINE_MAX 4096      /* bytes of a description's line */
+#define ESPIMG_FILE_MAX 0x1000000 /* bytes of a file mote reads here */
+
+static int ends_with(const char *s, const char *suffix)
+{
+	size_t n = strlen(s), m = strlen(suffix);
+	return n >= m && !strcmp(s + n - m, suffix);
+}
+
+static const char *base_name(const char *path)
+{
+	const char *b = strrchr(path, '/');
+	return b ? b + 1 : path;
+}
+
+/* The directory of path as a prefix: "" or "dir/". */
+static void dir_prefix(const char *path, char *buf, size_t n)
+{
+	const char *b = strrchr(path, '/');
+	snprintf(buf, n, "%.*s", b ? (int)(b - path + 1) : 0, path);
+}
+
+static uint8_t *read_file(arena *a, const char *path, size_t *len)
+{
+	FILE *f = fopen(path, "rb");
+	long sz = -1;
+	if (f && fseek(f, 0, SEEK_END) == 0)
+		sz = ftell(f);
+	if (!f || sz < 0 || sz > ESPIMG_FILE_MAX || fseek(f, 0, SEEK_SET) != 0) {
+		error_plain("cannot read '%s': %s", path, !f || sz < 0 ? strerror(errno)
+			    : "more than ESPIMG_FILE_MAX = 16 MiB");
+		if (f)
+			fclose(f);
+		return NULL;
+	}
+	uint8_t *b = arena_alloc(a, (size_t)sz + 1);
+	*len = fread(b, 1, (size_t)sz, f);
+	fclose(f);
+	return b;
+}
+
+static int parse_u32(const char *s, uint32_t *out)
+{
+	char *end;
+	errno = 0;
+	unsigned long long v = strtoull(s, &end, 0);
+	if (end == s || *end || errno || v > UINT32_MAX || s[0] == '-')
+		return -1;
+	*out = (uint32_t)v;
+	return 0;
+}
+
+static void hex_of(char *out, const uint8_t *b, size_t n)
+{
+	for (size_t i = 0; i < n; i++)
+		snprintf(out + 2 * i, 3, "%02x", b[i]);
+}
+
+/* ---- an image description (docs/esp.md §3) ----------------------------------------- */
+
+static int espimg_parse(arena *a, const char *path, struct esp_image_spec *s, int *has_flash)
+{
+	char line[ESPIMG_LINE_MAX], prefix[ESP_PATH_MAX];
+	FILE *f = fopen(path, "r");
+	int errors = 0, lineno = 0, has_entry = 0;
+	if (!f) {
+		error_plain("cannot read '%s': %s", path, strerror(errno));
+		return 1;
+	}
+	dir_prefix(path, prefix, sizeof prefix);
+	memset(s, 0, sizeof *s);
+	s->flash = (struct esp_flash_cfg)ESP_FLASH_DEFAULT;
+	s->max_rev = ESP_REV_ANY;
+	*has_flash = 0;
+#define BAD(...) \
+	do { \
+		char m_[400]; \
+		snprintf(m_, sizeof m_, __VA_ARGS__); \
+		error_plain("%s:%d: %s", path, lineno, m_); \
+		errors++; \
+	} while (0)
+	while (fgets(line, sizeof line, f) && errors < 8) {
+		char *tok[ESPIMG_LINE_MAX / 2 + 1];
+		int n = 0;
+		lineno++;
+		line[strcspn(line, "#\r\n")] = 0;
+		for (char *t = strtok(line, " \t"); t; t = strtok(NULL, " \t"))
+			tok[n++] = t;
+		if (!n)
+			continue;
+		if (!strcmp(tok[0], "chip")) {
+			if (n != 2 || !(s->chip = esp_chip_by_name(tok[1])))
+				BAD("chip takes esp32c3 or esp32c6%s%s", n == 2 ? ", not " : "", n == 2 ? tok[1] : "");
+		} else if (!strcmp(tok[0], "entry")) {
+			if (n != 2 || parse_u32(tok[1], &s->entry) != 0)
+				BAD("entry takes an address, as in entry 0x42000020");
+			has_entry = 1;
+		} else if (!strcmp(tok[0], "flash")) {
+			if (n != 4 || esp_parse_mode(tok[1], &s->flash.mode) != 0 ||
+			    esp_parse_freq(tok[2], &s->flash.freq) != 0 ||
+			    esp_parse_size(tok[3], &s->flash.size) != 0)
+				BAD("flash takes a mode (qio, qout, dio, dout), a frequency (80m, 40m, 26m, 20m) "
+				    "and a size (1MB, 2MB, 4MB, 8MB, 16MB), as in flash dio 80m 4MB");
+			*has_flash = 1;
+		} else if (!strcmp(tok[0], "revisions")) {
+			uint32_t lo = 0, hi = ESP_REV_ANY;
+			if (n != 3 || parse_u32(tok[1], &lo) != 0 || lo >= ESP_REV_ANY ||
+			    (strcmp(tok[2], "any") && (parse_u32(tok[2], &hi) != 0 || hi >= ESP_REV_ANY)))
+				BAD("revisions takes the minimal and the maximal chip revision, major x 100 + "
+				    "minor, the second may be any: as in revisions 3 any");
+			s->min_rev = (uint16_t)lo;
+			s->max_rev = (uint16_t)hi;
+		} else if (!strcmp(tok[0], "segment")) {
+			struct esp_segment g = {0};
+			if (s->nseg == ESP_IMAGE_MAX_SEGMENTS) {
+				BAD("more than ESP_IMAGE_MAX_SEGMENTS = %d segments", ESP_IMAGE_MAX_SEGMENTS);
+				break;
+			}
+			if (n < 4 || parse_u32(tok[1], &g.addr) != 0) {
+				BAD("a segment is 'segment ADDR hex BYTES...', 'segment ADDR fill COUNT BYTE' or "
+				    "'segment ADDR file NAME'");
+			} else if (!strcmp(tok[2], "hex")) {
+				uint8_t *d = arena_alloc(a, (size_t)n);
+				for (int k = 3; k < n; k++) {
+					uint32_t v;
+					char h[40];
+					snprintf(h, sizeof h, "0x%.30s", tok[k]);
+					if (strlen(tok[k]) != 2 || parse_u32(h, &v) != 0) {
+						BAD("'%s' is not a byte in hex (two digits)", tok[k]);
+						break;
+					}
+					d[k - 3] = (uint8_t)v;
+				}
+				g.data = d;
+				g.len = (uint32_t)(n - 3);
+			} else if (!strcmp(tok[2], "fill")) {
+				uint32_t count = 0, v = 0;
+				if (n != 5 || parse_u32(tok[3], &count) != 0 || !count || count >= ESP_SEG_MAX ||
+				    parse_u32(tok[4], &v) != 0 || v > 0xFF) {
+					BAD("fill takes a count and a byte, as in fill 64 0xa5");
+				} else {
+					uint8_t *d = arena_alloc(a, count);
+					memset(d, (int)v, count);
+					g.data = d;
+					g.len = count;
+				}
+			} else if (!strcmp(tok[2], "file") && n == 4) {
+				char p[2 * ESP_PATH_MAX];
+				size_t len = 0;
+				snprintf(p, sizeof p, "%s%s", tok[3][0] == '/' ? "" : prefix, tok[3]);
+				g.data = read_file(a, p, &len);
+				g.len = (uint32_t)len;
+				if (!g.data)
+					errors++;
+			} else {
+				BAD("a segment's bytes are hex, fill or file, not '%s'", tok[2]);
+			}
+			s->seg[s->nseg++] = g;
+		} else {
+			BAD("unknown line '%s': a description has chip, entry, flash, revisions and segment "
+			    "lines (docs/esp.md §3)", tok[0]);
+		}
+	}
+	fclose(f);
+	if (!errors && (!s->chip || !has_entry || !s->nseg)) {
+		lineno = lineno ? lineno : 1;
+		BAD("the description has no %s line", !s->chip ? "chip" : !has_entry ? "entry" : "segment");
+	}
+#undef BAD
+	return errors;
+}
+
+/* The image a description makes, in a; NULL after reporting. */
+static uint8_t *espimg_build(arena *a, const char *path, uint32_t *len, int *has_flash,
+			     struct esp_flash_cfg *flash)
+{
+	static struct esp_image_spec s;
+	char err[400];
+	if (espimg_parse(a, path, &s, has_flash) != 0)
+		return NULL;
+	*flash = s.flash;
+	uint8_t *b = esp_image_write(a, &s, len, err, sizeof err);
+	if (!b)
+		error_plain("%s: %s", path, err);
+	return b;
+}
+
+int esp_cmd_build(const struct opts *o, int *rc)
+{
+	if (o->ninputs != 1 || !ends_with(o->inputs[0], ".espimg"))
+		return 0;
+	const char *in = o->inputs[0];
+	arena a = {0};
+	uint32_t len = 0;
+	int hf;
+	struct esp_flash_cfg fc;
+	char out[ESP_PATH_MAX], err[400];
+	static struct esp_image im;
+	uint8_t *b = espimg_build(&a, in, &len, &hf, &fc);
+	*rc = EXIT_ERRORS;
+	if (b && esp_image_read(b, len, &im, err, sizeof err) != 0) {
+		error_plain("%s: the image written does not read back: %s", in, err);
+		b = NULL;
+	}
+	if (b) {
+		if (o->output)
+			snprintf(out, sizeof out, "%s", o->output);
+		else
+			snprintf(out, sizeof out, "%.*s.bin", (int)(strlen(in) - 7), in);
+		*rc = EXIT_OK;
+		if (strcmp(out, "-")) {
+			FILE *f = fopen(out, "wb");
+			int ok = f && fwrite(b, 1, len, f) == len;
+			if (f && fclose(f) != 0)
+				ok = 0;
+			if (!ok) {
+				error_plain("cannot write '%s': %s", out, strerror(errno));
+				*rc = EXIT_USAGE;
+			}
+		}
+		if (*rc == EXIT_OK)
+			esp_image_print(&im, strcmp(out, "-") ? base_name(out) : "(not written)", stdout);
+	}
+	arena_free(&a);
+	fflush(stdout);
+	diag_summary();
+	return 1;
+}
+
+/* ---- a project's mote.toml (docs/esp.md §5) ------------------------------------------ */
+
+struct esp_proj {
+	char device[32], programmer[16];
+	char app[ESP_PATH_MAX];
+	struct esp_flash_cfg flash;
+	uint32_t nvs_size, app_size;
+};
+
+/* "24 KB", "1 MB", "4096", "0x6000" in bytes; 0 when v is not a size. */
+static uint32_t size_of(const char *v)
+{
+	char *end;
+	errno = 0;
+	unsigned long long x = strtoull(v, &end, 0);
+	if (end == v || errno)
+		return 0;
+	end += strspn(end, " ");
+	if (!strcmp(end, "KB"))
+		x *= 1024;
+	else if (!strcmp(end, "MB"))
+		x *= 1024 * 1024;
+	else if (*end && strcmp(end, "B"))
+		return 0;
+	return x && x <= UINT32_MAX ? (uint32_t)x : 0;
+}
+
+/* Reads [target] device, [flash] programmer, [esp] and [partitions] of
+ * PREFIXmote.toml. With report, what is wrong in [esp] and [partitions]
+ * is an error; returns their number, or -1 when there is no file. */
+static int proj_read(const char *prefix, struct esp_proj *pj, int report)
+{
+	char path[ESP_PATH_MAX + 16], line[ESP_PATH_MAX + 256], sect[64] = "";
+	int errors = 0, lineno = 0;
+	memset(pj, 0, sizeof *pj);
+	pj->flash = (struct esp_flash_cfg)ESP_FLASH_DEFAULT;
+	pj->nvs_size = ESP_PT_NVS_SIZE;
+	pj->app_size = ESP_APP_SIZE;
+	snprintf(path, sizeof path, "%smote.toml", prefix);
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return -1;
+	while (fgets(line, sizeof line, f)) {
+		char *s = line + strspn(line, " \t"), *eq, *v;
+		lineno++;
+		if (*s == '[') {
+			char *e = strchr(s, ']');
+			snprintf(sect, sizeof sect, "%.*s", e ? (int)(e - s - 1) : 0, s + 1);
+			continue;
+		}
+		int esp = !strcmp(sect, "esp"), parts = !strcmp(sect, "partitions");
+		if ((!esp && !parts && strcmp(sect, "target") && strcmp(sect, "flash")) || *s == '#' ||
+		    !(eq = strchr(s, '=')))
+			continue;
+		/* the key, and the value without quotes, comment and blanks */
+		char *ke = eq;
+		while (ke > s && (ke[-1] == ' ' || ke[-1] == '\t'))
+			ke--;
+		*ke = 0;
+		v = eq + 1 + strspn(eq + 1, " \t");
+		int quoted = *v == '"';
+		if (quoted) {
+			v++;
+			v[strcspn(v, "\"\r\n")] = 0;
+		} else {
+			v[strcspn(v, "#\r\n")] = 0;
+			for (size_t n = strlen(v); n && (v[n - 1] == ' ' || v[n - 1] == '\t'); n--)
+				v[n - 1] = 0;
+		}
+		const char *bad = NULL;
+		if (!strcmp(sect, "target") && !strcmp(s, "device")) {
+			snprintf(pj->device, sizeof pj->device, "%s", v);
+		} else if (!strcmp(sect, "flash") && !strcmp(s, "programmer")) {
+			snprintf(pj->programmer, sizeof pj->programmer, "%s", v);
+		} else if (esp && !strcmp(s, "app")) {
+			snprintf(pj->app, sizeof pj->app, "%s", v);
+		} else if (esp && !strcmp(s, "flash_mode")) {
+			if (esp_parse_mode(v, &pj->flash.mode) != 0)
+				bad = "[esp] flash_mode is \"qio\", \"qout\", \"dio\" or \"dout\"";
+		} else if (esp && !strcmp(s, "flash_freq")) {
+			if (esp_parse_freq(v, &pj->flash.freq) != 0)
+				bad = "[esp] flash_freq is \"80m\", \"40m\", \"26m\" or \"20m\"";
+		} else if (esp && !strcmp(s, "flash_size")) {
+			if (esp_parse_size(v, &pj->flash.size) != 0)
+				bad = "[esp] flash_size is \"1MB\", \"2MB\", \"4MB\", \"8MB\" or \"16MB\"";
+		} else if (parts && (!strcmp(s, "nvs") || !strcmp(s, "app"))) {
+			uint32_t z = size_of(v);
+			if (!z)
+				bad = "a partition's size is a number of bytes, or as in \"24 KB\" or \"1 MB\"";
+			else
+				*(s[0] == 'n' ? &pj->nvs_size : &pj->app_size) = z;
+		} else if (esp) {
+			bad = "unknown key in [esp]; expected app, flash_mode, flash_freq or flash_size";
+		} else if (parts) {
+			bad = "unknown key in [partitions]; expected nvs or app: mote writes those two "
+			      "partitions and nothing else";
+		}
+		if (bad && report)
+			error_plain("%s:%d: %s, not %s = %s", path, lineno, bad, s, v);
+		errors += bad != NULL;
+	}
+	fclose(f);
+	return errors;
+}
+
+int esp_cmd_is_project(const char *dir)
+{
+	static struct esp_proj pj;
+	char prefix[ESP_PATH_MAX];
+	struct stat st;
+	if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode))
+		return 0;
+	size_t n = strlen(dir);
+	while (n > 1 && dir[n - 1] == '/')
+		n--;
+	snprintf(prefix, sizeof prefix, "%.*s/", (int)n, dir);
+	return proj_read(prefix, &pj, 0) >= 0 && !strcmp(pj.programmer, "esp");
+}
+
+/* ---- the plan and the flash (docs/esp.md §7, §9) --------------------------------------- */
+
+struct plan {
+	const struct esp_chip *chip;
+	struct esp_flash_cfg flash;
+	struct esp_flash_image img[ESP_FLASH_MAX_IMAGES];
+	char note[ESP_FLASH_MAX_IMAGES][64];
+	uint32_t n;
+};
+
+static int env_ms(const char *name, int dflt)
+{
+	const char *s = getenv(name);
+	char *end;
+	long v = s && *s ? strtol(s, &end, 10) : -1;
+	return s && *s && !*end && v > 0 && v <= 600000 ? (int)v : dflt;
+}
+
+/* Checks the plan's ranges, prints it, and unless --dry-run flashes it.
+ * The exit code. */
+static int plan_run(const struct opts *o, const struct plan *pl)
+{
+	char ft[48], err[1200], found[700], why[700];
+	uint32_t flash_bytes = esp_size_bytes(pl->flash.size);
+	int bad = 0;
+	for (uint32_t i = 0; i < pl->n; i++) {
+		const struct esp_flash_image *im = &pl->img[i];
+		if (im->offset % ESP_FLASH_SECTOR) {
+			error_plain("flash: %s goes to 0x%" PRIx32 ", which is not a multiple of 4 KB (a flash "
+				    "sector)", im->name, im->offset);
+			bad = 1;
+		} else if (!im->len || im->len > flash_bytes || im->offset > flash_bytes - im->len) {
+			error_plain(im->len ? "flash: %s (%" PRIu32 " bytes at 0x%" PRIx32 ") runs past the "
+				    "end of the %" PRIu32 " MB flash" : "flash: %s is empty", im->name, im->len,
+				    im->offset, flash_bytes >> 20);
+			bad = 1;
+		}
+		for (uint32_t k = 0; k < i && !bad; k++)
+			if (im->offset < pl->img[k].offset + pl->img[k].len &&
+			    pl->img[k].offset < im->offset + im->len) {
+				error_plain("flash: %s at 0x%" PRIx32 " and %s at 0x%" PRIx32 " overlap", pl->img[k].name,
+					    pl->img[k].offset, im->name, im->offset);
+				bad = 1;
+			}
+	}
+	if (bad)
+		return EXIT_ERRORS;
+	esp_flash_text(&pl->flash, ft, sizeof ft);
+	printf("esp: plan for the %s, flash %s\n", pl->chip->title, ft);
+	for (uint32_t i = 0; i < pl->n; i++) {
+		const struct esp_flash_image *im = &pl->img[i];
+		uint8_t m[MD5_LEN], h[SHA256_LEN];
+		char mh[33], hh[65];
+		md5(im->data, im->len, m);
+		sha256(im->data, im->len, h);
+		hex_of(mh, m, MD5_LEN);
+		hex_of(hh, h, SHA256_LEN);
+		printf("  0x%06" PRIx32 "  %-20s %8" PRIu32 " bytes  md5 %s  sha256 %s%s%s\n", im->offset,
+		       im->name, im->len, mh, hh, pl->note[i][0] ? "  " : "", pl->note[i]);
+	}
+	fflush(stdout);
+	if (o->dry_run) {
+		printf("esp: --dry-run: no port is opened, nothing is written\n");
+		return EXIT_OK;
+	}
+	const char *port = o->port ? o->port : getenv("MOTE_PORT");
+	if (!port || !*port) {
+		if (cdc_choose(NULL, found, sizeof found, why, sizeof why) != 1) {
+			error_plain("flash: %s", why);
+			return EXIT_USAGE;
+		}
+		port = found;
+	}
+	const char *tr = getenv("MOTE_ESP_TRACE"), *lines = getenv("MOTE_ESP_LINES");
+	struct esp_flash_opts fo = {
+		.port = port, .chip = pl->chip, .flash_bytes = flash_bytes, .n = pl->n,
+		.timeout_ms = env_ms("MOTE_ESP_TIMEOUT_MS", ESP_TIMEOUT_MS), .log = stdout,
+		.trace = tr && *tr && strcmp(tr, "0") ? stderr : NULL,
+		.lines = lines && *lines ? lines : NULL,
+	};
+	memcpy(fo.img, pl->img, sizeof fo.img);
+	if (esp_flash(&fo, err, sizeof err) != 0) {
+		fflush(stdout);
+		error_plain("flash: %s", err);
+		return EXIT_ERRORS;
+	}
+	printf("esp: %u image%s written and verified on the %s\n", (unsigned)pl->n,
+	       pl->n == 1 ? "" : "s", pl->chip->title);
+	fflush(stdout);
+	return EXIT_OK;
+}
+
+/* An application image read from b for the plan: checked, its dump
+ * printed. 0, or 1 after reporting. */
+static int check_image(const char *name, const uint8_t *b, size_t n, const struct esp_chip **chip,
+		       const char *what)
+{
+	static struct esp_image im;
+	char err[400];
+	if (esp_image_read(b, n, &im, err, sizeof err) != 0) {
+		error_plain("flash: %s is not %s: %s", name, what, err);
+		return 1;
+	}
+	esp_image_print(&im, name, stdout);
+	if (!esp_image_ok(&im)) {
+		error_plain("flash: %s is damaged: its %s is not the one its bytes give", name,
+			    im.checksum != im.checksum_calc ? "checksum" : "appended SHA-256");
+		return 1;
+	}
+	if (!im.chip) {
+		error_plain("flash: %s is for chip ID %u, which mote does not know (the ESP32-C3 is 5, "
+			    "the ESP32-C6 13)", name, im.chip_id);
+		return 1;
+	}
+	if (*chip && *chip != im.chip) {
+		error_plain("flash: %s is for the %s (chip ID %u), not the %s", name, im.chip->title,
+			    im.chip_id, (*chip)->title);
+		return 1;
+	}
+	*chip = im.chip;
+	return 0;
+}
+
+int esp_cmd_flash_project(const struct opts *o, const char *dir, const char *name,
+			  const uint8_t *app, size_t app_len, char *fmt, size_t fmtlen)
+{
+	static struct esp_proj pj;
+	static struct blobs bs;
+	static struct plan pl;
+	char prefix[ESP_PATH_MAX], path[2 * ESP_PATH_MAX], err[600];
+	arena a = {0};
+	int rc = EXIT_ERRORS;
+	size_t dn = strlen(dir);
+	while (dn > 1 && dir[dn - 1] == '/')
+		dn--;
+	snprintf(prefix, sizeof prefix, "%.*s/", (int)dn, dir);
+	memset(&pl, 0, sizeof pl);
+	if (proj_read(prefix, &pj, 1) != 0)
+		return EXIT_ERRORS;
+	const char *dev = o->target ? o->target : pj.device;
+	const struct esp_chip *chip = esp_chip_by_name(dev);
+	if (!chip) {
+		error_plain(dev[0] ? "flash: '%s' is no ESP part mote flashes (esp32c3, esp32c6)"
+			    : "flash: no target part: give --target NAME or [target] device in %smote.toml",
+			    dev[0] ? dev : prefix);
+		return EXIT_ERRORS;
+	}
+	int sf = esp_size_freq_byte(chip, &pj.flash);
+	if (sf < 0) {
+		error_plain("flash: the %s has no flash frequency of %" PRIu32 " MHz ([esp] flash_freq)",
+			    chip->title, esp_freq_mhz(pj.flash.freq));
+		return EXIT_ERRORS;
+	}
+	if (!pj.app[0] && !app) {
+		error_plain("flash: %smote.toml names no application image: [esp] app = \"FILE.bin\" (or "
+			    "a .espimg description), until mote builds one for the part (docs/esp.md §5)",
+			    prefix);
+		return EXIT_ERRORS;
+	}
+	/* the blobs against mote.lock (docs/esp.md §6) */
+	if (blobs_check(prefix, o->locked, &bs) != 0)
+		return EXIT_ERRORS;
+	const struct blob *boot = NULL;
+	int nboot = 0;
+	for (int i = 0; i < bs.n; i++) {
+		char sha[65];
+		hex_of(sha, bs.b[i].sha256, SHA256_LEN);
+		printf("blob %s: %" PRIu64 " bytes, sha256 %s (%s)\n", bs.b[i].path, bs.b[i].size, sha,
+		       bs.b[i].recorded ? "as mote.lock records" : o->dry_run ? "not in mote.lock yet"
+		       : "recorded in mote.lock");
+		if (!strcmp(base_name(bs.b[i].path), "bootloader.bin")) {
+			boot = &bs.b[i];
+			nboot++;
+		}
+	}
+	if (nboot != 1) {
+		error_plain(nboot ? "flash: [c] blobs of %smote.toml lists %d files named bootloader.bin: "
+			    "one is the second-stage bootloader" : "flash: [c] blobs of %smote.toml lists "
+			    "no bootloader.bin: the ROM loads a second-stage bootloader, a declared blob "
+			    "(docs/esp.md §6)", prefix, nboot);
+		return EXIT_ERRORS;
+	}
+	pl.chip = chip;
+	pl.flash = pj.flash;
+	/* the bootloader, its flash bytes set to the project's */
+	size_t bn = 0, an = 0;
+	snprintf(path, sizeof path, "%s%s", prefix, boot->path);
+	uint8_t *bb = read_file(&a, path, &bn);
+	const struct esp_chip *c = chip;
+	if (!bb || check_image("bootloader.bin", bb, bn, &c, "a second-stage bootloader") != 0)
+		goto out;
+	if (chip->boot_offset + bn > ESP_PT_OFFSET) {
+		error_plain("flash: the bootloader's %zu bytes at 0x%" PRIx32 " run into the partition "
+			    "table at 0x%x", bn, chip->boot_offset, ESP_PT_OFFSET);
+		goto out;
+	}
+	if (bb[2] != pj.flash.mode || bb[3] != sf) {
+		snprintf(pl.note[0], sizeof pl.note[0], "(flash bytes %02x %02x -> %02x %02x)", bb[2],
+			 bb[3], pj.flash.mode, (unsigned)sf);
+		if (esp_image_set_flash(bb, bn, pj.flash.mode, (uint8_t)sf, err, sizeof err) != 0) {
+			error_plain("flash: bootloader.bin: %s", err);
+			goto out;
+		}
+	}
+	pl.img[0] = (struct esp_flash_image){"bootloader.bin", chip->boot_offset, bb, (uint32_t)bn};
+	/* the partition table */
+	struct esp_part parts[2];
+	static struct esp_ptable pt;
+	uint8_t *tb = arena_alloc(&a, ESP_PT_BYTES);
+	if (esp_ptable_layout(parts, pj.nvs_size, pj.app_size, esp_size_bytes(pj.flash.size), err,
+			      sizeof err) != 0) {
+		error_plain("flash: %smote.toml: %s", prefix, err);
+		goto out;
+	}
+	esp_ptable_write(tb, parts, 2);
+	if (esp_ptable_read(tb, ESP_PT_BYTES, &pt, err, sizeof err) != 0) {
+		error_plain("flash: the partition table written does not read back: %s", err);
+		goto out;
+	}
+	esp_ptable_print(&pt, "partition table", stdout);
+	pl.img[1] = (struct esp_flash_image){"partition table", ESP_PT_OFFSET, tb, ESP_PT_BYTES};
+	/* the application: the caller's, else [esp] app */
+	const uint8_t *ab = app;
+	an = app_len;
+	snprintf(path, sizeof path, "%s%s", pj.app[0] == '/' ? "" : prefix, pj.app);
+	if (app) {
+		snprintf(pj.app, sizeof pj.app, "%s", name);
+		snprintf(path, sizeof path, "%s", name);
+	} else if (ends_with(path, ".espimg")) {
+		uint32_t len = 0;
+		int hf = 0;
+		struct esp_flash_cfg fc;
+		ab = espimg_build(&a, path, &len, &hf, &fc);
+		an = len;
+		if (ab && hf && memcmp(&fc, &pj.flash, sizeof fc)) {
+			char t1[48], t2[48];
+			esp_flash_text(&fc, t1, sizeof t1);
+			esp_flash_text(&pj.flash, t2, sizeof t2);
+			error_plain("flash: %s says flash %s, and [esp] of %smote.toml %s", path, t1, prefix, t2);
+			goto out;
+		}
+	} else {
+		ab = read_file(&a, path, &an);
+	}
+	static char app_name[256];
+	snprintf(app_name, sizeof app_name, "%s", base_name(pj.app));
+	if (ends_with(app_name, ".espimg"))
+		snprintf(app_name + strlen(app_name) - 7, 8, ".bin");
+	if (!ab || check_image(app_name, ab, an, &c, "an application image") != 0)
+		goto out;
+	if (an > pj.app_size) {
+		error_plain("flash: %s has %zu bytes, and its partition %" PRIu32 " ([partitions] app)",
+			    app_name, an, pj.app_size);
+		goto out;
+	}
+	pl.img[2] = (struct esp_flash_image){app_name, ESP_APP_OFFSET, ab, (uint32_t)an};
+	pl.n = 3;
+	if (!o->dry_run && blobs_write_lock(prefix, &bs, err, sizeof err) != 0) {
+		error_plain("flash: %s", err);
+		goto out;
+	}
+	rc = plan_run(o, &pl);
+	/* the log table beside the application image */
+	size_t pn = strlen(path), ext = ends_with(path, ".espimg") ? 7 : ends_with(path, ".bin") ? 4 : 0;
+	snprintf(fmt, fmtlen, "%.*s.fmt", (int)(pn - ext), path);
+out:
+	arena_free(&a);
+	return rc;
+}
+
+/* mote flash IMAGE.bin, and OFFSET=FILE... */
+static int flash_files(const struct opts *o, char *fmt, size_t fmtlen)
+{
+	static struct plan pl;
+	arena a = {0};
+	int rc = EXIT_ERRORS;
+	const struct esp_chip *chip = NULL;
+	memset(&pl, 0, sizeof pl);
+	pl.flash = (struct esp_flash_cfg)ESP_FLASH_DEFAULT;
+	fmt[0] = 0;
+	if (o->target && !(chip = esp_chip_by_name(o->target))) {
+		error_plain("flash: '%s' is no ESP part mote flashes (esp32c3, esp32c6)", o->target);
+		goto out;
+	}
+	if (o->ninputs > ESP_FLASH_MAX_IMAGES) {
+		error_plain("flash: more than ESP_FLASH_MAX_IMAGES = %d files", ESP_FLASH_MAX_IMAGES);
+		goto out;
+	}
+	for (int k = 0; k < o->ninputs; k++) {
+		const char *in = o->inputs[k], *eq = strchr(in, '='), *file = eq ? eq + 1 : in;
+		uint32_t off = ESP_APP_OFFSET;
+		char num[32];
+		size_t n = 0;
+		snprintf(num, sizeof num, "%.*s", eq ? (int)(eq - in) : 0, in);
+		if (eq && parse_u32(num, &off) != 0) {
+			error_plain("flash: '%s' is not OFFSET=FILE (as in 0x10000=app.bin)", in);
+			goto out;
+		}
+		if (!eq && !ends_with(in, ".bin")) {
+			error_plain("flash: with the esp programmer, '%s' is neither a project directory, an "
+				    "application image (.bin) nor OFFSET=FILE", in);
+			goto out;
+		}
+		uint8_t *b = read_file(&a, file, &n);
+		if (!b)
+			goto out;
+		static struct esp_image im;
+		char err[400];
+		/* an image is checked and names the chip; another file goes as it is */
+		if (!eq) {
+			if (check_image(base_name(file), b, n, &chip, "an application image") != 0)
+				goto out;
+			if (!fmt[0])
+				snprintf(fmt, fmtlen, "%.*s.fmt", (int)(strlen(file) - 4), file);
+		} else if (esp_image_read(b, n, &im, err, sizeof err) == 0 && im.chip) {
+			if (check_image(base_name(file), b, n, &chip, "an image") != 0)
+				goto out;
+			if (off == ESP_APP_OFFSET && !fmt[0] && ends_with(file, ".bin"))
+				snprintf(fmt, fmtlen, "%.*s.fmt", (int)(strlen(file) - 4), file);
+		} else if (off == ESP_PT_OFFSET) {
+			static struct esp_ptable pt;
+			if (esp_ptable_read(b, n, &pt, err, sizeof err) != 0) {
+				error_plain("flash: %s at 0x%x is not a partition table: %s", file, ESP_PT_OFFSET,
+					    err);
+				goto out;
+			}
+			esp_ptable_print(&pt, base_name(file), stdout);
+		}
+		pl.img[pl.n++] = (struct esp_flash_image){base_name(file), off, b, (uint32_t)n};
+	}
+	if (!chip) {
+		error_plain("flash: nothing names the chip: give --target esp32c3 or esp32c6 (no file is "
+			    "an image that says)");
+		goto out;
+	}
+	pl.chip = chip;
+	rc = plan_run(o, &pl);
+out:
+	arena_free(&a);
+	return rc;
+}
+
+int esp_cmd_flash(const struct opts *o, int *rc, char *fmt, size_t fmtlen)
+{
+	int esp = o->programmer && !strcmp(o->programmer, "esp"), files = 0, proj = 0;
+	for (int k = 0; k < o->ninputs; k++) {
+		const char *in = o->inputs[k], *eq = strchr(in, '=');
+		if (ends_with(in, ".bin") || (eq && isdigit((unsigned char)in[0])))
+			files++;
+		else if (esp_cmd_is_project(in))
+			proj++;
+	}
+	if (!esp && !files && !proj)
+		return 0;
+	fmt[0] = 0;
+	if (o->programmer && !esp) {
+		error_plain("flash: %s is flashed with the esp programmer (the ROM loader's serial "
+			    "protocol, docs/esp.md §9), not '%s'", proj ? "the project's part"
+			    : "an ESP image", o->programmer);
+		*rc = EXIT_USAGE;
+	} else if (!o->ninputs) {
+		error_plain("flash: no program given (a project directory, an application image or "
+			    "OFFSET=FILE)");
+		*rc = EXIT_USAGE;
+	} else if (o->ninputs == 1 && !files) {
+		struct stat st;
+		if (stat(o->inputs[0], &st) == 0 && S_ISDIR(st.st_mode)) {
+			*rc = esp_cmd_flash_project(o, o->inputs[0], NULL, NULL, 0, fmt, fmtlen);
+		} else {
+			error_plain("flash: with the esp programmer, '%s' is neither a project directory, an "
+				    "application image (.bin) nor OFFSET=FILE", o->inputs[0]);
+			*rc = EXIT_USAGE;
+		}
+	} else if (proj) {
+		error_plain("flash: a project directory or image files, not both");
+		*rc = EXIT_USAGE;
+	} else {
+		*rc = flash_files(o, fmt, fmtlen);
+	}
+	fflush(stdout);
+	return 1;
+}

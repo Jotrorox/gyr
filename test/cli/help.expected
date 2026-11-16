@@ -105,7 +105,8 @@ options:
   --port PATH     flash: the serial port (default: $MOTE_PORT)
   --programmer P  flash: stk500v1 (ArduinoISP), micronucleus (through
                   avrdude), uf2 (a copy to the boot ROM's USB drive) or
-                  cmsis-dap (a debug probe over SWD);
+                  cmsis-dap (a debug probe over SWD), esp (an ESP part's ROM
+                  loader over its serial port, docs/esp.md);
                   default: [flash] programmer of mote.toml, else the part's
   --drive PATH    flash: the boot ROM's USB drive (default: $MOTE_DRIVE,
                   else the volume found where the system mounts it)

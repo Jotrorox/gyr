@@ -1,0 +1,7 @@
+# mote.lock: the dependencies and the files read at compile time, written by mote. Do not edit.
+version = 1
+
+[[blob]]
+path = "../../../vendor/esp32c3/bootloader.bin"
+size = 11776
+sha256 = "e800f0513c2737c03fe9167636e6be8f5aca12514f73ca6d7f6e5dabd23b4d04"

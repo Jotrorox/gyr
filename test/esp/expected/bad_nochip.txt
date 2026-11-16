@@ -1,0 +1,3 @@
+mote: error: test/esp/bad_nochip.espimg:3: the description has no chip line
+1 error generated.
+--- exit 1

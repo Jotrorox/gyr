@@ -101,12 +101,14 @@ a part, so it is said in the project, not in the part's manifest:
 
 ```toml
 [flash]
-programmer = "micronucleus"   # or "stk500v1", "arduino", "uf2", "cmsis-dap"
+programmer = "micronucleus"   # or "stk500v1", "arduino", "uf2", "cmsis-dap", "esp"
 bootloader = 0x1780           # where the bootloader starts (micronucleus)
 baud = 115200                 # the programmer's rate (stk500v1, arduino)
 ```
 
-`programmer` must be one of the five (`cmsis-dap`: §10; `uf2`: §9; it is refused for a part
+`programmer` must be one of the six (`esp`: an ESP32-C3 or -C6 through its ROM loader,
+docs/esp.md §9, which is the spec of that path, of its `[esp]` and `[partitions]` tables and of
+`[c] blobs`; `cmsis-dap`: §10; `uf2`: §9; it is refused for a part
 whose manifest has no `UF2`, and every other programmer for a part flashed
 by copy), `bootloader` an address (decimal
 or `0x` hex) and `baud` a rate; another key is an error that names the

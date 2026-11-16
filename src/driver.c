@@ -9,6 +9,8 @@
 #include "avr.h"
 #include "comptime.h"
 #include "deps.h"
+#include "blobs.h"
+#include "flash_esp.h"
 #include "modreq.h"
 #include "diag.h"
 #include "elf.h"
@@ -104,6 +106,8 @@ int driver_run(const struct opts *o)
 		    o->cmd == CMD_FMT || stat(in, &st) != 0 ||
 		    !S_ISDIR(st.st_mode))
 			continue;
+		if (o->cmd == CMD_FLASH && esp_cmd_is_project(in))
+			continue;   /* an ESP part's project: esp_cmd.c reads it (docs/esp.md §9) */
 		size_t n = strlen(in);
 		while (n > 1 && in[n - 1] == '/')
 			n--;
@@ -530,6 +534,8 @@ static int front_end(const struct opts *o, struct program *p, int *loaded, int d
 	const char *target;
 reload:
 	rc = program_load_deps(p, o->inputs, o->ninputs, std && *std ? std : NULL, &dop);
+	/* [c] blobs against mote.lock (docs/esp.md §6) */
+	int blob_errors = rc == 0 && p->toml ? blobs_resolve(p, o->locked) : 0;
 	no_device = 0;
 	*loaded = rc;
 	int load_errors = diag_error_count();
@@ -558,7 +564,7 @@ reload:
 		error_plain("no target part: give --target NAME or [target] device in mote.toml");
 		no_device = 1;
 	}
-	if (rc == 0 && !again && load_errors == diag_error_count() &&
+	if (rc == 0 && !again && !blob_errors && load_errors == diag_error_count() &&
 	    strcmp(device_ptr_size(p, target) == 4 ? "arm" : "avr", dop.family)) {
 		dop.family = device_ptr_size(p, target) == 4 ? "arm" : "avr";
 		program_free(p);
@@ -1083,6 +1089,9 @@ int cmd_build(const struct opts *o)
 		error_plain("build: no input files");
 		return EXIT_USAGE;
 	}
+	int esp_rc;
+	if (esp_cmd_build(o, &esp_rc))   /* an image description (docs/esp.md §3) */
+		return esp_rc;
 	struct program p;
 	int rc, bad_out = 0;
 	int fe = front_end(o, &p, &rc, 0);
@@ -3466,6 +3475,23 @@ int cmd_flash(const struct opts *o)
 {
 	const char *table = NULL;
 	int nmt = 0;
+	/* an ESP part (docs/esp.md §9): flashed through its ROM loader, then
+	 * the monitor with the record beside the application image */
+	char esp_fmt[4200];
+	int esp_rc;
+	if (esp_cmd_flash(o, &esp_rc, esp_fmt, sizeof esp_fmt)) {
+		if (esp_rc == EXIT_OK && o->monitor && !o->dry_run) {
+			arena ea = {0};
+			struct fmt_table elogs = {.a = &ea};
+			int file = diag_load_file(esp_fmt);
+			esp_rc = file < 0 ? EXIT_USAGE : fmt_read(&elogs, (uint32_t)file) != 0
+				? EXIT_ERRORS : flash_monitor(o, &elogs, esp_fmt);
+			arena_free(&ea);
+		}
+		fflush(stdout);
+		diag_summary();
+		return esp_rc;
+	}
 	for (int k = 0; k < o->ninputs; k++) {
 		const char *in = o->inputs[k];
 		if (ends_with(in, ".mt")) {

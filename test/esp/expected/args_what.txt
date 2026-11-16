@@ -1,0 +1,3 @@
+mote: error: flash: with the esp programmer, 'test/esp/c6.espimg' is neither a project directory, an application image (.bin) nor OFFSET=FILE
+1 error generated.
+--- exit 2

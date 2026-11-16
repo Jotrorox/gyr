@@ -618,11 +618,12 @@ static void toml_flash_key(struct toml *t, struct ct_project *pr)
 		static const char what[] = "\"stk500v1\" (an Arduino running ArduinoISP), "
 			"\"arduino\" (a bootloader speaking STK500v1, as the Uno's optiboot), "
 			"\"micronucleus\" (a USB bootloader, through avrdude), \"uf2\" (a UF2 file "
-			"copied to the boot ROM's USB drive) or \"cmsis-dap\" (a debug probe over SWD)";
+			"copied to the boot ROM's USB drive), \"cmsis-dap\" (a debug probe over SWD) or "
+			"\"esp\" (an ESP part's ROM loader, docs/esp.md §9)";
 		if (toml_str_value(t, v, sizeof v, "flash", "programmer", what) != 0)
 			return;
 		if (strcmp(v, "stk500v1") && strcmp(v, "arduino") && strcmp(v, "micronucleus") &&
-		    strcmp(v, "uf2") && strcmp(v, "cmsis-dap")) {
+		    strcmp(v, "uf2") && strcmp(v, "cmsis-dap") && strcmp(v, "esp")) {
 			error_at(tspan(t, va, t->i), "[flash] programmer must be %s, not \"%s\"", what, v);
 			t->errors++;
 			return;

@@ -1,0 +1,5 @@
+# The blink image (docs/esp.md §3): one segment, loaded into IRAM.
+chip esp32c3
+entry 0x40380000
+flash dio 80m 4MB
+segment 0x40380000 file blink.text.bin

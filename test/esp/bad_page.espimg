@@ -1,0 +1,4 @@
+chip esp32c3
+entry 0x42000020
+segment 0x42000020 hex 00 00 00 00
+segment 0x42000100 hex 00 00 00 00

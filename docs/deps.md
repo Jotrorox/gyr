@@ -169,7 +169,9 @@ not fetch: run mote check or mote build once`). A cached one is used.
 ## 5. `mote.lock` and `--locked`
 
 `mote.lock` (docs/comptime.md §5) has a `[[dep]]` entry for every
-dependency, path and git, before the `[[read]]` entries, sorted by name:
+dependency, path and git, before the `[[read]]` entries, sorted by name
+(and after them a `[[blob]]` entry for every declared blob, `[c] blobs`:
+docs/esp.md §6):
 
 ```toml
 # mote.lock: the dependencies and the files read at compile time, written by mote. Do not edit.

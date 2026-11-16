@@ -1,0 +1,8 @@
+# An ESP32-C6 image (docs/esp.md §2): chip ID 13, 80 MHz coded 0, DROM
+# above IROM.
+chip esp32c6
+entry 0x42000020
+revisions 1 199
+segment 0x42800040 hex de ad be ef
+segment 0x40800000 hex aa bb cc dd
+segment 0x42000020 hex 11 22 33 44

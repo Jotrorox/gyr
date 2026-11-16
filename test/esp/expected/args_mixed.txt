@@ -1,0 +1,3 @@
+mote: error: flash: a project directory or image files, not both
+1 error generated.
+--- exit 2

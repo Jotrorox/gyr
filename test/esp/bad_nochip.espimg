@@ -1,0 +1,3 @@
+# no chip line
+entry 0x42000020
+segment 0x3fc80000 hex 00

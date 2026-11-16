@@ -1,0 +1,3 @@
+mote: error: blob '../../../vendor/esp32c3/bootloader.bin' is not the file mote.lock records: its sha256 is d4f1d4b22b410470a39e37c6e00566772eb4587a419f3b7ebaf9ecbc0ddbbd7f (11776 bytes), mote.lock has e800f0513c2737c03fe9167636e6be8f5aca12514f73ca6d7f6e5dabd23b4d04 (11776 bytes); if it was replaced on purpose, delete its [[blob]] entry from mote.lock
+1 error generated.
+--- exit 1

@@ -1,0 +1,20 @@
+# The suite's ESP32-C3 project (docs/esp.md §5, §10): the three images
+# of a flash, the application from a description.
+
+[target]
+device = "esp32c3"
+
+[flash]
+programmer = "esp"
+
+[esp]
+app = "app.espimg"
+
+[partitions]
+nvs = "24 KB"
+app = "1 MB"
+
+[c]
+blobs = [
+    "../../../vendor/esp32c3/bootloader.bin",   # Espressif's, vendor/esp32c3/README.md
+]

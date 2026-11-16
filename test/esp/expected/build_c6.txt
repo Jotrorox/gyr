@@ -1,0 +1,10 @@
+(not written): ESP image for the ESP32-C6 (chip ID 13), 5 segments, 65648 bytes
+  flash dio, 80 or 40 MHz, 4 MB (bytes 2-3: 02 20); entry 0x42000020; revisions 0.01 to 1.99 (byte 14: 0)
+  segment 0: 0x40800000       4 bytes at 0x000020  loaded
+  segment 1: padding      65516 bytes at 0x00002c
+  segment 2: 0x42000020       4 bytes at 0x010020  mapped (IROM)
+  segment 3: padding         12 bytes at 0x01002c
+  segment 4: 0x42800040       4 bytes at 0x010040  mapped (DROM)
+  checksum 0x89 (ok)
+  sha256 0f216294597bb029350a38e6c33fa55f218d8ed384211bfab549c202591c4715 (ok)
+--- exit 0

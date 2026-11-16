@@ -1,0 +1,6 @@
+--- stderr
+err_trng_seed.sim:4:1: error: trng SEED (a number: the model's sequence starts from it)
+   4 | trng x
+     | ^~~~~~
+1 error generated.
+--- exit 1

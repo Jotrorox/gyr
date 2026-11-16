@@ -1,0 +1,9 @@
+--- stderr
+err_two_users.mt:23:21: error: the event @hal.dma.irq.DONE[15] has two waiters: task right waits for it here, and task left can be waiting for it at the same time; an event wakes one waiter, so give its waits to one task and hand on what it sees through a Channel or a Signal (docs/exec.md §14.6)
+  23 |         OUT = await sha256.hash(&ABC)
+     |                     ^~~~~~~~~~~~~~~~~
+err_two_users.mt:16:21: note: task left waits for @hal.dma.irq.DONE[15] here
+  16 |         OUT = await sha256.hash(&ABC)
+     |                     ^~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

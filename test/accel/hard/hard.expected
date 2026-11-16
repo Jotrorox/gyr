@@ -1,0 +1,4 @@
+--- stderr
+mote: error: mote.toml: [accel] sha256 = "hardware", and the rp2040 has no sha256 engine (its manifest's ACCEL, docs/accel.md §2)
+1 error generated.
+--- exit 1

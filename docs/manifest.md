@@ -224,6 +224,18 @@ anywhere in the program is an error at the use (`static 'S' is claimed by
 the claim. Tests: `test/dma/err_channel.mt`, `err_static.mt`,
 `err_count.mt`.
 
+**Accelerator engines** (task 65, docs/accel.md §4): a `#[claim]`
+parameter of type `hal.device.Engine` takes a constant of the manifest
+(`SHA256`, `TRNG`, `SNIFFER`), claimed once, kept with port 0xFE and the
+engine's `id` as its bit (`the engine SHA256 already claimed by `e``).
+A claim made inside a module of hal.accel (an engine) that collides with
+one of the program's is said at the program's, naming the engine (`DMA11
+is claimed by hal.accel.rp2_sniffer, the engine an accelerated trait the
+program uses resolved to …`), and an engine module that nothing calls
+(docs/accel.md §2: no reference to an `#[accel]` function of its trait)
+claims nothing. Tests: `test/accel/err_engine.mt`, `err_channel.mt`,
+`ok_uncalled.mt`.
+
 hal.usi's master (a claiming call whose result is `hal.usi.I2c`) is
 checked against the manifest's `USI` table (§14): its two pins must be
 the USI's, SDA then SCL (`the USI's SDA is PB0 on the attiny85`), and a
@@ -876,7 +888,10 @@ exact-timing, datastacks, cores = 1`; the RP2040 `ram = 264 KB, flash =
 pio` (no `fpu32`; not `exact_timing`, it runs from the XIP cache). The
 manifest pass checks each claim against what it needs, at `CAPS`.
 `CAPS` is the one declaration of the set: nothing else in a manifest
-states a capability or a tier.
+states a capability or a tier, except that each engine of `ACCEL` (§24)
+adds `accel.NAME` to it (the RP2350's `accel.sha256, accel.rng,
+accel.crc32`, the RP2040's `accel.crc32`), which a package's `requires`
+names (docs/accel.md §7).
 
 **The tier** is computed, never stated, from the presets of docs/deps.md
 §7: tier 0, 1 and 2 for the three parts. `--manifest` prints the set
@@ -1135,3 +1150,27 @@ its own (docs/cores.md §2), described by what each thing does:
   (§22), and the HAL's pin interrupts (`hal.pcint`'s PROCn_INTEn,
   `hal.gpio.edge`'s PROCn_INTSn). A program without core blocks gets the
   code it got before: every size is unchanged.
+
+## 24. Accelerator engines: `ACCEL` (task 65)
+
+`ACCEL: [Accel; N]` (`hal.device.Accel { name, engine }`, at most
+`MF_MAX_ACCEL` = 8): the engines of the part's accelerated traits
+(docs/accel.md §2). `name` is the trait's name as its module states it
+(`ACCEL` of std.crypto.sha256: `"sha256"`, at most 16 bytes), `engine`
+the module hal.accel.ENGINE that implements it (at most 32). Errors at the
+constant: `ACCEL is the engines of the part's accelerated traits, [Accel;
+N]`, `ACCEL[i] names a trait (at most 16 bytes) and its engine …`, `ACCEL
+lists two engines for X: a trait has one`, more than `MF_MAX_ACCEL`. The
+engine's own constants sit beside it: one `hal.device.Engine { id }` per
+engine, claimed as pins are (§7), and what its module needs of the part
+(`DREQ_SHA256`, `DMA_SNIFF_EN`: CTRL's `SNIFF_EN`, bit 23 on the RP2040
+and 25 on the RP2350).
+
+| part | ACCEL | engine constants | simulator blocks |
+|---|---|---|---|
+| RP2350 | sha256 → rp2350_sha256, rng → rp2350_trng, crc32 → rp2_sniffer | `SHA256` (0), `TRNG` (1), `SNIFFER` (2) | `sha256` at 0x400F8000 (reset 17, dreq 54), `trng` at 0x400F0000 (reset 25, irq 39), docs/sim_rp2.md §14 |
+| RP2040 | crc32 → rp2_sniffer | `SNIFFER` (2) | the DMA's sniffer, docs/sim_rp2.md §13.4 |
+| ATtiny85, ATmega328P | none | | |
+
+An ESP32-C3 manifest adds `sha256 → esp32c3_sha`, `aes128 → esp32c3_aes`,
+`rng → esp32c3_rng` the same way (docs/accel.md §10).

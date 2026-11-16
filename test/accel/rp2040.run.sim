@@ -1,0 +1,6 @@
+# mote: sim sha256.mt --target rp2040
+# On the RP2040, which has no SHA-256 block, sha256.hash is the software's:
+# the same output as on the RP2350's engine (sha256.run.sim).
+until 500ms
+uart GPIO0 115200
+expect uart GPIO0 "PPPP\x00"

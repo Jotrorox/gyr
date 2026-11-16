@@ -785,9 +785,9 @@ static const char *const tier_needs[4][TIER_NEEDS] = {
 
 /* The part's capability set as `name = value` entries: what CAPS and
  * DEVICE declare (docs/manifest.md §17). At most 13. */
-#define CAPS_MAX 16
+#define CAPS_MAX (13 + MF_MAX_ACCEL)
 struct cap {
-	char name[16], value[24];
+	char name[24], value[24];
 };
 
 struct caps {
@@ -837,6 +837,12 @@ static void caps_of(const struct manifest *m, struct caps *cs)
 	}
 	if (c->programs && *c->programs)
 		caps_add(cs, "programs", c->programs);
+	/* the engines of its ACCEL (docs/accel.md §2), as accel.NAME */
+	for (uint32_t i = 0; i < m->naccel; i++) {
+		char an[24];
+		snprintf(an, sizeof an, "accel.%.16s", m->accel[i].name);
+		caps_add(cs, an, "");
+	}
 }
 
 static void caps_join(const struct caps *cs, char *buf, size_t n)
@@ -943,6 +949,9 @@ static int alt_met(const struct caps *cs, const char *alt)
 	const struct cap *c = cap_get(cs, name);
 	if (!c)
 		return 0;
+	/* an engine the project's [accel] keeps out (docs/accel.md §7) */
+	if (!op[0] && !strncmp(name, "accel.", 6) && !strcmp(c->value, "software"))
+		return 0;
 	if (!op[0])
 		return 1;
 	uint64_t have, want;
@@ -973,7 +982,10 @@ static int req_met(const struct caps *cs, const char *req, char *why, size_t cap
 	char name[64], op[3], value[64];
 	split(req, name, sizeof name, op, value, sizeof value);
 	const struct cap *c = cap_get(cs, name);
-	if (c && c->value[0])
+	if (c && !strncmp(name, "accel.", 6) && !strcmp(c->value, "software"))
+		snprintf(why, cap, "mote.toml's [accel] %s = \"software\" keeps the %s's engine out",
+			 name + 6, cs->part);
+	else if (c && c->value[0])
 		snprintf(why, cap, "the %s has %s = %s", cs->part, c->name, c->value);
 	else
 		snprintf(why, cap, "the %s does not have %s", cs->part, name);
@@ -1178,6 +1190,15 @@ int deps_check_caps(struct program *p, const struct manifest *m)
 	struct caps cs;
 	char has[512];
 	caps_of(m, &cs);
+	/* [accel] NAME = "software" (docs/accel.md §7): the part has the
+	 * engine, and the program does not use it */
+	for (uint32_t k = 0; k < p->naccel; k++) {
+		char an[24];
+		snprintf(an, sizeof an, "accel.%.16s", p->accel[k].name);
+		struct cap *c = (struct cap *)cap_get(&cs, an);
+		if (c && p->accel[k].cfg == ACCEL_SOFT)
+			snprintf(c->value, sizeof c->value, "software");
+	}
 	caps_join(&cs, has, sizeof has);
 	int errors = 0;
 	for (uint32_t i = 0; i < p->nmods; i++) {

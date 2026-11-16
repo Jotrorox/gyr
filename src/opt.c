@@ -20,6 +20,7 @@
 
 #include "opt.h"
 #include "cabi.h"
+#include "accel.h"
 #include "ast.h"
 #include "comptime.h"
 #include "cores.h"
@@ -321,6 +322,13 @@ static void walk(struct ir_program *ir, int mode, arena *a, struct walk *w)
 		for (uint32_t b = 0; b < g->nblocks; b++)
 			for (uint32_t k = 0; k < g->blocks[b].n; k++) {
 				struct ir_insn *in = &g->blocks[b].ins[k];
+				/* an accelerated trait's function resolved to the part's
+				 * engine: the call reaches the engine's (docs/accel.md §2) */
+				struct decl *eng = has_callee(in) && !in->callee->ntargs
+					? accel_target(ir->p, in->callee->decl) : NULL;
+				struct ir_func *ef = eng ? ir_lower_like(ir, eng, in->callee) : NULL;
+				if (ef && ef != in->callee)
+					in->callee = ef;
 				if (has_callee(in) && !in->callee->mark) {
 					in->callee->mark = 1;
 					q = grow(a, q, n, &cap, sizeof *q);
@@ -917,6 +925,10 @@ int pass_reach(struct ir_program *ir)
 		if (w.pending)
 			vlog(ir, " (%u %s pending)", w.pending, plural(w.pending, "instance", "instances"));
 		vlog(ir, " and %u %s\n", w.statics, plural(w.statics, "static", "statics"));
+		for (uint32_t i = 0; i < p->naccel; i++)   /* docs/accel.md §2 */
+			vlog(ir, "reach: accel: %s is %s (%s)\n", p->accel[i].name,
+			     (p->accel[i].hard ? p->accel[i].hard : p->accel[i].soft)->name,
+			     p->accel[i].hard ? "hardware" : "software");
 		log_unreached(ir);
 		for (uint32_t i = 0; i < ir->nvectors; i++)
 			vlog(ir, "%s%s -> %s%s", i ? ", " : "reach: vectors: ", ir->vectors[i].name,

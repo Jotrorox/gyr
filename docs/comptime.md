@@ -201,6 +201,13 @@ body is run by the interpreter when it knows the name:
 - `error_note(sp, msg, at, note) -> never` does the same with a note at
   a second span.
 
+- `hw.has(T) -> bool` (std.hw, `#[comptime]`, docs/accel.md §7):
+  whether the part's manifest lists an engine for the accelerated trait
+  T (a trait of a standard-library module that states `ACCEL`); its
+  argument names a trait, which the type checker takes in place of a
+  value (`hw.has takes a trait, as in hw.has(Sha256)`), and anything but
+  an accelerated trait is `hw.has takes an accelerated trait …` at it.
+
 Any other name is `'f' is declared #[intrinsic], but the comptime
 interpreter has no built-in of that name`.
 

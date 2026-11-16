@@ -26,6 +26,7 @@
 #define OPT_RANGE_MAX_CELLS (1u << 22)   /* register states of one function */
 #define OPT_INLINE_SMALL 5               /* cost of a function inlined at every call */
 #define OPT_INLINE_FLAT 24               /* the same, before async lowering (§9.1) */
+#define OPT_FLAT_FRAME 64                /* slot bytes of a callee kept a call from an async fn (§9.1) */
 #define OPT_INLINE_MAX_INSNS 65536       /* instructions a function may grow to by inlining */
 #define OPT_SROA_MAX_LEAVES 32           /* scalars of one slot replaced by registers */
 

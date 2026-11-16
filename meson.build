@@ -115,6 +115,7 @@ lib_src = files(
   'src/sim_rv32_dec.c',
   'src/sim_rv32_irq.c',
   'src/sim_dma.c',
+  'src/sim_accel.c',
   'src/sim_pio.c',
   'src/sim_rp2.c',
   'src/sim_common.c',

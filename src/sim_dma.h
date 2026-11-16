@@ -18,4 +18,11 @@
 uint32_t cms_uart_dreq(struct cms_periph *uart);
 void cms_uart_on_dreq(struct cms_periph *uart, cms_dreq_fn fn, void *ctx);
 
+/* The RP2350's SHA-256 block (sim_accel.c, docs/sim_rp2.md §14): its one
+ * line, high while WDATA takes data, on the block's `dreq` parameter. */
+uint32_t cms_sha_dreq(struct cms_periph *sha);
+void cms_sha_on_dreq(struct cms_periph *sha, cms_dreq_fn fn, void *ctx);
+/* The TRNG's sequence starts again from seed (a script's `trng SEED`). */
+void cms_trng_seed(struct cms_periph *trng, uint64_t seed);
+
 #endif

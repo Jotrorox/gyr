@@ -1,0 +1,10 @@
+# The force-to-software override (docs/accel.md §2.3): the RP2350 has the
+# SHA-256 block, and this project keeps sha256.hash in software.
+[project]
+name = "accel_soft"
+
+[target]
+device = "rp2350"
+
+[accel]
+sha256 = "software"

@@ -90,6 +90,7 @@ static const char usage_opts[] =
 	"  --stacks        size: each data stack, proven or checked, and its arrays\n"
 	"  --unsafe        size: every extern \"C\" declaration, callback, pointer that\n"
 	"                  crosses and linked C object (docs/cabi.md §8)\n"
+	"  --accel         size: what each accelerated trait resolved to, and its bytes\n"
 	"  --driver NAME   size: build a driver's examples for each part of its [size]\n"
 	"                  table and check its bytes against the budget\n"
 	;
@@ -357,6 +358,8 @@ static int parse_args(int argc, char **argv, struct opts *o)
 					return bad_usage("more than OPTS_MAX_LINK = 64 options before", a);
 				o->link_key[o->nlink] = a;
 				o->link_val[o->nlink++] = argv[++i];
+			} else if (strcmp(a, "--accel") == 0) {   /* docs/accel.md §6 */
+				o->accel = 1;
 			} else if (strncmp(a, "--why=", 6) == 0) {
 				o->why = a + 6;
 			} else if (strncmp(a, "--after=", 8) == 0) {

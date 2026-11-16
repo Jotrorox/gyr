@@ -80,6 +80,15 @@ handlers, thread functions and the `#[trap]` hook in module order and
 declaration order, then the libraries' handlers as they are bound.
 `ir_program.entries` keeps the list.
 
+**An accelerated trait's call** (task 65, docs/accel.md §2): when the
+walk meets a call of an `#[accel]` function of a trait module whose trait
+resolved to an engine (`accel_target`), the call is made a call of the
+engine's function of that name, lowered on demand with the callee
+instance's address spaces (`ir_lower_like`), and the walk goes on
+from there; the software function is kept only if something else calls
+it. `-v` adds a line per trait: `reach: accel: sha256 is
+hal.accel.rp2350_sha256 (hardware)`.
+
 **A library's handler** — an `#[isr]` function of a module other than the
 root module — is bound when the program uses the library: when a kept
 function that is not a handler belongs to its module. After the walk,
@@ -564,6 +573,12 @@ It differs from the inlining after async lowering in three ways:
   copied (its points keep the await's span), and its `ret v` gives the
   await_take's value and goes on after the await. Await points are
   numbered again from 0;
+- a callee whose own slots hold more than `OPT_FLAT_FRAME` (64) bytes
+  is not copied into an async function, even from its one call site:
+  copied in, its slots would be the task's state, RAM for as long as the
+  task lives (and two such calls two sets of it); called, they are its
+  frame on the stack while it runs. std.crypto.aes128's key schedule
+  (176 bytes) is the case (docs/accel.md §5);
 - a slot of affine type in an async function stays a slot when the
   program has a `cancel` instruction (the cancel glue closes it through
   its slot, docs/async.md §7).
@@ -761,6 +776,7 @@ inline: 5 slots became 11 registers, 0 unread slots went; 11 copies went; folded
 | `OPT_RANGE_MAX_CELLS` | 4 194 304 | register states of one function in §5 |
 | `OPT_INLINE_SMALL` | 5 | the cost of a function inlined at every call (§9) |
 | `OPT_INLINE_FLAT` | 24 | the same, in stage flatten (§9.1) |
+| `OPT_FLAT_FRAME` | 64 | slot bytes above which a callee stays a call from an async function in stage flatten (§9.1) |
 | `OPT_INLINE_MAX_INSNS` | 65 536 | instructions a function may grow by through inlining (§9; a call past it stays) |
 | `OPT_SROA_MAX_LEAVES` | 32 | scalars of one slot replaced by registers (§9; a larger slot stays) |
 

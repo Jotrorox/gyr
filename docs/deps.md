@@ -237,7 +237,7 @@ each flag of `CAPS` that is true (`softfloat`, `softfloat64`, `fpu32`,
 ```
 attiny85    ram = 512 B, flash = 8 KB, exact-timing, cores = 1
 atmega328p  ram = 2 KB, flash = 32 KB, softfloat, softfloat64, exact-timing, datastacks, cores = 1
-rp2040      ram = 264 KB, flash = 2 MB, softfloat, softfloat64, datastacks, dma, usb, cores = 2, programs = pio
+rp2040      ram = 264 KB, flash = 2 MB, softfloat, softfloat64, datastacks, dma, usb, cores = 2, programs = pio, accel.crc32
 ```
 
 `mote device list`, `--manifest` and the messages below print it so.
@@ -246,9 +246,16 @@ rp2040      ram = 264 KB, flash = 2 MB, softfloat, softfloat64, datastacks, dma,
 alternative is. The names are doc.pdf's: `ram`, `flash`, `softfloat`,
 `softfloat64`, `fpu32`, `fpu64`, `exact-timing`, `datastacks`, `dma`,
 `radio`, `usb`, `cores`, `programs`, `mmu`, `os`, `threads`, `gpu`, and
-`accel.X`; `mmu`, `os`, `threads` and `gpu` are the hosts' (tier 3) and
-`accel.X` an accelerator's, which no device manifest declares yet, so
-they are never met on a part.
+`accel.X`; `mmu`, `os`, `threads` and `gpu` are the hosts' (tier 3),
+never met on a part. `accel.X` is an accelerator's: the set has
+`accel.X` for each engine of the manifest's `ACCEL` (docs/manifest.md
+§24, after `programs`: the RP2350's `accel.sha256, accel.rng,
+accel.crc32`), and a project whose mote.toml says `[accel] X =
+"software"` has it as `accel.X = software`, which `accel.X` does not
+meet (`it requires accel.sha256, and mote.toml's [accel] sha256 =
+"software" keeps the rp2350's engine out`): such a package refuses the
+software fallback (docs/accel.md §7; `test/accel/requires_rp2350.mt`,
+`err_requires.mt`, `strict_soft/`).
 
 | alternative | met when |
 |---|---|

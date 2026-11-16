@@ -58,6 +58,7 @@ struct mf_claim {
 	span sp;               /* the pin argument of the call */
 	const char *owner;     /* the binding the call initialises, or NULL */
 	struct decl *fn;       /* the #[claim] function called */
+	const char *engine;    /* the hal.accel module the call is in, or NULL (docs/accel.md §4) */
 };
 
 struct mf_irq {
@@ -145,6 +146,13 @@ struct mf_executor {
 	const char *level;     /* interned: "high", "mid" */
 	uint32_t vector;       /* its number in VECTORS: PendSV (13) or 15 + n */
 	uint8_t priority;      /* the priority byte (its top prio_bits bits) */
+};
+
+/* ACCEL (docs/accel.md §2): an engine of an accelerated trait. */
+#define MF_MAX_ACCEL 8
+struct mf_accel {
+	const char *name;      /* interned: the trait's, "sha256" */
+	const char *engine;    /* interned: its module's last name, "rp2350_sha256" */
 };
 
 /* BOOT2 (docs/manifest.md §16.6): the second-stage loader [target] boot2
@@ -273,6 +281,8 @@ struct manifest {
 	struct mf_block *blocks;    /* BLOCKS */
 	uint32_t nblocks;
 	struct mf_caps caps;        /* CAPS */
+	struct mf_accel accel[MF_MAX_ACCEL];   /* ACCEL (docs/accel.md §2) */
+	uint32_t naccel;
 	struct { uint32_t start, end, xor, set, clr; } atomic[MF_MAX_PARAMS];  /* ATOMIC */
 	uint32_t natomic;
 	uint64_t xosc_hz;           /* XOSC: the crystal (0: none) */

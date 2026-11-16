@@ -1,0 +1,4 @@
+--- stderr
+mote: error: mote.toml:9: [accel] sha256 must be "software" or "hardware", not "fast"
+1 error generated.
+--- exit 1

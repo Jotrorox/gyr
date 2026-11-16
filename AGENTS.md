@@ -91,6 +91,7 @@ is the short version of the rules both of them set.
 | readelf's line tables of mote's ELF files against goldens, objdump -d -l (skipped without readelf); a debugger stopping at a source line of the gate through `mote sim --gdb`; both with nothing skipped (CI's debuggers job) | `test/dwarf.sh ./mote .` (`UPDATE=1`), `test/debug.sh ./mote . build-sh`, `test/debuggers.sh` |
 | SHA-256 of files / an RSA key's public half with Secure Boot V2's R, M′ and key digest / an RSASSA-PSS signature (SHA-256, salt 32) made and verified / the 1216-byte Secure Boot V2 signature block of an image, made, and read back from a block or a signed image (docs/crypto.md §8) | `./mote crypto sha256 FILE…`, `./mote crypto key KEY.pem`, `./mote crypto sign --key KEY.pem [--salt HEX] [-o SIG] FILE`, `./mote crypto verify --key KEY.pem SIG FILE`, `./mote crypto block --key KEY.pem [--salt HEX] [-o OUT] FILE`, `./mote crypto dump-block FILE` |
 | mote crypto's files and refusals (`UPDATE=1` rewrites `test/crypto/expected/`) / mote's RSA-PSS against OpenSSL's, each way, with the test key and keys made on the spot (skipped without openssl) / the vector table `test/crypto/pss.txt` from NIST's and Wycheproof's files (not in the suite) | `sh test/crypto/run.sh ./mote .`, `sh test/crypto/openssl.sh ./mote .`, `test/crypto/extract.sh SIGGEN SIGVER WYCHEPROOF` |
+| what each accelerated trait resolved to (hardware or software), why, and its bytes / the engines against the software in the simulator (FIPS 180-4, the CRC check value, the TRNG's seeded sequence), the force-to-software project, the claim collisions, `hw.has` and `requires` both ways / the traits' software under `mote test` | `./mote size --accel FILE`, `./test/run.sh test/accel`, `./mote test std/crypto std/math` (docs/accel.md) |
 | C headers read by the bundled preprocessor and declaration parser (docs/cparse.md): declarations, layouts on the target's C ABI, macro constants, the skipped list (`-E`: the preprocessed tokens; `--skipped`; `--deps`: the files read; `--asserts`: the layouts as `_Static_assert` lines; `-v`: the bundled headers' too; search path: `-I`, then `[c] headers` of mote.toml, then the bundled headers) | `./mote cparse FILE.h… [--target PART \| --abi ilp32\|avr\|arm\|rv32] [-I DIR]… [-D NAME[=V]]…` |
 | an archive's or object's members, sections, symbols and relocations / C objects linked at given addresses: the link map, raw regions or Intel HEX (docs/link.md §8) | `./mote link --dump FILE.a\|FILE.o…`, `./mote link --isa thumb\|thumb2\|rv32\|rv32e [--flash A] [--data A] [--bss A] [--want SYM]… [--define SYM=ADDR]… [--map] [--flash-out F] [--data-out F] [-o OUT.hex [--word ADDR=SYM]…] FILE…` |
 | the linker against arm-none-eabi-ld and ld.lld on the committed fixtures of both ISAs (four variants), the RV32 crc32 run on the RV32 simulator through a hand-written caller, mote link's dumps, map, unresolved listing and refusals (`UPDATE=1` rewrites `test/link/expected/`) / the fixtures built again (arm-none-eabi-gcc, Homebrew LLVM; not in the suite) | `sh test/link/run.sh ./mote .`, `test/link/fixtures/build.sh` |
@@ -138,7 +139,7 @@ counts.
   --why/--checks/--traps/--tasks/--events`, `mote sim` with its report, `--trace`,
   `--vcd -` and `--disasm`, `mote build --asm [--debug]` (the backend's
   listing and side table), plain `mote size`, `mote size -v`, `mote size
-  --driver`, `mote stack`, `mote timing [FN]`, `mote sim --profile`, `mote check --logs`, `mote check --deps`,
+  --driver`, `mote size --accel`, `mote stack`, `mote timing [FN]`, `mote sim --profile`, `mote check --logs`, `mote check --deps`,
   `mote flash --dry-run --monitor` on a capture, `mote flash --dry-run` of a
 UF2 part or file (its block table read back), `mote test`'s report,
   `mote fmt FILE -o -`, `mote lsp`'s messages, `mote debug --dump` (an
@@ -412,7 +413,15 @@ verified, the signing key's file and its mode) and of `--secure` in
 `src/esp_cmd.c` (`mote build --secure`, `mote flash --secure`, `[secure]
 key`, the verify command), with what must be signed and the eFuse facts
 task 67's other steps need (§13.7, §13.8), `test/esp/espsecure.sh` and
-`test/hw/esp32c3/secure.sh`. When the code and its spec disagree, the code is wrong,
+`test/hw/esp32c3/secure.sh`;
+`docs/accel.md` is the spec of accelerated traits (`src/accel.c`: the
+trait modules' `ACCEL` and `#[accel]` functions, the manifest's `ACCEL`,
+`[accel]` of mote.toml, the engines `hal.accel.ENGINE` and their claims,
+the redirection in `pass_reach`, `mote size --accel`, `hw.has` and
+`requires = ["accel.X"]`), of std.crypto.sha256, std.crypto.aes128,
+std.crypto.rng, std.math.crc32 and std.hw, and of the engines in
+`std/hal/accel/`, with docs/sim_rp2.md §13.4 (the DMA sniffer) and §14
+(`src/sim_accel.c`: the RP2350's SHA-256 block and TRNG). When the code and its spec disagree, the code is wrong,
 or the spec is changed first, in the same commit.
 
 ## Tests

@@ -16,5 +16,6 @@ fpu         4    rp2350
 atomic      3    rp2350 rp2040
 lang        2    rp2350 rp2040
 ram         3    rp2350 rp2040
+accel       3    rp2350 rp2040
 # fail: never reboots, blinks 3 (run last, and only with -f)
 fail        -    rp2350 rp2040

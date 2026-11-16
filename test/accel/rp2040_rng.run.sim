@@ -1,0 +1,7 @@
+# mote: sim rng.mt --target rp2040
+# The RP2040 has no TRNG: rng.next is xoshiro128** from seed 0's state,
+# whose first seven numbers' top bytes are c5 88 09 6f c1 d3 f6 (the values
+# std/crypto/rng/tests lock, worked out from the published algorithm).
+until 5ms
+uart GPIO0 115200
+expect uart GPIO0 "\xc5\x88\to\xc1\xd3\xf6"

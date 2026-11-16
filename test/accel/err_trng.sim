@@ -1,0 +1,6 @@
+# mote: sim rng.mt --target rp2040
+# `trng SEED` seeds the TRNG's model (docs/sim_rp2.md §14.2): the RP2040
+# has none.
+# // error@+1: the rp2040 has no TRNG to seed
+trng 1
+until 1ms

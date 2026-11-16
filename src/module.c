@@ -348,6 +348,31 @@ static struct module *find_module_named(struct program *p, const char *const *na
 		else if (c >= FIRST_STD)
 			found->std = 1;
 	}
+	/* An engine of an accelerated trait is one file, std/hal/accel/NAME.mt
+	 * (docs/accel.md §4): the module hal.accel.NAME. */
+	if (!found && p->std && k == 3 && !strcmp(names[0], "hal") && !strcmp(names[1], "accel")) {
+		char *shown = xstrcat3(p->std, "/", rel), *file = xstrcat3(shown, ".mt", "");
+		char *real = is_file(file) ? realpath(file, NULL) : NULL;
+		for (uint32_t i = 0; real && i < p->nmods && !found; i++)
+			if (p->mods[i]->dir && strcmp(p->mods[i]->dir, real) == 0)
+				found = p->mods[i];
+		if (found) {
+			free(real);
+		} else if (real) {
+			int unreadable;
+			struct node *root = load_file(p, file, &unreadable);
+			if (root) {
+				found = new_module(p, intern_cstr(&p->names, dotted), real);
+				found->std = 1;
+				add_file(found, root);
+				declare_items(p, found, root);
+			} else {
+				free(real);
+			}
+		}
+		free(shown);
+		free(file);
+	}
 	for (int c = 0; c < NCANDS; c++)
 		free(cands[c]);
 	return found;

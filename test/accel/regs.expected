@@ -1,0 +1,10 @@
+test      regs.mt (rp2350, 7 tests, 1768 bytes of flash)
+ok        sha_words_bswap          19921 cycles
+ok        sha_words_plain          20121 cycles
+ok        sha_bytes_and_halfwords  18935 cycles
+ok        sha_not_ready            20336 cycles
+ok        sha_fields               13577 cycles
+ok        trng_registers           14862 cycles
+ok        trng_sequence            15188 cycles
+result    7 passed, 0 failed
+--- exit 0

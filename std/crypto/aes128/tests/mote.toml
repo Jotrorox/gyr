@@ -1,0 +1,14 @@
+# std.crypto.aes128's tests: the harness inlines every test into one main,
+# whose frame (the key schedule, the CTR vectors) is above the ATtiny85's
+# 512 bytes of SRAM; with them all the ATmega328P's 2 KB are short too, so they
+# run on the RP2040 (docs/accel.md §9 gives the bytes of one use on AVR).
+[project]
+name = "aes128_tests"
+
+[target]
+device = "rp2040"
+
+# ctr's instance for the tests' flash keys and RAM data has the shared
+# keyed() routine copied in (one call site in this program).
+[build]
+mono_budget = 512

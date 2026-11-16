@@ -1,0 +1,4 @@
+test      has_rp2040.mt (rp2040, 1 test, 204 bytes of flash)
+ok        the_rp2040s_engine  7892 cycles
+result    1 passed, 0 failed
+--- exit 0

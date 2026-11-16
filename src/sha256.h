@@ -18,6 +18,9 @@ struct sha256 {
 };
 
 void sha256_init(struct sha256 *s);
+/* The compression function (§6.2.2) over one 64-byte block, for a model
+ * of an engine that is fed whole blocks (sim_accel.c). */
+void sha256_compress(uint32_t h[8], const uint8_t *block);
 /* n more bytes of the message, in pieces of any size. */
 void sha256_update(struct sha256 *s, const void *data, size_t n);
 /* Pads, writes the digest and wipes s: start again with sha256_init. */

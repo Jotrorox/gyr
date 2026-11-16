@@ -15,7 +15,11 @@
  * the model is exact (docs/sim_cm.md §8): each of its cycles is a step of
  * its own, between the cores' instructions or while they sleep.
  *
- * What it does not model is an error, never a guess: the CRC sniffer,
+ * The sniffer (SNIFF_CTRL, SNIFF_DATA) sees the data of the one channel
+ * it is given, as that channel's read master delivers it: its two CRC-32
+ * and two CRC-16 modes, the parity and the sum (§13.4).
+ *
+ * What it does not model is an error, never a guess:
  * FIFO_LEVELS, the debug registers, the RP2350's TRANS_COUNT modes and
  * security registers, a transfer that faults on the bus (the channel
  * halts with its error flags, and the run stops with the address). */
@@ -51,6 +55,7 @@ struct dch {
 struct dma {
 	struct dch ch[DMA_MAXCH];
 	uint32_t intr, inte[DMA_MAXLINES], intf[DMA_MAXLINES], timer[4];
+	uint32_t sniff_ctrl, sniff_data;
 	uint8_t dreq[DMA_NDREQ];
 	int irq, nch, lines, layout;
 	uint8_t rr;               /* the round robin's next channel */
@@ -130,6 +135,7 @@ static void irq_update(struct cms_periph *p)
 }
 
 static void trigger(struct cms_periph *p, int n);
+static int sniff_calc_ok(unsigned calc);
 
 /* The channel finished its count: its interrupt (unless IRQ_QUIET) and
  * the channel it chains to. */
@@ -163,8 +169,10 @@ static void trigger(struct cms_periph *p, int n)
 		cms_fail(p->s, "DMA channel %d: DATA_SIZE 3 is reserved", n);
 		return;
 	}
-	if (f.sniff) {
-		cms_fail(p->s, "DMA channel %d: SNIFF_EN (the CRC sniffer) is not modelled", n);
+	if (f.sniff && (d->sniff_ctrl & 1) && (int)(d->sniff_ctrl >> 1 & 15) == n &&
+	    !sniff_calc_ok(d->sniff_ctrl >> 5 & 15)) {
+		cms_fail(p->s, "DMA channel %d: SNIFF_CTRL.CALC 0x%x is reserved", n,
+			 d->sniff_ctrl >> 5 & 15);
 		return;
 	}
 	if (f.treq >= DMA_NDREQ && f.treq < TREQ_TIMER0) {
@@ -187,6 +195,71 @@ static void trigger(struct cms_periph *p, int n)
 	c->busy = 1;
 	c->ctrl |= busy_bit(d);
 	cms_exact(p, 1);
+}
+
+/* ---- the sniffer (docs/sim_rp2.md §13.4) ------------------------------------------------- */
+
+static uint32_t bitrev(uint32_t v, unsigned bits)
+{
+	uint32_t r = 0;
+	for (unsigned k = 0; k < bits; k++)
+		r |= (v >> k & 1) << (bits - 1 - k);
+	return r;
+}
+
+/* CALC: 0 CRC-32 (the IEEE 802.3 polynomial), 1 the same over bit-reversed
+ * data, 2 CRC-16-CCITT, 3 that over bit-reversed data, 0xE the parity of
+ * all data, 0xF their sum. */
+static int sniff_calc_ok(unsigned calc)
+{
+	return calc <= 3 || calc >= 0xE;
+}
+
+/* One element of size bytes through the checksum: the most significant
+ * bit of the element first, as a CRC shifts (so a reversed mode takes a
+ * byte's least significant bit first, which is CRC-32 as Ethernet and zip
+ * use it). */
+static void sniff(struct dma *d, uint32_t v, unsigned size)
+{
+	unsigned calc = d->sniff_ctrl >> 5 & 15, bits = 8 * size;
+	if (d->sniff_ctrl >> 9 & 1)   /* BSWAP: bytes reversed before the checksum */
+		v = size == 2 ? (v >> 8 & 0xFF) | (v & 0xFF) << 8
+			: size == 4 ? (v >> 24) | (v >> 8 & 0xFF00) | (v & 0xFF00) << 8 | v << 24 : v;
+	if (size < 4)
+		v &= (1u << bits) - 1;
+	uint32_t acc = d->sniff_data;
+	if (calc == 0xF) {
+		acc += v;
+	} else if (calc == 0xE) {
+		for (unsigned k = 0; k < bits; k++)
+			acc ^= v >> k & 1;
+	} else {
+		if (calc & 1)
+			v = bitrev(v, bits);
+		for (unsigned k = bits; k-- > 0;) {
+			uint32_t in = v >> k & 1;
+			if (calc < 2) {
+				uint32_t top = acc >> 31 ^ in;
+				acc = acc << 1 ^ (top ? 0x04C11DB7u : 0);
+			} else {
+				uint32_t top = (acc >> 15 ^ in) & 1;
+				acc = (acc & 0xFFFF0000u) | ((acc << 1 ^ (top ? 0x1021u : 0)) & 0xFFFF);
+			}
+		}
+	}
+	d->sniff_data = acc;
+}
+
+/* SNIFF_DATA as the bus reads it: OUT_REV reverses its bits, OUT_INV
+ * inverts them; the register itself keeps the raw value. */
+static uint32_t sniff_out(const struct dma *d)
+{
+	uint32_t v = d->sniff_data;
+	if (d->sniff_ctrl >> 10 & 1)
+		v = bitrev(v, 32);
+	if (d->sniff_ctrl >> 11 & 1)
+		v = ~v;
+	return v;
 }
 
 static void dreq_changed(void *ctx, int dreq, int level)
@@ -280,6 +353,8 @@ static void cycle(struct cms_periph *p, uint64_t cy)
 			if (f.bswap && size > 1)
 				v = size == 2 ? (v >> 8 & 0xFF) | (v & 0xFF) << 8
 					: (v >> 24) | (v >> 8 & 0xFF00) | (v & 0xFF00) << 8 | v << 24;
+			if (f.sniff && (d->sniff_ctrl & 1) && (int)(d->sniff_ctrl >> 1 & 15) == n)
+				sniff(d, v, size);
 			c->read = step(c->read, size, f.incr_r, f.rev_r, f.ring_w ? 0 : f.ring);
 			c->paced++;
 			c->wdata = v;
@@ -403,6 +478,14 @@ static int reg_read(struct cms_periph *p, uint32_t off, uint32_t *v)
 		*v = 0;
 		return 0;
 	}
+	if (off == rest + 0x14) {
+		*v = d->sniff_ctrl;
+		return 0;
+	}
+	if (off == rest + 0x18) {
+		*v = sniff_out(d);
+		return 0;
+	}
 	return -1;
 }
 
@@ -494,7 +577,11 @@ static int dma_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t
 	if (rp2_held(p, o, 1))
 		return 0;
 	(void)now_cycle(p);
-	if (w && reg_read(p, o, &old) == 0)   /* an alias: the bits it changes */
+	if (w && o == rest + 0x18)
+		old = d->sniff_data;   /* the raw value, not what OUT_REV and OUT_INV show */
+	else if (w && reg_read(p, o, &old) != 0)
+		old = 0;
+	if (w)   /* an alias: the bits it changes */
 		v = w == 1 ? old ^ v : w == 2 ? old | v : old & ~v;
 	uint32_t m = (1u << d->nch) - 1;
 	if (o < 0x40u * (uint32_t)d->nch) {
@@ -523,6 +610,14 @@ static int dma_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t
 	}
 	if (o == rest + 0x24) {
 		abort_channels(p, v & m);
+		return 0;
+	}
+	if (o == rest + 0x14) {
+		d->sniff_ctrl = v & 0xFFF;
+		return 0;
+	}
+	if (o == rest + 0x18) {
+		d->sniff_data = v;
 		return 0;
 	}
 	cms_fail(p->s, "a store to %s at 0x%08" PRIx32 ": a register the simulator does not model",
@@ -584,6 +679,14 @@ static void dma_reset(struct cms_periph *p)
 		uint32_t lv = cms_uart_dreq(q), base = cms_param(q, "dreq", 0xFFFFFFFFu);
 		for (int b = 0; b < 2 && base < DMA_NDREQ; b++)
 			dreq_changed(p, (int)(base + (uint32_t)b), (int)(lv >> b & 1));
+	}
+	/* and the SHA-256 block's (the RP2350, docs/sim_rp2.md §14) */
+	struct cms_periph *sha = cms_find_periph(p->s, "sha256", 0);
+	if (sha) {
+		uint32_t base = cms_param(sha, "dreq", 0xFFFFFFFFu);
+		cms_sha_on_dreq(sha, dreq_changed, p);
+		if (base < DMA_NDREQ)
+			dreq_changed(p, (int)base, (int)cms_sha_dreq(sha));
 	}
 }
 

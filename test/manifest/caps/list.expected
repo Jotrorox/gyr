@@ -2,8 +2,8 @@ atmega328p  Avr5       1 MHz     tier 1  ram = 2 KB, flash = 32 KB, softfloat, s
             4 errors: list.mt:5: package 'fast' cannot be used on the atmega328p: it requires dma, and the atmega328p does not have dma (it has: ram = 2 KB, flash = 32 KB, softfloat, softfloat64, exact-timing, datastacks, cores = 1)
 attiny85    Avr25      1 MHz     tier 0  ram = 512 B, flash = 8 KB, exact-timing, cores = 1
             4 errors: list.mt:5: package 'fast' cannot be used on the attiny85: it requires dma, and the attiny85 does not have dma (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
-rp2040      ArmV6m     125 MHz   tier 2  ram = 264 KB, flash = 2 MB, softfloat, softfloat64, datastacks, dma, usb, cores = 2, programs = pio
+rp2040      ArmV6m     125 MHz   tier 2  ram = 264 KB, flash = 2 MB, softfloat, softfloat64, datastacks, dma, usb, cores = 2, programs = pio, accel.crc32
             list.mt checks
-rp2350      ArmV8mMain 150 MHz   tier 2  ram = 520 KB, flash = 4 MB, softfloat, softfloat64, fpu32, datastacks, dma, usb, cores = 2, programs = pio
+rp2350      ArmV8mMain 150 MHz   tier 2  ram = 520 KB, flash = 4 MB, softfloat, softfloat64, fpu32, datastacks, dma, usb, cores = 2, programs = pio, accel.sha256, accel.rng, accel.crc32
             list.mt checks
 --- exit 0

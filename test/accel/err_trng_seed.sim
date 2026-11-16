@@ -1,0 +1,5 @@
+# mote: sim rng.mt --target rp2350
+# `trng SEED` takes a number (docs/sim_rp2.md §14.2).
+# // error@+1: trng SEED (a number: the model's sequence starts from it)
+trng x
+until 1ms

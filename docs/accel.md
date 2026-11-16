@@ -1,0 +1,402 @@
+# Accelerated traits
+
+Phase 3, task 65. doc.pdf, "Accelerators & security features": "A
+capability that can be done in software has a trait in `std` with a
+software implementation, and a part's HAL may implement the same trait on
+hardware. The compiler picks the hardware implementation when the
+manifest has the engine, exactly as it picks a `program` engine, and the
+program never names it."
+
+```
+use std.crypto.{sha256, aes128, rng}
+use std.math.crc32
+
+let digest = await sha256.hash(&payload)   // RP2350: the SHA-256 block, DMA-fed
+let tag    = await crc32.of(&frame)        // RP2040, RP2350: the DMA sniffer
+let x      = await rng.next()              // RP2350: the TRNG
+await aes128.encrypt_ecb(&key, &mut block) // software on every part in the tree
+```
+
+This file is the spec of the mechanism (`src/accel.c`, the `hal.accel`
+module lookup in `src/module.c`, the redirection in `pass_reach`,
+`src/opt.c`, the engine claims in `src/manifest.c`, `mote size --accel` in
+`src/driver.c`, `hw.has` in `src/check.c` and `src/comptime.c`, `accel.X`
+in `src/deps.c`), of the four traits' modules (`std/crypto/sha256`,
+`std/crypto/aes128`, `std/crypto/rng`, `std/math/crc32`), of std.hw, and
+of the engines (`std/hal/accel/`). The simulator models the engines need
+are docs/sim_rp2.md §13.4 (the DMA sniffer) and §14 (the RP2350's SHA-256
+block and TRNG, `src/sim_accel.c`).
+
+## 1. The rules
+
+- **One signature on every part.** A trait's resolved functions keep the
+  signature of the software ones wherever they resolve to; an engine that
+  differs is an error (§8).
+- **Every accelerated function is `async`** (the plan: the engines are
+  DMA-fed and the core should sleep). doc.pdf's example writes
+  `crc32.of(&frame)` and `rng.next()` without `await`; the plan's rule is
+  the one followed: `await crc32.of(…)`, `await rng.next()`. The software
+  functions complete before their first poll returns (§5).
+- **`[accel] NAME = "software"`** in mote.toml forces the software for a
+  part that has the engine: "how constant-time behaviour or a buggy engine
+  is handled" (doc.pdf). `"hardware"` insists on the engine and is an
+  error on a part without one.
+- **A hardware implementation is a struct owning its registers and its DMA
+  channel**, so two users of one engine are a compile error the way two
+  claims of a pin are (§4).
+- **`mote size --accel`** says which implementation each trait resolved
+  to, why, and its bytes (§6).
+- **`comptime hw.has(T)`** and **`requires = ["accel.sha256"]`** let a
+  driver branch on, or insist on, an engine (§7).
+
+## 2. The mechanism
+
+### 2.1 The trait module
+
+A module of the standard library holds an accelerated trait when it
+states its name:
+
+```
+pub const ACCEL: Str = "sha256"
+pub trait Sha256 { async fn digest(&mut self, data: &[u8]) -> [u8; 32] }
+#[accel]
+pub async fn hash(data: &[u8]) -> [u8; 32] { digest_of(data) }
+```
+
+`ACCEL` is the trait's name in manifests, mote.toml and `requires` (at
+most 16 bytes). The functions marked `#[accel]` are what the compiler
+resolves: their bodies are the software implementation. The trait itself
+(`Sha256`) is what code generic over the implementation is written
+against, with the software's struct (`sha256.Soft`) implementing it
+(docs/bytes.md §6.1: a type implements a trait by having its methods).
+`hw.has` takes the trait (§7).
+
+### 2.2 The manifest's engines
+
+A part's manifest lists its engines (docs/manifest.md §24):
+
+```
+pub const ACCEL: [Accel] = [
+    Accel { name: "sha256", engine: "rp2350_sha256" },
+    Accel { name: "rng", engine: "rp2350_trng" },
+    Accel { name: "crc32", engine: "rp2_sniffer" },
+]
+```
+
+The engine is the module `hal.accel.ENGINE`, one file,
+`std/hal/accel/ENGINE.mt`, found by `module.c` like any module of the
+standard library and loaded only when chosen. Its `#[accel]` functions
+have the names and the signatures of the trait module's.
+
+### 2.3 The resolution: `accel_load`
+
+After the program's modules are loaded and before names are resolved (as
+`modules_require` and the program engines are), `accel_load` finds each
+loaded standard-library module that states `ACCEL`, and for each:
+
+1. reads mote.toml's `[accel] NAME` (`"software"`, `"hardware"`, or
+   absent; anything else is `mote.toml:N: [accel] sha256 must be
+   "software" or "hardware", not "fast"`);
+2. finds the manifest's engine for NAME;
+3. chooses the engine when there is one and `[accel]` does not say
+   `"software"`, and loads `hal.accel.ENGINE`; `"hardware"` without an
+   engine is an error (`mote.toml: [accel] sha256 = "hardware", and the
+   rp2040 has no sha256 engine`), as is an engine whose file is missing.
+
+A key of `[accel]` that names no trait the program loads is a warning
+(`mote.toml:11: [accel] sha265 names no accelerated trait the program
+uses`): a typo there would leave the engine in use (`test/accel/typo/`).
+At most `ACCEL_KEYS` = 16 keys.
+
+The choices are kept in `program.accel` (`ACCEL_MAX` = 8 traits). A
+module loaded while engines are loaded may hold a trait in turn: the loop
+runs over the modules as they grow. Without a device nothing is chosen.
+
+After the types are checked, `accel_check` compares each `#[accel]`
+function of a chosen engine with the trait module's of its name: there
+must be one, of the same type (§8).
+
+### 2.4 The calls: `pass_reach`
+
+The walk of `pass_reach` (docs/passes.md §2) makes every call of a trait
+module's `#[accel]` function whose trait resolved to an engine a call of
+the engine's function of that name, and walks on from there. The
+engine's instance is lowered on demand with the software instance's
+address spaces (`ir_lower_like`: `hash[flash]`, called with a slice in
+flash, becomes the engine's `hash[flash]`). So the software routine is in the image only if something else
+calls it (`mote size --accel` prints a second line for it then), and an
+engine nothing calls is not either. `mote ir -v` prints `reach: accel:
+sha256 is hal.accel.rp2350_sha256 (hardware)` per trait.
+
+## 3. The traits and their software
+
+| trait | module | resolved | software | modes |
+|---|---|---|---|---|
+| `Sha256` | std.crypto.sha256 | `hash(data) -> [u8; 32]` | FIPS 180-4, the compression a `#[checkfree]` kernel | one message of less than 4 GiB at once; `new`/`update`/`finish` for pieces |
+| `Aes128` | std.crypto.aes128 | `encrypt_ecb(key, block)`, `decrypt_ecb(key, block)`, `ctr(key, counter, data)` | FIPS 197, table-driven | one block (ECB of one block) both ways; CTR (SP 800-38A §6.5) over whole and partial blocks, the counter a 128-bit big-endian number left at the next block |
+| `Crc32` | std.math.crc32 | `of(data) -> u32` | a table of 256 words in flash, built at comptime | CRC-32 as IEEE 802.3 and zip (reflected 0xEDB88320, init and final xor 0xFFFFFFFF); `update` for pieces |
+| `Rng` | std.crypto.rng | `next() -> u32` | xoshiro128** | `seed(entropy)` mixes entropy in; `from_seed`, `step` for a generator of one's own |
+
+### 3.1 Sha256
+
+`compress` is `#[checkfree]` (docs/passes.md §6): every index is masked
+or a loop bound, every sum wraps, the rotations' amounts are masked, so
+`mote size --checks` finds no check left in the kernel
+(`test/accel/checkfree.mt`: `0 checks remain` on the RP2350). `hash`
+calls `digest_of`, a plain function, so that the 104 bytes of state are
+its frame on the stack while it runs, not the task's (§5).
+
+### 3.2 Aes128
+
+The S-box and its inverse are 512 bytes of flash; the cipher is not
+constant-time (a lookup's address depends on the key and the data), which
+is what `[accel] aes128 = "software"` would be for on a part whose engine
+is. Each resolved call expands the key into an 11-round schedule (176
+bytes) in `keyed`, one function the three share so that it stays a call
+and its frame is on the stack once (§5). No CBC, GCM or AES-256 yet. No
+part in the tree has an AES engine: the C3's is the follow-up's (§10).
+
+### 3.3 Crc32
+
+doc.pdf's "flash tables, Tier 0": the table is built by the comptime
+interpreter (`build_table`) into flash, 1 KB; no CRC-32 table existed in
+the tree (std.crc16 is the CRC-16 one, std.bytes' framing CRC-8).
+
+### 3.4 Rng
+
+doc.pdf's software Rng is a "PRNG seeded from ADC noise, Tier 0". No part
+in the tree has an ADC HAL, so the seeding hook is honest about it:
+`seed(entropy: u32)` mixes what the program has into the generator
+(`from_seed(entropy ^ next)`), and until a program calls it the generator
+starts every reset from `from_seed(0)` and gives the same sequence, which
+the tests lock. xoshiro128** (Blackman and Vigna) has good statistics and
+is not a cryptographic generator: its output gives its state away. A
+program that needs unpredictable numbers states `requires =
+["accel.rng"]` (§7), or seeds from a source it trusts; an ADC HAL's
+noise read is what calls `seed` when one exists.
+
+## 4. The engines
+
+An engine's module owns the block: its `reg` declarations are the
+module's own (not the manifest's register table), and its claim function
+claims the engine's `hal.device.Engine` constant and the DMA channel and
+buffers it uses, so a program that claims any of them too is refused at
+its own claim:
+
+```
+error: DMA11 is claimed by hal.accel.rp2_sniffer, the engine an accelerated
+trait the program uses resolved to (mote size --accel; docs/accel.md §4)
+```
+
+(docs/manifest.md §7; `test/accel/err_engine.mt`, `err_channel.mt`). Its
+resolved function claims the engine at each call (`var e = claim(SHA256);
+…; e.leak()`), one claim site in the program. An engine module that
+nothing calls (no reference to an `#[accel]` function of its trait
+outside it, `accel_called`) claims nothing: a program that uses
+`crc32.update` and DMA11 is accepted (`ok_uncalled.mt`).
+
+**One message at a time.** An engine serves one call at a time; two tasks
+that may call it at once would both wait for its interrupt, which the
+two-waiters check (docs/exec.md §14.6) refuses as for any event:
+`test/accel/err_two_users.mt` is refused on the RP2350 and the same
+program is accepted on the RP2040, where the software never waits.
+
+### 4.1 hal.accel.rp2350_sha256
+
+The RP2350's SHA-256 block (datasheet §12.13; registers from the
+pico-sdk's `hardware/regs/sha256.h`, at 0x400F8000; RESETS bit 17; DREQ
+54). `hash` starts the block (`START`, `BSWAP`, `DMA_SIZE` 0: bytes),
+has DMA15, paced by the DREQ, feed the message's whole blocks where they
+lie (`tr.bytes_addr`), then builds the tail (the rest, 0x80, zeros, the
+length in bits) in its own 128-byte buffer and feeds that, one block or
+two; the task sleeps on DMA15's interrupt meanwhile (`hal.dma.irq`'s
+`DONE[15]`). Then it waits for `SUM_VLD` (the last block's 57 cycles) and
+reads `SUM0..7`. A transfer a cancelled call left behind is aborted first.
+
+### 4.2 hal.accel.rp2350_trng
+
+The RP2350's TRNG (datasheet §12.12; at 0x400F0000; RESETS bit 25). The
+pico-sdk's headers in the tree have no `trng.h`: the register offsets are
+the datasheet's list as docs/sim_rp2.md §14.2 records it, **not checked
+against a header**, and the start-up sequence (out of reset, `SAMPLE_CNT1`
+= 32, `RND_SOURCE_ENABLE` = 1) and the restart (reading `EHR_DATA5` and
+clearing `EHR_VALID` through `RNG_ICR`) are this file's reading of it, to
+be confirmed by the board run (§9). The engine keeps a sample's six words
+and hands them out one a call, the sixth first; it waits for a sample by
+polling `TRNG_VALID` (192 × 32 ring-oscillator samples), so `next` never
+sleeps: an interrupt-driven wait (TRNG_IRQ, 39) is left for later.
+
+### 4.3 hal.accel.rp2_sniffer
+
+The DMA's sniffer on both RP2 parts (RP2040 datasheet §2.5.5.2, RP2350
+§12.6.8; `SNIFF_CTRL`/`SNIFF_DATA` from the pico-sdk's `dma.h`). `of`
+claims DMA11 (the last channel both parts have) and a one-word sink, sets
+`SNIFF_DATA` = 0xFFFFFFFF and `SNIFF_CTRL` = EN, channel 11, `CALC` 1
+(CRC-32 over bit-reversed data), `OUT_REV`, `OUT_INV`, and has DMA11 read
+the message a byte a transfer, unpaced, into the sink with `SNIFF_EN`
+(the manifest's `DMA_SNIFF_EN`); the task sleeps on DMA11's interrupt and
+then reads `SNIFF_DATA`, which is the CRC. The empty message is 0 without
+a transfer.
+
+## 5. What `async` costs the software
+
+The software completes before its first poll returns, so its cost is the
+async lowering's: the state a task holds across the call and the code of
+the call's state machine. Measured by `mote size` on one call in `async fn
+main`, the resolved call against the same work by name (rp2040 and
+attiny85 alike):
+
+| trait | flash | task state |
+|---|---|---|
+| Sha256 (`hash` against `new`/`update`/`finish`) | +176 B (RP2040, ATtiny85) | the 32-byte result and the borrowed slice |
+| Crc32 (`of` against `update`, ATtiny85) | 0 B (the call folds away) | 0 |
+| Rng (`next` against `step` of a generator of one's own) | smaller (`from_seed` not needed) | 0 |
+
+What made a software routine expensive in a task was not the poll but
+where its locals went: stage `flatten` copied small callees into the
+async function, so a key schedule's 176 bytes became the task's state, one
+copy per call (1137 bytes for one each of AES's three calls). Since this
+task a callee whose slots hold more than `OPT_FLAT_FRAME` (64) bytes stays
+a call from an async function (docs/passes.md §9.1), and the trait modules
+keep their large state in plain functions (`sha256.digest_of`,
+`aes128.keyed`): the same three AES calls hold 81 bytes.
+
+## 6. `mote size --accel`
+
+The image is built (as plain `mote size` does) and a line printed per
+accelerated trait the program loads, in load order:
+
+```
+accel     rp2350
+aes128    software  std.crypto.aes128  1262 bytes of flash, 0 of RAM  (the rp2350 has no aes128 engine)
+rng       hardware  hal.accel.rp2350_trng  144 bytes of flash, 25 of RAM  (the rp2350's manifest lists the engine rp2350_trng)
+sha256    hardware  hal.accel.rp2350_sha256  1450 bytes of flash, 128 of RAM  (the rp2350's manifest lists the engine rp2350_sha256)
+crc32     hardware  hal.accel.rp2_sniffer  108 bytes of flash, 4 of RAM  (the rp2350's manifest lists the engine rp2_sniffer)
+```
+
+The bytes are the chosen module's: its functions' flash in the image
+(`avr_bytes_of_files`, `thumb_bytes_of_files`, as `mote size --driver`
+counts) and its statics in RAM; the HAL modules an engine uses (hal.dma)
+are not counted. The reason is the manifest's engine, `[accel] NAME =
+"software" in mote.toml; the rp2350 has the engine …`, or `the rp2040 has
+no sha256 engine`. A trait whose module is loaded and none of whose
+functions is in the image says `not called`; where the trait resolved to
+an engine and the program still calls software of its module, a second
+line gives those bytes. A program that loads none: `the program uses no
+accelerated trait`. Goldens: `test/accel/all_rp2350.mt`,
+`all_rp2040.mt`, `all_atmega328p.mt`, `soft/sha256.mt`.
+
+## 7. `hw.has` and `requires`
+
+`std.hw`'s `has(T)` (docs/comptime.md §7) is `#[comptime]`: `const FAST:
+bool = comptime hw.has(Sha256)`. It is true when the part's manifest
+lists an engine for T's `ACCEL`, whatever mote.toml's `[accel]` says (it
+asks what the part has; `mote size --accel` says what is used). T is a
+trait of a standard-library module that states `ACCEL`, named through
+its module (`aes128.Aes128`) or imported. Errors: `hw.has takes a trait,
+as in hw.has(Sha256)` (a struct, a value), `hw.has takes an accelerated
+trait, as in hw.has(Sha256): a trait of a module of the standard library
+that states its ACCEL` (`hal.traits.UartTx`), and outside a comptime
+evaluation `'has' is #[comptime]: it runs only at compile time, …`.
+Goldens: `test/accel/has_rp2350.mt`, `has_rp2040.mt`, `has_attiny85.mt`,
+`err_has.mt`, `err_has_type.mt`, `err_has_runtime.mt`.
+
+`requires = ["accel.sha256"]` in a package's mote.toml (docs/deps.md §7)
+is met when the part's capability set has `accel.sha256`: each engine of
+`ACCEL` adds `accel.NAME` to it (docs/manifest.md §17). A project that
+forces the software (`[accel] sha256 = "software"`) has `accel.sha256 =
+software` instead, which does not meet it: the package said a software
+fallback is not acceptable. Goldens: `test/accel/requires_rp2350.mt`
+(accepted), `err_requires.mt` (the RP2040), `strict_soft/` (the RP2350
+with the software forced), with the package `test/accel/strict/`.
+
+## 8. Errors
+
+| where | message |
+|---|---|
+| mote.toml | `[accel] NAME must be "software" or "hardware", not X`; `[accel] NAME = "hardware", and the PART has no NAME engine (its manifest's ACCEL, docs/accel.md §2)`; `[accel] has more than 16 keys (ACCEL_KEYS)`; the warning `[accel] NAME names no accelerated trait the program uses` |
+| the manifest | `the PART's manifest lists the engine 'E' for NAME, and hal/accel/E.mt is not a file of the standard library`; docs/manifest.md §24's errors at `ACCEL` |
+| an engine | `'f' is #[accel], and M, the module of NAME, has no #[accel] fn of that name for it to stand in for`; `the engine's 'f' is T1, and M's is T2: an engine keeps the signature of the function it stands in for` (a note at the software's); `M, the PART's engine for NAME, has no #[accel] fn` |
+| claims | §4 |
+| the program | `the program uses more than 8 accelerated traits (ACCEL_MAX)` |
+| `hw.has` | §7 |
+
+## 9. Tests, numbers and open evidence
+
+- `test/accel/sha256.mt`: FIPS 180-4's four examples through
+  `sha256.hash` against the standard's digests, then the engine against
+  the software on every length 0..300; `sha256.run.sim` on the RP2350
+  (the SHA-256 block: `PPPP` and 0 lengths differing, 903 blocks: 6 for
+  the vectors and Σ over n ≤ 300 of ⌊n/64⌋ + (2 if n mod 64 ≥ 56 else 1)
+  = 897), `rp2040.run.sim` (software, the same output), `soft/` (the
+  RP2350 with `[accel] sha256 = "software"`: the same digests, neither
+  the block nor a DMA channel touched);
+- `std/crypto/aes128/tests`: FIPS 197 Appendix A.1 (the key expansion),
+  B and C.1, SP 800-38A F.5.1/F.5.2 (CTR-AES128), whole and in pieces;
+- `std/math/crc32/tests`: 0xCBF43926 by `of`, in pieces and through the
+  trait, the empty message 0, table entries 1 and 128 as zlib's; under
+  `--target rp2040`/`rp2350` `of` is the sniffer; `test/accel/crc32.run.sim`
+  and `rp2040_crc32.run.sim`: the check value through the sniffer, nine
+  transfers on DMA11; `test/dma/model/sniff.mt`: the sniffer's modes
+  against the CRC catalogue (docs/sim_rp2.md §13.4);
+- `std/crypto/rng/tests`: xoshiro128** from (1, 2, 3, 4) (0x2D00 and 0,
+  worked by hand), `from_seed(0)`'s state, the program generator's
+  sequence unseeded and after `seed(0x12345678)` (values from the
+  published algorithm by a separate script; the tests' mote.toml keeps
+  the software on the RP2350); `test/accel/rng.run.sim`: the TRNG path,
+  seeded by the script, its bytes worked out from the model's documented
+  sequence; `rp2040_rng.run.sim`: the software's;
+- `test/accel/regs.mt`: both RP2350 models at their registers;
+- `test/hw/selftest/accel/`: the board self-test (docs/hw.md §15),
+  run in the simulator on both parts by `test/hw/selftest/run.sh`.
+  **Open: the run on a Pico 2 and a Pico** (no board here): it is what
+  checks the SHA-256 block's byte order, the TRNG's offsets and start-up,
+  and the sniffer's CRC mode on silicon.
+
+The software implementations' bytes (`mote size --accel`, one program
+using all of a trait's resolved functions; RAM: the module's statics;
+stack: `mote stack`'s worst case of that program):
+
+| trait | RP2350 (software forced) | smallest part it builds for |
+|---|---|---|
+| Sha256 | 1514 B flash, 0 B RAM, 344 B stack | ATtiny85: 3650 B flash, 0 B RAM, 292 B stack |
+| Aes128 (ECB both ways and CTR) | 2050 B flash, 0 B RAM, 332 B stack | ATtiny85: 2916 B flash, 0 B RAM, 241 B stack |
+| Crc32 | 1066 B flash (1024 the table) | ATtiny85: 1126 B flash |
+| Rng | 146 B flash, 16 B RAM | ATtiny85: 516 B flash, 16 B RAM |
+
+## 10. The ESP32-C3 follow-up
+
+What a later task adds, once the C3's manifest, backend and simulator are
+in the tree (the C6 shares the SHA and AES register layout):
+
+- `std/hal/accel/esp32c3_sha.mt`: `#[accel] pub async fn hash(data:
+  &[u8]) -> [u8; 32]`, a struct owning the SHA block and its GDMA
+  channel, a `#[claim]` of its `Engine` constant;
+- `std/hal/accel/esp32c3_aes.mt`: `encrypt_ecb`, `decrypt_ecb`, `ctr`
+  with std.crypto.aes128's signatures (§3.2), the AES block and its GDMA
+  channel;
+- `std/hal/accel/esp32c3_rng.mt`: `next() -> u32` from `RNG_DATA_REG`
+  (its entropy conditions: the RF subsystem or the SAR ADC on);
+- the C3's manifest: `ACCEL: [Accel] = [Accel { name: "sha256", engine:
+  "esp32c3_sha" }, Accel { name: "aes128", engine: "esp32c3_aes" },
+  Accel { name: "rng", engine: "esp32c3_rng" }]`, an `Engine` constant
+  per engine, and the GDMA facts the engines claim (no CRC engine: the C3
+  keeps the table);
+- simulator models of the SHA, AES and RNG blocks for its RV32 machine
+  (behavioural, as §14 of docs/sim_rp2.md: the SHA block may reuse
+  `sha256_compress`), and GDMA if the engines are DMA-fed;
+- `test/accel/all_esp32c3.mt` (the plan's third `--accel` target), the
+  engine-against-software runs of §9 on the C3, and a board self-test.
+
+Nothing in `src/` changes for it: the mechanism finds engines by the
+manifest.
+
+## 11. Limits
+
+| limit | value | where |
+|---|---|---|
+| `ACCEL_MAX` | 8 | accelerated traits in one program (`src/resolve.h`) |
+| `ACCEL_NAME` | 48 | a trait's or an engine's name, read from the trees |
+| `ACCEL_KEYS` | 16 | keys of mote.toml's `[accel]` |
+| `MF_MAX_ACCEL` | 8 | engines in a manifest's `ACCEL` (`src/manifest.h`) |
+| `OPT_FLAT_FRAME` | 64 | docs/passes.md §9.1 |

@@ -1,0 +1,10 @@
+# [accel] sha256 = "hardware" on a part without the engine (docs/accel.md
+# §2.3): refused.
+[project]
+name = "accel_hard"
+
+[target]
+device = "rp2040"
+
+[accel]
+sha256 = "hardware"

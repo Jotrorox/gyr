@@ -1,0 +1,6 @@
+# A package that refuses a software fallback (docs/accel.md §7, docs/deps.md
+# §7): it states that the part must have a SHA-256 engine.
+[package]
+name = "strict"
+version = "0.1.0"
+requires = ["accel.sha256"]

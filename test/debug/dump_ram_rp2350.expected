@@ -48,7 +48,7 @@ units:
     fn tick_twice 0x20000038..0x20000064 decl 1:23:4
   ../../std/hal/devices/rp2350/manifest.mt (dir ., producer mote, language 0x000c)
     ranges 0x100000c4..0x10000150
-    fn hal.devices.rp2350.clock_init 0x100000c4..0x10000150 decl 1:316:8
+    fn hal.devices.rp2350.clock_init 0x100000c4..0x10000150 decl 1:318:8
 lines:
   unit dump_ram_rp2350.mt
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
@@ -82,30 +82,30 @@ lines:
     dir 1 ../../std/hal/devices/rp2350
     file 0 manifest.mt (dir 1)
     file 1 manifest.mt (dir 1)
-    0x100000c4 manifest.mt:317:5 prologue_end
-    0x100000ca manifest.mt:318:5
-    0x100000ce manifest.mt:319:11
-    0x100000d4 manifest.mt:320:5
-    0x100000da manifest.mt:321:11
-    0x100000e0 manifest.mt:322:5
-    0x100000e4 manifest.mt:323:11
-    0x100000ea manifest.mt:324:5
-    0x100000f4 manifest.mt:325:5
-    0x100000fa manifest.mt:326:11
-    0x10000104 manifest.mt:327:5
-    0x1000010c manifest.mt:328:5
-    0x10000110 manifest.mt:329:5
-    0x10000114 manifest.mt:330:11
-    0x1000011a manifest.mt:331:5
-    0x10000120 manifest.mt:332:5
-    0x10000124 manifest.mt:333:5
-    0x10000128 manifest.mt:334:11
-    0x1000012e manifest.mt:335:5
-    0x10000134 manifest.mt:336:5
-    0x1000013c manifest.mt:337:5
-    0x1000013e manifest.mt:338:5
-    0x10000140 manifest.mt:339:5
-    0x10000142 manifest.mt:316:21
+    0x100000c4 manifest.mt:319:5 prologue_end
+    0x100000ca manifest.mt:320:5
+    0x100000ce manifest.mt:321:11
+    0x100000d4 manifest.mt:322:5
+    0x100000da manifest.mt:323:11
+    0x100000e0 manifest.mt:324:5
+    0x100000e4 manifest.mt:325:11
+    0x100000ea manifest.mt:326:5
+    0x100000f4 manifest.mt:327:5
+    0x100000fa manifest.mt:328:11
+    0x10000104 manifest.mt:329:5
+    0x1000010c manifest.mt:330:5
+    0x10000110 manifest.mt:331:5
+    0x10000114 manifest.mt:332:11
+    0x1000011a manifest.mt:333:5
+    0x10000120 manifest.mt:334:5
+    0x10000124 manifest.mt:335:5
+    0x10000128 manifest.mt:336:11
+    0x1000012e manifest.mt:337:5
+    0x10000134 manifest.mt:338:5
+    0x1000013c manifest.mt:339:5
+    0x1000013e manifest.mt:340:5
+    0x10000140 manifest.mt:341:5
+    0x10000142 manifest.mt:318:21
     0x10000144 end
 frames:
   cie @0: version 4, augmentation "", address size 4, code 2, data -4, return r14: cfa r13+0

@@ -77,6 +77,7 @@ options:
   --stacks        size: each data stack, proven or checked, and its arrays
   --unsafe        size: every extern "C" declaration, callback, pointer that
                   crosses and linked C object (docs/cabi.md §8)
+  --accel         size: what each accelerated trait resolved to, and its bytes
   --driver NAME   size: build a driver's examples for each part of its [size]
                   table and check its bytes against the budget
   --script FILE   sim: the script that drives pins and states expectations

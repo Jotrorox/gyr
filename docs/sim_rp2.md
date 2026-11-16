@@ -558,7 +558,7 @@ program of test/rp2040 but hook.mt runs on the RP2350 with its own script
   pacing timers; 0x3F unpaced; the rest reserved: an error), `IRQ_QUIET`,
   `BSWAP` (the bytes of a halfword or word reversed), `BUSY` (read only),
   `WRITE_ERROR`, `READ_ERROR` (write 1 to clear) and `AHB_ERROR`.
-  `SNIFF_EN` is an error (the sniffer is not modelled).
+  `SNIFF_EN`: the sniffer sees the channel's data (§13.4).
 - **Interrupts**: `INTR` (a channel's bit is raised when it completes,
   unless `IRQ_QUIET`; write 1 to clear), and per line k at 0x400 + 0x10 k
   `INTRk` (the same `INTR`), `INTEk`, `INTFk` (forced), `INTSk` (`INTR &
@@ -570,9 +570,10 @@ program of test/rp2040 but hook.mt runs on the RP2350 with its own script
   Y ≥ j; X = 0 or X > Y never), `MULTI_CHAN_TRIGGER` (triggers each
   channel of its bits), `CHAN_ABORT` (each busy channel of its bits stops:
   at once, or after the write it has in flight lands; it reads the
-  channels still stopping; no interrupt), `N_CHANNELS`. `SNIFF_CTRL`,
-  `SNIFF_DATA`, `FIFO_LEVELS`, the debug registers at 0x800 and the
-  RP2350's security registers are not modelled: an access is an error.
+  channels still stopping; no interrupt), `N_CHANNELS`, `SNIFF_CTRL`
+  and `SNIFF_DATA` (§13.4). `FIFO_LEVELS`, the debug registers at 0x800
+  and the RP2350's security registers are not modelled: an access is an
+  error.
   The RP2350's `TRANS_COUNT` modes other than 0 are an error. The atomic
   aliases at +0x1000, +0x2000, +0x3000 work as on every block.
 
@@ -624,5 +625,108 @@ parts: an unpaced copy, `CHAIN_TO`, an abort of a timer-paced channel, the
 trigger aliases, interrupts with a null trigger, `IRQ_QUIET` and `INTF0`,
 `MULTI_CHAN_TRIGGER` and `N_CHANNELS`, halfwords with `BSWAP`, bytes into
 a write ring), `test/dma/model/err_size.mt`, `err_fault.mt`,
-`err_sniff.mt`, `err_mode.mt` (the refusals), and the programs of
-docs/dma.md §9, which move data to and from UART0 and a PIO machine.
+`err_calc.mt`, `err_mode.mt` (the refusals), `test/dma/model/sniff.mt`
+(§13.4), and the programs of docs/dma.md §9, which move data to and from
+UART0 and a PIO machine.
+
+### 13.4 The sniffer (task 65)
+
+`SNIFF_CTRL` (after the lines + 0x14: 0x434 on the RP2040, 0x454 on the
+RP2350; the pico-sdk's `hardware/regs/dma.h`) holds `EN` (0), `DMACH`
+(4:1), `CALC` (8:5), `BSWAP` (9), `OUT_REV` (10) and `OUT_INV` (11); a
+read gives what was written. `SNIFF_DATA` (+ 0x18) is the checksum's
+register: a write sets it (through an alias, the alias of its raw value),
+a read gives it bit-reversed with `OUT_REV` and inverted with `OUT_INV`,
+the register itself unchanged.
+
+When the sniffer is on and `DMACH` names a channel whose `CTRL.SNIFF_EN`
+is set, each element that channel reads (after the channel's own
+`BSWAP`) goes through the checksum in the cycle of its read: with
+`SNIFF_CTRL.BSWAP` its bytes reversed first; then by `CALC`:
+
+| CALC | the checksum |
+|---|---|
+| 0 | CRC-32, polynomial 0x04C11DB7, the element's most significant bit first |
+| 1 | the same over the element bit-reversed (a byte transfer: its least significant bit first) |
+| 2 | CRC-16-CCITT, polynomial 0x1021, in the register's low half, most significant bit first |
+| 3 | the same over the element bit-reversed |
+| 0xE | the parity of every bit, xored into bit 0 |
+| 0xF | the element added to the register |
+
+A channel triggered with `SNIFF_EN` while the sniffer names it with a
+reserved `CALC` (4..13) stops the run (`err_calc.mt`). So CRC-32 as zip
+computes it is `CALC` 1 from 0xFFFFFFFF with `OUT_REV` and `OUT_INV`, by
+byte transfers (hal.accel.rp2_sniffer, docs/accel.md §4.3). The test
+`sniff.mt` checks each mode over "123456789" against the check values of
+the CRC catalogue's algorithms each computes (CRC-32/MPEG-2, /BZIP2, zip's
+CRC-32, CRC-16/IBM-3740 and /XMODEM) and the sum and parity worked out by
+hand; what the RP2040 datasheet leaves open (CALC 1 over a halfword or a
+word reverses the whole element) is the model's reading.
+
+## 14. The RP2350's SHA-256 block and TRNG (task 65, `src/sim_accel.c`)
+
+Both are behavioural: the registers a program sees and when they change,
+not the logic behind them. The manifest places them (`sha256` and `trng`
+blocks, docs/manifest.md §20); `test/accel/regs.mt` tests them at their
+registers, `test/accel/*.run.sim` through the engines of docs/accel.md §4.
+
+### 14.1 SHA-256 (`sha256`: parameters `reset` 17, `dreq` 54)
+
+Registers as the pico-sdk's `hardware/regs/sha256.h` gives them (datasheet
+§12.13): `CSR` at 0 (`START` 0, `WDATA_RDY` 1, `SUM_VLD` 2,
+`ERR_WDATA_NOT_RDY` 4, `DMA_SIZE` 9:8, `BSWAP` 12), `WDATA` at 4,
+`SUM0..7` at 8..0x24; the atomic aliases on `CSR`. Reset: `DMA_SIZE` 2,
+`BSWAP` 1, the sum the initial hash value, `WDATA_RDY` and `SUM_VLD` set.
+
+- `START` (self-clearing) sets the sum back to FIPS 180-4's initial value,
+  empties the block and sets `WDATA_RDY` and `SUM_VLD`.
+- A store to `WDATA` of 1, 2 or 4 bytes adds its bytes to the block, the
+  first lowest, as the bus interface assembles words; with `BSWAP` byte k
+  of the stream is byte k of the message, without it the bytes of each
+  word are the message's from the most significant. The first store clears
+  `SUM_VLD`.
+- At 64 bytes the block runs: `WDATA_RDY` and the DREQ go low for 57
+  clk_sys cycles ("after writing 16 words, this flag will go low for 57
+  cycles", the header's `CSR_WDATA_RDY`), and then the sum is FIPS 180-4's
+  compression of the block into it (`sha256_compress`, src/sha256.c, the
+  host's own), `SUM_VLD` and `WDATA_RDY` are set and the DREQ is high.
+- A store to `WDATA` while the block runs is lost and sets
+  `ERR_WDATA_NOT_RDY`; writing it 1 clears it.
+- The DREQ is high while `WDATA_RDY` is; the hardware's request of a
+  whole block at a time (by `DMA_SIZE`) is not modelled: a channel paced
+  by it moves one element a cycle until the block is full, which is what
+  that request lets it do. `DMA_SIZE` is kept and read back.
+
+The model is exact while the block runs (its next event is the end of the
+57 cycles). The report line: `SHA256    903 blocks` (with
+`, ERR_WDATA_NOT_RDY` when that is set).
+
+### 14.2 The TRNG (`trng`: parameters `reset` 25, `irq` 39)
+
+The pico-sdk's headers in the tree have no `trng.h`; the offsets are the
+RP2350 datasheet's TRNG register list (§12.12) as this file records them,
+not checked against a header: `RNG_IMR` 0x100 (reset 0xF: all masked),
+`RNG_ISR` 0x104, `RNG_ICR` 0x108 (write 1 to clear an `RNG_ISR` bit),
+`TRNG_CONFIG` 0x10C, `TRNG_VALID` 0x110, `EHR_DATA0..5` 0x114..0x128,
+`RND_SOURCE_ENABLE` 0x12C, `SAMPLE_CNT1` 0x130 (reset 0xFFFF),
+`TRNG_SW_RESET` 0x140, `TRNG_BUSY` 0x1B8, `RNG_VERSION` 0x1C0 (reads 0).
+Any other register, and the set, clear and xor aliases, stop the run.
+
+- With `RND_SOURCE_ENABLE` set and no sample waiting, a sample is
+  collected: 192 bits, each after `SAMPLE_CNT1` cycles (counted on
+  clk_sys), so after 192 × `SAMPLE_CNT1` cycles `EHR_DATA0..5` hold six
+  new words, `TRNG_VALID` and `RNG_ISR` bit 0 (`EHR_VALID`) are set and,
+  where `RNG_IMR` does not mask it, the interrupt line is high.
+  `TRNG_BUSY` reads 1 meanwhile.
+- `EHR_DATA` reads 0 without a valid sample; reading `EHR_DATA5` of one
+  clears `EHR_VALID` and starts the next.
+- `TRNG_SW_RESET` 1 puts every register back to its reset value.
+- **The words**: the model has no entropy. Its words are the high halves
+  of splitmix64's outputs (state += 0x9E3779B97F4A7C15; z = (z ^ z >> 30)
+  × 0xBF58476D1CE4E5B9; z = (z ^ z >> 27) × 0x94D049BB133111EB; z ^ z >>
+  31), from the seed 0x4D6F7465 ("Mote"), or the seed a script's
+  `trng SEED` sets (the run's sequence starts again from it; a machine
+  without a TRNG refuses the statement). `EHR_DATA0..5` of a sample are
+  the sequence's next six words in that order.
+
+The report line: `TRNG      12 words read`.

@@ -4,7 +4,7 @@ device rp2040
   flash      0x10000000, 2097152 bytes, pages of 256
   sram       0x20000000, 270336 bytes, the top 0 reserved
   io         0x14000000..0xE00FFFFF
-  caps       ram = 264 KB, flash = 2 MB, softfloat, softfloat64, datastacks, dma, usb, cores = 2, programs = pio
+  caps       ram = 264 KB, flash = 2 MB, softfloat, softfloat64, datastacks, dma, usb, cores = 2, programs = pio, accel.crc32
   tier       2
   xosc       crystal 12000000 Hz, PLL_SYS refdiv 1 fbdiv 133 postdiv 6 2
 cortex

@@ -7302,6 +7302,21 @@ struct ir_func *ir_lower_entry(struct ir_program *ir, struct decl *fn)
 	return instance(L, fn, NULL, 0, spaces, ns, fn->node->nsp);
 }
 
+struct ir_func *ir_lower_like(struct ir_program *ir, struct decl *fn, const struct ir_func *like)
+{
+	struct lower *L = ir->L ? ir->L : lower_new(ir, ir->p);
+	fn = real(fn);
+	if (!fn || fn->kind != DK_FN || !fn->node || !ir_lowered_alone(fn->node))
+		return NULL;
+	uint8_t spaces[IR_MAX_ARGS];
+	uint32_t ns = ram_spaces(fn, spaces);
+	if (ns != like->nspaces)
+		return NULL;
+	if (ns)
+		memcpy(spaces, like->spaces, ns);
+	return instance(L, fn, NULL, 0, spaces, ns, fn->node->nsp);
+}
+
 int ir_lower_body(struct ir_program *ir, struct ir_func *g)
 {
 	struct lower *L = ir->L ? ir->L : lower_new(ir, ir->p);

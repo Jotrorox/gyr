@@ -9,6 +9,7 @@
  * vectors and #[claim] pins over the whole program. */
 
 #include "manifest.h"
+#include "accel.h"
 #include "cores.h"
 #include "uf2.h"
 #include "fmt.h"
@@ -1380,6 +1381,40 @@ static void read_shared(struct program *p, struct manifest *m)
 	}
 }
 
+/* ACCEL (docs/accel.md §2): the engines of the part's accelerated traits. */
+static void read_accel(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "ACCEL");
+	if (!d)
+		return;
+	if (!d->ty || d->ty->kind != TY_ARRAY || !schema(d->ty->a, "Accel") || !array_of(d->val)) {
+		error_at(d->sp, "ACCEL is the engines of the part's accelerated traits, [Accel; N]");
+		return;
+	}
+	uint32_t n = d->val->u.agg.n;
+	if (n > MF_MAX_ACCEL) {
+		error_at(d->sp, "ACCEL lists %u engines; there are at most MF_MAX_ACCEL = %d", n,
+			 MF_MAX_ACCEL);
+		return;
+	}
+	for (uint32_t i = 0; i < n; i++) {
+		const struct cval *e = &d->val->u.agg.e[i];
+		struct mf_accel x;
+		x.name = text(p, sfield(e, d->ty->a, "name", NULL));
+		x.engine = text(p, sfield(e, d->ty->a, "engine", NULL));
+		int dup = 0;
+		for (uint32_t k = 0; k < m->naccel; k++)
+			dup |= m->accel[k].name == x.name;
+		if (!*x.name || !*x.engine || strlen(x.name) > 16 || strlen(x.engine) > 32)
+			error_at(d->sp, "ACCEL[%u] names a trait (at most 16 bytes) and its engine, the "
+				 "module hal.accel.ENGINE (at most 32)", i);
+		else if (dup)
+			error_at(d->sp, "ACCEL lists two engines for %s: a trait has one", x.name);
+		else
+			m->accel[m->naccel++] = x;
+	}
+}
+
 static void read_executors(struct program *p, struct manifest *m)
 {
 	struct decl *d = item(m->mod, p, "EXECUTORS");
@@ -1968,6 +2003,7 @@ static struct manifest *read_device(struct program *p, struct module *mod, struc
 	read_system(p, m);
 	read_cortex(p, m, dev);
 	read_executors(p, m);
+	read_accel(p, m);
 	read_shared(p, m);
 	read_core_vectors(p, m);
 	read_boot2(p, m);
@@ -2093,8 +2129,11 @@ static void check_isrs(struct program *p, struct manifest *m)
  * hal.device.DmaChannel constant, docs/dma.md §3), or a static var (a
  * `&mut` parameter given `&mut NAME`, docs/dma.md §1). A channel's claim
  * is kept with port CLAIM_DMA_PORT and bit its number. */
-enum { CLAIM_PIN, CLAIM_DMA, CLAIM_STATIC };
+enum { CLAIM_PIN, CLAIM_DMA, CLAIM_STATIC, CLAIM_ENGINE };
 #define CLAIM_DMA_PORT 0xFF
+/* An accelerator engine (a hal.device.Engine constant, docs/accel.md §4):
+ * kept with port CLAIM_ENGINE_PORT and bit its id. */
+#define CLAIM_ENGINE_PORT 0xFE
 
 /* A claimed static: nothing but the claim's argument may name it. */
 struct st_claim {
@@ -2111,6 +2150,9 @@ struct claims {
 	uint32_t n, cap;
 	struct st_claim *sv;
 	uint32_t sn, scap;
+	/* the module being walked when it is an engine of an accelerated
+	 * trait (hal.accel.NAME, docs/accel.md §4), else NULL */
+	const char *engine;
 };
 
 /* The parameters #[claim(a, b, ...)] names, into idx (at most max);
@@ -2147,6 +2189,7 @@ static int claim_params(struct node *fn, int report, int *idx, int *kind, int ma
 		}
 		struct node *prm = fn->list[k];
 		int kd = schema(prm->ty, "Pin") ? CLAIM_PIN : schema(prm->ty, "DmaChannel") ? CLAIM_DMA
+			: schema(prm->ty, "Engine") ? CLAIM_ENGINE
 			: prm->ty && prm->ty->kind == TY_REF && (prm->ty->sub & REF_MUT) ? CLAIM_STATIC : -1;
 		if (kd < 0) {
 			if (report && prm->ty && prm->ty->kind != TY_ERROR)
@@ -2260,14 +2303,17 @@ static int claim_pin(struct claims *cl, struct node *arg, struct decl *fd, struc
 		return 0;  /* passed on from a #[claim] parameter: claimed by our caller */
 	if (kind == CLAIM_STATIC)
 		return claim_static(cl, arg, fd, owner);
-	const char *what = kind == CLAIM_DMA ? "DmaChannel" : "Pin";
+	const char *what = kind == CLAIM_DMA ? "DmaChannel" : kind == CLAIM_ENGINE ? "Engine" : "Pin";
 	if (!d || d->kind != DK_CONST || !d->val || !schema(d->ty, what)) {
 		error_at(arg->sp, "the %s given to '%s' must be a constant, so the compiler can "
-			 "check that it is claimed once", kind == CLAIM_DMA ? "DMA channel" : "pin",
-			 fd->name);
+			 "check that it is claimed once", kind == CLAIM_DMA ? "DMA channel"
+			 : kind == CLAIM_ENGINE ? "engine" : "pin", fd->name);
 		return -1;
 	}
-	if (kind == CLAIM_DMA) {
+	if (kind == CLAIM_ENGINE) {
+		*port = CLAIM_ENGINE_PORT;
+		*bit = (uint8_t)ifield(d->val, d->ty, "id");
+	} else if (kind == CLAIM_DMA) {
 		*port = CLAIM_DMA_PORT;
 		*bit = (uint8_t)(d->ty->n == 1 && d->ty->list[0] ? d->ty->list[0]->len : 0);
 	} else {
@@ -2279,8 +2325,18 @@ static int claim_pin(struct claims *cl, struct node *arg, struct decl *fd, struc
 			char name[32];
 			if (kind == CLAIM_DMA)
 				snprintf(name, sizeof name, "DMA%u", *bit);
+			else if (kind == CLAIM_ENGINE)   /* "the engine SHA256 already claimed by `a`" */
+				snprintf(name, sizeof name, "the engine %.16s", d->name);
 			else
 				pin_name(cl, *port, *bit, name, sizeof name);
+			/* An engine's claim (docs/accel.md §4) against the program's:
+			 * said at the program's, the one its author can change. */
+			if (!cl->engine != !cl->v[i].engine) {
+				error_at(cl->engine ? cl->v[i].sp : arg->sp, "%s is claimed by %s, the engine "
+					 "an accelerated trait the program uses resolved to (mote size --accel; "
+					 "docs/accel.md §4)", name, cl->engine ? cl->engine : cl->v[i].engine);
+				return -1;
+			}
 			/* doc.pdf: "error: PB0 already claimed by `led`" */
 			if (cl->v[i].owner)
 				error_at(arg->sp, "%s already claimed by `%s`", name, cl->v[i].owner);
@@ -2297,7 +2353,7 @@ static int claim_pin(struct claims *cl, struct node *arg, struct decl *fd, struc
 		cl->v = v;
 		cl->cap = cap;
 	}
-	cl->v[cl->n++] = (struct mf_claim){*port, *bit, arg->sp, owner, fd};
+	cl->v[cl->n++] = (struct mf_claim){*port, *bit, arg->sp, owner, fd, cl->engine};
 	return 1;
 }
 
@@ -2703,10 +2759,15 @@ static void static_uses(struct claims *cl, struct node *x, int depth)
 
 static void check_claims(struct program *p, struct manifest *m)
 {
-	struct claims cl = {p, m, NULL, 0, 0, NULL, 0, 0};
+	struct claims cl = {p, m, NULL, 0, 0, NULL, 0, 0, NULL};
 	int idx[CLAIM_MAX];
 	for (uint32_t i = 0; i < p->nmods; i++)
 		for (uint32_t f = 0; f < p->mods[i]->nfiles; f++) {
+			cl.engine = p->mods[i]->std && !strncmp(p->mods[i]->name, "hal.accel.", 10)
+				? p->mods[i]->name : NULL;
+			/* an engine nothing calls claims nothing (docs/accel.md §4) */
+			if (cl.engine && !accel_called(p, p->mods[i]))
+				break;
 			struct node *root = p->mods[i]->files[f].root;
 			for (uint32_t k = 0; k < root->n; k++) {
 				struct node *fn = root->list[k];

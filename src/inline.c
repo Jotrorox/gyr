@@ -309,11 +309,27 @@ static int ram_split(const struct ir_func *f, const struct ir_func *g)
 	return (g->flags & IRF_RAM) && !(f->flags & IRF_RAM);
 }
 
+/* The bytes of g's own slots. */
+static uint32_t slot_bytes(const struct ir_func *g)
+{
+	uint32_t n = 0;
+	for (uint32_t k = 0; k < g->nslots; k++)
+		n += g->slots[k].ty ? g->slots[k].ty->size : 0;
+	return n;
+}
+
 static int inlinable(struct inl *S, const struct ir_func *f, const struct ir_func *g,
 		     const struct ir_insn *call)
 {
 	if (!(g->flags & IRF_LOWERED) || (g->flags & (IRF_MAIN | IRF_ISR | IRF_FAILED)) ||
 	    S->keep[g->mark] || S->rec[g->mark] || !g->nblocks || ram_split(f, g))
+		return 0;
+	/* Before async lowering, a callee whose slots hold more than
+	 * OPT_FLAT_FRAME bytes stays a call from an async function: copied
+	 * in, its slots would be the task's state for as long as the task
+	 * lives; called, they are its frame while it runs (docs/passes.md
+	 * §9.1). */
+	if (S->pre && (f->flags & IRF_ASYNC) && slot_bytes(g) > OPT_FLAT_FRAME)
 		return 0;
 	if (S->sites[g->mark] == 1)
 		return 1;

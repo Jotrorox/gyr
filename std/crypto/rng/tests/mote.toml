@@ -1,0 +1,8 @@
+# std.crypto.rng's tests lock the software generator's sequence, so they
+# keep it on every part, the RP2350 with its TRNG too (docs/accel.md §9;
+# the TRNG's path is test/accel/'s).
+[project]
+name = "rng_tests"
+
+[accel]
+rng = "software"

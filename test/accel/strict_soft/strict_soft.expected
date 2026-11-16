@@ -1,0 +1,9 @@
+--- stderr
+strict_soft.mt:6:5: error: package 'strict' cannot be used on the rp2350: it requires accel.sha256, and mote.toml's [accel] sha256 = "software" keeps the rp2350's engine out (it has: ram = 520 KB, flash = 4 MB, softfloat, softfloat64, fpu32, datastacks, dma, usb, cores = 2, programs = pio, accel.sha256 = software, accel.rng, accel.crc32)
+   6 | use strict
+     |     ^~~~~~
+../strict/mote.toml:6:1: note: 'strict' declares what it requires here
+   6 | requires = ["accel.sha256"]
+     | ^~~~~~~~
+1 error generated.
+--- exit 1

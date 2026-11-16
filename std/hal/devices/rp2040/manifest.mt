@@ -6,7 +6,7 @@
 // simulator models (docs/sim_rp2.md), the atomic aliases, the clock tree
 // and the capability set. Addresses are bus addresses.
 
-use hal.device.{Accel, Alias, Arch, Atomic, Block, Boot2, Caps, CoreVector, Cortex, Device, DmaChannel, Edge, Engine, Executor, ExtInt, Io, Memory, Param, Pin, Pll, Pull, Region, RomCall, Sense, Swd, Uf2, Wake}
+use hal.device.{Accel, Alias, Arch, Atomic, Block, Boot2, Caps, CoreVector, Cortex, Device, DmaChannel, Edge, Engine, Executor, ExtInt, Io, Memory, Param, Pin, Pll, Protect, Pull, Region, RomCall, Sense, Swd, Uf2, Wake}
 
 // clock: what the startup configures, clk_sys from PLL_SYS at 125 MHz (the
 // pico-sdk's default); [target] clock picks another, and PLL_SYS below
@@ -850,3 +850,9 @@ pub fn rom_bootsel() {
         _ = cpu.rom_call(f | 1, 0, 0, 0, 0)
     }
 }
+
+// Memory protection (docs/manifest.md §28): each Cortex-M0+ has ARMv6-M's
+// MPU with eight regions (datasheet §2.4.3), a power of two of at least 256
+// bytes each; the boot ROM is the 16 KB at 0. docs/security.md §2 says why
+// `[security] mpu = "guard"` is refused on this unit.
+pub const PROTECT: Protect = Protect { kind: "pmsav6", regions: 8, granule: 256, rom_start: 0, rom_size: 16 * 1024 }

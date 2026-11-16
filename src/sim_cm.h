@@ -218,6 +218,7 @@ struct cm_machine {
 	char name[32];
 	uint8_t arch;             /* CM_V6M or CM_V8M_MAIN */
 	uint8_t fpu;              /* ARMv8-M Main: the FPv5 single-precision FPU is there (docs/sim_cm.md §3.3) */
+	uint8_t mpu;              /* ARMv8-M Main: the MPU's regions (docs/sim_cm.md §5.1), 0: no MPU */
 	uint8_t ncores;
 	/* The cores that are RV32 (docs/sim_rv32.md §2): per core 0 for an Arm
 	 * core of arch, or RV_ON with its flags (sim_rv32.h); their interrupt
@@ -453,7 +454,10 @@ enum { CMS_R_SP = 13, CMS_R_LR = 14, CMS_R_PC = 15, CMS_R_XPSR, CMS_R_MSP, CMS_R
 	* in EPSR's IT bits and Q */
        CMS_R_BASEPRI, CMS_R_FAULTMASK, CMS_R_MSPLIM, CMS_R_PSPLIM, CMS_R_FPSCR, CMS_R_CPACR,
        CMS_R_FPCCR, CMS_R_FPCAR, CMS_R_CFSR, CMS_R_HFSR, CMS_R_SHCSR, CMS_R_CCR, CMS_R_MONITOR,
-       CMS_R_S0, CMS_R__COUNT = CMS_R_S0 + 32 };
+       CMS_R_S0, CMS_R__COUNT = CMS_R_S0 + 32,
+       /* the MPU (§5.1): MMFAR, MPU_CTRL, MPU_RNR, MPU_MAIR0, each region's RBAR and RLAR */
+       CMS_R_MMFAR = CMS_R__COUNT, CMS_R_MPU_CTRL, CMS_R_MPU_RNR, CMS_R_MPU_MAIR0,
+       CMS_R_MPU_RBAR0, CMS_R_MPU_RLAR0 = CMS_R_MPU_RBAR0 + 16, CMS_R__END = CMS_R_MPU_RLAR0 + 16 };
 uint32_t cms_reg(const struct cms *s, int core, int r);
 void cms_set_reg(struct cms *s, int core, int r, uint32_t v);
 /* A word stored by core at addr through the bus as a store would (the

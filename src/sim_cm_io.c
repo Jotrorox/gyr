@@ -203,6 +203,12 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 				continue;
 			}
 			m->fpu = 1;
+		} else if (word_is(&l, a, b, "mpu")) {
+			if (num_tok(&l, CM_MPU_MAX, &v) != 0 || !v) {
+				error_at(stmt, "mpu N (the regions of ARMv8-M's MPU, 1 to %d)", CM_MPU_MAX);
+				continue;
+			}
+			m->mpu = (uint8_t)v;
 		} else if (word_is(&l, a, b, "clock")) {
 			if (num_tok(&l, 1000000000000ull, &v) != 0 || !v) {
 				error_at(stmt, "clock HZ (a frequency in Hz)");
@@ -347,7 +353,7 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 				continue;
 			}
 		} else {
-			error_at(simc_span(&l, a, b), "unknown statement '%.*s' (version, machine, arch, fpu, clock, "
+			error_at(simc_span(&l, a, b), "unknown statement '%.*s' (version, machine, arch, fpu, mpu, clock, "
 				 "cores, cpuid, nvic, boot, systick-ref, region, periph, pins, irq; core, irqc, "
 				 "timing, irqs, entry)",
 				 (int)(b - a), l.text + a);
@@ -366,6 +372,9 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 		error_at((span){file, f->len, f->len}, "a machine record needs a region of memory");
 	else if (m->fpu && m->arch != CM_V8M_MAIN)
 		error_at((span){file, f->len, f->len}, "'fpu sp' needs 'arch v8m-main'");
+	else if (m->mpu && m->arch != CM_V8M_MAIN)
+		error_at((span){file, f->len, f->len}, "'mpu N' needs 'arch v8m-main' (ARMv6-M's MPU is not "
+			 "modelled)");
 	else {
 		/* the RV32 cores' part (docs/sim_rv32.md §2) */
 		int rv = 0, arm = 0, matrix = 0;
@@ -421,6 +430,8 @@ void cm_machine_print(FILE *out, const struct cm_machine *m)
 		rv += m->rv[k] != 0;
 	fprintf(out, "machine   %s (%s, %u core%s, %" PRIu64 " Hz)\n", m->name,
 		!rv ? arm : rv == m->ncores ? "RV32" : "mixed", m->ncores, m->ncores == 1 ? "" : "s", m->clock_hz);
+	if (m->mpu)
+		fprintf(out, "mpu       %u regions (ARMv8-M's PMSAv8), off at reset\n", m->mpu);
 	if (m->core_hz && m->core_hz != m->clock_hz)
 		fprintf(out, "core      %" PRIu64 " Hz at reset, until the program changes clk_sys; the time base is the machine's clock\n", m->core_hz);
 	if (rv) {

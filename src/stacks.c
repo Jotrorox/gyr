@@ -17,6 +17,7 @@
 
 #include "stacks.h"
 #include "comptime.h"
+#include "guard.h"
 #include "manifest.h"
 #include "types_impl.h"
 
@@ -2013,6 +2014,10 @@ static void split(struct sctx *S, uint32_t ns, const uint32_t *need, span at)
 	}
 	uint32_t rest = ds->declared - proven, each = nchecked ? rest / nchecked / a * a : 0;
 	uint32_t extra = nchecked ? rest - each * nchecked : 0, base = 0;
+	/* [security] mpu = "guard" (docs/security.md §3): a guard of the unit's
+	 * granule above each stack, the stack's end on the granule, so that the
+	 * first byte past it is the guard's */
+	ds->guard = guard_granule(S->p);
 	for (uint32_t k = 0; k < ns; k++) {
 		struct ds_stack *s = &ds->s[k];
 		s->base = base;
@@ -2040,6 +2045,11 @@ static void split(struct sctx *S, uint32_t ns, const uint32_t *need, span at)
 			}
 		}
 		base += s->share;
+		if (ds->guard) {
+			s->guard_at = (base + ds->guard - 1) / ds->guard * ds->guard;
+			s->base = s->guard_at - s->share;
+			base = s->guard_at + ds->guard;
+		}
 	}
 	ds->region = base;
 }
@@ -2506,7 +2516,7 @@ void stacks_print(const struct program *p, FILE *out)
 	}
 	if (ds->has_region)
 		fprintf(out, "data     %u of %u bytes (%s), %u stack%s: %u proven (%u bytes), %u "
-			"checked (%u bytes)\n", ds->region, ds->declared,
+			"checked (%u bytes)\n", bp + bc, ds->declared,
 			ds->from_toml ? "[memory] data" : "a quarter of the RAM", ds->ns,
 			ds->ns == 1 ? "" : "s", np, bp, nc, bc);
 	else
@@ -2533,4 +2543,8 @@ void stacks_print(const struct program *p, FILE *out)
 					s->base, s->share);
 			print_values(p, k, out);
 		}
+	if (ds->has_region && ds->guard)   /* docs/security.md §3 */
+		fprintf(out, "guards   %u bytes: a guard of %u bytes above each stack, the stack's end on a "
+			"%u-byte boundary ([security] mpu = \"guard\")\n", ds->region - bp - bc, ds->guard,
+			ds->guard);
 }

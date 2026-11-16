@@ -1,0 +1,29 @@
+# The no-guard build is byte-identical (docs/security.md §9): the SHA-256
+# of each image as the compiler of commit 9b8b8f1 (main before task 66)
+# built it, with that commit's standard library, the program and the
+# part. test/security/run.sh builds each again without [security] and
+# compares. test/security's own programs, new with task 66, were built by
+# that compiler in a copy of the directory whose mote.toml has no
+# [security] section, as run.sh builds them.
+#
+# sha256                                                            program  part
+f66a31bcc2451c70fdcfb86386a5346c9b6a99f5e98f382686404c2f9b5761c1  test/security/overflow_main.mt  rp2350
+0c0350419b5629feec00f315ae0a5b31f19d847f3d2666bacd15aa7bd1473fd2  test/security/overflow_core1.mt  rp2350
+60638385f643666610a4c0e197e8851058d8935229777a299fdfe1c4051e5dff  test/security/overflow_data.mt  rp2350
+e77599137d09ec5cb41bc28d5b19c133f735464f5e1ffc32f9fe4846abb05b83  test/security/flash_write.mt  rp2350
+29b4f8b11f7fb79d71fce69d3eed13dfd6fba13c9c22ced5b9e068a2086afa96  test/security/xn_jump.mt  rp2350
+9daf19f16b9a7fbd9bcbc556e08f5c81e1554ca2b6c68ed051f80f3b4368f237  test/security/table.mt  rp2350
+c26bbe2f13e9473a45a0e23e0f5a5552f9fbd6ff5504acbc8d275adc1500c649  test/security/table.mt  rp2040
+c23cc4c6f9b099b72372852ac4bafa0a2b63a813a845ada263912c1e60a2e71c  test/security/overflow_data.mt  rp2040
+ac7660b349b9aad2e0bc3f950c94d36b04491cc9767df0017b192b77627a55ce  test/hw/selftest/baseline/src/main.mt  rp2350
+e20bf56809eb491df39038fe0ad27e491c0062a5a473b4a31b9428079c1440de  test/hw/selftest/baseline/src/main.mt  rp2040
+38f955bca90cccdf8f6181e7a5918f59f32c1bc6fad800d24e35a912c09041e0  test/hw/selftest/ram/src/main.mt  rp2350
+490a719af93714740a9781dc5dcedd50414785af722db77559567be7558dfd94  test/hw/selftest/cores/src/main.mt  rp2350
+c7a188bd5fbf2da89d4a74320d68587a90ec18413d1209bdc61195fbf5750f1a  test/hw/selftest/dma/src/main.mt  rp2350
+0b53e6cfc08e3d27d912d2f4d42c8d04a83b65867a4c842647193b5aa18180bd  test/hw/selftest/fpu/src/main.mt  rp2350
+d80240562d4114a6fae940de3cd1afe3c368d45a36fb246bcec5445bd3dd8ea1  test/hw/selftest/exec/src/main.mt  rp2040
+1c1a4bd1c1c9b2ff7a8c49f10e9750f5d5d05b213498c559d181f1c030d0f106  std/drivers/ws2812/examples/two_cores.mt  rp2350
+a08f4dd3407e685f9e79e84a2c3d5d66fed7fafab659ea50ca34d36e5e6bf927  std/drivers/ws2812/examples/two_cores.mt  rp2040
+5222ccf679ed10d88248ffa42ec2bebfeb63ce7622f65b83be043336e71e7f5e  test/hw/attiny85/heartbeat/src/main.mt  attiny85
+74ed3cd469bb16d86844fc694ea25ad9056fa4cbae58e6368e371788818323bf  test/hw/atmega328p/heartbeat/src/main.mt  atmega328p
+116057cf185e10e2cfb340efd4a5fbf3901bba26c65861c5c3654c0531809db4  std/drivers/sht40/examples/log_temp.mt  attiny85

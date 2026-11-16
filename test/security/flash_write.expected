@@ -1,0 +1,13 @@
+stop      until
+time      750001 cycles (5.000 ms), 438035 executed, 0 asleep (0.000 us)
+boot      the boot ROM's start: the IMAGE_DEF at 0x10000010, entered through the vector table at 0x10000000
+core 1    held
+stack     core 0: 32 bytes (lowest MSP 0x20081fd8)
+exception core 0: 1 taken, 0 tail-chained, nested 1 deep
+fault     core 0 at 0x10000314 (cycle 25631): HardFault (escalated MemManage): store to 0x10000100 in MPU region 0, which is read-only
+reset     SYSRESETREQ at 193245 (1.288 ms)
+clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
+timer     TIMER0: 2672 us counted, 0 alarms fired
+timer     TIMER1: 0 us counted, 0 alarms fired
+guard     trap word 0xc101: data access in 'flash' (row 1) at 0x10000100
+--- exit 0

@@ -1091,6 +1091,7 @@ host script and `run.sh` read:
 | `lang` | data stacks, a generational pool, variable-mode enums, `return e from f` | 2 s |
 | `ram` | a `#[ram]` function's result, and its cycles (SysTick on the processor clock) within 10 % of mote timing's 12 013 | 3 s |
 | `accel` | the accelerated traits as the part resolves them (docs/accel.md §9): sha256.hash on FIPS 180-4's four examples and against the software on 201 lengths (the RP2350's SHA-256 block), crc32.of's check value 0xCBF43926 (the DMA sniffer), 64 words of rng.next with every bit both 1 and 0 (the RP2350's TRNG), AES-128 on FIPS 197 C.1 | 3 s |
+| `guard` (RP2350) | `[security] mpu = "guard"` (docs/security.md §8): core 0's stack overflowed by a lying `#[recursive]` bound on the first boot, caught by its guard (MSPLIM, the trap word, the reset); the second boot finds code 4, kind 3, row 0 in the boot record | 2 s after the second start |
 | `fail` | fails check 3 on purpose | never: blinks 3 |
 
 Each `NAME/NAME.run.sim` expects the reboot in a 5 ms window at its time

@@ -8,6 +8,7 @@
 #include "cabi.h"
 #include "diag.h"
 #include "comptime.h"
+#include "guard.h"
 #include "opt.h"
 #include "stack.h"
 #include "rv32.h"
@@ -633,7 +634,8 @@ void thumb_layout_statics(struct thumb *T)
 			struct thumb_static *ts = &img->statics[i];
 			if (ts->space != IRS_RAM || (pass == 0) != (ts->init != NULL))
 				continue;
-			addr = align_up(addr, 4);
+			/* the data stacks' region on the guards' granule (docs/security.md §3) */
+			addr = align_up(addr, T->guard && ts->ir == T->ir->ds_region ? T->guard : 4);
 			ts->addr = addr;
 			addr += ts->size;
 		}
@@ -1669,7 +1671,14 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 	img->ram_end = m->sram.start + m->sram.size;
 	uint32_t top = m->cortex.nstacks ? m->cortex.stacks[0] : img->ram_end;
 	img->reserved = 0;
-	if (thumb_needs_trap_word(ir) || p->test_image) {
+	T.guard = guard_granule(p);
+	T.mpu_sym = T.guard_sym = UINT32_MAX;
+	if (T.guard && m->protect.kind != MF_PROT_PMSAV8) {
+		error_plain("[security] mpu = \"guard\": the Thumb backend programs ARMv8-M's MPU, which the "
+			    "%s does not have", m->name);
+		return NULL;
+	}
+	if (thumb_needs_trap_word(ir) || p->test_image || T.guard) {   /* a guard hit is a trap (docs/security.md §6) */
 		img->reserved = 8;
 		img->trap_word = top - 4;
 	}
@@ -1705,6 +1714,8 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 	for (uint32_t i = 0; i < ir->nfuncs; i++)
 		T.has_ram |= (ir->funcs[i]->flags & IRF_RAM) != 0;
 	img->ramtext_start = (img->bss_start + img->bss_size + 3) & ~3u;
+	if (T.guard && T.has_ram)   /* its region's start on the granule (docs/security.md §3) */
+		img->ramtext_start = align_up(img->bss_start + img->bss_size, T.guard);
 	thumb_params_used(&T);
 	vector_enables(&T, img->opt);
 	struct thumb_fn *vec = thumb_part(&T, "(vectors)", THF_VECTORS);
@@ -1777,6 +1788,22 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 		error_plain("the statics (%u bytes) do not fit the SRAM below the stack top 0x%08x",
 			    img->data_size + img->bss_size, img->stack_top);
 		T.errors++;
+	}
+	if (!T.errors && T.guard) {
+		/* the region table as the layout is now, and the parts that program
+		 * it and report a hit (docs/security.md §5, §6) */
+		if (thumb_guard_table(&T)) {
+			T.errors++;
+		} else {
+			T.guard_rows = img->guard->n;
+			T.guard_regions = img->guard_mpu->n;
+			struct thumb_fn *mpu = thumb_part(&T, "__mpu", THF_RUNTIME);
+			mpu->vector = -101;
+			T.mpu_sym = thumb_sym(&T, TS_FN, thumb_part_index(&T, mpu));
+			struct thumb_fn *g = thumb_part(&T, "__guard", THF_RUNTIME);
+			g->vector = -102;
+			T.guard_sym = thumb_sym(&T, TS_FN, thumb_part_index(&T, g));
+		}
 	}
 	if (!T.errors) {
 		T.src_file = 0;

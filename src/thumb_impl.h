@@ -81,11 +81,21 @@ struct thumb_lit {
 	uint8_t fix;          /* an SP offset the pushed bytes are added to (TK_LIT fix) */
 };
 
+/* The words of a guard build that depend on the layout (TS_GUARD's idx):
+ * region k's RBAR and RLAR, core c's stack limit, row k's start and end. */
+#define TG_RBAR(k) (k)
+#define TG_RLAR(k) (16 + (k))
+#define TG_LIMIT(c) (32 + (c))
+#define TG_ROW_START(k) (36 + (k))
+#define TG_ROW_END(k) (68 + (k))
+#define TG__COUNT 100
+
 /* Global symbols that TK_BL and literals name. */
 enum { TS_FN, TS_STATIC, TS_ABS, TS_DATALOAD, TS_RAMLOAD, TS_RAMEND,   /* .ramtext: where its
 									      * bytes are, where it ends */
-       TS_CSYM };    /* a function of the linked C objects: idx the IR function that names it,
+       TS_CSYM,      /* a function of the linked C objects: idx the IR function that names it,
 		      * its address with the Thumb bit (docs/thumb.md §17) */
+       TS_GUARD };   /* a word of the guards' MPU table (docs/security.md) */
 struct thumb_sym {
 	uint8_t kind;
 	uint32_t idx;         /* fns or statics index; TS_ABS: the value */
@@ -184,6 +194,13 @@ struct thumb {
 	const char *backend;      /* "Thumb", or "RV32" (docs/rv32.md): for the errors both share */
 	struct rv32 *rvx;         /* the RV32 backend's own state (rv32_impl.h), else NULL */
 	uint8_t has_ram;          /* a #[ram] function: the image has .ramtext */
+	/* [security] mpu = "guard" (docs/security.md): the granule (0: no
+	 * guards), the parts __mpu and __guard, and the words their literals
+	 * (symbols of kind TS_GUARD, by TG_*) get once the layout is known */
+	uint32_t guard;
+	uint32_t mpu_sym, guard_sym;
+	uint32_t guard_rows, guard_regions;   /* what the code was emitted for */
+	uint32_t guard_word[TG__COUNT];
 	uint32_t ram_loop;        /* the startup's TK_LOOP of its copy (its trips after layout) */
 };
 
@@ -221,6 +238,12 @@ int thumb_needs_trap_word(const struct ir_program *ir);
 int thumb_is_instance(const struct ir_func *f);
 
 /* ---- thumb_rt.c ------------------------------------------------------------------ */
+
+/* The guards (docs/security.md): the image's region table and its MPU
+ * encoding into img (with the layout as it is now: before thumb_link the
+ * code in SRAM counts as one granule), and after layout the words of
+ * T->guard_word. Returns the number of errors. */
+int thumb_guard_table(struct thumb *T);
 
 /* Helpers by id (docs/thumb.md §6.6). */
 enum {

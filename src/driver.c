@@ -2,6 +2,7 @@
 
 #include "driver.h"
 #include "accel.h"
+#include "guard.h"
 #include "ast.h"
 #include "flash.h"
 #include "fmt.h"
@@ -1571,12 +1572,26 @@ int cmd_size(const struct opts *o)
 	}
 	struct program p;
 	int rc;
-	int table = !o->why && !o->checks && !o->tasks && !o->traps && !o->stacks && !o->events;
+	int table = !o->why && !o->checks && !o->tasks && !o->traps && !o->stacks && !o->events && !o->mpu;
 	if (front_end(o, &p, &rc, 0)) {
 		if (o->accel) {   /* docs/accel.md §6 */
 			size_accel(o, &p);
 		} else if (o->stacks) {  /* the front end's (docs/stacks.md §6) */
 			stacks_print(&p, stdout);
+		} else if (o->mpu) {   /* the guards' region table (docs/security.md §7) */
+			if (!guard_granule(&p)) {
+				error_plain("size --mpu: the program has no guards (they need [security] mpu = "
+					    "\"guard\" in mote.toml and a part whose PROTECT the backend programs)");
+			} else if (thumb_target(p.manifest)) {
+				struct ir_program *ir = NULL;
+				struct thumb_image *img = backend_thumb(o, &p, &ir);
+				if (img && img->guard)
+					guard_print(img->guard, img->guard_mpu, p.manifest->protect.regions, stdout);
+				thumb_free(img);
+				ir_free(ir);
+			} else {
+				error_plain("size --mpu: the %s's backend makes no guards", p.manifest->name);
+			}
 		} else if (table && thumb_target(p.manifest)) {
 			struct ir_program *ir = NULL;
 			struct thumb_image *img = backend_thumb(o, &p, &ir);
@@ -1960,6 +1975,7 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 	}
 	m->arch = v8 ? CM_V8M_MAIN : CM_V6M;
 	m->fpu = (uint8_t)(v8 && mf->caps.present && mf->caps.fpu32);
+	m->mpu = v8 && mf->protect.kind == MF_PROT_PMSAV8 ? mf->protect.regions : 0;
 	if (mf->imagedef.present) {
 		m->imagedef_at = mf->flash.start;
 		m->imagedef_scan = mf->imagedef.within;
@@ -2105,6 +2121,10 @@ struct sim_checks {
 	 * cost, and whether it runs wholly from SRAM; NULL without */
 	uint64_t *xip;
 	uint8_t *resident;
+	/* [security] mpu = "guard" (docs/security.md §6): the region table and
+	 * the trap word, to name a guard trap; NULL without guards */
+	struct guard_table *guard;
+	uint32_t trap_word;
 };
 
 static struct sim *sim_build(const struct opts *o, const char *const *mts, int nmt, arena *a,
@@ -2385,6 +2405,11 @@ static int sim_build_thumb(const struct opts *o, const char *const *mts, int nmt
 			res = 0;
 			const struct stack_info *si = img->stack;
 			ck->bound = si->bound;
+			if (img->guard) {
+				ck->guard = arena_alloc(a, sizeof *ck->guard);
+				*ck->guard = *img->guard;
+				ck->trap_word = img->trap_word;
+			}
 			ck->stack_top = img->stack_top;
 			for (int k = 1; k < 4; k++) {
 				ck->core_bound[k] = img->core_bound[k];
@@ -2663,6 +2688,17 @@ static int cmd_sim_cm(const struct opts *o, const char *image, int nmt, const ch
 			fflush(stdout);
 			cms_check(s);
 			cms_report(s, stdout);
+			if (nmt && ck.guard) {
+				/* the trap word a guard hit wrote (docs/security.md §6) */
+				uint32_t tw = ck.trap_word, w = 0, b = 0;
+				for (int k = 3; k >= 0; k--) {
+					w = w << 8 | cms_peek(s, tw + (uint32_t)k);
+					b = b << 8 | cms_peek(s, tw - 4 + (uint32_t)k);
+				}
+				char text[200];
+				if ((w >> 16) == (~w & 0xFFFF) && guard_trap_of(ck.guard, (uint16_t)w, b, text, sizeof text))
+					printf("guard     trap word 0x%04x: %s\n", w & 0xFFFF, text);
+			}
 			if (log_u >= 0) {
 				const uint8_t *lb;
 				const uint64_t *lt;
@@ -3850,6 +3886,10 @@ struct test_run {
 	uint8_t verdict;
 	uint16_t word;               /* the reserved word after a trap */
 	uint64_t cycles;
+	/* Thumb with guards (docs/security.md §6): the word below the trap
+	 * word, and the region table that names a guard trap */
+	uint32_t beside;
+	const struct guard_table *guard;
 };
 
 static void test_run(const struct avr_image *img, const struct sim_device *dev,
@@ -3926,6 +3966,9 @@ static void test_run_cm(const struct thumb_image *img, const struct cm_machine *
 		r->verdict = cms_peek(s, img->test_verdict);
 		r->word = (uint16_t)(cms_peek(s, img->trap_word) | cms_peek(s, img->trap_word + 1) << 8);
 		r->cycles = cms_cycles(s, 0);
+		r->guard = img->guard;
+		for (int b = 3; b >= 0 && img->guard; b--)
+			r->beside = r->beside << 8 | cms_peek(s, img->trap_word - 4 + (uint32_t)b);
 	}
 	arena_free(&a);
 }
@@ -3957,7 +4000,10 @@ static int test_verdict(const struct test_sites *sites, const struct node *fn,
 	} else if (r->reset) {
 		const struct test_site *ts = trap_site(sites, r->word);
 		int code = (r->word >> 12) & 7;
-		if (ts) {
+		char g[200];
+		if (r->guard && guard_trap_of(r->guard, r->word, r->beside, g, sizeof g)) {
+			snprintf(why, sizeof why, "guard trap: %s", g);   /* docs/security.md §6 */
+		} else if (ts) {
 			sp = ts->sp;
 			site_text(at, sizeof at, sp);
 			if (ts->reason == IRT_ASSERT)

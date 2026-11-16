@@ -1,0 +1,4 @@
+--- stderr
+mote: error: [security] mpu = "guard": the layout needs 9 regions and the rp2350's MPU has 8 (PROTECT.regions): boot rom .. flash 0x00000000..0x10400000, ram 0x20000000..0x20000060, ram 0x20000080..0x200000c0, ram 0x200000e0..0x20000120, ram 0x20000140..0x20000160, .ramtext 0x20000160..0x20000180, ram 0x200001a0..0x20081000, ram 0x20081020..0x20082000, peripherals 0x40000000..0xe0000000; each guard inside the RAM splits it once more, so fewer data stacks, no #[ram] code or no core block makes it fit
+1 error generated.
+--- exit 1

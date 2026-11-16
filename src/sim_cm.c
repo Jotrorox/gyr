@@ -753,6 +753,8 @@ static int scs_read(struct cms *s, struct cm_core *c, uint32_t addr, uint32_t *v
 	}
 	if (!v8)
 		goto unmodelled;
+	if (cms_mpu_reg(s, off))
+		return cms_mpu_read(s, c, off, v);
 	switch (off) {
 	case 0xD24: *v = shcsr(c); return 0;
 	case 0xD28: *v = c->cfsr; return 0;
@@ -874,6 +876,8 @@ static int scs_write(struct cms *s, struct cm_core *c, uint32_t addr, uint32_t v
 		break;
 	}
 	if (v8) {
+		if (cms_mpu_reg(s, off))
+			return cms_mpu_write(s, c, off, v);
 		switch (off) {
 		case 0xD24: c->shcsr = v & 0x000F0000u; return 0;   /* the enables; SECUREFAULTENA has nothing to enable */
 		case 0xD28: c->cfsr &= ~v; return 0;   /* w1c */
@@ -903,6 +907,32 @@ static int scs_write(struct cms *s, struct cm_core *c, uint32_t addr, uint32_t v
 }
 
 /* ---- exceptions (§4) ------------------------------------------------------------------------ */
+
+/* Does core c's MPU refuse an access of size bytes at addr (§5.1)? Its
+ * first and last byte are checked: a region is at least 32 bytes. The
+ * reason is in s->why. */
+static int mpu_refuses(struct cms *s, struct cm_core *c, uint32_t addr, unsigned size, int access)
+{
+	if (!s->m.mpu || c->rv || !(c->mpu_ctrl & 1))
+		return 0;
+	int priv = c->handler || !(c->control & 1), neg = exec_prio(c, 1) < 0;
+	return cms_mpu_check(s, c, addr, access, priv, neg) != 0 ||
+	       (size > 1 && cms_mpu_check(s, c, addr + size - 1, access, priv, neg) != 0);
+}
+
+/* The exception a fault raised while another exception is entered or
+ * left is taken as (§4.1, the model's): fe itself when SHCSR enables it
+ * and it preempts both what runs and the exception `over` being entered
+ * (0: none), else HardFault with HFSR.FORCED; 0 when that HardFault
+ * cannot be taken either (execution priority -1: a lockup). */
+static int derived_fault(struct cm_core *c, int fe, int over)
+{
+	int en = (c->shcsr >> (16 + fe - EXC_MEMMANAGE)) & 1, p = group_of(c, prio_of(c, fe));
+	if (en && p < exec_prio(c, 1) && (!over || p < group_of(c, prio_of(c, over))))
+		return fe;
+	c->hfsr |= 1u << 30;
+	return exec_prio(c, 1) <= -1 ? 0 : EXC_HARDFAULT;
+}
 
 static void lockup(struct cms *s, struct cm_core *c, const char *why)
 {
@@ -967,7 +997,29 @@ static int enter(struct cms *s, struct cm_core *c, int exc, uint32_t ret, int ta
 					(align ? 0x200u : 0) | it_bits(c->itstate);
 			uint32_t w[8] = {c->r[0], c->r[1], c->r[2], c->r[3], c->r[12], c->r[14], ret, xpsr};
 			cms_exc_name(s, exc, name, sizeof name);
-			for (int k = 0; k < 8; k++) {
+			int nw = 8;
+			for (int k = 0; k < 8 && nw == 8; k++)
+				if (mpu_refuses(s, c, frame + 4u * (uint32_t)k, 4, CM_MPU_WRITE))
+					nw = k;
+			if (nw < 8) {
+				/* the MPU refuses a word of the frame (§5.1): the words below it
+				 * are stacked, the SP is the frame's, and the MemManage fault
+				 * MSTKERR (or its escalation) is taken instead of the exception */
+				char why[sizeof s->why];
+				snprintf(why, sizeof why, "the frame of %s: %.80s", name, s->why);
+				snprintf(s->why, sizeof s->why, "%s", why);
+				c->cfsr |= MM_MSTKERR;
+				int fe = derived_fault(c, EXC_MEMMANAGE, exc);
+				cmx_record_fault(s, c, fe == EXC_MEMMANAGE ? "MemManage" : "HardFault (escalated MemManage)");
+				cms_trace_event(s, c->id, c->t, "fault: %s", s->why);
+				if (!fe) {
+					lockup(s, c, "a frame the MPU refuses at execution priority -1");
+					return -1;
+				}
+				exc = fe;
+				ext = 0;
+			}
+			for (int k = 0; k < nw; k++) {
 				int x;
 				if (bus_write(s, c, frame + 4u * (uint32_t)k, 4, w[k], &x, ret) != 0) {
 					char why[200];
@@ -1133,6 +1185,16 @@ static void bus_fault(struct cms *s, struct cm_core *c, uint32_t addr)
 	}
 }
 
+/* A data access the MPU refuses (the reason in s->why): the MemManage
+ * fault DACCVIOL with the address in MMFAR (§5.1). */
+static void mem_fault(struct cms *s, struct cm_core *c, uint32_t addr)
+{
+	if (s->stop != CMS_RUNNING)
+		return;
+	c->mmfar = addr;
+	take_fault(s, c, EXC_MEMMANAGE, MM_DACCVIOL | MM_MMARVALID);
+}
+
 /* Is v a valid EXC_RETURN: ARMv6-M's three, or on ARMv8-M Main (Secure
  * state, no callee frame, §4.1) the same with FType 0 for a frame with
  * the FP state's space. */
@@ -1188,6 +1250,26 @@ static void exc_return(struct cms *s, struct cm_core *c, uint32_t v)
 		return;
 	}
 	uint32_t sp = kind == 13 ? c->psp : c->msp, w[8];
+	for (int k = 0; k < 8; k++)
+		if (mpu_refuses(s, c, sp + 4u * (uint32_t)k, 4, CM_MPU_READ)) {
+			/* the MPU refuses a word of the frame (§5.1): nothing is unstacked,
+			 * and the MemManage fault MUNSTKERR (or its escalation) is entered
+			 * with the frame left as it is */
+			char why[sizeof s->why];
+			snprintf(why, sizeof why, "the return from %s: %.80s", name, s->why);
+			snprintf(s->why, sizeof s->why, "%s", why);
+			c->cfsr |= MM_MUNSTKERR;
+			int fe = derived_fault(c, EXC_MEMMANAGE, 0);
+			cmx_record_fault(s, c, fe == EXC_MEMMANAGE ? "MemManage" : "HardFault (escalated MemManage)");
+			cms_trace_event(s, c->id, c->t, "fault: %s", s->why);
+			if (!fe) {
+				lockup(s, c, "a frame the MPU refuses at execution priority -1");
+				return;
+			}
+			c->r[14] = v;
+			enter(s, c, fe, 0, 1);
+			return;
+		}
 	for (int k = 0; k < 8; k++) {
 		int x;
 		if (bus_read(s, c, sp + 4u * (uint32_t)k, 4, &w[k], &x) != 0) {
@@ -1451,6 +1533,10 @@ static int load(struct cms *s, struct cm_core *c, uint32_t addr, unsigned size, 
 	if (addr & (size - 1)) {
 		if (unaligned_ok(s, c, addr, size, may_unalign, 1) < 0)
 			return -1;
+		if (mpu_refuses(s, c, addr, size, CM_MPU_READ)) {
+			mem_fault(s, c, addr);
+			return -1;
+		}
 		uint32_t w = 0;
 		for (unsigned k = 0; k < size; k++) {
 			uint32_t b;
@@ -1463,6 +1549,10 @@ static int load(struct cms *s, struct cm_core *c, uint32_t addr, unsigned size, 
 		*v = w;
 		*cyc += x + 1;
 		return 0;
+	}
+	if (mpu_refuses(s, c, addr, size, CM_MPU_READ)) {
+		mem_fault(s, c, addr);
+		return -1;
 	}
 	if (bus_read(s, c, addr, size, v, &x) != 0) {
 		bus_fault(s, c, addr);
@@ -1479,6 +1569,10 @@ static int store(struct cms *s, struct cm_core *c, uint32_t addr, unsigned size,
 	if (addr & (size - 1)) {
 		if (unaligned_ok(s, c, addr, size, may_unalign, 0) < 0)
 			return -1;
+		if (mpu_refuses(s, c, addr, size, CM_MPU_WRITE)) {
+			mem_fault(s, c, addr);
+			return -1;
+		}
 		for (unsigned k = 0; k < size; k++)
 			if (bus_write(s, c, addr + k, 1, (v >> (8 * k)) & 0xFF, &x, c->ipc) != 0) {
 				bus_fault(s, c, addr + k);
@@ -1486,6 +1580,10 @@ static int store(struct cms *s, struct cm_core *c, uint32_t addr, unsigned size,
 			}
 		*cyc += x + 1;
 		return 0;
+	}
+	if (mpu_refuses(s, c, addr, size, CM_MPU_WRITE)) {
+		mem_fault(s, c, addr);
+		return -1;
 	}
 	if (bus_write(s, c, addr, size, v, &x, c->ipc) != 0) {
 		bus_fault(s, c, addr);
@@ -1679,7 +1777,15 @@ static void exec(struct cms *s, struct cm_core *c)
 	unsigned fx = 0;
 	uint16_t hw1, hw2 = 0;
 	s->ins_miss = 0;
-	if (fetch16(s, pc, &hw1, &fx) != 0 || (cm_is32(hw1) && fetch16(s, pc + 2, &hw2, &fx) != 0)) {
+	/* 2: the MPU refuses the fetch (§5.1), 1: the bus does */
+	int bad = mpu_refuses(s, c, pc, 2, CM_MPU_EXEC) ? 2 : fetch16(s, pc, &hw1, &fx) != 0;
+	if (!bad && cm_is32(hw1))
+		bad = mpu_refuses(s, c, pc + 2, 2, CM_MPU_EXEC) ? 2 : fetch16(s, pc + 2, &hw2, &fx) != 0;
+	if (bad == 2) {
+		take_fault(s, c, EXC_MEMMANAGE, MM_IACCVIOL);   /* MMFAR is not written */
+		return;
+	}
+	if (bad) {
 		if (v8m(s)) {
 			int r = cms_region_of(s, pc);
 			if (r >= 0 && (s->m.regions[r].kind == CM_MEM_PERIPH || !s->m.regions[r].exec))
@@ -2823,7 +2929,16 @@ uint32_t cms_reg(const struct cms *s, int core, int r)
 	case CMS_R_SHCSR: return c->shcsr;   /* the enables */
 	case CMS_R_CCR: return c->ccr;
 	case CMS_R_MONITOR: return c->excl;
-	default: return r >= CMS_R_S0 ? c->s[r - CMS_R_S0] : c->r[r];
+	case CMS_R_MMFAR: return c->mmfar;
+	case CMS_R_MPU_CTRL: return c->mpu_ctrl;
+	case CMS_R_MPU_RNR: return c->mpu_rnr;
+	case CMS_R_MPU_MAIR0: return c->mpu_mair[0];
+	default:
+		if (r >= CMS_R_MPU_RLAR0)
+			return c->mpu_rlar[r - CMS_R_MPU_RLAR0];
+		if (r >= CMS_R_MPU_RBAR0)
+			return c->mpu_rbar[r - CMS_R_MPU_RBAR0];
+		return r >= CMS_R_S0 ? c->s[r - CMS_R_S0] : c->r[r];
 	}
 }
 
@@ -2862,8 +2977,16 @@ void cms_set_reg(struct cms *s, int core, int r, uint32_t v)
 	case CMS_R_SHCSR: c->shcsr = v & 0x000F0000u; break;
 	case CMS_R_CCR: c->ccr = (v & 0x518u) | 0x201u; break;
 	case CMS_R_MONITOR: c->excl = v & 1; break;
+	case CMS_R_MMFAR: c->mmfar = v; break;
+	case CMS_R_MPU_CTRL: c->mpu_ctrl = v & 7; break;
+	case CMS_R_MPU_RNR: c->mpu_rnr = v & 0xFF; break;
+	case CMS_R_MPU_MAIR0: c->mpu_mair[0] = v; break;
 	default:
-		if (r >= CMS_R_S0)
+		if (r >= CMS_R_MPU_RLAR0)
+			c->mpu_rlar[r - CMS_R_MPU_RLAR0] = v & 0xFFFFFFEFu;
+		else if (r >= CMS_R_MPU_RBAR0)
+			c->mpu_rbar[r - CMS_R_MPU_RBAR0] = v;
+		else if (r >= CMS_R_S0)
 			c->s[r - CMS_R_S0] = v;
 		else
 			c->r[r] = v;

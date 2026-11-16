@@ -1,0 +1,16 @@
+stop      bootsel (core 0)
+time      1642413 cycles (10.949 ms), 1479338 executed, 0 asleep (0.000 us)
+boot      the boot ROM's start: the IMAGE_DEF at 0x10000010, entered through the vector table at 0x10000000
+core 1    held
+stack     core 0: 532408 bytes (lowest MSP 0x20000040)
+exception core 0: 1 taken, 0 tail-chained, nested 1 deep
+fault     core 0 at 0x1000019c (cycle 1477770): HardFault (escalated UsageFault): the stack pointer would be 0x2000003c, below MSPLIM 0x20000040
+bootsel   the boot ROM's reboot(0x102, 10, 0x0, 0x0) at 1642413 (10.949 ms): the rp2350 reboots into BOOTSEL, its USB drive, after 10 ms
+clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
+timer     TIMER0: 9774 us counted, 0 alarms fired
+timer     TIMER1: 0 us counted, 0 alarms fired
+guard     trap word 0x4300: stack overflow in 'guard: main stack' (row 0) at 0x2000003f
+--- stderr
+mote: error: the stack reached 532408 bytes, more than the bound of 16 bytes that mote stack computed
+1 error generated.
+--- exit 1

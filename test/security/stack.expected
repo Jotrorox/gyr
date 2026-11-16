@@ -1,0 +1,13 @@
+stack of main: 12 bytes
+      0  __reset         no frame
+     12  hal.devices.rp2350.core_launch 12 pushed
+recursion off the deepest paths: 12 bytes with what it calls
+     12  core1.climb ×3 recursive: 3 × 4 bytes (each activation's frame and the stack arguments it pushes)
+worst case 12 bytes: main (no interrupts)
+stack of core 1: 20 bytes
+      0  __core1         no frame
+      8  core.1          8 pushed
+     12  core1.climb ×3 recursive: 3 × 4 bytes (each activation's frame and the stack arguments it pushes)
+core 0: 12 bytes, stack from 0x20081ff8 down to 0x20081fec; its guard ends at 0x20081020, 4044 bytes spare
+core 1: 20 bytes, stack from 0x20081000 down to 0x20080fec; its guard ends at 0x20000040, 528300 bytes spare
+--- exit 0

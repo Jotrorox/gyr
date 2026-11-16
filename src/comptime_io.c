@@ -1263,6 +1263,34 @@ int ct_toml_programs(const struct program *p, struct ct_program_cfg *v, int max,
 	return n;
 }
 
+/* [security] (docs/security.md §1): mpu, "guard" (the startup programs the
+ * part's memory protection from the layout) or "off". */
+static void toml_security_key(struct toml *t, struct ct_project *pr)
+{
+	char key[64], v[64];
+	uint32_t ka, kb;
+	if (toml_key(t, key, sizeof key, &ka, &kb, "security") != 0)
+		return;
+	uint32_t va = t->i;
+	if (strcmp(key, "mpu")) {
+		error_at(tspan(t, ka, kb), "unknown key '%s' in [security]; expected mpu", key);
+		t->errors++;
+		skip_line(t);
+		return;
+	}
+	static const char what[] = "\"guard\" or \"off\", as in mpu = \"guard\"";
+	if (toml_str_value(t, v, sizeof v, "security", "mpu", what) != 0)
+		return;
+	if (strcmp(v, "guard") && strcmp(v, "off")) {
+		error_at(tspan(t, va, t->i), "[security] mpu must be %s, not \"%s\"", what, v);
+		t->errors++;
+		return;
+	}
+	pr->cfg.mpu = v[0] == 'g' ? CFG_MPU_GUARD : CFG_MPU_OFF;
+	pr->cfg.mpu_sp = tspan(t, va, t->i);
+	toml_eol(t, "security");
+}
+
 static int toml_load(struct ct_project *pr, const char *path)
 {
 	int file = diag_load_file(path);
@@ -1271,6 +1299,7 @@ static int toml_load(struct ct_project *pr, const char *path)
 	const struct source_file *f = diag_file((uint32_t)file);
 	struct toml t = {(uint32_t)file, f->text, 0, f->len, 0};
 	int in_comptime = 0, in_build = 0, in_target = 0, in_flash = 0, in_memory = 0, in_std = 0;
+	int in_security = 0;
 	uint32_t in_core = 0;
 	char part[40] = "", table[48] = "";
 	while (t.i < t.len) {
@@ -1292,6 +1321,7 @@ static int toml_load(struct ct_project *pr, const char *path)
 			in_flash = b - a == 5 && !strncmp(t.s + a, "flash", 5);
 			in_memory = b - a == 6 && !strncmp(t.s + a, "memory", 6);
 			in_std = b - a == 3 && !strncmp(t.s + a, "std", 3);
+			in_security = b - a == 8 && !strncmp(t.s + a, "security", 8);
 			part[0] = 0;
 			/* [core.N]: the block of core N, 1 to 3 (docs/cores.md §2) */
 			in_core = 0;
@@ -1340,6 +1370,10 @@ static int toml_load(struct ct_project *pr, const char *path)
 		}
 		if (in_core) {
 			toml_core_key(&t, pr, in_core, table);
+			continue;
+		}
+		if (in_security) {
+			toml_security_key(&t, pr);
 			continue;
 		}
 		if (part[0]) {

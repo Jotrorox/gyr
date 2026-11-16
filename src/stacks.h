@@ -49,6 +49,7 @@ struct ds_value {
 
 struct ds_stack {
 	uint32_t base, share;  /* in the region: offset and bytes */
+	uint32_t guard_at;     /* with ds_info.guard: where its guard starts, the stack's end */
 	uint32_t need;         /* proven high-water mark; DS_INF for a checked stack */
 	uint8_t checked;       /* every push compares the top with the limit */
 	const char *pinned;    /* a named stack of [memory] stacks: its name (§11.1) */
@@ -66,6 +67,8 @@ struct ds_info {
 	uint8_t from_toml;     /* declared by mote.toml */
 	uint8_t has_region;    /* a part with datastacks: shares and the region exist */
 	uint8_t align;         /* a value's header is aligned to this (1 or 4) */
+	uint32_t guard;        /* [security] mpu = "guard": the bytes of the guard above each
+				* stack (docs/security.md §3); 0: none */
 	/* Per function with a body that pushes through a parameter or its
 	 * result: the bits of ds_pushed(). */
 	struct node **pfn;

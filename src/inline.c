@@ -103,7 +103,8 @@ static int is_call(const struct ir_insn *in)
  * lowering) the future or spawn of an async one. */
 static int is_ref_insn(const struct ir_insn *in)
 {
-	return (in->op == IR_CALL || in->op == IR_FUTURE || in->op == IR_SPAWN) && in->callee;
+	return (in->op == IR_CALL || in->op == IR_FUTURE || in->op == IR_SPAWN ||
+		in->op == IR_FNADDR) && in->callee;
 }
 
 /* Marks every function that can reach itself through calls. */
@@ -2025,7 +2026,8 @@ static uint32_t sweep_uncalled(struct inl *S)
 			struct ir_func *f = ir->funcs[i];
 			int keep = f->mark >= S->n || refs[f->mark] || S->keep[f->mark] ||
 				   !(f->flags & IRF_LOWERED) ||
-				   (f->flags & (IRF_ISR | IRF_MAIN | IRF_START | IRF_TRAP | IRF_INIT));
+				   (f->flags & (IRF_ISR | IRF_MAIN | IRF_START | IRF_TRAP | IRF_INIT |
+						IRF_CCALLBACK));
 			for (uint32_t s = 0; !keep && s < ir->nstates; s++)
 				keep = ir->states[s]->poll == f || ir->states[s]->cancel == f;
 			if (keep)

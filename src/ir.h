@@ -84,6 +84,7 @@ enum ir_space {
 	X(NEXT_VARIANT, "next_variant", 0)          \
 	X(SET_TAG, "set_tag", 0)                    \
 	X(CALL, "call", 0)                          \
+	X(FNADDR, "fnaddr", 0)                      \
 	X(INTRINSIC, "intrinsic", 0)                \
 	X(CHECK_ADD, "check_add", IR_CHECK)         \
 	X(CHECK_SUB, "check_sub", IR_CHECK)         \
@@ -189,7 +190,7 @@ struct ir_insn {
 				* register of an aggregate result, or IR_NONE */
 	uint32_t *succ;        /* terminators: successor blocks */
 	uint32_t nsucc;
-	struct ir_func *callee;    /* CALL, FUTURE, SPAWN */
+	struct ir_func *callee;    /* CALL, FUTURE, SPAWN; FNADDR: the function whose address */
 	struct ir_static *glob;    /* GLOBAL */
 	const char *name;      /* LOAD/STORE/FIELD_RMW io: the register;
 				* FIELD, PAYLOAD: the field or variant;
@@ -233,6 +234,10 @@ enum {
 				 * start the other cores (docs/cores.md §6) */
 	IRF_SHARED = 4096,     /* core 0's function that every program calls: ir_merge_copies
 				 * found core k's copy the same and removed it (docs/cores.md §2) */
+	IRF_EXTERN = 8192,     /* an extern "C" function (docs/cabi.md §4): a signature without
+				 * a body, C symbol decl->name, called by the C convention */
+	IRF_CCALLBACK = 16384, /* a #[c_callback] fn (docs/cabi.md §6): C may call it, by the
+				 * address fnaddr gives or by its name, so it is an entry point */
 };
 
 struct ir_func {
@@ -262,6 +267,9 @@ struct ir_func {
 	/* The program (core) it belongs to (docs/cores.md §2): 0 for fn main's,
 	 * k for the block of core k, set when the programs are linked. */
 	uint8_t core;
+	/* IRF_EXTERN: the stack its calls may use, #[stack_bound(N)], or 0 for
+	 * [c] stack_bound's (docs/cabi.md §7). */
+	uint32_t c_stack;
 	struct ir_reg *regs;
 	uint32_t nregs, capregs;
 	struct ir_slot *slots;

@@ -47,6 +47,18 @@ static int assignable(struct type *g, struct type *w)
 		return 1;
 	if (g->kind == TY_INTLIT)
 		return (w->kind == TY_INT && !(w->flags & INT_VAR)) || has_int_bound(w);
+	if (w->kind == TY_PTR) {
+		/* A raw pointer of C (docs/cabi.md §2) takes a pointer, a reference
+		 * to what it points at, or a ?&T; a *mut T only what may be written. */
+		const struct type *r = g->kind == TY_OPTION ? g->a : g;
+		if (g->kind == TY_PTR)
+			return ty_match(w->a, g->a) && (!(w->sub & REF_MUT) || (g->sub & REF_MUT));
+		if (r->kind != TY_REF || r->b || !ty_match(w->a, r->a))
+			return 0;
+		if ((w->sub & REF_MUT) && !(r->sub & REF_MUT))
+			return 0;
+		return !r->name || !strcmp(r->name, "ram") || (!strcmp(r->name, "flash") && !(w->sub & REF_MUT));
+	}
 	if (g->kind != w->kind) {
 		/* References are transparent: a &T reads as a T. */
 		return g->kind == TY_REF && !g->b && w->kind != TY_REF && ty_match(w, g->a) &&
@@ -1369,6 +1381,12 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 		}
 		args_loose(c, x);
 		return t_error;
+	case TY_PTR:   /* all Mote does with a raw pointer but pass it on (docs/cabi.md §2) */
+		if (!strcmp(m, "is_null")) {
+			argc_is(x, 0, m);
+			return t_bool;
+		}
+		break;
 	case TY_OPTION:
 		if (!strcmp(m, "unwrap") || !strcmp(m, "expect"))
 			return unwrap(c, x, t);
@@ -1893,6 +1911,9 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 	for (uint32_t j = 0; j < np; j++) {
 		struct node *a = slot[j];
 		if (a->kind == N_TRAILING) {
+			if (fnode && (fnode->flags & NF_EXTERN))
+				error_at(a->sp, "a block cannot be passed to C: %s takes a #[c_callback] fn, by "
+					 "its name", what);
 			trailing(c, a, ps[j]);
 			continue;
 		}
@@ -1939,6 +1960,19 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 			coerce(c, a, done[j], ps[j]);
 		else
 			expect(c, a, ps[j]);
+		/* A function C is handed (docs/cabi.md §6): a #[c_callback] fn, by name. */
+		if (fnode && (fnode->flags & NF_EXTERN) && ps[j]->kind == TY_FN) {
+			struct node *v = a;
+			while (v->kind == N_PAREN && v->a)
+				v = v->a;
+			struct decl *d = v->kind == N_IDENT || v->kind == N_MEMBER ? v->decl : NULL;
+			while (d && d->kind == DK_IMPORT && d->target)
+				d = d->target;
+			if (!d || d->kind != DK_FN || !d->node || !fn_is_c_callback(d->node))
+				error_at(a->sp, "argument '%s' of %s is a function C will call: only a fn "
+					 "marked #[c_callback] can be passed, by its name",
+					 j < fnode->n ? fnode->list[j]->name : "?", what);
+		}
 	}
 	if (x == c->spawn_call && fnode && (ft->sub & FN_ASYNC))
 		c->spawn_busy = t_busy(fd, ps, np);

@@ -27,6 +27,9 @@ struct tc {
 	 * for it from f's parameter types as the call instantiates them. */
 	struct node *spawn_call;
 	struct type *spawn_busy;
+	/* A raw pointer type may be written here: an extern "C" or #[c_callback]
+	 * signature, a field of a c-layout struct (docs/cabi.md §2). */
+	int c_ok;
 };
 
 extern struct type *t_error, *t_unit, *t_never, *t_bool, *t_intlit, *t_usize, *t_u8, *t_type;
@@ -41,6 +44,13 @@ struct type *t_busy(struct decl *fn, struct type **params, uint32_t n);  /* type
 struct type *t_fn(struct type **params, uint32_t n, struct type *ret, int async);
 struct type *t_named(int kind, struct decl *d, struct type **args, uint32_t n);
 struct type *t_wrap(int kind, struct type *a);   /* FUTURE, HANDLE, RANGE */
+struct type *t_ptr(struct type *target, int mut);   /* *T, *mut T (docs/cabi.md §2) */
+/* Why a value of type t cannot cross extern "C" (docs/cabi.md §2), into
+ * buf, or NULL when it can. ret: as a result; field: inside a c-layout
+ * struct or behind a pointer. */
+const char *c_repr_why(struct type *t, int ret, int field, char *buf, size_t n);
+/* Does fn carry #[c_callback]? */
+int fn_is_c_callback(const struct node *fn);
 struct type *t_opaque(const char *name, struct type **args, uint32_t n);
 struct type *t_unitq(const char *name);
 /* Program types (docs/program.md §4); state is one of PT_*. */

@@ -1153,3 +1153,19 @@ const char *link_input(const struct link *L, uint32_t k, const uint8_t **sha, ui
 		*size = (uint32_t)L->in[k].size;
 	return L->in[k].name;
 }
+
+int link_referenced(const struct link *L, const char *name)
+{
+	const struct lk_global *g = lk_global((struct link *)L, name, 0);
+	return g && g->state == LG_PROVIDED && g->nwant > 0;
+}
+
+uint32_t link_wanters(const struct link *L, const char *name, const char **out, uint32_t max)
+{
+	const struct lk_global *g = lk_global((struct link *)L, name, 0);
+	if (!g)
+		return 0;
+	for (uint32_t i = 0; i < g->nwant && i < LINK_MAX_WANTERS && i < max; i++)
+		out[i] = g->want[i]->name;
+	return g->nwant;
+}

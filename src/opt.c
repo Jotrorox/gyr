@@ -19,6 +19,7 @@
  * recurses: the analyses are worklists over blocks, the walk is a queue. */
 
 #include "opt.h"
+#include "cabi.h"
 #include "ast.h"
 #include "comptime.h"
 #include "cores.h"
@@ -164,7 +165,8 @@ static int is_instance(const struct ir_func *f)
 
 static int has_callee(const struct ir_insn *in)
 {
-	return (in->op == IR_CALL || in->op == IR_FUTURE || in->op == IR_SPAWN) && in->callee;
+	return (in->op == IR_CALL || in->op == IR_FUTURE || in->op == IR_SPAWN ||
+		in->op == IR_FNADDR) && in->callee;
 }
 
 static struct node *attr_of(const struct node *fn, int kind)
@@ -622,6 +624,65 @@ static int bind_handlers(struct ir_program *ir, int mode, arena *a, struct walk 
 	return errors - before;
 }
 
+/* The C boundary's entry points (docs/passes.md §2, docs/cabi.md §6): a
+ * #[c_callback] fn the program hands to C (a fnaddr the walk met) may be
+ * called with anything, and so may one the linked C objects call by its
+ * name; rooting those reaches more extern functions, which pull in more
+ * objects, so link and walk until nothing is new. A core block's program
+ * calls no C: its callbacks would be core 0's. Returns the errors. */
+static int c_entries(struct ir_program *ir, int mode, arena *a, struct walk *w, uint32_t *cap,
+		     int errors)
+{
+	int before = errors;
+	for (int round = 0; !errors; round++) {
+		int more = 0;
+		for (uint32_t i = 0; i < ir->nfuncs; i++) {
+			struct ir_func *f = ir->funcs[i];
+			if (ir->core && (f->flags & (IRF_EXTERN | IRF_CCALLBACK))) {
+				error_at(f->sp, "core %u's program reaches the C boundary at '%s': extern \"C\" "
+					 "functions and #[c_callback] fns are core 0's (docs/cabi.md §9)",
+					 ir->core, f->name);
+				return errors - before + 1;
+			}
+			if ((f->flags & IRF_CCALLBACK) && f->decl && !is_entry_decl(ir, f->decl)) {
+				add_entry(ir, f, cap);
+				more = 1;
+			}
+		}
+		if (cabi_uses_c(ir) && !ir->core) {
+			arena la = {0};
+			int failed = 0;
+			const struct manifest *m = ir->p->manifest;
+			int rv = m && m->arch && !strncmp(m->arch, "Rv32", 4);
+			struct link *L = m && m->arch && (rv || !strncmp(m->arch, "Arm", 3))
+				? cabi_link(ir, &la, rv ? LINK_RV32 : LINK_THUMB,
+					    rv ? strstr(m->arch, "e") != NULL : !strcmp(m->arch, "ArmV8mMain"),
+					    &failed)
+				: NULL;
+			struct decl *want[64];
+			uint32_t n = L ? cabi_wanted_callbacks(ir, L, want, 64) : 0;
+			errors += failed;
+			for (uint32_t i = 0; i < n && !errors; i++) {
+				struct ir_func *f = want[i]->node ? entry_of(ir, want[i]->node, &errors) : NULL;
+				if (f) {
+					add_entry(ir, f, cap);
+					more = 1;
+				}
+			}
+			arena_free(&la);
+		}
+		if (!more || errors)
+			break;
+		walk(ir, mode, a, w);
+		errors += w->errors;
+		if (round > 64) {
+			error_plain("the C objects and the callbacks they call do not settle");
+			errors++;
+		}
+	}
+	return errors - before;
+}
+
 /* ir->vectors: each vector a kept handler binds, by number. */
 static void build_vectors(struct ir_program *ir)
 {
@@ -778,6 +839,7 @@ int pass_reach(struct ir_program *ir)
 	walk(ir, WALK_REACH, &a, &w);
 	errors += w.errors;
 	errors += bind_handlers(ir, WALK_REACH, &a, &w, &cap, errors);
+	errors += c_entries(ir, WALK_REACH, &a, &w, &cap, errors);
 	errors += vector_clash(ir);
 	errors += edge_unarmed(ir);
 	/* The trap handler's hook (docs/avr.md §7): one, fn on_trap(t: Trap)
@@ -2022,7 +2084,7 @@ static int mconst_run(struct ir_program *ir, int final, struct opt_fold *st, are
 		F->val = arena_alloc(a, (f->nregs ? f->nregs : 1) * sizeof *F->val);
 		F->exec = arena_alloc(a, (f->nblocks ? f->nblocks : 1));
 		F->param = arena_alloc(a, (f->nparams ? f->nparams : 1) * sizeof *F->param);
-		F->ret = LTOP;
+		F->ret = f->flags & IRF_EXTERN ? LBOT : LTOP;   /* C's result is anything */
 		for (uint32_t r = 0; r < f->nregs; r++)
 			F->val[r] = LTOP;
 		for (uint32_t p = 0; p < f->nparams; p++)

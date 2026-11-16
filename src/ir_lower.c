@@ -665,6 +665,12 @@ static const char *fn_name(struct lower *L, struct decl *fd, struct type **targs
 /* The instance of fd for these type arguments and parameter spaces,
  * created (with its signature, not yet its body) if it is new. NULL
  * after an error. */
+/* What a register holds for a function C calls: an address (docs/ir.md §2). */
+static struct type *c_fn_ptr(void)
+{
+	return t_ptr(t_u8, 0);
+}
+
 static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type **targs,
 				  uint32_t nt, const uint8_t *spaces, uint32_t ns,
 				  const uint32_t *dskey, uint32_t nk, span at)
@@ -746,6 +752,18 @@ static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type 
 	}
 	if (!strcmp(fd->name, "main") && fd->mod && !strcmp(fd->mod->name, "main"))
 		g->flags |= IRF_MAIN;
+	/* docs/cabi.md §4, §6: C's function, a signature whose body is linked; a
+	 * function C may call. */
+	int is_extern = (fn->flags & NF_EXTERN) && !fn->c && !attr(fn, ATTR_INTRINSIC);
+	if (is_extern) {
+		g->flags |= IRF_EXTERN | IRF_LOWERED;
+		uint64_t n;
+		if ((a = attr(fn, ATTR_STACK_BOUND)) && a->n == 1 && a->list[0]->kind == N_INT &&
+		    int_literal(a->list[0], &n) == 0)
+			g->c_stack = (uint32_t)n;
+	}
+	if (attr(fn, ATTR_C_CALLBACK))
+		g->flags |= IRF_CCALLBACK;
 
 	/* The signature, in the instance's types. */
 	struct type *ft = fd->ty;
@@ -792,6 +810,8 @@ static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type 
 			pt = t_ref(pt->a, pt->sub & REF_MUT, spname(L, si < ns ? spaces[si++] : IRS_RAM),
 				   NULL);
 		pt = gview(pt);
+		if (is_extern && pt->kind == TY_FN)   /* a function's address */
+			pt = c_fn_ptr();
 		w = bad_type(pt, 0, fpu32(L));
 		if (!w && pt->kind == TY_UNIT)
 			w = "a parameter of type ()";
@@ -4101,7 +4121,8 @@ static struct val direct_call(struct lower *L, struct node *x, struct decl *fd, 
 			 "not inside a comptime evaluation", fd->name);
 		stop(L);
 	}
-	if (!fnode->c && !attr(fnode, ATTR_INTRINSIC))
+	int is_extern = (fnode->flags & NF_EXTERN) && !fnode->c && !attr(fnode, ATTR_INTRINSIC);
+	if (!fnode->c && !attr(fnode, ATTR_INTRINSIC) && !is_extern)
 		unsupported(L, sp, "calling '%s', which has no body", fd->name);
 	if (is_type_fn(fnode) || has_type_param(ft))
 		unsupported(L, sp, "calling '%s', which takes or returns types", fd->name);
@@ -4172,7 +4193,7 @@ static struct val direct_call(struct lower *L, struct node *x, struct decl *fd, 
 				unsupported(L, sp, "a call of '%s' whose type argument '%s' cannot be told "
 					    "from the call", fd->name, gens->list[i]->name);
 	}
-	if (has_fn_param(ft)) {
+	if (has_fn_param(ft) && !is_extern) {
 		if (mode != M_CALL || (fnode->flags & NF_ASYNC))
 			unsupported(L, sp, "spawning or awaiting a function with fn parameters");
 		return expand(L, x, fd, targs, nt, slot, d);
@@ -4185,6 +4206,31 @@ static struct val direct_call(struct lower *L, struct node *x, struct decl *fd, 
 		struct type *pt = subst(ft->list[j], gens, targs, nt), *actual = NULL;
 		if (!slot[j])
 			unsupported(L, sp, "a call with a missing argument");
+		if (is_extern && pt->kind == TY_FN) {
+			/* A #[c_callback] fn handed to C: its address (docs/cabi.md §6). */
+			struct node *v = unparen(slot[j]);
+			struct decl *cd = v && (v->kind == N_IDENT || v->kind == N_MEMBER) ? real(v->decl) : NULL;
+			struct ir_func *cb = cd && cd->kind == DK_FN && cd->node && ir_lowered_alone(cd->node)
+				? instance(L, cd, NULL, 0, NULL, 0, slot[j]->sp) : NULL;
+			if (!cb || !(cb->flags & IRF_CCALLBACK))
+				unsupported(L, slot[j]->sp, "passing C a function that is not a #[c_callback] fn");
+			struct ir_insn fa = mk(IR_FNADDR, slot[j]->sp);
+			fa.callee = cb;
+			fa.dst = new_reg(L, c_fn_ptr(), NULL);
+			emit(L, &fa);
+			args[j] = OR(fa.dst);
+			continue;
+		}
+		if (is_extern && pt->kind == TY_PTR) {
+			/* A raw pointer: the reference or pointer given, as it is
+			 * (docs/cabi.md §2). */
+			struct type *at = nty(L, slot[j]);
+			struct val v = rv(L, slot[j], at);
+			if (v.kind != V_REG)
+				unsupported(L, slot[j]->sp, "this argument for a raw pointer");
+			args[j] = rty(L, v.reg) == pt ? opnd(v) : OR(op1(L, IR_CAST, pt, v, slot[j]->sp));
+			continue;
+		}
 		args[j] = arg_val(L, slot[j], pt, slot[j] == recv, &actual);
 		if (space_generic(ft->list[j]))
 			spaces[ns++] = (uint8_t)rsp(actual);
@@ -4817,6 +4863,13 @@ static struct val method(struct lower *L, struct node *x, struct dest *d, int mo
 			struct ir_opnd o = opnd(v);
 			intrinsic(L, IRI_SPIN, NULL, NULL, &o, 1, IR_NONE, sp);
 			return vnone();
+		}
+		break;
+	case TY_PTR:
+		if (!strcmp(m, "is_null")) {   /* docs/cabi.md §2 */
+			struct val v = rv(L, recv, t);
+			struct val z = vreg(op1(L, IR_CAST, t_usize, v, sp), t_usize);
+			return deliver(L, vreg(op2(L, IR_EQ, t_bool, z, vimm(0, t_usize), sp), t_bool), d, sp);
 		}
 		break;
 	case TY_HANDLE:

@@ -108,6 +108,12 @@ const uint8_t *link_bytes(const struct link *L, int region);
  * set for a Thumb function): 0, or -1 when no object defines it. */
 int link_symbol(const struct link *L, const char *name, uint32_t *addr);
 
+/* Does a linked object reference the provided symbol name? */
+int link_referenced(const struct link *L, const char *name);
+/* The objects that reference symbol name, at most max of them into out
+ * (their names); returns how many there are. */
+uint32_t link_wanters(const struct link *L, const char *name, const char **out, uint32_t max);
+
 /* The linked objects, in link order: `libcrc.a(crc32.o)`, and its bytes
  * and address in each region. */
 struct link_object_info {

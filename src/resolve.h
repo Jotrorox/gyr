@@ -139,6 +139,20 @@ struct project_cfg {
 };
 enum { CFG_EXEC_DEFAULT, CFG_EXEC_MICRO, CFG_EXEC_FULL };
 
+/* An accelerated trait the program uses and what it resolved to
+ * (docs/accel.md §2, accel.h). */
+#define ACCEL_MAX 8      /* accelerated traits in one program */
+#define ACCEL_NAME 48    /* a trait's or an engine's name */
+enum { ACCEL_AUTO, ACCEL_SOFT, ACCEL_HARD };
+struct module;
+struct accel_choice {
+	const char *name;       /* interned: "sha256" */
+	struct module *soft;    /* the module of the trait and its software implementation */
+	struct module *hard;    /* the engine's module, when the trait resolved to it */
+	const char *engine;     /* interned: the manifest's engine for it, "" for none */
+	uint8_t cfg;            /* [accel] NAME of mote.toml: ACCEL_* */
+};
+
 struct fmt_table;
 struct ds_info;
 
@@ -174,6 +188,9 @@ struct program {
 	 * core N's program runs the full one ([core.N] exec, --exec N=…, else
 	 * the image's, exec_full). Set by the driver with exec_full. */
 	uint8_t core_full[4];
+	/* The accelerated traits of the loaded modules (accel_load). */
+	struct accel_choice accel[ACCEL_MAX];
+	uint32_t naccel;
 	struct module **mods;
 	uint32_t nmods, capmods;
 	struct symtab builtins;
@@ -302,7 +319,7 @@ void program_free(struct program *p);
 
 /* Known attributes; ATTR nodes get op = ATTR_x + 1 after resolution. */
 #define ATTR_NAMES(X) \
-	X(BENCH, "bench") X(CHECKFREE, "checkfree") X(CLAIM, "claim") \
+	X(ACCEL, "accel") X(BENCH, "bench") X(CHECKFREE, "checkfree") X(CLAIM, "claim") \
 	X(COMPTIME, "comptime") X(DISPATCH, "dispatch") \
 	X(EXECUTOR, "executor") X(FORMAT, "format") X(INTRINSIC, "intrinsic") X(ISR, "isr") \
 	X(ISR_SAFE, "isr_safe") X(POOL, "pool") X(RAM, "ram") X(RECURSIVE, "recursive") \

@@ -57,6 +57,22 @@ pub struct Pin {
 // claims a pin, once per program. n is its number.
 pub struct DmaChannel<n: u8> {}
 
+// An accelerator engine (docs/accel.md §4): a part names one constant per
+// engine it has (SHA256, TRNG, SNIFFER), and the engine's module in
+// hal.accel claims it as a function claims a pin, once per program. id
+// tells the part's engines apart.
+pub struct Engine {
+    pub id: u8,
+}
+
+// An entry of a manifest's ACCEL (docs/accel.md §2): the accelerated trait
+// by the name its module states (`ACCEL` of std.crypto.sha256: "sha256"),
+// and the engine that implements it, the module hal.accel.ENGINE.
+pub struct Accel {
+    pub name: Str,
+    pub engine: Str,
+}
+
 // What a pin interrupt can detect.
 pub struct Sense {
     pub low: bool,

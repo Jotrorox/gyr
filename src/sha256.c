@@ -27,7 +27,7 @@ static uint32_t rotr(uint32_t x, int n)
 }
 
 /* One block (§6.2.2): the message schedule, then 64 rounds. */
-static void compress(uint32_t h[8], const uint8_t *p)
+void sha256_compress(uint32_t h[8], const uint8_t *p)
 {
 	uint32_t w[64];
 	for (int t = 0; t < 16; t++)
@@ -90,10 +90,10 @@ void sha256_update(struct sha256 *s, const void *data, size_t n)
 		n -= take;
 		if (have + take < SHA256_BLOCK)
 			return;
-		compress(s->h, s->buf);
+		sha256_compress(s->h, s->buf);
 	}
 	for (; n >= SHA256_BLOCK; p += SHA256_BLOCK, n -= SHA256_BLOCK)
-		compress(s->h, p);
+		sha256_compress(s->h, p);
 	if (n)
 		memcpy(s->buf, p, n);
 }
@@ -107,13 +107,13 @@ void sha256_final(struct sha256 *s, uint8_t out[SHA256_LEN])
 	s->buf[have++] = 0x80;
 	if (have > 56) {
 		memset(s->buf + have, 0, SHA256_BLOCK - have);
-		compress(s->h, s->buf);
+		sha256_compress(s->h, s->buf);
 		have = 0;
 	}
 	memset(s->buf + have, 0, 56 - have);
 	for (int i = 0; i < 8; i++)
 		s->buf[56 + i] = (uint8_t)(bits >> (56 - 8 * i));
-	compress(s->h, s->buf);
+	sha256_compress(s->h, s->buf);
 	for (int i = 0; i < 8; i++) {
 		out[4 * i] = (uint8_t)(s->h[i] >> 24);
 		out[4 * i + 1] = (uint8_t)(s->h[i] >> 16);

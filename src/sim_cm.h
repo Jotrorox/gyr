@@ -336,6 +336,7 @@ extern const struct cms_periph_ops *const cms_periph_kinds[];
 extern const struct cms_periph_ops cms_resets_ops, cms_xosc_ops, cms_pll_ops, cms_watchdog_ops,
 	cms_clocks_ops, cms_timer_ops, cms_pads_ops, cms_sio_ops, cms_pl011_ops, cms_iobank_ops, cms_ticks_ops,
 	cms_absent_ops, cms_pio_ops, cms_ssi_ops, cms_qspipads_ops, cms_dma_ops;
+extern const struct cms_periph_ops cms_sha256_ops, cms_trng_ops;   /* sim_accel.c */
 /* What the RP2 models share across their files (sim_rp2.c, sim_pio.c):
  * every pin's input as the IO bank gives it to the peripherals; whether
  * the block is held in reset (an access is then a simulator error, after

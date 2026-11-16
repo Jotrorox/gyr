@@ -785,9 +785,9 @@ static const char *const tier_needs[4][TIER_NEEDS] = {
 
 /* The part's capability set as `name = value` entries: what CAPS and
  * DEVICE declare (docs/manifest.md §17). At most 13. */
-#define CAPS_MAX 16
+#define CAPS_MAX (13 + MF_MAX_ACCEL)
 struct cap {
-	char name[16], value[24];
+	char name[24], value[24];
 };
 
 struct caps {
@@ -837,6 +837,12 @@ static void caps_of(const struct manifest *m, struct caps *cs)
 	}
 	if (c->programs && *c->programs)
 		caps_add(cs, "programs", c->programs);
+	/* the engines of its ACCEL (docs/accel.md §2), as accel.NAME */
+	for (uint32_t i = 0; i < m->naccel; i++) {
+		char an[24];
+		snprintf(an, sizeof an, "accel.%.16s", m->accel[i].name);
+		caps_add(cs, an, "");
+	}
 }
 
 static void caps_join(const struct caps *cs, char *buf, size_t n)

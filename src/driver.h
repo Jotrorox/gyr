@@ -79,6 +79,7 @@ struct opts {
 	int tasks;           /* --tasks: mote size prints the task table */
 	int events;          /* --events: mote size prints each task's events (docs/exec.md §14.6) */
 	int traps;           /* --traps: mote size lists every trap site */
+	int accel;           /* --accel: mote size says what each accelerated trait resolved to (docs/accel.md §6) */
 	int stacks;          /* --stacks: mote size prints the data stacks (docs/stacks.md §6) */
 	const char *script;  /* --script FILE: mote sim's script (docs/sim.md §9.1) */
 	const char *until;   /* --until TIME: how long mote sim runs */

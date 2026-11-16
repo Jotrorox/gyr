@@ -84,6 +84,7 @@ static const char usage_opts[] =
 	"  --tasks         size: the state size and slots of every task\n"
 	"  --events        size: each task's events, as the two-waiters check sees them\n"
 	"  --stacks        size: each data stack, proven or checked, and its arrays\n"
+	"  --accel         size: what each accelerated trait resolved to, and its bytes\n"
 	"  --driver NAME   size: build a driver's examples for each part of its [size]\n"
 	"                  table and check its bytes against the budget\n"
 	;
@@ -331,6 +332,8 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->events = 1;
 			} else if (strcmp(a, "--stacks") == 0) {
 				o->stacks = 1;
+			} else if (strcmp(a, "--accel") == 0) {   /* docs/accel.md §6 */
+				o->accel = 1;
 			} else if (strncmp(a, "--why=", 6) == 0) {
 				o->why = a + 6;
 			} else if (strncmp(a, "--after=", 8) == 0) {

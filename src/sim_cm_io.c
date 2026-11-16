@@ -4,6 +4,7 @@
  * The specification is docs/sim_cm.md (§2, §9, §10). */
 
 #include "sim_cm_impl.h"
+#include "sim_dma.h"
 
 #include <inttypes.h>
 #include <string.h>
@@ -735,6 +736,30 @@ static void host_check(void *ctx, const struct simc_expect *x)
 	}
 }
 
+/* `trng SEED` (docs/sim_rp2.md §14.2): the TRNG's sequence starts from
+ * SEED, for a machine that has one. */
+static int host_statement(void *ctx, struct simc_script *sc, struct simc_line *l, uint32_t a,
+			  uint32_t b, span stmt)
+{
+	struct cms *s = ctx;
+	uint32_t c, e;
+	uint64_t v;
+	(void)sc;
+	if (!simc_tok_is(l, a, b, "trng"))
+		return 0;
+	struct cms_periph *t = cms_find_periph(s, "trng", 0);
+	if (!t) {
+		error_at(stmt, "the %s has no TRNG to seed", s->m.name);
+		return -1;
+	}
+	if (!simc_token(l, 1, &c, &e) || simc_parse_num(l->text, c, e, &v) != 0) {
+		error_at(stmt, "trng SEED (a number: the model's sequence starts from it)");
+		return -1;
+	}
+	cms_trng_seed(t, v);
+	return 1;
+}
+
 void cms_host_init(struct cms *s)
 {
 	struct simc_host *h = &s->host;
@@ -747,7 +772,8 @@ void cms_host_init(struct cms *s)
 	h->mem_rule = "an address in a memory region of the machine";
 	h->mem_ok = host_mem_ok;
 	h->peek = host_peek;
-	h->statements = "until, at, uart, print, expect";
+	h->statements = "until, at, uart, trng, print, expect";
+	h->statement = host_statement;
 	h->expects = "a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, "
 		     "tailchains, bootsel or core";
 	h->at_ext = host_at;

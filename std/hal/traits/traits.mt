@@ -75,6 +75,11 @@ pub affine struct DmaBuf<T> {
 #[intrinsic]
 fn addr_of<T>(r: &T) -> u32
 
+// The bus address of the first byte of s, for an engine of hal.accel whose
+// DMA channel reads a message where it is (docs/accel.md §4): a number,
+// through which nothing can be reached. s must not be empty.
+pub fn bytes_addr(s: &[u8]) -> u32 { addr_of(&s[0]) }
+
 // Claims the static s for the DMA: bytes, halfwords or words. s is
 // `&mut NAME` of a static var, which nothing else in the program may name
 // (docs/manifest.md §7); it must not be empty.

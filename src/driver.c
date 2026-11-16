@@ -1,6 +1,7 @@
 #define _XOPEN_SOURCE 700  /* realpath */
 
 #include "driver.h"
+#include "accel.h"
 #include "ast.h"
 #include "flash.h"
 #include "fmt.h"
@@ -604,6 +605,10 @@ reload:
 		program_add_module(p, "std.program");
 		program_engines_load(p);   /* hal.engines.E (docs/program.md §10.2) */
 	}
+	/* The accelerated traits the program uses, and the engine of each the
+	 * part has one for (docs/accel.md §2): its module is loaded here. */
+	if (rc == 0 && !no_device && p->std && accel_load(p))
+		no_device = 1;
 	if (rc == 0 && !no_device && part_mismatch(p, target))
 		no_device = 1;   /* nothing is resolved */
 	if (rc == 0 && !no_device)
@@ -623,7 +628,7 @@ reload:
 		types_set_ptr_size(device_ptr_size(p, target));
 		program_resolve(p);
 		if (diag_error_count() == before && types_check(p, dump && o->layout, stdout) == 0 &&
-		    roots_check(p, dump && o->roots, stdout) == 0) {
+		    accel_check(p) == 0 && roots_check(p, dump && o->roots, stdout) == 0) {
 			struct comptime_opts co = {.dump = dump && o->comptime, .out = stdout,
 						   .no_lock = o->no_lock,
 						   .programs = dump && o->programs};
@@ -1468,6 +1473,68 @@ static int size_driver(const struct opts *o)
 	return diag_error_count() || over ? EXIT_ERRORS : EXIT_OK;
 }
 
+/* mote size --accel (docs/accel.md §6): a line per accelerated trait the
+ * program uses: the implementation it resolved to, its module, the bytes
+ * of that module in the image and why. */
+static void size_accel(const struct opts *o, struct program *p)
+{
+	struct ir_program *ir = NULL;
+	struct avr_image *img = NULL;
+	struct thumb_image *timg = NULL;
+	if (thumb_target(p->manifest))
+		timg = backend_thumb(o, p, &ir);
+	else
+		img = backend(o, p, &ir);
+	if (img || timg) {
+		printf("%-9s %s\n", "accel", p->manifest->name);
+		for (uint32_t i = 0; i < p->naccel; i++) {
+			const struct accel_choice *a = &p->accel[i];
+			uint32_t flash[2] = {0, 0}, ram[2] = {0, 0};
+			for (int k = 0; k < 2; k++) {
+				const struct module *m = k ? a->hard : a->soft;
+				uint32_t nf = 0;
+				for (uint32_t j = 0; m && j < m->nfiles; j++)
+					if (m->files[j].root->sp.file + 1 > nf)
+						nf = m->files[j].root->sp.file + 1;
+				uint8_t *files = calloc(nf ? nf : 1, 1);
+				if (!files)
+					abort();
+				for (uint32_t j = 0; m && j < m->nfiles; j++)
+					files[m->files[j].root->sp.file] = 1;
+				flash[k] = timg ? thumb_bytes_of_files(timg, files, nf)
+						: avr_bytes_of_files(img, files, nf);
+				for (uint32_t j = 0; timg && j < timg->nstatics; j++) {
+					const struct thumb_static *sv = &timg->statics[j];
+					if (sv->space == IRS_RAM && sv->ir && sv->ir->sp.file < nf &&
+					    files[sv->ir->sp.file])
+						ram[k] += sv->size;
+				}
+				for (uint32_t j = 0; img && j < img->nstatics; j++) {
+					const struct avr_static *sv = &img->statics[j];
+					if (sv->space == IRS_RAM && sv->ir && sv->ir->sp.file < nf &&
+					    files[sv->ir->sp.file])
+						ram[k] += sv->size;
+				}
+				free(files);
+			}
+			char why[200];
+			int h = a->hard != NULL;
+			accel_why(p, a, why, sizeof why);
+			printf("%-9s %s  %s  %" PRIu32 " bytes of flash, %" PRIu32 " of RAM  (%s)\n", a->name,
+			       h ? "hardware" : "software", (h ? a->hard : a->soft)->name, flash[h], ram[h],
+			       why);
+			if (h && (flash[0] || ram[0]))
+				printf("%-9s software  %s  %" PRIu32 " bytes of flash, %" PRIu32 " of RAM  (what "
+				       "the program still calls of it)\n", "", a->soft->name, flash[0], ram[0]);
+		}
+		if (!p->naccel)
+			printf("%-9s the program uses no accelerated trait\n", "");
+	}
+	thumb_free(timg);
+	avr_free(img);
+	ir_free(ir);
+}
+
 /* mote size: the per-function and per-static byte table (docs/avr.md
  * §11), or the reports that need only the IR (docs/passes.md §7,
  * docs/async.md §11), after the passes up to checks (--why, --checks) or
@@ -1484,7 +1551,9 @@ int cmd_size(const struct opts *o)
 	int rc;
 	int table = !o->why && !o->checks && !o->tasks && !o->traps && !o->stacks && !o->events;
 	if (front_end(o, &p, &rc, 0)) {
-		if (o->stacks) {  /* the front end's (docs/stacks.md §6) */
+		if (o->accel) {   /* docs/accel.md §6 */
+			size_accel(o, &p);
+		} else if (o->stacks) {  /* the front end's (docs/stacks.md §6) */
 			stacks_print(&p, stdout);
 		} else if (table && thumb_target(p.manifest)) {
 			struct ir_program *ir = NULL;

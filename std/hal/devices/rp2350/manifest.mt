@@ -8,7 +8,7 @@
 // the simulator models (docs/sim_rp2.md), the atomic aliases, the clock
 // tree, the image metadata the boot ROM requires and the capability set.
 
-use hal.device.{Alias, Arch, Atomic, Block, Caps, CoreVector, Cortex, Device, DmaChannel, Edge, Executor, ExtInt, ImageDef, Io, Memory, Param, Pin, Pll, Pull, Region, RomCall, Sense, Swd, Uf2, Wake}
+use hal.device.{Accel, Alias, Arch, Atomic, Block, Caps, CoreVector, Cortex, Device, DmaChannel, Edge, Engine, Executor, ExtInt, ImageDef, Io, Memory, Param, Pin, Pll, Pull, Region, RomCall, Sense, Swd, Uf2, Wake}
 
 // clock: what the startup configures, clk_sys from PLL_SYS at 150 MHz (the
 // pico-sdk's default for the part); [target] clock picks another, and
@@ -181,7 +181,7 @@ pub const MEMORY: [Region; 2] = [
 // whose registers the RP2350 moved (docs/sim_rp2.md §12); RESETS has 29
 // bits, all held at boot but IO_QSPI and PADS_QSPI. APB blocks cost
 // a wait state behind the bridge; the SIO is single-cycle.
-pub const BLOCKS: [Block; 18] = [
+pub const BLOCKS: [Block; 20] = [
     Block { model: "clocks", name: "CLOCKS", base: 0x40010000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "irq", value: 30 }, Param { key: "layout", value: 2 }] },
     Block { model: "resets", name: "RESETS", base: 0x40020000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "all", value: 0x1FFFFFFF }, Param { key: "boot", value: 0x1FFFFB7F }] },
     Block { model: "iobank", name: "IO_BANK0", base: 0x40028000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "reset", value: 6 }, Param { key: "irq", value: 21 }, Param { key: "layout", value: 2 }] },
@@ -194,6 +194,8 @@ pub const BLOCKS: [Block; 18] = [
     Block { model: "timer", name: "TIMER0", base: 0x400B0000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "reset", value: 23 }, Param { key: "irq", value: 0 }, Param { key: "tick", value: 2 }, Param { key: "layout", value: 2 }] },
     Block { model: "timer", name: "TIMER1", base: 0x400B8000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "reset", value: 24 }, Param { key: "irq", value: 4 }, Param { key: "tick", value: 3 }, Param { key: "layout", value: 2 }] },
     Block { model: "watchdog", name: "WATCHDOG", base: 0x400D8000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "layout", value: 2 }] },
+    Block { model: "trng", name: "TRNG", base: 0x400F0000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "reset", value: 25 }, Param { key: "irq", value: 39 }] },
+    Block { model: "sha256", name: "SHA256", base: 0x400F8000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "reset", value: 17 }, Param { key: "dreq", value: 54 }] },
     Block { model: "ticks", name: "TICKS", base: 0x40108000, size: 0x4000, cost: 2, wait: 1, params: [] },
     Block { model: "dma", name: "DMA", base: 0x50000000, size: 0x4000, cost: 2, wait: 0, params: [Param { key: "reset", value: 2 }, Param { key: "irq", value: 10 }, Param { key: "channels", value: 16 }, Param { key: "layout", value: 2 }] },
     Block { model: "pio", name: "PIO0", base: 0x50200000, size: 0x4000, cost: 2, wait: 0, params: [Param { key: "reset", value: 11 }, Param { key: "irq", value: 15 }, Param { key: "dreq", value: 0 }, Param { key: "layout", value: 2 }] },
@@ -859,6 +861,23 @@ pub fn pio2_rxf<M: u32>() -> u32 {
     }
     0
 }
+
+// The engines of the accelerated traits (docs/accel.md §2, §4): the
+// SHA-256 block (datasheet §12.13), the true random number generator and
+// the DMA's sniffer for CRC-32. Each is a module of hal.accel that claims
+// its constant below; the SHA-256 block's DREQ paces the DMA channel that
+// feeds it, and DMA_SNIFF_EN is CTRL's SNIFF_EN, which dma_ctrl leaves off.
+pub const ACCEL: [Accel] = [
+    Accel { name: "sha256", engine: "rp2350_sha256" },
+    Accel { name: "rng", engine: "rp2350_trng" },
+    Accel { name: "crc32", engine: "rp2_sniffer" },
+]
+
+pub const SHA256: Engine = Engine { id: 0 }
+pub const TRNG: Engine = Engine { id: 1 }
+pub const SNIFFER: Engine = Engine { id: 2 }
+pub const DREQ_SHA256: u8 = 54
+pub const DMA_SNIFF_EN: u32 = 1 << 25
 
 // A channel's CTRL word: EN 0, DATA_SIZE 3:2, INCR_READ 4, INCR_WRITE 6,
 // CHAIN_TO 16:13, TREQ_SEL 22:17; IRQ_QUIET, BSWAP, the ring and the sniffer

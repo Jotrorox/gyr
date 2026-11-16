@@ -2,6 +2,7 @@
  * implements are written down in docs/comptime.md. */
 
 #include "comptime.h"
+#include "accel.h"
 #include "program.h"
 #include "types_impl.h"
 
@@ -1638,6 +1639,21 @@ static struct cval *call_user(struct ev *ev, struct node *x, struct node *fn, st
 {
 	struct cval *args[CT_MAX_ARGS];
 	uint32_t first = 0;
+	/* hw.has(T) (docs/accel.md §7): its argument names a trait, which is
+	 * no value: asked of the part's manifest by the trait's declaration. */
+	if (!fn->c && !recv && fn->decl && fn->decl->mod && fn->decl->mod->std && is_intrinsic(fn) &&
+	    fn->name && !strcmp(fn->name, "has") && x->n == 1) {
+		struct node *a = x->list[0];
+		while (a && a->kind == N_PAREN)
+			a = a->a;
+		struct decl *d = a && (a->kind == N_IDENT || a->kind == N_MEMBER) ? a->decl : NULL;
+		int r = accel_has(ev->p, d);
+		if (r < 0)
+			return ct_error(ev, a ? a->sp : x->sp, "hw.has takes an accelerated trait, as in "
+					"hw.has(Sha256): a trait of a module of the standard library "
+					"that states its ACCEL (docs/accel.md §7)");
+		return cv_bool(ev, r, x->sp);
+	}
 	if (fn->n > CT_MAX_ARGS)
 		return ct_error(ev, x->sp, "too many parameters");
 	if (recv) {

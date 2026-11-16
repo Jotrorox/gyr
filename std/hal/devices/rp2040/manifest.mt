@@ -6,7 +6,7 @@
 // simulator models (docs/sim_rp2.md), the atomic aliases, the clock tree
 // and the capability set. Addresses are bus addresses.
 
-use hal.device.{Alias, Arch, Atomic, Block, Boot2, Caps, CoreVector, Cortex, Device, DmaChannel, Edge, Executor, ExtInt, Io, Memory, Param, Pin, Pll, Pull, Region, RomCall, Sense, Swd, Uf2, Wake}
+use hal.device.{Accel, Alias, Arch, Atomic, Block, Boot2, Caps, CoreVector, Cortex, Device, DmaChannel, Edge, Engine, Executor, ExtInt, Io, Memory, Param, Pin, Pll, Pull, Region, RomCall, Sense, Swd, Uf2, Wake}
 
 // clock: what the startup configures, clk_sys from PLL_SYS at 125 MHz (the
 // pico-sdk's default); [target] clock picks another, and PLL_SYS below
@@ -625,6 +625,16 @@ pub fn pio2_imem(a: u32, w: u32) {}
 pub fn pio2_sm<M: u32>(r: u32, v: u32) {}
 pub fn pio2_txf<M: u32>(v: u32) {}
 pub fn pio2_rxf<M: u32>() -> u32 { 0 }
+
+// The engine of an accelerated trait (docs/accel.md §2, §4): the DMA's
+// sniffer for CRC-32, the one the part has. hal.accel.rp2_sniffer claims
+// SNIFFER; DMA_SNIFF_EN is CTRL's SNIFF_EN, which dma_ctrl leaves off.
+pub const ACCEL: [Accel] = [
+    Accel { name: "crc32", engine: "rp2_sniffer" },
+]
+
+pub const SNIFFER: Engine = Engine { id: 2 }
+pub const DMA_SNIFF_EN: u32 = 1 << 23
 
 // A channel's CTRL word: EN 0, DATA_SIZE 3:2, INCR_READ 4, INCR_WRITE 5,
 // CHAIN_TO 14:11, TREQ_SEL 20:15; IRQ_QUIET, BSWAP, the ring and the sniffer

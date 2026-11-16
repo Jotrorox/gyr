@@ -147,6 +147,13 @@ struct mf_executor {
 	uint8_t priority;      /* the priority byte (its top prio_bits bits) */
 };
 
+/* ACCEL (docs/accel.md §2): an engine of an accelerated trait. */
+#define MF_MAX_ACCEL 8
+struct mf_accel {
+	const char *name;      /* interned: the trait's, "sha256" */
+	const char *engine;    /* interned: its module's last name, "rp2350_sha256" */
+};
+
 /* BOOT2 (docs/manifest.md §16.6): the second-stage loader [target] boot2
  * picks (the first by default), placed at `at` (DEVICE.flash.start)
  * before the vector table; the boot ROM copies it to `load` and runs it. */
@@ -273,6 +280,8 @@ struct manifest {
 	struct mf_block *blocks;    /* BLOCKS */
 	uint32_t nblocks;
 	struct mf_caps caps;        /* CAPS */
+	struct mf_accel accel[MF_MAX_ACCEL];   /* ACCEL (docs/accel.md §2) */
+	uint32_t naccel;
 	struct { uint32_t start, end, xor, set, clr; } atomic[MF_MAX_PARAMS];  /* ATOMIC */
 	uint32_t natomic;
 	uint64_t xosc_hz;           /* XOSC: the crystal (0: none) */

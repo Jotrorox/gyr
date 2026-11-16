@@ -598,6 +598,8 @@ reload:
 	}
 	if (rc == 0 && !no_device && part_mismatch(p, target))
 		no_device = 1;   /* nothing is resolved */
+	if (rc == 0 && !no_device)
+		modules_configure(p);   /* [memory] net into net.mem (docs/net.md §3) */
 	if (rc == 0 && !no_device && modules_require(p))
 		no_device = 1;   /* a module the part has not the capability for (docs/dma.md §7) */
 	/* Each package's requires against the grammar, whatever the part; the

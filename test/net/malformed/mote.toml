@@ -1,0 +1,14 @@
+# test/net/malformed (docs/net.md §10): frames that lie, through the
+# stack's core, on the RP2350.
+[project]
+name = "malformed"
+
+[target]
+device = "rp2350"
+
+[memory]
+net = { connections = 4, rx = "256 B", tx = "256 B", sockets = 2, udp = "128 B" }
+
+# The frame builder's instances, one per memory space of its arguments.
+[build]
+mono_budget = 512

@@ -756,6 +756,121 @@ static void toml_stacks(struct toml *t, struct ct_project *pr)
 	toml_eol(t, "memory");
 }
 
+/* [memory] net = { connections = 16, rx = "536 B", tx = "536 B", sockets =
+ * 2, udp = "512 B" }: std.net's buffers (docs/net.md §3). connections and
+ * sockets are counts, the others sizes; each has its range. */
+static const struct {
+	const char *key;
+	int size;
+	uint32_t min, max;
+	const char *eg;
+} net_keys[] = {
+	{"connections", 0, 1, NET_MAX_CONNECTIONS, ""},
+	{"rx", 1, NET_MIN_BUF, NET_MAX_BUF, "536 B"},
+	{"tx", 1, NET_MIN_BUF, NET_MAX_BUF, "536 B"},
+	{"sockets", 0, 1, NET_MAX_SOCKETS, ""},
+	{"udp", 1, NET_MIN_BUF, NET_MAX_UDP, "512 B"},
+};
+#define NET_KEYS (sizeof net_keys / sizeof net_keys[0])
+
+/* The value of key k written as v (a string when quoted): 0 when it is
+ * not one of k's. */
+static uint32_t net_value(uint32_t k, int quoted, const char *v)
+{
+	uint64_t n = 0;
+	if (quoted != net_keys[k].size)
+		return 0;
+	if (quoted) {
+		n = mem_size(v);
+	} else {
+		for (const char *q = v; *q; q++) {
+			if (*q < '0' || *q > '9' || n > 100000)
+				return 0;
+			n = n * 10 + (uint64_t)(*q - '0');
+		}
+	}
+	return n >= net_keys[k].min && n <= net_keys[k].max ? (uint32_t)n : 0;
+}
+
+static uint32_t *net_slot(struct project_cfg *cfg, uint32_t k)
+{
+	uint32_t *slots[] = {&cfg->net.connections, &cfg->net.rx, &cfg->net.tx, &cfg->net.sockets,
+			     &cfg->net.udp};
+	return slots[k];
+}
+
+static void toml_net(struct toml *t, struct ct_project *pr)
+{
+	static const char what[] = "a table, as in net = { connections = 16, rx = \"536 B\", tx = "
+				   "\"536 B\" }";
+	uint32_t va = t->i;
+	if (t->i >= t->len || t->s[t->i] != '{')
+		goto shape;
+	t->i++;
+	for (;;) {
+		skip_ws(t, 0);
+		if (t->i < t->len && t->s[t->i] == '}') {
+			t->i++;
+			break;
+		}
+		uint32_t ka = t->i;
+		while (t->i < t->len && t->s[t->i] >= 'a' && t->s[t->i] <= 'z')
+			t->i++;
+		uint32_t kb = t->i;
+		skip_ws(t, 0);
+		if (kb == ka || t->i >= t->len || t->s[t->i] != '=')
+			goto shape;
+		t->i++;
+		skip_ws(t, 0);
+		uint32_t k = 0;
+		while (k < NET_KEYS && (strlen(net_keys[k].key) != kb - ka ||
+					memcmp(net_keys[k].key, t->s + ka, kb - ka)))
+			k++;
+		uint32_t sa = t->i;
+		char v[64] = "";
+		int quoted = t->i < t->len && t->s[t->i] == '"';
+		if (quoted) {
+			if (toml_string(t, v, sizeof v) != 0)
+				goto shape;
+		} else {
+			while (t->i < t->len && t->s[t->i] != ',' && t->s[t->i] != '}' &&
+			       t->s[t->i] != ' ' && t->s[t->i] != '\n')
+				t->i++;
+			if (t->i == sa)
+				goto shape;
+			snprintf(v, sizeof v, "%.*s", (int)(t->i - sa), t->s + sa);
+		}
+		uint32_t n = k < NET_KEYS ? net_value(k, quoted, v) : 0;
+		if (k == NET_KEYS) {
+			error_at(tspan(t, ka, kb), "unknown key '%.*s' in [memory] net; expected "
+				 "connections, rx, tx, sockets or udp", (int)(kb - ka), t->s + ka);
+			t->errors++;
+		} else if (!n && net_keys[k].size) {
+			error_at(tspan(t, sa, t->i), "[memory] net: %s must be a size from %u B to %u B, "
+				 "as in %s = \"%s\", not %s%s%s", net_keys[k].key, net_keys[k].min,
+				 net_keys[k].max, net_keys[k].key, net_keys[k].eg, quoted ? "\"" : "", v,
+				 quoted ? "\"" : "");
+			t->errors++;
+		} else if (!n) {
+			error_at(tspan(t, sa, t->i), "[memory] net: %s must be a number from %u to %u, "
+				 "not %s%s%s", net_keys[k].key, net_keys[k].min, net_keys[k].max,
+				 quoted ? "\"" : "", v, quoted ? "\"" : "");
+			t->errors++;
+		} else {
+			*net_slot(&pr->cfg, k) = n;
+		}
+		skip_ws(t, 0);
+		if (t->i < t->len && t->s[t->i] == ',')
+			t->i++;
+	}
+	toml_eol(t, "memory");
+	return;
+shape:
+	skip_line(t);
+	error_at(tspan(t, va, t->i), "[memory] net must be %s", what);
+	t->errors++;
+}
+
 /* [memory] (docs/stacks.md §5): data, the region the data stacks are
  * split from, and stacks = { name = "N KB", … }, the named stacks pinned in
  * it, each holding one #[pool(dynamic, stack = name)] (§11.1). */
@@ -769,8 +884,13 @@ static void toml_memory_key(struct toml *t, struct ct_project *pr)
 		toml_stacks(t, pr);
 		return;
 	}
+	if (!strcmp(key, "net")) {
+		toml_net(t, pr);
+		return;
+	}
 	if (strcmp(key, "data")) {
-		error_at(tspan(t, ka, kb), "unknown key '%s' in [memory]; expected data or stacks", key);
+		error_at(tspan(t, ka, kb), "unknown key '%s' in [memory]; expected data, stacks or net",
+			 key);
 		t->errors++;
 		skip_line(t);
 		return;
@@ -917,6 +1037,69 @@ int ct_toml_exec(const struct program *p, uint32_t core)
 	}
 	fclose(f);
 	return r;
+}
+
+/* [memory] net, read before the program is resolved (net.mem's constants
+ * are array lengths, docs/net.md §3): the values that are in range into
+ * cfg->net, the others left 0. The full read reports what is wrong. */
+void ct_toml_net(const struct program *p, struct project_cfg *cfg)
+{
+	memset(&cfg->net, 0, sizeof cfg->net);
+	if (!p->toml)
+		return;
+	char path[CT_MAX_PATH + 16];
+	snprintf(path, sizeof path, "%smote.toml", p->proj ? p->proj : "");
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return;
+	char line[512];
+	int in_memory = 0;
+	while (fgets(line, sizeof line, f)) {
+		char *s = line;
+		while (*s == ' ' || *s == '\t')
+			s++;
+		if (*s == '[') {
+			in_memory = !strncmp(s, "[memory]", 8);
+			continue;
+		}
+		if (!in_memory || strncmp(s, "net", 3) || (s[3] != ' ' && s[3] != '=' && s[3] != '\t'))
+			continue;
+		s = strchr(s, '{');
+		while (s && *s && *s != '}') {
+			s++;
+			while (*s == ' ' || *s == '\t' || *s == ',')
+				s++;
+			char *k = s;
+			while (*s >= 'a' && *s <= 'z')
+				s++;
+			size_t kl = (size_t)(s - k);
+			while (*s == ' ' || *s == '\t')
+				s++;
+			if (!kl || *s != '=')
+				break;
+			s++;
+			while (*s == ' ' || *s == '\t')
+				s++;
+			int quoted = *s == '"';
+			char *v = quoted ? s + 1 : s;
+			char *e = v;
+			while (*e && (quoted ? *e != '"' : *e != ',' && *e != '}' && *e != ' ' && *e != '\n'))
+				e++;
+			if (!*e || e - v >= 64)
+				break;
+			char text[64];
+			snprintf(text, sizeof text, "%.*s", (int)(e - v), v);
+			for (uint32_t i = 0; i < NET_KEYS; i++)
+				if (strlen(net_keys[i].key) == kl && !memcmp(net_keys[i].key, k, kl))
+					*net_slot(cfg, i) = net_value(i, quoted, text);
+			s = quoted ? e + 1 : e;
+			while (*s == ' ' || *s == '\t')
+				s++;
+			if (*s != ',')
+				break;
+		}
+	}
+	fclose(f);
 }
 
 void ct_toml_device(const struct program *p, char *buf, size_t cap)

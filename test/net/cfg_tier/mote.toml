@@ -1,0 +1,6 @@
+# test/net/cfg_tier (docs/net.md §1): std.net is Tier 2; the ATtiny85 is Tier 0.
+[project]
+name = "cfg_tier"
+
+[target]
+device = "attiny85"

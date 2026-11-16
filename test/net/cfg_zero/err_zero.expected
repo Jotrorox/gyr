@@ -1,0 +1,6 @@
+--- stderr
+mote.toml:9:23: error: [memory] net: connections must be a number from 1 to 32, not 0
+   9 | net = { connections = 0 }
+     |                       ^
+1 error generated.
+--- exit 1

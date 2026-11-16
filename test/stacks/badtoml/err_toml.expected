@@ -8,7 +8,7 @@ mote.toml:10:22: error: the stack 'clients' must have a size in B or KB, at most
 mote.toml:10:10: error: [memory] stacks must be a table of named sizes, as in stacks = { clients = "4 KB" }
   10 | stacks = { clients = "96 KB", "x" }
      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~
-mote.toml:11:1: error: unknown key 'heap' in [memory]; expected data or stacks
+mote.toml:11:1: error: unknown key 'heap' in [memory]; expected data, stacks or net
   11 | heap = "1 KB"
      | ^~~~
 4 errors generated.

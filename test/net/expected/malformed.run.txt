@@ -1,0 +1,12 @@
+log info  kind 0: 504 frames fed so far
+log info  kind 1: 1056 frames fed so far
+log info  kind 2: 1620 frames fed so far
+log info  kind 3: 2508 frames fed so far
+log info  kind 4: 3252 frames fed so far
+log info  kind 5: 5244 frames fed so far
+log info  echo answered true, SYN answered true
+log info  in 6736 out 2071
+log info  dropped: eth 580 arp 128 ip 893 sum 1554
+log info  dropped: icmp 17 udp 462 tcp 96 syn 273 dhcp 545
+log info  resets sent 795
+--- exit 0

@@ -154,6 +154,8 @@ int ct_project_load(struct ct_project *pr, const struct program *p);
  * with the file later. */
 void ct_toml_device(const struct program *p, char *buf, size_t cap);
 int ct_toml_exec(const struct program *p, uint32_t core);
+struct project_cfg;
+void ct_toml_net(const struct program *p, struct project_cfg *cfg);
 
 /* mote.toml's [program.NAME] tables (docs/program.md §10.2) into v (at
  * most max): the engine a program asks for and the block it is pinned

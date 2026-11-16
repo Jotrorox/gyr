@@ -1,0 +1,9 @@
+# test/net/cfg_keys (docs/net.md §3): what [memory] net takes.
+[project]
+name = "cfg_keys"
+
+[target]
+device = "rp2350"
+
+[memory]
+net = { connections = 33, sockets = 9, window = 4, rx = 536, tx = "536" }

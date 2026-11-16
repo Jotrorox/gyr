@@ -1550,9 +1550,45 @@ void thumb_print_bar(const struct thumb_image *img, FILE *out)
 		fl[4], rm[4]);
 }
 
+/* std.net's RAM as one number plus a per-connection number (docs/net.md
+ * §3): the statics of the module net, and those of net.mem, where
+ * everything is an array of the connections, divided by their count. The
+ * stack's task is named beside them: its state holds the device, whose
+ * bytes are the device's. Nothing for a program without the stack. */
+static void print_net(const struct thumb_image *img, FILE *out)
+{
+	uint32_t fixed = 0, per = 0, task = 0, any = 0;
+	const char *tname = NULL;
+	for (uint32_t i = 0; i < img->nstatics; i++) {
+		const struct thumb_static *s = &img->statics[i];
+		size_t nl = strlen(s->name);
+		if (s->space == IRS_FLASH)
+			continue;
+		if (!strncmp(s->name, "net.mem.", 8)) {
+			per += s->size;
+			any = 1;
+		} else if (!strncmp(s->name, "net.run<", 8) && nl > 6 && !strcmp(s->name + nl - 6, ".slots")) {
+			task = s->size;
+			tname = s->name;
+		} else if (!strncmp(s->name, "net.", 4)) {
+			fixed += s->size;
+			any = 1;
+		}
+	}
+	if (!any)
+		return;
+	uint32_t n = img->net_connections ? img->net_connections : 1;
+	fprintf(out, "net      ram %u bytes: %u + %u connections x %u", fixed + per, fixed, n, per / n);
+	if (tname)
+		fprintf(out, "; task %.*s %u bytes, its device's included", (int)(strlen(tname) - 6), tname,
+			task);
+	fprintf(out, "\n");
+}
+
 void thumb_print_size(const struct thumb_image *img, FILE *out)
 {
 	thumb_print_bar(img, out);
+	print_net(img, out);
 	arena a = {0};
 	struct row *rows = arena_alloc(&a, (img->nfns + img->nstatics + 3) * sizeof *rows);
 	uint32_t n = 0;

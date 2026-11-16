@@ -1,0 +1,13 @@
+# std.net under `mote test` (docs/net.md §10): the stack's core driven
+# through std.test.net's MockNet, the test being the clock. Small buffers,
+# so that a window closes after a few segments.
+[target]
+device = "rp2350"
+
+[memory]
+net = { connections = 4, rx = "256 B", tx = "256 B", sockets = 2, udp = "128 B" }
+
+# The mock's methods and the stack's service() are instances of the
+# mock's size, with the core copied in.
+[build]
+mono_budget = 60000

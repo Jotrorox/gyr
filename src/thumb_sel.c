@@ -447,10 +447,13 @@ static void add_imm(struct cg *g, int rd, int ra, uint32_t k)
 		mov(g, rd, ra);
 		thumb_op(g->T, CM_SUB_I8, rd, rd, 0, -s);
 	} else {
-		int t = scratch(g);
-		thumb_imm(g->T, t, k, 1);
-		thumb_op(g->T, CM_ADD_R, rd, ra, t, 0);
-		release(g, t);
+		/* the constant in a scratch register, or, where an access has
+		 * taken the two that are always free (a base and a value, and
+		 * an offset beyond the instruction's), in one pushed for it */
+		int b = borrow(g, TBIT(rd) | TBIT(ra), 0);
+		thumb_imm(g->T, b & 0xff, k, 1);
+		thumb_op(g->T, CM_ADD_R, rd, ra, b & 0xff, 0);
+		unborrow(g, b);
 	}
 }
 

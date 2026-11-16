@@ -1,0 +1,27 @@
+# mote: sim rp2.hex --machine rp2.machine --vcd -
+# The RP2 family's peripheral models behind an RV32 core (docs/sim_rv32.md
+# §2, §11; docs/sim_rp2.md §5, §6): a Hazard3 takes the IO bank and the
+# pads out of reset, makes GPIO25 an output of the SIO and sleeps; GPIO2's
+# rising edges raise the IO bank's line, IRQ 13, which Xh3irq takes, and
+# the handler flips GPIO25. At 1 MHz a cycle is a microsecond.
+#
+# The setup's 22 single-cycle instructions (the store to GPIO_OE_SET ends
+# at 13: GPIO25 is driven low) and wfi 1 end at 23: asleep 23..150. GPIO2
+# rises at 150: entry 150..153, csrrsi meinext 1, the store that clears
+# the edge 1, the store to GPIO_OUT_XOR 1 (GPIO25 rises at its end, 156),
+# mret 2: 158; jal 2, wfi 1: asleep 161..200. The fall at 180 raises
+# nothing (only edge_high is enabled); the rise at 200 the same 11 cycles:
+# GPIO25 falls at 206, asleep from 211.
+#
+# Executed 23 + 2 x 11 = 45; asleep 127 + 39 + 89 = 255.
+until 300us
+at 150us: GPIO2 high
+at 180us: GPIO2 low
+at 200us: GPIO2 high
+expect GPIO25 toggles at 156us 206us
+expect GPIO25 low at 300us
+expect stop sleep
+expect cycles 45
+expect asleep 255
+expect exceptions 2
+expect a0 0x34

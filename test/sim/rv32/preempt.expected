@@ -1,0 +1,136 @@
+     cycle        pc  instruction                      cyc  effect
+         0  10000000  lui sp, 0x20008                    1  sp=20008000
+         1  10000004  auipc t0, 0x0                      1  t0=10000004
+         2  10000008  addi t0, t0, 0x44                  1  t0=10000048
+         3  1000000c  csrrw zero, mtvec, t0              1  mtvec=10000048
+         4  10000010  lui t0, 0x2080                     1  t0=02080000
+         5  10000014  csrrw zero, 0xbe0, t0              1  
+         6  10000018  lui t0, 0x10000                    1  t0=10000000
+         7  1000001c  csrrw zero, 0xbe3, t0              1  
+         8  10000020  lui t0, 0x300                      1  t0=00300000
+         9  10000024  c.addi t0, 0x2                     1  t0=00300002
+        10  10000026  csrrw zero, 0xbe3, t0              1  
+        11  1000002a  c.li t0, 0x1                       1  t0=00000001
+        12  1000002c  c.slli t0, 0xb                     1  t0=00000800
+        13  1000002e  csrrw zero, mie, t0                1  mie=00000800
+        14  10000032  lui s0, 0x20000                    1  s0=20000000
+        15  10000036  csrrsi zero, mstatus, 0x8          1  mstatus=00000008
+        16  1000003a  wfi                                1  
+        17  --------  wfi: asleep
+       100  --------  irq 3 (script)
+       100  --------  wake (an interrupt is pending)
+       100  --------  external interrupt (IRQ3): trap to 0x10000048, mepc 0x1000003e
+       103  10000048  c.addi sp, -0x20                   1  sp=20007fe0
+       104  1000004a  c.swsp ra, 0x0(sp)                 1  [0x20007fe0]=00000000
+       105  1000004c  c.swsp a0, 0x4(sp)                 1  [0x20007fe4]=00000000
+       106  1000004e  c.swsp a1, 0x8(sp)                 1  [0x20007fe8]=00000000
+       107  10000050  csrrs a0, mepc, zero               1  a0=1000003e
+       108  10000054  c.swsp a0, 0xc(sp)                 1  [0x20007fec]=1000003e
+       109  10000056  csrrsi a0, 0xbe5, 0x2              1  a0=00028001
+       110  1000005a  c.swsp a0, 0x10(sp)                1  [0x20007ff0]=00028001
+       111  1000005c  c.j 0x10000074                     2  
+       113  10000074  csrrsi a0, 0xbe4, 0x1              1  a0=0000000c meicontext=00020031
+       114  10000078  bge a0, zero, 0x1000005e           3  
+       117  1000005e  csrrsi zero, mstatus, 0x8          1  mstatus=00000088
+       118  10000062  auipc a1, 0x0                      1  a1=10000062
+       119  10000066  addi a1, a1, 0x52                  1  a1=100000b4
+       120  1000006a  c.add a1, a0                       1  a1=100000c0
+       121  1000006c  c.lw a1, 0x0(a1)                   1  a1=10000094
+       122  1000006e  c.jalr a1                          3  ra=10000070
+       125  10000094  c.lw a0, 0x0(s0)                   1  a0=00000000
+       126  10000096  c.addi a0, 0x1                     2  a0=00000001
+       128  10000098  c.sw a0, 0x0(s0)                   1  [0x20000000]=00000001
+       129  1000009a  sw sp, 0x10(s0)                    1  [0x20000010]=20007fe0
+       130  1000009e  c.lw a0, 0x4(s0)                   1  a0=00000000
+       131  100000a0  c.beqz a0, 0x1000009e              3  
+       134  1000009e  c.lw a0, 0x4(s0)                   1  
+       135  100000a0  c.beqz a0, 0x1000009e              2  
+       137  1000009e  c.lw a0, 0x4(s0)                   1  
+       138  100000a0  c.beqz a0, 0x1000009e              2  
+       140  1000009e  c.lw a0, 0x4(s0)                   1  
+       141  100000a0  c.beqz a0, 0x1000009e              2  
+       143  1000009e  c.lw a0, 0x4(s0)                   1  
+       144  100000a0  c.beqz a0, 0x1000009e              2  
+       146  1000009e  c.lw a0, 0x4(s0)                   1  
+       147  100000a0  c.beqz a0, 0x1000009e              2  
+       149  1000009e  c.lw a0, 0x4(s0)                   1  
+       150  --------  irq 9 (script)
+       150  --------  external interrupt (IRQ9): trap to 0x10000048, mepc 0x100000a0
+       153  10000048  c.addi sp, -0x20                   1  sp=20007fc0
+       154  1000004a  c.swsp ra, 0x0(sp)                 1  [0x20007fc0]=10000070
+       155  1000004c  c.swsp a0, 0x4(sp)                 1  [0x20007fc4]=00000000
+       156  1000004e  c.swsp a1, 0x8(sp)                 1  [0x20007fc8]=10000094
+       157  10000050  csrrs a0, mepc, zero               1  a0=100000a0
+       158  10000054  c.swsp a0, 0xc(sp)                 1  [0x20007fcc]=100000a0
+       159  10000056  csrrsi a0, 0xbe5, 0x2              1  a0=02040031
+       160  --------  irq 3 (script)
+       160  1000005a  c.swsp a0, 0x10(sp)                1  [0x20007fd0]=02040031
+       161  1000005c  c.j 0x10000074                     2  
+       163  10000074  csrrsi a0, 0xbe4, 0x1              1  a0=00000024 meicontext=02040091
+       164  10000078  bge a0, zero, 0x1000005e           3  
+       167  1000005e  csrrsi zero, mstatus, 0x8          1  mstatus=00000088
+       168  10000062  auipc a1, 0x0                      1  a1=10000062
+       169  10000066  addi a1, a1, 0x52                  1  a1=100000b4
+       170  1000006a  c.add a1, a0                       1  a1=100000d8
+       171  1000006c  c.lw a1, 0x0(a1)                   1  a1=100000a4
+       172  1000006e  c.jalr a1                          3  
+       175  100000a4  csrrs a0, 0xbe5, zero              1  a0=02040091
+       176  100000a8  c.sw a0, 0x8(s0)                   1  [0x20000008]=02040091
+       177  100000aa  sw sp, 0x14(s0)                    1  [0x20000014]=20007fc0
+       178  100000ae  c.li a0, 0x1                       1  a0=00000001
+       179  100000b0  c.sw a0, 0x4(s0)                   1  [0x20000004]=00000001
+       180  100000b2  c.jr ra                            2  
+       182  10000070  csrrci zero, mstatus, 0x8          1  mstatus=00000080
+       183  10000074  csrrsi a0, 0xbe4, 0x1              1  a0=80000000 meicontext=02108001
+       184  10000078  bge a0, zero, 0x1000005e           2  
+       186  1000007c  c.lwsp a0, 0xc(sp)                 1  a0=100000a0
+       187  1000007e  csrrw zero, mepc, a0               2  
+       189  10000082  c.lwsp a0, 0x10(sp)                1  a0=02040031
+       190  10000084  csrrw zero, 0xbe5, a0              2  meicontext=02040031
+       192  10000088  c.lwsp ra, 0x0(sp)                 1  
+       193  1000008a  c.lwsp a0, 0x4(sp)                 1  a0=00000000
+       194  1000008c  c.lwsp a1, 0x8(sp)                 1  a1=10000094
+       195  1000008e  c.addi16sp sp, 0x20                1  sp=20007fe0
+       196  10000090  mret                               2  mstatus=00000088 meicontext=00020030
+       198  100000a0  c.beqz a0, 0x1000009e              2  
+       200  1000009e  c.lw a0, 0x4(s0)                   1  a0=00000001
+       201  100000a0  c.beqz a0, 0x1000009e              3  
+       204  100000a2  c.jr ra                            2  
+       206  10000070  csrrci zero, mstatus, 0x8          1  mstatus=00000080
+       207  10000074  csrrsi a0, 0xbe4, 0x1              1  a0=0000000c
+       208  10000078  bge a0, zero, 0x1000005e           3  
+       211  1000005e  csrrsi zero, mstatus, 0x8          1  mstatus=00000088
+       212  10000062  auipc a1, 0x0                      1  a1=10000062
+       213  10000066  addi a1, a1, 0x52                  1  a1=100000b4
+       214  1000006a  c.add a1, a0                       1  a1=100000c0
+       215  1000006c  c.lw a1, 0x0(a1)                   1  a1=10000094
+       216  1000006e  c.jalr a1                          3  
+       219  10000094  c.lw a0, 0x0(s0)                   1  a0=00000001
+       220  10000096  c.addi a0, 0x1                     2  a0=00000002
+       222  10000098  c.sw a0, 0x0(s0)                   1  [0x20000000]=00000002
+       223  1000009a  sw sp, 0x10(s0)                    1  [0x20000010]=20007fe0
+       224  1000009e  c.lw a0, 0x4(s0)                   1  a0=00000001
+       225  100000a0  c.beqz a0, 0x1000009e              2  
+       227  100000a2  c.jr ra                            2  
+       229  10000070  csrrci zero, mstatus, 0x8          1  mstatus=00000080
+       230  10000074  csrrsi a0, 0xbe4, 0x1              1  a0=80000000 meicontext=00108000
+       231  10000078  bge a0, zero, 0x1000005e           2  
+       233  1000007c  c.lwsp a0, 0xc(sp)                 1  a0=1000003e
+       234  1000007e  csrrw zero, mepc, a0               2  mepc=1000003e
+       236  10000082  c.lwsp a0, 0x10(sp)                1  a0=00028001
+       237  10000084  csrrw zero, 0xbe5, a0              2  meicontext=00028001
+       239  10000088  c.lwsp ra, 0x0(sp)                 1  ra=00000000
+       240  1000008a  c.lwsp a0, 0x4(sp)                 1  a0=00000000
+       241  1000008c  c.lwsp a1, 0x8(sp)                 1  a1=00000000
+       242  1000008e  c.addi16sp sp, 0x20                1  sp=20008000
+       243  10000090  mret                               2  mstatus=00000088 meicontext=00008000
+       245  1000003e  c.lw a0, 0x0(s0)                   1  a0=00000002
+       246  10000040  c.addi a0, -0x2                    2  a0=00000000
+       248  10000042  c.bnez a0, 0x1000003a              1  
+       249  --------  ebreak: the run stops
+stop      break at 0x10000044
+time      249 cycles (249.000 us), 166 executed, 83 asleep (83.000 us)
+stack     core 0: 64 bytes (lowest sp 0x20007fc0)
+trap      core 0: 2 taken, nested 2 deep
+expect    11 met
+--- exit 0

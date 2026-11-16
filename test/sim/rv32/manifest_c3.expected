@@ -1,0 +1,12 @@
+machine   c3-test (RV32, 1 core, 1000000 Hz)
+core 0    rv32imc_zicsr
+irqc      the ESP32-C3's interrupt matrix, 62 external interrupts
+timing    the ESP32-C3's core (the model's)
+boot      0x10000000
+region    flash     0x10000000  64 KiB   rx   cost 2
+region    sram      0x20000000  32 KiB   rwx  cost 2
+periph    io        0x40000000  256 B    testio, cost 2, irq 5
+periph    intmatrix 0x600c2000  2 KiB    intmatrix, cost 2
+pins      P0 P1 P2 P3 P4 P5 P6 P7
+irq       5 IO
+--- exit 0

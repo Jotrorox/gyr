@@ -1,0 +1,6 @@
+--- stderr
+err_script.sim:5:8: error: expect what? 'r0' is not a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains, bootsel or core
+   5 | expect r0 0
+     |        ^~
+1 error generated.
+--- exit 1

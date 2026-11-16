@@ -1,0 +1,18 @@
+# mote: sim fault.hex --machine hazard3.machine
+# Exceptions and the report's fault lines (docs/sim_rv32.md §5, §9): a
+# load access fault (mcause 5), a store access fault (7), a misaligned
+# load (4) and an ecall (11, no fault line), each recorded by the handler;
+# then an illegal instruction (2) with mtvec at 0x30000000, in no region:
+# the instruction access fault at the vector itself would be taken
+# forever, a simulator error that ends the run (exit 1).
+#
+# The handler's passes are 3 for the entry, six single-cycle instructions
+# and mret 2: 11. Five setup instructions, 11, lui 1, 11, 11 (the
+# misaligned lw counts nothing), 11 (nor does ecall), lui 1, csrw 1, the
+# illegal instruction's entry 3: 5 + 11 + 1 + 11 + 11 + 11 + 2 + 3 = 55.
+expect stop error
+expect cycles 55
+expect exceptions 5
+expect mcause 2
+expect mepc 0x10000030
+expect mem 0x20000000 5 0 0 0 7 0 0 0 4 0 0 0 11 0 0 0

@@ -1,0 +1,14 @@
+# hazard3.machine with access costs (docs/sim_rv32.md §7): the flash
+# behind a cache whose line of 8 bytes costs 10 cycles the first time it
+# is read, and an SRAM with one wait state. A region's `cost` is the
+# Cortex-M cores' and changes nothing for an RV32 core.
+version 1
+machine hazard3-xip
+arch rv32 zb
+irqc xh3irq
+irqs 52
+clock 1000000
+boot 0x10000000
+region flash 0x10000000 0x10000 rx miss 10 line 8
+region sram 0x20000000 0x8000 rwx wait 1
+region sio 0xd0000000 0x100 rw cost 1

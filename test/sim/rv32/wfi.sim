@@ -1,0 +1,33 @@
+# mote: sim wfi.hex --machine hazard3.machine --vcd -
+# WFI stops the executed cycle counter until a scripted interrupt (docs/
+# sim_rv32.md §7, §11); time goes on, and the VCD's sleep signal and P0
+# show it. At 1 MHz a cycle is a microsecond; a trap's entry takes 3.
+#
+# The setup's 13 single-cycle instructions and wfi 1 end at 14: asleep
+# 14..1000. IRQ 3 is pulsed at 1000 (its force bit in meifa): it wakes the
+# core and is taken, 1000..1003, with mepc after the wfi. The handler:
+# csrrsi meinext 1 (the force bit goes), c.lw 1, c.addi 2 (it uses the
+# loaded register), c.sw 1, c.lw 1, xori 2, c.sw 1 (P0 rises at its end,
+# 1012), mret 2: 11, to 1014. c.lw 1, csrrci 1, wfi 1: asleep 1017..1500.
+# The second IRQ 3 wakes the core, but mstatus.MIE is clear: it goes on
+# with c.li 1 and csrrsi 1, and at the boundary after that the request is
+# taken, 1502..1505; the handler's 11 (P0 falls at 1514), c.lw 1, and the
+# ebreak at 1517.
+#
+# Executed: 14 + 3 + 11 + 3 + 2 + 3 + 11 + 1 = 48; asleep 986 + 483 = 1469.
+until 2ms
+at 1ms: irq 3
+at 1500us: irq 3
+expect stop break
+expect cycles 48
+expect asleep 1469
+expect exceptions 2
+expect a4 1
+expect a1 2
+expect mepc 0x10000042
+expect mcause 0x8000000b
+expect mem 0x20000000 2 0 0 0
+expect P0 low at 1011us
+expect P0 high at 1012us
+expect P0 high at 1513us
+expect P0 low at 1514us

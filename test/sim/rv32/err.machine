@@ -1,0 +1,17 @@
+# Errors in a machine record's RV32 statements (docs/sim_rv32.md §2), each
+# at its line.
+version 1
+machine bad
+arch rv64
+arch rv32 e no_a zb fast
+cores 2
+core 2 rv32
+core 1 thumb
+irqc plic
+timing slow
+irqs 65
+entry 0 0x10000000 0x20001000
+entry 1 0x10000000
+clock 1000000
+boot 0x10000000
+region flash 0x10000000 0x10000 rx

@@ -1,0 +1,31 @@
+# mote: sim mixed.hex --machine mixed.machine
+# One Cortex-M33 and one Hazard3 over one bus (docs/sim_rv32.md §8), which
+# the RP2350 allows: core 0, the M33, starts from the vector table and
+# adds 1 to the word at 0x20000100 ten times with LDREX/STREX; core 1, the
+# Hazard3, released at 0x10001000, adds 1 to it ten times with AMOADD.W,
+# sets the flag at 0x20000104 and sleeps. A store of the Hazard3 between
+# the M33's LDREX and STREX opens the M33's monitor: that STREX fails (r4
+# counts them) and is tried again, so the word ends at 20. Each core runs
+# on its own cycle table and has its own line in the report.
+#
+# The Hazard3: lui 1, addi 1, c.li 1, c.li 1, then amoadd.w (4), c.addi
+# (1), c.bnez (2 the first time, then 1): its AMOs start, and reach the
+# bus, at 4, 11, 17, 23, 29, 35, 41, 47, 53 and 59. The M33: ldr 2, movs
+# 1, then a try is ldrex 2, adds 1, strex 2 at L, L + 2, L + 3; after a
+# STREX that failed (cbz 1, adds 1, b 2) the next try is at L + 9, after
+# one that stored (cbz 2, subs 1, bne 2) at L + 10. At equal times core 0
+# steps first. So: L = 3 fails (the AMO at 4), 12 stores, 22 fails (23),
+# 31 stores, 41 fails (the AMO at 41, after the LDREX of that cycle), 50
+# stores (its STREX at 53 before the AMO of that cycle), then 60, 70, ...
+# 120 store: three failures, and the Hazard3's last AMO at 59 reads its
+# own nine additions and the M33's three before it, 12.
+until 1ms
+expect stop break
+expect mem 0x20000100 20 0 0 0 1 0 0 0
+expect core 0 r2 0
+expect core 0 r4 3
+expect core 1 a2 0
+expect core 1 a0 12
+expect core 1 pc 0x1000101a
+expect core 1 sp 0x20004000
+expect core 1 exceptions 0

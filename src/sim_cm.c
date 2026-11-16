@@ -193,7 +193,7 @@ static int bus_read(struct cms *s, struct cm_core *c, uint32_t addr, unsigned si
 		    int *extra)
 {
 	*v = 0;
-	if (addr >= PPB_BASE && addr < PPB_END) {
+	if (!c->rv && addr >= PPB_BASE && addr < PPB_END) {
 		*extra = 0;
 		if (size != 4 && s->m.arch == CM_V8M_MAIN && prio_byte_reg(s, addr)) {
 			uint32_t w;
@@ -237,7 +237,7 @@ static int bus_read(struct cms *s, struct cm_core *c, uint32_t addr, unsigned si
 static int bus_write(struct cms *s, struct cm_core *c, uint32_t addr, unsigned size, uint32_t v,
 		     int *extra, uint32_t hook_pc)
 {
-	if (addr >= PPB_BASE && addr < PPB_END) {
+	if (!c->rv && addr >= PPB_BASE && addr < PPB_END) {
 		*extra = 0;
 		if (size != 4 && s->m.arch == CM_V8M_MAIN && prio_byte_reg(s, addr)) {
 			uint32_t w, sh = 8 * (addr & 3), m = (size == 1 ? 0xFFu : 0xFFFFu) << sh;
@@ -308,6 +308,52 @@ static int fetch16(struct cms *s, uint32_t addr, uint16_t *hw, unsigned *extra)
 	return 0;
 }
 
+/* The bus for the RV32 cores (docs/sim_rv32.md §7): the same accesses,
+ * with the cycles they add beyond the core's own table, a region's wait
+ * states and cache misses; its cost is the Cortex-M's 2-cycle memory's. */
+int cmx_bus_read(struct cms *s, struct cm_core *c, uint32_t addr, unsigned size, uint32_t *v, int *extra)
+{
+	int rc = bus_read(s, c, addr, size, v, extra), r = cms_region_of(s, addr);
+	*extra = r >= 0 && rc == 0 ? *extra - ((int)s->m.regions[r].cost - 2) : 0;
+	return rc;
+}
+
+int cmx_bus_write(struct cms *s, struct cm_core *c, uint32_t addr, unsigned size, uint32_t v, int *extra,
+		  uint32_t hook_pc)
+{
+	int rc = bus_write(s, c, addr, size, v, extra, hook_pc), r = cms_region_of(s, addr);
+	*extra = r >= 0 && rc == 0 ? *extra - ((int)s->m.regions[r].cost - 2) : 0;
+	return rc;
+}
+
+int cmx_fetch16(struct cms *s, uint32_t addr, uint16_t *hw, unsigned *extra)
+{
+	return fetch16(s, addr, hw, extra);
+}
+
+void cmx_fail(struct cms *s, struct cm_core *c, const char *fmt, ...)
+{
+	va_list ap;
+	va_start(ap, fmt);
+	vfail(s, c, fmt, ap);
+	va_end(ap);
+}
+
+/* A fault's line of the report: the exception exc at the running
+ * instruction of c, the reason in s->why. */
+void cmx_record_fault(struct cms *s, struct cm_core *c, const char *exc)
+{
+	if (s->nfaults < CMS_MAX_FAULTS) {
+		struct cm_fault_rec *f = &s->faults[s->nfaults];
+		f->cycle = c->cycles;
+		f->pc = c->ipc;
+		f->core = c->id;
+		snprintf(f->exc, sizeof f->exc, "%s", exc);
+		snprintf(f->why, sizeof f->why, "%s", s->why);
+	}
+	s->nfaults++;
+}
+
 /* ---- the NVIC and priorities (§5) ------------------------------------------------------ */
 
 static uint8_t prio_mask(const struct cms *s)
@@ -375,6 +421,11 @@ static uint64_t core_time(struct cms *s, struct cm_core *c, uint64_t n)
 	uint64_t x = n * s->clk_num + c->clk_rem;
 	c->clk_rem = x % s->clk_den;
 	return x / s->clk_den;
+}
+
+uint64_t cmx_core_time(struct cms *s, struct cm_core *c, uint64_t n)
+{
+	return core_time(s, c, n);
 }
 
 void cms_set_core_clock(struct cms *s, uint64_t hz)
@@ -2178,8 +2229,10 @@ static struct cm_core *pick(struct cms *s)
 }
 
 /* Whether a sleeping core wakes (§7), and why. */
-static int wakes(const struct cms *s, const struct cm_core *c)
+static int wakes(struct cms *s, struct cm_core *c)
 {
+	if (c->rv)
+		return cms_rv_pending(s, c, 1) != 0;
 	if (c->state == CS_WFE && c->event)
 		return 1;
 	/* an exception that would preempt with PRIMASK clear wakes WFI */
@@ -2235,14 +2288,19 @@ enum cms_stop cms_step(struct cms *s)
 	periph_advance(s, s->now);
 	st_advance(s, c, c->t);
 	if (c->state == CS_RUN) {
-		int e = preempting(s, c, 1);
-		if (e) {
+		int e = c->rv ? cms_rv_pending(s, c, 0) : preempting(s, c, 1);
+		if (e && c->rv) {
+			cms_rv_interrupt(s, c, e);
+		} else if (e) {
 			enter(s, c, e, c->pc, 0);
 		} else {
 			s->in_insn = 1;
 			s->dirty = 0;
 			uint64_t t0 = c->t;
-			exec(s, c);
+			if (c->rv)
+				cms_rv_exec(s, c);
+			else
+				exec(s, c);
 			s->in_insn = 0;
 			if (s->exact)
 				exact_until(s, c->t);
@@ -2258,9 +2316,9 @@ enum cms_stop cms_step(struct cms *s)
 		if (s->sleep_sig)
 			simc_record(&s->sc.tl, c->t, CM_SIG_SLEEP + c->id, 0);
 		char name[40];
-		int e = best_pending(s, c);
-		cms_trace_event(s, c->id, c->t, "wake (%s)", e ? cms_exc_name(s, e, name, sizeof name)
-				: "event");
+		int e = c->rv ? 0 : best_pending(s, c);
+		cms_trace_event(s, c->id, c->t, "wake (%s)", c->rv ? "an interrupt is pending" :
+				e ? cms_exc_name(s, e, name, sizeof name) : "event");
 	} else {
 		sleep_on(s, c);
 	}
@@ -2312,6 +2370,11 @@ static void core_reset(struct cms *s, struct cm_core *c, int id)
 	c->st_t = t;
 	c->vtor = s->m.boot;
 	c->state = CS_HELD;
+	c->rv = s->m.rv[id];
+	if (c->rv) {
+		cms_rv_reset(s, c);
+		return;
+	}
 	if (s->m.arch == CM_V8M_MAIN) {
 		c->ccr = 0x201;            /* STKALIGN, and bit 0 RES1 */
 		if (s->m.fpu)
@@ -2564,9 +2627,18 @@ int cms_reset(struct cms *s)
 {
 	for (int k = 0; k < s->m.ncores; k++)
 		core_reset(s, &s->core[k], k);
+	/* a test machine's cores released at reset (docs/sim_rv32.md §2) */
+	for (int k = 1; k < s->m.ncores; k++)
+		if (s->m.entry[k])
+			cms_core_start(s, k, s->m.entry_pc[k], s->m.entry_sp[k]);
 	if (s->m.stage2_size && stage2_loaded(s))
 		return boot_rom(s);
 	struct cm_core *c = &s->core[0];
+	if (c->rv) {
+		/* an RV32 core starts at the boot address (docs/sim_rv32.md §4) */
+		cms_rv_start(s, c, s->m.boot, 0);
+		return 0;
+	}
 	uint32_t sp, pc;
 	int x;
 	if (s->m.imagedef_scan) {
@@ -2630,6 +2702,10 @@ void cms_core_start(struct cms *s, int core, uint32_t pc, uint32_t sp)
 	c->state = CS_RUN;
 	c->t = s->now > c->t ? s->now : c->t;
 	c->st_t = c->t;
+	if (c->rv) {
+		cms_rv_start(s, c, pc, sp);
+		return;
+	}
 	c->msp = sp & ~3u;
 	c->msp_top = c->msp;
 	c->pc = pc & ~1u;

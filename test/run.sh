@@ -50,6 +50,8 @@ if [ $# -eq 0 ]; then
 	run unit:opt "$OUT/test_opt" "$root/test/opt"
 	run unit:sim "$OUT/test_sim" "$root/test/sim/isa.txt"
 	run unit:sim_cm "$OUT/test_sim_cm" "$root/test/sim/cm/isa.txt"
+	# the RV32 cores of the same machine (docs/sim_rv32.md §11)
+	run unit:sim_rv32 "$OUT/test_sim_rv32" "$root/test/sim/rv32/isa.txt"
 	# and the PIO engine's dumps against its disassembler (docs/program.md §12.5)
 	run unit:sim_pio "$OUT/test_sim_pio" "$root/test/sim/pio/pio.txt" \
 		$(grep -l '^  pio: ' "$root"/test/program/*.expected "$root"/test/program/pio/*.expected)

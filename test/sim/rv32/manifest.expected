@@ -1,0 +1,16 @@
+machine   mixed-test (mixed, 2 cores, 1000000 Hz)
+core 0    ARMv8-M Main
+core 1    rv32imac_zicsr_zba_zbb_zbs_zbkb
+irqc      Xh3irq, 52 external interrupts
+timing    Hazard3
+entry     core 1 released at reset at 0x10001000, sp 0x20004000
+cpuid     0x411fd210
+nvic      52 interrupts, 4 priority bits (16 levels)
+boot      0x10000000
+systick   processor clock (no reference: CLKSOURCE reads 1)
+region    flash     0x10000000  64 KiB   rx   cost 2
+region    sram      0x20000000  32 KiB   rwx  cost 2
+periph    io        0x40000000  256 B    testio, cost 2, irq 5
+pins      P0 P1 P2 P3 P4 P5 P6 P7
+irq       5 IO
+--- exit 0

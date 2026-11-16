@@ -1,0 +1,23 @@
+     cycle        pc  instruction                      cyc  effect
+         0  10000000  auipc t0, 0x0                      1  t0=10000000
+         1  10000004  addi t0, t0, 0x1c                  1  t0=1000001c
+         2  10000008  csrrw zero, mtvec, t0              1  mtvec=1000001c
+         3  1000000c  lui s0, 0x20000                    1  s0=20000000
+         4  10000010  c.li a5, 0xf                       1  a5=0000000f
+         5  --------  fault: illegal instruction: addi s4, zero, 0x1 (0x00100a13), which names a register RV32E does not have
+         5  --------  illegal instruction: trap to 0x1000001c, mepc 0x10000012
+         8  1000001c  csrrs a0, mcause, zero             1  a0=00000002
+         9  10000020  c.sw a0, 0x0(s0)                   1  [0x20000000]=00000002
+        10  10000022  csrrs a1, mepc, zero               1  a1=10000012
+        11  10000026  c.sw a1, 0x4(s0)                   1  [0x20000004]=10000012
+        12  10000028  c.addi a1, 0x4                     1  a1=10000016
+        13  1000002a  csrrw zero, mepc, a1               1  mepc=10000016
+        14  1000002e  mret                               2  mstatus=00000080
+        16  10000016  c.addi a5, 0x1                     1  a5=00000010
+        17  --------  ebreak: the run stops
+stop      break at 0x10000018
+time      17 cycles (17.000 us), 17 executed, 0 asleep (0.000 us)
+trap      core 0: 1 taken, nested 1 deep
+fault     core 0 at 0x10000012 (cycle 5): illegal instruction: addi s4, zero, 0x1 (0x00100a13), which names a register RV32E does not have
+expect    6 met
+--- exit 0

@@ -1,0 +1,8 @@
+stop      break at 0x1000001c
+time      10 cycles (10.000 us), 10 executed, 0 asleep (0.000 us)
+expect    3 met
+--- stderr
+mote: error: at 0x10000010 (cycle 4): store to 0x20000104 hits region 'freed' [0x20000104, 0x20000108) at PC [0x10000010, 0x10000014)
+mote: error: at 0x10000018 (cycle 6): store to 0x20000100 hits region 'the counter' [0x20000100, 0x20000104) at PC [0x10000018, 0x1000001c)
+2 errors generated.
+--- exit 1

@@ -1,0 +1,58 @@
+# mote: sim preempt.hex --machine hazard3.machine --trace
+# Xh3irq's preemption with the dispatch loop of the Hazard3 documentation
+# (docs/sim_rv32.md §6.1, §11). At 1 MHz a cycle is a microsecond; a trap's
+# entry takes 3 cycles, a jump 2, a mispredicted branch 2, an instruction
+# that uses the register the one before loaded 1 more, a jump to a 32-bit
+# instruction at 4n + 2 (the dispatch label, 0x1000005e) 1 more.
+#
+# The setup's 16 instructions and wfi end at 17: asleep 17..100.
+#
+# IRQ 3 (priority 1) is pulsed at 100: entry 100..103, preempt 2. The
+# vector's prologue (c.addi 1, three c.swsp 3, csrr 1, c.swsp 1, csrrsi
+# meicontext 1, c.swsp 1, c.j 2: 10) ends at 113 with the frame at
+# 0x20007fe0; meinext with update 1 and bge 3 (taken, mispredicted, to
+# 4n + 2) at 117; the dispatch (csrrsi 1, auipc 1, addi 1, c.add 1, c.lw
+# 1, c.jalr 3: it uses the loaded a1) at 125. IRQ 3's handler counts (c.lw
+# 1, c.addi 2, c.sw 1, sw 1) and polls the flag from 130: c.lw 1 and
+# c.beqz 3 the first time (mispredicted, and it uses a0), then 1 and 2 in
+# passes of 3 from 134.
+#
+# IRQ 9 (priority 3, above preempt 2) is pulsed at 150, a pass's c.beqz:
+# it preempts there, 150..153, mepc 0x100000a0; the priority stack is
+# saved: ppreempt 2, preempt 4. The same prologue to 163 (the frame at
+# 0x20007fc0), meinext and bge to 167, the dispatch to 175, and IRQ 9's
+# handler reads meicontext: 0x02040091 (ppreempt 2, preempt 4, IRQ 9,
+# mreteirq). IRQ 3 is pulsed again at 160: priority 1 is below preempt, so
+# it preempts nothing, and below ppreempt 2, so the meinext of this frame
+# does not show it (noirq at 183). The handler (csrr 1, c.sw 1, sw 1, c.li
+# 1, c.sw 1, c.jr 2: 7) ends at 182; csrrci 1, meinext 1, bge 2 (predicted
+# taken, not taken) at 186; the epilogue (c.lwsp 1, csrw 2, c.lwsp 1, csrw
+# 2, three c.lwsp 3, c.addi16sp 1, mret 2: 12) at 198, and its mret
+# restores the stack: preempt 2.
+#
+# IRQ 3's handler goes on at its c.beqz with the a0 the frame kept: taken
+# 2, c.lw 1, c.beqz 3 (the flag is set: not taken against the prediction,
+# and it uses a0), c.jr 2: 206. Back in the first frame's loop: csrrci 1,
+# meinext 1 (the second IRQ 3), bge 3: 211; the dispatch 8: 219; the
+# handler 5, c.lw 1, c.beqz 2, c.jr 2: 229; csrrci 1, meinext 1 (noirq),
+# bge 2: 233; the epilogue 12: 245. The main program: c.lw 1, c.addi 2,
+# c.bnez 1, and the ebreak at 249.
+#
+# Executed 249 - 83 asleep = 166; two traps, nested two deep, 64 bytes of
+# stack; one handler ran three times in them.
+at 100us: irq 3
+at 150us: irq 9
+at 160us: irq 3
+expect stop break
+expect cycles 166
+expect asleep 83
+expect exceptions 2
+expect sp 0x20008000
+expect meicontext 0x00008000
+expect mstatus 0x1888
+# the count, the flag, meicontext in IRQ 9's handler, the frames
+expect mem 0x20000000 2 0 0 0 1 0 0 0 0x91 0x00 0x04 0x02
+expect mem 0x20000010 0xe0 0x7f 0x00 0x20 0xc0 0x7f 0x00 0x20
+# the preempting frame: ra, a0, a1, mepc, meicontext
+expect mem 0x20007fc0 0x70 0x00 0x00 0x10 0 0 0 0 0x94 0x00 0x00 0x10 0xa0 0x00 0x00 0x10
+expect mem 0x20007fd0 0x31 0x00 0x04 0x02

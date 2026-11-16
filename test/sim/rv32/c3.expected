@@ -1,0 +1,41 @@
+     cycle        pc  instruction                      cyc  effect
+         0  10000000  auipc t0, 0x0                      1  t0=10000000
+         1  10000004  addi t0, t0, 0x100                 1  t0=10000100
+         2  10000008  csrrw zero, mtvec, t0              1  mtvec=10000101
+         3  1000000c  lui s0, 0x20000                    1  s0=20000000
+         4  10000010  lui s1, 0x40000                    1  s1=40000000
+         5  10000014  lui s2, 0x600c2                    1  s2=600c2000
+         6  10000018  c.li t0, 0x7                       1  t0=00000007
+         7  1000001a  sw t0, 0x14(s2)                    1  intmatrix.MAP5=00000007
+         8  1000001e  c.li t0, 0x2                       1  t0=00000002
+         9  10000020  sw t0, 0x130(s2)                   1  intmatrix.CPU_INT_PRI_7=00000002
+        10  10000024  c.li t0, 0x1                       1  t0=00000001
+        11  10000026  sw t0, 0x194(s2)                   1  intmatrix.CPU_INT_THRESH=00000001
+        12  1000002a  addi t0, zero, 0x80                1  t0=00000080
+        13  1000002e  sw t0, 0x104(s2)                   1  intmatrix.CPU_INT_ENABLE=00000080
+        14  10000032  c.li t0, 0x1                       1  t0=00000001
+        15  10000034  sw t0, 0x10(s1)                    1  io.IRQEN=00000001
+        16  10000038  csrrsi zero, mstatus, 0x8          1  mstatus=00000008
+        17  1000003c  wfi                                1  
+        18  --------  wfi: asleep
+       100  --------  P0 high (script)
+       100  --------  wake (an interrupt is pending)
+       100  --------  CPU interrupt 7: trap to 0x1000011c, mepc 0x10000040
+       104  1000011c  jal zero, 0x10000122               3  
+       107  10000122  c.lw a0, 0x0(s0)                   2  
+       109  10000124  c.addi a0, 0x1                     1  a0=00000001
+       110  10000126  c.sw a0, 0x0(s0)                   1  [0x20000000]=00000001
+       111  10000128  c.li a0, 0x1                       1  
+       112  1000012a  c.sw a0, 0xc(s1)                   1  io.EDGE=00000001
+       113  1000012c  mret                               3  mstatus=00000088
+       116  10000040  c.li t0, 0x3                       1  t0=00000003
+       117  10000042  sw t0, 0x194(s2)                   1  intmatrix.CPU_INT_THRESH=00000003
+       118  10000046  wfi                                1  
+       119  --------  wfi: asleep
+       200  --------  P0 low (script)
+       300  --------  P0 high (script)
+stop      until (asleep, wfi)
+time      1000 cycles (1.000 ms), 37 executed, 963 asleep (963.000 us)
+trap      core 0: 1 taken, nested 1 deep
+expect    7 met
+--- exit 0

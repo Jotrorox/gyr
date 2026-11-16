@@ -65,10 +65,47 @@ static int place(struct cm_machine *m, struct simc_line *l, span stmt, struct cm
 	return 0;
 }
 
+/* An architecture's name and, for rv32, the flags after it (§2 of
+ * docs/sim_rv32.md): *rv gets 0 for an Arm architecture (*arch it), or
+ * RV_ON with the flags. 0, or -1. */
+static int arch_tok(struct simc_line *l, uint8_t *arch, uint8_t *rv)
+{
+	uint32_t c, e;
+	if (!simc_token(l, 1, &c, &e))
+		return -1;
+	*rv = 0;
+	if (word_is(l, c, e, "v6m")) {
+		*arch = CM_V6M;
+		return 0;
+	}
+	if (word_is(l, c, e, "v8m-main")) {
+		*arch = CM_V8M_MAIN;
+		return 0;
+	}
+	if (!word_is(l, c, e, "rv32"))
+		return -1;
+	*rv = RV_ON;
+	for (;;) {
+		struct simc_line save = *l;
+		if (!simc_token(l, 1, &c, &e))
+			return 0;
+		if (word_is(l, c, e, "e"))
+			*rv |= RV_E;
+		else if (word_is(l, c, e, "no_a"))
+			*rv |= RV_NO_A;
+		else if (word_is(l, c, e, "zb"))
+			*rv |= RV_ZB;
+		else {
+			*l = save;   /* the statement's end reports it */
+			return 0;
+		}
+	}
+}
+
 int cm_machine_load(uint32_t file, struct cm_machine *m)
 {
 	const struct source_file *f = diag_file(file);
-	int before = diag_error_count(), version = 0, named = 0, clocked = 0, booted = 0;
+	int before = diag_error_count(), version = 0, named = 0, clocked = 0, booted = 0, nvic = 0;
 	uint32_t pos = 0;
 	struct simc_line l;
 	memset(m, 0, sizeof *m);
@@ -100,15 +137,63 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 			}
 			named = 1;
 		} else if (word_is(&l, a, b, "arch")) {
-			if (!simc_token(&l, 1, &c, &e) ||
-			    (!word_is(&l, c, e, "v6m") && !word_is(&l, c, e, "v8m-main"))) {
-				error_at(stmt, "arch v6m or v8m-main (the simulator models ARMv6-M and ARMv8-M "
-					 "Main)");
+			uint8_t arch = m->arch, rv;
+			if (arch_tok(&l, &arch, &rv) != 0) {
+				error_at(stmt, "arch v6m, v8m-main or rv32 [e] [no_a] [zb] (the simulator models "
+					 "ARMv6-M, ARMv8-M Main and RV32)");
 				continue;
 			}
-			m->arch = word_is(&l, c, e, "v6m") ? CM_V6M : CM_V8M_MAIN;
+			m->arch = arch;
+			for (int k = 0; k < CM_MAX_CORES; k++)
+				m->rv[k] = rv;
 			if (m->arch == CM_V8M_MAIN && m->cpuid == 0x410CC601u)
 				m->cpuid = 0x411FD210u;   /* Cortex-M33 r1p0 */
+		} else if (word_is(&l, a, b, "core")) {
+			/* one core of another architecture (docs/sim_rv32.md §2) */
+			uint8_t arch = m->arch, rv;
+			if (num_tok(&l, CM_MAX_CORES - 1, &v) != 0 || arch_tok(&l, &arch, &rv) != 0) {
+				error_at(stmt, "core N v6m|v8m-main|rv32 [e] [no_a] [zb] (N below CM_MAX_CORES = %d)",
+					 CM_MAX_CORES);
+				continue;
+			}
+			m->rv[v] = rv;
+			if (!rv) {
+				m->arch = arch;
+				if (m->arch == CM_V8M_MAIN && m->cpuid == 0x410CC601u)
+					m->cpuid = 0x411FD210u;
+			}
+		} else if (word_is(&l, a, b, "irqc")) {
+			if (!simc_token(&l, 1, &c, &e) || (!word_is(&l, c, e, "none") &&
+			    !word_is(&l, c, e, "xh3irq") && !word_is(&l, c, e, "c3"))) {
+				error_at(stmt, "irqc none|xh3irq|c3 (the RV32 cores' interrupt controller)");
+				continue;
+			}
+			m->rv_irqc = word_is(&l, c, e, "xh3irq") ? RV_IRQC_XH3IRQ
+				   : word_is(&l, c, e, "c3") ? RV_IRQC_C3 : RV_IRQC_NONE;
+		} else if (word_is(&l, a, b, "timing")) {
+			if (!simc_token(&l, 1, &c, &e) || (!word_is(&l, c, e, "hazard3") && !word_is(&l, c, e, "c3"))) {
+				error_at(stmt, "timing hazard3|c3 (the RV32 cores' cycle table)");
+				continue;
+			}
+			m->rv_timing = word_is(&l, c, e, "c3") ? RV_TIMING_C3 : RV_TIMING_HAZARD3;
+		} else if (word_is(&l, a, b, "irqs")) {
+			if (num_tok(&l, CM_MAX_IRQS, &v) != 0 || !v) {
+				error_at(stmt, "irqs N (external interrupts, 1 to CM_MAX_IRQS = %d)", CM_MAX_IRQS);
+				continue;
+			}
+			m->nirqs = (uint8_t)v;
+		} else if (word_is(&l, a, b, "entry")) {
+			if (num_tok(&l, CM_MAX_CORES - 1, &v) != 0 || !v || num_tok(&l, 0xFFFFFFFFu, &w) != 0) {
+				error_at(stmt, "entry N PC SP (a core other than core 0, released at reset)");
+				continue;
+			}
+			m->entry_pc[v] = (uint32_t)w;
+			if (num_tok(&l, 0xFFFFFFFFu, &w) != 0) {
+				error_at(stmt, "entry N PC SP (a core other than core 0, released at reset)");
+				continue;
+			}
+			m->entry_sp[v] = (uint32_t)w;
+			m->entry[v] = 1;
 		} else if (word_is(&l, a, b, "fpu")) {
 			if (!simc_token(&l, 1, &c, &e) || !word_is(&l, c, e, "sp")) {
 				error_at(stmt, "fpu sp (ARMv8-M Main's FPv5 single-precision FPU)");
@@ -143,6 +228,7 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 					 CM_V6M_MAX_IRQS, CM_MAX_IRQS);
 				continue;
 			}
+			nvic = 1;
 			m->nirqs = (uint8_t)v;
 			m->prio_bits = (uint8_t)w;
 		} else if (word_is(&l, a, b, "boot")) {
@@ -259,7 +345,8 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 			}
 		} else {
 			error_at(simc_span(&l, a, b), "unknown statement '%.*s' (version, machine, arch, fpu, clock, "
-				 "cores, cpuid, nvic, boot, systick-ref, region, periph, pins, irq)",
+				 "cores, cpuid, nvic, boot, systick-ref, region, periph, pins, irq; core, irqc, "
+				 "timing, irqs, entry)",
 				 (int)(b - a), l.text + a);
 			continue;
 		}
@@ -276,6 +363,32 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 		error_at((span){file, f->len, f->len}, "a machine record needs a region of memory");
 	else if (m->fpu && m->arch != CM_V8M_MAIN)
 		error_at((span){file, f->len, f->len}, "'fpu sp' needs 'arch v8m-main'");
+	else {
+		/* the RV32 cores' part (docs/sim_rv32.md §2) */
+		int rv = 0, arm = 0, matrix = 0;
+		for (int k = 0; k < m->ncores; k++)
+			if (m->rv[k])
+				rv++;
+			else
+				arm++;
+		for (int k = 0; k < m->nperiphs; k++)
+			matrix |= !strcmp(m->periphs[k].kind, "intmatrix");
+		for (int k = m->ncores; k < CM_MAX_CORES; k++) {
+			if (m->entry[k])
+				error_at((span){file, f->len, f->len}, "'entry %d' names a core the machine does not "
+					 "have", k);
+			m->rv[k] = 0;
+		}
+		if (rv && !arm && nvic)
+			error_at((span){file, f->len, f->len}, "'nvic' is an Arm core's; an RV32 machine has "
+				 "'irqs N' and 'irqc'");
+		else if (!rv && (m->rv_irqc || m->rv_timing))
+			error_at((span){file, f->len, f->len}, "'irqc' and 'timing' need an RV32 core ('arch rv32' "
+				 "or 'core N rv32')");
+		else if (m->rv_irqc == RV_IRQC_C3 && !matrix)
+			error_at((span){file, f->len, f->len}, "'irqc c3' needs the interrupt matrix: a 'periph "
+				 "intmatrix'");
+	}
 	return diag_error_count() - before;
 }
 
@@ -287,16 +400,44 @@ static void print_size(char *buf, size_t n, uint32_t size)
 		snprintf(buf, n, "%" PRIu32 " B", size);
 }
 
+/* An RV32 core's ISA as a -march string. */
+static const char *rv_isa(unsigned rv, char *buf, size_t n)
+{
+	snprintf(buf, n, "rv32%sm%sc_zicsr%s", rv & RV_E ? "e" : "i", rv & RV_NO_A ? "" : "a",
+		 rv & RV_ZB ? "_zba_zbb_zbs_zbkb" : "");
+	return buf;
+}
+
 void cm_machine_print(FILE *out, const struct cm_machine *m)
 {
+	const char *arm = m->arch == CM_V8M_MAIN ? (m->fpu ? "ARMv8-M Main with FPv5-SP" : "ARMv8-M Main")
+						 : "ARMv6-M";
+	int rv = 0;
+	char isa[48];
+	for (int k = 0; k < m->ncores; k++)
+		rv += m->rv[k] != 0;
 	fprintf(out, "machine   %s (%s, %u core%s, %" PRIu64 " Hz)\n", m->name,
-		m->arch == CM_V8M_MAIN ? (m->fpu ? "ARMv8-M Main with FPv5-SP" : "ARMv8-M Main") : "ARMv6-M",
-		m->ncores, m->ncores == 1 ? "" : "s", m->clock_hz);
+		!rv ? arm : rv == m->ncores ? "RV32" : "mixed", m->ncores, m->ncores == 1 ? "" : "s", m->clock_hz);
 	if (m->core_hz && m->core_hz != m->clock_hz)
 		fprintf(out, "core      %" PRIu64 " Hz at reset, until the program changes clk_sys; the time base is the machine's clock\n", m->core_hz);
-	fprintf(out, "cpuid     0x%08" PRIx32 "\n", m->cpuid);
-	fprintf(out, "nvic      %u interrupts, %u priority bits (%u levels)\n", m->nirqs, m->prio_bits,
-		1u << m->prio_bits);
+	if (rv) {
+		static const char *const irqc[3] = {"none (the lines ORed into mip.MEIP)", "Xh3irq",
+						    "the ESP32-C3's interrupt matrix"};
+		static const char *const timing[2] = {"Hazard3", "the ESP32-C3's core (the model's)"};
+		for (int k = 0; k < m->ncores; k++)
+			fprintf(out, "core %d    %s\n", k, m->rv[k] ? rv_isa(m->rv[k], isa, sizeof isa) : arm);
+		fprintf(out, "irqc      %s, %u external interrupts\n", irqc[m->rv_irqc], m->nirqs);
+		fprintf(out, "timing    %s\n", timing[m->rv_timing]);
+		for (int k = 1; k < m->ncores; k++)
+			if (m->entry[k])
+				fprintf(out, "entry     core %d released at reset at 0x%08" PRIx32 ", sp 0x%08" PRIx32
+					"\n", k, m->entry_pc[k], m->entry_sp[k]);
+	}
+	if (rv < m->ncores) {
+		fprintf(out, "cpuid     0x%08" PRIx32 "\n", m->cpuid);
+		fprintf(out, "nvic      %u interrupts, %u priority bits (%u levels)\n", m->nirqs, m->prio_bits,
+			1u << m->prio_bits);
+	}
 	fprintf(out, "boot      0x%08" PRIx32 "\n", m->boot);
 	if (m->stage2_size)
 		fprintf(out, "stage2    %" PRIu32 " bytes at 0x%08" PRIx32 ", run at 0x%08" PRIx32 "%s, when "
@@ -305,10 +446,10 @@ void cm_machine_print(FILE *out, const struct cm_machine *m)
 	if (m->imagedef_scan)
 		fprintf(out, "imagedef  the boot ROM starts an image by its IMAGE_DEF block within %" PRIu32
 			" bytes at 0x%08" PRIx32 "\n", m->imagedef_scan, m->imagedef_at);
-	if (m->systick_ref)
+	if (rv < m->ncores && m->systick_ref)   /* no SysTick on an RV32 core */
 		fprintf(out, "systick   processor clock, or a reference tick every %" PRIu32 " cycles\n",
 			m->systick_ref);
-	else
+	else if (rv < m->ncores)
 		fprintf(out, "systick   processor clock (no reference: CLKSOURCE reads 1)\n");
 	for (int k = 0; k < m->nregions; k++) {
 		const struct cm_region *r = &m->regions[k];
@@ -499,7 +640,7 @@ static int host_expect(void *ctx, struct simc_script *sc, struct simc_line *l, u
 			return -1;
 		}
 	}
-	int kind = 0, r = reg_of(l, a, b);
+	int kind = 0, r = s->core[core].rv ? cms_rv_reg_of(l->text + a, b - a) : reg_of(l, a, b);
 	if (r >= 0)
 		kind = XC_REG;
 	else if (simc_tok_is(l, a, b, "asleep"))
@@ -554,9 +695,11 @@ static void host_check(void *ctx, const struct simc_expect *x)
 		snprintf(where, sizeof where, "core %d ", core);
 	switch (x->ext) {
 	case XC_REG: {
-		uint32_t v = cms_reg(s, core, (int)x->addr);
+		int rv = s->core[core].rv != 0;
+		uint32_t v = rv ? rvs_reg(s, core, (int)x->addr) : cms_reg(s, core, (int)x->addr);
 		if (v != x->n)
-			error_at(x->sp, "expectation failed: %s%s is 0x%08" PRIx32, where, reg_text[x->addr], v);
+			error_at(x->sp, "expectation failed: %s%s is 0x%08" PRIx32, where,
+				 rv ? cms_rv_reg_text((int)x->addr) : reg_text[x->addr], v);
 		break;
 	}
 	case XC_CYCLES:
@@ -766,6 +909,8 @@ static void fmt_time(const struct cms *s, uint64_t cycles, char *buf, size_t n)
 
 static const char *sleep_name(const struct cm_core *c)
 {
+	if (c->rv)
+		return "wfi";
 	return c->state == CS_WFI ? ((c->scr & 4) ? "wfi, deep" : "wfi")
 	     : ((c->scr & 4) ? "wfe, deep" : "wfe");
 }
@@ -823,8 +968,8 @@ void cms_report(struct cms *s, FILE *out)
 		if (c->msp_min >= c->msp_top)
 			fprintf(out, "0 bytes");
 		else
-			fprintf(out, "%" PRIu32 " bytes (lowest MSP 0x%08" PRIx32 ")", c->msp_top - c->msp_min,
-				c->msp_min);
+			fprintf(out, "%" PRIu32 " bytes (lowest %s 0x%08" PRIx32 ")", c->msp_top - c->msp_min,
+				c->rv ? "sp" : "MSP", c->msp_min);
 		if (c->psp_top != 0xFFFFFFFFu) {
 			if (c->psp_min >= c->psp_top)
 				fprintf(out, ", PSP 0 bytes (from 0x%08" PRIx32 ")", c->psp_top);
@@ -838,6 +983,11 @@ void cms_report(struct cms *s, FILE *out)
 		const struct cm_core *c = &s->core[k];
 		if (!c->taken)
 			continue;
+		if (c->rv) {
+			fprintf(out, "trap      core %d: %" PRIu64 " taken, nested %u deep\n", k, c->taken,
+				c->max_depth);
+			continue;
+		}
 		fprintf(out, "exception core %d: %" PRIu64 " taken, %" PRIu64 " tail-chained, nested %u deep\n",
 			k, c->taken, c->tails, c->max_depth);
 	}
@@ -890,6 +1040,10 @@ void cms_write_vcd(struct cms *s, FILE *out)
 /* --disasm: objdump -D's lines for the loaded halfwords (§9). */
 void cms_disasm(struct cms *s, FILE *out)
 {
+	if (s->m.rv[0]) {
+		cms_rv_disasm(s, out);   /* llvm-objdump's lines (docs/sim_rv32.md §9) */
+		return;
+	}
 	for (int r = 0; r < s->m.nregions; r++) {
 		const struct cm_region *g = &s->m.regions[r];
 		if (!s->mem[r])

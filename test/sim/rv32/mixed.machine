@@ -1,0 +1,20 @@
+# One Cortex-M33 and one Hazard3 over one bus (docs/sim_rv32.md §8): what
+# the RP2350 allows, used only as a test of the two-core model. Core 0 is
+# the M33 and starts from the vector table; core 1 is the Hazard3,
+# released at reset at 0x10001000 with its stack at 0x20004000 (`entry`
+# stands in for the launch protocol of a real part).
+version 1
+machine mixed-test
+arch v8m-main
+cores 2
+core 1 rv32 zb
+nvic 52 4
+irqc xh3irq
+entry 1 0x10001000 0x20004000
+clock 1000000
+boot 0x10000000
+region flash 0x10000000 0x10000 rx
+region sram 0x20000000 0x8000 rwx
+periph testio io 0x40000000 0x100 irq 5
+pins P0 P1 P2 P3 P4 P5 P6 P7
+irq 5 IO

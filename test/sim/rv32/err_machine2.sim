@@ -1,0 +1,3 @@
+# mote: sim smoke.hex --machine err2.machine
+# The ESP32-C3's interrupt controller needs its interrupt matrix among the
+# machine's peripherals (docs/sim_rv32.md §2).

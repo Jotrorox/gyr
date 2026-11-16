@@ -1,0 +1,21 @@
+# A Hazard3 over the RP2 family's peripheral models of Phase 2 (docs/
+# sim_rv32.md §2, docs/sim_rp2.md): the reset controller, the IO bank, the
+# pads and the SIO at the RP2040's addresses and with its register layout,
+# behind the same bus as on a Cortex-M machine. The IO bank's interrupt is
+# line 13, which Xh3irq takes. No part is this machine: the RP2350's
+# manifest builds the real one (Phase 3 task 49).
+version 1
+machine hazard3-rp2
+arch rv32 zb
+irqc xh3irq
+irqs 32
+clock 1000000
+boot 0x10000000
+region flash 0x10000000 0x10000 rx
+region sram 0x20000000 0x8000 rwx
+periph resets RESETS 0x4000c000 0x4000
+periph iobank IO_BANK0 0x40014000 0x4000 reset 5 irq 13
+periph pads PADS_BANK0 0x4001c000 0x4000 reset 8
+periph sio SIO 0xd0000000 0x1000 cost 1 irq 15
+pins GPIO0 GPIO1 GPIO2 GPIO3 GPIO4 GPIO5 GPIO6 GPIO7 GPIO8 GPIO9 GPIO10 GPIO11 GPIO12 GPIO13 GPIO14 GPIO15 GPIO16 GPIO17 GPIO18 GPIO19 GPIO20 GPIO21 GPIO22 GPIO23 GPIO24 GPIO25 GPIO26 GPIO27 GPIO28 GPIO29
+irq 13 IO_IRQ_BANK0

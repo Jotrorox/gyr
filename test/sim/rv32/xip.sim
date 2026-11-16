@@ -1,0 +1,24 @@
+# mote: sim xip.hex --machine xip.machine --trace
+# The cycles of access costs for an RV32 core (docs/sim_rv32.md §7), from
+# the listing: the flash's cache lines are 8 bytes and cost 10 cycles the
+# first time, the SRAM has a wait state.
+#
+#   0x10000000  c.li a0, 3       the fetch misses line 00: 1 + 10 = 11
+#   0x10000002  lui a2           both parcels in line 00: 1
+#   0x10000006  c.addi a0, -1    1
+#   0x10000008  c.bnez a0        the fetch misses line 08; taken backwards
+#                                the first time: 2 + 10 = 12
+#               c.addi, c.bnez   1, 1 (predicted); 1, 2 (not taken against
+#                                the prediction)
+#   0x1000000a  c.sw a0, 0(a2)   the SRAM's wait state: 1 + 1 = 2
+#   0x1000000c  lui a1           1
+#   0x10000010  c.sw a2, 0(a1)   the fetch misses line 10: 1 + 10 = 11; the
+#                                region's cost 1 is the Cortex-M's: nothing
+#   0x10000012  c.lw a3, 0(a1)   1
+#   0x10000014  ebreak           (line 10, already read)
+#
+# 11 + 1 + 1 + 12 + 1 + 1 + 1 + 2 + 2 + 1 + 11 + 1 = 45.
+expect stop break
+expect cycles 45
+expect a3 0x20000000
+expect mem 0xd0000000 0 0 0 0x20

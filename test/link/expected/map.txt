@@ -1,0 +1,20 @@
+C objects: 2 linked from 1 file
+  libcrc.a  3384 bytes  sha256 b454254cd11124a4767152c8d8503ee105a246d211c1dd61cae496835ded85ae
+regions:
+  flash 0x10002000     164 bytes  align 4
+  data  0x20001000       4 bytes  align 4
+  bss   0x20002000       4 bytes  align 4
+libcrc.a(crc32.o)
+  flash 0x10002000      48  .text
+  data  0x20001000       4  .data
+  bss   0x20002000       4  .bss
+libcrc.a(crc32_update_table.o)
+  flash 0x10002030      52  .text
+  flash 0x10002064      64  .rodata
+symbols:
+  0x10002001  crc32  libcrc.a(crc32.o)
+  0x10002025  crc32_calls  libcrc.a(crc32.o)
+  0x10002031  crc32_update  libcrc.a(crc32_update_table.o)
+  0x20002000  crc_calls  libcrc.a(crc32.o)
+  0x20001000  crc_seed  libcrc.a(crc32.o)
+--- exit 0

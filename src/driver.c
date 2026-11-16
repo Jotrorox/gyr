@@ -10,6 +10,7 @@
 #include "comptime.h"
 #include "deps.h"
 #include "blobs.h"
+#include "cabi.h"
 #include "flash_esp.h"
 #include "modreq.h"
 #include "diag.h"
@@ -75,6 +76,7 @@ static const struct {
 	[CMD_PARSE] = {"parse", cmd_parse},
 	[CMD_IR] = {"ir", cmd_ir},
 	[CMD_CPARSE] = {"cparse", cmd_cparse},
+	[CMD_LINK] = {"link", cmd_link},
 };
 
 const char *cmd_name(enum cmd c)
@@ -104,7 +106,7 @@ int driver_run(const struct opts *o)
 		struct stat st;
 		const char *in = d.inputs[k];
 		if (o->cmd == CMD_LEX || o->cmd == CMD_PARSE || o->cmd == CMD_TEST ||
-		    o->cmd == CMD_FMT || o->cmd == CMD_CPARSE || stat(in, &st) != 0 ||
+		    o->cmd == CMD_FMT || o->cmd == CMD_CPARSE || o->cmd == CMD_LINK || stat(in, &st) != 0 ||
 		    !S_ISDIR(st.st_mode))
 			continue;
 		if (o->cmd == CMD_FLASH && esp_cmd_is_project(in))
@@ -537,6 +539,9 @@ reload:
 	rc = program_load_deps(p, o->inputs, o->ninputs, std && *std ? std : NULL, &dop);
 	/* [c] blobs against mote.lock (docs/esp.md §6) */
 	int blob_errors = rc == 0 && p->toml ? blobs_resolve(p, o->locked) : 0;
+	/* [c] archives, objects, stack_bound (docs/cabi.md §7) */
+	if (rc == 0 && !blob_errors && cabi_config(p) != 0)
+		blob_errors = 1;
 	no_device = 0;
 	*loaded = rc;
 	int load_errors = diag_error_count();
@@ -1020,6 +1025,12 @@ static int build_thumb(const struct opts *o, struct program *p)
 	struct ir_program *ir = NULL;
 	struct thumb_image *img = backend_thumb(o, p, &ir);
 	int bad_out = 0;
+	if (img && o->map) {   /* the C objects' link map (docs/link.md §8) */
+		if (img->clink)
+			link_print_map(img->clink, stdout);
+		else
+			printf("C objects: none linked\n");
+	}
 	if (img && o->asm_) {
 		thumb_print_asm(img, stdout);
 		if (o->debug) {
@@ -1495,8 +1506,11 @@ int cmd_size(const struct opts *o)
 		} else if (table && thumb_target(p.manifest)) {
 			struct ir_program *ir = NULL;
 			struct thumb_image *img = backend_thumb(o, &p, &ir);
-			if (img) {
+			if (img && o->unsafe) {   /* docs/cabi.md §8 */
+				cabi_print_unsafe(&p, ir, img->clink, stdout);
+			} else if (img) {
 				thumb_print_size(img, stdout);
+				cabi_print_size(img->clink, stdout);   /* docs/link.md §8 */
 				program_print_size(&p, stdout);
 			}
 			thumb_free(img);
@@ -1504,7 +1518,9 @@ int cmd_size(const struct opts *o)
 		} else if (table) {
 			struct ir_program *ir = NULL;
 			struct avr_image *img = backend(o, &p, &ir);
-			if (img)
+			if (img && o->unsafe)
+				cabi_print_unsafe(&p, ir, NULL, stdout);
+			else if (img)
 				avr_print_size(img, stdout);
 			avr_free(img);
 			ir_free(ir);
@@ -1994,7 +2010,8 @@ struct sim_checks {
 	uint64_t core_bound[4];
 	uint32_t core_top[4];
 	uint32_t n;
-	struct sim_sym *syms;     /* per part: address and name */
+	struct sim_sym *syms;     /* per part: address and name; then the linked C functions' */
+	uint32_t nsyms;           /* n and the C functions (Thumb; 0: n) */
 	uint64_t *best, *worst;
 	uint8_t *status;
 	/* Thumb with an XIP cache (docs/stack.md §10.2): each part's XIP miss
@@ -2287,7 +2304,10 @@ static int sim_build_thumb(const struct opts *o, const char *const *mts, int nmt
 				ck->core_top[k] = img->core_part[k] ? img->core_top[k] : 0;
 			}
 			ck->n = img->nfns;
-			ck->syms = arena_alloc(a, (img->nfns + 1) * sizeof *ck->syms);
+			/* the linked C functions after the parts: named in the profile,
+			 * checked against nothing (docs/cabi.md §7) */
+			uint32_t nc = img->clink ? link_nglobals(img->clink) : 0;
+			ck->syms = arena_alloc(a, (img->nfns + nc + 1) * sizeof *ck->syms);
 			ck->best = arena_alloc(a, (img->nfns + 1) * sizeof *ck->best);
 			ck->worst = arena_alloc(a, (img->nfns + 1) * sizeof *ck->worst);
 			ck->status = arena_alloc(a, img->nfns + 1);
@@ -2299,6 +2319,18 @@ static int sim_build_thumb(const struct opts *o, const char *const *mts, int nmt
 				ck->worst[i] = si->p[i].worst;
 				ck->status[i] = img->fns[i].kind == THF_VECTORS || !img->fns[i].size
 					? STS_NORETURN : si->p[i].status;
+			}
+			ck->nsyms = img->nfns;
+			for (uint32_t k = 0; k < nc; k++) {
+				const char *cn, *co;
+				uint32_t ca;
+				if (link_function(img->clink, k, &cn, &co, &ca) != 0)
+					continue;
+				size_t len = strlen(cn) + strlen(co) + 8;
+				char *nm = arena_alloc(a, len);
+				snprintf(nm, len, "%s (C, %s)", cn, co);
+				ck->syms[ck->nsyms].addr = ca;
+				ck->syms[ck->nsyms++].name = nm;
 			}
 			if (si->img->xip_miss) {
 				ck->xip = arena_alloc(a, (img->nfns + 1) * sizeof *ck->xip);
@@ -2443,7 +2475,7 @@ static int cmd_sim_cm(const struct opts *o, const char *image, int nmt, const ch
 	if (rc == 0 && nmt) {
 		rc = sim_build_thumb(o, mts, nmt, s, &a, &ck, &logs) ? 1 : 0;
 		if (rc == 0 && o->profile)
-			cms_set_profile(s, ck.syms, ck.n);
+			cms_set_profile(s, ck.syms, ck.nsyms ? ck.nsyms : ck.n);
 	} else if (rc == 0 && ends_with(image, ".bin")) {
 		/* A raw binary loads at the boot address, or at the start of
 		 * flash when it begins with a second stage whose CRC holds: an

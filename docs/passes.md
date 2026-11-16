@@ -62,6 +62,7 @@ passes that lower.
 | `exec.micro.run` | when `main` is `async fn main` and the micro executor is loaded: what the reset starts (`IRF_START`, docs/exec.md §1) |
 | `#[isr(V)]` | every interrupt handler of the root module, and a library's handler when the program uses the library (below); it binds vector `V` |
 | `#[trap]` | the trap handler's hook, `fn on_trap(t: Trap)` (at most one, docs/exec.md §6) |
+| `#[c_callback]` | a callback the walk meets as a `fnaddr` (a program handing it to C), and one the linked C objects call by its name: the program's link (docs/cabi.md §5) is made, the callbacks its objects reference are rooted, and the walk and the link run again until none is new; a core block's program that reaches the C boundary is an error; on an AVR part a program on the boundary is refused (docs/cabi.md §9) |
 | `clock_init` | on a Cortex-M part (a manifest with `CORTEX`), the device module's `fn clock_init()`, the start-up hook the startup calls before main (`IRF_INIT`, printed `init`; docs/thumb.md §3) |
 | `#[thread]` | every thread function of every loaded module (the concept's rule; threads are a hosted feature, and nothing in Phase 1 gives them meaning beyond being kept) |
 | `core` blocks | none in Phase 1: the parser keeps a `core` block opaque and the IR cannot lower it (docs/ir.md §8), so it contributes no entry point until it can |

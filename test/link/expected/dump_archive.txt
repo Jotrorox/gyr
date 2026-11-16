@@ -1,0 +1,57 @@
+archive libneeds.a: 2 members, 2 symbols (its symbol table)
+  need_a                   in need_a.o
+  need_b                   in need_b.o
+object need_a.o: elf32 little-endian arm (machine 40), flags 0x5000000, 872 bytes
+  sections:
+      1 .text                progbits   AX   size 0x12 align 2
+      2 .rel.text            rel        -    size 0x18 align 4 of .text
+      3 .data                progbits   AW   size 0x0 align 1
+      4 .bss                 nobits     AW   size 0x0 align 1
+      5 .comment             progbits   MS   size 0x13 align 1
+      6 .ARM.attributes      attributes -    size 0x2c align 1
+      7 .symtab              symtab     -    size 0xc0 align 4
+      8 .strtab              strtab     -    size 0x2c align 1
+      9 .shstrtab            strtab     -    size 0x49 align 1
+  symbols:
+      2 .text                    0x00000000 size 0     section local  .text
+      3 .data                    0x00000000 size 0     section local  .data
+      4 .bss                     0x00000000 size 0     section local  .bss
+      6 .comment                 0x00000000 size 0     section local  .comment
+      7 .ARM.attributes          0x00000000 size 0     section local  .ARM.attributes
+      8 need_a                   0x00000001 size 18    func    global .text
+      9 os_malloc                0x00000000 size 0     notype  global undefined
+     10 os_free                  0x00000000 size 0     notype  global undefined
+     11 need_b                   0x00000000 size 0     notype  global undefined
+  relocations of .text:
+    0x00000004 R_ARM_THM_CALL           os_malloc
+    0x00000008 R_ARM_THM_CALL           os_free
+    0x0000000c R_ARM_THM_CALL           need_b
+object need_b.o: elf32 little-endian arm (machine 40), flags 0x5000000, 988 bytes
+  sections:
+      1 .text                progbits   AX   size 0x24 align 4
+      2 .rel.text            rel        -    size 0x20 align 4 of .text
+      3 .data                progbits   AW   size 0x0 align 1
+      4 .bss                 nobits     AW   size 0x0 align 1
+      5 .rodata.str1.1       progbits   AMS  size 0x2 align 1
+      6 .comment             progbits   MS   size 0x13 align 1
+      7 .ARM.attributes      attributes -    size 0x2c align 1
+      8 .symtab              symtab     -    size 0xe0 align 4
+      9 .strtab              strtab     -    size 0x30 align 1
+     10 .shstrtab            strtab     -    size 0x58 align 1
+  symbols:
+      2 .text                    0x00000000 size 0     section local  .text
+      3 .data                    0x00000000 size 0     section local  .data
+      4 .bss                     0x00000000 size 0     section local  .bss
+      5 .rodata.str1.1           0x00000000 size 0     section local  .rodata.str1.1
+      8 .comment                 0x00000000 size 0     section local  .comment
+      9 .ARM.attributes          0x00000000 size 0     section local  .ARM.attributes
+     10 need_b                   0x00000001 size 36    func    global .text
+     11 os_log                   0x00000000 size 0     notype  global undefined
+     12 os_malloc                0x00000000 size 0     notype  global undefined
+     13 os_ticks                 0x00000000 size 0     notype  global undefined
+  relocations of .text:
+    0x00000004 R_ARM_THM_CALL           os_log
+    0x0000000a R_ARM_THM_CALL           os_malloc
+    0x0000001c R_ARM_ABS32              .rodata.str1.1
+    0x00000020 R_ARM_ABS32              os_ticks
+--- exit 0

@@ -27,6 +27,7 @@
 #include <stdio.h>
 
 struct stack_info;
+struct link;
 
 #define THUMB_MAX_FRAME (1u << 20)    /* bytes of one frame */
 #define THUMB_MAX_MI (1u << 20)       /* machine instructions of one function */
@@ -42,6 +43,8 @@ enum thumb_fn_kind {
 	THF_RUNTIME,      /* trap handler, trap stubs, __bad_interrupt */
 	THF_HELPER,       /* an arithmetic or delay helper */
 	THF_CORE,         /* a core's entry, __coreK: calls its block (docs/cores.md §6) */
+	THF_CCALL,        /* the call of an extern "C" function: SP realigned to 8 bytes, the
+			   * C function called through its address (docs/thumb.md §17) */
 };
 
 /* A basic block of an IR function: its machine code's byte range. */
@@ -78,6 +81,8 @@ struct thumb_pool {
 struct thumb_fn {
 	const char *name;         /* main, crc16.compute, __reset, __udiv32 */
 	struct ir_func *ir;       /* THF_FUNC, THF_ISR; NULL otherwise */
+	struct ir_func *cfn;      /* THF_CCALL: the extern "C" function it calls */
+	uint32_t c_bound;         /* and the stack that call may use (docs/cabi.md §7) */
 	uint8_t kind;             /* enum thumb_fn_kind */
 	int vector;               /* THF_ISR: the vector number (VECTORS index) */
 	uint32_t addr, size;      /* bytes; the size includes the literal pools */
@@ -189,6 +194,12 @@ struct thumb_image {
 	const uint8_t *boot2;
 	uint32_t boot2_at, boot2_size, boot2_code;
 	const char *boot2_name;
+	/* The C objects linked into the image (docs/thumb.md §17, docs/link.md
+	 * §7): NULL when the program calls no C; where each region of them is
+	 * (LINK_FLASH after the flash statics, LINK_DATA at the end of .data,
+	 * LINK_BSS at the end of .bss). */
+	struct link *clink;
+	uint32_t c_base[3], c_size[3];
 };
 
 /* Builds the image of ir, which must have passed stage inline with no

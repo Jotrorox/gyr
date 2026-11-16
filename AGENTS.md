@@ -72,7 +72,7 @@ is the short version of the rules both of them set.
 | adopt new output on purpose | `UPDATE=1 ./test/run.sh` (then read the diff) |
 | coverage with enforced floors | `./test/coverage.sh` |
 | Mote against avr-gcc on five programs: the blink gate (≤ 120 bytes) and ≤ 1.10 × avr-gcc -Os; the same five for the RP2040 against arm-none-eabi-gcc -Os, ≤ 1.00, and for the RP2350 against `-mcpu=cortex-m33`, ≤ 1.00 | `bench/size.sh` (`UPDATE=1` rewrites `bench/sizes.txt` and `bench/sizes.md`, with the Phase 2 gate's rows against `bench/gates.txt`; `AVR_GCC=…`, `ARM_GCC=…`; without a compiler its C column comes from the table) |
-| fuzz the lexer / parser / checker / middle end / backend / formatter / language server | `CMD=lex ./test/fuzz_lex.sh 60` (or `parse`, `check`, `ir`; `CMD=build ARGS="--target attiny85 --asm"`, or `--target rp2040`; `CMD=fmt ARGS="-o -"`; `CMD=lsp`; `CMD=cparse`, and `ARGS=-E`: the C preprocessor and declaration parser on mutated headers) |
+| fuzz the lexer / parser / checker / middle end / backend / formatter / language server | `CMD=lex ./test/fuzz_lex.sh 60` (or `parse`, `check`, `ir`; `CMD=build ARGS="--target attiny85 --asm"`, or `--target rp2040`; `CMD=fmt ARGS="-o -"`; `CMD=lsp`; `CMD=cparse`, and `ARGS=-E`: the C preprocessor and declaration parser on mutated headers; `CMD=link`, and `ARGS="--isa thumb --want crc32 --want fold --want rel_entry"` or `--isa rv32 …`: the archive and ELF reader, and the linker, on mutated fixtures) |
 | fuzz `from_bytes` and `Framed` inside the simulator, a new seed per run | `./test/fuzz_bytes.sh 60` (`SEED=a,b,c` for one seed) |
 | run the `#[test]` functions of every `tests/` directory under a path (or of the files given), in the simulator | `./mote test std` (`--until 10ms`: each test's cycle limit; `--target`, `--target rp2040` on the Cortex-M simulator); `./mote test std/drivers/sht40` for one driver |
 | std.http's reader against the corpus of 40 raw requests (`test/http/corpus/*.http`, read into flash at comptime), whole, a byte a read and seven a read, against `test/http/corpus.txt`; the keep-alive server's size (≤ 16 KB with executor and pipe) / its tests alone / the keep-alive loop and its timeout on the full executor | `sh test/http/run.sh ./mote . [rp2350]`, `./mote test std/http`, `./test/run.sh test/http/keepalive` |
@@ -92,6 +92,9 @@ is the short version of the rules both of them set.
 | SHA-256 of files / an RSA key's public half with Secure Boot V2's R, M′ and key digest / an RSASSA-PSS signature (SHA-256, salt 32) made and verified / the 1216-byte Secure Boot V2 signature block of an image, made, and read back from a block or a signed image (docs/crypto.md §8) | `./mote crypto sha256 FILE…`, `./mote crypto key KEY.pem`, `./mote crypto sign --key KEY.pem [--salt HEX] [-o SIG] FILE`, `./mote crypto verify --key KEY.pem SIG FILE`, `./mote crypto block --key KEY.pem [--salt HEX] [-o OUT] FILE`, `./mote crypto dump-block FILE` |
 | mote crypto's files and refusals (`UPDATE=1` rewrites `test/crypto/expected/`) / mote's RSA-PSS against OpenSSL's, each way, with the test key and keys made on the spot (skipped without openssl) / the vector table `test/crypto/pss.txt` from NIST's and Wycheproof's files (not in the suite) | `sh test/crypto/run.sh ./mote .`, `sh test/crypto/openssl.sh ./mote .`, `test/crypto/extract.sh SIGGEN SIGVER WYCHEPROOF` |
 | C headers read by the bundled preprocessor and declaration parser (docs/cparse.md): declarations, layouts on the target's C ABI, macro constants, the skipped list (`-E`: the preprocessed tokens; `--skipped`; `--deps`: the files read; `--asserts`: the layouts as `_Static_assert` lines; `-v`: the bundled headers' too; search path: `-I`, then `[c] headers` of mote.toml, then the bundled headers) | `./mote cparse FILE.h… [--target PART \| --abi ilp32\|avr\|arm\|rv32] [-I DIR]… [-D NAME[=V]]…` |
+| an archive's or object's members, sections, symbols and relocations / C objects linked at given addresses: the link map, raw regions or Intel HEX (docs/link.md §8) | `./mote link --dump FILE.a\|FILE.o…`, `./mote link --isa thumb\|thumb2\|rv32\|rv32e [--flash A] [--data A] [--bss A] [--want SYM]… [--define SYM=ADDR]… [--map] [--flash-out F] [--data-out F] [-o OUT.hex [--word ADDR=SYM]…] FILE…` |
+| the linker against arm-none-eabi-ld and ld.lld on the committed fixtures of both ISAs (four variants), the RV32 crc32 run on the RV32 simulator through a hand-written caller, mote link's dumps, map, unresolved listing and refusals (`UPDATE=1` rewrites `test/link/expected/`) / the fixtures built again (arm-none-eabi-gcc, Homebrew LLVM; not in the suite) | `sh test/link/run.sh ./mote .`, `test/link/fixtures/build.sh` |
+| C called from Mote and Mote from C in the simulator (docs/cabi.md §10): crc32 from a `.a` (0xCBF43926), callbacks by pointer and by name, `c` structs by value, on the RP2040 and the RP2350 / every escape hatch of a program: extern declarations, callbacks, pointers that cross, linked objects; plain `mote size`'s line per linked object | `./mote test test/link/rp2040 test/link/rp2350`, `./mote size --unsafe FILE` |
 | its golden headers (`test/cparse/**/*.h`, at least 80) and the vendor headers (ESP-IDF's `esp_wifi.h`, `esp_bt.h`, `esp_err.h`, `esp_log.h` for the ESP32-C3, the pico-sdk's `hardware/*.h` for both Picos: no error, skipped lists golden) / the vendor run alone / its layouts and constants checked by the targets' C compilers (arm-none-eabi-gcc, clang; not in the suite) / the vendor subset copied again from the tags (git; not in the suite) | `sh test/cparse/run.sh ./mote .` (`UPDATE=1`), `sh test/cparse/vendor/run.sh ./mote`, `sh test/cparse/abi_check.sh ./mote .`, `sh test/cparse/vendor/fetch.sh ./mote` |
 | an ESP32-C3/-C6 application image from a description, written, read back and dumped (docs/esp.md §2, §3); the dump of an image on disk, of a partition table, and the flash plan of a project (its declared blobs against `mote.lock`, bootloader at 0x0, table at 0x8000, application at 0x10000) | `./mote build X.espimg [-o OUT.bin\|-]`, `./mote flash --dry-run IMAGE.bin`, `./mote flash --dry-run PROJECT_DIR [--locked]` |
 | flash an ESP part through its ROM loader (docs/esp.md §8, §9: SLIP, the USB-Serial-JTAG's reset sequence, the chip checked by name, the watchdogs, FLASH_BEGIN/DATA uncompressed, SPI_FLASH_MD5, the reset into the application); a project's three images, an application image alone, or files at offsets; then the monitor on the same port | `./mote flash PROJECT_DIR\|IMAGE.bin [--port PATH] [--monitor]`, `./mote flash --programmer esp --target esp32c3 0x0=BOOT.bin 0x8000=PT.bin 0x10000=APP.bin` (`MOTE_ESP_TIMEOUT_MS`, `MOTE_ESP_TRACE=1`: a line per command and line state, `MOTE_ESP_LINES=FILE`) |
@@ -142,7 +145,8 @@ UF2 part or file (its block table read back), `mote test`'s report,
   ELF file's sections, symbols, DWARF units, line tables and frames),
   `mote debug --dry-run`, `--regs` and `--decode`, `mote crypto key`,
   `sign`, `block` and `dump-block`, `mote cparse` with
-  `-E`, `--skipped`, `--deps` and `--asserts`, `mote build X.espimg` and `mote flash
+  `-E`, `--skipped`, `--deps` and `--asserts`, `mote link --dump` and the link
+  map, `mote size --unsafe`, `mote build X.espimg` and `mote flash
   --dry-run` of an ESP image or project: the image's and the partition
   table's dumps and the flash plan).
   The golden tests diff those dumps.
@@ -368,6 +372,25 @@ the bundled headers, the declarations read and how the rest is skipped,
 the four C ABIs and a part's from its manifest's arch, struct, union and
 bit-field layout, macros as constants, `mote cparse` and its dumps, the
 limits, `test/cparse/`);
+`docs/link.md` is the spec of `src/link.c`, `src/link_reloc.c`,
+`src/link_dump.c` and `src/link_cmd.c` (the archive reader and
+relocation linker behind `src/link.h`: `ar` archives in both formats,
+ELF32 relocatable objects, the three regions a section goes to, the
+archive walk, weak, common and COMDAT symbols, the unresolved listing,
+the Thumb and RV32 relocations applied or refused by name,
+`R_RISCV_ALIGN`, a backend's image step, `[c] archives` and `objects`
+with their hashes in mote.lock, `mote link`, the linked objects' lines
+of `mote size`, the fixtures and `test/link/run.sh`);
+`docs/cabi.md` is the spec of the C boundary wherever its code is
+(`extern "C"` blocks and raw pointers in `src/parse.c`; what crosses,
+`c` layout from the C parser's ABI tables, `#[c_callback]` and
+`#[stack_bound]` in `src/types.c` and `src/check.c`; the callback as a
+boundary of `return … from` in `src/calls.c`; extern functions and
+`fnaddr` in `src/ir_lower.c` and `src/ir.c`; callbacks as entry points
+and the link to a fixed point in `src/opt.c`; `src/cabi.c`: `[c]`, a
+program's link, `mote size --unsafe`; the Thumb call stub and image in
+docs/thumb.md §17; the C stack bound of `mote stack` in docs/stack.md
+§12);
 `docs/esp.md` is the spec of `src/esp_image.c` (the ESP32-C3's and -C6's
 chip table, the application image's writer, reader and dump: header,
 extended header, segments, the padding that keeps flash-mapped segments

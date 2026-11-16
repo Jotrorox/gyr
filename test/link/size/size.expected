@@ -1,0 +1,26 @@
+flash 1214 of 2097152 bytes, ram 8 of 270328 bytes (+8 reserved), stack 1092 bytes from 0x20041ff8
+   size  addr        function
+    256  0x10000000  __boot2
+    148  0x10000198  hal.devices.rp2040.clock_init
+    104  0x10000130  main
+     62  0x100002e6  __trap
+     44  0x1000033a  __umull
+     38  0x10000248  mix
+     32  0x10000110  __reset
+     28  0x100002c0  bump
+     28  0x1000022c  crc32
+     28  0x100002a4  crc32_calls
+     28  0x10000288  report
+     26  0x1000026e  fold
+     16  0x10000100  (vectors)
+     16  0x10000328  __ovf_umul32
+     10  0x100002dc  mote_report
+      4  0x10000324  __trap_overflow
+      2  0x10000338  __bad_interrupt
+   size  addr        static
+      4  0x10000368  (.data image) (flash)
+linked C objects: 3, 338 bytes of flash, 4 of data, 4 of bss
+  libcrc.a(crc32.o)                    48 flash      4 data      4 bss
+  libcrc.a(crc32_update_table.o)      116 flash      0 data      0 bss
+  libfold.a(fold.o)                   174 flash      0 data      0 bss
+--- exit 0

@@ -1,0 +1,4 @@
+--- stderr
+mote: error: crc32.c: not an ELF file
+1 error generated.
+--- exit 1

@@ -10,7 +10,7 @@
 
 struct program;
 
-#define BLOBS_MAX 16          /* blobs of one project */
+#define BLOBS_MAX 48          /* blobs, archives and objects of one project */
 #define BLOBS_MAX_PATH 1024
 #define BLOBS_LOCK_HEADER \
 	"# mote.lock: the dependencies and the files read at compile time, written by mote. " \

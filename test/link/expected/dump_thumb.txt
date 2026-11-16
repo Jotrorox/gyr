@@ -1,0 +1,70 @@
+object rel_a.o: elf32 little-endian arm (machine 40), flags 0x5000000, 1664 bytes
+  sections:
+      1 .text                progbits   AX   size 0x74 align 4
+      2 .rel.text            rel        -    size 0xe0 align 4 of .text
+      3 .data                progbits   AW   size 0xc align 4
+      4 .rel.data            rel        -    size 0x10 align 4 of .data
+      5 .bss                 nobits     AW   size 0xc align 4
+      6 .text.far            progbits   AX   size 0x4 align 2
+      7 .rodata              progbits   A    size 0x8 align 4
+      8 .rel.rodata          rel        -    size 0x10 align 4 of .rodata
+      9 .ARM.attributes      attributes -    size 0x22 align 1
+     10 .symtab              symtab     -    size 0x1b0 align 4
+     11 .strtab              strtab     -    size 0x85 align 1
+     12 .shstrtab            strtab     -    size 0x5a align 1
+  symbols:
+      1 .text                    0x00000000 size 0     section local  .text
+      2 .data                    0x00000000 size 0     section local  .data
+      3 .bss                     0x00000000 size 0     section local  .bss
+      5 far_func                 0x00000001 size 0     func    local  .text.far
+      6 words                    0x00000038 size 0     notype  local  .text
+      8 local_data               0x00000000 size 0     notype  local  .data
+     10 .text.far                0x00000000 size 0     section local  .text.far
+     12 .rodata                  0x00000000 size 0     section local  .rodata
+     15 local_bss                0x00000000 size 0     notype  local  .bss
+     17 .ARM.attributes          0x00000000 size 0     section local  .ARM.attributes
+     18 rel_entry                0x00000001 size 54    func    global .text
+     19 ext_func                 0x00000000 size 0     notype  global undefined
+     20 mote_cb                  0x00000000 size 0     notype  global undefined
+     21 weak_missing             0x00000000 size 0     notype  weak   undefined
+     22 ext_near                 0x00000000 size 0     notype  global undefined
+     23 ext_data                 0x00000000 size 0     notype  global undefined
+     24 weak_both                0x00000071 size 0     func    weak   .text
+     25 shared_common            0x00000004 size 8     object  global common
+     26 abs_sym                  0x00000000 size 0     notype  global undefined
+  relocations of .text:
+    0x00000000 R_ARM_THM_CALL           ext_func
+    0x00000004 R_ARM_THM_CALL           far_func
+    0x00000008 R_ARM_THM_CALL           mote_cb
+    0x0000000c R_ARM_THM_CALL           weak_missing
+    0x00000010 R_ARM_THM_JUMP8          ext_near
+    0x00000012 R_ARM_THM_JUMP11         ext_near
+    0x00000014 R_ARM_THM_JUMP24         ext_func
+    0x00000018 R_ARM_THM_JUMP19         ext_func
+    0x0000001c R_ARM_THM_MOVW_ABS_NC    ext_data
+    0x00000020 R_ARM_THM_MOVT_ABS       ext_data
+    0x00000024 R_ARM_THM_MOVW_ABS_NC    ext_func
+    0x00000028 R_ARM_THM_MOVT_ABS       ext_func
+    0x0000002c R_ARM_THM_MOVW_ABS_NC    ext_data
+    0x00000030 R_ARM_THM_MOVT_ABS       ext_data
+    0x00000038 R_ARM_ABS32              ext_data
+    0x0000003c R_ARM_ABS32              ext_func
+    0x00000040 R_ARM_ABS32              ext_data
+    0x00000044 R_ARM_REL32              ext_data
+    0x00000048 R_ARM_REL32              ext_func
+    0x0000004c R_ARM_TARGET1            ext_func
+    0x00000050 R_ARM_PREL31             ext_func
+    0x00000054 R_ARM_ABS32              weak_missing
+    0x00000058 R_ARM_ABS32              weak_both
+    0x0000005c R_ARM_ABS32              shared_common
+    0x00000060 R_ARM_ABS32              .data
+    0x00000064 R_ARM_ABS32              abs_sym
+    0x00000068 R_ARM_ABS32              mote_cb
+    0x0000006c R_ARM_NONE               ext_func
+  relocations of .data:
+    0x00000004 R_ARM_ABS32              ext_func
+    0x00000008 R_ARM_ABS32              .bss
+  relocations of .rodata:
+    0x00000000 R_ARM_ABS32              rel_entry
+    0x00000004 R_ARM_ABS32              .data
+--- exit 0

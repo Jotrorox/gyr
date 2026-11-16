@@ -1,0 +1,6 @@
+--- stderr
+err_extern_c_option.mt:6:15: error: parameter 'v' of extern "C" fn put has type Option<u8>, which has no C representation: an Option has Mote's layout; only ?&T crosses, as a pointer that may be null
+   6 |     fn put(v: ?u8)
+     |               ^~~
+1 error generated.
+--- exit 1

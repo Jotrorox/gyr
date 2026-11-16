@@ -42,11 +42,13 @@ enum cmd {
 	CMD_PARSE,
 	CMD_IR,
 	CMD_CPARSE,
+	CMD_LINK,
 	CMD__COUNT
 };
 
 #define OPTS_MAX_INPUTS 64
 #define OPTS_MAX_C 128       /* -I and -D of mote cparse, each */
+#define OPTS_MAX_LINK 64     /* mote link's options that take a value (docs/link.md §8) */
 
 struct program;
 
@@ -135,6 +137,13 @@ struct opts {
 	int pp_only;         /* -E: print the preprocessed tokens */
 	int skipped;         /* --skipped: print the skipped list and the summary only */
 	int asserts;         /* --asserts: print the layouts as _Static_assert lines */
+	/* mote link (docs/link.md §8): --isa, --flash, --data, --bss, --want,
+	 * --define, --word, --ram-section, --flash-out, --data-out with their
+	 * values, in order */
+	const char *link_key[OPTS_MAX_LINK], *link_val[OPTS_MAX_LINK];
+	int nlink;
+	int map;             /* --map: mote link, mote build print the link map (docs/link.md §8) */
+	int unsafe;          /* --unsafe: mote size lists every escape hatch (docs/cabi.md §8) */
 	/* internal: mote test's, run on the loaded program before it is
 	 * resolved (it adds the harness, docs/tools.md §2.2) */
 	void (*load_hook)(struct program *p, void *ctx);
@@ -191,5 +200,6 @@ int cmd_lex(const struct opts *o);
 int cmd_parse(const struct opts *o);
 int cmd_ir(const struct opts *o);
 int cmd_cparse(const struct opts *o);
+int cmd_link(const struct opts *o);     /* link_cmd.c */
 
 #endif

@@ -702,3 +702,28 @@ caller's too, and the caller, opaque to §4 here, is "unbounded", so
 routine's own line (`(code in data: the cpu engine's routine)`) has no
 analysis to meet, its steps being the contract's. `test/program/cpu/isr.sh`
 runs the profile on the ATmega328P, the RP2040 and the RP2350.
+
+## 12. C calls (task 52)
+
+A call of an extern "C" function goes through its call stub (`THF_CCALL`,
+docs/thumb.md §17), a part of kind `STK_CCALL` whose `blx` is the C code.
+The analysis does not decode C (it is not Mote's, and need not be
+decodable), so it assumes the C code uses at most the stub's `c_bound`
+bytes of stack: the extern function's `#[stack_bound(N)]`, else `[c]
+stack_bound`, else 2 KB on a part (docs/cabi.md §7). And the C code may
+call any `#[c_callback]` fn of the program on top of its own frames: the
+stub has a call to each callback, with the bound as the bytes below it,
+so its depth is its frame + the bound + the deepest callback's depth (a
+callback that makes the C call again is recursion, and needs
+`#[recursive]` as any). `mote stack` prints the bound as a line of its
+own in the path, `(C)`, then the callback the deepest path takes:
+
+```
+     20  crc32           16 pushed, 4 locals
+   1024  (C)             the C function's stack bound (#[stack_bound] or [c] stack_bound)
+     12  mix             12 pushed
+```
+
+For `mote timing` the `blx` is opaque: the stub and every function that
+calls it are unbounded (`a C function at ADDR, which the analysis cannot
+follow`). `test/link/size/stack.mt` is the golden.

@@ -63,6 +63,9 @@ enum type_kind {
 	TY_BITS,     /* node: the bits(...) { } node; a: base */
 	TY_VALUE,    /* len: a comptime integer as a generic argument (Buf<u8, 4>,
 		      * q<8,8>); only types mention it */
+	TY_PTR,      /* a: target; sub: REF_MUT. *T, *mut T: a raw pointer of C, written
+		      * only in an extern "C" or #[c_callback] signature and in a
+		      * c-layout struct (docs/cabi.md §2) */
 };
 
 enum array_mode {

@@ -33,7 +33,8 @@ enum stack_status {
 
 enum stack_isa { STACK_AVR, STACK_THUMB };
 
-enum stack_kind { STK_VECTORS, STK_INIT, STK_FUNC, STK_ISR, STK_RUNTIME, STK_HELPER, STK_CORE };
+enum stack_kind { STK_VECTORS, STK_INIT, STK_FUNC, STK_ISR, STK_RUNTIME, STK_HELPER, STK_CORE,
+		  STK_CCALL };   /* the call of an extern "C" function (docs/stack.md §12) */
 
 /* A call: the address of the call instruction, the callee (index into
  * stack_image.fns) and the bytes of stack arguments that lie below the
@@ -69,6 +70,7 @@ struct stack_fn {
 	 * instruction (AVR: the return address; Thumb ISR: the exception
 	 * frame and its realignment), what its prologue pushes, its locals. */
 	uint32_t entry, pushed, locals;
+	uint32_t c_bound;         /* STK_CCALL: the stack the C function may use (docs/stack.md §12) */
 	uint32_t lines;           /* cache lines of XIP flash its bytes span (0: not in XIP) */
 	uint16_t prio;            /* Thumb, an interrupt entry: its NVIC priority byte (docs/stack.md §10.3) */
 	/* Thumb, docs/stack.md §10.2: it runs from SRAM (.ramtext); the XIP

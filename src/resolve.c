@@ -342,9 +342,12 @@ static void attrs(struct resolver *r, struct node *list)
 	for (uint32_t i = 0; i < list->n; i++) {
 		struct node *a = list->list[i];
 		int k = 0;
+		if (a->op)   /* an extern block's, already seen there (docs/cabi.md §1) */
+			continue;
 		while (k < ATTR__COUNT && strcmp(attr_names[k], a->name) != 0)
 			k++;
 		if (k == ATTR__COUNT) {
+			a->op = ATTR__COUNT + 1;
 			char known[512];
 			size_t n = 0;
 			for (int j = 0; j < ATTR__COUNT; j++)

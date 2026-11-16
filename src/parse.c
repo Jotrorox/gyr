@@ -758,6 +758,14 @@ static struct node *parse_type_inner(struct parser *p)
 		x->a = parse_type(p);
 		x->sp = join(x->sp, prev_span(p));
 		return x;
+	case TOK_STAR:   /* *T, *mut T: a raw pointer of C (docs/cabi.md §2) */
+		advance(p);
+		x = mk(p, N_TY_PTR, t->sp);
+		if (accept(p, TOK_KW_MUT))
+			x->flags |= NF_MUT;
+		x->a = parse_type(p);
+		x->sp = join(x->sp, prev_span(p));
+		return x;
 	case TOK_KW_SHARED:
 		advance(p);
 		x = mk(p, N_TY_SHARED, t->sp);
@@ -2787,6 +2795,63 @@ static void parse_core(struct parser *p, struct node *x, int form)
 }
 
 
+/* extern "C" { fn …  fn … } (docs/cabi.md §1): an EXTERN node whose list
+ * is the functions, each an FN with NF_EXTERN and op TOK_LBRACE (declared
+ * in a block: it prints without `extern`). parse_file puts the copies the
+ * other passes read into the file. */
+static void parse_extern_block(struct parser *p, struct node *x)
+{
+	x->kind = N_EXTERN;
+	x->flags &= (uint16_t)~NF_EXTERN;
+	if (x->flags & NF_PUB)
+		soft(p, x->sp, "an extern block is not pub: mark the functions a module shares, as in "
+		     "'extern \"C\" { pub fn f() }'");
+	uint32_t open = p->pos;
+	int saved = p->nlskip;
+	struct vec v = {0};
+	advance(p);
+	p->nlskip = 0;
+	if (!deeper(p)) {
+		p->depth--;
+		p->nlskip = saved;
+		return;
+	}
+	for (;;) {
+		skip_nl(p);
+		if (at(p, TOK_RBRACE) || at(p, TOK_EOF))
+			break;
+		uint32_t start = p->pos;
+		struct node *f = mk(p, N_ERROR, cur_span(p));
+		f->attrs = parse_attrs(p);
+		if (accept(p, TOK_KW_PUB))
+			f->flags |= NF_PUB;
+		if (!p->panic && !at(p, TOK_KW_FN)) {
+			err_expected(p, "'fn': an extern block declares functions");
+		} else if (!p->panic) {
+			f->flags |= NF_EXTERN;
+			f->op = TOK_LBRACE;
+			f->aux = x->aux;
+			parse_fn(p, f, 0);
+			f->sp = join(f->sp, prev_span(p));
+			if (!p->panic && f->c)
+				soft(p, f->nsp, "'%s' is declared in an extern block and has a body; the "
+				     "function is C's", f->name ? f->name : "?");
+		}
+		end_of_stmt(p, "the extern block's function");
+		if (p->panic) {
+			sync(p, start, 0, 0);
+			continue;
+		}
+		vpush(&v, f);
+	}
+	p->depth--;
+	if (!accept(p, TOK_RBRACE))
+		err(p, p->t[open].sp, "'{' is never closed");
+	p->nlskip = saved;
+	set_list(p, x, &v);
+	x->sp = join(x->sp, prev_span(p));
+}
+
 static struct node *parse_item(struct parser *p, int in_trait)
 {
 	struct node *attrs = parse_attrs(p);
@@ -2806,6 +2871,10 @@ static struct node *parse_item(struct parser *p, int in_trait)
 		x->flags |= NF_EXTERN;
 		if (at(p, TOK_STRING))
 			x->aux = advance(p)->sp;
+		if (at(p, TOK_LBRACE) && !in_trait) {
+			parse_extern_block(p, x);
+			break;
+		}
 		if (accept(p, TOK_KW_ASYNC))
 			x->flags |= NF_ASYNC;
 		parse_fn(p, x, in_trait);
@@ -2951,6 +3020,25 @@ struct node *parse_file(arena *a, intern_table *names, uint32_t file,
 			vpush(&v, it);
 			for (uint32_t i = 0; i < p.nhoist; i++)   /* a core block's fns */
 				vpush(&v, p.hoist[i]);
+			/* an extern block's functions, as the other passes read them: the
+			 * block's attributes first, then the function's own */
+			for (uint32_t i = 0; it->kind == N_EXTERN && i < it->n; i++) {
+				struct node *f = arena_alloc(a, sizeof *f);
+				*f = *it->list[i];
+				f->op = TOK_KW_EXTERN;
+				uint32_t na = it->attrs ? it->attrs->n : 0, nb = f->attrs ? f->attrs->n : 0;
+				if (na) {
+					struct node *m = mk(&p, N_BLOCK, it->attrs->sp);
+					m->list = arena_alloc(a, (na + nb) * sizeof *m->list);
+					for (uint32_t k = 0; k < na; k++)
+						m->list[m->n++] = it->attrs->list[k];
+					for (uint32_t k = 0; k < nb; k++)
+						m->list[m->n++] = f->attrs->list[k];
+					m->kind = it->attrs->kind;
+					f->attrs = m;
+				}
+				vpush(&v, f);
+			}
 		}
 		p.nhoist = 0;
 	}

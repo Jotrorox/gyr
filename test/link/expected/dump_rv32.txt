@@ -1,0 +1,107 @@
+object rel_a.o: elf32 little-endian riscv (machine 243), flags 0x1, 2268 bytes
+  sections:
+      1 .strtab              strtab     -    size 0x11f align 1
+      2 .text                progbits   AX   size 0x7c align 16
+      3 .rela.text           rela       -    size 0x1d4 align 4 of .text
+      4 .text.far            progbits   AX   size 0x4 align 1
+      5 .rodata              progbits   A    size 0x40 align 4
+      6 .rela.rodata         rela       -    size 0x120 align 4 of .rodata
+      7 .data                progbits   AW   size 0xc align 4
+      8 .rela.data           rela       -    size 0x18 align 4 of .data
+      9 .bss                 nobits     AW   size 0xc align 4
+     10 .riscv.attributes    attributes -    size 0x34 align 1
+     11 .symtab              symtab     -    size 0x190 align 4
+  symbols:
+      1 $xrv32i2p1_m2p0_c2p0_zmmul1p0_zca1p0 0x00000000 size 0     notype  local  .text
+      2 .Lpc0                    0x00000010 size 0     notype  local  .text
+      3 .Lpc1                    0x00000018 size 0     notype  local  .text
+      4 far_func                 0x00000000 size 0     func    local  .text.far
+      5 .Lback                   0x0000003e size 0     notype  local  .text
+      6 aligned                  0x0000006a size 0     notype  local  .text
+      7 aligned8                 0x00000078 size 0     notype  local  .text
+      8 $xrv32i2p1_m2p0_c2p0_zmmul1p0_zca1p0 0x00000000 size 0     notype  local  .text.far
+      9 words                    0x00000000 size 0     notype  local  .rodata
+     10 $d                       0x00000000 size 0     notype  local  .rodata
+     11 local_data               0x00000000 size 0     notype  local  .data
+     12 $d                       0x00000000 size 0     notype  local  .data
+     13 local_bss                0x00000000 size 0     notype  local  .bss
+     14 $d                       0x00000000 size 0     notype  local  .bss
+     15 $d                       0x00000000 size 0     notype  local  .riscv.attributes
+     16 rel_entry                0x00000000 size 122   func    global .text
+     17 ext_data                 0x00000000 size 0     notype  global undefined
+     18 ext_func                 0x00000000 size 0     notype  global undefined
+     19 mote_cb                  0x00000000 size 0     notype  global undefined
+     20 ext_near                 0x00000000 size 0     notype  global undefined
+     21 shared_common            0x00000004 size 8     object  global common
+     22 weak_missing             0x00000000 size 0     notype  weak   undefined
+     23 weak_both                0x0000007a size 0     func    weak   .text
+     24 abs_sym                  0x00000000 size 0     notype  global undefined
+  relocations of .text:
+    0x00000000 R_RISCV_HI20             ext_data
+    0x00000000 R_RISCV_RELAX            -
+    0x00000004 R_RISCV_LO12_I           ext_data
+    0x00000004 R_RISCV_RELAX            -
+    0x00000008 R_RISCV_LO12_I           ext_data + 0x4
+    0x00000008 R_RISCV_RELAX            -
+    0x0000000c R_RISCV_LO12_S           ext_data + 0x8
+    0x0000000c R_RISCV_RELAX            -
+    0x00000010 R_RISCV_PCREL_HI20       ext_data
+    0x00000010 R_RISCV_RELAX            -
+    0x00000014 R_RISCV_PCREL_LO12_I     .Lpc0
+    0x00000014 R_RISCV_RELAX            -
+    0x00000018 R_RISCV_PCREL_HI20       ext_data + 0x7fc
+    0x00000018 R_RISCV_RELAX            -
+    0x0000001c R_RISCV_PCREL_LO12_S     .Lpc1
+    0x0000001c R_RISCV_RELAX            -
+    0x00000020 R_RISCV_CALL_PLT         ext_func
+    0x00000020 R_RISCV_RELAX            -
+    0x00000028 R_RISCV_CALL             ext_func
+    0x0000002e R_RISCV_CALL_PLT         mote_cb
+    0x0000002e R_RISCV_RELAX            -
+    0x00000036 R_RISCV_CALL_PLT         far_func
+    0x00000036 R_RISCV_RELAX            -
+    0x00000042 R_RISCV_JAL              ext_near
+    0x00000042 R_RISCV_RELAX            -
+    0x00000046 R_RISCV_BRANCH           .Lback
+    0x0000004a R_RISCV_JAL              ext_near
+    0x0000004a R_RISCV_RELAX            -
+    0x00000050 R_RISCV_JAL              ext_near
+    0x00000050 R_RISCV_RELAX            -
+    0x00000054 R_RISCV_RVC_BRANCH       .Lback
+    0x00000056 R_RISCV_JAL              ext_near
+    0x00000056 R_RISCV_RELAX            -
+    0x0000005c R_RISCV_ALIGN            - + 0xe
+    0x0000006a R_RISCV_HI20             shared_common
+    0x0000006a R_RISCV_RELAX            -
+    0x0000006e R_RISCV_LO12_I           shared_common
+    0x0000006e R_RISCV_RELAX            -
+    0x00000072 R_RISCV_ALIGN            - + 0x6
+  relocations of .rodata:
+    0x00000000 R_RISCV_32               ext_data
+    0x00000004 R_RISCV_32               ext_data + 0x1234
+    0x00000008 R_RISCV_32               ext_func
+    0x0000000c R_RISCV_32               weak_missing
+    0x00000010 R_RISCV_32               weak_both
+    0x00000014 R_RISCV_32               shared_common
+    0x00000018 R_RISCV_32               local_data
+    0x0000001c R_RISCV_32               abs_sym
+    0x00000020 R_RISCV_32               mote_cb
+    0x00000024 R_RISCV_ADD32            aligned
+    0x00000024 R_RISCV_SUB32            rel_entry
+    0x00000028 R_RISCV_ADD32            aligned8
+    0x00000028 R_RISCV_SUB32            aligned
+    0x0000002c R_RISCV_ADD16            aligned8
+    0x0000002c R_RISCV_SUB16            rel_entry
+    0x0000002e R_RISCV_ADD8             aligned
+    0x0000002e R_RISCV_SUB8             .Lback
+    0x00000030 R_RISCV_SET32            ext_data + 0x3
+    0x00000034 R_RISCV_SET16            abs_sym
+    0x00000036 R_RISCV_SET8             abs_sym
+    0x00000037 R_RISCV_SET6             aligned8
+    0x00000037 R_RISCV_SUB6             aligned
+    0x00000038 R_RISCV_32_PCREL         ext_data
+    0x0000003c R_RISCV_NONE             ext_func
+  relocations of .data:
+    0x00000004 R_RISCV_32               ext_func
+    0x00000008 R_RISCV_32               local_bss
+--- exit 0

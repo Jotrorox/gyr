@@ -623,7 +623,7 @@ static void pr_fn(struct out *o, const struct node *x)
 	}
 	if (x->flags & NF_PUB)
 		put(o, "pub ");
-	if (x->flags & NF_EXTERN) {
+	if ((x->flags & NF_EXTERN) && x->op != TOK_LBRACE) {
 		put(o, "extern ");
 		if (x->aux.end > x->aux.start) {
 			put_span(o, x->aux);
@@ -1268,6 +1268,31 @@ static void pr(struct out *o, const struct node *x)
 		pr(o, x->a);
 		put(o, "..");
 		break;
+	case N_TY_PTR:
+		put(o, x->flags & NF_MUT ? "*mut " : "*");
+		pr(o, x->a);
+		break;
+	case N_EXTERN:
+		put(o, "extern ");
+		if (x->aux.end > x->aux.start) {
+			put_span(o, x->aux);
+			put(o, " ");
+		}
+		if (o->src) {
+			fl_delim(o, x->aux.end > x->aux.start ? x->aux.end : x->sp.start, TOK_LBRACE, "{", "}",
+				 x->list, x->n, FL_PAD | FL_LINES);
+			break;
+		}
+		put(o, "{");
+		if (x->n) {
+			o->indent++;
+			nl(o);
+			pr_items(o, x->list, x->n);
+			o->indent--;
+			nl(o);
+		}
+		put(o, "}");
+		break;
 	case N__COUNT: break;
 	}
 }
@@ -1281,6 +1306,8 @@ static void fl_items(struct out *o, struct node *const *items, uint32_t n);
  * §1): the block prints it. */
 static int hoisted(const struct node *x)
 {
+	if (x->kind == N_FN && x->op == TOK_KW_EXTERN)   /* an extern block's (docs/cabi.md §1) */
+		return 1;
 	return x->kind == N_FN && x->op != TOK_KW_CORE && x->name && !strncmp(x->name, "core.", 5);
 }
 

@@ -3,6 +3,7 @@
  * are in check.c, the affine dataflow pass in affine.c. */
 
 #include "types_impl.h"
+#include "cparse.h"
 #include "lex.h"
 
 #include <assert.h>
@@ -443,6 +444,12 @@ struct type *t_wrap(int kind, struct type *a)
 	return type_intern(&k);
 }
 
+struct type *t_ptr(struct type *target, int mut)
+{
+	struct type k = {.kind = TY_PTR, .a = target, .sub = (uint8_t)(mut ? REF_MUT : 0)};
+	return type_intern(&k);
+}
+
 struct type *t_opaque(const char *name, struct type **args, uint32_t n)
 {
 	struct type k = {.kind = TY_OPAQUE, .name = intern_cstr(names, name), .list = args, .n = n};
@@ -682,6 +689,10 @@ static void put_type(struct sbuf *b, const struct type *t)
 		put(b, "Future<");
 		put_type(b, t->a);
 		put(b, ">");
+		return;
+	case TY_PTR:
+		put(b, t->sub & REF_MUT ? "*mut " : "*");
+		put_type(b, t->a);
 		return;
 	case TY_HANDLE:
 		put(b, "Handle<");
@@ -1262,6 +1273,14 @@ struct type *ty_expr(struct tc *c, struct node *x)
 	case N_TY_OPT:
 		t = t_option(ty_expr(c, x->a));
 		break;
+	case N_TY_PTR:
+		t = t_ptr(ty_expr(c, x->a), x->flags & NF_MUT);
+		if (!c->c_ok && t->a->kind != TY_ERROR) {
+			error_at(x->sp, "a raw pointer (%s) is C's: it is written in an extern \"C\" or "
+				 "#[c_callback] signature and in a c-layout struct, nowhere else", tys(t));
+			t = t_error;
+		}
+		break;
 	case N_TY_TUPLE: {
 		struct type *el[16];
 		uint32_t n = x->n < 16 ? x->n : 16;
@@ -1429,7 +1448,7 @@ struct type *subst(struct type *t, const struct node *gens, struct type **args, 
 		return t;
 	case TY_ARRAY: case TY_REF: case TY_OPTION: case TY_RESULT: case TY_FN:
 	case TY_TUPLE: case TY_STRUCT: case TY_ENUM: case TY_FUTURE: case TY_HANDLE:
-	case TY_RANGE: case TY_OPAQUE: case TY_BITS:
+	case TY_RANGE: case TY_OPAQUE: case TY_BITS: case TY_PTR:
 		k = *t;
 		k.a = subst(t->a, gens, args, n);
 		k.b = subst(t->b, gens, args, n);
@@ -1472,6 +1491,38 @@ static int is_varint(const struct type *t)
  * record (struct, variant), in which a varint is inline and variable
  * width (type_layout). offs gets each field's offset, UINT32_MAX after a
  * variable-size field. */
+/* The alignment the target's C compiler gives a field of type t (laid
+ * out), from the ABI tables of the C parser (cparse.h, docs/cabi.md §3):
+ * so a c-layout struct and the C struct agree by construction. */
+static uint32_t c_align(const struct type *t)
+{
+	const struct cabi *abi = cabi_find(TARGET_PTR_SIZE == 2 ? "avr" : "arm");
+	switch (t->kind) {
+	case TY_BOOL:
+		return abi->align[CT_BOOL];
+	case TY_INT:
+		if (t->flags & (INT_VAR | INT_ENDIAN))
+			return t->align;
+		return abi->align[t->bits == 8 ? CT_UCHAR : t->bits == 16 ? abi->int16
+				  : t->bits == 32 ? abi->int32 : abi->int64];
+	case TY_FLOAT:
+		return abi->align[t->bits == 32 ? CT_FLOAT : CT_DOUBLE];
+	case TY_PTR:
+		return abi->ptr_align;
+	case TY_REF:
+		return t->b ? t->align : abi->ptr_align;
+	case TY_OPTION:
+		return t->a->kind == TY_REF && !t->a->b ? abi->ptr_align : t->align;
+	case TY_ARRAY:
+		return t->sub == ARR_FIXED ? c_align(t->a) : t->align;
+	default:  /* a struct's is its layout's */
+		return t->align;
+	}
+}
+
+#define LAY_PACK 1   /* alignment 1, no padding */
+#define LAY_C 2      /* the C compiler's alignments */
+
 static int lay_fields(struct type **ft, uint32_t n, int pack, int rec, uint32_t *offs,
 		      uint32_t *size, uint32_t *align, int *var)
 {
@@ -1480,7 +1531,7 @@ static int lay_fields(struct type **ft, uint32_t n, int pack, int rec, uint32_t 
 	for (uint32_t i = 0; i < n; i++) {
 		if (type_layout(ft[i]) != 0)
 			return -1;
-		uint32_t fa = pack ? 1 : ft[i]->align;
+		uint32_t fa = pack == LAY_PACK ? 1 : pack == LAY_C ? c_align(ft[i]) : ft[i]->align;
 		if (fa > al)
 			al = fa;
 		if (*var) {
@@ -1653,7 +1704,8 @@ int type_layout(struct type *t)
 		break;
 	case TY_STRUCT: {
 		const char *l = layout_name(struct_node(t));
-		int pack = l && (!strcmp(l, "wire") || !strcmp(l, "packed"));
+		int pack = l && (!strcmp(l, "wire") || !strcmp(l, "packed")) ? LAY_PACK
+			   : l && !strcmp(l, "c") ? LAY_C : 0;
 		uint32_t n = struct_fields(t, ft);
 		rc = lay_fields(ft, n, pack, 1, NULL, &size, &align, &var);
 		break;
@@ -1718,6 +1770,9 @@ int type_layout(struct type *t)
 		break;
 	case TY_HANDLE:  /* the u8 index of a task slot (docs/async.md §6) */
 		size = align = 1;
+		break;
+	case TY_PTR:     /* an address (docs/cabi.md §2) */
+		size = align = TARGET_PTR_SIZE;
 		break;
 	case TY_FUTURE:
 		var = 1;
@@ -2054,8 +2109,11 @@ static void decl_field_types(struct tc *c, struct node *x)
 {
 	link_decl(c, x);
 	if (x->kind == N_STRUCT) {
+		int saved = c->c_ok;
+		c->c_ok = x->b && x->b->name && !strcmp(x->b->name, "c");   /* docs/cabi.md §2 */
 		for (uint32_t i = 0; i < x->n; i++)
 			x->list[i]->ty = ty_expr(c, x->list[i]->a);
+		c->c_ok = saved;
 	} else if (x->kind == N_ENUM) {
 		for (uint32_t i = 0; i < x->n; i++) {
 			struct node *v = x->list[i];
@@ -2164,10 +2222,199 @@ static void stage_decls(struct tc *c, struct node *x)
 
 /* ---- stage 2: signatures ------------------------------------------------- */
 
+int fn_is_c_callback(const struct node *fn)
+{
+	for (uint32_t i = 0; fn && fn->attrs && i < fn->attrs->n; i++)
+		if (fn->attrs->list[i]->op == ATTR_C_CALLBACK + 1)
+			return 1;
+	return 0;
+}
+
+/* docs/cabi.md §2: what crosses extern "C". */
+const char *c_repr_why(struct type *t, int ret, int field, char *buf, size_t n)
+{
+	switch (t->kind) {
+	case TY_ERROR:
+	case TY_BOOL:
+		return NULL;
+	case TY_UNIT:
+	case TY_NEVER:
+		return ret && !field ? NULL : "a value of it has no bytes";
+	case TY_INT:
+		if (t->flags & INT_VAR)
+			return "a varint has no fixed size";
+		if (t->flags & INT_ENDIAN)
+			return "C has no integer of a stated byte order; pass the plain integer";
+		if (t->flags & INT_FIXED)
+			return "C has no fixed-point type; pass its integer";
+		return NULL;
+	case TY_FLOAT:
+		return t->bits == 32 ? NULL : "only f32 crosses; Mote has no f64 on a part";
+	case TY_PTR:
+		return c_repr_why(t->a, 0, 1, buf, n);
+	case TY_REF: {
+		struct type *tg = t->a;
+		if (t->b)
+			return "a relative link is an offset, not an address";
+		if (t->name && strcmp(t->name, "ram"))
+			return "a reference into another memory space is not a C pointer";
+		if (tg->kind == TY_ARRAY && tg->sub == ARR_FROZEN) {   /* a slice: { data, len } */
+			if (ret || field)
+				return "a slice crosses as a { data, len } pair only as a parameter; "
+				       "pass a pointer and a length";
+			return c_repr_why(tg->a, 0, 1, buf, n);
+		}
+		if (tg->kind == TY_ARRAY && tg->sub != ARR_FIXED)
+			return "an array that carries its length has Mote's layout; pass a slice";
+		return c_repr_why(tg, 0, 1, buf, n);
+	}
+	case TY_OPTION:
+		if (t->a->kind == TY_REF && !t->a->b &&
+		    !(t->a->a->kind == TY_ARRAY && t->a->a->sub != ARR_FIXED))
+			return c_repr_why(t->a, 0, 1, buf, n);   /* ?&T: a pointer that may be null */
+		return "an Option has Mote's layout; only ?&T crosses, as a pointer that may be null";
+	case TY_ARRAY:
+		if (t->sub != ARR_FIXED || t->decl)
+			return "an array that carries its length has Mote's layout";
+		if (!field)
+			return "C passes no array by value; pass a reference to it";
+		return c_repr_why(t->a, 0, 1, buf, n);
+	case TY_STRUCT: {
+		struct node *sn = struct_node(t);
+		const char *l = sn && sn->kind == N_STRUCT && sn->b ? sn->b->name : NULL;
+		if (t->kind == TY_STRUCT && is_pool(t))
+			return "a Pool has Mote's layout";
+		if (!l || strcmp(l, "c")) {
+			snprintf(buf, n, "struct %s has %s%s layout, not c", sn && sn->name ? sn->name : "?",
+				 l ? l : "Mote's", l ? "" : " own");
+			return buf;
+		}
+		if (t->n)
+			return "a generic struct has no one layout";
+		if (sn->flags & NF_AFFINE)
+			return "an affine value cannot be handed to code that the compiler does not check";
+		/* a struct that reaches itself through a pointer (a list's next):
+		 * what is being checked is checked once */
+		static const struct type *open[32];
+		static uint32_t nopen;
+		for (uint32_t i = 0; i < nopen; i++)
+			if (open[i] == t)
+				return NULL;
+		if (nopen == sizeof open / sizeof open[0])
+			return "its fields nest more than 32 c structs deep";
+		open[nopen++] = t;
+		const char *w = NULL;
+		for (uint32_t i = 0; i < sn->n && !w; i++) {
+			struct type *ft = sn->list[i]->kind == N_FIELD ? field_type(t, sn->list[i]) : NULL;
+			char sub[200];
+			w = ft ? c_repr_why(ft, 0, 1, sub, sizeof sub) : NULL;
+			if (w) {
+				char keep[200];   /* w may be buf itself, one level down */
+				snprintf(keep, sizeof keep, "%s", w);
+				snprintf(buf, n, "field '%s' of struct %s has type %s: %s", sn->list[i]->name,
+					 sn->name, tys(ft), keep);
+				w = buf;
+			}
+		}
+		nopen--;
+		return w;
+	}
+	case TY_FN:
+		if (field)
+			return "a function pointer is passed as a parameter, not stored";
+		if (t->sub & FN_ASYNC)
+			return "C calls no async function";
+		for (uint32_t i = 0; i < t->n; i++) {
+			const char *w = c_repr_why(t->list[i], 0, 0, buf, n);
+			if (w)
+				return w;
+		}
+		return t->a ? c_repr_why(t->a, 1, 0, buf, n) : NULL;
+	case TY_ENUM:
+		return "an enum has Mote's layout, and a C enum's size is the compiler's choice; pass "
+		       "its integer";
+	case TY_RESULT:
+		return "a Result has Mote's layout";
+	case TY_TUPLE:
+		return "a tuple has Mote's layout; pass a c-layout struct";
+	case TY_UNITQ:
+		return "a unit quantity is Mote's; pass its integer";
+	case TY_GENERIC:
+		return "a generic type has no one layout";
+	case TY_OPAQUE:
+		return !strcmp(t->name, "Str") ? "a Str is Mote's view; pass a slice of its bytes"
+					       : "it has Mote's layout";
+	default:
+		return "it has Mote's layout";
+	}
+}
+
+/* An extern "C" function or a #[c_callback] one (docs/cabi.md §1, §6):
+ * every type of its signature must cross, and each that does not is
+ * reported where it is written, with the type named. */
+static void c_signature(struct node *x, struct type *sig, int callback)
+{
+	char buf[400];
+	const char *what = callback ? "#[c_callback] fn" : "extern \"C\" fn";
+	if (x->a && x->a->n)
+		error_at(x->a->sp, "%s %s is generic; C sees one function", what, x->name);
+	if (sig->kind != TY_FN)
+		return;
+	for (uint32_t i = 0; i < x->n && i < sig->n; i++) {
+		struct node *prm = x->list[i];
+		if (prm->flags & NF_SELF) {
+			error_at(prm->sp, "%s %s takes self; C has no methods", what, x->name);
+			continue;
+		}
+		if (prm->b)
+			error_at(prm->b->sp, "parameter '%s' of %s %s has a default; C passes every "
+				 "argument", prm->name, what, x->name);
+		struct type *t = sig->list[i];
+		if (callback && t->kind == TY_FN) {
+			error_at(prm->a->sp, "parameter '%s' of %s %s is a function pointer, which Mote "
+				 "cannot call", prm->name, what, x->name);
+			continue;
+		}
+		const char *w = c_repr_why(t, 0, 0, buf, sizeof buf);
+		if (w)
+			error_at(prm->a ? prm->a->sp : prm->sp, "parameter '%s' of %s %s has type %s, which "
+				 "has no C representation: %s", prm->name, what, x->name, tys(t), w);
+	}
+	if (x->n > 64)
+		error_at(x->nsp, "%s %s has more than 64 parameters", what, x->name);
+	const char *w = sig->a->kind == TY_FN ? "a function pointer cannot be a result"
+					      : c_repr_why(sig->a, 1, 0, buf, sizeof buf);
+	if (w)
+		error_at(x->b ? x->b->sp : x->nsp, "%s %s returns %s, which has no C representation: %s",
+			 what, x->name, tys(sig->a), w);
+}
+
+/* #[stack_bound(N)] on an extern "C" function or its block (docs/cabi.md
+ * §7): the bytes of stack mote stack assumes its calls use. */
+static void stack_bound_attr(struct node *x)
+{
+	for (uint32_t i = 0; x->attrs && i < x->attrs->n; i++) {
+		struct node *a = x->attrs->list[i];
+		uint64_t v;
+		if (a->op != ATTR_STACK_BOUND + 1)
+			continue;
+		if (!(x->flags & NF_EXTERN) || x->kind != N_FN)
+			error_at(a->nsp, "#[stack_bound] belongs on an extern \"C\" function or block: it "
+				 "says how much stack the C code uses");
+		else if (a->n != 1 || a->list[0]->kind != N_INT || int_literal(a->list[0], &v) != 0 ||
+			 v > (1u << 30))
+			error_at(a->nsp, "#[stack_bound] takes the bytes of stack the C function may use: "
+				 "#[stack_bound(256)]");
+	}
+}
+
 static struct type *fn_sig(struct tc *c, struct node *x)
 {
 	struct type *ps[64];
 	uint32_t n = x->n < 64 ? x->n : 64;
+	int saved_c_ok = c->c_ok;
+	if ((x->flags & NF_EXTERN) || fn_is_c_callback(x))
+		c->c_ok = 1;
 	for (uint32_t i = 0; i < n; i++) {
 		struct node *prm = x->list[i];
 		struct type *t;
@@ -2185,6 +2432,7 @@ static struct type *fn_sig(struct tc *c, struct node *x)
 	}
 	struct type *ret = x->b ? ty_expr(c, x->b) : t_unit;
 	type_expr_rules(c, x->b);
+	c->c_ok = saved_c_ok;
 	return t_fn(ps, n, ret, (x->flags & NF_ASYNC) != 0);
 }
 
@@ -2273,6 +2521,25 @@ static void stage_sigs(struct tc *c, struct node *x)
 			fn_sig(c, x);
 		if ((x->flags & NF_EXTERN) && (x->flags & NF_ASYNC))
 			error_at(x->nsp, "an extern function cannot be async");
+		stack_bound_attr(x);
+		if (x->flags & NF_EXTERN) {
+			/* docs/cabi.md §1: the ABI is C's, and the function is C's */
+			const struct source_file *sf = diag_file(x->aux.file);
+			if (x->aux.end > x->aux.start &&   /* a bare extern fn is C's too */
+			    (x->aux.end - x->aux.start != 3 || memcmp(sf->text + x->aux.start, "\"C\"", 3)))
+				error_at(x->aux.end > x->aux.start ? x->aux : x->nsp, "extern function '%s' "
+					 "names no ABI Mote knows: write extern \"C\"", x->name);
+			else if (x->decl && x->decl->ty)
+				c_signature(x, x->decl->ty, 0);
+		} else if (fn_is_c_callback(x)) {
+			if (x->flags & NF_ASYNC)
+				error_at(x->nsp, "#[c_callback] fn %s is async; C calls a function that "
+					 "returns when it is done", x->name);
+			else if (!x->c)
+				error_at(x->nsp, "#[c_callback] fn %s has no body", x->name);
+			else if (x->decl && x->decl->ty)
+				c_signature(x, x->decl->ty, 1);
+		}
 		break;
 	case N_TRAIT:
 		for (uint32_t i = 0; i < x->n; i++)
@@ -2380,7 +2647,8 @@ uint32_t type_fields(struct type *t, struct type **ft, uint32_t *offs, uint32_t 
 		pack = t->name != NULL;
 	} else if (t->kind == TY_STRUCT) {
 		const char *l = layout_name(struct_node(t));
-		pack = l && (!strcmp(l, "wire") || !strcmp(l, "packed"));
+		pack = l && (!strcmp(l, "wire") || !strcmp(l, "packed")) ? LAY_PACK
+		       : l && !strcmp(l, "c") ? LAY_C : 0;
 		n = struct_fields(t, all);
 	} else {
 		return 0;
@@ -2563,7 +2831,8 @@ static void dump_item(FILE *out, struct node *x)
 	if (x->kind == N_STRUCT) {
 		uint32_t n = struct_fields(t, ft), s, a;
 		int var;
-		int pack = l && (!strcmp(l, "wire") || !strcmp(l, "packed"));
+		int pack = l && (!strcmp(l, "wire") || !strcmp(l, "packed")) ? LAY_PACK
+			   : l && !strcmp(l, "c") ? LAY_C : 0;
 		lay_fields(ft, n, pack, 1, offs, &s, &a, &var);
 		for (uint32_t i = 0; i < n; i++) {
 			if (offs[i] == UINT32_MAX)
@@ -2608,8 +2877,9 @@ int types_check(struct program *p, int dump, FILE *out)
 		}
 	}
 	if (dump && diag_error_count() == before) {
+		/* the program's own items: a target's manifest and HAL are std's */
 		for (uint32_t i = 0; i < p->nmods; i++)
-			for (uint32_t j = 0; j < p->mods[i]->nfiles; j++) {
+			for (uint32_t j = 0; !p->mods[i]->std && j < p->mods[i]->nfiles; j++) {
 				struct node *root = p->mods[i]->files[j].root;
 				for (uint32_t k = 0; k < root->n; k++)
 					dump_item(out, root->list[k]);

@@ -345,8 +345,8 @@ the high registers popped and moved back, then `pop {…, pc}`, or `pop
 {…}` and `bx lr` without `lr`. `main` saves nothing: a `-> never` main
 returns to nothing, and the startup that calls a returning one needs no
 register back (it saves `lr` to return when it calls). SP stays word-aligned; the
-AAPCS's 8-byte alignment at a public interface is not kept yet (there is
-no `extern "C"`; the core realigns an exception frame itself).
+AAPCS's 8-byte alignment at a public interface is kept where C is called,
+by the call stub of §17 (the core realigns an exception frame itself).
 
 ## 6. Instruction selection
 
@@ -1290,3 +1290,59 @@ and is the tail jump `mote stack` follows (docs/stack.md §10.4), which
 counts each handler as an interrupt entry of its own core. A core with no
 handler of a vector both bind is never one whose NVIC enables it; its arm
 of the stub goes to `__bad_interrupt`.
+
+## 17. C objects: the call stub and the image (task 52)
+
+A program that calls C (docs/cabi.md) links C objects (docs/link.md):
+`thumb_build` calls `cabi_link(ir, …, LINK_THUMB, v8m, …)` before it lays
+out the statics, so it knows the regions' sizes, and `thumb_link` places
+and relocates them once every address is known:
+
+- **Layout.** The C objects' `LINK_DATA` goes at the end of `.data` and
+  their `LINK_BSS` at the end of `.bss` (each at its region's alignment,
+  at least 4), so the startup's copy loop takes the C data's initial bytes
+  along with Mote's and its clear loop zeroes the C bss. Their
+  `LINK_FLASH` (code and constants) goes after the flash statics. The
+  bar's flash and RAM count them; `img->clink`, `c_base[]` and `c_size[]`
+  record where.
+- **Relocation.** `thumb_link` calls `link_finish` with the three bases
+  and a lookup that gives each `#[c_callback]` fn's address (Thumb bit
+  set) from the image's own parts, before it encodes; then it copies
+  `link_bytes` of `LINK_FLASH` to its address and of `LINK_DATA` into the
+  `.data` image.
+- **A callback's address**, `fnaddr @f`, is a literal of the part's
+  symbol with the Thumb bit (`thumb_lit(…, 1, fn_sym)`).
+- **The call stub.** Each extern function the program keeps becomes a
+  part of kind `THF_CCALL`, named as the function, which Mote code calls
+  with `bl` exactly as it calls a Mote function (the AAPCS of §5: the
+  arguments arrive in r0–r3 and at SP as C wants them):
+
+```
+        push {r4, r5, r6, lr}
+        mov  r4, sp                  ; SP as it was, kept over the call
+        ldr  r5, =function           ; its linked address (TS_CSYM), Thumb bit set
+        mov  ip, r5
+        mov  r5, sp
+        subs r5, #A                  ; A: the stacked arguments' bytes, rounded up to 8
+        lsrs r5, r5, #3
+        lsls r5, r5, #3              ; SP rounded down to a multiple of 8 (AAPCS)
+        mov  sp, r5
+        ldr  r6, [r4, #16 + 4k]      ; each stacked argument word k …
+        str  r6, [sp, #4k]           ; … copied below the realigned SP
+        blx  ip
+        mov  sp, r4
+        pop  {r4, r5, r6, pc}
+```
+
+  Its frame for `mote stack` is the 16 bytes pushed and A + 4 of locals
+  (the copies and the realignment's at most 4 bytes); its `blx` is the C
+  code, whose stack is the declared bound (docs/stack.md §12). r0–r3
+  pass through untouched; r4–r6 are restored; the result comes back in
+  r0 (r1). At most `CABI_MAX_STACK_ARGS` = 27 stacked words. With nothing
+  stacked the stub is 28 bytes with its literal (`crc32` in
+  `test/link/size/size.expected`), 4 more per stacked word; ARMv8-M Main
+  uses the same instructions.
+
+`test/link/rp2040/` and `test/link/rp2350/` run C from the fixture
+archives in the simulator through these stubs, and C calling back
+(docs/cabi.md §10).

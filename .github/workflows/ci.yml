@@ -67,6 +67,9 @@ jobs:
           - { cmd: lsp, args: "" }
           - { cmd: cparse, args: "" }
           - { cmd: cparse, args: "-E" }
+          - { cmd: link, args: "" }
+          - { cmd: link, args: "--isa thumb --want crc32 --want fold --want rel_entry" }
+          - { cmd: link, args: "--isa rv32 --want crc32 --want fold --want rel_entry" }
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

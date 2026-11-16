@@ -1,0 +1,6 @@
+--- stderr
+err_avr.mt:6:8: error: 'crc8' is on the C boundary, and the attiny85 links no C: the linker reads Thumb and RV32 objects (docs/cabi.md §9)
+   6 |     fn crc8(data: &[u8]) -> u8
+     |        ^~~~
+1 error generated.
+--- exit 1

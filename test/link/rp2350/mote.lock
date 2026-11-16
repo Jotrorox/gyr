@@ -1,0 +1,12 @@
+# mote.lock: the dependencies and the files read at compile time, written by mote. Do not edit.
+version = 1
+
+[[blob]]
+path = "../fixtures/thumb-m33/libcrc.a"
+size = 3332
+sha256 = "b21ab1663389392dfe09864f01ef51091f1bfcc1a0ec40938ac98049a9b5bdcf"
+
+[[blob]]
+path = "../fixtures/thumb-m33/libfold.a"
+size = 1256
+sha256 = "32c508c98b05e24c910b182fb82c2040b01029ac2ab6e047e50752632045591f"

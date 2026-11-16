@@ -5,6 +5,7 @@
  * layout and the writers thumb_out.c. */
 
 #include "thumb_impl.h"
+#include "cabi.h"
 #include "diag.h"
 #include "comptime.h"
 #include "opt.h"
@@ -633,6 +634,17 @@ static void layout_statics(struct thumb *T)
 			ts->addr = addr;
 			addr += ts->size;
 		}
+		/* the linked C objects' .data at the end of .data, their .bss at the
+		 * end of .bss: the startup's copy and clear take them along
+		 * (docs/thumb.md §17) */
+		int r = pass == 0 ? LINK_DATA : LINK_BSS;
+		if (img->clink && link_size(img->clink, r)) {
+			uint32_t al = link_align(img->clink, r);
+			addr = align_up(addr, al > 4 ? al : 4);
+			img->c_base[r] = addr;
+			img->c_size[r] = link_size(img->clink, r);
+			addr += img->c_size[r];
+		}
 		addr = align_up(addr, 4);
 		if (pass == 0) {
 			img->data_size = addr - img->data_start;
@@ -659,8 +671,8 @@ static void params_used(struct thumb *T)
 				if (x->sret != IR_NONE && x->sret < f->nparams)
 					u[x->sret] = 1;
 			}
-		if (!(f->flags & IRF_LOWERED))
-			memset(u, 1, f->nparams);
+		if (!(f->flags & IRF_LOWERED) || (f->flags & IRF_EXTERN))
+			memset(u, 1, f->nparams);   /* C reads what its declaration passes */
 		T->pused[i] = u;
 	}
 }
@@ -1293,6 +1305,62 @@ static void finish_func(struct cg *g)
 
 /* ---- one function ------------------------------------------------------------------------- */
 
+/* The call of an extern "C" function (docs/thumb.md §17): Mote's frames
+ * keep SP a multiple of 4 and the AAPCS wants 8 at a public interface, so
+ * the part realigns SP, copies the stacked argument words below it, calls
+ * the C function through its address and puts SP back. The arguments
+ * arrive and the result leaves as §5 has them, which is the AAPCS.
+ *
+ *	push {r4, r5, r6, lr}
+ *	mov  r4, sp                  ; SP as it was: r4 keeps it over the call
+ *	ldr  r5, =function           ; its address, the Thumb bit set
+ *	mov  ip, r5
+ *	mov  r5, sp
+ *	subs r5, #A                  ; A: the stacked arguments' bytes, a multiple of 8
+ *	lsrs r5, r5, #3 ; lsls r5, r5, #3
+ *	mov  sp, r5
+ *	ldr  r6, [r4, #16 + 4k] ; str r6, [sp, #4k]     ; each stacked word
+ *	blx  ip
+ *	mov  sp, r4
+ *	pop  {r4, r5, r6, pc}
+ */
+static void gen_ccall(struct thumb *T, struct ir_func *f, struct thumb_fn *fn)
+{
+	const struct thumb_abi *fa = &T->abi[f->mark];
+	uint32_t words = fa->stack / 4, area = align_up(fa->stack, 8);
+	T->cur = fn;
+	T->src_file = 0;
+	T->src_pos = 0;
+	if (words > CABI_MAX_STACK_ARGS) {
+		error_at(f->sp, "extern \"C\" fn %s passes %u words of arguments on the stack, more than "
+			 "CABI_MAX_STACK_ARGS (%d)", f->name, words, CABI_MAX_STACK_ARGS);
+		T->errors++;
+		return;
+	}
+	thumb_list(T, CM_PUSH, 0, (uint16_t)(TBIT(R4) | TBIT(R5) | TBIT(R6) | 0x4000u));
+	thumb_op(T, CM_MOV_HI, R4, R4, RSP, 0);
+	thumb_lit(T, R5, 0, thumb_sym(T, TS_CSYM, f->mark));
+	thumb_op(T, CM_MOV_HI, R12, R12, R5, 0);
+	thumb_op(T, CM_MOV_HI, R5, R5, RSP, 0);
+	if (area)
+		thumb_op(T, CM_SUB_I8, R5, R5, 0, (int32_t)area);
+	thumb_op(T, CM_LSR_I, R5, 0, R5, 3);
+	thumb_op(T, CM_LSL_I, R5, 0, R5, 3);
+	thumb_op(T, CM_MOV_HI, RSP, RSP, R5, 0);
+	for (uint32_t k = 0; k < words; k++) {
+		thumb_op(T, CM_LDR_I, R6, R4, 0, (int32_t)(16 + 4 * k));
+		thumb_op(T, CM_STR_SP, R6, RSP, 0, (int32_t)(4 * k));
+	}
+	thumb_op(T, CM_BLX, 0, 0, R12, 0);
+	thumb_op(T, CM_MOV_HI, RSP, RSP, R4, 0);
+	thumb_list(T, CM_POP, 0, (uint16_t)(TBIT(R4) | TBIT(R5) | TBIT(R6) | 0x8000u));
+	/* the frame: the four words pushed, the copies, and the 4 bytes the
+	 * realignment may leave (docs/stack.md §12) */
+	fn->pushed = 16;
+	fn->locals = area + 4;
+	fn->saves_lr = 1;
+}
+
 static void gen_func(struct thumb *T, struct ir_func *f, struct thumb_fn *fn, arena *tmp)
 {
 	/* every function the program keeps has a body: one without would be a
@@ -1620,6 +1688,11 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 	img->fns = arena_alloc(T.a, T.nparts_max * sizeof *img->fns);
 	T.main_never = mainf->ret && mainf->ret->kind == TY_NEVER;
 
+	/* The C objects the program links (docs/thumb.md §17): resolved here, so
+	 * that the layout knows their sizes; placed and relocated by thumb_link. */
+	int c_failed = 0;
+	img->clink = cabi_link(ir, T.a, LINK_THUMB, T.v8m, &c_failed);
+	T.errors += c_failed;
 	layout_statics(&T);
 	/* .ramtext after .bss (docs/thumb.md §15): the statics keep their
 	 * addresses, which selection on ARMv8-M Main reads */
@@ -1642,8 +1715,14 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 			f->mark = i;
 			if (pass != (f == mainf ? 0 : (f->flags & IRF_SHARED) ? 2 : 1))
 				continue;
-			struct thumb_fn *fn = thumb_part(&T, f->name, (f->flags & IRF_ISR) ? THF_ISR : THF_FUNC);
-			fn->ir = f;
+			struct thumb_fn *fn = thumb_part(&T, f->name, (f->flags & IRF_EXTERN) ? THF_CCALL
+							 : (f->flags & IRF_ISR) ? THF_ISR : THF_FUNC);
+			if (f->flags & IRF_EXTERN) {
+				fn->cfn = f;
+				fn->c_bound = cabi_stack_bound(p, f);
+			} else {
+				fn->ir = f;
+			}
 			if (f->flags & IRF_ISR)
 				for (uint32_t v = 0; v < ir->nvectors; v++)
 					if (ir->vectors[v].fn == f)
@@ -1673,7 +1752,10 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 		abi_of(ir->funcs[i], &T.abi[i]);
 	arena tmp = {0};
 	for (uint32_t i = 0; i < ir->nfuncs && !T.errors; i++) {
-		gen_func(&T, ir->funcs[i], part[i], &tmp);
+		if (ir->funcs[i]->flags & IRF_EXTERN)
+			gen_ccall(&T, ir->funcs[i], part[i]);
+		else
+			gen_func(&T, ir->funcs[i], part[i], &tmp);
 		arena_reset(&tmp);
 	}
 	arena_free(&tmp);

@@ -93,7 +93,7 @@ int ir_is_scalar(const struct type *t)
 		return 0;
 	switch (t->kind) {
 	case TY_INT: case TY_BOOL: case TY_UNITQ: case TY_REF: case TY_BITS:
-	case TY_FUTURE: case TY_HANDLE:
+	case TY_FUTURE: case TY_HANDLE: case TY_PTR:
 		return 1;
 	case TY_FLOAT:  /* an f32, its bits (§2.6) */
 		return t->bits == 32;
@@ -721,6 +721,9 @@ const char *ir_insn_str(const struct ir_func *f, const struct ir_insn *in, char 
 		if (in->sret != IR_NONE)
 			putf(&b, " -> [%%%u]", in->sret);
 		break;
+	case IR_FNADDR:
+		putf(&b, " @%s", in->callee ? in->callee->name : "?");
+		break;
 	case IR_INTRINSIC:
 		putf(&b, " %s", ir_intrinsic_name(in->aux));
 		if (in->name)
@@ -839,6 +842,10 @@ void ir_print_func(FILE *out, const struct ir_func *f)
 		fprintf(out, " core(%u)", f->core);
 	if (f->flags & IRF_RAM)
 		fputs(" ram", out);
+	if (f->flags & IRF_EXTERN)
+		fputs(" extern", out);
+	if (f->flags & IRF_CCALLBACK)
+		fputs(" c_callback", out);
 	if (f->flags & IRF_CHECKFREE)
 		fputs(" checkfree", out);
 	if (f->pool)
@@ -1391,6 +1398,19 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 				return t->b->bits == d->bits ? 0
 					: fail(v, "cast gives a link's %s, not %s", ts(t->b), ts(d));
 		}
+		if (in->n == 1 && d->kind == TY_PTR) {
+			/* A raw pointer of C from a reference, a pointer or an address
+			 * (docs/cabi.md §2): the same word. */
+			t = otype(v, 0);
+			if (v->bad)
+				return -1;
+			if (!t || thin_ref(t) || t->kind == TY_PTR || is_usize(t))
+				return 0;
+			return fail(v, "cast gives %s from a reference, a pointer or a usize, not %s", ts(d),
+				    ts(t));
+		}
+		if (in->n == 1 && is_usize(d) && otype(v, 0) && otype(v, 0)->kind == TY_PTR)
+			return 0;   /* and its address as a number */
 		if (in->n == 1 && (thin_ref(d) || is_usize(d))) {
 			/* An address as another type's in its space, or as a
 			 * number, and back (§2): byte images, relative links. */
@@ -1650,6 +1670,12 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 		v->rep = 0;
 		return rc;
 	}
+	case IR_FNADDR:   /* docs/ir.md §2, calls: the address C calls a #[c_callback] fn at */
+		if (!in->callee || !(in->callee->flags & IRF_CCALLBACK))
+			return fail(v, "fnaddr names no #[c_callback] function");
+		if (in->n || in->dst == IR_NONE || dst_type(v)->kind != TY_PTR)
+			return fail(v, "fnaddr gives a raw pointer and takes no operand");
+		return 0;
 	case IR_FUTURE: case IR_SPAWN:
 		if (!in->callee)
 			return fail(v, "'%s' names no function", ir_op_name(in->op));
@@ -2087,6 +2113,13 @@ static int check_defs(struct vctx *v)
 static int verify_func(const struct ir_program *ir, const struct ir_func *f, char *msg, size_t n)
 {
 	struct vctx v = {f, 0, 0, NULL, msg, n, 0, 0};
+	if (f->flags & IRF_EXTERN) {   /* a signature: C has the body (docs/ir.md §2) */
+		if (f->nblocks) {
+			snprintf(msg, n, "ir: extern fn %s has blocks", f->name);
+			return -1;
+		}
+		return 0;
+	}
 	if (!f->nblocks) {
 		snprintf(msg, n, "ir: fn %s has no blocks", f->name);
 		return -1;

@@ -1,6 +1,10 @@
-# std.fmt — deferred logging, the soft UART under it, and the log table
+# std.fmt — deferred logging, the soft UART under it, the log table, and the buffer formatter
 
-This file is the spec of Phase 1's deferred logging (task 20): the
+§9 is the spec of the Tier 1 buffer formatter (Phase 3 task 63):
+`std/fmt/write.mt`, format calls in the type checker (`format_call` in
+`src/check.c`, `fmt_piece` in `src/fmt.c`) and the capability rule that
+keeps it out of a Tier 0 build (`src/manifest.c`). The rest of this file
+is the spec of Phase 1's deferred logging (task 20): the
 modules `std/fmt/fmt.mt` (`use fmt`) and `std/hal/uart/uart.mt` (`use
 hal.uart`), the trait `hal.traits.UartTx`, what the type checker does
 with a log call (`src/check.c`, `log_call`), the log table and its text
@@ -289,8 +293,8 @@ prints them without a prefix, timed as docs/flash.md §6 says.
 recorded for the table, `AVR_MAX_UARTS` (4 different bit times in an
 image, docs/avr.md §6.9). Each is an error that names it.
 
-Not in Phase 1: formatting on the part (doc.pdf's "formatter into a
-buffer (1)"), arguments other than integers, `bool` and `q<I,F>`
+Not in deferred logging (formatting on the part is §9): arguments other
+than integers, `bool` and `q<I,F>`
 (strings stay on the host by design; structs would need their layout in
 the table), a
 checksum per record, a timestamp sent by the part, a soft UART receiver,
@@ -311,3 +315,172 @@ pins outside port B.
 | `test/fmt/fixed.mt` | `q<8,8>`, `q<1,7>`, `q<4,12>` and `q<16,16>` arguments decoded in the simulator, and `{:x}` of one (the table's `qI.F` types: `test/unit/test_fmt.c`) |
 | `test/fmt/record/log16.run.sim` | `mote sim PROG.hex` at the clock of the image's record (16.5 MHz, from `../mhz16`'s mote.toml), decoding its log |
 | `test/ir/uart_tx.mt` | `intrinsic uart_tx` in the IR |
+
+## 9. The buffer formatter (Tier 1)
+
+doc.pdf: "formatter into a buffer (1)"; "`"hello" + name` is `fmt.write`,
+not an operator"; the web server's `respond_fmt` "uses the Tier 1 buffer
+formatter, about 1 KB of flash". The plan (task 63): "`fmt.write(&mut buf,
+"…", args)` with `{}` and `{{`, integers, fixed point, `Str` and byte
+slices, about 1 KB of flash, kept out of any Tier 0 build by the
+capability rule."
+
+### 9.1 What a program writes
+
+```
+use fmt
+
+var line: [u8; 48] = [0; 48]
+match fmt.write(&mut line, "{{\"seq\": {}, \"c\": {}}}", seq, temp) {
+    Ok(n) => send(&line[0..n]),          // {"seq": 1234, "c": 21.500}
+    Err(full) => ...,                     // full.needed bytes would have held it
+}
+let t: fmt.Text<16> = fmt.text("seq {}", seq)     // the text by value; t.bytes(), t.full
+```
+
+`std/fmt/write.mt`, the module `fmt`'s second file:
+
+| item | what |
+|---|---|
+| `#[format] write(buf: &mut [u8], body: fn(&mut Writer)) -> Result<usize, Full>` | formats into `buf` from its first byte. `Ok(n)`: the text is `buf[0..n]`. `Err(Full { needed })`: the text has `needed` bytes and `buf` holds the first `buf.len()` of them |
+| `struct Full { pub needed: usize }` | the text did not fit |
+| `struct Text<n: usize>`, `pub full: bool`, `bytes(t) -> &[u8]` | a text of at most `n` bytes by value; `full`: it was longer and is cut at `n` |
+| `#[format] text<n: usize>(body: fn(&mut Writer)) -> Text<n>` | the formatted text; `n` from where the value goes, or `fmt.text(n = 64, "…", …)` |
+| `struct Writer`, `add_str`, `add_u32`, `add_i32`, `add_u64`, `add_i64`, `add_bool`, `add_q` | where a format call writes, and the conversions (§9.3) |
+
+**A full buffer is a result, never a trap.** The Writer counts every
+byte of the text and stores those that fall inside the buffer; nothing is
+written past `buf`, and `needed` is what `snprintf` would return. A
+program that wants the text cut uses what the buffer holds.
+
+`write` takes a slice: a `[u8; N]`, a part of one (`&mut b[4..20]`), the
+bytes of a `[u8; ..N]` that are there. It does not append to a `[u8;
+..N]`: the language has no way to hand out the spare capacity of one, and
+`std.str`'s builders already append to growing arrays.
+
+### 9.2 Format strings and arguments
+
+A **format call** is a call of a `#[format]` function that is no log
+level: one whose last parameter is a block on a Writer, `fn(&mut
+Writer)`, or a `Text<n>` (`format_tail`). Only the standard library
+declares one (§3's error); today `fmt.write`, `fmt.text`, and
+`std.http`'s `respond_fmt`, `chunk_fmt` and `request_fmt` (docs/http.md).
+Where the function declares that last parameter, the call gives a string
+literal, the format string, and then its arguments:
+
+- The format string is checked as a log call's is (`fmt_scan`): `{}`
+  takes an argument, `{{` and `}}` are braces, escapes are the lexer's,
+  and anything else after `{`, or a lone `}`, is an error that says
+  where. The buffer formatter has `{}` alone: `{:x}`, `{:X}` and `{:b}`
+  are the log's, which the host prints (`the buffer formatter has {}
+  only: …`). At most `FMT_MAX_TEXT` bytes and `FMT_MAX_ARGS` arguments.
+- As many arguments as placeholders (`the format string has 2
+  placeholders, and the call gives 1 argument`), each given by position.
+- Each argument has a conversion:
+
+  | type | prints | as |
+  |---|---|---|
+  | `u8`, `u16`, `u32`, `usize` | decimal, no leading zeros | `add_u32(a as u32)` |
+  | `i8`, `i16`, `i32`, `isize` | decimal, `-` when negative | `add_i32(a as i32)` |
+  | `u64`, `i64` | the same | `add_u64(a)`, `add_i64(a)` |
+  | `bool` | `true`, `false` | `add_bool(a)` |
+  | `q<I,F>` of 8, 16 or 32 bits | raw / 2^F to the fewest decimals d with 10^d ≥ 2^F, rounded half up: what §6's decoder prints (`q<8,8>`: `21.500`, `-10.250`) | `add_q((a as iN) as i32, F)` |
+  | `[u8; N]`, `[u8; ..N]`, `&[u8]` in RAM or flash, a string literal | its bytes | `add_str(a)` (`&a` for an array by value) |
+
+  `usize` goes as 32 bits, a part's address width at most. Anything else
+  is an error (`format argument 1 is Pair; the buffer formatter takes u8
+  .. u64, i8 .. i64, usize, bool, q<I,F> of 8, 16 or 32 bits, and u8
+  arrays and slices (a string)`); an untyped literal needs a type (`(5 as
+  u16)`). **A value of type `Str` is not taken**: a `Str` does not say
+  which memory its bytes are in (docs/avr.md §2), and nothing in the
+  language reads one yet; text is `u8` slices, as in `std.str`. The
+  plan's "`Str` and byte slices" is met by string literals and slices.
+
+A format string that is not a literal where one must be is `fmt.write
+takes a format string here, a string literal, then its arguments, …`.
+
+### 9.3 What the checker makes of it
+
+`format_call` replaces the format string and its arguments by what the
+last parameter is, and the call is then checked like any other:
+
+```
+fmt.write(&mut line, "seq {} at {}", seq, temp)
+    =>  fmt.write(&mut line) { w =>
+            w.add_str("seq ")
+            w.add_u32(seq as u32)
+            w.add_str(" at ")
+            w.add_q((temp as i16) as i32, 8)
+        }
+http.respond_fmt(&mut conn, 200, "application/json", "{}", n)
+    =>  http.respond_fmt(&mut conn, 200, "application/json", fmt.text(n = 128) { w => w.add_u32(n) })
+```
+
+One conversion per piece, in order (`fmt_piece` walks the string: runs
+of text with `{{` and `}}` as one brace and escapes as written, and
+placeholders); each argument is evaluated once, where it stands. For a
+`Text<n>` parameter the block is `text`'s, of the Text's own module, with
+the parameter's `n`. So nothing reads a format string at run time, the
+string's text is in flash once per piece, and a program pays for the
+conversions it uses: one that never formats 64 bits has no 64-bit
+division. A function with a block parameter is expanded where it is
+called (docs/ir.md §4), so `write` and `text` leave no code of their own;
+an async function cannot take a block, which is why `respond_fmt`
+declares a `Text<n>`: the text is formatted before the call and passed by
+value into the future.
+
+A format function may also be called with its last argument as declared
+(`fmt.write(&mut b) { w => … }`): that is the call as `format_call`
+leaves it.
+
+### 9.4 Tier 1: the capability rule
+
+The formatter is kept out of a Tier 0 build. The first format call of a
+program is recorded (`program.format_used`), and the manifest pass, which
+has the part's `CAPS` (docs/manifest.md §17), refuses it on a part
+without `datastacks` — the capability that says a part has RAM to spare,
+the one the Tier 1 preset adds (docs/deps.md §7) and the one that picks
+the full executor (docs/exec.md §14.1) — with the capability rule's
+message (docs/dma.md §7), at the call:
+
+```
+fmt.write cannot be used on the attiny85: the buffer formatter needs datastacks, and the attiny85 does not have datastacks (its CAPS, docs/manifest.md §17); on a Tier 0 part, log through fmt.logger
+```
+
+The check is at the call and not a `REQUIRES` of the module because the
+module `fmt` is also the Tier 0 logger: `use fmt` and `log.info(…)` stay
+what they were on the ATtiny85. Without a device nothing is checked, as
+for `REQUIRES`.
+
+### 9.5 What it costs
+
+`test/fmt/write/size.sh` builds `base.mt` and `size.mt` — the same
+program without and with one `fmt.write` that uses every conversion but
+the 64-bit ones (text, `u32`, `i32`, `bool`, a `q<8,8>`, a string) — and
+takes the difference of their images, by `mote size`. The numbers are
+committed in `test/fmt/write/size.txt` and compared:
+
+| part | base | with the format call | the formatter |
+|---|---|---|---|
+| RP2040 | 592 | 1465 | **873** |
+| RP2350 | 344 | 1161 | **817** |
+| ATmega328P | 170 | 1852 | 1682 |
+
+The gate is doc.pdf's "about 1 KB": at most 1024 bytes on the RP2040 and
+the RP2350. The ATmega328P's number is recorded and held to 2048: an
+8-bit part pays for 32-bit division and for the 64-bit product `add_q`
+rounds with. The 64-bit conversions add their division when a program
+uses them, and only then.
+
+### 9.6 Tests
+
+| case | what |
+|---|---|
+| `std/fmt/tests/write.mt` | under `mote test` on the RP2040 (and the RP2350 in the suite): text and braces, escapes, every integer type at its limits, `bool`, `q<8,8>`, `q<1,7>`, `q<4,12>`, `q<16,16>` with the rounding and its carry, every string argument, a full buffer (the result, the bytes kept, nothing past the buffer), `Text<n>` and its `full`, arguments evaluated once and in order |
+| `test/fmt/write/err_string.mt`, `err_args.mt` | each refusal of §9.2 |
+| `test/fmt/write/err_tier0.mt` | the capability rule on the ATtiny85 (§9.4) |
+| `test/fmt/write/avr/` | the formatter on the ATmega328P's simulator: doc.pdf's JSON line, a negative `q<8,8>`, a `u64`, a buffer too small, out of the USART and compared byte for byte |
+| `test/fmt/write/size.sh`, `size.txt` | §9.5 |
+| `test/ir/format.mt`, `test/types/ok_format_call.mt`, `err_format_call.mt` | the block a format call becomes, in the IR; its types |
+| `test/unit/test_fmt.c` | `fmt_piece` |
+

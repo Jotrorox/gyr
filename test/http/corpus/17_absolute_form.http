@@ -1,0 +1,3 @@
+GET http://mote.local:8080/temp?unit=c HTTP/1.1
+Host: mote.local:8080
+

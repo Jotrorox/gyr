@@ -729,6 +729,249 @@ static struct type *log_call(struct tc *c, struct node *x, struct decl *fd)
 	return t_unit;
 }
 
+/* ---- format calls (docs/fmt.md §9) ---------------------------------------- */
+
+/* What a #[format] function that is no log level declares as its last
+ * parameter: 1 for the block of a format call, fn(&mut Writer) (*st: the
+ * Writer); 2 for a Text<n> (*st: it); 0 for neither (a log level). */
+static int format_tail(struct tc *c, struct decl *fd, struct type **st)
+{
+	struct type *ft = decl_type(c, fd);
+	if (!ft || ft->kind != TY_FN || !ft->n)
+		return 0;
+	struct type *l = ft->list[ft->n - 1];
+	if (l->kind == TY_FN && l->n == 1) {
+		struct type *w = strip_refs(l->list[0]);
+		if (w && w->kind == TY_STRUCT && w->name && !strcmp(w->name, "Writer")) {
+			*st = w;
+			return 1;
+		}
+	}
+	if (l->kind == TY_STRUCT && l->name && !strcmp(l->name, "Text") && l->n == 1 &&
+	    l->list[0]->kind == TY_VALUE) {
+		*st = l;
+		return 2;
+	}
+	return 0;
+}
+
+/* A node whose text is its own source file: a number or a string the
+ * checker writes (the pieces of a format string, a q's fraction bits). */
+static struct node *synth_text(struct tc *c, int kind, const char *text, size_t len)
+{
+	struct node *n = synth(c, kind, (span){0, 0, 0});
+	n->sp = n->nsp = (span){diag_add_file("<format>", text, len), 0, (uint32_t)len};
+	return n;
+}
+
+static struct node *synth_cast(struct tc *c, struct node *arg, const char *to)
+{
+	struct node *cast = synth(c, N_CAST, arg->sp), *ty = synth(c, N_IDENT, arg->sp);
+	ty->name = iname(c, to);
+	ty->decl = symtab_get(&c->p->builtins, ty->name);
+	cast->a = arg;
+	cast->b = ty;
+	return cast;
+}
+
+/* The conversion of a format argument of type t: the Writer's method, and
+ * the argument as that method takes it. NULL: t has none. */
+static const char *format_arg(struct tc *c, struct node **arg, struct type *t, struct node **extra)
+{
+	struct type *s = strip_refs(t);
+	*extra = NULL;
+	if (t->kind == TY_BOOL)
+		return "add_bool";
+	if (t->kind == TY_INT && (t->flags & INT_FIXED)) {   /* q<I,F>: its raw bits and F */
+		char digits[8];
+		int dl = snprintf(digits, sizeof digits, "%u", (unsigned)t->len);
+		if (t->bits != 8 && t->bits != 16 && t->bits != 32)
+			return NULL;
+		if (t->bits != 32)
+			*arg = synth_cast(c, *arg, t->bits == 8 ? "i8" : "i16");
+		*arg = synth_cast(c, *arg, "i32");
+		*extra = synth_text(c, N_INT, digits, (size_t)dl);
+		return "add_q";
+	}
+	if (t->kind == TY_INT && !(t->flags & (INT_ENDIAN | INT_VAR))) {
+		int sgn = (t->flags & INT_SIGNED) != 0;
+		if (t->bits == 64)
+			return sgn ? "add_i64" : "add_u64";
+		if (strcmp(t->name, sgn ? "i32" : "u32"))   /* narrower, or the address width */
+			*arg = synth_cast(c, *arg, sgn ? "i32" : "u32");
+		return sgn ? "add_i32" : "add_u32";
+	}
+	if (s && s->kind == TY_ARRAY && s->a == t_u8 && !is_seq(s)) {
+		if (t->kind != TY_REF) {   /* an array by value: its bytes where it is */
+			struct node *amp = synth(c, N_UNARY, (*arg)->sp);
+			amp->op = TOK_AMP;
+			amp->a = *arg;
+			*arg = amp;
+		}
+		return "add_str";
+	}
+	return NULL;
+}
+
+/* fmt.write(&mut buf, "seq {}", seq): a call of a #[format] function gives
+ * a format string and its arguments where the function declares its last
+ * parameter. Checks the string against the arguments and puts in their
+ * place what the parameter is: the block { w => w.add_str("seq ");
+ * w.add_u32(seq as u32) } for a fn(&mut Writer), or for a Text<n> the
+ * call text(n = N) of that block. The call is then checked like any
+ * other. Returns 0 after an error (the arguments are checked). */
+static int format_call(struct tc *c, struct node *x, struct decl *fd, int recv)
+{
+	struct type *st = NULL, *ft = decl_type(c, fd);
+	int tail = format_tail(c, fd, &st);
+	char err[256];
+	if (!tail)
+		return 1;
+	/* where the format string goes: the last parameter's place among the
+	 * arguments given by position */
+	uint32_t want = ft->n - 1 - (recv ? 1 : 0), fi = 0, pos = 0;
+	for (fi = 0; fi < x->n; fi++) {
+		if (x->list[fi]->kind == N_NAMED_ARG)
+			continue;
+		if (pos++ == want)
+			break;
+	}
+	if (x->b && fi == x->n)
+		return 1;   /* the block itself: the call as this function leaves it */
+	struct node *f = fi < x->n ? x->list[fi] : NULL;
+	if (!f || f->kind != N_STRING || x->b) {
+		error_at(f ? f->sp : x->sp, "%s.%s takes a format string here, a string literal, then "
+			 "its arguments, as in %s(…, \"t = {}\", t)", fd->mod ? fd->mod->name : "?",
+			 fd->name, fd->name);
+		args_loose(c, x);
+		return 0;
+	}
+	const struct source_file *sf = diag_file(f->sp.file);
+	const char *ts = sf->text + f->sp.start, *te = sf->text + f->sp.end;
+	while (ts < te && *ts != '"')
+		ts++;
+	ts++;
+	te--;
+	int holes = te - ts > FMT_MAX_TEXT ? -2 : fmt_scan(ts, (size_t)(te - ts), err, sizeof err);
+	uint32_t nargs = x->n - fi - 1;
+	if (holes == -2)
+		error_at(f->sp, "a format string longer than FMT_MAX_TEXT = %d bytes", FMT_MAX_TEXT);
+	else if (holes < 0)
+		error_at(f->sp, "%s", err);
+	else if ((uint32_t)holes != nargs)
+		error_at(x->sp, "the format string has %d placeholder%s, and the call gives %u "
+			 "argument%s", holes, holes == 1 ? "" : "s", nargs, nargs == 1 ? "" : "s");
+	else if (nargs > FMT_MAX_ARGS)
+		error_at(x->sp, "a format call takes at most FMT_MAX_ARGS = %d arguments", FMT_MAX_ARGS);
+	else
+		holes = -3;   /* fine */
+	if (holes != -3) {
+		args_loose(c, x);
+		return 0;
+	}
+
+	/* The block's parameter and its statements, a piece at a time. */
+	struct node *prm = synth(c, N_IDENT, x->sp);
+	struct decl *wd = arena_alloc(&c->p->a, sizeof *wd);
+	memset(wd, 0, sizeof *wd);
+	prm->name = iname(c, "w");
+	wd->kind = DK_PARAM;
+	wd->name = prm->name;
+	wd->sp = x->sp;
+	wd->node = prm;
+	wd->mod = c->mod;
+	prm->decl = wd;
+	struct node **stmts = arena_alloc(&c->p->a, (2 * (size_t)nargs + 1) * sizeof *stmts);
+	uint32_t ns = 0, ai = 0;
+	char *piece = arena_alloc(&c->p->a, FMT_MAX_TEXT + 2);
+	const char *q = ts;
+	size_t pn = 0;
+	char spec = 'd';
+	int bad = 0, k;
+	while ((k = fmt_piece(&q, te, piece + 1, FMT_MAX_TEXT, &pn, &spec)) != 0) {
+		struct node *args[2], *arg, *extra = NULL;
+		const char *m = "add_str";
+		if (k == 1) {
+			piece[0] = piece[pn + 1] = '"';
+			arg = synth_text(c, N_STRING, piece, pn + 2);
+		} else {
+			uint32_t at = fi + 1 + ai++;
+			arg = x->list[at];
+			struct type *t = arg->kind == N_NAMED_ARG ? NULL : expr(c, arg, NULL);
+			m = NULL;
+			if (!t) {
+				error_at(arg->sp, "format argument %u is given by name; the arguments of "
+					 "a format string go by position", ai);
+				expr(c, arg->a, NULL);
+			} else if (spec != 'd') {
+				error_at(f->sp, "the buffer formatter has {} only: {:%c} is the log's, "
+					 "which the host prints (docs/fmt.md §9)", spec);
+			} else if (t->kind == TY_INTLIT) {
+				error_at(arg->sp, "the type of format argument %u is not known: give it "
+					 "one, as in (5 as u16)", ai);
+			} else if (t->kind != TY_ERROR && !(m = format_arg(c, &arg, t, &extra))) {
+				error_at(arg->sp, "format argument %u is %s; the buffer formatter takes "
+					 "u8 .. u64, i8 .. i64, usize, bool, q<I,F> of 8, 16 or 32 bits, "
+					 "and u8 arrays and slices (a string)", ai, tys(t));
+			}
+			if (!m) {
+				bad = 1;
+				continue;
+			}
+		}
+		args[0] = arg;
+		args[1] = extra;
+		stmts[ns++] = synth_call(c, prm, m, args, extra ? 2 : 1, arg->sp);
+	}
+	if (bad) {
+		for (uint32_t i = 0; i < fi; i++)
+			expr(c, x->list[i]->kind == N_NAMED_ARG ? x->list[i]->a : x->list[i], NULL);
+		return 0;
+	}
+	struct node *body = synth(c, N_BLOCK, x->sp), *tb = synth(c, N_TRAILING, x->sp);
+	body->list = stmts;
+	body->n = ns;
+	tb->a = body;
+	tb->list = arena_alloc(&c->p->a, sizeof *tb->list);
+	tb->list[0] = prm;
+	tb->n = 1;
+	if (!c->p->format_used) {   /* the Tier 1 formatter's first use (manifest.c) */
+		c->p->format_used = 1;
+		c->p->format_sp = x->sp;
+		char nm[200];
+		snprintf(nm, sizeof nm, "%s.%s", fd->mod ? fd->mod->name : "?", fd->name);
+		c->p->format_fn = arena_strndup(&c->p->a, nm, strlen(nm));
+	}
+	if (tail == 1) {
+		x->b = tb;
+		x->n = fi;
+		return 1;
+	}
+	/* a Text<n>: text(n = N) { w => … }, of the Text's module */
+	char digits[12];
+	int dl = snprintf(digits, sizeof digits, "%u", (unsigned)st->list[0]->len);
+	struct node *call = synth(c, N_CALL, x->sp), *fn = synth(c, N_IDENT, x->sp);
+	struct node *na = synth(c, N_NAMED_ARG, x->sp);
+	fn->name = iname(c, "text");
+	fn->decl = st->decl && st->decl->mod ? symtab_get(&st->decl->mod->items, fn->name) : NULL;
+	if (!fn->decl || fn->decl->kind != DK_FN) {
+		error_at(x->sp, "%s declares a Text<n> for its format string, and the module of Text "
+			 "has no fn text to make one", fd->name);
+		args_loose(c, x);
+		return 0;
+	}
+	na->name = iname(c, "n");
+	na->a = synth_text(c, N_INT, digits, (size_t)dl);
+	call->a = fn;
+	call->list = arena_alloc(&c->p->a, sizeof *call->list);
+	call->list[0] = na;
+	call->n = 1;
+	call->b = tb;
+	x->list[fi] = call;
+	x->n = fi + 1;
+	return 1;
+}
+
 /* ---- programs (docs/program.md §3, §4) ------------------------------------ */
 
 /* The header lines: one clock, a Frequency; pin groups of 1 to 32 pins;
@@ -1285,8 +1528,13 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 		return t_error;
 	case TY_STRUCT: case TY_ENUM: {
 		struct decl *fd = find_method(c, t, m);
-		if (fd && fn_has_attr(fd->node, ATTR_FORMAT))
-			return log_call(c, x, fd);
+		if (fd && fn_has_attr(fd->node, ATTR_FORMAT)) {
+			struct type *wt;
+			if (!format_tail(c, fd, &wt))
+				return log_call(c, x, fd);
+			if (!format_call(c, x, fd, 1))
+				return t_error;
+		}
 		if (fd) {
 			struct type *ft = decl_type(c, fd);
 			if (rt->kind != TY_REF && ft->kind == TY_FN && ft->n && ft->list[0]->kind == TY_REF &&
@@ -1867,6 +2115,11 @@ static struct type *call(struct tc *c, struct node *x, struct type *want)
 		    !strcmp(sd->mod->name, "exec.full") && sd->ty && sd->ty->kind == TY_FN &&
 		    (!strcmp(sd->name, "with_timeout") || !strcmp(sd->name, "join")))
 			return wait_fn(c, x, sd);
+		/* a format call (docs/fmt.md §9): its string and arguments become
+		 * the function's last argument, then it is a call like any other */
+		if (sd && sd->kind == DK_FN && sd->node && fn_has_attr(sd->node, ATTR_FORMAT) &&
+		    !format_call(c, x, sd, 0))
+			return t_error;
 	}
 
 	if (callee->kind == N_MEMBER && !cd) {

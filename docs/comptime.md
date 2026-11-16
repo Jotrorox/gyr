@@ -130,6 +130,14 @@ blocks, parameters of the function around a standalone `comptime`.
   cannot lead out. The error names the path as written.
 - `io.read_csv` splits rows at `\n` (dropping a `\r` before it) and fields
   at commas; `"..."` quotes a field and `""` inside it is one quote.
+- A constant of type `[T]` has the length of its value: `const PAGE: [u8]
+  = comptime io.read_bytes("index.html")` is a `[u8; N]` in flash, N the
+  file's bytes, wherever the program uses it (`&PAGE` as a slice,
+  `PAGE[i]`, `PAGE.len()`, `for b in PAGE`): `const_static` in
+  `src/ir_lower.c` gives the constant's static the value's length, as a
+  `[T]` local has its literal's (docs/ir.md §4). So a file, or a string
+  whose bytes nobody wants to count, is a constant without a length
+  written (`test/comptime/embed/`, `test/http/corpus.mt`).
 - `bytes.as(T)` reads bytes as values laid out like `T` (`[T]`: back to
   back, the length a multiple of `T`'s size; otherwise exactly one `T`).
 - `io.exec` is parsed but refused by the type checker, wherever it

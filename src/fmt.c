@@ -85,6 +85,38 @@ int fmt_scan(const char *text, size_t len, char *err, size_t errlen)
 	return holes;
 }
 
+int fmt_piece(const char **sp, const char *e, char *out, size_t cap, size_t *n, char *spec)
+{
+	const char *s = *sp;
+	size_t k, o = 0;
+	if (s >= e)
+		return 0;
+	if (*s == '{' && !(s + 1 < e && s[1] == '{') && (k = hole(s, e, spec)) > 0) {
+		*sp = s + k;
+		return 2;
+	}
+	while (s < e) {
+		if (*s == '\\') {
+			k = escape_len(s, e);
+		} else if ((*s == '{' || *s == '}') && s + 1 < e && s[1] == *s) {
+			if (o < cap)
+				out[o++] = *s;
+			s += 2;
+			continue;
+		} else if (*s == '{' || *s == '}') {
+			break;
+		} else {
+			k = 1;
+		}
+		for (size_t i = 0; i < k && o < cap; i++)
+			out[o++] = s[i];
+		s += k;
+	}
+	*sp = s;
+	*n = o;
+	return 1;
+}
+
 struct fmt_site *fmt_add(struct fmt_table *t, int level, const char *text, size_t len,
 			 const char *loc)
 {

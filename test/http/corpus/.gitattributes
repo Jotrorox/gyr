@@ -1,0 +1,2 @@
+# raw requests: CR LF line ends, and bytes that are no text at all
+*.http -text

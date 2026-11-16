@@ -1,0 +1,9 @@
+# test/fmt/write/avr (docs/fmt.md §9.4): the buffer formatter on the
+# ATmega328P, the smallest Tier 1 part, at the Uno's 16 MHz (its USART's
+# 38400 baud needs it).
+[project]
+name = "fmt_write_avr"
+
+[target]
+device = "atmega328p"
+clock = "16MHz"

@@ -507,7 +507,12 @@ Some values need a word on how they are held:
 - A `let` whose pattern is a tuple and whose value is a tuple literal binds
   element by element, without building the tuple.
 - A `[T]` local initialised by a literal is a `[T; N]` of the literal's
-  length.
+  length, and a `[T]` constant a `[T; N]` of its value's (docs/comptime.md
+  §4).
+- A pattern that is a constant naming a variant without payload (`const
+  Get: Method = Method.Get`, then `Get` or `(Get, "/")`) is the variant's
+  test, `get_tag` and `eq` (docs/http.md §3, `test/ir/const_variant.mt`);
+  other constants are patterns only of scalar types, compared by `eq`.
 
 Function values and trailing blocks are compile-time entities (the
 concept: "a higher-order function compiles to exactly the loop it looks

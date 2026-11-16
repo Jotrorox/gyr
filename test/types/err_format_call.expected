@@ -1,0 +1,6 @@
+--- stderr
+err_format_call.mt:7:5: error: the format string has 2 placeholders, and the call gives 1 argument
+   7 |     fmt.write(out, "{} of {}", seq)
+     |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

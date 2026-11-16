@@ -1,0 +1,13 @@
+# std.http's tests, on the RP2040: the reader, the writers and the client
+# over std.test.pipe (docs/http.md §8). std.http is Tier 2, and its
+# formatter Tier 1: the ATtiny85, mote test's default part, has neither.
+[project]
+name = "http_tests"
+
+[target]
+device = "rp2040"
+
+# read_request and the writers are generic in the stream and the buffer's
+# size, an instance each (docs/http.md §7).
+[build]
+mono_budget = 2048

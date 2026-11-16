@@ -1,0 +1,5 @@
+# test/comptime/embed (docs/comptime.md §4): a [u8] constant from a file
+# read at compile time, in an image. A project of its own: mote.lock lists
+# what the last compilation of a project read.
+[project]
+name = "comptime-embed"

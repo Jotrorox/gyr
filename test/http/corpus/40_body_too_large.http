@@ -1,0 +1,5 @@
+POST /fw HTTP/1.1
+Host: mote.local
+Content-Length: 4096
+
+0123456789

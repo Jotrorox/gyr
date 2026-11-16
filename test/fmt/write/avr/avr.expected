@@ -1,0 +1,34 @@
+flash 3084 of 32768 bytes, ram 0 of 2046 bytes (+2 reserved), stack 177 bytes from 0x08fd
+   size  addr    function
+   1358  0x0020  main
+    540  0x06ac  fmt.add_q
+    236  0x05c0  fmt.add_u32
+    196  0x0af0  __mul8
+    144  0x0962  __urem8
+    128  0x09f8  __udiv8
+    100  0x08d6  fmt.put
+     82  0x056e  fmt.add_str[ram,flash]
+     64  0x0a78  __urem4
+     56  0x0ab8  __udiv4
+     34  0x093a  __trap
+     32  0x0000  __init
+     14  0x08c8  hal.usart.write<38400>
+      6  0x095c  __trap_bounds
+      6  0x09f2  __trap_overflow
+      0  0x0000  (vectors)
+   size  addr    static
+     14  0x0be6  @str.9 (flash)
+     10  0x0bc8  @str.6 (flash)
+     10  0x0bd2  @str.7 (flash)
+     10  0x0bdc  @str.8 (flash)
+      8  0x0bb4  @str.0 (flash)
+      8  0x0bfb  @str.11 (flash)
+      7  0x0bbc  @str.1 (flash)
+      7  0x0bf4  @str.10 (flash)
+      5  0x0c07  @str.13 (flash)
+      4  0x0c03  @str.12 (flash)
+      2  0x0bc3  @str.2 (flash)
+      1  0x0bc5  @str.3 (flash)
+      1  0x0bc6  @str.4 (flash)
+      1  0x0bc7  @str.5 (flash)
+--- exit 0

@@ -1,0 +1,4 @@
+GET / HTTP/1.0
+Connection: Keep-Alive
+User-Agent: ApacheBench/2.3
+

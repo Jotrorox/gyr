@@ -1,0 +1,27 @@
+--- stderr
+err_args.mt:16:13: error: the format string has 2 placeholders, and the call gives 1 argument
+  16 |     let a = fmt.write(&mut b, "{} {}", v)
+     |             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_args.mt:18:13: error: the format string has 0 placeholders, and the call gives 1 argument
+  18 |     let c = fmt.write(&mut b, "none", v)
+     |             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_args.mt:20:37: error: format argument 1 is Pair; the buffer formatter takes u8 .. u64, i8 .. i64, usize, bool, q<I,F> of 8, 16 or 32 bits, and u8 arrays and slices (a string)
+  20 |     let d = fmt.write(&mut b, "{}", p)
+     |                                     ^
+err_args.mt:22:43: error: the type of format argument 2 is not known: give it one, as in (5 as u16)
+  22 |     let e = fmt.write(&mut b, "{} {}", v, 5)
+     |                                           ^
+err_args.mt:24:37: error: format argument 1 is Str; the buffer formatter takes u8 .. u64, i8 .. i64, usize, bool, q<I,F> of 8, 16 or 32 bits, and u8 arrays and slices (a string)
+  24 |     let f = fmt.write(&mut b, "{}", s)
+     |                                     ^
+err_args.mt:26:37: error: format argument 1 is q<32,32>; the buffer formatter takes u8 .. u64, i8 .. i64, usize, bool, q<I,F> of 8, 16 or 32 bits, and u8 arrays and slices (a string)
+  26 |     let g = fmt.write(&mut b, "{}", wide)
+     |                                     ^~~~
+err_args.mt:28:37: error: format argument 1 is given by name; the arguments of a format string go by position
+  28 |     let h = fmt.write(&mut b, "{}", x = v)
+     |                                     ^~~~~
+err_args.mt:30:23: error: expected &mut [u8], found u16
+  30 |     let i = fmt.write(v, "{}", v)
+     |                       ^
+8 errors generated.
+--- exit 1

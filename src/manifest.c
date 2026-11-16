@@ -2980,6 +2980,13 @@ int manifest_check(struct program *p, const struct manifest_opts *o)
 			check_isrs(p, p->manifest);
 		if (diag_error_count() == before)
 			deps_check_caps(p, p->manifest);
+		/* the buffer formatter is Tier 1 (docs/fmt.md §9.4): the capability
+		 * rule's message (docs/dma.md §7), at the first format call */
+		if (p->format_used && p->manifest->caps.present && !p->manifest->caps.datastacks)
+			error_at(p->format_sp, "%s cannot be used on the %s: the buffer formatter needs "
+				 "datastacks, and the %s does not have datastacks (its CAPS, "
+				 "docs/manifest.md §17); on a Tier 0 part, log through fmt.logger",
+				 p->format_fn, p->manifest->name, p->manifest->name);
 	}
 	check_claims(p, p->manifest);  /* independent of the device table */
 	if (p->manifest)

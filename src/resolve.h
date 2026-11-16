@@ -209,6 +209,11 @@ struct program {
 	/* The log table (docs/fmt.md §3): a site per log call the type
 	 * checker turned into a record; NULL until the first. */
 	struct fmt_table *logs;
+	/* The first format call of the buffer formatter (docs/fmt.md §9), for
+	 * the manifest pass: a part without datastacks refuses it. */
+	int format_used;
+	span format_sp;
+	const char *format_fn;
 	/* The soft UART transmitters the program makes (docs/fmt.md §4): the
 	 * pin each hal.uart.soft_tx call claims and its baud, as the manifest
 	 * pass finds them. */

@@ -1,0 +1,6 @@
+PATCH /config?dry=1 HTTP/1.1
+Host: mote.local
+Content-Type: text/plain
+Content-Length: 4
+
+a=1

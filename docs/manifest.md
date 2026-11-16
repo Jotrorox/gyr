@@ -1016,6 +1016,31 @@ Thumb backend puts the words right after the vector table (docs/thumb.md
 §2.1); the simulator's boot ROM finds and checks them (docs/sim_rp2.md
 §2.2). A part without `IMAGE_DEF` (the RP2040) has no block.
 
+### 20.3 The boot ROM's USB boot: `fn rom_bootsel()`
+
+`hal.power.bootsel()` (docs/exec.md §13.2) calls the hook `pub fn
+rom_bootsel()` of the part's manifest, which reboots it into its boot
+ROM's USB boot (BOOTSEL) and returns only when it cannot. It is written
+with hal.cpu's `rom_u16` and `rom_call` (docs/thumb.md §6.14), finding
+the function as the pico-sdk's `rom_func_lookup` does, so the ROM's
+layout is the manifest's and nothing of it is in src/:
+
+- the RP2040: `rom_table_lookup(table, code)` is the halfword at 0x18,
+  the function table the halfword at 0x14; `reset_usb_boot` (`'U' 'B'`)
+  is called with `(0, 0)` (no activity pin, both interfaces);
+- the RP2350: `rom_table_lookup(code, mask)` is the halfword at 0x16,
+  asked for the Arm Secure entry (0x0004, as `SWD.flags`); `reboot`
+  (`'R' 'B'`) is called with `(0x0102, 10, 0, 0)`: BOOTSEL (2) and
+  NO_RETURN_ON_SUCCESS (0x100) after 10 ms, no activity pin, both
+  interfaces. The watchdog counts the delay on the TICKS block's
+  WATCHDOG generator, which the hook starts first (1 µs from clk_ref;
+  `clock_init` starts PROC0 and TIMER0 only).
+
+The Thumb bit is or'ed into each address the ROM gives. A part without
+the hook has no `bootsel` (the call is refused: no such item). The
+simulator's stand-in of the boot ROM, built from `SWD` (docs/sim_rp2.md
+§2.3), answers both lookups and ends the run at the reboot.
+
 ## 21. The priority executors' interrupts: `EXECUTORS` (task 35)
 
 `EXECUTORS: [Executor; N]` (`hal.device.Executor { level, vector,

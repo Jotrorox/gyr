@@ -1089,3 +1089,25 @@ pub fn core_launch(vectors: u32, sp: u32, entry: u32) {
 pub fn fifo_irq_on() { NVIC_ISER.sio_irq_fifo = 1 }
 #[isr_safe]
 pub fn fifo_irq_off() { NVIC_ICER.sio_irq_fifo = 1 }
+
+// ---- the boot ROM's USB boot (docs/manifest.md §20.3) -------------------------
+
+// hal.power.bootsel(): the boot ROM's reboot ('R' 'B', datasheet §5.4.8.24),
+// found as the pico-sdk's rom_func_lookup finds it: the halfword at 0x16
+// is rom_table_lookup(code, mask), asked for the Arm Secure entry (0x0004,
+// SWD.flags). reboot(flags, delay_ms, p0, p1) with the type
+// BOOTSEL (2) and NO_RETURN_ON_SUCCESS (0x100), 10 ms (the pico-sdk's
+// rom_reset_usb_boot_extra), no activity pin and both interfaces on (p0, p1
+// 0): the watchdog reboots the part after the delay, counted by the TICKS
+// block's WATCHDOG generator, which is started here at 1 µs from clk_ref
+// (clock_init starts PROC0 and TIMER0 only). It does not return; this
+// returns only when the table has no such function, or reboot refused.
+pub fn rom_bootsel() {
+    TICKS_WATCHDOG_CYCLES = XOSC / 1.mhz()
+    TICKS_WATCHDOG_CTRL = 1
+    let lookup = cpu.rom_u16(0x16) as u32 | 1
+    let f = cpu.rom_call(lookup, b'R' as u32 | (b'B' as u32) << 8, 0x0004, 0, 0)
+    if f != 0 {
+        _ = cpu.rom_call(f | 1, 0x0102, 10, 0, 0)
+    }
+}

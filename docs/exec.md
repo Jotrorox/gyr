@@ -654,6 +654,20 @@ size`: 2396 bytes of flash (2140 without the second stage), 116 of RAM
 (2516 and 2260 before stage `inline` swept what its folding left
 uncalled, docs/passes.md §9).
 
+### 13.2 The boot ROM's USB boot: `hal.power.bootsel()`
+
+`power.bootsel()` (`power/power.arm.mt`) reboots the part into its boot
+ROM's USB boot, as holding BOOTSEL at power-up does: the part comes up as
+its drive (and PICOBOOT), ready for the next image. It is the manifest's
+hook `rom_bootsel()` (docs/manifest.md §20.3), which finds the ROM's
+function through its table with hal.cpu's `rom_u16` and calls it with
+`rom_call` (docs/thumb.md §6.14): `reset_usb_boot` on the RP2040,
+`reboot` with BOOTSEL after 10 ms on the RP2350. It returns only when the
+part's boot ROM has no such function; a part whose manifest has no
+`rom_bootsel` refuses the call (no such item). It is how a self-test
+reports with nothing but USB (docs/hw.md §15); the simulator's stand-in
+of the boot ROM ends the run there (docs/sim_rp2.md §2.3).
+
 ## 14. The full executor (Phase 2, task 34)
 
 doc.pdf, "Concurrency": "The full executor (Tier 1+) has a ready mask
@@ -690,6 +704,10 @@ rule: Tier 1 and up). The driver reads both from the manifest's tree
 before anything is resolved (`device_default_full`), loads `exec.full` in
 place of `exec.micro` and sets `program.exec_full`; `pass_reach` starts
 `exec.full.run` as it starts `exec.micro.run` (§1).
+
+A core block's executor is the image's unless `[core.N] exec` or `--exec
+N=full|micro` names another (docs/cores.md §2): then both modules are
+loaded, and `program.core_full[N]` says which one core N's program runs.
 
 So the RP2040 runs the full executor by default, and the ATmega328P,
 whose manifest says `EXEC = Exec.Micro`, keeps the micro one: a Phase 1
@@ -1133,6 +1151,7 @@ and the profiled runs of three, idle, the storm, the server and select:
 | `#[sync] is for the standard library's sync primitives; …`, `S.new() takes its type from where it goes, …` | the attribute, the call |
 | `with_timeout waits for a future (an async call), not T`, `join waits for 2 to 8 futures, not N` | the argument, the call |
 | `W belongs to the full executor, which this program does not run` | the built-in |
+| `exec.full's F waits on a waker of the full executor, and core N's program runs the micro executor: …` | the awaited call of an async fn of `exec.full` in a program on the micro executor (docs/cores.md §2) |
 
 ## 15. Priority executors (Phase 2, task 35)
 

@@ -51,6 +51,7 @@ struct opts {
 	enum cmd cmd;
 	const char *target;  /* --target NAME (a device), NULL if not given */
 	int exec;            /* --exec full|micro: 2, 1; 0 when not given (docs/exec.md §14.1) */
+	int core_exec[4];    /* --exec N=full|micro, a core block's (docs/cores.md §2) */
 	const char *fallback_target; /* the part when neither --target nor mote.toml names one
 					(internal: mote sim's attiny85) */
 	int need_part;       /* internal: the command builds an image, so a program that

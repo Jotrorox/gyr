@@ -1853,6 +1853,23 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 					return v->bad ? -1 : fail(v, "run_code takes references");
 			return d->kind == TY_INT && d->bits == 8 && !(d->flags & INT_SIGNED) ? 0
 				: fail(v, "run_code gives u8, not %s", ts(d));
+		case IRI_ROM_U16:   /* hal.cpu's boot ROM (docs/thumb.md §6.14) */
+			if (in->n != 1 || !(d = dst_type(v)))
+				return v->bad ? -1 : fail(v, "rom_u16 takes an address and gives a halfword");
+			if (in->a[0].kind == IRO_REG && (!(t = otype(v, 0)) || t->kind != TY_INT || t->bits != 32))
+				return v->bad ? -1 : fail(v, "rom_u16 takes a u32 address");
+			return d->kind == TY_INT && d->bits == 16 && !(d->flags & INT_SIGNED) ? 0
+				: fail(v, "rom_u16 gives u16, not %s", ts(d));
+		case IRI_ROM_CALL:
+			if (in->n != 5 || !(d = dst_type(v)))
+				return v->bad ? -1 : fail(v, "rom_call takes a function and four words, and "
+							   "gives a word");
+			for (int k = 0; k < 5; k++)
+				if (in->a[k].kind == IRO_REG && (!(t = otype(v, k)) || t->kind != TY_INT ||
+								 t->bits != 32))
+					return v->bad ? -1 : fail(v, "rom_call takes u32 operands");
+			return d->kind == TY_INT && d->bits == 32 && !(d->flags & INT_SIGNED) ? 0
+				: fail(v, "rom_call gives u32, not %s", ts(d));
 		case IRI_CLI: case IRI_SEI: case IRI_RESTART: case IRI_SEV: case IRI_WFE: case IRI_FENCE:
 			return !in->n && in->dst == IR_NONE ? 0
 				: fail(v, "%s takes and gives nothing", ir_intrinsic_name(in->aux));

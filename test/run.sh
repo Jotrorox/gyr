@@ -90,6 +90,9 @@ if [ $# -eq 0 ]; then
 	# simulator on both parts, its logs and check_echo.sh, echo_host against a
 	# fake board on a pty, and test/hw/pico.sh --dry-run.
 	run hw:pico sh "$root/test/hw_pico.sh" "$OUT/mote" "$root"
+	# The self-tests a board runs with nothing but USB (docs/hw.md §15): each on
+	# the RP2040 too, and test/hw/selftest.sh --dry-run on a fake drive and board.
+	run hw:selftest sh "$root/test/hw/selftest/run.sh" "$OUT/mote" "$root"
 	# The PIO model's timing over its VCD, WS2812 among it (docs/sim_pio.md §10).
 	run pio:timing sh "$root/test/sim/pio/timing.sh" "$OUT/mote" "$root"
 	# Affine DMA on both parts: UART over DMA with the core asleep, RX,

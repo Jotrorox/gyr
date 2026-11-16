@@ -11,7 +11,9 @@ on the Picos, and the gate of task 29 (blink and the UART echo, measured
 and checked: `test/hw/echo`, `echo_host.c`, `check_echo.sh`, `echo.sh`,
 `pico.sh`, `test/hw_pico.sh`, `bench/gates.txt`, `bench/sizes.md`); §14
 is the Phase 2 gate itself, task 42's WS2812 on two cores (`ws2812.sh`,
-`check_ws2812.sh`, the simulator's evidence). The code follows this file; when they
+`check_ws2812.sh`, the simulator's evidence); §15 the self-tests a Pico
+runs with nothing but its USB cable (`test/hw/selftest/`,
+`test/hw/selftest.sh`, `selftest_wait.c`). The code follows this file; when they
 disagree, the code is wrong or this file is changed first, in the same
 commit.
 
@@ -1025,3 +1027,131 @@ recorded, checked and committed (and the Pico's, `-P rp2040`, if wanted).
 Until then the gate stands on the size, the simulator's VCD evidence on
 both parts, and the simulator's ten-minute log; `tested_on` stays empty
 and `mote size --driver ws2812` says the driver is untested.
+
+## 15. Self-tests over USB alone
+
+A Pico 2 (or a Pico) on one USB cable, with no serial adapter, no probe
+and nothing wired, can still say whether a program did what it should:
+Mote has no USB stack, so a running program cannot talk to the host, but
+it can **reboot into the boot ROM's USB boot** (BOOTSEL) and the host
+sees the drive come back. A self-test checks itself on the part and
+reports by when, and whether, the drive returns:
+
+- **pass**: every check holds, and the program reboots into BOOTSEL at a
+  time after its start that the test states (`selftest.pass(&c, at)`:
+  the full executor's 1 µs count, the TIMER, from main's start, about
+  1.1 ms after reset). Where a test measures time, its time is the
+  measurement: the host compares it with its own clock;
+- **fail**: check n does not hold; the program never reboots and the LED
+  on GPIO25 blinks n times (150 ms on, 300 ms off), then 1.5 s dark, over
+  and over, until someone holds BOOTSEL and plugs the board in again.
+  15 blinks: the boot ROM has no reboot function (`hal.power.bootsel()`
+  returned).
+
+### 15.1 The reboot: `hal.power.bootsel()`
+
+`hal.power.bootsel()` (docs/exec.md §13.2) is the manifest's hook
+`rom_bootsel()` (docs/manifest.md §20.3), written with hal.cpu's boot
+ROM built-ins `rom_u16` and `rom_call` (docs/thumb.md §6.14), so no part
+is named in src/:
+
+| part | the function | how it is found | how it is called |
+|---|---|---|---|
+| RP2040 | `reset_usb_boot` (`'U' 'B'`, datasheet §2.8.3.1.5) | `rom_table_lookup(table, code)`, the halfword at 0x18, with the function table, the halfword at 0x14 | `(0, 0)`: no activity pin, both interfaces (the drive and PICOBOOT); it reboots through the watchdog and does not return |
+| RP2350 | `reboot` (`'R' 'B'`, datasheet §5.4.8.24) | `rom_table_lookup(code, mask)`, the halfword at 0x16, for the Arm Secure entry (0x0004, `SWD.flags`) | `(0x0102, 10, 0, 0)`: BOOTSEL (2) with NO_RETURN_ON_SUCCESS (0x100) after 10 ms (the pico-sdk's `rom_reset_usb_boot_extra`), no activity pin, both interfaces; the TICKS block's WATCHDOG generator is started first (1 µs from clk_ref), which counts the delay |
+
+Either returns only when the ROM's table has no such function (or the
+RP2350's reboot refused its arguments). The simulator has no boot ROM's
+code; its stand-in (docs/sim_rp2.md §2.3) has the well-known pointers, a
+table with these two functions and a lookup, and ends the run at the
+reboot (`stop      bootsel`, `bootsel   the boot ROM's reboot(0x102, 10,
+0x0, 0x0) at T (…)`), which a script expects with `expect stop bootsel`
+and `expect bootsel after T1 before T2` (docs/sim_cm.md §9.1).
+
+### 15.2 The tests (`test/hw/selftest/`)
+
+Each is a project for `--target rp2350` (the RP2040 too unless said)
+whose `[deps]` name the package `selftest` (`test/hw/selftest/lib`: `start`,
+`us`, `pass`, `fail`, `check`), with its checks numbered in its
+`src/main.mt`; `tests.txt` is the table of names, times and parts the
+host script and `run.sh` read:
+
+| test | checks | reboot |
+|---|---|---|
+| `baseline` | nothing: the host's measure of a reboot's cost | at once |
+| `timer` | a counted 200 ms delay (clk_sys, the PLL) reads 200 000 µs ± 0.1 % on the TIMER (clk_ref, the crystal); ten 100 ms alarm waits, each within 100 µs, asleep in WFI | 6 s, the host's check of the crystal and the TIMER |
+| `exec` | the full executor: two producers on a Channel of four (send and try_send), 80 values in order and their sum, `with_timeout` timing out after 20 ms and not timing out, `join` of 5 ms and 8 ms ending after 8 | 3 s |
+| `prio` | a `#[executor(priority = high)]` task's twenty 1 ms waits end within 100 µs of their deadlines while main spins in thread mode | 4 s |
+| `cores` | core 1 launched by its core block with an executor of its own; 100 words both ways on the SIO FIFOs (Spsc), awaited asleep, answered `w * w + 3`; 50 frames on a ring Spsc in shared SRAM | 5 s |
+| `pio` | a PIO program drives GPIO2 and reads it back bit by bit (an `inout` pin: the pad's input and the synchroniser), every byte 0..255; the SIO's GPIO_IN sees the pin too | 2 s |
+| `dma` | a 64-word copy by DMA; UART0 in loopback fed by one channel (TX DREQ) and emptied by another (RX DREQ), 100 bytes back the same, the completion interrupt within 50 ms, 8.68 ms ± about 10 % | 3 s |
+| `uart` | UART0 (the PL011) in loopback (`CR.LBE`): 64 bytes one at a time and a burst of 16 back the same, no error in `RSR`, the burst's 1385 µs within 1350..1500 | 2 s |
+| `fpu` (RP2350) | f32 results compared with `==` to their literals (one bit pattern each), infinity, NaN, saturating conversions; a sum computed while a high-priority task computes its own every 100 µs (lazy stacking), both exact | 4 s |
+| `atomic` | Atomics' add, or and swap from main and from a preempting high-priority task: no update lost (ldrex/strex on the RP2350, masking on the RP2040) | 3 s |
+| `lang` | data stacks, a generational pool, variable-mode enums, `return e from f` | 2 s |
+| `ram` | a `#[ram]` function's result, and its cycles (SysTick on the processor clock) within 10 % of mote timing's 12 013 | 3 s |
+| `fail` | fails check 3 on purpose | never: blinks 3 |
+
+Each `NAME/NAME.run.sim` expects the reboot in a 5 ms window at its time
+(`fail.run.sim`: no reboot, the blinks' edges); they are golden cases of
+the suite on the RP2350, and `run.sh` runs them on the RP2040.
+
+### 15.3 The host: `test/hw/selftest.sh`
+
+    test/hw/selftest.sh                  # the Pico 2: every test but fail
+    test/hw/selftest.sh -f               # and fail, last
+    test/hw/selftest.sh -P rp2040 timer dma
+
+waits for the drive (30 s, `MOTE_SELFTEST_WAIT`), then for each test
+runs `mote flash` by copy (which returns when the drive has gone: the
+boot ROM took the image and started it) and times the drive's return
+with `test/hw/selftest_wait.c` (built with cc: a 20 ms poll of
+`DRIVE/INFO_UF2.TXT`, also `DRIVE 1`..`DRIVE 3` where macOS mounts a
+volume whose old mount point lingers; milliseconds by
+`CLOCK_MONOTONIC`). The baseline runs first: its time is what the copy's
+end, the boot ROM's reboot, the program's 1 ms, the ROM's 10 ms delay,
+USB enumeration and the host's mount cost, and it is taken off every
+other test's time, which must then be the table's ± the tolerance (`-t`,
+1.0 s: the mount's jitter). One line per test: `pass: X s after its start
+(expected Y ± Z s)`, `FAIL: took X s, expected Y ± Z s` (the run goes
+on), `FAIL: no reboot within T s` (T: the baseline plus the test's time
+plus 10 s; the run stops, the board being stuck in that test until
+BOOTSEL), `skipped: not for the PART`. `fail` passes when it does not
+come back (within the baseline plus 10 s), and the run ends there.
+
+A run on a board appends its lines, with a header (date, `mote
+--version`), to `test/hw/PART/selftest.board.log`; nothing else writes
+it. `--dry-run` puts a fake drive in a temporary directory and a fake
+board behind it: the board takes each whole UF2 file copied there, runs
+it on the simulator (`mote sim FILE.uf2 --target PART`), takes the drive
+away and brings it back 0.2 s plus the simulated reboot time divided by
+`-x` (5) later, or never; the expected times and the tolerance are
+divided likewise, and nothing is logged unless `-l` names a log.
+
+### 15.4 What the simulator does not show
+
+The stand-in and the models take these on trust; a board that does not
+come back, or blinks, is diagnosed against them:
+
+- the ROM ABI: the RP2350's lookup at 0x16 with `(code, mask)` and the
+  Arm Secure flag 0x0004 (the pico-sdk 2.x's `BOOTROM_TABLE_LOOKUP_OFFSET`
+  with two-byte well-known pointers, the A2 boot ROM and later); the
+  RP2040's at 0x18 with `(table, code)` and the table at 0x14; that the
+  ROM's halfwords already carry the Thumb bit (it is or'ed in anyway);
+  `reboot`'s flags (BOOTSEL 2, NO_RETURN_ON_SUCCESS 0x100) and p0/p1 0;
+  that it may be called from code running in flash (the pico-sdk keeps
+  its caller in SRAM) and needs the WATCHDOG tick for its delay; that the
+  ROM's own stack use fits main's stack (mote stack counts a `blx` as
+  36 bytes);
+- the pads: the RP2350's pads start isolated (`ISO`), cleared by
+  hal.gpio and the PIO engine's load for the pins they use; GPIO2's pad
+  input enabled for the PIO read-back;
+- the PL011's loopback: what TXD drives while `LBE` is set is not
+  modelled beyond the frame (the simulator drives the TX pin as without
+  it); RX DMA with the FIFO level and timeout interrupts;
+- clocks to peripherals: clk_peri for the UART, clk_sys for the PIO and
+  the DMA; the blocks out of RESETS (each HAL releases what it uses);
+- the M33's and the M0+'s cycles from SRAM (`ram`'s check allows 10 %),
+  the FPU's lazy stacking against the real core;
+- the host's side: macOS's mount latency and its jitter, and the volume
+  name it mounts the drive under.

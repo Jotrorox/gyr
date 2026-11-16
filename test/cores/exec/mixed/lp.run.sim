@@ -1,0 +1,10 @@
+# mote: sim lp.mt
+# Core 1's micro executor counts its 1 ms tick: after(1 ms) is two ticks
+# (docs/exec.md §13: d / TICK + 1), so a sample every 2 ms from its launch
+# at 1.17 ms, five by 12 ms (GPIO2). Each crosses the ring, wakes core 0's
+# full executor through the FIFO's interrupt, arrives in order (GPIO3
+# stays low) and goes through the Signal to the second task (GPIO1).
+until 12ms
+expect GPIO1 toggles 5
+expect GPIO2 toggles 5
+expect GPIO3 toggles 0

@@ -47,8 +47,8 @@ err_expect_syntax.sim:18:1: error: expect mem ADDR VALUE...: at least one value
 err_expect_syntax.sim:19:1: error: expect cycles N
   19 | expect cycles x         # // error@+0: expect cycles N
      | ^~~~~~~~~~~~~~~
-err_expect_syntax.sim:20:1: error: expect stop break, until, sleep or error
-  20 | expect stop now         # // error@+0: expect stop break, until, sleep or error
+err_expect_syntax.sim:20:1: error: expect stop break, until, sleep, error or bootsel
+  20 | expect stop now         # // error@+0: expect stop break, until, sleep, error or bootsel
      | ^~~~~~~~~~~~~~~
 err_expect_syntax.sim:21:8: error: expect what? 'banana' is not a pin, uart, mem, cycles, stop, resets, sht40 or aht20
   21 | expect banana           # // error@+0: expect what? 'banana' is not a pin, uart, mem, cycles, stop, resets, sht40 or aht20

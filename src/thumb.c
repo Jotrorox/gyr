@@ -429,7 +429,7 @@ int thumb_calllike(struct thumb *T, const struct ir_func *f, const struct ir_ins
 			 (es == 1 || es == 2 || es == 4 || es == 8));
 	}
 	case IR_INTRINSIC:
-		if (in->aux == IRI_RUN_CODE)   /* blx to the cpu engine's routine (docs/thumb.md §6.10) */
+		if (in->aux == IRI_RUN_CODE || in->aux == IRI_ROM_CALL)   /* a blx (docs/thumb.md §6.12, §6.14) */
 			return 1;
 		if (in->aux == IRI_SPIN)
 			return in->n && in->a[0].kind != IRO_IMM;

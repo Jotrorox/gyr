@@ -17,7 +17,7 @@ expect mem 0x0300 1     # // error@+0: expect mem ADDR VALUE...: ADDR a data add
 expect mem 0x0060 300   # // error@+0: not a byte at a data address: '300'
 expect mem 0x0060       # // error@+0: expect mem ADDR VALUE...: at least one value
 expect cycles x         # // error@+0: expect cycles N
-expect stop now         # // error@+0: expect stop break, until, sleep or error
+expect stop now         # // error@+0: expect stop break, until, sleep, error or bootsel
 expect banana           # // error@+0: expect what? 'banana' is not a pin, uart, mem, cycles, stop, resets, sht40 or aht20
 expect cycles 5 6       # // error@+0: unexpected '6' at the end of the expectation
 expect uart PB1 "a\tb\r\n\"\\\x41"

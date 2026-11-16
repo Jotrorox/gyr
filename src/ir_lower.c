@@ -3866,7 +3866,7 @@ static struct val intrinsic_call(struct lower *L, struct node *x, struct decl *f
 				    IRI_TQ_WHEN, IRI_TQ_SET_WHEN, IRI_TQ_WHO, IRI_TQ_SET_WHO,
 				    IRI_MASK, IRI_UNMASK, IRI_RUN_CODE, IRI_TAKE_LEVEL, IRI_POLL_LEVEL,
 				    IRI_PEND_TOP, IRI_LEVELS_START, IRI_TOP, IRI_MASK_TO, IRI_UNMASK_TO,
-				    IRI_SEV, IRI_WFE, IRI_FENCE};
+				    IRI_SEV, IRI_WFE, IRI_FENCE, IRI_ROM_U16, IRI_ROM_CALL};
 	struct type *ft = fd->ty;
 	span sp = x->sp;
 	int id = -1;
@@ -4100,6 +4100,18 @@ static struct val direct_call(struct lower *L, struct node *x, struct decl *fd, 
 		unsupported(L, sp, "calling '%s', which takes or returns types", fd->name);
 	if (ft->n > IR_MAX_ARGS) {
 		error_at(sp, "'%s' takes more than IR_MAX_ARGS (%d) arguments", fd->name, IR_MAX_ARGS);
+		stop(L);
+	}
+	/* A wait of exec.full's sync primitives registers a waker of the full
+	 * executor: in a program on the micro executor nothing would wake it
+	 * (docs/exec.md §14.7; a core block beside a full core 0 is how a
+	 * program meets the module, docs/cores.md §2). */
+	if ((fnode->flags & NF_ASYNC) && L->p->has_exec && !L->p->exec_full && fd->mod &&
+	    !strcmp(fd->mod->name, "exec.full")) {
+		error_at(sp, "exec.full's %s waits on a waker of the full executor, and core %u's program "
+			 "runs the micro executor: %s (docs/exec.md §14.7)", fd->name,
+			 (unsigned)L->ir->core, L->ir->core ? "[core.N] exec = \"full\" in mote.toml "
+			 "or --exec N=full" : "[std] exec = \"full\" in mote.toml or --exec full");
 		stop(L);
 	}
 	/* An awaited end of a sync.Spsc, in a program with an executor, waits

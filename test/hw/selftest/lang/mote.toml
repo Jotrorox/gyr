@@ -1,0 +1,12 @@
+# The self-test lang (docs/hw.md §15; what it checks: src/main.mt).
+[project]
+name = "lang"
+
+[target]
+device = "rp2350"
+
+[deps]
+selftest = { path = "../lib" }
+
+[memory]
+data = "2 KB"

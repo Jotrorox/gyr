@@ -646,8 +646,10 @@ decoders, the timeline and `--vcd` are docs/sim.md §6 and §9's, through
     mem       0x20000008: b8 7f 00 20
     expect    12 met
 
-`stop` is `break at PC`, `error at PC`, `until` or `until (asleep, wfi)`
-(with two cores, `(core N)` after the PC). `time` gives the time and core
+`stop` is `break at PC`, `error at PC`, `until`, `until (asleep, wfi)`
+or `bootsel` (the boot ROM's stand-in rebooted into BOOTSEL,
+docs/sim_rp2.md §2.3, with its `bootsel` line after `fault`) (with two
+cores, `(core N)` after the PC, or after `bootsel`). `time` gives the time and core
 0's executed and asleep cycles; a `core N` line each other core's (or
 `held`). The `stack` line per core is §9.5's watermark; `exception` per
 core that took any; `fault`, `reset`, then the uart decoders, each
@@ -697,10 +699,12 @@ It adds:
 | `expect REG V` | a register of core 0 at the end: `r0`..`r12`, `sp`, `lr`, `pc`, `xpsr`, `msp`, `psp`, `primask`, `control`; on ARMv8-M also `basepri`, `faultmask`, `msplim`, `psplim`, `fpscr`, `fpccr`, `cfsr`, `hfsr`, `s0`..`s31` |
 | `expect asleep N` / `exceptions N` / `tailchains N` | core 0's asleep cycles, exceptions taken (tail-chains included), tail-chains |
 | `expect core K REG V`, `… cycles N`, `… asleep N`, `… exceptions N`, `… tailchains N` | the same for core K |
+| `expect bootsel after T1 before T2` | the run stopped by the boot ROM's reboot into BOOTSEL (docs/sim_rp2.md §2.3), at a time from T1 to T2 (`expectation failed: no reboot into BOOTSEL`, `… the reboot into BOOTSEL at N (T)`) |
 
 `expect cycles N` is core 0's executed cycles; `expect resets N` counts
 `SYSRESETREQ` resets; `expect stop sleep` is a run that ended by `until`
-with core 0 asleep. The i2c bus and its sensors are the AVR simulator's.
+with core 0 asleep, `expect stop bootsel` one the boot ROM's reboot into
+BOOTSEL ended. The i2c bus and its sensors are the AVR simulator's.
 
 ### 9.3 The write hook
 

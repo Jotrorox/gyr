@@ -431,7 +431,7 @@ static int host_at(void *ctx, struct simc_script *sc, struct simc_line *l, uint3
 	return 1;
 }
 
-enum { XC_REG = 1, XC_CYCLES, XC_ASLEEP, XC_EXC, XC_TAILS };
+enum { XC_REG = 1, XC_CYCLES, XC_ASLEEP, XC_EXC, XC_TAILS, XC_BOOTSEL };
 
 static int reg_of(const struct simc_line *l, uint32_t a, uint32_t b)
 {
@@ -460,6 +460,29 @@ static int reg_of(const struct simc_line *l, uint32_t a, uint32_t b)
 	return -1;
 }
 
+/* expect bootsel after T1 before T2 (docs/sim_rp2.md §2.3): the run stopped
+ * by the boot ROM's reboot into BOOTSEL, at a time in [T1, T2]. */
+static int expect_bootsel(struct cms *s, struct simc_script *sc, struct simc_line *l, span stmt)
+{
+	uint64_t *w = arena_alloc(sc->a, 2 * sizeof *w);
+	static const char *const words[2] = {"after", "before"};
+	for (int k = 0; k < 2; k++) {
+		uint32_t c, e, tc, te;
+		if (!simc_token(l, 1, &c, &e) || !simc_tok_is(l, c, e, words[k]) || !simc_token(l, 1, &tc, &te) ||
+		    simc_parse_time(s->m.clock_hz, l->text, tc, te, &w[k]) != 0) {
+			error_at(stmt, "expect bootsel after TIME before TIME");
+			return -1;
+		}
+	}
+	struct simc_expect *x = simc_new_expect(sc, stmt, SIMC_X_EXT);
+	if (!x)
+		return -1;
+	x->ext = XC_BOOTSEL;
+	x->times = w;
+	x->ntimes = 2;
+	return 1;
+}
+
 /* expect [core K] REG V | cycles N | asleep N | exceptions N | tailchains N. */
 static int host_expect(void *ctx, struct simc_script *sc, struct simc_line *l, uint32_t a,
 		       uint32_t b, span stmt)
@@ -467,6 +490,8 @@ static int host_expect(void *ctx, struct simc_script *sc, struct simc_line *l, u
 	struct cms *s = ctx;
 	uint64_t core = 0, v;
 	uint32_t c, e;
+	if (simc_tok_is(l, a, b, "bootsel"))
+		return expect_bootsel(s, sc, l, stmt);
 	int with_core = simc_tok_is(l, a, b, "core");
 	if (with_core) {
 		if (num_tok(l, s->m.ncores - 1u, &core) != 0 || !simc_token(l, 1, &a, &b)) {
@@ -518,6 +543,8 @@ static const char *const reg_text[CMS_R__COUNT] = {
 	"s30", "s31",
 };
 
+static void fmt_time(const struct cms *s, uint64_t cycles, char *buf, size_t n);
+
 static void host_check(void *ctx, const struct simc_expect *x)
 {
 	struct cms *s = ctx;
@@ -542,6 +569,16 @@ static void host_check(void *ctx, const struct simc_expect *x)
 			error_at(x->sp, "expectation failed: %s%" PRIu64 " cycles asleep", where,
 				 cms_asleep(s, core));
 		break;
+	case XC_BOOTSEL: {
+		char t[32];
+		fmt_time(s, s->bootsel_t, t, sizeof t);
+		if (s->stop != CMS_STOP_BOOTSEL)
+			error_at(x->sp, "expectation failed: no reboot into BOOTSEL");
+		else if (s->bootsel_t < x->times[0] || s->bootsel_t > x->times[1])
+			error_at(x->sp, "expectation failed: the reboot into BOOTSEL at %" PRIu64 " (%s)",
+				 s->bootsel_t, t);
+		break;
+	}
 	case XC_EXC:
 		if (cms_exceptions(s, core) != x->n)
 			error_at(x->sp, "expectation failed: %s%" PRIu64 " exceptions taken", where,
@@ -569,7 +606,7 @@ void cms_host_init(struct cms *s)
 	h->peek = host_peek;
 	h->statements = "until, at, uart, print, expect";
 	h->expects = "a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, "
-		     "tailchains or core";
+		     "tailchains, bootsel or core";
 	h->at_ext = host_at;
 	h->expect_ext = host_expect;
 	h->check_ext = host_check;
@@ -710,6 +747,8 @@ static int stop_kind(const struct cms *s)
 		return 1;
 	case CMS_STOP_ERROR:
 		return 2;
+	case CMS_STOP_BOOTSEL:
+		return 4;
 	default:
 		return cms_asleep_now(s, 0) ? 3 : 0;
 	}
@@ -743,6 +782,9 @@ void cms_report(struct cms *s, FILE *out)
 		break;
 	case CMS_STOP_ERROR:
 		fprintf(out, "stop      error at 0x%08" PRIx32 "%s\n", s->stop_pc, on);
+		break;
+	case CMS_STOP_BOOTSEL:
+		fprintf(out, "stop      bootsel%s\n", on);
 		break;
 	default:
 		if (cms_asleep_now(s, 0))
@@ -807,6 +849,18 @@ void cms_report(struct cms *s, FILE *out)
 	if (s->nfaults > CMS_MAX_FAULTS)
 		fprintf(out, "fault     ... %" PRIu32 " more (CMS_MAX_FAULTS = %d are listed)\n",
 			s->nfaults - CMS_MAX_FAULTS, CMS_MAX_FAULTS);
+	if (s->stop == CMS_STOP_BOOTSEL) {
+		const uint32_t *g = s->bootsel_args;
+		fmt_time(s, s->bootsel_t, a, sizeof a);
+		if (s->m.rom_flags)
+			fprintf(out, "bootsel   the boot ROM's reboot(0x%" PRIx32 ", %" PRIu32 ", 0x%" PRIx32 ", 0x%" PRIx32
+				") at %" PRIu64 " (%s): the %s reboots into BOOTSEL, its USB drive, after %" PRIu32
+				" ms\n", g[0], g[1], g[2], g[3], s->bootsel_t, a, s->m.name, g[1]);
+		else
+			fprintf(out, "bootsel   the boot ROM's reset_usb_boot(0x%" PRIx32 ", 0x%" PRIx32 ") at %" PRIu64
+				" (%s): the %s reboots into BOOTSEL, its USB drive\n", g[0], g[1], s->bootsel_t,
+				a, s->m.name);
+	}
 	for (uint32_t k = 0; k < s->nresets && k < CMS_MAX_FAULTS; k++) {
 		fmt_time(s, s->resets[k].t, a, sizeof a);
 		fprintf(out, "reset     SYSRESETREQ at %" PRIu64 " (%s)\n", s->resets[k].t, a);

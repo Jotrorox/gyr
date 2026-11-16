@@ -1,0 +1,17 @@
+# test/cores/exec/badcore (docs/cores.md §2): [core.N] names the block of
+# core N, 1 to 3, and takes exec ("full" or "micro").
+[project]
+name = "badcore"
+
+[target]
+device = "rp2040"
+
+[core.0]
+exec = "micro"
+
+[core.lp]
+exec = "micro"
+
+[core.1]
+exec = "fast"
+stack = 512

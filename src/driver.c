@@ -241,8 +241,9 @@ static const char *default_std(const char *argv0)
 }
 
 /* Does the root module declare `async fn main`? */
-/* 1: async fn main of the root module; 2: none, but a core block of the
- * item form (docs/cores.md §1), whose program runs an executor; 0. */
+/* Bit 0: async fn main of the root module; bit N: a core block of the
+ * item form for core N (docs/cores.md §1), whose program runs an
+ * executor; 0. */
 static int has_async_main(const struct program *p)
 {
 	int core = 0;
@@ -255,11 +256,16 @@ static int has_async_main(const struct program *p)
 				const struct node *x = root->list[k];
 				if (x->kind == N_FN && x->name && !strcmp(x->name, "main") &&
 				    (x->flags & NF_ASYNC))
-					return 1;
-				core |= x->kind == N_FN && x->op == TOK_KW_CORE && (x->flags & NF_ASYNC);
+					core |= 1;
+				if (x->kind == N_FN && x->op == TOK_KW_CORE && (x->flags & NF_ASYNC)) {
+					/* its name is core.NAME; a name the part refuses
+					 * later counts as some core's */
+					const char *s = x->name && !strncmp(x->name, "core.", 5) ? x->name + 5 : "";
+					core |= s[0] >= '1' && s[0] <= '3' && !s[1] ? 1 << (s[0] - '0') : 16;
+				}
 			}
 		}
-		return core ? 2 : 0;
+		return core;
 	}
 	return 0;
 }
@@ -564,10 +570,23 @@ reload:
 	if (am && has_device(p)) {
 		/* --exec, else [std] exec, else full where the part has data
 		 * stacks (docs/exec.md §14.1). */
-		int ex = o->exec ? o->exec : ct_toml_exec(p);
+		int ex = o->exec ? o->exec : ct_toml_exec(p, 0);
 		p->exec_full = ex == CFG_EXEC_FULL || (ex == CFG_EXEC_DEFAULT && device_default_full(p));
-		program_add_module(p, p->exec_full ? "exec.full" : "exec.micro");
-		p->has_exec = am == 1;
+		/* Each core block's: --exec N=…, else [core.N] exec, else the
+		 * image's (docs/cores.md §2). The module of every executor some
+		 * program runs is loaded. */
+		int need = (am & 17) ? 1 << p->exec_full : 0;
+		for (uint32_t k = 1; k < 4; k++) {
+			int cx = o->core_exec[k] ? o->core_exec[k] : ct_toml_exec(p, k);
+			p->core_full[k] = cx == CFG_EXEC_DEFAULT ? p->exec_full != 0 : cx == CFG_EXEC_FULL;
+			if (am >> k & 1)
+				need |= 1 << p->core_full[k];
+		}
+		if (need & 1 << p->exec_full || !need)
+			program_add_module(p, p->exec_full ? "exec.full" : "exec.micro");
+		if (need & 1 << !p->exec_full)
+			program_add_module(p, p->exec_full ? "exec.micro" : "exec.full");
+		p->has_exec = am & 1;
 		p->exec_loaded = 1;
 		p->exec_levels = exec_levels_of(p);   /* docs/exec.md §15 */
 	}
@@ -1857,6 +1876,17 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 		r->kind = g->write ? CM_MEM_RAM : CM_MEM_ROM;
 		r->exec = g->exec, r->cost = g->cost, r->wait = g->wait;
 		r->miss = g->miss, r->line = g->line;
+	}
+	/* the boot ROM's stand-in where SWD describes its table (docs/sim_rp2.md
+	 * §2.3) */
+	if (mf->swd.present && mf->swd.nmagic == 3 && m->nregions < CM_MAX_REGIONS - mf->nblocks) {
+		struct cm_region *r = &m->regions[m->nregions++];
+		snprintf(r->name, sizeof r->name, "bootrom");
+		r->base = 0, r->size = CM_ROM_SIZE;
+		r->kind = CM_MEM_ROM, r->exec = 1, r->cost = 2;
+		m->rom = (uint8_t)m->nregions;
+		m->rom_at = mf->swd.rom_at, m->rom_table = mf->swd.table, m->rom_flags = mf->swd.flags;
+		memcpy(m->rom_magic, mf->swd.magic, 3);
 	}
 	int clocks = 0;
 	for (uint32_t i = 0; i < mf->nblocks; i++) {

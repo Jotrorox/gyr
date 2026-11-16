@@ -498,7 +498,7 @@ int cores_exec(const struct program *p, uint32_t k, int *full, int *levels)
 	int has = k == 0 ? p->has_exec != 0
 		: p->exec_loaded && k < sizeof p->cores / sizeof *p->cores && p->cores[k] &&
 		  (p->cores[k]->flags & NF_ASYNC);
-	*full = has && p->exec_full;
+	*full = has && (k == 0 ? p->exec_full : p->core_full[k]);
 	*levels = !*full ? 0 : k == 0 ? p->exec_levels : p->core_levels[k];
 	return has;
 }

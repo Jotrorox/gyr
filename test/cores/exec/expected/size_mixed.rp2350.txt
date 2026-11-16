@@ -1,0 +1,37 @@
+flash 2496 of 4194304 bytes, ram 124 of 532472 bytes (+8 reserved), stack 72 bytes from 0x20081ff8
+core 0   flash 1716 bytes, ram 64 bytes, stack 72 bytes from 0x20081ff8
+core 1   flash 440 bytes, ram 32 bytes, stack 36 bytes from 0x20081000
+shared   flash 340 bytes (startup, runtime, vectors, functions both call), ram 28 bytes (statics both use)
+   size  addr        function
+    828  0x10000424  hal.gpio.output
+    572  0x100000ec  exec.full.run
+    360  0x100007a0  core1.exec.micro.run
+    168  0x10000000  (vectors)
+    140  0x10000328  hal.devices.rp2350.clock_init
+    112  0x100003b4  hal.devices.rp2350.core_launch
+     64  0x10000950  __trap
+     64  0x10000760  sync.wake.woken
+     48  0x100000bc  __reset
+     40  0x10000908  core1.hal.timer.tick.alarm
+     32  0x10000930  core1.sync.wake.woken
+     30  0x1000099a  __dispatch_SIO_IRQ_PROC0
+     20  0x100000a8  __image_def
+      8  0x100009b8  __core1
+      4  0x10000994  __trap_overflow
+      4  0x10000990  __trap_shift
+      2  0x10000998  __bad_interrupt
+   size  addr        static
+     28  0x20000000  @samples (ram .bss)
+     24  0x2000002c  @main.slots (ram .bss)
+     20  0x20000044  @show.slots (ram .bss)
+     12  0x20000070  @core.1.slots (ram .bss)
+      8  0x2000001c  @GOT (ram .bss)
+      4  0x20000028  @sync.wake.W (ram .bss)
+      1  0x20000024  @exec.event.CURRENT (ram .bss)
+      1  0x20000060  @exec.event.changes (ram .bss)
+      1  0x2000006c  @exec.event.ready_not (ram .bss)
+      1  0x20000068  @exec.event.round (ram .bss)
+      1  0x20000064  @exec.event.ticks (ram .bss)
+      1  0x2000005c  @exec.event.woken (ram .bss)
+      1  0x20000058  @exec.ready (ram .bss)
+--- exit 0

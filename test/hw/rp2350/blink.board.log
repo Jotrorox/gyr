@@ -1,0 +1,7 @@
+# mote flash test/hw/rp2350/blink by copy to a Raspberry Pi Pico 2 (BOOTSEL drive RP2350, Board-ID RP2350), 2026-11-13T20:46:56Z, commit b66fe9e
+flash 264 of 4194304 bytes, ram 0 of 532480 bytes, stack 0 bytes from 0x20082000
+uf2 blink.uf2: 2 blocks of 256 bytes, family 0xe48bff59 (rp2350)
+  0x10000000..0x10000200  blocks 0..1  crc32 0xf0992d74
+mote flash: exit 0; the drive went and stayed away for the 8 s watched
+observed (by the user, reported in the session): the LED on GPIO25 blinks
+note: the same image on a Pico 2 W was accepted too; its LED is not on GPIO25, nothing to see there

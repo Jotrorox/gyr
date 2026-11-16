@@ -153,7 +153,7 @@ int ct_project_load(struct ct_project *pr, const struct program *p);
  * the program is resolved, and ct_project_load() reports what is wrong
  * with the file later. */
 void ct_toml_device(const struct program *p, char *buf, size_t cap);
-int ct_toml_exec(const struct program *p);
+int ct_toml_exec(const struct program *p, uint32_t core);
 
 /* mote.toml's [program.NAME] tables (docs/program.md §10.2) into v (at
  * most max): the engine a program asks for and the block it is pinned

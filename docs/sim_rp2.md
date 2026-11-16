@@ -51,7 +51,7 @@ cm_machine`:
 | stage2 | the manifest's `BOOT2` (docs/manifest.md §16.6): its size, `DEVICE.flash.start`, its load address and whether its CRC is checked; the boot ROM's start (§2.1) runs it when the image holds it |
 | UF2 family | `UF2.family`, which `mote sim PROG.uf2` checks the file's against |
 | CPUID, SysTick's reference | `CORTEX.cpuid`; every clock / `CORTEX.systick_ref` cycles |
-| memory regions | `MEMORY`: `w` RAM, else read-only; `x`, cost, wait, miss and line as docs/sim_cm.md §6. The bootrom is not in `MEMORY`: the simulator does not have its contents, so an access to it is a HardFault |
+| memory regions | `MEMORY`: `w` RAM, else read-only; `x`, cost, wait, miss and line as docs/sim_cm.md §6. The boot ROM is not in `MEMORY` and the simulator does not have its contents: with `SWD` (its magic and table), a 16 KB region `bootrom` at 0 holds the stand-in of §2.3, read-only and executable, cost 2; without, an access there is a HardFault |
 | peripherals | `BLOCKS`: each block a peripheral region of its base and size, cost and wait, with the model its `model` names and its parameters (`reset`, `irq`, `unit`, `hz`); the `clocks` model also gets `rosc`, `DEVICE.osc` |
 | pins | the manifest's pins, in order (GPIO0..GPIO29) |
 | interrupt names | `VECTORS[15 + n]` for interrupt n |
@@ -115,6 +115,49 @@ bytes of flash; the rp2350 would come up as a USB drive instead
 the IMAGE_DEF at 0x10000010, entered through the vector table at
 0x10000000`). An image `mote sim FILE.mt` builds has the block too, so
 every program on the RP2350 starts this way; there is no second stage.
+
+### 2.3 The boot ROM's stand-in: its table and the reboot into BOOTSEL
+
+A program finds the boot ROM's functions through the ROM's well-known
+pointers and table (docs/manifest.md §20.3), so the machine of a manifest
+with `SWD` (docs/manifest.md §16.7) has a stand-in in the region
+`bootrom` (`CM_ROM_SIZE`, 16 KB at 0; zeros elsewhere), built by
+`rom_fill` from `SWD`:
+
+- `SWD.rom_magic` at `SWD.rom_at` (`'M' 'u' 1` at 0x10 on the RP2040, `'M'
+  'u' 2` on the RP2350);
+- the well-known halfwords from `SWD.table` (0x14) on: the function
+  table's address (0x110); without `SWD.flags` (the RP2040) the data
+  table's (0x130, empty) at 0x16 and the lookup's at 0x18; with them (the
+  RP2350) the lookup's at 0x16;
+- the function table: one entry, the reboot into BOOTSEL: `'U' 'B'` and
+  its address without flags; `'R' 'B'`, the flags `SWD.flags` and its
+  address once per flag with them; a zero code ends it;
+- two functions, each `bkpt #n ; bx lr` (0x100: the lookup, n 1; 0x104:
+  the reboot, n 2), their addresses with the Thumb bit.
+
+A `bkpt` executed in the stand-in is its function (`rom_service`), not a
+break: the lookup (`rom_table_lookup(table, code)` without flags,
+`rom_table_lookup(code, mask)` with them: the entry of that code, with a
+flag of the mask, the address of the lowest such flag) leaves the address
+or 0 in r0 and goes on to the `bx lr` (one cycle; a table outside the
+stand-in is a simulator error); the reboot stops the run (`CMS_STOP_BOOTSEL`)
+with its time and r0–r3. With flags it is `reboot(flags, delay_ms, p0,
+p1)`, and a type other than BOOTSEL (`flags & 0xf` = 2) is a simulator
+error (`the boot ROM's reboot(0x…, ...) is of type N; the simulator models
+only BOOTSEL (2)`); without, `reset_usb_boot(mask, disable)`. The report
+says `stop      bootsel` and
+
+    bootsel   the boot ROM's reboot(0x102, 10, 0x0, 0x0) at 900170772 (6.001 s): the rp2350 reboots into BOOTSEL, its USB drive, after 10 ms
+    bootsel   the boot ROM's reset_usb_boot(0x0, 0x0) at 146328 (1.170 ms): the rp2040 reboots into BOOTSEL, its USB drive
+
+(the time is the call's; the delay is the part's). A script expects it
+with `expect stop bootsel` and `expect bootsel after T1 before T2`
+(docs/sim_cm.md §9.1). The other functions of the boot ROM (the flash
+functions, the RP2040's `memcpy`, …) are not in the stand-in: a lookup of
+one gives 0. `test/hw/selftest/` (docs/hw.md §15) is its use and its
+tests: every self-test's script expects the reboot at its time, on both
+parts.
 
 `mote sim PROG.uf2` reads the file as `mote flash` writes it
 (docs/flash.md §9.1: every field checked), refuses another family than
@@ -312,8 +355,11 @@ an `LCR_H` write is not modelled).
   PL011's single requests; the burst requests and `DMAONERR` are not
   modelled, and setting `DMAONERR` is an error). They change wherever the
   FIFOs or `DMACR` do, and the DMA model hears each change at its time.
-- Loopback (`CR.lbe`), IrDA and the modem lines are not modelled;
-  enabling loopback is an error.
+- **Loopback** (`CR.lbe`): the receiver hears the transmitter's line
+  instead of its RX pin, each level at the time the transmitter drives
+  it (the bit edges and the receiver's samples are taken in their order,
+  `uart_advance`); the TX pin is driven as without loopback. IrDA and the
+  modem lines are not modelled.
 
 The report line gives what was sent and how many bytes came in
 (`UART0  tx "Mote\n" (5 bytes), rx 5 bytes`). `uart.sim` echoes through

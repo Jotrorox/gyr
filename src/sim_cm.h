@@ -178,6 +178,7 @@ uint8_t cm_base_cycles_t32(const struct cm_insn *i);
 
 #define CM_MAX_CORES 2
 #define CM_MAX_REGIONS 32
+#define CM_ROM_SIZE 0x4000         /* the boot ROM's stand-in (docs/sim_rp2.md §2.3) */
 #define CM_MAX_PERIPHS 24
 #define CM_MAX_IRQS 64            /* external interrupts: 32 on ARMv6-M (CM_V6M_MAX_IRQS), 64 on ARMv8-M */
 #define CM_V6M_MAX_IRQS 32
@@ -231,6 +232,14 @@ struct cm_machine {
 	 * bytes at imagedef_at, or it does not start (0: no such check). */
 	uint32_t imagedef_at, imagedef_scan;
 	uint32_t uf2_family;      /* the UF2 family of its images (0: none), for mote sim PROG.uf2 */
+	/* The boot ROM's stand-in (docs/sim_rp2.md §2.3): the region rom - 1
+	 * (0: none) at 0 holds the magic at rom_at, the
+	 * well-known pointers from rom_table on and the functions the
+	 * simulator models; with rom_flags its table's entries carry flags
+	 * (the RP2350's) and rom_flags is the one its functions are entered by. */
+	uint8_t rom;
+	uint32_t rom_at, rom_table, rom_flags;
+	uint8_t rom_magic[3];
 	uint32_t cpuid;
 	uint32_t systick_ref;     /* processor cycles per SysTick reference tick (0: none) */
 	uint8_t nregions;
@@ -377,6 +386,7 @@ enum cms_stop {
 	CMS_STOP_UNTIL,
 	CMS_STOP_BREAK,
 	CMS_STOP_ERROR,
+	CMS_STOP_BOOTSEL,         /* the boot ROM's reboot into BOOTSEL (docs/sim_rp2.md §2.3) */
 };
 
 /* A simulator for m, powered on, with erased memories (core 0 not yet

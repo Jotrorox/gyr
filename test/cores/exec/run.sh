@@ -11,6 +11,10 @@
 #   - both cores asleep most of the time in fifo2.mt, each waking on the
 #     other's word: at least 80 % of the cycles after core 1's launch;
 #   - the micro executor on both cores: edges.mt and fifo2.mt;
+#   - an executor of each kind in one image: mixed/lp.mt (core 1's block
+#     on the micro executor by [core.1] exec, core 0 on the full one),
+#     mixed/rev.mt the other way round by --exec N=…, and edges.mt and
+#     fifo2.mt with one core on each;
 #   - pools/pools.mt: core 1's dynamic pool on a pinned data stack and its
 #     tasks' growing arrays, beside core 0's;
 #   - chan.mt at five speed triples (GPIO10, 11, 12 high: core 1's sender,
@@ -21,7 +25,7 @@
 #   - two_async.mt, test/rp2350/two_cores with an executor on core 1: its
 #     frames decoded from the VCD (ws2812.awk), core 1 asleep, and its
 #     size against two_cores' printed: what an executor on core 1 costs;
-#   - mote size, stack, --tasks and --events of five programs locked in
+#   - mote size, stack, --tasks and --events of seven programs locked in
 #     expected/ (NAME.txt for the RP2040, NAME.rp2350.txt; UPDATE=1
 #     rewrites them).
 #
@@ -100,6 +104,15 @@ for part in $TARGETS; do
 		run "$part" fifo2.mt "$tmp/fm.sim" --exec micro &&
 		echo "cores:exec: $part: edges and fifo2 on the micro executor of each core"
 
+	# an executor of each kind in one image (docs/cores.md §2): mixed/'s
+	# [core.1] exec = "micro" beside a full core 0, the other way round
+	# from the command line, and the both-micro programs with one core full
+	run "$part" mixed/lp.mt mixed/lp.run.sim &&
+		run "$part" mixed/rev.mt mixed/rev.run.sim --exec micro --exec 1=full &&
+		run "$part" edges.mt "$tmp/em.sim" --exec 1=micro &&
+		run "$part" fifo2.mt "$tmp/fm.sim" --exec micro --exec 1=full &&
+		echo "cores:exec: $part: a full and a micro executor in one image, each way"
+
 	# the Channel at five speeds, the Watch at four
 	line=
 	for s in "low low low" "high low low" "low high low" "high high high" "low low high"; do
@@ -146,5 +159,8 @@ AWK
 	lock "tasks_prio1$sfx" size --tasks prio1.mt --target "$part"
 	lock "events_edges$sfx" size --events edges.mt --target "$part"
 	lock "size_two_async$sfx" size two_async.mt --target "$part"
+	lock "size_mixed$sfx" size mixed/lp.mt --target "$part"
+	lock "stack_mixed$sfx" stack mixed/rev.mt --exec micro --exec 1=full --target "$part"
+	lock "events_mixed$sfx" size --events mixed/lp.mt --target "$part"
 done
 exit "$fail"

@@ -1,0 +1,82 @@
+# Before Phase 3 — what the tree has, what the plan leaves open
+
+`impl-phase3.pdf` (tasks 47–67) read against the tree at the end of
+Phase 2. This file is not a spec of any source file: it lists what Phase 3
+starts from, the points where the plan and the tree (or the plan and
+itself) disagree, with a proposed answer for each, and what has to be on
+the desk. A proposal here is decided when the task that needs it starts,
+in that task's spec.
+
+## 1. What Phase 3 starts from
+
+| the plan needs | the tree has |
+|---|---|
+| task 47: the RP2 peripheral models reused, the two-core model | `src/sim_rp2.c`, `src/sim_pio.c`, `src/sim_dma.c`, the cores of `src/sim_cm.c` behind one bus (docs/sim_cm.md, docs/sim_rp2.md) |
+| task 48: every test that is not AVR- or ARM-specific on a third simulator | `test/cm_corpus.sh` is the shape: Phase 1's cases on the Cortex-M simulator with the AVR's expectations, the others counted by reason |
+| task 49: the RP2350's manifest, IMAGE_DEF, the UF2 family | docs/manifest.md §20, docs/thumb.md (the IMAGE_DEF block), `src/uf2.c` |
+| task 50: the Phase 2 `test/hw/` scripts unchanged | `pico.sh`, `echo.sh`, `ws2812.sh`, `selftest.sh` and their checks; §3 says which have run on a board |
+| task 56, 59: per-core memory maps, a core on the micro executor beside one on the full one | core blocks as separate programs (docs/cores.md); `[core.N] exec` (docs/cores.md §2, added for this) |
+| task 57: a hash in the lockfile | `mote.lock`'s `[[dep]]` entries (docs/deps.md) |
+| task 58: a serial port by termios, the monitor | `src/flash.c`, `src/flash_cdc.c` (docs/flash.md §11) |
+| task 62: fixed buffers from `[memory]` regions | `[memory] data`, `stacks` (docs/stacks.md §11) |
+
+## 2. Open points of the plan
+
+1. **Task 59, the LP core's executor.** The plan compiles `core lp { … }`
+   "under the LP core's preset (Tier 0, micro executor)" beside a full HP
+   core. Phase 2 loaded one executor module per image. Done before Phase
+   3: `[core.N] exec` and `--exec N=…` (docs/cores.md §2,
+   `test/cores/exec/mixed/`). Left for task 56: a core's default from its
+   manifest section, and core names that are not numbers (`core lp`:
+   `find_blocks` refuses them today, docs/cores.md §1).
+2. **Task 55 verifies on the Longan Nano**, a GD32VF103, and no task
+   writes its manifest. Proposal: verify on the Pico 2 in RISC-V mode
+   (task 49's part, already on the desk), and leave the GD32VF103 to the
+   day a driver wants it.
+3. **The intro puts the radio archives "on the C6"**; tasks 60 and 64
+   link the C3's (`libbt.a`, `libphy.a`, `libnet80211.a`, `libpp.a`,
+   `libcoexist.a`). The tasks are right: the C3 is the board.
+4. **Task 62's TAP device** is given to "a simulated C6", whose model
+   after task 56 is the HP core without peripherals. Proposal: the
+   `NetDevice` model belongs to `sim_rv32.c`'s machine record, and the
+   test runs on the C3's machine, the part of the gate.
+5. **Task 53 depends on task 48** in the table while the text calls M10
+   and M11 "dependency-free". The linker's Thumb-2 half can start on the
+   Thumb backend; only its RV32 half waits for task 48.
+6. **Task 62 on this machine.** `/dev/net/tun` is Linux's: on macOS the
+   TAP tests run in a Linux VM, so they are a CI job (and a script that
+   skips with a reason elsewhere, as `test/deps.sh` does without git),
+   not a part of `./test/run.sh` on the Mac.
+7. **Blobs in the tree.** Tasks 57, 60 and 64 need Espressif's
+   `bootloader.bin` and archives under `vendor/esp32c3/`, with their
+   licence beside them and their hashes in `mote.lock`. Nothing vendors
+   them yet; AGENTS.md's "libc only" is about the compiler's own code and
+   should say so when the first blob lands.
+
+## 3. Phase 2's evidence that is still a board away
+
+Software: `./test/run.sh` exits 0. On a board, so far: blink on a Pico 2
+(`test/hw/rp2350/blink.board.log`). Not yet run on a board, each a
+"Done" line of Phase 2:
+
+| task | command | what it commits |
+|---|---|---|
+| 29 | `test/hw/pico.sh rp2040`, `test/hw/pico.sh rp2350` (or `echo.sh -P PART -p PORT`) | the echo logs under `test/hw/PART/` |
+| 42 | `test/hw/ws2812.sh -P rp2350 -p PORT`, then `test/hw/check_ws2812.sh` | the ten-minute frame log |
+| 26 | `test/hw/rp2040/blink.sh` | blink by copy on a Pico |
+| 43, 45 | `test/hw/rp2350/probe.sh`, `test/hw/rp2350/gdb.sh` (Linux, a CMSIS-DAP v1 probe) | flash, verify and gdb through the probe |
+| §15 | `test/hw/selftest.sh -P rp2350` | `selftest.board.log` |
+
+Task 50 runs the first three "unchanged" on the Hazard3 cores: run them
+on the Arm cores first, so that a failure there has one cause.
+
+## 4. On the desk and on the machine
+
+| what | for |
+|---|---|
+| a git remote with CI | `ci-finished`, and the gcc `-Werror` build (the local compiler is clang) |
+| `riscv-none-elf-gcc` (or `riscv64-unknown-elf-gcc`) | task 48's columns of `bench/sizes.md`; fixtures of tasks 52, 53, 55 are built once and committed, so CI needs none |
+| a Pico 2 | tasks 49, 50, 55 (§2.2), 66 |
+| an ESP32-C3 SuperMini, and a second one to fuse | tasks 57–61, 64; task 67's third step |
+| a Linux VM with `/dev/net/tun` | task 62 (§2.6) |
+| an SHT40 on the C3's I2C, a phone with a BLE scanner | task 61 |

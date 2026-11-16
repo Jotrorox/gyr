@@ -115,11 +115,33 @@ its own inlining and its own constant folding.
 
 **Each program's executor.** What the passes read of the executor while
 a program's stages run is that program's (`cores_exec`): core 0 runs one
-with `async fn main`, core N with its block's item form (§1), on the
-executor `[std] exec` picks for the image (the driver loads its module
-when either has an async main, `program.exec_loaded`; a core-by-core key
-is not needed: both executors are one set of files over the same HAL),
-with the priority levels of the tasks its program spawns
+with `async fn main`, core N with its block's item form (§1). Core 0's
+is the executor `[std] exec` picks for the image (docs/exec.md §14.1);
+core N's is that one too unless the project says otherwise, **core by
+core**:
+
+    [std]
+    exec = "full"
+
+    [core.1]
+    exec = "micro"
+
+`[core.N] exec = "full"` or `"micro"` in mote.toml (N from 1 to 3), or
+`--exec N=full|micro` on the command line, which wins, as `--exec` wins
+over `[std] exec`. So a small core beside a main one runs the micro
+executor while core 0 runs the full one (doc.pdf's LP core, "Tier 0,
+micro executor"), or the other way round. The driver reads the keys
+early (`ct_toml_exec(p, N)`), sets `program.exec_full` and
+`program.core_full[N]`, and loads the module of every executor some
+program with an async main runs (`program.exec_loaded`): `exec.full`,
+`exec.micro` or both. Both are one set of files over the same HAL, whose
+`if event.exec_full()` folds per program, so each program gets the IR its
+executor alone would give it: `pass_reach` starts `exec.micro.run` in one
+and `exec.full.run` in the other, async lowering makes slots for one and
+wakers for the other, and the micro one's tick and the full one's clock
+are each its own core's alarm (`CORE_VECTORS`). `sync.Spsc`, `Channel`
+and `Watch` between the two wake either kind (`sync.wake`, §5). Each
+program has the priority levels of the tasks it spawns
 (`program.core_levels`, from the call graph in calls.c). So in a program
 without one, `event.exec_full()`, `prio()` and `executor()` fold to false
 and `.block()` needs no executor event (§5), as before; in one with,
@@ -137,6 +159,21 @@ warnings run per program; `mote size --tasks` and `--events` print core
 Data stacks are the one region's split (docs/stacks.md §11): core N's
 async main and its ISRs are contexts of their own, its task pools and
 dynamic pools as any program's.
+
+What a program on the micro executor may not do beside one on the full
+executor, both errors:
+
+| error | when |
+|---|---|
+| `core 1's program runs the micro executor, which has one level, and spawns F, a task of #[executor(priority = high)]: give the core the full executor ([core.N] exec = "full") or spawn the task from a program that runs it (docs/cores.md §2)` | at the spawn (calls.c; with no full executor in the image the attribute's own error, docs/exec.md §15.9) |
+| `exec.full's wait waits on a waker of the full executor, and core 1's program runs the micro executor: [core.N] exec = "full" in mote.toml or --exec N=full (docs/exec.md §14.7)` | an awaited async fn of `exec.full` (a `Signal`'s `wait`, a `Channel`'s `recv`, a `Mutex`'s `lock`), at the call (ir_lower.c): on the micro executor `event.register` and `event.fire` do nothing, so the wait would never end. Core 0's program on the micro executor gets the same error |
+
+and in mote.toml: `[core.0] names no core block: [core.N] is the block of
+core N, 1 to 3 (core 0's executor is [std] exec; docs/cores.md §2)` (any
+name that is not 1, 2 or 3), `[core.1] exec must be "full" or "micro", as
+in exec = "micro", not "X"`, `unknown key 'K' in [core.1]; expected
+exec`. A `[core.N]` whose core has no block, or a block without an
+executor, changes nothing.
 
 **Interrupts on another core.** Each core's program binds its own
 handlers: core N's `#[isr]` fns (§1), and every library handler its
@@ -618,10 +655,11 @@ per core in `mote sim --gdb`; the second part of the task did all but
 `mote test`, which stays refused by decision (docs/tools.md §2.6: a test
 is one program's verdict). What is still not done:
 
-- **A per-core executor key.** Both programs run the executor `[std]
-  exec` picks for the image (`--exec`, the part's default): one module of
-  the two is loaded. A core block on the micro executor beside a full core
-  0 would need both modules in one image; no program of the tree wants it.
+- **A core's executor from the manifest.** `[core.N] exec` and `--exec
+  N=…` pick a block's executor (§2); a part whose manifest gives a core a
+  preset of its own (Phase 3's ESP32-C6: its LP core at Tier 0 on the
+  micro executor) will state the default there, as `EXEC` states the
+  part's (docs/exec.md §14.1). No Phase 2 manifest has such a core.
 - **A peripheral's waits from both programs on one interrupt whose
   enables are one register for both cores** (a PIO block's `IRQ0_INTE`,
   DMA's `INTE0`, the cpu engine's TIMER alarms 1 and 2): refused at link
@@ -704,6 +742,16 @@ is one program's verdict). What is still not done:
   to; `run.sh` asserts both cores asleep at least 80 % of the time after
   the launch (RP2040 90.8 % and 94.0 %, RP2350 93.0 % and 95.3 %), and
   runs `edges.mt` and `fifo2.mt` on the micro executor of each core;
+- `mixed/` (its mote.toml: `[std] exec = "full"`, `[core.1] exec =
+  "micro"`): `lp.mt` (`--tasks`, and its script): core 1's micro
+  executor pushes a sample every two ticks into a shared ring that core
+  0's full executor awaits and hands through a `Signal` to a second
+  task; `rev.mt` with `--exec micro --exec 1=full`: core 0 on the micro
+  executor, core 1 on the full one with a task of its high executor;
+  `err_prio.mt`, `err_wait.mt`: §2's two errors; `badcore/err_core.mt`:
+  mote.toml's four. `run.sh` runs both on both parts, `edges.mt` and
+  `fifo2.mt` with one core on each executor, and locks `mote size` and
+  `--events` of `lp.mt` and `mote stack` of `rev.mt`;
   `err_fifo_ways.mt`: an awaited FIFO-form push rings into the other
   queue's FIFO;
 - `chan.mt`: a shared Channel, senders on both cores, the receiver on

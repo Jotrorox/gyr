@@ -1,0 +1,6 @@
+--- stderr
+err_prio.mt:19:15: error: core 1's program runs the micro executor, which has one level, and spawns control, a task of #[executor(priority = high)]: give the core the full executor ([core.N] exec = "full") or spawn the task from a program that runs it (docs/cores.md §2)
+  19 |         spawn control(gpio.pin(GPIO2).output())
+     |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

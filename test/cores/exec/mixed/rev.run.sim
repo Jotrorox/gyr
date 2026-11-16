@@ -1,0 +1,14 @@
+# mote: sim rev.mt --exec micro --exec 1=full
+# Core 0's micro executor blinks GPIO1 every two of its 1 ms ticks; core
+# 1's full executor toggles GPIO4 every 500 us on its own alarm and its
+# high executor answers each of the three falling edges of GPIO5 (GPIO2).
+until 12ms
+at 3000us: GPIO5 low
+at 3010us: GPIO5 z
+at 5000us: GPIO5 low
+at 5010us: GPIO5 z
+at 7000us: GPIO5 low
+at 7010us: GPIO5 z
+expect GPIO2 toggles 3
+expect GPIO1 toggles 5
+expect GPIO4 toggles 21

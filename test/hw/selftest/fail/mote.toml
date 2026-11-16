@@ -1,0 +1,10 @@
+# The self-test fail (docs/hw.md §15; what it checks: src/main.mt).
+# It fails on purpose: test/hw/selftest.sh runs it last, and only with -f.
+[project]
+name = "fail"
+
+[target]
+device = "rp2350"
+
+[deps]
+selftest = { path = "../lib" }

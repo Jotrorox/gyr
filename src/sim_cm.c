@@ -1600,6 +1600,8 @@ static int is_branch(const struct cm_insn *i)
 }
 
 /* Executes one instruction of core c (§3). */
+static int rom_service(struct cms *s, struct cm_core *c, uint32_t pc, unsigned n);
+
 static void exec(struct cms *s, struct cm_core *c)
 {
 	uint32_t pc = c->pc;
@@ -1640,6 +1642,8 @@ static void exec(struct cms *s, struct cm_core *c)
 	cm_decode(hw1, hw2, &i);
 	int itc = v8m(s) ? cm_it_cond(c->itstate) : -1;   /* the IT block's condition for it */
 	c->itc = (int16_t)(v8m(s) ? cm_it_text_cond(c->itstate) : -1);
+	if (i.op == CM_BKPT && rom_service(s, c, pc, (unsigned)i.imm))
+		return;
 	if (i.op == CM_BKPT) {
 		cms_trace_event(s, c->id, c->t, "bkpt 0x%02x: the run stops", (unsigned)i.imm);
 		s->stop = CMS_STOP_BREAK;
@@ -2382,6 +2386,125 @@ static int boot_rom(struct cms *s)
 	return 0;
 }
 
+/* ---- the boot ROM's stand-in (docs/sim_rp2.md §2.3) ------------------------------------- */
+
+/* Its two functions, each `bkpt #n ; bx lr` (n the service), and its tables. */
+#define ROM_LOOKUP 0x0100
+#define ROM_BOOTSEL 0x0104
+#define ROM_FUNCS 0x0110
+#define ROM_DATA 0x0130
+#define ROM_TABLE_MAX 64          /* entries the lookup looks through */
+enum { ROM_SVC_LOOKUP = 1, ROM_SVC_BOOTSEL = 2 };
+
+static void rom_put16(uint8_t *b, uint32_t at, uint32_t v)
+{
+	b[at] = (uint8_t)v;
+	b[at + 1] = (uint8_t)(v >> 8);
+}
+
+static uint32_t rom_get16(const uint8_t *b, uint32_t at)
+{
+	return (uint32_t)(b[at] | b[at + 1] << 8);
+}
+
+/* Its contents: the magic, the well-known pointers after rom_table (with
+ * flags: the lookup; without: the data table, then the lookup), the
+ * function table with the reboot into BOOTSEL ('R' 'B' entered by
+ * rom_flags; without flags 'U' 'B'), and the two functions. */
+static void rom_fill(struct cms *s)
+{
+	const struct cm_machine *m = &s->m;
+	uint8_t *b = s->mem[m->rom - 1];
+	memset(b, 0, m->regions[m->rom - 1].size);
+	memcpy(b + m->rom_at, m->rom_magic, 3);
+	rom_put16(b, ROM_LOOKUP, 0xBE00 | ROM_SVC_LOOKUP);
+	rom_put16(b, ROM_LOOKUP + 2, 0x4770);
+	rom_put16(b, ROM_BOOTSEL, 0xBE00 | ROM_SVC_BOOTSEL);
+	rom_put16(b, ROM_BOOTSEL + 2, 0x4770);
+	rom_put16(b, m->rom_table, ROM_FUNCS);
+	if (m->rom_flags) {
+		rom_put16(b, m->rom_table + 2, ROM_LOOKUP | 1);
+		rom_put16(b, ROM_FUNCS, 'R' | 'B' << 8);
+		rom_put16(b, ROM_FUNCS + 2, m->rom_flags);
+		for (uint32_t k = 0; k < (uint32_t)__builtin_popcount(m->rom_flags); k++)
+			rom_put16(b, ROM_FUNCS + 4 + 2 * k, ROM_BOOTSEL | 1);
+	} else {
+		rom_put16(b, m->rom_table + 2, ROM_DATA);
+		rom_put16(b, m->rom_table + 4, ROM_LOOKUP | 1);
+		rom_put16(b, ROM_FUNCS, 'U' | 'B' << 8);
+		rom_put16(b, ROM_FUNCS + 2, ROM_BOOTSEL | 1);
+	}
+}
+
+/* The lookup: the table at p (with flags, the one the pointer at rom_table
+ * names) for code, entries (code, address) or (code, flags, an address per
+ * flag set; the one of the lowest flag of mask that is set). 0 when it is
+ * not there. */
+static uint32_t rom_lookup(const struct cms *s, uint32_t p, uint32_t code, uint32_t mask)
+{
+	const uint8_t *b = s->mem[s->m.rom - 1];
+	for (int k = 0; k < ROM_TABLE_MAX && p + 8 <= CM_ROM_SIZE; k++) {
+		uint32_t e = rom_get16(b, p);
+		if (!e)
+			break;
+		if (!s->m.rom_flags) {
+			if (e == code)
+				return rom_get16(b, p + 2);
+			p += 4;
+			continue;
+		}
+		uint32_t f = rom_get16(b, p + 2), match = f & mask;
+		if (e == code && match) {
+			uint32_t low = match & (~match + 1);
+			return rom_get16(b, p + 4 + 2 * (uint32_t)__builtin_popcount(f & (low - 1)));
+		}
+		p += 4 + 2 * (uint32_t)__builtin_popcount(f);
+	}
+	return 0;
+}
+
+/* A bkpt at pc: the stand-in's function n (1: done, the run going on or
+ * stopped by it), or 0 when pc is not in the stand-in. */
+static int rom_service(struct cms *s, struct cm_core *c, uint32_t pc, unsigned n)
+{
+	if (!s->m.rom || cms_region_of(s, pc) != s->m.rom - 1)
+		return 0;
+	uint32_t *r = c->r;
+	if (n == ROM_SVC_LOOKUP) {
+		int flags = s->m.rom_flags != 0;
+		uint32_t table = flags ? rom_get16(s->mem[s->m.rom - 1], s->m.rom_table) : r[0];
+		uint32_t code = flags ? r[0] : r[1];
+		if (table >= CM_ROM_SIZE) {
+			fail(s, c, "the boot ROM's lookup was given the table 0x%08" PRIx32 ", which is not in the "
+			     "boot ROM", table);
+			return 1;
+		}
+		r[0] = rom_lookup(s, table, code, flags ? r[1] : 0);
+		cms_trace_event(s, c->id, c->t, "the boot ROM's lookup of '%c%c': 0x%04" PRIx32,
+				(int)(code & 0x7F), (int)(code >> 8 & 0x7F), r[0]);
+	} else if (n == ROM_SVC_BOOTSEL) {
+		if (s->m.rom_flags && (r[0] & 0xF) != 2) {
+			fail(s, c, "the boot ROM's reboot(0x%08" PRIx32 ", ...) is of type %" PRIu32 "; the "
+			     "simulator models only BOOTSEL (2)", r[0], r[0] & 0xF);
+			return 1;
+		}
+		s->bootsel_t = c->t;
+		memcpy(s->bootsel_args, r, sizeof s->bootsel_args);
+		s->stop = CMS_STOP_BOOTSEL;
+		s->stop_pc = pc;
+		s->stop_core = c->id;
+		cms_trace_event(s, c->id, c->t, "the boot ROM's reboot into BOOTSEL: the run stops");
+		return 1;
+	} else {
+		fail(s, c, "bkpt #%u in the boot ROM, which the stand-in has no function for", n);
+		return 1;
+	}
+	c->pc = pc + 2;
+	c->cycles += 1;
+	c->t += core_time(s, c, 1);
+	return 1;
+}
+
 static uint32_t peek32(const struct cms *s, uint32_t a)
 {
 	return (uint32_t)cms_peek(s, a) | (uint32_t)cms_peek(s, a + 1) << 8 |
@@ -2566,6 +2689,8 @@ struct cms *cms_new(arena *a, const struct cm_machine *m)
 	}
 	if (bad)
 		return NULL;
+	if (m->rom)
+		rom_fill(s);
 	cms_set_core_clock(s, m->core_hz ? m->core_hz : m->clock_hz);
 	periph_reset(s);
 	return s;

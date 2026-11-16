@@ -1,0 +1,84 @@
+fn main() -> never main {
+  var %0 lookup: u32
+  var %4 f: u32
+bb0:
+  store.io TICKS_WATCHDOG_CYCLES@0x40108034, 12
+  store.io TICKS_WATCHDOG_CTRL@0x40108030, 1
+  %1: u16 = intrinsic rom_u16(22)
+  %2: u32 = cast %1
+  %0: u32 = or %2, 1
+  %4: u32 = intrinsic rom_call(%0, 16978, 4, 0, 0)
+  %6: bool = ne %4, 0
+  cbr %6, bb1, bb2
+bb1:
+  %7: u32 = or %4, 1
+  %8: u32 = intrinsic rom_call(%7, 258, 10, 0, 0)
+  br bb2
+bb2:
+  br bb2
+}
+
+fn hal.devices.rp2350.clock_init() init {
+bb0:
+  store.io XOSC_STARTUP@0x4004800c, 47
+  store.io XOSC_CTRL@0x40048000, 16431776
+  br bb1
+bb1:
+  %0: u32 = load.io XOSC_STATUS@0x40048004
+  %1: u32 = shr %0, 31
+  %2: u32 = and %1, 1
+  %3: bool = eq %2, 0
+  cbr %3, bb1, bb2
+bb2:
+  store.io CLOCKS_CLK_SYS_CTRL@0x4001003c, 0
+  br bb3
+bb3:
+  %4: u32 = load.io CLOCKS_CLK_SYS_SELECTED@0x40010044
+  %5: bool = ne %4, 1
+  cbr %5, bb3, bb4
+bb4:
+  store.io CLOCKS_CLK_REF_CTRL@0x40010030, 2
+  br bb5
+bb5:
+  %6: u32 = load.io CLOCKS_CLK_REF_SELECTED@0x40010038
+  %7: bool = ne %6, 4
+  cbr %7, bb5, bb6
+bb6:
+  field_rmw.io RESETS_RESET@0x40020000, 1, mask 0x4000, shift 14, width 1, keep 0x1fffbfff
+  field_rmw.io RESETS_RESET@0x40020000, 0, mask 0x4000, shift 14, width 1, keep 0x1fffbfff
+  br bb7
+bb7:
+  %8: u32 = load.io RESETS_RESET_DONE@0x40020008
+  %9: u32 = shr %8, 14
+  %10: u32 = and %9, 1
+  %11: bool = eq %10, 0
+  cbr %11, bb7, bb8
+bb8:
+  store.io PLL_SYS_CS@0x40050000, 1
+  store.io PLL_SYS_FBDIV_INT@0x40050008, 125
+  store.io PLL_SYS_PWR@0x40050004, 12
+  br bb9
+bb9:
+  %18: u32 = load.io PLL_SYS_CS@0x40050000
+  %19: u32 = shr %18, 31
+  %20: u32 = and %19, 1
+  %21: bool = eq %20, 0
+  cbr %21, bb9, bb10
+bb10:
+  store.io PLL_SYS_PRIM@0x4005000c, 335872
+  store.io PLL_SYS_PWR@0x40050004, 4
+  store.io CLOCKS_CLK_SYS_CTRL@0x4001003c, 1
+  br bb11
+bb11:
+  %31: u32 = load.io CLOCKS_CLK_SYS_SELECTED@0x40010044
+  %32: bool = ne %31, 2
+  cbr %32, bb11, bb12
+bb12:
+  store.io CLOCKS_CLK_PERI_CTRL@0x40010048, 2048
+  store.io TICKS_PROC0_CYCLES@0x40108004, 12
+  store.io TICKS_PROC0_CTRL@0x40108000, 1
+  store.io TICKS_TIMER0_CYCLES@0x4010801c, 12
+  store.io TICKS_TIMER0_CTRL@0x40108018, 1
+  ret
+}
+--- exit 0

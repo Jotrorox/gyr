@@ -1,0 +1,8 @@
+task main: 1 instance
+task show: 1 instance, spawned at lp.mt:38:11
+  @GOT.waiter, waited for at lp.mt:32:19
+2 tasks, 1 wait on events
+the program of core 1:
+task main: 1 instance
+1 task, 0 waits on events
+--- exit 0

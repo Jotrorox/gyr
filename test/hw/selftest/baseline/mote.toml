@@ -1,0 +1,12 @@
+# The self-tests' baseline (docs/hw.md §15): reboots into BOOTSEL as soon as
+# it runs, so test/hw/selftest.sh measures what the copy, the boot ROM's
+# reboot, USB and the host's mount cost, and takes it off every other
+# test's time.
+[project]
+name = "baseline"
+
+[target]
+device = "rp2350"
+
+[deps]
+selftest = { path = "../lib" }

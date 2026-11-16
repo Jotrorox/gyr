@@ -638,7 +638,9 @@ register, in a slot, in r0–r3 as an argument and in r0 as a result (the
 base procedure call standard, softfp; no second register class). Each
 operation moves its operands to s0 and s1, computes into s0 and moves
 the result back, so the FPU's registers hold nothing across the IR's
-instructions:
+instructions (an operand's scratch register is free again once it is in
+s0 or s1, so an operation needs at most two: test/hw/selftest/fpu, whose
+inlined loops left only two free, is the case):
 
 | IR | instructions |
 |---|---|
@@ -660,6 +662,22 @@ double-precision FPU), and so is f32 on a part without `fpu32`.
 `adds r1, #1 ; blx r1` (the Thumb bit), the status back in r0, what a call
 clobbers. `mote stack` counts the `blx` as 36 bytes below the frame, what
 the routine pushes (docs/stack.md §10).
+
+### 6.14 The boot ROM: `rom_u16` and `rom_call`
+
+hal.cpu's two built-ins for the boot ROM (docs/ir.md §4), with which a
+manifest's `rom_bootsel` finds and calls a ROM function (docs/manifest.md
+§20.3): `intrinsic rom_u16(addr)` is `ldrh rd, [rd]` with the address in
+the result's register (a halfword the program does not own: the ROM's
+well-known pointers and table); `intrinsic rom_call(f, a0, a1, a2, a3)`
+is call-like (`thumb_calllike`): the four words in r0–r3 and the
+function in one of r4–r7 at once (a parallel move, docs/thumb.md §5; a
+free one, else one pushed before and popped after the call), `blx` to it
+(the address as the ROM gives it, the Thumb bit set: `rom_bootsel` ors it
+in), the word back in r0, what a call clobbers. `mote stack` counts the
+`blx` as the cpu engine's routine's 36 bytes (docs/stack.md §10); the
+boot ROM's own stack is not counted, and its cycles are not known
+(timing: opaque). The AVR backend refuses both.
 
 ### 6.13 The clean-up after selection (`src/thumb_peep.c`)
 

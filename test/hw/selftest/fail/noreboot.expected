@@ -1,0 +1,16 @@
+stop      until (asleep, wfi)
+time      75000000 cycles (500.000 ms), 18540 executed, 74827504 asleep (498.850 ms)
+boot      the boot ROM's start: the IMAGE_DEF at 0x10000044, entered through the vector table at 0x10000000
+core 1    held
+stack     core 0: 48 bytes (lowest MSP 0x20081fc8)
+exception core 0: 2 taken, 0 tail-chained, nested 1 deep
+clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
+timer     TIMER0: 498890 us counted, 2 alarms fired
+timer     TIMER1: 0 us counted, 0 alarms fired
+expect    0 met, 1 failed
+--- stderr
+noreboot.sim:5:1: error: expectation failed: no reboot into BOOTSEL
+   5 | expect bootsel after 0ms before 1s    # // error@+0: expectation failed: no reboot into BOOTSEL
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

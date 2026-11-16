@@ -1666,6 +1666,8 @@ static void uart_reset(struct cms_periph *p)
 	iobank_update(p->s);
 }
 
+static void tx_level(struct cms_periph *p, int lv, uint64_t t);
+
 /* The next frame from the TX FIFO, at t. */
 static void tx_start(struct cms_periph *p, uint64_t t)
 {
@@ -1694,12 +1696,11 @@ static void tx_start(struct cms_periph *p, uint64_t t)
 	u->tx_busy = 1;
 	u->tx_t0 = t;
 	u->tx_bit = 0;
-	u->line = 0;
 	u->sent++;
 	if (u->nlog < UART_LOG)
 		u->log[u->nlog] = (uint8_t)b;
 	u->nlog++;
-	iobank_update(p->s);
+	tx_level(p, 0, t);
 	uart_line(p);
 }
 
@@ -1774,8 +1775,6 @@ static int uart_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_
 		if (off == 0x48 && (*r & 4))
 			cms_fail(p->s, "%s_DMACR: DMAONERR (DMA requests held on a receive error) is not "
 				 "modelled", p->cfg->name);
-		if (off == 0x30 && (*r & 0x80))
-			cms_fail(p->s, "%s_CR: loopback (LBE) is not modelled", p->cfg->name);
 		if (off == 0x30 && !u->tx_busy)
 			tx_start(p, now(p));
 		uart_line(p);
@@ -1813,51 +1812,85 @@ static uint64_t uart_next(struct cms_periph *p)
 	return n;
 }
 
+/* The receiver's input became lv at t: a falling edge while idle starts a
+ * frame. */
+static void rx_level(struct cms_periph *p, int lv, uint64_t t)
+{
+	struct pl011 *u = p->st;
+	if (lv == u->rx_level)
+		return;
+	u->rx_level = (uint8_t)lv;
+	if (!lv && !u->rx_busy && uart_on(u, 0x200)) {
+		u->rx_busy = 1, u->rx_t0 = t, u->rx_bit = 0, u->rx_shift = 0;
+	}
+}
+
+/* The transmitter's line, and in loopback (CR.lbe) the receiver's input
+ * too, became lv at t. */
+static void tx_level(struct cms_periph *p, int lv, uint64_t t)
+{
+	struct pl011 *u = p->st;
+	if (u->line != lv) {
+		u->line = (uint8_t)lv;
+		iobank_update(p->s);
+	}
+	if (u->cr & 0x80)
+		rx_level(p, lv, t);
+}
+
+/* The receiver's sample at ts: 1 when the frame ended (or was a glitch). */
+static int rx_sample(struct cms_periph *p, uint64_t ts)
+{
+	struct pl011 *u = p->st;
+	int wlen = 5 + (u->lcr_h >> 5 & 3), par = (u->lcr_h & 2) != 0;
+	int lv = u->rx_level;
+	if (u->rx_bit == 0 && lv) {
+		u->rx_busy = 0;   /* a glitch, not a start bit */
+		return 1;
+	}
+	if (u->rx_bit >= 1 && u->rx_bit <= wlen + par)
+		u->rx_shift |= (uint16_t)(lv << (u->rx_bit - 1));
+	if (u->rx_bit == wlen + par + 1) {
+		uint16_t d = u->rx_shift & ((1u << wlen) - 1);
+		if (!lv)
+			d |= 0x100, u->ris |= 0x80;   /* FE */
+		if (u->rxn == fifo_cap(u)) {
+			u->ris |= 0x400;   /* OE: the frame is lost */
+			u->rsr |= 8;
+		} else {
+			u->rx[(u->rxh + u->rxn) % UART_FIFO] = d;
+			u->rxn++;
+			u->received++;
+		}
+		u->rx_busy = 0;
+		u->rx_last = ts;
+		u->ris &= ~0x40u;
+		uart_line(p);
+		return 1;
+	}
+	u->rx_bit++;
+	return 0;
+}
+
+/* The transmitter's bit edges and the receiver's samples up to at, in
+ * their order (in loopback the one feeds the other). */
 static void uart_advance(struct cms_periph *p, uint64_t at)
 {
 	struct pl011 *u = p->st;
-	while (u->tx_busy && bit_at(p, u->tx_t0, (uint32_t)u->tx_bit + 1) <= at) {
-		u->tx_bit++;
-		if (u->tx_bit < u->nbits) {
-			if (u->line != u->frame[u->tx_bit]) {
-				u->line = u->frame[u->tx_bit];
-				iobank_update(p->s);
-			}
+	for (;;) {
+		uint64_t tt = u->tx_busy ? bit_at(p, u->tx_t0, (uint32_t)u->tx_bit + 1) : UINT64_MAX;
+		uint64_t tr = u->rx_busy ? mid_at(p, u->rx_t0, u->rx_bit) : UINT64_MAX;
+		if (tt > at && tr > at)
+			break;
+		if (tt <= tr) {
+			u->tx_bit++;
+			if (u->tx_bit < u->nbits)
+				tx_level(p, u->frame[u->tx_bit], tt);
+			else
+				tx_start(p, bit_at(p, u->tx_t0, u->nbits));
 		} else {
-			tx_start(p, bit_at(p, u->tx_t0, u->nbits));
+			rx_sample(p, tr);
 		}
-	}
-	int wlen = 5 + (u->lcr_h >> 5 & 3), par = (u->lcr_h & 2) != 0;
-	while (u->rx_busy) {
-		uint64_t ts = mid_at(p, u->rx_t0, u->rx_bit);
-		if (ts > at)
-			break;
-		int lv = u->rx_level;
-		if (u->rx_bit == 0 && lv) {
-			u->rx_busy = 0;   /* a glitch, not a start bit */
-			break;
-		}
-		if (u->rx_bit >= 1 && u->rx_bit <= wlen + par)
-			u->rx_shift |= (uint16_t)(lv << (u->rx_bit - 1));
-		if (u->rx_bit == wlen + par + 1) {
-			uint16_t d = u->rx_shift & ((1u << wlen) - 1);
-			if (!lv)
-				d |= 0x100, u->ris |= 0x80;   /* FE */
-			if (u->rxn == fifo_cap(u)) {
-				u->ris |= 0x400;   /* OE: the frame is lost */
-				u->rsr |= 8;
-			} else {
-				u->rx[(u->rxh + u->rxn) % UART_FIFO] = d;
-				u->rxn++;
-				u->received++;
-			}
-			u->rx_busy = 0;
-			u->rx_last = ts;
-			u->ris &= ~0x40u;
-			uart_line(p);
-			break;
-		}
-		u->rx_bit++;
 	}
 	if (u->rxn && !(u->ris & 0x40) && bit_at(p, u->rx_last, 32) <= at) {
 		u->ris |= 0x40;
@@ -1880,15 +1913,9 @@ static void uart_pin_changed(struct cms_periph *p, int pin, int level, uint64_t 
 {
 	struct pl011 *u = p->st;
 	(void)level;
-	if (pin >= NPINS || uart_pin(u, pin) != 2 || funcsel(p->s, pin) != 2)
-		return;
-	int lv = pin_input(p->s, pin);
-	if (lv == u->rx_level)
-		return;
-	u->rx_level = (uint8_t)lv;
-	if (!lv && !u->rx_busy && uart_on(u, 0x200)) {
-		u->rx_busy = 1, u->rx_t0 = t, u->rx_bit = 0, u->rx_shift = 0;
-	}
+	if (pin >= NPINS || uart_pin(u, pin) != 2 || funcsel(p->s, pin) != 2 || (u->cr & 0x80))
+		return;   /* in loopback the receiver hears the transmitter, not its pin */
+	rx_level(p, pin_input(p->s, pin), t);
 }
 
 static void uart_report(struct cms_periph *p, FILE *out)

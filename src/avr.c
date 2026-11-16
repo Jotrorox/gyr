@@ -2527,6 +2527,9 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 		call_helper(g, avr_helper(A, H_SPIN, 8), &d, 1, 8, NULL);
 		return;
 	}
+	case IRI_ROM_U16: case IRI_ROM_CALL:   /* hal.cpu's boot ROM (docs/thumb.md §6.14) */
+		unsupported(g, "a boot ROM built-in (hal.cpu's rom_u16 or rom_call: a Cortex-M part's)");
+		return;
 	default:
 		unsupported(g, "this intrinsic");
 		return;

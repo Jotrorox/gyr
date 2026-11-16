@@ -1,0 +1,12 @@
+# The self-test exec (docs/hw.md §15; what it checks: src/main.mt).
+[project]
+name = "exec"
+
+[target]
+device = "rp2350"
+
+[deps]
+selftest = { path = "../lib" }
+
+[std]
+exec = "full"

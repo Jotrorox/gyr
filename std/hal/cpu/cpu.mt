@@ -63,3 +63,19 @@
 // the branch of the program's core, so the HAL's per-core registers (a
 // TIMER alarm, the IO bank's PROCn_INTE) cost a program nothing.
 #[intrinsic] #[isr_safe] pub fn core_number() -> u8
+
+// The boot ROM of a Cortex-M part (docs/thumb.md §6.14): a program does
+// not have the ROM's code, only the addresses its datasheet gives, so the
+// manifest's hooks that call a ROM function (rom_bootsel, docs/manifest.md
+// §20.3) read its well-known pointers and table with rom_u16 and call what
+// they find with rom_call. hal.power.bootsel() is how a program reaches
+// it. The AVR backend refuses both: an AVR part has no such ROM.
+//
+// rom_u16(addr): the halfword at addr, which the program does not own (the
+// boot ROM's pointers and function table): ldrh.
+#[intrinsic] pub fn rom_u16(addr: u32) -> u16
+
+// rom_call(f, a0, a1, a2, a3): calls the function at f (its address as the
+// ROM gives it, the Thumb bit set) by the procedure call standard: a0..a3
+// in r0..r3, r0 back, what a call clobbers clobbered (blx).
+#[intrinsic] pub fn rom_call(f: u32, a0: u32, a1: u32, a2: u32, a3: u32) -> u32

@@ -148,7 +148,8 @@ enum ir_trap {
 	X(TAKE_LEVEL, "take_level") X(POLL_LEVEL, "poll_level")        \
 	X(PEND_TOP, "pend_top") X(LEVELS_START, "levels_start")        \
 	X(TOP, "top") X(MASK_TO, "mask_to") X(UNMASK_TO, "unmask_to")      \
-	X(SEV, "sev") X(WFE, "wfe") X(FENCE, "fence")
+	X(SEV, "sev") X(WFE, "wfe") X(FENCE, "fence")                  \
+	X(ROM_U16, "rom_u16") X(ROM_CALL, "rom_call")
 
 enum ir_intrinsic {
 #define X(name, s) IRI_##name,

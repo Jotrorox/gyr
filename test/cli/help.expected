@@ -39,7 +39,9 @@ options:
   --target NAME   target device (e.g. attiny85)
   --host NAME     target host (e.g. linux-x86_64)
   --exec E        the executor of async fn main: full or micro (default: [std]
-                  exec of mote.toml, else the part's)
+                  exec of mote.toml, else the part's); N=full or N=micro:
+                  the executor of core N's block (default: [core.N] exec,
+                  else the image's)
   -o FILE         output file (fmt: - prints the one file given)
   --std DIR       standard library root (default: $MOTE_STD, else
                   the std/ beside or above the mote binary)

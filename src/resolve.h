@@ -120,6 +120,7 @@ struct project_cfg {
 		span sp;
 	} pinned[CFG_MAX_PINNED];
 	uint8_t exec;                /* [std] exec: CFG_EXEC_* (docs/exec.md §14.1) */
+	uint8_t core_exec[4];        /* [core.N] exec: CFG_EXEC_* (docs/cores.md §2) */
 	uint32_t tick_us;            /* [std] tick in microseconds; 0 when not given */
 	span exec_sp, tick_sp;
 };
@@ -156,6 +157,10 @@ struct program {
 	/* The executor's module is loaded (async fn main, or a core block's:
 	 * docs/cores.md §2); exec_full says which. */
 	int exec_loaded;
+	/* Each core block's executor (docs/cores.md §2): core_full[N] when
+	 * core N's program runs the full one ([core.N] exec, --exec N=…, else
+	 * the image's, exec_full). Set by the driver with exec_full. */
+	uint8_t core_full[4];
 	struct module **mods;
 	uint32_t nmods, capmods;
 	struct symtab builtins;

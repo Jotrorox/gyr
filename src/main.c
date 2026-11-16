@@ -52,7 +52,9 @@ static const char usage_opts[] =
 	"  --target NAME   target device (e.g. attiny85)\n"
 	"  --host NAME     target host (e.g. linux-x86_64)\n"
 	"  --exec E        the executor of async fn main: full or micro (default: [std]\n"
-	"                  exec of mote.toml, else the part's)\n"
+	"                  exec of mote.toml, else the part's); N=full or N=micro:\n"
+	"                  the executor of core N's block (default: [core.N] exec,\n"
+	"                  else the image's)\n"
 	"  -o FILE         output file (fmt: - prints the one file given)\n"
 	"  --std DIR       standard library root (default: $MOTE_STD, else\n"
 	"                  the std/ beside or above the mote binary)\n"
@@ -236,9 +238,17 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);
 				a = argv[++i];
-				if (strcmp(a, "full") && strcmp(a, "micro"))
-					return bad_usage("--exec takes full or micro, not", a);
-				o->exec = a[0] == 'f' ? 2 : 1;
+				/* --exec N=full|micro: core N's block (docs/cores.md §2) */
+				int *dst = &o->exec;
+				const char *v = a;
+				if (a[0] >= '1' && a[0] <= '3' && a[1] == '=') {
+					dst = &o->core_exec[a[0] - '0'];
+					v = a + 2;
+				}
+				if (strcmp(v, "full") && strcmp(v, "micro"))
+					return bad_usage("--exec takes full or micro, or N=full or N=micro "
+							 "for the block of core N (1 to 3), not", a);
+				*dst = v[0] == 'f' ? 2 : 1;
 			} else if (strcmp(a, "--bootloader") == 0 || strcmp(a, "--log") == 0) {
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);

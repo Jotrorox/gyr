@@ -159,6 +159,10 @@ struct cms {
 	uint8_t booted_rom;       /* the last reset started through the boot ROM's second stage */
 	uint32_t stage2_crc;      /* the CRC it checked */
 	uint32_t imagedef;        /* the IMAGE_DEF block the boot ROM started the image by (0: none) */
+	/* the boot ROM's stand-in (docs/sim_rp2.md §2.3): the reboot into
+	 * BOOTSEL that stopped the run, its time and arguments */
+	uint64_t bootsel_t;
+	uint32_t bootsel_args[4];
 };
 
 /* sim_cm.c */

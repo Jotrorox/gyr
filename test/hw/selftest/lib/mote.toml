@@ -1,0 +1,6 @@
+# The self-tests' report (docs/hw.md §15): a package each self-test lists
+# in its [deps] as selftest. A self-test that passes reboots into BOOTSEL
+# at a time it states; one that fails blinks the number of the check on
+# GPIO25 and never reboots.
+[package]
+name = "selftest"

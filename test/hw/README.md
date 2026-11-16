@@ -467,6 +467,37 @@ checks the log from then on. The simulator's ten minutes are
 `test/hw/rp2350/ws2812.sim.log` (compare a failing board log with it: a
 difference is a simulator bug).
 
+## Self-tests over USB alone (`selftest.sh`)
+
+A Pico 2 (or a Pico, `-P rp2040`) on its USB cable and nothing else: no
+serial adapter, no probe, nothing wired. Each program of
+`test/hw/selftest/` checks itself on the part (the timer and the clocks,
+the full and the priority executors, both cores, PIO, DMA, the UART in
+loopback, the FPU, atomics, the language, SRAM code; docs/hw.md §15.2)
+and reports by rebooting into BOOTSEL a known time after its start; a
+failed check never reboots, and the LED on GPIO25 blinks the check's
+number (n short blinks, 1.5 s dark, again). Hold BOOTSEL while plugging
+the board in (the drive `RP2350` appears), then
+
+    test/hw/selftest.sh              # every test, the baseline first
+    test/hw/selftest.sh -f           # and the one that fails on purpose, last
+    test/hw/selftest.sh timer dma    # some of them (the baseline always runs)
+
+prints one line per test (`pass: 6.014 s after its start (expected 6 ± 1
+s)`, `FAIL: took …`, `FAIL: no reboot within …`) and appends them to
+`test/hw/rp2350/selftest.board.log` (`test/hw/rp2040/…` with `-P
+rp2040`). The baseline reboots at once: its time is the copy's, USB's and
+the mount's, taken off every other test's. The run stops at a test that
+does not come back: the board is then in that test, blinking the failed
+check's number (count the blinks: the checks are numbered in its
+`src/main.mt`; 15 blinks: the boot ROM had no reboot function); hold
+BOOTSEL and plug it in again before the next run. With `-f` the failing
+test (3 blinks) ends the run the same way, as it should. `-t` sets the
+tolerance (1.0 s); `-d` the drive's mount point. Commit the log after a
+run on a board; `test/hw/selftest/run.sh` runs the whole loop against a
+fake drive and the simulator (`selftest.sh --dry-run`), so nothing claims
+a board's pass until the log exists.
+
 ## The Picos' gate in one go (`pico.sh`)
 
     test/hw/pico.sh rp2350          # the Pico 2; rp2040 for the Pico

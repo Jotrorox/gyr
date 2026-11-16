@@ -90,7 +90,9 @@ by the startup, and the 2 bytes of the startup's `rcall main` when main
 returns. An `icall` (only the cpu engine's `run_code` makes one, docs/avr.md
 §6.10) counts 22 bytes below the part's frame while the routine runs: its
 return address and the most the routine pushes (r2–r17 and Y); on Thumb a
-`blx` counts the routine's 36 (r4–r11 and lr, §10). A call that passes stack arguments has `args` bytes on the
+`blx` counts the routine's 36 (r4–r11 and lr, §10), and so does the
+`blx` of hal.cpu's `rom_call` (docs/thumb.md §6.14), whose boot ROM
+function's own stack is not known to the analysis. A call that passes stack arguments has `args` bytes on the
 stack below the caller's frame while the callee runs.
 
 The **depth** of a part is the most stack it and everything it calls

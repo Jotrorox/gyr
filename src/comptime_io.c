@@ -847,10 +847,37 @@ static void toml_std_key(struct toml *t, struct ct_project *pr)
 	skip_line(t);
 }
 
-/* [std] exec, read before the program is resolved (the front end loads
- * the executor it names): CFG_EXEC_*. The full read reports what is
- * wrong with it. */
-int ct_toml_exec(const struct program *p)
+/* [core.N] (docs/cores.md §2): exec, the executor of core N's block
+ * ("full" or "micro"; without it the image's, [std] exec). */
+static void toml_core_key(struct toml *t, struct ct_project *pr, uint32_t core, const char *table)
+{
+	char key[64], v[64];
+	uint32_t ka, kb;
+	if (toml_key(t, key, sizeof key, &ka, &kb, table) != 0)
+		return;
+	uint32_t va = t->i;
+	if (strcmp(key, "exec")) {
+		error_at(tspan(t, ka, kb), "unknown key '%s' in [%s]; expected exec", key, table);
+		t->errors++;
+		skip_line(t);
+		return;
+	}
+	static const char what[] = "\"full\" or \"micro\", as in exec = \"micro\"";
+	if (toml_str_value(t, v, sizeof v, table, "exec", what) != 0)
+		return;
+	if (strcmp(v, "full") && strcmp(v, "micro")) {
+		error_at(tspan(t, va, t->i), "[%s] exec must be %s, not \"%s\"", table, what, v);
+		t->errors++;
+		return;
+	}
+	pr->cfg.core_exec[core] = v[0] == 'f' ? CFG_EXEC_FULL : CFG_EXEC_MICRO;
+	toml_eol(t, table);
+}
+
+/* [std] exec (core 0) or [core.N] exec, read before the program is
+ * resolved (the front end loads the executors they name): CFG_EXEC_*.
+ * The full read reports what is wrong with it. */
+int ct_toml_exec(const struct program *p, uint32_t core)
 {
 	if (!p->toml)
 		return CFG_EXEC_DEFAULT;
@@ -861,12 +888,17 @@ int ct_toml_exec(const struct program *p)
 		return CFG_EXEC_DEFAULT;
 	char line[512];
 	int in_std = 0, r = CFG_EXEC_DEFAULT;
+	char want[16];
+	if (core)
+		snprintf(want, sizeof want, "[core.%u]", core);
+	else
+		snprintf(want, sizeof want, "[std]");
 	while (fgets(line, sizeof line, f)) {
 		char *s = line;
 		while (*s == ' ' || *s == '\t')
 			s++;
 		if (*s == '[') {
-			in_std = !strncmp(s, "[std]", 5);
+			in_std = !strncmp(s, want, strlen(want));
 			continue;
 		}
 		if (!in_std || strncmp(s, "exec", 4))
@@ -1055,6 +1087,7 @@ static int toml_load(struct ct_project *pr, const char *path)
 	const struct source_file *f = diag_file((uint32_t)file);
 	struct toml t = {(uint32_t)file, f->text, 0, f->len, 0};
 	int in_comptime = 0, in_build = 0, in_target = 0, in_flash = 0, in_memory = 0, in_std = 0;
+	uint32_t in_core = 0;
 	char part[40] = "", table[48] = "";
 	while (t.i < t.len) {
 		skip_ws(&t, 1);
@@ -1076,6 +1109,19 @@ static int toml_load(struct ct_project *pr, const char *path)
 			in_memory = b - a == 6 && !strncmp(t.s + a, "memory", 6);
 			in_std = b - a == 3 && !strncmp(t.s + a, "std", 3);
 			part[0] = 0;
+			/* [core.N]: the block of core N, 1 to 3 (docs/cores.md §2) */
+			in_core = 0;
+			if (b - a > 5 && !strncmp(t.s + a, "core.", 5)) {
+				if (b - a == 6 && t.s[a + 5] >= '1' && t.s[a + 5] <= '3') {
+					in_core = (uint32_t)(t.s[a + 5] - '0');
+					snprintf(table, sizeof table, "core.%u", in_core);
+				} else {
+					error_at(tspan(&t, a, b), "[%.*s] names no core block: [core.N] is "
+						 "the block of core N, 1 to 3 (core 0's executor is [std] "
+						 "exec; docs/cores.md §2)", (int)(b - a), t.s + a);
+					t.errors++;
+				}
+			}
 			if (b - a > 7 && b - a < 7 + sizeof part && !strncmp(t.s + a, "target.", 7)) {
 				snprintf(part, sizeof part, "%.*s", (int)(b - a - 7), t.s + a + 7);
 				snprintf(table, sizeof table, "target.%s", part);
@@ -1106,6 +1152,10 @@ static int toml_load(struct ct_project *pr, const char *path)
 		}
 		if (in_std) {
 			toml_std_key(&t, pr);
+			continue;
+		}
+		if (in_core) {
+			toml_core_key(&t, pr, in_core, table);
 			continue;
 		}
 		if (part[0]) {

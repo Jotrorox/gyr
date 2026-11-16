@@ -1,0 +1,9 @@
+# The self-test pio (docs/hw.md §15; what it checks: src/main.mt).
+[project]
+name = "pio"
+
+[target]
+device = "rp2350"
+
+[deps]
+selftest = { path = "../lib" }

@@ -26,29 +26,32 @@ err_script.sim:12:1: error: expect r0 VALUE (32 bits)
 err_script.sim:13:1: error: expect asleep N
   13 | expect asleep           # // error@+0: expect asleep N
      | ^~~~~~~~~~~~~
-err_script.sim:14:8: error: expect what? 'frobs' is not a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains or core
-  14 | expect frobs 3          # // error@+0: expect what? 'frobs' is not a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains or core
+err_script.sim:14:8: error: expect what? 'frobs' is not a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains, bootsel or core
+  14 | expect frobs 3          # // error@+0: expect what? 'frobs' is not a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains, bootsel or core
      |        ^~~~~
-err_script.sim:15:1: error: expect what? (a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains or core)
-  15 | expect                  # // error@+0: expect what? (a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains or core)
+err_script.sim:15:1: error: expect bootsel after TIME before TIME
+  15 | expect bootsel 2ms      # // error@+0: expect bootsel after TIME before TIME
+     | ^~~~~~~~~~~~~~~~~~
+err_script.sim:16:1: error: expect what? (a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains, bootsel or core)
+  16 | expect                  # // error@+0: expect what? (a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, tailchains, bootsel or core)
      | ^~~~~~
-err_script.sim:16:1: error: expect mem ADDR VALUE...: ADDR an address in a memory region of the machine
-  16 | expect mem 0x30000000 1 # // error@+0: expect mem ADDR VALUE...: ADDR an address in a memory region of the machine
+err_script.sim:17:1: error: expect mem ADDR VALUE...: ADDR an address in a memory region of the machine
+  17 | expect mem 0x30000000 1 # // error@+0: expect mem ADDR VALUE...: ADDR an address in a memory region of the machine
      | ^~~~~~~~~~~~~~~~~~~~~~~
-err_script.sim:17:25: error: not a byte at a data address: '2'
-  17 | expect mem 0x20007fff 1 2 # // error@+0: not a byte at a data address: '2'
+err_script.sim:18:25: error: not a byte at a data address: '2'
+  18 | expect mem 0x20007fff 1 2 # // error@+0: not a byte at a data address: '2'
      |                         ^
-err_script.sim:18:1: error: at TIME: mem ADDR VALUE... (ADDR an address in a memory region of the machine)
-  18 | at 1us: mem 0x30000000 1  # // error@+0: at TIME: mem ADDR VALUE... (ADDR an address in a memory region of the machine)
+err_script.sim:19:1: error: at TIME: mem ADDR VALUE... (ADDR an address in a memory region of the machine)
+  19 | at 1us: mem 0x30000000 1  # // error@+0: at TIME: mem ADDR VALUE... (ADDR an address in a memory region of the machine)
      | ^~~~~~~~~~~~~~~~~~~~~~~~
-err_script.sim:19:1: error: print mem ADDR [COUNT] (ADDR an address in a memory region of the machine, at most 256 bytes)
-  19 | print mem 0x20007fff 2  # // error@+0: print mem ADDR [COUNT] (ADDR an address in a memory region of the machine, at most 256 bytes)
+err_script.sim:20:1: error: print mem ADDR [COUNT] (ADDR an address in a memory region of the machine, at most 256 bytes)
+  20 | print mem 0x20007fff 2  # // error@+0: print mem ADDR [COUNT] (ADDR an address in a memory region of the machine, at most 256 bytes)
      | ^~~~~~~~~~~~~~~~~~~~~~
-err_script.sim:20:1: error: unknown statement 'i2c' (until, at, uart, print, expect)
-  20 | i2c P0 P1               # // error@+0: unknown statement 'i2c' (until, at, uart, print, expect)
+err_script.sim:21:1: error: unknown statement 'i2c' (until, at, uart, print, expect)
+  21 | i2c P0 P1               # // error@+0: unknown statement 'i2c' (until, at, uart, print, expect)
      | ^~~
-err_script.sim:21:16: error: unexpected 'extra' at the end of the expectation
-  21 | expect r12 0x5 extra    # // error@+0: unexpected 'extra' at the end of the expectation
+err_script.sim:22:16: error: unexpected 'extra' at the end of the expectation
+  22 | expect r12 0x5 extra    # // error@+0: unexpected 'extra' at the end of the expectation
      |                ^~~~~
-17 errors generated.
+18 errors generated.
 --- exit 1

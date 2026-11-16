@@ -1,0 +1,5 @@
+# mote: sim src/main.mt
+# How expect bootsel fails on a run that never reboots (docs/sim_cm.md
+# §9.1): the self-test that fails blinks instead.
+until 500ms
+expect bootsel after 0ms before 1s    # // error@+0: expectation failed: no reboot into BOOTSEL

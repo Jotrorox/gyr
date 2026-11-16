@@ -967,8 +967,10 @@ static void gen_fop(struct cg *g, const struct ir_insn *in, struct type *dt)
 					      [IR_MUL] = CM_VMUL, [IR_DIV] = CM_VDIV};
 		struct val c = val_of(g, &in->a[1], dt);
 		vfp(g, CM_VMOV_SR, ra, 0, 0, 0, 0);
+		release(g, ra);   /* in s0 now: its scratch serves again */
 		int rc = get(g, &c, 0, 0);
 		vfp(g, CM_VMOV_SR, rc, 1, 0, 0, 0);
+		release(g, rc);
 		vfp(g, ops[in->op], 0, 0, 1, 0, 0);
 		rd = dreg(g, &d, 0, -1);
 		vfp(g, CM_VMOV_RS, rd, 0, 0, 0, 0);
@@ -985,6 +987,7 @@ static int fcompare(struct cg *g, int op, const struct type *ty, struct val a, s
 	uint32_t mark = g->taken;
 	int ra = get(g, &a, 0, 0);
 	vfp(g, CM_VMOV_SR, ra, 0, 0, 0, 0);
+	release(g, ra);
 	if (b.kind == V_IMM && b.imm == 0) {
 		vfp(g, CM_VCMP, 0, 0, 0, CMF_Z, 0);   /* vcmp.f32 s0, #0.0 */
 	} else {
@@ -1015,6 +1018,7 @@ static void gen_fcast(struct cg *g, const struct val *d, const struct val *a, co
 	struct val av = *a;
 	int ra = get(g, &av, 0, 0);
 	vfp(g, CM_VMOV_SR, ra, 0, 0, 0, 0);
+	release(g, ra);
 	uint32_t bits = tt->kind == TY_FLOAT ? 32 : 8 * ssize(tt);
 	if (tt->kind == TY_FLOAT)
 		vfp(g, CM_VCVT_TOF, 0, 0, 0, thumb_is_signed(ft) ? CMF_SGN : 0, 0);
@@ -3105,6 +3109,39 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 		thumb_op(T, CM_BLX, 0, 0, 1, 0);
 		g->lr_needed = 1;
 		from_r0(g, &d);
+		return;
+	}
+	case IRI_ROM_U16: {   /* a halfword of the boot ROM (docs/thumb.md §6.14) */
+		struct val d = dst_val(g, in);
+		uint32_t mark = g->taken;
+		int rd = dreg(g, &d, 0, -1);
+		struct val a = val_of(g, &in->a[0], otype(g, &in->a[0], NULL));
+		get_into(g, &a, 0, rd, 0);
+		thumb_op(T, CM_LDRH_I, rd, rd, 0, 0);
+		put(g, &d, 0, rd);
+		g->taken = mark;
+		return;
+	}
+	case IRI_ROM_CALL: {   /* a boot ROM function, by the AAPCS (docs/thumb.md §6.14) */
+		struct val ops[5];
+		for (int k = 0; k < 5; k++)
+			ops[k] = val_of(g, &in->a[k], otype(g, &in->a[k], NULL));
+		struct val d = dst_val(g, in);
+		uint32_t mark = g->taken;
+		/* the function in one of r4..r7 (free, else pushed and popped
+		 * after), the four words in r0..r3, all at once */
+		int b = borrow(g, 0x0Fu, 0), x = b & 0xff;
+		struct pm m[5];
+		int k = 0;
+		for (int j = 0; j < 4; j++)
+			k = pm_add(m, k, &ops[1 + j], 1, j);
+		k = pm_add(m, k, &ops[0], 1, x);
+		pmove(g, m, k);
+		thumb_op(T, CM_BLX, 0, 0, x, 0);   /* the address as the ROM gives it: Thumb bit set */
+		g->lr_needed = 1;
+		unborrow(g, b);
+		from_r0(g, &d);
+		g->taken = mark;
 		return;
 	}
 	default:

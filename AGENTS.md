@@ -19,7 +19,7 @@ is the short version of the rules both of them set.
 | why a function is kept / which checks remain / every trap site and `.block()` | `./mote size --why FN FILE`, `./mote size --checks FILE`, `./mote size --traps FILE` |
 | the state size and slots of every task | `./mote size --tasks FILE` |
 | each task's events, as the two-waiters check sees them | `./mote size --events FILE` (`--strict-events` on any command: a wait the check cannot follow is an error, not a warning) |
-| pick the executor of `async fn main` (else `[std] exec` in mote.toml, else the part's default) | `--exec full\|micro` on any command |
+| pick the executor of `async fn main` (else `[std] exec` in mote.toml, else the part's default), and of core N's block (else `[core.N] exec`, else the image's) | `--exec full\|micro`, `--exec N=full\|micro` on any command |
 | the priority executors' Done lines on the RP2040 and the RP2350: a high task's cycles after each edge under a spinning task (≤ 350), none without the attribute, the three-level stack against the watermark, the cost of one high task, stack and profiles locked | `test/exec/prio/run.sh ./mote .` (`UPDATE=1` rewrites `test/exec/prio/expected/`) |
 | the full executor's Done lines on each part of its TARGETS (the RP2040 and the RP2350): 3 tasks + 2 ISRs ≤ 3 KB, idle > 99 % asleep, the storm, the server and select, profiled, with --tasks, --events, stack and timing locked | `test/exec/full/run.sh ./mote .` (`UPDATE=1` rewrites `test/exec/full/expected/`) |
 | each data stack (proven or checked), its share of `[memory] data` and its growing arrays | `./mote size --stacks FILE` |
@@ -53,6 +53,7 @@ is the short version of the rules both of them set.
 | a driver's own bytes in its examples against its `[size]` budget (exit 1 over; AVR and Cortex-M parts, `[examples]` per part) | `./mote size --driver sht40`, `./mote size --driver ws2812` (or a package directory; `--target PART`) |
 | time the probe on a Digispark through USB alone (the hardware steps: `test/hw/README.md`) | `test/hw/usb_period.sh [-T 60]` |
 | the Picos' gate, every step for one board (sizes, blink by copy, the UART echo over a serial port, with `-w PORT` the WS2812 gate; `--dry-run`: a fake drive and a fake board on a pty) / the echo alone / check an echo log (the board's, or the simulator's from `echo_host vcd`): byte for byte, latency, pace / the same without a board, in the suite (docs/hw.md §13) | `test/hw/pico.sh [--dry-run] [-w PORT] rp2040\|rp2350`, `test/hw/echo.sh [-P PART] [-p PORT]`, `test/hw/check_echo.sh LOG`, `sh test/hw_pico.sh ./mote .` |
+| the self-tests a board runs on USB alone (docs/hw.md §15): each checks itself and reboots into BOOTSEL at its time, or blinks the failed check on GPIO25; on a board, the drive's return timed per test against the baseline, `test/hw/PART/selftest.board.log` appended (`-f`: the failing test too, last) / without a board: each test on the RP2040 too and `selftest.sh --dry-run` on a fake drive and the simulator | `test/hw/selftest.sh [-P rp2350\|rp2040] [-f] [-t SECONDS] [TEST…]`, `sh test/hw/selftest/run.sh ./mote .` |
 | every instruction it executes / its disassembly | `./mote sim PROG.hex --trace`, `./mote sim --disasm PROG.hex` |
 | the worst-case stack of main and each ISR, and the path to it | `./mote stack FILE --target attiny85` (or `--target rp2040`: exception frames, priority levels) |
 | the cycles of every function (exact, best..worst or unbounded), ISR budgets | `./mote timing [FN] FILE --target attiny85` (`--strict-timing`: over budget is an error; `--target rp2040`: exact for code in SRAM (`#[ram]`), "bounded (XIP miss cost N)" from flash, and `--strict-timing` refuses a budget on an ISR not wholly in SRAM; then each loaded cpu-engine program's cycle contract, counted again) |
@@ -241,7 +242,9 @@ the backend does about it (`program.micronucleus`, `__reboot`,
 the programs and scripts of `test/hw/` (`check_heartbeat.sh`,
 `usb_period.sh`, `test/hw.sh`), and in its §13 the Picos' gate (blink and
 the UART echo `test/hw/echo`, `echo_host.c`, `check_echo.sh`, `echo.sh`,
-`pico.sh`, `test/hw_pico.sh`, `bench/gates.txt`, `bench/sizes.md`); `docs/drivers.md` is the spec of driver
+`pico.sh`, `test/hw_pico.sh`, `bench/gates.txt`, `bench/sizes.md`), and in its §15 the
+self-tests over USB alone (`test/hw/selftest/`, `test/hw/selftest.sh`,
+`selftest_wait.c`, `hal.power.bootsel()`); `docs/drivers.md` is the spec of driver
 packages (their mote.toml, `use NAME` and `use drivers.NAME` reaching
 `src/` in `src/module.c`, `ct_package_load`, `[examples]`), of `hal.usi` (the ATtiny85's
 I2C master), of the ws2812 driver (`std/drivers/ws2812`: one API over

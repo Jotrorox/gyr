@@ -19,6 +19,12 @@ pub fn reset() -> never {
     loop {}
 }
 
+// Reboots into the boot ROM's USB boot, as holding BOOTSEL at power-up does
+// (docs/exec.md §13.2): the part comes up as its USB drive (and PICOBOOT),
+// ready for the next image. The manifest's rom_bootsel calls the boot
+// ROM's function; this returns only when the part's boot ROM has none.
+pub fn bootsel() { rom_bootsel() }
+
 // Why a trap stopped the program (docs/thumb.md §7: the codes are
 // docs/avr.md §7's; a failed assert shares Unreachable, a stale pool link
 // Unwrap).

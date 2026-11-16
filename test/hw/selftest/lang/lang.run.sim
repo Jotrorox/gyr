@@ -1,0 +1,9 @@
+# mote: sim src/main.mt
+# The self-test lang (docs/hw.md §15; its checks: src/main.mt): data stacks, a generational pool, variable-mode enums, return from.
+# Every check passes, so main reboots into BOOTSEL 2 s after its start
+# (selftest.pass), which is about 1.1 ms after reset (clock_init): the
+# window is 5 ms wide. test/hw/selftest/run.sh runs the script on the
+# RP2040 too.
+until 3s
+expect stop bootsel
+expect bootsel after 2000ms before 2005ms

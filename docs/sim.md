@@ -773,7 +773,7 @@ comment to the end of the line. Pins are the manifest's pin names
 | `expect ws2812 PIN frames N` / `frame K "RRGGBB …"` / `timing` | the WS2812 decoder on PIN saw exactly N frames / frame K was exactly these pixels / every high and low was inside the datasheet's windows and every frame whole pixels (§9.10) |
 | `expect mem ADDR VALUE…` | the data bytes at ADDR, ADDR+1, … at the end of the run |
 | `expect cycles N` | the executed cycles at the end of the run |
-| `expect stop break` / `until` / `sleep` / `error` | how the run ended (`sleep`: by `until` while asleep) |
+| `expect stop break` / `until` / `sleep` / `error` / `bootsel` | how the run ended (`sleep`: by `until` while asleep; `bootsel`: the Cortex-M simulator's boot ROM stand-in rebooted into BOOTSEL, docs/sim_rp2.md §2.3) |
 | `expect resets N` | the number of watchdog resets |
 | `expect sht40 ADDR reads N` | the SHT40 at ADDR had N measurements read out to the end |
 | `expect aht20 ADDR reads N` | the AHT20 at ADDR had N measurements read out (§8.10) |

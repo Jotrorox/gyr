@@ -1,0 +1,20 @@
+# The self-tests (docs/hw.md §15), in the order test/hw/selftest.sh runs
+# them: each one's directory, when it reboots into BOOTSEL after its start
+# (seconds), and the parts it is for. run.sh checks each NAME.run.sim
+# against this table; the host takes the baseline's time off every other.
+#
+# name      at   parts
+baseline    0    rp2350 rp2040
+timer       6    rp2350 rp2040
+exec        3    rp2350 rp2040
+prio        4    rp2350 rp2040
+cores       5    rp2350 rp2040
+pio         2    rp2350 rp2040
+dma         3    rp2350 rp2040
+uart        2    rp2350 rp2040
+fpu         4    rp2350
+atomic      3    rp2350 rp2040
+lang        2    rp2350 rp2040
+ram         3    rp2350 rp2040
+# fail: never reboots, blinks 3 (run last, and only with -f)
+fail        -    rp2350 rp2040

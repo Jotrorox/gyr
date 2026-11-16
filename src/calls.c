@@ -1030,6 +1030,16 @@ static int level_of(struct node *fn)
 
 static const char *const level_names[3] = {"low", "high", "mid"};
 
+/* Some program of the image runs the full executor (docs/cores.md §2:
+ * core 0's is exec_full, a core block's core_full). */
+static int any_full(const struct program *p)
+{
+	int full, levels, any = 0;
+	for (uint32_t k = 0; k < 4; k++)
+		any |= cores_exec(p, k, &full, &levels) && full;
+	return any;
+}
+
 /* The attribute where it stands (docs/exec.md §15.1). */
 static void check_attrs(struct cg *g)
 {
@@ -1060,7 +1070,7 @@ static void check_attrs(struct cg *g)
 		} else if (F->fn->name && !strcmp(F->fn->name, "main") && F->mod == g->p->mods[0]) {
 			error_at(a->nsp, "async fn main is the first task of thread mode's executor; "
 				 "#[executor(priority = …)] goes on the tasks it spawns");
-		} else if (e && !g->p->exec_full) {
+		} else if (e && !any_full(g->p)) {
 			error_at(a->nsp, "#[executor(priority = %s)] needs the full executor, and this "
 				 "program does not run it (the micro executor has one level): async fn "
 				 "main and [std] exec = \"full\" in mote.toml", level_names[e]);
@@ -1214,13 +1224,15 @@ static void check_cores(struct cg *g)
 	uint32_t ncs = 0;
 	/* The priority levels each core block's program spawns tasks on
 	 * (cores_exec): its async fns that a spawn it reaches starts. */
-	for (uint32_t k = 1; k < np; k++) {
+	int mixed = any_full(p);
+	for (uint32_t k = 0; k < np; k++) {
 		uint8_t lv = 0;
 		uint32_t qh = 0, qt = 0;
 		uint8_t *seen = arena_alloc(&g->a, g->n + 1);
 		memset(seen, 0, g->n + 1);
+		int kf, kl, khas = cores_exec(p, k, &kf, &kl);
 		for (uint32_t i = 0; i < g->n; i++)
-			if (p->cores[k] && prog_root(g, &g->f[i], k)) {
+			if ((p->cores[k] || !k) && prog_root(g, &g->f[i], k)) {
 				seen[i] = 1;
 				q[qt++] = i;
 			}
@@ -1231,6 +1243,18 @@ static void check_cores(struct cg *g)
 				if ((F->s[j].kind != S_CALL && F->s[j].kind != S_VALUE) || w == UINT32_MAX)
 					continue;
 				int e = F->s[j].spawn ? level_of(g->f[w].fn) : 0;
+				/* a program on the micro executor beside one on the
+				 * full one: its tasks have one level (docs/cores.md §2) */
+				if (e > 0 && mixed && khas && !kf && !(lv >> e & 1)) {
+					error_at(F->s[j].sp, "core %u's program runs the micro executor, "
+						 "which has one level, and spawns %s, a task of "
+						 "#[executor(priority = %s)]: give the core the full "
+						 "executor (%s) or spawn the task from a program that "
+						 "runs it (docs/cores.md §2)", k, fn_name(&g->f[w]),
+						 level_names[e], k ? "[core.N] exec = \"full\"" :
+						 "[std] exec = \"full\"");
+					g->errors++;
+				}
 				if (e > 0)
 					lv |= (uint8_t)(1u << e);
 				if (!seen[w]) {
@@ -1239,7 +1263,8 @@ static void check_cores(struct cg *g)
 				}
 			}
 		}
-		p->core_levels[k] = lv;
+		if (k)
+			p->core_levels[k] = lv;
 	}
 	for (uint32_t k = 0; k < np; k++) {
 		uint32_t *fr = from + (size_t)k * (g->n + 1), qh = 0, qt = 0;

@@ -1,0 +1,15 @@
+# An executor per core, each of its own kind (docs/cores.md §2): core 0 on
+# the full executor, core 1's block on the micro one, as a low-power core
+# beside a main core is. test/cores/exec/run.sh runs these on the RP2350
+# too.
+[project]
+name = "cores_mixed"
+
+[target]
+device = "rp2040"
+
+[std]
+exec = "full"
+
+[core.1]
+exec = "micro"

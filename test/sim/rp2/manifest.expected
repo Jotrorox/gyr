@@ -7,6 +7,7 @@ stage2    256 bytes at 0x10000000, run at 0x20041f00 after their CRC-32 is check
 systick   processor clock, or a reference tick every 125 cycles
 region    xip       0x10000000  2048 KiB rx   cost 2, miss 48 per 8-byte line
 region    sram      0x20000000  264 KiB  rwx  cost 2
+region    bootrom   0x00000000  16 KiB   rx   cost 2
 periph    CLOCKS    0x40008000  16 KiB   clocks, cost 2, wait 1, irq 17, rosc 6500000
 periph    RESETS    0x4000c000  16 KiB   resets, cost 2, wait 1
 periph    IO_BANK0  0x40014000  16 KiB   iobank, cost 2, wait 1, reset 5, irq 13

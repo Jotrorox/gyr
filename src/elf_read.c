@@ -181,7 +181,8 @@ static int read_elf(struct relf *e, const uint8_t *b, size_t n, FILE *out)
 static void dump_headers(const struct relf *e, FILE *out)
 {
 	fprintf(out, "elf32 %s executable, entry 0x%08x, flags 0x%08x\n",
-		e->machine == EM_ARM ? "arm" : e->machine == EM_AVR ? "avr" : "unknown-machine",
+		e->machine == EM_ARM ? "arm" : e->machine == EM_AVR ? "avr" : e->machine == EM_RISCV ? "riscv"
+		: "unknown-machine",
 		e->entry, e->flags);
 	fprintf(out, "sections:\n");
 	for (uint32_t i = 1; i < e->ns; i++) {

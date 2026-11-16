@@ -76,11 +76,11 @@ classify() {
 		fi
 	done <<EOF
 front end: another part's registers, pins, vectors or HAL (an AVR part's):::(is not defined|is not an interrupt vector|is written for the|loads two device manifests|no device manifest|unknown|undefined|has no (constant|function|type|item|field|module))
-front end: the part's capability set (CAPS) or tier:::(CAPS|capabilit|tier|datastacks|requires)
+front end: the part's capability set (CAPS) or tier:::(CAPS|capabilit|tier|datastacks|requires|waker of the full executor|second-stage loader)
 front end: the priority executors (docs/rv32.md §10):::(executor\(priority|software interrupt for the|belongs to the full executor)
 front end: a clock the part's PLL does not make:::PLL_SYS
 front end: the micronucleus bootloader or an AVR-only feature:::(micronucleus|eeprom|mapped|AVR)
-too large for the $part:::(more than|does not fit|exceeds|too large|overflow)
+too large for the $part:::(more than|do(es)? not fit|exceeds|too large|overflow)
 the cpu engine (program construct) knows AVR and Thumb only:::cpu engine
 RV32 backend: the Cortex-M private peripheral bus:::private peripheral bus
 RV32 backend: a boot ROM call:::boot ROM

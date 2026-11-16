@@ -169,6 +169,7 @@ struct thumb_image {
 	/* built by the RV32 backend (docs/rv32.md): RV_ON and the core's flags
 	 * (sim_rv32.h), its cycle table, and the bytes the trap entry stacks */
 	uint8_t rv, rv_timing;
+	uint8_t rv_compressed;    /* its compressed forms are chosen (C and opt = "size") */
 	uint32_t rv_irq_frame;
 	uint8_t uses_fp;          /* the image uses the FPU (docs/stack.md §10.1) */
 	uint32_t imagedef_words;  /* the IMAGE_DEF block's words after them (docs/thumb.md §2.1), 0: none */

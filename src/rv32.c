@@ -628,6 +628,7 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 	R.timing = !strcmp(rv->timing, "c3") ? RV_TIMING_C3 : RV_TIMING_HAZARD3;
 	img->opt = opt >= 0 ? opt : 0;
 	R.compress = (uint8_t)(R.c && img->opt == 0);
+	img->rv_compressed = R.compress;
 	/* the registers values live in (docs/rv32.md §5): a0-a7 and t3-t6
 	 * caller-saved, s0-s11 callee-saved; on RV32E a0-a5, s0, s1 */
 	R.saved = XBIT(X_S0) | XBIT(X_S1);

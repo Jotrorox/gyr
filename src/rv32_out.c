@@ -484,10 +484,16 @@ int rv_link(struct thumb *T)
 	}
 	/* Iterate: lay out, grow what does not reach, until stable. */
 	uint32_t end = 0;
+	/* the trap entry: mtvec's base, whose low two bits are its mode, aligned
+	 * to RISCV.vector_align (at least 4, docs/rv32.md §4) */
+	uint32_t irq_part = R->irq_sym != UINT32_MAX ? T->syms[R->irq_sym].idx : UINT32_MAX;
+	uint32_t irq_align = T->m->riscv.vector_align > 4 ? T->m->riscv.vector_align : 4;
 	for (int round = 0;; round++) {
 		uint32_t pos = img->base, rpos = img->ramtext_start;
 		for (uint32_t i = 0; i < nf; i++) {
 			struct thumb_fn *fn = &img->fns[i];
+			if (i == irq_part)
+				pos = align_up(pos, irq_align);
 			if (fn->ram) {
 				fn->addr = rpos;
 				rpos = lay_part(T, fn, rpos);

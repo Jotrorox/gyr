@@ -11,6 +11,7 @@
 #include "avr.h"
 #include "avr_impl.h"
 #include "diag.h"
+#include "sim_rv32.h"
 #include "thumb.h"
 #include "thumb_impl.h"
 
@@ -206,7 +207,7 @@ static void thumb_cfi(struct dbg_func *f, const struct thumb_fn *fn, arena *a)
 				if (!(m->list & (1u << r)))
 					continue;
 				uint32_t reg = r < 8 && moved[r] >= 0 ? (uint32_t)moved[r] : r;
-				st.saved |= (uint16_t)(1u << reg);
+				st.saved |= 1u << reg;
 				st.at[reg] = (uint8_t)((st.cfa - 4 * i) / 4);
 				i++;
 			}
@@ -215,13 +216,66 @@ static void thumb_cfi(struct dbg_func *f, const struct thumb_fn *fn, arena *a)
 			for (uint32_t r = 0; r < 16; r++)
 				if (m->list & (1u << r)) {
 					uint32_t reg = r < 8 && moved[r] >= 0 ? (uint32_t)moved[r] : r;
-					st.saved &= (uint16_t)~(1u << (r == 15 ? 14 : reg));
+					st.saved &= ~(1u << (r == 15 ? 14 : reg));
 				}
 		} else if (m->kind == TK_OP && (m->op == CM_SUB_SP || m->op == CM_ADD_SP)) {
 			st.cfa = m->op == CM_SUB_SP ? st.cfa + (uint32_t)m->imm : st.cfa - (uint32_t)m->imm;
 		} else if (m->kind == TK_OP && m->op == CM_ADD_HI && m->rd == 13 && m->rn == 13) {
 			st.cfa = (uint32_t)((int32_t)st.cfa - lit);
 		}
+		if (st.cfa != was.cfa || st.saved != was.saved) {
+			st.addr = end;
+			if (f->ncfi && f->cfi[f->ncfi - 1].addr == end)
+				f->ncfi--;
+			f->cfi[f->ncfi++] = st;
+		}
+		if (m->pro == 1)
+			body = st;
+	}
+	f->has_cfi = 1;
+}
+
+/* The frame of an RV32 function from its prologue and epilogues
+ * (docs/rv32.md §5, docs/debug.md §6): addi sp, sp, -F (or li t0, F ; sub
+ * sp, sp, t0), the stores of ra and the saved registers at sp + k, and
+ * the epilogue's loads and the add back. DWARF numbers x0..x31 as they are. */
+static void rv_cfi(struct dbg_func *f, const struct thumb_fn *fn, arena *a)
+{
+	f->cfi = arena_alloc(a, (2 * fn->nmi + 2) * sizeof *f->cfi);
+	struct dbg_cfi st, body;
+	memset(&st, 0, sizeof st);
+	memset(&body, 0, sizeof body);
+	uint32_t t0 = 0;            /* what the prologue's li put in t0 */
+	int in_epi = 0;
+	for (uint32_t k = 0; k < fn->nmi; k++) {
+		const struct thumb_mi *m = &fn->mi[k];
+		uint32_t size = m->size;
+		if (!size)
+			continue;
+		uint32_t end = m->addr + size;
+		if (in_epi && m->pro != 2) {
+			st = body;
+			st.addr = m->addr;
+			f->cfi[f->ncfi++] = st;
+			in_epi = 0;
+		}
+		if (!m->pro || m->kind != TK_OP)
+			continue;
+		in_epi = m->pro == 2;
+		struct dbg_cfi was = st;
+		if (m->op == RV_LUI && m->rd == 5)
+			t0 = (uint32_t)m->imm << 12;
+		else if (m->op == RV_ADDI && m->rd == 5)
+			t0 = (m->rn == 5 ? t0 : 0) + (uint32_t)m->imm;
+		else if (m->op == RV_ADDI && m->rd == 2 && m->rn == 2)
+			st.cfa = (uint32_t)((int32_t)st.cfa - m->imm);
+		else if ((m->op == RV_SUB || m->op == RV_ADD) && m->rd == 2 && m->rn == 2 && m->rm == 5)
+			st.cfa = m->op == RV_SUB ? st.cfa + t0 : st.cfa - t0;
+		else if (m->op == RV_SW && m->rn == 2 && m->rm < DBG_CFI_REGS) {
+			st.saved |= 1u << m->rm;
+			st.at[m->rm] = (uint8_t)((st.cfa - (uint32_t)m->imm) / 4);
+		} else if (m->op == RV_LW && m->rn == 2 && m->rd < DBG_CFI_REGS)
+			st.saved &= ~(1u << m->rd);
 		if (st.cfa != was.cfa || st.saved != was.saved) {
 			st.addr = end;
 			if (f->ncfi && f->cfi[f->ncfi - 1].addr == end)
@@ -260,7 +314,7 @@ static void thumb_rt_cfi(struct dbg_func *f, const struct thumb_fn *fn,
 	uint32_t i = 0;
 	for (uint32_t r = 0; r < 16; r++)
 		if (list & (1u << r)) {
-			c->saved |= (uint16_t)(1u << r);
+			c->saved |= 1u << r;
 			c->at[r] = (uint8_t)((c->cfa - 4 * i) / 4);
 			i++;
 		}
@@ -270,8 +324,9 @@ static void thumb_rt_cfi(struct dbg_func *f, const struct thumb_fn *fn,
 void dbg_from_thumb(struct dbg_image *d, arena *a, const struct thumb_image *img)
 {
 	init_image(d, a, img->nfns + 1, img->nstatics);
-	d->machine = EM_ARM;
-	d->flags = ELF_EF_ARM_EABI5 | ELF_EF_ARM_SOFT_FLOAT;
+	d->machine = img->rv ? EM_RISCV : EM_ARM;
+	d->flags = !img->rv ? ELF_EF_ARM_EABI5 | ELF_EF_ARM_SOFT_FLOAT
+		: (img->rv_compressed ? ELF_EF_RISCV_RVC : 0) | (img->rv & RV_E ? ELF_EF_RISCV_RVE : 0);
 	d->v8m = img->v8m;
 	d->fpu = img->uses_fp;
 	if (img->boot2_size) {
@@ -324,11 +379,17 @@ void dbg_from_thumb(struct dbg_image *d, arena *a, const struct thumb_image *img
 		for (uint32_t k = 0; k < fn->npools; k++)
 			f->pools[f->npools++] = (struct dbg_range){fn->pools[k].start, fn->pools[k].end};
 		if (fn->kind == THF_INIT)
-			d->entry = fn->addr | 1;
+			d->entry = fn->addr | (img->rv ? 0 : 1);
 		int code = fn->kind == THF_FUNC || fn->kind == THF_ISR;
 		set_decl(f, code ? fn->ir : NULL);
 		if (fn->kind == THF_INIT || fn->kind == THF_CORE) {
 			f->has_cfi = f->ra_undef = 1;   /* the outermost frame (a core's too) */
+		} else if (img->rv) {
+			/* RV32 (docs/rv32.md §5): every part's frame from its instructions */
+			if (fn->kind == THF_RUNTIME || fn->kind == THF_HELPER || code)
+				rv_cfi(f, fn, a);
+			if (code)
+				f->ra_undef = (fn->ir->flags & (IRF_MAIN | IRF_START)) && !fn->saves_lr;
 		} else if (fn->kind == THF_RUNTIME || fn->kind == THF_HELPER) {
 			thumb_rt_cfi(f, fn, img, a);
 		} else if (code) {

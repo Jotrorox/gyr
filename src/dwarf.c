@@ -432,6 +432,9 @@ static void pad4(struct dbuf *b, uint32_t at)
 
 static void frames(struct dbuf *b, const struct dbg_image *d)
 {
+	/* the return address and the stack pointer: lr and sp on Arm, ra (x1)
+	 * and sp (x2) on RISC-V */
+	unsigned ra = d->machine == EM_RISCV ? 1 : ARM_LR, sp = d->machine == EM_RISCV ? 2 : ARM_SP;
 	uint32_t cie = begin_unit(b);
 	dbuf_u32(b, 0xFFFFFFFFu);   /* CIE_id */
 	dbuf_byte(b, 4);            /* version */
@@ -440,9 +443,9 @@ static void frames(struct dbuf *b, const struct dbg_image *d)
 	dbuf_byte(b, 0);            /* segment_selector_size */
 	dbuf_uleb(b, DWARF_MIN_INST);
 	dbuf_sleb(b, -4);
-	dbuf_uleb(b, ARM_LR);
+	dbuf_uleb(b, ra);
 	dbuf_byte(b, DW_CFA_def_cfa);
-	dbuf_uleb(b, ARM_SP);
+	dbuf_uleb(b, sp);
 	dbuf_uleb(b, 0);
 	pad4(b, cie);
 	end_unit(b, cie);
@@ -456,7 +459,7 @@ static void frames(struct dbuf *b, const struct dbg_image *d)
 		dbuf_u32(b, f->size);
 		if (f->ra_undef) {
 			dbuf_byte(b, DW_CFA_undefined);
-			dbuf_uleb(b, ARM_LR);
+			dbuf_uleb(b, ra);
 		}
 		struct dbg_cfi prev;
 		memset(&prev, 0, sizeof prev);

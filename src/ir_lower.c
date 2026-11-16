@@ -964,8 +964,15 @@ static struct ir_static *const_static(struct lower *L, struct decl *d, span at)
 		return s;
 	if (!d->val)
 		unsupported(L, at, "constant '%s' without a compile-time value", d->name);
-	need_type(L, d->ty, at);
-	s = ir_static_new(L->ir, glob_name(L, d), d->ty, IRS_FLASH);
+	/* A [T] constant has the length of its value: `const PAGE: [u8] =
+	 * comptime io.read_bytes("index.html")` is a [u8; N] in flash, N the
+	 * file's bytes (docs/comptime.md §4), as a [T] local is its literal's. */
+	struct type *t = d->ty;
+	if (t && t->kind == TY_ARRAY && t->sub == ARR_FROZEN && !t->node && !t->decl &&
+	    d->val->kind == CV_ARRAY)
+		t = t_array(t->a, ARR_FIXED, d->val->u.agg.n, NULL);
+	need_type(L, t, at);
+	s = ir_static_new(L->ir, glob_name(L, d), t, IRS_FLASH);
 	s->decl = d;
 	s->init = d->val;
 	s->sp = d->sp;
@@ -5647,6 +5654,17 @@ static void pat(struct lower *L, struct node *p, struct val v, struct type *t, u
 	}
 	default:
 		break;
+	}
+	/* A constant that is a variant without payload, `pub const Get: Method =
+	 * Method.Get` (docs/http.md §3): the tag's test, as the variant's. */
+	if (s->kind == TY_ENUM && (p->kind == N_IDENT || p->kind == N_MEMBER)) {
+		struct cval *cvl = fold(L, p, s);
+		if (cvl && cvl->kind == CV_ENUM && cvl->u.agg.n == 0) {
+			struct type *et;
+			uint32_t a = addr_of(L, v, &et, sp);
+			TEST(is_variant(L, a, cvl->tag, sp), fail, sp);
+			return;
+		}
 	}
 	/* A value to compare with: a literal or a constant. */
 	if (!ir_is_scalar(s))

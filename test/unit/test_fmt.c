@@ -34,6 +34,49 @@ static void test_scan(void)
 	CHECK(strstr(err, "byte 2") != NULL);
 }
 
+/* The pieces of a format string, as the buffer formatter's calls take
+ * them (docs/fmt.md §9.3): text with "{{" and "}}" as one brace and
+ * escapes left as written, and placeholders. Written as "T<text>" and
+ * "H<spec>", joined by '|'. */
+static const char *pieces(const char *s)
+{
+	static char out[256];
+	char text[64], spec = 0;
+	const char *q = s, *e = s + strlen(s);
+	size_t n = 0, o = 0;
+	int k;
+	out[0] = '\0';
+	while ((k = fmt_piece(&q, e, text, sizeof text, &n, &spec)) != 0) {
+		if (k == 1)
+			o += (size_t)snprintf(out + o, sizeof out - o, "%sT%.*s", o ? "|" : "", (int)n, text);
+		else
+			o += (size_t)snprintf(out + o, sizeof out - o, "%sH%c", o ? "|" : "", spec);
+	}
+	return out;
+}
+
+static void test_pieces(void)
+{
+	CHECK(!strcmp(pieces(""), ""));
+	CHECK(!strcmp(pieces("plain"), "Tplain"));
+	CHECK(!strcmp(pieces("{}"), "Hd"));
+	CHECK(!strcmp(pieces("a {} b {:x}{:b}"), "Ta |Hd|T b |Hx|Hb"));
+	/* doc.pdf's JSON: the doubled braces are one each, in the text */
+	CHECK(!strcmp(pieces("{{\\\"seq\\\": {}, \\\"c\\\": {}}}"),
+		      "T{\\\"seq\\\": |Hd|T, \\\"c\\\": |Hd|T}"));
+	CHECK(!strcmp(pieces("{{}}"), "T{}"));
+	CHECK(!strcmp(pieces("{{{}}}"), "T{|Hd|T}"));
+	/* an escape with braces of its own is text, as written */
+	CHECK(!strcmp(pieces("\\u{b5}s {}"), "T\\u{b5}s |Hd"));
+	/* text longer than the buffer is cut, and the scan goes on behind it */
+	char small[4], spec;
+	const char *q = "abcdef{}", *e = q + 8;
+	size_t n;
+	CHECK(fmt_piece(&q, e, small, sizeof small, &n, &spec) == 1 && n == 4 && !memcmp(small, "abcd", 4));
+	CHECK(fmt_piece(&q, e, small, sizeof small, &n, &spec) == 2 && spec == 'd');
+	CHECK(fmt_piece(&q, e, small, sizeof small, &n, &spec) == 0);
+}
+
 static uint32_t load(const char *name, const char *text)
 {
 	return diag_add_file(name, text, strlen(text));
@@ -200,6 +243,7 @@ static void test_limits(void)
 int main(void)
 {
 	test_scan();
+	test_pieces();
 	test_read_and_decode();
 	int before = diag_error_count();
 	test_bad_tables();

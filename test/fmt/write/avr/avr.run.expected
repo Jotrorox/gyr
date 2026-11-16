@@ -1,0 +1,6 @@
+stop      break at 0x001c
+time      488638 cycles (30.539 ms), 488638 executed, 0 asleep (0.000 us)
+stack     175 bytes (lowest SP 0x084e)
+uart PD1  "{\"seq\": 1234, \"c\": 21.500}\n-10.250 18446744073709551615 true\n0123456789 full, 44 needed\n" (88 bytes at 38400 baud)
+expect    1 met
+--- exit 0

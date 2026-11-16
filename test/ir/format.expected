@@ -1,0 +1,438 @@
+static @str.0: [u8; 8] in flash = "{\"seq\": "
+static @str.1: [u8; 7] in flash = ", \"c\": "
+static @str.2: [u8; 2] in flash = "} "
+static @str.3: [u8; 1] in flash = " "
+static @str.4: [u8; 4] in flash = "true"
+static @str.5: [u8; 5] in flash = "false"
+
+fn line(%0 out: &mut ram [u8], %1 seq: u16, %2 temp: q<8,8>, %3 name: &ram [u8]) -> usize {
+  var %4 buf: &mut ram [u8]
+  var %9 w: &mut ram Writer
+  var %39 n: usize
+  slot $0 _: Result<usize, Full>
+  slot $1 w: Writer
+  slot $2 full: Full
+bb0:
+  %4: &mut ram [u8] = copy %0
+  %5: &mut ram Result<usize, Full> = addr $0
+  %6: &mut ram Writer = addr $1
+  %7: &mut ram &mut [u8] = field %6, buf
+  store.ram %7, %4
+  %8: &mut ram usize = field %6, n
+  store.ram %8, 0
+  %9: &mut ram Writer = copy %6
+  %10: &flash [u8; 8] = global @str.0
+  %11: &flash [u8] = mkslice %10, 0, 8
+  call @fmt.add_str[ram,flash](%9, %11)
+  %12: u32 = cast %1
+  call @fmt.add_u32(%9, %12)
+  %13: &flash [u8; 7] = global @str.1
+  %14: &flash [u8] = mkslice %13, 0, 7
+  call @fmt.add_str[ram,flash](%9, %14)
+  %15: i16 = cast %2
+  %16: i32 = cast %15
+  call @fmt.add_q(%9, %16, 8)
+  %17: &flash [u8; 2] = global @str.2
+  %18: &flash [u8] = mkslice %17, 0, 2
+  call @fmt.add_str[ram,flash](%9, %18)
+  call @fmt.add_str(%9, %3)
+  %19: &flash [u8; 1] = global @str.3
+  %20: &flash [u8] = mkslice %19, 0, 1
+  call @fmt.add_str[ram,flash](%9, %20)
+  %21: bool = gt %1, 9
+  call @fmt.add_bool(%9, %21)
+  %22: &mut ram usize = field %6, n
+  %23: usize = load.ram %22
+  %24: &mut ram &mut [u8] = field %6, buf
+  %25: &mut ram [u8] = load.ram %24
+  %26: usize = len %25
+  %27: bool = gt %23, %26
+  cbr %27, bb1, bb2
+bb1:
+  set_tag %5, 1
+  %28: &mut ram Full = payload %5, Err.0
+  %29: &mut ram usize = field %28, needed
+  %30: &mut ram usize = field %6, n
+  %31: usize = load.ram %30
+  store.ram %29, %31
+  br bb3
+bb2:
+  set_tag %5, 0
+  %32: &mut ram usize = payload %5, Ok.0
+  %33: &mut ram usize = field %6, n
+  %34: usize = load.ram %33
+  store.ram %32, %34
+  br bb3
+bb3:
+  %36: u8 = get_tag.ram %5
+  %37: bool = eq %36, 0
+  cbr %37, bb4, bb5
+bb4:
+  %38: &mut ram usize = payload %5, Ok.0
+  %40: usize = load.ram %38
+  %39: usize = copy %40
+  %35: usize = copy %39
+  br bb6
+bb5:
+  %41: &mut ram Full = payload %5, Err.0
+  %42: &mut ram Full = addr $2
+  memcpy.ram %42, %41 : Full
+  %43: &mut ram usize = field %42, needed
+  %44: usize = load.ram %43
+  %35: usize = copy %44
+  br bb6
+bb6:
+  ret %35
+}
+
+fn fmt.put(%0 w: &mut ram Writer, %1 b: u8) {
+bb0:
+  %2: &mut ram usize = field %0, n
+  %3: usize = load.ram %2
+  %4: &mut ram &mut [u8] = field %0, buf
+  %5: &mut ram [u8] = load.ram %4
+  %6: usize = len %5
+  %7: bool = lt %3, %6
+  cbr %7, bb1, bb2
+bb1:
+  %8: &mut ram &mut [u8] = field %0, buf
+  %9: &mut ram [u8] = load.ram %8
+  %10: &mut ram usize = field %0, n
+  %11: usize = load.ram %10
+  %12: usize = len %9
+  check_lt %11, %12 @63:28
+  %13: &mut ram u8 = elem %9, %11
+  store.ram %13, %1
+  br bb2
+bb2:
+  %14: &mut ram usize = field %0, n
+  %15: usize = load.ram %14
+  check_add %15, 1 : usize @64:5
+  %16: usize = add %15, 1
+  store.ram %14, %16
+  ret
+}
+
+fn fmt.add_str(%0 w: &mut ram Writer, %1 s: &ram [u8]) {
+  var %6 b: u8
+bb0:
+  %2: usize = len %1
+  %3: usize = copy 0
+  br bb1
+bb1:
+  %4: bool = lt %3, %2
+  cbr %4, bb2, bb3
+bb2:
+  %5: &ram u8 = elem %1, %3
+  %7: u8 = load.ram %5
+  %6: u8 = copy %7
+  call @fmt.put(%0, %6)
+  %3: usize = add %3, 1
+  br bb1
+bb3:
+  ret
+}
+
+fn fmt.add_bool(%0 w: &mut ram Writer, %1 v: bool) {
+bb0:
+  cbr %1, bb1, bb2
+bb1:
+  %3: &flash [u8; 4] = global @str.4
+  %4: &flash [u8] = mkslice %3, 0, 4
+  %2: &flash [u8] = copy %4
+  br bb3
+bb2:
+  %5: &flash [u8; 5] = global @str.5
+  %6: &flash [u8] = mkslice %5, 0, 5
+  %2: &flash [u8] = copy %6
+  br bb3
+bb3:
+  call @fmt.add_str[ram,flash](%0, %2)
+  ret
+}
+
+fn fmt.add_u32(%0 w: &mut ram Writer, %1 v: u32) {
+  var %3 n: usize
+  var %4 x: u32
+  slot $0 digits: [u8; 10]
+bb0:
+  %2: &mut ram [u8; 10] = addr $0
+  fill %2, 0 : [u8; 10]
+  %3: usize = copy 0
+  %4: u32 = copy %1
+  br bb1
+bb1:
+  check_lt %3, 10 @83:9
+  %5: &mut ram u8 = elem %2, %3
+  %6: u32 = rem %4, 10
+  %7: u8 = cast %6
+  check_add 48, %7 : u8 @83:21
+  %8: u8 = add 48, %7
+  store.ram %5, %8
+  check_add %3, 1 : usize @84:9
+  %9: usize = add %3, 1
+  %3: usize = copy %9
+  %10: u32 = div %4, 10
+  %4: u32 = copy %10
+  %11: bool = eq %4, 0
+  cbr %11, bb2, bb1
+bb2:
+  %12: bool = gt %3, 0
+  cbr %12, bb3, bb4
+bb3:
+  check_sub %3, 1 : usize @89:9
+  %13: usize = sub %3, 1
+  %3: usize = copy %13
+  check_lt %3, 10 @90:16
+  %14: &mut ram u8 = elem %2, %3
+  %15: u8 = load.ram %14
+  call @fmt.put(%0, %15)
+  br bb2
+bb4:
+  ret
+}
+
+fn fmt.add_i32(%0 w: &mut ram Writer, %1 v: i32) {
+  var %2 m: u32
+bb0:
+  %3: u32 = cast %1
+  %2: u32 = copy %3
+  %4: bool = lt %1, 0
+  cbr %4, bb1, bb2
+bb1:
+  call @fmt.put(%0, 45)
+  %5: u32 = sub 0, %2
+  %2: u32 = copy %5
+  br bb2
+bb2:
+  call @fmt.add_u32(%0, %2)
+  ret
+}
+
+fn fmt.add_u64(%0 w: &mut ram Writer, %1 v: u64) {
+  var %3 n: usize
+  var %4 x: u64
+  slot $0 digits: [u8; 20]
+bb0:
+  %2: &mut ram [u8; 20] = addr $0
+  fill %2, 0 : [u8; 20]
+  %3: usize = copy 0
+  %4: u64 = copy %1
+  br bb1
+bb1:
+  check_lt %3, 20 @109:9
+  %5: &mut ram u8 = elem %2, %3
+  %6: u64 = rem %4, 10
+  %7: u8 = cast %6
+  check_add 48, %7 : u8 @109:21
+  %8: u8 = add 48, %7
+  store.ram %5, %8
+  check_add %3, 1 : usize @110:9
+  %9: usize = add %3, 1
+  %3: usize = copy %9
+  %10: u64 = div %4, 10
+  %4: u64 = copy %10
+  %11: bool = eq %4, 0
+  cbr %11, bb2, bb1
+bb2:
+  %12: bool = gt %3, 0
+  cbr %12, bb3, bb4
+bb3:
+  check_sub %3, 1 : usize @115:9
+  %13: usize = sub %3, 1
+  %3: usize = copy %13
+  check_lt %3, 20 @116:16
+  %14: &mut ram u8 = elem %2, %3
+  %15: u8 = load.ram %14
+  call @fmt.put(%0, %15)
+  br bb2
+bb4:
+  ret
+}
+
+fn fmt.add_i64(%0 w: &mut ram Writer, %1 v: i64) {
+  var %2 m: u64
+bb0:
+  %3: u64 = cast %1
+  %2: u64 = copy %3
+  %4: bool = lt %1, 0
+  cbr %4, bb1, bb2
+bb1:
+  call @fmt.put(%0, 45)
+  %5: u64 = sub 0, %2
+  %2: u64 = copy %5
+  br bb2
+bb2:
+  call @fmt.add_u64(%0, %2)
+  ret
+}
+
+fn fmt.add_q(%0 w: &mut ram Writer, %1 raw: i32, %2 frac: u8) {
+  var %3 m: u32
+  var %9 d: usize
+  var %14 mask: u32
+  var %17 r: u32
+  var %20 i: usize
+  var %22 t: u64
+  var %34 k: usize
+  slot $0 digits: [u8; 10]
+bb0:
+  %4: u32 = cast %1
+  %3: u32 = copy %4
+  %5: bool = lt %1, 0
+  cbr %5, bb1, bb2
+bb1:
+  call @fmt.put(%0, 45)
+  %6: u32 = sub 0, %3
+  %3: u32 = copy %6
+  br bb2
+bb2:
+  check_shift %2 : u32 @138:16
+  %7: u32 = shr %3, %2
+  call @fmt.add_u32(%0, %7)
+  %8: bool = eq %2, 0
+  cbr %8, bb3, bb4
+bb3:
+  ret
+bb4:
+  %10: usize = cast %2
+  check_mul %10, 1233 : usize @142:14
+  %11: usize = mul %10, 1233
+  check_add %11, 4095 : usize @142:14
+  %12: usize = add %11, 4095
+  %13: usize = shr %12, 12
+  %9: usize = copy %13
+  check_shift %2 : u32 @143:22
+  %15: u32 = shl 1, %2
+  %16: u32 = sub %15, 1
+  %14: u32 = copy %16
+  %18: u32 = and %3, %14
+  %17: u32 = copy %18
+  %19: &mut ram [u8; 10] = addr $0
+  fill %19, 0 : [u8; 10]
+  %20: usize = copy 0
+  br bb5
+bb5:
+  %21: bool = lt %20, %9
+  cbr %21, bb6, bb7
+bb6:
+  %23: u64 = cast %17
+  %24: u64 = mul %23, 10
+  %22: u64 = copy %24
+  check_lt %20, 10 @149:9
+  %25: &mut ram u8 = elem %19, %20
+  check_shift %2 : u64 @149:22
+  %26: u64 = shr %22, %2
+  %27: u8 = cast %26
+  store.ram %25, %27
+  %28: u32 = cast %22
+  %29: u32 = and %28, %14
+  %17: u32 = copy %29
+  check_add %20, 1 : usize @151:9
+  %30: usize = add %20, 1
+  %20: usize = copy %30
+  br bb5
+bb7:
+  check_sub %2, 1 : u8 @155:15
+  %31: u8 = sub %2, 1
+  check_shift %31 : u32 @155:9
+  %32: u32 = shr %17, %31
+  %33: bool = ne %32, 0
+  cbr %33, bb8, bb13
+bb8:
+  %34: usize = copy %9
+  br bb9
+bb9:
+  %35: bool = gt %34, 0
+  cbr %35, bb10, bb13
+bb10:
+  check_sub %34, 1 : usize @158:13
+  %36: usize = sub %34, 1
+  %34: usize = copy %36
+  check_lt %34, 10 @159:16
+  %37: &mut ram u8 = elem %19, %34
+  %38: u8 = load.ram %37
+  %39: bool = lt %38, 9
+  cbr %39, bb11, bb12
+bb11:
+  check_lt %34, 10 @160:17
+  %40: &mut ram u8 = elem %19, %34
+  %41: u8 = load.ram %40
+  check_add %41, 1 : u8 @160:17
+  %42: u8 = add %41, 1
+  store.ram %40, %42
+  br bb13
+bb12:
+  check_lt %34, 10 @163:13
+  %43: &mut ram u8 = elem %19, %34
+  store.ram %43, 0
+  br bb9
+bb13:
+  call @fmt.put(%0, 46)
+  %20: usize = copy 0
+  br bb14
+bb14:
+  %44: bool = lt %20, %9
+  cbr %44, bb15, bb16
+bb15:
+  check_lt %20, 10 @169:21
+  %45: &mut ram u8 = elem %19, %20
+  %46: u8 = load.ram %45
+  check_add 48, %46 : u8 @169:16
+  %47: u8 = add 48, %46
+  call @fmt.put(%0, %47)
+  check_add %20, 1 : usize @170:9
+  %48: usize = add %20, 1
+  %20: usize = copy %48
+  br bb14
+bb16:
+  ret
+}
+
+fn hal.traits.dma_buffer(%0 ret: &mut ram DmaBuf<u8> sret, %1 s: &mut ram [u8]) -> DmaBuf<u8> {
+bb0:
+  %2: &mut ram &mut [u8] = field %0, s
+  store.ram %2, %1
+  %3: &mut ram u8 = field %0, size
+  store.ram %3, 1
+  ret
+}
+
+fn hal.traits.dma_buffer16(%0 ret: &mut ram DmaBuf<u16> sret, %1 s: &mut ram [u16]) -> DmaBuf<u16> {
+bb0:
+  %2: &mut ram &mut [u16] = field %0, s
+  store.ram %2, %1
+  %3: &mut ram u8 = field %0, size
+  store.ram %3, 2
+  ret
+}
+
+fn hal.traits.dma_buffer32(%0 ret: &mut ram DmaBuf<u32> sret, %1 s: &mut ram [u32]) -> DmaBuf<u32> {
+bb0:
+  %2: &mut ram &mut [u32] = field %0, s
+  store.ram %2, %1
+  %3: &mut ram u8 = field %0, size
+  store.ram %3, 4
+  ret
+}
+
+fn fmt.add_str[ram,flash](%0 w: &mut ram Writer, %1 s: &flash [u8]) {
+  var %6 b: u8
+bb0:
+  %2: usize = len %1
+  %3: usize = copy 0
+  br bb1
+bb1:
+  %4: bool = lt %3, %2
+  cbr %4, bb2, bb3
+bb2:
+  %5: &flash u8 = elem %1, %3
+  %7: u8 = load.flash %5
+  %6: u8 = copy %7
+  call @fmt.put(%0, %6)
+  %3: usize = add %3, 1
+  br bb1
+bb3:
+  ret
+}
+--- exit 0

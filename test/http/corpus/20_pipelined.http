@@ -1,0 +1,7 @@
+GET /a HTTP/1.1
+Host: mote.local
+
+GET /b?n=2 HTTP/1.1
+Host: mote.local
+Connection: close
+

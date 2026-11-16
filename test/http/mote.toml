@@ -1,0 +1,13 @@
+# test/http (docs/http.md §8): std.http's reader against the corpus of
+# raw requests in corpus/, and its keep-alive loop under the full
+# executor, on the RP2040.
+[project]
+name = "http"
+
+[target]
+device = "rp2040"
+
+# read_request is generic in the stream and the buffer's size: one
+# instance here, of about a kilobyte (docs/http.md §7).
+[build]
+mono_budget = 2048

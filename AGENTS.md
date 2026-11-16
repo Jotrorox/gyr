@@ -73,6 +73,8 @@ is the short version of the rules both of them set.
 | fuzz the lexer / parser / checker / middle end / backend / formatter / language server | `CMD=lex ./test/fuzz_lex.sh 60` (or `parse`, `check`, `ir`; `CMD=build ARGS="--target attiny85 --asm"`, or `--target rp2040`; `CMD=fmt ARGS="-o -"`; `CMD=lsp`) |
 | fuzz `from_bytes` and `Framed` inside the simulator, a new seed per run | `./test/fuzz_bytes.sh 60` (`SEED=a,b,c` for one seed) |
 | run the `#[test]` functions of every `tests/` directory under a path (or of the files given), in the simulator | `./mote test std` (`--until 10ms`: each test's cycle limit; `--target`, `--target rp2040` on the Cortex-M simulator); `./mote test std/drivers/sht40` for one driver |
+| std.http's reader against the corpus of 40 raw requests (`test/http/corpus/*.http`, read into flash at comptime), whole, a byte a read and seven a read, against `test/http/corpus.txt`; the keep-alive server's size (≤ 16 KB with executor and pipe) / its tests alone / the keep-alive loop and its timeout on the full executor | `sh test/http/run.sh ./mote . [rp2350]`, `./mote test std/http`, `./test/run.sh test/http/keepalive` |
+| the buffer formatter's flash cost: `fmt.write` with every 32-bit conversion ≤ 1024 bytes on the RP2040 and the RP2350, the ATmega328P's recorded (`UPDATE=1` rewrites `test/fmt/write/size.txt`) / its tests | `sh test/fmt/write/size.sh ./mote .`, `./mote test std/fmt` |
 | affine DMA's Done lines on both parts: UART over DMA with the core asleep (over the VCD), RX, a copy, a cancelled wait, a PIO stream fed by DMA, the model's registers, the profile, the write hook; the cache hooks recorded | `test/dma/run.sh ./mote .`, `test/dma/hooks.sh ./mote . rp2350` |
 | type-check without code generation, and its speed against doc.pdf's 300 ms | `./mote check FILE`, `bench/check.sh` (`UPDATE=1` rewrites `bench/check.txt`) |
 | each core's program and the statics it reaches (core blocks) | `./mote check --cores FILE` (`mote size`, `mote stack`: a line per core) |
@@ -305,6 +307,18 @@ dependencies, `use drivers.x` reaching them first, the git cache, the
 the one spec of a package's `requires` and `tier`: their grammar, the
 tier presets, and the check against a manifest's `CAPS`, docs/manifest.md §17), and
 docs/manifest.md §15 of `#[reset(V)]`;
+`docs/fmt.md` §9 is the spec of the Tier 1 buffer formatter
+(`std/fmt/write.mt`: `fmt.write`, `fmt.text`, the Writer's conversions;
+format calls, `format_call` in `src/check.c` and `fmt_piece` in
+`src/fmt.c`; the capability rule that refuses it on a part without
+datastacks, in `src/manifest.c`; `test/fmt/write/size.sh`);
+`docs/http.md` is the spec of `std.http` (`std/http/http.mt`: the request
+reader and its views over the task's buffer, keep-alive, the response
+writers, chunked responses, the client), of `std.stream` (the transport
+trait `std.net`'s TcpStream implements) and `std.test.pipe` (a stream in
+memory), of the corpus and scripts of `test/http/`, and of a constant
+that names a variant as a pattern (`pat` in `src/ir_lower.c`), with a
+`[T]` constant's length in docs/comptime.md §4;
 `docs/debug.md` is the spec of `src/elf.c`, `src/dwarf.c`, `src/elf_read.c`,
 `src/debug.c`, `src/gdbstub.c` and `src/dap_gdb.c` (the ELF file beside every image and
 its DWARF 5 lines, ranges and Arm frames, the line records the backends

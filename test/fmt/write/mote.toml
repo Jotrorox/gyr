@@ -1,0 +1,8 @@
+# test/fmt/write (docs/fmt.md §9): the buffer formatter's golden cases, on
+# the RP2040; err_tier0.mt names the ATtiny85 itself and avr.mt the
+# ATmega328P.
+[project]
+name = "fmt_write"
+
+[target]
+device = "rp2040"

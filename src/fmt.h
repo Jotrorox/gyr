@@ -67,6 +67,13 @@ struct fmt_table {
  * Returns the number of placeholders, or -1 with a message in err. */
 int fmt_scan(const char *text, size_t len, char *err, size_t errlen);
 
+/* The next piece of a format string that passed fmt_scan, from *s on (the
+ * buffer formatter's pieces, docs/fmt.md §9): 1 for a run of literal
+ * text, copied to out as written but with "{{" and "}}" as one brace
+ * (escapes stay escapes; at most cap bytes), its length in *n; 2 for a
+ * placeholder, its spec ('d', 'x', 'X', 'b') in *spec; 0 at the end. */
+int fmt_piece(const char **s, const char *e, char *out, size_t cap, size_t *n, char *spec);
+
 /* Adds a site with the next ID and returns it, or NULL when the table
  * has FMT_MAX_SITES already. text and loc are copied. */
 struct fmt_site *fmt_add(struct fmt_table *t, int level, const char *text, size_t len,

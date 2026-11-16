@@ -1,0 +1,12 @@
+# test/http/keepalive (docs/http.md §5, §8.3): doc.pdf's serve loop on the
+# RP2040's full executor, over std.test.pipe.
+[project]
+name = "http_keepalive"
+
+[target]
+device = "rp2040"
+
+# serve's read_request, respond and respond_fmt are instances of the
+# stream's type and the buffer's size (docs/http.md §7).
+[build]
+mono_budget = 2048

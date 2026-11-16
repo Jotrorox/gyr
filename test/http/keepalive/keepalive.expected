@@ -1,0 +1,527 @@
+task main: 2480 bytes x 1 slot = 2480 bytes (@main.slots, poll main.poll)
+  0   1  tag: u8
+  1   1  log: Log<Tx<115200>>
+  4 548  a: Pipe<512>
+552 548  b: Pipe<512>
+1100 548  c: Pipe<512>
+1648 832  fut0: serve.state
+         1648   1  tag: u8
+         1649   2  ret: Ended
+         1652   4  conn: &mut ram Pipe<512>
+         1651   1  e.requests: u8
+         1656   1  e.timeout: bool
+         1658 258  buf: [u8; ..256]
+         1916  48  s1: Result<Request, Timeout>
+         1964  44  req: Request
+         2008  12  s3: (Method, &[u8])
+         2020 136  t: Text<128>
+         2156  12  w: Writer
+         2168 200  fut0: std.http.read_request<Pipe<512>, 256>.state
+                  2168   1  tag: u8
+                  2172  44  ret: Request
+                  2216   4  conn: &mut ram Pipe<512>
+                  2220   4  buf: &mut ram [u8; ..256]
+                  2224   4  have: usize
+                  2228   4  at: usize
+                  2232   4  end: usize
+                  2236   4  scan: usize
+                  2240  44  h.8: Parsed
+                  2284   8  s3: Result<usize, Error>
+                  2292  44  h: Parsed
+                  2169   2  s12: Result<u8, Error>
+                  2336   8  s14: Option<usize>
+                  2344  24  fut0: std.test.pipe.read<512>.state
+                           2344   1  tag: u8
+                           2348   8  ret: Result<usize, Error>
+                           2356   4  p: &mut ram Pipe<512>
+                           2360   8  buf: &mut ram [u8]
+         1964   8  fut1: exec.full.timeout_wait.state  (shares bytes with req)
+                  1964   1  tag: u8
+                  1968   4  at: u32
+         2168 164  fut2: std.http.respond<Pipe<512>>[ram,flash,flash].state  (shares bytes with fut0)
+                  2168   1  tag: u8
+                  2172   4  conn: &mut ram Pipe<512>
+                  2170   2  status: u16
+                  2176   8  ctype: &flash [u8]
+                  2184   8  body: &flash [u8]
+                  2172 160  fut0: std.http.send<Pipe<512>>[ram,flash,flash,flash].state  (shares bytes with conn, ctype, body)
+                           2172   1  tag: u8
+                           2176   4  conn: &mut ram Pipe<512>
+                           2174   2  status: u16
+                           2180   8  ctype: &flash [u8]
+                           2188   8  lines: &flash [u8]
+                           2196   8  body: &flash [u8]
+                           2204 128  h: [u8; 128]
+                           2176  16  fut0: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines)
+                                    2176   1  tag: u8
+                                    2177   2  ret: Result<(), Error>
+                                    2180   4  p: &mut ram Pipe<512>
+                                    2184   8  data: &flash [u8]
+                           2176  16  fut1: std.test.pipe.write<512>.state  (shares bytes with conn, ctype, lines, fut0)
+                                    2176   1  tag: u8
+                                    2177   2  ret: Result<(), Error>
+                                    2180   4  p: &mut ram Pipe<512>
+                                    2184   8  data: &ram [u8]
+                           2180  16  fut2: std.test.pipe.write<512>.state  (shares bytes with ctype, lines, fut0, fut1)
+                                    2180   1  tag: u8
+                                    2181   2  ret: Result<(), Error>
+                                    2184   4  p: &mut ram Pipe<512>
+                                    2188   8  data: &ram [u8]
+                           2176  16  fut3: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines, fut0, fut1, fut2)
+                                    2176   1  tag: u8
+                                    2177   2  ret: Result<(), Error>
+                                    2180   4  p: &mut ram Pipe<512>
+                                    2184   8  data: &flash [u8]
+         2168 312  fut3: std.http.respond_fmt<Pipe<512>>[ram,flash].state  (shares bytes with fut0, fut2)
+                  2168   1  tag: u8
+                  2172   4  conn: &mut ram Pipe<512>
+                  2176   8  ctype: &flash [u8]
+                  2184 136  body: Text<128>
+                  2320 160  fut0: std.http.send<Pipe<512>>[ram,flash,flash,ram].state
+                           2320   1  tag: u8
+                           2324   4  conn: &mut ram Pipe<512>
+                           2328   8  ctype: &flash [u8]
+                           2336   8  lines: &flash [u8]
+                           2344   8  body: &ram [u8]
+                           2352 128  h: [u8; 128]
+                           2324  16  fut0: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines)
+                                    2324   1  tag: u8
+                                    2325   2  ret: Result<(), Error>
+                                    2328   4  p: &mut ram Pipe<512>
+                                    2332   8  data: &flash [u8]
+                           2324  16  fut1: std.test.pipe.write<512>.state  (shares bytes with conn, ctype, lines, fut0)
+                                    2324   1  tag: u8
+                                    2325   2  ret: Result<(), Error>
+                                    2328   4  p: &mut ram Pipe<512>
+                                    2332   8  data: &ram [u8]
+                           2328  16  fut2: std.test.pipe.write<512>.state  (shares bytes with ctype, lines, fut0, fut1)
+                                    2328   1  tag: u8
+                                    2329   2  ret: Result<(), Error>
+                                    2332   4  p: &mut ram Pipe<512>
+                                    2336   8  data: &ram [u8]
+                           2324  16  fut3: std.test.pipe.write<512>.state  (shares bytes with conn, ctype, lines, fut0, fut1, fut2)
+                                    2324   1  tag: u8
+                                    2325   2  ret: Result<(), Error>
+                                    2328   4  p: &mut ram Pipe<512>
+                                    2332   8  data: &ram [u8]
+         2168 168  fut4: std.http.refuse<Pipe<512>>.state  (shares bytes with fut0, fut2, fut3)
+                  2168   1  tag: u8
+                  2172   4  conn: &mut ram Pipe<512>
+                  2169   1  e: Error
+                  2172 164  fut0: std.http.respond_with<Pipe<512>>[ram,flash,flash,flash].state  (shares bytes with conn)
+                           2172   1  tag: u8
+                           2176   4  conn: &mut ram Pipe<512>
+                           2174   2  status: u16
+                           2180   8  ctype: &flash [u8]
+                           2188   8  lines: &flash [u8]
+                           2196   8  body: &flash [u8]
+                           2176 160  fut0: std.http.send<Pipe<512>>[ram,flash,flash,flash].state  (shares bytes with conn, ctype, lines, body)
+                                    2176   1  tag: u8
+                                    2180   4  conn: &mut ram Pipe<512>
+                                    2178   2  status: u16
+                                    2184   8  ctype: &flash [u8]
+                                    2192   8  lines: &flash [u8]
+                                    2200   8  body: &flash [u8]
+                                    2208 128  h: [u8; 128]
+                                    2180  16  fut0: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines)
+                                             2180   1  tag: u8
+                                             2181   2  ret: Result<(), Error>
+                                             2184   4  p: &mut ram Pipe<512>
+                                             2188   8  data: &flash [u8]
+                                    2180  16  fut1: std.test.pipe.write<512>.state  (shares bytes with conn, ctype, lines, fut0)
+                                             2180   1  tag: u8
+                                             2181   2  ret: Result<(), Error>
+                                             2184   4  p: &mut ram Pipe<512>
+                                             2188   8  data: &ram [u8]
+                                    2184  16  fut2: std.test.pipe.write<512>.state  (shares bytes with ctype, lines, fut0, fut1)
+                                             2184   1  tag: u8
+                                             2185   2  ret: Result<(), Error>
+                                             2188   4  p: &mut ram Pipe<512>
+                                             2192   8  data: &ram [u8]
+                                    2180  16  fut3: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines, fut0, fut1, fut2)
+                                             2180   1  tag: u8
+                                             2181   2  ret: Result<(), Error>
+                                             2184   4  p: &mut ram Pipe<512>
+                                             2188   8  data: &flash [u8]
+         2168 164  fut5: std.http.respond<Pipe<512>>[ram,flash,flash].state  (shares bytes with fut0, fut2, fut3, fut4)
+                  2168   1  tag: u8
+                  2172   4  conn: &mut ram Pipe<512>
+                  2170   2  status: u16
+                  2176   8  ctype: &flash [u8]
+                  2184   8  body: &flash [u8]
+                  2172 160  fut0: std.http.send<Pipe<512>>[ram,flash,flash,flash].state  (shares bytes with conn, ctype, body)
+                           2172   1  tag: u8
+                           2176   4  conn: &mut ram Pipe<512>
+                           2174   2  status: u16
+                           2180   8  ctype: &flash [u8]
+                           2188   8  lines: &flash [u8]
+                           2196   8  body: &flash [u8]
+                           2204 128  h: [u8; 128]
+                           2176  16  fut0: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines)
+                                    2176   1  tag: u8
+                                    2177   2  ret: Result<(), Error>
+                                    2180   4  p: &mut ram Pipe<512>
+                                    2184   8  data: &flash [u8]
+                           2176  16  fut1: std.test.pipe.write<512>.state  (shares bytes with conn, ctype, lines, fut0)
+                                    2176   1  tag: u8
+                                    2177   2  ret: Result<(), Error>
+                                    2180   4  p: &mut ram Pipe<512>
+                                    2184   8  data: &ram [u8]
+                           2180  16  fut2: std.test.pipe.write<512>.state  (shares bytes with ctype, lines, fut0, fut1)
+                                    2180   1  tag: u8
+                                    2181   2  ret: Result<(), Error>
+                                    2184   4  p: &mut ram Pipe<512>
+                                    2188   8  data: &ram [u8]
+                           2176  16  fut3: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines, fut0, fut1, fut2)
+                                    2176   1  tag: u8
+                                    2177   2  ret: Result<(), Error>
+                                    2180   4  p: &mut ram Pipe<512>
+                                    2184   8  data: &flash [u8]
+1648 832  fut1: serve.state  (shares bytes with fut0)
+         1648   1  tag: u8
+         1649   2  ret: Ended
+         1652   4  conn: &mut ram Pipe<512>
+         1651   1  e.requests: u8
+         1656   1  e.timeout: bool
+         1658 258  buf: [u8; ..256]
+         1916  48  s1: Result<Request, Timeout>
+         1964  44  req: Request
+         2008  12  s3: (Method, &[u8])
+         2020 136  t: Text<128>
+         2156  12  w: Writer
+         2168 200  fut0: std.http.read_request<Pipe<512>, 256>.state
+                  2168   1  tag: u8
+                  2172  44  ret: Request
+                  2216   4  conn: &mut ram Pipe<512>
+                  2220   4  buf: &mut ram [u8; ..256]
+                  2224   4  have: usize
+                  2228   4  at: usize
+                  2232   4  end: usize
+                  2236   4  scan: usize
+                  2240  44  h.8: Parsed
+                  2284   8  s3: Result<usize, Error>
+                  2292  44  h: Parsed
+                  2169   2  s12: Result<u8, Error>
+                  2336   8  s14: Option<usize>
+                  2344  24  fut0: std.test.pipe.read<512>.state
+                           2344   1  tag: u8
+                           2348   8  ret: Result<usize, Error>
+                           2356   4  p: &mut ram Pipe<512>
+                           2360   8  buf: &mut ram [u8]
+         1964   8  fut1: exec.full.timeout_wait.state  (shares bytes with req)
+                  1964   1  tag: u8
+                  1968   4  at: u32
+         2168 164  fut2: std.http.respond<Pipe<512>>[ram,flash,flash].state  (shares bytes with fut0)
+                  2168   1  tag: u8
+                  2172   4  conn: &mut ram Pipe<512>
+                  2170   2  status: u16
+                  2176   8  ctype: &flash [u8]
+                  2184   8  body: &flash [u8]
+                  2172 160  fut0: std.http.send<Pipe<512>>[ram,flash,flash,flash].state  (shares bytes with conn, ctype, body)
+                           2172   1  tag: u8
+                           2176   4  conn: &mut ram Pipe<512>
+                           2174   2  status: u16
+                           2180   8  ctype: &flash [u8]
+                           2188   8  lines: &flash [u8]
+                           2196   8  body: &flash [u8]
+                           2204 128  h: [u8; 128]
+                           2176  16  fut0: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines)
+                                    2176   1  tag: u8
+                                    2177   2  ret: Result<(), Error>
+                                    2180   4  p: &mut ram Pipe<512>
+                                    2184   8  data: &flash [u8]
+                           2176  16  fut1: std.test.pipe.write<512>.state  (shares bytes with conn, ctype, lines, fut0)
+                                    2176   1  tag: u8
+                                    2177   2  ret: Result<(), Error>
+                                    2180   4  p: &mut ram Pipe<512>
+                                    2184   8  data: &ram [u8]
+                           2180  16  fut2: std.test.pipe.write<512>.state  (shares bytes with ctype, lines, fut0, fut1)
+                                    2180   1  tag: u8
+                                    2181   2  ret: Result<(), Error>
+                                    2184   4  p: &mut ram Pipe<512>
+                                    2188   8  data: &ram [u8]
+                           2176  16  fut3: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines, fut0, fut1, fut2)
+                                    2176   1  tag: u8
+                                    2177   2  ret: Result<(), Error>
+                                    2180   4  p: &mut ram Pipe<512>
+                                    2184   8  data: &flash [u8]
+         2168 312  fut3: std.http.respond_fmt<Pipe<512>>[ram,flash].state  (shares bytes with fut0, fut2)
+                  2168   1  tag: u8
+                  2172   4  conn: &mut ram Pipe<512>
+                  2176   8  ctype: &flash [u8]
+                  2184 136  body: Text<128>
+                  2320 160  fut0: std.http.send<Pipe<512>>[ram,flash,flash,ram].state
+                           2320   1  tag: u8
+                           2324   4  conn: &mut ram Pipe<512>
+                           2328   8  ctype: &flash [u8]
+                           2336   8  lines: &flash [u8]
+                           2344   8  body: &ram [u8]
+                           2352 128  h: [u8; 128]
+                           2324  16  fut0: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines)
+                                    2324   1  tag: u8
+                                    2325   2  ret: Result<(), Error>
+                                    2328   4  p: &mut ram Pipe<512>
+                                    2332   8  data: &flash [u8]
+                           2324  16  fut1: std.test.pipe.write<512>.state  (shares bytes with conn, ctype, lines, fut0)
+                                    2324   1  tag: u8
+                                    2325   2  ret: Result<(), Error>
+                                    2328   4  p: &mut ram Pipe<512>
+                                    2332   8  data: &ram [u8]
+                           2328  16  fut2: std.test.pipe.write<512>.state  (shares bytes with ctype, lines, fut0, fut1)
+                                    2328   1  tag: u8
+                                    2329   2  ret: Result<(), Error>
+                                    2332   4  p: &mut ram Pipe<512>
+                                    2336   8  data: &ram [u8]
+                           2324  16  fut3: std.test.pipe.write<512>.state  (shares bytes with conn, ctype, lines, fut0, fut1, fut2)
+                                    2324   1  tag: u8
+                                    2325   2  ret: Result<(), Error>
+                                    2328   4  p: &mut ram Pipe<512>
+                                    2332   8  data: &ram [u8]
+         2168 168  fut4: std.http.refuse<Pipe<512>>.state  (shares bytes with fut0, fut2, fut3)
+                  2168   1  tag: u8
+                  2172   4  conn: &mut ram Pipe<512>
+                  2169   1  e: Error
+                  2172 164  fut0: std.http.respond_with<Pipe<512>>[ram,flash,flash,flash].state  (shares bytes with conn)
+                           2172   1  tag: u8
+                           2176   4  conn: &mut ram Pipe<512>
+                           2174   2  status: u16
+                           2180   8  ctype: &flash [u8]
+                           2188   8  lines: &flash [u8]
+                           2196   8  body: &flash [u8]
+                           2176 160  fut0: std.http.send<Pipe<512>>[ram,flash,flash,flash].state  (shares bytes with conn, ctype, lines, body)
+                                    2176   1  tag: u8
+                                    2180   4  conn: &mut ram Pipe<512>
+                                    2178   2  status: u16
+                                    2184   8  ctype: &flash [u8]
+                                    2192   8  lines: &flash [u8]
+                                    2200   8  body: &flash [u8]
+                                    2208 128  h: [u8; 128]
+                                    2180  16  fut0: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines)
+                                             2180   1  tag: u8
+                                             2181   2  ret: Result<(), Error>
+                                             2184   4  p: &mut ram Pipe<512>
+                                             2188   8  data: &flash [u8]
+                                    2180  16  fut1: std.test.pipe.write<512>.state  (shares bytes with conn, ctype, lines, fut0)
+                                             2180   1  tag: u8
+                                             2181   2  ret: Result<(), Error>
+                                             2184   4  p: &mut ram Pipe<512>
+                                             2188   8  data: &ram [u8]
+                                    2184  16  fut2: std.test.pipe.write<512>.state  (shares bytes with ctype, lines, fut0, fut1)
+                                             2184   1  tag: u8
+                                             2185   2  ret: Result<(), Error>
+                                             2188   4  p: &mut ram Pipe<512>
+                                             2192   8  data: &ram [u8]
+                                    2180  16  fut3: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines, fut0, fut1, fut2)
+                                             2180   1  tag: u8
+                                             2181   2  ret: Result<(), Error>
+                                             2184   4  p: &mut ram Pipe<512>
+                                             2188   8  data: &flash [u8]
+         2168 164  fut5: std.http.respond<Pipe<512>>[ram,flash,flash].state  (shares bytes with fut0, fut2, fut3, fut4)
+                  2168   1  tag: u8
+                  2172   4  conn: &mut ram Pipe<512>
+                  2170   2  status: u16
+                  2176   8  ctype: &flash [u8]
+                  2184   8  body: &flash [u8]
+                  2172 160  fut0: std.http.send<Pipe<512>>[ram,flash,flash,flash].state  (shares bytes with conn, ctype, body)
+                           2172   1  tag: u8
+                           2176   4  conn: &mut ram Pipe<512>
+                           2174   2  status: u16
+                           2180   8  ctype: &flash [u8]
+                           2188   8  lines: &flash [u8]
+                           2196   8  body: &flash [u8]
+                           2204 128  h: [u8; 128]
+                           2176  16  fut0: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines)
+                                    2176   1  tag: u8
+                                    2177   2  ret: Result<(), Error>
+                                    2180   4  p: &mut ram Pipe<512>
+                                    2184   8  data: &flash [u8]
+                           2176  16  fut1: std.test.pipe.write<512>.state  (shares bytes with conn, ctype, lines, fut0)
+                                    2176   1  tag: u8
+                                    2177   2  ret: Result<(), Error>
+                                    2180   4  p: &mut ram Pipe<512>
+                                    2184   8  data: &ram [u8]
+                           2180  16  fut2: std.test.pipe.write<512>.state  (shares bytes with ctype, lines, fut0, fut1)
+                                    2180   1  tag: u8
+                                    2181   2  ret: Result<(), Error>
+                                    2184   4  p: &mut ram Pipe<512>
+                                    2188   8  data: &ram [u8]
+                           2176  16  fut3: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines, fut0, fut1, fut2)
+                                    2176   1  tag: u8
+                                    2177   2  ret: Result<(), Error>
+                                    2180   4  p: &mut ram Pipe<512>
+                                    2184   8  data: &flash [u8]
+1648 832  fut2: serve.state  (shares bytes with fut0, fut1)
+         1648   1  tag: u8
+         1649   2  ret: Ended
+         1652   4  conn: &mut ram Pipe<512>
+         1651   1  e.requests: u8
+         1656   1  e.timeout: bool
+         1658 258  buf: [u8; ..256]
+         1916  48  s1: Result<Request, Timeout>
+         1964  44  req: Request
+         2008  12  s3: (Method, &[u8])
+         2020 136  t: Text<128>
+         2156  12  w: Writer
+         2168 200  fut0: std.http.read_request<Pipe<512>, 256>.state
+                  2168   1  tag: u8
+                  2172  44  ret: Request
+                  2216   4  conn: &mut ram Pipe<512>
+                  2220   4  buf: &mut ram [u8; ..256]
+                  2224   4  have: usize
+                  2228   4  at: usize
+                  2232   4  end: usize
+                  2236   4  scan: usize
+                  2240  44  h.8: Parsed
+                  2284   8  s3: Result<usize, Error>
+                  2292  44  h: Parsed
+                  2169   2  s12: Result<u8, Error>
+                  2336   8  s14: Option<usize>
+                  2344  24  fut0: std.test.pipe.read<512>.state
+                           2344   1  tag: u8
+                           2348   8  ret: Result<usize, Error>
+                           2356   4  p: &mut ram Pipe<512>
+                           2360   8  buf: &mut ram [u8]
+         1964   8  fut1: exec.full.timeout_wait.state  (shares bytes with req)
+                  1964   1  tag: u8
+                  1968   4  at: u32
+         2168 164  fut2: std.http.respond<Pipe<512>>[ram,flash,flash].state  (shares bytes with fut0)
+                  2168   1  tag: u8
+                  2172   4  conn: &mut ram Pipe<512>
+                  2170   2  status: u16
+                  2176   8  ctype: &flash [u8]
+                  2184   8  body: &flash [u8]
+                  2172 160  fut0: std.http.send<Pipe<512>>[ram,flash,flash,flash].state  (shares bytes with conn, ctype, body)
+                           2172   1  tag: u8
+                           2176   4  conn: &mut ram Pipe<512>
+                           2174   2  status: u16
+                           2180   8  ctype: &flash [u8]
+                           2188   8  lines: &flash [u8]
+                           2196   8  body: &flash [u8]
+                           2204 128  h: [u8; 128]
+                           2176  16  fut0: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines)
+                                    2176   1  tag: u8
+                                    2177   2  ret: Result<(), Error>
+                                    2180   4  p: &mut ram Pipe<512>
+                                    2184   8  data: &flash [u8]
+                           2176  16  fut1: std.test.pipe.write<512>.state  (shares bytes with conn, ctype, lines, fut0)
+                                    2176   1  tag: u8
+                                    2177   2  ret: Result<(), Error>
+                                    2180   4  p: &mut ram Pipe<512>
+                                    2184   8  data: &ram [u8]
+                           2180  16  fut2: std.test.pipe.write<512>.state  (shares bytes with ctype, lines, fut0, fut1)
+                                    2180   1  tag: u8
+                                    2181   2  ret: Result<(), Error>
+                                    2184   4  p: &mut ram Pipe<512>
+                                    2188   8  data: &ram [u8]
+                           2176  16  fut3: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines, fut0, fut1, fut2)
+                                    2176   1  tag: u8
+                                    2177   2  ret: Result<(), Error>
+                                    2180   4  p: &mut ram Pipe<512>
+                                    2184   8  data: &flash [u8]
+         2168 312  fut3: std.http.respond_fmt<Pipe<512>>[ram,flash].state  (shares bytes with fut0, fut2)
+                  2168   1  tag: u8
+                  2172   4  conn: &mut ram Pipe<512>
+                  2176   8  ctype: &flash [u8]
+                  2184 136  body: Text<128>
+                  2320 160  fut0: std.http.send<Pipe<512>>[ram,flash,flash,ram].state
+                           2320   1  tag: u8
+                           2324   4  conn: &mut ram Pipe<512>
+                           2328   8  ctype: &flash [u8]
+                           2336   8  lines: &flash [u8]
+                           2344   8  body: &ram [u8]
+                           2352 128  h: [u8; 128]
+                           2324  16  fut0: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines)
+                                    2324   1  tag: u8
+                                    2325   2  ret: Result<(), Error>
+                                    2328   4  p: &mut ram Pipe<512>
+                                    2332   8  data: &flash [u8]
+                           2324  16  fut1: std.test.pipe.write<512>.state  (shares bytes with conn, ctype, lines, fut0)
+                                    2324   1  tag: u8
+                                    2325   2  ret: Result<(), Error>
+                                    2328   4  p: &mut ram Pipe<512>
+                                    2332   8  data: &ram [u8]
+                           2328  16  fut2: std.test.pipe.write<512>.state  (shares bytes with ctype, lines, fut0, fut1)
+                                    2328   1  tag: u8
+                                    2329   2  ret: Result<(), Error>
+                                    2332   4  p: &mut ram Pipe<512>
+                                    2336   8  data: &ram [u8]
+                           2324  16  fut3: std.test.pipe.write<512>.state  (shares bytes with conn, ctype, lines, fut0, fut1, fut2)
+                                    2324   1  tag: u8
+                                    2325   2  ret: Result<(), Error>
+                                    2328   4  p: &mut ram Pipe<512>
+                                    2332   8  data: &ram [u8]
+         2168 168  fut4: std.http.refuse<Pipe<512>>.state  (shares bytes with fut0, fut2, fut3)
+                  2168   1  tag: u8
+                  2172   4  conn: &mut ram Pipe<512>
+                  2169   1  e: Error
+                  2172 164  fut0: std.http.respond_with<Pipe<512>>[ram,flash,flash,flash].state  (shares bytes with conn)
+                           2172   1  tag: u8
+                           2176   4  conn: &mut ram Pipe<512>
+                           2174   2  status: u16
+                           2180   8  ctype: &flash [u8]
+                           2188   8  lines: &flash [u8]
+                           2196   8  body: &flash [u8]
+                           2176 160  fut0: std.http.send<Pipe<512>>[ram,flash,flash,flash].state  (shares bytes with conn, ctype, lines, body)
+                                    2176   1  tag: u8
+                                    2180   4  conn: &mut ram Pipe<512>
+                                    2178   2  status: u16
+                                    2184   8  ctype: &flash [u8]
+                                    2192   8  lines: &flash [u8]
+                                    2200   8  body: &flash [u8]
+                                    2208 128  h: [u8; 128]
+                                    2180  16  fut0: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines)
+                                             2180   1  tag: u8
+                                             2181   2  ret: Result<(), Error>
+                                             2184   4  p: &mut ram Pipe<512>
+                                             2188   8  data: &flash [u8]
+                                    2180  16  fut1: std.test.pipe.write<512>.state  (shares bytes with conn, ctype, lines, fut0)
+                                             2180   1  tag: u8
+                                             2181   2  ret: Result<(), Error>
+                                             2184   4  p: &mut ram Pipe<512>
+                                             2188   8  data: &ram [u8]
+                                    2184  16  fut2: std.test.pipe.write<512>.state  (shares bytes with ctype, lines, fut0, fut1)
+                                             2184   1  tag: u8
+                                             2185   2  ret: Result<(), Error>
+                                             2188   4  p: &mut ram Pipe<512>
+                                             2192   8  data: &ram [u8]
+                                    2180  16  fut3: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines, fut0, fut1, fut2)
+                                             2180   1  tag: u8
+                                             2181   2  ret: Result<(), Error>
+                                             2184   4  p: &mut ram Pipe<512>
+                                             2188   8  data: &flash [u8]
+         2168 164  fut5: std.http.respond<Pipe<512>>[ram,flash,flash].state  (shares bytes with fut0, fut2, fut3, fut4)
+                  2168   1  tag: u8
+                  2172   4  conn: &mut ram Pipe<512>
+                  2170   2  status: u16
+                  2176   8  ctype: &flash [u8]
+                  2184   8  body: &flash [u8]
+                  2172 160  fut0: std.http.send<Pipe<512>>[ram,flash,flash,flash].state  (shares bytes with conn, ctype, body)
+                           2172   1  tag: u8
+                           2176   4  conn: &mut ram Pipe<512>
+                           2174   2  status: u16
+                           2180   8  ctype: &flash [u8]
+                           2188   8  lines: &flash [u8]
+                           2196   8  body: &flash [u8]
+                           2204 128  h: [u8; 128]
+                           2176  16  fut0: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines)
+                                    2176   1  tag: u8
+                                    2177   2  ret: Result<(), Error>
+                                    2180   4  p: &mut ram Pipe<512>
+                                    2184   8  data: &flash [u8]
+                           2176  16  fut1: std.test.pipe.write<512>.state  (shares bytes with conn, ctype, lines, fut0)
+                                    2176   1  tag: u8
+                                    2177   2  ret: Result<(), Error>
+                                    2180   4  p: &mut ram Pipe<512>
+                                    2184   8  data: &ram [u8]
+                           2180  16  fut2: std.test.pipe.write<512>.state  (shares bytes with ctype, lines, fut0, fut1)
+                                    2180   1  tag: u8
+                                    2181   2  ret: Result<(), Error>
+                                    2184   4  p: &mut ram Pipe<512>
+                                    2188   8  data: &ram [u8]
+                           2176  16  fut3: std.test.pipe.write<512>[ram,flash].state  (shares bytes with conn, ctype, lines, fut0, fut1, fut2)
+                                    2176   1  tag: u8
+                                    2177   2  ret: Result<(), Error>
+                                    2180   4  p: &mut ram Pipe<512>
+                                    2184   8  data: &flash [u8]
+1 task, 1 slot, 1 of 32 wakers (the full executor), 2480 bytes
+--- exit 0

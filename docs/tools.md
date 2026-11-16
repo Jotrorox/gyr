@@ -46,7 +46,8 @@ in Phase 1 (exit 2): there is no host backend and no on-device runner.
   `drivers/sht40/tests/sim.mt` is one, and so are the standard library's
   own, `std/<module>/tests/` (`std/bytes/tests`, `std/crc16/tests`,
   `std/fmt/tests`, `std/test/tests`, `std/drivers/sht40/tests`, and
-  `std/collections/tests`, the built-in `Pool`'s, docs/bytes.md §5.2). A
+  `std/collections/tests`, the built-in `Pool`'s, docs/bytes.md §5.2;
+  `std/net/tests`, the TCP/IP stack's on the RP2350, docs/net.md §10). A
   directory with no test directory is an error. With no PATH, it is the current directory.
 - **Files** given are together the root module of one more image (the
   golden cases of `test/testing/` are single files).

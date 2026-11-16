@@ -27,7 +27,7 @@
 #define ROOTS_MAX_SUMMARY 64    /* entries per summary list */
 #define ROOTS_MAX_INSTANCES 32  /* root patterns per function */
 #define ROOTS_MAX_LOCALS 1024   /* local declarations per function */
-#define ROOTS_MAX_EVENTS 512    /* static truncations and escapes */
+#define ROOTS_MAX_EVENTS 4096   /* static truncations and escapes */
 #define ROOTS_MAX_PARAMS 32
 #define ROOTS_MAX_TEV 64        /* truncations per block, for T3 */
 #define ROOTS_MAX_FNVALS 256    /* functions used as values */

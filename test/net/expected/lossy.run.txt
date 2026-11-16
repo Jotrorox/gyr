@@ -1,0 +1,4 @@
+log info  echoed 4000 bytes, 0 wrong
+log info  end of stream true
+log info  0 connections left
+--- exit 0

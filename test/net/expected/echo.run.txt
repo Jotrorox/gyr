@@ -1,0 +1,5 @@
+log info  connected from port 63624
+log info  echoed 12 bytes, the last 10
+log info  1 connections left
+log info  0 connections left
+--- exit 0

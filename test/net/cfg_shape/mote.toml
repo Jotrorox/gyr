@@ -1,0 +1,9 @@
+# test/net/cfg_shape (docs/net.md §3): [memory] net is a table.
+[project]
+name = "cfg_shape"
+
+[target]
+device = "rp2350"
+
+[memory]
+net = "16 connections"

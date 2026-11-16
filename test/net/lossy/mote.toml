@@ -1,0 +1,10 @@
+# test/net/lossy (docs/net.md §10): the stack's task on the executor over
+# a loopback device that loses every seventh frame.
+[project]
+name = "lossy"
+
+[target]
+device = "rp2350"
+
+[memory]
+net = { connections = 4, rx = "512 B", tx = "512 B" }

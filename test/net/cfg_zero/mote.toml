@@ -1,0 +1,9 @@
+# test/net/cfg_zero (docs/net.md §3): a stack for no connections.
+[project]
+name = "cfg_zero"
+
+[target]
+device = "rp2350"
+
+[memory]
+net = { connections = 0 }

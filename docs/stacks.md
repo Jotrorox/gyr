@@ -318,7 +318,9 @@ the tops being u16 offsets) in mote.toml declares the region
 a part with `CAPS.datastacks` gets a quarter of the part's RAM (512 B on
 the ATmega328P; the RP2040's quarter, cut to 65535), rounded down to the
 alignment. `stacks = { name = "N KB", … }` pins named stacks in the
-region (§11.1); other keys of `[memory]` are errors.
+region (§11.1); `net = { connections = N, … }` sizes std.net's statics,
+which are not in the region (docs/net.md §3); other keys of `[memory]`
+are errors.
 
 A growing array on a part whose `CAPS.datastacks` is false is an error
 naming the part: "'xs' needs a data stack, and the attiny85 has none

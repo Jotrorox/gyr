@@ -1,0 +1,11 @@
+# std.net's example (docs/net.md §11): the TCP echo server, on the RP2350.
+[project]
+name = "echo"
+
+[target]
+device = "rp2350"
+
+# Sixteen connections, the number docs/net.md §3 and the plan's RAM line
+# are stated for.
+[memory]
+net = { connections = 16, rx = "536 B", tx = "536 B" }

@@ -15,6 +15,7 @@
 #include "modreq.h"
 
 #include "ast.h"
+#include "comptime.h"
 #include "diag.h"
 #include "resolve.h"
 
@@ -124,4 +125,47 @@ int modules_require(struct program *p)
 		errors++;
 	}
 	return errors;
+}
+
+/* [memory] net (docs/net.md §3). net.mem's CONNECTIONS, RX, TX, SOCKETS and
+ * UDP are array lengths, which the type checker folds from the tree, so
+ * the configured value is put into the tree: the constant's initialiser,
+ * an integer literal, is made to span the number in a source text made
+ * here, named after where the number came from. */
+void modules_configure(struct program *p)
+{
+	const struct module *m = NULL;
+	for (uint32_t i = 0; i < p->nmods && !m; i++)
+		if (p->mods[i]->std && !strcmp(p->mods[i]->name, "net.mem"))
+			m = p->mods[i];
+	if (!m)
+		return;
+	ct_toml_net(p, &p->cfg);
+	static const char *const names[] = {"CONNECTIONS", "RX", "TX", "SOCKETS", "UDP"};
+	const uint32_t vals[] = {p->cfg.net.connections, p->cfg.net.rx, p->cfg.net.tx,
+				 p->cfg.net.sockets, p->cfg.net.udp};
+	char text[96];
+	uint32_t at[5], end[5], len = 0;
+	for (uint32_t k = 0; k < 5; k++) {
+		at[k] = len;
+		len += (uint32_t)snprintf(text + len, sizeof text - len, "%u", vals[k]);
+		end[k] = len;
+		text[len++] = '\n';
+	}
+	text[len] = '\0';
+	uint32_t file = 0;
+	int made = 0;
+	for (uint32_t k = 0; k < 5; k++) {
+		/* the tree is the program's own: binding() only reads it */
+		struct node *x = (struct node *)binding(m, names[k]);
+		if (!vals[k] || !x || x->kind != N_INT)
+			continue;
+		if (!made) {
+			file = diag_add_file("mote.toml ([memory] net)", text, len);
+			made = 1;
+		}
+		x->sp.file = file;
+		x->sp.start = at[k];
+		x->sp.end = end[k];
+	}
 }

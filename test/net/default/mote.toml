@@ -1,0 +1,7 @@
+# test/net/default (docs/net.md §3): a program without [memory] net gets
+# net.mem's own sizes: four connections of 536 B each way.
+[project]
+name = "default"
+
+[target]
+device = "rp2350"

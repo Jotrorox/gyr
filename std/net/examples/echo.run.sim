@@ -1,0 +1,3 @@
+# mote: sim echo.mt
+until 13s
+expect stop sleep

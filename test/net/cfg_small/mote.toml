@@ -1,0 +1,9 @@
+# test/net/cfg_small (docs/net.md §3): buffers too small and too large.
+[project]
+name = "cfg_small"
+
+[target]
+device = "rp2350"
+
+[memory]
+net = { connections = 4, rx = "16 B", tx = "32 KB", udp = "2 KB" }

@@ -162,6 +162,7 @@ struct thumb_image {
 	uint32_t ram_end;         /* the end of SRAM */
 	uint32_t stack_top;       /* the initial MSP: CORTEX.stacks[0] less the reserved bytes */
 	uint32_t reserved;        /* bytes kept below CORTEX.stacks[0] (docs/thumb.md §7) */
+	uint32_t net_connections; /* [memory] net's connections, or net.mem's own (docs/net.md §3) */
 	uint32_t trap_word;       /* address of the trap word, 0 when there is none */
 	uint32_t vec_words;       /* words of the vector table (the MSP included) */
 	uint8_t v8m;              /* built for ARMv8-M Main (docs/thumb.md §6.10) */

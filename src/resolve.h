@@ -98,6 +98,14 @@ struct module {
  * §2), read with the rest of mote.toml by comptime_run(). */
 #define CFG_MAX_CLOCKS 8
 #define CFG_MAX_PINNED 8
+/* [memory] net (docs/net.md §3): its limits, and the connections of a
+ * program without the key (net.mem's CONNECTIONS). */
+#define NET_MAX_CONNECTIONS 32
+#define NET_MAX_SOCKETS 8
+#define NET_MIN_BUF 64
+#define NET_MAX_BUF 16384
+#define NET_MAX_UDP 1472
+#define NET_DEFAULT_CONNECTIONS 4
 struct project_cfg {
 	char device[32];             /* [target] device; "" when not given */
 	uint32_t clock;              /* [target] clock in Hz; 0 when not given */
@@ -119,6 +127,11 @@ struct project_cfg {
 		uint32_t bytes;
 		span sp;
 	} pinned[CFG_MAX_PINNED];
+	/* [memory] net: std.net's buffers (docs/net.md §3). A field is 0 when
+	 * not given: net.mem's own constant stands. */
+	struct {
+		uint32_t connections, rx, tx, sockets, udp;
+	} net;
 	uint8_t exec;                /* [std] exec: CFG_EXEC_* (docs/exec.md §14.1) */
 	uint8_t core_exec[4];        /* [core.N] exec: CFG_EXEC_* (docs/cores.md §2) */
 	uint32_t tick_us;            /* [std] tick in microseconds; 0 when not given */

@@ -148,3 +148,23 @@ pub trait Dma {
     async fn send(&mut self, buf: DmaBuf<u8>, to: DmaTarget) -> DmaBuf<u8>
     async fn receive(&mut self, buf: DmaBuf<u8>, at: DmaTarget) -> DmaBuf<u8>
 }
+
+// ---- network devices (docs/net.md §4) -------------------------------------------
+
+// A device that sends and receives Ethernet frames: destination, source,
+// EtherType and payload, 14 to 1514 bytes, without the frame check
+// sequence (the device adds and checks it, if its medium has one). std.net
+// is written against it and nothing else: a wired MAC, a Wi-Fi driver's
+// raw transmit and receive, a simulator's model of either.
+//
+// send returns when the device has taken the frame (copied it, or sent
+// it); frames go out in the order they were sent. recv waits for the next
+// frame, writes it to buf (cleared first) and gives its length, buf's
+// length after the call. A frame the device could not keep is lost
+// silently, as on any network. recv must be safe to cancel: the stack
+// waits on it in a select, and a cancelled recv has either handed over a
+// whole frame or left it with the device.
+pub trait NetDevice {
+    async fn send(&mut self, frame: &[u8])
+    async fn recv(&mut self, buf: &mut [u8; ..1514]) -> usize
+}

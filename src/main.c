@@ -49,6 +49,10 @@ static const char usage_text[] =
 	"  cparse   print the declarations, constants and layouts of C headers\n"
 	"           (docs/cparse.md; -I DIR, -D NAME[=V], --abi NAME, -E, --skipped,\n"
 	"           --asserts, --deps: the files read, -v: the bundled headers' too)\n"
+	"  link     print an archive's or object's members, sections, symbols and\n"
+	"           relocations (--dump), or link C objects at given addresses (--isa\n"
+	"           thumb|rv32|rv32e, --flash, --data, --bss ADDR, --want SYM, --define\n"
+	"           SYM=ADDR, --map, -o OUT.hex; docs/link.md)\n"
 	"\n";
 
 /* The options, apart: one literal of it all is longer than C11 promises. */
@@ -330,6 +334,21 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->events = 1;
 			} else if (strcmp(a, "--stacks") == 0) {
 				o->stacks = 1;
+			} else if (strcmp(a, "--map") == 0) {   /* docs/link.md §8 */
+				o->map = 1;
+			} else if (strcmp(a, "--unsafe") == 0) {   /* docs/cabi.md §8 */
+				o->unsafe = 1;
+			} else if (strcmp(a, "--isa") == 0 || strcmp(a, "--flash") == 0 ||
+				   strcmp(a, "--data") == 0 || strcmp(a, "--bss") == 0 ||
+				   strcmp(a, "--want") == 0 || strcmp(a, "--define") == 0 ||
+				   strcmp(a, "--word") == 0 || strcmp(a, "--ram-section") == 0 ||
+				   strcmp(a, "--flash-out") == 0 || strcmp(a, "--data-out") == 0) {
+				if (i + 1 >= argc)   /* mote link (docs/link.md §8) */
+					return bad_usage("missing argument for option", a);
+				if (o->nlink == OPTS_MAX_LINK)
+					return bad_usage("more than OPTS_MAX_LINK = 64 options before", a);
+				o->link_key[o->nlink] = a;
+				o->link_val[o->nlink++] = argv[++i];
 			} else if (strncmp(a, "--why=", 6) == 0) {
 				o->why = a + 6;
 			} else if (strncmp(a, "--after=", 8) == 0) {

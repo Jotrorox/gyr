@@ -73,6 +73,7 @@ static const struct {
 	[CMD_PARSE] = {"parse", cmd_parse},
 	[CMD_IR] = {"ir", cmd_ir},
 	[CMD_CPARSE] = {"cparse", cmd_cparse},
+	[CMD_LINK] = {"link", cmd_link},
 };
 
 const char *cmd_name(enum cmd c)
@@ -102,7 +103,7 @@ int driver_run(const struct opts *o)
 		struct stat st;
 		const char *in = d.inputs[k];
 		if (o->cmd == CMD_LEX || o->cmd == CMD_PARSE || o->cmd == CMD_TEST ||
-		    o->cmd == CMD_FMT || o->cmd == CMD_CPARSE || stat(in, &st) != 0 ||
+		    o->cmd == CMD_FMT || o->cmd == CMD_CPARSE || o->cmd == CMD_LINK || stat(in, &st) != 0 ||
 		    !S_ISDIR(st.st_mode))
 			continue;
 		size_t n = strlen(in);

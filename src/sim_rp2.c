@@ -1546,6 +1546,10 @@ struct pl011 {
 	uint8_t tx_busy, frame[12], nbits, line;
 	uint64_t tx_t0;
 	uint8_t tx_bit;
+	/* the frame's start bit is not on the TX pin yet: a store started the
+	 * frame, and the pin falls at the end of its instruction; the frame
+	 * waits for it (docs/sim_rp2.md §8) */
+	uint8_t tx_edge;
 	/* the receiver */
 	uint8_t rx_busy, rx_bit, rx_level;
 	uint16_t rx_shift;
@@ -1662,11 +1666,18 @@ static void uart_reset(struct cms_periph *p)
 			fn(ctx, dreq + k, 0);
 	memcpy(u->log, log, sizeof log);
 	u->cr = 0x300, u->ifls = 0x12, u->line = 1, u->rx_level = 1;
+	/* exact (docs/sim_cm.md §8): a bit's edge and a sample are steps of
+	 * their own, at their cycles, not at the end of the instruction a
+	 * core happens to run (a cache miss is longer than a bit at 1 Mbaud).
+	 * With no frame under way uart_next has no event: it costs nothing. */
+	cms_exact(p, 1);
 	uart_line(p);
 	iobank_update(p->s);
 }
 
 static void tx_level(struct cms_periph *p, int lv, uint64_t t);
+static int uart_pin(const struct pl011 *u, int pin);
+static int funcsel(struct cms *s, int pin);
 
 /* The next frame from the TX FIFO, at t. */
 static void tx_start(struct cms_periph *p, uint64_t t)
@@ -1696,11 +1707,16 @@ static void tx_start(struct cms_periph *p, uint64_t t)
 	u->tx_busy = 1;
 	u->tx_t0 = t;
 	u->tx_bit = 0;
+	u->tx_edge = 0;
 	u->sent++;
 	if (u->nlog < UART_LOG)
 		u->log[u->nlog] = (uint8_t)b;
 	u->nlog++;
 	tx_level(p, 0, t);
+	for (int k = 0; k < NPINS; k++)
+		if (uart_pin(u, k) == 1 && funcsel(p->s, k) == 2 &&
+		    cms_pin_model_drive(p->s, k) != SIMC_Z && cms_pin_model_drive(p->s, k) != cms_pin_level(p->s, k))
+			u->tx_edge = 1;
 	uart_line(p);
 }
 
@@ -1798,14 +1814,27 @@ static int uart_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_
 	return 0;
 }
 
+/* A frame under way whose bits have times: not one whose start bit is
+ * still to show on the pin (and in loopback the receiver hears that
+ * frame). */
+static int tx_runs(const struct pl011 *u)
+{
+	return u->tx_busy && !u->tx_edge;
+}
+
+static int rx_runs(const struct pl011 *u)
+{
+	return u->rx_busy && !(u->tx_edge && (u->cr & 0x80));
+}
+
 static uint64_t uart_next(struct cms_periph *p)
 {
 	struct pl011 *u = p->st;
 	uint64_t n = UINT64_MAX, t;
-	if (u->tx_busy && (t = bit_at(p, u->tx_t0, (uint32_t)u->tx_bit + 1)) < n)
+	if (tx_runs(u) && (t = bit_at(p, u->tx_t0, (uint32_t)u->tx_bit + 1)) < n)
 		n = t;
 	/* the receiver samples the middle of each bit: (2k + 1) half bits */
-	if (u->rx_busy && (t = mid_at(p, u->rx_t0, u->rx_bit)) < n)
+	if (rx_runs(u) && (t = mid_at(p, u->rx_t0, u->rx_bit)) < n)
 		n = t;
 	if (u->rxn && !(u->ris & 0x40) && (t = bit_at(p, u->rx_last, 32)) < n)
 		n = t;   /* the receive timeout: 32 bit periods without a frame */
@@ -1878,8 +1907,8 @@ static void uart_advance(struct cms_periph *p, uint64_t at)
 {
 	struct pl011 *u = p->st;
 	for (;;) {
-		uint64_t tt = u->tx_busy ? bit_at(p, u->tx_t0, (uint32_t)u->tx_bit + 1) : UINT64_MAX;
-		uint64_t tr = u->rx_busy ? mid_at(p, u->rx_t0, u->rx_bit) : UINT64_MAX;
+		uint64_t tt = tx_runs(u) ? bit_at(p, u->tx_t0, (uint32_t)u->tx_bit + 1) : UINT64_MAX;
+		uint64_t tr = rx_runs(u) ? mid_at(p, u->rx_t0, u->rx_bit) : UINT64_MAX;
 		if (tt > at && tr > at)
 			break;
 		if (tt <= tr) {
@@ -1913,6 +1942,17 @@ static void uart_pin_changed(struct cms_periph *p, int pin, int level, uint64_t 
 {
 	struct pl011 *u = p->st;
 	(void)level;
+	if (pin < NPINS && uart_pin(u, pin) == 1 && funcsel(p->s, pin) == 2 && u->tx_edge) {
+		/* the start bit, on the pin at t: the end of the instruction
+		 * whose store started the frame, t0 until now its start. The
+		 * frame is the pin's, so every later edge is whole bits from this
+		 * one (docs/sim_rp2.md §8); in loopback the receiver's with it. */
+		if (u->rx_busy && u->rx_bit == 0 && u->rx_t0 == u->tx_t0 && (u->cr & 0x80))
+			u->rx_t0 = t;
+		u->tx_t0 = t;
+		u->tx_edge = 0;
+		return;
+	}
 	if (pin >= NPINS || uart_pin(u, pin) != 2 || funcsel(p->s, pin) != 2 || (u->cr & 0x80))
 		return;   /* in loopback the receiver hears the transmitter, not its pin */
 	rx_level(p, pin_input(p->s, pin), t);

@@ -337,6 +337,21 @@ an `LCR_H` write is not modelled).
   `pen` (even with `eps`, stick with `sps`), one or two stop bits (`stp2`)
   — on its line, which drives the pin its function selects (§5), so the
   script's `uart` decoder and the VCD see it. The line idles high.
+  **On time.** The model is exact (docs/sim_cm.md §8, `cms_exact`): each
+  bit's edge is a step of its own at its cycle, t0 + k × the bit rounded
+  down, whatever instruction a core is in (one that misses the XIP cache
+  lasts about fifty cycles, more than a bit above 2.5 Mbaud and near half
+  of one at 1 Mbaud; stamped at the instruction's end, such an edge would
+  reach the decoder's sample). A frame a store to `DR` starts is counted
+  from its start bit **on the pin**, which falls at the end of the storing
+  instruction (docs/sim_cm.md §7): until then the frame waits (`tx_edge`),
+  and t0 is that cycle, so the start bit is as long as every other; the
+  next frame of a FIFO that is not empty starts at the cycle the stop bit
+  ends. With no pin selecting the line, t0 is the store's time. So is the
+  receiver exact: its samples are steps at the middle of each bit, taken
+  before a script's edge at a later cycle
+  (`test/rp2040/baud_*.run.sim`: 115200, 1 000 000, 1 234 567 and
+  3 000 000 baud under cache misses, on both parts).
 - **Receive**: with `uarten` and `rxe`, a falling edge on its RX pin
   starts a frame, sampled in the middle of each bit; the byte goes to the
   RX FIFO, or a framing error (stop bit low) sets `RIS.fe` and `DR`'s bit
@@ -358,7 +373,8 @@ an `LCR_H` write is not modelled).
 - **Loopback** (`CR.lbe`): the receiver hears the transmitter's line
   instead of its RX pin, each level at the time the transmitter drives
   it (the bit edges and the receiver's samples are taken in their order,
-  `uart_advance`); the TX pin is driven as without loopback. IrDA and the
+  `uart_advance`; a frame that waits for its start bit on the pin takes
+  the receiver's frame with it); the TX pin is driven as without loopback. IrDA and the
   modem lines are not modelled.
 
 The report line gives what was sent and how many bytes came in

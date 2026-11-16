@@ -313,6 +313,23 @@ spill slot beyond 1020 bytes), it **borrows** one: `push {rN}` … `pop
 {rN}`, SP-relative offsets adjusted meanwhile, and the frame record counts
 the 4 bytes.
 
+**An address beyond an instruction's offset** (a field behind a large
+array: more than 124 bytes from its base on ARMv6-M, 31 for a byte and 62
+for a halfword; more than 4095 on ARMv8-M Main) is `base + offset` in a
+register, and the offset, when no `adds` holds it, a constant in another.
+That is up to two registers beside the access's own, and the base and
+the value may hold both scratch registers already (a spilled pointer and
+a spilled value, as in a task's poll function, where most values live
+across the checks' calls). So neither step may fail for want of a
+scratch: the constant is made in the address register itself
+(`movs rA, #k … ; adds rA, rA, rBase`) when no scratch is left for it;
+the address is made in the destination of a load, which the load
+overwrites anyway; and where even that is not to be had (a store whose
+base cannot move and whose value is in the other scratch), the register
+is borrowed as above. `test/thumb/far_field.mt` is `std.test.pipe`'s
+struct with its array first, at 512 and at 4608 bytes, in a task and in
+a function with eleven values live across calls, run on both parts.
+
 **Frames.** Offsets from SP after the prologue: the outgoing argument
 area (the largest stacked arguments of the function's calls) at 0, the
 call temporaries, the spill area, then the slots, each slot at an offset

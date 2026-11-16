@@ -1,0 +1,30 @@
+flash 4530 of 2097152 bytes, ram 68 of 270328 bytes (+8 reserved), stack 6728 bytes from 0x20041ff8
+   size  addr        function
+   1644  0x10000134  main
+    512  0x10000834  stir
+    372  0x10000c5c  read<512>.poll
+    366  0x10000f0a  read<4608>.poll
+    320  0x10001078  write<4608>.poll
+    314  0x10000dd0  write<512>.poll
+    260  0x10000b58  echo<4608>.poll
+    260  0x10000a54  echo<512>.poll
+    148  0x100007a0  hal.devices.rp2040.clock_init
+     64  0x100011d0  __trap
+     58  0x10001218  __ovf_umul64
+     44  0x1000126a  __umull
+     36  0x10000110  __reset
+     32  0x10000a34  check
+     24  0x100011b8  __fill
+     22  0x10001252  __mul64
+     16  0x10000100  (vectors)
+      4  0x10001214  __trap_bounds
+      4  0x10001210  __trap_overflow
+      2  0x10001268  __bad_interrupt
+   size  addr        static
+     40  0x2000000c  @seen (ram .bss)
+     26  0x10001298  @TEXT (flash)
+     16  0x20000034  @tail (ram .bss)
+      4  0x20000000  @sink (ram .bss)
+      1  0x20000004  @checks (ram .bss)
+      1  0x20000008  @fails (ram .bss)
+--- exit 0

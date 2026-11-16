@@ -1,0 +1,16 @@
+# mote: sim far_field.mt --target rp2350
+# far_field.mt on the RP2350, ARMv8-M Main (docs/thumb.md §5): main returns; all 30 checks
+# ran (`checks` at 0x20000004) and none failed (`fails` at 0x20000008).
+# `seen` (0x2000000c), five words a pipe, worked out by hand:
+#   pos 26; sent n + 14 (526 = 0x20e, 4622 = 0x120e); writes << 8 | reads
+#   = 0x405; wide = 0x100000001 * 81 + (n - 5) * 27 + (n + 2) * 9 +
+#   (n + 9) * 3 + n + 14: its high word 81 (0x51), its low word
+#   81 + 13689 + 4626 + 1563 + 526 = 20485 (0x5005) for n = 512 and
+#   81 + 124281 + 41490 + 13851 + 4622 = 184325 (0x2d005) for n = 4608.
+# `tail` (0x20000034): the last 8 bytes of each out, "efghijkl".
+# The addresses are the ones mote size --sim prints for the statics.
+expect stop break
+expect mem 0x20000004 30 0 0 0 0
+expect mem 0x2000000c 26 0 0 0 0x0e 0x02 0 0 0x05 0x04 0 0 0x05 0x50 0 0 0x51 0 0 0
+expect mem 0x20000020 26 0 0 0 0x0e 0x12 0 0 0x05 0x04 0 0 0x05 0xd0 0x02 0 0x51 0 0 0
+expect mem 0x20000034 0x65 0x66 0x67 0x68 0x69 0x6a 0x6b 0x6c 0x65 0x66 0x67 0x68 0x69 0x6a 0x6b 0x6c

@@ -1,0 +1,9 @@
+# The same programs on the no-A test part (docs/manifest.md §24.4): RV32IMC
+# without the bit manipulation extensions, Atomic<T> with interrupts
+# masked, the C3's cycle table.
+[project]
+name = "sel_noa"
+
+[target]
+device = "rv32noa"
+opt = "debug"

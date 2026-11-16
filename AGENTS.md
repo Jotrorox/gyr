@@ -64,6 +64,7 @@ is the short version of the rules both of them set.
 | run an image on the Cortex-M simulator (a `.machine` record: memory map, cores, NVIC, peripherals; `--trace`, `--disasm`, `--vcd`, scripts as for the AVR) / print the machine / reassemble its test programs (needs arm-none-eabi; not in the suite) | `./mote sim PROG.hex\|PROG.bin --machine FILE [SCRIPT.sim]`, `./mote sim --machine FILE --manifest`, `test/sim/cm/assemble.sh` |
 | run an image on the RP2040's models, the machine from its manifest (the core starts on the ring oscillator; SIO, TIMER, UART0/1, RESETS, CLOCKS/XOSC/PLL, IO bank, pads, PIO0/1) / print that machine / reassemble its test programs (arm-none-eabi; not in the suite) | `./mote sim PROG.hex --target rp2040 [SCRIPT.sim]`, `./mote sim --target rp2040 --manifest`, `test/sim/rp2/assemble.sh` |
 | run an image on RV32 cores (docs/sim_rv32.md: a `.machine` record with `arch rv32 [e] [no_a] [zb]`, `irqc none\|xh3irq\|c3`, `timing hazard3\|c3`, or `core N rv32 …` beside an Arm core; `--trace`, `--disasm` as llvm-objdump prints, `--vcd`, scripts and the write hook as for Cortex-M) / its single-instruction table and the mixed Hazard3 + Cortex-M33 test / reassemble its test programs and compare `--disasm` with llvm-objdump (Homebrew LLVM and lld; not in the suite) | `./mote sim PROG.hex\|PROG.bin --machine test/sim/rv32/hazard3.machine [SCRIPT.sim]`, `build-sh/test_sim_rv32 test/sim/rv32/isa.txt`, `test/sim/rv32/assemble.sh` |
+| build and run for a RISC-V part (docs/rv32.md: the RV32 backend, RV32I/E with M, A, C, Zba/Zbb/Zbs as the manifest lists them; the test parts `rv32full`, `rv32noa`, `rv32e` of docs/manifest.md §24.4) / the corpus on a test part: every program built and run with the write hook, `--profile` and `--xip`, exclusions by reason, then cm_corpus / the compressed-form table / the listing against llvm-objdump (skipped without LLVM) | `./mote build FILE --target rv32full [--asm] [-o OUT.hex\|OUT.bin]`, `./mote sim PROG.mt --target rv32full [--profile]`, `mote stack`/`timing`/`size` likewise; `sh test/rv_corpus.sh ./mote . full\|noa\|e`, `build-sh/test_rv32`, `sh test/rv32/objdump.sh ./mote .` |
 | the PIO's single-instruction table / its timing over the VCD (the WS2812 widths, the FIFO-empty stall, PIO edges inside the core's stores; the PIO engine's programs loaded by Mote code: WS2812, edges at the cost model's cycles, a UART echo, an input program) / reassemble its test programs (arm-none-eabi; not in the suite) | `build-sh/test_sim_pio test/sim/pio/pio.txt`, `test/sim/pio/timing.sh ./mote .`, `test/sim/pio/assemble.sh` |
 | the cpu engine against PIO: the WS2812 body on the ATmega328P simulator and on PART's (rp2040, default, or rp2350) on the cpu engine, VCD against PART's PIO run (bits, highs and periods within the contract's 62.5 ns, idle low between words), and an input body | `test/program/cpu/compare.sh ./mote . [PART]` |
 | the cpu engine's isr mode on PART (m328p, default, rp2040, rp2350): a 9600-baud transmitter, each bit a timer interrupt's step, decoded, every edge within tolerance, the core asleep, a task running meanwhile (and `--profile` on the m328p); a receiver and a transmitter in isr mode at once, echoing a script's UART | `test/program/cpu/isr.sh ./mote . [PART]` |
@@ -379,7 +380,16 @@ the uncompressed flash, the MD5 verify) and of `src/esp_cmd.c` (`mote
 build X.espimg`, `mote flash` for an ESP project, an image or files at
 offsets, `[esp]` and `[partitions]` of mote.toml, the flash plan), with
 the fake ROM loader of `test/unit/fake_esp.h`, `test/esp.sh` and
-`test/hw/esp32c3/`. When the code and its spec disagree, the code is wrong,
+`test/hw/esp32c3/`; `docs/rv32.md` is the spec of `src/rv32.c`,
+`src/rv32_sel.c`, `src/rv32_ra.c`, `src/rv32_rt.c` and `src/rv32_out.c`
+(the RV32 backend: selection with M, A or the masked read-modify-write,
+Zba/Zbb/Zbs, the ILP32/ILP32E convention, the allocator over the
+manifest's registers, the trap entry and Xh3irq's jump table, the
+startup, the compressed forms and relaxation, the records, the listing,
+the RISC-V ELF and frames in `src/elf.c` and `src/dwarf.c`), with
+docs/manifest.md §24 (a RISC-V part's facts, `IRQ_ENABLES`, `RESET`, the
+test parts) and docs/stack.md §12 (`mote stack`, `mote timing` and
+`--profile` on RV32). When the code and its spec disagree, the code is wrong,
 or the spec is changed first, in the same commit.
 
 ## Tests

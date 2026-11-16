@@ -1,0 +1,6 @@
+# mote: sim frame.mt
+# test/thumb/sel/frame.run.sim on this directory's test part: every check of
+# frame.mt runs (`checks`, at 0x20000010: 2) and none fails (`fails`, the word
+# after it); main returns, and the startup stops at its ebreak.
+expect stop break
+expect mem 0x20000010 2 0 0 0 0

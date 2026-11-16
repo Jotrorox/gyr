@@ -1,0 +1,4 @@
+# mote: sim compress.mt --target rv32full
+# The Adler-32 of compress.mt's table, 0x2e860582, in `sum` (0x20000010).
+expect stop break
+expect mem 0x20000010 0x82 0x05 0x86 0x2e

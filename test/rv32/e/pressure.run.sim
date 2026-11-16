@@ -1,0 +1,7 @@
+# mote: sim pressure.mt
+# test/thumb/pressure.run.sim on the RV32E part: main runs to its end
+# without a trap, and hot[h].key + cold[c].key is 2 + 1, in @out (at
+# 0x200000ac, as mote size --sim says).
+expect stop break
+expect resets 0
+expect mem 0x200000ac 3 0

@@ -1,0 +1,10 @@
+# mote: sim isr.mt --target rv32full --until 3ms
+# test/thumb/isr.run.sim on the full test part: TIMER's alarm 0 fires every
+# 100 us once main has armed it, each taken through __irq's jump table;
+# clock_init's loops run with Hazard3's cycles, so main arms the alarm
+# some 100 us later than on the RP2040: 17 traps by 3 ms. main wakes from
+# wfi after each and adds the count to `total`, so `ticks` (0x20000008) is
+# 17 and `total` (0x20000000) 1 + 2 + ... + 17 = 153. The run ends asleep.
+expect stop sleep
+expect exceptions 17
+expect mem 0x20000000 153 0 0 0 0 0 0 0 17 0 0 0

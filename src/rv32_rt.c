@@ -716,7 +716,11 @@ static void emit_irq(struct thumb *T, struct thumb_fn *fn)
 		struct thumb_mi *m = thumb_mi(T, TK_B);
 		m->op = RV_JAL;
 		m->flags = 2;   /* a table entry: always the 4-byte jal */
-		if (h && (h->flags & IRF_RAM) && nfar < sizeof far / sizeof *far) {
+		if (h && (h->flags & IRF_RAM) && nfar == sizeof far / sizeof *far) {
+			error_at(h->sp, "#[ram] #[isr] %s: the trap entry reaches at most 32 handlers in SRAM through "
+				 "its veneers", h->name);
+			T->errors++;
+		} else if (h && (h->flags & IRF_RAM)) {
 			/* through a veneer after the table: auipc t0 ; jalr zero, t0 */
 			m->target = thumb_label(T);
 			far[nfar++] = m->target;

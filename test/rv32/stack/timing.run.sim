@@ -1,0 +1,4 @@
+# mote: sim timing.mt --profile
+# Every function of timing.mt timed in the simulator against mote timing
+# (docs/stack.md §6): the exact ones equal, the others within their range.
+expect stop break

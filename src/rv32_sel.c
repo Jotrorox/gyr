@@ -2270,13 +2270,19 @@ static void gen_atomic(struct cg *g, const struct ir_insn *in)
 			rv_addi(T, T2, a.base, a.off, T1);
 			a.base = T2;
 		}
-		int rv = rw(g, &v, 0, T1);
+		int rv;
+		if (op == IR_SUB && in->aux != IRI_ATOMIC_SWAP && v.kind == V_IMM) {
+			rv_li(T, T1, (uint32_t)-v.imm);   /* the negated constant */
+			rv = T1;
+		} else {
+			rv = rw(g, &v, 0, T1);
+		}
 		if (in->aux == IRI_ATOMIC_SWAP) {
 			OP(RV_AMOSWAP, T0, a.base, rv, 0);
 			put(g, &d, 0, T0);
 			return;
 		}
-		if (op == IR_SUB) {
+		if (op == IR_SUB && rv != T1) {
 			OP(RV_SUB, T1, X_ZERO, rv, 0);
 			rv = T1;
 		}
@@ -2299,10 +2305,16 @@ static void gen_atomic(struct cg *g, const struct ir_insn *in)
 		OP(RV_ANDI, T2, T2, 0, -4);
 		rv_li(T, X_GP, n == 1 ? 0xFF : 0xFFFF);
 		OP(RV_SLL, X_GP, X_GP, X_TP, 0);
-		int rv = rw(g, &v, 0, T1);
-		if (op == IR_SUB && in->aux != IRI_ATOMIC_SWAP) {
-			OP(RV_SUB, T1, X_ZERO, rv, 0);
+		int rv;
+		if (op == IR_SUB && in->aux != IRI_ATOMIC_SWAP && v.kind == V_IMM) {
+			rv_li(T, T1, (uint32_t)-v.imm);   /* the negated constant */
 			rv = T1;
+		} else {
+			rv = rw(g, &v, 0, T1);
+			if (op == IR_SUB && in->aux != IRI_ATOMIC_SWAP) {
+				OP(RV_SUB, T1, X_ZERO, rv, 0);
+				rv = T1;
+			}
 		}
 		OP(RV_SLL, T1, rv, X_TP, 0);
 		OP(RV_AND, T1, T1, X_GP, 0);

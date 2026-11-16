@@ -95,6 +95,8 @@ if [ $# -eq 0 ]; then
 	run rv_corpus:full sh "$root/test/rv_corpus.sh" "$OUT/mote" "$root" full
 	run rv_corpus:noa sh "$root/test/rv_corpus.sh" "$OUT/mote" "$root" noa
 	run rv_corpus:e sh "$root/test/rv_corpus.sh" "$OUT/mote" "$root" e
+	# the RV32 listing against llvm-objdump (skipped without LLVM)
+	run rv32:objdump sh "$root/test/rv32/objdump.sh" "$OUT/mote" "$root"
 	run comptime_repro sh "$root/test/comptime_repro.sh" "$OUT/mote" "$root"
 	run flash sh "$root/test/flash.sh" "$OUT/mote" "$root" "$OUT/test_flash"
 	# mote build's UF2 file booted in the simulator through the second stage,

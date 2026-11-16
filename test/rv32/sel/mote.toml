@@ -1,0 +1,10 @@
+# The RV32 backend's listings of instruction selection (docs/rv32.md §6) on
+# the full test part (RV32IMAC with Zba/Zbb/Zbs, docs/manifest.md §24.4),
+# the programs of test/thumb/sel: [target] opt = "debug" keeps every call a
+# call (docs/passes.md §9).
+[project]
+name = "sel"
+
+[target]
+device = "rv32full"
+opt = "debug"

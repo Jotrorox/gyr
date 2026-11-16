@@ -1,0 +1,12 @@
+stop      break at 0x10000018
+time      145516 cycles (1.164 ms), 9163 executed, 0 asleep (0.000 us)
+stack     core 0: 48 bytes (lowest sp 0x20041fc0)
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+timer     8 us counted, 0 alarms fired
+expect    1 met
+--- stderr
+mote: error: at 0x10000024 (cycle 8257): store to 0x20041fc0 hits region 'mine[0..2] (wrong: main's live frame)' [0x20041fc0, 0x20041fc8) at PC [0x1000001e, 0x100000aa)
+mote: error: at 0x1000002a (cycle 8307): store to 0x20041fc4 hits region 'mine[0..2] (wrong: main's live frame)' [0x20041fc0, 0x20041fc8) at PC [0x1000001e, 0x100000aa)
+mote: error: at 0x10000098 (cycle 9056): store to 0x20041fc0 hits region 'mine[0..2] (wrong: main's live frame)' [0x20041fc0, 0x20041fc8) at PC [0x1000001e, 0x100000aa)
+3 errors generated.
+--- exit 1

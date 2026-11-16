@@ -53,7 +53,6 @@ pub const VECTORS: [Str; 33] = [
     "SPARE_IRQ_5",
 ]
 
-
 // The priority executors' interrupts (docs/manifest.md §21), which the
 // full executor's clock names: two spare interrupts. The RV32 backend
 // builds no priority executor yet (docs/rv32.md §10), so they are read

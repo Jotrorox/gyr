@@ -1,14 +1,14 @@
 --- stderr
-err.machine:5:1: error: arch v6m, v8m-main or rv32 [e] [no_a] [zb] (the simulator models ARMv6-M, ARMv8-M Main and RV32)
+err.machine:5:1: error: arch v6m, v8m-main or rv32 [e] [no_a] [no_m] [zb] (the simulator models ARMv6-M, ARMv8-M Main and RV32)
    5 | arch rv64
      | ^~~~~~~~~
 err.machine:6:21: error: unexpected 'fast' at the end of the statement
    6 | arch rv32 e no_a zb fast
      |                     ^~~~
-err.machine:8:1: error: core N v6m|v8m-main|rv32 [e] [no_a] [zb] (N below CM_MAX_CORES = 2)
+err.machine:8:1: error: core N v6m|v8m-main|rv32 [e] [no_a] [no_m] [zb] (N below CM_MAX_CORES = 2)
    8 | core 2 rv32
      | ^~~~~~~~~~~
-err.machine:9:1: error: core N v6m|v8m-main|rv32 [e] [no_a] [zb] (N below CM_MAX_CORES = 2)
+err.machine:9:1: error: core N v6m|v8m-main|rv32 [e] [no_a] [no_m] [zb] (N below CM_MAX_CORES = 2)
    9 | core 1 thumb
      | ^~~~~~~~~~~~
 err.machine:10:1: error: irqc none|xh3irq|c3 (the RV32 cores' interrupt controller)

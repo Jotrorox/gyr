@@ -1639,8 +1639,6 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 		img->ramtext_start = align_up(img->bss_start + img->bss_size, T.guard);
 	params_used(&T);
 	vector_enables(&T, img->opt);
-	if (T.guard && T.vec_last < 5)
-		T.vec_last = 5;   /* HardFault, MemManage and UsageFault lead to __guard (docs/security.md §6) */
 	struct thumb_fn *vec = thumb_part(&T, "(vectors)", THF_VECTORS);
 	struct thumb_fn *init = thumb_part(&T, "__reset", THF_INIT);
 	T.reset_sym = thumb_sym(&T, TS_FN, thumb_part_index(&T, init));
@@ -1702,6 +1700,22 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 		error_plain("the statics (%u bytes) do not fit the SRAM below the stack top 0x%08x",
 			    img->data_size + img->bss_size, img->stack_top);
 		T.errors++;
+	}
+	if (!T.errors && T.guard) {
+		/* the region table as the layout is now, and the parts that program
+		 * it and report a hit (docs/security.md §5, §6) */
+		if (thumb_guard_table(&T)) {
+			T.errors++;
+		} else {
+			T.guard_rows = img->guard->n;
+			T.guard_regions = img->guard_mpu->n;
+			struct thumb_fn *mpu = thumb_part(&T, "__mpu", THF_RUNTIME);
+			mpu->vector = -101;
+			T.mpu_sym = thumb_sym(&T, TS_FN, thumb_part_index(&T, mpu));
+			struct thumb_fn *g = thumb_part(&T, "__guard", THF_RUNTIME);
+			g->vector = -102;
+			T.guard_sym = thumb_sym(&T, TS_FN, thumb_part_index(&T, g));
+		}
 	}
 	if (!T.errors) {
 		T.src_file = 0;

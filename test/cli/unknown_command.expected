@@ -14,7 +14,7 @@ project and build:
 
 analysis:
   size     per-function and per-static size table (--why, --checks, --traps, --tasks, --events,
-           --stacks, --driver NAME: a driver's bytes against its [size] budget)
+           --stacks, --mpu, --driver NAME: a driver's bytes against its [size] budget)
   stack    worst-case call-stack depth per entry point and the path to it
   timing   cycle estimate of every function, or of one (mote timing FN FILE)
   bench    run #[bench] functions with the cycle counter
@@ -74,6 +74,7 @@ options:
   --tasks         size: the state size and slots of every task
   --events        size: each task's events, as the two-waiters check sees them
   --stacks        size: each data stack, proven or checked, and its arrays
+  --mpu           size: the guards' region table and the MPU's registers
   --driver NAME   size: build a driver's examples for each part of its [size]
                   table and check its bytes against the budget
   --script FILE   sim: the script that drives pins and states expectations

@@ -665,6 +665,19 @@ has any:
 `mote sim PROG.mt` compares each core's watermark with its bound
 (docs/cores.md §8). Tests: test/cores/stack.mt, test/cores/run.sh.
 
+### 10.5 Guards (Phase 3, task 66)
+
+With `[security] mpu = "guard"` (docs/security.md §5) each core's floor
+is its **limit**, the end of the guard under its stack
+(`stack_image.limit[N]`, from the image's region table): the lines say
+`its guard ends at L` in place of `statics end at` or `the next core's
+stack at`, and a worst case below it is an error (`the worst-case stack
+(N bytes, mote stack) does not fit the B bytes from T down to its guard
+at L`; with core blocks `… down to its guard at L`). `__mpu` is a leaf of
+the startup, `__guard` an exception entry like `__bad_interrupt` (its
+frame, 36 bytes, and the `#[trap]` hook it calls, counted on top of the
+worst case). Test: test/security/stack.mt.
+
 ## 11. The cpu engine's contract (`stack_code_path`)
 
 The cpu engine's routine is data of a flash constant, not a part, and

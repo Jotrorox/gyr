@@ -80,7 +80,7 @@ uint32_t guard_row_of(const struct guard_table *t, uint32_t addr);
 struct guard_pmsav8 {
 	uint32_t n;
 	uint32_t rbar[GUARD_MAX_REGIONS], rlar[GUARD_MAX_REGIONS];
-	uint8_t row[GUARD_MAX_REGIONS];
+	uint8_t row[GUARD_MAX_REGIONS], last[GUARD_MAX_REGIONS];   /* the first and last row it holds */
 	uint32_t mair0;
 };
 
@@ -94,8 +94,11 @@ void guard_print(const struct guard_table *t, const struct guard_pmsav8 *e, uint
 /* The kinds of a guard trap (bits 8-11 of its trap word, docs/security.md §6). */
 enum { GUARD_TRAP_DATA = 1, GUARD_TRAP_EXEC = 2, GUARD_TRAP_STACK = 3, GUARD_TRAP_OTHER = 4 };
 
-/* The text of a guard trap's word w ("stack overflow into 'guard: main
- * stack' (region 0)"), for mote sim's and mote test's reports. */
-void guard_trap_text(const struct guard_table *t, uint16_t w, char *buf, size_t n);
+/* Is the trap word w, with the word beside it (the reserved word below
+ * it, ~ the fault's address), a guard trap (docs/security.md §6): code 4,
+ * a kind in bits 8-11 and in bits 0-7 the row of that address? Then 1
+ * and its text ("stack overflow in 'guard: main stack' (row 0) at
+ * 0x2000003f") for mote sim's and mote test's reports; else 0. */
+int guard_trap_of(const struct guard_table *t, uint16_t w, uint32_t beside, char *buf, size_t n);
 
 #endif

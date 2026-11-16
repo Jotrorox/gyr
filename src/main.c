@@ -21,7 +21,7 @@ static const char usage_text[] =
 	"\n"
 	"analysis:\n"
 	"  size     per-function and per-static size table (--why, --checks, --traps, --tasks, --events,\n"
-	"           --stacks, --driver NAME: a driver's bytes against its [size] budget)\n"
+	"           --stacks, --mpu, --driver NAME: a driver's bytes against its [size] budget)\n"
 	"  stack    worst-case call-stack depth per entry point and the path to it\n"
 	"  timing   cycle estimate of every function, or of one (mote timing FN FILE)\n"
 	"  bench    run #[bench] functions with the cycle counter\n"
@@ -84,6 +84,7 @@ static const char usage_opts[] =
 	"  --tasks         size: the state size and slots of every task\n"
 	"  --events        size: each task's events, as the two-waiters check sees them\n"
 	"  --stacks        size: each data stack, proven or checked, and its arrays\n"
+	"  --mpu           size: the guards' region table and the MPU's registers\n"
 	"  --driver NAME   size: build a driver's examples for each part of its [size]\n"
 	"                  table and check its bytes against the budget\n"
 	;
@@ -331,6 +332,8 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->events = 1;
 			} else if (strcmp(a, "--stacks") == 0) {
 				o->stacks = 1;
+			} else if (strcmp(a, "--mpu") == 0) {   /* docs/security.md §7 */
+				o->mpu = 1;
 			} else if (strncmp(a, "--why=", 6) == 0) {
 				o->why = a + 6;
 			} else if (strncmp(a, "--after=", 8) == 0) {

@@ -1090,6 +1090,7 @@ host script and `run.sh` read:
 | `atomic` | Atomics' add, or and swap from main and from a preempting high-priority task: no update lost (ldrex/strex on the RP2350, masking on the RP2040) | 3 s |
 | `lang` | data stacks, a generational pool, variable-mode enums, `return e from f` | 2 s |
 | `ram` | a `#[ram]` function's result, and its cycles (SysTick on the processor clock) within 10 % of mote timing's 12 013 | 3 s |
+| `guard` (RP2350) | `[security] mpu = "guard"` (docs/security.md §8): core 0's stack overflowed by a lying `#[recursive]` bound on the first boot, caught by its guard (MSPLIM, the trap word, the reset); the second boot finds code 4, kind 3, row 0 in the boot record | 2 s after the second start |
 | `fail` | fails check 3 on purpose | never: blinks 3 |
 
 Each `NAME/NAME.run.sim` expects the reboot in a 5 ms window at its time

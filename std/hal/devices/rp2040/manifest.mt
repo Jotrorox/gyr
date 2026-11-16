@@ -128,12 +128,6 @@ pub const CORE_VECTORS: [CoreVector; 2] = [
 ]
 pub const CORE_NUMBER: u32 = 0xD0000000
 
-// Memory protection (docs/manifest.md §24): each Cortex-M0+ has ARMv6-M's
-// MPU with eight regions (datasheet §2.4.3), a power of two of at least 256
-// bytes each; the boot ROM is the 16 KB at 0. docs/security.md §2 says why
-// `[security] mpu = "guard"` is refused on this unit.
-pub const PROTECT: Protect = Protect { kind: "pmsav6", regions: 8, granule: 256, rom_start: 0, rom_size: 16 * 1024 }
-
 // The priority executors (docs/manifest.md §21, docs/exec.md §15): the
 // high one runs in PendSV, the mid one in SPARE_IRQ_0, which only a
 // program's pend raises; below the device interrupts, which keep their
@@ -846,3 +840,9 @@ pub fn rom_bootsel() {
         _ = cpu.rom_call(f | 1, 0, 0, 0, 0)
     }
 }
+
+// Memory protection (docs/manifest.md §24): each Cortex-M0+ has ARMv6-M's
+// MPU with eight regions (datasheet §2.4.3), a power of two of at least 256
+// bytes each; the boot ROM is the 16 KB at 0. docs/security.md §2 says why
+// `[security] mpu = "guard"` is refused on this unit.
+pub const PROTECT: Protect = Protect { kind: "pmsav6", regions: 8, granule: 256, rom_start: 0, rom_size: 16 * 1024 }

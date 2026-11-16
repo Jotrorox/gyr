@@ -110,6 +110,9 @@ struct stack_image {
 	/* Thumb with core blocks (docs/cores.md §8): each other core's entry
 	 * part (0: none) and its initial MSP. */
 	uint32_t core_part[4], core_top[4];
+	/* [security] mpu = "guard" (docs/security.md §5): each core's stack
+	 * limit, the end of the guard under its stack (0: no guard), its floor */
+	uint32_t limit[4];
 };
 
 /* ---- the results ---------------------------------------------------------------- */

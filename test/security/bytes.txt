@@ -1,0 +1,27 @@
+# What [security] mpu = "guard" costs (test/security/run.sh, docs/security.md §9):
+# each program of test/security for the rp2350, mote size's first line
+# without guards and with them, and its guard line.
+overflow_main
+  off    flash 300 of 4194304 bytes, ram 4 of 532472 bytes (+8 reserved), stack 16 bytes from 0x20081ff8
+  guard  flash 640 of 4194304 bytes, ram 4 of 532472 bytes (+8 reserved), stack 16 bytes from 0x20081ff8
+         guard    ram 32 bytes: 1 guard of 32; flash 330 bytes (__mpu, __guard); 4 of 8 MPU regions
+overflow_core1
+  off    flash 524 of 4194304 bytes, ram 8 of 532472 bytes (+8 reserved), stack 12 bytes from 0x20081ff8
+  guard  flash 908 of 4194304 bytes, ram 8 of 532472 bytes (+8 reserved), stack 12 bytes from 0x20081ff8
+         guard    ram 64 bytes: 2 guards of 32; flash 368 bytes (__mpu, __guard); 5 of 8 MPU regions
+overflow_data
+  off    flash 556 of 4194304 bytes, ram 68 of 532472 bytes (+8 reserved), stack 36 bytes from 0x20081ff8
+  guard  flash 944 of 4194304 bytes, ram 132 of 532472 bytes (+8 reserved), stack 36 bytes from 0x20081ff8
+         guard    ram 64 bytes: 2 guards of 32; flash 368 bytes (__mpu, __guard); 5 of 8 MPU regions
+flash_write
+  off    flash 448 of 4194304 bytes, ram 4 of 532472 bytes (+8 reserved), stack 36 bytes from 0x20081ff8
+  guard  flash 792 of 4194304 bytes, ram 4 of 532472 bytes (+8 reserved), stack 36 bytes from 0x20081ff8
+         guard    ram 32 bytes: 1 guard of 32; flash 332 bytes (__mpu, __guard); 4 of 8 MPU regions
+xn_jump
+  off    flash 316 of 4194304 bytes, ram 8 of 532472 bytes (+8 reserved), stack 36 bytes from 0x20081ff8
+  guard  flash 656 of 4194304 bytes, ram 8 of 532472 bytes (+8 reserved), stack 36 bytes from 0x20081ff8
+         guard    ram 32 bytes: 1 guard of 32; flash 332 bytes (__mpu, __guard); 4 of 8 MPU regions
+table
+  off    flash 616 of 4194304 bytes, ram 92 of 532472 bytes (+8 reserved), stack 12 bytes from 0x20081ff8
+  guard  flash 1120 of 4194304 bytes, ram 200 of 532472 bytes (+8 reserved), stack 12 bytes from 0x20081ff8
+         guard    ram 96 bytes: 3 guards of 32; flash 440 bytes (__mpu, __guard); 7 of 8 MPU regions

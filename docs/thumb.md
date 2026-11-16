@@ -813,6 +813,16 @@ trap again); in any other case the word becomes 1, power-on (the reset
 cause of a Cortex-M part is in part-specific registers this backend does
 not read). `boot` is `ldrh` of the word.
 
+**Guards** (`[security] mpu = "guard"`, docs/security.md §5, §6): the
+image always keeps the reserved words; `__reset` calls `__mpu` (MSPLIM,
+the MPU's regions, ENABLE) once `.data`, `.bss` and `.ramtext` are in
+place, each `__coreN` first thing; the HardFault vector is `__guard`,
+which writes the trap word with code 4, the fault's kind and the region
+table's row, and `~address` at S − 8, calls the `#[trap]` hook on the
+core's whole stack and resets. The data region and `.ramtext` start on
+the granule, and `.ramtext`'s size is rounded up to it. Without guards
+nothing of this is in the image.
+
 **A test image** (`program.test_image`, docs/tools.md §2.2) keeps 8 bytes
 more: the verdict byte at S − 12 and the selected test at S − 16
 (`thumb_image.test_verdict`, `test_case`); `test_verdict(v)` is `strb`,

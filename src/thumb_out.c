@@ -8,6 +8,7 @@
  * second-stage loader in front of the image in each (§2). */
 
 #include "thumb_impl.h"
+#include "guard.h"
 #include "diag.h"
 #include "uf2.h"
 
@@ -1592,10 +1593,32 @@ static void print_net(const struct thumb_image *img, FILE *out)
 	fprintf(out, "\n");
 }
 
+/* [security] mpu = "guard" (docs/security.md §7): the guards' RAM, the
+ * bytes of the parts that program and report them, the regions used. */
+static void print_guard(const struct thumb_image *img, FILE *out)
+{
+	const struct guard_table *t = img->guard;
+	if (!t)
+		return;
+	uint32_t n = 0, bytes = 0, code = 0;
+	for (uint32_t i = 0; i < t->n; i++)
+		if (t->rows[i].kind <= GUARD_DATA) {
+			n++;
+			bytes += t->rows[i].end - t->rows[i].start;
+		}
+	for (uint32_t i = 0; i < img->nfns; i++)
+		if (!strcmp(img->fns[i].name, "__mpu") || !strcmp(img->fns[i].name, "__guard"))
+			code += img->fns[i].size;
+	fprintf(out, "guard    ram %u bytes: %u guard%s of %u; flash %u bytes (__mpu, __guard); %u of %u MPU "
+		"regions\n", bytes, n, n == 1 ? "" : "s", t->granule, code, img->guard_mpu->n,
+		img->m->protect.regions);
+}
+
 void thumb_print_size(const struct thumb_image *img, FILE *out)
 {
 	thumb_print_bar(img, out);
 	print_net(img, out);
+	print_guard(img, out);
 	arena a = {0};
 	struct row *rows = arena_alloc(&a, (img->nfns + img->nstatics + 3) * sizeof *rows);
 	uint32_t n = 0;

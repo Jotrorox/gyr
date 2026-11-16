@@ -1135,3 +1135,27 @@ its own (docs/cores.md §2), described by what each thing does:
   (§22), and the HAL's pin interrupts (`hal.pcint`'s PROCn_INTEn,
   `hal.gpio.edge`'s PROCn_INTSn). A program without core blocks gets the
   code it got before: every size is unchanged.
+
+## 24. Memory protection: `PROTECT` (Phase 3, task 66)
+
+`PROTECT: Protect` (`hal.device.Protect { kind, regions, granule,
+rom_start, rom_size }`) is the part's memory protection unit, which
+`[security] mpu = "guard"` programs at startup (docs/security.md):
+
+- `kind`: `"pmsav8"` (ARMv8-M's MPU), `"pmsav6"` (ARMv6-M's) or `"pmp"`
+  (RISC-V's physical memory protection); anything else is an error at the
+  constant;
+- `regions`: its regions (PMP: entries), 1 to `MF_MAX_PROTECT` = 16;
+- `granule`: the bytes a region is aligned to and a guard's size, a
+  power of two from 4 to 65536;
+- `rom_start`, `rom_size`: a boot ROM the image calls or reads (size 0:
+  none), on the granule, which the guards leave readable and executable.
+
+The RP2040: `pmsav6`, 8 regions, granule 256, the 16 KB boot ROM at 0
+(each M0+'s MPU, datasheet §2.4.3); the RP2350: `pmsav8`, 8 regions,
+granule 32, the 32 KB boot ROM at 0 (each M33's, datasheet §3.7.2.1).
+`mote check --manifest` prints it (`protect`). A part without `PROTECT`
+has no guards; `[security] mpu = "guard"` is refused on it, and on a
+`pmsav6` part with the reasons of docs/security.md §2, at the value in
+mote.toml. `mote sim --target` gives an ARMv8-M part's machine the MPU
+with `regions` regions (docs/sim_cm.md §5.1).

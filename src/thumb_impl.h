@@ -82,12 +82,12 @@ struct thumb_lit {
 };
 
 /* The words of a guard build that depend on the layout (TS_GUARD's idx):
- * region k's RBAR and RLAR, core c's stack limit, row k's start and size. */
+ * region k's RBAR and RLAR, core c's stack limit, row k's start and end. */
 #define TG_RBAR(k) (k)
 #define TG_RLAR(k) (16 + (k))
 #define TG_LIMIT(c) (32 + (c))
 #define TG_ROW_START(k) (36 + (k))
-#define TG_ROW_SIZE(k) (68 + (k))
+#define TG_ROW_END(k) (68 + (k))
 #define TG__COUNT 100
 
 /* Global symbols that TK_BL and literals name. */

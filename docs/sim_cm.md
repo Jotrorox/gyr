@@ -17,6 +17,7 @@ describes a machine until the RP2040's manifest does (task 24). Its files:
 | `src/sim_cm_io.c` | the `.machine` record, images, the script's own statements, the report, trace, VCD, disassembly (§2, §9) |
 | `src/sim_cm_testio.c` | the test machine's I/O block, the first peripheral model, and the list of models (§8) |
 | `src/sim_cm_prof.c` | `--profile` (§9.9), the resets' count and the deferred log's decoder for the driver |
+| `src/sim_cm_mpu.c` | ARMv8-M's MPU: its registers and the check (§5.1) |
 | `src/sim_cm_impl.h` | the state the files share (not an interface) |
 | `src/sim_common.c`, `.h` | what both simulators share: text files, Intel HEX, the `.sim` script with its events, decoders and expectations, the write hook's regions, the timeline and the VCD (docs/sim.md §7, §9) |
 
@@ -58,6 +59,7 @@ description from a **machine record**, UTF-8 text, one statement per line,
 | `machine NAME` | the name (at most 31 characters) the report, the VCD and messages use | required |
 | `arch v6m\|v8m-main` | ARMv6-M, or ARMv8-M Main (§3.1; its CPUID default 0x411fd210, the Cortex-M33 r1p0) | `v6m` |
 | `fpu sp` | ARMv8-M Main with the FPv5 single-precision FPU (§3.3) | none |
+| `mpu N` | ARMv8-M Main with the MPU and its N regions, 1 to 16 (§5.1) | none |
 | `clock HZ` | the core clock | required |
 | `cores N` | 1 or 2 (`CM_MAX_CORES`); core 0 starts at reset, the others are held (§3) | 1 |
 | `cpuid V` | what `CPUID` reads | `0x410cc601` (Cortex-M0+ r0p1) |
@@ -448,9 +450,9 @@ DIV_0_TRP, BFHFNMIGN, STKOFHFNMIGN writable; reset 0x201), `SHPR1`
 of the system exceptions), `CFSR`, `HFSR` (write one to clear), `MMFAR`,
 `BFAR`, `AFSR` (0), `CPACR` (0xe000ed88: CP10 and CP11), `STIR`
 (0xe000ef00), `FPCCR`, `FPCAR`, `FPDSCR`, `MVFR0`..`2`; and byte and
-halfword accesses to `NVIC_IPR` and the `SHPR`s, which ARMv8-M allows. The
-SAU, the MPU, the debug and trace blocks are not modelled (the error
-below).
+halfword accesses to `NVIC_IPR` and the `SHPR`s, which ARMv8-M allows;
+with `mpu N` in the machine record, the MPU (§5.1). The SAU, the debug
+and trace blocks are not modelled (the error below).
 
 Any other address of the private peripheral bus is a simulator error
 naming it ("a register of the private peripheral bus the simulator does
@@ -466,6 +468,48 @@ about). A level holds it pending while high and the interrupt is not
 active (B3.4.1's level-sensitive interrupts): a handler that does not clear
 its source is entered again after its return. With `SCR.SEVONPEND` an
 interrupt that becomes pending sets the event register.
+
+### 5.1 The MPU (ARMv8-M's PMSAv8)
+
+`src/sim_cm_mpu.c`, per core, on an ARMv8-M Main machine whose record says
+`mpu N` (1 to `CM_MPU_MAX` = 16 regions; the RP2350's manifest gives 8,
+docs/manifest.md §24, and `mote sim --target rp2350` builds its machine
+with them). ARM DDI 0553: the registers of D1.2.110–D1.2.119, the check of
+B5 (`MPUCheck`).
+
+| address | register | |
+|---|---|---|
+| `0xe000ed90` | `MPU_TYPE` | `DREGION` = N in bits 15:8, `SEPARATE` 0; writes ignored |
+| `0xe000ed94` | `MPU_CTRL` | `PRIVDEFENA` (2), `HFNMIENA` (1), `ENABLE` (0); 0 at reset; `HFNMIENA` without `ENABLE` is UNPREDICTABLE, a simulator error |
+| `0xe000ed98` | `MPU_RNR` | the region RBAR and RLAR name; N or more is a simulator error |
+| `0xe000ed9c`, `da0` | `MPU_RBAR`, `MPU_RLAR` | region `MPU_RNR`'s: `BASE[31:5]`, `SH`, `AP[2:1]`, `XN`; `LIMIT[31:5]`, `AttrIndx[3:1]`, `EN`; RLAR's bit 4 RES0 |
+| `0xe000eda4`..`db8` | the aliases 1–3 | alias n is region `MPU_RNR[7:2]:n` |
+| `0xe000edc0`, `dc4` | `MPU_MAIR0`, `MPU_MAIR1` | kept (the memory types change nothing here: no cache) |
+
+**The check**, for every data access, each word of an exception frame
+stacked or unstacked, and each instruction fetch (its first and last
+byte): with the MPU off, or at a negative execution priority (HardFault,
+NMI, `FAULTMASK`) without `HFNMIENA`, nothing; the private peripheral bus
+always has the default map; else the enabled regions whose base..limit|31
+hold the address: none, the default map for privileged code with
+`PRIVDEFENA` and a fault otherwise; two or more, a fault; one, its `AP`
+(00 read and write privileged, 01 any, 10 read-only privileged, 11 any)
+and `XN` for a fetch. What the default map allows is the bus's (§6): the
+model only refuses.
+
+**The faults**, MemManage (exception 4, enabled by `SHCSR.MEMFAULTENA`,
+else HardFault with `HFSR.FORCED`, §4.1's escalation): a refused load or
+store `DACCVIOL` with `MMARVALID` and the address in `MMFAR`, the access
+not made; a refused fetch `IACCVIOL`, `MMFAR` not written; a refused word
+of a frame being stacked `MSTKERR` (the words below it stacked, the SP the
+frame's, the MemManage fault or its escalation taken in place of the
+exception, which stays pending; a lockup at priority −1); of a frame being
+unstacked `MUNSTKERR` (nothing popped, the fault entered in the return's
+place). The report's fault line says which address and why ("store to
+0x10000100 in MPU region 0, which is read-only").
+
+The tests are `isa.txt`'s MPU block (§11): every row of the check, the
+faults and their registers, from the manual.
 
 ## 6. Memory and the bus
 

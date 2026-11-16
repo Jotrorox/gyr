@@ -1,0 +1,10 @@
+# [security]'s keys and values (docs/security.md §1): refused.
+[project]
+name = "badtoml"
+
+[target]
+device = "rp2350"
+
+[security]
+mpu = "fence"
+pmp = "guard"

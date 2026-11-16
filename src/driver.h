@@ -80,6 +80,7 @@ struct opts {
 	int events;          /* --events: mote size prints each task's events (docs/exec.md §14.6) */
 	int traps;           /* --traps: mote size lists every trap site */
 	int stacks;          /* --stacks: mote size prints the data stacks (docs/stacks.md §6) */
+	int mpu;             /* --mpu: mote size prints the guards' region table (docs/security.md §7) */
 	const char *script;  /* --script FILE: mote sim's script (docs/sim.md §9.1) */
 	const char *until;   /* --until TIME: how long mote sim runs */
 	const char *vcd;     /* --vcd FILE: mote sim writes the pin timeline ("-": stdout) */

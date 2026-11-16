@@ -16,6 +16,7 @@
  * end. */
 
 #include "stack.h"
+#include "guard.h"
 
 #include "ast.h"
 #include "diag.h"
@@ -1465,8 +1466,9 @@ static int checks(struct ctx *c, int strict)
 		    si->core_floor[k] == img->statics_end || (uint64_t)top - si->core_floor[k] >= d)
 			continue;
 		error_plain("the worst-case stack of core %d (%" PRIu64 " bytes, mote stack) does not fit "
-			    "its %u bytes from 0x%08x down to the next core's stack at 0x%08x", k, d,
-			    top - si->core_floor[k], top, si->core_floor[k]);
+			    "its %u bytes from 0x%08x down to %s at 0x%08x", k, d,
+			    top - si->core_floor[k], top, img->limit[k] ? "its guard" : "the next core's stack",
+			    si->core_floor[k]);
 		errors++;
 	}
 	for (int k = 1; k < 4; k++)
@@ -1477,7 +1479,12 @@ static int checks(struct ctx *c, int strict)
 				    img->statics_end);
 			errors++;
 		}
-	if (si->bound != STACK_INF && img->statics_end + si->bound > img->stack_top) {
+	if (img->limit[0] && si->bound != STACK_INF && img->limit[0] + si->bound > img->stack_top) {
+		error_plain("the worst-case stack (%" PRIu64 " bytes, mote stack) does not fit the %u bytes "
+			    "from 0x%08x down to its guard at 0x%08x", si->bound, img->stack_top - img->limit[0],
+			    img->stack_top, img->limit[0]);
+		errors++;
+	} else if (si->bound != STACK_INF && img->statics_end + si->bound > img->stack_top) {
 		error_plain("the worst-case stack (%" PRIu64 " bytes, mote stack) and the statics (%u bytes) "
 			    "do not fit the %u bytes of SRAM below the reserved bytes", si->bound, img->statics,
 			    img->m->sram.size - img->reserved);
@@ -1673,6 +1680,8 @@ static int analyse(const struct stack_image *img, struct stack_info *si, arena *
 		for (int j = 1; j < 4; j++)
 			if (j != k && img->core_part[j] && img->core_top[j] < top && img->core_top[j] > floor)
 				floor = img->core_top[j];
+		if (img->limit[k])   /* the guard under the stack (docs/security.md §5) */
+			floor = img->limit[k];
 		si->core_floor[k] = floor;
 	}
 	/* each core's interrupt entries on its own stack (docs/cores.md §8):
@@ -1906,6 +1915,7 @@ int stack_analyse_thumb(struct thumb_image *img, uint32_t root, int strict)
 	for (int k = 0; k < 4; k++) {
 		si_img->core_part[k] = img->core_part[k];
 		si_img->core_top[k] = img->core_top[k];
+		si_img->limit[k] = img->guard ? img->guard->limit[k] : 0;
 	}
 	/* The cache of the region the code runs from (docs/sim_cm.md §6). */
 	const struct mf_region *xip = NULL;
@@ -2195,8 +2205,11 @@ void stack_print(const struct stack_info *si, FILE *out)
 	for (int k = 1; k < 4; k++)
 		cores |= img->core_part[k] != 0;
 	if (!cores) {
-		fprintf(out, "stack from 0x%0*x down to 0x%0*" PRIx64 "; statics end at 0x%0*x, %" PRId64
-			" bytes spare\n", w, img->stack_top, w, (uint64_t)img->stack_top - si->bound, w, end,
+		if (img->limit[0])
+			end = img->limit[0];
+		fprintf(out, "stack from 0x%0*x down to 0x%0*" PRIx64 "; %s 0x%0*x, %" PRId64
+			" bytes spare\n", w, img->stack_top, w, (uint64_t)img->stack_top - si->bound,
+			img->limit[0] ? "its guard ends at" : "statics end at", w, end,
 			(int64_t)img->stack_top - (int64_t)si->bound - (int64_t)end);
 		arena_free(&a);
 		return;
@@ -2221,7 +2234,8 @@ void stack_print(const struct stack_info *si, FILE *out)
 		uint64_t d = k ? si->core_depth[k] : si->bound;
 		fprintf(out, "core %d: %" PRIu64 " bytes, stack from 0x%0*x down to 0x%0*" PRIx64 "; %s "
 			"0x%0*x, %" PRId64 " bytes spare\n", k, d, w, top, w, (uint64_t)top - d,
-			floor == end ? "statics end at" : "the next core's stack at", w, floor,
+			img->limit[k] ? "its guard ends at" : floor == end ? "statics end at"
+			: "the next core's stack at", w, floor,
 			(int64_t)top - (int64_t)d - (int64_t)floor);
 	}
 	arena_free(&a);

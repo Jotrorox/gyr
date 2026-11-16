@@ -1,0 +1,10 @@
+# Memory-protection guards from the layout (docs/security.md): every
+# program here is built with [security] mpu = "guard" for the RP2350.
+[project]
+name = "security"
+
+[target]
+device = "rp2350"
+
+[security]
+mpu = "guard"

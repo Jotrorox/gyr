@@ -155,11 +155,6 @@ pub const CORE_VECTORS: [CoreVector; 1] = [
 ]
 pub const CORE_NUMBER: u32 = 0xD0000000
 
-// Memory protection (docs/manifest.md §24): each Cortex-M33 has ARMv8-M's
-// MPU with eight regions (datasheet §3.7.2.1), aligned to 32 bytes; the
-// boot ROM is the 32 KB at 0 (§2.2), which hal.power.bootsel() calls.
-pub const PROTECT: Protect = Protect { kind: "pmsav8", regions: 8, granule: 32, rom_start: 0, rom_size: 32 * 1024 }
-
 // The priority executors (docs/manifest.md §21, docs/exec.md §15): the
 // high one runs in PendSV, the mid one in SPARE_IRQ_0, which only a
 // program's pend raises; below the device interrupts, which keep their
@@ -1116,3 +1111,8 @@ pub fn rom_bootsel() {
         _ = cpu.rom_call(f | 1, 0x0102, 10, 0, 0)
     }
 }
+
+// Memory protection (docs/manifest.md §24): each Cortex-M33 has ARMv8-M's
+// MPU with eight regions (datasheet §3.7.2.1), aligned to 32 bytes; the
+// boot ROM is the 32 KB at 0 (§2.2), which hal.power.bootsel() calls.
+pub const PROTECT: Protect = Protect { kind: "pmsav8", regions: 8, granule: 32, rom_start: 0, rom_size: 32 * 1024 }

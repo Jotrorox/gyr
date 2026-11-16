@@ -50,6 +50,7 @@ if [ $# -eq 0 ]; then
 	run unit:opt "$OUT/test_opt" "$root/test/opt"
 	run unit:sim "$OUT/test_sim" "$root/test/sim/isa.txt"
 	run unit:sim_cm "$OUT/test_sim_cm" "$root/test/sim/cm/isa.txt"
+	run unit:guard "$OUT/test_guard"
 	# the RV32 cores of the same machine (docs/sim_rv32.md §11)
 	run unit:sim_rv32 "$OUT/test_sim_rv32" "$root/test/sim/rv32/isa.txt"
 	# and the PIO engine's dumps against its disassembler (docs/program.md §12.5)
@@ -151,6 +152,9 @@ if [ $# -eq 0 ]; then
 	# Pool(T, N, gen) against Pool(T, N) (docs/bytes.md §5.2): one byte
 	# per slot and one per link of RAM, and nothing when gen is absent.
 	run size:pools sh "$root/test/pools/size.sh" "$OUT/mote" "$root"
+	# The guards (docs/security.md §9): the no-guard builds byte-identical to the
+	# compiler's before task 66, and what the guards cost, against bytes.txt.
+	run security sh "$root/test/security/run.sh" "$OUT/mote" "$root"
 	# The Phase 2 gate's rehearsal (docs/exec.md §13.1): a data stack, a PIO
 	# program, the executor and a log in one RP2040 project, as gate.uf2.
 	run rp2040:gate sh "$root/test/rp2040/gate.sh" "$OUT/mote" "$root"

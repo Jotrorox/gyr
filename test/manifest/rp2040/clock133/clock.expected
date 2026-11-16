@@ -24,6 +24,8 @@ swd
   dpidr 0x0BC12477, targetid 0x01002927, targetsel 0x01002927, ap 0x0
   boot rom: magic 4D 75 01 at 0x10, table at 0x14, (code, address) pairs; setup none; flash IF EX RE RP FC CX
   scratch 0x20000000, sector 4096, erase block 65536 (command 0xD8)
+protect
+  pmsav6, 8 regions, granule 256 bytes, rom 0x00000000..0x00004000
 memory
   xip        0x10000000, 2097152 bytes, rx, cost 2, miss 48 per 8-byte line
   sram       0x20000000, 270336 bytes, rwx, cost 2

@@ -138,33 +138,46 @@ int guard_encode_pmsav8(const struct guard_table *t, uint32_t regions, struct gu
 			cut[j - 1] = x;
 		}
 	memset(e, 0, sizeof *e);
-	/* attribute 0: normal memory, not cached; attribute 1: device memory */
-	e->mair0 = 0x00000044u;
-	uint32_t n = 0, last_end = 0, starts[2 * GUARD_MAX_ROWS], ends[2 * GUARD_MAX_ROWS], rows[2 * GUARD_MAX_ROWS];
+	/* attribute 0: normal memory, not cached; attribute 1: Device-nGnRE, the
+	 * default map's for the peripherals, so they behave as without guards */
+	e->mair0 = 0x00000444u;
+	/* a run of bytes one row rules is a region; it joins the region before
+	 * it when their attributes agree and what lies between them is
+	 * nothing (no row, no guard): the boot ROM and flash are one region */
+	uint32_t n = 0, joinable = 0, starts[2 * GUARD_MAX_ROWS], ends[2 * GUARD_MAX_ROWS];
+	uint32_t rows[2 * GUARD_MAX_ROWS], lasts[2 * GUARD_MAX_ROWS];
 	for (uint32_t i = 0; i + 1 < nc; i++) {
 		if (cut[i] == cut[i + 1])
 			continue;
 		uint32_t k = guard_row_of(t, cut[i]);
-		if (k == t->n || t->rows[k].kind <= GUARD_DATA)
-			continue;   /* a guard, or nothing: a hole */
+		if (k == t->n)
+			continue;   /* nothing: a hole that may be joined over */
+		if (t->rows[k].kind <= GUARD_DATA) {
+			joinable = 0;   /* a guard: a hole that stays one */
+			continue;
+		}
 		const struct guard_row *r = &t->rows[k];
-		if (n && last_end == cut[i]) {
+		if (n && joinable) {
 			const struct guard_row *p = &t->rows[rows[n - 1]];
 			if (p->w == r->w && p->x == r->x && (p->kind == GUARD_PERIPH) == (r->kind == GUARD_PERIPH)) {
-				ends[n - 1] = last_end = cut[i + 1];
+				ends[n - 1] = cut[i + 1];
+				lasts[n - 1] = k;
 				continue;
 			}
 		}
 		starts[n] = cut[i];
-		ends[n] = last_end = cut[i + 1];
-		rows[n++] = k;
+		ends[n] = cut[i + 1];
+		rows[n] = lasts[n] = k;
+		n++;
+		joinable = 1;
 	}
 	if (n > regions || n > GUARD_MAX_REGIONS) {
-		char buf[600];
+		char buf[1200];
 		size_t o = 0;
 		for (uint32_t i = 0; i < n && o < sizeof buf; i++)
-			o += (size_t)snprintf(buf + o, sizeof buf - o, "%s%s 0x%08x..0x%08x", i ? ", " : "",
-					      t->rows[rows[i]].name, starts[i], ends[i]);
+			o += (size_t)snprintf(buf + o, sizeof buf - o, "%s%s%s%s 0x%08x..0x%08x", i ? ", " : "",
+					      t->rows[rows[i]].name, lasts[i] != rows[i] ? " .. " : "",
+					      lasts[i] != rows[i] ? t->rows[lasts[i]].name : "", starts[i], ends[i]);
 		error_plain("[security] mpu = \"guard\": the layout needs %u regions and the %s's MPU has %u "
 			    "(PROTECT.regions): %s; each guard inside the RAM splits it once more, so fewer "
 			    "data stacks, no #[ram] code or no core block makes it fit", n, t->part, regions, buf);
@@ -177,6 +190,7 @@ int guard_encode_pmsav8(const struct guard_table *t, uint32_t regions, struct gu
 		e->rbar[i] = starts[i] | (r->w ? 0u : 2u) << 1 | (r->x ? 0u : 1u);
 		e->rlar[i] = (ends[i] - 32) | (r->kind == GUARD_PERIPH ? 1u : 0u) << 1 | 1u;
 		e->row[i] = (uint8_t)rows[i];
+		e->last[i] = (uint8_t)lasts[i];
 	}
 	e->n = n;
 	return 0;
@@ -208,23 +222,28 @@ void guard_print(const struct guard_table *t, const struct guard_pmsav8 *e, uint
 			fprintf(out, "limit    core %u: the stack pointer stays at or above 0x%08x\n", c, t->limit[c]);
 	if (!e)
 		return;
-	for (uint32_t i = 0; i < e->n; i++)
-		fprintf(out, "pmsav8   region %u  RBAR 0x%08x  RLAR 0x%08x  0x%08x..0x%08x  %s\n", i, e->rbar[i],
+	for (uint32_t i = 0; i < e->n; i++) {
+		fprintf(out, "pmsav8   region %u  RBAR 0x%08x  RLAR 0x%08x  0x%08x..0x%08x  %s", i, e->rbar[i],
 			e->rlar[i], e->rbar[i] & ~31u, (e->rlar[i] | 31u) + 1, t->rows[e->row[i]].name);
+		if (e->last[i] != e->row[i])
+			fprintf(out, " .. %s", t->rows[e->last[i]].name);
+		fputc('\n', out);
+	}
 	fprintf(out, "pmsav8   MAIR0 0x%08x, CTRL 0x00000001 (ENABLE; no PRIVDEFENA: a guard is a hole)\n",
 		e->mair0);
 }
 
-void guard_trap_text(const struct guard_table *t, uint16_t w, char *buf, size_t n)
+int guard_trap_of(const struct guard_table *t, uint16_t w, uint32_t beside, char *buf, size_t n)
 {
-	static const char *const kinds[5] = {"fault", "data access", "instruction fetch", "stack overflow",
+	static const char *const kinds[5] = {"", "data access", "instruction fetch", "stack overflow",
 					     "fault"};
 	unsigned kind = (w >> 8) & 15, k = w & 0xFF;
-	const char *what = kinds[kind <= 4 ? kind : 0];
-	if (kind == GUARD_TRAP_OTHER)
-		snprintf(buf, n, "a fault no guard explains");
-	else if (k < t->n)
-		snprintf(buf, n, "%s in '%s' (region %u)", what, t->rows[k].name, k);
+	uint32_t a = ~beside;
+	if (((w >> 12) & 7) != 4 || kind < GUARD_TRAP_DATA || kind > GUARD_TRAP_OTHER || k != guard_row_of(t, a))
+		return 0;
+	if (k < t->n)
+		snprintf(buf, n, "%s in '%s' (row %u) at 0x%08x", kinds[kind], t->rows[k].name, k, a);
 	else
-		snprintf(buf, n, "%s outside every region (region %u)", what, k);
+		snprintf(buf, n, "%s outside every region (row %u) at 0x%08x", kinds[kind], k, a);
+	return 1;
 }

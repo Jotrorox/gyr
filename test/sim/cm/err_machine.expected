@@ -1,5 +1,5 @@
 --- stderr
-err.machine:4:1: error: arch v6m, v8m-main or rv32 [e] [no_a] [zb] (the simulator models ARMv6-M, ARMv8-M Main and RV32)
+err.machine:4:1: error: arch v6m, v8m-main or rv32 [e] [no_a] [no_m] [zb] (the simulator models ARMv6-M, ARMv8-M Main and RV32)
    4 | arch v7m
      | ^~~~~~~~
 err.machine:5:1: error: clock HZ (a frequency in Hz)

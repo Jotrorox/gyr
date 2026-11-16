@@ -1,0 +1,10 @@
+stack of main: 56 bytes
+      0  __reset         no frame
+      0  exec.micro.run  no frame
+     24  race.poll       12 pushed, 12 locals
+     16  race.cancel     12 pushed, 4 locals
+     12  guard.cancel    8 pushed, 4 locals
+      4  close           4 locals
+worst case 56 bytes: main (no interrupts)
+stack from 0x20041ff8 down to 0x20041fc0; statics end at 0x20000038, 270216 bytes spare
+--- exit 0

@@ -1,0 +1,5 @@
+# mote: sim compress.mt
+# ../compress.run.sim without the compressed forms: the same sum in `sum`
+# (0x20000010).
+expect stop break
+expect mem 0x20000010 0x82 0x05 0x86 0x2e

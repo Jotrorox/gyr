@@ -3635,8 +3635,10 @@ static void exec_rewrite(struct ctx *C)
 					f->blocks[b].ins[i] = c;
 					continue;
 				}
+				/* not in wake() itself, whose own store of its flag would call
+				 * it again */
 				int store = in.op == IR_INTRINSIC && in.aux == IRI_ATOMIC_STORE && C->wake &&
-					    !(in.a[1].kind == IRO_IMM && in.a[1].imm == 0) &&
+					    f != C->wake && !(in.a[1].kind == IRO_IMM && in.a[1].imm == 0) &&
 					    in.a[0].kind == IRO_REG && in.a[0].reg < f->nregs &&
 					    f->regs[in.a[0].reg].ty->kind == TY_REF &&
 					    f->regs[in.a[0].reg].ty->a->kind == TY_OPAQUE &&

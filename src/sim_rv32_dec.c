@@ -516,6 +516,8 @@ int rv_has(const struct rv_insn *i, unsigned flags)
 		return 0;
 	if (i->ext == RVX_ZB && !(flags & RV_ZB))
 		return 0;
+	if (i->ext == RVX_M && (flags & RV_NO_M))
+		return 0;
 	if ((flags & RV_E) && (i->rd > 15 || i->rs1 > 15 || i->rs2 > 15))
 		return 0;
 	return 1;

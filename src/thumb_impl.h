@@ -181,6 +181,8 @@ struct thumb {
 	uint32_t nmarks, capmarks;
 	struct thumb_trap_site *sites;
 	uint32_t nsites, capsites;
+	const char *backend;      /* "Thumb", or "RV32" (docs/rv32.md): for the errors both share */
+	struct rv32 *rvx;         /* the RV32 backend's own state (rv32_impl.h), else NULL */
 	uint8_t has_ram;          /* a #[ram] function: the image has .ramtext */
 	uint32_t ram_loop;        /* the startup's TK_LOOP of its copy (its trips after layout) */
 };
@@ -208,6 +210,15 @@ void thumb_loop_mark(struct thumb *T, uint32_t head, int64_t trips, int bound);
 struct thumb_fn *thumb_part(struct thumb *T, const char *name, int kind);
 uint32_t thumb_sym(struct thumb *T, int kind, uint32_t idx);
 uint32_t thumb_part_index(struct thumb *T, const struct thumb_fn *fn);
+/* What the RV32 backend shares (docs/rv32.md §1): the statics' layout in
+ * SRAM, the parameters each function reads, the IR's loops with their
+ * trip counts, whether the image keeps a trap word, and whether f is an
+ * instance of a generic function. */
+void thumb_layout_statics(struct thumb *T);
+void thumb_params_used(struct thumb *T);
+void thumb_ir_loops(struct thumb *T, struct ir_func *f, struct thumb_fn *fn);
+int thumb_needs_trap_word(const struct ir_program *ir);
+int thumb_is_instance(const struct ir_func *f);
 
 /* ---- thumb_rt.c ------------------------------------------------------------------ */
 

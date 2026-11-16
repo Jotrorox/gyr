@@ -52,6 +52,20 @@
 # RP2350, each against its line in bench/gates.txt. Fails when a gate
 # program is over its line on the RP2350 or grows past bench/sizes.md.
 #
+# The RISC-V columns (Phase 3 task 48, docs/rv32.md): bench/rp2040's
+# programs built for the RV32 test parts (docs/manifest.md §24.4: the
+# RP2040's peripherals behind a RISC-V core) in four configurations, each
+# against bench/c/rp2040/*.c built with riscv64-elf-gcc -Os -march=… and
+# bench/c/rp2040/rv32.ld (RV_GCC, else riscv64-elf-gcc or
+# riscv-none-elf-gcc on the PATH; RV_OBJCOPY beside it): rv32 the full
+# part (RV32IMAC + Zba/Zbb/Zbs, compressed) against -march=
+# rv32imac_zba_zbb_zbs; noc the same without compressed forms ([target]
+# opt = "speed") against rv32ima_zba_zbb_zbs; nozb the part without Zb*
+# (rv32noa, RV32IMC) against rv32imc; rv32e the E part against
+# rv32ec_zicsr -mabi=ilp32e. Without the compiler the C columns come from
+# the table. Fails when a Mote row grows; the ratios are recorded with a
+# one-line reason per row where Mote is larger (the notes), not gated.
+#
 # env: MOTE  the mote binary (default: built into build-bench/ by build.sh)
 
 set -u
@@ -85,6 +99,13 @@ if [ -n "$agcc" ] && [ -z "$aobjcopy" ]; then
 	fi
 fi
 [ -n "$aobjcopy" ] || agcc=
+rgcc=${RV_GCC:-$(command -v riscv64-elf-gcc 2>/dev/null || command -v riscv-none-elf-gcc 2>/dev/null || true)}
+robjcopy=${RV_OBJCOPY:-}
+if [ -n "$rgcc" ] && [ -z "$robjcopy" ]; then
+	robjcopy=$(echo "$rgcc" | sed 's/gcc$/objcopy/')
+	[ -x "$robjcopy" ] || robjcopy=$(command -v "$(basename "$robjcopy")" 2>/dev/null || true)
+fi
+[ -n "$robjcopy" ] || rgcc=
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/bench.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 
@@ -186,7 +207,57 @@ for prog in blink counter uart checksum debounce; do
 	[ -n "$a3" ] || a3=-
 	was3=$(old "$prog" 8)
 	if [ "$a3" = - ]; then r3=-; else r3=$(awk -v m="$m3" -v c="$a3" 'BEGIN { printf "%.2f", m / c }'); fi
-	printf ' %7s %8s %6s\n' "$m3" "$a3" "$r3" >>"$tmp/rows"
+	printf ' %7s %8s %6s' "$m3" "$a3" "$r3" >>"$tmp/rows"
+	# the RISC-V columns: COL is the table's column of Mote's bytes, the C
+	# column follows it
+	col=11
+	for cfg in rv32 noc nozb rv32e; do
+		case $cfg in
+		rv32) part=rv32full opt= march=rv32imac_zba_zbb_zbs abi=ilp32 top= ;;
+		noc) part=rv32full opt=speed march=rv32ima_zba_zbb_zbs abi=ilp32 top= ;;
+		nozb) part=rv32noa opt= march=rv32imc abi=ilp32 top= ;;
+		rv32e) part=rv32e opt= march=rv32ec_zicsr abi=ilp32e top=-DSTACK_TOP=0x20000800 ;;
+		esac
+		mkdir -p "$tmp/$cfg"
+		cp "bench/rp2040/$prog.mt" "$tmp/$cfg/$prog.mt"
+		if [ -n "$opt" ]; then
+			printf '[project]\nname = "bench"\n\n[target]\ndevice = "%s"\nopt = "%s"\n' "$part" "$opt" \
+				>"$tmp/$cfg/mote.toml"
+		fi
+		rm -f "$tmp/$cfg/$prog.bin"
+		# shellcheck disable=SC2086
+		rv=$("$MOTE" size --target "$part" "$tmp/$cfg/$prog.mt" 2>"$tmp/err" | awk 'NR == 1 && $1 == "flash" { print $2 }')
+		if [ -z "$rv" ]; then
+			echo "size.sh: mote could not build bench/rp2040/$prog.mt for the $part ($cfg):" >&2
+			cat "$tmp/err" >&2
+			exit 2
+		fi
+		rc=
+		if [ -n "$rgcc" ]; then
+			# shellcheck disable=SC2086
+			"$rgcc" -march=$march -mabi=$abi $top -Os -ffreestanding -nostdlib -ffunction-sections \
+				-fdata-sections -Wl,--gc-sections -Wl,-T,bench/c/rp2040/rv32.ld \
+				-o "$tmp/$cfg/$prog.elf" "bench/c/rp2040/$prog.c" &&
+				"$robjcopy" -O binary "$tmp/$cfg/$prog.elf" "$tmp/$cfg/$prog.bin" &&
+				rc=$(wc -c <"$tmp/$cfg/$prog.bin" | tr -d ' ')
+		fi
+		[ -n "$rc" ] || rc=$(old "$prog" $((col + 1)))
+		[ -n "$rc" ] || rc=-
+		rwas=$(old "$prog" "$col")
+		if [ "$rc" = - ]; then rr=-; else rr=$(awk -v m="$rv" -v c="$rc" 'BEGIN { printf "%.2f", m / c }'); fi
+		printf ' %6s %6s %5s' "$rv" "$rc" "$rr" >>"$tmp/rows"
+		if [ -n "$rwas" ] && [ "$rv" -gt "$rwas" ] && [ "$update" != 1 ]; then
+			echo "size.sh: bench/rp2040/$prog.mt for the $part ($cfg) grew from $rwas to $rv bytes; update $table (UPDATE=1 bench/size.sh) in the same commit"
+			fail=1
+		elif [ -n "$rwas" ] && [ "$rv" -lt "$rwas" ] && [ "$update" != 1 ]; then
+			echo "size.sh: bench/rp2040/$prog.mt for the $part ($cfg) shrank from $rwas to $rv bytes; UPDATE=1 bench/size.sh records it"
+		elif [ -z "$rwas" ] && [ "$update" != 1 ]; then
+			echo "size.sh: bench/rp2040/$prog.mt has no $cfg row in $table; UPDATE=1 bench/size.sh adds it"
+			fail=1
+		fi
+		col=$((col + 3))
+	done
+	printf '\n' >>"$tmp/rows"
 	if [ -n "$was3" ] && [ "$m3" -gt "$was3" ] && [ "$update" != 1 ]; then
 		echo "size.sh: $src for the rp2350 grew from $was3 to $m3 bytes; update $table (UPDATE=1 bench/size.sh) in the same commit"
 		fail=1
@@ -276,8 +347,16 @@ if [ "$update" = 1 ]; then
 		echo "# block included; no second stage), arm-none-eabi-gcc -mcpu=cortex-m33"
 		echo "# -Os of bench/c/rp2350/ (its vector table and IMAGE_DEF too), and"
 		echo "# Mote / C, which may not pass 1.00 either (tasks 25/27's size work)."
-		printf '%-10s %6s %8s %6s %7s %8s %6s %7s %8s %6s\n' program mote avr-gcc ratio rp2040 arm-gcc \
-			ratio rp2350 m33-gcc ratio
+		echo "# The RISC-V columns (Phase 3 task 48, docs/rv32.md): bench/rp2040/ on"
+		echo "# the RV32 test parts against riscv64-elf-gcc -Os, each Mote, C, ratio:"
+		echo "# rv32 (rv32full: RV32IMAC + Zba/Zbb/Zbs, compressed; C -march="
+		echo "# rv32imac_zba_zbb_zbs), noc (the same, opt = \"speed\": no compressed"
+		echo "# forms; C rv32ima_zba_zbb_zbs), nozb (rv32noa, RV32IMC; C rv32imc),"
+		echo "# rv32e (rv32e, RV32EC; C rv32ec_zicsr -mabi=ilp32e). Not gated: where"
+		echo "# Mote is larger, the reason is in the notes."
+		printf '%-10s %6s %8s %6s %7s %8s %6s %7s %8s %6s %6s %6s %5s %6s %6s %5s %6s %6s %5s %6s %6s %5s\n' \
+			program mote avr-gcc ratio rp2040 arm-gcc ratio rp2350 m33-gcc ratio \
+			rv32 rv-gcc ratio noc rv-gcc ratio nozb rv-gcc ratio rv32e rv-gcc ratio
 		cat "$tmp/rows"
 		[ -f "$table" ] && sed -n '/^# notes/,$p' "$table"
 	} >"$tmp/table"
@@ -330,8 +409,8 @@ if [ "$update" = 1 ]; then
 		echo "sides. The ratio is Mote / C. The notes on what makes each difference are in"
 		echo "\`bench/sizes.txt\`."
 		echo
-		echo "| program | ATtiny85 | avr-gcc | ratio | RP2040 | arm-gcc | ratio | RP2350 | m33-gcc | ratio |"
-		echo "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+		echo "| program | ATtiny85 | avr-gcc | ratio | RP2040 | arm-gcc | ratio | RP2350 | m33-gcc | ratio | RV32 | rv-gcc | ratio | no C | rv-gcc | ratio | no Zb | rv-gcc | ratio | RV32E | rv-gcc | ratio |"
+		echo "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
 		awk '{ printf "| %s |", $1; for (i = 2; i <= NF; i++) printf " %s |", $i; printf "\n" }' "$tmp/rows"
 	} >"$md"
 	echo "size.sh: wrote $md"

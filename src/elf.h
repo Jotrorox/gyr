@@ -24,6 +24,7 @@ struct thumb_image;
 /* ELF constants (the System V ABI, the Arm and AVR supplements). */
 #define EM_ARM 40
 #define EM_AVR 83
+#define EM_RISCV 243
 #define ELF_SHT_PROGBITS 1
 #define ELF_SHT_SYMTAB 2
 #define ELF_SHT_STRTAB 3
@@ -37,6 +38,8 @@ struct thumb_image;
 #define ELF_STT_FUNC 2
 #define ELF_EF_ARM_EABI5 0x05000000u
 #define ELF_EF_ARM_SOFT_FLOAT 0x200u
+#define ELF_EF_RISCV_RVC 0x1u           /* compressed instructions; float ABI soft (0) */
+#define ELF_EF_RISCV_RVE 0x8u
 #define AVR_DATA_OFFSET 0x800000u   /* binutils' data-space addresses on AVR */
 
 /* DWARF 5 constants used by dwarf.c and by the reader in debug.c. */
@@ -57,7 +60,7 @@ struct thumb_image;
 
 #define DBG_NONE UINT32_MAX
 #define DBG_MAX_SECTS 8             /* allocated sections of one image */
-#define DBG_CFI_REGS 16             /* r0..r15 (DWARF register numbers of the Arm ABI) */
+#define DBG_CFI_REGS 32             /* r0..r15 of the Arm ABI, x0..x31 of RISC-V (DWARF numbers) */
 
 /* An allocated section: where it runs (vma) and where its bytes are
  * loaded from (lma; different for .data, and for a section of code run
@@ -84,7 +87,7 @@ struct dbg_row {
 struct dbg_cfi {
 	uint32_t addr;
 	uint32_t cfa;
-	uint16_t saved;
+	uint32_t saved;
 	uint8_t at[DBG_CFI_REGS];
 };
 
@@ -114,7 +117,7 @@ struct dbg_static {
 
 struct dbg_image {
 	arena *a;
-	uint16_t machine;           /* EM_ARM or EM_AVR */
+	uint16_t machine;           /* EM_ARM, EM_RISCV or EM_AVR */
 	uint32_t flags;             /* e_flags */
 	uint32_t entry;
 	uint8_t v8m, fpu;           /* Arm: ARMv8-M Main, with the FPU (the attributes) */

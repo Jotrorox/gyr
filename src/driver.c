@@ -31,6 +31,7 @@
 #include "roots.h"
 #include "sim_avr.h"
 #include "sim_cm.h"
+#include "sim_rv32.h"
 #include "stack.h"
 #include "thumb.h"
 #include "uf2.h"
@@ -439,7 +440,7 @@ static unsigned device_ptr_size(const struct program *p, const char *target)
 					const struct node *fi2 = lit->list[f];
 					if (fi2->kind == N_FIELD_INIT && fi2->name && !strcmp(fi2->name, "arch") &&
 					    fi2->a && fi2->a->kind == N_MEMBER && fi2->a->name)
-						return strncmp(fi2->a->name, "Arm", 3) ? 2 : 4;
+						return strncmp(fi2->a->name, "Arm", 3) && strcmp(fi2->a->name, "Rv32") ? 2 : 4;
 				}
 			}
 		}
@@ -503,7 +504,7 @@ static const char *target_family(const char *target, const char *std)
 		FILE *f = fopen(path, "r");
 		char line[512];
 		while (f && !arm && fgets(line, sizeof line, f))
-			arm = strstr(line, "arch: Arch.Arm") != NULL;
+			arm = strstr(line, "arch: Arch.Arm") != NULL || strstr(line, "arch: Arch.Rv32") != NULL;
 		if (f)
 			fclose(f);
 	}
@@ -1941,7 +1942,18 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 	memset(m, 0, sizeof *m);
 	snprintf(m->name, sizeof m->name, "%s", mf->name);
 	int v8 = !strcmp(mf->arch, "ArmV8mMain");
-	if (!mf->cortex.present || (strcmp(mf->arch, "ArmV6m") && !v8)) {
+	const struct mf_riscv *rv = &mf->riscv;
+	if (rv->present) {
+		/* a RISC-V part (docs/manifest.md §24, docs/sim_rv32.md §2): every
+		 * core an RV32 core with the flags of its ISA */
+		unsigned fl = RV_ON | (rv->isa.e ? RV_E : 0) | (rv->isa.a ? 0 : RV_NO_A) |
+			      (rv->isa.m ? 0 : RV_NO_M) | (rv->isa.zb ? RV_ZB : 0);
+		for (int k = 0; k < CM_MAX_CORES; k++)
+			m->rv[k] = (uint8_t)fl;
+		m->rv_irqc = !strcmp(rv->irqc, "c3") ? RV_IRQC_C3 : !strcmp(rv->irqc, "xh3irq") ? RV_IRQC_XH3IRQ
+			: RV_IRQC_NONE;
+		m->rv_timing = !strcmp(rv->timing, "c3") ? RV_TIMING_C3 : RV_TIMING_HAZARD3;
+	} else if (!mf->cortex.present || (strcmp(mf->arch, "ArmV6m") && !v8)) {
 		error_plain("the Cortex-M simulator runs ARMv6-M and ARMv8-M Main parts with CORTEX in their "
 			    "manifest; the %s is %s", mf->name, mf->arch);
 		return -1;
@@ -1954,9 +1966,10 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 	}
 	m->ncores = (uint8_t)(mf->caps.present ? mf->caps.cores : 1);
 	m->prio_bits = mf->cortex.prio_bits;
-	m->nirqs = mf->cortex.irqs;
+	/* a RISC-V part's VECTORS[1 + n] is source n (docs/manifest.md §24) */
+	m->nirqs = rv->present ? (uint8_t)(mf->nvectors > 1 ? mf->nvectors - 1 : 1) : mf->cortex.irqs;
 	m->clock_hz = mf->clock_hz;
-	m->boot = mf->cortex.vectors;
+	m->boot = rv->present ? rv->boot : mf->cortex.vectors;
 	if (mf->boot2.present && mf->boot2.size >= 4 && mf->boot2.size <= 1024) {
 		m->stage2_at = mf->boot2.at, m->stage2_size = mf->boot2.size;
 		m->stage2_load = mf->boot2.load, m->stage2_crc = mf->boot2.crc;
@@ -2030,8 +2043,9 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 	m->core_hz = clocks && mf->osc_hz ? mf->osc_hz : 0;
 	for (uint32_t i = 0; i < mf->npins && i < CM_MAX_PINS; i++)
 		snprintf(m->pin_names[m->npins++], sizeof m->pin_names[0], "%s", mf->pins[i].name);
-	for (uint32_t n = 0; n < m->nirqs && 15 + n < mf->nvectors; n++)
-		snprintf(m->irq_names[n], sizeof m->irq_names[0], "%s", mf->vectors[15 + n]);
+	uint32_t ext = rv->present ? 1 : 15;
+	for (uint32_t n = 0; n < m->nirqs && ext + n < mf->nvectors; n++)
+		snprintf(m->irq_names[n], sizeof m->irq_names[0], "%s", mf->vectors[ext + n]);
 	return 0;
 }
 
@@ -2053,7 +2067,7 @@ static int sim_target_load(const struct opts *o, struct sim_device *dev, struct 
 	if (front_end(&d, &p, &rc, 0)) {
 		if (!p.manifest)
 			error_plain("no device manifest for target '%s'", d.target);
-		else if (!strncmp(p.manifest->arch, "Arm", 3))
+		else if (!strncmp(p.manifest->arch, "Arm", 3) || p.manifest->riscv.present)
 			res = cm_machine_from_manifest(p.manifest, m) == 0 ? 1 : -1;
 		else
 			res = device_from_manifest(p.manifest, dev);

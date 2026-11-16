@@ -10,6 +10,7 @@
 #include "comptime.h"
 #include "opt.h"
 #include "stack.h"
+#include "rv32.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -17,7 +18,9 @@
 
 int thumb_target(const struct manifest *m)
 {
-	return m && m->arch && !strncmp(m->arch, "Arm", 3);
+	/* a RISC-V part's image is the same record, built by rv32_build
+	 * (docs/rv32.md §1) */
+	return m && m->arch && (!strncmp(m->arch, "Arm", 3) || rv32_target(m));
 }
 
 uint32_t thumb_scalar_size(const struct type *t)
@@ -563,7 +566,7 @@ static int all_zero(const uint8_t *b, uint32_t n)
 
 /* RAM statics get their addresses here (.data, then .bss, each static
  * word-aligned); flash statics get theirs in thumb_link, after the code. */
-static void layout_statics(struct thumb *T)
+void thumb_layout_statics(struct thumb *T)
 {
 	struct ir_program *ir = T->ir;
 	struct thumb_image *img = T->img;
@@ -587,13 +590,13 @@ static void layout_statics(struct thumb *T)
 	for (uint32_t i = 0; i < ir->nstatics; i++) {
 		struct ir_static *s = ir->statics[i];
 		if (s->space == IRS_EEPROM || s->space == IRS_MAPPED) {
-			error_at(s->sp, "a static in %s memory is not supported by the Thumb backend",
-				 ir_space_name(s->space));
+			error_at(s->sp, "a static in %s memory is not supported by the %s backend",
+				 ir_space_name(s->space), T->backend);
 			T->errors++;
 			continue;
 		}
 		if (type_layout(s->ty) != 0 || s->ty->varsize) {
-			error_at(s->sp, "static %s has no fixed layout, which the Thumb backend needs", s->name);
+			error_at(s->sp, "static %s has no fixed layout, which the %s backend needs", s->name, T->backend);
 			T->errors++;
 			continue;
 		}
@@ -610,9 +613,9 @@ static void layout_statics(struct thumb *T)
 			int rc = lay(s->init, s->ty, ts->init);
 			if (rc) {
 				error_at(s->sp, rc == -2 ? "the initial value of static %s holds a reference, "
-					 "which is not supported by the Thumb backend"
-					 : "the initial value of static %s cannot be laid out by the Thumb backend",
-					 s->name);
+					 "which is not supported by the %s backend"
+					 : "the initial value of static %s cannot be laid out by the %s backend",
+					 s->name, T->backend);
 				T->errors++;
 			}
 			if (ts->space == IRS_RAM && all_zero(ts->init, ts->size))
@@ -654,7 +657,7 @@ static void layout_statics(struct thumb *T)
 	img->bss_size = addr - img->bss_start;
 }
 
-static void params_used(struct thumb *T)
+void thumb_params_used(struct thumb *T)
 {
 	struct ir_program *ir = T->ir;
 	T->pused = arena_alloc(T->a, (ir->nfuncs + 1) * sizeof *T->pused);
@@ -756,7 +759,7 @@ static int64_t trip_count(const struct ir_func *f, uint32_t h, uint32_t l)
 	}
 }
 
-static void ir_loops(struct thumb *T, struct ir_func *f, struct thumb_fn *fn)
+void thumb_ir_loops(struct thumb *T, struct ir_func *f, struct thumb_fn *fn)
 {
 	uint32_t n = 0;
 	for (uint32_t b = 0; b < f->nblocks; b++) {
@@ -1480,7 +1483,7 @@ static void gen_func(struct thumb *T, struct ir_func *f, struct thumb_fn *fn, ar
 		return;
 	}
 	thumb_alignments(g, tmp);
-	ir_loops(T, f, fn);
+	thumb_ir_loops(T, f, fn);
 
 	/* the body */
 	g->skip_block = arena_alloc(tmp, f->nblocks + 1);
@@ -1569,7 +1572,7 @@ static void vector_enables(struct thumb *T, int opt)
 
 /* ---- the driver --------------------------------------------------------------------------- */
 
-static int is_instance(const struct ir_func *f)
+int thumb_is_instance(const struct ir_func *f)
 {
 	if (f->ntargs)
 		return 1;
@@ -1581,7 +1584,7 @@ static int is_instance(const struct ir_func *f)
 
 /* Does the program have a trap handler or read the boot record (so the
  * trap word is kept, docs/thumb.md §7)? */
-static int needs_trap_word(const struct ir_program *ir)
+int thumb_needs_trap_word(const struct ir_program *ir)
 {
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
 		const struct ir_func *f = ir->funcs[i];
@@ -1607,6 +1610,8 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 {
 	struct program *p = ir->p;
 	const struct manifest *m = p->manifest;
+	if (rv32_target(m))
+		return rv32_build(ir, opt);
 	if (!m || !thumb_target(m) || !m->cortex.present) {
 		error_plain("the Thumb backend generates code for Cortex-M parts (an Arm architecture "
 			    "with a CORTEX table); %s is %s", m ? m->name : "the program's part",
@@ -1647,6 +1652,7 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 	T.ir = ir;
 	T.p = p;
 	T.m = m;
+	T.backend = "Thumb";
 	T.v8m = !strcmp(m->arch, "ArmV8mMain");
 	T.fpu = (uint8_t)(T.v8m && m->caps.present && m->caps.fpu32);
 	img->v8m = T.v8m;
@@ -1663,7 +1669,7 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 	img->ram_end = m->sram.start + m->sram.size;
 	uint32_t top = m->cortex.nstacks ? m->cortex.stacks[0] : img->ram_end;
 	img->reserved = 0;
-	if (needs_trap_word(ir) || p->test_image) {
+	if (thumb_needs_trap_word(ir) || p->test_image) {
 		img->reserved = 8;
 		img->trap_word = top - 4;
 	}
@@ -1693,13 +1699,13 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 	int c_failed = 0;
 	img->clink = cabi_link(ir, T.a, LINK_THUMB, T.v8m, &c_failed);
 	T.errors += c_failed;
-	layout_statics(&T);
+	thumb_layout_statics(&T);
 	/* .ramtext after .bss (docs/thumb.md §15): the statics keep their
 	 * addresses, which selection on ARMv8-M Main reads */
 	for (uint32_t i = 0; i < ir->nfuncs; i++)
 		T.has_ram |= (ir->funcs[i]->flags & IRF_RAM) != 0;
 	img->ramtext_start = (img->bss_start + img->bss_size + 3) & ~3u;
-	params_used(&T);
+	thumb_params_used(&T);
 	vector_enables(&T, img->opt);
 	struct thumb_fn *vec = thumb_part(&T, "(vectors)", THF_VECTORS);
 	struct thumb_fn *init = thumb_part(&T, "__reset", THF_INIT);
@@ -1805,7 +1811,7 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
 		struct ir_func *f = ir->funcs[i];
 		f->size = part[i]->size;
-		if (ir->log && is_instance(f))
+		if (ir->log && thumb_is_instance(f))
 			fprintf(ir->log, "%s%s %u", shown++ ? ", " : "thumb: sizes (bytes): ", f->name, f->size);
 	}
 	if (ir->log && shown)
@@ -1825,7 +1831,7 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 	}
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
 		struct ir_func *f = ir->funcs[i];
-		if (is_instance(f) && f->size > budget)
+		if (thumb_is_instance(f) && f->size > budget)
 			warning_at(f->sp, "the instance '%s' has %u bytes, more than the monomorphisation budget "
 				   "of %llu ([build] mono_budget in mote.toml)", f->name, f->size,
 				   (unsigned long long)budget);

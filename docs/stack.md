@@ -703,7 +703,51 @@ routine's own line (`(code in data: the cpu engine's routine)`) has no
 analysis to meet, its steps being the contract's. `test/program/cpu/isr.sh`
 runs the profile on the ATmega328P, the RP2040 and the RP2350.
 
-## 12. C calls (task 52)
+## 12. RV32 (Phase 3 task 48)
+
+`rv32_build` runs the same analysis (`stack_analyse_thumb`, which reads
+the image record's `rv` and makes `stack_image.isa` `STACK_RV32`), so
+`mote build`, `size`, `sim FILE.mt`, `stack`, `timing` and `test` for a
+RISC-V part make the same checks as for Thumb (§10). What differs:
+
+- **Decoding**: the simulator's `rv_decode` and its cycle table
+  (`rv_cycles`, `rv_cycles_max`, `RISCV.timing`, docs/sim_rv32.md §3.3).
+  `jal ra` to another part is a call, to a place in its own part a far
+  jump; `jal zero` a jump; `jalr zero, ra, 0` and `mret` a return; a
+  recorded `auipc ra ; jalr ra` (a far call, docs/rv32.md §6.3) a call;
+  any other `jalr` is opaque ("an indirect call (jalr)": the trap entry's
+  jump table); `ebreak`, `ecall` stop the path; a divide costs from its
+  least to its most cycles.
+- **Hazard3's dynamic costs** are ranges, so that every count the
+  simulator can measure lies inside: a forward branch costs 1 not taken
+  and 2 taken (it is never predicted taken); a backward branch 1..2 either
+  way (the predictor remembers the last taken backward branch); a jump or
+  a taken branch to a 32-bit instruction at 4n + 2 one more; a return or
+  `mret` 2..3 (its target's alignment is the caller's). The load-use
+  bubble and the bubble between two exclusive accesses are costs of the
+  way from the load to the next instruction in the part, which is the only
+  way the bubble can follow it. A function with a return is therefore
+  "data-dependent within its range", not exact, on Hazard3; the C3's
+  table has no predictor and no bubbles (a taken branch 2 more).
+- **Interrupts**: there is no vector table part; each `#[isr]` function is
+  an entry (called from the trap entry's jump table), its frame the bytes
+  `__irq` stacks (80, or 48 on RV32E: `N trap entry frame` in the path).
+  Handlers run with interrupts masked, so the bound adds the deepest one
+  to main's. The trap entry itself (`__irq`) is unbounded in time: its
+  jump through the table is opaque. A budget's line adds the trap's entry
+  (`rv_trap_cycles`: 3 on Hazard3, 4 on the C3).
+- **The XIP bound** (§10.2): the flash constants a part reads are found
+  from each `auipc` and the `addi` or load after it.
+- **An `lr.w`/`sc.w` loop** (docs/rv32.md §6.5) is counted as one pass:
+  `sc.w` fails only when a trap came between the two (`mret` drops the
+  reservation) on these single-core parts, and then the pass runs again,
+  which the bound does not cover.
+- **Against the simulator** (§6, docs/sim_rv32.md §9.9): `--profile` on an
+  RV32 core times every `jal`/`jalr` that links to the `jalr zero` that
+  returns to it, and a trap to its `mret`, with the regions' wait states
+  and cache misses left out, as on Thumb.
+
+## 13. C calls (task 52)
 
 A call of an extern "C" function goes through its call stub (`THF_CCALL`,
 docs/thumb.md §17), a part of kind `STK_CCALL` whose `blx` is the C code.

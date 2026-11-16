@@ -310,6 +310,8 @@ static void set_machine(struct isa_test *t, char *words)
 			t->flags |= RV_E;
 		else if (!strcmp(w, "no_a"))
 			t->flags |= RV_NO_A;
+		else if (!strcmp(w, "no_m"))
+			t->flags |= RV_NO_M;
 		else if (!strcmp(w, "nozb"))
 			t->flags &= ~(unsigned)RV_ZB;
 		else if (!strcmp(w, "none"))

@@ -31,10 +31,10 @@ enum stack_status {
 
 /* ---- the neutral image (docs/stack.md §2) ------------------------------------ */
 
-enum stack_isa { STACK_AVR, STACK_THUMB };
+enum stack_isa { STACK_AVR, STACK_THUMB, STACK_RV32 };
 
 enum stack_kind { STK_VECTORS, STK_INIT, STK_FUNC, STK_ISR, STK_RUNTIME, STK_HELPER, STK_CORE,
-		  STK_CCALL };   /* the call of an extern "C" function (docs/stack.md §12) */
+		  STK_CCALL };   /* the call of an extern "C" function (docs/stack.md §13) */
 
 /* A call: the address of the call instruction, the callee (index into
  * stack_image.fns) and the bytes of stack arguments that lie below the
@@ -70,7 +70,7 @@ struct stack_fn {
 	 * instruction (AVR: the return address; Thumb ISR: the exception
 	 * frame and its realignment), what its prologue pushes, its locals. */
 	uint32_t entry, pushed, locals;
-	uint32_t c_bound;         /* STK_CCALL: the stack the C function may use (docs/stack.md §12) */
+	uint32_t c_bound;         /* STK_CCALL: the stack the C function may use (docs/stack.md §13) */
 	uint32_t lines;           /* cache lines of XIP flash its bytes span (0: not in XIP) */
 	uint16_t prio;            /* Thumb, an interrupt entry: its NVIC priority byte (docs/stack.md §10.3) */
 	/* Thumb, docs/stack.md §10.2: it runs from SRAM (.ramtext); the XIP
@@ -109,6 +109,7 @@ struct stack_image {
 	uint8_t nested;           /* Thumb: the program sets interrupt priorities */
 	uint8_t v8m, fp;          /* Thumb: ARMv8-M Main; the image uses the FPU */
 	uint16_t xip_miss, xip_line;  /* Thumb: the XIP cache's miss cost and line (0: none) */
+	uint8_t rv_timing;        /* RV32: the cycle table (RV_TIMING_*, sim_rv32.h) */
 	/* Thumb with core blocks (docs/cores.md §8): each other core's entry
 	 * part (0: none) and its initial MSP. */
 	uint32_t core_part[4], core_top[4];

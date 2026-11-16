@@ -9,7 +9,7 @@ from`), `src/ir_lower.c` and `src/ir.c` (extern functions, `fnaddr`),
 `src/opt.c` (callbacks as entry points, the link to a fixed point),
 `src/cabi.c` (`[c]` of mote.toml, the link of a program, `mote size
 --unsafe`), the Thumb backend's call of a C function (docs/thumb.md
-§17) and `mote stack`'s bound (docs/stack.md §12). The linker it uses is
+§17) and `mote stack`'s bound (docs/stack.md §13). The linker it uses is
 docs/link.md's.
 
 doc.pdf's rule holds throughout: the boundary is where code the compiler
@@ -210,7 +210,7 @@ on its block), else `[c] stack_bound` of mote.toml (`stack_bound =
 (`CABI_STACK_PART`, `CABI_STACK_HOST`). On top of that bound, the C code
 may call any `#[c_callback]` fn of the program: the call stub's depth is
 its own frame + the bound + the deepest callback's depth, so `mote stack`
-stays exact up to the declared bound (docs/stack.md §12):
+stays exact up to the declared bound (docs/stack.md §13):
 
 ```
 stack of main: 1092 bytes

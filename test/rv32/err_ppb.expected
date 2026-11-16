@@ -1,0 +1,6 @@
+--- stderr
+err_ppb.mt:8:5: error: an access to 0xE000E014, in the Cortex-M private peripheral bus (SysTick, the NVIC, the SCB), is not supported by the RV32 backend: a RISC-V core has none
+   8 |     SYST_RVR.reload = 1000
+     |     ^~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

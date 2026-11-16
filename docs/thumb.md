@@ -1336,7 +1336,7 @@ and relocates them once every address is known:
 
   Its frame for `mote stack` is the 16 bytes pushed and A + 4 of locals
   (the copies and the realignment's at most 4 bytes); its `blx` is the C
-  code, whose stack is the declared bound (docs/stack.md §12). r0–r3
+  code, whose stack is the declared bound (docs/stack.md §13). r0–r3
   pass through untouched; r4–r6 are restored; the result comes back in
   r0 (r1). At most `CABI_MAX_STACK_ARGS` = 27 stacked words. With nothing
   stacked the stub is 28 bytes with its literal (`crc32` in

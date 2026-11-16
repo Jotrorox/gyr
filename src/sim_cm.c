@@ -852,6 +852,8 @@ static int scs_write(struct cms *s, struct cm_core *c, uint32_t addr, uint32_t v
 				c->prigroup = (uint8_t)((v >> 8) & 7);
 			if (v & 4) {
 				cms_trace_event(s, c->id, c->t, "reset (SYSRESETREQ)");
+				if (s->nresets < CMS_MAX_FAULTS)
+					s->resets[s->nresets].why = NULL;
 				sys_reset(s);
 			}
 		}
@@ -2681,6 +2683,13 @@ int cms_reset(struct cms *s)
 	if (c->msp_top == 0xFFFFFFFFu || c->msp > c->msp_top)
 		c->msp_top = c->msp;
 	return 0;
+}
+
+void cms_sys_reset(struct cms *s, const char *why)
+{
+	if (s->nresets < CMS_MAX_FAULTS)
+		s->resets[s->nresets].why = why;
+	sys_reset(s);
 }
 
 static void sys_reset(struct cms *s)

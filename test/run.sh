@@ -52,6 +52,8 @@ if [ $# -eq 0 ]; then
 	run unit:sim_cm "$OUT/test_sim_cm" "$root/test/sim/cm/isa.txt"
 	# the RV32 cores of the same machine (docs/sim_rv32.md §11)
 	run unit:sim_rv32 "$OUT/test_sim_rv32" "$root/test/sim/rv32/isa.txt"
+	# the RV32 backend's table of compressed forms (docs/rv32.md §13)
+	run unit:rv32 "$OUT/test_rv32"
 	# and the PIO engine's dumps against its disassembler (docs/program.md §12.5)
 	run unit:sim_pio "$OUT/test_sim_pio" "$root/test/sim/pio/pio.txt" \
 		$(grep -l '^  pio: ' "$root"/test/program/*.expected "$root"/test/program/pio/*.expected)
@@ -91,6 +93,14 @@ if [ $# -eq 0 ]; then
 	# expectations (docs/thumb.md §13), the AVR-specific ones counted.
 	run cm_corpus sh "$root/test/cm_corpus.sh" "$OUT/mote" "$root"
 	run cm_corpus:rp2350 sh "$root/test/cm_corpus.sh" "$OUT/mote" "$root" rp2350
+	# The same corpus on the RV32 backend's three test parts (docs/rv32.md
+	# §13): every program built and run, mote timing against --profile, the
+	# simulator cases with the AVR's expectations, exclusions by reason.
+	run rv_corpus:full sh "$root/test/rv_corpus.sh" "$OUT/mote" "$root" full
+	run rv_corpus:noa sh "$root/test/rv_corpus.sh" "$OUT/mote" "$root" noa
+	run rv_corpus:e sh "$root/test/rv_corpus.sh" "$OUT/mote" "$root" e
+	# the RV32 listing against llvm-objdump (skipped without LLVM)
+	run rv32:objdump sh "$root/test/rv32/objdump.sh" "$OUT/mote" "$root"
 	run comptime_repro sh "$root/test/comptime_repro.sh" "$OUT/mote" "$root"
 	run flash sh "$root/test/flash.sh" "$OUT/mote" "$root" "$OUT/test_flash"
 	# mote build's UF2 file booted in the simulator through the second stage,

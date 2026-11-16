@@ -1,0 +1,9 @@
+# The same programs on the RV32E test part (docs/manifest.md §24.4): 16
+# registers, no M (the helpers of docs/rv32.md §6.6), ILP32E, atomics
+# masked.
+[project]
+name = "sel_e"
+
+[target]
+device = "rv32e"
+opt = "debug"

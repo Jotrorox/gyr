@@ -1,0 +1,4 @@
+# mote: sim atomics_noa.mt --target rv32noa
+# atomics.run.sim on the part without A: `ok` (0x20000018) is 1.
+expect stop break
+expect mem 0x20000018 1

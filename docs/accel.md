@@ -73,7 +73,7 @@ against, with the software's struct (`sha256.Soft`) implementing it
 
 ### 2.2 The manifest's engines
 
-A part's manifest lists its engines (docs/manifest.md §24):
+A part's manifest lists its engines (docs/manifest.md §27):
 
 ```
 pub const ACCEL: [Accel] = [
@@ -315,7 +315,7 @@ with the software forced), with the package `test/accel/strict/`.
 | where | message |
 |---|---|
 | mote.toml | `[accel] NAME must be "software" or "hardware", not X`; `[accel] NAME = "hardware", and the PART has no NAME engine (its manifest's ACCEL, docs/accel.md §2)`; `[accel] has more than 16 keys (ACCEL_KEYS)`; the warning `[accel] NAME names no accelerated trait the program uses` |
-| the manifest | `the PART's manifest lists the engine 'E' for NAME, and hal/accel/E.mt is not a file of the standard library`; docs/manifest.md §24's errors at `ACCEL` |
+| the manifest | `the PART's manifest lists the engine 'E' for NAME, and hal/accel/E.mt is not a file of the standard library`; docs/manifest.md §27's errors at `ACCEL` |
 | an engine | `'f' is #[accel], and M, the module of NAME, has no #[accel] fn of that name for it to stand in for`; `the engine's 'f' is T1, and M's is T2: an engine keeps the signature of the function it stands in for` (a note at the software's); `M, the PART's engine for NAME, has no #[accel] fn` |
 | claims | §4 |
 | the program | `the program uses more than 8 accelerated traits (ACCEL_MAX)` |

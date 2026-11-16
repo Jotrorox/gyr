@@ -392,6 +392,10 @@ void cms_exact(struct cms_periph *p, int on);
 void cms_set_miss_hook(struct cms *s, struct cms_periph *p, void (*fn)(struct cms_periph *, uint32_t));
 /* A simulator error from a model: ends the run. */
 void cms_fail(struct cms *s, const char *fmt, ...) DIAG_PRINTF(2, 3);
+/* A peripheral model resets the machine (a watchdog's trigger), as an Arm
+ * core's SYSRESETREQ does: every core and block as cms_reset leaves them,
+ * the memories kept, the reset reported with `why`. */
+void cms_sys_reset(struct cms *s, const char *why);
 
 enum cms_stop {
 	CMS_RUNNING,

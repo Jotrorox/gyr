@@ -941,7 +941,8 @@ read for `arch: Arch.Arm`); when the part comes from mote.toml or from a
 `use` of its manifest and is of another family than that guess, the
 program is loaded once more with the right one (`driver.c`, `front_end`;
 the load options' `family`, `deps_opts.family`). So an AVR program loads
-exactly the files it did before Phase 2, in the same order.
+exactly the files it did before Phase 2, in the same order. A RISC-V part (`Arch.Rv32`, §24) is of the `arm` family
+too: its HAL is the RP2 family's (§24.4).
 
 The standard library's Arm files (docs/exec.md §13): `std/exec/event/
 event.arm.mt`, `std/exec/micro/micro.arm.mt`, `std/hal/gpio/gpio.arm.mt`,
@@ -1151,7 +1152,97 @@ its own (docs/cores.md §2), described by what each thing does:
   `hal.gpio.edge`'s PROCn_INTSn). A program without core blocks gets the
   code it got before: every size is unchanged.
 
-## 24. Accelerator engines: `ACCEL` (task 65)
+## 24. A RISC-V part: `RISCV` (Phase 3 tasks 48 and 56)
+
+A part whose `DEVICE.arch` is `Arch.Rv32` declares `RISCV:
+hal.device.Riscv` instead of `CORTEX`, the core the image starts on (a
+part whose cores differ adds `CORES`, task 56's §25). Its registers and
+memories share one 32-bit bus, as a Cortex-M part's (§16): `MEMORY`,
+`BLOCKS`, `ATOMIC`, `ALIASES`, `regs.mt` and the HAL's hooks are read the
+same way. The RV32 backend (docs/rv32.md) and the simulator's machine
+(§24.5) read these facts, and no part is named in `src/`.
+
+| field | what it says |
+|---|---|
+| `isa` | the ISA string (§24.1): `"rv32imac_zba_zbb_zbs_zbkb"`, `"rv32imc"`, `"rv32ec"` |
+| `atomics` | `"native"`: LR/SC and the AMOs (needs `a`); `"masked"`: `Atomic<T>` masks interrupts around a read-modify-write, sound on one core (docs/rv32.md §6.5) |
+| `irqc` | the interrupt controller: `"xh3irq"` (Hazard3's), `"c3"` (the ESP32-C3's interrupt matrix, with `IRQ_MATRIX`, §24.3), `"none"` |
+| `lines` | the CPU interrupt lines the controller maps sources to; 0: the sources are the lines (Xh3irq) |
+| `vector_align` | the alignment of `mtvec`'s base, a power of two of at least 4 (256 on the C3) |
+| `boot` | where the core enters the image: an even address in an executable region of MEMORY |
+| `stack` | its initial sp: a 16-byte aligned top of a RAM region |
+| `timing` | the simulator's cycle table, `"hazard3"` or `"c3"` (docs/sim_rv32.md §3.3) |
+
+`VECTORS` of such a part is `"RESET"`, then the interrupt sources by
+number: `VECTORS[1 + n]` is source n of its controller, and
+`#[isr(NAME)]` binds it (docs/rv32.md §4). The checks name the field:
+`RISCV.isa "…" is no ISA string: …`, `RISCV.atomics is "native", and …
+has no A extension`, `RISCV.boot 0x… is no even address in an executable
+region of MEMORY`, `RISCV.stack 0x… is no 16-byte aligned stack top in a
+RAM region of MEMORY`, `VECTORS[0] of a RISC-V part is "RESET"`. `mote
+check --manifest` prints the section (`riscv`: the ISA with its register
+count and atomics, the controller, the alignment, boot, stack, timing,
+and §24.4's items).
+
+### 24.1 The ISA string
+
+`rv32`, then `i` (32 registers) or `e` (16), then of the letters `m`,
+`a`, `c` those the core has, in that order, then the bit manipulation
+extensions `_zba_zbb_zbs_zbkb`, which come together (Hazard3 has all four;
+no Phase 3 part has some of them). F and D are no part's.
+
+### 24.3 The ESP32-C3's interrupt matrix: `IRQ_MATRIX`
+
+Task 56's (the C3's manifest): the matrix's registers by what they do,
+for a part whose `RISCV.irqc` is `"c3"`.
+
+### 24.4 The Arm family's HAL on a RISC-V part: `IRQ_ENABLES`, `RESET`
+
+A RISC-V part whose peripherals are the RP2 family's (the RP2350's
+Hazard3 cores, task 49, and the test parts below) uses the HAL's Arm files
+(§19: the family of an `Rv32` part is `arm` unless its manifest states
+another). Two optional items carry what those files assume of a Cortex-M
+core:
+
+- `IRQ_ENABLES: IrqEnables { set, clear }` (`"xh3irq"` only): the HAL
+  enables external interrupt n with a store of its bit to `set + 4 (n /
+  32)` and disables it at `clear + …`, where an NVIC's ISER and ICER are;
+  the backend turns each such store into the controller's own enables
+  (Xh3irq's `meiea`, docs/rv32.md §4).
+- `RESET: Reset { reg, value }`: how the part resets itself, a store of
+  `value` to `reg` (a word in the I/O space): `hal.cpu.restart` and the
+  trap handler (docs/rv32.md §7). Without it `hal.cpu.restart` is an
+  error and a trap stops in a loop.
+
+`EXECUTORS` of such a part is read and not checked: the full executor's
+clock names it, and the RV32 backend builds no priority executor yet.
+
+**The test parts** of the RV32 backend (`std/hal/devices/rv32full`,
+`rv32noa`, `rv32e`): three generic parts, no chip, in the shapes the plan
+names, each a `core.mt` (DEVICE, CAPS, RISCV, IRQ_ENABLES, RESET, MEMORY)
+and the RP2040's peripherals behind it (`periph.mt`, the RP2040's
+manifest less the Cortex-M core, the boot ROM and the second stages, with
+its vector table renumbered as above; `regs.mt` is the RP2040's, both
+shared by symbolic links):
+
+| part | ISA | atomics | timing | flash, RAM | CAPS |
+|---|---|---|---|---|---|
+| `rv32full` | `rv32imac_zba_zbb_zbs_zbkb` (Hazard3's) | native | hazard3, the XIP cache's 48-cycle miss | 2 MB, 264 KB | datastacks, dma, PIO |
+| `rv32noa` | `rv32imc` (the ESP32-C3's core) | masked | c3, zero-wait flash | 2 MB, 264 KB | datastacks, dma, PIO, exact timing |
+| `rv32e` | `rv32ec` (the CH32V003's) | masked | hazard3, zero-wait flash | 16 KB, 2 KB | none: the micro executor |
+
+### 24.5 The simulator's machine
+
+`mote sim PROG.mt --target PART` (and `mote sim IMAGE --target PART`)
+builds the Cortex-M simulator's machine from a RISC-V part's manifest
+(`cm_machine_from_manifest` in `src/driver.c`): every core an RV32 core
+with the flags of its ISA (`RV_E`, `RV_NO_A` without `a`, `RV_NO_M`
+without `m`, `RV_ZB`), the controller and the cycle table of `RISCV`,
+`VECTORS[1 + n]` as source n's name, `RISCV.boot` as the reset address,
+and the memory map, blocks and pins as for a Cortex-M part (docs/sim_rp2.md
+§2).
+
+## 27. Accelerator engines: `ACCEL` (task 65)
 
 `ACCEL: [Accel; N]` (`hal.device.Accel { name, engine }`, at most
 `MF_MAX_ACCEL` = 8): the engines of the part's accelerated traits

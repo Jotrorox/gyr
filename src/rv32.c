@@ -1,0 +1,795 @@
+/* The RV32 backend's driver (docs/rv32.md): the emission interface, the
+ * calling convention, the frame of each function with its prologue and
+ * epilogue, and rv32_build. Instruction selection is rv32_sel.c, register
+ * allocation rv32_ra.c, the runtime rv32_rt.c, the encoder, layout and
+ * the listing rv32_out.c. The builder, the machine instruction and the
+ * image record are the Thumb backend's (thumb_impl.h, thumb.h). */
+
+#include "rv32_impl.h"
+#include "diag.h"
+#include "opt.h"
+#include "stack.h"
+
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+
+int rv32_target(const struct manifest *m)
+{
+	return m && m->arch && !strcmp(m->arch, "Rv32");
+}
+
+static uint32_t align_up(uint32_t v, uint32_t a)
+{
+	return a > 1 ? (v + a - 1) / a * a : v;
+}
+
+int rv_simm12(int64_t v)
+{
+	return v >= -2048 && v <= 2047;
+}
+
+/* ---- emission ------------------------------------------------------------- */
+
+void rv_t2_clobber(struct thumb *T)
+{
+	T->rvx->t2_known = 0;
+}
+
+struct thumb_mi *rv_op(struct thumb *T, int op, int rd, int rs1, int rs2, int32_t imm)
+{
+	struct thumb_mi *m = thumb_mi(T, TK_OP);
+	m->op = (uint8_t)op;
+	m->rd = (uint8_t)rd;
+	m->rn = (uint8_t)rs1;
+	m->rm = (uint8_t)rs2;
+	m->imm = imm;
+	if (rd == X_T2)
+		T->rvx->t2_known = 0;
+	return m;
+}
+
+struct thumb_mi *rv_csr(struct thumb *T, int op, int rd, int rs1, unsigned csr, int32_t uimm)
+{
+	struct thumb_mi *m = rv_op(T, op, rd, rs1, 0, uimm);
+	m->list = (uint16_t)csr;
+	return m;
+}
+
+void rv_mv(struct thumb *T, int rd, int rs)
+{
+	if (rd == rs)
+		return;
+	/* add rd, zero, rs where the compressed forms are chosen: it is what
+	 * c.mv abbreviates (docs/rv32.md §6.12) */
+	if (T->rvx->compress && rd && rs)
+		rv_op(T, RV_ADD, rd, X_ZERO, rs, 0);
+	else
+		rv_op(T, RV_ADDI, rd, rs, 0, 0);
+}
+
+void rv_li(struct thumb *T, int rd, uint32_t v)
+{
+	int32_t s = (int32_t)v;
+	if (rv_simm12(s)) {
+		rv_op(T, RV_ADDI, rd, X_ZERO, 0, s);
+		return;
+	}
+	if (T->rvx->zbs && !(v & (v - 1))) {   /* one bit: bseti rd, zero, k */
+		rv_op(T, RV_BSETI, rd, X_ZERO, 0, __builtin_ctz(v));
+		return;
+	}
+	int32_t lo = (int32_t)(v << 20) >> 20;
+	uint32_t hi = (v - (uint32_t)lo) >> 12;
+	rv_op(T, RV_LUI, rd, 0, 0, (int32_t)(hi & 0xFFFFF));
+	if (lo)
+		rv_op(T, RV_ADDI, rd, rd, 0, lo);
+}
+
+void rv_addi(struct thumb *T, int rd, int rs, int32_t k, int tmp)
+{
+	if (rv_simm12(k)) {
+		if (k || rd != rs)
+			rv_op(T, RV_ADDI, rd, rs, 0, k);
+		return;
+	}
+	if (rd != rs) {
+		rv_li(T, rd, (uint32_t)k);
+		rv_op(T, RV_ADD, rd, rd, rs, 0);
+		return;
+	}
+	assert(tmp != rs);
+	rv_li(T, tmp, (uint32_t)k);
+	rv_op(T, RV_ADD, rd, rs, tmp, 0);
+}
+
+void rv_place(struct thumb *T, uint32_t label)
+{
+	thumb_place(T, label);
+	T->rvx->t2_known = 0;
+}
+
+void rv_b(struct thumb *T, int op, int rs1, int rs2, uint32_t label)
+{
+	struct thumb_mi *m = thumb_mi(T, TK_B);
+	m->op = (uint8_t)op;
+	m->rn = (uint8_t)rs1;
+	m->rm = (uint8_t)rs2;
+	m->target = label;
+}
+
+void rv_j(struct thumb *T, uint32_t label)
+{
+	rv_b(T, RV_JAL, 0, 0, label);
+}
+
+void rv_jsym(struct thumb *T, uint32_t sym)
+{
+	struct thumb_mi *m = thumb_mi(T, TK_B);
+	m->op = RV_JAL;
+	m->target = UINT32_MAX;
+	m->imm = (int32_t)sym;
+}
+
+struct thumb_mi *rv_call(struct thumb *T, uint32_t sym)
+{
+	struct thumb_mi *m = thumb_mi(T, TK_BL);
+	m->target = sym;
+	m->rd = X_RA;
+	T->rvx->t2_known = 0;
+	return m;
+}
+
+void rv_la(struct thumb *T, int rd, uint32_t sym, int32_t addend)
+{
+	struct thumb_mi *m = thumb_mi(T, TK_LIT);
+	m->rd = (uint8_t)rd;
+	m->target = sym;
+	m->imm = addend;
+	if (rd == X_T2)
+		T->rvx->t2_known = 0;
+}
+
+/* ---- the calling convention (docs/rv32.md §5) ----------------------------------- */
+
+static int dword_int(const struct type *t)
+{
+	if (!t || type_layout((struct type *)t) != 0)
+		return 0;
+	if (t->kind == TY_BITS)
+		t = t->a;
+	return (t->kind == TY_INT || t->kind == TY_UNITQ) && t->size == 8;
+}
+
+static void abi_of(struct thumb *T, const struct ir_func *f, struct rv_abi *a)
+{
+	const struct rv32 *R = T->rvx;
+	memset(a, 0, sizeof *a);
+	uint32_t ncrn = 0, nsaa = 0, j = 0;
+	a->np = f->nparams > IR_MAX_ARGS + 1 ? IR_MAX_ARGS + 1 : f->nparams;
+	if (f->sret && a->np) {
+		struct type *rt = f->regs[0].ty && f->regs[0].ty->kind == TY_REF ? f->regs[0].ty->a : NULL;
+		a->reg[0] = -1;
+		if (rt && type_layout(rt) == 0 && rt->size <= 8) {
+			a->retagg = 1;
+			a->retsize = rt->size;
+		} else {
+			a->words[0] = 1;
+			a->reg[0] = X_A0;
+			a->nreg[0] = 1;
+			a->sret_reg = 1;
+			ncrn = 1;
+		}
+		j = 1;
+	}
+	for (; j < a->np; j++) {
+		int byval = f->byval && f->byval[j];
+		struct type *t = f->regs[j].ty;
+		if (byval && t && t->kind == TY_REF)
+			t = t->a;
+		uint32_t size = byval ? (t && type_layout(t) == 0 ? t->size : 0) : thumb_scalar_size(t);
+		uint32_t words = (size + 3) / 4;
+		a->reg[j] = -1;
+		if (byval) {
+			a->size[j] = size;
+			if (size > 8) {   /* by reference: the caller's copy */
+				a->byref[j] = 1;
+				words = 1;
+			}
+		}
+		a->words[j] = words;
+		if (!words)
+			continue;
+		if (ncrn + words <= R->nargs) {
+			a->reg[j] = (int8_t)(X_A0 + ncrn);
+			a->nreg[j] = (uint8_t)words;
+			ncrn += words;
+			continue;
+		}
+		if (ncrn < R->nargs) {   /* two words, one register left: the second on the stack */
+			a->reg[j] = (int8_t)(X_A0 + ncrn);
+			a->nreg[j] = 1;
+			a->off[j] = nsaa;
+			nsaa += 4;
+			ncrn = R->nargs;
+			continue;
+		}
+		if (!byval && !R->e && dword_int(t))
+			nsaa = align_up(nsaa, 8);
+		a->off[j] = nsaa;
+		nsaa += 4 * words;
+	}
+	a->stack = nsaa;
+	uint32_t rs = f->sret ? 0 : thumb_scalar_size(f->ret);
+	a->ret = rs > 4 ? 2 : rs ? 1 : 0;
+}
+
+/* ---- call-like instructions ------------------------------------------------------ */
+
+static uint32_t opsize(const struct ir_func *f, const struct ir_insn *in)
+{
+	if (in->dst != IR_NONE)
+		return thumb_scalar_size(f->regs[in->dst].ty);
+	for (uint32_t k = 0; k < in->n; k++)
+		if (in->a[k].kind == IRO_REG)
+			return thumb_scalar_size(f->regs[in->a[k].reg].ty);
+	return 4;
+}
+
+static int is_pow2(int64_t v)
+{
+	return v > 0 && !((uint64_t)v & ((uint64_t)v - 1));
+}
+
+int rv_calllike(struct thumb *T, const struct ir_func *f, const struct ir_insn *in)
+{
+	const struct rv32 *R = T->rvx;
+	switch (in->op) {
+	case IR_CALL:
+		return 1;
+	case IR_MUL: {
+		uint32_t n = opsize(f, in);
+		if ((in->a[1].kind == IRO_IMM && is_pow2(in->a[1].imm)) ||
+		    (in->a[0].kind == IRO_IMM && is_pow2(in->a[0].imm)))
+			return 0;
+		return n > 4 || !R->m;
+	}
+	case IR_DIV: case IR_REM: {
+		struct type *t = in->dst != IR_NONE ? f->regs[in->dst].ty : NULL;
+		if (in->a[1].kind == IRO_IMM && !thumb_is_signed(t) && is_pow2(in->a[1].imm))
+			return 0;
+		return opsize(f, in) > 4 || !R->m;
+	}
+	case IR_OVF_MUL: case IR_CHECK_MUL: {
+		struct type *t = in->op == IR_CHECK_MUL ? in->ty : NULL;
+		uint32_t n = t ? thumb_scalar_size(t) : 4;
+		if (!t)
+			for (uint32_t k = 0; k < in->n; k++)
+				if (in->a[k].kind == IRO_REG)
+					n = thumb_scalar_size(f->regs[in->a[k].reg].ty);
+		return n > 4 || !R->m;
+	}
+	case IR_SHL: case IR_SHR:
+		return in->a[1].kind != IRO_IMM && opsize(f, in) > 4;
+	case IR_MEMCPY:
+		return in->ty && type_layout(in->ty) == 0 && in->ty->size > 16;
+	case IR_FILL: {
+		struct type *at = in->ty;
+		if (!at || at->kind != TY_ARRAY || type_layout(at->a) != 0)
+			return 0;
+		uint32_t es = align_up(at->a->size, at->a->align);
+		return !(ir_is_scalar(at->a) && es * at->len <= 32 && (es == 1 || es == 2 || es == 4 || es == 8));
+	}
+	case IR_INTRINSIC:
+		if (in->aux == IRI_SPIN)
+			return in->n && in->a[0].kind != IRO_IMM;
+		if (in->aux == IRI_UNIT) {
+			int64_t s = ir_unit_scale(in->name);
+			return !is_pow2(s) && (opsize(f, in) > 4 || !R->m);
+		}
+		return 0;
+	default:
+		return 0;
+	}
+}
+
+/* ---- frames (docs/rv32.md §5) ------------------------------------------------------ */
+
+/* The registers the prologue saves, highest offset first: ra, then the
+ * callee-saved ones by number. */
+static uint32_t save_list(const struct cg *g, int *regs)
+{
+	uint32_t n = 0;
+	if (g->lr_needed)
+		regs[n++] = X_RA;
+	for (int r = 0; r < 32; r++)
+		if (g->written & XBIT(r))
+			regs[n++] = r;
+	return n;
+}
+
+static void prologue(struct cg *g)
+{
+	struct thumb *T = g->T;
+	int regs[16];
+	uint32_t n = save_list(g, regs), F = g->frame;
+	if (!F)
+		return;
+	uint32_t first = F <= 2032 ? F : align_up(4 * n, T->rvx->stack_align);
+	if (first)
+		rv_op(T, RV_ADDI, X_SP, X_SP, 0, -(int32_t)first);
+	for (uint32_t k = 0; k < n; k++)
+		rv_op(T, RV_SW, 0, X_SP, regs[k], (int32_t)(first - 4 * (k + 1)));
+	if (F > first) {
+		rv_li(T, X_T0, F - first);
+		rv_op(T, RV_SUB, X_SP, X_SP, X_T0, 0);
+	}
+	for (uint32_t i = 0; i < g->fn->nmi; i++)
+		g->fn->mi[i].pro = 1;   /* the prologue (docs/debug.md §4) */
+}
+
+static void epilogue(struct cg *g)
+{
+	struct thumb *T = g->T;
+	int regs[16];
+	uint32_t n = save_list(g, regs), F = g->frame, e0 = g->fn->nmi;
+	uint32_t first = F <= 2032 ? F : align_up(4 * n, T->rvx->stack_align);
+	if (F > first) {
+		rv_li(T, X_T0, F - first);
+		rv_op(T, RV_ADD, X_SP, X_SP, X_T0, 0);
+	}
+	for (uint32_t k = 0; k < n; k++)
+		rv_op(T, RV_LW, regs[k], X_SP, 0, (int32_t)(first - 4 * (k + 1)));
+	if (first)
+		rv_op(T, RV_ADDI, X_SP, X_SP, 0, (int32_t)first);
+	rv_op(T, RV_JALR, X_ZERO, X_RA, 0, 0);
+	for (uint32_t k = e0; k < g->fn->nmi; k++)
+		g->fn->mi[k].pro = 2;   /* an epilogue (docs/debug.md §6) */
+}
+
+/* ---- one function ------------------------------------------------------------------- */
+
+static void gen_func(struct thumb *T, struct ir_func *f, struct thumb_fn *fn, arena *tmp)
+{
+	assert(f->nblocks > 0);
+	struct rv32 *R = T->rvx;
+	struct cg G;
+	memset(&G, 0, sizeof G);
+	struct cg *g = &G;
+	g->T = T;
+	g->f = f;
+	g->fn = fn;
+	T->cur = fn;
+	T->src_file = f->sp.file + 1;
+	T->src_pos = f->sp.start + 1;
+	R->t2_known = 0;
+	fn->nlabels = f->nblocks;
+	g->is_main = (f->flags & (IRF_MAIN | IRF_START)) != 0;
+	g->is_isr = (f->flags & IRF_ISR) != 0;
+	g->no_saves = g->is_main;
+	const struct rv_abi *fa = &R->abi[f->mark];
+	int never = f->ret && f->ret->kind == TY_NEVER;
+
+	/* uses, the outgoing argument area and the call temporaries */
+	g->uses = arena_alloc(tmp, (f->nregs + 1) * sizeof *g->uses);
+	memset(g->uses, 0, (f->nregs + 1) * sizeof *g->uses);
+	uint32_t outgoing = 0, calltmp = 0;
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *x = &f->blocks[b].ins[i];
+			for (uint32_t k = 0; k < x->n; k++)
+				if (x->a[k].kind == IRO_REG)
+					g->uses[x->a[k].reg]++;
+			if (x->sret != IR_NONE)
+				g->uses[x->sret]++;
+			if (rv_calllike(T, f, x))
+				g->lr_needed = 1;
+			/* an lr.w/sc.w loop takes ra for its sixth register (rv32_sel.c) */
+			if (R->a && x->op == IR_INTRINSIC &&
+			    (x->aux == IRI_ATOMIC_ADD || x->aux == IRI_ATOMIC_SUB || x->aux == IRI_ATOMIC_SWAP ||
+			     x->aux == IRI_ATOMIC_OR || x->aux == IRI_ATOMIC_AND))
+				g->lr_needed = 1;
+			if (x->op == IR_CALL && x->callee) {
+				const struct rv_abi *ca = &R->abi[x->callee->mark];
+				if (ca->stack > outgoing)
+					outgoing = ca->stack;
+				uint32_t ct = 0;
+				for (uint32_t j = 0; j < ca->np; j++)
+					if (ca->words[j] && x->callee->byval && x->callee->byval[j])
+						ct += align_up(ca->size[j], 8);
+				if (ct > calltmp)
+					calltmp = ct;
+			}
+			if (x->op == IR_FILL && rv_calllike(T, f, x) && calltmp < 8)
+				calltmp = 8;
+		}
+	if (never && g->is_main)
+		g->lr_needed = 0;   /* main returns to nothing */
+	g->outgoing = align_up(outgoing, 8);
+	g->calltmp = calltmp;
+
+	/* slots, relative to the slot area */
+	uint32_t *rel = arena_alloc(tmp, (f->nslots + 1) * sizeof *rel);
+	uint32_t at = 0;
+	for (uint32_t s = 0; s < f->nslots; s++) {
+		struct type *t = f->slots[s].ty;
+		uint32_t sz = t && type_layout(t) == 0 ? t->size : 0, al = t && t->align > 4 ? t->align : 4;
+		at = align_up(at, al);
+		rel[s] = at;
+		at += align_up(sz ? sz : 4, 4);
+	}
+	uint32_t *prel = arena_alloc(tmp, (fa->np + 1) * sizeof *prel);
+	for (uint32_t j = 0; j < fa->np; j++) {
+		prel[j] = UINT32_MAX;
+		if (j < f->nparams && f->byval && f->byval[j] && fa->words[j] && fa->reg[j] >= 0 && !fa->byref[j]) {
+			prel[j] = at;
+			at += 4 * fa->words[j];
+		}
+	}
+	uint32_t res_rel = UINT32_MAX;
+	if (fa->retagg) {
+		at = align_up(at, 8);
+		res_rel = at;
+		at += 8;
+	}
+
+	/* hints: where parameters arrive, call results and returned values go */
+	int8_t *prefer = arena_alloc(tmp, f->nregs + 1);
+	memset(prefer, -1, f->nregs + 1);
+	for (uint32_t j = 0; j < fa->np && j < f->nregs; j++)
+		if (fa->reg[j] >= 0 && fa->nreg[j] == fa->words[j] && prel[j] == UINT32_MAX)
+			prefer[j] = fa->reg[j];
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *x = &f->blocks[b].ins[i];
+			if (x->op == IR_CALL && x->dst != IR_NONE && prefer[x->dst] < 0)
+				prefer[x->dst] = X_A0;
+			if (x->op == IR_RET && x->n && x->a[0].kind == IRO_REG && prefer[x->a[0].reg] < 0)
+				prefer[x->a[0].reg] = X_A0;
+			if (x->op == IR_CALL && x->callee) {
+				const struct rv_abi *ca = &R->abi[x->callee->mark];
+				uint32_t off = x->callee->sret ? 1 : 0;
+				for (uint32_t k = 0; k < x->n && k + off < ca->np; k++) {
+					uint32_t r = x->a[k].kind == IRO_REG ? x->a[k].reg : IR_NONE;
+					if (r < f->nregs && prefer[r] < 0 && ca->reg[k + off] >= 0 &&
+					    !(x->callee->byval && x->callee->byval[k + off]))
+						prefer[r] = ca->reg[k + off];
+				}
+			}
+		}
+	if (rv_ra_run(T, f, prefer, tmp, &g->ra) != 0) {
+		T->errors++;
+		return;
+	}
+	g->spill_base = g->outgoing + calltmp;
+	uint32_t slot_base = align_up(g->spill_base + g->ra.spill, 8);
+	g->slot_off = arena_alloc(tmp, (f->nslots + 1) * sizeof *g->slot_off);
+	for (uint32_t s = 0; s < f->nslots; s++)
+		g->slot_off[s] = slot_base + rel[s];
+	g->psave = arena_alloc(tmp, (fa->np + 1) * sizeof *g->psave);
+	for (uint32_t j = 0; j < fa->np; j++)
+		g->psave[j] = prel[j] == UINT32_MAX ? UINT32_MAX : slot_base + prel[j];
+	g->res_slot = res_rel == UINT32_MAX ? UINT32_MAX : slot_base + res_rel;
+	/* the saves on top: ra and the callee-saved registers the body holds
+	 * values in (g->written: the prologue's list) */
+	g->written = g->no_saves ? 0 : g->ra.used & R->saved;
+	uint32_t nsave = (uint32_t)__builtin_popcount(g->written) + (g->lr_needed ? 1u : 0u);
+	uint32_t locals = align_up(slot_base + at, 4);
+	g->frame = align_up(locals + 4 * nsave, R->stack_align);
+	if (g->frame > THUMB_MAX_FRAME) {
+		error_at(f->sp, "fn %s needs a frame of %u bytes, more than THUMB_MAX_FRAME (%u)", f->name, g->frame,
+			 THUMB_MAX_FRAME);
+		T->errors++;
+		return;
+	}
+	fn->pushed = 4 * nsave;
+	fn->locals = g->frame - fn->pushed;
+	fn->spill = g->ra.spill;
+	fn->outgoing = g->outgoing;
+	fn->saves_lr = (uint8_t)g->lr_needed;
+	fn->exc_frame = 0;
+	thumb_alignments(g, tmp);
+	thumb_ir_loops(T, f, fn);
+
+	prologue(g);
+	g->skip_block = arena_alloc(tmp, f->nblocks + 1);
+	memset(g->skip_block, 0, f->nblocks + 1);
+	rv_gen_entry(g);
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		rv_place(T, b);
+		thumb_mi(T, TK_BLOCK)->target = b;
+		if (g->skip_block[b])
+			continue;
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			if (g->skip_next) {
+				g->skip_next--;
+				continue;
+			}
+			rv_gen_insn(g, b, i);
+		}
+	}
+	/* each ret: the epilogue in its place (TK_EPI) */
+	struct thumb_mi *body = fn->mi;
+	uint32_t nbody = fn->nmi;
+	fn->mi = NULL;
+	fn->nmi = fn->capmi = 0;
+	for (uint32_t i = 0; i < nbody; i++) {
+		if (body[i].kind != TK_EPI) {
+			*thumb_mi(T, body[i].kind) = body[i];
+			continue;
+		}
+		T->src_file = body[i].file;
+		T->src_pos = body[i].pos;
+		epilogue(g);
+	}
+}
+
+/* ---- interrupt enables (docs/rv32.md §4) --------------------------------------------- */
+
+/* Every store of a constant to the manifest's set words (IRQ_ENABLES)
+ * enables sources the program must bind: the jump table of the trap entry
+ * ends at the last bound one. A value computed at run time makes the
+ * table hold every source, the unbound ones leading to __bad_trap. */
+static void vector_enables(struct thumb *T)
+{
+	struct ir_program *ir = T->ir;
+	const struct manifest *m = T->m;
+	uint32_t set = m->rvhal.irq_set, words = (m->nvectors + 31) / 32;
+	for (uint32_t i = 0; set && i < ir->nfuncs && !T->errors; i++) {
+		const struct ir_func *f = ir->funcs[i];
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+				const struct ir_insn *x = &f->blocks[b].ins[k];
+				if ((x->op != IR_FIELD_RMW && x->op != IR_STORE) || x->a[0].kind != IRO_IMM)
+					continue;
+				uint32_t a = (uint32_t)x->a[0].imm;
+				if (a < set || a >= set + 4 * words || (a & 3))
+					continue;
+				if (x->a[1].kind != IRO_IMM) {
+					T->rvx->irq_full = 1;
+					continue;
+				}
+				uint64_t bits = x->op == IR_FIELD_RMW ? ((uint64_t)x->a[1].imm << x->k) & x->mask
+					: (uint64_t)x->a[1].imm;
+				for (uint32_t n = 0; n < 32; n++) {
+					uint32_t vec = 1 + 32 * ((a - set) / 4) + n;
+					if (!(bits >> n & 1))
+						continue;
+					int bound = 0;
+					for (uint32_t v = 0; v < ir->nvectors; v++)
+						bound |= ir->vectors[v].fn && ir->vectors[v].number == (int)vec;
+					if (bound)
+						continue;
+					const char *name = vec < m->nvectors ? m->vectors[vec] : "?";
+					error_at(x->sp, "this write may enable the %s interrupt, but the program binds no "
+						 "#[isr(%s)], so the trap entry would find no handler for source %u; bind one "
+						 "with #[isr(%s)] fn …", name, name, vec - 1, name);
+					T->errors++;
+				}
+			}
+	}
+}
+
+/* ---- the driver ---------------------------------------------------------------------- */
+
+struct thumb_image *rv32_build(struct ir_program *ir, int opt)
+{
+	struct program *p = ir->p;
+	const struct manifest *m = p->manifest;
+	if (!m || !rv32_target(m) || !m->riscv.present) {
+		error_plain("the RV32 backend generates code for RISC-V parts (arch Rv32 with a RISCV table); "
+			    "%s is %s", m ? m->name : "the program's part", m && m->arch ? m->arch : "of no known arch");
+		return NULL;
+	}
+	const struct mf_riscv *rv = &m->riscv;
+	struct ir_func *mainf = NULL;
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		if ((ir->funcs[i]->flags & (IRF_MAIN | IRF_START)) && !ir->funcs[i]->core)
+			mainf = ir->funcs[i];
+		if (ir->funcs[i]->core) {
+			error_at(ir->funcs[i]->sp, "core blocks are not supported by the RV32 backend yet (docs/rv32.md "
+				 "§10): %s is of core %u", ir->funcs[i]->name, ir->funcs[i]->core);
+			return NULL;
+		}
+	}
+	if (!mainf) {
+		int async_main = 0;
+		for (uint32_t t = 0; t < ir->ntasks; t++)
+			async_main |= ir->tasks[t].main;
+		if (async_main)
+			error_plain("async fn main runs on the micro executor, std's exec.micro, which "
+				    "was not loaded (the program needs a device and the standard library)");
+		else
+			error_plain("the program has no fn main, so there is nothing to build");
+		return NULL;
+	}
+
+	arena a = {0};
+	struct thumb_image *img = arena_alloc(&a, sizeof *img);
+	memset(img, 0, sizeof *img);
+	img->a = a;
+	img->m = m;
+	img->net_connections = ir->p && ir->p->cfg.net.connections ? ir->p->cfg.net.connections
+								     : NET_DEFAULT_CONNECTIONS;
+	struct thumb T;
+	struct rv32 R;
+	memset(&T, 0, sizeof T);
+	memset(&R, 0, sizeof R);
+	T.img = img;
+	T.ir = ir;
+	T.p = p;
+	T.m = m;
+	T.a = &img->a;
+	T.backend = "RV32";
+	T.rvx = &R;
+	R.e = rv->isa.e, R.m = rv->isa.m, R.a = rv->isa.a, R.c = rv->isa.c;
+	R.zba = R.zbb = R.zbs = rv->isa.zb;
+	R.masked = rv->isa.masked;
+	R.timing = !strcmp(rv->timing, "c3") ? RV_TIMING_C3 : RV_TIMING_HAZARD3;
+	img->opt = opt >= 0 ? opt : 0;
+	R.compress = (uint8_t)(R.c && img->opt == 0);
+	img->rv_compressed = R.compress;
+	/* the registers values live in (docs/rv32.md §5): a0-a7 and t3-t6
+	 * caller-saved, s0-s11 callee-saved; on RV32E a0-a5, s0, s1 */
+	R.saved = XBIT(X_S0) | XBIT(X_S1);
+	R.alloc = R.saved | 0x3Fu << X_A0;
+	R.nargs = 6;
+	R.stack_align = 4;
+	if (!R.e) {
+		R.saved |= 0x3FFu << X_S2;
+		R.alloc |= R.saved | XBIT(X_A6) | XBIT(X_A7) | 0xFu << X_T3;
+		R.nargs = 8;
+		R.stack_align = 16;
+	}
+	R.irq_sym = UINT32_MAX;
+	for (int i = 0; i < RH__COUNT; i++)
+		R.helper[i] = UINT32_MAX;
+	img->rv = (uint8_t)(RV_ON | (R.e ? RV_E : 0) | (R.a ? 0 : RV_NO_A) | (R.m ? 0 : RV_NO_M) |
+			    (rv->isa.zb ? RV_ZB : 0));
+	img->rv_timing = R.timing;
+	img->base = rv->boot;
+	img->ram_end = m->sram.start + m->sram.size;
+	uint32_t top = rv->stack ? rv->stack : img->ram_end;
+	/* 16 bytes, so that sp stays 16-byte aligned: the trap word 4 bytes above
+	 * the stack top and the faulting call's address at it, as the Thumb
+	 * backend has them; a test image's verdict and case below the trap word
+	 * as there too (docs/rv32.md §3) */
+	if (thumb_needs_trap_word(ir) || p->test_image) {
+		img->reserved = 16;
+		img->trap_word = top - 12;
+	}
+	if (p->test_image) {
+		img->trap_word = top - 4;
+		img->test_verdict = top - 12;
+		img->test_case = top - 16;
+	}
+	img->stack_top = top - img->reserved;
+	T.trap_main = T.sym_bad = T.init_hook = T.on_trap = T.launch_hook = UINT32_MAX;
+	for (int i = 0; i < 4; i++)
+		T.core_sym[i] = UINT32_MAX;
+	for (int i = 0; i < IRT__COUNT; i++)
+		T.trap_sym[i] = UINT32_MAX;
+	T.nparts_max = ir->nfuncs + 16 + RH__COUNT + IRT__COUNT;
+	img->fns = arena_alloc(T.a, T.nparts_max * sizeof *img->fns);
+	T.main_never = mainf->ret && mainf->ret->kind == TY_NEVER;
+
+	thumb_layout_statics(&T);
+	for (uint32_t i = 0; i < ir->nfuncs; i++)
+		T.has_ram |= (ir->funcs[i]->flags & IRF_RAM) != 0;
+	img->ramtext_start = (img->bss_start + img->bss_size + 3) & ~3u;
+	thumb_params_used(&T);
+	struct thumb_fn *init = thumb_part(&T, "__reset", THF_INIT);
+	T.reset_sym = thumb_sym(&T, TS_FN, thumb_part_index(&T, init));
+	T.fn_sym = arena_alloc(T.a, (ir->nfuncs + 1) * sizeof *T.fn_sym);
+	struct thumb_fn **part = arena_alloc(T.a, (ir->nfuncs + 1) * sizeof *part);
+	for (int pass = 0; pass < 2; pass++)
+		for (uint32_t i = 0; i < ir->nfuncs; i++) {
+			struct ir_func *f = ir->funcs[i];
+			f->mark = i;
+			if (pass != (f == mainf ? 0 : 1))
+				continue;
+			struct thumb_fn *fn = thumb_part(&T, f->name, (f->flags & IRF_ISR) ? THF_ISR : THF_FUNC);
+			fn->ir = f;
+			if (f->flags & IRF_ISR)
+				for (uint32_t v = 0; v < ir->nvectors; v++)
+					if (ir->vectors[v].fn == f)
+						fn->vector = ir->vectors[v].number;
+			fn->ram = (f->flags & IRF_RAM) != 0;
+			part[i] = fn;
+			T.fn_sym[i] = thumb_sym(&T, TS_FN, thumb_part_index(&T, fn));
+			if (f->flags & IRF_TRAP)
+				T.on_trap = T.fn_sym[i];
+			if (f->flags & IRF_INIT)
+				T.init_hook = T.fn_sym[i];
+			if (f == mainf)
+				T.main_fn = thumb_part_index(&T, fn);
+		}
+	if (mainf->flags & IRF_RAM) {
+		error_at(mainf->sp, "#[ram] on fn main: the startup falls into main, which runs from "
+			 "flash; mark the functions whose timing matters #[ram] instead");
+		T.errors++;
+	}
+	/* a bound vector must be an external interrupt of the controller (docs/rv32.md §4) */
+	for (uint32_t v = 0; v < ir->nvectors; v++) {
+		const struct ir_vector *iv = &ir->vectors[v];
+		if (iv->fn && (iv->number < 1 || strcmp(rv->irqc, "xh3irq"))) {
+			error_at(iv->fn->sp, "#[isr(%s)]: %s is no interrupt the RV32 backend serves on %s (its "
+				 "sources are VECTORS[1] and up, on an \"xh3irq\" controller; RISCV.irqc is \"%s\")",
+				 iv->name, iv->name, m->name, rv->irqc);
+			T.errors++;
+		}
+	}
+	vector_enables(&T);
+	R.abi = arena_alloc(T.a, (ir->nfuncs + 1) * sizeof *R.abi);
+	for (uint32_t i = 0; i < ir->nfuncs; i++)
+		abi_of(&T, ir->funcs[i], &R.abi[i]);
+	arena tmp = {0};
+	for (uint32_t i = 0; i < ir->nfuncs && !T.errors; i++) {
+		gen_func(&T, ir->funcs[i], part[i], &tmp);
+		arena_reset(&tmp);
+	}
+	arena_free(&tmp);
+	if (!T.errors && img->bss_start + img->bss_size > img->stack_top) {
+		error_plain("the statics (%u bytes) do not fit the SRAM below the stack top 0x%08x",
+			    img->data_size + img->bss_size, img->stack_top);
+		T.errors++;
+	}
+	if (!T.errors) {
+		T.src_file = 0;
+		T.src_pos = 0;
+		T.cur = init;
+		rv_emit_init(&T, init);
+		rv_emit_runtime(&T);
+	}
+	img->rv_irq_frame = R.irq_frame;
+	for (uint32_t i = 0; i < img->nfns; i++)
+		if (img->fns[i].kind == THF_ISR)
+			img->fns[i].exc_frame = R.irq_frame;
+	if (!T.errors)
+		rv_link(&T);
+	img->traps = arena_alloc(T.a, (T.nsites + 1) * sizeof *img->traps);
+	for (uint32_t i = 0; !T.errors && i < img->nfns; i++)
+		for (uint32_t k = 0; k < img->fns[i].nmi; k++) {
+			const struct thumb_mi *mi = &img->fns[i].mi[k];
+			if (mi->kind != TK_BL || !mi->site)
+				continue;
+			img->traps[img->ntraps] = T.sites[mi->site - 1];
+			img->traps[img->ntraps++].at = mi->addr;
+		}
+	if (!T.errors && !diag_error_count())
+		T.errors += stack_analyse_thumb(img, thumb_part_index(&T, init), p->strict_timing);
+	if (T.errors || diag_error_count()) {
+		thumb_free(img);
+		return NULL;
+	}
+	uint64_t budget = p->mono_budget ? p->mono_budget : OPT_MONO_BUDGET;
+	uint32_t shown = 0;
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		struct ir_func *f = ir->funcs[i];
+		f->size = part[i]->size;
+		if (ir->log && thumb_is_instance(f))
+			fprintf(ir->log, "%s%s %u", shown++ ? ", " : "rv32: sizes (bytes): ", f->name, f->size);
+	}
+	if (ir->log && shown)
+		fputc('\n', ir->log);
+	if (ir->log) {
+		fprintf(ir->log, "rv32: %s, %u registers, %s forms\n", rv->isa.text, R.e ? 16 : 32,
+			R.compress ? "compressed" : "32-bit");
+		if (R.masked_atomics)
+			fprintf(ir->log, "rv32: atomics: %u read-modify-write%s with interrupts masked (RISCV.atomics "
+				"is \"masked\": no A extension)\n", R.masked_atomics, R.masked_atomics == 1 ? "" : "s");
+		for (uint32_t i = 0; i < ir->nfuncs; i++) {
+			struct thumb_fn *fn = part[i];
+			fprintf(ir->log, "rv32: %s: %u bytes at 0x%08x, frame %u (%u saved, %u locals, %u spilled)\n",
+				fn->name, fn->size, fn->addr, fn->pushed + fn->locals, fn->pushed, fn->locals, fn->spill);
+		}
+	}
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		struct ir_func *f = ir->funcs[i];
+		if (thumb_is_instance(f) && f->size > budget)
+			warning_at(f->sp, "the instance '%s' has %u bytes, more than the monomorphisation budget "
+				   "of %llu ([build] mono_budget in mote.toml)", f->name, f->size,
+				   (unsigned long long)budget);
+	}
+	return img;
+}

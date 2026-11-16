@@ -96,6 +96,8 @@ static int arch_tok(struct simc_line *l, uint8_t *arch, uint8_t *rv)
 			*rv |= RV_NO_A;
 		else if (word_is(l, c, e, "zb"))
 			*rv |= RV_ZB;
+		else if (word_is(l, c, e, "no_m"))
+			*rv |= RV_NO_M;
 		else {
 			*l = save;   /* the statement's end reports it */
 			return 0;
@@ -140,7 +142,7 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 		} else if (word_is(&l, a, b, "arch")) {
 			uint8_t arch = m->arch, rv;
 			if (arch_tok(&l, &arch, &rv) != 0) {
-				error_at(stmt, "arch v6m, v8m-main or rv32 [e] [no_a] [zb] (the simulator models "
+				error_at(stmt, "arch v6m, v8m-main or rv32 [e] [no_a] [no_m] [zb] (the simulator models "
 					 "ARMv6-M, ARMv8-M Main and RV32)");
 				continue;
 			}
@@ -153,7 +155,7 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 			/* one core of another architecture (docs/sim_rv32.md §2) */
 			uint8_t arch = m->arch, rv;
 			if (num_tok(&l, CM_MAX_CORES - 1, &v) != 0 || arch_tok(&l, &arch, &rv) != 0) {
-				error_at(stmt, "core N v6m|v8m-main|rv32 [e] [no_a] [zb] (N below CM_MAX_CORES = %d)",
+				error_at(stmt, "core N v6m|v8m-main|rv32 [e] [no_a] [no_m] [zb] (N below CM_MAX_CORES = %d)",
 					 CM_MAX_CORES);
 				continue;
 			}
@@ -404,7 +406,7 @@ static void print_size(char *buf, size_t n, uint32_t size)
 /* An RV32 core's ISA as a -march string. */
 static const char *rv_isa(unsigned rv, char *buf, size_t n)
 {
-	snprintf(buf, n, "rv32%sm%sc_zicsr%s", rv & RV_E ? "e" : "i", rv & RV_NO_A ? "" : "a",
+	snprintf(buf, n, "rv32%s%s%sc_zicsr%s", rv & RV_E ? "e" : "i", rv & RV_NO_M ? "" : "m", rv & RV_NO_A ? "" : "a",
 		 rv & RV_ZB ? "_zba_zbb_zbs_zbkb" : "");
 	return buf;
 }
@@ -1039,7 +1041,8 @@ void cms_report(struct cms *s, FILE *out)
 	}
 	for (uint32_t k = 0; k < s->nresets && k < CMS_MAX_FAULTS; k++) {
 		fmt_time(s, s->resets[k].t, a, sizeof a);
-		fprintf(out, "reset     SYSRESETREQ at %" PRIu64 " (%s)\n", s->resets[k].t, a);
+		fprintf(out, "reset     %s at %" PRIu64 " (%s)\n", s->resets[k].why ? s->resets[k].why : "SYSRESETREQ",
+			s->resets[k].t, a);
 	}
 	simc_report_uarts(&s->sc, out);
 	for (int k = 0; k < s->m.nperiphs; k++)

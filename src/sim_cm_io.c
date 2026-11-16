@@ -322,6 +322,29 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 			}
 			m->regions[m->nregions++] = r;
 			continue;
+		} else if (word_is(&l, a, b, "mirror")) {
+			/* mirror NAME OF: region NAME is region OF's bytes again (docs/sim_esp.md §2) */
+			char rn[16], on[16];
+			int ri = -1, oi = -1;
+			if (name_tok(&l, rn, sizeof rn) != 0 || name_tok(&l, on, sizeof on) != 0) {
+				error_at(stmt, "mirror NAME OF (two regions of the same size, declared before)");
+				continue;
+			}
+			for (int k = 0; k < m->nregions; k++) {
+				if (m->regions[k].kind == CM_MEM_PERIPH)
+					continue;
+				if (!strcmp(m->regions[k].name, rn))
+					ri = k;
+				if (!strcmp(m->regions[k].name, on))
+					oi = k;
+			}
+			if (ri < 0 || oi < 0 || ri == oi || m->regions[ri].size != m->regions[oi].size ||
+			    m->regions[ri].mirror || m->regions[oi].mirror) {
+				error_at(stmt, "mirror NAME OF (two regions of the same size, declared before; "
+					 "neither a mirror already)");
+				continue;
+			}
+			m->regions[ri].mirror = (uint8_t)(oi + 1);
 		} else if (word_is(&l, a, b, "pins")) {
 			int bad = 0;
 			while (simc_token(&l, 1, &c, &e)) {
@@ -346,7 +369,7 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 		} else {
 			error_at(simc_span(&l, a, b), "unknown statement '%.*s' (version, machine, arch, fpu, clock, "
 				 "cores, cpuid, nvic, boot, systick-ref, region, periph, pins, irq; core, irqc, "
-				 "timing, irqs, entry)",
+				 "timing, irqs, entry; mirror)",
 				 (int)(b - a), l.text + a);
 			continue;
 		}
@@ -472,6 +495,8 @@ void cm_machine_print(FILE *out, const struct cm_machine *m)
 			fprintf(out, ", wait %u", r->wait);
 		if (r->miss)
 			fprintf(out, ", miss %u per %u-byte line", r->miss, r->line);
+		if (r->mirror)
+			fprintf(out, ", the bytes of %s", m->regions[r->mirror - 1].name);
 		fputc('\n', out);
 	}
 	if (m->npins) {
@@ -562,7 +587,12 @@ static int host_at(void *ctx, struct simc_script *sc, struct simc_line *l, uint3
 		m->ext = 2;
 		m->x = n;
 	} else {
-		return 0;
+		/* a sensor on the I2C bus (sim_cm_i2c.c), the USB-Serial-JTAG (sim_esp.c) */
+		int r = cms_i2c_at(s, l, a, b, stmt, m);
+		if (!r)
+			r = cms_esp_at(s, sc, l, a, b, stmt, m);
+		if (r <= 0)
+			return r;
 	}
 	if (simc_token(l, 1, &c, &e)) {
 		error_at(simc_span(l, c, e), "unexpected '%.*s' at the end of the statement", (int)(e - c),
@@ -570,6 +600,14 @@ static int host_at(void *ctx, struct simc_script *sc, struct simc_line *l, uint3
 		return -1;
 	}
 	return 1;
+}
+
+/* i2c SDA SCL; sht40|aht20 ADDR [T RH] (sim_cm_i2c.c). */
+static int host_statement(void *ctx, struct simc_script *sc, struct simc_line *l, uint32_t a,
+			  uint32_t b, span stmt)
+{
+	(void)sc;
+	return cms_i2c_statement(ctx, l, a, b, stmt);
 }
 
 enum { XC_REG = 1, XC_CYCLES, XC_ASLEEP, XC_EXC, XC_TAILS, XC_BOOTSEL };
@@ -652,8 +690,11 @@ static int host_expect(void *ctx, struct simc_script *sc, struct simc_line *l, u
 	else if (with_core && simc_tok_is(l, a, b, "cycles"))
 		kind = XC_CYCLES;
 	if (!kind) {
-		if (!with_core)
-			return 0;
+		if (!with_core) {
+			/* a sensor's read-outs (sim_cm_i2c.c), the USB-Serial-JTAG's bytes (sim_esp.c) */
+			int x = cms_i2c_expect(s, sc, l, a, b, stmt);
+			return x ? x : cms_esp_expect(s, sc, l, a, b, stmt);
+		}
 		error_at(simc_span(l, a, b), "expect core K what? '%.*s' is not a register, cycles, asleep, "
 			 "exceptions or tailchains", (int)(b - a), l->text + a);
 		return -1;
@@ -694,6 +735,12 @@ static void host_check(void *ctx, const struct simc_expect *x)
 	if (s->m.ncores > 1)
 		snprintf(where, sizeof where, "core %d ", core);
 	switch (x->ext) {
+	case CMS_X_I2C:
+		cms_i2c_check(s, x);
+		break;
+	case CMS_X_USBJTAG:
+		cms_esp_check(s, x);
+		break;
 	case XC_REG: {
 		int rv = s->core[core].rv != 0;
 		uint32_t v = rv ? rvs_reg(s, core, (int)x->addr) : cms_reg(s, core, (int)x->addr);
@@ -747,9 +794,10 @@ void cms_host_init(struct cms *s)
 	h->mem_rule = "an address in a memory region of the machine";
 	h->mem_ok = host_mem_ok;
 	h->peek = host_peek;
-	h->statements = "until, at, uart, print, expect";
+	h->statements = "until, at, uart, i2c, sht40, aht20, print, expect";
 	h->expects = "a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, "
-		     "tailchains, bootsel or core";
+		     "tailchains, bootsel, core, sht40, aht20 or usbjtag";
+	h->statement = host_statement;
 	h->at_ext = host_at;
 	h->expect_ext = host_expect;
 	h->check_ext = host_check;
@@ -1016,6 +1064,7 @@ void cms_report(struct cms *s, FILE *out)
 		fprintf(out, "reset     SYSRESETREQ at %" PRIu64 " (%s)\n", s->resets[k].t, a);
 	}
 	simc_report_uarts(&s->sc, out);
+	cms_i2c_report(s, out);
 	for (int k = 0; k < s->m.nperiphs; k++)
 		if (s->periph[k].ops->report)
 			s->periph[k].ops->report(&s->periph[k], out);
@@ -1046,7 +1095,7 @@ void cms_disasm(struct cms *s, FILE *out)
 	}
 	for (int r = 0; r < s->m.nregions; r++) {
 		const struct cm_region *g = &s->m.regions[r];
-		if (!s->mem[r])
+		if (!s->mem[r] || g->mirror)
 			continue;
 		const uint8_t *ld = s->loaded[r], *mem = s->mem[r];
 		uint8_t it = 0;   /* an IT block, as objdump -m armv8-m.main tracks it */

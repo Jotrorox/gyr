@@ -231,7 +231,7 @@ static struct module *load_dir(struct program *p, const char *path, char *dir, c
 
 /* The families a module directory's NAME.FAMILY.mt files name (docs/
  * manifest.md §19). */
-static const char *const families[] = {"avr", "arm"};
+static const char *const families[] = {"avr", "arm", "esp"};
 
 /* NAME.FAMILY.mt: the family's index and, in *stem, NAME's length; -1
  * for any other file (*stem: the length before ".mt"). */

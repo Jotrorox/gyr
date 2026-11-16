@@ -1,0 +1,25 @@
+# mote: sim systimer.hex --std ../../../std --target esp32c3
+# A SYSTIMER alarm through the interrupt matrix (docs/sim_esp.md §7, §10;
+# docs/sim_rv32.md §6.2). The time base is 160 MHz, the core at 80 MHz
+# takes 2 cycles of it a core cycle, and SYSTIMER's 16 MHz count 10 a tick.
+# The C3's cycles are the model's: an instruction 1, a load 2, a jump or
+# mret 3, a trap's entry 4, and 168 more for the first fetch from each
+# 32-byte line of the flash window.
+#
+# The setup is 22 instructions over three lines (0x42000020, 40, 60): 22 +
+# 3 x 168 = 526 core cycles, and wfi 1: asleep from core cycle 527, time
+# 1054. The comparator fires when the count reaches 1600, at time 16000:
+# asleep 14946 cycles of time. The entry takes 4 core cycles; vector 5's
+# jump misses (line 0x42000100), 171; lui 1; the store to UNIT0_OP misses
+# (line 0x42000120), 169, and takes its snapshot at its start, time 16000
+# + 2 x (4 + 171 + 1) = 16352: the count is 1635. lw 2, sw 1, li 1, sw 1,
+# lw 2, addi 1, sw 1, and mret, which misses (line 0x42000140), 171: the
+# handler is 171 + 1 + 169 + 9 + 171 = 521. Executed 527 + 4 + 521 = 1052.
+until 1ms
+expect stop break
+expect cycles 1052
+expect asleep 14946
+expect exceptions 1
+expect mcause 0x80000005
+expect mepc 0x4200007c
+expect mem 0x3FC80000 0x63 0x06 0 0 1 0 0 0

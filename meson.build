@@ -52,6 +52,7 @@ lib_src = files(
   'src/comptime.c',
   'src/comptime_io.c',
   'src/contract.c',
+  'src/crypto.c',
   'src/dap.c',
   'src/dap_gdb.c',
   'src/debug.c',
@@ -84,6 +85,8 @@ lib_src = files(
   'src/program.c',
   'src/resolve.c',
   'src/roots.c',
+  'src/rsa.c',
+  'src/sha256.c',
   'src/sim_avr.c',
   'src/sim_cm.c',
   'src/sim_cm_dec.c',
@@ -126,6 +129,24 @@ foreach t : ['arena', 'intern', 'types', 'flash', 'fmt', 'dwarf']
   )
   test(t, exe, suite : 'unit')
 endforeach
+
+# SHA-256 and RSA (docs/crypto.md §9).
+test_sha256 = executable('test_sha256', 'test/unit/test_sha256.c',
+  include_directories : inc,
+  link_with : motelib,
+)
+test('sha256', test_sha256, suite : 'unit')
+test_rsa = executable('test_rsa', 'test/unit/test_rsa.c',
+  include_directories : inc,
+  link_with : motelib,
+)
+test('rsa', test_rsa,
+  args : [meson.project_source_root() / 'test/crypto/pss.txt',
+          meson.project_source_root() / 'test/crypto/test3072.pem',
+          meson.project_source_root() / 'test/crypto/test3072.pk8.pem',
+          meson.project_source_root() / 'test/crypto/test3072.pub.pem'],
+  suite : 'unit',
+)
 
 # test_rsp: the scripted gdb client test/debug.sh runs against mote sim --gdb.
 test_rsp = executable('test_rsp', 'test/unit/test_rsp.c',

@@ -60,6 +60,12 @@ if [ $# -eq 0 ]; then
 	# UF2 files, the drive's checks, and the boot ROM's CRC over the first
 	# 256 bytes of an image mote builds (docs/flash.md §9).
 	run unit:uf2 "$OUT/test_uf2" "$OUT/mote" "$root/test/thumb/blink/blink.mt"
+	# SHA-256 against FIPS 180-4's examples; the bignum, RSA keys, RSASSA-PSS
+	# against NIST's and Wycheproof's vectors, the Secure Boot V2 block
+	# (docs/crypto.md §9).
+	run unit:sha256 "$OUT/test_sha256"
+	run unit:rsa "$OUT/test_rsa" "$root/test/crypto/pss.txt" "$root/test/crypto/test3072.pem" \
+		"$root/test/crypto/test3072.pk8.pem" "$root/test/crypto/test3072.pub.pem"
 	# CMSIS-DAP against the fake probe and part: every layer, the faults, the
 	# RP2 flash algorithm, the sysfs scan and the CDC port (docs/flash.md §10.9).
 	run unit:dap "$OUT/test_dap" "$root/std"
@@ -85,6 +91,10 @@ if [ $# -eq 0 ]; then
 	run flash:dap sh "$root/test/dap.sh" "$OUT/mote" "$root" "$OUT"
 	# Git dependencies against repositories made on the fly (docs/deps.md §8).
 	run deps sh "$root/test/deps.sh" "$OUT/mote" "$root"
+	# mote crypto's files and refusals, and its RSA-PSS against OpenSSL's each
+	# way (skipped without openssl) (docs/crypto.md §9).
+	run crypto sh "$root/test/crypto/run.sh" "$OUT/mote" "$root"
+	run crypto:openssl sh "$root/test/crypto/openssl.sh" "$OUT/mote" "$root"
 	run hw sh "$root/test/hw.sh" "$OUT/mote" "$root"
 	# The Picos' gate without a board (docs/hw.md §13): the echo's sequence in the
 	# simulator on both parts, its logs and check_echo.sh, echo_host against a

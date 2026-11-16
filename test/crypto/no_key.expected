@@ -1,0 +1,3 @@
+--- stderr
+mote: crypto: no key: give one with --key KEY.pem
+--- exit 2

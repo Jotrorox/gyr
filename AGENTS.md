@@ -85,6 +85,8 @@ is the short version of the rules both of them set.
 | an ELF file (or a program's) decoded by mote's own reader, with the line table's checks; one line's addresses; a register value by field; the register helper | `./mote debug --dump FILE.elf\|PROG.mt [--line FILE:LINE]`, `./mote debug --decode --target PART REG=VALUE…`, `./mote debug --regs gdb\|lldb --target PART [REG…]` |
 | serve the GDB remote protocol on localhost in front of the Cortex-M simulator | `./mote sim PROG.mt --target rp2350 --gdb PORT` (0: a free port, printed on stderr) |
 | readelf's line tables of mote's ELF files against goldens, objdump -d -l (skipped without readelf); a debugger stopping at a source line of the gate through `mote sim --gdb`; both with nothing skipped (CI's debuggers job) | `test/dwarf.sh ./mote .` (`UPDATE=1`), `test/debug.sh ./mote . build-sh`, `test/debuggers.sh` |
+| SHA-256 of files / an RSA key's public half with Secure Boot V2's R, M′ and key digest / an RSASSA-PSS signature (SHA-256, salt 32) made and verified / the 1216-byte Secure Boot V2 signature block of an image, made, and read back from a block or a signed image (docs/crypto.md §8) | `./mote crypto sha256 FILE…`, `./mote crypto key KEY.pem`, `./mote crypto sign --key KEY.pem [--salt HEX] [-o SIG] FILE`, `./mote crypto verify --key KEY.pem SIG FILE`, `./mote crypto block --key KEY.pem [--salt HEX] [-o OUT] FILE`, `./mote crypto dump-block FILE` |
+| mote crypto's files and refusals (`UPDATE=1` rewrites `test/crypto/expected/`) / mote's RSA-PSS against OpenSSL's, each way, with the test key and keys made on the spot (skipped without openssl) / the vector table `test/crypto/pss.txt` from NIST's and Wycheproof's files (not in the suite) | `sh test/crypto/run.sh ./mote .`, `sh test/crypto/openssl.sh ./mote .`, `test/crypto/extract.sh SIGGEN SIGVER WYCHEPROOF` |
 | format files in place / say which are not formatted / print one | `./mote fmt PATH…`, `./mote fmt --check PATH…`, `./mote fmt FILE -o -` |
 | the whole tree formatted (lex, parse and fmt golden inputs left out) | `test/fmt.sh` (`FIX=1` formats it) |
 
@@ -124,7 +126,8 @@ counts.
 UF2 part or file (its block table read back), `mote test`'s report,
   `mote fmt FILE -o -`, `mote lsp`'s messages, `mote debug --dump` (an
   ELF file's sections, symbols, DWARF units, line tables and frames),
-  `mote debug --dry-run`, `--regs` and `--decode`).
+  `mote debug --dry-run`, `--regs` and `--decode`, `mote crypto key`,
+  `sign`, `block` and `dump-block`).
   The golden tests diff those dumps.
 - **`assert` stays on in release builds.** Never define `NDEBUG`.
 - **Errors are collected, not fatal** (`error_at`, `note_at` in
@@ -307,7 +310,12 @@ docs/manifest.md §15 of `#[reset(V)]`;
 its DWARF 5 lines, ranges and Arm frames, the line records the backends
 keep per instruction, `mote debug` with its init script, register helper,
 `--decode`, `--dump` and its checks, `mote sim --gdb`, and the gdb server in front of a
-CMSIS-DAP probe, §12). When the code and its spec disagree, the code is wrong,
+CMSIS-DAP probe, §12);
+`docs/crypto.md` is the spec of `src/sha256.c`, `src/rsa.c` and `src/crypto.c` (the
+host's cryptography: SHA-256, the fixed-limit bignum and its Montgomery
+exponentiation with what is constant-time and what is not, RSA keys from
+PEM, RSASSA-PSS, the signature block of Espressif's Secure Boot V2, and
+`mote crypto`). When the code and its spec disagree, the code is wrong,
 or the spec is changed first, in the same commit.
 
 ## Tests

@@ -64,6 +64,7 @@ static const struct {
 	[CMD_DEBUG] = {"debug", cmd_debug},
 	[CMD_SIGN] = {"sign", cmd_sign},
 	[CMD_FUSE] = {"fuse", cmd_fuse},
+	[CMD_CRYPTO] = {"crypto", cmd_crypto},
 	[CMD_DEVICE] = {"device", cmd_device},
 	[CMD_HOST] = {"host", cmd_host},
 	[CMD_BINDGEN] = {"bindgen", cmd_bindgen},

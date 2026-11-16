@@ -31,6 +31,7 @@ enum cmd {
 	CMD_DEBUG,
 	CMD_SIGN,
 	CMD_FUSE,
+	CMD_CRYPTO,
 	/* targets and interop */
 	CMD_DEVICE,
 	CMD_HOST,
@@ -119,6 +120,8 @@ struct opts {
 	int fmt_check;       /* --check: mote fmt changes nothing, names what it would */
 	int no_lock;         /* internal: mote lsp's checks write no mote.lock (docs/lsp.md §4) */
 	int locked;          /* --locked: refuse a dependency mote.lock does not record (docs/deps.md §5) */
+	const char *key;     /* --key KEY.pem: mote crypto's RSA key (docs/crypto.md §8) */
+	const char *salt;    /* --salt HEX: its PSS salt, instead of 32 random bytes */
 	int deps;            /* --deps: mote check prints the dependency table (docs/deps.md §6) */
 	/* internal: mote test's, run on the loaded program before it is
 	 * resolved (it adds the harness, docs/tools.md §2.2) */
@@ -167,6 +170,7 @@ int cmd_flash(const struct opts *o);
 int cmd_debug(const struct opts *o);
 int cmd_sign(const struct opts *o);
 int cmd_fuse(const struct opts *o);
+int cmd_crypto(const struct opts *o);   /* crypto.c */
 int cmd_device(const struct opts *o);
 int cmd_host(const struct opts *o);
 int cmd_bindgen(const struct opts *o);

@@ -33,6 +33,8 @@ static const char usage_text[] =
 	"  debug    GDB/LLDB wrapper that knows ISRs, tasks and registers\n"
 	"  sign     sign a host image (macOS, Windows)\n"
 	"  fuse     burn one fuse or option byte (asks for confirmation)\n"
+	"  crypto   SHA-256 of files, RSA-PSS signatures and Secure Boot V2 signature\n"
+	"           blocks: sha256, key, sign, verify, block, dump-block (docs/crypto.md)\n"
 	"\n"
 	"targets and interop:\n"
 	"  device   add or list device manifests\n"
@@ -130,6 +132,8 @@ static const char usage_opts2[] =
 	"  --monitor       flash: decode the deferred log from the port (after\n"
 	"                  writing; alone with a .fmt or .hex, or after --dry-run)\n"
 	"  --baud N        flash --monitor: the rate when the log table names none\n"
+	"  --key FILE      crypto: the RSA key, PEM (sign, block: private; verify: either)\n"
+	"  --salt HEX      crypto sign, block: the PSS salt, 32 bytes (default: random)\n"
 	"  --on-device     test: run on hardware (not in Phase 1: the simulator runs them)\n"
 	"  --check         fmt: change nothing; name each file that is not formatted\n"
 	"  -h, --help      show this help\n"
@@ -222,6 +226,10 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);
 				o->driver = argv[++i];
+			} else if (strcmp(a, "--key") == 0 || strcmp(a, "--salt") == 0) {
+				if (i + 1 >= argc)   /* docs/crypto.md §8 */
+					return bad_usage("missing argument for option", a);
+				*(a[2] == 'k' ? &o->key : &o->salt) = argv[++i];
 			} else if (strcmp(a, "--machine") == 0) {
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);

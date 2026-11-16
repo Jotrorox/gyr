@@ -1,0 +1,3 @@
+--- stderr
+mote: crypto: test3072.pub.pem: a PUBLIC KEY block is not a private RSA key (RSA PRIVATE KEY or PRIVATE KEY)
+--- exit 1

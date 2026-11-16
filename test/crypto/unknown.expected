@@ -1,0 +1,9 @@
+--- stderr
+mote: crypto: unknown subcommand 'frobnicate'
+usage: mote crypto sha256 FILE...
+       mote crypto key KEY.pem
+       mote crypto sign --key KEY.pem [--salt HEX] [-o SIG] FILE
+       mote crypto verify --key KEY.pem SIG FILE
+       mote crypto block --key KEY.pem [--salt HEX] [-o OUT] FILE
+       mote crypto dump-block FILE
+--- exit 2

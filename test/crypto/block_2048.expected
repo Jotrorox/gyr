@@ -1,0 +1,3 @@
+--- stderr
+mote: crypto: Secure Boot V2 takes an RSA key of 3072 bits; this one has 2048
+--- exit 1

@@ -23,6 +23,8 @@ hardware and images:
   debug    GDB/LLDB wrapper that knows ISRs, tasks and registers
   sign     sign a host image (macOS, Windows)
   fuse     burn one fuse or option byte (asks for confirmation)
+  crypto   SHA-256 of files, RSA-PSS signatures and Secure Boot V2 signature
+           blocks: sha256, key, sign, verify, block, dump-block (docs/crypto.md)
 
 targets and interop:
   device   add or list device manifests
@@ -113,6 +115,8 @@ options:
   --monitor       flash: decode the deferred log from the port (after
                   writing; alone with a .fmt or .hex, or after --dry-run)
   --baud N        flash --monitor: the rate when the log table names none
+  --key FILE      crypto: the RSA key, PEM (sign, block: private; verify: either)
+  --salt HEX      crypto sign, block: the PSS salt, 32 bytes (default: random)
   --on-device     test: run on hardware (not in Phase 1: the simulator runs them)
   --check         fmt: change nothing; name each file that is not formatted
   -h, --help      show this help

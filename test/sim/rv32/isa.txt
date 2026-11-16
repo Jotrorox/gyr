@@ -8,7 +8,7 @@
 #
 #   test NAME          starts a test
 #   machine WORD...    the test machine's core, when not the default: e
-#                      (RV32E), no_a, nozb (no bit manipulation), none (no
+#                      (RV32E), no_a, no_m, nozb (no bit manipulation), none (no
 #                      interrupt controller: the lines ORed into mip.MEIP),
 #                      c3 (the ESP32-C3's: no A, the interrupt matrix at
 #                      0x600c2000, its cycle table). The default is the
@@ -686,6 +686,38 @@ machine no_a
 code 00c5a52f amoadd.w a0, a2, (a1)
 set a1=0x20000100
 want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+# no_m: a core without the M extension (an RV32EC part, docs/sim_rv32.md
+# §3.2): mul and its kin are illegal instructions; misa has no M bit (12):
+# mxl 1, e (4), c (2) = 0x40000014.
+test no_m_mul_is_illegal
+machine e no_a no_m nozb none
+code 02c58533 mul a0, a1, a2
+set a1=3 a2=5
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test no_m_divu_is_illegal
+machine no_m
+code 02c5d533 divu a0, a1, a2
+set a1=30 a2=5
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test no_m_rem_is_illegal
+machine no_m
+code 02c5e533 rem a0, a1, a2
+set a1=30 a2=7
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test no_m_misa
+machine e no_a no_m nozb none
+code 30102573 csrrs a0, misa, zero
+want a0=0x40000014 cycles=1
+
+test no_m_add_still_runs
+machine no_m
+code 00c58533 add a0, a1, a2
+set a1=3 a2=5
+want a0=8 cycles=1
 
 # ---- Zba, Zbb, Zbs, Zbkb ----------------------------------------------------------
 

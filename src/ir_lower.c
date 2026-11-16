@@ -721,7 +721,7 @@ static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type 
 		g->flags |= IRF_CHECKFREE;
 	/* #[ram]: code in SRAM where code otherwise runs from XIP flash, a
 	 * Cortex-M part (docs/thumb.md §15); an AVR backend warns instead */
-	if (attr(fn, ATTR_RAM) && L->p->manifest && L->p->manifest->cortex.present)
+	if (attr(fn, ATTR_RAM) && L->p->manifest && manifest_bus_part(L->p->manifest))
 		g->flags |= IRF_RAM;
 	if (attr(fn, ATTR_TRAP))   /* the trap handler's hook: it must not trap (§8) */
 		g->flags |= IRF_TRAP | IRF_CHECKFREE;

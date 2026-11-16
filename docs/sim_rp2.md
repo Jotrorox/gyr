@@ -304,8 +304,13 @@ error), no atomic aliases; `irq` is SIO_IRQ_PROC0, `irq + 1` PROC1.
 
 **WATCHDOG**: `TICK` (`cycles`, `enable`; `running` reads 1 while it
 ticks; resets to 0x200, enabled with 0 cycles, which gives no ticks),
-`SCRATCH0..7`, `REASON` (0), `LOAD`, `CTRL` (setting `ENABLE` or
-`TRIGGER` is an error: the watchdog's reset is not modelled). The tick
+`SCRATCH0..7`, `REASON` (0), `LOAD`, `CTRL` (setting `TRIGGER` resets
+the machine at once, as an Arm core's SYSRESETREQ does: every core and
+block as at reset, the memories kept, the report's line `reset watchdog
+at T`; which blocks the part's PSM would leave alone is not modelled.
+A RISC-V part's trap handler and `hal.cpu.restart` reset through it,
+docs/rv32.md §7. Setting `ENABLE` is an error: the watchdog's timer is
+not modelled). The tick
 comes every `cycles` cycles of clk_ref; the count is kept in closed form
 and rebased when `TICK` or clk_ref changes.
 

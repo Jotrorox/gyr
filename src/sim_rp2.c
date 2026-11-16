@@ -572,8 +572,14 @@ static int wd_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t 
 	if (off == 0x00) {
 		masked(w, v, d->ctrl, &mask, &val);
 		d->ctrl = merge(d->ctrl, mask, val);
-		if (d->ctrl & 0xC0000000u)
-			cms_fail(p->s, "WATCHDOG_CTRL: the watchdog's reset (ENABLE, TRIGGER) is not modelled");
+		if (d->ctrl & 0x80000000u) {
+			/* TRIGGER: the reset at once (docs/sim_rp2.md §7) */
+			d->ctrl &= ~0x80000000u;
+			cms_sys_reset(p->s, "watchdog");
+			return 0;
+		}
+		if (d->ctrl & 0x40000000u)
+			cms_fail(p->s, "WATCHDOG_CTRL: the watchdog's timer (ENABLE) is not modelled");
 	} else if (off == 0x04) {
 		d->load = v & 0xFFFFFF;
 	} else if (off >= 0x0C && off <= 0x28) {

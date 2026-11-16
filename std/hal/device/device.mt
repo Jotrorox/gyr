@@ -10,8 +10,10 @@
 // the Cortex-M0+'s ARMv6-M (Thumb-1 with BL, the barriers, MRS and MSR);
 // ArmV8mMain the Cortex-M33's ARMv8-M Mainline (Thumb-2, hardware divide,
 // the exclusives; its FPU is CAPS.fpu32). Such a part also declares
-// CORTEX (docs/manifest.md §16, §20).
-pub enum Arch { Avr25, Avr5, ArmV6m, ArmV8mMain }
+// CORTEX (docs/manifest.md §16, §20). Rv32 is a RISC-V core of 32 bits;
+// which extensions it has is RISCV.isa, and such a part declares RISCV
+// (docs/manifest.md §24).
+pub enum Arch { Avr25, Avr5, ArmV6m, ArmV8mMain, Rv32 }
 
 // A memory: where it starts in its own address space, its size in bytes,
 // and the size of a programming page (0 when it has none).
@@ -239,6 +241,28 @@ pub struct Cortex {
     pub systick_ref: Frequency, // SysTick's reference clock; 0: none
     pub cpuid: u32,             // what CPUID reads
     pub launch: Str,            // how core 0 starts a held core: "sio-fifo" (the RP2 bootrom's handshake)
+}
+
+// ---- a RISC-V part (docs/manifest.md §24) -------------------------------------
+
+// The core and what the backend, the startup and the simulator need of it.
+// VECTORS[external + n] is external interrupt n of the controller; the
+// entries below `external` are not interrupts of a RISC-V core (a
+// manifest that shares its table with a Cortex-M core section keeps their
+// names there; a program cannot bind them).
+pub struct RiscV {
+    pub isa: Str,               // the -march string: "rv32imac_zba_zbb_zbs_zbkb", "rv32imc", "rv32ec"
+    pub atomics: Str,           // "a": LR/SC and the AMOs; "masked": interrupts off around a read-modify-write (no A, one core)
+    pub irqc: Str,              // the interrupt controller: "xh3irq" (Hazard3's), or "none"
+    pub irqs: u8,               // its external interrupt lines
+    pub external: u8,           // VECTORS' index of external interrupt 0
+    pub boot: u32,              // where the core starts: the image's first instruction
+    pub stacks: [u32],          // each core's initial sp, core 0 first
+    pub timing: Str,            // the cycle table: "hazard3" or "c3"
+    pub irq_set: u32,           // the enable words: a store of a mask to irq_set + 4w enables the external
+    pub irq_clear: u32,         //   interrupts 32w.. it names at the controller, to irq_clear + 4w disables them; 0: none
+    pub reset_reg: u32,         // a store of reset_value to this register resets the part (hal.cpu.restart,
+    pub reset_value: u32,       //   the trap handler); 0: the part has none
 }
 
 // A line each core of the part takes on its own (docs/manifest.md §23,

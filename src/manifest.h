@@ -124,6 +124,24 @@ struct mf_usi {
 /* A Cortex-M part (docs/manifest.md §16): CORTEX, MEMORY and BLOCKS. */
 #define MF_MAX_STACKS 4
 #define MF_MAX_PARAMS 4
+/* A RISC-V part (docs/manifest.md §24): RISCV. */
+enum { MF_IRQC_NONE, MF_IRQC_XH3IRQ };
+enum { MF_TIMING_HAZARD3, MF_TIMING_C3 };
+struct mf_riscv {
+	uint8_t present;       /* the manifest declares RISCV */
+	const char *isa;       /* interned: "rv32imac_zba_zbb_zbs_zbkb" */
+	uint8_t e, m, a, c;    /* RV32E (16 registers); the M, A and C extensions */
+	uint8_t zba, zbb, zbs, zbkb;
+	uint8_t masked;        /* atomics = "masked" */
+	uint8_t irqc, timing;  /* MF_IRQC_*, MF_TIMING_* */
+	uint8_t irqs, external;
+	uint32_t boot;
+	uint32_t stacks[4];    /* MF_MAX_STACKS */
+	uint32_t nstacks;
+	uint32_t irq_set, irq_clear;
+	uint32_t reset_reg, reset_value;
+};
+
 struct mf_cortex {
 	uint8_t present;       /* the manifest declares CORTEX */
 	uint8_t prio_bits, irqs;
@@ -257,6 +275,7 @@ struct manifest {
 	struct mf_usi usi;          /* USI; control NULL when absent */
 	uint8_t vector_words;       /* words per vector table entry: 1 (rjmp) or 2 (jmp) */
 	struct mf_cortex cortex;    /* CORTEX; present 0 on an AVR part */
+	struct mf_riscv riscv;      /* RISCV; present 0 on any but a RISC-V part */
 	struct mf_executor executors[MF_MAX_EXECUTORS];   /* EXECUTORS (§21) */
 	uint32_t nexecutors;
 	/* CORE_VECTORS (§23): a line each core takes on its own, core 0's and
@@ -292,6 +311,11 @@ struct manifest_opts {
  * program. Runs after comptime_run() reported nothing. Returns the number
  * of errors reported. */
 int manifest_check(struct program *p, const struct manifest_opts *o);
+
+/* Is the part one whose registers and memories share a 32-bit bus (a
+ * Cortex-M or a RISC-V part, docs/manifest.md §16, §24), with a core
+ * section read (CORTEX or RISCV)? */
+int manifest_bus_part(const struct manifest *m);
 
 /* Queries. Names are compared as strings; NULL or -1 when absent. */
 const struct mf_reg *manifest_reg(const struct manifest *m, const char *name);

@@ -135,6 +135,7 @@ struct cm_fault_rec {
 
 struct cm_reset_rec {
 	uint64_t t;
+	const char *why;   /* NULL: SYSRESETREQ; else what asked for it (a watchdog's trigger) */
 };
 
 struct cms {

@@ -752,7 +752,7 @@ int pass_reach(struct ir_program *ir)
 	/* A Cortex-M part's start-up hook, its manifest's fn clock_init()
 	 * (docs/manifest.md §16.3): the startup calls it before main
 	 * (docs/thumb.md §3). */
-	if (!ir->library && !ir->core && p->manifest && p->manifest->cortex.present &&
+	if (!ir->library && !ir->core && p->manifest && manifest_bus_part(p->manifest) &&
 	    p->manifest->mod) {
 		struct decl *d = symtab_get(&p->manifest->mod->items,
 					    intern_cstr(&p->names, "clock_init"));

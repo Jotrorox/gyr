@@ -210,7 +210,7 @@ static void set_meicontext(struct rv_core *r, uint32_t v)
 
 static uint32_t misa(const struct cms *s, const struct cm_core *c)
 {
-	return 0x40000000u | (c->rv & RV_E ? 1u << 4 : 1u << 8) | 1u << 12 | 1u << 2 |
+	return 0x40000000u | (c->rv & RV_E ? 1u << 4 : 1u << 8) | (c->rv & RV_NO_M ? 0 : 1u << 12) | 1u << 2 |
 	       (c->rv & RV_NO_A ? 0 : 1u) | (c->rv & RV_ZB ? 1u << 1 : 0) |
 	       (s->m.rv_irqc == RV_IRQC_XH3IRQ ? 1u << 23 : 0);
 }
@@ -534,7 +534,8 @@ void cms_rv_exec(struct cms *s, struct cm_core *c)
 		char text[80];
 		rv_text_line(&i, pc, text, sizeof text);
 		exception(s, c, RV_EXC_ILLEGAL, "%s (0x%0*" PRIx32 "), which %s", text, i.size == 4 ? 8 : 4, i.enc,
-			  i.ext == RVX_A && (c->rv & RV_NO_A) ? "a core without the A extension does not have"
+			  i.ext == RVX_M && (c->rv & RV_NO_M) ? "a core without the M extension does not have"
+			  : i.ext == RVX_A && (c->rv & RV_NO_A) ? "a core without the A extension does not have"
 			  : i.ext == RVX_ZB && !(c->rv & RV_ZB)
 			  ? "a core without the bit manipulation extensions does not have"
 			  : "names a register RV32E does not have");

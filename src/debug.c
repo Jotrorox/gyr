@@ -201,7 +201,7 @@ static const struct mf_reg *find_reg(const struct manifest *m, const char *name,
  * binutils' 0x800000 up. */
 static uint32_t dbg_addr(const struct manifest *m, const struct mf_reg *r)
 {
-	return m->cortex.present ? r->addr : AVR_DATA_OFFSET + r->addr;
+	return manifest_bus_part(m) ? r->addr : AVR_DATA_OFFSET + r->addr;
 }
 
 static const char *c_type(unsigned bytes)
@@ -234,7 +234,7 @@ static void helper(FILE *out, const struct manifest *m, const struct mf_reg *r, 
 	fprintf(out, "define %s\n", r->name);
 	fprintf(out, "  set $mote_v = *(%s *)0x%08" PRIx32 "\n", ty, at);
 	fprintf(out, "  printf \"%s @0x%0*" PRIx32 " = 0x%%0%ux\\n\", $mote_v\n", r->name,
-		m->cortex.present ? 8 : 2, r->addr, 2 * bytes);
+		manifest_bus_part(m) ? 8 : 2, r->addr, 2 * bytes);
 	for (uint32_t i = 0; ri && i < ri->n; i++) {
 		const struct reg_field *f = &ri->f[i];
 		if (!strcmp(f->name, "_"))
@@ -324,7 +324,7 @@ static int debug_decode(const struct opts *o)
 					    8 * bytes);
 				continue;
 			}
-			printf("%s @0x%0*" PRIx32 " = 0x%0*" PRIx64 "\n", r->name, m->cortex.present ? 8 : 2,
+			printf("%s @0x%0*" PRIx32 " = 0x%0*" PRIx64 "\n", r->name, manifest_bus_part(m) ? 8 : 2,
 			       r->addr, 2 * bytes, v);
 			int w = 1;
 			for (uint32_t k = 0; ri && k < ri->n; k++)

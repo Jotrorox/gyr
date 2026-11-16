@@ -78,6 +78,7 @@ uint32_t rv_expand(uint16_t c, int *cop);
 #define RV_E 0x02                 /* RV32E: 16 registers, x16-x31 trap */
 #define RV_NO_A 0x04              /* no A extension: its opcodes trap */
 #define RV_ZB 0x08                /* Zba, Zbb, Zbs, Zbkb */
+#define RV_NO_M 0x10              /* no M extension: mul..remu trap (an RV32EC part) */
 /* Is the instruction one a core with these flags has (its extension, its registers)? */
 int rv_has(const struct rv_insn *i, unsigned flags);
 

@@ -46,8 +46,9 @@ flags that shape core k:
 | `RV_E` (`e`) | RV32E: 16 registers; an instruction that names x16–x31 is an illegal instruction (§3.2) |
 | `RV_NO_A` (`no_a`) | no A extension: its opcodes are illegal instructions (the ESP32-C3) |
 | `RV_ZB` (`zb`) | Zba, Zbb, Zbs and Zbkb are there (Hazard3); without it they are illegal instructions |
+| `RV_NO_M` (`no_m`) | no M extension: `mul`..`remu` are illegal instructions (an RV32EC part such as the CH32V003; task 48) |
 
-Every RV32 core has M, C and Zicsr. The machine's RV32 cores share an
+Every RV32 core has C and Zicsr, and M unless `no_m`. The machine's RV32 cores share an
 interrupt controller, `rv_irqc` (`RV_IRQC_NONE`, `RV_IRQC_XH3IRQ`,
 `RV_IRQC_C3`: §6), over its `nirqs` external interrupt lines, and a cycle
 table, `rv_timing` (`RV_TIMING_HAZARD3`, `RV_TIMING_C3`: §3.3). Nothing in
@@ -58,8 +59,8 @@ statements beside its own:
 
 | statement | meaning | default |
 |---|---|---|
-| `arch rv32 [e] [no_a] [zb]` | every core is an RV32 core with these flags | — |
-| `core N v6m\|v8m-main\|rv32 [e] [no_a] [zb]` | core N alone (below `CM_MAX_CORES` = 2) is of this architecture: an RV32 core beside an Arm one (§8), or cores with different flags; after `arch` | the machine's `arch` |
+| `arch rv32 [e] [no_a] [no_m] [zb]` | every core is an RV32 core with these flags | — |
+| `core N v6m\|v8m-main\|rv32 [e] [no_a] [no_m] [zb]` | core N alone (below `CM_MAX_CORES` = 2) is of this architecture: an RV32 core beside an Arm one (§8), or cores with different flags; after `arch` | the machine's `arch` |
 | `irqc none\|xh3irq\|c3` | the RV32 cores' interrupt controller (§6); `c3` needs a `periph intmatrix` | `none` |
 | `timing hazard3\|c3` | their cycle table (§3.3) | `hazard3` |
 | `irqs N` | the external interrupt lines, 1 to `CM_MAX_IRQS` = 64 (an Arm machine's `nvic IRQS BITS` sets the same count; `nvic` on a machine without an Arm core is an error) | 32 |
@@ -163,7 +164,8 @@ one against its base form.
 ### 3.2 The flags
 
 `rv_has(insn, flags)` is the one place the flags are applied: an A
-instruction with `no_a`, a Zb instruction without `zb`, and with `e` an
+instruction with `no_a`, an M instruction with `no_m`, a Zb instruction
+without `zb`, and with `e` an
 instruction whose `rd`, `rs1` or `rs2` field is a register above x15 (a
 shift amount, a CSR instruction's immediate and `lr.w`'s zero field are
 not registers). The exception's `mepc` is the instruction, `mcause` 2
@@ -229,7 +231,7 @@ Hazard3 has them:
 | address | CSR | |
 |---|---|---|
 | `0x300` | `mstatus` | `MIE` (3) and `MPIE` (7) writable; `MPP` (12:11) reads 3: machine mode only |
-| `0x301` | `misa` | read-only: `mxl` 1, `i` or `e`, `m`, `c`, `a` unless `no_a`, `b` with `zb`, `x` with Xh3irq |
+| `0x301` | `misa` | read-only: `mxl` 1, `i` or `e`, `m` unless `no_m`, `c`, `a` unless `no_a`, `b` with `zb`, `x` with Xh3irq |
 | `0x304` | `mie` | `MEIE` (11), `MTIE` (7), `MSIE` (3) |
 | `0x305` | `mtvec` | bit 0: vectored; bit 1 reads 0; the base word-aligned. The C3's: vectored only, the base 256-byte aligned (§6.2) |
 | `0x310` | `mstatush` | 0 |

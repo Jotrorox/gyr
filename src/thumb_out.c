@@ -9,6 +9,7 @@
 
 #include "thumb_impl.h"
 #include "diag.h"
+#include "rv32.h"
 #include "uf2.h"
 
 #include <assert.h>
@@ -1463,7 +1464,10 @@ void thumb_print_asm(const struct thumb_image *img, FILE *out)
 				continue;
 			}
 			uint32_t len;
-			print_insn(ib, a, &len, out, img->v8m ? &it : NULL);
+			if (img->rv)   /* an RV32 image (docs/rv32.md §9) */
+				len = rv32_print_insn(ib.b + (a - ib.base), a, out);
+			else
+				print_insn(ib, a, &len, out, img->v8m ? &it : NULL);
 			a += len;
 		}
 	}

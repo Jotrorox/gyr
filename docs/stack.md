@@ -738,6 +738,10 @@ RISC-V part make the same checks as for Thumb (§10). What differs:
   (`rv_trap_cycles`: 3 on Hazard3, 4 on the C3).
 - **The XIP bound** (§10.2): the flash constants a part reads are found
   from each `auipc` and the `addi` or load after it.
+- **An `lr.w`/`sc.w` loop** (docs/rv32.md §6.5) is counted as one pass:
+  `sc.w` fails only when a trap came between the two (`mret` drops the
+  reservation) on these single-core parts, and then the pass runs again,
+  which the bound does not cover.
 - **Against the simulator** (§6, docs/sim_rv32.md §9.9): `--profile` on an
   RV32 core times every `jal`/`jalr` that links to the `jalr zero` that
   returns to it, and a trap to its `mret`, with the regions' wait states

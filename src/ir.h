@@ -434,6 +434,11 @@ struct ir_func *ir_lower_fn(struct ir_program *ir, struct decl *fn, struct type 
  * 0, or -1 if lowering g reported an error. */
 struct ir_program *ir_lower_start(struct program *p);
 struct ir_func *ir_lower_entry(struct ir_program *ir, struct decl *fn);
+/* The instance of fn whose space-generic parameters have the spaces of
+ * like's (a function of the same signature: an accelerated trait's
+ * engine standing in for its software, docs/accel.md §2.4), its signature
+ * made; NULL as ir_lower_entry, or when the counts differ. */
+struct ir_func *ir_lower_like(struct ir_program *ir, struct decl *fn, const struct ir_func *like);
 int ir_lower_body(struct ir_program *ir, struct ir_func *g);
 
 /* The closer fn (docs/async.md §7: `close` or `release` of a struct's

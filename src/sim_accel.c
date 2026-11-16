@@ -43,10 +43,11 @@ static int in_reset(struct cms_periph *p, uint32_t off, int write)
 enum { SHA_CSR = 0x00, SHA_WDATA = 0x04, SHA_SUM0 = 0x08, SHA_END = 0x28 };
 enum { CSR_START = 1, CSR_WDATA_RDY = 2, CSR_SUM_VLD = 4, CSR_ERR = 16, CSR_DMASIZE = 0x300,
        CSR_BSWAP = 0x1000 };
-/* clk_sys cycles the core takes over one block. A guess: the datasheet
- * gives no number this file's author could check; the round logic runs
- * one round a cycle. */
-enum { SHA_CYCLES = 64 };
+/* clk_sys cycles the core takes over one block: "after writing 16 words,
+ * this flag [WDATA_RDY] will go low for 57 cycles whilst the core
+ * completes its digest" (pico-sdk hardware/regs/sha256.h, CSR_WDATA_RDY;
+ * datasheet §12.13). */
+enum { SHA_CYCLES = 57 };
 
 static const uint32_t sha_h0[8] = {
 	0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,

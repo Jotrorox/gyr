@@ -1,0 +1,10 @@
+# mote: sim rng.mt --target rp2350
+# The TRNG from seed 1: its words are splitmix64's outputs' high halves
+# (docs/sim_rp2.md §14.2), worked out by a separate script from that
+# definition: the first sample's six are 0x9afcd44d … 0xc34d0bff, handed
+# out from the sixth, so the top bytes are c3 71 71 f8 be 91, and the
+# second sample's sixth word starts 9a. Twelve words read.
+trng 1
+until 5ms
+uart GPIO0 115200
+expect uart GPIO0 "\xc3qq\xf8\xbe\x91\x9a"

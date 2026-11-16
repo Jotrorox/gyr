@@ -1,0 +1,5 @@
+# mote: sim crc32.mt --target rp2350
+# The check value 0xCBF43926 through the sniffer, DMA11's nine transfers.
+until 5ms
+uart GPIO0 115200
+expect uart GPIO0 "\xcb\xf49&"

@@ -37,7 +37,9 @@ const H0: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ]
 
-fn rotr(x: u32, n: u8) -> u32 { (x >> n) | (x << (32 - n)) }
+// x rotated right by n, 1 ≤ n ≤ 31: the amounts masked, which proves the
+// shifts and changes none of them.
+fn rotr(x: u32, n: u8) -> u32 { (x >> (n & 31)) | (x << ((32 -% n) & 31)) }
 
 // The compression function (FIPS 180-4 §6.2.2) over one block, with the
 // message schedule kept as its last sixteen words. No check remains in it:
@@ -145,10 +147,14 @@ pub async fn digest(s: &mut Soft, data: &[u8]) -> [u8; 32] {
     finish(s)
 }
 
-// The SHA-256 of data: the call the compiler resolves (docs/accel.md §2).
-#[accel]
-pub async fn hash(data: &[u8]) -> [u8; 32] {
+// The SHA-256 of data at once, its state in this frame: on the stack
+// while it runs, never in a task's state (docs/passes.md §9.1).
+pub fn digest_of(data: &[u8]) -> [u8; 32] {
     var s = new()
     update(&mut s, data)
     finish(&mut s)
 }
+
+// The SHA-256 of data: the call the compiler resolves (docs/accel.md §2).
+#[accel]
+pub async fn hash(data: &[u8]) -> [u8; 32] { digest_of(data) }

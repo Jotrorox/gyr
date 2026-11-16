@@ -247,14 +247,22 @@ fn copy_key(key: &[u8; 16]) -> [u8; 16] {
     k
 }
 
-fn ecb(k: &mut [u8; 16], block: &mut [u8; 16], inverse: bool) {
-    let s = new(k)
-    if inverse { decrypt_block(&s, block) } else { encrypt_block(&s, block) }
-}
-
-fn ctr_keyed(k: &mut [u8; 16], counter: &mut [u8; 16], data: &mut [u8]) {
-    let s = new(k)
-    ctr_xor(&s, counter, data)
+// The work of the three calls below, in one function they share, so that
+// it stays a call: its frame, the schedule expanded in place (176 bytes),
+// is on the stack while it runs, once, and never in a task's state (an
+// async caller would hold a copy of each, docs/passes.md §9.1). mode 0
+// encrypts the block, 1 decrypts it, 2 runs CTR over data with block the
+// counter.
+fn keyed(k: &mut [u8; 16], block: &mut [u8; 16], data: &mut [u8], mode: u8) {
+    var s = Soft { rk: [0; 176] }
+    expand(&mut s, k)
+    if mode == 0 {
+        encrypt_block(&s, block)
+    } else if mode == 1 {
+        decrypt_block(&s, block)
+    } else {
+        ctr_xor(&s, block, data)
+    }
 }
 
 // One block under key, and back: the calls the compiler resolves
@@ -262,18 +270,20 @@ fn ctr_keyed(k: &mut [u8; 16], counter: &mut [u8; 16], data: &mut [u8]) {
 #[accel]
 pub async fn encrypt_ecb(key: &[u8; 16], block: &mut [u8; 16]) {
     var k = copy_key(key)
-    ecb(&mut k, block, false)
+    var none: [u8; 0] = []
+    keyed(&mut k, block, &mut none, 0)
 }
 
 #[accel]
 pub async fn decrypt_ecb(key: &[u8; 16], block: &mut [u8; 16]) {
     var k = copy_key(key)
-    ecb(&mut k, block, true)
+    var none: [u8; 0] = []
+    keyed(&mut k, block, &mut none, 1)
 }
 
 // CTR over data under key, counter advanced past it.
 #[accel]
 pub async fn ctr(key: &[u8; 16], counter: &mut [u8; 16], data: &mut [u8]) {
     var k = copy_key(key)
-    ctr_keyed(&mut k, counter, data)
+    keyed(&mut k, counter, data, 2)
 }

@@ -1,0 +1,6 @@
+accel     rp2350
+aes128    software  std.crypto.aes128  1262 bytes of flash, 0 of RAM  (the rp2350 has no aes128 engine)
+rng       hardware  hal.accel.rp2350_trng  144 bytes of flash, 25 of RAM  (the rp2350's manifest lists the engine rp2350_trng)
+sha256    hardware  hal.accel.rp2350_sha256  1450 bytes of flash, 128 of RAM  (the rp2350's manifest lists the engine rp2350_sha256)
+crc32     hardware  hal.accel.rp2_sniffer  108 bytes of flash, 4 of RAM  (the rp2350's manifest lists the engine rp2_sniffer)
+--- exit 0

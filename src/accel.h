@@ -21,6 +21,11 @@ int accel_check(struct program *p);
  * of fn's name when fn is an #[accel] function of a trait module that
  * resolved to hardware, else NULL. */
 struct decl *accel_target(const struct program *p, const struct decl *fn);
+/* Whether some module but engine itself refers to an #[accel] function
+ * of the trait module engine (a hal.accel module) was chosen for: when
+ * none does, the engine is not used, and its claims are not the
+ * program's (manifest.c's claim check skips it). */
+int accel_called(const struct program *p, const struct module *engine);
 /* hw.has(T): 1 when the part's manifest lists an engine for the
  * accelerated trait T is declared with (d: T's declaration), 0 when it
  * lists none, -1 when T is not a trait of an accelerated-trait module. */

@@ -9,6 +9,7 @@
  * vectors and #[claim] pins over the whole program. */
 
 #include "manifest.h"
+#include "accel.h"
 #include "cores.h"
 #include "uf2.h"
 #include "fmt.h"
@@ -2149,6 +2150,9 @@ struct claims {
 	uint32_t n, cap;
 	struct st_claim *sv;
 	uint32_t sn, scap;
+	/* the module being walked when it is an engine of an accelerated
+	 * trait (hal.accel.NAME, docs/accel.md §4), else NULL */
+	const char *engine;
 };
 
 /* The parameters #[claim(a, b, ...)] names, into idx (at most max);
@@ -2325,6 +2329,14 @@ static int claim_pin(struct claims *cl, struct node *arg, struct decl *fd, struc
 				snprintf(name, sizeof name, "the engine %.16s", d->name);
 			else
 				pin_name(cl, *port, *bit, name, sizeof name);
+			/* An engine's claim (docs/accel.md §4) against the program's:
+			 * said at the program's, the one its author can change. */
+			if (!cl->engine != !cl->v[i].engine) {
+				error_at(cl->engine ? cl->v[i].sp : arg->sp, "%s is claimed by %s, the engine "
+					 "an accelerated trait the program uses resolved to (mote size --accel; "
+					 "docs/accel.md §4)", name, cl->engine ? cl->engine : cl->v[i].engine);
+				return -1;
+			}
 			/* doc.pdf: "error: PB0 already claimed by `led`" */
 			if (cl->v[i].owner)
 				error_at(arg->sp, "%s already claimed by `%s`", name, cl->v[i].owner);
@@ -2341,7 +2353,7 @@ static int claim_pin(struct claims *cl, struct node *arg, struct decl *fd, struc
 		cl->v = v;
 		cl->cap = cap;
 	}
-	cl->v[cl->n++] = (struct mf_claim){*port, *bit, arg->sp, owner, fd};
+	cl->v[cl->n++] = (struct mf_claim){*port, *bit, arg->sp, owner, fd, cl->engine};
 	return 1;
 }
 
@@ -2747,10 +2759,15 @@ static void static_uses(struct claims *cl, struct node *x, int depth)
 
 static void check_claims(struct program *p, struct manifest *m)
 {
-	struct claims cl = {p, m, NULL, 0, 0, NULL, 0, 0};
+	struct claims cl = {p, m, NULL, 0, 0, NULL, 0, 0, NULL};
 	int idx[CLAIM_MAX];
 	for (uint32_t i = 0; i < p->nmods; i++)
 		for (uint32_t f = 0; f < p->mods[i]->nfiles; f++) {
+			cl.engine = p->mods[i]->std && !strncmp(p->mods[i]->name, "hal.accel.", 10)
+				? p->mods[i]->name : NULL;
+			/* an engine nothing calls claims nothing (docs/accel.md §4) */
+			if (cl.engine && !accel_called(p, p->mods[i]))
+				break;
 			struct node *root = p->mods[i]->files[f].root;
 			for (uint32_t k = 0; k < root->n; k++) {
 				struct node *fn = root->list[k];

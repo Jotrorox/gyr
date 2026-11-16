@@ -1,0 +1,6 @@
+--- stderr
+err_trng.sim:5:1: error: the rp2040 has no TRNG to seed
+   5 | trng 1
+     | ^~~~~~
+1 error generated.
+--- exit 1

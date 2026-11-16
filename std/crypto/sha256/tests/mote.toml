@@ -1,0 +1,8 @@
+# std.crypto.sha256's tests: the harness puts every test in one main, whose
+# frame (several digests and the state) is above the ATtiny85's 512 bytes
+# of SRAM; std.crypto is Tier 1, so they run on the ATmega328P.
+[project]
+name = "sha256_tests"
+
+[target]
+device = "atmega328p"

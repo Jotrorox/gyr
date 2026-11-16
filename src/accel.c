@@ -106,20 +106,30 @@ int accel_engine(const struct program *p, const char *name, char *buf, size_t n)
 	return 0;
 }
 
-/* [accel] NAME of mote.toml: ACCEL_AUTO when it is not given, ACCEL_SOFT
- * for "software", ACCEL_HARD for "hardware"; anything else is an error. */
-static int toml_accel(const struct program *p, const char *name, int *errors)
-{
-	if (!p->toml)
-		return ACCEL_AUTO;
+/* [accel] of mote.toml: its keys and what each says, ACCEL_SOFT for
+ * "software", ACCEL_HARD for "hardware" (anything else is an error), and
+ * the line of each for the warning about a key no trait takes. */
+#define ACCEL_KEYS 16
+struct accel_toml {
+	char key[ACCEL_KEYS][ACCEL_NAME];
+	uint8_t cfg[ACCEL_KEYS], used[ACCEL_KEYS];
+	int line[ACCEL_KEYS];
+	uint32_t n;
 	char path[1100];
-	snprintf(path, sizeof path, "%smote.toml", p->proj ? p->proj : "");
-	FILE *f = fopen(path, "r");
+};
+
+static int read_toml(const struct program *p, struct accel_toml *t)
+{
+	int errors = 0;
+	t->n = 0;
+	if (!p->toml)
+		return 0;
+	snprintf(t->path, sizeof t->path, "%smote.toml", p->proj ? p->proj : "");
+	FILE *f = fopen(t->path, "r");
 	if (!f)
-		return ACCEL_AUTO;
+		return 0;
 	char line[512];
-	int in = 0, r = ACCEL_AUTO, lineno = 0;
-	size_t nl = strlen(name);
+	int in = 0, lineno = 0;
 	while (fgets(line, sizeof line, f)) {
 		char *s = line;
 		lineno++;
@@ -129,36 +139,59 @@ static int toml_accel(const struct program *p, const char *name, int *errors)
 			in = !strncmp(s, "[accel]", 7);
 			continue;
 		}
-		if (!in || strncmp(s, name, nl))
+		if (!in || *s == '#' || *s == '\n' || *s == '\r' || !*s)
 			continue;
-		s += nl;
-		while (*s == ' ' || *s == '\t')
-			s++;
-		if (*s++ != '=')
+		size_t k = strcspn(s, " \t=");
+		char *v = s + k;
+		while (*v == ' ' || *v == '\t')
+			v++;
+		if (*v++ != '=' || k == 0 || k >= ACCEL_NAME)
 			continue;
-		while (*s == ' ' || *s == '\t')
-			s++;
-		if (!strncmp(s, "\"software\"", 10)) {
-			r = ACCEL_SOFT;
-		} else if (!strncmp(s, "\"hardware\"", 10)) {
-			r = ACCEL_HARD;
-		} else {
-			s[strcspn(s, "\r\n")] = 0;
-			error_plain("%s:%d: [accel] %s must be \"software\" or \"hardware\", not %s", path,
-				    lineno, name, s);
-			(*errors)++;
+		while (*v == ' ' || *v == '\t')
+			v++;
+		int cfg = !strncmp(v, "\"software\"", 10) ? ACCEL_SOFT
+			: !strncmp(v, "\"hardware\"", 10) ? ACCEL_HARD : ACCEL_AUTO;
+		if (cfg == ACCEL_AUTO) {
+			v[strcspn(v, "\r\n")] = 0;
+			error_plain("%s:%d: [accel] %.*s must be \"software\" or \"hardware\", not %s",
+				    t->path, lineno, (int)k, s, v);
+			errors++;
+			continue;
 		}
+		if (t->n == ACCEL_KEYS) {
+			error_plain("%s:%d: [accel] has more than %d keys (ACCEL_KEYS)", t->path, lineno,
+				    ACCEL_KEYS);
+			errors++;
+			break;
+		}
+		memcpy(t->key[t->n], s, k);
+		t->key[t->n][k] = 0;
+		t->cfg[t->n] = (uint8_t)cfg;
+		t->used[t->n] = 0;
+		t->line[t->n++] = lineno;
 	}
 	fclose(f);
-	return r;
+	return errors;
+}
+
+/* What [accel] says of NAME: ACCEL_AUTO when it does not name it. */
+static int toml_accel(struct accel_toml *t, const char *name)
+{
+	for (uint32_t i = 0; i < t->n; i++)
+		if (!strcmp(t->key[i], name)) {
+			t->used[i] = 1;
+			return t->cfg[i];
+		}
+	return ACCEL_AUTO;
 }
 
 int accel_load(struct program *p)
 {
-	int errors = 0;
 	p->naccel = 0;
 	if (!device_of(p))
 		return 0;
+	static struct accel_toml toml;   /* one load at a time; too big for the stack */
+	int errors = read_toml(p, &toml);
 	/* loading an engine appends modules, which may hold a trait in turn */
 	for (uint32_t i = 0; i < p->nmods; i++) {
 		struct module *m = p->mods[i];
@@ -176,7 +209,7 @@ int accel_load(struct program *p)
 		a->soft = m;
 		accel_engine(p, name, engine, sizeof engine);
 		a->engine = intern_cstr(&p->names, engine);
-		a->cfg = (uint8_t)toml_accel(p, name, &errors);
+		a->cfg = (uint8_t)toml_accel(&toml, name);
 		if (a->cfg == ACCEL_HARD && !engine[0]) {
 			error_plain("mote.toml: [accel] %s = \"hardware\", and the %s has no %s engine (its "
 				    "manifest's ACCEL, docs/accel.md §2)", name, part_of(p), name);
@@ -192,6 +225,12 @@ int accel_load(struct program *p)
 			errors++;
 		}
 	}
+	/* a key no trait of the program takes: most likely a typo, which
+	 * would leave the engine in use */
+	for (uint32_t i = 0; i < toml.n; i++)
+		if (!toml.used[i])
+			warning_plain("%s:%d: [accel] %s names no accelerated trait the program uses "
+				      "(docs/accel.md §2.3)", toml.path, toml.line[i], toml.key[i]);
 	return errors;
 }
 
@@ -218,6 +257,44 @@ struct decl *accel_target(const struct program *p, const struct decl *fn)
 		return is_accel_fn(t) ? t : NULL;
 	}
 	return NULL;
+}
+
+/* Does x refer to an #[accel] fn of soft? */
+static int refers(const struct node *x, const struct module *soft, int depth)
+{
+	if (!x || depth > 400)
+		return 0;
+	if (x->kind == N_IDENT || x->kind == N_MEMBER) {
+		const struct decl *d = x->decl;
+		while (d && d->kind == DK_IMPORT)
+			d = d->target;
+		if (d && d->mod == soft && is_accel_fn(d))
+			return 1;
+	}
+	if (refers(x->a, soft, depth + 1) || refers(x->b, soft, depth + 1) ||
+	    refers(x->c, soft, depth + 1) || refers(x->d, soft, depth + 1))
+		return 1;
+	for (uint32_t i = 0; i < x->n; i++)
+		if (refers(x->list[i], soft, depth + 1))
+			return 1;
+	return 0;
+}
+
+int accel_called(const struct program *p, const struct module *engine)
+{
+	for (uint32_t i = 0; i < p->naccel; i++) {
+		const struct accel_choice *a = &p->accel[i];
+		if (a->hard != engine)
+			continue;
+		for (uint32_t m = 0; m < p->nmods; m++) {
+			const struct module *mod = p->mods[m];
+			for (uint32_t f = 0; mod != engine && f < mod->nfiles; f++)
+				if (refers(mod->files[f].root, a->soft, 0))
+					return 1;
+		}
+		return 0;
+	}
+	return 0;
 }
 
 int accel_check(struct program *p)

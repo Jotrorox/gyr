@@ -1,0 +1,10 @@
+test      sniff.mt (rp2040, 7 tests, 897 bytes of flash)
+ok        crc32_mpeg2     10035 cycles
+ok        crc32_bzip2     10184 cycles
+ok        crc32_zip       10283 cycles
+ok        crc16_ibm3740   10382 cycles
+ok        crc16_xmodem    10480 cycles
+ok        sum_and_parity  10999 cycles
+ok        registers       9295 cycles
+result    7 passed, 0 failed
+--- exit 0

@@ -1,0 +1,14 @@
+# The strict package (requires = ["accel.sha256"]) in a project that keeps
+# sha256 in software (docs/accel.md §7): refused, though the RP2350 has
+# the engine.
+[project]
+name = "strict_soft"
+
+[target]
+device = "rp2350"
+
+[accel]
+sha256 = "software"
+
+[deps]
+strict = { path = "../strict" }

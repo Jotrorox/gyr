@@ -1520,9 +1520,13 @@ static void size_accel(const struct opts *o, struct program *p)
 			char why[200];
 			int h = a->hard != NULL;
 			accel_why(p, a, why, sizeof why);
-			printf("%-9s %s  %s  %" PRIu32 " bytes of flash, %" PRIu32 " of RAM  (%s)\n", a->name,
-			       h ? "hardware" : "software", (h ? a->hard : a->soft)->name, flash[h], ram[h],
-			       why);
+			if (flash[h] || ram[h])
+				printf("%-9s %s  %s  %" PRIu32 " bytes of flash, %" PRIu32 " of RAM  (%s)\n",
+				       a->name, h ? "hardware" : "software", (h ? a->hard : a->soft)->name,
+				       flash[h], ram[h], why);
+			else   /* the module is used, and nothing of the trait is called */
+				printf("%-9s %s  %s  not called  (%s)\n", a->name, h ? "hardware" : "software",
+				       (h ? a->hard : a->soft)->name, why);
 			if (h && (flash[0] || ram[0]))
 				printf("%-9s software  %s  %" PRIu32 " bytes of flash, %" PRIu32 " of RAM  (what "
 				       "the program still calls of it)\n", "", a->soft->name, flash[0], ram[0]);

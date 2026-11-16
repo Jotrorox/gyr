@@ -1,0 +1,9 @@
+# [accel] takes "software" or "hardware" (docs/accel.md §2.3).
+[project]
+name = "accel_bad"
+
+[target]
+device = "rp2350"
+
+[accel]
+sha256 = "fast"

@@ -1,0 +1,11 @@
+# A key of [accel] that names no trait the program uses (docs/accel.md
+# §2.3): most likely a typo, which would leave the engine in use; a
+# warning.
+[project]
+name = "accel_typo"
+
+[target]
+device = "rp2350"
+
+[accel]
+sha265 = "software"

@@ -2115,6 +2115,25 @@ static struct type *call(struct tc *c, struct node *x, struct type *want)
 		    !strcmp(sd->mod->name, "exec.full") && sd->ty && sd->ty->kind == TY_FN &&
 		    (!strcmp(sd->name, "with_timeout") || !strcmp(sd->name, "join")))
 			return wait_fn(c, x, sd);
+		/* std.hw's has(T) (docs/accel.md §7): its argument names a
+		 * trait, which is no value; the comptime interpreter asks the
+		 * part's manifest. */
+		if (sd && sd->kind == DK_FN && sd->node && !sd->node->c && sd->mod && sd->mod->std &&
+		    (!strcmp(sd->mod->name, "hw") || !strcmp(sd->mod->name, "std.hw")) &&
+		    !strcmp(sd->name, "has")) {
+			struct node *a = x->n == 1 ? x->list[0] : NULL;
+			while (a && a->kind == N_PAREN)
+				a = a->a;
+			struct decl *td = a && (a->kind == N_IDENT || a->kind == N_MEMBER) ? a->decl : NULL;
+			while (td && td->kind == DK_IMPORT)
+				td = td->target;
+			if (!td || td->kind != DK_TRAIT)
+				error_at(a ? a->sp : x->sp, "hw.has takes a trait, as in hw.has(Sha256) "
+					 "(docs/accel.md §7)");
+			else
+				a->decl = td, a->ty = t_type;
+			return t_bool;
+		}
 		/* a format call (docs/fmt.md §9): its string and arguments become
 		 * the function's last argument, then it is a call like any other */
 		if (sd && sd->kind == DK_FN && sd->node && fn_has_attr(sd->node, ATTR_FORMAT) &&

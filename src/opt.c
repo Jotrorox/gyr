@@ -324,7 +324,7 @@ static void walk(struct ir_program *ir, int mode, arena *a, struct walk *w)
 				 * engine: the call reaches the engine's (docs/accel.md §2) */
 				struct decl *eng = has_callee(in) && !in->callee->ntargs
 					? accel_target(ir->p, in->callee->decl) : NULL;
-				struct ir_func *ef = eng ? ir_lower_entry(ir, eng) : NULL;
+				struct ir_func *ef = eng ? ir_lower_like(ir, eng, in->callee) : NULL;
 				if (ef && ef != in->callee)
 					in->callee = ef;
 				if (has_callee(in) && !in->callee->mark) {

@@ -58,6 +58,7 @@ struct mf_claim {
 	span sp;               /* the pin argument of the call */
 	const char *owner;     /* the binding the call initialises, or NULL */
 	struct decl *fn;       /* the #[claim] function called */
+	const char *engine;    /* the hal.accel module the call is in, or NULL (docs/accel.md §4) */
 };
 
 struct mf_irq {

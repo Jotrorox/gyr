@@ -15,7 +15,8 @@
 # - ws2812.mt against test/program/pio/ws2812_spin.mt: GPIO16's timeline
 #   edge for edge, within one clk_sys cycle, the same 384 bits, no gap
 #   between the words, and the DMA's run asleep;
-# - model/regs.mt under mote test (the register-level cases);
+# - model/regs.mt and model/sniff.mt under mote test (the register-level
+#   cases; the sniffer's CRC modes against the CRC catalogue);
 # - uart_tx.mt profiled: mote stack's bound and mote timing's cycles hold;
 # - the write hook: uart_rx.mt built with --debug runs silent; with a side
 #   table that marks its buffer as freed, the DMA's writes into it are hits;
@@ -109,6 +110,11 @@ for part in $PARTS; do
 		echo "$part: $(grep '^result' "$tmp/regs.txt" | tr -s ' ') (model/regs.mt)"
 	else
 		fail "$part: model/regs.mt:"; cat "$tmp/regs.txt"
+	fi
+	if "$mote" test model/sniff.mt --target "$part" >"$tmp/sniff.txt" 2>&1; then
+		echo "$part: $(grep '^result' "$tmp/sniff.txt" | tr -s ' ') (model/sniff.mt)"
+	else
+		fail "$part: model/sniff.mt:"; cat "$tmp/sniff.txt"
 	fi
 
 	"$mote" sim uart_tx.mt uart_tx.run.sim --target "$part" --profile >"$tmp/prof.txt" 2>&1 || fail "$part: the profiled run failed"

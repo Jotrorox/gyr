@@ -71,6 +71,7 @@ options:
   --tasks         size: the state size and slots of every task
   --events        size: each task's events, as the two-waiters check sees them
   --stacks        size: each data stack, proven or checked, and its arrays
+  --accel         size: what each accelerated trait resolved to, and its bytes
   --driver NAME   size: build a driver's examples for each part of its [size]
                   table and check its bytes against the budget
   --script FILE   sim: the script that drives pins and states expectations

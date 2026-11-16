@@ -1,0 +1,5 @@
+# mote: sim sha256.mt
+# Both digests right in software: the report has no SHA256 or DMA line.
+until 5ms
+uart GPIO0 115200
+expect uart GPIO0 "PP"

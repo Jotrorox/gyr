@@ -389,6 +389,16 @@ bb16:
   ret
 }
 
+fn hal.traits.bytes_addr(%0 s: &ram [u8]) -> u32 {
+bb0:
+  %1: usize = len %0
+  check_lt 0, %1 @81:47
+  %2: &ram u8 = elem %0, 0
+  %3: usize = cast %2
+  %4: u32 = cast %3
+  ret %4
+}
+
 fn hal.traits.dma_buffer(%0 ret: &mut ram DmaBuf<u8> sret, %1 s: &mut ram [u8]) -> DmaBuf<u8> {
 bb0:
   %2: &mut ram &mut [u8] = field %0, s

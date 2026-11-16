@@ -139,6 +139,21 @@ struct project_cfg {
 };
 enum { CFG_EXEC_DEFAULT, CFG_EXEC_MICRO, CFG_EXEC_FULL };
 
+/* [c] of mote.toml (docs/cabi.md §7, docs/link.md §8): the archives and
+ * objects to link, in the order written, and the stack a C call may use. */
+#define CFG_MAX_C_FILES 32
+#define CFG_MAX_C_RAM 8
+struct c_cfg {
+	uint32_t nfiles;
+	struct {
+		char path[256];      /* as written: relative to the project */
+		span sp;
+	} files[CFG_MAX_C_FILES];
+	uint32_t stack_bound;        /* bytes; 0 when not given */
+	uint32_t nram;
+	char ram[CFG_MAX_C_RAM][64]; /* ram_sections: section name patterns */
+};
+
 struct fmt_table;
 struct ds_info;
 
@@ -186,6 +201,9 @@ struct program {
 	struct deps *deps;
 	int dep_errors;
 	const char *lock_deps;
+	/* [c] of mote.toml, read by cabi_config() (cabi.h); NULL when there is
+	 * no mote.toml or it was not read yet. */
+	struct c_cfg *c;
 	/* The target's device facts, set by the manifest pass (manifest.h);
 	 * NULL when the program loads no device manifest. */
 	struct manifest *manifest;
@@ -302,11 +320,11 @@ void program_free(struct program *p);
 
 /* Known attributes; ATTR nodes get op = ATTR_x + 1 after resolution. */
 #define ATTR_NAMES(X) \
-	X(BENCH, "bench") X(CHECKFREE, "checkfree") X(CLAIM, "claim") \
+	X(BENCH, "bench") X(C_CALLBACK, "c_callback") X(CHECKFREE, "checkfree") X(CLAIM, "claim") \
 	X(COMPTIME, "comptime") X(DISPATCH, "dispatch") \
 	X(EXECUTOR, "executor") X(FORMAT, "format") X(INTRINSIC, "intrinsic") X(ISR, "isr") \
 	X(ISR_SAFE, "isr_safe") X(POOL, "pool") X(RAM, "ram") X(RECURSIVE, "recursive") \
-	X(RESET, "reset") X(SECURE, "secure") X(SENSE, "sense") X(SYNC, "sync") X(TEST, "test") X(THREAD, "thread") \
+	X(RESET, "reset") X(SECURE, "secure") X(SENSE, "sense") X(STACK_BOUND, "stack_bound") X(SYNC, "sync") X(TEST, "test") X(THREAD, "thread") \
 	X(TRAP, "trap") X(WAKE, "wake")
 
 enum attr_kind {

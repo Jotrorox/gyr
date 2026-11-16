@@ -1,0 +1,608 @@
+/* The C boundary's glue (docs/cabi.md): [c] of mote.toml, the link of a
+ * program's C objects, and mote size --unsafe. The types that cross are
+ * the type checker's (c_repr_why, types.c), the calls ir_lower.c's, the
+ * linker link.c's. */
+
+#include "cabi.h"
+
+#include "comptime.h"
+#include "diag.h"
+#include "types_impl.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+/* ---- [c] of mote.toml (docs/cabi.md §7) --------------------------------------- */
+
+struct toml {
+	uint32_t file;
+	const char *s;
+	uint32_t i, len;
+};
+
+static void ws(struct toml *t, int newlines)
+{
+	for (;;) {
+		while (t->i < t->len && (t->s[t->i] == ' ' || t->s[t->i] == '\t' || t->s[t->i] == '\r' ||
+					 (newlines && t->s[t->i] == '\n')))
+			t->i++;
+		if (t->i < t->len && t->s[t->i] == '#') {
+			while (t->i < t->len && t->s[t->i] != '\n')
+				t->i++;
+			continue;
+		}
+		return;
+	}
+}
+
+/* A basic string at t->i into buf: 0, or -1. */
+static int str(struct toml *t, char *buf, size_t cap)
+{
+	size_t n = 0;
+	if (t->i >= t->len || t->s[t->i] != '"')
+		return -1;
+	t->i++;
+	while (t->i < t->len && t->s[t->i] != '"' && t->s[t->i] != '\n') {
+		char c = t->s[t->i++];
+		if (c == '\\' && t->i < t->len)
+			c = t->s[t->i++];
+		if (n + 1 < cap)
+			buf[n++] = c;
+		else
+			return -1;
+	}
+	if (t->i >= t->len || t->s[t->i] != '"')
+		return -1;
+	t->i++;
+	buf[n] = 0;
+	return 0;
+}
+
+/* Past a value this reader does not take: to the end of its line, or of
+ * its array when that runs over several. */
+static void skip_value(struct toml *t)
+{
+	int depth = 0;
+	while (t->i < t->len && (t->s[t->i] != '\n' || depth > 0)) {
+		char c = t->s[t->i];
+		if (c == '"') {
+			for (t->i++; t->i < t->len && t->s[t->i] != '"' && t->s[t->i] != '\n'; t->i++)
+				if (t->s[t->i] == '\\')
+					t->i++;
+		} else if (c == '[') {
+			depth++;
+		} else if (c == ']') {
+			depth--;
+		} else if (c == '#') {
+			while (t->i < t->len && t->s[t->i] != '\n')
+				t->i++;
+			continue;
+		}
+		if (t->i < t->len)
+			t->i++;
+	}
+}
+
+/* ["a", "b"], over one line or several: each string to add(). 0, or -1. */
+static int str_list(struct toml *t, span key, const char *name,
+		    int (*add)(struct c_cfg *c, const char *v, span sp), struct c_cfg *c)
+{
+	if (t->i >= t->len || t->s[t->i] != '[') {
+		error_at(key, "[c] %s is a list of strings, as in %s = [\"vendor/libx.a\"]", name, name);
+		skip_value(t);
+		return -1;
+	}
+	t->i++;
+	for (;;) {
+		ws(t, 1);
+		if (t->i < t->len && t->s[t->i] == ']') {
+			t->i++;
+			return 0;
+		}
+		char v[256];
+		uint32_t a = t->i;
+		if (str(t, v, sizeof v) != 0) {
+			error_at(key, "[c] %s is a list of strings of at most 255 bytes, as in %s = "
+				 "[\"vendor/libx.a\"]", name, name);
+			skip_value(t);
+			return -1;
+		}
+		if (add(c, v, (span){t->file, a, t->i}) != 0) {
+			skip_value(t);
+			return -1;
+		}
+		ws(t, 1);
+		if (t->i < t->len && t->s[t->i] == ',')
+			t->i++;
+	}
+}
+
+static int add_file(struct c_cfg *c, const char *v, span sp)
+{
+	if (c->nfiles == CFG_MAX_C_FILES) {
+		error_at(sp, "[c] names more than CFG_MAX_C_FILES (%d) archives and objects",
+			 CFG_MAX_C_FILES);
+		return -1;
+	}
+	snprintf(c->files[c->nfiles].path, sizeof c->files[0].path, "%s", v);
+	c->files[c->nfiles++].sp = sp;
+	return 0;
+}
+
+static int add_ram(struct c_cfg *c, const char *v, span sp)
+{
+	if (c->nram == CFG_MAX_C_RAM || strlen(v) >= sizeof c->ram[0]) {
+		error_at(sp, "[c] ram_sections lists at most CFG_MAX_C_RAM (%d) patterns of at most %zu "
+			 "bytes", CFG_MAX_C_RAM, sizeof c->ram[0] - 1);
+		return -1;
+	}
+	snprintf(c->ram[c->nram++], sizeof c->ram[0], "%s", v);
+	return 0;
+}
+
+int cabi_config(struct program *p)
+{
+	struct c_cfg *c = arena_alloc(&p->a, sizeof *c);
+	p->c = c;
+	if (!p->toml)
+		return 0;
+	char path[4200];
+	snprintf(path, sizeof path, "%smote.toml", p->proj ? p->proj : "");
+	int file = diag_load_file(path);
+	if (file < 0)
+		return -1;
+	const struct source_file *f = diag_file((uint32_t)file);
+	struct toml t = {(uint32_t)file, f->text, 0, f->len};
+	int bad = 0, in_c = 0;
+	while (t.i < t.len) {
+		ws(&t, 1);
+		if (t.i >= t.len)
+			break;
+		if (t.s[t.i] == '[') {
+			uint32_t s = ++t.i;
+			while (t.i < t.len && t.s[t.i] != ']' && t.s[t.i] != '\n')
+				t.i++;
+			in_c = t.i - s == 1 && t.s[s] == 'c';
+			skip_value(&t);
+			continue;
+		}
+		uint32_t ka = t.i;
+		while (t.i < t.len && (t.s[t.i] == '_' || t.s[t.i] == '-' || (t.s[t.i] >= 'a' && t.s[t.i] <= 'z') ||
+				       (t.s[t.i] >= 'A' && t.s[t.i] <= 'Z') || (t.s[t.i] >= '0' && t.s[t.i] <= '9')))
+			t.i++;
+		uint32_t kb = t.i;
+		char key[32];
+		snprintf(key, sizeof key, "%.*s", (int)(kb - ka), t.s + ka);
+		ws(&t, 0);
+		if (!in_c || t.i >= t.len || t.s[t.i] != '=') {
+			skip_value(&t);
+			continue;
+		}
+		t.i++;
+		ws(&t, 0);
+		span ksp = {t.file, ka, kb};
+		if (!strcmp(key, "archives") || !strcmp(key, "objects")) {
+			bad |= str_list(&t, ksp, key, add_file, c) != 0;
+		} else if (!strcmp(key, "ram_sections")) {
+			bad |= str_list(&t, ksp, key, add_ram, c) != 0;
+		} else if (!strcmp(key, "stack_bound")) {
+			char v[64];
+			uint64_t n = 0;
+			int ok;
+			if (t.i < t.len && t.s[t.i] == '"') {
+				ok = str(&t, v, sizeof v) == 0 && ct_parse_size(v, &n) == 0;
+			} else {
+				uint32_t a = t.i;
+				while (t.i < t.len && t.s[t.i] >= '0' && t.s[t.i] <= '9' && n < (1u << 31))
+					n = n * 10 + (uint64_t)(t.s[t.i++] - '0');
+				ok = t.i > a;
+			}
+			if (!ok || n == 0 || n > (1u << 30)) {
+				error_at(ksp, "[c] stack_bound is the stack a C call may use, in bytes or as a "
+					 "size: stack_bound = \"2 KB\"");
+				bad = 1;
+			} else {
+				c->stack_bound = (uint32_t)n;
+			}
+			skip_value(&t);
+		} else {
+			skip_value(&t);   /* headers, blobs, …: other commands' */
+		}
+	}
+	return bad ? -1 : 0;
+}
+
+void cabi_path(const struct program *p, uint32_t k, char *buf, size_t cap)
+{
+	const char *f = p->c->files[k].path;
+	snprintf(buf, cap, "%s%s", f[0] == '/' ? "" : p->proj ? p->proj : "", f);
+}
+
+uint32_t cabi_stack_bound(const struct program *p, const struct ir_func *f)
+{
+	if (f && f->c_stack)
+		return f->c_stack;
+	if (p->c && p->c->stack_bound)
+		return p->c->stack_bound;
+	return p->manifest ? CABI_STACK_PART : CABI_STACK_HOST;
+}
+
+/* ---- the link (docs/link.md §7) ------------------------------------------------ */
+
+int cabi_uses_c(const struct ir_program *ir)
+{
+	if (ir->p->c && ir->p->c->nfiles)
+		return 1;
+	for (uint32_t i = 0; i < ir->nfuncs; i++)
+		if (ir->funcs[i]->flags & IRF_EXTERN)
+			return 1;
+	return 0;
+}
+
+/* Every #[c_callback] fn of the program, to f. */
+static void each_callback(const struct program *p, void (*f)(void *ctx, struct node *fn), void *ctx)
+{
+	for (uint32_t i = 0; i < p->nmods; i++)
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; root && k < root->n; k++)
+				if (root->list[k]->kind == N_FN && root->list[k]->decl &&
+				    fn_is_c_callback(root->list[k]))
+					f(ctx, root->list[k]);
+		}
+}
+
+struct provide {
+	struct link *L;
+	struct node *seen[256];
+	uint32_t n;
+	int errors;
+};
+
+static void provide(void *ctx, struct node *fn)
+{
+	struct provide *P = ctx;
+	for (uint32_t i = 0; i < P->n; i++)
+		if (P->seen[i]->name == fn->name) {
+			error_at(fn->nsp, "two #[c_callback] functions are named '%s': C sees one symbol of "
+				 "that name", fn->name);
+			note_at(P->seen[i]->nsp, "the other is here");
+			P->errors++;
+			return;
+		}
+	if (P->n == sizeof P->seen / sizeof P->seen[0]) {
+		if (!P->errors++)
+			error_at(fn->nsp, "more than %zu #[c_callback] functions",
+				 sizeof P->seen / sizeof P->seen[0]);
+		return;
+	}
+	P->seen[P->n++] = fn;
+	link_provide(P->L, fn->name);
+}
+
+struct link *cabi_link(const struct ir_program *ir, arena *a, int isa, int sub, int *failed)
+{
+	const struct program *p = ir->p;
+	*failed = 0;
+	if (!cabi_uses_c(ir))
+		return NULL;
+	int before = diag_error_count();
+	struct link *L = link_new(a, isa, sub);
+	for (uint32_t k = 0; p->c && k < p->c->nram; k++)
+		link_ram_sections(L, p->c->ram[k]);
+	for (uint32_t k = 0; p->c && k < p->c->nfiles; k++) {
+		char path[4400];
+		cabi_path(p, k, path, sizeof path);
+		link_add_file(L, path);
+	}
+	struct provide *P = arena_alloc(a, sizeof *P);
+	P->L = L;
+	each_callback(p, provide, P);
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		const struct ir_func *f = ir->funcs[i];
+		if (!(f->flags & IRF_EXTERN) || !f->decl)
+			continue;
+		uint32_t line, col;
+		diag_line_col(f->sp.file, f->sp.start, &line, &col);
+		const char *file = diag_file(f->sp.file)->name;
+		size_t n = strlen(file) + 64;
+		char *who = arena_alloc(a, n);
+		snprintf(who, n, "the Mote program (%s:%u)", file, line);
+		link_want(L, f->decl->name, who);
+	}
+	if (diag_error_count() != before || link_resolve(L) != 0) {
+		*failed = 1;
+		return NULL;
+	}
+	return L;
+}
+
+struct wanted {
+	const struct ir_program *ir;
+	const struct link *L;
+	struct decl **out;
+	uint32_t n, max;
+};
+
+static void wanted(void *ctx, struct node *fn)
+{
+	struct wanted *W = ctx;
+	if (!link_referenced(W->L, fn->name))
+		return;
+	for (uint32_t i = 0; i < W->ir->nentries; i++)
+		if (W->ir->entries[i]->decl == fn->decl)
+			return;
+	if (W->n < W->max)
+		W->out[W->n++] = fn->decl;
+}
+
+uint32_t cabi_wanted_callbacks(const struct ir_program *ir, const struct link *L,
+			       struct decl **out, uint32_t max)
+{
+	struct wanted W = {ir, L, out, 0, max};
+	each_callback(ir->p, wanted, &W);
+	return W.n;
+}
+
+/* ---- mote size --unsafe (docs/cabi.md §8) --------------------------------------- */
+
+static void where(span sp, char *buf, size_t n)
+{
+	uint32_t line, col;
+	diag_line_col(sp.file, sp.start, &line, &col);
+	snprintf(buf, n, "%s:%u", diag_file(sp.file)->name, line);
+}
+
+static int is_extern_decl(const struct decl *d)
+{
+	return d && d->kind == DK_FN && d->node && d->node->kind == N_FN &&
+	       (d->node->flags & NF_EXTERN) && !d->node->c;
+}
+
+static const struct decl *real_decl(const struct decl *d)
+{
+	while (d && d->kind == DK_IMPORT && d->target)
+		d = d->target;
+	return d;
+}
+
+/* The extern function a call node calls, or NULL. */
+static const struct decl *extern_callee(const struct node *x)
+{
+	if (x->kind != N_CALL || !x->a || (x->a->kind != N_IDENT && x->a->kind != N_MEMBER))
+		return NULL;
+	const struct decl *d = real_decl(x->a->decl);
+	return is_extern_decl(d) ? d : NULL;
+}
+
+/* An address: what C sees as a pointer. */
+static int is_address(const struct type *t)
+{
+	if (!t)
+		return 0;
+	if (t->kind == TY_OPTION)
+		t = t->a;
+	return t->kind == TY_PTR || t->kind == TY_REF;
+}
+
+struct uwalk {
+	FILE *out;
+	const struct decl *count;       /* pass 1: calls of this function */
+	uint32_t calls;
+	const struct node *cb;          /* pass 2: sites that pass this callback */
+	int crossings;                  /* pass 3: print each pointer that crosses */
+	uint32_t ncross;
+};
+
+static void walk(struct uwalk *w, const struct node *x, int depth)
+{
+	if (!x || depth > 512)
+		return;
+	const struct decl *d = extern_callee(x);
+	if (d) {
+		char at[300];
+		where(x->sp, at, sizeof at);
+		if (d == w->count)
+			w->calls++;
+		const struct type *ft = d->ty;
+		for (uint32_t i = 0; i < x->n; i++) {
+			const struct node *a = x->list[i]->kind == N_NAMED_ARG ? x->list[i]->a : x->list[i];
+			/* positional arguments: parameter i (a named one is found by name) */
+			uint32_t pi = i;
+			if (x->list[i]->kind == N_NAMED_ARG)
+				for (uint32_t j = 0; j < d->node->n; j++)
+					if (d->node->list[j]->name == x->list[i]->name)
+						pi = j;
+			const struct type *pt = ft && ft->kind == TY_FN && pi < ft->n ? ft->list[pi] : NULL;
+			const char *pn = pi < d->node->n ? d->node->list[pi]->name : "?";
+			if (w->cb && pt && pt->kind == TY_FN && a && (a->kind == N_IDENT || a->kind == N_MEMBER) &&
+			    real_decl(a->decl) == w->cb->decl)
+				fprintf(w->out, "    passed to %s at %s\n", d->name, at);
+			if (w->crossings && is_address(pt)) {
+				fprintf(w->out, "  %s  %s into %s (%s)\n", at, tys(pt), d->name, pn);
+				w->ncross++;
+			}
+		}
+		if (w->crossings && ft && ft->kind == TY_FN && is_address(ft->a)) {
+			fprintf(w->out, "  %s  %s out of %s\n", at, tys(ft->a), d->name);
+			w->ncross++;
+		}
+	}
+	const struct node *k[4] = {x->a, x->b, x->c, x->d};
+	for (int i = 0; i < 4; i++)
+		walk(w, k[i], depth + 1);
+	for (uint32_t i = 0; i < x->n; i++)
+		walk(w, x->list[i], depth + 1);
+}
+
+/* Every function body of the program, to walk(). */
+static void walk_program(const struct program *p, struct uwalk *w)
+{
+	for (uint32_t i = 0; i < p->nmods; i++)
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			const struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; root && k < root->n; k++)
+				if (root->list[k]->kind == N_FN && root->list[k]->c)
+					walk(w, root->list[k]->c, 0);
+		}
+}
+
+static const struct ir_func *ir_of(const struct ir_program *ir, const struct decl *d)
+{
+	for (uint32_t i = 0; ir && i < ir->nfuncs; i++)
+		if (ir->funcs[i]->decl == d)
+			return ir->funcs[i];
+	return NULL;
+}
+
+static void print_extern_fn(const struct program *p, const struct ir_program *ir, const struct node *fn,
+			    FILE *out)
+{
+	struct uwalk w = {.out = out, .count = fn->decl};
+	walk_program(p, &w);
+	const struct ir_func *f = ir_of(ir, fn->decl);
+	const struct type *ft = fn->decl ? fn->decl->ty : NULL;
+	/* a function that is not in the image has its bound all the same */
+	struct ir_func decl_only = {0};
+	uint64_t n;
+	for (uint32_t i = 0; fn->attrs && i < fn->attrs->n; i++)
+		if (fn->attrs->list[i]->op == ATTR_STACK_BOUND + 1 && fn->attrs->list[i]->n == 1 &&
+		    int_literal(fn->attrs->list[i]->list[0], &n) == 0)
+			decl_only.c_stack = (uint32_t)n;
+	fprintf(out, "    %s: %s, %u call%s%s, stack bound %u bytes\n", fn->name, ft ? tys(ft) : "?", w.calls,
+		w.calls == 1 ? "" : "s", f ? "" : w.calls ? ", none kept" : "",
+		cabi_stack_bound(p, f ? f : &decl_only));
+}
+
+struct cbprint {
+	const struct program *p;
+	const struct ir_program *ir;
+	const struct link *L;
+	FILE *out;
+	uint32_t n;
+};
+
+static void print_callback(void *ctx, struct node *fn)
+{
+	struct cbprint *C = ctx;
+	char at[300];
+	where(fn->nsp, at, sizeof at);
+	const struct ir_func *f = ir_of(C->ir, fn->decl);
+	fprintf(C->out, "  %s  %s: %s%s\n", at, fn->name, fn->decl->ty ? tys(fn->decl->ty) : "?",
+		f ? "" : " (not in the image: C is never given it)");
+	struct uwalk w = {.out = C->out, .cb = fn};
+	walk_program(C->p, &w);
+	const char *who[LINK_MAX_WANTERS];
+	uint32_t nw = C->L ? link_wanters(C->L, fn->name, who, LINK_MAX_WANTERS) : 0;
+	for (uint32_t i = 0; i < nw && i < LINK_MAX_WANTERS; i++)
+		fprintf(C->out, "    called by name from %s\n", who[i]);
+	if (nw > LINK_MAX_WANTERS)
+		fprintf(C->out, "    and from %u more objects\n", nw - LINK_MAX_WANTERS);
+	C->n++;
+}
+
+static void count_callback(void *ctx, struct node *fn)
+{
+	(void)fn;
+	++*(uint32_t *)ctx;
+}
+
+void cabi_print_size(const struct link *L, FILE *out)
+{
+	uint32_t n = L ? link_nobjects(L) : 0;
+	if (!n)
+		return;
+	uint32_t tot[LINK__NREGIONS] = {0};
+	for (uint32_t i = 0; i < n; i++) {
+		struct link_object_info o;
+		link_object_info(L, i, &o);
+		for (int r = 0; r < LINK__NREGIONS; r++)
+			tot[r] += o.size[r];
+	}
+	fprintf(out, "linked C objects: %u, %u bytes of flash, %u of data, %u of bss\n", n, tot[LINK_FLASH],
+		tot[LINK_DATA], tot[LINK_BSS]);
+	for (uint32_t i = 0; i < n; i++) {
+		struct link_object_info o;
+		link_object_info(L, i, &o);
+		fprintf(out, "  %-32s %6u flash %6u data %6u bss\n", o.name, o.size[LINK_FLASH],
+			o.size[LINK_DATA], o.size[LINK_BSS]);
+	}
+}
+
+void cabi_print_unsafe(const struct program *p, const struct ir_program *ir, const struct link *L,
+		       FILE *out)
+{
+	/* 1. extern blocks and functions, in the order of the source */
+	uint32_t nblocks = 0, nfns = 0;
+	for (uint32_t i = 0; i < p->nmods; i++)
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			const struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; root && k < root->n; k++) {
+				const struct node *x = root->list[k];
+				nblocks += x->kind == N_EXTERN ||
+					   (x->kind == N_FN && is_extern_decl(x->decl) && x->op != TOK_KW_EXTERN);
+				nfns += x->kind == N_FN && is_extern_decl(x->decl);
+			}
+		}
+	fprintf(out, "extern \"C\": %u declaration%s, %u function%s\n", nblocks, nblocks == 1 ? "" : "s", nfns,
+		nfns == 1 ? "" : "s");
+	for (uint32_t i = 0; i < p->nmods; i++)
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			const struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; root && k < root->n; k++) {
+				const struct node *x = root->list[k];
+				char at[300];
+				if (x->kind == N_EXTERN) {
+					where(x->sp, at, sizeof at);
+					fprintf(out, "  %s  extern \"C\" { %u function%s }\n", at, x->n,
+						x->n == 1 ? "" : "s");
+				} else if (x->kind == N_FN && is_extern_decl(x->decl)) {
+					if (x->op != TOK_KW_EXTERN) {
+						where(x->sp, at, sizeof at);
+						fprintf(out, "  %s  extern \"C\" fn\n", at);
+					}
+					print_extern_fn(p, ir, x, out);
+				}
+			}
+		}
+	/* 2. callbacks */
+	uint32_t ncb = 0;
+	each_callback(p, count_callback, &ncb);
+	fprintf(out, "callbacks: %u\n", ncb);
+	struct cbprint C = {p, ir, L, out, 0};
+	each_callback(p, print_callback, &C);
+	/* 3. pointers that cross */
+	fprintf(out, "pointers that cross:\n");
+	struct uwalk w = {.out = out, .crossings = 1};
+	walk_program(p, &w);
+	for (uint32_t i = 0; i < p->nmods; i++)
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			const struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; root && k < root->n; k++) {
+				const struct node *x = root->list[k];
+				const struct type *ft = x->decl ? x->decl->ty : NULL;
+				if (x->kind != N_FN || !x->decl || !fn_is_c_callback(x) || !ft || ft->kind != TY_FN)
+					continue;
+				for (uint32_t j = 0; j < ft->n && j < x->n; j++)
+					if (is_address(ft->list[j])) {
+						char at[300];
+						where(x->list[j]->sp, at, sizeof at);
+						fprintf(out, "  %s  %s from C into the callback %s (%s)\n", at,
+							tys(ft->list[j]), x->name, x->list[j]->name);
+						w.ncross++;
+					}
+				if (is_address(ft->a)) {
+					char at[300];
+					where(x->nsp, at, sizeof at);
+					fprintf(out, "  %s  %s to C out of the callback %s\n", at, tys(ft->a), x->name);
+					w.ncross++;
+				}
+			}
+		}
+	fprintf(out, "  %u in all\n", w.ncross);
+	/* 4. what was linked */
+	if (L && link_nobjects(L))
+		cabi_print_size(L, out);
+	else
+		fprintf(out, "linked C objects: 0\n");
+}

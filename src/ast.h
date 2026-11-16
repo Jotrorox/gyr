@@ -19,7 +19,12 @@
  *   REG access entries (FIELD nodes whose type slot is the access kind) ·
  *   TRAIT items · PROGRAM header lines · BLOCK statements · TRAILING parameters · MATCH arms ·
  *   SELECT arms · TUPLE/ARRAY/TY_TUPLE elements · STRUCT_LIT fields ·
- *   CALL arguments · INST/TY_FN type arguments · ATTR arguments
+ *   CALL arguments · INST/TY_FN type arguments · ATTR arguments ·
+ *   EXTERN the functions of an extern "C" { } block (docs/cabi.md §1): the
+ *   block is an item of the file, and after it the file holds a copy of
+ *   each function as the other passes read it (FN with NF_EXTERN, op
+ *   TOK_KW_EXTERN, the block's attributes before its own), which the
+ *   printer leaves out
  *
  * Types reuse IDENT, MEMBER, INST and CALL for names, generic arguments and
  * type functions (Pool(Node, 64)); patterns reuse the expression kinds. */
@@ -97,7 +102,9 @@
 	X(TY_FN, "fn_type", "ret", NULL, NULL, NULL)                          \
 	X(TY_BITS, "bits_type", "base", NULL, NULL, NULL)                     \
 	X(TY_SHARED, "shared_type", "inner", NULL, NULL, NULL)                \
-	X(TY_VARMODE, "varmode_type", "inner", NULL, NULL, NULL)
+	X(TY_VARMODE, "varmode_type", "inner", NULL, NULL, NULL)                \
+	X(TY_PTR, "ptr_type", "target", NULL, NULL, NULL)                     \
+	X(EXTERN, "extern", NULL, NULL, NULL, NULL)
 
 enum node_kind {
 #define X(name, dump, a, b, c, d) N_##name,
@@ -114,7 +121,7 @@ enum node_kind {
 	X(VAR, "var")             /* PARAM, BINDING (static var) */         \
 	X(SHARED, "shared")       /* BINDING (static shared) */             \
 	X(AFFINE, "affine")       /* STRUCT */                              \
-	X(MUT, "mut")             /* TY_REF, UNARY &mut, PARAM &mut self */ \
+	X(MUT, "mut")             /* TY_REF, TY_PTR, UNARY &mut, PARAM &mut self */ \
 	X(OPT, "opt")             /* TY_REF ?& */                           \
 	X(SELF, "self")           /* PARAM self, &self, &mut self */        \
 	X(REF, "ref")             /* PARAM &self */                         \
@@ -148,7 +155,7 @@ struct node {
 	uint16_t flags;
 	uint16_t op;        /* token kind: operator, keyword or sub-kind */
 	span sp;
-	span aux;           /* FN: extern ABI string; OPAQUE, PROGRAM: the name token;
+	span aux;           /* FN, EXTERN: extern ABI string; OPAQUE, PROGRAM: the name token;
 			     * PROG_PINS, PROG_STREAM: the direction word (in, out,
 			     * inout) — docs/program.md §2 */
 	span nsp;           /* span of name where it is declared (items, fields,

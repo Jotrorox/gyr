@@ -3625,6 +3625,15 @@ void thumb_gen_insn(struct cg *g, uint32_t b, uint32_t i)
 		put(g, &d, 0, rd);
 		break;
 	}
+	case IR_FNADDR: {   /* the address C calls a #[c_callback] fn at: Thumb bit set */
+		struct val d = dst_val(g, in);
+		if (d.kind == V_NONE || !in->callee)
+			break;
+		int rd = dreg(g, &d, 0, -1);
+		thumb_lit(T, rd, 1, T->fn_sym[in->callee->mark]);
+		put(g, &d, 0, rd);
+		break;
+	}
 	case IR_GLOBAL: {
 		struct val d = dst_val(g, in);
 		uint32_t si = in->glob && in->glob->id < T->nids ? T->static_of_id[in->glob->id]

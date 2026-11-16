@@ -76,7 +76,8 @@ struct tins {
 	uint32_t lo1, hi1;        /* hi1 set: a data-dependent or conditional one, lo1..hi1 */
 	uint8_t itn;              /* IT: the instructions it makes conditional */
 	const char *opaque;
-	uint8_t pushes;           /* bytes it pushes beyond the frame while what it calls runs (icall) */
+	uint32_t pushes;          /* bytes it pushes beyond the frame while what it calls runs (icall),
+				   * or that the C function it calls may use (docs/stack.md §12) */
 	uint8_t n;                /* successors */
 	uint32_t to[2];           /* instruction index, or TN_RET */
 	uint64_t lo[2], hi[2];    /* the cycles of that way through it */
@@ -296,6 +297,13 @@ static void decode_thumb(const struct stack_image *img, const struct stack_fn *f
 		t->opaque = in.op == CM_UNDEF ? "an undefined halfword" : cm_op_name(in.op);
 		if (in.op == CM_BLX)   /* the cpu engine's routine: r4..r11 and lr (docs/stack.md §10) */
 			t->pushes = 36;
+		if (in.op == CM_BLX && fn->kind == STK_CCALL) {
+			/* a C function: the stack its declaration bounds (docs/stack.md §12);
+			 * its cycles are not known */
+			t->pushes = fn->c_bound;
+			t->opaque = "a C function";
+			break;
+		}
 		/* a far call between flash and .ramtext is a recorded call
 		 * (docs/thumb.md §15) */
 		for (uint32_t k = 0; in.op == CM_BLX && k < fn->ncalls; k++)
@@ -1935,6 +1943,7 @@ int stack_analyse_thumb(struct thumb_image *img, uint32_t root, int strict)
 			d->prio = m->executors[s->ir->exec - 1].priority;
 		d->pushed = s->pushed;
 		d->locals = s->locals;
+		d->c_bound = s->c_bound;
 		d->ram = s->ram;
 		if (si_img->xip_line && s->size && !s->ram)
 			d->lines = (s->addr + s->size - 1) / si_img->xip_line - s->addr / si_img->xip_line + 1;

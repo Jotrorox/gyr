@@ -5,7 +5,10 @@
  * HardFault, nothing bound), and a reset handler that calls clock_init and
  * main. Bare metal, no pico-sdk, no C library: built with
  * arm-none-eabi-gcc -mcpu=cortex-m0plus -mthumb -Os -ffreestanding
- * -nostdlib and bench/c/rp2040/rp2040.ld. */
+ * -nostdlib and bench/c/rp2040/rp2040.ld. With __riscv (riscv64-elf-gcc
+ * -march=rv32…, bench/c/rp2040/rv32.ld) the same programs for the RV32
+ * test parts, whose peripherals are the RP2040's (docs/manifest.md
+ * §24.4). */
 #include <stdint.h>
 
 #define REG(a) (*(volatile uint32_t *)(a))
@@ -79,6 +82,17 @@ static void banks_on(void)
 	}
 }
 
+#if defined(__riscv)
+/* The RV32 test parts' (bench/size.sh's RISC-V columns, docs/rv32.md):
+ * the same peripherals behind a RISC-V core, so only the delay loop and
+ * the start differ: n passes of addi ; bnez. */
+static inline void spin(uint32_t n)
+{
+	__asm__ volatile("1: addi %0, %0, -1\n\tbnez %0, 1b" : "+r"(n));
+}
+
+#define MS(n) ((n) * 125000u / 2u)
+#else
 /* n passes of subs ; bne: 3 cycles each, 2 for the last (Mote's delay). */
 static inline void spin(uint32_t n)
 {
@@ -86,6 +100,7 @@ static inline void spin(uint32_t n)
 }
 
 #define MS(n) ((n) * 125000u / 3u)
+#endif
 
 int main(void) __attribute__((noreturn));
 
@@ -95,6 +110,19 @@ __attribute__((noreturn)) static void reset(void)
 	main();
 }
 
+#if defined(__riscv)
+/* The core starts at the image's first byte (RISCV.boot): sp, then the
+ * reset; no trap vector, as Mote's image without an #[isr] has none. */
+#ifndef STACK_TOP
+#define STACK_TOP 0x20042000
+#endif
+#define STR_(x) #x
+#define STR(x) STR_(x)
+__attribute__((section(".vectors"), naked, used)) static void start(void)
+{
+	__asm__ volatile("li sp, " STR(STACK_TOP) "\n\tj %0" : : "i"(reset));
+}
+#else
 static void hang(void)
 {
 	for (;;) {
@@ -104,3 +132,4 @@ static void hang(void)
 __attribute__((section(".vectors"), used)) static void *const vectors[4] = {
 	(void *)0x20042000, (void *)reset, (void *)hang, (void *)hang,
 };
+#endif

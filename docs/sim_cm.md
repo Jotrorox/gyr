@@ -583,7 +583,8 @@ instruction made it (§9.3). It returns −1 with the reason for no region,
 a read-only region, a refusing block or a misaligned address.
 
 **Exact models.** A model whose pins must change at their own cycles
-(the PIO's) turns itself exact with `cms_exact(p, 1)` while it has
+(the PIO's, the DMA's transfers, the PL011's bits: docs/sim_rp2.md §8, always
+exact, with no event while no frame is under way) turns itself exact with `cms_exact(p, 1)` while it has
 something running, and off with `cms_exact(p, 0)`. While exact, its
 `next` events are steps of their own: before a core's step the run
 first takes every exact event earlier than that core's time, one at a

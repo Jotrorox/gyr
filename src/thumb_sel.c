@@ -92,7 +92,7 @@ static void take(struct cg *g, int r)
 /* A low register free at this position and not yet handed out: the
  * caller-saved ones first, then callee-saved ones the function saves
  * anyway. */
-static int scratch(struct cg *g)
+static int try_scratch(struct cg *g)
 {
 	uint32_t avail = g->freem & ~g->taken & T_LOW;
 	uint32_t saved = (g->ra.used | g->written) & T_SAVED_LOW;
@@ -111,6 +111,14 @@ static int scratch(struct cg *g)
 			take(g, r);
 			return r;
 		}
+	return -1;
+}
+
+static int scratch(struct cg *g)
+{
+	int r = try_scratch(g);
+	if (r >= 0)
+		return r;
 	{
 		char b[200];
 		const struct ir_insn *x = &g->f->blocks[g->cur_block].ins[g->pos - g->ra.pos[g->cur_block]];
@@ -447,13 +455,22 @@ static void add_imm(struct cg *g, int rd, int ra, uint32_t k)
 		mov(g, rd, ra);
 		thumb_op(g->T, CM_SUB_I8, rd, rd, 0, -s);
 	} else {
-		/* the constant in a scratch register, or, where an access has
-		 * taken the two that are always free (a base and a value, and
-		 * an offset beyond the instruction's), in one pushed for it */
-		int b = borrow(g, TBIT(rd) | TBIT(ra), 0);
-		thumb_imm(g->T, b & 0xff, k, 1);
-		thumb_op(g->T, CM_ADD_R, rd, ra, b & 0xff, 0);
-		unborrow(g, b);
+		/* the constant in a scratch register; with none left, in rd
+		 * itself, else in a borrowed one (docs/thumb.md §5) */
+		int t = try_scratch(g);
+		if (t >= 0) {
+			thumb_imm(g->T, t, k, 1);
+			thumb_op(g->T, CM_ADD_R, rd, ra, t, 0);
+			release(g, t);
+		} else if (rd != ra && rd < 8 && ra < 8) {
+			thumb_imm(g->T, rd, k, 1);
+			thumb_op(g->T, CM_ADD_R, rd, rd, ra, 0);
+		} else {
+			int b = borrow(g, (rd < 8 ? TBIT(rd) : 0u) | (ra < 8 ? TBIT(ra) : 0u), 1);
+			thumb_imm(g->T, b, k, 1);
+			thumb_op(g->T, CM_ADD_R, rd, ra, b, 0);
+			unborrow(g, b);
+		}
 	}
 }
 
@@ -1320,8 +1337,27 @@ static int st_op(uint32_t n, int imm)
 /* The base register for an access of n bytes at a.base + off: a.base when
  * the offset is encodable, else a scratch holding a.base + off (*off
  * then 0). SP takes only words. */
-static int access_base(struct cg *g, struct addr *a, uint32_t off, uint32_t n, uint32_t *o, int avoid)
+/* The register an access computes its address in: a scratch, else (no
+ * scratch left: a spilled base and a spilled value hold both) the
+ * destination dst of a load, which the load overwrites anyway, else a
+ * borrowed register, *bor then what unborrow takes (docs/thumb.md §5). */
+static int access_tmp(struct cg *g, struct addr *a, int avoid, int dst, int *bor)
 {
+	int t = try_scratch(g);
+	if (t == avoid && t >= 0)
+		t = try_scratch(g);
+	if (t >= 0)
+		return t;
+	if (dst >= 0 && dst < 8)
+		return dst;
+	*bor = borrow(g, (avoid >= 0 && avoid < 8 ? TBIT(avoid) : 0u) | (a->base < 8 ? TBIT(a->base) : 0u), 1);
+	return *bor;
+}
+
+static int access_base(struct cg *g, struct addr *a, uint32_t off, uint32_t n, uint32_t *o, int avoid, int dst,
+		       int *bor)
+{
+	*bor = -1;
 	uint32_t lim = n == 1 ? 31 : n == 2 ? 62 : 124;
 	if (a->base == RSP) {
 		uint32_t so = off + (uint32_t)g->sp_adj;
@@ -1329,9 +1365,7 @@ static int access_base(struct cg *g, struct addr *a, uint32_t off, uint32_t n, u
 			*o = so;
 			return RSP;
 		}
-		int t = scratch(g);
-		if (t == avoid)
-			t = scratch(g);
+		int t = access_tmp(g, a, avoid, dst, bor);
 		sp_addr(g, t, off);
 		*o = 0;
 		return t;
@@ -1341,7 +1375,7 @@ static int access_base(struct cg *g, struct addr *a, uint32_t off, uint32_t n, u
 		*o = off;
 		return a->base;
 	}
-	int t = is_scratch(g, a->base) && a->base != avoid ? a->base : scratch(g);
+	int t = is_scratch(g, a->base) && a->base != avoid ? a->base : access_tmp(g, a, avoid, dst, bor);
 	add_imm(g, t, a->base, off);
 	if (t != a->base) {
 		*o = 0;
@@ -1389,7 +1423,8 @@ static void load_n(struct cg *g, struct addr *a, uint32_t off, uint32_t n, int r
 		return;
 	}
 	uint32_t o;
-	int b = access_base(g, a, a->off + off, n, &o, r);
+	int bor;
+	int b = access_base(g, a, a->off + off, n, &o, r, r, &bor);
 	if (b == RSP)
 		thumb_op(g->T, CM_LDR_SP, r, RSP, 0, (int32_t)o);
 	else
@@ -1397,7 +1432,9 @@ static void load_n(struct cg *g, struct addr *a, uint32_t off, uint32_t n, int r
 	/* ARMv8-M Main: Normal memory takes an unaligned word or halfword
 	 * (one cycle more, which mote timing allows) */
 	g->T->cur->mi[g->T->cur->nmi - 1].unal = (uint8_t)unal;
-	if (b != a->base && b != r)
+	if (bor >= 0)
+		unborrow(g, bor);
+	else if (b != a->base && b != r)
 		release(g, b);
 }
 
@@ -1429,13 +1466,16 @@ static void store_n(struct cg *g, struct addr *a, uint32_t off, uint32_t n, int 
 		return;
 	}
 	uint32_t o;
-	int b = access_base(g, a, a->off + off, n, &o, r);
+	int bor;
+	int b = access_base(g, a, a->off + off, n, &o, r, -1, &bor);
 	if (b == RSP)
 		thumb_op(g->T, CM_STR_SP, r, RSP, 0, (int32_t)o);
 	else
 		thumb_op(g->T, st_op(n, 1), r, b, 0, (int32_t)o);
 	g->T->cur->mi[g->T->cur->nmi - 1].unal = (uint8_t)unal;
-	if (b != a->base)
+	if (bor >= 0)
+		unborrow(g, bor);
+	else if (b != a->base)
 		release(g, b);
 }
 

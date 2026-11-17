@@ -1,12 +1,12 @@
-flash 2016 of 4194304 bytes, ram 0 of 393200 bytes (+16 reserved), stack 96 bytes from 0x3fcde700
+flash 1988 of 4194304 bytes, ram 0 of 393200 bytes (+16 reserved), stack 96 bytes from 0x3fcde700
    size  addr        function
    1444  0x4200002c  main
-    188  0x420006ae  hal.i2c.go
-    136  0x420005d0  hal.devices.esp32c3.clock_init
-     86  0x42000658  hal.usbjtag.write
-     72  0x420007ae  __trap
-     68  0x4200076a  hal.i2c.op
+    188  0x42000698  hal.i2c.go
+    120  0x420005d0  hal.devices.esp32c3.clock_init
+     80  0x42000648  hal.usbjtag.write
+     72  0x42000792  __trap
+     62  0x42000754  hal.i2c.op
      12  0x42000020  __reset
-      4  0x420007f6  __trap_bounds
-      4  0x420007fa  __trap_overflow
+      4  0x420007da  __trap_bounds
+      4  0x420007de  __trap_overflow
 --- exit 0

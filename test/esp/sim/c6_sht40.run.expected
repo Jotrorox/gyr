@@ -8,8 +8,8 @@ I2C0      master: 231 bytes written, 18 read, 222 not acknowledged
 USB_DEVICE tx "\x01\x00\x02\x00\x01\x00\x00\x19\x02\x00\x02\x00\x80\x1b\x02\x00\x03\x00\x80\x1b" (20 bytes), rx 0 bytes
 GPIO      out 0x00000000, enable 0x00000000, in 0x00020060
 expect    1 met
-log       0.000015 info  log_temp: SHT40 at 0x44 on SDA GPIO5, SCL GPIO6
-log       0.009188 info  reading 1: 25.000 C
-log       0.038328 info  reading 2: 27.500 C
-log       0.067464 info  reading 3: 27.500 C
+log       0.000014 info  log_temp: SHT40 at 0x44 on SDA GPIO5, SCL GPIO6
+log       0.009187 info  reading 1: 25.000 C
+log       0.038327 info  reading 2: 27.500 C
+log       0.067463 info  reading 3: 27.500 C
 --- exit 0

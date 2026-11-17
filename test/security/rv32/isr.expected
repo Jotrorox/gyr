@@ -1,11 +1,11 @@
 stop      until
-time      3750000 cycles (30.000 ms), 3471991 executed, 0 asleep (0.000 us)
+time      3750001 cycles (30.000 ms), 3473395 executed, 0 asleep (0.000 us)
 stack     core 0: 269696 bytes (lowest sp 0x200001f0)
-trap      core 0: 63 taken, nested 1 deep
-fault     core 0 at 0x100001c6 (cycle 166109): store access fault: store to 0x200001fc in PMP entry 0 (locked, ---)
-reset     watchdog at 320463 (2.563 ms)
+trap      core 0: 56 taken, nested 1 deep
+fault     core 0 at 0x10000188 (cycle 148310): store access fault: store to 0x200001fc in PMP entry 0 (locked, ---)
+reset     watchdog at 301362 (2.410 ms)
 clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
-timer     26372 us counted, 63 alarms fired
+timer     26526 us counted, 56 alarms fired
 guard     trap word 0xc300: stack overflow in 'guard: main stack' (row 0) at 0x200001fc
 --- stderr
 mote: error: the stack reached 269696 bytes, more than the bound of 112 bytes that mote stack computed

@@ -255,7 +255,7 @@ object crc.o: elf32 little-endian riscv (machine 243), flags 0x1, 1660 bytes
     0x000000f6 R_RISCV_PCREL_LO12_I     .Lpcrel_hi6
 --- shapes.mt: mote build --lib
 shapes.o: shapes.o for the rv32full (rv32imac_zba_zbb_zbs_zbkb, ilp32)
-  .text 270
+  .text 268
 shapes.h: 4 exports
   mote_area          fn(&Box) -> u32              stack 2064 bytes
   mote_sum_list      fn(Option<&Node>) -> u32     stack 16 bytes
@@ -330,9 +330,9 @@ _Static_assert(offsetof(Node, value) == 4, "Node.value as Mote lays it out");
 #endif
 #endif
 --- mote link --dump shapes.o
-object shapes.o: elf32 little-endian riscv (machine 243), flags 0x1, 1092 bytes
+object shapes.o: elf32 little-endian riscv (machine 243), flags 0x1, 1088 bytes
   sections:
-      1 .text                progbits   AX   size 0x10e align 4
+      1 .text                progbits   AX   size 0x10c align 4
       2 .rela.text           rela       -    size 0x30 align 4 of .text
       3 .symtab              symtab     -    size 0x110 align 4
       4 .strtab              strtab     -    size 0xa2 align 1
@@ -340,21 +340,21 @@ object shapes.o: elf32 little-endian riscv (machine 243), flags 0x1, 1092 bytes
   symbols:
       2 .text                    0x00000000 size 0     section local  .text
       3 $x                       0x00000000 size 0     notype  local  .text
-      4 __ccall_host_log         0x000000a8 size 10    func    local  .text
-      5 __trap                   0x000000b2 size 20    func    local  .text
-      6 __trap_overflow          0x000000c6 size 4     func    local  .text
-      7 __memcpy                 0x000000ca size 56    func    local  .text
-      8 __trap_hook              0x00000104 size 10    func    local  .text
-      9 .Lpcrel_hi0              0x000000a8 size 0     notype  local  .text
-     10 .Lpcrel_hi1              0x00000104 size 0     notype  local  .text
-     11 mote_area                0x00000000 size 94    func    global .text
-     12 mote_sum_list            0x0000005e size 30    func    global .text
-     13 mote_fill                0x0000007c size 30    func    global .text
-     14 mote_grow                0x0000009a size 14    func    global .text
-     15 mote_trap                0x00000102 size 2     func    weak   .text
+      4 __ccall_host_log         0x000000a6 size 10    func    local  .text
+      5 __trap                   0x000000b0 size 20    func    local  .text
+      6 __trap_overflow          0x000000c4 size 4     func    local  .text
+      7 __memcpy                 0x000000c8 size 56    func    local  .text
+      8 __trap_hook              0x00000102 size 10    func    local  .text
+      9 .Lpcrel_hi0              0x000000a6 size 0     notype  local  .text
+     10 .Lpcrel_hi1              0x00000102 size 0     notype  local  .text
+     11 mote_area                0x00000000 size 92    func    global .text
+     12 mote_sum_list            0x0000005c size 30    func    global .text
+     13 mote_fill                0x0000007a size 30    func    global .text
+     14 mote_grow                0x00000098 size 14    func    global .text
+     15 mote_trap                0x00000100 size 2     func    weak   .text
      16 host_log                 0x00000000 size 0     notype  global undefined
   relocations of .text:
-    0x000000a8 R_RISCV_PCREL_HI20       host_log
-    0x000000ac R_RISCV_PCREL_LO12_I     .Lpcrel_hi0
-    0x00000104 R_RISCV_PCREL_HI20       mote_trap
-    0x00000108 R_RISCV_PCREL_LO12_I     .Lpcrel_hi1
+    0x000000a6 R_RISCV_PCREL_HI20       host_log
+    0x000000aa R_RISCV_PCREL_LO12_I     .Lpcrel_hi0
+    0x00000102 R_RISCV_PCREL_HI20       mote_trap
+    0x00000106 R_RISCV_PCREL_LO12_I     .Lpcrel_hi1

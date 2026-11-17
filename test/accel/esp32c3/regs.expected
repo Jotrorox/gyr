@@ -1,11 +1,11 @@
-test      regs.mt (esp32c3, 9 tests, 2504 bytes of flash)
-ok        reset_values               2315 cycles
-ok        sha256_abc                 3538 cycles
-ok        sha224_abc                 3536 cycles
-ok        sha256_continue            5729 cycles
-ok        sha256_state_written_back  7078 cycles
-ok        sha_kept_registers         3166 cycles
-ok        aes128_c1                  4795 cycles
+test      regs.mt (esp32c3, 9 tests, 2176 bytes of flash)
+ok        reset_values               1979 cycles
+ok        sha256_abc                 3370 cycles
+ok        sha224_abc                 3368 cycles
+ok        sha256_continue            5225 cycles
+ok        sha256_state_written_back  6574 cycles
+ok        sha_kept_registers         2830 cycles
+ok        aes128_c1                  4459 cycles
 ok        aes_kept_registers         3701 cycles
 ok        rng_default_seed           2801 cycles
 result    9 passed, 0 failed

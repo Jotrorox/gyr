@@ -40,6 +40,37 @@ void rv_t2_clobber(struct thumb *T)
 
 static int lrsc_loop(const struct ir_func *f, const struct ir_insn *x);
 
+/* The bits register r may have set where fn's code ends, from the last
+ * instruction that writes it in the straight code before (~0: unknown);
+ * *last: that instruction is the last one. */
+static uint32_t narrow_bits(const struct thumb_fn *fn, int r, int *last)
+{
+	*last = 0;
+	for (uint32_t k = fn->nmi; k-- > 0;) {
+		const struct thumb_mi *m = &fn->mi[k];
+		if (m->kind == TK_MARK || m->kind == TK_LOOP)
+			continue;
+		if (m->kind == TK_LIT && m->rd != r)
+			continue;
+		if (m->kind != TK_OP)
+			return ~0u;   /* a label, a branch, a call, a block's start */
+		if (m->rd != r)
+			continue;
+		*last = k + 1 == fn->nmi;
+		switch (m->op) {
+		case RV_ANDI: return m->imm >= 0 ? (uint32_t)m->imm : ~0u;
+		case RV_LBU: return 0xFF;
+		case RV_LHU: return 0xFFFF;
+		case RV_SRLI: return ~0u >> (m->imm & 31);
+		case RV_SLT: case RV_SLTU: case RV_SLTI: case RV_SLTIU: case RV_BEXT: case RV_BEXTI:
+			return 1;
+		case RV_ADDI: return m->rn == X_ZERO && m->imm >= 0 ? (uint32_t)m->imm : ~0u;
+		default: return ~0u;
+		}
+	}
+	return ~0u;
+}
+
 struct thumb_mi *rv_op(struct thumb *T, int op, int rd, int rs1, int rs2, int32_t imm)
 {
 	/* a move by addi rd, rs, 0: none when rd is rs (the selection's copies
@@ -59,6 +90,24 @@ struct thumb_mi *rv_op(struct thumb *T, int op, int rd, int rs1, int rs2, int32_
 			static struct thumb_mi same;
 			memset(&same, 0, sizeof same);
 			return &same;
+		}
+	}
+	/* andi rd, rs, k of a value already narrower than k (docs/rv32.md
+	 * §6.1): a copy, or nothing; after andi rd, x, m it narrows that one */
+	if (op == RV_ANDI && rd && rs1 && imm >= 0 && T->cur) {
+		int last;
+		uint32_t bits = narrow_bits(T->cur, rs1, &last);
+		if (!(bits & ~(uint32_t)imm)) {
+			if (rd != rs1)
+				rv_mv(T, rd, rs1);
+			static struct thumb_mi narrow;
+			memset(&narrow, 0, sizeof narrow);
+			return &narrow;
+		}
+		struct thumb_mi *p = last ? &T->cur->mi[T->cur->nmi - 1] : NULL;
+		if (p && rd == rs1 && p->op == RV_ANDI && p->imm >= 0) {
+			p->imm &= imm;
+			return p;
 		}
 	}
 	if (op == RV_ADDI && !imm && rd && rs1 && T->rvx->compress) {
@@ -101,6 +150,13 @@ void rv_li(struct thumb *T, int rd, uint32_t v)
 	int32_t s = (int32_t)v;
 	if (rv_simm12(s)) {
 		rv_op(T, RV_ADDI, rd, X_ZERO, 0, s);
+		return;
+	}
+	/* in a function's code, within 2 KiB of gp (a static's address, §5):
+	 * one addi where lui would need its addi */
+	struct rv32 *R = T->rvx;
+	if (R->gp_live && (v & 0xFFF) && rv_simm12((int64_t)v - R->gp)) {
+		rv_op(T, RV_ADDI, rd, X_GP, 0, (int32_t)(v - R->gp));
 		return;
 	}
 	/* a lui c.lui abbreviates (bits 12..17, sign-extended, not zero) beats
@@ -419,6 +475,8 @@ static void gen_ccall(struct thumb *T, struct ir_func *f, struct thumb_fn *fn)
 	fn->pushed = fn->locals = 0;
 }
 
+static void rename_scratch(struct thumb *T, struct thumb_fn *fn);
+
 static void gen_func(struct thumb *T, struct ir_func *f, struct thumb_fn *fn, arena *tmp)
 {
 	assert(f->nblocks > 0);
@@ -640,6 +698,147 @@ static void gen_func(struct thumb *T, struct ir_func *f, struct thumb_fn *fn, ar
 		T->src_pos = body[i].pos;
 		epilogue(g);
 	}
+	if (R->compress)
+		rename_scratch(T, fn);
+}
+
+/* ---- the scratch registers in the compressed set (docs/rv32.md §6.12) ---------------- */
+
+/* Which of rd, rs1, rs2 instruction m names as registers: bits 0, 1, 2. */
+static unsigned mi_fields(const struct thumb_mi *m)
+{
+	switch (m->kind) {
+	case TK_B: return 6;   /* rs1, rs2 (a jump: zero, zero) */
+	case TK_LIT: return 1;
+	case TK_OP: break;
+	default: return 0;
+	}
+	switch (m->op) {
+	case RV_LUI: case RV_AUIPC: case RV_JAL: case RV_CSRRWI: case RV_CSRRSI: case RV_CSRRCI:
+		return 1;
+	case RV_FENCE: case RV_FENCE_I: case RV_ECALL: case RV_EBREAK: case RV_MRET: case RV_WFI:
+		return 0;
+	case RV_SB: case RV_SH: case RV_SW:
+		return 6;
+	case RV_JALR: case RV_LB: case RV_LH: case RV_LW: case RV_LBU: case RV_LHU: case RV_ADDI: case RV_SLTI:
+	case RV_SLTIU: case RV_XORI: case RV_ORI: case RV_ANDI: case RV_SLLI: case RV_SRLI: case RV_SRAI:
+	case RV_CSRRW: case RV_CSRRS: case RV_CSRRC: case RV_LR_W: case RV_CLZ: case RV_CTZ: case RV_CPOP:
+	case RV_SEXT_B: case RV_SEXT_H: case RV_RORI: case RV_ORC_B: case RV_REV8: case RV_BCLRI: case RV_BEXTI:
+	case RV_BINVI: case RV_BSETI: case RV_BREV8: case RV_ZIP: case RV_UNZIP:
+		return 3;
+	default:
+		return 7;   /* rd, rs1, rs2 */
+	}
+}
+
+/* The bytes m's compressed form saves with the registers renamed by map. */
+static unsigned mi_saving(const struct thumb_mi *m, const uint8_t *map)
+{
+	int rd = map[m->rd & 31], rn = map[m->rn & 31], rm = map[m->rm & 31];
+	if (m->kind == TK_B)
+		return (m->op == RV_BEQ || m->op == RV_BNE) &&
+		       ((!rm && rn >= X_S0 && rn <= X_A5) || (!rn && rm >= X_S0 && rm <= X_A5)) ? 2 : 0;
+	if (m->kind != TK_OP)
+		return 0;
+	return rv32_cform_of(m->op, rd, rn, rm, m->imm) >= 0 ? 2 : 0;
+}
+
+static unsigned fn_saving(const struct thumb_fn *fn, const uint8_t *map)
+{
+	unsigned n = 0;
+	for (uint32_t k = 0; k < fn->nmi; k++)
+		n += mi_saving(&fn->mi[k], map);
+	return n;
+}
+
+/* t2, t0 and t1, the code generator's scratch registers, are outside
+ * x8..x15, the registers most compressed forms reach. In a function that
+ * names none of a0..a5 (caller-saved, like them, and live across no IR
+ * instruction either), each takes the free one that saves the most bytes:
+ * t2 and t0 together (a store of t0 through t2 is c.sw with both), then
+ * t1. Not in a function holding a word of code (TK_WORD). */
+/* The argument and result registers of the convention abi (bits). */
+static uint32_t abi_regs(const struct rv_abi *a)
+{
+	uint32_t r = a->ret || a->retagg || a->sret_reg ? XBIT(X_A0) | XBIT(X_A1) : 0;
+	for (uint32_t j = 0; j < a->np; j++)
+		for (uint32_t w = 0; a->reg[j] >= 0 && w < a->nreg[j]; w++)
+			r |= XBIT(a->reg[j] + (int)w);
+	return r;
+}
+
+static void rename_scratch(struct thumb *T, struct thumb_fn *fn)
+{
+	const struct rv32 *R = T->rvx;
+	/* a register no instruction names may still hold a value: an argument
+	 * passed on to a callee where it arrived, a callee's result returned
+	 * where it came: the function's own, each callee's, and a0-a3 of a
+	 * helper and of an indirect call are never free */
+	uint32_t used = fn->ir ? abi_regs(&R->abi[fn->ir->mark]) : ~0u;
+	for (uint32_t k = 0; k < fn->nmi; k++) {
+		const struct thumb_mi *m = &fn->mi[k];
+		if (m->kind == TK_WORD)
+			return;
+		unsigned f = mi_fields(m);
+		used |= (f & 1 ? XBIT(m->rd & 31) : 0) | (f & 2 ? XBIT(m->rn & 31) : 0) | (f & 4 ? XBIT(m->rm & 31) : 0);
+		uint32_t sym = m->kind == TK_BL ? m->target
+			: m->kind == TK_B && m->target == UINT32_MAX ? (uint32_t)m->imm : UINT32_MAX;
+		if (m->kind == TK_OP && m->op == RV_JALR && m->rd == X_RA)
+			used |= 0xFu << X_A0;
+		if (sym == UINT32_MAX || (m->kind == TK_BL && m->site))   /* a trap stub sets a0 itself */
+			continue;
+		const struct thumb_sym *y = &T->syms[sym];
+		const struct thumb_fn *c = y->kind == TS_FN ? &T->img->fns[y->idx] : NULL;
+		const struct ir_func *cf = c ? (c->ir ? c->ir : c->cfn) : NULL;
+		used |= cf ? abi_regs(&R->abi[cf->mark]) : 0xFu << X_A0;
+	}
+	uint8_t map[32];
+	for (int r = 0; r < 32; r++)
+		map[r] = (uint8_t)r;
+	int freeregs[6], nf = 0;
+	for (int r = X_A0; r <= X_A5; r++)
+		if (!(used & XBIT(r)))
+			freeregs[nf++] = r;
+	if (!nf || !(used & (XBIT(X_T0) | XBIT(X_T1) | XBIT(X_T2))))
+		return;
+	unsigned base = fn_saving(fn, map), best = base;
+	int b2 = X_T2, b0 = X_T0;
+	for (int i = -1; i < nf; i++)
+		for (int j = -1; j < nf; j++) {
+			if (i >= 0 && i == j)
+				continue;
+			map[X_T2] = (uint8_t)(i < 0 ? X_T2 : freeregs[i]);
+			map[X_T0] = (uint8_t)(j < 0 ? X_T0 : freeregs[j]);
+			unsigned s = fn_saving(fn, map);
+			if (s > best)
+				best = s, b2 = map[X_T2], b0 = map[X_T0];
+		}
+	map[X_T2] = (uint8_t)b2;
+	map[X_T0] = (uint8_t)b0;
+	for (int i = 0; i < nf; i++) {
+		if (freeregs[i] == b2 || freeregs[i] == b0)
+			continue;
+		map[X_T1] = (uint8_t)freeregs[i];
+		unsigned s = fn_saving(fn, map);
+		if (s > best) {
+			best = s;
+			continue;
+		}
+		map[X_T1] = X_T1;
+	}
+	if (best == base)
+		return;
+	for (uint32_t k = 0; k < fn->nmi; k++) {
+		struct thumb_mi *m = &fn->mi[k];
+		unsigned f = mi_fields(m);
+		if (f & 1)
+			m->rd = map[m->rd & 31];
+		if (f & 2)
+			m->rn = map[m->rn & 31];
+		if (f & 4)
+			m->rm = map[m->rm & 31];
+	}
+	(void)T;
 }
 
 /* ---- interrupt enables (docs/rv32.md §4) --------------------------------------------- */
@@ -753,6 +952,46 @@ static void guard_parts(struct thumb *T, const struct ir_func *mainf)
 	struct thumb_fn *gf = thumb_part(T, "__guard", THF_RUNTIME);
 	gf->vector = -202;
 	R->guard_sym = thumb_sym(T, TS_FN, thumb_part_index(T, gf));
+}
+
+/* gp, the statics' base (docs/rv32.md §5): on a core with 32 registers,
+ * in an image (a library's statics move, §15), when the functions name
+ * statics in SRAM at least twice. A multiple of 4 KiB within 2 KiB below
+ * the lowest named static when every named static is in reach of it (one
+ * lui sets it), else the lowest plus 2 KiB, which reaches 4 KiB of them.
+ * t3 leaves the allocator: it is the code generator's fifth scratch
+ * register, in gp's place. */
+static void gp_window(struct thumb *T, int lib)
+{
+	struct rv32 *R = T->rvx;
+	const struct thumb_image *img = T->img;
+	const struct ir_program *ir = T->ir;
+	if (lib || R->e)
+		return;
+	uint64_t lo = UINT64_MAX, hi = 0;
+	uint32_t uses = 0;
+	for (uint32_t k = 0; k < ir->nfuncs; k++) {
+		const struct ir_func *f = ir->funcs[k];
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+				const struct ir_insn *in = &f->blocks[b].ins[i];
+				if (in->op != IR_GLOBAL || !in->glob || in->glob->id >= T->nids)
+					continue;
+				uint32_t si = T->static_of_id[in->glob->id];
+				if (si == UINT32_MAX || img->statics[si].space != IRS_RAM || img->statics[si].kept)
+					continue;
+				const struct thumb_static *st = &img->statics[si];
+				lo = st->addr < lo ? st->addr : lo;
+				hi = (uint64_t)st->addr + st->size > hi ? (uint64_t)st->addr + st->size : hi;
+				uses++;
+			}
+	}
+	if (uses < 2 || lo < 2048 || hi <= lo)
+		return;
+	uint64_t page = (lo - 2048 + 4095) & ~(uint64_t)4095;
+	R->gp = (uint32_t)(hi - 1 <= page + 2047 ? page : lo + 2048);
+	R->gpbase = 1;
+	R->alloc &= ~XBIT(X_T3);
 }
 
 struct thumb_image *rv32_build(struct ir_program *ir, int opt)
@@ -896,6 +1135,7 @@ struct thumb_image *rv32_build_view(struct ir_program *ir, int opt, const struct
 	img->clink = lib ? NULL : cabi_link(ir, T.a, LINK_RV32, R.e, &c_failed);
 	T.errors += c_failed;
 	thumb_layout_statics(&T);
+	gp_window(&T, lib);
 	for (uint32_t i = 0; i < ir->nfuncs; i++)
 		T.has_ram |= (ir->funcs[i]->flags & IRF_RAM) != 0;
 	img->ramtext_start = (img->bss_start + img->bss_size + 3) & ~3u;
@@ -1021,6 +1261,7 @@ struct thumb_image *rv32_build_view(struct ir_program *ir, int opt, const struct
 	for (uint32_t i = 0; i < ir->nfuncs; i++)
 		abi_of(&T, ir->funcs[i], &R.abi[i]);
 	arena tmp = {0};
+	R.gp_live = R.gpbase;   /* the functions run after a startup or core entry set gp */
 	for (uint32_t i = 0; i < ir->nfuncs && !T.errors; i++) {
 		if (ir->funcs[i]->flags & IRF_EXTERN)
 			gen_ccall(&T, ir->funcs[i], part[i]);
@@ -1028,6 +1269,7 @@ struct thumb_image *rv32_build_view(struct ir_program *ir, int opt, const struct
 			gen_func(&T, ir->funcs[i], part[i], &tmp);
 		arena_reset(&tmp);
 	}
+	R.gp_live = 0;
 	arena_free(&tmp);
 	if (!T.errors && img->bss_start + img->bss_size > img->stack_top) {
 		if (view)   /* a loaded core's (docs/rv32.md §16) */

@@ -1,9 +1,10 @@
 // mote: build --target rv32noa --sim --asm
 // atomics.mt on the part without the A extension (docs/rv32.md §6.5,
 // RISCV.atomics = "masked"): every read-modify-write of an Atomic<T>, a
-// word's too, runs between csrrci gp, mstatus, 8 and csrrs zero, mstatus,
-// gp, as the concept specifies for single-core parts; plain loads and
-// stores of up to a word stay plain. atomics_noa.run.sim checks the values.
+// word's too, runs between csrrci t3, mstatus, 8 and csrrs zero, mstatus,
+// t3 (gp holds the statics' base, docs/rv32.md §5), as the concept
+// specifies for single-core parts; plain loads and stores of up to a word
+// stay plain. atomics_noa.run.sim checks the values.
 static w: Atomic<u32> = Atomic.new(10)
 static h: Atomic<u16> = Atomic.new(0x1234)
 static b: Atomic<u8> = Atomic.new(7)

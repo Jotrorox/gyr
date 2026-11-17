@@ -100,7 +100,7 @@ ELF Header:
   Version:                           0x1
   Entry point address:               0x0
   Start of program headers:          0 (bytes into file)
-  Start of section headers:          852 (bytes into file)
+  Start of section headers:          848 (bytes into file)
   Flags:                             0x1, RVC
   Size of this header:               52 (bytes)
   Size of program headers:           0 (bytes)
@@ -108,28 +108,28 @@ ELF Header:
   Size of section headers:           40 (bytes)
   Number of section headers:         6
   Section header string table index: 5
-There are 6 section headers, starting at offset 0x354:
+There are 6 section headers, starting at offset 0x350:
 
 Section Headers:
   [Nr] Name              Type            Address  Off    Size   ES Flg Lk Inf Al
   [ 0]                   NULL            00000000 000000 000000 00      0   0  0
-  [ 1] .text             PROGBITS        00000000 000034 00010e 00  AX  0   0  4
-  [ 2] .rela.text        RELA            00000000 000144 000030 0c   I  3   1  4
-  [ 3] .symtab           SYMTAB          00000000 000174 000110 10      4  11  4
-  [ 4] .strtab           STRTAB          00000000 000284 0000a2 00      0   0  1
-  [ 5] .shstrtab         STRTAB          00000000 000326 00002c 00      0   0  1
+  [ 1] .text             PROGBITS        00000000 000034 00010c 00  AX  0   0  4
+  [ 2] .rela.text        RELA            00000000 000140 000030 0c   I  3   1  4
+  [ 3] .symtab           SYMTAB          00000000 000170 000110 10      4  11  4
+  [ 4] .strtab           STRTAB          00000000 000280 0000a2 00      0   0  1
+  [ 5] .shstrtab         STRTAB          00000000 000322 00002c 00      0   0  1
 Key to Flags:
   W (write), A (alloc), X (execute), M (merge), S (strings), I (info),
   L (link order), O (extra OS processing required), G (group), T (TLS),
   C (compressed), x (unknown), o (OS specific), E (exclude),
   R (retain), p (processor specific)
 
-Relocation section '.rela.text' at offset 0x144 contains 4 entries:
+Relocation section '.rela.text' at offset 0x140 contains 4 entries:
  Offset     Info    Type                Sym. Value  Symbol's Name + Addend
-000000a8  00001017 R_RISCV_PCREL_HI20     00000000   host_log + 0
-000000ac  00000918 R_RISCV_PCREL_LO12_I   000000a8   .Lpcrel_hi0 + 0
-00000104  00000f17 R_RISCV_PCREL_HI20     00000102   mote_trap + 0
-00000108  00000a18 R_RISCV_PCREL_LO12_I   00000104   .Lpcrel_hi1 + 0
+000000a6  00001017 R_RISCV_PCREL_HI20     00000000   host_log + 0
+000000aa  00000918 R_RISCV_PCREL_LO12_I   000000a6   .Lpcrel_hi0 + 0
+00000102  00000f17 R_RISCV_PCREL_HI20     00000100   mote_trap + 0
+00000106  00000a18 R_RISCV_PCREL_LO12_I   00000102   .Lpcrel_hi1 + 0
 
 Symbol table '.symtab' contains 17 entries:
    Num:    Value  Size Type    Bind   Vis       Ndx Name
@@ -137,18 +137,18 @@ Symbol table '.symtab' contains 17 entries:
      1: 00000000     0 FILE    LOCAL  DEFAULT   ABS shapes.mt
      2: 00000000     0 SECTION LOCAL  DEFAULT     1 .text
      3: 00000000     0 NOTYPE  LOCAL  DEFAULT     1 $x
-     4: 000000a8    10 FUNC    LOCAL  DEFAULT     1 __ccall_host_log
-     5: 000000b2    20 FUNC    LOCAL  DEFAULT     1 __trap
-     6: 000000c6     4 FUNC    LOCAL  DEFAULT     1 __trap_overflow
-     7: 000000ca    56 FUNC    LOCAL  DEFAULT     1 __memcpy
-     8: 00000104    10 FUNC    LOCAL  DEFAULT     1 __trap_hook
-     9: 000000a8     0 NOTYPE  LOCAL  DEFAULT     1 .Lpcrel_hi0
-    10: 00000104     0 NOTYPE  LOCAL  DEFAULT     1 .Lpcrel_hi1
-    11: 00000000    94 FUNC    GLOBAL DEFAULT     1 mote_area
-    12: 0000005e    30 FUNC    GLOBAL DEFAULT     1 mote_sum_list
-    13: 0000007c    30 FUNC    GLOBAL DEFAULT     1 mote_fill
-    14: 0000009a    14 FUNC    GLOBAL DEFAULT     1 mote_grow
-    15: 00000102     2 FUNC    WEAK   DEFAULT     1 mote_trap
+     4: 000000a6    10 FUNC    LOCAL  DEFAULT     1 __ccall_host_log
+     5: 000000b0    20 FUNC    LOCAL  DEFAULT     1 __trap
+     6: 000000c4     4 FUNC    LOCAL  DEFAULT     1 __trap_overflow
+     7: 000000c8    56 FUNC    LOCAL  DEFAULT     1 __memcpy
+     8: 00000102    10 FUNC    LOCAL  DEFAULT     1 __trap_hook
+     9: 000000a6     0 NOTYPE  LOCAL  DEFAULT     1 .Lpcrel_hi0
+    10: 00000102     0 NOTYPE  LOCAL  DEFAULT     1 .Lpcrel_hi1
+    11: 00000000    92 FUNC    GLOBAL DEFAULT     1 mote_area
+    12: 0000005c    30 FUNC    GLOBAL DEFAULT     1 mote_sum_list
+    13: 0000007a    30 FUNC    GLOBAL DEFAULT     1 mote_fill
+    14: 00000098    14 FUNC    GLOBAL DEFAULT     1 mote_grow
+    15: 00000100     2 FUNC    WEAK   DEFAULT     1 mote_trap
     16: 00000000     0 NOTYPE  GLOBAL DEFAULT   UND host_log
 --- nm
 

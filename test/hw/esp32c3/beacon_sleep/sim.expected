@@ -1,27 +1,27 @@
-flash 7900 of 4194304 bytes, ram 49504 of 393200 bytes (+16 reserved), stack 464 bytes from 0x3fcde700
+flash 7388 of 4194304 bytes, ram 49504 of 393200 bytes (+16 reserved), stack 464 bytes from 0x3fcde700
    size  addr        function
-   4504  0x420000d8  exec.full.run
-   1252  0x42001428  ble.exchange<Stub>.poll
-    294  0x4200190c  ble.ad_payload
-    204  0x42001326  exec.event.alarm
-    188  0x42001a32  hal.i2c.go
-    184  0x42000020  __reset
-    136  0x42001270  hal.devices.esp32c3.clock_init
-    118  0x42001d00  __irq
-     78  0x42001d8c  __udiv64
-     72  0x42001b48  __trap
-     68  0x42001aee  hal.i2c.op
-     56  0x42001b94  __memcpy
-     56  0x42001bd8  __ovf_umul64
-     54  0x420013f2  hal.devices.esp32c3.systimer_ticks
-     46  0x420012f8  exec.event.due
-     30  0x42001c10  __fill
-     22  0x42001d76  __mul64
-     22  0x42001b32  hal.timer.tick.alarm
-      4  0x42001bd0  __trap_bounds
-      4  0x42001bcc  __trap_overflow
-      4  0x42001b90  __trap_shift
-      4  0x42001bd4  __trap_unwrap
+   4226  0x420000dc  exec.full.run
+   1252  0x42001300  ble.exchange<Stub>.poll
+    294  0x420017e4  ble.ad_payload
+    200  0x42001202  exec.event.alarm
+    188  0x42000020  __reset
+    188  0x4200190a  hal.i2c.go
+    120  0x4200115e  hal.devices.esp32c3.clock_init
+    118  0x42001b00  __irq
+     78  0x42001b8c  __udiv64
+     72  0x42001a14  __trap
+     62  0x420019c6  hal.i2c.op
+     56  0x42001a60  __memcpy
+     56  0x42001aa4  __ovf_umul64
+     54  0x420012ca  hal.devices.esp32c3.systimer_ticks
+     44  0x420011d6  exec.event.due
+     30  0x42001adc  __fill
+     22  0x42001b76  __mul64
+     16  0x42001a04  hal.timer.tick.alarm
+      4  0x42001a9c  __trap_bounds
+      4  0x42001a98  __trap_overflow
+      4  0x42001a5c  __trap_shift
+      4  0x42001aa0  __trap_unwrap
    size  addr        static
     328  0x3fc8000c  @main.slots (ram .bss)
     256  0x3c010040  @std.bytes.CRC8 (flash)

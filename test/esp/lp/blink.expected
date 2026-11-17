@@ -1,23 +1,23 @@
-flash 2368 of 4194304 bytes, ram 32 of 524272 bytes (+16 reserved), stack 144 bytes from 0x4087e600
+flash 2336 of 4194304 bytes, ram 32 of 524272 bytes (+16 reserved), stack 144 bytes from 0x4087e600
 core hp   the image above: starts at reset, 160000000 Hz, ram hp_sram
-core lp   image 892 bytes at 0x50000000 (code 892), statics 24, stack 80 from 0x50003ff0, shared 0: 1012 of lp_sram's 16384 bytes; loaded by hp via PMU, 20000000 Hz, tier 0, the micro executor
+core lp   image 860 bytes at 0x50000000 (code 860), statics 24, stack 80 from 0x50003ff0, shared 0: 980 of lp_sram's 16384 bytes; loaded by hp via PMU, 20000000 Hz, tier 0, the micro executor
    size  addr        function
-    518  0x4200008e  exec.full.run
-    202  0x42000330  exec.event.alarm
+    460  0x42000092  exec.full.run
+    198  0x420002f6  exec.event.alarm
     118  0x42000500  __irq
-    110  0x42000020  __reset
-    110  0x42000294  hal.devices.esp32c6.clock_init
+    114  0x42000020  __reset
+    108  0x4200025e  hal.devices.esp32c6.clock_init
      78  0x4200058c  __udiv64
-     76  0x42000446  __trap
-     56  0x42000496  __ovf_umul64
-     54  0x420003fa  hal.devices.esp32c6.systimer_ticks
-     46  0x42000302  exec.event.due
+     76  0x42000402  __trap
+     56  0x42000452  __ovf_umul64
+     54  0x420003bc  hal.devices.esp32c6.systimer_ticks
+     44  0x420002ca  exec.event.due
      22  0x42000576  __mul64
-     22  0x42000430  hal.timer.tick.alarm
-      4  0x420004ce  __trap_overflow
-      4  0x42000492  __trap_shift
+     16  0x420003f2  hal.timer.tick.alarm
+      4  0x4200048a  __trap_overflow
+      4  0x4200044e  __trap_shift
    size  addr        static
-    900  0x420005dc  @core.lp.image (flash)
+    868  0x420005dc  @core.lp.image (flash)
       8  0x4080000c  @main.slots (ram .bss)
       4  0x40800018  @exec.tq_when (ram .bss)
       1  0x40800000  @exec.event.CURRENT (ram .bss)

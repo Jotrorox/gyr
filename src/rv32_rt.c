@@ -103,6 +103,8 @@ void rv_emit_init(struct thumb *T, struct thumb_fn *init)
 		rv_li(T, T0, img->stack_top);
 		rv_mv(T, X_SP, T0);
 	}
+	if (R->gpbase)   /* the statics' base (docs/rv32.md §5) */
+		rv_li(T, X_GP, R->gp);
 	/* the trap entry, when the program binds an interrupt: mtvec, direct */
 	int bound = 0;
 	for (uint32_t v = 0; v < T->ir->nvectors; v++)
@@ -111,7 +113,8 @@ void rv_emit_init(struct thumb *T, struct thumb_fn *init)
 		struct thumb_fn *fn = thumb_part(T, "__irq", THF_RUNTIME);
 		fn->vector = -200;
 		R->irq_sym = thumb_sym(T, TS_FN, thumb_part_index(T, fn));
-		/* what it stacks: ra, t0-t2, a0-a5 (a6, a7, t3-t6), gp and tp */
+		/* what it stacks, at most: ra, t0-t2, a0-a5 (a6, a7, t3-t6), gp and tp
+		 * (emit_irq sets what it does) */
 		R->irq_frame = R->e ? 48 : 80;
 		if (R->lp) {
 			/* a loaded core: vectored, at its table, whose every entry
@@ -321,6 +324,8 @@ void rv_emit_init(struct thumb *T, struct thumb_fn *init)
 		if (!img->core_part[k])
 			continue;
 		T->cur = &img->fns[img->core_part[k]];
+		if (R->gpbase)
+			rv_li(T, X_GP, R->gp);
 		int own = 0;
 		for (uint32_t v = 0; v < T->ir->nvectors; v++)
 			own |= T->ir->vectors[v].fn && (T->ir->vectors[v].fn->core & 3) == k;
@@ -909,7 +914,21 @@ static void emit_irq(struct thumb *T, struct thumb_fn *fn)
 	 * t0, t1, a0, a1; in a frame that keeps sp 16-byte aligned (4 on
 	 * RV32E) */
 	R->irq_written = 0;
-	uint32_t wr = handlers_write(T) | 1u << X_RA | 1u << X_T0 | 1u << X_T1 | 1u << X_A0 | 1u << X_A1;
+	uint32_t top = 0, nb = 0;
+	for (uint32_t v = 0; v < ir->nvectors; v++)
+		if (ir->vectors[v].fn && ir->vectors[v].number >= 1 && (uint32_t)ir->vectors[v].number - 1 >= top)
+			top = (uint32_t)ir->vectors[v].number;
+	for (uint32_t n = 0; n < top; n++) {
+		int any = 0;
+		for (uint32_t v = 0; v < ir->nvectors; v++)
+			any |= ir->vectors[v].fn && ir->vectors[v].number == (int)(1 + n);
+		nb += (uint32_t)any;
+	}
+	/* Few sources, far apart: a test per bound source instead of the
+	 * table (docs/rv32.md §4), 12 bytes each against 4 per source up to
+	 * the last bound one; a1 holds the table's address */
+	int tests = !R->irq_full && nb && nb <= 4 && 14 * nb + 4 < 4 * top + 12;
+	uint32_t wr = handlers_write(T) | 1u << X_RA | 1u << X_T0 | 1u << X_T1 | 1u << X_A0 | (tests ? 0 : 1u << X_A1);
 	uint8_t saved[18];
 	uint32_t ns = 0;
 	for (uint32_t k = 0; k < (R->e ? 12u : 18u); k++)
@@ -937,20 +956,7 @@ static void emit_irq(struct thumb *T, struct thumb_fn *fn)
 	rv_place(T, loop);
 	rv_csr(T, RV_CSRRSI, A0, 0, RV_CSR_MEINEXT, 1);   /* the next request, and meicontext updated */
 	rv_b(T, RV_BLT, A0, X_ZERO, out);                   /* noirq */
-	uint32_t top = 0, nb = 0;
-	for (uint32_t v = 0; v < ir->nvectors; v++)
-		if (ir->vectors[v].fn && ir->vectors[v].number >= 1 && (uint32_t)ir->vectors[v].number - 1 >= top)
-			top = (uint32_t)ir->vectors[v].number;
-	for (uint32_t n = 0; n < top; n++) {
-		int any = 0;
-		for (uint32_t v = 0; v < ir->nvectors; v++)
-			any |= ir->vectors[v].fn && ir->vectors[v].number == (int)(1 + n);
-		nb += (uint32_t)any;
-	}
-	/* Few sources, far apart: a test per bound source instead of the
-	 * table (docs/rv32.md §4), 12 bytes each against 4 per source up to
-	 * the last bound one */
-	if (!R->irq_full && nb && nb <= 4 && 14 * nb + 4 < 4 * top + 12) {
+	if (tests) {
 		for (uint32_t n = 0; n < top; n++) {
 			uint32_t by[4] = {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX}, at[4], ncore = 0, one = 0;
 			for (uint32_t v = 0; v < ir->nvectors; v++)

@@ -1,19 +1,19 @@
-flash 1724 of 4194304 bytes, ram 32 of 393200 bytes (+16 reserved), stack 144 bytes from 0x3fcde700
+flash 1468 of 4194304 bytes, ram 32 of 393200 bytes (+16 reserved), stack 144 bytes from 0x3fcde700
    size  addr        function
-    562  0x42000096  exec.full.run
-    202  0x4200037e  exec.event.alarm
-    136  0x420002c8  hal.devices.esp32c3.clock_init
-    118  0x42000600  __irq
-    118  0x42000020  __reset
-     78  0x4200068c  __udiv64
-     72  0x42000494  __trap
-     56  0x420004e0  __ovf_umul64
-     54  0x42000448  hal.devices.esp32c3.systimer_ticks
-     46  0x42000350  exec.event.due
-     22  0x42000676  __mul64
-     22  0x4200047e  hal.timer.tick.alarm
-      4  0x42000518  __trap_overflow
-      4  0x420004dc  __trap_shift
+    514  0x4200009a  exec.full.run
+    198  0x42000340  exec.event.alarm
+    122  0x42000020  __reset
+    120  0x4200029c  hal.devices.esp32c3.clock_init
+    118  0x42000500  __irq
+     78  0x4200058c  __udiv64
+     72  0x4200044c  __trap
+     56  0x42000498  __ovf_umul64
+     54  0x42000406  hal.devices.esp32c3.systimer_ticks
+     44  0x42000314  exec.event.due
+     22  0x42000576  __mul64
+     16  0x4200043c  hal.timer.tick.alarm
+      4  0x420004d0  __trap_overflow
+      4  0x42000494  __trap_shift
    size  addr        static
       8  0x3fc8000c  @main.slots (ram .bss)
       4  0x3fc80018  @exec.tq_when (ram .bss)

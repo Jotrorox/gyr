@@ -379,7 +379,11 @@ board's evidence, open until a board runs it.
   `git archive 116d057` (main before the RISC-V half with tasks 49 and
   50, whose RV32 size work, docs/rv32.md §4, §6, changed these images
   and not the guards' absence: the same check, against a compiler with
-  the same backend and no guards).
+  the same backend and no guards); and once more from `git archive
+  116d057` with the echo gate's RV32 size work (docs/hw.md §17,
+  docs/rv32.md §5, §6.1, §6.12) patched into its `src/rv32*.c` (no library
+  mode or kept statics there, which the patch's two mentions of them
+  became none), whose images equal today's compiler's without guards.
 
 ## 10. The RISC-V half: the PMP
 

@@ -1,5 +1,5 @@
-stop      break at 0x4200457e
-time      252409 cycles (1.577 ms), 170777 executed, 0 asleep (0.000 us)
+stop      break at 0x4200447e
+time      251255 cycles (1.570 ms), 169621 executed, 0 asleep (0.000 us)
 maskrom   esp32c3_rev3_rom.elf: 32 sections, 393802 bytes; 33 calls into it, 3349 instructions executed there
   rom     r_sdk_config_get_opts            0x40001578 (jump table) 15
   rom     memcpy                           0x40000358 (jump table) 5
@@ -15,7 +15,7 @@ maskrom   esp32c3_rev3_rom.elf: 32 sections, 393802 bytes; 33 calls into it, 334
   rom     rom_phy_param_addr               0x40001be4 (jump table) 1
 stack     core 0: 912 bytes (lowest sp 0x3fcde370)
 trap      core 0: 1 taken, nested 1 deep
-fault     core 0 at 0x42048ace (cycle 170602): load access fault: word load from 0x6000e0c4, which is in no region of the memory map
+fault     core 0 at 0x420489ce (cycle 169446): load access fault: word load from 0x6000e0c4, which is in no region of the memory map
 GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
 SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
 --- exit 0

@@ -20,11 +20,11 @@
 # rv32e (rv32e, RV32EC; C rv32ec_zicsr -mabi=ilp32e). Not gated: where
 # Mote is larger, the reason is in the notes.
 program      mote  avr-gcc  ratio  rp2040  arm-gcc  ratio  rp2350  m33-gcc  ratio   rv32 rv-gcc ratio    noc rv-gcc ratio   nozb rv-gcc ratio  rv32e rv-gcc ratio
-blink          26       80   0.33     244      300   0.81     264      276   0.96    304    264  1.15    360    352  1.02    308    266  1.16    312    270  1.16
-counter        30       80   0.38     256      332   0.77     264      296   0.89    324    274  1.18    392    376  1.04    328    276  1.19    332    280  1.19
-uart          114      162   0.70     366      442   0.83     382      394   0.97    478    438  1.09    582    598  0.97    478    442  1.08    502    434  1.16
-checksum       76      120   0.63     304      384   0.79     316      340   0.93    388    324  1.20    464    432  1.07    392    328  1.20    396    332  1.19
-debounce       34       90   0.38     292      356   0.82     308      308   1.00    372    312  1.19    448    428  1.05    376    314  1.20    380    318  1.19
+blink          26       80   0.33     244      300   0.81     264      276   0.96    248    264  0.94    352    352  1.00    252    266  0.95    256    270  0.95
+counter        30       80   0.38     256      332   0.77     264      296   0.89    260    274  0.95    384    376  1.02    264    276  0.96    268    280  0.96
+uart          114      162   0.70     366      442   0.83     382      394   0.97    398    438  0.91    574    598  0.96    398    442  0.90    418    434  0.96
+checksum       76      120   0.63     304      384   0.79     316      340   0.93    348    324  1.07    456    432  1.06    348    328  1.06    356    332  1.07
+debounce       34       90   0.38     292      356   0.82     308      308   1.00    304    312  0.97    440    428  1.03    308    314  0.98    312    318  0.98
 # notes (kept by UPDATE=1)
 # - No program is larger than its C equivalent. What makes the
 #   difference (task 16, docs/passes.md §9, docs/avr.md §3, §5, §6): the
@@ -87,30 +87,28 @@ debounce       34       90   0.38     292      356   0.82     308      308   1.0
 #   the pads' base by sub.w from another and keeps it, 4; Mote's exact
 #   delay keeps a b for its last two cycles, 2. Not used:
 #   UBFX (lsls ; lsrs is as short), LDRD/STRD, TBB/TBH, UMULL, tail calls.
-# - The RISC-V columns (Phase 3 task 48, docs/rv32.md): Mote is larger
-#   than riscv64-elf-gcc 16.2 -Os on every row, by 16-33 % with the
-#   compressed forms and 3-15 % without them, so most of the difference is
-#   what RV32C reaches. One reason per row:
-#   blink: the code generator's scratch registers t0-t2 (x5-x7) are
-#     outside c.lw/c.sw's x8-x15, so every register store of clock_init
-#     and the pin set-up is a 4-byte sw where gcc's a3-a5 make it c.sw.
-#   counter: the same, a constant stored to five registers is loaded
-#     again before each store (c.li t0, 5 five times), and the loop makes
-#     SIO's base with lui on every pass where gcc keeps it.
-#   uart: the same, and each poll of a flag is srli ; andi ; beqz where
-#     gcc branches on the bit shifted to the sign (bgez); the u8 loop
-#     counters are masked with andi on every pass (1.18, 1.03 without C).
-#   checksum: the same, and the byte loop masks its two u8 sums and its
-#     counter with andi on every pass, tests at its top with the bound
-#     loaded each time, and moves the element's address twice.
-#   debounce: the same, and as on Arm the HAL's output() and input() each
-#     take the banks out of reset, where gcc inlines banks_on once.
-#   The E part's column (rv32e, rv32ec) is within 1 % of the full part's:
-#   the programs need fewer than the 8 registers values live in there.
-#   What would close it: scratch registers within x8-x15 (the allocator's
-#   set and the argument moves around calls change with them), the Thumb
-#   backend's clean-up after selection (docs/thumb.md §6.13: known
-#   registers at a label, a constant kept in a free register, a counted
-#   loop tested at its bottom without a mask), and branches on the sign
-#   bit; left for the RP2350 RISC-V gate (task 50), whose numbers will
-#   carry the same reasons.
+# - The RISC-V columns (Phase 3 task 48, docs/rv32.md): with the
+#   compressed forms Mote is smaller than riscv64-elf-gcc 16.2 -Os on
+#   four rows and 7 % larger on checksum; without them 0-6 % larger. What
+#   brought it from 16-33 % larger (the echo gate's work, docs/hw.md §17):
+#   the scratch registers t0-t2 (x5-x7, outside c.lw/c.sw's x8-x15)
+#   renamed into a0-a5 where a function leaves them free, so register
+#   stores are c.sw as gcc's a3-a5 make them (docs/rv32.md §6.12); gp as
+#   the statics' base (§5); an andi of a value already narrower left out
+#   (§6.1). What is left, one reason per row:
+#   counter: a constant stored to five registers is loaded again before
+#     each store (c.li five times), and the loop makes SIO's base with lui
+#     on every pass where gcc keeps it.
+#   uart: each poll of a flag is srli ; beqz where gcc branches on the
+#     bit shifted to the sign (bgez).
+#   checksum: the byte loop masks its two u8 sums and its counter with
+#     andi on every pass, tests at its top with the bound loaded each time,
+#     and moves the element's address twice.
+#   debounce: as on Arm, the HAL's output() and input() each take the
+#     banks out of reset, where gcc inlines banks_on once.
+#   The E part's column (rv32e, rv32ec) is within 3 % of the full part's:
+#   no gp base there (no t3 to take its place as a scratch register).
+#   What would close the rest: the Thumb backend's clean-up after
+#   selection (docs/thumb.md §6.13: known registers at a label, a
+#   constant kept in a free register, a counted loop tested at its bottom
+#   without a mask), and branches on the sign bit.

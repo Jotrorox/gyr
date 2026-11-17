@@ -2,9 +2,10 @@
  * instruction at a time into machine instructions (struct thumb_mi with
  * enum rv_op, rv32_impl.h). Values live where rv32_ra.c put them; t0 and
  * t1 hold the operands and the result of the instruction at hand, t2 an
- * address, tp and gp what a sequence needs beyond them (the trap entry
- * saves all five). An instruction reads its operands before it writes its
- * result, so a result may share an operand's register. */
+ * address, tp and gp (t3 when gp is the statics' base, §5) what a sequence
+ * needs beyond them (the trap entry saves those the handlers write). An
+ * instruction reads its operands before it writes its result, so a result
+ * may share an operand's register. */
 
 #include "rv32_impl.h"
 #include "diag.h"
@@ -16,6 +17,8 @@
 #define T0 X_T0
 #define T1 X_T1
 #define T2 X_T2
+/* the fifth scratch register: gp, or t3 when gp holds the statics' base (§5) */
+#define XG (g->T->rvx->gpbase ? X_T3 : X_GP)
 #define OP(op, rd, rs1, rs2, imm) rv_op(g->T, (op), (rd), (rs1), (rs2), (int32_t)(imm))
 
 static uint32_t align_up(uint32_t v, uint32_t a)
@@ -178,7 +181,7 @@ static void sp_store(struct cg *g, int r, uint32_t off)
 		OP(RV_SW, 0, X_SP, r, off);
 		return;
 	}
-	int t = r == X_TP ? X_GP : X_TP;
+	int t = r == X_TP ? XG : X_TP;
 	rv_li(g->T, t, off);
 	OP(RV_ADD, t, t, X_SP, 0);
 	OP(RV_SW, 0, t, r, 0);
@@ -673,11 +676,11 @@ static void byte_swap(struct cg *g, const struct val *d, const struct val *a, ui
 	}
 	/* 8 bytes: each word reversed, the words swapped */
 	int ra = rw(g, a, 0, X_TP);
-	rev_bytes(g, X_GP, ra, 4, 0);
+	rev_bytes(g, XG, ra, 4, 0);
 	ra = rw(g, a, 1, X_TP);
 	rev_bytes(g, T0, ra, 4, 0);
 	put(g, d, 0, T0);
-	put(g, d, 1, X_GP);
+	put(g, d, 1, XG);
 }
 
 static void gen_cast(struct cg *g, const struct val *d, const struct val *a, const struct type *ft,
@@ -702,15 +705,15 @@ static void gen_cast(struct cg *g, const struct val *d, const struct val *a, con
 		nat.n = (uint8_t)(fs > 4 ? 2 : 1);
 		if (fs > 4) {
 			int ra = rw(g, a, 0, X_TP);
-			rev_bytes(g, X_GP, ra, 4, 0);
+			rev_bytes(g, XG, ra, 4, 0);
 			ra = rw(g, a, 1, X_TP);
 			rev_bytes(g, T0, ra, 4, 0);
 			nat.r[0] = T0;
-			nat.r[1] = X_GP;
+			nat.r[1] = XG;
 		} else {
 			int ra = rw(g, a, 0, X_TP);
-			rev_bytes(g, X_GP, ra, fs, 0);
-			nat.r[0] = X_GP;
+			rev_bytes(g, XG, ra, fs, 0);
+			nat.r[0] = XG;
 		}
 		if (ts <= 4) {
 			int rd = dr(d, 0, T0);
@@ -744,10 +747,10 @@ static void gen_cast(struct cg *g, const struct val *d, const struct val *a, con
 			/* widened: the low word becomes the high one, reversed */
 			int ra = rw(g, a, 0, X_TP);
 			if (thumb_is_signed(ft))
-				OP(RV_SRAI, X_GP, ra, 0, 31);
+				OP(RV_SRAI, XG, ra, 0, 31);
 			rev_bytes(g, T0, ra, 4, 0);
 			put(g, d, 1, T0);
-			put(g, d, 0, thumb_is_signed(ft) ? X_GP : X_ZERO);
+			put(g, d, 0, thumb_is_signed(ft) ? XG : X_ZERO);
 			return;
 		}
 		int ra = rw(g, a, 0, X_TP), rd = dr(d, 0, T0);
@@ -962,6 +965,11 @@ static int abs_base(struct cg *g, uint32_t addr, int32_t *lo)
 			 "NVIC, the SCB), is not supported by the RV32 backend: a RISC-V core has none", addr);
 		g->T->errors++;
 	}
+	/* a static within 2 KiB of gp, the statics' base (§5) */
+	if (R->gpbase && rv_simm12((int64_t)addr - R->gp)) {
+		*lo = (int32_t)(addr - R->gp);
+		return X_GP;
+	}
 	int32_t l = (int32_t)(addr << 20) >> 20;
 	uint32_t hi = addr - (uint32_t)l;
 	*lo = l;
@@ -1147,7 +1155,7 @@ struct pm {
 static void pmove(struct cg *g, struct pm *m, int n)
 {
 	struct thumb *T = g->T;
-	static const int temps[] = {T0, T1, T2, X_TP, X_GP};
+	const int temps[] = {T0, T1, T2, X_TP, XG};
 	int left = 0;
 	for (int i = 0; i < n; i++) {
 		m[i].done = m[i].kind == PM_REG && m[i].dst == m[i].src;
@@ -1603,7 +1611,7 @@ static void checked_arith(struct cg *g, int op, const struct type *t, const stru
 			OP(RV_SLTU, T2, ra, rb, 0);
 			OP(RV_SUB, T0, ra, rb, 0);
 		}
-		rv_mv(g->T, X_GP, T0);   /* the low word, kept for d */
+		rv_mv(g->T, XG, T0);   /* the low word, kept for d */
 		ra = rw(g, a, 1, T0);
 		rb = rw(g, b, 1, T1);
 		if (sgn) {
@@ -1624,7 +1632,7 @@ static void checked_arith(struct cg *g, int op, const struct type *t, const stru
 			trap_unless_br(g, RV_BEQ, T1, X_ZERO, reason);
 		}
 		if (d)
-			put2(g, d, X_GP, X_TP);
+			put2(g, d, XG, X_TP);
 		return;
 	}
 	int ra = rw(g, a, 0, T0), rb = rw(g, b, 0, T1);
@@ -1996,9 +2004,9 @@ static void gen_field_rmw(struct cg *g, const struct ir_insn *in)
 	} else {
 		int b = abs_base(g, addr, &lo);
 		OP(ldop, X_TP, b, 0, lo);
-		rv_mv(g->T, X_GP, T0);   /* the bits: and_or_imm works in t0, t1 */
+		rv_mv(g->T, XG, T0);   /* the bits: and_or_imm works in t0, t1 */
 		and_or_imm(g, IR_AND, X_TP, X_TP, rmw_bic_safe(r, keep, mask) ? ~mask : keep);
-		OP(RV_OR, X_TP, X_TP, X_GP, 0);
+		OP(RV_OR, X_TP, X_TP, XG, 0);
 		OP(stop, 0, b, X_TP, lo);
 	}
 }
@@ -2316,7 +2324,7 @@ static void gen_atomic(struct cg *g, const struct ir_insn *in)
 		if (csh >= 0) {
 			int32_t lo;
 			int base = abs_base(g, (uint32_t)av.imm & ~3u, &lo);
-			if (lo)
+			if (lo || base != T2)
 				OP(RV_ADDI, T2, base, 0, lo);
 			rv_t2_clobber(T);
 		} else {
@@ -2329,6 +2337,28 @@ static void gen_atomic(struct cg *g, const struct ir_insn *in)
 		}
 		uint32_t fm = csh >= 0 ? mask << csh : 0;   /* the mask in place, when known */
 		int sub = op == IR_SUB && in->aux != IRI_ATOMIC_SWAP;
+		int zswap = in->aux == IRI_ATOMIC_SWAP && v.kind == V_IMM && ((uint64_t)v.imm & mask) == 0;
+		if (csh >= 0 && v.kind == V_IMM &&
+		    (((op == IR_OR || op == IR_AND) && in->aux != IRI_ATOMIC_SWAP) || zswap)) {
+			/* field and operand known: the AMO's operand one constant, the
+			 * other bytes' bits 0 (or) or 1 (and); a swap of 0 an and */
+			int isand = op == IR_AND || zswap;
+			uint32_t bits = ((uint32_t)v.imm & mask) << csh;
+			rv_li(T, T1, isand ? bits | ~fm : bits);
+			OP(isand ? RV_AMOAND : RV_AMOOR, d.kind == V_NONE ? X_ZERO : T0, T2, T1, 0);
+			if (d.kind == V_NONE)
+				return;
+			if (!zswap)   /* the new value (the old one for a swap) */
+				OP(isand ? RV_AND : RV_OR, T0, T0, T1, 0);
+			if (csh)
+				OP(RV_SRLI, T0, T0, 0, csh);
+			if (csh + 8 * (int)n < 32)
+				norm_from(g, T0, T0, n == 1 ? t_uint_bits(8) : t_uint_bits(16));
+			if (sgn)
+				norm(g, T0, t);
+			put(g, &d, 0, T0);
+			return;
+		}
 		/* t1 <- the operand (negated for sub) in place, under the mask */
 		if (v.kind == V_IMM && csh >= 0) {
 			rv_li(T, T1, (((uint32_t)(sub ? -v.imm : v.imm) & mask) << csh));
@@ -2361,10 +2391,10 @@ static void gen_atomic(struct cg *g, const struct ir_insn *in)
 		int need_gp = !((op == IR_OR && in->aux != IRI_ATOMIC_SWAP) && d.kind == V_NONE);
 		if (need_gp) {
 			if (csh >= 0) {
-				rv_li(T, X_GP, fm);
+				rv_li(T, XG, fm);
 			} else {
-				rv_li(T, X_GP, mask);
-				OP(RV_SLL, X_GP, X_GP, X_TP, 0);
+				rv_li(T, XG, mask);
+				OP(RV_SLL, XG, XG, X_TP, 0);
 			}
 		}
 		int zero_swap = in->aux == IRI_ATOMIC_SWAP && v.kind == V_IMM && ((uint64_t)v.imm & mask) == 0;
@@ -2372,7 +2402,7 @@ static void gen_atomic(struct cg *g, const struct ir_insn *in)
 			/* one AMO: or with the other bytes' bits 0, and with them 1;
 			 * a swap of 0 is an and of the field's complement */
 			if (op == IR_AND || zero_swap) {
-				OP(RV_XORI, T0, X_GP, 0, -1);
+				OP(RV_XORI, T0, XG, 0, -1);
 				OP(RV_OR, T1, T1, T0, 0);
 			}
 			OP(op == IR_OR && !zero_swap ? RV_AMOOR : RV_AMOAND, d.kind == V_NONE ? X_ZERO : T0, T2, T1, 0);
@@ -2380,7 +2410,7 @@ static void gen_atomic(struct cg *g, const struct ir_insn *in)
 				/* the new field (the old one for a swap) from the old word */
 				if (!zero_swap)
 					OP(op == IR_OR ? RV_OR : RV_AND, T0, T0, T1, 0);
-				OP(RV_AND, T0, T0, X_GP, 0);
+				OP(RV_AND, T0, T0, XG, 0);
 				if (csh > 0)
 					OP(RV_SRLI, T0, T0, 0, csh);
 				else if (csh < 0)
@@ -2403,7 +2433,7 @@ static void gen_atomic(struct cg *g, const struct ir_insn *in)
 			OP(RV_XOR, X_RA, X_RA, T0, 0);
 		}
 		/* merge under the mask: t0 ^ ((t0 ^ new) & mask) */
-		OP(RV_AND, X_RA, X_RA, X_GP, 0);
+		OP(RV_AND, X_RA, X_RA, XG, 0);
 		OP(RV_XOR, X_RA, X_RA, T0, 0);
 		OP(RV_SC_W, X_RA, T2, X_RA, 0);
 		rv_b(T, RV_BNE, X_RA, X_ZERO, l);
@@ -2411,7 +2441,7 @@ static void gen_atomic(struct cg *g, const struct ir_insn *in)
 		if (d.kind != V_NONE) {
 			if (in->aux != IRI_ATOMIC_SWAP)
 				OP(RV_ADD, T0, T0, T1, 0);
-			OP(RV_AND, T0, T0, X_GP, 0);
+			OP(RV_AND, T0, T0, XG, 0);
 			if (csh > 0)
 				OP(RV_SRLI, T0, T0, 0, csh);
 			else if (csh < 0)
@@ -2428,7 +2458,7 @@ static void gen_atomic(struct cg *g, const struct ir_insn *in)
 		R->masked_atomics++;
 	struct addr a = addr_of(g, &in->a[0], T2);
 	reach(g, &a, n > 4 ? 8 : wn, T2);
-	rv_csr(T, RV_CSRRCI, X_GP, 0, RV_CSR_MSTATUS, 8);
+	rv_csr(T, RV_CSRRCI, XG, 0, RV_CSR_MSTATUS, 8);
 	switch (in->aux) {
 	case IRI_ATOMIC_LOAD:
 		for (uint32_t w = 0; w < words; w++) {
@@ -2493,7 +2523,7 @@ static void gen_atomic(struct cg *g, const struct ir_insn *in)
 		}
 		break;
 	}
-	rv_csr(T, RV_CSRRW, X_ZERO, X_GP, RV_CSR_MSTATUS, 0);
+	rv_csr(T, RV_CSRRW, X_ZERO, XG, RV_CSR_MSTATUS, 0);
 }
 
 static void gen_muldiv(struct cg *g, const struct ir_insn *in);
@@ -3073,6 +3103,10 @@ void rv_remat(struct cg *g, arena *tmp)
 						uint32_t es = align_up(at->a->size, at->a->align);
 						a = g->remat[in->a[0].reg] + (uint32_t)in->a[1].imm * es;
 					}
+				} else if (in->op == IR_COPY && T->rvx->gpbase && in->a[0].kind == IRO_REG &&
+					   in->a[0].reg < f->nregs && g->remat[in->a[0].reg]) {
+					/* a copy of one, when gp makes its uses free (§5) */
+					a = g->remat[in->a[0].reg];
 				}
 				if (a) {
 					g->remat[r] = a;
@@ -3104,7 +3138,8 @@ void rv_gen_insn(struct cg *g, uint32_t b, uint32_t i)
 	}
 	/* a constant address in SRAM, made where it is used (§6.2) */
 	if (in->dst != IR_NONE && g->remat && g->remat[in->dst] &&
-	    (in->op == IR_GLOBAL || in->op == IR_FIELD || in->op == IR_PAYLOAD || in->op == IR_ELEM))
+	    (in->op == IR_GLOBAL || in->op == IR_FIELD || in->op == IR_PAYLOAD || in->op == IR_ELEM ||
+	     in->op == IR_COPY))
 		return;
 	if (in->op == IR_AND && (g->skip_next = bit_test(g, b, i, next)) != 0)
 		return;
@@ -3471,11 +3506,11 @@ void rv_gen_insn(struct cg *g, uint32_t b, uint32_t i)
 		}
 		/* mkslice: the address of element lo, and hi - lo */
 		struct val l = val_of(g, &in->a[1], t_uint_bits(32)), h = val_of(g, &in->a[2], t_uint_bits(32));
-		rv_mv(g->T, X_GP, T0);
+		rv_mv(g->T, XG, T0);
 		struct val nv = val_none();
 		int rl = bin32(g, IR_SUB, &nv, &h, &l);
 		rv_mv(g->T, X_TP, rl);
-		put2(g, &d, X_GP, X_TP);
+		put2(g, &d, XG, X_TP);
 		break;
 	}
 	case IR_LOAD:

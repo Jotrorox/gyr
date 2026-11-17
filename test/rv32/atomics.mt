@@ -3,7 +3,8 @@
 // add, sub, or, and and swap are one AMO each (amoadd.w of the negated
 // operand for sub; swap's old value is its result); a byte's and a halfword's run an lr.w/sc.w loop on the
 // word that holds them under the field's mask; an 8-byte atomic, as on
-// every part, runs with interrupts masked (csrrci gp, mstatus ; …; csrrs).
+// every part, runs with interrupts masked (csrrci t3, mstatus ; …; csrrs:
+// t3, as gp holds the statics' base, docs/rv32.md §5).
 // atomics_noa.mt is the same program on the part without A, every
 // read-modify-write masked. atomics.run.sim checks the values.
 static w: Atomic<u32> = Atomic.new(10)

@@ -1,5 +1,5 @@
-test      esp32c3.mt (esp32c3, 3 tests, 320 bytes of flash)
-ok        passes   1411 cycles
+test      esp32c3.mt (esp32c3, 3 tests, 300 bytes of flash)
+ok        passes   1243 cycles
 FAIL      fails    assertion failed at esp32c3.mt:13:5
 FAIL      divides  trap div_zero at esp32c3.mt:20:13
 result    1 passed, 2 failed

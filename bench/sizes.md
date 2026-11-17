@@ -22,11 +22,11 @@ only, the blink the RP2040's (whose registers the part has).
 
 | | program | ATtiny85 | RP2040 | RP2350 | RISC-V | RV32E | line | RISC-V line | measured by | enforced by |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|---|
-| `blink` | Blink: the LED on GPIO25 every 500 ms, flashed by copy (`test/hw/rp2350/blink`, `test/hw/rp2040/blink`) | 26 (`bench/blink.mt`; Phase 1's line, 120) | 500 | **264** | 364 | 308 | 400 | 400 | `mote size test/hw/rp2350/blink` | `test/rp2350/run.sh` |
-| `echo` | UART echo with ring buffer, on the full executor, the parts' default (`test/hw/echo`; docs/hw.md §13) | — (soft UART over USI, line 400: not built) | 1076 | **864** | 1004 | 876 | 900 | 1004 | `mote size test/hw/echo --target rp2350` | `test/rp2350/run.sh` |
-| `echo_micro` | the same echo on the micro executor (two cooperative tasks and one interrupt: the micro executor's kind of program) | — | 1008 | 820 | 940 | 876 | — | — | `mote size test/hw/echo --target rp2350 --exec micro` | — |
-| `three` | 3 cooperative tasks + 2 ISRs, on the full executor (`test/exec/full/three/three.mt`) | — (line 400, micro executor) | 2412 | **2188** | 2820 | 2852 | 3072 | 3072 | `mote size --target rp2350 three.mt` in `test/exec/full/three` | `test/exec/full/run.sh` |
-| `gate` | WS2812 on 2 cores, 16 LEDs: the Phase 2 gate (task 42, docs/hw.md §14), the concept's two-core example `std/drivers/ws2812/examples/two_cores.mt`: core 1 drives the strip through the ws2812 driver (PIO) from the `Spsc` core 0's animate task fills and logs each frame, core 0's console task echoes UART0; per core on the RP2350: core 0 1652, core 1 840, shared 452; on the RP2040: core 0 1700, core 1 832, shared 636; on the Hazard3 cores: core 0 2160, core 1 1024, shared 416 | — | 3168 | **2944** | 3600 | - | 4096 | 4096 | `mote size std/drivers/ws2812/examples/two_cores.mt` | `test/rp2350/run.sh`, `test/drivers/ws2812/run.sh` |
+| `blink` | Blink: the LED on GPIO25 every 500 ms, flashed by copy (`test/hw/rp2350/blink`, `test/hw/rp2040/blink`) | 26 (`bench/blink.mt`; Phase 1's line, 120) | 500 | **264** | 300 | 256 | 400 | 400 | `mote size test/hw/rp2350/blink` | `test/rp2350/run.sh` |
+| `echo` | UART echo with ring buffer, on the full executor, the parts' default (`test/hw/echo`; docs/hw.md §13) | — (soft UART over USI, line 400: not built) | 1076 | **864** | 824 | 812 | 900 | 824 | `mote size test/hw/echo --target rp2350` | `test/rp2350/run.sh` |
+| `echo_micro` | the same echo on the micro executor (two cooperative tasks and one interrupt: the micro executor's kind of program) | — | 1008 | 820 | 816 | 812 | — | — | `mote size test/hw/echo --target rp2350 --exec micro` | — |
+| `three` | 3 cooperative tasks + 2 ISRs, on the full executor (`test/exec/full/three/three.mt`) | — (line 400, micro executor) | 2412 | **2188** | 2512 | 2752 | 3072 | 3072 | `mote size --target rp2350 three.mt` in `test/exec/full/three` | `test/exec/full/run.sh` |
+| `gate` | WS2812 on 2 cores, 16 LEDs: the Phase 2 gate (task 42, docs/hw.md §14), the concept's two-core example `std/drivers/ws2812/examples/two_cores.mt`: core 1 drives the strip through the ws2812 driver (PIO) from the `Spsc` core 0's animate task fills and logs each frame, core 0's console task echoes UART0; per core on the RP2350: core 0 1652, core 1 840, shared 452; on the RP2040: core 0 1700, core 1 832, shared 636; on the Hazard3 cores: core 0 1836, core 1 1022, shared 406 | — | 3168 | **2944** | 3264 | - | 4096 | 4096 | `mote size std/drivers/ws2812/examples/two_cores.mt` | `test/rp2350/run.sh`, `test/drivers/ws2812/run.sh` |
 | `rehearsal` | the gate's first rehearsal `test/rp2040/gate` (one core, the micro executor, a data stack, a log) | — | 1876 | 1548 | - | - | 4096 | - | `mote size test/rp2040/gate --target rp2350` | `test/rp2350/run.sh` |
 | `rehearsal_full` | the rehearsal on the full executor | — | 2176 | 1864 | - | - | 4096 | - | `mote size test/rp2040/gate --target rp2350 --exec full` | `test/rp2350/run.sh` |
 | `two_cores` | the rehearsal on two cores (`test/rp2350/two_cores`, docs/cores.md §10): core 0 an animate and a console task on the full executor, core 1 driving 16 WS2812 pixels by PIO from the `Spsc` ring core 0 fills; line per core in `mote size` | — | 3048 | **2820** | - | - | 4096 | - | `mote size test/rp2350/two_cores --target rp2350` | `test/rp2350/run.sh` |
@@ -34,7 +34,7 @@ only, the blink the RP2040's (whose registers the part has).
 Where the Hazard3 cores' image is larger than the M33s' (one line a row):
 
 - `blink`: no load from a literal pool: each register's address is `lui` and an offset, 4 to 8 bytes where Thumb-2 loads it in 2 from a pool word the program shares; the IMAGE_DEF carries an ENTRY_POINT item (12 bytes), which an Arm image's vector table makes unnecessary.
-- `echo`: the same constants, and the trap entry, which stacks in software the registers the Cortex-M33 stacks in hardware (80 bytes against an Arm handler's none); over the concept's 900 bytes: the RISC-V line is its size until the backend closes the gap (open, docs/hw.md §17).
+- `echo`: the same constants, and the trap entry, which stacks in software the registers the Cortex-M33 stacks in hardware (32 bytes against an Arm handler's none); under the concept's 900 bytes since the backend's size work (gp as the statics' base, the scratch registers in the compressed set, docs/hw.md §17).
 - `echo_micro`: as `echo`.
 - `three`: as `echo`; the full executor's run loop and its atomics (`amoor.w` on the word around a byte, with its shift) are larger than Thumb-2's `ldrexb`/`strexb` and literal loads.
 - `gate`: as `three`, and core 1's PIO program load and the driver's pixel loop, whose register addresses are each a `lui`.
@@ -49,11 +49,11 @@ sides. The ratio is Mote / C. The notes on what makes each difference are in
 
 | program | ATtiny85 | avr-gcc | ratio | RP2040 | arm-gcc | ratio | RP2350 | m33-gcc | ratio | RV32 | rv-gcc | ratio | no C | rv-gcc | ratio | no Zb | rv-gcc | ratio | RV32E | rv-gcc | ratio |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| blink | 26 | 80 | 0.33 | 244 | 300 | 0.81 | 264 | 276 | 0.96 | 304 | 264 | 1.15 | 360 | 352 | 1.02 | 308 | 266 | 1.16 | 312 | 270 | 1.16 |
-| counter | 30 | 80 | 0.38 | 256 | 332 | 0.77 | 264 | 296 | 0.89 | 324 | 274 | 1.18 | 392 | 376 | 1.04 | 328 | 276 | 1.19 | 332 | 280 | 1.19 |
-| uart | 114 | 162 | 0.70 | 366 | 442 | 0.83 | 382 | 394 | 0.97 | 478 | 438 | 1.09 | 582 | 598 | 0.97 | 478 | 442 | 1.08 | 502 | 434 | 1.16 |
-| checksum | 76 | 120 | 0.63 | 304 | 384 | 0.79 | 316 | 340 | 0.93 | 388 | 324 | 1.20 | 464 | 432 | 1.07 | 392 | 328 | 1.20 | 396 | 332 | 1.19 |
-| debounce | 34 | 90 | 0.38 | 292 | 356 | 0.82 | 308 | 308 | 1.00 | 372 | 312 | 1.19 | 448 | 428 | 1.05 | 376 | 314 | 1.20 | 380 | 318 | 1.19 |
+| blink | 26 | 80 | 0.33 | 244 | 300 | 0.81 | 264 | 276 | 0.96 | 248 | 264 | 0.94 | 352 | 352 | 1.00 | 252 | 266 | 0.95 | 256 | 270 | 0.95 |
+| counter | 30 | 80 | 0.38 | 256 | 332 | 0.77 | 264 | 296 | 0.89 | 260 | 274 | 0.95 | 384 | 376 | 1.02 | 264 | 276 | 0.96 | 268 | 280 | 0.96 |
+| uart | 114 | 162 | 0.70 | 366 | 442 | 0.83 | 382 | 394 | 0.97 | 398 | 438 | 0.91 | 574 | 598 | 0.96 | 398 | 442 | 0.90 | 418 | 434 | 0.96 |
+| checksum | 76 | 120 | 0.63 | 304 | 384 | 0.79 | 316 | 340 | 0.93 | 348 | 324 | 1.07 | 456 | 432 | 1.06 | 348 | 328 | 1.06 | 356 | 332 | 1.07 |
+| debounce | 34 | 90 | 0.38 | 292 | 356 | 0.82 | 308 | 308 | 1.00 | 304 | 312 | 0.97 | 440 | 428 | 1.03 | 308 | 314 | 0.98 | 312 | 318 | 0.98 |
 
 ## The ESP32-C3
 
@@ -68,15 +68,15 @@ held to `bench/gates.txt`'s `c3_beacon` line; the others are recorded.
 
 | | program | ESP32-C3 | application image | measured by |
 |---|---|---:|---:|---|
-| `c3_blink` | Blink: the SuperMini's LED (GPIO8) every 500 ms on the executor | 1724 | 67328 | `mote size --target esp32c3 blink.mt` |
+| `c3_blink` | Blink: the SuperMini's LED (GPIO8) every 500 ms on the executor | 1468 | 67072 | `mote size --target esp32c3 blink.mt` |
 | `c3_echo` | UART echo with ring buffer, the receiver asleep on its interrupt | 1112 | 66720 | `mote size --target esp32c3 echo.mt` |
-| `c3_sensor` | log_temp: the SHT40 driver on I2C0, the log on the USB-Serial-JTAG console | 2016 | 67632 | `mote size --target esp32c3 sht40.mt` |
-| `c3_tasks` | 3 cooperative tasks + 2 ISRs on the full executor | 3789 | 69392 | `mote size --target esp32c3 --exec full three.mt` |
-| `c3_beacon` | The BLE beacon (Phase 3 gate): the SHT40, a Sample advertised over Espressif's controller and COBS-framed on the console; Mote's bytes beside the blob | 18458 | 403312 | `mote size` of `test/hw/esp32c3/beacon`, its `mote code` line |
+| `c3_sensor` | log_temp: the SHT40 driver on I2C0, the log on the USB-Serial-JTAG console | 1988 | 67600 | `mote size --target esp32c3 sht40.mt` |
+| `c3_tasks` | 3 cooperative tasks + 2 ISRs on the full executor | 3533 | 69136 | `mote size --target esp32c3 --exec full three.mt` |
+| `c3_beacon` | The BLE beacon (Phase 3 gate): the SHT40, a Sample advertised over Espressif's controller and COBS-framed on the console; Mote's bytes beside the blob | 18202 | 403056 | `mote size` of `test/hw/esp32c3/beacon`, its `mote code` line |
 
-The beacon's 18458 bytes are 11302 of the program (the executor, drivers.ble,
+The beacon's 18202 bytes are 11274 of the program (the executor, drivers.ble,
 the SHT40 driver, the I2C and console HAL, std.bytes, the startup and runtime)
-and 7156 of the modules that bind the blob (the blob OS layer, the controller's
+and 6928 of the modules that bind the blob (the blob OS layer, the controller's
 binding and its generated `c.esp_ble`); the blob itself, Espressif's archives
 and the layer's C half, is on `mote size`'s `linked C objects` line, about
 320 KB. doc.pdf's line for the beacon is 6 KB beside the blob: not met
@@ -95,4 +95,4 @@ them. The plan's line is 12 KB of Mote code; it is not met (docs/wifi.md §8).
 
 | | program | Mote code | line | stack's RAM | blob | blob heap | flash | measured by |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `http` | the web server: 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive, the 10 s timeout | 80130 | 12288 (not met) | 79137 | 378126 | 98304 | 465612 | `mote size web.mt` in `test/hw/esp32c3/web` |
+| `http` | the web server: 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive, the 10 s timeout | 79618 | 12288 (not met) | 79137 | 378126 | 98304 | 465100 | `mote size web.mt` in `test/hw/esp32c3/web` |

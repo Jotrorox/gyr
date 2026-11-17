@@ -4,7 +4,10 @@
 // while unclocked, or held in reset by the HMAC's reset (SHA needs the
 // digital signature's and the HMAC's clear as well as its own), a store
 // or a load of H_MEM while it is busy, the DMA mode, SHA-1, and an offset
-// with no register, loaded and stored.
+// with no register, loaded and stored. START and the access that must
+// find the block busy run from SRAM (#[ram]), so that no XIP miss of the
+// flash cache (168 cycles) comes between them and outlasts the block's
+// 80 cycles, wherever the code lands.
 
 reg SHA_NONE @0x6003B030 : u32
 
@@ -28,13 +31,24 @@ fn sha_held_by_hmac() {
     SHA_MODE = 2
 }
 
+#[ram]
+fn start_then_store() {
+    SHA_START = 1
+    SHA_M_MEM0 = 0
+}
+
+#[ram]
+fn start_then_load() -> u32 {
+    SHA_START = 1
+    SHA_H_MEM0 as u32
+}
+
 #[test]
 // error@+1: test sha_store_while_busy: the simulator stopped with an error
 fn sha_store_while_busy() {
     sha_on()
     SHA_MODE = 2
-    SHA_START = 1
-    SHA_M_MEM0 = 0
+    start_then_store()
 }
 
 #[test]
@@ -42,8 +56,7 @@ fn sha_store_while_busy() {
 fn sha_load_while_busy() {
     sha_on()
     SHA_MODE = 2
-    SHA_START = 1
-    assert(SHA_H_MEM0 as u32 != 1)
+    assert(start_then_load() != 1)
 }
 
 #[test]

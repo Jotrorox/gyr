@@ -1206,18 +1206,16 @@ static int build_thumb(const struct opts *o, struct program *p)
 }
 
 /* mote build --lib (docs/export.md §2): the program's exports as an
- * archive (or object) and a header, for a Thumb part. Returns 1 when an
+ * archive (or object) and a header, for a Thumb or RV32 part. Returns 1 when an
  * output could not be written or the program is not a library. */
 static int build_lib(const struct opts *o, struct program *p)
 {
 	const struct manifest *m = p->manifest;
 	if (!m || !thumb_target(m)) {
-		int rv = m && m->arch && !strncmp(m->arch, "Rv32", 4);
 		error_plain("build --lib: the %s is %s, and --lib makes ELF objects for a C toolchain of a "
-			    "Thumb part (rp2040, rp2350)%s; docs/export.md §%s", m ? m->name : "target",
-			    rv ? "an RV32 part" : m && m->arch && !strncmp(m->arch, "Avr", 3) ? "an AVR part"
-			    : "not a part", rv ? "; the RV32 backend's objects are a follow-up" : "",
-			    rv ? "7" : "2");
+			    "Thumb or RV32 part (rp2040, rp2350, rv32full, …); docs/export.md §2",
+			    m ? m->name : "target",
+			    m && m->arch && !strncmp(m->arch, "Avr", 3) ? "an AVR part" : "not a part");
 		return 0;
 	}
 	if (p->c && p->c->nfiles) {

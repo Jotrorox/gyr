@@ -1,0 +1,7 @@
+# mote: sim main.mt --profile --until 2ms
+# The profile of a program that calls C on an RV32 part (docs/cabi.md §7,
+# docs/rv32.md §14): each call stub under the extern function's name,
+# checked against mote timing (which has it unbounded); the stub is a tail
+# jump, so its line holds the C function's cycles too, and only a C
+# function C calls (crc32_update) has a line of its own, under its name and
+# object, measured and checked against nothing.

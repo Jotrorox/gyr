@@ -10,6 +10,8 @@
 #include "diag.h"
 #include "elf.h"
 #include "manifest.h"
+#include "rv32.h"
+#include "sim_rv32.h"
 #include "stack.h"
 #include "thumb.h"
 #include "types_impl.h"
@@ -297,8 +299,9 @@ static void header(struct dbuf *b, const char *hname, const char *oname, const c
 		say(b, "\n/* A check of the Mote code failed: code 1 overflow, 2 division by zero,\n"
 		    " * 3 shift, 4 bounds, 5 unreachable, 6 cancelled, 7 unwrap; pc the address\n"
 		    " * of the check. The library's own mote_trap is weak and returns, and the\n"
-		    " * library then resets the part (AIRCR.SYSRESETREQ); define it to do\n"
-		    " * otherwise. */\nvoid mote_trap(uint32_t code, uint32_t pc);\n");
+		    " * library then resets the part (%s); define it to do\n"
+		    " * otherwise. */\nvoid mote_trap(uint32_t code, uint32_t pc);\n",
+		    img->rv ? "the manifest's RESET store" : "AIRCR.SYSRESETREQ");
 	}
 	if (S->n) {
 		say(b, "\n#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n");
@@ -353,7 +356,8 @@ int export_write(struct thumb_image *img, const char *out, FILE *report)
 	const char *root = any && any->fn ? base_name(diag_file(any->fn->nsp.file)->name) : "?";
 	struct obj_file o;
 	struct dbuf ob = {&a, NULL, 0, 0}, ab = {&a, NULL, 0, 0}, hb = {&a, NULL, 0, 0};
-	if (thumb_object(img, &a, root, &o) != 0 || obj_encode(&o, &ob) != 0)
+	if ((img->rv ? rv32_object(img, &a, root, &o) : thumb_object(img, &a, root, &o)) != 0 ||
+	    obj_encode(&o, &ob) != 0)
 		goto done;
 	const char *syms[EXPORT_MAX + 1];
 	uint32_t nsyms = 0;
@@ -379,8 +383,12 @@ int export_write(struct thumb_image *img, const char *out, FILE *report)
 		goto done;
 
 	/* the summary (docs/export.md §2) */
-	fprintf(report, "%s: %s for the %s (%s, soft-float AAPCS)\n", base_name(out), oname, img->m->name,
-		img->v8m ? "ARMv8-M Main" : "ARMv6-M");
+	if (img->rv)   /* docs/export.md §7 */
+		fprintf(report, "%s: %s for the %s (%s, %s)\n", base_name(out), oname, img->m->name,
+			img->m->riscv.isa.text, (img->rv & RV_E) ? "ilp32e" : "ilp32");
+	else
+		fprintf(report, "%s: %s for the %s (%s, soft-float AAPCS)\n", base_name(out), oname,
+			img->m->name, img->v8m ? "ARMv8-M Main" : "ARMv6-M");
 	fprintf(report, " ");
 	for (uint32_t k = 0; k < o.nsects; k++)
 		fprintf(report, " %s %u", o.sects[k].name, o.sects[k].size);

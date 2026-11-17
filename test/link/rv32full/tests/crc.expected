@@ -1,0 +1,4 @@
+test      crc.mt (rv32full, 1 test, 708 bytes of flash)
+ok        check_value  10707 cycles
+result    1 passed, 0 failed
+--- exit 0

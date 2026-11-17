@@ -1,0 +1,21 @@
+flash 1000 of 2097152 bytes, ram 8 of 270320 bytes (+16 reserved), stack 1056 bytes from 0x20041ff0
+   size  addr        function
+    228  0x100000c6  hal.devices.rv32full.clock_init
+    158  0x10000028  main
+     66  0x10000210  __trap
+     40  0x10000000  __reset
+     36  0x100001b4  mix
+     16  0x10000200  mote_report
+     10  0x100001f6  bump
+     10  0x100001aa  crc32
+     10  0x100001ec  crc32_calls
+     10  0x100001d8  fold
+     10  0x100001e2  report
+      4  0x10000252  __trap_overflow
+   size  addr        static
+      4  0x10000258  (.data image) (flash)
+linked C objects: 3, 396 bytes of flash, 4 of data, 4 of bss
+  libcrc.a(crc32.o)                    58 flash      4 data      4 bss
+  libcrc.a(crc32_update_table.o)      118 flash      0 data      0 bss
+  libfold.a(fold.o)                   220 flash      0 data      0 bss
+--- exit 0

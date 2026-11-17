@@ -664,6 +664,39 @@ static void emit_trap(struct thumb *T)
 	rv_j(T, hang);
 }
 
+/* A library's __trap (docs/rv32.md §15, docs/export.md §5): the code in
+ * a0, the faulting jal's address in a1, a call of mote_trap through
+ * __trap_hook (auipc t0 ; addi t0 ; jalr zero, 0(t0): the pair is
+ * relocated against the global symbol, so a C definition wins), then the
+ * reset. mote_trap's own definition, weak in the object, returns. */
+static void emit_trap_lib(struct thumb *T)
+{
+	struct thumb_fn *self = T->cur;
+	struct thumb_fn *hook = thumb_part(T, "mote_trap", THF_RUNTIME);
+	uint32_t hi = thumb_part_index(T, hook);
+	struct thumb_fn *ven = thumb_part(T, "__trap_hook", THF_RUNTIME);
+	uint32_t vsym = thumb_sym(T, TS_FN, thumb_part_index(T, ven));
+	T->img->trap_hook = hi;
+	hook->vector = ven->vector = -1;
+	T->cur = self;
+	uint32_t hang = thumb_label(T);
+	E(RV_ADDI, A1, X_RA, 0, -4);            /* the jal that called the stub */
+	rv_call(T, vsym);
+	if (T->m->rvhal.reset_reg) {
+		rv_li(T, T0, T->m->rvhal.reset_reg);
+		rv_li(T, T1, T->m->rvhal.reset_value);
+		E(RV_SW, 0, T0, T1, 0);
+	}
+	rv_place(T, hang);
+	rv_j(T, hang);
+	T->cur = ven;
+	rv_la(T, T0, thumb_sym(T, TS_HOOK, hi), 0);
+	E(RV_JALR, X_ZERO, T0, 0, 0);
+	T->cur = hook;
+	E(RV_JALR, X_ZERO, X_RA, 0, 0);
+	T->cur = self;
+}
+
 /* The trap entry (docs/rv32.md §4): the caller-saved registers and the
  * code generator's gp and tp on the stack; then, for the external
  * interrupt, Xh3irq's loop: meinext names the next request to serve, four
@@ -1043,7 +1076,10 @@ void rv_emit_runtime(struct thumb *T)
 			} else if (fn->vector == -202) {
 				emit_guard(T);
 			} else if (fn->vector == -2) {
-				emit_trap(T);
+				if (T->img->lib)
+					emit_trap_lib(T);
+				else
+					emit_trap(T);
 			} else if (fn->vector <= -3) {
 				int reason = -3 - fn->vector;
 				E(RV_ADDI, A0, X_ZERO, 0, trap_codes[reason]);

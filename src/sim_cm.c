@@ -216,6 +216,11 @@ static int bus_read(struct cms *s, struct cm_core *c, uint32_t addr, unsigned si
 		return -1;
 	}
 	const struct cm_region *g = &s->m.regions[r];
+	if (cms_maskrom_missing(s, r)) {
+		snprintf(s->why, sizeof s->why, "%s load from 0x%08" PRIx32 " in the mask ROM (%s), which the "
+			 "simulator has not loaded", size_word(size), addr, g->name);
+		return -1;
+	}
 	*extra = (int)g->cost - 2 + (int)access_extra(s, r, addr);
 	if (g->kind == CM_MEM_PERIPH) {
 		struct cms_periph *p = &s->periph[g->periph];
@@ -302,6 +307,11 @@ static int fetch16(struct cms *s, uint32_t addr, uint16_t *hw, unsigned *extra)
 		return -1;
 	}
 	const struct cm_region *g = &s->m.regions[r];
+	if (cms_maskrom_missing(s, r)) {
+		snprintf(s->why, sizeof s->why, "instruction fetch from 0x%08" PRIx32 " in the mask ROM (%s), "
+			 "which the simulator has not loaded", addr, g->name);
+		return -1;
+	}
 	const uint8_t *b = s->mem[r] + (addr - g->base);
 	*hw = (uint16_t)(b[0] | b[1] << 8);
 	*extra += access_extra(s, r, addr);
@@ -2423,6 +2433,8 @@ enum cms_stop cms_step(struct cms *s)
 				cms_rv_exec(s, c);
 			else
 				exec(s, c);
+			if (s->maskrom)
+				cms_maskrom_step(s, c->ipc, c->pc);
 			s->in_insn = 0;
 			if (s->exact)
 				exact_until(s, c->t);

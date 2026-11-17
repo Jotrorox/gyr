@@ -22,6 +22,7 @@ is the short version of the rules both of them set.
 | pick the executor of `async fn main` (else `[std] exec` in mote.toml, else the part's default), and of core N's block (else `[core.N] exec`, else the image's) | `--exec full\|micro`, `--exec N=full\|micro` on any command |
 | the priority executors' Done lines on the RP2040 and the RP2350: a high task's cycles after each edge under a spinning task (≤ 350), none without the attribute, the three-level stack against the watermark, the cost of one high task, stack and profiles locked | `test/exec/prio/run.sh ./mote .` (`UPDATE=1` rewrites `test/exec/prio/expected/`) |
 | the full executor's Done lines on each part of its TARGETS (the RP2040 and the RP2350): 3 tasks + 2 ISRs ≤ 3 KB, idle > 99 % asleep, the storm, the server and select, profiled, with --tasks, --events, stack and timing locked | `test/exec/full/run.sh ./mote .` (`UPDATE=1` rewrites `test/exec/full/expected/`) |
+| the simulator's network device (docs/sim_net.md): std.net on the ESP32-C3 (and briefly on the RP2350's Hazard3 cores) against test/net/netclient.c over a socket pair in lockstep (its DHCP server, four pings, a TCP echo over 32 connections at once, 60 s of malformed frames with no trap and the write hook silent, a ping and a connection after), the RAM at 16 connections ≤ 30 KB / the same over a Linux TAP interface (CI's `net-tap`; skips elsewhere) / a program with a host | `sh test/net/host/run.sh ./mote .` (`UPDATE=1` rewrites `test/net/host/expected/`), `sh test/net/host/run.sh ./mote . tap`, `./mote sim PROG.mt --target esp32c3 --net fd:N\|tap:NAME` |
 | std.net, Mote's own TCP/IP stack (docs/net.md): its tests against the mock device (ARP, IPv4, ICMP, UDP, TCP's state table and timers, DHCP) / its RAM at 16 connections ≤ 30 KB as `mote size`'s `net` line prints it, the echo server over the loopback device and a lossy one on the executor, 5244 malformed frames with no trap and the write hook silent, the stack's code against its budget | `./mote test std/net`, `sh test/net/run.sh ./mote .` (`UPDATE=1` rewrites `test/net/expected/`), `./mote size --driver std/net` |
 | each data stack (proven or checked), its share of `[memory] data` and its growing arrays | `./mote size --stacks FILE` |
 | every data-stack program on the ATmega328P, the RP2040 and the RP2350, write hook on | `test/stacks/run.sh ./mote .` |
@@ -68,6 +69,7 @@ is the short version of the rules both of them set.
 | run an image on RV32 cores (docs/sim_rv32.md: a `.machine` record with `arch rv32 [e] [no_a] [zb]`, `irqc none\|xh3irq\|c3`, `timing hazard3\|c3`, or `core N rv32 …` beside an Arm core; `--trace`, `--disasm` as llvm-objdump prints, `--vcd`, scripts and the write hook as for Cortex-M) / its single-instruction table and the mixed Hazard3 + Cortex-M33 test / reassemble its test programs and compare `--disasm` with llvm-objdump (Homebrew LLVM and lld; not in the suite) | `./mote sim PROG.hex\|PROG.bin --machine test/sim/rv32/hazard3.machine [SCRIPT.sim]`, `build-sh/test_sim_rv32 test/sim/rv32/isa.txt`, `test/sim/rv32/assemble.sh` |
 | build and run for a RISC-V part (docs/rv32.md: the RV32 backend, RV32I/E with M, A, C, Zba/Zbb/Zbs as the manifest lists them; the test parts `rv32full`, `rv32noa`, `rv32e` of docs/manifest.md §24.4) / the corpus on a test part: every program built and run with the write hook, `--profile` and `--xip`, exclusions by reason, then cm_corpus / the compressed-form table / the listing against llvm-objdump (skipped without LLVM) | `./mote build FILE --target rv32full [--asm] [-o OUT.hex\|OUT.bin]`, `./mote sim PROG.mt --target rv32full [--profile]`, `mote stack`/`timing`/`size` likewise; `sh test/rv_corpus.sh ./mote . full\|noa\|e`, `build-sh/test_rv32`, `sh test/rv32/objdump.sh ./mote .` |
 | run an image on the ESP32-C3's machine or the ESP32-C6's HP core's, built from the part's manifest (docs/sim_esp.md: SYSTEM's clock, the GPIO matrix and IO MUX, UART0/1, the I2C master on the script's bus, SYSTIMER through the interrupt matrix, the USB-Serial-JTAG with `at T: usbjtag "…"` and `expect usbjtag "…"`, mirrored regions) / print the machine / reassemble test/sim/esp's programs (Homebrew LLVM; not in the suite) | `./mote sim PROG.hex --target esp32c3\|esp32c6 [SCRIPT.sim]`, `./mote sim --target esp32c3 --manifest`, `test/sim/esp/assemble.sh` |
+| the ESP32-C3's mask ROM in the simulator (docs/sim_esp.md §14): Espressif's ELF file, loaded for a program whose link names `[c] symbols` (from `vendor/esp32c3/rom/`) or by `--rom`, its calls in the report / the BLE controller initialised on the simulated C3 up to the stub PHY (docs/blob_osi.md §9) / the ROM's file fetched again and checked (curl; not in the suite) | `./mote sim PROG.mt\|PROG.hex --target esp32c3 [--rom FILE]`, `./test/run.sh test/blob_osi/sim test/sim/esp`, `sh vendor/esp32c3/fetch.sh --check` |
 | the PIO's single-instruction table / its timing over the VCD (the WS2812 widths, the FIFO-empty stall, PIO edges inside the core's stores; the PIO engine's programs loaded by Mote code: WS2812, edges at the cost model's cycles, a UART echo, an input program) / reassemble its test programs (arm-none-eabi; not in the suite) | `build-sh/test_sim_pio test/sim/pio/pio.txt`, `test/sim/pio/timing.sh ./mote .`, `test/sim/pio/assemble.sh` |
 | the cpu engine against PIO: the WS2812 body on the ATmega328P simulator and on PART's (rp2040, default, or rp2350) on the cpu engine, VCD against PART's PIO run (bits, highs and periods within the contract's 62.5 ns, idle low between words), and an input body | `test/program/cpu/compare.sh ./mote . [PART]` |
 | the cpu engine's isr mode on PART (m328p, default, rp2040, rp2350): a 9600-baud transmitter, each bit a timer interrupt's step, decoded, every edge within tolerance, the core asleep, a task running meanwhile (and `--profile` on the m328p); a receiver and a transmitter in isr mode at once, echoing a script's UART | `test/program/cpu/isr.sh ./mote . [PART]` |
@@ -238,7 +240,10 @@ files; §13: the SHA and AES accelerators of `src/sim_esp_accel.c` and the
 random number register), of `src/sim_cm_i2c.c` (the script's I2C bus and mock sensors on
 the Cortex-M and RV32 machine), of mirrored regions and of the machine
 `mote sim --target` builds from a RISC-V part's manifest, with the
-ESP32-C6's HP core (§11); docs/manifest.md §24-§26 are the spec of a
+ESP32-C6's HP core (§11), and its §14 of `src/sim_rom.c` (a part's mask
+ROM: the ELF file `MASK_ROM`, docs/manifest.md §30, names, loaded when a
+program calls into it or by `--rom`, its calls in the report, the
+machine record's `maskrom`); docs/manifest.md §24-§26 are the spec of a
 RISC-V part's manifest facts (`RISCV`, `MIRRORS`, `IRQ_MATRIX`,
 `IRQ_ENABLES`, `RESET`, `CONSOLE`, regs.mt from Espressif's SVD, the ESP
 family's HAL files, what the RV32 backend builds for the ESP parts, §24.9;
@@ -369,6 +374,12 @@ state table and timers, the DHCP client, the handles `TcpListener`,
 `ct_toml_net` in `src/comptime_io.c`, `modules_configure` in
 `src/modreq.c`) and of the `net` line of `mote size` (`print_net`,
 `src/thumb_out.c`), with `test/net/`;
+`docs/sim_net.md` is the spec of `src/sim_net.c` (the simulator's network
+device `netdev`: its registers, receive FIFO and interrupt; its hosts,
+`mote sim --net fd:N` in lockstep with the machine's time and `--net
+tap:NAME` on Linux paced to the wall clock), of `SIM_BLOCKS` (docs/
+manifest.md §31), of the RP2350's `simnet.mt` and `hal.netdev`, and of
+`test/net/netclient.c` and `test/net/host/` with the CI job `net-tap`;
 `docs/deps.md` is the spec of `src/deps.c` (`[deps]`: path and git
 dependencies, `use drivers.x` reaching them first, the git cache, the
 `[[dep]]` entries of `mote.lock`, `--locked`, `mote check --deps`, and

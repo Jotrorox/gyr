@@ -1,5 +1,6 @@
 stop      until (asleep, wfi)
 time      3360000000 cycles (21.000 s), 7439844 executed, 3352496870 asleep (20.953 s)
+maskrom   esp32c3_rev3_rom.elf: 32 sections, 393802 bytes; 0 calls into it, 0 instructions executed there
 stack     core 0: 352 bytes (lowest sp 0x3fcde5a0)
 trap      core 0: 4 taken, nested 1 deep
 i2c       SDA GPIO6, SCL GPIO7: 379 transactions, 369 not acknowledged; SCL at most 100.0 kHz (high 5.000 us, low 5.000 us at least)

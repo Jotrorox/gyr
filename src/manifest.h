@@ -223,6 +223,7 @@ struct mf_protect {
 #define MF_MAX_EFUSE_BLOCKS 16
 #define MF_MAX_EFUSE_FIELDS 192
 #define MF_MAX_EFUSE_PURPOSES 16
+#define MF_MAX_ROM_FILE 47       /* MASK_ROM.file's bytes (§30) */
 #define MF_EFUSE_WORDS 8       /* words of a block, at most */
 enum { MF_EF_BOOL, MF_EF_UINT, MF_EF_PARITY, MF_EF_PURPOSE, MF_EF_BYTES, MF_EF_MAC };
 struct mf_efuse_block {
@@ -246,6 +247,16 @@ struct mf_efuse {
 	uint32_t nfields;
 	const char *purposes[MF_MAX_EFUSE_PURPOSES];   /* "" for an unassigned number */
 	uint32_t npurposes;
+};
+
+/* MASK_ROM (§30): the mask ROM's ELF file the simulator loads, by name and
+ * SHA-256, and the regions of MEMORY it fills (a bit per region index,
+ * their mirrors included). */
+struct mf_maskrom {
+	uint8_t present;
+	const char *file;
+	uint8_t sha256[32];
+	uint32_t regions;
 };
 
 struct mf_region {         /* MEMORY */
@@ -405,6 +416,7 @@ struct manifest {
 	uint64_t xosc_hz;           /* XOSC: the crystal (0: none) */
 	struct { uint32_t refdiv, fbdiv, postdiv1, postdiv2; } pll;  /* PLL_SYS: for DEVICE.clock */
 	struct mf_efuse *efuse;     /* EFUSE_TABLE (§29); NULL when the part has none */
+	struct mf_maskrom maskrom;  /* MASK_ROM (§30) */
 	struct mf_claim *claims;    /* every pin the program claims, in program order */
 	uint32_t nclaims;
 };

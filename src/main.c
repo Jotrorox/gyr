@@ -106,6 +106,7 @@ static const char usage_opts2[] =
 	"  --vcd FILE      sim: write the pin timeline as a VCD file (- for stdout)\n"
 	"  --trace         sim: print every instruction and event\n"
 	"  --regions FILE  sim: the write hook's side table (default PROG.regions)\n"
+	"  --net HOST      sim: the network device's host, fd:N or tap:NAME (Linux)\n"
 	"  --disasm        sim: print the image's disassembly instead of running it\n"
 	"  --profile       sim: time every call (and check mote timing's numbers);\n"
 	"                  lsp: each check's time and peak RSS on stderr\n"
@@ -204,6 +205,10 @@ static int parse_args(int argc, char **argv, struct opts *o)
 					: a[2] == 'u' ? &o->until
 					: a[2] == 'v' ? &o->vcd : &o->regions;
 				*dst = argv[++i];
+			} else if (strcmp(a, "--rom") == 0) {   /* docs/sim_esp.md §14 */
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				o->rom = argv[++i];
 			} else if (a[1] == 'I' || a[1] == 'D') {   /* docs/cparse.md §7 */
 				const char *v = a[2] ? a + 2 : i + 1 < argc ? argv[++i] : NULL;
 				int *n = a[1] == 'I' ? &o->nc_dirs : &o->nc_defs;
@@ -246,6 +251,10 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				const char **dst = a[2] == 'l' ? &o->line : a[2] == 'r' ? &o->regs
 					: a[2] == 'c' ? &o->connect : a[3] == 'e' ? &o->debugger : &o->gdb;
 				*dst = argv[++i];
+			} else if (strcmp(a, "--net") == 0) {   /* docs/sim_net.md §3, §4 */
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				o->net = argv[++i];
 			} else if (strcmp(a, "--strict-timing") == 0) {
 				o->strict_timing = 1;
 			} else if (strcmp(a, "--strict-events") == 0) {

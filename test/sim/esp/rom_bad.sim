@@ -1,0 +1,3 @@
+# mote: sim rom_call.hex --std ../../../std --target esp32c3 --rom rom_call.hex
+# A file that is not the ROM the manifest's MASK_ROM names is refused by
+# its SHA-256 (docs/sim_esp.md §14).

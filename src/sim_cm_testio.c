@@ -168,6 +168,7 @@ const struct cms_periph_ops *const cms_periph_kinds[] = {
 	&cms_espregs_ops,
 	&cms_espsha_ops,
 	&cms_espaes_ops,
+	&cms_netdev_ops,
 	&cms_absent_ops,
 	NULL,
 };

@@ -18,6 +18,11 @@ memory
   iram       0x40380000, 393216 bytes, rwx, cost 1, the bytes of dram
   irom       0x42000000, 4194304 bytes, rx, cost 1, miss 168 per 32-byte line
   rtc_sram   0x50000000, 8192 bytes, rwx, cost 1
+  rom0       0x40000000, 262144 bytes, rx, cost 1
+  rom1       0x40040000, 131072 bytes, rx, cost 1
+  drom1      0x3FF00000, 131072 bytes, r, cost 1, the bytes of rom1
+mask rom
+  esp32c3_rev3_rom.elf, sha256 19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c, in rom0 rom1 drom1
 blocks
   UART0      espuart  0x60000000, 256 bytes, cost 1, irq 21, unit 0, signal 6
   GPIO       espgpio  0x60004000, 4096 bytes, cost 1, irq 16, pins 22
@@ -35,6 +40,7 @@ blocks
   SYSTEM     espsys   0x600C0000, 4096 bytes, cost 1, xtal 40000000
   INTERRUPT_CORE0  intmatrix 0x600C2000, 2048 bytes, cost 1
   EXTMEM     espregs  0x600C4000, 4096 bytes, cost 1
+  NET        netdev   0x60080000, 4096 bytes, cost 1, irq 53
 vectors
    0  RESET
    1  WIFI_MAC
@@ -1318,6 +1324,18 @@ registers
   0x60043044  USB_DEVICE_MISC_CONF ldr/str clk_en 0
   0x60043048  USB_DEVICE_MEM_CONF ldr/str usb_mem_pd 0, usb_mem_clk_en 1
   0x60043080  USB_DEVICE_DATE ldr/str u32
+  0x60080000  NET_ID  ldr/str u32 ro
+  0x60080004  NET_CTRL ldr/str rxie 0
+  0x60080008  NET_STATUS ldr/str rxavail 0 ro, frames 8..15 ro
+  0x6008000C  NET_RXLEN ldr/str u32 ro
+  0x60080010  NET_RXDATA ldr/str u32 ro
+  0x60080014  NET_RXNEXT ldr/str u32 wo
+  0x60080018  NET_TXLEN ldr/str u32 wo
+  0x6008001C  NET_TXDATA ldr/str u32 wo
+  0x60080020  NET_TXSEND ldr/str u32 wo
+  0x60080024  NET_DROPS ldr/str u32 ro
+  0x60080028  NET_MACLO ldr/str u32 ro
+  0x6008002C  NET_MACHI ldr/str u32 ro
   0x600C0000  SYSTEM_CPU_PERI_CLK_EN ldr/str clk_en_assist_debug 6, clk_en_dedicated_gpio 7
   0x600C0004  SYSTEM_CPU_PERI_RST_EN ldr/str rst_en_assist_debug 6, rst_en_dedicated_gpio 7
   0x600C0008  SYSTEM_CPU_PER_CONF ldr/str cpuperiod_sel 0..1, pll_freq_sel 2, cpu_wait_mode_force_on 3, cpu_waiti_delay_num 4..7

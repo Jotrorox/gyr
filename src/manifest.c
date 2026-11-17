@@ -1530,18 +1530,36 @@ static void read_core_vectors(struct program *p, struct manifest *m)
 	m->ncore_vectors = diag_error_count() == before ? (n > MF_MAX_CORE_VECTORS ? MF_MAX_CORE_VECTORS : n) : 0;
 }
 
+/* BLOCKS, then SIM_BLOCKS (docs/manifest.md §31, docs/sim_net.md §5):
+ * blocks no silicon has, which the simulator's machine adds after the
+ * part's own, read with the same checks. */
+static void read_blocks_of(struct program *p, struct manifest *m, struct decl *d, const char *what);
+
 static void read_blocks(struct program *p, struct manifest *m)
 {
-	struct decl *d = item(m->mod, p, "BLOCKS");
-	if (!d)
-		return;
+	struct decl *d = item(m->mod, p, "BLOCKS"), *sd = item(m->mod, p, "SIM_BLOCKS");
+	uint32_t n = 0;
+	for (int k = 0; k < 2; k++) {
+		struct decl *x = k ? sd : d;
+		if (x && x->ty && x->ty->kind == TY_ARRAY && array_of(x->val))
+			n += x->val->u.agg.n;
+	}
+	m->blocks = arena_alloc(&p->a, (n ? n : 1) * sizeof *m->blocks);
+	if (d)
+		read_blocks_of(p, m, d, "BLOCKS");
+	if (sd)
+		read_blocks_of(p, m, sd, "SIM_BLOCKS");
+}
+
+static void read_blocks_of(struct program *p, struct manifest *m, struct decl *d, const char *what)
+{
 	if (!d->ty || d->ty->kind != TY_ARRAY || !schema(d->ty->a, "Block") || !array_of(d->val)) {
-		error_at(d->sp, "BLOCKS is the device's peripheral blocks, [Block; N]");
+		error_at(d->sp, "%s is the device's %s, [Block; N]", what, strcmp(what, "BLOCKS") ?
+			 "blocks only the simulator has" : "peripheral blocks");
 		return;
 	}
 	uint32_t n = d->val->u.agg.n;
 	struct type *t = d->ty->a, *pt = NULL;
-	m->blocks = arena_alloc(&p->a, (n ? n : 1) * sizeof *m->blocks);
 	for (uint32_t i = 0; i < n; i++) {
 		const struct cval *e = &d->val->u.agg.e[i];
 		struct mf_block b;
@@ -1556,16 +1574,16 @@ static void read_blocks(struct program *p, struct manifest *m)
 		struct type *et = pt && pt->a ? pt->a : NULL;
 		for (uint32_t k = 0; pv && et && k < pv->u.agg.n; k++) {
 			if (b.nparams == MF_MAX_PARAMS) {
-				error_at(d->sp, "BLOCKS: '%s' has more than MF_MAX_PARAMS = %d parameters",
-					 b.name, MF_MAX_PARAMS);
+				error_at(d->sp, "%s: '%s' has more than MF_MAX_PARAMS = %d parameters",
+					 what, b.name, MF_MAX_PARAMS);
 				break;
 			}
 			b.params[b.nparams].key = text(p, sfield(&pv->u.agg.e[k], et, "key", NULL));
 			b.params[b.nparams++].value = (uint32_t)ifield(&pv->u.agg.e[k], et, "value");
 		}
 		if (!b.size || b.base < m->io_base || (uint64_t)b.base + b.size > m->io_end || !b.cost) {
-			error_at(d->sp, "BLOCKS: '%s' at 0x%08X, %u bytes, cost %u: a block lies in the I/O "
-				 "space 0x%08X..0x%08X and costs at least 1", b.name, b.base, b.size, b.cost,
+			error_at(d->sp, "%s: '%s' at 0x%08X, %u bytes, cost %u: a block lies in the I/O "
+				 "space 0x%08X..0x%08X and costs at least 1", what, b.name, b.base, b.size, b.cost,
 				 m->io_base, m->io_end ? m->io_end - 1 : 0);
 			continue;
 		}
@@ -1573,7 +1591,7 @@ static void read_blocks(struct program *p, struct manifest *m)
 		for (uint32_t k = 0; k < m->nblocks && !clash; k++)
 			if (b.base < m->blocks[k].base + m->blocks[k].size &&
 			    m->blocks[k].base < b.base + b.size) {
-				error_at(d->sp, "BLOCKS: '%s' overlaps '%s'", b.name, m->blocks[k].name);
+				error_at(d->sp, "%s: '%s' overlaps '%s'", what, b.name, m->blocks[k].name);
 				clash = 1;
 			}
 		if (!clash)
@@ -2402,6 +2420,55 @@ static void read_mirrors(struct program *p, struct manifest *m)
 	}
 }
 
+/* MASK_ROM (§30, Phase 3 task 60): the mask ROM's ELF file, which the
+ * simulator loads at the regions named (docs/sim_esp.md §14). */
+static void read_maskrom(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "MASK_ROM");
+	if (!d)
+		return;
+	if (!schema(d->ty, "MaskRom")) {
+		error_at(d->sp, "MASK_ROM is the part's mask ROM as the simulator loads it, a MaskRom");
+		return;
+	}
+	struct mf_maskrom *r = &m->maskrom;
+	int before = diag_error_count();
+	r->file = text(p, sfield(d->val, d->ty, "file", NULL));
+	const char *sha = text(p, sfield(d->val, d->ty, "sha256", NULL));
+	if (!r->file[0] || strchr(r->file, '/') || strlen(r->file) > MF_MAX_ROM_FILE)
+		error_at(d->sp, "MASK_ROM.file '%s' is a file's name, 1 to MF_MAX_ROM_FILE = %d bytes and "
+			 "no directory", r->file, MF_MAX_ROM_FILE);
+	int hex = strlen(sha) == 64;
+	for (int k = 0; hex && k < 64; k++)
+		hex = (sha[k] >= '0' && sha[k] <= '9') || (sha[k] >= 'a' && sha[k] <= 'f');
+	if (!hex)
+		error_at(d->sp, "MASK_ROM.sha256 '%s' is 64 lower-case hexadecimal digits", sha);
+	for (int k = 0; hex && k < 32; k++) {
+		unsigned v;
+		sscanf(sha + 2 * k, "%2x", &v);
+		r->sha256[k] = (uint8_t)v;
+	}
+	const struct cval *rv = array_of(sfield(d->val, d->ty, "regions", NULL));
+	uint32_t n = rv ? rv->u.agg.n : 0;
+	if (!n)
+		error_at(d->sp, "MASK_ROM.regions names no region of MEMORY");
+	for (uint32_t k = 0; k < n; k++) {
+		const char *name = text(p, &rv->u.agg.e[k]);
+		int g = region_named(m, name);
+		if (g < 0 || g >= 32 || m->regions[g].write || m->regions[g].mirror)
+			error_at(d->sp, "MASK_ROM.regions names '%s', which is %s", name,
+				 g < 0 ? "no region of MEMORY" : g >= 32 ? "past MEMORY's first 32 regions"
+				 : m->regions[g].write ? "writable, not a ROM"
+				 : "a mirror: name the region that holds the bytes");
+		else
+			r->regions |= 1u << g;
+	}
+	for (uint32_t g = 0; g < m->nregions && g < 32; g++)
+		if (m->regions[g].mirror && (r->regions >> (m->regions[g].mirror - 1) & 1))
+			r->regions |= 1u << g;
+	r->present = diag_error_count() == before;
+}
+
 /* Is name an identifier a core block can write (`core lp`)? */
 static int core_name_ok(const char *s)
 {
@@ -2824,6 +2891,7 @@ static struct manifest *read_device(struct program *p, struct module *mod, struc
 	read_clock(p, m);
 	/* a RISC-V part, named cores, mirrors, power modes (§24-§26) */
 	read_mirrors(p, m);
+	read_maskrom(p, m);
 	read_riscv(p, m, dev);
 	read_rvhal(p, m);
 	read_radio(p, m);
@@ -3732,6 +3800,16 @@ static void print_bus(FILE *out, const struct manifest *m)
 			fprintf(out, ", miss %u per %u-byte line", g->miss, g->line);
 		if (g->mirror)
 			fprintf(out, ", the bytes of %s", m->regions[g->mirror - 1].name);
+		fputc('\n', out);
+	}
+	if (m->maskrom.present) {   /* §30 */
+		fprintf(out, "mask rom\n  %s, sha256 ", m->maskrom.file);
+		for (int k = 0; k < 32; k++)
+			fprintf(out, "%02x", m->maskrom.sha256[k]);
+		fprintf(out, ", in");
+		for (uint32_t i = 0; i < m->nregions && i < 32; i++)
+			if (m->maskrom.regions >> i & 1)
+				fprintf(out, " %s", m->regions[i].name);
 		fputc('\n', out);
 	}
 	if (m->natomic)

@@ -65,7 +65,7 @@ total on its own (`linked C objects: 77, 319643 bytes of flash, 1415 of
 data, 1030 of bss`), the blob heap's line, and then Mote's bytes beside
 them (docs/link.md §8.1):
 
-    mote code 18458 bytes of flash beside the C objects' 321058: 11346 of the program, 7112 of the modules that bind them (hal.arch.riscv.esp_ble, hal.arch.riscv.esp_osi, c.esp_ble, and the modules below them)
+    mote code 18458 bytes of flash beside the C objects' 321058: 11302 of the program, 7156 of the modules that bind them (hal.arch.riscv.esp_ble, hal.arch.riscv.esp_osi, c.esp_ble, and the modules below them)
 
 doc.pdf's table gives the beacon "≤ 6 KB beside the BLE blob". **The
 beacon does not meet it**: 18 458 bytes. By source file (each machine
@@ -75,8 +75,8 @@ for, as `mote size --driver` counts, docs/drivers.md §4):
 | bytes | where |
 |---:|---|
 | 3606 | `hal.arch.riscv.esp_osi.objects`: the blob's heap, queues and semaphores |
-| 2078 | `hal.arch.riscv.esp_osi`: the OS table's callbacks, the blob's threads |
-| 1372 | `hal.arch.riscv.esp_ble`: `start()`, VHCI, its callbacks |
+| 2086 | `hal.arch.riscv.esp_osi`: the OS table's callbacks, the blob's threads |
+| 1408 | `hal.arch.riscv.esp_ble`: `start()`, VHCI, its callbacks |
 | 56 | `hal.arch.riscv.esp_osi.isr` |
 | 3464 | drivers.ble: the commands, the advertising data, the exchange's state machine with the VHCI transport inlined |
 | 1138 | hal.i2c |
@@ -85,7 +85,7 @@ for, as `mote size --driver` counts, docs/drivers.md §4):
 | 674 | std.bytes: COBS and the CRC-8 table |
 | 497, 472, 315 | the sample task, the SHT40 driver, `main` |
 | 430 | the timer, the console, the GPIO matrix, the executor's clock |
-| 1398 | the runtime (reset, the trap entry, 64-bit division, `memcpy`), the generated call stubs, the `.data` image |
+| 1354 | the runtime (reset, the trap entry, 64-bit division, `memcpy`), the generated call stubs, the `.data` image |
 
 The binding of the blob alone is 7 KB of Mote: more than the line. The
 rest is mostly state machines: the executor inlines each awaited future
@@ -102,19 +102,22 @@ the beacon's row with the split.
 
 ## 4. The simulator path
 
-The simulator cannot run the board program: the controller's
-initialisation calls into the C3's mask ROM, which the C3's machine does
-not have (docs/blob_osi.md §9; task 60b loads it), and advertising needs
-the radio, which no model has. `sim.mt` is the board program with a stub
-in place of Espressif's controller: a `hal.traits.Hci` that answers every
-command with its Command Complete, status 0. drivers.ble's exchanges run
-against it, and the sample task is the board's own module, so the frames
-on the console are the ones the board writes. `beacon/sim.run.sim` runs
-it against the simulator's mock SHT40 for 21 s (five frames, their bytes
-worked out in its comment). Once the ROM is in the machine (task 60b),
-the board program built against `libphy_stub.a` stops at `start()`'s
-`NoRadio` (docs/blob_osi.md §6.3), and `expect` traps there by design:
-that run is task 60b's evidence, and the log stays the stub's.
+The simulator cannot run the board program to its frames: with the C3's
+mask ROM loaded (task 60b, docs/sim_esp.md §14) the controller's
+initialisation runs, but the baseband of the real `libphy.a` and
+`libbtbb.a` then sets RF registers (the first at 0x6000E0C4) that no
+model has, and the run stops there with a bus error naming the address
+(`beacon/src/main.run.sim`, as docs/blob_osi.md §9 says of the example
+built for the board). Built against the stub PHY the same program would
+stop at `start()`'s `NoRadio` instead, where `expect` traps by design
+(docs/blob_osi.md §9 shows that run, `test/blob_osi/sim/`). So the log
+comes from `sim.mt`: the board program with a stub in place of
+Espressif's controller, a `hal.traits.Hci` that answers every command
+with its Command Complete, status 0. drivers.ble's exchanges run against
+it, and the sample task is the board's own module, so the frames on the
+console are the ones the board writes. `beacon/sim.run.sim` runs it
+against the simulator's mock SHT40 for 21 s (five frames, their bytes
+worked out in its comment).
 
 ## 5. The log and its check
 
@@ -172,9 +175,8 @@ c3-desk, seq 0..119 in order, 21.500..23.750 C, 5.009..5.009 s apart,
 
 Golden cases: the four files of the project (`mote size` of both
 programs, `mote check` of the module and the package), `sim.run.sim`,
-`src/main.run.sim` (the board program on the simulator up to its first
-mask-ROM call; it caught a list in `use c.NAME`'s lock check that
-overflowed when a command loads the program twice, `src/bindgen.c`),
+`src/main.run.sim` (the board program on the simulator, through the
+mask ROM up to the baseband's first RF register),
 `test/fmt/frames.mt` (the monitor's frames on a capture); `unit:fmt`'s
 frame cases; `mote test std/drivers/ble` (`init_then_set_payload`).
 
@@ -209,4 +211,3 @@ this task was built on (600a818). What it will be, within this spec:
 - **The sleep current**, measured by hand: not measured.
 - **The deep-sleep variant** (§7): task 59.
 - **The 6 KB line** (§3): not met, 18 458 bytes.
-- **The board program in the simulator** up to `NoRadio` (§4): task 60b.

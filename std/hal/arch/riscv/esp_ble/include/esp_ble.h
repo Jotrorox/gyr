@@ -64,6 +64,7 @@
 
 /* the controller */
 int btdm_controller_init(esp_bt_controller_config_t *config_opts);
+void btdm_controller_deinit(void);
 int btdm_controller_enable(esp_bt_mode_t mode);
 void btdm_controller_disable(void);
 uint8_t btdm_controller_get_mode(void);

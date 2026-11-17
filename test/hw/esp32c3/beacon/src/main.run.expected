@@ -1,8 +1,21 @@
 stop      break at 0x4200457e
-time      167506 cycles (1.046 ms), 85874 executed, 0 asleep (0.000 us)
-stack     core 0: 640 bytes (lowest sp 0x3fcde480)
+time      252405 cycles (1.577 ms), 170773 executed, 0 asleep (0.000 us)
+maskrom   esp32c3_rev3_rom.elf: 32 sections, 393802 bytes; 33 calls into it, 3349 instructions executed there
+  rom     r_sdk_config_get_opts            0x40001578 (jump table) 15
+  rom     memcpy                           0x40000358 (jump table) 5
+  rom     memset                           0x40000354 (jump table) 4
+  rom     btdm_controller_rom_data_init    0x400008ec (jump table) 1
+  rom     chip726_phyrom_version_num       0x40001c34 (jump table) 1
+  rom     ets_update_cpu_frequency         0x40000588 (jump table) 1
+  rom     phy_get_romfuncs                 0x400018fc (jump table) 1
+  rom     r_ble_util_buf_env_init          0x40000b60 (jump table) 1
+  rom     r_ble_util_buf_env_init          0x40002ea0              1
+  rom     r_sdk_config_set_hl_derived_opts 0x40001584 (jump table) 1
+  rom     r_sdk_config_set_opts            0x40001588 (jump table) 1
+  rom     rom_phy_param_addr               0x40001be4 (jump table) 1
+stack     core 0: 912 bytes (lowest sp 0x3fcde370)
 trap      core 0: 1 taken, nested 1 deep
-fault     core 0 at 0x400008ec (cycle 85699): instruction access fault: instruction fetch from 0x400008ec, which is in no region of the memory map
+fault     core 0 at 0x42048ace (cycle 170598): load access fault: word load from 0x6000e0c4, which is in no region of the memory map
 GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
 SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
 --- exit 0

@@ -1243,9 +1243,8 @@ int bindgen_run(arena *a, const struct bindgen_opts *o, struct bindgen_out *out)
 		int read = 0;
 		for (uint32_t k = 0; k < t->nfiles && !read; k++)
 			read = !strcmp(t->files[k], name);
-		/* a command that loads the program twice (mote sim) has each
-		 * header in the file table twice: each is listed once, and the
-		 * list holds at most the parser's files */
+		/* a file the diagnostics know twice (a program loaded again,
+		 * src/driver.c front_end) is one file read */
 		for (uint32_t k = 0; k < out->nfiles && read; k++)
 			read = strcmp(out->files[k], name) != 0;
 		if (read && name[0] != '<' && out->nfiles < t->nfiles)

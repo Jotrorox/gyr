@@ -1,0 +1,8 @@
+stop      break at 0x1000002a
+time      25 cycles (25.000 us), 25 executed, 0 asleep (0.000 us)
+maskrom   tiny_rom.elf: 2 sections, 264 bytes; 2 calls into it, 6 instructions executed there
+  rom     rom_add                          0x00000000              1
+  rom     rom_twice                        0x00000010              1
+stack     core 0: 0 bytes
+expect    5 met
+--- exit 0

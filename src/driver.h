@@ -92,6 +92,7 @@ struct opts {
 	const char *until;   /* --until TIME: how long mote sim runs */
 	const char *vcd;     /* --vcd FILE: mote sim writes the pin timeline ("-": stdout) */
 	const char *regions; /* --regions FILE: mote sim's write-hook side table */
+	const char *rom;     /* --rom FILE: mote sim's mask ROM, the part's MASK_ROM (docs/sim_esp.md §14) */
 	int trace;           /* --trace: mote sim prints every instruction */
 	int disasm;          /* --disasm: mote sim prints the image's disassembly */
 	int debug;           /* --debug: mote build writes the write hook's side table */
@@ -107,6 +108,7 @@ struct opts {
 	const char *connect; /* --connect HOST:PORT: the gdb server to debug through */
 	const char *gdb;     /* --gdb PORT: mote sim serves the GDB protocol on localhost:PORT */
 	int gdb_fd;          /* internal: 1 + a socket already listening (mote debug --sim) */
+	const char *net;     /* --net fd:N|tap:NAME: mote sim's network device's host (docs/sim_net.md §3) */
 	int strict_timing;   /* --strict-timing: an ISR over its budget is an error */
 	int strict_events;   /* --strict-events: an unchecked wait is an error */
 	int profile;         /* --profile: mote sim times every call */

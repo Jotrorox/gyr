@@ -554,3 +554,15 @@ pub struct Launch {
     pub method: Str,
     pub stacks: [u32],
 }
+
+// The part's mask ROM as the simulator loads it (docs/manifest.md §30,
+// docs/sim_esp.md §14): Espressif's ELF file of the ROM by its file name
+// and SHA-256, and the regions of MEMORY its code and constants are in
+// (a mirror of one is the same bytes). The program does not carry the
+// ROM: the simulator loads it when the program calls into it. Item
+// MASK_ROM: MaskRom.
+pub struct MaskRom {
+    pub file: Str,
+    pub sha256: Str,
+    pub regions: [Str],
+}

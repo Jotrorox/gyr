@@ -1,0 +1,6 @@
+--- stderr
+err_maskrom.machine:10:1: error: maskrom FILE SHA256 REGION... (a file name, its SHA-256 as 64 hexadecimal digits, and read-only regions declared before)
+  10 | maskrom rom.elf 0000000000000000000000000000000000000000000000000000000000000000 sram
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

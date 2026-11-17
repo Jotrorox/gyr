@@ -68,6 +68,16 @@ extern "C" {
     fn esp_osi_register() -> i32
 }
 
+// The mask ROM's (esp32c3.rom.ld): the CPU clock in MHz that its
+// ets_delay_us counts by, the OS table's delay. It holds the crystal's 40
+// until set, as ESP-IDF's startup sets it to the CPU clock
+// (ets_update_cpu_frequency in esp_clk's init); hal's clock_init does not.
+extern "C" {
+    #[c_leaf]
+    #[stack_bound(16)]
+    fn ets_update_cpu_frequency(mhz: u32)
+}
+
 // A wait without end (OSI_FUNCS_TIME_BLOCKING).
 const FOREVER: u32 = 0xFFFF_FFFF
 
@@ -372,7 +382,12 @@ pub async fn run() -> never {
 
 // Hands the controller its OS table (btdm_osi_funcs_register): 0, or its
 // refusal (the table's magic or version is not the one it was built for).
-pub fn register() -> i32 { esp_osi_register() }
+// The ROM's ets_delay_us, an entry of the table, is told the CPU clock
+// first, so its microseconds are DEVICE.clock's.
+pub fn register() -> i32 {
+    ets_update_cpu_frequency((DEVICE.clock / 1.hz() / 1_000_000) as u32)
+    esp_osi_register()
+}
 
 // ---- interrupts ---------------------------------------------------------------------------
 

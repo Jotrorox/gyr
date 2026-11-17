@@ -17,6 +17,9 @@
 #   sym_*          symbol files (docs/link.md §11): an assignment and a
 #                  PROVIDE against an archive's definition, aliases, the
 #                  heap's symbols in the map, and the refusals
+#   rom_missing    a program that calls the mask ROM (test/blob_osi/sim/)
+#                  refused by mote sim when the ROM's file is not there:
+#                  a --std with no vendor/ beside it (docs/sim_esp.md §14)
 #
 #   sh test/blob_osi/run.sh ./mote .        (UPDATE=1 rewrites expected/)
 set -eu
@@ -116,4 +119,8 @@ golden sym_open "$mote" link --isa rv32 --want crc32 --symbols $S/open.ld $L
 golden sym_big "$mote" link --isa rv32 --want crc32 --symbols $S/big.ld $L
 golden sym_missing "$mote" link --isa rv32 --want crc32 --symbols $S/none.ld $L
 golden heap_taken "$mote" link --isa rv32 --want crc32 --heap 64 --define mote_blob_heap=0x100 $L
+# the mask ROM the simulator loads (docs/sim_esp.md §14): not found
+mkdir "$tmp/std"
+for e in "$root"/std/*; do ln -s "$e" "$tmp/std/"; done
+golden rom_missing "$mote" sim --std "$tmp/std" --until 1ms test/blob_osi/sim/main.mt
 exit $fail

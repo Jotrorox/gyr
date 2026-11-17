@@ -96,6 +96,7 @@ options:
   --vcd FILE      sim: write the pin timeline as a VCD file (- for stdout)
   --trace         sim: print every instruction and event
   --regions FILE  sim: the write hook's side table (default PROG.regions)
+  --net HOST      sim: the network device's host, fd:N or tap:NAME (Linux)
   --disasm        sim: print the image's disassembly instead of running it
   --profile       sim: time every call (and check mote timing's numbers);
                   lsp: each check's time and peak RSS on stderr

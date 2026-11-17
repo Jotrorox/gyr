@@ -141,6 +141,16 @@ int cmd_link(const struct opts *o)
 			link_want(L, v, "the command line");
 		} else if (!strcmp(k, "--ram-section")) {
 			link_ram_sections(L, v);
+		} else if (!strcmp(k, "--symbols")) {
+			link_add_symbols(L, v);
+		} else if (!strcmp(k, "--heap")) {
+			uint32_t n;
+			if (number(v, &n) != 0 || n == 0) {
+				fprintf(stderr, "mote link: --heap takes a number of bytes, not '%s'\n", v);
+				arena_free(&a);
+				return EXIT_USAGE;
+			}
+			link_heap(L, n);
 		} else if (!strcmp(k, "--define")) {
 			const char *name = pair(&a, v, 1, &d.addr[d.n]);
 			if (!name) {

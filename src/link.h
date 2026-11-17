@@ -69,6 +69,23 @@ struct link *link_new(arena *a, int isa, int sub);
 int link_add_file(struct link *L, const char *path);
 int link_add_mem(struct link *L, const char *name, const uint8_t *data, size_t size);
 
+/* A symbol file (docs/link.md §11): `NAME = ADDRESS;` and
+ * `PROVIDE(NAME = ADDRESS);` statements, as Espressif's ROM linker
+ * scripts state the mask ROM's functions and data. An assignment defines
+ * its symbol at that address whatever the objects define; a PROVIDE only
+ * when nothing else does. Counts as an input (the map, LINK_MAX_INPUTS). */
+int link_add_symbols(struct link *L, const char *path);
+int link_add_symbols_mem(struct link *L, const char *name, const uint8_t *data, size_t size);
+
+/* The [c] blob_heap (docs/link.md §12): size bytes of LINK_BSS, 16-byte
+ * aligned, at symbol LINK_HEAP_SYM, with its size the absolute symbol
+ * LINK_HEAP_SIZE_SYM. link_heap_size gives the size, and the address once
+ * placed. */
+#define LINK_HEAP_SYM "mote_blob_heap"
+#define LINK_HEAP_SIZE_SYM "mote_blob_heap_size"
+void link_heap(struct link *L, uint32_t size);
+uint32_t link_heap_size(const struct link *L, uint32_t *addr);
+
 /* A section whose name matches pattern (a name, or a prefix ending in
  * '*') goes to LINK_DATA although it holds code or constants: what must
  * be in RAM (Espressif's .iram1.*, docs/link.md §4). pattern must outlive

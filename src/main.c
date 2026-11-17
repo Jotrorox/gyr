@@ -365,6 +365,7 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				   strcmp(a, "--data") == 0 || strcmp(a, "--bss") == 0 ||
 				   strcmp(a, "--want") == 0 || strcmp(a, "--define") == 0 ||
 				   strcmp(a, "--word") == 0 || strcmp(a, "--ram-section") == 0 ||
+				   strcmp(a, "--symbols") == 0 || strcmp(a, "--heap") == 0 ||
 				   strcmp(a, "--flash-out") == 0 || strcmp(a, "--data-out") == 0) {
 				if (i + 1 >= argc)   /* mote link (docs/link.md §8) */
 					return bad_usage("missing argument for option", a);

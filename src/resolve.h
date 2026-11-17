@@ -151,7 +151,9 @@ struct c_cfg {
 	struct {
 		char path[256];      /* as written: relative to the project */
 		span sp;
+		uint8_t symbols;     /* [c] symbols: a symbol file (docs/link.md §11) */
 	} files[CFG_MAX_C_FILES];
+	uint32_t blob_heap;          /* [c] blob_heap: bytes; 0 when not given (docs/link.md §12) */
 	uint32_t stack_bound;        /* bytes; 0 when not given */
 	uint32_t nram;
 	char ram[CFG_MAX_C_RAM][64]; /* ram_sections: section name patterns */

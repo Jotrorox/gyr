@@ -1,0 +1,22 @@
+C objects: 2 linked from 2 files
+  provide.ld  147 bytes  2 symbols  sha256 25820f26dffa1b363b529ce7f09bc85f3d33a4f7d09a0e8f5f9c3f3156ef2a6a
+  libcrc.a  3612 bytes  sha256 ca19164e9bc142727a312f960508a7781aec6a51b0dfbae392f8ebc8b33de81f
+regions:
+  flash 0x10002000     176 bytes  align 4
+  data  0x20001000       4 bytes  align 4
+  bss   0x20002000       4 bytes  align 4
+libcrc.a(crc32.o)
+  flash 0x10002000      58  .text
+  data  0x20001000       4  .data
+  bss   0x20002000       4  .bss
+libcrc.a(crc32_update_table.o)
+  flash 0x1000203a      54  .text
+  flash 0x10002070      64  .rodata
+symbols:
+  0x10002000  crc32  libcrc.a(crc32.o)
+  0x10002030  crc32_calls  libcrc.a(crc32.o)
+  0x1000203a  crc32_update  libcrc.a(crc32_update_table.o)
+  0x20002000  crc_calls  libcrc.a(crc32.o)
+  0x20001000  crc_seed  libcrc.a(crc32.o)
+  0x40000100  only_here  provide.ld
+--- exit 0

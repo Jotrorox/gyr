@@ -200,6 +200,8 @@ static void entry_desc(const struct ir_func *f, char *buf, size_t n)
 		snprintf(buf, n, "core %u", f->core);
 	else if (f->flags & IRF_EXPORT)
 		snprintf(buf, n, "exported");
+	else if (f->flags & IRF_CCALLBACK)
+		snprintf(buf, n, "#[c_callback]: C may call it by its name");
 	else
 		snprintf(buf, n, "library mode");
 }

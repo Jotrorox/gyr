@@ -97,7 +97,7 @@ struct lk_obj {
 	uint32_t nhi20;
 };
 
-enum { LG_UNDEF, LG_DEF, LG_COMMON, LG_PROVIDED };
+enum { LG_UNDEF, LG_DEF, LG_COMMON, LG_PROVIDED, LG_ABS };
 
 struct lk_global {
 	const char *name;
@@ -111,7 +111,14 @@ struct lk_global {
 	struct lk_obj *obj;     /* LG_DEF: where */
 	uint32_t sym;           /* LG_DEF: its symbol there */
 	uint32_t size, align;   /* LG_COMMON */
-	uint32_t addr;          /* LG_COMMON: offset in LINK_BSS, then its address; LG_PROVIDED */
+	uint32_t addr;          /* LG_COMMON: offset in LINK_BSS, then its address; LG_PROVIDED; LG_ABS */
+	/* a symbol file's definition (docs/link.md §11): rom_file names the
+	 * file, rom_alias the symbol its value is (else rom_addr is it);
+	 * rom_provide: PROVIDE(...), which yields to every other definition */
+	const char *rom_file, *rom_alias;
+	uint32_t rom_addr;
+	uint8_t rom, rom_provide, rom_set;
+	uint8_t heap;           /* LG_COMMON: the [c] blob_heap */
 	struct lk_obj *want[LINK_MAX_WANTERS];  /* the objects that reference it */
 	uint32_t nwant;
 	const char *who;        /* link_want's */
@@ -139,6 +146,8 @@ struct lk_input {
 	struct lk_arsym *syms;  /* sorted by name */
 	uint32_t nsyms;
 	uint8_t has_symtab;     /* the archive's own symbol table was read */
+	uint8_t symbols;        /* a symbol file (docs/link.md §11) */
+	uint32_t ndefs;         /* a symbol file: its definitions */
 };
 
 #define LK_HASH 4096
@@ -159,6 +168,7 @@ struct link {
 	uint8_t resolved, placed, relocated;
 	uint32_t size[LINK__NREGIONS], align[LINK__NREGIONS], base[LINK__NREGIONS];
 	uint8_t *bytes[LINK__NREGIONS];
+	uint32_t heap_size;     /* [c] blob_heap: bytes (docs/link.md §12) */
 };
 
 /* ---- link.c ----------------------------------------------------------------- */

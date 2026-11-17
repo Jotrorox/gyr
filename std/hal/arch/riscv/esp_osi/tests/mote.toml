@@ -1,0 +1,8 @@
+# The blob OS layer's objects under `mote test` (docs/blob_osi.md §8):
+# the heap, the semaphores, the queues and the threads' waits are plain
+# tables, so they run on rv32noa, the test part with the ESP32-C3's ISA
+# (RV32IMC, no A: docs/manifest.md §24.4), where a failed assertion
+# reports itself (on the C3's machine `mote test` does not yet report a
+# failure: it runs out of cycles); no executor and no blob in the image.
+[target]
+device = "rv32noa"

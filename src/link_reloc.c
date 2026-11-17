@@ -191,7 +191,8 @@ static int apply_thumb(struct rctx *c, uint32_t S, int T, int weak)
 		const struct lk_sym *sy = &c->o->syms[c->r->sym];
 		const struct lk_global *g = sy->g;
 		int func = g && g->state == LG_DEF ? g->obj->syms[g->sym].type == LK_STT_FUNC
-			   : g && g->state == LG_PROVIDED ? 1 : sy->type == LK_STT_FUNC;
+			   : g && g->state == LG_PROVIDED ? 1 : g && g->state == LG_ABS ? (int)(g->addr & 1)
+			   : sy->type == LK_STT_FUNC;
 		if (func && !T)
 			return rfail(c, "calls Arm code, which these cores do not run (build the "
 				     "object with -mthumb)");

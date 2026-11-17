@@ -10,7 +10,11 @@
 //       LP_UART LP_WDT INTERRUPT_CORE0 INTPRI HP_SYS EXTMEM GPIO IO_MUX \
 //       UART0 UART1 I2C0 SYSTIMER TIMG0 TIMG1 USB_DEVICE RMT SHA AES RSA RNG
 //
-// then formatted by mote fmt. Nothing is corrected by hand. Register and
+// then formatted by mote fmt. One thing is corrected by hand (Phase 3
+// task 59): the SVD makes LP_I2C0_I2C_DATA read-only, and the LP I2C's
+// transmit FIFO is written through it as I2C0's is (ESP-IDF's
+// i2c_ll_write_txfifo writes its fifo_rdata field), so it is read-write
+// here. Register and
 // field arrays (dim) are one reg or field per element, as in the C3's
 // file. The SVD is not in the tree; the hash and the command regenerate
 // this file. The PLIC (PLIC MX at 0x20001000), which holds the CPU
@@ -460,7 +464,7 @@ pub reg LP_I2C0_I2C_TO @0x600B180C : bits(u32) { i2c_time_out_value: 5, i2c_time
 pub reg LP_I2C0_I2C_FIFO_ST @0x600B1814 : bits(u32) { i2c_rxfifo_raddr: 4, _: 1, i2c_rxfifo_waddr: 4, _: 1, i2c_txfifo_raddr: 4, _: 1, i2c_txfifo_waddr: 4, _: 13 } access ro
 #[reset(0x4046)]
 pub reg LP_I2C0_FIFO_CONF @0x600B1818 : bits(u32) { rxfifo_wm_thrhd: 4, _: 1, txfifo_wm_thrhd: 4, _: 1, nonfifo_en: 1, _: 1, rx_fifo_rst: 1, tx_fifo_rst: 1, fifo_prt_en: 1, _: 17 }
-pub reg LP_I2C0_I2C_DATA @0x600B181C : bits(u32) { i2c_fifo_rdata: 8, _: 24 } access ro
+pub reg LP_I2C0_I2C_DATA @0x600B181C : bits(u32) { i2c_fifo_rdata: 8, _: 24 }
 #[reset(0x2)]
 pub reg LP_I2C0_I2C_INT_RAW @0x600B1820 : bits(u32) { i2c_rxfifo_wm_int_raw: 1, i2c_txfifo_wm_int_raw: 1, i2c_rxfifo_ovf_int_raw: 1, i2c_end_detect_int_raw: 1, i2c_byte_trans_done_int_raw: 1, i2c_arbitration_lost_int_raw: 1, i2c_mst_txfifo_udf_int_raw: 1, i2c_trans_complete_int_raw: 1, i2c_time_out_int_raw: 1, i2c_trans_start_int_raw: 1, i2c_nack_int_raw: 1, i2c_txfifo_ovf_int_raw: 1, i2c_rxfifo_udf_int_raw: 1, i2c_scl_st_to_int_raw: 1, i2c_scl_main_st_to_int_raw: 1, i2c_det_start_int_raw: 1, _: 16 } access ro
 pub reg LP_I2C0_I2C_INT_CLR @0x600B1824 : bits(u32) { i2c_rxfifo_wm_int_clr: 1, i2c_txfifo_wm_int_clr: 1, i2c_rxfifo_ovf_int_clr: 1, i2c_end_detect_int_clr: 1, i2c_byte_trans_done_int_clr: 1, i2c_arbitration_lost_int_clr: 1, i2c_mst_txfifo_udf_int_clr: 1, i2c_trans_complete_int_clr: 1, i2c_time_out_int_clr: 1, i2c_trans_start_int_clr: 1, i2c_nack_int_clr: 1, i2c_txfifo_ovf_int_clr: 1, i2c_rxfifo_udf_int_clr: 1, i2c_scl_st_to_int_clr: 1, i2c_scl_main_st_to_int_clr: 1, i2c_det_start_int_clr: 1, _: 16 } access wo

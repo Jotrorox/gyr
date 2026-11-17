@@ -1,0 +1,6 @@
+--- stderr
+err_never.mt:7:5: error: expected u32, found ()
+   7 |     power.sleep(Mode.LightSleep, wake_on = [RTC_CORE])   // error@+0: expected u32, found ()
+     |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

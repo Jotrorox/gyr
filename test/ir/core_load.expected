@@ -1,0 +1,39 @@
+static @core.lp.image: u32 in flash
+
+fn main() -> never main {
+bb0:
+  %0: &flash u32 = global @core.lp.image
+  intrinsic core_load.lp(%0)
+  field_rmw.io LP_AON_LPCORE@0x600b1050, 0, mask 0x80000000, shift 31, width 1, keep 0x02
+  store.io PMU_LP_CPU_PWR1@0x600b0180, 1
+  store.io PMU_HP_LP_CPU_COMM@0x600b0184, 2147483648
+  br bb1
+bb1:
+  br bb1
+}
+
+fn hal.devices.esp32c6.clock_init() init {
+bb0:
+  store.io LP_WDT_WDTWPROTECT@0x600b1c18, 1356348065
+  store.io LP_WDT_WDTCONFIG0@0x600b1c00, 0
+  store.io LP_WDT_WDTWPROTECT@0x600b1c18, 0
+  store.io LP_WDT_SWD_WPROTECT@0x600b1c20, 2401055018
+  field_rmw.io LP_WDT_SWD_CONF@0x600b1c1c, 1, mask 0x40000, shift 18, width 1, keep 0x7ff00000
+  store.io LP_WDT_SWD_WPROTECT@0x600b1c20, 0
+  store.io TIMG0_WDTWPROTECT@0x60008064, 1356348065
+  store.io TIMG0_WDTCONFIG0@0x60008048, 0
+  store.io TIMG0_WDTWPROTECT@0x60008064, 0
+  field_rmw.io PCR_CPU_FREQ_CONF@0x60096118, 0, mask 0xff00, shift 8, width 8, keep 0x100ff
+  field_rmw.io PCR_SYSCLK_CONF@0x60096110, 1, mask 0x30000, shift 16, width 2, keep 0x00
+  ret
+}
+
+the program of core lp, an image of its own:
+
+fn core.lp() core(1) {
+bb0:
+  br bb1
+bb1:
+  br bb1
+}
+--- exit 0

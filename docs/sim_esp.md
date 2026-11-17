@@ -25,6 +25,7 @@ so; a measurement on a board wins over it. No radio is modelled.
 | `src/sim_rv32_irq.c` | the interrupt matrix (`intmatrix`, docs/sim_rv32.md §6.2), its C6 layout and the C6's PLIC MX (`plicmx`, §11) |
 | `src/sim_cm.c`, `src/sim_cm_io.c` | mirrored regions (§2.1): the machine record's `mirror`, the bus |
 | `src/driver.c` | `cm_machine_from_manifest`: the machine of a bus part's manifest, a RISC-V part's among them (§2) |
+| `src/sim_esp_lp.c` | deep sleep and the LP side (§14): `esprtc`, `c6pmu`, `lpclkrst`, `lptimer`, `lpperi`, `lpio` |
 
 Nothing in `src/` names a part: a model is the kind of block it
 simulates, and the manifest's `BLOCKS` says which blocks a part has,
@@ -50,8 +51,8 @@ docs/manifest.md §24.5), as for a Cortex-M part (docs/sim_rp2.md §2):
   docs/sim_rv32.md §2), whose interrupt controller is RISCV.irqc's
   (`c3`: the interrupt matrix, docs/sim_rv32.md §6.2) and whose cycle
   table is RISCV.timing's; a part with CORES (the C6) gets the core the
-  image starts on, the first; a core another loads (the C6's LP core)
-  joins in task 59;
+  image starts on, the first, and a core another loads (the C6's LP
+  core) next, held until it is started (§14.4);
 - the core starts at RISCV.boot (0x42000020: the first instruction of the
   flash-mapped code, where the application image's header points, docs/
   esp.md §2), with every register 0 — sp too: the image's startup sets it
@@ -323,7 +324,7 @@ the C6's addresses; so are, since task 56, UART0 (`espuart` with `sclk`
 80 MHz, PLL_F80M as the HAL selects it in PCR, `update` 0x98 and `rxrst`
 22) and I2C0 (`espi2c` at 0x60004000, its signals 45 and 46, the crystal's
 40 MHz); LP_AON is a register file with the software reset. The LP core
-and its peripherals are `absent`, task 59's.
+and its peripherals are §14's (task 59).
 
 ## 12. What the simulator starts with instead of the boot ROM and the second stage
 
@@ -352,3 +353,119 @@ the HEX file's. Errors: `X: not an ESP application image: …`, `X: the
 bootloader would refuse the image: its checksum does not hold`, `X: an
 image for chip ID N, and the P is T (chip ID M)`, `X: the image's entry …
 is not where the P's core starts in the simulator, RISCV.boot …`.
+
+## 14. Deep sleep and the LP core (Phase 3 task 59)
+
+What keeps running while an ESP part's core sleeps, and the sleep that
+resets (docs/power.md), in `src/sim_esp_lp.c`, with the core's side in
+`src/sim_cm.c` and `src/sim_rv32.c`. Sources: the TRMs as ESP-IDF v5.2.1
+drives them (`rtc_sleep_init`, `rtc_sleep_start`, `pmu_sleep_start`,
+`ulp_lp_core_run`, `lp_core_interrupts.c`), each part's regs.mt for the
+offsets; what is recalled rather than read is marked in the manifests.
+
+**A powered-down core** (`cms_power_down(s, core, by)`, `CS_OFF`): the
+core resets and stops; its cycles stop (the report's `time` line gives
+its time off: `…, N off (T)`), its watermark and counts are kept. The RAM
+regions that are not kept (`cm_machine.kept`, from MEMORY's `kept`,
+docs/manifest.md §26) are filled with 0xA5, and every block whose
+configuration has no parameter `kept` is reset (the HP domain: the GPIO,
+the matrix, SYSTIMER, UART0, I2C0; the USB-Serial-JTAG keeps the bytes it
+sent, as its host does). `cms_power_up(s, core, by)` wakes it: the RAM
+bytes the image put there are put back (`snap`, taken at the first
+reset: what the second stage would copy again), and the core starts at
+the boot address with every register 0, as at power-on. The VCD's
+`sleepN` is high while the core is off. The report lists each sleep:
+`sleep     core 0 powered down by RTC_CNTL at C (T), woken by the RTC
+timer at C (T)` (at most CMS_MAX_FAULTS, then `sleep     N more`). A core
+that is off is no core that runs: the others go on, and time runs to the
+next event of a model, which is what wakes it.
+
+### 14.1 The C3's RTC_CNTL (`esprtc`)
+
+A register file (1 KB) that keeps what is written, with: the software
+reset of §9 (`reset`, `reset_mask`: OPTIONS0's `sw_sys_rst`); the RTC
+main timer, the count of RC_SLOW (`hz`, 136 000) since power-on, latched
+into TIME_LOW0/TIME_HIGH0 by TIME_UPDATE's bit 31; the alarm SLP_TIMER0
+and SLP_TIMER1's low 16 bits, armed by SLP_TIMER1's `main_timer_alarm_en`
+(bit 16); RESET_STATE's `reset_cause_procpu` (1 at power-on, 3 after a
+software reset, 5 after a deep sleep's wake); SLP_WAKEUP_CAUSE (the
+wake's bit). STATE0's `sleep_en` (bit 31) with DIG_PWC's `dg_wrap_pd_en`
+(bit 31) is a deep sleep: the wake enables of WAKEUP_STATE's `wakeup_ena`
+(bits 15..31) are taken, core 0 powers down, and the RTC timer (enable
+bit 3) wakes it at the alarm. Errors (simulator errors, which end the
+run): `sleep_en without dg_wrap_pd_en, a light sleep, which the model does
+not have`; `a deep sleep with no wake source enabled`; `a deep sleep that
+the RTC timer wakes, and its alarm is not ahead`. Not modelled: the
+GPIO wake (bit 2 is taken and nothing raises it), the light sleep, the
+RTC watchdog. The block is `kept`; it is not reset by the digital
+system's reset either (its timer and registers go on; the cause becomes
+3). Its report: `RTC_CNTL  N deep sleeps, the RTC timer at C counts`.
+
+### 14.2 The C6's PMU (`c6pmu`) and LP_CLKRST (`lpclkrst`)
+
+`c6pmu`, a register file with: SLP_WAKEUP_CNTL0's `sleep_req` (bit 31),
+from the HP core, a deep sleep of core 0 with the wake enables of
+SLP_WAKEUP_CNTL2 (the error `a sleep with no wake source enabled` when
+it is 0); SLP_WAKEUP_STATUS0 reads the bit of the last wake;
+HP_LP_CPU_COMM's `hp_trigger_lp` (bit 31) starts the LP core (the
+machine's loaded core, held until then) at the parameter `entry`
+(0x50000080) with every register 0, and its `lp_trigger_hp` (bit 30),
+the LP core's request, wakes the HP core when the enables have the bit
+the parameter `lpcore` names (11); the LP timer's target 0 wakes it when
+they have `lptimer`'s (4). A wake sets LP_CLKRST's reset cause to 5.
+A request while the HP core runs does nothing. Its report: `PMU  N sleeps
+of the HP core, the LP core started N times, N requests from it`.
+`lpclkrst`, a register file whose RESET_CAUSE (0x10) reads the cause in
+bits 0..4 (1 power-on, 3 software, 5 a deep sleep).
+
+### 14.3 The LP timer (`lptimer`)
+
+The count of RC_SLOW (`hz`) since power-on; UPDATE's `main_timer_update`
+(bit 28) latches it into MAIN_BUF0_LOW/HIGH; two one-shot targets,
+TAR0/TAR1 (low word, high 16 bits), each armed by its high word's
+`main_timer_tar_en` (bit 31) and disarmed when it fires: target 0 sets
+INT_RAW's `soc_wakeup_int` (bit 31, the HP side's, and the PMU's timer
+wake), target 1 LP_INT_RAW's `main_timer_lp_int` (bit 31, the LP core's).
+INT_ST and LP_INT_ST are the raw bits under INT_ENA and LP_INT_ENA; the
+CLR registers clear them. The interrupt source `irq` (LP_TIMER, 7) is high
+while either is. Its report: `LP_TIMER  target 0 fired N times, target 1
+N; at C counts`.
+
+### 14.4 The LP core and LPPERI (`lpperi`)
+
+A part with a loaded core (LOADED_CORES, docs/manifest.md §25.1) gets it
+as the machine's next core: an RV32 core of its section's ISA, held at
+reset, at its own clock (`cm_machine.core_clock`: the LP core's 20 MHz
+against the time base's 160 MHz, eight time units a cycle), with the
+cycle table of the part. Its interrupts are one line (`lp_core`,
+`lp_line`: mcause 30): mie's bit 30 is writable on it, mip's bit 30 is set
+while any source of its status register (`lp_src[k]`, the vector of bit
+k) is high on its lines, and it is taken as `LP interrupt 30` (levels:
+nothing to acknowledge). `lpperi` is a register file whose word at the
+parameter `status` (0x20, INTERRUPT_SOURCE) reads those bits for the LP
+core. The report's `core 1` line and `stack core 1` watermark are the LP
+core's.
+
+### 14.5 The LP pins (`lpio`) and the LP I2C master
+
+`lpio`: OUT (0x00) and ENABLE (0x0C) with their W1TS/W1TC, IN (0x24, the
+pins' levels, a free pin read high), the GPIOn registers kept. A pin
+0..7 is the LP side's while LP_AON_GPIO_MUX's bit (its address the
+parameter `mux`, read over the bus) says so; such a pin is driven by the
+LP side, by its GPIO (OUT and ENABLE), or, when its LP IO function
+(GPIOn's `mcu_sel`, bits 12..14) is 1 and an I2C master has its line on
+that pin, by that line, open drain. The LP I2C master is `espi2c` (§6.1)
+with the parameter `pins`, (1 + SCL) << 8 | (1 + SDA): its lines are
+those pins, not the matrix's signals, it samples SDA there (a free line
+reads high), and it has no `ms_mode` to check. The script's `i2c GPIO6
+GPIO7` and `sht40 0x44 …` put the mock sensor on them. Its FIFOs are the
+model's 32 bytes, the LP controller's 16 not enforced.
+
+### 14.6 Tests
+
+`test/esp/lp/` (docs/cores.md §11) and `test/power/`,
+`test/hw/esp32c3/wake/` (docs/power.md §7): the C3's ten deep sleeps
+and wakes by the RTC timer, `rtc_sram` kept and everything else forgotten,
+the cycle counter stopped; the C6's beacon (the LP core started by the
+PMU, the LP timer's ticks, the SHT40 on the LP I2C, the HP core's sleeps
+and the LP core's requests, `lp_sram` kept), and an LP pin in the VCD.

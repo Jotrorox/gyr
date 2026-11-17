@@ -383,6 +383,7 @@ static uint32_t sym_addr(struct thumb *T, uint32_t s)
 	case TS_DATALOAD: return img->data_load;
 	case TS_RAMLOAD: return img->ramtext_load;
 	case TS_RAMEND: return img->ramtext_start + img->ramtext_size;
+	case TS_KEPTLOAD: return img->kept_load;
 	case TS_GUARD: return T->guard_word[y->idx];   /* docs/security.md §10 */
 	case TS_CSYM: {   /* a function of the linked C objects (docs/rv32.md §14) */
 		uint32_t v = 0;
@@ -644,6 +645,8 @@ int rv_link(struct thumb *T)
 		pos += img->data_size;
 	img->ramtext_load = pos;
 	pos += img->ramtext_size;
+	img->kept_load = pos;   /* the kept statics' bytes (docs/power.md §4) */
+	pos += img->kept_size;
 	for (uint32_t i = 0; i < nf; i++)
 		img->fns[i].load = img->fns[i].ram ? img->ramtext_load + (img->fns[i].addr - img->ramtext_exec)
 			: img->fns[i].addr;
@@ -695,8 +698,13 @@ int rv_link(struct thumb *T)
 	img->size = dwin ? (img->ro_at - img->base) + (pos - img->ro_addr) : pos - img->base;
 	const struct manifest *m = T->m;
 	if ((dwin ? creg->start + (pos - dwin->start) : pos) > m->flash.start + m->flash.size) {
-		error_plain("the program needs %u bytes of flash from 0x%08x, more than the %u bytes of %s's "
-			    "flash", img->size, img->base, m->flash.size, m->name);
+		if (img->loaded)   /* a loaded core's image in its code region (docs/rv32.md §16) */
+			error_plain("core %s's image needs %u bytes from 0x%08x, more than the %u bytes of its %s "
+				    "(docs/cores.md §11)", m->view_core->name, img->size, img->base, m->flash.size,
+				    m->regions[m->view_core->code].name);
+		else
+			error_plain("the program needs %u bytes of flash from 0x%08x, more than the %u bytes of %s's "
+				    "flash", img->size, img->base, m->flash.size, m->name);
 		T->errors++;
 		arena_free(&tmp);
 		return -1;
@@ -769,7 +777,10 @@ int rv_link(struct thumb *T)
 		const struct thumb_static *s = &img->statics[i];
 		if (!s->init || (img->lib && s->space != IRS_FLASH))
 			continue;   /* a library's in the object's .data (docs/export.md §3) */
-		uint32_t at = s->space == IRS_FLASH ? s->addr : img->data_load + (s->addr - img->data_start);
+		if (s->kept == 2)
+			continue;   /* another image's to initialise */
+		uint32_t at = s->space == IRS_FLASH ? s->addr : s->kept ? img->kept_load + (s->addr - img->kept_start)
+			: img->data_load + (s->addr - img->data_start);
 		memcpy(at_of(img, at), s->init, s->size);
 	}
 	/* the C objects' bytes: their code, their .data's image */

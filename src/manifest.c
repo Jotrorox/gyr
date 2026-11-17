@@ -725,6 +725,8 @@ static void read_sleeps(struct program *p, struct manifest *m)
 		if (!w || w->kind != DK_CONST || !w->val || !schema(w->ty, "Wake"))
 			continue;
 		uint64_t v = ifield(w->val, w->ty, "vector");
+		if (!strncmp(w->name, "CORE_", 5))
+			continue;   /* core.NAME's constant, named after its core (docs/cores.md §11) */
 		if (v == 0 || v >= m->nvectors || strcmp(m->vectors[v], w->name) != 0)
 			error_at(w->sp, "wake source %s names vector %" PRIu64 ", which is %s; a Wake "
 				 "is named after its vector", w->name, v,
@@ -2605,6 +2607,84 @@ static void read_power(struct program *p, struct manifest *m)
 	}
 }
 
+/* WAKE_RESET (§26, docs/power.md §3) and LOADED_CORES (§25.1), Phase 3
+ * task 59: how the startup tells a wake from a reset-on-wake sleep, and
+ * what a loaded core needs beyond its CORES section. */
+static void read_wake(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "WAKE_RESET");
+	if (d) {
+		int rom = 0;
+		for (uint32_t i = 0; i < m->nsleeps; i++)
+			rom |= m->sleeps[i].reset_on_wake;
+		if (!schema(d->ty, "WakeReset") || !m->riscv.present || !rom)
+			error_at(d->sp, "WAKE_RESET says how a RISC-V part's startup tells a wake from a "
+				 "reset-on-wake sleep, a WakeReset, on a part whose POWER has such a mode");
+		else {
+			m->wake_reset.reg = (uint32_t)ifield(d->val, d->ty, "reg");
+			m->wake_reset.mask = (uint32_t)ifield(d->val, d->ty, "mask");
+			m->wake_reset.value = (uint32_t)ifield(d->val, d->ty, "value");
+			if (!m->wake_reset.reg || (m->wake_reset.reg & 3) || m->wake_reset.reg < m->io_base ||
+			    m->wake_reset.reg >= m->io_end || !m->wake_reset.mask ||
+			    (m->wake_reset.value & ~m->wake_reset.mask))
+				error_at(d->sp, "WAKE_RESET: reg 0x%08X is a word in the I/O space of %s, and value "
+					 "0x%X a value of mask 0x%X", m->wake_reset.reg, m->name, m->wake_reset.value,
+					 m->wake_reset.mask);
+		}
+	}
+	d = item(m->mod, p, "LOADED_CORES");
+	if (!d)
+		return;
+	if (!d->ty || d->ty->kind != TY_ARRAY || !schema(d->ty->a, "LoadedCore") || !array_of(d->val)) {
+		error_at(d->sp, "LOADED_CORES is what each loaded core needs beyond CORES, [LoadedCore; N]");
+		return;
+	}
+	struct type *t = d->ty->a;
+	for (uint32_t i = 0; i < d->val->u.agg.n; i++) {
+		const struct cval *e = &d->val->u.agg.e[i];
+		const char *name = text(p, sfield(e, t, "name", NULL));
+		int k = manifest_core_named(m, name);
+		if (k < 0 || m->cores[k].loaded_by < 0 || m->cores[k].load.present) {
+			error_at(d->sp, "LOADED_CORES[%u] names '%s', which is %s", i, name,
+				 k < 0 ? "no core of CORES" : m->cores[k].loaded_by < 0 ? "a core that starts at reset"
+				 : "named twice");
+			continue;
+		}
+		struct mf_core *c = &m->cores[k];
+		c->load.present = 1;
+		c->load.entry = (uint32_t)ifield(e, t, "entry");
+		c->load.line = (uint8_t)ifield(e, t, "line");
+		c->load.status = (uint32_t)ifield(e, t, "status");
+		const struct mf_region *code = &m->regions[c->code];
+		if (c->load.entry < code->start || c->load.entry - code->start >= code->size || (c->load.entry & 3) ||
+		    (c->vectors && c->load.entry < c->vectors))
+			error_at(d->sp, "LOADED_CORES[%u]: core %s starts at 0x%08X, which is no word of its code "
+				 "region %s above its vectors", i, name, c->load.entry, code->name);
+		if (c->load.line < 16 || c->load.line > 31)
+			error_at(d->sp, "LOADED_CORES[%u]: line %u is no platform interrupt of mie (16 to 31)", i,
+				 c->load.line);
+		if (!c->load.status || (c->load.status & 3) || c->load.status < m->io_base ||
+		    c->load.status >= m->io_end)
+			error_at(d->sp, "LOADED_CORES[%u]: status 0x%08X is no word in the I/O space of %s", i,
+				 c->load.status, m->name);
+		const struct cval *sv = array_of(sfield(e, t, "sources", NULL));
+		uint32_t n = sv ? sv->u.agg.n : 0;
+		if (n > 32) {
+			error_at(d->sp, "LOADED_CORES[%u]: %u sources; the status register has 32 bits", i, n);
+			n = 32;
+		}
+		c->load.nsources = (uint8_t)n;
+		for (uint32_t b = 0; b < n; b++) {
+			const char *sn = text(p, &sv->u.agg.e[b]);
+			int v = *sn ? manifest_vector(m, sn) : -1;
+			if (*sn && v < 1)
+				error_at(d->sp, "LOADED_CORES[%u]: source '%s' is no external interrupt of VECTORS",
+					 i, sn);
+			c->load.source[b] = (int16_t)(v < 1 ? -1 : v);
+		}
+	}
+}
+
 /* RADIO (§17): what CAPS.radio speaks. */
 static void read_radio(struct program *p, struct manifest *m)
 {
@@ -2710,6 +2790,20 @@ static void print_power(FILE *out, const struct manifest *m, int wmode)
 				none = 0;
 			}
 		fprintf(out, "%s%s\n", none ? " nothing" : "", q->reset_on_wake ? "; waking is a reset" : "");
+	}
+	if (m->wake_reset.reg)   /* docs/power.md §3 */
+		fprintf(out, "  a wake when (0x%08X & 0x%X) == %u\n", m->wake_reset.reg, m->wake_reset.mask,
+			m->wake_reset.value);
+	for (uint32_t i = 0; i < m->ncores; i++) {   /* §25.1 */
+		const struct mf_core *c = &m->cores[i];
+		if (!c->load.present)
+			continue;
+		fprintf(out, "loaded core %s\n  starts at 0x%08X; its interrupts on line %u, sources by the "
+			"bits of 0x%08X:", c->name, c->load.entry, c->load.line, c->load.status);
+		for (uint32_t b = 0; b < c->load.nsources; b++)
+			if (c->load.source[b] >= 0)
+				fprintf(out, " %u %s", b, m->vectors[c->load.source[b]]);
+		fputc('\n', out);
 	}
 }
 
@@ -2829,6 +2923,7 @@ static struct manifest *read_device(struct program *p, struct module *mod, struc
 	read_radio(p, m);
 	read_cores(p, m);
 	read_power(p, m);
+	read_wake(p, m);
 	read_launch(p, m);
 	/* A vector table entry: an rjmp on an Avr25 part, a jmp on an Avr5
 	 * one (docs/manifest.md §14). */

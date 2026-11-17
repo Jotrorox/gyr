@@ -166,6 +166,12 @@ const struct cms_periph_ops *const cms_periph_kinds[] = {
 	&cms_systimer_ops,
 	&cms_usbjtag_ops,
 	&cms_espregs_ops,
+	&cms_esprtc_ops,
+	&cms_c6pmu_ops,
+	&cms_lpclkrst_ops,
+	&cms_lptimer_ops,
+	&cms_lpperi_ops,
+	&cms_lpio_ops,
 	&cms_absent_ops,
 	NULL,
 };

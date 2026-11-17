@@ -314,13 +314,23 @@ static int check_region(struct program *p, struct decl *d)
 			 want, m->name);
 		return 1;
 	}
+	/* without `in`, the first region SHARED names when the statics' own is
+	 * not one (docs/power.md §4: the C6's lp_sram) */
+	for (uint32_t k = 0; !want && r && !r->shared && p->ncores && k < m->nregions; k++)
+		if (m->regions[k].shared && m->regions[k].write)
+			r = &m->regions[k];
 	if (r && !r->shared && p->ncores) {
 		error_at(want ? x->d->sp : d->sp, "shared static '%s' is in %s, which the %s's cores "
 			 "do not all reach (SHARED in its manifest names the regions they do)", d->name,
 			 r->name, m->name);
 		return 1;
 	}
-	if (want && r && (r->start != m->sram.start || !r->write)) {
+	/* a region a reset-on-wake sleep keeps, or a loaded core's own, is one
+	 * the RV32 backend places statics in too (docs/power.md §4) */
+	int placed = 0;
+	for (uint32_t k = 1; r && k < m->ncores; k++)
+		placed |= m->cores[k].loaded_by >= 0 && &m->regions[m->cores[k].ram] == r;
+	if (want && r && (r->start != m->sram.start || !r->write) && !(r->write && (r->kept || placed))) {
 		error_at(x->d->sp, "shared static '%s' is in %s; the statics of this backend live in "
 			 "the part's SRAM (%s), so `in` names it", d->name, r->name, m->name);
 		return 1;

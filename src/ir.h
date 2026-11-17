@@ -150,7 +150,8 @@ enum ir_trap {
 	X(PEND_TOP, "pend_top") X(LEVELS_START, "levels_start")        \
 	X(TOP, "top") X(MASK_TO, "mask_to") X(UNMASK_TO, "unmask_to")      \
 	X(SEV, "sev") X(WFE, "wfe") X(FENCE, "fence")                  \
-	X(ROM_U16, "rom_u16") X(ROM_CALL, "rom_call")
+	X(ROM_U16, "rom_u16") X(ROM_CALL, "rom_call")                  \
+	X(CORE_LOAD, "core_load")
 
 enum ir_intrinsic {
 #define X(name, s) IRI_##name,
@@ -297,6 +298,14 @@ struct ir_static {
 	uint8_t var;           /* static var */
 	uint8_t shared;        /* static shared */
 	uint8_t align;         /* flash: start at a multiple of it (a program's Image holds code, docs/program.md §17) */
+	/* docs/power.md §4: the region of MEMORY it lives in (1 + its index; 0:
+	 * the statics' own), its fixed address there (0: the backend places
+	 * it), and whether another image initialises it (a loaded core's view
+	 * of a shared static); a loaded core's image as a flash constant (blob) */
+	uint8_t region, ext;
+	uint32_t addr;
+	const uint8_t *blob;
+	uint32_t blob_len;
 	struct cval *init;     /* NULL: zero-filled */
 	span sp;
 	uint32_t id;           /* creation order in the program */
@@ -419,6 +428,8 @@ struct ir_program {
 	/* The core programs ir_link moved into this one (docs/cores.md §2), freed
 	 * with it. */
 	struct ir_program *linked;
+	/* a loaded core's program (docs/cores.md §11): not linked, its own image */
+	struct ir_program *loaded[4];
 };
 
 /* ---- ir_lower.c ------------------------------------------------------------ */

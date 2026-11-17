@@ -1,0 +1,6 @@
+--- stderr
+err_start_noblock.mt:4:5: error: core.lp.start(): the program has no core lp { … } block, so there is no image to start
+   4 |     core.lp.start()   // error@+0: core.lp.start(): the program has no core lp { … } block, so there is no image to start
+     |     ^~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

@@ -1,0 +1,14 @@
+# mote: sim beacon
+# The concept's LP-core beacon end to end (docs/cores.md §11): the HP core
+# boots, logs, copies the LP image into lp_sram and starts it through the
+# PMU, then deep-sleeps; the LP core samples the mock SHT40 on LP_GPIO6/7
+# every 10 s from its LP timer (0, 10, … 50 s), and at the sixth sample
+# asks for the HP core, which wakes from reset at 50 s, finds the LP core's
+# request as its wake cause, drains the six samples from the shared Spsc
+# in lp_sram (kept), one every 200 ms, and sleeps again; the same at 110 s.
+# The SHT40 reads 21.5 C until 30 s, then 22.25.
+until 125s
+i2c GPIO6 GPIO7
+sht40 0x44 21.5 40
+at 30s: sht40 0x44 22.25 40
+expect sht40 0x44 reads 13

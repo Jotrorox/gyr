@@ -322,6 +322,14 @@ struct mf_core {
 	uint8_t exec_full;     /* its default executor */
 	const char *peripherals[MF_MAX_CORE_PERIPHS];   /* the blocks only it may claim */
 	uint32_t nperipherals;
+	/* LOADED_CORES (§25.1, Phase 3 task 59): a loaded core's start address,
+	 * its one interrupt line (mcause) and the register whose bit k says
+	 * source k asks for it; present 0 for a core no row names */
+	struct {
+		uint8_t present, line, nsources;
+		uint32_t entry, status;
+		int16_t source[32];      /* bit k's vector number; -1: none */
+	} load;
 };
 /* IRQ_ENABLES and RESET (docs/manifest.md §24.4): a RISC-V
  * part's HAL enables written as an NVIC's words, and its reset register;
@@ -405,6 +413,12 @@ struct manifest {
 	uint64_t xosc_hz;           /* XOSC: the crystal (0: none) */
 	struct { uint32_t refdiv, fbdiv, postdiv1, postdiv2; } pll;  /* PLL_SYS: for DEVICE.clock */
 	struct mf_efuse *efuse;     /* EFUSE_TABLE (§29); NULL when the part has none */
+	/* WAKE_RESET (§26, docs/power.md §3): a boot is a wake from a
+	 * reset-on-wake sleep when (word at reg & mask) == value; reg 0: none */
+	struct { uint32_t reg, mask, value; } wake_reset;
+	/* a loaded core's view of the part (docs/rv32.md §16): its CORES
+	 * section; NULL in the manifest itself */
+	const struct mf_core *view_core;
 	struct mf_claim *claims;    /* every pin the program claims, in program order */
 	uint32_t nclaims;
 };

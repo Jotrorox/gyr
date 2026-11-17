@@ -491,6 +491,39 @@ pub struct PowerMode {
     pub reset_on_wake: bool,
 }
 
+// How the startup tells a wake from a reset-on-wake sleep from every
+// other boot (docs/power.md §3): the boot is such a wake when the word at
+// `reg`, masked with `mask`, is `value` (the C3's RTC_CNTL_RESET_STATE,
+// the C6's LP_CLKRST_RESET_CAUSE: the reset cause 5, a core's deep
+// sleep). The kept statics are initialised at every other boot. Item
+// WAKE_RESET: WakeReset.
+pub struct WakeReset {
+    pub reg: u32,
+    pub mask: u32,
+    pub value: u32,
+}
+
+// What a core another core loads needs beyond its CORES section
+// (docs/manifest.md §25.1): where it starts when its loader starts it,
+// the one interrupt line its peripherals share (its mcause), and the
+// register whose bit k says that source k requests it, each source by
+// its name in VECTORS ("" for a bit that names none). Item
+// LOADED_CORES: [LoadedCore; N].
+pub struct LoadedCore {
+    pub name: Str,
+    pub entry: u32,
+    pub line: u8,
+    pub status: u32,
+    pub sources: [Str],
+}
+
+// core.NAME.start() (docs/cores.md §11): copies the image of core NAME's
+// block, which the image holds as a flash constant, into the core's code
+// region and starts it the way its CORES section says (via "PMU"), with
+// the manifest's core_start. The argument is core.NAME of a core this
+// one loads; the compiler emits the call.
+#[intrinsic] pub fn start(target: Wake)
+
 // The part's memory protection (docs/manifest.md §28, docs/security.md §2):
 // what `[security] mpu = "guard"` programs at startup. `kind` names the
 // unit: "pmsav8" (ARMv8-M's MPU), "pmsav6" (ARMv6-M's), "pmp" (RISC-V's

@@ -330,7 +330,7 @@ int rv_calllike(struct thumb *T, const struct ir_func *f, const struct ir_insn *
 	case IR_INTRINSIC:
 		if (in->aux == IRI_SPIN)
 			return in->n && in->a[0].kind != IRO_IMM;
-		if (in->aux == IRI_ROM_CALL)
+		if (in->aux == IRI_ROM_CALL || in->aux == IRI_CORE_LOAD)
 			return 1;
 		if (in->aux == IRI_UNIT) {
 			int64_t s = ir_unit_scale(in->name);
@@ -757,8 +757,14 @@ static void guard_parts(struct thumb *T, const struct ir_func *mainf)
 
 struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 {
+	return rv32_build_view(ir, opt, NULL, 0);
+}
+
+struct thumb_image *rv32_build_view(struct ir_program *ir, int opt, const struct manifest *view,
+				    uint32_t statics_base)
+{
 	struct program *p = ir->p;
-	const struct manifest *m = p->manifest;
+	const struct manifest *m = view ? view : p->manifest;
 	if (!m || !rv32_target(m) || !m->riscv.present) {
 		error_plain("the RV32 backend generates code for RISC-V parts (arch Rv32 with a RISCV table); "
 			    "%s is %s", m ? m->name : "the program's part", m && m->arch ? m->arch : "of no known arch");
@@ -772,7 +778,7 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 			mainf = ir->funcs[i];
 		/* core blocks need the part's start method (LAUNCH, docs/rv32.md
 		 * §10); named cores (CORES, the C6's LP core) are task 59's */
-		if (ir->funcs[i]->core && !m->rvlaunch.method) {
+		if (ir->funcs[i]->core && !m->rvlaunch.method && !view) {
 			error_at(ir->funcs[i]->sp, "core blocks are not supported by the RV32 backend yet (docs/rv32.md "
 				 "§10): %s is of core %u", ir->funcs[i]->name, ir->funcs[i]->core);
 			return NULL;
@@ -808,6 +814,10 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 	T.a = &img->a;
 	T.backend = "RV32";
 	T.rvx = &R;
+	T.statics_base = statics_base;
+	R.vectors_part = UINT32_MAX;
+	R.lp = view && view->view_core;
+	img->loaded = (uint8_t)(view != NULL);
 	R.e = rv->isa.e, R.m = rv->isa.m, R.a = rv->isa.a, R.c = rv->isa.c;
 	R.zba = R.zbb = R.zbs = rv->isa.zb;
 	R.masked = rv->isa.masked;
@@ -838,7 +848,7 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 	img->base = lib ? 0 : rv->boot;
 	img->ram_end = m->sram.start + m->sram.size;
 	uint32_t top = rv->stack ? rv->stack : img->ram_end;
-	T.guard = guard_granule(p);
+	T.guard = view ? 0 : guard_granule(p);   /* a loaded core's image has no guards (docs/rv32.md §16) */
 	R.pmp_sym = R.guard_sym = UINT32_MAX;
 	if (T.guard && m->protect.kind != MF_PROT_PMP && m->protect.kind != MF_PROT_PMP_NAPOT) {
 		error_plain("[security] mpu = \"guard\": the RV32 backend programs RISC-V's PMP, which the "
@@ -892,6 +902,10 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 	if (T.guard && T.has_ram)   /* its region's start on the granule (docs/security.md §3) */
 		img->ramtext_start = (img->bss_start + img->bss_size + T.guard - 1) / T.guard * T.guard;
 	thumb_params_used(&T);
+	/* a loaded core's vector table first: the core starts 0x80 above it,
+	 * at the startup (docs/rv32.md §16) */
+	if (R.lp)
+		R.vectors_part = thumb_part_index(&T, thumb_part(&T, "__vectors", THF_VECTORS));
 	struct thumb_fn *init = lib ? NULL : thumb_part(&T, "__reset", THF_INIT);
 	if (init)
 		T.reset_sym = thumb_sym(&T, TS_FN, thumb_part_index(&T, init));
@@ -958,7 +972,19 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 		const struct ir_vector *iv = &ir->vectors[v];
 		if (!iv->fn)
 			continue;
-		if (strcmp(rv->irqc, "xh3irq") && !R.matrix) {
+		if (R.lp) {
+			/* a loaded core's sources: the bits of its status register
+			 * (LOADED_CORES, docs/manifest.md §25.1) */
+			int ok = 0;
+			for (uint32_t b = 0; b < m->view_core->load.nsources; b++)
+				ok |= m->view_core->load.source[b] == iv->number;
+			if (!ok) {
+				error_at(iv->fn->sp, "#[isr(%s)]: core %s's interrupts are the sources of its status "
+					 "register (LOADED_CORES), and %s is none of them", iv->name,
+					 m->view_core->name, iv->name);
+				T.errors++;
+			}
+		} else if (strcmp(rv->irqc, "xh3irq") && !R.matrix) {
 			error_at(iv->fn->sp, "#[isr(%s)]: the %s's RISCV.irqc is \"%s\": the part has no interrupt "
 				 "controller the RV32 backend serves (\"xh3irq\" or \"c3\")", iv->name, m->name,
 				 rv->irqc);
@@ -1004,8 +1030,13 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 	}
 	arena_free(&tmp);
 	if (!T.errors && img->bss_start + img->bss_size > img->stack_top) {
-		error_plain("the statics (%u bytes) do not fit the SRAM below the stack top 0x%08x",
-			    img->data_size + img->bss_size, img->stack_top);
+		if (view)   /* a loaded core's (docs/rv32.md §16) */
+			error_plain("core %s's statics (%u bytes) do not fit its %s between its image and its stack "
+				    "top 0x%08x (docs/cores.md §11)", m->view_core->name, img->data_size + img->bss_size,
+				    m->regions[m->view_core->code].name, img->stack_top);
+		else
+			error_plain("the statics (%u bytes) do not fit the SRAM below the stack top 0x%08x",
+				    img->data_size + img->bss_size, img->stack_top);
 		T.errors++;
 	}
 	if (!T.errors && T.guard)

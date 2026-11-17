@@ -1,5 +1,6 @@
 stop      until
 time      12000000 cycles (75.000 ms), 12000000 executed, 0 asleep (0.000 us)
+core 1    held
 stack     core 0: 96 bytes (lowest sp 0x4087e5a0)
 i2c       SDA GPIO5, SCL GPIO6: 228 transactions, 222 not acknowledged; SCL at most 100.0 kHz (high 5.000 us, low 5.000 us at least)
 sht40     0x44: 3 measurements, 3 read out, 222 headers not acknowledged

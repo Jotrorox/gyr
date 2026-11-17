@@ -1,0 +1,13 @@
+flash 973 of 4194304 bytes, ram 0 of 393200 bytes (+16 reserved), stack 48 bytes from 0x3fcde700
+   size  addr        function
+    592  0x42000068  main
+    136  0x420002b8  hal.devices.esp32c3.clock_init
+     86  0x42000340  hal.usbjtag.write
+     72  0x42000020  __reset
+     72  0x42000396  __trap
+      4  0x420003de  __trap_overflow
+   size  addr        static
+      4  0x50001ffc  @WAKES (ram .bss)
+      1  0x3c010028  @hal.devices.esp32c3.GPIO (flash)
+      1  0x3c010024  @hal.devices.esp32c3.RTC_CORE (flash)
+--- exit 0

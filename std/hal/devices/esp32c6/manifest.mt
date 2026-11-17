@@ -10,7 +10,8 @@
 // Mote image yet: what could not be read in a header is marked.
 // Addresses are bus addresses.
 
-use hal.device.{Arch, Block, Caps, Core, Device, Edge, Exec, ExtInt, Io, IrqMatrix, Memory, Param, Pin, PowerMode, Pull, Region, Reset, Riscv, Sense, Sleep, Wake}
+use hal.cpu
+use hal.device.{Arch, Block, Caps, Core, CoreVector, Device, Edge, Exec, ExtInt, Io, IrqMatrix, LoadedCore, Memory, Param, Pin, PowerMode, Pull, Region, Reset, Riscv, Sense, Sleep, Wake, WakeReset}
 
 // clock: the HP core's, what clock_init() configures (the PLL's 160 MHz
 // undivided). osc: the 40 MHz crystal. flash: the DevKitC's 4 MB through
@@ -94,8 +95,9 @@ pub const IRQ_MATRIX: IrqMatrix = IrqMatrix {
 // with the micro executor. Its clock is the crystal's half, 20 MHz
 // (doc.pdf's figure; the LP core can also run from the 17.5 MHz RC
 // oscillator), its vector table at the start of the LP SRAM and its reset
-// entry 0x80 above it (ESP-IDF's lp_core linker script, as recalled: task
-// 59 checks both against the TRM). The LP peripherals are the LP core's.
+// entry 0x80 above it (ESP-IDF's lp_core linker script, as recalled; task
+// 59 had no TRM to check them against: a board run decides,
+// LOADED_CORES). The LP peripherals are the LP core's.
 pub const CORES: [Core; 2] = [
     Core {
         name: "hp",
@@ -132,6 +134,39 @@ pub const CORES: [Core; 2] = [
 // The region both cores reach, where a `shared` static may live
 // (docs/cores.md §3).
 pub const SHARED: [Str; 1] = ["lp_sram"]
+
+// What the LP core needs beyond its section (docs/manifest.md §25.1,
+// docs/cores.md §11): it starts 0x80 above its vectors, at its image's
+// startup (ESP-IDF's lp_core linker script: the vector table at the start
+// of the LP SRAM, the reset 0x80 above it); its peripherals' interrupts
+// are ORed into its interrupt 30 (ESP-IDF's lp_core_interrupts.c:
+// MIE_ALL_INTS_MASK), and LPPERI's INTERRUPT_SOURCE says which ask, bit 0
+// LP_IO (no source of VECTORS), 1 LP_I2C, 2 LP_UART, 3 LP_TIMER, 4 the
+// modem's, 5 PMU (lpperi_reg.h's order, as recalled: neither the bits nor
+// the register's offset, 0x20, has been checked against the TRM or a
+// board).
+pub const LOADED_CORES: [LoadedCore; 1] = [
+    LoadedCore { name: "lp", entry: 0x50000080, line: 30, status: 0x600B2820, sources: ["", "LP_I2C", "LP_UART", "LP_TIMER", "", "PMU"] },
+]
+
+// core.NAME (docs/cores.md §11): core.lp in a wake_on list and in
+// power.wake_cause() is the LP core's request, which reaches the HP core
+// through the PMU (its wake source PMU); core.hp names the HP core for
+// power.wake(core.hp) on the LP core and wakes nothing itself.
+pub const CORE_LP: Wake = Wake { vector: 14 }
+pub const CORE_HP: Wake = Wake { vector: 0 }
+
+// The line of which each core has its own (docs/manifest.md §23): the
+// executors' tick, SYSTIMER's comparator 0 on the HP core, the LP timer's
+// target 1 on the LP core (the hooks below choose by cpu.core_number()).
+pub const CORE_VECTORS: [CoreVector; 1] = [
+    CoreVector { vector: "SYSTIMER_TARGET0", core1: "LP_TIMER" },
+]
+
+// How the startup tells a wake from deep sleep (docs/power.md §3):
+// LP_CLKRST_RESET_CAUSE's reset_cause is 5, a core's deep sleep (ESP-IDF's
+// soc/reset_reasons.h for the C6), after a deep sleep and at no other boot.
+pub const WAKE_RESET: WakeReset = WakeReset { reg: 0x600B0410, mask: 0x1F, value: 5 }
 
 // The reset, then the interrupt sources by number (ESP-IDF's
 // soc/interrupts.h, ETS_*_INTR_SOURCE, without the prefix and suffix).
@@ -228,16 +263,22 @@ pub const MEMORY: [Region; 3] = [
     Region { name: "lp_sram", start: 0x50000000, size: 16 * 1024, access: "rwx", cost: 1, wait: 0, miss: 0, line: 0 },
 ]
 
-// The peripheral blocks by what they are (docs/sim_esp.md §11). The GPIO,
+// The peripheral blocks by what they are (docs/sim_esp.md §11, §14). The GPIO,
 // the IO MUX, SYSTIMER and the USB-Serial-JTAG are the C3's models (the
 // GPIO matrix's input selectors are 6 bits wide here: `insel`); the
 // interrupt matrix has the map alone (`layout 1`) and plicmx the lines;
 // an IO MUX register resets to 0x800 here, its input off and no pull.
 // espregs keeps what is written: the clock and reset block, the PMU, the
-// watchdogs. The UART, the I2C master and the LP peripherals have no
-// model yet (c6uart, c6i2c, lptimer, lpuart, lpi2c, lpio: a stand-in that
-// refuses every access); the LP core's come with task 59.
-pub const BLOCKS: [Block; 19] = [
+// watchdogs. The LP blocks are task 59's (docs/sim_esp.md §14): the PMU
+// (c6pmu: sleep, wake, the LP core's start at `entry`; `lpcore` and
+// `lptimer` the wake enables' bits of the LP core's request and the LP
+// timer, as recalled from ESP-IDF's pmu_reg.h), LP_CLKRST's reset cause,
+// the LP timer on RC_SLOW, LPPERI's interrupt status, the LP pins (owned
+// by the LP side where LP_AON_GPIO_MUX at `mux` says so) and the LP I2C
+// master (espi2c on its own pins, LP_GPIO6 SDA and LP_GPIO7 SCL: `pins` is
+// (1 + SCL) << 8 | (1 + SDA), its clock XTAL_D2's 20 MHz); `kept` marks the
+// blocks that keep running while the HP core sleeps. LP_UART has no model.
+pub const BLOCKS: [Block; 20] = [
     Block { model: "plicmx", name: "PLIC_MX", base: 0x20001000, size: 0x100, cost: 1, wait: 0, params: [] },
     Block { model: "espuart", name: "UART0", base: 0x60000000, size: 0x1000, cost: 1, wait: 0, params: [Param { key: "irq", value: 43 }, Param { key: "rxrst", value: 22 }, Param { key: "sclk", value: 80_000_000 }, Param { key: "update", value: 0x98 }] },
     Block { model: "espi2c", name: "I2C0", base: 0x60004000, size: 0x1000, cost: 1, wait: 0, params: [Param { key: "irq", value: 50 }, Param { key: "scl", value: 45 }, Param { key: "sda", value: 46 }, Param { key: "hz", value: 40_000_000 }] },
@@ -249,14 +290,15 @@ pub const BLOCKS: [Block; 19] = [
     Block { model: "espiomux", name: "IO_MUX", base: 0x60090000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "gpio0", value: 0x0800FF0F }, Param { key: "txd", value: 16 }, Param { key: "rxd", value: 17 }, Param { key: "reset", value: 0x800 }] },
     Block { model: "espgpio", name: "GPIO", base: 0x60091000, size: 0x1000, cost: 1, wait: 0, params: [Param { key: "irq", value: 30 }, Param { key: "pins", value: 31 }, Param { key: "insel", value: 6 }] },
     Block { model: "espregs", name: "PCR", base: 0x60096000, size: 0x1000, cost: 1, wait: 0, params: [] },
-    Block { model: "espregs", name: "PMU", base: 0x600B0000, size: 0x400, cost: 1, wait: 0, params: [] },
-    Block { model: "espregs", name: "LP_CLKRST", base: 0x600B0400, size: 0x400, cost: 1, wait: 0, params: [] },
-    Block { model: "lptimer", name: "LP_TIMER", base: 0x600B0C00, size: 0x400, cost: 1, wait: 0, params: [Param { key: "irq", value: 7 }] },
+    Block { model: "c6pmu", name: "PMU", base: 0x600B0000, size: 0x400, cost: 1, wait: 0, params: [Param { key: "entry", value: 0x50000080 }, Param { key: "lpcore", value: 11 }, Param { key: "lptimer", value: 4 }, Param { key: "kept", value: 1 }] },
+    Block { model: "lpclkrst", name: "LP_CLKRST", base: 0x600B0400, size: 0x400, cost: 1, wait: 0, params: [Param { key: "kept", value: 1 }] },
+    Block { model: "lptimer", name: "LP_TIMER", base: 0x600B0C00, size: 0x400, cost: 1, wait: 0, params: [Param { key: "irq", value: 7 }, Param { key: "hz", value: 136_000 }, Param { key: "kept", value: 1 }] },
     Block { model: "lpuart", name: "LP_UART", base: 0x600B1400, size: 0x400, cost: 1, wait: 0, params: [Param { key: "irq", value: 16 }] },
-    Block { model: "lpi2c", name: "LP_I2C0", base: 0x600B1800, size: 0x400, cost: 1, wait: 0, params: [Param { key: "irq", value: 17 }] },
-    Block { model: "espregs", name: "LP_AON", base: 0x600B1000, size: 0x400, cost: 1, wait: 0, params: [Param { key: "reset", value: 0x34 }, Param { key: "reset_mask", value: 0x80000000 }] },
-    Block { model: "espregs", name: "LP_WDT", base: 0x600B1C00, size: 0x400, cost: 1, wait: 0, params: [] },
-    Block { model: "lpio", name: "LP_IO", base: 0x600B2000, size: 0x400, cost: 1, wait: 0, params: [] },
+    Block { model: "espi2c", name: "LP_I2C0", base: 0x600B1800, size: 0x400, cost: 1, wait: 0, params: [Param { key: "irq", value: 17 }, Param { key: "pins", value: 0x0807 }, Param { key: "hz", value: 20_000_000 }, Param { key: "kept", value: 1 }] },
+    Block { model: "espregs", name: "LP_AON", base: 0x600B1000, size: 0x400, cost: 1, wait: 0, params: [Param { key: "reset", value: 0x34 }, Param { key: "reset_mask", value: 0x80000000 }, Param { key: "kept", value: 1 }] },
+    Block { model: "espregs", name: "LP_WDT", base: 0x600B1C00, size: 0x400, cost: 1, wait: 0, params: [Param { key: "kept", value: 1 }] },
+    Block { model: "lpio", name: "LP_IO", base: 0x600B2000, size: 0x400, cost: 1, wait: 0, params: [Param { key: "mux", value: 0x600B1028 }, Param { key: "kept", value: 1 }] },
+    Block { model: "lpperi", name: "LPPERI", base: 0x600B2800, size: 0x400, cost: 1, wait: 0, params: [Param { key: "status", value: 0x20 }, Param { key: "kept", value: 1 }] },
 ]
 
 // GPIO0..GPIO30. On the DevKitC-1 GPIO8 is the RGB LED's data line, GPIO9
@@ -449,6 +491,19 @@ pub fn clock_init() {
 
 // ---- what the executors and the HAL find here (docs/manifest.md §14) ---------------
 
+// The LP core's clock for its executor (docs/cores.md §11): the LP timer
+// counts RC_SLOW, 136 kHz nominal (uncalibrated: a board's is within a few
+// per cent), 48 bits from power-on, through every sleep; its target 1 is
+// the LP core's (the LP side's interrupt main_timer_lp_int), target 0 the
+// HP core's wake from deep sleep. A count is read by latching it into
+// MAIN_BUF0.
+pub const LP_SLOW_HZ: u64 = 136_000
+
+fn lp_count() -> u64 {
+    LP_TIMER_UPDATE = 1 << 28
+    (LP_TIMER_MAIN_BUF0_HIGH.main_timer_buf0_high as u64) << 32 | LP_TIMER_MAIN_BUF0_LOW as u64
+}
+
 // SYSTIMER's unit 0 counts 16 MHz ticks in 52 bits from reset; its value
 // is read by asking for a snapshot (UNIT0_OP's update) and waiting for it.
 fn systimer_ticks() -> u64 {
@@ -481,42 +536,80 @@ fn systimer_on() {
 // mote.toml gives none.
 pub const STD_TICK_US: u32 = 0
 
-// The micro executor's tick (docs/manifest.md §14): comparator 0 every
-// EXEC_TICK_US, in the comparator's period mode, so it does not drift.
+// The micro executor's tick (docs/manifest.md §14): on the HP core
+// comparator 0 every EXEC_TICK_US, in the comparator's period mode, so it
+// does not drift; on the LP core the LP timer's target 1, each tick's
+// target the last one's plus a tick's counts.
 pub const EXEC_TICK_US: u32 = if STD_TICK_US == 0 { 1000 } else { STD_TICK_US }
+const LP_TICK: u64 = EXEC_TICK_US as u64 * LP_SLOW_HZ / 1_000_000
 
 pub fn exec_tick() {
-    systimer_on()
-    SYSTIMER_TARGET0_CONF = 1 << 30 | EXEC_TICK_US * 16
-    SYSTIMER_COMP0_LOAD = 1
-    SYSTIMER_CONF.target0_work_en = 1
+    if cpu.core_number() == 1 {
+        let at = lp_count() + LP_TICK
+        LP_TIMER_LP_INT_CLR = 1 << 31
+        LP_TIMER_LP_INT_ENA = 1 << 31
+        LP_TIMER_TAR1_LOW = at as u32
+        LP_TIMER_TAR1_HIGH = (at >> 32) as u32 & 0xFFFF | 1 << 31
+    } else {
+        systimer_on()
+        SYSTIMER_TARGET0_CONF = 1 << 30 | EXEC_TICK_US * 16
+        SYSTIMER_COMP0_LOAD = 1
+        SYSTIMER_CONF.target0_work_en = 1
+    }
 }
 
 pub fn tick_start() {
-    if SYSTIMER_INT_ENA.target0_int_ena == 0 { exec_tick() }
+    if !tick_armed() { exec_tick() }
 }
 
 #[isr_safe]
-pub fn exec_tick_ack() { SYSTIMER_INT_CLR = 1 }
+pub fn exec_tick_ack() {
+    if cpu.core_number() == 1 {
+        LP_TIMER_LP_INT_CLR = 1 << 31
+        let at = ((LP_TIMER_TAR1_HIGH.main_timer_tar_high1 as u64) << 32 | LP_TIMER_TAR1_LOW as u64) + LP_TICK
+        LP_TIMER_TAR1_LOW = at as u32
+        LP_TIMER_TAR1_HIGH = (at >> 32) as u32 & 0xFFFF | 1 << 31
+    } else {
+        SYSTIMER_INT_CLR = 1
+    }
+}
 
-pub fn tick_us() -> u32 { (systimer_ticks() >> 4) as u32 }
-pub fn tick_armed() -> bool { SYSTIMER_INT_ENA.target0_int_ena == 1 }
+pub fn tick_us() -> u32 {
+    if cpu.core_number() == 1 { (lp_count() * 1_000_000 / LP_SLOW_HZ) as u32 } else { (systimer_ticks() >> 4) as u32 }
+}
+
+pub fn tick_armed() -> bool {
+    if cpu.core_number() == 1 { LP_TIMER_LP_INT_ENA == 1 << 31 } else { SYSTIMER_INT_ENA.target0_int_ena == 1 }
+}
 
 // The full executor's clock (docs/exec.md §14.4): the count in
-// microseconds (its low word), and comparator 0 as the alarm that wakes
-// it when the count reaches `at`.
-pub fn exec_clock() { systimer_on() }
+// microseconds (its low word), and the alarm that wakes it when the count
+// reaches `at`: comparator 0 on the HP core, the LP timer's target 1 on
+// the LP core.
+pub fn exec_clock() {
+    if cpu.core_number() == 1 { LP_TIMER_LP_INT_ENA = 1 << 31 } else { systimer_on() }
+}
 
-pub fn exec_now() -> u32 { (systimer_ticks() >> 4) as u32 }
+pub fn exec_now() -> u32 { tick_us() }
 
 pub fn exec_alarm(at: u32) {
-    let now = systimer_ticks()
-    let ahead = at -% (now >> 4) as u32
-    systimer_target0(now + ahead as u64 * 16)
+    if cpu.core_number() == 1 {
+        let now = lp_count()
+        let ahead = at -% (now * 1_000_000 / LP_SLOW_HZ) as u32
+        let t = now + ahead as u64 * LP_SLOW_HZ / 1_000_000 + 1
+        LP_TIMER_TAR1_LOW = t as u32
+        LP_TIMER_TAR1_HIGH = (t >> 32) as u32 & 0xFFFF | 1 << 31
+    } else {
+        let now = systimer_ticks()
+        let ahead = at -% (now >> 4) as u32
+        systimer_target0(now + ahead as u64 * 16)
+    }
 }
 
 #[isr_safe]
-pub fn exec_alarm_ack() { SYSTIMER_INT_CLR = 1 }
+pub fn exec_alarm_ack() {
+    if cpu.core_number() == 1 { LP_TIMER_LP_INT_CLR = 1 << 31 } else { SYSTIMER_INT_CLR = 1 }
+}
 
 // ---- UART0's and I2C0's clocks and signals (hal.uart's and hal.i2c's esp files) ----
 
@@ -559,4 +652,67 @@ pub const I2C0_SDA_SIGNAL: u32 = 46
 pub fn i2c0_inputs(sda: u8, scl: u8) {
     GPIO_FUNC46_IN_SEL_CFG = IN_SEL_ON | sda as u32
     GPIO_FUNC45_IN_SEL_CFG = IN_SEL_ON | scl as u32
+}
+
+// ---- deep sleep, its wake and the LP core (hal.power's esp file, docs/power.md, docs/cores.md §11) ----
+
+// The PMU's wake enables and causes (SLP_WAKEUP_CNTL2, STATUS0; ESP-IDF's
+// pmu_reg.h for the C6 as recalled, unchecked against the TRM): the LP
+// timer 4, the LP core's request 11. The model's (BLOCKS: PMU's lptimer
+// and lpcore) are the same numbers.
+const WAKE_LP_TIMER: u32 = 1 << 4
+const WAKE_LP_CORE: u32 = 1 << 11
+
+// The timer wake `d` from now: the LP timer's target 0.
+pub fn rtc_alarm(d: Duration) {
+    let at = lp_count() + d / 1.us() * LP_SLOW_HZ / 1_000_000
+    LP_TIMER_TAR0_LOW = at as u32
+    LP_TIMER_TAR0_HIGH = (at >> 32) as u32 & 0xFFFF | 1 << 31
+}
+
+// Deep sleep (ESP-IDF's pmu_sleep_start, as far as a deep sleep needs it):
+// the wake enables of wake_on, no rejection, then sleep_req. The HP
+// system's power domains are left as the PMU's reset has them (the model
+// does not read them). The part wakes through a reset of the HP system;
+// the LP core and lp_sram go on.
+pub fn deep_sleep(wake_on: [Wake; ..8]) -> never {
+    var ena: u32 = 0
+    for w in wake_on {
+        if w.vector == LP_RTC_TIMER.vector { ena = ena | WAKE_LP_TIMER }
+        if w.vector == CORE_LP.vector { ena = ena | WAKE_LP_CORE }
+    }
+    PMU_SLP_WAKEUP_CNTL2 = ena
+    PMU_SLP_WAKEUP_CNTL1 = 0
+    PMU_SLP_WAKEUP_CNTL0 = 1 << 31
+    loop {}
+}
+
+// What ended the deep sleep this boot wakes from: None after any other
+// reset (WAKE_RESET), else core.lp for the LP core's request, LP_RTC_TIMER
+// for the LP timer.
+pub fn wake_source() -> Option<Wake> {
+    if LP_CLKRST_RESET_CAUSE.reset_cause != 5 { return None }
+    let c = PMU_SLP_WAKEUP_STATUS0
+    if c & WAKE_LP_CORE != 0 { return Some(CORE_LP) }
+    if c & WAKE_LP_TIMER != 0 { return Some(LP_RTC_TIMER) }
+    None
+}
+
+// power.wake(core.hp) on the LP core: the PMU's lp_trigger_hp (ESP-IDF's
+// ulp_lp_core_wakeup_main_processor). On the HP core it starts nothing: an
+// LP core it has started runs until the part is reset.
+pub fn core_wake(target: Wake) {
+    if cpu.core_number() == 1 && target.vector == CORE_HP.vector { PMU_HP_LP_CPU_COMM = 1 << 30 }
+}
+
+// core.lp.start() (docs/cores.md §11), once the compiler's core_load has
+// copied the LP core's image to the LP SRAM: the LP core enabled
+// (LP_AON_LPCORE's disable cleared), its wake source the HP core's
+// trigger (PMU_LP_CPU_PWR1's lp_cpu_wakeup_en, bit 0 as recalled), then
+// hp_trigger_lp, which starts it at LOADED_CORES' entry (ESP-IDF's
+// ulp_lp_core_run).
+pub fn core_start() {
+    LP_AON_LPCORE.disable = 0
+    PMU_LP_CPU_PWR1 = 1
+    PMU_HP_LP_CPU_COMM = 1 << 31
 }

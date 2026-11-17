@@ -31,7 +31,13 @@ in that task's spec.
    `find_blocks` refuses them today, docs/cores.md §1). Done in task 56:
    CORES (docs/manifest.md §25), `core lp { … }`, `[core.lp] exec` and
    `--exec lp=…` (docs/cores.md §1, §2); compiling the LP core's program
-   under its own preset is task 59's.
+   under its own preset is task 59's. Done in task 59 (docs/cores.md §11,
+   docs/power.md): the LP core's block an image of its own in lp_sram,
+   embedded in the HP image and started by `core.lp.start()`, Tier 0 (no
+   data stacks) and the micro executor; deep sleep typed `never`, kept
+   statics, the warning, and the deep-sleep and LP-core models in the
+   simulator. The board runs (the C3 wake counter, the C6 beacon) wait for
+   the boards.
 2. **Task 55 verifies on the Longan Nano**, a GD32VF103, and no task
    writes its manifest. Proposal: verify on the Pico 2 in RISC-V mode
    (task 49's part, already on the desk), and leave the GD32VF103 to the

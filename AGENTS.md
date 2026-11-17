@@ -112,6 +112,7 @@ is the short version of the rules both of them set.
 | the ESP image, partition table, MD5, SLIP and packets against bytes from Espressif's documentation, and Espressif's bootloader read back / mote flash's esp programmer, declared blobs and the dumps against the fake ROM loader (`test_esp --serve`), goldens in `test/esp/expected/` (`UPDATE=1`) / the same images through esptool's `image_info` (skipped without esptool; not in the suite) / blink on a real ESP32-C3 SuperMini (hardware; `--dry-run`: the fake) / reassemble its image (LLVM; not in the suite) | `build-sh/test_esp .`, `sh test/esp.sh ./mote . build-sh`, `sh test/esp/esptool.sh ./mote .`, `test/hw/esp32c3/blink.sh [-p PORT] [--dry-run]`, `test/hw/esp32c3/assemble.sh` |
 | sign an ESP image for Secure Boot V2 (docs/esp.md §13: an application padded to 64 KB by a padding segment, a bootloader with 0xFF to 4 KB, then the signature sector; a signed image gets its next block, up to three; the key: RSA-3072, PEM, not accessible to group or others, never copied) / flash a project with its bootloader and application signed (the key: `--key`, else `[secure] key` of mote.toml) / the verify command: every block parsed and verified, the key digest step three would burn, the plan (a signed image alone: no key needed). No command burns an eFuse | `./mote build --secure --key KEY.pem [--salt HEX] X.espimg\|IMAGE.bin [-o OUT.bin\|-]`, `./mote flash --secure [--key KEY.pem] PROJECT_DIR\|IMAGE.bin`, `./mote flash --secure --key KEY.pem --dry-run PROJECT_DIR`, `./mote flash --dry-run SIGNED.bin` |
 | signed ESP images without a board: the padding by hand, the sector made, extended and read back, each field changed in turn, the key file's rules / the dumps, the sector against `mote crypto` and the system's sha256, a signed three-image flash read back from the fake ROM loader, the limits, the refusals (in `test/esp.sh`, goldens `test/esp/expected/secure_*.txt`) / mote's signing against `espsecure.py` each way and esptool's secure padding (skipped without esptool; not in the suite) / a signed blink on an unfused ESP32-C3 SuperMini (hardware; `--dry-run`: the fake) | `build-sh/test_esp_secure .`, `sh test/esp.sh ./mote . build-sh`, `sh test/esp/espsecure.sh ./mote .` (`ESPSECURE=…/espsecure.py`), `test/hw/esp32c3/secure.sh [-p PORT] [-k KEY.pem] [--dry-run]` |
+| reset-on-wake sleep and the C6's LP core (docs/power.md, docs/cores.md §11): the LP-core beacon in the simulator with its VCD checked / the C3's wake counter for ten deep sleeps in the simulator and its checker's refusals / the same on a C3 SuperMini over `--monitor` (hardware) / a wake log checked: a cold boot, wakes 1..N in order, the period | `sh test/esp/lp/run.sh ./mote .`, `sh test/power/run.sh ./mote .`, `test/hw/esp32c3/wake.sh [-p PORT] [--dry-run]`, `test/hw/check_wake.sh [-n WAKES] [-p PERIOD] LOG` |
 | format files in place / say which are not formatted / print one | `./mote fmt PATH…`, `./mote fmt --check PATH…`, `./mote fmt FILE -o -` |
 | the whole tree formatted (lex, parse and fmt golden inputs left out) | `test/fmt.sh` (`FIX=1` formats it) |
 
@@ -507,7 +508,18 @@ guards in `src/stacks.c`, the limits in `src/stack.c`, `mote size --mpu`,
 a guard trap in `mote sim` and `mote test`, and the RISC-V half, §10:
 `guard_encode_pmp`, the stack guard's depth, `__pmp` and `__guard` in
 `src/rv32.c` and `src/rv32_rt.c`), with `PROTECT` in docs/manifest.md §28 and the
-simulator's MPU, `src/sim_cm_mpu.c`, in docs/sim_cm.md §5.1. When the code and its spec disagree, the code is wrong,
+simulator's MPU, `src/sim_cm_mpu.c`, in docs/sim_cm.md §5.1;
+`docs/power.md` is the spec of `src/power.c` (a reset-on-wake sleep typed
+`never`, `in R` of a static and the kept statics' addresses, the warning
+for a static such a sleep forgets), of `hal.power` on the ESP parts
+(`std/hal/power/power.esp.mt`) and of the startup's kept statics with
+`WAKE_RESET` (docs/manifest.md §26); docs/cores.md §11 is the spec of
+`src/loaded.c` (a core another core loads: its program an image of its
+own, `core.NAME`, `core.NAME.start()` and the built-in `core_load`,
+`std/hal/lp/`, `std/sync/sync.esp.mt`), with docs/rv32.md §16
+(`rv32_build_view`), docs/manifest.md §25.1 (`LOADED_CORES`, `CORE_NAME`)
+and docs/sim_esp.md §14 (`src/sim_esp_lp.c`: deep sleep, the C3's RTC_CNTL,
+the C6's PMU, LP timer, LP pins, the LP core). When the code and its spec disagree, the code is wrong,
 or the spec is changed first, in the same commit.
 
 ## Tests

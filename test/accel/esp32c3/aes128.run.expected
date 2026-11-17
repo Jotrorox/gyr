@@ -1,5 +1,5 @@
 stop      until
-time      16000002 cycles (100.000 ms), 15998836 executed, 0 asleep (0.000 us)
+time      16000002 cycles (100.000 ms), 15998668 executed, 0 asleep (0.000 us)
 stack     core 0: 912 bytes (lowest sp 0x3fcde370)
 uart GPIO21 "PPPP\x00" (5 bytes at 115200 baud)
 UART0     tx "PPPP\x00" (5 bytes), rx 0 bytes

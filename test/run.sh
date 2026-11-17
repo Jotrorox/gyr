@@ -168,6 +168,9 @@ if [ $# -eq 0 ]; then
 	# the same tests on the Cortex-M simulator (docs/tools.md §2.6)
 	run mote_test:std_rp2040 "$OUT/mote" test "$root/std" --target rp2040
 	run mote_test:std_rp2350 "$OUT/mote" test "$root/std" --target rp2350
+	# the accelerated traits' tests on the ESP32-C3, whose SHA, AES and RNG
+	# engines they then run on (docs/accel.md §9)
+	run mote_test:accel_esp32c3 "$OUT/mote" test "$root/std/crypto" "$root/std/math/crc32" --target esp32c3
 	# The SHT40, AHT20 and ws2812 drivers' bytes in their examples against their [size] budgets
 	# (docs/drivers.md §4): exit 1 over budget.
 	run size_driver:sht40 "$OUT/mote" size --driver sht40 --std "$root/std"

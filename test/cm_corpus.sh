@@ -92,8 +92,8 @@ for f in $(find . -name '*.sim' | sort); do
 		skipped=$((skipped + 1))
 		continue ;;
 	esac
-	# A Cortex-M or RV32 part's project runs there already (its mote.toml).
-	if [ -f "$dir/mote.toml" ] && grep -Eq 'device *= *"(rp2|rv32)' "$dir/mote.toml"; then
+	# A Cortex-M or RV32 part's project (an ESP32 part's too) runs there already (its mote.toml).
+	if [ -f "$dir/mote.toml" ] && grep -Eq 'device *= *"(rp2|rv32|esp32)' "$dir/mote.toml"; then
 		continue
 	fi
 	reason=

@@ -1,6 +1,6 @@
 accel     esp32c3
-aes128    hardware  hal.accel.esp32c3_aes  768 bytes of flash, 0 of RAM  (the esp32c3's manifest lists the engine esp32c3_aes)
+aes128    hardware  hal.accel.esp32c3_aes  752 bytes of flash, 0 of RAM  (the esp32c3's manifest lists the engine esp32c3_aes)
 rng       hardware  hal.accel.esp32c3_rng  28 bytes of flash, 0 of RAM  (the esp32c3's manifest lists the engine esp32c3_rng)
-sha256    hardware  hal.accel.esp32c3_sha  974 bytes of flash, 0 of RAM  (the esp32c3's manifest lists the engine esp32c3_sha)
+sha256    hardware  hal.accel.esp32c3_sha  972 bytes of flash, 0 of RAM  (the esp32c3's manifest lists the engine esp32c3_sha)
 crc32     software  std.math.crc32  1094 bytes of flash, 0 of RAM  (the esp32c3 has no crc32 engine)
 --- exit 0

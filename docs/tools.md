@@ -173,7 +173,9 @@ result    4 passed, 1 failed
 `ok` lines give the executed cycles of the run (startup included). Each
 failure is also an error at its most precise place: the `assert` or the
 check (`assertion failed in test NAME`, `trap overflow in test NAME`), or
-the test's name (`test NAME: …`). A root without tests says `no #[test]
+the test's name (`test NAME: …`); in a build with guards, a guard hit is
+`guard trap: KIND in 'REGION' (row N) at ADDR` at the test's name
+(docs/security.md §6, `test/security/test_guard.mt`). A root without tests says `no #[test]
 functions`. Exit 0 when every test passed, 1 when one failed or the
 program had errors, 2 for a bad command line or an unreadable input.
 

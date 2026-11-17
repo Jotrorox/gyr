@@ -4,6 +4,7 @@
 #define _XOPEN_SOURCE 700
 
 #include "resolve.h"
+#include "bindgen.h"
 #include "deps.h"
 #include "lex.h"
 
@@ -233,7 +234,7 @@ static struct module *load_dir(struct program *p, const char *path, char *dir, c
 
 /* The families a module directory's NAME.FAMILY.mt files name (docs/
  * manifest.md §19). */
-static const char *const families[] = {"avr", "arm"};
+static const char *const families[] = {"avr", "arm", "esp"};
 
 /* NAME.FAMILY.mt: the family's index and, in *stem, NAME's length; -1
  * for any other file (*stem: the length before ".mt"). */
@@ -262,28 +263,82 @@ static int same_stem(const char *a, size_t na, const char *b, size_t nb)
 	return na == nb && !strncmp(a, b, na);
 }
 
+/* The family a family's files fall back on where a module has none of
+ * its own (docs/manifest.md §19): an ESP part's registers sit on a 32-bit
+ * bus as a Cortex-M part's do, so the Arm files that rest on the
+ * manifest's hooks alone (exec.event, exec.micro, the full executor's
+ * clock) serve it too. -1: none. */
+static int family_parent(int k)
+{
+	return !strcmp(families[k], "esp") ? 1 : -1;
+}
+
+/* The family's rank for a file of family v: 0 its own, 1 its parent's,
+ * -1 neither. */
+static int family_rank(const char *family, int v)
+{
+	if (!strcmp(families[v], family))
+		return 0;
+	for (int k = 0; k < (int)(sizeof families / sizeof *families); k++)
+		if (!strcmp(families[k], family))
+			return family_parent(k) == v ? 1 : -1;
+	return -1;
+}
+
 /* Whether files[i] of a module directory is loaded for the family (1) or
- * skipped (0): NAME.FAMILY.mt is loaded for its family only, and NAME.mt
- * for every family that has no NAME.FAMILY.mt of its own. */
+ * skipped (0): of NAME.mt and the NAME.FAMILY.mt beside it, the family's
+ * own file is loaded, else its parent's (family_parent), else NAME.mt. */
 static int file_wanted(const char *family, const char *const *files, size_t n, size_t i)
 {
 	size_t stem;
 	int v = variant_of(files[i], &stem);
-	if (v >= 0)
-		return !strcmp(families[v], family);
-	int variants = 0, mine = 0;
+	int rank = v >= 0 ? family_rank(family, v) : 2;
+	if (rank < 0)
+		return 0;
 	for (size_t j = 0; j < n; j++) {
 		size_t sj;
 		int vj = variant_of(files[j], &sj);
-		if (vj < 0 || !same_stem(files[i], stem, files[j], sj))
+		if (j == i || vj < 0 || !same_stem(files[i], stem, files[j], sj))
 			continue;
-		variants = 1;
-		mine |= !strcmp(families[vj], family);
+		int rj = family_rank(family, vj);
+		if (rj >= 0 && rj < rank)
+			return 0;   /* a closer file of the same name */
 	}
-	return !variants || !mine;
+	return 1;
 }
 
-/* A part's second core section (docs/manifest.md §24.6): NAME.riscv.mt
+/* The module `use c.SEG…` names, made by mote bindgen from SEG/….h
+ * (docs/bindgen.md §5) on first use; after an error, an empty module, so
+ * that the use reports nothing more. */
+static struct module *c_module(struct program *p, const char *const *segs, uint32_t k,
+			       const char *dotted)
+{
+	char *key = xstrcat3("<c>/", dotted, "");
+	for (uint32_t i = 0; i < p->nmods; i++)
+		if (p->mods[i]->dir && strcmp(p->mods[i]->dir, key) == 0) {
+			free(key);
+			return p->mods[i];
+		}
+	const char *name, *text;
+	size_t len;
+	int failed = bindgen_module(p, segs, k, p->c_target, p->c_locked, &name, &text, &len);
+	struct module *m = new_module(p, intern_cstr(&p->names, dotted), key);
+	if (failed) {
+		p->parse_errors += failed < 0;   /* 1: the program will be loaded again */
+		return m;
+	}
+	int before = diag_error_count();
+	uint32_t file = diag_add_file(name, text, len), n;
+	struct token *toks = lex(&p->a, file, &n);
+	struct node *root = parse_file(&p->a, &p->names, file, toks, n);
+	if (diag_error_count() != before)
+		p->parse_errors++;
+	add_file(m, root);
+	declare_items(p, m, root);
+	return m;
+}
+
+/* A part's second core section (docs/manifest.md §24.10): NAME.riscv.mt
  * is loaded when the program's arch is "riscv" ([target] arch, --target
  * PART-riscv) and then NAME.mt beside it is not; for any other arch the
  * .riscv.mt file is skipped. *stem: NAME's length. */
@@ -411,6 +466,10 @@ static struct module *find_module_named(struct program *p, const char *const *na
 	}
 	for (int c = 0; c < NCANDS; c++)
 		free(cands[c]);
+	/* use c.NAME: the module bindgen makes of NAME.h when the project has
+	 * none of that name (docs/bindgen.md §5) */
+	if (!found && k > 1 && !strcmp(names[0], "c"))
+		found = c_module(p, names + 1, k - 1, dotted);
 	return found;
 }
 
@@ -727,6 +786,8 @@ int program_load_deps(struct program *p, const char *const *files, int nfiles, c
 		return 0;
 	}
 	p->family = dop && dop->family ? dop->family : NULL;
+	p->c_target = dop ? dop->target : NULL;
+	p->c_locked = dop ? dop->locked : 0;
 	find_root(p, files[0]);
 	/* Dependencies before any use is bound (docs/deps.md §1). */
 	if (dop && p->toml)

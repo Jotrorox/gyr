@@ -57,6 +57,10 @@ struct opts {
 	const char *target;  /* --target NAME (a device), NULL if not given */
 	int exec;            /* --exec full|micro: 2, 1; 0 when not given (docs/exec.md §14.1) */
 	int core_exec[4];    /* --exec N=full|micro, a core block's (docs/cores.md §2) */
+	/* --exec NAME=full|micro: the block of a core the part names (docs/cores.md
+	 * §2), at most 3 */
+	char exec_named[3][16];
+	int exec_named_v[3], nexec_named;
 	const char *fallback_target; /* the part when neither --target nor mote.toml names one
 					(internal: mote sim's attiny85) */
 	int need_part;       /* internal: the command builds an image, so a program that
@@ -83,6 +87,7 @@ struct opts {
 	int traps;           /* --traps: mote size lists every trap site */
 	int accel;           /* --accel: mote size says what each accelerated trait resolved to (docs/accel.md §6) */
 	int stacks;          /* --stacks: mote size prints the data stacks (docs/stacks.md §6) */
+	int mpu;             /* --mpu: mote size prints the guards' region table (docs/security.md §7) */
 	const char *script;  /* --script FILE: mote sim's script (docs/sim.md §9.1) */
 	const char *until;   /* --until TIME: how long mote sim runs */
 	const char *vcd;     /* --vcd FILE: mote sim writes the pin timeline ("-": stdout) */
@@ -92,6 +97,7 @@ struct opts {
 	int debug;           /* --debug: mote build writes the write hook's side table */
 	int asm_;            /* --asm: mote build prints the listing */
 	int strip;           /* --strip: mote build writes no PROG.elf (docs/debug.md §2) */
+	int lib;             /* --lib: mote build makes an archive and a header (docs/export.md §2) */
 	/* mote debug (docs/debug.md §7, §8) and mote sim --gdb (§9) */
 	int dump;            /* --dump: decode an ELF file (or a program's) */
 	const char *line;    /* --line FILE:LINE: with --dump, that line's addresses */
@@ -138,6 +144,7 @@ struct opts {
 	int pp_only;         /* -E: print the preprocessed tokens */
 	int skipped;         /* --skipped: print the skipped list and the summary only */
 	int asserts;         /* --asserts: print the layouts as _Static_assert lines */
+	int report;          /* --report: mote bindgen prints its report only (docs/bindgen.md §2) */
 	/* mote link (docs/link.md §8): --isa, --flash, --data, --bss, --want,
 	 * --define, --word, --ram-section, --flash-out, --data-out with their
 	 * values, in order */

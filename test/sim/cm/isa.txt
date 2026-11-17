@@ -3072,3 +3072,249 @@ arch v8m
 code 4770 bx lr
 set ipsr=16 lr=0xffffffe1 msp=0x20000f98 [0x20000fb0]=0x10000201 [0x20000fb4]=0x01000010 [0x20000fb8]=0x12345678
 want ipsr=16 pc=0x10000200 lr=0 sp=0x20001000 control=4 s0=0x12345678 apsr=- cycles=29
+
+# ---- the MPU (docs/sim_cm.md §5.1): ARMv8-M's PMSAv8, eight regions on
+#      the test machine. From the ARMv8-M Architecture Reference Manual
+#      (ARM DDI 0553): MPU_RBAR is BASE[31:5], SH[4:3], AP[2:1] (00 read and
+#      write, privileged; 01 read and write, any; 10 read-only, privileged;
+#      11 read-only, any), XN[0]; MPU_RLAR is LIMIT[31:5], AttrIndx[3:1],
+#      EN[0], a region base..limit|0x1f; MPU_CTRL is PRIVDEFENA[2],
+#      HFNMIENA[1], ENABLE[0]. MPUCheck: an address in one enabled region
+#      has its permissions; in two, or in none without PRIVDEFENA and
+#      privilege, no access; the private peripheral bus and, without
+#      HFNMIENA, a negative execution priority use the default map. A
+#      refused data access is the MemManage fault DACCVIOL (MMFSR bit 1)
+#      with MMARVALID (bit 7) and the address in MMFAR; a refused fetch
+#      IACCVIOL (bit 0), MMFAR not written; a refused word of an exception
+#      frame MSTKERR (bit 4) on entry, MUNSTKERR (bit 3) on return.
+#      MemManage is exception 4 (handler 0x10000840), enabled by
+#      SHCSR.MEMFAULTENA (bit 16); disabled it escalates to HardFault
+#      (HFSR.FORCED, bit 30). In these tests region 0 is the flash,
+#      read-only and executable (rbar0 0x10000004, rlar0 0x1000ffe1).
+
+test v8_mpu_store_allowed
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0x55 r1=0x20000100 mpu_ctrl=1 rbar0=0x10000004 rlar0=0x1000ffe1 rbar1=0x20000001 rlar1=0x20007fe1
+want [0x20000100]=0x55 apsr=- cycles=2
+
+test v8_mpu_store_read_only_memmanage
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0x55 r1=0x20000404 shcsr=0x10000 mpu_ctrl=1 rbar0=0x10000004 rlar0=0x1000ffe1 rbar1=0x20000001 rlar1=0x200003e1 rbar2=0x20000405 rlar2=0x20000401 rbar3=0x20000421 rlar3=0x20007fe1
+want cfsr=0x82 mmfar=0x20000404 ipsr=4 pc=0x10000840 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe0]=0x55 [0x20000fe4]=0x20000404 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_mpu_store_read_only_escalates
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0x55 r1=0x20000404 mpu_ctrl=1 rbar0=0x10000004 rlar0=0x1000ffe1 rbar1=0x20000001 rlar1=0x200003e1 rbar2=0x20000405 rlar2=0x20000401 rbar3=0x20000421 rlar3=0x20007fe1
+want cfsr=0x82 hfsr=0x40000000 mmfar=0x20000404 ipsr=3 pc=0x10000830 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe0]=0x55 [0x20000fe4]=0x20000404 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_mpu_load_read_only_allowed
+arch v8m
+code 6808 ldr r0, [r1, #0]
+set r1=0x20000404 [0x20000404]=0x1234 mpu_ctrl=1 rbar0=0x10000004 rlar0=0x1000ffe1 rbar1=0x20000001 rlar1=0x200003e1 rbar2=0x20000405 rlar2=0x20000401 rbar3=0x20000421 rlar3=0x20007fe1
+want r0=0x1234 apsr=- cycles=2
+
+# the last byte of a region is limit|0x1f, the first of the next its base
+test v8_mpu_region_last_byte
+arch v8m
+code 7008 strb r0, [r1, #0]
+set r0=0x55 r1=0x200003ff shcsr=0x10000 mpu_ctrl=1 rbar0=0x10000004 rlar0=0x1000ffe1 rbar1=0x20000001 rlar1=0x200003e1 rbar2=0x20000405 rlar2=0x20000401
+want b[0x200003ff]=0x55 apsr=- cycles=2
+
+test v8_mpu_region_first_byte_of_next
+arch v8m
+code 7008 strb r0, [r1, #0]
+set r0=0x55 r1=0x20000400 shcsr=0x10000 mpu_ctrl=1 rbar0=0x10000004 rlar0=0x1000ffe1 rbar1=0x20000001 rlar1=0x200003e1 rbar2=0x20000405 rlar2=0x20000401 rbar3=0x20000421 rlar3=0x20007fe1
+want cfsr=0x82 mmfar=0x20000400 ipsr=4 pc=0x10000840 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe0]=0x55 [0x20000fe4]=0x20000400 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+# a hole between two regions: no region, no PRIVDEFENA
+test v8_mpu_no_region_memmanage
+arch v8m
+code 6808 ldr r0, [r1, #0]
+set r1=0x20000410 shcsr=0x10000 mpu_ctrl=1 rbar0=0x10000004 rlar0=0x1000ffe1 rbar1=0x20000001 rlar1=0x200003e1 rbar3=0x20000421 rlar3=0x20007fe1
+want cfsr=0x82 mmfar=0x20000410 ipsr=4 pc=0x10000840 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe4]=0x20000410 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_mpu_privdefena_background
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0x55 r1=0x20000410 mpu_ctrl=5 rbar0=0x10000004 rlar0=0x1000ffe1 rbar1=0x20000001 rlar1=0x200003e1 rbar3=0x20000421 rlar3=0x20007fe1
+want [0x20000410]=0x55 apsr=- cycles=2
+
+# PRIVDEFENA is for privileged code: unprivileged Thread mode (CONTROL.nPRIV) has no background region
+test v8_mpu_privdefena_not_unprivileged
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0x55 r1=0x20000410 control=1 shcsr=0x10000 mpu_ctrl=5 rbar0=0x10000006 rlar0=0x1000ffe1 rbar1=0x20000003 rlar1=0x200003e1 rbar3=0x20000423 rlar3=0x20007fe1
+want cfsr=0x82 mmfar=0x20000410 ipsr=4 pc=0x10000840 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe0]=0x55 [0x20000fe4]=0x20000410 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+# an address in two regions has no access, though each would allow it
+test v8_mpu_two_regions_memmanage
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0x55 r1=0x20000404 shcsr=0x10000 mpu_ctrl=1 rbar0=0x10000004 rlar0=0x1000ffe1 rbar1=0x20000001 rlar1=0x20007fe1 rbar2=0x20000401 rlar2=0x20000401
+want cfsr=0x82 mmfar=0x20000404 ipsr=4 pc=0x10000840 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe0]=0x55 [0x20000fe4]=0x20000404 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+# a region whose RLAR.EN is 0 matches nothing
+test v8_mpu_disabled_region_ignored
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0x55 r1=0x20000404 mpu_ctrl=1 rbar0=0x10000004 rlar0=0x1000ffe1 rbar1=0x20000001 rlar1=0x20007fe1 rbar2=0x20000405 rlar2=0x20000400
+want [0x20000404]=0x55 apsr=- cycles=2
+
+# AP 00 is privileged only: unprivileged Thread mode is refused; AP 01 lets it in
+test v8_mpu_unprivileged_refused
+arch v8m
+code 6808 ldr r0, [r1, #0]
+set r1=0x20000100 control=1 shcsr=0x10000 mpu_ctrl=1 rbar0=0x10000006 rlar0=0x1000ffe1 rbar1=0x20000001 rlar1=0x200003e1 rbar3=0x20000423 rlar3=0x20007fe1
+want cfsr=0x82 mmfar=0x20000100 ipsr=4 pc=0x10000840 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe4]=0x20000100 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_mpu_unprivileged_allowed
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0x55 r1=0x20000100 control=1 mpu_ctrl=1 rbar0=0x10000006 rlar0=0x1000ffe1 rbar1=0x20000003 rlar1=0x20007fe1
+want [0x20000100]=0x55 apsr=- cycles=2
+
+# AP 11 is read-only for both
+test v8_mpu_unprivileged_read_only
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0x55 r1=0x20000100 control=1 shcsr=0x10000 mpu_ctrl=1 rbar0=0x10000006 rlar0=0x1000ffe1 rbar1=0x20000007 rlar1=0x200003e1 rbar3=0x20000423 rlar3=0x20007fe1
+want cfsr=0x82 mmfar=0x20000100 ipsr=4 pc=0x10000840 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe0]=0x55 [0x20000fe4]=0x20000100 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+# HFNMIENA 0: in HardFault (execution priority -1) the MPU is off; under FAULTMASK too
+test v8_mpu_off_in_hardfault
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0x55 r1=0x20000410 ipsr=3 mpu_ctrl=1 rbar0=0x10000004 rlar0=0x1000ffe1 rbar1=0x20000001 rlar1=0x200003e1
+want [0x20000410]=0x55 apsr=- cycles=2
+
+test v8_mpu_off_under_faultmask
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0x55 r1=0x20000410 faultmask=1 mpu_ctrl=1 rbar0=0x10000004 rlar0=0x1000ffe1 rbar1=0x20000001 rlar1=0x200003e1
+want [0x20000410]=0x55 apsr=- cycles=2
+
+# HFNMIENA 1: the MPU stays on there, and the MemManage fault at priority -1 is a lockup
+# (the simulator stops there, its PC past the store)
+test v8_mpu_hfnmiena_lockup
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0x55 r1=0x20000410 ipsr=3 mpu_ctrl=3 rbar0=0x10000004 rlar0=0x1000ffe1 rbar1=0x20000001 rlar1=0x200003e1
+want cfsr=0x82 hfsr=0x40000000 mmfar=0x20000410 pc=0x10000102 stop=error apsr=- cycles=0
+
+# PRIMASK raises the execution priority to 0, which MemManage (priority 0) does not preempt: HardFault
+test v8_mpu_primask_escalates
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0x55 r1=0x20000410 primask=1 shcsr=0x10000 mpu_ctrl=1 rbar0=0x10000004 rlar0=0x1000ffe1 rbar1=0x20000001 rlar1=0x200003e1 rbar3=0x20000421 rlar3=0x20007fe1
+want cfsr=0x82 hfsr=0x40000000 mmfar=0x20000410 ipsr=3 pc=0x10000830 lr=0xfffffff9 sp=0x20000fe0 [0x20000fe0]=0x55 [0x20000fe4]=0x20000410 [0x20000ff8]=0x10000100 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+# XN: a fetch from a region with XN is IACCVIOL, and MMFAR is not written
+test v8_mpu_fetch_xn_memmanage
+arch v8m
+org 0x20000200
+code 2005 movs r0, #5
+set shcsr=0x10000 mpu_ctrl=1 rbar0=0x10000004 rlar0=0x1000ffe1 rbar1=0x20000001 rlar1=0x20007fe1
+want cfsr=0x01 ipsr=4 pc=0x10000840 lr=0xfffffff9 sp=0x20000fe0 [0x20000ff8]=0x20000200 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+test v8_mpu_fetch_executable_ram
+arch v8m
+org 0x20000200
+code 2005 movs r0, #5
+set mpu_ctrl=1 rbar0=0x10000004 rlar0=0x1000ffe1 rbar1=0x20000000 rlar1=0x20007fe1
+want r0=5 apsr=- cycles=1
+
+# a fetch from no region
+test v8_mpu_fetch_no_region
+arch v8m
+org 0x20000200
+code 2005 movs r0, #5
+set shcsr=0x10000 mpu_ctrl=1 rbar0=0x10000004 rlar0=0x1000ffe1 rbar1=0x20000401 rlar1=0x20007fe1
+want cfsr=0x01 ipsr=4 pc=0x10000840 lr=0xfffffff9 sp=0x20000fe0 [0x20000ff8]=0x20000200 [0x20000ffc]=0x01000000 apsr=- cycles=12
+
+# the MPU off (ENABLE 0): its regions mean nothing
+test v8_mpu_disabled
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0x55 r1=0x20000404 rbar0=0x10000004 rlar0=0x1000ffe1 rbar2=0x20000405 rlar2=0x20000401
+want [0x20000404]=0x55 apsr=- cycles=2
+
+# stacking: UsageFault is disabled, so the udf enters HardFault; its frame
+# 0x20000410..0x2000042f starts in a hole. MSTKERR is set, the SP is the
+# frame's (the model stacks no word from the first refused one on), and
+# the HardFault, which MemManage cannot preempt, is entered
+test v8_mpu_stacking_refused_mstkerr
+arch v8m
+code de00 udf #0
+set sp=0x20000430 shcsr=0x10000 mpu_ctrl=1 rbar0=0x10000004 rlar0=0x1000ffe1 rbar1=0x20000001 rlar1=0x200003e1 rbar3=0x20000421 rlar3=0x20007fe1
+want cfsr=0x00010010 hfsr=0x40000000 ipsr=3 pc=0x10000830 lr=0xfffffff9 sp=0x20000410 apsr=- cycles=12
+
+# an interrupt of priority 0x40 whose frame the MPU refuses: MemManage
+# (priority 0) is taken in its place, and the interrupt stays pending
+test v8_mpu_stacking_refused_irq
+arch v8m
+code 2005 movs r0, #5
+run 1
+set sp=0x20000430 enable=1 pend=1 prio0=0x40 shcsr=0x10000 mpu_ctrl=1 rbar0=0x10000004 rlar0=0x1000ffe1 rbar1=0x20000001 rlar1=0x200003e1 rbar3=0x20000421 rlar3=0x20007fe1
+want cfsr=0x10 ipsr=4 pc=0x10000840 lr=0xfffffff9 sp=0x20000410 apsr=- cycles=12
+
+# unstacking: the return's frame is in a hole. MUNSTKERR, nothing popped,
+# MemManage entered in the return's place (tail-chained: 2 + 6 cycles)
+test v8_mpu_unstacking_refused_munstkerr
+arch v8m
+code 4770 bx lr
+set ipsr=16 lr=0xfffffff9 msp=0x20000400 shcsr=0x10000 mpu_ctrl=1 rbar0=0x10000004 rlar0=0x1000ffe1 rbar1=0x20000001 rlar1=0x200003e1 rbar3=0x20000421 rlar3=0x20007fe1
+want cfsr=0x08 ipsr=4 pc=0x10000840 lr=0xfffffff9 sp=0x20000400 apsr=- cycles=8
+
+# the registers: MPU_TYPE's DREGION (bits 15:8) is 8; MPU_RNR selects
+# RBAR/RLAR; alias n is region MPU_RNR[7:2]:n; RLAR's bit 4 is RES0. The
+# private peripheral bus is reached with the MPU on and no region there
+test v8_mpu_type
+arch v8m
+code 6808 ldr r0, [r1, #0]
+set r1=0xe000ed90
+want r0=0x800 apsr=- cycles=2
+
+test v8_mpu_ctrl_write
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0xffffffff r1=0xe000ed94
+want mpu_ctrl=7 apsr=- cycles=2
+
+test v8_mpu_rnr_selects_rbar
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0x20000021 r1=0xe000ed9c mpu_rnr=3 mpu_ctrl=1 rbar0=0x10000004 rlar0=0x1000ffe1
+want rbar3=0x20000021 apsr=- cycles=2
+
+test v8_mpu_rlar_res0
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0xffffffff r1=0xe000eda0 mpu_rnr=2
+want rlar2=0xffffffef apsr=- cycles=2
+
+test v8_mpu_rbar_alias
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0x20000021 r1=0xe000eda4 mpu_rnr=4
+want rbar5=0x20000021 apsr=- cycles=2
+
+test v8_mpu_rlar_alias_3
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0x200000e1 r1=0xe000edb8 mpu_rnr=6
+want rlar7=0x200000e1 apsr=- cycles=2
+
+test v8_mpu_rlar_alias_read
+arch v8m
+code 6808 ldr r0, [r1, #0]
+set r1=0xe000eda8 mpu_rnr=1 rlar1=0x20007fe1
+want r0=0x20007fe1 apsr=- cycles=2
+
+test v8_mpu_mair0
+arch v8m
+code 6008 str r0, [r1, #0]
+set r0=0x44 r1=0xe000edc0
+want mair0=0x44 apsr=- cycles=2

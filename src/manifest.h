@@ -71,6 +71,11 @@ struct mf_irq {
 struct mf_sleep {
 	const char *mode;      /* interned; a variant of the manifest's enum Mode */
 	uint64_t wake;         /* bit v: vector v wakes the part from it */
+	/* POWER (§26): the regions of MEMORY the mode keeps (bit k: regions[k];
+	 * all of them when POWER does not list the mode), and whether waking
+	 * from it is a reset */
+	uint64_t keeps;
+	uint8_t reset_on_wake;
 };
 
 /* ENABLES (docs/manifest.md §12): the field that turns on a vector's
@@ -202,6 +207,17 @@ struct mf_imagedef {
 	uint32_t nwords, within;
 };
 
+/* PROTECT (docs/manifest.md §28): the part's memory protection unit, which
+ * [security] mpu = "guard" programs (docs/security.md). */
+enum { MF_PROT_NONE, MF_PROT_PMSAV8, MF_PROT_PMSAV6, MF_PROT_PMP };
+#define MF_MAX_PROTECT 16      /* regions (PMP: entries) */
+struct mf_protect {
+	uint8_t kind;          /* MF_PROT_*; MF_PROT_NONE without PROTECT */
+	uint8_t regions;
+	uint32_t granule;      /* bytes: a region's alignment, a guard's size */
+	uint32_t rom_start, rom_size;   /* a boot ROM the image calls; size 0: none */
+};
+
 struct mf_region {         /* MEMORY */
 	const char *name;
 	uint32_t start, size;
@@ -209,6 +225,8 @@ struct mf_region {         /* MEMORY */
 	uint8_t cost, wait;
 	uint16_t miss, line;
 	uint8_t shared;        /* SHARED names it: every core reaches it (docs/cores.md §3) */
+	uint8_t mirror;        /* MIRRORS (§24.2): 1 + the region whose bytes these are; 0: its own */
+	uint8_t kept;          /* a mode of POWER keeps it across a sleep that resets (§26) */
 };
 
 struct mf_block {          /* BLOCKS */
@@ -220,16 +238,20 @@ struct mf_block {          /* BLOCKS */
 };
 
 /* CAPS (docs/manifest.md §17) and the tier computed from it. */
+#define MF_MAX_KINDS 8
 struct mf_caps {
 	uint8_t present;
 	uint8_t softfloat, softfloat64, fpu32, fpu64, exact_timing, datastacks, dma, radio, usb;
 	uint8_t cores;
 	const char *programs;  /* interned: "pio", or "" */
 	uint8_t tier;          /* the presets it meets (deps_tier, docs/deps.md §7) */
+	/* RADIO (§17): what the radio speaks, by name (interned) */
+	const char *radios[MF_MAX_KINDS];
+	uint32_t nradios;
 };
 
 /* ---- RISC-V parts and named cores (docs/manifest.md §24, §25) ----------------
- * Everything below, to the end of this block, is Phase 3 task 56's. */
+ * Phase 3 tasks 48 and 56; read by the RISC-V block of manifest.c. */
 
 /* An ISA string read apart: "rv32imc", "rv32imac_zba_zbb_zbs_zbkb", "rv32ec". */
 struct mf_isa {
@@ -253,9 +275,25 @@ struct mf_riscv {
 	uint8_t matrix;
 	uint32_t mx_map, mx_enable, mx_kind, mx_clear, mx_priority, mx_threshold;
 };
-/* ---- (the end of task 56's block) ------------------------------------------- */
 
-/* IRQ_ENABLES and RESET (docs/manifest.md §24.4, Phase 3 task 48): a RISC-V
+/* CORES: a core of a part whose cores differ. */
+#define MF_MAX_CORES 4
+#define MF_MAX_CORE_PERIPHS 8
+struct mf_core {
+	const char *name;      /* interned: "hp", "lp" */
+	struct mf_isa isa;
+	uint64_t clock_hz;
+	uint32_t ram, code;    /* indices into regions */
+	uint64_t reaches;      /* bit k: it can address regions[k] */
+	uint32_t vectors;      /* 0: where its program puts the table */
+	int loaded_by;         /* the core that loads and starts it; -1: it starts at reset */
+	const char *via;       /* interned: "PMU"; "" for a reset core */
+	uint8_t tier;          /* the preset its program is compiled under */
+	uint8_t exec_full;     /* its default executor */
+	const char *peripherals[MF_MAX_CORE_PERIPHS];   /* the blocks only it may claim */
+	uint32_t nperipherals;
+};
+/* IRQ_ENABLES and RESET (docs/manifest.md §24.4): a RISC-V
  * part's HAL enables written as an NVIC's words, and its reset register;
  * 0 when the part states none. */
 struct mf_rvhal {
@@ -263,7 +301,7 @@ struct mf_rvhal {
 	uint32_t reset_reg, reset_value;
 };
 
-/* LAUNCH (docs/manifest.md §24.6, Phase 3 task 49): a RISC-V part's start
+/* LAUNCH (docs/manifest.md §24.10, Phase 3 task 49): a RISC-V part's start
  * method and its cores' initial sp; method NULL when the part states none. */
 struct mf_launch {
 	const char *method;    /* interned: "sio-fifo" */
@@ -319,6 +357,7 @@ struct manifest {
 	struct mf_uf2 uf2;          /* UF2; present 0 when it is not flashed by copy */
 	struct mf_swd swd;          /* SWD; present 0 when no probe flashes it */
 	struct mf_imagedef imagedef; /* IMAGE_DEF; present 0 when the boot ROM wants none */
+	struct mf_protect protect;  /* PROTECT; kind MF_PROT_NONE when the part has none */
 	struct mf_region *regions;  /* MEMORY */
 	uint32_t nregions;
 	struct mf_block *blocks;    /* BLOCKS */
@@ -328,7 +367,9 @@ struct manifest {
 	uint32_t naccel;
 	struct mf_riscv riscv;      /* RISCV (§24); present 0 on every other part */
 	struct mf_rvhal rvhal;      /* IRQ_ENABLES, RESET (§24.4) */
-	struct mf_launch rvlaunch;  /* LAUNCH (§24.6) */
+	struct mf_core cores[MF_MAX_CORES];   /* CORES (§25): the named cores, the starting one first */
+	uint32_t ncores;            /* 0: the part's cores are alike and numbered */
+	struct mf_launch rvlaunch;  /* LAUNCH (§24.10) */
 	struct { uint32_t start, end, xor, set, clr; } atomic[MF_MAX_PARAMS];  /* ATOMIC */
 	uint32_t natomic;
 	uint64_t xosc_hz;           /* XOSC: the crystal (0: none) */
@@ -370,6 +411,10 @@ int manifest_vector(const struct manifest *m, const char *name);
  * k for core 0's, else name itself (a line each core's NVIC has, which
  * each core enables for itself). */
 const char *manifest_core_vector(const struct manifest *m, const char *name, uint32_t k);
+/* A core block's name as a core's number (docs/manifest.md §25,
+ * docs/cores.md §1): its index in CORES, or -1 when the part names no such
+ * core (or numbers its cores). */
+int manifest_core_named(const struct manifest *m, const char *name);
 const struct mf_irq *manifest_irq(const struct manifest *m, const char *vector);
 /* Can the pin interrupt on vector detect sense (one SENSE_* bit)? 1 or
  * 0; -1 if the device has no pin interrupt on that vector. */

@@ -21,7 +21,7 @@ static const char usage_text[] =
 	"\n"
 	"analysis:\n"
 	"  size     per-function and per-static size table (--why, --checks, --traps, --tasks, --events,\n"
-	"           --stacks, --driver NAME: a driver's bytes against its [size] budget)\n"
+	"           --stacks, --mpu, --driver NAME: a driver's bytes against its [size] budget)\n"
 	"  stack    worst-case call-stack depth per entry point and the path to it\n"
 	"  timing   cycle estimate of every function, or of one (mote timing FN FILE)\n"
 	"  bench    run #[bench] functions with the cycle counter\n"
@@ -91,6 +91,7 @@ static const char usage_opts[] =
 	"  --unsafe        size: every extern \"C\" declaration, callback, pointer that\n"
 	"                  crosses and linked C object (docs/cabi.md §8)\n"
 	"  --accel         size: what each accelerated trait resolved to, and its bytes\n"
+	"  --mpu           size: the guards' region table and the MPU's registers\n"
 	"  --driver NAME   size: build a driver's examples for each part of its [size]\n"
 	"                  table and check its bytes against the budget\n"
 	;
@@ -206,6 +207,8 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->skipped = 1;
 			} else if (strcmp(a, "--asserts") == 0) {
 				o->asserts = 1;
+			} else if (strcmp(a, "--report") == 0) {   /* docs/bindgen.md §2 */
+				o->report = 1;
 			} else if (strcmp(a, "--abi") == 0) {
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);
@@ -283,13 +286,22 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				/* --exec N=full|micro: core N's block (docs/cores.md §2) */
 				int *dst = &o->exec;
 				const char *v = a;
+				const char *eq = strchr(a, '=');
 				if (a[0] >= '1' && a[0] <= '3' && a[1] == '=') {
 					dst = &o->core_exec[a[0] - '0'];
 					v = a + 2;
+				} else if (eq && eq > a && eq - a < 16 && o->nexec_named < 3) {
+					/* --exec NAME=…: a core of a part that names its cores
+					 * (docs/cores.md §2), resolved once the manifest is read */
+					int k = o->nexec_named++;
+					snprintf(o->exec_named[k], sizeof o->exec_named[k], "%.*s", (int)(eq - a), a);
+					dst = &o->exec_named_v[k];
+					v = eq + 1;
 				}
 				if (strcmp(v, "full") && strcmp(v, "micro"))
 					return bad_usage("--exec takes full or micro, or N=full or N=micro "
-							 "for the block of core N (1 to 3), not", a);
+							 "for the block of core N (1 to 3) or of the core a part "
+							 "names N, not", a);
 				*dst = v[0] == 'f' ? 2 : 1;
 			} else if (strcmp(a, "--bootloader") == 0 || strcmp(a, "--log") == 0) {
 				if (i + 1 >= argc)
@@ -345,6 +357,8 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->stacks = 1;
 			} else if (strcmp(a, "--map") == 0) {   /* docs/link.md §8 */
 				o->map = 1;
+			} else if (strcmp(a, "--lib") == 0) {   /* docs/export.md §2 */
+				o->lib = 1;
 			} else if (strcmp(a, "--unsafe") == 0) {   /* docs/cabi.md §8 */
 				o->unsafe = 1;
 			} else if (strcmp(a, "--isa") == 0 || strcmp(a, "--flash") == 0 ||
@@ -360,6 +374,8 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->link_val[o->nlink++] = argv[++i];
 			} else if (strcmp(a, "--accel") == 0) {   /* docs/accel.md §6 */
 				o->accel = 1;
+			} else if (strcmp(a, "--mpu") == 0) {   /* docs/security.md §7 */
+				o->mpu = 1;
 			} else if (strncmp(a, "--why=", 6) == 0) {
 				o->why = a + 6;
 			} else if (strncmp(a, "--after=", 8) == 0) {

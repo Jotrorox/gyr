@@ -1,0 +1,5 @@
+--- stderr
+mote: error: --exec zz=…: the part names no such core (its manifest's CORES; a part that numbers its cores takes --exec N=…)
+mote: error: --exec hp=…: that is core 0, whose executor --exec full|micro picks
+2 errors generated.
+--- exit 1

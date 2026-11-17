@@ -1,0 +1,6 @@
+# A package that needs a radio (docs/deps.md §7, docs/manifest.md §17):
+# CAPS.radio of the part's manifest.
+[package]
+name = "crypto"
+version = "0.1.0"
+requires = ["radio"]

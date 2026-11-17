@@ -1,0 +1,9 @@
+# [security] mpu = "guard" on the RP2040 (docs/security.md §2): refused.
+[project]
+name = "rp2040"
+
+[target]
+device = "rp2040"
+
+[security]
+mpu = "guard"

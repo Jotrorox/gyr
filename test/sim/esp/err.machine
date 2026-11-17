@@ -1,0 +1,20 @@
+# A machine record's mirror statements, wrong (docs/sim_cm.md §2,
+# docs/sim_esp.md §2.1): no second name, a region not declared, regions of
+# two sizes, a region mirroring itself, a mirror of a mirror.
+version 1
+machine mirror-test
+arch rv32 no_a
+timing c3
+clock 1000000
+boot 0x42000000
+region irom 0x42000000 0x10000 rx
+region drom 0x3c000000 0x10000 r
+region dram 0x3fc80000 0x8000 rw
+region iram 0x40380000 0x8000 rwx
+mirror drom irom
+mirror iram
+mirror iram flash
+mirror iram irom
+mirror dram dram
+mirror irom drom
+mirror iram dram

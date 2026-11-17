@@ -1,0 +1,64 @@
+# The ESP32-C3's registers the test programs use (std/hal/devices/esp32c3/
+# regs.mt): a block's base, and its registers' offsets from it.
+	.equ	UART0, 0x60000000
+	.equ	GPIO, 0x60004000
+	.equ	IO_MUX, 0x60009000
+	.equ	I2C0, 0x60013000
+	.equ	SYSTIMER, 0x60023000
+	.equ	USB_DEVICE, 0x60043000
+	.equ	SYSTEM, 0x600C0000
+	.equ	MATRIX, 0x600C2000
+	.equ	DRAM, 0x3FC80000
+	.equ	STACK, 0x3FCDE710
+# GPIO
+	.equ	GPIO_OUT_W1TS, 0x08
+	.equ	GPIO_OUT_W1TC, 0x0C
+	.equ	GPIO_ENABLE_W1TS, 0x24
+	.equ	GPIO_IN, 0x3C
+	.equ	GPIO_STATUS, 0x44
+	.equ	GPIO_STATUS_W1TC, 0x4C
+	.equ	GPIO_PIN0, 0x74
+	.equ	GPIO_FUNC0_IN_SEL, 0x154
+	.equ	GPIO_FUNC0_OUT_SEL, 0x554
+# UART
+	.equ	UART_FIFO, 0x00
+	.equ	UART_INT_RAW, 0x04
+	.equ	UART_INT_CLR, 0x10
+	.equ	UART_CLKDIV, 0x14
+	.equ	UART_STATUS, 0x1C
+	.equ	UART_CLK_CONF, 0x78
+# I2C
+	.equ	I2C_SCL_LOW_PERIOD, 0x00
+	.equ	I2C_CTR, 0x04
+	.equ	I2C_SR, 0x08
+	.equ	I2C_FIFO_CONF, 0x18
+	.equ	I2C_DATA, 0x1C
+	.equ	I2C_INT_RAW, 0x20
+	.equ	I2C_INT_CLR, 0x24
+	.equ	I2C_SDA_HOLD, 0x30
+	.equ	I2C_SDA_SAMPLE, 0x34
+	.equ	I2C_SCL_HIGH_PERIOD, 0x38
+	.equ	I2C_SCL_START_HOLD, 0x40
+	.equ	I2C_SCL_RSTART_SETUP, 0x44
+	.equ	I2C_SCL_STOP_HOLD, 0x48
+	.equ	I2C_SCL_STOP_SETUP, 0x4C
+	.equ	I2C_CLK_CONF, 0x54
+	.equ	I2C_COMD0, 0x58
+# SYSTIMER
+	.equ	SYSTIMER_CONF, 0x00
+	.equ	SYSTIMER_UNIT0_OP, 0x04
+	.equ	SYSTIMER_TARGET0_HI, 0x1C
+	.equ	SYSTIMER_TARGET0_LO, 0x20
+	.equ	SYSTIMER_TARGET0_CONF, 0x34
+	.equ	SYSTIMER_UNIT0_VALUE_LO, 0x44
+	.equ	SYSTIMER_COMP0_LOAD, 0x50
+	.equ	SYSTIMER_INT_ENA, 0x64
+	.equ	SYSTIMER_INT_CLR, 0x6C
+# USB-Serial-JTAG
+	.equ	USB_EP1, 0x00
+	.equ	USB_EP1_CONF, 0x04
+# SYSTEM
+	.equ	SYSTEM_CPU_PER_CONF, 0x08
+# the interrupt matrix
+	.equ	MATRIX_CPU_INT_ENABLE, 0x104
+	.equ	MATRIX_CPU_INT_PRI_0, 0x114

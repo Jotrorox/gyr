@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Register arrays for tools/svd2mote (docs/manifest.md §16.4): dim with
+     %s and [%s] in the name, dimIndex as a range and as a list, and none,
+     for registers and for the fields of one;
+     the forms Espressif's SVDs use. -->
+<device schemaVersion="1.1">
+  <name>DIM</name>
+  <width>32</width>
+  <size>32</size>
+  <access>read-write</access>
+  <peripherals>
+    <peripheral>
+      <name>ARR</name>
+      <baseAddress>0x60001000</baseAddress>
+      <registers>
+        <register>
+          <dim>3</dim>
+          <dimIncrement>0x4</dimIncrement>
+          <name>MEM[%s]</name>
+          <addressOffset>0x10</addressOffset>
+        </register>
+        <register>
+          <dim>2</dim>
+          <dimIncrement>0x8</dimIncrement>
+          <dimIndex>2-3</dimIndex>
+          <name>CH%s_CONF</name>
+          <addressOffset>0x20</addressOffset>
+          <resetValue>0x2</resetValue>
+          <fields>
+            <field><name>EN</name><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>DIV</name><bitOffset>1</bitOffset><bitWidth>8</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <dim>2</dim>
+          <dimIncrement>0x4</dimIncrement>
+          <dimIndex>A,B</dimIndex>
+          <name>PORT%s</name>
+          <addressOffset>0x40</addressOffset>
+          <access>read-only</access>
+        </register>
+        <register>
+          <name>INT_RAW</name>
+          <addressOffset>0x50</addressOffset>
+          <fields>
+            <field>
+              <dim>2</dim><dimIncrement>0x4</dimIncrement><dimIndex>2-3</dimIndex>
+              <name>CH%s_RX_END</name><bitOffset>1</bitOffset><bitWidth>1</bitWidth>
+            </field>
+            <field>
+              <dim>2</dim><dimIncrement>0x1</dimIncrement>
+              <name>ERR[%s]</name><bitOffset>8</bitOffset><bitWidth>1</bitWidth><access>read-only</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>DATE</name>
+          <addressOffset>0x7C</addressOffset>
+        </register>
+      </registers>
+    </peripheral>
+  </peripherals>
+</device>

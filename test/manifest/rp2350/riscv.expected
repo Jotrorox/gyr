@@ -7,14 +7,6 @@ device rp2350-riscv
   caps       ram = 520 KB, flash = 4 MB, softfloat, softfloat64, datastacks, dma, usb, cores = 2, programs = pio, accel.sha256, accel.rng, accel.crc32
   tier       2
   xosc       crystal 12000000 Hz, PLL_SYS refdiv 1 fbdiv 125 postdiv 5 2
-riscv
-  isa rv32imac_zba_zbb_zbs_zbkb (32 registers), atomics native
-  irqc xh3irq, mtvec aligned to 4
-  boot 0x10000000, stack 0x20082000, timing hazard3
-  enables: set 0xE000E100, clear 0xE000E180
-  reset: 0x80000000 to 0x400DA000
-  launch sio-fifo
-  stacks   core 0 0x20082000 core 1 0x20081000
 core number
   at 0xD0000000
 core vectors
@@ -23,6 +15,14 @@ uf2
   family 0xE48BFF5A, drive RP2350 (Board-ID RP2350)
 imagedef
   8 words within 4096 bytes of the image's start: 0xFFFFDED3 0x11210142 0x00000344 0x10000000 0x20082000 0x000004FF 0x00000000 0xAB123579
+riscv
+  isa rv32imac_zba_zbb_zbs_zbkb (32 registers), atomics native
+  irqc xh3irq, mtvec aligned to 4
+  boot 0x10000000, stack 0x20082000, timing hazard3
+  enables: set 0xE000E100, clear 0xE000E180
+  reset: 0x80000000 to 0x400DA000
+  launch sio-fifo
+  stacks   core 0 0x20082000 core 1 0x20081000
 memory
   xip        0x10000000, 4194304 bytes, rx, cost 2, miss 48 per 8-byte line
   sram       0x20000000, 532480 bytes, rwx, cost 2

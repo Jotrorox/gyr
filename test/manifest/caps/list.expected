@@ -1,7 +1,13 @@
 atmega328p  Avr5       1 MHz     tier 1  ram = 2 KB, flash = 32 KB, softfloat, softfloat64, exact-timing, datastacks, cores = 1
-            4 errors: list.mt:5: package 'fast' cannot be used on the atmega328p: it requires dma, and the atmega328p does not have dma (it has: ram = 2 KB, flash = 32 KB, softfloat, softfloat64, exact-timing, datastacks, cores = 1)
+            4 errors: list.mt:6: package 'fast' cannot be used on the atmega328p: it requires dma, and the atmega328p does not have dma (it has: ram = 2 KB, flash = 32 KB, softfloat, softfloat64, exact-timing, datastacks, cores = 1)
 attiny85    Avr25      1 MHz     tier 0  ram = 512 B, flash = 8 KB, exact-timing, cores = 1
-            4 errors: list.mt:5: package 'fast' cannot be used on the attiny85: it requires dma, and the attiny85 does not have dma (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
+            4 errors: list.mt:6: package 'fast' cannot be used on the attiny85: it requires dma, and the attiny85 does not have dma (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
+esp32c3     Rv32       160 MHz   tier 2  ram = 384 KB, flash = 4 MB, softfloat, softfloat64, datastacks, dma, radio = [wifi, ble], cores = 1, programs = rmt
+            1 error: list.mt:6: package 'fast' cannot be used on the esp32c3: it requires cores >= 2, and the esp32c3 has cores = 1 (it has: ram = 384 KB, flash = 4 MB, softfloat, softfloat64, datastacks, dma, radio = [wifi, ble], cores = 1, programs = rmt)
+esp32c6     Rv32       160 MHz   tier 2  ram = 512 KB, flash = 4 MB, softfloat, softfloat64, datastacks, dma, radio = [wifi, ble, 802.15.4], cores = 2, programs = rmt
+  core hp   rv32imac   160 MHz   tier 2  524288 bytes in hp_sram, exec = full
+  core lp   rv32imac   20 MHz    tier 0  16384 bytes in lp_sram, exec = micro, loaded by hp via PMU
+            list.mt checks
 rp2040      ArmV6m     125 MHz   tier 2  ram = 264 KB, flash = 2 MB, softfloat, softfloat64, datastacks, dma, usb, cores = 2, programs = pio, accel.crc32
             list.mt checks
 rp2350      ArmV8mMain 150 MHz   tier 2  ram = 520 KB, flash = 4 MB, softfloat, softfloat64, fpu32, datastacks, dma, usb, cores = 2, programs = pio, accel.sha256, accel.rng, accel.crc32
@@ -9,9 +15,9 @@ rp2350      ArmV8mMain 150 MHz   tier 2  ram = 520 KB, flash = 4 MB, softfloat, 
 rp2350-riscv Rv32       150 MHz   tier 2  ram = 520 KB, flash = 4 MB, softfloat, softfloat64, datastacks, dma, usb, cores = 2, programs = pio, accel.sha256, accel.rng, accel.crc32
             list.mt checks
 rv32e       Rv32       125 MHz   tier 0  ram = 2 KB, flash = 16 KB, exact-timing, dma, cores = 1
-            3 errors: list.mt:5: package 'fast' cannot be used on the rv32e: it requires cores >= 2, and the rv32e has cores = 1 (it has: ram = 2 KB, flash = 16 KB, exact-timing, dma, cores = 1)
+            3 errors: list.mt:6: package 'fast' cannot be used on the rv32e: it requires cores >= 2, and the rv32e has cores = 1 (it has: ram = 2 KB, flash = 16 KB, exact-timing, dma, cores = 1)
 rv32full    Rv32       125 MHz   tier 0  ram = 264 KB, flash = 2 MB, datastacks, dma, cores = 1, programs = pio
-            2 errors: list.mt:5: package 'fast' cannot be used on the rv32full: it requires cores >= 2, and the rv32full has cores = 1 (it has: ram = 264 KB, flash = 2 MB, datastacks, dma, cores = 1, programs = pio)
+            2 errors: list.mt:6: package 'fast' cannot be used on the rv32full: it requires cores >= 2, and the rv32full has cores = 1 (it has: ram = 264 KB, flash = 2 MB, datastacks, dma, cores = 1, programs = pio)
 rv32noa     Rv32       125 MHz   tier 0  ram = 264 KB, flash = 2 MB, exact-timing, datastacks, dma, cores = 1, programs = pio
-            2 errors: list.mt:5: package 'fast' cannot be used on the rv32noa: it requires cores >= 2, and the rv32noa has cores = 1 (it has: ram = 264 KB, flash = 2 MB, exact-timing, datastacks, dma, cores = 1, programs = pio)
+            2 errors: list.mt:6: package 'fast' cannot be used on the rv32noa: it requires cores >= 2, and the rv32noa has cores = 1 (it has: ram = 264 KB, flash = 2 MB, exact-timing, datastacks, dma, cores = 1, programs = pio)
 --- exit 0

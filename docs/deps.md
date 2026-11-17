@@ -249,13 +249,15 @@ alternative is. The names are doc.pdf's: `ram`, `flash`, `softfloat`,
 `accel.X`; `mmu`, `os`, `threads` and `gpu` are the hosts' (tier 3),
 never met on a part. `accel.X` is an accelerator's: the set has
 `accel.X` for each engine of the manifest's `ACCEL` (docs/manifest.md
-§24, after `programs`: the RP2350's `accel.sha256, accel.rng,
+§27, after `programs`: the RP2350's `accel.sha256, accel.rng,
 accel.crc32`), and a project whose mote.toml says `[accel] X =
 "software"` has it as `accel.X = software`, which `accel.X` does not
 meet (`it requires accel.sha256, and mote.toml's [accel] sha256 =
 "software" keeps the rp2350's engine out`): such a package refuses the
 software fallback (docs/accel.md §7; `test/accel/requires_rp2350.mt`,
-`err_requires.mt`, `strict_soft/`).
+`err_requires.mt`, `strict_soft/`). The set prints `radio = [wifi, ble]`
+where the manifest's RADIO says what the radio speaks (docs/manifest.md
+§17).
 
 | alternative | met when |
 |---|---|

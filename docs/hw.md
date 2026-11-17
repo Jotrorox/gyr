@@ -1091,6 +1091,7 @@ host script and `run.sh` read:
 | `lang` | data stacks, a generational pool, variable-mode enums, `return e from f` | 2 s |
 | `ram` | a `#[ram]` function's result, and its cycles (SysTick on the processor clock) within 10 % of mote timing's 12 013 | 3 s |
 | `accel` | the accelerated traits as the part resolves them (docs/accel.md §9): sha256.hash on FIPS 180-4's four examples and against the software on 201 lengths (the RP2350's SHA-256 block), crc32.of's check value 0xCBF43926 (the DMA sniffer), 64 words of rng.next with every bit both 1 and 0 (the RP2350's TRNG), AES-128 on FIPS 197 C.1 | 3 s |
+| `guard` (RP2350) | `[security] mpu = "guard"` (docs/security.md §8): core 0's stack overflowed by a lying `#[recursive]` bound on the first boot, caught by its guard (MSPLIM, the trap word, the reset); the second boot finds code 4, kind 3, row 0 in the boot record | 2 s after the second start |
 | `fail` | fails check 3 on purpose | never: blinks 3 |
 
 Each `NAME/NAME.run.sim` expects the reboot in a 5 ms window at its time
@@ -1157,10 +1158,34 @@ come back, or blinks, is diagnosed against them:
 - the host's side: macOS's mount latency and its jitter, and the volume
   name it mounts the drive under.
 
-## 16. The Pico 2 in RISC-V mode (Phase 3 tasks 49 and 50)
+## 16. A Mote library in a C program (Phase 3, task 55)
+
+`test/hw/export.sh` is the board step of docs/export.md §8: the Mote CRC
+of `test/export/crc.mt`, built with `mote build --lib`, linked into the
+C program `test/export/c/blink.c` by arm-none-eabi-gcc with its startup
+`start.S` and linker script `PART.ld` (on the RP2040 Mote's own second
+stage in front, `c/rp2040/boot2.bin`; on the RP2350 the IMAGE_DEF block
+after the vector table), made a UF2 file of the part's family (the
+script writes it, 256 bytes a block from 0x10000000) and copied to the
+BOOTSEL drive by `mote flash`. What the board shows: GPIO25 (the LED)
+blinks three times slowly when every value the C program read from the
+library is right (once when one is not), then fast for ever: the C
+program's `mote_trap`, reached through the library's checked division
+by zero. A person's yes goes to `test/hw/PART/export.board.log`.
+
+`--dry-run` builds the same file (with the committed objects and `mote
+link` when there is no cross compiler), reads its block table back
+with `mote flash --dry-run`, and runs it on the simulator with
+`test/export/c/PART/blink.sim`'s expectations; `test/export/run.sh`
+runs it for both parts. The plan names the Longan Nano (a GD32VF103,
+RV32): no manifest of that part exists and the RV32 backend is a
+follow-up (docs/phase3.md §2.2, docs/export.md §7), so the board step is
+the Picos', and still to be run.
+
+## 17. The Pico 2 in RISC-V mode (Phase 3 tasks 49 and 50)
 
 The same board and programs on the RP2350's Hazard3 cores: the RISC-V
-core section of the RP2350's manifest (docs/manifest.md §24.6, `--target
+core section of the RP2350's manifest (docs/manifest.md §24.10, `--target
 rp2350-riscv` or `[target] arch = "riscv"`), the RV32 backend
 (docs/rv32.md, with IMAGE_DEF after the startup, core blocks and
 Hazard3's hints), the UF2 family 0xE48BFF5A (docs/flash.md §9), and the

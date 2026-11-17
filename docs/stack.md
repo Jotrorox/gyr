@@ -665,6 +665,19 @@ has any:
 `mote sim PROG.mt` compares each core's watermark with its bound
 (docs/cores.md §8). Tests: test/cores/stack.mt, test/cores/run.sh.
 
+### 10.5 Guards (Phase 3, task 66)
+
+With `[security] mpu = "guard"` (docs/security.md §5) each core's floor
+is its **limit**, the end of the guard under its stack
+(`stack_image.limit[N]`, from the image's region table): the lines say
+`its guard ends at L` in place of `statics end at` or `the next core's
+stack at`, and a worst case below it is an error (`the worst-case stack
+(N bytes, mote stack) does not fit the B bytes from T down to its guard
+at L`; with core blocks `… down to its guard at L`). `__mpu` is a leaf of
+the startup, `__guard` an exception entry like `__bad_interrupt` (its
+frame, 36 bytes, and the `#[trap]` hook it calls, counted on top of the
+worst case). Test: test/security/stack.mt.
+
 ## 11. The cpu engine's contract (`stack_code_path`)
 
 The cpu engine's routine is data of a flash constant, not a part, and
@@ -759,7 +772,11 @@ call any `#[c_callback]` fn of the program on top of its own frames: the
 stub has a call to each callback, with the bound as the bytes below it,
 so its depth is its frame + the bound + the deepest callback's depth (a
 callback that makes the C call again is recursion, and needs
-`#[recursive]` as any). `mote stack` prints the bound as a line of its
+`#[recursive]` as any). An exported function (`pub extern "C" fn`,
+docs/export.md §1) counts as a callback in an image; in a library
+(`mote build --lib`) it does not: there the exports are C's entry
+points, and C calling one back from inside a C call is beyond the bound
+(docs/thumb.md §18). `mote stack` prints the bound as a line of its
 own in the path, `(C)`, then the callback the deepest path takes:
 
 ```

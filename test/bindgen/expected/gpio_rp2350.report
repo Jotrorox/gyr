@@ -1,0 +1,47 @@
+bindgen: ../cparse/vendor/pico-sdk/src/rp2_common/hardware_gpio/include/hardware/gpio.h (abi arm): 4 types, 0 structs, 6 enums, 31 functions, 8 constants; 46 unsupported
+hardware/gpio.h:239: check_gpio_param: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:299: gpio_pull_up: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:309: gpio_is_pulled_up: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:318: gpio_pull_down: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:328: gpio_is_pulled_down: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:337: gpio_disable_pulls: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:546: gpio_get_irq_event_mask: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:669: gpio_add_raw_irq_handler_with_order_priority: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:768: gpio_add_raw_irq_handler: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:814: gpio_remove_raw_irq_handler: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:859: gpio_get: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:876: gpio_get_all: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:889: gpio_get_all64: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:908: gpio_set_mask: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:921: gpio_set_mask64: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:938: gpio_set_mask_n: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:955: gpio_clr_mask: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:968: gpio_clr_mask64: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:986: gpio_clr_mask_n: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1003: gpio_xor_mask: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1016: gpio_xor_mask64: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1033: gpio_xor_mask_n: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1056: gpio_put_masked: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1075: gpio_put_masked64: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1098: gpio_put_masked_n: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1115: gpio_put_all: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1128: gpio_put_all64: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1145: gpio_put: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1188: gpio_get_out_level: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1208: gpio_set_dir_out_masked: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1223: gpio_set_dir_out_masked64: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1239: gpio_set_dir_in_masked: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1252: gpio_set_dir_in_masked64: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1274: gpio_set_dir_masked: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1293: gpio_set_dir_masked64: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1310: gpio_set_dir_all_bits: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1323: gpio_set_dir_all_bits64: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1340: gpio_set_dir: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1373: gpio_is_dir_out: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1388: gpio_get_dir: a function with a body (inline): it is compiled into its caller, and no archive has it
+hardware/gpio.h:1418: CU_REGISTER_DEBUG_PINS: a function-like macro
+hardware/gpio.h:1419: CU_SELECT_DEBUG_PINS: a function-like macro
+hardware/gpio.h:1420: DEBUG_PINS_ENABLED: a function-like macro
+hardware/gpio.h:1431: DEBUG_PINS_SET: a function-like macro
+hardware/gpio.h:1432: DEBUG_PINS_CLR: a function-like macro
+hardware/gpio.h:1433: DEBUG_PINS_XOR: a function-like macro

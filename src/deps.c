@@ -766,7 +766,8 @@ const struct dep *deps_find(const struct program *p, const char *name)
 /* ---- requires and tier (docs/deps.md §7) -------------------------------------- */
 
 /* The capability names (doc.pdf's table). mmu, os, threads and gpu are the
- * hosts' and accel.X an accelerator's: no device manifest has them. */
+ * hosts': no device manifest has them. accel.X is an engine of the
+ * manifest's ACCEL (docs/accel.md §2).*/
 static const char *const cap_names[] = {
 	"ram", "flash", "softfloat", "softfloat64", "fpu32", "fpu64", "exact-timing", "datastacks",
 	"dma", "radio", "usb", "cores", "programs", "mmu", "os", "threads", "gpu",
@@ -787,7 +788,7 @@ static const char *const tier_needs[4][TIER_NEEDS] = {
  * DEVICE declare (docs/manifest.md §17). At most 13. */
 #define CAPS_MAX (13 + MF_MAX_ACCEL)
 struct cap {
-	char name[24], value[24];
+	char name[24], value[64];
 };
 
 struct caps {
@@ -814,10 +815,20 @@ static void caps_add(struct caps *cs, const char *name, const char *value)
 	snprintf(c->value, sizeof c->value, "%s", value);
 }
 
+/* "[wifi, ble]": RADIO as the set writes it. */
+static void kinds_text(const char *const *names, uint32_t n, char *buf, size_t cap)
+{
+	size_t k = (size_t)snprintf(buf, cap, "[");
+	for (uint32_t i = 0; i < n && k < cap; i++)
+		k += (size_t)snprintf(buf + k, cap - k, "%s%s", i ? ", " : "", names[i]);
+	if (k < cap)
+		snprintf(buf + k, cap - k, "]");
+}
+
 static void caps_of(const struct manifest *m, struct caps *cs)
 {
 	const struct mf_caps *c = &m->caps;
-	char v[24];
+	char v[64];
 	cs->part = m->name;
 	cs->n = 0;
 	size_text(m->sram.size, v, sizeof v);
@@ -828,9 +839,15 @@ static void caps_of(const struct manifest *m, struct caps *cs)
 					    "exact-timing", "datastacks", "dma", "radio", "usb"};
 	const uint8_t on[] = {c->softfloat, c->softfloat64, c->fpu32, c->fpu64, c->exact_timing,
 			      c->datastacks, c->dma, c->radio, c->usb};
-	for (size_t i = 0; i < sizeof on; i++)
-		if (on[i])
-			caps_add(cs, flags[i], "");
+	for (size_t i = 0; i < sizeof on; i++) {
+		if (!on[i])
+			continue;
+		/* radio = [wifi, ble] where RADIO says what it speaks (§17) */
+		v[0] = 0;
+		if (!strcmp(flags[i], "radio") && c->nradios)
+			kinds_text(c->radios, c->nradios, v, sizeof v);
+		caps_add(cs, flags[i], v);
+	}
 	if (c->cores) {   /* 0: the manifest has no CAPS */
 		snprintf(v, sizeof v, "%u", c->cores);
 		caps_add(cs, "cores", v);

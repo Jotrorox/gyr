@@ -1,5 +1,5 @@
 // mote: check --manifest --target rp2350-riscv
-// The RP2350's RISC-V core section (docs/manifest.md §24.6, Phase 3 task
+// The RP2350's RISC-V core section (docs/manifest.md §24.10, Phase 3 task
 // 49): core.riscv.mt loaded in place of core.mt, beside the files both
 // core sections share. The dump: the part as rp2350-riscv (Rv32, no FPU in
 // its capabilities), RISCV with Hazard3's ISA and Xh3irq, LAUNCH's start

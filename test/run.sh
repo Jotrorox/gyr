@@ -50,6 +50,7 @@ if [ $# -eq 0 ]; then
 	run unit:opt "$OUT/test_opt" "$root/test/opt"
 	run unit:sim "$OUT/test_sim" "$root/test/sim/isa.txt"
 	run unit:sim_cm "$OUT/test_sim_cm" "$root/test/sim/cm/isa.txt"
+	run unit:guard "$OUT/test_guard"
 	# the RV32 cores of the same machine (docs/sim_rv32.md §11)
 	run unit:sim_rv32 "$OUT/test_sim_rv32" "$root/test/sim/rv32/isa.txt"
 	# the RV32 backend's table of compressed forms (docs/rv32.md §13)
@@ -61,6 +62,9 @@ if [ $# -eq 0 ]; then
 	run unit:fmt "$OUT/test_fmt"
 	# LEB128 and the DWARF line program against the ELF reader (docs/debug.md §10).
 	run unit:dwarf "$OUT/test_dwarf"
+	# The relocatable object and archive writer against the linker's reader
+	# (docs/export.md §9).
+	run unit:elf_obj "$OUT/test_elf_obj"
 	# UF2 files, the drive's checks, and the boot ROM's CRC over the first
 	# 256 bytes of an image mote builds (docs/flash.md §9).
 	run unit:uf2 "$OUT/test_uf2" "$OUT/mote" "$root/test/thumb/blink/blink.mt"
@@ -119,6 +123,9 @@ if [ $# -eq 0 ]; then
 	# the RV32 crc32 on the RV32 simulator, mote link's dumps, map and refusals
 	# (docs/link.md §9).
 	run link sh "$root/test/link/run.sh" "$OUT/mote" "$root"
+	# mote build --lib on both parts: the archive, the header, the relink, Mote
+	# calling the library, the C program on the simulator (docs/export.md §8).
+	run export sh "$root/test/export/run.sh" "$OUT/mote" "$root"
 	# mote crypto's files and refusals, and its RSA-PSS against OpenSSL's each
 	# way (skipped without openssl) (docs/crypto.md §9).
 	run crypto sh "$root/test/crypto/run.sh" "$OUT/mote" "$root"
@@ -169,13 +176,16 @@ if [ $# -eq 0 ]; then
 	# Pool(T, N, gen) against Pool(T, N) (docs/bytes.md §5.2): one byte
 	# per slot and one per link of RAM, and nothing when gen is absent.
 	run size:pools sh "$root/test/pools/size.sh" "$OUT/mote" "$root"
+	# The guards (docs/security.md §9): the no-guard builds byte-identical to the
+	# compiler's before task 66, and what the guards cost, against bytes.txt.
+	run security sh "$root/test/security/run.sh" "$OUT/mote" "$root"
 	# The Phase 2 gate's rehearsal (docs/exec.md §13.1): a data stack, a PIO
 	# program, the executor and a log in one RP2040 project, as gate.uf2.
 	run rp2040:gate sh "$root/test/rp2040/gate.sh" "$OUT/mote" "$root"
 	# test/rp2040's programs and the gate on the RP2350, with the gate's
 	# numbers: blink <= 400 B, echo <= 900 B, gate <= 4 KB (docs/thumb.md §13).
 	run rp2350 sh "$root/test/rp2350/run.sh" "$OUT/mote" "$root"
-	# The RP2350's Hazard3 cores (docs/hw.md §16): the gate's programs against
+	# The RP2350's Hazard3 cores (docs/hw.md §17): the gate's programs against
 	# the rv_ lines, the two-core gate on both Hazard3 cores, rv32e's sizes.
 	run rp2350:riscv sh "$root/test/rp2350_riscv/run.sh" "$OUT/mote" "$root"
 	# The full executor on the RP2040 and the RP2350 (docs/exec.md §14.10):
@@ -215,6 +225,10 @@ if [ $# -eq 0 ]; then
 	run cparse sh "$root/test/cparse/run.sh" "$OUT/mote" "$root"
 	# and its interface, src/cparse.h: literals against C11 6.4.4, the ABIs, the table.
 	run unit:cparse "$OUT/test_cparse" "$root/test/cparse"
+	# mote bindgen (docs/bindgen.md §7): esp_err.h and hardware/gpio.h as golden
+	# modules, formatted and type-checked; the cases, the committed form in the
+	# simulator, use c.NAME's [[header]] entries and --locked's refusal.
+	run bindgen sh "$root/test/bindgen/run.sh" "$OUT/mote" "$root"
 fi
 
 # The golden runner prints one line per failure (or update) and a summary.

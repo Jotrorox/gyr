@@ -2222,6 +2222,12 @@ static void stage_decls(struct tc *c, struct node *x)
 
 /* ---- stage 2: signatures ------------------------------------------------- */
 
+int fn_is_c_export(const struct node *fn)
+{
+	return fn && fn->kind == N_FN && (fn->flags & NF_EXTERN) && (fn->flags & NF_PUB) && fn->c &&
+	       fn->op != TOK_LBRACE;
+}
+
 int fn_is_c_callback(const struct node *fn)
 {
 	for (uint32_t i = 0; fn && fn->attrs && i < fn->attrs->n; i++)
@@ -2349,13 +2355,15 @@ const char *c_repr_why(struct type *t, int ret, int field, char *buf, size_t n)
 	}
 }
 
-/* An extern "C" function or a #[c_callback] one (docs/cabi.md §1, §6):
- * every type of its signature must cross, and each that does not is
- * reported where it is written, with the type named. */
+/* An extern "C" function or a #[c_callback] one (docs/cabi.md §1, §6),
+ * or an exported one (docs/export.md §1; callback 2): every type of its
+ * signature must cross, and each that does not is reported where it is
+ * written, with the type named. */
 static void c_signature(struct node *x, struct type *sig, int callback)
 {
 	char buf[400];
-	const char *what = callback ? "#[c_callback] fn" : "extern \"C\" fn";
+	const char *what = callback == 2 ? "pub extern \"C\" fn" : callback ? "#[c_callback] fn"
+		: "extern \"C\" fn";
 	if (x->a && x->a->n)
 		error_at(x->a->sp, "%s %s is generic; C sees one function", what, x->name);
 	if (sig->kind != TY_FN)
@@ -2398,7 +2406,7 @@ static void stack_bound_attr(struct node *x)
 		uint64_t v;
 		if (a->op != ATTR_STACK_BOUND + 1)
 			continue;
-		if (!(x->flags & NF_EXTERN) || x->kind != N_FN)
+		if (!(x->flags & NF_EXTERN) || x->kind != N_FN || x->c)
 			error_at(a->nsp, "#[stack_bound] belongs on an extern \"C\" function or block: it "
 				 "says how much stack the C code uses");
 		else if (a->n != 1 || a->list[0]->kind != N_INT || int_literal(a->list[0], &v) != 0 ||
@@ -2529,8 +2537,16 @@ static void stage_sigs(struct tc *c, struct node *x)
 			    (x->aux.end - x->aux.start != 3 || memcmp(sf->text + x->aux.start, "\"C\"", 3)))
 				error_at(x->aux.end > x->aux.start ? x->aux : x->nsp, "extern function '%s' "
 					 "names no ABI Mote knows: write extern \"C\"", x->name);
+			else if (x->c && !(x->flags & NF_PUB) && x->op != TOK_LBRACE)
+				/* docs/export.md §1: a body is Mote code C calls */
+				error_at(x->nsp, "extern \"C\" fn %s has a body, so C calls it: write pub "
+					 "extern \"C\" fn %s to export it, or drop extern \"C\" to keep it "
+					 "Mote's", x->name, x->name);
+			else if (x->c && fn_is_c_callback(x))
+				error_at(x->nsp, "pub extern \"C\" fn %s is exported: C can call it by name "
+					 "already; drop #[c_callback]", x->name);
 			else if (x->decl && x->decl->ty)
-				c_signature(x, x->decl->ty, 0);
+				c_signature(x, x->decl->ty, x->c ? 2 : 0);
 		} else if (fn_is_c_callback(x)) {
 			if (x->flags & NF_ASYNC)
 				error_at(x->nsp, "#[c_callback] fn %s is async; C calls a function that "

@@ -1,5 +1,5 @@
 // mote: check --std ../../../std
-// LAUNCH (docs/manifest.md §24.6): a RISC-V part's start method and its
+// LAUNCH (docs/manifest.md §24.10): a RISC-V part's start method and its
 // cores' stacks, checked against RISCV, MEMORY and CAPS.
 use hal.device.{Arch, Caps, Device, Io, Launch, Memory, Region, Riscv}
 

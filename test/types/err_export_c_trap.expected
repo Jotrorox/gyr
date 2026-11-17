@@ -1,0 +1,6 @@
+--- stderr
+err_export_c_trap.mt:4:19: error: the name mote_trap is the library's trap hook (docs/export.md §5)
+   4 | pub extern "C" fn mote_trap(code: u32, pc: u32) {}
+     |                   ^~~~~~~~~
+1 error generated.
+--- exit 1

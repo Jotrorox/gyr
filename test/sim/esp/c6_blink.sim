@@ -1,0 +1,20 @@
+# mote: sim c6_blink.hex --std ../../../std --target esp32c6 --vcd -
+# The plan's case (Phase 3 task 56): blink on the ESP32-C6's HP core,
+# assembled by hand, on the machine of its manifest (docs/sim_esp.md
+# §11). The HP core runs at the time base, 160 MHz (the C6's clock tree
+# is not modelled), with the C3's cycles (the model's): an instruction 1,
+# a taken branch 3, and 168 more for the first fetch from each 32-byte
+# line of the flash window.
+#
+# lui misses (line 0x42000020): 169; lui, lui, the IO MUX store, lui, the
+# ENABLE_W1TS store (GPIO15 driven low at 174, no change of its level), li
+# and the OUT_W1TS store 1 each: high at 176. li t2 misses (line
+# 0x42000040), 169; the loop of five 4 x (1 + 3) + (1 + 1) = 18; the
+# OUT_W1TC store 1: low at 176 + 169 + 18 + 1 = 364. li 1, the loop 18,
+# addi 1, the taken bnez misses (line 0x42000060), 171, the store 1: high
+# at 364 + 192 = 556. li 1, the loop 18, the store 1: low at 576. li 1, the
+# loop 18, addi 1, bnez not taken 1: 597 when the ebreak stops the run.
+expect GPIO15 toggles at 176cycles 364cycles 556cycles 576cycles
+expect GPIO15 low at 590cycles
+expect cycles 597
+expect stop break

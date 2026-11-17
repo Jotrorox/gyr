@@ -15,7 +15,7 @@ in `bench/gates.txt`, the one place of the numbers: `test/rp2350/run.sh` and
 `test/exec/full/run.sh` enforce them in the suite, and this script measures each
 program here. The RP2350 is the reference part; the RP2040 is shown beside it.
 The RISC-V column is the same programs on the RP2350's Hazard3 cores (Phase 3 task
-50, `--target rp2350-riscv`, docs/hw.md §16), against the RISC-V lines of
+50, `--target rp2350-riscv`, docs/hw.md §17), against the RISC-V lines of
 `bench/gates.txt` (`test/rp2350_riscv/run.sh` enforces them); RV32E is the
 CH32V003-shaped test part `rv32e` (16 registers, no M, one core, 16 KB), sizes
 only, the blink the RP2040's (whose registers the part has).
@@ -34,7 +34,7 @@ only, the blink the RP2040's (whose registers the part has).
 Where the Hazard3 cores' image is larger than the M33s' (one line a row):
 
 - `blink`: no load from a literal pool: each register's address is `lui` and an offset, 4 to 8 bytes where Thumb-2 loads it in 2 from a pool word the program shares; the IMAGE_DEF carries an ENTRY_POINT item (12 bytes), which an Arm image's vector table makes unnecessary.
-- `echo`: the same constants, and the trap entry, which stacks in software the registers the Cortex-M33 stacks in hardware (80 bytes against an Arm handler's none); over the concept's 900 bytes: the RISC-V line is its size until the backend closes the gap (open, docs/hw.md §16).
+- `echo`: the same constants, and the trap entry, which stacks in software the registers the Cortex-M33 stacks in hardware (80 bytes against an Arm handler's none); over the concept's 900 bytes: the RISC-V line is its size until the backend closes the gap (open, docs/hw.md §17).
 - `echo_micro`: as `echo`.
 - `three`: as `echo`; the full executor's run loop and its atomics (`amoor.w` on the word around a byte, with its shift) are larger than Thumb-2's `ldrexb`/`strexb` and literal loads.
 - `gate`: as `three`, and core 1's PIO program load and the driver's pixel loop, whose register addresses are each a `lui`.

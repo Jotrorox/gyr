@@ -3,6 +3,7 @@
 
 #define _XOPEN_SOURCE 700  /* realpath */
 
+#include "bindgen.h"
 #include "cparse.h"
 #include "driver.h"
 #include "manifest.h"
@@ -63,9 +64,11 @@ static int toml_str(struct toml *t, char *buf, size_t cap)
 	return 0;
 }
 
-/* [c] headers = ["dir", ...] (and, for the command, [target] device) of
- * the mote.toml at path. The other keys of [c] are other tasks'. */
-static int toml_read(const char *path, arena *a, const char **dirs, int max, char *device, size_t dcap)
+/* [c] headers = ["dir", ...], [c] defines = ["NAME=V", ...] (docs/
+ * bindgen.md §5; into defs when not NULL) and, for the command, [target]
+ * device of the mote.toml at path. The other keys of [c] are other tasks'. */
+static int toml_read(const char *path, arena *a, const char **dirs, int max, char *device, size_t dcap,
+		     const char **defs, int maxdefs, int *ndefs)
 {
 	int file = diag_load_file(path);
 	if (file < 0)
@@ -96,7 +99,8 @@ static int toml_read(const char *path, arena *a, const char **dirs, int max, cha
 		toml_ws(&t, 0);
 		int is_headers = !strcmp(table, "c") && kb - ka == 7 && !strncmp(t.s + ka, "headers", 7);
 		int is_device = device && !strcmp(table, "target") && kb - ka == 6 && !strncmp(t.s + ka, "device", 6);
-		if (t.i >= t.len || t.s[t.i] != '=' || (!is_headers && !is_device)) {
+		int is_defines = defs && !strcmp(table, "c") && kb - ka == 7 && !strncmp(t.s + ka, "defines", 7);
+		if (t.i >= t.len || t.s[t.i] != '=' || (!is_headers && !is_device && !is_defines)) {
 			/* another table's line, which may be an array over several lines */
 			int depth = 0;
 			while (t.i < t.len && (t.s[t.i] != '\n' || depth > 0)) {
@@ -125,6 +129,36 @@ static int toml_read(const char *path, arena *a, const char **dirs, int max, cha
 			if (toml_str(&t, v, sizeof v) == 0)
 				snprintf(device, dcap, "%s", v);
 			toml_line(&t);   /* what is wrong with [target] is mote check's to say */
+			continue;
+		}
+		if (is_defines) {
+			/* macros defined before the headers, as -D does */
+			int ok = t.i < t.len && t.s[t.i] == '[';
+			for (t.i += ok; ok;) {
+				toml_ws(&t, 1);
+				if (t.i < t.len && t.s[t.i] == ']') {
+					t.i++;
+					break;
+				}
+				if (toml_str(&t, v, sizeof v) != 0 || !v[0] || v[0] == '=') {
+					ok = 0;
+					break;
+				}
+				if (*ndefs == maxdefs) {
+					error_at(key, "[c] defines lists more than the %d macros there is room for", maxdefs);
+					bad = 1;
+					break;
+				}
+				defs[(*ndefs)++] = arena_strndup(a, v, strlen(v));
+				toml_ws(&t, 1);
+				if (t.i < t.len && t.s[t.i] == ',')
+					t.i++;
+			}
+			if (!ok) {
+				error_at(key, "[c] defines must be an array of macros, as in defines = [\"PICO_RP2040=1\"]");
+				bad = 1;
+			}
+			toml_line(&t);
 			continue;
 		}
 		if (t.i >= t.len || t.s[t.i] != '[') {
@@ -172,7 +206,13 @@ static int toml_read(const char *path, arena *a, const char **dirs, int max, cha
 
 int cparse_toml_headers(const char *path, arena *a, const char **dirs, int max)
 {
-	return toml_read(path, a, dirs, max, NULL, 0);
+	return toml_read(path, a, dirs, max, NULL, 0, NULL, 0, NULL);
+}
+
+int cparse_toml_c(const char *path, arena *a, const char **dirs, int max, const char **defs, int maxdefs,
+		  int *ndefs, char *device, size_t dcap)
+{
+	return toml_read(path, a, dirs, max, device, dcap, defs, maxdefs, ndefs);
 }
 
 /* The mote.toml of the project the header is in: in its directory or one
@@ -215,7 +255,7 @@ static const struct cabi *abi_of_target(const struct opts *o, const char *target
 	if (driver_front_end(&d, &p, &loaded) && p.manifest)
 		snprintf(arch, sizeof arch, "%s", p.manifest->arch);
 	else if (!diag_error_count())
-		error_plain("cparse: hal/devices/%s declares no DEVICE", target);
+		error_plain("%s: hal/devices/%s declares no DEVICE", cmd_name(o->cmd), target);
 	types_reset();
 	program_free(&p);
 	if (!arch[0])
@@ -223,8 +263,46 @@ static const struct cabi *abi_of_target(const struct opts *o, const char *target
 	abi = cabi_of_arch(arch);
 	cabi_arch_defines(arch, defines, cap);
 	if (!abi)
-		error_plain("cparse: no C ABI is known for arch %s of target '%s' (give --abi NAME)", arch, target);
+		error_plain("%s: no C ABI is known for arch %s of target '%s' (give --abi NAME)", cmd_name(o->cmd), arch,
+			    target);
 	return abi;
+}
+
+int cparse_setup(const struct opts *o, arena *a, struct cparse_opts *co, char *arch_defines, size_t cap)
+{
+	const char **dirs = arena_alloc(a, CPP_MAX_DIRS * sizeof *dirs);
+	const char **defs = arena_alloc(a, 2 * OPTS_MAX_C * sizeof *defs);
+	int ndirs = 0, ndefs = 0;
+	char toml[1600], device[64] = "";
+	for (int i = 0; i < o->nc_dirs; i++)
+		dirs[ndirs++] = o->c_dirs[i];
+	for (int i = 0; i < o->nc_defs; i++)
+		defs[ndefs++] = o->c_defs[i];
+	if (find_toml(o->inputs[0], toml, sizeof toml)) {
+		int n = toml_read(toml, a, dirs + ndirs, CPP_MAX_DIRS - ndirs, device, sizeof device, defs,
+				  2 * OPTS_MAX_C, &ndefs);
+		if (n > 0)
+			ndirs += n;
+	}
+	const struct cabi *abi = cabi_default();
+	arch_defines[0] = 0;
+	if (o->abi) {
+		abi = cabi_find(o->abi);
+		if (!abi)
+			error_plain("%s: no C ABI named '%s' (ilp32, avr, arm, rv32)", cmd_name(o->cmd), o->abi);
+	} else if (o->target || device[0]) {
+		abi = abi_of_target(o, o->target ? o->target : device, arch_defines, cap);
+	}
+	memset(co, 0, sizeof *co);
+	co->abi = abi;
+	co->dirs = dirs;
+	co->ndirs = ndirs;
+	co->defs = defs;
+	co->ndefs = ndefs;
+	co->arch_defines = arch_defines;
+	if (!abi)
+		return EXIT_USAGE;
+	return diag_error_count() ? EXIT_ERRORS : 0;
 }
 
 int cmd_cparse(const struct opts *o)
@@ -235,33 +313,17 @@ int cmd_cparse(const struct opts *o)
 		return EXIT_USAGE;
 	}
 	arena a = {0};
-	const char *dirs[CPP_MAX_DIRS];
-	int ndirs = 0, rc = EXIT_OK;
-	char toml[1600], device[64] = "";
-	for (int i = 0; i < o->nc_dirs; i++)
-		dirs[ndirs++] = o->c_dirs[i];
-	if (find_toml(o->inputs[0], toml, sizeof toml)) {
-		int n = toml_read(toml, &a, dirs + ndirs, CPP_MAX_DIRS - ndirs, device, sizeof device);
-		if (n > 0)
-			ndirs += n;
-	}
-	const struct cabi *abi = cabi_default();
-	char arch_defines[200] = "";
-	if (o->abi) {
-		abi = cabi_find(o->abi);
-		if (!abi)
-			error_plain("cparse: no C ABI named '%s' (ilp32, avr, arm, rv32)", o->abi);
-	} else if (o->target || device[0]) {
-		abi = abi_of_target(o, o->target ? o->target : device, arch_defines, sizeof arch_defines);
-	}
-	if (!abi || diag_error_count()) {
+	int rc = EXIT_OK;
+	char arch_defines[200];
+	struct cparse_opts co;
+	int setup = cparse_setup(o, &a, &co, arch_defines, sizeof arch_defines);
+	if (setup) {
 		diag_summary();
 		arena_free(&a);
-		return abi ? EXIT_ERRORS : EXIT_USAGE;
+		return setup;
 	}
+	co.pp_out = o->pp_only ? stdout : NULL;
 	struct cparse t;
-	struct cparse_opts co = {.abi = abi, .dirs = dirs, .ndirs = ndirs, .defs = o->c_defs, .ndefs = o->nc_defs, .arch_defines = arch_defines,
-				 .pp_out = o->pp_only ? stdout : NULL};
 	if (cparse_run(&t, &co, o->inputs, o->ninputs) != 0)
 		rc = EXIT_USAGE;
 	if (o->pp_only)

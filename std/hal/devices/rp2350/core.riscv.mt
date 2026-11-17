@@ -1,4 +1,4 @@
-// The RP2350's RISC-V core section (docs/manifest.md §24.6, Phase 3 task
+// The RP2350's RISC-V core section (docs/manifest.md §24.10, Phase 3 task
 // 49): the part when the boot ROM starts its two Hazard3 cores instead of
 // the Cortex-M33s, which an IMAGE_DEF saying RISC-V asks for. [target] arch
 // = "riscv" in mote.toml (--target rp2350-riscv) loads this file in place
@@ -191,7 +191,7 @@ pub const POWMAN_IRQ_POW: Wake = Wake { vector: 45 }
 pub const POWMAN_IRQ_TIMER: Wake = Wake { vector: 46 }
 pub const SPARE_IRQ_0: Wake = Wake { vector: 47 }
 
-// The image's metadata block (docs/manifest.md §20.2, §24.6, datasheet
+// The image's metadata block (docs/manifest.md §20.2, §24.10, datasheet
 // §5.9.3), which the RV32 backend puts right after the startup: the start
 // marker; an IMAGE_TYPE item saying EXE, Secure, RISC-V (EXE_CPU 1, bits
 // 8..10), RP2350; an ENTRY_POINT item (0x44, three words: the item, the
@@ -227,7 +227,7 @@ pub const IMAGE_DEF: ImageDef = ImageDef {
 // the IMAGE_DEF above.
 pub const UF2: Uf2 = Uf2 { family: 0xE48BFF5A, board: "RP2350", volume: "RP2350" }
 
-// hal.power.bootsel() (docs/manifest.md §20.3, §24.6): the boot ROM's
+// hal.power.bootsel() (docs/manifest.md §20.3, §24.10): the boot ROM's
 // reboot into USB boot is found through its RISC-V table entries, and the
 // RV32 backend makes no boot ROM calls (docs/rv32.md §10), so it returns at
 // once, as rom_bootsel does on a part whose ROM lacks the function.

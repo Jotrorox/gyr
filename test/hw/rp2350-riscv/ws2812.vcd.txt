@@ -1,4 +1,4 @@
-# test/hw/rp2350-riscv/ws2812.vcd.txt: the simulator's evidence for the gate on the Hazard3 cores (docs/hw.md §16), not a board's:
+# test/hw/rp2350-riscv/ws2812.vcd.txt: the simulator's evidence for the gate on the Hazard3 cores (docs/hw.md §17), not a board's:
 # std/drivers/ws2812/examples/two_cores.mt built for the rp2350-riscv as a UF2 file, booted from it and run for 70 ms;
 # GPIO16 of its VCD summarised by test/drivers/ws2812/vcd.awk (test/rp2350_riscv/run.sh; UPDATE=1 rewrites it)
 frames    5 of 16 pixels, each the rainbow at hue 3k (GRB)

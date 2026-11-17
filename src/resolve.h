@@ -136,7 +136,10 @@ struct project_cfg {
 	uint8_t core_exec[4];        /* [core.N] exec: CFG_EXEC_* (docs/cores.md §2) */
 	uint32_t tick_us;            /* [std] tick in microseconds; 0 when not given */
 	span exec_sp, tick_sp;
+	uint8_t mpu;                 /* [security] mpu: CFG_MPU_* (docs/security.md §1) */
+	span mpu_sp;
 };
+enum { CFG_MPU_OFF, CFG_MPU_GUARD };
 enum { CFG_EXEC_DEFAULT, CFG_EXEC_MICRO, CFG_EXEC_FULL };
 
 /* [c] of mote.toml (docs/cabi.md §7, docs/link.md §8): the archives and
@@ -185,7 +188,7 @@ struct program {
 	 * place of NAME.mt (docs/manifest.md §19): "avr" or "arm", from the
 	 * load options (deps_opts.family); NULL is "avr". */
 	const char *family;
-	/* The arch [target] arch selects (docs/manifest.md §24.6): "riscv"
+	/* The arch [target] arch selects (docs/manifest.md §24.10): "riscv"
 	 * loads a module's NAME.riscv.mt files in place of NAME.mt; NULL is
 	 * the part's first core section. */
 	const char *arch;
@@ -210,6 +213,12 @@ struct program {
 	/* The accelerated traits of the loaded modules (accel_load). */
 	struct accel_choice accel[ACCEL_MAX];
 	uint32_t naccel;
+	/* A part whose manifest names its cores (CORES, docs/manifest.md §25):
+	 * core N's name (NULL: the cores are numbered) and the executor its
+	 * section gives it (0 none, else CFG_EXEC_*). Read by the driver from
+	 * the manifest's syntax, before anything is resolved. */
+	const char *core_names[4];
+	uint8_t core_exec_default[4];
 	struct module **mods;
 	uint32_t nmods, capmods;
 	struct symtab builtins;
@@ -222,6 +231,10 @@ struct program {
 	struct deps *deps;
 	int dep_errors;
 	const char *lock_deps;
+	/* use c.NAME (docs/bindgen.md §5): --target (deps_opts.target) and
+	 * --locked, set by program_load_deps(). */
+	const char *c_target;
+	int c_locked;
 	/* [c] of mote.toml, read by cabi_config() (cabi.h); NULL when there is
 	 * no mote.toml or it was not read yet. */
 	struct c_cfg *c;
@@ -258,6 +271,10 @@ struct program {
 	 * thumb.md §2): set by the driver for an image for the part, not for
 	 * the simulator. */
 	int boot2;
+	/* mote build --lib (docs/export.md §2), set by the driver: the
+	 * program's entry points are its exported functions (pass_reach), and
+	 * the Thumb backend builds no startup and records relocations. */
+	int lib;
 	/* The log table (docs/fmt.md §3): a site per log call the type
 	 * checker turned into a record; NULL until the first. */
 	struct fmt_table *logs;

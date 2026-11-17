@@ -1,0 +1,18 @@
+--- stderr
+err.machine:15:1: error: mirror NAME OF (two regions of the same size, declared before)
+  15 | mirror iram
+     | ^~~~~~~~~~~
+err.machine:16:1: error: mirror NAME OF (two regions of the same size, declared before; neither a mirror already)
+  16 | mirror iram flash
+     | ^~~~~~~~~~~~~~~~~
+err.machine:17:1: error: mirror NAME OF (two regions of the same size, declared before; neither a mirror already)
+  17 | mirror iram irom
+     | ^~~~~~~~~~~~~~~~
+err.machine:18:1: error: mirror NAME OF (two regions of the same size, declared before; neither a mirror already)
+  18 | mirror dram dram
+     | ^~~~~~~~~~~~~~~~
+err.machine:19:1: error: mirror NAME OF (two regions of the same size, declared before; neither a mirror already)
+  19 | mirror irom drom
+     | ^~~~~~~~~~~~~~~~
+5 errors generated.
+--- exit 1

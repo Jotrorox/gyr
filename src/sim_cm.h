@@ -199,6 +199,10 @@ struct cm_region {
 	uint16_t miss;            /* the cache: extra cycles on the first access of each line (0: none) */
 	uint16_t line;            /* its line size in bytes, a power of two */
 	uint8_t periph;           /* CM_MEM_PERIPH: the index into periphs[] */
+	/* 1 + the region whose bytes this one is again at its own address (0:
+	 * its own): the ESP32-C3's SRAM on its two buses, its flash in the
+	 * cache's two windows (docs/sim_esp.md §2) */
+	uint8_t mirror;
 };
 
 struct cm_param {
@@ -218,6 +222,7 @@ struct cm_machine {
 	char name[32];
 	uint8_t arch;             /* CM_V6M or CM_V8M_MAIN */
 	uint8_t fpu;              /* ARMv8-M Main: the FPv5 single-precision FPU is there (docs/sim_cm.md §3.3) */
+	uint8_t mpu;              /* ARMv8-M Main: the MPU's regions (docs/sim_cm.md §5.1), 0: no MPU */
 	uint8_t ncores;
 	/* The cores that are RV32 (docs/sim_rv32.md §2): per core 0 for an Arm
 	 * core of arch, or RV_ON with its flags (sim_rv32.h); their interrupt
@@ -337,6 +342,14 @@ extern const struct cms_periph_ops cms_resets_ops, cms_xosc_ops, cms_pll_ops, cm
 	cms_clocks_ops, cms_timer_ops, cms_pads_ops, cms_sio_ops, cms_pl011_ops, cms_iobank_ops, cms_ticks_ops,
 	cms_absent_ops, cms_pio_ops, cms_ssi_ops, cms_qspipads_ops, cms_dma_ops;
 extern const struct cms_periph_ops cms_sha256_ops, cms_trng_ops;   /* sim_accel.c */
+/* The ESP32-C3's and -C6's blocks (sim_esp.c, docs/sim_esp.md). */
+extern const struct cms_periph_ops cms_plicmx_ops;   /* sim_rv32_irq.c: the ESP32-C6's PLIC MX */
+extern const struct cms_periph_ops cms_espsys_ops, cms_espgpio_ops, cms_espiomux_ops, cms_espuart_ops,
+	cms_espi2c_ops, cms_systimer_ops, cms_usbjtag_ops, cms_espregs_ops;
+/* The USB-Serial-JTAG's bytes out, with the time each was written (the
+ * console of a part whose log has no pin, docs/sim_esp.md §8); 0 without
+ * the model. */
+uint32_t cms_console_bytes(struct cms *s, const uint8_t **bytes, const uint64_t **times);
 /* What the RP2 models share across their files (sim_rp2.c, sim_pio.c):
  * every pin's input as the IO bank gives it to the peripherals; whether
  * the block is held in reset (an access is then a simulator error, after
@@ -458,7 +471,10 @@ enum { CMS_R_SP = 13, CMS_R_LR = 14, CMS_R_PC = 15, CMS_R_XPSR, CMS_R_MSP, CMS_R
 	* in EPSR's IT bits and Q */
        CMS_R_BASEPRI, CMS_R_FAULTMASK, CMS_R_MSPLIM, CMS_R_PSPLIM, CMS_R_FPSCR, CMS_R_CPACR,
        CMS_R_FPCCR, CMS_R_FPCAR, CMS_R_CFSR, CMS_R_HFSR, CMS_R_SHCSR, CMS_R_CCR, CMS_R_MONITOR,
-       CMS_R_S0, CMS_R__COUNT = CMS_R_S0 + 32 };
+       CMS_R_S0, CMS_R__COUNT = CMS_R_S0 + 32,
+       /* the MPU (§5.1): MMFAR, MPU_CTRL, MPU_RNR, MPU_MAIR0, each region's RBAR and RLAR */
+       CMS_R_MMFAR = CMS_R__COUNT, CMS_R_MPU_CTRL, CMS_R_MPU_RNR, CMS_R_MPU_MAIR0,
+       CMS_R_MPU_RBAR0, CMS_R_MPU_RLAR0 = CMS_R_MPU_RBAR0 + 16, CMS_R__END = CMS_R_MPU_RLAR0 + 16 };
 uint32_t cms_reg(const struct cms *s, int core, int r);
 void cms_set_reg(struct cms *s, int core, int r, uint32_t v);
 /* A word stored by core at addr through the bus as a store would (the

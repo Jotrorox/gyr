@@ -9,6 +9,7 @@
 
 #include "thumb_impl.h"
 #include "cabi.h"
+#include "guard.h"
 #include "diag.h"
 #include "rv32.h"
 #include "uf2.h"
@@ -701,6 +702,8 @@ static uint32_t sym_addr(struct thumb *T, uint32_t s)
 			link_symbol(img->clink, f->decl->name, &v);
 		return v;
 	}
+	case TS_GUARD: return T->guard_word[y->idx];
+	case TS_HOOK: return img->fns[y->idx].addr | 1u;   /* a library's mote_trap (§18) */
 	default: return y->idx;
 	}
 }
@@ -759,7 +762,7 @@ int thumb_link(struct thumb *T)
 			fn->size = pos - fn->addr;
 		}
 		end = pos;
-		img->ramtext_size = align_up(rpos - img->ramtext_start, 4);
+		img->ramtext_size = align_up(rpos - img->ramtext_start, T->guard ? T->guard : 4);
 		int grew = 0;
 		for (uint32_t i = 0; i < nf; i++) {
 			struct thumb_fn *fn = &img->fns[i];
@@ -826,10 +829,19 @@ int thumb_link(struct thumb *T)
 		}
 	}
 	img->code_end = end;
-	/* Flash data: the .data image, then each flash static, word-aligned. */
+	/* the guards' words, now that the code in SRAM has its size */
+	if (T->guard && thumb_guard_table(T)) {
+		T->errors++;
+		arena_free(&tmp);
+		return -1;
+	}
+	/* Flash data: the .data image, then each flash static, word-aligned
+	 * (a library has no .data image: the C program's startup copies its
+	 * .data section, docs/thumb.md §18). */
 	uint32_t pos = align_up(end, 4);
 	img->data_load = pos;
-	pos += img->data_size;
+	if (!img->lib)
+		pos += img->data_size;
 	/* .ramtext's bytes right after the .data image, so one pointer walks
 	 * both in the startup (docs/thumb.md §15) */
 	img->ramtext_load = pos;
@@ -849,13 +861,17 @@ int thumb_link(struct thumb *T)
 		arena_free(&tmp);
 		return -1;
 	}
+	img->ro_start = img->ro_end = 0;
 	for (uint32_t i = 0; i < img->nstatics; i++) {
 		struct thumb_static *s = &img->statics[i];
 		if (s->space != IRS_FLASH)
 			continue;
 		pos = align_up(pos, 4);
+		if (!img->ro_start)
+			img->ro_start = pos;
 		s->addr = pos;
 		pos += s->size;
+		img->ro_end = pos;
 	}
 	/* the linked C objects' code and constants after the flash statics,
 	 * then their relocations, now that every address is known
@@ -906,6 +922,19 @@ int thumb_link(struct thumb *T)
 				const struct thumb_lit *L = &fn->lits[p->lits[w]];
 				uint32_t v = L->value + (L->sym != UINT32_MAX ? sym_addr(T, L->sym) : 0);
 				put32(img->bytes + (load_of(img, p->addr + 4 * w) - img->base), v);
+				if (img->lib && L->sym != UINT32_MAX && T->syms[L->sym].kind != TS_ABS) {
+					/* a word a library's linker relocates (docs/export.md §3) */
+					if (img->nrelocs == img->caprelocs) {
+						uint32_t cap = img->caprelocs ? 2 * img->caprelocs : 64;
+						struct thumb_reloc *r = arena_alloc(T->a, cap * sizeof *r);
+						if (img->nrelocs)
+							memcpy(r, img->relocs, img->nrelocs * sizeof *r);
+						img->relocs = r;
+						img->caprelocs = cap;
+					}
+					img->relocs[img->nrelocs++] = (struct thumb_reloc){p->addr + 4 * w,
+											   L->sym, L->value};
+				}
 			}
 			fn->pools[k].start = p->start + (p->branch ? 2 : 0);
 			fn->pools[k].end = p->addr + 4 * p->n;
@@ -1049,6 +1078,8 @@ int thumb_link(struct thumb *T)
 		const struct thumb_static *s = &img->statics[i];
 		if (!s->init)
 			continue;
+		if (img->lib && s->space != IRS_FLASH)
+			continue;   /* in the object's .data (docs/export.md §3) */
 		uint32_t at = s->space == IRS_FLASH ? s->addr : img->data_load + (s->addr - img->data_start);
 		memcpy(img->bytes + (at - img->base), s->init, s->size);
 	}
@@ -1638,10 +1669,32 @@ static void print_net(const struct thumb_image *img, FILE *out)
 	fprintf(out, "\n");
 }
 
+/* [security] mpu = "guard" (docs/security.md §7): the guards' RAM, the
+ * bytes of the parts that program and report them, the regions used. */
+static void print_guard(const struct thumb_image *img, FILE *out)
+{
+	const struct guard_table *t = img->guard;
+	if (!t)
+		return;
+	uint32_t n = 0, bytes = 0, code = 0;
+	for (uint32_t i = 0; i < t->n; i++)
+		if (t->rows[i].kind <= GUARD_DATA) {
+			n++;
+			bytes += t->rows[i].end - t->rows[i].start;
+		}
+	for (uint32_t i = 0; i < img->nfns; i++)
+		if (!strcmp(img->fns[i].name, "__mpu") || !strcmp(img->fns[i].name, "__guard"))
+			code += img->fns[i].size;
+	fprintf(out, "guard    ram %u bytes: %u guard%s of %u; flash %u bytes (__mpu, __guard); %u of %u MPU "
+		"regions\n", bytes, n, n == 1 ? "" : "s", t->granule, code, img->guard_mpu->n,
+		img->m->protect.regions);
+}
+
 void thumb_print_size(const struct thumb_image *img, FILE *out)
 {
 	thumb_print_bar(img, out);
 	print_net(img, out);
+	print_guard(img, out);
 	arena a = {0};
 	struct row *rows = arena_alloc(&a, (img->nfns + img->nstatics + 3) * sizeof *rows);
 	uint32_t n = 0;

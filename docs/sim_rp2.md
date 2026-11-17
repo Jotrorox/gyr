@@ -116,7 +116,7 @@ the IMAGE_DEF at 0x10000010, entered through the vector table at
 0x10000000`). An image `mote sim FILE.mt` builds has the block too, so
 every program on the RP2350 starts this way; there is no second stage.
 
-**The Hazard3 cores** (task 49, docs/manifest.md §24.6): on a machine
+**The Hazard3 cores** (task 49, docs/manifest.md §24.10): on a machine
 whose cores are RV32 (`--target rp2350-riscv`) the boot ROM takes the
 first block whose IMAGE_TYPE says an executable for RISC-V (EXE_CPU 1,
 bits 8..10) on the RP2350, and core 0 starts at its ENTRY_POINT's PC with

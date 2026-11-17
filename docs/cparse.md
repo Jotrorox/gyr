@@ -438,8 +438,9 @@ headers = ["vendor/include", "vendor/soc/include"]
 The mote.toml is the one in the directory of the first header or the
 nearest above it, as a program's is found. `headers` is an array of
 directories, relative to the mote.toml, searched after the `-I`
-directories. Other keys of `[c]` (`stack_bound`: task 52) are not this
-pass's. `[target] device` of that file names the part when `--target`
+directories. `defines`, an array of `NAME` or `NAME=VALUE`, are macros
+defined after the `-D` ones (docs/bindgen.md §5.1). Other keys of `[c]`
+(`stack_bound`: task 52) are not this pass's. `[target] device` of that file names the part when `--target`
 and `--abi` do not. `cparse_toml_headers()` reads the table for the
 tasks that run the parser at comptime.
 
@@ -607,7 +608,7 @@ seconds on one input fails it.
 - Task 52 (`extern "C"`, c-layout structs) can check a Mote struct
   against `struct crecord`: `size`, `align`, each field's `offset`. A
   record with a bit-field has `bit_width >= 0` on it.
-- Task 54 (`mote bindgen`) walks `decls` in order; `builtin` marks what
+- Task 54 (`mote bindgen`, docs/bindgen.md) walks `decls` in order; `builtin` marks what
   the bundled headers declared; a constant's `type` is its C type;
   `skips` is its report. Names are the header's, verbatim.
 - An ESP32-C3 manifest with an `arch` that starts with `Rv32` (task 56)

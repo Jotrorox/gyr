@@ -472,18 +472,23 @@ static void put_sym(struct dbuf *b, uint32_t name, uint32_t value, uint32_t size
  * instruction set (docs/debug.md §2). */
 static void arm_attributes(struct dbuf *b, const struct dbg_image *d)
 {
-	struct dbuf t = {d->a, NULL, 0, 0};
+	elf_arm_attributes(b, d->a, d->v8m, d->fpu);
+}
+
+void elf_arm_attributes(struct dbuf *b, arena *a, int v8m, int fpu)
+{
+	struct dbuf t = {a, NULL, 0, 0};
 	dbuf_byte(&t, 5);       /* Tag_CPU_name */
-	dbuf_str(&t, d->v8m ? "8-M.MAIN" : "6S-M");
+	dbuf_str(&t, v8m ? "8-M.MAIN" : "6S-M");
 	dbuf_byte(&t, 6);       /* Tag_CPU_arch: v8-M.mainline, v6S-M */
-	dbuf_byte(&t, d->v8m ? 17 : 12);
+	dbuf_byte(&t, v8m ? 17 : 12);
 	dbuf_byte(&t, 7);       /* Tag_CPU_arch_profile: microcontroller */
 	dbuf_byte(&t, 'M');
 	dbuf_byte(&t, 8);       /* Tag_ARM_ISA_use: no */
 	dbuf_byte(&t, 0);
 	dbuf_byte(&t, 9);       /* Tag_THUMB_ISA_use: Thumb-1, or as the architecture has it */
-	dbuf_byte(&t, d->v8m ? 3 : 1);
-	if (d->fpu) {
+	dbuf_byte(&t, v8m ? 3 : 1);
+	if (fpu) {
 		dbuf_byte(&t, 10);  /* Tag_FP_arch: FPv5-SP-D16 */
 		dbuf_byte(&t, 8);
 		dbuf_byte(&t, 27);  /* Tag_ABI_HardFP_use: single precision */

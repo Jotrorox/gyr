@@ -1,11 +1,11 @@
-// The RP2350's Arm core section (docs/manifest.md §20, §24.6): what the
+// The RP2350's Arm core section (docs/manifest.md §20, §24.10): what the
 // part is when the boot ROM starts its two Cortex-M33 cores, the default.
 // [target] arch = "riscv" (--target rp2350-riscv) loads core.riscv.mt in
 // place of this file: the Hazard3 pair on the same peripherals, which
 // manifest.mt and regs.mt describe for both.
 
 use hal.cpu
-use hal.device.{Arch, Caps, Cortex, Device, Executor, ImageDef, Io, Memory, RomCall, Swd, Uf2, Wake}
+use hal.device.{Arch, Caps, Cortex, Device, Executor, ImageDef, Io, Memory, Protect, RomCall, Swd, Uf2, Wake}
 
 // clock: what the startup configures, clk_sys from PLL_SYS at 150 MHz (the
 // pico-sdk's default for the part); [target] clock picks another, and
@@ -277,3 +277,8 @@ pub fn rom_bootsel() {
         _ = cpu.rom_call(f | 1, 0x0102, 10, 0, 0)
     }
 }
+
+// Memory protection (docs/manifest.md §28): each Cortex-M33 has ARMv8-M's
+// MPU with eight regions (datasheet §3.7.2.1), aligned to 32 bytes; the
+// boot ROM is the 32 KB at 0 (§2.2), which hal.power.bootsel() calls.
+pub const PROTECT: Protect = Protect { kind: "pmsav8", regions: 8, granule: 32, rom_start: 0, rom_size: 32 * 1024 }

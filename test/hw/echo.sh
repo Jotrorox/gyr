@@ -15,7 +15,7 @@
 #
 # usage: test/hw/echo.sh [-P PART] [-p PORT] [-l LOG] [-n]
 #        -P PART  rp2350 (the Pico 2, default), rp2350-riscv (its Hazard3
-#                 cores, docs/hw.md §16) or rp2040 (the Pico)
+#                 cores, docs/hw.md §17) or rp2040 (the Pico)
 #        -p PORT  the serial port (default MOTE_PORT, else /dev/ttyACM0)
 #        -l LOG   the log (default test/hw/PART/echo.board.log)
 #        -n       do not flash: the echo is on the board already

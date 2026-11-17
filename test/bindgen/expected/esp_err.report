@@ -1,0 +1,3 @@
+bindgen: ../cparse/vendor/esp-idf/components/esp_common/include/esp_err.h (abi rv32): 1 types, 0 structs, 0 enums, 4 functions, 21 constants; 2 unsupported
+esp_err.h:115: ESP_ERROR_CHECK: a function-like macro
+esp_err.h:135: ESP_ERROR_CHECK_WITHOUT_ABORT: a function-like macro

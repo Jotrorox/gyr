@@ -1,0 +1,6 @@
+--- stderr
+err_export_c_return_from.mt:9:19: error: 'return ... from outer' cannot cross the exported fn 'mote_step' (mote_step -> inner): C called it, and C's frames lie between it and any call of 'outer'
+   9 | pub extern "C" fn mote_step(x: u32) -> u32 { inner(x) }
+     |                   ^~~~~~~~~
+1 error generated.
+--- exit 1

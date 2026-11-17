@@ -6,7 +6,7 @@
 // part's facts by what they do, as the RP2040's does (docs/manifest.md
 // §20): the memory map, the peripheral blocks the simulator models
 // (docs/sim_rp2.md), the atomic aliases, the clock tree and the HAL's
-// hooks. The core section is a file of its own (docs/manifest.md §24.6):
+// hooks. The core section is a file of its own (docs/manifest.md §24.10):
 // core.mt for the Cortex-M33s (the vector table, CORTEX, the image
 // metadata the boot ROM requires, the capability set), core.riscv.mt for
 // the Hazard3 cores, which [target] arch = "riscv" selects.

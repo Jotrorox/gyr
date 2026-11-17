@@ -1,0 +1,11 @@
+stop      until
+time      6250000 cycles (50.000 ms), 325000 executed, 0 asleep (0.000 us)
+boot      the boot ROM's start: the second stage's CRC-32 0x7a4eb274 checked, 256 bytes copied to 0x20041f00 and called with lr 0
+core 1    held
+stack     core 0: 139076 bytes (lowest MSP 0x2001ffbc)
+clocks    clk_sys 6500000 Hz, clk_ref 6500000 Hz, clk_peri 0 Hz
+timer     0 us counted, 0 alarms fired
+XIP_SSI   flash commands 35 06 01 05 x845 eb; SR1 0x00, SR2 0x02, 1 status write (QE set at 34.304 us), continuous read
+XIP_SSI   XIP quad I/O 0xEB, no command, mode 0xa0: CTRLR0 0x005f0300, SPI_CTRLR0 0xa0002022, BAUDR 2, RX_SAMPLE_DLY 1; 96 cache misses served
+expect    4 met
+--- exit 0

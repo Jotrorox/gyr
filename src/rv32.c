@@ -697,6 +697,13 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
 		if ((ir->funcs[i]->flags & (IRF_MAIN | IRF_START)) && !ir->funcs[i]->core)
 			mainf = ir->funcs[i];
+		/* core blocks need the part's start method (LAUNCH, docs/rv32.md
+		 * §10); named cores (CORES, the C6's LP core) are task 59's */
+		if (ir->funcs[i]->core && !m->rvlaunch.method) {
+			error_at(ir->funcs[i]->sp, "core blocks are not supported by the RV32 backend yet (docs/rv32.md "
+				 "§10): %s is of core %u", ir->funcs[i]->name, ir->funcs[i]->core);
+			return NULL;
+		}
 	}
 	if (!mainf) {
 		int async_main = 0;
@@ -788,7 +795,7 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 	struct thumb_fn *init = thumb_part(&T, "__reset", THF_INIT);
 	T.reset_sym = thumb_sym(&T, TS_FN, thumb_part_index(&T, init));
 	/* the boot ROM's metadata block right after the startup (docs/rv32.md
-	 * §2, docs/manifest.md §24.6) */
+	 * §2, docs/manifest.md §24.10) */
 	if (m->imagedef.present)
 		R.imagedef_part = thumb_part_index(&T, thumb_part(&T, "__image_def", THF_VECTORS));
 	T.fn_sym = arena_alloc(T.a, (ir->nfuncs + 1) * sizeof *T.fn_sym);
@@ -827,7 +834,14 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 	/* a bound vector must be an external interrupt of the controller (docs/rv32.md §4) */
 	for (uint32_t v = 0; v < ir->nvectors; v++) {
 		const struct ir_vector *iv = &ir->vectors[v];
-		if (iv->fn && (iv->number < 1 || strcmp(rv->irqc, "xh3irq"))) {
+		if (iv->fn && strcmp(rv->irqc, "xh3irq")) {
+			/* the C3's interrupt matrix is routed by a startup the
+			 * backend does not have yet (docs/manifest.md §24.9) */
+			error_at(iv->fn->sp, "#[isr(%s)]: the RV32 backend serves interrupts on an \"xh3irq\" "
+				 "controller only; the %s's RISCV.irqc is \"%s\", whose interrupts it does not "
+				 "route yet", iv->name, m->name, rv->irqc);
+			T.errors++;
+		} else if (iv->fn && iv->number < 1) {
 			error_at(iv->fn->sp, "#[isr(%s)]: %s is no interrupt the RV32 backend serves on %s (its "
 				 "sources are VECTORS[1] and up, on an \"xh3irq\" controller; RISCV.irqc is \"%s\")",
 				 iv->name, iv->name, m->name, rv->irqc);

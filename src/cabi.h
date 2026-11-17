@@ -45,6 +45,15 @@ struct link *cabi_link(const struct ir_program *ir, arena *a, int isa, int sub, 
 uint32_t cabi_wanted_callbacks(const struct ir_program *ir, const struct link *L,
 			       struct decl **out, uint32_t max);
 
+#define EXPORT_MAX 256                 /* exported functions of a program (docs/export.md §9) */
+
+/* The names C sees (docs/export.md §1): two exports of one name, an
+ * export and a #[c_callback] fn or an extern "C" declaration of one name,
+ * an export named mote_trap or as a C keyword. The errors, reported. */
+int cabi_names(struct program *p);
+/* Is s a keyword of C11 (or bool, true, false)? */
+int cabi_c_keyword(const char *s);
+
 /* mote size --unsafe (docs/cabi.md §8): every extern block, every
  * callback, every pointer that crosses, every linked object with its
  * bytes. L may be NULL (nothing linked, or a target whose backend links

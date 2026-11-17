@@ -297,7 +297,7 @@ drive. That is a file copy and needs nothing." The manifest says a part is
 flashed so by `UF2` (docs/manifest.md §16.6): its UF2 family ID, the
 Board-ID its drive's `INFO_UF2.TXT` gives, and the drive's volume name
 (the RP2040: 0xE48BFF56, `RPI-RP2`, `RPI-RP2`). The RP2350 has a family
-per core section (docs/manifest.md §24.6): 0xE48BFF59 for the Arm image,
+per core section (docs/manifest.md §24.10): 0xE48BFF59 for the Arm image,
 0xE48BFF5A for the RISC-V one (`--target rp2350-riscv`), the drive the
 same (`RP2350`); a UF2 file is matched to its core section by its family
 (§9.3), and the list of known parts that names the drive's Board-ID in a

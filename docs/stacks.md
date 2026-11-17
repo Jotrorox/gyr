@@ -340,6 +340,14 @@ at the first array when the region is the default):
 
 A checked stack's share must hold one element of its largest array.
 
+**Guards** (`[security] mpu = "guard"`, docs/security.md §3): the region
+starts on the protection unit's granule, each stack's end is rounded up to
+it, the stack sits against that end, and a guard of one granule follows,
+so the region holds the shares, the rounding and the guards. `mote size
+--stacks` counts only the shares on its `data` line and adds a line:
+`guards   N bytes: a guard of G bytes above each stack, the stack's end on
+a G-byte boundary ([security] mpu = "guard")`.
+
 ## 6. `mote size --stacks`
 
 The front end's result, without building (it needs no part; without one

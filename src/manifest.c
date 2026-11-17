@@ -1766,6 +1766,68 @@ static void read_swd(struct program *p, struct manifest *m)
 	s->present = 1;
 }
 
+/* PROTECT (§28): the memory protection unit. Its kind is one this
+ * compiler knows, its regions 1 to MF_MAX_PROTECT, its granule a power of
+ * two of at least 4 bytes, its ROM aligned to the granule. */
+static const char *const protect_kinds[] = {"", "pmsav8", "pmsav6", "pmp"};
+
+/* [security] mpu = "guard" against the unit (docs/security.md §2). */
+static void check_guard(struct program *p, struct manifest *m)
+{
+	if (p->cfg.mpu != CFG_MPU_GUARD)
+		return;
+	if (m->protect.kind == MF_PROT_NONE)
+		error_at(p->cfg.mpu_sp, "[security] mpu = \"guard\": the %s has no memory protection unit "
+			 "(its manifest declares no PROTECT)", m->name);
+	else if (m->protect.kind == MF_PROT_PMSAV6)
+		error_at(p->cfg.mpu_sp, "[security] mpu = \"guard\": the %s's unit is ARMv6-M's MPU, on a core "
+			 "with no MemManage fault, no fault address register and no stack limit: a guard hit "
+			 "would be a HardFault that cannot name its region, one during exception entry a "
+			 "lockup, and its regions are powers of two of at least %u bytes (docs/security.md §2)",
+			 m->name, m->protect.granule);
+}
+
+static void read_protect(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "PROTECT");
+	if (!d) {
+		check_guard(p, m);
+		return;
+	}
+	if (!schema(d->ty, "Protect")) {
+		error_at(d->sp, "PROTECT is the part's memory protection unit, a Protect");
+		return;
+	}
+	struct mf_protect *t = &m->protect;
+	const char *kind = text(p, sfield(d->val, d->ty, "kind", NULL));
+	uint64_t regions = ifield(d->val, d->ty, "regions"), granule = ifield(d->val, d->ty, "granule");
+	t->rom_start = (uint32_t)ifield(d->val, d->ty, "rom_start");
+	t->rom_size = (uint32_t)ifield(d->val, d->ty, "rom_size");
+	int k = 0;
+	for (int i = 1; i < 4; i++)
+		k = !strcmp(kind, protect_kinds[i]) ? i : k;
+	if (!k) {
+		error_at(d->sp, "PROTECT.kind is \"pmsav8\" (ARMv8-M's MPU), \"pmsav6\" (ARMv6-M's) or \"pmp\" "
+			 "(RISC-V's), not \"%s\"", kind);
+		return;
+	}
+	if (!regions || regions > MF_MAX_PROTECT) {
+		error_at(d->sp, "PROTECT.regions is 1 to MF_MAX_PROTECT = %d, not %" PRIu64, MF_MAX_PROTECT,
+			 regions);
+		return;
+	}
+	if (granule < 4 || granule > 65536 || (granule & (granule - 1)) ||
+	    t->rom_start % granule || t->rom_size % granule) {
+		error_at(d->sp, "PROTECT.granule is a power of two from 4 to 65536 bytes, and the ROM starts "
+			 "and ends on it");
+		return;
+	}
+	t->regions = (uint8_t)regions;
+	t->granule = (uint32_t)granule;
+	t->kind = (uint8_t)k;
+	check_guard(p, m);
+}
+
 /* IMAGE_DEF (§20.2): the block a boot ROM requires near the image's start.
  * Checked as the RP2350's boot ROM parses a block (datasheet §5.9.3): the
  * start marker, items of 1- or 2-byte sizes in words up to the LAST item
@@ -1781,7 +1843,7 @@ static void read_imagedef(struct program *p, struct manifest *m)
 	}
 	if (!m->cortex.present && !rv32_arch(m)) {
 		error_at(d->sp, "IMAGE_DEF needs CORTEX or RISCV: the block goes after the vector table "
-			 "(after the startup on a RISC-V part, docs/manifest.md §24.6)");
+			 "(after the startup on a RISC-V part, docs/manifest.md §24.10)");
 		return;
 	}
 	struct mf_imagedef *b = &m->imagedef;
@@ -1975,10 +2037,10 @@ static void read_clock(struct program *p, struct manifest *m)
 }
 
 /* ==== RISC-V parts, named cores, mirrors and power modes ========================
- * docs/manifest.md §24-§26 (Phase 3 task 56). Everything from here to the
- * line of ='s below is this task's: RISCV (read_riscv), CORES (read_cores),
- * MIRRORS (read_mirrors), POWER (read_power), RADIO and ACCEL (read_kinds),
- * and their part of the dump (print_riscv, print_power). */
+ * docs/manifest.md §24-§26 (Phase 3 tasks 48 and 56): RISCV and IRQ_MATRIX
+ * (read_riscv), IRQ_ENABLES and RESET (read_rvhal), CORES (read_cores),
+ * MIRRORS (read_mirrors), POWER (read_power), RADIO (read_radio, §17), and
+ * their part of the dump (print_riscv, print_power). */
 
 /* An ISA string (§24.1): rv32, then i or e, then the letters m, a, c in
  * that order, then any of _zba _zbb _zbs _zbkb, which come together. 0,
@@ -2031,6 +2093,15 @@ static void isa_atomics(const struct decl *d, const char *what, struct mf_isa *i
 	else if (!isa->a)
 		error_at(d->sp, "%s.atomics is \"native\", and %s has no A extension: write \"masked\" "
 			 "(Atomic<T> masks interrupts)", what, isa->text);
+}
+
+/* The index of MEMORY's region name, or -1. */
+static int region_named(const struct manifest *m, const char *name)
+{
+	for (uint32_t i = 0; i < m->nregions; i++)
+		if (!strcmp(m->regions[i].name, name))
+			return (int)i;
+	return -1;
 }
 
 static void read_riscv(struct program *p, struct manifest *m, struct decl *dev)
@@ -2110,7 +2181,7 @@ static void read_riscv(struct program *p, struct manifest *m, struct decl *dev)
 	r->matrix = 1;
 }
 
-/* LAUNCH (§24.6, Phase 3 task 49): how a RISC-V part with more than one
+/* LAUNCH (§24.10, Phase 3 task 49): how a RISC-V part with more than one
  * core starts the others, and each core's initial sp, as CORTEX.launch
  * and CORTEX.stacks say it of a Cortex-M part. */
 static void read_launch(struct program *p, struct manifest *m)
@@ -2152,6 +2223,355 @@ static void read_launch(struct program *p, struct manifest *m)
 	if (m->caps.present && n != m->caps.cores)
 		error_at(d->sp, "LAUNCH.stacks gives %u stacks for the %u cores of CAPS.cores", n,
 			 m->caps.cores);
+}
+
+/* MIRRORS (§24.2): a region that is another's bytes again. */
+static void read_mirrors(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "MIRRORS");
+	if (!d)
+		return;
+	if (!d->ty || d->ty->kind != TY_ARRAY || !schema(d->ty->a, "Mirror") || !array_of(d->val)) {
+		error_at(d->sp, "MIRRORS is the regions that are another's bytes again, [Mirror; N]");
+		return;
+	}
+	struct type *t = d->ty->a;
+	for (uint32_t i = 0; i < d->val->u.agg.n; i++) {
+		const struct cval *e = &d->val->u.agg.e[i];
+		const char *rn = text(p, sfield(e, t, "region", NULL)), *on = text(p, sfield(e, t, "of", NULL));
+		int r = region_named(m, rn), o = region_named(m, on);
+		if (r < 0 || o < 0)
+			error_at(d->sp, "MIRRORS names '%s', which is no region of MEMORY", r < 0 ? rn : on);
+		else if (r == o || m->regions[o].mirror || m->regions[r].mirror)
+			error_at(d->sp, "MIRRORS: '%s' is the bytes of '%s' again, and %s", rn, on,
+				 r == o ? "a region is no mirror of itself"
+				 : m->regions[r].mirror ? "it is a mirror already"
+				 : "that region is itself a mirror: name the one that holds the bytes");
+		else if (m->regions[r].size != m->regions[o].size)
+			error_at(d->sp, "MIRRORS: '%s' has %u bytes and '%s' %u; a mirror is as large as "
+				 "what it mirrors", rn, m->regions[r].size, on, m->regions[o].size);
+		else
+			m->regions[r].mirror = (uint8_t)(o + 1);
+	}
+}
+
+/* Is name an identifier a core block can write (`core lp`)? */
+static int core_name_ok(const char *s)
+{
+	if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || *s == '_'))
+		return 0;
+	for (; *s; s++)
+		if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || *s == '_' ||
+		      (*s >= '0' && *s <= '9')))
+			return 0;
+	return 1;
+}
+
+/* CORES (§25): the cores of a part whose cores differ, the one the image
+ * starts on first. Read after MEMORY, BLOCKS, RISCV and CAPS. */
+static void read_cores(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "CORES");
+	if (!d)
+		return;
+	if (!d->ty || d->ty->kind != TY_ARRAY || !schema(d->ty->a, "Core") || !array_of(d->val)) {
+		error_at(d->sp, "CORES is the part's cores, each on its own, [Core; N]");
+		return;
+	}
+	uint32_t n = d->val->u.agg.n;
+	struct type *t = d->ty->a, *ft = NULL;
+	int before = diag_error_count();
+	if (n < 1 || n > MF_MAX_CORES) {
+		error_at(d->sp, "CORES lists %u cores; a part has 1 to MF_MAX_CORES = %d", n, MF_MAX_CORES);
+		return;
+	}
+	if (m->caps.present && m->caps.cores != n)
+		error_at(d->sp, "CORES lists %u cores, and CAPS.cores is %u", n, m->caps.cores);
+	const char *boots[MF_MAX_CORES];
+	for (uint32_t i = 0; i < n; i++) {
+		const struct cval *e = &d->val->u.agg.e[i];
+		struct mf_core *c = &m->cores[i];
+		const char *why;
+		memset(c, 0, sizeof *c);
+		c->name = text(p, sfield(e, t, "name", NULL));
+		if (!core_name_ok(c->name))
+			error_at(d->sp, "CORES[%u] is named \"%s\"; a core's name is an identifier, as "
+				 "`core NAME { }` writes it", i, c->name);
+		for (uint32_t j = 0; j < i; j++)
+			if (!strcmp(m->cores[j].name, c->name))
+				error_at(d->sp, "CORES names two cores '%s'", c->name);
+		if (isa_parse(text(p, sfield(e, t, "isa", NULL)), &c->isa, &why) != 0)
+			error_at(d->sp, "CORES: core %s's isa \"%s\" is no ISA string: %s", c->name,
+				 c->isa.text, why);
+		else
+			isa_atomics(d, c->name, &c->isa, text(p, sfield(e, t, "atomics", NULL)));
+		c->clock_hz = ifield(e, t, "clock");
+		if (!c->clock_hz)
+			error_at(d->sp, "CORES: core %s has no clock", c->name);
+		const char *ram = text(p, sfield(e, t, "ram", NULL)), *code = text(p, sfield(e, t, "code", NULL));
+		int ri = region_named(m, ram), ci = region_named(m, code);
+		if (ri < 0 || !m->regions[ri].write)
+			error_at(d->sp, "CORES: core %s's ram '%s' is no writable region of MEMORY", c->name, ram);
+		if (ci < 0 || !m->regions[ci].exec)
+			error_at(d->sp, "CORES: core %s's code '%s' is no executable region of MEMORY", c->name,
+				 code);
+		c->ram = ri < 0 ? 0 : (uint32_t)ri;
+		c->code = ci < 0 ? 0 : (uint32_t)ci;
+		const struct cval *rs = array_of(sfield(e, t, "reaches", &ft));
+		for (uint32_t k = 0; rs && k < rs->u.agg.n; k++) {
+			const char *rn = text(p, &rs->u.agg.e[k]);
+			int g = region_named(m, rn);
+			if (g < 0)
+				error_at(d->sp, "CORES: core %s reaches '%s', which is no region of MEMORY",
+					 c->name, rn);
+			else
+				c->reaches |= (uint64_t)1 << g;
+		}
+		if (ri >= 0 && ci >= 0 && (!(c->reaches >> ri & 1) || !(c->reaches >> ci & 1)))
+			error_at(d->sp, "CORES: core %s does not reach its own %s '%s'; reaches lists every "
+				 "region the core can address", c->name, !(c->reaches >> ri & 1) ? "ram" : "code",
+				 !(c->reaches >> ri & 1) ? ram : code);
+		c->vectors = (uint32_t)ifield(e, t, "vectors");
+		boots[i] = text(p, sfield(e, t, "boot", NULL));
+		c->via = text(p, sfield(e, t, "via", NULL));
+		c->tier = (uint8_t)ifield(e, t, "tier");
+		if (c->tier > 3)
+			error_at(d->sp, "CORES: core %s's tier is %u; the presets are 0 to 3", c->name, c->tier);
+		else if (m->caps.present && c->tier > m->caps.tier)
+			error_at(d->sp, "CORES: core %s is compiled under tier %u, and the %s is tier %u by "
+				 "its CAPS", c->name, c->tier, m->name, m->caps.tier);
+		const struct cval *ex = sfield(e, t, "exec", NULL);
+		c->exec_full = ex && ex->kind == CV_ENUM && ex->tag == 1;
+		const struct cval *ps = array_of(sfield(e, t, "peripherals", &ft));
+		for (uint32_t k = 0; ps && k < ps->u.agg.n; k++) {
+			const char *pn = text(p, &ps->u.agg.e[k]);
+			uint32_t b = 0;
+			while (b < m->nblocks && strcmp(m->blocks[b].name, pn))
+				b++;
+			int taken = 0;
+			for (uint32_t j = 0; j <= i; j++)
+				for (uint32_t q = 0; q < m->cores[j].nperipherals; q++)
+					taken |= !strcmp(m->cores[j].peripherals[q], pn);
+			if (b == m->nblocks)
+				error_at(d->sp, "CORES: core %s's peripheral '%s' is no block of BLOCKS", c->name, pn);
+			else if (taken)
+				error_at(d->sp, "CORES: the block '%s' is given to two cores; a peripheral a core "
+					 "lists is that core's alone", pn);
+			else if (c->nperipherals == MF_MAX_CORE_PERIPHS)
+				error_at(d->sp, "CORES: core %s lists more than MF_MAX_CORE_PERIPHS = %d "
+					 "peripherals", c->name, MF_MAX_CORE_PERIPHS);
+			else
+				c->peripherals[c->nperipherals++] = pn;
+		}
+	}
+	/* how each starts: the first at reset, the others at reset or loaded by
+	 * a core that itself starts at reset */
+	for (uint32_t i = 0; i < n; i++) {
+		struct mf_core *c = &m->cores[i];
+		c->loaded_by = -1;
+		if (!strcmp(boots[i], "reset")) {
+			if (*c->via)
+				error_at(d->sp, "CORES: core %s starts at reset, so nothing starts it: its via "
+					 "is \"\", not \"%s\"", c->name, c->via);
+			continue;
+		}
+		size_t len = strlen(boots[i]);
+		int by = -1;
+		if (len > 11 && !strncmp(boots[i], "loaded_by(", 10) && boots[i][len - 1] == ')')
+			for (uint32_t j = 0; j < n; j++)
+				if (strlen(m->cores[j].name) == len - 11 &&
+				    !strncmp(m->cores[j].name, boots[i] + 10, len - 11))
+					by = (int)j;
+		if (by < 0 || by == (int)i)
+			error_at(d->sp, "CORES: core %s's boot is \"reset\" or \"loaded_by(NAME)\" with "
+				 "another core's name, not \"%s\"", c->name, boots[i]);
+		else if (i == 0)
+			error_at(d->sp, "CORES: core %s is the first, the one the image starts on: its boot "
+				 "is \"reset\"", c->name);
+		else if (strcmp(boots[by], "reset"))
+			error_at(d->sp, "CORES: core %s is loaded by core %s, which does not start at reset",
+				 c->name, m->cores[by].name);
+		else if (!*c->via)
+			error_at(d->sp, "CORES: core %s is loaded by core %s; via says what starts it "
+				 "(\"PMU\")", c->name, m->cores[by].name);
+		else if (!(m->cores[by].reaches >> c->code & 1))
+			error_at(d->sp, "CORES: core %s loads core %s, and does not reach its code region "
+				 "'%s'", m->cores[by].name, c->name, m->regions[c->code].name);
+		else
+			c->loaded_by = by;
+	}
+	if (m->riscv.present && diag_error_count() == before &&
+	    strcmp(m->cores[0].isa.text, m->riscv.isa.text))
+		error_at(d->sp, "CORES: core %s, the first, is %s, and RISCV, the core the image starts "
+			 "on, is %s", m->cores[0].name, m->cores[0].isa.text, m->riscv.isa.text);
+	if (diag_error_count() == before)
+		m->ncores = n;
+}
+
+/* POWER (§26): what each sleep mode keeps, and whether waking from it is
+ * a reset. Read after SLEEP and MEMORY. */
+static void read_power(struct program *p, struct manifest *m)
+{
+	for (uint32_t i = 0; i < m->nsleeps; i++)
+		m->sleeps[i].keeps = ~(uint64_t)0;
+	struct decl *d = item(m->mod, p, "POWER");
+	if (!d)
+		return;
+	if (!d->ty || d->ty->kind != TY_ARRAY || !schema(d->ty->a, "PowerMode") || !array_of(d->val)) {
+		error_at(d->sp, "POWER is what the sleep modes keep and whether waking resets, "
+			 "[PowerMode; N]");
+		return;
+	}
+	struct type *t = d->ty->a, *ft = NULL;
+	uint32_t seen = 0;
+	for (uint32_t i = 0; i < d->val->u.agg.n; i++) {
+		const struct cval *e = &d->val->u.agg.e[i];
+		const char *mode = text(p, sfield(e, t, "mode", NULL));
+		uint32_t k = 0;
+		while (k < m->nsleeps && strcmp(m->sleeps[k].mode, mode))
+			k++;
+		if (k == m->nsleeps) {
+			error_at(d->sp, "POWER lists mode '%s', which SLEEP does not list", mode);
+			continue;
+		}
+		if (seen >> k & 1) {
+			error_at(d->sp, "POWER lists mode '%s' twice", mode);
+			continue;
+		}
+		seen |= 1u << k;
+		struct mf_sleep *q = &m->sleeps[k];
+		q->keeps = 0;
+		q->reset_on_wake = ifield(e, t, "reset_on_wake") != 0;
+		const struct cval *ks = array_of(sfield(e, t, "keeps", &ft));
+		for (uint32_t j = 0; ks && j < ks->u.agg.n; j++) {
+			const char *rn = text(p, &ks->u.agg.e[j]);
+			int g = region_named(m, rn);
+			if (g < 0 || !m->regions[g].write) {
+				error_at(d->sp, "POWER: mode %s keeps '%s', which is no writable region of "
+					 "MEMORY", mode, rn);
+				continue;
+			}
+			q->keeps |= (uint64_t)1 << g;
+			if (q->reset_on_wake)
+				m->regions[g].kept = 1;
+		}
+	}
+}
+
+/* RADIO (§17): what CAPS.radio speaks. */
+static void read_radio(struct program *p, struct manifest *m)
+{
+	static const char *const known[] = {"wifi", "ble", "802.15.4", NULL};
+	struct mf_caps *c = &m->caps;
+	struct decl *d = item(m->mod, p, "RADIO");
+	if (!d)
+		return;
+	if (!d->ty || d->ty->kind != TY_ARRAY || !array_of(d->val) || d->val->u.agg.n > MF_MAX_KINDS) {
+		error_at(d->sp, "RADIO is [Str; N], at most MF_MAX_KINDS = %d names", MF_MAX_KINDS);
+		return;
+	}
+	for (uint32_t i = 0; i < d->val->u.agg.n; i++) {
+		const char *name = text(p, &d->val->u.agg.e[i]);
+		int ok = 0, twice = 0;
+		for (int k = 0; known[k]; k++)
+			ok |= !strcmp(known[k], name);
+		for (uint32_t k = 0; k < c->nradios; k++)
+			twice |= !strcmp(c->radios[k], name);
+		if (!ok || twice)
+			error_at(d->sp, "RADIO names '%s'%s", name,
+				 twice ? " twice" : ", which is no radio (wifi, ble, 802.15.4)");
+		else
+			c->radios[c->nradios++] = name;
+	}
+	if (c->present && (c->nradios != 0) != (c->radio != 0))
+		error_at(d->sp, c->nradios ? "RADIO lists what the radio speaks, and CAPS.radio is false"
+			 : "RADIO lists no radio, and CAPS.radio is true");
+}
+
+static void print_isa(FILE *out, const struct mf_isa *isa)
+{
+	fprintf(out, "%s (%u registers), atomics %s", isa->text, isa->registers,
+		isa->masked ? "masked" : "native");
+}
+
+static void print_riscv(FILE *out, const struct manifest *m)
+{
+	const struct mf_riscv *r = &m->riscv;
+	if (r->present) {
+		fprintf(out, "riscv\n  isa ");
+		print_isa(out, &r->isa);
+		fprintf(out, "\n  irqc %s", r->irqc);
+		if (r->lines)
+			fprintf(out, ", %u sources on %u lines", m->nvectors ? m->nvectors - 1 : 0, r->lines);
+		fprintf(out, ", mtvec aligned to %u\n  boot 0x%08X, stack 0x%08X, timing %s\n",
+			r->vector_align, r->boot, r->stack, r->timing);
+		if (r->matrix)
+			fprintf(out, "  matrix: map 0x%08X + 4 x source, priority 0x%08X + 4 x line, enable "
+				"0x%08X, kind 0x%08X, clear 0x%08X, threshold 0x%08X\n", r->mx_map,
+				r->mx_priority, r->mx_enable, r->mx_kind, r->mx_clear, r->mx_threshold);
+		if (m->rvhal.irq_set)   /* §24.4 */
+			fprintf(out, "  enables: set 0x%08X, clear 0x%08X\n", m->rvhal.irq_set,
+				m->rvhal.irq_clear);
+		if (m->rvhal.reset_reg)
+			fprintf(out, "  reset: 0x%08X to 0x%08X\n", m->rvhal.reset_value, m->rvhal.reset_reg);
+	}
+	if (m->ncores)
+		fprintf(out, "cores\n");
+	for (uint32_t i = 0; i < m->ncores; i++) {
+		const struct mf_core *c = &m->cores[i];
+		fprintf(out, "  %-4s isa ", c->name);
+		print_isa(out, &c->isa);
+		fprintf(out, ", %" PRIu64 " Hz\n       ram %s, code %s, reaches", c->clock_hz,
+			m->regions[c->ram].name, m->regions[c->code].name);
+		for (uint32_t k = 0; k < m->nregions; k++)
+			if (c->reaches >> k & 1)
+				fprintf(out, " %s", m->regions[k].name);
+		fprintf(out, "\n       boot ");
+		if (c->loaded_by < 0)
+			fprintf(out, "reset");
+		else
+			fprintf(out, "loaded by %s via %s", m->cores[c->loaded_by].name, c->via);
+		if (c->vectors)
+			fprintf(out, ", vectors 0x%08X", c->vectors);
+		fprintf(out, ", tier %u, exec %s", c->tier, c->exec_full ? "full" : "micro");
+		for (uint32_t k = 0; k < c->nperipherals; k++)
+			fprintf(out, "%s%s", k ? " " : "\n       peripherals ", c->peripherals[k]);
+		fputc('\n', out);
+	}
+	if (m->ncores) {
+		int any = 0;
+		for (uint32_t k = 0; k < m->nregions; k++)
+			if (m->regions[k].shared)
+				fprintf(out, "%s%s", any++ ? " " : "  shared ", m->regions[k].name);
+		if (any)
+			fputc('\n', out);
+	}
+}
+
+static void print_power(FILE *out, const struct manifest *m, int wmode)
+{
+	int any = 0;
+	for (uint32_t i = 0; i < m->nsleeps; i++) {
+		const struct mf_sleep *q = &m->sleeps[i];
+		if (q->keeps == ~(uint64_t)0 && !q->reset_on_wake)
+			continue;
+		fprintf(out, "%s  %-*s  keeps", any++ ? "" : "power\n", wmode, q->mode);
+		int none = 1;
+		for (uint32_t k = 0; k < m->nregions; k++)
+			if (q->keeps >> k & 1) {
+				fprintf(out, " %s", m->regions[k].name);
+				none = 0;
+			}
+		fprintf(out, "%s%s\n", none ? " nothing" : "", q->reset_on_wake ? "; waking is a reset" : "");
+	}
+}
+
+int manifest_core_named(const struct manifest *m, const char *name)
+{
+	for (uint32_t i = 0; m && name && i < m->ncores; i++)
+		if (!strcmp(m->cores[i].name, name))
+			return (int)i;
+	return -1;
 }
 
 /* IRQ_ENABLES and RESET (§24.4, Phase 3 task 48): the Arm family's HAL on a
@@ -2249,13 +2669,18 @@ static struct manifest *read_device(struct program *p, struct module *mod, struc
 	read_uf2(p, m);
 	read_swd(p, m);
 	read_imagedef(p, m);
+	read_protect(p, m);
 	read_blocks(p, m);
 	read_aliases(p, m);
 	read_caps(p, m);
 	read_clock(p, m);
 	/* a RISC-V part, named cores, mirrors, power modes (§24-§26) */
+	read_mirrors(p, m);
 	read_riscv(p, m, dev);
 	read_rvhal(p, m);
+	read_radio(p, m);
+	read_cores(p, m);
+	read_power(p, m);
 	read_launch(p, m);
 	/* A vector table entry: an rjmp on an Avr25 part, a jmp on an Avr5
 	 * one (docs/manifest.md §14). */
@@ -3079,34 +3504,6 @@ static void print_mem(FILE *out, const char *name, struct mf_mem mem)
 		fprintf(out, ", pages of %u", mem.page);
 }
 
-static void print_isa(FILE *out, const struct mf_isa *isa)
-{
-	fprintf(out, "%s (%u registers), atomics %s", isa->text, isa->registers,
-		isa->masked ? "masked" : "native");
-}
-
-static void print_riscv(FILE *out, const struct manifest *m)
-{
-	const struct mf_riscv *r = &m->riscv;
-	if (r->present) {
-		fprintf(out, "riscv\n  isa ");
-		print_isa(out, &r->isa);
-		fprintf(out, "\n  irqc %s", r->irqc);
-		if (r->lines)
-			fprintf(out, ", %u sources on %u lines", m->nvectors ? m->nvectors - 1 : 0, r->lines);
-		fprintf(out, ", mtvec aligned to %u\n  boot 0x%08X, stack 0x%08X, timing %s\n",
-			r->vector_align, r->boot, r->stack, r->timing);
-		if (r->matrix)
-			fprintf(out, "  matrix: map 0x%08X + 4 x source, priority 0x%08X + 4 x line, enable "
-				"0x%08X, kind 0x%08X, clear 0x%08X, threshold 0x%08X\n", r->mx_map,
-				r->mx_priority, r->mx_enable, r->mx_kind, r->mx_clear, r->mx_threshold);
-	}
-	if (m->rvhal.irq_set)
-		fprintf(out, "  enables: set 0x%08X, clear 0x%08X\n", m->rvhal.irq_set, m->rvhal.irq_clear);
-	if (m->rvhal.reset_reg)
-		fprintf(out, "  reset: 0x%08X to 0x%08X\n", m->rvhal.reset_value, m->rvhal.reset_reg);
-}
-
 static void print_bus(FILE *out, const struct manifest *m)
 {
 	const struct mf_cortex *c = &m->cortex;
@@ -3116,13 +3513,6 @@ static void print_bus(FILE *out, const struct manifest *m)
 			c->systick_ref_hz, c->cpuid, *c->launch ? c->launch : "-");
 		for (uint32_t k = 0; k < c->nstacks; k++)
 			fprintf(out, " core %u 0x%08X", k, c->stacks[k]);
-		fputc('\n', out);
-	}
-	print_riscv(out, m);   /* §24 */
-	if (m->rvlaunch.method) {   /* §24.6 */
-		fprintf(out, "  launch %s\n  stacks  ", m->rvlaunch.method);
-		for (uint32_t k = 0; k < m->rvlaunch.nstacks; k++)
-			fprintf(out, " core %u 0x%08X", k, m->rvlaunch.stacks[k]);
 		fputc('\n', out);
 	}
 	for (uint32_t k = 0; k < m->nexecutors; k++)   /* §21 */
@@ -3167,6 +3557,21 @@ static void print_bus(FILE *out, const struct manifest *m)
 			fprintf(out, " 0x%08X", m->imagedef.words[k]);
 		fputc('\n', out);
 	}
+	if (m->protect.kind) {
+		fprintf(out, "protect\n  %s, %u regions, granule %u bytes", protect_kinds[m->protect.kind],
+			m->protect.regions, m->protect.granule);
+		if (m->protect.rom_size)
+			fprintf(out, ", rom 0x%08X..0x%08X", m->protect.rom_start,
+				m->protect.rom_start + m->protect.rom_size);
+		fputc('\n', out);
+	}
+	print_riscv(out, m);   /* §24, §25 */
+	if (m->rvlaunch.method) {   /* §24.10 */
+		fprintf(out, "  launch %s\n  stacks  ", m->rvlaunch.method);
+		for (uint32_t k = 0; k < m->rvlaunch.nstacks; k++)
+			fprintf(out, " core %u 0x%08X", k, m->rvlaunch.stacks[k]);
+		fputc('\n', out);
+	}
 	if (m->nregions)
 		fprintf(out, "memory\n");
 	for (uint32_t i = 0; i < m->nregions; i++) {
@@ -3177,6 +3582,8 @@ static void print_bus(FILE *out, const struct manifest *m)
 			fprintf(out, ", wait %u", g->wait);
 		if (g->miss)
 			fprintf(out, ", miss %u per %u-byte line", g->miss, g->line);
+		if (g->mirror)
+			fprintf(out, ", the bytes of %s", m->regions[g->mirror - 1].name);
 		fputc('\n', out);
 	}
 	if (m->natomic)
@@ -3293,6 +3700,7 @@ void manifest_print(FILE *out, const struct manifest *m)
 				fprintf(out, " %s", m->vectors[b]);
 		fputc('\n', out);
 	}
+	print_power(out, m, wmode);   /* §26 */
 	if (m->nenables)
 		fprintf(out, "enables\n");
 	for (uint32_t i = 0; i < m->nenables; i++)
@@ -3316,14 +3724,14 @@ int manifest_check(struct program *p, const struct manifest_opts *o)
 	if (dev && diag_error_count() == before) {
 		p->manifest = read_device(p, dm, dev);
 		/* [target] arch against the core section read (docs/manifest.md
-		 * §24.6) */
+		 * §24.10) */
 		const struct manifest *pm = p->manifest;
 		if (diag_error_count() == before && p->arch &&
 		    (!strcmp(p->arch, "riscv") ? !pm->riscv.present
 					       : pm->riscv.present || strncmp(pm->arch, "Arm", 3)))
 			error_plain("[target] arch is \"%s\", and the %s's manifest describes a core of arch "
 				    "%s%s", p->arch, pm->name, pm->arch, pm->riscv.present ? "" : " (it has no "
-				    "NAME.riscv.mt beside its files, docs/manifest.md §24.6)");
+				    "NAME.riscv.mt beside its files, docs/manifest.md §24.10)");
 		if (diag_error_count() == before)
 			check_isrs(p, p->manifest);
 		if (diag_error_count() == before)

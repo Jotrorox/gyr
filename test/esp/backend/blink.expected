@@ -1,0 +1,6 @@
+stop      until
+time      200000 cycles (1.250 ms), 199124 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+GPIO      out 0x00000100, enable 0x00000100, in 0x003fffff
+SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
+--- exit 0

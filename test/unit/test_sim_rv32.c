@@ -61,9 +61,9 @@ static void machine(struct cm_machine *m, unsigned flags, int irqc, int timing)
 	m->clock_hz = 1000000;
 	m->boot = 0x10000000;
 	m->nregions = 3;
-	m->regions[0] = (struct cm_region){"flash", 0x10000000, 0x10000, CM_MEM_ROM, 1, 2, 0, 0, 0, 0};
-	m->regions[1] = (struct cm_region){"sram", SRAM, SRAM_SIZE, CM_MEM_RAM, 1, 2, 0, 0, 0, 0};
-	m->regions[2] = (struct cm_region){"io", 0x40000000, 0x100, CM_MEM_PERIPH, 0, 2, 0, 0, 0, 0};
+	m->regions[0] = (struct cm_region){"flash", 0x10000000, 0x10000, CM_MEM_ROM, 1, 2, 0, 0, 0, 0, 0};
+	m->regions[1] = (struct cm_region){"sram", SRAM, SRAM_SIZE, CM_MEM_RAM, 1, 2, 0, 0, 0, 0, 0};
+	m->regions[2] = (struct cm_region){"io", 0x40000000, 0x100, CM_MEM_PERIPH, 0, 2, 0, 0, 0, 0, 0};
 	m->nperiphs = 1;
 	snprintf(m->periphs[0].kind, sizeof m->periphs[0].kind, "testio");
 	snprintf(m->periphs[0].name, sizeof m->periphs[0].name, "io");
@@ -73,7 +73,7 @@ static void machine(struct cm_machine *m, unsigned flags, int irqc, int timing)
 	snprintf(m->periphs[0].params[0].key, sizeof m->periphs[0].params[0].key, "irq");
 	m->periphs[0].params[0].value = 5;
 	if (irqc == RV_IRQC_C3) {
-		m->regions[3] = (struct cm_region){"intmatrix", MATRIX, 0x800, CM_MEM_PERIPH, 0, 2, 0, 0, 0, 1};
+		m->regions[3] = (struct cm_region){"intmatrix", MATRIX, 0x800, CM_MEM_PERIPH, 0, 2, 0, 0, 0, 1, 0};
 		m->nregions = 4;
 		m->nperiphs = 2;
 		snprintf(m->periphs[1].kind, sizeof m->periphs[1].kind, "intmatrix");

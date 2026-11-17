@@ -2,6 +2,7 @@
 
 #include "driver.h"
 #include "accel.h"
+#include "guard.h"
 #include "ast.h"
 #include "flash.h"
 #include "fmt.h"
@@ -12,6 +13,7 @@
 #include "deps.h"
 #include "blobs.h"
 #include "cabi.h"
+#include "export.h"
 #include "flash_esp.h"
 #include "modreq.h"
 #include "diag.h"
@@ -150,7 +152,6 @@ int cmd_sign(const struct opts *o) { return not_yet(o); }
 int cmd_fuse(const struct opts *o) { return not_yet(o); }
 
 int cmd_host(const struct opts *o) { return not_yet(o); }
-int cmd_bindgen(const struct opts *o) { return not_yet(o); }
 
 /* mote lex: one token per line, KIND text @line:col. NEWLINE prints its
  * text as \\n and EOF prints none. */
@@ -271,7 +272,8 @@ static int has_async_main(const struct program *p)
 					/* its name is core.NAME; a name the part refuses
 					 * later counts as some core's */
 					const char *s = x->name && !strncmp(x->name, "core.", 5) ? x->name + 5 : "";
-					core |= s[0] >= '1' && s[0] <= '3' && !s[1] ? 1 << (s[0] - '0') : 16;
+					int n = cores_number(s, strlen(s));
+					core |= n >= 1 && n <= 3 ? 1 << n : 16;
 				}
 			}
 		}
@@ -440,12 +442,54 @@ static unsigned device_ptr_size(const struct program *p, const char *target)
 					const struct node *fi2 = lit->list[f];
 					if (fi2->kind == N_FIELD_INIT && fi2->name && !strcmp(fi2->name, "arch") &&
 					    fi2->a && fi2->a->kind == N_MEMBER && fi2->a->name)
-						return strncmp(fi2->a->name, "Arm", 3) && strcmp(fi2->a->name, "Rv32") ? 2 : 4;
+						return strncmp(fi2->a->name, "Arm", 3) && strncmp(fi2->a->name, "Rv32", 4)
+							? 2 : 4;
 				}
 			}
 		}
 	}
 	return 2;
+}
+
+/* The cores a manifest names (CORES, docs/manifest.md §25) and the
+ * executor each section states, read from its tree before anything is
+ * resolved: `Core { name: "lp", ..., exec: Exec.Micro, ... }`. Leaves
+ * program.core_names NULL for a part that numbers its cores. */
+static void device_core_names(struct program *p)
+{
+	memset(p->core_names, 0, sizeof p->core_names);
+	memset(p->core_exec_default, 0, sizeof p->core_exec_default);
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		if (strncmp(p->mods[i]->name, "hal.devices.", 12) != 0)
+			continue;
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			const struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; root && k < root->n; k++) {
+				const struct node *x = root->list[k], *arr = x->c;
+				if (x->kind != N_BINDING || !x->a || !x->a->name || strcmp(x->a->name, "CORES") ||
+				    !arr || arr->kind != N_ARRAY)
+					continue;
+				for (uint32_t e = 0; e < arr->n && e < 4; e++) {
+					const struct node *lit = arr->list[e];
+					for (uint32_t f = 0; lit->kind == N_STRUCT_LIT && f < lit->n; f++) {
+						const struct node *fi2 = lit->list[f];
+						if (fi2->kind != N_FIELD_INIT || !fi2->name || !fi2->a)
+							continue;
+						if (!strcmp(fi2->name, "name") && fi2->a->kind == N_STRING) {
+							const struct source_file *sf = diag_file(fi2->a->sp.file);
+							uint32_t a = fi2->a->sp.start + 1, b = fi2->a->sp.end;
+							if (b > a + 1 && b <= sf->len)
+								p->core_names[e] = intern(&p->names, sf->text + a, b - 1 - a);
+						}
+						if (!strcmp(fi2->name, "exec") && fi2->a->kind == N_MEMBER && fi2->a->name)
+							p->core_exec_default[e] = !strcmp(fi2->a->name, "Full") ? CFG_EXEC_FULL
+								: CFG_EXEC_MICRO;
+					}
+				}
+			}
+		}
+	}
+	cores_set_names(p->core_names);
 }
 
 /* Does async fn main run on the full executor when nothing says which
@@ -487,7 +531,7 @@ static int device_default_full(const struct program *p)
  * end corrects (it loads the program again) when it is wrong. */
 static int ends_with(const char *s, const char *suffix);
 
-/* --target PART-riscv (docs/manifest.md §24.6): the part PART with its
+/* --target PART-riscv (docs/manifest.md §24.10): the part PART with its
  * RISC-V core section, as [target] device = "PART" with arch = "riscv";
  * dev gets PART and *arch "riscv". Any other name is the part's itself
  * (*arch NULL). */
@@ -504,7 +548,7 @@ static const char *split_target(const char *target, char *dev, size_t cap, const
 }
 
 /* Does std's hal/devices/NAME hold a RISC-V core section, a NAME.riscv.mt
- * file (docs/manifest.md §24.6)? */
+ * file (docs/manifest.md §24.10)? */
 static int has_riscv_section(const char *std, const char *name)
 {
 	char dir[2048];
@@ -519,6 +563,17 @@ static int has_riscv_section(const char *std, const char *name)
 	return found;
 }
 
+/* The family a FAMILY constant's text names (up to its closing quote), or
+ * NULL: the families module.c has files for. */
+static const char *family_named(const char *text)
+{
+	static const char *const known[] = {"avr", "arm", "esp"};
+	for (size_t k = 0; k < sizeof known / sizeof *known; k++)
+		if (!strncmp(text, known[k], strlen(known[k])) && text[strlen(known[k])] == '"')
+			return known[k];
+	return NULL;
+}
+
 static const char *target_family(const char *target, const char *std)
 {
 	if (!target || !std || !*std || strchr(target, '/') || strchr(target, '.'))
@@ -528,21 +583,53 @@ static const char *target_family(const char *target, const char *std)
 	DIR *d = opendir(dir);
 	struct dirent *e;
 	int arm = 0;
-	while (d && !arm && (e = readdir(d)) != NULL) {
+	const char *stated = NULL;
+	while (d && !stated && (e = readdir(d)) != NULL) {
 		if (!ends_with(e->d_name, ".mt"))
 			continue;
 		char path[2048];
 		snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
 		FILE *f = fopen(path, "r");
 		char line[512];
-		while (f && !arm && fgets(line, sizeof line, f))
-			arm = strstr(line, "arch: Arch.Arm") != NULL || strstr(line, "arch: Arch.Rv32") != NULL;
+		while (f && !stated && fgets(line, sizeof line, f)) {
+			/* an Rv32 part's family is arm unless it states another */
+			arm |= strstr(line, "arch: Arch.Arm") != NULL || strstr(line, "arch: Arch.Rv32") != NULL;
+			/* a manifest that states its family (docs/manifest.md §19) */
+			if (!strncmp(line, "pub const FAMILY: Str = \"", 25))
+				stated = family_named(line + 25);
+		}
 		if (f)
 			fclose(f);
 	}
 	if (d)
 		closedir(d);
-	return arm ? "arm" : "avr";
+	return stated ? stated : arm ? "arm" : "avr";
+}
+
+/* The family of the program's part once it is loaded: its manifest's
+ * FAMILY when it states one, else by its architecture. */
+static const char *device_family(const struct program *p, const char *target)
+{
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		if (strncmp(p->mods[i]->name, "hal.devices.", 12) != 0 ||
+		    (target && strcmp(p->mods[i]->name + 12, target) != 0))
+			continue;
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			const struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; root && k < root->n; k++) {
+				const struct node *x = root->list[k], *lit = x->c;
+				if (x->kind != N_BINDING || !x->a || !x->a->name || strcmp(x->a->name, "FAMILY") ||
+				    !lit || lit->kind != N_STRING)
+					continue;
+				const struct source_file *sf = diag_file(lit->sp.file);
+				const char *f = lit->sp.start + 1 < sf->len ? family_named(sf->text + lit->sp.start + 1)
+					: NULL;
+				if (f)
+					return f;
+			}
+		}
+	}
+	return device_ptr_size(p, target) == 4 ? "arm" : "avr";
 }
 
 /* The front end, as mote check runs it: loads the files named as the root
@@ -559,7 +646,7 @@ static int front_end(const struct opts *o, struct program *p, int *loaded, int d
 	if (!std || !*std)
 		std = default_std(o->argv0);
 	/* mote lsp (no_lock) never fetches (docs/deps.md §4). */
-	struct deps_opts dop = {.locked = o->locked, .no_fetch = o->no_lock,
+	struct deps_opts dop = {.locked = o->locked, .no_fetch = o->no_lock, .target = o->target,
 				.dump = dump && o->deps, .out = stdout};
 	/* The part's family selects the NAME.avr.mt or NAME.arm.mt files of
 	 * the modules loaded (docs/manifest.md §19): --target's manifest says
@@ -593,7 +680,7 @@ reload:
 		target = toml_dev[0] ? toml_dev : o->fallback_target;
 	}
 	/* The core section: --target PART-riscv, else [target] arch
-	 * (docs/manifest.md §24.6); another than the files were loaded for
+	 * (docs/manifest.md §24.10); another than the files were loaded for
 	 * loads the program again. */
 	const char *want_arch = cli_arch;
 	if (rc == 0 && !o->target) {
@@ -617,10 +704,9 @@ reload:
 		no_device = 1;
 	}
 	if (rc == 0 && !again && !blob_errors && load_errors == diag_error_count() &&
-	    (strcmp(device_ptr_size(p, target) == 4 ? "arm" : "avr", dop.family) ||
+	    (strcmp(device_family(p, target), dop.family) ||
 	     (want_arch && !no_device ? !dop.arch || strcmp(want_arch, dop.arch) : dop.arch != NULL))) {
-		dop.family = device_ptr_size(p, target) == 4 || (want_arch && !strcmp(want_arch, "riscv"))
-			? "arm" : "avr";
+		dop.family = device_family(p, target);
 		dop.arch = want_arch;
 		program_free(p);
 		again = 1;
@@ -628,6 +714,8 @@ reload:
 	}
 	/* async fn main on a part runs on the micro executor, std's
 	 * exec.micro (docs/exec.md §1): it is loaded as if imported. */
+	if (rc == 0)
+		device_core_names(p);   /* a part that names its cores (docs/manifest.md §25) */
 	int am = rc == 0 && !no_device && p->std ? has_async_main(p) : 0;
 	if (am && has_device(p)) {
 		/* --exec, else [std] exec, else full where the part has data
@@ -638,8 +726,22 @@ reload:
 		 * image's (docs/cores.md §2). The module of every executor some
 		 * program runs is loaded. */
 		int need = (am & 17) ? 1 << p->exec_full : 0;
+		int named[4] = {0};
+		for (int j = 0; j < o->nexec_named; j++) {
+			int n = cores_number(o->exec_named[j], strlen(o->exec_named[j]));
+			if (n >= 1 && n <= 3)
+				named[n] = o->exec_named_v[j];
+			else
+				error_plain("--exec %s=…: %s", o->exec_named[j], n == 0
+					    ? "that is core 0, whose executor --exec full|micro picks"
+					    : "the part names no such core (its manifest's CORES; a part "
+					      "that numbers its cores takes --exec N=…)");
+		}
 		for (uint32_t k = 1; k < 4; k++) {
-			int cx = o->core_exec[k] ? o->core_exec[k] : ct_toml_exec(p, k);
+			int cx = o->core_exec[k] ? o->core_exec[k] : named[k] ? named[k] : ct_toml_exec(p, k);
+			/* the core's manifest section before the image's (docs/cores.md §2) */
+			if (cx == CFG_EXEC_DEFAULT && p->core_exec_default[k])
+				cx = p->core_exec_default[k];
 			p->core_full[k] = cx == CFG_EXEC_DEFAULT ? p->exec_full != 0 : cx == CFG_EXEC_FULL;
 			if (am >> k & 1)
 				need |= 1 << p->core_full[k];
@@ -690,6 +792,7 @@ reload:
 							   .dump = dump && o->manifest, .out = stdout};
 				ok = manifest_check(p, &mo) == 0 && cores_check(p) == 0 &&
 				     calls_check(p) == 0 &&
+				     cabi_names(p) == 0 &&   /* docs/export.md §1 */
 				     cores_after(p, dump && o->cores, stdout) == 0 &&
 				     stacks_check(p) == 0;
 			}
@@ -1148,6 +1251,58 @@ static int build_thumb(const struct opts *o, struct program *p)
 	return bad_out;
 }
 
+/* mote build --lib (docs/export.md §2): the program's exports as an
+ * archive (or object) and a header, for a Thumb part. Returns 1 when an
+ * output could not be written or the program is not a library. */
+static int build_lib(const struct opts *o, struct program *p)
+{
+	const struct manifest *m = p->manifest;
+	if (!m || !thumb_target(m)) {
+		int rv = m && m->arch && !strncmp(m->arch, "Rv32", 4);
+		error_plain("build --lib: the %s is %s, and --lib makes ELF objects for a C toolchain of a "
+			    "Thumb part (rp2040, rp2350)%s; docs/export.md §%s", m ? m->name : "target",
+			    rv ? "an RV32 part" : m && m->arch && !strncmp(m->arch, "Avr", 3) ? "an AVR part"
+			    : "not a part", rv ? "; the RV32 backend's objects are a follow-up" : "",
+			    rv ? "7" : "2");
+		return 0;
+	}
+	if (p->c && p->c->nfiles) {
+		error_plain("build --lib: [c] names %u file%s; a library leaves C to the project it is "
+			    "linked into: declare what it calls extern \"C\" and link the C there",
+			    p->c->nfiles, p->c->nfiles == 1 ? "" : "s");
+		return 0;
+	}
+	if (p->ncores) {
+		error_plain("build --lib: the program has core blocks, which the image's startup starts, "
+			    "and a library has none (docs/export.md §2)");
+		return 0;
+	}
+	p->lib = 1;
+	struct ir_program *ir = NULL;
+	struct thumb_image *img = backend_thumb(o, p, &ir);
+	int bad = 0;
+	if (img && o->asm_)
+		thumb_print_asm(img, stdout);
+	if (img) {
+		char path[4200];
+		if (o->output) {
+			snprintf(path, sizeof path, "%s", o->output);
+		} else {
+			image_path(o, path, sizeof path);   /* NAME.hex: libNAME.a */
+			size_t n = strlen(path);
+			if (n > 4)
+				path[n - 4] = 0;
+			char tmp[4200];
+			snprintf(tmp, sizeof tmp, "lib%s.a", path);
+			snprintf(path, sizeof path, "%s", tmp);
+		}
+		bad = export_write(img, path, stdout) != 0;
+	}
+	thumb_free(img);
+	ir_free(ir);
+	return bad;
+}
+
 /* mote build: the Intel HEX image (and with --debug the write hook's side
  * table beside it), or with --asm the listing (docs/avr.md §11). */
 int cmd_build(const struct opts *o)
@@ -1168,7 +1323,9 @@ int cmd_build(const struct opts *o)
 	struct program p;
 	int rc, bad_out = 0;
 	int fe = front_end(o, &p, &rc, 0);
-	if (fe && thumb_target(p.manifest)) {
+	if (fe && o->lib) {
+		bad_out = build_lib(o, &p);
+	} else if (fe && thumb_target(p.manifest)) {
 		bad_out = build_thumb(o, &p);
 	} else if (fe) {
 		struct ir_program *ir = NULL;
@@ -1618,12 +1775,26 @@ int cmd_size(const struct opts *o)
 	}
 	struct program p;
 	int rc;
-	int table = !o->why && !o->checks && !o->tasks && !o->traps && !o->stacks && !o->events;
+	int table = !o->why && !o->checks && !o->tasks && !o->traps && !o->stacks && !o->events && !o->mpu;
 	if (front_end(o, &p, &rc, 0)) {
 		if (o->accel) {   /* docs/accel.md §6 */
 			size_accel(o, &p);
 		} else if (o->stacks) {  /* the front end's (docs/stacks.md §6) */
 			stacks_print(&p, stdout);
+		} else if (o->mpu) {   /* the guards' region table (docs/security.md §7) */
+			if (!guard_granule(&p)) {
+				error_plain("size --mpu: the program has no guards (they need [security] mpu = "
+					    "\"guard\" in mote.toml and a part whose PROTECT the backend programs)");
+			} else if (thumb_target(p.manifest)) {
+				struct ir_program *ir = NULL;
+				struct thumb_image *img = backend_thumb(o, &p, &ir);
+				if (img && img->guard)
+					guard_print(img->guard, img->guard_mpu, p.manifest->protect.regions, stdout);
+				thumb_free(img);
+				ir_free(ir);
+			} else {
+				error_plain("size --mpu: the %s's backend makes no guards", p.manifest->name);
+			}
 		} else if (table && thumb_target(p.manifest)) {
 			struct ir_program *ir = NULL;
 			struct thumb_image *img = backend_thumb(o, &p, &ir);
@@ -2007,14 +2178,23 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 	}
 	m->arch = v8 ? CM_V8M_MAIN : CM_V6M;
 	m->fpu = (uint8_t)(v8 && mf->caps.present && mf->caps.fpu32);
+	m->mpu = v8 && mf->protect.kind == MF_PROT_PMSAV8 ? mf->protect.regions : 0;
 	if (mf->imagedef.present) {
 		m->imagedef_at = mf->flash.start;
 		m->imagedef_scan = mf->imagedef.within;
 	}
-	m->ncores = (uint8_t)(mf->caps.present ? mf->caps.cores : 1);
+	/* a part that names its cores (CORES, docs/manifest.md §25: the
+	 * ESP32-C6) gets the core its image starts on; a loaded core (its LP
+	 * core) joins with task 59 */
+	m->ncores = (uint8_t)(mf->ncores ? 1 : mf->caps.present ? mf->caps.cores : 1);
 	m->prio_bits = mf->cortex.prio_bits;
-	/* a RISC-V part's VECTORS[1 + n] is source n (docs/manifest.md §24) */
-	m->nirqs = rv->present ? (uint8_t)(mf->nvectors > 1 ? mf->nvectors - 1 : 1) : mf->cortex.irqs;
+	/* a RISC-V part's VECTORS[1 + n] is source n (docs/manifest.md §24);
+	 * the simulator models its first CM_MAX_IRQS sources */
+	if (rv->present) {
+		uint32_t sources = mf->nvectors > 1 ? mf->nvectors - 1 : 1;
+		m->nirqs = (uint8_t)(sources > CM_MAX_IRQS ? CM_MAX_IRQS : sources);
+	} else
+		m->nirqs = mf->cortex.irqs;
 	m->clock_hz = mf->clock_hz;
 	m->boot = rv->present ? rv->boot : mf->cortex.vectors;
 	if (mf->boot2.present && mf->boot2.size >= 4 && mf->boot2.size <= 1024) {
@@ -2044,6 +2224,7 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 		r->kind = g->write ? CM_MEM_RAM : CM_MEM_ROM;
 		r->exec = g->exec, r->cost = g->cost, r->wait = g->wait;
 		r->miss = g->miss, r->line = g->line;
+		r->mirror = g->mirror;   /* MIRRORS (§24.2): the same indices, the regions come first */
 	}
 	/* the boot ROM's stand-in where SWD describes its table (docs/sim_rp2.md
 	 * §2.3) */
@@ -2056,7 +2237,7 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 		m->rom_at = mf->swd.rom_at, m->rom_table = mf->swd.table, m->rom_flags = mf->swd.flags;
 		memcpy(m->rom_magic, mf->swd.magic, 3);
 	}
-	int clocks = 0;
+	int clocks = 0, matrix = 0;
 	for (uint32_t i = 0; i < mf->nblocks; i++) {
 		const struct mf_block *b = &mf->blocks[i];
 		struct cm_periph_cfg *c = &m->periphs[m->nperiphs];
@@ -2079,12 +2260,17 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 				c->params[c->nparams++].value = (uint32_t)mf->osc_hz;
 			}
 		}
+		matrix |= !strcmp(c->kind, "intmatrix");
 		struct cm_region *r = &m->regions[m->nregions++];
 		snprintf(r->name, sizeof r->name, "%s", b->name);
 		r->base = b->base, r->size = b->size;
 		r->kind = CM_MEM_PERIPH;
 		r->cost = b->cost, r->wait = b->wait;
 		r->periph = m->nperiphs++;
+	}
+	if (m->rv_irqc == RV_IRQC_C3 && !matrix) {
+		error_plain("the %s's RISCV.irqc is \"c3\", and its BLOCKS have no intmatrix", mf->name);
+		return -1;
 	}
 	/* a part with a clock tree starts on its oscillator (§7.1) */
 	m->core_hz = clocks && mf->osc_hz ? mf->osc_hz : 0;
@@ -2152,6 +2338,10 @@ struct sim_checks {
 	 * cost, and whether it runs wholly from SRAM; NULL without */
 	uint64_t *xip;
 	uint8_t *resident;
+	/* [security] mpu = "guard" (docs/security.md §6): the region table and
+	 * the trap word, to name a guard trap; NULL without guards */
+	struct guard_table *guard;
+	uint32_t trap_word;
 };
 
 static struct sim *sim_build(const struct opts *o, const char *const *mts, int nmt, arena *a,
@@ -2432,6 +2622,11 @@ static int sim_build_thumb(const struct opts *o, const char *const *mts, int nmt
 			res = 0;
 			const struct stack_info *si = img->stack;
 			ck->bound = si->bound;
+			if (img->guard) {
+				ck->guard = arena_alloc(a, sizeof *ck->guard);
+				*ck->guard = *img->guard;
+				ck->trap_word = img->trap_word;
+			}
 			ck->stack_top = img->stack_top;
 			for (int k = 1; k < 4; k++) {
 				ck->core_bound[k] = img->core_bound[k];
@@ -2710,6 +2905,17 @@ static int cmd_sim_cm(const struct opts *o, const char *image, int nmt, const ch
 			fflush(stdout);
 			cms_check(s);
 			cms_report(s, stdout);
+			if (nmt && ck.guard) {
+				/* the trap word a guard hit wrote (docs/security.md §6) */
+				uint32_t tw = ck.trap_word, w = 0, b = 0;
+				for (int k = 3; k >= 0; k--) {
+					w = w << 8 | cms_peek(s, tw + (uint32_t)k);
+					b = b << 8 | cms_peek(s, tw - 4 + (uint32_t)k);
+				}
+				char text[200];
+				if ((w >> 16) == (~w & 0xFFFF) && guard_trap_of(ck.guard, (uint16_t)w, b, text, sizeof text))
+					printf("guard     trap word 0x%04x: %s\n", w & 0xFFFF, text);
+			}
 			if (log_u >= 0) {
 				const uint8_t *lb;
 				const uint64_t *lt;
@@ -3101,7 +3307,7 @@ int cmd_device(const struct opts *o)
 			break;
 		}
 		snprintf(names[n++], 32, "%s", e->d_name);
-		/* a second core section is listed as a part of its own (§24.6) */
+		/* a second core section is listed as a part of its own (§24.10) */
 		if (n < DEVICE_MAX && strlen(e->d_name) + 6 < 32 && has_riscv_section(std, e->d_name))
 			snprintf(names[n++], 32, "%s-riscv", e->d_name);
 	}
@@ -3124,6 +3330,17 @@ int cmd_device(const struct opts *o)
 			if (m->caps.present)
 				printf(" tier %u", m->caps.tier);
 			printf("  %s\n", caps);
+			/* a part that names its cores (docs/manifest.md §25): a line each */
+			for (uint32_t k = 0; k < m->ncores; k++) {
+				const struct mf_core *c = &m->cores[k];
+				hz_text(c->clock_hz, clock, sizeof clock);
+				printf("  core %-4s %-10s %-9s tier %u  %u bytes in %s, exec = %s", c->name,
+				       c->isa.text, clock, c->tier, m->regions[c->ram].size,
+				       m->regions[c->ram].name, c->exec_full ? "full" : "micro");
+				if (c->loaded_by >= 0)
+					printf(", loaded by %s via %s", m->cores[c->loaded_by].name, c->via);
+				printf("\n");
+			}
 		} else if (!diag_error_count()) {
 			error_plain("device: hal/devices/%s declares no DEVICE", names[i]);
 		}
@@ -3204,7 +3421,7 @@ static uint32_t known_uf2(const struct opts *o, struct uf2_part *parts)
 	while (dp && !stop && n < FLASH_MAX_UF2 && (e = readdir(dp)) != NULL) {
 		if (e->d_name[0] == '.' || strlen(e->d_name) >= 26)
 			continue;
-		/* each core section: the RISC-V one has a family of its own (§24.6) */
+		/* each core section: the RISC-V one has a family of its own (§24.10) */
 		char rv[32];
 		snprintf(rv, sizeof rv, "%s-riscv", e->d_name);
 		for (int k = 0; k < 1 + has_riscv_section(std, e->d_name) && n < FLASH_MAX_UF2; k++) {
@@ -3908,6 +4125,10 @@ struct test_run {
 	uint8_t verdict;
 	uint16_t word;               /* the reserved word after a trap */
 	uint64_t cycles;
+	/* Thumb with guards (docs/security.md §6): the word below the trap
+	 * word, and the region table that names a guard trap */
+	uint32_t beside;
+	const struct guard_table *guard;
 };
 
 static void test_run(const struct avr_image *img, const struct sim_device *dev,
@@ -3984,6 +4205,9 @@ static void test_run_cm(const struct thumb_image *img, const struct cm_machine *
 		r->verdict = cms_peek(s, img->test_verdict);
 		r->word = (uint16_t)(cms_peek(s, img->trap_word) | cms_peek(s, img->trap_word + 1) << 8);
 		r->cycles = cms_cycles(s, 0);
+		r->guard = img->guard;
+		for (int b = 3; b >= 0 && img->guard; b--)
+			r->beside = r->beside << 8 | cms_peek(s, img->trap_word - 4 + (uint32_t)b);
 	}
 	arena_free(&a);
 }
@@ -4015,7 +4239,10 @@ static int test_verdict(const struct test_sites *sites, const struct node *fn,
 	} else if (r->reset) {
 		const struct test_site *ts = trap_site(sites, r->word);
 		int code = (r->word >> 12) & 7;
-		if (ts) {
+		char g[200];
+		if (r->guard && guard_trap_of(r->guard, r->word, r->beside, g, sizeof g)) {
+			snprintf(why, sizeof why, "guard trap: %s", g);   /* docs/security.md §6 */
+		} else if (ts) {
 			sp = ts->sp;
 			site_text(at, sizeof at, sp);
 			if (ts->reason == IRT_ASSERT)

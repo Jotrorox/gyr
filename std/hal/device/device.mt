@@ -450,8 +450,64 @@ pub struct Reset {
     pub value: u32,
 }
 
+// A core of a part whose cores differ (docs/manifest.md §25): doc.pdf's
+// `core lp { isa rv32imac, clock 20.mhz(), ram lp_sram, reaches
+// [lp_sram], boot loaded_by(hp) via PMU, preset tier0 }`. CORES lists
+// them, the core the image starts on first; a core block names one
+// (`core lp { ... }`).
+pub struct Core {
+    pub name: Str,              // "hp", "lp": as `core NAME { }` writes it
+    pub isa: Str,               // as Riscv.isa
+    pub atomics: Str,           // as Riscv.atomics
+    pub clock: Frequency,       // the core's own clock
+    pub ram: Str,               // the region of MEMORY its data and stack live in
+    pub code: Str,              // the region its code runs from
+    pub reaches: [Str],         // the regions of MEMORY it can address
+    pub vectors: u32,           // where its vector table goes; 0: where its program puts it
+    pub boot: Str,              // "reset", or "loaded_by(NAME)": core NAME copies its image into `code` and starts it
+    pub via: Str,               // what starts a loaded core: "PMU"; "" for a reset core
+    pub tier: u8,               // the tier preset its program is compiled under (docs/deps.md §7)
+    pub exec: Exec,             // the executor of its async fn main when nothing else says
+    pub peripherals: [Str],     // the blocks of BLOCKS only this core may claim
+}
+
+// A region that is another's bytes again at a second address (the
+// ESP32-C3's SRAM on its instruction and data buses, its flash in the
+// instruction and data windows of the cache): `region` at its own start
+// holds the bytes of `of`, of the same size.
+pub struct Mirror {
+    pub region: Str,
+    pub of: Str,
+}
+
+// What a sleep mode of SLEEP does to the part beyond stopping it
+// (docs/manifest.md §26): the regions of MEMORY that keep their bytes,
+// and whether waking is a reset (doc.pdf: `mode DeepSleep { keeps
+// [lp_sram], reset_on_wake, ... }`). A mode POWER does not list keeps
+// everything and goes on after the sleep.
+pub struct PowerMode {
+    pub mode: Str,
+    pub keeps: [Str],
+    pub reset_on_wake: bool,
+}
+
+// The part's memory protection (docs/manifest.md §28, docs/security.md §2):
+// what `[security] mpu = "guard"` programs at startup. `kind` names the
+// unit: "pmsav8" (ARMv8-M's MPU), "pmsav6" (ARMv6-M's), "pmp" (RISC-V's
+// physical memory protection); `regions` is how many regions (PMP: entries)
+// it has, `granule` the bytes its regions are aligned to and the size of a
+// guard. `rom_start` and `rom_size` are a boot ROM the image calls or reads
+// (size 0: none), which the guards leave readable and executable.
+pub struct Protect {
+    pub kind: Str,
+    pub regions: u8,
+    pub granule: u32,
+    pub rom_start: u32,
+    pub rom_size: u32,
+}
+
 // How a RISC-V part with more than one core starts the others
-// (docs/manifest.md §24.6, docs/cores.md §6), what CORTEX.launch and
+// (docs/manifest.md §24.10, docs/cores.md §6), what CORTEX.launch and
 // CORTEX.stacks say of a Cortex-M part: the start method ("sio-fifo",
 // implemented by the manifest's fn core_launch) and each core's initial
 // sp, core 0's first (RISCV.stack). Item LAUNCH: Launch.

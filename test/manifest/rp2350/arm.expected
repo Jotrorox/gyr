@@ -24,6 +24,8 @@ swd
   scratch 0x20000000, sector 4096, erase block 65536 (command 0xD8)
 imagedef
   5 words within 4096 bytes of the image's start: 0xFFFFDED3 0x10210142 0x000001FF 0x00000000 0xAB123579
+protect
+  pmsav8, 8 regions, granule 32 bytes, rom 0x00000000..0x00008000
 memory
   xip        0x10000000, 4194304 bytes, rx, cost 2, miss 48 per 8-byte line
   sram       0x20000000, 532480 bytes, rwx, cost 2

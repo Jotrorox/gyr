@@ -28,6 +28,10 @@
 
 struct stack_info;
 struct link;
+struct guard_table;
+struct guard_pmsav8;
+struct thumb_sym;
+struct obj_file;
 
 #define THUMB_MAX_FRAME (1u << 20)    /* bytes of one frame */
 #define THUMB_MAX_MI (1u << 20)       /* machine instructions of one function */
@@ -128,6 +132,15 @@ struct thumb_static {
 	uint8_t cores;            /* bit k: a function of core k's program uses it (docs/cores.md §8) */
 };
 
+/* A literal word of a library's code that holds an address (docs/export.md
+ * §3): at, its address; sym, the symbol (thumb_impl.h's thumb_sym index);
+ * value, what was added to the symbol's address. */
+struct thumb_reloc {
+	uint32_t at;
+	uint32_t sym;
+	uint32_t value;
+};
+
 struct thumb_region {
 	uint32_t pc_lo, pc_hi;    /* code addresses, [lo, hi) */
 	uint32_t lo, hi;          /* data addresses, [lo, hi) */
@@ -192,6 +205,11 @@ struct thumb_image {
 	uint32_t core_part[4], core_top[4];
 	uint64_t core_bound[4];
 	struct stack_info *stack; /* mote stack and mote timing (docs/stack.md §10) */
+	/* [security] mpu = "guard" (docs/security.md): the region table and its
+	 * MPU encoding; NULL in an image without guards. guard_flash: the bytes
+	 * of __mpu, __guard and the startup's calls of __mpu. */
+	struct guard_table *guard;
+	struct guard_pmsav8 *guard_mpu;
 	/* The second-stage loader (docs/thumb.md §2): the manifest's BOOT2
 	 * bytes at boot2_at (DEVICE.flash.start), the flash from their end to
 	 * base 0xFF; boot2_size 0 when the image has none (an image for the
@@ -205,6 +223,19 @@ struct thumb_image {
 	 * LINK_BSS at the end of .bss). */
 	struct link *clink;
 	uint32_t c_base[3], c_size[3];
+	/* mote build --lib (docs/thumb.md §18, docs/export.md §6): no vectors,
+	 * no startup, the code from 0; each literal word that holds an address
+	 * of the image or of a symbol outside it, in address order; the parts
+	 * of the exports (indices into fns, in the program's order) and of the
+	 * trap hook mote_trap (0: none); the flash statics' range */
+	uint8_t lib;
+	struct thumb_reloc *relocs;
+	uint32_t nrelocs, caprelocs;
+	uint32_t *exports;
+	uint32_t nexports;
+	uint32_t trap_hook;
+	uint32_t ro_start, ro_end;
+	const struct thumb_sym *syms;   /* the symbols relocs name */
 };
 
 /* Builds the image of ir, which must have passed stage inline with no
@@ -216,6 +247,10 @@ void thumb_free(struct thumb_image *img);
 /* The bytes of the image whose source is one of the files (files[k] for
  * source file k): docs/drivers.md §4, as avr_bytes_of_files. */
 uint32_t thumb_bytes_of_files(const struct thumb_image *img, const uint8_t *files, uint32_t nfiles);
+
+/* The relocatable object of a library image (docs/export.md §3), in a;
+ * the root file's name for its STT_FILE symbol. 0, or -1 after reporting. */
+int thumb_object(const struct thumb_image *img, arena *a, const char *file, struct obj_file *o);
 
 /* Is m a part this backend generates code for (an Arm architecture)? */
 int thumb_target(const struct manifest *m);

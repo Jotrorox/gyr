@@ -27,7 +27,7 @@
 #
 # usage: test/hw/ws2812.sh [--dry-run] [-P PART] [-p PORT] [-l LOG] [-T SECONDS] [-d] [-n]
 #        -P PART     rp2350 (the Pico 2, default), rp2350-riscv (its Hazard3
-#                    cores, docs/hw.md §16) or rp2040 (the Pico)
+#                    cores, docs/hw.md §17) or rp2040 (the Pico)
 #        -p PORT     the serial port on GPIO4 (default MOTE_PORT, else /dev/ttyACM0;
 #                    a debug probe's UART bridge is a ttyACM port too)
 #        -l LOG      the log (default test/hw/PART/ws2812.log)

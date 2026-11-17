@@ -1,0 +1,4 @@
+--- stderr
+mote: error: build --lib: 'crc.hex' is neither an archive (libNAME.a) nor an object (NAME.o)
+1 error generated.
+--- exit 2

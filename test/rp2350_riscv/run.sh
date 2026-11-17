@@ -1,6 +1,6 @@
 #!/bin/sh
-# The RP2350 in RISC-V mode (Phase 3 tasks 49 and 50; docs/hw.md §16,
-# docs/manifest.md §24.6): what needs more than a golden case.
+# The RP2350 in RISC-V mode (Phase 3 tasks 49 and 50; docs/hw.md §17,
+# docs/manifest.md §24.10): what needs more than a golden case.
 #
 #   1. Phase 1's programs of test/rp2040 (but hook.mt, whose script names
 #      RP2040 addresses) built with --target rp2350-riscv and run by their
@@ -141,7 +141,7 @@ else
 	bad "the gate's frame log on the $part"
 fi
 {
-	echo "# test/hw/$part/ws2812.vcd.txt: the simulator's evidence for the gate on the Hazard3 cores (docs/hw.md §16), not a board's:"
+	echo "# test/hw/$part/ws2812.vcd.txt: the simulator's evidence for the gate on the Hazard3 cores (docs/hw.md §17), not a board's:"
 	echo "# std/drivers/ws2812/examples/two_cores.mt built for the $part as a UF2 file, booted from it and run for 70 ms;"
 	echo "# GPIO16 of its VCD summarised by test/drivers/ws2812/vcd.awk (test/rp2350_riscv/run.sh; UPDATE=1 rewrites it)"
 	awk -v sig=GPIO16 -v rainbow=1 -f "$root/test/drivers/ws2812/vcd.awk" "$tmp/gate.vcd"

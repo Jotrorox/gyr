@@ -1,7 +1,7 @@
 #!/bin/sh
 # The Phase 2 hardware gate on one board, every step in order (task 29;
 # test/hw/README.md, docs/hw.md §13): for the Pico (rp2040) or the Pico 2
-# (rp2350, or rp2350-riscv: its Hazard3 cores, docs/hw.md §16),
+# (rp2350, or rp2350-riscv: its Hazard3 cores, docs/hw.md §17),
 #
 #   1. the sizes: mote size of test/hw/PART/blink and test/hw/echo for
 #      the part, against the gate's lines on the RP2350 (bench/gates.txt;

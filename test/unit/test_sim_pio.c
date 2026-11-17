@@ -522,9 +522,9 @@ static struct cms *pio_machine(arena *a, struct cms_periph **pio)
 	m.boot = 0x10000000;
 	m.cpuid = 0x410CC601;
 	m.nregions = 3;
-	m.regions[0] = (struct cm_region){"flash", 0x10000000, 0x10000, CM_MEM_ROM, 1, 2, 0, 0, 0, 0};
-	m.regions[1] = (struct cm_region){"sram", 0x20000000, 0x8000, CM_MEM_RAM, 1, 2, 0, 0, 0, 0};
-	m.regions[2] = (struct cm_region){"pio", 0x50200000, 0x4000, CM_MEM_PERIPH, 0, 2, 0, 0, 0, 0};
+	m.regions[0] = (struct cm_region){"flash", 0x10000000, 0x10000, CM_MEM_ROM, 1, 2, 0, 0, 0, 0, 0};
+	m.regions[1] = (struct cm_region){"sram", 0x20000000, 0x8000, CM_MEM_RAM, 1, 2, 0, 0, 0, 0, 0};
+	m.regions[2] = (struct cm_region){"pio", 0x50200000, 0x4000, CM_MEM_PERIPH, 0, 2, 0, 0, 0, 0, 0};
 	m.nperiphs = 1;
 	struct cm_periph_cfg *c = &m.periphs[0];
 	snprintf(c->kind, sizeof c->kind, "pio");

@@ -8,6 +8,8 @@
 
 #include "thumb_impl.h"
 #include "diag.h"
+#include "guard.h"
+#include "stacks.h"
 
 #include <assert.h>
 #include <string.h>
@@ -165,6 +167,15 @@ void thumb_emit_vectors(struct thumb *T, struct thumb_fn *vec)
 			}
 		if (ncores > 1)
 			sym = dispatch_stub(T, vec, name, by);
+		if (T->guard && k == 2) {
+			/* every fault of a guard build is the guard's (docs/security.md §6) */
+			if (sym != UINT32_MAX) {
+				error_plain("[security] mpu = \"guard\": the guards' handler is the HardFault, "
+					    "and the program binds #[isr(%s)]", m->vectors[2]);
+				T->errors++;
+			}
+			sym = T->guard_sym;
+		}
 		if (sym == UINT32_MAX) {
 			if (T->sym_bad == UINT32_MAX) {
 				struct thumb_fn *b = thumb_part(T, "__bad_interrupt", THF_RUNTIME);
@@ -245,6 +256,12 @@ void thumb_emit_init(struct thumb *T, struct thumb_fn *init)
 		thumb_b(T, C_LO, l);
 		thumb_loop_mark(T, l, 1, 0);
 		T->ram_loop = T->cur->nmi - 1;
+	}
+	if (T->guard) {
+		/* the guards once .data, .bss and .ramtext are in place: the fills
+		 * write the data stacks' guards, which are .bss (docs/security.md §5) */
+		thumb_lit(T, R0, 0, thumb_sym(T, TS_GUARD, TG_LIMIT(0)));
+		thumb_bl(T, T->mpu_sym);
 	}
 	if (T->boot_record) {
 		/* the trap word: a trap of this boot's reset gets bit 15; anything
@@ -327,6 +344,10 @@ void thumb_emit_init(struct thumb *T, struct thumb_fn *init)
 		if (!img->core_part[k])
 			continue;
 		T->cur = &img->fns[img->core_part[k]];
+		if (T->guard) {
+			thumb_lit(T, R0, 0, thumb_sym(T, TS_GUARD, TG_LIMIT(k)));
+			thumb_bl(T, T->mpu_sym);
+		}
 		if (T->uses_fp) {
 			thumb_lit(T, R0, 0xE000ED88u, UINT32_MAX);
 			thumb_lit(T, R1, 0x00F00000u, UINT32_MAX);
@@ -854,6 +875,244 @@ static void emit_trap(struct thumb *T)
 	thumb_b(T, C_AL, hang);
 }
 
+/* ---- the guards (docs/security.md §5, §6) ------------------------------------------- */
+
+#define SCB_CFSR 0xE000ED28u
+#define MPU_CTRL 0xE000ED94u
+#define SYSM_MSP 8
+#define SYSM_MSPLIM 10
+
+/* The image's region table and its MPU encoding (thumb_impl.h). */
+int thumb_guard_table(struct thumb *T)
+{
+	struct thumb_image *img = T->img;
+	const struct manifest *m = T->m;
+	struct guard_layout l;
+	memset(&l, 0, sizeof l);
+	l.part = m->name;
+	l.granule = T->guard;
+	l.flash_start = m->flash.start;
+	l.flash_size = m->flash.size;
+	l.rom_start = m->protect.rom_start;
+	l.rom_size = m->protect.rom_size;
+	l.ram_start = m->sram.start;
+	l.ram_size = m->sram.size;
+	/* the private peripheral bus always has the default map (§4) */
+	l.io_start = m->io_base;
+	l.io_end = m->io_end > 0xE0000000u ? 0xE0000000u : m->io_end;
+	l.statics_end = img->bss_start + img->bss_size;
+	if (T->has_ram) {
+		/* before layout the code in SRAM counts as one granule */
+		l.ramtext_start = img->ramtext_start;
+		l.ramtext_size = img->ramtext_size ? img->ramtext_size : T->guard;
+		l.statics_end = l.ramtext_start + l.ramtext_size;
+	}
+	for (uint32_t k = 0; k < 4 && k < m->cortex.nstacks; k++)
+		if (k == 0 || T->core_sym[k] != UINT32_MAX) {
+			l.cores[l.ncores].core = (uint8_t)k;
+			l.cores[l.ncores++].top = m->cortex.stacks[k];
+		}
+	if (!m->cortex.nstacks) {
+		l.cores[0].top = img->ram_end;
+		l.ncores = 1;
+	}
+	const struct ds_info *ds = T->p->stacks;
+	if (ds && ds->has_region && ds->guard && T->ir->ds_region)
+		for (uint32_t i = 0; i < img->nstatics; i++)
+			if (img->statics[i].ir == T->ir->ds_region)
+				for (uint32_t k = 0; k < ds->ns && l.ndata < GUARD_MAX_DATA; k++) {
+					l.data[l.ndata].stack = (uint8_t)k;
+					l.data[l.ndata++].at = img->statics[i].addr + ds->s[k].guard_at;
+				}
+	if (!img->guard) {
+		img->guard = arena_alloc(T->a, sizeof *img->guard);
+		img->guard_mpu = arena_alloc(T->a, sizeof *img->guard_mpu);
+	}
+	struct guard_table *t = img->guard;
+	struct guard_pmsav8 *e = img->guard_mpu;
+	if (guard_build(&l, t) || guard_encode_pmsav8(t, m->protect.regions, e))
+		return 1;
+	if (T->guard_rows && (t->n != T->guard_rows || e->n > T->guard_regions)) {
+		/* the code was emitted for the table before layout */
+		error_plain("[security] mpu = \"guard\": the region table changed with the layout (%u rows, "
+			    "%u regions; the code has %u and %u)", t->n, e->n, T->guard_rows, T->guard_regions);
+		return 1;
+	}
+	memset(T->guard_word, 0, sizeof T->guard_word);
+	for (uint32_t k = 0; k < e->n; k++) {
+		T->guard_word[TG_RBAR(k)] = e->rbar[k];
+		T->guard_word[TG_RLAR(k)] = e->rlar[k];
+	}
+	for (uint32_t c = 0; c < GUARD_MAX_CORES; c++)
+		T->guard_word[TG_LIMIT(c)] = t->limit[c];
+	for (uint32_t k = 0; k < t->n; k++) {
+		T->guard_word[TG_ROW_START(k)] = t->rows[k].start;
+		T->guard_word[TG_ROW_END(k)] = t->rows[k].end;
+	}
+	return 0;
+}
+
+/* __mpu (§5): r0 the core's stack limit. MSPLIM, the MPU off, MAIR0, every
+ * region of the unit (those the table does not use disabled), the MPU on
+ * without PRIVDEFENA and without HFNMIENA. */
+static void emit_mpu(struct thumb *T)
+{
+	OP(CM_MSR, 0, R0, 0, SYSM_MSPLIM);
+	thumb_lit(T, R0, MPU_CTRL, UINT32_MAX);
+	OP(CM_MOV_I, R1, R1, 0, 0);
+	OP(CM_STR_I, R1, R0, 0, 0);
+	thumb_lit(T, R2, T->img->guard_mpu->mair0, UINT32_MAX);
+	OP(CM_STR_I, R2, R0, 0, 0x2C);   /* MPU_MAIR0, 0xE000EDC0 */
+	for (uint32_t k = 0; k < T->m->protect.regions; k++) {
+		int32_t off = (int32_t)(8 + 8 * (k % 4));   /* MPU_RBAR, or its alias k % 4 */
+		if (k % 4 == 0) {
+			if (k)
+				OP(CM_MOV_I, R2, R2, 0, (int32_t)k);
+			OP(CM_STR_I, k ? R2 : R1, R0, 0, 4);   /* MPU_RNR */
+		}
+		if (k < T->guard_regions) {
+			thumb_lit(T, R2, 0, thumb_sym(T, TS_GUARD, TG_RBAR(k)));
+			OP(CM_STR_I, R2, R0, 0, off);
+			thumb_lit(T, R2, 0, thumb_sym(T, TS_GUARD, TG_RLAR(k)));
+			OP(CM_STR_I, R2, R0, 0, off + 4);
+		} else {
+			OP(CM_STR_I, R1, R0, 0, off + 4);   /* RLAR 0: disabled */
+		}
+	}
+	OP(CM_MOV_I, R1, R1, 0, 1);
+	OP(CM_STR_I, R1, R0, 0, 0);   /* MPU_CTRL: ENABLE */
+	OP(CM_DSB, 0, 0, 0, 15);
+	OP(CM_ISB, 0, 0, 0, 15);
+	OP(CM_BX, 0, 0, RLR, 0);
+}
+
+/* __guard (§6): the HardFault of a guard build, at execution priority -1
+ * with the MPU off, using no stack. The fault's kind and address from
+ * CFSR (a stack overflow: the core's limit; a data access: MMFAR; else
+ * the stacked pc), the row of the table that holds the address, the trap
+ * word (code 4, the kind in bits 8-11, the row in bits 0-7) and ~address
+ * beside it, the #[trap] hook on the core's whole stack, the reset. */
+static void emit_guard(struct thumb *T)
+{
+	struct thumb_image *img = T->img;
+	const struct guard_table *t = img->guard;
+	uint32_t l_addr = thumb_label(T), l_pc = thumb_label(T), l_kind = thumb_label(T);
+	uint32_t l_row = thumb_label(T), hang = thumb_label(T);
+	thumb_lit(T, R3, SCB_CFSR, UINT32_MAX);
+	OP(CM_LDR_I, R2, R3, 0, 0);
+	thumb_lit(T, R1, 0x00100010u, UINT32_MAX);   /* UFSR.STKOF, MMFSR.MSTKERR */
+	ALU(CM_TST, R2, R1);
+	thumb_b(T, C_EQ, l_addr);
+	OP(CM_MOV_I, R0, R0, 0, GUARD_TRAP_STACK);
+	OP(CM_MRS, R1, 0, 0, SYSM_MSPLIM);
+	OP(CM_SUB_I8, R1, R1, 0, 1);
+	thumb_b(T, C_AL, l_kind);
+	thumb_place(T, l_addr);
+	OP(CM_LSL_I, R1, 0, R2, 24);   /* MMFSR.MMARVALID */
+	thumb_b(T, C_PL, l_pc);
+	OP(CM_MOV_I, R0, R0, 0, GUARD_TRAP_DATA);
+	OP(CM_LDR_I, R1, R3, 0, 12);   /* MMFAR, 0xE000ED34 */
+	thumb_b(T, C_AL, l_kind);
+	thumb_place(T, l_pc);
+	OP(CM_MRS, R1, 0, 0, SYSM_MSP);
+	OP(CM_LDR_I, R1, R1, 0, 24);   /* the stacked pc */
+	OP(CM_MOV_I, R0, R0, 0, GUARD_TRAP_EXEC);
+	OP(CM_LSL_I, R2, 0, R2, 31);   /* MMFSR.IACCVIOL */
+	thumb_b(T, C_NE, l_kind);
+	OP(CM_MOV_I, R0, R0, 0, GUARD_TRAP_OTHER);
+	thumb_place(T, l_kind);
+	for (uint32_t k = 0; k < t->n; k++) {
+		uint32_t next = thumb_label(T);
+		OP(CM_MOV_I, R3, R3, 0, (int32_t)k);
+		thumb_lit(T, R4, 0, thumb_sym(T, TS_GUARD, TG_ROW_START(k)));
+		OP(CM_CMP_R, R1, R1, R4, 0);
+		thumb_b(T, C_LO, next);
+		thumb_lit(T, R4, 0, thumb_sym(T, TS_GUARD, TG_ROW_END(k)));
+		OP(CM_CMP_R, R1, R1, R4, 0);
+		thumb_b(T, C_LO, l_row);
+		thumb_place(T, next);
+	}
+	OP(CM_MOV_I, R3, R3, 0, (int32_t)t->n);
+	thumb_place(T, l_row);
+	OP(CM_LSL_I, R0, 0, R0, 8);
+	ALU(CM_ORR, R0, R3);
+	OP(CM_MOV_I, R3, R3, 0, 1);
+	OP(CM_LSL_I, R3, 0, R3, 14);   /* code 4 */
+	ALU(CM_ORR, R0, R3);
+	OP(CM_MVN, R1, R1, R1, 0);
+	thumb_lit(T, R2, img->trap_word - 4, UINT32_MAX);
+	OP(CM_STR_I, R1, R2, 0, 0);
+	OP(CM_MVN, R3, R3, R0, 0);
+	OP(CM_LSL_I, R3, 0, R3, 16);
+	ALU(CM_ORR, R3, R0);
+	OP(CM_STR_I, R3, R2, 0, 4);
+	if (T->on_trap != UINT32_MAX) {
+		/* the hook on the core's whole stack: the faulting one may be full */
+		uint32_t ncores = 0, done = thumb_label(T);
+		for (uint32_t k = 1; k < 4; k++)
+			ncores += T->core_sym[k] != UINT32_MAX && k < T->m->cortex.nstacks;
+		if (ncores) {
+			thumb_lit(T, R2, T->m->core_number, UINT32_MAX);
+			OP(CM_LDR_I, R2, R2, 0, 0);
+			for (uint32_t k = 1; k < 4; k++) {
+				if (T->core_sym[k] == UINT32_MAX || k >= T->m->cortex.nstacks)
+					continue;
+				uint32_t other = thumb_label(T);
+				OP(CM_CMP_I, R2, R2, 0, (int32_t)k);
+				thumb_b(T, C_NE, other);
+				thumb_lit(T, R1, T->m->cortex.stacks[k], UINT32_MAX);
+				thumb_b(T, C_AL, done);
+				thumb_place(T, other);
+			}
+		}
+		thumb_lit(T, R1, img->stack_top, UINT32_MAX);
+		thumb_place(T, done);
+		OP(CM_MSR, 0, R1, 0, SYSM_MSP);
+		thumb_bl(T, T->on_trap);   /* the Trap in r0, by value */
+	}
+	thumb_lit(T, R2, 0xE000ED0Cu, UINT32_MAX);
+	thumb_lit(T, R3, 0x05FA0004u, UINT32_MAX);
+	OP(CM_DSB, 0, 0, 0, 15);
+	OP(CM_STR_I, R3, R2, 0, 0);    /* AIRCR.SYSRESETREQ */
+	OP(CM_DSB, 0, 0, 0, 15);
+	thumb_place(T, hang);
+	thumb_b(T, C_AL, hang);
+}
+
+/* A library's __trap (docs/export.md §5, docs/thumb.md §18): the code in
+ * r0, the faulting bl's address in r1, a call of mote_trap through
+ * __trap_hook (ldr r2, =mote_trap ; bx r2: the literal is relocated
+ * against the global symbol, so a C definition wins), then the reset.
+ * mote_trap's own definition, weak in the object, returns. */
+static void emit_trap_lib(struct thumb *T)
+{
+	struct thumb_fn *self = T->cur;
+	struct thumb_fn *hook = thumb_part(T, "mote_trap", THF_RUNTIME);
+	uint32_t hi = thumb_part_index(T, hook);
+	struct thumb_fn *ven = thumb_part(T, "__trap_hook", THF_RUNTIME);
+	uint32_t vsym = thumb_sym(T, TS_FN, thumb_part_index(T, ven));
+	T->img->trap_hook = hi;
+	hook->vector = ven->vector = -1;
+	T->cur = self;
+	uint32_t hang = thumb_label(T);
+	MOV(R1, RLR);
+	OP(CM_SUB_I8, R1, R1, 0, 5);   /* the BL that called the stub */
+	thumb_bl(T, vsym);
+	thumb_lit(T, R2, 0xE000ED0Cu, UINT32_MAX);
+	thumb_lit(T, R3, 0x05FA0004u, UINT32_MAX);
+	OP(CM_DSB, 0, 0, 0, 15);
+	OP(CM_STR_I, R3, R2, 0, 0);    /* AIRCR.SYSRESETREQ */
+	OP(CM_DSB, 0, 0, 0, 15);
+	thumb_place(T, hang);
+	thumb_b(T, C_AL, hang);
+	T->cur = ven;
+	thumb_lit(T, R2, 0, thumb_sym(T, TS_HOOK, hi));
+	OP(CM_BX, 0, 0, R2, 0);
+	T->cur = hook;
+	OP(CM_BX, 0, 0, RLR, 0);
+	T->cur = self;
+}
+
 void thumb_emit_runtime(struct thumb *T)
 {
 	for (int more = 1; more && !T->errors;) {
@@ -873,7 +1132,14 @@ void thumb_emit_runtime(struct thumb *T)
 				thumb_place(T, l);
 				thumb_b(T, C_AL, l);
 			} else if (fn->vector == -2) {
-				emit_trap(T);
+				if (T->img->lib)
+					emit_trap_lib(T);
+				else
+					emit_trap(T);
+			} else if (fn->vector == -101) {
+				emit_mpu(T);
+			} else if (fn->vector == -102) {
+				emit_guard(T);
 			} else if (fn->vector <= -3) {
 				int reason = -3 - fn->vector;
 				OP(CM_MOV_I, R0, R0, 0, trap_codes[reason]);

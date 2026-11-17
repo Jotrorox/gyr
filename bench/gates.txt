@@ -13,7 +13,7 @@ gate     4096   std/drivers/ws2812/examples/two_cores.mt
 rehearsal 4096  test/rp2040/gate
 two_cores 4096  test/rp2350/two_cores
 
-# The RISC-V lines (Phase 3 task 50, docs/hw.md §16): the same programs on
+# The RISC-V lines (Phase 3 task 50, docs/hw.md §17): the same programs on
 # the RP2350's Hazard3 cores (--target rp2350-riscv), the concept's RP2350
 # column met by a second ISA on the same silicon; test/rp2350_riscv/run.sh
 # and test/hw/pico.sh rp2350-riscv enforce them. rv_echo does not meet the

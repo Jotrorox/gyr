@@ -1,7 +1,7 @@
 // mote: flash --dry-run --drive ../../../../flash/rp2350drive
 // Blink on the Pico 2's LED (GPIO25) on its Hazard3 cores: the program of
 // test/hw/rp2350/blink, word for word, built for the RP2350's RISC-V core
-// section ([target] arch = "riscv", docs/manifest.md §24.6). This case is
+// section ([target] arch = "riscv", docs/manifest.md §24.10). This case is
 // what `mote flash test/hw/rp2350-riscv/blink` would do without the board
 // (docs/flash.md §9): the image (the startup, the IMAGE_DEF block saying
 // RISC-V with its entry point, the program) and its bar, the UF2 file's

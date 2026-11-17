@@ -1,0 +1,7 @@
+programs
+  core hp   fn main and its tasks, the ISRs
+            rv32imac at 160000000 Hz, 524288 bytes in hp_sram, tier 2, the full executor
+  core lp   its async fn main and its tasks, its ISRs
+            rv32imac at 20000000 Hz, 16384 bytes in lp_sram, tier 0, the full executor; loaded by core hp via PMU
+statics
+--- exit 0

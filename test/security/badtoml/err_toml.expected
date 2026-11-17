@@ -1,0 +1,9 @@
+--- stderr
+mote.toml:9:7: error: [security] mpu must be "guard" or "off", as in mpu = "guard", not "fence"
+   9 | mpu = "fence"
+     |       ^~~~~~~
+mote.toml:10:1: error: unknown key 'pmp' in [security]; expected mpu
+  10 | pmp = "guard"
+     | ^~~
+2 errors generated.
+--- exit 1

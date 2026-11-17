@@ -1,0 +1,22 @@
+mpu      guard on the rp2350: 3 guards of 32 bytes (96 bytes of RAM), 7 of 8 regions
+ row  region                 start       end         access       bytes
+   0  guard: core 0 stack    0x20081000  0x20081020  ---             32
+   1  guard: core 1 stack    0x200000e0  0x20000100  ---             32
+   2  guard: data stack 0    0x20000060  0x20000080  ---             32
+   3  .ramtext               0x200000a0  0x200000e0  r-x             64
+   4  flash                  0x10000000  0x10400000  r-x        4194304
+   5  boot rom               0x00000000  0x00008000  r-x          32768
+   6  ram                    0x20000000  0x20082000  rw-         532480
+   7  peripherals            0x40000000  0xe0000000  rw-     2684354560
+   8  outside every region
+limit    core 0: the stack pointer stays at or above 0x20081020
+limit    core 1: the stack pointer stays at or above 0x20000100
+pmsav8   region 0  RBAR 0x00000004  RLAR 0x103fffe1  0x00000000..0x10400000  boot rom .. flash
+pmsav8   region 1  RBAR 0x20000001  RLAR 0x20000041  0x20000000..0x20000060  ram
+pmsav8   region 2  RBAR 0x20000081  RLAR 0x20000081  0x20000080..0x200000a0  ram
+pmsav8   region 3  RBAR 0x200000a4  RLAR 0x200000c1  0x200000a0..0x200000e0  .ramtext
+pmsav8   region 4  RBAR 0x20000101  RLAR 0x20080fe1  0x20000100..0x20081000  ram
+pmsav8   region 5  RBAR 0x20081021  RLAR 0x20081fe1  0x20081020..0x20082000  ram
+pmsav8   region 6  RBAR 0x40000001  RLAR 0xdfffffe3  0x40000000..0xe0000000  peripherals
+pmsav8   MAIR0 0x00000444, CTRL 0x00000001 (ENABLE; no PRIVDEFENA: a guard is a hole)
+--- exit 0

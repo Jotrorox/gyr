@@ -1544,3 +1544,37 @@ the PMP of `pmp` or `pmp-napot`: `regions` entries and the granule, and
 The RISC-V test parts (§24.4): `rv32full`, `pmp-napot`, 8 entries, granule
 32 (the RP2350's Hazard3 as its datasheet configures it); `rv32noa`,
 `pmp`, 16 entries, granule 4 (the ESP32-C3's core); `rv32e` none.
+
+## 29. The eFuse: `EFUSE_TABLE` (Phase 3, task 67)
+
+`EFUSE_TABLE: Efuse` (`hal.device.Efuse { base, size, blocks, fields,
+purposes }`) is the part's one-time programmable memory as the host
+reads it through the part's ROM loader: what `mote fuse` decodes and
+plans against (docs/esp.md §14). It says nothing about writing it.
+
+- `base`, `size`: the eFuse controller's register window; a block's
+  words lie in it.
+- `blocks: [EfuseBlock]`, `EfuseBlock { name, addr, words, wr, rd, rs }`:
+  in order, block n being the n-th; `addr` the read register of its
+  first word, `words` 1 to 8; `wr` the `WR_DIS` bit that write-protects
+  it and `rd` the `RD_DIS` bit that read-protects it, -1 for none; `rs`
+  whether it is Reed-Solomon coded (written once). At most
+  `MF_MAX_EFUSE_BLOCKS` = 16.
+- `fields: [EfuseField]`, `EfuseField { name, block, bit, width, kind,
+  wr, rd, desc }`: `bit` the first bit within the block, `width` 1 to
+  256, inside the block's words; a field wider than 32 bits starts on a
+  byte and is whole bytes; `kind` one of `"bool"` (width 1), `"uint"`,
+  `"parity"`, `"purpose"`, `"bytes"`, `"mac"` (48 bits) as docs/esp.md
+  §14.2 prints them; `wr`, `rd` as for a block, -1 for none; `desc` at
+  most 127 bytes. Names are unique. At most `MF_MAX_EFUSE_FIELDS` = 192.
+- `purposes: [Str]`: the key purposes by number, `""` for an unassigned
+  number; at most 16 (a `purpose` field is 4 bits).
+
+Two fields named `WR_DIS` and `RD_DIS` must exist, in block 0, when any
+`wr` or `rd` is not -1, and every `wr` is below `WR_DIS`'s width, every
+`rd` below `RD_DIS`'s. Each rule broken is an error at the constant.
+
+The ESP32-C3's is `std/hal/devices/esp32c3/efuse.mt`, from the sources of
+docs/esp.md §14.1 (the fact is not named `EFUSE`: that is the part's
+interrupt source of the controller, a `Wake`). `mote fuse --table`
+prints it.

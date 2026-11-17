@@ -1,0 +1,140 @@
+$ mote fuse --read --target esp32c3 --from test/fuse/fresh.efuse
+fuse: the ESP32-C3's eFuse, from test/fuse/fresh.efuse
+blocks:
+  BLOCK0   0x6000882c  00000000 00000000 00000000 00000000 00000000 00000000
+  BLOCK1   0x60008844  18010203 00003485 00000000 490c0000 40000001 0000000b
+  BLOCK2   0x6000885c  33221100 77665544 bbaa9988 ffeeddcc 40000919 000000a9 00000000 00000000
+  BLOCK3   0x6000887c  00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+  BLOCK4   0x6000889c  00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+  BLOCK5   0x600088bc  00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+  BLOCK6   0x600088dc  00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+  BLOCK7   0x600088fc  00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+  BLOCK8   0x6000891c  00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+  BLOCK9   0x6000893c  00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+  BLOCK10  0x6000895c  00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+fields:
+  name                               block  bit width  value                    flags  description
+  WR_DIS                                 0    0    32  0x00000000                      write-protect bits: each set bit forbids programming the fields and blocks that name it
+  RD_DIS                                 0   32     7  0                               read-protect bits: bit n hides block 4 + n from software (the hardware still uses a key)
+  DIS_RTC_RAM_BOOT                       0   39     1  0                               no boot from RTC RAM
+  DIS_ICACHE                             0   40     1  0                               instruction cache off
+  DIS_USB_JTAG                           0   41     1  0                               no JTAG through the USB-Serial-JTAG
+  DIS_DOWNLOAD_ICACHE                    0   42     1  0                               instruction cache off in download mode
+  DIS_USB_SERIAL_JTAG                    0   43     1  0                               the USB-Serial-JTAG off
+  DIS_FORCE_DOWNLOAD                     0   44     1  0                               software cannot force the chip into download mode
+  RPT4_RESERVED6                         0   45     1  0                               reserved
+  DIS_TWAI                               0   46     1  0                               the TWAI (CAN) controller off
+  JTAG_SEL_ENABLE                        0   47     1  0                               GPIO10 strapping selects USB or pad JTAG (not functional: a hardware bug)
+  SOFT_DIS_JTAG                          0   48     3  0 (even: off)                   JTAG off in the soft way when an odd number of bits is set (the HMAC can turn it on again)
+  DIS_PAD_JTAG                           0   51     1  0                               JTAG on the pads off for good
+  DIS_DOWNLOAD_MANUAL_ENCRYPT            0   52     1  0                               no flash encryption in download mode
+  USB_DREFH                              0   53     2  0                               USB single-ended input threshold vrefh, 1.76 V to 2 V in 80 mV steps
+  USB_DREFL                              0   55     2  0                               USB single-ended input threshold vrefl, 0.8 V to 1.04 V in 80 mV steps
+  USB_EXCHG_PINS                         0   57     1  0                               USB D+ and D- swapped
+  VDD_SPI_AS_GPIO                        0   58     1  0                               the VDD_SPI pin is a GPIO
+  BTLC_GPIO_ENABLE                       0   59     2  0                               BTLC GPIOs on
+  POWERGLITCH_EN                         0   61     1  0                               power glitch detection on
+  POWER_GLITCH_DSENSE                    0   62     2  0                               power glitch detection: sample delay
+  RPT4_RESERVED2                         0   64    16  0x0000                          reserved
+  WDT_DELAY_SEL                          0   80     2  0                               RTC watchdog timeout: 40000, 80000, 160000 or 320000 slow clock cycles
+  SPI_BOOT_CRYPT_CNT                     0   82     3  0 (even: off)                   flash encryption: on when an odd number of the three bits is set
+  SECURE_BOOT_KEY_REVOKE0                0   85     1  0                               Secure Boot digest slot 0 revoked
+  SECURE_BOOT_KEY_REVOKE1                0   86     1  0                               Secure Boot digest slot 1 revoked
+  SECURE_BOOT_KEY_REVOKE2                0   87     1  0                               Secure Boot digest slot 2 revoked
+  KEY_PURPOSE_0                          0   88     4  0 USER                          what BLOCK_KEY0 is for (a key purpose)
+  KEY_PURPOSE_1                          0   92     4  0 USER                          what BLOCK_KEY1 is for (a key purpose)
+  KEY_PURPOSE_2                          0   96     4  0 USER                          what BLOCK_KEY2 is for (a key purpose)
+  KEY_PURPOSE_3                          0  100     4  0 USER                          what BLOCK_KEY3 is for (a key purpose)
+  KEY_PURPOSE_4                          0  104     4  0 USER                          what BLOCK_KEY4 is for (a key purpose)
+  KEY_PURPOSE_5                          0  108     4  0 USER                          what BLOCK_KEY5 is for (a key purpose)
+  RPT4_RESERVED3                         0  112     4  0                               reserved
+  SECURE_BOOT_EN                         0  116     1  0                               Secure Boot V2 on: the ROM boots only a bootloader signed by a key whose digest is in a slot
+  SECURE_BOOT_AGGRESSIVE_REVOKE          0  117     1  0                               a digest slot is revoked as soon as a signature with it fails
+  RPT4_RESERVED0                         0  118     6  0                               reserved
+  FLASH_TPUW                             0  124     4  0                               flash wait after power-up in ms (15: 30 ms)
+  DIS_DOWNLOAD_MODE                      0  128     1  0                               download mode off (boot_mode 0, 1, 2, 3, 6, 7)
+  DIS_DIRECT_BOOT                        0  129     1  0                               direct boot off
+  DIS_USB_SERIAL_JTAG_ROM_PRINT          0  130     1  0                               the ROM prints nothing on the USB-Serial-JTAG
+  FLASH_ECC_MODE                         0  131     1  0                               the ROM uses the flash ECC 16-to-17 byte mode (0: 16 to 18)
+  DIS_USB_SERIAL_JTAG_DOWNLOAD_MODE      0  132     1  0                               no download mode through the USB-Serial-JTAG
+  ENABLE_SECURITY_DOWNLOAD               0  133     1  0                               secure download mode: the ROM loader refuses memory and register access
+  UART_PRINT_CONTROL                     0  134     2  0                               ROM printing: 0 on, 1 when GPIO8 is low at reset, 2 when high, 3 off
+  PIN_POWER_SELECTION                    0  136     1  0                               the ROM powers GPIO33-GPIO37 from VDD_SPI (0: VDD3P3_CPU)
+  FLASH_TYPE                             0  137     1  0                               the SPI flash has 8 data lines (0: 4)
+  FLASH_PAGE_SIZE                        0  138     2  0                               flash page size
+  FLASH_ECC_EN                           0  140     1  0                               ECC for a flash boot
+  FORCE_SEND_RESUME                      0  141     1  0                               the ROM sends a resume command to the flash at SPI boot
+  SECURE_VERSION                         0  142    16  0x0000                          secure version for ESP-IDF anti-rollback
+  RESERVED_0_158                         0  158     1  0                               reserved
+  ERR_RST_ENABLE                         0  159     1  0                               check the error record registers against BLOCK0
+  DISABLE_WAFER_VERSION_MAJOR            0  160     1  0                               no check of the wafer major version
+  DISABLE_BLK_VERSION_MAJOR              0  161     1  0                               no check of the block major version
+  RESERVED_0_162                         0  162    22  0x000000                        reserved
+  MAC                                    1    0    48  34:85:18:01:02:03               the factory MAC address
+  SPI_PAD_CONFIG_CLK                     1   48     6  0                               SPI flash pad: CLK
+  SPI_PAD_CONFIG_Q                       1   54     6  0                               SPI flash pad: Q (D1)
+  SPI_PAD_CONFIG_D                       1   60     6  0                               SPI flash pad: D (D0)
+  SPI_PAD_CONFIG_CS                      1   66     6  0                               SPI flash pad: CS
+  SPI_PAD_CONFIG_HD                      1   72     6  0                               SPI flash pad: HD (D3)
+  SPI_PAD_CONFIG_WP                      1   78     6  0                               SPI flash pad: WP (D2)
+  SPI_PAD_CONFIG_DQS                     1   84     6  0                               SPI flash pad: DQS
+  SPI_PAD_CONFIG_D4                      1   90     6  0                               SPI flash pad: D4
+  SPI_PAD_CONFIG_D5                      1   96     6  0                               SPI flash pad: D5
+  SPI_PAD_CONFIG_D6                      1  102     6  0                               SPI flash pad: D6
+  SPI_PAD_CONFIG_D7                      1  108     6  0                               SPI flash pad: D7
+  WAFER_VERSION_MINOR_LO                 1  114     3  3                               wafer minor version, low three bits
+  PKG_VERSION                            1  117     3  0                               package version
+  BLK_VERSION_MINOR                      1  120     3  1                               block minor version
+  FLASH_CAP                              1  123     3  1                               in-package flash: 0 none, 1 4 MB, 2 2 MB, 3 1 MB, 4 8 MB
+  FLASH_TEMP                             1  126     2  1                               in-package flash temperature: 0 none, 1 105 C, 2 85 C
+  FLASH_VENDOR                           1  128     3  1                               in-package flash vendor: 0 none, 1 XMC, 2 GD, 3 FM, 4 TT, 5 ZBIT
+  RESERVED_1_131                         1  131     4  0                               reserved
+  K_RTC_LDO                              1  135     7  0                               calibration: K_RTC_LDO
+  K_DIG_LDO                              1  142     7  0                               calibration: K_DIG_LDO
+  V_RTC_DBIAS20                          1  149     8  0                               calibration: RTC dbias20 voltage
+  V_DIG_DBIAS20                          1  157     8  90                              calibration: digital dbias20 voltage
+  DIG_DBIAS_HVT                          1  165     5  0                               calibration: digital dbias at HVT
+  THRES_HVT                              1  170    10  0x000                           calibration: PVT threshold at HVT
+  RESERVED_1_180                         1  180     3  0                               reserved
+  WAFER_VERSION_MINOR_HI                 1  183     1  0                               wafer minor version, high bit
+  WAFER_VERSION_MAJOR                    1  184     2  0                               wafer major version
+  RESERVED_1_186                         1  186     6  0                               reserved
+  OPTIONAL_UNIQUE_ID                     2    0   128  00112233445566778899aabbccddeeff        optional unique 128-bit ID
+  BLK_VERSION_MAJOR                      2  128     2  1                               BLOCK2 major version: 0 no calibration, 1 calibration
+  RESERVED_2_130                         2  130     1  0                               reserved
+  TEMP_CALIB                             2  131     9  0x123                           calibration: temperature sensor
+  OCODE                                  2  140     8  0                               calibration: ADC OCode
+  ADC1_INIT_CODE_ATTEN0                  2  148    10  0x000                           calibration: ADC1 initial code, attenuation 0
+  ADC1_INIT_CODE_ATTEN1                  2  158    10  0x2a5                           calibration: ADC1 initial code, attenuation 1
+  ADC1_INIT_CODE_ATTEN2                  2  168    10  0x000                           calibration: ADC1 initial code, attenuation 2
+  ADC1_INIT_CODE_ATTEN3                  2  178    10  0x000                           calibration: ADC1 initial code, attenuation 3
+  ADC1_CAL_VOL_ATTEN0                    2  188    10  0x000                           calibration: ADC1 voltage, attenuation 0
+  ADC1_CAL_VOL_ATTEN1                    2  198    10  0x000                           calibration: ADC1 voltage, attenuation 1
+  ADC1_CAL_VOL_ATTEN2                    2  208    10  0x000                           calibration: ADC1 voltage, attenuation 2
+  ADC1_CAL_VOL_ATTEN3                    2  218    10  0x000                           calibration: ADC1 voltage, attenuation 3
+  RESERVED_2_228                         2  228    28  0x0000000                       reserved
+  BLOCK_USR_DATA                         3    0   192  000000000000000000000000000000000000000000000000        user data
+  RESERVED_3_192                         3  192     8  0                               reserved
+  CUSTOM_MAC                             3  200    48  00:00:00:00:00:00               a custom MAC address
+  RESERVED_3_248                         3  248     8  0                               reserved
+  BLOCK_KEY0                             4    0   256  0000000000000000000000000000000000000000000000000000000000000000        key 0, or user data
+  BLOCK_KEY1                             5    0   256  0000000000000000000000000000000000000000000000000000000000000000        key 1, or user data
+  BLOCK_KEY2                             6    0   256  0000000000000000000000000000000000000000000000000000000000000000        key 2, or user data
+  BLOCK_KEY3                             7    0   256  0000000000000000000000000000000000000000000000000000000000000000        key 3, or user data
+  BLOCK_KEY4                             8    0   256  0000000000000000000000000000000000000000000000000000000000000000        key 4, or user data
+  BLOCK_KEY5                             9    0   256  0000000000000000000000000000000000000000000000000000000000000000        key 5, or user data
+  BLOCK_SYS_DATA2                       10    0   256  0000000000000000000000000000000000000000000000000000000000000000        system data, part 2 (reserved)
+keys:
+  BLOCK_KEY0  purpose 0 USER                         empty
+  BLOCK_KEY1  purpose 0 USER                         empty
+  BLOCK_KEY2  purpose 0 USER                         empty
+  BLOCK_KEY3  purpose 0 USER                         empty
+  BLOCK_KEY4  purpose 0 USER                         empty
+  BLOCK_KEY5  purpose 0 USER                         empty
+security:
+  secure boot: off (SECURE_BOOT_EN 0)
+  digest slot 0: none
+  digest slot 1: none
+  digest slot 2: none
+  flash encryption: off (SPI_BOOT_CRYPT_CNT 0)
+--- exit 0

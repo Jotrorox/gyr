@@ -218,6 +218,36 @@ struct mf_protect {
 	uint32_t rom_start, rom_size;   /* a boot ROM the image calls; size 0: none */
 };
 
+/* EFUSE_TABLE (docs/manifest.md §29): the part's eFuse as the host reads
+ * it, for mote fuse (docs/esp.md §14). */
+#define MF_MAX_EFUSE_BLOCKS 16
+#define MF_MAX_EFUSE_FIELDS 192
+#define MF_MAX_EFUSE_PURPOSES 16
+#define MF_EFUSE_WORDS 8       /* words of a block, at most */
+enum { MF_EF_BOOL, MF_EF_UINT, MF_EF_PARITY, MF_EF_PURPOSE, MF_EF_BYTES, MF_EF_MAC };
+struct mf_efuse_block {
+	const char *name;
+	uint32_t addr;         /* the read register of its first word */
+	uint8_t words;
+	int8_t wr, rd;         /* WR_DIS and RD_DIS bits; -1: none */
+	uint8_t rs;            /* Reed-Solomon coded: written once */
+};
+struct mf_efuse_field {
+	const char *name, *desc;
+	uint8_t block, kind;   /* MF_EF_* */
+	uint16_t bit, width;   /* within the block, from its first word's bit 0 */
+	int8_t wr, rd;
+};
+struct mf_efuse {
+	uint32_t base, size;   /* the controller's register window */
+	struct mf_efuse_block blocks[MF_MAX_EFUSE_BLOCKS];
+	uint32_t nblocks;
+	struct mf_efuse_field *fields;
+	uint32_t nfields;
+	const char *purposes[MF_MAX_EFUSE_PURPOSES];   /* "" for an unassigned number */
+	uint32_t npurposes;
+};
+
 struct mf_region {         /* MEMORY */
 	const char *name;
 	uint32_t start, size;
@@ -365,6 +395,7 @@ struct manifest {
 	uint32_t natomic;
 	uint64_t xosc_hz;           /* XOSC: the crystal (0: none) */
 	struct { uint32_t refdiv, fbdiv, postdiv1, postdiv2; } pll;  /* PLL_SYS: for DEVICE.clock */
+	struct mf_efuse *efuse;     /* EFUSE_TABLE (§29); NULL when the part has none */
 	struct mf_claim *claims;    /* every pin the program claims, in program order */
 	uint32_t nclaims;
 };

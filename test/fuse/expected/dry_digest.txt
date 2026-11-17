@@ -1,0 +1,22 @@
+$ mote fuse --target esp32c3 --from test/fuse/fresh.efuse secure_boot_digest0 --key test/crypto/test3072.pub.pem --dry-run
+fuse: dry run against the ESP32-C3's eFuse, from test/fuse/fresh.efuse; nothing is written
+  secure_boot_digest0: the digest a782c24a37fac43fca977dcb61c58bbc7da662de1ad66480fe16e3f5291d50d6 of test/crypto/test3072.pub.pem into BLOCK_KEY0, its purpose SECURE_BOOT_DIGEST0, both write-protected; its read protection stays clear
+  BLOCK_KEY0: block 4 bit 0, 256 bits: 0000000000000000000000000000000000000000000000000000000000000000 -> a782c24a37fac43fca977dcb61c58bbc7da662de1ad66480fe16e3f5291d50d6
+  KEY_PURPOSE_0: block 0 bit 88, 4 bits: 0 USER -> 9 SECURE_BOOT_DIGEST0
+  WR_DIS: block 0 bit 0, 32 bits: 0x00000000 -> 0x00800100
+the burn would change:
+  BLOCK0   word 0  0x6000882c  00000000 -> 00800100  sets 00800100
+  BLOCK0   word 2  0x60008834  00000000 -> 09000000  sets 09000000
+  BLOCK4   word 0  0x6000889c  00000000 -> 4ac282a7  sets 4ac282a7
+  BLOCK4   word 1  0x600088a0  00000000 -> 3fc4fa37  sets 3fc4fa37
+  BLOCK4   word 2  0x600088a4  00000000 -> cb7d97ca  sets cb7d97ca
+  BLOCK4   word 3  0x600088a8  00000000 -> bc8bc561  sets bc8bc561
+  BLOCK4   word 4  0x600088ac  00000000 -> de62a67d  sets de62a67d
+  BLOCK4   word 5  0x600088b0  00000000 -> 8064d61a  sets 8064d61a
+  BLOCK4   word 6  0x600088b4  00000000 -> f5e316fe  sets f5e316fe
+  BLOCK4   word 7  0x600088b8  00000000 -> d6501d29  sets d6501d29
+consequences:
+  WR_DIS bit 8 set: write-protected from then on: KEY_PURPOSE_0
+  WR_DIS bit 23 set: write-protected from then on: BLOCK4, BLOCK_KEY0
+  BLOCK_KEY0 stays readable (RD_DIS bit 0 clear), as a digest must
+--- exit 0

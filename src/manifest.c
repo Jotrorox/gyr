@@ -1819,6 +1819,153 @@ static void read_protect(struct program *p, struct manifest *m)
 	check_guard(p, m);
 }
 
+/* EFUSE_TABLE (§29): the eFuse as the host reads it, for mote fuse
+ * (docs/esp.md §14). Every rule of §29 broken is an error at the constant;
+ * the table is kept only when it holds them all. */
+static const char *const efuse_kinds[] = {"bool", "uint", "parity", "purpose", "bytes", "mac"};
+
+static const struct mf_efuse_field *efuse_named(const struct mf_efuse *t, const char *name)
+{
+	for (uint32_t i = 0; i < t->nfields; i++)
+		if (!strcmp(t->fields[i].name, name))
+			return &t->fields[i];
+	return NULL;
+}
+
+static void read_efuse(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "EFUSE_TABLE");
+	if (!d)
+		return;
+	if (!schema(d->ty, "Efuse")) {
+		error_at(d->sp, "EFUSE_TABLE is the part's eFuse as the host reads it, an Efuse");
+		return;
+	}
+	struct mf_efuse *t = arena_alloc(&p->a, sizeof *t);
+	struct type *bt = NULL, *ft = NULL, *pt = NULL;
+	const struct cval *bv = array_of(sfield(d->val, d->ty, "blocks", &bt));
+	const struct cval *fv = array_of(sfield(d->val, d->ty, "fields", &ft));
+	const struct cval *pv = array_of(sfield(d->val, d->ty, "purposes", &pt));
+	int bad = 0;
+	memset(t, 0, sizeof *t);
+	t->base = (uint32_t)ifield(d->val, d->ty, "base");
+	t->size = (uint32_t)ifield(d->val, d->ty, "size");
+	bt = bt ? bt->a : NULL;
+	ft = ft ? ft->a : NULL;
+	uint32_t nb = bv ? bv->u.agg.n : 0, nf = fv ? fv->u.agg.n : 0, np = pv ? pv->u.agg.n : 0;
+	if (!nb || nb > MF_MAX_EFUSE_BLOCKS || !bt) {
+		error_at(d->sp, "EFUSE_TABLE has %u blocks; it has 1 to MF_MAX_EFUSE_BLOCKS = %d", nb,
+			 MF_MAX_EFUSE_BLOCKS);
+		return;
+	}
+	if (nf > MF_MAX_EFUSE_FIELDS || (nf && !ft)) {
+		error_at(d->sp, "EFUSE_TABLE has %u fields, more than MF_MAX_EFUSE_FIELDS = %d", nf,
+			 MF_MAX_EFUSE_FIELDS);
+		return;
+	}
+	if (np > MF_MAX_EFUSE_PURPOSES) {
+		error_at(d->sp, "EFUSE_TABLE has %u key purposes, more than MF_MAX_EFUSE_PURPOSES = %d", np,
+			 MF_MAX_EFUSE_PURPOSES);
+		return;
+	}
+	if (!t->size || t->size % 4 || t->base % 4 || (uint64_t)t->base + t->size > 0x100000000u) {
+		error_at(d->sp, "EFUSE_TABLE.base 0x%08X and size 0x%X are a window of words", t->base,
+			 t->size);
+		bad = 1;
+	}
+	for (uint32_t i = 0; i < nb; i++) {
+		const struct cval *e = &bv->u.agg.e[i];
+		struct mf_efuse_block *b = &t->blocks[i];
+		b->name = text(p, sfield(e, bt, "name", NULL));
+		b->addr = (uint32_t)ifield(e, bt, "addr");
+		uint64_t words = ifield(e, bt, "words");
+		b->wr = (int8_t)ifield(e, bt, "wr");
+		b->rd = (int8_t)ifield(e, bt, "rd");
+		b->rs = (uint8_t)ifield(e, bt, "rs");
+		if (!words || words > MF_EFUSE_WORDS || b->addr % 4 || b->addr < t->base ||
+		    (uint64_t)b->addr + 4 * words > (uint64_t)t->base + t->size) {
+			error_at(d->sp, "EFUSE_TABLE: block %s is 1 to %d words at 0x%08X, inside the window "
+				 "0x%08X + 0x%X", b->name, MF_EFUSE_WORDS, b->addr, t->base, t->size);
+			bad = 1;
+		}
+		b->words = (uint8_t)words;
+		for (uint32_t j = 0; j < i; j++)
+			if (!strcmp(t->blocks[j].name, b->name)) {
+				error_at(d->sp, "EFUSE_TABLE: two blocks are named %s", b->name);
+				bad = 1;
+			}
+	}
+	t->nblocks = nb;
+	t->fields = arena_alloc(&p->a, (nf ? nf : 1) * sizeof *t->fields);
+	for (uint32_t i = 0; i < nf; i++) {
+		const struct cval *e = &fv->u.agg.e[i];
+		struct mf_efuse_field *f = &t->fields[i];
+		const struct cval *dv = sfield(e, ft, "desc", NULL);
+		const char *kind = text(p, sfield(e, ft, "kind", NULL));
+		uint64_t block = ifield(e, ft, "block"), bit = ifield(e, ft, "bit"),
+			 width = ifield(e, ft, "width");
+		int k = -1;
+		f->name = text(p, sfield(e, ft, "name", NULL));
+		f->desc = text(p, dv);
+		f->wr = (int8_t)ifield(e, ft, "wr");
+		f->rd = (int8_t)ifield(e, ft, "rd");
+		for (int j = 0; j < (int)(sizeof efuse_kinds / sizeof *efuse_kinds); j++)
+			k = !strcmp(kind, efuse_kinds[j]) ? j : k;
+		const char *why = NULL;
+		if (k < 0)
+			why = "its kind is none of bool, uint, parity, purpose, bytes, mac";
+		else if (block >= nb)
+			why = "its block is not in the table";
+		else if (!width || width > 32u * MF_EFUSE_WORDS ||
+			 bit + width > 32u * t->blocks[block].words)
+			why = "it is not inside its block's words";
+		else if (width > 32 && (bit % 8 || width % 8))
+			why = "it is wider than 32 bits and not whole bytes";
+		else if ((k == MF_EF_BOOL && width != 1) || (k == MF_EF_MAC && width != 48) ||
+			 (k == MF_EF_PURPOSE && width != 4) || (k == MF_EF_BYTES && width % 8))
+			why = "its width is not its kind's (bool 1, purpose 4, mac 48, bytes whole bytes)";
+		else if (k != MF_EF_BYTES && k != MF_EF_MAC && width > 32)
+			why = "a number of more than 32 bits is bytes";
+		else if (dv && dv->kind == CV_ARRAY && dv->u.agg.n > 127)
+			why = "its description is longer than 127 bytes";
+		else if (f->wr < -1 || f->rd < -1)
+			why = "a protect bit is below -1";
+		if (why) {
+			error_at(d->sp, "EFUSE_TABLE: field %s: %s", f->name, why);
+			bad = 1;
+		}
+		f->kind = (uint8_t)(k < 0 ? 0 : k);
+		f->block = (uint8_t)block;
+		f->bit = (uint16_t)bit;
+		f->width = (uint16_t)width;
+		for (uint32_t j = 0; j < i; j++)
+			if (!strcmp(t->fields[j].name, f->name)) {
+				error_at(d->sp, "EFUSE_TABLE: two fields are named %s", f->name);
+				bad = 1;
+			}
+	}
+	t->nfields = nf;
+	for (uint32_t i = 0; i < np; i++)
+		t->purposes[i] = text(p, &pv->u.agg.e[i]);
+	t->npurposes = np;
+	/* the protect bits against WR_DIS and RD_DIS */
+	const struct mf_efuse_field *wd = efuse_named(t, "WR_DIS"), *rdf = efuse_named(t, "RD_DIS");
+	int wmax = wd && !wd->block ? wd->width : 0, rmax = rdf && !rdf->block ? rdf->width : 0;
+	for (uint32_t i = 0; i < nb + nf; i++) {
+		const char *name = i < nb ? t->blocks[i].name : t->fields[i - nb].name;
+		int wr = i < nb ? t->blocks[i].wr : t->fields[i - nb].wr;
+		int rd = i < nb ? t->blocks[i].rd : t->fields[i - nb].rd;
+		if (wr >= wmax || rd >= rmax) {
+			error_at(d->sp, "EFUSE_TABLE: %s %s's %s bit %d is not a bit of block 0's %s field (%d "
+				 "bits)", i < nb ? "block" : "field", name, wr >= wmax ? "WR_DIS" : "RD_DIS",
+				 wr >= wmax ? wr : rd, wr >= wmax ? "WR_DIS" : "RD_DIS", wr >= wmax ? wmax : rmax);
+			bad = 1;
+		}
+	}
+	if (!bad)
+		m->efuse = t;
+}
+
 /* IMAGE_DEF (§20.2): the block a boot ROM requires near the image's start.
  * Checked as the RP2350's boot ROM parses a block (datasheet §5.9.3): the
  * start marker, items of 1- or 2-byte sizes in words up to the LAST item
@@ -2616,6 +2763,7 @@ static struct manifest *read_device(struct program *p, struct module *mod, struc
 	read_swd(p, m);
 	read_imagedef(p, m);
 	read_protect(p, m);
+	read_efuse(p, m);
 	read_blocks(p, m);
 	read_aliases(p, m);
 	read_caps(p, m);

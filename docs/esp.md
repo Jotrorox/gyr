@@ -745,3 +745,247 @@ Facts from the sources of §13.1, for `mote fuse`; none is implemented:
   `blink.sh`, appending to `test/hw/esp32c3/secure.board.log`. No board
   has run it. "A signed image accepted by an unfused board" is that run;
   the suite runs the script with `--dry-run`, on the fake ROM loader.
+
+## 14. The eFuse: `mote fuse` (`fuse.c`)
+
+Task 67's first step: `mote fuse --read` dumps the C3's eFuse blocks
+decoded by the manifest, and `mote fuse NAME --dry-run` prints exactly
+what a burn would change. **Nothing is written, and nothing can be**:
+there is no burn mode, no code in the tree that programs an eFuse, and
+the one place a register write leaves mote for an ESP part refuses the
+eFuse controller's window (§14.5). The third step, the burn on a
+sacrificial board, is deferred (§14.6).
+
+### 14.1 Sources
+
+- The *ESP32-C3 Technical Reference Manual*, chapter "eFuse Controller":
+  eleven blocks, BLOCK0 with four backups and no coding scheme, BLOCK1 to
+  BLOCK10 under a Reed-Solomon code; a bit goes from 0 to 1 once and never
+  back; the read registers from `EFUSE_RD_WR_DIS_REG` at 0x6000882C on.
+- esptool 4.8.1 (`pip install esptool==4.8.1`): `espefuse/efuse_defs/
+  esp32c3.yaml`, the field table (name, block, word, bit, length,
+  `wr_dis`, `rd_dis`); `espefuse/efuse/esp32c3/mem_definition.py`, each
+  block's read address, length and protect bits; `fields.py`, the key
+  purposes and their numbers, and which blocks are RS-coded;
+  `efuse/base_fields.py`, what espefuse refuses before a burn (bits that
+  cannot be cleared, a write-protected field, a read-protected one, a
+  second write into an RS-coded block); `esptool/targets/esp32c3.py`'s
+  `read_mac`, the MAC's byte order.
+- ESP-IDF v5.3.1's `components/efuse/esp32c3/esp_efuse_table.csv`
+  (Apache-2.0): the same fields as ESP-IDF's own code reads them.
+
+The table in the manifest (§14.2) states these positions; its
+descriptions are written for it. `test/esp/espefuse.sh` checks the
+table, and the decoding of the fixtures, against esptool (§14.7).
+
+### 14.2 The table
+
+The C3's manifest declares `EFUSE_TABLE` (docs/manifest.md §29,
+`std/hal/devices/esp32c3/efuse.mt`): the controller's register window
+(0x60008800, 0x200 bytes), the eleven blocks with their read addresses
+and words (BLOCK0 and BLOCK1 six, the others eight), each block's
+write- and read-protect bit and whether it is RS-coded, every field of
+esp32c3.yaml (block, first bit within the block, width, kind,
+write- and read-protect bit, a description) and the sixteen key purposes
+by number (`USER` 0, `RESERVED` 1, `XTS_AES_128_KEY` 4,
+`HMAC_DOWN_ALL` 5, `HMAC_DOWN_JTAG` 6, `HMAC_DOWN_DIGITAL_SIGNATURE` 7,
+`HMAC_UP` 8, `SECURE_BOOT_DIGEST0`–`2` 9 to 11; the rest unassigned).
+
+A field's bit b of its block is bit b mod 32 of the block's word b / 32,
+the words in register order; a field that crosses a word is put together
+low bits first. A field's kind says how its value is printed:
+
+| kind | value |
+|---|---|
+| `bool`, `uint` | the number: decimal up to 8 bits, else hexadecimal |
+| `parity` | the number, and whether an odd number of its bits is set (`SPI_BOOT_CRYPT_CNT`: flash encryption on; `SOFT_DIS_JTAG`) |
+| `purpose` | the number and the purpose's name |
+| `bytes` | its bytes in memory order, byte i being bits 8 i to 8 i + 7 of the field (a key block, the user data) |
+| `mac` | the MAC address: the field's bytes in reverse order, `aa:bb:cc:dd:ee:ff` (esptool's `read_mac`) |
+
+`mote fuse --table [--target esp32c3]` prints the table, a line a block
+and a field.
+
+### 14.3 Reading: `mote fuse --read`
+
+    mote fuse --read [--target esp32c3 | PROJECT_DIR | FILE.mt] [--port PATH] [-o DUMP]
+    mote fuse --read --from DUMP [--target esp32c3 | …]
+    mote fuse --table [--target esp32c3 | …]
+
+The part is `--target`'s, else the program's or project's; one whose
+manifest declares no `EFUSE_TABLE` is refused by name. The port is chosen as
+`mote flash`'s (§9: `--port`, `MOTE_PORT`, the only USB CDC port).
+
+From a board: §8.4's steps 1 to 3 (download mode and SYNC; the chip
+identified, a chip that is not the manifest's part refused before
+anything is read; the watchdogs as for a flash, which are not eFuse
+registers), then one READ_REG a word of every block, in the table's
+order, then the reset into the application (§8.3). That is all the
+command sends. `-o DUMP` writes the words read to DUMP:
+
+    # mote fuse: ESP32-C3 eFuse
+    BLOCK0 00000000 00000000 00000000 00000000 00000000 00000000
+    BLOCK1 …
+    …
+
+one line a block, its name and its words as eight hexadecimal digits;
+`#` lines and blank lines are comments. `--from DUMP` reads such a file
+in place of a board: every block of the table once, each with exactly
+its words; anything else is an error naming the line.
+
+The output: a line naming the source, then `blocks:`, a line a block
+(name, read address, words, and `write-protected (WR_DIS n)`,
+`read-protected (RD_DIS n)` when they are), then `fields:`, a line a
+field (name, block, bit, width, value as §14.2, `wp` when its write-
+protect bit is set, `rp` when its block reads as zeros because it is
+read-protected, and its description), then `keys:`, a line per key
+block (its purpose, whether it is empty, write- and read-protected), and
+`security:` (Secure Boot on or off and the digest slots it would
+accept, revoked slots, flash encryption by `SPI_BOOT_CRYPT_CNT`'s
+parity).
+
+Exit codes: 0; 1 for a port, a chip or a dump that is not right; 2 for a
+command line that is not one.
+
+### 14.4 Dry runs: `mote fuse NAME[=VALUE]… --dry-run`
+
+    mote fuse NAME[=VALUE]… --dry-run [--from DUMP | --port PATH] [--target …]
+    mote fuse secure_boot_digestN --key KEY.pem [--block BLOCK_KEYk] --dry-run [--from DUMP | --port PATH]
+
+The eFuse as it is now comes from `--from` or from a board (§14.3); then
+each change is checked and the burn's result printed. A NAME is a field
+of the table, in either case. VALUE is the field's whole new value: a
+number (decimal, `0x…`, `0b…`) for `bool`, `uint` and `parity`; a number
+or a purpose's name for `purpose`; 2 n hexadecimal digits in memory
+order for `bytes`; `aa:bb:cc:dd:ee:ff` for `mac`. A one-bit field
+without `=VALUE` means 1; a wider one needs a value. A value wider than
+the field, the same field twice, an unknown name: refused.
+
+`secure_boot_digestN` (N 0 to 2) is espefuse's `burn_key_digest` as a
+plan: the key's digest (`rsa_sb2_key_digest` of KEY.pem, private or
+public, docs/crypto.md §7.3, the digest `mote crypto key` prints) into a
+key block in its own byte order (byte i of the digest is byte i of the
+block, §13.8), that block's `KEY_PURPOSE_k` set to `SECURE_BOOT_DIGESTN`,
+and both write-protected (`WR_DIS` bit 23 + k for the block, 8 + k for
+the purpose); its read-protect bit stays clear, and the plan says so.
+The block is `--block`'s, else the first key block that is empty, of
+purpose `USER`, and neither write- nor read-protected. A key block that
+already holds that digest under that purpose needs nothing; another
+block with the purpose `SECURE_BOOT_DIGESTN` already is refused.
+
+A change is **refused** when:
+
+- the field is write-protected: its `WR_DIS` bit is set (for a key block
+  or BLOCK1–BLOCK3 the block's bit, which is the field's);
+- its block is read-protected: it reads as zeros, and what is burned in
+  it cannot be known;
+- it would take a bit from 1 to 0 (the message gives the value the field
+  would have to be: the old bits with the new);
+- its block is RS-coded (BLOCK1–BLOCK10) and not empty: the check bytes
+  were burned with its first write, so no bit can be added;
+- the field is not in the table.
+
+A change to the value already there is no change, and is said to be.
+The changes of one run are one burn checked against the eFuse as read
+(a field and the `WR_DIS` bit that protects it can be in the same run,
+as espefuse burns them in one BLOCK0 program). A refused change prints
+`refused:` lines on stderr and no plan, exit 1.
+
+Otherwise the output is: a line naming the source and saying that
+nothing is written, a line a change (`NAME: block B bit b, w bits: old
+-> new`), `the burn would change:` with a line a word that changes
+(block, word, read address, old and new value, the bits set), and the
+consequences: each `WR_DIS` bit the burn sets with every field and block
+it write-protects from then on; each `RD_DIS` bit with the block it
+hides; `SECURE_BOOT_EN` with the digest slots the ROM would accept after
+the burn (none: "nothing would boot") and §13.7's bootloader; a digest
+purpose over an empty key block; a parity field that changes its state.
+Exit 0.
+
+Without `--dry-run` the command is an error, exit 2: `mote fuse:
+burning an eFuse is not implemented: task 67's third step is deferred
+(docs/esp.md §14.6); --dry-run prints what a burn would change`.
+
+### 14.5 Why nothing can be burned
+
+- `src/fuse.c` reads and computes; it calls `esp_read_regs`
+  (`src/flash_esp.h`), which sends §8.4's steps 1 to 3 and READ_REG.
+- `write_reg` in `flash_esp.c`, the only function that sends WRITE_REG,
+  refuses an address in the eFuse controller's window of either chip
+  (0x60008800–0x600089FF on the C3, 0x600B0800–0x600B09FF on the C6),
+  whatever asks for it, before anything is sent.
+- No address of the controller's program, command, configuration or
+  timing registers is in the manifest or in `src/`; §14.6 lists them for
+  the task that will need them.
+- The fake ROM loader serves the eFuse's read registers from a dump
+  (`test_esp --serve --efuse DUMP`) and counts any WRITE_REG into the
+  window, refusing it; `test/fuse.sh` requires that count to be 0 after
+  every read and dry run.
+
+### 14.6 Step three: deferred
+
+The plan: "If the RSA work threatens the phase's end, the third step
+moves to Phase 4 and this task closes at step two with the fence noted."
+It is noted here: steps one and two are done in software (this section,
+§13), and step three, `mote fuse secure_boot_en` and the flash-encryption
+key burned on a board, is not implemented. No fuse is burned on any
+board. What it needs, in order:
+
+1. **The board**: a second C3 SuperMini, not the gate's, its MAC (from
+   `mote fuse --read`) and serial number recorded in
+   `test/hw/esp32c3/fused.md` before anything is burned.
+2. **The bootloader**: a second-stage bootloader built with
+   `CONFIG_SECURE_BOOT_V2_ENABLED`, as a declared blob (§13.7), and the
+   decision whether it enables Secure Boot itself on its first boot (it
+   burns the digest and `SECURE_BOOT_EN`) or `mote fuse` does it before
+   that bootloader is flashed. Either way the flash-encryption key is
+   burned and read-protected first: after Secure Boot no eFuse can be
+   read-protected (§13.8).
+3. **The burn primitive**, from the TRM's "Programming of Parameters":
+   the block's new bits into `EFUSE_PGM_DATA0..7`, for BLOCK1–BLOCK10 the
+   Reed-Solomon check bytes into `EFUSE_PGM_CHECK_VALUE0..2` (an RS
+   encoder over GF(2^8) as espefuse's `reedsolo` computes it, 12 check
+   bytes for 32 data bytes, with its test vectors), `EFUSE_CONF_REG` to
+   the write op code 0x5A5A, `EFUSE_CMD_REG` to the program command with
+   the block number, waiting for it to clear, then the read op code
+   0x5AA5 and the read command to reload the read registers, then the
+   block read back and `EFUSE_RD_RS_ERR0/1` and `EFUSE_RD_REPEAT_ERR0..4`
+   checked; the timing registers (`EFUSE_DAC_CONF`, `EFUSE_WR_TIM_CONF1/2`)
+   set for the clock as the TRM says. This is the code that does not
+   exist, and the write guard of §14.5 stays for every other path.
+4. **The command**: the same plan as `--dry-run` printed first, then the
+   name of every field to be burned typed back before anything is sent;
+   one plan per run; the result read back and compared with the plan.
+5. **The test**: the fake ROM loader's eFuse grows a program path
+   (under test only); on the board, after the burn, `mote fuse --read`
+   shows the plan's bits, a signed image boots, and an unsigned one is
+   refused, which is the evidence the plan asks for.
+
+### 14.7 Tests
+
+- `test_fuse` (`test/unit/test_fuse.c`): the decoder against eFuse
+  words worked out by hand from esp32c3.yaml's positions (a field inside
+  one word, one across two words, KEY_PURPOSE_0 at bit 88, SECURE_BOOT_EN
+  at 116, the MAC's order against `read_mac`'s, a key block's bytes); the
+  dump's reader and its refusals; the burn checks of §14.4 one by one on
+  a hand-made table; the C3's manifest table loaded and spot-checked
+  against esp32c3.yaml's numbers.
+- `test/fuse.sh`: `mote fuse --table` and `--read --from` of the
+  fixtures `test/fuse/*.efuse` (a fresh chip; one with Secure Boot's
+  digest in BLOCK_KEY0, its purpose and protect bits set) against
+  `test/fuse/expected/`; `--read` from the fake ROM loader, its dump
+  equal to the fixture; dry runs: a key purpose, `secure_boot_en`, the
+  digest of `test/crypto/test3072.pem` (the digest the plan prints is the
+  one `mote crypto key` prints), refusals (1 → 0, write-protected,
+  read-protected, an RS block written, an unknown name, too wide), the
+  command without `--dry-run`; the wrong chip refused; and the fake's
+  count of eFuse writes, 0 after every run. `UPDATE=1` rewrites the
+  goldens.
+- `test/esp/espefuse.sh` (not in the suite; skipped with a reason
+  without esptool): every field of esptool's `esp32c3.yaml` against
+  `mote fuse --table`, name, block, bit, width and protect bits, both
+  ways; each block's address and length against `mem_definition.py`;
+  and the fixtures decoded by `espefuse.py --virt summary --format json`
+  (a read-only command, on a copy of the fixture as espefuse's virtual
+  eFuse file) against `mote fuse --read --from`. It burns nothing, not
+  even on espefuse's virtual eFuse.

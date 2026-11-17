@@ -87,6 +87,7 @@ lib_src = files(
   'src/flash_stk500.c',
   'src/flash_uf2.c',
   'src/fmt.c',
+  'src/fuse.c',
   'src/gdbstub.c',
   'src/guard.c',
   'src/inline.c',
@@ -211,6 +212,16 @@ test_esp = executable('test_esp', 'test/unit/test_esp.c',
 )
 test('esp', test_esp,
   args : [meson.project_source_root()],
+  suite : 'unit',
+)
+
+# test_fuse: mote fuse's decoder, dumps and dry-run checks (docs/esp.md §14.7).
+test_fuse = executable('test_fuse', 'test/unit/test_fuse.c',
+  include_directories : inc,
+  link_with : motelib,
+)
+test('fuse', test_fuse,
+  args : [meson.project_source_root() / 'std'],
   suite : 'unit',
 )
 

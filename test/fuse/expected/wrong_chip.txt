@@ -1,0 +1,5 @@
+$ mote fuse --read --target esp32c3 --port PORT
+esp: PORT is in download mode (the USB-Serial-JTAG reset sequence; SYNC answered)
+mote: error: fuse: the chip on PORT is an ESP32-C6 (chip ID 13), and the part is the ESP32-C3: its eFuse was not read
+1 error generated.
+--- exit 1

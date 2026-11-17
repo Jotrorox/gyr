@@ -149,7 +149,6 @@ int cmd_doc(const struct opts *o) { return not_yet(o); }
 int cmd_bench(const struct opts *o) { return not_yet(o); }
 int cmd_prof(const struct opts *o) { return not_yet(o); }
 int cmd_sign(const struct opts *o) { return not_yet(o); }
-int cmd_fuse(const struct opts *o) { return not_yet(o); }
 
 int cmd_host(const struct opts *o) { return not_yet(o); }
 

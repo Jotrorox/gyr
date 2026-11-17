@@ -25,7 +25,8 @@ hardware and images:
   flash    program a device
   debug    GDB/LLDB wrapper that knows ISRs, tasks and registers
   sign     sign a host image (macOS, Windows)
-  fuse     burn one fuse or option byte (asks for confirmation)
+  fuse     an ESP part's eFuse read and decoded (--read, --table), and what a burn
+           would change (NAME[=VALUE]... --dry-run); nothing is burned (docs/esp.md §14)
   crypto   SHA-256 of files, RSA-PSS signatures and Secure Boot V2 signature
            blocks: sha256, key, sign, verify, block, dump-block (docs/crypto.md)
 
@@ -84,6 +85,10 @@ options:
   --mpu           size: the guards' region table and the MPU's registers
   --driver NAME   size: build a driver's examples for each part of its [size]
                   table and check its bytes against the budget
+  --read          fuse: read the eFuse through the ROM loader and decode it
+  --table         fuse: print the manifest's eFuse table
+  --from DUMP     fuse: the eFuse from a dump (-o DUMP of --read), not a board
+  --block NAME    fuse secure_boot_digestN: the key block (default: the first free)
   --script FILE   sim: the script that drives pins and states expectations
   --until TIME    sim: run length (ns, us, ms, s or cycles; default 1s);
                   test: each test's limit (default 1s); flash --monitor:
@@ -127,7 +132,7 @@ options:
                   else the volume found where the system mounts it)
   --probe PATH    flash, debug: the CMSIS-DAP probe (default: $MOTE_PROBE, else
                   the one found in /sys/class/hidraw, Linux)
-  --dry-run       flash: say what would be written, write nothing
+  --dry-run       flash, fuse: say what would be written, write nothing
   --monitor       flash: decode the deferred log from the port (after
                   writing; alone with a .fmt or .hex, or after --dry-run)
   --baud N        flash --monitor: the rate when the log table names none

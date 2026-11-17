@@ -505,3 +505,42 @@ pub struct Protect {
     pub rom_start: u32,
     pub rom_size: u32,
 }
+
+// The part's eFuse as the host reads it through the ROM loader
+// (docs/manifest.md §29, docs/esp.md §14): the controller's register
+// window, the blocks in order (block n is the n-th), every field, and the
+// key purposes by number ("" for an unassigned one). Nothing here says
+// how to write it.
+pub struct Efuse {
+    pub base: u32,
+    pub size: u32,
+    pub blocks: [EfuseBlock],
+    pub fields: [EfuseField],
+    pub purposes: [Str],
+}
+
+// A block: the read register of its first word, its words, the WR_DIS and
+// RD_DIS bits that protect it (-1: none), and whether it is Reed-Solomon
+// coded, so written once.
+pub struct EfuseBlock {
+    pub name: Str,
+    pub addr: u32,
+    pub words: u8,
+    pub wr: i8,
+    pub rd: i8,
+    pub rs: bool,
+}
+
+// A field: its first bit within its block, its width, how its value reads
+// ("bool", "uint", "parity", "purpose", "bytes", "mac"), the WR_DIS and
+// RD_DIS bits that protect it (-1: none), and what it is.
+pub struct EfuseField {
+    pub name: Str,
+    pub block: u8,
+    pub bit: u16,
+    pub width: u16,
+    pub kind: Str,
+    pub wr: i8,
+    pub rd: i8,
+    pub desc: Str,
+}

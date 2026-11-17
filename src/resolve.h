@@ -100,7 +100,7 @@ struct module {
 #define CFG_MAX_PINNED 8
 /* [memory] net (docs/net.md §3): its limits, and the connections of a
  * program without the key (net.mem's CONNECTIONS). */
-#define NET_MAX_CONNECTIONS 32
+#define NET_MAX_CONNECTIONS 128
 #define NET_MAX_SOCKETS 8
 #define NET_MIN_BUF 64
 #define NET_MAX_BUF 16384

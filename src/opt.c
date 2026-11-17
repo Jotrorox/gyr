@@ -1203,6 +1203,16 @@ int pass_mono(struct ir_program *ir)
 		for (uint32_t i = ne; i < ir->nentries; i++)
 			vlog(ir, "mono: bound %s, which only an instance's callees use\n", ir->entries[i]->name);
 	}
+	/* The callbacks the C objects call by name, when only an instance
+	 * calls the extern function that pulls those objects in (a driver's
+	 * start reached through a function over flash and RAM slices,
+	 * docs/cabi.md §6): rooted here, as pass_reach roots the others. */
+	ne = ir->nentries;
+	if (!errors)
+		errors = c_entries(ir, WALK_MONO, &a, &w, &cap, 0);
+	for (uint32_t i = ne; !errors && i < ir->nentries; i++)
+		vlog(ir, "mono: rooted %s, which C calls once an instance's extern calls link it\n",
+		     ir->entries[i]->name);
 	if (errors) {
 		arena_free(&a);
 		return errors;

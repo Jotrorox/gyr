@@ -48,7 +48,7 @@ enum cmd {
 
 #define OPTS_MAX_INPUTS 64
 #define OPTS_MAX_C 128       /* -I and -D of mote cparse, each */
-#define OPTS_MAX_LINK 64     /* mote link's options that take a value (docs/link.md §8) */
+#define OPTS_MAX_LINK 160    /* mote link's options that take a value (docs/link.md §8) */
 
 struct program;
 

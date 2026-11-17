@@ -42,7 +42,10 @@ in that task's spec.
    48 is in.
 3. **The intro puts the radio archives "on the C6"**; tasks 60 and 64
    link the C3's (`libbt.a`, `libphy.a`, `libnet80211.a`, `libpp.a`,
-   `libcoexist.a`). The tasks are right: the C3 is the board.
+   `libcoexist.a`). The tasks are right: the C3 is the board. Done for
+   Wi-Fi in task 64 (docs/wifi.md §2): the C3's `libnet80211.a`,
+   `libpp.a`, `libcoexist.a` and `libcore.a`, which `libnet80211.a` cannot
+   link without.
 4. **Task 62's TAP device** is given to "a simulated C6", whose model
    after task 56 is the HP core without peripherals. Proposal: the
    `NetDevice` model belongs to `sim_rv32.c`'s machine record, and the
@@ -73,6 +76,10 @@ in that task's spec.
    `fetch.sh`): `libbtdm_app.a`, `libphy.a`, `libbtbb.a` of ESP-IDF
    v5.4.1 and the mask ROM's symbol files (`[c] symbols`, docs/link.md
    §11), 1.6 MB; `libcoexist.a` and the Wi-Fi archives stay task 64's.
+   Done for Wi-Fi in task 64 (docs/wifi.md §2, the README's second table,
+   the same `fetch.sh`): `libnet80211.a`, `libpp.a`, `libcore.a` of
+   `esp32-wifi-lib` and `libcoexist.a` of `esp-coex-lib` at ESP-IDF
+   v5.4.1's submodule commits, 1.76 MB.
 
 ## 3. Phase 2's evidence that is still a board away
 

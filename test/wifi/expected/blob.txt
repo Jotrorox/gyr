@@ -1,0 +1,17 @@
+C objects: 82 linked from 11 files
+  esp32c3.rom.ld  37921 bytes  878 symbols  sha256 41b5bff9b2410ef608c048a188944953d25357bdf485344af8d5459cdb29d629
+  esp32c3.rom.eco3.ld  2869 bytes  59 symbols  sha256 da03bcb48016c2c7c4cc776adcf66fb87356787e4c8d4e0ad64d72a2a454696a
+  esp32c3.rom.libgcc.ld  2568 bytes  90 symbols  sha256 5f39f099ad408b7500408684be32f12e0a6b88a7cf2a6457597af81ab485c775
+  esp32c3.rom.newlib.ld  2119 bytes  74 symbols  sha256 5da934f9438f78de8798a637c502e3ec0f7f26bd9b9da38748277d3a659bc462
+  libnet80211.a  1148912 bytes  sha256 9941800cb856ca46e229f975fcf62c6ad503725b7d6ddd8d6349fb8d4bb07f47
+  libpp.a  523058 bytes  sha256 61da73d6fa45106acf22081665ad2d962cf05c8a0a8e11df7e77d1c189730d50
+  libcore.a  4012 bytes  sha256 8660e69ad35c6ae2b64597a243ad8ffa1668c7682f30314793074e21e57b7221
+  libcoexist.a  83930 bytes  sha256 c3325dcc7db68bfb8ee74abf0ea2f83e51ae49ab693b557e0b1924e81a93000f
+  libphy.a  197680 bytes  sha256 accd52c10adcdbd563bbef389fc1955d6e24c4ac1753d2a8a00dc6b8776c91ee
+  libesp_wifi.a  18236 bytes  sha256 2544161b729fa79622992408c7762dc079e63e7492e4e8d17c84ec4f647e7d84
+  libesp_osi.a  10696 bytes  sha256 923bc8ca0eee161ed3c5a1806beb39cd8bb729b3256edfa8edb6b08698c00f8b
+regions:
+  flash 0x42000000  379970 bytes  align 8
+  data  0x3fc80000    7616 bytes  align 8
+  bss   0x3fc81dc0  108592 bytes  align 16
+--- exit 0

@@ -1,0 +1,93 @@
+# The Phase 3 web-server gate on the ESP32-C3 (docs/wifi.md §8): the
+# concept's web server, joined to a WPA2-PSK network by wifi.join in
+# main, over Mote's own TCP/IP (std.net) on the Wi-Fi driver's raw frames:
+# 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive and
+# the 10-second timeout. test/hw/esp32c3/http.sh builds it with the
+# network's name and passphrase in wifi/ (the committed ones are
+# placeholders), flashes it and runs the test client against it.
+[project]
+name = "web"
+
+[target]
+device = "esp32c3"
+
+[std]
+exec = "full"
+
+# 64 connections of the stack's default rings, and the pinned data stack
+# serve's dynamic pool takes its 64 instances from (docs/exec.md §14.9:
+# a static #[pool(64)] would take 64 of the full executor's 32 ready bits)
+[memory]
+net = { connections = 64, rx = "536 B", tx = "536 B" }
+stacks = { conns = "62976 B" }
+
+# The Wi-Fi driver's archives and the PHY, the layer's C halves, the mask
+# ROM's symbol files; the heap the driver allocates from. The paths are
+# this tree's: a project elsewhere names its own copies.
+[c]
+archives = [
+    "../../../../vendor/esp32c3/libnet80211.a",
+    "../../../../vendor/esp32c3/libpp.a",
+    "../../../../vendor/esp32c3/libcore.a",
+    "../../../../vendor/esp32c3/libcoexist.a",
+    "../../../../vendor/esp32c3/libphy.a",
+    "../../../../std/hal/arch/riscv/esp_wifi/c/libesp_wifi.a",
+    "../../../../std/hal/arch/riscv/esp_osi/c/libesp_osi.a",
+]
+symbols = [
+    "../../../../vendor/esp32c3/rom/esp32c3.rom.ld",
+    "../../../../vendor/esp32c3/rom/esp32c3.rom.eco3.ld",
+    "../../../../vendor/esp32c3/rom/esp32c3.rom.libgcc.ld",
+    "../../../../vendor/esp32c3/rom/esp32c3.rom.newlib.ld",
+]
+blob_heap = "96 KB"
+# for `use c.esp_wifi` (docs/bindgen.md §5): the header, ESP-IDF's (the
+# subset under test/cparse/vendor, with its hand-written sdkconfig.h), in
+# the order test/cparse/vendor/config.sh gives them
+headers = [
+    "../../../../std/hal/arch/riscv/esp_wifi/include",
+    "../../../../test/cparse/vendor/hand/esp-idf",
+    "../../../../test/cparse/vendor/esp-idf/components/esp_wifi/include",
+    "../../../../test/cparse/vendor/esp-idf/components/esp_wifi/include/local",
+    "../../../../test/cparse/vendor/esp-idf/components/esp_event/include",
+    "../../../../test/cparse/vendor/esp-idf/components/esp_netif/include",
+    "../../../../test/cparse/vendor/esp-idf/components/esp_common/include",
+    "../../../../test/cparse/vendor/esp-idf/components/log/include",
+    "../../../../test/cparse/vendor/esp-idf/components/esp_system/include",
+    "../../../../test/cparse/vendor/esp-idf/components/esp_hw_support/include",
+    "../../../../test/cparse/vendor/esp-idf/components/esp_hw_support/include/soc",
+    "../../../../test/cparse/vendor/esp-idf/components/esp_rom/include",
+    "../../../../test/cparse/vendor/esp-idf/components/esp_rom/include/esp32c3",
+    "../../../../test/cparse/vendor/esp-idf/components/esp_rom/esp32c3",
+    "../../../../test/cparse/vendor/esp-idf/components/soc/include",
+    "../../../../test/cparse/vendor/esp-idf/components/soc/esp32c3",
+    "../../../../test/cparse/vendor/esp-idf/components/soc/esp32c3/include",
+    "../../../../test/cparse/vendor/esp-idf/components/soc/esp32c3/register",
+    "../../../../test/cparse/vendor/esp-idf/components/hal/include",
+    "../../../../test/cparse/vendor/esp-idf/components/hal/esp32c3/include",
+    "../../../../test/cparse/vendor/esp-idf/components/hal/platform_port/include",
+    "../../../../test/cparse/vendor/esp-idf/components/heap/include",
+    "../../../../test/cparse/vendor/esp-idf/components/riscv/include",
+    "../../../../test/cparse/vendor/esp-idf/components/newlib/platform_include",
+    "../../../../test/cparse/vendor/esp-idf/components/freertos/FreeRTOS-Kernel/include",
+    "../../../../test/cparse/vendor/esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include",
+    "../../../../test/cparse/vendor/esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos",
+    "../../../../test/cparse/vendor/esp-idf/components/freertos/config/include",
+    "../../../../test/cparse/vendor/esp-idf/components/freertos/config/include/freertos",
+    "../../../../test/cparse/vendor/esp-idf/components/freertos/config/riscv/include",
+    "../../../../test/cparse/vendor/esp-idf/components/freertos/esp_additions/include",
+    "../../../../test/cparse/vendor/esp-idf/components/bt/include/esp32c3/include",
+    "../../../../test/cparse/vendor/esp-idf/components/esp_timer/include",
+    "../../../../test/cparse/vendor/esp-idf/components/esp_coex/include",
+    "../../../../test/cparse/vendor/esp-idf/components/esp_phy/include",
+    "../../../../test/cparse/vendor/esp-idf/components/esp_pm/include",
+    "../../../../test/cparse/vendor/esp-idf/components/lwip/include",
+    "../../../../test/cparse/vendor/esp-idf/components/lwip/port/include",
+    "../../../../test/cparse/vendor/esp-idf/components/lwip/lwip/src/include",
+    "../../../../test/cparse/vendor/hand/esp-idf/newlib",
+]
+
+# serve's read_request, respond and respond_fmt are instances of the
+# stream's type and the buffer's size (docs/http.md §7)
+[build]
+mono_budget = 4096

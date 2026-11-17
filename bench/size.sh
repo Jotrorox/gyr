@@ -394,6 +394,33 @@ c3row echo echo.mt
 c3row sensor sht40.mt
 c3row tasks three.mt --exec full
 
+# The web-server gate (Phase 3 task 64, docs/wifi.md §8): the concept's web
+# server on the C3 over the Wi-Fi driver, test/hw/esp32c3/web/web.mt, its
+# mote size lines: the Mote code, the stack's RAM, the blob, the blob heap;
+# into bench/sizes.md, failing when the Mote code grows without UPDATE=1.
+# The plan's line of 12 KB of Mote code is not met (docs/wifi.md §8 says by
+# how much and where); the number only tightens.
+web=$(cd "$root/test/hw/esp32c3/web" && "$MOTE" size --std ../../../../std web.mt 2>"$tmp/err")
+http_mote=$(printf '%s\n' "$web" | awk '$1 == "mote" { print $3 }')
+http_net=$(printf '%s\n' "$web" | awk '$1 == "net" { print $3 }')
+http_blob=$(printf '%s\n' "$web" | awk '$1 == "blob" && $2 == "flash" { print $3 }')
+http_heap=$(printf '%s\n' "$web" | awk '$1 == "blob" && $2 == "heap" { print $3 }')
+http_flash=$(printf '%s\n' "$web" | awk 'NR == 1 && $1 == "flash" { print $2 }')
+if [ -z "$http_mote" ] || [ -z "$http_blob" ] || [ -z "$http_heap" ] || [ -z "$http_net" ]; then
+	echo "size.sh: mote could not size test/hw/esp32c3/web/web.mt:" >&2
+	cat "$tmp/err" >&2
+	exit 2
+fi
+was=$(oldmd http 4)
+if [ -n "$was" ] && [ "$http_mote" -gt "$was" ] && [ "$update" != 1 ]; then
+	echo "size.sh: the web server's Mote code grew from $was to $http_mote bytes; update $md (UPDATE=1 bench/size.sh) in the same commit"
+	fail=1
+elif [ -z "$was" ] && [ "$update" != 1 ]; then
+	echo "size.sh: the web server has no row in $md; UPDATE=1 bench/size.sh adds it"
+	fail=1
+fi
+printf 'http %s %s %s %s %s\n' "$http_mote" "$http_net" "$http_blob" "$http_heap" "$http_flash" >>"$tmp/c3rows"
+
 if [ "$update" = 1 ]; then
 	{
 		echo "# Flash bytes of the five bench programs (bench/size.sh): Mote's image"
@@ -506,6 +533,21 @@ if [ "$update" = 1 ]; then
 		echo "| \`c3_echo\` | UART echo with ring buffer, the receiver asleep on its interrupt | $(c3 echo 2) | $(c3 echo 3) | \`mote size --target esp32c3 echo.mt\` |"
 		echo "| \`c3_sensor\` | log_temp: the SHT40 driver on I2C0, the log on the USB-Serial-JTAG console | $(c3 sensor 2) | $(c3 sensor 3) | \`mote size --target esp32c3 sht40.mt\` |"
 		echo "| \`c3_tasks\` | 3 cooperative tasks + 2 ISRs on the full executor | $(c3 tasks 2) | $(c3 tasks 3) | \`mote size --target esp32c3 --exec full three.mt\` |"
+		h() { awk -v c="$1" '$1 == "http" { print $c }' "$tmp/c3rows"; }
+		echo
+		echo "## The web-server gate"
+		echo
+		echo "Phase 3 task 64 (docs/wifi.md §8): the concept's web server on the ESP32-C3,"
+		echo "\`test/hw/esp32c3/web/web.mt\`, joined to a WPA2-PSK network by \`wifi.join\` and"
+		echo "serving 64 connections over Mote's own TCP/IP on the Wi-Fi driver's frames. The"
+		echo "columns are \`mote size\`'s lines: the Mote code (the image less the linked C"
+		echo "objects), the stack's RAM at 64 connections, the blob's flash (Espressif's"
+		echo "archives and the layer's C halves) and its heap; the whole image's flash beside"
+		echo "them. The plan's line is 12 KB of Mote code; it is not met (docs/wifi.md §8)."
+		echo
+		echo "| | program | Mote code | line | stack's RAM | blob | blob heap | flash | measured by |"
+		echo "|---|---|---:|---:|---:|---:|---:|---:|---|"
+		echo "| \`http\` | the web server: 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive, the 10 s timeout | $(h 2) | 12288 (not met) | $(h 3) | $(h 4) | $(h 5) | $(h 6) | \`mote size web.mt\` in \`test/hw/esp32c3/web\` |"
 	} >"$md"
 	echo "size.sh: wrote $md"
 fi

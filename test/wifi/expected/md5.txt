@@ -1,0 +1,4 @@
+std/hal/arch/riscv/esp_wifi/c/idf/wifi_os_adapter.h: 66dd6c8; in libnet80211.a: yes; c/wifi.c's MD5_OSI: 66dd6c8
+std/hal/arch/riscv/esp_wifi/c/idf/esp_wifi_driver.h: b795284; in libnet80211.a: yes; c/wifi.c's MD5_SUPPLICANT: b795284
+test/cparse/vendor/esp-idf/components/esp_wifi/include/esp_wifi_crypto_types.h: 80e5949; in libnet80211.a: yes; c/wifi.c's MD5_CRYPTO: 80e5949
+--- exit 0

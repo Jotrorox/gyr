@@ -60,7 +60,9 @@ fn heap_refuses_what_does_not_fit() {
 
 #[test]
 fn heap_table_full_gives_the_whole_block() {
-    o.heap_init(&mut H, 8 * 200)
+    // room for the table's blocks and 104 units more
+    let units = o.HEAP_BLOCKS as u32 + 104
+    o.heap_init(&mut H, 8 * units)
     var i: usize = 0
     while i < o.HEAP_BLOCKS - 1 {
         assert(o.alloc(&mut H, 8) != 0)
@@ -69,6 +71,6 @@ fn heap_table_full_gives_the_whole_block() {
     assert(H.n == o.HEAP_BLOCKS)
     // no entry left to split with: the rest, 8 * 105 bytes, as one block
     let last = o.alloc(&mut H, 8)
-    assert(last == 8 * 95 + 1)
-    assert(H.used == 8 * 200 && o.alloc(&mut H, 8) == 0)
+    assert(last == 8 * (o.HEAP_BLOCKS as u32 - 1) + 1)
+    assert(H.used == 8 * units && o.alloc(&mut H, 8) == 0)
 }

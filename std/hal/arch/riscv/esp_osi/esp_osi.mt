@@ -1,5 +1,6 @@
 // The blob OS layer (docs/blob_osi.md): the operating system Espressif's
-// BLE controller expects, over the full executor. The controller
+// BLE controller and Wi-Fi driver expect (docs/wifi.md §3.1), over the
+// full executor. The controller
 // (vendor/esp32c3/libbtdm_app.a) is handed a table of function pointers,
 // struct osi_funcs_t, and does everything an OS does for it through that
 // table: tasks, semaphores, mutexes, queues, interrupts, malloc and free,
@@ -85,6 +86,7 @@ static var HEAP: o.Heap = o.EMPTY_HEAP
 static var SEMS: o.Sems = o.NO_SEMS
 static var QUEUES: o.Queues = o.NO_QUEUES
 static var THREADS: o.Threads = o.NO_THREADS
+static var GROUPS: o.Groups = o.NO_GROUPS
 
 // The threads to resume, a bit each (bit id - 1), and run()'s wake-up.
 static var RUNNABLE: u32 = 0
@@ -197,7 +199,7 @@ fn block(kind: u8, on: u32, ms: u32, until: u32) -> bool {
 // ---- semaphores and mutexes --------------------------------------------------------
 
 #[c_callback]
-fn mote_osi_sem_new(max: u32, init: u32) -> u32 {
+pub fn mote_osi_sem_new(max: u32, init: u32) -> u32 {
     mote_osi_mask()
     let id = o.sem_new(&mut SEMS, max, init)
     mote_osi_unmask()
@@ -213,7 +215,7 @@ fn mote_osi_sem_free(id: u32) {
 
 // 1: taken; 0: not within ms milliseconds.
 #[c_callback]
-fn mote_osi_sem_take(id: u32, ms: u32) -> i32 {
+pub fn mote_osi_sem_take(id: u32, ms: u32) -> i32 {
     let until = deadline(ms)
     loop {
         mote_osi_mask()
@@ -229,7 +231,7 @@ fn mote_osi_sem_take(id: u32, ms: u32) -> i32 {
 
 // 1: given; 0: the count was at its max. In an ISR too.
 #[c_callback]
-fn mote_osi_sem_give(id: u32) -> i32 {
+pub fn mote_osi_sem_give(id: u32) -> i32 {
     mote_osi_mask()
     let ok = o.sem_give(&mut SEMS, id)
     let bits = if ok { o.waiters(&mut THREADS, o.W_SEM, id) } else { 0 }
@@ -280,10 +282,15 @@ fn mote_osi_queue_slot(id: u32, recv: u32, ms: u32) -> i32 {
 
 // The item is copied: counted in or out, the other side's waiters woken,
 // interrupts unmasked.
+// recv 2: a send to the front (mote_osi_queue_front's slot).
 #[c_callback]
 fn mote_osi_queue_done(id: u32, recv: u32) {
-    o.queue_done(&mut QUEUES, id, recv != 0)
-    let bits = o.waiters(&mut THREADS, if recv != 0 { o.W_SEND } else { o.W_RECV }, id)
+    if recv == 2 {
+        o.queue_front_done(&mut QUEUES, id)
+    } else {
+        o.queue_done(&mut QUEUES, id, recv != 0)
+    }
+    let bits = o.waiters(&mut THREADS, if recv == 1 { o.W_SEND } else { o.W_RECV }, id)
     mote_osi_unmask()
     wake(bits)
 }
@@ -454,3 +461,190 @@ fn mote_osi_lp_to_hus(cycles: u32, corr: u32) -> u64 { o.lp_to_hus(cycles, corr)
 
 #[c_callback]
 fn mote_osi_hus_to_lp(hus: u32) -> u32 { o.hus_to_lp(hus) }
+
+// ---- what only the Wi-Fi driver's table asks for (docs/wifi.md §3.1) ----------------
+
+// A recursive mutex is a semaphore of max 1 with an owner and a depth:
+// the thread holding it (its id plus one; 1 outside every thread) takes
+// it again without waiting, and gives it back when the depth is 0.
+static var OWNER: [u8; o.SEMS] = [0; o.SEMS]
+static var DEPTH: [u8; o.SEMS] = [0; o.SEMS]
+
+#[c_callback]
+fn mote_osi_rmutex_take(id: u32, ms: u32) -> i32 {
+    if id == 0 || id > o.SEMS as u32 {
+        return 0
+    }
+    let k = id as usize - 1
+    let me = esp_osi_thread() as u8 + 1
+    if DEPTH[k] != 0 && OWNER[k] == me {
+        DEPTH[k] +%= 1
+        return 1
+    }
+    if mote_osi_sem_take(id, ms) != 1 {
+        return 0
+    }
+    OWNER[k] = me
+    DEPTH[k] = 1
+    1
+}
+
+// 1: given (or one level fewer); 0: not this thread's.
+#[c_callback]
+fn mote_osi_rmutex_give(id: u32) -> i32 {
+    if id == 0 || id > o.SEMS as u32 {
+        return 0
+    }
+    let k = id as usize - 1
+    if DEPTH[k] == 0 || OWNER[k] != esp_osi_thread() as u8 + 1 {
+        return 0
+    }
+    DEPTH[k] -= 1
+    if DEPTH[k] != 0 {
+        return 1
+    }
+    OWNER[k] = 0
+    mote_osi_sem_give(id)
+}
+
+// The slot of a send to the front, as mote_osi_queue_slot gives a send's:
+// masked, or -1 unmasked; mote_osi_queue_done(id, 2) counts it in.
+#[c_callback]
+fn mote_osi_queue_front(id: u32, ms: u32) -> i32 {
+    let until = deadline(ms)
+    loop {
+        mote_osi_mask()
+        if let Some(off) = o.queue_front_slot(&QUEUES, id) {
+            return off as i32
+        }
+        if !block(o.W_SEND, id, ms, until) {
+            return -1
+        }
+    }
+}
+
+#[c_callback]
+fn mote_osi_queue_waiting(id: u32) -> u32 { o.queue_count(&QUEUES, id) }
+
+#[c_callback]
+fn mote_osi_group_new() -> u32 {
+    mote_osi_mask()
+    let id = o.group_new(&mut GROUPS)
+    mote_osi_unmask()
+    id
+}
+
+#[c_callback]
+fn mote_osi_group_free(id: u32) {
+    mote_osi_mask()
+    o.group_free(&mut GROUPS, id)
+    mote_osi_unmask()
+}
+
+// The bits after setting: every thread waiting on the group tests its
+// wait again. In an ISR too.
+#[c_callback]
+fn mote_osi_group_set(id: u32, bits: u32) -> u32 {
+    mote_osi_mask()
+    let v = o.group_change(&mut GROUPS, id, bits, 0)
+    let w = o.waiters(&mut THREADS, o.W_GROUP, id)
+    mote_osi_unmask()
+    wake(w)
+    v
+}
+
+// The bits before clearing (xEventGroupClearBits's answer).
+#[c_callback]
+fn mote_osi_group_clear(id: u32, bits: u32) -> u32 {
+    mote_osi_mask()
+    let v = o.group_change(&mut GROUPS, id, 0, 0)
+    let _ = o.group_change(&mut GROUPS, id, 0, bits)
+    mote_osi_unmask()
+    v
+}
+
+// Waits up to ms for the bits (all, or any): the bits seen when the wait
+// was met (cleared when `clear`), or those there are when it timed out.
+#[c_callback]
+fn mote_osi_group_wait(id: u32, bits: u32, clear: u32, all: u32, ms: u32) -> u32 {
+    let until = deadline(ms)
+    loop {
+        mote_osi_mask()
+        if let Some(v) = o.group_take(&mut GROUPS, id, bits, all != 0, clear != 0) {
+            mote_osi_unmask()
+            return v
+        }
+        if !block(o.W_GROUP, id, ms, until) {
+            mote_osi_mask()
+            let v = o.group_change(&mut GROUPS, id, 0, 0)
+            mote_osi_unmask()
+            return v
+        }
+    }
+}
+
+// Each thread's own semaphore (max 1, empty at first), made when it first
+// asks; index 0 is the one outside every thread.
+static var THREAD_SEM: [u32; o.THREADS + 1] = [0; o.THREADS + 1]
+
+#[c_callback]
+fn mote_osi_thread_sem() -> u32 {
+    let me = esp_osi_thread() as usize
+    if me > o.THREADS {
+        return 0
+    }
+    if THREAD_SEM[me] == 0 {
+        THREAD_SEM[me] = mote_osi_sem_new(1, 0)
+    }
+    THREAD_SEM[me]
+}
+
+// The calling thread sleeps ms milliseconds (a tick is one); outside a
+// thread nothing can sleep, and it returns at once.
+#[c_callback]
+fn mote_osi_delay(ms: u32) {
+    let until = deadline(ms)
+    loop {
+        mote_osi_mask()
+        if !block(o.W_DELAY, 0, if ms == 0 { 1 } else { ms }, until) {
+            return
+        }
+    }
+}
+
+#[c_callback]
+fn mote_osi_block_size(off: u32) -> u32 {
+    mote_osi_mask()
+    let n = o.block_size(&HEAP, off)
+    mote_osi_unmask()
+    n
+}
+
+#[c_callback]
+fn mote_osi_heap_free() -> u32 {
+    mote_osi_mask()
+    if HEAP.n == 0 {
+        o.heap_init(&mut HEAP, esp_osi_heap_size())
+    }
+    let n = HEAP.size - HEAP.used
+    mote_osi_unmask()
+    n
+}
+
+// The executor's microseconds, which wrap every 71 minutes, as 64 bits
+// (esp_timer_get_time): the driver asks often enough to see each wrap.
+static var TIME_HI: u32 = 0
+static var TIME_LAST: u32 = 0
+
+#[c_callback]
+fn mote_osi_time_us() -> u64 {
+    mote_osi_mask()
+    let now = event.now()
+    if now < TIME_LAST {
+        TIME_HI +%= 1
+    }
+    TIME_LAST = now
+    let t = ((TIME_HI as u64) << 32) | now as u64
+    mote_osi_unmask()
+    t
+}

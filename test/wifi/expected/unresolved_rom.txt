@@ -1,0 +1,30 @@
+--- stderr
+mote: error: 26 undefined symbols in the C objects linked:
+  WIFI_EVENT: wanted by libnet80211.a(ieee80211_api.o)
+  coex_pti_print: wanted by libphy.a(phy_debug.o)
+  coexist_printf: wanted by libcoexist.a(coexist_api.o), libcoexist.a(coexist_api.o), libcoexist.a(coexist_scheme.o), libcoexist.a(coexist_core.o) and 3 more
+  free: wanted by libpp.a(hal_crypto.o)
+  hexstr2bin: wanted by libnet80211.a(ieee80211_ioctl.o)
+  ieee80211_init_mesh_assoc_ie: wanted by libnet80211.a(ieee80211_mesh_quick.o)
+  ieee80211_vnd_mesh_quick_get: wanted by libnet80211.a(ieee80211_ioctl.o)
+  ieee80211_vnd_mesh_quick_set: wanted by libnet80211.a(ieee80211_ioctl.o)
+  ieee80211_vnd_mesh_roots_get: wanted by libnet80211.a(ieee80211_ioctl.o)
+  ieee80211_vnd_mesh_roots_set: wanted by libnet80211.a(ieee80211_ioctl.o)
+  mesh_clear_parent_candidate: wanted by libnet80211.a(ieee80211_ioctl.o)
+  mesh_get_parent_candidate: wanted by libnet80211.a(ieee80211_ioctl.o)
+  mesh_get_parent_monitor_config: wanted by libnet80211.a(ieee80211_ioctl.o)
+  mesh_get_rssi_threshold: wanted by libnet80211.a(ieee80211_ioctl.o)
+  mesh_set_ie_crypto_config: wanted by libnet80211.a(ieee80211_ioctl.o)
+  mesh_set_parent_candidate: wanted by libnet80211.a(ieee80211_ioctl.o)
+  mesh_set_parent_monitor_config: wanted by libnet80211.a(ieee80211_ioctl.o)
+  mesh_set_rssi_threshold: wanted by libnet80211.a(ieee80211_ioctl.o)
+  mesh_sta_auth_expire_time: wanted by libnet80211.a(ieee80211_proto.o)
+  net80211_printf: wanted by libnet80211.a(ieee80211_api.o), libnet80211.a(ieee80211_supplicant.o)
+  phy_enter_critical: wanted by libphy.a(phy_track.o)
+  phy_exit_critical: wanted by libphy.a(phy_track.o)
+  phy_printf: wanted by libphy.a(phy_feature.o), libphy.a(phy_rfpll.o), libphy.a(phy_tx_gain.o), libphy.a(phy_track.o) and 4 more
+  pp_printf: wanted by libpp.a(wdev.o)
+  puts: wanted by libnet80211.a(ieee80211_api.o), libcoexist.a(coexist_api.o)
+  sprintf: wanted by libnet80211.a(ieee80211_nvs.o), libphy.a(phy_debug.o)
+1 error generated.
+--- exit 1

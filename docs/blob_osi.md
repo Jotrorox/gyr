@@ -39,6 +39,12 @@ The plan's fallback, ESP-IDF's own OSI linked as one more archive, is not
 taken: the table is 58 entries over objects the full executor carries
 (§4, §5), and ESP-IDF's would bring FreeRTOS with it.
 
+Task 64 hands the same layer to the Wi-Fi driver, whose table is
+`wifi_osi_funcs_t` (docs/wifi.md §3): its threads, semaphores and queues
+are these, and the layer grew what that table asks for beyond the
+controller's (event groups, recursive mutexes, a thread's own semaphore,
+delays, 64-bit time, a send to a queue's front).
+
 ## 2. The blobs (docs/phase3.md §2.7)
 
 `vendor/esp32c3/` holds, beside the bootloader of task 57, each with its
@@ -76,7 +82,14 @@ osi.mt` lists them. None is linked into `mote`.
 
 What Mote cannot write because it is pointers, built once by
 `c/build.sh` (clang, rv32imc, ilp32) into `libesp_osi.a` and committed;
-`llvm-ar D` makes the archive the same bytes on every machine.
+`llvm-ar D` makes the archive the same bytes on every machine. Its
+members (task 64 split the first in two, so that the Wi-Fi driver's
+programs link the threads without the controller's table, docs/wifi.md
+§3.6): `esp_osi.o` (the threads, the queue slot's copy, the heap's
+pointers, what libphy.a wants, and the functions the Wi-Fi table's
+`wifi.c` shares: `esp_osi_task_create`, `_task_delete`, `_yield`,
+`_in_isr`, `_malloc`, `_free`, `_queue_xfer`), `bt.o` (the controller's
+table and interrupt slots, `esp_osi_register`), `vhci.o`.
 
 - **The table** `mote_osi_funcs` in ESP-IDF's layout; each entry an
   adapter that turns the controller's pointers into numbers and calls a
@@ -177,20 +190,29 @@ docs/rv32.md §4.1).
 Plain tables with no executor, interrupt or C, so `mote test` runs them
 (`std/hal/arch/riscv/esp_osi/tests/`, 13 tests on the C3's machine):
 
-1. **The heap**: first fit over a table of at most `HEAP_BLOCKS` (96)
-   blocks covering the heap without a gap; sizes and offsets multiples of
+1. **The heap**: first fit over a table of at most `HEAP_BLOCKS` (256
+   since task 64: the Wi-Fi driver keeps more allocations live; 96
+   before) blocks covering the heap without a gap; sizes and offsets multiples of
    8 (the ilp32 ABI's largest alignment); free merges with free
-   neighbours; a split that would need a 97th entry gives the whole block.
+   neighbours; a split that would need one entry more gives the whole block.
    `used`, `peak` and `fails` (`esp_osi.heap_used()` …) are what `mote
    size` cannot know. The heap's size is the link's `mote_blob_heap_size`.
-2. **Semaphores** (`SEMS` = 24): counting from `init` up to `max`; a
-   mutex is a semaphore of max 1 that starts given (ESP-IDF's
-   `xSemaphoreCreateMutex` is not recursive).
+2. **Semaphores** (`SEMS` = 32, 24 before task 64): counting from
+   `init` up to `max`; a mutex is a semaphore of max 1 that starts given
+   (ESP-IDF's `xSemaphoreCreateMutex` is not recursive; the Wi-Fi table's
+   recursive mutexes keep an owner and a depth beside it, docs/wifi.md
+   §3.1). `block_size` gives a used block's size (a realloc's copy).
 3. **Queues** (`QUEUES` = 8): a ring of `len` items of `item` bytes in
    the heap; `queue_slot` gives the offset the next send writes or the
-   next receive reads, `queue_done` counts it.
+   next receive reads, `queue_done` counts it; `queue_front_slot` and
+   `queue_front_done` a send to the front, `queue_count` the items
+   waiting (the Wi-Fi table's, docs/wifi.md §3.1).
+3a. **Event groups** (`GROUPS` = 4, the Wi-Fi table's): 24 bits each;
+   `group_change` sets and clears, `group_take` meets a wait for all or
+   any of some bits, clearing them when asked.
 4. **Threads** (`THREADS` = 4): what each waits for (a semaphore, a
-   queue's room or items), until when; `waiters` gives and clears the
+   queue's room or items, an event group's bits, only its timeout), until
+   when; `waiters` gives and clears the
    threads blocked on an object.
 5. **The rest**: the low-power clock's conversions (bt.c's, on the 40 MHz
    crystal divided to 1 MHz: `LP_US` = 2^19, `LP_FRAC` = 19), xorshift32

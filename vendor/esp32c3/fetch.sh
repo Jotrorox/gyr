@@ -1,9 +1,10 @@
 #!/bin/sh
-# Downloads the BLE controller's files of vendor/esp32c3/README.md again,
-# from the commits it names, into a temporary directory, checks each
-# against the SHA-256 there, and copies it here (docs/blob_osi.md §2);
-# the mask ROM's ELF file from esp-rom-elfs's release archive, the archive
-# and the member each checked (docs/sim_esp.md §14).
+# Downloads the BLE controller's and the Wi-Fi driver's files of
+# vendor/esp32c3/README.md again, from the commits it names, into a
+# temporary directory, checks each against the SHA-256 there, and copies
+# it here (docs/blob_osi.md §2, docs/wifi.md §2); the mask ROM's ELF file
+# from esp-rom-elfs's release archive, the archive and the member each
+# checked (docs/sim_esp.md §14).
 # Needs curl; not in the suite. `sh vendor/esp32c3/fetch.sh --check`
 # only compares what is here with the downloads.
 set -eu
@@ -12,6 +13,8 @@ check=0
 [ "${1:-}" = --check ] && check=1
 BT=https://raw.githubusercontent.com/espressif/esp32c3-bt-lib/aaf54a5f7e122db70b4a7ff02d2617858d43f649
 PHY=https://raw.githubusercontent.com/espressif/esp-phy-lib/aa6bac1e0a83ea70fa3f03a72041efddaeb7b898
+WIFI=https://raw.githubusercontent.com/espressif/esp32-wifi-lib/3b8d9c40491730667c835dcbb03e1c224ba19941
+COEX=https://raw.githubusercontent.com/espressif/esp-coex-lib/bd19cd56bc0831a33d1fcad338f32859f6fd7d45
 IDF=https://raw.githubusercontent.com/espressif/esp-idf/4c2820d377d1375e787bcef612f0c32c1427d183/components/esp_rom/esp32c3/ld
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/motevendor.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
@@ -45,6 +48,10 @@ get "$IDF/esp32c3.rom.eco3.ld" rom/esp32c3.rom.eco3.ld da03bcb48016c2c7c4cc776ad
 get "$IDF/esp32c3.rom.eco3_bt_funcs.ld" rom/esp32c3.rom.eco3_bt_funcs.ld 6670aade1ba313d0bb037627b1717b15579f3ae7f4ff528e220488021468bb37
 get "$IDF/esp32c3.rom.libgcc.ld" rom/esp32c3.rom.libgcc.ld 5f39f099ad408b7500408684be32f12e0a6b88a7cf2a6457597af81ab485c775
 get "$IDF/esp32c3.rom.newlib.ld" rom/esp32c3.rom.newlib.ld 5da934f9438f78de8798a637c502e3ec0f7f26bd9b9da38748277d3a659bc462
+get "$WIFI/esp32c3/libnet80211.a" libnet80211.a 9941800cb856ca46e229f975fcf62c6ad503725b7d6ddd8d6349fb8d4bb07f47
+get "$WIFI/esp32c3/libpp.a" libpp.a 61da73d6fa45106acf22081665ad2d962cf05c8a0a8e11df7e77d1c189730d50
+get "$WIFI/esp32c3/libcore.a" libcore.a 8660e69ad35c6ae2b64597a243ad8ffa1668c7682f30314793074e21e57b7221
+get "$COEX/esp32c3/libcoexist.a" libcoexist.a c3325dcc7db68bfb8ee74abf0ea2f83e51ae49ab693b557e0b1924e81a93000f
 get "$BT/LICENSE" LICENSE cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
 # the mask ROM: one member of the release archive
 ROMELFS=https://github.com/espressif/esp-rom-elfs

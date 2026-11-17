@@ -283,7 +283,7 @@ pub fn try_write(s: &mut TcpStream, data: &[u8]) -> Result<usize, Error> {
 
 // Writes from the caller's buffer: waits for room, copies what fits and
 // gives how much (at least one byte of a buffer that has any).
-pub async fn write(s: &mut TcpStream, data: &[u8]) -> Result<usize, Error> {
+pub async fn write_some(s: &mut TcpStream, data: &[u8]) -> Result<usize, Error> {
     loop {
         let t = mem.tcb(s.i as usize)
         t.txw = t.txw | event.me()
@@ -295,11 +295,22 @@ pub async fn write(s: &mut TcpStream, data: &[u8]) -> Result<usize, Error> {
     }
 }
 
-// Writes all of data, waiting for room as often as it takes.
+// Writes all of data, waiting for room as often as it takes: std.stream's
+// write (docs/http.md §2), which std.http calls with whole responses.
+pub async fn write(s: &mut TcpStream, data: &[u8]) -> Result<(), Error> {
+    var done: usize = 0
+    while done < data.len() {
+        done += (await s.write_some(&data[done..]))?
+    }
+    Ok(())
+}
+
+// The same, by its older name (its own loop: a wrapper would be one more
+// state machine in every program that calls it).
 pub async fn write_all(s: &mut TcpStream, data: &[u8]) -> Result<(), Error> {
     var done: usize = 0
     while done < data.len() {
-        done += (await s.write(&data[done..]))?
+        done += (await s.write_some(&data[done..]))?
     }
     Ok(())
 }

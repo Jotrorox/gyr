@@ -496,6 +496,25 @@ sequences, the watchdog writes, the bootloader blob and the blink image
 do on silicon what the sources of docs/esp.md §0 say. `--monitor` from a
 board waits for a Mote program for the part (task 56).
 
+### 2. The web-server gate: 64 connections for ten minutes
+
+    MOTE_WIFI_SSID=… MOTE_WIFI_PSK=… test/hw/esp32c3/http.sh [-p PORT]
+
+Phase 3, task 64 (docs/wifi.md §9). Wire an SHT40 to SDA GPIO5, SCL
+GPIO6, 3V3 and GND; have a WPA2-PSK access point the host also reaches
+(the host and the board on one network, the host able to open 64 TCP
+connections to the board). The script copies `esp32c3/web/` with the
+network's name and passphrase in its `wifi/` (they never go into the
+tree), flashes it, reads the console until the server logs `up
+A.B.C.D`, runs the test client (`esp32c3/http_host.c`, built with `cc`)
+for ten minutes against that address and writes `esp32c3/http.log`,
+which `check_http.sh` checks. Commit the log.
+
+**Not run on a board yet**: no board was attached. `http.sh --dry-run`
+(in the suite) runs the same server with 64 clients on the C3's
+simulator over std.net's loopback device, and the client against its
+own stand-in, each log checked by `check_http.sh`.
+
 ## Self-tests over USB alone (`selftest.sh`)
 
 A Pico 2 (or a Pico, `-P rp2040`) on its USB cable and nothing else: no

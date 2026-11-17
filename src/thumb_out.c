@@ -1743,7 +1743,9 @@ static void print_guard(const struct thumb_image *img, FILE *out)
 void thumb_print_size(const struct thumb_image *img, FILE *out)
 {
 	thumb_print_bar(img, out);
+	cabi_print_mote(img->clink, thumb_flash_size(img), img->data_size + img->bss_size + img->ramtext_size, out);
 	print_net(img, out);
+	cabi_print_blob(img->clink, out);   /* docs/wifi.md §8 */
 	print_guard(img, out);
 	arena a = {0};
 	struct row *rows = arena_alloc(&a, (img->nfns + img->nstatics + 3) * sizeof *rows);

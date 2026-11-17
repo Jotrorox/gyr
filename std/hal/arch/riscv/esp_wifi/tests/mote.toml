@@ -1,0 +1,9 @@
+# The Wi-Fi station's link logic under `mote test` (docs/wifi.md §7): the
+# receive ring, and the supplicant's glue against a mock driver that plays
+# the AP, on rv32noa, the test part with the ESP32-C3's ISA, where a failed
+# assertion reports itself (docs/blob_osi.md §8). No blob, no executor.
+[target]
+device = "rv32noa"
+
+[build]
+mono_budget = 4096

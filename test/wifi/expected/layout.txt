@@ -1,0 +1,73 @@
+struct <anon 13>: size 12, align 4
+       0       int8_t rssi
+       4       wifi_auth_mode_t authmode
+       8       uint8_t rssi_5g_adjustment
+typedef wifi_scan_threshold_t = struct <anon 13>: size 12, align 4
+struct <anon 18>: size 184, align 4
+       0       uint8_t ssid[32]
+      32       uint8_t password[64]
+      96       wifi_scan_method_t scan_method
+     100       _Bool bssid_set
+     101       uint8_t bssid[6]
+     107       uint8_t channel
+     108       uint16_t listen_interval
+     112       wifi_sort_method_t sort_method
+     116       wifi_scan_threshold_t threshold
+     128       wifi_pmf_config_t pmf_cfg
+     130.0 :1  uint32_t rm_enabled
+     130.1 :1  uint32_t btm_enabled
+     130.2 :1  uint32_t mbo_enabled
+     130.3 :1  uint32_t ft_enabled
+     130.4 :1  uint32_t owe_enabled
+     130.5 :1  uint32_t transition_disable
+     132.0 :26 uint32_t reserved
+     136       wifi_sae_pwe_method_t sae_pwe_h2e
+     140       wifi_sae_pk_mode_t sae_pk_mode
+     144       uint8_t failure_retry_cnt
+     145.0 :1  uint32_t he_dcm_set
+     145.1 :2  uint32_t he_dcm_max_constellation_tx
+     145.3 :2  uint32_t he_dcm_max_constellation_rx
+     145.5 :1  uint32_t he_mcs9_enabled
+     145.6 :1  uint32_t he_su_beamformee_disabled
+     145.7 :1  uint32_t he_trig_su_bmforming_feedback_disabled
+     146.0 :1  uint32_t he_trig_mu_bmforming_partial_feedback_disabled
+     146.1 :1  uint32_t he_trig_cqi_feedback_disabled
+     148.0 :22 uint32_t he_reserved
+     151       uint8_t sae_h2e_identifier[32]
+typedef wifi_sta_config_t = struct <anon 18>: size 184, align 4
+struct <anon 37>: size 41, align 1
+       0       uint8_t ssid[32]
+      32       uint8_t ssid_len
+      33       uint8_t bssid[6]
+      39       uint8_t reason
+      40       int8_t rssi
+typedef wifi_event_sta_disconnected_t = struct <anon 37>: size 41, align 1
+struct <anon 81>: size 152, align 8
+       0       wifi_osi_funcs_t *osi_funcs
+       4       wpa_crypto_funcs_t wpa_crypto_funcs
+      48       int static_rx_buf_num
+      52       int dynamic_rx_buf_num
+      56       int tx_buf_type
+      60       int static_tx_buf_num
+      64       int dynamic_tx_buf_num
+      68       int rx_mgmt_buf_type
+      72       int rx_mgmt_buf_num
+      76       int cache_tx_buf_num
+      80       int csi_enable
+      84       int ampdu_rx_enable
+      88       int ampdu_tx_enable
+      92       int amsdu_tx_enable
+      96       int nvs_enable
+     100       int nano_enable
+     104       int rx_ba_win
+     108       int wifi_task_core_id
+     112       int beacon_max_len
+     116       int mgmt_sbuf_num
+     120       uint64_t feature_caps
+     128       _Bool sta_disconnected_pm
+     132       int espnow_max_encrypt_num
+     136       int tx_hetb_queue_num
+     140       _Bool dump_hesigb_enable
+     144       int magic
+typedef wifi_init_config_t = struct <anon 81>: size 152, align 8
+--- exit 0

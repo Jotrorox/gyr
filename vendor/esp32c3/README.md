@@ -93,7 +93,7 @@ Espressif; there is no source to them.
 ## Not here
 
 `libcoexist.a` (the Wi-Fi coexistence scheduler): a BLE-only link pulls
-nothing from it. The Wi-Fi archives are task 64's.
+nothing from it. The Wi-Fi archives are below (task 64).
 
 # The mask ROM itself, for the simulator
 
@@ -134,3 +134,37 @@ open-source. You can use the ELF files in this repository under the terms
 of Apache License 2.0, provided in the file LICENSE", the ELF files being
 the licence's "Object" form; the third-party libraries the ROM includes
 are listed in ESP-IDF's COPYRIGHT page (ROM source code copyrights).
+
+# The Wi-Fi driver: Espressif's archives
+
+Phase 3, task 64 (docs/wifi.md §2). The ESP32-C3's Wi-Fi as ESP-IDF
+v5.4.1 links it for a station (`components/esp_wifi/CMakeLists.txt`'s
+blobs `core`, `net80211`, `pp`, and `components/esp_coex`'s `coexist`),
+for a project to name in `[c] archives` beside `libphy.a` and the ROM
+symbol files above; each file's hash goes into that project's
+`mote.lock`. Nothing here is linked into `mote`. `fetch.sh` downloads
+them again with the others.
+
+| file | repository, path | commit | bytes | SHA-256 |
+|---|---|---|---|---|
+| `libnet80211.a` | https://github.com/espressif/esp32-wifi-lib `esp32c3/libnet80211.a` | `3b8d9c40491730667c835dcbb03e1c224ba19941` | 1148912 | `9941800cb856ca46e229f975fcf62c6ad503725b7d6ddd8d6349fb8d4bb07f47` |
+| `libpp.a` | the same, `esp32c3/libpp.a` | the same | 523058 | `61da73d6fa45106acf22081665ad2d962cf05c8a0a8e11df7e77d1c189730d50` |
+| `libcore.a` | the same, `esp32c3/libcore.a` | the same | 4012 | `8660e69ad35c6ae2b64597a243ad8ffa1668c7682f30314793074e21e57b7221` |
+| `libcoexist.a` | https://github.com/espressif/esp-coex-lib `esp32c3/libcoexist.a` | `bd19cd56bc0831a33d1fcad338f32859f6fd7d45` | 83930 | `c3325dcc7db68bfb8ee74abf0ea2f83e51ae49ab693b557e0b1924e81a93000f` |
+
+1 759 912 bytes in all. The commits are the submodules of ESP-IDF tag
+`v5.4.1` (`components/esp_wifi/lib` and `components/esp_coex/lib`),
+fetched 2026-11-17. `libcore.a` is one member (`misc_nvs.o`: the
+driver's log levels and its NVS cache, which `nvs_enable = 0` leaves
+unused) that `libnet80211.a` cannot link without. Not taken from
+`esp32-wifi-lib`: `libmesh.a` (ESP-MESH: the few functions of it that
+`ieee80211_ioctl.o` names are refusals in the layer's C half,
+docs/wifi.md §3), `libespnow.a`, `libsmartconfig.a`, `libwapi.a`.
+
+## Licence
+
+Both repositories license these files under the Apache License 2.0 with
+the same `LICENSE` file as ESP-IDF, the one beside this README (its
+SHA-256 above, compared byte for byte with the copies in
+`esp32-wifi-lib` and `esp-coex-lib` at the commits above). The archives
+are prebuilt by Espressif; there is no source to them.

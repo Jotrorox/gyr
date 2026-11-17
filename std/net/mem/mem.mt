@@ -11,7 +11,7 @@
 // The constants below are the values without mote.toml; the compiler
 // puts mote.toml's in their place (as it does `[std] tick`).
 
-// TCP connections that exist at a time, in every state (1 to 32).
+// TCP connections that exist at a time, in every state (1 to 128).
 pub const CONNECTIONS: usize = 4
 
 // A connection's receive buffer, which is its largest window, and its

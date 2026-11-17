@@ -70,3 +70,17 @@ Not gated yet: the C3's lines come with the beacon (task 61).
 | `c3_echo` | UART echo with ring buffer, the receiver asleep on its interrupt | 1112 | 66720 | `mote size --target esp32c3 echo.mt` |
 | `c3_sensor` | log_temp: the SHT40 driver on I2C0, the log on the USB-Serial-JTAG console | 2016 | 67632 | `mote size --target esp32c3 sht40.mt` |
 | `c3_tasks` | 3 cooperative tasks + 2 ISRs on the full executor | 3789 | 69392 | `mote size --target esp32c3 --exec full three.mt` |
+
+## The web-server gate
+
+Phase 3 task 64 (docs/wifi.md §8): the concept's web server on the ESP32-C3,
+`test/hw/esp32c3/web/web.mt`, joined to a WPA2-PSK network by `wifi.join` and
+serving 64 connections over Mote's own TCP/IP on the Wi-Fi driver's frames. The
+columns are `mote size`'s lines: the Mote code (the image less the linked C
+objects), the stack's RAM at 64 connections, the blob's flash (Espressif's
+archives and the layer's C halves) and its heap; the whole image's flash beside
+them. The plan's line is 12 KB of Mote code; it is not met (docs/wifi.md §8).
+
+| | program | Mote code | line | stack's RAM | blob | blob heap | flash | measured by |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| `http` | the web server: 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive, the 10 s timeout | 80128 | 12288 (not met) | 79137 | 378128 | 98304 | 465612 | `mote size web.mt` in `test/hw/esp32c3/web` |

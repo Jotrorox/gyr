@@ -1,18 +1,18 @@
 --- stderr
-mote.toml:9:23: error: [memory] net: connections must be a number from 1 to 32, not 33
-   9 | net = { connections = 33, sockets = 9, window = 4, rx = 536, tx = "536" }
-     |                       ^~
-mote.toml:9:37: error: [memory] net: sockets must be a number from 1 to 8, not 9
-   9 | net = { connections = 33, sockets = 9, window = 4, rx = 536, tx = "536" }
-     |                                     ^
-mote.toml:9:40: error: unknown key 'window' in [memory] net; expected connections, rx, tx, sockets or udp
-   9 | net = { connections = 33, sockets = 9, window = 4, rx = 536, tx = "536" }
-     |                                        ^~~~~~
-mote.toml:9:57: error: [memory] net: rx must be a size from 64 B to 16384 B, as in rx = "536 B", not 536
-   9 | net = { connections = 33, sockets = 9, window = 4, rx = 536, tx = "536" }
-     |                                                         ^~~
-mote.toml:9:67: error: [memory] net: tx must be a size from 64 B to 16384 B, as in tx = "536 B", not "536"
-   9 | net = { connections = 33, sockets = 9, window = 4, rx = 536, tx = "536" }
-     |                                                                   ^~~~~
+mote.toml:9:23: error: [memory] net: connections must be a number from 1 to 128, not 129
+   9 | net = { connections = 129, sockets = 9, window = 4, rx = 536, tx = "536" }
+     |                       ^~~
+mote.toml:9:38: error: [memory] net: sockets must be a number from 1 to 8, not 9
+   9 | net = { connections = 129, sockets = 9, window = 4, rx = 536, tx = "536" }
+     |                                      ^
+mote.toml:9:41: error: unknown key 'window' in [memory] net; expected connections, rx, tx, sockets or udp
+   9 | net = { connections = 129, sockets = 9, window = 4, rx = 536, tx = "536" }
+     |                                         ^~~~~~
+mote.toml:9:58: error: [memory] net: rx must be a size from 64 B to 16384 B, as in rx = "536 B", not 536
+   9 | net = { connections = 129, sockets = 9, window = 4, rx = 536, tx = "536" }
+     |                                                          ^~~
+mote.toml:9:68: error: [memory] net: tx must be a size from 64 B to 16384 B, as in tx = "536 B", not "536"
+   9 | net = { connections = 129, sockets = 9, window = 4, rx = 536, tx = "536" }
+     |                                                                    ^~~~~
 5 errors generated.
 --- exit 1

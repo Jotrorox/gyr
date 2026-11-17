@@ -81,7 +81,9 @@ pub trait Stream {
 Dispatch is static (docs/bytes.md §6.1): a type implements the trait by
 having `read`, `write` and `close` in its own module with itself as the
 first parameter. `std.net`'s `TcpStream` (task 62) becomes one by those
-three functions; `std.test.pipe.Pipe` is one; a host's socket will be.
+three functions (its `write` writes all of the data since task 64; its
+partial copy, which cut every response longer than the send ring, is
+`write_some`, docs/net.md §9; `test/http/gate/` is the case); `std.test.pipe.Pipe` is one; a host's socket will be.
 The trait lives in a module of its own, below both `std.http` and
 `std.net`, so that neither needs the other. (doc.pdf's tree has `io/`
 with Read and Write traits at Tier 1; `io` is the comptime interpreter's

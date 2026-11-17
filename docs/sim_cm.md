@@ -71,6 +71,7 @@ description from a **machine record**, UTF-8 text, one statement per line,
 | `pins NAME...` | the pins, in order (at most `CM_MAX_PINS` = 32) | none |
 | `irq N NAME` | the name of external interrupt N (below 64), for scripts and the trace | none |
 | `mirror NAME OF` | region NAME holds region OF's bytes again at its own address (both declared before, of one size, neither a mirror already), with its own cost and cache: the ESP32-C3's flash windows and SRAM buses (docs/sim_esp.md §2.1) | none |
+| `maskrom FILE SHA256 REGION...` | the part's mask ROM: the ELF file `mote sim --rom` loads into the regions named (read-only, declared before; their mirrors count too) when its SHA-256 is the one given (docs/sim_esp.md §14) | none |
 
 A machine's cores may also be RV32 cores, or one of each kind: the
 statements `arch rv32 …`, `core N …`, `irqc`, `timing`, `irqs` and

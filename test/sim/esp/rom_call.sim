@@ -1,0 +1,15 @@
+# mote: sim rom_call.hex --std ../../../std --target esp32c3 --rom ../../../vendor/esp32c3/rom/esp32c3_rev3_rom.elf
+# The mask ROM loaded (docs/sim_esp.md §14): memcpy through the jump table
+# copies the program's two words (0x11223344, 0x55667788) and returns its
+# destination; a5 and a6 are the first word of the ROM's .rodata (file
+# offset 0x5DC00 of esp32c3_rev3_rom.elf, 0x01000100, read with
+# llvm-readelf and od) through drom1 and rom1; a7 is s_ticks_per_us's
+# initial value, 40 (the 40 MHz crystal; .data_ets_delay, file offset
+# 0x62BD4). The report counts the one call into the ROM.
+expect a0 0x3fc80100
+expect a3 0x11223344
+expect a4 0x55667788
+expect a5 0x01000100
+expect a6 0x01000100
+expect a7 40
+expect stop break

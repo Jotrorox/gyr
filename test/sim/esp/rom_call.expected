@@ -1,0 +1,9 @@
+stop      break at 0x42000080
+time      1492 cycles (9.325 us), 746 executed, 0 asleep (0.000 us)
+maskrom   esp32c3_rev3_rom.elf: 32 sections, 393802 bytes; 1 calls into it, 26 instructions executed there
+  rom     memcpy                           0x40000358 (jump table) 1
+stack     core 0: 0 bytes
+GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
+SYSTEM    cpu 80000000 Hz, apb 80000000 Hz
+expect    7 met
+--- exit 0

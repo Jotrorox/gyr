@@ -18,6 +18,11 @@ memory
   iram       0x40380000, 393216 bytes, rwx, cost 1, the bytes of dram
   irom       0x42000000, 4194304 bytes, rx, cost 1, miss 168 per 32-byte line
   rtc_sram   0x50000000, 8192 bytes, rwx, cost 1
+  rom0       0x40000000, 262144 bytes, rx, cost 1
+  rom1       0x40040000, 131072 bytes, rx, cost 1
+  drom1      0x3FF00000, 131072 bytes, r, cost 1, the bytes of rom1
+mask rom
+  esp32c3_rev3_rom.elf, sha256 19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c, in rom0 rom1 drom1
 blocks
   UART0      espuart  0x60000000, 256 bytes, cost 1, irq 21, unit 0, signal 6
   GPIO       espgpio  0x60004000, 4096 bytes, cost 1, irq 16, pins 22

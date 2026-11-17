@@ -1674,3 +1674,26 @@ The ESP32-C3's is `std/hal/devices/esp32c3/efuse.mt`, from the sources of
 docs/esp.md §14.1 (the fact is not named `EFUSE`: that is the part's
 interrupt source of the controller, a `Wake`). `mote fuse --table`
 prints it.
+
+## 30. The mask ROM: `MASK_ROM` (Phase 3, task 60)
+
+`MASK_ROM: MaskRom` (`hal.device.MaskRom { file, sha256, regions }`) is
+the part's mask ROM as the simulator loads it (docs/sim_esp.md §14). The
+program does not carry it; a program whose link places symbols in the ROM
+(`[c] symbols`, docs/link.md §11) calls into it, and `mote sim` loads it
+for that program.
+
+- `file`: the vendor's ELF file of the ROM, a file name (no directory,
+  at most `MF_MAX_ROM_FILE` = 47 bytes), which `mote sim` looks for in
+  `vendor/PART/rom/` beside the standard library unless `--rom` names
+  another;
+- `sha256`: its SHA-256, 64 lower-case hexadecimal digits; a file with
+  another digest is refused;
+- `regions: [Str]`: the regions of MEMORY its code and constants fill,
+  read-only, none a mirror, among MEMORY's first 32 (a mirror of one,
+  MIRRORS, is the same bytes and counts too).
+
+Each rule broken is an error at the constant. The machine of the
+manifest (§24.5) carries them as its `maskrom` (`mote sim --target PART
+--manifest` prints the line). The ESP32-C3's is Espressif's
+`esp32c3_rev3_rom.elf` in `rom0` and `rom1` (vendor/esp32c3/README.md).

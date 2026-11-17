@@ -375,6 +375,42 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 				continue;
 			}
 			m->regions[ri].mirror = (uint8_t)(oi + 1);
+		} else if (word_is(&l, a, b, "maskrom")) {
+			/* maskrom FILE SHA256 REGION...: the mask ROM's ELF file and the
+			 * regions it fills (docs/sim_esp.md §14) */
+			char sha[72], rn[16];
+			int bad = name_tok(&l, m->maskrom_file, sizeof m->maskrom_file) != 0 ||
+				  name_tok(&l, sha, sizeof sha) != 0 || strlen(sha) != 64 ||
+				  cms_maskrom_sha(sha, m->maskrom_sha) != 0;
+			m->maskrom_regions = 0;
+			while (!bad && simc_token(&l, 1, &c, &e)) {
+				int ri = -1;
+				if (e - c >= sizeof rn) {
+					bad = 1;
+					break;
+				}
+				memcpy(rn, l.text + c, e - c);
+				rn[e - c] = '\0';
+				for (int k = 0; k < m->nregions && k < 32; k++)
+					if (m->regions[k].kind == CM_MEM_ROM && !m->regions[k].mirror &&
+					    !strcmp(m->regions[k].name, rn))
+						ri = k;
+				if (ri < 0)
+					bad = 1;
+				else
+					m->maskrom_regions |= 1u << ri;
+			}
+			if (bad || !m->maskrom_regions) {
+				error_at(stmt, "maskrom FILE SHA256 REGION... (a file name, its SHA-256 as 64 "
+					 "hexadecimal digits, and read-only regions declared before)");
+				m->maskrom_file[0] = '\0';
+				continue;
+			}
+			for (int k = 0; k < m->nregions && k < 32; k++)
+				if (m->regions[k].kind != CM_MEM_PERIPH && m->regions[k].mirror &&
+				    (m->maskrom_regions >> (m->regions[k].mirror - 1) & 1))
+					m->maskrom_regions |= 1u << k;
+			continue;
 		} else if (word_is(&l, a, b, "pins")) {
 			int bad = 0;
 			while (simc_token(&l, 1, &c, &e)) {
@@ -399,7 +435,7 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 		} else {
 			error_at(simc_span(&l, a, b), "unknown statement '%.*s' (version, machine, arch, fpu, mpu, clock, "
 				 "cores, cpuid, nvic, boot, systick-ref, region, periph, pins, irq; core, irqc, "
-				 "timing, irqs, entry; mirror)",
+				 "timing, irqs, entry; mirror, maskrom)",
 				 (int)(b - a), l.text + a);
 			continue;
 		}
@@ -537,6 +573,16 @@ void cm_machine_print(FILE *out, const struct cm_machine *m)
 			fprintf(out, ", miss %u per %u-byte line", r->miss, r->line);
 		if (r->mirror)
 			fprintf(out, ", the bytes of %s", m->regions[r->mirror - 1].name);
+		fputc('\n', out);
+	}
+	if (m->maskrom_file[0]) {
+		fprintf(out, "maskrom   %s, sha256 ", m->maskrom_file);
+		for (int k = 0; k < 32; k++)
+			fprintf(out, "%02x", m->maskrom_sha[k]);
+		fprintf(out, ", in");
+		for (int k = 0; k < m->nregions && k < 32; k++)
+			if (m->maskrom_regions >> k & 1)
+				fprintf(out, " %s", m->regions[k].name);
 		fputc('\n', out);
 	}
 	if (m->npins) {
@@ -1050,6 +1096,7 @@ void cms_report(struct cms *s, FILE *out)
 	fmt_time(s, c0->asleep, b, sizeof b);
 	fprintf(out, "time      %" PRIu64 " cycles (%s), %" PRIu64 " executed, %" PRIu64 " asleep (%s)\n",
 		s->now, a, c0->cycles, c0->asleep, b);
+	cms_maskrom_report(s, out);
 	if (s->booted_rom)
 		fprintf(out, "boot      the boot ROM's start: the second stage's CRC-32 0x%08" PRIx32 " checked, "
 			"%" PRIu32 " bytes copied to 0x%08" PRIx32 " and called with lr 0\n", s->stage2_crc,

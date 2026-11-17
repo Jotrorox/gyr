@@ -1,0 +1,10 @@
+# A record whose maskrom statement names a region that is not read-only
+# (docs/sim_esp.md §14).
+version 1
+machine bad
+arch rv32
+clock 1000000
+boot 0x10000000
+region flash 0x10000000 0x10000 rx
+region sram 0x20000000 0x8000 rwx
+maskrom rom.elf 0000000000000000000000000000000000000000000000000000000000000000 sram

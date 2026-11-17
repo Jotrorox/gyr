@@ -128,7 +128,9 @@ for f in $(find . -name '*.mt' | sort); do
 		fi
 		continue
 	fi
-	if ! printf '%s\n' "$ir" | grep -q '^fn .*) .*\(main\|start\)\( \|$\)\|^fn .*) main\|^task .*, main$'; then
+	# (grep reads it all: -q would stop early, and printf write into a
+	# closed pipe on a long IR)
+	if ! printf '%s\n' "$ir" | grep '^fn .*) .*\(main\|start\)\( \|$\)\|^fn .*) main\|^task .*, main$' >/dev/null; then
 		library=$((library + 1))
 		continue
 	fi
@@ -162,10 +164,11 @@ for f in $(find . -name '*.mt' | sort); do
 		continue
 	fi
 	# A project that links a vendor's mask-ROM symbol files ([c] symbols,
-	# docs/link.md §11) calls code in the part's ROM, which the simulator
-	# does not hold (docs/blob_osi.md): built, not run.
-	if [ -f "$dir/mote.toml" ] && grep -q '^symbols *=' "$dir/mote.toml"; then
-		echo "built, not run: calls the part's mask ROM (a [c] symbols file), which the simulator does not hold" >>"$reasons"
+	# docs/link.md §11) calls code in the part's ROM: on the ESP32-C3 the
+	# simulator loads it (its manifest's MASK_ROM, docs/sim_esp.md §14);
+	# the test parts have none, so there it is built, not run.
+	if [ "$part" != esp32c3 ] && [ -f "$dir/mote.toml" ] && grep -q '^symbols *=' "$dir/mote.toml"; then
+		echo "built, not run: calls a mask ROM, which the $part does not have" >>"$reasons"
 		continue
 	fi
 	# shellcheck disable=SC2086

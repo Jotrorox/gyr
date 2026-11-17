@@ -1,0 +1,14 @@
+# A record whose mask ROM is a file that is no ELF executable (its SHA-256
+# is maskrom.hex's), refused when loaded (docs/sim_esp.md §14).
+version 1
+machine maskrom-bad
+arch rv32 zb
+irqc xh3irq
+irqs 52
+timing hazard3
+clock 1000000
+boot 0x10000000
+region rom 0x00000000 0x1000 rx
+region flash 0x10000000 0x10000 rx
+region sram 0x20000000 0x8000 rwx
+maskrom maskrom.hex 1b81979b47a6b277503ba46c29d1ce7135681b7c0c86f7a5dd5134582cc2a160 rom

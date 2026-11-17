@@ -1,0 +1,4 @@
+--- stderr
+mote: error: tiny_rom.elf: section .data, 4 bytes at 0x20007000, is in neither the mask ROM's regions nor a region of RAM of the maskrom-small
+1 error generated.
+--- exit 2

@@ -260,6 +260,12 @@ struct cm_machine {
 	uint8_t rom;
 	uint32_t rom_at, rom_table, rom_flags;
 	uint8_t rom_magic[3];
+	/* The part's mask ROM (docs/sim_esp.md §14): the ELF file a run that
+	 * calls into it loads, by name and SHA-256, and the regions it fills
+	 * (a bit per region index, their mirrors included); "": none. */
+	char maskrom_file[48];
+	uint8_t maskrom_sha[32];
+	uint32_t maskrom_regions;
 	uint32_t cpuid;
 	uint32_t systick_ref;     /* processor cycles per SysTick reference tick (0: none) */
 	uint8_t nregions;
@@ -450,6 +456,11 @@ int cms_load_regions(struct cms *s, uint32_t file);
 /* Copies n bytes to memory at addr (any memory region; for tests).
  * Returns 0, or -1 when a byte is in no memory region. */
 int cms_load_bytes(struct cms *s, uint32_t addr, const uint8_t *b, uint32_t n);
+/* The part's mask ROM (sim_rom.c, docs/sim_esp.md §14): the n bytes of the
+ * ELF file at path checked against the machine's maskrom_sha and placed;
+ * 0, or -1 after errors. A SHA-256 as 64 hexadecimal digits: 0, or -1. */
+int cms_load_maskrom(struct cms *s, const char *path, const uint8_t *b, size_t n);
+int cms_maskrom_sha(const char *hex, uint8_t out[32]);
 /* The reset of docs/sim_cm.md §4: core 0 starts from the vector table at
  * the boot address (its initial SP and reset vector); the others are
  * held. When the machine has a second stage and the image holds it, core

@@ -168,14 +168,14 @@ enable bit; the slots are atomics, read by `esp_osi.interrupt(source)`,
 `#[isr_safe]`, which calls `esp_osi_isr(slot)` for each enabled slot of
 the source. The ISRs are `isr/isr.mt`'s: `BT_MAC`, `BT_BB`, `RWBT`,
 `RWBLE` (sources 4, 5, 7, 8), part of a program when it calls
-`isr.bind()` (`esp_ble.start()` does). On the ESP32-C3 the RV32 backend
-refuses `#[isr]` until it routes the interrupt matrix (Phase 3 task 56b).
+`isr.bind()` (`esp_ble.start()` does); the RV32 backend routes each
+through the interrupt matrix to a CPU line (Phase 3 task 56b,
+docs/rv32.md §4.1).
 
 ## 5. The objects (`objects/objects.mt`)
 
 Plain tables with no executor, interrupt or C, so `mote test` runs them
-(`std/hal/arch/riscv/esp_osi/tests/`, 13 tests on rv32noa, the test part
-with the C3's ISA):
+(`std/hal/arch/riscv/esp_osi/tests/`, 13 tests on the C3's machine):
 
 1. **The heap**: first fit over a table of at most `HEAP_BLOCKS` (96)
    blocks covering the heap without a gap; sizes and offsets multiples of
@@ -214,11 +214,20 @@ ESP-IDF v5.4.1's `esp_bt_controller_init` and `_enable`, in order:
 `isr.bind()`; the modem's power domain on, its common clocks on
 (`0x78078F`), its blocks reset once (`MODEM_RESET_FIELD_WHEN_PU`,
 `0x2A1F`), out of isolation; `btdm_controller_rom_data_init`; the OS
-table; the low-power clock on the main crystal divided by 40; the
-controller initialised with `config()`; the PHY
-(`register_chipv7_phy` with ESP-IDF's C3 init data at the default 20 dBm
-and a full calibration); the controller enabled for BLE; the VHCI
-callbacks. Each step's refusal is an `Error`.
+table (`osi.register()`, which first tells the ROM's `ets_delay_us`, an
+entry of the table, the CPU clock with the ROM's
+`ets_update_cpu_frequency`, as ESP-IDF's startup does: the ROM's data
+hold the crystal's 40 MHz until then); the low-power clock on the main
+crystal divided by 40; the controller initialised with `config()`; the
+PHY (`register_chipv7_phy` with ESP-IDF's C3 init data at the default
+20 dBm and a full calibration); the controller enabled for BLE; the VHCI
+callbacks. Each step's refusal is an `Error`. A refusal after the
+controller is initialised takes it down again, as ESP-IDF's error path
+does (`bt_controller_deinit_internal`): `btdm_controller_deinit` (after
+`btdm_controller_disable` once it is enabled), which deletes the
+controller's task before `run()` has resumed it (`start()` runs on
+main's stack without yielding) and gives its heap back, all but the
+task's stack (§4).
 
 ### 6.2 `Vhci`, the transport
 
@@ -233,7 +242,8 @@ A build for the simulator names `libphy_stub.a` (`c/phy_stub.c`) in
 place of `libphy.a` and `libbtbb.a`: it defines what the controller and
 `start()` call of them, and its `register_chipv7_phy` returns -1, so
 `start()` gives `Error.NoRadio` there: the point where the blob needs
-the radio.
+the radio. `test/blob_osi/sim/` runs that on the simulated C3 with its
+mask ROM (docs/sim_esp.md §14): §9 says what runs.
 
 ## 7. `drivers.ble` and `hal.traits.Hci`
 
@@ -253,15 +263,16 @@ typed `Advertiser` over it, legacy advertising (Core 5.4 Vol 4 Part E):
   non-zero status is `Status(code)`, eight events that answer nothing are
   `BadEvent`.
 - The encoders are plain functions. `std/drivers/ble/tests/hci.mt` (10
-  tests on rv32noa) checks every command's bytes against the
+  tests on the C3's machine) checks every command's bytes against the
   specification's layout, the AD structures, the events, and the
   Advertiser's sequences and refusals against a mock controller: the
   paths that need no radio.
 
 `std/drivers/ble/examples/advertise.mt` advertises `mote-temp` with a
 counter; its project names the archives, the symbol files, the heap and
-the headers. It type-checks and its link resolves; it builds once the
-C3's interrupts do (task 56b).
+the headers. It builds (task 56b routed the C3's interrupts) for the
+board, with the real PHY; `test/blob_osi/sim/main.mt` is its path with
+the stub PHY and a console log, for the simulator.
 
 ## 8. Tests
 
@@ -273,29 +284,49 @@ C3's interrupts do (task 56b).
   it by name, no symbol undefined), `size/` (`mote size`, `--unsafe` and
   `mote stack` of the C3 image with the controller and the heap),
   `heap/`, `heap_rv32/`, `bindgen/` (`use c.NAME` on an ESP part),
-  `test/types/ok_c_leaf.mt`, `err_c_leaf_place.mt`.
-- `mote test std/hal/arch/riscv/esp_osi`, `mote test std/drivers/ble`.
+  `test/types/ok_c_leaf.mt`, `err_c_leaf_place.mt`; `sim/` (the
+  controller initialised on the simulated C3 up to the stub PHY, §9:
+  `main.run.sim`, the console's log and the report's calls into the mask
+  ROM), and `rom_missing` of `run.sh` (the ROM's file not found).
+- `mote test std/hal/arch/riscv/esp_osi`, `mote test std/drivers/ble`,
+  on the C3's own machine (`test/testing/esp32c3.mt` shows a failure is
+  reported there).
 - `test/hw/esp32c3/ble.sh [--dry-run] [-p PORT]`: the board run (a
   phone's scanner lists mote-temp); `--dry-run` checks the example and
   its link and prints what the board run does.
 
-## 9. What is open
+## 9. The simulator's run, and what is open
 
-- **The simulator's init.** A C3 program that registers the table and
-  calls `btdm_controller_init` builds (`test/blob_osi/size/`), and on
-  `mote sim` stops at the controller's first ROM call (`memcpy` at
-  0x40000358): the C3's machine has no mask ROM (docs/sim_esp.md).
-  What it takes: the ROM's contents (Espressif publishes them as ELF
-  files, `esp-rom-elfs`, Apache-2.0: `esp32c3_rev3_rom.elf`, 556 332
-  bytes, its text at 0x40000000 and its data's initial values below
-  0x3FCE0000) loaded into the machine, the BLE core's registers modelled
-  or stubbed as far as the ROM's init reads them, and the full
-  executor on the C3 (task 56b) for `run()`; then `start()` against
-  `libphy_stub.a` gives `NoRadio`.
+**The simulator's init** (`sh test/golden.sh … test/blob_osi/sim`,
+`test/blob_osi/sim/main.run.expected`). With the mask ROM loaded
+(docs/sim_esp.md §14), `main.mt` spawns `osi.run()`, logs and calls
+`start()`, which runs ESP-IDF's sequence of §6.1 against Espressif's
+archive and the ROM: the modem's power and clocks, the ROM's data,
+`ets_update_cpu_frequency(160)`, the OS table, the low-power clock, and
+`btdm_controller_init`, which makes the controller's task in the blob
+heap (22 600 bytes at most). The stub PHY then reports no radio, the
+controller is taken down again (4 096 bytes, the task's stack, stay
+used), `start()` gives `NoRadio` and the console log says so; main waits,
+the core asleep. 35 calls into the ROM, 3 313 instructions there; the
+peripherals the init touches are the ones the machine models (RTC_CNTL
+and APB_CTRL for the modem's power and clocks, SYSTEM, TIMG0, SYSTIMER,
+the interrupt matrix, the USB-Serial-JTAG): no register of the radio.
+
+That is the furthest honest point, and it is where the plan puts it.
+Taken further (the controller's task resumed without the PHY's refusal),
+the task reads the MAC from the eFuse and then programs the BLE core at
+0x60031000 (the first store at 0x60031204), which is the radio's own
+digital block: Espressif documents none of its registers and the
+simulator models none of them. The example as built for the board (the
+real `libphy.a`, `libbtbb.a`) goes further still inside
+`btdm_controller_init`: the baseband's `bt_set_chn` sets RF registers at
+0x6000E0C4. Neither is modelled; a run that reaches them stops with a
+bus error naming the address.
+
+**Open.**
+
 - **The board.** `test/hw/esp32c3/ble.sh` on a SuperMini; the PHY's init
   data and the modem's power-up are ESP-IDF's, unchecked on a board.
 - **The C6.** The layer is the C6's too; its part file and archives
   (`libble_app.a`, a different controller, task 64's neighbour) are not
   written.
-- `mote test` on the C3's own machine does not report a failed
-  assertion (it runs out of cycles), so the tests run on rv32noa.

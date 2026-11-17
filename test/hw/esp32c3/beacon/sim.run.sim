@@ -1,0 +1,14 @@
+# mote: sim --std ../../../../std --frames sim.mt
+# The beacon's sample task in the simulator (docs/beacon.md §4): the mock
+# SHT40 at 0x44 on GPIO6/GPIO7 reads 22.5 degrees C, then 23.25 from 7 s;
+# a reading every 5 s (the 8.3 ms the SHT40 measures, polled, and the
+# 5 s wait), its Sample advertised through the stub controller and
+# written COBS-framed on the USB-Serial-JTAG console, decoded with
+# --frames: five frames of 13 bytes, seq 0 to 4, the temperature as
+# q<8,8> little-endian (22.5 = 0x1680, 23.25 = 0x1740), the node's name
+# "c3-desk" behind its length.
+until 21s
+i2c GPIO6 GPIO7
+sht40 0x44 22.5 40
+at 7s: sht40 0x44 23.25 41
+expect sht40 0x44 reads 5

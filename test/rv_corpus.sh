@@ -164,7 +164,10 @@ for f in $(find . -name '*.mt' | sort); do
 	# A project that links a vendor's mask-ROM symbol files ([c] symbols,
 	# docs/link.md §11) calls code in the part's ROM, which the simulator
 	# does not hold (docs/blob_osi.md): built, not run.
-	if [ -f "$dir/mote.toml" ] && grep -q '^symbols *=' "$dir/mote.toml"; then
+	# (its project's mote.toml: beside it, or above its src/)
+	toml=$dir/mote.toml
+	[ -f "$toml" ] || toml=${dir%/src}/mote.toml
+	if [ -f "$toml" ] && grep -q '^symbols *=' "$toml"; then
 		echo "built, not run: calls the part's mask ROM (a [c] symbols file), which the simulator does not hold" >>"$reasons"
 		continue
 	fi

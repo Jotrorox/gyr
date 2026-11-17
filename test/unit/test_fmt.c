@@ -177,6 +177,72 @@ static void test_read_and_decode(void)
 	arena_free(&a);
 }
 
+/* Frames (docs/fmt.md §6.1): COBS and CRC-8/SMBUS as docs/bytes.md §7
+ * defines them. "123456789" has the CRC 0xF4 (the check value of
+ * CRC-8/SMBUS); bytes 1..253 have 0x46 (by Python's bitwise CRC, not by
+ * mote's), so with it they are 254 bytes with no zero: one run of code
+ * 0xFF. */
+static char *decode_frames(const uint8_t *b, size_t n, struct fmt_decoder *d)
+{
+	char *buf = NULL;
+	size_t len = 0;
+	FILE *f = open_memstream(&buf, &len);
+	fmt_decoder_init(d, NULL, f, "> ");
+	fmt_decoder_frames(d);
+	for (size_t i = 0; i < n; i++)
+		fmt_decoder_feed(d, b[i], (uint64_t)i * 1000000u);
+	fmt_decoder_finish(d, (uint64_t)n * 1000000u);
+	fclose(f);
+	return buf;
+}
+
+static void test_frames(void)
+{
+	static uint8_t s[600];
+	size_t n = 0;
+	static const uint8_t check[] = {0x0B, '1', '2', '3', '4', '5', '6', '7', '8', '9', 0xF4, 0x00};
+	memcpy(s + n, check, sizeof check), n += sizeof check;
+	static const uint8_t zero[] = {0x01, 0x01, 0x01, 0x00};   /* data {0}, CRC 0: two zeros */
+	memcpy(s + n, zero, sizeof zero), n += sizeof zero;
+	static const uint8_t bad[] = {0x0B, '1', '2', '3', '4', '5', '6', '7', '8', '9', 0xF5, 0x00};
+	memcpy(s + n, bad, sizeof bad), n += sizeof bad;
+	s[n++] = 0x00;                                             /* a lone zero */
+	static const uint8_t cut[] = {0x05, '1', '2', 0x00};      /* a run of 4 with 2 bytes */
+	memcpy(s + n, cut, sizeof cut), n += sizeof cut;
+	s[n++] = 0xFF;                                             /* 1..253 and 0x46 */
+	for (int k = 1; k <= 253; k++)
+		s[n++] = (uint8_t)k;
+	s[n++] = 0x46;
+	s[n++] = 0x00;
+	static const uint8_t tail[] = {0x03, '1', '2'};            /* no zero: the stream ends */
+	memcpy(s + n, tail, sizeof tail), n += sizeof tail;
+	struct fmt_decoder d;
+	char *out = decode_frames(s, n, &d);
+	CHECK(strstr(out, "> 0.000000 frame 9 bytes: 31 32 33 34 35 36 37 38 39\n") != NULL);
+	CHECK(strstr(out, "> 0.012000 frame 1 byte: 00\n") != NULL);
+	CHECK(strstr(out, "> 0.016000 ?     frame dropped (11 bytes): its CRC-8 does not check\n") != NULL);
+	CHECK(strstr(out, "> 0.028000 ?     frame dropped (0 bytes): a lone zero\n") != NULL);
+	CHECK(strstr(out, "> 0.029000 ?     frame dropped (3 bytes): a COBS run cut short\n") != NULL);
+	CHECK(strstr(out, "> 0.033000 frame 253 bytes: 01 02 03 ") != NULL);
+	CHECK(strstr(out, " fb fc fd\n") != NULL);
+	CHECK(strstr(out, "?     the stream ends inside a frame (3 bytes)\n") != NULL);
+	CHECK(d.records == 3);
+	CHECK(d.dropped == 12 + 1 + 4 + 3);
+	free(out);
+
+	/* longer than FMT_FRAME_MAX: dropped at its zero, the next one read */
+	n = 0;
+	for (int k = 0; k < 300; k++)
+		s[n++] = 0x11;
+	s[n++] = 0x00;
+	memcpy(s + n, check, sizeof check), n += sizeof check;
+	out = decode_frames(s, n, &d);
+	CHECK(strstr(out, "?     frame dropped (300 bytes): longer than FMT_FRAME_MAX (256) bytes\n") != NULL);
+	CHECK(strstr(out, "> 0.301000 frame 9 bytes: 31 32 33") != NULL);
+	CHECK(d.records == 1 && d.dropped == 301);
+	free(out);
+}
+
 static void test_bad_tables(void)
 {
 	static const char *const bad[] = {
@@ -245,6 +311,7 @@ int main(void)
 	test_scan();
 	test_pieces();
 	test_read_and_decode();
+	test_frames();
 	int before = diag_error_count();
 	test_bad_tables();
 	(void)before;

@@ -361,8 +361,9 @@ gaterow two_cores two_cores "$root" "test/rp2350/two_cores --target rp2040" "tes
 # the gate's kinds of program compiled for the C3 (test/esp/sim/), mote
 # size's flash bytes (the code and the flash data, not the 64 KB page the
 # application image pads between them) and the application image's file;
-# into bench/sizes.md, failing when one grows without UPDATE=1. Not gated:
-# the C3's lines are task 61's (the beacon).
+# into bench/sizes.md, failing when one grows without UPDATE=1. The beacon
+# (Phase 3 task 61, docs/beacon.md §3) is Mote's bytes beside the BLE blob,
+# mote size's "mote code" line, held to bench/gates.txt's c3_beacon line.
 : >"$tmp/c3rows"
 c3row() {
 	key=$1
@@ -393,6 +394,33 @@ c3row blink blink.mt
 c3row echo echo.mt
 c3row sensor sht40.mt
 c3row tasks three.mt --exec full
+# the beacon: mote size's mote code line (docs/link.md §8.1), its program's
+# and its blob's parts, and the application image
+bdir=$root/test/hw/esp32c3/beacon/src
+"$MOTE" size --std "$root/std" "$bdir/main.mt" >"$tmp/beacon" 2>"$tmp/err"
+n=$(awk '$1 == "mote" && $2 == "code" { print $3 }' "$tmp/beacon")
+bprog=$(awk '$1 == "mote" && $2 == "code" { print $12 }' "$tmp/beacon")
+bbind=$(awk '$1 == "mote" && $2 == "code" { print $16 }' "$tmp/beacon")
+(cd "$bdir" && "$MOTE" build --std "$root/std" main.mt -o "$tmp/beacon.bin" >/dev/null 2>&1)
+b=$(wc -c <"$tmp/beacon.bin" 2>/dev/null | tr -d ' ')
+if [ -z "$n" ] || [ -z "$b" ]; then
+	echo "size.sh: mote could not build test/hw/esp32c3/beacon for the esp32c3:" >&2
+	cat "$tmp/err" >&2
+	exit 2
+fi
+line=$(lim c3_beacon)
+was=$(oldmd c3_beacon 4)
+if [ -n "$line" ] && [ "$n" -gt "$line" ]; then
+	echo "size.sh: the beacon has $n bytes of Mote code, more than bench/gates.txt's c3_beacon line of $line"
+	fail=1
+elif [ -n "$was" ] && [ "$n" -ne "$was" ] && [ "$update" != 1 ]; then
+	echo "size.sh: the beacon's Mote code went from $was to $n bytes; UPDATE=1 bench/size.sh records it"
+	[ "$n" -gt "$was" ] && fail=1
+elif [ -z "$was" ] && [ "$update" != 1 ]; then
+	echo "size.sh: the beacon has no esp32c3 number in $md; UPDATE=1 bench/size.sh adds it"
+	fail=1
+fi
+printf 'c3_beacon %s %s %s %s\n' "$n" "$b" "$bprog" "$bbind" >>"$tmp/c3rows"
 
 if [ "$update" = 1 ]; then
 	{
@@ -498,7 +526,9 @@ if [ "$update" = 1 ]; then
 		echo "\`test/esp/sim/\`, where each runs in the simulator. Flash is \`mote size\`'s figure;"
 		echo "the application image (\`mote build -o X.bin\`, docs/esp.md §12) adds its headers"
 		echo "and the padding segment that puts the code on the 64 KB page after the data's."
-		echo "Not gated yet: the C3's lines come with the beacon (task 61)."
+		echo "The beacon (Phase 3 task 61, docs/beacon.md) is gated: its column is Mote's"
+		echo "bytes beside the BLE blob, \`mote size\`'s \`mote code\` line (docs/link.md §8.1),"
+		echo "held to \`bench/gates.txt\`'s \`c3_beacon\` line; the others are recorded."
 		echo
 		echo "| | program | ESP32-C3 | application image | measured by |"
 		echo "|---|---|---:|---:|---|"
@@ -506,6 +536,15 @@ if [ "$update" = 1 ]; then
 		echo "| \`c3_echo\` | UART echo with ring buffer, the receiver asleep on its interrupt | $(c3 echo 2) | $(c3 echo 3) | \`mote size --target esp32c3 echo.mt\` |"
 		echo "| \`c3_sensor\` | log_temp: the SHT40 driver on I2C0, the log on the USB-Serial-JTAG console | $(c3 sensor 2) | $(c3 sensor 3) | \`mote size --target esp32c3 sht40.mt\` |"
 		echo "| \`c3_tasks\` | 3 cooperative tasks + 2 ISRs on the full executor | $(c3 tasks 2) | $(c3 tasks 3) | \`mote size --target esp32c3 --exec full three.mt\` |"
+		echo "| \`c3_beacon\` | The BLE beacon (Phase 3 gate): the SHT40, a Sample advertised over Espressif's controller and COBS-framed on the console; Mote's bytes beside the blob | $(c3 beacon 2) | $(c3 beacon 3) | \`mote size\` of \`test/hw/esp32c3/beacon\`, its \`mote code\` line |"
+		echo
+		echo "The beacon's $(c3 beacon 2) bytes are $(c3 beacon 4) of the program (the executor, drivers.ble,"
+		echo "the SHT40 driver, the I2C and console HAL, std.bytes, the startup and runtime)"
+		echo "and $(c3 beacon 5) of the modules that bind the blob (the blob OS layer, the controller's"
+		echo "binding and its generated \`c.esp_ble\`); the blob itself, Espressif's archives"
+		echo "and the layer's C half, is on \`mote size\`'s \`linked C objects\` line, about"
+		echo "320 KB. doc.pdf's line for the beacon is 6 KB beside the blob: not met"
+		echo "(docs/beacon.md §3 says where the bytes go)."
 	} >"$md"
 	echo "size.sh: wrote $md"
 fi

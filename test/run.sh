@@ -137,6 +137,11 @@ if [ $# -eq 0 ]; then
 	# files and [c] blob_heap; and the BLE board script's --dry-run.
 	run blob_osi sh "$root/test/blob_osi/run.sh" "$OUT/mote" "$root"
 	run blob_osi:ble env MOTE="$OUT/mote" sh "$root/test/hw/esp32c3/ble.sh" --dry-run
+	# The BLE beacon gate (docs/beacon.md §6): its size beside the blob against
+	# bench/gates.txt, its flash plan, the simulator's frames checked by
+	# check_beacon.sh against the committed ten-minute log, and the
+	# checker's refusals.
+	run esp32c3:beacon env MOTE="$OUT/mote" sh "$root/test/hw/esp32c3/beacon.sh" --dry-run
 	# mote build --lib on both parts: the archive, the header, the relink, Mote
 	# calling the library, the C program on the simulator (docs/export.md §8).
 	run export sh "$root/test/export/run.sh" "$OUT/mote" "$root"

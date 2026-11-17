@@ -96,6 +96,7 @@ int fmt_read(struct fmt_table *t, uint32_t file);
  * time each arrived (ns), it prints one line per record, "TIME LEVEL
  * text" with the format string filled in, and a line for bytes it had
  * to skip to find the next record. */
+#define FMT_FRAME_MAX 256           /* a frame's bytes before the zero, COBS-encoded */
 struct fmt_decoder {
 	const struct fmt_table *t;
 	FILE *out;
@@ -108,7 +109,18 @@ struct fmt_decoder {
 	uint64_t skipped;              /* bytes dropped since the last record */
 	uint64_t skip_time;
 	uint64_t records, dropped;     /* totals */
+	/* frames (docs/fmt.md §6.1): the stream is std.bytes frames, not records */
+	int frames;
+	uint8_t frame[FMT_FRAME_MAX + 1];
+	uint32_t fn;                   /* bytes of the frame so far (the first FMT_FRAME_MAX + 1 kept) */
+	uint64_t ftime;                /* when its first byte came */
 };
+
+/* Frames instead of records (docs/fmt.md §6.1): each run of bytes up to a
+ * zero is COBS-decoded and its CRC-8 checked (docs/bytes.md §7); a good
+ * frame is one line, "TIME frame N bytes: hh hh …", any other one a "?"
+ * line. Call after fmt_decoder_init. */
+void fmt_decoder_frames(struct fmt_decoder *d);
 
 void fmt_decoder_init(struct fmt_decoder *d, const struct fmt_table *t, FILE *out,
 		      const char *prefix);

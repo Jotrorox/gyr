@@ -311,6 +311,37 @@ linked C objects: 3, 338 bytes of flash, 4 of data, 4 of bss
 The bar's flash and RAM include them. `mote size --unsafe` lists them too
 (docs/cabi.md §8).
 
+### 8.1 Mote's bytes beside the C objects
+
+After the objects (and the blob heap's line, §12), plain `mote size` on a
+Cortex-M or RISC-V part prints one more line when at least one object is
+linked (Phase 3 task 61, docs/beacon.md §3):
+
+```
+mote code 18458 bytes of flash beside the C objects' 321058: 11346 of the program, 7112 of the modules that bind them (hal.arch.riscv.esp_ble, hal.arch.riscv.esp_osi, c.esp_ble, and the modules below them)
+```
+
+- **The C objects' bytes**: each linked object's flash and data (its
+  `.data` initial values are in flash), summed.
+- **Mote code**: the bar's flash less the C objects' bytes. It is the
+  rest of the image: Mote's functions and flash statics, the startup and
+  the runtime, the `.data` image of Mote's statics, headers and padding.
+- **The modules that bind them**: every module other than the program's
+  own (the root module) that declares an `extern "C"` function (a
+  generated `c.NAME` module does, docs/bindgen.md §5) or a
+  `#[c_callback]`, and every module whose directory is below such a
+  module's. Their bytes are counted by source file, as `mote size
+  --driver` counts a driver's (docs/drivers.md §4): each machine
+  instruction for the file of the IR instruction it was selected for,
+  wherever the middle end copied it, a prologue for its function's file,
+  each flash static for its declaration's. The modules that qualified by
+  themselves are named in parentheses, in load order, with ", and the
+  modules below them" when others came in by their directory.
+- **The program's**: Mote code less the binding's.
+
+A program that calls C from its own module only (a root module with an
+`extern` block) has 0 bytes of binding: its calls are the program's.
+
 ## 9. Fixtures
 
 `test/link/fixtures/build.sh` builds, once and not in the suite, from the

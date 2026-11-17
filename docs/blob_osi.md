@@ -249,14 +249,27 @@ typed `Advertiser` over it, legacy advertising (Core 5.4 Vol 4 Part E):
   under the unassigned company 0xFFFF; 31 bytes at most, `TooLong`), LE
   Set Advertising Enable (disabled first when on); `update(payload)`: new
   data, the name kept; `stop()`.
+- doc.pdf's form (Phase 3 task 61, docs/beacon.md §2): `init(hci, name)`:
+  HCI_Reset, and the data holds the name with no payload yet;
+  `set_payload(payload)`: the payload after that name, and at the first
+  call the parameters (`INTERVAL_UNITS`, 1600: 1 s, or `advertise`'s last
+  interval), the data and enable; while on, the data alone. On a part
+  `set_payload` of the beacon's 13-byte `Sample` under `mote-temp` fills
+  the 31 bytes exactly.
 - Each command waits for its Command Complete or Command Status: a
   non-zero status is `Status(code)`, eight events that answer nothing are
-  `BadEvent`.
-- The encoders are plain functions. `std/drivers/ble/tests/hci.mt` (10
+  `BadEvent`. Every sequence (reset; off, parameters, data, on; or a part
+  of it) goes through one `exchange` that awaits `command` in a loop, so
+  a program that uses the Advertiser has the command's state machine once
+  in each task that awaits it, not once per command (the beacon's size,
+  docs/beacon.md §3). The payload is rebuilt in place after the name
+  (`ad_payload`), and the encoders write into `[u8; CMD_MAX]` (36), the
+  longest command, and the advertising data into `[u8; 31]`.
+- The encoders are plain functions. `std/drivers/ble/tests/hci.mt` (11
   tests on rv32noa) checks every command's bytes against the
   specification's layout, the AD structures, the events, and the
-  Advertiser's sequences and refusals against a mock controller: the
-  paths that need no radio.
+  Advertiser's sequences and refusals against a mock controller (`init`
+  and `set_payload` among them): the paths that need no radio.
 
 `std/drivers/ble/examples/advertise.mt` advertises `mote-temp` with a
 counter; its project names the archives, the symbol files, the heap and

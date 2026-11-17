@@ -1860,6 +1860,7 @@ int cmd_size(const struct opts *o)
 			} else if (img) {
 				thumb_print_size(img, stdout);
 				cabi_print_size(img->clink, stdout);   /* docs/link.md §8 */
+				cabi_print_mote(&p, img->clink, img, thumb_flash_size(img), stdout);   /* §8.1 */
 				program_print_size(&p, stdout);
 			}
 			thumb_free(img);
@@ -2591,10 +2592,13 @@ static uint64_t cycles_ns(uint64_t t, uint64_t hz)
  * uart decoder through the table, each record at the simulator time its
  * first start bit fell. */
 static void print_log_bytes(const uint8_t *b, const uint64_t *t, uint32_t n, uint64_t hz,
-			    uint64_t now, const struct fmt_table *logs, FILE *out, const char *prefix)
+			    uint64_t now, const struct fmt_table *logs, FILE *out, const char *prefix,
+			    int frames)
 {
 	struct fmt_decoder d;
 	fmt_decoder_init(&d, logs, out, prefix);
+	if (frames)
+		fmt_decoder_frames(&d);
 	for (uint32_t i = 0; i < n; i++)
 		fmt_decoder_feed(&d, b[i], cycles_ns(t[i], hz));
 	fmt_decoder_finish(&d, cycles_ns(now, hz));
@@ -2641,24 +2645,33 @@ static void sim_write_log(struct sim *s, int u, const struct fmt_table *logs, co
 /* --log FILE on a Cortex-M part: as sim_write_log, from the log UART's
  * bytes and their times. */
 static void cm_write_log(const uint8_t *b, const uint64_t *t, uint32_t n, uint64_t hz, uint64_t now,
-			 const struct fmt_table *logs, const char *path, const char *image)
+			 const struct fmt_table *logs, const char *path, const char *image, int console,
+			 int frames)
 {
 	FILE *f = fopen(path, "w");
 	if (!f) {
 		error_plain("cannot write '%s'", path);
 		return;
 	}
+	char src[64];
+	if (console)
+		snprintf(src, sizeof src, "the USB-Serial-JTAG console");
+	else
+		snprintf(src, sizeof src, "the log UART %s at %" PRIu32 " baud", logs->pin, logs->baud);
 	fprintf(f, "# simulator output, not a board log: mote sim %s, %" PRIu64 ".%06" PRIu64 " s "
-		"simulated; the log UART %s at %" PRIu32 " baud decoded as mote flash --monitor does, "
+		"simulated; %s decoded as mote flash --monitor%s does, "
 		"times are the simulator's (docs/sim.md §9.7)\n", image, now / hz,
-		now % hz * 1000000u / hz, logs->pin, logs->baud);
+		now % hz * 1000000u / hz, src, frames ? " --frames" : "");
 	struct fmt_decoder d;
 	fmt_decoder_init(&d, logs, f, "");
+	if (frames)
+		fmt_decoder_frames(&d);
 	for (uint32_t i = 0; i < n; i++)
 		fmt_decoder_feed(&d, b[i], cycles_ns(t[i], hz));
 	fmt_decoder_finish(&d, cycles_ns(now, hz));
-	fprintf(f, "# %" PRIu64 " record%s, %" PRIu64 " byte%s dropped; end of the run\n",
-		d.records, d.records == 1 ? "" : "s", d.dropped, d.dropped == 1 ? "" : "s");
+	const char *what = frames ? "frame" : "record";
+	fprintf(f, "# %" PRIu64 " %s%s, %" PRIu64 " byte%s dropped; end of the run\n",
+		d.records, what, d.records == 1 ? "" : "s", d.dropped, d.dropped == 1 ? "" : "s");
 	if (fclose(f) != 0)
 		error_plain("cannot write '%s'", path);
 }
@@ -2984,7 +2997,18 @@ static int cmd_sim_cm(const struct opts *o, const char *image, int nmt, const ch
 		if (rc == 0 && script)
 			rc = (file = diag_load_file(script)) < 0 ? -1 : cms_load_script(s, (uint32_t)file) ? 1 : 0;
 		int log_u = -1;
-		if (rc == 0 && logs.n) {
+		if (rc == 0 && o->frames) {
+			/* frames on the console, else on the log UART (docs/fmt.md §6.1) */
+			if (cms_find_periph(s, "usbjtag", 0))
+				log_u = -2;
+			else if (logs.pin[0])
+				log_u = cms_log_uart(s, logs.pin, logs.baud);
+			if (log_u == -1) {
+				error_plain("sim --frames: the machine has no USB-Serial-JTAG console and the "
+					    "log table names no log UART to read frames from");
+				rc = 1;
+			}
+		} else if (rc == 0 && logs.n) {
 			if (logs.pin[0])
 				log_u = cms_log_uart(s, logs.pin, logs.baud);
 			if (log_u < 0 && logs.console[0] && cms_find_periph(s, "usbjtag", 0))
@@ -3045,9 +3069,11 @@ static int cmd_sim_cm(const struct opts *o, const char *image, int nmt, const ch
 				const uint8_t *lb;
 				const uint64_t *lt;
 				uint32_t ln = log_u >= 0 ? cms_uart_bytes(s, log_u, &lb, &lt) : cms_console_bytes(s, &lb, &lt);
-				print_log_bytes(lb, lt, ln, m.clock_hz, cms_time(s), &logs, stdout, "log       ");
+				print_log_bytes(lb, lt, ln, m.clock_hz, cms_time(s), &logs, stdout,
+						"log       ", o->frames);
 				if (o->log)
-					cm_write_log(lb, lt, ln, m.clock_hz, cms_time(s), &logs, o->log, mts[0]);
+					cm_write_log(lb, lt, ln, m.clock_hz, cms_time(s), &logs, o->log, mts[0],
+						     log_u == -2, o->frames);
 			} else if (o->log) {
 				error_plain("sim: --log %s: the program has no log the simulator can decode",
 					    o->log);
@@ -3247,6 +3273,11 @@ int cmd_sim(const struct opts *o)
 		if (rc == 0 && script)
 			rc = sim_load(s, script, sim_load_script);
 		int log_u = -1;
+		if (rc == 0 && o->frames) {
+			error_plain("sim --frames: frames are decoded on the Cortex-M and RV32 machines' "
+				    "consoles and log UARTs, not yet on the AVR simulator");
+			rc = -1;
+		}
 		if (rc == 0 && logs.n) {
 			if (logs.pin[0])
 				log_u = sim_log_uart(s, logs.pin, logs.baud);
@@ -4003,7 +4034,7 @@ static int flash_monitor(const struct opts *o, const struct fmt_table *logs, con
 		}
 		baud = (uint32_t)v;
 	}
-	if (!baud && logs->console[0])
+	if (!baud && (logs->console[0] || o->frames))
 		baud = 115200;   /* the part's USB console: a CDC port takes any (docs/flash.md §11) */
 	if (!baud) {
 		error_plain("flash --monitor: the log table names no log UART, so its baud is not "
@@ -4036,7 +4067,7 @@ static int flash_monitor(const struct opts *o, const struct fmt_table *logs, con
 	int wait = ws && *ws && !*wend && wv >= 0 && wv <= 600000 ? (int)wv : CDC_WAIT_MS;
 	int first = chosen || (ws && *ws) || !strncmp(port, "/dev/", 5) ||
 		    (dev && *dev && !strncmp(port, dev, strlen(dev)));
-	struct monitor_opts mo = {port, baud, until, tname, stdout, wait, first};
+	struct monitor_opts mo = {port, baud, until, tname, stdout, wait, first, o->frames};
 	if (monitor_run(&mo, logs, err, sizeof err) != 0) {
 		error_plain("flash --monitor: %s", err);
 		return EXIT_ERRORS;

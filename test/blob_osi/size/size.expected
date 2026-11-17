@@ -144,4 +144,5 @@ linked C objects: 76, 319599 bytes of flash, 1415 of data, 1030 of bss
   libesp_osi.a(switch.o)               64 flash      0 data      0 bss
   libbtdm_app.a(osi.o)                234 flash      0 data      0 bss
 blob heap ([c] blob_heap): 49152 bytes of bss at 0x3fc81110, for the C objects alone
+mote code 5850 bytes of flash beside the C objects' 321014: 888 of the program, 4962 of the modules that bind them (hal.arch.riscv.esp_osi, and the modules below them)
 --- exit 0

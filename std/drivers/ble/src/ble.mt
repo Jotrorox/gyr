@@ -12,6 +12,12 @@
 //     await adv.advertise(b"mote-temp", &frame, 1.s())?
 //     await adv.update(&next)?                    // new data, still advertising
 //
+// or in doc.pdf's form, the name first and the payload as it comes:
+//
+//     var adv = await ble.init(hci, b"mote-temp")?
+//     await adv.set_payload(&frame)?              // starts advertising
+//     await adv.set_payload(&next)?               // new data
+//
 // The encoders are plain functions, so the bytes are tested without a
 // controller (tests/hci.mt).
 
@@ -41,9 +47,13 @@ pub const AD_NAME: u8 = 0x09
 pub const AD_MANUFACTURER: u8 = 0xFF
 pub const COMPANY_TEST: u16 = 0xFFFF
 
+// The longest command sent (LE Set Advertising Data): every encoder
+// writes into a buffer of this size.
+pub const CMD_MAX: usize = 36
+
 // ---- encoders --------------------------------------------------------------
 
-fn header(out: &mut [u8], op: u16, len: u8) {
+fn header(out: &mut [u8; 36], op: u16, len: u8) {
     out[0] = H4_CMD
     out[1] = op as u8
     out[2] = (op >> 8) as u8
@@ -51,7 +61,7 @@ fn header(out: &mut [u8], op: u16, len: u8) {
 }
 
 // HCI_Reset into out: its length.
-pub fn cmd_reset(out: &mut [u8]) -> usize {
+pub fn cmd_reset(out: &mut [u8; 36]) -> usize {
     header(out, OP_RESET, 0)
     4
 }
@@ -69,7 +79,7 @@ pub fn interval_units(d: Duration) -> Result<u16, Error> {
 // LE Set Advertising Parameters: undirected advertising every `units`,
 // connectable (ADV_IND) or not (ADV_NONCONN_IND), from the public
 // address, on all three channels, no filter.
-pub fn cmd_adv_params(units: u16, connectable: bool, out: &mut [u8]) -> usize {
+pub fn cmd_adv_params(units: u16, connectable: bool, out: &mut [u8; 36]) -> usize {
     header(out, OP_ADV_PARAMS, 15)
     out[4] = units as u8
     out[5] = (units >> 8) as u8
@@ -87,7 +97,7 @@ pub fn cmd_adv_params(units: u16, connectable: bool, out: &mut [u8]) -> usize {
 }
 
 // LE Set Advertising Data: ad's bytes, the rest of the 31 zero.
-pub fn cmd_adv_data(ad: &[u8], out: &mut [u8]) -> usize {
+pub fn cmd_adv_data(ad: &[u8], out: &mut [u8; 36]) -> usize {
     header(out, OP_ADV_DATA, 32)
     out[4] = ad.len() as u8
     var i: usize = 0
@@ -99,7 +109,7 @@ pub fn cmd_adv_data(ad: &[u8], out: &mut [u8]) -> usize {
 }
 
 // LE Set Advertising Enable.
-pub fn cmd_adv_enable(on: bool, out: &mut [u8]) -> usize {
+pub fn cmd_adv_enable(on: bool, out: &mut [u8; 36]) -> usize {
     header(out, OP_ADV_ENABLE, 1)
     out[4] = if on { 1 } else { 0 }
     5
@@ -108,10 +118,9 @@ pub fn cmd_adv_enable(on: bool, out: &mut [u8]) -> usize {
 // The advertising data: Flags (LE General Discoverable, BR/EDR not
 // supported), the Complete Local Name, and the payload as Manufacturer
 // Specific Data under company (left out when the payload is empty). Its
-// length, or TooLong.
-pub fn ad_data(name: &[u8], company: u16, payload: &[u8], out: &mut [u8]) -> Result<usize, Error> {
-    let need = 3 + 2 + name.len() + if payload.len() > 0 { 4 + payload.len() } else { 0 }
-    if need > AD_MAX || out.len() < need {
+// length, or TooLong (and out as it was).
+pub fn ad_data(name: &[u8], company: u16, payload: &[u8], out: &mut [u8; 31]) -> Result<usize, Error> {
+    if 5 + name.len() + if payload.len() > 0 { 4 + payload.len() } else { 0 } > AD_MAX {
         return Err(Error.TooLong)
     }
     out[0] = 2
@@ -124,20 +133,29 @@ pub fn ad_data(name: &[u8], company: u16, payload: &[u8], out: &mut [u8]) -> Res
         out[5 + i] = name[i]
         i += 1
     }
-    var at = 5 + name.len()
-    if payload.len() > 0 {
-        out[at] = (payload.len() + 3) as u8
-        out[at + 1] = AD_MANUFACTURER
-        out[at + 2] = company as u8
-        out[at + 3] = (company >> 8) as u8
-        i = 0
-        while i < payload.len() {
-            out[at + 4 + i] = payload[i]
-            i += 1
-        }
-        at += 4 + payload.len()
+    ad_payload(company, payload, out)
+}
+
+// The payload's structure after the name already in out (ad_data's
+// layout), in place: the data's length, or TooLong (and out as it was).
+pub fn ad_payload(company: u16, payload: &[u8], out: &mut [u8; 31]) -> Result<usize, Error> {
+    let at = 4 + out[3] as usize
+    if payload.len() == 0 {
+        return Ok(at)
     }
-    Ok(at)
+    if at + 4 + payload.len() > AD_MAX {
+        return Err(Error.TooLong)
+    }
+    out[at] = (payload.len() + 3) as u8
+    out[at + 1] = AD_MANUFACTURER
+    out[at + 2] = company as u8
+    out[at + 3] = (company >> 8) as u8
+    var i: usize = 0
+    while i < payload.len() {
+        out[at + 4 + i] = payload[i]
+        i += 1
+    }
+    Ok(at + 4 + payload.len())
 }
 
 // What event ev says about command op: Some(status) for its Command
@@ -158,11 +176,13 @@ pub fn answer(ev: &[u8], op: u16) -> Option<u8> {
 
 // ---- the Advertiser ------------------------------------------------------------
 
-// An advertiser on controller hci, its data, and whether it is on.
+// An advertiser on controller hci, its data, its interval, and whether it
+// is on.
 pub struct Advertiser<H: Hci> {
     pub hci: H,        // the controller's transport
     ad: [u8; 31],
     ad_len: usize,
+    units: u16,
     pub on: bool,
 }
 
@@ -182,61 +202,113 @@ async fn command<H: Hci>(hci: &mut H, pkt: &[u8], op: u16) -> Result<(), Error> 
     Err(Error.BadEvent)
 }
 
+// The steps every exchange with the controller is a run of: HCI_Reset,
+// advertising off, the parameters, the data, advertising on.
+const S_RESET: u8 = 0
+const S_OFF: u8 = 1
+const S_PARAMS: u8 = 2
+const S_DATA: u8 = 3
+const S_ON: u8 = 4
+
+// The interval set_payload starts advertising at, 1 s in 0.625 ms units.
+pub const INTERVAL_UNITS: u16 = 1600
+
+// Step s's command into out: its length.
+fn step_cmd<H: Hci>(a: &Advertiser<H>, s: u8, out: &mut [u8; 36]) -> usize {
+    match s {
+        0 => cmd_reset(out),
+        1 => cmd_adv_enable(false, out),
+        2 => cmd_adv_params(a.units, false, out),
+        3 => cmd_adv_data(&a.ad[..a.ad_len], out),
+        _ => cmd_adv_enable(true, out),
+    }
+}
+
+fn step_op(s: u8) -> u16 {
+    match s {
+        0 => OP_RESET,
+        2 => OP_ADV_PARAMS,
+        3 => OP_ADV_DATA,
+        _ => OP_ADV_ENABLE,
+    }
+}
+
+// Steps first to last, each command answered before the next is sent;
+// the first refusal ends it. One await of command for every sequence, so
+// a program that uses the Advertiser has its exchange once.
+async fn exchange<H: Hci>(a: &mut Advertiser<H>, first: u8, last: u8) -> Result<(), Error> {
+    var pkt: [u8; 36] = [0; 36]
+    var s = first
+    while s <= last {
+        let n = step_cmd(a, s, &mut pkt)
+        await command(&mut a.hci, &pkt[..n], step_op(s))?
+        if s == S_OFF {
+            a.on = false
+        } else if s == S_ON {
+            a.on = true
+        }
+        s += 1
+    }
+    Ok(())
+}
+
 // An advertiser on hci: the controller reset (HCI_Reset), not advertising.
 pub async fn advertiser<H: Hci>(var hci: H) -> Result<Advertiser<H>, Error> {
-    var pkt: [u8; 4] = [0; 4]
-    let n = cmd_reset(&mut pkt)
-    await command(&mut hci, &pkt[..n], OP_RESET)?
-    Ok(Advertiser { hci: hci, ad: [0; 31], ad_len: 0, on: false })
+    var a: Advertiser<H> = Advertiser { hci: hci, ad: [0; 31], ad_len: 0, units: INTERVAL_UNITS, on: false }
+    await exchange(&mut a, S_RESET, S_RESET)?
+    Ok(a)
+}
+
+// doc.pdf's form: an advertiser on hci that will advertise name, the
+// controller reset, not advertising yet (set_payload starts it).
+pub async fn init<H: Hci>(var hci: H, name: &[u8]) -> Result<Advertiser<H>, Error> {
+    var a = await advertiser(hci)?
+    a.ad_len = ad_data(name, COMPANY_TEST, &[], &mut a.ad)?
+    Ok(a)
 }
 
 // Advertises name with payload (as Manufacturer Specific Data under the
-// test company 0xFFFF), not connectable, every interval.
+// test company 0xFFFF), not connectable, every interval; disabled first
+// when on.
 pub async fn advertise<H: Hci>(a: &mut Advertiser<H>, name: &[u8], payload: &[u8], interval: Duration)
     -> Result<(), Error> {
     let units = interval_units(interval)?
-    let len = ad_data(name, COMPANY_TEST, payload, &mut a.ad)?
-    a.ad_len = len
-    var pkt: [u8; 36] = [0; 36]
-    if a.on {
-        let n = cmd_adv_enable(false, &mut pkt)
-        await command(&mut a.hci, &pkt[..n], OP_ADV_ENABLE)?
-        a.on = false
+    a.ad_len = ad_data(name, COMPANY_TEST, payload, &mut a.ad)?
+    a.units = units
+    await exchange(a, if a.on { S_OFF } else { S_PARAMS }, S_ON)
+}
+
+// payload after the name in the data (none yet: the empty name).
+fn renew<H: Hci>(a: &mut Advertiser<H>, payload: &[u8]) -> Result<(), Error> {
+    if a.ad_len == 0 {
+        a.ad[0] = 2
+        a.ad[1] = AD_FLAGS
+        a.ad[2] = 0x06
+        a.ad[3] = 1
+        a.ad[4] = AD_NAME
     }
-    var n = cmd_adv_params(units, false, &mut pkt)
-    await command(&mut a.hci, &pkt[..n], OP_ADV_PARAMS)?
-    n = cmd_adv_data(&a.ad[..len], &mut pkt)
-    await command(&mut a.hci, &pkt[..n], OP_ADV_DATA)?
-    n = cmd_adv_enable(true, &mut pkt)
-    await command(&mut a.hci, &pkt[..n], OP_ADV_ENABLE)?
-    a.on = true
+    a.ad_len = ad_payload(COMPANY_TEST, payload, &mut a.ad)?
     Ok(())
 }
 
 // New payload under the same name, while advertising (or before the
-// next advertise): the name is the data's second structure.
+// next advertise).
 pub async fn update<H: Hci>(a: &mut Advertiser<H>, payload: &[u8]) -> Result<(), Error> {
-    var name: [u8; 29] = [0; 29]
-    let nlen = if a.ad_len > 4 { a.ad[3] as usize - 1 } else { 0 }
-    var i: usize = 0
-    while i < nlen {
-        name[i] = a.ad[5 + i]
-        i += 1
-    }
-    let len = ad_data(&name[..nlen], COMPANY_TEST, payload, &mut a.ad)?
-    a.ad_len = len
-    var pkt: [u8; 36] = [0; 36]
-    let n = cmd_adv_data(&a.ad[..len], &mut pkt)
-    await command(&mut a.hci, &pkt[..n], OP_ADV_DATA)
+    renew(a, payload)?
+    await exchange(a, S_DATA, S_DATA)
+}
+
+// doc.pdf's set_payload: payload under init's name; the first call starts
+// advertising (every INTERVAL_UNITS, or advertise's last interval), later
+// ones update the data.
+pub async fn set_payload<H: Hci>(a: &mut Advertiser<H>, payload: &[u8]) -> Result<(), Error> {
+    renew(a, payload)?
+    await exchange(a, if a.on { S_DATA } else { S_PARAMS }, if a.on { S_DATA } else { S_ON })
 }
 
 // Stops advertising.
 pub async fn stop<H: Hci>(a: &mut Advertiser<H>) -> Result<(), Error> {
-    var pkt: [u8; 5] = [0; 5]
-    let n = cmd_adv_enable(false, &mut pkt)
-    await command(&mut a.hci, &pkt[..n], OP_ADV_ENABLE)?
-    a.on = false
-    Ok(())
+    await exchange(a, S_OFF, S_OFF)
 }
 
 // The advertising data as last sent.

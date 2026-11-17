@@ -1,0 +1,8 @@
+stop      break at 0x4200457e
+time      167506 cycles (1.046 ms), 85874 executed, 0 asleep (0.000 us)
+stack     core 0: 640 bytes (lowest sp 0x3fcde480)
+trap      core 0: 1 taken, nested 1 deep
+fault     core 0 at 0x400008ec (cycle 85699): instruction access fault: instruction fetch from 0x400008ec, which is in no region of the memory map
+GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
+SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
+--- exit 0

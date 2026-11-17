@@ -245,7 +245,11 @@ host timestamp"):
 - A header line: `# monitor PORT at BAUD baud, log table NAME; times are
   …`.
 - Every byte goes through the decoder (docs/fmt.md §6); each record is
-  one line, `TIME LEVEL TEXT`, written out at once.
+  one line, `TIME LEVEL TEXT`, written out at once. With `--frames` the
+  stream is std.bytes frames instead (docs/fmt.md §6.1): a line per
+  frame, the header says `frames, log table …`, the summary counts
+  frames, and without a baud from the table or `--baud` the port is
+  opened (and a capture timed) at 115200 (docs/beacon.md §5).
 - **The time.** For a terminal or a FIFO it is the host's monotonic
   clock from opening the port, the time a record's first byte was read.
   For a regular file — a capture — there is no arrival time to read, so

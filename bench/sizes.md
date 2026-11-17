@@ -62,7 +62,9 @@ its interrupt matrix, the flash data in the cache's data window), from
 `test/esp/sim/`, where each runs in the simulator. Flash is `mote size`'s figure;
 the application image (`mote build -o X.bin`, docs/esp.md §12) adds its headers
 and the padding segment that puts the code on the 64 KB page after the data's.
-Not gated yet: the C3's lines come with the beacon (task 61).
+The beacon (Phase 3 task 61, docs/beacon.md) is gated: its column is Mote's
+bytes beside the BLE blob, `mote size`'s `mote code` line (docs/link.md §8.1),
+held to `bench/gates.txt`'s `c3_beacon` line; the others are recorded.
 
 | | program | ESP32-C3 | application image | measured by |
 |---|---|---:|---:|---|
@@ -70,3 +72,12 @@ Not gated yet: the C3's lines come with the beacon (task 61).
 | `c3_echo` | UART echo with ring buffer, the receiver asleep on its interrupt | 1112 | 66720 | `mote size --target esp32c3 echo.mt` |
 | `c3_sensor` | log_temp: the SHT40 driver on I2C0, the log on the USB-Serial-JTAG console | 2016 | 67632 | `mote size --target esp32c3 sht40.mt` |
 | `c3_tasks` | 3 cooperative tasks + 2 ISRs on the full executor | 3789 | 69392 | `mote size --target esp32c3 --exec full three.mt` |
+| `c3_beacon` | The BLE beacon (Phase 3 gate): the SHT40, a Sample advertised over Espressif's controller and COBS-framed on the console; Mote's bytes beside the blob | 18458 | 403296 | `mote size` of `test/hw/esp32c3/beacon`, its `mote code` line |
+
+The beacon's 18458 bytes are 11346 of the program (the executor, drivers.ble,
+the SHT40 driver, the I2C and console HAL, std.bytes, the startup and runtime)
+and 7112 of the modules that bind the blob (the blob OS layer, the controller's
+binding and its generated `c.esp_ble`); the blob itself, Espressif's archives
+and the layer's C half, is on `mote size`'s `linked C objects` line, about
+320 KB. doc.pdf's line for the beacon is 6 KB beside the blob: not met
+(docs/beacon.md §3 says where the bytes go).

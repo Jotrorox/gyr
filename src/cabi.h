@@ -62,5 +62,13 @@ void cabi_print_unsafe(const struct program *p, const struct ir_program *ir, con
 		       FILE *out);
 /* The lines plain mote size adds: each linked object's bytes. */
 void cabi_print_size(const struct link *L, FILE *out);
+/* The line after them (docs/link.md §8.1): Mote's bytes of flash beside
+ * the C objects, those of the modules that bind them and the rest. flash
+ * is the image's figure (the bar's), bytes_of the backend's attribution of
+ * an image's bytes to source files (thumb_bytes_of_files). Nothing when no
+ * object is linked. */
+struct thumb_image;
+void cabi_print_mote(const struct program *p, const struct link *L, const struct thumb_image *img,
+		     uint32_t flash, FILE *out);
 
 #endif

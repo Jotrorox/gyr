@@ -290,9 +290,43 @@ prefix `log       `, timed by the simulator: the cycle at which the
 record's first start bit fell, in the configured clock. The monitor
 prints them without a prefix, timed as docs/flash.md §6 says.
 
+### 6.1 Frames
+
+A program can write std.bytes frames to its console instead of
+deferred-log records (docs/bytes.md §7: the bytes and their CRC-8,
+COBS-encoded, then a zero; the beacon of docs/beacon.md writes its
+`Sample` so). `--frames` on `mote sim` and on `mote flash --monitor` puts
+the same decoder in frame mode (`fmt_decoder_frames`): the stream is cut
+at each zero, and each piece is a frame.
+
+- A piece is COBS-decoded: each code byte c is followed by c - 1 bytes,
+  and stands for a zero after them unless c is 0xFF or the piece ends
+  there. It is a good frame when no run is cut short, at least one byte
+  (the CRC) comes out, and the CRC-8 of all of them (CRC-8/SMBUS) is 0.
+  The line is `TIME frame N bytes: hh hh …`, the N bytes without the CRC
+  in hex, TIME the arrival of the piece's first byte as for a record.
+- Any other piece is dropped with a line `TIME ?     frame dropped (N
+  bytes): WHY`, WHY one of `a lone zero`, `a COBS run cut short`, `no CRC
+  byte`, `its CRC-8 does not check`, `longer than FMT_FRAME_MAX (256)
+  bytes`; its bytes and its zero count as dropped. The next piece starts
+  after the zero: that is the resynchronisation, as std.bytes' `Framed`
+  does it.
+- At the end of the stream, bytes after the last zero are reported: `the
+  stream ends inside a frame (N bytes)`.
+- The summary counts frames: `# 120 frames, 0 bytes dropped; …`.
+
+The log table is not used, but the monitor still names it, and takes its
+baud for a capture's times: with neither a log UART in the table nor
+`--baud`, a frame stream is timed at 115200 baud (a CDC port takes any).
+`mote sim --frames` reads the machine's USB-Serial-JTAG console, else the
+log table's UART; the AVR simulator does not decode frames (an error
+says so). Frames and records do not share a stream: a program that
+writes frames writes no log records to the same port.
+
 ## 7. Limits
 
 `FMT_MAX_SITES` (4096 log calls), `FMT_MAX_ARGS` (16 arguments),
+`FMT_FRAME_MAX` (256 bytes of a COBS-encoded frame, §6.1),
 `FMT_MAX_TEXT` (1024 bytes of format string), at most 4 soft UARTs
 recorded for the table, `AVR_MAX_UARTS` (4 different bit times in an
 image, docs/avr.md §6.9). Each is an error that names it.
@@ -311,6 +345,8 @@ pins outside port B.
 | `test/fmt/hello.mt` | Mote source to decoded line in CI: four log calls (no argument; `u16` twice, `i8`, `bool`; `u32` in hex and decimal and a `u8` in binary; `{{ }}`, `\u{b5}`, a negative `i16`), sent on PB2 at 9600 baud, decoded by `mote sim` |
 | `test/fmt/monitor.mt` | the same program through `mote flash --dry-run --monitor --port hello.sim-capture`: the same four lines, from the bytes the simulator decoded (the capture starts with a text line that says so; the decoder skips it) |
 | `test/fmt/monitor_dropped.mt` | the capture with one byte lost: that record dropped, the next delivered |
+| `test/fmt/frames.mt` | `--frames` on a capture made by hand from docs/bytes.md §7: a text line dropped, a good `Sample`, one with a byte changed (its CRC-8 does not check), a negative temperature (§6.1) |
+| `test/unit/test_fmt.c` (frames) | "123456789" with its check value 0xF4, a zero data byte, a bad CRC, a lone zero, a run cut short, a 254-byte run (code 0xFF), a frame too long and the one after it, the stream ending inside a frame |
 | `test/fmt/table.mt` | `mote check --logs`: the table, five levels, a log call in a function the logger is passed to |
 | `test/fmt/err_log.mt`, `err_format.mt`, `err_baud.mt` | each refusal of §2 and §3 |
 | `test/fmt/uart.mt`, `uart.run.sim` | the transmitter at 1 MHz and 9600 baud: `mote timing`'s exact cycles, and every edge of `U\n` asserted at its cycle, 104 apart |

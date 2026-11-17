@@ -23,3 +23,13 @@ rv_blink 400    test/hw/rp2350-riscv/blink
 rv_echo  1004   test/hw/echo
 rv_three 3072   test/exec/full/three/three.mt
 rv_gate  4096   std/drivers/ws2812/examples/two_cores.mt
+
+# The ESP32-C3's line (Phase 3 task 61, docs/beacon.md §3): the BLE beacon,
+# Mote's bytes of flash beside the BLE blob (mote size's "mote code" line,
+# docs/link.md §8.1: the image's flash less the C objects' code and data).
+# doc.pdf's line is 6144 bytes; the beacon does not meet it yet (the blob
+# OS layer alone is 7 KB of Mote, the full executor and drivers.ble's
+# state machines most of the rest: docs/beacon.md §3 says where the bytes
+# are), so its line is its size, which only tightens until it does.
+# test/hw/esp32c3/beacon.sh enforces it.
+c3_beacon 18458 test/hw/esp32c3/beacon

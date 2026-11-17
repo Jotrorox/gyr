@@ -1,0 +1,9 @@
+stop      until (asleep, wfi)
+time      4800000 cycles (30.000 ms), 9341 executed, 4790659 asleep (29.941 ms)
+stack     core 0: 80 bytes (lowest sp 0x4087e5c0)
+trap      core 0: 9 taken, nested 1 deep
+uart GPIO21 "Mote\nring" (9 bytes at 115200 baud)
+UART0     tx "Mote\nring" (9 bytes), rx 9 bytes
+GPIO      out 0x00000000, enable 0x00000000, in 0x00320000
+expect    2 met
+--- exit 0

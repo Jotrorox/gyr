@@ -54,3 +54,19 @@ sides. The ratio is Mote / C. The notes on what makes each difference are in
 | uart | 114 | 162 | 0.70 | 366 | 442 | 0.83 | 382 | 394 | 0.97 | 478 | 438 | 1.09 | 582 | 598 | 0.97 | 478 | 442 | 1.08 | 502 | 434 | 1.16 |
 | checksum | 76 | 120 | 0.63 | 304 | 384 | 0.79 | 316 | 340 | 0.93 | 388 | 324 | 1.20 | 464 | 432 | 1.07 | 392 | 328 | 1.20 | 396 | 332 | 1.19 |
 | debounce | 34 | 90 | 0.38 | 292 | 356 | 0.82 | 308 | 308 | 1.00 | 372 | 312 | 1.19 | 448 | 428 | 1.05 | 376 | 314 | 1.20 | 380 | 318 | 1.19 |
+
+## The ESP32-C3
+
+Phase 3 task 56: the gate's kinds of program compiled for the ESP32-C3 (RV32IMC,
+its interrupt matrix, the flash data in the cache's data window), from
+`test/esp/sim/`, where each runs in the simulator. Flash is `mote size`'s figure;
+the application image (`mote build -o X.bin`, docs/esp.md §12) adds its headers
+and the padding segment that puts the code on the 64 KB page after the data's.
+Not gated yet: the C3's lines come with the beacon (task 61).
+
+| | program | ESP32-C3 | application image | measured by |
+|---|---|---:|---:|---|
+| `c3_blink` | Blink: the SuperMini's LED (GPIO8) every 500 ms on the executor | 1724 | 67328 | `mote size --target esp32c3 blink.mt` |
+| `c3_echo` | UART echo with ring buffer, the receiver asleep on its interrupt | 1112 | 66720 | `mote size --target esp32c3 echo.mt` |
+| `c3_sensor` | log_temp: the SHT40 driver on I2C0, the log on the USB-Serial-JTAG console | 2016 | 67632 | `mote size --target esp32c3 sht40.mt` |
+| `c3_tasks` | 3 cooperative tasks + 2 ISRs on the full executor | 3789 | 69392 | `mote size --target esp32c3 --exec full three.mt` |

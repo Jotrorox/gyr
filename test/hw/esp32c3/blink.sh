@@ -1,11 +1,13 @@
 #!/bin/sh
 # Blink on an ESP32-C3 SuperMini, flashed through its ROM loader over the
-# USB-Serial-JTAG port (Phase 3 tasks 57 and 58's hardware step;
-# docs/esp.md §11): mote flash test/hw/esp32c3/blink writes Espressif's
-# second-stage bootloader (a declared blob, vendor/esp32c3/), the
-# partition table and the blink image (blink/blink.S, assembled by hand
-# until Mote has a backend for the part), verifies them by MD5 and resets
-# the board; then says what the board must show and asks whether it does.
+# USB-Serial-JTAG port (Phase 3 tasks 56, 57 and 58's hardware step;
+# docs/esp.md §11, §12): mote flash test/hw/esp32c3/mote_blink builds
+# src/main.mt with the RV32 backend into the application image and writes
+# Espressif's second-stage bootloader (a declared blob, vendor/esp32c3/),
+# the partition table and that image, verifies them by MD5 and resets the
+# board; then says what the board must show and asks whether it does.
+# --hand flashes test/hw/esp32c3/blink instead, the blink assembled by
+# hand (blink/blink.S) before the backend existed.
 # A yes is appended to test/hw/esp32c3/blink.board.log with the plan: a
 # person's observation, which is all a blink can give.
 #
@@ -15,7 +17,7 @@
 # fake ROM loader's (FAKE_ESP names test_esp), yes is answered, and what
 # is logged says DRY RUN and never goes to blink.board.log.
 #
-# usage: test/hw/esp32c3/blink.sh [-p PORT] [-y] [-l LOG] [--dry-run]
+# usage: test/hw/esp32c3/blink.sh [-p PORT] [-y] [-l LOG] [--hand] [--dry-run]
 #        (MOTE: the mote binary, default ./mote; the port: -p, MOTE_PORT, or
 #        the only USB CDC port)
 set -u
@@ -26,13 +28,15 @@ log=
 port=
 yes=0
 dry=0
+proj=mote_blink
 while [ $# -gt 0 ]; do
 	case $1 in
 	-p) port=$2; shift ;;
 	-l) log=$2; shift ;;
 	-y) yes=1 ;;
 	--dry-run) dry=1; yes=1 ;;
-	*) echo "usage: $0 [-p PORT] [-y] [-l LOG] [--dry-run]" >&2; exit 2 ;;
+	--hand) proj=blink ;;
+	*) echo "usage: $0 [-p PORT] [-y] [-l LOG] [--hand] [--dry-run]" >&2; exit 2 ;;
 	esac
 	shift
 done
@@ -56,13 +60,16 @@ if [ "$dry" -eq 1 ]; then
 	export MOTE_ESP_LINES
 fi
 [ -n "$log" ] || log=$here/blink.board.log
-if ! "$mote" flash ${port:+--port "$port"} "$here/blink" >"$tmp/out" 2>&1; then
+# the application image the build writes (mote_blink.bin, .fmt, .elf)
+# goes to the temporary directory
+if ! (cd "$tmp" && "$mote" flash ${port:+--port "$port"} "$here/$proj") >"$tmp/out" 2>&1; then
 	cat "$tmp/out"
 	echo "blink.sh: mote flash failed (is the board plugged in, its USB-Serial-JTAG port the one named?)" >&2
 	exit 1
 fi
 cat "$tmp/out"
-cat <<'EOF2'
+if [ "$proj" = blink ]; then
+	cat <<'EOF2'
 
 The board was reset into blink. Its blue LED (GPIO8, beside the antenna)
 must now blink evenly, a few times a second or slower (the image counts
@@ -70,6 +77,17 @@ a loop and sets no clock: the period depends on the clock the bootloader
 leaves, and is no measurement). It must keep blinking for a minute: a
 watchdog the image failed to stop would reset the board every few seconds.
 EOF2
+else
+	cat <<'EOF2'
+
+The board was reset into the compiled blink. Its blue LED (GPIO8, beside
+the antenna) must now change every half second (on 0.5 s, off 0.5 s,
+timed by SYSTIMER through the interrupt matrix), for a minute without a
+pause: a watchdog clock_init failed to stop would reset the board every
+few seconds. `mote flash --monitor test/hw/esp32c3/mote_blink` then prints
+"blink N" twice a second from the USB-Serial-JTAG console.
+EOF2
+fi
 if [ "$yes" -eq 0 ]; then
 	printf 'Does the LED blink like that? [y/N] '
 	read -r answer
@@ -82,6 +100,6 @@ fi
 		echo "# test/hw/esp32c3/blink.sh, $(date -u '+%Y-%m-%dT%H:%M:%SZ'), $("$mote" --version 2>/dev/null | head -n 1)"
 	fi
 	grep '^blob \|^esp: \|^  0x' "$tmp/out"
-	[ "$dry" -eq 1 ] || echo "observed: the LED on GPIO8 blinks"
+	[ "$dry" -eq 1 ] || echo "observed: the LED on GPIO8 blinks ($proj)"
 } >>"$log"
 echo "blink.sh: logged to $log"

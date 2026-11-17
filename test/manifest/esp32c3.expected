@@ -11,6 +11,7 @@ riscv
   irqc c3, 62 sources on 31 lines, mtvec aligned to 256
   boot 0x42000020, stack 0x3FCDE710, timing c3
   matrix: map 0x600C2000 + 4 x source, priority 0x600C2114 + 4 x line, enable 0x600C2104, kind 0x600C2108, clear 0x600C210C, threshold 0x600C2194
+  reset: 0x80000000 to 0x60008000
 memory
   drom       0x3C000000, 4194304 bytes, r, cost 1, miss 168 per 32-byte line, the bytes of irom
   dram       0x3FC80000, 393216 bytes, rw, cost 1
@@ -20,7 +21,7 @@ memory
 blocks
   UART0      espuart  0x60000000, 256 bytes, cost 1, irq 21, unit 0, signal 6
   GPIO       espgpio  0x60004000, 4096 bytes, cost 1, irq 16, pins 22
-  RTC_CNTL   espregs  0x60008000, 2048 bytes, cost 1
+  RTC_CNTL   espregs  0x60008000, 2048 bytes, cost 1, reset 0, reset_mask 2147483648
   IO_MUX     espiomux 0x60009000, 256 bytes, cost 1, gpio0 790287, txd 21, rxd 20
   UART1      espuart  0x60010000, 256 bytes, cost 1, irq 22, unit 1, signal 9
   I2C0       espi2c   0x60013000, 512 bytes, cost 1, irq 29, scl 53, sda 54, hz 40000000

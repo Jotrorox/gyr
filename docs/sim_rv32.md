@@ -518,7 +518,9 @@ docs/sim_cm.md §9.9's, on an RV32 core (task 48): a `jal` or `jalr` whose
 `rd` is not zero opens a call at its target (a `jal` to a place in its own
 function, not its entry, is a far jump, as Thumb's `bl`), the `jalr zero`
 that returns to the call's address with the same sp closes it; a trap
-opens an exception at the handler, `mret` closes it and its cycles, entry
+opens an exception at the handler (a vectored entry, `irqc c3`, at
+mtvec's base, where the backend's trap entry and its symbol begin, not at
+the line's slot), `mret` closes it and its cycles, entry
 to the end of the `mret`, are left out of the frames it landed in. The
 cycles are the table's: a region's wait states and cache misses are left
 out (counted apart for `--xip`), so each number is what `mote timing`

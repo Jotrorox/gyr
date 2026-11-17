@@ -1,0 +1,7 @@
+stack of main: 0 bytes
+      0  __reset         no frame
+stack of isr SYSTIMER_TARGET0 (vector 38): 80 bytes
+     80  alarm           80 trap entry frame
+worst case 80 bytes: main 0 + isr SYSTIMER_TARGET0 80 (one interrupt level)
+stack from 0x3fcde710 down to 0x3fcde6c0; statics end at 0x3fc80000, 386752 bytes spare
+--- exit 0

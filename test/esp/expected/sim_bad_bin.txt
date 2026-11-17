@@ -1,0 +1,3 @@
+mote: error: TMP/bad.bin: the bootloader would refuse the image: its checksum does not hold
+1 error generated.
+--- exit 1

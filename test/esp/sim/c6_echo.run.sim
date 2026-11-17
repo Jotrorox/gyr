@@ -1,0 +1,12 @@
+# mote: sim --std ../../../std --target esp32c6 echo.mt
+# The echo on the ESP32-C6 (its UART0 clocked through PCR, docs/manifest.md
+# §24.6), the same program and run as echo.run.sim: "Mote\n" arrives on GPIO20 at 115200 baud
+# from 5 ms (a frame every 86.8 us, ten bits) and comes back on GPIO21,
+# each byte read in the round after the receive interrupt; then "ring"
+# again at 20 ms. The core sleeps between the bytes.
+until 30ms
+at 5ms: uart GPIO20 115200 "Mote\n"
+at 20ms: uart GPIO20 115200 "ring"
+uart GPIO21 115200
+expect uart GPIO21 "Mote\nring"
+expect stop sleep

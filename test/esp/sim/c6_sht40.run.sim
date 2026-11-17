@@ -1,0 +1,12 @@
+# mote: sim --std ../../../std --target esp32c6 sht40.mt
+# log_temp on the ESP32-C6 (its I2C0 clocked through PCR, its signals 45 and
+# 46 in the matrix), against the mock SHT40 at 0x44 (docs/sim_esp.md §6): three
+# readings, one every 29 ms (the delay and the 8.3 ms the SHT40 measures,
+# polled), at 25 degrees C, then 27.5 from 15 ms; the bus checks
+# standard-mode timing at every edge; the log is decoded from the
+# USB-Serial-JTAG console (docs/fmt.md §5).
+until 75ms
+i2c GPIO5 GPIO6
+sht40 0x44 25 50
+at 15ms: sht40 0x44 27.5 40
+expect sht40 0x44 reads 3

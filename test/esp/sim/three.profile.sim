@@ -1,0 +1,12 @@
+# mote: sim --std ../../../std --target esp32c3 --exec full --profile three.mt
+# The three tasks' run (three.run.sim) with --profile: every function and
+# the trap entry timed in the simulator, each within what mote timing
+# computes, and the deepest stack within mote stack's bound.
+until 2100ms
+uart GPIO21 115200
+at 100ms: GPIO9 low
+at 101ms: GPIO9 z
+at 700ms: uart GPIO20 115200 "hello\n"
+expect uart GPIO21 "hello\n"
+expect GPIO10 toggles 1
+expect stop sleep

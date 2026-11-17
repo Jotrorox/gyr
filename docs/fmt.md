@@ -231,7 +231,11 @@ uart PB2 9600
 `clock HZ` (the configured clock, docs/manifest.md §13) at most once
 each; `bootloader micronucleus ADDRESS` (hex) when the image is for that
 bootloader (docs/hw.md §4), so that `mote sim PROG.hex` runs it behind
-its model (docs/sim.md §12); `uart PIN BAUD` (PIN `-` when unknown) at most once; then one line
+its model (docs/sim.md §12); `uart PIN BAUD` (PIN `-` when unknown) at most once;
+`console NAME` when the logger's sink is the part's console rather than a
+UART (hal.usbjtag's port on an ESP part, `console usb-serial-jtag`,
+docs/manifest.md §24.8): `mote sim` decodes the console's bytes, `mote
+flash --monitor` reads the CDC port with no baud to give; then one line
 per ID, from 1 up
 without gaps: `ID LEVEL FILE:LINE:COL "FORMAT" TYPE…`, the format as
 written between its quotes (escapes kept). A TYPE is one of the nine

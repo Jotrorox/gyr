@@ -704,6 +704,10 @@ static struct type *log_call(struct tc *c, struct node *x, struct decl *fd)
 		c->p->logs->baud = st->list[0]->len;
 		c->p->logs->sink = st->decl;
 	}
+	/* or the part's console, hal.usbjtag's port (docs/fmt.md §5) */
+	if (st && st->kind == TY_STRUCT && st->decl && st->decl->mod && !strcmp(st->decl->mod->name, "hal.usbjtag") &&
+	    !c->p->logs->baud && !c->p->logs->console[0])
+		snprintf(c->p->logs->console, sizeof c->p->logs->console, "usb-serial-jtag");
 
 	/* The record: the ID as an integer literal (its digits are a source
 	 * file of their own), then the arguments. */

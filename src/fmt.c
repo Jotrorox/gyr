@@ -151,6 +151,7 @@ void fmt_copy(struct fmt_table *dst, const struct fmt_table *src)
 	memcpy(dst->pin, src->pin, sizeof dst->pin);
 	dst->baud = src->baud;
 	dst->nuarts = src->nuarts;
+	memcpy(dst->console, src->console, sizeof dst->console);
 	memcpy(dst->part, src->part, sizeof dst->part);
 	dst->clock = src->clock;
 	dst->micronucleus = src->micronucleus;
@@ -170,6 +171,8 @@ void fmt_write(const struct fmt_table *t, FILE *out)
 		fprintf(out, "bootloader micronucleus 0x%04" PRIx32 "\n", t->micronucleus);
 	if (t->baud)
 		fprintf(out, "uart %s %" PRIu32 "\n", t->pin[0] ? t->pin : "-", t->baud);
+	if (t->console[0])
+		fprintf(out, "console %s\n", t->console);
 	for (uint32_t i = 0; i < t->n; i++) {
 		const struct fmt_site *s = &t->sites[i];
 		fprintf(out, "%u %s %s \"%s\"", s->id, fmt_level_names[s->level], s->loc, s->text);
@@ -265,6 +268,16 @@ int fmt_read(struct fmt_table *t, uint32_t file)
 				continue;
 			}
 			t->micronucleus = (uint32_t)a;
+			continue;
+		}
+		if (is(w, n, "console")) {
+			const char *cw;
+			size_t cn = word(&q, e, &cw);
+			if (!cn || cn >= sizeof t->console) {
+				error_at(sp, "expected 'console NAME' (the part's console, as usb-serial-jtag)");
+				continue;
+			}
+			snprintf(t->console, sizeof t->console, "%.*s", (int)cn, cw);
 			continue;
 		}
 		if (is(w, n, "uart")) {

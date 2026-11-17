@@ -195,6 +195,28 @@ part proj_freq -e 's/^app = "app.espimg"/app = "app.espimg"\
 flash_freq = "26m"/' -e 's/esp32c3/esp32c6/'
 part proj_part -e 's/esp32c3/rp2040/'
 part proj_no_boot -e 's/^    "..\/..\/..\/vendor.*//'
+# a project whose application mote compiles (docs/esp.md §12): src/main.mt
+# built by the RV32 backend, the image's DROM and IROM segments in the plan
+run "$mote" flash --dry-run test/hw/esp32c3/mote_blink
+golden compiled_blink
+# mote build of a compiled program: the HEX file, the application image
+# beside it (and its dump), the record and the ELF file; the image booted
+# in the simulator as the second stage leaves it runs as the HEX file does
+# (docs/sim_esp.md §12)
+run "$mote" build --std std --target esp32c3 test/esp/sim/console.mt -o "$tmp/console.hex"
+golden build_console
+for f in hex bin fmt elf; do [ -s "$tmp/console.$f" ] || no "mote build wrote no console.$f"; done
+run "$mote" sim "$tmp/console.hex" --target esp32c3 --until 3500us
+cp "$tmp/got" "$tmp/got.hex"
+run "$mote" sim "$tmp/console.bin" --target esp32c3 --until 3500us
+cmp -s "$tmp/got" "$tmp/got.hex" || { no "the application image does not run as the HEX file does:"; diff "$tmp/got.hex" "$tmp/got"; }
+golden sim_console_bin
+cp "$tmp/console.bin" "$tmp/bad.bin"
+printf '\001' | dd of="$tmp/bad.bin" bs=1 seek=40 conv=notrunc 2>/dev/null
+run "$mote" sim "$tmp/bad.bin" --target esp32c3 --until 1ms
+golden sim_bad_bin
+run "$mote" sim "$tmp/console.bin" --target esp32c6 --until 1ms
+golden sim_wrong_chip
 
 # ---- 3. declared blobs -------------------------------------------------------------------
 copy p3
@@ -434,6 +456,15 @@ cmp -s "$root/test/hw/esp32c3/blink/mote.lock" "$tmp/lock.blink" ||
 	no "blink.sh --dry-run changed test/hw/esp32c3/blink/mote.lock"
 [ ! -e "$root/test/hw/esp32c3/blink.board.log" ] || ! grep -q "DRY RUN" "$root/test/hw/esp32c3/blink.board.log" ||
 	no "a dry run was logged to blink.board.log"
+# the compiled blink is the default (docs/esp.md §12); --hand the image assembled by hand
+grep -q "mote_blink.bin" "$tmp/board.log" 2>/dev/null || no "blink.sh --dry-run did not flash the compiled blink"
+cp "$root/test/hw/esp32c3/mote_blink/mote.lock" "$tmp/lock.mblink"
+MOTE=$mote FAKE_ESP=$out/test_esp bounded 120 sh "$root/test/hw/esp32c3/blink.sh" --dry-run --hand -l "$tmp/board2.log" \
+	>"$tmp/got" 2>&1 || { no "test/hw/esp32c3/blink.sh --dry-run --hand failed:"; cat "$tmp/got"; }
+has "esp: 3 images written and verified on the ESP32-C3" "blink.sh --dry-run --hand did not flash the three images"
+grep -q " blink.bin" "$tmp/board2.log" 2>/dev/null || no "blink.sh --hand did not flash the image assembled by hand"
+cmp -s "$root/test/hw/esp32c3/mote_blink/mote.lock" "$tmp/lock.mblink" ||
+	no "blink.sh --dry-run changed test/hw/esp32c3/mote_blink/mote.lock"
 
 # ---- 10. signed images (docs/esp.md §13) ----------------------------------------------------------
 # the test keys, with the mode a signing key must have; a fixed salt

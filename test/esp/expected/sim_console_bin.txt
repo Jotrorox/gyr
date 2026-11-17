@@ -1,0 +1,12 @@
+stop      until
+time      560001 cycles (3.500 ms), 558563 executed, 0 asleep (0.000 us)
+stack     core 0: 16 bytes (lowest sp 0x3fcde6f0)
+GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
+USB_DEVICE tx "\x01\x00\x07\x00\x00\x00\x02\x00\x01\x00\x00\x00\x01\x00\x00\x00\x02\x00\x03\x00\x00\x00\t\x00\x00\x00\x02\x00\x07\x00\x00\x00\t\x00\x00\x00\x02\x00\x0f\x00\x00\x00\t\x00\x00\x00" (46 bytes), rx 0 bytes
+SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
+log       0.000021 info  console up, boots 7
+log       0.000026 info  tick 1, square 1
+log       0.001034 info  tick 3, square 9
+log       0.002035 info  tick 7, square 9
+log       0.003037 info  tick 15, square 9
+--- exit 0

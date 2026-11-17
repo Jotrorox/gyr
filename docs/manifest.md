@@ -1283,9 +1283,8 @@ the C6 keeps the map in INTMTX (0x60010000) and the rest in PLIC MX
 whose RISCV.irqc is "c3"`, `IRQ_MATRIX.F 0x… is no word in the I/O space
 of P`.
 
-The RV32 backend does not route the matrix yet: on a part whose
-`RISCV.irqc` is `"c3"` a bound `#[isr(NAME)]` is refused by name
-(§24.9), and the startup that writes these registers is the next task's.
+The RV32 backend's startup writes these registers for every source the
+program binds, each to a line of its own (docs/rv32.md §4.1).
 
 ### 24.4 The Arm family's HAL on a RISC-V part: `IRQ_ENABLES`, `RESET`
 
@@ -1303,7 +1302,12 @@ core:
 - `RESET: Reset { reg, value }`: how the part resets itself, a store of
   `value` to `reg` (a word in the I/O space): `hal.cpu.restart` and the
   trap handler (docs/rv32.md §7). Without it `hal.cpu.restart` is an
-  error and a trap stops in a loop.
+  error and a trap stops in a loop. Every RISC-V part may state it: the
+  ESP32-C3's is RTC_CNTL_OPTIONS0's sw_sys_rst (0x80000000 to 0x60008000),
+  the C6's LP_AON_SYS_CFG's hpsys_sw_reset (0x80000000 to 0x600B1034), the
+  system resets ESP-IDF's `esp_rom_software_reset_system()` writes; their
+  blocks are `espregs` with the parameters `reset` and `reset_mask`
+  (docs/sim_esp.md §9), so the simulator resets the machine at the store.
 
 `EXECUTORS` of such a part is read and not checked: the full executor's
 clock names it, and the RV32 backend builds no priority executor yet.
@@ -1347,10 +1351,12 @@ common one):
 
 | module | file | what |
 |---|---|---|
-| `hal.gpio` | `std/hal/gpio/gpio.esp.mt` | gpio.mt's interface on the GPIO matrix and IO MUX: `pin`, `output`, `input(pull)`, `set_high`, `set_low`, `toggle` (a read of GPIO_OUT, then W1TS or W1TC: no xor register), `is_high`, `release`, `close`; `iomux`, `matrix`, `out_sel`, `pad` for the other modules. No `edge` yet (the GPIO interrupt comes with the backend's startup) |
-| `hal.uart` | `std/hal/uart/uart.esp.mt` | UART0 as `UartTx` (`tx<baud>(pin)`, signal 6 through the matrix) and `UartRx` (`rx<baud>(pin)`); the divisor from the 80 MHz APB clock at comptime; the receiver spins on its FIFO |
-| `hal.usbjtag` | `std/hal/usbjtag/usbjtag.esp.mt` | the USB-Serial-JTAG as `UartTx` (`tx()`: no pin, no baud; a newline flushes the packet; with no host a byte waits at most 400 polls and is dropped) and `UartRx` (`rx()`) |
-| `hal.i2c` | `std/hal/i2c/i2c.esp.mt` | I2C0 as `I2cBus` (`i2c(sda, scl)`, 100 kHz, open drain through the matrix): a transaction is one command list, a longer one pieces ended by END; a NACK, a timeout or a lost arbitration is `Err(Nack)` |
+| `hal.gpio` | `std/hal/gpio/gpio.esp.mt` | gpio.mt's interface on the GPIO matrix and IO MUX: `pin`, `output`, `input(pull)`, `set_high`, `set_low`, `toggle` (a read of GPIO_OUT, then W1TS or W1TC: no xor register), `is_high`, `release`, `close`, `edge` (a wait on the source GPIO, task 56); `iomux`, `matrix`, `out_sel`, `pad` for the other modules |
+| `hal.gpio.edge` | `std/hal/gpio/edge/edge.esp.mt` | `#[isr(GPIO)]`: GPIO_STATUS acknowledged, a change recorded, or each pin's waiter woken on the full executor |
+| `hal.pcint` | `std/hal/pcint/pcint.esp.mt` | `enable(input, edge)`: GPIO_PINn's int_type (1 rising, 2 falling, 3 either, 4 low) and int_ena's CPU bit |
+| `hal.uart` | `std/hal/uart/uart.esp.mt` | UART0 as `UartTx` (`tx<baud>(pin)`, signal 6 through the matrix) and `UartRx` (`rx<baud>(pin)`); the clock and its divisor from the manifest's `uart0_clock` and `UART0_SCLK_HZ` (80 MHz on both parts); the receiver sleeps: an empty FIFO turns on rxfifo_full over a threshold of 0 and waits (`hal.uart.irq`, `irq.esp.mt`: `#[isr(UART0)]`) |
+| `hal.usbjtag` | `std/hal/usbjtag/usbjtag.esp.mt` | the USB-Serial-JTAG as `UartTx` (`tx()`: no pin, no baud; each byte flushed, as a deferred log record has no end the port could see; a byte waits for room at most about a millisecond and is dropped, and once one is dropped the next do not wait until the host takes a packet again) and `UartRx` (`rx()`); a logger on it names the console in the log table (docs/fmt.md §5) |
+| `hal.i2c` | `std/hal/i2c/i2c.esp.mt` | I2C0 as `I2cBus` (`i2c(sda, scl)`, 100 kHz, open drain through the matrix, the clock from the manifest's `i2c0_clock`, the signals `I2C0_SCL_SIGNAL`, `I2C0_SDA_SIGNAL` and `i2c0_inputs`): a transaction is one command list, a longer one pieces ended by END; a NACK (after the stop the master sends by itself), a timeout or a lost arbitration is `Err(Nack)` |
 | `hal.timer.tick` | `std/hal/timer/tick/tick.esp.mt` | the micro executor's tick and the full executor's alarm: `#[isr(SYSTIMER_TARGET0)]` |
 | `exec.micro` | `std/exec/micro/micro.esp.mt` | micro.arm.mt's loop on `SYSTIMER_TARGET0` |
 | `exec.full` | `std/exec/full/start.esp.mt` | start.arm.mt's on `SYSTIMER_TARGET0` |
@@ -1360,9 +1366,14 @@ The manifest's hooks they rest on: `clock_init` (the watchdogs off, the
 CPU to DEVICE.clock), `exec_tick`, `tick_start`, `exec_tick_ack`,
 `tick_us`, `tick_armed`, `exec_clock`, `exec_now`, `exec_alarm`,
 `exec_alarm_ack` on SYSTIMER's unit 0 and comparator 0 (sixteen 16 MHz
-ticks a microsecond). On the ESP32-C6 the GPIO and the executors check
-(its registers have the C3's names); UART0 and I2C0 need its PCR for
-their clocks, which these files do not know. Tests: `test/esp/hal/`.
+ticks a microsecond), and (task 56) what differs between the two parts'
+UART0 and I2C0: `uart0_clock` (the C3's SYSTEM enables and UART0_CLK_CONF;
+the C6's PCR_UART0_CONF and PCR_UART0_SCLK_CONF with PLL_F80M), `UART0_SCLK_HZ`,
+`uart0_update` (nothing; the C6's REG_UPDATE), `IN_SEL_ON` (FUNCn_IN_SEL_CFG's
+sel: bit 6, the C6's bit 7), `i2c0_clock` (the C6's PCR_I2C0_CONF and
+PCR_I2C_SCLK_CONF), `I2C0_SCL_SIGNAL`/`I2C0_SDA_SIGNAL` (53/54, the C6's
+45/46) and `i2c0_inputs`. So every module above checks and runs on both
+machines. Tests: `test/esp/hal/`, `test/esp/sim/`.
 
 ### 24.7 regs.mt from Espressif's SVD
 
@@ -1382,10 +1393,10 @@ peripherals and clusters are still refused. Tested by `test/svd2mote.sh`
 
 `CONSOLE: Str` names the part's default console, where its deferred log
 goes when nothing else says: `"usb-serial-jtag"` on both ESP parts (a
-board needs nothing but its USB cable). Nothing reads it yet but the
-reader of a manifest: the monitor's decoding of a log from the
-USB-Serial-JTAG is a later task's (docs/sim_esp.md §8 keeps the bytes
-with their times for it).
+board needs nothing but its USB cable). A logger on hal.usbjtag's port
+writes `console usb-serial-jtag` into the log table (docs/fmt.md §5);
+`mote sim` decodes the host's bytes (docs/sim_esp.md §8), and `mote flash
+--monitor` reads the CDC port with no baud to give.
 
 ### 24.9 The RV32 backend on the ESP parts
 
@@ -1394,27 +1405,27 @@ ESP32-C6's manifests as for any RISC-V part: the ISA string picks the
 instructions (RV32IMC with masked atomics on the C3, RV32IMAC on the
 C6), the image starts at `RISCV.boot` in the cache's instruction window
 with sp at `RISCV.stack`, and `mote sim PROG.mt --target esp32c3` runs it
-on the part's machine (§24.5). A program without interrupts on the ESP
-HAL files (§24.6: `hal.gpio`, `hal.uart`, `hal.usbjtag`, `hal.i2c`, a
-busy-wait `hal.timer.delay`) builds and runs so (`test/esp/backend/
-blink.mt`). What it cannot build yet is refused by name:
+on the part's machine (§24.5). Since Phase 3 task 56:
 
-- `#[isr(NAME)]` on `RISCV.irqc = "c3"`: `#[isr(X)]: the RV32 backend
-  serves interrupts on an "xh3irq" controller only; the P's RISCV.irqc
-  is "c3", whose interrupts it does not route yet` (`err_isr.mt`). The
-  micro and full executors' tick (`hal.timer.tick`'s
-  `#[isr(SYSTIMER_TARGET0)]`) is refused the same way, so an `async fn
-  main` does not build yet. The startup that routes each bound source to
-  a CPU line through `IRQ_MATRIX` (§24.3) is the next task's.
-- A core block (the C6's LP core, §25): `core blocks are not supported
-  by the RV32 backend yet (docs/rv32.md §10): F is of core 1`
-  (`c6_core.mt`).
-- `hal.cpu.restart` and a trap's reset: the ESP parts state no `RESET`
-  (§24.4), so `hal.cpu.restart` is an error and a trap stops in a loop.
+- `#[isr(NAME)]` binds a source, which the startup routes to a CPU line
+  through IRQ_MATRIX (§24.3, docs/rv32.md §4.1): the micro and the full
+  executor run on SYSTIMER_TARGET0, `hal.uart`'s receiver and
+  `hal.gpio`'s `edge` sleep on UART0 and GPIO;
+- the flash data is read through `drom`, `#[ram]` code runs from `iram`
+  (docs/rv32.md §2.1);
+- `RESET` makes `hal.cpu.restart` and a trap's end a system reset
+  (§24.4);
+- `mote build` writes the application image beside the HEX file and
+  `mote flash` of a project with `src/main.mt` flashes it with the
+  bootloader and the partition table (docs/esp.md §12); `mote sim APP.bin
+  --target esp32c3` boots an application image (docs/sim_esp.md §12);
+- on the C6, `mote size`, `mote stack` and `mote timing` print a line
+  per core (docs/rv32.md §11).
 
-The image is a raw one (`-o X.hex` or `X.bin` at the window's
-addresses); the application image the C3's boot ROM and second stage load
-(docs/esp.md §2) is made of it by task 57.
+Still refused by name: a core block (the C6's LP core, §25: `core blocks
+are not supported by the RV32 backend yet (docs/rv32.md §10): F is of
+core 1`, `test/esp/backend/c6_core.mt`): its image and `core.lp.start()`
+are task 59's.
 
 ### 24.10 A second core section: the RP2350's Hazard3 cores (task 49)
 

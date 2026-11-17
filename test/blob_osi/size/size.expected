@@ -1,4 +1,4 @@
-flash 326852 of 4194304 bytes, ram 53520 of 393200 bytes (+16 reserved), stack 2208 bytes from 0x3fcde700
+flash 326864 of 4194304 bytes, ram 53520 of 393200 bytes (+16 reserved), stack 2208 bytes from 0x3fcde700
    size  addr        function
     550  0x42000d5a  hal.arch.riscv.esp_osi.objects.alloc
     484  0x42000f80  hal.arch.riscv.esp_osi.objects.free
@@ -19,8 +19,9 @@ flash 326852 of 4194304 bytes, ram 53520 of 393200 bytes (+16 reserved), stack 2
     126  0x4200128c  hal.arch.riscv.esp_osi.objects.waiters
      88  0x42000272  hal.arch.riscv.esp_osi.mote_osi_sem_free
      82  0x42000640  hal.arch.riscv.esp_osi.mote_osi_queue_item
-     78  0x4200158a  __udiv64
+     78  0x42001596  __udiv64
      74  0x4200130a  hal.arch.riscv.esp_osi.wake
+     72  0x420014f0  __trap
      70  0x42000020  __reset
      70  0x42001450  exec.event.now
      70  0x42000184  hal.arch.riscv.esp_osi.mote_osi_alloc
@@ -29,16 +30,15 @@ flash 326852 of 4194304 bytes, ram 53520 of 393200 bytes (+16 reserved), stack 2
      70  0x4200140a  hal.arch.riscv.esp_osi.objects.sem_ok
      68  0x42000aa6  hal.arch.riscv.esp_osi.mote_osi_intr_enable
      64  0x42000d1a  hal.arch.riscv.esp_osi.objects.heap_init
-     60  0x420014f0  __trap
      60  0x42000148  hal.arch.riscv.esp_osi.mote_osi_unmask
-     56  0x4200153c  __ovf_umul64
+     56  0x42001548  __ovf_umul64
      56  0x42001354  hal.arch.riscv.esp_osi.intr
      56  0x42000cd8  hal.arch.riscv.esp_osi.mote_osi_hus_to_lp
      54  0x42000112  hal.arch.riscv.esp_osi.mote_osi_mask
      52  0x42000bb4  hal.arch.riscv.esp_osi.mote_osi_rand
      42  0x42001164  hal.arch.riscv.esp_osi.deadline
      34  0x420001ca  hal.arch.riscv.esp_osi.mote_osi_free
-     22  0x42001574  __mul64
+     22  0x42001580  __mul64
      16  0x42000066  main
      10  0x420000fe  btdm_controller_init
      10  0x420014a0  hal.arch.riscv.esp_osi.esp_osi_block
@@ -46,12 +46,12 @@ flash 326852 of 4194304 bytes, ram 53520 of 393200 bytes (+16 reserved), stack 2
      10  0x42000108  hal.arch.riscv.esp_osi.esp_osi_register
      10  0x42001496  hal.arch.riscv.esp_osi.esp_osi_thread
      10  0x42000baa  hal.arch.riscv.esp_osi.mote_osi_srand
-      4  0x42001530  __trap_bounds
-      4  0x42001534  __trap_div_zero
-      4  0x4200152c  __trap_overflow
-      4  0x42001538  __trap_shift
+      4  0x4200153c  __trap_bounds
+      4  0x42001540  __trap_div_zero
+      4  0x42001538  __trap_overflow
+      4  0x42001544  __trap_shift
    size  addr        static
-   1428  0x420015d8  (.data image) (flash)
+   1428  0x3c050020  (.data image) (flash)
    1172  0x3fc805fc  @hal.arch.riscv.esp_osi.HEAP (ram .bss)
     288  0x3fc80a90  @hal.arch.riscv.esp_osi.SEMS (ram .bss)
     192  0x3fc80c10  @hal.arch.riscv.esp_osi.QUEUES (ram .bss)

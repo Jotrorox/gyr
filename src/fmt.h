@@ -53,6 +53,9 @@ struct fmt_table {
 	uint32_t baud;
 	const void *sink;              /* the sink's struct declaration, to tell two UARTs at one baud apart */
 	uint32_t nuarts;               /* soft UARTs in the image */
+	/* The part's console the logger sends on instead of a UART (docs/fmt.md
+	 * §5: "usb-serial-jtag", the manifest's CONSOLE); "" when none */
+	char console[24];
 	/* The part and the clock the image is built for (docs/fmt.md §5):
 	 * mote sim PROG.hex runs at that clock. "" and 0 when not known. */
 	char part[32];

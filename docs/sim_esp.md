@@ -116,7 +116,8 @@ DATE (0x02006130).
 `espiomux` (parameters `gpio0`, the pins whose function 0 is the GPIO
 matrix; `txd`, `rxd`, UART0's pins on function 0; `reset`, a pin
 register's reset value, the C3's 0xB00: function 0, the input on, pulled
-up) has a register a pin, IO_MUX_GPIOn at 4 + 4 n: mcu_sel (bits 12..14)
+up; UART0's `rxd` pin has its input on and its pull-up whatever `reset`
+says, as the boot ROM leaves it on both parts) has a register a pin, IO_MUX_GPIOn at 4 + 4 n: mcu_sel (bits 12..14)
 the function, fun_ie bit 9 the input, fun_wpu bit 8 and fun_wpd bit 7 the
 pulls.
 
@@ -141,7 +142,12 @@ int_ena's CPU bit (bit 13) has its status bit set. The report line is
 ## 5. UART (`espuart`)
 
 Parameters `irq` (its source: UART0 21), `unit`, `signal` (its TXD
-output and RXD input signal in the matrix: 6 for UART0, 9 for UART1). The
+output and RXD input signal in the matrix: 6 for UART0, 9 for UART1), and
+for the C6's UART (§11): `sclk`, the source clock PCR selects (the model
+takes it as given, CLK_CONF's selection and divider then unused),
+`update`, the offset of REG_UPDATE (a write is taken at once and the bit
+reads 0), `rxrst`, the bit of CONF0's rxfifo_rst (17 on the C3, 22 on the
+C6; txfifo_rst the next). The
 registers: FIFO (0x00: a write queues a byte, a read takes one), INT_RAW,
 INT_ST, INT_ENA, INT_CLR, CLKDIV (0x14: clkdiv bits 0..11, frag bits
 20..23), STATUS (0x1C: rxfifo_cnt, rxd bit 15, txfifo_cnt bits 16..25,
@@ -266,8 +272,13 @@ console (the monitor's half is a later task's).
 
 A block a startup writes and nothing in the simulator depends on (the
 watchdogs, the RTC controller, the cache's and the bus's controls, the
-C6's PCR and PMU) is `espregs`: 1024 words that keep what is written and
+C6's PCR, PMU and LP_AON) is `espregs`: 1024 words that keep what is written and
 read 0 from reset. The watchdogs therefore never bite in the simulator.
+With the parameters `reset` (a register's offset) and `reset_mask` (its
+bits), a store with one of those bits set is the part's software reset
+(its manifest's RESET, docs/manifest.md §24.4): the machine resets
+(`cms_sys_reset`, the report's `reset BLOCK at …` line), memory kept,
+the core at RISCV.boot, SYSTEM's clock as the second stage leaves it.
 
 ## 10. Tests
 
@@ -288,6 +299,12 @@ from docs/sim_rv32.md §3.3's table and this file, and asserts them:
 | `usbjtag.sim` | "log\n" to the host, a byte from the host echoed |
 | `c6_blink.sim` | blink on the ESP32-C6's HP core (§11) |
 
+Compiled programs (task 56) are `test/esp/sim/`: blink on both parts,
+the UART echo with a sleeping receiver and the SHT40 on both, the console
+log, GPIO edges, the restart, the three tasks with two ISRs (with
+`--profile`), `mote stack` and `mote timing` on the C6; `test/esp.sh`
+boots an application image against its HEX file.
+
 ## 11. The ESP32-C6's HP core
 
 The C6's machine is its HP core's: RV32IMAC, the time base 160 MHz and
@@ -302,9 +319,11 @@ MX at 0x20001000 (`plicmx`: ENABLE 0x00, TYPE 0x04, CLEAR 0x08, EIP 0x0C,
 PRI 0x10 + 4 l, THRESH 0x90; ESP-IDF's `plic_reg.h`), which the model
 forwards to the matrix's own. GPIO (31 pins, `insel 6`), the IO MUX
 (reset 0x800), SYSTIMER and the USB-Serial-JTAG are the C3's models at
-the C6's addresses; the UART and I2C blocks, the LP core and its
-peripherals are `absent`. The LP core, its memory and peripherals are
-task 59's.
+the C6's addresses; so are, since task 56, UART0 (`espuart` with `sclk`
+80 MHz, PLL_F80M as the HAL selects it in PCR, `update` 0x98 and `rxrst`
+22) and I2C0 (`espi2c` at 0x60004000, its signals 45 and 46, the crystal's
+40 MHz); LP_AON is a register file with the software reset. The LP core
+and its peripherals are `absent`, task 59's.
 
 ## 12. What the simulator starts with instead of the boot ROM and the second stage
 
@@ -318,5 +337,18 @@ are placed at their bus addresses directly, the flash window holds what
 the image put at 0x42000000.., SYSTEM's registers read as the second
 stage leaves them, the watchdogs are register files, and the core starts
 at RISCV.boot with every register 0. A compiled image's startup (the RV32
-backend's) sets sp to RISCV.stack, gp, mtvec to its vector table
-(RISCV.vector_align), copies `.data` and clears `.bss` itself.
+backend's) sets sp to RISCV.stack, mtvec to its vector table
+(RISCV.vector_align), copies `.data` and clears `.bss` itself, and routes
+the sources it binds (docs/rv32.md §3, §4.1).
+
+**An application image** (task 56): `mote sim APP.bin --target esp32c3`
+(a `.bin` that begins with the image's magic 0xE9, on a part esp_image.c
+knows) is read as the second stage reads it (docs/esp.md §2): the checksum
+and the appended digest must hold, the chip ID must be the part's, its
+entry must be RISCV.boot; each mapped segment is placed at its load
+address (the windows' addresses, where the MMU would map its pages), each
+loaded segment copied to its RAM address, padding skipped; then the run is
+the HEX file's. Errors: `X: not an ESP application image: …`, `X: the
+bootloader would refuse the image: its checksum does not hold`, `X: an
+image for chip ID N, and the P is T (chip ID M)`, `X: the image's entry …
+is not where the P's core starts in the simulator, RISCV.boot …`.

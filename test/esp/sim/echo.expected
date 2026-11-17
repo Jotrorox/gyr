@@ -1,0 +1,18 @@
+flash 1112 of 4194304 bytes, ram 48 of 393216 bytes, stack 80 bytes from 0x3fcde710
+   size  addr        function
+    618  0x42000096  exec.full.run
+    136  0x42000300  hal.devices.esp32c3.clock_init
+    118  0x42000400  __irq
+    118  0x42000020  __reset
+     94  0x42000388  hal.uart.irq.received
+   size  addr        static
+     16  0x3fc8000c  @ring (ram .bss)
+      1  0x3fc80000  @READY (ram .bss)
+      1  0x3fc8001c  @exec.event.CURRENT (ram .bss)
+      1  0x3fc8002c  @exec.ready (ram .bss)
+      1  0x3fc80020  @hal.uart.irq.RX (ram .bss)
+      1  0x3fc80008  @head (ram .bss)
+      1  0x3fc80024  @main.slots (ram .bss)
+      1  0x3fc80028  @reader.slots (ram .bss)
+      1  0x3fc80004  @tail (ram .bss)
+--- exit 0

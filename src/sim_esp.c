@@ -44,6 +44,11 @@ static int regs_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_
 	if (!word(off, size) || off / 4 >= REGS_WORDS)
 		return -1;
 	r->w[off / 4] = v;
+	/* a software reset (§9): parameters reset (the register's offset) and
+	 * reset_mask (its bits), the part's RESET (docs/manifest.md §24.4) */
+	uint32_t mask = cms_param(p, "reset_mask", 0);
+	if (mask && off == cms_param(p, "reset", 0) && (v & mask))
+		cms_sys_reset(p->s, p->cfg->name);
 	return 0;
 }
 
@@ -407,6 +412,10 @@ static void mux_reset(struct cms_periph *p)
 	m->ctrl = 0x7FF;
 	for (int k = 0; k < ESP_PINS; k++)   /* function 0; the C3's: input on, pulled up */
 		m->reg[k] = cms_param(p, "reset", 0xB00);
+	/* UART0's RX pin as the boot ROM leaves it on every part: input on,
+	 * pulled up (§4) */
+	if (m->rxd < ESP_PINS)
+		m->reg[m->rxd] |= 0x300;
 }
 
 static int mux_read(struct cms_periph *p, uint32_t off, unsigned size, uint32_t *v)
@@ -472,6 +481,11 @@ static uint64_t uart_halfbits(struct cms_periph *p, uint64_t n)
 	uint32_t cc = u->w[U_CLK_CONF / 4], cd = u->w[U_CLKDIV / 4];
 	uint64_t sclk = (cc >> 20 & 3) == 1 ? esp_apb_hz(p->s) : (cc >> 20 & 3) == 2 ? SYS_RC_FAST_HZ
 		: (cc >> 20 & 3) == 3 ? 40000000u : 0;
+	uint32_t fixed = cms_param(p, "sclk", 0);   /* the C6's, chosen in PCR (§11) */
+	if (fixed) {
+		sclk = fixed;
+		cc = 0;
+	}
 	uint64_t div = (uint64_t)((cc >> 12 & 0xFF) + 1) * (16 * (cd & 0xFFF) + (cd >> 20 & 0xF));
 	if (!sclk || !div)
 		return UINT64_MAX;
@@ -681,12 +695,19 @@ static int uart_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_
 	case U_INT_RAW: case U_INT_ST: case U_STATUS: break;
 	case U_CONF0:
 		u->w[off / 4] = v;
-		if (v & 1u << 17)
+		/* rxfifo_rst and txfifo_rst: bits 17 and 18 on the C3, 22 and 23 on
+		 * the C6 (parameter rxrst, §11) */
+		if (v & 1u << cms_param(p, "rxrst", 17))
 			u->rxn = 0;
-		if (v & 1u << 18)
+		if (v & 1u << (cms_param(p, "rxrst", 17) + 1))
 			u->txn = 0;
 		break;
-	default: u->w[off / 4] = v; break;
+	default:
+		/* the C6's REG_UPDATE (§11): the configuration is taken at once,
+		 * and the bit reads 0 again */
+		if (off != cms_param(p, "update", 0) || !off)
+			u->w[off / 4] = v;
+		break;
 	}
 	uart_ints(p);
 	return 0;

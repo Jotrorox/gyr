@@ -11,11 +11,12 @@
 // register with the input and the pulls it wants, and the matrix's simple
 // GPIO output (signal 128, its enable from GPIO_ENABLE) in its
 // FUNCn_OUT_SEL_CFG; for a pin known at compile time the 22-way choice of
-// register folds to one store. Waiting for an edge (gpio.arm.mt's edge)
-// is not on this part yet: its GPIO interrupt comes with the RV32 backend's
-// startup (docs/manifest.md §24.6).
+// register folds to one store. edge waits for a pin interrupt hal.pcint
+// turned on, on the GPIO source the startup routes (docs/rv32.md §4.1).
 
-use hal.device.{Pin, Pull}
+use exec.event
+use hal.device.{Edge, Pin, Pull}
+use hal.gpio.edge as changes
 
 // A claimed pin, not configured yet.
 pub affine struct Gpio { pin: Pin }
@@ -166,6 +167,28 @@ pub fn set(o: &Output, high: bool) {
 pub fn is_high(i: &Input) -> bool { GPIO_IN as u32 & i.mask != 0 }
 
 pub fn is_low(i: &Input) -> bool { GPIO_IN as u32 & i.mask == 0 }
+
+// Waits for an edge of a pin whose interrupt pcint.enable turned on
+// (docs/exec.md §5, §13): every pin senses either edge or the low level on
+// the source GPIO, so `e` may be any Edge (#[sense]). Changes before the
+// wait do not count. It is no level of its own: it is copied into the task
+// that awaits it.
+#[sense(e, GPIO)]
+pub async fn edge(i: &Input, e: Edge = change) {
+    changes.wanted()
+    event.register(&changes.EDGES[i.bit & 31])
+    if event.exec_full() {
+        loop {
+            await event.pending()
+            if event.fired(&changes.EDGES[i.bit & 31]) { return }
+            event.register(&changes.EDGES[i.bit & 31])
+        }
+    }
+    loop {
+        await event.pending()
+        if event.changed() { return }
+    }
+}
 
 // The closers: the pin back, undriven, as the reset leaves it (function 1
 // with the input on and pulled up), unclaimed by its value.

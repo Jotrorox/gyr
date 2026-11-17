@@ -66,6 +66,11 @@
 # the table. Fails when a Mote row grows; the ratios are recorded with a
 # one-line reason per row where Mote is larger (the notes), not gated.
 #
+# The ESP32-C3's column (Phase 3 task 56): test/esp/sim's blink, echo,
+# sensor (log_temp) and the three tasks with two ISRs, mote size --target
+# esp32c3 and the application image's bytes, into bench/sizes.md; fails
+# when one grows without UPDATE=1.
+#
 # env: MOTE  the mote binary (default: built into build-bench/ by build.sh)
 
 set -u
@@ -352,6 +357,43 @@ gaterow rehearsal_full rehearsal "$root" "test/rp2040/gate --target rp2040 --exe
 	"test/rp2040/gate --target rp2350 --exec full"
 gaterow two_cores two_cores "$root" "test/rp2350/two_cores --target rp2040" "test/rp2350/two_cores --target rp2350"
 
+# The ESP32-C3's column (Phase 3 task 56, docs/rv32.md, docs/esp.md §12):
+# the gate's kinds of program compiled for the C3 (test/esp/sim/), mote
+# size's flash bytes (the code and the flash data, not the 64 KB page the
+# application image pads between them) and the application image's file;
+# into bench/sizes.md, failing when one grows without UPDATE=1. Not gated:
+# the C3's lines are task 61's (the beacon).
+: >"$tmp/c3rows"
+c3row() {
+	key=$1
+	shift
+	n=$(cd "$root/test/esp/sim" && "$MOTE" size --std ../../../std --target esp32c3 "$@" 2>"$tmp/err" |
+		awk 'NR == 1 && $1 == "flash" { print $2 }')
+	(cd "$root/test/esp/sim" && "$MOTE" build --std ../../../std --target esp32c3 "$@" -o "$tmp/c3.bin" \
+		>/dev/null 2>&1)
+	b=$(wc -c <"$tmp/c3.bin" 2>/dev/null | tr -d ' ')
+	if [ -z "$n" ] || [ -z "$b" ]; then
+		echo "size.sh: mote could not build test/esp/sim/$* for the esp32c3:" >&2
+		cat "$tmp/err" >&2
+		exit 2
+	fi
+	was=$(oldmd "c3_$key" 4)
+	if [ -n "$was" ] && [ "$n" -gt "$was" ] && [ "$update" != 1 ]; then
+		echo "size.sh: test/esp/sim/$* for the esp32c3 grew from $was to $n bytes; update $md (UPDATE=1 bench/size.sh) in the same commit"
+		fail=1
+	elif [ -n "$was" ] && [ "$n" -lt "$was" ] && [ "$update" != 1 ]; then
+		echo "size.sh: test/esp/sim/$* for the esp32c3 shrank from $was to $n bytes; UPDATE=1 bench/size.sh records it"
+	elif [ -z "$was" ] && [ "$update" != 1 ]; then
+		echo "size.sh: test/esp/sim/$* has no esp32c3 number in $md; UPDATE=1 bench/size.sh adds it"
+		fail=1
+	fi
+	printf 'c3_%s %s %s\n' "$key" "$n" "$b" >>"$tmp/c3rows"
+}
+c3row blink blink.mt
+c3row echo echo.mt
+c3row sensor sht40.mt
+c3row tasks three.mt --exec full
+
 if [ "$update" = 1 ]; then
 	{
 		echo "# Flash bytes of the five bench programs (bench/size.sh): Mote's image"
@@ -447,9 +489,27 @@ if [ "$update" = 1 ]; then
 		echo "| program | ATtiny85 | avr-gcc | ratio | RP2040 | arm-gcc | ratio | RP2350 | m33-gcc | ratio | RV32 | rv-gcc | ratio | no C | rv-gcc | ratio | no Zb | rv-gcc | ratio | RV32E | rv-gcc | ratio |"
 		echo "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
 		awk '{ printf "| %s |", $1; for (i = 2; i <= NF; i++) printf " %s |", $i; printf "\n" }' "$tmp/rows"
+		c3() { awk -v k="c3_$1" -v c="$2" '$1 == k { print $c }' "$tmp/c3rows"; }
+		echo
+		echo "## The ESP32-C3"
+		echo
+		echo "Phase 3 task 56: the gate's kinds of program compiled for the ESP32-C3 (RV32IMC,"
+		echo "its interrupt matrix, the flash data in the cache's data window), from"
+		echo "\`test/esp/sim/\`, where each runs in the simulator. Flash is \`mote size\`'s figure;"
+		echo "the application image (\`mote build -o X.bin\`, docs/esp.md §12) adds its headers"
+		echo "and the padding segment that puts the code on the 64 KB page after the data's."
+		echo "Not gated yet: the C3's lines come with the beacon (task 61)."
+		echo
+		echo "| | program | ESP32-C3 | application image | measured by |"
+		echo "|---|---|---:|---:|---|"
+		echo "| \`c3_blink\` | Blink: the SuperMini's LED (GPIO8) every 500 ms on the executor | $(c3 blink 2) | $(c3 blink 3) | \`mote size --target esp32c3 blink.mt\` |"
+		echo "| \`c3_echo\` | UART echo with ring buffer, the receiver asleep on its interrupt | $(c3 echo 2) | $(c3 echo 3) | \`mote size --target esp32c3 echo.mt\` |"
+		echo "| \`c3_sensor\` | log_temp: the SHT40 driver on I2C0, the log on the USB-Serial-JTAG console | $(c3 sensor 2) | $(c3 sensor 3) | \`mote size --target esp32c3 sht40.mt\` |"
+		echo "| \`c3_tasks\` | 3 cooperative tasks + 2 ISRs on the full executor | $(c3 tasks 2) | $(c3 tasks 3) | \`mote size --target esp32c3 --exec full three.mt\` |"
 	} >"$md"
 	echo "size.sh: wrote $md"
 fi
 cat "$tmp/gaterows"
+cat "$tmp/c3rows"
 cat "$tmp/rows"
 exit $fail

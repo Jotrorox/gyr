@@ -1,0 +1,22 @@
+# mote: sim --std ../../../std --target esp32c3 --exec full three.mt
+# Two seconds of the three tasks on the ESP32-C3: GPIO8 blinks every 500 ms
+# from main's spawn; five falling edges of the sensor (GPIO9) set GPIO10
+# high on odd counts and low on even ones; "hello\n" arrives on GPIO20 at
+# 115200 baud and is echoed on GPIO21. Between them the core sleeps in wfi.
+until 2100ms
+uart GPIO21 115200
+at 100ms: GPIO9 low
+at 101ms: GPIO9 z
+at 200ms: GPIO9 low
+at 201ms: GPIO9 z
+at 300ms: GPIO9 low
+at 301ms: GPIO9 z
+at 400ms: GPIO9 low
+at 401ms: GPIO9 z
+at 500ms: GPIO9 low
+at 501ms: GPIO9 z
+at 700ms: uart GPIO20 115200 "hello\n"
+expect uart GPIO21 "hello\n"
+expect GPIO10 toggles 5
+expect GPIO8 toggles 5
+expect stop sleep

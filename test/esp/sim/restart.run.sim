@@ -1,0 +1,3 @@
+# mote: sim --std ../../../std --target esp32c3 restart.mt
+# 350 us: three resets, each about 100 us after the boot that lit the LED.
+until 350us

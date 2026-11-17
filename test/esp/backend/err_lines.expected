@@ -1,0 +1,6 @@
+--- stderr
+err_lines.mt:104:4: error: #[isr(TIMER2_INTR)]: the program binds more interrupt sources than the esp32c3 has CPU lines (RISCV.lines = 31), and each bound source takes a line of its own
+ 104 | fn h31() {}
+     |    ^~~
+1 error generated.
+--- exit 1

@@ -79,7 +79,7 @@ for f in $(find . -name '*.sim' | sort); do
 	*) continue ;;
 	esac
 	case $first in
-	*'--target rp2'* | *'--target rv32'* | *'--machine'*) continue ;;   # already a Cortex-M or RV32 case
+	*'--target rp2'* | *'--target rv32'* | *'--target esp32'* | *'--machine'*) continue ;;   # already a Cortex-M or RV32 case
 	esac
 	prog=$(printf '%s\n' "$first" | awk '{ for (i = 4; i <= NF; i++) if ($i ~ /\.(mt|hex|bin)$/) { print $i; exit } }')
 	[ -n "$prog" ] || continue
@@ -93,7 +93,7 @@ for f in $(find . -name '*.sim' | sort); do
 		continue ;;
 	esac
 	# A Cortex-M or RV32 part's project runs there already (its mote.toml).
-	if [ -f "$dir/mote.toml" ] && grep -Eq 'device *= *"(rp2|rv32)' "$dir/mote.toml"; then
+	if [ -f "$dir/mote.toml" ] && grep -Eq 'device *= *"(rp2|rv32|esp32)' "$dir/mote.toml"; then
 		continue
 	fi
 	reason=

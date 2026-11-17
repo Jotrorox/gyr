@@ -2496,6 +2496,8 @@ static void core_reset(struct cms *s, struct cm_core *c, int id)
 	c->rv = s->m.rv[id];
 	if (c->rv) {
 		cms_rv_reset(s, c);
+		if (s->prof)
+			cms_prof_reset(s, id);   /* the open calls end with the reset */
 		return;
 	}
 	if (s->m.arch == CM_V8M_MAIN) {

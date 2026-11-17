@@ -68,6 +68,12 @@ struct rv32 {
 	uint32_t irq_sym;         /* __irq, the trap entry, or UINT32_MAX */
 	uint32_t irq_frame;       /* bytes it stacks */
 	uint8_t irq_full;         /* its jump table holds every source (an enable computed at run time) */
+	/* an interrupt matrix (RISCV.irqc "c3", docs/rv32.md §4.1): the bound
+	 * sources in the order the lines are given, line k + 1 to src[k] */
+	uint8_t matrix;
+	uint32_t nlines;
+	uint32_t line_src[32];
+	const struct ir_func *line_fn[32];
 	/* what t2 holds, within straight code (docs/rv32.md §6.9) */
 	uint8_t t2_known;
 	uint32_t t2_val;

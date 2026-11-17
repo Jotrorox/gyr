@@ -344,7 +344,9 @@ void dbg_from_thumb(struct dbg_image *d, arena *a, const struct thumb_image *img
 		f->pools[0] = (struct dbg_range){img->boot2_at + img->boot2_code, img->boot2_at + img->boot2_size};
 		f->npools = img->boot2_code < img->boot2_size;
 	}
-	uint32_t ro = img->base + img->size;
+	/* the end of the flash data (docs/rv32.md §2.1: read at ro_addr) */
+	uint32_t fend = img->ro_addr ? img->ro_addr + (img->size - (img->ro_at - img->base)) : img->base + img->size;
+	uint32_t ro = fend;
 	for (uint32_t i = 0; i < img->nstatics; i++)
 		if (img->statics[i].space == IRS_FLASH && img->statics[i].addr < ro)
 			ro = img->statics[i].addr;
@@ -352,18 +354,19 @@ void dbg_from_thumb(struct dbg_image *d, arena *a, const struct thumb_image *img
 		ro = img->data_load + img->data_size;
 	if (img->ramtext_size && ro < img->ramtext_load + img->ramtext_size)
 		ro = img->ramtext_load + img->ramtext_size;
-	uint32_t text_end = img->data_size ? img->data_load : img->ramtext_size ? img->ramtext_load : ro;
+	uint32_t text_end = img->ro_addr ? img->ro_at : img->data_size ? img->data_load
+		: img->ramtext_size ? img->ramtext_load : ro;
 	add_sect(d, ".text", img->base, img->base, text_end - img->base, img->bytes, 1, 0);
 	if (img->data_size)
 		add_sect(d, ".data", img->data_start, img->data_load, img->data_size,
-			 img->bytes + (img->data_load - img->base), 0, 1);
+			 img->bytes + thumb_image_off(img, img->data_load), 0, 1);
 	/* .ramtext (docs/thumb.md §15): code run from SRAM, its image in flash
 	 * after .data's, so its program header's LMA is not its VMA */
 	if (img->ramtext_size)
-		add_sect(d, ".ramtext", img->ramtext_start, img->ramtext_load, img->ramtext_size,
-			 img->bytes + (img->ramtext_load - img->base), 1, 0);
-	if (img->base + img->size > ro)
-		add_sect(d, ".rodata", ro, ro, img->base + img->size - ro, img->bytes + (ro - img->base), 0, 0);
+		add_sect(d, ".ramtext", thumb_ramtext_exec(img), img->ramtext_load, img->ramtext_size,
+			 img->bytes + thumb_image_off(img, img->ramtext_load), 1, 0);
+	if (fend > ro)
+		add_sect(d, ".rodata", ro, ro, fend - ro, img->bytes + thumb_image_off(img, ro), 0, 0);
 	if (img->bss_size)
 		add_sect(d, ".bss", img->bss_start, img->bss_start, img->bss_size, NULL, 0, 1);
 	for (uint32_t i = 0; i < img->nfns; i++) {

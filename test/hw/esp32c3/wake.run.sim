@@ -1,7 +1,7 @@
 # mote: sim wake
 # The wake counter (docs/power.md §7) for ten wakes and a half: a cold boot
 # at 0, then a wake every second by the RTC timer (RC_SLOW at 136 kHz:
-# 136 000 counts after the count the program read, docs/sim_esp.md §14.1),
+# 136 000 counts after the count the program read, docs/sim_esp.md §15.1),
 # each a reset of the core from RISCV.boot with WAKES kept in rtc_sram, the
 # core off in between (the time line's "off"), the log decoded from the
 # USB-Serial-JTAG console.

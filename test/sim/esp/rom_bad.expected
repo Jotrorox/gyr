@@ -1,0 +1,4 @@
+--- stderr
+mote: error: rom_call.hex is not the esp32c3's mask ROM, esp32c3_rev3_rom.elf: its SHA-256 is 86bb04922daf71a2b99e248f8e9e84475db3458536f2d1165d91d0dba6f5be2c (718 bytes), MASK_ROM.sha256 is 19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c
+1 error generated.
+--- exit 2

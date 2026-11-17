@@ -1,0 +1,14 @@
+machine   maskrom-test (RV32, 1 core, 1000000 Hz)
+core 0    rv32imac_zicsr_zba_zbb_zbs_zbkb
+irqc      Xh3irq, 52 external interrupts
+timing    Hazard3
+boot      0x10000000
+region    rom       0x00000000  4 KiB    rx   cost 2
+region    flash     0x10000000  64 KiB   rx   cost 2
+region    sram      0x20000000  32 KiB   rwx  cost 2
+region    drom      0x30000000  4 KiB    r    cost 2, the bytes of rom
+periph    io        0x40000000  256 B    testio, cost 2, irq 5
+maskrom   tiny_rom.elf, sha256 5b8b1aa25e6df2ebabc96b64d6ebf82911026d085507af7d659cc3e83b24517e, in rom drom
+pins      P0 P1 P2 P3 P4 P5 P6 P7
+irq       5 IO
+--- exit 0

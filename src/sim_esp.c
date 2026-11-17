@@ -25,8 +25,15 @@ static int word(uint32_t off, unsigned size)
 /* ---- espregs: a register file that keeps what is written (§9) --------------------------- */
 
 enum { REGS_WORDS = 1024 };
+/* The seed of a random number register whose script gives none (the
+ * TRNG's, sim_accel.c). */
+#define ESP_RNG_SEED 0x4D6F7465u   /* "Mote" */
 struct espregs {
 	uint32_t w[REGS_WORDS];
+	/* the `rng` parameter's register (§13.3): its offset + 1, 0 for none;
+	 * the sequence's state and the words read, kept across a reset */
+	uint32_t rng;
+	uint64_t rng_state, rng_words;
 };
 
 static int regs_read(struct cms_periph *p, uint32_t off, unsigned size, uint32_t *v)
@@ -34,6 +41,11 @@ static int regs_read(struct cms_periph *p, uint32_t off, unsigned size, uint32_t
 	struct espregs *r = p->st;
 	if (!word(off, size) || off / 4 >= REGS_WORDS)
 		return -1;
+	if (r->rng && off == r->rng - 1) {
+		*v = cms_splitmix_word(&r->rng_state);
+		r->rng_words++;
+		return 0;
+	}
 	*v = r->w[off / 4];
 	return 0;
 }
@@ -43,6 +55,11 @@ static int regs_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_
 	struct espregs *r = p->st;
 	if (!word(off, size) || off / 4 >= REGS_WORDS)
 		return -1;
+	if (r->rng && off == r->rng - 1) {
+		cms_fail(p->s, "a store to %s at 0x%08" PRIx32 ": the random number register is read-only",
+			 p->cfg->name, p->cfg->base + off);
+		return 0;
+	}
 	r->w[off / 4] = v;
 	/* a software reset (§9): parameters reset (the register's offset) and
 	 * reset_mask (its bits), the part's RESET (docs/manifest.md §24.4) */
@@ -52,15 +69,54 @@ static int regs_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_
 	return 0;
 }
 
+static int regs_init(struct cms_periph *p)
+{
+	struct espregs *r = p->st;
+	uint32_t at = cms_param(p, "rng", 0xFFFFFFFFu);
+	if (at != 0xFFFFFFFFu && (at & 3 || at / 4 >= REGS_WORDS)) {
+		error_plain("espregs %s: rng is the offset of a register of the block, a multiple of 4 "
+			    "below 0x%x", p->cfg->name, REGS_WORDS * 4);
+		return -1;
+	}
+	r->rng = at == 0xFFFFFFFFu ? 0 : at + 1;
+	r->rng_state = ESP_RNG_SEED;
+	return 0;
+}
+
 static void regs_reset(struct cms_periph *p)
 {
-	memset(p->st, 0, sizeof(struct espregs));
+	struct espregs *r = p->st;
+	memset(r->w, 0, sizeof r->w);
+}
+
+static void regs_report(struct cms_periph *p, FILE *out)
+{
+	struct espregs *r = p->st;
+	if (r->rng_words)
+		fprintf(out, "%-9s %" PRIu64 " random word%s read\n", p->cfg->name, r->rng_words,
+			r->rng_words == 1 ? "" : "s");
 }
 
 const struct cms_periph_ops cms_espregs_ops = {
-	.kind = "espregs", .state = sizeof(struct espregs), .reset = regs_reset, .read = regs_read,
-	.write = regs_write,
+	.kind = "espregs", .state = sizeof(struct espregs), .init = regs_init, .reset = regs_reset,
+	.read = regs_read, .write = regs_write, .report = regs_report,
 };
+
+/* `trng SEED` on a machine whose random number register is an espregs
+ * block's (§13.3): 0, or -1 when it has none. */
+int cms_esp_rng_seed(struct cms *s, uint64_t seed)
+{
+	for (int n = 0;; n++) {
+		struct cms_periph *p = cms_find_periph(s, "espregs", n);
+		if (!p)
+			return -1;
+		struct espregs *r = p->st;
+		if (r->rng) {
+			r->rng_state = seed;
+			return 0;
+		}
+	}
+}
 
 /* ---- espsys: SYSTEM, the CPU clock (§3) -------------------------------------------------- */
 
@@ -100,7 +156,19 @@ static void sys_reset(struct cms_periph *p)
 	 * crystal divided by 2) */
 	r->w[SYS_CPU_PER_CONF / 4] = 0xC;
 	r->w[SYS_SYSCLK_CONF / 4] = 0x401;
+	/* the crypto blocks unclocked and held in reset, as the SVD's reset
+	 * values have them (§13) */
+	r->w[ESP_SYS_PERIP_CLK_EN1 / 4] = 0x200;
+	r->w[ESP_SYS_PERIP_RST_EN1 / 4] = 0x1FE;
 	cms_set_core_clock(p->s, sys_cpu_hz(p));
+}
+
+uint32_t cms_esp_system(struct cms *s, uint32_t off, uint32_t dflt)
+{
+	struct cms_periph *p = cms_find_periph(s, "espsys", 0);
+	if (!p || off / 4 >= REGS_WORDS)
+		return dflt;
+	return ((struct espregs *)p->st)->w[off / 4];
 }
 
 static int sys_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t v)
@@ -217,7 +285,7 @@ static void esp_pins_update(struct cms *s)
 	struct espgpio *g = p->st;
 	for (int k = 0; k < g->npins; k++) {
 		int out = 0, oe = 0, use = pin_use(s, k), lp = cms_esp_lp_pin(s, k, &out, &oe);
-		if (lp) {   /* an LP pin the LP side owns (§14.5) */
+		if (lp) {   /* an LP pin the LP side owns (§15.5) */
 			if (lp == 2 && out)
 				oe = 0;   /* an LP I2C line: open drain */
 			cms_pin_drive(s, k, !oe ? SIMC_Z : out ? SIMC_HIGH : SIMC_LOW);
@@ -786,7 +854,7 @@ struct espi2c {
 	uint64_t t;               /* when the queue's head is due */
 	uint32_t writes, reads, nacks;
 	int irq, sig_scl, sig_sda;
-	int pin_scl, pin_sda;     /* its lines on pins of their own (the C6's LP I2C, §14.5); -1: the matrix's */
+	int pin_scl, pin_sda;     /* its lines on pins of their own (the C6's LP I2C, §15.5); -1: the matrix's */
 };
 
 /* SDA as the master samples it: through the matrix, or its own pin (a
@@ -1017,7 +1085,7 @@ static int i2c_init(struct cms_periph *p)
 		return -1;
 	}
 	c->irq = (int)irq, c->sig_scl = (int)scl, c->sig_sda = (int)sda;
-	uint32_t pins = cms_param(p, "pins", 0);   /* its own pins (§14.5): (1 + SCL) << 8 | (1 + SDA) */
+	uint32_t pins = cms_param(p, "pins", 0);   /* its own pins (§15.5): (1 + SCL) << 8 | (1 + SDA) */
 	c->pin_scl = (int)(pins >> 8 & 0xFF) - 1;
 	c->pin_sda = (int)(pins & 0xFF) - 1;
 	return 0;
@@ -1095,7 +1163,7 @@ static int i2c_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t
 			esp_pins_update(p->s);
 		}
 		if ((v & 1u << 5) && !c->busy) {
-			if (!(v & 1u << 4) && c->pin_sda < 0) {   /* the LP master has no ms_mode (§14.5) */
+			if (!(v & 1u << 4) && c->pin_sda < 0) {   /* the LP master has no ms_mode (§15.5) */
 				cms_fail(p->s, "%s: trans_start with ms_mode 0: the model is the master only",
 					 p->cfg->name);
 				break;

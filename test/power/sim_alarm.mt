@@ -1,6 +1,6 @@
 // mote: sim --target esp32c3 --until 1ms
 // A deep sleep the RTC timer wakes, with no alarm ahead (no
-// power.wake_after first, docs/sim_esp.md §14.1): a simulator error.
+// power.wake_after first, docs/sim_esp.md §15.1): a simulator error.
 use hal.power
 
 fn main() -> never {

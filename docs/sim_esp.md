@@ -21,11 +21,13 @@ so; a measurement on a board wins over it. No radio is modelled.
 | file | what |
 |---|---|
 | `src/sim_esp.c` | the models: `espsys` (§3), `espgpio` and `espiomux` (§4), `espuart` (§5), `espi2c` (§6), `systimer` (§7), `usbjtag` (§8), `espregs` (§9); the script's `usbjtag` statements (§8) |
+| `src/sim_esp_accel.c` | the SHA and AES accelerators: `espsha`, `espaes` (§13) |
 | `src/sim_cm_i2c.c` | the script's I2C bus on two pins of the machine, with the AVR simulator's mock sensors (§6.2) |
 | `src/sim_rv32_irq.c` | the interrupt matrix (`intmatrix`, docs/sim_rv32.md §6.2), its C6 layout and the C6's PLIC MX (`plicmx`, §11) |
 | `src/sim_cm.c`, `src/sim_cm_io.c` | mirrored regions (§2.1): the machine record's `mirror`, the bus |
 | `src/driver.c` | `cm_machine_from_manifest`: the machine of a bus part's manifest, a RISC-V part's among them (§2) |
-| `src/sim_esp_lp.c` | deep sleep and the LP side (§14): `esprtc`, `c6pmu`, `lpclkrst`, `lptimer`, `lpperi`, `lpio` |
+| `src/sim_rom.c` | the part's mask ROM: Espressif's ELF file checked and loaded, the calls into it counted (§14) |
+| `src/sim_esp_lp.c` | deep sleep and the LP side (§15): `esprtc`, `c6pmu`, `lpclkrst`, `lptimer`, `lpperi`, `lpio` |
 
 Nothing in `src/` names a part: a model is the kind of block it
 simulates, and the manifest's `BLOCKS` says which blocks a part has,
@@ -52,13 +54,14 @@ docs/manifest.md §24.5), as for a Cortex-M part (docs/sim_rp2.md §2):
   (`c3`: the interrupt matrix, docs/sim_rv32.md §6.2) and whose cycle
   table is RISCV.timing's; a part with CORES (the C6) gets the core the
   image starts on, the first, and a core another loads (the C6's LP
-  core) next, held until it is started (§14.4);
+  core) next, held until it is started (§15.4);
 - the core starts at RISCV.boot (0x42000020: the first instruction of the
   flash-mapped code, where the application image's header points, docs/
   esp.md §2), with every register 0 — sp too: the image's startup sets it
   (§12);
 - MEMORY's regions in order, each with its cost, its wait and its cache
-  (`miss`, `line`), and MIRRORS (§2.1);
+  (`miss`, `line`), and MIRRORS (§2.1); the mask ROM's among them, empty
+  until the ROM is loaded (MASK_ROM, §14);
 - BLOCKS, each a peripheral of the kind its `model` names with its
   parameters, or the stand-in `absent` (every access a bus error) when
   the simulator has no model of that kind;
@@ -281,6 +284,9 @@ bits), a store with one of those bits set is the part's software reset
 (`cms_sys_reset`, the report's `reset BLOCK at …` line), memory kept,
 the core at RISCV.boot, SYSTEM's clock as the second stage leaves it.
 
+Its parameter `rng` makes one of its words the random number register
+(§13.3).
+
 ## 10. Tests
 
 `test/sim/esp/` holds hand-assembled RV32 programs (`*.s`, with
@@ -299,12 +305,18 @@ from docs/sim_rv32.md §3.3's table and this file, and asserts them:
 | `i2c.sim` | the I2C master reads the mock SHT40 through the matrix, the bus's timing checked |
 | `usbjtag.sim` | "log\n" to the host, a byte from the host echoed |
 | `c6_blink.sim` | blink on the ESP32-C6's HP core (§11) |
+| `rom_call.sim`, `rom_missing.sim`, `rom_bad.sim` | the mask ROM (§14): memcpy through its jump table, a constant through both buses and its data's initial value with `--rom`; the fetch from a ROM not loaded; a file that is not the ROM |
 
 Compiled programs (task 56) are `test/esp/sim/`: blink on both parts,
 the UART echo with a sleeping receiver and the SHT40 on both, the console
 log, GPIO edges, the restart, the three tasks with two ISRs (with
 `--profile`), `mote stack` and `mote timing` on the C6; `test/esp.sh`
 boots an application image against its HEX file.
+
+The accelerators' cases (§13) are compiled programs in
+`test/accel/esp32c3/` (docs/accel.md §9): `regs.mt` (the three at their
+registers, values from FIPS 180-4 and FIPS 197 by hand), `err_sha.mt` and
+`err_aes.mt` (every refusal of §13.1 and §13.2), and the engines' runs.
 
 ## 11. The ESP32-C6's HP core
 
@@ -324,7 +336,7 @@ the C6's addresses; so are, since task 56, UART0 (`espuart` with `sclk`
 80 MHz, PLL_F80M as the HAL selects it in PCR, `update` 0x98 and `rxrst`
 22) and I2C0 (`espi2c` at 0x60004000, its signals 45 and 46, the crystal's
 40 MHz); LP_AON is a register file with the software reset. The LP core
-and its peripherals are §14's (task 59).
+and its peripherals are §15's (task 59).
 
 ## 12. What the simulator starts with instead of the boot ROM and the second stage
 
@@ -354,7 +366,178 @@ bootloader would refuse the image: its checksum does not hold`, `X: an
 image for chip ID N, and the P is T (chip ID M)`, `X: the image's entry …
 is not where the P's core starts in the simulator, RISCV.boot …`.
 
-## 14. Deep sleep and the LP core (Phase 3 task 59)
+## 13. The accelerators (`espsha`, `espaes`, the RNG)
+
+The C3's SHA and AES accelerators and its random number generator, as
+the engines of docs/accel.md §4.4-§4.6 use them. Sources: the ESP32-C3
+TRM (v1.1), chapters "SHA Accelerator", "AES Accelerator" and "Random
+Number Generator", for behaviour; the SVD (`regs.mt`) for offsets and
+reset values; ESP-IDF v5.2.1's `hal/esp32c3/include/hal/sha_ll.h`,
+`aes_ll.h` and `clk_gate_ll.h` (as `periph_ctrl` uses them) for the byte
+order and the reset bits. These were read from what is known of those
+sources, not checked against a board: the board run of docs/accel.md §9
+is what confirms them. Both models are behavioural (the registers and
+when they change) and serve the accelerators' **typical mode** only, in
+which the core writes a block, starts the operation, polls and reads the
+result. What is not modelled stops the run with a simulator error,
+never a guess.
+
+A block's parameters `clk` (its bit in SYSTEM's PERIP_CLK_EN1) and `rst`
+(the bits of PERIP_RST_EN1 that hold it in reset) gate it: an access
+while the clock bit is clear or a reset bit set stops the run (`SHA: an
+access while the SHA accelerator is not clocked (…)`). SYSTEM's model
+(§3) resets those two registers to the SVD's reset values, 0x200 and
+0x1FE: every crypto block unclocked and in reset. The C3's manifest
+gives AES `clk` 0x2 and `rst` 0x12 (its own reset and the digital
+signature's, which holds it too), SHA `clk` 0x4 and `rst` 0x34 (its own,
+the digital signature's and the HMAC's), as ESP-IDF's periph_ctrl
+clears them. Every register is a word (§1); the time a block is busy is
+the model's figure, in cycles of the time base, until a board measures
+it (the TRM gives none).
+
+### 13.1 SHA (`espsha`)
+
+MODE (0x00: 1 SHA-224, 2 SHA-256; 0, SHA-1, and the reserved values stop
+the run at START or CONTINUE), T_STRING, T_LENGTH and DMA_BLOCK_NUM
+(kept, the SHA-512/t and DMA modes' registers), START (0x10) and CONTINUE
+(0x14), write-only: a write starts the compression of M_MEM, from the
+mode's initial value (FIPS 180-4 §5.3.2, §5.3.3) for START, from the
+state for CONTINUE; BUSY (0x18) reads 1 for 80 cycles after; IRQ_ENA
+(kept) and CLEAR_IRQ (accepted: the interrupt is the DMA mode's); DATE
+(0x20200616); H_MEM0..7 (0x40) the state; M_MEM0..15 (0x80) the block.
+The byte order: M_MEM's words hold the message's bytes in memory order,
+the first in the low byte, as a little-endian core stores a word it
+loaded from the message; H_MEM's words likewise hold the digest's bytes
+in memory order (H_MEM0 read is 0xbf1678ba for a digest that starts ba
+78 16 bf), and a write of H_MEM sets the state the same way, so a state
+read out can be written back (a context switch). The compression is
+`sha256.c`'s, run when the block's cycles are over. DMA_START and
+DMA_CONTINUE (the DMA mode), a store while BUSY, a load of H_MEM while
+BUSY, and an offset with no register stop the run. The report line is
+`SHA       N blocks`.
+
+regs.mt has START's and CONTINUE's field at bits 1..31, as the SVD
+(version 18) has it; the TRM has the bit that starts the block at 0, and
+ESP-IDF writes 1. regs.mt is corrected by hand for those two registers
+(docs/accel.md §4.4).
+
+### 13.2 AES (`espaes`)
+
+KEY_0..7 (0x00), TEXT_IN_0..3 (0x20), TEXT_OUT_0..3 (0x30, read-only),
+MODE (0x40: 0 AES-128 encryption, 4 its decryption; 2 and 6, AES-256, and
+the reserved values stop the run at TRIGGER), ENDIAN (0x44: kept; not 0
+at TRIGGER stops the run, the model has the reset's byte order only),
+TRIGGER (0x48: a 1 runs the cipher or its inverse, FIPS 197 §5.1, §5.3,
+over TEXT_IN under KEY_0..3), STATE (0x4C: 1 for 24 cycles after, then
+0; 2, done, is the DMA mode's), the DMA modes' IV_MEM, H_MEM, J0_MEM,
+T0_MEM (0x50..0x8C), BLOCK_MODE, BLOCK_NUM, INC_SEL, AAD_BLOCK_NUM and
+REMAINDER_BIT_NUM (0x94..0xA4), all kept, DMA_ENABLE (kept: 1 at TRIGGER
+stops the run), INT_ENA (kept), INT_CLEAR (accepted), DATE (0x20191210).
+The byte order is SHA's: each register's word holds four bytes in memory
+order, the first lowest, the key's as the block's (TEXT_IN_0 = 0x33221100
+for a block that starts 00 11 22 33). The cipher is the model's own
+AES-128, its S-box made from FIPS 197 §5.1.1's definition. CONTINUE and
+DMA_EXIT (the DMA mode), a store while busy, a load of TEXT_OUT while
+busy and an offset with no register stop the run. The report line is
+`AES       N blocks encrypted, N decrypted`.
+
+### 13.3 The random number register
+
+RNG_DATA is APB_CTRL's word at 0xB0 (the SVD's APB_CTRL_RND_DATA): the
+manifest gives APB_CTRL's `espregs` block the parameter `rng` 0xB0. Each
+load of that word gives the next word of the simulator's sequence, the
+TRNG's of docs/sim_rp2.md §14.2 (the high half of splitmix64's next
+output), from the seed 0x4D6F7465 ("Mote") or the script's: `trng SEED`
+seeds the TRNG of an RP2350 and the random number register of an ESP
+part alike (docs/sim_cm.md §9). A store to it stops the run. On silicon
+the word is noise only while the radio or the SAR ADC's entropy source
+is on (docs/accel.md §4.6); the model has no such condition. The report
+line is `APB_CTRL  N random words read`.
+
+
+## 14. The mask ROM (`src/sim_rom.c`)
+
+Phase 3, task 60. The C3's mask ROM is 384 KB in two parts (the TRM's
+address map): ROM0, 256 KB at 0x40000000 on the instruction bus, and
+ROM1, 128 KB at 0x40040000, which the data bus sees again at 0x3FF00000.
+The manifest has them as MEMORY's `rom0`, `rom1` and `drom1` (a mirror of
+`rom1`, §2.1), and its `MASK_ROM` (docs/manifest.md §30) names the ROM's
+contents: Espressif's ELF file of the ROM, `esp32c3_rev3_rom.elf` from the
+`esp-rom-elfs` release ESP-IDF v5.4.1 names, the ROM of the chip
+revisions v0.3 and v0.4, by its SHA-256 (vendor/esp32c3/README.md). A
+program calls into the ROM when its link places C symbols there (`[c]
+symbols`, docs/link.md §11): the BLE controller does, through the ROM's
+fixed jump table and directly.
+
+**When it is loaded.** `mote sim` of a program whose link names a symbol
+file loads the ROM on a part whose manifest has a MASK_ROM (on another
+part such a program runs as before, without one), and so does `--rom
+FILE` with any image (a HEX file, an application image); `--rom` on a
+machine without a mask ROM is refused (`FILE: the P has no mask ROM for
+the simulator to load`). The file is `--rom`'s, else MASK_ROM.file in this
+tree's `vendor/PART/rom/` beside the standard library (`STD/../vendor/
+esp32c3/rom/`). A program that calls into the ROM when neither has it is
+refused before the run: `sim: the program calls the esp32c3's mask ROM
+(its link names [c] symbols), and the simulator has not got it: no FILE
+at PATH; name it with --rom FILE (vendor/esp32c3/README.md says where it
+comes from)`. Without the ROM, the regions are there and empty: a fetch
+or a load from them is a bus error, `instruction fetch from 0x40000358
+in the mask ROM (rom0), which the simulator has not loaded`, so the core
+traps as on any bus error (docs/sim_rv32.md §4) and the report's fault
+line names the reason.
+
+**What is loaded.** The file must have MASK_ROM.sha256's digest (else `X
+is not the esp32c3's mask ROM, FILE: its SHA-256 is …, MASK_ROM.sha256 is
+…`) and be an ELF32 executable for RISC-V, little-endian (`X: not an
+ELF32 executable for RISC-V, little-endian`). Every section of type
+PROGBITS that is written, allocated or executed is placed at its address,
+running on from one region into the next (the code crosses from ROM0
+into ROM1): in the ROM's regions (its code and constants), or in a region
+of RAM (the initial values of its data: Espressif's file has them as
+written sections at the top of SRAM, 0x3FCDF060 to 0x3FCE0000, above
+RISCV.stack, where the ROM's startup leaves them). A byte in neither is
+refused (`section S, N bytes at A, is in neither the mask ROM's regions
+nor a region of RAM`). Its BSS sections are not loaded: RAM starts at 0.
+The data hold their values as linked; what the ROM's own startup and the
+second stage change in them later is not modelled (§12), so a value
+that ESP-IDF's startup sets is the program's to set: the ROM's
+`ets_delay_us` counts by `s_ticks_per_us`, the crystal's 40 as linked,
+which `hal.arch.riscv.esp_osi.register()` sets to the CPU clock with the
+ROM's `ets_update_cpu_frequency`, as ESP-IDF's startup does
+(docs/blob_osi.md §6.1). Limits: `MASKROM_MAX_SECTIONS` = 512 section
+headers, `MASKROM_MAX_SYMS` = 16 384 function symbols.
+
+**The report.** With the ROM loaded the report has after the time line
+
+    maskrom   esp32c3_rev3_rom.elf: 32 sections, 393802 bytes; N calls into it, M instructions executed there
+      rom     memcpy                           0x40000358 (jump table) 5
+
+a call into the ROM being an instruction outside its regions followed by
+one inside them (a return into the ROM from a callback counts too), and
+each named by the ROM's symbol table: a function (STT_FUNC) that holds
+the address, or an entry `__call_NAME` of the fixed jump table (four
+bytes each, named NAME, "(jump table)"). The functions called are listed
+most called first, then by name, at most 24 (`… calls more, to N
+functions not listed`); an entry at no symbol is counted on its own
+line. The instructions executed there are those whose address is in the
+ROM's regions.
+
+**A machine record** says the same with `maskrom FILE SHA256 REGION...`
+after the regions (read-only, not mirrors; their mirrors count too), and
+`--manifest` prints `maskrom FILE, sha256 …, in REGION...`
+(docs/sim_cm.md §2).
+
+**Tests.** `test/sim/esp/rom_*.sim` (§10) on the C3 with Espressif's
+file; `test/sim/rv32/maskrom*.sim` on a test machine with a small ROM of
+its own (`tiny_rom.romasm`, made into `tiny_rom.elf` by
+test/sim/rv32/assemble.sh): calls by function name, a constant through a
+mirror, a data value, the record printed, a file that is no ELF, a bad
+`maskrom` statement, `--rom` on a machine without a mask ROM; `test/blob_osi/sim/` the BLE controller initialised
+up to the stub PHY (docs/blob_osi.md §6.3), and `rom_missing` of
+`test/blob_osi/run.sh` the refusal; `test/rv_corpus.sh c3` runs the
+corpus's projects that call the ROM.
+
+## 15. Deep sleep and the LP core (Phase 3 task 59)
 
 What keeps running while an ESP part's core sleeps, and the sleep that
 resets (docs/power.md), in `src/sim_esp_lp.c`, with the core's side in
@@ -380,7 +563,7 @@ timer at C (T)` (at most CMS_MAX_FAULTS, then `sleep     N more`). A core
 that is off is no core that runs: the others go on, and time runs to the
 next event of a model, which is what wakes it.
 
-### 14.1 The C3's RTC_CNTL (`esprtc`)
+### 15.1 The C3's RTC_CNTL (`esprtc`)
 
 A register file (1 KB) that keeps what is written, with: the software
 reset of §9 (`reset`, `reset_mask`: OPTIONS0's `sw_sys_rst`); the RTC
@@ -401,7 +584,7 @@ RTC watchdog. The block is `kept`; it is not reset by the digital
 system's reset either (its timer and registers go on; the cause becomes
 3). Its report: `RTC_CNTL  N deep sleeps, the RTC timer at C counts`.
 
-### 14.2 The C6's PMU (`c6pmu`) and LP_CLKRST (`lpclkrst`)
+### 15.2 The C6's PMU (`c6pmu`) and LP_CLKRST (`lpclkrst`)
 
 `c6pmu`, a register file with: SLP_WAKEUP_CNTL0's `sleep_req` (bit 31),
 from the HP core, a deep sleep of core 0 with the wake enables of
@@ -418,7 +601,7 @@ of the HP core, the LP core started N times, N requests from it`.
 `lpclkrst`, a register file whose RESET_CAUSE (0x10) reads the cause in
 bits 0..4 (1 power-on, 3 software, 5 a deep sleep).
 
-### 14.3 The LP timer (`lptimer`)
+### 15.3 The LP timer (`lptimer`)
 
 The count of RC_SLOW (`hz`) since power-on; UPDATE's `main_timer_update`
 (bit 28) latches it into MAIN_BUF0_LOW/HIGH; two one-shot targets,
@@ -431,7 +614,7 @@ CLR registers clear them. The interrupt source `irq` (LP_TIMER, 7) is high
 while either is. Its report: `LP_TIMER  target 0 fired N times, target 1
 N; at C counts`.
 
-### 14.4 The LP core and LPPERI (`lpperi`)
+### 15.4 The LP core and LPPERI (`lpperi`)
 
 A part with a loaded core (LOADED_CORES, docs/manifest.md §25.1) gets it
 as the machine's next core: an RV32 core of its section's ISA, held at
@@ -446,7 +629,7 @@ parameter `status` (0x20, INTERRUPT_SOURCE) reads those bits for the LP
 core. The report's `core 1` line and `stack core 1` watermark are the LP
 core's.
 
-### 14.5 The LP pins (`lpio`) and the LP I2C master
+### 15.5 The LP pins (`lpio`) and the LP I2C master
 
 `lpio`: OUT (0x00) and ENABLE (0x0C) with their W1TS/W1TC, IN (0x24, the
 pins' levels, a free pin read high), the GPIOn registers kept. A pin
@@ -461,7 +644,7 @@ reads high), and it has no `ms_mode` to check. The script's `i2c GPIO6
 GPIO7` and `sht40 0x44 …` put the mock sensor on them. Its FIFOs are the
 model's 32 bytes, the LP controller's 16 not enforced.
 
-### 14.6 Tests
+### 15.6 Tests
 
 `test/esp/lp/` (docs/cores.md §11) and `test/power/`,
 `test/hw/esp32c3/wake/` (docs/power.md §7): the C3's ten deep sleeps

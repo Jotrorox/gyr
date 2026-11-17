@@ -13,7 +13,7 @@
 
 #include <stdarg.h>
 
-enum { CS_RUN, CS_WFI, CS_WFE, CS_HELD, CS_LOCKUP, CS_OFF };   /* CS_OFF: powered down (docs/sim_esp.md §14) */
+enum { CS_RUN, CS_WFI, CS_WFE, CS_HELD, CS_LOCKUP, CS_OFF };   /* CS_OFF: powered down (docs/sim_esp.md §15) */
 enum {
 	EXC_RESET = 1, EXC_NMI = 2, EXC_HARDFAULT = 3, EXC_MEMMANAGE = 4, EXC_BUSFAULT = 5,
 	EXC_USAGEFAULT = 6, EXC_SVC = 11, EXC_PENDSV = 14, EXC_SYSTICK = 15, EXC_IRQ0 = 16,
@@ -91,7 +91,7 @@ struct cm_core {
 	uint8_t faulted;          /* this instruction faulted: stop executing it */
 	uint64_t clk_rem;         /* the time base's remainder of its cycles (§7.1) */
 	uint64_t clk_num, clk_den;   /* a core with a clock of its own (cm_machine.core_clock); 0: the machine's */
-	uint64_t off;             /* time powered down (docs/sim_esp.md §14) */
+	uint64_t off;             /* time powered down (docs/sim_esp.md §15) */
 	/* ARMv8-M Main (§3.1, §4.1, §5) */
 	uint8_t itstate;          /* ITSTATE: firstcond and mask for the next instruction */
 	uint8_t basepri, faultmask, prigroup;
@@ -197,7 +197,7 @@ struct cms {
 	uint32_t nfaults;
 	struct cm_reset_rec resets[CMS_MAX_FAULTS];
 	uint32_t nresets;
-	/* the sleeps that reset (docs/sim_esp.md §14): when a core powered
+	/* the sleeps that reset (docs/sim_esp.md §15): when a core powered
 	 * down, when it woke (0: not yet) and what woke it */
 	struct { uint64_t t0, t1; uint8_t core; const char *by, *woke; } deeps[CMS_MAX_FAULTS];
 	uint32_t ndeeps;
@@ -218,7 +218,15 @@ struct cms {
 	 * BOOTSEL that stopped the run, its time and arguments */
 	uint64_t bootsel_t;
 	uint32_t bootsel_args[4];
+	/* the part's mask ROM, loaded (sim_rom.c, docs/sim_esp.md §14), or NULL */
+	struct cms_maskrom *maskrom;
 };
+
+/* sim_rom.c: is region r the mask ROM's while it is not loaded; an
+ * instruction from pc from to pc to, counted (s->maskrom set) */
+int cms_maskrom_missing(const struct cms *s, int r);
+void cms_maskrom_step(struct cms *s, uint32_t from, uint32_t to);
+void cms_maskrom_report(const struct cms *s, FILE *out);
 
 /* sim_cm_mpu.c: is the SCS offset off a register of the MPU; its registers;
  * MPUCheck for a byte (0, or -1 with the reason in s->why) */

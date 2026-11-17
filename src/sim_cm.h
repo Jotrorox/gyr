@@ -237,7 +237,7 @@ struct cm_machine {
 	 * (a test machine's stand-in for a launch protocol, docs/sim_rv32.md §2). */
 	uint8_t entry[CM_MAX_CORES];
 	uint32_t entry_pc[CM_MAX_CORES], entry_sp[CM_MAX_CORES];
-	/* Phase 3 task 59 (docs/sim_esp.md §14): a core's own clock (0: the
+	/* Phase 3 task 59 (docs/sim_esp.md §15): a core's own clock (0: the
 	 * machine's core clock); a core (1 + its index, 0: none) whose
 	 * interrupts are one line, mcause lp_line, which its sources share:
 	 * bit k of its status register is source lp_src[k] - 1 (0: none) */
@@ -268,6 +268,12 @@ struct cm_machine {
 	uint8_t rom;
 	uint32_t rom_at, rom_table, rom_flags;
 	uint8_t rom_magic[3];
+	/* The part's mask ROM (docs/sim_esp.md §14): the ELF file a run that
+	 * calls into it loads, by name and SHA-256, and the regions it fills
+	 * (a bit per region index, their mirrors included); "": none. */
+	char maskrom_file[48];
+	uint8_t maskrom_sha[32];
+	uint32_t maskrom_regions;
 	uint32_t cpuid;
 	uint32_t systick_ref;     /* processor cycles per SysTick reference tick (0: none) */
 	uint8_t nregions;
@@ -358,20 +364,36 @@ extern const struct cms_periph_ops cms_sha256_ops, cms_trng_ops;   /* sim_accel.
 extern const struct cms_periph_ops cms_plicmx_ops;   /* sim_rv32_irq.c: the ESP32-C6's PLIC MX */
 extern const struct cms_periph_ops cms_espsys_ops, cms_espgpio_ops, cms_espiomux_ops, cms_espuart_ops,
 	cms_espi2c_ops, cms_systimer_ops, cms_usbjtag_ops, cms_espregs_ops;
-/* What runs on while an ESP core sleeps (sim_esp_lp.c, docs/sim_esp.md §14). */
+/* What runs on while an ESP core sleeps (sim_esp_lp.c, docs/sim_esp.md §15). */
 extern const struct cms_periph_ops cms_esprtc_ops, cms_c6pmu_ops, cms_lpclkrst_ops, cms_lptimer_ops,
 	cms_lpperi_ops, cms_lpio_ops;
-/* An LP pin the LP side owns (§14.5): 1 with its GPIO's out and oe, 2 with
+/* An LP pin the LP side owns (§15.5): 1 with its GPIO's out and oe, 2 with
  * an LP I2C line's (open drain), 0 when the LP side does not own it; an
  * I2C master's line on its own pin (espi2c's `pins`); the pins
  * driven again after an LP model changed them. */
 int cms_esp_lp_pin(struct cms *s, int pin, int *out, int *oe);
 int cms_esp_i2c_pin(struct cms *s, int pin, int *line);
 void cms_esp_pins(struct cms *s);
+/* The ESP32-C3's SHA and AES accelerators (sim_esp_accel.c, docs/sim_esp.md
+ * §13); a word of SYSTEM's register file (dflt without an espsys block),
+ * PERIP_CLK_EN1 and PERIP_RST_EN1 among them; `trng SEED` for an espregs
+ * block's random number register (0, or -1 when the machine has none). */
+extern const struct cms_periph_ops cms_espsha_ops, cms_espaes_ops;
+enum { ESP_SYS_PERIP_CLK_EN1 = 0x14, ESP_SYS_PERIP_RST_EN1 = 0x1C };
+uint32_t cms_esp_system(struct cms *s, uint32_t off, uint32_t dflt);
+int cms_esp_rng_seed(struct cms *s, uint64_t seed);
+/* The next word of the simulator's random sequence (docs/sim_rp2.md
+ * §14.2: the high half of splitmix64's next output), the TRNG's and the
+ * ESP32-C3's RNG's. */
+uint32_t cms_splitmix_word(uint64_t *state);
 /* The USB-Serial-JTAG's bytes out, with the time each was written (the
  * console of a part whose log has no pin, docs/sim_esp.md §8); 0 without
  * the model. */
 uint32_t cms_console_bytes(struct cms *s, const uint8_t **bytes, const uint64_t **times);
+/* The simulator's network device (sim_net.c, docs/sim_net.md) and its host:
+ * spec is fd:N or tap:NAME (§3, §4); 0, or -1 after reporting. */
+extern const struct cms_periph_ops cms_netdev_ops;
+int cms_net_attach(struct cms *s, const char *spec);
 /* What the RP2 models share across their files (sim_rp2.c, sim_pio.c):
  * every pin's input as the IO bank gives it to the peripherals; whether
  * the block is held in reset (an access is then a simulator error, after
@@ -432,7 +454,7 @@ void cms_exact(struct cms_periph *p, int on);
 void cms_set_miss_hook(struct cms *s, struct cms_periph *p, void (*fn)(struct cms_periph *, uint32_t));
 /* A simulator error from a model: ends the run. */
 void cms_fail(struct cms *s, const char *fmt, ...) DIAG_PRINTF(2, 3);
-/* A sleep that resets (docs/sim_esp.md §14): the core powers down, its
+/* A sleep that resets (docs/sim_esp.md §15): the core powers down, its
  * cycles stop, the RAM regions not kept forget their bytes and the blocks
  * whose configuration has no `kept` parameter are reset; by tells the
  * report what put it there. cms_power_up wakes it with a reset of that
@@ -465,6 +487,11 @@ int cms_load_regions(struct cms *s, uint32_t file);
 /* Copies n bytes to memory at addr (any memory region; for tests).
  * Returns 0, or -1 when a byte is in no memory region. */
 int cms_load_bytes(struct cms *s, uint32_t addr, const uint8_t *b, uint32_t n);
+/* The part's mask ROM (sim_rom.c, docs/sim_esp.md §14): the n bytes of the
+ * ELF file at path checked against the machine's maskrom_sha and placed;
+ * 0, or -1 after errors. A SHA-256 as 64 hexadecimal digits: 0, or -1. */
+int cms_load_maskrom(struct cms *s, const char *path, const uint8_t *b, size_t n);
+int cms_maskrom_sha(const char *hex, uint8_t out[32]);
 /* The reset of docs/sim_cm.md §4: core 0 starts from the vector table at
  * the boot address (its initial SP and reset vector); the others are
  * held. When the machine has a second stage and the image holds it, core

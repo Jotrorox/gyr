@@ -72,7 +72,7 @@ static int xh3_best(const struct cms *s, const struct cm_core *c, unsigned min)
 }
 
 /* A core whose interrupts are one line its sources share (the ESP32-C6's
- * LP core, docs/sim_esp.md §14): is a source of its status register
+ * LP core, docs/sim_esp.md §15): is a source of its status register
  * requesting? */
 static int lp_core(const struct cms *s, const struct cm_core *c)
 {

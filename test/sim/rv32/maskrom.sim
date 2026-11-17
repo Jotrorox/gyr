@@ -1,0 +1,11 @@
+# mote: sim maskrom.hex --machine maskrom.machine --rom tiny_rom.elf
+# A mask ROM on a machine record (docs/sim_esp.md §14): rom_twice(21) is 42
+# (s0) and rom_add(2, 3) is 5 (s1); the ROM's constant 0xC0FFEE through the
+# mirror, its data's initial value 0x5EED. Two calls into the ROM, each
+# named by its function symbol (the call inside it is not one); the
+# instructions there are rom_twice's two and rom_add's two twice.
+expect s0 42
+expect s1 5
+expect a2 0xc0ffee
+expect a3 0x5eed
+expect stop break

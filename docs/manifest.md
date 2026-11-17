@@ -1568,7 +1568,7 @@ core's image is and how `core.lp.start()` loads it are task 59's.
 `LOADED_CORES: [LoadedCore; N]` (`hal.device.LoadedCore { name, entry,
 line, status, sources }`) gives each core another core loads what its
 image and the simulator need beyond its CORES section (docs/cores.md §11,
-docs/rv32.md §16, docs/sim_esp.md §14.4): `entry`, where the core starts
+docs/rv32.md §16, docs/sim_esp.md §15.4): `entry`, where the core starts
 when its loader starts it (a word of its code region, at or above its
 `vectors`; the RV32 backend's image puts its startup at `vectors +
 0x80`); `line`, its one interrupt line, the mcause its peripherals share
@@ -1654,10 +1654,13 @@ and 25 on the RP2350).
 |---|---|---|---|
 | RP2350 | sha256 → rp2350_sha256, rng → rp2350_trng, crc32 → rp2_sniffer | `SHA256` (0), `TRNG` (1), `SNIFFER` (2) | `sha256` at 0x400F8000 (reset 17, dreq 54), `trng` at 0x400F0000 (reset 25, irq 39), docs/sim_rp2.md §14 |
 | RP2040 | crc32 → rp2_sniffer | `SNIFFER` (2) | the DMA's sniffer, docs/sim_rp2.md §13.4 |
+| ESP32-C3 | sha256 → esp32c3_sha, aes128 → esp32c3_aes, rng → esp32c3_rng | `SHA_ENGINE` (0), `AES_ENGINE` (1), `RNG_ENGINE` (2) | `espsha` at 0x6003B000 (clk 0x4, rst 0x34), `espaes` at 0x6003A000 (clk 0x2, rst 0x12), APB_CTRL's `rng` 0xB0, docs/sim_esp.md §13 |
 | ATtiny85, ATmega328P | none | | |
 
-An ESP32-C3 manifest adds `sha256 → esp32c3_sha`, `aes128 → esp32c3_aes`,
-`rng → esp32c3_rng` the same way (docs/accel.md §10).
+The C3's engine constants are not `SHA` and `AES`: those are its wake
+sources (the interrupt sources' names). The ESP32-C6 shares the SHA and
+AES register layout but clocks them through its PCR: it lists no engine
+yet (docs/accel.md §10).
 
 ## 28. Memory protection: `PROTECT` (Phase 3, task 66)
 
@@ -1722,3 +1725,45 @@ The ESP32-C3's is `std/hal/devices/esp32c3/efuse.mt`, from the sources of
 docs/esp.md §14.1 (the fact is not named `EFUSE`: that is the part's
 interrupt source of the controller, a `Wake`). `mote fuse --table`
 prints it.
+
+## 30. The mask ROM: `MASK_ROM` (Phase 3, task 60)
+
+`MASK_ROM: MaskRom` (`hal.device.MaskRom { file, sha256, regions }`) is
+the part's mask ROM as the simulator loads it (docs/sim_esp.md §14). The
+program does not carry it; a program whose link places symbols in the ROM
+(`[c] symbols`, docs/link.md §11) calls into it, and `mote sim` loads it
+for that program.
+
+- `file`: the vendor's ELF file of the ROM, a file name (no directory,
+  at most `MF_MAX_ROM_FILE` = 47 bytes), which `mote sim` looks for in
+  `vendor/PART/rom/` beside the standard library unless `--rom` names
+  another;
+- `sha256`: its SHA-256, 64 lower-case hexadecimal digits; a file with
+  another digest is refused;
+- `regions: [Str]`: the regions of MEMORY its code and constants fill,
+  read-only, none a mirror, among MEMORY's first 32 (a mirror of one,
+  MIRRORS, is the same bytes and counts too).
+
+Each rule broken is an error at the constant. The machine of the
+manifest (§24.5) carries them as its `maskrom` (`mote sim --target PART
+--manifest` prints the line). The ESP32-C3's is Espressif's
+`esp32c3_rev3_rom.elf` in `rom0` and `rom1` (vendor/esp32c3/README.md).
+
+## 31. Blocks only the simulator has: `SIM_BLOCKS` (Phase 3, task 62)
+
+`pub const SIM_BLOCKS: [Block; N]`, in BLOCKS' shape (§16), lists blocks
+no silicon has: models that stand for a resource of the host, which the
+simulator's machine of the part (`cm_machine_from_manifest`, §24.5) gets
+after BLOCKS. They are read by `read_blocks` with BLOCKS' checks — in the
+I/O space, a cost of at least 1, no overlap with each other or with a
+block of BLOCKS, at most `MF_MAX_PARAMS` parameters — each error naming
+SIM_BLOCKS (`test/manifest/cm/badsimblocks.mt`), and `--manifest` prints
+them among the blocks. Nothing but the simulator uses them: on a board
+the addresses are unmapped. A part's file that declares them also
+declares the block's registers and the hooks its HAL module calls, so
+that the part's other files do not change.
+
+So far the network device, `netdev`: the RP2350's at 0x5FFF0000 on
+SPARE_IRQ_5 (`std/hal/devices/rp2350/simnet.mt`, which both core
+sections load), the ESP32-C3's at 0x60080000 on FROM_CPU_INTR3
+(`std/hal/devices/esp32c3/simnet.mt`); docs/sim_net.md §5, §6, §8.

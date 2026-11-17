@@ -9,7 +9,7 @@
 // sim_esp.md), the sleep modes and the capability set. Addresses are bus
 // addresses.
 
-use hal.device.{Arch, Block, Caps, Device, Edge, ExtInt, Io, IrqMatrix, Memory, Mirror, Param, Pin, PowerMode, Pull, Region, Reset, Riscv, Sense, Sleep, Wake, WakeReset}
+use hal.device.{Accel, Arch, Block, Caps, Device, Edge, Engine, ExtInt, Io, IrqMatrix, MaskRom, Memory, Mirror, Param, Pin, PowerMode, Pull, Region, Reset, Riscv, Sense, Sleep, Wake, WakeReset}
 
 // clock: what clock_init() configures, the CPU on the 480 MHz PLL divided
 // to 160 MHz; [target] clock = "80MHz" leaves it where the second stage
@@ -53,10 +53,21 @@ pub const CAPS: Caps = Caps {
     usb: false,
 }
 pub const RADIO: [Str; 2] = ["wifi", "ble"]
-// The part's accelerators (SHA, AES, RSA and the RNG) are no ACCEL yet:
-// ACCEL names the engine module of each accelerated trait
-// (docs/manifest.md §27, docs/accel.md §2), and the engines are
-// docs/accel.md §10's follow-up.
+
+// The engines of the accelerated traits (docs/manifest.md §27, docs/
+// accel.md §4.4-§4.6): the SHA and AES accelerators in their typical
+// (CPU-fed) mode and the random number generator's RNG_DATA. Each is a
+// module of hal.accel that claims its constant below. No CRC engine: the
+// C3 keeps the table. The RSA accelerator serves no trait yet.
+pub const ACCEL: [Accel] = [
+    Accel { name: "sha256", engine: "esp32c3_sha" },
+    Accel { name: "aes128", engine: "esp32c3_aes" },
+    Accel { name: "rng", engine: "esp32c3_rng" },
+]
+
+pub const SHA_ENGINE: Engine = Engine { id: 0 }
+pub const AES_ENGINE: Engine = Engine { id: 1 }
+pub const RNG_ENGINE: Engine = Engine { id: 2 }
 
 // The core (docs/manifest.md §24): RV32IMC, no A extension, so Atomic<T>
 // masks interrupts. Its interrupt controller is the interrupt matrix: 62
@@ -174,19 +185,39 @@ pub const VECTORS: [Str; 63] = [
 // until a board measures it). The SRAM is on both buses: iram (to
 // execute, and to copy #[ram] code to) is dram's bytes again. rtc_sram is
 // the 8 KB of RTC fast memory, which deep sleep keeps (POWER). The first
-// 16 KB of SRAM at 0x4037C000 are the instruction cache's and the mask
-// ROM at 0x40000000 is left out: the simulator does not have its contents.
-pub const MEMORY: [Region; 5] = [
+// 16 KB of SRAM at 0x4037C000 are the instruction cache's. The mask ROM
+// is 384 KB in two parts (the TRM's address map): rom0, 256 KB at
+// 0x40000000 on the instruction bus, and rom1, 128 KB at 0x40040000,
+// which the data bus sees again at 0x3FF00000 (drom1). Its contents are
+// Espressif's (MASK_ROM), loaded by the simulator when a program calls
+// into it.
+pub const MEMORY: [Region; 8] = [
     Region { name: "drom", start: 0x3C000000, size: 4 * 1024 * 1024, access: "r", cost: 1, wait: 0, miss: 168, line: 32 },
     Region { name: "dram", start: 0x3FC80000, size: 384 * 1024, access: "rw", cost: 1, wait: 0, miss: 0, line: 0 },
     Region { name: "iram", start: 0x40380000, size: 384 * 1024, access: "rwx", cost: 1, wait: 0, miss: 0, line: 0 },
     Region { name: "irom", start: 0x42000000, size: 4 * 1024 * 1024, access: "rx", cost: 1, wait: 0, miss: 168, line: 32 },
     Region { name: "rtc_sram", start: 0x50000000, size: 8 * 1024, access: "rwx", cost: 1, wait: 0, miss: 0, line: 0 },
+    Region { name: "rom0", start: 0x40000000, size: 256 * 1024, access: "rx", cost: 1, wait: 0, miss: 0, line: 0 },
+    Region { name: "rom1", start: 0x40040000, size: 128 * 1024, access: "rx", cost: 1, wait: 0, miss: 0, line: 0 },
+    Region { name: "drom1", start: 0x3FF00000, size: 128 * 1024, access: "r", cost: 1, wait: 0, miss: 0, line: 0 },
 ]
-pub const MIRRORS: [Mirror; 2] = [
+pub const MIRRORS: [Mirror; 3] = [
     Mirror { region: "drom", of: "irom" },
     Mirror { region: "iram", of: "dram" },
+    Mirror { region: "drom1", of: "rom1" },
 ]
+
+// The mask ROM of the chip revisions v0.3 and v0.4 (ECO3; the SuperMini's
+// are v0.4, and the ROM symbol files of vendor/esp32c3/rom/ are that
+// ROM's): esp32c3_rev3_rom.elf from Espressif's esp-rom-elfs release
+// 20241011, the one ESP-IDF v5.4.1 names (vendor/esp32c3/README.md). Its
+// code and constants fill rom0 and rom1; its data's initial values go to
+// the top of SRAM, above RISCV.stack (docs/sim_esp.md §14).
+pub const MASK_ROM: MaskRom = MaskRom {
+    file: "esp32c3_rev3_rom.elf",
+    sha256: "19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c",
+    regions: ["rom0", "rom1"],
+}
 
 // The peripheral blocks by what they are (docs/sim_esp.md): `irq` is a
 // block's interrupt source, `unit` a UART's number (its signals in the
@@ -195,8 +226,12 @@ pub const MIRRORS: [Mirror; 2] = [
 // (GPIO0..3, 8..11, 18, 19; function 1 is on every pin), `txd` and `rxd`
 // UART0's pins on function 0 (io_mux_reg.h). espregs is a register file
 // that keeps what is written: the watchdogs, the cache and the bus control,
-// which a startup writes and nothing in the simulator depends on.
-pub const BLOCKS: [Block; 14] = [
+// which a startup writes and nothing in the simulator depends on; APB_CTRL's
+// `rng` is the offset of RNG_DATA in it. The crypto blocks' `clk` is
+// their bit of SYSTEM_PERIP_CLK_EN1, `rst` the bits of PERIP_RST_EN1 that
+// hold them in reset: AES with the digital signature's, SHA with the
+// digital signature's and the HMAC's (ESP-IDF's periph_ctrl).
+pub const BLOCKS: [Block; 16] = [
     Block { model: "espuart", name: "UART0", base: 0x60000000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 21 }, Param { key: "unit", value: 0 }, Param { key: "signal", value: 6 }] },
     Block { model: "espgpio", name: "GPIO", base: 0x60004000, size: 0x1000, cost: 1, wait: 0, params: [Param { key: "irq", value: 16 }, Param { key: "pins", value: 22 }] },
     Block { model: "esprtc", name: "RTC_CNTL", base: 0x60008000, size: 0x400, cost: 1, wait: 0, params: [Param { key: "reset", value: 0x0 }, Param { key: "reset_mask", value: 0x80000000 }, Param { key: "hz", value: 136_000 }, Param { key: "kept", value: 1 }] },
@@ -206,7 +241,9 @@ pub const BLOCKS: [Block; 14] = [
     Block { model: "espregs", name: "TIMG0", base: 0x6001F000, size: 0x100, cost: 1, wait: 0, params: [] },
     Block { model: "espregs", name: "TIMG1", base: 0x60020000, size: 0x100, cost: 1, wait: 0, params: [] },
     Block { model: "systimer", name: "SYSTIMER", base: 0x60023000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 37 }, Param { key: "hz", value: 16_000_000 }] },
-    Block { model: "espregs", name: "APB_CTRL", base: 0x60026000, size: 0x100, cost: 1, wait: 0, params: [] },
+    Block { model: "espregs", name: "APB_CTRL", base: 0x60026000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "rng", value: 0xB0 }] },
+    Block { model: "espaes", name: "AES", base: 0x6003A000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "clk", value: 0x2 }, Param { key: "rst", value: 0x12 }] },
+    Block { model: "espsha", name: "SHA", base: 0x6003B000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "clk", value: 0x4 }, Param { key: "rst", value: 0x34 }] },
     Block { model: "usbjtag", name: "USB_DEVICE", base: 0x60043000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 26 }] },
     Block { model: "espsys", name: "SYSTEM", base: 0x600C0000, size: 0x1000, cost: 1, wait: 0, params: [Param { key: "xtal", value: 40_000_000 }] },
     Block { model: "intmatrix", name: "INTERRUPT_CORE0", base: 0x600C2000, size: 0x800, cost: 1, wait: 0, params: [] },

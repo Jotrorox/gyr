@@ -15,7 +15,7 @@ reset_on_wake sleep and not placed in a kept region."
 | the startup's test of a wake, the kept statics' copy | `WAKE_RESET` (docs/manifest.md §26), `src/rv32_rt.c`'s startup | §3 |
 | `in R` of a static, the kept statics' addresses | `power_static_region`, `power_place` in `src/power.c`; `thumb_layout_statics` in `src/thumb.c`; `src/rv32_out.c` | §4 |
 | the warning | `power_check` in `src/power.c`, after `cores_after` in the front end | §5 |
-| the simulator's deep sleep | docs/sim_esp.md §14 | §7 |
+| the simulator's deep sleep | docs/sim_esp.md §15 | §7 |
 
 ## 1. Words
 
@@ -169,7 +169,7 @@ same. Tests: `test/power/warn_static.mt` (golden), `test/power/kept.mt`
 
 - **LightSleep** on the ESP parts is the core's wfi: the RTC's light-sleep
   sequence (clocks stopped, the digital domain kept) is not written yet,
-  and the simulator has no light sleep (docs/sim_esp.md §14).
+  and the simulator has no light sleep (docs/sim_esp.md §15).
 - **GPIO wake from deep sleep** is in the C3's wake enables, and the
   simulator does not model the RTC GPIO's wake (only the RTC timer and,
   on the C6, the LP core's request and the LP timer wake it).
@@ -198,4 +198,4 @@ same. Tests: `test/power/warn_static.mt` (golden), `test/power/kept.mt`
   simulator for ten wake cycles and checks the decoded log with
   `test/hw/check_wake.sh` (in the suite through `test/power/run.sh`);
   `test/hw/esp32c3/wake.run.sim`, the golden run;
-- docs/sim_esp.md §14's cases for the deep-sleep model.
+- docs/sim_esp.md §15's cases for the deep-sleep model.

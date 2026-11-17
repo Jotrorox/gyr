@@ -853,7 +853,7 @@ pairs with wake_on = [core.lp] on the HP side."
 | `core.NAME.start()` | hal.device's `#[intrinsic] fn start`; `core_start_call` in `src/ir_lower.c`; the built-in `core_load` (docs/ir.md); the manifest's `core_start` |
 | the shared statics' addresses | `power_place` (docs/power.md §4) |
 | the LP core's HAL | the C6 manifest's hooks under `cpu.core_number() == 1`, `std/hal/lp/lp.esp.mt` (LP I2C, LP pins), `std/sync/sync.esp.mt` (Spsc) |
-| the LP core in the simulator | docs/sim_esp.md §14 |
+| the LP core in the simulator | docs/sim_esp.md §15 |
 
 **Which core is loaded.** A core whose CORES section says
 `boot: "loaded_by(NAME)"` (docs/manifest.md §25) and that LOADED_CORES
@@ -959,7 +959,7 @@ image against its region:
 (or `no program (no core lp { } block)` without one). `mote build --asm`
 prints the loaded core's listing after core 0's. In the simulator the LP
 core is the machine's second core, held until the PMU starts it, at its
-own clock (docs/sim_esp.md §14): the report's `core 1` line, its
+own clock (docs/sim_esp.md §15): the report's `core 1` line, its
 `stack core 1` watermark.
 
 **What stays out**: Channel and Watch between the C6's cores; a wait of

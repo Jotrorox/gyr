@@ -1,0 +1,12 @@
+# The accelerated traits on the ESP32-C3 (docs/accel.md §4.4-§4.6, §9).
+# The test programs' helpers (vector, check) have the engine's driver and
+# their comparison loops copied in for their one call with flash data,
+# 400 to 600 bytes of RV32 code: over the default budget of 256.
+[project]
+name = "accel_esp32c3"
+
+[target]
+device = "esp32c3"
+
+[build]
+mono_budget = 1024

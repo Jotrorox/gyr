@@ -216,6 +216,11 @@ static int bus_read(struct cms *s, struct cm_core *c, uint32_t addr, unsigned si
 		return -1;
 	}
 	const struct cm_region *g = &s->m.regions[r];
+	if (cms_maskrom_missing(s, r)) {
+		snprintf(s->why, sizeof s->why, "%s load from 0x%08" PRIx32 " in the mask ROM (%s), which the "
+			 "simulator has not loaded", size_word(size), addr, g->name);
+		return -1;
+	}
 	*extra = (int)g->cost - 2 + (int)access_extra(s, r, addr);
 	if (g->kind == CM_MEM_PERIPH) {
 		struct cms_periph *p = &s->periph[g->periph];
@@ -302,6 +307,11 @@ static int fetch16(struct cms *s, uint32_t addr, uint16_t *hw, unsigned *extra)
 		return -1;
 	}
 	const struct cm_region *g = &s->m.regions[r];
+	if (cms_maskrom_missing(s, r)) {
+		snprintf(s->why, sizeof s->why, "instruction fetch from 0x%08" PRIx32 " in the mask ROM (%s), "
+			 "which the simulator has not loaded", addr, g->name);
+		return -1;
+	}
 	const uint8_t *b = s->mem[r] + (addr - g->base);
 	*hw = (uint16_t)(b[0] | b[1] << 8);
 	*extra += access_extra(s, r, addr);
@@ -416,7 +426,7 @@ static int exec_prio(const struct cm_core *c, int masks)
  * carried, so no time is lost over a run. */
 static uint64_t core_time(struct cms *s, struct cm_core *c, uint64_t n)
 {
-	if (c->clk_den) {   /* a core with a clock of its own (docs/sim_esp.md §14) */
+	if (c->clk_den) {   /* a core with a clock of its own (docs/sim_esp.md §15) */
 		uint64_t y = n * c->clk_num + c->clk_rem;
 		c->clk_rem = y % c->clk_den;
 		return y / c->clk_den;
@@ -2433,6 +2443,8 @@ enum cms_stop cms_step(struct cms *s)
 				cms_rv_exec(s, c);
 			else
 				exec(s, c);
+			if (s->maskrom)
+				cms_maskrom_step(s, c->ipc, c->pc);
 			s->in_insn = 0;
 			if (s->exact)
 				exact_until(s, c->t);
@@ -2763,7 +2775,7 @@ static int find_imagedef(const struct cms *s, uint32_t *at, uint32_t *vt, uint32
 int cms_reset(struct cms *s)
 {
 	/* the RAM bytes the image put there, as the second stage would copy
-	 * them again after a sleep that resets (docs/sim_esp.md §14) */
+	 * them again after a sleep that resets (docs/sim_esp.md §15) */
 	for (int k = 0; k < s->m.nregions; k++) {
 		const struct cm_region *g = &s->m.regions[k];
 		if (g->kind != CM_MEM_RAM || g->mirror || (s->m.kept >> k & 1) || s->snap[k] || !s->loaded[k])
@@ -2871,7 +2883,7 @@ static void sys_reset(struct cms *s)
 		s->core[k].faulted = 1;   /* the storing instruction ends here */
 }
 
-/* ---- a sleep that resets (docs/sim_esp.md §14) ------------------------------------------ */
+/* ---- a sleep that resets (docs/sim_esp.md §15) ------------------------------------------ */
 
 int cms_core_off(const struct cms *s, int core)
 {
@@ -2994,7 +3006,7 @@ struct cms *cms_new(arena *a, const struct cm_machine *m)
 	for (int k = 0; k < m->ncores; k++) {
 		struct cm_core *c = &s->core[k];
 		c->msp_top = c->msp_min = c->psp_top = c->psp_min = 0xFFFFFFFFu;
-		if (m->core_clock[k]) {   /* a clock of its own (docs/sim_esp.md §14) */
+		if (m->core_clock[k]) {   /* a clock of its own (docs/sim_esp.md §15) */
 			uint64_t g = m->clock_hz, h = m->core_clock[k];
 			while (h) {
 				uint64_t r = g % h;

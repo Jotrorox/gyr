@@ -1,0 +1,4 @@
+--- stderr
+mote: error: sim: --net: the rp2040 has no network device (SIM_BLOCKS, docs/sim_net.md §5)
+1 error generated.
+--- exit 1

@@ -375,6 +375,42 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 				continue;
 			}
 			m->regions[ri].mirror = (uint8_t)(oi + 1);
+		} else if (word_is(&l, a, b, "maskrom")) {
+			/* maskrom FILE SHA256 REGION...: the mask ROM's ELF file and the
+			 * regions it fills (docs/sim_esp.md §14) */
+			char sha[72], rn[16];
+			int bad = name_tok(&l, m->maskrom_file, sizeof m->maskrom_file) != 0 ||
+				  name_tok(&l, sha, sizeof sha) != 0 || strlen(sha) != 64 ||
+				  cms_maskrom_sha(sha, m->maskrom_sha) != 0;
+			m->maskrom_regions = 0;
+			while (!bad && simc_token(&l, 1, &c, &e)) {
+				int ri = -1;
+				if (e - c >= sizeof rn) {
+					bad = 1;
+					break;
+				}
+				memcpy(rn, l.text + c, e - c);
+				rn[e - c] = '\0';
+				for (int k = 0; k < m->nregions && k < 32; k++)
+					if (m->regions[k].kind == CM_MEM_ROM && !m->regions[k].mirror &&
+					    !strcmp(m->regions[k].name, rn))
+						ri = k;
+				if (ri < 0)
+					bad = 1;
+				else
+					m->maskrom_regions |= 1u << ri;
+			}
+			if (bad || !m->maskrom_regions) {
+				error_at(stmt, "maskrom FILE SHA256 REGION... (a file name, its SHA-256 as 64 "
+					 "hexadecimal digits, and read-only regions declared before)");
+				m->maskrom_file[0] = '\0';
+				continue;
+			}
+			for (int k = 0; k < m->nregions && k < 32; k++)
+				if (m->regions[k].kind != CM_MEM_PERIPH && m->regions[k].mirror &&
+				    (m->maskrom_regions >> (m->regions[k].mirror - 1) & 1))
+					m->maskrom_regions |= 1u << k;
+			continue;
 		} else if (word_is(&l, a, b, "pins")) {
 			int bad = 0;
 			while (simc_token(&l, 1, &c, &e)) {
@@ -399,7 +435,7 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 		} else {
 			error_at(simc_span(&l, a, b), "unknown statement '%.*s' (version, machine, arch, fpu, mpu, clock, "
 				 "cores, cpuid, nvic, boot, systick-ref, region, periph, pins, irq; core, irqc, "
-				 "timing, irqs, entry; mirror)",
+				 "timing, irqs, entry; mirror, maskrom)",
 				 (int)(b - a), l.text + a);
 			continue;
 		}
@@ -537,6 +573,16 @@ void cm_machine_print(FILE *out, const struct cm_machine *m)
 			fprintf(out, ", miss %u per %u-byte line", r->miss, r->line);
 		if (r->mirror)
 			fprintf(out, ", the bytes of %s", m->regions[r->mirror - 1].name);
+		fputc('\n', out);
+	}
+	if (m->maskrom_file[0]) {
+		fprintf(out, "maskrom   %s, sha256 ", m->maskrom_file);
+		for (int k = 0; k < 32; k++)
+			fprintf(out, "%02x", m->maskrom_sha[k]);
+		fprintf(out, ", in");
+		for (int k = 0; k < m->nregions && k < 32; k++)
+			if (m->maskrom_regions >> k & 1)
+				fprintf(out, " %s", m->regions[k].name);
 		fputc('\n', out);
 	}
 	if (m->npins) {
@@ -815,7 +861,8 @@ static void host_check(void *ctx, const struct simc_expect *x)
 }
 
 /* `trng SEED` (docs/sim_rp2.md §14.2): the TRNG's sequence starts from
- * SEED, for a machine that has one; `i2c SDA SCL`, `sht40|aht20 ADDR [T
+ * SEED, for a machine that has one (or the random number register of an
+ * ESP part, docs/sim_esp.md §13.3); `i2c SDA SCL`, `sht40|aht20 ADDR [T
  * RH]` (sim_cm_i2c.c). */
 static int host_statement(void *ctx, struct simc_script *sc, struct simc_line *l, uint32_t a,
 			  uint32_t b, span stmt)
@@ -827,15 +874,16 @@ static int host_statement(void *ctx, struct simc_script *sc, struct simc_line *l
 	if (!simc_tok_is(l, a, b, "trng"))
 		return cms_i2c_statement(ctx, l, a, b, stmt);
 	struct cms_periph *t = cms_find_periph(s, "trng", 0);
-	if (!t) {
-		error_at(stmt, "the %s has no TRNG to seed", s->m.name);
-		return -1;
-	}
 	if (!simc_token(l, 1, &c, &e) || simc_parse_num(l->text, c, e, &v) != 0) {
 		error_at(stmt, "trng SEED (a number: the model's sequence starts from it)");
 		return -1;
 	}
-	cms_trng_seed(t, v);
+	if (t)
+		cms_trng_seed(t, v);
+	else if (cms_esp_rng_seed(s, v) != 0) {
+		error_at(stmt, "the %s has no TRNG to seed", s->m.name);
+		return -1;
+	}
 	return 1;
 }
 
@@ -1050,11 +1098,12 @@ void cms_report(struct cms *s, FILE *out)
 	fmt_time(s, c0->asleep, b, sizeof b);
 	fprintf(out, "time      %" PRIu64 " cycles (%s), %" PRIu64 " executed, %" PRIu64 " asleep (%s)",
 		s->now, a, c0->cycles, c0->asleep, b);
-	if (c0->off) {   /* powered down in sleeps that reset (docs/sim_esp.md §14) */
+	if (c0->off) {   /* powered down in sleeps that reset (docs/sim_esp.md §15) */
 		fmt_time(s, c0->off, b, sizeof b);
 		fprintf(out, ", %" PRIu64 " off (%s)", c0->off, b);
 	}
 	fputc('\n', out);
+	cms_maskrom_report(s, out);
 	if (s->booted_rom)
 		fprintf(out, "boot      the boot ROM's start: the second stage's CRC-32 0x%08" PRIx32 " checked, "
 			"%" PRIu32 " bytes copied to 0x%08" PRIx32 " and called with lr 0\n", s->stage2_crc,
@@ -1127,7 +1176,7 @@ void cms_report(struct cms *s, FILE *out)
 				" (%s): the %s reboots into BOOTSEL, its USB drive\n", g[0], g[1], s->bootsel_t,
 				a, s->m.name);
 	}
-	for (uint32_t k = 0; k < s->ndeeps && k < CMS_MAX_FAULTS; k++) {   /* docs/sim_esp.md §14 */
+	for (uint32_t k = 0; k < s->ndeeps && k < CMS_MAX_FAULTS; k++) {   /* docs/sim_esp.md §15 */
 		fmt_time(s, s->deeps[k].t0, a, sizeof a);
 		fprintf(out, "sleep     core %u powered down by %s at %" PRIu64 " (%s)", s->deeps[k].core,
 			s->deeps[k].by, s->deeps[k].t0, a);

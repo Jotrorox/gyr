@@ -2282,7 +2282,7 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 	 * ESP32-C6) gets the core its image starts on; a loaded core (its LP
 	 * core) joins with task 59 */
 	m->ncores = (uint8_t)(mf->ncores ? 1 : mf->caps.present ? mf->caps.cores : 1);
-	/* a loaded core (LOADED_CORES, docs/sim_esp.md §14): the next core,
+	/* a loaded core (LOADED_CORES, docs/sim_esp.md §15): the next core,
 	 * held until its loader starts it, at its own clock, its interrupts
 	 * one line its sources share */
 	for (uint32_t k = 1; k < mf->ncores && m->ncores < CM_MAX_CORES; k++) {
@@ -2338,6 +2338,12 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 		r->mirror = g->mirror;   /* MIRRORS (§24.2): the same indices, the regions come first */
 		if (g->kept && i < 64)   /* POWER (§26): through a sleep that resets */
 			m->kept |= (uint64_t)1 << i;
+	}
+	/* the mask ROM a run that calls into it loads (docs/sim_esp.md §14) */
+	if (mf->maskrom.present) {
+		snprintf(m->maskrom_file, sizeof m->maskrom_file, "%s", mf->maskrom.file);
+		memcpy(m->maskrom_sha, mf->maskrom.sha256, sizeof m->maskrom_sha);
+		m->maskrom_regions = mf->maskrom.regions;
 	}
 	/* the boot ROM's stand-in where SWD describes its table (docs/sim_rp2.md
 	 * §2.3) */
@@ -2455,6 +2461,9 @@ struct sim_checks {
 	 * the trap word, to name a guard trap; NULL without guards */
 	struct guard_table *guard;
 	uint32_t trap_word;
+	/* the program's link names symbol files ([c] symbols): it calls into
+	 * the part's mask ROM (docs/sim_esp.md §14) */
+	int calls_rom;
 };
 
 static struct sim *sim_build(const struct opts *o, const char *const *mts, int nmt, arena *a,
@@ -2789,6 +2798,8 @@ static int sim_build_thumb(const struct opts *o, const char *const *mts, int nmt
 				ck->syms[ck->nsyms].addr = ca;
 				ck->syms[ck->nsyms++].name = nm;
 			}
+			for (uint32_t k = 0; p.c && k < p.c->nfiles; k++)
+				ck->calls_rom |= p.c->files[k].symbols;
 			if (si->img->xip_miss) {
 				ck->xip = arena_alloc(a, (img->nfns + 1) * sizeof *ck->xip);
 				ck->resident = arena_alloc(a, img->nfns + 1);
@@ -2931,6 +2942,35 @@ static int sim_load_uf2(struct cms *s, const struct cm_machine *m, const char *p
 	return rc;
 }
 
+/* The part's mask ROM (docs/sim_esp.md §14): --rom FILE, else the
+ * manifest's MASK_ROM.file in this tree's vendor/PART/rom/ beside the
+ * standard library: a program that calls into it is refused when neither
+ * has it. 0, or -1 after errors. */
+static int sim_maskrom(const struct opts *o, struct cms *s, const struct cm_machine *m)
+{
+	char path[4200];
+	struct stat st;
+	if (o->rom) {
+		snprintf(path, sizeof path, "%s", o->rom);
+	} else {
+		const char *std = driver_std_dir(o);
+		snprintf(path, sizeof path, "%s/../vendor/%s/rom/%s", std ? std : ".", m->name, m->maskrom_file);
+		if (stat(path, &st) != 0) {
+			error_plain("sim: the program calls the %s's mask ROM (its link names [c] symbols), and "
+				    "the simulator has not got it: no %s at %s; name it with --rom FILE "
+				    "(vendor/%s/README.md says where it comes from)", m->name, m->maskrom_file, path,
+				    m->name);
+			return -1;
+		}
+	}
+	arena ra = {0};
+	size_t n = 0;
+	uint8_t *b = read_whole(&ra, path, &n);
+	int rc = b ? cms_load_maskrom(s, path, b, n) : -1;
+	arena_free(&ra);
+	return rc;
+}
+
 static int cmd_sim_cm(const struct opts *o, const char *image, int nmt, const char *script,
 		      const struct cm_machine *mm, const char *const *mts)
 {
@@ -3005,6 +3045,10 @@ static int cmd_sim_cm(const struct opts *o, const char *image, int nmt, const ch
 		int file = diag_load_file(image);
 		rc = file < 0 ? -1 : cms_load_hex(s, (uint32_t)file) ? 1 : 0;
 	}
+	/* the mask ROM: --rom, or for a program that calls into it on a part
+	 * whose manifest has one (docs/sim_esp.md §14) */
+	if (rc == 0 && !o->disasm && (o->rom || (ck.calls_rom && m.maskrom_file[0])))
+		rc = sim_maskrom(o, s, &m);
 	/* An image's record beside it (docs/fmt.md §6): its log table, so the
 	 * log of PROG.uf2 (.hex, .bin) is decoded as a program's is. The
 	 * models keep their own clock: the record's is not the time base. */
@@ -3062,6 +3106,8 @@ static int cmd_sim_cm(const struct opts *o, const char *image, int nmt, const ch
 		}
 		if (rc == 0 && cms_reset(s) != 0)
 			rc = 1;
+		if (rc == 0 && o->net && cms_net_attach(s, o->net) != 0)
+			rc = 1;   /* the network device's host (docs/sim_net.md §3, §4) */
 		if (rc == 0) {
 			cms_set_trace(s, o->trace ? stdout : NULL);
 			if (o->vcd)
@@ -3194,6 +3240,13 @@ int cmd_sim(const struct opts *o)
 			arena_free(&a);
 			return cmd_sim_cm(o, NULL, nmt, script, &tcm, mts);
 		}
+		if (s && o->net) {
+			error_plain("sim: --net is the network device of a Cortex-M or RISC-V part's machine "
+				    "(docs/sim_net.md §4), not the AVR simulator's");
+			arena_free(&a);
+			diag_summary();
+			return EXIT_USAGE;
+		}
 		if (!s) {
 			arena_free(&a);
 			fflush(stdout);
@@ -3234,6 +3287,13 @@ int cmd_sim(const struct opts *o)
 		if (o->manifest) {
 			sim_device_print(stdout, &dev);
 			return EXIT_OK;
+		}
+		if (o->net) {
+			error_plain("sim: --net is the network device of a Cortex-M or RISC-V part's machine "
+				    "(docs/sim_net.md §4), not the AVR simulator's");
+			arena_free(&a);
+			diag_summary();
+			return EXIT_USAGE;
 		}
 		if (hex && ends_with(hex, ".uf2")) {
 			error_plain("sim: %s is a UF2 image, which runs on a Cortex-M part's machine: give "

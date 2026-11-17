@@ -1,0 +1,1 @@
+net      ram 23457 bytes: 4897 + 16 connections x 1160; task net.run<NetDev> 56 bytes, its device's included

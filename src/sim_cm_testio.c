@@ -172,6 +172,9 @@ const struct cms_periph_ops *const cms_periph_kinds[] = {
 	&cms_lptimer_ops,
 	&cms_lpperi_ops,
 	&cms_lpio_ops,
+	&cms_espsha_ops,
+	&cms_espaes_ops,
+	&cms_netdev_ops,
 	&cms_absent_ops,
 	NULL,
 };

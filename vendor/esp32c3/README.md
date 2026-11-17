@@ -93,6 +93,44 @@ Espressif; there is no source to them.
 ## Not here
 
 `libcoexist.a` (the Wi-Fi coexistence scheduler): a BLE-only link pulls
-nothing from it. The Wi-Fi archives are task 64's. Nor the mask ROM's
-contents (`esp-rom-elfs`), which only the simulator would need
-(docs/blob_osi.md §9).
+nothing from it. The Wi-Fi archives are task 64's.
+
+# The mask ROM itself, for the simulator
+
+Phase 3, task 60 (docs/sim_esp.md §14). `rom/esp32c3_rev3_rom.elf` is the
+ESP32-C3's mask ROM as Espressif publishes it: the ROM of chip revisions
+v0.3 and v0.4 (ECO3; the SuperMini's are v0.4), whose functions the ROM
+symbol files above place. `mote sim` loads its code, constants and its
+data's initial values into the simulated C3 when a program calls into the
+ROM (the part's manifest names the file and its SHA-256 in `MASK_ROM`).
+It is a test input: nothing links it into `mote` or into an image, and no
+image needs it on a board, where the ROM is the chip's.
+
+| | |
+|---|---|
+| repository | https://github.com/espressif/esp-rom-elfs (Espressif's own) |
+| release | `20241011` (tag at `37b4a88f50e151f1b9e0d6c5409471035ea0ea37`), the version ESP-IDF v5.4.1's `tools/tools.json` names for `esp-rom-elfs` |
+| URL fetched | `https://github.com/espressif/esp-rom-elfs/releases/download/20241011/esp-rom-elfs-20241011.tar.gz` |
+| the archive | 3540038 bytes, SHA-256 `921f000164a421c7628fbfee55b173384aafaa51883adc65cd27bf9b0af9e9a9` (as `tools.json` and the release's checksum file give it) |
+| the member taken | `esp32c3_rev3_rom.elf`, 556332 bytes, SHA-256 `19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c` |
+| fetched | 2026-11-17 |
+
+As an ELF file: an executable for RISC-V, its code from 0x40000000 to
+0x40059590 (ROM0, and ROM1 from 0x40040000), its constants at 0x3FF19C00
+and 0x3FF1EE3C (ROM1 through the data bus), the initial values of its
+data at the top of SRAM (0x3FCDF060 to 0x3FCE0000), and a symbol table
+(1 966 global functions, and the fixed jump table's entries
+`__call_NAME`). Its other members (the other chips and revisions) are
+not kept.
+
+## Licence
+
+`rom/LICENSE` is esp-rom-elfs's licence file at the tag above (SHA-256
+`c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4`), the
+Apache License 2.0. Its README: "The ROMs of ESP32 series of chips are
+Copyright (c) 2015-2022 Espressif Systems (Shanghai) Co. Ltd. [...] The
+ROM code of the currently available ESP32 series of chips is not
+open-source. You can use the ELF files in this repository under the terms
+of Apache License 2.0, provided in the file LICENSE", the ELF files being
+the licence's "Object" form; the third-party libraries the ROM includes
+are listed in ESP-IDF's COPYRIGHT page (ROM source code copyrights).

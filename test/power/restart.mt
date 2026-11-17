@@ -1,5 +1,5 @@
 // mote: sim --target esp32c3 --until 5ms
-// The reset causes the C3's RTC_CNTL gives (docs/sim_esp.md §14.1): 1 at
+// The reset causes the C3's RTC_CNTL gives (docs/sim_esp.md §15.1): 1 at
 // power-on, 5 after a deep sleep's wake, 3 after the software reset of
 // hal.cpu.restart, which is no wake (power.wake_cause() is None) and
 // initialises the kept statics again (docs/power.md §3): K reads 7 at the

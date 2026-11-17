@@ -4,7 +4,7 @@ device esp32c3
   flash      0x42000000, 4194304 bytes, pages of 4096
   sram       0x3FC80000, 393216 bytes, the top 0 reserved
   io         0x60000000..0x600D0FFF
-  caps       ram = 384 KB, flash = 4 MB, softfloat, softfloat64, datastacks, dma, radio = [wifi, ble], cores = 1, programs = rmt
+  caps       ram = 384 KB, flash = 4 MB, softfloat, softfloat64, datastacks, dma, radio = [wifi, ble], cores = 1, programs = rmt, accel.sha256, accel.aes128, accel.rng
   tier       2
 riscv
   isa rv32imc (32 registers), atomics masked
@@ -18,6 +18,11 @@ memory
   iram       0x40380000, 393216 bytes, rwx, cost 1, the bytes of dram
   irom       0x42000000, 4194304 bytes, rx, cost 1, miss 168 per 32-byte line
   rtc_sram   0x50000000, 8192 bytes, rwx, cost 1
+  rom0       0x40000000, 262144 bytes, rx, cost 1
+  rom1       0x40040000, 131072 bytes, rx, cost 1
+  drom1      0x3FF00000, 131072 bytes, r, cost 1, the bytes of rom1
+mask rom
+  esp32c3_rev3_rom.elf, sha256 19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c, in rom0 rom1 drom1
 blocks
   UART0      espuart  0x60000000, 256 bytes, cost 1, irq 21, unit 0, signal 6
   GPIO       espgpio  0x60004000, 4096 bytes, cost 1, irq 16, pins 22
@@ -28,11 +33,14 @@ blocks
   TIMG0      espregs  0x6001F000, 256 bytes, cost 1
   TIMG1      espregs  0x60020000, 256 bytes, cost 1
   SYSTIMER   systimer 0x60023000, 256 bytes, cost 1, irq 37, hz 16000000
-  APB_CTRL   espregs  0x60026000, 256 bytes, cost 1
+  APB_CTRL   espregs  0x60026000, 256 bytes, cost 1, rng 176
+  AES        espaes   0x6003A000, 256 bytes, cost 1, clk 2, rst 18
+  SHA        espsha   0x6003B000, 256 bytes, cost 1, clk 4, rst 52
   USB_DEVICE  usbjtag  0x60043000, 256 bytes, cost 1, irq 26
   SYSTEM     espsys   0x600C0000, 4096 bytes, cost 1, xtal 40000000
   INTERRUPT_CORE0  intmatrix 0x600C2000, 2048 bytes, cost 1
   EXTMEM     espregs  0x600C4000, 4096 bytes, cost 1
+  NET        netdev   0x60080000, 4096 bytes, cost 1, irq 53
 vectors
    0  RESET
    1  WIFI_MAC
@@ -775,8 +783,8 @@ registers
   0x6003B004  SHA_T_STRING ldr/str u32
   0x6003B008  SHA_T_LENGTH ldr/str t_length 0..5
   0x6003B00C  SHA_DMA_BLOCK_NUM ldr/str dma_block_num 0..5
-  0x6003B010  SHA_START ldr/str start 1..31 wo
-  0x6003B014  SHA_CONTINUE ldr/str continue_ 1..31 wo
+  0x6003B010  SHA_START ldr/str start 0 wo
+  0x6003B014  SHA_CONTINUE ldr/str continue_ 0 wo
   0x6003B018  SHA_BUSY ldr/str state 0 ro
   0x6003B01C  SHA_DMA_START ldr/str dma_start 0 wo
   0x6003B020  SHA_DMA_CONTINUE ldr/str dma_continue 0 wo
@@ -1317,6 +1325,18 @@ registers
   0x60043044  USB_DEVICE_MISC_CONF ldr/str clk_en 0
   0x60043048  USB_DEVICE_MEM_CONF ldr/str usb_mem_pd 0, usb_mem_clk_en 1
   0x60043080  USB_DEVICE_DATE ldr/str u32
+  0x60080000  NET_ID  ldr/str u32 ro
+  0x60080004  NET_CTRL ldr/str rxie 0
+  0x60080008  NET_STATUS ldr/str rxavail 0 ro, frames 8..15 ro
+  0x6008000C  NET_RXLEN ldr/str u32 ro
+  0x60080010  NET_RXDATA ldr/str u32 ro
+  0x60080014  NET_RXNEXT ldr/str u32 wo
+  0x60080018  NET_TXLEN ldr/str u32 wo
+  0x6008001C  NET_TXDATA ldr/str u32 wo
+  0x60080020  NET_TXSEND ldr/str u32 wo
+  0x60080024  NET_DROPS ldr/str u32 ro
+  0x60080028  NET_MACLO ldr/str u32 ro
+  0x6008002C  NET_MACHI ldr/str u32 ro
   0x600C0000  SYSTEM_CPU_PERI_CLK_EN ldr/str clk_en_assist_debug 6, clk_en_dedicated_gpio 7
   0x600C0004  SYSTEM_CPU_PERI_RST_EN ldr/str rst_en_assist_debug 6, rst_en_dedicated_gpio 7
   0x600C0008  SYSTEM_CPU_PER_CONF ldr/str cpuperiod_sel 0..1, pll_freq_sel 2, cpu_wait_mode_force_on 3, cpu_waiti_delay_num 4..7

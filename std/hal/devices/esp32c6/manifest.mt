@@ -269,7 +269,7 @@ pub const MEMORY: [Region; 3] = [
 // interrupt matrix has the map alone (`layout 1`) and plicmx the lines;
 // an IO MUX register resets to 0x800 here, its input off and no pull.
 // espregs keeps what is written: the clock and reset block, the PMU, the
-// watchdogs. The LP blocks are task 59's (docs/sim_esp.md §14): the PMU
+// watchdogs. The LP blocks are task 59's (docs/sim_esp.md §15): the PMU
 // (c6pmu: sleep, wake, the LP core's start at `entry`; `lpcore` and
 // `lptimer` the wake enables' bits of the LP core's request and the LP
 // timer, as recalled from ESP-IDF's pmu_reg.h), LP_CLKRST's reset cause,

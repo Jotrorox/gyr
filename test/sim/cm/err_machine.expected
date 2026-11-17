@@ -35,7 +35,7 @@ err.machine:15:1: error: pins NAME... (at most CM_MAX_PINS = 32, names of at mos
 err.machine:16:1: error: irq N NAME (N below CM_MAX_IRQS = 64)
   16 | irq 64 BIG
      | ^~~~~~~~~~
-err.machine:17:1: error: unknown statement 'frobnicate' (version, machine, arch, fpu, mpu, clock, cores, cpuid, nvic, boot, systick-ref, region, periph, pins, irq; core, irqc, timing, irqs, entry; mirror)
+err.machine:17:1: error: unknown statement 'frobnicate' (version, machine, arch, fpu, mpu, clock, cores, cpuid, nvic, boot, systick-ref, region, periph, pins, irq; core, irqc, timing, irqs, entry; mirror, maskrom)
   17 | frobnicate 1
      | ^~~~~~~~~~
 13 errors generated.

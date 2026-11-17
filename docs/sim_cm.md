@@ -71,6 +71,7 @@ description from a **machine record**, UTF-8 text, one statement per line,
 | `pins NAME...` | the pins, in order (at most `CM_MAX_PINS` = 32) | none |
 | `irq N NAME` | the name of external interrupt N (below 64), for scripts and the trace | none |
 | `mirror NAME OF` | region NAME holds region OF's bytes again at its own address (both declared before, of one size, neither a mirror already), with its own cost and cache: the ESP32-C3's flash windows and SRAM buses (docs/sim_esp.md §2.1) | none |
+| `maskrom FILE SHA256 REGION...` | the part's mask ROM: the ELF file `mote sim --rom` loads into the regions named (read-only, declared before; their mirrors count too) when its SHA-256 is the one given (docs/sim_esp.md §14) | none |
 
 A machine's cores may also be RV32 cores, or one of each kind: the
 statements `arch rv32 …`, `core N …`, `irqc`, `timing`, `irqs` and
@@ -616,7 +617,9 @@ are listed in `cms_periph_kinds[]`: `testio` (§8.1) and the RP2 family's
 `resets`, `xosc`, `pll`, `watchdog`, `clocks`, `timer`, `pads`, `sio`,
 `pl011`, `iobank`, `ssi`, `qspipads` (task 26) and the stand-in `absent`
 (task 24, `src/sim_rp2.c`, docs/sim_rp2.md), `pio` (task 41, `src/sim_pio.c`, docs/sim_pio.md)
-and `dma` (task 37, `src/sim_dma.c`, docs/sim_rp2.md §13).
+and `dma` (task 37, `src/sim_dma.c`, docs/sim_rp2.md §13), and the
+simulator's own network device `netdev` (Phase 3 task 62, `src/sim_net.c`,
+docs/sim_net.md).
 
 **A bus master that is not a core** (the DMA) reaches memory and the
 peripherals with `cms_bus_access(s, write, addr, size, &v, why, n)`: a
@@ -746,7 +749,7 @@ It adds:
 |---|---|
 | `at TIME: irq N` | a pulse on external interrupt N (a number below the machine's `nvic` count, or a name from its `irq` statements) |
 | `at TIME: nmi` | NMI pending on every core |
-| `trng SEED` | the TRNG model's sequence starts from SEED (a machine with a `trng` block, docs/sim_rp2.md §14.2; else `the rp2040 has no TRNG to seed`) |
+| `trng SEED` | the TRNG model's sequence starts from SEED (a machine with a `trng` block, docs/sim_rp2.md §14.2, or with an `espregs` block's random number register, docs/sim_esp.md §13.3; else `the rp2040 has no TRNG to seed`) |
 | `expect REG V` | a register of core 0 at the end: `r0`..`r12`, `sp`, `lr`, `pc`, `xpsr`, `msp`, `psp`, `primask`, `control`; on ARMv8-M also `basepri`, `faultmask`, `msplim`, `psplim`, `fpscr`, `fpccr`, `cfsr`, `hfsr`, `s0`..`s31` |
 | `expect asleep N` / `exceptions N` / `tailchains N` | core 0's asleep cycles, exceptions taken (tail-chains included), tail-chains |
 | `expect core K REG V`, `… cycles N`, `… asleep N`, `… exceptions N`, `… tailchains N` | the same for core K |

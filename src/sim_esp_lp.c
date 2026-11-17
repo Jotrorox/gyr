@@ -4,7 +4,7 @@
  * ESP32-C6's PMU (`c6pmu`), LP_CLKRST's reset cause (`lpclkrst`), the LP
  * timer (`lptimer`), the LP peripherals' interrupt status (`lpperi`) and
  * the LP pins (`lpio`), beside the LP core of the machine. The
- * specification is docs/sim_esp.md §14; the registers are those of each
+ * specification is docs/sim_esp.md §15; the registers are those of each
  * part's regs.mt (Espressif's SVD), the behaviour the Technical Reference
  * Manuals' as ESP-IDF v5.2.1 drives it. A block whose configuration has
  * the parameter `kept` keeps its state while a core is powered down.
@@ -29,7 +29,7 @@ static int word(uint32_t off, unsigned size)
 	return size == 4 && !(off & 3) && off / 4 < LP_WORDS;
 }
 
-/* The slow clock's count at time t (docs/sim_esp.md §14: RC_SLOW from
+/* The slow clock's count at time t (docs/sim_esp.md §15: RC_SLOW from
  * power-on, through every reset and sleep). */
 static uint64_t slow_count(struct cms_periph *p, uint64_t t)
 {
@@ -46,7 +46,7 @@ static uint64_t slow_time(struct cms_periph *p, uint64_t target)
 	return t;
 }
 
-/* ---- esprtc: the ESP32-C3's RTC_CNTL (§14.1) ------------------------------------------------ */
+/* ---- esprtc: the ESP32-C3's RTC_CNTL (§15.1) ------------------------------------------------ */
 
 enum {
 	RTC_OPTIONS0 = 0x00, RTC_SLP_TIMER0 = 0x04, RTC_SLP_TIMER1 = 0x08, RTC_TIME_UPDATE = 0x0C,
@@ -116,9 +116,9 @@ static int rtc_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t
 		r->w[off / 4] &= ~(1u << 31);
 		if (!(r->w[RTC_DIG_PWC / 4] & 1u << 31)) {
 			/* a light sleep: the digital domain stays on; the model has
-			 * none (docs/sim_esp.md §14.1) */
+			 * none (docs/sim_esp.md §15.1) */
 			cms_fail(p->s, "%s: sleep_en without dg_wrap_pd_en, a light sleep, which the model does "
-				 "not have (docs/sim_esp.md §14.1)", p->cfg->name);
+				 "not have (docs/sim_esp.md §15.1)", p->cfg->name);
 			return 0;
 		}
 		r->ena = r->w[RTC_WAKEUP_STATE / 4] >> 15;
@@ -167,7 +167,7 @@ const struct cms_periph_ops cms_esprtc_ops = {
 	.write = rtc_write, .next = rtc_next, .advance = rtc_advance, .report = rtc_report,
 };
 
-/* ---- lpclkrst: the ESP32-C6's LP_CLKRST and its reset cause (§14.2) ----------------------- */
+/* ---- lpclkrst: the ESP32-C6's LP_CLKRST and its reset cause (§15.2) ----------------------- */
 
 enum { CLK_RESET_CAUSE = 0x10 };
 
@@ -212,7 +212,7 @@ const struct cms_periph_ops cms_lpclkrst_ops = {
 	.write = clkrst_write,
 };
 
-/* ---- c6pmu: the ESP32-C6's PMU (§14.2) --------------------------------------------------- */
+/* ---- c6pmu: the ESP32-C6's PMU (§15.2) --------------------------------------------------- */
 
 enum {
 	PMU_SLP_CNTL0 = 0x120, PMU_SLP_CNTL2 = 0x128, PMU_SLP_STATUS0 = 0x140,
@@ -308,7 +308,7 @@ const struct cms_periph_ops cms_c6pmu_ops = {
 	.write = pmu_write, .report = pmu_report,
 };
 
-/* ---- lptimer: the ESP32-C6's LP timer (§14.3) --------------------------------------------- */
+/* ---- lptimer: the ESP32-C6's LP timer (§15.3) --------------------------------------------- */
 
 enum {
 	LT_TAR0_LOW = 0x00, LT_TAR0_HIGH = 0x04, LT_TAR1_LOW = 0x08, LT_TAR1_HIGH = 0x0C, LT_UPDATE = 0x10,
@@ -452,7 +452,7 @@ const struct cms_periph_ops cms_lptimer_ops = {
 	.read = lt_read, .write = lt_write, .next = lt_next, .advance = lt_advance, .report = lt_report,
 };
 
-/* ---- lpperi: the LP peripherals' interrupt status (§14.4) -------------------------------- */
+/* ---- lpperi: the LP peripherals' interrupt status (§15.4) -------------------------------- */
 
 struct lpperi {
 	uint32_t w[LP_WORDS];
@@ -497,7 +497,7 @@ const struct cms_periph_ops cms_lpperi_ops = {
 	.write = peri_write,
 };
 
-/* ---- lpio: the LP pins (§14.5) ------------------------------------------------------------- */
+/* ---- lpio: the LP pins (§15.5) ------------------------------------------------------------- */
 
 enum {
 	LIO_OUT = 0x00, LIO_OUT_W1TS = 0x04, LIO_OUT_W1TC = 0x08, LIO_ENABLE = 0x0C, LIO_ENABLE_W1TS = 0x10,

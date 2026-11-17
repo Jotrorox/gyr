@@ -27,3 +27,24 @@ a08f4dd3407e685f9e79e84a2c3d5d66fed7fafab659ea50ca34d36e5e6bf927  std/drivers/ws
 5222ccf679ed10d88248ffa42ec2bebfeb63ce7622f65b83be043336e71e7f5e  test/hw/attiny85/heartbeat/src/main.mt  attiny85
 74ed3cd469bb16d86844fc694ea25ad9056fa4cbae58e6368e371788818323bf  test/hw/atmega328p/heartbeat/src/main.mt  atmega328p
 116057cf185e10e2cfb340efd4a5fbf3901bba26c65861c5c3654c0531809db4  std/drivers/sht40/examples/log_temp.mt  attiny85
+#
+# The RISC-V half (docs/security.md §9, §10): the same, as the compiler of
+# commit 434742f (main before the RISC-V half) built them; test/security's
+# rv32 programs it could build (without rom_u16 and rom_call) and
+# test/rv32's and test/thumb's on the three RV32 test parts. Hashed again
+# with the compiler of commit 116d057 (main before the RISC-V half, with
+# Phase 3 tasks 49 and 50, whose RV32 size work changed these images; the
+# guards still not in it), from git archive 116d057.
+67e88225b3d861ba3f01ab5c1c11b8b70555375c5630e209dfeb16b4bc18798e  test/security/rv32/overflow_main.mt  rv32full
+35dd77d0664ca060bf74662bd8615440f25cf9fcb75b0536e33e2c2f9590566b  test/security/rv32/isr.mt  rv32full
+72ea7f2ded5a44dd8af13db5d606d12bd930c9d753bf4b5687083ef312789c5e  test/security/rv32/hook.mt  rv32full
+cb9ce6041204c85474acaca929fe48dd7a9fd76dc85dcc9ded5fb351361cde99  test/security/rv32/stack.mt  rv32full
+eb34c8c936b968f83fca22f661c05f26ea809da211571b04da3d87ee7d8a3f10  test/security/rv32/table.mt  rv32full
+5d2fe74e88da20554b0aafec9fdc6bcb7468818a7ba31187c30f1a524a4926aa  test/security/rv32/err_entries.mt  rv32full
+87255e883ec336c28b8c5a67ffe3557b45aa6d80dc86743444728c40a7abe39e  test/security/rv32noa/overflow_main.mt  rv32noa
+2e25bcf9044429c40ef8d98b232b70d4ae926ff700ea004d8b70876c756bca9f  test/security/rv32noa/table.mt  rv32noa
+b75605b3b1b6d1703b86f087d62a905d349686081427caf241240bc24db649e0  test/rv32/isr.mt  rv32full
+215f52a3fb83b62fc36e49238ceaef985a900dec56a1f7431a85d21fa57760eb  test/rv32/atomics_why.mt  rv32noa
+a7ea845eb3a1d0d81145fb185b07bf98d33338c971df8752b8ca224f061640b7  test/rv32/elf.mt  rv32noa
+2caf774c49bbe789e690d9fbfa206846e8d3038c92027bb37c06f3b3cd333311  test/thumb/known.mt  rv32e
+100879d536d1ec1490a056b1cafdcf8ddc390a2013a881314b913136bdd8100e  test/thumb/hex.mt  rv32e

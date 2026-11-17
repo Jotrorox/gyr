@@ -1603,9 +1603,10 @@ An ESP32-C3 manifest adds `sha256 → esp32c3_sha`, `aes128 → esp32c3_aes`,
 rom_start, rom_size }`) is the part's memory protection unit, which
 `[security] mpu = "guard"` programs at startup (docs/security.md):
 
-- `kind`: `"pmsav8"` (ARMv8-M's MPU), `"pmsav6"` (ARMv6-M's) or `"pmp"`
-  (RISC-V's physical memory protection); anything else is an error at the
-  constant;
+- `kind`: `"pmsav8"` (ARMv8-M's MPU), `"pmsav6"` (ARMv6-M's), `"pmp"`
+  (RISC-V's physical memory protection: OFF, TOR, NA4, NAPOT) or
+  `"pmp-napot"` (RISC-V's without TOR, as Hazard3 has it); anything else
+  is an error at the constant;
 - `regions`: its regions (PMP: entries), 1 to `MF_MAX_PROTECT` = 16;
 - `granule`: the bytes a region is aligned to and a guard's size, a
   power of two from 4 to 65536;
@@ -1619,4 +1620,9 @@ granule 32, the 32 KB boot ROM at 0 (each M33's, datasheet §3.7.2.1).
 has no guards; `[security] mpu = "guard"` is refused on it, and on a
 `pmsav6` part with the reasons of docs/security.md §2, at the value in
 mote.toml. `mote sim --target` gives an ARMv8-M part's machine the MPU
-with `regions` regions (docs/sim_cm.md §5.1).
+with `regions` regions (docs/sim_cm.md §5.1), and a RISC-V part's cores
+the PMP of `pmp` or `pmp-napot`: `regions` entries and the granule, and
+`mtval` written when `RISCV.timing` is `"c3"` (docs/sim_rv32.md §5.1).
+The RISC-V test parts (§24.4): `rv32full`, `pmp-napot`, 8 entries, granule
+32 (the RP2350's Hazard3 as its datasheet configures it); `rv32noa`,
+`pmp`, 16 entries, granule 4 (the ESP32-C3's core); `rv32e` none.

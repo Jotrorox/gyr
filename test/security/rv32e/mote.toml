@@ -1,0 +1,10 @@
+# The refusal of docs/security.md §2 on a RISC-V part without a PMP: rv32e,
+# in the shape of the CH32V003's core, declares no PROTECT.
+[project]
+name = "security-rv32e"
+
+[target]
+device = "rv32e"
+
+[security]
+mpu = "guard"

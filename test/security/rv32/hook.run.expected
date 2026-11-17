@@ -1,0 +1,13 @@
+stop      until
+time      3750000 cycles (30.000 ms), 3606082 executed, 0 asleep (0.000 us)
+stack     core 0: 270144 bytes (lowest sp 0x20000030)
+trap      core 0: 1 taken, nested 1 deep
+fault     core 0 at 0x1000015a (cycle 160664): store access fault: store to 0x2000003c in PMP entry 0 (locked, ---)
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+timer     28780 us counted, 0 alarms fired
+expect    1 met
+guard     trap word 0x4300: stack overflow in 'guard: main stack' (row 0) at 0x2000003c
+--- stderr
+mote: error: the stack reached 270144 bytes, more than the bound of 64 bytes that mote stack computed
+1 error generated.
+--- exit 1

@@ -6,7 +6,7 @@
 // Its peripherals are periph.mt, the RP2040's blocks, and its registers
 // the RP2040's regs.mt.
 
-use hal.device.{Arch, Caps, Device, Io, IrqEnables, Memory, Region, Reset, Riscv}
+use hal.device.{Arch, Caps, Device, Io, IrqEnables, Memory, Protect, Region, Reset, Riscv}
 
 pub const DEVICE: Device = Device {
     name: "rv32noa",
@@ -62,3 +62,9 @@ pub const MEMORY: [Region; 2] = [
     Region { name: "flash", start: 0x10000000, size: 2 * 1024 * 1024, access: "rx", cost: 2, wait: 0, miss: 0, line: 0 },
     Region { name: "sram", start: 0x20000000, size: 264 * 1024, access: "rwx", cost: 2, wait: 0, miss: 0, line: 0 },
 ]
+
+// Memory protection (docs/manifest.md §28, docs/security.md §10): the
+// ESP32-C3's core's PMP (its technical reference manual: sixteen entries,
+// a granule of 4 bytes, TOR, NA4 and NAPOT), whose core writes mtval on
+// an access fault. No boot ROM is called.
+pub const PROTECT: Protect = Protect { kind: "pmp", regions: 16, granule: 4, rom_start: 0, rom_size: 0 }

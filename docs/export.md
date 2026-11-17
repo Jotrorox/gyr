@@ -8,8 +8,9 @@ the boundary of `return … from`; `src/cabi.c`: the names C sees), of
 generated header; `src/opt.c`: the roots of a library), of the Thumb
 backend's library mode (`src/thumb.c`, `src/thumb_rt.c`,
 `src/thumb_out.c`: the image without a startup, the relocations it
-records; `src/thumb_lib.c`: the object made of it, docs/thumb.md §18)
-and of the relocatable object and archive writer (`src/elf_obj.c`, its
+records; `src/thumb_lib.c`: the object made of it, docs/thumb.md §18),
+of the RV32 backend's (`src/rv32.c`, `src/rv32_rt.c`, `src/rv32_out.c`,
+`src/rv32_lib.c`: §7, docs/rv32.md §15) and of the relocatable object and archive writer (`src/elf_obj.c`, its
 interface in `src/elf.h`).
 
 Tasks 52 and 53 brought C into a Mote image (docs/cabi.md, docs/link.md).
@@ -80,7 +81,7 @@ out.
 ## 2. `mote build --lib`
 
 ```
-mote build --lib FILE.mt|DIR --target rp2040|rp2350 [-o libNAME.a | -o NAME.o] [--asm]
+mote build --lib FILE.mt|DIR --target rp2040|rp2350|rv32full|… [-o libNAME.a | -o NAME.o] [--asm]
 ```
 
 builds the program as a **library**: its entry points are its exports,
@@ -131,10 +132,10 @@ time by making one library of each, or one library of several.
 
 **Refusals**, each an error and exit 1, nothing written:
 
-- the part is not a Thumb part (`build --lib: the attiny85 is an AVR
-  part, and --lib makes ELF objects for a C toolchain of a Thumb part
-  (rp2040, rp2350); docs/export.md §2`); an RV32 part names the follow-up
-  (§7);
+- the part is neither a Thumb nor an RV32 part (`build --lib: the
+  attiny85 is an AVR part, and --lib makes ELF objects for a C toolchain
+  of a Thumb or RV32 part (rp2040, rp2350, rv32full, …); docs/export.md
+  §2`);
 - the program exports nothing (`build --lib: the program exports no
   function: mark what C calls pub extern "C" fn`);
 - it has `fn main` (`build --lib: the program has fn main; a library's
@@ -314,35 +315,40 @@ encoding (`thumb_image.relocs`), and `thumb_object` turns the image into
 §3's object. `pass_reach` links no C for a library: its extern functions
 stay undefined.
 
-## 7. RV32: what the follow-up adds
+## 7. RV32
 
-The RV32 backend (task 48) is not in this tree yet. The writer is
-ISA-neutral: `struct obj_file` names the machine, the flags, REL or
-RELA, the mapping symbols' names and the attributes section, and each
-relocation is a section, an offset, a symbol (or section symbol) and a
-type with an addend. The RV32 side adds:
+The RV32 backend's library mode is docs/rv32.md §15; the writer, the
+archive, the header and the command are shared, so `--lib` takes an RV32
+part as it takes a Thumb one. What differs:
 
-- `e_machine` `EM_RISCV` (243), `e_flags` `EF_RISCV_RVC` (1) with the
-  soft-float ABI (0), and `EF_RISCV_RVE` (8) for an RV32E part;
-  `.rela.text` (`SHT_RELA`, the addend in the entry); mapping symbols
-  `$x` and `$d`; optionally `.riscv.attributes` (Tag_RISCV_arch).
-- **Address materialisation**: RV32 code has no literal pools; an address
-  is `lui` + `addi`/load/store, or `auipc` + …. Each pair the backend
-  emits for a symbol of the image becomes `R_RISCV_HI20` with
-  `R_RISCV_LO12_I` or `R_RISCV_LO12_S` against the section symbol, or
-  `R_RISCV_PCREL_HI20` with `R_RISCV_PCREL_LO12_I`/`_S` (whose symbol is
-  a local label at the `auipc`); never `R_RISCV_RELAX` (nothing may be
-  relaxed: the code's size and timing are the analysis's). A word in
-  data that holds an address gets `R_RISCV_32`.
-- **Calls of C**: `R_RISCV_CALL_PLT` against the undefined global on the
-  `auipc`+`jalr` pair (or a stub's address word, `R_RISCV_32`).
-- The backend records those at encoding as Thumb records its literal
-  words, and `rv32_object` builds the same `struct obj_file`; the archive,
-  the header and the command are shared (`--lib` then accepts an RV32
-  part). The verification is the same as §8's with `clang
-  --target=riscv32` and `ld.lld` in place of arm-none-eabi-gcc, on the
-  RV32 simulator, and the Longan Nano (GD32VF103) or the Pico 2 in RISC-V
-  mode on the board (docs/phase3.md §2.2).
+- `e_machine` `EM_RISCV` (243), `e_flags` `EF_RISCV_RVC` (1) when the
+  compressed forms are chosen and `EF_RISCV_RVE` (8) on an RV32E part,
+  the soft-float ABI (0); `.rela.text` (`SHT_RELA`, the addend in the
+  entry, the field written 0); the mapping symbol `$x`; no
+  `.riscv.attributes`.
+- **Addresses**: RV32 code has no literal pools; every address of a
+  static (flash or RAM), of an extern function (its call stub's) and of
+  the trap hook is an `auipc` + `addi` pair, which gets
+  `R_RISCV_PCREL_HI20` against the section symbol (or the undefined or
+  weak global) and `R_RISCV_PCREL_LO12_I` against a local label
+  `.Lpcrel_hiN` at the `auipc`: the medany pair clang and gcc emit,
+  which ld.lld, GNU ld and our own linker (docs/link.md §6.2) apply. A
+  pair to a function of `.text` needs none. Never `R_RISCV_RELAX`
+  (nothing may be relaxed: the code's size and timing are the
+  analysis's). A word in data that held an address would get
+  `R_RISCV_32`; the backend makes none.
+- **Calls of C**: the call stub is a tail jump through a pair relocated
+  against the undefined global (docs/rv32.md §14), so the C project's
+  linker resolves it however far the C function lies.
+- The summary names the part's ISA and ABI (`libcrc.a: crc.o for the
+  rv32full (rv32imac_zba_zbb_zbs_zbkb, ilp32)`); the header's trap comment
+  says the library resets the part by the manifest's `RESET` store.
+- The verification is §8's with `clang --target=riscv32` and `ld.lld` in
+  place of arm-none-eabi-gcc, `llvm-readelf` and `llvm-nm` in place of
+  binutils', on the RV32 simulator, for rv32full (ILP32) and rv32e
+  (ILP32E). The board (the Longan Nano, GD32VF103, or the Pico 2 in RISC-V
+  mode, docs/phase3.md §2.2) is open: `test/hw/export.sh` knows the Picos'
+  Arm side only.
 
 ## 8. Tests
 
@@ -353,7 +359,13 @@ type with an addend. The RV32 side adds:
   of `return … from`; the module `test/types/cexport/`),
   `test/ir/export.mt` (the flags).
 - `test/export/` (in the suite, `sh test/export/run.sh ./mote .`), for
-  the rp2040 and the rp2350:
+  the rp2040 and the rp2350, and for rv32full and rv32e with §7's tools
+  (`c/start.rv32.S` and `c/rv32.ld` in place of `start.S` and `PART.ld`,
+  `blink.c` with `-DRV32`: no LED, the results at 0x20000400; the C
+  program compiled by clang and linked by ld.lld when LLVM is there, else
+  skipped; `expected/PART.readelf.txt` from `llvm-readelf` and `llvm-nm`;
+  on rv32e, with 2 KB of SRAM, `shapes.mt` and the calling project get
+  `[c] stack_bound = 512`; no board script):
   - `crc.mt` built with `--lib` into a temporary directory: the summary,
     the listing, the header and `mote link --dump` of the archive, and
     the same of `shapes.mt` (nested, self-referring and array fields, a

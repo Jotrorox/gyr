@@ -7,6 +7,7 @@
 
 #include "rv32_impl.h"
 #include "diag.h"
+#include "link.h"
 
 #include <assert.h>
 #include <inttypes.h>
@@ -381,8 +382,49 @@ static uint32_t sym_addr(struct thumb *T, uint32_t s)
 	case TS_DATALOAD: return img->data_load;
 	case TS_RAMLOAD: return img->ramtext_load;
 	case TS_RAMEND: return img->ramtext_start + img->ramtext_size;
+	case TS_GUARD: return T->guard_word[y->idx];   /* docs/security.md §10 */
+	case TS_CSYM: {   /* a function of the linked C objects (docs/rv32.md §14) */
+		uint32_t v = 0;
+		const struct ir_func *f = y->idx < T->ir->nfuncs ? T->ir->funcs[y->idx] : NULL;
+		if (img->clink && f && f->decl)
+			link_symbol(img->clink, f->decl->name, &v);
+		return v;
+	}
+	case TS_HOOK: return img->fns[y->idx].addr;   /* a library's mote_trap (§15) */
 	default: return y->idx;
 	}
+}
+
+/* link_finish's lookup (docs/link.md §7): the address of the #[c_callback]
+ * fn named name; no Thumb bit on RV32. */
+static int c_callback_addr(void *ctx, const char *name, uint32_t *addr, int *thumb)
+{
+	const struct thumb_image *img = ctx;
+	for (uint32_t i = 0; i < img->nfns; i++) {
+		const struct ir_func *f = img->fns[i].ir;
+		if (f && (f->flags & IRF_CCALLBACK) && f->decl && !strcmp(f->decl->name, name)) {
+			*addr = img->fns[i].addr;
+			*thumb = 0;
+			return 0;
+		}
+	}
+	return -1;
+}
+
+/* A library's address the C project's linker fills in (docs/rv32.md §15):
+ * the auipc of a pc-relative pair, its symbol and the value added. */
+static void lib_reloc(struct thumb *T, uint32_t at, uint32_t sym, uint32_t value)
+{
+	struct thumb_image *img = T->img;
+	if (img->nrelocs == img->caprelocs) {
+		uint32_t cap = img->caprelocs ? 2 * img->caprelocs : 64;
+		struct thumb_reloc *r = arena_alloc(T->a, cap * sizeof *r);
+		if (img->nrelocs)
+			memcpy(r, img->relocs, img->nrelocs * sizeof *r);
+		img->relocs = r;
+		img->caprelocs = cap;
+	}
+	img->relocs[img->nrelocs++] = (struct thumb_reloc){at, sym, value};
 }
 
 /* Where the image's bytes of run address a are (a part in .ramtext is
@@ -488,11 +530,14 @@ int rv_link(struct thumb *T)
 	 * to RISCV.vector_align (at least 4, docs/rv32.md §4) */
 	uint32_t irq_part = R->irq_sym != UINT32_MAX ? T->syms[R->irq_sym].idx : UINT32_MAX;
 	uint32_t irq_align = T->m->riscv.vector_align > 4 ? T->m->riscv.vector_align : 4;
+	/* the guards' handler is mtvec's base too when nothing else is (docs/security.md §10) */
+	uint32_t guard_part = R->guard_sym != UINT32_MAX && irq_part == UINT32_MAX ? T->syms[R->guard_sym].idx
+										       : UINT32_MAX;
 	for (int round = 0;; round++) {
 		uint32_t pos = img->base, rpos = img->ramtext_start;
 		for (uint32_t i = 0; i < nf; i++) {
 			struct thumb_fn *fn = &img->fns[i];
-			if (i == irq_part)
+			if (i == irq_part || i == guard_part)
 				pos = align_up(pos, irq_align);
 			if (fn->kind == THF_VECTORS)   /* the IMAGE_DEF block: words the boot ROM scans for */
 				pos = align_up(pos, 4);
@@ -507,7 +552,7 @@ int rv_link(struct thumb *T)
 			fn->size = pos - fn->addr;
 		}
 		end = pos;
-		img->ramtext_size = align_up(rpos - img->ramtext_start, 4);
+		img->ramtext_size = align_up(rpos - img->ramtext_start, T->guard ? T->guard : 4);
 		int grew = 0;
 		for (uint32_t i = 0; i < nf; i++) {
 			struct thumb_fn *fn = &img->fns[i];
@@ -534,10 +579,12 @@ int rv_link(struct thumb *T)
 		}
 	}
 	img->code_end = end;
-	/* Flash data: the .data image, .ramtext's, then each flash static. */
+	/* Flash data: the .data image, .ramtext's, then each flash static (a
+	 * library's .data is the C program's to copy: no image of it) */
 	uint32_t pos = align_up(end, 4);
 	img->data_load = pos;
-	pos += img->data_size;
+	if (!img->lib)
+		pos += img->data_size;
 	img->ramtext_load = pos;
 	pos += img->ramtext_size;
 	for (uint32_t i = 0; i < nf; i++)
@@ -555,13 +602,36 @@ int rv_link(struct thumb *T)
 		arena_free(&tmp);
 		return -1;
 	}
+	if (T->guard && T->has_ram && rv_guard_table(T)) {   /* with .ramtext's size (docs/security.md §10) */
+		T->errors++;
+		arena_free(&tmp);
+		return -1;
+	}
 	for (uint32_t i = 0; i < img->nstatics; i++) {
 		struct thumb_static *s = &img->statics[i];
 		if (s->space != IRS_FLASH)
 			continue;
 		pos = align_up(pos, s->ir && s->ir->align > 4 ? s->ir->align : 4);
+		if (!img->ro_start)
+			img->ro_start = pos;
 		s->addr = pos;
 		pos += s->size;
+		img->ro_end = pos;
+	}
+	/* the linked C objects' code and constants after the flash statics,
+	 * then their relocations, now that every address is known
+	 * (docs/rv32.md §14, docs/link.md §7) */
+	if (img->clink) {
+		uint32_t al = link_align(img->clink, LINK_FLASH);
+		pos = align_up(pos, al > 4 ? al : 4);
+		img->c_base[LINK_FLASH] = pos;
+		img->c_size[LINK_FLASH] = link_size(img->clink, LINK_FLASH);
+		pos += img->c_size[LINK_FLASH];
+		if (link_finish(img->clink, img->c_base, c_callback_addr, img) != 0) {
+			T->errors++;
+			arena_free(&tmp);
+			return -1;
+		}
 	}
 	img->size = pos - img->base;
 	const struct manifest *m = T->m;
@@ -592,6 +662,10 @@ int rv_link(struct thumb *T)
 				int32_t lo = (int32_t)(d << 20) >> 20;
 				emit(T, fn, at, 0, RV_AUIPC, x->rd, 0, 0, (int32_t)((d - (uint32_t)lo) >> 12), 0);
 				emit(T, fn, at + 4, 0, RV_ADDI, x->rd, x->rd, 0, lo, 0);
+				/* a library's: relocated unless it is .text's own (docs/rv32.md §15) */
+				if (img->lib && x->target != UINT32_MAX && T->syms[x->target].kind != TS_FN &&
+				    T->syms[x->target].kind != TS_ABS)
+					lib_reloc(T, at, x->target, (uint32_t)x->imm);
 				break;
 			}
 			case TK_BL: {
@@ -623,6 +697,8 @@ int rv_link(struct thumb *T)
 			case TK_WORD:
 				put32(img->bytes + (load_of(img, at) - img->base),
 				      x->target == UINT32_MAX ? (uint32_t)x->imm : sym_addr(T, x->target));
+				if (img->lib && x->target != UINT32_MAX && T->syms[x->target].kind != TS_ABS)
+					lib_reloc(T, at, x->target, 0);   /* R_RISCV_32 */
 				break;
 			default:
 				break;
@@ -632,11 +708,18 @@ int rv_link(struct thumb *T)
 	/* .data's image and the flash statics */
 	for (uint32_t i = 0; i < img->nstatics; i++) {
 		const struct thumb_static *s = &img->statics[i];
-		if (!s->init)
-			continue;
+		if (!s->init || (img->lib && s->space != IRS_FLASH))
+			continue;   /* a library's in the object's .data (docs/export.md §3) */
 		uint32_t at = s->space == IRS_FLASH ? s->addr : img->data_load + (s->addr - img->data_start);
 		memcpy(img->bytes + (at - img->base), s->init, s->size);
 	}
+	/* the C objects' bytes: their code, their .data's image */
+	if (img->clink && img->c_size[LINK_FLASH])
+		memcpy(img->bytes + (img->c_base[LINK_FLASH] - img->base),
+		       link_bytes(img->clink, LINK_FLASH), img->c_size[LINK_FLASH]);
+	if (img->clink && img->c_size[LINK_DATA])
+		memcpy(img->bytes + (img->data_load + (img->c_base[LINK_DATA] - img->data_start) - img->base),
+		       link_bytes(img->clink, LINK_DATA), img->c_size[LINK_DATA]);
 	/* Records: frames of the runtime's parts, calls, blocks, loops. */
 	for (uint32_t i = 0; i < nf && !T->errors; i++) {
 		struct thumb_fn *fn = &img->fns[i];
@@ -712,7 +795,7 @@ int rv_link(struct thumb *T)
 	 * stack above its top. */
 	img->regions = arena_alloc(T->a, (16 + IR_MAX_DS) * sizeof *img->regions);
 	img->nregions = 0;
-	if (!T->errors) {
+	if (!T->errors && !img->lib) {
 		const struct thumb_fn *mf = &img->fns[T->main_fn];
 		uint32_t sp = img->stack_top - mf->pushed - mf->locals;
 		uint32_t lo = img->ramtext_start + img->ramtext_size, code = mf->addr;

@@ -1,0 +1,9 @@
+stack of main: 1072 bytes
+      0  __reset         no frame
+     32  main            32 locals
+      0  crc32           no frame
+   1024  (C)             the C function's stack bound (#[stack_bound] or [c] stack_bound)
+     16  mote_report     16 locals
+worst case 1072 bytes: main (no interrupts)
+stack from 0x20041ff0 down to 0x20041bc0; statics end at 0x20000008, 269240 bytes spare
+--- exit 0

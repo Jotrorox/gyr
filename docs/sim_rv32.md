@@ -13,6 +13,7 @@ VCD and the write hook are the ones Phase 2 has, unchanged. Its files:
 | `src/sim_rv32_dec.c` | the decoder, the compressed encodings' expansion, the cycle tables, llvm-objdump's text (§3, §9) |
 | `src/sim_rv32.c` | the cores: execution, the CSRs, traps and `mret`, `wfi`, Xh3irq, the trace, the disassembly (§3–§7, §9) |
 | `src/sim_rv32_irq.c` | the ESP32-C3's interrupt matrix, a peripheral model (§6.2) |
+| `src/sim_rv32_pmp.c` | the PMP: its CSRs and the check of every access (§5.1) |
 | `src/sim_cm.c`, `sim_cm_io.c`, `sim_cm_impl.h` | the machine, the bus and the run both kinds of core share; what changed in them for RV32 is §2 and §8 |
 
 The code follows this file; when they disagree, the code is wrong or this
@@ -63,6 +64,8 @@ statements beside its own:
 | `core N v6m\|v8m-main\|rv32 [e] [no_a] [no_m] [zb]` | core N alone (below `CM_MAX_CORES` = 2) is of this architecture: an RV32 core beside an Arm one (§8), or cores with different flags; after `arch` | the machine's `arch` |
 | `irqc none\|xh3irq\|c3` | the RV32 cores' interrupt controller (§6); `c3` needs a `periph intmatrix` | `none` |
 | `timing hazard3\|c3` | their cycle table (§3.3) | `hazard3` |
+| `pmp N GRANULE [napot]` | their PMP: N entries (1 to 16), a granule of a power of two of at least 4 bytes, `napot`: no TOR (§5.1) | none |
+| `mtval` | an access fault writes its address to `mtval` (§5.1) | `mtval` reads 0 |
 | `irqs N` | the external interrupt lines, 1 to `CM_MAX_IRQS` = 64 (an Arm machine's `nvic IRQS BITS` sets the same count; `nvic` on a machine without an Arm core is an error) | 32 |
 | `entry N PC SP` | core N (not core 0) is released at reset at PC with the stack pointer SP: a test machine's stand-in for a launch protocol, for cores of either kind | held |
 
@@ -198,8 +201,8 @@ clears it. A trap's entry takes 3 cycles (the documentation's "time for
 jumping to `mtvec`" of `ecall`; an interrupt's the same: the model's).
 The model's where the documentation is silent: `mret` as a jump, `wfi` and
 `fence.i` 1, and the sign correction: a `div` or `rem` with a negative
-operand. The CSR writes the documentation gives 3 cycles (the PMP and
-trigger CSRs) are of CSRs the simulator does not have.
+operand. A write to a PMP CSR takes 3, as the documentation gives (the
+trigger CSRs, also 3 there, the simulator does not have).
 
 **The ESP32-C3's core** (`timing c3`): Espressif publishes no cycle
 table, so this one is the model's, a four-stage pipeline without a branch
@@ -239,7 +242,8 @@ Hazard3 has them:
 | `0x340` | `mscratch` | 32 bits |
 | `0x341` | `mepc` | bit 0 reads 0 |
 | `0x342` | `mcause` | bit 31 and the low 4 bits (the C3's: 5) |
-| `0x343` | `mtval` | 0 (Hazard3's; the C3's is not modelled) |
+| `0x343` | `mtval` | 0, writes ignored (Hazard3's); with `mtval` (the C3's core) written as §5.1 says and writable |
+| `0x3a0`–`0x3a3`, `0x3b0`–`0x3bf` | `pmpcfg0..3`, `pmpaddr0..15` | §5.1; only with `pmp` |
 | `0x344` | `mip` | read-only: `MEIP` from the controller (§6), `MTIP` and `MSIP` the lines a model holds (`rvs_irq_line`) |
 | `0xb00`, `0xb80` | `mcycle`, `mcycleh` | the core's executed cycles while `cy` is 0 |
 | `0xb02`, `0xb82` | `minstret`, `minstreth` | instructions retired while `ir` is 0 |
@@ -249,7 +253,8 @@ Hazard3 has them:
 A write to a counter or to `mcountinhibit` takes effect after its
 instruction: the instruction that frees a counter is not counted, a
 counter read sees the count before its own instruction, and one written n
-reads n in the next instruction. The PMP, the trigger and debug CSRs,
+reads n in the next instruction. The PMP's CSRs exist with `pmp` (§5.1).
+The trigger and debug CSRs,
 `mcounteren`, `mconfigptr`, Hazard3's `msleep` and every user or
 supervisor CSR are not there.
 
@@ -290,6 +295,42 @@ run.
 
 The report counts traps per core (`trap core 0: 5 taken, nested 2
 deep`): the depth rises at an entry and falls at an `mret`.
+
+### 5.1 The PMP and `mtval`
+
+The privileged specification's physical memory protection (version 1.12,
+§3.7), per core, with `pmp N GRANULE [napot]` (from a manifest: its
+`PROTECT` of kind `pmp` or `pmp-napot`, docs/manifest.md §28). `pmpcfg0`
+to `pmpcfg3` hold four entries' bytes each (R 0, W 1, X 2, A 4:3: OFF,
+TOR, NA4, NAPOT; bits 6:5 read 0; L 7), `pmpaddr0` to `pmpaddr15` an
+address's bits 33:2; the entries past N read 0 and ignore writes; all are
+0 at reset. A locked entry's byte and address ignore writes until reset,
+and so does the address below a locked TOR entry. With a grain G (a
+granule of 2^(G+2) bytes) of at least 1, NA4 is not selectable and an
+entry's `pmpaddr` reads its bits G−1:0 as 0 when it is OFF or TOR; with G
+at least 2 a NAPOT entry's bits G−2:0 read 1. A unit without TOR
+(`napot`, Hazard3 as the RP2350 configures it) and the unselectable NA4
+are WARL: the entry stays OFF (A 0), as Hazard3's documentation says of
+NA4.
+
+**The check**, of every fetch, load, store and AMO before the bus sees it:
+the lowest-numbered entry that matches any byte of the access decides; if
+it matches only some of the bytes the access fails; a locked entry
+applies its R, W and X to machine mode (the only mode these cores run),
+an unlocked one allows everything; an access no entry matches is allowed.
+NAPOT with k trailing ones in `pmpaddr` is 2^(k+3) bytes from `pmpaddr`
+with those ones (and the zero above them) cleared, times 4 (`pmpaddr` all
+ones: the whole space); TOR is pmpaddr[i−1]·4 ≤ a < pmpaddr[i]·4, from 0
+for entry 0. A fetch is checked a parcel (two bytes) at a time. An AMO
+needs R and W; `lr.w` R, `sc.w` W. A refused fetch is an instruction
+access fault (1), a refused load a load access fault (5), a refused store
+or AMO a store/AMO access fault (7); the report's line names the entry:
+`store to 0x10000100 in PMP entry 1 (locked, r-x)`.
+
+**`mtval`**: Hazard3 hardwires it to 0. With `mtval` (a machine from a
+manifest whose `RISCV.timing` is `c3`: the ESP32-C3's core writes it) a
+trap writes it: an access fault or a misaligned access's address (a
+fetch's: the parcel's), 0 for every other exception and for an interrupt.
 
 ## 6. Interrupt controllers
 
@@ -526,7 +567,7 @@ interrupt matrix's model, listed in `cms_periph_kinds[]`.
 ## 11. Tests
 
 - `test/sim/rv32/isa.txt`, run by `test/unit/test_sim_rv32.c`
-  (`unit:sim_rv32` in `test/run.sh`): 318 single-instruction tests in the
+  (`unit:sim_rv32` in `test/run.sh`): 357 single-instruction tests in the
   shape of `test/sim/cm/isa.txt` (the file's header documents it): the
   encoding as clang assembled it, the text llvm-objdump printed for it
   (the decoder must print it too), the state before, the steps, and the
@@ -542,7 +583,10 @@ interrupt matrix's model, listed in `cms_periph_kinds[]`.
   `meinext`, `meicontext` and preemption rules, the machine without a
   controller, the three flags (`e` trapping on x16, x20 and x31, `no_a`
   on `lr.w`, `sc.w` and an AMO, the Zb set without `zb`), and the C3's
-  cycles and interrupt matrix. The same program checks the cycle tables,
+  cycles and interrupt matrix, and the PMP (§5.1: its CSRs and their
+  WARL rules for both shapes, locking, the grain's bits, NAPOT, NA4 and
+  TOR matching, the lowest entry's priority, unlocked entries, fetches,
+  AMOs and `lr.w`) with `mtval` written and not. The same program checks the cycle tables,
   every compressed parcel against its base form, the memory's costs, the
   API, the machine record's RV32 statements and their errors, and runs
   one Cortex-M33 and one Hazard3 on one word (§8).
@@ -558,6 +602,8 @@ interrupt matrix's model, listed in `cms_periph_kinds[]`.
   without taking it; the VCD), `e_x20.sim` (the E subset traps on x20),
   `no_a.sim` (`lr.w` traps on the C3's machine), `c3.sim` (the interrupt
   matrix: a pin's edge through the vector table, the threshold),
+  the guards' programs of `test/security/rv32/` and `rv32noa/` (the PMP
+  on a whole program, docs/security.md §10),
   `xip.sim` (cache misses, wait states), `rp2.sim` (the RP2 models behind
   a Hazard3: the IO bank's edge interrupt through Xh3irq, the SIO driving
   a pin, the VCD), `fault.sim` (four exceptions and the trap that cannot

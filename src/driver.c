@@ -1252,18 +1252,16 @@ static int build_thumb(const struct opts *o, struct program *p)
 }
 
 /* mote build --lib (docs/export.md §2): the program's exports as an
- * archive (or object) and a header, for a Thumb part. Returns 1 when an
+ * archive (or object) and a header, for a Thumb or RV32 part. Returns 1 when an
  * output could not be written or the program is not a library. */
 static int build_lib(const struct opts *o, struct program *p)
 {
 	const struct manifest *m = p->manifest;
 	if (!m || !thumb_target(m)) {
-		int rv = m && m->arch && !strncmp(m->arch, "Rv32", 4);
 		error_plain("build --lib: the %s is %s, and --lib makes ELF objects for a C toolchain of a "
-			    "Thumb part (rp2040, rp2350)%s; docs/export.md §%s", m ? m->name : "target",
-			    rv ? "an RV32 part" : m && m->arch && !strncmp(m->arch, "Avr", 3) ? "an AVR part"
-			    : "not a part", rv ? "; the RV32 backend's objects are a follow-up" : "",
-			    rv ? "7" : "2");
+			    "Thumb or RV32 part (rp2040, rp2350, rv32full, …); docs/export.md §2",
+			    m ? m->name : "target",
+			    m && m->arch && !strncmp(m->arch, "Avr", 3) ? "an AVR part" : "not a part");
 		return 0;
 	}
 	if (p->c && p->c->nfiles) {
@@ -1788,7 +1786,9 @@ int cmd_size(const struct opts *o)
 			} else if (thumb_target(p.manifest)) {
 				struct ir_program *ir = NULL;
 				struct thumb_image *img = backend_thumb(o, &p, &ir);
-				if (img && img->guard)
+				if (img && img->guard && img->guard_pmp)   /* docs/security.md §10 */
+					guard_print_pmp(img->guard, img->guard_pmp, p.manifest->protect.regions, stdout);
+				else if (img && img->guard)
 					guard_print(img->guard, img->guard_mpu, p.manifest->protect.regions, stdout);
 				thumb_free(img);
 				ir_free(ir);
@@ -2171,6 +2171,15 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 		m->rv_irqc = !strcmp(rv->irqc, "c3") ? RV_IRQC_C3 : !strcmp(rv->irqc, "xh3irq") ? RV_IRQC_XH3IRQ
 			: RV_IRQC_NONE;
 		m->rv_timing = !strcmp(rv->timing, "c3") ? RV_TIMING_C3 : RV_TIMING_HAZARD3;
+		/* the PMP of PROTECT (docs/manifest.md §28, docs/sim_rv32.md §5.1);
+		 * the ESP32-C3's core writes an access fault's address to mtval */
+		if (mf->protect.kind == MF_PROT_PMP || mf->protect.kind == MF_PROT_PMP_NAPOT) {
+			m->rv_pmp = mf->protect.regions;
+			for (m->rv_pmp_grain = 0; (4u << m->rv_pmp_grain) < mf->protect.granule; m->rv_pmp_grain++)
+				;
+			m->rv_pmp_napot = mf->protect.kind == MF_PROT_PMP_NAPOT;
+		}
+		m->rv_mtval = m->rv_timing == RV_TIMING_C3;
 	} else if (!mf->cortex.present || (strcmp(mf->arch, "ArmV6m") && !v8)) {
 		error_plain("the Cortex-M simulator runs ARMv6-M and ARMv8-M Main parts with CORTEX in their "
 			    "manifest; the %s is %s", mf->name, mf->arch);

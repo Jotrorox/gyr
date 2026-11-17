@@ -1769,7 +1769,7 @@ static void read_swd(struct program *p, struct manifest *m)
 /* PROTECT (§28): the memory protection unit. Its kind is one this
  * compiler knows, its regions 1 to MF_MAX_PROTECT, its granule a power of
  * two of at least 4 bytes, its ROM aligned to the granule. */
-static const char *const protect_kinds[] = {"", "pmsav8", "pmsav6", "pmp"};
+static const char *const protect_kinds[] = {"", "pmsav8", "pmsav6", "pmp", "pmp-napot"};
 
 /* [security] mpu = "guard" against the unit (docs/security.md §2). */
 static void check_guard(struct program *p, struct manifest *m)
@@ -1804,11 +1804,11 @@ static void read_protect(struct program *p, struct manifest *m)
 	t->rom_start = (uint32_t)ifield(d->val, d->ty, "rom_start");
 	t->rom_size = (uint32_t)ifield(d->val, d->ty, "rom_size");
 	int k = 0;
-	for (int i = 1; i < 4; i++)
+	for (int i = 1; i < 5; i++)
 		k = !strcmp(kind, protect_kinds[i]) ? i : k;
 	if (!k) {
-		error_at(d->sp, "PROTECT.kind is \"pmsav8\" (ARMv8-M's MPU), \"pmsav6\" (ARMv6-M's) or \"pmp\" "
-			 "(RISC-V's), not \"%s\"", kind);
+		error_at(d->sp, "PROTECT.kind is \"pmsav8\" (ARMv8-M's MPU), \"pmsav6\" (ARMv6-M's), \"pmp\" "
+			 "(RISC-V's) or \"pmp-napot\" (RISC-V's without TOR), not \"%s\"", kind);
 		return;
 	}
 	if (!regions || regions > MF_MAX_PROTECT) {

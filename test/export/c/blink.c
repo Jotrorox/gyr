@@ -6,15 +6,24 @@
  * test/hw/export.sh. The results go to RESULTS (an address no linker
  * places anything at) for the simulator's `expect mem`, and to GPIO25
  * (the Pico's LED): three slow blinks when every result is right, then
- * the trap hook blinks fast for ever. */
+ * the trap hook blinks fast for ever. With RV32 (an RV32 test part,
+ * docs/export.md §7, built with clang by build.sh) there is no LED: the
+ * results only, at 0x20000400 below the stack, which the part's 2 KB of
+ * SRAM holds. */
 #include <stdint.h>
 
 #include "crc.h"
 
-#define RESULTS ((volatile uint32_t *)0x20030000u)
 #define REG(a) (*(volatile uint32_t *)(a))
 
-#ifdef RP2350
+#ifdef RV32
+#define RESULTS ((volatile uint32_t *)0x20000400u)
+#else
+#define RESULTS ((volatile uint32_t *)0x20030000u)
+#endif
+
+#ifdef RV32
+#elif defined(RP2350)
 #define RESETS_CLR 0x40023000u     /* RESETS_RESET's atomic clear alias */
 #define RESETS_DONE 0x40020008u
 #define RESET_BITS ((1u << 6) | (1u << 9))   /* io_bank0, pads_bank0 */
@@ -41,6 +50,7 @@ static void wait(uint32_t n)
 
 static void led_init(void)
 {
+#ifndef RV32
 	REG(RESETS_CLR) = RESET_BITS;
 	while ((REG(RESETS_DONE) & RESET_BITS) != RESET_BITS)
 		;
@@ -49,12 +59,15 @@ static void led_init(void)
 #endif
 	REG(GPIO25_CTRL) = 5;      /* FUNCSEL: SIO */
 	REG(SIO_OE_SET) = 1u << 25;
+#endif
 }
 
 static void blink(uint32_t times, uint32_t delay)
 {
 	for (uint32_t k = 0; k < 2 * times; k++) {
+#ifndef RV32
 		REG(SIO_OUT_XOR) = 1u << 25;
+#endif
 		wait(delay);
 	}
 }

@@ -144,6 +144,9 @@ static void trap(struct cms *s, struct cm_core *c, uint32_t cause, uint32_t epc)
 	}
 	r->mepc = epc & ~1u;
 	r->mcause = cause;
+	/* an access fault's address, on a core that writes it (§5.1) */
+	r->mtval = s->m.rv_mtval && !irq ? r->tval : 0;
+	r->tval = 0;
 	r->mstatus = r->mstatus & RV_MSTATUS_MIE ? RV_MSTATUS_MPIE : 0;
 	uint32_t base = r->mtvec & ~3u;
 	c->pc = irq && (r->mtvec & 1) ? base | code << 2 : base;
@@ -238,8 +241,11 @@ static int csr_get(struct cms *s, struct cm_core *c, unsigned csr, uint32_t raw,
 {
 	struct rv_core *r = rvc(s, c);
 	*v = 0;
+	if (csr >= RV_CSR_PMPCFG0 && csr < RV_CSR_PMPADDR0 + 16)
+		return rv_pmp_get(s, c, csr, v);
 	switch (csr) {
 	case RV_CSR_MSTATUS: *v = r->mstatus | RV_MSTATUS_MPP; return 0;
+	case RV_CSR_MTVAL: *v = r->mtval; return 0;
 	case RV_CSR_MISA: *v = misa(s, c); return 0;
 	case RV_CSR_MIE: *v = r->mie; return 0;
 	case RV_CSR_MTVEC: *v = r->mtvec; return 0;
@@ -253,7 +259,7 @@ static int csr_get(struct cms *s, struct cm_core *c, unsigned csr, uint32_t raw,
 	case RV_CSR_MINSTRET: *v = (uint32_t)r->minstret; return 0;
 	case RV_CSR_MINSTRETH: *v = (uint32_t)(r->minstret >> 32); return 0;
 	case RV_CSR_MHARTID: *v = c->id; return 0;
-	case RV_CSR_MSTATUSH: case RV_CSR_MTVAL: case RV_CSR_MVENDORID: case RV_CSR_MARCHID:
+	case RV_CSR_MSTATUSH: case RV_CSR_MVENDORID: case RV_CSR_MARCHID:
 	case RV_CSR_MIMPID:
 		return 0;
 	default:
@@ -296,6 +302,12 @@ static int csr_put(struct cms *s, struct cm_core *c, unsigned csr, uint32_t raw,
 {
 	struct rv_core *r = rvc(s, c);
 	int c3 = s->m.rv_irqc == RV_IRQC_C3;
+	if (csr >= RV_CSR_PMPCFG0 && csr < RV_CSR_PMPADDR0 + 16)
+		return rv_pmp_put(s, c, csr, v);
+	if (csr == RV_CSR_MTVAL) {   /* Hazard3's reads 0 whatever is written (§5.1) */
+		r->mtval = s->m.rv_mtval ? v : 0;
+		return 0;
+	}
 	switch (csr) {
 	case RV_CSR_MSTATUS: r->mstatus = v & (RV_MSTATUS_MIE | RV_MSTATUS_MPIE); return 0;
 	case RV_CSR_MIE: r->mie = v & (RV_MIP_MEIP | RV_MIP_MTIP | RV_MIP_MSIP); return 0;
@@ -316,7 +328,7 @@ static int csr_put(struct cms *s, struct cm_core *c, unsigned csr, uint32_t raw,
 		r->minstret = (uint32_t)r->minstret | (uint64_t)v << 32;
 		r->cnt_written = 1;
 		return 0;
-	case RV_CSR_MISA: case RV_CSR_MIP: case RV_CSR_MSTATUSH: case RV_CSR_MTVAL:
+	case RV_CSR_MISA: case RV_CSR_MIP: case RV_CSR_MSTATUSH:
 		return 0;   /* read-only fields at a writable address */
 	default:
 		break;
@@ -503,6 +515,7 @@ void cms_rv_exec(struct cms *s, struct cm_core *c)
 	c->ipc = pc;
 	c->faulted = 0;
 	r->cnt_written = 0;
+	r->tval = 0;
 	r->next = -2;
 	if (s->trace) {
 		snapshot(s, c, before);
@@ -511,12 +524,18 @@ void cms_rv_exec(struct cms *s, struct cm_core *c)
 	unsigned fx = 0;
 	uint16_t p0, p1 = 0;
 	s->ins_miss = 0;
-	if (cmx_fetch16(s, pc, &p0, &fx) != 0 || (rv_is32(p0) && cmx_fetch16(s, pc + 2, &p1, &fx) != 0)) {
+	/* the PMP checks a fetch a parcel at a time (§5.1); mtval is the
+	 * parcel's address */
+	r->tval = pc;
+	if ((s->m.rv_pmp && rv_pmp_check(s, c, pc, 2, RV_PMP_X) != 0) || cmx_fetch16(s, pc, &p0, &fx) != 0 ||
+	    (rv_is32(p0) && (r->tval = pc + 2, s->m.rv_pmp) && rv_pmp_check(s, c, pc + 2, 2, RV_PMP_X) != 0) ||
+	    (rv_is32(p0) && cmx_fetch16(s, pc + 2, &p1, &fx) != 0)) {
 		char why[sizeof s->why];
 		snprintf(why, sizeof why, "%s", s->why);
 		exception(s, c, RV_EXC_FETCH_ACCESS, "%s", why);
 		return;
 	}
+	r->tval = 0;
 	struct rv_insn i;
 	rv_decode((uint32_t)p0 | (uint32_t)p1 << 16, &i);
 	if (i.op == RV_EBREAK) {
@@ -590,12 +609,14 @@ void cms_rv_exec(struct cms *s, struct cm_core *c)
 	case RV_LB: case RV_LH: case RV_LW: case RV_LBU: case RV_LHU: {
 		unsigned size = i.op == RV_LW ? 4 : i.op == RV_LH || i.op == RV_LHU ? 2 : 1;
 		addr = a + (uint32_t)i.imm;
+		r->tval = addr;
 		if (addr & (size - 1)) {
 			exception(s, c, RV_EXC_LOAD_ALIGN, "%s load from 0x%08" PRIx32 ", which is not aligned",
 				  size == 4 ? "word" : "halfword", addr);
 			return;
 		}
-		if (cmx_bus_read(s, c, addr, size, &v, &x) != 0) {
+		if ((s->m.rv_pmp && rv_pmp_check(s, c, addr, size, RV_PMP_R) != 0) ||
+		    cmx_bus_read(s, c, addr, size, &v, &x) != 0) {
 			char why[sizeof s->why];
 			snprintf(why, sizeof why, "%s", s->why);
 			exception(s, c, RV_EXC_LOAD_ACCESS, "%s", why);
@@ -613,12 +634,14 @@ void cms_rv_exec(struct cms *s, struct cm_core *c)
 	case RV_SB: case RV_SH: case RV_SW: {
 		unsigned size = i.op == RV_SW ? 4 : i.op == RV_SH ? 2 : 1;
 		addr = a + (uint32_t)i.imm;
+		r->tval = addr;
 		if (addr & (size - 1)) {
 			exception(s, c, RV_EXC_STORE_ALIGN, "%s store to 0x%08" PRIx32 ", which is not aligned",
 				  size == 4 ? "word" : "halfword", addr);
 			return;
 		}
-		if (cmx_bus_write(s, c, addr, size, size == 4 ? b : b & (size == 2 ? 0xFFFFu : 0xFFu), &x, pc) != 0) {
+		if ((s->m.rv_pmp && rv_pmp_check(s, c, addr, size, RV_PMP_W) != 0) ||
+		    cmx_bus_write(s, c, addr, size, size == 4 ? b : b & (size == 2 ? 0xFFFFu : 0xFFu), &x, pc) != 0) {
 			char why[sizeof s->why];
 			snprintf(why, sizeof why, "%s", s->why);
 			exception(s, c, RV_EXC_STORE_ACCESS, "%s", why);
@@ -729,6 +752,16 @@ void cms_rv_exec(struct cms *s, struct cm_core *c)
 	case RV_AMOMIN: case RV_AMOMAX: case RV_AMOMINU: case RV_AMOMAXU: {
 		int lr = i.op == RV_LR_W, sc = i.op == RV_SC_W;
 		addr = a;
+		r->tval = addr;
+		/* an AMO needs both permissions; its fault is a store's (§5.1) */
+		if (s->m.rv_pmp && !(addr & 3) &&
+		    ((!sc && rv_pmp_check(s, c, addr, 4, RV_PMP_R) != 0) ||
+		     (!lr && rv_pmp_check(s, c, addr, 4, RV_PMP_W) != 0))) {
+			char why[sizeof s->why];
+			snprintf(why, sizeof why, "%s", s->why);
+			exception(s, c, lr ? RV_EXC_LOAD_ACCESS : RV_EXC_STORE_ACCESS, "%s", why);
+			return;
+		}
 		if (addr & 3) {
 			exception(s, c, lr ? RV_EXC_LOAD_ALIGN : RV_EXC_STORE_ALIGN, "%s at 0x%08" PRIx32
 				  ", which is not aligned", rv_op_name(i.op), addr);

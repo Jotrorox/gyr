@@ -1,0 +1,14 @@
+# C called from Mote and Mote called from C on the rv32e test part (docs/cabi.md §10,
+# docs/rv32.md §14): the fixture archives libcrc.a and libfold.a, built for the
+# part's ISA (rv32ec) by test/link/fixtures/build.sh, run by `mote test test/link/rv32e`.
+[project]
+name = "link_rv32e"
+
+[target]
+device = "rv32e"
+
+[c]
+archives = ["../fixtures/rv32ec/libcrc.a", "../fixtures/rv32ec/libfold.a"]
+# The part has 2 KB of SRAM: the C calls get less than the default 2 KB
+# (docs/cabi.md §7); crc32 and fold use a few dozen bytes.
+stack_bound = 512

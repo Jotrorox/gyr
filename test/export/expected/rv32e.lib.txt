@@ -1,0 +1,403 @@
+| 00000000 <mote_crc32>:
+| ; frame 24: 8 pushed, 16 locals (12 spilled, 0 outgoing)
+| ; loop 0x00000022..0x00000086 (bb1): trips unknown
+|        0: 1121         	c.addi	sp, -0x18
+|        2: ca22         	c.swsp	s0, 0x14(sp)
+|        4: c826         	c.swsp	s1, 0x10(sp)
+| ; bb0
+|        6: 20000797     	auipc	a5, 0x20000
+|        a: ffa78793     	addi	a5, a5, -0x6
+|        e: 4398         	c.lw	a4, 0x0(a5)
+|       10: 0705         	c.addi	a4, 0x1
+|       12: c398         	c.sw	a4, 0x0(a5)
+|       14: 20000797     	auipc	a5, 0x20000
+|       18: ff078793     	addi	a5, a5, -0x10
+|       1c: 577d         	c.li	a4, -0x1
+|       1e: 86ae         	c.mv	a3, a1
+|       20: 4601         	c.li	a2, 0x0
+| ; bb1
+|       22: 06d67263     	bgeu	a2, a3, 0x86
+| ; bb2
+|       26: 00c502b3     	add	t0, a0, a2
+|       2a: 8416         	c.mv	s0, t0
+|       2c: 00044403     	lbu	s0, 0x0(s0)
+|       30: 8f21         	c.xor	a4, s0
+|       32: 00475413     	srli	s0, a4, 0x4
+|       36: 00000497     	auipc	s1, 0x0
+|       3a: 11a48493     	addi	s1, s1, 0x11a
+|       3e: 00f77293     	andi	t0, a4, 0xf
+|       42: c016         	c.swsp	t0, 0x0(sp)
+|       44: 4282         	c.lwsp	t0, 0x0(sp)
+|       46: c216         	c.swsp	t0, 0x4(sp)
+|       48: 4312         	c.lwsp	t1, 0x4(sp)
+|       4a: 030a         	c.slli	t1, 0x2
+|       4c: 006482b3     	add	t0, s1, t1
+|       50: c416         	c.swsp	t0, 0x8(sp)
+|       52: 43a2         	c.lwsp	t2, 0x8(sp)
+|       54: 0003a283     	lw	t0, 0x0(t2)
+|       58: c016         	c.swsp	t0, 0x0(sp)
+|       5a: 4302         	c.lwsp	t1, 0x0(sp)
+|       5c: 00644733     	xor	a4, s0, t1
+|       60: 00475413     	srli	s0, a4, 0x4
+|       64: 00f77293     	andi	t0, a4, 0xf
+|       68: c016         	c.swsp	t0, 0x0(sp)
+|       6a: 4282         	c.lwsp	t0, 0x0(sp)
+|       6c: c216         	c.swsp	t0, 0x4(sp)
+|       6e: 4312         	c.lwsp	t1, 0x4(sp)
+|       70: 030a         	c.slli	t1, 0x2
+|       72: 006482b3     	add	t0, s1, t1
+|       76: c416         	c.swsp	t0, 0x8(sp)
+|       78: 43a2         	c.lwsp	t2, 0x8(sp)
+|       7a: 0003a483     	lw	s1, 0x0(t2)
+|       7e: 00944733     	xor	a4, s0, s1
+|       82: 0605         	c.addi	a2, 0x1
+|       84: bf79         	c.j	0x22
+| ; bb3
+|       86: fff74713     	xori	a4, a4, -0x1
+|       8a: c398         	c.sw	a4, 0x0(a5)
+|       8c: 20000517     	auipc	a0, 0x20000
+|       90: f7850513     	addi	a0, a0, -0x88
+|       94: 4108         	c.lw	a0, 0x0(a0)
+|       96: 4452         	c.lwsp	s0, 0x14(sp)
+|       98: 44c2         	c.lwsp	s1, 0x10(sp)
+|       9a: 0161         	c.addi	sp, 0x18
+|       9c: 8082         	c.jr	ra
+| 
+| 0000009e <mote_crc32_calls>:
+| ; frame 0: 0 pushed, 0 locals (0 spilled, 0 outgoing)
+| ; bb0
+|       9e: 20000517     	auipc	a0, 0x20000
+|       a2: f6250513     	addi	a0, a0, -0x9e
+|       a6: 4108         	c.lw	a0, 0x0(a0)
+|       a8: 3e800313     	addi	t1, zero, 0x3e8
+|       ac: c1850213     	addi	tp, a0, -0x3e8
+|       b0: 00657463     	bgeu	a0, t1, 0xb8
+|       b4: 060000ef     	jal	ra, 0x114
+|       b8: 8512         	c.mv	a0, tp
+|       ba: 8082         	c.jr	ra
+| 
+| 000000bc <mote_crc32_last>:
+| ; frame 0: 0 pushed, 0 locals (0 spilled, 0 outgoing)
+| ; bb0
+|       bc: 20000517     	auipc	a0, 0x20000
+|       c0: f4850513     	addi	a0, a0, -0xb8
+|       c4: 4108         	c.lw	a0, 0x0(a0)
+|       c6: 8082         	c.jr	ra
+| 
+| 000000c8 <mote_add8>:
+| ; frame 0: 0 pushed, 0 locals (0 spilled, 0 outgoing)
+| ; bb0
+|       c8: 952e         	c.add	a0, a1
+|       ca: 0ff57513     	andi	a0, a0, 0xff
+|       ce: 8082         	c.jr	ra
+| 
+| 000000d0 <mote_split>:
+| ; frame 8: 0 pushed, 8 locals (0 spilled, 0 outgoing)
+|       d0: 1161         	c.addi	sp, -0x8
+|       d2: 878a         	c.mv	a5, sp
+| ; bb0
+|       d4: 873e         	c.mv	a4, a5
+|       d6: 01051693     	slli	a3, a0, 0x10
+|       da: 82c1         	c.srli	a3, 0x10
+|       dc: 00d71023     	sh	a3, 0x0(a4)
+|       e0: 0791         	c.addi	a5, 0x4
+|       e2: 8141         	c.srli	a0, 0x10
+|       e4: c388         	c.sw	a0, 0x0(a5)
+|       e6: 4502         	c.lwsp	a0, 0x0(sp)
+|       e8: 4592         	c.lwsp	a1, 0x4(sp)
+|       ea: 0121         	c.addi	sp, 0x8
+|       ec: 8082         	c.jr	ra
+| 
+| 000000ee <mote_div>:
+| ; frame 4: 4 pushed, 0 locals (0 spilled, 0 outgoing)
+|       ee: 1171         	c.addi	sp, -0x4
+|       f0: c006         	c.swsp	ra, 0x0(sp)
+| ; bb0
+|       f2: e199         	c.bnez	a1, 0xf8
+|       f4: 024000ef     	jal	ra, 0x118
+|       f8: 2015         	c.jal	0x11c
+|       fa: 4082         	c.lwsp	ra, 0x0(sp)
+|       fc: 0111         	c.addi	sp, 0x4
+|       fe: 8082         	c.jr	ra
+| 
+| 00000100 <__trap>:
+|      100: ffc08593     	addi	a1, ra, -0x4
+|      104: 2081         	c.jal	0x144
+|      106: 4005a2b7     	lui	t0, 0x4005a
+|      10a: 80000337     	lui	t1, 0x80000
+|      10e: 0062a023     	sw	t1, 0x0(t0)
+|      112: a001         	c.j	0x112
+| 
+| 00000114 <__trap_overflow>:
+|      114: 4505         	c.li	a0, 0x1
+|      116: b7ed         	c.j	0x100
+| 
+| 00000118 <__trap_div_zero>:
+|      118: 4509         	c.li	a0, 0x2
+|      11a: b7dd         	c.j	0x100
+| 
+| 0000011c <__udiv32>:
+| ; frame 0: 0 pushed, 0 locals (0 spilled, 0 outgoing)
+| ; loop 0x00000122..0x00000140: 32 trips
+|      11c: 4281         	c.li	t0, 0x0
+|      11e: 02000313     	addi	t1, zero, 0x20
+|      122: 01f55393     	srli	t2, a0, 0x1f
+|      126: 0506         	c.slli	a0, 0x1
+|      128: 0286         	c.slli	t0, 0x1
+|      12a: 0072e2b3     	or	t0, t0, t2
+|      12e: 00b2e663     	bltu	t0, a1, 0x13a
+|      132: 40b282b3     	sub	t0, t0, a1
+|      136: 00156513     	ori	a0, a0, 0x1
+|      13a: 137d         	c.addi	t1, -0x1
+|      13c: fe0313e3     	bne	t1, zero, 0x122
+|      140: 8082         	c.jr	ra
+| 
+| 00000142 <mote_trap>:
+|      142: 8082         	c.jr	ra
+| 
+| 00000144 <__trap_hook>:
+|      144: 00000297     	auipc	t0, 0x0
+|      148: ffe28293     	addi	t0, t0, -0x2
+|      14c: 8282         	c.jr	t0
+| 
+| 00000150 <.data>:
+|      150:	.byte	0x00, 0x00, 0x00, 0x00
+| 
+| 00000150 <@TABLE>:
+|      150:	.byte	0x00, 0x00, 0x00, 0x00, 0x64, 0x10, 0xb7, 0x1d
+|      158:	.byte	0xc8, 0x20, 0x6e, 0x3b, 0xac, 0x30, 0xd9, 0x26
+|      160:	.byte	0x90, 0x41, 0xdc, 0x76, 0xf4, 0x51, 0x6b, 0x6b
+|      168:	.byte	0x58, 0x61, 0xb2, 0x4d, 0x3c, 0x71, 0x05, 0x50
+|      170:	.byte	0x20, 0x83, 0xb8, 0xed, 0x44, 0x93, 0x0f, 0xf0
+|      178:	.byte	0xe8, 0xa3, 0xd6, 0xd6, 0x8c, 0xb3, 0x61, 0xcb
+|      180:	.byte	0xb0, 0xc2, 0x64, 0x9b, 0xd4, 0xd2, 0xd3, 0x86
+|      188:	.byte	0x78, 0xe2, 0x0a, 0xa0, 0x1c, 0xf2, 0xbd, 0xbd
+| libcrc.a: crc.o for the rv32e (rv32ec, ilp32e)
+|   .text 334 .rodata 64 .data 4 .bss 4
+| crc.h: 6 exports
+|   mote_crc32         fn(&[u8]) -> u32             stack 24 bytes
+|   mote_crc32_calls   fn() -> u32                  stack 0 bytes
+|   mote_crc32_last    fn() -> u32                  stack 0 bytes
+|   mote_add8          fn(u8, u8) -> u8             stack 0 bytes
+|   mote_split         fn(u32) -> Pair              stack 8 bytes
+|   mote_div           fn(u32, u32) -> u32          stack 4 bytes
+|   mote_trap: weak in crc.o, the default resets the part
+--- crc.h
+/* crc.h: the C interface of crc.o (libcrc.a), made by mote build --lib
+ * from crc.mt for the rv32e (docs/export.md §4). Do not edit. */
+#ifndef MOTE_CRC_H
+#define MOTE_CRC_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct Pair Pair;
+struct Pair {
+	uint16_t lo;
+	uint32_t hi;
+};
+
+/* crc.mt:31: stack 24 bytes */
+uint32_t mote_crc32(const uint8_t *data, size_t data_len);
+/* crc.mt:38: stack 0 bytes */
+uint32_t mote_crc32_calls(void);
+/* crc.mt:40: stack 0 bytes */
+uint32_t mote_crc32_last(void);
+/* crc.mt:43: stack 0 bytes */
+uint8_t mote_add8(uint8_t a, uint8_t b);
+/* crc.mt:46: stack 8 bytes */
+Pair mote_split(uint32_t v);
+/* crc.mt:51: stack 4 bytes */
+uint32_t mote_div(uint32_t a, uint32_t b);
+
+/* A check of the Mote code failed: code 1 overflow, 2 division by zero,
+ * 3 shift, 4 bounds, 5 unreachable, 6 cancelled, 7 unwrap; pc the address
+ * of the check. The library's own mote_trap is weak and returns, and the
+ * library then resets the part (the manifest's RESET store); define it to do
+ * otherwise. */
+void mote_trap(uint32_t code, uint32_t pc);
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(Pair) == 8 && _Alignof(Pair) == 4, "Pair as Mote lays it out");
+_Static_assert(offsetof(Pair, lo) == 0, "Pair.lo as Mote lays it out");
+_Static_assert(offsetof(Pair, hi) == 4, "Pair.hi as Mote lays it out");
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+#endif
+--- mote link --dump libcrc.a
+archive libcrc.a: 1 member, 7 symbols (its symbol table)
+  mote_add8                in crc.o
+  mote_crc32               in crc.o
+  mote_crc32_calls         in crc.o
+  mote_crc32_last          in crc.o
+  mote_div                 in crc.o
+  mote_split               in crc.o
+  mote_trap                in crc.o
+object crc.o: elf32 little-endian riscv (machine 243), flags 0x9, 1768 bytes
+  sections:
+      1 .text                progbits   AX   size 0x14e align 4
+      2 .rodata              progbits   A    size 0x40 align 4
+      3 .data                progbits   AW   size 0x4 align 4
+      4 .bss                 nobits     AW   size 0x4 align 4
+      5 .rela.text           rela       -    size 0xa8 align 4 of .text
+      6 .symtab              symtab     -    size 0x1d0 align 4
+      7 .strtab              strtab     -    size 0x100 align 1
+      8 .shstrtab            strtab     -    size 0x3f align 1
+  symbols:
+      2 .text                    0x00000000 size 0     section local  .text
+      3 .rodata                  0x00000000 size 0     section local  .rodata
+      4 .data                    0x00000000 size 0     section local  .data
+      5 .bss                     0x00000000 size 0     section local  .bss
+      6 $x                       0x00000000 size 0     notype  local  .text
+      7 __trap                   0x00000100 size 20    func    local  .text
+      8 __trap_overflow          0x00000114 size 4     func    local  .text
+      9 __trap_div_zero          0x00000118 size 4     func    local  .text
+     10 __udiv32                 0x0000011c size 38    func    local  .text
+     11 __trap_hook              0x00000144 size 10    func    local  .text
+     12 calls                    0x00000000 size 4     object  local  .data
+     13 last                     0x00000000 size 4     object  local  .bss
+     14 TABLE                    0x00000000 size 64    object  local  .rodata
+     15 .Lpcrel_hi0              0x00000006 size 0     notype  local  .text
+     16 .Lpcrel_hi1              0x00000014 size 0     notype  local  .text
+     17 .Lpcrel_hi2              0x00000036 size 0     notype  local  .text
+     18 .Lpcrel_hi3              0x0000008c size 0     notype  local  .text
+     19 .Lpcrel_hi4              0x0000009e size 0     notype  local  .text
+     20 .Lpcrel_hi5              0x000000bc size 0     notype  local  .text
+     21 .Lpcrel_hi6              0x00000144 size 0     notype  local  .text
+     22 mote_crc32               0x00000000 size 158   func    global .text
+     23 mote_crc32_calls         0x0000009e size 30    func    global .text
+     24 mote_crc32_last          0x000000bc size 12    func    global .text
+     25 mote_add8                0x000000c8 size 8     func    global .text
+     26 mote_split               0x000000d0 size 30    func    global .text
+     27 mote_div                 0x000000ee size 18    func    global .text
+     28 mote_trap                0x00000142 size 2     func    weak   .text
+  relocations of .text:
+    0x00000006 R_RISCV_PCREL_HI20       .data
+    0x0000000a R_RISCV_PCREL_LO12_I     .Lpcrel_hi0
+    0x00000014 R_RISCV_PCREL_HI20       .bss
+    0x00000018 R_RISCV_PCREL_LO12_I     .Lpcrel_hi1
+    0x00000036 R_RISCV_PCREL_HI20       .rodata
+    0x0000003a R_RISCV_PCREL_LO12_I     .Lpcrel_hi2
+    0x0000008c R_RISCV_PCREL_HI20       .bss
+    0x00000090 R_RISCV_PCREL_LO12_I     .Lpcrel_hi3
+    0x0000009e R_RISCV_PCREL_HI20       .data
+    0x000000a2 R_RISCV_PCREL_LO12_I     .Lpcrel_hi4
+    0x000000bc R_RISCV_PCREL_HI20       .bss
+    0x000000c0 R_RISCV_PCREL_LO12_I     .Lpcrel_hi5
+    0x00000144 R_RISCV_PCREL_HI20       mote_trap
+    0x00000148 R_RISCV_PCREL_LO12_I     .Lpcrel_hi6
+--- shapes.mt: mote build --lib
+shapes.o: shapes.o for the rv32e (rv32ec, ilp32e)
+  .text 370
+shapes.h: 4 exports
+  mote_area          fn(&Box) -> u32              stack 524 bytes
+  mote_sum_list      fn(Option<&Node>) -> u32     stack 4 bytes
+  mote_fill          fn(&mut [u8], u8) -> bool    stack 0 bytes
+  mote_grow          fn(Box, isize) -> Box        stack 4 bytes
+  needs host_log (extern "C", undefined in shapes.o)
+  mote_trap: weak in shapes.o, the default resets the part
+--- shapes.h
+/* shapes.h: the C interface of shapes.o, made by mote build --lib
+ * from shapes.mt for the rv32e (docs/export.md §4). Do not edit. */
+#ifndef MOTE_SHAPES_H
+#define MOTE_SHAPES_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct Point Point;
+typedef struct Box Box;
+typedef struct Node Node;
+struct Point {
+	int16_t x;
+	int16_t y;
+};
+struct Box {
+	Point min;
+	Point max;
+	uint8_t tag[3];
+	uint64_t big;
+};
+struct Node {
+	const Node *next;
+	uint32_t value;
+};
+
+/* shapes.mt:28: stack 524 bytes */
+uint32_t mote_area(const Box *b);
+/* shapes.mt:35: stack 4 bytes */
+uint32_t mote_sum_list(const Node *n);
+/* shapes.mt:42: stack 0 bytes */
+bool mote_fill(uint8_t *out, size_t out_len, uint8_t char_);
+/* shapes.mt:49: stack 4 bytes */
+Box mote_grow(Box b, ptrdiff_t by);
+
+/* A check of the Mote code failed: code 1 overflow, 2 division by zero,
+ * 3 shift, 4 bounds, 5 unreachable, 6 cancelled, 7 unwrap; pc the address
+ * of the check. The library's own mote_trap is weak and returns, and the
+ * library then resets the part (the manifest's RESET store); define it to do
+ * otherwise. */
+void mote_trap(uint32_t code, uint32_t pc);
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(Point) == 4 && _Alignof(Point) == 2, "Point as Mote lays it out");
+_Static_assert(offsetof(Point, x) == 0, "Point.x as Mote lays it out");
+_Static_assert(offsetof(Point, y) == 2, "Point.y as Mote lays it out");
+_Static_assert(sizeof(Box) == 24 && _Alignof(Box) == 8, "Box as Mote lays it out");
+_Static_assert(offsetof(Box, min) == 0, "Box.min as Mote lays it out");
+_Static_assert(offsetof(Box, max) == 4, "Box.max as Mote lays it out");
+_Static_assert(offsetof(Box, tag) == 8, "Box.tag as Mote lays it out");
+_Static_assert(offsetof(Box, big) == 16, "Box.big as Mote lays it out");
+_Static_assert(sizeof(Node) == 8 && _Alignof(Node) == 4, "Node as Mote lays it out");
+_Static_assert(offsetof(Node, next) == 0, "Node.next as Mote lays it out");
+_Static_assert(offsetof(Node, value) == 4, "Node.value as Mote lays it out");
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+#endif
+--- mote link --dump shapes.o
+object shapes.o: elf32 little-endian riscv (machine 243), flags 0x9, 1240 bytes
+  sections:
+      1 .text                progbits   AX   size 0x172 align 4
+      2 .rela.text           rela       -    size 0x30 align 4 of .text
+      3 .symtab              symtab     -    size 0x130 align 4
+      4 .strtab              strtab     -    size 0xb2 align 1
+      5 .shstrtab            strtab     -    size 0x2c align 1
+  symbols:
+      2 .text                    0x00000000 size 0     section local  .text
+      3 $x                       0x00000000 size 0     notype  local  .text
+      4 __ccall_host_log         0x000000b6 size 10    func    local  .text
+      5 __trap                   0x000000c0 size 20    func    local  .text
+      6 __trap_overflow          0x000000d4 size 4     func    local  .text
+      7 __mul64                  0x000000d8 size 62    func    local  .text
+      8 __mul32                  0x00000116 size 24    func    local  .text
+      9 __memcpy                 0x0000012e size 56    func    local  .text
+     10 __trap_hook              0x00000168 size 10    func    local  .text
+     11 .Lpcrel_hi0              0x000000b6 size 0     notype  local  .text
+     12 .Lpcrel_hi1              0x00000168 size 0     notype  local  .text
+     13 mote_area                0x00000000 size 108   func    global .text
+     14 mote_sum_list            0x0000006c size 30    func    global .text
+     15 mote_fill                0x0000008a size 30    func    global .text
+     16 mote_grow                0x000000a8 size 14    func    global .text
+     17 mote_trap                0x00000166 size 2     func    weak   .text
+     18 host_log                 0x00000000 size 0     notype  global undefined
+  relocations of .text:
+    0x000000b6 R_RISCV_PCREL_HI20       host_log
+    0x000000ba R_RISCV_PCREL_LO12_I     .Lpcrel_hi0
+    0x00000168 R_RISCV_PCREL_HI20       mote_trap
+    0x0000016c R_RISCV_PCREL_LO12_I     .Lpcrel_hi1

@@ -2563,6 +2563,12 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 		return;
 	}
 	case IRI_BOOT: {
+		if (T->img->lib) {
+			error_at(in->sp, "build --lib: hal.cpu.boot() reads the trap word the image's startup "
+				 "checks, and a library has none (docs/export.md §2)");
+			T->errors++;
+			return;
+		}
 		struct val d = dst_val(g, in);
 		T->boot_record = 1;
 		int rd = dr(&d, 0, T0);
@@ -2674,9 +2680,29 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 	case IRI_RUN_CODE:
 		unsupported(g, "the cpu engine's routine (intrinsic run_code: the engine has no RV32 code yet)");
 		return;
-	case IRI_ROM_U16: case IRI_ROM_CALL:
-		unsupported(g, "a boot ROM call (rom_u16, rom_call: a Cortex-M part's ROM)");
+	case IRI_ROM_U16: {   /* a halfword the program does not own (docs/rv32.md §6.7) */
+		struct val d = dst_val(g, in);
+		struct val a = val_of(g, &in->a[0], NULL);
+		int r = rw(g, &a, 0, T0);
+		OP(RV_LHU, T0, r, 0, 0);
+		put(g, &d, 0, T0);
 		return;
+	}
+	case IRI_ROM_CALL: {   /* a function at an address, by the standard convention */
+		struct val ops[5];
+		for (int k = 0; k < 5; k++)
+			ops[k] = val_of(g, &in->a[k], NULL);
+		struct val d = dst_val(g, in);
+		struct pm m[5];
+		int k = 0;
+		for (int j = 0; j < 4; j++)
+			k = pm_add(m, k, &ops[1 + j], 1, X_A0 + j);
+		k = pm_add(m, k, &ops[0], 1, X_A4);   /* a caller-saved register of RV32E too */
+		pmove(g, m, k);
+		OP(RV_JALR, X_RA, X_A4, 0, 0);
+		from_a0(g, &d);
+		return;
+	}
 	default:
 		unsupported(g, "this intrinsic");
 		return;
@@ -2997,7 +3023,8 @@ void rv_remat(struct cg *g, arena *tmp)
 				uint32_t r = in->dst, a = 0;
 				if (r == IR_NONE || r >= f->nregs || r < f->nparams || defs[r] != 1 || g->remat[r])
 					continue;
-				if (in->op == IR_GLOBAL && in->glob && in->glob->id < T->nids) {
+				if (in->op == IR_GLOBAL && in->glob && in->glob->id < T->nids && !T->img->lib) {
+					/* a library's statics move (§15): their addresses stay relocated */
 					uint32_t si = T->static_of_id[in->glob->id];
 					if (si != UINT32_MAX && T->img->statics[si].space == IRS_RAM)
 						a = T->img->statics[si].addr;
@@ -3283,7 +3310,9 @@ void rv_gen_insn(struct cg *g, uint32_t b, uint32_t i)
 		if (si == UINT32_MAX)
 			break;
 		const struct thumb_static *st = &T->img->statics[si];
-		if (st->space == IRS_RAM) {
+		/* a library's statics move: every address pc-relative, relocated
+		 * (docs/rv32.md §15) */
+		if (st->space == IRS_RAM && !T->img->lib) {
 			/* in SRAM: an address known now (the statics are placed before
 			 * selection), lui and a 12-bit offset the access takes; made at
 			 * each use when this is the register's one definition */
@@ -3304,6 +3333,15 @@ void rv_gen_insn(struct cg *g, uint32_t b, uint32_t i)
 			break;
 		int rd = dr(&d, 0, T0);
 		rv_la(T, rd, T->static_sym[si], 0);   /* in the image: pc-relative */
+		put(g, &d, 0, rd);
+		break;
+	}
+	case IR_FNADDR: {   /* the address C calls a #[c_callback] fn at (docs/rv32.md §14) */
+		struct val d = dst_val(g, in);
+		if (d.kind == V_NONE || !in->callee)
+			break;
+		int rd = dr(&d, 0, T0);
+		rv_la(T, rd, T->fn_sym[in->callee->mark], 0);
 		put(g, &d, 0, rd);
 		break;
 	}

@@ -2,6 +2,7 @@ machine   esp32c6 (RV32, 1 core, 160000000 Hz)
 core 0    rv32imac_zicsr
 irqc      the ESP32-C3's interrupt matrix, 64 external interrupts
 timing    the ESP32-C3's core (the model's)
+mtval     an access fault's address (else 0, as Hazard3's)
 boot      0x42000020
 region    hp_sram   0x40800000  512 KiB  rwx  cost 1
 region    flash     0x42000000  4096 KiB rx   cost 1, miss 168 per 32-byte line

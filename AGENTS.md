@@ -28,7 +28,7 @@ is the short version of the rules both of them set.
 | test/rp2040's programs on the RP2350 with their scripts, the gate built and booted through its IMAGE_DEF, and the gate's numbers (blink ≤ 400 B, echo ≤ 900 B, gate ≤ 4 KB, and ≤ 4 KB on the full executor on both parts); the corpora on the RP2350; blink on a real Pico 2 (hardware) | `sh test/rp2350/run.sh ./mote .`, `sh test/thumb_corpus.sh ./mote . rp2350`, `sh test/cm_corpus.sh ./mote . rp2350`, `test/hw/rp2350/blink.sh` |
 | the RP2350 in RISC-V mode (docs/hw.md §17): test/rp2040's programs on its Hazard3 cores, the gate's four programs against bench/gates.txt's `rv_` lines and the rv32e's sizes (`test/rp2350_riscv/sizes.txt`), the two-core gate booted from its UF2 file on both Hazard3 cores with its frames checked, the three tasks profiled; blink by copy on a Pico 2 in RISC-V mode (hardware) | `sh test/rp2350_riscv/run.sh ./mote .` (`UPDATE=1` rewrites `sizes.txt` and `test/hw/rp2350-riscv/ws2812.vcd.txt`), `test/hw/rp2350-riscv/blink.sh`, `test/hw/pico.sh rp2350-riscv` |
 | every variable-mode enum program (`Shape..`) on the ATmega328P, the RP2040 and the RP2350, write hook on | `test/enums/run.sh ./mote .` |
-| `[security] mpu = "guard"` (docs/security.md): the region table and the MPU's registers / the guards' goldens on the RP2350 (overflows of the main, core-1 and data stacks, a write to flash, a jump into RAM) / the no-guard builds against the old compiler's hashes and the guards' bytes (`UPDATE=1` rewrites `test/security/bytes.txt`) / the board's self-test (hardware) | `./mote size --mpu FILE`, `./test/run.sh test/security`, `sh test/security/run.sh ./mote .`, `test/hw/selftest.sh -P rp2350 guard` |
+| `[security] mpu = "guard"` (docs/security.md): the region table and the MPU's registers (the PMP's entries on a RISC-V part) / the guards' goldens on the RP2350 (overflows of the main, core-1 and data stacks, a write to flash, a jump into RAM, a C call with a lying stack bound) and on the RV32 test parts (`test/security/rv32/`, `rv32noa/`, §10) / the no-guard builds against the old compiler's hashes and the guards' bytes (`UPDATE=1` rewrites `test/security/bytes.txt`) / the board's self-test (hardware) | `./mote size --mpu FILE`, `./test/run.sh test/security`, `sh test/security/run.sh ./mote .`, `test/hw/selftest.sh -P rp2350 guard` |
 | the Phase 2 gate's rehearsal: an RP2040 project with a data stack, a PIO `program`, the executor and a log, built as `gate.uf2`, booted through its second stage, flashed by copy `--dry-run`, its analyses locked (`UPDATE=1` rewrites them) | `sh test/rp2040/gate.sh ./mote .` |
 | the Phase 2 gate (docs/hw.md §14): the ws2812 driver's two-core example `std/drivers/ws2812/examples/two_cores.mt` ≤ 4 KB on both parts with a line per core, booted from its UF2 file, its frames by the decoder and `vcd.awk` (`test/hw/PART/ws2812.vcd.txt`, `UPDATE=1`), the echo, the frame log (on the RP2350 its first records those of the committed ten minutes); the same with an async core 1 (`test/drivers/ws2812/async/`: core 1 asleep ≥ 90 %); the cpu engine's and PIO's timelines compared; the IR of both builds; `check_ws2812.sh` on the committed logs / the frame log of a board (ten minutes, the strip looked at; `--dry-run`: a fake drive and the simulator's log) / a frame log checked: numbers in order, the period's window, ten minutes / the simulator's ten minutes (hours: not in the suite) | `sh test/drivers/ws2812/run.sh ./mote .`, `test/hw/ws2812.sh [--dry-run] [-P PART] [-p PORT] [-d]`, `test/hw/check_ws2812.sh [-P PART] [-m SECONDS] LOG`, `sh test/hw/ws2812.sh --dry-run -T 600 -l test/hw/rp2350/ws2812.sim.log` |
 | build an Intel HEX image and print the one-line bar of flash, RAM and stack (and with `--debug` the write hook's side table; `--sim`: an image for the simulator, whose `fn main` may return) | `./mote build FILE --target attiny85 [-o OUT.hex] [--debug] [--sim]` |
@@ -100,8 +100,8 @@ is the short version of the rules both of them set.
 | a C header as a Mote module (docs/bindgen.md): extern "C" functions, `c` structs, enums, aliases and constants with the header's names, the unsupported as comments; `-o`: the module to a file and the report on stdout / `use c.NAME` makes it at compile time from `[c] headers`, hashed into mote.lock (`--locked`: a changed header refused) / the golden modules of esp_err.h and hardware/gpio.h, the cases, the lock and the committed form / the round trip into the fixture archives | `./mote bindgen FILE.h… [-o OUT.mt] [--report] [--target PART \| --abi NAME] [-I DIR]… [-D NAME[=V]]…`, `use c.NAME` in a project, `sh test/bindgen/run.sh ./mote .` (`UPDATE=1`), `./mote test test/bindgen/rp2040 test/bindgen/rp2350` |
 | an archive's or object's members, sections, symbols and relocations / C objects linked at given addresses: the link map, raw regions or Intel HEX (docs/link.md §8) | `./mote link --dump FILE.a\|FILE.o…`, `./mote link --isa thumb\|thumb2\|rv32\|rv32e [--flash A] [--data A] [--bss A] [--want SYM]… [--define SYM=ADDR]… [--map] [--flash-out F] [--data-out F] [-o OUT.hex [--word ADDR=SYM]…] FILE…` |
 | the linker against arm-none-eabi-ld and ld.lld on the committed fixtures of both ISAs (four variants), the RV32 crc32 run on the RV32 simulator through a hand-written caller, mote link's dumps, map, unresolved listing and refusals (`UPDATE=1` rewrites `test/link/expected/`) / the fixtures built again (arm-none-eabi-gcc, Homebrew LLVM; not in the suite) | `sh test/link/run.sh ./mote .`, `test/link/fixtures/build.sh` |
-| C called from Mote and Mote from C in the simulator (docs/cabi.md §10): crc32 from a `.a` (0xCBF43926), callbacks by pointer and by name, `c` structs by value, on the RP2040 and the RP2350 / every escape hatch of a program: extern declarations, callbacks, pointers that cross, linked objects; plain `mote size`'s line per linked object | `./mote test test/link/rp2040 test/link/rp2350`, `./mote size --unsafe FILE` |
-| a program's exports (`pub extern "C" fn`) as an `ar` archive of a relocatable ELF object and a C header, for a C toolchain (docs/export.md); its tests: the dumps, the relink, Mote calling it, the C program linked by mote link and by arm-none-eabi-gcc on the simulator, readelf, the refusals (`UPDATE=1` rewrites `test/export/expected/`) / the C side built again (arm-none-eabi-gcc; not in the suite) / on a Pico or Pico 2 (hardware; `--dry-run`: a UF2 file on the simulator) | `./mote build --lib FILE --target rp2040\|rp2350 [-o libNAME.a\|NAME.o] [--asm]`, `sh test/export/run.sh ./mote .`, `test/export/c/build.sh`, `test/hw/export.sh [--dry-run] [-P PART]` |
+| C called from Mote and Mote from C in the simulator (docs/cabi.md §10): crc32 from a `.a` (0xCBF43926), callbacks by pointer and by name, `c` structs by value, on the RP2040 and the RP2350, and on the RV32 test parts (docs/rv32.md §14) / every escape hatch of a program: extern declarations, callbacks, pointers that cross, linked objects; plain `mote size`'s line per linked object | `./mote test test/link/rp2040 test/link/rp2350`, `./mote test test/link/rv32full test/link/rv32noa test/link/rv32e`, `./mote size --unsafe FILE` |
+| a program's exports (`pub extern "C" fn`) as an `ar` archive of a relocatable ELF object and a C header, for a C toolchain (docs/export.md); its tests: the dumps, the relink, Mote calling it, the C program linked by mote link and by arm-none-eabi-gcc on the simulator, readelf, the refusals, and the same for rv32full and rv32e with clang, ld.lld and llvm-readelf (docs/export.md §7; `UPDATE=1` rewrites `test/export/expected/`) / the C side built again (arm-none-eabi-gcc, LLVM; not in the suite) / on a Pico or Pico 2 (hardware; `--dry-run`: a UF2 file on the simulator) | `./mote build --lib FILE --target rp2040\|rp2350\|rv32full [-o libNAME.a\|NAME.o] [--asm]`, `sh test/export/run.sh ./mote .`, `test/export/c/build.sh`, `test/hw/export.sh [--dry-run] [-P PART]` |
 | its golden headers (`test/cparse/**/*.h`, at least 80) and the vendor headers (ESP-IDF's `esp_wifi.h`, `esp_bt.h`, `esp_err.h`, `esp_log.h` for the ESP32-C3, the pico-sdk's `hardware/*.h` for both Picos: no error, skipped lists golden) / the vendor run alone / its layouts and constants checked by the targets' C compilers (arm-none-eabi-gcc, clang; not in the suite) / the vendor subset copied again from the tags (git; not in the suite) | `sh test/cparse/run.sh ./mote .` (`UPDATE=1`), `sh test/cparse/vendor/run.sh ./mote`, `sh test/cparse/abi_check.sh ./mote .`, `sh test/cparse/vendor/fetch.sh ./mote` |
 | an ESP32-C3/-C6 application image from a description, written, read back and dumped (docs/esp.md §2, §3); the dump of an image on disk, of a partition table, and the flash plan of a project (its declared blobs against `mote.lock`, bootloader at 0x0, table at 0x8000, application at 0x10000) | `./mote build X.espimg [-o OUT.bin\|-]`, `./mote flash --dry-run IMAGE.bin`, `./mote flash --dry-run PROJECT_DIR [--locked]` |
 | flash an ESP part through its ROM loader (docs/esp.md §8, §9: SLIP, the USB-Serial-JTAG's reset sequence, the chip checked by name, the watchdogs, FLASH_BEGIN/DATA uncompressed, SPI_FLASH_MD5, the reset into the application); a project's three images, an application image alone, or files at offsets; then the monitor on the same port | `./mote flash PROJECT_DIR\|IMAGE.bin [--port PATH] [--monitor]`, `./mote flash --programmer esp --target esp32c3 0x0=BOOT.bin 0x8000=PT.bin 0x10000=APP.bin` (`MOTE_ESP_TIMEOUT_MS`, `MOTE_ESP_TRACE=1`: a line per command and line state, `MOTE_ESP_LINES=FILE`) |
@@ -214,14 +214,14 @@ peripheral models: RESETS, the clocks, TIMER, the IO bank and pads, the
 SIO with its FIFOs, the held core's bootrom, spinlocks and divider, the
 PL011, XIP_SSI with the QSPI flash behind it and the boot ROM's start
 through the second stage) and of `mote sim --target` building the machine
-from a Cortex-M manifest; `docs/sim_rv32.md` is the spec of `src/sim_rv32.c`, `src/sim_rv32_dec.c`
-and `src/sim_rv32_irq.c` (the RV32 cores of the Cortex-M simulator's
+from a Cortex-M manifest; `docs/sim_rv32.md` is the spec of `src/sim_rv32.c`, `src/sim_rv32_dec.c`,
+`src/sim_rv32_irq.c` and `src/sim_rv32_pmp.c` (the RV32 cores of the Cortex-M simulator's
 machine: the RV32IMAC decoder with every compressed encoding expanded to
 its base form, Zba/Zbb/Zbs/Zbkb, Zicsr and the machine-mode CSRs, traps,
 `mret`, `wfi`, the flags `e`, `no_a` and `zb`, Hazard3's cycle table and
 Xh3irq, the ESP32-C3's interrupt matrix and its core's cycles, an RV32
 core beside an Arm core, and the machine record's `arch rv32`, `core`,
-`irqc`, `timing`, `irqs` and `entry`); `docs/sim_esp.md` is the spec of `src/sim_esp.c` (the ESP32-C3's
+`irqc`, `timing`, `irqs` and `entry`; the PMP and `mtval`, `pmp` and `mtval` of the record); `docs/sim_esp.md` is the spec of `src/sim_esp.c` (the ESP32-C3's
 peripheral models: SYSTEM and the CPU clock, the GPIO matrix and IO MUX,
 the UARTs, the I2C master, SYSTIMER, the USB-Serial-JTAG, register
 files), of `src/sim_cm_i2c.c` (the script's I2C bus and mock sensors on
@@ -465,21 +465,23 @@ std.crypto.rng, std.math.crc32 and std.hw, and of the engines in
 `std/hal/accel/`, with docs/sim_rp2.md §13.4 (the DMA sniffer) and §14
 (`src/sim_accel.c`: the RP2350's SHA-256 block and TRNG);
 `docs/rv32.md` is the spec of `src/rv32.c`,
-`src/rv32_sel.c`, `src/rv32_ra.c`, `src/rv32_rt.c` and `src/rv32_out.c`
-(the RV32 backend: selection with M, A or the masked read-modify-write,
+`src/rv32_sel.c`, `src/rv32_ra.c`, `src/rv32_rt.c`, `src/rv32_out.c`
+and `src/rv32_lib.c` (the RV32 backend: selection with M, A or the masked read-modify-write,
 Zba/Zbb/Zbs, the ILP32/ILP32E convention, the allocator over the
 manifest's registers, the trap entry and Xh3irq's jump table, the
 startup, the compressed forms and relaxation, the records, the listing,
 the RISC-V ELF and frames in `src/elf.c` and `src/dwarf.c`), with
 docs/manifest.md §24 (a RISC-V part's facts, `IRQ_ENABLES`, `RESET`, the
 test parts) and docs/stack.md §12 (`mote stack`, `mote timing` and
-`--profile` on RV32);
+`--profile` on RV32); its §14 is the spec of C objects linked into an
+RV32 image (the call stub, gp and tp) and its §15 of a library's object;
 `docs/security.md` is the spec of `src/guard.c` and of the guards
 (`[security] mpu = "guard"`: the region table from the layout, its ARMv8-M
 MPU encoding, `__mpu` and `__guard` in `src/thumb_rt.c`, the data stacks'
 guards in `src/stacks.c`, the limits in `src/stack.c`, `mote size --mpu`,
-a guard trap in `mote sim` and `mote test`, and the RISC-V half's
-interface, §10), with `PROTECT` in docs/manifest.md §28 and the
+a guard trap in `mote sim` and `mote test`, and the RISC-V half, §10:
+`guard_encode_pmp`, the stack guard's depth, `__pmp` and `__guard` in
+`src/rv32.c` and `src/rv32_rt.c`), with `PROTECT` in docs/manifest.md §28 and the
 simulator's MPU, `src/sim_cm_mpu.c`, in docs/sim_cm.md §5.1. When the code and its spec disagree, the code is wrong,
 or the spec is changed first, in the same commit.
 

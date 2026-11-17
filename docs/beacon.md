@@ -16,7 +16,7 @@ drivers.ble's `init` and `set_payload` (docs/blob_osi.md §7).
 
 | file | what |
 |---|---|
-| `test/hw/esp32c3/beacon/mote.toml` | the board's project: the ESP32-C3 on the full executor, Espressif's archives, the ROM's symbol files, the 48 KB blob heap and the headers of `use c.esp_ble` (as drivers.ble's example, docs/blob_osi.md §7), the second-stage bootloader as a declared blob and `[flash] programmer = "esp"` (docs/esp.md §12), `[deps] common` |
+| `test/hw/esp32c3/beacon/mote.toml` | the board's project: the ESP32-C3 on the micro executor (§3), Espressif's archives, the ROM's symbol files, the 48 KB blob heap and the headers of `use c.esp_ble` (as drivers.ble's example, docs/blob_osi.md §7), the second-stage bootloader as a declared blob and `[flash] programmer = "esp"` (docs/esp.md §12), `[deps] common` |
 | `beacon/src/main.mt` | the beacon: `mote flash test/hw/esp32c3/beacon` flashes it |
 | `beacon/src/sample/sample.mt` | doc.pdf's `sample` task, generic over the controller (`H: hal.traits.Hci`) |
 | `beacon/common/` | doc.pdf's `common` package (`tier = 0`): `src/frame/frame.mt`, `Sample` |
@@ -61,46 +61,73 @@ The task reads the SHT40 every 5 s (`timer.after(5.s())`, after the
 
 ## 3. Size
 
-`mote size` of the board program prints the 77 linked C objects of
+`mote size` of the board program prints the 78 linked C objects of
 Espressif's archives and the layer's C half on their lines and their
-total on its own (`linked C objects: 77, 319643 bytes of flash, 1415 of
+total on its own (`linked C objects: 78, 319671 bytes of flash, 1415 of
 data, 1030 of bss`), the blob heap's line, and then Mote's bytes beside
 them (docs/link.md §8.1):
 
-    mote code 18458 bytes of flash beside the C objects' 321058: 11302 of the program, 7156 of the modules that bind them (hal.arch.riscv.esp_ble, hal.arch.riscv.esp_osi, c.esp_ble, and the modules below them)
+    mote code 12666 bytes of flash beside the C objects' 321086: 7256 of the program, 5410 of the modules that bind them (hal.arch.riscv.esp_ble, hal.arch.riscv.esp_osi, c.esp_ble, and the modules below them)
 
 doc.pdf's table gives the beacon "≤ 6 KB beside the BLE blob". **The
-beacon does not meet it**: 18 458 bytes. By source file (each machine
-instruction counted for the file of the IR instruction it was selected
-for, as `mote size --driver` counts, docs/drivers.md §4):
+beacon does not meet it**: 12 666 bytes (the deep-sleep variant 12 930).
+By source file (each machine instruction counted for the file of the IR
+instruction it was selected for, as `mote size --driver` counts,
+docs/drivers.md §4):
 
 | bytes | where |
 |---:|---|
-| 3606 | `hal.arch.riscv.esp_osi.objects`: the blob's heap, queues and semaphores |
-| 2086 | `hal.arch.riscv.esp_osi`: the OS table's callbacks, the blob's threads |
-| 1408 | `hal.arch.riscv.esp_ble`: `start()`, VHCI, its callbacks |
+| 2630 | `hal.arch.riscv.esp_osi.objects`: the blob's heap, queues, semaphores and threads |
+| 1618 | `hal.arch.riscv.esp_osi`: the OS table's callbacks, `run()` |
+| 1106 | `hal.arch.riscv.esp_ble`: `start()`, VHCI, its callbacks |
 | 56 | `hal.arch.riscv.esp_osi.isr` |
-| 3464 | drivers.ble: the commands, the advertising data, the exchange's state machine with the VHCI transport inlined |
+| 2257 | drivers.ble: `init`, `set_payload`, the exchange's state machine with the VHCI transport inlined, the advertising data |
 | 1138 | hal.i2c |
-| 2232 | the full executor (`exec.event`'s wakers, `exec.full`'s Channel and Signal, the run loop, its start and tick) |
-| 726 | the C3's startup and clock (`hal.devices.esp32c3`) |
-| 674 | std.bytes: COBS and the CRC-8 table |
-| 497, 472, 315 | the sample task, the SHT40 driver, `main` |
-| 430 | the timer, the console, the GPIO matrix, the executor's clock |
-| 1354 | the runtime (reset, the trap entry, 64-bit division, `memcpy`), the generated call stubs, the `.data` image |
+| 674 | std.bytes: COBS and the CRC-8 table (256 of it) |
+| 495, 462, 271 | the sample task, the SHT40 driver, `main` |
+| 384 | the C3's startup and clock (`hal.devices.esp32c3`) |
+| 414 | the micro executor, its events and tick, the console, the GPIO matrix |
+| 1159 | the runtime (reset, the trap entry, `memcpy`, a 64-bit shift), the generated call stubs, the image's headers and the padding to the segment's 256 bytes |
 
-The binding of the blob alone is 7 KB of Mote: more than the line. The
-rest is mostly state machines: the executor inlines each awaited future
-into its task (docs/passes.md §9), so drivers.ble's command exchange is
-code in every task that awaits it. What the task did about it:
-drivers.ble's Advertiser sends every command through one `exchange`
-(one await of `command` for every sequence, §7 of docs/blob_osi.md),
-which took the beacon from 20 494 to 18 458 bytes. What would take it
-further is compiler work (a state machine shared by its callers instead
-of copied into them) and a smaller OSI object store; neither is this
-task's. `bench/gates.txt`'s `c3_beacon` line is the beacon's size, which
-only tightens (as `rv_echo`'s does), and `bench/sizes.md`'s C3 column has
-the beacon's row with the split.
+From task 61's 18 458 bytes to these, with nothing the gate needs
+dropped and no byte moved into the C half:
+
+- **The micro executor** (`[std] exec = "micro"` in both projects): the
+  beacon has two tasks, `main` (which awaits the sample loop) and
+  `osi.run()`, and needs nothing of the full executor once the binding
+  waits on flags (docs/blob_osi.md §4, §6.2): 1.4 KB of wakers, timer
+  queue, Channel and Signal go. What it costs: while a task waits on
+  time the micro executor's tick (1 ms, SYSTIMER's comparator in period
+  mode) polls every task, so the always-on beacon takes 1000 timer
+  interrupts a second where the full executor took one per deadline
+  (`sim.run.sim`: 20 999 in 21 s, the core asleep 99.6 % of the time
+  where it was 99.8 %); the deep-sleep variant does so for its 3 s awake. The web
+  server keeps the full executor and runs the same layer.
+- **The binding on flags**: `esp_ble`'s events in a byte ring and `Vhci`
+  holding nothing (a 64-byte buffer copied through every `Result` before),
+  `run()`'s waits on an `Atomic<bool>`.
+- **drivers.ble**: one constant table of the steps' commands instead of
+  an encoder call per step, `answer` on the exchange's fixed buffer.
+- **Tables the range analysis proves** (docs/passes.md §5): the OS
+  layer's tables as arrays side by side, the heap's blocks as offsets
+  with a used bit, queue indices that wrap by comparison, each index
+  tested in an `if` of its own; 141 checks left in the beacon became 18,
+  and the trap calls and compares with them.
+
+What would close the rest of the gap is the compiler's: the RV32 code
+recomputes an element's address at every access (no common
+subexpressions: 14 bytes for `t.count[i]`), spills heavily in the one
+large function the executor's loop is (5134 bytes, every task's body
+inlined into it), and each `await` of a future that returns a `Result`
+copies its state and value through two or three places. By a per-line
+profile of the image (the ELF's line table, `mote debug --dump`), those
+three are most of what is left in the binding and in drivers.ble; how
+much a pass that shares an element's address and a future's state would
+save is that pass's measurement to make. The source-level measures above
+are what was left to the standard library.
+`bench/gates.txt`'s `c3_beacon` line is the beacon's size, which only
+tightens (as `rv_echo`'s does), and `bench/sizes.md`'s C3 column has the
+beacon's row with the split.
 
 ## 4. The simulator path
 
@@ -239,4 +266,4 @@ that log, and that a lost wake's frame is refused. The suite runs it as
   SuperMini either (docs/power.md §2); the slow clock is taken at its
   nominal frequency, so a board's period is within a few per cent of
   33 s, inside `check_beacon.sh`'s 10 %.
-- **The 6 KB line** (§3): not met, 18 458 bytes.
+- **The 6 KB line** (§3): not met, 12 666 bytes (task 61: 18 458).

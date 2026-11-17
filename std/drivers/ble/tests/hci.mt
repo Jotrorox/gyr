@@ -131,15 +131,26 @@ fn data_and_enable_commands() {
 
 #[test]
 fn events_that_answer() {
-    let complete: [u8; 7] = [0x04, 0x0E, 4, 1, 0x03, 0x0C, 0x00]
-    let status: [u8; 7] = [0x04, 0x0F, 4, 0x0C, 1, 0x06, 0x20]
-    let meta: [u8; 4] = [0x04, 0x3E, 1, 0x02]
-    let short: [u8; 5] = [0x04, 0x0E, 4, 1, 0x03]
-    assert(ble.answer(&complete, ble.OP_RESET).unwrap() == 0)
-    assert(ble.answer(&complete, ble.OP_ADV_DATA).is_none())
-    assert(ble.answer(&status, ble.OP_ADV_PARAMS).unwrap() == 0x0C)
-    assert(ble.answer(&meta, ble.OP_RESET).is_none())
-    assert(ble.answer(&short, ble.OP_RESET).is_none())
+    var complete: [u8; 64] = [0; 64]
+    var status: [u8; 64] = [0; 64]
+    var meta: [u8; 64] = [0; 64]
+    let c: [u8; 7] = [0x04, 0x0E, 4, 1, 0x03, 0x0C, 0x00]
+    let s: [u8; 7] = [0x04, 0x0F, 4, 0x0C, 1, 0x06, 0x20]
+    let m: [u8; 4] = [0x04, 0x3E, 1, 0x02]
+    var i: usize = 0
+    while i < 7 {
+        complete[i] = c[i]
+        status[i] = s[i]
+        if i < 4 {
+            meta[i] = m[i]
+        }
+        i += 1
+    }
+    assert(ble.answer(&complete, 7, ble.OP_RESET).unwrap() == 0)
+    assert(ble.answer(&complete, 7, ble.OP_ADV_DATA).is_none())
+    assert(ble.answer(&status, 7, ble.OP_ADV_PARAMS).unwrap() == 0x0C)
+    assert(ble.answer(&meta, 4, ble.OP_RESET).is_none())
+    assert(ble.answer(&complete, 5, ble.OP_RESET).is_none())     // cut short
 }
 
 #[test]

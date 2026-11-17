@@ -1,220 +1,219 @@
-flash 465612 of 4194304 bytes, ram 269392 of 393200 bytes (+16 reserved), stack 49184 bytes from 0x3fcde700
+flash 464076 of 4194304 bytes, ram 268448 of 393200 bytes (+16 reserved), stack 49184 bytes from 0x3fcde700
 net      ram 79137 bytes: 4897 + 64 connections x 1160; task net.run<Wifi> 72 bytes, its device's included
    size  addr        function
-  39434  0x420000f8  exec.full.run
-   2504  0x4200e188  hal.arch.riscv.esp_wifi.mote_wpa_rx_eapol
-   2392  0x42011484  std.wpa.key_data
-   1902  0x4200a8e2  net.poll
-   1682  0x4200ebd6  hal.arch.riscv.esp_wifi.mote_wpa_parse_ie
-   1148  0x4200ce46  net.write.poll
-   1148  0x4200c9ca  net.write[ram,flash].poll
-    654  0x4200b84a  std.http.send<TcpStream>[ram,flash,flash,flash].poll
-    648  0x4200c742  std.http.head[ram,flash,flash]
-    586  0x4200df3e  hal.arch.riscv.esp_wifi.mote_wpa_connect
-    550  0x4201080c  hal.arch.riscv.esp_osi.objects.alloc
-    544  0x4200b35c  std.wpa.hmac20
-    514  0x42011ddc  std.wpa.take_gtk
-    510  0x4200c24c  net.resolve
-    504  0x4200bef8  std.wpa.sha1_block
-    486  0x42009c16  exec.full.timeout_wait.poll
-    484  0x42010a32  hal.arch.riscv.esp_osi.objects.free
-    476  0x42010e10  hal.arch.riscv.esp_wifi.link.act<Esp>
-    468  0x42012250  std.wpa.mic_of
-    460  0x4200bca2  std.wpa.sha1_finish
-    454  0x4200f268  hal.arch.riscv.esp_wifi.mote_wpa_pbkdf2
-    422  0x42011fde  std.wpa.reply
-    412  0x4200a050  exec.event.schedule
-    406  0x42011052  std.wpa.hmac
-    390  0x4200dd0c  hal.arch.riscv.esp_wifi.mote_wifi_rx
-    380  0x4200b050  hal.arch.riscv.esp_wifi.send.poll
-    368  0x4200fa0c  hal.arch.riscv.esp_osi.mote_osi_queue_slot
-    350  0x4200b5fa  net.arp_output
-    346  0x4200d796  net.tcp_refuse
-    342  0x4200d4ce  net.ip_begin
-    330  0x42010482  hal.arch.riscv.esp_osi.mote_osi_group_wait
-    306  0x4200d664  net.tcp_begin
-    300  0x4200fb7c  hal.arch.riscv.esp_osi.mote_osi_queue_done
-    284  0x420100b2  hal.arch.riscv.esp_osi.mote_osi_queue_front
-    274  0x42010c56  hal.arch.riscv.esp_osi.block
-    274  0x4200a7d0  hal.arch.riscv.esp_osi.mote_osi_sem_give
-    272  0x4200fe9e  hal.arch.riscv.esp_osi.mote_osi_rmutex_take
-    260  0x4200ffae  hal.arch.riscv.esp_osi.mote_osi_rmutex_give
-    258  0x4200a504  hal.arch.riscv.esp_wifi.until_not.poll
-    256  0x4200bad8  std.http.reason
-    254  0x420101ce  hal.arch.riscv.esp_osi.mote_osi_queue_front_done
-    240  0x4200f82e  hal.arch.riscv.esp_osi.mote_osi_queue_new
-    240  0x4200da10  std.http.ows
-    232  0x4200f746  hal.arch.riscv.esp_osi.mote_osi_sem_take
-    230  0x4200dc00  net.rtt_sample
+  39316  0x420000f8  exec.full.run
+   2504  0x4200dffa  hal.arch.riscv.esp_wifi.mote_wpa_rx_eapol
+   2392  0x42010e64  std.wpa.key_data
+   1902  0x4200a7ea  net.poll
+   1682  0x4200ea48  hal.arch.riscv.esp_wifi.mote_wpa_parse_ie
+   1148  0x4200ccb8  net.write.poll
+   1148  0x4200c83c  net.write[ram,flash].poll
+    654  0x4200b702  std.http.send<TcpStream>[ram,flash,flash,flash].poll
+    648  0x4200c5b4  std.http.head[ram,flash,flash]
+    586  0x4200ddb0  hal.arch.riscv.esp_wifi.mote_wpa_connect
+    544  0x4200b21e  std.wpa.hmac20
+    514  0x420117bc  std.wpa.take_gtk
+    510  0x4200c0be  net.resolve
+    504  0x4200bdb0  std.wpa.sha1_block
+    486  0x42009ba0  exec.full.timeout_wait.poll
+    476  0x420107ea  hal.arch.riscv.esp_wifi.link.act<Esp>
+    468  0x42011c30  std.wpa.mic_of
+    460  0x4200bb5a  std.wpa.sha1_finish
+    454  0x4200f0da  hal.arch.riscv.esp_wifi.mote_wpa_pbkdf2
+    422  0x420119be  std.wpa.reply
+    412  0x42009fda  exec.event.schedule
+    406  0x42010a2c  std.wpa.hmac
+    390  0x4200db7e  hal.arch.riscv.esp_wifi.mote_wifi_rx
+    380  0x4200af58  hal.arch.riscv.esp_wifi.send.poll
+    350  0x4200b4b2  net.arp_output
+    346  0x4200d608  net.tcp_refuse
+    342  0x4200d340  net.ip_begin
+    330  0x42010104  hal.arch.riscv.esp_osi.mote_osi_group_wait
+    316  0x4200f7e8  hal.arch.riscv.esp_osi.mote_osi_queue_slot
+    306  0x4200f62a  hal.arch.riscv.esp_osi.mote_osi_queue_new
+    306  0x4200d4d6  net.tcp_begin
+    302  0x4200f924  hal.arch.riscv.esp_osi.mote_osi_queue_done
+    280  0x42010426  hal.arch.riscv.esp_osi.objects.alloc
+    270  0x4200fbb4  hal.arch.riscv.esp_osi.mote_osi_rmutex_take
+    260  0x4200fcc2  hal.arch.riscv.esp_osi.mote_osi_rmutex_give
+    258  0x4200a48e  hal.arch.riscv.esp_wifi.until_not.poll
+    256  0x4200b990  std.http.reason
+    254  0x4200fdc6  hal.arch.riscv.esp_osi.mote_osi_queue_front
+    250  0x42010648  hal.arch.riscv.esp_osi.block
+    240  0x4200d882  std.http.ows
+    230  0x4200da72  net.rtt_sample
     216  0x42000020  __reset
-    210  0x4200c632  net.arp_confirm
-    204  0x4200a2b0  exec.event.alarm
-    196  0x4200a1ec  exec.event.remove
-    194  0x4200f488  hal.arch.riscv.esp_wifi.mote_wifi_timer_arm
-    192  0x4200fdde  hal.arch.riscv.esp_osi.mote_osi_read_mac
-    192  0x4200b1cc  hal.arch.riscv.esp_osi.next_runnable
-    190  0x4200d2c2  hal.i2c.go
-    188  0x4200db00  std.http.lists
-    186  0x42009f68  net.tcp_abort
-    182  0x4200a44e  hal.arch.riscv.esp_wifi.call.poll
-    174  0x4200c15a  net.arp_packet
-    172  0x4200de92  hal.arch.riscv.esp_wifi.mote_wifi_event
-    172  0x4200d8f0  std.http.tchar
-    168  0x4200b7a2  std.http.keep
-    166  0x420111e8  std.wpa.hmac3
-    158  0x4200fca8  hal.arch.riscv.esp_osi.mote_osi_task_new
-    158  0x42010d72  hal.arch.riscv.esp_osi.objects.group_change
-    156  0x4200f91e  hal.arch.riscv.esp_osi.mote_osi_queue_free
-    154  0x42009dfc  std.http.respond<TcpStream>[ram,flash,flash].poll
-    152  0x4200fd46  hal.arch.riscv.esp_osi.mote_osi_task_end
-    150  0x4200f5e4  hal.arch.riscv.esp_wifi.mote_wifi_phy
-    150  0x4200c44a  net.push32
-    148  0x42009ed4  fmt.add_u32
-    148  0x4200d380  net.tcp_drop
-    146  0x42010668  hal.arch.riscv.esp_osi.mote_osi_block_size
-    140  0x42009b8a  net.get32
-    138  0x4200a65c  exec.full.wait<u8>.poll
-    138  0x4200a73c  hal.arch.riscv.esp_osi.mote_osi_sem_new
-    138  0x4200be6e  std.wpa.sha1_update
-    138  0x4200bc18  std.wpa.sha1_update[ram,flash]
-    136  0x42009b02  hal.devices.esp32c3.clock_init
-    134  0x42012700  __irq
-    126  0x4201128e  hal.arch.riscv.esp_osi.objects.close_at
-    126  0x4200b57c  hal.arch.riscv.esp_osi.objects.waiters
-    120  0x4200c594  net.sum_add
-    116  0x4201031e  hal.arch.riscv.esp_osi.mote_osi_group_new
-    116  0x4200d99c  std.http.is_word
-    112  0x4200d45e  net.arp_slot
-    106  0x42010744  hal.arch.riscv.esp_osi.mote_osi_time_us
-    106  0x42012184  hal.arch.riscv.esp_wifi.set_key
-    104  0x420105cc  hal.arch.riscv.esp_osi.mote_osi_thread_sem
-    102  0x42010fec  std.wpa.cipher_of
-     98  0x420121ee  std.wpa.lower
-     96  0x42011424  std.wpa.mic_ok
-     92  0x4200f6ea  hal.arch.riscv.esp_osi.mote_osi_sem_free
-     86  0x42010392  hal.arch.riscv.esp_osi.mote_osi_group_free
-     86  0x4200a6e6  hal.usbjtag.write
-     86  0x4200a606  net.clock
-     82  0x4200f9ba  hal.arch.riscv.esp_osi.mote_osi_queue_item
-     82  0x420102cc  hal.arch.riscv.esp_osi.mote_osi_queue_waiting
-     78  0x4201259a  __udiv64
-     78  0x42010434  hal.arch.riscv.esp_osi.mote_osi_group_clear
-     76  0x420103e8  hal.arch.riscv.esp_osi.mote_osi_group_set
-     74  0x4200b758  exec.event.fire
-     74  0x4200f67a  hal.arch.riscv.esp_osi.mote_osi_alloc
-     74  0x420106fa  hal.arch.riscv.esp_osi.mote_osi_heap_free
-     74  0x4200b296  hal.arch.riscv.esp_osi.wake
-     74  0x4200eb50  hal.arch.riscv.esp_wifi.mote_wpa_txdone
-     74  0x4200d414  net.arp_find
-     74  0x4200c4e0  net.push16
-     72  0x420124d6  __trap
-     70  0x42011316  hal.arch.riscv.esp_osi.objects.queue_ok
-     70  0x4200c0f0  hal.arch.riscv.esp_osi.objects.sem_ok
-     70  0x4200f582  hal.arch.riscv.esp_wifi.mote_wifi_clock
-     70  0x42012438  std.crypto.aes128.add_round_key
-     68  0x4200dbbc  hal.i2c.op
-     68  0x4200c208  net.eth_end
-     64  0x42010c16  hal.arch.riscv.esp_osi.deadline
-     64  0x4201135c  hal.arch.riscv.esp_osi.objects.group_ok
-     64  0x420107cc  hal.arch.riscv.esp_osi.objects.heap_init
-     64  0x4200d624  net.set16
-     64  0x4200bbd8  std.wpa.sha1
-     62  0x42009e96  fmt.add_str[ram,flash]
-     62  0x4200a37c  fmt.put
-     62  0x4200c704  std.http.find
-     60  0x4200b320  hal.arch.riscv.esp_osi.mote_osi_unmask
-     58  0x420113b0  std.wpa.be16
-     58  0x420113ea  std.wpa.take_replay
-     56  0x42012544  __memcpy
-     56  0x420125e8  __ovf_umul64
-     56  0x4201249e  exec.event.ready
-     56  0x4200f450  hal.arch.riscv.esp_wifi.mote_wifi_api_done
-     56  0x4200f54a  hal.arch.riscv.esp_wifi.mote_wifi_timer_disarm
-     54  0x4200b2ea  hal.arch.riscv.esp_osi.mote_osi_mask
-     54  0x4200a3ee  hal.devices.esp32c3.systimer_ticks
-     54  0x4200c554  net.push_bytes
-     52  0x42010634  hal.arch.riscv.esp_osi.mote_osi_delay
-     52  0x4200a3ba  net.wake
-     46  0x4200a022  exec.event.due
-     46  0x4200eb9a  hal.arch.riscv.esp_wifi.mote_wpa_in_4way
-     42  0x4200c52a  net.push_zeros
-     38  0x4200f6c4  hal.arch.riscv.esp_osi.mote_osi_free
-     38  0x4200c60c  net.sum_fold
-     36  0x4200c136  net.dhcp_less
-     34  0x4200f42e  hal.arch.riscv.esp_wifi.mote_wifi_api_next
-     32  0x4201247e  std.crypto.aes128.xtime
-     30  0x42012522  __fill
-     28  0x4200f5c8  hal.arch.riscv.esp_wifi.mote_wifi_reset_mac
-     22  0x42012584  __mul64
-     22  0x4200a424  hal.timer.tick.alarm
-     14  0x4200dce6  hal.arch.riscv.esp_wifi.isr.wifi_mac
-     14  0x4200dcf4  hal.arch.riscv.esp_wifi.isr.wifi_pwr
-     14  0x4200ebc8  hal.arch.riscv.esp_wifi.mote_wpa_disconnected
-     10  0x4200a7c6  c.esp_wifi_mote.esp_wifi_api_spawn
-     10  0x4200a43a  c.esp_wifi_mote.esp_wifi_get_macaddr_internal
-     10  0x4200a444  c.esp_wifi_mote.esp_wifi_set_sta
-     10  0x4200b2e0  c.esp_wifi_mote.esp_wifi_timer_fire
-     10  0x4201130c  hal.arch.riscv.esp_osi.esp_osi_block
-     10  0x420107c2  hal.arch.riscv.esp_osi.esp_osi_heap_size
-     10  0x4200b28c  hal.arch.riscv.esp_osi.esp_osi_resume
-     10  0x42010d68  hal.arch.riscv.esp_osi.esp_osi_thread
-     10  0x4201242e  hal.arch.riscv.esp_wifi.esp_wifi_auth_done_internal
-     10  0x4200c58a  hal.arch.riscv.esp_wifi.esp_wifi_internal_tx
-     10  0x4201139c  hal.arch.riscv.esp_wifi.esp_wifi_set_appie_internal
-     10  0x42012424  hal.arch.riscv.esp_wifi.esp_wifi_set_sta_key_internal
-     10  0x420113a6  hal.arch.riscv.esp_wifi.esp_wifi_sta_connect_internal
-     10  0x4200dd02  hal.arch.riscv.esp_wifi.isr.esp_wifi_isr
-     10  0x420107ae  hal.arch.riscv.esp_wifi.phy_wifi_enable_set
-     10  0x420107b8  hal.arch.riscv.esp_wifi.register_chipv7_phy
-      4  0x42012540  __trap_bounds
-      4  0x42012620  __trap_div_zero
-      4  0x4201257c  __trap_overflow
-      4  0x4201251e  __trap_shift
-      4  0x42012580  __trap_unwrap
+    210  0x4200c4a4  net.arp_confirm
+    204  0x4200a23a  exec.event.alarm
+    202  0x4201053e  hal.arch.riscv.esp_osi.objects.free
+    196  0x4200a176  exec.event.remove
+    194  0x4200f2fa  hal.arch.riscv.esp_wifi.mote_wifi_timer_arm
+    190  0x4200d134  hal.i2c.go
+    188  0x4200d972  std.http.lists
+    186  0x42009ef2  net.tcp_abort
+    182  0x4200a3d8  hal.arch.riscv.esp_wifi.call.poll
+    174  0x4200bfcc  net.arp_packet
+    172  0x4200fec4  hal.arch.riscv.esp_osi.mote_osi_queue_front_done
+    172  0x4200dd04  hal.arch.riscv.esp_wifi.mote_wifi_event
+    172  0x4200d762  std.http.tchar
+    168  0x4200b65a  std.http.keep
+    166  0x42010bc2  std.wpa.hmac3
+    158  0x4201074c  hal.arch.riscv.esp_osi.objects.group_change
+    154  0x4200f590  hal.arch.riscv.esp_osi.mote_osi_sem_take
+    154  0x4200b0d4  hal.arch.riscv.esp_osi.next_runnable
+    154  0x42009d86  std.http.respond<TcpStream>[ram,flash,flash].poll
+    150  0x4200f456  hal.arch.riscv.esp_wifi.mote_wifi_phy
+    150  0x4200c2bc  net.push32
+    148  0x42009e5e  fmt.add_u32
+    148  0x4200d1f2  net.tcp_drop
+    142  0x4200a75c  hal.arch.riscv.esp_osi.mote_osi_sem_give
+    140  0x4200a6c6  hal.arch.riscv.esp_osi.mote_osi_sem_new
+    140  0x42009b14  net.get32
+    138  0x4200a5e6  exec.full.wait<u8>.poll
+    138  0x4200fb2a  hal.arch.riscv.esp_osi.mote_osi_read_mac
+    138  0x4200fa52  hal.arch.riscv.esp_osi.mote_osi_task_new
+    138  0x4200bd26  std.wpa.sha1_update
+    138  0x4200bad0  std.wpa.sha1_update[ram,flash]
+    136  0x42009a8c  hal.devices.esp32c3.clock_init
+    134  0x42012100  __irq
+    120  0x4200c406  net.sum_add
+    116  0x4200ffa6  hal.arch.riscv.esp_osi.mote_osi_group_new
+    116  0x4200b43e  hal.arch.riscv.esp_osi.objects.waiters
+    116  0x4200d80e  std.http.is_word
+    112  0x4200d2d0  net.arp_slot
+    106  0x4201036c  hal.arch.riscv.esp_osi.mote_osi_time_us
+    106  0x42011b64  hal.arch.riscv.esp_wifi.set_key
+    104  0x4201024e  hal.arch.riscv.esp_osi.mote_osi_thread_sem
+    102  0x420109c6  std.wpa.cipher_of
+     98  0x42011bce  std.wpa.lower
+     96  0x42010e04  std.wpa.mic_ok
+     86  0x4201001a  hal.arch.riscv.esp_osi.mote_osi_group_free
+     86  0x4200f75c  hal.arch.riscv.esp_osi.mote_osi_queue_free
+     86  0x4200a670  hal.usbjtag.write
+     86  0x4200a590  net.clock
+     78  0x42011f7a  __udiv64
+     78  0x4200fadc  hal.arch.riscv.esp_osi.mote_osi_task_end
+     78  0x4200b178  hal.arch.riscv.esp_osi.wake
+     74  0x4200b610  exec.event.fire
+     74  0x4200f4ec  hal.arch.riscv.esp_osi.mote_osi_alloc
+     74  0x420100ba  hal.arch.riscv.esp_osi.mote_osi_group_clear
+     74  0x42010070  hal.arch.riscv.esp_osi.mote_osi_group_set
+     74  0x42010322  hal.arch.riscv.esp_osi.mote_osi_heap_free
+     74  0x42010ce8  hal.arch.riscv.esp_osi.objects.close_at
+     74  0x42010c9e  hal.arch.riscv.esp_osi.objects.size_of
+     74  0x4200e9c2  hal.arch.riscv.esp_wifi.mote_wpa_txdone
+     74  0x4200d286  net.arp_find
+     74  0x4200c352  net.push16
+     72  0x42011eb6  __trap
+     70  0x4200f3f4  hal.arch.riscv.esp_wifi.mote_wifi_clock
+     70  0x42011e18  std.crypto.aes128.add_round_key
+     68  0x4200da2e  hal.i2c.op
+     68  0x4200c07a  net.eth_end
+     64  0x42010608  hal.arch.riscv.esp_osi.deadline
+     64  0x42010d3c  hal.arch.riscv.esp_osi.objects.group_ok
+     64  0x4200d496  net.set16
+     64  0x4200ba90  std.wpa.sha1
+     62  0x42009e20  fmt.add_str[ram,flash]
+     62  0x4200a306  fmt.put
+     62  0x4200c576  std.http.find
+     58  0x42010d90  std.wpa.be16
+     58  0x42010dca  std.wpa.take_replay
+     56  0x42011f24  __memcpy
+     56  0x42011fc8  __ovf_umul64
+     56  0x42011e7e  exec.event.ready
+     56  0x420102ea  hal.arch.riscv.esp_osi.mote_osi_block_size
+     56  0x4200f2c2  hal.arch.riscv.esp_wifi.mote_wifi_api_done
+     56  0x4200f3bc  hal.arch.riscv.esp_wifi.mote_wifi_timer_disarm
+     54  0x4200f7b2  hal.arch.riscv.esp_osi.mote_osi_queue_item
+     54  0x4200ff70  hal.arch.riscv.esp_osi.mote_osi_queue_waiting
+     54  0x42010c68  hal.arch.riscv.esp_osi.objects.find
+     54  0x4200a378  hal.devices.esp32c3.systimer_ticks
+     54  0x4200c3c6  net.push_bytes
+     52  0x420102b6  hal.arch.riscv.esp_osi.mote_osi_delay
+     52  0x4200f55c  hal.arch.riscv.esp_osi.mote_osi_sem_free
+     52  0x4200a344  net.wake
+     50  0x420103f4  hal.arch.riscv.esp_osi.objects.heap_init
+     46  0x42009fac  exec.event.due
+     46  0x4200ea0c  hal.arch.riscv.esp_wifi.mote_wpa_in_4way
+     42  0x4200b1f4  hal.arch.riscv.esp_osi.mote_osi_unmask
+     42  0x4200c39c  net.push_zeros
+     40  0x42012000  __shr64
+     38  0x4200f536  hal.arch.riscv.esp_osi.mote_osi_free
+     38  0x4200c47e  net.sum_fold
+     36  0x4200b1d0  hal.arch.riscv.esp_osi.mote_osi_mask
+     36  0x4200bfa8  net.dhcp_less
+     34  0x4200f2a0  hal.arch.riscv.esp_wifi.mote_wifi_api_next
+     32  0x42011e5e  std.crypto.aes128.xtime
+     30  0x42011f02  __fill
+     28  0x4200f43a  hal.arch.riscv.esp_wifi.mote_wifi_reset_mac
+     22  0x42011f64  __mul64
+     22  0x4200a3ae  hal.timer.tick.alarm
+     14  0x4200db58  hal.arch.riscv.esp_wifi.isr.wifi_mac
+     14  0x4200db66  hal.arch.riscv.esp_wifi.isr.wifi_pwr
+     14  0x4200ea3a  hal.arch.riscv.esp_wifi.mote_wpa_disconnected
+     10  0x4200a752  c.esp_wifi_mote.esp_wifi_api_spawn
+     10  0x4200a3c4  c.esp_wifi_mote.esp_wifi_get_macaddr_internal
+     10  0x4200a3ce  c.esp_wifi_mote.esp_wifi_set_sta
+     10  0x4200b1c6  c.esp_wifi_mote.esp_wifi_timer_fire
+     10  0x42010d32  hal.arch.riscv.esp_osi.esp_osi_block
+     10  0x420103ea  hal.arch.riscv.esp_osi.esp_osi_heap_size
+     10  0x4200b16e  hal.arch.riscv.esp_osi.esp_osi_resume
+     10  0x42010742  hal.arch.riscv.esp_osi.esp_osi_thread
+     10  0x42011e0e  hal.arch.riscv.esp_wifi.esp_wifi_auth_done_internal
+     10  0x4200c3fc  hal.arch.riscv.esp_wifi.esp_wifi_internal_tx
+     10  0x42010d7c  hal.arch.riscv.esp_wifi.esp_wifi_set_appie_internal
+     10  0x42011e04  hal.arch.riscv.esp_wifi.esp_wifi_set_sta_key_internal
+     10  0x42010d86  hal.arch.riscv.esp_wifi.esp_wifi_sta_connect_internal
+     10  0x4200db74  hal.arch.riscv.esp_wifi.isr.esp_wifi_isr
+     10  0x420103d6  hal.arch.riscv.esp_wifi.phy_wifi_enable_set
+     10  0x420103e0  hal.arch.riscv.esp_wifi.register_chipv7_phy
+      4  0x42011f20  __trap_bounds
+      4  0x42011f5c  __trap_overflow
+      4  0x42011efe  __trap_shift
+      4  0x42011f60  __trap_unwrap
    size  addr        static
   62976  0x3fc82018  @ds.region (ram .bss)
-  34304  0x3fc9df88  @net.mem.RXB (ram .bss)
-  34304  0x3fc95984  @net.mem.TXB (ram .bss)
+  34304  0x3fc9df04  @net.mem.RXB (ram .bss)
+  34304  0x3fc95900  @net.mem.TXB (ram .bss)
    7632  0x3c070020  (.data image) (flash)
    6160  0x3fc93840  @hal.arch.riscv.esp_wifi.RX (ram .bss)
    5632  0x3fc91640  @net.mem.TCBS (ram .bss)
-   1904  0x3fca658c  @hal.arch.riscv.esp_wifi.CAL (ram .bss)
+   1904  0x3fca6508  @hal.arch.riscv.esp_wifi.CAL (ram .bss)
    1516  0x3fc92c44  @net.RXF (ram .bss)
    1516  0x3fc93250  @net.TXF (ram .bss)
-   1172  0x3fca6cfc  @hal.arch.riscv.esp_osi.HEAP (ram .bss)
-   1024  0x3fc95580  @net.UQ (ram .bss)
+   1024  0x3fc954fc  @net.UQ (ram .bss)
     767  0x3c071e14  @PAGE (flash)
-    512  0x3fc95360  @net.UTX (ram .bss)
+    512  0x3fc952dc  @net.UTX (ram .bss)
     488  0x3fc81dd0  @hal.arch.riscv.esp_wifi.ST (ram .bss)
+    404  0x3fca6c78  @hal.arch.riscv.esp_osi.HEAP (ram .bss)
     344  0x3c072268  @std.http.REASONS (flash)
-    288  0x3fc9505c  @hal.arch.riscv.esp_osi.SEMS (ram .bss)
     256  0x3c072544  @std.crypto.aes128.INV (flash)
     256  0x3c072644  @std.crypto.aes128.SBOX (flash)
-    192  0x3fca7190  @hal.arch.riscv.esp_osi.QUEUES (ram .bss)
-    192  0x3fc951fc  @hal.arch.riscv.esp_wifi.T (ram .bss)
+    192  0x3fca6e0c  @hal.arch.riscv.esp_osi.QUEUES (ram .bss)
+    192  0x3fc9505c  @hal.arch.riscv.esp_osi.SEMS (ram .bss)
+    192  0x3fc95178  @hal.arch.riscv.esp_wifi.T (ram .bss)
     128  0x3c072494  @hal.arch.riscv.esp_wifi.PHY_INIT (flash)
-    128  0x3fc952c4  @net.ARP (ram .bss)
-    120  0x3fca72b0  @main.slots (ram .bss)
-     96  0x3fc9517c  @hal.arch.riscv.esp_osi.THREADS (ram .bss)
+    128  0x3fc95240  @net.ARP (ram .bss)
+    120  0x3fca6f2c  @main.slots (ram .bss)
      88  0x3c072150  @net.mem.FREE (flash)
      76  0x3c0721d0  @str.11 (flash)
      76  0x3c07221c  @str.12 (flash)
-     72  0x3fca7328  @net.run<Wifi>.slots (ram .bss)
+     72  0x3fca6fa4  @net.run<Wifi>.slots (ram .bss)
+     60  0x3fc9511c  @hal.arch.riscv.esp_osi.THREADS (ram .bss)
      48  0x3fc81fc0  @net.DHCP (ram .bss)
-     40  0x3fca739c  @hal.arch.riscv.esp_osi.run.slots (ram .bss)
-     40  0x3fca73c4  @hal.arch.riscv.esp_wifi.timers.slots (ram .bss)
+     40  0x3fca7020  @hal.arch.riscv.esp_wifi.timers.slots (ram .bss)
      39  0x3c07246c  @std.http.METHODS (flash)
      32  0x3fc81ff8  @net.LISTEN (ram .bss)
-     32  0x3fca737c  @sensor.slots (ram .bss)
-     28  0x3fca73f0  @exec.tq_when (ram .bss)
-     24  0x3fca7250  @hal.arch.riscv.esp_osi.DEPTH (ram .bss)
-     24  0x3fca7268  @hal.arch.riscv.esp_osi.OWNER (ram .bss)
-     24  0x3fc95568  @net.SOCKS (ram .bss)
-     24  0x3fc951e4  @net.STATS (ram .bss)
+     32  0x3fca6ff8  @sensor.slots (ram .bss)
+     28  0x3fca704c  @exec.tq_when (ram .bss)
+     24  0x3fca6ecc  @hal.arch.riscv.esp_osi.DEPTH (ram .bss)
+     24  0x3fca6ee4  @hal.arch.riscv.esp_osi.OWNER (ram .bss)
+     24  0x3fc954e4  @net.SOCKS (ram .bss)
+     24  0x3fc95160  @net.STATS (ram .bss)
      22  0x3c072514  @std.wpa.RSN_IE (flash)
      22  0x3c07252c  @str.33 (flash)
-     20  0x3fca7280  @hal.arch.riscv.esp_osi.GROUPS (ram .bss)
-     20  0x3fca7294  @hal.arch.riscv.esp_osi.THREAD_SEM (ram .bss)
+     20  0x3fca6efc  @hal.arch.riscv.esp_osi.GROUPS (ram .bss)
+     20  0x3fca6f10  @hal.arch.riscv.esp_osi.THREAD_SEM (ram .bss)
      20  0x3c0723c0  @std.wpa.SHA1_H0 (flash)
      19  0x3c0721b4  @str.10 (flash)
      17  0x3c0723ec  @str.15 (flash)
@@ -224,7 +223,7 @@ net      ram 79137 bytes: 4897 + 64 connections x 1160; task net.run<Wifi> 72 by
      14  0x3c072440  @str.24 (flash)
      12  0x3c071dfc  @PSK (flash)
      12  0x3fc9161c  @latest (ram .bss)
-     12  0x3fca7370  @server.slots (ram .bss)
+     12  0x3fca6fec  @server.slots (ram .bss)
      10  0x3c072408  @str.17 (flash)
      10  0x3c07241c  @str.19 (flash)
      10  0x3c072138  @str.5 (flash)
@@ -233,9 +232,10 @@ net      ram 79137 bytes: 4897 + 64 connections x 1160; task net.run<Wifi> 72 by
       9  0x3c071e08  @str.0 (flash)
       9  0x3c07242c  @str.21 (flash)
       9  0x3c072144  @str.6 (flash)
+      8  0x3fca7018  @hal.arch.riscv.esp_osi.run.slots (ram .bss)
       8  0x3fc9323c  @hal.arch.riscv.esp_wifi.API_DONE (ram .bss)
       8  0x3c072124  @str.2 (flash)
-      7  0x3fca740c  @exec.tq_who (ram .bss)
+      7  0x3fca7068  @exec.tq_who (ram .bss)
       7  0x3c0723d4  @str.13 (flash)
       7  0x3c072400  @str.16 (flash)
       7  0x3c07212c  @str.3 (flash)
@@ -243,36 +243,35 @@ net      ram 79137 bytes: 4897 + 64 connections x 1160; task net.run<Wifi> 72 by
       6  0x3c0721c8  @net.BROADCAST (flash)
       6  0x3fc81fb8  @net.MAC (ram .bss)
       5  0x3c072414  @str.18 (flash)
-      4  0x3fc952bc  @hal.arch.riscv.esp_osi.MASK_DEPTH (ram .bss)
+      4  0x3fc95238  @hal.arch.riscv.esp_osi.MASK_DEPTH (ram .bss)
       4  0x3fc95050  @hal.arch.riscv.esp_osi.RUNNABLE (ram .bss)
-      4  0x3fca72ac  @hal.arch.riscv.esp_osi.TIME_HI (ram .bss)
-      4  0x3fca72a8  @hal.arch.riscv.esp_osi.TIME_LAST (ram .bss)
+      4  0x3fca6f28  @hal.arch.riscv.esp_osi.TIME_HI (ram .bss)
+      4  0x3fca6f24  @hal.arch.riscv.esp_osi.TIME_LAST (ram .bss)
       4  0x3fc93238  @hal.arch.riscv.esp_wifi.API_OP (ram .bss)
       4  0x3fc93234  @hal.arch.riscv.esp_wifi.API_SEM (ram .bss)
-      4  0x3fc951e0  @hal.arch.riscv.esp_wifi.TX_FAILS (ram .bss)
+      4  0x3fc9515c  @hal.arch.riscv.esp_wifi.TX_FAILS (ram .bss)
       4  0x3fc81ff4  @net.ADDR (ram .bss)
       4  0x3fc9324c  @net.CLOCK_MS (ram .bss)
       4  0x3fc93248  @net.CLOCK_REST (ram .bss)
       4  0x3fc92c40  @net.CLOCK_TICKS (ram .bss)
-      4  0x3fc9df84  @net.DNS (ram .bss)
+      4  0x3fc9df00  @net.DNS (ram .bss)
       4  0x3fc91630  @net.GATEWAY (ram .bss)
       4  0x3fc9162c  @net.MASK (ram .bss)
       4  0x3fc80000  @net.RNG (ram .data)
-      4  0x3fc95560  @net.TURN (ram .bss)
+      4  0x3fc954dc  @net.TURN (ram .bss)
       4  0x3fc81ff0  @net.UPW (ram .bss)
-      4  0x3fc95564  @net.UTXW (ram .bss)
-      4  0x3fc9534c  @net.UTX_AT (ram .bss)
-      4  0x3fc95350  @net.UTX_DST (ram .bss)
-      4  0x3fc9535c  @net.UTX_LEN (ram .bss)
+      4  0x3fc954e0  @net.UTXW (ram .bss)
+      4  0x3fc952c8  @net.UTX_AT (ram .bss)
+      4  0x3fc952cc  @net.UTX_DST (ram .bss)
+      4  0x3fc952d8  @net.UTX_LEN (ram .bss)
       4  0x3c072428  @str.20 (flash)
-      3  0x3fc95054  @hal.arch.riscv.esp_osi.WAKE (ram .bss)
       3  0x3fc93244  @hal.arch.riscv.esp_wifi.LINK (ram .bss)
       3  0x3fc95058  @hal.arch.riscv.esp_wifi.TICK (ram .bss)
       3  0x3fc91634  @net.KICK (ram .bss)
       2  0x3fc91618  @ds.top0 (ram .bss)
-      2  0x3fc95980  @net.IP_ID (ram .bss)
-      2  0x3fc95358  @net.UTX_DPORT (ram .bss)
-      2  0x3fc95354  @net.UTX_SPORT (ram .bss)
+      2  0x3fc958fc  @net.IP_ID (ram .bss)
+      2  0x3fc952d4  @net.UTX_DPORT (ram .bss)
+      2  0x3fc952d0  @net.UTX_SPORT (ram .bss)
       2  0x3c07243c  @str.23 (flash)
       2  0x3c072450  @str.26 (flash)
       2  0x3c072464  @str.31 (flash)
@@ -280,14 +279,15 @@ net      ram 79137 bytes: 4897 + 64 connections x 1160; task net.run<Wifi> 72 by
       1  0x3fc91628  @exec.event.CURRENT (ram .bss)
       1  0x3fc91638  @exec.event.FIRED (ram .bss)
       1  0x3fc9163c  @exec.event.QUEUED (ram .bss)
-      1  0x3fca73ec  @exec.ready (ram .bss)
-      1  0x3fc952c0  @hal.arch.riscv.esp_osi.MASK_STATE (ram .bss)
-      1  0x3fc951dc  @hal.arch.riscv.esp_wifi.ESP (ram .bss)
-      1  0x3fca6588  @hal.arch.riscv.esp_wifi.PHY_UP (ram .bss)
+      1  0x3fca7048  @exec.ready (ram .bss)
+      1  0x3fc9523c  @hal.arch.riscv.esp_osi.MASK_STATE (ram .bss)
+      1  0x3fc95054  @hal.arch.riscv.esp_osi.WAKE (ram .bss)
+      1  0x3fc95158  @hal.arch.riscv.esp_wifi.ESP (ram .bss)
+      1  0x3fca6504  @hal.arch.riscv.esp_wifi.PHY_UP (ram .bss)
       1  0x3fc9383c  @hal.arch.riscv.esp_wifi.RX_SLOT (ram .bss)
       1  0x3fc93230  @hal.arch.riscv.esp_wifi.STARTED (ram .bss)
-      1  0x3fc95344  @net.UTX_FULL (ram .bss)
-      1  0x3fc95348  @net.UTX_NEW (ram .bss)
+      1  0x3fc952c0  @net.UTX_FULL (ram .bss)
+      1  0x3fc952c4  @net.UTX_NEW (ram .bss)
       1  0x3c072438  @str.22 (flash)
       1  0x3c072134  @str.4 (flash)
       0  0x3c072450  @str.25 (flash)
@@ -377,6 +377,6 @@ linked C objects: 82, 378126 bytes of flash, 7356 of data, 10209 of bss
   libcoexist.a(coexist_dbg.o)          56 flash      8 data      0 bss
   libcoexist.a(coexist_param.o)       394 flash     46 data      1 bss
   libcoexist.a(coexist_hw.o)          344 flash     35 data      0 bss
-blob heap ([c] blob_heap): 98304 bytes of bss at 0x3fca9c50, for the C objects alone
-mote code 80130 bytes of flash beside the C objects' 385482: 66274 of the program, 13856 of the modules that bind them (hal.arch.riscv.esp_wifi, c.esp_wifi_mote, hal.arch.riscv.esp_osi, hal.arch.riscv.esp_wifi.isr, and the modules below them)
+blob heap ([c] blob_heap): 98304 bytes of bss at 0x3fca98a0, for the C objects alone
+mote code 78594 bytes of flash beside the C objects' 385482: 66126 of the program, 12468 of the modules that bind them (hal.arch.riscv.esp_wifi, c.esp_wifi_mote, hal.arch.riscv.esp_osi, hal.arch.riscv.esp_wifi.isr, and the modules below them)
 --- exit 0

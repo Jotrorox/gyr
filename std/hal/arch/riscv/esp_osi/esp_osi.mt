@@ -1,6 +1,6 @@
 // The blob OS layer (docs/blob_osi.md): the operating system Espressif's
 // BLE controller and Wi-Fi driver expect (docs/wifi.md §3.1), over the
-// full executor. The controller
+// executor (either: it waits on flags, docs/blob_osi.md §4). The controller
 // (vendor/esp32c3/libbtdm_app.a) is handed a table of function pointers,
 // struct osi_funcs_t, and does everything an OS does for it through that
 // table: tasks, semaphores, mutexes, queues, interrupts, malloc and free,
@@ -12,7 +12,7 @@
 //
 // A blob task is a C function that never returns and blocks inside the
 // calls it makes. task_create gives it a stack in the blob heap and a
-// thread id; run(), one Mote task on the full executor, is the reserved
+// thread id; run(), one Mote task on the executor, is the reserved
 // loop that serves every blob thread: it resumes each runnable thread
 // (esp_osi_resume), highest priority first, until it blocks, then waits
 // on the executor for a wake-up (a give, a send or a receive that a
@@ -31,10 +31,10 @@
 // differs in the archives a project names and in that file.
 
 use exec.event
-use exec.full.{Signal, timeout_wait}
 use hal.arch.riscv.esp_osi.objects as o
 use hal.cpu
 use hal.devices.esp32c3 as part
+use hal.timer.tick
 
 // What the C half gives Mote (c/esp_osi.c). #[c_leaf]: the function calls
 // no callback on the stack it is called on (docs/cabi.md §7). The two
@@ -88,9 +88,11 @@ static var QUEUES: o.Queues = o.NO_QUEUES
 static var THREADS: o.Threads = o.NO_THREADS
 static var GROUPS: o.Groups = o.NO_GROUPS
 
-// The threads to resume, a bit each (bit id - 1), and run()'s wake-up.
+// The threads to resume, a bit each (bit id - 1), and run()'s wake-up: a
+// flag, so the layer runs on either executor (a store wakes the task that
+// waits on it, docs/async.md §9).
 static var RUNNABLE: u32 = 0
-static WAKE: Signal<u8> = Signal.new()
+static WAKE: Atomic<bool> = Atomic.new(false)
 
 // Interrupts: each of the controller's slots, its source plus one (0:
 // free) in bits 0..7 and bit 8 set while it is enabled. Atomics: the ISRs
@@ -127,7 +129,7 @@ fn mote_osi_mask() {
     if MASK_DEPTH == 0 {
         MASK_STATE = m
     }
-    MASK_DEPTH += 1
+    MASK_DEPTH +%= 1      // the nesting is a handful deep
 }
 
 #[c_callback]
@@ -135,7 +137,7 @@ fn mote_osi_unmask() {
     if MASK_DEPTH == 0 {
         return
     }
-    MASK_DEPTH -= 1
+    MASK_DEPTH -%= 1      // not 0: tested above
     if MASK_DEPTH == 0 {
         cpu.unmask(MASK_STATE)
     }
@@ -177,7 +179,7 @@ fn wake(bits: u32) {
         mote_osi_mask()
         RUNNABLE |= bits
         mote_osi_unmask()
-        WAKE.signal(1)
+        WAKE.store(true)
     }
 }
 
@@ -298,7 +300,7 @@ fn mote_osi_task_new(prio: u32) -> u32 {
     let id = o.thread_new(&mut THREADS, prio)
     mote_osi_unmask()
     if id != 0 {
-        wake(1 << (id - 1))
+        wake(1 << ((id - 1) & 31))
     }
     id
 }
@@ -307,25 +309,16 @@ fn mote_osi_task_new(prio: u32) -> u32 {
 fn mote_osi_task_end(id: u32) {
     mote_osi_mask()
     o.thread_end(&mut THREADS, id)
-    RUNNABLE &= ~(1 << (id - 1))
+    RUNNABLE &= ~(1 << ((id -% 1) & 31))
     mote_osi_unmask()
 }
 
-// The runnable thread of the highest priority (the controller's numbers:
-// higher runs first), taken off RUNNABLE; 0: none.
+// The runnable thread of the highest priority, taken off RUNNABLE; 0:
+// none.
 fn next_runnable() -> u32 {
     mote_osi_mask()
-    var best: u32 = 0
-    var i: u32 = 0
-    while i < o.THREADS as u32 {
-        if RUNNABLE & (1 << i) != 0 && (best == 0 || THREADS.t[i as usize].prio > THREADS.t[best as usize - 1].prio) {
-            best = i + 1
-        }
-        i += 1
-    }
-    if best != 0 {
-        RUNNABLE &= ~(1 << (best - 1))
-    }
+    let best = o.highest(&THREADS, RUNNABLE)
+    RUNNABLE &= ~(1 << ((best -% 1) & 31))
     mote_osi_unmask()
     best
 }
@@ -335,25 +328,12 @@ fn next_runnable() -> u32 {
 // FOREVER.
 fn timeouts() -> u32 {
     let now = event.now()
-    var left: u32 = FOREVER
-    var bits: u32 = 0
     mote_osi_mask()
-    var i: usize = 0
-    while i < o.THREADS {
-        let t = THREADS.t[i]
-        if t.used && t.kind != o.W_NONE && t.timed {
-            if o.passed(now, t.until) {
-                THREADS.t[i].kind = o.W_NONE
-                bits |= 1 << i
-            } else if t.until -% now < left {
-                left = t.until -% now
-            }
-        }
-        i += 1
-    }
+    let bits = o.timeouts(&mut THREADS, now)
+    let left = if bits != 0 { 0 } else { o.next_timeout(&THREADS, now) }
     RUNNABLE |= bits
     mote_osi_unmask()
-    if bits != 0 { 0 } else { left }
+    left
 }
 
 // The reserved loop: spawn once. Runs the controller's threads, each
@@ -364,19 +344,25 @@ pub async fn run() -> never {
         while id != 0 {
             if esp_osi_resume(id) == 2 {
                 // a yield: runnable again, after the others had their turn
-                wake(1 << (id - 1))
+                wake(1 << ((id - 1) & 31))
             }
             id = next_runnable()
         }
         let left = timeouts()
         if left == 0 || RUNNABLE != 0 {
-            await timeout_wait(0.us())
+            // a yield: polled again in the next round
+            event.wake()
+            await event.pending()
         } else if left == FOREVER {
-            let _ = await WAKE.wait()
+            await WAKE.wait()
         } else {
-            select {
-                _ = WAKE.wait() => {}
-                _ = timeout_wait((left as u64).us()) => {}
+            // a wake-up or the earliest timeout, whichever comes first: on
+            // the full executor a deadline in its timer queue, on the micro
+            // executor a look at each tick
+            let until = event.now() +% left
+            while !WAKE.swap(false) && !o.passed(event.now(), until) {
+                if event.exec_full() { event.schedule(until) } else { tick.wanted() }
+                await event.pending()
             }
         }
     }
@@ -427,7 +413,7 @@ fn mote_osi_intr_enable(slot: u32, on: u32) {
 pub fn interrupt(source: u32) {
     var k: usize = 0
     while k < INTRS {
-        if intr(k).load() == (source + 1) | INTR_ON {
+        if intr(k).load() == ((source & 0xFF) + 1) | INTR_ON {
             esp_osi_isr(k as u32)
         }
         k += 1

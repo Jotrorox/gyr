@@ -1,39 +1,32 @@
-flash 7900 of 4194304 bytes, ram 49504 of 393200 bytes (+16 reserved), stack 464 bytes from 0x3fcde700
+flash 6616 of 4194304 bytes, ram 49344 of 393200 bytes (+16 reserved), stack 432 bytes from 0x3fcde700
    size  addr        function
-   4504  0x420000d8  exec.full.run
-   1252  0x42001428  ble.exchange<Stub>.poll
-    294  0x4200190c  ble.ad_payload
-    204  0x42001326  exec.event.alarm
-    188  0x42001a32  hal.i2c.go
+   4046  0x420000d8  exec.micro.run
+    866  0x4200112e  ble.exchange<Stub>.poll
+    216  0x42001490  ble.ad_payload
+    188  0x42001568  hal.i2c.go
     184  0x42000020  __reset
-    136  0x42001270  hal.devices.esp32c3.clock_init
-    118  0x42001d00  __irq
-     78  0x42001d8c  __udiv64
-     72  0x42001b48  __trap
-     68  0x42001aee  hal.i2c.op
-     56  0x42001b94  __memcpy
-     56  0x42001bd8  __ovf_umul64
-     54  0x420013f2  hal.devices.esp32c3.systimer_ticks
-     46  0x420012f8  exec.event.due
-     30  0x42001c10  __fill
-     22  0x42001d76  __mul64
-     22  0x42001b32  hal.timer.tick.alarm
-      4  0x42001bd0  __trap_bounds
-      4  0x42001bcc  __trap_overflow
-      4  0x42001b90  __trap_shift
-      4  0x42001bd4  __trap_unwrap
+    136  0x420010a6  hal.devices.esp32c3.clock_init
+    118  0x42001800  __irq
+     72  0x420016b6  __trap
+     68  0x42001624  hal.i2c.op
+     56  0x4200167e  __memcpy
+     30  0x4200170a  __fill
+     22  0x42001668  hal.timer.tick.alarm
+      4  0x42001702  __trap_bounds
+      4  0x42001706  __trap_overflow
+      4  0x420016fe  __trap_unwrap
    size  addr        static
-    328  0x3fc8000c  @main.slots (ram .bss)
-    256  0x3c010040  @std.bytes.CRC8 (flash)
+    256  0x3c0100a0  @std.bytes.CRC8 (flash)
+    160  0x3fc80014  @main.slots (ram .bss)
+     95  0x3c010040  @ble.STEPS (flash)
       9  0x3c010024  @str.0 (flash)
       9  0x3c010034  @wake.NODE (flash)
-      4  0x3fc80158  @exec.tq_when (ram .bss)
       2  0x50001ffc  @SEQ (ram .bss)
-      1  0x3fc80000  @exec.event.CURRENT (ram .bss)
-      1  0x3fc80004  @exec.event.FIRED (ram .bss)
-      1  0x3fc80008  @exec.event.QUEUED (ram .bss)
-      1  0x3fc80154  @exec.ready (ram .bss)
-      1  0x3fc8015c  @exec.tq_who (ram .bss)
+      1  0x3fc80004  @exec.event.changes (ram .bss)
+      1  0x3fc80010  @exec.event.ready_not (ram .bss)
+      1  0x3fc8000c  @exec.event.round (ram .bss)
+      1  0x3fc80008  @exec.event.ticks (ram .bss)
+      1  0x3fc80000  @exec.event.woken (ram .bss)
       1  0x3c010030  @hal.devices.esp32c3.RTC_CORE (flash)
-blob heap ([c] blob_heap): 49152 bytes of bss at 0x3fc80160, for the C objects alone
+blob heap ([c] blob_heap): 49152 bytes of bss at 0x3fc800c0, for the C objects alone
 --- exit 0

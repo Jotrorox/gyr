@@ -7,7 +7,7 @@
 device = "esp32c3"
 
 [std]
-exec = "full"
+exec = "micro"
 
 [c]
 blobs = ["../../../../vendor/esp32c3/bootloader.bin"]

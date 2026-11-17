@@ -72,11 +72,11 @@ held to `bench/gates.txt`'s `c3_beacon` line; the others are recorded.
 | `c3_echo` | UART echo with ring buffer, the receiver asleep on its interrupt | 1112 | 66720 | `mote size --target esp32c3 echo.mt` |
 | `c3_sensor` | log_temp: the SHT40 driver on I2C0, the log on the USB-Serial-JTAG console | 2016 | 67632 | `mote size --target esp32c3 sht40.mt` |
 | `c3_tasks` | 3 cooperative tasks + 2 ISRs on the full executor | 3789 | 69392 | `mote size --target esp32c3 --exec full three.mt` |
-| `c3_beacon` | The BLE beacon (Phase 3 gate): the SHT40, a Sample advertised over Espressif's controller and COBS-framed on the console; Mote's bytes beside the blob | 18458 | 403312 | `mote size` of `test/hw/esp32c3/beacon`, its `mote code` line |
+| `c3_beacon` | The BLE beacon (Phase 3 gate): the SHT40, a Sample advertised over Espressif's controller and COBS-framed on the console; Mote's bytes beside the blob | 12666 | 397424 | `mote size` of `test/hw/esp32c3/beacon`, its `mote code` line |
 
-The beacon's 18458 bytes are 11302 of the program (the executor, drivers.ble,
+The beacon's 12666 bytes are 7256 of the program (the executor, drivers.ble,
 the SHT40 driver, the I2C and console HAL, std.bytes, the startup and runtime)
-and 7156 of the modules that bind the blob (the blob OS layer, the controller's
+and 5410 of the modules that bind the blob (the blob OS layer, the controller's
 binding and its generated `c.esp_ble`); the blob itself, Espressif's archives
 and the layer's C half, is on `mote size`'s `linked C objects` line, about
 320 KB. doc.pdf's line for the beacon is 6 KB beside the blob: not met
@@ -95,4 +95,4 @@ them. The plan's line is 12 KB of Mote code; it is not met (docs/wifi.md §8).
 
 | | program | Mote code | line | stack's RAM | blob | blob heap | flash | measured by |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `http` | the web server: 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive, the 10 s timeout | 80130 | 12288 (not met) | 79137 | 378126 | 98304 | 465612 | `mote size web.mt` in `test/hw/esp32c3/web` |
+| `http` | the web server: 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive, the 10 s timeout | 78594 | 12288 (not met) | 79137 | 378126 | 98304 | 464076 | `mote size web.mt` in `test/hw/esp32c3/web` |

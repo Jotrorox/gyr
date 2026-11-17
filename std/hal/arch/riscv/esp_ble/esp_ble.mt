@@ -20,7 +20,6 @@
 // (test/blob_osi/sim/ runs it on the simulated C3 with its mask ROM).
 
 use c.esp_ble as bt
-use exec.full.{Channel, Signal}
 use hal.arch.riscv.esp_osi as osi
 use hal.arch.riscv.esp_osi.isr
 
@@ -36,66 +35,86 @@ pub enum Error {
 // An event from the controller, as long as drivers.ble reads one.
 pub const EVENT_MAX: usize = 64
 
-pub struct Event {
-    pub len: u8,
-    pub b: [u8; 64],
-}
-
-// Events the controller sent that the host has not read, the host's
-// wake-up when the controller can take a command again, and the events
-// lost because the queue was full or longer than EVENT_MAX.
-static RX: Channel<Event, 4> = Channel.new()
-static READY: Signal<u8> = Signal.new()
+// Events the controller sent that the host has not read: a ring of 256
+// bytes (indices that wrap as bytes), each event its length and then its
+// bytes; RX_HAS is set when one comes, READY when the controller can
+// take a command again; DROPPED counts the events lost because the ring
+// was full or they were longer than EVENT_MAX. Flags, not the full
+// executor's primitives, so the binding runs on either executor. The
+// callbacks run on a blob thread, which run() resumes from its task: no
+// interrupt touches the ring.
+static var RXQ: [u8; 256] = [0; 256]
+static var RX_HEAD: u8 = 0
+static var RX_TAIL: u8 = 0
+static RX_HAS: Atomic<bool> = Atomic.new(false)
+static READY: Atomic<bool> = Atomic.new(false)
 static var DROPPED: u32 = 0
+
+// The packet being handed over: the controller takes a uint8_t *.
+static var TX: [u8; 64] = [0; 64]
 
 // The controller can take a packet again (vhci_host_callback_t's
 // notify_host_send_available, through the C half's vhci.c).
 #[c_callback]
-fn mote_ble_ready() { READY.signal(1) }
+fn mote_ble_ready() { READY.store(true) }
 
-// A packet from the controller (notify_host_recv): copied into RX.
+// A packet from the controller (notify_host_recv): copied into RXQ.
 #[c_callback]
 fn mote_ble_recv(data: &[u8]) -> i32 {
-    var e = Event { len: 0, b: [0; 64] }
+    let n = data.len()
+    if n > EVENT_MAX || n >= 255 - (RX_TAIL -% RX_HEAD) as usize {
+        DROPPED +%= 1
+        return 0
+    }
+    RXQ[RX_TAIL as usize] = n as u8
     var i: usize = 0
-    while i < data.len() && i < EVENT_MAX {
-        e.b[i] = data[i]
+    while i < n {
+        RX_TAIL +%= 1
+        RXQ[RX_TAIL as usize] = data[i]
         i += 1
     }
-    e.len = i as u8
-    if data.len() > EVENT_MAX || !RX.try_send(e) {
-        DROPPED += 1
-    }
+    RX_TAIL +%= 1
+    RX_HAS.store(true)
     0
 }
 
 pub fn dropped() -> u32 { DROPPED }
 
-// The transport drivers.ble speaks HCI over (hal.traits.Hci).
-pub struct Vhci {
-    buf: [u8; 64],
-}
+// The transport drivers.ble speaks HCI over (hal.traits.Hci): its state
+// is the statics above.
+pub struct Vhci {}
 
 pub async fn send(v: &mut Vhci, packet: &[u8]) {
     while !bt.API_vhci_host_check_send_available() {
-        let _ = await READY.wait()
+        await READY.wait()
     }
     var i: usize = 0
-    while i < packet.len() && i < 64 {
-        v.buf[i] = packet[i]
+    while i < 64 {
+        if i >= packet.len() {
+            break
+        }
+        TX[i] = packet[i]
         i += 1
     }
-    bt.API_vhci_host_send_packet(&mut v.buf[0], i as u16)
+    bt.API_vhci_host_send_packet(&mut TX[0], i as u16)
 }
 
+// The next event into buf (cut to its length): the bytes given.
 pub async fn recv(v: &mut Vhci, buf: &mut [u8]) -> usize {
-    let e = await RX.recv()
+    while RX_HEAD == RX_TAIL {
+        await RX_HAS.wait()
+    }
+    let n = RXQ[RX_HEAD as usize] as usize
     var i: usize = 0
-    while i < e.len as usize && i < buf.len() {
-        buf[i] = e.b[i]
+    while i < n {
+        RX_HEAD +%= 1
+        if i < buf.len() {
+            buf[i] = RXQ[RX_HEAD as usize]
+        }
         i += 1
     }
-    i
+    RX_HEAD +%= 1
+    if n < buf.len() { n } else { buf.len() }
 }
 
 // BT_CONTROLLER_INIT_CONFIG_DEFAULT() (esp_bt.h), from the constants
@@ -228,5 +247,5 @@ pub fn start() -> Result<Vhci, Error> {
         bt.btdm_controller_deinit()
         return Err(Error.Vhci(r4))
     }
-    Ok(Vhci { buf: [0; 64] })
+    Ok(Vhci {})
 }

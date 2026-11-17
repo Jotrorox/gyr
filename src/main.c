@@ -202,6 +202,10 @@ static int parse_args(int argc, char **argv, struct opts *o)
 					: a[2] == 'u' ? &o->until
 					: a[2] == 'v' ? &o->vcd : &o->regions;
 				*dst = argv[++i];
+			} else if (strcmp(a, "--rom") == 0) {   /* docs/sim_esp.md §13 */
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				o->rom = argv[++i];
 			} else if (a[1] == 'I' || a[1] == 'D') {   /* docs/cparse.md §7 */
 				const char *v = a[2] ? a + 2 : i + 1 < argc ? argv[++i] : NULL;
 				int *n = a[1] == 'I' ? &o->nc_dirs : &o->nc_defs;

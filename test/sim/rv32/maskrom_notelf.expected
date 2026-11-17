@@ -1,0 +1,4 @@
+--- stderr
+mote: error: maskrom.hex: not an ELF32 executable for RISC-V, little-endian
+1 error generated.
+--- exit 2

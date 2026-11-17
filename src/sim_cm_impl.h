@@ -211,7 +211,15 @@ struct cms {
 	 * BOOTSEL that stopped the run, its time and arguments */
 	uint64_t bootsel_t;
 	uint32_t bootsel_args[4];
+	/* the part's mask ROM, loaded (sim_rom.c, docs/sim_esp.md §13), or NULL */
+	struct cms_maskrom *maskrom;
 };
+
+/* sim_rom.c: is region r the mask ROM's while it is not loaded; an
+ * instruction from pc from to pc to, counted (s->maskrom set) */
+int cms_maskrom_missing(const struct cms *s, int r);
+void cms_maskrom_step(struct cms *s, uint32_t from, uint32_t to);
+void cms_maskrom_report(const struct cms *s, FILE *out);
 
 /* sim_cm_mpu.c: is the SCS offset off a register of the MPU; its registers;
  * MPUCheck for a byte (0, or -1 with the reason in s->why) */

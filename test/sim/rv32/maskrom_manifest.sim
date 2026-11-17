@@ -1,0 +1,3 @@
+# mote: sim --machine maskrom.machine --manifest
+# The machine record's mask ROM as --manifest prints it (docs/sim_esp.md
+# §13): its file, SHA-256 and regions, the mirror among them.

@@ -3,8 +3,8 @@ version = 1
 
 [[header]]
 path = "../../../hal/arch/riscv/esp_ble/include/esp_ble.h"
-size = 5125
-sha256 = "e3c114d3a8fa185b7616d393e4045687fb0496ff732261ee2780f7198840f2cb"
+size = 5160
+sha256 = "71a07ec66b90b6bb178dc7b800b8aed1cfcce6432e08fc3e9073d8946dd45e10"
 
 [[header]]
 path = "../../../../test/cparse/vendor/esp-idf/components/bt/include/esp32c3/include/esp_bt.h"

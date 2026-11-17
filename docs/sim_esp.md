@@ -25,6 +25,7 @@ so; a measurement on a board wins over it. No radio is modelled.
 | `src/sim_rv32_irq.c` | the interrupt matrix (`intmatrix`, docs/sim_rv32.md §6.2), its C6 layout and the C6's PLIC MX (`plicmx`, §11) |
 | `src/sim_cm.c`, `src/sim_cm_io.c` | mirrored regions (§2.1): the machine record's `mirror`, the bus |
 | `src/driver.c` | `cm_machine_from_manifest`: the machine of a bus part's manifest, a RISC-V part's among them (§2) |
+| `src/sim_rom.c` | the part's mask ROM: Espressif's ELF file checked and loaded, the calls into it counted (§13) |
 
 Nothing in `src/` names a part: a model is the kind of block it
 simulates, and the manifest's `BLOCKS` says which blocks a part has,
@@ -57,7 +58,8 @@ docs/manifest.md §24.5), as for a Cortex-M part (docs/sim_rp2.md §2):
   esp.md §2), with every register 0 — sp too: the image's startup sets it
   (§12);
 - MEMORY's regions in order, each with its cost, its wait and its cache
-  (`miss`, `line`), and MIRRORS (§2.1);
+  (`miss`, `line`), and MIRRORS (§2.1); the mask ROM's among them, empty
+  until the ROM is loaded (MASK_ROM, §13);
 - BLOCKS, each a peripheral of the kind its `model` names with its
   parameters, or the stand-in `absent` (every access a bus error) when
   the simulator has no model of that kind;
@@ -298,6 +300,7 @@ from docs/sim_rv32.md §3.3's table and this file, and asserts them:
 | `i2c.sim` | the I2C master reads the mock SHT40 through the matrix, the bus's timing checked |
 | `usbjtag.sim` | "log\n" to the host, a byte from the host echoed |
 | `c6_blink.sim` | blink on the ESP32-C6's HP core (§11) |
+| `rom_call.sim`, `rom_missing.sim`, `rom_bad.sim` | the mask ROM (§13): memcpy through its jump table, a constant through both buses and its data's initial value with `--rom`; the fetch from a ROM not loaded; a file that is not the ROM |
 
 Compiled programs (task 56) are `test/esp/sim/`: blink on both parts,
 the UART echo with a sleeping receiver and the SHT40 on both, the console
@@ -352,3 +355,85 @@ the HEX file's. Errors: `X: not an ESP application image: …`, `X: the
 bootloader would refuse the image: its checksum does not hold`, `X: an
 image for chip ID N, and the P is T (chip ID M)`, `X: the image's entry …
 is not where the P's core starts in the simulator, RISCV.boot …`.
+
+## 13. The mask ROM (`src/sim_rom.c`)
+
+Phase 3, task 60. The C3's mask ROM is 384 KB in two parts (the TRM's
+address map): ROM0, 256 KB at 0x40000000 on the instruction bus, and
+ROM1, 128 KB at 0x40040000, which the data bus sees again at 0x3FF00000.
+The manifest has them as MEMORY's `rom0`, `rom1` and `drom1` (a mirror of
+`rom1`, §2.1), and its `MASK_ROM` (docs/manifest.md §30) names the ROM's
+contents: Espressif's ELF file of the ROM, `esp32c3_rev3_rom.elf` from the
+`esp-rom-elfs` release ESP-IDF v5.4.1 names, the ROM of the chip
+revisions v0.3 and v0.4, by its SHA-256 (vendor/esp32c3/README.md). A
+program calls into the ROM when its link places C symbols there (`[c]
+symbols`, docs/link.md §11): the BLE controller does, through the ROM's
+fixed jump table and directly.
+
+**When it is loaded.** `mote sim` of a program whose link names a symbol
+file loads the ROM on a part whose manifest has a MASK_ROM (on another
+part such a program runs as before, without one), and so does `--rom
+FILE` with any image (a HEX file, an application image); `--rom` on a
+machine without a mask ROM is refused (`FILE: the P has no mask ROM for
+the simulator to load`). The file is `--rom`'s, else MASK_ROM.file in this
+tree's `vendor/PART/rom/` beside the standard library (`STD/../vendor/
+esp32c3/rom/`). A program that calls into the ROM when neither has it is
+refused before the run: `sim: the program calls the esp32c3's mask ROM
+(its link names [c] symbols), and the simulator has not got it: no FILE
+at PATH; name it with --rom FILE (vendor/esp32c3/README.md says where it
+comes from)`. Without the ROM, the regions are there and empty: a fetch
+or a load from them is a bus error, `instruction fetch from 0x40000358
+in the mask ROM (rom0), which the simulator has not loaded`, so the core
+traps as on any bus error (docs/sim_rv32.md §4) and the report's fault
+line names the reason.
+
+**What is loaded.** The file must have MASK_ROM.sha256's digest (else `X
+is not the esp32c3's mask ROM, FILE: its SHA-256 is …, MASK_ROM.sha256 is
+…`) and be an ELF32 executable for RISC-V, little-endian (`X: not an
+ELF32 executable for RISC-V, little-endian`). Every section of type
+PROGBITS that is written, allocated or executed is placed at its address,
+running on from one region into the next (the code crosses from ROM0
+into ROM1): in the ROM's regions (its code and constants), or in a region
+of RAM (the initial values of its data: Espressif's file has them as
+written sections at the top of SRAM, 0x3FCDF060 to 0x3FCE0000, above
+RISCV.stack, where the ROM's startup leaves them). A byte in neither is
+refused (`section S, N bytes at A, is in neither the mask ROM's regions
+nor a region of RAM`). Its BSS sections are not loaded: RAM starts at 0.
+The data hold their values as linked; what the ROM's own startup and the
+second stage change in them later is not modelled (§12), so a value
+that ESP-IDF's startup sets is the program's to set: the ROM's
+`ets_delay_us` counts by `s_ticks_per_us`, the crystal's 40 as linked,
+which `hal.arch.riscv.esp_osi.register()` sets to the CPU clock with the
+ROM's `ets_update_cpu_frequency`, as ESP-IDF's startup does
+(docs/blob_osi.md §6.1). Limits: `MASKROM_MAX_SECTIONS` = 512 section
+headers, `MASKROM_MAX_SYMS` = 16 384 function symbols.
+
+**The report.** With the ROM loaded the report has after the time line
+
+    maskrom   esp32c3_rev3_rom.elf: 32 sections, 393802 bytes; N calls into it, M instructions executed there
+      rom     memcpy                           0x40000358 (jump table) 5
+
+a call into the ROM being an instruction outside its regions followed by
+one inside them (a return into the ROM from a callback counts too), and
+each named by the ROM's symbol table: a function (STT_FUNC) that holds
+the address, or an entry `__call_NAME` of the fixed jump table (four
+bytes each, named NAME, "(jump table)"). The functions called are listed
+most called first, then by name, at most 24 (`… calls more, to N
+functions not listed`); an entry at no symbol is counted on its own
+line. The instructions executed there are those whose address is in the
+ROM's regions.
+
+**A machine record** says the same with `maskrom FILE SHA256 REGION...`
+after the regions (read-only, not mirrors; their mirrors count too), and
+`--manifest` prints `maskrom FILE, sha256 …, in REGION...`
+(docs/sim_cm.md §2).
+
+**Tests.** `test/sim/esp/rom_*.sim` (§10) on the C3 with Espressif's
+file; `test/sim/rv32/maskrom*.sim` on a test machine with a small ROM of
+its own (`tiny_rom.romasm`, made into `tiny_rom.elf` by
+test/sim/rv32/assemble.sh): calls by function name, a constant through a
+mirror, a data value, the record printed, a file that is no ELF, a bad
+`maskrom` statement, `--rom` on a machine without a mask ROM; `test/blob_osi/sim/` the BLE controller initialised
+up to the stub PHY (docs/blob_osi.md §6.3), and `rom_missing` of
+`test/blob_osi/run.sh` the refusal; `test/rv_corpus.sh c3` runs the
+corpus's projects that call the ROM.

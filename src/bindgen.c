@@ -1243,7 +1243,11 @@ int bindgen_run(arena *a, const struct bindgen_opts *o, struct bindgen_out *out)
 		int read = 0;
 		for (uint32_t k = 0; k < t->nfiles && !read; k++)
 			read = !strcmp(t->files[k], name);
-		if (read && name[0] != '<')
+		/* a file the diagnostics know twice (a program loaded again,
+		 * src/driver.c front_end) is one file read */
+		for (uint32_t k = 0; k < out->nfiles && read; k++)
+			read = strcmp(out->files[k], name) != 0;
+		if (read && name[0] != '<' && out->nfiles < t->nfiles)
 			out->files[out->nfiles++] = save(g, name);
 	}
 	cparse_free(t);

@@ -1,10 +1,9 @@
 # drivers.ble under `mote test` (docs/blob_osi.md §7): the Advertiser
-# against a mock controller, on rv32noa, the test part with the ESP32-C3's ISA (RV32IMC, no A:
-# docs/manifest.md §24.4), where a failed assertion reports itself (on
-# the C3's machine `mote test` does not yet report a failure: it runs
-# out of cycles); no blob is linked.
+# against a mock controller, on the ESP32-C3's own machine
+# (test/testing/esp32c3.mt: a failure is reported there as on any part);
+# no blob is linked.
 [target]
-device = "rv32noa"
+device = "esp32c3"
 
 # ad_data is instantiated for a name in flash (a b"..." literal) and the
 # rest in RAM: 598 bytes, over the default budget of 256.

@@ -28,8 +28,20 @@ LLD=${LLD:-$LLVM/ld.lld}
 MOTE=${MOTE:-../../../mote}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/rvasm.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
+# A test machine's mask ROM (docs/sim_esp.md §13): PROG.romasm to the ELF
+# file PROG.elf, its code at 0 and its data's initial values at 0x20007000,
+# symbols kept (maskrom.machine records its SHA-256)
+for r in *.romasm; do
+	[ $# -eq 0 ] || [ "$1" = "$r" ] || continue
+	b=${r%.romasm}
+	"$LLVM/clang" --target=riscv32-unknown-elf -march=rv32imac_zicsr -mno-relax -x assembler \
+		-c -o "$tmp/$b.o" "$r"
+	"$LLD" --image-base=0 -Ttext=0 -Tdata=0x20007000 -e 0 -o "$b.elf" "$tmp/$b.o"
+	echo "$b.elf: sha256 $(shasum -a 256 "$b.elf" | cut -d ' ' -f 1)"
+done
 [ $# -gt 0 ] || set -- *.s
 for s in "$@"; do
+	case $s in *.romasm) continue ;; esac
 	b=${s%.s}
 	march=$(sed -n 's/^# march: *//p' "$s" | head -n 1)
 	"$LLVM/clang" --target=riscv32-unknown-elf "-march=${march:-rv32imac_zicsr}" -mno-relax \

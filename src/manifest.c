@@ -2402,6 +2402,55 @@ static void read_mirrors(struct program *p, struct manifest *m)
 	}
 }
 
+/* MASK_ROM (§30, Phase 3 task 60): the mask ROM's ELF file, which the
+ * simulator loads at the regions named (docs/sim_esp.md §13). */
+static void read_maskrom(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "MASK_ROM");
+	if (!d)
+		return;
+	if (!schema(d->ty, "MaskRom")) {
+		error_at(d->sp, "MASK_ROM is the part's mask ROM as the simulator loads it, a MaskRom");
+		return;
+	}
+	struct mf_maskrom *r = &m->maskrom;
+	int before = diag_error_count();
+	r->file = text(p, sfield(d->val, d->ty, "file", NULL));
+	const char *sha = text(p, sfield(d->val, d->ty, "sha256", NULL));
+	if (!r->file[0] || strchr(r->file, '/') || strlen(r->file) > MF_MAX_ROM_FILE)
+		error_at(d->sp, "MASK_ROM.file '%s' is a file's name, 1 to MF_MAX_ROM_FILE = %d bytes and "
+			 "no directory", r->file, MF_MAX_ROM_FILE);
+	int hex = strlen(sha) == 64;
+	for (int k = 0; hex && k < 64; k++)
+		hex = (sha[k] >= '0' && sha[k] <= '9') || (sha[k] >= 'a' && sha[k] <= 'f');
+	if (!hex)
+		error_at(d->sp, "MASK_ROM.sha256 '%s' is 64 lower-case hexadecimal digits", sha);
+	for (int k = 0; hex && k < 32; k++) {
+		unsigned v;
+		sscanf(sha + 2 * k, "%2x", &v);
+		r->sha256[k] = (uint8_t)v;
+	}
+	const struct cval *rv = array_of(sfield(d->val, d->ty, "regions", NULL));
+	uint32_t n = rv ? rv->u.agg.n : 0;
+	if (!n)
+		error_at(d->sp, "MASK_ROM.regions names no region of MEMORY");
+	for (uint32_t k = 0; k < n; k++) {
+		const char *name = text(p, &rv->u.agg.e[k]);
+		int g = region_named(m, name);
+		if (g < 0 || g >= 32 || m->regions[g].write || m->regions[g].mirror)
+			error_at(d->sp, "MASK_ROM.regions names '%s', which is %s", name,
+				 g < 0 ? "no region of MEMORY" : g >= 32 ? "past MEMORY's first 32 regions"
+				 : m->regions[g].write ? "writable, not a ROM"
+				 : "a mirror: name the region that holds the bytes");
+		else
+			r->regions |= 1u << g;
+	}
+	for (uint32_t g = 0; g < m->nregions && g < 32; g++)
+		if (m->regions[g].mirror && (r->regions >> (m->regions[g].mirror - 1) & 1))
+			r->regions |= 1u << g;
+	r->present = diag_error_count() == before;
+}
+
 /* Is name an identifier a core block can write (`core lp`)? */
 static int core_name_ok(const char *s)
 {
@@ -2824,6 +2873,7 @@ static struct manifest *read_device(struct program *p, struct module *mod, struc
 	read_clock(p, m);
 	/* a RISC-V part, named cores, mirrors, power modes (§24-§26) */
 	read_mirrors(p, m);
+	read_maskrom(p, m);
 	read_riscv(p, m, dev);
 	read_rvhal(p, m);
 	read_radio(p, m);
@@ -3732,6 +3782,16 @@ static void print_bus(FILE *out, const struct manifest *m)
 			fprintf(out, ", miss %u per %u-byte line", g->miss, g->line);
 		if (g->mirror)
 			fprintf(out, ", the bytes of %s", m->regions[g->mirror - 1].name);
+		fputc('\n', out);
+	}
+	if (m->maskrom.present) {   /* §30 */
+		fprintf(out, "mask rom\n  %s, sha256 ", m->maskrom.file);
+		for (int k = 0; k < 32; k++)
+			fprintf(out, "%02x", m->maskrom.sha256[k]);
+		fprintf(out, ", in");
+		for (uint32_t i = 0; i < m->nregions && i < 32; i++)
+			if (m->maskrom.regions >> i & 1)
+				fprintf(out, " %s", m->regions[i].name);
 		fputc('\n', out);
 	}
 	if (m->natomic)

@@ -1,0 +1,21 @@
+# hazard3.machine with a mask ROM (docs/sim_esp.md §13): 4 KiB at 0, which
+# the region drom shows again at 0x30000000, its contents the ELF file
+# tiny_rom.elf (tiny_rom.romasm), loaded by --rom when its SHA-256 is the
+# one this record states.
+version 1
+machine maskrom-test
+arch rv32 zb
+irqc xh3irq
+irqs 52
+timing hazard3
+clock 1000000
+boot 0x10000000
+region rom 0x00000000 0x1000 rx
+region flash 0x10000000 0x10000 rx
+region sram 0x20000000 0x8000 rwx
+region drom 0x30000000 0x1000 r
+mirror drom rom
+maskrom tiny_rom.elf 5b8b1aa25e6df2ebabc96b64d6ebf82911026d085507af7d659cc3e83b24517e rom
+periph testio io 0x40000000 0x100 irq 5
+pins P0 P1 P2 P3 P4 P5 P6 P7
+irq 5 IO

@@ -1,0 +1,4 @@
+--- stderr
+mote: error: sim: the program calls the esp32c3's mask ROM (its link names [c] symbols), and the simulator has not got it: no esp32c3_rev3_rom.elf at std/../vendor/esp32c3/rom/esp32c3_rev3_rom.elf; name it with --rom FILE (vendor/esp32c3/README.md says where it comes from)
+1 error generated.
+--- exit 2

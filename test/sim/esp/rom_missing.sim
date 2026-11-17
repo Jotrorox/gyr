@@ -1,0 +1,5 @@
+# mote: sim rom_call.hex --std ../../../std --target esp32c3
+# The same program without --rom: the machine has the ROM's regions but
+# not their contents, so the call's fetch from the jump table faults with
+# the reason (docs/sim_esp.md §13) and traps to the program's handler.
+expect stop break

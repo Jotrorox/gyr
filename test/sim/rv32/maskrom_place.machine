@@ -1,0 +1,14 @@
+# maskrom.machine with 16 KiB of SRAM: the initial value of tiny_rom.elf's
+# data, at 0x20007000, is in no region of RAM (docs/sim_esp.md §13).
+version 1
+machine maskrom-small
+arch rv32 zb
+irqc xh3irq
+irqs 52
+timing hazard3
+clock 1000000
+boot 0x10000000
+region rom 0x00000000 0x1000 rx
+region flash 0x10000000 0x10000 rx
+region sram 0x20000000 0x4000 rwx
+maskrom tiny_rom.elf 5b8b1aa25e6df2ebabc96b64d6ebf82911026d085507af7d659cc3e83b24517e rom

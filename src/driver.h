@@ -92,6 +92,7 @@ struct opts {
 	const char *until;   /* --until TIME: how long mote sim runs */
 	const char *vcd;     /* --vcd FILE: mote sim writes the pin timeline ("-": stdout) */
 	const char *regions; /* --regions FILE: mote sim's write-hook side table */
+	const char *rom;     /* --rom FILE: mote sim's mask ROM, the part's MASK_ROM (docs/sim_esp.md §13) */
 	int trace;           /* --trace: mote sim prints every instruction */
 	int disasm;          /* --disasm: mote sim prints the image's disassembly */
 	int debug;           /* --debug: mote build writes the write hook's side table */

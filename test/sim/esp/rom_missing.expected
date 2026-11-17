@@ -1,0 +1,9 @@
+stop      break at 0x42000100
+time      708 cycles (4.425 us), 354 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+trap      core 0: 1 taken, nested 1 deep
+fault     core 0 at 0x40000358 (cycle 350): instruction access fault: instruction fetch from 0x40000358 in the mask ROM (rom0), which the simulator has not loaded
+GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
+SYSTEM    cpu 80000000 Hz, apb 80000000 Hz
+expect    1 met
+--- exit 0

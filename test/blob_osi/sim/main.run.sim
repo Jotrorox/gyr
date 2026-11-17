@@ -1,0 +1,12 @@
+# mote: sim --std ../../../std main.mt
+# The BLE controller initialised on the simulated ESP32-C3 (docs/blob_osi.md
+# §6.3, §9; docs/sim_esp.md §13): the simulator loads the mask ROM the link
+# calls into (its [c] symbols), main spawns osi.run() and calls
+# esp_ble.start(), which brings the modem up, initialises the ROM's data,
+# hands over the OS table, sets the low-power clock and initialises the
+# controller (its task made in the blob heap, 22 600 bytes at most); the
+# stub PHY then reports no radio and start() takes the controller down
+# again (the task's stack stays in the heap, 4 096 bytes) and gives
+# NoRadio, which the console log says. Then main waits, the core asleep.
+# The maskrom lines count the controller's calls into the ROM.
+until 20ms

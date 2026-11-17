@@ -9,7 +9,7 @@
 // sim_esp.md), the sleep modes and the capability set. Addresses are bus
 // addresses.
 
-use hal.device.{Arch, Block, Caps, Device, Edge, ExtInt, Io, IrqMatrix, Memory, Mirror, Param, Pin, PowerMode, Pull, Region, Reset, Riscv, Sense, Sleep, Wake}
+use hal.device.{Arch, Block, Caps, Device, Edge, ExtInt, Io, IrqMatrix, MaskRom, Memory, Mirror, Param, Pin, PowerMode, Pull, Region, Reset, Riscv, Sense, Sleep, Wake}
 
 // clock: what clock_init() configures, the CPU on the 480 MHz PLL divided
 // to 160 MHz; [target] clock = "80MHz" leaves it where the second stage
@@ -174,19 +174,39 @@ pub const VECTORS: [Str; 63] = [
 // until a board measures it). The SRAM is on both buses: iram (to
 // execute, and to copy #[ram] code to) is dram's bytes again. rtc_sram is
 // the 8 KB of RTC fast memory, which deep sleep keeps (POWER). The first
-// 16 KB of SRAM at 0x4037C000 are the instruction cache's and the mask
-// ROM at 0x40000000 is left out: the simulator does not have its contents.
-pub const MEMORY: [Region; 5] = [
+// 16 KB of SRAM at 0x4037C000 are the instruction cache's. The mask ROM
+// is 384 KB in two parts (the TRM's address map): rom0, 256 KB at
+// 0x40000000 on the instruction bus, and rom1, 128 KB at 0x40040000,
+// which the data bus sees again at 0x3FF00000 (drom1). Its contents are
+// Espressif's (MASK_ROM), loaded by the simulator when a program calls
+// into it.
+pub const MEMORY: [Region; 8] = [
     Region { name: "drom", start: 0x3C000000, size: 4 * 1024 * 1024, access: "r", cost: 1, wait: 0, miss: 168, line: 32 },
     Region { name: "dram", start: 0x3FC80000, size: 384 * 1024, access: "rw", cost: 1, wait: 0, miss: 0, line: 0 },
     Region { name: "iram", start: 0x40380000, size: 384 * 1024, access: "rwx", cost: 1, wait: 0, miss: 0, line: 0 },
     Region { name: "irom", start: 0x42000000, size: 4 * 1024 * 1024, access: "rx", cost: 1, wait: 0, miss: 168, line: 32 },
     Region { name: "rtc_sram", start: 0x50000000, size: 8 * 1024, access: "rwx", cost: 1, wait: 0, miss: 0, line: 0 },
+    Region { name: "rom0", start: 0x40000000, size: 256 * 1024, access: "rx", cost: 1, wait: 0, miss: 0, line: 0 },
+    Region { name: "rom1", start: 0x40040000, size: 128 * 1024, access: "rx", cost: 1, wait: 0, miss: 0, line: 0 },
+    Region { name: "drom1", start: 0x3FF00000, size: 128 * 1024, access: "r", cost: 1, wait: 0, miss: 0, line: 0 },
 ]
-pub const MIRRORS: [Mirror; 2] = [
+pub const MIRRORS: [Mirror; 3] = [
     Mirror { region: "drom", of: "irom" },
     Mirror { region: "iram", of: "dram" },
+    Mirror { region: "drom1", of: "rom1" },
 ]
+
+// The mask ROM of the chip revisions v0.3 and v0.4 (ECO3; the SuperMini's
+// are v0.4, and the ROM symbol files of vendor/esp32c3/rom/ are that
+// ROM's): esp32c3_rev3_rom.elf from Espressif's esp-rom-elfs release
+// 20241011, the one ESP-IDF v5.4.1 names (vendor/esp32c3/README.md). Its
+// code and constants fill rom0 and rom1; its data's initial values go to
+// the top of SRAM, above RISCV.stack (docs/sim_esp.md §13).
+pub const MASK_ROM: MaskRom = MaskRom {
+    file: "esp32c3_rev3_rom.elf",
+    sha256: "19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c",
+    regions: ["rom0", "rom1"],
+}
 
 // The peripheral blocks by what they are (docs/sim_esp.md): `irq` is a
 // block's interrupt source, `unit` a UART's number (its signals in the

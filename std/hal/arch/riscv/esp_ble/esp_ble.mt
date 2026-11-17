@@ -16,7 +16,8 @@
 // enabled for BLE, the VHCI callbacks. A build for the simulator links
 // libphy_stub.a in place of libphy.a and libbtbb.a: its PHY reports no
 // hardware, and start() gives NoRadio there, the point where the blob
-// needs the radio.
+// needs the radio, with the controller taken down again
+// (test/blob_osi/sim/ runs it on the simulated C3 with its mask ROM).
 
 use c.esp_ble as bt
 use exec.full.{Channel, Signal}
@@ -201,21 +202,30 @@ pub fn start() -> Result<Vhci, Error> {
     if r2 != 0 {
         return Err(Error.Init(r2))
     }
+    // From here on a refusal takes the controller down again, as ESP-IDF's
+    // error path does (bt_controller_deinit_internal): its task, made by
+    // btdm_controller_init and not yet run, is deleted before it touches
+    // the BLE core, and its heap is given back (docs/blob_osi.md §6.1).
     let p = bt.register_chipv7_phy(&PHY_INIT[0], &mut CAL[0], bt.PHY_RF_CAL_FULL)
     if p < 0 {
+        bt.btdm_controller_deinit()
         return Err(Error.NoRadio)
     }
     if p > 1 {
         // 1 is ESP_CAL_DATA_CHECK_FAIL: no calibration data given, which a
         // full calibration expects
+        bt.btdm_controller_deinit()
         return Err(Error.Phy(p))
     }
     let r3 = bt.btdm_controller_enable(bt.esp_bt_mode_t.ESP_BT_MODE_BLE as u32)
     if r3 != 0 {
+        bt.btdm_controller_deinit()
         return Err(Error.Enable(r3))
     }
     let r4 = bt.esp_osi_vhci_register()
     if r4 != 0 {
+        bt.btdm_controller_disable()
+        bt.btdm_controller_deinit()
         return Err(Error.Vhci(r4))
     }
     Ok(Vhci { buf: [0; 64] })

@@ -1,7 +1,9 @@
 #!/bin/sh
 # Downloads the BLE controller's files of vendor/esp32c3/README.md again,
 # from the commits it names, into a temporary directory, checks each
-# against the SHA-256 there, and copies it here (docs/blob_osi.md §2).
+# against the SHA-256 there, and copies it here (docs/blob_osi.md §2);
+# the mask ROM's ELF file from esp-rom-elfs's release archive, the archive
+# and the member each checked (docs/sim_esp.md §13).
 # Needs curl; not in the suite. `sh vendor/esp32c3/fetch.sh --check`
 # only compares what is here with the downloads.
 set -eu
@@ -15,13 +17,17 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/motevendor.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 sha() { shasum -a 256 "$1" 2>/dev/null | cut -d' ' -f1 || sha256sum "$1" | cut -d' ' -f1; }
 fail=0
-get() {   # url, file here, sha256
+get() {   # url, file here, sha256 [archive: unpacked into $tmp/rom-elfs, not kept]
 	mkdir -p "$tmp/$(dirname "$2")"
 	curl -sSfL -o "$tmp/$2" "$1"
 	got=$(sha "$tmp/$2")
 	if [ "$got" != "$3" ]; then
 		echo "FAIL  $2: sha256 $got, README.md says $3" >&2
 		fail=1
+	elif [ "${4:-}" = archive ]; then
+		mkdir -p "$tmp/rom-elfs"
+		tar -xzf "$tmp/$2" -C "$tmp/rom-elfs" esp32c3_rev3_rom.elf
+		echo "ok    $2 (not kept)"
 	elif [ $check = 1 ]; then
 		if cmp -s "$tmp/$2" "$2"; then echo "ok    $2"; else echo "FAIL  $2 differs" >&2; fail=1; fi
 	else
@@ -40,4 +46,12 @@ get "$IDF/esp32c3.rom.eco3_bt_funcs.ld" rom/esp32c3.rom.eco3_bt_funcs.ld 6670aad
 get "$IDF/esp32c3.rom.libgcc.ld" rom/esp32c3.rom.libgcc.ld 5f39f099ad408b7500408684be32f12e0a6b88a7cf2a6457597af81ab485c775
 get "$IDF/esp32c3.rom.newlib.ld" rom/esp32c3.rom.newlib.ld 5da934f9438f78de8798a637c502e3ec0f7f26bd9b9da38748277d3a659bc462
 get "$BT/LICENSE" LICENSE cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+# the mask ROM: one member of the release archive
+ROMELFS=https://github.com/espressif/esp-rom-elfs
+get "$ROMELFS/releases/download/20241011/esp-rom-elfs-20241011.tar.gz" esp-rom-elfs-20241011.tar.gz \
+	921f000164a421c7628fbfee55b173384aafaa51883adc65cd27bf9b0af9e9a9 archive
+get "file://$tmp/rom-elfs/esp32c3_rev3_rom.elf" rom/esp32c3_rev3_rom.elf \
+	19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c
+get "https://raw.githubusercontent.com/espressif/esp-rom-elfs/37b4a88f50e151f1b9e0d6c5409471035ea0ea37/LICENSE" \
+	rom/LICENSE c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
 exit $fail

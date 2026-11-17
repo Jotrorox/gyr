@@ -1,0 +1,2 @@
+# mote: sim maskrom.hex --machine maskrom_notelf.machine --rom maskrom.hex
+# A mask ROM that is no ELF executable for RISC-V (docs/sim_esp.md §13).

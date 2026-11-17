@@ -1,0 +1,24 @@
+# A mask ROM of the test machine maskrom.machine (docs/sim_esp.md §13),
+# kept as the ELF file a vendor would ship (tiny_rom.elf, made by
+# assemble.sh): rom_add at 0 adds its arguments, rom_twice at 0x10
+# doubles one through rom_add; a word of its data, 0x5EED, starts at
+# 0x20007000 in SRAM, and its constant 0xC0FFEE sits at 0x100, which the
+# machine's drom shows again at 0x30000100.
+	.text
+	.globl	rom_add
+	.type	rom_add, @function
+rom_add:
+	add	a0, a0, a1
+	ret
+	.size	rom_add, . - rom_add
+	.p2align 4
+	.globl	rom_twice
+	.type	rom_twice, @function
+rom_twice:
+	mv	a1, a0
+	j	rom_add
+	.size	rom_twice, . - rom_twice
+	.org	0x100
+	.word	0xC0FFEE
+	.data
+	.word	0x5EED

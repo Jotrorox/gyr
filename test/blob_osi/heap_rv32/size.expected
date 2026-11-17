@@ -1,11 +1,11 @@
-flash 512 of 2097152 bytes, ram 49184 of 270336 bytes, stack 2064 bytes from 0x20042000
+flash 472 of 2097152 bytes, ram 49184 of 270336 bytes, stack 2064 bytes from 0x20042000
    size  addr        function
-    226  0x1000005e  hal.devices.rv32noa.clock_init
+    194  0x10000056  hal.devices.rv32noa.clock_init
      48  0x10000000  __reset
-     46  0x10000030  main
-     10  0x10000140  crc32
+     38  0x10000030  main
+     10  0x10000118  crc32
    size  addr        static
-      4  0x1000014c  (.data image) (flash)
+      4  0x10000124  (.data image) (flash)
 linked C objects: 2, 176 bytes of flash, 4 of data, 4 of bss
   libcrc.a(crc32.o)                    58 flash      4 data      4 bss
   libcrc.a(crc32_update_table.o)      118 flash      0 data      0 bss

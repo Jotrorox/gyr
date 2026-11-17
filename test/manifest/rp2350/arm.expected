@@ -56,6 +56,7 @@ blocks
   PIO1       pio      0x50300000, 16384 bytes, cost 2, reset 12, irq 17, dreq 8, layout 2
   PIO2       pio      0x50400000, 16384 bytes, cost 2, reset 13, irq 19, dreq 16, layout 2
   SIO        sio      0xD0000000, 4096 bytes, cost 1, irq 25, layout 2
+  NET        netdev   0x5FFF0000, 4096 bytes, cost 2, wait 1, irq 51
 vectors
    0  RESET
    1  NMI
@@ -1182,6 +1183,18 @@ registers
   0x5040017C  PIO2_IRQ1_INTE atomic  sm0_rxnempty 0, sm1_rxnempty 1, sm2_rxnempty 2, sm3_rxnempty 3, sm0_txnfull 4, sm1_txnfull 5, sm2_txnfull 6, sm3_txnfull 7, sm0 8, sm1 9, sm2 10, sm3 11, sm4 12, sm5 13, sm6 14, sm7 15
   0x50400180  PIO2_IRQ1_INTF atomic  sm0_rxnempty 0, sm1_rxnempty 1, sm2_rxnempty 2, sm3_rxnempty 3, sm0_txnfull 4, sm1_txnfull 5, sm2_txnfull 6, sm3_txnfull 7, sm0 8, sm1 9, sm2 10, sm3 11, sm4 12, sm5 13, sm6 14, sm7 15
   0x50400184  PIO2_IRQ1_INTS atomic  sm0_rxnempty 0 ro, sm1_rxnempty 1 ro, sm2_rxnempty 2 ro, sm3_rxnempty 3 ro, sm0_txnfull 4 ro, sm1_txnfull 5 ro, sm2_txnfull 6 ro, sm3_txnfull 7 ro, sm0 8 ro, sm1 9 ro, sm2 10 ro, sm3 11 ro, sm4 12 ro, sm5 13 ro, sm6 14 ro, sm7 15 ro
+  0x5FFF0000  NET_ID  ldr/str u32 ro
+  0x5FFF0004  NET_CTRL ldr/str rxie 0
+  0x5FFF0008  NET_STATUS ldr/str rxavail 0 ro, frames 8..15 ro
+  0x5FFF000C  NET_RXLEN ldr/str u32 ro
+  0x5FFF0010  NET_RXDATA ldr/str u32 ro
+  0x5FFF0014  NET_RXNEXT ldr/str u32 wo
+  0x5FFF0018  NET_TXLEN ldr/str u32 wo
+  0x5FFF001C  NET_TXDATA ldr/str u32 wo
+  0x5FFF0020  NET_TXSEND ldr/str u32 wo
+  0x5FFF0024  NET_DROPS ldr/str u32 ro
+  0x5FFF0028  NET_MACLO ldr/str u32 ro
+  0x5FFF002C  NET_MACHI ldr/str u32 ro
   0xD0000000  SIO_CPUID ldr/str u32 ro
   0xD0000004  SIO_GPIO_IN ldr/str u32 ro
   0xD0000008  SIO_GPIO_HI_IN ldr/str gpio 0..15 ro, usb_dp 24 ro, usb_dm 25 ro, qspi_sck 26 ro, qspi_csn 27 ro, qspi_sd 28..31 ro

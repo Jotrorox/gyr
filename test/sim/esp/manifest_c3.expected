@@ -28,6 +28,7 @@ periph    USB_DEVICE 0x60043000  256 B    usbjtag, cost 1, irq 26
 periph    SYSTEM    0x600c0000  4 KiB    espsys, cost 1, xtal 40000000
 periph    INTERRUPT_CORE0 0x600c2000  2 KiB    intmatrix, cost 1
 periph    EXTMEM    0x600c4000  4 KiB    espregs, cost 1
+periph    NET       0x60080000  4 KiB    netdev, cost 1, irq 53
 maskrom   esp32c3_rev3_rom.elf, sha256 19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c, in rom0 rom1 drom1
 pins      GPIO0 GPIO1 GPIO2 GPIO3 GPIO4 GPIO5 GPIO6 GPIO7 GPIO8 GPIO9 GPIO10 GPIO11 GPIO12 GPIO13 GPIO14 GPIO15 GPIO16 GPIO17 GPIO18 GPIO19 GPIO20 GPIO21
 irq       0 WIFI_MAC

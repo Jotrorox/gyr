@@ -1,0 +1,4 @@
+--- stderr
+mote: error: sim: --net udp:1: a host is fd:N (a program on descriptor N) or tap:NAME (a Linux TAP interface), docs/sim_net.md §3, §4
+1 error generated.
+--- exit 1

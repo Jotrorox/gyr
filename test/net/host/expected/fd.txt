@@ -1,0 +1,11 @@
+client  dhcp: DISCOVER from 02:00:00:00:00:62, OFFER of 10.62.0.2
+client  dhcp: REQUEST, ACK: 10.62.0.2/24, router 10.62.0.1, lease 3600 s
+client  ping: 4 of 4 echo requests answered with their own bytes
+client  tcp: 32 connections established at once
+client  tcp: 32 x 1000 bytes echoed right and in order
+client  tcp: 32 connections closed both ways
+client  fuzz: 6000 malformed frames in 60.000 s, one every 10 ms (seed 1)
+client  after the fuzz: a ping answered, 1000 bytes echoed on a new connection
+client simulator exit 0
+client ok
+log info  address 10.62.0.2

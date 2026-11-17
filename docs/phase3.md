@@ -46,7 +46,10 @@ in that task's spec.
 4. **Task 62's TAP device** is given to "a simulated C6", whose model
    after task 56 is the HP core without peripherals. Proposal: the
    `NetDevice` model belongs to `sim_rv32.c`'s machine record, and the
-   test runs on the C3's machine, the part of the gate.
+   test runs on the C3's machine, the part of the gate. Done in task 62
+   (docs/sim_net.md): the model `netdev` is a block of the machine both
+   kinds of core share, given to a part by its manifest's `SIM_BLOCKS`;
+   the run is on the C3's machine (docs/sim_net.md §8).
 5. **Task 53 depends on task 48** in the table while the text calls M10
    and M11 "dependency-free". The linker's Thumb-2 half can start on the
    Thumb backend; only its RV32 half waits for task 48. Done that way:
@@ -57,7 +60,9 @@ in that task's spec.
 6. **Task 62 on this machine.** `/dev/net/tun` is Linux's: on macOS the
    TAP tests run in a Linux VM, so they are a CI job (and a script that
    skips with a reason elsewhere, as `test/deps.sh` does without git),
-   not a part of `./test/run.sh` on the Mac.
+   not a part of `./test/run.sh` on the Mac. Done that way, and the Mac
+   runs the same client over a socket pair in lockstep with the machine
+   (`--net fd:3`, in the suite): docs/sim_net.md §3, §7.
 7. **Blobs in the tree.** Tasks 57, 60 and 64 need Espressif's
    `bootloader.bin` and archives under `vendor/esp32c3/`, with their
    licence beside them and their hashes in `mote.lock`. Done for the

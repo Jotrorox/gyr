@@ -372,6 +372,10 @@ uint32_t cms_splitmix_word(uint64_t *state);
  * console of a part whose log has no pin, docs/sim_esp.md §8); 0 without
  * the model. */
 uint32_t cms_console_bytes(struct cms *s, const uint8_t **bytes, const uint64_t **times);
+/* The simulator's network device (sim_net.c, docs/sim_net.md) and its host:
+ * spec is fd:N or tap:NAME (§3, §4); 0, or -1 after reporting. */
+extern const struct cms_periph_ops cms_netdev_ops;
+int cms_net_attach(struct cms *s, const char *spec);
 /* What the RP2 models share across their files (sim_rp2.c, sim_pio.c):
  * every pin's input as the IO bank gives it to the peripherals; whether
  * the block is held in reset (an access is then a simulator error, after

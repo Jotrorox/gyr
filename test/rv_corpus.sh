@@ -202,6 +202,13 @@ for f in $(find . -name '*.mt' | sort); do
 		echo "a [target] clock the part's PLL does not make" >>"$reasons"
 		continue
 	fi
+	if printf '%s\n' "$out" | grep -q '^fault .* from 0x6000e[0-9a-f]\{3\}, which is in no region\|^fault .* from 0x60031[0-9a-f]\{3\}, which is in no region'; then
+		# the radio's own blobs (Espressif's libphy.a and libbtbb.a, not
+		# the stub PHY) program RF and BLE-core registers no model has
+		# (docs/blob_osi.md §9, docs/beacon.md §4)
+		echo "ran up to the radio's registers (libphy.a, libbtbb.a), which no model has" >>"$reasons"
+		continue
+	fi
 	if [ "$rc" -ne 0 ] || [ "$nt" -ne 4 ] || printf '%s\n' "$out" | grep -q '^fault\|lockup\|error:\|write hook'; then
 		echo "FAIL sim $f (exit $rc)"
 		printf '%s\n' "$out" | grep -v '^\(time\|core\|stack\|clocks\|timer\|profile\) \| 0x' | head -n 8 |

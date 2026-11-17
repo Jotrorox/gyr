@@ -160,6 +160,15 @@ says `mono: bound H, which only an instance's callees use`. A
 `hal.cpu.bound(v)` that `pass_reach` already folded is not revisited: a
 handler bound only here does not change it.
 
+The callbacks the linked C objects call by name (docs/cabi.md §6) are
+rooted the same way: `pass_reach` links and roots what the program's
+extern calls pull in, but an extern call only an instance makes (a
+driver's start reached through a function over flash and RAM slices,
+the Wi-Fi gate's `join(&SSID, &PSK)`, docs/wifi.md §10) is seen here
+first, so `pass_mono` runs the link and the rooting again (`c_entries`);
+`-v` says `mono: rooted F, which C calls once an instance's extern calls
+link it`. `test/hw/esp32c3/web/web.mt` is the golden.
+
 ### Merging
 
 Two instances of the same declaration **merge** when they would be the

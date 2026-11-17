@@ -232,6 +232,14 @@ stack of main: 1092 bytes
       8  __umull         8 pushed
 ```
 
+A callback that calls an extern function that is not a leaf makes a
+cycle (callback → C → any callback): every function of it needs
+`#[recursive(max_depth = N)]`, and so does the extern declaration, whose
+stub takes the bound (`max_depth_of` in `src/stack.c`); a declaration a
+bindgen module makes cannot carry the attribute, so such a function is
+declared in an `extern "C"` block of the program's own (docs/wifi.md
+§6.2, the Wi-Fi supplicant's replies and keys).
+
 `#[c_leaf]` on an extern function (or its block) says its C code calls
 no `#[c_callback]` fn on the stack it is called on: its stub adds no
 callback below the bound, so a callback that calls such a function is not

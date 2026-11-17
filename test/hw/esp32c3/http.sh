@@ -1,0 +1,175 @@
+#!/bin/sh
+# The Phase 3 web-server gate on an ESP32-C3 (docs/wifi.md §9): the
+# concept's web server, test/hw/esp32c3/web/web.mt, joined to a WPA2-PSK
+# network by wifi.join and serving port 80 over Mote's own TCP/IP on the
+# Wi-Fi driver's frames; 64 connections from the test client
+# (test/hw/esp32c3/http_host.c, built here with cc) fetch / and /temp for
+# ten minutes, every response checked, then the server's ten-second
+# timeout is timed on each; the log is test/hw/esp32c3/http.log, which
+# test/hw/check_http.sh checks.
+#
+# The board run (a SuperMini on its USB-Serial-JTAG port, an SHT40 on
+# SDA GPIO5 and SCL GPIO6, a WPA2-PSK access point the host reaches):
+#   1. the project is copied beside itself with the network's name and
+#      passphrase in its wifi/ (MOTE_WIFI_SSID, MOTE_WIFI_PSK: never in the
+#      tree), flashed with `mote flash --monitor`, and the console read
+#      until the server says `up A.B.C.D`;
+#   2. http_host runs against that address, -n connections for -T
+#      seconds, its lines into the log behind a header;
+#   3. check_http.sh checks the log; the exit status is its.
+#
+# --dry-run, what the suite runs (no board, no radio):
+#   1. web.mt's and test/http/gate/loop.mt's serve lines are the same,
+#      and so are their pages;
+#   2. loop.mt (the same server with 64 clients over std.net's loopback)
+#      runs on the C3's simulator, its log decoded as the monitor decodes
+#      the board's, and check_http.sh checks it (-m 1: its two rounds);
+#   3. http_host builds with the compiler's warnings, runs against its own
+#      stand-in for the board on 127.0.0.1 (the same page, the JSON,
+#      keep-alive, ten seconds), and check_http.sh checks that log;
+#   4. what the board run would do is printed.
+#
+# usage: test/hw/esp32c3/http.sh [--dry-run] [-p PORT] [-T SECONDS] [-n CONNS] [-l LOG]
+#        -p PORT     the C3's USB-Serial-JTAG port (default MOTE_PORT, else /dev/ttyACM0)
+#        -T SECONDS  how long the client fetches (default 600)
+#        -n CONNS    the connections (default 64)
+#        -l LOG      the log (default test/hw/esp32c3/http.log)
+#        (MOTE: the mote binary, default ./mote; CC: the C compiler, default cc)
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+mote=${MOTE:-$root/mote}
+case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
+. "$root/test/timeout.sh"
+dry=0
+port=${MOTE_PORT:-/dev/ttyACM0}
+secs=600
+conns=64
+log=$here/http.log
+usage="usage: test/hw/esp32c3/http.sh [--dry-run] [-p PORT] [-T SECONDS] [-n CONNS] [-l LOG]"
+if [ "${1:-}" = --dry-run ]; then
+	dry=1
+	shift
+fi
+while getopts p:T:n:l: o; do
+	case $o in
+	p) port=$OPTARG ;;
+	T) secs=$OPTARG ;;
+	n) conns=$OPTARG ;;
+	l) log=$OPTARG ;;
+	*) echo "$usage" >&2; exit 2 ;;
+	esac
+done
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/motehttp.XXXXXX") || exit 2
+copy=
+trap 'rm -rf "$tmp"; [ -n "$copy" ] && rm -rf "$copy"' EXIT
+web=$here/web
+gate=$root/test/http/gate
+fail=0
+ok() { echo "ok    $*"; }
+bad() { echo "FAIL  $*"; fail=1; }
+
+# the two programs serve with the same lines, the same page
+sed -n '/^\/\/ ---- serve:/,/^\/\/ ---- end serve/p' "$web/web.mt" >"$tmp/a"
+sed -n '/^\/\/ ---- serve:/,/^\/\/ ---- end serve/p' "$gate/loop.mt" >"$tmp/b"
+if [ -s "$tmp/a" ] && cmp -s "$tmp/a" "$tmp/b"; then
+	ok "web.mt and test/http/gate/loop.mt serve with the same $(wc -l <"$tmp/a" | tr -d ' ') lines"
+else
+	bad "the serve lines of web.mt and test/http/gate/loop.mt differ"
+	diff "$tmp/a" "$tmp/b" | head -n 20
+fi
+if cmp -s "$web/index.html" "$gate/index.html"; then
+	ok "the same page, $(wc -c <"$web/index.html" | tr -d ' ') bytes"
+else
+	bad "web/index.html and test/http/gate/index.html differ"
+fi
+
+host=$tmp/http_host
+if ${CC:-cc} -std=c11 -Wall -Wextra -Wpedantic -Werror -Wshadow -Wstrict-prototypes \
+	-Wmissing-prototypes -Wformat=2 -Wvla -O2 -o "$host" "$here/http_host.c"; then
+	ok "http_host builds with the warnings"
+else
+	bad "http_host does not build"
+	exit 1
+fi
+
+if [ $dry = 1 ]; then
+	# the same server and 64 clients on the C3's simulator
+	printf 'until 20s\ni2c GPIO5 GPIO6\nsht40 0x44 25 50\n' >"$tmp/gate.sim"
+	if (cd "$gate" && bounded 900 "$mote" sim loop.mt "$tmp/gate.sim" --log "$tmp/sim.log") \
+		>"$tmp/sim.out" 2>&1; then
+		if sh "$root/test/hw/check_http.sh" -n 64 -m 1 "$tmp/sim.log" >"$tmp/check" 2>&1; then
+			ok "the simulator: $(head -n 1 "$tmp/check")"
+		else
+			bad "the simulator's log"
+			cat "$tmp/check"
+		fi
+	else
+		bad "mote sim test/http/gate/loop.mt"
+		tail -n 20 "$tmp/sim.out"
+	fi
+	# the client against its stand-in for the board
+	"$host" serve 0 "$web/index.html" 30 >"$tmp/port" 2>&1 &
+	sp=$!
+	n=0
+	while [ ! -s "$tmp/port" ] && [ $n -lt 50 ]; do
+		sleep 0.1
+		n=$((n + 1))
+	done
+	sport=$(sed -n 's/^port \([0-9]*\)$/\1/p' "$tmp/port")
+	if [ -z "$sport" ]; then
+		bad "http_host serve did not start"
+		cat "$tmp/port"
+	elif bounded 60 "$host" run 127.0.0.1 "$web/index.html" -n 64 -T 5 -p 500 -P "$sport" >"$tmp/fake.log"; then
+		if sh "$root/test/hw/check_http.sh" -n 64 -m 4 "$tmp/fake.log" >"$tmp/check" 2>&1; then
+			ok "the client against its stand-in: $(head -n 1 "$tmp/check")"
+		else
+			bad "the client's log against its stand-in"
+			cat "$tmp/check"
+		fi
+	else
+		bad "http_host run against its stand-in"
+	fi
+	kill "$sp" 2>/dev/null
+	reap "$sp" 5 >/dev/null 2>&1
+	echo "dry run: the board run copies web/ with wifi/ssid and wifi/psk from MOTE_WIFI_SSID and"
+	echo "         MOTE_WIFI_PSK, runs mote flash --monitor on $port until 'up A.B.C.D', then"
+	echo "         http_host run A.B.C.D web/index.html -n $conns -T $secs into $log, and check_http.sh"
+	exit $fail
+fi
+
+[ $fail = 0 ] || exit 2
+[ -n "${MOTE_WIFI_SSID:-}" ] && [ -n "${MOTE_WIFI_PSK:-}" ] || {
+	echo "http.sh: set MOTE_WIFI_SSID and MOTE_WIFI_PSK to the network the board joins" >&2
+	exit 2
+}
+# beside web/, so that its mote.toml's relative paths hold
+copy=$here/.web.$$
+cp -R "$web" "$copy" || exit 2
+printf '%s' "$MOTE_WIFI_SSID" >"$copy/wifi/ssid"
+printf '%s' "$MOTE_WIFI_PSK" >"$copy/wifi/psk"
+"$mote" flash "$copy" --port "$port" --monitor >"$tmp/console" 2>&1 &
+mp=$!
+n=0
+addr=
+while [ -z "$addr" ] && [ $n -lt 600 ] && kill -0 "$mp" 2>/dev/null; do
+	sleep 0.1
+	n=$((n + 1))
+	addr=$(sed -n 's/.* info  *up \([0-9.]*\)$/\1/p' "$tmp/console" | head -n 1)
+done
+if [ -z "$addr" ]; then
+	echo "http.sh: the board said no address in 60 s; its console:" >&2
+	tail -n 20 "$tmp/console" >&2
+	kill "$mp" 2>/dev/null
+	reap "$mp" 5 >/dev/null 2>&1
+	exit 2
+fi
+echo "the board is up at $addr; $conns connections for $secs s"
+{
+	echo "# board log: test/hw/esp32c3/http_host run against test/hw/esp32c3/web/web.mt on an ESP32-C3 at $addr"
+	echo "# $(date -u '+%Y-%m-%d %H:%M:%S UTC'), $("$mote" --version 2>/dev/null | head -n 1), $conns connections, $secs s, a request per connection a second"
+	bounded $((secs + 120)) "$host" run "$addr" "$web/index.html" -n "$conns" -T "$secs"
+} >"$log"
+kill "$mp" 2>/dev/null
+reap "$mp" 5 >/dev/null 2>&1
+sh "$root/test/hw/check_http.sh" -n "$conns" -m $((secs - 10)) "$log"

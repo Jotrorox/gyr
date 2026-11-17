@@ -1,4 +1,6 @@
 flash 952 of 2097152 bytes, ram 8 of 270320 bytes (+16 reserved), stack 1056 bytes from 0x20041ff0
+mote     flash 552 bytes, ram 0 bytes: the program's own, the image less the linked C objects and the blob heap
+blob     flash 396 bytes, data 4 bytes, bss 4 bytes: 3 linked C objects
    size  addr        function
     192  0x100000ba  hal.devices.rv32full.clock_init
     146  0x10000028  main

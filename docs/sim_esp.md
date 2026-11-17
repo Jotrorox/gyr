@@ -260,12 +260,14 @@ the host), INT_RAW, INT_ST, INT_ENA, INT_CLR (serial_out_recv bit 2,
 serial_in_empty bit 3). A full packet goes by itself; a byte written to
 a full packet is lost. Every other register keeps what is written
 (CONF0 resets to 0x4200, the pads on and D+ pulled up). The host's bytes
-are kept with the time each was written into the packet.
+are kept with the time each was written into the packet, the first
+65 536 of them (`J_LOG`; 4096 until task 64's gate logged more, and the
+report line says `the first 65536 kept` when more came).
 
 The script: `at TIME: usbjtag "TEXT"` (1 to 16 bytes the host sends,
 escapes as `expect uart`'s), `expect usbjtag "TEXT"` (the host got
-exactly TEXT). The report line is `USB_DEVICE tx "…" (N bytes[, N
-written and not flushed]), rx N bytes`. `cms_console_bytes` gives the
+exactly TEXT). The report line is `USB_DEVICE tx "…" (N bytes[, the
+first 65536 kept][, N written and not flushed]), rx N bytes`. `cms_console_bytes` gives the
 host's bytes with their times to whatever decodes a deferred log from the
 console (the monitor's half is a later task's).
 

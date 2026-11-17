@@ -1429,7 +1429,7 @@ const struct cms_periph_ops cms_systimer_ops = {
 
 enum {
 	J_EP1 = 0x00, J_EP1_CONF = 0x04, J_INT_RAW = 0x08, J_INT_ST = 0x0C, J_INT_ENA = 0x10,
-	J_INT_CLR = 0x14, J_WORDS = 64, J_PACKET = 64, J_LOG = 4096, J_RX = 256,
+	J_INT_CLR = 0x14, J_WORDS = 64, J_PACKET = 64, J_LOG = 65536, J_RX = 256,
 	JI_OUT_RECV = 1 << 2, JI_IN_EMPTY = 1 << 3,
 };
 
@@ -1549,6 +1549,8 @@ static void uj_report(struct cms_periph *p, FILE *out)
 	fprintf(out, "%-9s tx ", p->cfg->name);
 	simc_put_string(out, j->log, j->nlog < J_LOG ? j->nlog : J_LOG);
 	fprintf(out, " (%" PRIu32 " byte%s", j->sent, j->sent == 1 ? "" : "s");
+	if (j->sent > J_LOG)
+		fprintf(out, ", the first %d kept", J_LOG);
 	if (j->nin)
 		fprintf(out, ", %" PRIu32 " written and not flushed", j->nin);
 	fprintf(out, "), rx %" PRIu32 " byte%s\n", j->received, j->received == 1 ? "" : "s");

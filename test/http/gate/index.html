@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mote-temp</title>
+<style>
+body { font: 16px/1.4 system-ui, sans-serif; margin: 2em auto; max-width: 30em; padding: 0 1em; }
+#c { font-size: 3em; }
+</style>
+</head>
+<body>
+<h1>mote-temp</h1>
+<p><span id="c">--</span> &deg;C, reading <span id="seq">-</span></p>
+<p>Served by Mote's own TCP/IP on an ESP32-C3, from flash.</p>
+<script>
+async function tick() {
+  try {
+    const r = await fetch("/temp");
+    const j = await r.json();
+    document.getElementById("c").textContent = j.c.toFixed(2);
+    document.getElementById("seq").textContent = j.seq;
+  } catch (e) {}
+  setTimeout(tick, 2000);
+}
+tick();
+</script>
+</body>
+</html>

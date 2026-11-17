@@ -132,7 +132,7 @@ net = { connections = 16, rx = "536 B", tx = "536 B", sockets = 2, udp = "512 B"
 
 | key | `net.mem` | meaning | range | without it |
 |---|---|---|---|---|
-| `connections` | `CONNECTIONS` | TCP connections that exist at a time, in every state | 1 to 32 (`NET_MAX_CONNECTIONS`) | 4 |
+| `connections` | `CONNECTIONS` | TCP connections that exist at a time, in every state | 1 to 128 (`NET_MAX_CONNECTIONS`) | 4 |
 | `rx` | `RX` | a connection's receive ring: its largest window, and the MSS it asks for (at most 1460) | 64 B to 16384 B | 536 B |
 | `tx` | `TX` | a connection's send ring: bytes not yet acknowledged, then bytes not yet sent | 64 B to 16384 B | 536 B |
 | `sockets` | `SOCKETS` | UDP sockets | 1 to 8 (`NET_MAX_SOCKETS`) | 2 |
@@ -155,7 +155,7 @@ reports what is wrong, at mote.toml:
 | error | |
 |---|---|
 | `[memory] net must be a table, as in net = { connections = 16, rx = "536 B", tx = "536 B" }` | `test/net/cfg_shape` |
-| `[memory] net: connections must be a number from 1 to 32, not 0` (and `sockets … 1 to 8`) | `cfg_zero`, `cfg_keys` |
+| `[memory] net: connections must be a number from 1 to 128, not 0` (and `sockets … 1 to 8`) | `cfg_zero`, `cfg_keys` |
 | `[memory] net: rx must be a size from 64 B to 16384 B, as in rx = "536 B", not "16 B"` (`tx`; `udp … 64 B to 1472 B`) | `cfg_small`, `cfg_keys` |
 | `unknown key 'window' in [memory] net; expected connections, rx, tx, sockets or udp` | `cfg_keys` |
 
@@ -424,10 +424,12 @@ await net.connect(addr, port) -> Result<TcpStream, Error>   // established, or w
 await s.read(buf: &mut [u8]) -> Result<usize, Error>
     // waits until bytes are there; copies as many as fit; Ok(0): the peer closed and all was read
 s.try_read(buf) -> Result<usize, Error>          // Err(Again): nothing yet
-await s.write(data: &[u8]) -> Result<usize, Error>
+await s.write(data: &[u8]) -> Result<(), Error>
+    // all of data, waiting for room as often as it takes (std.stream's write, docs/http.md §2)
+await s.write_some(data) -> Result<usize, Error>
     // waits for room; copies what fits (at least one byte) and gives how much
 s.try_write(data) -> Result<usize, Error>        // Err(Again): no room, or the handshake still runs
-await s.write_all(data) -> Result<(), Error>     // write, as often as it takes
+await s.write_all(data) -> Result<(), Error>     // write's older name
 await s.flush() -> Result<(), Error>             // until everything written is acknowledged
 s.readable(); s.writable(); s.established(); s.state()
 s.peer_addr(); s.peer_port(); s.local_port(); s.set_nagle(on)
@@ -571,11 +573,15 @@ connections = 16, rx = "536 B", tx = "536 B" }`:
 - **The simulator's device and TAP** (the rest of task 62): implement
   `NetDevice` in a HAL module over the model's registers; `recv` must be
   cancel-safe (§4). The echo example's `net.run(…)` line is the one that
-  changes. 32 concurrent connections are `connections = 32`, the most
-  the stack has bits for, each served by a task of a `#[pool(dynamic)]`
-  (one waker for all, docs/exec.md §14.9); the fuzz is §10's table,
-  from outside.
-- **`std.http`** (task 63): `read` into and `write_all` from the task's
+  changes. 32 concurrent connections are `connections = 32`, each served
+  by a task of a `#[pool(dynamic)]` (one waker for all, docs/exec.md
+  §14.9: a static pool's instances take a ready bit each, and the full
+  executor has 32); the fuzz is §10's table, from outside. The table
+  takes up to 128 (task 64's gate serves 64, docs/wifi.md §8).
+- **`std.http`** (task 63): `read` into and `write` (all of it, std.stream's
+  contract; until task 64 `write` copied only what fit the send ring, and
+  a response longer than the ring was cut: `test/http/gate/` is the case)
+  from the task's
   buffer; `Ok(0)` is the end of the request stream; `close()` after the
   response (unread request bytes make it a reset: read to the end, or
   `shutdown()` first).

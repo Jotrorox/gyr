@@ -233,8 +233,8 @@ sha256 = "f60a6ffaca2cb10ac23bf4714e5cf469f17cb28f4cf4526789fee2c071987c83"
 
 [[blob]]
 path = "../../../../std/hal/arch/riscv/esp_osi/c/libesp_osi.a"
-size = 9098
-sha256 = "97183768f000926b368c9e77c2547c79c3c2a5a92aa27bcf55aa1ee1b1062e1b"
+size = 10696
+sha256 = "923bc8ca0eee161ed3c5a1806beb39cd8bb729b3256edfa8edb6b08698c00f8b"
 
 [[blob]]
 path = "../../../../vendor/esp32c3/libbtbb.a"

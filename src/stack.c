@@ -669,9 +669,12 @@ static struct node *unparen_(struct node *x)
 /* #[recursive(max_depth = N)]: N, or 0. */
 static uint32_t max_depth_of(const struct stack_fn *fn)
 {
-	if (!fn->ir)
+	/* a C call's stub: its extern declaration's bound on a cycle through
+	 * the C code and the callbacks it may call (docs/cabi.md §7) */
+	const struct ir_func *f = fn->ir ? fn->ir : fn->cfn;
+	if (!f || !f->fn)
 		return 0;
-	struct node *v = unparen_(named_arg(attr_of(fn->ir->fn, ATTR_RECURSIVE), "max_depth"));
+	struct node *v = unparen_(named_arg(attr_of(f->fn, ATTR_RECURSIVE), "max_depth"));
 	uint64_t n;
 	if (!v || v->kind != N_INT || int_literal(v, &n) != 0)
 		return 0;
@@ -795,8 +798,9 @@ static int stack_depths(struct ctx *c)
 			if (!p->max_depth) {
 				char text[512];
 				cycle_text(c, g, text, sizeof text);
-				span sp = fn->ir ? fn->ir->sp : (span){0, 0, 0};
-				if (fn->ir)
+				const struct ir_func *at = fn->ir ? fn->ir : fn->cfn;
+				span sp = at ? at->sp : (span){0, 0, 0};
+				if (at)
 					error_at(sp, "recursion without a bound: %s; #[recursive(max_depth = N)] tells "
 						 "mote stack how deep it goes", text);
 				else
@@ -2158,6 +2162,7 @@ int stack_analyse_thumb(struct thumb_image *img, uint32_t root, int strict)
 		struct stack_fn *d = &fns[f];
 		d->name = s->name;
 		d->ir = s->ir;
+		d->cfn = s->cfn;
 		d->kind = s->kind;
 		d->vector = s->vector;
 		d->addr = s->addr;

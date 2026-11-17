@@ -1859,7 +1859,7 @@ int cmd_size(const struct opts *o)
 				cabi_print_unsafe(&p, ir, img->clink, stdout);
 			} else if (img) {
 				thumb_print_size(img, stdout);
-				cabi_print_size(img->clink, stdout);   /* docs/link.md §8 */
+				cabi_print_objects(img->clink, stdout);   /* docs/link.md §8; its heap: docs/wifi.md §8 */
 				program_print_size(&p, stdout);
 			}
 			thumb_free(img);

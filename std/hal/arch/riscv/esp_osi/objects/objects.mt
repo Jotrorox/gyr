@@ -1,5 +1,6 @@
 // The blob OS layer's objects (docs/blob_osi.md §5): the state behind the
-// OSI table Espressif's BLE controller is given, as plain tables with no
+// OSI tables Espressif's BLE controller and Wi-Fi driver are given
+// (docs/wifi.md §3.1), as plain tables with no
 // executor, no interrupt and no C in them, so that `mote test` runs them
 // on any part. hal.arch.riscv.esp_osi holds one of each as a static and
 // turns a would-block answer into a wait on the executor.
@@ -11,8 +12,10 @@
 // ---- the blob heap: first fit over a table of blocks ----------------------
 
 // Blocks the heap is cut into at most (used and free). A split that would
-// need one more gives the whole free block instead.
-pub const HEAP_BLOCKS: usize = 96
+// need one more gives the whole free block instead. The Wi-Fi driver
+// keeps more allocations live than the BLE controller (its buffers, its
+// scan results): 256, 12 bytes each.
+pub const HEAP_BLOCKS: usize = 256
 
 // Every allocation's size and offset is a multiple of this: the largest
 // alignment of the ilp32 ABI (u64 and double).
@@ -128,6 +131,19 @@ pub fn free(h: &mut Heap, off1: u32) -> bool {
 }
 
 // The largest block a malloc could have now.
+// The size of the used block at offset off1 (alloc's offset plus one):
+// what a realloc may copy; 0 for no such block.
+pub fn block_size(h: &Heap, off1: u32) -> u32 {
+    var i: usize = 0
+    while i < h.n {
+        if h.blocks[i].used && h.blocks[i].off + 1 == off1 {
+            return h.blocks[i].size
+        }
+        i += 1
+    }
+    0
+}
+
 pub fn largest(h: &Heap) -> u32 {
     var best: u32 = 0
     var k: usize = 0
@@ -142,7 +158,7 @@ pub fn largest(h: &Heap) -> u32 {
 
 // ---- counting semaphores (mutexes are semaphores of max 1) ---------------
 
-pub const SEMS: usize = 24
+pub const SEMS: usize = 32
 
 pub struct Sem {
     pub used: bool,
@@ -270,6 +286,29 @@ pub fn queue_slot(t: &Queues, id: u32, recv: bool) -> Option<u32> {
     }
 }
 
+// The slot a send to the front writes: the one before the oldest item,
+// when there is room. queue_front_done counts it in.
+pub fn queue_front_slot(t: &Queues, id: u32) -> Option<u32> {
+    if !queue_ok(t, id) {
+        return None
+    }
+    let q = t.q[id as usize - 1]
+    if q.count == q.len { None } else { Some(q.off - 1 + (q.head + q.len - 1) % q.len * q.item) }
+}
+
+pub fn queue_front_done(t: &mut Queues, id: u32) {
+    if queue_ok(t, id) {
+        let i = id as usize - 1
+        t.q[i].head = (t.q[i].head + t.q[i].len - 1) % t.q[i].len
+        t.q[i].count += 1
+    }
+}
+
+// The items waiting in a queue (0: no such queue).
+pub fn queue_count(t: &Queues, id: u32) -> u32 {
+    if queue_ok(t, id) { t.q[id as usize - 1].count } else { 0 }
+}
+
 pub fn queue_done(t: &mut Queues, id: u32, recv: bool) {
     if !queue_ok(t, id) {
         return
@@ -283,16 +322,83 @@ pub fn queue_done(t: &mut Queues, id: u32, recv: bool) {
     }
 }
 
+// ---- event groups: 24 bits a group (FreeRTOS's), the Wi-Fi driver's -------
+
+pub const GROUPS: usize = 4
+
+pub struct Groups {
+    pub used: [bool; GROUPS],
+    pub bits: [u32; GROUPS],
+}
+
+pub const NO_GROUPS: Groups = Groups { used: [false; GROUPS], bits: [0; GROUPS] }
+
+const GROUP_BITS: u32 = 0x00FF_FFFF
+
+pub fn group_new(t: &mut Groups) -> u32 {
+    var i: usize = 0
+    while i < GROUPS {
+        if !t.used[i] {
+            t.used[i] = true
+            t.bits[i] = 0
+            return i as u32 + 1
+        }
+        i += 1
+    }
+    0
+}
+
+fn group_ok(t: &Groups, id: u32) -> bool { id >= 1 && id <= GROUPS as u32 && t.used[id as usize - 1] }
+
+pub fn group_free(t: &mut Groups, id: u32) {
+    if group_ok(t, id) {
+        t.used[id as usize - 1] = false
+    }
+}
+
+// The group's bits after or-ing `set` in and clearing `clear` (each cut
+// to the 24 a group has); 0 for no such group.
+pub fn group_change(t: &mut Groups, id: u32, set: u32, clear: u32) -> u32 {
+    if !group_ok(t, id) {
+        return 0
+    }
+    let i = id as usize - 1
+    t.bits[i] = (t.bits[i] | (set & GROUP_BITS)) & ~(clear & GROUP_BITS)
+    t.bits[i]
+}
+
+// A wait for `want` (all of them, or any) is met: the bits it saw, which
+// are cleared when `clear`; None while it is not met.
+pub fn group_take(t: &mut Groups, id: u32, want: u32, all: bool, clear: bool) -> Option<u32> {
+    if !group_ok(t, id) {
+        return Some(0)
+    }
+    let i = id as usize - 1
+    let have = t.bits[i]
+    let w = want & GROUP_BITS
+    let met = if all { have & w == w } else { have & w != 0 }
+    if !met {
+        return None
+    }
+    if clear {
+        t.bits[i] = have & ~w
+    }
+    Some(have)
+}
+
 // ---- threads: what each blob task waits for ------------------------------
 
 pub const THREADS: usize = 4
 
-// What a thread is blocked on: nothing, a semaphore, or a queue's room
-// (send) or items (recv).
+// What a thread is blocked on: nothing, a semaphore, a queue's room
+// (send) or items (recv), an event group's bits, or only its timeout
+// (a delay).
 pub const W_NONE: u8 = 0
 pub const W_SEM: u8 = 1
 pub const W_SEND: u8 = 2
 pub const W_RECV: u8 = 3
+pub const W_GROUP: u8 = 4
+pub const W_DELAY: u8 = 5
 
 pub struct Thread {
     pub used: bool,

@@ -1,5 +1,5 @@
 // mote: check
-// [memory] net: more connections and sockets than the stack has bits for,
+// [memory] net: more connections and sockets than the stack takes,
 // a key it does not have, sizes that are not sizes (docs/net.md §3). The
 // errors are in mote.toml.
 use net

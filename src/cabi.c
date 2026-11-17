@@ -635,19 +635,51 @@ static void print_heap(const struct link *L, FILE *out)
 			addr);
 }
 
-void cabi_print_size(const struct link *L, FILE *out)
+static uint32_t c_totals(const struct link *L, uint32_t tot[LINK__NREGIONS])
 {
 	uint32_t n = L ? link_nobjects(L) : 0;
-	if (!n) {
-		print_heap(L, out);
-		return;
-	}
-	uint32_t tot[LINK__NREGIONS] = {0};
+	for (int r = 0; r < LINK__NREGIONS; r++)
+		tot[r] = 0;
 	for (uint32_t i = 0; i < n; i++) {
 		struct link_object_info o;
 		link_object_info(L, i, &o);
 		for (int r = 0; r < LINK__NREGIONS; r++)
 			tot[r] += o.size[r];
+	}
+	return n;
+}
+
+void cabi_print_mote(const struct link *L, uint32_t flash, uint32_t ram, FILE *out)
+{
+	uint32_t tot[LINK__NREGIONS], n = c_totals(L, tot);
+	uint32_t heap = L ? link_heap_size(L, NULL) : 0;
+	if (!n && !heap)
+		return;
+	/* the C objects' .data is in both: its image in flash, itself in RAM */
+	uint32_t cf = tot[LINK_FLASH] + tot[LINK_DATA], cr = tot[LINK_DATA] + tot[LINK_BSS] + heap;
+	fprintf(out, "mote     flash %u bytes, ram %u bytes: the program's own, the image less the linked C "
+		"objects and the blob heap\n", flash > cf ? flash - cf : 0, ram > cr ? ram - cr : 0);
+}
+
+void cabi_print_blob(const struct link *L, FILE *out)
+{
+	uint32_t tot[LINK__NREGIONS], n = c_totals(L, tot);
+	if (n)
+		fprintf(out, "blob     flash %u bytes, data %u bytes, bss %u bytes: %u linked C object%s\n",
+			tot[LINK_FLASH], tot[LINK_DATA], tot[LINK_BSS], n, n == 1 ? "" : "s");
+	uint32_t addr = 0, heap = L ? link_heap_size(L, &addr) : 0;
+	if (heap)
+		fprintf(out, "blob     heap %u bytes of bss at 0x%08x ([c] blob_heap), for the C objects alone\n", heap,
+			addr);
+}
+
+static void print_objects(const struct link *L, FILE *out, int heap)
+{
+	uint32_t tot[LINK__NREGIONS], n = c_totals(L, tot);
+	if (!n) {
+		if (heap)
+			print_heap(L, out);
+		return;
 	}
 	fprintf(out, "linked C objects: %u, %u bytes of flash, %u of data, %u of bss\n", n, tot[LINK_FLASH],
 		tot[LINK_DATA], tot[LINK_BSS]);
@@ -657,7 +689,18 @@ void cabi_print_size(const struct link *L, FILE *out)
 		fprintf(out, "  %-32s %6u flash %6u data %6u bss\n", o.name, o.size[LINK_FLASH],
 			o.size[LINK_DATA], o.size[LINK_BSS]);
 	}
-	print_heap(L, out);
+	if (heap)
+		print_heap(L, out);
+}
+
+void cabi_print_size(const struct link *L, FILE *out)
+{
+	print_objects(L, out, 1);
+}
+
+void cabi_print_objects(const struct link *L, FILE *out)
+{
+	print_objects(L, out, 0);
 }
 
 void cabi_print_unsafe(const struct program *p, const struct ir_program *ir, const struct link *L,

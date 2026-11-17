@@ -387,7 +387,7 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				if (i + 1 >= argc)   /* mote link (docs/link.md §8) */
 					return bad_usage("missing argument for option", a);
 				if (o->nlink == OPTS_MAX_LINK)
-					return bad_usage("more than OPTS_MAX_LINK = 64 options before", a);
+					return bad_usage("more than OPTS_MAX_LINK = 160 options before", a);
 				o->link_key[o->nlink] = a;
 				o->link_val[o->nlink++] = argv[++i];
 			} else if (strcmp(a, "--accel") == 0) {   /* docs/accel.md §6 */

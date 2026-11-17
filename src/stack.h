@@ -63,6 +63,7 @@ struct stack_range {
 struct stack_fn {
 	const char *name;
 	struct ir_func *ir;
+	struct ir_func *cfn;      /* STK_CCALL: the extern "C" function its stub calls */
 	uint8_t kind;             /* enum stack_kind */
 	int vector;               /* STK_ISR: its vector */
 	uint32_t addr, size;

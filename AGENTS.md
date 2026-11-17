@@ -26,6 +26,7 @@ is the short version of the rules both of them set.
 | each data stack (proven or checked), its share of `[memory] data` and its growing arrays | `./mote size --stacks FILE` |
 | every data-stack program on the ATmega328P, the RP2040 and the RP2350, write hook on | `test/stacks/run.sh ./mote .` |
 | test/rp2040's programs on the RP2350 with their scripts, the gate built and booted through its IMAGE_DEF, and the gate's numbers (blink ≤ 400 B, echo ≤ 900 B, gate ≤ 4 KB, and ≤ 4 KB on the full executor on both parts); the corpora on the RP2350; blink on a real Pico 2 (hardware) | `sh test/rp2350/run.sh ./mote .`, `sh test/thumb_corpus.sh ./mote . rp2350`, `sh test/cm_corpus.sh ./mote . rp2350`, `test/hw/rp2350/blink.sh` |
+| the RP2350 in RISC-V mode (docs/hw.md §16): test/rp2040's programs on its Hazard3 cores, the gate's four programs against bench/gates.txt's `rv_` lines and the rv32e's sizes (`test/rp2350_riscv/sizes.txt`), the two-core gate booted from its UF2 file on both Hazard3 cores with its frames checked, the three tasks profiled; blink by copy on a Pico 2 in RISC-V mode (hardware) | `sh test/rp2350_riscv/run.sh ./mote .` (`UPDATE=1` rewrites `sizes.txt` and `test/hw/rp2350-riscv/ws2812.vcd.txt`), `test/hw/rp2350-riscv/blink.sh`, `test/hw/pico.sh rp2350-riscv` |
 | every variable-mode enum program (`Shape..`) on the ATmega328P, the RP2040 and the RP2350, write hook on | `test/enums/run.sh ./mote .` |
 | the Phase 2 gate's rehearsal: an RP2040 project with a data stack, a PIO `program`, the executor and a log, built as `gate.uf2`, booted through its second stage, flashed by copy `--dry-run`, its analyses locked (`UPDATE=1` rewrites them) | `sh test/rp2040/gate.sh ./mote .` |
 | the Phase 2 gate (docs/hw.md §14): the ws2812 driver's two-core example `std/drivers/ws2812/examples/two_cores.mt` ≤ 4 KB on both parts with a line per core, booted from its UF2 file, its frames by the decoder and `vcd.awk` (`test/hw/PART/ws2812.vcd.txt`, `UPDATE=1`), the echo, the frame log (on the RP2350 its first records those of the committed ten minutes); the same with an async core 1 (`test/drivers/ws2812/async/`: core 1 asleep ≥ 90 %); the cpu engine's and PIO's timelines compared; the IR of both builds; `check_ws2812.sh` on the committed logs / the frame log of a board (ten minutes, the strip looked at; `--dry-run`: a fake drive and the simulator's log) / a frame log checked: numbers in order, the period's window, ten minutes / the simulator's ten minutes (hours: not in the suite) | `sh test/drivers/ws2812/run.sh ./mote .`, `test/hw/ws2812.sh [--dry-run] [-P PART] [-p PORT] [-d]`, `test/hw/check_ws2812.sh [-P PART] [-m SECONDS] LOG`, `sh test/hw/ws2812.sh --dry-run -T 600 -l test/hw/rp2350/ws2812.sim.log` |
@@ -343,6 +344,11 @@ dependencies, `use drivers.x` reaching them first, the git cache, the
 the one spec of a package's `requires` and `tier`: their grammar, the
 tier presets, and the check against a manifest's `CAPS`, docs/manifest.md §17), and
 docs/manifest.md §15 of `#[reset(V)]`;
+docs/manifest.md §24.6 is the spec of a part's second core section (the
+`NAME.riscv.mt` files `[target] arch` and `--target PART-riscv` select in
+`src/module.c` and `src/driver.c`, `LAUNCH`, the RP2350's Hazard3 cores),
+and docs/hw.md §16 of the Pico 2 in RISC-V mode (`test/rp2350_riscv/`,
+`test/hw/rp2350-riscv/`);
 `docs/fmt.md` §9 is the spec of the Tier 1 buffer formatter
 (`std/fmt/write.mt`: `fmt.write`, `fmt.text`, the Writer's conversions;
 format calls, `format_call` in `src/check.c` and `fmt_piece` in

@@ -22,6 +22,7 @@ struct deps_opts {
 	int dump;       /* --deps: print the table */
 	FILE *out;      /* where the dump goes; NULL: stdout */
 	const char *family; /* the part's family: which NAME.FAMILY.mt files load (docs/manifest.md §19) */
+	const char *arch;   /* "riscv": NAME.riscv.mt files in place of NAME.mt (docs/manifest.md §24.6) */
 };
 
 struct dep {

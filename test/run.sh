@@ -175,6 +175,9 @@ if [ $# -eq 0 ]; then
 	# test/rp2040's programs and the gate on the RP2350, with the gate's
 	# numbers: blink <= 400 B, echo <= 900 B, gate <= 4 KB (docs/thumb.md §13).
 	run rp2350 sh "$root/test/rp2350/run.sh" "$OUT/mote" "$root"
+	# The RP2350's Hazard3 cores (docs/hw.md §16): the gate's programs against
+	# the rv_ lines, the two-core gate on both Hazard3 cores, rv32e's sizes.
+	run rp2350:riscv sh "$root/test/rp2350_riscv/run.sh" "$OUT/mote" "$root"
 	# The full executor on the RP2040 and the RP2350 (docs/exec.md §14.10):
 	# the three tasks in 3 KB, idle above 99 % asleep, storm, server, select.
 	run exec:full sh "$root/test/exec/full/run.sh" "$OUT/mote" "$root"

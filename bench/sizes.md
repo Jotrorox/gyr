@@ -14,17 +14,30 @@ its RP2350 (Cortex-M33) column: the line each program stays under. The lines are
 in `bench/gates.txt`, the one place of the numbers: `test/rp2350/run.sh` and
 `test/exec/full/run.sh` enforce them in the suite, and this script measures each
 program here. The RP2350 is the reference part; the RP2040 is shown beside it.
+The RISC-V column is the same programs on the RP2350's Hazard3 cores (Phase 3 task
+50, `--target rp2350-riscv`, docs/hw.md §16), against the RISC-V lines of
+`bench/gates.txt` (`test/rp2350_riscv/run.sh` enforces them); RV32E is the
+CH32V003-shaped test part `rv32e` (16 registers, no M, one core, 16 KB), sizes
+only, the blink the RP2040's (whose registers the part has).
 
-| | program | ATtiny85 | RP2040 | RP2350 | line | measured by | enforced by |
-|---|---|---:|---:|---:|---:|---|---|
-| `blink` | Blink: the LED on GPIO25 every 500 ms, flashed by copy (`test/hw/rp2350/blink`, `test/hw/rp2040/blink`) | 26 (`bench/blink.mt`; Phase 1's line, 120) | 500 | **264** | 400 | `mote size test/hw/rp2350/blink` | `test/rp2350/run.sh` |
-| `echo` | UART echo with ring buffer, on the full executor, the parts' default (`test/hw/echo`; docs/hw.md §13) | — (soft UART over USI, line 400: not built) | 1076 | **864** | 900 | `mote size test/hw/echo --target rp2350` | `test/rp2350/run.sh` |
-| `echo_micro` | the same echo on the micro executor (two cooperative tasks and one interrupt: the micro executor's kind of program) | — | 1008 | 820 | — | `mote size test/hw/echo --target rp2350 --exec micro` | — |
-| `three` | 3 cooperative tasks + 2 ISRs, on the full executor (`test/exec/full/three/three.mt`) | — (line 400, micro executor) | 2412 | **2188** | 3072 | `mote size --target rp2350 three.mt` in `test/exec/full/three` | `test/exec/full/run.sh` |
-| `gate` | WS2812 on 2 cores, 16 LEDs: the Phase 2 gate (task 42, docs/hw.md §14), the concept's two-core example `std/drivers/ws2812/examples/two_cores.mt`: core 1 drives the strip through the ws2812 driver (PIO) from the `Spsc` core 0's animate task fills and logs each frame, core 0's console task echoes UART0; per core on the RP2350: core 0 1652, core 1 840, shared 452; on the RP2040: core 0 1700, core 1 832, shared 636 | — | 3168 | **2944** | 4096 | `mote size std/drivers/ws2812/examples/two_cores.mt` | `test/rp2350/run.sh`, `test/drivers/ws2812/run.sh` |
-| `rehearsal` | the gate's first rehearsal `test/rp2040/gate` (one core, the micro executor, a data stack, a log) | — | 1876 | 1548 | 4096 | `mote size test/rp2040/gate --target rp2350` | `test/rp2350/run.sh` |
-| `rehearsal_full` | the rehearsal on the full executor | — | 2176 | 1864 | 4096 | `mote size test/rp2040/gate --target rp2350 --exec full` | `test/rp2350/run.sh` |
-| `two_cores` | the rehearsal on two cores (`test/rp2350/two_cores`, docs/cores.md §10): core 0 an animate and a console task on the full executor, core 1 driving 16 WS2812 pixels by PIO from the `Spsc` ring core 0 fills; line per core in `mote size` | — | 3048 | **2820** | 4096 | `mote size test/rp2350/two_cores --target rp2350` | `test/rp2350/run.sh` |
+| | program | ATtiny85 | RP2040 | RP2350 | RISC-V | RV32E | line | RISC-V line | measured by | enforced by |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|
+| `blink` | Blink: the LED on GPIO25 every 500 ms, flashed by copy (`test/hw/rp2350/blink`, `test/hw/rp2040/blink`) | 26 (`bench/blink.mt`; Phase 1's line, 120) | 500 | **264** | 364 | 308 | 400 | 400 | `mote size test/hw/rp2350/blink` | `test/rp2350/run.sh` |
+| `echo` | UART echo with ring buffer, on the full executor, the parts' default (`test/hw/echo`; docs/hw.md §13) | — (soft UART over USI, line 400: not built) | 1076 | **864** | 1004 | 876 | 900 | 1004 | `mote size test/hw/echo --target rp2350` | `test/rp2350/run.sh` |
+| `echo_micro` | the same echo on the micro executor (two cooperative tasks and one interrupt: the micro executor's kind of program) | — | 1008 | 820 | 940 | 876 | — | — | `mote size test/hw/echo --target rp2350 --exec micro` | — |
+| `three` | 3 cooperative tasks + 2 ISRs, on the full executor (`test/exec/full/three/three.mt`) | — (line 400, micro executor) | 2412 | **2188** | 2820 | 2852 | 3072 | 3072 | `mote size --target rp2350 three.mt` in `test/exec/full/three` | `test/exec/full/run.sh` |
+| `gate` | WS2812 on 2 cores, 16 LEDs: the Phase 2 gate (task 42, docs/hw.md §14), the concept's two-core example `std/drivers/ws2812/examples/two_cores.mt`: core 1 drives the strip through the ws2812 driver (PIO) from the `Spsc` core 0's animate task fills and logs each frame, core 0's console task echoes UART0; per core on the RP2350: core 0 1652, core 1 840, shared 452; on the RP2040: core 0 1700, core 1 832, shared 636; on the Hazard3 cores: core 0 2160, core 1 1024, shared 416 | — | 3168 | **2944** | 3600 | - | 4096 | 4096 | `mote size std/drivers/ws2812/examples/two_cores.mt` | `test/rp2350/run.sh`, `test/drivers/ws2812/run.sh` |
+| `rehearsal` | the gate's first rehearsal `test/rp2040/gate` (one core, the micro executor, a data stack, a log) | — | 1876 | 1548 | - | - | 4096 | - | `mote size test/rp2040/gate --target rp2350` | `test/rp2350/run.sh` |
+| `rehearsal_full` | the rehearsal on the full executor | — | 2176 | 1864 | - | - | 4096 | - | `mote size test/rp2040/gate --target rp2350 --exec full` | `test/rp2350/run.sh` |
+| `two_cores` | the rehearsal on two cores (`test/rp2350/two_cores`, docs/cores.md §10): core 0 an animate and a console task on the full executor, core 1 driving 16 WS2812 pixels by PIO from the `Spsc` ring core 0 fills; line per core in `mote size` | — | 3048 | **2820** | - | - | 4096 | - | `mote size test/rp2350/two_cores --target rp2350` | `test/rp2350/run.sh` |
+
+Where the Hazard3 cores' image is larger than the M33s' (one line a row):
+
+- `blink`: no load from a literal pool: each register's address is `lui` and an offset, 4 to 8 bytes where Thumb-2 loads it in 2 from a pool word the program shares; the IMAGE_DEF carries an ENTRY_POINT item (12 bytes), which an Arm image's vector table makes unnecessary.
+- `echo`: the same constants, and the trap entry, which stacks in software the registers the Cortex-M33 stacks in hardware (80 bytes against an Arm handler's none); over the concept's 900 bytes: the RISC-V line is its size until the backend closes the gap (open, docs/hw.md §16).
+- `echo_micro`: as `echo`.
+- `three`: as `echo`; the full executor's run loop and its atomics (`amoor.w` on the word around a byte, with its shift) are larger than Thumb-2's `ldrexb`/`strexb` and literal loads.
+- `gate`: as `three`, and core 1's PIO program load and the driver's pixel loop, whose register addresses are each a `lui`.
 
 ## The five bench programs against C
 
@@ -36,8 +49,8 @@ sides. The ratio is Mote / C. The notes on what makes each difference are in
 
 | program | ATtiny85 | avr-gcc | ratio | RP2040 | arm-gcc | ratio | RP2350 | m33-gcc | ratio | RV32 | rv-gcc | ratio | no C | rv-gcc | ratio | no Zb | rv-gcc | ratio | RV32E | rv-gcc | ratio |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| blink | 26 | 80 | 0.33 | 244 | 300 | 0.81 | 264 | 276 | 0.96 | 340 | 264 | 1.29 | 392 | 352 | 1.11 | 340 | 266 | 1.28 | 344 | 270 | 1.27 |
-| counter | 30 | 80 | 0.38 | 256 | 332 | 0.77 | 264 | 296 | 0.89 | 360 | 274 | 1.31 | 424 | 376 | 1.13 | 360 | 276 | 1.30 | 364 | 280 | 1.30 |
-| uart | 114 | 162 | 0.70 | 366 | 442 | 0.83 | 382 | 394 | 0.97 | 518 | 438 | 1.18 | 618 | 598 | 1.03 | 514 | 442 | 1.16 | 538 | 434 | 1.24 |
-| checksum | 76 | 120 | 0.63 | 304 | 384 | 0.79 | 316 | 340 | 0.93 | 424 | 324 | 1.31 | 496 | 432 | 1.15 | 424 | 328 | 1.29 | 428 | 332 | 1.29 |
-| debounce | 34 | 90 | 0.38 | 292 | 356 | 0.82 | 308 | 308 | 1.00 | 416 | 312 | 1.33 | 488 | 428 | 1.14 | 416 | 314 | 1.32 | 420 | 318 | 1.32 |
+| blink | 26 | 80 | 0.33 | 244 | 300 | 0.81 | 264 | 276 | 0.96 | 304 | 264 | 1.15 | 360 | 352 | 1.02 | 308 | 266 | 1.16 | 312 | 270 | 1.16 |
+| counter | 30 | 80 | 0.38 | 256 | 332 | 0.77 | 264 | 296 | 0.89 | 324 | 274 | 1.18 | 392 | 376 | 1.04 | 328 | 276 | 1.19 | 332 | 280 | 1.19 |
+| uart | 114 | 162 | 0.70 | 366 | 442 | 0.83 | 382 | 394 | 0.97 | 478 | 438 | 1.09 | 582 | 598 | 0.97 | 478 | 442 | 1.08 | 502 | 434 | 1.16 |
+| checksum | 76 | 120 | 0.63 | 304 | 384 | 0.79 | 316 | 340 | 0.93 | 388 | 324 | 1.20 | 464 | 432 | 1.07 | 392 | 328 | 1.20 | 396 | 332 | 1.19 |
+| debounce | 34 | 90 | 0.38 | 292 | 356 | 0.82 | 308 | 308 | 1.00 | 372 | 312 | 1.19 | 448 | 428 | 1.05 | 376 | 314 | 1.20 | 380 | 318 | 1.19 |

@@ -1156,3 +1156,66 @@ come back, or blinks, is diagnosed against them:
   the FPU's lazy stacking against the real core;
 - the host's side: macOS's mount latency and its jitter, and the volume
   name it mounts the drive under.
+
+## 16. The Pico 2 in RISC-V mode (Phase 3 tasks 49 and 50)
+
+The same board and programs on the RP2350's Hazard3 cores: the RISC-V
+core section of the RP2350's manifest (docs/manifest.md §24.6, `--target
+rp2350-riscv` or `[target] arch = "riscv"`), the RV32 backend
+(docs/rv32.md, with IMAGE_DEF after the startup, core blocks and
+Hazard3's hints), the UF2 family 0xE48BFF5A (docs/flash.md §9), and the
+simulator's two Hazard3 cores booted through the IMAGE_DEF
+(docs/sim_rp2.md §2.2).
+
+**The programs**: `test/hw/rp2350-riscv/blink` (test/hw/rp2350/blink's
+program, its mote.toml with `arch = "riscv"`; its golden is the dry run
+of `mote flash`: the bar, the UF2 block table with the RISC-V family,
+the copy to `test/flash/rp2350drive`; `blink.run.sim` runs it through the
+boot ROM's IMAGE_DEF start with the Arm build's windows), `test/hw/echo`,
+`test/exec/full/three/three.mt` and the gate,
+`std/drivers/ws2812/examples/two_cores.mt`, unchanged.
+
+**The scripts**: the Phase 2 ones take the part `rp2350-riscv` beside
+`rp2350` and `rp2040`, one line of their part list each, and nothing else
+changed: `test/hw/pico.sh [--dry-run] rp2350-riscv` (its sizes against
+the `rv_` lines of `bench/gates.txt`), `test/hw/echo.sh -P rp2350-riscv`,
+`test/hw/ws2812.sh -P rp2350-riscv`, `test/hw/check_ws2812.sh -P
+rp2350-riscv`; `test/hw/rp2350-riscv/blink.sh` is test/hw/rp2350/blink.sh
+for the project, appending to `test/hw/rp2350-riscv/blink.board.log`.
+Their dry runs are in the suite: `test/hw_pico.sh` runs `pico.sh --dry-run
+rp2350-riscv` (blink by copy to a fake drive, the echo flashed and
+checked against `echo_host fake` on a pseudo-terminal, the gate's frame
+log from the simulator through `check_ws2812.sh`), `test/uf2.sh` runs
+`blink.sh -y` on a fake RP2350 drive and boots its UF2 file in the
+simulator.
+
+**What `test/rp2350_riscv/run.sh` measures** (in the suite): test/rp2040's
+programs with their scripts on the Hazard3 cores; the four gate
+programs' flash against the `rv_` lines, locked in
+`test/rp2350_riscv/sizes.txt`; the gate as a UF2 file booted on two
+Hazard3 cores (the echo, frame 0 decoded and every time in the WS2812
+windows, the frame log, `vcd.awk`'s summary locked in
+`test/hw/rp2350-riscv/ws2812.vcd.txt`, 200 ms of `--log` through
+`check_ws2812.sh`), and with an executor on core 1 (its interrupts on its
+own Xh3irq, asleep at least 90 %); the three tasks profiled and the idle
+test asleep above 99 %; the same programs on the CH32V003-shaped `rv32e`
+(sizes only, each run in the simulator; the two-core gate refused there).
+`bench/size.sh` puts the numbers in `bench/sizes.md`'s RISC-V and RV32E
+columns, with a line a row on why RISC-V is larger.
+
+**The budgets** (the concept's RP2350 column): blink 400, three 3072 and
+the gate 4096 are met on the Hazard3 cores; the echo is not yet (its
+`rv_echo` line is its size, 1004 bytes against 900): every register
+address is `lui` and an offset where Thumb-2 shares literal-pool words,
+and the trap entry stacks in software what the M33 stacks in hardware.
+The backend's size work that task 50 did to get here — the io store chain
+as one indexed store, the trap entry stacking only what its handlers
+write and testing few sources one by one, constant SRAM addresses at
+their uses, t2 kept across block starts and one-block loops, a byte's
+or/and as one AMO — is docs/rv32.md §4, §6.2, §6.4, §6.5, §6.9.
+
+**Open, a board away**: `test/hw/rp2350-riscv/blink.sh` (blink by copy on
+a Pico 2), `test/hw/pico.sh -w PORT rp2350-riscv` (the echo log and the
+ten-minute frame log), whose logs go under `test/hw/rp2350-riscv/`. As
+docs/phase3.md §3 says, run them on the Arm cores first. The simulator's
+part of each is in the suite; no board log is committed.

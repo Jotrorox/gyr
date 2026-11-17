@@ -183,9 +183,30 @@ void rv_emit_init(struct thumb *T, struct thumb_fn *init)
 		rv_csr(T, RV_CSRRS, X_ZERO, T0, RV_CSR_MIE, 0);
 		rv_csr(T, RV_CSRRSI, X_ZERO, 0, RV_CSR_MSTATUS, 8);
 	}
-	(void)rv;
 	if (T->init_hook != UINT32_MAX)
 		rv_call(T, T->init_hook);
+	/* The other cores (docs/cores.md §6, docs/rv32.md §10): every static
+	 * is in place, so each core block's entry part is started by the
+	 * manifest's start method with the trap entry (mtvec's value: the
+	 * "vector table" of the handshake), the core's stack (LAUNCH.stacks)
+	 * and its entry. */
+	static const char *const core_names[4] = {"__core0", "__core1", "__core2", "__core3"};
+	for (uint32_t k = 1; k < 4 && T->launch_hook != UINT32_MAX; k++) {
+		if (T->core_sym[k] == UINT32_MAX || k >= T->m->rvlaunch.nstacks)
+			continue;
+		struct thumb_fn *c = thumb_part(T, core_names[k], THF_CORE);
+		uint32_t idx = thumb_part_index(T, c);
+		img->core_part[k] = idx;
+		img->core_top[k] = T->m->rvlaunch.stacks[k];
+		if (R->irq_sym != UINT32_MAX)
+			rv_la(T, A0, R->irq_sym, 0);
+		else
+			rv_li(T, A0, img->base);
+		rv_li(T, A1, img->core_top[k]);
+		rv_la(T, A2, thumb_sym(T, TS_FN, idx), 0);
+		rv_call(T, T->launch_hook);
+	}
+	(void)rv;
 	if (!T->main_never) {
 		uint32_t l = thumb_label(T);
 		rv_call(T, T->fn_sym[img->fns[T->main_fn].ir->mark]);
@@ -194,7 +215,43 @@ void rv_emit_init(struct thumb *T, struct thumb_fn *init)
 		E(RV_EBREAK, 0, 0, 0, 0);
 		rv_j(T, l);
 	}
-	/* fn main() -> never follows the startup, which falls into it */
+	/* fn main() -> never follows the startup, which falls into it; over
+	 * the IMAGE_DEF block, which comes between them, it jumps */
+	if (T->main_never && R->imagedef_part != UINT32_MAX)
+		rv_jsym(T, T->fn_sym[img->fns[T->main_fn].ir->mark]);
+	if (R->imagedef_part != UINT32_MAX) {
+		struct thumb_fn *b = &img->fns[R->imagedef_part], *was = T->cur;
+		T->cur = b;
+		for (uint32_t k = 0; k < T->m->imagedef.nwords; k++) {
+			struct thumb_mi *w = thumb_mi(T, TK_WORD);
+			w->target = UINT32_MAX;
+			w->imm = (int32_t)T->m->imagedef.words[k];
+		}
+		img->imagedef_words = T->m->imagedef.nwords;
+		T->cur = was;
+	}
+	/* Each core's entry: the trap entry and its interrupts on when its
+	 * program binds a vector, its block, and asleep should the block end. */
+	for (uint32_t k = 1; k < 4; k++) {
+		if (!img->core_part[k])
+			continue;
+		T->cur = &img->fns[img->core_part[k]];
+		int own = 0;
+		for (uint32_t v = 0; v < T->ir->nvectors; v++)
+			own |= T->ir->vectors[v].fn && (T->ir->vectors[v].fn->core & 3) == k;
+		if (own) {
+			rv_la(T, T0, R->irq_sym, 0);
+			rv_csr(T, RV_CSRRW, X_ZERO, T0, RV_CSR_MTVEC, 0);
+			rv_li(T, T0, RV_MIP_MEIP);
+			rv_csr(T, RV_CSRRS, X_ZERO, T0, RV_CSR_MIE, 0);
+			rv_csr(T, RV_CSRRSI, X_ZERO, 0, RV_CSR_MSTATUS, 8);
+		}
+		rv_call(T, T->core_sym[k]);
+		uint32_t l = thumb_label(T);
+		rv_place(T, l);
+		E(RV_WFI, 0, 0, 0, 0);
+		rv_j(T, l);
+	}
 }
 
 /* ---- the delay (docs/rv32.md §6.8) -------------------------------------------------- */
@@ -662,23 +719,175 @@ static void emit_trap(struct thumb *T)
  * times its number, which indexes the jump table of the manifest's
  * interrupts; each handler returns to the loop. Anything else (an
  * exception, an interrupt nothing binds) stops in __bad_trap. */
+/* The registers the bound handlers and everything they call may write
+ * (bit x), the parts' code being there; ~0 when some part it reaches is
+ * not (docs/rv32.md §4). A worklist over the parts, each once. */
+static uint32_t handlers_write(struct thumb *T)
+{
+	const struct ir_program *ir = T->ir;
+	struct thumb_image *img = T->img;
+	arena a = {0};
+	uint32_t *work = arena_alloc(&a, (img->nfns + 1) * sizeof *work), n = 0, w = 0;
+	uint8_t *seen = arena_alloc(&a, img->nfns + 1);
+	memset(seen, 0, img->nfns + 1);
+	for (uint32_t v = 0; v < ir->nvectors; v++) {
+		const struct ir_func *h = ir->vectors[v].fn;
+		if (!h)
+			continue;
+		uint32_t s = T->fn_sym[h->mark], p = T->syms[s].idx;
+		if (!seen[p]) {
+			seen[p] = 1;
+			work[n++] = p;
+		}
+	}
+	while (w < n && w != UINT32_MAX) {
+		const struct thumb_fn *f = &img->fns[work[w++]];
+		if (!f->nmi) {
+			w = UINT32_MAX;
+			break;
+		}
+		for (uint32_t k = 0; k < f->nmi; k++) {
+			const struct thumb_mi *m = &f->mi[k];
+			if (m->kind == TK_OP || m->kind == TK_LIT)
+				T->rvx->irq_written |= 1u << (m->rd & 31);
+			if (m->kind == TK_B && m->target == UINT32_MAX) {   /* a tail jump to a part */
+				const struct thumb_sym *y = &T->syms[(uint32_t)m->imm];
+				if (y->kind != TS_FN) {
+					w = UINT32_MAX;
+					break;
+				}
+				if (!seen[y->idx]) {
+					seen[y->idx] = 1;
+					work[n++] = y->idx;
+				}
+				continue;
+			}
+			if (m->kind != TK_BL)
+				continue;
+			T->rvx->irq_written |= 1u << X_RA;
+			const struct thumb_sym *y = &T->syms[m->target];
+			if (y->kind != TS_FN) {
+				w = UINT32_MAX;
+				break;
+			}
+			if (!seen[y->idx]) {
+				seen[y->idx] = 1;
+				work[n++] = y->idx;
+			}
+		}
+	}
+	arena_free(&a);
+	return w == UINT32_MAX ? ~0u : T->rvx->irq_written;
+}
+
 static void emit_irq(struct thumb *T, struct thumb_fn *fn)
 {
 	struct rv32 *R = T->rvx;
 	const struct ir_program *ir = T->ir;
-	static const uint8_t saved[] = {X_RA, X_T0, X_T1, X_T2, X_A0, X_A1, X_A2, X_A3, X_A4, X_A5, X_GP, X_TP,
-					X_A6, X_A7, X_T3, X_T4, X_T5, X_T6};
-	uint32_t ns = R->e ? 12 : 18, F = R->irq_frame;
+	static const uint8_t all[] = {X_RA, X_T0, X_T1, X_T2, X_A0, X_A1, X_A2, X_A3, X_A4, X_A5, X_GP, X_TP,
+				      X_A6, X_A7, X_T3, X_T4, X_T5, X_T6};
+	/* what it stacks: of the registers a call may change (and the code
+	 * generator's gp and tp), those the handlers write and its own ra,
+	 * t0, t1, a0, a1; in a frame that keeps sp 16-byte aligned (4 on
+	 * RV32E) */
+	R->irq_written = 0;
+	uint32_t wr = handlers_write(T) | 1u << X_RA | 1u << X_T0 | 1u << X_T1 | 1u << X_A0 | 1u << X_A1;
+	uint8_t saved[18];
+	uint32_t ns = 0;
+	for (uint32_t k = 0; k < (R->e ? 12u : 18u); k++)
+		if (wr >> all[k] & 1)
+			saved[ns++] = all[k];
+	R->irq_frame = R->e ? 4 * ns : (4 * ns + 15) & ~15u;
+	uint32_t F = R->irq_frame;
 	uint32_t loop = thumb_label(T), out = thumb_label(T), table = thumb_label(T), bad = thumb_label(T);
 	E(RV_ADDI, X_SP, X_SP, 0, -(int32_t)F);
 	for (uint32_t k = 0; k < ns; k++)
 		E(RV_SW, 0, X_SP, saved[k], 4 * k);
+	/* an interrupt (mcause bit 31): the external one, the only one mie
+	 * enables (§3); an exception has the bit clear */
 	rv_csr(T, RV_CSRRS, A0, X_ZERO, RV_CSR_MCAUSE, 0);
-	rv_li(T, A1, RV_CAUSE_IRQ | 11);
-	rv_b(T, RV_BNE, A0, A1, bad);
+	rv_b(T, RV_BGE, A0, X_ZERO, bad);
 	rv_place(T, loop);
 	rv_csr(T, RV_CSRRSI, A0, 0, RV_CSR_MEINEXT, 1);   /* the next request, and meicontext updated */
 	rv_b(T, RV_BLT, A0, X_ZERO, out);                   /* noirq */
+	uint32_t top = 0, nb = 0;
+	for (uint32_t v = 0; v < ir->nvectors; v++)
+		if (ir->vectors[v].fn && ir->vectors[v].number >= 1 && (uint32_t)ir->vectors[v].number - 1 >= top)
+			top = (uint32_t)ir->vectors[v].number;
+	for (uint32_t n = 0; n < top; n++) {
+		int any = 0;
+		for (uint32_t v = 0; v < ir->nvectors; v++)
+			any |= ir->vectors[v].fn && ir->vectors[v].number == (int)(1 + n);
+		nb += (uint32_t)any;
+	}
+	/* Few sources, far apart: a test per bound source instead of the
+	 * table (docs/rv32.md §4), 12 bytes each against 4 per source up to
+	 * the last bound one */
+	if (!R->irq_full && nb && nb <= 4 && 14 * nb + 4 < 4 * top + 12) {
+		for (uint32_t n = 0; n < top; n++) {
+			uint32_t by[4] = {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX}, at[4], ncore = 0, one = 0;
+			for (uint32_t v = 0; v < ir->nvectors; v++)
+				if (ir->vectors[v].fn && ir->vectors[v].number == (int)(1 + n)) {
+					uint32_t c = ir->vectors[v].fn->core & 3;
+					ncore += by[c] == UINT32_MAX;
+					by[c] = T->fn_sym[ir->vectors[v].fn->mark];
+					one = c;
+				}
+			if (!ncore)
+				continue;
+			int lastone = 1;   /* the last bound source fails to bad itself */
+			for (uint32_t v = 0; v < ir->nvectors; v++)
+				lastone &= !(ir->vectors[v].fn && ir->vectors[v].number > (int)(1 + n));
+			uint32_t next = lastone ? bad : thumb_label(T);
+			if (n) {
+				rv_li(T, T0, 4 * n);
+				rv_b(T, RV_BNE, A0, T0, next);
+			} else {
+				rv_b(T, RV_BNE, A0, X_ZERO, next);
+			}
+			if (ncore == 1) {
+				rv_call(T, by[one]);
+				rv_j(T, loop);
+			} else {
+				/* a source both programs bind: the core that took it
+				 * (mhartid) chooses the handler (docs/rv32.md §10) */
+				rv_csr(T, RV_CSRRS, T1, X_ZERO, RV_CSR_MHARTID, 0);
+				for (uint32_t c = 1; c < 4; c++) {
+					if (by[c] == UINT32_MAX)
+						continue;
+					at[c] = thumb_label(T);
+					E(RV_ADDI, T0, X_ZERO, 0, (int32_t)c);
+					rv_b(T, RV_BEQ, T1, T0, at[c]);
+				}
+				if (by[0] != UINT32_MAX) {
+					rv_call(T, by[0]);
+					rv_j(T, loop);
+				} else {
+					rv_j(T, bad);
+				}
+				for (uint32_t c = 1; c < 4; c++) {
+					if (by[c] == UINT32_MAX)
+						continue;
+					rv_place(T, at[c]);
+					rv_call(T, by[c]);
+					rv_j(T, loop);
+				}
+			}
+			if (!lastone)
+				rv_place(T, next);
+		}
+		rv_place(T, out);
+		for (uint32_t k = 0; k < ns; k++)
+			E(RV_LW, saved[k], X_SP, 0, 4 * k);
+		E(RV_ADDI, X_SP, X_SP, 0, (int32_t)F);
+		E(RV_MRET, 0, 0, 0, 0);
+		rv_place(T, bad);
+		E(RV_EBREAK, 0, 0, 0, 0);
+		rv_j(T, bad);
+		(void)table;
+		(void)fn;
+		return;
+	}
 	{
 		struct thumb_mi *m = thumb_mi(T, TK_LIT);        /* the table's address */
 		m->rd = A1;
@@ -708,15 +917,31 @@ static void emit_irq(struct thumb *T, struct thumb_fn *fn)
 		last = T->m->nvectors - 2;
 	rv_place(T, table);
 	uint32_t far[64], nfar = 0;   /* handlers in SRAM (#[ram]), beyond a jal's reach */
+	uint32_t disp[64], ndisp = 0; /* sources two programs bind: label, source */
 	for (uint32_t n = 0; n <= last; n++) {
 		const struct ir_func *h = NULL;
+		unsigned cores = 0;
 		for (uint32_t v = 0; v < ir->nvectors; v++)
-			if (ir->vectors[v].fn && ir->vectors[v].number == (int)(1 + n))
+			if (ir->vectors[v].fn && ir->vectors[v].number == (int)(1 + n)) {
 				h = ir->vectors[v].fn;
+				cores |= 1u << (h->core & 3);
+			}
 		struct thumb_mi *m = thumb_mi(T, TK_B);
 		m->op = RV_JAL;
 		m->flags = 2;   /* a table entry: always the 4-byte jal */
-		if (h && (h->flags & IRF_RAM) && nfar == sizeof far / sizeof *far) {
+		if (cores & (cores - 1)) {
+			/* a source both programs bind: to a stub that asks which
+			 * core took it (docs/rv32.md §10) */
+			if (ndisp == sizeof disp / sizeof *disp) {
+				error_at(h->sp, "the trap entry dispatches at most 32 sources by core");
+				T->errors++;
+				m->target = bad;
+				continue;
+			}
+			m->target = thumb_label(T);
+			disp[ndisp++] = m->target;
+			disp[ndisp++] = n;
+		} else if (h && (h->flags & IRF_RAM) && nfar == sizeof far / sizeof *far) {
 			error_at(h->sp, "#[ram] #[isr] %s: the trap entry reaches at most 32 handlers in SRAM through "
 				 "its veneers", h->name);
 			T->errors++;
@@ -737,6 +962,36 @@ static void emit_irq(struct thumb *T, struct thumb_fn *fn)
 		rv_la(T, T0, far[k + 1], 0);
 		E(RV_JALR, X_ZERO, T0, 0, 0);
 	}
+	/* each dispatch: mhartid (the core's number, docs/sim_rv32.md §5),
+	 * then a tail jump to that core's handler, which returns to the loop
+	 * through ra as a table entry's does:
+	 *     csrrs t0, mhartid, zero ; addi t1, zero, 1 ; beq t0, t1, 1f ;
+	 *     jal zero, h0 ; 1: jal zero, h1 */
+	for (uint32_t k = 0; k + 1 < ndisp; k += 2) {
+		rv_place(T, disp[k]);
+		uint32_t by[4] = {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX}, at[4];
+		for (uint32_t v = 0; v < ir->nvectors; v++)
+			if (ir->vectors[v].fn && ir->vectors[v].number == (int)(1 + disp[k + 1]))
+				by[ir->vectors[v].fn->core & 3] = T->fn_sym[ir->vectors[v].fn->mark];
+		rv_csr(T, RV_CSRRS, T0, X_ZERO, RV_CSR_MHARTID, 0);
+		for (uint32_t c = 1; c < 4; c++) {
+			if (by[c] == UINT32_MAX)
+				continue;
+			at[c] = thumb_label(T);
+			E(RV_ADDI, T1, X_ZERO, 0, (int32_t)c);
+			rv_b(T, RV_BEQ, T0, T1, at[c]);
+		}
+		if (by[0] != UINT32_MAX)
+			rv_jsym(T, by[0]);
+		else
+			rv_j(T, bad);
+		for (uint32_t c = 1; c < 4; c++) {
+			if (by[c] == UINT32_MAX)
+				continue;
+			rv_place(T, at[c]);
+			rv_jsym(T, by[c]);
+		}
+	}
 	(void)fn;
 }
 
@@ -755,6 +1010,18 @@ void rv_emit_runtime(struct thumb *T)
 			if (fn->kind == THF_HELPER) {
 				emit_helper(T, fn->vector);
 			} else if (fn->vector == -200) {
+				/* the trap entry last: it stacks what the handlers'
+				 * code writes, helpers included */
+				int other = 0;
+				for (uint32_t j = 0; j < T->img->nfns; j++) {
+					const struct thumb_fn *o = &T->img->fns[j];
+					other |= j != i && !o->nmi && (o->kind == THF_HELPER || o->kind == THF_RUNTIME) &&
+						 o->vector != -1;
+				}
+				if (other) {
+					more = 1;
+					continue;
+				}
 				emit_irq(T, fn);
 			} else if (fn->vector == -2) {
 				emit_trap(T);

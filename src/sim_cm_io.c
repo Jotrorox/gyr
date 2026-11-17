@@ -975,7 +975,10 @@ void cms_report(struct cms *s, FILE *out)
 		fprintf(out, "boot      the boot ROM's start: the second stage's CRC-32 0x%08" PRIx32 " checked, "
 			"%" PRIu32 " bytes copied to 0x%08" PRIx32 " and called with lr 0\n", s->stage2_crc,
 			s->m.stage2_size, s->m.stage2_load);
-	if (s->imagedef)
+	if (s->imagedef && s->core[0].rv)
+		fprintf(out, "boot      the boot ROM's start: the IMAGE_DEF at 0x%08" PRIx32 " of a RISC-V image, "
+			"entered at 0x%08" PRIx32 "\n", s->imagedef, s->imagedef_pc);
+	else if (s->imagedef)
 		fprintf(out, "boot      the boot ROM's start: the IMAGE_DEF at 0x%08" PRIx32 ", entered through the "
 			"vector table at 0x%08" PRIx32 "\n", s->imagedef, s->core[0].vtor);
 	for (int k = 1; k < s->m.ncores; k++) {

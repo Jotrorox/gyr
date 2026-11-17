@@ -1242,6 +1242,86 @@ without `m`, `RV_ZB`), the controller and the cycle table of `RISCV`,
 and the memory map, blocks and pins as for a Cortex-M part (docs/sim_rp2.md
 §2).
 
+### 24.6 A second core section: the RP2350's Hazard3 cores (task 49)
+
+A part whose silicon starts either of two kinds of core (the RP2350:
+two Cortex-M33s or two Hazard3s, chosen by the IMAGE_DEF the boot ROM
+finds, datasheet §5.9.3) has one manifest with a **core section per
+architecture**. Its directory holds the files every program of the part
+loads (`manifest.mt`: the memory map, the blocks, the pins, the clock
+tree, the HAL's hooks; `regs.mt`) and a file per core section: `core.mt`
+for the default one, `core.riscv.mt` for the RISC-V one. `[target] arch
+= "riscv"` in mote.toml (`"arm"` names the default) or, on the command
+line, `--target PART-riscv` selects it: the module loader loads every
+`NAME.riscv.mt` of the program's modules in place of the `NAME.mt` beside
+it (`src/module.c`, `arch_wanted`; the program's `arch`, `deps_opts.arch`)
+and skips them otherwise. The arch is read before anything is loaded from
+`--target`, and from mote.toml after the first load, which loads the
+program again when it differs (`front_end` in `src/driver.c`). The
+manifest pass checks the choice against what it read: `[target] arch is
+"riscv", and the P's manifest describes a core of arch A (it has no
+NAME.riscv.mt beside its files, …)`, and the same for `"arm"` on a part
+whose DEVICE is no Arm one. `[target] arch` is `"arm"` or `"riscv"`, else
+an error at the value.
+
+`std/hal/devices/rp2350/core.riscv.mt` (DEVICE.name `"rp2350-riscv"`, the
+name the command line gives it, so tools and messages tell the two
+apart):
+
+| item | what it says |
+|---|---|
+| `DEVICE` | `Arch.Rv32`; the RP2350's clocks, memories and I/O space |
+| `CAPS` | core.mt's less `fpu32`: the Hazard3 cores have no FPU |
+| `RISCV` | `rv32imac_zba_zbb_zbs_zbkb`, atomics native, `xh3irq`, mtvec aligned to 4, boot 0x10000000, stack 0x20082000 (SCRATCH_Y's top, core.mt's CORTEX.stacks[0]), timing `hazard3` |
+| `LAUNCH` | `Launch { method: "sio-fifo", stacks: [0x20082000, 0x20081000] }`: below |
+| `IRQ_ENABLES`, `RESET` | the NVIC's ISER and ICER words (§24.4); the watchdog's CTRL.TRIGGER through its set alias, 0x400DA000 ← 0x80000000 |
+| `VECTORS` | `"RESET"` and the 52 interrupts of datasheet §3.2 by core.mt's names: source n is VECTORS[1 + n], core.mt's VECTORS[15 + n] |
+| `EXECUTORS` | SPARE_IRQ_1 and SPARE_IRQ_0, read and not checked (§24.4) |
+| `Wake` constants | after their vectors, as core.mt's less PENDSV and SYSTICK |
+| `IMAGE_DEF` | the start marker, IMAGE_TYPE EXE \| Secure \| RISC-V (EXE_CPU 1, bits 8..10) \| RP2350, an ENTRY_POINT item (0x44, 3 words: the PC RISCV.boot and the sp RISCV.stack), LAST of 4 words, the link, the end marker |
+| `UF2` | family 0xE48BFF5A (rp2350-riscv), Board-ID and drive RP2350 |
+
+What it leaves out: `CORTEX` and `SWD` (a probe flashes and debugs the
+Arm cores; docs/flash.md §10 is not extended to the RISC-V debug module);
+its `fn rom_bootsel()` returns at once, as on a part whose ROM lacks the
+function (the RV32 backend makes no boot ROM calls, docs/rv32.md §10), so
+`hal.power.bootsel()` does not reboot into USB boot on the Hazard3 cores. Everything else —
+the SIO, GPIO, TIMER0, UART0/1, the PIO blocks, DMA, the clock tree,
+CORE_VECTORS and CORE_NUMBER, the HAL's hooks — is manifest.mt's, the
+same text for both core sections: the Hazard3 cores see the bus as the
+M33s do (datasheet §3.8), their Xh3irq has the same 52 interrupts in the
+same order, and the HAL's NVIC writes become Xh3irq's through
+IRQ_ENABLES.
+
+**`LAUNCH`** (`hal.device.Launch { method, stacks }`, read by
+`read_launch` into `manifest.rvlaunch`): what CORTEX.launch and
+CORTEX.stacks say of a Cortex-M part, for a RISC-V part with more than
+one core: the start method (`"sio-fifo"`, which the manifest implements
+as `fn core_launch`, docs/cores.md §6) and each core's initial sp, core
+0's first. A core block on a RISC-V part needs it (`the P's manifest
+gives core N no start method (LAUNCH, …)`, `… no stack …`). The checks:
+`LAUNCH is a RISC-V part's start method and its cores' stacks, a Launch,
+beside RISCV …`, `LAUNCH.method is "sio-fifo", not "X"`, `LAUNCH.stacks[k]
+0x… is no 16-byte aligned stack top in a RAM region of MEMORY`,
+`LAUNCH.stacks[0] 0x… is core 0's, which RISCV.stack says is 0x…`,
+`LAUNCH.stacks gives N stacks for the M cores of CAPS.cores`, and at most
+`MF_MAX_STACKS` = 4. `--manifest` prints it under `riscv` (`launch`,
+`stacks`).
+
+**IMAGE_DEF on a RISC-V part** (§20.2): the RV32 backend puts the block
+right after `__reset` (docs/rv32.md §2); `IMAGE_DEF needs CORTEX or
+RISCV`. On RISC-V the boot ROM's default entry is not the vector table's,
+so the block carries ENTRY_POINT. **CORE_VECTORS** (§23) names external
+interrupts from VECTORS[1] on a RISC-V part (VECTORS[15] on a Cortex-M
+one).
+
+**The tools.** `mote device list` lists the core section as a part of its
+own (`rp2350-riscv`); `mote flash` finds a UF2 file's part among both
+core sections by its family, and copies to the same RP2350 drive
+(docs/flash.md §9.2); `mote sim` builds the machine of the core section
+(two Hazard3 cores on the RP2350's blocks, §24.5) and boots it through
+the IMAGE_DEF (docs/sim_rp2.md §2.2).
+
 ## 27. Accelerator engines: `ACCEL` (task 65)
 
 `ACCEL: [Accel; N]` (`hal.device.Accel { name, engine }`, at most

@@ -506,6 +506,22 @@ static void toml_target_key(struct toml *t, struct ct_project *pr)
 		toml_eol(t, "target");
 		return;
 	}
+	if (!strcmp(key, "arch")) {
+		/* the part's core section (docs/manifest.md §24.6): the driver
+		 * reads it before the program is loaded again */
+		char v[16];
+		uint32_t va = t->i;
+		if (toml_str_value(t, v, sizeof v, "target", "arch", "\"arm\" or \"riscv\"") != 0)
+			return;
+		if (strcmp(v, "arm") && strcmp(v, "riscv")) {
+			error_at(tspan(t, va, t->i), "[target] arch must be \"arm\" or \"riscv\" (the "
+				 "core section of the part's manifest), not \"%s\"", v);
+			t->errors++;
+			return;
+		}
+		toml_eol(t, "target");
+		return;
+	}
 	if (!strcmp(key, "boot2")) {
 		/* the second-stage loader of the manifest's BOOT2 (docs/manifest.md
 		 * §16.6); the manifest pass checks the name */
@@ -1103,8 +1119,26 @@ void ct_toml_net(const struct program *p, struct project_cfg *cfg)
 	fclose(f);
 }
 
+static void toml_target_str(const struct program *p, const char *key, char *buf, size_t cap);
+
 void ct_toml_device(const struct program *p, char *buf, size_t cap)
 {
+	toml_target_str(p, "device", buf, cap);
+}
+
+/* [target] arch (docs/manifest.md §24.6): "riscv" or "arm", else "". */
+void ct_toml_arch(const struct program *p, char *buf, size_t cap)
+{
+	toml_target_str(p, "arch", buf, cap);
+	if (strcmp(buf, "riscv") && strcmp(buf, "arm"))
+		buf[0] = 0;
+}
+
+/* A string key of [target], read quietly (the toml pass reports what is
+ * wrong with it). */
+static void toml_target_str(const struct program *p, const char *key, char *buf, size_t cap)
+{
+	size_t klen = strlen(key);
 	buf[0] = 0;
 	if (!p->toml)
 		return;
@@ -1123,9 +1157,9 @@ void ct_toml_device(const struct program *p, char *buf, size_t cap)
 			in_target = !strncmp(s, "[target]", 8);
 			continue;
 		}
-		if (!in_target || strncmp(s, "device", 6))
+		if (!in_target || strncmp(s, key, klen) || (s[klen] != ' ' && s[klen] != '\t' && s[klen] != '='))
 			continue;
-		s += 6;
+		s += klen;
 		while (*s == ' ' || *s == '\t')
 			s++;
 		if (*s++ != '=')

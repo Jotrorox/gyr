@@ -172,8 +172,8 @@ has "ms after its place on the line, more than 250.000 ms" "fake: says how late,
 fake "the echo stops" 1 -q 1300
 has "the echo ends after 1300 of 1369 bytes" "fake: says where it stopped"
 
-# 5. The procedure, dry.
-for part in rp2040 rp2350; do
+# 5. The procedure, dry (rp2350-riscv: the Pico 2's Hazard3 cores, docs/hw.md §16).
+for part in rp2040 rp2350 rp2350-riscv; do
 	expect 0 "pico.sh --dry-run $part" bounded 900 env MOTE="$mote" sh test/hw/pico.sh --dry-run "$part"
 	has "pico.sh: the Pico" "pico.sh --dry-run $part: the board passed"
 	has "echo.sh: the echo passed" "pico.sh --dry-run $part: the echo checked over the pseudo-terminal"

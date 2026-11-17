@@ -2,8 +2,8 @@ stack of main: 32 bytes
       0  __reset         no frame
      16  main            4 pushed, 12 locals
      16  wide            4 pushed, 12 locals
-stack of isr TIMER_IRQ_0 (vector 1): 96 bytes
-     96  alarm           80 trap entry frame, 8 pushed, 8 locals
-worst case 128 bytes: main 32 + isr TIMER_IRQ_0 96 (one interrupt level)
-stack from 0x20042000 down to 0x20041f80; statics end at 0x20000008, 270200 bytes spare
+stack of isr TIMER_IRQ_0 (vector 1): 48 bytes
+     48  alarm           32 trap entry frame, 8 pushed, 8 locals
+worst case 80 bytes: main 32 + isr TIMER_IRQ_0 48 (one interrupt level)
+stack from 0x20042000 down to 0x20041fb0; statics end at 0x20000008, 270248 bytes spare
 --- exit 0

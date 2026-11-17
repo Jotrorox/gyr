@@ -153,6 +153,8 @@ int ct_project_load(struct ct_project *pr, const struct program *p);
  * the program is resolved, and ct_project_load() reports what is wrong
  * with the file later. */
 void ct_toml_device(const struct program *p, char *buf, size_t cap);
+/* [target] arch: "riscv" or "arm", else "" (docs/manifest.md §24.6). */
+void ct_toml_arch(const struct program *p, char *buf, size_t cap);
 int ct_toml_exec(const struct program *p, uint32_t core);
 struct project_cfg;
 void ct_toml_net(const struct program *p, struct project_cfg *cfg);

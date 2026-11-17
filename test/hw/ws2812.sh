@@ -26,7 +26,8 @@
 # (docs/hw.md §14.4: hours of the simulator, not in the suite).
 #
 # usage: test/hw/ws2812.sh [--dry-run] [-P PART] [-p PORT] [-l LOG] [-T SECONDS] [-d] [-n]
-#        -P PART     rp2350 (the Pico 2, default) or rp2040 (the Pico)
+#        -P PART     rp2350 (the Pico 2, default), rp2350-riscv (its Hazard3
+#                    cores, docs/hw.md §16) or rp2040 (the Pico)
 #        -p PORT     the serial port on GPIO4 (default MOTE_PORT, else /dev/ttyACM0;
 #                    a debug probe's UART bridge is a ttyACM port too)
 #        -l LOG      the log (default test/hw/PART/ws2812.log)
@@ -60,7 +61,8 @@ done
 case $part in
 rp2350) board="the Pico 2" id=RP2350 ;;
 rp2040) board="the Pico" id=RPI-RP2 ;;
-*) echo "ws2812.sh: no part '$part' (rp2350 or rp2040)" >&2; exit 2 ;;
+rp2350-riscv) board="the Pico 2 in RISC-V mode" id=RP2350 ;;
+*) echo "ws2812.sh: no part '$part' (rp2350, rp2350-riscv or rp2040)" >&2; exit 2 ;;
 esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/hw-ws2812.XXXXXX") || exit 2
 boot=

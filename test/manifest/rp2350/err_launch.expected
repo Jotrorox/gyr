@@ -1,0 +1,18 @@
+--- stderr
+err_launch.mt:56:11: error: LAUNCH.method is "sio-fifo", not "fifo"
+  56 | pub const LAUNCH: Launch = Launch { method: "fifo", stacks: [0x20001000, 0x20000FF8, 0x20003000] }
+     |           ^~~~~~
+err_launch.mt:56:11: error: LAUNCH.stacks[1] 0x20000FF8 is no 16-byte aligned stack top in a RAM region of MEMORY
+  56 | pub const LAUNCH: Launch = Launch { method: "fifo", stacks: [0x20001000, 0x20000FF8, 0x20003000] }
+     |           ^~~~~~
+err_launch.mt:56:11: error: LAUNCH.stacks[2] 0x20003000 is no 16-byte aligned stack top in a RAM region of MEMORY
+  56 | pub const LAUNCH: Launch = Launch { method: "fifo", stacks: [0x20001000, 0x20000FF8, 0x20003000] }
+     |           ^~~~~~
+err_launch.mt:56:11: error: LAUNCH.stacks[0] 0x20001000 is core 0's, which RISCV.stack says is 0x20002000
+  56 | pub const LAUNCH: Launch = Launch { method: "fifo", stacks: [0x20001000, 0x20000FF8, 0x20003000] }
+     |           ^~~~~~
+err_launch.mt:56:11: error: LAUNCH.stacks gives 3 stacks for the 2 cores of CAPS.cores
+  56 | pub const LAUNCH: Launch = Launch { method: "fifo", stacks: [0x20001000, 0x20000FF8, 0x20003000] }
+     |           ^~~~~~
+5 errors generated.
+--- exit 1

@@ -14,7 +14,8 @@
 # or a step before the check failed.
 #
 # usage: test/hw/echo.sh [-P PART] [-p PORT] [-l LOG] [-n]
-#        -P PART  rp2350 (the Pico 2, default) or rp2040 (the Pico)
+#        -P PART  rp2350 (the Pico 2, default), rp2350-riscv (its Hazard3
+#                 cores, docs/hw.md §16) or rp2040 (the Pico)
 #        -p PORT  the serial port (default MOTE_PORT, else /dev/ttyACM0)
 #        -l LOG   the log (default test/hw/PART/echo.board.log)
 #        -n       do not flash: the echo is on the board already
@@ -27,7 +28,7 @@ part=rp2350
 port=${MOTE_PORT:-/dev/ttyACM0}
 log=
 flash=1
-usage="usage: test/hw/echo.sh [-P rp2350|rp2040] [-p PORT] [-l LOG] [-n]"
+usage="usage: test/hw/echo.sh [-P rp2350|rp2350-riscv|rp2040] [-p PORT] [-l LOG] [-n]"
 while getopts P:p:l:n o; do
 	case $o in
 	P) part=$OPTARG ;;
@@ -40,7 +41,8 @@ done
 case $part in
 rp2350) board="the Pico 2 (rp2350)" ;;
 rp2040) board="the Pico (rp2040)" ;;
-*) echo "echo.sh: no part '$part' (rp2350 or rp2040)" >&2; exit 2 ;;
+rp2350-riscv) board="the Pico 2 in RISC-V mode (rp2350-riscv)" ;;
+*) echo "echo.sh: no part '$part' (rp2350, rp2350-riscv or rp2040)" >&2; exit 2 ;;
 esac
 [ -n "$log" ] || log=$here/$part/echo.board.log
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/hw-echo.XXXXXX") || exit 2

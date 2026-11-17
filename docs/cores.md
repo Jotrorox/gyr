@@ -533,6 +533,17 @@ AIRCR, which resets the chip, both cores.
 A program without core blocks gets the image it got before (no start
 method, no entry part): every size gate and golden is unchanged.
 
+**On RISC-V cores** (Phase 3 task 49: the RP2350's Hazard3 pair,
+docs/manifest.md §24.6, docs/rv32.md §10) the same: the manifest's
+`LAUNCH` gives the start method and the stacks CORTEX gives a Cortex-M
+part, `core_launch` runs the same FIFO handshake (its `sev` and `wfe` are
+Hazard3's `h3.unblock` and `h3.block`, docs/rv32.md §6.13), its first word
+is the trap entry, which the boot ROM writes to core 1's `mtvec`, and
+`__coreN` turns that core's interrupts on when its program binds one. One
+trap entry serves both cores; a source both bind is told apart by
+`mhartid`. `std/drivers/ws2812/examples/two_cores.mt` runs so on both
+Hazard3 cores in the simulator (`test/rp2350_riscv/run.sh`).
+
 ### 6.1 The launch against the pico-sdk's
 
 Read against `multicore_launch_core1_raw` (pico-sdk 2.x, the RP2040's and

@@ -11,7 +11,8 @@
 # the wait). With arm-none-eabi-as on PATH, the second stage's bytes are
 # also checked against the GNU assembler's for the pico-sdk's sequence.
 # And test/hw/rp2040/blink.sh, the Pico's hardware step, on a fake drive,
-# and test/hw/rp2350/blink.sh, the Pico 2's. And an image with code in
+# and test/hw/rp2350/blink.sh, the Pico 2's (and test/hw/rp2350-riscv/
+# blink.sh, its Hazard3 cores'). And an image with code in
 # SRAM booted on both parts.
 #
 # usage: test/uf2.sh MOTE ROOT
@@ -187,6 +188,24 @@ fi
 wait
 grep -q "^uf2 blink.uf2: 2 blocks of 256 bytes, family 0xe48bff59 (rp2350)" "$tmp/board2.log" 2>/dev/null ||
 	no "test/hw/rp2350/blink.sh logged nothing"
+
+# 8b. test/hw/rp2350-riscv/blink.sh, the Pico 2 in RISC-V mode (Phase 3
+#    task 49): the same drive, the RISC-V UF2 family, and the image starts
+#    on the Hazard3 cores through its IMAGE_DEF's entry point.
+info "$tmp/d6" RP2350
+(cd "$tmp" && "$mote" build "$root/test/hw/rp2350-riscv/blink" -o hwrv.uf2 >/dev/null 2>&1)
+"$mote" sim "$tmp/hwrv.uf2" --until 1ms >"$tmp/out" 2>&1
+grep -q "^boot      the boot ROM's start: the IMAGE_DEF at 0x100000.. of a RISC-V image, entered at 0x10000000" "$tmp/out" ||
+	{ no "the RP2350's RISC-V blink.uf2 did not start through its IMAGE_DEF:"; cat "$tmp/out"; }
+take "$tmp/d6" blink.uf2 "$(wc -c <"$tmp/hwrv.uf2")"
+if ! MOTE=$mote MOTE_DRIVE=$tmp/d6 MOTE_UF2_TIMEOUT_MS=10000 sh "$root/test/hw/rp2350-riscv/blink.sh" -y \
+	-l "$tmp/board3.log" >"$tmp/out" 2>&1; then
+	no "test/hw/rp2350-riscv/blink.sh failed:"
+	cat "$tmp/out"
+fi
+wait
+grep -q "^uf2 blink.uf2: 2 blocks of 256 bytes, family 0xe48bff5a (rp2350-riscv)" "$tmp/board3.log" 2>/dev/null ||
+	no "test/hw/rp2350-riscv/blink.sh logged nothing"
 
 # 9. Code in SRAM (docs/thumb.md §15): a UF2 file whose #[ram] handler
 #    the startup copies into SRAM boots through the RP2040's second stage

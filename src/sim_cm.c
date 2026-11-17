@@ -2053,6 +2053,11 @@ int cms_pin_model_drive(const struct cms *s, int pin)
 	return pin >= 0 && pin < s->m.npins ? s->pdrive[pin] : SIMC_Z;
 }
 
+int cms_core_rv(const struct cms *s, int core)
+{
+	return core >= 0 && core < s->m.ncores && s->core[core].rv != 0;
+}
+
 int cms_core_held(const struct cms *s, int core)
 {
 	return core >= 0 && core < s->m.ncores && s->core[core].state == CS_HELD;
@@ -2233,8 +2238,8 @@ static struct cm_core *pick(struct cms *s)
 /* Whether a sleeping core wakes (§7), and why. */
 static int wakes(struct cms *s, struct cm_core *c)
 {
-	if (c->rv)
-		return cms_rv_pending(s, c, 1) != 0;
+	if (c->rv)   /* h3.block also ends at an unblock (docs/sim_rv32.md §7) */
+		return (c->state == CS_WFE && c->event) || cms_rv_pending(s, c, 1) != 0;
 	if (c->state == CS_WFE && c->event)
 		return 1;
 	/* an exception that would preempt with PRIMASK clear wakes WFI */
@@ -2319,7 +2324,8 @@ enum cms_stop cms_step(struct cms *s)
 			simc_record(&s->sc.tl, c->t, CM_SIG_SLEEP + c->id, 0);
 		char name[40];
 		int e = c->rv ? 0 : best_pending(s, c);
-		cms_trace_event(s, c->id, c->t, "wake (%s)", c->rv ? "an interrupt is pending" :
+		cms_trace_event(s, c->id, c->t, "wake (%s)", c->rv ? (cms_rv_pending(s, c, 1) ?
+				"an interrupt is pending" : "unblock") :
 				e ? cms_exc_name(s, e, name, sizeof name) : "event");
 	} else {
 		sleep_on(s, c);
@@ -2583,7 +2589,7 @@ static uint32_t peek32(const struct cms *s, uint32_t a)
  * executable for Arm (and an ENTRY_POINT or VECTOR_TABLE item it follows).
  * 0 with *at the block, or -1. */
 static int find_imagedef(const struct cms *s, uint32_t *at, uint32_t *vt, uint32_t *pc, uint32_t *sp,
-			 int *entry)
+			 int *entry, unsigned cpu)
 {
 	uint32_t base = s->m.imagedef_at, end = base + s->m.imagedef_scan;
 	for (uint32_t b = base; b + 20 <= end; b += 4) {
@@ -2615,9 +2621,9 @@ static int find_imagedef(const struct cms *s, uint32_t *at, uint32_t *vt, uint32
 			words += size;
 			p += 4 * size;
 		}
-		/* EXE (1), Arm (CPU 0), a chip of the RP2350's family (1): what an
-		 * Arm image of this boot ROM says */
-		if (ok && have_type && (type & 0xF) == 1 && ((type >> 8) & 7) == 0 && ((type >> 12) & 7) == 1) {
+		/* EXE (1), the machine's CPU (0 Arm, 1 RISC-V), a chip of the
+		 * RP2350's family (1): what an image for these cores says */
+		if (ok && have_type && (type & 0xF) == 1 && ((type >> 8) & 7) == cpu && ((type >> 12) & 7) == 1) {
 			*at = b;
 			return 0;
 		}
@@ -2636,6 +2642,24 @@ int cms_reset(struct cms *s)
 	if (s->m.stage2_size && stage2_loaded(s))
 		return boot_rom(s);
 	struct cm_core *c = &s->core[0];
+	if (c->rv && s->m.imagedef_scan) {
+		/* the RP2350's boot ROM on its Hazard3 cores (docs/sim_rp2.md
+		 * §2.2): the image's IMAGE_DEF of a RISC-V executable, entered
+		 * at its ENTRY_POINT, else at the image's start */
+		uint32_t at = 0, vt = s->m.boot, epc = s->m.boot, esp = 0;
+		int entry = 0;
+		if (find_imagedef(s, &at, &vt, &epc, &esp, &entry, 1) != 0) {
+			error_plain("the boot ROM refuses the image: no IMAGE_DEF block of a RISC-V executable "
+				    "(0xffffded3 ... 0xab123579) in its first %" PRIu32 " bytes at 0x%08" PRIx32
+				    "; the %s would come up as a USB drive instead (BOOTSEL)", s->m.imagedef_scan,
+				    s->m.imagedef_at, s->m.name);
+			return -1;
+		}
+		s->imagedef = at;
+		s->imagedef_pc = entry ? epc : s->m.boot;
+		cms_rv_start(s, c, s->imagedef_pc, entry ? esp : 0);
+		return 0;
+	}
 	if (c->rv) {
 		/* an RV32 core starts at the boot address (docs/sim_rv32.md §4) */
 		cms_rv_start(s, c, s->m.boot, 0);
@@ -2647,7 +2671,7 @@ int cms_reset(struct cms *s)
 		/* the boot ROM's start of an image with a metadata block */
 		uint32_t at = 0, vt = s->m.boot, epc = 0, esp = 0;
 		int entry = 0;
-		if (find_imagedef(s, &at, &vt, &epc, &esp, &entry) != 0) {
+		if (find_imagedef(s, &at, &vt, &epc, &esp, &entry, 0) != 0) {
 			error_plain("the boot ROM refuses the image: no IMAGE_DEF block of an Arm executable "
 				    "(0xffffded3 ... 0xab123579) in its first %" PRIu32 " bytes at 0x%08" PRIx32
 				    "; the %s would come up as a USB drive instead (BOOTSEL)", s->m.imagedef_scan,

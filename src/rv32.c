@@ -36,8 +36,34 @@ void rv_t2_clobber(struct thumb *T)
 	T->rvx->t2_known = 0;
 }
 
+static int lrsc_loop(const struct ir_func *f, const struct ir_insn *x);
+
 struct thumb_mi *rv_op(struct thumb *T, int op, int rd, int rs1, int rs2, int32_t imm)
 {
+	/* a move by addi rd, rs, 0: none when rd is rs (the selection's copies
+	 * of a value to where it already is), else add rd, zero, rs where the
+	 * compressed forms are chosen, which c.mv abbreviates (§6.12); the nop,
+	 * addi zero, zero, 0, stays (docs/rv32.md §6.12) */
+	if (op == RV_ADDI && !imm && rd && rd == rs1) {
+		static struct thumb_mi none;
+		memset(&none, 0, sizeof none);
+		return &none;
+	}
+	/* andi rd, rd, k right after the same: it changes nothing (the IR's
+	 * cast of a value already its width) */
+	if (op == RV_ANDI && rd && rd == rs1 && T->cur && T->cur->nmi) {
+		const struct thumb_mi *p = &T->cur->mi[T->cur->nmi - 1];
+		if (p->kind == TK_OP && p->op == RV_ANDI && p->rd == rd && p->rn == rd && p->imm == imm) {
+			static struct thumb_mi same;
+			memset(&same, 0, sizeof same);
+			return &same;
+		}
+	}
+	if (op == RV_ADDI && !imm && rd && rs1 && T->rvx->compress) {
+		op = RV_ADD;
+		rs2 = rs1;
+		rs1 = X_ZERO;
+	}
 	struct thumb_mi *m = thumb_mi(T, TK_OP);
 	m->op = (uint8_t)op;
 	m->rd = (uint8_t)rd;
@@ -75,7 +101,11 @@ void rv_li(struct thumb *T, int rd, uint32_t v)
 		rv_op(T, RV_ADDI, rd, X_ZERO, 0, s);
 		return;
 	}
-	if (T->rvx->zbs && !(v & (v - 1))) {   /* one bit: bseti rd, zero, k */
+	/* a lui c.lui abbreviates (bits 12..17, sign-extended, not zero) beats
+	 * bseti's four bytes (docs/rv32.md §6.10) */
+	int32_t up = (int32_t)v >> 12;
+	int clui = T->rvx->compress && !(v & 0xFFF) && up >= -32 && up <= 31 && up && rd != X_ZERO && rd != X_SP;
+	if (T->rvx->zbs && !(v & (v - 1)) && !clui) {   /* one bit: bseti rd, zero, k */
 		rv_op(T, RV_BSETI, rd, X_ZERO, 0, __builtin_ctz(v));
 		return;
 	}
@@ -109,8 +139,23 @@ void rv_place(struct thumb *T, uint32_t label)
 	T->rvx->t2_known = 0;
 }
 
+/* What t2 holds on a way into block label's start (docs/rv32.md §6.9). */
+static void blk_merge(struct rv32 *R, uint32_t label)
+{
+	if (!R->blk_seen || label >= R->nblk)
+		return;
+	if (!R->blk_seen[label]) {
+		R->blk_seen[label] = 1;
+		R->blk_known[label] = R->t2_known;
+		R->blk_val[label] = R->t2_val;
+	} else if (!R->t2_known || !R->blk_known[label] || R->blk_val[label] != R->t2_val) {
+		R->blk_known[label] = 0;
+	}
+}
+
 void rv_b(struct thumb *T, int op, int rs1, int rs2, uint32_t label)
 {
+	blk_merge(T->rvx, label);
 	struct thumb_mi *m = thumb_mi(T, TK_B);
 	m->op = (uint8_t)op;
 	m->rn = (uint8_t)rs1;
@@ -385,9 +430,7 @@ static void gen_func(struct thumb *T, struct ir_func *f, struct thumb_fn *fn, ar
 			if (rv_calllike(T, f, x))
 				g->lr_needed = 1;
 			/* an lr.w/sc.w loop takes ra for its sixth register (rv32_sel.c) */
-			if (R->a && x->op == IR_INTRINSIC &&
-			    (x->aux == IRI_ATOMIC_ADD || x->aux == IRI_ATOMIC_SUB || x->aux == IRI_ATOMIC_SWAP ||
-			     x->aux == IRI_ATOMIC_OR || x->aux == IRI_ATOMIC_AND))
+			if (R->a && x->op == IR_INTRINSIC && lrsc_loop(f, x))
 				g->lr_needed = 1;
 			if (x->op == IR_CALL && x->callee) {
 				const struct rv_abi *ca = &R->abi[x->callee->mark];
@@ -490,24 +533,74 @@ static void gen_func(struct thumb *T, struct ir_func *f, struct thumb_fn *fn, ar
 	fn->exc_frame = 0;
 	thumb_alignments(g, tmp);
 	thumb_ir_loops(T, f, fn);
+	/* registers that are a static's address in SRAM, or a field's or a
+	 * constant element's of one, each its one definition (docs/rv32.md
+	 * §6.2): that constant at each use, nothing held in between */
+	rv_remat(g, tmp);
 
 	prologue(g);
 	g->skip_block = arena_alloc(tmp, f->nblocks + 1);
 	memset(g->skip_block, 0, f->nblocks + 1);
 	rv_gen_entry(g);
-	for (uint32_t b = 0; b < f->nblocks; b++) {
-		rv_place(T, b);
-		thumb_mi(T, TK_BLOCK)->target = b;
-		if (g->skip_block[b])
-			continue;
-		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
-			if (g->skip_next) {
-				g->skip_next--;
+	/* t2 across block starts (docs/rv32.md §6.9): a block with one
+	 * predecessor, before it in the order, keeps what t2 holds on every
+	 * way in (its branches and the fall from the block before it) */
+	uint32_t *np = arena_alloc(tmp, (f->nblocks + 1) * sizeof *np), *pred = arena_alloc(tmp, (f->nblocks + 1) * sizeof *pred);
+	uint8_t *self = arena_alloc(tmp, f->nblocks + 1);
+	memset(np, 0, (f->nblocks + 1) * sizeof *np);
+	memset(self, 0, f->nblocks + 1);
+	for (uint32_t k = 0; k < f->nblocks; k++) {
+		const struct ir_insn *t = f->blocks[k].n ? &f->blocks[k].ins[f->blocks[k].n - 1] : NULL;
+		for (uint32_t s = 0; t && s < t->nsucc; s++) {
+			if (t->succ[s] == k) {   /* a loop of one block: its back edge */
+				self[k] = 1;
 				continue;
 			}
-			rv_gen_insn(g, b, i);
+			np[t->succ[s]]++;
+			pred[t->succ[s]] = k;
 		}
 	}
+	R->nblk = f->nblocks;
+	R->blk_seen = arena_alloc(tmp, f->nblocks + 1);
+	R->blk_known = arena_alloc(tmp, f->nblocks + 1);
+	R->blk_val = arena_alloc(tmp, (f->nblocks + 1) * sizeof *R->blk_val);
+	memset(R->blk_seen, 0, f->nblocks + 1);
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		const struct thumb_mi *last = fn->nmi ? &fn->mi[fn->nmi - 1] : NULL;
+		int jumped = last && ((last->kind == TK_B && last->op == RV_JAL) || last->kind == TK_EPI);
+		if (!jumped)
+			blk_merge(R, b);
+		int keep = b && np[b] == 1 && pred[b] < b && !g->skip_block[pred[b]] && R->blk_seen[b] &&
+			   R->blk_known[b];
+		uint32_t val = R->blk_val[b], mark = fn->nmi;
+		/* a loop of one block keeps what t2 held on the way in when its
+		 * back edge holds the same; else the block is made again with t2
+		 * unknown at its start */
+		for (int pass = 0; pass < 2; pass++) {
+			rv_place(T, b);
+			if (keep) {
+				R->t2_known = 1;
+				R->t2_val = val;
+			}
+			thumb_mi(T, TK_BLOCK)->target = b;
+			if (g->skip_block[b])
+				break;
+			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+				if (g->skip_next) {
+					g->skip_next--;
+					continue;
+				}
+				rv_gen_insn(g, b, i);
+			}
+			if (!keep || !self[b] || R->blk_known[b])
+				break;
+			fn->nmi = mark;   /* the back edge had another t2 */
+			keep = 0;
+			g->skip_next = 0;
+		}
+	}
+	R->blk_seen = NULL;
+	R->nblk = 0;
 	/* each ret: the epilogue in its place (TK_EPI) */
 	struct thumb_mi *body = fn->mi;
 	uint32_t nbody = fn->nmi;
@@ -570,6 +663,24 @@ static void vector_enables(struct thumb *T)
 	}
 }
 
+/* May the atomic make an lr.w/sc.w loop (rv32_sel.c, docs/rv32.md §6.5)?
+ * Or and and are one AMO; so is a word's add, sub or swap, and a swap of
+ * 0; the rest of a byte's or halfword's add, sub and swap loop. */
+static int lrsc_loop(const struct ir_func *f, const struct ir_insn *x)
+{
+	if (x->aux != IRI_ATOMIC_ADD && x->aux != IRI_ATOMIC_SUB && x->aux != IRI_ATOMIC_SWAP)
+		return 0;
+	if (x->n < 2)
+		return 1;
+	if (x->aux == IRI_ATOMIC_SWAP && x->a[1].kind == IRO_IMM && x->a[1].imm == 0)
+		return 0;
+	const struct type *t = x->dst != IR_NONE && x->dst < f->nregs ? f->regs[x->dst].ty
+		: x->a[1].kind == IRO_REG && x->a[1].reg < f->nregs ? f->regs[x->a[1].reg].ty : NULL;
+	if (!t || type_layout((struct type *)t) != 0)
+		return 1;
+	return t->size < 4;
+}
+
 /* ---- the driver ---------------------------------------------------------------------- */
 
 struct thumb_image *rv32_build(struct ir_program *ir, int opt)
@@ -586,11 +697,6 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
 		if ((ir->funcs[i]->flags & (IRF_MAIN | IRF_START)) && !ir->funcs[i]->core)
 			mainf = ir->funcs[i];
-		if (ir->funcs[i]->core) {
-			error_at(ir->funcs[i]->sp, "core blocks are not supported by the RV32 backend yet (docs/rv32.md "
-				 "§10): %s is of core %u", ir->funcs[i]->name, ir->funcs[i]->core);
-			return NULL;
-		}
 	}
 	if (!mainf) {
 		int async_main = 0;
@@ -642,6 +748,7 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 		R.stack_align = 16;
 	}
 	R.irq_sym = UINT32_MAX;
+	R.imagedef_part = UINT32_MAX;
 	for (int i = 0; i < RH__COUNT; i++)
 		R.helper[i] = UINT32_MAX;
 	img->rv = (uint8_t)(RV_ON | (R.e ? RV_E : 0) | (R.a ? 0 : RV_NO_A) | (R.m ? 0 : RV_NO_M) |
@@ -680,6 +787,10 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 	thumb_params_used(&T);
 	struct thumb_fn *init = thumb_part(&T, "__reset", THF_INIT);
 	T.reset_sym = thumb_sym(&T, TS_FN, thumb_part_index(&T, init));
+	/* the boot ROM's metadata block right after the startup (docs/rv32.md
+	 * §2, docs/manifest.md §24.6) */
+	if (m->imagedef.present)
+		R.imagedef_part = thumb_part_index(&T, thumb_part(&T, "__image_def", THF_VECTORS));
 	T.fn_sym = arena_alloc(T.a, (ir->nfuncs + 1) * sizeof *T.fn_sym);
 	struct thumb_fn **part = arena_alloc(T.a, (ir->nfuncs + 1) * sizeof *part);
 	for (int pass = 0; pass < 2; pass++)
@@ -701,6 +812,10 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 				T.on_trap = T.fn_sym[i];
 			if (f->flags & IRF_INIT)
 				T.init_hook = T.fn_sym[i];
+			if (f->flags & IRF_LAUNCH)
+				T.launch_hook = T.fn_sym[i];
+			if ((f->flags & IRF_CORE) && f->core < 4)
+				T.core_sym[f->core] = T.fn_sym[i];
 			if (f == mainf)
 				T.main_fn = thumb_part_index(&T, fn);
 		}

@@ -1486,8 +1486,17 @@ static void read_executors(struct program *p, struct manifest *m)
  * alarm, the RP2040's SIO FIFO interrupts): a library's handler that core
  * 1's program binds goes to core 1's. Each an external interrupt of
  * VECTORS, no line twice. */
+/* Is DEVICE.arch a RISC-V one (read before RISCV, §24)? */
+static int rv32_arch(const struct manifest *m)
+{
+	return m->arch && !strncmp(m->arch, "Rv32", 4);
+}
+
 static void read_core_vectors(struct program *p, struct manifest *m)
 {
+	/* the first external interrupt: VECTORS[15] on a Cortex-M part,
+	 * VECTORS[1] on a RISC-V one (§24) */
+	int ext = rv32_arch(m) ? 1 : 15;
 	struct decl *cn = item(m->mod, p, "CORE_NUMBER");
 	if (cn)
 		m->core_number = (uint32_t)ival(cn->val);
@@ -1508,10 +1517,10 @@ static void read_core_vectors(struct program *p, struct manifest *m)
 		const struct cval *e = &d->val->u.agg.e[i];
 		const char *a = text(p, sfield(e, t, "vector", NULL)), *b = text(p, sfield(e, t, "core1", NULL));
 		int va = *a ? manifest_vector(m, a) : -1, vb = *b ? manifest_vector(m, b) : -1;
-		if (va < 15 || vb < 15)
+		if (va < ext || vb < ext)
 			error_at(d->sp, "CORE_VECTORS[%u]: '%s' is no external interrupt of VECTORS",
-				 i, va < 15 ? a : b);
-		for (uint32_t k = 0; k < i && va >= 15 && vb >= 15; k++)
+				 i, va < ext ? a : b);
+		for (uint32_t k = 0; k < i && va >= ext && vb >= ext; k++)
 			if (m->core_vectors[k].vector == (uint32_t)va || m->core_vectors[k].core1 == (uint32_t)vb ||
 			    m->core_vectors[k].core1 == (uint32_t)va || m->core_vectors[k].vector == (uint32_t)vb)
 				error_at(d->sp, "CORE_VECTORS names a line twice ('%s' or '%s')", a, b);
@@ -1770,8 +1779,9 @@ static void read_imagedef(struct program *p, struct manifest *m)
 		error_at(d->sp, "IMAGE_DEF is the image's metadata block for the boot ROM, an ImageDef");
 		return;
 	}
-	if (!m->cortex.present) {
-		error_at(d->sp, "IMAGE_DEF needs CORTEX: the block goes after the vector table");
+	if (!m->cortex.present && !rv32_arch(m)) {
+		error_at(d->sp, "IMAGE_DEF needs CORTEX or RISCV: the block goes after the vector table "
+			 "(after the startup on a RISC-V part, docs/manifest.md §24.6)");
 		return;
 	}
 	struct mf_imagedef *b = &m->imagedef;
@@ -2100,6 +2110,50 @@ static void read_riscv(struct program *p, struct manifest *m, struct decl *dev)
 	r->matrix = 1;
 }
 
+/* LAUNCH (§24.6, Phase 3 task 49): how a RISC-V part with more than one
+ * core starts the others, and each core's initial sp, as CORTEX.launch
+ * and CORTEX.stacks say it of a Cortex-M part. */
+static void read_launch(struct program *p, struct manifest *m)
+{
+	struct decl *d = item(m->mod, p, "LAUNCH");
+	if (!d)
+		return;
+	if (!schema(d->ty, "Launch") || !m->riscv.present) {
+		error_at(d->sp, "LAUNCH is a RISC-V part's start method and its cores' stacks, a Launch, "
+			 "beside RISCV (a Cortex-M part says them in CORTEX)");
+		return;
+	}
+	struct mf_launch *l = &m->rvlaunch;
+	l->method = text(p, sfield(d->val, d->ty, "method", NULL));
+	const struct cval *sv = array_of(sfield(d->val, d->ty, "stacks", NULL));
+	uint32_t n = sv ? sv->u.agg.n : 0;
+	if (strcmp(l->method, "sio-fifo"))
+		error_at(d->sp, "LAUNCH.method is \"sio-fifo\", not \"%s\"", l->method);
+	if (n > MF_MAX_STACKS) {
+		error_at(d->sp, "LAUNCH.stacks lists %u stacks; there are at most MF_MAX_STACKS = %d", n,
+			 MF_MAX_STACKS);
+		return;
+	}
+	for (uint32_t k = 0; k < n; k++) {
+		uint32_t top = (uint32_t)ival(&sv->u.agg.e[k]);
+		int ok = 0;
+		for (uint32_t i = 0; i < m->nregions; i++)
+			ok |= m->regions[i].write && top > m->regions[i].start &&
+			      top <= (uint64_t)m->regions[i].start + m->regions[i].size;
+		if (!ok || (top & 15))
+			error_at(d->sp, "LAUNCH.stacks[%u] 0x%08X is no 16-byte aligned stack top in a RAM "
+				 "region of MEMORY", k, top);
+		l->stacks[k] = top;
+	}
+	l->nstacks = n;
+	if (n && l->stacks[0] != m->riscv.stack)
+		error_at(d->sp, "LAUNCH.stacks[0] 0x%08X is core 0's, which RISCV.stack says is 0x%08X",
+			 l->stacks[0], m->riscv.stack);
+	if (m->caps.present && n != m->caps.cores)
+		error_at(d->sp, "LAUNCH.stacks gives %u stacks for the %u cores of CAPS.cores", n,
+			 m->caps.cores);
+}
+
 /* IRQ_ENABLES and RESET (§24.4, Phase 3 task 48): the Arm family's HAL on a
  * RISC-V part writes an NVIC's enable words, which the RV32 backend turns
  * into the controller's; RESET is how the part resets itself. */
@@ -2202,6 +2256,7 @@ static struct manifest *read_device(struct program *p, struct module *mod, struc
 	/* a RISC-V part, named cores, mirrors, power modes (§24-§26) */
 	read_riscv(p, m, dev);
 	read_rvhal(p, m);
+	read_launch(p, m);
 	/* A vector table entry: an rjmp on an Avr25 part, a jmp on an Avr5
 	 * one (docs/manifest.md §14). */
 	m->vector_words = m->arch && !strcmp(m->arch, "Avr5") ? 2 : 1;
@@ -3064,6 +3119,12 @@ static void print_bus(FILE *out, const struct manifest *m)
 		fputc('\n', out);
 	}
 	print_riscv(out, m);   /* §24 */
+	if (m->rvlaunch.method) {   /* §24.6 */
+		fprintf(out, "  launch %s\n  stacks  ", m->rvlaunch.method);
+		for (uint32_t k = 0; k < m->rvlaunch.nstacks; k++)
+			fprintf(out, " core %u 0x%08X", k, m->rvlaunch.stacks[k]);
+		fputc('\n', out);
+	}
 	for (uint32_t k = 0; k < m->nexecutors; k++)   /* §21 */
 		fprintf(out, "%s%s %s (vector %u) at priority 0x%02X%s", k ? ", " : "executors\n  ",
 			m->executors[k].level, m->vectors[m->executors[k].vector], m->executors[k].vector,
@@ -3254,6 +3315,15 @@ int manifest_check(struct program *p, const struct manifest_opts *o)
 	struct decl *dev = find_device(p, o->target, &dm);
 	if (dev && diag_error_count() == before) {
 		p->manifest = read_device(p, dm, dev);
+		/* [target] arch against the core section read (docs/manifest.md
+		 * §24.6) */
+		const struct manifest *pm = p->manifest;
+		if (diag_error_count() == before && p->arch &&
+		    (!strcmp(p->arch, "riscv") ? !pm->riscv.present
+					       : pm->riscv.present || strncmp(pm->arch, "Arm", 3)))
+			error_plain("[target] arch is \"%s\", and the %s's manifest describes a core of arch "
+				    "%s%s", p->arch, pm->name, pm->arch, pm->riscv.present ? "" : " (it has no "
+				    "NAME.riscv.mt beside its files, docs/manifest.md §24.6)");
 		if (diag_error_count() == before)
 			check_isrs(p, p->manifest);
 		if (diag_error_count() == before)

@@ -72,6 +72,14 @@ struct rv32 {
 	uint8_t t2_known;
 	uint32_t t2_val;
 	uint32_t masked_atomics;  /* read-modify-writes made with interrupts masked (mote size -v) */
+	uint32_t irq_written;     /* the registers the handlers write (emit_irq) */
+	/* what t2 holds where each IR block starts, merged from every branch to
+	 * its label within the function being generated (docs/rv32.md §6.9) */
+	uint32_t nblk;
+	uint8_t *blk_seen, *blk_known;
+	uint32_t *blk_val;
+	uint32_t imagedef_part;   /* __image_def, the boot ROM's block after __reset, or UINT32_MAX
+				   * (docs/rv32.md §2) */
 };
 
 /* ---- emission (rv32.c) ---------------------------------------------------------- */
@@ -105,6 +113,8 @@ int rv_ra_run(struct thumb *T, struct ir_func *f, const int8_t *prefer, arena *t
 /* ---- rv32_sel.c ------------------------------------------------------------------ */
 
 void rv_gen_entry(struct cg *g);
+/* g->remat: the IR registers that are constant addresses in SRAM (§6.2). */
+void rv_remat(struct cg *g, arena *tmp);
 void rv_gen_insn(struct cg *g, uint32_t b, uint32_t i);
 
 /* ---- rv32_rt.c ------------------------------------------------------------------- */

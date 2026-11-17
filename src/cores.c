@@ -134,6 +134,13 @@ static int find_blocks(struct program *p)
 						 m->cortex.nstacks <= n ? "stack" : "start method",
 						 m->cortex.nstacks <= n ? "stacks" : "launch");
 					errors++;
+				} else if (m && m->riscv.present && (!m->rvlaunch.method ||
+								     m->rvlaunch.nstacks <= n)) {
+					/* a RISC-V part's are LAUNCH's (docs/manifest.md §24.6) */
+					error_at(x->nsp, "the %s's manifest gives core %s no %s (LAUNCH, "
+						 "docs/manifest.md §24.6)", m->name, name,
+						 !m->rvlaunch.method ? "start method" : "stack");
+					errors++;
 				} else {
 					p->cores[n] = x;
 					p->ncores++;
@@ -142,14 +149,15 @@ static int find_blocks(struct program *p)
 		}
 	}
 	/* The start method's hook (docs/cores.md §6). */
-	if (p->ncores && m && m->cortex.present && m->mod) {
+	if (p->ncores && m && (m->cortex.present || m->riscv.present) && m->mod) {
 		struct decl *d = symtab_get(&m->mod->items, intern_cstr(&p->names, "core_launch"));
 		if (!d || d->kind != DK_FN || !d->node || d->node->n != 3) {
 			for (uint32_t k = 0; k < sizeof p->cores / sizeof *p->cores; k++)
 				if (p->cores[k]) {
 					error_at(p->cores[k]->nsp, "the %s's manifest has no fn core_launch("
 						 "vectors: u32, sp: u32, entry: u32), the start method (%s) the "
-						 "startup calls to start core %u", m->name, m->cortex.launch, k);
+						 "startup calls to start core %u", m->name,
+						 m->cortex.present ? m->cortex.launch : m->rvlaunch.method, k);
 					errors++;
 					break;
 				}

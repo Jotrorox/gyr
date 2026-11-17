@@ -1,10 +1,11 @@
 #!/bin/sh
 # The Phase 2 hardware gate on one board, every step in order (task 29;
 # test/hw/README.md, docs/hw.md §13): for the Pico (rp2040) or the Pico 2
-# (rp2350),
+# (rp2350, or rp2350-riscv: its Hazard3 cores, docs/hw.md §16),
 #
 #   1. the sizes: mote size of test/hw/PART/blink and test/hw/echo for
-#      the part, against the gate's lines on the RP2350 (bench/gates.txt);
+#      the part, against the gate's lines on the RP2350 (bench/gates.txt;
+#      the rv_ lines for rp2350-riscv, the Pico 2's Hazard3 cores);
 #   2. blink by copy: test/hw/PART/blink.sh flashes it and asks what the
 #      LED does; a yes goes to test/hw/PART/blink.board.log;
 #   3. the echo: test/hw/echo.sh flashes test/hw/echo, sends the known
@@ -27,7 +28,7 @@
 # logs in a temporary directory (never test/hw/PART/*.board.log), every
 # question answered yes.
 #
-# usage: test/hw/pico.sh [--dry-run] [-p PORT] [-w PORT] rp2040|rp2350
+# usage: test/hw/pico.sh [--dry-run] [-p PORT] [-w PORT] rp2040|rp2350|rp2350-riscv
 #        (MOTE: the mote binary, default ./mote; MOTE_PORT: the port,
 #        default /dev/ttyACM0; CC: the C compiler)
 set -u
@@ -38,7 +39,7 @@ case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
 export MOTE="$mote"
 dry=0
 port=${MOTE_PORT:-/dev/ttyACM0}
-usage="usage: test/hw/pico.sh [--dry-run] [-p PORT] [-w PORT] rp2040|rp2350"
+usage="usage: test/hw/pico.sh [--dry-run] [-p PORT] [-w PORT] rp2040|rp2350|rp2350-riscv"
 part=
 wsport=
 while [ $# -gt 0 ]; do
@@ -46,7 +47,7 @@ while [ $# -gt 0 ]; do
 	--dry-run) dry=1 ;;
 	-p) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; port=$2; shift ;;
 	-w) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; wsport=$2; shift ;;
-	rp2040 | rp2350) part=$1 ;;
+	rp2040 | rp2350 | rp2350-riscv) part=$1 ;;
 	*) echo "$usage" >&2; exit 2 ;;
 	esac
 	shift
@@ -55,6 +56,7 @@ done
 case $part in
 rp2040) board="the Pico" id=RPI-RP2 ;;
 rp2350) board="the Pico 2" id=RP2350 ;;
+rp2350-riscv) board="the Pico 2 in RISC-V mode" id=RP2350 ;;
 esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/hw-pico.XXXXXX") || exit 2
 fake=
@@ -121,6 +123,9 @@ for p in "blink test/hw/$part/blink" "echo test/hw/echo"; do
 	if [ "$part" = rp2350 ]; then
 		echo "$1: $n bytes of flash ($2), at most $(lim "$1") on the RP2350"
 		[ "$n" -le "$(lim "$1")" ] || { echo "pico.sh: $1 is over its line"; fail=1; }
+	elif [ "$part" = rp2350-riscv ]; then
+		echo "$1: $n bytes of flash ($2), at most $(lim "rv_$1") on the RP2350's Hazard3 cores"
+		[ "$n" -le "$(lim "rv_$1")" ] || { echo "pico.sh: $1 is over its line"; fail=1; }
 	else
 		echo "$1: $n bytes of flash ($2; the 256-byte second stage included)"
 	fi

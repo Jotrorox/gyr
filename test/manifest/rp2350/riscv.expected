@@ -1,0 +1,1589 @@
+device rp2350-riscv
+  arch       Rv32
+  clock      150000000 Hz (oscillator 11000000 Hz)
+  flash      0x10000000, 4194304 bytes, pages of 256
+  sram       0x20000000, 532480 bytes, the top 0 reserved
+  io         0x40000000..0xE00FFFFF
+  caps       ram = 520 KB, flash = 4 MB, softfloat, softfloat64, datastacks, dma, usb, cores = 2, programs = pio, accel.sha256, accel.rng, accel.crc32
+  tier       2
+  xosc       crystal 12000000 Hz, PLL_SYS refdiv 1 fbdiv 125 postdiv 5 2
+riscv
+  isa rv32imac_zba_zbb_zbs_zbkb (32 registers), atomics native
+  irqc xh3irq, mtvec aligned to 4
+  boot 0x10000000, stack 0x20082000, timing hazard3
+  enables: set 0xE000E100, clear 0xE000E180
+  reset: 0x80000000 to 0x400DA000
+  launch sio-fifo
+  stacks   core 0 0x20082000 core 1 0x20081000
+core number
+  at 0xD0000000
+core vectors
+  core 0 -> core 1: TIMER_IRQ_0 -> TIMER_IRQ_3
+uf2
+  family 0xE48BFF5A, drive RP2350 (Board-ID RP2350)
+imagedef
+  8 words within 4096 bytes of the image's start: 0xFFFFDED3 0x11210142 0x00000344 0x10000000 0x20082000 0x000004FF 0x00000000 0xAB123579
+memory
+  xip        0x10000000, 4194304 bytes, rx, cost 2, miss 48 per 8-byte line
+  sram       0x20000000, 532480 bytes, rwx, cost 2
+aliases
+  0x40000000..0x504FFFFF  xor +0x1000, set +0x2000, clear +0x3000
+  SIO_GPIO_OUT  set 0xD0000018, clear 0xD0000020, xor 0xD0000028
+  SIO_GPIO_HI_OUT  set 0xD000001C, clear 0xD0000024, xor 0xD000002C
+  SIO_GPIO_OE  set 0xD0000038, clear 0xD0000040, xor 0xD0000048
+  SIO_GPIO_HI_OE  set 0xD000003C, clear 0xD0000044, xor 0xD000004C
+blocks
+  CLOCKS     clocks   0x40010000, 16384 bytes, cost 2, wait 1, irq 30, layout 2
+  RESETS     resets   0x40020000, 16384 bytes, cost 2, wait 1, all 536870911, boot 536869759
+  IO_BANK0   iobank   0x40028000, 16384 bytes, cost 2, wait 1, reset 6, irq 21, layout 2
+  PADS_BANK0  pads     0x40038000, 16384 bytes, cost 2, wait 1, reset 9, layout 2
+  XOSC       xosc     0x40048000, 16384 bytes, cost 2, wait 1, hz 12000000, layout 2
+  PLL_SYS    pll      0x40050000, 16384 bytes, cost 2, wait 1, reset 14
+  PLL_USB    pll      0x40058000, 16384 bytes, cost 2, wait 1, reset 15
+  UART0      pl011    0x40070000, 16384 bytes, cost 2, wait 1, reset 26, irq 33, unit 0, dreq 28
+  UART1      pl011    0x40078000, 16384 bytes, cost 2, wait 1, reset 27, irq 34, unit 1, dreq 30
+  TIMER0     timer    0x400B0000, 16384 bytes, cost 2, wait 1, reset 23, irq 0, tick 2, layout 2
+  TIMER1     timer    0x400B8000, 16384 bytes, cost 2, wait 1, reset 24, irq 4, tick 3, layout 2
+  WATCHDOG   watchdog 0x400D8000, 16384 bytes, cost 2, wait 1, layout 2
+  TRNG       trng     0x400F0000, 16384 bytes, cost 2, wait 1, reset 25, irq 39
+  SHA256     sha256   0x400F8000, 16384 bytes, cost 2, wait 1, reset 17, dreq 54
+  TICKS      ticks    0x40108000, 16384 bytes, cost 2, wait 1
+  DMA        dma      0x50000000, 16384 bytes, cost 2, reset 2, irq 10, channels 16, layout 2
+  PIO0       pio      0x50200000, 16384 bytes, cost 2, reset 11, irq 15, dreq 0, layout 2
+  PIO1       pio      0x50300000, 16384 bytes, cost 2, reset 12, irq 17, dreq 8, layout 2
+  PIO2       pio      0x50400000, 16384 bytes, cost 2, reset 13, irq 19, dreq 16, layout 2
+  SIO        sio      0xD0000000, 4096 bytes, cost 1, irq 25, layout 2
+vectors
+   0  RESET
+   1  TIMER_IRQ_0
+   2  TIMER_IRQ_1
+   3  TIMER_IRQ_2
+   4  TIMER_IRQ_3
+   5  TIMER1_IRQ_0
+   6  TIMER1_IRQ_1
+   7  TIMER1_IRQ_2
+   8  TIMER1_IRQ_3
+   9  PWM_IRQ_WRAP_0
+  10  PWM_IRQ_WRAP_1
+  11  DMA_IRQ_0
+  12  DMA_IRQ_1
+  13  DMA_IRQ_2
+  14  DMA_IRQ_3
+  15  USBCTRL_IRQ
+  16  PIO0_IRQ_0
+  17  PIO0_IRQ_1
+  18  PIO1_IRQ_0
+  19  PIO1_IRQ_1
+  20  PIO2_IRQ_0
+  21  PIO2_IRQ_1
+  22  IO_IRQ_BANK0
+  23  
+  24  IO_IRQ_QSPI
+  25  
+  26  SIO_IRQ_PROC0
+  27  SIO_IRQ_BELL
+  28  
+  29  
+  30  SIO_IRQ_MTIMECMP
+  31  CLOCKS_IRQ
+  32  SPI0_IRQ
+  33  SPI1_IRQ
+  34  UART0_IRQ
+  35  UART1_IRQ
+  36  ADC_IRQ_FIFO
+  37  I2C0_IRQ
+  38  I2C1_IRQ
+  39  OTP_IRQ
+  40  TRNG_IRQ
+  41  PROC0_IRQ_CTI
+  42  PROC1_IRQ_CTI
+  43  PLL_SYS_IRQ
+  44  PLL_USB_IRQ
+  45  POWMAN_IRQ_POW
+  46  POWMAN_IRQ_TIMER
+  47  SPARE_IRQ_0
+  48  SPARE_IRQ_1
+  49  SPARE_IRQ_2
+  50  SPARE_IRQ_3
+  51  SPARE_IRQ_4
+  52  SPARE_IRQ_5
+pins
+  GPIO0 GPIO1 GPIO2 GPIO3 GPIO4 GPIO5 GPIO6 GPIO7 GPIO8 GPIO9 GPIO10 GPIO11 GPIO12 GPIO13 GPIO14 GPIO15 GPIO16 GPIO17 GPIO18 GPIO19 GPIO20 GPIO21 GPIO22 GPIO23 GPIO24 GPIO25 GPIO26 GPIO27 GPIO28 GPIO29
+interrupts
+  IO_IRQ_BANK0 low change falling rising; GPIO0 GPIO1 GPIO2 GPIO3 GPIO4 GPIO5 GPIO6 GPIO7 GPIO8 GPIO9 GPIO10 GPIO11 GPIO12 GPIO13 GPIO14 GPIO15 GPIO16 GPIO17 GPIO18 GPIO19 GPIO20 GPIO21 GPIO22 GPIO23 GPIO24 GPIO25 GPIO26 GPIO27 GPIO28 GPIO29
+registers
+  0x40010000  CLOCKS_CLK_GPOUT0_CTRL atomic  auxsrc 5..8, kill 10, enable 11, dc50 12, phase 16..17, nudge 20, enabled 28 ro
+  0x40010004  CLOCKS_CLK_GPOUT0_DIV atomic  frac 0..15, int 16..31
+  0x40010008  CLOCKS_CLK_GPOUT0_SELECTED atomic  clk_gpout0_selected 0 ro
+  0x4001000C  CLOCKS_CLK_GPOUT1_CTRL atomic  auxsrc 5..8, kill 10, enable 11, dc50 12, phase 16..17, nudge 20, enabled 28 ro
+  0x40010010  CLOCKS_CLK_GPOUT1_DIV atomic  frac 0..15, int 16..31
+  0x40010014  CLOCKS_CLK_GPOUT1_SELECTED atomic  clk_gpout1_selected 0 ro
+  0x40010018  CLOCKS_CLK_GPOUT2_CTRL atomic  auxsrc 5..8, kill 10, enable 11, dc50 12, phase 16..17, nudge 20, enabled 28 ro
+  0x4001001C  CLOCKS_CLK_GPOUT2_DIV atomic  frac 0..15, int 16..31
+  0x40010020  CLOCKS_CLK_GPOUT2_SELECTED atomic  clk_gpout2_selected 0 ro
+  0x40010024  CLOCKS_CLK_GPOUT3_CTRL atomic  auxsrc 5..8, kill 10, enable 11, dc50 12, phase 16..17, nudge 20, enabled 28 ro
+  0x40010028  CLOCKS_CLK_GPOUT3_DIV atomic  frac 0..15, int 16..31
+  0x4001002C  CLOCKS_CLK_GPOUT3_SELECTED atomic  clk_gpout3_selected 0 ro
+  0x40010030  CLOCKS_CLK_REF_CTRL atomic  src 0..1, auxsrc 5..6
+  0x40010034  CLOCKS_CLK_REF_DIV atomic  int 16..23
+  0x40010038  CLOCKS_CLK_REF_SELECTED atomic  clk_ref_selected 0..3 ro
+  0x4001003C  CLOCKS_CLK_SYS_CTRL atomic  src 0, auxsrc 5..7
+  0x40010040  CLOCKS_CLK_SYS_DIV atomic  frac 0..15, int 16..31
+  0x40010044  CLOCKS_CLK_SYS_SELECTED atomic  clk_sys_selected 0..1 ro
+  0x40010048  CLOCKS_CLK_PERI_CTRL atomic  auxsrc 5..7, kill 10, enable 11, enabled 28 ro
+  0x4001004C  CLOCKS_CLK_PERI_DIV atomic  int 16..17
+  0x40010050  CLOCKS_CLK_PERI_SELECTED atomic  clk_peri_selected 0 ro
+  0x40010054  CLOCKS_CLK_HSTX_CTRL atomic  auxsrc 5..7, kill 10, enable 11, phase 16..17, nudge 20, enabled 28 ro
+  0x40010058  CLOCKS_CLK_HSTX_DIV atomic  int 16..17
+  0x4001005C  CLOCKS_CLK_HSTX_SELECTED atomic  clk_hstx_selected 0 ro
+  0x40010060  CLOCKS_CLK_USB_CTRL atomic  auxsrc 5..7, kill 10, enable 11, phase 16..17, nudge 20, enabled 28 ro
+  0x40010064  CLOCKS_CLK_USB_DIV atomic  int 16..19
+  0x40010068  CLOCKS_CLK_USB_SELECTED atomic  clk_usb_selected 0 ro
+  0x4001006C  CLOCKS_CLK_ADC_CTRL atomic  auxsrc 5..7, kill 10, enable 11, phase 16..17, nudge 20, enabled 28 ro
+  0x40010070  CLOCKS_CLK_ADC_DIV atomic  int 16..19
+  0x40010074  CLOCKS_CLK_ADC_SELECTED atomic  clk_adc_selected 0 ro
+  0x40010078  CLOCKS_DFTCLK_XOSC_CTRL atomic  src 0..1
+  0x4001007C  CLOCKS_DFTCLK_ROSC_CTRL atomic  src 0..1
+  0x40010080  CLOCKS_DFTCLK_LPOSC_CTRL atomic  src 0..1
+  0x40010084  CLOCKS_CLK_SYS_RESUS_CTRL atomic  timeout 0..7, enable 8, frce 12, clear 16
+  0x40010088  CLOCKS_CLK_SYS_RESUS_STATUS atomic  resussed 0 ro
+  0x4001008C  CLOCKS_FC0_REF_KHZ atomic  fc0_ref_khz 0..19
+  0x40010090  CLOCKS_FC0_MIN_KHZ atomic  fc0_min_khz 0..24
+  0x40010094  CLOCKS_FC0_MAX_KHZ atomic  fc0_max_khz 0..24
+  0x40010098  CLOCKS_FC0_DELAY atomic  fc0_delay 0..2
+  0x4001009C  CLOCKS_FC0_INTERVAL atomic  fc0_interval 0..3
+  0x400100A0  CLOCKS_FC0_SRC atomic  fc0_src 0..7
+  0x400100A4  CLOCKS_FC0_STATUS atomic  pass 0 ro, done 4 ro, running 8 ro, waiting 12 ro, fail 16 ro, slow 20 ro, fast 24 ro, died 28 ro
+  0x400100A8  CLOCKS_FC0_RESULT atomic  frac 0..4 ro, khz 5..29 ro
+  0x400100AC  CLOCKS_WAKE_EN0 atomic  clk_sys_clocks 0, clk_sys_accessctrl 1, clk_adc 2, clk_sys_adc 3, clk_sys_bootram 4, clk_sys_busctrl 5, clk_sys_busfabric 6, clk_sys_dma 7, clk_sys_glitch_detector 8, clk_hstx 9, clk_sys_hstx 10, clk_sys_i2c0 11, clk_sys_i2c1 12, clk_sys_io 13, clk_sys_jtag 14, clk_ref_otp 15, clk_sys_otp 16, clk_sys_pads 17, clk_sys_pio0 18, clk_sys_pio1 19, clk_sys_pio2 20, clk_sys_pll_sys 21, clk_sys_pll_usb 22, clk_ref_powman 23, clk_sys_powman 24, clk_sys_pwm 25, clk_sys_resets 26, clk_sys_rom 27, clk_sys_rosc 28, clk_sys_psm 29, clk_sys_sha256 30, clk_sys_sio 31
+  0x400100B0  CLOCKS_WAKE_EN1 atomic  clk_peri_spi0 0, clk_sys_spi0 1, clk_peri_spi1 2, clk_sys_spi1 3, clk_sys_sram0 4, clk_sys_sram1 5, clk_sys_sram2 6, clk_sys_sram3 7, clk_sys_sram4 8, clk_sys_sram5 9, clk_sys_sram6 10, clk_sys_sram7 11, clk_sys_sram8 12, clk_sys_sram9 13, clk_sys_syscfg 14, clk_sys_sysinfo 15, clk_sys_tbman 16, clk_ref_ticks 17, clk_sys_ticks 18, clk_sys_timer0 19, clk_sys_timer1 20, clk_sys_trng 21, clk_peri_uart0 22, clk_sys_uart0 23, clk_peri_uart1 24, clk_sys_uart1 25, clk_sys_usbctrl 26, clk_usb 27, clk_sys_watchdog 28, clk_sys_xip 29, clk_sys_xosc 30
+  0x400100B4  CLOCKS_SLEEP_EN0 atomic  clk_sys_clocks 0, clk_sys_accessctrl 1, clk_adc 2, clk_sys_adc 3, clk_sys_bootram 4, clk_sys_busctrl 5, clk_sys_busfabric 6, clk_sys_dma 7, clk_sys_glitch_detector 8, clk_hstx 9, clk_sys_hstx 10, clk_sys_i2c0 11, clk_sys_i2c1 12, clk_sys_io 13, clk_sys_jtag 14, clk_ref_otp 15, clk_sys_otp 16, clk_sys_pads 17, clk_sys_pio0 18, clk_sys_pio1 19, clk_sys_pio2 20, clk_sys_pll_sys 21, clk_sys_pll_usb 22, clk_ref_powman 23, clk_sys_powman 24, clk_sys_pwm 25, clk_sys_resets 26, clk_sys_rom 27, clk_sys_rosc 28, clk_sys_psm 29, clk_sys_sha256 30, clk_sys_sio 31
+  0x400100B8  CLOCKS_SLEEP_EN1 atomic  clk_peri_spi0 0, clk_sys_spi0 1, clk_peri_spi1 2, clk_sys_spi1 3, clk_sys_sram0 4, clk_sys_sram1 5, clk_sys_sram2 6, clk_sys_sram3 7, clk_sys_sram4 8, clk_sys_sram5 9, clk_sys_sram6 10, clk_sys_sram7 11, clk_sys_sram8 12, clk_sys_sram9 13, clk_sys_syscfg 14, clk_sys_sysinfo 15, clk_sys_tbman 16, clk_ref_ticks 17, clk_sys_ticks 18, clk_sys_timer0 19, clk_sys_timer1 20, clk_sys_trng 21, clk_peri_uart0 22, clk_sys_uart0 23, clk_peri_uart1 24, clk_sys_uart1 25, clk_sys_usbctrl 26, clk_usb 27, clk_sys_watchdog 28, clk_sys_xip 29, clk_sys_xosc 30
+  0x400100BC  CLOCKS_ENABLED0 atomic  clk_sys_clocks 0 ro, clk_sys_accessctrl 1 ro, clk_adc 2 ro, clk_sys_adc 3 ro, clk_sys_bootram 4 ro, clk_sys_busctrl 5 ro, clk_sys_busfabric 6 ro, clk_sys_dma 7 ro, clk_sys_glitch_detector 8 ro, clk_hstx 9 ro, clk_sys_hstx 10 ro, clk_sys_i2c0 11 ro, clk_sys_i2c1 12 ro, clk_sys_io 13 ro, clk_sys_jtag 14 ro, clk_ref_otp 15 ro, clk_sys_otp 16 ro, clk_sys_pads 17 ro, clk_sys_pio0 18 ro, clk_sys_pio1 19 ro, clk_sys_pio2 20 ro, clk_sys_pll_sys 21 ro, clk_sys_pll_usb 22 ro, clk_ref_powman 23 ro, clk_sys_powman 24 ro, clk_sys_pwm 25 ro, clk_sys_resets 26 ro, clk_sys_rom 27 ro, clk_sys_rosc 28 ro, clk_sys_psm 29 ro, clk_sys_sha256 30 ro, clk_sys_sio 31 ro
+  0x400100C0  CLOCKS_ENABLED1 atomic  clk_peri_spi0 0 ro, clk_sys_spi0 1 ro, clk_peri_spi1 2 ro, clk_sys_spi1 3 ro, clk_sys_sram0 4 ro, clk_sys_sram1 5 ro, clk_sys_sram2 6 ro, clk_sys_sram3 7 ro, clk_sys_sram4 8 ro, clk_sys_sram5 9 ro, clk_sys_sram6 10 ro, clk_sys_sram7 11 ro, clk_sys_sram8 12 ro, clk_sys_sram9 13 ro, clk_sys_syscfg 14 ro, clk_sys_sysinfo 15 ro, clk_sys_tbman 16 ro, clk_ref_ticks 17 ro, clk_sys_ticks 18 ro, clk_sys_timer0 19 ro, clk_sys_timer1 20 ro, clk_sys_trng 21 ro, clk_peri_uart0 22 ro, clk_sys_uart0 23 ro, clk_peri_uart1 24 ro, clk_sys_uart1 25 ro, clk_sys_usbctrl 26 ro, clk_usb 27 ro, clk_sys_watchdog 28 ro, clk_sys_xip 29 ro, clk_sys_xosc 30 ro
+  0x400100C4  CLOCKS_INTR atomic  clk_sys_resus 0 ro
+  0x400100C8  CLOCKS_INTE atomic  clk_sys_resus 0
+  0x400100CC  CLOCKS_INTF atomic  clk_sys_resus 0
+  0x400100D0  CLOCKS_INTS atomic  clk_sys_resus 0 ro
+  0x40020000  RESETS_RESET atomic  adc 0, busctrl 1, dma 2, hstx 3, i2c0 4, i2c1 5, io_bank0 6, io_qspi 7, jtag 8, pads_bank0 9, pads_qspi 10, pio0 11, pio1 12, pio2 13, pll_sys 14, pll_usb 15, pwm 16, sha256 17, spi0 18, spi1 19, syscfg 20, sysinfo 21, tbman 22, timer0 23, timer1 24, trng 25, uart0 26, uart1 27, usbctrl 28
+  0x40020004  RESETS_WDSEL atomic  adc 0, busctrl 1, dma 2, hstx 3, i2c0 4, i2c1 5, io_bank0 6, io_qspi 7, jtag 8, pads_bank0 9, pads_qspi 10, pio0 11, pio1 12, pio2 13, pll_sys 14, pll_usb 15, pwm 16, sha256 17, spi0 18, spi1 19, syscfg 20, sysinfo 21, tbman 22, timer0 23, timer1 24, trng 25, uart0 26, uart1 27, usbctrl 28
+  0x40020008  RESETS_RESET_DONE atomic  adc 0 ro, busctrl 1 ro, dma 2 ro, hstx 3 ro, i2c0 4 ro, i2c1 5 ro, io_bank0 6 ro, io_qspi 7 ro, jtag 8 ro, pads_bank0 9 ro, pads_qspi 10 ro, pio0 11 ro, pio1 12 ro, pio2 13 ro, pll_sys 14 ro, pll_usb 15 ro, pwm 16 ro, sha256 17 ro, spi0 18 ro, spi1 19 ro, syscfg 20 ro, sysinfo 21 ro, tbman 22 ro, timer0 23 ro, timer1 24 ro, trng 25 ro, uart0 26 ro, uart1 27 ro, usbctrl 28 ro
+  0x40028000  IO_BANK0_GPIO0_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x40028004  IO_BANK0_GPIO0_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028008  IO_BANK0_GPIO1_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x4002800C  IO_BANK0_GPIO1_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028010  IO_BANK0_GPIO2_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x40028014  IO_BANK0_GPIO2_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028018  IO_BANK0_GPIO3_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x4002801C  IO_BANK0_GPIO3_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028020  IO_BANK0_GPIO4_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x40028024  IO_BANK0_GPIO4_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028028  IO_BANK0_GPIO5_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x4002802C  IO_BANK0_GPIO5_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028030  IO_BANK0_GPIO6_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x40028034  IO_BANK0_GPIO6_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028038  IO_BANK0_GPIO7_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x4002803C  IO_BANK0_GPIO7_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028040  IO_BANK0_GPIO8_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x40028044  IO_BANK0_GPIO8_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028048  IO_BANK0_GPIO9_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x4002804C  IO_BANK0_GPIO9_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028050  IO_BANK0_GPIO10_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x40028054  IO_BANK0_GPIO10_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028058  IO_BANK0_GPIO11_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x4002805C  IO_BANK0_GPIO11_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028060  IO_BANK0_GPIO12_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x40028064  IO_BANK0_GPIO12_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028068  IO_BANK0_GPIO13_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x4002806C  IO_BANK0_GPIO13_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028070  IO_BANK0_GPIO14_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x40028074  IO_BANK0_GPIO14_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028078  IO_BANK0_GPIO15_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x4002807C  IO_BANK0_GPIO15_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028080  IO_BANK0_GPIO16_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x40028084  IO_BANK0_GPIO16_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028088  IO_BANK0_GPIO17_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x4002808C  IO_BANK0_GPIO17_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028090  IO_BANK0_GPIO18_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x40028094  IO_BANK0_GPIO18_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028098  IO_BANK0_GPIO19_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x4002809C  IO_BANK0_GPIO19_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x400280A0  IO_BANK0_GPIO20_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x400280A4  IO_BANK0_GPIO20_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x400280A8  IO_BANK0_GPIO21_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x400280AC  IO_BANK0_GPIO21_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x400280B0  IO_BANK0_GPIO22_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x400280B4  IO_BANK0_GPIO22_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x400280B8  IO_BANK0_GPIO23_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x400280BC  IO_BANK0_GPIO23_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x400280C0  IO_BANK0_GPIO24_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x400280C4  IO_BANK0_GPIO24_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x400280C8  IO_BANK0_GPIO25_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x400280CC  IO_BANK0_GPIO25_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x400280D0  IO_BANK0_GPIO26_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x400280D4  IO_BANK0_GPIO26_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x400280D8  IO_BANK0_GPIO27_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x400280DC  IO_BANK0_GPIO27_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x400280E0  IO_BANK0_GPIO28_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x400280E4  IO_BANK0_GPIO28_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x400280E8  IO_BANK0_GPIO29_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x400280EC  IO_BANK0_GPIO29_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x400280F0  IO_BANK0_GPIO30_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x400280F4  IO_BANK0_GPIO30_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x400280F8  IO_BANK0_GPIO31_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x400280FC  IO_BANK0_GPIO31_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028100  IO_BANK0_GPIO32_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x40028104  IO_BANK0_GPIO32_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028108  IO_BANK0_GPIO33_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x4002810C  IO_BANK0_GPIO33_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028110  IO_BANK0_GPIO34_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x40028114  IO_BANK0_GPIO34_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028118  IO_BANK0_GPIO35_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x4002811C  IO_BANK0_GPIO35_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028120  IO_BANK0_GPIO36_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x40028124  IO_BANK0_GPIO36_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028128  IO_BANK0_GPIO37_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x4002812C  IO_BANK0_GPIO37_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028130  IO_BANK0_GPIO38_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x40028134  IO_BANK0_GPIO38_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028138  IO_BANK0_GPIO39_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x4002813C  IO_BANK0_GPIO39_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028140  IO_BANK0_GPIO40_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x40028144  IO_BANK0_GPIO40_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028148  IO_BANK0_GPIO41_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x4002814C  IO_BANK0_GPIO41_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028150  IO_BANK0_GPIO42_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x40028154  IO_BANK0_GPIO42_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028158  IO_BANK0_GPIO43_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x4002815C  IO_BANK0_GPIO43_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028160  IO_BANK0_GPIO44_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x40028164  IO_BANK0_GPIO44_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028168  IO_BANK0_GPIO45_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x4002816C  IO_BANK0_GPIO45_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028170  IO_BANK0_GPIO46_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x40028174  IO_BANK0_GPIO46_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028178  IO_BANK0_GPIO47_STATUS atomic  outtopad 9 ro, oetopad 13 ro, infrompad 17 ro, irqtoproc 26 ro
+  0x4002817C  IO_BANK0_GPIO47_CTRL atomic  funcsel 0..4, outover 12..13, oeover 14..15, inover 16..17, irqover 28..29
+  0x40028200  IO_BANK0_IRQSUMMARY_PROC0_SECURE0 atomic  gpio0 0 ro, gpio1 1 ro, gpio2 2 ro, gpio3 3 ro, gpio4 4 ro, gpio5 5 ro, gpio6 6 ro, gpio7 7 ro, gpio8 8 ro, gpio9 9 ro, gpio10 10 ro, gpio11 11 ro, gpio12 12 ro, gpio13 13 ro, gpio14 14 ro, gpio15 15 ro, gpio16 16 ro, gpio17 17 ro, gpio18 18 ro, gpio19 19 ro, gpio20 20 ro, gpio21 21 ro, gpio22 22 ro, gpio23 23 ro, gpio24 24 ro, gpio25 25 ro, gpio26 26 ro, gpio27 27 ro, gpio28 28 ro, gpio29 29 ro, gpio30 30 ro, gpio31 31 ro
+  0x40028204  IO_BANK0_IRQSUMMARY_PROC0_SECURE1 atomic  gpio32 0 ro, gpio33 1 ro, gpio34 2 ro, gpio35 3 ro, gpio36 4 ro, gpio37 5 ro, gpio38 6 ro, gpio39 7 ro, gpio40 8 ro, gpio41 9 ro, gpio42 10 ro, gpio43 11 ro, gpio44 12 ro, gpio45 13 ro, gpio46 14 ro, gpio47 15 ro
+  0x40028208  IO_BANK0_IRQSUMMARY_PROC0_NONSECURE0 atomic  gpio0 0 ro, gpio1 1 ro, gpio2 2 ro, gpio3 3 ro, gpio4 4 ro, gpio5 5 ro, gpio6 6 ro, gpio7 7 ro, gpio8 8 ro, gpio9 9 ro, gpio10 10 ro, gpio11 11 ro, gpio12 12 ro, gpio13 13 ro, gpio14 14 ro, gpio15 15 ro, gpio16 16 ro, gpio17 17 ro, gpio18 18 ro, gpio19 19 ro, gpio20 20 ro, gpio21 21 ro, gpio22 22 ro, gpio23 23 ro, gpio24 24 ro, gpio25 25 ro, gpio26 26 ro, gpio27 27 ro, gpio28 28 ro, gpio29 29 ro, gpio30 30 ro, gpio31 31 ro
+  0x4002820C  IO_BANK0_IRQSUMMARY_PROC0_NONSECURE1 atomic  gpio32 0 ro, gpio33 1 ro, gpio34 2 ro, gpio35 3 ro, gpio36 4 ro, gpio37 5 ro, gpio38 6 ro, gpio39 7 ro, gpio40 8 ro, gpio41 9 ro, gpio42 10 ro, gpio43 11 ro, gpio44 12 ro, gpio45 13 ro, gpio46 14 ro, gpio47 15 ro
+  0x40028210  IO_BANK0_IRQSUMMARY_PROC1_SECURE0 atomic  gpio0 0 ro, gpio1 1 ro, gpio2 2 ro, gpio3 3 ro, gpio4 4 ro, gpio5 5 ro, gpio6 6 ro, gpio7 7 ro, gpio8 8 ro, gpio9 9 ro, gpio10 10 ro, gpio11 11 ro, gpio12 12 ro, gpio13 13 ro, gpio14 14 ro, gpio15 15 ro, gpio16 16 ro, gpio17 17 ro, gpio18 18 ro, gpio19 19 ro, gpio20 20 ro, gpio21 21 ro, gpio22 22 ro, gpio23 23 ro, gpio24 24 ro, gpio25 25 ro, gpio26 26 ro, gpio27 27 ro, gpio28 28 ro, gpio29 29 ro, gpio30 30 ro, gpio31 31 ro
+  0x40028214  IO_BANK0_IRQSUMMARY_PROC1_SECURE1 atomic  gpio32 0 ro, gpio33 1 ro, gpio34 2 ro, gpio35 3 ro, gpio36 4 ro, gpio37 5 ro, gpio38 6 ro, gpio39 7 ro, gpio40 8 ro, gpio41 9 ro, gpio42 10 ro, gpio43 11 ro, gpio44 12 ro, gpio45 13 ro, gpio46 14 ro, gpio47 15 ro
+  0x40028218  IO_BANK0_IRQSUMMARY_PROC1_NONSECURE0 atomic  gpio0 0 ro, gpio1 1 ro, gpio2 2 ro, gpio3 3 ro, gpio4 4 ro, gpio5 5 ro, gpio6 6 ro, gpio7 7 ro, gpio8 8 ro, gpio9 9 ro, gpio10 10 ro, gpio11 11 ro, gpio12 12 ro, gpio13 13 ro, gpio14 14 ro, gpio15 15 ro, gpio16 16 ro, gpio17 17 ro, gpio18 18 ro, gpio19 19 ro, gpio20 20 ro, gpio21 21 ro, gpio22 22 ro, gpio23 23 ro, gpio24 24 ro, gpio25 25 ro, gpio26 26 ro, gpio27 27 ro, gpio28 28 ro, gpio29 29 ro, gpio30 30 ro, gpio31 31 ro
+  0x4002821C  IO_BANK0_IRQSUMMARY_PROC1_NONSECURE1 atomic  gpio32 0 ro, gpio33 1 ro, gpio34 2 ro, gpio35 3 ro, gpio36 4 ro, gpio37 5 ro, gpio38 6 ro, gpio39 7 ro, gpio40 8 ro, gpio41 9 ro, gpio42 10 ro, gpio43 11 ro, gpio44 12 ro, gpio45 13 ro, gpio46 14 ro, gpio47 15 ro
+  0x40028220  IO_BANK0_IRQSUMMARY_DORMANT_WAKE_SECURE0 atomic  gpio0 0 ro, gpio1 1 ro, gpio2 2 ro, gpio3 3 ro, gpio4 4 ro, gpio5 5 ro, gpio6 6 ro, gpio7 7 ro, gpio8 8 ro, gpio9 9 ro, gpio10 10 ro, gpio11 11 ro, gpio12 12 ro, gpio13 13 ro, gpio14 14 ro, gpio15 15 ro, gpio16 16 ro, gpio17 17 ro, gpio18 18 ro, gpio19 19 ro, gpio20 20 ro, gpio21 21 ro, gpio22 22 ro, gpio23 23 ro, gpio24 24 ro, gpio25 25 ro, gpio26 26 ro, gpio27 27 ro, gpio28 28 ro, gpio29 29 ro, gpio30 30 ro, gpio31 31 ro
+  0x40028224  IO_BANK0_IRQSUMMARY_DORMANT_WAKE_SECURE1 atomic  gpio32 0 ro, gpio33 1 ro, gpio34 2 ro, gpio35 3 ro, gpio36 4 ro, gpio37 5 ro, gpio38 6 ro, gpio39 7 ro, gpio40 8 ro, gpio41 9 ro, gpio42 10 ro, gpio43 11 ro, gpio44 12 ro, gpio45 13 ro, gpio46 14 ro, gpio47 15 ro
+  0x40028228  IO_BANK0_IRQSUMMARY_DORMANT_WAKE_NONSECURE0 atomic  gpio0 0 ro, gpio1 1 ro, gpio2 2 ro, gpio3 3 ro, gpio4 4 ro, gpio5 5 ro, gpio6 6 ro, gpio7 7 ro, gpio8 8 ro, gpio9 9 ro, gpio10 10 ro, gpio11 11 ro, gpio12 12 ro, gpio13 13 ro, gpio14 14 ro, gpio15 15 ro, gpio16 16 ro, gpio17 17 ro, gpio18 18 ro, gpio19 19 ro, gpio20 20 ro, gpio21 21 ro, gpio22 22 ro, gpio23 23 ro, gpio24 24 ro, gpio25 25 ro, gpio26 26 ro, gpio27 27 ro, gpio28 28 ro, gpio29 29 ro, gpio30 30 ro, gpio31 31 ro
+  0x4002822C  IO_BANK0_IRQSUMMARY_DORMANT_WAKE_NONSECURE1 atomic  gpio32 0 ro, gpio33 1 ro, gpio34 2 ro, gpio35 3 ro, gpio36 4 ro, gpio37 5 ro, gpio38 6 ro, gpio39 7 ro, gpio40 8 ro, gpio41 9 ro, gpio42 10 ro, gpio43 11 ro, gpio44 12 ro, gpio45 13 ro, gpio46 14 ro, gpio47 15 ro
+  0x40028230  IO_BANK0_INTR0 atomic  gpio0_level_low 0 ro, gpio0_level_high 1 ro, gpio0_edge_low 2 w1c, gpio0_edge_high 3 w1c, gpio1_level_low 4 ro, gpio1_level_high 5 ro, gpio1_edge_low 6 w1c, gpio1_edge_high 7 w1c, gpio2_level_low 8 ro, gpio2_level_high 9 ro, gpio2_edge_low 10 w1c, gpio2_edge_high 11 w1c, gpio3_level_low 12 ro, gpio3_level_high 13 ro, gpio3_edge_low 14 w1c, gpio3_edge_high 15 w1c, gpio4_level_low 16 ro, gpio4_level_high 17 ro, gpio4_edge_low 18 w1c, gpio4_edge_high 19 w1c, gpio5_level_low 20 ro, gpio5_level_high 21 ro, gpio5_edge_low 22 w1c, gpio5_edge_high 23 w1c, gpio6_level_low 24 ro, gpio6_level_high 25 ro, gpio6_edge_low 26 w1c, gpio6_edge_high 27 w1c, gpio7_level_low 28 ro, gpio7_level_high 29 ro, gpio7_edge_low 30 w1c, gpio7_edge_high 31 w1c
+  0x40028234  IO_BANK0_INTR1 atomic  gpio8_level_low 0 ro, gpio8_level_high 1 ro, gpio8_edge_low 2 w1c, gpio8_edge_high 3 w1c, gpio9_level_low 4 ro, gpio9_level_high 5 ro, gpio9_edge_low 6 w1c, gpio9_edge_high 7 w1c, gpio10_level_low 8 ro, gpio10_level_high 9 ro, gpio10_edge_low 10 w1c, gpio10_edge_high 11 w1c, gpio11_level_low 12 ro, gpio11_level_high 13 ro, gpio11_edge_low 14 w1c, gpio11_edge_high 15 w1c, gpio12_level_low 16 ro, gpio12_level_high 17 ro, gpio12_edge_low 18 w1c, gpio12_edge_high 19 w1c, gpio13_level_low 20 ro, gpio13_level_high 21 ro, gpio13_edge_low 22 w1c, gpio13_edge_high 23 w1c, gpio14_level_low 24 ro, gpio14_level_high 25 ro, gpio14_edge_low 26 w1c, gpio14_edge_high 27 w1c, gpio15_level_low 28 ro, gpio15_level_high 29 ro, gpio15_edge_low 30 w1c, gpio15_edge_high 31 w1c
+  0x40028238  IO_BANK0_INTR2 atomic  gpio16_level_low 0 ro, gpio16_level_high 1 ro, gpio16_edge_low 2 w1c, gpio16_edge_high 3 w1c, gpio17_level_low 4 ro, gpio17_level_high 5 ro, gpio17_edge_low 6 w1c, gpio17_edge_high 7 w1c, gpio18_level_low 8 ro, gpio18_level_high 9 ro, gpio18_edge_low 10 w1c, gpio18_edge_high 11 w1c, gpio19_level_low 12 ro, gpio19_level_high 13 ro, gpio19_edge_low 14 w1c, gpio19_edge_high 15 w1c, gpio20_level_low 16 ro, gpio20_level_high 17 ro, gpio20_edge_low 18 w1c, gpio20_edge_high 19 w1c, gpio21_level_low 20 ro, gpio21_level_high 21 ro, gpio21_edge_low 22 w1c, gpio21_edge_high 23 w1c, gpio22_level_low 24 ro, gpio22_level_high 25 ro, gpio22_edge_low 26 w1c, gpio22_edge_high 27 w1c, gpio23_level_low 28 ro, gpio23_level_high 29 ro, gpio23_edge_low 30 w1c, gpio23_edge_high 31 w1c
+  0x4002823C  IO_BANK0_INTR3 atomic  gpio24_level_low 0 ro, gpio24_level_high 1 ro, gpio24_edge_low 2 w1c, gpio24_edge_high 3 w1c, gpio25_level_low 4 ro, gpio25_level_high 5 ro, gpio25_edge_low 6 w1c, gpio25_edge_high 7 w1c, gpio26_level_low 8 ro, gpio26_level_high 9 ro, gpio26_edge_low 10 w1c, gpio26_edge_high 11 w1c, gpio27_level_low 12 ro, gpio27_level_high 13 ro, gpio27_edge_low 14 w1c, gpio27_edge_high 15 w1c, gpio28_level_low 16 ro, gpio28_level_high 17 ro, gpio28_edge_low 18 w1c, gpio28_edge_high 19 w1c, gpio29_level_low 20 ro, gpio29_level_high 21 ro, gpio29_edge_low 22 w1c, gpio29_edge_high 23 w1c, gpio30_level_low 24 ro, gpio30_level_high 25 ro, gpio30_edge_low 26 w1c, gpio30_edge_high 27 w1c, gpio31_level_low 28 ro, gpio31_level_high 29 ro, gpio31_edge_low 30 w1c, gpio31_edge_high 31 w1c
+  0x40028240  IO_BANK0_INTR4 atomic  gpio32_level_low 0 ro, gpio32_level_high 1 ro, gpio32_edge_low 2 w1c, gpio32_edge_high 3 w1c, gpio33_level_low 4 ro, gpio33_level_high 5 ro, gpio33_edge_low 6 w1c, gpio33_edge_high 7 w1c, gpio34_level_low 8 ro, gpio34_level_high 9 ro, gpio34_edge_low 10 w1c, gpio34_edge_high 11 w1c, gpio35_level_low 12 ro, gpio35_level_high 13 ro, gpio35_edge_low 14 w1c, gpio35_edge_high 15 w1c, gpio36_level_low 16 ro, gpio36_level_high 17 ro, gpio36_edge_low 18 w1c, gpio36_edge_high 19 w1c, gpio37_level_low 20 ro, gpio37_level_high 21 ro, gpio37_edge_low 22 w1c, gpio37_edge_high 23 w1c, gpio38_level_low 24 ro, gpio38_level_high 25 ro, gpio38_edge_low 26 w1c, gpio38_edge_high 27 w1c, gpio39_level_low 28 ro, gpio39_level_high 29 ro, gpio39_edge_low 30 w1c, gpio39_edge_high 31 w1c
+  0x40028244  IO_BANK0_INTR5 atomic  gpio40_level_low 0 ro, gpio40_level_high 1 ro, gpio40_edge_low 2 w1c, gpio40_edge_high 3 w1c, gpio41_level_low 4 ro, gpio41_level_high 5 ro, gpio41_edge_low 6 w1c, gpio41_edge_high 7 w1c, gpio42_level_low 8 ro, gpio42_level_high 9 ro, gpio42_edge_low 10 w1c, gpio42_edge_high 11 w1c, gpio43_level_low 12 ro, gpio43_level_high 13 ro, gpio43_edge_low 14 w1c, gpio43_edge_high 15 w1c, gpio44_level_low 16 ro, gpio44_level_high 17 ro, gpio44_edge_low 18 w1c, gpio44_edge_high 19 w1c, gpio45_level_low 20 ro, gpio45_level_high 21 ro, gpio45_edge_low 22 w1c, gpio45_edge_high 23 w1c, gpio46_level_low 24 ro, gpio46_level_high 25 ro, gpio46_edge_low 26 w1c, gpio46_edge_high 27 w1c, gpio47_level_low 28 ro, gpio47_level_high 29 ro, gpio47_edge_low 30 w1c, gpio47_edge_high 31 w1c
+  0x40028248  IO_BANK0_PROC0_INTE0 atomic  gpio0_level_low 0, gpio0_level_high 1, gpio0_edge_low 2, gpio0_edge_high 3, gpio1_level_low 4, gpio1_level_high 5, gpio1_edge_low 6, gpio1_edge_high 7, gpio2_level_low 8, gpio2_level_high 9, gpio2_edge_low 10, gpio2_edge_high 11, gpio3_level_low 12, gpio3_level_high 13, gpio3_edge_low 14, gpio3_edge_high 15, gpio4_level_low 16, gpio4_level_high 17, gpio4_edge_low 18, gpio4_edge_high 19, gpio5_level_low 20, gpio5_level_high 21, gpio5_edge_low 22, gpio5_edge_high 23, gpio6_level_low 24, gpio6_level_high 25, gpio6_edge_low 26, gpio6_edge_high 27, gpio7_level_low 28, gpio7_level_high 29, gpio7_edge_low 30, gpio7_edge_high 31
+  0x4002824C  IO_BANK0_PROC0_INTE1 atomic  gpio8_level_low 0, gpio8_level_high 1, gpio8_edge_low 2, gpio8_edge_high 3, gpio9_level_low 4, gpio9_level_high 5, gpio9_edge_low 6, gpio9_edge_high 7, gpio10_level_low 8, gpio10_level_high 9, gpio10_edge_low 10, gpio10_edge_high 11, gpio11_level_low 12, gpio11_level_high 13, gpio11_edge_low 14, gpio11_edge_high 15, gpio12_level_low 16, gpio12_level_high 17, gpio12_edge_low 18, gpio12_edge_high 19, gpio13_level_low 20, gpio13_level_high 21, gpio13_edge_low 22, gpio13_edge_high 23, gpio14_level_low 24, gpio14_level_high 25, gpio14_edge_low 26, gpio14_edge_high 27, gpio15_level_low 28, gpio15_level_high 29, gpio15_edge_low 30, gpio15_edge_high 31
+  0x40028250  IO_BANK0_PROC0_INTE2 atomic  gpio16_level_low 0, gpio16_level_high 1, gpio16_edge_low 2, gpio16_edge_high 3, gpio17_level_low 4, gpio17_level_high 5, gpio17_edge_low 6, gpio17_edge_high 7, gpio18_level_low 8, gpio18_level_high 9, gpio18_edge_low 10, gpio18_edge_high 11, gpio19_level_low 12, gpio19_level_high 13, gpio19_edge_low 14, gpio19_edge_high 15, gpio20_level_low 16, gpio20_level_high 17, gpio20_edge_low 18, gpio20_edge_high 19, gpio21_level_low 20, gpio21_level_high 21, gpio21_edge_low 22, gpio21_edge_high 23, gpio22_level_low 24, gpio22_level_high 25, gpio22_edge_low 26, gpio22_edge_high 27, gpio23_level_low 28, gpio23_level_high 29, gpio23_edge_low 30, gpio23_edge_high 31
+  0x40028254  IO_BANK0_PROC0_INTE3 atomic  gpio24_level_low 0, gpio24_level_high 1, gpio24_edge_low 2, gpio24_edge_high 3, gpio25_level_low 4, gpio25_level_high 5, gpio25_edge_low 6, gpio25_edge_high 7, gpio26_level_low 8, gpio26_level_high 9, gpio26_edge_low 10, gpio26_edge_high 11, gpio27_level_low 12, gpio27_level_high 13, gpio27_edge_low 14, gpio27_edge_high 15, gpio28_level_low 16, gpio28_level_high 17, gpio28_edge_low 18, gpio28_edge_high 19, gpio29_level_low 20, gpio29_level_high 21, gpio29_edge_low 22, gpio29_edge_high 23, gpio30_level_low 24, gpio30_level_high 25, gpio30_edge_low 26, gpio30_edge_high 27, gpio31_level_low 28, gpio31_level_high 29, gpio31_edge_low 30, gpio31_edge_high 31
+  0x40028258  IO_BANK0_PROC0_INTE4 atomic  gpio32_level_low 0, gpio32_level_high 1, gpio32_edge_low 2, gpio32_edge_high 3, gpio33_level_low 4, gpio33_level_high 5, gpio33_edge_low 6, gpio33_edge_high 7, gpio34_level_low 8, gpio34_level_high 9, gpio34_edge_low 10, gpio34_edge_high 11, gpio35_level_low 12, gpio35_level_high 13, gpio35_edge_low 14, gpio35_edge_high 15, gpio36_level_low 16, gpio36_level_high 17, gpio36_edge_low 18, gpio36_edge_high 19, gpio37_level_low 20, gpio37_level_high 21, gpio37_edge_low 22, gpio37_edge_high 23, gpio38_level_low 24, gpio38_level_high 25, gpio38_edge_low 26, gpio38_edge_high 27, gpio39_level_low 28, gpio39_level_high 29, gpio39_edge_low 30, gpio39_edge_high 31
+  0x4002825C  IO_BANK0_PROC0_INTE5 atomic  gpio40_level_low 0, gpio40_level_high 1, gpio40_edge_low 2, gpio40_edge_high 3, gpio41_level_low 4, gpio41_level_high 5, gpio41_edge_low 6, gpio41_edge_high 7, gpio42_level_low 8, gpio42_level_high 9, gpio42_edge_low 10, gpio42_edge_high 11, gpio43_level_low 12, gpio43_level_high 13, gpio43_edge_low 14, gpio43_edge_high 15, gpio44_level_low 16, gpio44_level_high 17, gpio44_edge_low 18, gpio44_edge_high 19, gpio45_level_low 20, gpio45_level_high 21, gpio45_edge_low 22, gpio45_edge_high 23, gpio46_level_low 24, gpio46_level_high 25, gpio46_edge_low 26, gpio46_edge_high 27, gpio47_level_low 28, gpio47_level_high 29, gpio47_edge_low 30, gpio47_edge_high 31
+  0x40028260  IO_BANK0_PROC0_INTF0 atomic  gpio0_level_low 0, gpio0_level_high 1, gpio0_edge_low 2, gpio0_edge_high 3, gpio1_level_low 4, gpio1_level_high 5, gpio1_edge_low 6, gpio1_edge_high 7, gpio2_level_low 8, gpio2_level_high 9, gpio2_edge_low 10, gpio2_edge_high 11, gpio3_level_low 12, gpio3_level_high 13, gpio3_edge_low 14, gpio3_edge_high 15, gpio4_level_low 16, gpio4_level_high 17, gpio4_edge_low 18, gpio4_edge_high 19, gpio5_level_low 20, gpio5_level_high 21, gpio5_edge_low 22, gpio5_edge_high 23, gpio6_level_low 24, gpio6_level_high 25, gpio6_edge_low 26, gpio6_edge_high 27, gpio7_level_low 28, gpio7_level_high 29, gpio7_edge_low 30, gpio7_edge_high 31
+  0x40028264  IO_BANK0_PROC0_INTF1 atomic  gpio8_level_low 0, gpio8_level_high 1, gpio8_edge_low 2, gpio8_edge_high 3, gpio9_level_low 4, gpio9_level_high 5, gpio9_edge_low 6, gpio9_edge_high 7, gpio10_level_low 8, gpio10_level_high 9, gpio10_edge_low 10, gpio10_edge_high 11, gpio11_level_low 12, gpio11_level_high 13, gpio11_edge_low 14, gpio11_edge_high 15, gpio12_level_low 16, gpio12_level_high 17, gpio12_edge_low 18, gpio12_edge_high 19, gpio13_level_low 20, gpio13_level_high 21, gpio13_edge_low 22, gpio13_edge_high 23, gpio14_level_low 24, gpio14_level_high 25, gpio14_edge_low 26, gpio14_edge_high 27, gpio15_level_low 28, gpio15_level_high 29, gpio15_edge_low 30, gpio15_edge_high 31
+  0x40028268  IO_BANK0_PROC0_INTF2 atomic  gpio16_level_low 0, gpio16_level_high 1, gpio16_edge_low 2, gpio16_edge_high 3, gpio17_level_low 4, gpio17_level_high 5, gpio17_edge_low 6, gpio17_edge_high 7, gpio18_level_low 8, gpio18_level_high 9, gpio18_edge_low 10, gpio18_edge_high 11, gpio19_level_low 12, gpio19_level_high 13, gpio19_edge_low 14, gpio19_edge_high 15, gpio20_level_low 16, gpio20_level_high 17, gpio20_edge_low 18, gpio20_edge_high 19, gpio21_level_low 20, gpio21_level_high 21, gpio21_edge_low 22, gpio21_edge_high 23, gpio22_level_low 24, gpio22_level_high 25, gpio22_edge_low 26, gpio22_edge_high 27, gpio23_level_low 28, gpio23_level_high 29, gpio23_edge_low 30, gpio23_edge_high 31
+  0x4002826C  IO_BANK0_PROC0_INTF3 atomic  gpio24_level_low 0, gpio24_level_high 1, gpio24_edge_low 2, gpio24_edge_high 3, gpio25_level_low 4, gpio25_level_high 5, gpio25_edge_low 6, gpio25_edge_high 7, gpio26_level_low 8, gpio26_level_high 9, gpio26_edge_low 10, gpio26_edge_high 11, gpio27_level_low 12, gpio27_level_high 13, gpio27_edge_low 14, gpio27_edge_high 15, gpio28_level_low 16, gpio28_level_high 17, gpio28_edge_low 18, gpio28_edge_high 19, gpio29_level_low 20, gpio29_level_high 21, gpio29_edge_low 22, gpio29_edge_high 23, gpio30_level_low 24, gpio30_level_high 25, gpio30_edge_low 26, gpio30_edge_high 27, gpio31_level_low 28, gpio31_level_high 29, gpio31_edge_low 30, gpio31_edge_high 31
+  0x40028270  IO_BANK0_PROC0_INTF4 atomic  gpio32_level_low 0, gpio32_level_high 1, gpio32_edge_low 2, gpio32_edge_high 3, gpio33_level_low 4, gpio33_level_high 5, gpio33_edge_low 6, gpio33_edge_high 7, gpio34_level_low 8, gpio34_level_high 9, gpio34_edge_low 10, gpio34_edge_high 11, gpio35_level_low 12, gpio35_level_high 13, gpio35_edge_low 14, gpio35_edge_high 15, gpio36_level_low 16, gpio36_level_high 17, gpio36_edge_low 18, gpio36_edge_high 19, gpio37_level_low 20, gpio37_level_high 21, gpio37_edge_low 22, gpio37_edge_high 23, gpio38_level_low 24, gpio38_level_high 25, gpio38_edge_low 26, gpio38_edge_high 27, gpio39_level_low 28, gpio39_level_high 29, gpio39_edge_low 30, gpio39_edge_high 31
+  0x40028274  IO_BANK0_PROC0_INTF5 atomic  gpio40_level_low 0, gpio40_level_high 1, gpio40_edge_low 2, gpio40_edge_high 3, gpio41_level_low 4, gpio41_level_high 5, gpio41_edge_low 6, gpio41_edge_high 7, gpio42_level_low 8, gpio42_level_high 9, gpio42_edge_low 10, gpio42_edge_high 11, gpio43_level_low 12, gpio43_level_high 13, gpio43_edge_low 14, gpio43_edge_high 15, gpio44_level_low 16, gpio44_level_high 17, gpio44_edge_low 18, gpio44_edge_high 19, gpio45_level_low 20, gpio45_level_high 21, gpio45_edge_low 22, gpio45_edge_high 23, gpio46_level_low 24, gpio46_level_high 25, gpio46_edge_low 26, gpio46_edge_high 27, gpio47_level_low 28, gpio47_level_high 29, gpio47_edge_low 30, gpio47_edge_high 31
+  0x40028278  IO_BANK0_PROC0_INTS0 atomic  gpio0_level_low 0 ro, gpio0_level_high 1 ro, gpio0_edge_low 2 ro, gpio0_edge_high 3 ro, gpio1_level_low 4 ro, gpio1_level_high 5 ro, gpio1_edge_low 6 ro, gpio1_edge_high 7 ro, gpio2_level_low 8 ro, gpio2_level_high 9 ro, gpio2_edge_low 10 ro, gpio2_edge_high 11 ro, gpio3_level_low 12 ro, gpio3_level_high 13 ro, gpio3_edge_low 14 ro, gpio3_edge_high 15 ro, gpio4_level_low 16 ro, gpio4_level_high 17 ro, gpio4_edge_low 18 ro, gpio4_edge_high 19 ro, gpio5_level_low 20 ro, gpio5_level_high 21 ro, gpio5_edge_low 22 ro, gpio5_edge_high 23 ro, gpio6_level_low 24 ro, gpio6_level_high 25 ro, gpio6_edge_low 26 ro, gpio6_edge_high 27 ro, gpio7_level_low 28 ro, gpio7_level_high 29 ro, gpio7_edge_low 30 ro, gpio7_edge_high 31 ro
+  0x4002827C  IO_BANK0_PROC0_INTS1 atomic  gpio8_level_low 0 ro, gpio8_level_high 1 ro, gpio8_edge_low 2 ro, gpio8_edge_high 3 ro, gpio9_level_low 4 ro, gpio9_level_high 5 ro, gpio9_edge_low 6 ro, gpio9_edge_high 7 ro, gpio10_level_low 8 ro, gpio10_level_high 9 ro, gpio10_edge_low 10 ro, gpio10_edge_high 11 ro, gpio11_level_low 12 ro, gpio11_level_high 13 ro, gpio11_edge_low 14 ro, gpio11_edge_high 15 ro, gpio12_level_low 16 ro, gpio12_level_high 17 ro, gpio12_edge_low 18 ro, gpio12_edge_high 19 ro, gpio13_level_low 20 ro, gpio13_level_high 21 ro, gpio13_edge_low 22 ro, gpio13_edge_high 23 ro, gpio14_level_low 24 ro, gpio14_level_high 25 ro, gpio14_edge_low 26 ro, gpio14_edge_high 27 ro, gpio15_level_low 28 ro, gpio15_level_high 29 ro, gpio15_edge_low 30 ro, gpio15_edge_high 31 ro
+  0x40028280  IO_BANK0_PROC0_INTS2 atomic  gpio16_level_low 0 ro, gpio16_level_high 1 ro, gpio16_edge_low 2 ro, gpio16_edge_high 3 ro, gpio17_level_low 4 ro, gpio17_level_high 5 ro, gpio17_edge_low 6 ro, gpio17_edge_high 7 ro, gpio18_level_low 8 ro, gpio18_level_high 9 ro, gpio18_edge_low 10 ro, gpio18_edge_high 11 ro, gpio19_level_low 12 ro, gpio19_level_high 13 ro, gpio19_edge_low 14 ro, gpio19_edge_high 15 ro, gpio20_level_low 16 ro, gpio20_level_high 17 ro, gpio20_edge_low 18 ro, gpio20_edge_high 19 ro, gpio21_level_low 20 ro, gpio21_level_high 21 ro, gpio21_edge_low 22 ro, gpio21_edge_high 23 ro, gpio22_level_low 24 ro, gpio22_level_high 25 ro, gpio22_edge_low 26 ro, gpio22_edge_high 27 ro, gpio23_level_low 28 ro, gpio23_level_high 29 ro, gpio23_edge_low 30 ro, gpio23_edge_high 31 ro
+  0x40028284  IO_BANK0_PROC0_INTS3 atomic  gpio24_level_low 0 ro, gpio24_level_high 1 ro, gpio24_edge_low 2 ro, gpio24_edge_high 3 ro, gpio25_level_low 4 ro, gpio25_level_high 5 ro, gpio25_edge_low 6 ro, gpio25_edge_high 7 ro, gpio26_level_low 8 ro, gpio26_level_high 9 ro, gpio26_edge_low 10 ro, gpio26_edge_high 11 ro, gpio27_level_low 12 ro, gpio27_level_high 13 ro, gpio27_edge_low 14 ro, gpio27_edge_high 15 ro, gpio28_level_low 16 ro, gpio28_level_high 17 ro, gpio28_edge_low 18 ro, gpio28_edge_high 19 ro, gpio29_level_low 20 ro, gpio29_level_high 21 ro, gpio29_edge_low 22 ro, gpio29_edge_high 23 ro, gpio30_level_low 24 ro, gpio30_level_high 25 ro, gpio30_edge_low 26 ro, gpio30_edge_high 27 ro, gpio31_level_low 28 ro, gpio31_level_high 29 ro, gpio31_edge_low 30 ro, gpio31_edge_high 31 ro
+  0x40028288  IO_BANK0_PROC0_INTS4 atomic  gpio32_level_low 0 ro, gpio32_level_high 1 ro, gpio32_edge_low 2 ro, gpio32_edge_high 3 ro, gpio33_level_low 4 ro, gpio33_level_high 5 ro, gpio33_edge_low 6 ro, gpio33_edge_high 7 ro, gpio34_level_low 8 ro, gpio34_level_high 9 ro, gpio34_edge_low 10 ro, gpio34_edge_high 11 ro, gpio35_level_low 12 ro, gpio35_level_high 13 ro, gpio35_edge_low 14 ro, gpio35_edge_high 15 ro, gpio36_level_low 16 ro, gpio36_level_high 17 ro, gpio36_edge_low 18 ro, gpio36_edge_high 19 ro, gpio37_level_low 20 ro, gpio37_level_high 21 ro, gpio37_edge_low 22 ro, gpio37_edge_high 23 ro, gpio38_level_low 24 ro, gpio38_level_high 25 ro, gpio38_edge_low 26 ro, gpio38_edge_high 27 ro, gpio39_level_low 28 ro, gpio39_level_high 29 ro, gpio39_edge_low 30 ro, gpio39_edge_high 31 ro
+  0x4002828C  IO_BANK0_PROC0_INTS5 atomic  gpio40_level_low 0 ro, gpio40_level_high 1 ro, gpio40_edge_low 2 ro, gpio40_edge_high 3 ro, gpio41_level_low 4 ro, gpio41_level_high 5 ro, gpio41_edge_low 6 ro, gpio41_edge_high 7 ro, gpio42_level_low 8 ro, gpio42_level_high 9 ro, gpio42_edge_low 10 ro, gpio42_edge_high 11 ro, gpio43_level_low 12 ro, gpio43_level_high 13 ro, gpio43_edge_low 14 ro, gpio43_edge_high 15 ro, gpio44_level_low 16 ro, gpio44_level_high 17 ro, gpio44_edge_low 18 ro, gpio44_edge_high 19 ro, gpio45_level_low 20 ro, gpio45_level_high 21 ro, gpio45_edge_low 22 ro, gpio45_edge_high 23 ro, gpio46_level_low 24 ro, gpio46_level_high 25 ro, gpio46_edge_low 26 ro, gpio46_edge_high 27 ro, gpio47_level_low 28 ro, gpio47_level_high 29 ro, gpio47_edge_low 30 ro, gpio47_edge_high 31 ro
+  0x40028290  IO_BANK0_PROC1_INTE0 atomic  gpio0_level_low 0, gpio0_level_high 1, gpio0_edge_low 2, gpio0_edge_high 3, gpio1_level_low 4, gpio1_level_high 5, gpio1_edge_low 6, gpio1_edge_high 7, gpio2_level_low 8, gpio2_level_high 9, gpio2_edge_low 10, gpio2_edge_high 11, gpio3_level_low 12, gpio3_level_high 13, gpio3_edge_low 14, gpio3_edge_high 15, gpio4_level_low 16, gpio4_level_high 17, gpio4_edge_low 18, gpio4_edge_high 19, gpio5_level_low 20, gpio5_level_high 21, gpio5_edge_low 22, gpio5_edge_high 23, gpio6_level_low 24, gpio6_level_high 25, gpio6_edge_low 26, gpio6_edge_high 27, gpio7_level_low 28, gpio7_level_high 29, gpio7_edge_low 30, gpio7_edge_high 31
+  0x40028294  IO_BANK0_PROC1_INTE1 atomic  gpio8_level_low 0, gpio8_level_high 1, gpio8_edge_low 2, gpio8_edge_high 3, gpio9_level_low 4, gpio9_level_high 5, gpio9_edge_low 6, gpio9_edge_high 7, gpio10_level_low 8, gpio10_level_high 9, gpio10_edge_low 10, gpio10_edge_high 11, gpio11_level_low 12, gpio11_level_high 13, gpio11_edge_low 14, gpio11_edge_high 15, gpio12_level_low 16, gpio12_level_high 17, gpio12_edge_low 18, gpio12_edge_high 19, gpio13_level_low 20, gpio13_level_high 21, gpio13_edge_low 22, gpio13_edge_high 23, gpio14_level_low 24, gpio14_level_high 25, gpio14_edge_low 26, gpio14_edge_high 27, gpio15_level_low 28, gpio15_level_high 29, gpio15_edge_low 30, gpio15_edge_high 31
+  0x40028298  IO_BANK0_PROC1_INTE2 atomic  gpio16_level_low 0, gpio16_level_high 1, gpio16_edge_low 2, gpio16_edge_high 3, gpio17_level_low 4, gpio17_level_high 5, gpio17_edge_low 6, gpio17_edge_high 7, gpio18_level_low 8, gpio18_level_high 9, gpio18_edge_low 10, gpio18_edge_high 11, gpio19_level_low 12, gpio19_level_high 13, gpio19_edge_low 14, gpio19_edge_high 15, gpio20_level_low 16, gpio20_level_high 17, gpio20_edge_low 18, gpio20_edge_high 19, gpio21_level_low 20, gpio21_level_high 21, gpio21_edge_low 22, gpio21_edge_high 23, gpio22_level_low 24, gpio22_level_high 25, gpio22_edge_low 26, gpio22_edge_high 27, gpio23_level_low 28, gpio23_level_high 29, gpio23_edge_low 30, gpio23_edge_high 31
+  0x4002829C  IO_BANK0_PROC1_INTE3 atomic  gpio24_level_low 0, gpio24_level_high 1, gpio24_edge_low 2, gpio24_edge_high 3, gpio25_level_low 4, gpio25_level_high 5, gpio25_edge_low 6, gpio25_edge_high 7, gpio26_level_low 8, gpio26_level_high 9, gpio26_edge_low 10, gpio26_edge_high 11, gpio27_level_low 12, gpio27_level_high 13, gpio27_edge_low 14, gpio27_edge_high 15, gpio28_level_low 16, gpio28_level_high 17, gpio28_edge_low 18, gpio28_edge_high 19, gpio29_level_low 20, gpio29_level_high 21, gpio29_edge_low 22, gpio29_edge_high 23, gpio30_level_low 24, gpio30_level_high 25, gpio30_edge_low 26, gpio30_edge_high 27, gpio31_level_low 28, gpio31_level_high 29, gpio31_edge_low 30, gpio31_edge_high 31
+  0x400282A0  IO_BANK0_PROC1_INTE4 atomic  gpio32_level_low 0, gpio32_level_high 1, gpio32_edge_low 2, gpio32_edge_high 3, gpio33_level_low 4, gpio33_level_high 5, gpio33_edge_low 6, gpio33_edge_high 7, gpio34_level_low 8, gpio34_level_high 9, gpio34_edge_low 10, gpio34_edge_high 11, gpio35_level_low 12, gpio35_level_high 13, gpio35_edge_low 14, gpio35_edge_high 15, gpio36_level_low 16, gpio36_level_high 17, gpio36_edge_low 18, gpio36_edge_high 19, gpio37_level_low 20, gpio37_level_high 21, gpio37_edge_low 22, gpio37_edge_high 23, gpio38_level_low 24, gpio38_level_high 25, gpio38_edge_low 26, gpio38_edge_high 27, gpio39_level_low 28, gpio39_level_high 29, gpio39_edge_low 30, gpio39_edge_high 31
+  0x400282A4  IO_BANK0_PROC1_INTE5 atomic  gpio40_level_low 0, gpio40_level_high 1, gpio40_edge_low 2, gpio40_edge_high 3, gpio41_level_low 4, gpio41_level_high 5, gpio41_edge_low 6, gpio41_edge_high 7, gpio42_level_low 8, gpio42_level_high 9, gpio42_edge_low 10, gpio42_edge_high 11, gpio43_level_low 12, gpio43_level_high 13, gpio43_edge_low 14, gpio43_edge_high 15, gpio44_level_low 16, gpio44_level_high 17, gpio44_edge_low 18, gpio44_edge_high 19, gpio45_level_low 20, gpio45_level_high 21, gpio45_edge_low 22, gpio45_edge_high 23, gpio46_level_low 24, gpio46_level_high 25, gpio46_edge_low 26, gpio46_edge_high 27, gpio47_level_low 28, gpio47_level_high 29, gpio47_edge_low 30, gpio47_edge_high 31
+  0x400282A8  IO_BANK0_PROC1_INTF0 atomic  gpio0_level_low 0, gpio0_level_high 1, gpio0_edge_low 2, gpio0_edge_high 3, gpio1_level_low 4, gpio1_level_high 5, gpio1_edge_low 6, gpio1_edge_high 7, gpio2_level_low 8, gpio2_level_high 9, gpio2_edge_low 10, gpio2_edge_high 11, gpio3_level_low 12, gpio3_level_high 13, gpio3_edge_low 14, gpio3_edge_high 15, gpio4_level_low 16, gpio4_level_high 17, gpio4_edge_low 18, gpio4_edge_high 19, gpio5_level_low 20, gpio5_level_high 21, gpio5_edge_low 22, gpio5_edge_high 23, gpio6_level_low 24, gpio6_level_high 25, gpio6_edge_low 26, gpio6_edge_high 27, gpio7_level_low 28, gpio7_level_high 29, gpio7_edge_low 30, gpio7_edge_high 31
+  0x400282AC  IO_BANK0_PROC1_INTF1 atomic  gpio8_level_low 0, gpio8_level_high 1, gpio8_edge_low 2, gpio8_edge_high 3, gpio9_level_low 4, gpio9_level_high 5, gpio9_edge_low 6, gpio9_edge_high 7, gpio10_level_low 8, gpio10_level_high 9, gpio10_edge_low 10, gpio10_edge_high 11, gpio11_level_low 12, gpio11_level_high 13, gpio11_edge_low 14, gpio11_edge_high 15, gpio12_level_low 16, gpio12_level_high 17, gpio12_edge_low 18, gpio12_edge_high 19, gpio13_level_low 20, gpio13_level_high 21, gpio13_edge_low 22, gpio13_edge_high 23, gpio14_level_low 24, gpio14_level_high 25, gpio14_edge_low 26, gpio14_edge_high 27, gpio15_level_low 28, gpio15_level_high 29, gpio15_edge_low 30, gpio15_edge_high 31
+  0x400282B0  IO_BANK0_PROC1_INTF2 atomic  gpio16_level_low 0, gpio16_level_high 1, gpio16_edge_low 2, gpio16_edge_high 3, gpio17_level_low 4, gpio17_level_high 5, gpio17_edge_low 6, gpio17_edge_high 7, gpio18_level_low 8, gpio18_level_high 9, gpio18_edge_low 10, gpio18_edge_high 11, gpio19_level_low 12, gpio19_level_high 13, gpio19_edge_low 14, gpio19_edge_high 15, gpio20_level_low 16, gpio20_level_high 17, gpio20_edge_low 18, gpio20_edge_high 19, gpio21_level_low 20, gpio21_level_high 21, gpio21_edge_low 22, gpio21_edge_high 23, gpio22_level_low 24, gpio22_level_high 25, gpio22_edge_low 26, gpio22_edge_high 27, gpio23_level_low 28, gpio23_level_high 29, gpio23_edge_low 30, gpio23_edge_high 31
+  0x400282B4  IO_BANK0_PROC1_INTF3 atomic  gpio24_level_low 0, gpio24_level_high 1, gpio24_edge_low 2, gpio24_edge_high 3, gpio25_level_low 4, gpio25_level_high 5, gpio25_edge_low 6, gpio25_edge_high 7, gpio26_level_low 8, gpio26_level_high 9, gpio26_edge_low 10, gpio26_edge_high 11, gpio27_level_low 12, gpio27_level_high 13, gpio27_edge_low 14, gpio27_edge_high 15, gpio28_level_low 16, gpio28_level_high 17, gpio28_edge_low 18, gpio28_edge_high 19, gpio29_level_low 20, gpio29_level_high 21, gpio29_edge_low 22, gpio29_edge_high 23, gpio30_level_low 24, gpio30_level_high 25, gpio30_edge_low 26, gpio30_edge_high 27, gpio31_level_low 28, gpio31_level_high 29, gpio31_edge_low 30, gpio31_edge_high 31
+  0x400282B8  IO_BANK0_PROC1_INTF4 atomic  gpio32_level_low 0, gpio32_level_high 1, gpio32_edge_low 2, gpio32_edge_high 3, gpio33_level_low 4, gpio33_level_high 5, gpio33_edge_low 6, gpio33_edge_high 7, gpio34_level_low 8, gpio34_level_high 9, gpio34_edge_low 10, gpio34_edge_high 11, gpio35_level_low 12, gpio35_level_high 13, gpio35_edge_low 14, gpio35_edge_high 15, gpio36_level_low 16, gpio36_level_high 17, gpio36_edge_low 18, gpio36_edge_high 19, gpio37_level_low 20, gpio37_level_high 21, gpio37_edge_low 22, gpio37_edge_high 23, gpio38_level_low 24, gpio38_level_high 25, gpio38_edge_low 26, gpio38_edge_high 27, gpio39_level_low 28, gpio39_level_high 29, gpio39_edge_low 30, gpio39_edge_high 31
+  0x400282BC  IO_BANK0_PROC1_INTF5 atomic  gpio40_level_low 0, gpio40_level_high 1, gpio40_edge_low 2, gpio40_edge_high 3, gpio41_level_low 4, gpio41_level_high 5, gpio41_edge_low 6, gpio41_edge_high 7, gpio42_level_low 8, gpio42_level_high 9, gpio42_edge_low 10, gpio42_edge_high 11, gpio43_level_low 12, gpio43_level_high 13, gpio43_edge_low 14, gpio43_edge_high 15, gpio44_level_low 16, gpio44_level_high 17, gpio44_edge_low 18, gpio44_edge_high 19, gpio45_level_low 20, gpio45_level_high 21, gpio45_edge_low 22, gpio45_edge_high 23, gpio46_level_low 24, gpio46_level_high 25, gpio46_edge_low 26, gpio46_edge_high 27, gpio47_level_low 28, gpio47_level_high 29, gpio47_edge_low 30, gpio47_edge_high 31
+  0x400282C0  IO_BANK0_PROC1_INTS0 atomic  gpio0_level_low 0 ro, gpio0_level_high 1 ro, gpio0_edge_low 2 ro, gpio0_edge_high 3 ro, gpio1_level_low 4 ro, gpio1_level_high 5 ro, gpio1_edge_low 6 ro, gpio1_edge_high 7 ro, gpio2_level_low 8 ro, gpio2_level_high 9 ro, gpio2_edge_low 10 ro, gpio2_edge_high 11 ro, gpio3_level_low 12 ro, gpio3_level_high 13 ro, gpio3_edge_low 14 ro, gpio3_edge_high 15 ro, gpio4_level_low 16 ro, gpio4_level_high 17 ro, gpio4_edge_low 18 ro, gpio4_edge_high 19 ro, gpio5_level_low 20 ro, gpio5_level_high 21 ro, gpio5_edge_low 22 ro, gpio5_edge_high 23 ro, gpio6_level_low 24 ro, gpio6_level_high 25 ro, gpio6_edge_low 26 ro, gpio6_edge_high 27 ro, gpio7_level_low 28 ro, gpio7_level_high 29 ro, gpio7_edge_low 30 ro, gpio7_edge_high 31 ro
+  0x400282C4  IO_BANK0_PROC1_INTS1 atomic  gpio8_level_low 0 ro, gpio8_level_high 1 ro, gpio8_edge_low 2 ro, gpio8_edge_high 3 ro, gpio9_level_low 4 ro, gpio9_level_high 5 ro, gpio9_edge_low 6 ro, gpio9_edge_high 7 ro, gpio10_level_low 8 ro, gpio10_level_high 9 ro, gpio10_edge_low 10 ro, gpio10_edge_high 11 ro, gpio11_level_low 12 ro, gpio11_level_high 13 ro, gpio11_edge_low 14 ro, gpio11_edge_high 15 ro, gpio12_level_low 16 ro, gpio12_level_high 17 ro, gpio12_edge_low 18 ro, gpio12_edge_high 19 ro, gpio13_level_low 20 ro, gpio13_level_high 21 ro, gpio13_edge_low 22 ro, gpio13_edge_high 23 ro, gpio14_level_low 24 ro, gpio14_level_high 25 ro, gpio14_edge_low 26 ro, gpio14_edge_high 27 ro, gpio15_level_low 28 ro, gpio15_level_high 29 ro, gpio15_edge_low 30 ro, gpio15_edge_high 31 ro
+  0x400282C8  IO_BANK0_PROC1_INTS2 atomic  gpio16_level_low 0 ro, gpio16_level_high 1 ro, gpio16_edge_low 2 ro, gpio16_edge_high 3 ro, gpio17_level_low 4 ro, gpio17_level_high 5 ro, gpio17_edge_low 6 ro, gpio17_edge_high 7 ro, gpio18_level_low 8 ro, gpio18_level_high 9 ro, gpio18_edge_low 10 ro, gpio18_edge_high 11 ro, gpio19_level_low 12 ro, gpio19_level_high 13 ro, gpio19_edge_low 14 ro, gpio19_edge_high 15 ro, gpio20_level_low 16 ro, gpio20_level_high 17 ro, gpio20_edge_low 18 ro, gpio20_edge_high 19 ro, gpio21_level_low 20 ro, gpio21_level_high 21 ro, gpio21_edge_low 22 ro, gpio21_edge_high 23 ro, gpio22_level_low 24 ro, gpio22_level_high 25 ro, gpio22_edge_low 26 ro, gpio22_edge_high 27 ro, gpio23_level_low 28 ro, gpio23_level_high 29 ro, gpio23_edge_low 30 ro, gpio23_edge_high 31 ro
+  0x400282CC  IO_BANK0_PROC1_INTS3 atomic  gpio24_level_low 0 ro, gpio24_level_high 1 ro, gpio24_edge_low 2 ro, gpio24_edge_high 3 ro, gpio25_level_low 4 ro, gpio25_level_high 5 ro, gpio25_edge_low 6 ro, gpio25_edge_high 7 ro, gpio26_level_low 8 ro, gpio26_level_high 9 ro, gpio26_edge_low 10 ro, gpio26_edge_high 11 ro, gpio27_level_low 12 ro, gpio27_level_high 13 ro, gpio27_edge_low 14 ro, gpio27_edge_high 15 ro, gpio28_level_low 16 ro, gpio28_level_high 17 ro, gpio28_edge_low 18 ro, gpio28_edge_high 19 ro, gpio29_level_low 20 ro, gpio29_level_high 21 ro, gpio29_edge_low 22 ro, gpio29_edge_high 23 ro, gpio30_level_low 24 ro, gpio30_level_high 25 ro, gpio30_edge_low 26 ro, gpio30_edge_high 27 ro, gpio31_level_low 28 ro, gpio31_level_high 29 ro, gpio31_edge_low 30 ro, gpio31_edge_high 31 ro
+  0x400282D0  IO_BANK0_PROC1_INTS4 atomic  gpio32_level_low 0 ro, gpio32_level_high 1 ro, gpio32_edge_low 2 ro, gpio32_edge_high 3 ro, gpio33_level_low 4 ro, gpio33_level_high 5 ro, gpio33_edge_low 6 ro, gpio33_edge_high 7 ro, gpio34_level_low 8 ro, gpio34_level_high 9 ro, gpio34_edge_low 10 ro, gpio34_edge_high 11 ro, gpio35_level_low 12 ro, gpio35_level_high 13 ro, gpio35_edge_low 14 ro, gpio35_edge_high 15 ro, gpio36_level_low 16 ro, gpio36_level_high 17 ro, gpio36_edge_low 18 ro, gpio36_edge_high 19 ro, gpio37_level_low 20 ro, gpio37_level_high 21 ro, gpio37_edge_low 22 ro, gpio37_edge_high 23 ro, gpio38_level_low 24 ro, gpio38_level_high 25 ro, gpio38_edge_low 26 ro, gpio38_edge_high 27 ro, gpio39_level_low 28 ro, gpio39_level_high 29 ro, gpio39_edge_low 30 ro, gpio39_edge_high 31 ro
+  0x400282D4  IO_BANK0_PROC1_INTS5 atomic  gpio40_level_low 0 ro, gpio40_level_high 1 ro, gpio40_edge_low 2 ro, gpio40_edge_high 3 ro, gpio41_level_low 4 ro, gpio41_level_high 5 ro, gpio41_edge_low 6 ro, gpio41_edge_high 7 ro, gpio42_level_low 8 ro, gpio42_level_high 9 ro, gpio42_edge_low 10 ro, gpio42_edge_high 11 ro, gpio43_level_low 12 ro, gpio43_level_high 13 ro, gpio43_edge_low 14 ro, gpio43_edge_high 15 ro, gpio44_level_low 16 ro, gpio44_level_high 17 ro, gpio44_edge_low 18 ro, gpio44_edge_high 19 ro, gpio45_level_low 20 ro, gpio45_level_high 21 ro, gpio45_edge_low 22 ro, gpio45_edge_high 23 ro, gpio46_level_low 24 ro, gpio46_level_high 25 ro, gpio46_edge_low 26 ro, gpio46_edge_high 27 ro, gpio47_level_low 28 ro, gpio47_level_high 29 ro, gpio47_edge_low 30 ro, gpio47_edge_high 31 ro
+  0x400282D8  IO_BANK0_DORMANT_WAKE_INTE0 atomic  gpio0_level_low 0, gpio0_level_high 1, gpio0_edge_low 2, gpio0_edge_high 3, gpio1_level_low 4, gpio1_level_high 5, gpio1_edge_low 6, gpio1_edge_high 7, gpio2_level_low 8, gpio2_level_high 9, gpio2_edge_low 10, gpio2_edge_high 11, gpio3_level_low 12, gpio3_level_high 13, gpio3_edge_low 14, gpio3_edge_high 15, gpio4_level_low 16, gpio4_level_high 17, gpio4_edge_low 18, gpio4_edge_high 19, gpio5_level_low 20, gpio5_level_high 21, gpio5_edge_low 22, gpio5_edge_high 23, gpio6_level_low 24, gpio6_level_high 25, gpio6_edge_low 26, gpio6_edge_high 27, gpio7_level_low 28, gpio7_level_high 29, gpio7_edge_low 30, gpio7_edge_high 31
+  0x400282DC  IO_BANK0_DORMANT_WAKE_INTE1 atomic  gpio8_level_low 0, gpio8_level_high 1, gpio8_edge_low 2, gpio8_edge_high 3, gpio9_level_low 4, gpio9_level_high 5, gpio9_edge_low 6, gpio9_edge_high 7, gpio10_level_low 8, gpio10_level_high 9, gpio10_edge_low 10, gpio10_edge_high 11, gpio11_level_low 12, gpio11_level_high 13, gpio11_edge_low 14, gpio11_edge_high 15, gpio12_level_low 16, gpio12_level_high 17, gpio12_edge_low 18, gpio12_edge_high 19, gpio13_level_low 20, gpio13_level_high 21, gpio13_edge_low 22, gpio13_edge_high 23, gpio14_level_low 24, gpio14_level_high 25, gpio14_edge_low 26, gpio14_edge_high 27, gpio15_level_low 28, gpio15_level_high 29, gpio15_edge_low 30, gpio15_edge_high 31
+  0x400282E0  IO_BANK0_DORMANT_WAKE_INTE2 atomic  gpio16_level_low 0, gpio16_level_high 1, gpio16_edge_low 2, gpio16_edge_high 3, gpio17_level_low 4, gpio17_level_high 5, gpio17_edge_low 6, gpio17_edge_high 7, gpio18_level_low 8, gpio18_level_high 9, gpio18_edge_low 10, gpio18_edge_high 11, gpio19_level_low 12, gpio19_level_high 13, gpio19_edge_low 14, gpio19_edge_high 15, gpio20_level_low 16, gpio20_level_high 17, gpio20_edge_low 18, gpio20_edge_high 19, gpio21_level_low 20, gpio21_level_high 21, gpio21_edge_low 22, gpio21_edge_high 23, gpio22_level_low 24, gpio22_level_high 25, gpio22_edge_low 26, gpio22_edge_high 27, gpio23_level_low 28, gpio23_level_high 29, gpio23_edge_low 30, gpio23_edge_high 31
+  0x400282E4  IO_BANK0_DORMANT_WAKE_INTE3 atomic  gpio24_level_low 0, gpio24_level_high 1, gpio24_edge_low 2, gpio24_edge_high 3, gpio25_level_low 4, gpio25_level_high 5, gpio25_edge_low 6, gpio25_edge_high 7, gpio26_level_low 8, gpio26_level_high 9, gpio26_edge_low 10, gpio26_edge_high 11, gpio27_level_low 12, gpio27_level_high 13, gpio27_edge_low 14, gpio27_edge_high 15, gpio28_level_low 16, gpio28_level_high 17, gpio28_edge_low 18, gpio28_edge_high 19, gpio29_level_low 20, gpio29_level_high 21, gpio29_edge_low 22, gpio29_edge_high 23, gpio30_level_low 24, gpio30_level_high 25, gpio30_edge_low 26, gpio30_edge_high 27, gpio31_level_low 28, gpio31_level_high 29, gpio31_edge_low 30, gpio31_edge_high 31
+  0x400282E8  IO_BANK0_DORMANT_WAKE_INTE4 atomic  gpio32_level_low 0, gpio32_level_high 1, gpio32_edge_low 2, gpio32_edge_high 3, gpio33_level_low 4, gpio33_level_high 5, gpio33_edge_low 6, gpio33_edge_high 7, gpio34_level_low 8, gpio34_level_high 9, gpio34_edge_low 10, gpio34_edge_high 11, gpio35_level_low 12, gpio35_level_high 13, gpio35_edge_low 14, gpio35_edge_high 15, gpio36_level_low 16, gpio36_level_high 17, gpio36_edge_low 18, gpio36_edge_high 19, gpio37_level_low 20, gpio37_level_high 21, gpio37_edge_low 22, gpio37_edge_high 23, gpio38_level_low 24, gpio38_level_high 25, gpio38_edge_low 26, gpio38_edge_high 27, gpio39_level_low 28, gpio39_level_high 29, gpio39_edge_low 30, gpio39_edge_high 31
+  0x400282EC  IO_BANK0_DORMANT_WAKE_INTE5 atomic  gpio40_level_low 0, gpio40_level_high 1, gpio40_edge_low 2, gpio40_edge_high 3, gpio41_level_low 4, gpio41_level_high 5, gpio41_edge_low 6, gpio41_edge_high 7, gpio42_level_low 8, gpio42_level_high 9, gpio42_edge_low 10, gpio42_edge_high 11, gpio43_level_low 12, gpio43_level_high 13, gpio43_edge_low 14, gpio43_edge_high 15, gpio44_level_low 16, gpio44_level_high 17, gpio44_edge_low 18, gpio44_edge_high 19, gpio45_level_low 20, gpio45_level_high 21, gpio45_edge_low 22, gpio45_edge_high 23, gpio46_level_low 24, gpio46_level_high 25, gpio46_edge_low 26, gpio46_edge_high 27, gpio47_level_low 28, gpio47_level_high 29, gpio47_edge_low 30, gpio47_edge_high 31
+  0x400282F0  IO_BANK0_DORMANT_WAKE_INTF0 atomic  gpio0_level_low 0, gpio0_level_high 1, gpio0_edge_low 2, gpio0_edge_high 3, gpio1_level_low 4, gpio1_level_high 5, gpio1_edge_low 6, gpio1_edge_high 7, gpio2_level_low 8, gpio2_level_high 9, gpio2_edge_low 10, gpio2_edge_high 11, gpio3_level_low 12, gpio3_level_high 13, gpio3_edge_low 14, gpio3_edge_high 15, gpio4_level_low 16, gpio4_level_high 17, gpio4_edge_low 18, gpio4_edge_high 19, gpio5_level_low 20, gpio5_level_high 21, gpio5_edge_low 22, gpio5_edge_high 23, gpio6_level_low 24, gpio6_level_high 25, gpio6_edge_low 26, gpio6_edge_high 27, gpio7_level_low 28, gpio7_level_high 29, gpio7_edge_low 30, gpio7_edge_high 31
+  0x400282F4  IO_BANK0_DORMANT_WAKE_INTF1 atomic  gpio8_level_low 0, gpio8_level_high 1, gpio8_edge_low 2, gpio8_edge_high 3, gpio9_level_low 4, gpio9_level_high 5, gpio9_edge_low 6, gpio9_edge_high 7, gpio10_level_low 8, gpio10_level_high 9, gpio10_edge_low 10, gpio10_edge_high 11, gpio11_level_low 12, gpio11_level_high 13, gpio11_edge_low 14, gpio11_edge_high 15, gpio12_level_low 16, gpio12_level_high 17, gpio12_edge_low 18, gpio12_edge_high 19, gpio13_level_low 20, gpio13_level_high 21, gpio13_edge_low 22, gpio13_edge_high 23, gpio14_level_low 24, gpio14_level_high 25, gpio14_edge_low 26, gpio14_edge_high 27, gpio15_level_low 28, gpio15_level_high 29, gpio15_edge_low 30, gpio15_edge_high 31
+  0x400282F8  IO_BANK0_DORMANT_WAKE_INTF2 atomic  gpio16_level_low 0, gpio16_level_high 1, gpio16_edge_low 2, gpio16_edge_high 3, gpio17_level_low 4, gpio17_level_high 5, gpio17_edge_low 6, gpio17_edge_high 7, gpio18_level_low 8, gpio18_level_high 9, gpio18_edge_low 10, gpio18_edge_high 11, gpio19_level_low 12, gpio19_level_high 13, gpio19_edge_low 14, gpio19_edge_high 15, gpio20_level_low 16, gpio20_level_high 17, gpio20_edge_low 18, gpio20_edge_high 19, gpio21_level_low 20, gpio21_level_high 21, gpio21_edge_low 22, gpio21_edge_high 23, gpio22_level_low 24, gpio22_level_high 25, gpio22_edge_low 26, gpio22_edge_high 27, gpio23_level_low 28, gpio23_level_high 29, gpio23_edge_low 30, gpio23_edge_high 31
+  0x400282FC  IO_BANK0_DORMANT_WAKE_INTF3 atomic  gpio24_level_low 0, gpio24_level_high 1, gpio24_edge_low 2, gpio24_edge_high 3, gpio25_level_low 4, gpio25_level_high 5, gpio25_edge_low 6, gpio25_edge_high 7, gpio26_level_low 8, gpio26_level_high 9, gpio26_edge_low 10, gpio26_edge_high 11, gpio27_level_low 12, gpio27_level_high 13, gpio27_edge_low 14, gpio27_edge_high 15, gpio28_level_low 16, gpio28_level_high 17, gpio28_edge_low 18, gpio28_edge_high 19, gpio29_level_low 20, gpio29_level_high 21, gpio29_edge_low 22, gpio29_edge_high 23, gpio30_level_low 24, gpio30_level_high 25, gpio30_edge_low 26, gpio30_edge_high 27, gpio31_level_low 28, gpio31_level_high 29, gpio31_edge_low 30, gpio31_edge_high 31
+  0x40028300  IO_BANK0_DORMANT_WAKE_INTF4 atomic  gpio32_level_low 0, gpio32_level_high 1, gpio32_edge_low 2, gpio32_edge_high 3, gpio33_level_low 4, gpio33_level_high 5, gpio33_edge_low 6, gpio33_edge_high 7, gpio34_level_low 8, gpio34_level_high 9, gpio34_edge_low 10, gpio34_edge_high 11, gpio35_level_low 12, gpio35_level_high 13, gpio35_edge_low 14, gpio35_edge_high 15, gpio36_level_low 16, gpio36_level_high 17, gpio36_edge_low 18, gpio36_edge_high 19, gpio37_level_low 20, gpio37_level_high 21, gpio37_edge_low 22, gpio37_edge_high 23, gpio38_level_low 24, gpio38_level_high 25, gpio38_edge_low 26, gpio38_edge_high 27, gpio39_level_low 28, gpio39_level_high 29, gpio39_edge_low 30, gpio39_edge_high 31
+  0x40028304  IO_BANK0_DORMANT_WAKE_INTF5 atomic  gpio40_level_low 0, gpio40_level_high 1, gpio40_edge_low 2, gpio40_edge_high 3, gpio41_level_low 4, gpio41_level_high 5, gpio41_edge_low 6, gpio41_edge_high 7, gpio42_level_low 8, gpio42_level_high 9, gpio42_edge_low 10, gpio42_edge_high 11, gpio43_level_low 12, gpio43_level_high 13, gpio43_edge_low 14, gpio43_edge_high 15, gpio44_level_low 16, gpio44_level_high 17, gpio44_edge_low 18, gpio44_edge_high 19, gpio45_level_low 20, gpio45_level_high 21, gpio45_edge_low 22, gpio45_edge_high 23, gpio46_level_low 24, gpio46_level_high 25, gpio46_edge_low 26, gpio46_edge_high 27, gpio47_level_low 28, gpio47_level_high 29, gpio47_edge_low 30, gpio47_edge_high 31
+  0x40028308  IO_BANK0_DORMANT_WAKE_INTS0 atomic  gpio0_level_low 0 ro, gpio0_level_high 1 ro, gpio0_edge_low 2 ro, gpio0_edge_high 3 ro, gpio1_level_low 4 ro, gpio1_level_high 5 ro, gpio1_edge_low 6 ro, gpio1_edge_high 7 ro, gpio2_level_low 8 ro, gpio2_level_high 9 ro, gpio2_edge_low 10 ro, gpio2_edge_high 11 ro, gpio3_level_low 12 ro, gpio3_level_high 13 ro, gpio3_edge_low 14 ro, gpio3_edge_high 15 ro, gpio4_level_low 16 ro, gpio4_level_high 17 ro, gpio4_edge_low 18 ro, gpio4_edge_high 19 ro, gpio5_level_low 20 ro, gpio5_level_high 21 ro, gpio5_edge_low 22 ro, gpio5_edge_high 23 ro, gpio6_level_low 24 ro, gpio6_level_high 25 ro, gpio6_edge_low 26 ro, gpio6_edge_high 27 ro, gpio7_level_low 28 ro, gpio7_level_high 29 ro, gpio7_edge_low 30 ro, gpio7_edge_high 31 ro
+  0x4002830C  IO_BANK0_DORMANT_WAKE_INTS1 atomic  gpio8_level_low 0 ro, gpio8_level_high 1 ro, gpio8_edge_low 2 ro, gpio8_edge_high 3 ro, gpio9_level_low 4 ro, gpio9_level_high 5 ro, gpio9_edge_low 6 ro, gpio9_edge_high 7 ro, gpio10_level_low 8 ro, gpio10_level_high 9 ro, gpio10_edge_low 10 ro, gpio10_edge_high 11 ro, gpio11_level_low 12 ro, gpio11_level_high 13 ro, gpio11_edge_low 14 ro, gpio11_edge_high 15 ro, gpio12_level_low 16 ro, gpio12_level_high 17 ro, gpio12_edge_low 18 ro, gpio12_edge_high 19 ro, gpio13_level_low 20 ro, gpio13_level_high 21 ro, gpio13_edge_low 22 ro, gpio13_edge_high 23 ro, gpio14_level_low 24 ro, gpio14_level_high 25 ro, gpio14_edge_low 26 ro, gpio14_edge_high 27 ro, gpio15_level_low 28 ro, gpio15_level_high 29 ro, gpio15_edge_low 30 ro, gpio15_edge_high 31 ro
+  0x40028310  IO_BANK0_DORMANT_WAKE_INTS2 atomic  gpio16_level_low 0 ro, gpio16_level_high 1 ro, gpio16_edge_low 2 ro, gpio16_edge_high 3 ro, gpio17_level_low 4 ro, gpio17_level_high 5 ro, gpio17_edge_low 6 ro, gpio17_edge_high 7 ro, gpio18_level_low 8 ro, gpio18_level_high 9 ro, gpio18_edge_low 10 ro, gpio18_edge_high 11 ro, gpio19_level_low 12 ro, gpio19_level_high 13 ro, gpio19_edge_low 14 ro, gpio19_edge_high 15 ro, gpio20_level_low 16 ro, gpio20_level_high 17 ro, gpio20_edge_low 18 ro, gpio20_edge_high 19 ro, gpio21_level_low 20 ro, gpio21_level_high 21 ro, gpio21_edge_low 22 ro, gpio21_edge_high 23 ro, gpio22_level_low 24 ro, gpio22_level_high 25 ro, gpio22_edge_low 26 ro, gpio22_edge_high 27 ro, gpio23_level_low 28 ro, gpio23_level_high 29 ro, gpio23_edge_low 30 ro, gpio23_edge_high 31 ro
+  0x40028314  IO_BANK0_DORMANT_WAKE_INTS3 atomic  gpio24_level_low 0 ro, gpio24_level_high 1 ro, gpio24_edge_low 2 ro, gpio24_edge_high 3 ro, gpio25_level_low 4 ro, gpio25_level_high 5 ro, gpio25_edge_low 6 ro, gpio25_edge_high 7 ro, gpio26_level_low 8 ro, gpio26_level_high 9 ro, gpio26_edge_low 10 ro, gpio26_edge_high 11 ro, gpio27_level_low 12 ro, gpio27_level_high 13 ro, gpio27_edge_low 14 ro, gpio27_edge_high 15 ro, gpio28_level_low 16 ro, gpio28_level_high 17 ro, gpio28_edge_low 18 ro, gpio28_edge_high 19 ro, gpio29_level_low 20 ro, gpio29_level_high 21 ro, gpio29_edge_low 22 ro, gpio29_edge_high 23 ro, gpio30_level_low 24 ro, gpio30_level_high 25 ro, gpio30_edge_low 26 ro, gpio30_edge_high 27 ro, gpio31_level_low 28 ro, gpio31_level_high 29 ro, gpio31_edge_low 30 ro, gpio31_edge_high 31 ro
+  0x40028318  IO_BANK0_DORMANT_WAKE_INTS4 atomic  gpio32_level_low 0 ro, gpio32_level_high 1 ro, gpio32_edge_low 2 ro, gpio32_edge_high 3 ro, gpio33_level_low 4 ro, gpio33_level_high 5 ro, gpio33_edge_low 6 ro, gpio33_edge_high 7 ro, gpio34_level_low 8 ro, gpio34_level_high 9 ro, gpio34_edge_low 10 ro, gpio34_edge_high 11 ro, gpio35_level_low 12 ro, gpio35_level_high 13 ro, gpio35_edge_low 14 ro, gpio35_edge_high 15 ro, gpio36_level_low 16 ro, gpio36_level_high 17 ro, gpio36_edge_low 18 ro, gpio36_edge_high 19 ro, gpio37_level_low 20 ro, gpio37_level_high 21 ro, gpio37_edge_low 22 ro, gpio37_edge_high 23 ro, gpio38_level_low 24 ro, gpio38_level_high 25 ro, gpio38_edge_low 26 ro, gpio38_edge_high 27 ro, gpio39_level_low 28 ro, gpio39_level_high 29 ro, gpio39_edge_low 30 ro, gpio39_edge_high 31 ro
+  0x4002831C  IO_BANK0_DORMANT_WAKE_INTS5 atomic  gpio40_level_low 0 ro, gpio40_level_high 1 ro, gpio40_edge_low 2 ro, gpio40_edge_high 3 ro, gpio41_level_low 4 ro, gpio41_level_high 5 ro, gpio41_edge_low 6 ro, gpio41_edge_high 7 ro, gpio42_level_low 8 ro, gpio42_level_high 9 ro, gpio42_edge_low 10 ro, gpio42_edge_high 11 ro, gpio43_level_low 12 ro, gpio43_level_high 13 ro, gpio43_edge_low 14 ro, gpio43_edge_high 15 ro, gpio44_level_low 16 ro, gpio44_level_high 17 ro, gpio44_edge_low 18 ro, gpio44_edge_high 19 ro, gpio45_level_low 20 ro, gpio45_level_high 21 ro, gpio45_edge_low 22 ro, gpio45_edge_high 23 ro, gpio46_level_low 24 ro, gpio46_level_high 25 ro, gpio46_edge_low 26 ro, gpio46_edge_high 27 ro, gpio47_level_low 28 ro, gpio47_level_high 29 ro, gpio47_edge_low 30 ro, gpio47_edge_high 31 ro
+  0x40038000  PADS_BANK0_VOLTAGE_SELECT atomic  voltage_select 0
+  0x40038004  PADS_BANK0_GPIO0 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038008  PADS_BANK0_GPIO1 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x4003800C  PADS_BANK0_GPIO2 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038010  PADS_BANK0_GPIO3 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038014  PADS_BANK0_GPIO4 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038018  PADS_BANK0_GPIO5 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x4003801C  PADS_BANK0_GPIO6 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038020  PADS_BANK0_GPIO7 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038024  PADS_BANK0_GPIO8 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038028  PADS_BANK0_GPIO9 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x4003802C  PADS_BANK0_GPIO10 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038030  PADS_BANK0_GPIO11 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038034  PADS_BANK0_GPIO12 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038038  PADS_BANK0_GPIO13 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x4003803C  PADS_BANK0_GPIO14 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038040  PADS_BANK0_GPIO15 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038044  PADS_BANK0_GPIO16 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038048  PADS_BANK0_GPIO17 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x4003804C  PADS_BANK0_GPIO18 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038050  PADS_BANK0_GPIO19 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038054  PADS_BANK0_GPIO20 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038058  PADS_BANK0_GPIO21 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x4003805C  PADS_BANK0_GPIO22 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038060  PADS_BANK0_GPIO23 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038064  PADS_BANK0_GPIO24 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038068  PADS_BANK0_GPIO25 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x4003806C  PADS_BANK0_GPIO26 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038070  PADS_BANK0_GPIO27 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038074  PADS_BANK0_GPIO28 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038078  PADS_BANK0_GPIO29 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x4003807C  PADS_BANK0_GPIO30 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038080  PADS_BANK0_GPIO31 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038084  PADS_BANK0_GPIO32 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038088  PADS_BANK0_GPIO33 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x4003808C  PADS_BANK0_GPIO34 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038090  PADS_BANK0_GPIO35 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038094  PADS_BANK0_GPIO36 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40038098  PADS_BANK0_GPIO37 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x4003809C  PADS_BANK0_GPIO38 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x400380A0  PADS_BANK0_GPIO39 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x400380A4  PADS_BANK0_GPIO40 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x400380A8  PADS_BANK0_GPIO41 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x400380AC  PADS_BANK0_GPIO42 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x400380B0  PADS_BANK0_GPIO43 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x400380B4  PADS_BANK0_GPIO44 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x400380B8  PADS_BANK0_GPIO45 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x400380BC  PADS_BANK0_GPIO46 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x400380C0  PADS_BANK0_GPIO47 atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x400380C4  PADS_BANK0_SWCLK atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x400380C8  PADS_BANK0_SWD atomic  slewfast 0, schmitt 1, pde 2, pue 3, drive 4..5, ie 6, od 7, iso 8
+  0x40048000  XOSC_CTRL atomic  freq_range 0..11, enable 12..23
+  0x40048004  XOSC_STATUS atomic  freq_range 0..1 ro, enabled 12 ro, badwrite 24 w1c, stable 31 ro
+  0x40048008  XOSC_DORMANT atomic  u32
+  0x4004800C  XOSC_STARTUP atomic  delay 0..13, x4 20
+  0x40048010  XOSC_COUNT atomic  count 0..15
+  0x40050000  PLL_SYS_CS atomic  refdiv 0..5, bypass 8, lock_n 30 w1c, lock 31 ro
+  0x40050004  PLL_SYS_PWR atomic  pd 0, dsmpd 2, postdivpd 3, vcopd 5
+  0x40050008  PLL_SYS_FBDIV_INT atomic  fbdiv_int 0..11
+  0x4005000C  PLL_SYS_PRIM atomic  postdiv2 12..14, postdiv1 16..18
+  0x40050010  PLL_SYS_INTR atomic  lock_n_sticky 0 w1c
+  0x40050014  PLL_SYS_INTE atomic  lock_n_sticky 0
+  0x40050018  PLL_SYS_INTF atomic  lock_n_sticky 0
+  0x4005001C  PLL_SYS_INTS atomic  lock_n_sticky 0 ro
+  0x40058000  PLL_USB_CS atomic  refdiv 0..5, bypass 8, lock_n 30 w1c, lock 31 ro
+  0x40058004  PLL_USB_PWR atomic  pd 0, dsmpd 2, postdivpd 3, vcopd 5
+  0x40058008  PLL_USB_FBDIV_INT atomic  fbdiv_int 0..11
+  0x4005800C  PLL_USB_PRIM atomic  postdiv2 12..14, postdiv1 16..18
+  0x40058010  PLL_USB_INTR atomic  lock_n_sticky 0 w1c
+  0x40058014  PLL_USB_INTE atomic  lock_n_sticky 0
+  0x40058018  PLL_USB_INTF atomic  lock_n_sticky 0
+  0x4005801C  PLL_USB_INTS atomic  lock_n_sticky 0 ro
+  0x40070000  UART0_DR atomic  data 0..7, fe 8 ro, pe 9 ro, be 10 ro, oe 11 ro
+  0x40070004  UART0_RSR atomic  fe 0 w1c, pe 1 w1c, be 2 w1c, oe 3 w1c
+  0x40070018  UART0_FR atomic  cts 0 ro, dsr 1 ro, dcd 2 ro, busy 3 ro, rxfe 4 ro, txff 5 ro, rxff 6 ro, txfe 7 ro, ri 8 ro
+  0x40070020  UART0_ILPR atomic  ilpdvsr 0..7
+  0x40070024  UART0_IBRD atomic  baud_divint 0..15
+  0x40070028  UART0_FBRD atomic  baud_divfrac 0..5
+  0x4007002C  UART0_LCR_H atomic  brk 0, pen 1, eps 2, stp2 3, fen 4, wlen 5..6, sps 7
+  0x40070030  UART0_CR atomic  uarten 0, siren 1, sirlp 2, lbe 7, txe 8, rxe 9, dtr 10, rts 11, out1 12, out2 13, rtsen 14, ctsen 15
+  0x40070034  UART0_IFLS atomic  txiflsel 0..2, rxiflsel 3..5
+  0x40070038  UART0_IMSC atomic  rimim 0, ctsmim 1, dcdmim 2, dsrmim 3, rxim 4, txim 5, rtim 6, feim 7, peim 8, beim 9, oeim 10
+  0x4007003C  UART0_RIS atomic  rirmis 0 ro, ctsrmis 1 ro, dcdrmis 2 ro, dsrrmis 3 ro, rxris 4 ro, txris 5 ro, rtris 6 ro, feris 7 ro, peris 8 ro, beris 9 ro, oeris 10 ro
+  0x40070040  UART0_MIS atomic  rimmis 0 ro, ctsmmis 1 ro, dcdmmis 2 ro, dsrmmis 3 ro, rxmis 4 ro, txmis 5 ro, rtmis 6 ro, femis 7 ro, pemis 8 ro, bemis 9 ro, oemis 10 ro
+  0x40070044  UART0_ICR atomic  rimic 0 w1c, ctsmic 1 w1c, dcdmic 2 w1c, dsrmic 3 w1c, rxic 4 w1c, txic 5 w1c, rtic 6 w1c, feic 7 w1c, peic 8 w1c, beic 9 w1c, oeic 10 w1c
+  0x40070048  UART0_DMACR atomic  rxdmae 0, txdmae 1, dmaonerr 2
+  0x40070FE0  UART0_PERIPHID0 atomic  partnumber0 0..7 ro
+  0x40070FE4  UART0_PERIPHID1 atomic  partnumber1 0..3 ro, designer0 4..7 ro
+  0x40070FE8  UART0_PERIPHID2 atomic  designer1 0..3 ro, revision 4..7 ro
+  0x40070FEC  UART0_PERIPHID3 atomic  configuration 0..7 ro
+  0x40070FF0  UART0_PCELLID0 atomic  uartpcellid0 0..7 ro
+  0x40070FF4  UART0_PCELLID1 atomic  uartpcellid1 0..7 ro
+  0x40070FF8  UART0_PCELLID2 atomic  uartpcellid2 0..7 ro
+  0x40070FFC  UART0_PCELLID3 atomic  uartpcellid3 0..7 ro
+  0x40078000  UART1_DR atomic  data 0..7, fe 8 ro, pe 9 ro, be 10 ro, oe 11 ro
+  0x40078004  UART1_RSR atomic  fe 0 w1c, pe 1 w1c, be 2 w1c, oe 3 w1c
+  0x40078018  UART1_FR atomic  cts 0 ro, dsr 1 ro, dcd 2 ro, busy 3 ro, rxfe 4 ro, txff 5 ro, rxff 6 ro, txfe 7 ro, ri 8 ro
+  0x40078020  UART1_ILPR atomic  ilpdvsr 0..7
+  0x40078024  UART1_IBRD atomic  baud_divint 0..15
+  0x40078028  UART1_FBRD atomic  baud_divfrac 0..5
+  0x4007802C  UART1_LCR_H atomic  brk 0, pen 1, eps 2, stp2 3, fen 4, wlen 5..6, sps 7
+  0x40078030  UART1_CR atomic  uarten 0, siren 1, sirlp 2, lbe 7, txe 8, rxe 9, dtr 10, rts 11, out1 12, out2 13, rtsen 14, ctsen 15
+  0x40078034  UART1_IFLS atomic  txiflsel 0..2, rxiflsel 3..5
+  0x40078038  UART1_IMSC atomic  rimim 0, ctsmim 1, dcdmim 2, dsrmim 3, rxim 4, txim 5, rtim 6, feim 7, peim 8, beim 9, oeim 10
+  0x4007803C  UART1_RIS atomic  rirmis 0 ro, ctsrmis 1 ro, dcdrmis 2 ro, dsrrmis 3 ro, rxris 4 ro, txris 5 ro, rtris 6 ro, feris 7 ro, peris 8 ro, beris 9 ro, oeris 10 ro
+  0x40078040  UART1_MIS atomic  rimmis 0 ro, ctsmmis 1 ro, dcdmmis 2 ro, dsrmmis 3 ro, rxmis 4 ro, txmis 5 ro, rtmis 6 ro, femis 7 ro, pemis 8 ro, bemis 9 ro, oemis 10 ro
+  0x40078044  UART1_ICR atomic  rimic 0 w1c, ctsmic 1 w1c, dcdmic 2 w1c, dsrmic 3 w1c, rxic 4 w1c, txic 5 w1c, rtic 6 w1c, feic 7 w1c, peic 8 w1c, beic 9 w1c, oeic 10 w1c
+  0x40078048  UART1_DMACR atomic  rxdmae 0, txdmae 1, dmaonerr 2
+  0x40078FE0  UART1_PERIPHID0 atomic  partnumber0 0..7 ro
+  0x40078FE4  UART1_PERIPHID1 atomic  partnumber1 0..3 ro, designer0 4..7 ro
+  0x40078FE8  UART1_PERIPHID2 atomic  designer1 0..3 ro, revision 4..7 ro
+  0x40078FEC  UART1_PERIPHID3 atomic  configuration 0..7 ro
+  0x40078FF0  UART1_PCELLID0 atomic  uartpcellid0 0..7 ro
+  0x40078FF4  UART1_PCELLID1 atomic  uartpcellid1 0..7 ro
+  0x40078FF8  UART1_PCELLID2 atomic  uartpcellid2 0..7 ro
+  0x40078FFC  UART1_PCELLID3 atomic  uartpcellid3 0..7 ro
+  0x400B0000  TIMER0_TIMEHW atomic  u32 wo
+  0x400B0004  TIMER0_TIMELW atomic  u32 wo
+  0x400B0008  TIMER0_TIMEHR atomic  u32 ro
+  0x400B000C  TIMER0_TIMELR atomic  u32 ro
+  0x400B0010  TIMER0_ALARM0 atomic  u32
+  0x400B0014  TIMER0_ALARM1 atomic  u32
+  0x400B0018  TIMER0_ALARM2 atomic  u32
+  0x400B001C  TIMER0_ALARM3 atomic  u32
+  0x400B0020  TIMER0_ARMED atomic  armed 0..3 w1c
+  0x400B0024  TIMER0_TIMERAWH atomic  u32 ro
+  0x400B0028  TIMER0_TIMERAWL atomic  u32 ro
+  0x400B002C  TIMER0_DBGPAUSE atomic  dbg0 1, dbg1 2
+  0x400B0030  TIMER0_PAUSE atomic  pause 0
+  0x400B0034  TIMER0_LOCKED atomic  locked 0
+  0x400B0038  TIMER0_SOURCE atomic  clk_sys 0
+  0x400B003C  TIMER0_INTR atomic  alarm_0 0 w1c, alarm_1 1 w1c, alarm_2 2 w1c, alarm_3 3 w1c
+  0x400B0040  TIMER0_INTE atomic  alarm_0 0, alarm_1 1, alarm_2 2, alarm_3 3
+  0x400B0044  TIMER0_INTF atomic  alarm_0 0, alarm_1 1, alarm_2 2, alarm_3 3
+  0x400B0048  TIMER0_INTS atomic  alarm_0 0 ro, alarm_1 1 ro, alarm_2 2 ro, alarm_3 3 ro
+  0x400B8000  TIMER1_TIMEHW atomic  u32 wo
+  0x400B8004  TIMER1_TIMELW atomic  u32 wo
+  0x400B8008  TIMER1_TIMEHR atomic  u32 ro
+  0x400B800C  TIMER1_TIMELR atomic  u32 ro
+  0x400B8010  TIMER1_ALARM0 atomic  u32
+  0x400B8014  TIMER1_ALARM1 atomic  u32
+  0x400B8018  TIMER1_ALARM2 atomic  u32
+  0x400B801C  TIMER1_ALARM3 atomic  u32
+  0x400B8020  TIMER1_ARMED atomic  armed 0..3 w1c
+  0x400B8024  TIMER1_TIMERAWH atomic  u32 ro
+  0x400B8028  TIMER1_TIMERAWL atomic  u32 ro
+  0x400B802C  TIMER1_DBGPAUSE atomic  dbg0 1, dbg1 2
+  0x400B8030  TIMER1_PAUSE atomic  pause 0
+  0x400B8034  TIMER1_LOCKED atomic  locked 0
+  0x400B8038  TIMER1_SOURCE atomic  clk_sys 0
+  0x400B803C  TIMER1_INTR atomic  alarm_0 0 w1c, alarm_1 1 w1c, alarm_2 2 w1c, alarm_3 3 w1c
+  0x400B8040  TIMER1_INTE atomic  alarm_0 0, alarm_1 1, alarm_2 2, alarm_3 3
+  0x400B8044  TIMER1_INTF atomic  alarm_0 0, alarm_1 1, alarm_2 2, alarm_3 3
+  0x400B8048  TIMER1_INTS atomic  alarm_0 0 ro, alarm_1 1 ro, alarm_2 2 ro, alarm_3 3 ro
+  0x400D8000  WATCHDOG_CTRL atomic  time 0..23 ro, pause_jtag 24, pause_dbg0 25, pause_dbg1 26, enable 30, trigger 31 wo
+  0x400D8004  WATCHDOG_LOAD atomic  load 0..23 wo
+  0x400D8008  WATCHDOG_REASON atomic  timer 0 ro, force 1 ro
+  0x400D800C  WATCHDOG_SCRATCH0 atomic  u32
+  0x400D8010  WATCHDOG_SCRATCH1 atomic  u32
+  0x400D8014  WATCHDOG_SCRATCH2 atomic  u32
+  0x400D8018  WATCHDOG_SCRATCH3 atomic  u32
+  0x400D801C  WATCHDOG_SCRATCH4 atomic  u32
+  0x400D8020  WATCHDOG_SCRATCH5 atomic  u32
+  0x400D8024  WATCHDOG_SCRATCH6 atomic  u32
+  0x400D8028  WATCHDOG_SCRATCH7 atomic  u32
+  0x40108000  TICKS_PROC0_CTRL atomic  enable 0, running 1 ro
+  0x40108004  TICKS_PROC0_CYCLES atomic  proc0_cycles 0..8
+  0x40108008  TICKS_PROC0_COUNT atomic  proc0_count 0..8 ro
+  0x4010800C  TICKS_PROC1_CTRL atomic  enable 0, running 1 ro
+  0x40108010  TICKS_PROC1_CYCLES atomic  proc1_cycles 0..8
+  0x40108014  TICKS_PROC1_COUNT atomic  proc1_count 0..8 ro
+  0x40108018  TICKS_TIMER0_CTRL atomic  enable 0, running 1 ro
+  0x4010801C  TICKS_TIMER0_CYCLES atomic  timer0_cycles 0..8
+  0x40108020  TICKS_TIMER0_COUNT atomic  timer0_count 0..8 ro
+  0x40108024  TICKS_TIMER1_CTRL atomic  enable 0, running 1 ro
+  0x40108028  TICKS_TIMER1_CYCLES atomic  timer1_cycles 0..8
+  0x4010802C  TICKS_TIMER1_COUNT atomic  timer1_count 0..8 ro
+  0x40108030  TICKS_WATCHDOG_CTRL atomic  enable 0, running 1 ro
+  0x40108034  TICKS_WATCHDOG_CYCLES atomic  watchdog_cycles 0..8
+  0x40108038  TICKS_WATCHDOG_COUNT atomic  watchdog_count 0..8 ro
+  0x4010803C  TICKS_RISCV_CTRL atomic  enable 0, running 1 ro
+  0x40108040  TICKS_RISCV_CYCLES atomic  riscv_cycles 0..8
+  0x40108044  TICKS_RISCV_COUNT atomic  riscv_count 0..8 ro
+  0x50000000  DMA_CH0_READ_ADDR atomic  u32
+  0x50000004  DMA_CH0_WRITE_ADDR atomic  u32
+  0x50000008  DMA_CH0_TRANS_COUNT atomic  count 0..27, mode 28..31
+  0x5000000C  DMA_CH0_CTRL_TRIG atomic  en 0, high_priority 1, data_size 2..3, incr_read 4, incr_read_rev 5, incr_write 6, incr_write_rev 7, ring_size 8..11, ring_sel 12, chain_to 13..16, treq_sel 17..22, irq_quiet 23, bswap 24, sniff_en 25, busy 26 ro, write_error 29 w1c, read_error 30 w1c, ahb_error 31 ro
+  0x50000010  DMA_CH0_AL1_CTRL atomic  u32
+  0x50000014  DMA_CH0_AL1_READ_ADDR atomic  u32
+  0x50000018  DMA_CH0_AL1_WRITE_ADDR atomic  u32
+  0x5000001C  DMA_CH0_AL1_TRANS_COUNT_TRIG atomic  u32
+  0x50000020  DMA_CH0_AL2_CTRL atomic  u32
+  0x50000024  DMA_CH0_AL2_TRANS_COUNT atomic  u32
+  0x50000028  DMA_CH0_AL2_READ_ADDR atomic  u32
+  0x5000002C  DMA_CH0_AL2_WRITE_ADDR_TRIG atomic  u32
+  0x50000030  DMA_CH0_AL3_CTRL atomic  u32
+  0x50000034  DMA_CH0_AL3_WRITE_ADDR atomic  u32
+  0x50000038  DMA_CH0_AL3_TRANS_COUNT atomic  u32
+  0x5000003C  DMA_CH0_AL3_READ_ADDR_TRIG atomic  u32
+  0x50000040  DMA_CH1_READ_ADDR atomic  u32
+  0x50000044  DMA_CH1_WRITE_ADDR atomic  u32
+  0x50000048  DMA_CH1_TRANS_COUNT atomic  count 0..27, mode 28..31
+  0x5000004C  DMA_CH1_CTRL_TRIG atomic  en 0, high_priority 1, data_size 2..3, incr_read 4, incr_read_rev 5, incr_write 6, incr_write_rev 7, ring_size 8..11, ring_sel 12, chain_to 13..16, treq_sel 17..22, irq_quiet 23, bswap 24, sniff_en 25, busy 26 ro, write_error 29 w1c, read_error 30 w1c, ahb_error 31 ro
+  0x50000050  DMA_CH1_AL1_CTRL atomic  u32
+  0x50000054  DMA_CH1_AL1_READ_ADDR atomic  u32
+  0x50000058  DMA_CH1_AL1_WRITE_ADDR atomic  u32
+  0x5000005C  DMA_CH1_AL1_TRANS_COUNT_TRIG atomic  u32
+  0x50000060  DMA_CH1_AL2_CTRL atomic  u32
+  0x50000064  DMA_CH1_AL2_TRANS_COUNT atomic  u32
+  0x50000068  DMA_CH1_AL2_READ_ADDR atomic  u32
+  0x5000006C  DMA_CH1_AL2_WRITE_ADDR_TRIG atomic  u32
+  0x50000070  DMA_CH1_AL3_CTRL atomic  u32
+  0x50000074  DMA_CH1_AL3_WRITE_ADDR atomic  u32
+  0x50000078  DMA_CH1_AL3_TRANS_COUNT atomic  u32
+  0x5000007C  DMA_CH1_AL3_READ_ADDR_TRIG atomic  u32
+  0x50000080  DMA_CH2_READ_ADDR atomic  u32
+  0x50000084  DMA_CH2_WRITE_ADDR atomic  u32
+  0x50000088  DMA_CH2_TRANS_COUNT atomic  count 0..27, mode 28..31
+  0x5000008C  DMA_CH2_CTRL_TRIG atomic  en 0, high_priority 1, data_size 2..3, incr_read 4, incr_read_rev 5, incr_write 6, incr_write_rev 7, ring_size 8..11, ring_sel 12, chain_to 13..16, treq_sel 17..22, irq_quiet 23, bswap 24, sniff_en 25, busy 26 ro, write_error 29 w1c, read_error 30 w1c, ahb_error 31 ro
+  0x50000090  DMA_CH2_AL1_CTRL atomic  u32
+  0x50000094  DMA_CH2_AL1_READ_ADDR atomic  u32
+  0x50000098  DMA_CH2_AL1_WRITE_ADDR atomic  u32
+  0x5000009C  DMA_CH2_AL1_TRANS_COUNT_TRIG atomic  u32
+  0x500000A0  DMA_CH2_AL2_CTRL atomic  u32
+  0x500000A4  DMA_CH2_AL2_TRANS_COUNT atomic  u32
+  0x500000A8  DMA_CH2_AL2_READ_ADDR atomic  u32
+  0x500000AC  DMA_CH2_AL2_WRITE_ADDR_TRIG atomic  u32
+  0x500000B0  DMA_CH2_AL3_CTRL atomic  u32
+  0x500000B4  DMA_CH2_AL3_WRITE_ADDR atomic  u32
+  0x500000B8  DMA_CH2_AL3_TRANS_COUNT atomic  u32
+  0x500000BC  DMA_CH2_AL3_READ_ADDR_TRIG atomic  u32
+  0x500000C0  DMA_CH3_READ_ADDR atomic  u32
+  0x500000C4  DMA_CH3_WRITE_ADDR atomic  u32
+  0x500000C8  DMA_CH3_TRANS_COUNT atomic  count 0..27, mode 28..31
+  0x500000CC  DMA_CH3_CTRL_TRIG atomic  en 0, high_priority 1, data_size 2..3, incr_read 4, incr_read_rev 5, incr_write 6, incr_write_rev 7, ring_size 8..11, ring_sel 12, chain_to 13..16, treq_sel 17..22, irq_quiet 23, bswap 24, sniff_en 25, busy 26 ro, write_error 29 w1c, read_error 30 w1c, ahb_error 31 ro
+  0x500000D0  DMA_CH3_AL1_CTRL atomic  u32
+  0x500000D4  DMA_CH3_AL1_READ_ADDR atomic  u32
+  0x500000D8  DMA_CH3_AL1_WRITE_ADDR atomic  u32
+  0x500000DC  DMA_CH3_AL1_TRANS_COUNT_TRIG atomic  u32
+  0x500000E0  DMA_CH3_AL2_CTRL atomic  u32
+  0x500000E4  DMA_CH3_AL2_TRANS_COUNT atomic  u32
+  0x500000E8  DMA_CH3_AL2_READ_ADDR atomic  u32
+  0x500000EC  DMA_CH3_AL2_WRITE_ADDR_TRIG atomic  u32
+  0x500000F0  DMA_CH3_AL3_CTRL atomic  u32
+  0x500000F4  DMA_CH3_AL3_WRITE_ADDR atomic  u32
+  0x500000F8  DMA_CH3_AL3_TRANS_COUNT atomic  u32
+  0x500000FC  DMA_CH3_AL3_READ_ADDR_TRIG atomic  u32
+  0x50000100  DMA_CH4_READ_ADDR atomic  u32
+  0x50000104  DMA_CH4_WRITE_ADDR atomic  u32
+  0x50000108  DMA_CH4_TRANS_COUNT atomic  count 0..27, mode 28..31
+  0x5000010C  DMA_CH4_CTRL_TRIG atomic  en 0, high_priority 1, data_size 2..3, incr_read 4, incr_read_rev 5, incr_write 6, incr_write_rev 7, ring_size 8..11, ring_sel 12, chain_to 13..16, treq_sel 17..22, irq_quiet 23, bswap 24, sniff_en 25, busy 26 ro, write_error 29 w1c, read_error 30 w1c, ahb_error 31 ro
+  0x50000110  DMA_CH4_AL1_CTRL atomic  u32
+  0x50000114  DMA_CH4_AL1_READ_ADDR atomic  u32
+  0x50000118  DMA_CH4_AL1_WRITE_ADDR atomic  u32
+  0x5000011C  DMA_CH4_AL1_TRANS_COUNT_TRIG atomic  u32
+  0x50000120  DMA_CH4_AL2_CTRL atomic  u32
+  0x50000124  DMA_CH4_AL2_TRANS_COUNT atomic  u32
+  0x50000128  DMA_CH4_AL2_READ_ADDR atomic  u32
+  0x5000012C  DMA_CH4_AL2_WRITE_ADDR_TRIG atomic  u32
+  0x50000130  DMA_CH4_AL3_CTRL atomic  u32
+  0x50000134  DMA_CH4_AL3_WRITE_ADDR atomic  u32
+  0x50000138  DMA_CH4_AL3_TRANS_COUNT atomic  u32
+  0x5000013C  DMA_CH4_AL3_READ_ADDR_TRIG atomic  u32
+  0x50000140  DMA_CH5_READ_ADDR atomic  u32
+  0x50000144  DMA_CH5_WRITE_ADDR atomic  u32
+  0x50000148  DMA_CH5_TRANS_COUNT atomic  count 0..27, mode 28..31
+  0x5000014C  DMA_CH5_CTRL_TRIG atomic  en 0, high_priority 1, data_size 2..3, incr_read 4, incr_read_rev 5, incr_write 6, incr_write_rev 7, ring_size 8..11, ring_sel 12, chain_to 13..16, treq_sel 17..22, irq_quiet 23, bswap 24, sniff_en 25, busy 26 ro, write_error 29 w1c, read_error 30 w1c, ahb_error 31 ro
+  0x50000150  DMA_CH5_AL1_CTRL atomic  u32
+  0x50000154  DMA_CH5_AL1_READ_ADDR atomic  u32
+  0x50000158  DMA_CH5_AL1_WRITE_ADDR atomic  u32
+  0x5000015C  DMA_CH5_AL1_TRANS_COUNT_TRIG atomic  u32
+  0x50000160  DMA_CH5_AL2_CTRL atomic  u32
+  0x50000164  DMA_CH5_AL2_TRANS_COUNT atomic  u32
+  0x50000168  DMA_CH5_AL2_READ_ADDR atomic  u32
+  0x5000016C  DMA_CH5_AL2_WRITE_ADDR_TRIG atomic  u32
+  0x50000170  DMA_CH5_AL3_CTRL atomic  u32
+  0x50000174  DMA_CH5_AL3_WRITE_ADDR atomic  u32
+  0x50000178  DMA_CH5_AL3_TRANS_COUNT atomic  u32
+  0x5000017C  DMA_CH5_AL3_READ_ADDR_TRIG atomic  u32
+  0x50000180  DMA_CH6_READ_ADDR atomic  u32
+  0x50000184  DMA_CH6_WRITE_ADDR atomic  u32
+  0x50000188  DMA_CH6_TRANS_COUNT atomic  count 0..27, mode 28..31
+  0x5000018C  DMA_CH6_CTRL_TRIG atomic  en 0, high_priority 1, data_size 2..3, incr_read 4, incr_read_rev 5, incr_write 6, incr_write_rev 7, ring_size 8..11, ring_sel 12, chain_to 13..16, treq_sel 17..22, irq_quiet 23, bswap 24, sniff_en 25, busy 26 ro, write_error 29 w1c, read_error 30 w1c, ahb_error 31 ro
+  0x50000190  DMA_CH6_AL1_CTRL atomic  u32
+  0x50000194  DMA_CH6_AL1_READ_ADDR atomic  u32
+  0x50000198  DMA_CH6_AL1_WRITE_ADDR atomic  u32
+  0x5000019C  DMA_CH6_AL1_TRANS_COUNT_TRIG atomic  u32
+  0x500001A0  DMA_CH6_AL2_CTRL atomic  u32
+  0x500001A4  DMA_CH6_AL2_TRANS_COUNT atomic  u32
+  0x500001A8  DMA_CH6_AL2_READ_ADDR atomic  u32
+  0x500001AC  DMA_CH6_AL2_WRITE_ADDR_TRIG atomic  u32
+  0x500001B0  DMA_CH6_AL3_CTRL atomic  u32
+  0x500001B4  DMA_CH6_AL3_WRITE_ADDR atomic  u32
+  0x500001B8  DMA_CH6_AL3_TRANS_COUNT atomic  u32
+  0x500001BC  DMA_CH6_AL3_READ_ADDR_TRIG atomic  u32
+  0x500001C0  DMA_CH7_READ_ADDR atomic  u32
+  0x500001C4  DMA_CH7_WRITE_ADDR atomic  u32
+  0x500001C8  DMA_CH7_TRANS_COUNT atomic  count 0..27, mode 28..31
+  0x500001CC  DMA_CH7_CTRL_TRIG atomic  en 0, high_priority 1, data_size 2..3, incr_read 4, incr_read_rev 5, incr_write 6, incr_write_rev 7, ring_size 8..11, ring_sel 12, chain_to 13..16, treq_sel 17..22, irq_quiet 23, bswap 24, sniff_en 25, busy 26 ro, write_error 29 w1c, read_error 30 w1c, ahb_error 31 ro
+  0x500001D0  DMA_CH7_AL1_CTRL atomic  u32
+  0x500001D4  DMA_CH7_AL1_READ_ADDR atomic  u32
+  0x500001D8  DMA_CH7_AL1_WRITE_ADDR atomic  u32
+  0x500001DC  DMA_CH7_AL1_TRANS_COUNT_TRIG atomic  u32
+  0x500001E0  DMA_CH7_AL2_CTRL atomic  u32
+  0x500001E4  DMA_CH7_AL2_TRANS_COUNT atomic  u32
+  0x500001E8  DMA_CH7_AL2_READ_ADDR atomic  u32
+  0x500001EC  DMA_CH7_AL2_WRITE_ADDR_TRIG atomic  u32
+  0x500001F0  DMA_CH7_AL3_CTRL atomic  u32
+  0x500001F4  DMA_CH7_AL3_WRITE_ADDR atomic  u32
+  0x500001F8  DMA_CH7_AL3_TRANS_COUNT atomic  u32
+  0x500001FC  DMA_CH7_AL3_READ_ADDR_TRIG atomic  u32
+  0x50000200  DMA_CH8_READ_ADDR atomic  u32
+  0x50000204  DMA_CH8_WRITE_ADDR atomic  u32
+  0x50000208  DMA_CH8_TRANS_COUNT atomic  count 0..27, mode 28..31
+  0x5000020C  DMA_CH8_CTRL_TRIG atomic  en 0, high_priority 1, data_size 2..3, incr_read 4, incr_read_rev 5, incr_write 6, incr_write_rev 7, ring_size 8..11, ring_sel 12, chain_to 13..16, treq_sel 17..22, irq_quiet 23, bswap 24, sniff_en 25, busy 26 ro, write_error 29 w1c, read_error 30 w1c, ahb_error 31 ro
+  0x50000210  DMA_CH8_AL1_CTRL atomic  u32
+  0x50000214  DMA_CH8_AL1_READ_ADDR atomic  u32
+  0x50000218  DMA_CH8_AL1_WRITE_ADDR atomic  u32
+  0x5000021C  DMA_CH8_AL1_TRANS_COUNT_TRIG atomic  u32
+  0x50000220  DMA_CH8_AL2_CTRL atomic  u32
+  0x50000224  DMA_CH8_AL2_TRANS_COUNT atomic  u32
+  0x50000228  DMA_CH8_AL2_READ_ADDR atomic  u32
+  0x5000022C  DMA_CH8_AL2_WRITE_ADDR_TRIG atomic  u32
+  0x50000230  DMA_CH8_AL3_CTRL atomic  u32
+  0x50000234  DMA_CH8_AL3_WRITE_ADDR atomic  u32
+  0x50000238  DMA_CH8_AL3_TRANS_COUNT atomic  u32
+  0x5000023C  DMA_CH8_AL3_READ_ADDR_TRIG atomic  u32
+  0x50000240  DMA_CH9_READ_ADDR atomic  u32
+  0x50000244  DMA_CH9_WRITE_ADDR atomic  u32
+  0x50000248  DMA_CH9_TRANS_COUNT atomic  count 0..27, mode 28..31
+  0x5000024C  DMA_CH9_CTRL_TRIG atomic  en 0, high_priority 1, data_size 2..3, incr_read 4, incr_read_rev 5, incr_write 6, incr_write_rev 7, ring_size 8..11, ring_sel 12, chain_to 13..16, treq_sel 17..22, irq_quiet 23, bswap 24, sniff_en 25, busy 26 ro, write_error 29 w1c, read_error 30 w1c, ahb_error 31 ro
+  0x50000250  DMA_CH9_AL1_CTRL atomic  u32
+  0x50000254  DMA_CH9_AL1_READ_ADDR atomic  u32
+  0x50000258  DMA_CH9_AL1_WRITE_ADDR atomic  u32
+  0x5000025C  DMA_CH9_AL1_TRANS_COUNT_TRIG atomic  u32
+  0x50000260  DMA_CH9_AL2_CTRL atomic  u32
+  0x50000264  DMA_CH9_AL2_TRANS_COUNT atomic  u32
+  0x50000268  DMA_CH9_AL2_READ_ADDR atomic  u32
+  0x5000026C  DMA_CH9_AL2_WRITE_ADDR_TRIG atomic  u32
+  0x50000270  DMA_CH9_AL3_CTRL atomic  u32
+  0x50000274  DMA_CH9_AL3_WRITE_ADDR atomic  u32
+  0x50000278  DMA_CH9_AL3_TRANS_COUNT atomic  u32
+  0x5000027C  DMA_CH9_AL3_READ_ADDR_TRIG atomic  u32
+  0x50000280  DMA_CH10_READ_ADDR atomic  u32
+  0x50000284  DMA_CH10_WRITE_ADDR atomic  u32
+  0x50000288  DMA_CH10_TRANS_COUNT atomic  count 0..27, mode 28..31
+  0x5000028C  DMA_CH10_CTRL_TRIG atomic  en 0, high_priority 1, data_size 2..3, incr_read 4, incr_read_rev 5, incr_write 6, incr_write_rev 7, ring_size 8..11, ring_sel 12, chain_to 13..16, treq_sel 17..22, irq_quiet 23, bswap 24, sniff_en 25, busy 26 ro, write_error 29 w1c, read_error 30 w1c, ahb_error 31 ro
+  0x50000290  DMA_CH10_AL1_CTRL atomic  u32
+  0x50000294  DMA_CH10_AL1_READ_ADDR atomic  u32
+  0x50000298  DMA_CH10_AL1_WRITE_ADDR atomic  u32
+  0x5000029C  DMA_CH10_AL1_TRANS_COUNT_TRIG atomic  u32
+  0x500002A0  DMA_CH10_AL2_CTRL atomic  u32
+  0x500002A4  DMA_CH10_AL2_TRANS_COUNT atomic  u32
+  0x500002A8  DMA_CH10_AL2_READ_ADDR atomic  u32
+  0x500002AC  DMA_CH10_AL2_WRITE_ADDR_TRIG atomic  u32
+  0x500002B0  DMA_CH10_AL3_CTRL atomic  u32
+  0x500002B4  DMA_CH10_AL3_WRITE_ADDR atomic  u32
+  0x500002B8  DMA_CH10_AL3_TRANS_COUNT atomic  u32
+  0x500002BC  DMA_CH10_AL3_READ_ADDR_TRIG atomic  u32
+  0x500002C0  DMA_CH11_READ_ADDR atomic  u32
+  0x500002C4  DMA_CH11_WRITE_ADDR atomic  u32
+  0x500002C8  DMA_CH11_TRANS_COUNT atomic  count 0..27, mode 28..31
+  0x500002CC  DMA_CH11_CTRL_TRIG atomic  en 0, high_priority 1, data_size 2..3, incr_read 4, incr_read_rev 5, incr_write 6, incr_write_rev 7, ring_size 8..11, ring_sel 12, chain_to 13..16, treq_sel 17..22, irq_quiet 23, bswap 24, sniff_en 25, busy 26 ro, write_error 29 w1c, read_error 30 w1c, ahb_error 31 ro
+  0x500002D0  DMA_CH11_AL1_CTRL atomic  u32
+  0x500002D4  DMA_CH11_AL1_READ_ADDR atomic  u32
+  0x500002D8  DMA_CH11_AL1_WRITE_ADDR atomic  u32
+  0x500002DC  DMA_CH11_AL1_TRANS_COUNT_TRIG atomic  u32
+  0x500002E0  DMA_CH11_AL2_CTRL atomic  u32
+  0x500002E4  DMA_CH11_AL2_TRANS_COUNT atomic  u32
+  0x500002E8  DMA_CH11_AL2_READ_ADDR atomic  u32
+  0x500002EC  DMA_CH11_AL2_WRITE_ADDR_TRIG atomic  u32
+  0x500002F0  DMA_CH11_AL3_CTRL atomic  u32
+  0x500002F4  DMA_CH11_AL3_WRITE_ADDR atomic  u32
+  0x500002F8  DMA_CH11_AL3_TRANS_COUNT atomic  u32
+  0x500002FC  DMA_CH11_AL3_READ_ADDR_TRIG atomic  u32
+  0x50000300  DMA_CH12_READ_ADDR atomic  u32
+  0x50000304  DMA_CH12_WRITE_ADDR atomic  u32
+  0x50000308  DMA_CH12_TRANS_COUNT atomic  count 0..27, mode 28..31
+  0x5000030C  DMA_CH12_CTRL_TRIG atomic  en 0, high_priority 1, data_size 2..3, incr_read 4, incr_read_rev 5, incr_write 6, incr_write_rev 7, ring_size 8..11, ring_sel 12, chain_to 13..16, treq_sel 17..22, irq_quiet 23, bswap 24, sniff_en 25, busy 26 ro, write_error 29 w1c, read_error 30 w1c, ahb_error 31 ro
+  0x50000310  DMA_CH12_AL1_CTRL atomic  u32
+  0x50000314  DMA_CH12_AL1_READ_ADDR atomic  u32
+  0x50000318  DMA_CH12_AL1_WRITE_ADDR atomic  u32
+  0x5000031C  DMA_CH12_AL1_TRANS_COUNT_TRIG atomic  u32
+  0x50000320  DMA_CH12_AL2_CTRL atomic  u32
+  0x50000324  DMA_CH12_AL2_TRANS_COUNT atomic  u32
+  0x50000328  DMA_CH12_AL2_READ_ADDR atomic  u32
+  0x5000032C  DMA_CH12_AL2_WRITE_ADDR_TRIG atomic  u32
+  0x50000330  DMA_CH12_AL3_CTRL atomic  u32
+  0x50000334  DMA_CH12_AL3_WRITE_ADDR atomic  u32
+  0x50000338  DMA_CH12_AL3_TRANS_COUNT atomic  u32
+  0x5000033C  DMA_CH12_AL3_READ_ADDR_TRIG atomic  u32
+  0x50000340  DMA_CH13_READ_ADDR atomic  u32
+  0x50000344  DMA_CH13_WRITE_ADDR atomic  u32
+  0x50000348  DMA_CH13_TRANS_COUNT atomic  count 0..27, mode 28..31
+  0x5000034C  DMA_CH13_CTRL_TRIG atomic  en 0, high_priority 1, data_size 2..3, incr_read 4, incr_read_rev 5, incr_write 6, incr_write_rev 7, ring_size 8..11, ring_sel 12, chain_to 13..16, treq_sel 17..22, irq_quiet 23, bswap 24, sniff_en 25, busy 26 ro, write_error 29 w1c, read_error 30 w1c, ahb_error 31 ro
+  0x50000350  DMA_CH13_AL1_CTRL atomic  u32
+  0x50000354  DMA_CH13_AL1_READ_ADDR atomic  u32
+  0x50000358  DMA_CH13_AL1_WRITE_ADDR atomic  u32
+  0x5000035C  DMA_CH13_AL1_TRANS_COUNT_TRIG atomic  u32
+  0x50000360  DMA_CH13_AL2_CTRL atomic  u32
+  0x50000364  DMA_CH13_AL2_TRANS_COUNT atomic  u32
+  0x50000368  DMA_CH13_AL2_READ_ADDR atomic  u32
+  0x5000036C  DMA_CH13_AL2_WRITE_ADDR_TRIG atomic  u32
+  0x50000370  DMA_CH13_AL3_CTRL atomic  u32
+  0x50000374  DMA_CH13_AL3_WRITE_ADDR atomic  u32
+  0x50000378  DMA_CH13_AL3_TRANS_COUNT atomic  u32
+  0x5000037C  DMA_CH13_AL3_READ_ADDR_TRIG atomic  u32
+  0x50000380  DMA_CH14_READ_ADDR atomic  u32
+  0x50000384  DMA_CH14_WRITE_ADDR atomic  u32
+  0x50000388  DMA_CH14_TRANS_COUNT atomic  count 0..27, mode 28..31
+  0x5000038C  DMA_CH14_CTRL_TRIG atomic  en 0, high_priority 1, data_size 2..3, incr_read 4, incr_read_rev 5, incr_write 6, incr_write_rev 7, ring_size 8..11, ring_sel 12, chain_to 13..16, treq_sel 17..22, irq_quiet 23, bswap 24, sniff_en 25, busy 26 ro, write_error 29 w1c, read_error 30 w1c, ahb_error 31 ro
+  0x50000390  DMA_CH14_AL1_CTRL atomic  u32
+  0x50000394  DMA_CH14_AL1_READ_ADDR atomic  u32
+  0x50000398  DMA_CH14_AL1_WRITE_ADDR atomic  u32
+  0x5000039C  DMA_CH14_AL1_TRANS_COUNT_TRIG atomic  u32
+  0x500003A0  DMA_CH14_AL2_CTRL atomic  u32
+  0x500003A4  DMA_CH14_AL2_TRANS_COUNT atomic  u32
+  0x500003A8  DMA_CH14_AL2_READ_ADDR atomic  u32
+  0x500003AC  DMA_CH14_AL2_WRITE_ADDR_TRIG atomic  u32
+  0x500003B0  DMA_CH14_AL3_CTRL atomic  u32
+  0x500003B4  DMA_CH14_AL3_WRITE_ADDR atomic  u32
+  0x500003B8  DMA_CH14_AL3_TRANS_COUNT atomic  u32
+  0x500003BC  DMA_CH14_AL3_READ_ADDR_TRIG atomic  u32
+  0x500003C0  DMA_CH15_READ_ADDR atomic  u32
+  0x500003C4  DMA_CH15_WRITE_ADDR atomic  u32
+  0x500003C8  DMA_CH15_TRANS_COUNT atomic  count 0..27, mode 28..31
+  0x500003CC  DMA_CH15_CTRL_TRIG atomic  en 0, high_priority 1, data_size 2..3, incr_read 4, incr_read_rev 5, incr_write 6, incr_write_rev 7, ring_size 8..11, ring_sel 12, chain_to 13..16, treq_sel 17..22, irq_quiet 23, bswap 24, sniff_en 25, busy 26 ro, write_error 29 w1c, read_error 30 w1c, ahb_error 31 ro
+  0x500003D0  DMA_CH15_AL1_CTRL atomic  u32
+  0x500003D4  DMA_CH15_AL1_READ_ADDR atomic  u32
+  0x500003D8  DMA_CH15_AL1_WRITE_ADDR atomic  u32
+  0x500003DC  DMA_CH15_AL1_TRANS_COUNT_TRIG atomic  u32
+  0x500003E0  DMA_CH15_AL2_CTRL atomic  u32
+  0x500003E4  DMA_CH15_AL2_TRANS_COUNT atomic  u32
+  0x500003E8  DMA_CH15_AL2_READ_ADDR atomic  u32
+  0x500003EC  DMA_CH15_AL2_WRITE_ADDR_TRIG atomic  u32
+  0x500003F0  DMA_CH15_AL3_CTRL atomic  u32
+  0x500003F4  DMA_CH15_AL3_WRITE_ADDR atomic  u32
+  0x500003F8  DMA_CH15_AL3_TRANS_COUNT atomic  u32
+  0x500003FC  DMA_CH15_AL3_READ_ADDR_TRIG atomic  u32
+  0x50000400  DMA_INTR atomic  intr 0..15 w1c
+  0x50000404  DMA_INTE0 atomic  inte0 0..15
+  0x50000408  DMA_INTF0 atomic  intf0 0..15
+  0x5000040C  DMA_INTS0 atomic  ints0 0..15 w1c
+  0x50000410  DMA_INTR1 atomic  intr1 0..15 w1c
+  0x50000414  DMA_INTE1 atomic  inte1 0..15
+  0x50000418  DMA_INTF1 atomic  intf1 0..15
+  0x5000041C  DMA_INTS1 atomic  ints1 0..15 w1c
+  0x50000420  DMA_INTR2 atomic  intr2 0..15 w1c
+  0x50000424  DMA_INTE2 atomic  inte2 0..15
+  0x50000428  DMA_INTF2 atomic  intf2 0..15
+  0x5000042C  DMA_INTS2 atomic  ints2 0..15 w1c
+  0x50000430  DMA_INTR3 atomic  intr3 0..15 w1c
+  0x50000434  DMA_INTE3 atomic  inte3 0..15
+  0x50000438  DMA_INTF3 atomic  intf3 0..15
+  0x5000043C  DMA_INTS3 atomic  ints3 0..15 w1c
+  0x50000440  DMA_TIMER0 atomic  y 0..15, x 16..31
+  0x50000444  DMA_TIMER1 atomic  y 0..15, x 16..31
+  0x50000448  DMA_TIMER2 atomic  y 0..15, x 16..31
+  0x5000044C  DMA_TIMER3 atomic  y 0..15, x 16..31
+  0x50000450  DMA_MULTI_CHAN_TRIGGER atomic  multi_chan_trigger 0..15 wo
+  0x50000454  DMA_SNIFF_CTRL atomic  en 0, dmach 1..4, calc 5..8, bswap 9, out_rev 10, out_inv 11
+  0x50000458  DMA_SNIFF_DATA atomic  u32
+  0x50000460  DMA_FIFO_LEVELS atomic  tdf_lvl 0..7 ro, waf_lvl 8..15 ro, raf_lvl 16..23 ro
+  0x50000464  DMA_CHAN_ABORT atomic  chan_abort 0..15 wo
+  0x50000468  DMA_N_CHANNELS atomic  n_channels 0..4 ro
+  0x50000480  DMA_SECCFG_CH0 atomic  p 0, s 1, lock 2
+  0x50000484  DMA_SECCFG_CH1 atomic  p 0, s 1, lock 2
+  0x50000488  DMA_SECCFG_CH2 atomic  p 0, s 1, lock 2
+  0x5000048C  DMA_SECCFG_CH3 atomic  p 0, s 1, lock 2
+  0x50000490  DMA_SECCFG_CH4 atomic  p 0, s 1, lock 2
+  0x50000494  DMA_SECCFG_CH5 atomic  p 0, s 1, lock 2
+  0x50000498  DMA_SECCFG_CH6 atomic  p 0, s 1, lock 2
+  0x5000049C  DMA_SECCFG_CH7 atomic  p 0, s 1, lock 2
+  0x500004A0  DMA_SECCFG_CH8 atomic  p 0, s 1, lock 2
+  0x500004A4  DMA_SECCFG_CH9 atomic  p 0, s 1, lock 2
+  0x500004A8  DMA_SECCFG_CH10 atomic  p 0, s 1, lock 2
+  0x500004AC  DMA_SECCFG_CH11 atomic  p 0, s 1, lock 2
+  0x500004B0  DMA_SECCFG_CH12 atomic  p 0, s 1, lock 2
+  0x500004B4  DMA_SECCFG_CH13 atomic  p 0, s 1, lock 2
+  0x500004B8  DMA_SECCFG_CH14 atomic  p 0, s 1, lock 2
+  0x500004BC  DMA_SECCFG_CH15 atomic  p 0, s 1, lock 2
+  0x500004C0  DMA_SECCFG_IRQ0 atomic  p 0, s 1
+  0x500004C4  DMA_SECCFG_IRQ1 atomic  p 0, s 1
+  0x500004C8  DMA_SECCFG_IRQ2 atomic  p 0, s 1
+  0x500004CC  DMA_SECCFG_IRQ3 atomic  p 0, s 1
+  0x500004D0  DMA_SECCFG_MISC atomic  sniff_p 0, sniff_s 1, timer0_p 2, timer0_s 3, timer1_p 4, timer1_s 5, timer2_p 6, timer2_s 7, timer3_p 8, timer3_s 9
+  0x50000500  DMA_MPU_CTRL atomic  p 1, s 2, ns_hide_addr 3
+  0x50000504  DMA_MPU_BAR0 atomic  addr 5..31
+  0x50000508  DMA_MPU_LAR0 atomic  en 0, p 1, s 2, addr 5..31
+  0x5000050C  DMA_MPU_BAR1 atomic  addr 5..31
+  0x50000510  DMA_MPU_LAR1 atomic  en 0, p 1, s 2, addr 5..31
+  0x50000514  DMA_MPU_BAR2 atomic  addr 5..31
+  0x50000518  DMA_MPU_LAR2 atomic  en 0, p 1, s 2, addr 5..31
+  0x5000051C  DMA_MPU_BAR3 atomic  addr 5..31
+  0x50000520  DMA_MPU_LAR3 atomic  en 0, p 1, s 2, addr 5..31
+  0x50000524  DMA_MPU_BAR4 atomic  addr 5..31
+  0x50000528  DMA_MPU_LAR4 atomic  en 0, p 1, s 2, addr 5..31
+  0x5000052C  DMA_MPU_BAR5 atomic  addr 5..31
+  0x50000530  DMA_MPU_LAR5 atomic  en 0, p 1, s 2, addr 5..31
+  0x50000534  DMA_MPU_BAR6 atomic  addr 5..31
+  0x50000538  DMA_MPU_LAR6 atomic  en 0, p 1, s 2, addr 5..31
+  0x5000053C  DMA_MPU_BAR7 atomic  addr 5..31
+  0x50000540  DMA_MPU_LAR7 atomic  en 0, p 1, s 2, addr 5..31
+  0x50000800  DMA_CH0_DBG_CTDREQ atomic  ch0_dbg_ctdreq 0..5 w1c
+  0x50000804  DMA_CH0_DBG_TCR atomic  u32 ro
+  0x50000840  DMA_CH1_DBG_CTDREQ atomic  ch1_dbg_ctdreq 0..5 w1c
+  0x50000844  DMA_CH1_DBG_TCR atomic  u32 ro
+  0x50000880  DMA_CH2_DBG_CTDREQ atomic  ch2_dbg_ctdreq 0..5 w1c
+  0x50000884  DMA_CH2_DBG_TCR atomic  u32 ro
+  0x500008C0  DMA_CH3_DBG_CTDREQ atomic  ch3_dbg_ctdreq 0..5 w1c
+  0x500008C4  DMA_CH3_DBG_TCR atomic  u32 ro
+  0x50000900  DMA_CH4_DBG_CTDREQ atomic  ch4_dbg_ctdreq 0..5 w1c
+  0x50000904  DMA_CH4_DBG_TCR atomic  u32 ro
+  0x50000940  DMA_CH5_DBG_CTDREQ atomic  ch5_dbg_ctdreq 0..5 w1c
+  0x50000944  DMA_CH5_DBG_TCR atomic  u32 ro
+  0x50000980  DMA_CH6_DBG_CTDREQ atomic  ch6_dbg_ctdreq 0..5 w1c
+  0x50000984  DMA_CH6_DBG_TCR atomic  u32 ro
+  0x500009C0  DMA_CH7_DBG_CTDREQ atomic  ch7_dbg_ctdreq 0..5 w1c
+  0x500009C4  DMA_CH7_DBG_TCR atomic  u32 ro
+  0x50000A00  DMA_CH8_DBG_CTDREQ atomic  ch8_dbg_ctdreq 0..5 w1c
+  0x50000A04  DMA_CH8_DBG_TCR atomic  u32 ro
+  0x50000A40  DMA_CH9_DBG_CTDREQ atomic  ch9_dbg_ctdreq 0..5 w1c
+  0x50000A44  DMA_CH9_DBG_TCR atomic  u32 ro
+  0x50000A80  DMA_CH10_DBG_CTDREQ atomic  ch10_dbg_ctdreq 0..5 w1c
+  0x50000A84  DMA_CH10_DBG_TCR atomic  u32 ro
+  0x50000AC0  DMA_CH11_DBG_CTDREQ atomic  ch11_dbg_ctdreq 0..5 w1c
+  0x50000AC4  DMA_CH11_DBG_TCR atomic  u32 ro
+  0x50000B00  DMA_CH12_DBG_CTDREQ atomic  ch12_dbg_ctdreq 0..5 w1c
+  0x50000B04  DMA_CH12_DBG_TCR atomic  u32 ro
+  0x50000B40  DMA_CH13_DBG_CTDREQ atomic  ch13_dbg_ctdreq 0..5 w1c
+  0x50000B44  DMA_CH13_DBG_TCR atomic  u32 ro
+  0x50000B80  DMA_CH14_DBG_CTDREQ atomic  ch14_dbg_ctdreq 0..5 w1c
+  0x50000B84  DMA_CH14_DBG_TCR atomic  u32 ro
+  0x50000BC0  DMA_CH15_DBG_CTDREQ atomic  ch15_dbg_ctdreq 0..5 w1c
+  0x50000BC4  DMA_CH15_DBG_TCR atomic  u32 ro
+  0x50200000  PIO0_CTRL atomic  sm_enable 0..3, sm_restart 4..7 wo, clkdiv_restart 8..11 wo, prev_pio_mask 16..19 wo, next_pio_mask 20..23 wo, nextprev_sm_enable 24 wo, nextprev_sm_disable 25 wo, nextprev_clkdiv_restart 26 wo
+  0x50200004  PIO0_FSTAT atomic  rxfull 0..3 ro, rxempty 8..11 ro, txfull 16..19 ro, txempty 24..27 ro
+  0x50200008  PIO0_FDEBUG atomic  rxstall 0..3 w1c, rxunder 8..11 w1c, txover 16..19 w1c, txstall 24..27 w1c
+  0x5020000C  PIO0_FLEVEL atomic  tx0 0..3 ro, rx0 4..7 ro, tx1 8..11 ro, rx1 12..15 ro, tx2 16..19 ro, rx2 20..23 ro, tx3 24..27 ro, rx3 28..31 ro
+  0x50200010  PIO0_TXF0 atomic  u32 wo
+  0x50200014  PIO0_TXF1 atomic  u32 wo
+  0x50200018  PIO0_TXF2 atomic  u32 wo
+  0x5020001C  PIO0_TXF3 atomic  u32 wo
+  0x50200020  PIO0_RXF0 atomic  u32 ro
+  0x50200024  PIO0_RXF1 atomic  u32 ro
+  0x50200028  PIO0_RXF2 atomic  u32 ro
+  0x5020002C  PIO0_RXF3 atomic  u32 ro
+  0x50200030  PIO0_IRQ atomic  irq 0..7 w1c
+  0x50200034  PIO0_IRQ_FORCE atomic  irq_force 0..7 wo
+  0x50200038  PIO0_INPUT_SYNC_BYPASS atomic  u32
+  0x5020003C  PIO0_DBG_PADOUT atomic  u32 ro
+  0x50200040  PIO0_DBG_PADOE atomic  u32 ro
+  0x50200044  PIO0_DBG_CFGINFO atomic  fifo_depth 0..5 ro, sm_count 8..11 ro, imem_size 16..21 ro, version 28..31 ro
+  0x50200048  PIO0_INSTR_MEM0 atomic  instr_mem0 0..15 wo
+  0x5020004C  PIO0_INSTR_MEM1 atomic  instr_mem1 0..15 wo
+  0x50200050  PIO0_INSTR_MEM2 atomic  instr_mem2 0..15 wo
+  0x50200054  PIO0_INSTR_MEM3 atomic  instr_mem3 0..15 wo
+  0x50200058  PIO0_INSTR_MEM4 atomic  instr_mem4 0..15 wo
+  0x5020005C  PIO0_INSTR_MEM5 atomic  instr_mem5 0..15 wo
+  0x50200060  PIO0_INSTR_MEM6 atomic  instr_mem6 0..15 wo
+  0x50200064  PIO0_INSTR_MEM7 atomic  instr_mem7 0..15 wo
+  0x50200068  PIO0_INSTR_MEM8 atomic  instr_mem8 0..15 wo
+  0x5020006C  PIO0_INSTR_MEM9 atomic  instr_mem9 0..15 wo
+  0x50200070  PIO0_INSTR_MEM10 atomic  instr_mem10 0..15 wo
+  0x50200074  PIO0_INSTR_MEM11 atomic  instr_mem11 0..15 wo
+  0x50200078  PIO0_INSTR_MEM12 atomic  instr_mem12 0..15 wo
+  0x5020007C  PIO0_INSTR_MEM13 atomic  instr_mem13 0..15 wo
+  0x50200080  PIO0_INSTR_MEM14 atomic  instr_mem14 0..15 wo
+  0x50200084  PIO0_INSTR_MEM15 atomic  instr_mem15 0..15 wo
+  0x50200088  PIO0_INSTR_MEM16 atomic  instr_mem16 0..15 wo
+  0x5020008C  PIO0_INSTR_MEM17 atomic  instr_mem17 0..15 wo
+  0x50200090  PIO0_INSTR_MEM18 atomic  instr_mem18 0..15 wo
+  0x50200094  PIO0_INSTR_MEM19 atomic  instr_mem19 0..15 wo
+  0x50200098  PIO0_INSTR_MEM20 atomic  instr_mem20 0..15 wo
+  0x5020009C  PIO0_INSTR_MEM21 atomic  instr_mem21 0..15 wo
+  0x502000A0  PIO0_INSTR_MEM22 atomic  instr_mem22 0..15 wo
+  0x502000A4  PIO0_INSTR_MEM23 atomic  instr_mem23 0..15 wo
+  0x502000A8  PIO0_INSTR_MEM24 atomic  instr_mem24 0..15 wo
+  0x502000AC  PIO0_INSTR_MEM25 atomic  instr_mem25 0..15 wo
+  0x502000B0  PIO0_INSTR_MEM26 atomic  instr_mem26 0..15 wo
+  0x502000B4  PIO0_INSTR_MEM27 atomic  instr_mem27 0..15 wo
+  0x502000B8  PIO0_INSTR_MEM28 atomic  instr_mem28 0..15 wo
+  0x502000BC  PIO0_INSTR_MEM29 atomic  instr_mem29 0..15 wo
+  0x502000C0  PIO0_INSTR_MEM30 atomic  instr_mem30 0..15 wo
+  0x502000C4  PIO0_INSTR_MEM31 atomic  instr_mem31 0..15 wo
+  0x502000C8  PIO0_SM0_CLKDIV atomic  frac 8..15, int 16..31
+  0x502000CC  PIO0_SM0_EXECCTRL atomic  status_n 0..4, status_sel 5..6, wrap_bottom 7..11, wrap_top 12..16, out_sticky 17, inline_out_en 18, out_en_sel 19..23, jmp_pin 24..28, side_pindir 29, side_en 30, exec_stalled 31 ro
+  0x502000D0  PIO0_SM0_SHIFTCTRL atomic  in_count 0..4, fjoin_rx_get 14, fjoin_rx_put 15, autopush 16, autopull 17, in_shiftdir 18, out_shiftdir 19, push_thresh 20..24, pull_thresh 25..29, fjoin_tx 30, fjoin_rx 31
+  0x502000D4  PIO0_SM0_ADDR atomic  sm0_addr 0..4 ro
+  0x502000D8  PIO0_SM0_INSTR atomic  sm0_instr 0..15
+  0x502000DC  PIO0_SM0_PINCTRL atomic  out_base 0..4, set_base 5..9, sideset_base 10..14, in_base 15..19, out_count 20..25, set_count 26..28, sideset_count 29..31
+  0x502000E0  PIO0_SM1_CLKDIV atomic  frac 8..15, int 16..31
+  0x502000E4  PIO0_SM1_EXECCTRL atomic  status_n 0..4, status_sel 5..6, wrap_bottom 7..11, wrap_top 12..16, out_sticky 17, inline_out_en 18, out_en_sel 19..23, jmp_pin 24..28, side_pindir 29, side_en 30, exec_stalled 31 ro
+  0x502000E8  PIO0_SM1_SHIFTCTRL atomic  in_count 0..4, fjoin_rx_get 14, fjoin_rx_put 15, autopush 16, autopull 17, in_shiftdir 18, out_shiftdir 19, push_thresh 20..24, pull_thresh 25..29, fjoin_tx 30, fjoin_rx 31
+  0x502000EC  PIO0_SM1_ADDR atomic  sm1_addr 0..4 ro
+  0x502000F0  PIO0_SM1_INSTR atomic  sm1_instr 0..15
+  0x502000F4  PIO0_SM1_PINCTRL atomic  out_base 0..4, set_base 5..9, sideset_base 10..14, in_base 15..19, out_count 20..25, set_count 26..28, sideset_count 29..31
+  0x502000F8  PIO0_SM2_CLKDIV atomic  frac 8..15, int 16..31
+  0x502000FC  PIO0_SM2_EXECCTRL atomic  status_n 0..4, status_sel 5..6, wrap_bottom 7..11, wrap_top 12..16, out_sticky 17, inline_out_en 18, out_en_sel 19..23, jmp_pin 24..28, side_pindir 29, side_en 30, exec_stalled 31 ro
+  0x50200100  PIO0_SM2_SHIFTCTRL atomic  in_count 0..4, fjoin_rx_get 14, fjoin_rx_put 15, autopush 16, autopull 17, in_shiftdir 18, out_shiftdir 19, push_thresh 20..24, pull_thresh 25..29, fjoin_tx 30, fjoin_rx 31
+  0x50200104  PIO0_SM2_ADDR atomic  sm2_addr 0..4 ro
+  0x50200108  PIO0_SM2_INSTR atomic  sm2_instr 0..15
+  0x5020010C  PIO0_SM2_PINCTRL atomic  out_base 0..4, set_base 5..9, sideset_base 10..14, in_base 15..19, out_count 20..25, set_count 26..28, sideset_count 29..31
+  0x50200110  PIO0_SM3_CLKDIV atomic  frac 8..15, int 16..31
+  0x50200114  PIO0_SM3_EXECCTRL atomic  status_n 0..4, status_sel 5..6, wrap_bottom 7..11, wrap_top 12..16, out_sticky 17, inline_out_en 18, out_en_sel 19..23, jmp_pin 24..28, side_pindir 29, side_en 30, exec_stalled 31 ro
+  0x50200118  PIO0_SM3_SHIFTCTRL atomic  in_count 0..4, fjoin_rx_get 14, fjoin_rx_put 15, autopush 16, autopull 17, in_shiftdir 18, out_shiftdir 19, push_thresh 20..24, pull_thresh 25..29, fjoin_tx 30, fjoin_rx 31
+  0x5020011C  PIO0_SM3_ADDR atomic  sm3_addr 0..4 ro
+  0x50200120  PIO0_SM3_INSTR atomic  sm3_instr 0..15
+  0x50200124  PIO0_SM3_PINCTRL atomic  out_base 0..4, set_base 5..9, sideset_base 10..14, in_base 15..19, out_count 20..25, set_count 26..28, sideset_count 29..31
+  0x50200128  PIO0_RXF0_PUTGET0 atomic  u32
+  0x5020012C  PIO0_RXF0_PUTGET1 atomic  u32
+  0x50200130  PIO0_RXF0_PUTGET2 atomic  u32
+  0x50200134  PIO0_RXF0_PUTGET3 atomic  u32
+  0x50200138  PIO0_RXF1_PUTGET0 atomic  u32
+  0x5020013C  PIO0_RXF1_PUTGET1 atomic  u32
+  0x50200140  PIO0_RXF1_PUTGET2 atomic  u32
+  0x50200144  PIO0_RXF1_PUTGET3 atomic  u32
+  0x50200148  PIO0_RXF2_PUTGET0 atomic  u32
+  0x5020014C  PIO0_RXF2_PUTGET1 atomic  u32
+  0x50200150  PIO0_RXF2_PUTGET2 atomic  u32
+  0x50200154  PIO0_RXF2_PUTGET3 atomic  u32
+  0x50200158  PIO0_RXF3_PUTGET0 atomic  u32
+  0x5020015C  PIO0_RXF3_PUTGET1 atomic  u32
+  0x50200160  PIO0_RXF3_PUTGET2 atomic  u32
+  0x50200164  PIO0_RXF3_PUTGET3 atomic  u32
+  0x50200168  PIO0_GPIOBASE atomic  gpiobase 4
+  0x5020016C  PIO0_INTR atomic  sm0_rxnempty 0 ro, sm1_rxnempty 1 ro, sm2_rxnempty 2 ro, sm3_rxnempty 3 ro, sm0_txnfull 4 ro, sm1_txnfull 5 ro, sm2_txnfull 6 ro, sm3_txnfull 7 ro, sm0 8 ro, sm1 9 ro, sm2 10 ro, sm3 11 ro, sm4 12 ro, sm5 13 ro, sm6 14 ro, sm7 15 ro
+  0x50200170  PIO0_IRQ0_INTE atomic  sm0_rxnempty 0, sm1_rxnempty 1, sm2_rxnempty 2, sm3_rxnempty 3, sm0_txnfull 4, sm1_txnfull 5, sm2_txnfull 6, sm3_txnfull 7, sm0 8, sm1 9, sm2 10, sm3 11, sm4 12, sm5 13, sm6 14, sm7 15
+  0x50200174  PIO0_IRQ0_INTF atomic  sm0_rxnempty 0, sm1_rxnempty 1, sm2_rxnempty 2, sm3_rxnempty 3, sm0_txnfull 4, sm1_txnfull 5, sm2_txnfull 6, sm3_txnfull 7, sm0 8, sm1 9, sm2 10, sm3 11, sm4 12, sm5 13, sm6 14, sm7 15
+  0x50200178  PIO0_IRQ0_INTS atomic  sm0_rxnempty 0 ro, sm1_rxnempty 1 ro, sm2_rxnempty 2 ro, sm3_rxnempty 3 ro, sm0_txnfull 4 ro, sm1_txnfull 5 ro, sm2_txnfull 6 ro, sm3_txnfull 7 ro, sm0 8 ro, sm1 9 ro, sm2 10 ro, sm3 11 ro, sm4 12 ro, sm5 13 ro, sm6 14 ro, sm7 15 ro
+  0x5020017C  PIO0_IRQ1_INTE atomic  sm0_rxnempty 0, sm1_rxnempty 1, sm2_rxnempty 2, sm3_rxnempty 3, sm0_txnfull 4, sm1_txnfull 5, sm2_txnfull 6, sm3_txnfull 7, sm0 8, sm1 9, sm2 10, sm3 11, sm4 12, sm5 13, sm6 14, sm7 15
+  0x50200180  PIO0_IRQ1_INTF atomic  sm0_rxnempty 0, sm1_rxnempty 1, sm2_rxnempty 2, sm3_rxnempty 3, sm0_txnfull 4, sm1_txnfull 5, sm2_txnfull 6, sm3_txnfull 7, sm0 8, sm1 9, sm2 10, sm3 11, sm4 12, sm5 13, sm6 14, sm7 15
+  0x50200184  PIO0_IRQ1_INTS atomic  sm0_rxnempty 0 ro, sm1_rxnempty 1 ro, sm2_rxnempty 2 ro, sm3_rxnempty 3 ro, sm0_txnfull 4 ro, sm1_txnfull 5 ro, sm2_txnfull 6 ro, sm3_txnfull 7 ro, sm0 8 ro, sm1 9 ro, sm2 10 ro, sm3 11 ro, sm4 12 ro, sm5 13 ro, sm6 14 ro, sm7 15 ro
+  0x50300000  PIO1_CTRL atomic  sm_enable 0..3, sm_restart 4..7 wo, clkdiv_restart 8..11 wo, prev_pio_mask 16..19 wo, next_pio_mask 20..23 wo, nextprev_sm_enable 24 wo, nextprev_sm_disable 25 wo, nextprev_clkdiv_restart 26 wo
+  0x50300004  PIO1_FSTAT atomic  rxfull 0..3 ro, rxempty 8..11 ro, txfull 16..19 ro, txempty 24..27 ro
+  0x50300008  PIO1_FDEBUG atomic  rxstall 0..3 w1c, rxunder 8..11 w1c, txover 16..19 w1c, txstall 24..27 w1c
+  0x5030000C  PIO1_FLEVEL atomic  tx0 0..3 ro, rx0 4..7 ro, tx1 8..11 ro, rx1 12..15 ro, tx2 16..19 ro, rx2 20..23 ro, tx3 24..27 ro, rx3 28..31 ro
+  0x50300010  PIO1_TXF0 atomic  u32 wo
+  0x50300014  PIO1_TXF1 atomic  u32 wo
+  0x50300018  PIO1_TXF2 atomic  u32 wo
+  0x5030001C  PIO1_TXF3 atomic  u32 wo
+  0x50300020  PIO1_RXF0 atomic  u32 ro
+  0x50300024  PIO1_RXF1 atomic  u32 ro
+  0x50300028  PIO1_RXF2 atomic  u32 ro
+  0x5030002C  PIO1_RXF3 atomic  u32 ro
+  0x50300030  PIO1_IRQ atomic  irq 0..7 w1c
+  0x50300034  PIO1_IRQ_FORCE atomic  irq_force 0..7 wo
+  0x50300038  PIO1_INPUT_SYNC_BYPASS atomic  u32
+  0x5030003C  PIO1_DBG_PADOUT atomic  u32 ro
+  0x50300040  PIO1_DBG_PADOE atomic  u32 ro
+  0x50300044  PIO1_DBG_CFGINFO atomic  fifo_depth 0..5 ro, sm_count 8..11 ro, imem_size 16..21 ro, version 28..31 ro
+  0x50300048  PIO1_INSTR_MEM0 atomic  instr_mem0 0..15 wo
+  0x5030004C  PIO1_INSTR_MEM1 atomic  instr_mem1 0..15 wo
+  0x50300050  PIO1_INSTR_MEM2 atomic  instr_mem2 0..15 wo
+  0x50300054  PIO1_INSTR_MEM3 atomic  instr_mem3 0..15 wo
+  0x50300058  PIO1_INSTR_MEM4 atomic  instr_mem4 0..15 wo
+  0x5030005C  PIO1_INSTR_MEM5 atomic  instr_mem5 0..15 wo
+  0x50300060  PIO1_INSTR_MEM6 atomic  instr_mem6 0..15 wo
+  0x50300064  PIO1_INSTR_MEM7 atomic  instr_mem7 0..15 wo
+  0x50300068  PIO1_INSTR_MEM8 atomic  instr_mem8 0..15 wo
+  0x5030006C  PIO1_INSTR_MEM9 atomic  instr_mem9 0..15 wo
+  0x50300070  PIO1_INSTR_MEM10 atomic  instr_mem10 0..15 wo
+  0x50300074  PIO1_INSTR_MEM11 atomic  instr_mem11 0..15 wo
+  0x50300078  PIO1_INSTR_MEM12 atomic  instr_mem12 0..15 wo
+  0x5030007C  PIO1_INSTR_MEM13 atomic  instr_mem13 0..15 wo
+  0x50300080  PIO1_INSTR_MEM14 atomic  instr_mem14 0..15 wo
+  0x50300084  PIO1_INSTR_MEM15 atomic  instr_mem15 0..15 wo
+  0x50300088  PIO1_INSTR_MEM16 atomic  instr_mem16 0..15 wo
+  0x5030008C  PIO1_INSTR_MEM17 atomic  instr_mem17 0..15 wo
+  0x50300090  PIO1_INSTR_MEM18 atomic  instr_mem18 0..15 wo
+  0x50300094  PIO1_INSTR_MEM19 atomic  instr_mem19 0..15 wo
+  0x50300098  PIO1_INSTR_MEM20 atomic  instr_mem20 0..15 wo
+  0x5030009C  PIO1_INSTR_MEM21 atomic  instr_mem21 0..15 wo
+  0x503000A0  PIO1_INSTR_MEM22 atomic  instr_mem22 0..15 wo
+  0x503000A4  PIO1_INSTR_MEM23 atomic  instr_mem23 0..15 wo
+  0x503000A8  PIO1_INSTR_MEM24 atomic  instr_mem24 0..15 wo
+  0x503000AC  PIO1_INSTR_MEM25 atomic  instr_mem25 0..15 wo
+  0x503000B0  PIO1_INSTR_MEM26 atomic  instr_mem26 0..15 wo
+  0x503000B4  PIO1_INSTR_MEM27 atomic  instr_mem27 0..15 wo
+  0x503000B8  PIO1_INSTR_MEM28 atomic  instr_mem28 0..15 wo
+  0x503000BC  PIO1_INSTR_MEM29 atomic  instr_mem29 0..15 wo
+  0x503000C0  PIO1_INSTR_MEM30 atomic  instr_mem30 0..15 wo
+  0x503000C4  PIO1_INSTR_MEM31 atomic  instr_mem31 0..15 wo
+  0x503000C8  PIO1_SM0_CLKDIV atomic  frac 8..15, int 16..31
+  0x503000CC  PIO1_SM0_EXECCTRL atomic  status_n 0..4, status_sel 5..6, wrap_bottom 7..11, wrap_top 12..16, out_sticky 17, inline_out_en 18, out_en_sel 19..23, jmp_pin 24..28, side_pindir 29, side_en 30, exec_stalled 31 ro
+  0x503000D0  PIO1_SM0_SHIFTCTRL atomic  in_count 0..4, fjoin_rx_get 14, fjoin_rx_put 15, autopush 16, autopull 17, in_shiftdir 18, out_shiftdir 19, push_thresh 20..24, pull_thresh 25..29, fjoin_tx 30, fjoin_rx 31
+  0x503000D4  PIO1_SM0_ADDR atomic  sm0_addr 0..4 ro
+  0x503000D8  PIO1_SM0_INSTR atomic  sm0_instr 0..15
+  0x503000DC  PIO1_SM0_PINCTRL atomic  out_base 0..4, set_base 5..9, sideset_base 10..14, in_base 15..19, out_count 20..25, set_count 26..28, sideset_count 29..31
+  0x503000E0  PIO1_SM1_CLKDIV atomic  frac 8..15, int 16..31
+  0x503000E4  PIO1_SM1_EXECCTRL atomic  status_n 0..4, status_sel 5..6, wrap_bottom 7..11, wrap_top 12..16, out_sticky 17, inline_out_en 18, out_en_sel 19..23, jmp_pin 24..28, side_pindir 29, side_en 30, exec_stalled 31 ro
+  0x503000E8  PIO1_SM1_SHIFTCTRL atomic  in_count 0..4, fjoin_rx_get 14, fjoin_rx_put 15, autopush 16, autopull 17, in_shiftdir 18, out_shiftdir 19, push_thresh 20..24, pull_thresh 25..29, fjoin_tx 30, fjoin_rx 31
+  0x503000EC  PIO1_SM1_ADDR atomic  sm1_addr 0..4 ro
+  0x503000F0  PIO1_SM1_INSTR atomic  sm1_instr 0..15
+  0x503000F4  PIO1_SM1_PINCTRL atomic  out_base 0..4, set_base 5..9, sideset_base 10..14, in_base 15..19, out_count 20..25, set_count 26..28, sideset_count 29..31
+  0x503000F8  PIO1_SM2_CLKDIV atomic  frac 8..15, int 16..31
+  0x503000FC  PIO1_SM2_EXECCTRL atomic  status_n 0..4, status_sel 5..6, wrap_bottom 7..11, wrap_top 12..16, out_sticky 17, inline_out_en 18, out_en_sel 19..23, jmp_pin 24..28, side_pindir 29, side_en 30, exec_stalled 31 ro
+  0x50300100  PIO1_SM2_SHIFTCTRL atomic  in_count 0..4, fjoin_rx_get 14, fjoin_rx_put 15, autopush 16, autopull 17, in_shiftdir 18, out_shiftdir 19, push_thresh 20..24, pull_thresh 25..29, fjoin_tx 30, fjoin_rx 31
+  0x50300104  PIO1_SM2_ADDR atomic  sm2_addr 0..4 ro
+  0x50300108  PIO1_SM2_INSTR atomic  sm2_instr 0..15
+  0x5030010C  PIO1_SM2_PINCTRL atomic  out_base 0..4, set_base 5..9, sideset_base 10..14, in_base 15..19, out_count 20..25, set_count 26..28, sideset_count 29..31
+  0x50300110  PIO1_SM3_CLKDIV atomic  frac 8..15, int 16..31
+  0x50300114  PIO1_SM3_EXECCTRL atomic  status_n 0..4, status_sel 5..6, wrap_bottom 7..11, wrap_top 12..16, out_sticky 17, inline_out_en 18, out_en_sel 19..23, jmp_pin 24..28, side_pindir 29, side_en 30, exec_stalled 31 ro
+  0x50300118  PIO1_SM3_SHIFTCTRL atomic  in_count 0..4, fjoin_rx_get 14, fjoin_rx_put 15, autopush 16, autopull 17, in_shiftdir 18, out_shiftdir 19, push_thresh 20..24, pull_thresh 25..29, fjoin_tx 30, fjoin_rx 31
+  0x5030011C  PIO1_SM3_ADDR atomic  sm3_addr 0..4 ro
+  0x50300120  PIO1_SM3_INSTR atomic  sm3_instr 0..15
+  0x50300124  PIO1_SM3_PINCTRL atomic  out_base 0..4, set_base 5..9, sideset_base 10..14, in_base 15..19, out_count 20..25, set_count 26..28, sideset_count 29..31
+  0x50300128  PIO1_RXF0_PUTGET0 atomic  u32
+  0x5030012C  PIO1_RXF0_PUTGET1 atomic  u32
+  0x50300130  PIO1_RXF0_PUTGET2 atomic  u32
+  0x50300134  PIO1_RXF0_PUTGET3 atomic  u32
+  0x50300138  PIO1_RXF1_PUTGET0 atomic  u32
+  0x5030013C  PIO1_RXF1_PUTGET1 atomic  u32
+  0x50300140  PIO1_RXF1_PUTGET2 atomic  u32
+  0x50300144  PIO1_RXF1_PUTGET3 atomic  u32
+  0x50300148  PIO1_RXF2_PUTGET0 atomic  u32
+  0x5030014C  PIO1_RXF2_PUTGET1 atomic  u32
+  0x50300150  PIO1_RXF2_PUTGET2 atomic  u32
+  0x50300154  PIO1_RXF2_PUTGET3 atomic  u32
+  0x50300158  PIO1_RXF3_PUTGET0 atomic  u32
+  0x5030015C  PIO1_RXF3_PUTGET1 atomic  u32
+  0x50300160  PIO1_RXF3_PUTGET2 atomic  u32
+  0x50300164  PIO1_RXF3_PUTGET3 atomic  u32
+  0x50300168  PIO1_GPIOBASE atomic  gpiobase 4
+  0x5030016C  PIO1_INTR atomic  sm0_rxnempty 0 ro, sm1_rxnempty 1 ro, sm2_rxnempty 2 ro, sm3_rxnempty 3 ro, sm0_txnfull 4 ro, sm1_txnfull 5 ro, sm2_txnfull 6 ro, sm3_txnfull 7 ro, sm0 8 ro, sm1 9 ro, sm2 10 ro, sm3 11 ro, sm4 12 ro, sm5 13 ro, sm6 14 ro, sm7 15 ro
+  0x50300170  PIO1_IRQ0_INTE atomic  sm0_rxnempty 0, sm1_rxnempty 1, sm2_rxnempty 2, sm3_rxnempty 3, sm0_txnfull 4, sm1_txnfull 5, sm2_txnfull 6, sm3_txnfull 7, sm0 8, sm1 9, sm2 10, sm3 11, sm4 12, sm5 13, sm6 14, sm7 15
+  0x50300174  PIO1_IRQ0_INTF atomic  sm0_rxnempty 0, sm1_rxnempty 1, sm2_rxnempty 2, sm3_rxnempty 3, sm0_txnfull 4, sm1_txnfull 5, sm2_txnfull 6, sm3_txnfull 7, sm0 8, sm1 9, sm2 10, sm3 11, sm4 12, sm5 13, sm6 14, sm7 15
+  0x50300178  PIO1_IRQ0_INTS atomic  sm0_rxnempty 0 ro, sm1_rxnempty 1 ro, sm2_rxnempty 2 ro, sm3_rxnempty 3 ro, sm0_txnfull 4 ro, sm1_txnfull 5 ro, sm2_txnfull 6 ro, sm3_txnfull 7 ro, sm0 8 ro, sm1 9 ro, sm2 10 ro, sm3 11 ro, sm4 12 ro, sm5 13 ro, sm6 14 ro, sm7 15 ro
+  0x5030017C  PIO1_IRQ1_INTE atomic  sm0_rxnempty 0, sm1_rxnempty 1, sm2_rxnempty 2, sm3_rxnempty 3, sm0_txnfull 4, sm1_txnfull 5, sm2_txnfull 6, sm3_txnfull 7, sm0 8, sm1 9, sm2 10, sm3 11, sm4 12, sm5 13, sm6 14, sm7 15
+  0x50300180  PIO1_IRQ1_INTF atomic  sm0_rxnempty 0, sm1_rxnempty 1, sm2_rxnempty 2, sm3_rxnempty 3, sm0_txnfull 4, sm1_txnfull 5, sm2_txnfull 6, sm3_txnfull 7, sm0 8, sm1 9, sm2 10, sm3 11, sm4 12, sm5 13, sm6 14, sm7 15
+  0x50300184  PIO1_IRQ1_INTS atomic  sm0_rxnempty 0 ro, sm1_rxnempty 1 ro, sm2_rxnempty 2 ro, sm3_rxnempty 3 ro, sm0_txnfull 4 ro, sm1_txnfull 5 ro, sm2_txnfull 6 ro, sm3_txnfull 7 ro, sm0 8 ro, sm1 9 ro, sm2 10 ro, sm3 11 ro, sm4 12 ro, sm5 13 ro, sm6 14 ro, sm7 15 ro
+  0x50400000  PIO2_CTRL atomic  sm_enable 0..3, sm_restart 4..7 wo, clkdiv_restart 8..11 wo, prev_pio_mask 16..19 wo, next_pio_mask 20..23 wo, nextprev_sm_enable 24 wo, nextprev_sm_disable 25 wo, nextprev_clkdiv_restart 26 wo
+  0x50400004  PIO2_FSTAT atomic  rxfull 0..3 ro, rxempty 8..11 ro, txfull 16..19 ro, txempty 24..27 ro
+  0x50400008  PIO2_FDEBUG atomic  rxstall 0..3 w1c, rxunder 8..11 w1c, txover 16..19 w1c, txstall 24..27 w1c
+  0x5040000C  PIO2_FLEVEL atomic  tx0 0..3 ro, rx0 4..7 ro, tx1 8..11 ro, rx1 12..15 ro, tx2 16..19 ro, rx2 20..23 ro, tx3 24..27 ro, rx3 28..31 ro
+  0x50400010  PIO2_TXF0 atomic  u32 wo
+  0x50400014  PIO2_TXF1 atomic  u32 wo
+  0x50400018  PIO2_TXF2 atomic  u32 wo
+  0x5040001C  PIO2_TXF3 atomic  u32 wo
+  0x50400020  PIO2_RXF0 atomic  u32 ro
+  0x50400024  PIO2_RXF1 atomic  u32 ro
+  0x50400028  PIO2_RXF2 atomic  u32 ro
+  0x5040002C  PIO2_RXF3 atomic  u32 ro
+  0x50400030  PIO2_IRQ atomic  irq 0..7 w1c
+  0x50400034  PIO2_IRQ_FORCE atomic  irq_force 0..7 wo
+  0x50400038  PIO2_INPUT_SYNC_BYPASS atomic  u32
+  0x5040003C  PIO2_DBG_PADOUT atomic  u32 ro
+  0x50400040  PIO2_DBG_PADOE atomic  u32 ro
+  0x50400044  PIO2_DBG_CFGINFO atomic  fifo_depth 0..5 ro, sm_count 8..11 ro, imem_size 16..21 ro, version 28..31 ro
+  0x50400048  PIO2_INSTR_MEM0 atomic  instr_mem0 0..15 wo
+  0x5040004C  PIO2_INSTR_MEM1 atomic  instr_mem1 0..15 wo
+  0x50400050  PIO2_INSTR_MEM2 atomic  instr_mem2 0..15 wo
+  0x50400054  PIO2_INSTR_MEM3 atomic  instr_mem3 0..15 wo
+  0x50400058  PIO2_INSTR_MEM4 atomic  instr_mem4 0..15 wo
+  0x5040005C  PIO2_INSTR_MEM5 atomic  instr_mem5 0..15 wo
+  0x50400060  PIO2_INSTR_MEM6 atomic  instr_mem6 0..15 wo
+  0x50400064  PIO2_INSTR_MEM7 atomic  instr_mem7 0..15 wo
+  0x50400068  PIO2_INSTR_MEM8 atomic  instr_mem8 0..15 wo
+  0x5040006C  PIO2_INSTR_MEM9 atomic  instr_mem9 0..15 wo
+  0x50400070  PIO2_INSTR_MEM10 atomic  instr_mem10 0..15 wo
+  0x50400074  PIO2_INSTR_MEM11 atomic  instr_mem11 0..15 wo
+  0x50400078  PIO2_INSTR_MEM12 atomic  instr_mem12 0..15 wo
+  0x5040007C  PIO2_INSTR_MEM13 atomic  instr_mem13 0..15 wo
+  0x50400080  PIO2_INSTR_MEM14 atomic  instr_mem14 0..15 wo
+  0x50400084  PIO2_INSTR_MEM15 atomic  instr_mem15 0..15 wo
+  0x50400088  PIO2_INSTR_MEM16 atomic  instr_mem16 0..15 wo
+  0x5040008C  PIO2_INSTR_MEM17 atomic  instr_mem17 0..15 wo
+  0x50400090  PIO2_INSTR_MEM18 atomic  instr_mem18 0..15 wo
+  0x50400094  PIO2_INSTR_MEM19 atomic  instr_mem19 0..15 wo
+  0x50400098  PIO2_INSTR_MEM20 atomic  instr_mem20 0..15 wo
+  0x5040009C  PIO2_INSTR_MEM21 atomic  instr_mem21 0..15 wo
+  0x504000A0  PIO2_INSTR_MEM22 atomic  instr_mem22 0..15 wo
+  0x504000A4  PIO2_INSTR_MEM23 atomic  instr_mem23 0..15 wo
+  0x504000A8  PIO2_INSTR_MEM24 atomic  instr_mem24 0..15 wo
+  0x504000AC  PIO2_INSTR_MEM25 atomic  instr_mem25 0..15 wo
+  0x504000B0  PIO2_INSTR_MEM26 atomic  instr_mem26 0..15 wo
+  0x504000B4  PIO2_INSTR_MEM27 atomic  instr_mem27 0..15 wo
+  0x504000B8  PIO2_INSTR_MEM28 atomic  instr_mem28 0..15 wo
+  0x504000BC  PIO2_INSTR_MEM29 atomic  instr_mem29 0..15 wo
+  0x504000C0  PIO2_INSTR_MEM30 atomic  instr_mem30 0..15 wo
+  0x504000C4  PIO2_INSTR_MEM31 atomic  instr_mem31 0..15 wo
+  0x504000C8  PIO2_SM0_CLKDIV atomic  frac 8..15, int 16..31
+  0x504000CC  PIO2_SM0_EXECCTRL atomic  status_n 0..4, status_sel 5..6, wrap_bottom 7..11, wrap_top 12..16, out_sticky 17, inline_out_en 18, out_en_sel 19..23, jmp_pin 24..28, side_pindir 29, side_en 30, exec_stalled 31 ro
+  0x504000D0  PIO2_SM0_SHIFTCTRL atomic  in_count 0..4, fjoin_rx_get 14, fjoin_rx_put 15, autopush 16, autopull 17, in_shiftdir 18, out_shiftdir 19, push_thresh 20..24, pull_thresh 25..29, fjoin_tx 30, fjoin_rx 31
+  0x504000D4  PIO2_SM0_ADDR atomic  sm0_addr 0..4 ro
+  0x504000D8  PIO2_SM0_INSTR atomic  sm0_instr 0..15
+  0x504000DC  PIO2_SM0_PINCTRL atomic  out_base 0..4, set_base 5..9, sideset_base 10..14, in_base 15..19, out_count 20..25, set_count 26..28, sideset_count 29..31
+  0x504000E0  PIO2_SM1_CLKDIV atomic  frac 8..15, int 16..31
+  0x504000E4  PIO2_SM1_EXECCTRL atomic  status_n 0..4, status_sel 5..6, wrap_bottom 7..11, wrap_top 12..16, out_sticky 17, inline_out_en 18, out_en_sel 19..23, jmp_pin 24..28, side_pindir 29, side_en 30, exec_stalled 31 ro
+  0x504000E8  PIO2_SM1_SHIFTCTRL atomic  in_count 0..4, fjoin_rx_get 14, fjoin_rx_put 15, autopush 16, autopull 17, in_shiftdir 18, out_shiftdir 19, push_thresh 20..24, pull_thresh 25..29, fjoin_tx 30, fjoin_rx 31
+  0x504000EC  PIO2_SM1_ADDR atomic  sm1_addr 0..4 ro
+  0x504000F0  PIO2_SM1_INSTR atomic  sm1_instr 0..15
+  0x504000F4  PIO2_SM1_PINCTRL atomic  out_base 0..4, set_base 5..9, sideset_base 10..14, in_base 15..19, out_count 20..25, set_count 26..28, sideset_count 29..31
+  0x504000F8  PIO2_SM2_CLKDIV atomic  frac 8..15, int 16..31
+  0x504000FC  PIO2_SM2_EXECCTRL atomic  status_n 0..4, status_sel 5..6, wrap_bottom 7..11, wrap_top 12..16, out_sticky 17, inline_out_en 18, out_en_sel 19..23, jmp_pin 24..28, side_pindir 29, side_en 30, exec_stalled 31 ro
+  0x50400100  PIO2_SM2_SHIFTCTRL atomic  in_count 0..4, fjoin_rx_get 14, fjoin_rx_put 15, autopush 16, autopull 17, in_shiftdir 18, out_shiftdir 19, push_thresh 20..24, pull_thresh 25..29, fjoin_tx 30, fjoin_rx 31
+  0x50400104  PIO2_SM2_ADDR atomic  sm2_addr 0..4 ro
+  0x50400108  PIO2_SM2_INSTR atomic  sm2_instr 0..15
+  0x5040010C  PIO2_SM2_PINCTRL atomic  out_base 0..4, set_base 5..9, sideset_base 10..14, in_base 15..19, out_count 20..25, set_count 26..28, sideset_count 29..31
+  0x50400110  PIO2_SM3_CLKDIV atomic  frac 8..15, int 16..31
+  0x50400114  PIO2_SM3_EXECCTRL atomic  status_n 0..4, status_sel 5..6, wrap_bottom 7..11, wrap_top 12..16, out_sticky 17, inline_out_en 18, out_en_sel 19..23, jmp_pin 24..28, side_pindir 29, side_en 30, exec_stalled 31 ro
+  0x50400118  PIO2_SM3_SHIFTCTRL atomic  in_count 0..4, fjoin_rx_get 14, fjoin_rx_put 15, autopush 16, autopull 17, in_shiftdir 18, out_shiftdir 19, push_thresh 20..24, pull_thresh 25..29, fjoin_tx 30, fjoin_rx 31
+  0x5040011C  PIO2_SM3_ADDR atomic  sm3_addr 0..4 ro
+  0x50400120  PIO2_SM3_INSTR atomic  sm3_instr 0..15
+  0x50400124  PIO2_SM3_PINCTRL atomic  out_base 0..4, set_base 5..9, sideset_base 10..14, in_base 15..19, out_count 20..25, set_count 26..28, sideset_count 29..31
+  0x50400128  PIO2_RXF0_PUTGET0 atomic  u32
+  0x5040012C  PIO2_RXF0_PUTGET1 atomic  u32
+  0x50400130  PIO2_RXF0_PUTGET2 atomic  u32
+  0x50400134  PIO2_RXF0_PUTGET3 atomic  u32
+  0x50400138  PIO2_RXF1_PUTGET0 atomic  u32
+  0x5040013C  PIO2_RXF1_PUTGET1 atomic  u32
+  0x50400140  PIO2_RXF1_PUTGET2 atomic  u32
+  0x50400144  PIO2_RXF1_PUTGET3 atomic  u32
+  0x50400148  PIO2_RXF2_PUTGET0 atomic  u32
+  0x5040014C  PIO2_RXF2_PUTGET1 atomic  u32
+  0x50400150  PIO2_RXF2_PUTGET2 atomic  u32
+  0x50400154  PIO2_RXF2_PUTGET3 atomic  u32
+  0x50400158  PIO2_RXF3_PUTGET0 atomic  u32
+  0x5040015C  PIO2_RXF3_PUTGET1 atomic  u32
+  0x50400160  PIO2_RXF3_PUTGET2 atomic  u32
+  0x50400164  PIO2_RXF3_PUTGET3 atomic  u32
+  0x50400168  PIO2_GPIOBASE atomic  gpiobase 4
+  0x5040016C  PIO2_INTR atomic  sm0_rxnempty 0 ro, sm1_rxnempty 1 ro, sm2_rxnempty 2 ro, sm3_rxnempty 3 ro, sm0_txnfull 4 ro, sm1_txnfull 5 ro, sm2_txnfull 6 ro, sm3_txnfull 7 ro, sm0 8 ro, sm1 9 ro, sm2 10 ro, sm3 11 ro, sm4 12 ro, sm5 13 ro, sm6 14 ro, sm7 15 ro
+  0x50400170  PIO2_IRQ0_INTE atomic  sm0_rxnempty 0, sm1_rxnempty 1, sm2_rxnempty 2, sm3_rxnempty 3, sm0_txnfull 4, sm1_txnfull 5, sm2_txnfull 6, sm3_txnfull 7, sm0 8, sm1 9, sm2 10, sm3 11, sm4 12, sm5 13, sm6 14, sm7 15
+  0x50400174  PIO2_IRQ0_INTF atomic  sm0_rxnempty 0, sm1_rxnempty 1, sm2_rxnempty 2, sm3_rxnempty 3, sm0_txnfull 4, sm1_txnfull 5, sm2_txnfull 6, sm3_txnfull 7, sm0 8, sm1 9, sm2 10, sm3 11, sm4 12, sm5 13, sm6 14, sm7 15
+  0x50400178  PIO2_IRQ0_INTS atomic  sm0_rxnempty 0 ro, sm1_rxnempty 1 ro, sm2_rxnempty 2 ro, sm3_rxnempty 3 ro, sm0_txnfull 4 ro, sm1_txnfull 5 ro, sm2_txnfull 6 ro, sm3_txnfull 7 ro, sm0 8 ro, sm1 9 ro, sm2 10 ro, sm3 11 ro, sm4 12 ro, sm5 13 ro, sm6 14 ro, sm7 15 ro
+  0x5040017C  PIO2_IRQ1_INTE atomic  sm0_rxnempty 0, sm1_rxnempty 1, sm2_rxnempty 2, sm3_rxnempty 3, sm0_txnfull 4, sm1_txnfull 5, sm2_txnfull 6, sm3_txnfull 7, sm0 8, sm1 9, sm2 10, sm3 11, sm4 12, sm5 13, sm6 14, sm7 15
+  0x50400180  PIO2_IRQ1_INTF atomic  sm0_rxnempty 0, sm1_rxnempty 1, sm2_rxnempty 2, sm3_rxnempty 3, sm0_txnfull 4, sm1_txnfull 5, sm2_txnfull 6, sm3_txnfull 7, sm0 8, sm1 9, sm2 10, sm3 11, sm4 12, sm5 13, sm6 14, sm7 15
+  0x50400184  PIO2_IRQ1_INTS atomic  sm0_rxnempty 0 ro, sm1_rxnempty 1 ro, sm2_rxnempty 2 ro, sm3_rxnempty 3 ro, sm0_txnfull 4 ro, sm1_txnfull 5 ro, sm2_txnfull 6 ro, sm3_txnfull 7 ro, sm0 8 ro, sm1 9 ro, sm2 10 ro, sm3 11 ro, sm4 12 ro, sm5 13 ro, sm6 14 ro, sm7 15 ro
+  0xD0000000  SIO_CPUID ldr/str u32 ro
+  0xD0000004  SIO_GPIO_IN ldr/str u32 ro
+  0xD0000008  SIO_GPIO_HI_IN ldr/str gpio 0..15 ro, usb_dp 24 ro, usb_dm 25 ro, qspi_sck 26 ro, qspi_csn 27 ro, qspi_sd 28..31 ro
+  0xD0000010  SIO_GPIO_OUT atomic  u32
+  0xD0000014  SIO_GPIO_HI_OUT atomic  gpio 0..15, usb_dp 24, usb_dm 25, qspi_sck 26, qspi_csn 27, qspi_sd 28..31
+  0xD0000018  SIO_GPIO_OUT_SET ldr/str u32 wo
+  0xD000001C  SIO_GPIO_HI_OUT_SET ldr/str gpio 0..15 wo, usb_dp 24 wo, usb_dm 25 wo, qspi_sck 26 wo, qspi_csn 27 wo, qspi_sd 28..31 wo
+  0xD0000020  SIO_GPIO_OUT_CLR ldr/str u32 wo
+  0xD0000024  SIO_GPIO_HI_OUT_CLR ldr/str gpio 0..15 wo, usb_dp 24 wo, usb_dm 25 wo, qspi_sck 26 wo, qspi_csn 27 wo, qspi_sd 28..31 wo
+  0xD0000028  SIO_GPIO_OUT_XOR ldr/str u32 wo
+  0xD000002C  SIO_GPIO_HI_OUT_XOR ldr/str gpio 0..15 wo, usb_dp 24 wo, usb_dm 25 wo, qspi_sck 26 wo, qspi_csn 27 wo, qspi_sd 28..31 wo
+  0xD0000030  SIO_GPIO_OE atomic  u32
+  0xD0000034  SIO_GPIO_HI_OE atomic  gpio 0..15, usb_dp 24, usb_dm 25, qspi_sck 26, qspi_csn 27, qspi_sd 28..31
+  0xD0000038  SIO_GPIO_OE_SET ldr/str u32 wo
+  0xD000003C  SIO_GPIO_HI_OE_SET ldr/str gpio 0..15 wo, usb_dp 24 wo, usb_dm 25 wo, qspi_sck 26 wo, qspi_csn 27 wo, qspi_sd 28..31 wo
+  0xD0000040  SIO_GPIO_OE_CLR ldr/str u32 wo
+  0xD0000044  SIO_GPIO_HI_OE_CLR ldr/str gpio 0..15 wo, usb_dp 24 wo, usb_dm 25 wo, qspi_sck 26 wo, qspi_csn 27 wo, qspi_sd 28..31 wo
+  0xD0000048  SIO_GPIO_OE_XOR ldr/str u32 wo
+  0xD000004C  SIO_GPIO_HI_OE_XOR ldr/str gpio 0..15 wo, usb_dp 24 wo, usb_dm 25 wo, qspi_sck 26 wo, qspi_csn 27 wo, qspi_sd 28..31 wo
+  0xD0000050  SIO_FIFO_ST ldr/str vld 0 ro, rdy 1 ro, wof 2 w1c, roe 3 w1c
+  0xD0000054  SIO_FIFO_WR ldr/str u32 wo
+  0xD0000058  SIO_FIFO_RD ldr/str u32 ro
+  0xD000005C  SIO_SPINLOCK_ST ldr/str u32 ro
+  0xD0000080  SIO_INTERP0_ACCUM0 ldr/str u32
+  0xD0000084  SIO_INTERP0_ACCUM1 ldr/str u32
+  0xD0000088  SIO_INTERP0_BASE0 ldr/str u32
+  0xD000008C  SIO_INTERP0_BASE1 ldr/str u32
+  0xD0000090  SIO_INTERP0_BASE2 ldr/str u32
+  0xD0000094  SIO_INTERP0_POP_LANE0 ldr/str u32 ro
+  0xD0000098  SIO_INTERP0_POP_LANE1 ldr/str u32 ro
+  0xD000009C  SIO_INTERP0_POP_FULL ldr/str u32 ro
+  0xD00000A0  SIO_INTERP0_PEEK_LANE0 ldr/str u32 ro
+  0xD00000A4  SIO_INTERP0_PEEK_LANE1 ldr/str u32 ro
+  0xD00000A8  SIO_INTERP0_PEEK_FULL ldr/str u32 ro
+  0xD00000AC  SIO_INTERP0_CTRL_LANE0 ldr/str shift 0..4, mask_lsb 5..9, mask_msb 10..14, signed 15, cross_input 16, cross_result 17, add_raw 18, force_msb 19..20, blend 21, overf0 23 ro, overf1 24 ro, overf 25 ro
+  0xD00000B0  SIO_INTERP0_CTRL_LANE1 ldr/str shift 0..4, mask_lsb 5..9, mask_msb 10..14, signed 15, cross_input 16, cross_result 17, add_raw 18, force_msb 19..20
+  0xD00000B4  SIO_INTERP0_ACCUM0_ADD ldr/str interp0_accum0_add 0..23
+  0xD00000B8  SIO_INTERP0_ACCUM1_ADD ldr/str interp0_accum1_add 0..23
+  0xD00000BC  SIO_INTERP0_BASE_1AND0 ldr/str u32 wo
+  0xD00000C0  SIO_INTERP1_ACCUM0 ldr/str u32
+  0xD00000C4  SIO_INTERP1_ACCUM1 ldr/str u32
+  0xD00000C8  SIO_INTERP1_BASE0 ldr/str u32
+  0xD00000CC  SIO_INTERP1_BASE1 ldr/str u32
+  0xD00000D0  SIO_INTERP1_BASE2 ldr/str u32
+  0xD00000D4  SIO_INTERP1_POP_LANE0 ldr/str u32 ro
+  0xD00000D8  SIO_INTERP1_POP_LANE1 ldr/str u32 ro
+  0xD00000DC  SIO_INTERP1_POP_FULL ldr/str u32 ro
+  0xD00000E0  SIO_INTERP1_PEEK_LANE0 ldr/str u32 ro
+  0xD00000E4  SIO_INTERP1_PEEK_LANE1 ldr/str u32 ro
+  0xD00000E8  SIO_INTERP1_PEEK_FULL ldr/str u32 ro
+  0xD00000EC  SIO_INTERP1_CTRL_LANE0 ldr/str shift 0..4, mask_lsb 5..9, mask_msb 10..14, signed 15, cross_input 16, cross_result 17, add_raw 18, force_msb 19..20, clamp 22, overf0 23 ro, overf1 24 ro, overf 25 ro
+  0xD00000F0  SIO_INTERP1_CTRL_LANE1 ldr/str shift 0..4, mask_lsb 5..9, mask_msb 10..14, signed 15, cross_input 16, cross_result 17, add_raw 18, force_msb 19..20
+  0xD00000F4  SIO_INTERP1_ACCUM0_ADD ldr/str interp1_accum0_add 0..23
+  0xD00000F8  SIO_INTERP1_ACCUM1_ADD ldr/str interp1_accum1_add 0..23
+  0xD00000FC  SIO_INTERP1_BASE_1AND0 ldr/str u32 wo
+  0xD0000100  SIO_SPINLOCK0 ldr/str u32
+  0xD0000104  SIO_SPINLOCK1 ldr/str u32
+  0xD0000108  SIO_SPINLOCK2 ldr/str u32
+  0xD000010C  SIO_SPINLOCK3 ldr/str u32
+  0xD0000110  SIO_SPINLOCK4 ldr/str u32
+  0xD0000114  SIO_SPINLOCK5 ldr/str u32
+  0xD0000118  SIO_SPINLOCK6 ldr/str u32
+  0xD000011C  SIO_SPINLOCK7 ldr/str u32
+  0xD0000120  SIO_SPINLOCK8 ldr/str u32
+  0xD0000124  SIO_SPINLOCK9 ldr/str u32
+  0xD0000128  SIO_SPINLOCK10 ldr/str u32
+  0xD000012C  SIO_SPINLOCK11 ldr/str u32
+  0xD0000130  SIO_SPINLOCK12 ldr/str u32
+  0xD0000134  SIO_SPINLOCK13 ldr/str u32
+  0xD0000138  SIO_SPINLOCK14 ldr/str u32
+  0xD000013C  SIO_SPINLOCK15 ldr/str u32
+  0xD0000140  SIO_SPINLOCK16 ldr/str u32
+  0xD0000144  SIO_SPINLOCK17 ldr/str u32
+  0xD0000148  SIO_SPINLOCK18 ldr/str u32
+  0xD000014C  SIO_SPINLOCK19 ldr/str u32
+  0xD0000150  SIO_SPINLOCK20 ldr/str u32
+  0xD0000154  SIO_SPINLOCK21 ldr/str u32
+  0xD0000158  SIO_SPINLOCK22 ldr/str u32
+  0xD000015C  SIO_SPINLOCK23 ldr/str u32
+  0xD0000160  SIO_SPINLOCK24 ldr/str u32
+  0xD0000164  SIO_SPINLOCK25 ldr/str u32
+  0xD0000168  SIO_SPINLOCK26 ldr/str u32
+  0xD000016C  SIO_SPINLOCK27 ldr/str u32
+  0xD0000170  SIO_SPINLOCK28 ldr/str u32
+  0xD0000174  SIO_SPINLOCK29 ldr/str u32
+  0xD0000178  SIO_SPINLOCK30 ldr/str u32
+  0xD000017C  SIO_SPINLOCK31 ldr/str u32
+  0xD0000180  SIO_DOORBELL_OUT_SET ldr/str doorbell_out_set 0..7
+  0xD0000184  SIO_DOORBELL_OUT_CLR ldr/str doorbell_out_clr 0..7 w1c
+  0xD0000188  SIO_DOORBELL_IN_SET ldr/str doorbell_in_set 0..7
+  0xD000018C  SIO_DOORBELL_IN_CLR ldr/str doorbell_in_clr 0..7 w1c
+  0xD0000190  SIO_PERI_NONSEC ldr/str interp0 0, interp1 1, tmds 5
+  0xD00001A0  SIO_RISCV_SOFTIRQ ldr/str core0_set 0, core1_set 1, core0_clr 8, core1_clr 9
+  0xD00001A4  SIO_MTIME_CTRL ldr/str en 0, fullspeed 1, dbgpause_core0 2, dbgpause_core1 3
+  0xD00001B0  SIO_MTIME ldr/str u32
+  0xD00001B4  SIO_MTIMEH ldr/str u32
+  0xD00001B8  SIO_MTIMECMP ldr/str u32
+  0xD00001BC  SIO_MTIMECMPH ldr/str u32
+  0xD00001C0  SIO_TMDS_CTRL ldr/str l0_rot 0..3, l1_rot 4..7, l2_rot 8..11, l0_nbits 12..14, l1_nbits 15..17, l2_nbits 18..20, interleave 23, pix_shift 24..26, pix2_noshift 27, clear_balance 28 wo
+  0xD00001C4  SIO_TMDS_WDATA ldr/str u32 wo
+  0xD00001C8  SIO_TMDS_PEEK_SINGLE ldr/str u32 ro
+  0xD00001CC  SIO_TMDS_POP_SINGLE ldr/str u32 ro
+  0xD00001D0  SIO_TMDS_PEEK_DOUBLE_L0 ldr/str u32 ro
+  0xD00001D4  SIO_TMDS_POP_DOUBLE_L0 ldr/str u32 ro
+  0xD00001D8  SIO_TMDS_PEEK_DOUBLE_L1 ldr/str u32 ro
+  0xD00001DC  SIO_TMDS_POP_DOUBLE_L1 ldr/str u32 ro
+  0xD00001E0  SIO_TMDS_PEEK_DOUBLE_L2 ldr/str u32 ro
+  0xD00001E4  SIO_TMDS_POP_DOUBLE_L2 ldr/str u32 ro
+  0xE0000000  ITM_STIM0 ldr/str u32
+  0xE0000004  ITM_STIM1 ldr/str u32
+  0xE0000008  ITM_STIM2 ldr/str u32
+  0xE000000C  ITM_STIM3 ldr/str u32
+  0xE0000010  ITM_STIM4 ldr/str u32
+  0xE0000014  ITM_STIM5 ldr/str u32
+  0xE0000018  ITM_STIM6 ldr/str u32
+  0xE000001C  ITM_STIM7 ldr/str u32
+  0xE0000020  ITM_STIM8 ldr/str u32
+  0xE0000024  ITM_STIM9 ldr/str u32
+  0xE0000028  ITM_STIM10 ldr/str u32
+  0xE000002C  ITM_STIM11 ldr/str u32
+  0xE0000030  ITM_STIM12 ldr/str u32
+  0xE0000034  ITM_STIM13 ldr/str u32
+  0xE0000038  ITM_STIM14 ldr/str u32
+  0xE000003C  ITM_STIM15 ldr/str u32
+  0xE0000040  ITM_STIM16 ldr/str u32
+  0xE0000044  ITM_STIM17 ldr/str u32
+  0xE0000048  ITM_STIM18 ldr/str u32
+  0xE000004C  ITM_STIM19 ldr/str u32
+  0xE0000050  ITM_STIM20 ldr/str u32
+  0xE0000054  ITM_STIM21 ldr/str u32
+  0xE0000058  ITM_STIM22 ldr/str u32
+  0xE000005C  ITM_STIM23 ldr/str u32
+  0xE0000060  ITM_STIM24 ldr/str u32
+  0xE0000064  ITM_STIM25 ldr/str u32
+  0xE0000068  ITM_STIM26 ldr/str u32
+  0xE000006C  ITM_STIM27 ldr/str u32
+  0xE0000070  ITM_STIM28 ldr/str u32
+  0xE0000074  ITM_STIM29 ldr/str u32
+  0xE0000078  ITM_STIM30 ldr/str u32
+  0xE000007C  ITM_STIM31 ldr/str u32
+  0xE0000E00  ITM_TER0 ldr/str u32
+  0xE0000E40  ITM_TPR ldr/str privmask 0..3
+  0xE0000E80  ITM_TCR ldr/str itmena 0, tsena 1, syncena 2, txena 3, swoena 4, stallena 5, tsprescale 8..9, gtsfreq 10..11, tracebusid 16..22, busy 23 ro
+  0xE0000EF0  INT_ATREADY ldr/str atready 0 ro, afvalid 1 ro
+  0xE0000EF8  INT_ATVALID ldr/str atready 0, afready 1
+  0xE0000F00  ITM_ITCTRL ldr/str ime 0
+  0xE0000FBC  ITM_DEVARCH ldr/str archpart 0..11 ro, archver 12..15 ro, revision 16..19 ro, present 20 ro, architect 21..31 ro
+  0xE0000FCC  ITM_DEVTYPE ldr/str major 0..3 ro, sub 4..7 ro
+  0xE0000FD0  ITM_PIDR4 ldr/str des_2 0..3 ro, size 4..7 ro
+  0xE0000FD4  ITM_PIDR5 ldr/str u32
+  0xE0000FD8  ITM_PIDR6 ldr/str u32
+  0xE0000FDC  ITM_PIDR7 ldr/str u32
+  0xE0000FE0  ITM_PIDR0 ldr/str part_0 0..7 ro
+  0xE0000FE4  ITM_PIDR1 ldr/str part_1 0..3 ro, des_0 4..7 ro
+  0xE0000FE8  ITM_PIDR2 ldr/str des_1 0..2 ro, jedec 3 ro, revision 4..7 ro
+  0xE0000FEC  ITM_PIDR3 ldr/str cmod 0..3 ro, revand 4..7 ro
+  0xE0000FF0  ITM_CIDR0 ldr/str prmbl_0 0..7 ro
+  0xE0000FF4  ITM_CIDR1 ldr/str prmbl_1 0..3 ro, class 4..7 ro
+  0xE0000FF8  ITM_CIDR2 ldr/str prmbl_2 0..7 ro
+  0xE0000FFC  ITM_CIDR3 ldr/str prmbl_3 0..7 ro
+  0xE0001000  DWT_CTRL ldr/str cyccntena 0, postpreset 1..4, postinit 5..8, cyctap 9, synctap 10..11, pcsamplena 12, exttrcena 16, cpievtena 17, excevtena 18, sleepevtena 19, lsuevtena 20, foldevtena 21, cycevtena 22, cycdiss 23, noprfcnt 24 ro, nocyccnt 25 ro, noexttrig 26 ro, notrcpkt 27 ro, numcomp 28..31 ro
+  0xE0001004  DWT_CYCCNT ldr/str u32
+  0xE000100C  DWT_EXCCNT ldr/str exccnt 0..7
+  0xE0001014  DWT_LSUCNT ldr/str lsucnt 0..7
+  0xE0001018  DWT_FOLDCNT ldr/str foldcnt 0..7
+  0xE0001020  DWT_COMP0 ldr/str u32
+  0xE0001028  DWT_FUNCTION0 ldr/str match_ 0..3, action 4..5, datavsize 10..11, matched 24 ro, id 27..31 ro
+  0xE0001030  DWT_COMP1 ldr/str u32
+  0xE0001038  DWT_FUNCTION1 ldr/str match_ 0..3, action 4..5, datavsize 10..11, matched 24 ro, id 27..31 ro
+  0xE0001040  DWT_COMP2 ldr/str u32
+  0xE0001048  DWT_FUNCTION2 ldr/str match_ 0..3, action 4..5, datavsize 10..11, matched 24 ro, id 27..31 ro
+  0xE0001050  DWT_COMP3 ldr/str u32
+  0xE0001058  DWT_FUNCTION3 ldr/str match_ 0..3, action 4..5, datavsize 10..11, matched 24 ro, id 27..31 ro
+  0xE0001FBC  DWT_DEVARCH ldr/str archpart 0..11 ro, archver 12..15 ro, revision 16..19 ro, present 20 ro, architect 21..31 ro
+  0xE0001FCC  DWT_DEVTYPE ldr/str major 0..3 ro, sub 4..7 ro
+  0xE0001FD0  DWT_PIDR4 ldr/str des_2 0..3 ro, size 4..7 ro
+  0xE0001FD4  DWT_PIDR5 ldr/str u32
+  0xE0001FD8  DWT_PIDR6 ldr/str u32
+  0xE0001FDC  DWT_PIDR7 ldr/str u32
+  0xE0001FE0  DWT_PIDR0 ldr/str part_0 0..7 ro
+  0xE0001FE4  DWT_PIDR1 ldr/str part_1 0..3 ro, des_0 4..7 ro
+  0xE0001FE8  DWT_PIDR2 ldr/str des_1 0..2 ro, jedec 3 ro, revision 4..7 ro
+  0xE0001FEC  DWT_PIDR3 ldr/str cmod 0..3 ro, revand 4..7 ro
+  0xE0001FF0  DWT_CIDR0 ldr/str prmbl_0 0..7 ro
+  0xE0001FF4  DWT_CIDR1 ldr/str prmbl_1 0..3 ro, class 4..7 ro
+  0xE0001FF8  DWT_CIDR2 ldr/str prmbl_2 0..7 ro
+  0xE0001FFC  DWT_CIDR3 ldr/str prmbl_3 0..7 ro
+  0xE0002000  FP_CTRL ldr/str enable 0, key 1, num_code_7_4_ 4..7 ro, num_lit 8..11 ro, num_code_14_12_ 12..14 ro, rev 28..31 ro
+  0xE0002004  FP_REMAP ldr/str remap 5..28 ro, rmpspt 29 ro
+  0xE0002008  FP_COMP0 ldr/str be 0
+  0xE000200C  FP_COMP1 ldr/str be 0
+  0xE0002010  FP_COMP2 ldr/str be 0
+  0xE0002014  FP_COMP3 ldr/str be 0
+  0xE0002018  FP_COMP4 ldr/str be 0
+  0xE000201C  FP_COMP5 ldr/str be 0
+  0xE0002020  FP_COMP6 ldr/str be 0
+  0xE0002024  FP_COMP7 ldr/str be 0
+  0xE0002FBC  FP_DEVARCH ldr/str archpart 0..11 ro, archver 12..15 ro, revision 16..19 ro, present 20 ro, architect 21..31 ro
+  0xE0002FCC  FP_DEVTYPE ldr/str major 0..3 ro, sub 4..7 ro
+  0xE0002FD0  FP_PIDR4 ldr/str des_2 0..3 ro, size 4..7 ro
+  0xE0002FD4  FP_PIDR5 ldr/str u32
+  0xE0002FD8  FP_PIDR6 ldr/str u32
+  0xE0002FDC  FP_PIDR7 ldr/str u32
+  0xE0002FE0  FP_PIDR0 ldr/str part_0 0..7 ro
+  0xE0002FE4  FP_PIDR1 ldr/str part_1 0..3 ro, des_0 4..7 ro
+  0xE0002FE8  FP_PIDR2 ldr/str des_1 0..2 ro, jedec 3 ro, revision 4..7 ro
+  0xE0002FEC  FP_PIDR3 ldr/str cmod 0..3 ro, revand 4..7 ro
+  0xE0002FF0  FP_CIDR0 ldr/str prmbl_0 0..7 ro
+  0xE0002FF4  FP_CIDR1 ldr/str prmbl_1 0..3 ro, class 4..7 ro
+  0xE0002FF8  FP_CIDR2 ldr/str prmbl_2 0..7 ro
+  0xE0002FFC  FP_CIDR3 ldr/str prmbl_3 0..7 ro
+  0xE000E004  ICTR    ldr/str intlinesnum 0..3 ro
+  0xE000E008  ACTLR   ldr/str dismcycint 0, disfold 2, disoofp 9, fpexcodis 10, disitmatbflush 12, extexclall 29
+  0xE000E010  SYST_CSR ldr/str enable 0, tickint 1, clksource 2, countflag 16 ro
+  0xE000E014  SYST_RVR ldr/str reload 0..23
+  0xE000E018  SYST_CVR ldr/str current 0..23
+  0xE000E01C  SYST_CALIB ldr/str tenms 0..23 ro, skew 30 ro, noref 31 ro
+  0xE000E100  NVIC_ISER ldr/str timer_irq_0 0 w1s, timer_irq_1 1 w1s, timer_irq_2 2 w1s, timer_irq_3 3 w1s, timer1_irq_0 4 w1s, timer1_irq_1 5 w1s, timer1_irq_2 6 w1s, timer1_irq_3 7 w1s, pwm_irq_wrap_0 8 w1s, pwm_irq_wrap_1 9 w1s, dma_irq_0 10 w1s, dma_irq_1 11 w1s, dma_irq_2 12 w1s, dma_irq_3 13 w1s, usbctrl_irq 14 w1s, pio0_irq_0 15 w1s, pio0_irq_1 16 w1s, pio1_irq_0 17 w1s, pio1_irq_1 18 w1s, pio2_irq_0 19 w1s, pio2_irq_1 20 w1s, io_irq_bank0 21 w1s, io_irq_bank0_ns 22 w1s, io_irq_qspi 23 w1s, io_irq_qspi_ns 24 w1s, sio_irq_fifo 25 w1s, sio_irq_bell 26 w1s, sio_irq_fifo_ns 27 w1s, sio_irq_bell_ns 28 w1s, sio_irq_mtimecmp 29 w1s, clocks_irq 30 w1s, spi0_irq 31 w1s
+  0xE000E104  NVIC_ISER1 ldr/str spi1_irq 0 w1s, uart0_irq 1 w1s, uart1_irq 2 w1s, adc_irq_fifo 3 w1s, i2c0_irq 4 w1s, i2c1_irq 5 w1s, otp_irq 6 w1s, trng_irq 7 w1s, proc0_irq_cti 8 w1s, proc1_irq_cti 9 w1s, pll_sys_irq 10 w1s, pll_usb_irq 11 w1s, powman_irq_pow 12 w1s, powman_irq_timer 13 w1s, spare_irq_0 14 w1s, spare_irq_1 15 w1s, spare_irq_2 16 w1s, spare_irq_3 17 w1s, spare_irq_4 18 w1s, spare_irq_5 19 w1s
+  0xE000E180  NVIC_ICER ldr/str timer_irq_0 0 w1c, timer_irq_1 1 w1c, timer_irq_2 2 w1c, timer_irq_3 3 w1c, timer1_irq_0 4 w1c, timer1_irq_1 5 w1c, timer1_irq_2 6 w1c, timer1_irq_3 7 w1c, pwm_irq_wrap_0 8 w1c, pwm_irq_wrap_1 9 w1c, dma_irq_0 10 w1c, dma_irq_1 11 w1c, dma_irq_2 12 w1c, dma_irq_3 13 w1c, usbctrl_irq 14 w1c, pio0_irq_0 15 w1c, pio0_irq_1 16 w1c, pio1_irq_0 17 w1c, pio1_irq_1 18 w1c, pio2_irq_0 19 w1c, pio2_irq_1 20 w1c, io_irq_bank0 21 w1c, io_irq_bank0_ns 22 w1c, io_irq_qspi 23 w1c, io_irq_qspi_ns 24 w1c, sio_irq_fifo 25 w1c, sio_irq_bell 26 w1c, sio_irq_fifo_ns 27 w1c, sio_irq_bell_ns 28 w1c, sio_irq_mtimecmp 29 w1c, clocks_irq 30 w1c, spi0_irq 31 w1c
+  0xE000E184  NVIC_ICER1 ldr/str spi1_irq 0 w1c, uart0_irq 1 w1c, uart1_irq 2 w1c, adc_irq_fifo 3 w1c, i2c0_irq 4 w1c, i2c1_irq 5 w1c, otp_irq 6 w1c, trng_irq 7 w1c, proc0_irq_cti 8 w1c, proc1_irq_cti 9 w1c, pll_sys_irq 10 w1c, pll_usb_irq 11 w1c, powman_irq_pow 12 w1c, powman_irq_timer 13 w1c, spare_irq_0 14 w1c, spare_irq_1 15 w1c, spare_irq_2 16 w1c, spare_irq_3 17 w1c, spare_irq_4 18 w1c, spare_irq_5 19 w1c
+  0xE000E200  NVIC_ISPR ldr/str timer_irq_0 0 w1s, timer_irq_1 1 w1s, timer_irq_2 2 w1s, timer_irq_3 3 w1s, timer1_irq_0 4 w1s, timer1_irq_1 5 w1s, timer1_irq_2 6 w1s, timer1_irq_3 7 w1s, pwm_irq_wrap_0 8 w1s, pwm_irq_wrap_1 9 w1s, dma_irq_0 10 w1s, dma_irq_1 11 w1s, dma_irq_2 12 w1s, dma_irq_3 13 w1s, usbctrl_irq 14 w1s, pio0_irq_0 15 w1s, pio0_irq_1 16 w1s, pio1_irq_0 17 w1s, pio1_irq_1 18 w1s, pio2_irq_0 19 w1s, pio2_irq_1 20 w1s, io_irq_bank0 21 w1s, io_irq_bank0_ns 22 w1s, io_irq_qspi 23 w1s, io_irq_qspi_ns 24 w1s, sio_irq_fifo 25 w1s, sio_irq_bell 26 w1s, sio_irq_fifo_ns 27 w1s, sio_irq_bell_ns 28 w1s, sio_irq_mtimecmp 29 w1s, clocks_irq 30 w1s, spi0_irq 31 w1s
+  0xE000E204  NVIC_ISPR1 ldr/str spi1_irq 0 w1s, uart0_irq 1 w1s, uart1_irq 2 w1s, adc_irq_fifo 3 w1s, i2c0_irq 4 w1s, i2c1_irq 5 w1s, otp_irq 6 w1s, trng_irq 7 w1s, proc0_irq_cti 8 w1s, proc1_irq_cti 9 w1s, pll_sys_irq 10 w1s, pll_usb_irq 11 w1s, powman_irq_pow 12 w1s, powman_irq_timer 13 w1s, spare_irq_0 14 w1s, spare_irq_1 15 w1s, spare_irq_2 16 w1s, spare_irq_3 17 w1s, spare_irq_4 18 w1s, spare_irq_5 19 w1s
+  0xE000E280  NVIC_ICPR ldr/str timer_irq_0 0 w1c, timer_irq_1 1 w1c, timer_irq_2 2 w1c, timer_irq_3 3 w1c, timer1_irq_0 4 w1c, timer1_irq_1 5 w1c, timer1_irq_2 6 w1c, timer1_irq_3 7 w1c, pwm_irq_wrap_0 8 w1c, pwm_irq_wrap_1 9 w1c, dma_irq_0 10 w1c, dma_irq_1 11 w1c, dma_irq_2 12 w1c, dma_irq_3 13 w1c, usbctrl_irq 14 w1c, pio0_irq_0 15 w1c, pio0_irq_1 16 w1c, pio1_irq_0 17 w1c, pio1_irq_1 18 w1c, pio2_irq_0 19 w1c, pio2_irq_1 20 w1c, io_irq_bank0 21 w1c, io_irq_bank0_ns 22 w1c, io_irq_qspi 23 w1c, io_irq_qspi_ns 24 w1c, sio_irq_fifo 25 w1c, sio_irq_bell 26 w1c, sio_irq_fifo_ns 27 w1c, sio_irq_bell_ns 28 w1c, sio_irq_mtimecmp 29 w1c, clocks_irq 30 w1c, spi0_irq 31 w1c
+  0xE000E284  NVIC_ICPR1 ldr/str spi1_irq 0 w1c, uart0_irq 1 w1c, uart1_irq 2 w1c, adc_irq_fifo 3 w1c, i2c0_irq 4 w1c, i2c1_irq 5 w1c, otp_irq 6 w1c, trng_irq 7 w1c, proc0_irq_cti 8 w1c, proc1_irq_cti 9 w1c, pll_sys_irq 10 w1c, pll_usb_irq 11 w1c, powman_irq_pow 12 w1c, powman_irq_timer 13 w1c, spare_irq_0 14 w1c, spare_irq_1 15 w1c, spare_irq_2 16 w1c, spare_irq_3 17 w1c, spare_irq_4 18 w1c, spare_irq_5 19 w1c
+  0xE000E300  NVIC_IABR0 ldr/str u32
+  0xE000E304  NVIC_IABR1 ldr/str u32
+  0xE000E380  NVIC_ITNS0 ldr/str u32
+  0xE000E384  NVIC_ITNS1 ldr/str u32
+  0xE000E400  NVIC_IPR0 ldr/str pri_n0 4..7, pri_n1 12..15, pri_n2 20..23, pri_n3 28..31
+  0xE000E404  NVIC_IPR1 ldr/str pri_n0 4..7, pri_n1 12..15, pri_n2 20..23, pri_n3 28..31
+  0xE000E408  NVIC_IPR2 ldr/str pri_n0 4..7, pri_n1 12..15, pri_n2 20..23, pri_n3 28..31
+  0xE000E40C  NVIC_IPR3 ldr/str pri_n0 4..7, pri_n1 12..15, pri_n2 20..23, pri_n3 28..31
+  0xE000E410  NVIC_IPR4 ldr/str pri_n0 4..7, pri_n1 12..15, pri_n2 20..23, pri_n3 28..31
+  0xE000E414  NVIC_IPR5 ldr/str pri_n0 4..7, pri_n1 12..15, pri_n2 20..23, pri_n3 28..31
+  0xE000E418  NVIC_IPR6 ldr/str pri_n0 4..7, pri_n1 12..15, pri_n2 20..23, pri_n3 28..31
+  0xE000E41C  NVIC_IPR7 ldr/str pri_n0 4..7, pri_n1 12..15, pri_n2 20..23, pri_n3 28..31
+  0xE000E420  NVIC_IPR8 ldr/str pri_n0 4..7, pri_n1 12..15, pri_n2 20..23, pri_n3 28..31
+  0xE000E424  NVIC_IPR9 ldr/str pri_n0 4..7, pri_n1 12..15, pri_n2 20..23, pri_n3 28..31
+  0xE000E428  NVIC_IPR10 ldr/str pri_n0 4..7, pri_n1 12..15, pri_n2 20..23, pri_n3 28..31
+  0xE000E42C  NVIC_IPR11 ldr/str pri_n0 4..7, pri_n1 12..15, pri_n2 20..23, pri_n3 28..31
+  0xE000E430  NVIC_IPR12 ldr/str pri_n0 4..7, pri_n1 12..15, pri_n2 20..23, pri_n3 28..31
+  0xE000E434  NVIC_IPR13 ldr/str pri_n0 4..7, pri_n1 12..15, pri_n2 20..23, pri_n3 28..31
+  0xE000E438  NVIC_IPR14 ldr/str pri_n0 4..7, pri_n1 12..15, pri_n2 20..23, pri_n3 28..31
+  0xE000E43C  NVIC_IPR15 ldr/str pri_n0 4..7, pri_n1 12..15, pri_n2 20..23, pri_n3 28..31
+  0xE000ED00  CPUID   ldr/str revision 0..3 ro, partno 4..15 ro, architecture 16..19 ro, variant 20..23 ro, implementer 24..31 ro
+  0xE000ED04  ICSR    ldr/str vectactive 0..8 ro, rettobase 11 ro, vectpending 12..20 ro, isrpending 22 ro, isrpreempt 23 ro, sttns 24, pendstclr 25, pendstset 26 ro, pendsvclr 27, pendsvset 28 ro, pendnmiclr 30, pendnmiset 31 ro
+  0xE000ED08  VTOR    ldr/str tbloff 7..31
+  0xE000ED0C  AIRCR   ldr/str vectclractive 1, sysresetreq 2, sysresetreqs 3, prigroup 8..10, bfhfnmins 13, pris 14, endianess 15 ro, vectkey 16..31
+  0xE000ED10  SCR     ldr/str sleeponexit 1, sleepdeep 2, sleepdeeps 3, sevonpend 4
+  0xE000ED14  CCR     ldr/str res1_1 0 ro, usersetmpend 1, unalign_trp 3, div_0_trp 4, bfhfnmign 8, res1 9 ro, stkofhfnmign 10, dc 16 ro, ic 17 ro, bp 18 ro
+  0xE000ED18  SHPR1   ldr/str pri_4_3 5..7, pri_5_3 13..15, pri_6_3 21..23, pri_7_3 29..31
+  0xE000ED1C  SHPR2   ldr/str pri_8 0..7 ro, pri_9 8..15 ro, pri_10 16..23 ro, pri_11_3 29..31
+  0xE000ED20  SHPR3   ldr/str pri_12_3 5..7, pri_13 8..15 ro, pri_14_3 21..23, pri_15_3 29..31
+  0xE000ED24  SHCSR   ldr/str memfaultact 0, busfaultact 1, hardfaultact 2, usgfaultact 3, securefaultact 4, nmiact 5, svcallact 7, monitoract 8, pendsvact 10, systickact 11, usgfaultpended 12, memfaultpended 13, busfaultpended 14, svcallpended 15, memfaultena 16, busfaultena 17, usgfaultena 18, securefaultena 19, securefaultpended 20, hardfaultpended 21
+  0xE000ED28  CFSR    ldr/str mmfsr 0..7, bfsr_ibuserr 8, bfsr_preciserr 9, bfsr_impreciserr 10, bfsr_unstkerr 11, bfsr_stkerr 12, bfsr_lsperr 13, bfsr_bfarvalid 15, ufsr_undefinstr 16, ufsr_invstate 17, ufsr_invpc 18, ufsr_nocp 19, ufsr_stkof 20, ufsr_unaligned 24, ufsr_divbyzero 25
+  0xE000ED2C  HFSR    ldr/str vecttbl 1, forced 30, debugevt 31
+  0xE000ED30  DFSR    ldr/str halted 0, bkpt 1, dwttrap 2, vcatch 3, external 4
+  0xE000ED34  MMFAR   ldr/str u32
+  0xE000ED38  BFAR    ldr/str u32
+  0xE000ED40  ID_PFR0 ldr/str state0 0..3 ro, state1 4..7 ro
+  0xE000ED44  ID_PFR1 ldr/str security 4..7 ro, mprogmod 8..11 ro
+  0xE000ED48  ID_DFR0 ldr/str mprofdbg 20..23 ro
+  0xE000ED4C  ID_AFR0 ldr/str impdef0 0..3 ro, impdef1 4..7 ro, impdef2 8..11 ro, impdef3 12..15 ro
+  0xE000ED50  ID_MMFR0 ldr/str pmsa 4..7 ro, outershr 8..11 ro, sharelvl 12..15 ro, tcm 16..19 ro, auxreg 20..23 ro
+  0xE000ED54  ID_MMFR1 ldr/str u32
+  0xE000ED58  ID_MMFR2 ldr/str wfistall 24..27 ro
+  0xE000ED5C  ID_MMFR3 ldr/str cmaintva 0..3 ro, cmaintsw 4..7 ro, bpmaint 8..11 ro
+  0xE000ED60  ID_ISAR0 ldr/str bitcount 4..7 ro, bitfield 8..11 ro, cmpbranch 12..15 ro, coproc 16..19 ro, debug 20..23 ro, divide 24..27 ro
+  0xE000ED64  ID_ISAR1 ldr/str extend 12..15 ro, ifthen 16..19 ro, immediate 20..23 ro, interwork 24..27 ro
+  0xE000ED68  ID_ISAR2 ldr/str loadstore 0..3 ro, memhint 4..7 ro, multiaccessint 8..11 ro, mult 12..15 ro, mults 16..19 ro, multu 20..23 ro, reversal 28..31 ro
+  0xE000ED6C  ID_ISAR3 ldr/str saturate 0..3 ro, simd 4..7 ro, svc 8..11 ro, synchprim 12..15 ro, tabbranch 16..19 ro, t32copy 20..23 ro, truenop 24..27 ro
+  0xE000ED70  ID_ISAR4 ldr/str unpriv 0..3 ro, withshifts 4..7 ro, writeback 8..11 ro, barrier 16..19 ro, syncprim_frac 20..23 ro, psr_m 24..27 ro
+  0xE000ED74  ID_ISAR5 ldr/str u32
+  0xE000ED7C  CTR     ldr/str iminline 0..3 ro, res1_1 14..15 ro, dminline 16..19 ro, erg 20..23 ro, cwg 24..27 ro, res1 31 ro
+  0xE000ED88  CPACR   ldr/str cp0 0..1, cp1 2..3, cp2 4..5, cp3 6..7, cp4 8..9, cp5 10..11, cp6 12..13, cp7 14..15, cp10 20..21, cp11 22..23
+  0xE000ED8C  NSACR   ldr/str cp0 0, cp1 1, cp2 2, cp3 3, cp4 4, cp5 5, cp6 6, cp7 7, cp10 10, cp11 11
+  0xE000ED90  MPU_TYPE ldr/str separate 0 ro, dregion 8..15 ro
+  0xE000ED94  MPU_CTRL ldr/str enable 0, hfnmiena 1, privdefena 2
+  0xE000ED98  MPU_RNR ldr/str region 0..2
+  0xE000ED9C  MPU_RBAR ldr/str xn 0, ap 1..2, sh 3..4, base 5..31
+  0xE000EDA0  MPU_RLAR ldr/str en 0, attrindx 1..3, limit 5..31
+  0xE000EDA4  MPU_RBAR_A1 ldr/str xn 0, ap 1..2, sh 3..4, base 5..31
+  0xE000EDA8  MPU_RLAR_A1 ldr/str en 0, attrindx 1..3, limit 5..31
+  0xE000EDAC  MPU_RBAR_A2 ldr/str xn 0, ap 1..2, sh 3..4, base 5..31
+  0xE000EDB0  MPU_RLAR_A2 ldr/str en 0, attrindx 1..3, limit 5..31
+  0xE000EDB4  MPU_RBAR_A3 ldr/str xn 0, ap 1..2, sh 3..4, base 5..31
+  0xE000EDB8  MPU_RLAR_A3 ldr/str en 0, attrindx 1..3, limit 5..31
+  0xE000EDC0  MPU_MAIR0 ldr/str attr0 0..7, attr1 8..15, attr2 16..23, attr3 24..31
+  0xE000EDC4  MPU_MAIR1 ldr/str attr4 0..7, attr5 8..15, attr6 16..23, attr7 24..31
+  0xE000EDD0  SAU_CTRL ldr/str enable 0, allns 1
+  0xE000EDD4  SAU_TYPE ldr/str sregion 0..7 ro
+  0xE000EDD8  SAU_RNR ldr/str region 0..7
+  0xE000EDDC  SAU_RBAR ldr/str baddr 5..31
+  0xE000EDE0  SAU_RLAR ldr/str enable 0, nsc 1, laddr 5..31
+  0xE000EDE4  SFSR    ldr/str invep 0, invis 1, inver 2, auviol 3, invtran 4, lsperr 5, sfarvalid 6, lserr 7
+  0xE000EDE8  SFAR    ldr/str u32
+  0xE000EDF0  DHCSR   ldr/str c_debugen 0, c_halt 1, c_step 2, c_maskints 3, c_snapstall 5, s_regrdy 16 ro, s_halt 17 ro, s_sleep 18 ro, s_lockup 19 ro, s_sde 20 ro, s_retire_st 24 ro, s_reset_st 25 ro, s_restart_st 26 ro
+  0xE000EDF4  DCRSR   ldr/str regsel 0..6, regwnr 16
+  0xE000EDF8  DCRDR   ldr/str u32
+  0xE000EDFC  DEMCR   ldr/str vc_corereset 0, vc_mmerr 4, vc_nocperr 5, vc_chkerr 6, vc_staterr 7, vc_buserr 8, vc_interr 9, vc_harderr 10, vc_sferr 11, mon_en 16, mon_pend 17, mon_step 18, mon_req 19, sdme 20 ro, trcena 24
+  0xE000EE08  DSCSR   ldr/str sbrselen 0, sbrsel 1, cds 16, cdskey 17
+  0xE000EF00  STIR    ldr/str intid 0..8
+  0xE000EF34  FPCCR   ldr/str lspact 0, user 1, s 2, thread 3, hfrdy 4, mmrdy 5, bfrdy 6, sfrdy 7, monrdy 8, splimviol 9, ufrdy 10, ts 26, clronrets 27, clronret 28, lspens 29, lspen 30, aspen 31
+  0xE000EF38  FPCAR   ldr/str address 3..31
+  0xE000EF3C  FPDSCR  ldr/str rmode 22..23, fz 24, dn 25, ahp 26
+  0xE000EF40  MVFR0   ldr/str simdreg 0..3 ro, fpsp 4..7 ro, fpdp 8..11 ro, fpdivide 16..19 ro, fpsqrt 20..23 ro, fpround 28..31 ro
+  0xE000EF44  MVFR1   ldr/str fpftz 0..3 ro, fpdnan 4..7 ro, fphp 24..27 ro, fmac 28..31 ro
+  0xE000EF48  MVFR2   ldr/str fpmisc 4..7 ro
+  0xE000EFBC  DDEVARCH ldr/str archpart 0..11 ro, archver 12..15 ro, revision 16..19 ro, present 20 ro, architect 21..31 ro
+  0xE000EFCC  DDEVTYPE ldr/str major 0..3 ro, sub 4..7 ro
+  0xE000EFD0  DPIDR4  ldr/str des_2 0..3 ro, size 4..7 ro
+  0xE000EFD4  DPIDR5  ldr/str u32
+  0xE000EFD8  DPIDR6  ldr/str u32
+  0xE000EFDC  DPIDR7  ldr/str u32
+  0xE000EFE0  DPIDR0  ldr/str part_0 0..7 ro
+  0xE000EFE4  DPIDR1  ldr/str part_1 0..3 ro, des_0 4..7 ro
+  0xE000EFE8  DPIDR2  ldr/str des_1 0..2 ro, jedec 3 ro, revision 4..7 ro
+  0xE000EFEC  DPIDR3  ldr/str cmod 0..3 ro, revand 4..7 ro
+  0xE000EFF0  DCIDR0  ldr/str prmbl_0 0..7 ro
+  0xE000EFF4  DCIDR1  ldr/str prmbl_1 0..3 ro, class 4..7 ro
+  0xE000EFF8  DCIDR2  ldr/str prmbl_2 0..7 ro
+  0xE000EFFC  DCIDR3  ldr/str prmbl_3 0..7 ro
+  0xE0041004  TRCPRGCTLR ldr/str en 0
+  0xE004100C  TRCSTATR ldr/str idle 0 ro, pmstable 1 ro
+  0xE0041010  TRCCONFIGR ldr/str bb 3, cci 4, cond 5..10, ts 11, rs 12
+  0xE0041020  TRCEVENTCTL0R ldr/str sel0 0..2, type0 7, sel1 8..10, type1 15
+  0xE0041024  TRCEVENTCTL1R ldr/str insten0 0, insten1 1, atb 11, lpoverride 12
+  0xE004102C  TRCSTALLCTLR ldr/str level 2..3, istall 8, instpriority 10 ro
+  0xE0041030  TRCTSCTLR ldr/str sel0 0..1, type0 7
+  0xE0041034  TRCSYNCPR ldr/str period 0..4 ro
+  0xE0041038  TRCCCCTLR ldr/str threshold 0..11
+  0xE0041080  TRCVICTLR ldr/str sel0 0..1, type0 7, ssstatus 9, trcreset 10, trcerr 11, exlevel_s0 16, exlevel_s3 19
+  0xE0041140  TRCCNTRLDVR0 ldr/str value 0..15
+  0xE0041180  TRCIDR8 ldr/str u32 ro
+  0xE0041184  TRCIDR9 ldr/str u32 ro
+  0xE0041188  TRCIDR10 ldr/str u32 ro
+  0xE004118C  TRCIDR11 ldr/str u32 ro
+  0xE0041190  TRCIDR12 ldr/str u32 ro
+  0xE0041194  TRCIDR13 ldr/str u32 ro
+  0xE00411C0  TRCIMSPEC ldr/str support 0..3 ro
+  0xE00411E0  TRCIDR0 ldr/str res1 0 ro, instp0 1..2 ro, trcdata 3..4 ro, trcbb 5 ro, trccond 6 ro, trccci 7 ro, retstack 9 ro, numevent 10..11 ro, condtype 12..13 ro, qfilt 14 ro, qsupp 15..16 ro, trcexdata 17 ro, tssize 24..28 ro, commopt 29 ro
+  0xE00411E4  TRCIDR1 ldr/str revision 0..3 ro, trcarchmin 4..7 ro, trcarchmaj 8..11 ro, res1 12..15 ro, designer 24..31 ro
+  0xE00411E8  TRCIDR2 ldr/str iasize 0..4 ro, cidsize 5..9 ro, vmidsize 10..14 ro, dasize 15..19 ro, dvsize 20..24 ro, ccsize 25..28 ro
+  0xE00411EC  TRCIDR3 ldr/str ccitmin 0..11 ro, exlevel_s 16..19 ro, exlevel_ns 20..23 ro, trcerr 24 ro, syncpr 25 ro, stallctl 26 ro, sysstall 27 ro, numproc 28..30 ro, nooverflow 31 ro
+  0xE00411F0  TRCIDR4 ldr/str numacpairs 0..3 ro, numdvc 4..7 ro, suppdac 8 ro, numpc 12..15 ro, numrspair 16..19 ro, numsscc 20..23 ro, numcidc 24..27 ro, numvmidc 28..31 ro
+  0xE00411F4  TRCIDR5 ldr/str numextin 0..8 ro, numextinsel 9..11 ro, traceidsize 16..21 ro, atbtrig 22 ro, lpoverride 23 ro, numseqstate 25..27 ro, numcntr 28..30 ro, redfuncntr 31 ro
+  0xE00411F8  TRCIDR6 ldr/str u32
+  0xE00411FC  TRCIDR7 ldr/str u32
+  0xE0041208  TRCRSCTLR2 ldr/str select_ 0..7, group 16..18, inv 20, pairinv 21
+  0xE004120C  TRCRSCTLR3 ldr/str select_ 0..7, group 16..18, inv 20, pairinv 21
+  0xE00412A0  TRCSSCSR ldr/str inst 0 ro, da 1 ro, dv 2 ro, pc 3 ro, status 31
+  0xE00412C0  TRCSSPCICR ldr/str pc 0..3
+  0xE0041310  TRCPDCR ldr/str pu 3
+  0xE0041314  TRCPDSR ldr/str power 0 ro, stickypd 1 ro, oslk 5 ro
+  0xE0041EE4  TRCITATBIDR ldr/str id 0..6
+  0xE0041EF4  TRCITIATBINR ldr/str atreadym 0, afvalidm 1
+  0xE0041EFC  TRCITIATBOUTR ldr/str atvalid 0, afready 1
+  0xE0041FA0  TRCCLAIMSET ldr/str set0 0, set1 1, set2 2, set3 3
+  0xE0041FA4  TRCCLAIMCLR ldr/str clr0 0, clr1 1, clr2 2, clr3 3
+  0xE0041FB8  TRCAUTHSTATUS ldr/str nsid 0..1 ro, nsnid 2..3 ro, sid 4..5 ro, snid 6..7 ro
+  0xE0041FBC  TRCDEVARCH ldr/str archid 0..15 ro, revision 16..19 ro, present 20 ro, architect 21..31 ro
+  0xE0041FC8  TRCDEVID ldr/str u32
+  0xE0041FCC  TRCDEVTYPE ldr/str major 0..3 ro, sub 4..7 ro
+  0xE0041FD0  TRCPIDR4 ldr/str des_2 0..3 ro, size 4..7 ro
+  0xE0041FD4  TRCPIDR5 ldr/str u32
+  0xE0041FD8  TRCPIDR6 ldr/str u32
+  0xE0041FDC  TRCPIDR7 ldr/str u32
+  0xE0041FE0  TRCPIDR0 ldr/str part_0 0..7 ro
+  0xE0041FE4  TRCPIDR1 ldr/str part_0 0..3 ro, des_0 4..7 ro
+  0xE0041FE8  TRCPIDR2 ldr/str des_0 0..2 ro, jedec 3 ro, revision 4..7 ro
+  0xE0041FEC  TRCPIDR3 ldr/str cmod 0..3 ro, revand 4..7 ro
+  0xE0041FF0  TRCCIDR0 ldr/str prmbl_0 0..7 ro
+  0xE0041FF4  TRCCIDR1 ldr/str prmbl_1 0..3 ro, class 4..7 ro
+  0xE0041FF8  TRCCIDR2 ldr/str prmbl_2 0..7 ro
+  0xE0041FFC  TRCCIDR3 ldr/str prmbl_3 0..7 ro
+  0xE0042000  CTICONTROL ldr/str glben 0
+  0xE0042010  CTIINTACK ldr/str intack 0..7
+  0xE0042014  CTIAPPSET ldr/str appset 0..3
+  0xE0042018  CTIAPPCLEAR ldr/str appclear 0..3
+  0xE004201C  CTIAPPPULSE ldr/str appulse 0..3
+  0xE0042020  CTIINEN0 ldr/str triginen 0..3
+  0xE0042024  CTIINEN1 ldr/str triginen 0..3
+  0xE0042028  CTIINEN2 ldr/str triginen 0..3
+  0xE004202C  CTIINEN3 ldr/str triginen 0..3
+  0xE0042030  CTIINEN4 ldr/str triginen 0..3
+  0xE0042034  CTIINEN5 ldr/str triginen 0..3
+  0xE0042038  CTIINEN6 ldr/str triginen 0..3
+  0xE004203C  CTIINEN7 ldr/str triginen 0..3
+  0xE00420A0  CTIOUTEN0 ldr/str trigouten 0..3
+  0xE00420A4  CTIOUTEN1 ldr/str trigouten 0..3
+  0xE00420A8  CTIOUTEN2 ldr/str trigouten 0..3
+  0xE00420AC  CTIOUTEN3 ldr/str trigouten 0..3
+  0xE00420B0  CTIOUTEN4 ldr/str trigouten 0..3
+  0xE00420B4  CTIOUTEN5 ldr/str trigouten 0..3
+  0xE00420B8  CTIOUTEN6 ldr/str trigouten 0..3
+  0xE00420BC  CTIOUTEN7 ldr/str trigouten 0..3
+  0xE0042130  CTITRIGINSTATUS ldr/str triginstatus 0..7 ro
+  0xE0042134  CTITRIGOUTSTATUS ldr/str trigoutstatus 0..7 ro
+  0xE0042138  CTICHINSTATUS ldr/str ctichoutstatus 0..3 ro
+  0xE0042140  CTIGATE ldr/str ctigateen0 0, ctigateen1 1, ctigateen2 2, ctigateen3 3
+  0xE0042144  ASICCTL ldr/str u32
+  0xE0042EE4  ITCHOUT ldr/str ctchout 0..3
+  0xE0042EE8  ITTRIGOUT ldr/str cttrigout 0..7
+  0xE0042EF4  ITCHIN  ldr/str ctchin 0..3 ro
+  0xE0042F00  ITCTRL  ldr/str ime 0
+  0xE0042FBC  DEVARCH ldr/str archid 0..15 ro, revision 16..19 ro, present 20 ro, architect 21..31 ro
+  0xE0042FC8  DEVID   ldr/str extmuxnum 0..4 ro, numtrig 8..15 ro, numch 16..19 ro
+  0xE0042FCC  DEVTYPE ldr/str major 0..3 ro, sub 4..7 ro
+  0xE0042FD0  PIDR4   ldr/str des_2 0..3 ro, size 4..7 ro
+  0xE0042FD4  PIDR5   ldr/str u32
+  0xE0042FD8  PIDR6   ldr/str u32
+  0xE0042FDC  PIDR7   ldr/str u32
+  0xE0042FE0  PIDR0   ldr/str part_0 0..7 ro
+  0xE0042FE4  PIDR1   ldr/str part_1 0..3 ro, des_0 4..7 ro
+  0xE0042FE8  PIDR2   ldr/str des_1 0..2 ro, jedec 3 ro, revision 4..7 ro
+  0xE0042FEC  PIDR3   ldr/str cmod 0..3 ro, revand 4..7 ro
+  0xE0042FF0  CIDR0   ldr/str prmbl_0 0..7 ro
+  0xE0042FF4  CIDR1   ldr/str prmbl_1 0..3 ro, class 4..7 ro
+  0xE0042FF8  CIDR2   ldr/str prmbl_2 0..7 ro
+  0xE0042FFC  CIDR3   ldr/str prmbl_3 0..7 ro
+--- exit 0

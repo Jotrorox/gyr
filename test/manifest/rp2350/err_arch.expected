@@ -1,0 +1,4 @@
+--- stderr
+mote: error: [target] arch is "riscv", and the rp2040's manifest describes a core of arch ArmV6m (it has no NAME.riscv.mt beside its files, docs/manifest.md §24.6)
+1 error generated.
+--- exit 1

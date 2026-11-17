@@ -378,6 +378,11 @@ int cms_pin_level(const struct cms *s, int pin);
 int cms_pin_model_drive(const struct cms *s, int pin);
 /* Is the core held (not started, docs/sim_cm.md §3)? */
 int cms_core_held(const struct cms *s, int core);
+/* Is the core an RV32 core (docs/sim_rv32.md §2)? */
+int cms_core_rv(const struct cms *s, int core);
+/* An RV32 core's mtvec, as the RP2350's boot ROM sets it when it launches
+ * core 1 (docs/sim_rp2.md §6). */
+void cms_rv_set_mtvec(struct cms *s, int core, uint32_t v);
 /* The cores of the machine. */
 int cms_ncores(const struct cms *s);
 /* While a model is exact (on), its next() events are steps of their own

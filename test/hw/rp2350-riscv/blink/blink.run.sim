@@ -1,0 +1,24 @@
+# mote: sim src/main.mt
+# Blink on the Pico 2's Hazard3 cores in the simulator (Phase 3 task 49),
+# the evidence beside the board's: the project's RISC-V image from reset
+# through the boot ROM's IMAGE_DEF start (the block of a RISC-V image,
+# entered at its ENTRY_POINT, docs/sim_rp2.md §2.2): clock_init waits for
+# the 12 MHz crystal (about 1 ms) and the PLL to 150 MHz (GPIO25
+# undriven), then main drives GPIO25 high near 1.1 ms and flips it every
+# 500 ms: the counted delay's 75 000 000 cycles at 150 MHz from Hazard3's
+# cycle table (docs/rv32.md §6.8) and the loop's few. The windows are the
+# Arm build's (test/hw/rp2350/blink/blink.run.sim), 0.4 ms wide around
+# 1.1 + k x 500 ms: the same period, 1 s within 0.04 %, on the other
+# cores. The board's check is a person's look
+# (test/hw/rp2350-riscv/blink.sh).
+until 2100ms
+expect GPIO25 toggles 5
+expect GPIO25 z at 900us
+expect GPIO25 high at 1300us
+expect GPIO25 high at 500900us
+expect GPIO25 low at 501300us
+expect GPIO25 low at 1000900us
+expect GPIO25 high at 1001300us
+expect GPIO25 high at 1500900us
+expect GPIO25 low at 1501300us
+expect stop until

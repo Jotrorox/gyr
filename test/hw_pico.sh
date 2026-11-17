@@ -173,7 +173,7 @@ fake "the echo stops" 1 -q 1300
 has "the echo ends after 1300 of 1369 bytes" "fake: says where it stopped"
 
 # 5. The procedure, dry (rp2350-riscv: the Pico 2's Hazard3 cores, docs/hw.md §16).
-for part in rp2040 rp2350 rp2350-riscv; do
+for part in rp2040 rp2350-riscv rp2350; do   # rp2350 last: the size check below reads its run
 	expect 0 "pico.sh --dry-run $part" bounded 900 env MOTE="$mote" sh test/hw/pico.sh --dry-run "$part"
 	has "pico.sh: the Pico" "pico.sh --dry-run $part: the board passed"
 	has "echo.sh: the echo passed" "pico.sh --dry-run $part: the echo checked over the pseudo-terminal"

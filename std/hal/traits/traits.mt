@@ -173,3 +173,16 @@ pub trait NetDevice {
     async fn send(&mut self, frame: &[u8])
     async fn recv(&mut self, buf: &mut [u8; ..1514]) -> usize
 }
+
+// A Bluetooth controller's host interface (Core 5.4, Vol 4, Part A, the
+// UART transport's packets): drivers.ble is written against it
+// (docs/blob_osi.md §7). A packet is whole and starts with its H4 type,
+// 0x01 for a command, 0x04 for an event.
+//
+// send returns when the controller has taken the command. recv waits for
+// the next event, writes it to buf and gives its length (an event longer
+// than buf is cut to it).
+pub trait Hci {
+    async fn send(&mut self, packet: &[u8])
+    async fn recv(&mut self, buf: &mut [u8]) -> usize
+}

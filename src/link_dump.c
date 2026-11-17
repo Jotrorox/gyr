@@ -191,7 +191,10 @@ void link_print_map(const struct link *L, FILE *out)
 {
 	fprintf(out, "C objects: %u linked from %u file%s\n", L->nobjs, L->nin, L->nin == 1 ? "" : "s");
 	for (uint32_t i = 0; i < L->nin; i++) {
-		fprintf(out, "  %s  %zu bytes  sha256 ", L->in[i].name, L->in[i].size);
+		fprintf(out, "  %s  %zu bytes  ", L->in[i].name, L->in[i].size);
+		if (L->in[i].symbols)
+			fprintf(out, "%u symbols  ", L->in[i].ndefs);
+		fprintf(out, "sha256 ");
 		for (int k = 0; k < 32; k++)
 			fprintf(out, "%02x", L->in[i].sha[k]);
 		fputc('\n', out);
@@ -224,8 +227,17 @@ void link_print_map(const struct link *L, FILE *out)
 			if (link_symbol(L, g->name, &addr) != 0)
 				continue;
 			fprintf(out, "  0x%08x  %s  %s%s\n", addr, g->name, g->obj->name, g->weak ? " (weak)" : "");
+		} else if (g->state == LG_COMMON && g->heap) {
+			fprintf(out, "  0x%08x  %s  [c] blob_heap, %u bytes\n", g->addr, g->name, g->size);
 		} else if (g->state == LG_COMMON) {
 			fprintf(out, "  0x%08x  %s  common, %u bytes\n", g->addr, g->name, g->size);
+		} else if (g->state == LG_ABS && g->rom && (g->nwant || g->strong_ref || g->obj)) {
+			fprintf(out, "  0x%08x  %s  %s", g->addr, g->name, g->rom_file);
+			if (g->obj)
+				fprintf(out, " (not %s's)", g->obj->name);
+			fputc('\n', out);
+		} else if (g->state == LG_ABS && !g->rom) {
+			fprintf(out, "  0x%08x  %s  [c] blob_heap's size\n", g->addr, g->name);
 		} else if (g->state == LG_PROVIDED && (g->nwant || g->strong_ref)) {
 			fprintf(out, "  0x%08x  %s  the Mote image\n", g->addr | g->thumb, g->name);
 		} else if (g->state == LG_UNDEF && g->nwant) {

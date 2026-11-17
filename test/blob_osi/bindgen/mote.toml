@@ -1,0 +1,8 @@
+# use c.NAME on an ESP part (docs/bindgen.md §5): the module is generated
+# for a part whose manifest states its family ("esp"), not left empty as
+# it was when the family was taken for arm.
+[target]
+device = "esp32c3"
+
+[c]
+headers = ["include"]

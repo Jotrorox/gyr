@@ -1,0 +1,3 @@
+hal.arch.riscv.esp_osi.mote_osi_queue_slot is kept alive by:
+  hal.arch.riscv.esp_osi.mote_osi_queue_slot (entry point: #[c_callback]: C may call it by its name)
+--- exit 0

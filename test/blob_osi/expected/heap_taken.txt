@@ -1,0 +1,4 @@
+--- stderr
+mote: error: 'mote_blob_heap' is a symbol of the [c] blob_heap, and something else in the link defines it too
+1 error generated.
+--- exit 1

@@ -1,0 +1,18 @@
+C objects: 1 linked from 2 files
+  assign.ld  328 bytes  3 symbols  sha256 ecd6c52f29f0e50e129d7869db4b1d3b6246eb3b8cdc67effc22a62cec05932b
+  libcrc.a  3612 bytes  sha256 ca19164e9bc142727a312f960508a7781aec6a51b0dfbae392f8ebc8b33de81f
+regions:
+  flash 0x10002000      58 bytes  align 2
+  data  0x20001000       4 bytes  align 4
+  bss   0x20002000       4 bytes  align 4
+libcrc.a(crc32.o)
+  flash 0x10002000      58  .text
+  data  0x20001000       4  .data
+  bss   0x20002000       4  .bss
+symbols:
+  0x10002000  crc32  libcrc.a(crc32.o)
+  0x10002030  crc32_calls  libcrc.a(crc32.o)
+  0x40001234  crc32_update  assign.ld
+  0x20002000  crc_calls  libcrc.a(crc32.o)
+  0x3fcdf000  crc_seed  assign.ld (not libcrc.a(crc32.o)'s)
+--- exit 0

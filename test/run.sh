@@ -130,6 +130,11 @@ if [ $# -eq 0 ]; then
 	# the RV32 crc32 on the RV32 simulator, mote link's dumps, map and refusals
 	# (docs/link.md §9).
 	run link sh "$root/test/link/run.sh" "$OUT/mote" "$root"
+	# The blob OS layer (docs/blob_osi.md §8): the ESP32-C3 controller's
+	# unresolved lists, its link, the C half on the RV32 simulator, symbol
+	# files and [c] blob_heap; and the BLE board script's --dry-run.
+	run blob_osi sh "$root/test/blob_osi/run.sh" "$OUT/mote" "$root"
+	run blob_osi:ble env MOTE="$OUT/mote" sh "$root/test/hw/esp32c3/ble.sh" --dry-run
 	# mote build --lib on both parts: the archive, the header, the relink, Mote
 	# calling the library, the C program on the simulator (docs/export.md §8).
 	run export sh "$root/test/export/run.sh" "$OUT/mote" "$root"

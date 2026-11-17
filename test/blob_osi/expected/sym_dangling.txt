@@ -1,0 +1,5 @@
+--- stderr
+mote: error: 1 undefined symbol in the C objects linked:
+  dangling: wanted by the command line
+1 error generated.
+--- exit 1

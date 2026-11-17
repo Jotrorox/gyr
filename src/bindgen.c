@@ -1356,7 +1356,8 @@ int cmd_bindgen(const struct opts *o)
 /* The arch a part's manifest names (`arch: Arch.ArmV6m`), read from its
  * text as the driver reads the family (src/driver.c target_family):
  * 0, or -1 when no manifest names one. */
-static int device_arch(const char *std, const char *device, char *arch, size_t cap)
+static int device_arch(const char *std, const char *device, char *arch, size_t cap, char *family,
+		       size_t fcap)
 {
 	char dir[1200];
 	if (!std || strchr(device, '/') || strchr(device, '.'))
@@ -1365,15 +1366,21 @@ static int device_arch(const char *std, const char *device, char *arch, size_t c
 	DIR *d = opendir(dir);
 	struct dirent *e;
 	int found = 0;
-	while (d && !found && (e = readdir(d)) != NULL) {
+	family[0] = 0;
+	while (d && (e = readdir(d)) != NULL) {
 		size_t n = strlen(e->d_name);
 		if (n < 4 || strcmp(e->d_name + n - 3, ".mt"))
 			continue;
 		char path[2400], line[512];
 		snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
 		FILE *f = fopen(path, "r");
-		while (f && !found && fgets(line, sizeof line, f)) {
-			const char *s = strstr(line, "arch: Arch.");
+		while (f && fgets(line, sizeof line, f)) {
+			/* a manifest that states its family (docs/manifest.md §19) */
+			if (!strncmp(line, "pub const FAMILY: Str = \"", 25)) {
+				size_t k = strspn(line + 25, "abcdefghijklmnopqrstuvwxyz");
+				snprintf(family, fcap, "%.*s", (int)k, line + 25);
+			}
+			const char *s = found ? NULL : strstr(line, "arch: Arch.");
 			if (!s)
 				continue;
 			s += 11;
@@ -1491,7 +1498,7 @@ int bindgen_module(struct program *p, const char *const *segs, uint32_t nsegs, c
 static int bindgen_module_in(struct program *p, arena *a, const char *use, const char *rel, const char *target,
 			     int locked, const char **name, const char **text, size_t *len)
 {
-	char toml[1200], device[64] = "", arch[64] = "";
+	char toml[1200], device[64] = "", arch[64] = "", family[16] = "";
 	const char *dirs[CPP_MAX_DIRS], *defs[OPTS_MAX_C_DEFS];
 	int ndefs = 0;
 	snprintf(toml, sizeof toml, "%smote.toml", p->proj);
@@ -1505,13 +1512,16 @@ static int bindgen_module_in(struct program *p, arena *a, const char *use, const
 	const struct cabi *abi = cabi_default();
 	char arch_defines[200] = "";
 	if (target) {
-		if (device_arch(p->std, target, arch, sizeof arch) != 0 || !(abi = cabi_of_arch(arch))) {
+		if (device_arch(p->std, target, arch, sizeof arch, family, sizeof family) != 0 ||
+		    !(abi = cabi_of_arch(arch))) {
 			error_plain("use %s: no C ABI is known for the part '%s'", use, target);
 			return -1;
 		}
 		/* loaded for the wrong family, the program is loaded again
-		 * (src/driver.c front_end): generate then, and report once */
-		const char *fam = strncmp(arch, "Avr", 3) ? "arm" : "avr";
+		 * (src/driver.c front_end): generate then, and report once. The
+		 * family is the one the manifest states (the ESP parts' "esp"),
+		 * else arm for a part that is not an AVR (docs/manifest.md §19) */
+		const char *fam = family[0] ? family : strncmp(arch, "Avr", 3) ? "arm" : "avr";
 		if (strcmp(fam, p->family ? p->family : "avr"))
 			return 1;
 		cabi_arch_defines(arch, arch_defines, sizeof arch_defines);

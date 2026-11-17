@@ -50,3 +50,49 @@ above.
 No bootloader for the ESP32-C6: none has been fetched. A C6 project
 needs one declared the same way before `mote flash` can write its three
 images.
+
+# The BLE controller: Espressif's archives and the mask ROM's symbol files
+
+Phase 3, task 60 (docs/blob_osi.md §2). The ESP32-C3's BLE controller as
+ESP-IDF links it, for a project to name in `[c] archives` and `[c]
+symbols`; each file's hash goes into that project's `mote.lock`. Nothing
+here is linked into `mote`. `fetch.sh` downloads every file again from
+the commits below and checks it against the hashes here.
+
+| file | repository, path | commit | bytes | SHA-256 |
+|---|---|---|---|---|
+| `libbtdm_app.a` | https://github.com/espressif/esp32c3-bt-lib `esp32c3/libbtdm_app.a` | `aaf54a5f7e122db70b4a7ff02d2617858d43f649` | 1332852 | `862024b1918e4092178e27243949f16a0c29ede026acaba2e21dd9b08ad21c69` |
+| `libphy.a` | https://github.com/espressif/esp-phy-lib `esp32c3/libphy.a` | `aa6bac1e0a83ea70fa3f03a72041efddaeb7b898` | 197680 | `accd52c10adcdbd563bbef389fc1955d6e24c4ac1753d2a8a00dc6b8776c91ee` |
+| `libbtbb.a` | https://github.com/espressif/esp-phy-lib `esp32c3/libbtbb.a` | `aa6bac1e0a83ea70fa3f03a72041efddaeb7b898` | 10290 | `ff92c13d19f46438b611acec6c1fd397b63bce4a90fdb0c46a953e31de0602fa` |
+| `rom/esp32c3.rom.ld` | https://github.com/espressif/esp-idf `components/esp_rom/esp32c3/ld/` | `4c2820d377d1375e787bcef612f0c32c1427d183` | 37921 | `41b5bff9b2410ef608c048a188944953d25357bdf485344af8d5459cdb29d629` |
+| `rom/esp32c3.rom.bt_funcs.ld` | the same | the same | 31814 | `7afb3e25bb4afaebf1e2f57d4b07f801a93839c43ecacb7c12391c30c41319b8` |
+| `rom/esp32c3.rom.eco3.ld` | the same | the same | 2869 | `da03bcb48016c2c7c4cc776adcf66fb87356787e4c8d4e0ad64d72a2a454696a` |
+| `rom/esp32c3.rom.eco3_bt_funcs.ld` | the same | the same | 1489 | `6670aade1ba313d0bb037627b1717b15579f3ae7f4ff528e220488021468bb37` |
+| `rom/esp32c3.rom.libgcc.ld` | the same | the same | 2568 | `5f39f099ad408b7500408684be32f12e0a6b88a7cf2a6457597af81ab485c775` |
+| `rom/esp32c3.rom.newlib.ld` | the same | the same | 2119 | `5da934f9438f78de8798a637c502e3ec0f7f26bd9b9da38748277d3a659bc462` |
+
+1 619 602 bytes in all. The archives' commits are the submodules of
+ESP-IDF tag `v5.4.1` (`4c2820d377d1375e787bcef612f0c32c1427d183`,
+`components/bt/controller/lib_esp32c3_family` and
+`components/esp_phy/lib`), the tag whose headers are under
+`test/cparse/vendor/` and whose bt.c the blob OS layer follows; fetched
+2026-11-17. The ROM files are the ones ESP-IDF v5.4.1 links into an
+application for a chip of revision v0.3 or later with the controller in
+ROM (`components/esp_rom/CMakeLists.txt`): they state where the mask
+ROM's functions are, as `NAME = ADDRESS;` lines (docs/link.md §11).
+
+## Licence
+
+All three repositories license these files under the Apache License
+2.0, each with the same `LICENSE` file as ESP-IDF, the one beside this
+README (SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`,
+compared byte for byte with the copies in `esp32c3-bt-lib` and
+`esp-phy-lib` at the commits above). The archives are prebuilt by
+Espressif; there is no source to them.
+
+## Not here
+
+`libcoexist.a` (the Wi-Fi coexistence scheduler): a BLE-only link pulls
+nothing from it. The Wi-Fi archives are task 64's. Nor the mask ROM's
+contents (`esp-rom-elfs`), which only the simulator would need
+(docs/blob_osi.md §9).

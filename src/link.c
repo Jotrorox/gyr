@@ -605,6 +605,231 @@ int link_add_file(struct link *L, const char *path)
 			    b, size);
 }
 
+/* ---- symbol files (docs/link.md §11) ------------------------------------------- */
+
+struct symtok {
+	const char *s;
+	size_t i, n;
+	uint32_t line;
+};
+
+/* Past blanks, newlines and comments: 0, or -1 at an unterminated comment. */
+static int sym_ws(struct symtok *t)
+{
+	for (;;) {
+		while (t->i < t->n && (t->s[t->i] == ' ' || t->s[t->i] == '\t' || t->s[t->i] == '\r' ||
+				       t->s[t->i] == '\n'))
+			t->line += t->s[t->i++] == '\n';
+		if (t->i + 1 < t->n && t->s[t->i] == '/' && t->s[t->i + 1] == '*') {
+			size_t k = t->i + 2;
+			while (k + 1 < t->n && !(t->s[k] == '*' && t->s[k + 1] == '/'))
+				t->line += t->s[k++] == '\n';
+			if (k + 1 >= t->n)
+				return -1;
+			t->i = k + 2;
+			continue;
+		}
+		if (t->i + 1 < t->n && t->s[t->i] == '/' && t->s[t->i + 1] == '/') {
+			while (t->i < t->n && t->s[t->i] != '\n')
+				t->i++;   /* a C++ comment: Espressif's scripts go through cpp */
+			continue;
+		}
+		return 0;
+	}
+}
+
+static int sym_ident_char(char c, int first)
+{
+	return c == '_' || c == '.' || c == '$' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+	       (!first && c >= '0' && c <= '9');
+}
+
+/* An identifier at t->i: its length (0: none). */
+static size_t sym_ident(struct symtok *t)
+{
+	size_t k = t->i;
+	if (k < t->n && sym_ident_char(t->s[k], 1))
+		for (k++; k < t->n && sym_ident_char(t->s[k], 0); k++)
+			;
+	return k - t->i;
+}
+
+static int sym_punct(struct symtok *t, char c)
+{
+	if (sym_ws(t) != 0 || t->i >= t->n || t->s[t->i] != c)
+		return -1;
+	t->i++;
+	return 0;
+}
+
+/* Reads the definitions of a symbol file into the link's globals: the
+ * statements `NAME = VALUE;` and `PROVIDE(NAME = VALUE);`, VALUE a
+ * number or a name another definition gives, with C comments between. */
+static int read_symbols(struct link *L, struct lk_input *in)
+{
+	struct symtok t = {(const char *)in->data, 0, in->size, 1};
+	for (;;) {
+		if (sym_ws(&t) != 0) {
+			lk_error(L, "%s:%u: a comment that does not end", in->name, t.line);
+			return -1;
+		}
+		if (t.i >= t.n)
+			return 0;
+		uint32_t line = t.line;
+		size_t n = sym_ident(&t);
+		int provide = 0;
+		if ((n == 7 && !memcmp(t.s + t.i, "PROVIDE", 7)) ||
+		    (n == 14 && !memcmp(t.s + t.i, "PROVIDE_HIDDEN", 14))) {
+			t.i += n;
+			if (sym_punct(&t, '(') != 0)
+				goto bad;
+			provide = 1;
+			sym_ws(&t);
+			n = sym_ident(&t);
+		}
+		if (n == 0 || n >= LINK_MAX_NAME)
+			goto bad;
+		const char *name = arena_strndup(L->a, t.s + t.i, n);
+		t.i += n;
+		if (sym_punct(&t, '=') != 0)
+			goto bad;
+		sym_ws(&t);
+		const char *alias = NULL;
+		uint64_t v = 0;
+		size_t m = sym_ident(&t);
+		if (m) {
+			if (m >= LINK_MAX_NAME)
+				goto bad;
+			alias = arena_strndup(L->a, t.s + t.i, m);
+			t.i += m;
+		} else {
+			size_t a0 = t.i;
+			int hex = t.i + 1 < t.n && t.s[t.i] == '0' && (t.s[t.i + 1] == 'x' || t.s[t.i + 1] == 'X');
+			if (hex)
+				t.i += 2;
+			for (; t.i < t.n; t.i++) {
+				char c = t.s[t.i];
+				int d = c >= '0' && c <= '9' ? c - '0'
+					: hex && c >= 'a' && c <= 'f' ? c - 'a' + 10
+					: hex && c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+				if (d < 0)
+					break;
+				v = v * (hex ? 16 : 10) + (uint64_t)d;
+				if (v > UINT32_MAX) {
+					lk_error(L, "%s:%u: the value of '%s' does not fit in 32 bits", in->name, line,
+						 name);
+					return -1;
+				}
+			}
+			if (t.i == a0 + (hex ? 2u : 0u))
+				goto bad;
+		}
+		if (provide && sym_punct(&t, ')') != 0)
+			goto bad;
+		if (sym_punct(&t, ';') != 0)
+			goto bad;
+		struct lk_global *g = lk_global(L, name, 1);
+		if (!g)
+			return -1;
+		/* a later definition replaces an earlier one, as a later assignment does */
+		g->rom = 1;
+		g->rom_set = 0;
+		g->rom_provide = (uint8_t)provide;
+		g->rom_file = in->name;
+		g->rom_alias = alias;
+		g->rom_addr = (uint32_t)v;
+		in->ndefs++;
+		continue;
+bad:
+		lk_error(L, "%s:%u: a symbol file holds NAME = ADDRESS; and PROVIDE(NAME = ADDRESS); "
+			 "statements only (docs/link.md §11)", in->name, t.line);
+		return -1;
+	}
+}
+
+int link_add_symbols_mem(struct link *L, const char *name, const uint8_t *data, size_t size)
+{
+	if (L->nin == LINK_MAX_INPUTS) {
+		lk_error(L, "%s: more archives, objects and symbol files than the linker takes "
+			 "(LINK_MAX_INPUTS, %d)", name, LINK_MAX_INPUTS);
+		return -1;
+	}
+	struct lk_input *in = &L->in[L->nin];
+	memset(in, 0, sizeof *in);
+	in->name = name;
+	in->data = data;
+	in->size = size;
+	in->symbols = 1;
+	sha256(data, size, in->sha);
+	if (read_symbols(L, in) != 0)
+		return -1;
+	L->nin++;
+	return 0;
+}
+
+int link_add_symbols(struct link *L, const char *path)
+{
+	size_t size = 0;
+	uint8_t *b = lk_read_file(L->a, path, &size);
+	if (!b) {
+		L->errors++;
+		return -1;
+	}
+	const char *base = strrchr(path, '/');
+	return link_add_symbols_mem(L, arena_strndup(L->a, base ? base + 1 : path,
+						     strlen(base ? base + 1 : path)), b, size);
+}
+
+/* The value of a symbol file's definition, through its aliases: 0, or -1
+ * when an alias names nothing a symbol file defines (or goes round). */
+static int rom_value(struct link *L, struct lk_global *g, uint32_t *v)
+{
+	for (int hops = 0; hops < 64; hops++) {
+		if (!g || !g->rom)
+			return -1;
+		if (!g->rom_alias) {
+			*v = g->rom_addr;
+			return 0;
+		}
+		g = lk_global(L, g->rom_alias, 0);
+	}
+	return -1;
+}
+
+/* The symbol files' definitions as the archive walk sees them: an
+ * assignment defines its symbol before any object is read (so no member
+ * is pulled in for it, and an object's definition of it is ignored, as
+ * ld's linker scripts have it); a PROVIDE is kept for after the walk. */
+static void apply_symbols(struct link *L, int after_walk)
+{
+	for (uint32_t i = 0; i < L->nglobals; i++) {
+		struct lk_global *g = L->globals[i];
+		if (!g->rom || g->rom_set || g->state == LG_PROVIDED)
+			continue;
+		if (after_walk ? g->state != LG_UNDEF : g->rom_provide)
+			continue;
+		uint32_t v;
+		if (rom_value(L, g, &v) != 0)
+			continue;       /* an alias of nothing: undefined, listed if wanted */
+		g->state = LG_ABS;
+		g->addr = v;
+		g->rom_set = 1;
+	}
+}
+
+void link_heap(struct link *L, uint32_t size)
+{
+	L->heap_size = size;
+}
+
+uint32_t link_heap_size(const struct link *L, uint32_t *addr)
+{
+	const struct lk_global *g = lk_global((struct link *)L, LINK_HEAP_SYM, 0);
+	if (addr)
+		*addr = g && g->heap && L->placed ? g->addr : 0;
+	return L->heap_size;
+}
+
 void link_want(struct link *L, const char *name, const char *who)
 {
 	struct lk_global *g = lk_global(L, name, 1);
@@ -773,6 +998,8 @@ static int add_object(struct link *L, const char *name, const uint8_t *data, siz
 			if (g->state == LG_PROVIDED) {
 				lk_error(L, "%s: '%s' is a #[c_callback] function of the Mote image and a "
 					 "common symbol here", name, s->name);
+			} else if (g->state == LG_ABS) {
+				/* a symbol file's assignment wins */
 			} else if (g->state == LG_UNDEF || g->state == LG_COMMON ||
 				   (g->state == LG_DEF && g->weak)) {
 				if (g->state != LG_COMMON)
@@ -787,6 +1014,11 @@ static int add_object(struct link *L, const char *name, const uint8_t *data, siz
 			if (s->bind == LK_STB_GLOBAL)
 				lk_error(L, "%s: '%s' is defined here and by a #[c_callback] function of the "
 					 "Mote image", name, s->name);
+		} else if (g->state == LG_ABS) {
+			/* a symbol file's assignment wins (docs/link.md §11); the map
+			 * says whose definition it replaced */
+			if (!g->obj)
+				g->obj = o;
 		} else if (s->bind == LK_STB_WEAK) {
 			if (g->state == LG_UNDEF) {
 				g->state = LG_DEF;
@@ -877,9 +1109,10 @@ int link_resolve(struct link *L)
 {
 	if (L->errors)
 		return -1;
+	apply_symbols(L, 0);
 	/* the objects named, whole, in the order given */
 	for (uint32_t i = 0; i < L->nin; i++)
-		if (!L->in[i].archive)
+		if (!L->in[i].archive && !L->in[i].symbols)
 			add_object(L, L->in[i].name, L->in[i].data, L->in[i].size);
 	/* the archive walk, to a fixed point over all the archives: a member is
 	 * linked when it defines a symbol something linked references and
@@ -889,7 +1122,7 @@ int link_resolve(struct link *L)
 		for (uint32_t i = 0; i < L->nin && !L->errors; i++) {
 			struct lk_input *in = &L->in[i];
 			if (!in->archive)
-				continue;
+				continue;   /* an object, or a symbol file */
 			for (uint32_t k = 0; k < L->nglobals && !L->errors; k++) {
 				const struct lk_global *g = L->globals[k];
 				if (g->state != LG_UNDEF || !g->strong_ref)
@@ -909,6 +1142,26 @@ int link_resolve(struct link *L)
 	}
 	if (L->errors)
 		return -1;
+	apply_symbols(L, 1);
+	if (L->heap_size) {
+		/* the [c] blob_heap: a common symbol of its own (docs/link.md §12) */
+		struct lk_global *g = lk_global(L, LINK_HEAP_SYM, 1);
+		struct lk_global *e = lk_global(L, LINK_HEAP_SIZE_SYM, 1);
+		if (!g || !e)
+			return -1;
+		if (g->state != LG_UNDEF || e->state != LG_UNDEF) {
+			lk_error(L, "'%s' is a symbol of the [c] blob_heap, and something else in the link "
+				 "defines it too",
+				 g->state != LG_UNDEF ? LINK_HEAP_SYM : LINK_HEAP_SIZE_SYM);
+			return -1;
+		}
+		g->state = LG_COMMON;
+		g->heap = 1;
+		g->size = L->heap_size;
+		g->align = 16;
+		e->state = LG_ABS;
+		e->addr = L->heap_size;
+	}
 	report_unresolved(L);
 	for (uint32_t i = 0; i < L->nobjs; i++) {
 		struct lk_obj *o = L->objs[i];
@@ -1015,6 +1268,13 @@ int lk_sym_value(struct link *L, struct lk_obj *o, uint32_t k, uint32_t *addr, i
 	} else if (g && g->state == LG_COMMON) {
 		*addr = g->addr;
 		return 0;
+	} else if (g && g->state == LG_ABS) {
+		*addr = g->addr;
+		if (L->isa == LINK_THUMB) {
+			*thumb = (int)(g->addr & 1);
+			*addr &= ~1u;
+		}
+		return 0;
 	} else if (g && g->state == LG_PROVIDED) {
 		if (!g->defined) {
 			lk_error(L, "'%s' is provided by the Mote image, which gave it no address", g->name);
@@ -1100,9 +1360,9 @@ const uint8_t *link_bytes(const struct link *L, int region)
 int link_symbol(const struct link *L, const char *name, uint32_t *addr)
 {
 	struct lk_global *g = lk_global((struct link *)L, name, 0);
-	if (!g || (g->state != LG_DEF && g->state != LG_COMMON) || !L->placed)
+	if (!g || (g->state != LG_DEF && g->state != LG_COMMON && g->state != LG_ABS) || !L->placed)
 		return -1;
-	if (g->state == LG_COMMON) {
+	if (g->state == LG_COMMON || g->state == LG_ABS) {
 		*addr = g->addr;
 		return 0;
 	}

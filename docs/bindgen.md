@@ -295,7 +295,12 @@ src/module.c) runs the generator while it loads the program:
 2. The ABI is the part's: `--target`, else `[target] device`, whose
    manifest's `arch` names it (docs/cparse.md §4.1, read from the
    manifest's text as the driver reads the part's family); without a
-   part, `ilp32`.
+   part, `ilp32`. The module is generated in the load of the program for
+   the part's family (the one its manifest's `FAMILY` states, the ESP
+   parts' "esp", else arm for any part that is not an AVR, docs/manifest.md
+   §19); a load for another family, which the driver repeats, generates
+   nothing (`test/blob_osi/bindgen/`: on an ESP part the module was left
+   empty before task 60).
 3. The module is the generator's text, parsed as the file `bindgen:PATH`
    (the header's path), named `c.SEG…`: `use c.fixture` binds `fixture`.
    It is generated once per program, however many files use it.

@@ -17,8 +17,9 @@
 
 /* The keys of [c] whose files are declared blobs: `blobs` (images flashed
  * as they are, docs/esp.md §6), and `archives` and `objects` (C code the
- * linker reads, docs/link.md §8). */
-static const char *const blob_keys[] = {"blobs", "archives", "objects"};
+ * linker reads, docs/link.md §8), and `symbols` (the symbol files it
+ * reads, docs/link.md §11). */
+static const char *const blob_keys[] = {"blobs", "archives", "objects", "symbols"};
 
 /* Which of blob_keys s starts with, followed by blanks or '=': its
  * length, or 0. */

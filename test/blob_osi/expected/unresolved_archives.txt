@@ -1,0 +1,141 @@
+--- stderr
+mote: error: 137 undefined symbols in the C objects linked:
+  BasePoint_x_256: wanted by libbtdm_app.a(ecc_p256.o)
+  BasePoint_y_256: wanted by libbtdm_app.a(ecc_p256.o)
+  DebugE256PublicKey_x: wanted by libbtdm_app.a(ecc_p256.o)
+  DebugE256PublicKey_y: wanted by libbtdm_app.a(ecc_p256.o)
+  DebugE256SecretKey: wanted by libbtdm_app.a(ecc_p256.o)
+  ECC_4Win_Look_up_table: wanted by libbtdm_app.a(ecc_p256.o)
+  LLM_AA_CT1: wanted by libbtdm_app.a(lld.o)
+  LLM_AA_CT2: wanted by libbtdm_app.a(lld.o)
+  TASK_DESC_LLC: wanted by libbtdm_app.a(llc.o)
+  TASK_DESC_LLM: wanted by libbtdm_app.a(llm.o)
+  TASK_DESC_VSHCI: wanted by libbtdm_app.a(vshci.o)
+  __clzsi2: wanted by libbtdm_app.a(ke_event.o), libbtdm_app.a(sch_slice.o)
+  __divdf3: wanted by libphy.a(phy_analog_cal.o)
+  __divdi3: wanted by libphy.a(phy_rx_cal.o)
+  __fixdfsi: wanted by libphy.a(phy_analog_cal.o)
+  __floatsidf: wanted by libphy.a(phy_analog_cal.o)
+  __popcountsi2: wanted by libbtdm_app.a(lld_adv.o), libbtdm_app.a(rf_coexist_hook.o)
+  __subdf3: wanted by libphy.a(phy_analog_cal.o)
+  aa_gen: wanted by libbtdm_app.a(lld.o)
+  adv_evt_prop2type: wanted by libbtdm_app.a(llm_scan.o)
+  adv_evt_type2prop: wanted by libbtdm_app.a(llm_adv.o)
+  aes_cmac_zero: wanted by libbtdm_app.a(aes_s1.o), libbtdm_app.a(aes_cmac.o)
+  aes_env: wanted by libbtdm_app.a(aes.o)
+  aes_k2_salt: wanted by libbtdm_app.a(aes_k2.o)
+  aes_k3_salt: wanted by libbtdm_app.a(aes_k3.o)
+  aes_k4_salt: wanted by libbtdm_app.a(aes_k4.o)
+  bigHexP256: wanted by libbtdm_app.a(ecc_p256.o)
+  bt_rf_coex_cfg_cb: wanted by libbtdm_app.a(rf_coexist.o)
+  bt_rf_coex_cfg_p: wanted by libbtdm_app.a(lld_adv.o), libbtdm_app.a(lld_scan.o), libbtdm_app.a(lld_con.o), libbtdm_app.a(rf_coexist.o) and 3 more
+  bt_rf_coex_get_dft_cfg: wanted by libbtdm_app.a(rf_coexist.o)
+  bt_rf_coex_hooks_p: wanted by libbtdm_app.a(arch_main.o), libbtdm_app.a(llm_scan.o), libbtdm_app.a(llm.o), libbtdm_app.a(llm_adv.o) and 3 more
+  btdm_env_p: wanted by libbtdm_app.a(arch_main.o), libbtdm_app.a(vhci.o), libbtdm_app.a(rwip.o)
+  btdm_pwr_state: wanted by libbtdm_app.a(arch_main.o), libbtdm_app.a(rwip.o), libbtdm_app.a(rwip_driver.o)
+  btdm_slp_err: wanted by libbtdm_app.a(rwip_driver.o)
+  byte_tx_time: wanted by libbtdm_app.a(lld_con.o)
+  co_default_bdaddr: wanted by libbtdm_app.a(llm.o)
+  co_null_bdaddr: wanted by libbtdm_app.a(llm_scan.o), libbtdm_app.a(llm_hci.o), libbtdm_app.a(llm_adv.o), libbtdm_app.a(llm_init.o)
+  co_phy_mask_to_value: wanted by libbtdm_app.a(llc_phy_upd.o)
+  co_phy_to_rate: wanted by libbtdm_app.a(llc_phy_upd.o)
+  co_phy_value_to_mask: wanted by libbtdm_app.a(llc_phy_upd.o)
+  co_rate_to_phy: wanted by libbtdm_app.a(llm_scan.o), libbtdm_app.a(lld_init.o), libbtdm_app.a(llc.o)
+  co_sca2ppm: wanted by libbtdm_app.a(lld_con.o), libbtdm_app.a(lld_sync.o)
+  coef_B: wanted by libbtdm_app.a(ecc_p256.o)
+  connect_req_dur_tab: wanted by libbtdm_app.a(lld_con.o)
+  ecc_Jacobian_InfinityPoint256: wanted by libbtdm_app.a(ecc_p256.o)
+  ecc_env: wanted by libbtdm_app.a(ecc_p256.o)
+  em_base_reg_lut: wanted by libbtdm_app.a(emi.o)
+  esp_handler: wanted by libbtdm_app.a(vshci_task.o)
+  esp_vendor_cmd: wanted by libbtdm_app.a(hci_msg.o)
+  ets_delay_us: wanted by libbtdm_app.a(bt_rw_v9.o), libphy.a(phy_track.o), libphy.a(phy_reg.o), libphy.a(phy_hw_freq.o) and 7 more
+  ets_printf: wanted by libbtdm_app.a(osi.o), libbtdm_app.a(arch_main.o), libbtdm_app.a(vhci.o), libbtdm_app.a(rwip.o) and 23 more
+  fixed_tx_time: wanted by libbtdm_app.a(lld_con.o)
+  g_adv_delay_dis: wanted by libbtdm_app.a(lld_adv.o), libbtdm_app.a(llm.o)
+  g_bt_plf_log_level: wanted by libbtdm_app.a(osi.o), libbtdm_app.a(arch_main.o), libbtdm_app.a(vhci.o), libbtdm_app.a(rwip.o) and 23 more
+  g_conflict_elt: wanted by libbtdm_app.a(sch_plan.o)
+  g_eif_api: wanted by libbtdm_app.a(arch_main.o)
+  g_event_empty: wanted by libbtdm_app.a(lld_con.o)
+  g_max_evt_env: wanted by libbtdm_app.a(lld_con.o)
+  g_misc_state: wanted by libbtdm_app.a(misc.o)
+  g_rma_rule_db: wanted by libbtdm_app.a(rf_multi_antena.o)
+  g_rtp_rule_db: wanted by libbtdm_app.a(rf_txpwr.o)
+  g_rw_controller_task_handle: wanted by libbtdm_app.a(arch_main.o)
+  g_rw_init_sem: wanted by libbtdm_app.a(arch_main.o)
+  g_rw_schd_queue: wanted by libbtdm_app.a(arch_main.o), libbtdm_app.a(task.o)
+  g_scan_forever: wanted by libbtdm_app.a(lld_scan.o), libbtdm_app.a(llm.o)
+  g_time_msb: wanted by libbtdm_app.a(sch_plan.o)
+  gpio_matrix_out: wanted by libbtdm_app.a(arch_main.o)
+  h4tl_env: wanted by libbtdm_app.a(h4tl.o)
+  hci_cmd_desc_root_tab: wanted by libbtdm_app.a(hci_msg.o)
+  hci_env: wanted by libbtdm_app.a(hci_tl.o), libbtdm_app.a(hci.o), libbtdm_app.a(hci_fc.o)
+  hci_ext_host: wanted by libbtdm_app.a(hci.o)
+  hci_fc_env: wanted by libbtdm_app.a(hci_fc.o)
+  hci_rsvd_evt_msk: wanted by libbtdm_app.a(hci.o)
+  hci_tl_env: wanted by libbtdm_app.a(hci_tl.o)
+  ke_env: wanted by libbtdm_app.a(ke_timer.o), libbtdm_app.a(ke_msg.o), libbtdm_app.a(ke_mem.o), libbtdm_app.a(ke.o) and 1 more
+  ke_event_env: wanted by libbtdm_app.a(ke_event.o)
+  ke_task_env: wanted by libbtdm_app.a(ke_task.o)
+  llc_env: wanted by libbtdm_app.a(llc_disconnect.o), libbtdm_app.a(llc_encrypt.o), libbtdm_app.a(llc_feat_exch.o), libbtdm_app.a(llc_llcp.o) and 8 more
+  lld_adv_env: wanted by libbtdm_app.a(lld_adv.o)
+  lld_aux_phy_to_rate: wanted by libbtdm_app.a(lld.o)
+  lld_con_env: wanted by libbtdm_app.a(lld_con.o)
+  lld_exp_sync_pos_tab: wanted by libbtdm_app.a(lld_adv.o), libbtdm_app.a(lld.o), libbtdm_app.a(lld_scan.o), libbtdm_app.a(lld_con.o) and 2 more
+  lld_init_env: wanted by libbtdm_app.a(lld_init.o)
+  lld_init_max_aux_dur_tab: wanted by libbtdm_app.a(lld_init.o)
+  lld_per_adv_env: wanted by libbtdm_app.a(lld_per_adv.o)
+  lld_rpa_renew_env: wanted by libbtdm_app.a(lld.o)
+  lld_scan_env: wanted by libbtdm_app.a(lld_scan.o)
+  lld_scan_map_legacy_pdu_to_evt_type: wanted by libbtdm_app.a(lld_scan.o)
+  lld_scan_max_aux_dur_tab: wanted by libbtdm_app.a(lld_scan.o)
+  lld_scan_sync_env: wanted by libbtdm_app.a(lld_scan.o)
+  lld_sync_env: wanted by libbtdm_app.a(lld_sync.o)
+  lld_sync_max_aux_dur_tab: wanted by libbtdm_app.a(lld_sync.o)
+  lld_test_env: wanted by libbtdm_app.a(lld_test.o)
+  llm_le_adv_flow_env: wanted by libbtdm_app.a(llm_scan.o)
+  llm_local_le_feats: wanted by libbtdm_app.a(llm.o)
+  llm_local_supp_cmds: wanted by libbtdm_app.a(llm_hci.o)
+  maxSecretKey_256: wanted by libbtdm_app.a(ecc_p256.o)
+  max_data_tx_time: wanted by libbtdm_app.a(lld_con.o)
+  memcmp: wanted by libbtdm_app.a(lld.o), libbtdm_app.a(lld_scan.o), libbtdm_app.a(llm_scan.o), libbtdm_app.a(llm_hci.o) and 7 more
+  memcpy: wanted by libbtdm_app.a(arch_main.o), libbtdm_app.a(lld_adv.o), libbtdm_app.a(lld.o), libbtdm_app.a(lld_scan.o) and 43 more
+  memmove: wanted by libbtdm_app.a(co_utils.o)
+  memset: wanted by libbtdm_app.a(arch_main.o), libbtdm_app.a(vhci.o), libbtdm_app.a(lld_adv.o), libbtdm_app.a(lld.o) and 30 more
+  one_bits: wanted by libbtdm_app.a(lld_adv.o), libbtdm_app.a(llm_init.o), libbtdm_app.a(co_utils.o), libbtdm_app.a(llc_phy_upd.o)
+  p_ble_util_buf_env: wanted by libbtdm_app.a(ble_util_buf.o)
+  p_lld_env: wanted by libbtdm_app.a(lld_adv.o), libbtdm_app.a(lld.o), libbtdm_app.a(lld_scan.o), libbtdm_app.a(lld_con.o) and 3 more
+  p_llm_env: wanted by libbtdm_app.a(llm_scan.o), libbtdm_app.a(llm_hci.o), libbtdm_app.a(llm.o), libbtdm_app.a(llm_adv.o) and 2 more
+  phy_enter_critical: wanted by libphy.a(phy_track.o)
+  phy_exit_critical: wanted by libphy.a(phy_track.o)
+  phy_get_romfuncs: wanted by libphy.a(phy_init.o)
+  phy_printf: wanted by libphy.a(phy_track.o), libphy.a(phy_tx_gain.o), libphy.a(phy_debug.o), libphy.a(phy_tx_cal.o) and 5 more
+  privacy_en: wanted by libbtdm_app.a(lld.o), libbtdm_app.a(llm.o)
+  r_h4tl_eif_p: wanted by libbtdm_app.a(arch_main.o), libbtdm_app.a(eif.o)
+  r_hli_funcs_p: wanted by libbtdm_app.a(rwip.o), libbtdm_app.a(hl_itf.o), libbtdm_app.a(h4tl.o), libbtdm_app.a(hci.o)
+  r_ip_funcs_p: wanted by libbtdm_app.a(arch_main.o), libbtdm_app.a(vhci.o), libbtdm_app.a(rwip.o), libbtdm_app.a(intc.o) and 42 more
+  r_modules_funcs_p: wanted by libbtdm_app.a(arch_main.o), libbtdm_app.a(rwip.o), libbtdm_app.a(lld_adv.o), libbtdm_app.a(lld.o) and 60 more
+  r_osi_funcs_p: wanted by libbtdm_app.a(osi.o), libbtdm_app.a(arch_main.o), libbtdm_app.a(vhci.o), libbtdm_app.a(rwip.o) and 34 more
+  r_plf_funcs_p: wanted by libbtdm_app.a(arch_main.o), libbtdm_app.a(vhci.o), libbtdm_app.a(rwip.o), libbtdm_app.a(intc.o) and 64 more
+  rw_sleep_enable: wanted by libbtdm_app.a(sdk_config.o)
+  rwble_env: wanted by libbtdm_app.a(rwble.o)
+  rwip_coex_cfg: wanted by libbtdm_app.a(lld_adv.o), libbtdm_app.a(lld_scan.o), libbtdm_app.a(lld_con.o), libbtdm_app.a(lld_sync.o) and 2 more
+  rwip_env: wanted by libbtdm_app.a(rwip.o), libbtdm_app.a(rwip_driver.o)
+  rwip_param: wanted by libbtdm_app.a(rwip.o), libbtdm_app.a(lld.o), libbtdm_app.a(llm_hci.o), libbtdm_app.a(llm.o) and 3 more
+  rwip_priority: wanted by libbtdm_app.a(lld_adv.o), libbtdm_app.a(lld.o), libbtdm_app.a(lld_scan.o), libbtdm_app.a(lld_con.o) and 4 more
+  rwip_prog_delay: wanted by libbtdm_app.a(lld.o), libbtdm_app.a(lld_scan.o), libbtdm_app.a(lld_con.o), libbtdm_app.a(rwip_driver.o) and 4 more
+  rwip_rf: wanted by libbtdm_app.a(rwip.o), libbtdm_app.a(lld_adv.o), libbtdm_app.a(lld_scan.o), libbtdm_app.a(llm_hci.o) and 9 more
+  sch_alarm_env: wanted by libbtdm_app.a(sch_alarm.o)
+  sch_arb_env: wanted by libbtdm_app.a(sch_arb.o)
+  sch_plan_env: wanted by libbtdm_app.a(sch_plan.o)
+  sch_prog_env: wanted by libbtdm_app.a(sch_prog.o)
+  sch_slice_env: wanted by libbtdm_app.a(sch_slice.o)
+  sch_slice_params: wanted by libbtdm_app.a(lld_adv.o), libbtdm_app.a(lld_scan.o), libbtdm_app.a(lld_init.o), libbtdm_app.a(sch_slice.o)
+  sdk_cfg_priv_opts: wanted by libbtdm_app.a(arch_main.o), libbtdm_app.a(lld_adv.o), libbtdm_app.a(lld.o), libbtdm_app.a(lld_scan.o) and 20 more
+  sprintf: wanted by libphy.a(phy_debug.o)
+  strlen: wanted by libbtdm_app.a(vshci_task.o)
+  unloaded_area: wanted by libbtdm_app.a(arch_main.o)
+  veryBigHexP256: wanted by libbtdm_app.a(ecc_p256.o)
+  vhci_env_p: wanted by libbtdm_app.a(vhci.o)
+1 error generated.
+--- exit 1

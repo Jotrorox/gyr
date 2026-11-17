@@ -64,6 +64,10 @@ in that task's spec.
    bootloader (tasks 57 and 58, docs/esp.md §6, `vendor/esp32c3/README.md`):
    `[c] blobs`, `[[blob]]` entries, and AGENTS.md's "libc only" says that
    it is about the compiler's own code. The archives are tasks 60 and 64's.
+   Done for BLE in task 60 (docs/blob_osi.md §2, `vendor/esp32c3/README.md`,
+   `fetch.sh`): `libbtdm_app.a`, `libphy.a`, `libbtbb.a` of ESP-IDF
+   v5.4.1 and the mask ROM's symbol files (`[c] symbols`, docs/link.md
+   §11), 1.6 MB; `libcoexist.a` and the Wi-Fi archives stay task 64's.
 
 ## 3. Phase 2's evidence that is still a board away
 

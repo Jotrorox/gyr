@@ -129,6 +129,14 @@ static int add_file(struct c_cfg *c, const char *v, span sp)
 	return 0;
 }
 
+static int add_symbols(struct c_cfg *c, const char *v, span sp)
+{
+	if (add_file(c, v, sp) != 0)
+		return -1;
+	c->files[c->nfiles - 1].symbols = 1;
+	return 0;
+}
+
 static int add_ram(struct c_cfg *c, const char *v, span sp)
 {
 	if (c->nram == CFG_MAX_C_RAM || strlen(v) >= sizeof c->ram[0]) {
@@ -183,9 +191,12 @@ int cabi_config(struct program *p)
 		span ksp = {t.file, ka, kb};
 		if (!strcmp(key, "archives") || !strcmp(key, "objects")) {
 			bad |= str_list(&t, ksp, key, add_file, c) != 0;
+		} else if (!strcmp(key, "symbols")) {
+			bad |= str_list(&t, ksp, key, add_symbols, c) != 0;
 		} else if (!strcmp(key, "ram_sections")) {
 			bad |= str_list(&t, ksp, key, add_ram, c) != 0;
-		} else if (!strcmp(key, "stack_bound")) {
+		} else if (!strcmp(key, "stack_bound") || !strcmp(key, "blob_heap")) {
+			int heap = key[0] == 'b';
 			char v[64];
 			uint64_t n = 0;
 			int ok;
@@ -198,9 +209,15 @@ int cabi_config(struct program *p)
 				ok = t.i > a;
 			}
 			if (!ok || n == 0 || n > (1u << 30)) {
-				error_at(ksp, "[c] stack_bound is the stack a C call may use, in bytes or as a "
-					 "size: stack_bound = \"2 KB\"");
+				if (heap)
+					error_at(ksp, "[c] blob_heap is the heap the C objects allocate from, in "
+						 "bytes or as a size: blob_heap = \"48 KB\"");
+				else
+					error_at(ksp, "[c] stack_bound is the stack a C call may use, in bytes or "
+						 "as a size: stack_bound = \"2 KB\"");
 				bad = 1;
+			} else if (heap) {
+				c->blob_heap = (uint32_t)n;
 			} else {
 				c->stack_bound = (uint32_t)n;
 			}
@@ -231,7 +248,7 @@ uint32_t cabi_stack_bound(const struct program *p, const struct ir_func *f)
 
 int cabi_uses_c(const struct ir_program *ir)
 {
-	if (ir->p->c && ir->p->c->nfiles)
+	if (ir->p->c && (ir->p->c->nfiles || ir->p->c->blob_heap))
 		return 1;
 	for (uint32_t i = 0; i < ir->nfuncs; i++)
 		if (ir->funcs[i]->flags & IRF_EXTERN)
@@ -296,8 +313,13 @@ struct link *cabi_link(const struct ir_program *ir, arena *a, int isa, int sub, 
 	for (uint32_t k = 0; p->c && k < p->c->nfiles; k++) {
 		char path[4400];
 		cabi_path(p, k, path, sizeof path);
-		link_add_file(L, path);
+		if (p->c->files[k].symbols)
+			link_add_symbols(L, path);
+		else
+			link_add_file(L, path);
 	}
+	if (p->c && p->c->blob_heap)
+		link_heap(L, p->c->blob_heap);
 	struct provide *P = arena_alloc(a, sizeof *P);
 	P->L = L;
 	each_callback(p, provide, P);
@@ -604,11 +626,22 @@ static void count_callback(void *ctx, struct node *fn)
 	++*(uint32_t *)ctx;
 }
 
+/* The [c] blob_heap's line (docs/link.md §12). */
+static void print_heap(const struct link *L, FILE *out)
+{
+	uint32_t addr = 0, n = L ? link_heap_size(L, &addr) : 0;
+	if (n)
+		fprintf(out, "blob heap ([c] blob_heap): %u bytes of bss at 0x%08x, for the C objects alone\n", n,
+			addr);
+}
+
 void cabi_print_size(const struct link *L, FILE *out)
 {
 	uint32_t n = L ? link_nobjects(L) : 0;
-	if (!n)
+	if (!n) {
+		print_heap(L, out);
 		return;
+	}
 	uint32_t tot[LINK__NREGIONS] = {0};
 	for (uint32_t i = 0; i < n; i++) {
 		struct link_object_info o;
@@ -624,6 +657,7 @@ void cabi_print_size(const struct link *L, FILE *out)
 		fprintf(out, "  %-32s %6u flash %6u data %6u bss\n", o.name, o.size[LINK_FLASH],
 			o.size[LINK_DATA], o.size[LINK_BSS]);
 	}
+	print_heap(L, out);
 }
 
 void cabi_print_unsafe(const struct program *p, const struct ir_program *ir, const struct link *L,
@@ -698,8 +732,10 @@ void cabi_print_unsafe(const struct program *p, const struct ir_program *ir, con
 		}
 	fprintf(out, "  %u in all\n", w.ncross);
 	/* 4. what was linked */
-	if (L && link_nobjects(L))
+	if (L && link_nobjects(L)) {
 		cabi_print_size(L, out);
-	else
+	} else {
 		fprintf(out, "linked C objects: 0\n");
+		print_heap(L, out);
+	}
 }

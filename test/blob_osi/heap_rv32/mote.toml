@@ -1,0 +1,13 @@
+# [c] blob_heap (docs/link.md §12): a heap of 48 KB for the C objects
+# alone, in the link's bss after the objects' own, on its own line of
+# mote size and mote size --unsafe, on an RV32 part: rv32noa, the test
+# part with the ESP32-C3's ISA; the C3 itself is test/blob_osi/link.
+[project]
+name = "blob_heap_rv32"
+
+[target]
+device = "rv32noa"
+
+[c]
+archives = ["../../link/fixtures/rv32imc/libcrc.a"]
+blob_heap = "48 KB"

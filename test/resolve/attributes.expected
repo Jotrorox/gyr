@@ -1,14 +1,14 @@
 --- stderr
-attributes.mt:9:3: error: unknown attribute 'inline'; known attributes are accel, bench, c_callback, checkfree, claim, comptime, dispatch, executor, format, intrinsic, isr, isr_safe, pool, ram, recursive, reset, secure, sense, stack_bound, sync, test, thread, trap and wake
+attributes.mt:9:3: error: unknown attribute 'inline'; known attributes are accel, bench, c_callback, c_leaf, checkfree, claim, comptime, dispatch, executor, format, intrinsic, isr, isr_safe, pool, ram, recursive, reset, secure, sense, stack_bound, sync, test, thread, trap and wake
    9 | #[inline]
      |   ^~~~~~
-attributes.mt:14:3: error: unknown attribute 'thraed'; known attributes are accel, bench, c_callback, checkfree, claim, comptime, dispatch, executor, format, intrinsic, isr, isr_safe, pool, ram, recursive, reset, secure, sense, stack_bound, sync, test, thread, trap and wake
+attributes.mt:14:3: error: unknown attribute 'thraed'; known attributes are accel, bench, c_callback, c_leaf, checkfree, claim, comptime, dispatch, executor, format, intrinsic, isr, isr_safe, pool, ram, recursive, reset, secure, sense, stack_bound, sync, test, thread, trap and wake
   14 | #[thraed]
      |   ^~~~~~
-attributes.mt:19:7: error: unknown attribute 'deprecated'; known attributes are accel, bench, c_callback, checkfree, claim, comptime, dispatch, executor, format, intrinsic, isr, isr_safe, pool, ram, recursive, reset, secure, sense, stack_bound, sync, test, thread, trap and wake
+attributes.mt:19:7: error: unknown attribute 'deprecated'; known attributes are accel, bench, c_callback, c_leaf, checkfree, claim, comptime, dispatch, executor, format, intrinsic, isr, isr_safe, pool, ram, recursive, reset, secure, sense, stack_bound, sync, test, thread, trap and wake
   19 |     #[deprecated]
      |       ^~~~~~~~~~
-attributes.mt:24:3: error: unknown attribute 'section'; known attributes are accel, bench, c_callback, checkfree, claim, comptime, dispatch, executor, format, intrinsic, isr, isr_safe, pool, ram, recursive, reset, secure, sense, stack_bound, sync, test, thread, trap and wake
+attributes.mt:24:3: error: unknown attribute 'section'; known attributes are accel, bench, c_callback, c_leaf, checkfree, claim, comptime, dispatch, executor, format, intrinsic, isr, isr_safe, pool, ram, recursive, reset, secure, sense, stack_bound, sync, test, thread, trap and wake
   24 | #[section(".noinit")]
      |   ^~~~~~~
 4 errors generated.

@@ -1,0 +1,24 @@
+C objects: 2 linked from 2 files
+  alias.ld  273 bytes  4 symbols  sha256 ca3fb362309fa000773715a77ca0967bf1527520af4aee528087b5d439a72131
+  libcrc.a  3612 bytes  sha256 ca19164e9bc142727a312f960508a7781aec6a51b0dfbae392f8ebc8b33de81f
+regions:
+  flash 0x10002000     176 bytes  align 4
+  data  0x20001000       4 bytes  align 4
+  bss   0x20002000      80 bytes  align 16
+libcrc.a(crc32.o)
+  flash 0x10002000      58  .text
+  data  0x20001000       4  .data
+  bss   0x20002000       4  .bss
+libcrc.a(crc32_update_table.o)
+  flash 0x1000203a      54  .text
+  flash 0x10002070      64  .rodata
+symbols:
+  0x10002000  crc32  libcrc.a(crc32.o)
+  0x10002030  crc32_calls  libcrc.a(crc32.o)
+  0x1000203a  crc32_update  libcrc.a(crc32_update_table.o)
+  0x20002000  crc_calls  libcrc.a(crc32.o)
+  0x20001000  crc_seed  libcrc.a(crc32.o)
+  0x20002010  mote_blob_heap  [c] blob_heap, 64 bytes
+  0x00000040  mote_blob_heap_size  [c] blob_heap's size
+  0x40005678  rom_crc  alias.ld
+--- exit 0

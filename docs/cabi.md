@@ -232,6 +232,16 @@ stack of main: 1092 bytes
       8  __umull         8 pushed
 ```
 
+`#[c_leaf]` on an extern function (or its block) says its C code calls
+no `#[c_callback]` fn on the stack it is called on: its stub adds no
+callback below the bound, so a callback that calls such a function is not
+recursion. The blob OS layer's helpers are leaves (`esp_osi_thread`,
+`esp_osi_heap_size`), and so are its two stack switches, whose callbacks
+run on another stack (docs/blob_osi.md §4). The attribute anywhere else,
+or with arguments, is an error (`test/types/ok_c_leaf.mt`,
+`err_c_leaf_place.mt`); `test/blob_osi/size/stack.mt` is the golden of
+its effect.
+
 `mote timing` reports a C call as unbounded (`a C function at ADDR,
 which the analysis cannot follow`): its cycles are not known.
 `#[stack_bound]` anywhere but on an extern function or block is an
@@ -266,8 +276,8 @@ and its stack bound; each callback with where it is passed and which
 objects call it by name (`not in the image` when C is never given it);
 each pointer that crosses, at its call site, into an extern function or
 out of one, and from C into a callback's parameters or out of its
-result; and the linked objects with their bytes (docs/link.md §8). Task
-60's `[c] blob_heap` will add its arena here.
+result; and the linked objects with their bytes (docs/link.md §8),
+then the `[c] blob_heap` on a line of its own (docs/link.md §12).
 
 ## 9. Limits and what is not there yet
 

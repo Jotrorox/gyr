@@ -2178,9 +2178,11 @@ int stack_analyse_thumb(struct thumb_image *img, uint32_t root, int strict)
 		if (si_img->xip_line)
 			data_lines(img, s, si_img->xip_line, d);
 		/* the call of a C function may call every #[c_callback] fn on top
-		 * of the C code's own stack (docs/stack.md §13): a call of each */
+		 * of the C code's own stack (docs/stack.md §13): a call of each;
+		 * none for a #[c_leaf] function */
 		uint32_t ncb = 0;
-		for (uint32_t g = 0; s->kind == THF_CCALL && g < img->nfns; g++)
+		int leaf = s->cfn && (s->cfn->flags & IRF_CLEAF);
+		for (uint32_t g = 0; s->kind == THF_CCALL && !leaf && g < img->nfns; g++)
 			ncb += on_c_call(img, g);
 		struct stack_call *cl = arena_alloc(a, (s->ncalls + ncb + 1) * sizeof *cl);
 		for (uint32_t i = 0; i < s->ncalls; i++)

@@ -1,0 +1,25 @@
+# The ESP32-C3's BLE controller linked behind the blob OS layer
+# (docs/blob_osi.md §2): Espressif's archives, the mask ROM's symbol
+# files, the layer's C half and the 48 KB heap it allocates from.
+[target]
+device = "esp32c3"
+
+[std]
+exec = "full"
+
+[c]
+archives = [
+    "../../../vendor/esp32c3/libbtdm_app.a",
+    "../../../vendor/esp32c3/libphy.a",
+    "../../../vendor/esp32c3/libbtbb.a",
+    "../../../std/hal/arch/riscv/esp_osi/c/libesp_osi.a",
+]
+symbols = [
+    "../../../vendor/esp32c3/rom/esp32c3.rom.ld",
+    "../../../vendor/esp32c3/rom/esp32c3.rom.bt_funcs.ld",
+    "../../../vendor/esp32c3/rom/esp32c3.rom.eco3.ld",
+    "../../../vendor/esp32c3/rom/esp32c3.rom.eco3_bt_funcs.ld",
+    "../../../vendor/esp32c3/rom/esp32c3.rom.libgcc.ld",
+    "../../../vendor/esp32c3/rom/esp32c3.rom.newlib.ld",
+]
+blob_heap = "48 KB"

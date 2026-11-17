@@ -670,7 +670,7 @@ static int c_entries(struct ir_program *ir, int mode, arena *a, struct walk *w, 
 			int rv = m && m->arch && !strncmp(m->arch, "Rv32", 4);
 			struct link *L = m && m->arch && (rv || !strncmp(m->arch, "Arm", 3))
 				? cabi_link(ir, &la, rv ? LINK_RV32 : LINK_THUMB,
-					    rv ? strstr(m->arch, "e") != NULL : !strcmp(m->arch, "ArmV8mMain"),
+					    rv ? m->riscv.isa.e != 0 : !strcmp(m->arch, "ArmV8mMain"),
 					    &failed)
 				: NULL;
 			if (m && m->arch && !strncmp(m->arch, "Avr", 3)) {

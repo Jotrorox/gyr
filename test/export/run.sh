@@ -1,6 +1,7 @@
 #!/bin/sh
 # C-ABI export and mote build --lib (docs/export.md §8), for the RP2040
-# and the RP2350:
+# and the RP2350, and the RV32 test parts rv32full and rv32e (§7; with LLVM's
+# clang, ld.lld, llvm-readelf and llvm-nm in place of the GNU Arm tools):
 #
 #   lib      test/export/crc.mt built with --lib into a temporary directory:
 #            the summary, the header, mote link --dump of the archive and the
@@ -39,6 +40,12 @@ nm=${ARM_NM:-arm-none-eabi-nm}
 have_gcc=0
 command -v "$gcc" > /dev/null 2>&1 && command -v "$readelf" > /dev/null 2>&1 &&
 	command -v "$nm" > /dev/null 2>&1 && have_gcc=1
+LLVM=${LLVM:-/opt/homebrew/opt/llvm/bin}
+LLD=${LLD:-$LLVM/ld.lld}
+[ -x "$LLD" ] || LLD=$(command -v ld.lld 2> /dev/null) || LLD=
+have_llvm=0
+[ -x "$LLVM/clang" ] && [ -x "$LLVM/llvm-readelf" ] && [ -x "$LLVM/llvm-nm" ] &&
+	[ -x "$LLVM/llvm-objcopy" ] && [ -n "$LLD" ] && have_llvm=1
 
 golden() {   # what, got, expected file
 	if [ "${UPDATE:-0}" = 1 ]; then
@@ -69,8 +76,12 @@ region() {   # map, name -> "ADDR SIZE"
 	awk -v r="$2" '$1 == r && $2 ~ /^0x/ { print $2, $3; exit }' "$1"
 }
 
-for part in rp2040 rp2350; do
-	case $part in rp2040) isa=thumb ;; *) isa=thumb2 ;; esac
+for part in rp2040 rp2350 rv32full rv32e; do
+	case $part in rp2040) isa=thumb ;; rp2350) isa=thumb2 ;; *) isa=$part ;; esac
+	case $part in rv32full) isa=rv32 ;; esac
+	top=0x20020000 bound=
+	case $part in rv32*) top=0x20000800 ;; esac
+	[ $part = rv32e ] && bound='stack_bound = 512\n'   # 2 KB of SRAM (docs/cabi.md §7)
 	d=$tmp/$part
 	mkdir -p "$d"
 	# lib: the archive, the header, the dumps
@@ -83,7 +94,15 @@ for part in rp2040 rp2350; do
 			echo "--- mote link --dump libcrc.a"
 			(cd "$d" && "$mote" link --dump libcrc.a)
 			echo "--- shapes.mt: mote build --lib"
-			(cd "$d" && "$mote" build --lib "$E/shapes.mt" --target $part -o shapes.o)
+			shapes=$E/shapes.mt
+			if [ -n "$bound" ]; then   # its C call's bound from a project's [c]
+				mkdir -p "$d/shapes"
+				cp "$E/shapes.mt" "$d/shapes/"
+				printf '[project]\nname = "shapes"\n\n[target]\ndevice = "%s"\n\n[c]\n'"$bound" \
+					$part > "$d/shapes/mote.toml"
+				shapes=$d/shapes/shapes.mt
+			fi
+			(cd "$d" && "$mote" build --lib "$shapes" --target $part -o shapes.o)
 			echo "--- shapes.h"
 			cat "$d/shapes.h"
 			echo "--- mote link --dump shapes.o"
@@ -103,7 +122,7 @@ for part in rp2040 rp2350; do
 	# mote: Mote calls the library through extern "C"
 	mkdir -p "$d/proj/tests"
 	cp "$d/libcrc.a" "$d/proj/"
-	printf '[project]\nname = "calls_lib"\n\n[target]\ndevice = "%s"\n\n[c]\narchives = ["libcrc.a"]\n' \
+	printf '[project]\nname = "calls_lib"\n\n[target]\ndevice = "%s"\n\n[c]\narchives = ["libcrc.a"]\n'"$bound" \
 		$part > "$d/proj/mote.toml"
 	cp "$E/calls_lib.mt.in" "$d/proj/tests/crc.mt"
 	if "$mote" test "$d/proj" > "$d/test.out" 2>&1 < /dev/null; then
@@ -118,7 +137,7 @@ for part in rp2040 rp2350; do
 	# (.data's bytes are in the hex at their RAM address, as a debugger
 	# loads them, so its copy is onto itself)
 	objs="$E/c/$part/start.o $E/c/$part/blink.o $d/libcrc.a"
-	defs="--define __stack_top=0x20020000"
+	defs="--define __stack_top=$top"
 	# shellcheck disable=SC2086
 	"$mote" link --isa $isa --flash 0x10000000 --data 0x20000000 --want reset $defs \
 		--define __data_load=0 --define __data_start=0 --define __data_end=0 \
@@ -132,6 +151,39 @@ for part in rp2040 rp2350; do
 		--define __data_load=$ds --define __data_start=$ds --define __data_end=$de \
 		--define __bss_start=$bs --define __bss_end=$be $objs -o "$d/blink_ml.hex" > /dev/null
 	check_sim "$part C program linked by mote link" "$d/blink_ml.hex" $part
+	# llvm: the RV32 parts' cross compiler, clang and ld.lld, when there is one
+	case $part in rv32*)
+		if [ $have_llvm = 1 ]; then
+			if [ $part = rv32e ]; then march="-march=rv32ec -mabi=ilp32e"; else march="-march=rv32imac -mabi=ilp32"; fi
+			cc="$LLVM/clang --target=riscv32-unknown-elf $march"
+			flags="-Os -ffreestanding -nostdlib -fno-builtin -Wall -Wextra -Werror -DRV32"
+			# shellcheck disable=SC2086
+			(cd "$d" && $cc $flags -I. -c "$E/c/blink.c" -o blink_cc.o &&
+				$cc -c "$E/c/start.rv32.S" -o start_cc.o &&
+				"$LLD" -T "$E/c/rv32.ld" -o blink.elf start_cc.o blink_cc.o libcrc.a &&
+				"$LLVM/llvm-objcopy" -O ihex blink.elf blink_cc.hex)
+			check_sim "$part C program compiled by clang and linked by ld.lld" "$d/blink_cc.hex" $part
+			hflags="-std=c11 -fsyntax-only -pedantic -ffreestanding -Wall -Wextra -Werror"
+			# shellcheck disable=SC2086
+			if (cd "$d" && $cc $hflags -x c crc.h && $cc $hflags -x c shapes.h &&
+				$cc -nostdinc++ -ffreestanding -fsyntax-only -Wall -Wextra -Werror -x c++ shapes.h); then
+				echo "ok    $part headers compile as C11 and C++"
+			else
+				echo "FAIL  $part headers compile as C11 and C++" >&2
+				fail=1
+			fi
+			(cd "$d" && {
+				"$LLVM/llvm-readelf" -h -S -s -r libcrc.a shapes.o
+				echo "--- nm"
+				"$LLVM/llvm-nm" libcrc.a
+			}) > "$d/readelf.txt" 2>&1
+			golden "$part llvm-readelf and llvm-nm" "$d/readelf.txt" "$E/expected/$part.readelf.txt"
+		else
+			echo "skip  $part llvm: no clang, ld.lld, llvm-readelf and llvm-nm in $LLVM (docs/export.md §8)"
+		fi
+		echo "skip  $part test/hw/export.sh: no RV32 board in the script yet (docs/export.md §7)"
+		continue
+	esac
 	# gcc: the system cross compiler, when there is one
 	if [ $have_gcc = 1 ]; then
 		if [ $part = rp2040 ]; then

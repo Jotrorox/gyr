@@ -6,6 +6,8 @@
 
 #include "rv32_impl.h"
 #include "diag.h"
+#include "guard.h"
+#include "stacks.h"
 
 #include <assert.h>
 #include <string.h>
@@ -113,6 +115,10 @@ void rv_emit_init(struct thumb *T, struct thumb_fn *init)
 		R->irq_frame = R->e ? 48 : 80;
 		rv_la(T, T0, R->irq_sym, 0);
 		rv_csr(T, RV_CSRRW, X_ZERO, T0, RV_CSR_MTVEC, 0);
+	} else if (T->guard) {
+		/* the guards' handler takes every exception (docs/security.md §10) */
+		rv_la(T, T0, R->guard_sym, 0);
+		rv_csr(T, RV_CSRRW, X_ZERO, T0, RV_CSR_MTVEC, 0);
 	}
 	if (img->data_size) {
 		uint32_t n = img->data_size / 4;
@@ -147,6 +153,8 @@ void rv_emit_init(struct thumb *T, struct thumb_fn *init)
 		copy_loop(T, 1, 1);
 		T->ram_loop = T->cur->nmi - 1;
 	}
+	if (T->guard)   /* once .data, .bss and .ramtext are in place (docs/security.md §10) */
+		rv_call(T, R->pmp_sym);
 	if (T->boot_record) {
 		/* the trap word: a trap of this boot's reset gets bit 15; anything
 		 * else becomes 1, power-on (docs/rv32.md §7) */
@@ -656,6 +664,39 @@ static void emit_trap(struct thumb *T)
 	rv_j(T, hang);
 }
 
+/* A library's __trap (docs/rv32.md §15, docs/export.md §5): the code in
+ * a0, the faulting jal's address in a1, a call of mote_trap through
+ * __trap_hook (auipc t0 ; addi t0 ; jalr zero, 0(t0): the pair is
+ * relocated against the global symbol, so a C definition wins), then the
+ * reset. mote_trap's own definition, weak in the object, returns. */
+static void emit_trap_lib(struct thumb *T)
+{
+	struct thumb_fn *self = T->cur;
+	struct thumb_fn *hook = thumb_part(T, "mote_trap", THF_RUNTIME);
+	uint32_t hi = thumb_part_index(T, hook);
+	struct thumb_fn *ven = thumb_part(T, "__trap_hook", THF_RUNTIME);
+	uint32_t vsym = thumb_sym(T, TS_FN, thumb_part_index(T, ven));
+	T->img->trap_hook = hi;
+	hook->vector = ven->vector = -1;
+	T->cur = self;
+	uint32_t hang = thumb_label(T);
+	E(RV_ADDI, A1, X_RA, 0, -4);            /* the jal that called the stub */
+	rv_call(T, vsym);
+	if (T->m->rvhal.reset_reg) {
+		rv_li(T, T0, T->m->rvhal.reset_reg);
+		rv_li(T, T1, T->m->rvhal.reset_value);
+		E(RV_SW, 0, T0, T1, 0);
+	}
+	rv_place(T, hang);
+	rv_j(T, hang);
+	T->cur = ven;
+	rv_la(T, T0, thumb_sym(T, TS_HOOK, hi), 0);
+	E(RV_JALR, X_ZERO, T0, 0, 0);
+	T->cur = hook;
+	E(RV_JALR, X_ZERO, X_RA, 0, 0);
+	T->cur = self;
+}
+
 /* The trap entry (docs/rv32.md §4): the caller-saved registers and the
  * code generator's gp and tp on the stack; then, for the external
  * interrupt, Xh3irq's loop: meinext names the next request to serve, four
@@ -670,6 +711,15 @@ static void emit_irq(struct thumb *T, struct thumb_fn *fn)
 					X_A6, X_A7, X_T3, X_T4, X_T5, X_T6};
 	uint32_t ns = R->e ? 12 : 18, F = R->irq_frame;
 	uint32_t loop = thumb_label(T), out = thumb_label(T), table = thumb_label(T), bad = thumb_label(T);
+	uint32_t exc = thumb_label(T);
+	if (T->guard) {
+		/* an exception goes to the guards' handler before the stack is
+		 * touched: on a stack overflow sp is in the guard (docs/security.md §10) */
+		rv_csr(T, RV_CSRRW, X_ZERO, T0, RV_CSR_MSCRATCH, 0);
+		rv_csr(T, RV_CSRRS, T0, X_ZERO, RV_CSR_MCAUSE, 0);
+		rv_b(T, RV_BGE, T0, X_ZERO, exc);
+		rv_csr(T, RV_CSRRS, T0, X_ZERO, RV_CSR_MSCRATCH, 0);
+	}
 	E(RV_ADDI, X_SP, X_SP, 0, -(int32_t)F);
 	for (uint32_t k = 0; k < ns; k++)
 		E(RV_SW, 0, X_SP, saved[k], 4 * k);
@@ -696,6 +746,11 @@ static void emit_irq(struct thumb *T, struct thumb_fn *fn)
 	rv_place(T, bad);
 	E(RV_EBREAK, 0, 0, 0, 0);
 	rv_j(T, bad);
+	if (T->guard) {
+		rv_place(T, exc);
+		rv_csr(T, RV_CSRRS, T0, X_ZERO, RV_CSR_MSCRATCH, 0);
+		rv_jsym(T, R->guard_sym);
+	}
 	/* the jump table: entry n is external interrupt n's handler; it ends
 	 * at the last one bound (an interrupt the program does not bind is
 	 * one it cannot enable: the enable words are checked, §4), or holds
@@ -740,6 +795,266 @@ static void emit_irq(struct thumb *T, struct thumb_fn *fn)
 	(void)fn;
 }
 
+/* ---- the guards (docs/security.md §10) ------------------------------------------------ */
+
+int rv_guard_table(struct thumb *T)
+{
+	struct thumb_image *img = T->img;
+	const struct manifest *m = T->m;
+	struct rv32 *R = T->rvx;
+	struct guard_layout l;
+	memset(&l, 0, sizeof l);
+	l.part = m->name;
+	l.granule = T->guard;
+	l.stack_guard = R->stack_guard;
+	l.flash_start = m->flash.start;
+	l.flash_size = m->flash.size;
+	l.rom_start = m->protect.rom_start;
+	l.rom_size = m->protect.rom_size;
+	l.ram_start = m->sram.start;
+	l.ram_size = m->sram.size;
+	l.io_start = m->io_base;
+	l.io_end = m->io_end;
+	l.statics_end = img->bss_start + img->bss_size;
+	if (T->has_ram) {
+		/* before layout the code in SRAM counts as one granule */
+		l.ramtext_start = img->ramtext_start;
+		l.ramtext_size = img->ramtext_size ? img->ramtext_size : T->guard;
+		l.statics_end = l.ramtext_start + l.ramtext_size;
+	}
+	l.cores[0].top = img->stack_top;   /* one hart: core blocks are not supported (docs/rv32.md §10) */
+	l.ncores = 1;
+	const struct ds_info *ds = T->p->stacks;
+	if (ds && ds->has_region && ds->guard && T->ir->ds_region)
+		for (uint32_t i = 0; i < img->nstatics; i++)
+			if (img->statics[i].ir == T->ir->ds_region)
+				for (uint32_t k = 0; k < ds->ns && l.ndata < GUARD_MAX_DATA; k++) {
+					l.data[l.ndata].stack = (uint8_t)k;
+					l.data[l.ndata++].at = img->statics[i].addr + ds->s[k].guard_at;
+				}
+	if (!img->guard) {
+		img->guard = arena_alloc(T->a, sizeof *img->guard);
+		img->guard_pmp = arena_alloc(T->a, sizeof *img->guard_pmp);
+	}
+	struct guard_table *t = img->guard;
+	struct guard_pmp *e = img->guard_pmp;
+	if (guard_build(&l, t) || guard_encode_pmp(t, m->protect.regions, m->protect.kind == MF_PROT_PMP, e))
+		return 1;
+	if (T->guard_rows && (t->n != T->guard_rows || e->n > R->pmp_entries)) {
+		/* the code was emitted for the table before layout */
+		error_plain("[security] mpu = \"guard\": the region table changed with the layout (%u rows, "
+			    "%u PMP entries; the code has %u and %u)", t->n, e->n, T->guard_rows, R->pmp_entries);
+		return 1;
+	}
+	memset(T->guard_word, 0, sizeof T->guard_word);
+	for (uint32_t k = 0; k < e->n; k++)
+		T->guard_word[TG_RBAR(k)] = e->addr[k];
+	for (uint32_t k = 0; k < 4; k++)
+		T->guard_word[TG_RLAR(k)] = guard_pmpcfg(e, k);
+	for (uint32_t c = 0; c < GUARD_MAX_CORES; c++)
+		T->guard_word[TG_LIMIT(c)] = t->limit[c];
+	for (uint32_t k = 0; k < t->n; k++) {
+		T->guard_word[TG_ROW_START(k)] = t->rows[k].start;
+		T->guard_word[TG_ROW_END(k)] = t->rows[k].end;
+	}
+	return 0;
+}
+
+/* rd <- word idx of the guards' table: the value itself when the table
+ * does not move with the layout (no #[ram] code), else its literal. */
+static void guard_li(struct thumb *T, int rd, uint32_t idx)
+{
+	if (!T->has_ram)
+		rv_li(T, rd, T->guard_word[idx]);
+	else
+		rv_la(T, rd, thumb_sym(T, TS_GUARD, idx), 0);
+}
+
+/* __pmp (§10): the PMP's addresses, then its configuration registers,
+ * whose entries lock as they are written: every entry the table has, the
+ * others off. With #[ram] code every entry of the unit is written from
+ * the words the layout fills in. */
+static void emit_pmp(struct thumb *T)
+{
+	uint32_t regions = T->m->protect.regions;
+	for (uint32_t k = 0; k < T->rvx->pmp_entries; k++) {
+		guard_li(T, T0, TG_RBAR(k));
+		rv_csr(T, RV_CSRRW, X_ZERO, T0, RV_CSR_PMPADDR0 + k, 0);
+	}
+	for (uint32_t k = 0; k < (regions + 3) / 4; k++) {
+		if (!T->has_ram && !T->guard_word[TG_RLAR(k)]) {
+			rv_csr(T, RV_CSRRW, X_ZERO, X_ZERO, RV_CSR_PMPCFG0 + k, 0);
+			continue;
+		}
+		guard_li(T, T0, TG_RLAR(k));
+		rv_csr(T, RV_CSRRW, X_ZERO, T0, RV_CSR_PMPCFG0 + k, 0);
+	}
+	E(RV_JALR, X_ZERO, X_RA, 0, 0);
+}
+
+/* __guard (§10): every exception of a guard build, using no stack. Each
+ * register into the save area (t0 by way of mscratch); the kind from
+ * mcause and the address: mtval for an access fault (mepc for a fetch's),
+ * or, where the core leaves mtval 0 (Hazard3), the load's or store's
+ * address worked out from its encoding at mepc and the saved base
+ * register; the row of the table that holds it, a data access in a stack
+ * guard a stack overflow; the trap word and ~address beside it; the
+ * #[trap] hook on the hart's whole stack; the reset. */
+static void emit_guard(struct thumb *T)
+{
+	struct thumb_image *img = T->img;
+	struct rv32 *R = T->rvx;
+	const struct guard_table *t = img->guard;
+	uint32_t nregs = R->e ? 16 : 32;
+	uint32_t l_exec = thumb_label(T), l_data = thumb_label(T), l_kind = thumb_label(T);
+	uint32_t l_comp = thumb_label(T), l_reg32 = thumb_label(T), l_store = thumb_label(T);
+	uint32_t l_csp = thumb_label(T), l_cswsp = thumb_label(T), l_sp = thumb_label(T);
+	uint32_t l_fetch = thumb_label(T), l_row = thumb_label(T), l_word = thumb_label(T);
+	uint32_t hang = thumb_label(T);
+	rv_csr(T, RV_CSRRW, X_ZERO, T0, RV_CSR_MSCRATCH, 0);
+	rv_li(T, T0, R->guard_save);
+	E(RV_SW, 0, T0, X_ZERO, 0);
+	for (uint32_t k = 1; k < nregs; k++)
+		if (k != X_T0)
+			E(RV_SW, 0, T0, (int)k, 4 * k);
+	rv_csr(T, RV_CSRRS, T1, X_ZERO, RV_CSR_MSCRATCH, 0);
+	E(RV_SW, 0, T0, T1, 4 * X_T0);
+	rv_csr(T, RV_CSRRS, A0, X_ZERO, RV_CSR_MCAUSE, 0);
+	rv_csr(T, RV_CSRRS, A1, X_ZERO, RV_CSR_MEPC, 0);
+	E(RV_ADDI, T1, X_ZERO, 0, RV_EXC_FETCH_ACCESS);
+	rv_b(T, RV_BEQ, A0, T1, l_exec);
+	E(RV_ADDI, T1, X_ZERO, 0, RV_EXC_LOAD_ACCESS);
+	rv_b(T, RV_BEQ, A0, T1, l_data);
+	E(RV_ADDI, T1, X_ZERO, 0, RV_EXC_STORE_ACCESS);
+	rv_b(T, RV_BEQ, A0, T1, l_data);
+	E(RV_ADDI, A0, X_ZERO, 0, GUARD_TRAP_OTHER);   /* the address: mepc */
+	rv_j(T, l_kind);
+	rv_place(T, l_exec);
+	E(RV_ADDI, A0, X_ZERO, 0, GUARD_TRAP_EXEC);    /* the address: mepc, the fetch's */
+	rv_j(T, l_kind);
+	rv_place(T, l_data);
+	E(RV_ADDI, A0, X_ZERO, 0, GUARD_TRAP_DATA);
+	rv_csr(T, RV_CSRRS, T1, X_ZERO, RV_CSR_MTVAL, 0);
+	{
+		uint32_t decode = thumb_label(T);
+		rv_b(T, RV_BEQ, T1, X_ZERO, decode);
+		rv_mv(T, A1, T1);
+		rv_j(T, l_kind);
+		rv_place(T, decode);
+	}
+	/* the encoding at mepc: its base register's number into t1, its
+	 * offset into a3 */
+	E(RV_LHU, T1, A1, 0, 0);
+	E(RV_ANDI, T2, T1, 0, 3);
+	E(RV_ADDI, A2, X_ZERO, 0, 3);
+	rv_b(T, RV_BNE, T2, A2, l_comp);
+	E(RV_LHU, T2, A1, 0, 2);
+	E(RV_SLLI, T2, T2, 0, 16);
+	E(RV_OR, T1, T1, T2, 0);
+	E(RV_SRAI, A3, T1, 0, 20);                      /* a load's: imm[11:0] */
+	E(RV_ANDI, T2, T1, 0, 0x7F);
+	E(RV_ADDI, A2, X_ZERO, 0, 0x23);
+	rv_b(T, RV_BEQ, T2, A2, l_store);
+	E(RV_ADDI, A2, X_ZERO, 0, 0x2F);
+	rv_b(T, RV_BNE, T2, A2, l_reg32);
+	E(RV_ADDI, A3, X_ZERO, 0, 0);                   /* an AMO, lr.w or sc.w: none */
+	rv_j(T, l_reg32);
+	rv_place(T, l_store);
+	E(RV_SRAI, A3, T1, 0, 25);                      /* a store's: imm[11:5], imm[4:0] */
+	E(RV_SLLI, A3, A3, 0, 5);
+	E(RV_SRLI, T2, T1, 0, 7);
+	E(RV_ANDI, T2, T2, 0, 31);
+	E(RV_OR, A3, A3, T2, 0);
+	rv_place(T, l_reg32);
+	E(RV_SRLI, T1, T1, 0, 15);
+	E(RV_ANDI, T1, T1, 0, 31);
+	rv_j(T, l_fetch);
+	rv_place(T, l_comp);
+	rv_b(T, RV_BNE, T2, X_ZERO, l_csp);
+	E(RV_SRLI, A3, T1, 0, 7);                       /* c.lw, c.sw: uimm[5:3] at 12:10 */
+	E(RV_ANDI, A3, A3, 0, 0x38);
+	E(RV_SRLI, T2, T1, 0, 4);                       /* uimm[2] at 6 */
+	E(RV_ANDI, T2, T2, 0, 4);
+	E(RV_OR, A3, A3, T2, 0);
+	E(RV_SLLI, T2, T1, 0, 1);                       /* uimm[6] at 5 */
+	E(RV_ANDI, T2, T2, 0, 0x40);
+	E(RV_OR, A3, A3, T2, 0);
+	E(RV_SRLI, T1, T1, 0, 7);                       /* rs1' at 9:7 */
+	E(RV_ANDI, T1, T1, 0, 7);
+	E(RV_ADDI, T1, T1, 0, 8);
+	rv_j(T, l_fetch);
+	rv_place(T, l_csp);
+	E(RV_SRLI, T2, T1, 0, 15);
+	rv_b(T, RV_BNE, T2, X_ZERO, l_cswsp);
+	E(RV_SRLI, A3, T1, 0, 7);                       /* c.lwsp: uimm[5] at 12 */
+	E(RV_ANDI, A3, A3, 0, 0x20);
+	E(RV_SRLI, T2, T1, 0, 2);                       /* uimm[4:2] at 6:4 */
+	E(RV_ANDI, T2, T2, 0, 0x1C);
+	E(RV_OR, A3, A3, T2, 0);
+	E(RV_SLLI, T2, T1, 0, 4);                       /* uimm[7:6] at 3:2 */
+	E(RV_ANDI, T2, T2, 0, 0xC0);
+	E(RV_OR, A3, A3, T2, 0);
+	rv_j(T, l_sp);
+	rv_place(T, l_cswsp);
+	E(RV_SRLI, A3, T1, 0, 7);                       /* c.swsp: uimm[5:2] at 12:9 */
+	E(RV_ANDI, A3, A3, 0, 0x3C);
+	E(RV_SRLI, T2, T1, 0, 1);                       /* uimm[7:6] at 8:7 */
+	E(RV_ANDI, T2, T2, 0, 0xC0);
+	E(RV_OR, A3, A3, T2, 0);
+	rv_place(T, l_sp);
+	E(RV_ADDI, T1, X_ZERO, 0, X_SP);
+	rv_place(T, l_fetch);
+	E(RV_SLLI, T1, T1, 0, 2);
+	E(RV_ADD, T1, T1, T0, 0);
+	E(RV_LW, T1, T1, 0, 0);                         /* the base register as it was */
+	E(RV_ADD, A1, T1, A3, 0);
+	rv_place(T, l_kind);
+	/* the row: the first whose start <= a1 < end */
+	for (uint32_t k = 0; k < t->n; k++) {
+		uint32_t next = thumb_label(T);
+		E(RV_ADDI, A2, X_ZERO, 0, (int32_t)k);
+		guard_li(T, T1, TG_ROW_START(k));
+		rv_b(T, RV_BLTU, A1, T1, next);
+		guard_li(T, T1, TG_ROW_END(k));
+		rv_b(T, RV_BLTU, A1, T1, l_row);
+		rv_place(T, next);
+	}
+	E(RV_ADDI, A2, X_ZERO, 0, (int32_t)t->n);
+	rv_place(T, l_row);
+	/* a data access in a stack guard (rows 0..): a stack overflow */
+	E(RV_ADDI, T1, X_ZERO, 0, 1);
+	rv_b(T, RV_BGEU, A2, T1, l_word);
+	rv_b(T, RV_BNE, A0, T1, l_word);
+	E(RV_ADDI, A0, X_ZERO, 0, GUARD_TRAP_STACK);
+	rv_place(T, l_word);
+	/* the word: code 4, the kind in bits 8-11, the row in bits 0-7; its
+	 * complement in the high half; ~address beside it */
+	E(RV_SLLI, A0, A0, 0, 8);
+	E(RV_OR, A0, A0, A2, 0);
+	E(RV_LUI, T1, 0, 0, 4);                         /* 0x4000: code 4 */
+	E(RV_OR, A0, A0, T1, 0);
+	rv_li(T, T2, img->trap_word);
+	E(RV_XORI, T1, A1, 0, -1);
+	E(RV_SW, 0, T2, T1, -4);
+	E(RV_XORI, T1, A0, 0, -1);
+	E(RV_SLLI, T1, T1, 0, 16);
+	E(RV_OR, T1, T1, A0, 0);
+	E(RV_SW, 0, T2, T1, 0);
+	if (T->on_trap != UINT32_MAX) {
+		/* the hook on the hart's whole stack: the faulting one may be full */
+		rv_li(T, T0, img->stack_top);
+		rv_mv(T, X_SP, T0);
+		rv_call(T, T->on_trap);                 /* the Trap in a0, by value */
+	}
+	if (T->m->rvhal.reset_reg) {
+		rv_li(T, T0, T->m->rvhal.reset_reg);
+		rv_li(T, T1, T->m->rvhal.reset_value);
+		E(RV_SW, 0, T0, T1, 0);
+	}
+	rv_place(T, hang);
+	rv_j(T, hang);
+}
+
 void rv_emit_runtime(struct thumb *T)
 {
 	for (int more = 1; more && !T->errors;) {
@@ -756,8 +1071,15 @@ void rv_emit_runtime(struct thumb *T)
 				emit_helper(T, fn->vector);
 			} else if (fn->vector == -200) {
 				emit_irq(T, fn);
+			} else if (fn->vector == -201) {
+				emit_pmp(T);
+			} else if (fn->vector == -202) {
+				emit_guard(T);
 			} else if (fn->vector == -2) {
-				emit_trap(T);
+				if (T->img->lib)
+					emit_trap_lib(T);
+				else
+					emit_trap(T);
 			} else if (fn->vector <= -3) {
 				int reason = -3 - fn->vector;
 				E(RV_ADDI, A0, X_ZERO, 0, trap_codes[reason]);

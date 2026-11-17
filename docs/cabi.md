@@ -113,9 +113,12 @@ variable size is refused (`layout c allows fixed-size fields only`).
 `mote check --layout` prints the program's own items, not the standard
 library's.
 
-(The RV32 ABI's table, `"rv32"`, is the C parser's too; when the RV32
-backend sets the target pointer size, `c_align` picks it by the part's
-arch as it picks `"arm"` now.)
+On an RV32 part the C parser's `"rv32"` table is the psABI's (ILP32 and
+ILP32E alike), and it agrees with `"arm"` on the alignment of every type
+that crosses (it differs only in `long double`, which no Mote type is):
+so `c_align` reads `"arm"` for every part with 4-byte pointers, which
+`test/rv32/c_layout.mt` and `c_layout_e.mt` check against the numbers
+clang and riscv64-elf-gcc give (docs/rv32.md §14).
 
 ## 4. Calls
 
@@ -129,7 +132,8 @@ chosen in Phases 1–3 so that this costs nothing: Mote's Thumb calls are
 the AAPCS (docs/thumb.md §5: scalars, `u64` pairs at even registers, a
 slice's two words, an aggregate's words by value, an aggregate result of
 up to 4 bytes in r0 and a larger one through the address in r0), the
-RV32 backend's will be the psABI's (ilp32, ilp32e), the AVR's avr-gcc's.
+RV32 backend's the psABI's (ilp32, ilp32e: docs/rv32.md §5), the AVR's
+avr-gcc's.
 
 What differs is the stack's alignment: Mote keeps SP a multiple of 4,
 the AAPCS wants 8 at a public interface. So each extern function the
@@ -140,6 +144,10 @@ calls the C function through its linked address and restores SP. An
 argument slice of an extern call is built as for any call; a `*T`
 argument from a reference is a `cast` of the same word; a
 `#[c_callback]` fn passed for a `fn` parameter is a `fnaddr` (§6).
+
+On RV32, Mote keeps sp as aligned as the psABI wants (16 bytes, 4 on
+RV32E), so the call stub is a tail jump to the C function and nothing
+else (docs/rv32.md §14).
 
 ## 5. The link of a program
 
@@ -267,7 +275,7 @@ result; and the linked objects with their bytes (docs/link.md §8). Task
   program on the C boundary is refused at the first extern or callback
   function the program keeps (`'crc8' is on the C boundary, and the
   attiny85 links no C`), and so is `[c]` naming files. The RV32 backend
-  links C through the same interface when it lands (docs/link.md §7).
+  links C through the same interface (docs/link.md §7, docs/rv32.md §14).
 - **Cores.** Extern functions and callbacks are core 0's: a core block's
   program that reaches either is an error (`core 1's program reaches the
   C boundary at 'f'`), since one link serves one program.
@@ -304,4 +312,9 @@ result; and the linked objects with their bytes (docs/link.md §8). Task
   linked objects' lines, and `mote stack` with `[c] stack_bound` and a
   callback on top of it.
 - `test/link/needs/`: the unresolved listing through a program.
+- `mote test test/link/rv32full`, `rv32noa` and `rv32e`: the same two
+  files on the RV32 test parts, with the fixtures built for rv32imac,
+  rv32imc and rv32ec (ILP32E); `test/link/rv32size/`: `size --unsafe`,
+  plain `size`, `build --map`, `stack` and the profile on rv32full
+  (docs/rv32.md §14).
 - `test/link/err_avr.mt`: the refusal on an AVR part.

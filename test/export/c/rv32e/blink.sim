@@ -1,0 +1,15 @@
+# mote: sim blink.hex --target rv32e --until 50ms
+# The C program c/blink.c with -DRV32 and its startup c/start.rv32.S,
+# compiled by clang for the rv32e test part (rv32ec, ilp32e) and linked by
+# ld.lld with c/rv32.ld against the Mote library libcrc.a beside it
+# (build.sh; docs/export.md §7, §8), started at RISCV.boot. RESULTS at
+# 0x20000400, a word each: the CRC-32 of "123456789" 0xCBF43926 (check
+# value of the IEEE 802.3 CRC), of nothing 0, two calls, the last result
+# 0, 200 +% 100 as a u8 = 44, the struct's halves 0x5678 and 0x1234, the
+# verdict 0x600D; then the trap hook C defines (its strong mote_trap wins
+# over the library's weak one, through the R_RISCV_PCREL_HI20 pair against
+# the global symbol): code 2, division by zero, at a pc inside mote_div.
+expect mem 0x20000400 0x26 0x39 0xf4 0xcb 0 0 0 0 2 0 0 0 0 0 0 0
+expect mem 0x20000410 44 0 0 0 0x78 0x56 0 0 0x34 0x12 0 0 0x0d 0x60 0 0
+expect mem 0x20000420 2 0 0 0 1 0 0 0
+expect stop until

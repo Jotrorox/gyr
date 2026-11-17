@@ -179,6 +179,27 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 				continue;
 			}
 			m->rv_timing = word_is(&l, c, e, "c3") ? RV_TIMING_C3 : RV_TIMING_HAZARD3;
+		} else if (word_is(&l, a, b, "pmp")) {
+			/* the RV32 cores' PMP (docs/sim_rv32.md §5.1): entries, granule, NAPOT only */
+			uint64_t g;
+			if (num_tok(&l, 16, &v) != 0 || !v || num_tok(&l, 1u << 30, &g) != 0 || g < 4 || (g & (g - 1))) {
+				error_at(stmt, "pmp N GRANULE [napot] (1 to 16 entries, a granule of a power of two of "
+					 "at least 4 bytes)");
+				continue;
+			}
+			m->rv_pmp = (uint8_t)v;
+			for (m->rv_pmp_grain = 0; (4ull << m->rv_pmp_grain) < g; m->rv_pmp_grain++)
+				;
+			if (simc_token(&l, 1, &c, &e)) {
+				if (!word_is(&l, c, e, "napot")) {
+					error_at(stmt, "pmp N GRANULE [napot] (1 to 16 entries, a granule of a power of two "
+						 "of at least 4 bytes)");
+					continue;
+				}
+				m->rv_pmp_napot = 1;
+			}
+		} else if (word_is(&l, a, b, "mtval")) {
+			m->rv_mtval = 1;   /* an access fault writes its address to mtval */
 		} else if (word_is(&l, a, b, "irqs")) {
 			if (num_tok(&l, CM_MAX_IRQS, &v) != 0 || !v) {
 				error_at(stmt, "irqs N (external interrupts, 1 to CM_MAX_IRQS = %d)", CM_MAX_IRQS);
@@ -417,9 +438,9 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 		if (rv && !arm && nvic)
 			error_at((span){file, f->len, f->len}, "'nvic' is an Arm core's; an RV32 machine has "
 				 "'irqs N' and 'irqc'");
-		else if (!rv && (m->rv_irqc || m->rv_timing))
-			error_at((span){file, f->len, f->len}, "'irqc' and 'timing' need an RV32 core ('arch rv32' "
-				 "or 'core N rv32')");
+		else if (!rv && (m->rv_irqc || m->rv_timing || m->rv_pmp || m->rv_mtval))
+			error_at((span){file, f->len, f->len}, "'irqc', 'timing', 'pmp' and 'mtval' need an RV32 core "
+				 "('arch rv32' or 'core N rv32')");
 		else if (m->rv_irqc == RV_IRQC_C3 && !matrix)
 			error_at((span){file, f->len, f->len}, "'irqc c3' needs the interrupt matrix: a 'periph "
 				 "intmatrix'");
@@ -465,6 +486,11 @@ void cm_machine_print(FILE *out, const struct cm_machine *m)
 			fprintf(out, "core %d    %s\n", k, m->rv[k] ? rv_isa(m->rv[k], isa, sizeof isa) : arm);
 		fprintf(out, "irqc      %s, %u external interrupts\n", irqc[m->rv_irqc], m->nirqs);
 		fprintf(out, "timing    %s\n", timing[m->rv_timing]);
+		if (m->rv_pmp)
+			fprintf(out, "pmp       %u entries, granule %u bytes, %s, off at reset\n", m->rv_pmp,
+				4u << m->rv_pmp_grain, m->rv_pmp_napot ? "NA4 and NAPOT only (no TOR)" : "TOR, NA4 and NAPOT");
+		if (m->rv_mtval)
+			fprintf(out, "mtval     an access fault's address (else 0, as Hazard3's)\n");
 		for (int k = 1; k < m->ncores; k++)
 			if (m->entry[k])
 				fprintf(out, "entry     core %d released at reset at 0x%08" PRIx32 ", sp 0x%08" PRIx32

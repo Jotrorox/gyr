@@ -43,6 +43,7 @@ struct isa_test {
 	int run;
 	unsigned flags;
 	int irqc, timing;
+	int pmp, grain, napot, mtval;   /* the PMP and mtval (docs/sim_rv32.md §5.1) */
 };
 
 /* The test machine of test/sim/rv32/hazard3.machine, written out, with
@@ -207,6 +208,10 @@ static int run_test(const struct isa_test *t, const char *file)
 	}
 	struct cm_machine m;
 	machine(&m, t->flags, t->irqc, t->timing);
+	m.rv_pmp = (uint8_t)t->pmp;
+	m.rv_pmp_grain = (uint8_t)t->grain;
+	m.rv_pmp_napot = (uint8_t)t->napot;
+	m.rv_mtval = (uint8_t)t->mtval;
 	arena a = {0};
 	struct cms *s = cms_new(&a, &m);
 	CHECK(s != NULL);
@@ -316,6 +321,12 @@ static void set_machine(struct isa_test *t, char *words)
 			t->flags &= ~(unsigned)RV_ZB;
 		else if (!strcmp(w, "none"))
 			t->irqc = RV_IRQC_NONE;
+		else if (!strcmp(w, "pmp16"))   /* the C3's PMP: 16 entries, granule 4, TOR */
+			t->pmp = 16, t->grain = 0, t->napot = 0;
+		else if (!strcmp(w, "pmp8"))    /* the RP2350's Hazard3: 8 entries, granule 32, NAPOT only */
+			t->pmp = 8, t->grain = 3, t->napot = 1;
+		else if (!strcmp(w, "mtval"))
+			t->mtval = 1;
 		else if (!strcmp(w, "c3")) {
 			t->flags = RV_ON | RV_NO_A;
 			t->irqc = RV_IRQC_C3;
@@ -762,6 +773,7 @@ static void test_machine_record(void)
 	static const char good[] =
 		"version 1\nmachine x\narch v8m-main\ncores 2\ncore 1 rv32 e no_a zb\nirqc xh3irq\n"
 		"timing c3\nirqs 52\nentry 1 0x10000200 0x20002000\nclock 1000\nboot 0x10000000\n"
+		"pmp 8 32 napot\nmtval\n"
 		"region flash 0x10000000 0x1000 rx\n";
 	struct cm_machine m;
 	diag_reset();
@@ -770,6 +782,7 @@ static void test_machine_record(void)
 	CHECK(m.arch == CM_V8M_MAIN && m.rv[0] == 0 && m.rv[1] == (RV_ON | RV_E | RV_NO_A | RV_ZB));
 	CHECK(m.rv_irqc == RV_IRQC_XH3IRQ && m.rv_timing == RV_TIMING_C3 && m.nirqs == 52);
 	CHECK(m.entry[1] && m.entry_pc[1] == 0x10000200 && m.entry_sp[1] == 0x20002000);
+	CHECK(m.rv_pmp == 8 && m.rv_pmp_grain == 3 && m.rv_pmp_napot && m.rv_mtval);
 	FILE *out = tmpfile();
 	CHECK(out != NULL);
 	if (out) {
@@ -782,6 +795,8 @@ static void test_machine_record(void)
 		CHECK(strstr(buf, "(mixed, 2 cores") != NULL);
 		CHECK(strstr(buf, "core 1    rv32emc_zicsr_zba_zbb_zbs_zbkb") != NULL);
 		CHECK(strstr(buf, "core 0    ARMv8-M Main") != NULL && strstr(buf, "nvic ") != NULL);
+		CHECK(strstr(buf, "pmp       8 entries, granule 32 bytes, NA4 and NAPOT only") != NULL);
+		CHECK(strstr(buf, "mtval     an access fault's address") != NULL);
 	}
 	static const char *const bad[] = {
 		"version 1\nmachine x\narch rv64\n",
@@ -791,6 +806,10 @@ static void test_machine_record(void)
 		"version 1\nmachine x\nirqc plic\n",
 		"version 1\nmachine x\ntiming fast\n",
 		"version 1\nmachine x\nirqs 65\n",
+		"version 1\nmachine x\narch rv32\npmp 17 4\nclock 1000\nboot 0\nregion a 0 16 rx\n",
+		"version 1\nmachine x\narch rv32\npmp 8 12\nclock 1000\nboot 0\nregion a 0 16 rx\n",
+		"version 1\nmachine x\narch rv32\npmp 8 32 tor\nclock 1000\nboot 0\nregion a 0 16 rx\n",
+		"version 1\nmachine x\npmp 8 32\nclock 1000\nboot 0\nregion a 0 16 rx\n",
 		"version 1\nmachine x\nirqs 0\n",
 		"version 1\nmachine x\nentry 0 0x100 0x200\n",
 		"version 1\nmachine x\nentry 1 0x100\n",

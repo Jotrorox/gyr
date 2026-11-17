@@ -64,13 +64,29 @@ line() {   # FILE DIR: mote size's bar and guard lines of FILE in DIR
 }
 {
 	echo "# What [security] mpu = \"guard\" costs (test/security/run.sh, docs/security.md §9):"
-	echo "# each program of test/security for the rp2350, mote size's first line"
-	echo "# without guards and with them, and its guard line."
+	echo "# each program of test/security for the rp2350 (then rv32/ for rv32full and"
+	echo "# rv32noa/ for rv32noa), mote size's first line without guards and with"
+	echo "# them, and its guard line."
 	for f in overflow_main overflow_core1 overflow_data flash_write xn_jump table; do
 		cp "$dir/$f.mt" "$tmp/off/"
 		echo "$f"
 		line "$f.mt" "$tmp/off" | sed 's/^/  off    /'
 		line "$f.mt" "$dir" | sed '1s/^/  guard  /;2s/^/         /'
+	done
+	# the RISC-V half (docs/security.md §10): each RV32 directory's own part
+	for d in rv32 rv32noa; do
+		mkdir -p "$tmp/off-$d"
+		sed '/^\[security\]/,$d' "$dir/$d/mote.toml" >"$tmp/off-$d/mote.toml"
+		case $d in
+		rv32) progs="overflow_main overflow_data flash_write xn_jump table isr" ;;
+		*) progs="overflow_main flash_write table" ;;
+		esac
+		for f in $progs; do
+			cp "$dir/$d/$f.mt" "$tmp/off-$d/"
+			echo "$d/$f"
+			line "$f.mt" "$tmp/off-$d" | sed 's/^/  off    /'
+			line "$f.mt" "$dir/$d" | sed '1s/^/  guard  /;2s/^/         /'
+		done
 	done
 } >"$tmp/bytes.txt"
 if [ "${UPDATE:-}" = 1 ]; then

@@ -14,9 +14,13 @@ in `mote stack` (`src/stack.c`), of `mote size --mpu`, and of what `mote
 sim` and `mote test` say about a guard trap. The simulator's MPU, which
 all of it is tested on, is docs/sim_cm.md §5.1.
 
-The Arm half is done: the RP2350's Cortex-M33s (ARMv8-M Main, PMSAv8). The
-RISC-V half (the PMP of the ESP32-C3 and of the RP2350's Hazard3 cores)
-adds an encoder and a startup sequence over the same table (§10).
+Both halves are done. The Arm half: the RP2350's Cortex-M33s (ARMv8-M
+Main, PMSAv8). The RISC-V half (§10): the PMP of the RV32 test parts in
+the shapes of the RP2350's Hazard3 (`rv32full`) and of the ESP32-C3's core
+(`rv32noa`), with its own encoder (`guard_encode_pmp`), startup (`__pmp`)
+and handler (`__guard` in `src/rv32_rt.c`) over the same table; the
+simulator's PMP is docs/sim_rv32.md §5.1. The RP2350 in RISC-V mode and
+the real ESP32-C3 take it with their manifests (tasks 49, 56).
 
 | file | what |
 |---|---|
@@ -28,6 +32,10 @@ adds an encoder and a startup sequence over the same table (§10).
 | `src/manifest.c`, `std/hal/device/device.mt` | `PROTECT`, the refusals of §2 |
 | `src/comptime_io.c` | `[security]` (§1) |
 | `src/sim_cm_mpu.c` | the simulator's MPU (docs/sim_cm.md §5.1) |
+| `src/guard.c` (PMP) | `guard_encode_pmp`, `guard_pmpcfg`, `guard_print_pmp` (§10) |
+| `src/rv32.c`, `src/rv32_rt.c`, `src/rv32_out.c` | the stack guard's depth, `rv_guard_table`, `__pmp`, `__guard`, the trap entry's hand-off, the layout on the granule (§10) |
+| `src/sim_rv32_pmp.c` | the simulator's PMP and mtval (docs/sim_rv32.md §5.1) |
+| `test/security/rv32/`, `rv32noa/`, `rv32e/`, `c_call/` | the RISC-V half's goldens, the refusal without a PMP, the C call (§8) |
 | `test/security/` | the goldens, `run.sh`, `identical.txt`, `bytes.txt` (§8, §9) |
 | `test/hw/selftest/guard/` | the board's self-test (§8) |
 
@@ -62,9 +70,14 @@ granule, the bytes a region is aligned to and the size of a guard.
   point of the task, is not possible there.
 - **A part without `PROTECT`** (the AVR parts): refused ("its manifest
   declares no PROTECT").
-- **`pmp`** is read and printed by `mote check --manifest`; the Thumb
-  backend refuses it (it programs ARMv8-M's unit), and the RV32 backend
-  will take it (§10).
+- **`pmp`** (TOR, NA4 and NAPOT) and **`pmp-napot`** (no TOR: Hazard3's)
+  are RISC-V's; the RV32 backend programs them (§10) and the Thumb backend
+  refuses them (it programs ARMv8-M's unit), as the RV32 backend refuses
+  `pmsav8`. `rv32full` (`pmp-napot`, 8 entries, granule 32: the RP2350's
+  Hazard3 as its datasheet configures it) and `rv32noa` (`pmp`, 16
+  entries, granule 4: the ESP32-C3's core) take guards; `rv32e` (the
+  CH32V003's shape) declares no PROTECT and is refused
+  (`test/security/rv32e/`).
 
 ## 3. The layout and the table
 
@@ -81,7 +94,10 @@ address is the one a trap names):
    `.ramtext`), rounded up to the granule; the guard is the granule there,
    and the core's **limit**, the lowest address its stack pointer may
    take, is the guard's end. With one core running a program it is "the
-   main stack", else "core N stack";
+   main stack", else "core N stack". A backend may ask for a deeper stack
+   guard (`stack_guard`: a power of two of at least the granule, the
+   guard aligned to its size): the PMP, which has no stack limit
+   register, does (§10);
 2. a **guard above each data stack**, one granule: with guards the data
    region starts on the granule, each stack's end is rounded up to the
    granule and the stack moved up against it (its base is the guard's
@@ -302,15 +318,33 @@ image in flash with `hal.cpu.rom_u16` and called there with
 help: a `#[recursive(max_depth = N)]` that lies defeats mote stack with
 Mote alone.
 
-**The C call** (with task 52's `extern "C"`): a C function whose `[c]
-stack_bound` in mote.toml says less than it takes, called from `fn main`,
-overflowing the main stack. The guard catches it as `overflow_main.mt`'s
-recursion (MSPLIM does not care who pushes), and `mote sim` names 'guard:
-main stack'. The case is for the integrator of tasks 52 and 66: a
-`test/security/c_call/` project with the C file, its object built by the
-committed script, the lying bound, and the same expectations as
-`overflow_main.mt`, in both ISA modes on the board (the M33, and with the
-RV32 half the Hazard3).
+**The C call** (`test/security/c_call/`, with task 52's `extern "C"`):
+`deep.o`, built from `deep.c` by the committed `build.sh`
+(arm-none-eabi-gcc, its hash in `mote.lock`), is a C recursion that keeps
+64 bytes a level; mote.toml's `[c] stack_bound = 32` says the call takes
+32. `overflow_c.mt` calls `deep(100000)` from `fn main`: mote stack
+believes the bound (52 bytes), the C code's pushes run MSP down to
+MSPLIM, and the push that would cross it is the stack overflow
+`overflow_main.mt` has (MSPLIM does not care who pushes): `mote sim` names
+'guard: main stack' and says the stack went past mote stack's bound. The
+RV32 backend does not call C yet (docs/rv32.md §10), so the case is the
+M33's; on the board in both ISA modes it is open with task 49.
+
+**The RISC-V half** (§10), on the RV32 test parts:
+
+| case | what |
+|---|---|
+| `rv32/overflow_main.mt` | the lying recursion into the main stack's guard: a store access fault, its address worked out from the store (Hazard3's mtval reads 0), "stack overflow in 'guard: main stack'" |
+| `rv32/isr.mt` | the same with a TIMER interrupt every 20 us: `__irq` hands the exception on before touching the stack |
+| `rv32/flash_write.mt`, `rv32/xn_jump.mt`, `rv32/overflow_data.mt` | a store into flash, a jump into SRAM, a store into a data stack's guard, through POKE (`sw a1, 0(a0) ; ret`) and `rom_call`, which the RV32 backend has for this (docs/rv32.md §6.7) |
+| `rv32/hook.mt`, `hook.run.sim` | the `#[trap]` hook on the whole stack, its store checked |
+| `rv32/stack.mt` | `mote stack`: the main stack down to its guard |
+| `rv32/test_guard.mt` | `mote test`'s verdicts on RV32 |
+| `rv32/table.mt`, `table.run.sim` | the table and the entries with a data stack, `.ramtext` in two NAPOT entries and a handler; run without a fault |
+| `rv32/err_entries.mt` | nine entries for eight |
+| `rv32noa/overflow_main.mt`, `flash_write.mt` | the same with mtval written (the ESP32-C3's core) |
+| `rv32noa/table.mt`, `table.run.sim` | NA4 for a 4-byte guard, a TOR pair for `.ramtext` |
+| `rv32e/err_rv32e.mt` | the refusal without a PMP |
 
 **The board** (`test/hw/selftest/guard/`, docs/hw.md §15, RP2350 only):
 core 0's stack (4 KB, above core 1's top) overflowed by a lying recursion
@@ -333,42 +367,108 @@ board's evidence, open until a board runs it.
   built both ways, `mote size`'s first line without guards and with them,
   and its `guard` line; `UPDATE=1` rewrites it. On the RP2350, 330 to 440
   bytes of flash, 32 bytes of RAM per guard, and in the data region the
-  rounding of each stack to the granule.
+  rounding of each stack to the granule. On the RV32 parts (the programs
+  of `rv32/` and `rv32noa/`): `__pmp` and `__guard`, 600 to 750 bytes of
+  flash, the stack's guard (a power of two, its alignment below it) and
+  the handler's 128-byte save area.
+- **The RISC-V half without guards.** `identical.txt` has 13 more lines:
+  the programs of `rv32/` and `rv32noa/` that the compiler of commit
+  434742f (main before the RISC-V half) builds (those without `rom_u16`
+  and `rom_call`, which it refused) and test/rv32's and test/thumb's on rv32full, rv32noa
+  and rv32e, hashed as above from `git archive 434742f`.
 
-## 10. The RISC-V half: what the PMP adds
+## 10. The RISC-V half: the PMP
 
-The table is the interface (`src/guard.h`): a backend fills `struct
-guard_layout` and calls `guard_build`; it gets the rows in priority order,
-each core's `limit`, and `guard_row_of` for the row an address is in.
-What the RV32 backend adds:
+The table is the interface (`src/guard.h`): `rv_guard_table`
+(`src/rv32_rt.c`) fills `struct guard_layout` as `thumb_guard_table` does
+(one hart: the RV32 backend has no core blocks, docs/rv32.md §10; its top
+is the stack top below the reserved words), with `stack_guard` set, and
+calls `guard_build` and `guard_encode_pmp`.
 
-- **An encoder**, `guard_encode_pmp(t, entries, &e)`, beside
-  `guard_encode_pmsav8`: PMP entries are matched in priority order (the
-  lowest-numbered entry that matches decides, so overlap is allowed, unlike
-  PMSAv8), each NAPOT (a power of two, aligned) or TOR (from the entry
-  before it to this one's address, any 4-byte bounds). So the guards come
-  first as entries with no permission (R=W=X=0, L=0: machine mode is
-  checked only with `mstatus.MPRV` or a locked entry, so the guards and
-  the others need **L = 1** to bind machine-mode code, which then cannot
-  be changed until reset), then `.ramtext` RX, flash RX, the ROM RX, the
-  RAM RW, the peripherals RW; a row whose bounds are not NAPOT takes a TOR
-  pair (two entries). The granule is the PMP's (4 bytes on the Hazard3, 4
-  on the C3: `PROTECT.granule`); `PROTECT.regions` its entries (16 on
-  both); the error of §4 names the entries.
-- **The startup**: per hart, once `.data`, `.bss` and `.ramtext` are in
-  place (as §5: the fills write the data stacks' guards), write
-  `pmpaddrN` and `pmpcfgN` (four entries a register) with `csrw`, the
-  locked entries last; there is no stack limit register, so the
-  guard under each stack is what catches the overflow, which needs the
-  guard at least as large as the deepest single frame the code pushes (the
-  stack pointer can step over a guard of one granule: the encoder takes
-  the largest frame from `mote stack` and makes each stack guard that big,
-  rounded to the granule).
-- **The trap handler**: `mcause` 5 (load access fault), 7 (store/AMO access
-  fault) or 1 (instruction access fault) with `mtval` the address; kind
-  1 for 5 and 7, 2 for 1, 3 when the address is in a stack guard, 4 for
-  any other cause; the same row search over the same words and the same
-  trap word, so `guard_trap_of`, `mote sim`'s line and `mote test`'s
-  verdict serve both. The handler must not use the stack: on a stack
-  overflow `sp` is in the guard; it sets `sp` to the hart's top before the
-  `#[trap]` hook, as §6 does with MSP.
+**The stack's guard.** The PMP has no stack limit register, so the guard
+must be deep enough that no frame steps over it. Let F be the largest
+frame of the image's functions and handlers (`pushed + locals`) and I the
+trap entry's frame (80 bytes, 48 on RV32E; 0 without `#[isr]`), F at
+least I and at least 16 (the frame of code the analysis does not see, as
+what `rom_call` reaches, is not known: 16 is a floor, not a bound). The guard is the smallest power of two of at least 2F + I and
+the granule, aligned to its size (one NAPOT entry). The argument: every
+store a frame makes is inside the frame. The first frame whose stack
+pointer reaches into the guard started above it, so it reaches at most F
+in, and its stores are above the guard's start. The next frame below it
+(a call, which must store `ra`, or the trap entry, which stores its
+registers at once) starts at least F + I into a guard of 2F + I, so it
+lies wholly in the guard and its first store is refused before anything
+below the guard is touched. A leaf that stores nothing cannot go deeper.
+
+**The encoder**, `guard_encode_pmp(t, entries, tor, &e)`: the rows in
+priority order become entries in the same order, the lowest-numbered
+matching entry deciding (overlap is allowed, unlike PMSAv8), every entry
+**locked** (L: machine mode is checked only by a locked entry, which then
+cannot change until reset). Each row is:
+
+1. one NAPOT entry when it is an aligned power of two (NA4 for 4 bytes);
+2. else one NAPOT entry over the smallest aligned power of two that holds
+   it, when what that adds is an earlier row's (decided by an earlier
+   entry) or no later row's that allows something else: the RAM's 264 KB
+   widened to 512 KB over the peripherals' row, which allows the same, and
+   the peripherals widened to the whole address space (pmpaddr
+   0x1fffffff): what no row holds then gets read and write, never execute,
+   where machine mode with no matching entry would be allowed everything;
+3. else, with TOR (`pmp`), a pair: an OFF entry with the start, a TOR entry
+   with the end;
+4. else (`pmp-napot`) the aligned powers of two it is made of, largest
+   first.
+
+So the entries of a simple program are four (the stack's guard, flash,
+RAM, peripherals); a data stack's guard adds one, `.ramtext` one to a few.
+A layout that needs more than `PROTECT.regions` is an error naming the
+limit and what each row takes (`test/security/rv32/err_entries.mt`).
+pmpcfg's byte is L (7), A (4:3: OFF 0, TOR 1, NA4 2, NAPOT 3), X, W, R;
+a NAPOT pmpaddr is base/4 | (size/8 − 1).
+
+**The startup**: `__pmp`, a leaf `__reset` calls once `.data`, `.bss` and
+`.ramtext` are in place (the fills write the data stacks' guards), writes
+`pmpaddr0..` with `csrw` and then `pmpcfg0..3` (four entries a register,
+the entries lock as they are written; every configuration register of
+the unit, those with no entry 0). Without `#[ram]` code the table does not
+move with the layout and its values are immediates; with it, the table
+is made again after layout as on Thumb (§3) and `__pmp` writes every entry
+of the unit from literals the layout fills (`TS_GUARD` words), the unused
+ones off.
+
+**The trap**: `mtvec` is `__guard` (aligned to 4), or `__irq` when the
+program binds an interrupt; then `__irq` first swaps t0 into `mscratch`,
+reads `mcause` and sends an exception to `__guard` before it touches the
+stack (on a stack overflow sp is in the guard). `__guard` uses no stack:
+
+1. every register into a save area of 128 bytes below the reserved words
+   (x0 as 0, t0 from `mscratch`), so `reserved` is 144 in a guard build;
+2. the kind and the address from `mcause`: 1 (instruction access fault)
+   kind 2 with `mepc`, the fetch's address; 5 or 7 (load, store/AMO
+   access fault) kind 1 with `mtval`, or where the core leaves `mtval` 0
+   (Hazard3 hardwires it), the address worked out from the instruction at
+   `mepc` and its base register's saved value: a 32-bit load (I-type
+   offset), store (S-type), AMO, `lr.w` or `sc.w` (no offset), `c.lw`,
+   `c.sw`, `c.lwsp`, `c.swsp`; any other cause kind 4 with `mepc`;
+3. the row, as on Thumb; a data access in the stack's guard (row 0) kind
+   3, a stack overflow;
+4. the trap word and ~address beside it, as §6 has them (so
+   `guard_trap_of`, `mote sim`'s line and `mote test`'s verdict serve both);
+5. the `#[trap]` hook with the word in a0, sp set to the stack top first;
+6. the reset: the store of `RESET` (docs/manifest.md §24.4).
+
+`mote size --mpu` prints the table and the entries
+(`test/security/rv32/table.expected`), plain `mote size` a `guard` line:
+
+```
+guard    ram 288 bytes: 2 guards, the stack's 256; and 128 of the handler's save area; flash 740 bytes (__pmp, __guard); 6 of 8 PMP entries
+```
+
+`mote stack` ends the stack at the guard's end (`limit`), as on Thumb.
+
+**What the RP2350 in RISC-V mode needs** (task 49): its Hazard3 manifest
+with `PROTECT { kind: "pmp-napot", regions: 8, granule: 32 }`, a hart's
+save area and stack top per core once the RV32 backend has core blocks,
+and the RP2350-E6 erratum (the PMP's R, W and X fields transposed on the
+A2–A4 steppings, as reported: to be checked against the erratum sheet),
+which the encoder would then swap for that part.

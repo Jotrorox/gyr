@@ -276,8 +276,11 @@ result; and the linked objects with their bytes (docs/link.md §8). Task
   ram_sections patterns in `[c]`.
 - An `extern "C" fn` with a body (task 55's export) is today an
   ordinary Mote function whose signature must cross.
-- Variadic C functions are not declared: `mote bindgen` (task 54)
-  lists them as unsupported.
+- Variadic C functions are not declared: `mote bindgen` (task 54,
+  docs/bindgen.md) lists them as unsupported. It writes a C enum as a
+  Mote enum of its values and, where the enum type is used, the integer
+  the ABI lays it out as (docs/bindgen.md §3.3), which is how this
+  section's rule and the vendor's enum names meet.
 
 ## 10. Tests
 

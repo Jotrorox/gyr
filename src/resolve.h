@@ -221,6 +221,10 @@ struct program {
 	struct deps *deps;
 	int dep_errors;
 	const char *lock_deps;
+	/* use c.NAME (docs/bindgen.md §5): --target (deps_opts.target) and
+	 * --locked, set by program_load_deps(). */
+	const char *c_target;
+	int c_locked;
 	/* [c] of mote.toml, read by cabi_config() (cabi.h); NULL when there is
 	 * no mote.toml or it was not read yet. */
 	struct c_cfg *c;

@@ -46,6 +46,7 @@ lib_src = files(
   'src/avr_out.c',
   'src/avr_ra.c',
   'src/avr_rt.c',
+  'src/bindgen.c',
   'src/blobs.c',
   'src/cabi.c',
   'src/calls.c',

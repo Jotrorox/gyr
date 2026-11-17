@@ -1,0 +1,13 @@
+# A generated binding calling into the linker's fixture archives (docs/
+# bindgen.md §7): `use c.fixture` makes the module of ../include/fixture.h
+# at compile time, its files hashed into mote.lock; `mote test
+# test/bindgen/rp2040` runs it in the simulator.
+[project]
+name = "bindgen_rp2040"
+
+[target]
+device = "rp2040"
+
+[c]
+headers = ["../include"]
+archives = ["../../link/fixtures/thumb-m0plus/libcrc.a", "../../link/fixtures/thumb-m0plus/libfold.a"]

@@ -139,6 +139,7 @@ struct opts {
 	int pp_only;         /* -E: print the preprocessed tokens */
 	int skipped;         /* --skipped: print the skipped list and the summary only */
 	int asserts;         /* --asserts: print the layouts as _Static_assert lines */
+	int report;          /* --report: mote bindgen prints its report only (docs/bindgen.md §2) */
 	/* mote link (docs/link.md §8): --isa, --flash, --data, --bss, --want,
 	 * --define, --word, --ram-section, --flash-out, --data-out with their
 	 * values, in order */

@@ -207,6 +207,8 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->skipped = 1;
 			} else if (strcmp(a, "--asserts") == 0) {
 				o->asserts = 1;
+			} else if (strcmp(a, "--report") == 0) {   /* docs/bindgen.md §2 */
+				o->report = 1;
 			} else if (strcmp(a, "--abi") == 0) {
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);

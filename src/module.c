@@ -4,6 +4,7 @@
 #define _XOPEN_SOURCE 700
 
 #include "resolve.h"
+#include "bindgen.h"
 #include "deps.h"
 #include "lex.h"
 
@@ -281,6 +282,37 @@ static int file_wanted(const char *family, const char *const *files, size_t n, s
 	return !variants || !mine;
 }
 
+/* The module `use c.SEG…` names, made by mote bindgen from SEG/….h
+ * (docs/bindgen.md §5) on first use; after an error, an empty module, so
+ * that the use reports nothing more. */
+static struct module *c_module(struct program *p, const char *const *segs, uint32_t k,
+			       const char *dotted)
+{
+	char *key = xstrcat3("<c>/", dotted, "");
+	for (uint32_t i = 0; i < p->nmods; i++)
+		if (p->mods[i]->dir && strcmp(p->mods[i]->dir, key) == 0) {
+			free(key);
+			return p->mods[i];
+		}
+	const char *name, *text;
+	size_t len;
+	int failed = bindgen_module(p, segs, k, p->c_target, p->c_locked, &name, &text, &len);
+	struct module *m = new_module(p, intern_cstr(&p->names, dotted), key);
+	if (failed) {
+		p->parse_errors += failed < 0;   /* 1: the program will be loaded again */
+		return m;
+	}
+	int before = diag_error_count();
+	uint32_t file = diag_add_file(name, text, len), n;
+	struct token *toks = lex(&p->a, file, &n);
+	struct node *root = parse_file(&p->a, &p->names, file, toks, n);
+	if (diag_error_count() != before)
+		p->parse_errors++;
+	add_file(m, root);
+	declare_items(p, m, root);
+	return m;
+}
+
 /* The module for path segments names[0..k), loading it on first use;
  * NULL if no candidate directory is a module. */
 static struct module *find_module_named(struct program *p, const char *const *names, uint32_t k)
@@ -375,6 +407,10 @@ static struct module *find_module_named(struct program *p, const char *const *na
 	}
 	for (int c = 0; c < NCANDS; c++)
 		free(cands[c]);
+	/* use c.NAME: the module bindgen makes of NAME.h when the project has
+	 * none of that name (docs/bindgen.md §5) */
+	if (!found && k > 1 && !strcmp(names[0], "c"))
+		found = c_module(p, names + 1, k - 1, dotted);
 	return found;
 }
 
@@ -690,6 +726,8 @@ int program_load_deps(struct program *p, const char *const *files, int nfiles, c
 		return 0;
 	}
 	p->family = dop && dop->family ? dop->family : NULL;
+	p->c_target = dop ? dop->target : NULL;
+	p->c_locked = dop ? dop->locked : 0;
 	find_root(p, files[0]);
 	/* Dependencies before any use is bound (docs/deps.md §1). */
 	if (dop && p->toml)

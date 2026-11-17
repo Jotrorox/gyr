@@ -1,0 +1,6 @@
+test      roundtrip.mt (rp2040, 3 tests, 1374 bytes of flash)
+ok        crc        10179 cycles
+ok        callbacks  10567 cycles
+ok        structs    11583 cycles
+result    3 passed, 0 failed
+--- exit 0

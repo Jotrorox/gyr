@@ -1,0 +1,14 @@
+# Blink on a Raspberry Pi Pico 2 in RISC-V mode (Phase 3 task 49): the
+# same board, LED and program as test/hw/rp2350/blink, with the Hazard3
+# cores instead of the Cortex-M33s. [target] arch = "riscv" selects the
+# RP2350 manifest's RISC-V core section (docs/manifest.md §24.10); the image
+# carries an IMAGE_DEF that says RISC-V and its entry point, right after
+# the startup (docs/rv32.md §2), and blink.uf2 has the RP2350's RISC-V UF2
+# family, 0xE48BFF5A, which the boot ROM's RP2350 drive takes as it takes
+# an Arm image (docs/flash.md §9).
+[project]
+name = "blink"
+
+[target]
+device = "rp2350"
+arch = "riscv"

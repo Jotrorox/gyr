@@ -530,6 +530,38 @@ static int device_default_full(const struct program *p)
  * end corrects (it loads the program again) when it is wrong. */
 static int ends_with(const char *s, const char *suffix);
 
+/* --target PART-riscv (docs/manifest.md §24.10): the part PART with its
+ * RISC-V core section, as [target] device = "PART" with arch = "riscv";
+ * dev gets PART and *arch "riscv". Any other name is the part's itself
+ * (*arch NULL). */
+static const char *split_target(const char *target, char *dev, size_t cap, const char **arch)
+{
+	size_t n = target ? strlen(target) : 0;
+	*arch = NULL;
+	if (n > 6 && n - 6 < cap && !strcmp(target + n - 6, "-riscv")) {
+		snprintf(dev, cap, "%.*s", (int)(n - 6), target);
+		*arch = "riscv";
+		return dev;
+	}
+	return target;
+}
+
+/* Does std's hal/devices/NAME hold a RISC-V core section, a NAME.riscv.mt
+ * file (docs/manifest.md §24.10)? */
+static int has_riscv_section(const char *std, const char *name)
+{
+	char dir[2048];
+	snprintf(dir, sizeof dir, "%s/hal/devices/%s", std, name);
+	DIR *d = opendir(dir);
+	struct dirent *e;
+	int found = 0;
+	while (d && !found && (e = readdir(d)) != NULL)
+		found = ends_with(e->d_name, ".riscv.mt");
+	if (d)
+		closedir(d);
+	return found;
+}
+
 /* The family a FAMILY constant's text names (up to its closing quote), or
  * NULL: the families module.c has files for. */
 static const char *family_named(const char *text)
@@ -619,9 +651,13 @@ static int front_end(const struct opts *o, struct program *p, int *loaded, int d
 	 * the modules loaded (docs/manifest.md §19): --target's manifest says
 	 * it, else AVR's; when the part turns out to be another family (from
 	 * mote.toml, or a use of its manifest), the program is loaded again. */
-	dop.family = target_family(o->target, std);
+	static char cli_dev[64];
+	const char *cli_arch = NULL;
+	const char *cli_target = split_target(o->target, cli_dev, sizeof cli_dev, &cli_arch);
+	dop.family = target_family(cli_target, std);
+	dop.arch = cli_arch;
 	int rc, no_device = 0, ok = 0, again = 0;
-	static char toml_dev[32];
+	static char toml_dev[32], toml_arch[16];
 	const char *target;
 reload:
 	rc = program_load_deps(p, o->inputs, o->ninputs, std && *std ? std : NULL, &dop);
@@ -637,10 +673,18 @@ reload:
 		o->load_hook(p, o->hook_ctx);
 	/* The part: --target, else mote.toml's [target] device (docs/manifest.md
 	 * §13), else the caller's fallback (mote sim: the attiny85). */
-	target = o->target;
+	target = cli_target;
 	if (rc == 0 && !target) {
 		ct_toml_device(p, toml_dev, sizeof toml_dev);
 		target = toml_dev[0] ? toml_dev : o->fallback_target;
+	}
+	/* The core section: --target PART-riscv, else [target] arch
+	 * (docs/manifest.md §24.10); another than the files were loaded for
+	 * loads the program again. */
+	const char *want_arch = cli_arch;
+	if (rc == 0 && !o->target) {
+		ct_toml_arch(p, toml_arch, sizeof toml_arch);
+		want_arch = toml_arch[0] ? toml_arch : NULL;
 	}
 	if (rc == 0 && target) {
 		char dotted[256];
@@ -659,8 +703,10 @@ reload:
 		no_device = 1;
 	}
 	if (rc == 0 && !again && !blob_errors && load_errors == diag_error_count() &&
-	    strcmp(device_family(p, target), dop.family)) {
+	    (strcmp(device_family(p, target), dop.family) ||
+	     (want_arch && !no_device ? !dop.arch || strcmp(want_arch, dop.arch) : dop.arch != NULL))) {
 		dop.family = device_family(p, target);
+		dop.arch = want_arch;
 		program_free(p);
 		again = 1;
 		goto reload;
@@ -3269,6 +3315,9 @@ int cmd_device(const struct opts *o)
 			break;
 		}
 		snprintf(names[n++], 32, "%s", e->d_name);
+		/* a second core section is listed as a part of its own (§24.10) */
+		if (n < DEVICE_MAX && strlen(e->d_name) + 6 < 32 && has_riscv_section(std, e->d_name))
+			snprintf(names[n++], 32, "%s-riscv", e->d_name);
 	}
 	closedir(dp);
 	qsort(names, n, sizeof names[0], cmp_name32);
@@ -3376,26 +3425,34 @@ static uint32_t known_uf2(const struct opts *o, struct uf2_part *parts)
 	DIR *dp = std ? opendir(dir) : NULL;
 	uint32_t n = 0;
 	struct dirent *e;
-	while (dp && n < FLASH_MAX_UF2 && (e = readdir(dp)) != NULL) {
-		if (e->d_name[0] == '.' || strlen(e->d_name) >= 32)
+	int stop = 0;
+	while (dp && !stop && n < FLASH_MAX_UF2 && (e = readdir(dp)) != NULL) {
+		if (e->d_name[0] == '.' || strlen(e->d_name) >= 26)
 			continue;
-		struct opts d = *o;
-		d.ninputs = 0;
-		d.target = e->d_name;
-		d.need_part = 0;
-		struct program p;
-		int rc, before = diag_error_count();
-		if (front_end(&d, &p, &rc, 0) && p.manifest && p.manifest->uf2.present) {
-			const struct mf_uf2 *u = &p.manifest->uf2;
-			snprintf(parts[n].name, sizeof parts[n].name, "%s", p.manifest->name);
-			snprintf(parts[n].board, sizeof parts[n].board, "%s", u->board);
-			snprintf(parts[n].volume, sizeof parts[n].volume, "%s", u->volume);
-			parts[n++].family = u->family;
+		/* each core section: the RISC-V one has a family of its own (§24.10) */
+		char rv[32];
+		snprintf(rv, sizeof rv, "%s-riscv", e->d_name);
+		for (int k = 0; k < 1 + has_riscv_section(std, e->d_name) && n < FLASH_MAX_UF2; k++) {
+			struct opts d = *o;
+			d.ninputs = 0;
+			d.target = k ? rv : e->d_name;
+			d.need_part = 0;
+			struct program p;
+			int rc, before = diag_error_count();
+			if (front_end(&d, &p, &rc, 0) && p.manifest && p.manifest->uf2.present) {
+				const struct mf_uf2 *u = &p.manifest->uf2;
+				snprintf(parts[n].name, sizeof parts[n].name, "%s", p.manifest->name);
+				snprintf(parts[n].board, sizeof parts[n].board, "%s", u->board);
+				snprintf(parts[n].volume, sizeof parts[n].volume, "%s", u->volume);
+				parts[n++].family = u->family;
+			}
+			types_reset();
+			program_free(&p);
+			if (diag_error_count() != before) {
+				stop = 1;
+				break;
+			}
 		}
-		types_reset();
-		program_free(&p);
-		if (diag_error_count() != before)
-			break;
 	}
 	if (dp)
 		closedir(dp);

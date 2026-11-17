@@ -544,3 +544,13 @@ pub struct EfuseField {
     pub rd: i8,
     pub desc: Str,
 }
+
+// How a RISC-V part with more than one core starts the others
+// (docs/manifest.md §24.10, docs/cores.md §6), what CORTEX.launch and
+// CORTEX.stacks say of a Cortex-M part: the start method ("sio-fifo",
+// implemented by the manifest's fn core_launch) and each core's initial
+// sp, core 0's first (RISCV.stack). Item LAUNCH: Launch.
+pub struct Launch {
+    pub method: Str,
+    pub stacks: [u32],
+}

@@ -1,18 +1,18 @@
 stop      until
-time      250001 cycles (2.000 ms), 110517 executed, 0 asleep (0.000 us)
+time      250000 cycles (2.000 ms), 113198 executed, 0 asleep (0.000 us)
 stack     core 0: 48 bytes (lowest sp 0x20041fc0)
 clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
-timer     817 us counted, 0 alarms fired
+timer     840 us counted, 0 alarms fired
 profile     calls       min       max  function
-               1      5697      5697  0x100000c6 hal.devices.rv32full.clock_init
-               1        80        80  0x100001aa crc32
-               3        12        12  0x100001b4 mix
-               1        80        80  0x100001d8 fold
-               1        23        23  0x100001e2 report
-               1         9         9  0x100001ec crc32_calls
-               1         9         9  0x100001f6 bump
-               1         6         6  0x10000200 mote_report
-               1        58        58  0x10000296 crc32_update (C, libcrc.a(crc32_update_table.o))
+               1      5537      5537  0x100000ba hal.devices.rv32full.clock_init
+               1        80        80  0x1000017a crc32
+               3        12        12  0x10000184 mix
+               1        80        80  0x100001a8 fold
+               1        23        23  0x100001b2 report
+               1         9         9  0x100001bc crc32_calls
+               1         9         9  0x100001c6 bump
+               1         6         6  0x100001d0 mote_report
+               1        58        58  0x10000266 crc32_update (C, libcrc.a(crc32_update_table.o))
 bound     stack 1056 bytes (mote stack)
 timing    0 exact as computed, 0 differ; 8 data-dependent within their range, 0 outside
 --- exit 0

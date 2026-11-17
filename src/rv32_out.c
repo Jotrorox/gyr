@@ -539,6 +539,8 @@ int rv_link(struct thumb *T)
 			struct thumb_fn *fn = &img->fns[i];
 			if (i == irq_part || i == guard_part)
 				pos = align_up(pos, irq_align);
+			if (fn->kind == THF_VECTORS)   /* the IMAGE_DEF block: words the boot ROM scans for */
+				pos = align_up(pos, 4);
 			if (fn->ram) {
 				fn->addr = rpos;
 				rpos = lay_part(T, fn, rpos);

@@ -24,7 +24,7 @@
 |       30: 8f21         	c.xor	a4, s0
 |       32: 00475413     	srli	s0, a4, 0x4
 |       36: 00000497     	auipc	s1, 0x0
-|       3a: 11e48493     	addi	s1, s1, 0x11e
+|       3a: 11a48493     	addi	s1, s1, 0x11a
 |       3e: 00f77293     	andi	t0, a4, 0xf
 |       42: c016         	c.swsp	t0, 0x0(sp)
 |       44: 4282         	c.lwsp	t0, 0x0(sp)
@@ -72,7 +72,7 @@
 |       a8: 3e800313     	addi	t1, zero, 0x3e8
 |       ac: c1850213     	addi	tp, a0, -0x3e8
 |       b0: 00657463     	bgeu	a0, t1, 0xb8
-|       b4: 064000ef     	jal	ra, 0x118
+|       b4: 060000ef     	jal	ra, 0x114
 |       b8: 8512         	c.mv	a0, tp
 |       ba: 8082         	c.jr	ra
 | 
@@ -94,86 +94,86 @@
 | 000000d0 <mote_split>:
 | ; frame 8: 0 pushed, 8 locals (0 spilled, 0 outgoing)
 |       d0: 1161         	c.addi	sp, -0x8
-|       d2: 00010793     	addi	a5, sp, 0x0
+|       d2: 878a         	c.mv	a5, sp
 | ; bb0
-|       d6: 00078713     	addi	a4, a5, 0x0
-|       da: 01051693     	slli	a3, a0, 0x10
-|       de: 82c1         	c.srli	a3, 0x10
-|       e0: 00d71023     	sh	a3, 0x0(a4)
-|       e4: 0791         	c.addi	a5, 0x4
-|       e6: 8141         	c.srli	a0, 0x10
-|       e8: c388         	c.sw	a0, 0x0(a5)
-|       ea: 4502         	c.lwsp	a0, 0x0(sp)
-|       ec: 4592         	c.lwsp	a1, 0x4(sp)
-|       ee: 0121         	c.addi	sp, 0x8
-|       f0: 8082         	c.jr	ra
+|       d4: 873e         	c.mv	a4, a5
+|       d6: 01051693     	slli	a3, a0, 0x10
+|       da: 82c1         	c.srli	a3, 0x10
+|       dc: 00d71023     	sh	a3, 0x0(a4)
+|       e0: 0791         	c.addi	a5, 0x4
+|       e2: 8141         	c.srli	a0, 0x10
+|       e4: c388         	c.sw	a0, 0x0(a5)
+|       e6: 4502         	c.lwsp	a0, 0x0(sp)
+|       e8: 4592         	c.lwsp	a1, 0x4(sp)
+|       ea: 0121         	c.addi	sp, 0x8
+|       ec: 8082         	c.jr	ra
 | 
-| 000000f2 <mote_div>:
+| 000000ee <mote_div>:
 | ; frame 4: 4 pushed, 0 locals (0 spilled, 0 outgoing)
-|       f2: 1171         	c.addi	sp, -0x4
-|       f4: c006         	c.swsp	ra, 0x0(sp)
+|       ee: 1171         	c.addi	sp, -0x4
+|       f0: c006         	c.swsp	ra, 0x0(sp)
 | ; bb0
-|       f6: e199         	c.bnez	a1, 0xfc
-|       f8: 024000ef     	jal	ra, 0x11c
-|       fc: 2015         	c.jal	0x120
-|       fe: 4082         	c.lwsp	ra, 0x0(sp)
-|      100: 0111         	c.addi	sp, 0x4
-|      102: 8082         	c.jr	ra
+|       f2: e199         	c.bnez	a1, 0xf8
+|       f4: 024000ef     	jal	ra, 0x118
+|       f8: 2015         	c.jal	0x11c
+|       fa: 4082         	c.lwsp	ra, 0x0(sp)
+|       fc: 0111         	c.addi	sp, 0x4
+|       fe: 8082         	c.jr	ra
 | 
-| 00000104 <__trap>:
-|      104: ffc08593     	addi	a1, ra, -0x4
-|      108: 2081         	c.jal	0x148
-|      10a: 4005a2b7     	lui	t0, 0x4005a
-|      10e: 80000337     	lui	t1, 0x80000
-|      112: 0062a023     	sw	t1, 0x0(t0)
-|      116: a001         	c.j	0x116
+| 00000100 <__trap>:
+|      100: ffc08593     	addi	a1, ra, -0x4
+|      104: 2081         	c.jal	0x144
+|      106: 4005a2b7     	lui	t0, 0x4005a
+|      10a: 80000337     	lui	t1, 0x80000
+|      10e: 0062a023     	sw	t1, 0x0(t0)
+|      112: a001         	c.j	0x112
 | 
-| 00000118 <__trap_overflow>:
-|      118: 4505         	c.li	a0, 0x1
-|      11a: b7ed         	c.j	0x104
+| 00000114 <__trap_overflow>:
+|      114: 4505         	c.li	a0, 0x1
+|      116: b7ed         	c.j	0x100
 | 
-| 0000011c <__trap_div_zero>:
-|      11c: 4509         	c.li	a0, 0x2
-|      11e: b7dd         	c.j	0x104
+| 00000118 <__trap_div_zero>:
+|      118: 4509         	c.li	a0, 0x2
+|      11a: b7dd         	c.j	0x100
 | 
-| 00000120 <__udiv32>:
+| 0000011c <__udiv32>:
 | ; frame 0: 0 pushed, 0 locals (0 spilled, 0 outgoing)
-| ; loop 0x00000126..0x00000144: 32 trips
-|      120: 4281         	c.li	t0, 0x0
-|      122: 02000313     	addi	t1, zero, 0x20
-|      126: 01f55393     	srli	t2, a0, 0x1f
-|      12a: 0506         	c.slli	a0, 0x1
-|      12c: 0286         	c.slli	t0, 0x1
-|      12e: 0072e2b3     	or	t0, t0, t2
-|      132: 00b2e663     	bltu	t0, a1, 0x13e
-|      136: 40b282b3     	sub	t0, t0, a1
-|      13a: 00156513     	ori	a0, a0, 0x1
-|      13e: 137d         	c.addi	t1, -0x1
-|      140: fe0313e3     	bne	t1, zero, 0x126
-|      144: 8082         	c.jr	ra
+| ; loop 0x00000122..0x00000140: 32 trips
+|      11c: 4281         	c.li	t0, 0x0
+|      11e: 02000313     	addi	t1, zero, 0x20
+|      122: 01f55393     	srli	t2, a0, 0x1f
+|      126: 0506         	c.slli	a0, 0x1
+|      128: 0286         	c.slli	t0, 0x1
+|      12a: 0072e2b3     	or	t0, t0, t2
+|      12e: 00b2e663     	bltu	t0, a1, 0x13a
+|      132: 40b282b3     	sub	t0, t0, a1
+|      136: 00156513     	ori	a0, a0, 0x1
+|      13a: 137d         	c.addi	t1, -0x1
+|      13c: fe0313e3     	bne	t1, zero, 0x122
+|      140: 8082         	c.jr	ra
 | 
-| 00000146 <mote_trap>:
-|      146: 8082         	c.jr	ra
+| 00000142 <mote_trap>:
+|      142: 8082         	c.jr	ra
 | 
-| 00000148 <__trap_hook>:
-|      148: 00000297     	auipc	t0, 0x0
-|      14c: ffe28293     	addi	t0, t0, -0x2
-|      150: 8282         	c.jr	t0
+| 00000144 <__trap_hook>:
+|      144: 00000297     	auipc	t0, 0x0
+|      148: ffe28293     	addi	t0, t0, -0x2
+|      14c: 8282         	c.jr	t0
 | 
-| 00000154 <.data>:
-|      154:	.byte	0x00, 0x00, 0x00, 0x00
+| 00000150 <.data>:
+|      150:	.byte	0x00, 0x00, 0x00, 0x00
 | 
-| 00000154 <@TABLE>:
-|      154:	.byte	0x00, 0x00, 0x00, 0x00, 0x64, 0x10, 0xb7, 0x1d
-|      15c:	.byte	0xc8, 0x20, 0x6e, 0x3b, 0xac, 0x30, 0xd9, 0x26
-|      164:	.byte	0x90, 0x41, 0xdc, 0x76, 0xf4, 0x51, 0x6b, 0x6b
-|      16c:	.byte	0x58, 0x61, 0xb2, 0x4d, 0x3c, 0x71, 0x05, 0x50
-|      174:	.byte	0x20, 0x83, 0xb8, 0xed, 0x44, 0x93, 0x0f, 0xf0
-|      17c:	.byte	0xe8, 0xa3, 0xd6, 0xd6, 0x8c, 0xb3, 0x61, 0xcb
-|      184:	.byte	0xb0, 0xc2, 0x64, 0x9b, 0xd4, 0xd2, 0xd3, 0x86
-|      18c:	.byte	0x78, 0xe2, 0x0a, 0xa0, 0x1c, 0xf2, 0xbd, 0xbd
+| 00000150 <@TABLE>:
+|      150:	.byte	0x00, 0x00, 0x00, 0x00, 0x64, 0x10, 0xb7, 0x1d
+|      158:	.byte	0xc8, 0x20, 0x6e, 0x3b, 0xac, 0x30, 0xd9, 0x26
+|      160:	.byte	0x90, 0x41, 0xdc, 0x76, 0xf4, 0x51, 0x6b, 0x6b
+|      168:	.byte	0x58, 0x61, 0xb2, 0x4d, 0x3c, 0x71, 0x05, 0x50
+|      170:	.byte	0x20, 0x83, 0xb8, 0xed, 0x44, 0x93, 0x0f, 0xf0
+|      178:	.byte	0xe8, 0xa3, 0xd6, 0xd6, 0x8c, 0xb3, 0x61, 0xcb
+|      180:	.byte	0xb0, 0xc2, 0x64, 0x9b, 0xd4, 0xd2, 0xd3, 0x86
+|      188:	.byte	0x78, 0xe2, 0x0a, 0xa0, 0x1c, 0xf2, 0xbd, 0xbd
 | libcrc.a: crc.o for the rv32e (rv32ec, ilp32e)
-|   .text 338 .rodata 64 .data 4 .bss 4
+|   .text 334 .rodata 64 .data 4 .bss 4
 | crc.h: 6 exports
 |   mote_crc32         fn(&[u8]) -> u32             stack 24 bytes
 |   mote_crc32_calls   fn() -> u32                  stack 0 bytes
@@ -241,9 +241,9 @@ archive libcrc.a: 1 member, 7 symbols (its symbol table)
   mote_div                 in crc.o
   mote_split               in crc.o
   mote_trap                in crc.o
-object crc.o: elf32 little-endian riscv (machine 243), flags 0x9, 1772 bytes
+object crc.o: elf32 little-endian riscv (machine 243), flags 0x9, 1768 bytes
   sections:
-      1 .text                progbits   AX   size 0x152 align 4
+      1 .text                progbits   AX   size 0x14e align 4
       2 .rodata              progbits   A    size 0x40 align 4
       3 .data                progbits   AW   size 0x4 align 4
       4 .bss                 nobits     AW   size 0x4 align 4
@@ -257,11 +257,11 @@ object crc.o: elf32 little-endian riscv (machine 243), flags 0x9, 1772 bytes
       4 .data                    0x00000000 size 0     section local  .data
       5 .bss                     0x00000000 size 0     section local  .bss
       6 $x                       0x00000000 size 0     notype  local  .text
-      7 __trap                   0x00000104 size 20    func    local  .text
-      8 __trap_overflow          0x00000118 size 4     func    local  .text
-      9 __trap_div_zero          0x0000011c size 4     func    local  .text
-     10 __udiv32                 0x00000120 size 38    func    local  .text
-     11 __trap_hook              0x00000148 size 10    func    local  .text
+      7 __trap                   0x00000100 size 20    func    local  .text
+      8 __trap_overflow          0x00000114 size 4     func    local  .text
+      9 __trap_div_zero          0x00000118 size 4     func    local  .text
+     10 __udiv32                 0x0000011c size 38    func    local  .text
+     11 __trap_hook              0x00000144 size 10    func    local  .text
      12 calls                    0x00000000 size 4     object  local  .data
      13 last                     0x00000000 size 4     object  local  .bss
      14 TABLE                    0x00000000 size 64    object  local  .rodata
@@ -271,14 +271,14 @@ object crc.o: elf32 little-endian riscv (machine 243), flags 0x9, 1772 bytes
      18 .Lpcrel_hi3              0x0000008c size 0     notype  local  .text
      19 .Lpcrel_hi4              0x0000009e size 0     notype  local  .text
      20 .Lpcrel_hi5              0x000000bc size 0     notype  local  .text
-     21 .Lpcrel_hi6              0x00000148 size 0     notype  local  .text
+     21 .Lpcrel_hi6              0x00000144 size 0     notype  local  .text
      22 mote_crc32               0x00000000 size 158   func    global .text
      23 mote_crc32_calls         0x0000009e size 30    func    global .text
      24 mote_crc32_last          0x000000bc size 12    func    global .text
      25 mote_add8                0x000000c8 size 8     func    global .text
-     26 mote_split               0x000000d0 size 34    func    global .text
-     27 mote_div                 0x000000f2 size 18    func    global .text
-     28 mote_trap                0x00000146 size 2     func    weak   .text
+     26 mote_split               0x000000d0 size 30    func    global .text
+     27 mote_div                 0x000000ee size 18    func    global .text
+     28 mote_trap                0x00000142 size 2     func    weak   .text
   relocations of .text:
     0x00000006 R_RISCV_PCREL_HI20       .data
     0x0000000a R_RISCV_PCREL_LO12_I     .Lpcrel_hi0
@@ -292,11 +292,11 @@ object crc.o: elf32 little-endian riscv (machine 243), flags 0x9, 1772 bytes
     0x000000a2 R_RISCV_PCREL_LO12_I     .Lpcrel_hi4
     0x000000bc R_RISCV_PCREL_HI20       .bss
     0x000000c0 R_RISCV_PCREL_LO12_I     .Lpcrel_hi5
-    0x00000148 R_RISCV_PCREL_HI20       mote_trap
-    0x0000014c R_RISCV_PCREL_LO12_I     .Lpcrel_hi6
+    0x00000144 R_RISCV_PCREL_HI20       mote_trap
+    0x00000148 R_RISCV_PCREL_LO12_I     .Lpcrel_hi6
 --- shapes.mt: mote build --lib
 shapes.o: shapes.o for the rv32e (rv32ec, ilp32e)
-  .text 372
+  .text 370
 shapes.h: 4 exports
   mote_area          fn(&Box) -> u32              stack 524 bytes
   mote_sum_list      fn(Option<&Node>) -> u32     stack 4 bytes
@@ -373,7 +373,7 @@ _Static_assert(offsetof(Node, value) == 4, "Node.value as Mote lays it out");
 --- mote link --dump shapes.o
 object shapes.o: elf32 little-endian riscv (machine 243), flags 0x9, 1240 bytes
   sections:
-      1 .text                progbits   AX   size 0x174 align 4
+      1 .text                progbits   AX   size 0x172 align 4
       2 .rela.text           rela       -    size 0x30 align 4 of .text
       3 .symtab              symtab     -    size 0x130 align 4
       4 .strtab              strtab     -    size 0xb2 align 1
@@ -381,23 +381,23 @@ object shapes.o: elf32 little-endian riscv (machine 243), flags 0x9, 1240 bytes
   symbols:
       2 .text                    0x00000000 size 0     section local  .text
       3 $x                       0x00000000 size 0     notype  local  .text
-      4 __ccall_host_log         0x000000b8 size 10    func    local  .text
-      5 __trap                   0x000000c2 size 20    func    local  .text
-      6 __trap_overflow          0x000000d6 size 4     func    local  .text
-      7 __mul64                  0x000000da size 62    func    local  .text
-      8 __mul32                  0x00000118 size 24    func    local  .text
-      9 __memcpy                 0x00000130 size 56    func    local  .text
-     10 __trap_hook              0x0000016a size 10    func    local  .text
-     11 .Lpcrel_hi0              0x000000b8 size 0     notype  local  .text
-     12 .Lpcrel_hi1              0x0000016a size 0     notype  local  .text
+      4 __ccall_host_log         0x000000b6 size 10    func    local  .text
+      5 __trap                   0x000000c0 size 20    func    local  .text
+      6 __trap_overflow          0x000000d4 size 4     func    local  .text
+      7 __mul64                  0x000000d8 size 62    func    local  .text
+      8 __mul32                  0x00000116 size 24    func    local  .text
+      9 __memcpy                 0x0000012e size 56    func    local  .text
+     10 __trap_hook              0x00000168 size 10    func    local  .text
+     11 .Lpcrel_hi0              0x000000b6 size 0     notype  local  .text
+     12 .Lpcrel_hi1              0x00000168 size 0     notype  local  .text
      13 mote_area                0x00000000 size 108   func    global .text
-     14 mote_sum_list            0x0000006c size 32    func    global .text
-     15 mote_fill                0x0000008c size 30    func    global .text
-     16 mote_grow                0x000000aa size 14    func    global .text
-     17 mote_trap                0x00000168 size 2     func    weak   .text
+     14 mote_sum_list            0x0000006c size 30    func    global .text
+     15 mote_fill                0x0000008a size 30    func    global .text
+     16 mote_grow                0x000000a8 size 14    func    global .text
+     17 mote_trap                0x00000166 size 2     func    weak   .text
      18 host_log                 0x00000000 size 0     notype  global undefined
   relocations of .text:
-    0x000000b8 R_RISCV_PCREL_HI20       host_log
-    0x000000bc R_RISCV_PCREL_LO12_I     .Lpcrel_hi0
-    0x0000016a R_RISCV_PCREL_HI20       mote_trap
-    0x0000016e R_RISCV_PCREL_LO12_I     .Lpcrel_hi1
+    0x000000b6 R_RISCV_PCREL_HI20       host_log
+    0x000000ba R_RISCV_PCREL_LO12_I     .Lpcrel_hi0
+    0x00000168 R_RISCV_PCREL_HI20       mote_trap
+    0x0000016c R_RISCV_PCREL_LO12_I     .Lpcrel_hi1

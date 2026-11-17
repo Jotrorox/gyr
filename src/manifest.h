@@ -331,6 +331,14 @@ struct mf_rvhal {
 	uint32_t reset_reg, reset_value;
 };
 
+/* LAUNCH (docs/manifest.md §24.10, Phase 3 task 49): a RISC-V part's start
+ * method and its cores' initial sp; method NULL when the part states none. */
+struct mf_launch {
+	const char *method;    /* interned: "sio-fifo" */
+	uint32_t stacks[MF_MAX_STACKS];
+	uint32_t nstacks;
+};
+
 struct manifest {
 	struct module *mod;    /* hal.devices.NAME */
 	const char *name;      /* "attiny85" */
@@ -391,6 +399,7 @@ struct manifest {
 	struct mf_rvhal rvhal;      /* IRQ_ENABLES, RESET (§24.4) */
 	struct mf_core cores[MF_MAX_CORES];   /* CORES (§25): the named cores, the starting one first */
 	uint32_t ncores;            /* 0: the part's cores are alike and numbered */
+	struct mf_launch rvlaunch;  /* LAUNCH (§24.10) */
 	struct { uint32_t start, end, xor, set, clr; } atomic[MF_MAX_PARAMS];  /* ATOMIC */
 	uint32_t natomic;
 	uint64_t xosc_hz;           /* XOSC: the crystal (0: none) */

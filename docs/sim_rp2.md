@@ -116,6 +116,18 @@ the IMAGE_DEF at 0x10000010, entered through the vector table at
 0x10000000`). An image `mote sim FILE.mt` builds has the block too, so
 every program on the RP2350 starts this way; there is no second stage.
 
+**The Hazard3 cores** (task 49, docs/manifest.md §24.10): on a machine
+whose cores are RV32 (`--target rp2350-riscv`) the boot ROM takes the
+first block whose IMAGE_TYPE says an executable for RISC-V (EXE_CPU 1,
+bits 8..10) on the RP2350, and core 0 starts at its ENTRY_POINT's PC with
+its sp, else at the image's start (`boot`) with the sp untouched; none
+refuses the image as above (`… no IMAGE_DEF block of a RISC-V executable
+…`). The report: `boot      the boot ROM's start: the IMAGE_DEF at 0x…
+of a RISC-V image, entered at 0x…`. The model runs the arch of its
+machine: an Arm image on the Hazard3 machine, or the other way round, is
+refused as having no block for its cores, where the chip's boot ROM would
+switch the cores (datasheet §5.9.5, not modelled).
+
 ### 2.3 The boot ROM's stand-in: its table and the reboot into BOOTSEL
 
 A program finds the boot ROM's functions through the ROM's well-known
@@ -282,7 +294,7 @@ error), no atomic aliases; `irq` is SIO_IRQ_PROC0, `irq + 1` PROC1.
   the words core 0 writes go to the bootrom's wait loop instead: each is
   echoed into core 0's FIFO at once, and the sequence 0, 0, 1, vector
   table, stack pointer, entry starts core 1 there (`cms_core_start`, then
-  `VTOR`); a 0 starts the sequence over, any other unexpected word resets
+  `VTOR`, or `mtvec` on a Hazard3 core, datasheet §5.3); a 0 starts the sequence over, any other unexpected word resets
   it. The report says when (`sio  core 1 launched at T by the bootrom's
   handshake (…)`). The echo's latency is the model's: none. A core started
   by a test (`cms_core_start`) uses the FIFO as a program would.

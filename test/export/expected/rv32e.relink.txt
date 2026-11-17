@@ -1,12 +1,12 @@
 C objects: 1 linked from 1 file
-  libcrc.a  2016 bytes  sha256 8340369f091130bc409678677b9ef7631637928a854c509d24b67e26a192702e
+  libcrc.a  2012 bytes  sha256 78e0940cfef5007f04b01d080efb9b49af2339f1a12b182442a923414e3cefe3
 regions:
-  flash 0x10000000     404 bytes  align 4
+  flash 0x10000000     400 bytes  align 4
   data  0x20000000       4 bytes  align 4
   bss   0x20000004       4 bytes  align 4
 libcrc.a(crc.o)
-  flash 0x10000000     338  .text
-  flash 0x10000154      64  .rodata
+  flash 0x10000000     334  .text
+  flash 0x10000150      64  .rodata
   data  0x20000000       4  .data
   bss   0x20000004       4  .bss
 symbols:
@@ -14,6 +14,6 @@ symbols:
   0x10000000  mote_crc32  libcrc.a(crc.o)
   0x1000009e  mote_crc32_calls  libcrc.a(crc.o)
   0x100000bc  mote_crc32_last  libcrc.a(crc.o)
-  0x100000f2  mote_div  libcrc.a(crc.o)
+  0x100000ee  mote_div  libcrc.a(crc.o)
   0x100000d0  mote_split  libcrc.a(crc.o)
-  0x10000146  mote_trap  libcrc.a(crc.o) (weak)
+  0x10000142  mote_trap  libcrc.a(crc.o) (weak)

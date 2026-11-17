@@ -188,6 +188,10 @@ struct program {
 	 * place of NAME.mt (docs/manifest.md §19): "avr" or "arm", from the
 	 * load options (deps_opts.family); NULL is "avr". */
 	const char *family;
+	/* The arch [target] arch selects (docs/manifest.md §24.10): "riscv"
+	 * loads a module's NAME.riscv.mt files in place of NAME.mt; NULL is
+	 * the part's first core section. */
+	const char *arch;
 	/* async fn main runs on the full executor, exec.full (docs/exec.md
 	 * §14.1): set by the front end when it loads that module. */
 	int exec_full;

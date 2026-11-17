@@ -182,6 +182,7 @@ static int cmp_cstr(const void *a, const void *b)
 /* Loads the .mt files of dir (shown in diagnostics as path) as a module.
  * NULL if dir holds none, so it is not a module. */
 static int file_wanted(const char *family, const char *const *files, size_t n, size_t i);
+static int arch_wanted(const char *arch, const char *const *files, size_t n, size_t i);
 
 static struct module *load_dir(struct program *p, const char *path, char *dir, const char *name)
 {
@@ -214,7 +215,8 @@ static struct module *load_dir(struct program *p, const char *path, char *dir, c
 	struct module *m = new_module(p, intern_cstr(&p->names, name), dir);
 	for (size_t i = 0; i < n; i++) {
 		char *fp = xstrcat3(path, "/", names[i]);
-		if (file_wanted(p->family ? p->family : "avr", (const char *const *)names, n, i)) {
+		if (file_wanted(p->family ? p->family : "avr", (const char *const *)names, n, i) &&
+		    arch_wanted(p->arch, (const char *const *)names, n, i)) {
 			int unreadable;
 			struct node *root = load_file(p, fp, &unreadable);
 			if (root) {
@@ -334,6 +336,40 @@ static struct module *c_module(struct program *p, const char *const *segs, uint3
 	add_file(m, root);
 	declare_items(p, m, root);
 	return m;
+}
+
+/* A part's second core section (docs/manifest.md §24.10): NAME.riscv.mt
+ * is loaded when the program's arch is "riscv" ([target] arch, --target
+ * PART-riscv) and then NAME.mt beside it is not; for any other arch the
+ * .riscv.mt file is skipped. *stem: NAME's length. */
+static int is_riscv_file(const char *file, size_t *stem)
+{
+	const char *slash = strrchr(file, '/');
+	if (slash)
+		file = slash + 1;
+	size_t len = strlen(file);
+	*stem = len >= 3 ? len - 3 : 0;
+	if (len > 9 && !strcmp(file + len - 9, ".riscv.mt")) {
+		*stem = len - 9;
+		return 1;
+	}
+	return 0;
+}
+
+static int arch_wanted(const char *arch, const char *const *files, size_t n, size_t i)
+{
+	size_t stem;
+	int riscv = arch && !strcmp(arch, "riscv");
+	if (is_riscv_file(files[i], &stem))
+		return riscv;
+	if (!riscv)
+		return 1;
+	for (size_t j = 0; j < n; j++) {
+		size_t sj;
+		if (is_riscv_file(files[j], &sj) && same_stem(files[i], stem, files[j], sj))
+			return 0;
+	}
+	return 1;
 }
 
 /* The module for path segments names[0..k), loading it on first use;
@@ -739,6 +775,7 @@ int program_load_deps(struct program *p, const char *const *files, int nfiles, c
 	intern_init(&p->names);
 	p->error.kind = DK_ERROR;
 	p->std = std;
+	p->arch = dop && dop->arch ? dop->arch : NULL;
 	add_builtins(p);
 	if (nfiles == 0) {
 		/* No program, only modules added with program_add_module() (mote

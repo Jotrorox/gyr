@@ -325,6 +325,8 @@ struct cg {
 	int skip_next;           /* the next IR instructions emitted with this one: how many */
 	uint8_t *skip_block;     /* per IR block: left without code (an io_switch's chain) */
 	uint32_t *npred;         /* per IR block: its predecessors (io_switch; NULL until asked) */
+	uint32_t *remat;         /* RV32: per IR register, the SRAM address its one definition, a
+				  * global, makes, used in place of the register (0: none; docs/rv32.md §6.2) */
 	uint8_t *rot;            /* per IR block: a loop header whose test went to its latch */
 	uint8_t *join;           /* per IR block: a short-circuit's join, without code (thumb_bool_joins) */
 };

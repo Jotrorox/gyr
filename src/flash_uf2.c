@@ -136,7 +136,7 @@ int uf2_check_drive(const struct uf2_flash_opts *o, const char *path, int *note,
 	if (!strcmp(id, o->board))
 		return 0;
 	const char *other = NULL;
-	for (uint32_t k = 0; k < o->nparts; k++)
+	for (uint32_t k = 0; k < o->nparts && !other; k++)   /* the first: a part before its RISC-V core section */
 		if (!strcmp(o->boards[k], id))
 			other = o->parts[k];
 	snprintf(err, errlen, "the drive at %s is %s%s (Board-ID: %s in its INFO_UF2.TXT), and the "

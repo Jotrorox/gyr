@@ -287,14 +287,27 @@ oldmd() {
 		x == k { v = $c; gsub(/[^0-9]/, "", v); print v }' "$md"
 }
 : >"$tmp/gaterows"
-# gaterow KEY LINE DIR "RP2040 ARGS" "RP2350 ARGS": mote size's flash
-# bytes of each, run in DIR, checked and kept for the table
+# gaterow KEY LINE DIR "RP2040 ARGS" "RP2350 ARGS" ["RISC-V ARGS" ["RV32E ARGS"]]:
+# mote size's flash bytes of each (the RP2350's Hazard3 cores and the rv32e
+# test part, Phase 3 task 50: "-" or absent for none), run in DIR, checked
+# and kept for the table; the RISC-V column against the rv_KEY line
 gaterow() {
-	key=$1 line=-
+	key=$1 line=- rvline=-
 	[ "$2" = - ] || line=$(lim "$2")
+	[ "$2" = - ] || rvline=$(lim "rv_$2")
+	[ -n "$rvline" ] || rvline=-
 	printf '%s' "$key" >>"$tmp/gaterows"
-	for part in rp2040 rp2350; do
-		if [ "$part" = rp2040 ]; then args=$4 col=5; else args=$5 col=6; fi
+	for part in rp2040 rp2350 riscv rv32e; do
+		case $part in
+		rp2040) args=$4 col=5 ;;
+		rp2350) args=$5 col=6 ;;
+		riscv) args=${6:--} col=7 ;;
+		rv32e) args=${7:--} col=8 ;;
+		esac
+		if [ "$args" = - ]; then
+			printf ' -' >>"$tmp/gaterows"
+			continue
+		fi
 		# shellcheck disable=SC2086
 		n=$(cd "$3" && "$MOTE" size $args 2>"$tmp/err" | awk 'NR == 1 && $1 == "flash" { print $2 }')
 		if [ -z "$n" ]; then
@@ -316,16 +329,24 @@ gaterow() {
 			echo "size.sh: $args is $n bytes, over its line of $line (bench/gates.txt)"
 			fail=1
 		fi
+		if [ "$part" = riscv ] && [ "$rvline" != - ] && [ "$n" -gt "$rvline" ]; then
+			echo "size.sh: $args is $n bytes, over its line of $rvline (bench/gates.txt, rv_$key)"
+			fail=1
+		fi
 		printf ' %s' "$n" >>"$tmp/gaterows"
 	done
-	printf ' %s\n' "$line" >>"$tmp/gaterows"
+	printf ' %s %s\n' "$line" "$rvline" >>"$tmp/gaterows"
 }
-gaterow blink blink "$root" "test/hw/rp2040/blink" "test/hw/rp2350/blink"
-gaterow echo echo "$root" "test/hw/echo --target rp2040" "test/hw/echo --target rp2350"
-gaterow echo_micro - "$root" "test/hw/echo --target rp2040 --exec micro" "test/hw/echo --target rp2350 --exec micro"
-gaterow three three "$root/test/exec/full/three" "three.mt --target rp2040" "three.mt --target rp2350"
+gaterow blink blink "$root" "test/hw/rp2040/blink" "test/hw/rp2350/blink" "test/hw/rp2350-riscv/blink" \
+	"test/hw/rp2040/blink --target rv32e"
+gaterow echo echo "$root" "test/hw/echo --target rp2040" "test/hw/echo --target rp2350" "test/hw/echo --target rp2350-riscv" \
+	"test/hw/echo --target rv32e --exec micro"
+gaterow echo_micro - "$root" "test/hw/echo --target rp2040 --exec micro" "test/hw/echo --target rp2350 --exec micro" \
+	"test/hw/echo --target rp2350-riscv --exec micro" "test/hw/echo --target rv32e --exec micro"
+gaterow three three "$root/test/exec/full/three" "three.mt --target rp2040" "three.mt --target rp2350" \
+	"three.mt --target rp2350-riscv" "three.mt --target rv32e --exec full"
 gaterow gate gate "$root" "std/drivers/ws2812/examples/two_cores.mt --target rp2040" \
-	"std/drivers/ws2812/examples/two_cores.mt --target rp2350"
+	"std/drivers/ws2812/examples/two_cores.mt --target rp2350" "std/drivers/ws2812/examples/two_cores.mt --target rp2350-riscv"
 gaterow rehearsal rehearsal "$root" "test/rp2040/gate --target rp2040" "test/rp2040/gate --target rp2350"
 gaterow rehearsal_full rehearsal "$root" "test/rp2040/gate --target rp2040 --exec full" \
 	"test/rp2040/gate --target rp2350 --exec full"
@@ -369,7 +390,8 @@ percore() {
 		awk '$1 == "core" { printf "%score %s %s", s, $2, $4; s = ", " } $1 == "shared" { printf ", shared %s", $3 }'
 }
 if [ "$update" = 1 ]; then
-	# g KEY COLUMN: a gate row's number (2 = RP2040, 3 = RP2350, 4 = line)
+	# g KEY COLUMN: a gate row's number (2 = RP2040, 3 = RP2350, 4 = the
+	# RP2350's Hazard3 cores, 5 = rv32e, 6 = the line, 7 = the RISC-V line)
 	g() { awk -v k="$1" -v c="$2" '$1 == k { print $c }' "$tmp/gaterows"; }
 	avrblink=$(awk '$1 == "blink" { print $2 }' "$tmp/rows")
 	{
@@ -389,17 +411,30 @@ if [ "$update" = 1 ]; then
 		echo "in \`bench/gates.txt\`, the one place of the numbers: \`test/rp2350/run.sh\` and"
 		echo "\`test/exec/full/run.sh\` enforce them in the suite, and this script measures each"
 		echo "program here. The RP2350 is the reference part; the RP2040 is shown beside it."
+		echo "The RISC-V column is the same programs on the RP2350's Hazard3 cores (Phase 3 task"
+		echo "50, \`--target rp2350-riscv\`, docs/hw.md §17), against the RISC-V lines of"
+		echo "\`bench/gates.txt\` (\`test/rp2350_riscv/run.sh\` enforces them); RV32E is the"
+		echo "CH32V003-shaped test part \`rv32e\` (16 registers, no M, one core, 16 KB), sizes"
+		echo "only, the blink the RP2040's (whose registers the part has)."
 		echo
-		echo "| | program | ATtiny85 | RP2040 | RP2350 | line | measured by | enforced by |"
-		echo "|---|---|---:|---:|---:|---:|---|---|"
-		echo "| \`blink\` | Blink: the LED on GPIO25 every 500 ms, flashed by copy (\`test/hw/rp2350/blink\`, \`test/hw/rp2040/blink\`) | $avrblink (\`bench/blink.mt\`; Phase 1's line, 120) | $(g blink 2) | **$(g blink 3)** | $(g blink 4) | \`mote size test/hw/rp2350/blink\` | \`test/rp2350/run.sh\` |"
-		echo "| \`echo\` | UART echo with ring buffer, on the full executor, the parts' default (\`test/hw/echo\`; docs/hw.md §13) | — (soft UART over USI, line 400: not built) | $(g echo 2) | **$(g echo 3)** | $(g echo 4) | \`mote size test/hw/echo --target rp2350\` | \`test/rp2350/run.sh\` |"
-		echo "| \`echo_micro\` | the same echo on the micro executor (two cooperative tasks and one interrupt: the micro executor's kind of program) | — | $(g echo_micro 2) | $(g echo_micro 3) | — | \`mote size test/hw/echo --target rp2350 --exec micro\` | — |"
-		echo "| \`three\` | 3 cooperative tasks + 2 ISRs, on the full executor (\`test/exec/full/three/three.mt\`) | — (line 400, micro executor) | $(g three 2) | **$(g three 3)** | $(g three 4) | \`mote size --target rp2350 three.mt\` in \`test/exec/full/three\` | \`test/exec/full/run.sh\` |"
-		echo "| \`gate\` | WS2812 on 2 cores, 16 LEDs: the Phase 2 gate (task 42, docs/hw.md §14), the concept's two-core example \`std/drivers/ws2812/examples/two_cores.mt\`: core 1 drives the strip through the ws2812 driver (PIO) from the \`Spsc\` core 0's animate task fills and logs each frame, core 0's console task echoes UART0; per core on the RP2350: $(percore rp2350); on the RP2040: $(percore rp2040) | — | $(g gate 2) | **$(g gate 3)** | $(g gate 4) | \`mote size std/drivers/ws2812/examples/two_cores.mt\` | \`test/rp2350/run.sh\`, \`test/drivers/ws2812/run.sh\` |"
-		echo "| \`rehearsal\` | the gate's first rehearsal \`test/rp2040/gate\` (one core, the micro executor, a data stack, a log) | — | $(g rehearsal 2) | $(g rehearsal 3) | $(g rehearsal 4) | \`mote size test/rp2040/gate --target rp2350\` | \`test/rp2350/run.sh\` |"
-		echo "| \`rehearsal_full\` | the rehearsal on the full executor | — | $(g rehearsal_full 2) | $(g rehearsal_full 3) | $(g rehearsal_full 4) | \`mote size test/rp2040/gate --target rp2350 --exec full\` | \`test/rp2350/run.sh\` |"
-		echo "| \`two_cores\` | the rehearsal on two cores (\`test/rp2350/two_cores\`, docs/cores.md §10): core 0 an animate and a console task on the full executor, core 1 driving 16 WS2812 pixels by PIO from the \`Spsc\` ring core 0 fills; line per core in \`mote size\` | — | $(g two_cores 2) | **$(g two_cores 3)** | $(g two_cores 4) | \`mote size test/rp2350/two_cores --target rp2350\` | \`test/rp2350/run.sh\` |"
+		echo "| | program | ATtiny85 | RP2040 | RP2350 | RISC-V | RV32E | line | RISC-V line | measured by | enforced by |"
+		echo "|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|"
+		echo "| \`blink\` | Blink: the LED on GPIO25 every 500 ms, flashed by copy (\`test/hw/rp2350/blink\`, \`test/hw/rp2040/blink\`) | $avrblink (\`bench/blink.mt\`; Phase 1's line, 120) | $(g blink 2) | **$(g blink 3)** | $(g blink 4) | $(g blink 5) | $(g blink 6) | $(g blink 7) | \`mote size test/hw/rp2350/blink\` | \`test/rp2350/run.sh\` |"
+		echo "| \`echo\` | UART echo with ring buffer, on the full executor, the parts' default (\`test/hw/echo\`; docs/hw.md §13) | — (soft UART over USI, line 400: not built) | $(g echo 2) | **$(g echo 3)** | $(g echo 4) | $(g echo 5) | $(g echo 6) | $(g echo 7) | \`mote size test/hw/echo --target rp2350\` | \`test/rp2350/run.sh\` |"
+		echo "| \`echo_micro\` | the same echo on the micro executor (two cooperative tasks and one interrupt: the micro executor's kind of program) | — | $(g echo_micro 2) | $(g echo_micro 3) | $(g echo_micro 4) | $(g echo_micro 5) | — | — | \`mote size test/hw/echo --target rp2350 --exec micro\` | — |"
+		echo "| \`three\` | 3 cooperative tasks + 2 ISRs, on the full executor (\`test/exec/full/three/three.mt\`) | — (line 400, micro executor) | $(g three 2) | **$(g three 3)** | $(g three 4) | $(g three 5) | $(g three 6) | $(g three 7) | \`mote size --target rp2350 three.mt\` in \`test/exec/full/three\` | \`test/exec/full/run.sh\` |"
+		echo "| \`gate\` | WS2812 on 2 cores, 16 LEDs: the Phase 2 gate (task 42, docs/hw.md §14), the concept's two-core example \`std/drivers/ws2812/examples/two_cores.mt\`: core 1 drives the strip through the ws2812 driver (PIO) from the \`Spsc\` core 0's animate task fills and logs each frame, core 0's console task echoes UART0; per core on the RP2350: $(percore rp2350); on the RP2040: $(percore rp2040); on the Hazard3 cores: $(percore rp2350-riscv) | — | $(g gate 2) | **$(g gate 3)** | $(g gate 4) | $(g gate 5) | $(g gate 6) | $(g gate 7) | \`mote size std/drivers/ws2812/examples/two_cores.mt\` | \`test/rp2350/run.sh\`, \`test/drivers/ws2812/run.sh\` |"
+		echo "| \`rehearsal\` | the gate's first rehearsal \`test/rp2040/gate\` (one core, the micro executor, a data stack, a log) | — | $(g rehearsal 2) | $(g rehearsal 3) | $(g rehearsal 4) | $(g rehearsal 5) | $(g rehearsal 6) | $(g rehearsal 7) | \`mote size test/rp2040/gate --target rp2350\` | \`test/rp2350/run.sh\` |"
+		echo "| \`rehearsal_full\` | the rehearsal on the full executor | — | $(g rehearsal_full 2) | $(g rehearsal_full 3) | $(g rehearsal_full 4) | $(g rehearsal_full 5) | $(g rehearsal_full 6) | $(g rehearsal_full 7) | \`mote size test/rp2040/gate --target rp2350 --exec full\` | \`test/rp2350/run.sh\` |"
+		echo "| \`two_cores\` | the rehearsal on two cores (\`test/rp2350/two_cores\`, docs/cores.md §10): core 0 an animate and a console task on the full executor, core 1 driving 16 WS2812 pixels by PIO from the \`Spsc\` ring core 0 fills; line per core in \`mote size\` | — | $(g two_cores 2) | **$(g two_cores 3)** | $(g two_cores 4) | $(g two_cores 5) | $(g two_cores 6) | $(g two_cores 7) | \`mote size test/rp2350/two_cores --target rp2350\` | \`test/rp2350/run.sh\` |"
+		echo
+		echo "Where the Hazard3 cores' image is larger than the M33s' (one line a row):"
+		echo
+		echo "- \`blink\`: no load from a literal pool: each register's address is \`lui\` and an offset, 4 to 8 bytes where Thumb-2 loads it in 2 from a pool word the program shares; the IMAGE_DEF carries an ENTRY_POINT item (12 bytes), which an Arm image's vector table makes unnecessary."
+		echo "- \`echo\`: the same constants, and the trap entry, which stacks in software the registers the Cortex-M33 stacks in hardware (80 bytes against an Arm handler's none); over the concept's 900 bytes: the RISC-V line is its size until the backend closes the gap (open, docs/hw.md §17)."
+		echo "- \`echo_micro\`: as \`echo\`."
+		echo "- \`three\`: as \`echo\`; the full executor's run loop and its atomics (\`amoor.w\` on the word around a byte, with its shift) are larger than Thumb-2's \`ldrexb\`/\`strexb\` and literal loads."
+		echo "- \`gate\`: as \`three\`, and core 1's PIO program load and the driver's pixel loop, whose register addresses are each a \`lui\`."
 		echo
 		echo "## The five bench programs against C"
 		echo

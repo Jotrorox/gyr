@@ -1,6 +1,6 @@
 # mote: sim --std ../../../../std web.mt
 # The gate's program on the simulated ESP32-C3 as far as it can go without
-# a radio (docs/wifi.md §11, docs/sim_esp.md §14, §15): the simulator loads
+# a radio (docs/wifi.md §11, docs/sim_esp.md §14, §16): the simulator loads
 # the mask ROM the link calls into; main's wifi.join starts the layer's
 # threads, the API thread and the driver, whose own task runs on a stack in
 # the [c] blob_heap; the eFuse reads blank (the MAC address 0); the run

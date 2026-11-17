@@ -1633,7 +1633,7 @@ void thumb_print_bar(const struct thumb_image *img, FILE *out)
 	for (int k = 1; k < 4; k++)
 		cores |= img->core_part[k] != 0;
 	if (!cores) {
-		stack_print_cores(img->m, img->core_part, out);   /* the C6's lp, no program yet */
+		stack_print_cores(img->m, img->core_part, img->core_line, out);   /* the C6's lp (docs/cores.md §11) */
 		return;
 	}
 	uint32_t fl[5] = {0}, rm[5] = {0};

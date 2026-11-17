@@ -1,5 +1,6 @@
-machine   esp32c6 (RV32, 1 core, 160000000 Hz)
+machine   esp32c6 (RV32, 2 cores, 160000000 Hz)
 core 0    rv32imac_zicsr
+core 1    rv32imac_zicsr
 irqc      the ESP32-C3's interrupt matrix, 64 external interrupts
 timing    the ESP32-C3's core (the model's)
 mtval     an access fault's address (else 0, as Hazard3's)
@@ -18,14 +19,15 @@ periph    INTMTX    0x60010000  2 KiB    intmatrix, cost 1, layout 1
 periph    IO_MUX    0x60090000  256 B    espiomux, cost 1, gpio0 134283023, txd 16, rxd 17, reset 2048
 periph    GPIO      0x60091000  4 KiB    espgpio, cost 1, irq 30, pins 31, insel 6
 periph    PCR       0x60096000  4 KiB    espregs, cost 1
-periph    PMU       0x600b0000  1 KiB    espregs, cost 1
-periph    LP_CLKRST 0x600b0400  1 KiB    espregs, cost 1
-periph    LP_TIMER  0x600b0c00  1 KiB    absent, cost 1, irq 7
+periph    PMU       0x600b0000  1 KiB    c6pmu, cost 1, entry 1342177408, lpcore 11, lptimer 4, kept 1
+periph    LP_CLKRST 0x600b0400  1 KiB    lpclkrst, cost 1, kept 1
+periph    LP_TIMER  0x600b0c00  1 KiB    lptimer, cost 1, irq 7, hz 136000, kept 1
 periph    LP_UART   0x600b1400  1 KiB    absent, cost 1, irq 16
-periph    LP_I2C0   0x600b1800  1 KiB    absent, cost 1, irq 17
-periph    LP_AON    0x600b1000  1 KiB    espregs, cost 1, reset 52, reset_mask 2147483648
-periph    LP_WDT    0x600b1c00  1 KiB    espregs, cost 1
-periph    LP_IO     0x600b2000  1 KiB    absent, cost 1
+periph    LP_I2C0   0x600b1800  1 KiB    espi2c, cost 1, irq 17, pins 2055, hz 20000000, kept 1
+periph    LP_AON    0x600b1000  1 KiB    espregs, cost 1, reset 52, reset_mask 2147483648, kept 1
+periph    LP_WDT    0x600b1c00  1 KiB    espregs, cost 1, kept 1
+periph    LP_IO     0x600b2000  1 KiB    lpio, cost 1, mux 1611337768, kept 1
+periph    LPPERI    0x600b2800  1 KiB    lpperi, cost 1, status 32, kept 1
 pins      GPIO0 GPIO1 GPIO2 GPIO3 GPIO4 GPIO5 GPIO6 GPIO7 GPIO8 GPIO9 GPIO10 GPIO11 GPIO12 GPIO13 GPIO14 GPIO15 GPIO16 GPIO17 GPIO18 GPIO19 GPIO20 GPIO21 GPIO22 GPIO23 GPIO24 GPIO25 GPIO26 GPIO27 GPIO28 GPIO29 GPIO30
 irq       0 WIFI_MAC
 irq       1 WIFI_MAC_NMI

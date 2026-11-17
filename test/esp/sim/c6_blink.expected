@@ -1,6 +1,6 @@
 flash 1468 of 4194304 bytes, ram 32 of 524272 bytes (+16 reserved), stack 144 bytes from 0x4087e600
 core hp   the image above: starts at reset, 160000000 Hz, ram hp_sram
-core lp   no program (a core lp { } block, which Phase 3 task 59 compiles): loaded by hp via PMU into lp_sram, 16384 bytes, 20000000 Hz, tier 0, the micro executor
+core lp   no program (no core lp { } block): loaded by hp via PMU into lp_sram, 16384 bytes, 20000000 Hz, tier 0, the micro executor
    size  addr        function
     530  0x4200008e  exec.full.run
     202  0x4200033c  exec.event.alarm

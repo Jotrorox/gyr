@@ -102,7 +102,7 @@ const struct cms_periph_ops cms_espregs_ops = {
 	.read = regs_read, .write = regs_write, .report = regs_report,
 };
 
-/* ---- espradio: a radio's registers, which the simulator does not model (§15) ---------------- */
+/* ---- espradio: a radio's registers, which the simulator does not model (§16) ---------------- */
 
 /* The first access ends the run with CMS_STOP_RADIO: the point where a
  * program needs the radio, as the BLE run's stub PHY is (docs/blob_osi.md
@@ -308,7 +308,13 @@ static void esp_pins_update(struct cms *s)
 		return;
 	struct espgpio *g = p->st;
 	for (int k = 0; k < g->npins; k++) {
-		int out = 0, oe = 0, use = pin_use(s, k);
+		int out = 0, oe = 0, use = pin_use(s, k), lp = cms_esp_lp_pin(s, k, &out, &oe);
+		if (lp) {   /* an LP pin the LP side owns (§15.5) */
+			if (lp == 2 && out)
+				oe = 0;   /* an LP I2C line: open drain */
+			cms_pin_drive(s, k, !oe ? SIMC_Z : out ? SIMC_HIGH : SIMC_LOW);
+			continue;
+		}
 		if (use == 1) {
 			unsigned c = g->out_sel[k];
 			if ((c & 0xFF) == ESP_SIG_GPIO) {
@@ -331,6 +337,11 @@ static void esp_pins_update(struct cms *s)
 			oe = 0;   /* an open-drain pad lets a 1 go */
 		cms_pin_drive(s, k, !oe ? SIMC_Z : out ? SIMC_HIGH : SIMC_LOW);
 	}
+}
+
+void cms_esp_pins(struct cms *s)
+{
+	esp_pins_update(s);
 }
 
 static void gpio_line(struct cms_periph *p)
@@ -867,7 +878,18 @@ struct espi2c {
 	uint64_t t;               /* when the queue's head is due */
 	uint32_t writes, reads, nacks;
 	int irq, sig_scl, sig_sda;
+	int pin_scl, pin_sda;     /* its lines on pins of their own (the C6's LP I2C, §15.5); -1: the matrix's */
 };
+
+/* SDA as the master samples it: through the matrix, or its own pin (a
+ * line nobody drives is pulled up). */
+static int i2c_sda_in(struct cms_periph *p)
+{
+	struct espi2c *c = p->st;
+	if (c->pin_sda >= 0)
+		return cms_pin_level(p->s, c->pin_sda) == SIMC_Z ? 1 : cms_pin_logic(p->s, c->pin_sda);
+	return esp_signal_in(p->s, (unsigned)c->sig_sda, -1, 1);
+}
 
 static void i2c_line(struct cms_periph *p)
 {
@@ -1023,7 +1045,7 @@ static void i2c_step(struct cms_periph *p)
 	case IQ_SDA0: c->sda = 0; break;
 	case IQ_SDA1: c->sda = 1; break;
 	case IQ_BIT:
-		c->shift = (uint8_t)(c->shift << 1 | esp_signal_in(p->s, (unsigned)c->sig_sda, -1, 1));
+		c->shift = (uint8_t)(c->shift << 1 | i2c_sda_in(p));
 		break;
 	case IQ_BYTE:
 		if (c->rxn < I_DEPTH) {
@@ -1033,7 +1055,7 @@ static void i2c_step(struct cms_periph *p)
 		c->reads++;
 		break;
 	case IQ_ACK:
-		c->resp = (uint8_t)esp_signal_in(p->s, (unsigned)c->sig_sda, -1, 1);
+		c->resp = (uint8_t)i2c_sda_in(p);
 		break;
 	case IQ_NEXT:
 		c->raw |= II_BYTE_DONE;
@@ -1087,16 +1109,33 @@ static int i2c_init(struct cms_periph *p)
 		return -1;
 	}
 	c->irq = (int)irq, c->sig_scl = (int)scl, c->sig_sda = (int)sda;
+	uint32_t pins = cms_param(p, "pins", 0);   /* its own pins (§15.5): (1 + SCL) << 8 | (1 + SDA) */
+	c->pin_scl = (int)(pins >> 8 & 0xFF) - 1;
+	c->pin_sda = (int)(pins & 0xFF) - 1;
 	return 0;
+}
+
+int cms_esp_i2c_pin(struct cms *s, int pin, int *line)
+{
+	for (int n = 0;; n++) {
+		struct cms_periph *p = cms_find_periph(s, "espi2c", n);
+		if (!p)
+			return 0;
+		struct espi2c *c = p->st;
+		if (c->pin_scl == pin || c->pin_sda == pin) {
+			*line = c->pin_scl == pin ? c->scl : c->sda;
+			return 1;
+		}
+	}
 }
 
 static void i2c_reset(struct cms_periph *p)
 {
 	struct espi2c *c = p->st;
-	int irq = c->irq, scl = c->sig_scl, sda = c->sig_sda;
+	int irq = c->irq, scl = c->sig_scl, sda = c->sig_sda, pscl = c->pin_scl, psda = c->pin_sda;
 	uint32_t writes = c->writes, reads = c->reads, nacks = c->nacks;
 	memset(c, 0, sizeof *c);
-	c->irq = irq, c->sig_scl = scl, c->sig_sda = sda;
+	c->irq = irq, c->sig_scl = scl, c->sig_sda = sda, c->pin_scl = pscl, c->pin_sda = psda;
 	c->writes = writes, c->reads = reads, c->nacks = nacks;
 	c->w[I_CTR / 4] = 0x20B;
 	c->w[I_FIFO_CONF / 4] = 0x408B;
@@ -1148,7 +1187,7 @@ static int i2c_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t
 			esp_pins_update(p->s);
 		}
 		if ((v & 1u << 5) && !c->busy) {
-			if (!(v & 1u << 4)) {
+			if (!(v & 1u << 4) && c->pin_sda < 0) {   /* the LP master has no ms_mode (§15.5) */
 				cms_fail(p->s, "%s: trans_start with ms_mode 0: the model is the master only",
 					 p->cfg->name);
 				break;

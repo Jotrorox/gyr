@@ -5,6 +5,7 @@
 #include "ir.h"
 #include "calls.h"
 #include "comptime.h"
+#include "manifest.h"
 
 #include <assert.h>
 #include <stdarg.h>
@@ -206,6 +207,8 @@ void ir_free(struct ir_program *ir)
 	if (!ir)
 		return;
 	ir_free(ir->linked);
+	for (int k = 0; k < 4; k++)
+		ir_free(ir->loaded[k]);
 	arena a = ir->a;  /* ir lives in its own arena */
 	arena_free(&a);
 }
@@ -924,6 +927,8 @@ void ir_print(FILE *out, const struct ir_program *ir)
 		const struct ir_static *s = ir->statics[i];
 		fprintf(out, "static %s@%s: %s in %s", s->var ? "var " : "", s->name,
 			type_str(s->ty, tb, sizeof tb), ir_space_name(s->space));
+		if (s->region && ir->p && ir->p->manifest && s->region <= ir->p->manifest->nregions)
+			fprintf(out, " (%s)", ir->p->manifest->regions[s->region - 1].name);   /* docs/power.md §4 */
 		if (s->init) {
 			fputs(" = ", out);
 			comptime_print(out, s->init, 2);
@@ -1898,6 +1903,10 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 					return v->bad ? -1 : fail(v, "rom_call takes u32 operands");
 			return d->kind == TY_INT && d->bits == 32 && !(d->flags & INT_SIGNED) ? 0
 				: fail(v, "rom_call gives u32, not %s", ts(d));
+		case IRI_CORE_LOAD:   /* a loaded core's image to its code region (docs/cores.md §11) */
+			return in->n == 1 && in->a[0].kind == IRO_REG && is_ref_t(otype(v, 0)) && in->dst == IR_NONE &&
+				in->name ? 0 : fail(v, "core_load takes its image's reference, names its core and gives "
+						    "nothing");
 		case IRI_CLI: case IRI_SEI: case IRI_RESTART: case IRI_SEV: case IRI_WFE: case IRI_FENCE:
 			return !in->n && in->dst == IR_NONE ? 0
 				: fail(v, "%s takes and gives nothing", ir_intrinsic_name(in->aux));

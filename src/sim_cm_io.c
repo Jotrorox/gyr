@@ -1064,6 +1064,8 @@ static void fmt_time(const struct cms *s, uint64_t cycles, char *buf, size_t n)
 
 static const char *sleep_name(const struct cm_core *c)
 {
+	if (c->state == CS_OFF)
+		return "powered down";
 	if (c->rv)
 		return "wfi";
 	return c->state == CS_WFI ? ((c->scr & 4) ? "wfi, deep" : "wfi")
@@ -1100,8 +1102,13 @@ void cms_report(struct cms *s, FILE *out)
 	const struct cm_core *c0 = &s->core[0];
 	fmt_time(s, s->now, a, sizeof a);
 	fmt_time(s, c0->asleep, b, sizeof b);
-	fprintf(out, "time      %" PRIu64 " cycles (%s), %" PRIu64 " executed, %" PRIu64 " asleep (%s)\n",
+	fprintf(out, "time      %" PRIu64 " cycles (%s), %" PRIu64 " executed, %" PRIu64 " asleep (%s)",
 		s->now, a, c0->cycles, c0->asleep, b);
+	if (c0->off) {   /* powered down in sleeps that reset (docs/sim_esp.md §15) */
+		fmt_time(s, c0->off, b, sizeof b);
+		fprintf(out, ", %" PRIu64 " off (%s)", c0->off, b);
+	}
+	fputc('\n', out);
 	cms_maskrom_report(s, out);
 	if (s->booted_rom)
 		fprintf(out, "boot      the boot ROM's start: the second stage's CRC-32 0x%08" PRIx32 " checked, "
@@ -1121,7 +1128,8 @@ void cms_report(struct cms *s, FILE *out)
 		}
 		fmt_time(s, c->asleep, b, sizeof b);
 		fprintf(out, "core %d    %" PRIu64 " executed, %" PRIu64 " asleep (%s)%s\n", k, c->cycles,
-			c->asleep, b, c->state == CS_HELD ? ", held" : cms_asleep_now(s, k) ? ", asleep" : "");
+			c->asleep, b, c->state == CS_HELD ? ", held" : c->state == CS_OFF ? ", off"
+			: cms_asleep_now(s, k) ? ", asleep" : "");
 	}
 	for (int k = 0; k < s->m.ncores; k++) {
 		const struct cm_core *c = &s->core[k];
@@ -1177,6 +1185,18 @@ void cms_report(struct cms *s, FILE *out)
 				" (%s): the %s reboots into BOOTSEL, its USB drive\n", g[0], g[1], s->bootsel_t,
 				a, s->m.name);
 	}
+	for (uint32_t k = 0; k < s->ndeeps && k < CMS_MAX_FAULTS; k++) {   /* docs/sim_esp.md §15 */
+		fmt_time(s, s->deeps[k].t0, a, sizeof a);
+		fprintf(out, "sleep     core %u powered down by %s at %" PRIu64 " (%s)", s->deeps[k].core,
+			s->deeps[k].by, s->deeps[k].t0, a);
+		if (s->deeps[k].t1) {
+			fmt_time(s, s->deeps[k].t1, a, sizeof a);
+			fprintf(out, ", woken by %s at %" PRIu64 " (%s)", s->deeps[k].woke, s->deeps[k].t1, a);
+		}
+		fputc('\n', out);
+	}
+	if (s->ndeeps > CMS_MAX_FAULTS)
+		fprintf(out, "sleep     %" PRIu32 " more\n", s->ndeeps - CMS_MAX_FAULTS);
 	for (uint32_t k = 0; k < s->nresets && k < CMS_MAX_FAULTS; k++) {
 		fmt_time(s, s->resets[k].t, a, sizeof a);
 		fprintf(out, "reset     %s at %" PRIu64 " (%s)\n", s->resets[k].why ? s->resets[k].why : "SYSRESETREQ",

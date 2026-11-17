@@ -1,0 +1,4 @@
+--- stderr
+mote: error: core lp's statics (15428 bytes) do not fit its lp_sram between its image and its stack top 0x50003ff0 (docs/cores.md §11)
+1 error generated.
+--- exit 1

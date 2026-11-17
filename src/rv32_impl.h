@@ -71,6 +71,8 @@ struct rv32 {
 	/* an interrupt matrix (RISCV.irqc "c3", docs/rv32.md §4.1): the bound
 	 * sources in the order the lines are given, line k + 1 to src[k] */
 	uint8_t matrix;
+	uint8_t lp;               /* a loaded core's one line (docs/rv32.md §16): view_core's */
+	uint32_t vectors_part;    /* its vector table, the image's first part (UINT32_MAX: none) */
 	uint32_t nlines;
 	uint32_t line_src[32];
 	const struct ir_func *line_fn[32];

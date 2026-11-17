@@ -1,0 +1,8 @@
+stack of main: 16 bytes
+      0  __reset         no frame
+     16  main            16 locals
+worst case 16 bytes: main (no interrupts)
+stack from 0x4087e610 down to 0x4087e600; statics end at 0x40800000, 517632 bytes spare
+core hp   the image above: starts at reset, 160000000 Hz, ram hp_sram
+core lp   image 224 bytes at 0x50000000 (code 222), statics 0, stack 0 from 0x50003fe0, shared 32: 256 of lp_sram's 16384 bytes; loaded by hp via PMU, 20000000 Hz, tier 0, the micro executor
+--- exit 0

@@ -113,9 +113,15 @@ void rv_emit_init(struct thumb *T, struct thumb_fn *init)
 		R->irq_sym = thumb_sym(T, TS_FN, thumb_part_index(T, fn));
 		/* what it stacks: ra, t0-t2, a0-a5 (a6, a7, t3-t6), gp and tp */
 		R->irq_frame = R->e ? 48 : 80;
-		rv_la(T, T0, R->irq_sym, 0);
-		if (R->matrix)   /* vectored: line l enters at the base + 4 l (§4.1) */
-			E(RV_ORI, T0, T0, 0, 1);
+		if (R->lp) {
+			/* a loaded core: vectored, at its table, whose every entry
+			 * jumps to the trap entry (docs/rv32.md §16) */
+			rv_li(T, T0, img->base | 1);
+		} else {
+			rv_la(T, T0, R->irq_sym, 0);
+			if (R->matrix)   /* vectored: line l enters at the base + 4 l (§4.1) */
+				E(RV_ORI, T0, T0, 0, 1);
+		}
 		rv_csr(T, RV_CSRRW, X_ZERO, T0, RV_CSR_MTVEC, 0);
 	} else if (T->guard) {
 		/* the guards' handler takes every exception (docs/security.md §10) */
@@ -146,6 +152,26 @@ void rv_emit_init(struct thumb *T, struct thumb_fn *init)
 			rv_addi(T, T2, T1, (int32_t)img->bss_size, A0);
 			copy_loop(T, 0, n);
 		}
+	}
+	if (img->kept_size) {
+		/* the kept statics (docs/power.md §3): their initial bytes at
+		 * every boot but a wake from a reset-on-wake sleep, which the
+		 * manifest's WAKE_RESET tells */
+		uint32_t skip = thumb_label(T);
+		const struct manifest *mf = T->m;
+		if (mf->wake_reset.reg) {
+			rv_li(T, T0, mf->wake_reset.reg);
+			E(RV_LW, T0, T0, 0, 0);
+			rv_li(T, T1, mf->wake_reset.mask);
+			E(RV_AND, T0, T0, T1, 0);
+			rv_li(T, T1, mf->wake_reset.value);
+			rv_b(T, RV_BEQ, T0, T1, skip);
+		}
+		rv_la(T, T0, thumb_sym(T, TS_KEPTLOAD, 0), 0);
+		rv_li(T, T1, img->kept_start);
+		rv_addi(T, T2, T1, (int32_t)img->kept_size, A0);
+		copy_loop(T, 1, img->kept_size / 4);
+		rv_place(T, skip);
 	}
 	if (T->has_ram) {
 		/* .ramtext (docs/rv32.md §8): its bytes follow the .data image */
@@ -185,7 +211,12 @@ void rv_emit_init(struct thumb *T, struct thumb_fn *init)
 		E(RV_OR, T0, T0, A0, 0);
 		E(RV_SW, 0, T2, T0, 0);
 	}
-	if (bound && R->matrix) {
+	if (bound && R->lp) {
+		/* its one line in mie, and the interrupts on (docs/rv32.md §16) */
+		rv_li(T, T0, 1u << T->m->view_core->load.line);
+		rv_csr(T, RV_CSRRS, X_ZERO, T0, RV_CSR_MIE, 0);
+		rv_csr(T, RV_CSRRSI, X_ZERO, 0, RV_CSR_MSTATUS, 8);
+	} else if (bound && R->matrix) {
 		/* the interrupt matrix (§4.1): source s of the k-th binding to line
 		 * k + 1, every line level-triggered at priority 1, the threshold 1
 		 * (priority 0 never interrupts), the lines enabled; a source still
@@ -253,6 +284,26 @@ void rv_emit_init(struct thumb *T, struct thumb_fn *init)
 	 * the IMAGE_DEF block, which comes between them, it jumps */
 	if (T->main_never && R->imagedef_part != UINT32_MAX)
 		rv_jsym(T, T->fn_sym[img->fns[T->main_fn].ir->mark]);
+	if (R->vectors_part != UINT32_MAX) {
+		/* a loaded core's table (docs/rv32.md §16): 32 entries of 4 bytes,
+		 * each a jal to the trap entry, or an ebreak when nothing is bound */
+		struct thumb_fn *b = &img->fns[R->vectors_part], *was = T->cur;
+		T->cur = b;
+		for (uint32_t k = 0; k < 32; k++) {
+			if (R->irq_sym != UINT32_MAX) {
+				struct thumb_mi *m = thumb_mi(T, TK_B);
+				m->op = RV_JAL;
+				m->flags = 2;
+				m->target = UINT32_MAX;
+				m->imm = (int32_t)R->irq_sym;
+			} else {
+				struct thumb_mi *w = thumb_mi(T, TK_WORD);
+				w->target = UINT32_MAX;
+				w->imm = 0x00100073;   /* ebreak */
+			}
+		}
+		T->cur = was;
+	}
 	if (R->imagedef_part != UINT32_MAX) {
 		struct thumb_fn *b = &img->fns[R->imagedef_part], *was = T->cur;
 		T->cur = b;
@@ -1081,6 +1132,52 @@ static void emit_irq(struct thumb *T, struct thumb_fn *fn)
 	(void)fn;
 }
 
+/* The trap entry of a loaded core (docs/rv32.md §16): one line its
+ * sources share; the status register's bits say which ask, and each bound
+ * source's handler runs while its bit is set, the register read again
+ * after each; an exception goes to the ebreak. */
+static void emit_irq_lp(struct thumb *T)
+{
+	struct rv32 *R = T->rvx;
+	const struct ir_program *ir = T->ir;
+	const struct mf_core *lc = T->m->view_core;
+	static const uint8_t saved[] = {X_RA, X_T0, X_T1, X_T2, X_A0, X_A1, X_A2, X_A3, X_A4, X_A5, X_GP, X_TP,
+					X_A6, X_A7, X_T3, X_T4, X_T5, X_T6};
+	uint32_t ns = R->e ? 12 : 18, F = R->irq_frame;
+	uint32_t loop = thumb_label(T), out = thumb_label(T), bad = thumb_label(T);
+	E(RV_ADDI, X_SP, X_SP, 0, -(int32_t)F);
+	for (uint32_t k = 0; k < ns; k++)
+		E(RV_SW, 0, X_SP, saved[k], 4 * k);
+	rv_csr(T, RV_CSRRS, A0, X_ZERO, RV_CSR_MCAUSE, 0);
+	rv_b(T, RV_BGE, A0, X_ZERO, bad);
+	rv_place(T, loop);
+	rv_li(T, T0, lc->load.status);
+	E(RV_LW, A0, T0, 0, 0);
+	for (uint32_t b = 0; b < lc->load.nsources && b < 32; b++) {
+		const struct ir_func *h = NULL;
+		for (uint32_t v = 0; v < ir->nvectors; v++)
+			if (ir->vectors[v].fn && lc->load.source[b] == ir->vectors[v].number)
+				h = ir->vectors[v].fn;
+		if (!h)
+			continue;
+		uint32_t next = thumb_label(T);
+		E(RV_SRLI, T1, A0, 0, (int32_t)b);
+		E(RV_ANDI, T1, T1, 0, 1);
+		rv_b(T, RV_BEQ, T1, X_ZERO, next);
+		rv_call(T, T->fn_sym[h->mark]);
+		rv_j(T, loop);
+		rv_place(T, next);
+	}
+	rv_place(T, out);
+	for (uint32_t k = 0; k < ns; k++)
+		E(RV_LW, saved[k], X_SP, 0, 4 * k);
+	E(RV_ADDI, X_SP, X_SP, 0, (int32_t)F);
+	E(RV_MRET, 0, 0, 0, 0);
+	rv_place(T, bad);
+	E(RV_EBREAK, 0, 0, 0, 0);
+	rv_j(T, bad);
+}
+
 /* The trap entry on an interrupt matrix (docs/rv32.md §4.1): mtvec is
  * vectored, so the table at __irq has a 4-byte jal a slot, slot 0 the
  * exceptions' (to the ebreak), slot l line l's, every line's to the common
@@ -1428,6 +1525,8 @@ void rv_emit_runtime(struct thumb *T)
 				emit_helper(T, fn->vector);
 			} else if (fn->vector == -200 && T->rvx->matrix) {
 				emit_irq_matrix(T);
+			} else if (fn->vector == -200 && T->rvx->lp) {
+				emit_irq_lp(T);
 			} else if (fn->vector == -200) {
 				/* the trap entry last: it stacks what the handlers'
 				 * code writes, helpers included */

@@ -1,0 +1,7 @@
+# The concept's LP-core beacon on the ESP32-C6 (doc.pdf, "Tier 2 + Tier 0
+# — ESP32-C6: the same beacon, sampling on the LP core while the HP core
+# sleeps"; Phase 3 task 59, docs/cores.md §11): run in the simulator by
+# test/esp/lp/'s scripts; the board run waits for a C6 board.
+
+[target]
+device = "esp32c6"

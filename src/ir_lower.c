@@ -23,6 +23,7 @@
  * its IR is left out. */
 
 #include "ir.h"
+#include "power.h"
 #include "manifest.h"
 #include "comptime.h"
 #include "calls.h"
@@ -1349,6 +1350,7 @@ static struct ir_static *static_of(struct lower *L, struct decl *d)
 	s->decl = d;
 	s->var = d->mut != 0 || sync_type(d->ty);   /* a primitive changes (docs/exec.md §14.7) */
 	s->shared = x && (x->flags & NF_SHARED);
+	s->region = (uint8_t)power_static_region(L->p, d);   /* docs/power.md §4 */
 	s->sp = d->sp;
 	add_glob(L, d, s);
 	if (x && x->c && !is_seq(d->ty))  /* a sequential one starts empty: zeros */
@@ -3890,6 +3892,71 @@ static struct val expand(struct lower *L, struct node *x, struct decl *fd, struc
 static int is_core_call(const struct node *c);
 static int exec_full_cond(struct lower *L, const struct node *c);
 
+/* core.NAME.start() (docs/cores.md §11): the built-in core_load of the
+ * loaded core's image, a flash constant of this program that the driver
+ * fills once the core's own program is built (`@core.NAME.image`,
+ * ir_static.blob), into its code region, then the manifest's core_start. */
+static struct val core_start_call(struct lower *L, struct node *arg, span sp)
+{
+	while (arg && arg->kind == N_PAREN)
+		arg = arg->a;
+	const struct manifest *m = L->p->manifest;
+	struct decl *cd = arg && (arg->kind == N_IDENT || arg->kind == N_MEMBER) ? arg->decl : NULL;
+	int k = -1;
+	for (uint32_t i = 0; m && cd && cd->name && !strncmp(cd->name, "CORE_", 5) && i < m->ncores; i++) {
+		const char *a = cd->name + 5, *b = m->cores[i].name;
+		while (*a && *b && (*a == *b || *a + 32 == *b))
+			a++, b++;
+		if (!*a && !*b)
+			k = (int)i;
+	}
+	if (k < 0 || m->cores[k].loaded_by < 0) {
+		error_at(sp, "start() starts a core this one loads, core.NAME.start() with a core whose CORES "
+			 "section says loaded_by(…) (docs/cores.md §11)");
+		stop(L);
+	}
+	if (m->cores[k].loaded_by != (int)L->ir->core) {
+		error_at(sp, "core %s is loaded by core %s: core.%s.start() belongs in that core's program",
+			 m->cores[k].name, m->cores[m->cores[k].loaded_by].name, m->cores[k].name);
+		stop(L);
+	}
+	if ((size_t)k >= sizeof L->p->cores / sizeof *L->p->cores || !L->p->cores[k]) {
+		error_at(sp, "core.%s.start(): the program has no core %s { … } block, so there is no image to "
+			 "start", m->cores[k].name, m->cores[k].name);
+		stop(L);
+	}
+	struct decl *cs = symtab_get(&m->mod->items, intern_cstr(&L->p->names, "core_start"));
+	if (!cs || cs->kind != DK_FN || !cs->node || !cs->ty || cs->ty->kind != TY_FN || cs->ty->n != 0) {
+		error_at(sp, "the %s's manifest has no fn core_start(), which starts a loaded core once its "
+			 "image is in its code region (docs/manifest.md §25.1)", m->name);
+		stop(L);
+	}
+	char name[64];
+	snprintf(name, sizeof name, "core.%s.image", m->cores[k].name);
+	struct ir_static *img = NULL;
+	for (uint32_t i = 0; i < L->ir->nstatics && !img; i++)
+		if (!strcmp(L->ir->statics[i]->name, name))
+			img = L->ir->statics[i];
+	struct type *u32 = ity(L, "u32");
+	if (!img) {
+		img = ir_static_new(L->ir, arena_strndup(&L->ir->a, name, strlen(name)), u32, IRS_FLASH);
+		img->sp = sp;
+	}
+	struct ir_func *g = instance(L, cs, NULL, 0, NULL, 0, sp);
+	if (!g)
+		stop(L);
+	struct ir_insn ga = mk(IR_GLOBAL, sp);
+	ga.dst = new_reg(L, ref_to(L, u32, IRS_FLASH, 0), NULL);
+	ga.glob = img;
+	emit(L, &ga);
+	struct ir_opnd img_ref[1] = {OR(ga.dst)};
+	intrinsic(L, IRI_CORE_LOAD, m->cores[k].name, NULL, img_ref, 1, IR_NONE, sp);
+	struct ir_insn in = mk(IR_CALL, sp);
+	in.callee = g;
+	emit(L, &in);
+	return vnone();
+}
+
 /* A call of a standard-library built-in, `#[intrinsic] fn NAME(...)`
  * without a body (docs/exec.md §2): the IR intrinsic of that name, with
  * the arguments as scalar operands. An async one gives a future. */
@@ -3936,6 +4003,9 @@ static struct val intrinsic_call(struct lower *L, struct node *x, struct decl *f
 						   to_word ? u32 : t);
 		return deliver(L, a, d, sp);
 	}
+	if (!strcmp(fd->name, "start") && ft->n == 1 && slot[0] && mode == M_CALL && fd->mod &&
+	    !strcmp(fd->mod->name, "hal.device"))   /* core.NAME.start() (docs/cores.md §11) */
+		return core_start_call(L, slot[0], sp);
 	for (size_t k = 0; k < sizeof known / sizeof *known; k++)
 		if (!strcmp(ir_intrinsic_name(known[k]), fd->name))
 			id = known[k];
@@ -4305,7 +4375,9 @@ static struct val direct_call(struct lower *L, struct node *x, struct decl *fd, 
 	else if (dd.kind == D_MEM)
 		in.sret = dd.reg;
 	emit(L, &in);
-	if (r->kind == TY_NEVER) {
+	/* a sleep that resets is typed never though its function returns
+	 * nothing (docs/power.md §2) */
+	if (r->kind == TY_NEVER || (x->ty && x->ty->kind == TY_NEVER)) {
 		trap(L, IRT_UNREACHABLE, sp);
 		return vnone();
 	}

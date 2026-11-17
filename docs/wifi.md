@@ -473,7 +473,7 @@ default), and one close by the server within 9.5 to 11.5 s.
 - **The simulator's init.** With task 60b's mask ROM loaded, the gate's
   program runs on the C3's machine (`web.run.sim`) until libpp.a first
   touches the Wi-Fi MAC's registers, which the simulator does not model
-  (`espradio`, docs/sim_esp.md §15): the layer's threads, the API thread,
+  (`espradio`, docs/sim_esp.md §16): the layer's threads, the API thread,
   `esp_wifi_init_internal` up to the MAC. No frame goes over the air in
   the simulator; the suite's server run is on the simulator's network
   device (§9).

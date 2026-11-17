@@ -237,6 +237,14 @@ struct cm_machine {
 	 * (a test machine's stand-in for a launch protocol, docs/sim_rv32.md §2). */
 	uint8_t entry[CM_MAX_CORES];
 	uint32_t entry_pc[CM_MAX_CORES], entry_sp[CM_MAX_CORES];
+	/* Phase 3 task 59 (docs/sim_esp.md §15): a core's own clock (0: the
+	 * machine's core clock); a core (1 + its index, 0: none) whose
+	 * interrupts are one line, mcause lp_line, which its sources share:
+	 * bit k of its status register is source lp_src[k] - 1 (0: none) */
+	uint64_t core_clock[CM_MAX_CORES];
+	uint64_t kept;            /* bit k: regions[k] keeps its bytes while a core is powered down */
+	uint8_t lp_core, lp_line;
+	uint8_t lp_src[32];
 	uint8_t prio_bits;        /* implemented priority bits: 2 on the M0+ (four levels), 3..8 on ARMv8-M */
 	uint8_t nirqs;            /* external interrupts */
 	uint64_t clock_hz;
@@ -356,6 +364,16 @@ extern const struct cms_periph_ops cms_sha256_ops, cms_trng_ops;   /* sim_accel.
 extern const struct cms_periph_ops cms_plicmx_ops;   /* sim_rv32_irq.c: the ESP32-C6's PLIC MX */
 extern const struct cms_periph_ops cms_espsys_ops, cms_espgpio_ops, cms_espiomux_ops, cms_espuart_ops,
 	cms_espi2c_ops, cms_systimer_ops, cms_usbjtag_ops, cms_espregs_ops, cms_espradio_ops;
+/* What runs on while an ESP core sleeps (sim_esp_lp.c, docs/sim_esp.md §15). */
+extern const struct cms_periph_ops cms_esprtc_ops, cms_c6pmu_ops, cms_lpclkrst_ops, cms_lptimer_ops,
+	cms_lpperi_ops, cms_lpio_ops;
+/* An LP pin the LP side owns (§15.5): 1 with its GPIO's out and oe, 2 with
+ * an LP I2C line's (open drain), 0 when the LP side does not own it; an
+ * I2C master's line on its own pin (espi2c's `pins`); the pins
+ * driven again after an LP model changed them. */
+int cms_esp_lp_pin(struct cms *s, int pin, int *out, int *oe);
+int cms_esp_i2c_pin(struct cms *s, int pin, int *line);
+void cms_esp_pins(struct cms *s);
 /* The ESP32-C3's SHA and AES accelerators (sim_esp_accel.c, docs/sim_esp.md
  * §13); a word of SYSTEM's register file (dflt without an espsys block),
  * PERIP_CLK_EN1 and PERIP_RST_EN1 among them; `trng SEED` for an espregs
@@ -436,6 +454,15 @@ void cms_exact(struct cms_periph *p, int on);
 void cms_set_miss_hook(struct cms *s, struct cms_periph *p, void (*fn)(struct cms_periph *, uint32_t));
 /* A simulator error from a model: ends the run. */
 void cms_fail(struct cms *s, const char *fmt, ...) DIAG_PRINTF(2, 3);
+/* A sleep that resets (docs/sim_esp.md §15): the core powers down, its
+ * cycles stop, the RAM regions not kept forget their bytes and the blocks
+ * whose configuration has no `kept` parameter are reset; by tells the
+ * report what put it there. cms_power_up wakes it with a reset of that
+ * core alone, from the boot address (core 0) as at power-on. */
+void cms_power_down(struct cms *s, int core, const char *by);
+void cms_power_up(struct cms *s, int core, const char *by);
+/* Is the core powered down? */
+int cms_core_off(const struct cms *s, int core);
 /* A peripheral model resets the machine (a watchdog's trigger), as an Arm
  * core's SYSRESETREQ does: every core and block as cms_reset leaves them,
  * the memories kept, the reset reported with `why`. */
@@ -447,7 +474,7 @@ enum cms_stop {
 	CMS_STOP_BREAK,
 	CMS_STOP_ERROR,
 	CMS_STOP_BOOTSEL,         /* the boot ROM's reboot into BOOTSEL (docs/sim_rp2.md §2.3) */
-	CMS_STOP_RADIO,           /* a radio's registers, not modelled (docs/sim_esp.md §15) */
+	CMS_STOP_RADIO,           /* a radio's registers, not modelled (docs/sim_esp.md §16) */
 };
 
 /* A simulator for m, powered on, with erased memories (core 0 not yet
@@ -546,7 +573,7 @@ uint32_t cms_lowest_msp(const struct cms *s, int core);
  * (docs/sim_cm.md §9.5); the lowest such sp (0xFFFFFFFF: none). */
 void cms_thread_stacks(struct cms *s, uint32_t lo, uint32_t hi);
 /* The program touched a radio's registers (block NAME, address ADDR), which
- * the simulator does not model: the run stops there (docs/sim_esp.md §15). */
+ * the simulator does not model: the run stops there (docs/sim_esp.md §16). */
 void cms_stop_radio(struct cms *s, const char *name, uint32_t addr);
 uint32_t cms_lowest_thread_sp(const struct cms *s, int core);
 uint32_t cms_lowest_psp(const struct cms *s, int core);

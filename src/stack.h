@@ -114,6 +114,7 @@ struct stack_image {
 	/* Thumb with core blocks (docs/cores.md §8): each other core's entry
 	 * part (0: none) and its initial MSP. */
 	uint32_t core_part[4], core_top[4];
+	const char (*core_line)[224];   /* a loaded core's line (docs/cores.md §11), or NULL */
 	/* [security] mpu = "guard" (docs/security.md §5): each core's stack
 	 * limit, the end of the guard under its stack (0: no guard), its floor */
 	uint32_t limit[4];
@@ -210,7 +211,7 @@ void stack_print(const struct stack_info *si, FILE *out);
  * without core blocks: a line for the core the image runs on and one for
  * each core it loads, which has no program (docs/rv32.md §11); nothing on
  * any other part. */
-void stack_print_cores(const struct manifest *m, const uint32_t core_part[4], FILE *out);
+void stack_print_cores(const struct manifest *m, const uint32_t core_part[4], const char (*lines)[224], FILE *out);
 
 /* mote timing: every part's cycles, or with fn only that part's, with
  * its blocks, loops and calls. Returns -1 when fn names no part. */

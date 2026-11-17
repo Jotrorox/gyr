@@ -1,5 +1,6 @@
-stop      break at 0x42000064
+stop      break at 0x42000064 (core 0)
 time      597 cycles (3.731 us), 597 executed, 0 asleep (0.000 us)
+core 1    held
 GPIO      out 0x00000000, enable 0x00008000, in 0x00020000
 expect    4 met
 $version mote sim $end
@@ -37,7 +38,8 @@ $var wire 1 < GPIO27 $end
 $var wire 1 = GPIO28 $end
 $var wire 1 > GPIO29 $end
 $var wire 1 ? GPIO30 $end
-$var wire 1 @ sleep $end
+$var wire 1 @ sleep0 $end
+$var wire 1 A sleep1 $end
 $upscope $end
 $enddefinitions $end
 #0
@@ -74,6 +76,7 @@ z=
 z>
 z?
 0@
+0A
 $end
 #108750
 00

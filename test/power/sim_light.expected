@@ -1,0 +1,9 @@
+stop      error at 0x4200003c
+time      1936 cycles (12.100 us), 1060 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
+SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
+--- stderr
+mote: error: at 0x4200003c (cycle 1060): RTC_CNTL: sleep_en without dg_wrap_pd_en, a light sleep, which the model does not have (docs/sim_esp.md §15.1)
+1 error generated.
+--- exit 1

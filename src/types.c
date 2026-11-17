@@ -2510,7 +2510,9 @@ static void sig_binding(struct tc *c, struct node *x)
 	/* a shared static's `in` names a region of the manifest, which the cores
 	 * pass checks (docs/cores.md §3) */
 	int shared = x->op == TOK_KW_STATIC && ((x->flags & NF_SHARED) || (x->b && x->b->kind == N_TY_SHARED));
-	if (space && !shared && !known_space(space))
+	/* a static's `in R` may name a region of MEMORY instead, which
+	 * power_check checks against the manifest (docs/power.md §4) */
+	if (space && !shared && !known_space(space) && x->op != TOK_KW_STATIC)
 		error_at(x->d->sp, "unknown memory space '%s'; expected flash, ram, eeprom or "
 			 "mapped", space);
 	if (x->op == TOK_KW_STATIC && (x->flags & NF_VAR) && space && !strcmp(space, "flash"))

@@ -24,6 +24,7 @@ checks."
 | `Spsc<T, N>`, `Channel<T, N>`, `Watch<T>` | `std/sync/sync.arm.mt`, `std/sync/wake/wake.arm.mt` | §4, §4a, §5 |
 | the start method, the FIFO's interrupt, `CORE_VECTORS`, `CORE_NUMBER`, the per-core hooks | the RP2040's and RP2350's manifests | §2, §6, docs/manifest.md §22, §23 |
 | a thread per core | `src/gdbstub.c` | §8, docs/debug.md §9.1 |
+| a core another core loads: its image, `core.NAME`, `core.NAME.start()` | `src/loaded.c`, `src/resolve.c`, `src/ir_lower.c`, `rv32_build_view` | §11 |
 
 ## 1. The block
 
@@ -684,8 +685,8 @@ per core in `mote sim --gdb`; the second part of the task did all but
 is one program's verdict). What is still not done:
 
 - **A core's executor from the manifest** is done (Phase 3 task 56,
-  §2): CORES states it per core. That a core's program is compiled under
-  its section's tier (the C6's LP core at Tier 0) is task 59's.
+  §2): CORES states it per core. A loaded core's program compiled under
+  its section's tier, as an image of its own, is done too (task 59, §11).
 - **A peripheral's waits from both programs on one interrupt whose
   enables are one register for both cores** (a PIO block's `IRQ0_INTE`,
   DMA's `INTE0`, the cpu engine's TIMER alarms 1 and 2): refused at link
@@ -830,3 +831,156 @@ stage); with an executor on core 1 (`test/drivers/ws2812/async/`, the
 driver's `send` awaited) 3600 and 3592, core 1 asleep 95.5 % and 95.7 %
 of the time after its launch (docs/drivers.md §9.5). The rehearsal stays
 as a test of core blocks with a program loaded directly.
+
+## 11. A core another core loads (Phase 3 task 59)
+
+doc.pdf: "the ESP32-C6's LP core is loaded by the HP core, so its image
+is a flash constant that the HP program copies into LP RAM and starts
+through the PMU, a boot step the compiler emits the way it emits an
+IMAGE_DEF block", and "A core <name> block … is compiled under that
+core's capabilities and memory map: on the C6 that means the Tier 0
+preset, the micro executor, 16 KB for code, data and stack together, and
+the LP peripherals, which only that core may claim. mote size prints each
+core's image on its own line against its own budget, mote timing and
+mote sim keep one clock per core, and power.wake(core.hp) from the LP side
+pairs with wake_on = [core.lp] on the HP side."
+
+| piece | where |
+|---|---|
+| the loaded core's program kept apart (`ir_program.loaded[k]`), its image built and embedded | `pipeline` in `src/driver.c`; `src/loaded.c` (`loaded_build`, `loaded_attach`) |
+| the image itself: the part as the core sees it, its vector table, its one interrupt line | `rv32_build_view` in `src/rv32.c`, `src/rv32_rt.c` (docs/rv32.md §16) |
+| `core.NAME` | `src/resolve.c` (the manifest's `CORE_NAME`) |
+| `core.NAME.start()` | hal.device's `#[intrinsic] fn start`; `core_start_call` in `src/ir_lower.c`; the built-in `core_load` (docs/ir.md); the manifest's `core_start` |
+| the shared statics' addresses | `power_place` (docs/power.md §4) |
+| the LP core's HAL | the C6 manifest's hooks under `cpu.core_number() == 1`, `std/hal/lp/lp.esp.mt` (LP I2C, LP pins), `std/sync/sync.esp.mt` (Spsc) |
+| the LP core in the simulator | docs/sim_esp.md §15 |
+
+**Which core is loaded.** A core whose CORES section says
+`boot: "loaded_by(NAME)"` (docs/manifest.md §25) and that LOADED_CORES
+describes (docs/manifest.md §25.1): the C6's `lp`. Its block,
+`core lp { … }` in either form (§1), is its program, lowered and
+optimised as any core block's (§2: its own reachability, its executor
+from its section, `Exec.Micro`, its library handlers on its lines through
+CORE_VECTORS), but **not linked** into core 0's: `pipeline` keeps it as
+`ir_program.loaded[k]`, and `mote ir` prints it after core 0's program
+(`the program of core lp, an image of its own:`). `ir_merge_copies` has
+nothing of it to merge: it shares no code with core 0, not even the
+runtime (it has its own startup, helpers and trap entry), because it runs
+from its own region.
+
+**Its image** (`loaded_build`, before core 0's backend runs): the shared
+statics' addresses first (`power_place`: a shared static in the loaded
+core's region, which deep sleep keeps on the C6, gets its address from
+the region's top down, the same in both programs; core 0's image
+initialises it, the loaded core's does not, docs/power.md §4); then the
+program's functions take core 0's flags (its block, or its executor's
+`run` in the item form, is its image's main) and its statics in its own
+region are its own; then `rv32_build_view` builds it against the part as
+the core sees it (docs/rv32.md §16): its code region as both flash and
+SRAM, its vector table at `vectors`, its startup at LOADED_CORES' `entry`
+(which must be `vectors + 0x80`), its statics right after its image, its
+stack from the shared statics' bottom (or the region's end) down. Two
+layouts: the first finds the image's size, the second puts the statics
+after it (a third if the second moved the code). The image, its statics,
+its worst-case stack (mote stack's, from its own analysis) and the
+shared statics must fit the region, refused by the first check that
+finds they do not: `core lp's image needs N bytes from 0x50000000, more
+than the 16384 bytes of its lp_sram`, `core lp's statics (N bytes) do not
+fit its lp_sram between its image and its stack top 0x…`, mote stack's
+`the worst-case stack (N bytes, mote stack) and the statics (M bytes) do
+not fit the K bytes of SRAM below the reserved bytes`, and as a last
+resort `core lp's program does not fit its 16384 bytes of lp_sram: its
+image N bytes, its statics M, its stack K (mote stack), the shared
+statics S`. The section's tier: below tier 1 a program with a data stack
+(docs/stacks.md) is refused, `core lp's program is compiled under tier 0,
+which has no data stacks (datastacks), and it uses one (a growing array
+…)`.
+
+**Embedded**: the image's bytes become core 0's flash constant
+`@core.lp.image`, made by the lowering of `core.lp.start()`: a word with
+the image's address, a word with its length in words, then the image.
+A block that no `core.lp.start()` starts warns (`core lp { … } is never
+started: core.lp.start() in core hp's program copies its image into
+lp_sram and starts it`) and is built anyway (its line in mote size).
+
+**`core.NAME`** outside a core block is the manifest's constant
+`CORE_NAME` (a `Wake`, NAME in capitals; the resolver's): on the C6
+`core.lp` is the LP core's request as a wake source, the PMU's (vector
+14), and `core.hp` names the HP core for `power.wake(core.hp)`. So
+`power.sleep(Mode.DeepSleep, wake_on = [core.lp])`,
+`power.wake_cause() == Some(core.lp)` and `power.wake(core.hp)` are
+doc.pdf's text. A part whose manifest has no such constant: `core.xx:
+hal.devices.esp32c6 has no constant CORE_XX, so its part names no such
+core (docs/cores.md §11)`. Such constants are exempt from SLEEP's rule
+that a Wake is named after its vector.
+
+**`core.NAME.start()`** is hal.device's `#[intrinsic] fn start(target:
+Wake)` called as a method of `core.lp`. Its lowering checks that the
+argument names a loaded core (`start() starts a core this one loads, …`),
+that the calling program is its loader's (`core lp is loaded by core hp:
+core.lp.start() belongs in that core's program`), that the program has
+its block (`core.lp.start(): the program has no core lp { … } block, so
+there is no image to start`) and that the manifest has `fn
+core_start()`; then it emits the built-in `core_load.lp` of
+`@core.lp.image` — which the RV32 backend expands to a copy loop: the
+destination and the count from the constant's first two words, then a
+word at a time (a call's clobbers; the loop's trips are the image's
+words, so mote timing bounds it) — and the call of `core_start`. The C6's
+`core_start` (ESP-IDF's `ulp_lp_core_run`, as recalled): LP_AON_LPCORE's
+`disable` cleared, PMU_LP_CPU_PWR1's wake enable of the HP core's trigger,
+then PMU_HP_LP_CPU_COMM's `hp_trigger_lp`, which starts the LP core at its
+entry.
+
+**The LP core's HAL** chooses its own registers by `cpu.core_number() ==
+1` in the manifest's hooks, as the RP2040's does per core (§2): the micro
+executor's tick on the LP timer's target 1 (RC_SLOW, 136 counts a
+millisecond at the default tick, each target the last plus a tick, on the
+LP side's interrupt `main_timer_lp_int`), the full executor's clock on
+the same target, `tick_us` from the LP timer's count; CORE_VECTORS moves
+hal.timer.tick's handler from SYSTIMER_TARGET0 to LP_TIMER. `hal.lp`
+(`std/hal/lp/lp.esp.mt`) has the LP I2C master on LP_GPIO6 (SDA) and
+LP_GPIO7 (SCL) behind hal.traits.I2cBus, transactions of at most 15 bytes
+each way (its 16-byte FIFOs), and the LP pins as outputs (`lp.output(pin)`,
+`toggle`, `set_high`, `set_low`). `power.wake(core.hp)` is the PMU's
+`lp_trigger_hp`. `sync.Spsc` on the ESP family (`std/sync/sync.esp.mt`)
+is the ring alone, its two counters each written by one end, no lock and
+no doorbell (the C6 has no interrupt between its cores a program's
+executor could sleep on): an awaited end looks again at each wake of its
+executor, `.block()` spins. Channel and Watch between the C6's cores are
+not written yet.
+
+**mote size, mote stack, mote timing** print core 0's image as before,
+then a line per core of the manifest's CORES (`stack_print_cores`): the
+first core's (`core hp   the image above: …`), and the loaded core's
+image against its region:
+
+    core lp   image 2504 bytes at 0x50000000 (code 2504), statics 68, stack 144 from 0x50003f70, shared 128: 2860 of lp_sram's 16384 bytes; loaded by hp via PMU, 20000000 Hz, tier 0, the micro executor
+
+(or `no program (no core lp { } block)` without one). `mote build --asm`
+prints the loaded core's listing after core 0's. In the simulator the LP
+core is the machine's second core, held until the PMU starts it, at its
+own clock (docs/sim_esp.md §15): the report's `core 1` line, its
+`stack core 1` watermark.
+
+**What stays out**: Channel and Watch between the C6's cores; a wait of
+an executor on the other core's end (no interrupt); the LP core's
+peripherals beyond the timer, the I2C master, the pins' outputs and the
+PMU (LP_UART has no model, no HAL); a loaded core on another part or
+backend (only the RV32 backend builds one); `mote sim --gdb`'s thread for
+the LP core; and the C6 board run, a task of its own the day a board
+arrives.
+
+**Tests**: `test/esp/lp/` — the concept's beacon as a project
+(`beacon/`, `mote size` golden; `beacon.run.sim`, the run of 125 s: six
+samples, a wake, six more, the log decoded; `run.sh`, wired as `esp:lp`,
+runs it with `--vcd` and checks the VCD: the HP core off between its
+wakes, an SHT40 transaction on LP_GPIO6/7 every 10 s, the LP core asleep
+at least 98 % of the time after its start), `stack.mt` (`mote stack`),
+`blink.mt` and `blink.run.sim` (an LP pin toggled on the LP timer, in the
+VCD), `shared_default.mt` (a shared static without `in`, in lp_sram),
+`timer_wake.mt` (the HP core alone, woken by the LP timer), the refusals
+`err_tier.mt`, `err_big.mt`, `err_statics.mt`, `err_stack.mt` (the 16 KB),
+`err_isr.mt`, `err_start_hp.mt`, `err_start_lp.mt`, `err_start_noblock.mt`,
+`err_core_name.mt`, and the PMU's `sim_lp_sleep.mt`, `sim_nowake.mt`;
+`test/ir/core_load.mt`; `test/esp/backend/c6_core.mt` (a block never
+started).

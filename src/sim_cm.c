@@ -425,6 +425,11 @@ static int exec_prio(const struct cm_core *c, int masks)
  * carried, so no time is lost over a run. */
 static uint64_t core_time(struct cms *s, struct cm_core *c, uint64_t n)
 {
+	if (c->clk_den) {   /* a core with a clock of its own (docs/sim_esp.md §15) */
+		uint64_t y = n * c->clk_num + c->clk_rem;
+		c->clk_rem = y % c->clk_den;
+		return y / c->clk_den;
+	}
 	if (s->clk_num == s->clk_den)
 		return n;
 	uint64_t x = n * s->clk_num + c->clk_rem;
@@ -2340,7 +2345,7 @@ static void exact_until(struct cms *s, uint64_t t1)
 
 static int asleep(const struct cm_core *c)
 {
-	return c->state == CS_WFI || c->state == CS_WFE;
+	return c->state == CS_WFI || c->state == CS_WFE || c->state == CS_OFF;
 }
 
 /* The core that steps next: the earliest, a running one before a
@@ -2361,6 +2366,8 @@ static struct cm_core *pick(struct cms *s)
 /* Whether a sleeping core wakes (§7), and why. */
 static int wakes(struct cms *s, struct cm_core *c)
 {
+	if (c->state == CS_OFF)
+		return 0;   /* only its waking model's cms_power_up ends it */
 	if (c->rv)   /* h3.block also ends at an unblock (docs/sim_rv32.md §7) */
 		return (c->state == CS_WFE && c->event) || cms_rv_pending(s, c, 1) != 0;
 	if (c->state == CS_WFE && c->event)
@@ -2390,7 +2397,10 @@ static void sleep_on(struct cms *s, struct cm_core *c)
 			next = s->core[k].t;
 	if (next <= c->t)
 		next = c->t + 1;
-	c->asleep += next - c->t;
+	if (c->state == CS_OFF)
+		c->off += next - c->t;   /* powered down: neither executed nor asleep */
+	else
+		c->asleep += next - c->t;
 	c->t = next;
 }
 
@@ -2493,12 +2503,14 @@ enum cms_stop cms_run_hook(struct cms *s, int (*after)(void *ctx), void *ctx)
 static void core_reset(struct cms *s, struct cm_core *c, int id)
 {
 	uint64_t t = c->t, cycles = c->cycles, sl = c->asleep, taken = c->taken, tails = c->tails;
+	uint64_t off = c->off, cn = c->clk_num, cd = c->clk_den;
 	unsigned md = c->max_depth;
 	uint32_t mt = c->msp_top, mm = c->msp_min, pt = c->psp_top, pm = c->psp_min;
 	uint32_t tl = c->tstk_lo, th = c->tstk_hi, tm = c->tsp_min;
 	memset(c, 0, sizeof *c);
 	c->id = (uint8_t)id;
 	c->t = t, c->cycles = cycles, c->asleep = sl, c->taken = taken, c->tails = tails;
+	c->off = off, c->clk_num = cn, c->clk_den = cd;
 	c->max_depth = md;
 	c->msp_top = mt, c->msp_min = mm, c->psp_top = pt, c->psp_min = pm;
 	c->tstk_lo = tl, c->tstk_hi = th, c->tsp_min = tm;
@@ -2762,6 +2774,20 @@ static int find_imagedef(const struct cms *s, uint32_t *at, uint32_t *vt, uint32
 
 int cms_reset(struct cms *s)
 {
+	/* the RAM bytes the image put there, as the second stage would copy
+	 * them again after a sleep that resets (docs/sim_esp.md §15) */
+	for (int k = 0; k < s->m.nregions; k++) {
+		const struct cm_region *g = &s->m.regions[k];
+		if (g->kind != CM_MEM_RAM || g->mirror || (s->m.kept >> k & 1) || s->snap[k] || !s->loaded[k])
+			continue;
+		uint32_t i = 0;
+		while (i < g->size && !s->loaded[k][i])
+			i++;
+		if (i < g->size) {
+			s->snap[k] = arena_alloc(s->a, g->size);
+			memcpy(s->snap[k], s->mem[k], g->size);
+		}
+	}
 	for (int k = 0; k < s->m.ncores; k++)
 		core_reset(s, &s->core[k], k);
 	/* a test machine's cores released at reset (docs/sim_rv32.md §2) */
@@ -2857,6 +2883,75 @@ static void sys_reset(struct cms *s)
 		s->core[k].faulted = 1;   /* the storing instruction ends here */
 }
 
+/* ---- a sleep that resets (docs/sim_esp.md §15) ------------------------------------------ */
+
+int cms_core_off(const struct cms *s, int core)
+{
+	return core >= 0 && core < s->m.ncores && s->core[core].state == CS_OFF;
+}
+
+void cms_power_down(struct cms *s, int core, const char *by)
+{
+	struct cm_core *c = &s->core[core];
+	if (c->state == CS_OFF)
+		return;
+	if (s->ndeeps < CMS_MAX_FAULTS) {
+		s->deeps[s->ndeeps].t0 = s->now;
+		s->deeps[s->ndeeps].t1 = 0;
+		s->deeps[s->ndeeps].core = (uint8_t)core;
+		s->deeps[s->ndeeps].by = by;
+		s->deeps[s->ndeeps].woke = NULL;
+	}
+	s->ndeeps++;
+	core_reset(s, c, core);
+	c->state = CS_OFF;
+	c->faulted = 1;   /* the storing instruction ends here */
+	if (c->t < s->now)
+		c->t = s->now;
+	cms_trace_event(s, core, c->t, "powered down (%s)", by);
+	if (s->sleep_sig)   /* the VCD's sleepN: high while it is off, as while it waits */
+		simc_record(&s->sc.tl, c->t, CM_SIG_SLEEP + core, 1);
+	/* the RAM that is not kept forgets its bytes: 0xA5 where the image put
+	 * none, the image's where it did */
+	for (int k = 0; k < s->m.nregions; k++) {
+		const struct cm_region *g = &s->m.regions[k];
+		if (g->kind != CM_MEM_RAM || g->mirror || (s->m.kept >> k & 1))
+			continue;
+		memset(s->mem[k], 0xA5, g->size);
+	}
+	/* the blocks of the domain that powers down start again from reset */
+	for (int k = 0; k < s->m.nperiphs; k++)
+		if (!cms_param(&s->periph[k], "kept", 0) && s->periph[k].ops->reset)
+			s->periph[k].ops->reset(&s->periph[k]);
+	s->irq_line[core] = 0;
+	c->nvic_pend = 0;
+	cms_pins_update(s, s->now);
+}
+
+void cms_power_up(struct cms *s, int core, const char *by)
+{
+	struct cm_core *c = &s->core[core];
+	if (c->state != CS_OFF)
+		return;
+	for (uint32_t k = s->ndeeps < CMS_MAX_FAULTS ? s->ndeeps : CMS_MAX_FAULTS; k-- > 0;)
+		if (s->deeps[k].core == core && !s->deeps[k].t1) {
+			s->deeps[k].t1 = s->now;
+			s->deeps[k].woke = by;
+			break;
+		}
+	for (int k = 0; k < s->m.nregions; k++)
+		if (s->snap[k] && s->loaded[k])
+			for (uint32_t i = 0; i < s->m.regions[k].size; i++)
+				if (s->loaded[k][i])
+					s->mem[k][i] = s->snap[k][i];
+	if (c->t < s->now)
+		c->t = s->now;
+	cms_trace_event(s, core, c->t, "powered up (%s)", by);
+	if (s->sleep_sig)
+		simc_record(&s->sc.tl, c->t, CM_SIG_SLEEP + core, 0);
+	cms_core_start(s, core, s->m.boot, 0);
+}
+
 void cms_core_start(struct cms *s, int core, uint32_t pc, uint32_t sp)
 {
 	struct cm_core *c = &s->core[core];
@@ -2912,6 +3007,15 @@ struct cms *cms_new(arena *a, const struct cm_machine *m)
 		struct cm_core *c = &s->core[k];
 		c->msp_top = c->msp_min = c->psp_top = c->psp_min = c->tsp_min = 0xFFFFFFFFu;
 		c->tstk_lo = c->tstk_hi = 0;
+		if (m->core_clock[k]) {   /* a clock of its own (docs/sim_esp.md §15) */
+			uint64_t g = m->clock_hz, h = m->core_clock[k];
+			while (h) {
+				uint64_t r = g % h;
+				g = h, h = r;
+			}
+			c->clk_num = m->clock_hz / g;
+			c->clk_den = m->core_clock[k] / g;
+		}
 		core_reset(s, c, k);
 	}
 	for (int p = 0; p < CM_MAX_PINS; p++)

@@ -1,0 +1,11 @@
+stop      error at 0x420000b0
+time      2638 cycles (16.487 us), 1594 executed, 0 asleep (0.000 us)
+stack     core 0: 32 bytes (lowest sp 0x3fcde6f0)
+sleep     core 0 powered down by RTC_CNTL at 2638 (16.487 us)
+GPIO      out 0x00000000, enable 0x00000000, in 0x00000000
+RTC_CNTL  1 deep sleep, the RTC timer at 2 counts
+SYSTEM    cpu 80000000 Hz, apb 80000000 Hz
+--- stderr
+mote: error: at 0x420000b0 (cycle 1594): RTC_CNTL: a deep sleep with no wake source enabled (WAKEUP_STATE 0x00000000): the part would sleep until it is reset
+1 error generated.
+--- exit 1

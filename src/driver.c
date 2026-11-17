@@ -272,7 +272,8 @@ static int has_async_main(const struct program *p)
 					/* its name is core.NAME; a name the part refuses
 					 * later counts as some core's */
 					const char *s = x->name && !strncmp(x->name, "core.", 5) ? x->name + 5 : "";
-					core |= s[0] >= '1' && s[0] <= '3' && !s[1] ? 1 << (s[0] - '0') : 16;
+					int n = cores_number(s, strlen(s));
+					core |= n >= 1 && n <= 3 ? 1 << n : 16;
 				}
 			}
 		}
@@ -441,12 +442,54 @@ static unsigned device_ptr_size(const struct program *p, const char *target)
 					const struct node *fi2 = lit->list[f];
 					if (fi2->kind == N_FIELD_INIT && fi2->name && !strcmp(fi2->name, "arch") &&
 					    fi2->a && fi2->a->kind == N_MEMBER && fi2->a->name)
-						return strncmp(fi2->a->name, "Arm", 3) && strcmp(fi2->a->name, "Rv32") ? 2 : 4;
+						return strncmp(fi2->a->name, "Arm", 3) && strncmp(fi2->a->name, "Rv32", 4)
+							? 2 : 4;
 				}
 			}
 		}
 	}
 	return 2;
+}
+
+/* The cores a manifest names (CORES, docs/manifest.md §25) and the
+ * executor each section states, read from its tree before anything is
+ * resolved: `Core { name: "lp", ..., exec: Exec.Micro, ... }`. Leaves
+ * program.core_names NULL for a part that numbers its cores. */
+static void device_core_names(struct program *p)
+{
+	memset(p->core_names, 0, sizeof p->core_names);
+	memset(p->core_exec_default, 0, sizeof p->core_exec_default);
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		if (strncmp(p->mods[i]->name, "hal.devices.", 12) != 0)
+			continue;
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			const struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; root && k < root->n; k++) {
+				const struct node *x = root->list[k], *arr = x->c;
+				if (x->kind != N_BINDING || !x->a || !x->a->name || strcmp(x->a->name, "CORES") ||
+				    !arr || arr->kind != N_ARRAY)
+					continue;
+				for (uint32_t e = 0; e < arr->n && e < 4; e++) {
+					const struct node *lit = arr->list[e];
+					for (uint32_t f = 0; lit->kind == N_STRUCT_LIT && f < lit->n; f++) {
+						const struct node *fi2 = lit->list[f];
+						if (fi2->kind != N_FIELD_INIT || !fi2->name || !fi2->a)
+							continue;
+						if (!strcmp(fi2->name, "name") && fi2->a->kind == N_STRING) {
+							const struct source_file *sf = diag_file(fi2->a->sp.file);
+							uint32_t a = fi2->a->sp.start + 1, b = fi2->a->sp.end;
+							if (b > a + 1 && b <= sf->len)
+								p->core_names[e] = intern(&p->names, sf->text + a, b - 1 - a);
+						}
+						if (!strcmp(fi2->name, "exec") && fi2->a->kind == N_MEMBER && fi2->a->name)
+							p->core_exec_default[e] = !strcmp(fi2->a->name, "Full") ? CFG_EXEC_FULL
+								: CFG_EXEC_MICRO;
+					}
+				}
+			}
+		}
+	}
+	cores_set_names(p->core_names);
 }
 
 /* Does async fn main run on the full executor when nothing says which
@@ -488,6 +531,17 @@ static int device_default_full(const struct program *p)
  * end corrects (it loads the program again) when it is wrong. */
 static int ends_with(const char *s, const char *suffix);
 
+/* The family a FAMILY constant's text names (up to its closing quote), or
+ * NULL: the families module.c has files for. */
+static const char *family_named(const char *text)
+{
+	static const char *const known[] = {"avr", "arm", "esp"};
+	for (size_t k = 0; k < sizeof known / sizeof *known; k++)
+		if (!strncmp(text, known[k], strlen(known[k])) && text[strlen(known[k])] == '"')
+			return known[k];
+	return NULL;
+}
+
 static const char *target_family(const char *target, const char *std)
 {
 	if (!target || !std || !*std || strchr(target, '/') || strchr(target, '.'))
@@ -497,21 +551,53 @@ static const char *target_family(const char *target, const char *std)
 	DIR *d = opendir(dir);
 	struct dirent *e;
 	int arm = 0;
-	while (d && !arm && (e = readdir(d)) != NULL) {
+	const char *stated = NULL;
+	while (d && !stated && (e = readdir(d)) != NULL) {
 		if (!ends_with(e->d_name, ".mt"))
 			continue;
 		char path[2048];
 		snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
 		FILE *f = fopen(path, "r");
 		char line[512];
-		while (f && !arm && fgets(line, sizeof line, f))
-			arm = strstr(line, "arch: Arch.Arm") != NULL || strstr(line, "arch: Arch.Rv32") != NULL;
+		while (f && !stated && fgets(line, sizeof line, f)) {
+			/* an Rv32 part's family is arm unless it states another */
+			arm |= strstr(line, "arch: Arch.Arm") != NULL || strstr(line, "arch: Arch.Rv32") != NULL;
+			/* a manifest that states its family (docs/manifest.md §19) */
+			if (!strncmp(line, "pub const FAMILY: Str = \"", 25))
+				stated = family_named(line + 25);
+		}
 		if (f)
 			fclose(f);
 	}
 	if (d)
 		closedir(d);
-	return arm ? "arm" : "avr";
+	return stated ? stated : arm ? "arm" : "avr";
+}
+
+/* The family of the program's part once it is loaded: its manifest's
+ * FAMILY when it states one, else by its architecture. */
+static const char *device_family(const struct program *p, const char *target)
+{
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		if (strncmp(p->mods[i]->name, "hal.devices.", 12) != 0 ||
+		    (target && strcmp(p->mods[i]->name + 12, target) != 0))
+			continue;
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			const struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; root && k < root->n; k++) {
+				const struct node *x = root->list[k], *lit = x->c;
+				if (x->kind != N_BINDING || !x->a || !x->a->name || strcmp(x->a->name, "FAMILY") ||
+				    !lit || lit->kind != N_STRING)
+					continue;
+				const struct source_file *sf = diag_file(lit->sp.file);
+				const char *f = lit->sp.start + 1 < sf->len ? family_named(sf->text + lit->sp.start + 1)
+					: NULL;
+				if (f)
+					return f;
+			}
+		}
+	}
+	return device_ptr_size(p, target) == 4 ? "arm" : "avr";
 }
 
 /* The front end, as mote check runs it: loads the files named as the root
@@ -574,14 +660,16 @@ reload:
 		no_device = 1;
 	}
 	if (rc == 0 && !again && !blob_errors && load_errors == diag_error_count() &&
-	    strcmp(device_ptr_size(p, target) == 4 ? "arm" : "avr", dop.family)) {
-		dop.family = device_ptr_size(p, target) == 4 ? "arm" : "avr";
+	    strcmp(device_family(p, target), dop.family)) {
+		dop.family = device_family(p, target);
 		program_free(p);
 		again = 1;
 		goto reload;
 	}
 	/* async fn main on a part runs on the micro executor, std's
 	 * exec.micro (docs/exec.md §1): it is loaded as if imported. */
+	if (rc == 0)
+		device_core_names(p);   /* a part that names its cores (docs/manifest.md §25) */
 	int am = rc == 0 && !no_device && p->std ? has_async_main(p) : 0;
 	if (am && has_device(p)) {
 		/* --exec, else [std] exec, else full where the part has data
@@ -592,8 +680,22 @@ reload:
 		 * image's (docs/cores.md §2). The module of every executor some
 		 * program runs is loaded. */
 		int need = (am & 17) ? 1 << p->exec_full : 0;
+		int named[4] = {0};
+		for (int j = 0; j < o->nexec_named; j++) {
+			int n = cores_number(o->exec_named[j], strlen(o->exec_named[j]));
+			if (n >= 1 && n <= 3)
+				named[n] = o->exec_named_v[j];
+			else
+				error_plain("--exec %s=…: %s", o->exec_named[j], n == 0
+					    ? "that is core 0, whose executor --exec full|micro picks"
+					    : "the part names no such core (its manifest's CORES; a part "
+					      "that numbers its cores takes --exec N=…)");
+		}
 		for (uint32_t k = 1; k < 4; k++) {
-			int cx = o->core_exec[k] ? o->core_exec[k] : ct_toml_exec(p, k);
+			int cx = o->core_exec[k] ? o->core_exec[k] : named[k] ? named[k] : ct_toml_exec(p, k);
+			/* the core's manifest section before the image's (docs/cores.md §2) */
+			if (cx == CFG_EXEC_DEFAULT && p->core_exec_default[k])
+				cx = p->core_exec_default[k];
 			p->core_full[k] = cx == CFG_EXEC_DEFAULT ? p->exec_full != 0 : cx == CFG_EXEC_FULL;
 			if (am >> k & 1)
 				need |= 1 << p->core_full[k];
@@ -2035,10 +2137,18 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 		m->imagedef_at = mf->flash.start;
 		m->imagedef_scan = mf->imagedef.within;
 	}
-	m->ncores = (uint8_t)(mf->caps.present ? mf->caps.cores : 1);
+	/* a part that names its cores (CORES, docs/manifest.md §25: the
+	 * ESP32-C6) gets the core its image starts on; a loaded core (its LP
+	 * core) joins with task 59 */
+	m->ncores = (uint8_t)(mf->ncores ? 1 : mf->caps.present ? mf->caps.cores : 1);
 	m->prio_bits = mf->cortex.prio_bits;
-	/* a RISC-V part's VECTORS[1 + n] is source n (docs/manifest.md §24) */
-	m->nirqs = rv->present ? (uint8_t)(mf->nvectors > 1 ? mf->nvectors - 1 : 1) : mf->cortex.irqs;
+	/* a RISC-V part's VECTORS[1 + n] is source n (docs/manifest.md §24);
+	 * the simulator models its first CM_MAX_IRQS sources */
+	if (rv->present) {
+		uint32_t sources = mf->nvectors > 1 ? mf->nvectors - 1 : 1;
+		m->nirqs = (uint8_t)(sources > CM_MAX_IRQS ? CM_MAX_IRQS : sources);
+	} else
+		m->nirqs = mf->cortex.irqs;
 	m->clock_hz = mf->clock_hz;
 	m->boot = rv->present ? rv->boot : mf->cortex.vectors;
 	if (mf->boot2.present && mf->boot2.size >= 4 && mf->boot2.size <= 1024) {
@@ -2068,6 +2178,7 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 		r->kind = g->write ? CM_MEM_RAM : CM_MEM_ROM;
 		r->exec = g->exec, r->cost = g->cost, r->wait = g->wait;
 		r->miss = g->miss, r->line = g->line;
+		r->mirror = g->mirror;   /* MIRRORS (§24.2): the same indices, the regions come first */
 	}
 	/* the boot ROM's stand-in where SWD describes its table (docs/sim_rp2.md
 	 * §2.3) */
@@ -2080,7 +2191,7 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 		m->rom_at = mf->swd.rom_at, m->rom_table = mf->swd.table, m->rom_flags = mf->swd.flags;
 		memcpy(m->rom_magic, mf->swd.magic, 3);
 	}
-	int clocks = 0;
+	int clocks = 0, matrix = 0;
 	for (uint32_t i = 0; i < mf->nblocks; i++) {
 		const struct mf_block *b = &mf->blocks[i];
 		struct cm_periph_cfg *c = &m->periphs[m->nperiphs];
@@ -2103,12 +2214,17 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 				c->params[c->nparams++].value = (uint32_t)mf->osc_hz;
 			}
 		}
+		matrix |= !strcmp(c->kind, "intmatrix");
 		struct cm_region *r = &m->regions[m->nregions++];
 		snprintf(r->name, sizeof r->name, "%s", b->name);
 		r->base = b->base, r->size = b->size;
 		r->kind = CM_MEM_PERIPH;
 		r->cost = b->cost, r->wait = b->wait;
 		r->periph = m->nperiphs++;
+	}
+	if (m->rv_irqc == RV_IRQC_C3 && !matrix) {
+		error_plain("the %s's RISCV.irqc is \"c3\", and its BLOCKS have no intmatrix", mf->name);
+		return -1;
 	}
 	/* a part with a clock tree starts on its oscillator (§7.1) */
 	m->core_hz = clocks && mf->osc_hz ? mf->osc_hz : 0;
@@ -3165,6 +3281,17 @@ int cmd_device(const struct opts *o)
 			if (m->caps.present)
 				printf(" tier %u", m->caps.tier);
 			printf("  %s\n", caps);
+			/* a part that names its cores (docs/manifest.md §25): a line each */
+			for (uint32_t k = 0; k < m->ncores; k++) {
+				const struct mf_core *c = &m->cores[k];
+				hz_text(c->clock_hz, clock, sizeof clock);
+				printf("  core %-4s %-10s %-9s tier %u  %u bytes in %s, exec = %s", c->name,
+				       c->isa.text, clock, c->tier, m->regions[c->ram].size,
+				       m->regions[c->ram].name, c->exec_full ? "full" : "micro");
+				if (c->loaded_by >= 0)
+					printf(", loaded by %s via %s", m->cores[c->loaded_by].name, c->via);
+				printf("\n");
+			}
 		} else if (!diag_error_count()) {
 			error_plain("device: hal/devices/%s declares no DEVICE", names[i]);
 		}

@@ -209,6 +209,12 @@ struct program {
 	/* The accelerated traits of the loaded modules (accel_load). */
 	struct accel_choice accel[ACCEL_MAX];
 	uint32_t naccel;
+	/* A part whose manifest names its cores (CORES, docs/manifest.md §25):
+	 * core N's name (NULL: the cores are numbered) and the executor its
+	 * section gives it (0 none, else CFG_EXEC_*). Read by the driver from
+	 * the manifest's syntax, before anything is resolved. */
+	const char *core_names[4];
+	uint8_t core_exec_default[4];
 	struct module **mods;
 	uint32_t nmods, capmods;
 	struct symtab builtins;

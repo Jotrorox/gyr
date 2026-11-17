@@ -28,7 +28,10 @@ in that task's spec.
    3: `[core.N] exec` and `--exec N=…` (docs/cores.md §2,
    `test/cores/exec/mixed/`). Left for task 56: a core's default from its
    manifest section, and core names that are not numbers (`core lp`:
-   `find_blocks` refuses them today, docs/cores.md §1).
+   `find_blocks` refuses them today, docs/cores.md §1). Done in task 56:
+   CORES (docs/manifest.md §25), `core lp { … }`, `[core.lp] exec` and
+   `--exec lp=…` (docs/cores.md §1, §2); compiling the LP core's program
+   under its own preset is task 59's.
 2. **Task 55 verifies on the Longan Nano**, a GD32VF103, and no task
    writes its manifest. Proposal: verify on the Pico 2 in RISC-V mode
    (task 49's part, already on the desk), and leave the GD32VF103 to the

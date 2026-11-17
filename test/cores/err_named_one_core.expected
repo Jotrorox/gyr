@@ -1,0 +1,6 @@
+--- stderr
+err_named_one_core.mt:7:6: error: core lp { … } needs a part with more than one core, and the esp32c3 has one (CAPS.cores = 1)
+   7 | core lp {
+     |      ^~
+1 error generated.
+--- exit 1

@@ -2171,11 +2171,16 @@ int cms_ncores(const struct cms *s)
 
 void cms_pins_update(struct cms *s, uint64_t t)
 {
+	/* the script's I2C bus (sim_cm_i2c.c): its two pins are open-drain lines
+	 * with pull-ups, low while the part, the script or a device pulls */
+	int bus_sda = 0, bus_scl = 0, bus = cms_i2c_lines(s, t, &bus_sda, &bus_scl);
 	for (int p = 0; p < s->m.npins; p++) {
 		if (s->hold >> p & 1)
 			continue;   /* the running instruction's, at its end (§8) */
 		uint8_t lv = s->pdrive[p] != SIMC_Z ? s->pdrive[p] : s->drive[p];
-		if (s->pdrive[p] != SIMC_Z && s->drive[p] != SIMC_Z && !(s->warned & (1u << p))) {
+		if (bus && (p == s->bus_sda || p == s->bus_scl))
+			lv = (p == s->bus_sda ? bus_sda : bus_scl) ? SIMC_HIGH : SIMC_LOW;
+		else if (s->pdrive[p] != SIMC_Z && s->drive[p] != SIMC_Z && !(s->warned & (1u << p))) {
 			s->warned |= 1u << p;
 			warning_plain("at cycle %" PRIu64 ": %s is driven by the part and by the script; the "
 				      "part wins", t, s->m.pin_names[p]);
@@ -2245,6 +2250,10 @@ static void apply_events(struct cms *s, uint64_t upto)
 				for (int k = 0; k < s->m.ncores; k++)
 					s->core[k].pend_nmi = 1;
 				cms_trace_event(s, 0, e->t, "nmi (script)");
+			} else if (e->ext == CMS_EV_I2C) {
+				cms_i2c_event(s, e);
+			} else if (e->ext == CMS_EV_USBJTAG) {
+				cms_esp_event(s, e);
 			} else {
 				cms_irq_pulse(s, e->x);
 				cms_trace_event(s, 0, e->t, "irq %d (script)", (int)e->x);
@@ -2839,15 +2848,28 @@ struct cms *cms_new(arena *a, const struct cm_machine *m)
 		const struct cm_region *g = &s->m.regions[k];
 		if (g->kind == CM_MEM_PERIPH)
 			continue;
-		s->mem[k] = arena_alloc(a, g->size);
-		memset(s->mem[k], g->kind == CM_MEM_ROM ? 0xFF : 0, g->size);
-		s->loaded[k] = arena_alloc(a, g->size);
-		memset(s->loaded[k], 0, g->size);
+		if (g->mirror) {
+			/* another region's bytes again (docs/sim_esp.md §2); its cache
+			 * lines are its own */
+			const struct cm_region *o = &s->m.regions[g->mirror - 1];
+			assert(g->mirror - 1 < m->nregions && o->kind != CM_MEM_PERIPH && !o->mirror &&
+			       o->size == g->size);
+		} else {
+			s->mem[k] = arena_alloc(a, g->size);
+			memset(s->mem[k], g->kind == CM_MEM_ROM ? 0xFF : 0, g->size);
+			s->loaded[k] = arena_alloc(a, g->size);
+			memset(s->loaded[k], 0, g->size);
+		}
 		if (g->miss) {
 			s->lines[k] = arena_alloc(a, g->size / g->line);
 			memset(s->lines[k], 0, g->size / g->line);
 		}
 	}
+	for (int k = 0; k < m->nregions; k++)
+		if (s->m.regions[k].kind != CM_MEM_PERIPH && s->m.regions[k].mirror) {
+			s->mem[k] = s->mem[s->m.regions[k].mirror - 1];
+			s->loaded[k] = s->loaded[s->m.regions[k].mirror - 1];
+		}
 	for (int k = 0; k < m->ncores; k++) {
 		struct cm_core *c = &s->core[k];
 		c->msp_top = c->msp_min = c->psp_top = c->psp_min = 0xFFFFFFFFu;

@@ -199,6 +199,10 @@ struct cm_region {
 	uint16_t miss;            /* the cache: extra cycles on the first access of each line (0: none) */
 	uint16_t line;            /* its line size in bytes, a power of two */
 	uint8_t periph;           /* CM_MEM_PERIPH: the index into periphs[] */
+	/* 1 + the region whose bytes this one is again at its own address (0:
+	 * its own): the ESP32-C3's SRAM on its two buses, its flash in the
+	 * cache's two windows (docs/sim_esp.md §2) */
+	uint8_t mirror;
 };
 
 struct cm_param {
@@ -338,6 +342,14 @@ extern const struct cms_periph_ops cms_resets_ops, cms_xosc_ops, cms_pll_ops, cm
 	cms_clocks_ops, cms_timer_ops, cms_pads_ops, cms_sio_ops, cms_pl011_ops, cms_iobank_ops, cms_ticks_ops,
 	cms_absent_ops, cms_pio_ops, cms_ssi_ops, cms_qspipads_ops, cms_dma_ops;
 extern const struct cms_periph_ops cms_sha256_ops, cms_trng_ops;   /* sim_accel.c */
+/* The ESP32-C3's and -C6's blocks (sim_esp.c, docs/sim_esp.md). */
+extern const struct cms_periph_ops cms_plicmx_ops;   /* sim_rv32_irq.c: the ESP32-C6's PLIC MX */
+extern const struct cms_periph_ops cms_espsys_ops, cms_espgpio_ops, cms_espiomux_ops, cms_espuart_ops,
+	cms_espi2c_ops, cms_systimer_ops, cms_usbjtag_ops, cms_espregs_ops;
+/* The USB-Serial-JTAG's bytes out, with the time each was written (the
+ * console of a part whose log has no pin, docs/sim_esp.md §8); 0 without
+ * the model. */
+uint32_t cms_console_bytes(struct cms *s, const uint8_t **bytes, const uint64_t **times);
 /* What the RP2 models share across their files (sim_rp2.c, sim_pio.c):
  * every pin's input as the IO bank gives it to the peripherals; whether
  * the block is held in reset (an access is then a simulator error, after

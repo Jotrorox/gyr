@@ -10,6 +10,7 @@
 #include "types.h"
 
 #include <stdio.h>
+#include <inttypes.h>
 #include <string.h>
 
 #define CORES_MAX_DEPTH 32     /* nesting of a type the flatness walk follows */
@@ -99,6 +100,25 @@ static int find_blocks(struct program *p)
 				int num = *s >= '0' && *s <= '9';
 				while (num && *s >= '0' && *s <= '9' && n < 1000)
 					n = n * 10 + (uint32_t)(*s++ - '0');
+				/* a part that names its cores (CORES, docs/manifest.md §25):
+				 * the block's name is one of them */
+				int named = m && m->ncores ? manifest_core_named(m, name) : -1;
+				if (m && m->ncores && m->caps.cores >= 2) {
+					if (named < 0) {
+						char all[96] = "";
+						size_t at = 0;
+						for (uint32_t q = 0; q < m->ncores && at < sizeof all; q++)
+							at += (size_t)snprintf(all + at, sizeof all - at, "%s%s",
+									       q ? q + 1 == m->ncores ? " and " : ", " : "",
+									       m->cores[q].name);
+						error_at(x->nsp, "core %s: the %s's cores are named, %s (its manifest's "
+							 "CORES)", name, m->name, all);
+						errors++;
+						continue;
+					}
+					num = 1;
+					n = (uint32_t)named;
+				}
 				if (m && m->caps.present && m->caps.cores < 2) {
 					error_at(x->nsp, "core %s { … } needs a part with more than one core, and "
 						 "the %s has one (CAPS.cores = %u)", name, m->name, m->caps.cores);
@@ -109,8 +129,8 @@ static int find_blocks(struct program *p)
 						 m ? m->caps.cores : 2u);
 					errors++;
 				} else if (n == 0) {
-					error_at(x->nsp, "core 0 runs the program outside every core block (fn "
-						 "main); a core block names another core");
+					error_at(x->nsp, "core %s runs the program outside every core block (fn "
+						 "main); a core block names another core", name);
 					errors++;
 				} else if ((m && m->caps.present && n >= m->caps.cores) ||
 					   n >= sizeof p->cores / sizeof *p->cores) {
@@ -435,11 +455,34 @@ int cores_after(struct program *p, int dump, FILE *out)
 	if (!dump)
 		return errors;
 	fprintf(out, "programs\n");
+	const struct manifest *mf = p->manifest;
+	if (mf && mf->ncores) {
+		/* a part that names its cores (docs/manifest.md §25): each program
+		 * under its core's name, with what its section gives it */
+		for (uint32_t k = 0; k < mf->ncores && k < sizeof p->cores / sizeof *p->cores; k++) {
+			const struct mf_core *c = &mf->cores[k];
+			int full, levels, has = cores_exec(p, k, &full, &levels);
+			if (k && !p->cores[k])
+				continue;
+			fprintf(out, "  core %-4s %s\n", c->name, k == 0
+				? (p->has_exec ? "fn main and its tasks, the ISRs" : "fn main, the ISRs")
+				: has ? "its async fn main and its tasks, its ISRs"
+				: "its block's statements, no executor");
+			fprintf(out, "            %s at %" PRIu64 " Hz, %u bytes in %s, tier %u", c->isa.text,
+				c->clock_hz, mf->regions[c->ram].size, mf->regions[c->ram].name, c->tier);
+			if (has)
+				fprintf(out, ", the %s executor", full ? "full" : "micro");
+			if (c->loaded_by >= 0)
+				fprintf(out, "; loaded by core %s via %s", mf->cores[c->loaded_by].name, c->via);
+			fputc('\n', out);
+		}
+	} else {
 	fprintf(out, "  core 0   %s\n", p->has_exec ? "fn main and its tasks, the ISRs" : "fn main, the ISRs");
 	for (uint32_t k = 1; k < sizeof p->cores / sizeof *p->cores; k++)
 		if (p->cores[k])
 			fprintf(out, "  core %u   %s\n", k, (p->cores[k]->flags & NF_ASYNC) && p->exec_loaded
 				? "its async fn main and its tasks, its ISRs" : "its block's statements, no executor");
+	}
 	if (!p->ncstatics)
 		return errors;
 	fprintf(out, "statics\n");
@@ -503,14 +546,42 @@ int cores_exec(const struct program *p, uint32_t k, int *full, int *levels)
 	return has;
 }
 
+/* The names of a part's cores when its manifest names them (CORES). */
+static const char *core_name[4];
+
+void cores_set_names(const char *const names[4])
+{
+	for (int k = 0; k < 4; k++)
+		core_name[k] = names ? names[k] : NULL;
+}
+
+int cores_number(const char *name, size_t len)
+{
+	if (!len)
+		return -1;
+	if (!core_name[0]) {
+		uint32_t n = 0;
+		for (size_t i = 0; i < len; i++) {
+			if (name[i] < '0' || name[i] > '9' || n >= 1000)
+				return -1;
+			n = n * 10 + (uint32_t)(name[i] - '0');
+		}
+		return (int)n;
+	}
+	for (int k = 0; k < 4 && core_name[k]; k++)
+		if (strlen(core_name[k]) == len && !strncmp(core_name[k], name, len))
+			return k;
+	return -1;
+}
+
 uint32_t cores_item_core(const struct node *x)
 {
 	if (!x || x->kind != N_FN || x->op == TOK_KW_CORE || !x->name || strncmp(x->name, "core.", 5))
 		return 0;
-	uint32_t k = 0;
-	for (const char *s = x->name + 5; *s >= '0' && *s <= '9' && k < 1000; s++)
-		k = k * 10 + (uint32_t)(*s - '0');
-	return k;
+	/* core.NAME.FN */
+	const char *s = x->name + 5;
+	int k = cores_number(s, strcspn(s, "."));
+	return k < 0 ? 0 : (uint32_t)k;
 }
 
 int cores_shared_kind(const struct decl *d)

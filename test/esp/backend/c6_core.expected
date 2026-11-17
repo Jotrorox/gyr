@@ -1,0 +1,6 @@
+--- stderr
+../../../std/exec/micro/micro.esp.mt:17:8: error: core blocks are not supported by the RV32 backend yet (docs/rv32.md §10): core1.exec.micro.run is of core 1
+  17 | pub fn run() -> never {
+     |        ^~~
+1 error generated.
+--- exit 1

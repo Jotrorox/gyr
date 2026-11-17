@@ -1,0 +1,27 @@
+--- stderr
+badpower.mt:56:11: error: MIRRORS: 'lp' has 16384 bytes and 'dram' 65536; a mirror is as large as what it mirrors
+  56 | pub const MIRRORS: [Mirror; 3] = [
+     |           ^~~~~~~
+badpower.mt:56:11: error: MIRRORS: 'dram' is the bytes of 'drom' again, and that region is itself a mirror: name the one that holds the bytes
+  56 | pub const MIRRORS: [Mirror; 3] = [
+     |           ^~~~~~~
+badpower.mt:75:11: error: RADIO names 'lora', which is no radio (wifi, ble, 802.15.4)
+  75 | pub const RADIO: [Str; 2] = ["wifi", "lora"]
+     |           ^~~~~
+badpower.mt:75:11: error: RADIO lists what the radio speaks, and CAPS.radio is false
+  75 | pub const RADIO: [Str; 2] = ["wifi", "lora"]
+     |           ^~~~~
+badpower.mt:68:11: error: POWER lists mode 'Nap', which SLEEP does not list
+  68 | pub const POWER: [PowerMode; 4] = [
+     |           ^~~~~
+badpower.mt:68:11: error: POWER: mode DeepSleep keeps 'irom', which is no writable region of MEMORY
+  68 | pub const POWER: [PowerMode; 4] = [
+     |           ^~~~~
+badpower.mt:68:11: error: POWER: mode DeepSleep keeps 'flash', which is no writable region of MEMORY
+  68 | pub const POWER: [PowerMode; 4] = [
+     |           ^~~~~
+badpower.mt:68:11: error: POWER lists mode 'DeepSleep' twice
+  68 | pub const POWER: [PowerMode; 4] = [
+     |           ^~~~~
+8 errors generated.
+--- exit 1

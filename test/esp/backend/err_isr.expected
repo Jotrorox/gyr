@@ -1,0 +1,6 @@
+--- stderr
+err_isr.mt:10:4: error: #[isr(SYSTIMER_TARGET0)]: the RV32 backend serves interrupts on an "xh3irq" controller only; the esp32c3's RISCV.irqc is "c3", whose interrupts it does not route yet
+  10 | fn alarm() {}
+     |    ^~~~~
+1 error generated.
+--- exit 1

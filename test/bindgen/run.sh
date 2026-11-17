@@ -57,7 +57,7 @@ gen() {
 V=../cparse/vendor
 esp=$(ESP_HEADERS=; esp_args "$V/esp-idf" "$V/hand/esp-idf")
 # shellcheck disable=SC2086
-gen esp_err rp2040 $esp "$V/esp-idf/components/esp_common/include/esp_err.h"
+gen esp_err esp32c3 $esp "$V/esp-idf/components/esp_common/include/esp_err.h"
 for part in rp2040 rp2350; do
 	args=
 	# (its globs are relative to test/bindgen, where gen runs)

@@ -58,9 +58,9 @@ static void machine_arch(struct cm_machine *m, int v8)
 	m->boot = 0x10000000;
 	m->cpuid = v8 ? 0x411FD210 : 0x410CC601;
 	m->nregions = 3;
-	m->regions[0] = (struct cm_region){"flash", 0x10000000, 0x10000, CM_MEM_ROM, 1, 2, 0, 0, 0, 0};
-	m->regions[1] = (struct cm_region){"sram", SRAM, SRAM_SIZE, CM_MEM_RAM, 1, 2, 0, 0, 0, 0};
-	m->regions[2] = (struct cm_region){"io", 0x40000000, 0x100, CM_MEM_PERIPH, 0, 2, 0, 0, 0, 0};
+	m->regions[0] = (struct cm_region){"flash", 0x10000000, 0x10000, CM_MEM_ROM, 1, 2, 0, 0, 0, 0, 0};
+	m->regions[1] = (struct cm_region){"sram", SRAM, SRAM_SIZE, CM_MEM_RAM, 1, 2, 0, 0, 0, 0, 0};
+	m->regions[2] = (struct cm_region){"io", 0x40000000, 0x100, CM_MEM_PERIPH, 0, 2, 0, 0, 0, 0, 0};
 	m->nperiphs = 1;
 	snprintf(m->periphs[0].kind, sizeof m->periphs[0].kind, "testio");
 	snprintf(m->periphs[0].name, sizeof m->periphs[0].name, "io");

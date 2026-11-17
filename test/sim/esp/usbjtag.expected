@@ -1,0 +1,7 @@
+stop      break at 0x4200005e
+time      160020 cycles (1.000 ms), 80010 executed, 0 asleep (0.000 us)
+GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
+USB_DEVICE tx "log\nk" (5 bytes), rx 1 byte
+SYSTEM    cpu 80000000 Hz, apb 80000000 Hz
+expect    2 met
+--- exit 0

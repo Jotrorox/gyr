@@ -1,0 +1,8 @@
+stop      break at 0x42000070
+time      347118 cycles (2.169 ms), 173559 executed, 0 asleep (0.000 us)
+uart GPIO21 "hi\nx" (4 bytes at 115200 baud)
+UART0     tx "hi\nx" (4 bytes), rx 1 byte
+GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
+SYSTEM    cpu 80000000 Hz, apb 80000000 Hz
+expect    3 met
+--- exit 0

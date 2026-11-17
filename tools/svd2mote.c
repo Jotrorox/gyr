@@ -12,7 +12,9 @@
  * and a register name that starts with the peripheral's name without its
  * number (UART0's UARTDR) loses that start (UART0_DR). Field names are
  * lower case; a keyword of Mote gets a trailing '_'. derivedFrom copies the
- * registers of the peripheral named. Access: read-only ro, write-only wo,
+ * registers of the peripheral named. A register array (dim, dimIncrement,
+ * dimIndex as "a-b" or "x,y,z"; indices 0 .. dim - 1 without) is one reg
+ * per element, its index in the place of the name's %s or [%s]. Access: read-only ro, write-only wo,
  * read-write rw, and oneToClear / oneToToggle in modifiedWriteValues w1c
  * / w1t, oneToSet w1s. Every limit below is an error naming it. */
 
@@ -28,6 +30,9 @@
 #define MAX_NAME 64
 #define MAX_DEPTH 16
 #define MAX_TEXT 4096
+#define MAX_DIM 256
+#define MAX_INDEX 64
+#define MAX_REG_FIELDS 64
 
 enum { A_NONE = -1, A_RW, A_RO, A_WO, A_W1C, A_W1T, A_W1S };
 static const char *const access_names[] = {"rw", "ro", "wo", "w1c", "w1t", "w1s"};
@@ -35,6 +40,9 @@ static const char *const access_names[] = {"rw", "ro", "wo", "w1c", "w1t", "w1s"
 struct field {
 	char name[MAX_NAME];
 	int lsb, width, access, mwv;
+	int dim;             /* a field array's elements (0: a single field) */
+	int inc;             /* their distance in bits */
+	char index[MAX_INDEX];
 };
 
 struct reg {
@@ -42,6 +50,9 @@ struct reg {
 	unsigned long offset, reset;
 	int size, access;
 	int f0, nf;          /* fields[f0 .. f0 + nf) */
+	int dim;             /* a register array's elements (0: a single register) */
+	unsigned long inc;   /* their distance */
+	char index[MAX_INDEX];   /* dimIndex: "a-b" or "x,y,z"; "": 0 .. dim - 1 */
 };
 
 struct periph {
@@ -145,8 +156,18 @@ static void text_of(const char *tag, const char *t)
 			r->access = access_of(t);
 		else if (!strcmp(tag, "size"))
 			r->size = (int)num(t);
-		else if (!strcmp(tag, "dim"))
-			die("register arrays (dim) are not supported");
+		else if (!strcmp(tag, "dim")) {
+			unsigned long d = num(t);
+			if (d < 1 || d > MAX_DIM)
+				die("a register array of %lu elements; 1 to MAX_DIM = %d are supported", d, MAX_DIM);
+			r->dim = (int)d;
+		} else if (!strcmp(tag, "dimIncrement")) {
+			r->inc = num(t);
+		} else if (!strcmp(tag, "dimIndex")) {
+			if (strlen(t) >= MAX_INDEX)
+				die("the dimIndex '%s' is longer than MAX_INDEX = %d", t, MAX_INDEX - 1);
+			strcpy(r->index, t);
+		}
 	} else if (at(tag, "field") && f) {
 		if (!strcmp(tag, "name")) {
 			copy_name(f->name, t);
@@ -168,9 +189,20 @@ static void text_of(const char *tag, const char *t)
 		} else if (!strcmp(tag, "modifiedWriteValues")) {
 			f->mwv = !strcmp(t, "oneToClear") ? A_W1C : !strcmp(t, "oneToToggle") ? A_W1T
 				: !strcmp(t, "oneToSet") ? A_W1S : A_NONE;
+		} else if (!strcmp(tag, "dim")) {
+			unsigned long d = num(t);
+			if (d < 1 || d > 32)
+				die("a field array of %lu elements; a register has at most 32", d);
+			f->dim = (int)d;
+		} else if (!strcmp(tag, "dimIncrement")) {
+			f->inc = (int)num(t);
+		} else if (!strcmp(tag, "dimIndex")) {
+			if (strlen(t) >= MAX_INDEX)
+				die("the dimIndex '%s' is longer than MAX_INDEX = %d", t, MAX_INDEX - 1);
+			strcpy(f->index, t);
 		}
 	} else if (!strcmp(tag, "cluster") || !strcmp(tag, "dim")) {
-		die("clusters and arrays (dim) are not supported");
+		die("clusters and arrays (dim) of peripherals are not supported");
 	}
 }
 
@@ -318,8 +350,47 @@ static int cmp_field(const void *a, const void *b)
 	return x->lsb - y->lsb;
 }
 
+/* Element k's index of a register array, as its name spells it: dimIndex's
+ * kth ("a-b": a + k; "x,y,z": the kth word), or k. */
+static void dim_index(const char *index, const char *name, int dim, int k, char *out, size_t n)
+{
+	const char *dash = strchr(index, '-');
+	if (!index[0]) {
+		snprintf(out, n, "%d", k);
+	} else if (dash && !strchr(index, ',')) {
+		char *end;
+		unsigned long a = strtoul(index, &end, 10), b = strtoul(dash + 1, NULL, 10);
+		if (end != dash || b < a || b - a + 1 != (unsigned long)dim)
+			die("the dimIndex '%s' of %s does not count its %d elements", index, name, dim);
+		snprintf(out, n, "%lu", a + (unsigned long)k);
+	} else {
+		const char *s = index;
+		for (int i = 0; i < k && s; i++)
+			s = strchr(s, ',') ? strchr(s, ',') + 1 : NULL;
+		if (!s || !*s || *s == ',')
+			die("the dimIndex '%s' of %s names fewer than its %d elements", index, name, dim);
+		size_t len = strcspn(s, ",");
+		snprintf(out, n, "%.*s", (int)len, s);
+	}
+}
+
+/* NAME%s and NAME[%s] with element k's index in the place of %s, the
+ * brackets gone. */
+static void dim_name(const char *index, const char *name, int dim, int k, char *out, size_t n)
+{
+	char idx[MAX_INDEX];
+	const char *pct = strstr(name, "%s");
+	dim_index(index, name, dim, k, idx, sizeof idx);
+	if (!pct)
+		die("the array %s has no %%s in its name", name);
+	int open = pct > name && pct[-1] == '[' && pct[2] == ']';
+	if (snprintf(out, n, "%.*s%s%s", (int)(pct - name - open), name, idx, pct + 2 + open) >= (int)n)
+		die("the name '%s' with its index is longer than MAX_NAME = %d", name, MAX_NAME - 1);
+}
+
+/* Register r, or with elem >= 0 that element of the array it is. */
 static void print_reg(const struct periph *p, const struct periph *src, const struct reg *r,
-		      const char *prefix)
+		      const char *prefix, int elem)
 {
 	int size = r->size ? r->size : src->size ? src->size : dev_size;
 	int racc = r->access != A_NONE ? r->access : src->access != A_NONE ? src->access : dev_access;
@@ -334,18 +405,39 @@ static void print_reg(const struct periph *p, const struct periph *src, const st
 		stem[k - 1] = 0;
 	if (strlen(stem) == k0)
 		stem[0] = 0;
-	const char *rn = r->name;
+	char full[MAX_NAME];
+	const char *rn = r->name, *pct = strstr(r->name, "%s");
+	if (elem >= 0) {
+		dim_name(r->index, r->name, r->dim, elem, full, sizeof full);
+		rn = full;
+	} else if (pct) {
+		die("register %s.%s has %%s in its name and no dim", src->name, r->name);
+	}
 	size_t sl = strlen(stem);
 	if (sl && !strncmp(rn, stem, sl) && rn[sl]) {
 		rn += sl;
 		if (*rn == '_')
 			rn++;
 	}
-	struct field fs[64];
-	int nf = r->nf;
-	if (nf > 64)
-		die("register %s.%s has more than 64 fields", src->name, r->name);
-	memcpy(fs, &fields[r->f0], (size_t)nf * sizeof *fs);
+	/* its fields, a field array (dim) as one field per element */
+	struct field fs[MAX_REG_FIELDS];
+	int nf = 0;
+	for (int i = 0; i < r->nf; i++) {
+		const struct field *f = &fields[r->f0 + i];
+		for (int k = 0; k < (f->dim ? f->dim : 1); k++) {
+			if (nf == MAX_REG_FIELDS)
+				die("register %s.%s has more than MAX_REG_FIELDS = %d fields", src->name, r->name,
+				    MAX_REG_FIELDS);
+			fs[nf] = *f;
+			if (f->dim) {
+				dim_name(f->index, f->name, f->dim, k, fs[nf].name, sizeof fs[nf].name);
+				fs[nf].lsb = f->lsb + k * f->inc;
+			} else if (strstr(f->name, "%s")) {
+				die("field %s.%s.%s has %%s in its name and no dim", src->name, r->name, f->name);
+			}
+			nf++;
+		}
+	}
 	qsort(fs, (size_t)nf, sizeof *fs, cmp_field);
 	for (int i = 0; i < nf; i++) {
 		if (fs[i].width < 1 || fs[i].lsb + fs[i].width > size)
@@ -360,7 +452,8 @@ static void print_reg(const struct periph *p, const struct periph *src, const st
 	}
 	if (r->reset)
 		printf("#[reset(0x%lX)]\n", r->reset);
-	printf("pub reg %s%s @0x%08lX : ", prefix, rn, p->base + r->offset);
+	printf("pub reg %s%s @0x%08lX : ", prefix, rn,
+	       p->base + r->offset + (elem > 0 ? (unsigned long)elem * r->inc : 0));
 	if (nf == 0 || (nf == 1 && fs[0].width == size)) {
 		int a = nf ? fs[0].access : racc;
 		printf("u%d", size);
@@ -430,8 +523,18 @@ static void print_periph(const struct periph *p, const char *prefix)
 	for (int k = (int)strlen(p->name) + (src != p ? (int)strlen(src->name) + 4 : 0); k < 52; k++)
 		putchar('-');
 	printf("\n\n");
-	for (int i = 0; i < src->nr; i++)
-		print_reg(p, src, &regs[src->r0 + i], prefix);
+	for (int i = 0; i < src->nr; i++) {
+		const struct reg *r = &regs[src->r0 + i];
+		if (!r->dim) {
+			print_reg(p, src, r, prefix, -1);
+			continue;
+		}
+		if (r->inc * 8 < (unsigned long)(r->size ? r->size : src->size ? src->size : dev_size))
+			die("the elements of the register array %s.%s are 0x%lX apart, less than their size",
+			    src->name, r->name, r->inc);
+		for (int k = 0; k < r->dim; k++)
+			print_reg(p, src, r, prefix, k);
+	}
 }
 
 int main(int argc, char **argv)

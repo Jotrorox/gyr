@@ -37,6 +37,15 @@ int cores_exec(const struct program *p, uint32_t k, int *full, int *levels);
  * item-form block's #[isr] fn, docs/cores.md §1), or 0. */
 uint32_t cores_item_core(const struct node *x);
 
+/* A part that names its cores (the manifest's CORES, docs/manifest.md §25,
+ * docs/cores.md §1): the driver gives the names, core 0's first, before
+ * anything is resolved (names[k] NULL: the cores are numbered), and a core
+ * block's name is then a core's number: cores_number("lp") is 1. A number
+ * is itself on a part that numbers its cores; -1 for a name that is no
+ * core's. */
+void cores_set_names(const char *const names[4]);
+int cores_number(const char *name, size_t len);
+
 /* The kind of shared static d (docs/cores.md §4, §4a): 1 a Spsc, 2 a
  * Channel, 3 a Watch of std's sync; 0 anything else. */
 int cores_shared_kind(const struct decl *d);

@@ -1,0 +1,8 @@
+stop      break at 0x4200007c
+time      17050 cycles (106.562 us), 1052 executed, 14946 asleep (93.412 us)
+trap      core 0: 1 taken, nested 1 deep
+GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
+SYSTIMER  unit 0 at 1705, 1 alarm
+SYSTEM    cpu 80000000 Hz, apb 80000000 Hz
+expect    7 met
+--- exit 0

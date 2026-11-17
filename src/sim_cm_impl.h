@@ -198,6 +198,9 @@ struct cms {
 	uint8_t booted_rom;       /* the last reset started through the boot ROM's second stage */
 	uint32_t stage2_crc;      /* the CRC it checked */
 	uint32_t imagedef;        /* the IMAGE_DEF block the boot ROM started the image by (0: none) */
+	/* the script's I2C bus on two pins (sim_cm_i2c.c, docs/sim_esp.md §6), or NULL */
+	struct sim_i2c *bus;
+	uint8_t bus_sda, bus_scl;
 	/* the boot ROM's stand-in (docs/sim_rp2.md §2.3): the reboot into
 	 * BOOTSEL that stopped the run, its time and arguments */
 	uint64_t bootsel_t;
@@ -324,6 +327,35 @@ void cms_prof_exc_return(struct cms *s, struct cm_core *c);
 void cms_prof_resumed(struct cms *s, struct cm_core *c);
 void cms_prof_reset(struct cms *s, int core);
 void cms_prof_report(const struct cms *s, FILE *out);
+
+/* The script's kinds that are not sim_cm_io.c's own: an event's ext and an
+ * expectation's ext, for the I2C bus (sim_cm_i2c.c) and the ESP models
+ * (sim_esp.c). */
+enum { CMS_EV_I2C = 3, CMS_EV_USBJTAG = 4 };
+enum { CMS_X_I2C = 16, CMS_X_USBJTAG = 17 };
+
+/* sim_cm_i2c.c: the script's I2C bus on two pins of the machine. The two
+ * lines' levels at t from what the part and the script pull (1 when there
+ * is a bus); its statements (1 handled, 0 not one of its own, -1 after an
+ * error), event, expectation and report lines. */
+struct sim_i2c;
+int cms_i2c_lines(struct cms *s, uint64_t t, int *sda, int *scl);
+int cms_i2c_statement(struct cms *s, struct simc_line *l, uint32_t a, uint32_t b, span stmt);
+int cms_i2c_at(struct cms *s, struct simc_line *l, uint32_t a, uint32_t b, span stmt, struct simc_ev *m);
+int cms_i2c_expect(struct cms *s, struct simc_script *sc, struct simc_line *l, uint32_t a, uint32_t b,
+		   span stmt);
+void cms_i2c_event(struct cms *s, const struct simc_ev *e);
+void cms_i2c_check(struct cms *s, const struct simc_expect *x);
+void cms_i2c_report(struct cms *s, FILE *out);
+
+/* sim_esp.c: the script's statements for the USB-Serial-JTAG (docs/sim_esp.md
+ * §8): `at TIME: usbjtag "TEXT"`, `expect usbjtag "TEXT"`. */
+int cms_esp_at(struct cms *s, struct simc_script *sc, struct simc_line *l, uint32_t a, uint32_t b,
+	       span stmt, struct simc_ev *m);
+int cms_esp_expect(struct cms *s, struct simc_script *sc, struct simc_line *l, uint32_t a, uint32_t b,
+		   span stmt);
+void cms_esp_event(struct cms *s, const struct simc_ev *e);
+void cms_esp_check(struct cms *s, const struct simc_expect *x);
 
 /* sim_cm_io.c */
 void cms_host_init(struct cms *s);

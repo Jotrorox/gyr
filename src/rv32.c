@@ -712,7 +712,14 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 	/* a bound vector must be an external interrupt of the controller (docs/rv32.md §4) */
 	for (uint32_t v = 0; v < ir->nvectors; v++) {
 		const struct ir_vector *iv = &ir->vectors[v];
-		if (iv->fn && (iv->number < 1 || strcmp(rv->irqc, "xh3irq"))) {
+		if (iv->fn && strcmp(rv->irqc, "xh3irq")) {
+			/* the C3's interrupt matrix is routed by a startup the
+			 * backend does not have yet (docs/manifest.md §24.9) */
+			error_at(iv->fn->sp, "#[isr(%s)]: the RV32 backend serves interrupts on an \"xh3irq\" "
+				 "controller only; the %s's RISCV.irqc is \"%s\", whose interrupts it does not "
+				 "route yet", iv->name, m->name, rv->irqc);
+			T.errors++;
+		} else if (iv->fn && iv->number < 1) {
 			error_at(iv->fn->sp, "#[isr(%s)]: %s is no interrupt the RV32 backend serves on %s (its "
 				 "sources are VECTORS[1] and up, on an \"xh3irq\" controller; RISCV.irqc is \"%s\")",
 				 iv->name, iv->name, m->name, rv->irqc);

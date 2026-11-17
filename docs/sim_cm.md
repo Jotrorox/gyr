@@ -70,6 +70,7 @@ description from a **machine record**, UTF-8 text, one statement per line,
 | `periph KIND NAME BASE SIZE [cost C] [KEY VALUE]...` | a peripheral model of KIND (§8) over the region, with up to `CM_MAX_PARAMS` = 4 parameters | cost 2 |
 | `pins NAME...` | the pins, in order (at most `CM_MAX_PINS` = 32) | none |
 | `irq N NAME` | the name of external interrupt N (below 64), for scripts and the trace | none |
+| `mirror NAME OF` | region NAME holds region OF's bytes again at its own address (both declared before, of one size, neither a mirror already), with its own cost and cache: the ESP32-C3's flash windows and SRAM buses (docs/sim_esp.md §2.1) | none |
 
 A machine's cores may also be RV32 cores, or one of each kind: the
 statements `arch rv32 …`, `core N …`, `irqc`, `timing`, `irqs` and

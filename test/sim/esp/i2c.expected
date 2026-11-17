@@ -1,0 +1,9 @@
+stop      break at 0x4200011e
+time      1465166 cycles (9.157 ms), 732583 executed, 0 asleep (0.000 us)
+i2c       SDA GPIO5, SCL GPIO6: 77 transactions, 75 not acknowledged; SCL at most 100.0 kHz (high 5.000 us, low 5.000 us at least)
+sht40     0x44: 1 measurement, 1 read out, 75 headers not acknowledged
+GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
+I2C0      master: 78 bytes written, 6 read, 75 not acknowledged
+SYSTEM    cpu 80000000 Hz, apb 80000000 Hz
+expect    3 met
+--- exit 0

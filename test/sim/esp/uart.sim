@@ -1,0 +1,13 @@
+# mote: sim uart.hex --std ../../../std --target esp32c3
+# UART0 on the ESP32-C3 (docs/sim_esp.md §5, §10): the transmitter's
+# frames on GPIO21, decoded by the script at 115200 baud, and a byte the
+# script sends on GPIO20, which the program sends back. The divider is 80
+# MHz / (694 + 7/16) = 115200.07 baud: a bit is 1388.875 cycles of the 160
+# MHz time base, a frame of ten 13888 (rounded down). At the end both
+# FIFOs are empty and both lines idle: STATUS is txd | rxd, 0x80008000.
+uart GPIO21 115200
+at 0us: GPIO20 high
+at 2ms: uart GPIO20 115200 "x"
+expect uart GPIO21 "hi\nx"
+expect mem 0x3FC80000 0x00 0x80 0x00 0x80
+expect stop break

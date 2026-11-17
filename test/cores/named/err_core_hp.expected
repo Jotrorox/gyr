@@ -1,0 +1,6 @@
+--- stderr
+err_core_hp.mt:6:6: error: core hp runs the program outside every core block (fn main); a core block names another core
+   6 | core hp {
+     |      ^~
+1 error generated.
+--- exit 1

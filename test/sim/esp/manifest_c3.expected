@@ -1,0 +1,88 @@
+machine   esp32c3 (RV32, 1 core, 160000000 Hz)
+core 0    rv32imc_zicsr
+irqc      the ESP32-C3's interrupt matrix, 62 external interrupts
+timing    the ESP32-C3's core (the model's)
+boot      0x42000020
+region    drom      0x3c000000  4096 KiB r    cost 1, miss 168 per 32-byte line, the bytes of irom
+region    dram      0x3fc80000  384 KiB  rw   cost 1
+region    iram      0x40380000  384 KiB  rwx  cost 1, the bytes of dram
+region    irom      0x42000000  4096 KiB rx   cost 1, miss 168 per 32-byte line
+region    rtc_sram  0x50000000  8 KiB    rwx  cost 1
+periph    UART0     0x60000000  256 B    espuart, cost 1, irq 21, unit 0, signal 6
+periph    GPIO      0x60004000  4 KiB    espgpio, cost 1, irq 16, pins 22
+periph    RTC_CNTL  0x60008000  2 KiB    espregs, cost 1
+periph    IO_MUX    0x60009000  256 B    espiomux, cost 1, gpio0 790287, txd 21, rxd 20
+periph    UART1     0x60010000  256 B    espuart, cost 1, irq 22, unit 1, signal 9
+periph    I2C0      0x60013000  512 B    espi2c, cost 1, irq 29, scl 53, sda 54, hz 40000000
+periph    TIMG0     0x6001f000  256 B    espregs, cost 1
+periph    TIMG1     0x60020000  256 B    espregs, cost 1
+periph    SYSTIMER  0x60023000  256 B    systimer, cost 1, irq 37, hz 16000000
+periph    APB_CTRL  0x60026000  256 B    espregs, cost 1
+periph    USB_DEVICE 0x60043000  256 B    usbjtag, cost 1, irq 26
+periph    SYSTEM    0x600c0000  4 KiB    espsys, cost 1, xtal 40000000
+periph    INTERRUPT_CORE0 0x600c2000  2 KiB    intmatrix, cost 1
+periph    EXTMEM    0x600c4000  4 KiB    espregs, cost 1
+pins      GPIO0 GPIO1 GPIO2 GPIO3 GPIO4 GPIO5 GPIO6 GPIO7 GPIO8 GPIO9 GPIO10 GPIO11 GPIO12 GPIO13 GPIO14 GPIO15 GPIO16 GPIO17 GPIO18 GPIO19 GPIO20 GPIO21
+irq       0 WIFI_MAC
+irq       1 WIFI_MAC_NMI
+irq       2 WIFI_PWR
+irq       3 WIFI_BB
+irq       4 BT_MAC
+irq       5 BT_BB
+irq       6 BT_BB_NMI
+irq       7 RWBT
+irq       8 RWBLE
+irq       9 RWBT_NMI
+irq       10 RWBLE_NMI
+irq       11 I2C_MASTER
+irq       12 SLC0
+irq       13 SLC1
+irq       14 APB_CTRL
+irq       15 UHCI0
+irq       16 GPIO
+irq       17 GPIO_NMI
+irq       18 SPI1
+irq       19 SPI2
+irq       20 I2S1
+irq       21 UART0
+irq       22 UART1
+irq       23 LEDC
+irq       24 EFUSE
+irq       25 TWAI
+irq       26 USB_SERIAL_JTAG
+irq       27 RTC_CORE
+irq       28 RMT
+irq       29 I2C_EXT0
+irq       30 TIMER1_INTR
+irq       31 TIMER2_INTR
+irq       32 TG0_T0_LEVEL
+irq       33 TG0_WDT_LEVEL
+irq       34 TG1_T0_LEVEL
+irq       35 TG1_WDT_LEVEL
+irq       36 CACHE_IA
+irq       37 SYSTIMER_TARGET0
+irq       38 SYSTIMER_TARGET1
+irq       39 SYSTIMER_TARGET2
+irq       40 SPI_MEM_REJECT_CACHE
+irq       41 ICACHE_PRELOAD0
+irq       42 ICACHE_SYNC0
+irq       43 APB_ADC
+irq       44 DMA_CH0
+irq       45 DMA_CH1
+irq       46 DMA_CH2
+irq       47 RSA
+irq       48 AES
+irq       49 SHA
+irq       50 FROM_CPU_INTR0
+irq       51 FROM_CPU_INTR1
+irq       52 FROM_CPU_INTR2
+irq       53 FROM_CPU_INTR3
+irq       54 ASSIST_DEBUG
+irq       55 DMA_APBPERI_PMS
+irq       56 CORE0_IRAM0_PMS
+irq       57 CORE0_DRAM0_PMS
+irq       58 CORE0_PIF_PMS
+irq       59 CORE0_PIF_PMS_SIZE
+irq       60 BAK_PMS_VIOLATE
+irq       61 CACHE_CORE0_ACS
+--- exit 0

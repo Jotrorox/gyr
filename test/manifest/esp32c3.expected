@@ -1,0 +1,1525 @@
+device esp32c3
+  arch       Rv32
+  clock      160000000 Hz (oscillator 40000000 Hz)
+  flash      0x42000000, 4194304 bytes, pages of 4096
+  sram       0x3FC80000, 393216 bytes, the top 0 reserved
+  io         0x60000000..0x600D0FFF
+  caps       ram = 384 KB, flash = 4 MB, softfloat, softfloat64, datastacks, dma, radio = [wifi, ble], cores = 1, programs = rmt
+  tier       2
+riscv
+  isa rv32imc (32 registers), atomics masked
+  irqc c3, 62 sources on 31 lines, mtvec aligned to 256
+  boot 0x42000020, stack 0x3FCDE710, timing c3
+  matrix: map 0x600C2000 + 4 x source, priority 0x600C2114 + 4 x line, enable 0x600C2104, kind 0x600C2108, clear 0x600C210C, threshold 0x600C2194
+memory
+  drom       0x3C000000, 4194304 bytes, r, cost 1, miss 168 per 32-byte line, the bytes of irom
+  dram       0x3FC80000, 393216 bytes, rw, cost 1
+  iram       0x40380000, 393216 bytes, rwx, cost 1, the bytes of dram
+  irom       0x42000000, 4194304 bytes, rx, cost 1, miss 168 per 32-byte line
+  rtc_sram   0x50000000, 8192 bytes, rwx, cost 1
+blocks
+  UART0      espuart  0x60000000, 256 bytes, cost 1, irq 21, unit 0, signal 6
+  GPIO       espgpio  0x60004000, 4096 bytes, cost 1, irq 16, pins 22
+  RTC_CNTL   espregs  0x60008000, 2048 bytes, cost 1
+  IO_MUX     espiomux 0x60009000, 256 bytes, cost 1, gpio0 790287, txd 21, rxd 20
+  UART1      espuart  0x60010000, 256 bytes, cost 1, irq 22, unit 1, signal 9
+  I2C0       espi2c   0x60013000, 512 bytes, cost 1, irq 29, scl 53, sda 54, hz 40000000
+  TIMG0      espregs  0x6001F000, 256 bytes, cost 1
+  TIMG1      espregs  0x60020000, 256 bytes, cost 1
+  SYSTIMER   systimer 0x60023000, 256 bytes, cost 1, irq 37, hz 16000000
+  APB_CTRL   espregs  0x60026000, 256 bytes, cost 1
+  USB_DEVICE  usbjtag  0x60043000, 256 bytes, cost 1, irq 26
+  SYSTEM     espsys   0x600C0000, 4096 bytes, cost 1, xtal 40000000
+  INTERRUPT_CORE0  intmatrix 0x600C2000, 2048 bytes, cost 1
+  EXTMEM     espregs  0x600C4000, 4096 bytes, cost 1
+vectors
+   0  RESET
+   1  WIFI_MAC
+   2  WIFI_MAC_NMI
+   3  WIFI_PWR
+   4  WIFI_BB
+   5  BT_MAC
+   6  BT_BB
+   7  BT_BB_NMI
+   8  RWBT
+   9  RWBLE
+  10  RWBT_NMI
+  11  RWBLE_NMI
+  12  I2C_MASTER
+  13  SLC0
+  14  SLC1
+  15  APB_CTRL
+  16  UHCI0
+  17  GPIO
+  18  GPIO_NMI
+  19  SPI1
+  20  SPI2
+  21  I2S1
+  22  UART0
+  23  UART1
+  24  LEDC
+  25  EFUSE
+  26  TWAI
+  27  USB_SERIAL_JTAG
+  28  RTC_CORE
+  29  RMT
+  30  I2C_EXT0
+  31  TIMER1_INTR
+  32  TIMER2_INTR
+  33  TG0_T0_LEVEL
+  34  TG0_WDT_LEVEL
+  35  TG1_T0_LEVEL
+  36  TG1_WDT_LEVEL
+  37  CACHE_IA
+  38  SYSTIMER_TARGET0
+  39  SYSTIMER_TARGET1
+  40  SYSTIMER_TARGET2
+  41  SPI_MEM_REJECT_CACHE
+  42  ICACHE_PRELOAD0
+  43  ICACHE_SYNC0
+  44  APB_ADC
+  45  DMA_CH0
+  46  DMA_CH1
+  47  DMA_CH2
+  48  RSA
+  49  AES
+  50  SHA
+  51  FROM_CPU_INTR0
+  52  FROM_CPU_INTR1
+  53  FROM_CPU_INTR2
+  54  FROM_CPU_INTR3
+  55  ASSIST_DEBUG
+  56  DMA_APBPERI_PMS
+  57  CORE0_IRAM0_PMS
+  58  CORE0_DRAM0_PMS
+  59  CORE0_PIF_PMS
+  60  CORE0_PIF_PMS_SIZE
+  61  BAK_PMS_VIOLATE
+  62  CACHE_CORE0_ACS
+pins
+  GPIO0 GPIO1 GPIO2 GPIO3 GPIO4 GPIO5 GPIO6 GPIO7 GPIO8 GPIO9 GPIO10 GPIO11 GPIO12 GPIO13 GPIO14 GPIO15 GPIO16 GPIO17 GPIO18 GPIO19 GPIO20 GPIO21
+interrupts
+  GPIO    low change falling rising; GPIO0 GPIO1 GPIO2 GPIO3 GPIO4 GPIO5 GPIO6 GPIO7 GPIO8 GPIO9 GPIO10 GPIO11 GPIO12 GPIO13 GPIO14 GPIO15 GPIO16 GPIO17 GPIO18 GPIO19 GPIO20 GPIO21
+sleep
+  Idle        WIFI_MAC WIFI_MAC_NMI WIFI_PWR WIFI_BB BT_MAC BT_BB BT_BB_NMI RWBT RWBLE RWBT_NMI RWBLE_NMI I2C_MASTER SLC0 SLC1 APB_CTRL UHCI0 GPIO GPIO_NMI SPI1 SPI2 I2S1 UART0 UART1 LEDC EFUSE TWAI USB_SERIAL_JTAG RTC_CORE RMT I2C_EXT0 TIMER1_INTR TIMER2_INTR TG0_T0_LEVEL TG0_WDT_LEVEL TG1_T0_LEVEL TG1_WDT_LEVEL CACHE_IA SYSTIMER_TARGET0 SYSTIMER_TARGET1 SYSTIMER_TARGET2 SPI_MEM_REJECT_CACHE ICACHE_PRELOAD0 ICACHE_SYNC0 APB_ADC DMA_CH0 DMA_CH1 DMA_CH2 RSA AES SHA FROM_CPU_INTR0 FROM_CPU_INTR1 FROM_CPU_INTR2 FROM_CPU_INTR3 ASSIST_DEBUG DMA_APBPERI_PMS CORE0_IRAM0_PMS CORE0_DRAM0_PMS CORE0_PIF_PMS CORE0_PIF_PMS_SIZE BAK_PMS_VIOLATE CACHE_CORE0_ACS
+  LightSleep  GPIO UART0 RTC_CORE
+  DeepSleep   GPIO RTC_CORE
+power
+  LightSleep  keeps dram rtc_sram
+  DeepSleep   keeps rtc_sram; waking is a reset
+registers
+  0x60000000  UART0_FIFO ldr/str rxfifo_rd_byte 0..7
+  0x60000004  UART0_INT_RAW ldr/str rxfifo_full_int_raw 0, txfifo_empty_int_raw 1, parity_err_int_raw 2, frm_err_int_raw 3, rxfifo_ovf_int_raw 4, dsr_chg_int_raw 5, cts_chg_int_raw 6, brk_det_int_raw 7, rxfifo_tout_int_raw 8, sw_xon_int_raw 9, sw_xoff_int_raw 10, glitch_det_int_raw 11, tx_brk_done_int_raw 12, tx_brk_idle_done_int_raw 13, tx_done_int_raw 14, rs485_parity_err_int_raw 15, rs485_frm_err_int_raw 16, rs485_clash_int_raw 17, at_cmd_char_det_int_raw 18, wakeup_int_raw 19
+  0x60000008  UART0_INT_ST ldr/str rxfifo_full_int_st 0 ro, txfifo_empty_int_st 1 ro, parity_err_int_st 2 ro, frm_err_int_st 3 ro, rxfifo_ovf_int_st 4 ro, dsr_chg_int_st 5 ro, cts_chg_int_st 6 ro, brk_det_int_st 7 ro, rxfifo_tout_int_st 8 ro, sw_xon_int_st 9 ro, sw_xoff_int_st 10 ro, glitch_det_int_st 11 ro, tx_brk_done_int_st 12 ro, tx_brk_idle_done_int_st 13 ro, tx_done_int_st 14 ro, rs485_parity_err_int_st 15 ro, rs485_frm_err_int_st 16 ro, rs485_clash_int_st 17 ro, at_cmd_char_det_int_st 18 ro, wakeup_int_st 19 ro
+  0x6000000C  UART0_INT_ENA ldr/str rxfifo_full_int_ena 0, txfifo_empty_int_ena 1, parity_err_int_ena 2, frm_err_int_ena 3, rxfifo_ovf_int_ena 4, dsr_chg_int_ena 5, cts_chg_int_ena 6, brk_det_int_ena 7, rxfifo_tout_int_ena 8, sw_xon_int_ena 9, sw_xoff_int_ena 10, glitch_det_int_ena 11, tx_brk_done_int_ena 12, tx_brk_idle_done_int_ena 13, tx_done_int_ena 14, rs485_parity_err_int_ena 15, rs485_frm_err_int_ena 16, rs485_clash_int_ena 17, at_cmd_char_det_int_ena 18, wakeup_int_ena 19
+  0x60000010  UART0_INT_CLR ldr/str rxfifo_full_int_clr 0 wo, txfifo_empty_int_clr 1 wo, parity_err_int_clr 2 wo, frm_err_int_clr 3 wo, rxfifo_ovf_int_clr 4 wo, dsr_chg_int_clr 5 wo, cts_chg_int_clr 6 wo, brk_det_int_clr 7 wo, rxfifo_tout_int_clr 8 wo, sw_xon_int_clr 9 wo, sw_xoff_int_clr 10 wo, glitch_det_int_clr 11 wo, tx_brk_done_int_clr 12 wo, tx_brk_idle_done_int_clr 13 wo, tx_done_int_clr 14 wo, rs485_parity_err_int_clr 15 wo, rs485_frm_err_int_clr 16 wo, rs485_clash_int_clr 17 wo, at_cmd_char_det_int_clr 18 wo, wakeup_int_clr 19 wo
+  0x60000014  UART0_CLKDIV ldr/str clkdiv 0..11, frag 20..23
+  0x60000018  UART0_RX_FILT ldr/str glitch_filt 0..7, glitch_filt_en 8
+  0x6000001C  UART0_STATUS ldr/str rxfifo_cnt 0..9 ro, dsrn 13 ro, ctsn 14 ro, rxd 15 ro, txfifo_cnt 16..25 ro, dtrn 29 ro, rtsn 30 ro, txd 31 ro
+  0x60000020  UART0_CONF0 ldr/str parity 0, parity_en 1, bit_num 2..3, stop_bit_num 4..5, sw_rts 6, sw_dtr 7, txd_brk 8, irda_dplx 9, irda_tx_en 10, irda_wctl 11, irda_tx_inv 12, irda_rx_inv 13, loopback 14, tx_flow_en 15, irda_en 16, rxfifo_rst 17, txfifo_rst 18, rxd_inv 19, cts_inv 20, dsr_inv 21, txd_inv 22, rts_inv 23, dtr_inv 24, clk_en 25, err_wr_mask 26, autobaud_en 27, mem_clk_en 28
+  0x60000024  UART0_CONF1 ldr/str rxfifo_full_thrhd 0..8, txfifo_empty_thrhd 9..17, dis_rx_dat_ovf 18, rx_tout_flow_dis 19, rx_flow_en 20, rx_tout_en 21
+  0x60000028  UART0_LOWPULSE ldr/str min_cnt 0..11 ro
+  0x6000002C  UART0_HIGHPULSE ldr/str min_cnt 0..11 ro
+  0x60000030  UART0_RXD_CNT ldr/str rxd_edge_cnt 0..9 ro
+  0x60000034  UART0_FLOW_CONF ldr/str sw_flow_con_en 0, xonoff_del 1, force_xon 2, force_xoff 3, send_xon 4, send_xoff 5
+  0x60000038  UART0_SLEEP_CONF ldr/str active_threshold 0..9
+  0x6000003C  UART0_SWFC_CONF0 ldr/str xoff_threshold 0..8, xoff_char 9..16
+  0x60000040  UART0_SWFC_CONF1 ldr/str xon_threshold 0..8, xon_char 9..16
+  0x60000044  UART0_TXBRK_CONF ldr/str tx_brk_num 0..7
+  0x60000048  UART0_IDLE_CONF ldr/str rx_idle_thrhd 0..9, tx_idle_num 10..19
+  0x6000004C  UART0_RS485_CONF ldr/str rs485_en 0, dl0_en 1, dl1_en 2, rs485tx_rx_en 3, rs485rxby_tx_en 4, rs485_rx_dly_num 5, rs485_tx_dly_num 6..9
+  0x60000050  UART0_AT_CMD_PRECNT ldr/str pre_idle_num 0..15
+  0x60000054  UART0_AT_CMD_POSTCNT ldr/str post_idle_num 0..15
+  0x60000058  UART0_AT_CMD_GAPTOUT ldr/str rx_gap_tout 0..15
+  0x6000005C  UART0_AT_CMD_CHAR ldr/str at_cmd_char 0..7, char_num 8..15
+  0x60000060  UART0_MEM_CONF ldr/str rx_size 1..3, tx_size 4..6, rx_flow_thrhd 7..15, rx_tout_thrhd 16..25, mem_force_pd 26, mem_force_pu 27
+  0x60000064  UART0_MEM_TX_STATUS ldr/str apb_tx_waddr 0..9 ro, tx_raddr 11..20 ro
+  0x60000068  UART0_MEM_RX_STATUS ldr/str apb_rx_raddr 0..9 ro, rx_waddr 11..20 ro
+  0x6000006C  UART0_FSM_STATUS ldr/str st_urx_out 0..3 ro, st_utx_out 4..7 ro
+  0x60000070  UART0_POSPULSE ldr/str posedge_min_cnt 0..11 ro
+  0x60000074  UART0_NEGPULSE ldr/str negedge_min_cnt 0..11 ro
+  0x60000078  UART0_CLK_CONF ldr/str sclk_div_b 0..5, sclk_div_a 6..11, sclk_div_num 12..19, sclk_sel 20..21, sclk_en 22, rst_core 23, tx_sclk_en 24, rx_sclk_en 25, tx_rst_core 26, rx_rst_core 27
+  0x6000007C  UART0_DATE ldr/str u32
+  0x60000080  UART0_ID ldr/str id 0..29, high_speed 30, reg_update 31
+  0x60002000  SPI1_CMD ldr/str spi1_mst_st 0..3 ro, mspi_st 4..7 ro, flash_pe 17, usr 18, flash_hpm 19, flash_res 20, flash_dp 21, flash_ce 22, flash_be 23, flash_se 24, flash_pp 25, flash_wrsr 26, flash_rdsr 27, flash_rdid 28, flash_wrdi 29, flash_wren 30, flash_read 31
+  0x60002004  SPI1_ADDR ldr/str u32
+  0x60002008  SPI1_CTRL ldr/str fdummy_out 3, fcmd_dual 7, fcmd_quad 8, fcs_crc_en 10, tx_crc_en 11, fastrd_mode 13, fread_dual 14, resandres 15, q_pol 18, d_pol 19, fread_quad 20, wp 21, wrsr_2b 22, fread_dio 23, fread_qio 24
+  0x6000200C  SPI1_CTRL1 ldr/str clk_mode 0..1, cs_hold_dly_res 2..11
+  0x60002010  SPI1_CTRL2 ldr/str sync_reset 31 wo
+  0x60002014  SPI1_CLOCK ldr/str clkcnt_l 0..7, clkcnt_h 8..15, clkcnt_n 16..23, clk_equ_sysclk 31
+  0x60002018  SPI1_USER ldr/str ck_out_edge 9, fwrite_dual 12, fwrite_quad 13, fwrite_dio 14, fwrite_qio 15, usr_miso_highpart 24, usr_mosi_highpart 25, usr_dummy_idle 26, usr_mosi 27, usr_miso 28, usr_dummy 29, usr_addr 30, usr_command 31
+  0x6000201C  SPI1_USER1 ldr/str usr_dummy_cyclelen 0..5, usr_addr_bitlen 26..31
+  0x60002020  SPI1_USER2 ldr/str usr_command_value 0..15, usr_command_bitlen 28..31
+  0x60002024  SPI1_MOSI_DLEN ldr/str usr_mosi_dbitlen 0..9
+  0x60002028  SPI1_MISO_DLEN ldr/str usr_miso_dbitlen 0..9
+  0x6000202C  SPI1_RD_STATUS ldr/str status 0..15, wb_mode 16..23
+  0x60002034  SPI1_MISC ldr/str cs0_dis 0, cs1_dis 1, ck_idle_edge 9, cs_keep_active 10
+  0x60002038  SPI1_TX_CRC ldr/str u32 ro
+  0x6000203C  SPI1_CACHE_FCTRL ldr/str cache_usr_addr_4byte 1, fdin_dual 3, fdout_dual 4, faddr_dual 5, fdin_quad 6, fdout_quad 7, faddr_quad 8
+  0x60002058  SPI1_W0 ldr/str u32
+  0x6000205C  SPI1_W1 ldr/str u32
+  0x60002060  SPI1_W2 ldr/str u32
+  0x60002064  SPI1_W3 ldr/str u32
+  0x60002068  SPI1_W4 ldr/str u32
+  0x6000206C  SPI1_W5 ldr/str u32
+  0x60002070  SPI1_W6 ldr/str u32
+  0x60002074  SPI1_W7 ldr/str u32
+  0x60002078  SPI1_W8 ldr/str u32
+  0x6000207C  SPI1_W9 ldr/str u32
+  0x60002080  SPI1_W10 ldr/str u32
+  0x60002084  SPI1_W11 ldr/str u32
+  0x60002088  SPI1_W12 ldr/str u32
+  0x6000208C  SPI1_W13 ldr/str u32
+  0x60002090  SPI1_W14 ldr/str u32
+  0x60002094  SPI1_W15 ldr/str u32
+  0x60002098  SPI1_FLASH_WAITI_CTRL ldr/str waiti_dummy 1, waiti_cmd 2..9, waiti_dummy_cyclelen 10..15
+  0x6000209C  SPI1_FLASH_SUS_CTRL ldr/str flash_per 0, flash_pes 1, flash_per_wait_en 2, flash_pes_wait_en 3, pes_per_en 4, flash_pes_en 5, pesr_end_msk 6..21, rd_sus_2b 22, per_end_en 23, pes_end_en 24, sus_timeout_cnt 25..31
+  0x600020A0  SPI1_FLASH_SUS_CMD ldr/str flash_per_command 0..7, flash_pes_command 8..15, wait_pesr_command 16..31
+  0x600020A4  SPI1_SUS_STATUS ldr/str flash_sus 0, wait_pesr_cmd_2b 1, flash_hpm_dly_128 2, flash_res_dly_128 3, flash_dp_dly_128 4, flash_per_dly_128 5, flash_pes_dly_128 6, spi0_lock_en 7
+  0x600020A8  SPI1_TIMING_CALI ldr/str timing_cali 1, extra_dummy_cyclelen 2..4
+  0x600020C0  SPI1_INT_ENA ldr/str per_end_int_ena 0, pes_end_int_ena 1, wpe_end_int_ena 2, slv_st_end_int_ena 3, mst_st_end_int_ena 4
+  0x600020C4  SPI1_INT_CLR ldr/str per_end_int_clr 0 wo, pes_end_int_clr 1 wo, wpe_end_int_clr 2 wo, slv_st_end_int_clr 3 wo, mst_st_end_int_clr 4 wo
+  0x600020C8  SPI1_INT_RAW ldr/str per_end_int_raw 0, pes_end_int_raw 1, wpe_end_int_raw 2, slv_st_end_int_raw 3, mst_st_end_int_raw 4
+  0x600020CC  SPI1_INT_ST ldr/str per_end_int_st 0 ro, pes_end_int_st 1 ro, wpe_end_int_st 2 ro, slv_st_end_int_st 3 ro, mst_st_end_int_st 4 ro
+  0x600020DC  SPI1_CLOCK_GATE ldr/str clk_en 0
+  0x600023FC  SPI1_DATE ldr/str date 0..27
+  0x60003008  SPI0_CTRL ldr/str fdummy_out 3, fcmd_dual 7, fcmd_quad 8, fastrd_mode 13, fread_dual 14, q_pol 18, d_pol 19, fread_quad 20, wp 21, fread_dio 23, fread_qio 24
+  0x6000300C  SPI0_CTRL1 ldr/str clk_mode 0..1, rxfifo_rst 30 wo
+  0x60003010  SPI0_CTRL2 ldr/str cs_setup_time 0..4, cs_hold_time 5..9, cs_hold_delay 25..30, sync_reset 31 wo
+  0x60003014  SPI0_CLOCK ldr/str clkcnt_l 0..7, clkcnt_h 8..15, clkcnt_n 16..23, clk_equ_sysclk 31
+  0x60003018  SPI0_USER ldr/str cs_hold 6, cs_setup 7, ck_out_edge 9, usr_dummy_idle 26, usr_dummy 29
+  0x6000301C  SPI0_USER1 ldr/str usr_dummy_cyclelen 0..5, usr_addr_bitlen 26..31
+  0x60003020  SPI0_USER2 ldr/str usr_command_value 0..15, usr_command_bitlen 28..31
+  0x6000302C  SPI0_RD_STATUS ldr/str wb_mode 16..23
+  0x60003034  SPI0_MISC ldr/str trans_end 3, trans_end_int_ena 4, cspi_st_trans_end 5, cspi_st_trans_end_int_ena 6, ck_idle_edge 9, cs_keep_active 10
+  0x6000303C  SPI0_CACHE_FCTRL ldr/str cache_req_en 0, cache_usr_addr_4byte 1, cache_flash_usr_cmd 2, fdin_dual 3, fdout_dual 4, faddr_dual 5, fdin_quad 6, fdout_quad 7, faddr_quad 8
+  0x60003054  SPI0_FSM ldr/str cspi_st 0..3 ro, em_st 4..6 ro, cspi_lock_delay_time 7..11
+  0x600030A8  SPI0_TIMING_CALI ldr/str timing_clk_ena 0, timing_cali 1, extra_dummy_cyclelen 2..4
+  0x600030AC  SPI0_DIN_MODE ldr/str din0_mode 0..1, din1_mode 2..3, din2_mode 4..5, din3_mode 6..7
+  0x600030B0  SPI0_DIN_NUM ldr/str din0_num 0..1, din1_num 2..3, din2_num 4..5, din3_num 6..7
+  0x600030B4  SPI0_DOUT_MODE ldr/str dout0_mode 0, dout1_mode 1, dout2_mode 2, dout3_mode 3
+  0x600030DC  SPI0_CLOCK_GATE ldr/str clk_en 0
+  0x600030E0  SPI0_CORE_CLK_SEL ldr/str spi01_clk_sel 0..1
+  0x600033FC  SPI0_DATE ldr/str date 0..27
+  0x60004000  GPIO_BT_SELECT ldr/str u32
+  0x60004004  GPIO_OUT ldr/str data_orig 0..25
+  0x60004008  GPIO_OUT_W1TS ldr/str out_w1ts 0..25 wo
+  0x6000400C  GPIO_OUT_W1TC ldr/str out_w1tc 0..25 wo
+  0x6000401C  GPIO_SDIO_SELECT ldr/str sdio_sel 0..7
+  0x60004020  GPIO_ENABLE ldr/str data 0..25
+  0x60004024  GPIO_ENABLE_W1TS ldr/str enable_w1ts 0..25 wo
+  0x60004028  GPIO_ENABLE_W1TC ldr/str enable_w1tc 0..25 wo
+  0x60004038  GPIO_STRAP ldr/str strapping 0..15 ro
+  0x6000403C  GPIO_IN ldr/str data_next 0..25 ro
+  0x60004044  GPIO_STATUS ldr/str interrupt 0..25
+  0x60004048  GPIO_STATUS_W1TS ldr/str status_w1ts 0..25 wo
+  0x6000404C  GPIO_STATUS_W1TC ldr/str status_w1tc 0..25 wo
+  0x6000405C  GPIO_PCPU_INT ldr/str procpu_int 0..25 ro
+  0x60004060  GPIO_PCPU_NMI_INT ldr/str procpu_nmi_int 0..25 ro
+  0x60004064  GPIO_CPUSDIO_INT ldr/str sdio_int 0..25 ro
+  0x60004074  GPIO_PIN0 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x60004078  GPIO_PIN1 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x6000407C  GPIO_PIN2 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x60004080  GPIO_PIN3 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x60004084  GPIO_PIN4 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x60004088  GPIO_PIN5 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x6000408C  GPIO_PIN6 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x60004090  GPIO_PIN7 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x60004094  GPIO_PIN8 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x60004098  GPIO_PIN9 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x6000409C  GPIO_PIN10 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x600040A0  GPIO_PIN11 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x600040A4  GPIO_PIN12 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x600040A8  GPIO_PIN13 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x600040AC  GPIO_PIN14 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x600040B0  GPIO_PIN15 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x600040B4  GPIO_PIN16 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x600040B8  GPIO_PIN17 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x600040BC  GPIO_PIN18 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x600040C0  GPIO_PIN19 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x600040C4  GPIO_PIN20 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x600040C8  GPIO_PIN21 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x600040CC  GPIO_PIN22 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x600040D0  GPIO_PIN23 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x600040D4  GPIO_PIN24 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x600040D8  GPIO_PIN25 ldr/str sync2_bypass 0..1, pad_driver 2, sync1_bypass 3..4, int_type 7..9, wakeup_enable 10, config 11..12, int_ena 13..17
+  0x6000414C  GPIO_STATUS_NEXT ldr/str status_interrupt_next 0..25 ro
+  0x60004154  GPIO_FUNC0_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004158  GPIO_FUNC1_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x6000415C  GPIO_FUNC2_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004160  GPIO_FUNC3_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004164  GPIO_FUNC4_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004168  GPIO_FUNC5_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x6000416C  GPIO_FUNC6_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004170  GPIO_FUNC7_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004174  GPIO_FUNC8_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004178  GPIO_FUNC9_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x6000417C  GPIO_FUNC10_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004180  GPIO_FUNC11_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004184  GPIO_FUNC12_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004188  GPIO_FUNC13_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x6000418C  GPIO_FUNC14_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004190  GPIO_FUNC15_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004194  GPIO_FUNC16_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004198  GPIO_FUNC17_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x6000419C  GPIO_FUNC18_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041A0  GPIO_FUNC19_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041A4  GPIO_FUNC20_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041A8  GPIO_FUNC21_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041AC  GPIO_FUNC22_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041B0  GPIO_FUNC23_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041B4  GPIO_FUNC24_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041B8  GPIO_FUNC25_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041BC  GPIO_FUNC26_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041C0  GPIO_FUNC27_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041C4  GPIO_FUNC28_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041C8  GPIO_FUNC29_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041CC  GPIO_FUNC30_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041D0  GPIO_FUNC31_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041D4  GPIO_FUNC32_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041D8  GPIO_FUNC33_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041DC  GPIO_FUNC34_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041E0  GPIO_FUNC35_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041E4  GPIO_FUNC36_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041E8  GPIO_FUNC37_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041EC  GPIO_FUNC38_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041F0  GPIO_FUNC39_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041F4  GPIO_FUNC40_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041F8  GPIO_FUNC41_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600041FC  GPIO_FUNC42_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004200  GPIO_FUNC43_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004204  GPIO_FUNC44_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004208  GPIO_FUNC45_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x6000420C  GPIO_FUNC46_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004210  GPIO_FUNC47_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004214  GPIO_FUNC48_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004218  GPIO_FUNC49_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x6000421C  GPIO_FUNC50_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004220  GPIO_FUNC51_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004224  GPIO_FUNC52_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004228  GPIO_FUNC53_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x6000422C  GPIO_FUNC54_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004230  GPIO_FUNC55_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004234  GPIO_FUNC56_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004238  GPIO_FUNC57_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x6000423C  GPIO_FUNC58_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004240  GPIO_FUNC59_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004244  GPIO_FUNC60_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004248  GPIO_FUNC61_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x6000424C  GPIO_FUNC62_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004250  GPIO_FUNC63_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004254  GPIO_FUNC64_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004258  GPIO_FUNC65_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x6000425C  GPIO_FUNC66_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004260  GPIO_FUNC67_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004264  GPIO_FUNC68_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004268  GPIO_FUNC69_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x6000426C  GPIO_FUNC70_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004270  GPIO_FUNC71_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004274  GPIO_FUNC72_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004278  GPIO_FUNC73_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x6000427C  GPIO_FUNC74_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004280  GPIO_FUNC75_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004284  GPIO_FUNC76_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004288  GPIO_FUNC77_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x6000428C  GPIO_FUNC78_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004290  GPIO_FUNC79_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004294  GPIO_FUNC80_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004298  GPIO_FUNC81_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x6000429C  GPIO_FUNC82_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042A0  GPIO_FUNC83_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042A4  GPIO_FUNC84_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042A8  GPIO_FUNC85_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042AC  GPIO_FUNC86_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042B0  GPIO_FUNC87_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042B4  GPIO_FUNC88_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042B8  GPIO_FUNC89_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042BC  GPIO_FUNC90_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042C0  GPIO_FUNC91_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042C4  GPIO_FUNC92_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042C8  GPIO_FUNC93_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042CC  GPIO_FUNC94_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042D0  GPIO_FUNC95_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042D4  GPIO_FUNC96_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042D8  GPIO_FUNC97_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042DC  GPIO_FUNC98_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042E0  GPIO_FUNC99_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042E4  GPIO_FUNC100_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042E8  GPIO_FUNC101_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042EC  GPIO_FUNC102_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042F0  GPIO_FUNC103_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042F4  GPIO_FUNC104_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042F8  GPIO_FUNC105_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x600042FC  GPIO_FUNC106_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004300  GPIO_FUNC107_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004304  GPIO_FUNC108_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004308  GPIO_FUNC109_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x6000430C  GPIO_FUNC110_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004310  GPIO_FUNC111_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004314  GPIO_FUNC112_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004318  GPIO_FUNC113_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x6000431C  GPIO_FUNC114_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004320  GPIO_FUNC115_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004324  GPIO_FUNC116_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004328  GPIO_FUNC117_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x6000432C  GPIO_FUNC118_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004330  GPIO_FUNC119_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004334  GPIO_FUNC120_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004338  GPIO_FUNC121_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x6000433C  GPIO_FUNC122_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004340  GPIO_FUNC123_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004344  GPIO_FUNC124_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004348  GPIO_FUNC125_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x6000434C  GPIO_FUNC126_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004350  GPIO_FUNC127_IN_SEL_CFG ldr/str in_sel 0..4, in_inv_sel 5, sel 6
+  0x60004554  GPIO_FUNC0_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x60004558  GPIO_FUNC1_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x6000455C  GPIO_FUNC2_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x60004560  GPIO_FUNC3_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x60004564  GPIO_FUNC4_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x60004568  GPIO_FUNC5_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x6000456C  GPIO_FUNC6_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x60004570  GPIO_FUNC7_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x60004574  GPIO_FUNC8_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x60004578  GPIO_FUNC9_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x6000457C  GPIO_FUNC10_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x60004580  GPIO_FUNC11_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x60004584  GPIO_FUNC12_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x60004588  GPIO_FUNC13_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x6000458C  GPIO_FUNC14_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x60004590  GPIO_FUNC15_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x60004594  GPIO_FUNC16_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x60004598  GPIO_FUNC17_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x6000459C  GPIO_FUNC18_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x600045A0  GPIO_FUNC19_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x600045A4  GPIO_FUNC20_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x600045A8  GPIO_FUNC21_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x600045AC  GPIO_FUNC22_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x600045B0  GPIO_FUNC23_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x600045B4  GPIO_FUNC24_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x600045B8  GPIO_FUNC25_OUT_SEL_CFG ldr/str out_sel 0..7, inv_sel 8, oen_sel 9, oen_inv_sel 10
+  0x6000462C  GPIO_CLOCK_GATE ldr/str clk_en 0
+  0x600046FC  GPIO_REG_DATE ldr/str reg_date 0..27
+  0x60008000  RTC_CNTL_OPTIONS0 ldr/str sw_stall_appcpu_c0 0..1, sw_stall_procpu_c0 2..3, sw_appcpu_rst 4 wo, sw_procpu_rst 5 wo, bb_i2c_force_pd 6, bb_i2c_force_pu 7, bbpll_i2c_force_pd 8, bbpll_i2c_force_pu 9, bbpll_force_pd 10, bbpll_force_pu 11, xtl_force_pd 12, xtl_force_pu 13, xtl_en_wait 14..17, xtl_ext_ctr_sel 20..22, xtl_force_iso 23, pll_force_iso 24, analog_force_iso 25, xtl_force_noiso 26, pll_force_noiso 27, analog_force_noiso 28, dg_wrap_force_rst 29, dg_wrap_force_norst 30, sw_sys_rst 31 wo
+  0x60008004  RTC_CNTL_SLP_TIMER0 ldr/str u32
+  0x60008008  RTC_CNTL_SLP_TIMER1 ldr/str slp_val_hi 0..15, main_timer_alarm_en 16 wo
+  0x6000800C  RTC_CNTL_TIME_UPDATE ldr/str timer_sys_stall 27, timer_xtl_off 28, timer_sys_rst 29, time_update 31 wo
+  0x60008010  RTC_CNTL_TIME_LOW0 ldr/str u32 ro
+  0x60008014  RTC_CNTL_TIME_HIGH0 ldr/str timer_value0_high 0..15 ro
+  0x60008018  RTC_CNTL_STATE0 ldr/str sw_cpu_int 0 wo, slp_reject_cause_clr 1 wo, apb2rtc_bridge_sel 22, sdio_active_ind 28 ro, slp_wakeup 29, slp_reject 30, sleep_en 31
+  0x6000801C  RTC_CNTL_TIMER1 ldr/str cpu_stall_en 0, cpu_stall_wait 1..5, ck8m_wait 6..13, xtl_buf_wait 14..23, pll_buf_wait 24..31
+  0x60008020  RTC_CNTL_TIMER2 ldr/str min_time_ck8m_off 24..31
+  0x60008024  RTC_CNTL_TIMER3 ldr/str wifi_wait_timer 0..8, wifi_powerup_timer 9..15, bt_wait_timer 16..24, bt_powerup_timer 25..31
+  0x60008028  RTC_CNTL_TIMER4 ldr/str cpu_top_wait_timer 0..8, cpu_top_powerup_timer 9..15, dg_wrap_wait_timer 16..24, dg_wrap_powerup_timer 25..31
+  0x6000802C  RTC_CNTL_TIMER5 ldr/str min_slp_val 8..15
+  0x60008030  RTC_CNTL_TIMER6 ldr/str dg_peri_wait_timer 16..24, dg_peri_powerup_timer 25..31
+  0x60008034  RTC_CNTL_ANA_CONF ldr/str reset_por_force_pd 18, reset_por_force_pu 19, glitch_rst_en 20, sar_i2c_pu 22, plla_force_pd 23, plla_force_pu 24, bbpll_cal_slp_start 25, pvtmon_pu 26, txrf_i2c_pu 27, rfrx_pbus_pu 28, ckgen_i2c_pu 30, pll_i2c_pu 31
+  0x60008038  RTC_CNTL_RESET_STATE ldr/str reset_cause_procpu 0..5 ro, reset_cause_appcpu 6..11 ro, stat_vector_sel_appcpu 12, stat_vector_sel_procpu 13, all_reset_flag_procpu 14 ro, all_reset_flag_appcpu 15 ro, all_reset_flag_clr_procpu 16 wo, all_reset_flag_clr_appcpu 17 wo, ocd_halt_on_reset_appcpu 18, ocd_halt_on_reset_procpu 19, jtag_reset_flag_procpu 20 ro, jtag_reset_flag_appcpu 21 ro, jtag_reset_flag_clr_procpu 22 wo, jtag_reset_flag_clr_appcpu 23 wo, dreset_mask_appcpu 24, dreset_mask_procpu 25
+  0x6000803C  RTC_CNTL_WAKEUP_STATE ldr/str wakeup_ena 15..31
+  0x60008040  RTC_CNTL_INT_ENA_RTC ldr/str slp_wakeup_int_ena 0, slp_reject_int_ena 1, wdt_int_ena 3, brown_out_int_ena 9, main_timer_int_ena 10, swd_int_ena 15, xtal32k_dead_int_ena 16, glitch_det_int_ena 19, bbpll_cal_int_ena 20
+  0x60008044  RTC_CNTL_INT_RAW_RTC ldr/str slp_wakeup_int_raw 0 ro, slp_reject_int_raw 1 ro, wdt_int_raw 3 ro, brown_out_int_raw 9 ro, main_timer_int_raw 10 ro, swd_int_raw 15 ro, xtal32k_dead_int_raw 16 ro, glitch_det_int_raw 19 ro, bbpll_cal_int_raw 20 ro
+  0x60008048  RTC_CNTL_INT_ST_RTC ldr/str slp_wakeup_int_st 0 ro, slp_reject_int_st 1 ro, wdt_int_st 3 ro, brown_out_int_st 9 ro, main_timer_int_st 10 ro, swd_int_st 15 ro, xtal32k_dead_int_st 16 ro, glitch_det_int_st 19 ro, bbpll_cal_int_st 20 ro
+  0x6000804C  RTC_CNTL_INT_CLR_RTC ldr/str slp_wakeup_int_clr 0 wo, slp_reject_int_clr 1 wo, wdt_int_clr 3 wo, brown_out_int_clr 9 wo, main_timer_int_clr 10 wo, swd_int_clr 15 wo, xtal32k_dead_int_clr 16 wo, glitch_det_int_clr 19 wo, bbpll_cal_int_clr 20 wo
+  0x60008050  RTC_CNTL_STORE0 ldr/str u32
+  0x60008054  RTC_CNTL_STORE1 ldr/str u32
+  0x60008058  RTC_CNTL_STORE2 ldr/str u32
+  0x6000805C  RTC_CNTL_STORE3 ldr/str u32
+  0x60008060  RTC_CNTL_EXT_XTL_CONF ldr/str xtal32k_wdt_en 0, xtal32k_wdt_clk_fo 1, xtal32k_wdt_reset 2, xtal32k_ext_clk_fo 3, xtal32k_auto_backup 4, xtal32k_auto_restart 5, xtal32k_auto_return 6, xtal32k_xpd_force 7, enckinit_xtal_32k 8, dbuf_xtal_32k 9, dgm_xtal_32k 10..12, dres_xtal_32k 13..15, xpd_xtal_32k 16, dac_xtal_32k 17..19, wdt_state 20..22 ro, xtal32k_gpio_sel 23, xtl_ext_ctr_lv 30, xtl_ext_ctr_en 31
+  0x60008064  RTC_CNTL_EXT_WAKEUP_CONF ldr/str gpio_wakeup_filter 31
+  0x60008068  RTC_CNTL_SLP_REJECT_CONF ldr/str sleep_reject_ena 12..29, light_slp_reject_en 30, deep_slp_reject_en 31
+  0x6000806C  RTC_CNTL_CPU_PERIOD_CONF ldr/str cpusel_conf 29, cpuperiod_sel 30..31
+  0x60008070  RTC_CNTL_CLK_CONF ldr/str efuse_clk_force_gating 1, efuse_clk_force_nogating 2, ck8m_div_sel_vld 3, ck8m_div 4..5, enb_ck8m 6, enb_ck8m_div 7, dig_xtal32k_en 8, dig_clk8m_d256_en 9, dig_clk8m_en 10, ck8m_div_sel 12..14, xtal_force_nogating 15, ck8m_force_nogating 16, ck8m_dfreq 17..24, ck8m_force_pd 25, ck8m_force_pu 26, xtal_global_force_gating 27, xtal_global_force_nogating 28, fast_clk_rtc_sel 29, ana_clk_rtc_sel 30..31
+  0x60008074  RTC_CNTL_SLOW_CLK_CONF ldr/str ana_clk_div_vld 22, ana_clk_div 23..30, slow_clk_next_edge 31
+  0x60008078  RTC_CNTL_SDIO_CONF ldr/str sdio_timer_target 0..7, sdio_dthdrv 9..10, sdio_dcap 11..12, sdio_initi 13..14, sdio_en_initi 15, sdio_dcurlim 16..18, sdio_modecurlim 19, sdio_encurlim 20, sdio_reg_pd_en 21, sdio_force 22, sdio_tieh 23, _1p8_ready 24 ro, drefl_sdio 25..26, drefm_sdio 27..28, drefh_sdio 29..30, xpd_sdio 31
+  0x6000807C  RTC_CNTL_BIAS_CONF ldr/str dg_vdd_drv_b_slp 0..7, dg_vdd_drv_b_slp_en 8, bias_buf_idle 10, bias_buf_wake 11, bias_buf_deep_slp 12, bias_buf_monitor 13, pd_cur_deep_slp 14, pd_cur_monitor 15, bias_sleep_deep_slp 16, bias_sleep_monitor 17, dbg_atten_deep_slp 18..21, dbg_atten_monitor 22..25
+  0x60008080  RTC_CNTL_RTC_CNTL ldr/str dig_reg_cal_en 7, sck_dcap 14..21, dboost_force_pd 28, dboost_force_pu 29, regulator_force_pd 30, regulator_force_pu 31
+  0x60008084  RTC_CNTL_PWC ldr/str pad_force_hold 21
+  0x60008088  RTC_CNTL_DIG_PWC ldr/str vdd_spi_pwr_drv 0..1, vdd_spi_pwr_force 2, lslp_mem_force_pd 3, lslp_mem_force_pu 4, bt_force_pd 11, bt_force_pu 12, dg_peri_force_pd 13, dg_peri_force_pu 14, fastmem_force_lpd 15, fastmem_force_lpu 16, wifi_force_pd 17, wifi_force_pu 18, dg_wrap_force_pd 19, dg_wrap_force_pu 20, cpu_top_force_pd 21, cpu_top_force_pu 22, bt_pd_en 27, dg_peri_pd_en 28, cpu_top_pd_en 29, wifi_pd_en 30, dg_wrap_pd_en 31
+  0x6000808C  RTC_CNTL_DIG_ISO ldr/str force_off 7, force_on 8, dg_pad_autohold 9 ro, clr_dg_pad_autohold 10 wo, dg_pad_autohold_en 11, dg_pad_force_noiso 12, dg_pad_force_iso 13, dg_pad_force_unhold 14, dg_pad_force_hold 15, bt_force_iso 22, bt_force_noiso 23, dg_peri_force_iso 24, dg_peri_force_noiso 25, cpu_top_force_iso 26, cpu_top_force_noiso 27, wifi_force_iso 28, wifi_force_noiso 29, dg_wrap_force_iso 30, dg_wrap_force_noiso 31
+  0x60008090  RTC_CNTL_WDTCONFIG0 ldr/str wdt_chip_reset_width 0..7, wdt_chip_reset_en 8, wdt_pause_in_slp 9, wdt_appcpu_reset_en 10, wdt_procpu_reset_en 11, wdt_flashboot_mod_en 12, wdt_sys_reset_length 13..15, wdt_cpu_reset_length 16..18, wdt_stg3 19..21, wdt_stg2 22..24, wdt_stg1 25..27, wdt_stg0 28..30, wdt_en 31
+  0x60008094  RTC_CNTL_WDTCONFIG1 ldr/str u32
+  0x60008098  RTC_CNTL_WDTCONFIG2 ldr/str u32
+  0x6000809C  RTC_CNTL_WDTCONFIG3 ldr/str u32
+  0x600080A0  RTC_CNTL_WDTCONFIG4 ldr/str u32
+  0x600080A4  RTC_CNTL_WDTFEED ldr/str wdt_feed 31 wo
+  0x600080A8  RTC_CNTL_WDTWPROTECT ldr/str u32
+  0x600080AC  RTC_CNTL_SWD_CONF ldr/str swd_reset_flag 0 ro, swd_feed_int 1 ro, swd_bypass_rst 17, swd_signal_width 18..27, swd_rst_flag_clr 28 wo, swd_feed 29 wo, swd_disable 30, swd_auto_feed_en 31
+  0x600080B0  RTC_CNTL_SWD_WPROTECT ldr/str u32
+  0x600080B4  RTC_CNTL_SW_CPU_STALL ldr/str sw_stall_appcpu_c1 20..25, sw_stall_procpu_c1 26..31
+  0x600080B8  RTC_CNTL_STORE4 ldr/str u32
+  0x600080BC  RTC_CNTL_STORE5 ldr/str u32
+  0x600080C0  RTC_CNTL_STORE6 ldr/str u32
+  0x600080C4  RTC_CNTL_STORE7 ldr/str u32
+  0x600080C8  RTC_CNTL_LOW_POWER_ST ldr/str xpd_rom0 0 ro, xpd_dig_dcdc 2 ro, peri_iso 3 ro, xpd_rtc_peri 4 ro, wifi_iso 5 ro, xpd_wifi 6 ro, dig_iso 7 ro, xpd_dig 8 ro, touch_state_start 9 ro, touch_state_switch 10 ro, touch_state_slp 11 ro, touch_state_done 12 ro, cocpu_state_start 13 ro, cocpu_state_switch 14 ro, cocpu_state_slp 15 ro, cocpu_state_done 16 ro, main_state_xtal_iso 17 ro, main_state_pll_on 18 ro, rdy_for_wakeup 19 ro, main_state_wait_end 20 ro, in_wakeup_state 21 ro, in_low_power_state 22 ro, main_state_in_wait_8m 23 ro, main_state_in_wait_pll 24 ro, main_state_in_wait_xtl 25 ro, main_state_in_slp 26 ro, main_state_in_idle 27 ro, main_state 28..31 ro
+  0x600080CC  RTC_CNTL_DIAG0 ldr/str u32 ro
+  0x600080D0  RTC_CNTL_PAD_HOLD ldr/str gpio_pin0_hold 0, gpio_pin1_hold 1, gpio_pin2_hold 2, gpio_pin3_hold 3, gpio_pin4_hold 4, gpio_pin5_hold 5
+  0x600080D4  RTC_CNTL_DIG_PAD_HOLD ldr/str u32
+  0x600080D8  RTC_CNTL_BROWN_OUT ldr/str brown_out_int_wait 4..13, brown_out_close_flash_ena 14, brown_out_pd_rf_ena 15, brown_out_rst_wait 16..25, brown_out_rst_ena 26, brown_out_rst_sel 27, brown_out_ana_rst_en 28, brown_out_cnt_clr 29 wo, brown_out_ena 30, det 31 ro
+  0x600080DC  RTC_CNTL_TIME_LOW1 ldr/str u32 ro
+  0x600080E0  RTC_CNTL_TIME_HIGH1 ldr/str timer_value1_high 0..15 ro
+  0x600080E4  RTC_CNTL_XTAL32K_CLK_FACTOR ldr/str u32
+  0x600080E8  RTC_CNTL_XTAL32K_CONF ldr/str xtal32k_return_wait 0..3, xtal32k_restart_wait 4..19, xtal32k_wdt_timeout 20..27, xtal32k_stable_thres 28..31
+  0x600080EC  RTC_CNTL_USB_CONF ldr/str io_mux_reset_disable 18
+  0x600080F0  RTC_CNTL_SLP_REJECT_CAUSE ldr/str reject_cause 0..17 ro
+  0x600080F4  RTC_CNTL_OPTION1 ldr/str force_download_boot 0
+  0x600080F8  RTC_CNTL_SLP_WAKEUP_CAUSE ldr/str wakeup_cause 0..16 ro
+  0x600080FC  RTC_CNTL_ULP_CP_TIMER_1 ldr/str ulp_cp_timer_slp_cycle 8..31
+  0x60008100  RTC_CNTL_INT_ENA_RTC_W1TS ldr/str slp_wakeup_int_ena_w1ts 0 wo, slp_reject_int_ena_w1ts 1 wo, wdt_int_ena_w1ts 3 wo, brown_out_int_ena_w1ts 9 wo, main_timer_int_ena_w1ts 10 wo, swd_int_ena_w1ts 15 wo, xtal32k_dead_int_ena_w1ts 16 wo, glitch_det_int_ena_w1ts 19 wo, bbpll_cal_int_ena_w1ts 20 wo
+  0x60008104  RTC_CNTL_INT_ENA_RTC_W1TC ldr/str slp_wakeup_int_ena_w1tc 0 wo, slp_reject_int_ena_w1tc 1 wo, wdt_int_ena_w1tc 3 wo, brown_out_int_ena_w1tc 9 wo, main_timer_int_ena_w1tc 10 wo, swd_int_ena_w1tc 15 wo, xtal32k_dead_int_ena_w1tc 16 wo, glitch_det_int_ena_w1tc 19 wo, bbpll_cal_int_ena_w1tc 20 wo
+  0x60008108  RTC_CNTL_RETENTION_CTRL ldr/str retention_clk_sel 18, retention_done_wait 19..21, retention_clkoff_wait 22..25, retention_en 26, retention_wait 27..31
+  0x6000810C  RTC_CNTL_FIB_SEL ldr/str fib_sel 0..2
+  0x60008110  RTC_CNTL_GPIO_WAKEUP ldr/str gpio_wakeup_status 0..5 ro, gpio_wakeup_status_clr 6, gpio_pin_clk_gate 7, gpio_pin5_int_type 8..10, gpio_pin4_int_type 11..13, gpio_pin3_int_type 14..16, gpio_pin2_int_type 17..19, gpio_pin1_int_type 20..22, gpio_pin0_int_type 23..25, gpio_pin5_wakeup_enable 26, gpio_pin4_wakeup_enable 27, gpio_pin3_wakeup_enable 28, gpio_pin2_wakeup_enable 29, gpio_pin1_wakeup_enable 30, gpio_pin0_wakeup_enable 31
+  0x60008114  RTC_CNTL_DBG_SEL ldr/str debug_12m_no_gating 1, debug_bit_sel 2..6, debug_sel0 7..11, debug_sel1 12..16, debug_sel2 17..21, debug_sel3 22..26, debug_sel4 27..31
+  0x60008118  RTC_CNTL_DBG_MAP ldr/str gpio_pin5_mux_sel 2, gpio_pin4_mux_sel 3, gpio_pin3_mux_sel 4, gpio_pin2_mux_sel 5, gpio_pin1_mux_sel 6, gpio_pin0_mux_sel 7, gpio_pin5_fun_sel 8..11, gpio_pin4_fun_sel 12..15, gpio_pin3_fun_sel 16..19, gpio_pin2_fun_sel 20..23, gpio_pin1_fun_sel 24..27, gpio_pin0_fun_sel 28..31
+  0x6000811C  RTC_CNTL_SENSOR_CTRL ldr/str sar2_pwdet_cct 27..29, force_xpd_sar 30..31
+  0x60008120  RTC_CNTL_DBG_SAR_SEL ldr/str sar_debug_sel 27..31
+  0x60008124  RTC_CNTL_PG_CTRL ldr/str power_glitch_dsense 26..27, power_glitch_force_pd 28, power_glitch_force_pu 29, power_glitch_efuse_sel 30, power_glitch_en 31
+  0x600081FC  RTC_CNTL_DATE ldr/str date 0..27
+  0x60009000  IO_MUX_PIN_CTRL ldr/str clk_out1 0..3, clk_out2 4..7, clk_out3 8..11
+  0x60009004  IO_MUX_GPIO0 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x60009008  IO_MUX_GPIO1 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x6000900C  IO_MUX_GPIO2 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x60009010  IO_MUX_GPIO3 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x60009014  IO_MUX_GPIO4 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x60009018  IO_MUX_GPIO5 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x6000901C  IO_MUX_GPIO6 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x60009020  IO_MUX_GPIO7 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x60009024  IO_MUX_GPIO8 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x60009028  IO_MUX_GPIO9 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x6000902C  IO_MUX_GPIO10 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x60009030  IO_MUX_GPIO11 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x60009034  IO_MUX_GPIO12 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x60009038  IO_MUX_GPIO13 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x6000903C  IO_MUX_GPIO14 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x60009040  IO_MUX_GPIO15 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x60009044  IO_MUX_GPIO16 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x60009048  IO_MUX_GPIO17 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x6000904C  IO_MUX_GPIO18 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x60009050  IO_MUX_GPIO19 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x60009054  IO_MUX_GPIO20 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x60009058  IO_MUX_GPIO21 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
+  0x600090FC  IO_MUX_DATE ldr/str reg_date 0..27
+  0x60010000  UART1_FIFO ldr/str rxfifo_rd_byte 0..7
+  0x60010004  UART1_INT_RAW ldr/str rxfifo_full_int_raw 0, txfifo_empty_int_raw 1, parity_err_int_raw 2, frm_err_int_raw 3, rxfifo_ovf_int_raw 4, dsr_chg_int_raw 5, cts_chg_int_raw 6, brk_det_int_raw 7, rxfifo_tout_int_raw 8, sw_xon_int_raw 9, sw_xoff_int_raw 10, glitch_det_int_raw 11, tx_brk_done_int_raw 12, tx_brk_idle_done_int_raw 13, tx_done_int_raw 14, rs485_parity_err_int_raw 15, rs485_frm_err_int_raw 16, rs485_clash_int_raw 17, at_cmd_char_det_int_raw 18, wakeup_int_raw 19
+  0x60010008  UART1_INT_ST ldr/str rxfifo_full_int_st 0 ro, txfifo_empty_int_st 1 ro, parity_err_int_st 2 ro, frm_err_int_st 3 ro, rxfifo_ovf_int_st 4 ro, dsr_chg_int_st 5 ro, cts_chg_int_st 6 ro, brk_det_int_st 7 ro, rxfifo_tout_int_st 8 ro, sw_xon_int_st 9 ro, sw_xoff_int_st 10 ro, glitch_det_int_st 11 ro, tx_brk_done_int_st 12 ro, tx_brk_idle_done_int_st 13 ro, tx_done_int_st 14 ro, rs485_parity_err_int_st 15 ro, rs485_frm_err_int_st 16 ro, rs485_clash_int_st 17 ro, at_cmd_char_det_int_st 18 ro, wakeup_int_st 19 ro
+  0x6001000C  UART1_INT_ENA ldr/str rxfifo_full_int_ena 0, txfifo_empty_int_ena 1, parity_err_int_ena 2, frm_err_int_ena 3, rxfifo_ovf_int_ena 4, dsr_chg_int_ena 5, cts_chg_int_ena 6, brk_det_int_ena 7, rxfifo_tout_int_ena 8, sw_xon_int_ena 9, sw_xoff_int_ena 10, glitch_det_int_ena 11, tx_brk_done_int_ena 12, tx_brk_idle_done_int_ena 13, tx_done_int_ena 14, rs485_parity_err_int_ena 15, rs485_frm_err_int_ena 16, rs485_clash_int_ena 17, at_cmd_char_det_int_ena 18, wakeup_int_ena 19
+  0x60010010  UART1_INT_CLR ldr/str rxfifo_full_int_clr 0 wo, txfifo_empty_int_clr 1 wo, parity_err_int_clr 2 wo, frm_err_int_clr 3 wo, rxfifo_ovf_int_clr 4 wo, dsr_chg_int_clr 5 wo, cts_chg_int_clr 6 wo, brk_det_int_clr 7 wo, rxfifo_tout_int_clr 8 wo, sw_xon_int_clr 9 wo, sw_xoff_int_clr 10 wo, glitch_det_int_clr 11 wo, tx_brk_done_int_clr 12 wo, tx_brk_idle_done_int_clr 13 wo, tx_done_int_clr 14 wo, rs485_parity_err_int_clr 15 wo, rs485_frm_err_int_clr 16 wo, rs485_clash_int_clr 17 wo, at_cmd_char_det_int_clr 18 wo, wakeup_int_clr 19 wo
+  0x60010014  UART1_CLKDIV ldr/str clkdiv 0..11, frag 20..23
+  0x60010018  UART1_RX_FILT ldr/str glitch_filt 0..7, glitch_filt_en 8
+  0x6001001C  UART1_STATUS ldr/str rxfifo_cnt 0..9 ro, dsrn 13 ro, ctsn 14 ro, rxd 15 ro, txfifo_cnt 16..25 ro, dtrn 29 ro, rtsn 30 ro, txd 31 ro
+  0x60010020  UART1_CONF0 ldr/str parity 0, parity_en 1, bit_num 2..3, stop_bit_num 4..5, sw_rts 6, sw_dtr 7, txd_brk 8, irda_dplx 9, irda_tx_en 10, irda_wctl 11, irda_tx_inv 12, irda_rx_inv 13, loopback 14, tx_flow_en 15, irda_en 16, rxfifo_rst 17, txfifo_rst 18, rxd_inv 19, cts_inv 20, dsr_inv 21, txd_inv 22, rts_inv 23, dtr_inv 24, clk_en 25, err_wr_mask 26, autobaud_en 27, mem_clk_en 28
+  0x60010024  UART1_CONF1 ldr/str rxfifo_full_thrhd 0..8, txfifo_empty_thrhd 9..17, dis_rx_dat_ovf 18, rx_tout_flow_dis 19, rx_flow_en 20, rx_tout_en 21
+  0x60010028  UART1_LOWPULSE ldr/str min_cnt 0..11 ro
+  0x6001002C  UART1_HIGHPULSE ldr/str min_cnt 0..11 ro
+  0x60010030  UART1_RXD_CNT ldr/str rxd_edge_cnt 0..9 ro
+  0x60010034  UART1_FLOW_CONF ldr/str sw_flow_con_en 0, xonoff_del 1, force_xon 2, force_xoff 3, send_xon 4, send_xoff 5
+  0x60010038  UART1_SLEEP_CONF ldr/str active_threshold 0..9
+  0x6001003C  UART1_SWFC_CONF0 ldr/str xoff_threshold 0..8, xoff_char 9..16
+  0x60010040  UART1_SWFC_CONF1 ldr/str xon_threshold 0..8, xon_char 9..16
+  0x60010044  UART1_TXBRK_CONF ldr/str tx_brk_num 0..7
+  0x60010048  UART1_IDLE_CONF ldr/str rx_idle_thrhd 0..9, tx_idle_num 10..19
+  0x6001004C  UART1_RS485_CONF ldr/str rs485_en 0, dl0_en 1, dl1_en 2, rs485tx_rx_en 3, rs485rxby_tx_en 4, rs485_rx_dly_num 5, rs485_tx_dly_num 6..9
+  0x60010050  UART1_AT_CMD_PRECNT ldr/str pre_idle_num 0..15
+  0x60010054  UART1_AT_CMD_POSTCNT ldr/str post_idle_num 0..15
+  0x60010058  UART1_AT_CMD_GAPTOUT ldr/str rx_gap_tout 0..15
+  0x6001005C  UART1_AT_CMD_CHAR ldr/str at_cmd_char 0..7, char_num 8..15
+  0x60010060  UART1_MEM_CONF ldr/str rx_size 1..3, tx_size 4..6, rx_flow_thrhd 7..15, rx_tout_thrhd 16..25, mem_force_pd 26, mem_force_pu 27
+  0x60010064  UART1_MEM_TX_STATUS ldr/str apb_tx_waddr 0..9 ro, tx_raddr 11..20 ro
+  0x60010068  UART1_MEM_RX_STATUS ldr/str apb_rx_raddr 0..9 ro, rx_waddr 11..20 ro
+  0x6001006C  UART1_FSM_STATUS ldr/str st_urx_out 0..3 ro, st_utx_out 4..7 ro
+  0x60010070  UART1_POSPULSE ldr/str posedge_min_cnt 0..11 ro
+  0x60010074  UART1_NEGPULSE ldr/str negedge_min_cnt 0..11 ro
+  0x60010078  UART1_CLK_CONF ldr/str sclk_div_b 0..5, sclk_div_a 6..11, sclk_div_num 12..19, sclk_sel 20..21, sclk_en 22, rst_core 23, tx_sclk_en 24, rx_sclk_en 25, tx_rst_core 26, rx_rst_core 27
+  0x6001007C  UART1_DATE ldr/str u32
+  0x60010080  UART1_ID ldr/str id 0..29, high_speed 30, reg_update 31
+  0x60013000  I2C0_SCL_LOW_PERIOD ldr/str scl_low_period 0..8
+  0x60013004  I2C0_CTR ldr/str sda_force_out 0, scl_force_out 1, sample_scl_level 2, rx_full_ack_level 3, ms_mode 4, trans_start 5 wo, tx_lsb_first 6, rx_lsb_first 7, clk_en 8, arbitration_en 9, fsm_rst 10 wo, conf_upgate 11 wo, slv_tx_auto_start_en 12, addr_10bit_rw_check_en 13, addr_broadcasting_en 14
+  0x60013008  I2C0_SR ldr/str resp_rec 0 ro, slave_rw 1 ro, arb_lost 3 ro, bus_busy 4 ro, slave_addressed 5 ro, rxfifo_cnt 8..13 ro, stretch_cause 14..15 ro, txfifo_cnt 18..23 ro, scl_main_state_last 24..26 ro, scl_state_last 28..30 ro
+  0x6001300C  I2C0_TO ldr/str time_out_value 0..4, time_out_en 5
+  0x60013010  I2C0_SLAVE_ADDR ldr/str slave_addr 0..14, addr_10bit_en 31
+  0x60013014  I2C0_FIFO_ST ldr/str rxfifo_raddr 0..4 ro, rxfifo_waddr 5..9 ro, txfifo_raddr 10..14 ro, txfifo_waddr 15..19 ro, slave_rw_point 22..29 ro
+  0x60013018  I2C0_FIFO_CONF ldr/str rxfifo_wm_thrhd 0..4, txfifo_wm_thrhd 5..9, nonfifo_en 10, fifo_addr_cfg_en 11, rx_fifo_rst 12, tx_fifo_rst 13, fifo_prt_en 14
+  0x6001301C  I2C0_DATA ldr/str fifo_rdata 0..7
+  0x60013020  I2C0_INT_RAW ldr/str rxfifo_wm_int_raw 0 ro, txfifo_wm_int_raw 1 ro, rxfifo_ovf_int_raw 2 ro, end_detect_int_raw 3 ro, byte_trans_done_int_raw 4 ro, arbitration_lost_int_raw 5 ro, mst_txfifo_udf_int_raw 6 ro, trans_complete_int_raw 7 ro, time_out_int_raw 8 ro, trans_start_int_raw 9 ro, nack_int_raw 10 ro, txfifo_ovf_int_raw 11 ro, rxfifo_udf_int_raw 12 ro, scl_st_to_int_raw 13 ro, scl_main_st_to_int_raw 14 ro, det_start_int_raw 15 ro, slave_stretch_int_raw 16 ro, general_call_int_raw 17 ro
+  0x60013024  I2C0_INT_CLR ldr/str rxfifo_wm_int_clr 0 wo, txfifo_wm_int_clr 1 wo, rxfifo_ovf_int_clr 2 wo, end_detect_int_clr 3 wo, byte_trans_done_int_clr 4 wo, arbitration_lost_int_clr 5 wo, mst_txfifo_udf_int_clr 6 wo, trans_complete_int_clr 7 wo, time_out_int_clr 8 wo, trans_start_int_clr 9 wo, nack_int_clr 10 wo, txfifo_ovf_int_clr 11 wo, rxfifo_udf_int_clr 12 wo, scl_st_to_int_clr 13 wo, scl_main_st_to_int_clr 14 wo, det_start_int_clr 15 wo, slave_stretch_int_clr 16 wo, general_call_int_clr 17 wo
+  0x60013028  I2C0_INT_ENA ldr/str rxfifo_wm_int_ena 0, txfifo_wm_int_ena 1, rxfifo_ovf_int_ena 2, end_detect_int_ena 3, byte_trans_done_int_ena 4, arbitration_lost_int_ena 5, mst_txfifo_udf_int_ena 6, trans_complete_int_ena 7, time_out_int_ena 8, trans_start_int_ena 9, nack_int_ena 10, txfifo_ovf_int_ena 11, rxfifo_udf_int_ena 12, scl_st_to_int_ena 13, scl_main_st_to_int_ena 14, det_start_int_ena 15, slave_stretch_int_ena 16, general_call_int_ena 17
+  0x6001302C  I2C0_INT_STATUS ldr/str rxfifo_wm_int_st 0 ro, txfifo_wm_int_st 1 ro, rxfifo_ovf_int_st 2 ro, end_detect_int_st 3 ro, byte_trans_done_int_st 4 ro, arbitration_lost_int_st 5 ro, mst_txfifo_udf_int_st 6 ro, trans_complete_int_st 7 ro, time_out_int_st 8 ro, trans_start_int_st 9 ro, nack_int_st 10 ro, txfifo_ovf_int_st 11 ro, rxfifo_udf_int_st 12 ro, scl_st_to_int_st 13 ro, scl_main_st_to_int_st 14 ro, det_start_int_st 15 ro, slave_stretch_int_st 16 ro, general_call_int_st 17 ro
+  0x60013030  I2C0_SDA_HOLD ldr/str time 0..8
+  0x60013034  I2C0_SDA_SAMPLE ldr/str time 0..8
+  0x60013038  I2C0_SCL_HIGH_PERIOD ldr/str scl_high_period 0..8, scl_wait_high_period 9..15
+  0x60013040  I2C0_SCL_START_HOLD ldr/str time 0..8
+  0x60013044  I2C0_SCL_RSTART_SETUP ldr/str time 0..8
+  0x60013048  I2C0_SCL_STOP_HOLD ldr/str time 0..8
+  0x6001304C  I2C0_SCL_STOP_SETUP ldr/str time 0..8
+  0x60013050  I2C0_FILTER_CFG ldr/str scl_filter_thres 0..3, sda_filter_thres 4..7, scl_filter_en 8, sda_filter_en 9
+  0x60013054  I2C0_CLK_CONF ldr/str sclk_div_num 0..7, sclk_div_a 8..13, sclk_div_b 14..19, sclk_sel 20, sclk_active 21
+  0x60013058  I2C0_COMD0 ldr/str command 0..13, command_done 31
+  0x6001305C  I2C0_COMD1 ldr/str command 0..13, command_done 31
+  0x60013060  I2C0_COMD2 ldr/str command 0..13, command_done 31
+  0x60013064  I2C0_COMD3 ldr/str command 0..13, command_done 31
+  0x60013068  I2C0_COMD4 ldr/str command 0..13, command_done 31
+  0x6001306C  I2C0_COMD5 ldr/str command 0..13, command_done 31
+  0x60013070  I2C0_COMD6 ldr/str command 0..13, command_done 31
+  0x60013074  I2C0_COMD7 ldr/str command 0..13, command_done 31
+  0x60013078  I2C0_SCL_ST_TIME_OUT ldr/str scl_st_to_i2c 0..4
+  0x6001307C  I2C0_SCL_MAIN_ST_TIME_OUT ldr/str scl_main_st_to_i2c 0..4
+  0x60013080  I2C0_SCL_SP_CONF ldr/str scl_rst_slv_en 0, scl_rst_slv_num 1..5, scl_pd_en 6, sda_pd_en 7
+  0x60013084  I2C0_SCL_STRETCH_CONF ldr/str stretch_protect_num 0..9, slave_scl_stretch_en 10, slave_scl_stretch_clr 11 wo, slave_byte_ack_ctl_en 12, slave_byte_ack_lvl 13
+  0x600130F8  I2C0_DATE ldr/str u32
+  0x60013100  I2C0_TXFIFO_START_ADDR ldr/str u32 ro
+  0x60013180  I2C0_RXFIFO_START_ADDR ldr/str u32 ro
+  0x60016000  RMT_CH0DATA ldr/str u32
+  0x60016004  RMT_CH1DATA ldr/str u32
+  0x60016008  RMT_CH2DATA ldr/str u32
+  0x6001600C  RMT_CH3DATA ldr/str u32
+  0x60016010  RMT_CH0_TX_CONF0 ldr/str tx_start 0 wo, mem_rd_rst 1 wo, apb_mem_rst 2 wo, tx_conti_mode 3, mem_tx_wrap_en 4, idle_out_lv 5, idle_out_en 6, tx_stop 7, div_cnt 8..15, mem_size 16..18, carrier_eff_en 20, carrier_en 21, carrier_out_lv 22, afifo_rst 23 wo, conf_update 24 wo
+  0x60016014  RMT_CH1_TX_CONF0 ldr/str tx_start 0 wo, mem_rd_rst 1 wo, apb_mem_rst 2 wo, tx_conti_mode 3, mem_tx_wrap_en 4, idle_out_lv 5, idle_out_en 6, tx_stop 7, div_cnt 8..15, mem_size 16..18, carrier_eff_en 20, carrier_en 21, carrier_out_lv 22, afifo_rst 23 wo, conf_update 24 wo
+  0x60016018  RMT_CH2_RX_CONF0 ldr/str div_cnt 0..7, idle_thres 8..22, mem_size 23..25, carrier_en 28, carrier_out_lv 29
+  0x6001601C  RMT_CH2_RX_CONF1 ldr/str rx_en 0, mem_wr_rst 1 wo, apb_mem_rst 2 wo, mem_owner 3, rx_filter_en 4, rx_filter_thres 5..12, mem_rx_wrap_en 13, afifo_rst 14 wo, conf_update 15 wo
+  0x60016020  RMT_CH3_RX_CONF0 ldr/str div_cnt 0..7, idle_thres 8..22, mem_size 23..25, carrier_en 28, carrier_out_lv 29
+  0x60016024  RMT_CH3_RX_CONF1 ldr/str rx_en 0, mem_wr_rst 1 wo, apb_mem_rst 2 wo, mem_owner 3, rx_filter_en 4, rx_filter_thres 5..12, mem_rx_wrap_en 13, afifo_rst 14 wo, conf_update 15 wo
+  0x60016028  RMT_CH0_TX_STATUS ldr/str mem_raddr_ex 0..8 ro, state 9..11 ro, apb_mem_waddr 12..20 ro, apb_mem_rd_err 21 ro, mem_empty 22 ro, apb_mem_wr_err 23 ro, apb_mem_raddr 24..31 ro
+  0x6001602C  RMT_CH1_TX_STATUS ldr/str mem_raddr_ex 0..8 ro, state 9..11 ro, apb_mem_waddr 12..20 ro, apb_mem_rd_err 21 ro, mem_empty 22 ro, apb_mem_wr_err 23 ro, apb_mem_raddr 24..31 ro
+  0x60016030  RMT_CH2_RX_STATUS ldr/str mem_waddr_ex 0..8 ro, apb_mem_raddr 12..20 ro, state 22..24 ro, mem_owner_err 25 ro, mem_full 26 ro, apb_mem_rd_err 27 ro
+  0x60016034  RMT_CH3_RX_STATUS ldr/str mem_waddr_ex 0..8 ro, apb_mem_raddr 12..20 ro, state 22..24 ro, mem_owner_err 25 ro, mem_full 26 ro, apb_mem_rd_err 27 ro
+  0x60016038  RMT_INT_RAW ldr/str ch0_tx_end 0, ch1_tx_end 1, ch2_rx_end 2, ch3_rx_end 3, ch0_tx_err 4, ch1_tx_err 5, ch2_rx_err 6, ch3_rx_err 7, ch0_tx_thr_event 8, ch1_tx_thr_event 9, ch2_rx_thr_event 10, ch3_rx_thr_event 11, ch0_tx_loop 12, ch1_tx_loop 13
+  0x6001603C  RMT_INT_ST ldr/str ch0_tx_end 0 ro, ch1_tx_end 1 ro, ch2_rx_end 2 ro, ch3_rx_end 3 ro, ch0_tx_err 4 ro, ch1_tx_err 5 ro, ch2_rx_err 6 ro, ch3_rx_err 7 ro, ch0_tx_thr_event 8 ro, ch1_tx_thr_event 9 ro, ch2_rx_thr_event 10 ro, ch3_rx_thr_event 11 ro, ch0_tx_loop 12 ro, ch1_tx_loop 13 ro
+  0x60016040  RMT_INT_ENA ldr/str ch0_tx_end 0, ch1_tx_end 1, ch2_rx_end 2, ch3_rx_end 3, ch0_tx_err 4, ch1_tx_err 5, ch2_rx_err 6, ch3_rx_err 7, ch0_tx_thr_event 8, ch1_tx_thr_event 9, ch2_rx_thr_event 10, ch3_rx_thr_event 11, ch0_tx_loop 12, ch1_tx_loop 13
+  0x60016044  RMT_INT_CLR ldr/str ch0_tx_end 0 wo, ch1_tx_end 1 wo, ch2_rx_end 2 wo, ch3_rx_end 3 wo, ch0_tx_err 4 wo, ch1_tx_err 5 wo, ch2_rx_err 6 wo, ch3_rx_err 7 wo, ch0_tx_thr_event 8 wo, ch1_tx_thr_event 9 wo, ch2_rx_thr_event 10 wo, ch3_rx_thr_event 11 wo, ch0_tx_loop 12 wo, ch1_tx_loop 13 wo
+  0x60016048  RMT_CH0CARRIER_DUTY ldr/str carrier_low 0..15, carrier_high 16..31
+  0x6001604C  RMT_CH1CARRIER_DUTY ldr/str carrier_low 0..15, carrier_high 16..31
+  0x60016050  RMT_CH2_RX_CARRIER_RM ldr/str carrier_low_thres 0..15, carrier_high_thres 16..31
+  0x60016054  RMT_CH3_RX_CARRIER_RM ldr/str carrier_low_thres 0..15, carrier_high_thres 16..31
+  0x60016058  RMT_CH0_TX_LIM ldr/str tx_lim 0..8, tx_loop_num 9..18, tx_loop_cnt_en 19, loop_count_reset 20 wo
+  0x6001605C  RMT_CH1_TX_LIM ldr/str tx_lim 0..8, tx_loop_num 9..18, tx_loop_cnt_en 19, loop_count_reset 20 wo
+  0x60016060  RMT_CH2_RX_LIM ldr/str rx_lim 0..8
+  0x60016064  RMT_CH3_RX_LIM ldr/str rx_lim 0..8
+  0x60016068  RMT_SYS_CONF ldr/str apb_fifo_mask 0, mem_clk_force_on 1, mem_force_pd 2, mem_force_pu 3, sclk_div_num 4..11, sclk_div_a 12..17, sclk_div_b 18..23, sclk_sel 24..25, sclk_active 26, clk_en 31
+  0x6001606C  RMT_TX_SIM ldr/str tx_sim_ch0 0, tx_sim_ch1 1, tx_sim_en 2
+  0x60016070  RMT_REF_CNT_RST ldr/str ch0 0 wo, ch1 1 wo, ch2 2 wo, ch3 3 wo
+  0x600160CC  RMT_DATE ldr/str date 0..27
+  0x6001F000  TIMG0_T0CONFIG ldr/str use_xtal 9, alarm_en 10, divcnt_rst 12 wo, divider 13..28, autoreload 29, increase 30, en 31
+  0x6001F004  TIMG0_T0LO ldr/str u32 ro
+  0x6001F008  TIMG0_T0HI ldr/str hi 0..21 ro
+  0x6001F00C  TIMG0_T0UPDATE ldr/str update 31
+  0x6001F010  TIMG0_T0ALARMLO ldr/str u32
+  0x6001F014  TIMG0_T0ALARMHI ldr/str alarm_hi 0..21
+  0x6001F018  TIMG0_T0LOADLO ldr/str u32
+  0x6001F01C  TIMG0_T0LOADHI ldr/str load_hi 0..21
+  0x6001F020  TIMG0_T0LOAD ldr/str u32 wo
+  0x6001F048  TIMG0_WDTCONFIG0 ldr/str wdt_appcpu_reset_en 12, wdt_procpu_reset_en 13, wdt_flashboot_mod_en 14, wdt_sys_reset_length 15..17, wdt_cpu_reset_length 18..20, wdt_use_xtal 21, wdt_conf_update_en 22 wo, wdt_stg3 23..24, wdt_stg2 25..26, wdt_stg1 27..28, wdt_stg0 29..30, wdt_en 31
+  0x6001F04C  TIMG0_WDTCONFIG1 ldr/str wdt_divcnt_rst 0 wo, wdt_clk_prescale 16..31
+  0x6001F050  TIMG0_WDTCONFIG2 ldr/str u32
+  0x6001F054  TIMG0_WDTCONFIG3 ldr/str u32
+  0x6001F058  TIMG0_WDTCONFIG4 ldr/str u32
+  0x6001F05C  TIMG0_WDTCONFIG5 ldr/str u32
+  0x6001F060  TIMG0_WDTFEED ldr/str u32 wo
+  0x6001F064  TIMG0_WDTWPROTECT ldr/str u32
+  0x6001F068  TIMG0_RTCCALICFG ldr/str rtc_cali_start_cycling 12, rtc_cali_clk_sel 13..14, rtc_cali_rdy 15 ro, rtc_cali_max 16..30, rtc_cali_start 31
+  0x6001F06C  TIMG0_RTCCALICFG1 ldr/str rtc_cali_cycling_data_vld 0 ro, rtc_cali_value 7..31 ro
+  0x6001F070  TIMG0_INT_ENA_TIMERS ldr/str t0_int_ena 0, wdt_int_ena 1
+  0x6001F074  TIMG0_INT_RAW_TIMERS ldr/str t0_int_raw 0 ro, wdt_int_raw 1 ro
+  0x6001F078  TIMG0_INT_ST_TIMERS ldr/str t0_int_st 0 ro, wdt_int_st 1 ro
+  0x6001F07C  TIMG0_INT_CLR_TIMERS ldr/str t0_int_clr 0 wo, wdt_int_clr 1 wo
+  0x6001F080  TIMG0_RTCCALICFG2 ldr/str rtc_cali_timeout 0 ro, rtc_cali_timeout_rst_cnt 3..6, rtc_cali_timeout_thres 7..31
+  0x6001F0F8  TIMG0_NTIMG_DATE ldr/str ntimgs_date 0..27
+  0x6001F0FC  TIMG0_REGCLK ldr/str wdt_clk_is_active 29, timer_clk_is_active 30, clk_en 31
+  0x60020000  TIMG1_T0CONFIG ldr/str use_xtal 9, alarm_en 10, divcnt_rst 12 wo, divider 13..28, autoreload 29, increase 30, en 31
+  0x60020004  TIMG1_T0LO ldr/str u32 ro
+  0x60020008  TIMG1_T0HI ldr/str hi 0..21 ro
+  0x6002000C  TIMG1_T0UPDATE ldr/str update 31
+  0x60020010  TIMG1_T0ALARMLO ldr/str u32
+  0x60020014  TIMG1_T0ALARMHI ldr/str alarm_hi 0..21
+  0x60020018  TIMG1_T0LOADLO ldr/str u32
+  0x6002001C  TIMG1_T0LOADHI ldr/str load_hi 0..21
+  0x60020020  TIMG1_T0LOAD ldr/str u32 wo
+  0x60020048  TIMG1_WDTCONFIG0 ldr/str wdt_appcpu_reset_en 12, wdt_procpu_reset_en 13, wdt_flashboot_mod_en 14, wdt_sys_reset_length 15..17, wdt_cpu_reset_length 18..20, wdt_use_xtal 21, wdt_conf_update_en 22 wo, wdt_stg3 23..24, wdt_stg2 25..26, wdt_stg1 27..28, wdt_stg0 29..30, wdt_en 31
+  0x6002004C  TIMG1_WDTCONFIG1 ldr/str wdt_divcnt_rst 0 wo, wdt_clk_prescale 16..31
+  0x60020050  TIMG1_WDTCONFIG2 ldr/str u32
+  0x60020054  TIMG1_WDTCONFIG3 ldr/str u32
+  0x60020058  TIMG1_WDTCONFIG4 ldr/str u32
+  0x6002005C  TIMG1_WDTCONFIG5 ldr/str u32
+  0x60020060  TIMG1_WDTFEED ldr/str u32 wo
+  0x60020064  TIMG1_WDTWPROTECT ldr/str u32
+  0x60020068  TIMG1_RTCCALICFG ldr/str rtc_cali_start_cycling 12, rtc_cali_clk_sel 13..14, rtc_cali_rdy 15 ro, rtc_cali_max 16..30, rtc_cali_start 31
+  0x6002006C  TIMG1_RTCCALICFG1 ldr/str rtc_cali_cycling_data_vld 0 ro, rtc_cali_value 7..31 ro
+  0x60020070  TIMG1_INT_ENA_TIMERS ldr/str t0_int_ena 0, wdt_int_ena 1
+  0x60020074  TIMG1_INT_RAW_TIMERS ldr/str t0_int_raw 0 ro, wdt_int_raw 1 ro
+  0x60020078  TIMG1_INT_ST_TIMERS ldr/str t0_int_st 0 ro, wdt_int_st 1 ro
+  0x6002007C  TIMG1_INT_CLR_TIMERS ldr/str t0_int_clr 0 wo, wdt_int_clr 1 wo
+  0x60020080  TIMG1_RTCCALICFG2 ldr/str rtc_cali_timeout 0 ro, rtc_cali_timeout_rst_cnt 3..6, rtc_cali_timeout_thres 7..31
+  0x600200F8  TIMG1_NTIMG_DATE ldr/str ntimgs_date 0..27
+  0x600200FC  TIMG1_REGCLK ldr/str wdt_clk_is_active 29, timer_clk_is_active 30, clk_en 31
+  0x60023000  SYSTIMER_CONF ldr/str systimer_clk_fo 0, target2_work_en 22, target1_work_en 23, target0_work_en 24, timer_unit1_core1_stall_en 25, timer_unit1_core0_stall_en 26, timer_unit0_core1_stall_en 27, timer_unit0_core0_stall_en 28, timer_unit1_work_en 29, timer_unit0_work_en 30, clk_en 31
+  0x60023004  SYSTIMER_UNIT0_OP ldr/str timer_unit0_value_valid 29 ro, timer_unit0_update 30 wo
+  0x60023008  SYSTIMER_UNIT1_OP ldr/str timer_unit1_value_valid 29 ro, timer_unit1_update 30 wo
+  0x6002300C  SYSTIMER_UNIT0_LOAD_HI ldr/str timer_unit0_load_hi 0..19
+  0x60023010  SYSTIMER_UNIT0_LOAD_LO ldr/str u32
+  0x60023014  SYSTIMER_UNIT1_LOAD_HI ldr/str timer_unit1_load_hi 0..19
+  0x60023018  SYSTIMER_UNIT1_LOAD_LO ldr/str u32
+  0x6002301C  SYSTIMER_TARGET0_HI ldr/str timer_target0_hi 0..19
+  0x60023020  SYSTIMER_TARGET0_LO ldr/str u32
+  0x60023024  SYSTIMER_TARGET1_HI ldr/str timer_target1_hi 0..19
+  0x60023028  SYSTIMER_TARGET1_LO ldr/str u32
+  0x6002302C  SYSTIMER_TARGET2_HI ldr/str timer_target2_hi 0..19
+  0x60023030  SYSTIMER_TARGET2_LO ldr/str u32
+  0x60023034  SYSTIMER_TARGET0_CONF ldr/str target0_period 0..25, target0_period_mode 30, target0_timer_unit_sel 31
+  0x60023038  SYSTIMER_TARGET1_CONF ldr/str target1_period 0..25, target1_period_mode 30, target1_timer_unit_sel 31
+  0x6002303C  SYSTIMER_TARGET2_CONF ldr/str target2_period 0..25, target2_period_mode 30, target2_timer_unit_sel 31
+  0x60023040  SYSTIMER_UNIT0_VALUE_HI ldr/str timer_unit0_value_hi 0..19 ro
+  0x60023044  SYSTIMER_UNIT0_VALUE_LO ldr/str u32 ro
+  0x60023048  SYSTIMER_UNIT1_VALUE_HI ldr/str timer_unit1_value_hi 0..19 ro
+  0x6002304C  SYSTIMER_UNIT1_VALUE_LO ldr/str u32 ro
+  0x60023050  SYSTIMER_COMP0_LOAD ldr/str timer_comp0_load 0 wo
+  0x60023054  SYSTIMER_COMP1_LOAD ldr/str timer_comp1_load 0 wo
+  0x60023058  SYSTIMER_COMP2_LOAD ldr/str timer_comp2_load 0 wo
+  0x6002305C  SYSTIMER_UNIT0_LOAD ldr/str timer_unit0_load 0 wo
+  0x60023060  SYSTIMER_UNIT1_LOAD ldr/str timer_unit1_load 0 wo
+  0x60023064  SYSTIMER_INT_ENA ldr/str target0_int_ena 0, target1_int_ena 1, target2_int_ena 2
+  0x60023068  SYSTIMER_INT_RAW ldr/str target0_int_raw 0, target1_int_raw 1, target2_int_raw 2
+  0x6002306C  SYSTIMER_INT_CLR ldr/str target0_int_clr 0 wo, target1_int_clr 1 wo, target2_int_clr 2 wo
+  0x60023070  SYSTIMER_INT_ST ldr/str target0_int_st 0 ro, target1_int_st 1 ro, target2_int_st 2 ro
+  0x600230FC  SYSTIMER_DATE ldr/str u32
+  0x60026000  APB_CTRL_SYSCLK_CONF ldr/str pre_div_cnt 0..9, clk_320m_en 10, clk_en 11, rst_tick_cnt 12
+  0x60026004  APB_CTRL_TICK_CONF ldr/str xtal_tick_num 0..7, ck8m_tick_num 8..15, tick_enable 16
+  0x60026008  APB_CTRL_CLK_OUT_EN ldr/str clk20_oen 0, clk22_oen 1, clk44_oen 2, clk_bb_oen 3, clk80_oen 4, clk160_oen 5, clk_320m_oen 6, clk_adc_inf_oen 7, clk_dac_cpu_oen 8, clk40x_bb_oen 9, clk_xtal_oen 10
+  0x6002600C  APB_CTRL_WIFI_BB_CFG ldr/str u32
+  0x60026010  APB_CTRL_WIFI_BB_CFG_2 ldr/str u32
+  0x60026014  APB_CTRL_WIFI_CLK_EN ldr/str u32
+  0x60026018  APB_CTRL_WIFI_RST_EN ldr/str u32
+  0x6002601C  APB_CTRL_HOST_INF_SEL ldr/str peri_io_swap 0..7
+  0x60026020  APB_CTRL_EXT_MEM_PMS_LOCK ldr/str ext_mem_pms_lock 0
+  0x60026028  APB_CTRL_FLASH_ACE0_ATTR ldr/str flash_ace0_attr 0..1
+  0x6002602C  APB_CTRL_FLASH_ACE1_ATTR ldr/str flash_ace1_attr 0..1
+  0x60026030  APB_CTRL_FLASH_ACE2_ATTR ldr/str flash_ace2_attr 0..1
+  0x60026034  APB_CTRL_FLASH_ACE3_ATTR ldr/str flash_ace3_attr 0..1
+  0x60026038  APB_CTRL_FLASH_ACE0_ADDR ldr/str u32
+  0x6002603C  APB_CTRL_FLASH_ACE1_ADDR ldr/str u32
+  0x60026040  APB_CTRL_FLASH_ACE2_ADDR ldr/str u32
+  0x60026044  APB_CTRL_FLASH_ACE3_ADDR ldr/str u32
+  0x60026048  APB_CTRL_FLASH_ACE0_SIZE ldr/str flash_ace0_size 0..12
+  0x6002604C  APB_CTRL_FLASH_ACE1_SIZE ldr/str flash_ace1_size 0..12
+  0x60026050  APB_CTRL_FLASH_ACE2_SIZE ldr/str flash_ace2_size 0..12
+  0x60026054  APB_CTRL_FLASH_ACE3_SIZE ldr/str flash_ace3_size 0..12
+  0x60026088  APB_CTRL_SPI_MEM_PMS_CTRL ldr/str spi_mem_reject_int 0 ro, spi_mem_reject_clr 1 wo, spi_mem_reject_cde 2..6 ro
+  0x6002608C  APB_CTRL_SPI_MEM_REJECT_ADDR ldr/str u32 ro
+  0x60026090  APB_CTRL_SDIO_CTRL ldr/str sdio_win_access_en 0
+  0x60026094  APB_CTRL_REDCY_SIG0 ldr/str redcy_sig0 0..30, redcy_andor 31 ro
+  0x60026098  APB_CTRL_REDCY_SIG1 ldr/str redcy_sig1 0..30, redcy_nandor 31 ro
+  0x6002609C  APB_CTRL_FRONT_END_MEM_PD ldr/str agc_mem_force_pu 0, agc_mem_force_pd 1, pbus_mem_force_pu 2, pbus_mem_force_pd 3, dc_mem_force_pu 4, dc_mem_force_pd 5
+  0x600260A0  APB_CTRL_RETENTION_CTRL ldr/str retention_link_addr 0..26, nobypass_cpu_iso_rst 27
+  0x600260A4  APB_CTRL_CLKGATE_FORCE_ON ldr/str rom_clkgate_force_on 0..1, sram_clkgate_force_on 2..5
+  0x600260A8  APB_CTRL_MEM_POWER_DOWN ldr/str rom_power_down 0..1, sram_power_down 2..5
+  0x600260AC  APB_CTRL_MEM_POWER_UP ldr/str rom_power_up 0..1, sram_power_up 2..5
+  0x600260B0  APB_CTRL_RND_DATA ldr/str u32 ro
+  0x600260B4  APB_CTRL_PERI_BACKUP_CONFIG ldr/str peri_backup_flow_err 1..2 ro, peri_backup_burst_limit 4..8, peri_backup_tout_thres 9..18, peri_backup_size 19..28, peri_backup_start 29 wo, peri_backup_to_mem 30, peri_backup_ena 31
+  0x600260B8  APB_CTRL_PERI_BACKUP_APB_ADDR ldr/str u32
+  0x600260BC  APB_CTRL_PERI_BACKUP_MEM_ADDR ldr/str u32
+  0x600260C0  APB_CTRL_PERI_BACKUP_INT_RAW ldr/str peri_backup_done_int_raw 0 ro, peri_backup_err_int_raw 1 ro
+  0x600260C4  APB_CTRL_PERI_BACKUP_INT_ST ldr/str peri_backup_done_int_st 0 ro, peri_backup_err_int_st 1 ro
+  0x600260C8  APB_CTRL_PERI_BACKUP_INT_ENA ldr/str peri_backup_done_int_ena 0, peri_backup_err_int_ena 1
+  0x600260D0  APB_CTRL_PERI_BACKUP_INT_CLR ldr/str peri_backup_done_int_clr 0 wo, peri_backup_err_int_clr 1 wo
+  0x600263FC  APB_CTRL_DATE ldr/str u32
+  0x6003A000  AES_KEY_0 ldr/str u32
+  0x6003A004  AES_KEY_1 ldr/str u32
+  0x6003A008  AES_KEY_2 ldr/str u32
+  0x6003A00C  AES_KEY_3 ldr/str u32
+  0x6003A010  AES_KEY_4 ldr/str u32
+  0x6003A014  AES_KEY_5 ldr/str u32
+  0x6003A018  AES_KEY_6 ldr/str u32
+  0x6003A01C  AES_KEY_7 ldr/str u32
+  0x6003A020  AES_TEXT_IN_0 ldr/str u32
+  0x6003A024  AES_TEXT_IN_1 ldr/str u32
+  0x6003A028  AES_TEXT_IN_2 ldr/str u32
+  0x6003A02C  AES_TEXT_IN_3 ldr/str u32
+  0x6003A030  AES_TEXT_OUT_0 ldr/str u32
+  0x6003A034  AES_TEXT_OUT_1 ldr/str u32
+  0x6003A038  AES_TEXT_OUT_2 ldr/str u32
+  0x6003A03C  AES_TEXT_OUT_3 ldr/str u32
+  0x6003A040  AES_MODE ldr/str mode 0..2
+  0x6003A044  AES_ENDIAN ldr/str endian 0..5
+  0x6003A048  AES_TRIGGER ldr/str trigger 0 wo
+  0x6003A04C  AES_STATE ldr/str state 0..1 ro
+  0x6003A050  AES_IV_MEM0 ldr/str u32
+  0x6003A054  AES_IV_MEM1 ldr/str u32
+  0x6003A058  AES_IV_MEM2 ldr/str u32
+  0x6003A05C  AES_IV_MEM3 ldr/str u32
+  0x6003A060  AES_H_MEM0 ldr/str u32
+  0x6003A064  AES_H_MEM1 ldr/str u32
+  0x6003A068  AES_H_MEM2 ldr/str u32
+  0x6003A06C  AES_H_MEM3 ldr/str u32
+  0x6003A070  AES_J0_MEM0 ldr/str u32
+  0x6003A074  AES_J0_MEM1 ldr/str u32
+  0x6003A078  AES_J0_MEM2 ldr/str u32
+  0x6003A07C  AES_J0_MEM3 ldr/str u32
+  0x6003A080  AES_T0_MEM0 ldr/str u32
+  0x6003A084  AES_T0_MEM1 ldr/str u32
+  0x6003A088  AES_T0_MEM2 ldr/str u32
+  0x6003A08C  AES_T0_MEM3 ldr/str u32
+  0x6003A090  AES_DMA_ENABLE ldr/str dma_enable 0
+  0x6003A094  AES_BLOCK_MODE ldr/str block_mode 0..2
+  0x6003A098  AES_BLOCK_NUM ldr/str u32
+  0x6003A09C  AES_INC_SEL ldr/str inc_sel 0
+  0x6003A0A0  AES_AAD_BLOCK_NUM ldr/str u32
+  0x6003A0A4  AES_REMAINDER_BIT_NUM ldr/str remainder_bit_num 0..6
+  0x6003A0A8  AES_CONTINUE ldr/str continue_ 0 wo
+  0x6003A0AC  AES_INT_CLEAR ldr/str int_clear 0 wo
+  0x6003A0B0  AES_INT_ENA ldr/str int_ena 0
+  0x6003A0B4  AES_DATE ldr/str date 0..29
+  0x6003A0B8  AES_DMA_EXIT ldr/str dma_exit 0 wo
+  0x6003B000  SHA_MODE ldr/str mode 0..2
+  0x6003B004  SHA_T_STRING ldr/str u32
+  0x6003B008  SHA_T_LENGTH ldr/str t_length 0..5
+  0x6003B00C  SHA_DMA_BLOCK_NUM ldr/str dma_block_num 0..5
+  0x6003B010  SHA_START ldr/str start 1..31 wo
+  0x6003B014  SHA_CONTINUE ldr/str continue_ 1..31 wo
+  0x6003B018  SHA_BUSY ldr/str state 0 ro
+  0x6003B01C  SHA_DMA_START ldr/str dma_start 0 wo
+  0x6003B020  SHA_DMA_CONTINUE ldr/str dma_continue 0 wo
+  0x6003B024  SHA_CLEAR_IRQ ldr/str clear_interrupt 0 wo
+  0x6003B028  SHA_IRQ_ENA ldr/str interrupt_ena 0
+  0x6003B02C  SHA_DATE ldr/str date 0..29
+  0x6003B040  SHA_H_MEM0 ldr/str u32
+  0x6003B044  SHA_H_MEM1 ldr/str u32
+  0x6003B048  SHA_H_MEM2 ldr/str u32
+  0x6003B04C  SHA_H_MEM3 ldr/str u32
+  0x6003B050  SHA_H_MEM4 ldr/str u32
+  0x6003B054  SHA_H_MEM5 ldr/str u32
+  0x6003B058  SHA_H_MEM6 ldr/str u32
+  0x6003B05C  SHA_H_MEM7 ldr/str u32
+  0x6003B080  SHA_M_MEM0 ldr/str u32
+  0x6003B084  SHA_M_MEM1 ldr/str u32
+  0x6003B088  SHA_M_MEM2 ldr/str u32
+  0x6003B08C  SHA_M_MEM3 ldr/str u32
+  0x6003B090  SHA_M_MEM4 ldr/str u32
+  0x6003B094  SHA_M_MEM5 ldr/str u32
+  0x6003B098  SHA_M_MEM6 ldr/str u32
+  0x6003B09C  SHA_M_MEM7 ldr/str u32
+  0x6003B0A0  SHA_M_MEM8 ldr/str u32
+  0x6003B0A4  SHA_M_MEM9 ldr/str u32
+  0x6003B0A8  SHA_M_MEM10 ldr/str u32
+  0x6003B0AC  SHA_M_MEM11 ldr/str u32
+  0x6003B0B0  SHA_M_MEM12 ldr/str u32
+  0x6003B0B4  SHA_M_MEM13 ldr/str u32
+  0x6003B0B8  SHA_M_MEM14 ldr/str u32
+  0x6003B0BC  SHA_M_MEM15 ldr/str u32
+  0x6003C000  RSA_M_MEM0 ldr/str u32
+  0x6003C004  RSA_M_MEM1 ldr/str u32
+  0x6003C008  RSA_M_MEM2 ldr/str u32
+  0x6003C00C  RSA_M_MEM3 ldr/str u32
+  0x6003C010  RSA_M_MEM4 ldr/str u32
+  0x6003C014  RSA_M_MEM5 ldr/str u32
+  0x6003C018  RSA_M_MEM6 ldr/str u32
+  0x6003C01C  RSA_M_MEM7 ldr/str u32
+  0x6003C020  RSA_M_MEM8 ldr/str u32
+  0x6003C024  RSA_M_MEM9 ldr/str u32
+  0x6003C028  RSA_M_MEM10 ldr/str u32
+  0x6003C02C  RSA_M_MEM11 ldr/str u32
+  0x6003C030  RSA_M_MEM12 ldr/str u32
+  0x6003C034  RSA_M_MEM13 ldr/str u32
+  0x6003C038  RSA_M_MEM14 ldr/str u32
+  0x6003C03C  RSA_M_MEM15 ldr/str u32
+  0x6003C040  RSA_M_MEM16 ldr/str u32
+  0x6003C044  RSA_M_MEM17 ldr/str u32
+  0x6003C048  RSA_M_MEM18 ldr/str u32
+  0x6003C04C  RSA_M_MEM19 ldr/str u32
+  0x6003C050  RSA_M_MEM20 ldr/str u32
+  0x6003C054  RSA_M_MEM21 ldr/str u32
+  0x6003C058  RSA_M_MEM22 ldr/str u32
+  0x6003C05C  RSA_M_MEM23 ldr/str u32
+  0x6003C060  RSA_M_MEM24 ldr/str u32
+  0x6003C064  RSA_M_MEM25 ldr/str u32
+  0x6003C068  RSA_M_MEM26 ldr/str u32
+  0x6003C06C  RSA_M_MEM27 ldr/str u32
+  0x6003C070  RSA_M_MEM28 ldr/str u32
+  0x6003C074  RSA_M_MEM29 ldr/str u32
+  0x6003C078  RSA_M_MEM30 ldr/str u32
+  0x6003C07C  RSA_M_MEM31 ldr/str u32
+  0x6003C080  RSA_M_MEM32 ldr/str u32
+  0x6003C084  RSA_M_MEM33 ldr/str u32
+  0x6003C088  RSA_M_MEM34 ldr/str u32
+  0x6003C08C  RSA_M_MEM35 ldr/str u32
+  0x6003C090  RSA_M_MEM36 ldr/str u32
+  0x6003C094  RSA_M_MEM37 ldr/str u32
+  0x6003C098  RSA_M_MEM38 ldr/str u32
+  0x6003C09C  RSA_M_MEM39 ldr/str u32
+  0x6003C0A0  RSA_M_MEM40 ldr/str u32
+  0x6003C0A4  RSA_M_MEM41 ldr/str u32
+  0x6003C0A8  RSA_M_MEM42 ldr/str u32
+  0x6003C0AC  RSA_M_MEM43 ldr/str u32
+  0x6003C0B0  RSA_M_MEM44 ldr/str u32
+  0x6003C0B4  RSA_M_MEM45 ldr/str u32
+  0x6003C0B8  RSA_M_MEM46 ldr/str u32
+  0x6003C0BC  RSA_M_MEM47 ldr/str u32
+  0x6003C0C0  RSA_M_MEM48 ldr/str u32
+  0x6003C0C4  RSA_M_MEM49 ldr/str u32
+  0x6003C0C8  RSA_M_MEM50 ldr/str u32
+  0x6003C0CC  RSA_M_MEM51 ldr/str u32
+  0x6003C0D0  RSA_M_MEM52 ldr/str u32
+  0x6003C0D4  RSA_M_MEM53 ldr/str u32
+  0x6003C0D8  RSA_M_MEM54 ldr/str u32
+  0x6003C0DC  RSA_M_MEM55 ldr/str u32
+  0x6003C0E0  RSA_M_MEM56 ldr/str u32
+  0x6003C0E4  RSA_M_MEM57 ldr/str u32
+  0x6003C0E8  RSA_M_MEM58 ldr/str u32
+  0x6003C0EC  RSA_M_MEM59 ldr/str u32
+  0x6003C0F0  RSA_M_MEM60 ldr/str u32
+  0x6003C0F4  RSA_M_MEM61 ldr/str u32
+  0x6003C0F8  RSA_M_MEM62 ldr/str u32
+  0x6003C0FC  RSA_M_MEM63 ldr/str u32
+  0x6003C100  RSA_M_MEM64 ldr/str u32
+  0x6003C104  RSA_M_MEM65 ldr/str u32
+  0x6003C108  RSA_M_MEM66 ldr/str u32
+  0x6003C10C  RSA_M_MEM67 ldr/str u32
+  0x6003C110  RSA_M_MEM68 ldr/str u32
+  0x6003C114  RSA_M_MEM69 ldr/str u32
+  0x6003C118  RSA_M_MEM70 ldr/str u32
+  0x6003C11C  RSA_M_MEM71 ldr/str u32
+  0x6003C120  RSA_M_MEM72 ldr/str u32
+  0x6003C124  RSA_M_MEM73 ldr/str u32
+  0x6003C128  RSA_M_MEM74 ldr/str u32
+  0x6003C12C  RSA_M_MEM75 ldr/str u32
+  0x6003C130  RSA_M_MEM76 ldr/str u32
+  0x6003C134  RSA_M_MEM77 ldr/str u32
+  0x6003C138  RSA_M_MEM78 ldr/str u32
+  0x6003C13C  RSA_M_MEM79 ldr/str u32
+  0x6003C140  RSA_M_MEM80 ldr/str u32
+  0x6003C144  RSA_M_MEM81 ldr/str u32
+  0x6003C148  RSA_M_MEM82 ldr/str u32
+  0x6003C14C  RSA_M_MEM83 ldr/str u32
+  0x6003C150  RSA_M_MEM84 ldr/str u32
+  0x6003C154  RSA_M_MEM85 ldr/str u32
+  0x6003C158  RSA_M_MEM86 ldr/str u32
+  0x6003C15C  RSA_M_MEM87 ldr/str u32
+  0x6003C160  RSA_M_MEM88 ldr/str u32
+  0x6003C164  RSA_M_MEM89 ldr/str u32
+  0x6003C168  RSA_M_MEM90 ldr/str u32
+  0x6003C16C  RSA_M_MEM91 ldr/str u32
+  0x6003C170  RSA_M_MEM92 ldr/str u32
+  0x6003C174  RSA_M_MEM93 ldr/str u32
+  0x6003C178  RSA_M_MEM94 ldr/str u32
+  0x6003C17C  RSA_M_MEM95 ldr/str u32
+  0x6003C200  RSA_Z_MEM0 ldr/str u32
+  0x6003C204  RSA_Z_MEM1 ldr/str u32
+  0x6003C208  RSA_Z_MEM2 ldr/str u32
+  0x6003C20C  RSA_Z_MEM3 ldr/str u32
+  0x6003C210  RSA_Z_MEM4 ldr/str u32
+  0x6003C214  RSA_Z_MEM5 ldr/str u32
+  0x6003C218  RSA_Z_MEM6 ldr/str u32
+  0x6003C21C  RSA_Z_MEM7 ldr/str u32
+  0x6003C220  RSA_Z_MEM8 ldr/str u32
+  0x6003C224  RSA_Z_MEM9 ldr/str u32
+  0x6003C228  RSA_Z_MEM10 ldr/str u32
+  0x6003C22C  RSA_Z_MEM11 ldr/str u32
+  0x6003C230  RSA_Z_MEM12 ldr/str u32
+  0x6003C234  RSA_Z_MEM13 ldr/str u32
+  0x6003C238  RSA_Z_MEM14 ldr/str u32
+  0x6003C23C  RSA_Z_MEM15 ldr/str u32
+  0x6003C240  RSA_Z_MEM16 ldr/str u32
+  0x6003C244  RSA_Z_MEM17 ldr/str u32
+  0x6003C248  RSA_Z_MEM18 ldr/str u32
+  0x6003C24C  RSA_Z_MEM19 ldr/str u32
+  0x6003C250  RSA_Z_MEM20 ldr/str u32
+  0x6003C254  RSA_Z_MEM21 ldr/str u32
+  0x6003C258  RSA_Z_MEM22 ldr/str u32
+  0x6003C25C  RSA_Z_MEM23 ldr/str u32
+  0x6003C260  RSA_Z_MEM24 ldr/str u32
+  0x6003C264  RSA_Z_MEM25 ldr/str u32
+  0x6003C268  RSA_Z_MEM26 ldr/str u32
+  0x6003C26C  RSA_Z_MEM27 ldr/str u32
+  0x6003C270  RSA_Z_MEM28 ldr/str u32
+  0x6003C274  RSA_Z_MEM29 ldr/str u32
+  0x6003C278  RSA_Z_MEM30 ldr/str u32
+  0x6003C27C  RSA_Z_MEM31 ldr/str u32
+  0x6003C280  RSA_Z_MEM32 ldr/str u32
+  0x6003C284  RSA_Z_MEM33 ldr/str u32
+  0x6003C288  RSA_Z_MEM34 ldr/str u32
+  0x6003C28C  RSA_Z_MEM35 ldr/str u32
+  0x6003C290  RSA_Z_MEM36 ldr/str u32
+  0x6003C294  RSA_Z_MEM37 ldr/str u32
+  0x6003C298  RSA_Z_MEM38 ldr/str u32
+  0x6003C29C  RSA_Z_MEM39 ldr/str u32
+  0x6003C2A0  RSA_Z_MEM40 ldr/str u32
+  0x6003C2A4  RSA_Z_MEM41 ldr/str u32
+  0x6003C2A8  RSA_Z_MEM42 ldr/str u32
+  0x6003C2AC  RSA_Z_MEM43 ldr/str u32
+  0x6003C2B0  RSA_Z_MEM44 ldr/str u32
+  0x6003C2B4  RSA_Z_MEM45 ldr/str u32
+  0x6003C2B8  RSA_Z_MEM46 ldr/str u32
+  0x6003C2BC  RSA_Z_MEM47 ldr/str u32
+  0x6003C2C0  RSA_Z_MEM48 ldr/str u32
+  0x6003C2C4  RSA_Z_MEM49 ldr/str u32
+  0x6003C2C8  RSA_Z_MEM50 ldr/str u32
+  0x6003C2CC  RSA_Z_MEM51 ldr/str u32
+  0x6003C2D0  RSA_Z_MEM52 ldr/str u32
+  0x6003C2D4  RSA_Z_MEM53 ldr/str u32
+  0x6003C2D8  RSA_Z_MEM54 ldr/str u32
+  0x6003C2DC  RSA_Z_MEM55 ldr/str u32
+  0x6003C2E0  RSA_Z_MEM56 ldr/str u32
+  0x6003C2E4  RSA_Z_MEM57 ldr/str u32
+  0x6003C2E8  RSA_Z_MEM58 ldr/str u32
+  0x6003C2EC  RSA_Z_MEM59 ldr/str u32
+  0x6003C2F0  RSA_Z_MEM60 ldr/str u32
+  0x6003C2F4  RSA_Z_MEM61 ldr/str u32
+  0x6003C2F8  RSA_Z_MEM62 ldr/str u32
+  0x6003C2FC  RSA_Z_MEM63 ldr/str u32
+  0x6003C300  RSA_Z_MEM64 ldr/str u32
+  0x6003C304  RSA_Z_MEM65 ldr/str u32
+  0x6003C308  RSA_Z_MEM66 ldr/str u32
+  0x6003C30C  RSA_Z_MEM67 ldr/str u32
+  0x6003C310  RSA_Z_MEM68 ldr/str u32
+  0x6003C314  RSA_Z_MEM69 ldr/str u32
+  0x6003C318  RSA_Z_MEM70 ldr/str u32
+  0x6003C31C  RSA_Z_MEM71 ldr/str u32
+  0x6003C320  RSA_Z_MEM72 ldr/str u32
+  0x6003C324  RSA_Z_MEM73 ldr/str u32
+  0x6003C328  RSA_Z_MEM74 ldr/str u32
+  0x6003C32C  RSA_Z_MEM75 ldr/str u32
+  0x6003C330  RSA_Z_MEM76 ldr/str u32
+  0x6003C334  RSA_Z_MEM77 ldr/str u32
+  0x6003C338  RSA_Z_MEM78 ldr/str u32
+  0x6003C33C  RSA_Z_MEM79 ldr/str u32
+  0x6003C340  RSA_Z_MEM80 ldr/str u32
+  0x6003C344  RSA_Z_MEM81 ldr/str u32
+  0x6003C348  RSA_Z_MEM82 ldr/str u32
+  0x6003C34C  RSA_Z_MEM83 ldr/str u32
+  0x6003C350  RSA_Z_MEM84 ldr/str u32
+  0x6003C354  RSA_Z_MEM85 ldr/str u32
+  0x6003C358  RSA_Z_MEM86 ldr/str u32
+  0x6003C35C  RSA_Z_MEM87 ldr/str u32
+  0x6003C360  RSA_Z_MEM88 ldr/str u32
+  0x6003C364  RSA_Z_MEM89 ldr/str u32
+  0x6003C368  RSA_Z_MEM90 ldr/str u32
+  0x6003C36C  RSA_Z_MEM91 ldr/str u32
+  0x6003C370  RSA_Z_MEM92 ldr/str u32
+  0x6003C374  RSA_Z_MEM93 ldr/str u32
+  0x6003C378  RSA_Z_MEM94 ldr/str u32
+  0x6003C37C  RSA_Z_MEM95 ldr/str u32
+  0x6003C400  RSA_Y_MEM0 ldr/str u32
+  0x6003C404  RSA_Y_MEM1 ldr/str u32
+  0x6003C408  RSA_Y_MEM2 ldr/str u32
+  0x6003C40C  RSA_Y_MEM3 ldr/str u32
+  0x6003C410  RSA_Y_MEM4 ldr/str u32
+  0x6003C414  RSA_Y_MEM5 ldr/str u32
+  0x6003C418  RSA_Y_MEM6 ldr/str u32
+  0x6003C41C  RSA_Y_MEM7 ldr/str u32
+  0x6003C420  RSA_Y_MEM8 ldr/str u32
+  0x6003C424  RSA_Y_MEM9 ldr/str u32
+  0x6003C428  RSA_Y_MEM10 ldr/str u32
+  0x6003C42C  RSA_Y_MEM11 ldr/str u32
+  0x6003C430  RSA_Y_MEM12 ldr/str u32
+  0x6003C434  RSA_Y_MEM13 ldr/str u32
+  0x6003C438  RSA_Y_MEM14 ldr/str u32
+  0x6003C43C  RSA_Y_MEM15 ldr/str u32
+  0x6003C440  RSA_Y_MEM16 ldr/str u32
+  0x6003C444  RSA_Y_MEM17 ldr/str u32
+  0x6003C448  RSA_Y_MEM18 ldr/str u32
+  0x6003C44C  RSA_Y_MEM19 ldr/str u32
+  0x6003C450  RSA_Y_MEM20 ldr/str u32
+  0x6003C454  RSA_Y_MEM21 ldr/str u32
+  0x6003C458  RSA_Y_MEM22 ldr/str u32
+  0x6003C45C  RSA_Y_MEM23 ldr/str u32
+  0x6003C460  RSA_Y_MEM24 ldr/str u32
+  0x6003C464  RSA_Y_MEM25 ldr/str u32
+  0x6003C468  RSA_Y_MEM26 ldr/str u32
+  0x6003C46C  RSA_Y_MEM27 ldr/str u32
+  0x6003C470  RSA_Y_MEM28 ldr/str u32
+  0x6003C474  RSA_Y_MEM29 ldr/str u32
+  0x6003C478  RSA_Y_MEM30 ldr/str u32
+  0x6003C47C  RSA_Y_MEM31 ldr/str u32
+  0x6003C480  RSA_Y_MEM32 ldr/str u32
+  0x6003C484  RSA_Y_MEM33 ldr/str u32
+  0x6003C488  RSA_Y_MEM34 ldr/str u32
+  0x6003C48C  RSA_Y_MEM35 ldr/str u32
+  0x6003C490  RSA_Y_MEM36 ldr/str u32
+  0x6003C494  RSA_Y_MEM37 ldr/str u32
+  0x6003C498  RSA_Y_MEM38 ldr/str u32
+  0x6003C49C  RSA_Y_MEM39 ldr/str u32
+  0x6003C4A0  RSA_Y_MEM40 ldr/str u32
+  0x6003C4A4  RSA_Y_MEM41 ldr/str u32
+  0x6003C4A8  RSA_Y_MEM42 ldr/str u32
+  0x6003C4AC  RSA_Y_MEM43 ldr/str u32
+  0x6003C4B0  RSA_Y_MEM44 ldr/str u32
+  0x6003C4B4  RSA_Y_MEM45 ldr/str u32
+  0x6003C4B8  RSA_Y_MEM46 ldr/str u32
+  0x6003C4BC  RSA_Y_MEM47 ldr/str u32
+  0x6003C4C0  RSA_Y_MEM48 ldr/str u32
+  0x6003C4C4  RSA_Y_MEM49 ldr/str u32
+  0x6003C4C8  RSA_Y_MEM50 ldr/str u32
+  0x6003C4CC  RSA_Y_MEM51 ldr/str u32
+  0x6003C4D0  RSA_Y_MEM52 ldr/str u32
+  0x6003C4D4  RSA_Y_MEM53 ldr/str u32
+  0x6003C4D8  RSA_Y_MEM54 ldr/str u32
+  0x6003C4DC  RSA_Y_MEM55 ldr/str u32
+  0x6003C4E0  RSA_Y_MEM56 ldr/str u32
+  0x6003C4E4  RSA_Y_MEM57 ldr/str u32
+  0x6003C4E8  RSA_Y_MEM58 ldr/str u32
+  0x6003C4EC  RSA_Y_MEM59 ldr/str u32
+  0x6003C4F0  RSA_Y_MEM60 ldr/str u32
+  0x6003C4F4  RSA_Y_MEM61 ldr/str u32
+  0x6003C4F8  RSA_Y_MEM62 ldr/str u32
+  0x6003C4FC  RSA_Y_MEM63 ldr/str u32
+  0x6003C500  RSA_Y_MEM64 ldr/str u32
+  0x6003C504  RSA_Y_MEM65 ldr/str u32
+  0x6003C508  RSA_Y_MEM66 ldr/str u32
+  0x6003C50C  RSA_Y_MEM67 ldr/str u32
+  0x6003C510  RSA_Y_MEM68 ldr/str u32
+  0x6003C514  RSA_Y_MEM69 ldr/str u32
+  0x6003C518  RSA_Y_MEM70 ldr/str u32
+  0x6003C51C  RSA_Y_MEM71 ldr/str u32
+  0x6003C520  RSA_Y_MEM72 ldr/str u32
+  0x6003C524  RSA_Y_MEM73 ldr/str u32
+  0x6003C528  RSA_Y_MEM74 ldr/str u32
+  0x6003C52C  RSA_Y_MEM75 ldr/str u32
+  0x6003C530  RSA_Y_MEM76 ldr/str u32
+  0x6003C534  RSA_Y_MEM77 ldr/str u32
+  0x6003C538  RSA_Y_MEM78 ldr/str u32
+  0x6003C53C  RSA_Y_MEM79 ldr/str u32
+  0x6003C540  RSA_Y_MEM80 ldr/str u32
+  0x6003C544  RSA_Y_MEM81 ldr/str u32
+  0x6003C548  RSA_Y_MEM82 ldr/str u32
+  0x6003C54C  RSA_Y_MEM83 ldr/str u32
+  0x6003C550  RSA_Y_MEM84 ldr/str u32
+  0x6003C554  RSA_Y_MEM85 ldr/str u32
+  0x6003C558  RSA_Y_MEM86 ldr/str u32
+  0x6003C55C  RSA_Y_MEM87 ldr/str u32
+  0x6003C560  RSA_Y_MEM88 ldr/str u32
+  0x6003C564  RSA_Y_MEM89 ldr/str u32
+  0x6003C568  RSA_Y_MEM90 ldr/str u32
+  0x6003C56C  RSA_Y_MEM91 ldr/str u32
+  0x6003C570  RSA_Y_MEM92 ldr/str u32
+  0x6003C574  RSA_Y_MEM93 ldr/str u32
+  0x6003C578  RSA_Y_MEM94 ldr/str u32
+  0x6003C57C  RSA_Y_MEM95 ldr/str u32
+  0x6003C600  RSA_X_MEM0 ldr/str u32
+  0x6003C604  RSA_X_MEM1 ldr/str u32
+  0x6003C608  RSA_X_MEM2 ldr/str u32
+  0x6003C60C  RSA_X_MEM3 ldr/str u32
+  0x6003C610  RSA_X_MEM4 ldr/str u32
+  0x6003C614  RSA_X_MEM5 ldr/str u32
+  0x6003C618  RSA_X_MEM6 ldr/str u32
+  0x6003C61C  RSA_X_MEM7 ldr/str u32
+  0x6003C620  RSA_X_MEM8 ldr/str u32
+  0x6003C624  RSA_X_MEM9 ldr/str u32
+  0x6003C628  RSA_X_MEM10 ldr/str u32
+  0x6003C62C  RSA_X_MEM11 ldr/str u32
+  0x6003C630  RSA_X_MEM12 ldr/str u32
+  0x6003C634  RSA_X_MEM13 ldr/str u32
+  0x6003C638  RSA_X_MEM14 ldr/str u32
+  0x6003C63C  RSA_X_MEM15 ldr/str u32
+  0x6003C640  RSA_X_MEM16 ldr/str u32
+  0x6003C644  RSA_X_MEM17 ldr/str u32
+  0x6003C648  RSA_X_MEM18 ldr/str u32
+  0x6003C64C  RSA_X_MEM19 ldr/str u32
+  0x6003C650  RSA_X_MEM20 ldr/str u32
+  0x6003C654  RSA_X_MEM21 ldr/str u32
+  0x6003C658  RSA_X_MEM22 ldr/str u32
+  0x6003C65C  RSA_X_MEM23 ldr/str u32
+  0x6003C660  RSA_X_MEM24 ldr/str u32
+  0x6003C664  RSA_X_MEM25 ldr/str u32
+  0x6003C668  RSA_X_MEM26 ldr/str u32
+  0x6003C66C  RSA_X_MEM27 ldr/str u32
+  0x6003C670  RSA_X_MEM28 ldr/str u32
+  0x6003C674  RSA_X_MEM29 ldr/str u32
+  0x6003C678  RSA_X_MEM30 ldr/str u32
+  0x6003C67C  RSA_X_MEM31 ldr/str u32
+  0x6003C680  RSA_X_MEM32 ldr/str u32
+  0x6003C684  RSA_X_MEM33 ldr/str u32
+  0x6003C688  RSA_X_MEM34 ldr/str u32
+  0x6003C68C  RSA_X_MEM35 ldr/str u32
+  0x6003C690  RSA_X_MEM36 ldr/str u32
+  0x6003C694  RSA_X_MEM37 ldr/str u32
+  0x6003C698  RSA_X_MEM38 ldr/str u32
+  0x6003C69C  RSA_X_MEM39 ldr/str u32
+  0x6003C6A0  RSA_X_MEM40 ldr/str u32
+  0x6003C6A4  RSA_X_MEM41 ldr/str u32
+  0x6003C6A8  RSA_X_MEM42 ldr/str u32
+  0x6003C6AC  RSA_X_MEM43 ldr/str u32
+  0x6003C6B0  RSA_X_MEM44 ldr/str u32
+  0x6003C6B4  RSA_X_MEM45 ldr/str u32
+  0x6003C6B8  RSA_X_MEM46 ldr/str u32
+  0x6003C6BC  RSA_X_MEM47 ldr/str u32
+  0x6003C6C0  RSA_X_MEM48 ldr/str u32
+  0x6003C6C4  RSA_X_MEM49 ldr/str u32
+  0x6003C6C8  RSA_X_MEM50 ldr/str u32
+  0x6003C6CC  RSA_X_MEM51 ldr/str u32
+  0x6003C6D0  RSA_X_MEM52 ldr/str u32
+  0x6003C6D4  RSA_X_MEM53 ldr/str u32
+  0x6003C6D8  RSA_X_MEM54 ldr/str u32
+  0x6003C6DC  RSA_X_MEM55 ldr/str u32
+  0x6003C6E0  RSA_X_MEM56 ldr/str u32
+  0x6003C6E4  RSA_X_MEM57 ldr/str u32
+  0x6003C6E8  RSA_X_MEM58 ldr/str u32
+  0x6003C6EC  RSA_X_MEM59 ldr/str u32
+  0x6003C6F0  RSA_X_MEM60 ldr/str u32
+  0x6003C6F4  RSA_X_MEM61 ldr/str u32
+  0x6003C6F8  RSA_X_MEM62 ldr/str u32
+  0x6003C6FC  RSA_X_MEM63 ldr/str u32
+  0x6003C700  RSA_X_MEM64 ldr/str u32
+  0x6003C704  RSA_X_MEM65 ldr/str u32
+  0x6003C708  RSA_X_MEM66 ldr/str u32
+  0x6003C70C  RSA_X_MEM67 ldr/str u32
+  0x6003C710  RSA_X_MEM68 ldr/str u32
+  0x6003C714  RSA_X_MEM69 ldr/str u32
+  0x6003C718  RSA_X_MEM70 ldr/str u32
+  0x6003C71C  RSA_X_MEM71 ldr/str u32
+  0x6003C720  RSA_X_MEM72 ldr/str u32
+  0x6003C724  RSA_X_MEM73 ldr/str u32
+  0x6003C728  RSA_X_MEM74 ldr/str u32
+  0x6003C72C  RSA_X_MEM75 ldr/str u32
+  0x6003C730  RSA_X_MEM76 ldr/str u32
+  0x6003C734  RSA_X_MEM77 ldr/str u32
+  0x6003C738  RSA_X_MEM78 ldr/str u32
+  0x6003C73C  RSA_X_MEM79 ldr/str u32
+  0x6003C740  RSA_X_MEM80 ldr/str u32
+  0x6003C744  RSA_X_MEM81 ldr/str u32
+  0x6003C748  RSA_X_MEM82 ldr/str u32
+  0x6003C74C  RSA_X_MEM83 ldr/str u32
+  0x6003C750  RSA_X_MEM84 ldr/str u32
+  0x6003C754  RSA_X_MEM85 ldr/str u32
+  0x6003C758  RSA_X_MEM86 ldr/str u32
+  0x6003C75C  RSA_X_MEM87 ldr/str u32
+  0x6003C760  RSA_X_MEM88 ldr/str u32
+  0x6003C764  RSA_X_MEM89 ldr/str u32
+  0x6003C768  RSA_X_MEM90 ldr/str u32
+  0x6003C76C  RSA_X_MEM91 ldr/str u32
+  0x6003C770  RSA_X_MEM92 ldr/str u32
+  0x6003C774  RSA_X_MEM93 ldr/str u32
+  0x6003C778  RSA_X_MEM94 ldr/str u32
+  0x6003C77C  RSA_X_MEM95 ldr/str u32
+  0x6003C800  RSA_M_PRIME ldr/str u32
+  0x6003C804  RSA_MODE ldr/str mode 0..6
+  0x6003C808  RSA_QUERY_CLEAN ldr/str query_clean 0 ro
+  0x6003C80C  RSA_SET_START_MODEXP ldr/str set_start_modexp 0 wo
+  0x6003C810  RSA_SET_START_MODMULT ldr/str set_start_modmult 0 wo
+  0x6003C814  RSA_SET_START_MULT ldr/str set_start_mult 0 wo
+  0x6003C818  RSA_QUERY_IDLE ldr/str query_idle 0 ro
+  0x6003C81C  RSA_INT_CLR ldr/str clear_interrupt 0 wo
+  0x6003C820  RSA_CONSTANT_TIME ldr/str constant_time 0
+  0x6003C824  RSA_SEARCH_ENABLE ldr/str search_enable 0
+  0x6003C828  RSA_SEARCH_POS ldr/str search_pos 0..11
+  0x6003C82C  RSA_INT_ENA ldr/str int_ena 0
+  0x6003C830  RSA_DATE ldr/str date 0..29
+  0x6003F000  DMA_INT_RAW_CH0 ldr/str in_done 0, in_suc_eof 1, in_err_eof 2, out_done 3, out_eof 4, in_dscr_err 5, out_dscr_err 6, in_dscr_empty 7, out_total_eof 8, infifo_ovf 9, infifo_udf 10, outfifo_ovf 11, outfifo_udf 12
+  0x6003F004  DMA_INT_ST_CH0 ldr/str in_done 0 ro, in_suc_eof 1 ro, in_err_eof 2 ro, out_done 3 ro, out_eof 4 ro, in_dscr_err 5 ro, out_dscr_err 6 ro, in_dscr_empty 7 ro, out_total_eof 8 ro, infifo_ovf 9 ro, infifo_udf 10 ro, outfifo_ovf 11 ro, outfifo_udf 12 ro
+  0x6003F008  DMA_INT_ENA_CH0 ldr/str in_done 0, in_suc_eof 1, in_err_eof 2, out_done 3, out_eof 4, in_dscr_err 5, out_dscr_err 6, in_dscr_empty 7, out_total_eof 8, infifo_ovf 9, infifo_udf 10, outfifo_ovf 11, outfifo_udf 12
+  0x6003F00C  DMA_INT_CLR_CH0 ldr/str in_done 0 wo, in_suc_eof 1 wo, in_err_eof 2 wo, out_done 3 wo, out_eof 4 wo, in_dscr_err 5 wo, out_dscr_err 6 wo, in_dscr_empty 7 wo, out_total_eof 8 wo, infifo_ovf 9 wo, infifo_udf 10 wo, outfifo_ovf 11 wo, outfifo_udf 12 wo
+  0x6003F010  DMA_INT_RAW_CH1 ldr/str in_done 0, in_suc_eof 1, in_err_eof 2, out_done 3, out_eof 4, in_dscr_err 5, out_dscr_err 6, in_dscr_empty 7, out_total_eof 8, infifo_ovf 9, infifo_udf 10, outfifo_ovf 11, outfifo_udf 12
+  0x6003F014  DMA_INT_ST_CH1 ldr/str in_done 0 ro, in_suc_eof 1 ro, in_err_eof 2 ro, out_done 3 ro, out_eof 4 ro, in_dscr_err 5 ro, out_dscr_err 6 ro, in_dscr_empty 7 ro, out_total_eof 8 ro, infifo_ovf 9 ro, infifo_udf 10 ro, outfifo_ovf 11 ro, outfifo_udf 12 ro
+  0x6003F018  DMA_INT_ENA_CH1 ldr/str in_done 0, in_suc_eof 1, in_err_eof 2, out_done 3, out_eof 4, in_dscr_err 5, out_dscr_err 6, in_dscr_empty 7, out_total_eof 8, infifo_ovf 9, infifo_udf 10, outfifo_ovf 11, outfifo_udf 12
+  0x6003F01C  DMA_INT_CLR_CH1 ldr/str in_done 0 wo, in_suc_eof 1 wo, in_err_eof 2 wo, out_done 3 wo, out_eof 4 wo, in_dscr_err 5 wo, out_dscr_err 6 wo, in_dscr_empty 7 wo, out_total_eof 8 wo, infifo_ovf 9 wo, infifo_udf 10 wo, outfifo_ovf 11 wo, outfifo_udf 12 wo
+  0x6003F020  DMA_INT_RAW_CH2 ldr/str in_done 0, in_suc_eof 1, in_err_eof 2, out_done 3, out_eof 4, in_dscr_err 5, out_dscr_err 6, in_dscr_empty 7, out_total_eof 8, infifo_ovf 9, infifo_udf 10, outfifo_ovf 11, outfifo_udf 12
+  0x6003F024  DMA_INT_ST_CH2 ldr/str in_done 0 ro, in_suc_eof 1 ro, in_err_eof 2 ro, out_done 3 ro, out_eof 4 ro, in_dscr_err 5 ro, out_dscr_err 6 ro, in_dscr_empty 7 ro, out_total_eof 8 ro, infifo_ovf 9 ro, infifo_udf 10 ro, outfifo_ovf 11 ro, outfifo_udf 12 ro
+  0x6003F028  DMA_INT_ENA_CH2 ldr/str in_done 0, in_suc_eof 1, in_err_eof 2, out_done 3, out_eof 4, in_dscr_err 5, out_dscr_err 6, in_dscr_empty 7, out_total_eof 8, infifo_ovf 9, infifo_udf 10, outfifo_ovf 11, outfifo_udf 12
+  0x6003F02C  DMA_INT_CLR_CH2 ldr/str in_done 0 wo, in_suc_eof 1 wo, in_err_eof 2 wo, out_done 3 wo, out_eof 4 wo, in_dscr_err 5 wo, out_dscr_err 6 wo, in_dscr_empty 7 wo, out_total_eof 8 wo, infifo_ovf 9 wo, infifo_udf 10 wo, outfifo_ovf 11 wo, outfifo_udf 12 wo
+  0x6003F040  DMA_AHB_TEST ldr/str ahb_testmode 0..2, ahb_testaddr 4..5
+  0x6003F044  DMA_MISC_CONF ldr/str ahbm_rst_inter 0, arb_pri_dis 2, clk_en 3
+  0x6003F048  DMA_DATE ldr/str u32
+  0x6003F070  DMA_IN_CONF0_CH0 ldr/str in_rst 0, in_loop_test 1, indscr_burst_en 2, in_data_burst_en 3, mem_trans_en 4
+  0x6003F074  DMA_IN_CONF1_CH0 ldr/str in_check_owner 12
+  0x6003F078  DMA_INFIFO_STATUS_CH0 ldr/str infifo_full 0 ro, infifo_empty 1 ro, infifo_cnt 2..7 ro, in_remain_under_1b 23 ro, in_remain_under_2b 24 ro, in_remain_under_3b 25 ro, in_remain_under_4b 26 ro, in_buf_hungry 27 ro
+  0x6003F07C  DMA_IN_POP_CH0 ldr/str infifo_rdata 0..11 ro, infifo_pop 12
+  0x6003F080  DMA_IN_LINK_CH0 ldr/str inlink_addr 0..19, inlink_auto_ret 20, inlink_stop 21, inlink_start 22, inlink_restart 23, inlink_park 24 ro
+  0x6003F084  DMA_IN_STATE_CH0 ldr/str inlink_dscr_addr 0..17 ro, in_dscr_state 18..19 ro, in_state 20..22 ro
+  0x6003F088  DMA_IN_SUC_EOF_DES_ADDR_CH0 ldr/str u32 ro
+  0x6003F08C  DMA_IN_ERR_EOF_DES_ADDR_CH0 ldr/str u32 ro
+  0x6003F090  DMA_IN_DSCR_CH0 ldr/str u32 ro
+  0x6003F094  DMA_IN_DSCR_BF0_CH0 ldr/str u32 ro
+  0x6003F098  DMA_IN_DSCR_BF1_CH0 ldr/str u32 ro
+  0x6003F09C  DMA_IN_PRI_CH0 ldr/str rx_pri 0..3
+  0x6003F0A0  DMA_IN_PERI_SEL_CH0 ldr/str peri_in_sel 0..5
+  0x6003F0D0  DMA_OUT_CONF0_CH0 ldr/str out_rst 0, out_loop_test 1, out_auto_wrback 2, out_eof_mode 3, outdscr_burst_en 4, out_data_burst_en 5
+  0x6003F0D4  DMA_OUT_CONF1_CH0 ldr/str out_check_owner 12
+  0x6003F0D8  DMA_OUTFIFO_STATUS_CH0 ldr/str outfifo_full 0 ro, outfifo_empty 1 ro, outfifo_cnt 2..7 ro, out_remain_under_1b 23 ro, out_remain_under_2b 24 ro, out_remain_under_3b 25 ro, out_remain_under_4b 26 ro
+  0x6003F0DC  DMA_OUT_PUSH_CH0 ldr/str outfifo_wdata 0..8, outfifo_push 9
+  0x6003F0E0  DMA_OUT_LINK_CH0 ldr/str outlink_addr 0..19, outlink_stop 20, outlink_start 21, outlink_restart 22, outlink_park 23 ro
+  0x6003F0E4  DMA_OUT_STATE_CH0 ldr/str outlink_dscr_addr 0..17 ro, out_dscr_state 18..19 ro, out_state 20..22 ro
+  0x6003F0E8  DMA_OUT_EOF_DES_ADDR_CH0 ldr/str u32 ro
+  0x6003F0EC  DMA_OUT_EOF_BFR_DES_ADDR_CH0 ldr/str u32 ro
+  0x6003F0F0  DMA_OUT_DSCR_CH0 ldr/str u32 ro
+  0x6003F0F4  DMA_OUT_DSCR_BF0_CH0 ldr/str u32 ro
+  0x6003F0F8  DMA_OUT_DSCR_BF1_CH0 ldr/str u32 ro
+  0x6003F0FC  DMA_OUT_PRI_CH0 ldr/str tx_pri 0..3
+  0x6003F100  DMA_OUT_PERI_SEL_CH0 ldr/str peri_out_sel 0..5
+  0x6003F130  DMA_IN_CONF0_CH1 ldr/str in_rst 0, in_loop_test 1, indscr_burst_en 2, in_data_burst_en 3, mem_trans_en 4
+  0x6003F134  DMA_IN_CONF1_CH1 ldr/str in_check_owner 12
+  0x6003F138  DMA_INFIFO_STATUS_CH1 ldr/str infifo_full 0 ro, infifo_empty 1 ro, infifo_cnt 2..7 ro, in_remain_under_1b 23 ro, in_remain_under_2b 24 ro, in_remain_under_3b 25 ro, in_remain_under_4b 26 ro, in_buf_hungry 27 ro
+  0x6003F13C  DMA_IN_POP_CH1 ldr/str infifo_rdata 0..11 ro, infifo_pop 12
+  0x6003F140  DMA_IN_LINK_CH1 ldr/str inlink_addr 0..19, inlink_auto_ret 20, inlink_stop 21, inlink_start 22, inlink_restart 23, inlink_park 24 ro
+  0x6003F144  DMA_IN_STATE_CH1 ldr/str inlink_dscr_addr 0..17 ro, in_dscr_state 18..19 ro, in_state 20..22 ro
+  0x6003F148  DMA_IN_SUC_EOF_DES_ADDR_CH1 ldr/str u32 ro
+  0x6003F14C  DMA_IN_ERR_EOF_DES_ADDR_CH1 ldr/str u32 ro
+  0x6003F150  DMA_IN_DSCR_CH1 ldr/str u32 ro
+  0x6003F154  DMA_IN_DSCR_BF0_CH1 ldr/str u32 ro
+  0x6003F158  DMA_IN_DSCR_BF1_CH1 ldr/str u32 ro
+  0x6003F15C  DMA_IN_PRI_CH1 ldr/str rx_pri 0..3
+  0x6003F160  DMA_IN_PERI_SEL_CH1 ldr/str peri_in_sel 0..5
+  0x6003F190  DMA_OUT_CONF0_CH1 ldr/str out_rst 0, out_loop_test 1, out_auto_wrback 2, out_eof_mode 3, outdscr_burst_en 4, out_data_burst_en 5
+  0x6003F194  DMA_OUT_CONF1_CH1 ldr/str out_check_owner 12
+  0x6003F198  DMA_OUTFIFO_STATUS_CH1 ldr/str outfifo_full 0 ro, outfifo_empty 1 ro, outfifo_cnt 2..7 ro, out_remain_under_1b 23 ro, out_remain_under_2b 24 ro, out_remain_under_3b 25 ro, out_remain_under_4b 26 ro
+  0x6003F19C  DMA_OUT_PUSH_CH1 ldr/str outfifo_wdata 0..8, outfifo_push 9
+  0x6003F1A0  DMA_OUT_LINK_CH1 ldr/str outlink_addr 0..19, outlink_stop 20, outlink_start 21, outlink_restart 22, outlink_park 23 ro
+  0x6003F1A4  DMA_OUT_STATE_CH1 ldr/str outlink_dscr_addr 0..17 ro, out_dscr_state 18..19 ro, out_state 20..22 ro
+  0x6003F1A8  DMA_OUT_EOF_DES_ADDR_CH1 ldr/str u32 ro
+  0x6003F1AC  DMA_OUT_EOF_BFR_DES_ADDR_CH1 ldr/str u32 ro
+  0x6003F1B0  DMA_OUT_DSCR_CH1 ldr/str u32 ro
+  0x6003F1B4  DMA_OUT_DSCR_BF0_CH1 ldr/str u32 ro
+  0x6003F1B8  DMA_OUT_DSCR_BF1_CH1 ldr/str u32 ro
+  0x6003F1BC  DMA_OUT_PRI_CH1 ldr/str tx_pri 0..3
+  0x6003F1C0  DMA_OUT_PERI_SEL_CH1 ldr/str peri_out_sel 0..5
+  0x6003F1F0  DMA_IN_CONF0_CH2 ldr/str in_rst 0, in_loop_test 1, indscr_burst_en 2, in_data_burst_en 3, mem_trans_en 4
+  0x6003F1F4  DMA_IN_CONF1_CH2 ldr/str in_check_owner 12
+  0x6003F1F8  DMA_INFIFO_STATUS_CH2 ldr/str infifo_full 0 ro, infifo_empty 1 ro, infifo_cnt 2..7 ro, in_remain_under_1b 23 ro, in_remain_under_2b 24 ro, in_remain_under_3b 25 ro, in_remain_under_4b 26 ro, in_buf_hungry 27 ro
+  0x6003F1FC  DMA_IN_POP_CH2 ldr/str infifo_rdata 0..11 ro, infifo_pop 12
+  0x6003F200  DMA_IN_LINK_CH2 ldr/str inlink_addr 0..19, inlink_auto_ret 20, inlink_stop 21, inlink_start 22, inlink_restart 23, inlink_park 24 ro
+  0x6003F204  DMA_IN_STATE_CH2 ldr/str inlink_dscr_addr 0..17 ro, in_dscr_state 18..19 ro, in_state 20..22 ro
+  0x6003F208  DMA_IN_SUC_EOF_DES_ADDR_CH2 ldr/str u32 ro
+  0x6003F20C  DMA_IN_ERR_EOF_DES_ADDR_CH2 ldr/str u32 ro
+  0x6003F210  DMA_IN_DSCR_CH2 ldr/str u32 ro
+  0x6003F214  DMA_IN_DSCR_BF0_CH2 ldr/str u32 ro
+  0x6003F218  DMA_IN_DSCR_BF1_CH2 ldr/str u32 ro
+  0x6003F21C  DMA_IN_PRI_CH2 ldr/str rx_pri 0..3
+  0x6003F220  DMA_IN_PERI_SEL_CH2 ldr/str peri_in_sel 0..5
+  0x6003F250  DMA_OUT_CONF0_CH2 ldr/str out_rst 0, out_loop_test 1, out_auto_wrback 2, out_eof_mode 3, outdscr_burst_en 4, out_data_burst_en 5
+  0x6003F254  DMA_OUT_CONF1_CH2 ldr/str out_check_owner 12
+  0x6003F258  DMA_OUTFIFO_STATUS_CH2 ldr/str outfifo_full 0 ro, outfifo_empty 1 ro, outfifo_cnt 2..7 ro, out_remain_under_1b 23 ro, out_remain_under_2b 24 ro, out_remain_under_3b 25 ro, out_remain_under_4b 26 ro
+  0x6003F25C  DMA_OUT_PUSH_CH2 ldr/str outfifo_wdata 0..8, outfifo_push 9
+  0x6003F260  DMA_OUT_LINK_CH2 ldr/str outlink_addr 0..19, outlink_stop 20, outlink_start 21, outlink_restart 22, outlink_park 23 ro
+  0x6003F264  DMA_OUT_STATE_CH2 ldr/str outlink_dscr_addr 0..17 ro, out_dscr_state 18..19 ro, out_state 20..22 ro
+  0x6003F268  DMA_OUT_EOF_DES_ADDR_CH2 ldr/str u32 ro
+  0x6003F26C  DMA_OUT_EOF_BFR_DES_ADDR_CH2 ldr/str u32 ro
+  0x6003F270  DMA_OUT_DSCR_CH2 ldr/str u32 ro
+  0x6003F274  DMA_OUT_DSCR_BF0_CH2 ldr/str u32 ro
+  0x6003F278  DMA_OUT_DSCR_BF1_CH2 ldr/str u32 ro
+  0x6003F27C  DMA_OUT_PRI_CH2 ldr/str tx_pri 0..3
+  0x6003F280  DMA_OUT_PERI_SEL_CH2 ldr/str peri_out_sel 0..5
+  0x60043000  USB_DEVICE_EP1 ldr/str rdwr_byte 0..7
+  0x60043004  USB_DEVICE_EP1_CONF ldr/str wr_done 0 wo, serial_in_ep_data_free 1 ro, serial_out_ep_data_avail 2 ro
+  0x60043008  USB_DEVICE_INT_RAW ldr/str jtag_in_flush_int_raw 0, sof_int_raw 1, serial_out_recv_pkt_int_raw 2, serial_in_empty_int_raw 3, pid_err_int_raw 4, crc5_err_int_raw 5, crc16_err_int_raw 6, stuff_err_int_raw 7, in_token_rec_in_ep1_int_raw 8, usb_bus_reset_int_raw 9, out_ep1_zero_payload_int_raw 10, out_ep2_zero_payload_int_raw 11
+  0x6004300C  USB_DEVICE_INT_ST ldr/str jtag_in_flush_int_st 0 ro, sof_int_st 1 ro, serial_out_recv_pkt_int_st 2 ro, serial_in_empty_int_st 3 ro, pid_err_int_st 4 ro, crc5_err_int_st 5 ro, crc16_err_int_st 6 ro, stuff_err_int_st 7 ro, in_token_rec_in_ep1_int_st 8 ro, usb_bus_reset_int_st 9 ro, out_ep1_zero_payload_int_st 10 ro, out_ep2_zero_payload_int_st 11 ro
+  0x60043010  USB_DEVICE_INT_ENA ldr/str jtag_in_flush_int_ena 0, sof_int_ena 1, serial_out_recv_pkt_int_ena 2, serial_in_empty_int_ena 3, pid_err_int_ena 4, crc5_err_int_ena 5, crc16_err_int_ena 6, stuff_err_int_ena 7, in_token_rec_in_ep1_int_ena 8, usb_bus_reset_int_ena 9, out_ep1_zero_payload_int_ena 10, out_ep2_zero_payload_int_ena 11
+  0x60043014  USB_DEVICE_INT_CLR ldr/str jtag_in_flush_int_clr 0 wo, sof_int_clr 1 wo, serial_out_recv_pkt_int_clr 2 wo, serial_in_empty_int_clr 3 wo, pid_err_int_clr 4 wo, crc5_err_int_clr 5 wo, crc16_err_int_clr 6 wo, stuff_err_int_clr 7 wo, in_token_rec_in_ep1_int_clr 8 wo, usb_bus_reset_int_clr 9 wo, out_ep1_zero_payload_int_clr 10 wo, out_ep2_zero_payload_int_clr 11 wo
+  0x60043018  USB_DEVICE_CONF0 ldr/str phy_sel 0, exchg_pins_override 1, exchg_pins 2, vrefh 3..4, vrefl 5..6, vref_override 7, pad_pull_override 8, dp_pullup 9, dp_pulldown 10, dm_pullup 11, dm_pulldown 12, pullup_value 13, usb_pad_enable 14
+  0x6004301C  USB_DEVICE_TEST ldr/str enable 0, usb_oe 1, tx_dp 2, tx_dm 3
+  0x60043020  USB_DEVICE_JFIFO_ST ldr/str in_fifo_cnt 0..1 ro, in_fifo_empty 2 ro, in_fifo_full 3 ro, out_fifo_cnt 4..5 ro, out_fifo_empty 6 ro, out_fifo_full 7 ro, in_fifo_reset 8, out_fifo_reset 9
+  0x60043024  USB_DEVICE_FRAM_NUM ldr/str sof_frame_index 0..10 ro
+  0x60043028  USB_DEVICE_IN_EP0_ST ldr/str in_ep0_state 0..1 ro, in_ep0_wr_addr 2..8 ro, in_ep0_rd_addr 9..15 ro
+  0x6004302C  USB_DEVICE_IN_EP1_ST ldr/str in_ep1_state 0..1 ro, in_ep1_wr_addr 2..8 ro, in_ep1_rd_addr 9..15 ro
+  0x60043030  USB_DEVICE_IN_EP2_ST ldr/str in_ep2_state 0..1 ro, in_ep2_wr_addr 2..8 ro, in_ep2_rd_addr 9..15 ro
+  0x60043034  USB_DEVICE_IN_EP3_ST ldr/str in_ep3_state 0..1 ro, in_ep3_wr_addr 2..8 ro, in_ep3_rd_addr 9..15 ro
+  0x60043038  USB_DEVICE_OUT_EP0_ST ldr/str out_ep0_state 0..1 ro, out_ep0_wr_addr 2..8 ro, out_ep0_rd_addr 9..15 ro
+  0x6004303C  USB_DEVICE_OUT_EP1_ST ldr/str out_ep1_state 0..1 ro, out_ep1_wr_addr 2..8 ro, out_ep1_rd_addr 9..15 ro, out_ep1_rec_data_cnt 16..22 ro
+  0x60043040  USB_DEVICE_OUT_EP2_ST ldr/str out_ep2_state 0..1 ro, out_ep2_wr_addr 2..8 ro, out_ep2_rd_addr 9..15 ro
+  0x60043044  USB_DEVICE_MISC_CONF ldr/str clk_en 0
+  0x60043048  USB_DEVICE_MEM_CONF ldr/str usb_mem_pd 0, usb_mem_clk_en 1
+  0x60043080  USB_DEVICE_DATE ldr/str u32
+  0x600C0000  SYSTEM_CPU_PERI_CLK_EN ldr/str clk_en_assist_debug 6, clk_en_dedicated_gpio 7
+  0x600C0004  SYSTEM_CPU_PERI_RST_EN ldr/str rst_en_assist_debug 6, rst_en_dedicated_gpio 7
+  0x600C0008  SYSTEM_CPU_PER_CONF ldr/str cpuperiod_sel 0..1, pll_freq_sel 2, cpu_wait_mode_force_on 3, cpu_waiti_delay_num 4..7
+  0x600C000C  SYSTEM_MEM_PD_MASK ldr/str lslp_mem_pd_mask 0
+  0x600C0010  SYSTEM_PERIP_CLK_EN0 ldr/str timers_clk_en 0, spi01_clk_en 1, uart_clk_en 2, wdg_clk_en 3, i2s0_clk_en 4, uart1_clk_en 5, spi2_clk_en 6, i2c_ext0_clk_en 7, uhci0_clk_en 8, rmt_clk_en 9, pcnt_clk_en 10, ledc_clk_en 11, uhci1_clk_en 12, timergroup_clk_en 13, efuse_clk_en 14, timergroup1_clk_en 15, spi3_clk_en 16, pwm0_clk_en 17, ext1_clk_en 18, twai_clk_en 19, pwm1_clk_en 20, i2s1_clk_en 21, spi2_dma_clk_en 22, usb_device_clk_en 23, uart_mem_clk_en 24, pwm2_clk_en 25, pwm3_clk_en 26, spi3_dma_clk_en 27, apb_saradc_clk_en 28, systimer_clk_en 29, adc2_arb_clk_en 30, spi4_clk_en 31
+  0x600C0014  SYSTEM_PERIP_CLK_EN1 ldr/str crypto_aes_clk_en 1, crypto_sha_clk_en 2, crypto_rsa_clk_en 3, crypto_ds_clk_en 4, crypto_hmac_clk_en 5, dma_clk_en 6, sdio_host_clk_en 7, lcd_cam_clk_en 8, uart2_clk_en 9, tsens_clk_en 10
+  0x600C0018  SYSTEM_PERIP_RST_EN0 ldr/str timers_rst 0, spi01_rst 1, uart_rst 2, wdg_rst 3, i2s0_rst 4, uart1_rst 5, spi2_rst 6, i2c_ext0_rst 7, uhci0_rst 8, rmt_rst 9, pcnt_rst 10, ledc_rst 11, uhci1_rst 12, timergroup_rst 13, efuse_rst 14, timergroup1_rst 15, spi3_rst 16, pwm0_rst 17, ext1_rst 18, twai_rst 19, pwm1_rst 20, i2s1_rst 21, spi2_dma_rst 22, usb_device_rst 23, uart_mem_rst 24, pwm2_rst 25, pwm3_rst 26, spi3_dma_rst 27, apb_saradc_rst 28, systimer_rst 29, adc2_arb_rst 30, spi4_rst 31
+  0x600C001C  SYSTEM_PERIP_RST_EN1 ldr/str crypto_aes_rst 1, crypto_sha_rst 2, crypto_rsa_rst 3, crypto_ds_rst 4, crypto_hmac_rst 5, dma_rst 6, sdio_host_rst 7, lcd_cam_rst 8, uart2_rst 9, tsens_rst 10
+  0x600C0020  SYSTEM_BT_LPCK_DIV_INT ldr/str bt_lpck_div_num 0..11
+  0x600C0024  SYSTEM_BT_LPCK_DIV_FRAC ldr/str bt_lpck_div_b 0..11, bt_lpck_div_a 12..23, lpclk_sel_rtc_slow 24, lpclk_sel_8m 25, lpclk_sel_xtal 26, lpclk_sel_xtal32k 27, lpclk_rtc_en 28
+  0x600C0028  SYSTEM_CPU_INTR_FROM_CPU_0 ldr/str cpu_intr_from_cpu_0 0
+  0x600C002C  SYSTEM_CPU_INTR_FROM_CPU_1 ldr/str cpu_intr_from_cpu_1 0
+  0x600C0030  SYSTEM_CPU_INTR_FROM_CPU_2 ldr/str cpu_intr_from_cpu_2 0
+  0x600C0034  SYSTEM_CPU_INTR_FROM_CPU_3 ldr/str cpu_intr_from_cpu_3 0
+  0x600C0038  SYSTEM_RSA_PD_CTRL ldr/str rsa_mem_pd 0, rsa_mem_force_pu 1, rsa_mem_force_pd 2
+  0x600C003C  SYSTEM_EDMA_CTRL ldr/str edma_clk_on 0, edma_reset 1
+  0x600C0040  SYSTEM_CACHE_CONTROL ldr/str icache_clk_on 0, icache_reset 1, dcache_clk_on 2, dcache_reset 3
+  0x600C0044  SYSTEM_EXTERNAL_DEVICE_ENCRYPT_DECRYPT_CONTROL ldr/str enable_spi_manual_encrypt 0, enable_download_db_encrypt 1, enable_download_g0cb_decrypt 2, enable_download_manual_encrypt 3
+  0x600C0048  SYSTEM_RTC_FASTMEM_CONFIG ldr/str rtc_mem_crc_start 8, rtc_mem_crc_addr 9..19, rtc_mem_crc_len 20..30, rtc_mem_crc_finish 31 ro
+  0x600C004C  SYSTEM_RTC_FASTMEM_CRC ldr/str u32 ro
+  0x600C0050  SYSTEM_REDUNDANT_ECO_CTRL ldr/str redundant_eco_drive 0, redundant_eco_result 1 ro
+  0x600C0054  SYSTEM_CLOCK_GATE ldr/str clk_en 0
+  0x600C0058  SYSTEM_SYSCLK_CONF ldr/str pre_div_cnt 0..9, soc_clk_sel 10..11, clk_xtal_freq 12..18 ro, clk_div_en 19 ro
+  0x600C005C  SYSTEM_MEM_PVT ldr/str mem_path_len 0..3, mem_err_cnt_clr 4 wo, monitor_en 5, mem_timing_err_cnt 6..21 ro, mem_vt_sel 22..23
+  0x600C0060  SYSTEM_COMB_PVT_LVT_CONF ldr/str comb_path_len_lvt 0..4, comb_err_cnt_clr_lvt 5 wo, comb_pvt_monitor_en_lvt 6
+  0x600C0064  SYSTEM_COMB_PVT_NVT_CONF ldr/str comb_path_len_nvt 0..4, comb_err_cnt_clr_nvt 5 wo, comb_pvt_monitor_en_nvt 6
+  0x600C0068  SYSTEM_COMB_PVT_HVT_CONF ldr/str comb_path_len_hvt 0..4, comb_err_cnt_clr_hvt 5 wo, comb_pvt_monitor_en_hvt 6
+  0x600C006C  SYSTEM_COMB_PVT_ERR_LVT_SITE0 ldr/str comb_timing_err_cnt_lvt_site0 0..15 ro
+  0x600C0070  SYSTEM_COMB_PVT_ERR_NVT_SITE0 ldr/str comb_timing_err_cnt_nvt_site0 0..15 ro
+  0x600C0074  SYSTEM_COMB_PVT_ERR_HVT_SITE0 ldr/str comb_timing_err_cnt_hvt_site0 0..15 ro
+  0x600C0078  SYSTEM_COMB_PVT_ERR_LVT_SITE1 ldr/str comb_timing_err_cnt_lvt_site1 0..15 ro
+  0x600C007C  SYSTEM_COMB_PVT_ERR_NVT_SITE1 ldr/str comb_timing_err_cnt_nvt_site1 0..15 ro
+  0x600C0080  SYSTEM_COMB_PVT_ERR_HVT_SITE1 ldr/str comb_timing_err_cnt_hvt_site1 0..15 ro
+  0x600C0084  SYSTEM_COMB_PVT_ERR_LVT_SITE2 ldr/str comb_timing_err_cnt_lvt_site2 0..15 ro
+  0x600C0088  SYSTEM_COMB_PVT_ERR_NVT_SITE2 ldr/str comb_timing_err_cnt_nvt_site2 0..15 ro
+  0x600C008C  SYSTEM_COMB_PVT_ERR_HVT_SITE2 ldr/str comb_timing_err_cnt_hvt_site2 0..15 ro
+  0x600C0090  SYSTEM_COMB_PVT_ERR_LVT_SITE3 ldr/str comb_timing_err_cnt_lvt_site3 0..15 ro
+  0x600C0094  SYSTEM_COMB_PVT_ERR_NVT_SITE3 ldr/str comb_timing_err_cnt_nvt_site3 0..15 ro
+  0x600C0098  SYSTEM_COMB_PVT_ERR_HVT_SITE3 ldr/str comb_timing_err_cnt_hvt_site3 0..15 ro
+  0x600C0FFC  SYSTEM_SYSTEM_REG_DATE ldr/str system_reg_date 0..27
+  0x600C2000  INTERRUPT_CORE0_MAC_INTR_MAP ldr/str mac_intr_map 0..4
+  0x600C2004  INTERRUPT_CORE0_MAC_NMI_MAP ldr/str mac_nmi_map 0..4
+  0x600C2008  INTERRUPT_CORE0_PWR_INTR_MAP ldr/str pwr_intr_map 0..4
+  0x600C200C  INTERRUPT_CORE0_BB_INT_MAP ldr/str bb_int_map 0..4
+  0x600C2010  INTERRUPT_CORE0_BT_MAC_INT_MAP ldr/str bt_mac_int_map 0..4
+  0x600C2014  INTERRUPT_CORE0_BT_BB_INT_MAP ldr/str bt_bb_int_map 0..4
+  0x600C2018  INTERRUPT_CORE0_BT_BB_NMI_MAP ldr/str bt_bb_nmi_map 0..4
+  0x600C201C  INTERRUPT_CORE0_RWBT_IRQ_MAP ldr/str rwbt_irq_map 0..4
+  0x600C2020  INTERRUPT_CORE0_RWBLE_IRQ_MAP ldr/str rwble_irq_map 0..4
+  0x600C2024  INTERRUPT_CORE0_RWBT_NMI_MAP ldr/str rwbt_nmi_map 0..4
+  0x600C2028  INTERRUPT_CORE0_RWBLE_NMI_MAP ldr/str rwble_nmi_map 0..4
+  0x600C202C  INTERRUPT_CORE0_I2C_MST_INT_MAP ldr/str i2c_mst_int_map 0..4
+  0x600C2030  INTERRUPT_CORE0_SLC0_INTR_MAP ldr/str slc0_intr_map 0..4
+  0x600C2034  INTERRUPT_CORE0_SLC1_INTR_MAP ldr/str slc1_intr_map 0..4
+  0x600C2038  INTERRUPT_CORE0_APB_CTRL_INTR_MAP ldr/str apb_ctrl_intr_map 0..4
+  0x600C203C  INTERRUPT_CORE0_UHCI0_INTR_MAP ldr/str uhci0_intr_map 0..4
+  0x600C2040  INTERRUPT_CORE0_GPIO_INTERRUPT_PRO_MAP ldr/str gpio_interrupt_pro_map 0..4
+  0x600C2044  INTERRUPT_CORE0_GPIO_INTERRUPT_PRO_NMI_MAP ldr/str gpio_interrupt_pro_nmi_map 0..4
+  0x600C2048  INTERRUPT_CORE0_SPI_INTR_1_MAP ldr/str spi_intr_1_map 0..4
+  0x600C204C  INTERRUPT_CORE0_SPI_INTR_2_MAP ldr/str spi_intr_2_map 0..4
+  0x600C2050  INTERRUPT_CORE0_I2S1_INT_MAP ldr/str i2s1_int_map 0..4
+  0x600C2054  INTERRUPT_CORE0_UART_INTR_MAP ldr/str uart_intr_map 0..4
+  0x600C2058  INTERRUPT_CORE0_UART1_INTR_MAP ldr/str uart1_intr_map 0..4
+  0x600C205C  INTERRUPT_CORE0_LEDC_INT_MAP ldr/str ledc_int_map 0..4
+  0x600C2060  INTERRUPT_CORE0_EFUSE_INT_MAP ldr/str efuse_int_map 0..4
+  0x600C2064  INTERRUPT_CORE0_CAN_INT_MAP ldr/str can_int_map 0..4
+  0x600C2068  INTERRUPT_CORE0_USB_INTR_MAP ldr/str usb_intr_map 0..4
+  0x600C206C  INTERRUPT_CORE0_RTC_CORE_INTR_MAP ldr/str rtc_core_intr_map 0..4
+  0x600C2070  INTERRUPT_CORE0_RMT_INTR_MAP ldr/str rmt_intr_map 0..4
+  0x600C2074  INTERRUPT_CORE0_I2C_EXT0_INTR_MAP ldr/str i2c_ext0_intr_map 0..4
+  0x600C2078  INTERRUPT_CORE0_TIMER_INT1_MAP ldr/str timer_int1_map 0..4
+  0x600C207C  INTERRUPT_CORE0_TIMER_INT2_MAP ldr/str timer_int2_map 0..4
+  0x600C2080  INTERRUPT_CORE0_TG_T0_INT_MAP ldr/str tg_t0_int_map 0..4
+  0x600C2084  INTERRUPT_CORE0_TG_WDT_INT_MAP ldr/str tg_wdt_int_map 0..4
+  0x600C2088  INTERRUPT_CORE0_TG1_T0_INT_MAP ldr/str tg1_t0_int_map 0..4
+  0x600C208C  INTERRUPT_CORE0_TG1_WDT_INT_MAP ldr/str tg1_wdt_int_map 0..4
+  0x600C2090  INTERRUPT_CORE0_CACHE_IA_INT_MAP ldr/str cache_ia_int_map 0..4
+  0x600C2094  INTERRUPT_CORE0_SYSTIMER_TARGET0_INT_MAP ldr/str systimer_target0_int_map 0..4
+  0x600C2098  INTERRUPT_CORE0_SYSTIMER_TARGET1_INT_MAP ldr/str systimer_target1_int_map 0..4
+  0x600C209C  INTERRUPT_CORE0_SYSTIMER_TARGET2_INT_MAP ldr/str systimer_target2_int_map 0..4
+  0x600C20A0  INTERRUPT_CORE0_SPI_MEM_REJECT_INTR_MAP ldr/str spi_mem_reject_intr_map 0..4
+  0x600C20A4  INTERRUPT_CORE0_ICACHE_PRELOAD_INT_MAP ldr/str icache_preload_int_map 0..4
+  0x600C20A8  INTERRUPT_CORE0_ICACHE_SYNC_INT_MAP ldr/str icache_sync_int_map 0..4
+  0x600C20AC  INTERRUPT_CORE0_APB_ADC_INT_MAP ldr/str apb_adc_int_map 0..4
+  0x600C20B0  INTERRUPT_CORE0_DMA_CH0_INT_MAP ldr/str dma_ch0_int_map 0..4
+  0x600C20B4  INTERRUPT_CORE0_DMA_CH1_INT_MAP ldr/str dma_ch1_int_map 0..4
+  0x600C20B8  INTERRUPT_CORE0_DMA_CH2_INT_MAP ldr/str dma_ch2_int_map 0..4
+  0x600C20BC  INTERRUPT_CORE0_RSA_INT_MAP ldr/str rsa_int_map 0..4
+  0x600C20C0  INTERRUPT_CORE0_AES_INT_MAP ldr/str aes_int_map 0..4
+  0x600C20C4  INTERRUPT_CORE0_SHA_INT_MAP ldr/str sha_int_map 0..4
+  0x600C20C8  INTERRUPT_CORE0_CPU_INTR_FROM_CPU_0_MAP ldr/str cpu_intr_from_cpu_0_map 0..4
+  0x600C20CC  INTERRUPT_CORE0_CPU_INTR_FROM_CPU_1_MAP ldr/str cpu_intr_from_cpu_1_map 0..4
+  0x600C20D0  INTERRUPT_CORE0_CPU_INTR_FROM_CPU_2_MAP ldr/str cpu_intr_from_cpu_2_map 0..4
+  0x600C20D4  INTERRUPT_CORE0_CPU_INTR_FROM_CPU_3_MAP ldr/str cpu_intr_from_cpu_3_map 0..4
+  0x600C20D8  INTERRUPT_CORE0_ASSIST_DEBUG_INTR_MAP ldr/str assist_debug_intr_map 0..4
+  0x600C20DC  INTERRUPT_CORE0_DMA_APBPERI_PMS_MONITOR_VIOLATE_INTR_MAP ldr/str dma_apbperi_pms_monitor_violate_intr_map 0..4
+  0x600C20E0  INTERRUPT_CORE0_CORE_0_IRAM0_PMS_MONITOR_VIOLATE_INTR_MAP ldr/str core_0_iram0_pms_monitor_violate_intr_map 0..4
+  0x600C20E4  INTERRUPT_CORE0_CORE_0_DRAM0_PMS_MONITOR_VIOLATE_INTR_MAP ldr/str core_0_dram0_pms_monitor_violate_intr_map 0..4
+  0x600C20E8  INTERRUPT_CORE0_CORE_0_PIF_PMS_MONITOR_VIOLATE_INTR_MAP ldr/str core_0_pif_pms_monitor_violate_intr_map 0..4
+  0x600C20EC  INTERRUPT_CORE0_CORE_0_PIF_PMS_MONITOR_VIOLATE_SIZE_INTR_MAP ldr/str core_0_pif_pms_monitor_violate_size_intr_map 0..4
+  0x600C20F0  INTERRUPT_CORE0_BACKUP_PMS_VIOLATE_INTR_MAP ldr/str backup_pms_violate_intr_map 0..4
+  0x600C20F4  INTERRUPT_CORE0_CACHE_CORE0_ACS_INT_MAP ldr/str cache_core0_acs_int_map 0..4
+  0x600C20F8  INTERRUPT_CORE0_INTR_STATUS_REG_0 ldr/str u32 ro
+  0x600C20FC  INTERRUPT_CORE0_INTR_STATUS_REG_1 ldr/str u32 ro
+  0x600C2100  INTERRUPT_CORE0_CLOCK_GATE ldr/str reg_clk_en 0
+  0x600C2104  INTERRUPT_CORE0_CPU_INT_ENABLE ldr/str u32
+  0x600C2108  INTERRUPT_CORE0_CPU_INT_TYPE ldr/str u32
+  0x600C210C  INTERRUPT_CORE0_CPU_INT_CLEAR ldr/str u32
+  0x600C2110  INTERRUPT_CORE0_CPU_INT_EIP_STATUS ldr/str u32 ro
+  0x600C2114  INTERRUPT_CORE0_CPU_INT_PRI_0 ldr/str cpu_pri_0_map 0..3
+  0x600C2118  INTERRUPT_CORE0_CPU_INT_PRI_1 ldr/str cpu_pri_1_map 0..3
+  0x600C211C  INTERRUPT_CORE0_CPU_INT_PRI_2 ldr/str cpu_pri_2_map 0..3
+  0x600C2120  INTERRUPT_CORE0_CPU_INT_PRI_3 ldr/str cpu_pri_3_map 0..3
+  0x600C2124  INTERRUPT_CORE0_CPU_INT_PRI_4 ldr/str cpu_pri_4_map 0..3
+  0x600C2128  INTERRUPT_CORE0_CPU_INT_PRI_5 ldr/str cpu_pri_5_map 0..3
+  0x600C212C  INTERRUPT_CORE0_CPU_INT_PRI_6 ldr/str cpu_pri_6_map 0..3
+  0x600C2130  INTERRUPT_CORE0_CPU_INT_PRI_7 ldr/str cpu_pri_7_map 0..3
+  0x600C2134  INTERRUPT_CORE0_CPU_INT_PRI_8 ldr/str cpu_pri_8_map 0..3
+  0x600C2138  INTERRUPT_CORE0_CPU_INT_PRI_9 ldr/str cpu_pri_9_map 0..3
+  0x600C213C  INTERRUPT_CORE0_CPU_INT_PRI_10 ldr/str cpu_pri_10_map 0..3
+  0x600C2140  INTERRUPT_CORE0_CPU_INT_PRI_11 ldr/str cpu_pri_11_map 0..3
+  0x600C2144  INTERRUPT_CORE0_CPU_INT_PRI_12 ldr/str cpu_pri_12_map 0..3
+  0x600C2148  INTERRUPT_CORE0_CPU_INT_PRI_13 ldr/str cpu_pri_13_map 0..3
+  0x600C214C  INTERRUPT_CORE0_CPU_INT_PRI_14 ldr/str cpu_pri_14_map 0..3
+  0x600C2150  INTERRUPT_CORE0_CPU_INT_PRI_15 ldr/str cpu_pri_15_map 0..3
+  0x600C2154  INTERRUPT_CORE0_CPU_INT_PRI_16 ldr/str cpu_pri_16_map 0..3
+  0x600C2158  INTERRUPT_CORE0_CPU_INT_PRI_17 ldr/str cpu_pri_17_map 0..3
+  0x600C215C  INTERRUPT_CORE0_CPU_INT_PRI_18 ldr/str cpu_pri_18_map 0..3
+  0x600C2160  INTERRUPT_CORE0_CPU_INT_PRI_19 ldr/str cpu_pri_19_map 0..3
+  0x600C2164  INTERRUPT_CORE0_CPU_INT_PRI_20 ldr/str cpu_pri_20_map 0..3
+  0x600C2168  INTERRUPT_CORE0_CPU_INT_PRI_21 ldr/str cpu_pri_21_map 0..3
+  0x600C216C  INTERRUPT_CORE0_CPU_INT_PRI_22 ldr/str cpu_pri_22_map 0..3
+  0x600C2170  INTERRUPT_CORE0_CPU_INT_PRI_23 ldr/str cpu_pri_23_map 0..3
+  0x600C2174  INTERRUPT_CORE0_CPU_INT_PRI_24 ldr/str cpu_pri_24_map 0..3
+  0x600C2178  INTERRUPT_CORE0_CPU_INT_PRI_25 ldr/str cpu_pri_25_map 0..3
+  0x600C217C  INTERRUPT_CORE0_CPU_INT_PRI_26 ldr/str cpu_pri_26_map 0..3
+  0x600C2180  INTERRUPT_CORE0_CPU_INT_PRI_27 ldr/str cpu_pri_27_map 0..3
+  0x600C2184  INTERRUPT_CORE0_CPU_INT_PRI_28 ldr/str cpu_pri_28_map 0..3
+  0x600C2188  INTERRUPT_CORE0_CPU_INT_PRI_29 ldr/str cpu_pri_29_map 0..3
+  0x600C218C  INTERRUPT_CORE0_CPU_INT_PRI_30 ldr/str cpu_pri_30_map 0..3
+  0x600C2190  INTERRUPT_CORE0_CPU_INT_PRI_31 ldr/str cpu_pri_31_map 0..3
+  0x600C2194  INTERRUPT_CORE0_CPU_INT_THRESH ldr/str cpu_int_thresh 0..3
+  0x600C27FC  INTERRUPT_CORE0_INTERRUPT_REG_DATE ldr/str interrupt_reg_date 0..27
+  0x600C4000  EXTMEM_ICACHE_CTRL ldr/str icache_enable 0
+  0x600C4004  EXTMEM_ICACHE_CTRL1 ldr/str icache_shut_ibus 0, icache_shut_dbus 1
+  0x600C4008  EXTMEM_ICACHE_TAG_POWER_CTRL ldr/str icache_tag_mem_force_on 0, icache_tag_mem_force_pd 1, icache_tag_mem_force_pu 2
+  0x600C400C  EXTMEM_ICACHE_PRELOCK_CTRL ldr/str icache_prelock_sct0_en 0, icache_prelock_sct1_en 1
+  0x600C4010  EXTMEM_ICACHE_PRELOCK_SCT0_ADDR ldr/str u32
+  0x600C4014  EXTMEM_ICACHE_PRELOCK_SCT1_ADDR ldr/str u32
+  0x600C4018  EXTMEM_ICACHE_PRELOCK_SCT_SIZE ldr/str icache_prelock_sct1_size 0..15, icache_prelock_sct0_size 16..31
+  0x600C401C  EXTMEM_ICACHE_LOCK_CTRL ldr/str icache_lock_ena 0, icache_unlock_ena 1, icache_lock_done 2 ro
+  0x600C4020  EXTMEM_ICACHE_LOCK_ADDR ldr/str u32
+  0x600C4024  EXTMEM_ICACHE_LOCK_SIZE ldr/str icache_lock_size 0..15
+  0x600C4028  EXTMEM_ICACHE_SYNC_CTRL ldr/str icache_invalidate_ena 0, icache_sync_done 1 ro
+  0x600C402C  EXTMEM_ICACHE_SYNC_ADDR ldr/str u32
+  0x600C4030  EXTMEM_ICACHE_SYNC_SIZE ldr/str icache_sync_size 0..22
+  0x600C4034  EXTMEM_ICACHE_PRELOAD_CTRL ldr/str icache_preload_ena 0, icache_preload_done 1 ro, icache_preload_order 2
+  0x600C4038  EXTMEM_ICACHE_PRELOAD_ADDR ldr/str u32
+  0x600C403C  EXTMEM_ICACHE_PRELOAD_SIZE ldr/str icache_preload_size 0..15
+  0x600C4040  EXTMEM_ICACHE_AUTOLOAD_CTRL ldr/str icache_autoload_sct0_ena 0, icache_autoload_sct1_ena 1, icache_autoload_ena 2, icache_autoload_done 3 ro, icache_autoload_order 4, icache_autoload_rqst 5..6
+  0x600C4044  EXTMEM_ICACHE_AUTOLOAD_SCT0_ADDR ldr/str u32
+  0x600C4048  EXTMEM_ICACHE_AUTOLOAD_SCT0_SIZE ldr/str icache_autoload_sct0_size 0..26
+  0x600C404C  EXTMEM_ICACHE_AUTOLOAD_SCT1_ADDR ldr/str u32
+  0x600C4050  EXTMEM_ICACHE_AUTOLOAD_SCT1_SIZE ldr/str icache_autoload_sct1_size 0..26
+  0x600C4054  EXTMEM_IBUS_TO_FLASH_START_VADDR ldr/str u32
+  0x600C4058  EXTMEM_IBUS_TO_FLASH_END_VADDR ldr/str u32
+  0x600C405C  EXTMEM_DBUS_TO_FLASH_START_VADDR ldr/str u32
+  0x600C4060  EXTMEM_DBUS_TO_FLASH_END_VADDR ldr/str u32
+  0x600C4064  EXTMEM_CACHE_ACS_CNT_CLR ldr/str ibus_acs_cnt_clr 0 wo, dbus_acs_cnt_clr 1 wo
+  0x600C4068  EXTMEM_IBUS_ACS_MISS_CNT ldr/str u32 ro
+  0x600C406C  EXTMEM_IBUS_ACS_CNT ldr/str u32 ro
+  0x600C4070  EXTMEM_DBUS_ACS_FLASH_MISS_CNT ldr/str u32 ro
+  0x600C4074  EXTMEM_DBUS_ACS_CNT ldr/str u32 ro
+  0x600C4078  EXTMEM_CACHE_ILG_INT_ENA ldr/str icache_sync_op_fault_int_ena 0, icache_preload_op_fault_int_ena 1, mmu_entry_fault_int_ena 5, ibus_cnt_ovf_int_ena 7, dbus_cnt_ovf_int_ena 8
+  0x600C407C  EXTMEM_CACHE_ILG_INT_CLR ldr/str icache_sync_op_fault_int_clr 0 wo, icache_preload_op_fault_int_clr 1 wo, mmu_entry_fault_int_clr 5 wo, ibus_cnt_ovf_int_clr 7 wo, dbus_cnt_ovf_int_clr 8 wo
+  0x600C4080  EXTMEM_CACHE_ILG_INT_ST ldr/str icache_sync_op_fault_st 0 ro, icache_preload_op_fault_st 1 ro, mmu_entry_fault_st 5 ro, ibus_acs_cnt_ovf_st 7 ro, ibus_acs_miss_cnt_ovf_st 8 ro, dbus_acs_cnt_ovf_st 9 ro, dbus_acs_flash_miss_cnt_ovf_st 10 ro
+  0x600C4084  EXTMEM_CORE0_ACS_CACHE_INT_ENA ldr/str core0_ibus_acs_msk_ic_int_ena 0, core0_ibus_wr_ic_int_ena 1, core0_ibus_reject_int_ena 2, core0_dbus_acs_msk_ic_int_ena 3, core0_dbus_reject_int_ena 4, core0_dbus_wr_ic_int_ena 5
+  0x600C4088  EXTMEM_CORE0_ACS_CACHE_INT_CLR ldr/str core0_ibus_acs_msk_ic_int_clr 0 wo, core0_ibus_wr_ic_int_clr 1 wo, core0_ibus_reject_int_clr 2 wo, core0_dbus_acs_msk_ic_int_clr 3 wo, core0_dbus_reject_int_clr 4 wo, core0_dbus_wr_ic_int_clr 5 wo
+  0x600C408C  EXTMEM_CORE0_ACS_CACHE_INT_ST ldr/str core0_ibus_acs_msk_icache_st 0 ro, core0_ibus_wr_icache_st 1 ro, core0_ibus_reject_st 2 ro, core0_dbus_acs_msk_icache_st 3 ro, core0_dbus_reject_st 4 ro, core0_dbus_wr_icache_st 5 ro
+  0x600C4090  EXTMEM_CORE0_DBUS_REJECT_ST ldr/str core0_dbus_attr 0..2 ro, core0_dbus_world 3 ro
+  0x600C4094  EXTMEM_CORE0_DBUS_REJECT_VADDR ldr/str u32 ro
+  0x600C4098  EXTMEM_CORE0_IBUS_REJECT_ST ldr/str core0_ibus_attr 0..2 ro, core0_ibus_world 3 ro
+  0x600C409C  EXTMEM_CORE0_IBUS_REJECT_VADDR ldr/str u32 ro
+  0x600C40A0  EXTMEM_CACHE_MMU_FAULT_CONTENT ldr/str cache_mmu_fault_content 0..9 ro, cache_mmu_fault_code 10..13 ro
+  0x600C40A4  EXTMEM_CACHE_MMU_FAULT_VADDR ldr/str u32 ro
+  0x600C40A8  EXTMEM_CACHE_WRAP_AROUND_CTRL ldr/str cache_flash_wrap_around 0
+  0x600C40AC  EXTMEM_CACHE_MMU_POWER_CTRL ldr/str cache_mmu_mem_force_on 0, cache_mmu_mem_force_pd 1, cache_mmu_mem_force_pu 2
+  0x600C40B0  EXTMEM_CACHE_STATE ldr/str icache_state 0..11 ro
+  0x600C40B4  EXTMEM_CACHE_ENCRYPT_DECRYPT_RECORD_DISABLE ldr/str record_disable_db_encrypt 0, record_disable_g0cb_decrypt 1
+  0x600C40B8  EXTMEM_CACHE_ENCRYPT_DECRYPT_CLK_FORCE_ON ldr/str clk_force_on_manual_crypt 0, clk_force_on_auto_crypt 1, clk_force_on_crypt 2
+  0x600C40BC  EXTMEM_CACHE_PRELOAD_INT_CTRL ldr/str icache_preload_int_st 0 ro, icache_preload_int_ena 1, icache_preload_int_clr 2 wo
+  0x600C40C0  EXTMEM_CACHE_SYNC_INT_CTRL ldr/str icache_sync_int_st 0 ro, icache_sync_int_ena 1, icache_sync_int_clr 2 wo
+  0x600C40C4  EXTMEM_CACHE_MMU_OWNER ldr/str cache_mmu_owner 0..3
+  0x600C40C8  EXTMEM_CACHE_CONF_MISC ldr/str cache_ignore_preload_mmu_entry_fault 0, cache_ignore_sync_mmu_entry_fault 1, cache_trace_ena 2
+  0x600C40CC  EXTMEM_ICACHE_FREEZE ldr/str ena 0, mode 1, done 2 ro
+  0x600C40D0  EXTMEM_ICACHE_ATOMIC_OPERATE_ENA ldr/str icache_atomic_operate_ena 0
+  0x600C40D4  EXTMEM_CACHE_REQUEST ldr/str bypass 0
+  0x600C40D8  EXTMEM_IBUS_PMS_TBL_LOCK ldr/str ibus_pms_lock 0
+  0x600C40DC  EXTMEM_IBUS_PMS_TBL_BOUNDARY0 ldr/str ibus_pms_boundary0 0..11
+  0x600C40E0  EXTMEM_IBUS_PMS_TBL_BOUNDARY1 ldr/str ibus_pms_boundary1 0..11
+  0x600C40E4  EXTMEM_IBUS_PMS_TBL_BOUNDARY2 ldr/str ibus_pms_boundary2 0..11
+  0x600C40E8  EXTMEM_IBUS_PMS_TBL_ATTR ldr/str ibus_pms_sct1_attr 0..3, ibus_pms_sct2_attr 4..7
+  0x600C40EC  EXTMEM_DBUS_PMS_TBL_LOCK ldr/str dbus_pms_lock 0
+  0x600C40F0  EXTMEM_DBUS_PMS_TBL_BOUNDARY0 ldr/str dbus_pms_boundary0 0..11
+  0x600C40F4  EXTMEM_DBUS_PMS_TBL_BOUNDARY1 ldr/str dbus_pms_boundary1 0..11
+  0x600C40F8  EXTMEM_DBUS_PMS_TBL_BOUNDARY2 ldr/str dbus_pms_boundary2 0..11
+  0x600C40FC  EXTMEM_DBUS_PMS_TBL_ATTR ldr/str dbus_pms_sct1_attr 0..1, dbus_pms_sct2_attr 2..3
+  0x600C4100  EXTMEM_CLOCK_GATE ldr/str clk_en 0
+  0x600C43FC  EXTMEM_REG_DATE ldr/str date 0..27
+--- exit 0

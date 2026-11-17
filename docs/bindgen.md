@@ -368,9 +368,8 @@ has one, can call the same generator.
   `expected/esp_err.mt.txt`, `gpio_rp2040.mt.txt` and
   `gpio_rp2350.mt.txt` with their reports (`.report`). Each module is
   checked by `mote fmt --check` (formatted, and it parses back to the
-  same tree) and `mote check --target` (every signature crosses; the
-  ESP32-C3 has no manifest yet, so `esp_err.h`'s module is checked on
-  the RP2040, whose C types are the same widths).
+  same tree) and `mote check --target` (every signature crosses):
+  `esp_err.h`'s module on the ESP32-C3, the others on their part.
 - **The cases**: `include/cases.h` (with `cases_dep.h`), every rule of §3
   and every reason a declaration is left out, on the `arm` and `avr`
   ABIs (`cases_arm.*`, `cases_avr.*`), formatted and type-checked on the

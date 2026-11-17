@@ -1,0 +1,6 @@
+--- stderr
+badisa2.mt:58:11: error: CORES: core hp, the first, is rv32imc, and RISCV, the core the image starts on, is rv32imac
+  58 | pub const CORES: [Core; 4] = [
+     |           ^~~~~
+1 error generated.
+--- exit 1

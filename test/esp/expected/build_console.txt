@@ -1,0 +1,10 @@
+flash 704 of 4194304 bytes, ram 28 of 393200 bytes (+16 reserved), stack 16 bytes from 0x3fcde700
+ramtext 24 bytes of code in SRAM at 0x3fc80004, in both figures: its image in flash at 0x3c010024
+console.bin: ESP image for the ESP32-C3 (chip ID 5), 3 segments, 66272 bytes
+  flash dio, 80 MHz, 4 MB (bytes 2-3: 02 2f); entry 0x42000020; revisions 0.00 to any (byte 14: 0)
+  segment 0: 0x3c010020      44 bytes at 0x000020  mapped (DROM)
+  segment 1: padding      65476 bytes at 0x000054
+  segment 2: 0x42000020     660 bytes at 0x010020  mapped (IROM)
+  checksum 0x9e (ok)
+  sha256 59085b4dd2787c4ad0003ab75ac429e28447d71f7332c46740a55fde9bccf7af (ok)
+--- exit 0

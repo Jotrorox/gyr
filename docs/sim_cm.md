@@ -748,7 +748,7 @@ It adds:
 |---|---|
 | `at TIME: irq N` | a pulse on external interrupt N (a number below the machine's `nvic` count, or a name from its `irq` statements) |
 | `at TIME: nmi` | NMI pending on every core |
-| `trng SEED` | the TRNG model's sequence starts from SEED (a machine with a `trng` block, docs/sim_rp2.md §14.2; else `the rp2040 has no TRNG to seed`) |
+| `trng SEED` | the TRNG model's sequence starts from SEED (a machine with a `trng` block, docs/sim_rp2.md §14.2, or with an `espregs` block's random number register, docs/sim_esp.md §13.3; else `the rp2040 has no TRNG to seed`) |
 | `expect REG V` | a register of core 0 at the end: `r0`..`r12`, `sp`, `lr`, `pc`, `xpsr`, `msp`, `psp`, `primask`, `control`; on ARMv8-M also `basepri`, `faultmask`, `msplim`, `psplim`, `fpscr`, `fpccr`, `cfsr`, `hfsr`, `s0`..`s31` |
 | `expect asleep N` / `exceptions N` / `tailchains N` | core 0's asleep cycles, exceptions taken (tail-chains included), tail-chains |
 | `expect core K REG V`, `… cycles N`, `… asleep N`, `… exceptions N`, `… tailchains N` | the same for core K |

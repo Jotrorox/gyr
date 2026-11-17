@@ -21,6 +21,7 @@ so; a measurement on a board wins over it. No radio is modelled.
 | file | what |
 |---|---|
 | `src/sim_esp.c` | the models: `espsys` (§3), `espgpio` and `espiomux` (§4), `espuart` (§5), `espi2c` (§6), `systimer` (§7), `usbjtag` (§8), `espregs` (§9); the script's `usbjtag` statements (§8) |
+| `src/sim_esp_accel.c` | the SHA and AES accelerators: `espsha`, `espaes` (§13) |
 | `src/sim_cm_i2c.c` | the script's I2C bus on two pins of the machine, with the AVR simulator's mock sensors (§6.2) |
 | `src/sim_rv32_irq.c` | the interrupt matrix (`intmatrix`, docs/sim_rv32.md §6.2), its C6 layout and the C6's PLIC MX (`plicmx`, §11) |
 | `src/sim_cm.c`, `src/sim_cm_io.c` | mirrored regions (§2.1): the machine record's `mirror`, the bus |
@@ -116,7 +117,8 @@ DATE (0x02006130).
 `espiomux` (parameters `gpio0`, the pins whose function 0 is the GPIO
 matrix; `txd`, `rxd`, UART0's pins on function 0; `reset`, a pin
 register's reset value, the C3's 0xB00: function 0, the input on, pulled
-up) has a register a pin, IO_MUX_GPIOn at 4 + 4 n: mcu_sel (bits 12..14)
+up; UART0's `rxd` pin has its input on and its pull-up whatever `reset`
+says, as the boot ROM leaves it on both parts) has a register a pin, IO_MUX_GPIOn at 4 + 4 n: mcu_sel (bits 12..14)
 the function, fun_ie bit 9 the input, fun_wpu bit 8 and fun_wpd bit 7 the
 pulls.
 
@@ -141,7 +143,12 @@ int_ena's CPU bit (bit 13) has its status bit set. The report line is
 ## 5. UART (`espuart`)
 
 Parameters `irq` (its source: UART0 21), `unit`, `signal` (its TXD
-output and RXD input signal in the matrix: 6 for UART0, 9 for UART1). The
+output and RXD input signal in the matrix: 6 for UART0, 9 for UART1), and
+for the C6's UART (§11): `sclk`, the source clock PCR selects (the model
+takes it as given, CLK_CONF's selection and divider then unused),
+`update`, the offset of REG_UPDATE (a write is taken at once and the bit
+reads 0), `rxrst`, the bit of CONF0's rxfifo_rst (17 on the C3, 22 on the
+C6; txfifo_rst the next). The
 registers: FIFO (0x00: a write queues a byte, a read takes one), INT_RAW,
 INT_ST, INT_ENA, INT_CLR, CLKDIV (0x14: clkdiv bits 0..11, frag bits
 20..23), STATUS (0x1C: rxfifo_cnt, rxd bit 15, txfifo_cnt bits 16..25,
@@ -266,8 +273,16 @@ console (the monitor's half is a later task's).
 
 A block a startup writes and nothing in the simulator depends on (the
 watchdogs, the RTC controller, the cache's and the bus's controls, the
-C6's PCR and PMU) is `espregs`: 1024 words that keep what is written and
+C6's PCR, PMU and LP_AON) is `espregs`: 1024 words that keep what is written and
 read 0 from reset. The watchdogs therefore never bite in the simulator.
+With the parameters `reset` (a register's offset) and `reset_mask` (its
+bits), a store with one of those bits set is the part's software reset
+(its manifest's RESET, docs/manifest.md §24.4): the machine resets
+(`cms_sys_reset`, the report's `reset BLOCK at …` line), memory kept,
+the core at RISCV.boot, SYSTEM's clock as the second stage leaves it.
+
+Its parameter `rng` makes one of its words the random number register
+(§13.3).
 
 ## 10. Tests
 
@@ -288,6 +303,17 @@ from docs/sim_rv32.md §3.3's table and this file, and asserts them:
 | `usbjtag.sim` | "log\n" to the host, a byte from the host echoed |
 | `c6_blink.sim` | blink on the ESP32-C6's HP core (§11) |
 
+Compiled programs (task 56) are `test/esp/sim/`: blink on both parts,
+the UART echo with a sleeping receiver and the SHT40 on both, the console
+log, GPIO edges, the restart, the three tasks with two ISRs (with
+`--profile`), `mote stack` and `mote timing` on the C6; `test/esp.sh`
+boots an application image against its HEX file.
+
+The accelerators' cases (§13) are compiled programs in
+`test/accel/esp32c3/` (docs/accel.md §9): `regs.mt` (the three at their
+registers, values from FIPS 180-4 and FIPS 197 by hand), `err_sha.mt` and
+`err_aes.mt` (every refusal of §13.1 and §13.2), and the engines' runs.
+
 ## 11. The ESP32-C6's HP core
 
 The C6's machine is its HP core's: RV32IMAC, the time base 160 MHz and
@@ -302,9 +328,11 @@ MX at 0x20001000 (`plicmx`: ENABLE 0x00, TYPE 0x04, CLEAR 0x08, EIP 0x0C,
 PRI 0x10 + 4 l, THRESH 0x90; ESP-IDF's `plic_reg.h`), which the model
 forwards to the matrix's own. GPIO (31 pins, `insel 6`), the IO MUX
 (reset 0x800), SYSTIMER and the USB-Serial-JTAG are the C3's models at
-the C6's addresses; the UART and I2C blocks, the LP core and its
-peripherals are `absent`. The LP core, its memory and peripherals are
-task 59's.
+the C6's addresses; so are, since task 56, UART0 (`espuart` with `sclk`
+80 MHz, PLL_F80M as the HAL selects it in PCR, `update` 0x98 and `rxrst`
+22) and I2C0 (`espi2c` at 0x60004000, its signals 45 and 46, the crystal's
+40 MHz); LP_AON is a register file with the software reset. The LP core
+and its peripherals are `absent`, task 59's.
 
 ## 12. What the simulator starts with instead of the boot ROM and the second stage
 
@@ -318,5 +346,107 @@ are placed at their bus addresses directly, the flash window holds what
 the image put at 0x42000000.., SYSTEM's registers read as the second
 stage leaves them, the watchdogs are register files, and the core starts
 at RISCV.boot with every register 0. A compiled image's startup (the RV32
-backend's) sets sp to RISCV.stack, gp, mtvec to its vector table
-(RISCV.vector_align), copies `.data` and clears `.bss` itself.
+backend's) sets sp to RISCV.stack, mtvec to its vector table
+(RISCV.vector_align), copies `.data` and clears `.bss` itself, and routes
+the sources it binds (docs/rv32.md §3, §4.1).
+
+**An application image** (task 56): `mote sim APP.bin --target esp32c3`
+(a `.bin` that begins with the image's magic 0xE9, on a part esp_image.c
+knows) is read as the second stage reads it (docs/esp.md §2): the checksum
+and the appended digest must hold, the chip ID must be the part's, its
+entry must be RISCV.boot; each mapped segment is placed at its load
+address (the windows' addresses, where the MMU would map its pages), each
+loaded segment copied to its RAM address, padding skipped; then the run is
+the HEX file's. Errors: `X: not an ESP application image: …`, `X: the
+bootloader would refuse the image: its checksum does not hold`, `X: an
+image for chip ID N, and the P is T (chip ID M)`, `X: the image's entry …
+is not where the P's core starts in the simulator, RISCV.boot …`.
+
+## 13. The accelerators (`espsha`, `espaes`, the RNG)
+
+The C3's SHA and AES accelerators and its random number generator, as
+the engines of docs/accel.md §4.4-§4.6 use them. Sources: the ESP32-C3
+TRM (v1.1), chapters "SHA Accelerator", "AES Accelerator" and "Random
+Number Generator", for behaviour; the SVD (`regs.mt`) for offsets and
+reset values; ESP-IDF v5.2.1's `hal/esp32c3/include/hal/sha_ll.h`,
+`aes_ll.h` and `clk_gate_ll.h` (as `periph_ctrl` uses them) for the byte
+order and the reset bits. These were read from what is known of those
+sources, not checked against a board: the board run of docs/accel.md §9
+is what confirms them. Both models are behavioural (the registers and
+when they change) and serve the accelerators' **typical mode** only, in
+which the core writes a block, starts the operation, polls and reads the
+result. What is not modelled stops the run with a simulator error,
+never a guess.
+
+A block's parameters `clk` (its bit in SYSTEM's PERIP_CLK_EN1) and `rst`
+(the bits of PERIP_RST_EN1 that hold it in reset) gate it: an access
+while the clock bit is clear or a reset bit set stops the run (`SHA: an
+access while the SHA accelerator is not clocked (…)`). SYSTEM's model
+(§3) resets those two registers to the SVD's reset values, 0x200 and
+0x1FE: every crypto block unclocked and in reset. The C3's manifest
+gives AES `clk` 0x2 and `rst` 0x12 (its own reset and the digital
+signature's, which holds it too), SHA `clk` 0x4 and `rst` 0x34 (its own,
+the digital signature's and the HMAC's), as ESP-IDF's periph_ctrl
+clears them. Every register is a word (§1); the time a block is busy is
+the model's figure, in cycles of the time base, until a board measures
+it (the TRM gives none).
+
+### 13.1 SHA (`espsha`)
+
+MODE (0x00: 1 SHA-224, 2 SHA-256; 0, SHA-1, and the reserved values stop
+the run at START or CONTINUE), T_STRING, T_LENGTH and DMA_BLOCK_NUM
+(kept, the SHA-512/t and DMA modes' registers), START (0x10) and CONTINUE
+(0x14), write-only: a write starts the compression of M_MEM, from the
+mode's initial value (FIPS 180-4 §5.3.2, §5.3.3) for START, from the
+state for CONTINUE; BUSY (0x18) reads 1 for 80 cycles after; IRQ_ENA
+(kept) and CLEAR_IRQ (accepted: the interrupt is the DMA mode's); DATE
+(0x20200616); H_MEM0..7 (0x40) the state; M_MEM0..15 (0x80) the block.
+The byte order: M_MEM's words hold the message's bytes in memory order,
+the first in the low byte, as a little-endian core stores a word it
+loaded from the message; H_MEM's words likewise hold the digest's bytes
+in memory order (H_MEM0 read is 0xbf1678ba for a digest that starts ba
+78 16 bf), and a write of H_MEM sets the state the same way, so a state
+read out can be written back (a context switch). The compression is
+`sha256.c`'s, run when the block's cycles are over. DMA_START and
+DMA_CONTINUE (the DMA mode), a store while BUSY, a load of H_MEM while
+BUSY, and an offset with no register stop the run. The report line is
+`SHA       N blocks`.
+
+regs.mt has START's and CONTINUE's field at bits 1..31, as the SVD
+(version 18) has it; the TRM has the bit that starts the block at 0, and
+ESP-IDF writes 1. regs.mt is corrected by hand for those two registers
+(docs/accel.md §4.4).
+
+### 13.2 AES (`espaes`)
+
+KEY_0..7 (0x00), TEXT_IN_0..3 (0x20), TEXT_OUT_0..3 (0x30, read-only),
+MODE (0x40: 0 AES-128 encryption, 4 its decryption; 2 and 6, AES-256, and
+the reserved values stop the run at TRIGGER), ENDIAN (0x44: kept; not 0
+at TRIGGER stops the run, the model has the reset's byte order only),
+TRIGGER (0x48: a 1 runs the cipher or its inverse, FIPS 197 §5.1, §5.3,
+over TEXT_IN under KEY_0..3), STATE (0x4C: 1 for 24 cycles after, then
+0; 2, done, is the DMA mode's), the DMA modes' IV_MEM, H_MEM, J0_MEM,
+T0_MEM (0x50..0x8C), BLOCK_MODE, BLOCK_NUM, INC_SEL, AAD_BLOCK_NUM and
+REMAINDER_BIT_NUM (0x94..0xA4), all kept, DMA_ENABLE (kept: 1 at TRIGGER
+stops the run), INT_ENA (kept), INT_CLEAR (accepted), DATE (0x20191210).
+The byte order is SHA's: each register's word holds four bytes in memory
+order, the first lowest, the key's as the block's (TEXT_IN_0 = 0x33221100
+for a block that starts 00 11 22 33). The cipher is the model's own
+AES-128, its S-box made from FIPS 197 §5.1.1's definition. CONTINUE and
+DMA_EXIT (the DMA mode), a store while busy, a load of TEXT_OUT while
+busy and an offset with no register stop the run. The report line is
+`AES       N blocks encrypted, N decrypted`.
+
+### 13.3 The random number register
+
+RNG_DATA is APB_CTRL's word at 0xB0 (the SVD's APB_CTRL_RND_DATA): the
+manifest gives APB_CTRL's `espregs` block the parameter `rng` 0xB0. Each
+load of that word gives the next word of the simulator's sequence, the
+TRNG's of docs/sim_rp2.md §14.2 (the high half of splitmix64's next
+output), from the seed 0x4D6F7465 ("Mote") or the script's: `trng SEED`
+seeds the TRNG of an RP2350 and the random number register of an ESP
+part alike (docs/sim_cm.md §9). A store to it stops the run. On silicon
+the word is noise only while the radio or the SAR ADC's entropy source
+is on (docs/accel.md §4.6); the model has no such condition. The report
+line is `APB_CTRL  N random words read`.
+

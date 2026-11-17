@@ -1,0 +1,39 @@
+flash 3789 of 4194304 bytes, ram 128 of 393200 bytes (+16 reserved), stack 208 bytes from 0x3fcde700
+   size  addr        function
+   1876  0x420000d0  exec.full.run
+    202  0x42000b92  exec.event.alarm
+    196  0x42000ace  exec.event.remove
+    176  0x42000020  __reset
+    154  0x42000824  sensor_edge
+    136  0x42000946  hal.devices.esp32c3.clock_init
+    136  0x420008be  uart_rx
+    134  0x42000e00  __irq
+    134  0x420009ce  hal.gpio.output
+     78  0x42000e9c  __udiv64
+     76  0x42000a54  hal.gpio.matrix
+     72  0x42000d26  __trap
+     72  0x42000ca8  exec.event.fire
+     56  0x42000d76  __ovf_umul64
+     54  0x42000cf0  exec.event.ready
+     54  0x42000c5c  hal.devices.esp32c3.systimer_ticks
+     46  0x42000aa0  exec.event.due
+     22  0x42000e86  __mul64
+     22  0x42000c92  hal.timer.tick.alarm
+      4  0x42000d72  __trap_overflow
+      4  0x42000d6e  __trap_shift
+   size  addr        static
+     28  0x3fc80004  @EDGES (ram .bss)
+     28  0x3fc80020  @RXQ (ram .bss)
+     16  0x3fc8006c  @exec.tq_when (ram .bss)
+     12  0x3fc8004c  @blink.slots (ram .bss)
+     12  0x3fc80058  @sensor.slots (ram .bss)
+      4  0x3fc8007c  @exec.tq_who (ram .bss)
+      2  0x3fc80000  @SEEN (ram .bss)
+      2  0x3fc80064  @console.slots (ram .bss)
+      1  0x3fc8003c  @exec.event.CURRENT (ram .bss)
+      1  0x3fc80040  @exec.event.FIRED (ram .bss)
+      1  0x3fc80044  @exec.event.QUEUED (ram .bss)
+      1  0x3fc80068  @exec.ready (ram .bss)
+      1  0x3c010020  @hal.devices.esp32c3.pullup (flash)
+      1  0x3fc80048  @main.slots (ram .bss)
+--- exit 0

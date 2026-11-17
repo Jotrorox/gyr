@@ -1,0 +1,27 @@
+flash 1468 of 4194304 bytes, ram 32 of 524272 bytes (+16 reserved), stack 144 bytes from 0x4087e600
+core hp   the image above: starts at reset, 160000000 Hz, ram hp_sram
+core lp   no program (a core lp { } block, which Phase 3 task 59 compiles): loaded by hp via PMU into lp_sram, 16384 bytes, 20000000 Hz, tier 0, the micro executor
+   size  addr        function
+    530  0x4200008e  exec.full.run
+    202  0x4200033c  exec.event.alarm
+    118  0x42000500  __irq
+    110  0x42000020  __reset
+    110  0x420002a0  hal.devices.esp32c6.clock_init
+     78  0x4200058c  __udiv64
+     76  0x42000452  __trap
+     56  0x420004a2  __ovf_umul64
+     54  0x42000406  hal.devices.esp32c6.systimer_ticks
+     46  0x4200030e  exec.event.due
+     22  0x42000576  __mul64
+     22  0x4200043c  hal.timer.tick.alarm
+      4  0x420004da  __trap_overflow
+      4  0x4200049e  __trap_shift
+   size  addr        static
+      8  0x4080000c  @main.slots (ram .bss)
+      4  0x40800018  @exec.tq_when (ram .bss)
+      1  0x40800000  @exec.event.CURRENT (ram .bss)
+      1  0x40800008  @exec.event.FIRED (ram .bss)
+      1  0x40800004  @exec.event.QUEUED (ram .bss)
+      1  0x40800014  @exec.ready (ram .bss)
+      1  0x4080001c  @exec.tq_who (ram .bss)
+--- exit 0

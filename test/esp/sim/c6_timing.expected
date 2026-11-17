@@ -1,0 +1,21 @@
+cycles on the esp32c6 at 160000000 Hz, from a function's first instruction to its return
+core hp   the image above: starts at reset, 160000000 Hz, ram hp_sram
+core lp   no program (a core lp { } block, which Phase 3 task 59 compiles): loaded by hp via PMU into lp_sram, 16384 bytes, 20000000 Hz, tier 0, the micro executor
+code in SRAM (#[ram]) takes these cycles; from XIP flash each 32-byte line it reads costs a miss of 168 cycles the first time, so its worst case is bounded (mote timing FN: how many lines)
+     best   worst  function
+      102       -  __reset              unbounded: goes on in exec.full.run, which is unbounded
+        0       -  exec.full.run        unbounded: its control flow has a cycle that is not a loop
+       33     705  hal.devices.esp32c6.clock_init bounded (XIP miss cost 672: 4 lines)
+       47       -  exec.event.due       unbounded: calls hal.devices.esp32c6.systimer_ticks, which is unbounded
+      167       -  exec.event.alarm     unbounded: calls hal.devices.esp32c6.systimer_ticks, which is unbounded
+       24       -  hal.devices.esp32c6.systimer_ticks unbounded: the loop at 0x42000412 (bb1) has no constant trip count
+        9     345  hal.timer.tick.alarm bounded (XIP miss cost 336: 2 lines)
+        -       -  __trap               does not return
+        -       -  __trap_shift         does not return
+        8    2700  __ovf_umul64         bounded (XIP miss cost 1176: 7 lines)
+        -       -  __trap_overflow      does not return
+        -       -  __irq                does not return
+       13     349  __mul64              bounded (XIP miss cost 336: 2 lines)
+     1092    1980  __udiv64             bounded (XIP miss cost 504: 3 lines)
+isr SYSTIMER_TARGET0 hal.timer.tick.alarm: up to 345 cycles, bounded (XIP miss cost 336: 2 lines) (trap entry: 4 more)
+--- exit 0

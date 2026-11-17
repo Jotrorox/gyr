@@ -140,6 +140,16 @@ int esp_cmd_flash(const struct opts *o, int *rc, char *fmt, size_t fmtlen);
  * application. Returns the exit code. */
 int esp_cmd_flash_project(const struct opts *o, const char *dir, const char *name,
 			  const uint8_t *app, size_t app_len, char *fmt, size_t fmtlen);
+/* The application image of a compiled program (docs/esp.md §12): a
+ * segment per run of img (the code, and the flash data at its data
+ * window), entry the core's RISCV.boot, the default flash settings; NULL
+ * with the reason in err. */
+struct thumb_image;
+uint8_t *esp_cmd_app_image(arena *a, const struct thumb_image *img, const char *chip_name, uint32_t entry,
+			   uint32_t *len, char *err, size_t errlen);
+/* 1 when dir is such a project whose application mote builds: src/main.mt
+ * and no [esp] app (docs/esp.md §5, §12). */
+int esp_cmd_project_builds(const char *dir);
 /* 1 when dir is a project whose mote.toml says [flash] programmer = "esp". */
 int esp_cmd_is_project(const char *dir);
 

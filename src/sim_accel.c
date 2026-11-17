@@ -263,13 +263,18 @@ struct trng {
 
 /* The next word of the sequence (docs/sim_rp2.md §14.2): the high half
  * of splitmix64's next output. */
-static uint32_t trng_word(struct trng *r)
+uint32_t cms_splitmix_word(uint64_t *state)
 {
-	uint64_t z = (r->state += 0x9E3779B97F4A7C15ull);
+	uint64_t z = (*state += 0x9E3779B97F4A7C15ull);
 	z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
 	z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
 	z ^= z >> 31;
 	return (uint32_t)(z >> 32);
+}
+
+static uint32_t trng_word(struct trng *r)
+{
+	return cms_splitmix_word(&r->state);
 }
 
 void cms_trng_seed(struct cms_periph *trng, uint64_t seed)

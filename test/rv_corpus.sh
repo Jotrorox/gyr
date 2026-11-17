@@ -8,6 +8,9 @@
 #   full  rv32full  RV32IMAC with Zba/Zbb/Zbs/Zbkb, Xh3irq, Hazard3's cycles
 #   noa   rv32noa   RV32IMC: Atomic<T> with interrupts masked, the C3's cycles
 #   e     rv32e     RV32EC: 16 registers, no M, 16 KB of flash, 2 KB of RAM
+#   c3    esp32c3   the ESP32-C3 itself (Phase 3 task 56, docs/rv32.md §13):
+#                   RV32IMC, its interrupt matrix, flash data in drom; the
+#                   programs on another part's pins or HAL counted by reason
 #
 # Two halves:
 #
@@ -32,7 +35,7 @@
 # 2. test/cm_corpus.sh on the part: every simulator golden case of the
 #    suite that is not AVR-specific, with the AVR's expectations.
 #
-# usage: test/rv_corpus.sh MOTE ROOT full|noa|e
+# usage: test/rv_corpus.sh MOTE ROOT full|noa|e|c3
 
 set -u
 mote=$1
@@ -41,7 +44,8 @@ case ${3:-full} in
 full) part=rv32full ;;
 noa) part=rv32noa ;;
 e) part=rv32e ;;
-*) echo "usage: test/rv_corpus.sh MOTE ROOT full|noa|e" >&2; exit 2 ;;
+c3) part=esp32c3 ;;
+*) echo "usage: test/rv_corpus.sh MOTE ROOT full|noa|e|c3" >&2; exit 2 ;;
 esac
 until=20ms
 fail=0
@@ -79,6 +83,11 @@ front end: another part's registers, pins, vectors or HAL (an AVR part's):::(is 
 front end: the part's capability set (CAPS) or tier:::(CAPS|capabilit|tier|datastacks|requires|waker of the full executor|second-stage loader)
 front end: the priority executors (docs/rv32.md §10):::(executor\(priority|software interrupt for the|belongs to the full executor)
 front end: a clock the part's PLL does not make:::PLL_SYS
+front end: a program construct's engine the part has no files for (the C3's rmt):::needs engine
+front end: [security] mpu = "guard" on a part without PROTECT:::no memory protection unit
+front end: C objects for another ISA:::an object for machine
+front end: a core block the part does not have:::names no core block
+front end: another part's I/O space:::outside the I/O memory
 front end: the micronucleus bootloader or an AVR-only feature:::(micronucleus|eeprom|mapped|AVR)
 too large for the $part:::(more than|do(es)? not fit|exceeds|too large|overflow)
 the cpu engine (program construct) knows AVR and Thumb only:::cpu engine
@@ -152,6 +161,13 @@ for f in $(find . -name '*.mt' | sort); do
 		fail=$((fail + 1))
 		continue
 	fi
+	# A project that links a vendor's mask-ROM symbol files ([c] symbols,
+	# docs/link.md §11) calls code in the part's ROM, which the simulator
+	# does not hold (docs/blob_osi.md): built, not run.
+	if [ -f "$dir/mote.toml" ] && grep -q '^symbols *=' "$dir/mote.toml"; then
+		echo "built, not run: calls the part's mask ROM (a [c] symbols file), which the simulator does not hold" >>"$reasons"
+		continue
+	fi
 	# shellcheck disable=SC2086
 	out=$(cd "$dir" && "$mote" sim $args --target "$part" --until "$until" --profile --xip "$base" 2>&1)
 	rc=$?
@@ -174,6 +190,12 @@ for f in $(find . -name '*.mt' | sort); do
 		xclean=$((xclean + $3))
 		xmissed=$((xmissed + $4))
 	fi
+	if printf '%s\n' "$out" | grep -q 'error: .*SYSTEM: a CPU clock the model does not have'; then
+		# [target] clock in the case's mote.toml (an AVR's): the ESP32-C3's
+		# clock_init makes 80 or 160 MHz only (docs/sim_esp.md §3)
+		echo "a [target] clock the part's PLL does not make" >>"$reasons"
+		continue
+	fi
 	if [ "$rc" -ne 0 ] || [ "$nt" -ne 4 ] || printf '%s\n' "$out" | grep -q '^fault\|lockup\|error:\|write hook'; then
 		echo "FAIL sim $f (exit $rc)"
 		printf '%s\n' "$out" | grep -v '^\(time\|core\|stack\|clocks\|timer\|profile\) \| 0x' | head -n 8 |
@@ -182,17 +204,20 @@ for f in $(find . -name '*.mt' | sort); do
 	fi
 done
 # The raw binary is the HEX image's bytes, loaded at RISCV.boot (docs/rv32.md
-# §2): the two run alike.
-if "$mote" build --target "$part" -o "$tmp/blink.bin" thumb/blink/blink.mt >/dev/null &&
-	"$mote" build --target "$part" -o "$tmp/blink.hex" thumb/blink/blink.mt >/dev/null; then
+# §2): the two run alike. On the ESP32-C3 the .bin is the application
+# image, booted as the second stage leaves it (docs/sim_esp.md §12).
+blink=thumb/blink/blink.mt
+[ "$part" = esp32c3 ] && blink=esp/sim/blink.mt
+if "$mote" build --target "$part" -o "$tmp/blink.bin" $blink >/dev/null &&
+	"$mote" build --target "$part" -o "$tmp/blink.hex" $blink >/dev/null; then
 	a=$("$mote" sim --target "$part" --until 1ms "$tmp/blink.bin" 2>&1)
 	b=$("$mote" sim --target "$part" --until 1ms "$tmp/blink.hex" 2>&1)
 	if [ "$a" != "$b" ] || [ ! -f "$tmp/blink.fmt" ]; then
-		echo "FAIL the raw binary of thumb/blink runs unlike its HEX image"
+		echo "FAIL the raw binary of $blink runs unlike its HEX image"
 		fail=$((fail + 1))
 	fi
 else
-	echo "FAIL thumb/blink does not build as .bin and .hex"
+	echo "FAIL $blink does not build as .bin and .hex"
 	fail=$((fail + 1))
 fi
 echo "rv_corpus: timing: $exact exact functions measured equal to mote timing, $differ differ;" \

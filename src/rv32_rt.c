@@ -114,6 +114,8 @@ void rv_emit_init(struct thumb *T, struct thumb_fn *init)
 		/* what it stacks: ra, t0-t2, a0-a5 (a6, a7, t3-t6), gp and tp */
 		R->irq_frame = R->e ? 48 : 80;
 		rv_la(T, T0, R->irq_sym, 0);
+		if (R->matrix)   /* vectored: line l enters at the base + 4 l (§4.1) */
+			E(RV_ORI, T0, T0, 0, 1);
 		rv_csr(T, RV_CSRRW, X_ZERO, T0, RV_CSR_MTVEC, 0);
 	} else if (T->guard) {
 		/* the guards' handler takes every exception (docs/security.md §10) */
@@ -183,7 +185,31 @@ void rv_emit_init(struct thumb *T, struct thumb_fn *init)
 		E(RV_OR, T0, T0, A0, 0);
 		E(RV_SW, 0, T2, T0, 0);
 	}
-	if (bound) {
+	if (bound && R->matrix) {
+		/* the interrupt matrix (§4.1): source s of the k-th binding to line
+		 * k + 1, every line level-triggered at priority 1, the threshold 1
+		 * (priority 0 never interrupts), the lines enabled; a source still
+		 * needs its enable in its block */
+		uint32_t mask = 0;
+		for (uint32_t k = 0; k < R->nlines; k++) {
+			rv_li(T, T0, rv->mx_map + 4 * R->line_src[k]);
+			rv_li(T, T1, k + 1);
+			E(RV_SW, 0, T0, T1, 0);
+			rv_li(T, T0, rv->mx_priority + 4 * (k + 1));
+			E(RV_ADDI, T1, X_ZERO, 0, 1);
+			E(RV_SW, 0, T0, T1, 0);
+			mask |= 2u << k;
+		}
+		rv_li(T, T0, rv->mx_kind);
+		E(RV_SW, 0, T0, X_ZERO, 0);
+		rv_li(T, T0, rv->mx_threshold);
+		E(RV_ADDI, T1, X_ZERO, 0, 1);
+		E(RV_SW, 0, T0, T1, 0);
+		rv_li(T, T0, rv->mx_enable);
+		rv_li(T, T1, mask);
+		E(RV_SW, 0, T0, T1, 0);
+		rv_csr(T, RV_CSRRSI, X_ZERO, 0, RV_CSR_MSTATUS, 8);
+	} else if (bound) {
 		/* the external interrupt and the interrupts on, as a Cortex-M part
 		 * starts: a line still needs its enable at the controller (the
 		 * enable words, §4) and in its block */
@@ -1055,6 +1081,77 @@ static void emit_irq(struct thumb *T, struct thumb_fn *fn)
 	(void)fn;
 }
 
+/* The trap entry on an interrupt matrix (docs/rv32.md §4.1): mtvec is
+ * vectored, so the table at __irq has a 4-byte jal a slot, slot 0 the
+ * exceptions' (to the ebreak), slot l line l's, every line's to the common
+ * part: the caller-saved registers, gp and tp on the stack, mcause's line
+ * indexes the jump table of the lines' handlers, and back with mret. A
+ * line that is still pending traps again at once. */
+static void emit_irq_matrix(struct thumb *T)
+{
+	struct rv32 *R = T->rvx;
+	static const uint8_t saved[] = {X_RA, X_T0, X_T1, X_T2, X_A0, X_A1, X_A2, X_A3, X_A4, X_A5, X_GP, X_TP,
+					X_A6, X_A7, X_T3, X_T4, X_T5, X_T6};
+	uint32_t ns = R->e ? 12 : 18, F = R->irq_frame;
+	uint32_t common = thumb_label(T), table = thumb_label(T), bad = thumb_label(T);
+	for (uint32_t l = 0; l <= R->nlines; l++) {
+		struct thumb_mi *m = thumb_mi(T, TK_B);
+		m->op = RV_JAL;
+		m->flags = 2;   /* a slot: always the 4-byte jal */
+		m->target = l ? common : bad;
+		if (!l && T->guard) {
+			/* an exception of a guard build to the guards' handler, before
+			 * the stack is touched (docs/security.md §10) */
+			m->target = UINT32_MAX;
+			m->imm = (int32_t)R->guard_sym;
+		}
+	}
+	rv_place(T, common);
+	E(RV_ADDI, X_SP, X_SP, 0, -(int32_t)F);
+	for (uint32_t k = 0; k < ns; k++)
+		E(RV_SW, 0, X_SP, saved[k], 4 * k);
+	rv_csr(T, RV_CSRRS, A0, X_ZERO, RV_CSR_MCAUSE, 0);
+	E(RV_ANDI, A0, A0, 0, 31);                          /* the line */
+	E(RV_SLLI, A0, A0, 0, 2);
+	{
+		struct thumb_mi *m = thumb_mi(T, TK_LIT);        /* the table's address */
+		m->rd = A1;
+		m->target = UINT32_MAX;
+		m->imm = (int32_t)table;
+	}
+	E(RV_ADD, A1, A1, A0, 0);
+	E(RV_JALR, X_RA, A1, 0, -4);                        /* line 1 is the table's first entry */
+	for (uint32_t k = 0; k < ns; k++)
+		E(RV_LW, saved[k], X_SP, 0, 4 * k);
+	E(RV_ADDI, X_SP, X_SP, 0, (int32_t)F);
+	E(RV_MRET, 0, 0, 0, 0);
+	rv_place(T, bad);
+	E(RV_EBREAK, 0, 0, 0, 0);
+	rv_j(T, bad);
+	/* the jump table: entry k is line k + 1's handler */
+	rv_place(T, table);
+	uint32_t far[64], nfar = 0;   /* handlers in SRAM (#[ram]), beyond a jal's reach */
+	for (uint32_t k = 0; k < R->nlines; k++) {
+		const struct ir_func *h = R->line_fn[k];
+		struct thumb_mi *m = thumb_mi(T, TK_B);
+		m->op = RV_JAL;
+		m->flags = 2;
+		if (h->flags & IRF_RAM) {
+			m->target = thumb_label(T);
+			far[nfar++] = m->target;
+			far[nfar++] = T->fn_sym[h->mark];
+		} else {
+			m->target = UINT32_MAX;
+			m->imm = (int32_t)T->fn_sym[h->mark];
+		}
+	}
+	for (uint32_t k = 0; k + 1 < nfar; k += 2) {
+		rv_place(T, far[k]);
+		rv_la(T, T0, far[k + 1], 0);
+		E(RV_JALR, X_ZERO, T0, 0, 0);
+	}
+}
+
 /* ---- the guards (docs/security.md §10) ------------------------------------------------ */
 
 int rv_guard_table(struct thumb *T)
@@ -1329,6 +1426,8 @@ void rv_emit_runtime(struct thumb *T)
 			T->rvx->t2_known = 0;
 			if (fn->kind == THF_HELPER) {
 				emit_helper(T, fn->vector);
+			} else if (fn->vector == -200 && T->rvx->matrix) {
+				emit_irq_matrix(T);
 			} else if (fn->vector == -200) {
 				/* the trap entry last: it stacks what the handlers'
 				 * code writes, helpers included */

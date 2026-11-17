@@ -205,6 +205,11 @@ int stack_analyse_thumb(struct thumb_image *img, uint32_t root, int strict);
 
 /* mote stack: the depth of every entry point and the path to it. */
 void stack_print(const struct stack_info *si, FILE *out);
+/* A part whose cores differ (CORES, docs/manifest.md §25) and an image
+ * without core blocks: a line for the core the image runs on and one for
+ * each core it loads, which has no program (docs/rv32.md §11); nothing on
+ * any other part. */
+void stack_print_cores(const struct manifest *m, const uint32_t core_part[4], FILE *out);
 
 /* mote timing: every part's cycles, or with fn only that part's, with
  * its blocks, loops and calls. Returns -1 when fn names no part. */

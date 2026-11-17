@@ -1,0 +1,9 @@
+stop      until
+time      56000 cycles (350.000 us), 54848 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+reset     RTC_CNTL at 18625 (116.406 us)
+reset     RTC_CNTL at 34730 (217.062 us)
+reset     RTC_CNTL at 50835 (317.718 us)
+GPIO      out 0x00000100, enable 0x00000100, in 0x003fffff
+SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
+--- exit 0

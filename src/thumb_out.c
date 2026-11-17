@@ -13,6 +13,7 @@
 #include "diag.h"
 #include "rv32.h"
 #include "uf2.h"
+#include "stack.h"
 
 #include <assert.h>
 #include <inttypes.h>
@@ -558,10 +559,41 @@ static uint32_t load_of(const struct thumb_image *img, uint32_t a)
 	return a;
 }
 
+uint32_t thumb_ramtext_exec(const struct thumb_image *img)
+{
+	return img->ramtext_exec ? img->ramtext_exec : img->ramtext_start;
+}
+
+uint32_t thumb_image_off(const struct thumb_image *img, uint32_t a)
+{
+	if (img->ro_addr && a >= img->ro_addr && a - img->ro_addr < img->size - (img->ro_at - img->base))
+		return a - img->ro_addr + (img->ro_at - img->base);
+	return a - img->base;
+}
+
+uint32_t thumb_image_runs(const struct thumb_image *img, struct thumb_run run[2])
+{
+	if (!img->ro_addr) {
+		run[0] = (struct thumb_run){img->base, img->bytes, img->size};
+		return 1;
+	}
+	uint32_t code = img->ro_at - img->base;
+	run[0] = (struct thumb_run){img->base, img->bytes, code};
+	run[1] = (struct thumb_run){img->ro_addr, img->bytes + code, img->size - code};
+	return run[1].len ? 2 : 1;
+}
+
 const uint8_t *thumb_bytes_at(const struct thumb_image *img, uint32_t a)
 {
-	uint32_t l = load_of(img, a);
-	if (l < img->base || l - img->base >= img->size)
+	uint32_t l = a;
+	uint32_t x = thumb_ramtext_exec(img);
+	if (img->ramtext_size && a >= x && a - x < img->ramtext_size)
+		l = img->ramtext_load + (a - x);
+	else
+		l = load_of(img, a);
+	if (img->ro_addr && l >= img->ro_addr && l - img->ro_addr < img->size - (img->ro_at - img->base))
+		return img->bytes + thumb_image_off(img, l);
+	if (l < img->base || l - img->base >= (img->ro_addr ? img->ro_at - img->base : img->size))
 		return NULL;
 	return img->bytes + (l - img->base);
 }
@@ -1338,7 +1370,9 @@ void thumb_write_hex(const struct thumb_image *img, FILE *out)
 	uint32_t upper = UINT32_MAX;
 	if (img->boot2_size)
 		hex_records(img->boot2, img->boot2_at, img->boot2_size, &upper, out);
-	hex_records(img->bytes, img->base, img->size, &upper, out);
+	struct thumb_run run[2];
+	for (uint32_t k = 0, n = thumb_image_runs(img, run); k < n; k++)
+		hex_records(run[k].bytes, run[k].addr, run[k].len, &upper, out);
 	fprintf(out, ":00000001FF\n");
 }
 
@@ -1408,7 +1442,7 @@ static void print_bytes(const struct thumb_image *img, uint32_t addr, uint32_t n
 	for (uint32_t i = 0; i < n; i += 8) {
 		fprintf(out, "%8" PRIx32 ":\t.byte\t", addr + i);
 		for (uint32_t k = i; k < n && k < i + 8; k++)
-			fprintf(out, "%s0x%02x", k > i ? ", " : "", img->bytes[addr - img->base + k]);
+			fprintf(out, "%s0x%02x", k > i ? ", " : "", img->bytes[thumb_image_off(img, addr) + k]);
 		fputc('\n', out);
 	}
 }
@@ -1496,7 +1530,7 @@ void thumb_print_asm(const struct thumb_image *img, FILE *out)
 		}
 		if ((j >= img->nfns) != fn->ram)
 			continue;
-		struct bytes_at ib = {img->bytes + (fn->load - img->base), fn->addr};
+		struct bytes_at ib = {img->bytes + thumb_image_off(img, fn->load), fn->addr};
 		if (fn->ram && fn->addr == img->ramtext_start)
 			fprintf(out, "\n; .ramtext: %u bytes of code in SRAM at 0x%08x, copied by __reset from "
 				"0x%08x\n", img->ramtext_size, img->ramtext_start, img->ramtext_load);
@@ -1598,8 +1632,10 @@ void thumb_print_bar(const struct thumb_image *img, FILE *out)
 	int cores = 0;
 	for (int k = 1; k < 4; k++)
 		cores |= img->core_part[k] != 0;
-	if (!cores)
+	if (!cores) {
+		stack_print_cores(img->m, img->core_part, out);   /* the C6's lp, no program yet */
 		return;
+	}
 	uint32_t fl[5] = {0}, rm[5] = {0};
 	for (uint32_t i = 0; i < img->nfns; i++) {
 		const struct thumb_fn *f = &img->fns[i];

@@ -178,6 +178,14 @@ struct thumb_image {
 	 * bytes in flash at ramtext_load (after the .data image); size 0:
 	 * nothing runs from SRAM */
 	uint32_t ramtext_start, ramtext_size, ramtext_load;
+	/* .ramtext's run address where SRAM is fetched from another window
+	 * (docs/rv32.md §8: the C3's iram, dram's bytes again); 0: ramtext_start */
+	uint32_t ramtext_exec;
+	/* The flash data read through a data window (docs/rv32.md §2.1, the
+	 * C3's drom): the image's bytes from offset ro_at - base on are at
+	 * ro_addr, where its flash statics, .data's and .ramtext's load images
+	 * have their addresses; ro_addr 0: the bytes follow the code */
+	uint32_t ro_at, ro_addr;
 	uint32_t ram_end;         /* the end of SRAM */
 	uint32_t stack_top;       /* the initial MSP: CORTEX.stacks[0] less the reserved bytes */
 	uint32_t reserved;        /* bytes kept below CORTEX.stacks[0] (docs/thumb.md §7) */
@@ -271,6 +279,20 @@ void thumb_write_regions(const struct thumb_image *img, FILE *out);
 void thumb_print_asm(const struct thumb_image *img, FILE *out);
 void thumb_print_bar(const struct thumb_image *img, FILE *out);
 void thumb_print_size(const struct thumb_image *img, FILE *out);
+
+/* The image's bytes as runs at their bus addresses: one, or two with a
+ * data window (the code, then the flash data at ro_addr); the count. */
+struct thumb_run {
+	uint32_t addr;
+	const uint8_t *bytes;
+	uint32_t len;
+};
+uint32_t thumb_image_runs(const struct thumb_image *img, struct thumb_run run[2]);
+/* .ramtext's run address (ramtext_exec, else ramtext_start). */
+uint32_t thumb_ramtext_exec(const struct thumb_image *img);
+/* The offset into bytes of image address a (code at base, the flash data
+ * at ro_addr): a - base without a data window. */
+uint32_t thumb_image_off(const struct thumb_image *img, uint32_t a);
 
 /* The image byte at run address a (a part in .ramtext reads its load
  * image), or NULL outside the image. */

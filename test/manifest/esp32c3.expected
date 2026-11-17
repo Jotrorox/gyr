@@ -4,13 +4,14 @@ device esp32c3
   flash      0x42000000, 4194304 bytes, pages of 4096
   sram       0x3FC80000, 393216 bytes, the top 0 reserved
   io         0x60000000..0x600D0FFF
-  caps       ram = 384 KB, flash = 4 MB, softfloat, softfloat64, datastacks, dma, radio = [wifi, ble], cores = 1, programs = rmt
+  caps       ram = 384 KB, flash = 4 MB, softfloat, softfloat64, datastacks, dma, radio = [wifi, ble], cores = 1, programs = rmt, accel.sha256, accel.aes128, accel.rng
   tier       2
 riscv
   isa rv32imc (32 registers), atomics masked
   irqc c3, 62 sources on 31 lines, mtvec aligned to 256
   boot 0x42000020, stack 0x3FCDE710, timing c3
   matrix: map 0x600C2000 + 4 x source, priority 0x600C2114 + 4 x line, enable 0x600C2104, kind 0x600C2108, clear 0x600C210C, threshold 0x600C2194
+  reset: 0x80000000 to 0x60008000
 memory
   drom       0x3C000000, 4194304 bytes, r, cost 1, miss 168 per 32-byte line, the bytes of irom
   dram       0x3FC80000, 393216 bytes, rw, cost 1
@@ -20,14 +21,16 @@ memory
 blocks
   UART0      espuart  0x60000000, 256 bytes, cost 1, irq 21, unit 0, signal 6
   GPIO       espgpio  0x60004000, 4096 bytes, cost 1, irq 16, pins 22
-  RTC_CNTL   espregs  0x60008000, 2048 bytes, cost 1
+  RTC_CNTL   espregs  0x60008000, 2048 bytes, cost 1, reset 0, reset_mask 2147483648
   IO_MUX     espiomux 0x60009000, 256 bytes, cost 1, gpio0 790287, txd 21, rxd 20
   UART1      espuart  0x60010000, 256 bytes, cost 1, irq 22, unit 1, signal 9
   I2C0       espi2c   0x60013000, 512 bytes, cost 1, irq 29, scl 53, sda 54, hz 40000000
   TIMG0      espregs  0x6001F000, 256 bytes, cost 1
   TIMG1      espregs  0x60020000, 256 bytes, cost 1
   SYSTIMER   systimer 0x60023000, 256 bytes, cost 1, irq 37, hz 16000000
-  APB_CTRL   espregs  0x60026000, 256 bytes, cost 1
+  APB_CTRL   espregs  0x60026000, 256 bytes, cost 1, rng 176
+  AES        espaes   0x6003A000, 256 bytes, cost 1, clk 2, rst 18
+  SHA        espsha   0x6003B000, 256 bytes, cost 1, clk 4, rst 52
   USB_DEVICE  usbjtag  0x60043000, 256 bytes, cost 1, irq 26
   SYSTEM     espsys   0x600C0000, 4096 bytes, cost 1, xtal 40000000
   INTERRUPT_CORE0  intmatrix 0x600C2000, 2048 bytes, cost 1
@@ -773,8 +776,8 @@ registers
   0x6003B004  SHA_T_STRING ldr/str u32
   0x6003B008  SHA_T_LENGTH ldr/str t_length 0..5
   0x6003B00C  SHA_DMA_BLOCK_NUM ldr/str dma_block_num 0..5
-  0x6003B010  SHA_START ldr/str start 1..31 wo
-  0x6003B014  SHA_CONTINUE ldr/str continue_ 1..31 wo
+  0x6003B010  SHA_START ldr/str start 0 wo
+  0x6003B014  SHA_CONTINUE ldr/str continue_ 0 wo
   0x6003B018  SHA_BUSY ldr/str state 0 ro
   0x6003B01C  SHA_DMA_START ldr/str dma_start 0 wo
   0x6003B020  SHA_DMA_CONTINUE ldr/str dma_continue 0 wo

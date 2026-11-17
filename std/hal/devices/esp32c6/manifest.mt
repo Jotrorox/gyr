@@ -10,7 +10,7 @@
 // Mote image yet: what could not be read in a header is marked.
 // Addresses are bus addresses.
 
-use hal.device.{Arch, Block, Caps, Core, Device, Edge, Exec, ExtInt, Io, IrqMatrix, Memory, Param, Pin, PowerMode, Pull, Region, Riscv, Sense, Sleep, Wake}
+use hal.device.{Arch, Block, Caps, Core, Device, Edge, Exec, ExtInt, Io, IrqMatrix, Memory, Param, Pin, PowerMode, Pull, Region, Reset, Riscv, Sense, Sleep, Wake}
 
 // clock: the HP core's, what clock_init() configures (the PLL's 160 MHz
 // undivided). osc: the 40 MHz crystal. flash: the DevKitC's 4 MB through
@@ -69,6 +69,10 @@ pub const RISCV: Riscv = Riscv {
     stack: 0x4087E610,
     timing: "c3",
 }
+
+// How the HP system resets itself (docs/manifest.md §24.4): LP_AON_SYS_CFG's
+// hpsys_sw_reset, which ESP-IDF's esp_rom_software_reset_system() writes.
+pub const RESET: Reset = Reset { reg: 0x600B1034, value: 0x80000000 }
 
 // The interrupt matrix by what its registers do (docs/manifest.md §24.3):
 // the map registers are INTMTX's (interrupt_matrix_reg.h), the lines'
@@ -233,10 +237,10 @@ pub const MEMORY: [Region; 3] = [
 // watchdogs. The UART, the I2C master and the LP peripherals have no
 // model yet (c6uart, c6i2c, lptimer, lpuart, lpi2c, lpio: a stand-in that
 // refuses every access); the LP core's come with task 59.
-pub const BLOCKS: [Block; 18] = [
+pub const BLOCKS: [Block; 19] = [
     Block { model: "plicmx", name: "PLIC_MX", base: 0x20001000, size: 0x100, cost: 1, wait: 0, params: [] },
-    Block { model: "c6uart", name: "UART0", base: 0x60000000, size: 0x1000, cost: 1, wait: 0, params: [Param { key: "irq", value: 43 }] },
-    Block { model: "c6i2c", name: "I2C0", base: 0x60004000, size: 0x1000, cost: 1, wait: 0, params: [Param { key: "irq", value: 50 }] },
+    Block { model: "espuart", name: "UART0", base: 0x60000000, size: 0x1000, cost: 1, wait: 0, params: [Param { key: "irq", value: 43 }, Param { key: "rxrst", value: 22 }, Param { key: "sclk", value: 80_000_000 }, Param { key: "update", value: 0x98 }] },
+    Block { model: "espi2c", name: "I2C0", base: 0x60004000, size: 0x1000, cost: 1, wait: 0, params: [Param { key: "irq", value: 50 }, Param { key: "scl", value: 45 }, Param { key: "sda", value: 46 }, Param { key: "hz", value: 40_000_000 }] },
     Block { model: "espregs", name: "TIMG0", base: 0x60008000, size: 0x100, cost: 1, wait: 0, params: [] },
     Block { model: "espregs", name: "TIMG1", base: 0x60009000, size: 0x100, cost: 1, wait: 0, params: [] },
     Block { model: "systimer", name: "SYSTIMER", base: 0x6000A000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 57 }, Param { key: "hz", value: 16_000_000 }] },
@@ -250,6 +254,7 @@ pub const BLOCKS: [Block; 18] = [
     Block { model: "lptimer", name: "LP_TIMER", base: 0x600B0C00, size: 0x400, cost: 1, wait: 0, params: [Param { key: "irq", value: 7 }] },
     Block { model: "lpuart", name: "LP_UART", base: 0x600B1400, size: 0x400, cost: 1, wait: 0, params: [Param { key: "irq", value: 16 }] },
     Block { model: "lpi2c", name: "LP_I2C0", base: 0x600B1800, size: 0x400, cost: 1, wait: 0, params: [Param { key: "irq", value: 17 }] },
+    Block { model: "espregs", name: "LP_AON", base: 0x600B1000, size: 0x400, cost: 1, wait: 0, params: [Param { key: "reset", value: 0x34 }, Param { key: "reset_mask", value: 0x80000000 }] },
     Block { model: "espregs", name: "LP_WDT", base: 0x600B1C00, size: 0x400, cost: 1, wait: 0, params: [] },
     Block { model: "lpio", name: "LP_IO", base: 0x600B2000, size: 0x400, cost: 1, wait: 0, params: [] },
 ]
@@ -512,3 +517,46 @@ pub fn exec_alarm(at: u32) {
 
 #[isr_safe]
 pub fn exec_alarm_ack() { SYSTIMER_INT_CLR = 1 }
+
+// ---- UART0's and I2C0's clocks and signals (hal.uart's and hal.i2c's esp files) ----
+
+// The C6 keeps its peripherals' clocks in PCR (the C6 TRM's "Reset and
+// Clock"; ESP-IDF's uart_ll.h and i2c_ll.h): UART0 clocked and out of
+// reset, its source clock PLL_F80M (uart0_sclk_sel 1), undivided, so
+// CLKDIV divides 80 MHz as on the C3; the UART's own CLK_CONF only enables
+// its transmitter's and receiver's clocks.
+pub const UART0_SCLK_HZ: u32 = 80_000_000
+
+pub fn uart0_clock() {
+    PCR_UART0_CONF = 1               // uart0_clk_en, out of reset
+    PCR_UART0_SCLK_CONF = 1 << 22 | 1 << 20   // uart0_sclk_en, uart0_sclk_sel 1 (PLL_F80M), div 0
+    UART0_CLK_CONF = 1 << 25 | 1 << 24        // rx_sclk_en, tx_sclk_en
+}
+
+// The C6's UART takes its configuration into its core clock's domain when
+// REG_UPDATE is written, and clears it when that is done.
+pub fn uart0_update() {
+    UART0_REG_UPDATE = 1
+    while UART0_REG_UPDATE.reg_update == 1 {}
+}
+
+// A signal's input from pin `bit` through the matrix (FUNCn_IN_SEL_CFG's
+// sel is bit 7, in_sel bits 0..5 on the C6).
+pub const IN_SEL_ON: u32 = 1 << 7
+
+// I2C0 clocked and out of reset in PCR, its source clock the 40 MHz
+// crystal (i2c_sclk_sel 0), undivided.
+pub fn i2c0_clock() {
+    PCR_I2C0_CONF = 1                // i2c0_clk_en, out of reset
+    PCR_I2C_SCLK_CONF = 1 << 22      // i2c_sclk_en; i2c_sclk_sel 0, the crystal, undivided
+    I2C0_CLK_CONF = 1 << 21          // sclk_active
+}
+
+// I2CEXT0_SCL and I2CEXT0_SDA in the C6's GPIO matrix (gpio_sig_map.h).
+pub const I2C0_SCL_SIGNAL: u32 = 45
+pub const I2C0_SDA_SIGNAL: u32 = 46
+
+pub fn i2c0_inputs(sda: u8, scl: u8) {
+    GPIO_FUNC46_IN_SEL_CFG = IN_SEL_ON | sda as u32
+    GPIO_FUNC45_IN_SEL_CFG = IN_SEL_ON | scl as u32
+}

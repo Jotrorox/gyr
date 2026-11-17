@@ -153,8 +153,14 @@ static void trap(struct cms *s, struct cm_core *c, uint32_t cause, uint32_t epc)
 	cms_trace_event(s, c->id, c->t, "%s%s: trap to 0x%08" PRIx32 ", mepc 0x%08" PRIx32,
 			cause_name(s, cause, name, sizeof name), what, c->pc, r->mepc);
 	spend(s, c, rv_trap_cycles(s->m.rv_timing));
-	if (s->prof)
+	if (s->prof) {
+		/* a vectored entry is timed as the table's, whose base is the
+		 * trap entry's symbol (§9.9) */
+		uint32_t pc = c->pc;
+		c->pc = base;
 		cms_prof_enter(s, c, rv_trap_cycles(s->m.rv_timing), 0);
+		c->pc = pc;
+	}
 	c->taken++;
 	if (++c->depth > c->max_depth)
 		c->max_depth = c->depth;

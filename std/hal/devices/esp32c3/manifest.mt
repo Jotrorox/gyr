@@ -9,7 +9,7 @@
 // sim_esp.md), the sleep modes and the capability set. Addresses are bus
 // addresses.
 
-use hal.device.{Arch, Block, Caps, Device, Edge, ExtInt, Io, IrqMatrix, Memory, Mirror, Param, Pin, PowerMode, Pull, Region, Riscv, Sense, Sleep, Wake}
+use hal.device.{Accel, Arch, Block, Caps, Device, Edge, Engine, ExtInt, Io, IrqMatrix, Memory, Mirror, Param, Pin, PowerMode, Pull, Region, Reset, Riscv, Sense, Sleep, Wake}
 
 // clock: what clock_init() configures, the CPU on the 480 MHz PLL divided
 // to 160 MHz; [target] clock = "80MHz" leaves it where the second stage
@@ -53,10 +53,21 @@ pub const CAPS: Caps = Caps {
     usb: false,
 }
 pub const RADIO: [Str; 2] = ["wifi", "ble"]
-// The part's accelerators (SHA, AES, RSA and the RNG) are no ACCEL yet:
-// ACCEL names the engine module of each accelerated trait
-// (docs/manifest.md §27, docs/accel.md §2), and the engines are
-// docs/accel.md §10's follow-up.
+
+// The engines of the accelerated traits (docs/manifest.md §27, docs/
+// accel.md §4.4-§4.6): the SHA and AES accelerators in their typical
+// (CPU-fed) mode and the random number generator's RNG_DATA. Each is a
+// module of hal.accel that claims its constant below. No CRC engine: the
+// C3 keeps the table. The RSA accelerator serves no trait yet.
+pub const ACCEL: [Accel] = [
+    Accel { name: "sha256", engine: "esp32c3_sha" },
+    Accel { name: "aes128", engine: "esp32c3_aes" },
+    Accel { name: "rng", engine: "esp32c3_rng" },
+]
+
+pub const SHA_ENGINE: Engine = Engine { id: 0 }
+pub const AES_ENGINE: Engine = Engine { id: 1 }
+pub const RNG_ENGINE: Engine = Engine { id: 2 }
 
 // The core (docs/manifest.md §24): RV32IMC, no A extension, so Atomic<T>
 // masks interrupts. Its interrupt controller is the interrupt matrix: 62
@@ -91,6 +102,11 @@ pub const IRQ_MATRIX: IrqMatrix = IrqMatrix {
     priority: 0x600C2114,
     threshold: 0x600C2194,
 }
+
+// How the part resets itself (docs/manifest.md §24.4): RTC_CNTL_OPTIONS0's
+// sw_sys_rst, the digital system's reset, which ESP-IDF's
+// esp_rom_software_reset_system() writes; hal.cpu.restart and a trap's end.
+pub const RESET: Reset = Reset { reg: 0x60008000, value: 0x80000000 }
 
 // The reset, then the interrupt sources by number (ESP-IDF's
 // soc/interrupts.h, ETS_*_INTR_SOURCE, without the prefix and suffix).
@@ -190,18 +206,24 @@ pub const MIRRORS: [Mirror; 2] = [
 // (GPIO0..3, 8..11, 18, 19; function 1 is on every pin), `txd` and `rxd`
 // UART0's pins on function 0 (io_mux_reg.h). espregs is a register file
 // that keeps what is written: the watchdogs, the cache and the bus control,
-// which a startup writes and nothing in the simulator depends on.
-pub const BLOCKS: [Block; 14] = [
+// which a startup writes and nothing in the simulator depends on; APB_CTRL's
+// `rng` is the offset of RNG_DATA in it. The crypto blocks' `clk` is
+// their bit of SYSTEM_PERIP_CLK_EN1, `rst` the bits of PERIP_RST_EN1 that
+// hold them in reset: AES with the digital signature's, SHA with the
+// digital signature's and the HMAC's (ESP-IDF's periph_ctrl).
+pub const BLOCKS: [Block; 16] = [
     Block { model: "espuart", name: "UART0", base: 0x60000000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 21 }, Param { key: "unit", value: 0 }, Param { key: "signal", value: 6 }] },
     Block { model: "espgpio", name: "GPIO", base: 0x60004000, size: 0x1000, cost: 1, wait: 0, params: [Param { key: "irq", value: 16 }, Param { key: "pins", value: 22 }] },
-    Block { model: "espregs", name: "RTC_CNTL", base: 0x60008000, size: 0x800, cost: 1, wait: 0, params: [] },
+    Block { model: "espregs", name: "RTC_CNTL", base: 0x60008000, size: 0x800, cost: 1, wait: 0, params: [Param { key: "reset", value: 0x0 }, Param { key: "reset_mask", value: 0x80000000 }] },
     Block { model: "espiomux", name: "IO_MUX", base: 0x60009000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "gpio0", value: 0x000C0F0F }, Param { key: "txd", value: 21 }, Param { key: "rxd", value: 20 }] },
     Block { model: "espuart", name: "UART1", base: 0x60010000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 22 }, Param { key: "unit", value: 1 }, Param { key: "signal", value: 9 }] },
     Block { model: "espi2c", name: "I2C0", base: 0x60013000, size: 0x200, cost: 1, wait: 0, params: [Param { key: "irq", value: 29 }, Param { key: "scl", value: 53 }, Param { key: "sda", value: 54 }, Param { key: "hz", value: 40_000_000 }] },
     Block { model: "espregs", name: "TIMG0", base: 0x6001F000, size: 0x100, cost: 1, wait: 0, params: [] },
     Block { model: "espregs", name: "TIMG1", base: 0x60020000, size: 0x100, cost: 1, wait: 0, params: [] },
     Block { model: "systimer", name: "SYSTIMER", base: 0x60023000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 37 }, Param { key: "hz", value: 16_000_000 }] },
-    Block { model: "espregs", name: "APB_CTRL", base: 0x60026000, size: 0x100, cost: 1, wait: 0, params: [] },
+    Block { model: "espregs", name: "APB_CTRL", base: 0x60026000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "rng", value: 0xB0 }] },
+    Block { model: "espaes", name: "AES", base: 0x6003A000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "clk", value: 0x2 }, Param { key: "rst", value: 0x12 }] },
+    Block { model: "espsha", name: "SHA", base: 0x6003B000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "clk", value: 0x4 }, Param { key: "rst", value: 0x34 }] },
     Block { model: "usbjtag", name: "USB_DEVICE", base: 0x60043000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 26 }] },
     Block { model: "espsys", name: "SYSTEM", base: 0x600C0000, size: 0x1000, cost: 1, wait: 0, params: [Param { key: "xtal", value: 40_000_000 }] },
     Block { model: "intmatrix", name: "INTERRUPT_CORE0", base: 0x600C2000, size: 0x800, cost: 1, wait: 0, params: [] },
@@ -447,3 +469,40 @@ pub fn exec_alarm(at: u32) {
 
 #[isr_safe]
 pub fn exec_alarm_ack() { SYSTIMER_INT_CLR = 1 }
+
+// ---- UART0's and I2C0's clocks and signals (hal.uart's and hal.i2c's esp files) ----
+
+// UART0 clocked and out of reset, its core clock the APB clock (80 MHz on
+// the PLL), undivided: UART0_SCLK_HZ is what CLKDIV divides.
+pub const UART0_SCLK_HZ: u32 = 80_000_000
+
+pub fn uart0_clock() {
+    SYSTEM_PERIP_CLK_EN0.uart_clk_en = 1
+    SYSTEM_PERIP_RST_EN0.uart_rst = 0
+    UART0_CLK_CONF = 1 << 25 | 1 << 24 | 1 << 22 | 1 << 20   // rx_sclk_en, tx_sclk_en, sclk_en, sclk_sel 1 (APB)
+}
+
+// What the UART's configuration needs after it is written: nothing on
+// the C3, whose registers take effect at once.
+pub fn uart0_update() {}
+
+// A signal's input from pin `bit` through the matrix (FUNCn_IN_SEL_CFG's
+// sel is bit 6, in_sel bits 0..4 on the C3).
+pub const IN_SEL_ON: u32 = 1 << 6
+
+// I2C0 clocked and out of reset, its clock the 40 MHz crystal, undivided.
+pub fn i2c0_clock() {
+    SYSTEM_PERIP_CLK_EN0.i2c_ext0_clk_en = 1
+    SYSTEM_PERIP_RST_EN0.i2c_ext0_rst = 0
+    I2C0_CLK_CONF = 1 << 21          // sclk_active; sclk_sel 0, the crystal, undivided
+}
+
+// I2CEXT0_SCL and I2CEXT0_SDA in the GPIO matrix (gpio_sig_map.h), their
+// inputs from the lines' pins.
+pub const I2C0_SCL_SIGNAL: u32 = 53
+pub const I2C0_SDA_SIGNAL: u32 = 54
+
+pub fn i2c0_inputs(sda: u8, scl: u8) {
+    GPIO_FUNC54_IN_SEL_CFG = IN_SEL_ON | sda as u32
+    GPIO_FUNC53_IN_SEL_CFG = IN_SEL_ON | scl as u32
+}

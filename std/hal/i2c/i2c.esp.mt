@@ -53,9 +53,7 @@ const HALF: u32 = 200
 // both pins open drain through the matrix, each line's input from its pin.
 #[claim(sda, scl)]
 pub fn i2c(sda: Pin, scl: Pin) -> I2c {
-    SYSTEM_PERIP_CLK_EN0.i2c_ext0_clk_en = 1
-    SYSTEM_PERIP_RST_EN0.i2c_ext0_rst = 0
-    I2C0_CLK_CONF = 1 << 21          // sclk_active; sclk_sel 0, the crystal, undivided
+    i2c0_clock()                     // the manifest's: 40 MHz, undivided (the C6's in PCR)
     I2C0_SCL_LOW_PERIOD = HALF - 1
     I2C0_SCL_HIGH_PERIOD = (HALF / 2 - 2) << 9 | (HALF / 2 + 2)
     I2C0_SDA_HOLD = HALF / 4 - 1
@@ -66,10 +64,9 @@ pub fn i2c(sda: Pin, scl: Pin) -> I2c {
     I2C0_SCL_STOP_SETUP = HALF - 1
     I2C0_TO = 1 << 5 | 20            // time_out_en, 2^20 cycles (26 ms) of SCL held
     I2C0_CTR = CTR | 1 << 11         // conf_upgate: the timing takes effect
-    line(sda.bit, 54)                // I2CEXT0_SDA
-    line(scl.bit, 53)                // I2CEXT0_SCL
-    GPIO_FUNC54_IN_SEL_CFG = 1 << 6 | sda.bit as u32
-    GPIO_FUNC53_IN_SEL_CFG = 1 << 6 | scl.bit as u32
+    line(sda.bit, I2C0_SDA_SIGNAL)   // I2CEXT0_SDA
+    line(scl.bit, I2C0_SCL_SIGNAL)   // I2CEXT0_SCL
+    i2c0_inputs(sda.bit, scl.bit)
     I2c { k: 0 }
 }
 
@@ -191,6 +188,11 @@ fn go(b: &mut I2c, last: u32) -> Result<(), I2cError> {
     loop {
         let raw = I2C0_INT_RAW as u32
         if raw & FAILED != 0 {
+            // after a NACK the master sends its stop by itself: the bus is
+            // let go when that is done (trans_complete), within the stop's
+            // few microseconds, before the state machine's reset
+            var n: u32 = 0
+            while raw & NACK != 0 && I2C0_INT_RAW as u32 & DONE_STOP == 0 && n < 1000 { n += 1 }
             I2C0_CTR = CTR | 1 << 10   // fsm_rst
             return Err(I2cError.Nack)
         }

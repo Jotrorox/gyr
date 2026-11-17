@@ -11,6 +11,7 @@ riscv
   irqc c3, 77 sources on 31 lines, mtvec aligned to 256
   boot 0x42000020, stack 0x4087E610, timing c3
   matrix: map 0x60010000 + 4 x source, priority 0x20001010 + 4 x line, enable 0x20001000, kind 0x20001004, clear 0x20001008, threshold 0x20001090
+  reset: 0x80000000 to 0x600B1034
 cores
   hp   isa rv32imac (32 registers), atomics native, 160000000 Hz
        ram hp_sram, code flash, reaches hp_sram flash lp_sram
@@ -26,8 +27,8 @@ memory
   lp_sram    0x50000000, 16384 bytes, rwx, cost 1
 blocks
   PLIC_MX    plicmx   0x20001000, 256 bytes, cost 1
-  UART0      c6uart   0x60000000, 4096 bytes, cost 1, irq 43
-  I2C0       c6i2c    0x60004000, 4096 bytes, cost 1, irq 50
+  UART0      espuart  0x60000000, 4096 bytes, cost 1, irq 43, rxrst 22, sclk 80000000, update 152
+  I2C0       espi2c   0x60004000, 4096 bytes, cost 1, irq 50, scl 45, sda 46, hz 40000000
   TIMG0      espregs  0x60008000, 256 bytes, cost 1
   TIMG1      espregs  0x60009000, 256 bytes, cost 1
   SYSTIMER   systimer 0x6000A000, 256 bytes, cost 1, irq 57, hz 16000000
@@ -41,6 +42,7 @@ blocks
   LP_TIMER   lptimer  0x600B0C00, 1024 bytes, cost 1, irq 7
   LP_UART    lpuart   0x600B1400, 1024 bytes, cost 1, irq 16
   LP_I2C0    lpi2c    0x600B1800, 1024 bytes, cost 1, irq 17
+  LP_AON     espregs  0x600B1000, 1024 bytes, cost 1, reset 52, reset_mask 2147483648
   LP_WDT     espregs  0x600B1C00, 1024 bytes, cost 1
   LP_IO      lpio     0x600B2000, 1024 bytes, cost 1
 vectors

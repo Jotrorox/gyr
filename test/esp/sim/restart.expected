@@ -1,0 +1,6 @@
+flash 260 of 4194304 bytes, ram 0 of 393216 bytes, stack 0 bytes from 0x3fcde710
+   size  addr        function
+    136  0x4200009a  hal.devices.esp32c3.clock_init
+    110  0x4200002c  main
+     12  0x42000020  __reset
+--- exit 0

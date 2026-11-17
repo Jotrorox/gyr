@@ -1,0 +1,24 @@
+# The accelerated traits' self-test on an ESP32-C3 SuperMini (docs/accel.md
+# §9; what it checks: src/main.mt). Flashed with Espressif's second-stage
+# bootloader (a declared blob) by test/hw/esp32c3/accel.sh.
+[project]
+name = "accel_c3"
+
+[target]
+device = "esp32c3"
+
+[flash]
+programmer = "esp"
+
+[esp]
+flash_mode = "dio"
+flash_freq = "80m"
+flash_size = "4MB"
+
+[c]
+blobs = ["../../../../vendor/esp32c3/bootloader.bin"]
+
+# The checks' helpers have the engines' drivers copied in for their one
+# call with flash data (docs/accel.md §9).
+[build]
+mono_budget = 2048

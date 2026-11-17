@@ -1,0 +1,11 @@
+stop      until (asleep, wfi)
+time      336000000 cycles (2.100 s), 33090 executed, 335964994 asleep (2.099 s)
+stack     core 0: 144 bytes (lowest sp 0x3fcde670)
+trap      core 0: 15 taken, nested 1 deep
+uart GPIO21 "hello\n" (6 bytes at 115200 baud)
+UART0     tx "hello\n" (6 bytes), rx 6 bytes
+GPIO      out 0x00000500, enable 0x00000500, in 0x003fffff
+SYSTIMER  unit 0 at 33600000, 4 alarms
+SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
+expect    4 met
+--- exit 0

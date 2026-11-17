@@ -113,7 +113,7 @@ int driver_run(const struct opts *o)
 		    o->cmd == CMD_FMT || o->cmd == CMD_CPARSE || o->cmd == CMD_LINK || stat(in, &st) != 0 ||
 		    !S_ISDIR(st.st_mode))
 			continue;
-		if (o->cmd == CMD_FLASH && esp_cmd_is_project(in))
+		if (o->cmd == CMD_FLASH && esp_cmd_is_project(in) && !esp_cmd_project_builds(in))
 			continue;   /* an ESP part's project: esp_cmd.c reads it (docs/esp.md §9) */
 		size_t n = strlen(in);
 		while (n > 1 && in[n - 1] == '/')
@@ -1170,6 +1170,33 @@ static void image_path(const struct opts *o, char *path, size_t cap)
 		snprintf(path, cap, "%.*s.hex", (int)n, base);
 }
 
+struct esp_app {
+	uint8_t *bytes;
+	uint32_t len;
+};
+
+/* The ESP application image of img to f (docs/esp.md §12); *out, when
+ * given, takes the bytes (in p's arena).
+ * 0, or -1 after reporting. */
+static int esp_write_app(struct program *p, const struct thumb_image *img, FILE *f, struct esp_app *out)
+{
+	char err[400];
+	uint32_t len = 0;
+	uint8_t *b = esp_cmd_app_image(&p->a, img, p->manifest->name, p->manifest->riscv.boot, &len, err,
+				       sizeof err);
+	if (!b) {
+		error_plain("the application image: %s", err);
+		return -1;
+	}
+	if (f && fwrite(b, 1, len, f) != len)
+		return -1;
+	if (out) {
+		out->bytes = b;
+		out->len = len;
+	}
+	return 0;
+}
+
 /* mote build for a Cortex-M part (docs/thumb.md §11): the image as Intel
  * HEX with extended linear addresses, or a raw binary for -o NAME.bin (its
  * load address the part's CORTEX.vectors), the record beside it, the bar;
@@ -1211,7 +1238,12 @@ static int build_thumb(const struct opts *o, struct program *p)
 			bad_out = 1;
 		} else {
 			int to_stdout = f == stdout;
-			if (ends_with(path, ".bin"))
+			const struct esp_chip *esp = p->manifest->riscv.present ? esp_chip_by_name(p->manifest->name)
+				: NULL;
+			if (esp && ends_with(path, ".bin")) {
+				if (esp_write_app(p, img, f, NULL) != 0)
+					bad_out = 1;
+			} else if (ends_with(path, ".bin"))
 				thumb_write_bin(img, f);
 			else if (uf2)
 				thumb_write_uf2(img, f);
@@ -1223,11 +1255,37 @@ static int build_thumb(const struct opts *o, struct program *p)
 			}
 			if (!to_stdout && write_record(p, path) != 0)
 				bad_out = 1;
+			/* an ESP part: the application image beside the HEX file
+			 * (docs/esp.md §12) */
+			if (esp && !to_stdout && ends_with(path, ".hex")) {
+				char bp[4300];
+				beside(bp, sizeof bp, path, ".bin");
+				FILE *bf = fopen(bp, "wb");
+				if (!bf || esp_write_app(p, img, bf, NULL) != 0 || fclose(bf) != 0) {
+					error_plain("cannot write '%s'", bp);
+					bad_out = 1;
+				}
+			}
 			/* PROG.elf beside it unless --strip (docs/debug.md §2) */
 			if (!to_stdout && !o->strip && elf_beside_thumb(img, path) != 0)
 				bad_out = 1;
 			if (!bad_out)
 				thumb_print_bar(img, to_stdout ? stderr : stdout);
+			if (!bad_out && esp && !to_stdout) {
+				/* the application image read back: its dump (docs/esp.md §2) */
+				struct esp_app app;
+				static struct esp_image im;
+				char bp[4300], err[400];
+				if (ends_with(path, ".bin"))
+					snprintf(bp, sizeof bp, "%s", path);
+				else
+					beside(bp, sizeof bp, path, ".bin");
+				if (esp_write_app(p, img, NULL, &app) == 0 &&
+				    esp_image_read(app.bytes, app.len, &im, err, sizeof err) == 0) {
+					const char *slash = strrchr(bp, '/');
+					esp_image_print(&im, slash ? slash + 1 : bp, stdout);
+				}
+			}
 		}
 		if (f && o->debug && strcmp(path, "-")) {
 			char rp[4300];
@@ -2609,6 +2667,17 @@ static void cm_write_log(const uint8_t *b, const uint64_t *t, uint32_t n, uint64
  * the machine a .machine record describes, running an Intel HEX image or
  * a raw binary (at the machine's boot address). Until the Thumb backend
  * (Phase 2 task 25) a program's .mt files cannot be given. */
+/* The image's runs into the simulator's memory (docs/rv32.md §2.1: the
+ * flash data at its data window's addresses). */
+static int cms_load_image(struct cms *s, const struct thumb_image *img)
+{
+	struct thumb_run run[2];
+	for (uint32_t k = 0, n = thumb_image_runs(img, run); k < n; k++)
+		if (cms_load_bytes(s, run[k].addr, run[k].bytes, run[k].len) != 0)
+			return -1;
+	return 0;
+}
+
 /* Builds the program in mts for the simulator (docs/thumb.md §11) and
  * loads its image and side table into s. 0, or -1 after errors. */
 static int sim_build_thumb(const struct opts *o, const char *const *mts, int nmt, struct cms *s,
@@ -2625,7 +2694,7 @@ static int sim_build_thumb(const struct opts *o, const char *const *mts, int nmt
 	if (front_end(&d, &p, &rc, 0)) {
 		struct ir_program *ir = NULL;
 		struct thumb_image *img = backend_thumb(&d, &p, &ir);
-		if (img && cms_load_bytes(s, img->base, img->bytes, img->size) == 0 &&
+		if (img && cms_load_image(s, img) == 0 &&
 		    (!img->boot2_size || cms_load_bytes(s, img->boot2_at, img->boot2, img->boot2_size) == 0)) {
 			res = 0;
 			const struct stack_info *si = img->stack;
@@ -2737,6 +2806,49 @@ static uint8_t *read_whole(arena *a, const char *path, size_t *len)
 	return b;
 }
 
+/* mote sim APP.bin on an ESP part (docs/sim_esp.md §12): the
+ * application image read as the second-stage bootloader reads it, its
+ * mapped segments at their window addresses (the cache's MMU maps the
+ * flash pages that hold them), its loaded segments copied to RAM, the core
+ * at the image's entry, the clock as the second stage leaves it. 0, or 1
+ * after reporting. */
+static int sim_load_esp(struct cms *s, const struct cm_machine *m, const struct esp_chip *chip,
+			const char *path, const uint8_t *b, size_t n)
+{
+	static struct esp_image im;
+	char err[400];
+	if (esp_image_read(b, n, &im, err, sizeof err) != 0) {
+		error_plain("%s: not an ESP application image: %s", path, err);
+		return 1;
+	}
+	if (!esp_image_ok(&im)) {
+		error_plain("%s: the bootloader would refuse the image: its %s does not hold", path,
+			    im.checksum != im.checksum_calc ? "checksum" : "appended SHA-256");
+		return 1;
+	}
+	if (im.chip != chip) {
+		error_plain("%s: an image for chip ID %u, and the %s is %s (chip ID %u)", path, im.chip_id,
+			    m->name, chip->title, chip->chip_id);
+		return 1;
+	}
+	if (im.entry != m->boot) {
+		error_plain("%s: the image's entry 0x%08" PRIx32 " is not where the %s's core starts in the "
+			    "simulator, RISCV.boot 0x%08" PRIx32, path, im.entry, m->name, m->boot);
+		return 1;
+	}
+	for (uint32_t k = 0; k < im.nseg; k++) {
+		const struct esp_segment *g = &im.seg[k];
+		if (g->kind == ESP_SEG_PAD || g->addr < ESP_PAD_LIMIT)
+			continue;
+		if (cms_load_bytes(s, g->addr, g->data, g->len) != 0) {
+			error_plain("%s: segment %u (%" PRIu32 " bytes at 0x%08" PRIx32 ") is outside the memory "
+				    "of the %s", path, k, g->len, g->addr, m->name);
+			return 1;
+		}
+	}
+	return 0;
+}
+
 /* mote sim PROG.uf2 (docs/sim_rp2.md §2.1): the blocks read back and
  * checked (docs/flash.md §9.1), the family the machine's, each block's
  * 256 bytes loaded at its address. 0, or 1 after reporting. */
@@ -2825,8 +2937,11 @@ static int cmd_sim_cm(const struct opts *o, const char *image, int nmt, const ch
 		    crc32_mpeg2(b, k2 - 4) == ((uint32_t)b[k2 - 4] | (uint32_t)b[k2 - 3] << 8 |
 					      (uint32_t)b[k2 - 2] << 16 | (uint32_t)b[k2 - 1] << 24))
 			at = m.stage2_at;
+		const struct esp_chip *chip = esp_chip_by_name(m.name);
 		if (!b) {
 			rc = -1;
+		} else if (chip && n >= ESP_IMAGE_HEADER && b[0] == ESP_IMAGE_MAGIC) {
+			rc = sim_load_esp(s, &m, chip, image, b, n);
 		} else if (cms_load_bytes(s, at, b, (uint32_t)n) != 0) {
 			error_plain("%s: the binary does not fit the memory at 0x%08" PRIx32 " of the %s",
 				    image, at, m.name);
@@ -2872,7 +2987,9 @@ static int cmd_sim_cm(const struct opts *o, const char *image, int nmt, const ch
 		if (rc == 0 && logs.n) {
 			if (logs.pin[0])
 				log_u = cms_log_uart(s, logs.pin, logs.baud);
-			if (log_u < 0)
+			if (log_u < 0 && logs.console[0] && cms_find_periph(s, "usbjtag", 0))
+				log_u = -2;   /* the console's bytes (docs/sim_esp.md §8) */
+			if (log_u == -1)
 				warning_plain("the log table names %s, so the log is not decoded",
 					      !logs.baud ? "no log UART" : !logs.pin[0]
 					      ? "no pin for its log UART" : "a pin or baud the simulator cannot decode");
@@ -2926,10 +3043,10 @@ static int cmd_sim_cm(const struct opts *o, const char *image, int nmt, const ch
 				if ((w >> 16) == (~w & 0xFFFF) && guard_trap_of(ck.guard, (uint16_t)w, b, text, sizeof text))
 					printf("guard     trap word 0x%04x: %s\n", w & 0xFFFF, text);
 			}
-			if (log_u >= 0) {
+			if (log_u >= 0 || log_u == -2) {
 				const uint8_t *lb;
 				const uint64_t *lt;
-				uint32_t ln = cms_uart_bytes(s, log_u, &lb, &lt);
+				uint32_t ln = log_u >= 0 ? cms_uart_bytes(s, log_u, &lb, &lt) : cms_console_bytes(s, &lb, &lt);
 				print_log_bytes(lb, lt, ln, m.clock_hz, cms_time(s), &logs, stdout, "log       ");
 				if (o->log)
 					cm_write_log(lb, lt, ln, m.clock_hz, cms_time(s), &logs, o->log, mts[0]);
@@ -3570,8 +3687,54 @@ static int probe_there(const struct opts *o, const struct manifest *m)
  * built for the part (its second stage first), written as PROG.uf2 with
  * PROG.fmt beside it, read back and its block table printed, then copied
  * to the boot ROM's drive. 0, or 1 after reporting. */
+/* mote flash for an ESP part (docs/esp.md §9, §12): the program built,
+ * NAME.bin (the application image), NAME.fmt and NAME.elf written beside
+ * each other (not with --dry-run), and the project's three images flashed
+ * through the ROM loader. 1 when something failed. */
+static int flash_esp_program(const struct opts *o, struct program *p, struct fmt_table *logs)
+{
+	struct ir_program *ir = NULL;
+	struct thumb_image *img = backend_thumb(o, p, &ir);
+	int bad = !img;
+	char path[4200], fmt[4300];
+	struct esp_app app = {0};
+	if (!bad && !(o->project && esp_cmd_is_project(o->project))) {
+		error_plain("flash: the %s is flashed with its second-stage bootloader and partition table "
+			    "from a project ([flash] programmer = \"esp\", [c] blobs with bootloader.bin: "
+			    "docs/esp.md §5); build the application with mote build -o NAME.bin and flash it "
+			    "with mote flash --programmer esp NAME.bin", p->manifest->name);
+		bad = 1;
+	}
+	if (!bad) {
+		image_path(o, path, sizeof path);
+		beside(path, sizeof path, path, ".bin");
+		bad = esp_write_app(p, img, NULL, &app) != 0;
+	}
+	if (!bad && !o->dry_run) {
+		FILE *f = fopen(path, "wb");
+		if (!f || fwrite(app.bytes, 1, app.len, f) != app.len || fclose(f) != 0) {
+			error_plain("cannot write '%s'", path);
+			bad = 1;
+		}
+		if (!bad && (write_record(p, path) != 0 || (!o->strip && elf_beside_thumb(img, path) != 0)))
+			bad = 1;
+	}
+	if (!bad) {
+		fmt_copy(logs, image_record(p));
+		thumb_print_bar(img, stdout);
+		fflush(stdout);
+		bad = esp_cmd_flash_project(o, o->project, path, app.bytes, app.len, fmt, sizeof fmt) != EXIT_OK;
+	}
+	if (img)
+		thumb_free(img);
+	ir_free(ir);
+	return bad;
+}
+
 static int flash_thumb(const struct opts *o, struct program *p, struct fmt_table *logs)
 {
+	if (p->manifest && p->manifest->riscv.present && esp_chip_by_name(p->manifest->name))
+		return flash_esp_program(o, p, logs);
 	struct ir_program *ir = NULL;
 	struct thumb_image *img = backend_thumb(o, p, &ir);
 	const struct manifest *m = p->manifest;
@@ -3856,6 +4019,8 @@ static int flash_monitor(const struct opts *o, const struct fmt_table *logs, con
 		}
 		baud = (uint32_t)v;
 	}
+	if (!baud && logs->console[0])
+		baud = 115200;   /* the part's USB console: a CDC port takes any (docs/flash.md §11) */
 	if (!baud) {
 		error_plain("flash --monitor: the log table names no log UART, so its baud is not "
 			    "known: give --baud N");
@@ -4213,7 +4378,7 @@ static void test_run_cm(const struct thumb_image *img, const struct cm_machine *
 	struct cms *s = cms_new(&a, m);
 	memset(r, 0, sizeof *r);
 	r->stop = SIM_STOP_ERROR;
-	if (s && cms_load_bytes(s, img->base, img->bytes, img->size) == 0 && cms_reset(s) == 0) {
+	if (s && cms_load_image(s, img) == 0 && cms_reset(s) == 0) {
 		cms_poke(s, img->test_case, (uint8_t)k);
 		enum cms_stop st = CMS_RUNNING;
 		while (st == CMS_RUNNING && !cms_resets(s)) {

@@ -12,6 +12,7 @@
 #include "flash_esp.h"
 #include "md5.h"
 #include "sha256.h"
+#include "thumb.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -530,6 +531,21 @@ int esp_cmd_is_project(const char *dir)
 	return proj_read(prefix, &pj, 0) >= 0 && !strcmp(pj.programmer, "esp");
 }
 
+int esp_cmd_project_builds(const char *dir)
+{
+	static struct esp_proj pj;
+	char prefix[ESP_PATH_MAX], main_mt[ESP_PATH_MAX + 16];
+	struct stat st;
+	if (!esp_cmd_is_project(dir))
+		return 0;
+	size_t n = strlen(dir);
+	while (n > 1 && dir[n - 1] == '/')
+		n--;
+	snprintf(prefix, sizeof prefix, "%.*s/", (int)n, dir);
+	snprintf(main_mt, sizeof main_mt, "%ssrc/main.mt", prefix);
+	return proj_read(prefix, &pj, 0) >= 0 && !pj.app[0] && stat(main_mt, &st) == 0;
+}
+
 /* ---- the plan and the flash (docs/esp.md §7, §9) --------------------------------------- */
 
 struct plan {
@@ -708,9 +724,9 @@ int esp_cmd_flash_project(const struct opts *o, const char *dir, const char *nam
 		return EXIT_ERRORS;
 	}
 	if (!pj.app[0] && !app) {
-		error_plain("flash: %smote.toml names no application image: [esp] app = \"FILE.bin\" (or "
-			    "a .espimg description), until mote builds one for the part (docs/esp.md §5)",
-			    prefix);
+		error_plain("flash: %smote.toml names no application image ([esp] app = \"FILE.bin\" or a "
+			    ".espimg description) and the project has no src/main.mt to build one from "
+			    "(docs/esp.md §5)", prefix);
 		return EXIT_ERRORS;
 	}
 	/* the blobs against mote.lock (docs/esp.md §6) */
@@ -968,4 +984,43 @@ int esp_cmd_flash(const struct opts *o, int *rc, char *fmt, size_t fmtlen)
 	}
 	fflush(stdout);
 	return 1;
+}
+
+/* ---- the application image of a compiled program (docs/esp.md §12) ------------------- */
+
+uint8_t *esp_cmd_app_image(arena *a, const struct thumb_image *img, const char *chip_name, uint32_t entry,
+			   uint32_t *len, char *err, size_t errlen)
+{
+	static struct esp_image_spec sp;
+	struct thumb_run run[2];
+	memset(&sp, 0, sizeof sp);
+	sp.chip = esp_chip_by_name(chip_name);
+	if (!sp.chip) {
+		snprintf(err, errlen, "the %s is no ESP chip mote makes images for (esp32c3, esp32c6)", chip_name);
+		return NULL;
+	}
+	sp.entry = entry;
+	sp.flash = (struct esp_flash_cfg)ESP_FLASH_DEFAULT;
+	sp.min_rev = 0;
+	sp.max_rev = ESP_REV_ANY;
+	/* each run of the image a segment at its bus address: the code in IROM,
+	 * the flash data in DROM where it is read there (docs/rv32.md §2.1);
+	 * the writer orders them and pads each to a multiple of 4 */
+	for (uint32_t k = 0, n = thumb_image_runs(img, run); k < n; k++) {
+		uint32_t l = (run[k].len + 3) & ~3u;
+		uint8_t *b = arena_alloc(a, l ? l : 4);
+		memset(b, 0, l ? l : 4);
+		memcpy(b, run[k].bytes, run[k].len);
+		sp.seg[sp.nseg++] = (struct esp_segment){.addr = run[k].addr, .data = b, .len = l};
+	}
+	/* never without a DROM segment where the part reads its flash data
+	 * through a data window: Espressif's bootloader maps that window and
+	 * enables its bus from the image's DROM segment (docs/esp.md §12), so a
+	 * program without flash data gets one word of zeros there */
+	if (img->ro_addr && sp.nseg == 1) {
+		uint8_t *z = arena_alloc(a, 4);
+		memset(z, 0, 4);
+		sp.seg[sp.nseg++] = (struct esp_segment){.addr = img->ro_addr, .data = z, .len = 4};
+	}
+	return esp_image_write(a, &sp, len, err, errlen);
 }

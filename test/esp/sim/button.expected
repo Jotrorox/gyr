@@ -1,0 +1,29 @@
+flash 1989 of 4194304 bytes, ram 64 of 393200 bytes (+16 reserved), stack 176 bytes from 0x3fcde700
+   size  addr        function
+    698  0x420000b2  exec.full.run
+    202  0x4200046e  exec.event.alarm
+    146  0x42000020  __reset
+    136  0x4200036c  hal.devices.esp32c3.clock_init
+    126  0x42000700  __irq
+    122  0x4200056e  hal.gpio.edge.changed
+     78  0x42000794  __udiv64
+     76  0x420003f4  hal.gpio.matrix
+     72  0x420005fe  __trap
+     56  0x4200064a  __ovf_umul64
+     54  0x42000538  hal.devices.esp32c3.systimer_ticks
+     46  0x42000440  exec.event.due
+     22  0x4200077e  __mul64
+     22  0x420005e8  hal.timer.tick.alarm
+      4  0x42000682  __trap_overflow
+      4  0x42000646  __trap_shift
+   size  addr        static
+     32  0x3fc80000  @hal.gpio.edge.EDGES (ram .bss)
+      8  0x3fc8002c  @main.slots (ram .bss)
+      4  0x3fc80038  @exec.tq_when (ram .bss)
+      1  0x3fc80020  @exec.event.CURRENT (ram .bss)
+      1  0x3fc80028  @exec.event.FIRED (ram .bss)
+      1  0x3fc80024  @exec.event.QUEUED (ram .bss)
+      1  0x3fc80034  @exec.ready (ram .bss)
+      1  0x3fc8003c  @exec.tq_who (ram .bss)
+      1  0x3c010020  @hal.devices.esp32c3.pullup (flash)
+--- exit 0

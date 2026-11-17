@@ -950,21 +950,44 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 			 "flash; mark the functions whose timing matters #[ram] instead");
 		T.errors++;
 	}
-	/* a bound vector must be an external interrupt of the controller (docs/rv32.md §4) */
+	/* a bound vector must be an external interrupt of the controller
+	 * (docs/rv32.md §4); on an interrupt matrix each bound source gets a
+	 * CPU line of its own, 1 and up in the order bound (§4.1) */
+	R.matrix = !strcmp(rv->irqc, "c3");
 	for (uint32_t v = 0; v < ir->nvectors; v++) {
 		const struct ir_vector *iv = &ir->vectors[v];
-		if (iv->fn && strcmp(rv->irqc, "xh3irq")) {
-			/* the C3's interrupt matrix is routed by a startup the
-			 * backend does not have yet (docs/manifest.md §24.9) */
-			error_at(iv->fn->sp, "#[isr(%s)]: the RV32 backend serves interrupts on an \"xh3irq\" "
-				 "controller only; the %s's RISCV.irqc is \"%s\", whose interrupts it does not "
-				 "route yet", iv->name, m->name, rv->irqc);
+		if (!iv->fn)
+			continue;
+		if (strcmp(rv->irqc, "xh3irq") && !R.matrix) {
+			error_at(iv->fn->sp, "#[isr(%s)]: the %s's RISCV.irqc is \"%s\": the part has no interrupt "
+				 "controller the RV32 backend serves (\"xh3irq\" or \"c3\")", iv->name, m->name,
+				 rv->irqc);
 			T.errors++;
-		} else if (iv->fn && iv->number < 1) {
+		} else if (iv->number < 1) {
 			error_at(iv->fn->sp, "#[isr(%s)]: %s is no interrupt the RV32 backend serves on %s (its "
 				 "sources are VECTORS[1] and up, on an \"xh3irq\" controller; RISCV.irqc is \"%s\")",
 				 iv->name, iv->name, m->name, rv->irqc);
 			T.errors++;
+		} else if (R.matrix && !rv->matrix) {
+			error_at(iv->fn->sp, "#[isr(%s)]: the %s's RISCV.irqc is \"c3\", and it states no IRQ_MATRIX, "
+				 "so the startup cannot route the source to a CPU line", iv->name, m->name);
+			T.errors++;
+		} else if (R.matrix) {
+			uint32_t lines = rv->lines ? rv->lines : 31;
+			int dup = 0;
+			for (uint32_t k = 0; k < R.nlines; k++)
+				dup |= R.line_src[k] == (uint32_t)iv->number - 1;
+			if (dup)
+				continue;
+			if (R.nlines >= lines || R.nlines >= 31) {
+				error_at(iv->fn->sp, "#[isr(%s)]: the program binds more interrupt sources than the %s "
+					 "has CPU lines (RISCV.lines = %u), and each bound source takes a line of its own",
+					 iv->name, m->name, lines);
+				T.errors++;
+				continue;
+			}
+			R.line_src[R.nlines] = (uint32_t)iv->number - 1;
+			R.line_fn[R.nlines++] = iv->fn;
 		}
 	}
 	vector_enables(&T);

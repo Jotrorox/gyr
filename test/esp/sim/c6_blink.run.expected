@@ -1,0 +1,8 @@
+stop      until (asleep, wfi)
+time      336000000 cycles (2.100 s), 16414 executed, 335983586 asleep (2.099 s)
+stack     core 0: 80 bytes (lowest sp 0x4087e5b0)
+trap      core 0: 4 taken, nested 1 deep
+SYSTIMER  unit 0 at 33600000, 4 alarms
+GPIO      out 0x00000100, enable 0x00000100, in 0x00020100
+expect    2 met
+--- exit 0

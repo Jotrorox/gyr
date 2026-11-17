@@ -224,8 +224,8 @@ The dump:
     [c]
     blobs = ["vendor/esp32c3/bootloader.bin"]
 
-`[esp] app` is there for as long as no backend makes the image (§12);
-an `.espimg` description is built in memory, and its `flash` line must
+`[esp] app` names a prebuilt image or description; a project without it
+builds `src/main.mt` (§12). An `.espimg` description is built in memory, and its `flash` line must
 not disagree with `[esp]`. The second-stage bootloader is the declared
 blob whose file name is `bootloader.bin`: none, or two, is an error.
 `src/esp_cmd.c` reads these tables with its own small reader; the other
@@ -448,20 +448,39 @@ committed) and appends to `test/hw/esp32c3/blink.board.log`. No board has
 run it: the reset sequences, the watchdog writes, the ROM's timing and
 the blink image itself are from the sources of §0 and have met only the
 fake. `--monitor` from a board waits for a Mote program for the part
-(task 56).
+(task 56). `test/hw/esp32c3/accel.sh` is the accelerators' self-test
+(docs/accel.md §9): its board run waits for that image step too.
 
-## 12. For tasks 48 and 56
+## 12. The backend's image (Phase 3 task 56)
 
-- The backend's image step calls `esp_image_write` (`src/esp_image.h`)
-  with its loadable regions as `struct esp_segment`s and the manifest's
-  chip (`esp_chip_by_name`), and writes `PROG.bin` with `PROG.fmt` beside
-  it.
-- `mote flash PROG.mt` for an ESP part builds that image and calls
-  `esp_cmd_flash_project` (`src/flash_esp.h`) with the image's bytes in
-  place of `[esp] app`: the blobs' check, the bootloader, the partition
-  table, the plan and the flash are then the same. The chip table of §1
-  moves into the manifests then (`ESP` beside `UF2` and `SWD`), and
-  `[esp] app` goes.
+- **`mote build`** for an ESP part (a RISC-V part whose manifest's name
+  is in the chip table of §1) writes, beside `PROG.hex`, `PROG.fmt` and
+  `PROG.elf`, the application image `PROG.bin` (`-o X.bin`: the image
+  alone), and prints its dump after the bar. `esp_cmd_app_image`
+  (`src/esp_cmd.c`) calls `esp_image_write` with a segment per run of the
+  RV32 image (docs/rv32.md §2.1): on the C3 the flash data at its `drom`
+  address (DROM), then the code at RISCV.boot (IROM) behind a padding
+  segment, as ESP-IDF's images have one; on the C6 one IROM segment. The
+  DROM segment is never left out where the part reads flash data through
+  a data window: Espressif's bootloader maps that window and enables its
+  bus from it, so a program without flash data gets one word of zeros
+  there. `.data` and `.ramtext` stay in flash and the startup copies them
+  (no loaded segment). Entry RISCV.boot, flash `dio 80m 4MB`, revisions
+  0.00 to any.
+- **`mote flash PROJECT`** of a project with `src/main.mt` and no `[esp]
+  app` builds the program, writes `NAME.bin`, `.fmt` and `.elf` in the
+  current directory (not with `--dry-run`), and calls
+  `esp_cmd_flash_project` with the image's bytes: the blobs' check, the
+  bootloader, the partition table, the plan and the flash are the same;
+  `--monitor` then decodes `NAME.fmt`, the console's log among them. A
+  `.mt` outside a project is refused (the bootloader is a project's
+  blob): `mote build -o NAME.bin` and `mote flash --programmer esp
+  NAME.bin` write the application alone. `[esp] app` stays for prebuilt
+  images and descriptions. `test/hw/esp32c3/mote_blink/` is such a
+  project, `test/hw/esp32c3/blink.sh` flashes it (`--hand`: the image
+  assembled by hand).
+- The chip table of §1 has not moved into the manifests yet (`ESP`
+  beside `UF2` and `SWD`): the backend looks a part up in it by name.
 - `blobs_resolve` (`src/blobs.h`) already runs for every project the
   front end loads: a project with `[c] blobs` has them checked by `mote
   check`, `build` and the rest, and their entries kept in the lock the

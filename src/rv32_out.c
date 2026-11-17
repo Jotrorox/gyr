@@ -6,6 +6,7 @@
  * back to the same bits; a mismatch is a compiler bug (an assertion). */
 
 #include "rv32_impl.h"
+#include "esp_image.h"
 #include "diag.h"
 #include "link.h"
 
@@ -431,9 +432,36 @@ static void lib_reloc(struct thumb *T, uint32_t at, uint32_t sym, uint32_t value
  * loaded from flash). */
 static uint32_t load_of(const struct thumb_image *img, uint32_t a)
 {
-	if (img->ramtext_size && a >= img->ramtext_start && a < img->ramtext_start + img->ramtext_size)
-		return img->ramtext_load + (a - img->ramtext_start);
+	uint32_t x = thumb_ramtext_exec(img);
+	if (img->ramtext_size && a >= x && a < x + img->ramtext_size)
+		return img->ramtext_load + (a - x);
 	return a;
+}
+
+/* Where image address a's bytes are in img->bytes (§2.1). */
+static uint8_t *at_of(const struct thumb_image *img, uint32_t a)
+{
+	return img->bytes + thumb_image_off(img, a);
+}
+
+/* The region of MEMORY that holds a, or NULL. */
+static const struct mf_region *region_at(const struct manifest *m, uint32_t a)
+{
+	for (uint32_t k = 0; k < m->nregions; k++)
+		if (a >= m->regions[k].start && a - m->regions[k].start < m->regions[k].size)
+			return &m->regions[k];
+	return NULL;
+}
+
+/* A region that is r's bytes again (MIRRORS, docs/manifest.md §24.2) and
+ * fetches instructions (exec) or not, or NULL. */
+static const struct mf_region *mirror_of(const struct manifest *m, const struct mf_region *r, int exec)
+{
+	for (uint32_t k = 0; r && k < m->nregions; k++)
+		if (m->regions[k].mirror && &m->regions[m->regions[k].mirror - 1] == r &&
+		    !m->regions[k].exec == !exec)
+			return &m->regions[k];
+	return NULL;
 }
 
 static void put16(uint8_t *b, uint32_t v)
@@ -475,7 +503,7 @@ static void emit(struct thumb *T, const struct thumb_fn *fn, uint32_t pc, int c,
 			fn->name, pc, rv_op_name(op), rd, rs1, rs2, imm, csr, w, rv_op_name(d.op));
 		assert(!"rv32: an instruction with fields its encoding cannot hold, or one the core lacks");
 	}
-	uint8_t *b = img->bytes + (load_of(img, pc) - img->base);
+	uint8_t *b = at_of(img, load_of(img, pc));
 	if (c)
 		put16(b, w);
 	else
@@ -530,11 +558,16 @@ int rv_link(struct thumb *T)
 	 * to RISCV.vector_align (at least 4, docs/rv32.md §4) */
 	uint32_t irq_part = R->irq_sym != UINT32_MAX ? T->syms[R->irq_sym].idx : UINT32_MAX;
 	uint32_t irq_align = T->m->riscv.vector_align > 4 ? T->m->riscv.vector_align : 4;
+	/* #[ram] code runs from SRAM's instruction window when SRAM has one
+	 * (docs/rv32.md §8: the C3's iram is dram's bytes again) */
+	const struct mf_region *sram = region_at(T->m, img->ramtext_start);
+	const struct mf_region *xwin = sram && !sram->exec ? mirror_of(T->m, sram, 1) : NULL;
+	img->ramtext_exec = xwin ? xwin->start + (img->ramtext_start - sram->start) : img->ramtext_start;
 	/* the guards' handler is mtvec's base too when nothing else is (docs/security.md §10) */
 	uint32_t guard_part = R->guard_sym != UINT32_MAX && irq_part == UINT32_MAX ? T->syms[R->guard_sym].idx
 										       : UINT32_MAX;
 	for (int round = 0;; round++) {
-		uint32_t pos = img->base, rpos = img->ramtext_start;
+		uint32_t pos = img->base, rpos = img->ramtext_exec;
 		for (uint32_t i = 0; i < nf; i++) {
 			struct thumb_fn *fn = &img->fns[i];
 			if (i == irq_part || i == guard_part)
@@ -552,7 +585,7 @@ int rv_link(struct thumb *T)
 			fn->size = pos - fn->addr;
 		}
 		end = pos;
-		img->ramtext_size = align_up(rpos - img->ramtext_start, T->guard ? T->guard : 4);
+		img->ramtext_size = align_up(rpos - img->ramtext_exec, T->guard ? T->guard : 4);
 		int grew = 0;
 		for (uint32_t i = 0; i < nf; i++) {
 			struct thumb_fn *fn = &img->fns[i];
@@ -580,15 +613,39 @@ int rv_link(struct thumb *T)
 	}
 	img->code_end = end;
 	/* Flash data: the .data image, .ramtext's, then each flash static (a
-	 * library's .data is the C program's to copy: no image of it) */
+	 * library's .data is the C program's to copy: no image of it). A
+	 * part whose code region has a data window (MIRRORS: a mirror that
+	 * fetches no instructions, the C3's drom) reads it there, from the
+	 * 64 KB page after the code's last, at RISCV.boot's offset in its page,
+	 * so that the cache's MMU maps no page for both and the data, the
+	 * application image's first mapped segment, needs no padding
+	 * (docs/rv32.md §2.1, docs/esp.md §2) */
 	uint32_t pos = align_up(end, 4);
+	const struct mf_region *creg = region_at(T->m, img->base);
+	const struct mf_region *dwin = creg && creg->exec && !img->lib ? mirror_of(T->m, creg, 0) : NULL;
+	img->ro_at = img->ro_addr = 0;
+	if (dwin && img->clink) {
+		/* the linked C objects' code (with its constants) stays in the
+		 * code window, after Mote's code (docs/rv32.md §2.1) */
+		uint32_t al = link_align(img->clink, LINK_FLASH);
+		pos = align_up(pos, al > 4 ? al : 4);
+		img->c_base[LINK_FLASH] = pos;
+		img->c_size[LINK_FLASH] = link_size(img->clink, LINK_FLASH);
+		pos = align_up(pos + img->c_size[LINK_FLASH], 4);
+	}
+	if (dwin) {
+		img->ro_at = pos;
+		pos = dwin->start + align_up(img->ro_at - creg->start, ESP_MMU_PAGE) +
+		      (img->base - creg->start) % ESP_MMU_PAGE;
+		img->ro_addr = pos;
+	}
 	img->data_load = pos;
 	if (!img->lib)
 		pos += img->data_size;
 	img->ramtext_load = pos;
 	pos += img->ramtext_size;
 	for (uint32_t i = 0; i < nf; i++)
-		img->fns[i].load = img->fns[i].ram ? img->ramtext_load + (img->fns[i].addr - img->ramtext_start)
+		img->fns[i].load = img->fns[i].ram ? img->ramtext_load + (img->fns[i].addr - img->ramtext_exec)
 			: img->fns[i].addr;
 	for (uint32_t i = 0; i < nf && img->ramtext_size; i++)   /* the startup's copy: its count */
 		if (img->fns[i].kind == THF_INIT && T->ram_loop < img->fns[i].nmi &&
@@ -622,20 +679,22 @@ int rv_link(struct thumb *T)
 	 * then their relocations, now that every address is known
 	 * (docs/rv32.md §14, docs/link.md §7) */
 	if (img->clink) {
-		uint32_t al = link_align(img->clink, LINK_FLASH);
-		pos = align_up(pos, al > 4 ? al : 4);
-		img->c_base[LINK_FLASH] = pos;
-		img->c_size[LINK_FLASH] = link_size(img->clink, LINK_FLASH);
-		pos += img->c_size[LINK_FLASH];
+		if (!dwin) {
+			uint32_t al = link_align(img->clink, LINK_FLASH);
+			pos = align_up(pos, al > 4 ? al : 4);
+			img->c_base[LINK_FLASH] = pos;
+			img->c_size[LINK_FLASH] = link_size(img->clink, LINK_FLASH);
+			pos += img->c_size[LINK_FLASH];
+		}
 		if (link_finish(img->clink, img->c_base, c_callback_addr, img) != 0) {
 			T->errors++;
 			arena_free(&tmp);
 			return -1;
 		}
 	}
-	img->size = pos - img->base;
+	img->size = dwin ? (img->ro_at - img->base) + (pos - img->ro_addr) : pos - img->base;
 	const struct manifest *m = T->m;
-	if (pos > m->flash.start + m->flash.size) {
+	if ((dwin ? creg->start + (pos - dwin->start) : pos) > m->flash.start + m->flash.size) {
 		error_plain("the program needs %u bytes of flash from 0x%08x, more than the %u bytes of %s's "
 			    "flash", img->size, img->base, m->flash.size, m->name);
 		T->errors++;
@@ -695,7 +754,7 @@ int rv_link(struct thumb *T)
 				break;
 			}
 			case TK_WORD:
-				put32(img->bytes + (load_of(img, at) - img->base),
+				put32(at_of(img, load_of(img, at)),
 				      x->target == UINT32_MAX ? (uint32_t)x->imm : sym_addr(T, x->target));
 				if (img->lib && x->target != UINT32_MAX && T->syms[x->target].kind != TS_ABS)
 					lib_reloc(T, at, x->target, 0);   /* R_RISCV_32 */
@@ -711,14 +770,14 @@ int rv_link(struct thumb *T)
 		if (!s->init || (img->lib && s->space != IRS_FLASH))
 			continue;   /* a library's in the object's .data (docs/export.md §3) */
 		uint32_t at = s->space == IRS_FLASH ? s->addr : img->data_load + (s->addr - img->data_start);
-		memcpy(img->bytes + (at - img->base), s->init, s->size);
+		memcpy(at_of(img, at), s->init, s->size);
 	}
 	/* the C objects' bytes: their code, their .data's image */
 	if (img->clink && img->c_size[LINK_FLASH])
-		memcpy(img->bytes + (img->c_base[LINK_FLASH] - img->base),
-		       link_bytes(img->clink, LINK_FLASH), img->c_size[LINK_FLASH]);
+		memcpy(at_of(img, img->c_base[LINK_FLASH]), link_bytes(img->clink, LINK_FLASH),
+		       img->c_size[LINK_FLASH]);
 	if (img->clink && img->c_size[LINK_DATA])
-		memcpy(img->bytes + (img->data_load + (img->c_base[LINK_DATA] - img->data_start) - img->base),
+		memcpy(at_of(img, img->data_load + (img->c_base[LINK_DATA] - img->data_start)),
 		       link_bytes(img->clink, LINK_DATA), img->c_size[LINK_DATA]);
 	/* Records: frames of the runtime's parts, calls, blocks, loops. */
 	for (uint32_t i = 0; i < nf && !T->errors; i++) {
@@ -817,8 +876,8 @@ int rv_link(struct thumb *T)
 		for (int k = 0; k < 2 && img->ramtext_size; k++) {
 			struct thumb_region *r = &img->regions[img->nregions++];
 			memset(r, 0, sizeof *r);
-			r->pc_lo = k ? img->ramtext_start : after;
-			r->pc_hi = k ? img->ramtext_start + img->ramtext_size : img->code_end;
+			r->pc_lo = k ? img->ramtext_exec : after;
+			r->pc_hi = k ? img->ramtext_exec + img->ramtext_size : img->code_end;
 			r->lo = img->ramtext_start;
 			r->hi = img->ramtext_start + img->ramtext_size;
 			r->name = ".ramtext (code in SRAM)";

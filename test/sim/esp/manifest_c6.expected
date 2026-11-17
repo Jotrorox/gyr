@@ -8,8 +8,8 @@ region    hp_sram   0x40800000  512 KiB  rwx  cost 1
 region    flash     0x42000000  4096 KiB rx   cost 1, miss 168 per 32-byte line
 region    lp_sram   0x50000000  16 KiB   rwx  cost 1
 periph    PLIC_MX   0x20001000  256 B    plicmx, cost 1
-periph    UART0     0x60000000  4 KiB    absent, cost 1, irq 43
-periph    I2C0      0x60004000  4 KiB    absent, cost 1, irq 50
+periph    UART0     0x60000000  4 KiB    espuart, cost 1, irq 43, rxrst 22, sclk 80000000, update 152
+periph    I2C0      0x60004000  4 KiB    espi2c, cost 1, irq 50, scl 45, sda 46, hz 40000000
 periph    TIMG0     0x60008000  256 B    espregs, cost 1
 periph    TIMG1     0x60009000  256 B    espregs, cost 1
 periph    SYSTIMER  0x6000a000  256 B    systimer, cost 1, irq 57, hz 16000000
@@ -23,6 +23,7 @@ periph    LP_CLKRST 0x600b0400  1 KiB    espregs, cost 1
 periph    LP_TIMER  0x600b0c00  1 KiB    absent, cost 1, irq 7
 periph    LP_UART   0x600b1400  1 KiB    absent, cost 1, irq 16
 periph    LP_I2C0   0x600b1800  1 KiB    absent, cost 1, irq 17
+periph    LP_AON    0x600b1000  1 KiB    espregs, cost 1, reset 52, reset_mask 2147483648
 periph    LP_WDT    0x600b1c00  1 KiB    espregs, cost 1
 periph    LP_IO     0x600b2000  1 KiB    absent, cost 1
 pins      GPIO0 GPIO1 GPIO2 GPIO3 GPIO4 GPIO5 GPIO6 GPIO7 GPIO8 GPIO9 GPIO10 GPIO11 GPIO12 GPIO13 GPIO14 GPIO15 GPIO16 GPIO17 GPIO18 GPIO19 GPIO20 GPIO21 GPIO22 GPIO23 GPIO24 GPIO25 GPIO26 GPIO27 GPIO28 GPIO29 GPIO30

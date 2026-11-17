@@ -7,39 +7,44 @@
 //     var log = fmt.logger(usbjtag.tx())
 //
 // Bytes go into the IN endpoint's 64-byte FIFO, which goes to the host
-// when it is full or when the program flushes it (EP1_CONF's wr_done):
-// write flushes at each newline, so a log record leaves whole. With no
-// host listening the FIFO stays full: a write then waits for room at most
-// WAIT polls and drops its byte, so a board logs on with nothing plugged
-// in. The port's pins, GPIO18 and GPIO19, are the USB pads: a program that
+// when it is full or when the program flushes it (EP1_CONF's wr_done).
+// write flushes after each byte, as ESP-IDF's console does after each
+// write: a deferred log record (docs/fmt.md) has no end the port could
+// see, so a byte goes out as soon as it is written. The FIFO is busy
+// until the host takes the packet: a write waits for room at most WAIT
+// polls (about a millisecond, a USB frame) and drops its byte; once one
+// is dropped (no host listening) the next writes do not wait, until the
+// host takes a packet again, so a board logs on with nothing plugged in.
+// The port's pins, GPIO18 and GPIO19, are the USB pads: a program that
 // claims them for something else turns the console off.
 
 // The transmitter and the receiver: the port has no pin to claim and no
 // baud.
-pub affine struct Tx { lost: u32 }
+pub affine struct Tx { lost: u32, dropping: bool }
 pub affine struct Rx { got: u32 }
 
-// The polls a write waits for room before it drops its byte: about 10 µs
-// at 160 MHz, longer than a packet takes to a host that listens.
-const WAIT: u32 = 400
+// The polls a write waits for room before it drops its byte: about a
+// millisecond at 160 MHz (eight cycles a poll), a USB full-speed frame.
+const WAIT: u32 = 20000
 
-pub fn tx() -> Tx { Tx { lost: 0 } }
+pub fn tx() -> Tx { Tx { lost: 0, dropping: false } }
 
 pub fn rx() -> Rx { Rx { got: 0 } }
 
-// Sends b (UartTx's method: async, and it never suspends); at a newline,
-// the packet goes.
+// Sends b (UartTx's method: async, and it never suspends), and flushes it.
 pub async fn write(t: &mut Tx, b: u8) {
     var n: u32 = 0
     while USB_DEVICE_EP1_CONF.serial_in_ep_data_free == 0 {
         n += 1
-        if n == WAIT {
+        if t.dropping || n == WAIT {
             t.lost +%= 1
+            t.dropping = true
             return
         }
     }
+    t.dropping = false
     USB_DEVICE_EP1 = b as u32
-    if b == b'\n' { flush(t) }
+    flush(t)
 }
 
 // What is in the FIFO goes to the host now.

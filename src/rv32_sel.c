@@ -2494,6 +2494,12 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 		return;
 	}
 	case IRI_BOOT: {
+		if (T->img->lib) {
+			error_at(in->sp, "build --lib: hal.cpu.boot() reads the trap word the image's startup "
+				 "checks, and a library has none (docs/export.md §2)");
+			T->errors++;
+			return;
+		}
 		struct val d = dst_val(g, in);
 		T->boot_record = 1;
 		int rd = dr(&d, 0, T0);
@@ -3014,7 +3020,9 @@ void rv_gen_insn(struct cg *g, uint32_t b, uint32_t i)
 		if (si == UINT32_MAX)
 			break;
 		const struct thumb_static *st = &T->img->statics[si];
-		if (st->space == IRS_RAM) {
+		/* a library's statics move: every address pc-relative, relocated
+		 * (docs/rv32.md §15) */
+		if (st->space == IRS_RAM && !T->img->lib) {
 			/* in SRAM: an address known now (the statics are placed before
 			 * selection), lui and a 12-bit offset the access takes */
 			if (fold_addr(g, b, i)) {
@@ -3034,6 +3042,15 @@ void rv_gen_insn(struct cg *g, uint32_t b, uint32_t i)
 			break;
 		int rd = dr(&d, 0, T0);
 		rv_la(T, rd, T->static_sym[si], 0);   /* in the image: pc-relative */
+		put(g, &d, 0, rd);
+		break;
+	}
+	case IR_FNADDR: {   /* the address C calls a #[c_callback] fn at (docs/rv32.md §14) */
+		struct val d = dst_val(g, in);
+		if (d.kind == V_NONE || !in->callee)
+			break;
+		int rd = dr(&d, 0, T0);
+		rv_la(T, rd, T->fn_sym[in->callee->mark], 0);
 		put(g, &d, 0, rd);
 		break;
 	}

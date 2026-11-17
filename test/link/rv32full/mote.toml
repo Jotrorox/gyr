@@ -1,0 +1,11 @@
+# C called from Mote and Mote called from C on the rv32full test part (docs/cabi.md §10,
+# docs/rv32.md §14): the fixture archives libcrc.a and libfold.a, built for the
+# part's ISA (rv32imac) by test/link/fixtures/build.sh, run by `mote test test/link/rv32full`.
+[project]
+name = "link_rv32full"
+
+[target]
+device = "rv32full"
+
+[c]
+archives = ["../fixtures/rv32imac/libcrc.a", "../fixtures/rv32imac/libfold.a"]

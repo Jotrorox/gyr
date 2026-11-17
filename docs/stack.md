@@ -788,3 +788,11 @@ own in the path, `(C)`, then the callback the deepest path takes:
 For `mote timing` the `blx` is opaque: the stub and every function that
 calls it are unbounded (`a C function at ADDR, which the analysis cannot
 follow`). `test/link/size/stack.mt` is the golden.
+
+On RV32 the stub is a tail jump (docs/rv32.md §14): no frame, and its
+`jalr zero, 0(t0)` is what pushes the bound and is opaque; being the
+part's last instruction, the walk ends there (an opaque instruction at a
+part's end goes nowhere further, rather than into the next part). An
+`auipc rX ; addi rX, rX, lo ; jalr zero, 0(rX)` elsewhere (a library's
+`__trap_hook`, docs/rv32.md §15) is a tail jump to its target, which the
+analysis follows. `test/link/rv32size/stack.mt` is the golden.

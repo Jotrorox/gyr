@@ -7,6 +7,7 @@
 
 #include "rv32_impl.h"
 #include "diag.h"
+#include "cabi.h"
 #include "opt.h"
 #include "stack.h"
 
@@ -349,6 +350,27 @@ static void epilogue(struct cg *g)
 
 /* ---- one function ------------------------------------------------------------------- */
 
+/* The call of an extern "C" function (docs/rv32.md §14): Mote's calls are
+ * the psABI's and its frames keep sp as aligned as the psABI wants (16
+ * bytes, 4 on RV32E), so the part is a tail jump to the C function, which
+ * returns to the Mote caller with its arguments where that left them:
+ *
+ *	auipc t0, %pcrel_hi(function)
+ *	addi  t0, t0, %pcrel_lo(function)
+ *	jalr  zero, 0(t0)
+ *
+ * It is a part of its own so that mote stack sees the call: its
+ * declared bound and every #[c_callback] fn on top (docs/stack.md §13). */
+static void gen_ccall(struct thumb *T, struct ir_func *f, struct thumb_fn *fn)
+{
+	T->cur = fn;
+	T->src_file = 0;
+	T->src_pos = 0;
+	rv_la(T, X_T0, thumb_sym(T, TS_CSYM, f->mark), 0);
+	rv_op(T, RV_JALR, X_ZERO, X_T0, 0, 0);
+	fn->pushed = fn->locals = 0;
+}
+
 static void gen_func(struct thumb *T, struct ir_func *f, struct thumb_fn *fn, arena *tmp)
 {
 	assert(f->nblocks > 0);
@@ -582,6 +604,7 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 		return NULL;
 	}
 	const struct mf_riscv *rv = &m->riscv;
+	int lib = p->lib;   /* mote build --lib (docs/rv32.md §15) */
 	struct ir_func *mainf = NULL;
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
 		if ((ir->funcs[i]->flags & (IRF_MAIN | IRF_START)) && !ir->funcs[i]->core)
@@ -592,7 +615,7 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 			return NULL;
 		}
 	}
-	if (!mainf) {
+	if (!mainf && !lib) {
 		int async_main = 0;
 		for (uint32_t t = 0; t < ir->ntasks; t++)
 			async_main |= ir->tasks[t].main;
@@ -647,18 +670,19 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 	img->rv = (uint8_t)(RV_ON | (R.e ? RV_E : 0) | (R.a ? 0 : RV_NO_A) | (R.m ? 0 : RV_NO_M) |
 			    (rv->isa.zb ? RV_ZB : 0));
 	img->rv_timing = R.timing;
-	img->base = rv->boot;
+	img->lib = (uint8_t)lib;
+	img->base = lib ? 0 : rv->boot;
 	img->ram_end = m->sram.start + m->sram.size;
 	uint32_t top = rv->stack ? rv->stack : img->ram_end;
 	/* 16 bytes, so that sp stays 16-byte aligned: the trap word 4 bytes above
 	 * the stack top and the faulting call's address at it, as the Thumb
 	 * backend has them; a test image's verdict and case below the trap word
 	 * as there too (docs/rv32.md §3) */
-	if (thumb_needs_trap_word(ir) || p->test_image) {
+	if ((thumb_needs_trap_word(ir) || p->test_image) && !lib) {
 		img->reserved = 16;
 		img->trap_word = top - 12;
 	}
-	if (p->test_image) {
+	if (p->test_image && !lib) {
 		img->trap_word = top - 4;
 		img->test_verdict = top - 12;
 		img->test_case = top - 16;
@@ -671,30 +695,49 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 		T.trap_sym[i] = UINT32_MAX;
 	T.nparts_max = ir->nfuncs + 16 + RH__COUNT + IRT__COUNT;
 	img->fns = arena_alloc(T.a, T.nparts_max * sizeof *img->fns);
-	T.main_never = mainf->ret && mainf->ret->kind == TY_NEVER;
+	T.main_never = mainf && mainf->ret && mainf->ret->kind == TY_NEVER;
 
+	/* The C objects the program links (docs/rv32.md §14, docs/link.md §7):
+	 * resolved here, so that the layout of the statics knows their sizes;
+	 * placed and relocated by rv_link. A library links none. */
+	int c_failed = 0;
+	img->clink = lib ? NULL : cabi_link(ir, T.a, LINK_RV32, R.e, &c_failed);
+	T.errors += c_failed;
 	thumb_layout_statics(&T);
 	for (uint32_t i = 0; i < ir->nfuncs; i++)
 		T.has_ram |= (ir->funcs[i]->flags & IRF_RAM) != 0;
 	img->ramtext_start = (img->bss_start + img->bss_size + 3) & ~3u;
 	thumb_params_used(&T);
-	struct thumb_fn *init = thumb_part(&T, "__reset", THF_INIT);
-	T.reset_sym = thumb_sym(&T, TS_FN, thumb_part_index(&T, init));
+	struct thumb_fn *init = lib ? NULL : thumb_part(&T, "__reset", THF_INIT);
+	if (init)
+		T.reset_sym = thumb_sym(&T, TS_FN, thumb_part_index(&T, init));
 	T.fn_sym = arena_alloc(T.a, (ir->nfuncs + 1) * sizeof *T.fn_sym);
 	struct thumb_fn **part = arena_alloc(T.a, (ir->nfuncs + 1) * sizeof *part);
 	for (int pass = 0; pass < 2; pass++)
 		for (uint32_t i = 0; i < ir->nfuncs; i++) {
 			struct ir_func *f = ir->funcs[i];
 			f->mark = i;
-			if (pass != (f == mainf ? 0 : 1))
+			int first = lib ? (f->flags & IRF_EXPORT) != 0 : f == mainf;
+			if (pass != (first ? 0 : 1))
 				continue;
-			struct thumb_fn *fn = thumb_part(&T, f->name, (f->flags & IRF_ISR) ? THF_ISR : THF_FUNC);
-			fn->ir = f;
+			struct thumb_fn *fn = thumb_part(&T, f->name, (f->flags & IRF_EXTERN) ? THF_CCALL
+							 : (f->flags & IRF_ISR) ? THF_ISR : THF_FUNC);
+			if (f->flags & IRF_EXTERN) {
+				fn->cfn = f;
+				fn->c_bound = cabi_stack_bound(p, f);
+			} else {
+				fn->ir = f;
+			}
 			if (f->flags & IRF_ISR)
 				for (uint32_t v = 0; v < ir->nvectors; v++)
 					if (ir->vectors[v].fn == f)
 						fn->vector = ir->vectors[v].number;
 			fn->ram = (f->flags & IRF_RAM) != 0;
+			if (fn->ram && lib) {
+				error_at(f->sp, "build --lib: #[ram] fn %s is copied to SRAM by the image's "
+					 "startup, and a library has none (docs/export.md §2)", f->name);
+				T.errors++;
+			}
 			part[i] = fn;
 			T.fn_sym[i] = thumb_sym(&T, TS_FN, thumb_part_index(&T, fn));
 			if (f->flags & IRF_TRAP)
@@ -704,7 +747,13 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 			if (f == mainf)
 				T.main_fn = thumb_part_index(&T, fn);
 		}
-	if (mainf->flags & IRF_RAM) {
+	if (lib) {   /* the exports, in the program's order (docs/export.md §2) */
+		img->exports = arena_alloc(T.a, (ir->nfuncs + 1) * sizeof *img->exports);
+		for (uint32_t i = 0; i < img->nfns; i++)
+			if (img->fns[i].ir && (img->fns[i].ir->flags & IRF_EXPORT))
+				img->exports[img->nexports++] = i;
+	}
+	if (mainf && (mainf->flags & IRF_RAM)) {
 		error_at(mainf->sp, "#[ram] on fn main: the startup falls into main, which runs from "
 			 "flash; mark the functions whose timing matters #[ram] instead");
 		T.errors++;
@@ -725,7 +774,10 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 		abi_of(&T, ir->funcs[i], &R.abi[i]);
 	arena tmp = {0};
 	for (uint32_t i = 0; i < ir->nfuncs && !T.errors; i++) {
-		gen_func(&T, ir->funcs[i], part[i], &tmp);
+		if (ir->funcs[i]->flags & IRF_EXTERN)
+			gen_ccall(&T, ir->funcs[i], part[i]);
+		else
+			gen_func(&T, ir->funcs[i], part[i], &tmp);
 		arena_reset(&tmp);
 	}
 	arena_free(&tmp);
@@ -738,7 +790,8 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 		T.src_file = 0;
 		T.src_pos = 0;
 		T.cur = init;
-		rv_emit_init(&T, init);
+		if (init)
+			rv_emit_init(&T, init);
 		rv_emit_runtime(&T);
 	}
 	img->rv_irq_frame = R.irq_frame;
@@ -747,6 +800,7 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 			img->fns[i].exc_frame = R.irq_frame;
 	if (!T.errors)
 		rv_link(&T);
+	img->syms = T.syms;
 	img->traps = arena_alloc(T.a, (T.nsites + 1) * sizeof *img->traps);
 	for (uint32_t i = 0; !T.errors && i < img->nfns; i++)
 		for (uint32_t k = 0; k < img->fns[i].nmi; k++) {
@@ -756,8 +810,9 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 			img->traps[img->ntraps] = T.sites[mi->site - 1];
 			img->traps[img->ntraps++].at = mi->addr;
 		}
-	if (!T.errors && !diag_error_count())
-		T.errors += stack_analyse_thumb(img, thumb_part_index(&T, init), p->strict_timing);
+	if (!T.errors && !diag_error_count() && (init || img->nexports))
+		T.errors += stack_analyse_thumb(img, init ? thumb_part_index(&T, init) : img->exports[0],
+						p->strict_timing);
 	if (T.errors || diag_error_count()) {
 		thumb_free(img);
 		return NULL;

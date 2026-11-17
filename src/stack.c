@@ -390,6 +390,28 @@ static void decode_rv32(const struct stack_image *img, const struct stack_fn *fn
 		}
 		t->kind = TI_OPAQUE;
 		t->opaque = in.rd ? "an indirect call (jalr)" : "an indirect jump (jalr)";
+		if (!in.rd && fn->kind == STK_CCALL) {
+			/* the call stub's tail jump into a C function: the stack its
+			 * declaration bounds, its cycles not known (docs/stack.md §13) */
+			t->pushes = fn->c_bound;
+			t->opaque = "a C function";
+			break;
+		}
+		if (!in.rd && a >= fn->addr + 8) {
+			/* auipc rX ; addi rX, rX, lo ; jalr zero, 0(rX): a tail jump to
+			 * an address of the image (a library's __trap_hook, docs/rv32.md
+			 * §15), which the analysis follows as a jump */
+			struct rv_insn hi, lo;
+			rv_decode_at(img, a - 8, &hi);
+			rv_decode_at(img, a - 4, &lo);
+			if (hi.op == RV_AUIPC && hi.size == 4 && lo.op == RV_ADDI && lo.size == 4 &&
+			    lo.rd == hi.rd && lo.rs1 == hi.rd && in.rs1 == hi.rd && in.imm == 0) {
+				t->kind = TI_JUMP;
+				t->target = a - 8 + ((uint32_t)hi.imm << 12) + (uint32_t)lo.imm;
+				t->cyc += rv_jump_extra(img, t->target);
+				break;
+			}
+		}
 		/* a far call between flash and SRAM is a recorded call (docs/rv32.md §6.3) */
 		for (uint32_t k = 0; in.rd && k < fn->ncalls; k++)
 			if (fn->calls[k].at == a || fn->calls[k].at + 4 == a) {
@@ -1039,6 +1061,11 @@ static void edges(struct ctx *c, uint32_t f, struct ttime *r)
 		case TI_OPAQUE:
 			reason(c, r, t->addr, "%s at 0x%0*" PRIx32 ", which the analysis cannot follow",
 			       t->opaque, w, t->addr);
+			if (next >= end) {   /* the part's last: an RV32 call stub's tail jump into C */
+				t->n = 1;
+				t->to[0] = TN_RET, t->lo[0] = cyc, t->hi[0] = STACK_INF;
+				continue;
+			}
 			dest[0] = next, lo[0] = cyc, hi[0] = STACK_INF;
 			nd = 1;
 			break;
@@ -2290,7 +2317,7 @@ static void print_path(const struct stack_info *si, uint32_t root, int isr, uint
 		}
 		frame_text(img, &img->fns[f], args, isr && f == root, text, sizeof text);
 		uint64_t own = p->frame + args;
-		if (p->deep < 0 && p->maxargs) {
+		if (p->deep < 0 && p->maxargs && img->fns[f].kind != STK_CCALL) {   /* (C) below */
 			own += p->maxargs;
 			snprintf(text + strlen(text), sizeof text - strlen(text),
 				 ", %u bytes of stack arguments for a call", p->maxargs);

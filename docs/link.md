@@ -246,8 +246,11 @@ call of an extern function by `link_symbol` of its declared name
 The Thumb backend (docs/thumb.md §17) puts `LINK_FLASH` after the flash
 statics, `LINK_DATA` at the end of `.data` (so the startup's copy loop
 takes it along with Mote's initialised statics) and `LINK_BSS` at the
-end of `.bss` (so the clear loop zeroes it). The RV32 image step does the
-same with its own regions; nothing in `link.h` is Thumb's.
+end of `.bss` (so the clear loop zeroes it). The RV32 backend
+(docs/rv32.md §14) does the same with the same shared layout of the
+statics, its `LINK_FLASH` after its flash statics too, and calls each C
+function through a call stub that tail-jumps to `link_symbol`'s address;
+nothing in `link.h` is Thumb's.
 
 A link's errors go through `diag` and each step returns -1 after one;
 everything is allocated in the arena given to `link_new`.
@@ -326,6 +329,10 @@ Homebrew LLVM (`clang --target=riscv32-unknown-elf -march=rv32imac` and
   `mote_cb` is defined from outside as a callback is.
 - `dup_a.o`, `dup_b.o`: one COMDAT group in both.
 
+and a fifth variant, `rv32ec` (`-march=rv32ec -mabi=ilp32e`, for the
+rv32e test part): `libcrc.a` and `libfold.a` only (`build.sh rv32ec`
+builds it alone, with LLVM only).
+
 and beside them what the reference linker (arm-none-eabi-ld, `ld.lld
 --no-relax`) makes of the same objects with `ref.ld`, at flash
 0x10002000, data 0x20001000, bss 0x20002000, `mote_cb` at 0x10000400:
@@ -344,7 +351,9 @@ and of each ISA's every-relocation object, a link map, the unresolved
 listing, and the refusals (wrong machine, twice defined, not ELF, thin
 archive, truncated archive). The Thumb backend's use is tested by `mote
 test test/link/rp2040` and `test/link/rp2350` (docs/cabi.md §10) and by
-the goldens of `test/link/size/` and `test/link/needs/`.
+the goldens of `test/link/size/` and `test/link/needs/`; the RV32
+backend's by `mote test test/link/rv32full`, `rv32noa` and `rv32e` and
+the goldens of `test/link/rv32size/` (docs/rv32.md §14).
 
 ## 10. Limits
 

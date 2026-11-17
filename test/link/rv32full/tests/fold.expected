@@ -1,0 +1,7 @@
+test      fold.mt (rv32full, 4 tests, 1132 bytes of flash)
+ok        pointer    9569 cycles
+ok        by_name    9215 cycles
+ok        structs    11257 cycles
+ok        wide_args  9271 cycles
+result    4 passed, 0 failed
+--- exit 0

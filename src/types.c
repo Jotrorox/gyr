@@ -1493,7 +1493,8 @@ static int is_varint(const struct type *t)
  * variable-size field. */
 /* The alignment the target's C compiler gives a field of type t (laid
  * out), from the ABI tables of the C parser (cparse.h, docs/cabi.md §3):
- * so a c-layout struct and the C struct agree by construction. */
+ * so a c-layout struct and the C struct agree by construction. "arm"
+ * serves RV32 too: "rv32" agrees with it on every type that crosses. */
 static uint32_t c_align(const struct type *t)
 {
 	const struct cabi *abi = cabi_find(TARGET_PTR_SIZE == 2 ? "avr" : "arm");

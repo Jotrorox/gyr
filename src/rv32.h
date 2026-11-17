@@ -35,6 +35,12 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt);
  * length. thumb_print_asm prints an RV32 image's parts with it. */
 uint32_t rv32_print_insn(const uint8_t *b, uint32_t a, FILE *out);
 
+struct obj_file;
+/* The relocatable object of a library image (docs/rv32.md §15,
+ * docs/export.md §7), in a; the root file's name for its STT_FILE symbol.
+ * 0, or -1 after reporting. */
+int rv32_object(const struct thumb_image *img, arena *a, const char *file, struct obj_file *o);
+
 /* ---- the encoder (rv32_out.c), for the unit test of the compressed forms -------- */
 
 /* The 32-bit encoding of base instruction op (enum rv_op, sim_rv32.h) with

@@ -7,8 +7,9 @@
 # Homebrew's, or LLVM=/path/to/bin, LLD=/path/to/ld.lld). The suite does
 # not run this: it reads the committed files.
 #
-#   test/link/fixtures/build.sh
+#   test/link/fixtures/build.sh [rv32ec]
 #
+# (with rv32ec named, only that variant is built, which needs LLVM only).
 # Per variant (thumb-m0plus, thumb-m33, rv32imac, rv32imc):
 #
 #   libcrc.a        crc32.o, crc32_update_table.o (a long member name), unused.o
@@ -23,7 +24,9 @@
 # and in thumb-m0plus also libcrc.bsd.a (BSD names and symbol table) and
 # libcrc.nosym.a (no symbol table); in rv32imac caller.hex, the
 # hand-written caller of test/link/run.sh, linked at the test machine's
-# boot address.
+# boot address. And rv32ec (-march=rv32ec -mabi=ilp32e, for the rv32e test
+# part, docs/rv32.md §14): libcrc.a and libfold.a only, nothing to compare
+# with a reference linker (test/link/rv32e runs them).
 #
 # The addresses (ref.ld, test/unit/test_link.c and test/link/run.sh name
 # the same): flash 0x10002000, data 0x20001000, bss 0x20002000, mote_cb
@@ -36,9 +39,34 @@ LLVM=${LLVM:-/opt/homebrew/opt/llvm/bin}
 LLD=${LLD:-$LLVM/ld.lld}
 [ -x "$LLD" ] || LLD=/opt/homebrew/opt/lld/bin/ld.lld
 [ -x "$LLD" ] || LLD=$(command -v ld.lld) || { echo "build.sh: no ld.lld (set LLD)" >&2; exit 2; }
-command -v arm-none-eabi-gcc >/dev/null || { echo "build.sh: no arm-none-eabi-gcc" >&2; exit 2; }
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/linkfix.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
+case "$*" in
+"" | rv32ec) ;;
+*) echo "usage: test/link/fixtures/build.sh [rv32ec]" >&2; exit 2 ;;
+esac
+[ "$*" = rv32ec ] || command -v arm-none-eabi-gcc >/dev/null ||
+	{ echo "build.sh: no arm-none-eabi-gcc" >&2; exit 2; }
+
+# the ilp32e archives: crc32 and the callback fixture, no reference link
+build_e() {
+	v=$1
+	shift
+	mkdir -p "$v" "$tmp/$v"
+	t=$tmp/$v
+	rm -f "$v"/*.a
+	for c in crc32 unused fold; do
+		"$@" -Os -ffreestanding -c -o "$t/$c.o" "src/$c.c"
+	done
+	"$@" -Os -ffreestanding -c -o "$t/crc32_update_table.o" src/crc32_update.c
+	(cd "$t" && "$LLVM/llvm-ar" rcs libcrc.a crc32.o crc32_update_table.o unused.o &&
+		"$LLVM/llvm-ar" rcs libfold.a fold.o)
+	cp "$t/libcrc.a" "$t/libfold.a" "$v/"
+}
+if [ "$*" = rv32ec ]; then
+	build_e rv32ec "$LLVM/clang" --target=riscv32-unknown-elf -march=rv32ec -mabi=ilp32e
+	exit 0
+fi
 
 # variant: compile, assemble, archive, reference-link, objcopy
 build() {
@@ -92,4 +120,6 @@ build rv32imc rv32 "$LLVM/clang" --target=riscv32-unknown-elf -march=rv32imc -ma
 "$LLD" -Ttext=0x10000000 -e 0x10000000 -o "$tmp/caller.elf" "$tmp/caller.o"
 "$LLVM/llvm-objcopy" -O ihex "$tmp/caller.elf" rv32imac/caller.hex
 
-ls -l thumb-m0plus thumb-m33 rv32imac rv32imc
+build_e rv32ec "$LLVM/clang" --target=riscv32-unknown-elf -march=rv32ec -mabi=ilp32e
+
+ls -l thumb-m0plus thumb-m33 rv32imac rv32imc rv32ec

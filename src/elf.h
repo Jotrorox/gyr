@@ -200,6 +200,9 @@ void elf_arm_attributes(struct dbuf *b, arena *a, int v8m, int fpu);
 #define ELF_STT_FILE 4
 #define ELF_SHN_ABS 0xFFF1u
 #define R_ARM_ABS32 2
+#define R_RISCV_32 1             /* the RV32 relocations a library carries (docs/rv32.md §15) */
+#define R_RISCV_PCREL_HI20 23
+#define R_RISCV_PCREL_LO12_I 24
 #define OBJ_MAX_SECTS 16
 #define OBJ_MAX_SYMS 65536
 #define OBJ_MAX_RELS (1u << 20)

@@ -1,0 +1,61 @@
+# mote.lock: the dependencies and the files read at compile time, written by mote. Do not edit.
+version = 1
+
+[[dep]]
+name = "common"
+path = "../beacon/common"
+
+[[blob]]
+path = "../../../../std/hal/arch/riscv/esp_osi/c/libesp_osi.a"
+size = 10696
+sha256 = "923bc8ca0eee161ed3c5a1806beb39cd8bb729b3256edfa8edb6b08698c00f8b"
+
+[[blob]]
+path = "../../../../vendor/esp32c3/bootloader.bin"
+size = 11776
+sha256 = "e800f0513c2737c03fe9167636e6be8f5aca12514f73ca6d7f6e5dabd23b4d04"
+
+[[blob]]
+path = "../../../../vendor/esp32c3/libbtbb.a"
+size = 10290
+sha256 = "ff92c13d19f46438b611acec6c1fd397b63bce4a90fdb0c46a953e31de0602fa"
+
+[[blob]]
+path = "../../../../vendor/esp32c3/libbtdm_app.a"
+size = 1332852
+sha256 = "862024b1918e4092178e27243949f16a0c29ede026acaba2e21dd9b08ad21c69"
+
+[[blob]]
+path = "../../../../vendor/esp32c3/libphy.a"
+size = 197680
+sha256 = "accd52c10adcdbd563bbef389fc1955d6e24c4ac1753d2a8a00dc6b8776c91ee"
+
+[[blob]]
+path = "../../../../vendor/esp32c3/rom/esp32c3.rom.bt_funcs.ld"
+size = 31814
+sha256 = "7afb3e25bb4afaebf1e2f57d4b07f801a93839c43ecacb7c12391c30c41319b8"
+
+[[blob]]
+path = "../../../../vendor/esp32c3/rom/esp32c3.rom.eco3.ld"
+size = 2869
+sha256 = "da03bcb48016c2c7c4cc776adcf66fb87356787e4c8d4e0ad64d72a2a454696a"
+
+[[blob]]
+path = "../../../../vendor/esp32c3/rom/esp32c3.rom.eco3_bt_funcs.ld"
+size = 1489
+sha256 = "6670aade1ba313d0bb037627b1717b15579f3ae7f4ff528e220488021468bb37"
+
+[[blob]]
+path = "../../../../vendor/esp32c3/rom/esp32c3.rom.ld"
+size = 37921
+sha256 = "41b5bff9b2410ef608c048a188944953d25357bdf485344af8d5459cdb29d629"
+
+[[blob]]
+path = "../../../../vendor/esp32c3/rom/esp32c3.rom.libgcc.ld"
+size = 2568
+sha256 = "5f39f099ad408b7500408684be32f12e0a6b88a7cf2a6457597af81ab485c775"
+
+[[blob]]
+path = "../../../../vendor/esp32c3/rom/esp32c3.rom.newlib.ld"
+size = 2119
+sha256 = "5da934f9438f78de8798a637c502e3ec0f7f26bd9b9da38748277d3a659bc462"

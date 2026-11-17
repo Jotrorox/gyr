@@ -1,0 +1,4 @@
+--- stderr
+mote: error: sim --frames: frames are decoded on the Cortex-M and RV32 machines' consoles and log UARTs, not yet on the AVR simulator
+1 error generated.
+--- exit 2

@@ -1,5 +1,5 @@
 --- stderr
-mote: error: 46 undefined symbols in the C objects linked:
+mote: error: 47 undefined symbols in the C objects linked:
   mote_osi_alloc: wanted by libesp_osi.a(esp_osi.o)
   mote_osi_block_size: wanted by libesp_wifi.a(wifi.o)
   mote_osi_delay: wanted by libesp_wifi.a(wifi.o)
@@ -11,9 +11,10 @@ mote: error: 46 undefined symbols in the C objects linked:
   mote_osi_group_wait: wanted by libesp_wifi.a(wifi.o)
   mote_osi_heap_free: wanted by libesp_wifi.a(wifi.o)
   mote_osi_mask: wanted by libesp_wifi.a(wifi.o), libesp_osi.a(esp_osi.o)
-  mote_osi_queue_done: wanted by libesp_wifi.a(wifi.o), libesp_osi.a(esp_osi.o)
+  mote_osi_queue_done: wanted by libesp_osi.a(esp_osi.o)
   mote_osi_queue_free: wanted by libesp_wifi.a(wifi.o)
   mote_osi_queue_front: wanted by libesp_wifi.a(wifi.o)
+  mote_osi_queue_front_done: wanted by libesp_wifi.a(wifi.o)
   mote_osi_queue_item: wanted by libesp_wifi.a(wifi.o), libesp_osi.a(esp_osi.o)
   mote_osi_queue_new: wanted by libesp_wifi.a(wifi.o)
   mote_osi_queue_slot: wanted by libesp_osi.a(esp_osi.o)

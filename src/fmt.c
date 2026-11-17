@@ -557,8 +557,90 @@ static int plausible(const struct fmt_decoder *d)
 	return 1;
 }
 
+void fmt_decoder_frames(struct fmt_decoder *d)
+{
+	d->frames = 1;
+}
+
+/* CRC-8/SMBUS (docs/bytes.md §7): polynomial 0x07, initial 0. */
+static uint8_t crc8(const uint8_t *b, uint32_t n)
+{
+	uint8_t c = 0;
+	for (uint32_t i = 0; i < n; i++) {
+		c ^= b[i];
+		for (int k = 0; k < 8; k++)
+			c = (uint8_t)(c & 0x80 ? c << 1 ^ 0x07 : c << 1);
+	}
+	return c;
+}
+
+static void frame_drop(struct fmt_decoder *d, const char *why)
+{
+	char ts[32];
+	fmt_time(d->ftime, ts, sizeof ts);
+	fprintf(d->out, "%s%s ?     frame dropped (%" PRIu32 " byte%s): %s\n", d->prefix, ts, d->fn,
+		d->fn == 1 ? "" : "s", why);
+	d->dropped += d->fn + 1;   /* and its zero */
+}
+
+/* The frame in d->frame[0..fn) has ended at a zero. */
+static void frame_end(struct fmt_decoder *d)
+{
+	uint8_t dec[FMT_FRAME_MAX];
+	uint32_t i = 0, n = 0;
+	if (d->fn > FMT_FRAME_MAX) {
+		frame_drop(d, "longer than FMT_FRAME_MAX (256) bytes");
+		return;
+	}
+	if (d->fn == 0) {
+		frame_drop(d, "a lone zero");
+		return;
+	}
+	while (i < d->fn) {
+		uint32_t code = d->frame[i++];
+		if (i + code - 1 > d->fn) {
+			frame_drop(d, "a COBS run cut short");
+			return;
+		}
+		for (uint32_t k = 1; k < code; k++)
+			dec[n++] = d->frame[i++];
+		if (code != 0xFF && i < d->fn)
+			dec[n++] = 0;
+	}
+	if (n < 1 || crc8(dec, n) != 0) {
+		frame_drop(d, n < 1 ? "no CRC byte" : "its CRC-8 does not check");
+		return;
+	}
+	char ts[32];
+	fmt_time(d->ftime, ts, sizeof ts);
+	fprintf(d->out, "%s%s frame %" PRIu32 " byte%s:", d->prefix, ts, n - 1, n - 1 == 1 ? "" : "s");
+	for (uint32_t k = 0; k + 1 < n; k++)
+		fprintf(d->out, " %02x", dec[k]);
+	fputc('\n', d->out);
+	d->records++;
+}
+
+static void frame_feed(struct fmt_decoder *d, uint8_t b, uint64_t t_ns)
+{
+	if (d->fn == 0)
+		d->ftime = t_ns;
+	if (b == 0) {
+		frame_end(d);
+		d->fn = 0;
+		return;
+	}
+	if (d->fn < sizeof d->frame)
+		d->frame[d->fn] = b;
+	if (d->fn < UINT32_MAX)
+		d->fn++;
+}
+
 void fmt_decoder_feed(struct fmt_decoder *d, uint8_t b, uint64_t t_ns)
 {
+	if (d->frames) {
+		frame_feed(d, b, t_ns);
+		return;
+	}
 	d->times[d->n] = t_ns;
 	d->buf[d->n++] = b;
 	for (;;) {
@@ -594,6 +676,17 @@ void fmt_decoder_feed(struct fmt_decoder *d, uint8_t b, uint64_t t_ns)
 
 void fmt_decoder_finish(struct fmt_decoder *d, uint64_t t_ns)
 {
+	if (d->frames) {
+		if (d->fn) {
+			char ts[32];
+			fmt_time(d->ftime, ts, sizeof ts);
+			fprintf(d->out, "%s%s ?     the stream ends inside a frame (%" PRIu32 " byte%s)\n",
+				d->prefix, ts, d->fn, d->fn == 1 ? "" : "s");
+			d->dropped += d->fn;
+			d->fn = 0;
+		}
+		return;
+	}
 	flush_skipped(d);
 	if (d->n && !d->site) {
 		char ts[32];

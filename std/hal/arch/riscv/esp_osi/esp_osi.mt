@@ -282,15 +282,10 @@ fn mote_osi_queue_slot(id: u32, recv: u32, ms: u32) -> i32 {
 
 // The item is copied: counted in or out, the other side's waiters woken,
 // interrupts unmasked.
-// recv 2: a send to the front (mote_osi_queue_front's slot).
 #[c_callback]
 fn mote_osi_queue_done(id: u32, recv: u32) {
-    if recv == 2 {
-        o.queue_front_done(&mut QUEUES, id)
-    } else {
-        o.queue_done(&mut QUEUES, id, recv != 0)
-    }
-    let bits = o.waiters(&mut THREADS, if recv == 1 { o.W_SEND } else { o.W_RECV }, id)
+    o.queue_done(&mut QUEUES, id, recv != 0)
+    let bits = o.waiters(&mut THREADS, if recv != 0 { o.W_SEND } else { o.W_RECV }, id)
     mote_osi_unmask()
     wake(bits)
 }
@@ -508,7 +503,9 @@ fn mote_osi_rmutex_give(id: u32) -> i32 {
 }
 
 // The slot of a send to the front, as mote_osi_queue_slot gives a send's:
-// masked, or -1 unmasked; mote_osi_queue_done(id, 2) counts it in.
+// masked, or -1 unmasked; mote_osi_queue_front_done counts it in. (A
+// callback of its own, which only the Wi-Fi table calls: the BLE
+// controller's images do not carry it.)
 #[c_callback]
 fn mote_osi_queue_front(id: u32, ms: u32) -> i32 {
     let until = deadline(ms)
@@ -521,6 +518,14 @@ fn mote_osi_queue_front(id: u32, ms: u32) -> i32 {
             return -1
         }
     }
+}
+
+#[c_callback]
+fn mote_osi_queue_front_done(id: u32) {
+    o.queue_front_done(&mut QUEUES, id)
+    let bits = o.waiters(&mut THREADS, o.W_RECV, id)
+    mote_osi_unmask()
+    wake(bits)
 }
 
 #[c_callback]

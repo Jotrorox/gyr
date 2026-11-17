@@ -71,17 +71,17 @@ const RESET: [u8; 4] = [0x01, 0x03, 0x0C, 0x00]
 
 #[test]
 fn reset_command() {
-    var b: [u8; 8] = [0; 8]
+    var b: [u8; 36] = [0; 36]
     assert(ble.cmd_reset(&mut b) == 4 && same(&b[..4], &RESET))
 }
 
 #[test]
 fn advertising_parameters() {
-    var b: [u8; 19] = [0; 19]
+    var b: [u8; 36] = [0; 36]
     // 100 ms is 160 units of 0.625 ms; ADV_NONCONN_IND (3), all channels (7)
     let want: [u8; 19] = [0x01, 0x06, 0x20, 0x0F, 0xA0, 0x00, 0xA0, 0x00, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0x07, 0x00]
     assert(ble.cmd_adv_params(ble.interval_units(100.ms()).unwrap(), false, &mut b) == 19)
-    assert(same(&b, &want))
+    assert(same(&b[..19], &want))
     assert(ble.cmd_adv_params(32, true, &mut b) == 19 && b[8] == 0x00 && b[4] == 0x20)
 }
 
@@ -192,4 +192,31 @@ fn events_that_answer_nothing_are_skipped() {
     var m2 = mock()
     m2.noise = 9       // more than 8 events that answer nothing: BadEvent
     assert(ble.advertiser(m2).block().is_err())
+}
+
+// doc.pdf's form (docs/blob_osi.md §7): init resets the controller and
+// keeps the name; the first set_payload starts advertising (parameters at
+// 1600 units, 1 s; the data; enable), later ones send the data alone. The
+// beacon's Sample, 13 bytes, under the 9 of mote-temp fills the 31 bytes:
+// flags 3, name 2 + 9, manufacturer data 4 + 13.
+#[test]
+fn init_then_set_payload() {
+    var a = ble.init(mock(), b"mote-temp").block().unwrap()
+    assert(a.hci.cmds == 1 && !a.on && a.data().len() == 14 && a.data()[3] == 10 && a.data()[13] == 0x70)
+    let s: [u8; 13] = [0, 0, 0x80, 0x16, 7, 0x63, 0x33, 0x2D, 0x64, 0x65, 0x73, 0x6B, 0]
+    assert(a.set_payload(&s).block().is_ok())
+    assert(a.on && a.hci.cmds == 4 && a.hci.len == 64)
+    assert(a.hci.log[4 + 1] == 0x06 && a.hci.log[4 + 4] == 0x40 && a.hci.log[4 + 5] == 0x06)
+    assert(a.hci.log[23 + 1] == 0x08 && a.hci.log[23 + 4] == 31 && a.hci.log[59 + 4] == 1)
+    let d = a.data()
+    assert(d.len() == 31 && d[14] == 16 && d[15] == 0xFF && d[16] == 0xFF && d[17] == 0xFF && d[20] == 0x80)
+    var t = s
+    t[0] = 1
+    assert(a.set_payload(&t).block().is_ok() && a.hci.cmds == 5 && a.data()[18] == 1)
+    // a payload that does not fit beside the name: TooLong, nothing sent
+    let big: [u8; 14] = [1; 14]
+    assert(a.set_payload(&big).block().is_err() && a.hci.cmds == 5)
+    // set_payload without init: the empty name
+    var b = ble.advertiser(mock()).block().unwrap()
+    assert(b.set_payload(&s).block().is_ok() && b.data().len() == 22 && b.data()[3] == 1)
 }

@@ -1,5 +1,5 @@
 stop      radio at 0x42059ad0: WIFI_MAC's register 0x60035028, which the simulator does not model
-time      1231684 cycles (7.698 ms), 696938 executed, 147494 asleep (921.837 us)
+time      1223469 cycles (7.646 ms), 691247 executed, 147678 asleep (922.987 us)
 maskrom   esp32c3_rev3_rom.elf: 32 sections, 393802 bytes; 167 calls into it, 17430 instructions executed there
   rom     memcpy                           0x40000358 (jump table) 86
   rom     memset                           0x40000354 (jump table) 51
@@ -16,12 +16,12 @@ maskrom   esp32c3_rev3_rom.elf: 32 sections, 393802 bytes; 167 calls into it, 17
   rom     esp_pp_rom_version_get           0x400015b0 (jump table) 1
   rom     ppTask                           0x40001720 (jump table) 1
   rom     pp_post                          0x40001738 (jump table) 1
-stack     core 0: 1792 bytes (lowest sp 0x3fcde000); the blob threads' stacks in the blob heap: lowest sp 0x3fcaaf10, 2768 bytes above the heap's start
+stack     core 0: 1792 bytes (lowest sp 0x3fcde000); the blob threads' stacks in the blob heap: lowest sp 0x3fcaa720, 2768 bytes above the heap's start
 trap      core 0: 1 taken, nested 1 deep
 i2c       SDA GPIO5, SCL GPIO6: 0 transactions, 0 not acknowledged
 sht40     0x44: 0 measurements, 0 read out, 0 headers not acknowledged
 GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
-SYSTIMER  unit 0 at 123168, 1 alarm
+SYSTIMER  unit 0 at 122346, 1 alarm
 SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
 expect    1 met
 --- exit 0

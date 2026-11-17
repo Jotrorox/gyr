@@ -1,0 +1,19 @@
+stop      until (asleep, wfi)
+time      3360000000 cycles (21.000 s), 7439844 executed, 3352496870 asleep (20.953 s)
+maskrom   esp32c3_rev3_rom.elf: 32 sections, 393802 bytes; 0 calls into it, 0 instructions executed there
+stack     core 0: 352 bytes (lowest sp 0x3fcde5a0)
+trap      core 0: 4 taken, nested 1 deep
+i2c       SDA GPIO6, SCL GPIO7: 379 transactions, 369 not acknowledged; SCL at most 100.0 kHz (high 5.000 us, low 5.000 us at least)
+sht40     0x44: 5 measurements, 5 read out, 369 headers not acknowledged
+GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
+I2C0      master: 384 bytes written, 30 read, 369 not acknowledged
+SYSTIMER  unit 0 at 336000000, 4 alarms
+USB_DEVICE tx "\x01\x01\x0b\x80\x16\x07c3-desk\x02\xca\x00\x02\x01\x0b\x80\x16\x07c3-desk\x02^\x00\x02\x02\x0b@\x17\x07c3-desk\x02\xf5\x00\x02\x03\x0b@\x17\x07c3-desk\x02a\x00\x02\x04\x0b@\x17\x07c3-desk\x02\x84\x00" (80 bytes), rx 0 bytes
+SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
+expect    1 met
+log       0.010075 frame 13 bytes: 00 00 80 16 07 63 33 2d 64 65 73 6b 00
+log       5.019272 frame 13 bytes: 01 00 80 16 07 63 33 2d 64 65 73 6b 00
+log       10.028456 frame 13 bytes: 02 00 40 17 07 63 33 2d 64 65 73 6b 00
+log       15.037641 frame 13 bytes: 03 00 40 17 07 63 33 2d 64 65 73 6b 00
+log       20.046824 frame 13 bytes: 04 00 40 17 07 63 33 2d 64 65 73 6b 00
+--- exit 0

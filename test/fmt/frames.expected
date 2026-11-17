@@ -1,0 +1,9 @@
+flash 934 of 8192 bytes, ram 0 of 510 bytes (+2 reserved), stack 63 bytes from 0x025d
+stk500v1: would write the attiny85 (signature 1E 93 0B) on frames.capture at 19200 baud: 934 bytes in 15 pages of 64, then read them back to verify
+# monitor frames.capture at 115200 baud, frames, log table of the program (built, not written); times are the bytes' places at the baud (a capture)
+0.000000 ?     frame dropped (102 bytes): a COBS run cut short
+0.008940 frame 13 bytes: 01 00 80 15 04 72 6f 6f 66 00 00 00 00
+0.010329 ?     frame dropped (15 bytes): its CRC-8 does not check
+0.011718 frame 13 bytes: 03 00 c0 f5 04 72 6f 6f 66 00 00 00 00
+# 2 frames, 119 bytes dropped; end of input
+--- exit 0

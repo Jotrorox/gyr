@@ -115,6 +115,8 @@ static const char usage_opts2[] =
 	"  --bootloader B  sim: none (start the image from reset) or micronucleus\n"
 	"                  (behind the bootloader's model; default: the image's)\n"
 	"  --log FILE      sim: write the decoded log as flash --monitor prints it\n"
+	"  --frames        sim, flash --monitor: the console carries std.bytes frames\n"
+	"                  (COBS, CRC-8), decoded one line each instead of records\n"
 	"  --machine FILE  sim: run the Cortex-M simulator on this machine record\n"
 	"  --strict-timing an ISR over its cycle budget is an error, not a warning\n"
 	"  --strict-events a wait the two-waiters check cannot follow is an error\n"
@@ -261,6 +263,8 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->profile = 1;
 			} else if (strcmp(a, "--xip") == 0) {
 				o->xip = 1;
+			} else if (strcmp(a, "--frames") == 0) {
+				o->frames = 1;
 			} else if (strcmp(a, "--sim") == 0) {
 				o->sim = 1;
 			} else if (strcmp(a, "--dry-run") == 0) {

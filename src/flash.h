@@ -91,6 +91,7 @@ struct monitor_opts {
 	int wait_ms;                  /* a terminal that goes: wait this long for it to come back
 					 (docs/flash.md §11); 0: do not */
 	int wait_first;               /* and for a port that is not there yet */
+	int frames;                   /* std.bytes frames, not records (docs/fmt.md §6.1) */
 };
 
 /* Reads the port and prints the deferred log (docs/flash.md §6). The

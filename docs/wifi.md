@@ -10,9 +10,9 @@ its C half into `esp_osi.o` and `bt.o`), of the supplicant `std.wpa`
 (`std/wpa/`), of the vendored Wi-Fi archives (`vendor/esp32c3/`), of the
 gate's program (`test/hw/esp32c3/web/`), its suite twin
 (`test/http/gate/`), its test client and scripts (`test/hw/esp32c3/
-http_host.c`, `http.sh`, `test/hw/check_http.sh`), of the four `mote size`
-lines (`cabi_print_mote`, `cabi_print_blob` in `src/cabi.c`), and of
-`test/wifi/`. The blob OS layer itself is docs/blob_osi.md; std.net is
+http_host.c`, `http.sh`, `test/hw/check_http.sh`), and of `test/wifi/`
+(the four `mote size` lines the gate is measured by are docs/link.md §8
+and §8.1's, and the `net` line docs/net.md §3's). The blob OS layer itself is docs/blob_osi.md; std.net is
 docs/net.md; std.http is docs/http.md.
 
 The plan (task 64): "Link the C3's libnet80211.a, libpp.a and
@@ -84,7 +84,7 @@ The unresolved list (`sh test/wifi/run.sh ./mote .`, goldens in
 |---|---|---|
 | the five archives alone | 132 | the mask ROM's functions and variables, libgcc's helpers |
 | + the ROM's symbol files | 26 | the OS ESP-IDF would be: `WIFI_EVENT`, `free`, `puts`, `sprintf`, the printf hooks, `hexstr2bin`, 15 of the mesh, the PHY's critical section |
-| + the C halves `libesp_wifi.a`, `libesp_osi.a` | 49 | the `mote_osi_*`, `mote_wifi_*` and `mote_wpa_*` callbacks the Mote side writes |
+| + the C halves `libesp_wifi.a`, `libesp_osi.a` | 47 | the `mote_osi_*`, `mote_wifi_*` and `mote_wpa_*` callbacks the Mote side writes |
 | + the gate's program | 0 | `test/hw/esp32c3/web/web.mt` (its `mote size` golden) |
 
 The plan's fallback, ESP-IDF's own OSI linked as an archive, is not
@@ -358,18 +358,25 @@ a copy. Two lines differ from doc.pdf, each for a limit:
   about 380 bytes is answered 431 (a browser's usually fits; the test
   client's is 40).
 
-`mote size web.mt` prints the four lines (`cabi_print_mote` before the
-`net` line, `cabi_print_blob` after it; a program that links no C prints
-neither), its golden `web.expected`:
+`mote size web.mt` prints the four on lines of their own, its golden
+`web.expected`: the `net` line after the bar, the blob's `linked C
+objects` line and its `blob heap` line after the object table, and
+`mote code` last (docs/link.md §8.1, task 61's line, which also splits
+the Mote code into the program's and the binding's):
 
 ```
-mote     flash 80128 bytes, ram 155555 bytes: the program's own, the image less the linked C objects and the blob heap
 net      ram 79137 bytes: 4897 + 64 connections x 1160; task net.run<Wifi> 72 bytes, its device's included
-blob     flash 378128 bytes, data 7356 bytes, bss 10209 bytes: 82 linked C objects
-blob     heap 98304 bytes of bss at 0x3fcaa440 ([c] blob_heap), for the C objects alone
+linked C objects: 82, 378126 bytes of flash, 7356 of data, 10209 of bss
+blob heap ([c] blob_heap): 98304 bytes of bss at 0x3fca9c50, for the C objects alone
+mote code 80130 bytes of flash beside the C objects' 385482: 66274 of the program, 13856 of the modules that bind them (…)
 ```
 
-The plan's line, 12 KB of Mote code, is **not met**: 80 128 bytes. Of
+(Until the merge with task 61 this task printed lines of its own,
+`mote` and `blob`, before and after the `net` line; task 61's
+`mote code` line is the same figure, the bar's flash less the C
+objects', so its lines are kept and this task's dropped.)
+
+The plan's line, 12 KB of Mote code, is **not met**: 80 130 bytes. Of
 them 39 438 are `exec.full.run`, into which the inliner copies the tasks'
 polls (serve, the stack's task, the layer's run, the timers, main); the
 same server over the loopback device without Wi-Fi is about 49 KB
@@ -477,9 +484,16 @@ default), and one close by the server within 9.5 to 11.5 s.
   `esp_wifi_init_internal` up to the MAC. No frame goes over the air in
   the simulator; the suite's server run is on the simulator's network
   device (§9).
-- **12 KB of Mote code** (§8): 80 128.
+- **12 KB of Mote code** (§8): 80 130.
 - **The supplicant** checks no message 3 RSN element against the beacon's
   (a downgrade an active attacker could try), offers CCMP only (no TKIP
   group cipher, no WPA3, no PMF), and keeps no PMK cache across joins.
+- **The layer's table limits** are the BLE controller's: 96 heap blocks,
+  24 semaphores, 8 queues, 4 threads, 4 event groups. Whether the Wi-Fi
+  driver's init and its traffic fit them is measured on the board
+  (`osi.heap_fails()`, a semaphore or queue the driver is refused);
+  raising the heap table to 256 blocks and the semaphores to 32 costs
+  every blob image 256 bytes of code, the BLE beacon's line in
+  `bench/gates.txt` among them, so it waits for that measurement.
 - `join` connects once; reconnecting after a disconnection is the
   program's (call `join` again).

@@ -62,13 +62,13 @@ void cabi_print_unsafe(const struct program *p, const struct ir_program *ir, con
 		       FILE *out);
 /* The lines plain mote size adds: each linked object's bytes. */
 void cabi_print_size(const struct link *L, FILE *out);
-/* The same table without the [c] blob_heap's line, and plain mote size's
- * summary around the bar (docs/wifi.md §8): the program's own bytes (the
- * image less the linked C objects and the heap) before the net line, the
- * blob's regions and its heap after it. Nothing for a program that links
- * no C. */
-void cabi_print_objects(const struct link *L, FILE *out);
-void cabi_print_mote(const struct link *L, uint32_t flash, uint32_t ram, FILE *out);
-void cabi_print_blob(const struct link *L, FILE *out);
+/* The line after them (docs/link.md §8.1): Mote's bytes of flash beside
+ * the C objects, those of the modules that bind them and the rest. flash
+ * is the image's figure (the bar's), bytes_of the backend's attribution of
+ * an image's bytes to source files (thumb_bytes_of_files). Nothing when no
+ * object is linked. */
+struct thumb_image;
+void cabi_print_mote(const struct program *p, const struct link *L, const struct thumb_image *img,
+		     uint32_t flash, FILE *out);
 
 #endif

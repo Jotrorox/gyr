@@ -82,7 +82,10 @@ for f in $(find . -name '*.mt' | sort); do
 	# a program that names a mask ROM's symbols ([c] symbols: the ESP32-C3's
 	# BLE controller, docs/blob_osi.md §9) calls code the simulator does not
 	# have
-	if [ -f "$dir/mote.toml" ] && grep -q '^symbols *=' "$dir/mote.toml"; then
+	# (its project's mote.toml: beside it, or above its src/)
+	toml=$dir/mote.toml
+	[ -f "$toml" ] || toml=${dir%/src}/mote.toml
+	if [ -f "$toml" ] && grep -q '^symbols *=' "$toml"; then
 		other=$((other + 1))
 		continue
 	fi

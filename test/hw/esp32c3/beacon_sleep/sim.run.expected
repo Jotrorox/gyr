@@ -1,0 +1,22 @@
+stop      until (asleep, wfi)
+time      16000000000 cycles (100.000 s), 6172788 executed, 1593580752 asleep (9.959 s), 14399996795 off (89.999 s)
+maskrom   esp32c3_rev3_rom.elf: 32 sections, 393802 bytes; 0 calls into it, 0 instructions executed there
+stack     core 0: 384 bytes (lowest sp 0x3fcde580)
+trap      core 0: 3 taken, nested 1 deep
+sleep     core 0 powered down by RTC_CNTL at 481617384 (3.010 s), woken by the RTC timer at 5281615295 (33.010 s)
+sleep     core 0 powered down by RTC_CNTL at 5763214760 (36.020 s), woken by the RTC timer at 10563214118 (66.020 s)
+sleep     core 0 powered down by RTC_CNTL at 11044813416 (69.030 s), woken by the RTC timer at 15844812942 (99.030 s)
+i2c       SDA GPIO6, SCL GPIO7: 303 transactions, 295 not acknowledged; SCL at most 100.0 kHz (high 5.000 us, low 5.000 us at least)
+sht40     0x44: 4 measurements, 4 read out, 295 headers not acknowledged
+GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
+RTC_CNTL  3 deep sleeps, the RTC timer at 13600000 counts
+I2C0      master: 307 bytes written, 24 read, 295 not acknowledged
+SYSTIMER  unit 0 at 495518658, 3 alarms
+USB_DEVICE tx "\x01\x01\x0b\x80\x15\x07c3-desk\x02r\x00\x02\x01\x0b\x80\x15\x07c3-desk\x02\xe6\x00\x02\x02\x0b\xc0\x15\x07c3-desk\x02\x88\x00\x02\x03\x0b\xc0\x15\x07c3-desk\x02\x1c\x00" (64 bytes), rx 0 bytes
+SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
+expect    1 met
+log       0.010067 frame 13 bytes: 00 00 80 15 07 63 33 2d 64 65 73 6b 00
+log       33.020075 frame 13 bytes: 01 00 80 15 07 63 33 2d 64 65 73 6b 00
+log       66.030067 frame 13 bytes: 02 00 c0 15 07 63 33 2d 64 65 73 6b 00
+log       99.040059 frame 13 bytes: 03 00 c0 15 07 63 33 2d 64 65 73 6b 00
+--- exit 0

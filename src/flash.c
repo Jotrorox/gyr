@@ -124,8 +124,8 @@ int monitor_run(const struct monitor_opts *o, const struct fmt_table *t, char *e
 	if (tty)
 		cdc_lines(fd);
 	int capture = !tty && lseek(fd, 0, SEEK_CUR) >= 0;   /* a regular file */
-	fprintf(out, "# monitor %s at %" PRIu32 " baud, log table %s; times are %s\n", o->port,
-		o->baud, o->table_name, capture ? "the bytes' places at the baud (a capture)"
+	fprintf(out, "# monitor %s at %" PRIu32 " baud, %slog table %s; times are %s\n", o->port,
+		o->baud, o->frames ? "frames, " : "", o->table_name, capture ? "the bytes' places at the baud (a capture)"
 		: "the host's, from opening the port");
 	fflush(out);
 	struct sigaction sa, old_int, old_term;
@@ -137,6 +137,8 @@ int monitor_run(const struct monitor_opts *o, const struct fmt_table *t, char *e
 	sigaction(SIGTERM, &sa, &old_term);
 	struct fmt_decoder d;
 	fmt_decoder_init(&d, t, out, "");
+	if (o->frames)
+		fmt_decoder_frames(&d);
 	uint64_t t0 = now_ns(), k = 0, now = 0;
 	const char *why = "end of input";
 	for (;;) {
@@ -160,6 +162,8 @@ int monitor_run(const struct monitor_opts *o, const struct fmt_table *t, char *e
 			uint64_t gone = now_ns() - t0, totals[2] = {d.records, d.dropped};
 			fmt_decoder_finish(&d, gone);
 			fmt_decoder_init(&d, t, out, "");
+	if (o->frames)
+		fmt_decoder_frames(&d);
 			d.records = totals[0], d.dropped = totals[1];
 			fprintf(out, "# %s went away at %" PRIu64 ".%06" PRIu64 " s; waiting up to %d.%03d s for "
 				"it\n", o->port, gone / 1000000000u, gone / 1000 % 1000000, o->wait_ms / 1000,
@@ -213,8 +217,9 @@ int monitor_run(const struct monitor_opts *o, const struct fmt_table *t, char *e
 done:
 	now = capture ? k * 10000000000ull / o->baud : now_ns() - t0;
 	fmt_decoder_finish(&d, now);
-	fprintf(out, "# %" PRIu64 " record%s, %" PRIu64 " byte%s dropped; %s\n", d.records,
-		d.records == 1 ? "" : "s", d.dropped, d.dropped == 1 ? "" : "s", why);
+	fprintf(out, "# %" PRIu64 " %s%s, %" PRIu64 " byte%s dropped; %s\n", d.records,
+		o->frames ? "frame" : "record", d.records == 1 ? "" : "s", d.dropped, d.dropped == 1 ? "" : "s",
+		why);
 	fflush(out);
 	sigaction(SIGINT, &old_int, NULL);
 	sigaction(SIGTERM, &old_term, NULL);

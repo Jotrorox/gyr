@@ -683,7 +683,10 @@ them), and an image's (`PROG.hex`, `.bin`, `.uf2`) from the record
 `PROG.fmt` beside it, whose clock it does not take: the models keep their
 own (test/rp2040/gate.sh); `--log FILE` with a program's `.mt` files writes
 the decoded log as `mote flash --monitor` prints it, headed as simulator
-output (the gate's ten-minute frame log, docs/hw.md §14.4); `--bootloader`
+output (the gate's ten-minute frame log, docs/hw.md §14.4); `--frames`
+decodes the USB-Serial-JTAG console's bytes (else the log table's UART)
+as std.bytes frames instead of records (docs/fmt.md §6.1), printed and
+written by `--log` the same way (the beacon's log, docs/beacon.md §5); `--bootloader`
 is the AVR simulator's. Exit codes, the script, the expectations, `print`, `uart`
 decoders, the timeline and `--vcd` are docs/sim.md §6 and §9's, through
 `sim_common.c`. The report:

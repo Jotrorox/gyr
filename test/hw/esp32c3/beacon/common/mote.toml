@@ -1,0 +1,6 @@
+# doc.pdf's common package: the frame the beacon sends and a host reads
+# (docs/beacon.md §2). Tier 0: it compiles for any part and any host.
+[package]
+name = "common"
+version = "0.1.0"
+tier = 0

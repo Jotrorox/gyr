@@ -12,10 +12,10 @@
 // ---- the blob heap: first fit over a table of blocks ----------------------
 
 // Blocks the heap is cut into at most (used and free). A split that would
-// need one more gives the whole free block instead. The Wi-Fi driver
-// keeps more allocations live than the BLE controller (its buffers, its
-// scan results): 256, 12 bytes each.
-pub const HEAP_BLOCKS: usize = 256
+// need one more gives the whole free block instead. (Whether the Wi-Fi
+// driver's allocations fit is the board's to say, heap_fails(): a larger
+// table costs every blob image its code, docs/wifi.md §11.)
+pub const HEAP_BLOCKS: usize = 96
 
 // Every allocation's size and offset is a multiple of this: the largest
 // alignment of the ilp32 ABI (u64 and double).
@@ -158,7 +158,7 @@ pub fn largest(h: &Heap) -> u32 {
 
 // ---- counting semaphores (mutexes are semaphores of max 1) ---------------
 
-pub const SEMS: usize = 32
+pub const SEMS: usize = 24
 
 pub struct Sem {
     pub used: bool,

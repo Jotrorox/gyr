@@ -84,7 +84,7 @@ extern void mote_osi_delay(uint32_t ms);
 extern uint32_t mote_osi_block_size(uint32_t off);
 extern uint32_t mote_osi_heap_free(void);
 extern uint64_t mote_osi_time_us(void);
-extern void mote_osi_queue_done(uint32_t id, uint32_t recv);
+extern void mote_osi_queue_front_done(uint32_t id);
 /* hal.arch.riscv.esp_wifi */
 extern int32_t mote_wifi_rx(const uint8_t *frame, size_t len);
 extern void mote_wifi_event(int32_t id, const uint8_t *data, size_t len);
@@ -506,7 +506,7 @@ static int32_t queue_send_front(void *q, void *item, uint32_t ticks)
 	uint8_t *slot = mote_blob_heap + off, *p = item;
 	for (uint32_t i = 0; i < n; i++)
 		slot[i] = p[i];
-	mote_osi_queue_done(id, 2);
+	mote_osi_queue_front_done(id);
 	return 1;
 }
 

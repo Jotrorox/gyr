@@ -318,8 +318,8 @@ sha256 = "923bc8ca0eee161ed3c5a1806beb39cd8bb729b3256edfa8edb6b08698c00f8b"
 
 [[blob]]
 path = "../../../../std/hal/arch/riscv/esp_wifi/c/libesp_wifi.a"
-size = 18236
-sha256 = "2544161b729fa79622992408c7762dc079e63e7492e4e8d17c84ec4f647e7d84"
+size = 18240
+sha256 = "0b8d56d5d1f5716a4f8361eb416e20029610d3a538eb31d595f4dc98cffbcb32"
 
 [[blob]]
 path = "../../../../vendor/esp32c3/libcoexist.a"

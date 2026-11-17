@@ -8,5 +8,5 @@ stack of main: 2208 bytes
       0  hal.arch.riscv.esp_osi.esp_osi_block no frame
      80  (C)             the C function's stack bound (#[stack_bound] or [c] stack_bound)
 worst case 2208 bytes: main (no interrupts)
-stack from 0x3fcde700 down to 0x3fcdde60; statics end at 0x3fc8d8f0, 329072 bytes spare
+stack from 0x3fcde700 down to 0x3fcdde60; statics end at 0x3fc8d110, 331088 bytes spare
 --- exit 0

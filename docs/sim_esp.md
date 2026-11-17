@@ -674,6 +674,13 @@ eFuse, every word 0, so the MAC address the layer reads is
 00:00:00:00:00:00 (a board's is what `mote fuse --read` decodes,
 docs/esp.md §14).
 
+The PHY's and the BLE core's windows (RTC_I2C at 0x6000E000, the BT
+block at 0x60031000) stay without a block: the beacon's run faults there
+when it reaches Espressif's own PHY, and `test/rv_corpus.sh` counts that
+as a run up to the radio (task 61, docs/beacon.md §4). Making them
+`espradio` too would end those runs as this one ends; it is left to the
+next change of those goldens.
+
 `test/hw/esp32c3/web/web.run.sim` runs the web-server gate's program
 until the driver first touches WIFI_MAC (the layer's threads up, the
 driver's task on its stack in the blob heap, 167 calls into the mask

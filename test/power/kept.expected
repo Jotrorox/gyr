@@ -21,7 +21,7 @@ bb0:
   %25: u32 = load.io RTC_CNTL_TIME_LOW0@0x60008010
   %26: u64 = cast %25
   %10: u64 = or %24, %26
-  check_add %10, 136 : u64 @556:14
+  check_add %10, 136 : u64 @564:14
   %9: u64 = add %10, 136
   %16: u32 = cast %9
   store.io RTC_CNTL_SLP_TIMER0@0x60008004, %16

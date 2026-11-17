@@ -7,6 +7,7 @@
 
 #include "comptime.h"
 #include "diag.h"
+#include "thumb.h"
 #include "types_impl.h"
 
 #include <stdlib.h>
@@ -635,51 +636,19 @@ static void print_heap(const struct link *L, FILE *out)
 			addr);
 }
 
-static uint32_t c_totals(const struct link *L, uint32_t tot[LINK__NREGIONS])
+void cabi_print_size(const struct link *L, FILE *out)
 {
 	uint32_t n = L ? link_nobjects(L) : 0;
-	for (int r = 0; r < LINK__NREGIONS; r++)
-		tot[r] = 0;
+	if (!n) {
+		print_heap(L, out);
+		return;
+	}
+	uint32_t tot[LINK__NREGIONS] = {0};
 	for (uint32_t i = 0; i < n; i++) {
 		struct link_object_info o;
 		link_object_info(L, i, &o);
 		for (int r = 0; r < LINK__NREGIONS; r++)
 			tot[r] += o.size[r];
-	}
-	return n;
-}
-
-void cabi_print_mote(const struct link *L, uint32_t flash, uint32_t ram, FILE *out)
-{
-	uint32_t tot[LINK__NREGIONS], n = c_totals(L, tot);
-	uint32_t heap = L ? link_heap_size(L, NULL) : 0;
-	if (!n && !heap)
-		return;
-	/* the C objects' .data is in both: its image in flash, itself in RAM */
-	uint32_t cf = tot[LINK_FLASH] + tot[LINK_DATA], cr = tot[LINK_DATA] + tot[LINK_BSS] + heap;
-	fprintf(out, "mote     flash %u bytes, ram %u bytes: the program's own, the image less the linked C "
-		"objects and the blob heap\n", flash > cf ? flash - cf : 0, ram > cr ? ram - cr : 0);
-}
-
-void cabi_print_blob(const struct link *L, FILE *out)
-{
-	uint32_t tot[LINK__NREGIONS], n = c_totals(L, tot);
-	if (n)
-		fprintf(out, "blob     flash %u bytes, data %u bytes, bss %u bytes: %u linked C object%s\n",
-			tot[LINK_FLASH], tot[LINK_DATA], tot[LINK_BSS], n, n == 1 ? "" : "s");
-	uint32_t addr = 0, heap = L ? link_heap_size(L, &addr) : 0;
-	if (heap)
-		fprintf(out, "blob     heap %u bytes of bss at 0x%08x ([c] blob_heap), for the C objects alone\n", heap,
-			addr);
-}
-
-static void print_objects(const struct link *L, FILE *out, int heap)
-{
-	uint32_t tot[LINK__NREGIONS], n = c_totals(L, tot);
-	if (!n) {
-		if (heap)
-			print_heap(L, out);
-		return;
 	}
 	fprintf(out, "linked C objects: %u, %u bytes of flash, %u of data, %u of bss\n", n, tot[LINK_FLASH],
 		tot[LINK_DATA], tot[LINK_BSS]);
@@ -689,18 +658,83 @@ static void print_objects(const struct link *L, FILE *out, int heap)
 		fprintf(out, "  %-32s %6u flash %6u data %6u bss\n", o.name, o.size[LINK_FLASH],
 			o.size[LINK_DATA], o.size[LINK_BSS]);
 	}
-	if (heap)
-		print_heap(L, out);
+	print_heap(L, out);
 }
 
-void cabi_print_size(const struct link *L, FILE *out)
+/* A module that binds the C objects (docs/link.md §8.1): one other than
+ * the program's own that declares an extern "C" function (a generated
+ * c.NAME module does) or a #[c_callback]. */
+static int binds_c(const struct module *m)
 {
-	print_objects(L, out, 1);
+	if (!m->dir && !strcmp(m->name, "main"))
+		return 0;
+	for (uint32_t fi = 0; fi < m->nfiles; fi++) {
+		const struct node *root = m->files[fi].root;
+		for (uint32_t k = 0; root && k < root->n; k++) {
+			const struct node *x = root->list[k];
+			if (x->kind == N_EXTERN || (x->kind == N_FN && (is_extern_decl(x->decl) || fn_is_c_callback(x))))
+				return 1;
+		}
+	}
+	return 0;
 }
 
-void cabi_print_objects(const struct link *L, FILE *out)
+/* m is below b: its directory inside b's. */
+static int below(const struct module *m, const struct module *b)
 {
-	print_objects(L, out, 0);
+	size_t n = b->dir ? strlen(b->dir) : 0;
+	return n && m->dir && !strncmp(m->dir, b->dir, n) && m->dir[n] == '/';
+}
+
+void cabi_print_mote(const struct program *p, const struct link *L, const struct thumb_image *img,
+		     uint32_t flash, FILE *out)
+{
+	uint32_t n = L ? link_nobjects(L) : 0;
+	if (!n || !img)
+		return;
+	uint32_t c = 0;
+	for (uint32_t i = 0; i < n; i++) {
+		struct link_object_info o;
+		link_object_info(L, i, &o);
+		c += o.size[LINK_FLASH] + o.size[LINK_DATA];   /* .data's initial values are in flash */
+	}
+	uint32_t nf = 0;
+	for (uint32_t i = 0; i < p->nmods; i++)
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++)
+			if (p->mods[i]->files[fi].root && p->mods[i]->files[fi].root->sp.file + 1 > nf)
+				nf = p->mods[i]->files[fi].root->sp.file + 1;
+	arena a = {0};
+	uint8_t *files = arena_alloc(&a, nf ? nf : 1);
+	char names[512];
+	size_t len = 0;
+	int more = 0;
+	names[0] = 0;
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		const struct module *m = p->mods[i];
+		int top = binds_c(m), in = top;
+		for (uint32_t j = 0; !in && j < p->nmods; j++)
+			in = j != i && binds_c(p->mods[j]) && below(m, p->mods[j]);
+		if (!in)
+			continue;
+		for (uint32_t fi = 0; fi < m->nfiles; fi++)
+			if (m->files[fi].root)
+				files[m->files[fi].root->sp.file] = 1;
+		if (!top) {
+			more = 1;
+		} else if (len + strlen(m->name) + 3 < sizeof names) {
+			len += (size_t)snprintf(names + len, sizeof names - len, "%s%s", len ? ", " : "", m->name);
+		} else if (len + 6 < sizeof names && !strstr(names, ", ...")) {
+			len += (size_t)snprintf(names + len, sizeof names - len, ", ...");
+		}
+	}
+	uint32_t b = thumb_bytes_of_files(img, files, nf);
+	arena_free(&a);
+	uint32_t mote = flash > c ? flash - c : 0;
+	fprintf(out, "mote code %u bytes of flash beside the C objects' %u: %u of the program, %u of the "
+		"modules that bind them", mote, c, mote > b ? mote - b : 0, b);
+	if (len)
+		fprintf(out, " (%s%s)", names, more ? ", and the modules below them" : "");
+	fprintf(out, "\n");
 }
 
 void cabi_print_unsafe(const struct program *p, const struct ir_program *ir, const struct link *L,

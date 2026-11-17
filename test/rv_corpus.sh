@@ -166,8 +166,11 @@ for f in $(find . -name '*.mt' | sort); do
 	# A project that links a vendor's mask-ROM symbol files ([c] symbols,
 	# docs/link.md §11) calls code in the part's ROM: on the ESP32-C3 the
 	# simulator loads it (its manifest's MASK_ROM, docs/sim_esp.md §14);
-	# the test parts have none, so there it is built, not run.
-	if [ "$part" != esp32c3 ] && [ -f "$dir/mote.toml" ] && grep -q '^symbols *=' "$dir/mote.toml"; then
+	# the test parts have none, so there it is built, not run (its
+	# project's mote.toml: beside it, or above its src/).
+	toml=$dir/mote.toml
+	[ -f "$toml" ] || toml=${dir%/src}/mote.toml
+	if [ "$part" != esp32c3 ] && [ -f "$toml" ] && grep -q '^symbols *=' "$toml"; then
 		echo "built, not run: calls a mask ROM, which the $part does not have" >>"$reasons"
 		continue
 	fi
@@ -197,6 +200,13 @@ for f in $(find . -name '*.mt' | sort); do
 		# [target] clock in the case's mote.toml (an AVR's): the ESP32-C3's
 		# clock_init makes 80 or 160 MHz only (docs/sim_esp.md §3)
 		echo "a [target] clock the part's PLL does not make" >>"$reasons"
+		continue
+	fi
+	if printf '%s\n' "$out" | grep -q '^fault .* from 0x6000e[0-9a-f]\{3\}, which is in no region\|^fault .* from 0x60031[0-9a-f]\{3\}, which is in no region'; then
+		# the radio's own blobs (Espressif's libphy.a and libbtbb.a, not
+		# the stub PHY) program RF and BLE-core registers no model has
+		# (docs/blob_osi.md §9, docs/beacon.md §4)
+		echo "ran up to the radio's registers (libphy.a, libbtbb.a), which no model has" >>"$reasons"
 		continue
 	fi
 	if [ "$rc" -ne 0 ] || [ "$nt" -ne 4 ] || printf '%s\n' "$out" | grep -q '^fault\|lockup\|error:\|write hook'; then

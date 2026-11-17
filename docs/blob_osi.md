@@ -190,14 +190,13 @@ docs/rv32.md §4.1).
 Plain tables with no executor, interrupt or C, so `mote test` runs them
 (`std/hal/arch/riscv/esp_osi/tests/`, 13 tests on the C3's machine):
 
-1. **The heap**: first fit over a table of at most `HEAP_BLOCKS` (256
-   since task 64: the Wi-Fi driver keeps more allocations live; 96
-   before) blocks covering the heap without a gap; sizes and offsets multiples of
+1. **The heap**: first fit over a table of at most `HEAP_BLOCKS` (96)
+   blocks covering the heap without a gap; sizes and offsets multiples of
    8 (the ilp32 ABI's largest alignment); free merges with free
    neighbours; a split that would need one entry more gives the whole block.
    `used`, `peak` and `fails` (`esp_osi.heap_used()` …) are what `mote
    size` cannot know. The heap's size is the link's `mote_blob_heap_size`.
-2. **Semaphores** (`SEMS` = 32, 24 before task 64): counting from
+2. **Semaphores** (`SEMS` = 24): counting from
    `init` up to `max`; a mutex is a semaphore of max 1 that starts given
    (ESP-IDF's `xSemaphoreCreateMutex` is not recursive; the Wi-Fi table's
    recursive mutexes keep an owner and a depth beside it, docs/wifi.md
@@ -281,14 +280,27 @@ typed `Advertiser` over it, legacy advertising (Core 5.4 Vol 4 Part E):
   under the unassigned company 0xFFFF; 31 bytes at most, `TooLong`), LE
   Set Advertising Enable (disabled first when on); `update(payload)`: new
   data, the name kept; `stop()`.
+- doc.pdf's form (Phase 3 task 61, docs/beacon.md §2): `init(hci, name)`:
+  HCI_Reset, and the data holds the name with no payload yet;
+  `set_payload(payload)`: the payload after that name, and at the first
+  call the parameters (`INTERVAL_UNITS`, 1600: 1 s, or `advertise`'s last
+  interval), the data and enable; while on, the data alone. On a part
+  `set_payload` of the beacon's 13-byte `Sample` under `mote-temp` fills
+  the 31 bytes exactly.
 - Each command waits for its Command Complete or Command Status: a
   non-zero status is `Status(code)`, eight events that answer nothing are
-  `BadEvent`.
-- The encoders are plain functions. `std/drivers/ble/tests/hci.mt` (10
+  `BadEvent`. Every sequence (reset; off, parameters, data, on; or a part
+  of it) goes through one `exchange` that awaits `command` in a loop, so
+  a program that uses the Advertiser has the command's state machine once
+  in each task that awaits it, not once per command (the beacon's size,
+  docs/beacon.md §3). The payload is rebuilt in place after the name
+  (`ad_payload`), and the encoders write into `[u8; CMD_MAX]` (36), the
+  longest command, and the advertising data into `[u8; 31]`.
+- The encoders are plain functions. `std/drivers/ble/tests/hci.mt` (11
   tests on the C3's machine) checks every command's bytes against the
   specification's layout, the AD structures, the events, and the
-  Advertiser's sequences and refusals against a mock controller: the
-  paths that need no radio.
+  Advertiser's sequences and refusals against a mock controller (`init`
+  and `set_payload` among them): the paths that need no radio.
 
 `std/drivers/ble/examples/advertise.mt` advertises `mote-temp` with a
 counter; its project names the archives, the symbol files, the heap and

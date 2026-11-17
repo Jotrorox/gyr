@@ -1,6 +1,4 @@
 flash 952 of 2097152 bytes, ram 8 of 270320 bytes (+16 reserved), stack 1056 bytes from 0x20041ff0
-mote     flash 552 bytes, ram 0 bytes: the program's own, the image less the linked C objects and the blob heap
-blob     flash 396 bytes, data 4 bytes, bss 4 bytes: 3 linked C objects
    size  addr        function
     192  0x100000ba  hal.devices.rv32full.clock_init
     146  0x10000028  main
@@ -20,4 +18,5 @@ linked C objects: 3, 396 bytes of flash, 4 of data, 4 of bss
   libcrc.a(crc32.o)                    58 flash      4 data      4 bss
   libcrc.a(crc32_update_table.o)      118 flash      0 data      0 bss
   libfold.a(fold.o)                   220 flash      0 data      0 bss
+mote code 552 bytes of flash beside the C objects' 400: 552 of the program, 0 of the modules that bind them
 --- exit 0

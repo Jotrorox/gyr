@@ -125,6 +125,7 @@ struct opts {
 	const char *bootloader; /* --bootloader none|micronucleus: mote sim starts the image from
 				   reset, or behind the micronucleus model (docs/sim.md §12) */
 	const char *log;     /* --log FILE: mote sim writes the decoded log as the monitor does */
+	int frames;          /* --frames: the log's stream is std.bytes frames (docs/fmt.md §6.1) */
 	const char *machine; /* --machine FILE: mote sim runs the Cortex-M simulator on this machine
 				record (docs/sim_cm.md §2) */
 	const char *project; /* the project directory an input named (its name names the image) */

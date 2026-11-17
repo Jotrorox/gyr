@@ -1,0 +1,33 @@
+static var @acc: u32 in ram = 0
+
+fn main() async main {
+bb0:
+  %0: &mut ram u32 = global @acc
+  %2: u32 = load.ram %0
+  %8: u32 = call @mix(%2)
+  %9: u32 = add %2, 1
+  %10: u32 = call @mix(%9)
+  %3: u32 = add %8, %10
+  store.ram %0, %3
+  %6: u32 = load.ram %0
+  %12: u32 = mul %6, 3
+  %13: u32 = shr %6, 2
+  %14: u32 = xor %12, %13
+  %15: u32 = shl %6, 5
+  %16: u32 = add %14, %15
+  %7: u32 = xor %16, 7
+  store.ram %0, %7
+  ret
+}
+
+fn mix(%0 x: u32) -> u32 {
+bb0:
+  %1: u32 = mul %0, 3
+  %2: u32 = shr %0, 2
+  %3: u32 = xor %1, %2
+  %4: u32 = shl %0, 5
+  %5: u32 = add %3, %4
+  %6: u32 = xor %5, 7
+  ret %6
+}
+--- exit 0

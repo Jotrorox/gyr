@@ -128,7 +128,7 @@ static int endian_suffix_eq(const struct type *a, const struct type *b)
 	return la >= 2 && lb >= 2 && !strcmp(a->name + la - 2, b->name + lb - 2);
 }
 
-static int same_rep(const struct type *a, const struct type *b, int depth)
+static int same_rep(const struct type *a, const struct type *b, int depth, int mapped)
 {
 	a = norm(a);
 	b = norm(b);
@@ -145,9 +145,11 @@ static int same_rep(const struct type *a, const struct type *b, int depth)
 			return 0;
 		return !(a->flags & INT_ENDIAN) || endian_suffix_eq(a, b);
 	case TY_REF:
-		return rep_space(a) == rep_space(b) && a->b == b->b && same_rep(a->a, b->a, depth + 1);
+		return (rep_space(a) == rep_space(b) ||
+			(mapped && rep_space(a) <= IRS_FLASH && rep_space(b) <= IRS_FLASH)) &&
+		       a->b == b->b && same_rep(a->a, b->a, depth + 1, mapped);
 	case TY_ARRAY:
-		return a->sub == b->sub && a->len == b->len && same_rep(a->a, b->a, depth + 1);
+		return a->sub == b->sub && a->len == b->len && same_rep(a->a, b->a, depth + 1, mapped);
 	case TY_STRUCT: case TY_TUPLE: {
 		struct type *ta = (struct type *)a, *tb = (struct type *)b;
 		if (type_layout(ta) != 0 || type_layout(tb) != 0 || ta->size != tb->size ||
@@ -157,7 +159,7 @@ static int same_rep(const struct type *a, const struct type *b, int depth)
 		if (na != nb || na > 256)
 			return 0;
 		for (uint32_t i = 0; i < na; i++)
-			if (oa[i] != ob[i] || !same_rep(fa[i], fb[i], depth + 1))
+			if (oa[i] != ob[i] || !same_rep(fa[i], fb[i], depth + 1, mapped))
 				return 0;
 		return 1;
 	}
@@ -165,8 +167,8 @@ static int same_rep(const struct type *a, const struct type *b, int depth)
 		struct type *ta = (struct type *)a, *tb = (struct type *)b;
 		if (type_layout(ta) != 0 || type_layout(tb) != 0 || ta->size != tb->size)
 			return 0;
-		return same_rep(a->a, b->a, depth + 1) &&
-		       (a->kind == TY_OPTION || same_rep(a->b, b->b, depth + 1));
+		return same_rep(a->a, b->a, depth + 1, mapped) &&
+		       (a->kind == TY_OPTION || same_rep(a->b, b->b, depth + 1, mapped));
 	}
 	default:
 		return 0;
@@ -175,7 +177,12 @@ static int same_rep(const struct type *a, const struct type *b, int depth)
 
 int ir_same_rep(const struct type *a, const struct type *b)
 {
-	return same_rep(a, b, 0);
+	return same_rep(a, b, 0, 0);
+}
+
+int ir_same_rep_mapped(const struct type *a, const struct type *b)
+{
+	return same_rep(a, b, 0, 1);
 }
 
 /* ---- builder ------------------------------------------------------------- */
@@ -952,7 +959,16 @@ struct vctx {
 	size_t n;
 	int bad;
 	int rep;               /* a call of a merged function: compare by representation */
+	int mapped;            /* the part reads flash with RAM's loads (docs/ir.md §5) */
 };
+
+/* Two types of one representation (a call of a merged function); on a
+ * part that reads flash with RAM's loads a flash reference is a ram one
+ * (docs/passes.md §3). */
+static int rep_eq(const struct vctx *v, const struct type *a, const struct type *b)
+{
+	return v->mapped ? ir_same_rep_mapped(a, b) : ir_same_rep(a, b);
+}
 
 static int fail(struct vctx *v, const char *fmt, ...) DIAG_PRINTF(2, 3);
 static int fail(struct vctx *v, const char *fmt, ...)
@@ -1086,7 +1102,14 @@ static int want_opnd(struct vctx *v, uint32_t k, const struct type *want, const 
 				    ts(want));
 		return 0;
 	}
-	if (same_ty(want, t) || (v->rep && ir_same_rep(want, t)))
+	if (same_ty(want, t) || (v->rep && rep_eq(v, want, t)))
+		return 0;
+	/* a flash reference where a shared ram one is taken, or a ram one
+	 * where a flash one is, on a part that reads both with the same loads
+	 * (docs/passes.md §3) */
+	if (v->mapped && want && want->kind == TY_REF && t->kind == TY_REF && !(want->sub & REF_MUT) &&
+	    want->b == t->b && rspace(want) <= IRS_FLASH && rspace(t) <= IRS_FLASH &&
+	    (want->a == t->a || ir_same_rep_mapped(want->a, t->a)))
 		return 0;
 	return fail(v, "%s has type %s, expected %s", what, ts(t), ts(want));
 }
@@ -1198,7 +1221,7 @@ static int result_dst(struct vctx *v, const struct type *r)
 		if (in->sret != IR_NONE)
 			return fail(v, "a scalar result is written to a register, not memory");
 		if (in->dst != IR_NONE && norm(dst_type(v)) != norm(r) &&
-		    !(v->rep && ir_same_rep(dst_type(v), r)))
+		    !(v->rep && rep_eq(v, dst_type(v), r)))
 			return fail(v, "the result has type %s, expected %s", ts(dst_type(v)), ts(r));
 		return 0;
 	}
@@ -1208,7 +1231,7 @@ static int result_dst(struct vctx *v, const struct type *r)
 	if (in->sret == IR_NONE || in->sret >= v->f->nregs)
 		return fail(v, "an aggregate result of type %s needs a destination address", ts(r));
 	const struct type *d = v->f->regs[in->sret].ty;
-	if (!is_ref(d) || (d->a != r && !(v->rep && ir_same_rep(d->a, r))) || rspace(d) != IRS_RAM)
+	if (!is_ref(d) || (d->a != r && !(v->rep && rep_eq(v, d->a, r))) || rspace(d) != IRS_RAM)
 		return fail(v, "the destination has type %s, expected a ram reference to %s", ts(d),
 			    ts(r));
 	return 0;
@@ -2123,7 +2146,7 @@ static int check_defs(struct vctx *v)
 
 static int verify_func(const struct ir_program *ir, const struct ir_func *f, char *msg, size_t n)
 {
-	struct vctx v = {f, 0, 0, NULL, msg, n, 0, 0};
+	struct vctx v = {f, 0, 0, NULL, msg, n, 0, 0, ir && ir->p && manifest_bus_part(ir->p->manifest)};
 	if (f->flags & IRF_EXTERN) {   /* a signature: C has the body (docs/ir.md §2) */
 		if (f->nblocks) {
 			snprintf(msg, n, "ir: extern fn %s has blocks", f->name);

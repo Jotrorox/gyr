@@ -380,6 +380,14 @@ board's evidence, open until a board runs it.
   50, whose RV32 size work, docs/rv32.md §4, §6, changed these images
   and not the guards' absence: the same check, against a compiler with
   the same backend and no guards).
+- **After the web-server gate's size work** (docs/passes.md §3, §9: the
+  inlining rules and the merge of flash and RAM instances), five images
+  changed: the cores, dma and exec self-tests and the two AVR heartbeats.
+  Their lines are the hashes of the compiler of commit 9b8b8f1 with that
+  work's patch to `src/` applied (`git archive 9b8b8f1`, the patch, a
+  one-line `manifest_bus_part` for its Cortex-only manifests), which
+  builds the same bytes as this compiler without guards: again the same
+  middle end, no guards.
 
 ## 10. The RISC-V half: the PMP
 

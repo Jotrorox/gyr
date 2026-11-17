@@ -1,0 +1,10 @@
+# mote: sim rng.mt
+# The C3's RNG from seed 1 (`trng SEED` seeds it, docs/sim_esp.md §13.3):
+# RNG_DATA's words are splitmix64's outputs' high halves (docs/sim_rp2.md
+# §14.2), and each number is the xor of 16 of them (docs/accel.md §4.6).
+# Worked out by a separate script from that definition: the seven numbers'
+# top bytes are b8 d7 1d c6 b0 f0 ed. 112 words read.
+trng 1
+until 5ms
+uart GPIO21 115200
+expect uart GPIO21 "\xb8\xd7\x1d\xc6\xb0\xf0\xed"

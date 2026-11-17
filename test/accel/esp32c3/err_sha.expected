@@ -1,0 +1,45 @@
+test      err_sha.mt (esp32c3, 8 tests, 788 bytes of flash)
+FAIL      sha_unclocked          the simulator stopped with an error
+FAIL      sha_held_by_hmac       the simulator stopped with an error
+FAIL      sha_store_while_busy   the simulator stopped with an error
+FAIL      sha_load_while_busy    the simulator stopped with an error
+FAIL      sha_dma                the simulator stopped with an error
+FAIL      sha1                   the simulator stopped with an error
+FAIL      sha_load_no_register   the simulator stopped with an error
+FAIL      sha_store_no_register  the simulator stopped with an error
+result    0 passed, 8 failed
+--- stderr
+mote: error: at 0x4200004c (cycle 1234): SHA: an access while the SHA accelerator is not clocked (SYSTEM's PERIP_CLK_EN1 0x00000200, PERIP_RST_EN1 0x000001fe; the block needs 0x4 set and 0x34 clear)
+err_sha.mt:20:4: error: test sha_unclocked: the simulator stopped with an error
+  20 | fn sha_unclocked() { SHA_MODE = 2 }
+     |    ^~~~~~~~~~~~~
+mote: error: at 0x42000086 (cycle 1587): SHA: an access while the SHA accelerator is held in reset (SYSTEM's PERIP_CLK_EN1 0x00000204, PERIP_RST_EN1 0x000001ea; the block needs 0x4 set and 0x34 clear)
+err_sha.mt:24:4: error: test sha_held_by_hmac: the simulator stopped with an error
+  24 | fn sha_held_by_hmac() {
+     |    ^~~~~~~~~~~~~~~~
+mote: error: at 0x420000d6 (cycle 1766): SHA: a store to 0x6003b080 while the block is busy (SHA_BUSY): the program must wait for it
+err_sha.mt:33:4: error: test sha_store_while_busy: the simulator stopped with an error
+  33 | fn sha_store_while_busy() {
+     |    ^~~~~~~~~~~~~~~~~~~~
+mote: error: at 0x42000126 (cycle 2106): SHA: a load from H_MEM0 while the block is busy (SHA_BUSY): its value is not the digest yet
+err_sha.mt:42:4: error: test sha_load_while_busy: the simulator stopped with an error
+  42 | fn sha_load_while_busy() {
+     |    ^~~~~~~~~~~~~~~~~~~
+mote: error: at 0x42000174 (cycle 2275): SHA: DMA_START: the SHA accelerator's DMA mode is not modelled (docs/sim_esp.md §13: the typical mode's M_MEM, START and CONTINUE are)
+err_sha.mt:51:4: error: test sha_dma: the simulator stopped with an error
+  51 | fn sha_dma() {
+     |    ^~~~~~~
+mote: error: at 0x420001be (cycle 2448): SHA: START with SHA_MODE 0: the model has SHA-224 (1) and SHA-256 (2); SHA-1 is not modelled
+err_sha.mt:58:4: error: test sha1: the simulator stopped with an error
+  58 | fn sha1() {
+     |    ^~~~
+mote: error: at 0x42000202 (cycle 2618): a load from SHA at 0x6003b030: the SHA accelerator has no register there the model reads
+err_sha.mt:66:4: error: test sha_load_no_register: the simulator stopped with an error
+  66 | fn sha_load_no_register() {
+     |    ^~~~~~~~~~~~~~~~~~~~
+mote: error: at 0x42000250 (cycle 2791): a store to SHA at 0x6003b030: the SHA accelerator has no register there the model writes
+err_sha.mt:73:4: error: test sha_store_no_register: the simulator stopped with an error
+  73 | fn sha_store_no_register() {
+     |    ^~~~~~~~~~~~~~~~~~~~~
+16 errors generated.
+--- exit 1

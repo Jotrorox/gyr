@@ -1603,10 +1603,13 @@ and 25 on the RP2350).
 |---|---|---|---|
 | RP2350 | sha256 → rp2350_sha256, rng → rp2350_trng, crc32 → rp2_sniffer | `SHA256` (0), `TRNG` (1), `SNIFFER` (2) | `sha256` at 0x400F8000 (reset 17, dreq 54), `trng` at 0x400F0000 (reset 25, irq 39), docs/sim_rp2.md §14 |
 | RP2040 | crc32 → rp2_sniffer | `SNIFFER` (2) | the DMA's sniffer, docs/sim_rp2.md §13.4 |
+| ESP32-C3 | sha256 → esp32c3_sha, aes128 → esp32c3_aes, rng → esp32c3_rng | `SHA_ENGINE` (0), `AES_ENGINE` (1), `RNG_ENGINE` (2) | `espsha` at 0x6003B000 (clk 0x4, rst 0x34), `espaes` at 0x6003A000 (clk 0x2, rst 0x12), APB_CTRL's `rng` 0xB0, docs/sim_esp.md §13 |
 | ATtiny85, ATmega328P | none | | |
 
-An ESP32-C3 manifest adds `sha256 → esp32c3_sha`, `aes128 → esp32c3_aes`,
-`rng → esp32c3_rng` the same way (docs/accel.md §10).
+The C3's engine constants are not `SHA` and `AES`: those are its wake
+sources (the interrupt sources' names). The ESP32-C6 shares the SHA and
+AES register layout but clocks them through its PCR: it lists no engine
+yet (docs/accel.md §10).
 
 ## 28. Memory protection: `PROTECT` (Phase 3, task 66)
 

@@ -1,0 +1,11 @@
+# mote: sim sha256.mt
+# On the ESP32-C3 sha256.hash is the SHA accelerator's (docs/accel.md
+# §4.4): FIPS 180-4's four digests right ("PPPP"), and over the 301
+# lengths no digest differs from the software's (0). The block ran 903
+# blocks, as the RP2350's does in ../sha256.run.sim: 1 + 1 + 2 + 2 for the
+# four vectors and, for n from 0 to 300 bytes, n / 64 whole blocks plus a
+# tail of one block, or two when n % 64 ≥ 56, which sum to 897 (worked
+# out in docs/accel.md §9).
+until 300ms
+uart GPIO21 115200
+expect uart GPIO21 "PPPP\x00"

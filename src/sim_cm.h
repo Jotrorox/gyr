@@ -350,6 +350,18 @@ extern const struct cms_periph_ops cms_sha256_ops, cms_trng_ops;   /* sim_accel.
 extern const struct cms_periph_ops cms_plicmx_ops;   /* sim_rv32_irq.c: the ESP32-C6's PLIC MX */
 extern const struct cms_periph_ops cms_espsys_ops, cms_espgpio_ops, cms_espiomux_ops, cms_espuart_ops,
 	cms_espi2c_ops, cms_systimer_ops, cms_usbjtag_ops, cms_espregs_ops;
+/* The ESP32-C3's SHA and AES accelerators (sim_esp_accel.c, docs/sim_esp.md
+ * §13); a word of SYSTEM's register file (dflt without an espsys block),
+ * PERIP_CLK_EN1 and PERIP_RST_EN1 among them; `trng SEED` for an espregs
+ * block's random number register (0, or -1 when the machine has none). */
+extern const struct cms_periph_ops cms_espsha_ops, cms_espaes_ops;
+enum { ESP_SYS_PERIP_CLK_EN1 = 0x14, ESP_SYS_PERIP_RST_EN1 = 0x1C };
+uint32_t cms_esp_system(struct cms *s, uint32_t off, uint32_t dflt);
+int cms_esp_rng_seed(struct cms *s, uint64_t seed);
+/* The next word of the simulator's random sequence (docs/sim_rp2.md
+ * §14.2: the high half of splitmix64's next output), the TRNG's and the
+ * ESP32-C3's RNG's. */
+uint32_t cms_splitmix_word(uint64_t *state);
 /* The USB-Serial-JTAG's bytes out, with the time each was written (the
  * console of a part whose log has no pin, docs/sim_esp.md §8); 0 without
  * the model. */

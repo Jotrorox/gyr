@@ -448,7 +448,8 @@ committed) and appends to `test/hw/esp32c3/blink.board.log`. No board has
 run it: the reset sequences, the watchdog writes, the ROM's timing and
 the blink image itself are from the sources of §0 and have met only the
 fake. `--monitor` from a board waits for a Mote program for the part
-(task 56).
+(task 56). `test/hw/esp32c3/accel.sh` is the accelerators' self-test
+(docs/accel.md §9): its board run waits for that image step too.
 
 ## 12. The backend's image (Phase 3 task 56)
 

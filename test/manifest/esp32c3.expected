@@ -4,7 +4,7 @@ device esp32c3
   flash      0x42000000, 4194304 bytes, pages of 4096
   sram       0x3FC80000, 393216 bytes, the top 0 reserved
   io         0x60000000..0x600D0FFF
-  caps       ram = 384 KB, flash = 4 MB, softfloat, softfloat64, datastacks, dma, radio = [wifi, ble], cores = 1, programs = rmt
+  caps       ram = 384 KB, flash = 4 MB, softfloat, softfloat64, datastacks, dma, radio = [wifi, ble], cores = 1, programs = rmt, accel.sha256, accel.aes128, accel.rng
   tier       2
 riscv
   isa rv32imc (32 registers), atomics masked
@@ -28,7 +28,9 @@ blocks
   TIMG0      espregs  0x6001F000, 256 bytes, cost 1
   TIMG1      espregs  0x60020000, 256 bytes, cost 1
   SYSTIMER   systimer 0x60023000, 256 bytes, cost 1, irq 37, hz 16000000
-  APB_CTRL   espregs  0x60026000, 256 bytes, cost 1
+  APB_CTRL   espregs  0x60026000, 256 bytes, cost 1, rng 176
+  AES        espaes   0x6003A000, 256 bytes, cost 1, clk 2, rst 18
+  SHA        espsha   0x6003B000, 256 bytes, cost 1, clk 4, rst 52
   USB_DEVICE  usbjtag  0x60043000, 256 bytes, cost 1, irq 26
   SYSTEM     espsys   0x600C0000, 4096 bytes, cost 1, xtal 40000000
   INTERRUPT_CORE0  intmatrix 0x600C2000, 2048 bytes, cost 1
@@ -774,8 +776,8 @@ registers
   0x6003B004  SHA_T_STRING ldr/str u32
   0x6003B008  SHA_T_LENGTH ldr/str t_length 0..5
   0x6003B00C  SHA_DMA_BLOCK_NUM ldr/str dma_block_num 0..5
-  0x6003B010  SHA_START ldr/str start 1..31 wo
-  0x6003B014  SHA_CONTINUE ldr/str continue_ 1..31 wo
+  0x6003B010  SHA_START ldr/str start 0 wo
+  0x6003B014  SHA_CONTINUE ldr/str continue_ 0 wo
   0x6003B018  SHA_BUSY ldr/str state 0 ro
   0x6003B01C  SHA_DMA_START ldr/str dma_start 0 wo
   0x6003B020  SHA_DMA_CONTINUE ldr/str dma_continue 0 wo

@@ -1,0 +1,13 @@
+# The force-to-software override on the ESP32-C3 (docs/accel.md §2.3):
+# the C3 has the SHA and AES accelerators and the RNG, and this project
+# keeps all three traits in software.
+[project]
+name = "accel_esp32c3_soft"
+
+[target]
+device = "esp32c3"
+
+[accel]
+sha256 = "software"
+aes128 = "software"
+rng = "software"

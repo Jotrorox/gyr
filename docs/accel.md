@@ -11,10 +11,10 @@ program never names it."
 use std.crypto.{sha256, aes128, rng}
 use std.math.crc32
 
-let digest = await sha256.hash(&payload)   // RP2350: the SHA-256 block, DMA-fed
+let digest = await sha256.hash(&payload)   // RP2350: the SHA-256 block, DMA-fed; ESP32-C3: its SHA accelerator
 let tag    = await crc32.of(&frame)        // RP2040, RP2350: the DMA sniffer
-let x      = await rng.next()              // RP2350: the TRNG
-await aes128.encrypt_ecb(&key, &mut block) // software on every part in the tree
+let x      = await rng.next()              // RP2350: the TRNG; ESP32-C3: RNG_DATA
+await aes128.encrypt_ecb(&key, &mut block) // ESP32-C3: its AES accelerator; software elsewhere
 ```
 
 This file is the spec of the mechanism (`src/accel.c`, the `hal.accel`
@@ -25,7 +25,8 @@ in `src/deps.c`), of the four traits' modules (`std/crypto/sha256`,
 `std/crypto/aes128`, `std/crypto/rng`, `std/math/crc32`), of std.hw, and
 of the engines (`std/hal/accel/`). The simulator models the engines need
 are docs/sim_rp2.md §13.4 (the DMA sniffer) and §14 (the RP2350's SHA-256
-block and TRNG, `src/sim_accel.c`).
+block and TRNG, `src/sim_accel.c`), and docs/sim_esp.md §13 (the
+ESP32-C3's SHA and AES accelerators and RNG, `src/sim_esp_accel.c`).
 
 ## 1. The rules
 
@@ -150,11 +151,11 @@ its frame on the stack while it runs, not the task's (§5).
 
 The S-box and its inverse are 512 bytes of flash; the cipher is not
 constant-time (a lookup's address depends on the key and the data), which
-is what `[accel] aes128 = "software"` would be for on a part whose engine
-is. Each resolved call expands the key into an 11-round schedule (176
+is what `[accel] aes128 = "software"` is for on the ESP32-C3, whose engine
+is (§4.5). Each resolved call expands the key into an 11-round schedule (176
 bytes) in `keyed`, one function the three share so that it stays a call
-and its frame is on the stack once (§5). No CBC, GCM or AES-256 yet. No
-part in the tree has an AES engine: the C3's is the follow-up's (§10).
+and its frame is on the stack once (§5). No CBC, GCM or AES-256 yet. The
+ESP32-C3 is the one part in the tree with an AES engine (§4.5).
 
 ### 3.3 Crc32
 
@@ -199,7 +200,10 @@ outside it, `accel_called`) claims nothing: a program that uses
 that may call it at once would both wait for its interrupt, which the
 two-waiters check (docs/exec.md §14.6) refuses as for any event:
 `test/accel/err_two_users.mt` is refused on the RP2350 and the same
-program is accepted on the RP2040, where the software never waits.
+program is accepted on the RP2040, where the software never waits. The
+ESP32-C3's engines (§4.4-§4.6) never wait either: they poll, and a call
+runs to its end before another task can start one, so two tasks may use
+them.
 
 ### 4.1 hal.accel.rp2350_sha256
 
@@ -237,6 +241,88 @@ the message a byte a transfer, unpaced, into the sink with `SNIFF_EN`
 (the manifest's `DMA_SNIFF_EN`); the task sleeps on DMA11's interrupt and
 then reads `SNIFF_DATA`, which is the CRC. The empty message is 0 without
 a transfer.
+
+### 4.4 hal.accel.esp32c3_sha
+
+The ESP32-C3's SHA accelerator (TRM v1.1, "SHA Accelerator"; registers
+from regs.mt, Espressif's SVD, at 0x6003B000; the model is docs/sim_esp.md
+§13.1) in its **typical mode**: `claim` clocks the block and clears its
+reset with the digital signature's and the HMAC's, which hold it too
+(ESP-IDF's periph_ctrl). `digest_of` sets SHA_MODE 2, then for each block
+copies 64 bytes of the message into a buffer on the stack, waits for
+SHA_BUSY to clear, writes M_MEM0..15 and writes START (the message's
+first block) or CONTINUE; the last bytes are padded in the same buffer
+(one block, or two when fewer than nine bytes of the last are free).
+H_MEM0..7, read when SHA_BUSY clears, are the digest. M_MEM's and
+H_MEM's words hold their bytes in memory order, the first lowest
+(ESP-IDF's sha_ll.h copies them as words): that byte order, START's bit
+and the reset bits are the TRM's and ESP-IDF's as this task read them,
+and what the board run (§9) confirms.
+
+regs.mt had START's and CONTINUE's one field at bits 1..31 with bit 0
+reserved, as the SVD (version 18) says; the TRM puts the bit that starts
+the block at 0 and ESP-IDF writes 1. Those two registers are corrected by
+hand in regs.mt, with a comment (its header names the exception).
+
+Only the copy into the buffer reads the message, so the instance for a
+message in flash (`hash[flash]`) differs from the RAM one by that loop
+(`fill`), and the rest (`feed`, `block`, `le`) is one function each. The
+instance a flash message makes is still above the default
+`mono_budget` of 256 bytes once its one-call helpers are copied in, as
+the software's is on every part (a warning only).
+
+**Why not DMA.** The plan's engines are DMA-fed so that the core sleeps;
+the C3's DMA-SHA mode takes the message from a GDMA channel and raises
+the SHA interrupt at the end. Its interrupts and executors are task 56b's
+and were not in the tree when this was written, and a 64-byte block is
+16 stores and a short wait, little more than setting up a GDMA
+descriptor would be. So `hash` is fed by the core and never suspends: on the C3
+`sha256.hash(&m).block()` is a call (docs/async.md §10), and no GDMA
+channel is claimed. A DMA mode for long messages, with the SHA source
+waking the task, is what waits on 56b.
+
+### 4.5 hal.accel.esp32c3_aes
+
+The C3's AES accelerator (TRM v1.1, "AES Accelerator"; at 0x6003A000;
+docs/sim_esp.md §13.2) in its typical mode: `claim` clocks it, clears its
+reset with the digital signature's, and leaves DMA_ENABLE 0. Each call
+waits for AES_STATE 0, writes AES_MODE (0: AES-128 encryption, 4: its
+decryption) and KEY_0..3, then per block TEXT_IN_0..3, TRIGGER, waits for
+AES_STATE 0 and reads TEXT_OUT_0..3; each word holds four bytes in memory
+order, the first lowest (ESP-IDF's aes_ll.h), AES_ENDIAN at its reset
+value. `encrypt_ecb` and `decrypt_ecb` are one block; `ctr` runs CTR on
+the block's encryption a counter block at a time, counting the counter
+up as the software's `ctr_xor` does (SP 800-38A §6.5), so a message in
+pieces of whole blocks goes on where the last left the counter. The
+three share `keyed`, the one site that claims AES_ENGINE (§4). Like the
+SHA engine it polls and never suspends; the block's DMA modes (its own
+CTR, CBC, GCM) need the GDMA and 56b's interrupts. The key is in the
+block's registers until the next call writes another: a program that
+must not leave it there says `[accel] aes128 = "software"` or overwrites
+it.
+
+### 4.6 hal.accel.esp32c3_rng
+
+The C3's random number generator (TRM v1.1, "Random Number Generator"):
+RNG_DATA, APB_CTRL_RND_DATA in regs.mt at 0x600260B0, a word that mixes
+noise from the RF subsystem or the SAR ADC; docs/sim_esp.md §13.3 is the
+model. It needs no clock, reset or start: `claim` claims RNG_ENGINE and
+nothing else, and `next` xors 16 loads of RNG_DATA, as ESP-IDF's
+`esp_random` xors every load of the 16 APB cycles it waits between two
+words, so a number holds at least one new word; it never waits for a
+sample and never suspends.
+
+**What is random.** The TRM: the words are random while the radio
+(Wi-Fi or BLE) or the SAR ADC's entropy source is on; with both off they
+are pseudo-random. ESP-IDF's `bootloader_random_enable` turns the SAR
+source on through the analog block's internal I2C registers, a sequence
+this task does not have from a document it could check, and the radio is
+on only while a program runs it (task 60's blob). So on the C3
+`rng.next()` is the hardware's word, true random once a radio runs and
+otherwise as good as the TRM's pseudo-random mode, which `mote size
+--accel` does not tell apart: a program that needs unpredictable numbers
+before its radio is on seeds from a source it trusts. Turning the SAR
+source on is open.
 
 ## 5. What `async` costs the software
 
@@ -284,7 +370,9 @@ functions is in the image says `not called`; where the trait resolved to
 an engine and the program still calls software of its module, a second
 line gives those bytes. A program that loads none: `the program uses no
 accelerated trait`. Goldens: `test/accel/all_rp2350.mt`,
-`all_rp2040.mt`, `all_atmega328p.mt`, `soft/sha256.mt`.
+`all_rp2040.mt`, `all_atmega328p.mt`, `all_esp32c3.mt` (the plan's three
+targets: the RP2350, the RP2040 and the ESP32-C3), `soft/sha256.mt`,
+`esp32c3/soft/soft.mt`.
 
 ## 7. `hw.has` and `requires`
 
@@ -298,7 +386,7 @@ as in hw.has(Sha256)` (a struct, a value), `hw.has takes an accelerated
 trait, as in hw.has(Sha256): a trait of a module of the standard library
 that states its ACCEL` (`hal.traits.UartTx`), and outside a comptime
 evaluation `'has' is #[comptime]: it runs only at compile time, …`.
-Goldens: `test/accel/has_rp2350.mt`, `has_rp2040.mt`, `has_attiny85.mt`,
+Goldens: `test/accel/has_rp2350.mt`, `has_rp2040.mt`, `has_esp32c3.mt`, `has_attiny85.mt`,
 `err_has.mt`, `err_has_type.mt`, `err_has_runtime.mt`.
 
 `requires = ["accel.sha256"]` in a package's mote.toml (docs/deps.md §7)
@@ -347,6 +435,31 @@ with the software forced), with the package `test/accel/strict/`.
   seeded by the script, its bytes worked out from the model's documented
   sequence; `rp2040_rng.run.sim`: the software's;
 - `test/accel/regs.mt`: both RP2350 models at their registers;
+- the ESP32-C3 (`test/accel/esp32c3/`, its mote.toml the part's):
+  `sha256.mt` with `sha256.run.sim`, ../sha256.mt's checks on the SHA
+  accelerator (FIPS 180-4's four examples, the engine against the
+  software on every length 0..300, 903 blocks); `aes128.mt` with
+  `aes128.run.sim`, FIPS 197 B and C.1 both ways, SP 800-38A F.5.1 and
+  F.5.2 in two pieces, the engine against the software on 64 keys both
+  ways and CTR on every length 0..100 (438 blocks encrypted, 66
+  decrypted, worked out in the script); `rng.mt` with `rng.run.sim`, the
+  RNG from `trng 1`, each number the xor of 16 words of the model's
+  sequence, worked out by a separate script; `soft/` (all three forced
+  to software: the same vectors, the software generator's numbers, no
+  engine touched); `err_engine.mt` (the program claims AES_ENGINE too);
+  `regs.mt`, `err_sha.mt`, `err_aes.mt` (the models at their registers
+  and their refusals, docs/sim_esp.md §13); and `mote test std/crypto
+  std/math/crc32 --target esp32c3` in test/run.sh, the trait modules'
+  own tests (FIPS 197, SP 800-38A, FIPS 180-4) on the engines;
+- `test/hw/esp32c3/accel/` and `test/hw/esp32c3/accel.sh`: the C3's
+  board self-test, the engines against the vectors and the software and
+  the RNG's words, its verdict on UART0's deferred log and the LED;
+  `accel.run.sim` and `accel.sh --dry-run` (in test/esp.sh) run it on the
+  simulator. **Open: the run on an ESP32-C3 SuperMini** (no board here;
+  and flashing a Mote program as an application image is task 56's image
+  step, not merged when this was written): it is what checks the
+  engines' byte order, START's bit, the reset bits and RNG_DATA on
+  silicon;
 - `test/hw/selftest/accel/`: the board self-test (docs/hw.md §15),
   run in the simulator on both parts by `test/hw/selftest/run.sh`.
   **Open: the run on a Pico 2 and a Pico** (no board here): it is what
@@ -364,10 +477,20 @@ stack: `mote stack`'s worst case of that program):
 | Crc32 | 1066 B flash (1024 the table) | ATtiny85: 1126 B flash |
 | Rng | 146 B flash, 16 B RAM | ATtiny85: 516 B flash, 16 B RAM |
 
-## 10. The ESP32-C3 follow-up
+## 10. The ESP32-C3
 
-What a later task adds, once the C3's manifest, backend and simulator are
-in the tree (the C6 shares the SHA and AES register layout):
+Done as a follow-up of task 65 (§4.4-§4.6, docs/sim_esp.md §13, §9's
+tests). What the list below asked and what was done differ in one way:
+the SHA and AES engines are fed by the core and poll, they do not own a
+GDMA channel (§4.4, "Why not DMA"), so the manifest has no GDMA facts for
+them and the simulator no GDMA model. Their DMA modes, and an RNG whose
+SAR entropy source Mote turns on, are open. The ESP32-C6 shares the SHA
+and AES register layout but clocks and resets its blocks through its PCR
+(not SYSTEM's PERIP_CLK_EN1 and PERIP_RST_EN1) and has its RNG elsewhere,
+so its manifest lists no engine yet: its engines would be the C3's with
+another `claim`, tested on a C6 machine with the two blocks.
+
+What the follow-up was asked for:
 
 - `std/hal/accel/esp32c3_sha.mt`: `#[accel] pub async fn hash(data:
   &[u8]) -> [u8; 32]`, a struct owning the SHA block and its GDMA

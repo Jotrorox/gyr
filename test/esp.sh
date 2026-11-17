@@ -27,7 +27,9 @@
 #     never answers SYNC (no reset sequence seen) fail in bounded time; a
 #     bit that will not program caught by SPI_FLASH_MD5;
 #  8. an application image alone, and the ESP32-C6;
-#  9. test/hw/esp32c3/blink.sh --dry-run: the board's script on the fake.
+#  9. test/hw/esp32c3/blink.sh --dry-run: the board's script on the fake;
+#     test/hw/esp32c3/accel.sh --dry-run: the accelerators' self-test on
+#     the simulator.
 # 10. signed images (docs/esp.md §13): the dumps of a signed description,
 #     bootloader and project under a fixed salt; the sector against mote
 #     crypto and the system's sha256; a second and third block; a signed
@@ -465,6 +467,15 @@ has "esp: 3 images written and verified on the ESP32-C3" "blink.sh --dry-run --h
 grep -q " blink.bin" "$tmp/board2.log" 2>/dev/null || no "blink.sh --hand did not flash the image assembled by hand"
 cmp -s "$root/test/hw/esp32c3/mote_blink/mote.lock" "$tmp/lock.mblink" ||
 	no "blink.sh --dry-run changed test/hw/esp32c3/mote_blink/mote.lock"
+
+# the accelerated traits' self-test (docs/accel.md §9): its dry run on the simulator
+MOTE=$mote bounded 120 sh "$root/test/hw/esp32c3/accel.sh" --dry-run -l "$tmp/accel.log" \
+	>"$tmp/got" 2>&1 || { no "test/hw/esp32c3/accel.sh --dry-run failed:"; cat "$tmp/got"; }
+has "accel.sh: pass (simulator)" "accel.sh --dry-run did not pass"
+grep -q "^# DRY RUN" "$tmp/accel.log" 2>/dev/null && [ "$(grep -c "accel: pass" "$tmp/accel.log")" -ge 2 ] ||
+	no "accel.sh --dry-run logged nothing (or not as a dry run)"
+[ ! -e "$root/test/hw/esp32c3/accel.board.log" ] || ! grep -q "DRY RUN" "$root/test/hw/esp32c3/accel.board.log" ||
+	no "a dry run was logged to accel.board.log"
 
 # ---- 10. signed images (docs/esp.md §13) ----------------------------------------------------------
 # the test keys, with the mode a signing key must have; a fixed salt

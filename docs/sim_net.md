@@ -19,7 +19,7 @@ This file is the spec of:
 | `SIM_BLOCKS`, the blocks a manifest gives the simulator's machine and no silicon has (§5) | `read_blocks` in `src/manifest.c`, docs/manifest.md §30 |
 | the RP2350's block and its HAL module `hal.netdev` (§6) | `std/hal/devices/rp2350/simnet.mt`, `std/hal/netdev/` |
 | the host program, `test/net/netclient.c`, and the gate's program `test/net/host/` (§7) | `test/net/host/run.sh`, the CI job `net-tap` |
-| what the ESP32-C3 needs once it runs the full executor (§8) | |
+| the ESP32-C3's block, the part of the run (§8) | `std/hal/devices/esp32c3/simnet.mt`, `std/hal/netdev/irq/irq.esp.mt` |
 
 docs/net.md is the spec of the stack above the device; docs/sim_cm.md of
 the machine, the bus and the peripheral interface the model plugs into
@@ -41,11 +41,10 @@ the board; only the `net.run(…)` line names another device.
 docs/phase3.md §2 points 4 and 6 decided that the model belongs to the
 simulator's machine record and that the TAP run is a CI job. The model is
 a peripheral of the machine both kinds of core share, not of an RV32 core:
-it runs behind the RP2350's Hazard3 cores (`--target rp2350-riscv`, the
-RV32 backend and docs/sim_rv32.md's cores, where the stack runs on the
-full executor today) and behind its Cortex-M33s alike. The plan's part is
-the ESP32-C3; its run waits for the C3's interrupts and executors (task
-56b, §8).
+the run is on the ESP32-C3's machine, the plan's part (§8: its RV32 core,
+the interrupt matrix, the full executor), and the same program runs
+behind the RP2350's Hazard3 cores (`--target rp2350-riscv`) and its
+Cortex-M33s.
 
 ## 2. The model (`netdev`)
 
@@ -208,8 +207,8 @@ let _ = spawn net.run(dev)
 
 ## 7. The host program and the gate (`test/net/`)
 
-**`test/net/host/host.mt`** (mote.toml: the RP2350 with `arch =
-"riscv"`, `[memory] net` 32 connections of 256 B each way): gets its
+**`test/net/host/host.mt`** (mote.toml: the ESP32-C3, `[memory] net`
+32 connections of 256 B each way): gets its
 address by DHCP, logs it, and serves a TCP echo on port 7 with a
 listener of limit 32, each connection served by a task of a
 `#[pool(dynamic, stack = clients)]` (8 KB) copying through its own 128
@@ -306,21 +305,24 @@ first run is CI's.
 
 ## 8. The ESP32-C3
 
-The plan's part, and docs/phase3.md's choice for the run. Today the RV32
-backend refuses `#[isr]` on an `irqc = "c3"` part (docs/rv32.md §10), so
-neither the full executor nor `hal.netdev`'s interrupt runs there; task
-56b brings them. What the C3 then needs, all additive:
+The plan's part, and docs/phase3.md's choice for the run, on the C3's
+interrupt matrix and full executor (task 56, docs/rv32.md §4.1):
 
-- `std/hal/devices/esp32c3/simnet.mt`: SIM_BLOCKS with a `netdev` block
-  at an address the C3 leaves unmapped in its I/O space, its `NET_*`
-  registers and `net_irq_on()`, which enables the source's CPU line
-  through the interrupt matrix as the C3's other hooks do;
-- an interrupt source: the C3's matrix has 62, all named in VECTORS, and
-  no spare, and the matrix's model has a map register for each. The
-  proposal is FROM_CPU_INTR3 (53), a software interrupt only a program
-  raises (SYSTEM's register file never does) and that no network program
-  uses, named so in the block's comment;
-- `std/hal/netdev/irq/irq.esp.mt` with `#[isr(FROM_CPU_INTR3)]` (the ESP
-  family's file wins over the Arm one, docs/manifest.md §19);
-- `test/net/host/mote.toml`'s part, and the size line's, then the C3.
+- `std/hal/devices/esp32c3/simnet.mt`: a `netdev` block `NET` at
+  0x60080000 (0x1000 bytes, cost 1: reserved on the C3, between the APB
+  peripherals' last, 0x60043000, and SYSTEM's 0x600C0000), its `NET_*`
+  registers, and `net_irq_on()`, which writes nothing: the startup routes
+  every bound source to a CPU line of its own, so `CTRL.rxie` is the only
+  enable;
+- its source: the C3's matrix has 62, all named in VECTORS and none
+  spare, and the matrix's model has a map register for each, so the block
+  raises FROM_CPU_INTR3 (53), a software interrupt only a program raises
+  through SYSTEM (the simulator's register file never does) and that no
+  network program uses;
+- `std/hal/netdev/irq/irq.esp.mt`, `#[isr(FROM_CPU_INTR3)]` (the ESP
+  family's file wins over the Arm one, docs/manifest.md §19).
+
+`test/net/host/` is a C3 project; run.sh runs it there with the 60 s fuzz,
+measures the size line there, and runs it on the RP2350's Hazard3 cores
+with a fuzz of 2 s.
 

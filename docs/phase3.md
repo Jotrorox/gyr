@@ -49,8 +49,7 @@ in that task's spec.
    test runs on the C3's machine, the part of the gate. Done in task 62
    (docs/sim_net.md): the model `netdev` is a block of the machine both
    kinds of core share, given to a part by its manifest's `SIM_BLOCKS`;
-   it runs behind the RP2350's Hazard3 cores until the C3 has its
-   interrupts and executors (docs/sim_net.md §8).
+   the run is on the C3's machine (docs/sim_net.md §8).
 5. **Task 53 depends on task 48** in the table while the text calls M10
    and M11 "dependency-free". The linker's Thumb-2 half can start on the
    Thumb backend; only its RV32 half waits for task 48. Done that way:

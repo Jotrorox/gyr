@@ -1,13 +1,12 @@
 # test/net/host (docs/sim_net.md §7): std.net on the simulator's network
-# device, the other station test/net/netclient.c. The RP2350's Hazard3
-# cores (the RV32 backend, docs/sim_rv32.md's cores) until the ESP32-C3
-# runs the full executor (docs/sim_net.md §8).
+# device, the other station test/net/netclient.c, on the ESP32-C3's
+# machine, the part of the plan's gate (docs/sim_net.md §8); run.sh runs
+# it on the RP2350's Hazard3 cores too.
 [project]
 name = "host"
 
 [target]
-device = "rp2350"
-arch = "riscv"
+device = "esp32c3"
 
 # 32 connections at once, the most the stack has bits for (docs/net.md
 # §12), with rings of 256 B each way.

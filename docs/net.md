@@ -590,16 +590,16 @@ example with `net.run(netdev.open())` and `net.dhcp()`: 32 connections
 (`connections = 32`, rings of 256 B), each served by a task of a
 `#[pool(dynamic, stack = clients)]` (32 static slots and the stack's own
 tasks would pass the full executor's 32 wakers, docs/exec.md §14.9). On
-the RP2350's Hazard3 cores, `test/net/netclient.c` over `mote sim --net
-fd:3` (`test/net/host/run.sh`, in the suite as `net:host`):
+the ESP32-C3 (and on the RP2350's Hazard3 cores with a short fuzz),
+`test/net/netclient.c` over `mote sim --net fd:3` (`test/net/host/run.sh`, in the suite as `net:host`):
 
 | Done line | measured |
 |---|---|
 | ping answered | four echo requests answered with their own bytes |
-| an address from the client's DHCP server | 10.62.0.2 in the fourth ms, the program's log naming it |
+| an address from the client's DHCP server | 10.62.0.2 in the second ms, the program's log naming it |
 | a TCP echo to 32 concurrent connections | 32 established at once, 1000 bytes each echoed right and in order, all closed both ways |
 | a 60-second fuzz without a trap | 60 s of the machine's time, 6000 frames (one every 10 ms, seed 1; 59 999 at one a ms take 80 s of wall time), no fault, the write hook silent, then a ping and a connection answered |
-| ≤ 30 KB of RAM at 16 connections | 23 457 bytes (`mote size` of `host.mt` with 16 connections of 536 B, RV32) |
+| ≤ 30 KB of RAM at 16 connections | 23 457 bytes (`mote size` of `host.mt` with 16 connections of 536 B, on the C3) |
 
 What the fuzz shows of the stack, by design: a SYN whose source the fuzz
 changed holds a slot until its SYN,ACK gives up (63 s, §8.3), since

@@ -3,12 +3,13 @@
 # §7), test/net/netclient.c the other station:
 #
 #   - the client builds with the compiler's warnings;
-#   - host.mt, built with --debug (the write hook's side table loaded),
+#   - host.mt on the ESP32-C3, built with --debug (the write hook's side table loaded),
 #     gets its address from the client's DHCP server, answers its pings,
 #     echoes 1000 bytes on each of 32 connections established at once,
 #     takes 60 s of the machine's time of malformed frames and answers a
 #     ping and a connection after them: the client's "ok", the simulator's
-#     report with no fault, no write-hook hit and "stop until";
+#     report with no fault, no write-hook hit and "stop until"; and the
+#     same on the RP2350's Hazard3 cores with a fuzz of 2 s;
 #   - mote size of host.mt at 16 connections of 536 B each way: the net
 #     line at most 30 720 bytes (the plan's 30 KB).
 #
@@ -101,7 +102,7 @@ if ! (cd "$tmp" && "$mote" build host.mt --sim --debug -o host.hex >build.out 2>
 	exit 1
 fi
 
-# check NAME: the client's and the simulator's lines of $tmp/NAME.out
+# check NAME [NOTE]: the client's and the simulator's lines of $tmp/NAME.out
 check() {
 	o=$tmp/$1.out
 	if ! grep -q '^client ok$' "$o"; then
@@ -119,14 +120,21 @@ check() {
 		fail=$((fail + 1))
 	else
 		grep -E '^client .*(fuzz|tcp|after)' "$o" | sed 's/^client *[0-9.]* s  /  /'
-		echo "$1: ok, no trap, no fault, the write hook silent (--debug); $(grep '^NET' "$o" | tr -s ' ')"
+		echo "$1: ok, no trap, no fault${2:+, }${2:-}; $(grep '^NET' "$o" | tr -s ' ')"
 	fi
 }
 
 if [ "$mode" = fd ]; then
-	(cd "$tmp" && bounded 600 "$client" -f 60 -p 10 fd -- "$mote" sim host.hex --target rp2350-riscv \
+	(cd "$tmp" && bounded 600 "$client" -f 60 -p 10 fd -- "$mote" sim host.hex --target esp32c3 \
 		--net fd:3) >"$tmp/fd.out" 2>&1
-	check fd
+	check fd "the write hook silent (--debug)"
+	# the same program on the RP2350's Hazard3 cores, with a short fuzz
+	mkdir -p "$tmp/rp2350"
+	cp "$dir/host.mt" "$tmp/rp2350/"
+	sed 's/^device = .*/device = "rp2350"\narch = "riscv"/' "$dir/mote.toml" >"$tmp/rp2350/mote.toml"
+	(cd "$tmp/rp2350" && bounded 300 "$client" -f 2 -p 10 fd -- "$mote" sim host.mt --net fd:3) \
+		>"$tmp/rp2350.out" 2>&1
+	check rp2350
 	# the steps as they are every time, without their times (which move
 	# with the code the compiler makes), and the address the program logged
 	{
@@ -137,15 +145,15 @@ if [ "$mode" = fd ]; then
 else
 	$SUDO ip tuntap add dev "$TAP" mode tap user "$(id -un)" && made_tap=1
 	[ -n "${made_tap:-}" ] || { echo "FAIL could not make the TAP interface $TAP"; exit 1; }
-	(cd "$tmp" && exec "$mote" sim host.hex --target rp2350-riscv --net "tap:$TAP" --until 600s) >"$tmp/sim.out" 2>&1 &
+	(cd "$tmp" && exec "$mote" sim host.hex --target esp32c3 --net "tap:$TAP" --until 600s) >"$tmp/sim.out" 2>&1 &
 	sim=$!
 	(cd "$tmp" && bounded 300 $SUDO "$client" -f 60 -p 5 tap "$TAP") >"$tmp/client.out" 2>&1
 	reap "$sim" 60
 	cat "$tmp/client.out" "$tmp/sim.out" >"$tmp/tap.out"
-	check tap
+	check tap "the write hook silent (--debug)"
 fi
 
-# the stack's RAM at 16 connections of 536 B, the plan's line, on the RISC-V cores
+# the stack's RAM at 16 connections of 536 B, the plan's line, on the ESP32-C3
 sed 's/^net = .*/net = { connections = 16, rx = "536 B", tx = "536 B" }/' "$dir/mote.toml" >"$tmp/mote.toml"
 (cd "$tmp" && "$mote" size host.mt) >"$tmp/size.out" 2>&1
 awk '$1 == "net" { print }' "$tmp/size.out" >"$tmp/size.txt"
@@ -156,7 +164,7 @@ if [ -z "$ram" ] || [ "$conns" != 16 ] || [ "$ram" -gt "$LIMIT" ]; then
 	sed 's/^/      /' "$tmp/size.out" | head -n 5
 	fail=$((fail + 1))
 else
-	echo "host.mt on the rp2350-riscv: the stack's RAM $ram bytes at 16 connections (at most $LIMIT)"
+	echo "host.mt on the esp32c3: the stack's RAM $ram bytes at 16 connections (at most $LIMIT)"
 fi
 locked size
 

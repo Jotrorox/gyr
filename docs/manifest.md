@@ -1689,6 +1689,7 @@ the addresses are unmapped. A part's file that declares them also
 declares the block's registers and the hooks its HAL module calls, so
 that the part's other files do not change.
 
-The one so far is the RP2350's network device, `netdev` at 0x5FFF0000 on
-SPARE_IRQ_5, in `std/hal/devices/rp2350/simnet.mt`, which both core
-sections load (docs/sim_net.md §5, §6).
+So far the network device, `netdev`: the RP2350's at 0x5FFF0000 on
+SPARE_IRQ_5 (`std/hal/devices/rp2350/simnet.mt`, which both core
+sections load), the ESP32-C3's at 0x60080000 on FROM_CPU_INTR3
+(`std/hal/devices/esp32c3/simnet.mt`); docs/sim_net.md §5, §6, §8.

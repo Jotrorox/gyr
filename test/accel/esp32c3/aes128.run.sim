@@ -1,0 +1,11 @@
+# mote: sim aes128.mt
+# On the ESP32-C3 the three calls of std.crypto.aes128 are the AES
+# accelerator's (docs/accel.md §4.5): the four vectors right ("PPPP") and
+# no difference from the software (0). The block encrypted 438 blocks:
+# 1 for Appendix B, 1 for C.1, 4 for F.5.1, 4 for F.5.2 (16 + 48 bytes),
+# 64 for the keys, and for CTR over n = 0..100 bytes ⌈n / 16⌉ each:
+# 16·1 + 16·2 + 16·3 + 16·4 + 16·5 + 16·6 + 4·7 = 364; it decrypted 66:
+# 1 + 1 + 64.
+until 100ms
+uart GPIO21 115200
+expect uart GPIO21 "PPPP\x00"

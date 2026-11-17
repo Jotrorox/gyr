@@ -9,7 +9,7 @@
 // sim_esp.md), the sleep modes and the capability set. Addresses are bus
 // addresses.
 
-use hal.device.{Arch, Block, Caps, Device, Edge, ExtInt, Io, IrqMatrix, Memory, Mirror, Param, Pin, PowerMode, Pull, Region, Riscv, Sense, Sleep, Wake}
+use hal.device.{Accel, Arch, Block, Caps, Device, Edge, Engine, ExtInt, Io, IrqMatrix, Memory, Mirror, Param, Pin, PowerMode, Pull, Region, Riscv, Sense, Sleep, Wake}
 
 // clock: what clock_init() configures, the CPU on the 480 MHz PLL divided
 // to 160 MHz; [target] clock = "80MHz" leaves it where the second stage
@@ -53,10 +53,21 @@ pub const CAPS: Caps = Caps {
     usb: false,
 }
 pub const RADIO: [Str; 2] = ["wifi", "ble"]
-// The part's accelerators (SHA, AES, RSA and the RNG) are no ACCEL yet:
-// ACCEL names the engine module of each accelerated trait
-// (docs/manifest.md §27, docs/accel.md §2), and the engines are
-// docs/accel.md §10's follow-up.
+
+// The engines of the accelerated traits (docs/manifest.md §27, docs/
+// accel.md §4.4-§4.6): the SHA and AES accelerators in their typical
+// (CPU-fed) mode and the random number generator's RNG_DATA. Each is a
+// module of hal.accel that claims its constant below. No CRC engine: the
+// C3 keeps the table. The RSA accelerator serves no trait yet.
+pub const ACCEL: [Accel] = [
+    Accel { name: "sha256", engine: "esp32c3_sha" },
+    Accel { name: "aes128", engine: "esp32c3_aes" },
+    Accel { name: "rng", engine: "esp32c3_rng" },
+]
+
+pub const SHA_ENGINE: Engine = Engine { id: 0 }
+pub const AES_ENGINE: Engine = Engine { id: 1 }
+pub const RNG_ENGINE: Engine = Engine { id: 2 }
 
 // The core (docs/manifest.md §24): RV32IMC, no A extension, so Atomic<T>
 // masks interrupts. Its interrupt controller is the interrupt matrix: 62
@@ -190,8 +201,12 @@ pub const MIRRORS: [Mirror; 2] = [
 // (GPIO0..3, 8..11, 18, 19; function 1 is on every pin), `txd` and `rxd`
 // UART0's pins on function 0 (io_mux_reg.h). espregs is a register file
 // that keeps what is written: the watchdogs, the cache and the bus control,
-// which a startup writes and nothing in the simulator depends on.
-pub const BLOCKS: [Block; 14] = [
+// which a startup writes and nothing in the simulator depends on; APB_CTRL's
+// `rng` is the offset of RNG_DATA in it. The crypto blocks' `clk` is
+// their bit of SYSTEM_PERIP_CLK_EN1, `rst` the bits of PERIP_RST_EN1 that
+// hold them in reset: AES with the digital signature's, SHA with the
+// digital signature's and the HMAC's (ESP-IDF's periph_ctrl).
+pub const BLOCKS: [Block; 16] = [
     Block { model: "espuart", name: "UART0", base: 0x60000000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 21 }, Param { key: "unit", value: 0 }, Param { key: "signal", value: 6 }] },
     Block { model: "espgpio", name: "GPIO", base: 0x60004000, size: 0x1000, cost: 1, wait: 0, params: [Param { key: "irq", value: 16 }, Param { key: "pins", value: 22 }] },
     Block { model: "espregs", name: "RTC_CNTL", base: 0x60008000, size: 0x800, cost: 1, wait: 0, params: [] },
@@ -201,7 +216,9 @@ pub const BLOCKS: [Block; 14] = [
     Block { model: "espregs", name: "TIMG0", base: 0x6001F000, size: 0x100, cost: 1, wait: 0, params: [] },
     Block { model: "espregs", name: "TIMG1", base: 0x60020000, size: 0x100, cost: 1, wait: 0, params: [] },
     Block { model: "systimer", name: "SYSTIMER", base: 0x60023000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 37 }, Param { key: "hz", value: 16_000_000 }] },
-    Block { model: "espregs", name: "APB_CTRL", base: 0x60026000, size: 0x100, cost: 1, wait: 0, params: [] },
+    Block { model: "espregs", name: "APB_CTRL", base: 0x60026000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "rng", value: 0xB0 }] },
+    Block { model: "espaes", name: "AES", base: 0x6003A000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "clk", value: 0x2 }, Param { key: "rst", value: 0x12 }] },
+    Block { model: "espsha", name: "SHA", base: 0x6003B000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "clk", value: 0x4 }, Param { key: "rst", value: 0x34 }] },
     Block { model: "usbjtag", name: "USB_DEVICE", base: 0x60043000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 26 }] },
     Block { model: "espsys", name: "SYSTEM", base: 0x600C0000, size: 0x1000, cost: 1, wait: 0, params: [Param { key: "xtal", value: 40_000_000 }] },
     Block { model: "intmatrix", name: "INTERRUPT_CORE0", base: 0x600C2000, size: 0x800, cost: 1, wait: 0, params: [] },

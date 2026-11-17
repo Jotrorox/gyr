@@ -1,0 +1,6 @@
+--- stderr
+err_engine.mt:16:26: error: the engine AES_ENGINE is claimed by hal.accel.esp32c3_aes, the engine an accelerated trait the program uses resolved to (mote size --accel; docs/accel.md §4)
+  16 |     var e = engine.claim(AES_ENGINE)
+     |                          ^~~~~~~~~~
+1 error generated.
+--- exit 1

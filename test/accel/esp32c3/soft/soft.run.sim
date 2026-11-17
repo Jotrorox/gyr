@@ -1,0 +1,8 @@
+# mote: sim soft.mt
+# Both vectors right in software, and the software generator's first three
+# numbers from seed 0, whose top bytes are c5 88 09 (the values
+# std/crypto/rng/tests lock). The report has no SHA, AES or APB_CTRL line:
+# no engine was touched.
+until 10ms
+uart GPIO21 115200
+expect uart GPIO21 "PP\xc5\x88\t"

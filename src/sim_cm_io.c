@@ -815,7 +815,8 @@ static void host_check(void *ctx, const struct simc_expect *x)
 }
 
 /* `trng SEED` (docs/sim_rp2.md §14.2): the TRNG's sequence starts from
- * SEED, for a machine that has one; `i2c SDA SCL`, `sht40|aht20 ADDR [T
+ * SEED, for a machine that has one (or the random number register of an
+ * ESP part, docs/sim_esp.md §13.3); `i2c SDA SCL`, `sht40|aht20 ADDR [T
  * RH]` (sim_cm_i2c.c). */
 static int host_statement(void *ctx, struct simc_script *sc, struct simc_line *l, uint32_t a,
 			  uint32_t b, span stmt)
@@ -827,15 +828,16 @@ static int host_statement(void *ctx, struct simc_script *sc, struct simc_line *l
 	if (!simc_tok_is(l, a, b, "trng"))
 		return cms_i2c_statement(ctx, l, a, b, stmt);
 	struct cms_periph *t = cms_find_periph(s, "trng", 0);
-	if (!t) {
-		error_at(stmt, "the %s has no TRNG to seed", s->m.name);
-		return -1;
-	}
 	if (!simc_token(l, 1, &c, &e) || simc_parse_num(l->text, c, e, &v) != 0) {
 		error_at(stmt, "trng SEED (a number: the model's sequence starts from it)");
 		return -1;
 	}
-	cms_trng_seed(t, v);
+	if (t)
+		cms_trng_seed(t, v);
+	else if (cms_esp_rng_seed(s, v) != 0) {
+		error_at(stmt, "the %s has no TRNG to seed", s->m.name);
+		return -1;
+	}
 	return 1;
 }
 

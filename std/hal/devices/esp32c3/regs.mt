@@ -10,7 +10,8 @@
 //       GPIO IO_MUX UART0 UART1 I2C0 SYSTIMER TIMG0 TIMG1 USB_DEVICE SPI0 \
 //       SPI1 DMA RMT SHA AES RSA
 //
-// then formatted by mote fmt. Nothing is corrected by hand. (The SVD's
+// then formatted by mote fmt. Nothing is corrected by hand but SHA_START
+// and SHA_CONTINUE, whose comment says why. (The SVD's
 // RNG is one register, the APB_CTRL_RND_DATA already here.) The SVD's
 // register arrays (dim) are one reg per element (GPIO_PIN0..GPIO_PIN21,
 // GPIO_FUNC0_OUT_SEL_CFG.., I2C0_COMD0..7), its field arrays one field per
@@ -1326,8 +1327,12 @@ pub reg SHA_MODE @0x6003B000 : bits(u32) { mode: 3, _: 29 }
 pub reg SHA_T_STRING @0x6003B004 : u32
 pub reg SHA_T_LENGTH @0x6003B008 : bits(u32) { t_length: 6, _: 26 }
 pub reg SHA_DMA_BLOCK_NUM @0x6003B00C : bits(u32) { dma_block_num: 6, _: 26 }
-pub reg SHA_START @0x6003B010 : bits(u32) { _: 1, start: 31 } access wo
-pub reg SHA_CONTINUE @0x6003B014 : bits(u32) { _: 1, continue_: 31 } access wo
+// Corrected by hand (docs/accel.md §4.4): the SVD has START's and
+// CONTINUE's field at bits 1..31 and bit 0 reserved; the TRM (v1.1,
+// SHA_START_REG, SHA_CONTINUE_REG) has the bit that starts the block at 0,
+// with 31..1 reserved, and ESP-IDF's sha_ll.h writes 1.
+pub reg SHA_START @0x6003B010 : bits(u32) { start: 1, _: 31 } access wo
+pub reg SHA_CONTINUE @0x6003B014 : bits(u32) { continue_: 1, _: 31 } access wo
 pub reg SHA_BUSY @0x6003B018 : bits(u32) { state: 1, _: 31 } access ro
 pub reg SHA_DMA_START @0x6003B01C : bits(u32) { dma_start: 1, _: 31 } access wo
 pub reg SHA_DMA_CONTINUE @0x6003B020 : bits(u32) { dma_continue: 1, _: 31 } access wo

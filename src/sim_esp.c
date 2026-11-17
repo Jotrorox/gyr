@@ -25,8 +25,15 @@ static int word(uint32_t off, unsigned size)
 /* ---- espregs: a register file that keeps what is written (§9) --------------------------- */
 
 enum { REGS_WORDS = 1024 };
+/* The seed of a random number register whose script gives none (the
+ * TRNG's, sim_accel.c). */
+#define ESP_RNG_SEED 0x4D6F7465u   /* "Mote" */
 struct espregs {
 	uint32_t w[REGS_WORDS];
+	/* the `rng` parameter's register (§13.3): its offset + 1, 0 for none;
+	 * the sequence's state and the words read, kept across a reset */
+	uint32_t rng;
+	uint64_t rng_state, rng_words;
 };
 
 static int regs_read(struct cms_periph *p, uint32_t off, unsigned size, uint32_t *v)
@@ -34,6 +41,11 @@ static int regs_read(struct cms_periph *p, uint32_t off, unsigned size, uint32_t
 	struct espregs *r = p->st;
 	if (!word(off, size) || off / 4 >= REGS_WORDS)
 		return -1;
+	if (r->rng && off == r->rng - 1) {
+		*v = cms_splitmix_word(&r->rng_state);
+		r->rng_words++;
+		return 0;
+	}
 	*v = r->w[off / 4];
 	return 0;
 }
@@ -43,19 +55,63 @@ static int regs_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_
 	struct espregs *r = p->st;
 	if (!word(off, size) || off / 4 >= REGS_WORDS)
 		return -1;
+	if (r->rng && off == r->rng - 1) {
+		cms_fail(p->s, "a store to %s at 0x%08" PRIx32 ": the random number register is read-only",
+			 p->cfg->name, p->cfg->base + off);
+		return 0;
+	}
 	r->w[off / 4] = v;
+	return 0;
+}
+
+static int regs_init(struct cms_periph *p)
+{
+	struct espregs *r = p->st;
+	uint32_t at = cms_param(p, "rng", 0xFFFFFFFFu);
+	if (at != 0xFFFFFFFFu && (at & 3 || at / 4 >= REGS_WORDS)) {
+		error_plain("espregs %s: rng is the offset of a register of the block, a multiple of 4 "
+			    "below 0x%x", p->cfg->name, REGS_WORDS * 4);
+		return -1;
+	}
+	r->rng = at == 0xFFFFFFFFu ? 0 : at + 1;
+	r->rng_state = ESP_RNG_SEED;
 	return 0;
 }
 
 static void regs_reset(struct cms_periph *p)
 {
-	memset(p->st, 0, sizeof(struct espregs));
+	struct espregs *r = p->st;
+	memset(r->w, 0, sizeof r->w);
+}
+
+static void regs_report(struct cms_periph *p, FILE *out)
+{
+	struct espregs *r = p->st;
+	if (r->rng_words)
+		fprintf(out, "%-9s %" PRIu64 " random word%s read\n", p->cfg->name, r->rng_words,
+			r->rng_words == 1 ? "" : "s");
 }
 
 const struct cms_periph_ops cms_espregs_ops = {
-	.kind = "espregs", .state = sizeof(struct espregs), .reset = regs_reset, .read = regs_read,
-	.write = regs_write,
+	.kind = "espregs", .state = sizeof(struct espregs), .init = regs_init, .reset = regs_reset,
+	.read = regs_read, .write = regs_write, .report = regs_report,
 };
+
+/* `trng SEED` on a machine whose random number register is an espregs
+ * block's (§13.3): 0, or -1 when it has none. */
+int cms_esp_rng_seed(struct cms *s, uint64_t seed)
+{
+	for (int n = 0;; n++) {
+		struct cms_periph *p = cms_find_periph(s, "espregs", n);
+		if (!p)
+			return -1;
+		struct espregs *r = p->st;
+		if (r->rng) {
+			r->rng_state = seed;
+			return 0;
+		}
+	}
+}
 
 /* ---- espsys: SYSTEM, the CPU clock (§3) -------------------------------------------------- */
 
@@ -95,7 +151,19 @@ static void sys_reset(struct cms_periph *p)
 	 * crystal divided by 2) */
 	r->w[SYS_CPU_PER_CONF / 4] = 0xC;
 	r->w[SYS_SYSCLK_CONF / 4] = 0x401;
+	/* the crypto blocks unclocked and held in reset, as the SVD's reset
+	 * values have them (§13) */
+	r->w[ESP_SYS_PERIP_CLK_EN1 / 4] = 0x200;
+	r->w[ESP_SYS_PERIP_RST_EN1 / 4] = 0x1FE;
 	cms_set_core_clock(p->s, sys_cpu_hz(p));
+}
+
+uint32_t cms_esp_system(struct cms *s, uint32_t off, uint32_t dflt)
+{
+	struct cms_periph *p = cms_find_periph(s, "espsys", 0);
+	if (!p || off / 4 >= REGS_WORDS)
+		return dflt;
+	return ((struct espregs *)p->st)->w[off / 4];
 }
 
 static int sys_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t v)

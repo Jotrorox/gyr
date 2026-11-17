@@ -1,0 +1,13 @@
+stop      until
+time      176000001 cycles (1.100 s), 175998707 executed, 0 asleep (0.000 us)
+stack     core 0: 1296 bytes (lowest sp 0x3fcde1f0)
+UART0     tx "\x01\x00\x01\x00" (4 bytes), rx 0 bytes
+GPIO      out 0x00000000, enable 0x00000100, in 0x003ffeff
+APB_CTRL  1024 random words read
+AES       38 blocks encrypted, 34 decrypted
+SHA       450 blocks
+SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
+expect    2 met
+log       0.082205 info  accel: pass
+log       1.082208 info  accel: pass
+--- exit 0

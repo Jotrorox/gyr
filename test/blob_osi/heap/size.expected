@@ -1,0 +1,16 @@
+flash 448 of 4194304 bytes, ram 49184 of 532480 bytes, stack 2072 bytes from 0x20082000
+   size  addr        function
+    140  0x1000006c  hal.devices.rp2350.clock_init
+     44  0x10000024  __reset
+     28  0x100000f8  crc32
+     28  0x10000050  main
+     20  0x10000010  __image_def
+     16  0x10000000  (vectors)
+      2  0x10000114  __bad_interrupt
+   size  addr        static
+      4  0x10000118  (.data image) (flash)
+linked C objects: 2, 164 bytes of flash, 4 of data, 4 of bss
+  libcrc.a(crc32.o)                    48 flash      4 data      4 bss
+  libcrc.a(crc32_update_table.o)      116 flash      0 data      0 bss
+blob heap ([c] blob_heap): 49152 bytes of bss at 0x20000020, for the C objects alone
+--- exit 0

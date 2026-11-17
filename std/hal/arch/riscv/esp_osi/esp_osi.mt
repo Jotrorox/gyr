@@ -35,14 +35,24 @@ use hal.arch.riscv.esp_osi.objects as o
 use hal.cpu
 use hal.devices.esp32c3 as part
 
-// What the C half gives Mote (c/esp_osi.c).
+// What the C half gives Mote (c/esp_osi.c). #[c_leaf]: the function calls
+// no callback on the stack it is called on (docs/cabi.md §7). The two
+// switches are leaves in that sense too: they push one frame of 64 bytes
+// (switch.S) and go to another stack, where the controller's code and the
+// callbacks it calls run (a blob thread's stack in the heap, the size the
+// controller asks task_create for; mote stack does not see into it).
 extern "C" {
     // the running blob thread's id; 0 outside every thread
+    #[c_leaf]
+    #[stack_bound(16)]
     fn esp_osi_thread() -> u32
     // from a callback on a blob thread: back to run(), which resumed it
+    #[c_leaf]
+    #[stack_bound(80)]
     fn esp_osi_block()
     // runs thread id until it blocks (1), yields (2) or ends (0)
-    #[stack_bound(4096)]
+    #[c_leaf]
+    #[stack_bound(96)]
     fn esp_osi_resume(id: u32) -> u32
     // the handler the controller gave for interrupt slot k, in the ISR:
     // the controller's code, which the C half calls (docs/blob_osi.md §4.3)
@@ -50,6 +60,8 @@ extern "C" {
     #[isr_safe]
     fn esp_osi_isr(slot: u32)
     // the [c] blob_heap's size
+    #[c_leaf]
+    #[stack_bound(16)]
     fn esp_osi_heap_size() -> u32
     // btdm_osi_funcs_register with the table: 0, or the controller's refusal
     #[stack_bound(512)]
@@ -351,8 +363,8 @@ pub async fn run() -> never {
             let _ = await WAKE.wait()
         } else {
             select {
-                _ = WAKE.wait() => {},
-                _ = timeout_wait((left as u64).us()) => {},
+                _ = WAKE.wait() => {}
+                _ = timeout_wait((left as u64).us()) => {}
             }
         }
     }
@@ -365,8 +377,8 @@ pub fn register() -> i32 { esp_osi_register() }
 // ---- interrupts ---------------------------------------------------------------------------
 
 // A slot for interrupt source `source` (an ETS_*_INTR_SOURCE, the
-// manifest's VECTORS[1 + source]), or -1. The ISRs below are bound from
-// startup; a slot's handler runs while the controller has it enabled.
+// manifest's VECTORS[1 + source]), or -1. The ISRs (esp_osi.isr) are bound
+// from startup; a slot's handler runs while the controller has it enabled.
 #[c_callback]
 fn mote_osi_intr_alloc(source: u32) -> i32 {
     var k: usize = 0
@@ -391,8 +403,11 @@ fn mote_osi_intr_enable(slot: u32, on: u32) {
 }
 
 // An interrupt of source `source` came: the controller's handler for it.
+// The ISRs are hal.arch.riscv.esp_osi.isr's, which hal.arch.riscv.esp_ble
+// uses: a program that links the controller without starting it (a size
+// measurement) needs no interrupt.
 #[isr_safe]
-fn interrupt(source: u32) {
+pub fn interrupt(source: u32) {
     var k: usize = 0
     while k < INTRS {
         if intr(k).load() == (source + 1) | INTR_ON {
@@ -401,21 +416,6 @@ fn interrupt(source: u32) {
         k += 1
     }
 }
-
-// The controller's interrupt sources (ESP-IDF's soc/interrupts.h:
-// ETS_BT_MAC_INTR_SOURCE 4, ETS_BT_BB_INTR_SOURCE 5, ETS_RWBT_INTR_SOURCE
-// 7, ETS_RWBLE_INTR_SOURCE 8).
-#[isr(BT_MAC)]
-fn osi_bt_mac() { interrupt(4) }
-
-#[isr(BT_BB)]
-fn osi_bt_bb() { interrupt(5) }
-
-#[isr(RWBT)]
-fn osi_rwbt() { interrupt(7) }
-
-#[isr(RWBLE)]
-fn osi_rwble() { interrupt(8) }
 
 // ---- the rest -------------------------------------------------------------------------------
 

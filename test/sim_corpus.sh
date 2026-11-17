@@ -79,6 +79,13 @@ for f in $(find . -name '*.mt' | sort); do
 		library=$((library + 1))
 		continue
 	fi
+	# a program that names a mask ROM's symbols ([c] symbols: the ESP32-C3's
+	# BLE controller, docs/blob_osi.md §9) calls code the simulator does not
+	# have
+	if [ -f "$dir/mote.toml" ] && grep -q '^symbols *=' "$dir/mote.toml"; then
+		other=$((other + 1))
+		continue
+	fi
 	# shellcheck disable=SC2086
 	async=0
 	printf '%s\n' "$ir" | grep -q '^task .*, main$' && async=$((async + 1))

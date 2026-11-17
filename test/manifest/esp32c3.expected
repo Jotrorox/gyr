@@ -475,6 +475,8 @@ registers
   0x60008120  RTC_CNTL_DBG_SAR_SEL ldr/str sar_debug_sel 27..31
   0x60008124  RTC_CNTL_PG_CTRL ldr/str power_glitch_dsense 26..27, power_glitch_force_pd 28, power_glitch_force_pu 29, power_glitch_efuse_sel 30, power_glitch_en 31
   0x600081FC  RTC_CNTL_DATE ldr/str date 0..27
+  0x60008844  EFUSE_RD_MAC_SPI_SYS_0 ldr/str u32 ro
+  0x60008848  EFUSE_RD_MAC_SPI_SYS_1 ldr/str u32 ro
   0x60009000  IO_MUX_PIN_CTRL ldr/str clk_out1 0..3, clk_out2 4..7, clk_out3 8..11
   0x60009004  IO_MUX_GPIO0 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15
   0x60009008  IO_MUX_GPIO1 ldr/str mcu_oe 0, slp_sel 1, mcu_wpd 2, mcu_wpu 3, mcu_ie 4, fun_wpd 7, fun_wpu 8, fun_ie 9, fun_drv 10..11, mcu_sel 12..14, filter_en 15

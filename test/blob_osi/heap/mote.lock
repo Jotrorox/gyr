@@ -2,6 +2,6 @@
 version = 1
 
 [[blob]]
-path = "../../link/fixtures/thumb-m33/libcrc.a"
-size = 3332
-sha256 = "b21ab1663389392dfe09864f01ef51091f1bfcc1a0ec40938ac98049a9b5bdcf"
+path = "../../link/fixtures/thumb-m0plus/libcrc.a"
+size = 3384
+sha256 = "b454254cd11124a4767152c8d8503ee105a246d211c1dd61cae496835ded85ae"

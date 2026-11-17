@@ -1,0 +1,138 @@
+extern "C": 2 declarations, 7 functions
+  unsafe.mt:9  extern "C" { 1 function }
+    btdm_controller_init: fn(*mut u8) -> i32, 1 call, stack bound 2048 bytes
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:44  extern "C" { 6 functions }
+    esp_osi_thread: fn() -> u32, 1 call, stack bound 16 bytes
+    esp_osi_block: fn(), 1 call, stack bound 80 bytes
+    esp_osi_resume: fn(u32) -> u32, 1 call, none kept, stack bound 96 bytes
+    esp_osi_isr: fn(u32), 1 call, none kept, stack bound 1024 bytes
+    esp_osi_heap_size: fn() -> u32, 2 calls, stack bound 16 bytes
+    esp_osi_register: fn() -> i32, 1 call, stack bound 512 bytes
+callbacks: 22
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:113  mote_osi_mask: fn()
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:122  mote_osi_unmask: fn()
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:135  mote_osi_alloc: fn(u32) -> u32
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:146  mote_osi_free: fn(u32)
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:190  mote_osi_sem_new: fn(u32, u32) -> u32
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:198  mote_osi_sem_free: fn(u32)
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:206  mote_osi_sem_take: fn(u32, u32) -> i32
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:222  mote_osi_sem_give: fn(u32) -> i32
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:234  mote_osi_queue_new: fn(u32, u32) -> u32
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:245  mote_osi_queue_free: fn(u32)
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:252  mote_osi_queue_item: fn(u32) -> u32
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:258  mote_osi_queue_slot: fn(u32, u32, u32) -> i32
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:274  mote_osi_queue_done: fn(u32, u32)
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:284  mote_osi_task_new: fn(u32) -> u32
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:295  mote_osi_task_end: fn(u32)
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:383  mote_osi_intr_alloc: fn(u32) -> i32
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:396  mote_osi_intr_enable: fn(u32, u32)
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:423  mote_osi_read_mac: fn(&mut [u8]) -> i32
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:429  mote_osi_srand: fn(u32)
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:432  mote_osi_rand: fn() -> i32
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:438  mote_osi_lp_to_hus: fn(u32, u32) -> u64
+    called by name from libesp_osi.a(esp_osi.o)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:441  mote_osi_hus_to_lp: fn(u32) -> u32
+    called by name from libesp_osi.a(esp_osi.o)
+pointers that cross:
+  unsafe.mt:18  *mut u8 into btdm_controller_init (cfg)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:423  &mut [u8] from C into the callback mote_osi_read_mac (mac)
+  2 in all
+linked C objects: 76, 319599 bytes of flash, 1415 of data, 1030 of bss
+  libbtdm_app.a(arch_main.o)         8597 flash      4 data     32 bss
+  libbtdm_app.a(rwip.o)              1083 flash      0 data      5 bss
+  libbtdm_app.a(intc.o)              1125 flash      0 data      8 bss
+  libbtdm_app.a(lld_adv.o)          26388 flash      1 data     52 bss
+  libbtdm_app.a(llm_scan.o)         14363 flash      0 data      0 bss
+  libbtdm_app.a(llm_hci.o)           7332 flash      0 data      4 bss
+  libbtdm_app.a(lld_scan.o)         18866 flash      0 data     12 bss
+  libbtdm_app.a(lld.o)              13188 flash      1 data    229 bss
+  libbtdm_app.a(llm.o)               5400 flash      0 data     64 bss
+  libbtdm_app.a(rf_txpwr.o)          1891 flash      0 data     12 bss
+  libbtdm_app.a(rf_coexist.o)         416 flash      1 data      0 bss
+  libbtdm_app.a(ble_util_buf.o)      2657 flash      0 data      0 bss
+  libbtdm_app.a(bt_rw_v9.o)          1948 flash      0 data      0 bss
+  libbtdm_app.a(coex_schm.o)          495 flash      0 data     12 bss
+  libbtdm_app.a(task.o)               688 flash      0 data     12 bss
+  libbtdm_app.a(plf_funcs.o)          280 flash      0 data      0 bss
+  libbtdm_app.a(modules_funcs.o)      976 flash      0 data      0 bss
+  libbtdm_app.a(ip_funcs.o)          2688 flash      0 data      0 bss
+  libbtdm_app.a(sdk_config.o)         262 flash      3 data     80 bss
+  libbtdm_app.a(hl_itf.o)             264 flash     24 data      0 bss
+  libbtdm_app.a(rwble.o)             2053 flash      0 data     92 bss
+  libbtdm_app.a(llm_adv.o)          14572 flash      0 data      0 bss
+  libbtdm_app.a(vshci_task.o)        4566 flash     60 data      4 bss
+  libbtdm_app.a(llm_init.o)          4411 flash      0 data      0 bss
+  libbtdm_app.a(aes.o)                786 flash      0 data      0 bss
+  libbtdm_app.a(lld_test.o)          3813 flash      0 data      0 bss
+  libbtdm_app.a(emi.o)               4884 flash      0 data      0 bss
+  libbtdm_app.a(flash.o)              608 flash      0 data     16 bss
+  libbtdm_app.a(vhci.o)               970 flash      0 data      0 bss
+  libbtdm_app.a(ke_task.o)           1766 flash      0 data      0 bss
+  libbtdm_app.a(rf_espressif.o)       540 flash      0 data      0 bss
+  libbtdm_app.a(nvds.o)              1790 flash      0 data     28 bss
+  libbtdm_app.a(rwip_driver.o)       4454 flash      0 data     16 bss
+  libbtdm_app.a(lld_cca.o)           4490 flash     80 data      4 bss
+  libbtdm_app.a(lld_con.o)          20759 flash      4 data     84 bss
+  libbtdm_app.a(hci_tl.o)            4494 flash      0 data      0 bss
+  libbtdm_app.a(hci.o)               1586 flash      0 data      0 bss
+  libbtdm_app.a(hci_msg.o)           5063 flash    132 data      0 bss
+  libbtdm_app.a(lld_sync.o)          8401 flash      0 data      0 bss
+  libbtdm_app.a(lld_per_adv.o)       9945 flash      0 data     10 bss
+  libbtdm_app.a(lld_init.o)         11796 flash      1 data      1 bss
+  libbtdm_app.a(llc_encrypt.o)       6612 flash      0 data      0 bss
+  libbtdm_app.a(llc_llcp.o)          2784 flash      0 data      2 bss
+  libbtdm_app.a(llc_con_upd.o)       8173 flash      0 data      0 bss
+  libbtdm_app.a(llc_le_ping.o)       1846 flash      0 data      0 bss
+  libbtdm_app.a(llc_chmap_upd.o)     2141 flash      0 data      0 bss
+  libbtdm_app.a(llc_phy_upd.o)       5695 flash      0 data      0 bss
+  libbtdm_app.a(llc.o)               3268 flash      0 data      0 bss
+  libbtdm_app.a(sch_arb.o)           2206 flash      0 data      0 bss
+  libbtdm_app.a(sch_prog.o)          3209 flash      2 data      0 bss
+  libbtdm_app.a(sch_plan.o)          1631 flash      0 data      0 bss
+  libbtdm_app.a(llc_hci.o)           2088 flash      0 data      8 bss
+  libbtdm_app.a(rf_coexist_hook.o)   1264 flash     26 data     12 bss
+  libbtdm_app.a(llc_dl_upd.o)        2895 flash      0 data      0 bss
+  libphy.a(phy_track.o)              2056 flash      0 data      0 bss
+  libphy.a(phy_init.o)               4194 flash    832 data     47 bss
+  libphy.a(phy_tsens.o)               626 flash      0 data      0 bss
+  libphy.a(phy_tx_gain.o)            2545 flash      0 data      0 bss
+  libphy.a(phy_rfpll.o)              2352 flash      0 data      0 bss
+  libphy.a(phy_debug.o)              5846 flash      0 data     40 bss
+  libphy.a(phy_pwdet.o)               602 flash      0 data      0 bss
+  libphy.a(phy_tx_cal.o)             5611 flash      0 data      0 bss
+  libphy.a(phy_i2c.o)                2530 flash      0 data      0 bss
+  libphy.a(phy_reg.o)                3230 flash      0 data      0 bss
+  libphy.a(phy_hw_freq.o)            3376 flash      0 data      0 bss
+  libphy.a(phy_basic.o)               606 flash      0 data      0 bss
+  libphy.a(phy_pbus.o)               1258 flash      0 data      0 bss
+  libphy.a(phy_analog_cal.o)          969 flash      4 data      0 bss
+  libphy.a(phy_rx_gain.o)            2303 flash      0 data      0 bss
+  libphy.a(phy_api.o)                 834 flash      0 data      0 bss
+  libphy.a(phy_feature.o)            3969 flash      0 data      0 bss
+  libphy.a(phy_rx_cal.o)             7016 flash      0 data      0 bss
+  libbtbb.a(bt_bb_v2.o)              3464 flash      0 data      0 bss
+  libesp_osi.a(esp_osi.o)            1448 flash    240 data    144 bss
+  libesp_osi.a(switch.o)               64 flash      0 data      0 bss
+  libbtdm_app.a(osi.o)                234 flash      0 data      0 bss
+blob heap ([c] blob_heap): 49152 bytes of bss at 0x3fc81110, for the C objects alone
+--- exit 0

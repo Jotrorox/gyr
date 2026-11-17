@@ -21,6 +21,7 @@
 use c.esp_ble as bt
 use exec.full.{Channel, Signal}
 use hal.arch.riscv.esp_osi as osi
+use hal.arch.riscv.esp_osi.isr
 
 pub enum Error {
     Osi(i32),      // the controller refused the OS table (btdm_osi_funcs_register)
@@ -185,6 +186,7 @@ fn modem_on() {
 // The controller up, advertising nothing yet: its transport, or why not.
 // Spawn osi.run() before or after; the controller's own task runs on it.
 pub fn start() -> Result<Vhci, Error> {
+    isr.bind()
     modem_on()
     bt.btdm_controller_rom_data_init()
     let r = osi.register()

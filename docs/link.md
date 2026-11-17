@@ -261,12 +261,14 @@ everything is allocated in the arena given to `link_new`.
 [c]
 archives = ["vendor/libcrc.a"]       # pulled in member by member
 objects = ["vendor/start.o"]         # linked whole
+symbols = ["vendor/rom.ld"]          # a mask ROM's addresses (§11)
+blob_heap = "48 KB"                  # a heap for the C objects alone (§12)
 ram_sections = [".iram1.*"]          # flash sections that go to RAM
 stack_bound = "2 KB"                 # docs/cabi.md §7
 ```
 
-Paths are relative to the project. Each file of `archives` and
-`objects` is a declared blob (docs/esp.md §6): its SHA-256 is recorded in
+Paths are relative to the project. Each file of `archives`,
+`objects` and `symbols` is a declared blob (docs/esp.md §6): its SHA-256 is recorded in
 a `[[blob]]` entry of `mote.lock` the first time, a file whose hash
 differs from its entry is refused, and with `--locked` a file without an
 entry is refused (`src/blobs.c` reads `blobs`, `archives` and `objects`
@@ -278,7 +280,8 @@ alike; `BLOBS_MAX` = 48 files in all).
   each object's header, sections, symbols and relocations (types by
   name), in the file's order. Every pass dumps text.
 - `mote link --isa thumb|thumb2|rv32|rv32e [--flash A] [--data A] [--bss
-  A] [--want SYM]… [--define SYM=ADDR]… [--ram-section PAT]… FILE…`: a
+  A] [--want SYM]… [--define SYM=ADDR]… [--ram-section PAT]… [--symbols
+  FILE]… [--heap N] FILE…`: a
   link at the given addresses (default flash 0x10000000, data
   0x20000000, bss after data); `--define` provides a symbol at an
   address (bit 0: a Thumb function); prints the link map (`--map`
@@ -370,3 +373,78 @@ symbol). Each is an error that names it.
 UBSan with mutated fixtures and an ar/ELF dictionary; with `ARGS="--isa
 thumb --want crc32 --want fold --want rel_entry"` (or `rv32`) the
 mutated files are linked, so resolution and the relocations run on them.
+
+## 11. Symbol files: what a mask ROM provides
+
+Phase 3, task 60. A part's mask ROM holds code a vendor archive calls by
+name: nearly all of the ESP32-C3's BLE controller is in its ROM, and
+`libbtdm_app.a` alone leaves 137 symbols undefined (`test/blob_osi/
+expected/unresolved_archives.txt`), every one of them a ROM function or a
+ROM variable. Espressif states their addresses in linker scripts
+(`esp32c3.rom.ld` and its siblings, `vendor/esp32c3/rom/`), and a
+**symbol file** is the subset of a linker script that does that:
+
+```
+/* comments, and // comments (Espressif's scripts go through cpp) */
+ets_delay_us = 0x40000050;
+PROVIDE ( esp_rom_crc32_le = crc32_le );
+```
+
+- `NAME = VALUE;` (an **assignment**) defines NAME at VALUE before any
+  object is read: no archive member is pulled in for it, and a linked
+  object's definition of it is ignored, as ld's (and ld.lld's) script
+  assignments win over objects. The map says whose definition it replaced
+  (`crc_seed  assign.ld (not libcrc.a(crc32.o)'s)`). Espressif lists
+  ROM functions an archive also has this way, so that the ROM's are used.
+- `PROVIDE(NAME = VALUE);` (and `PROVIDE_HIDDEN`) defines NAME only when
+  nothing else does after the archive walk: a member that defines it is
+  pulled in and wins.
+- VALUE is a number (decimal or `0x…`, at most 32 bits) or the name of
+  another definition of a symbol file (an alias), before or after it; an
+  alias of a name no symbol file defines defines nothing (a reference to
+  it is in the unresolved listing). A later definition of a name replaces
+  an earlier one.
+- A `#[c_callback]` fn (or `--define`) of the same name wins over both:
+  that is how a ROM function is replaced.
+- Anything else (`SECTIONS`, `MEMORY`, expressions) is refused with the
+  file and line (`bad.ld:1: a symbol file holds NAME = ADDRESS; and
+  PROVIDE(NAME = ADDRESS); statements only`), as are an unterminated
+  comment and a value over 32 bits.
+
+A symbol file is an input of the link (`link_add_symbols`, counted by
+`LINK_MAX_INPUTS`): the map lists it with its size, its number of
+definitions and its SHA-256, and every symbol of it that something
+references (or whose object definition it replaced) with the file as
+its origin. On Thumb, bit 0 of a value is the Thumb bit, as for
+`--define`. In mote.toml the files are `[c] symbols`, declared blobs like
+the archives (§8: hashed into mote.lock); on the command line, `mote
+link --symbols FILE`.
+
+## 12. `[c] blob_heap`: the heap a blob allocates from
+
+```toml
+[c]
+blob_heap = "48 KB"
+```
+
+A vendor blob calls malloc; the blob OS layer (docs/blob_osi.md) gives it
+a bounded heap that exists for the C objects alone. `blob_heap` (bytes,
+or a size) makes it part of the link: a common symbol `mote_blob_heap`
+of that size, 16-byte aligned, placed in `LINK_BSS` with the other
+common symbols (so the startup clears it and the bar's RAM counts it),
+and the absolute symbol `mote_blob_heap_size` whose address is the size
+(`link_heap`, `link_heap_size`). An object that defines either is an
+error. `mote link --heap N` does the same.
+
+`mote size` prints it on its own line after the linked objects', and
+`mote size --unsafe` at the end of its last section:
+
+```
+blob heap ([c] blob_heap): 49152 bytes of bss at 0x3fc81110, for the C objects alone
+```
+
+and the link map lists `mote_blob_heap` (`[c] blob_heap, 49152 bytes`)
+and its size symbol. Goldens: `test/blob_osi/heap/` (RP2350),
+`test/blob_osi/heap_rv32/` (rv32noa), `test/blob_osi/size/` (the
+ESP32-C3's controller), and `sym_*` and `heap_taken` of
+`sh test/blob_osi/run.sh ./mote .`.

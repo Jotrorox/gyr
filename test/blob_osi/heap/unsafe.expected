@@ -1,0 +1,12 @@
+extern "C": 1 declaration, 1 function
+  unsafe.mt:4  extern "C" fn
+    crc32: fn(&[u8]) -> u32, 1 call, stack bound 2048 bytes
+callbacks: 0
+pointers that cross:
+  unsafe.mt:8  &[u8] into crc32 (data)
+  1 in all
+linked C objects: 2, 164 bytes of flash, 4 of data, 4 of bss
+  libcrc.a(crc32.o)                    48 flash      4 data      4 bss
+  libcrc.a(crc32_update_table.o)      116 flash      0 data      0 bss
+blob heap ([c] blob_heap): 49152 bytes of bss at 0x20000020, for the C objects alone
+--- exit 0

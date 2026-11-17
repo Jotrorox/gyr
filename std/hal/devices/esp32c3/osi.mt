@@ -15,4 +15,3 @@
 // its low 32 bits, and the high 16 in the low half of the second word.
 pub reg EFUSE_RD_MAC_SPI_SYS_0 @0x60008844 : u32 access ro
 pub reg EFUSE_RD_MAC_SPI_SYS_1 @0x60008848 : u32 access ro
-

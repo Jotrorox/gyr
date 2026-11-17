@@ -356,7 +356,7 @@ void program_free(struct program *p);
 
 /* Known attributes; ATTR nodes get op = ATTR_x + 1 after resolution. */
 #define ATTR_NAMES(X) \
-	X(ACCEL, "accel") X(BENCH, "bench") X(C_CALLBACK, "c_callback") X(CHECKFREE, "checkfree") X(CLAIM, "claim") \
+	X(ACCEL, "accel") X(BENCH, "bench") X(C_CALLBACK, "c_callback") X(C_LEAF, "c_leaf") X(CHECKFREE, "checkfree") X(CLAIM, "claim") \
 	X(COMPTIME, "comptime") X(DISPATCH, "dispatch") \
 	X(EXECUTOR, "executor") X(FORMAT, "format") X(INTRINSIC, "intrinsic") X(ISR, "isr") \
 	X(ISR_SAFE, "isr_safe") X(POOL, "pool") X(RAM, "ram") X(RECURSIVE, "recursive") \

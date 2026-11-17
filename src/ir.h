@@ -240,6 +240,8 @@ enum {
 				 * address fnaddr gives or by its name, so it is an entry point */
 	IRF_EXPORT = 32768,    /* pub extern "C" fn (docs/export.md §1): exported by its name,
 				 * a library's entry point; IRF_CCALLBACK too */
+	IRF_CLEAF = 65536,     /* #[c_leaf] on an extern "C" fn (docs/cabi.md §7): it calls no
+				 * #[c_callback] fn, so its calls add no callback below them */
 };
 
 struct ir_func {

@@ -761,6 +761,8 @@ static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type 
 		if ((a = attr(fn, ATTR_STACK_BOUND)) && a->n == 1 && a->list[0]->kind == N_INT &&
 		    int_literal(a->list[0], &n) == 0)
 			g->c_stack = (uint32_t)n;
+		if (attr(fn, ATTR_C_LEAF))
+			g->flags |= IRF_CLEAF;
 	}
 	if (attr(fn, ATTR_C_CALLBACK))
 		g->flags |= IRF_CCALLBACK;

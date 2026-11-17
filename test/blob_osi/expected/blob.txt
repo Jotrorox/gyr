@@ -8,7 +8,7 @@ C objects: 76 linked from 10 files
   libbtdm_app.a  1332852 bytes  sha256 862024b1918e4092178e27243949f16a0c29ede026acaba2e21dd9b08ad21c69
   libphy.a  197680 bytes  sha256 accd52c10adcdbd563bbef389fc1955d6e24c4ac1753d2a8a00dc6b8776c91ee
   libbtbb.a  10290 bytes  sha256 ff92c13d19f46438b611acec6c1fd397b63bce4a90fdb0c46a953e31de0602fa
-  libesp_osi.a  7798 bytes  sha256 7d309527f64e37131ce73350661018f54272004eb22a2b3fbe16ea09b6b63599
+  libesp_osi.a  9098 bytes  sha256 97183768f000926b368c9e77c2547c79c3c2a5a92aa27bcf55aa1ee1b1062e1b
 regions:
   flash 0x42000000  319854 bytes  align 8
   data  0x3fc80000    1424 bytes  align 4

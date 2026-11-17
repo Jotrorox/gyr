@@ -2399,12 +2399,19 @@ static void c_signature(struct node *x, struct type *sig, int callback)
 }
 
 /* #[stack_bound(N)] on an extern "C" function or its block (docs/cabi.md
- * §7): the bytes of stack mote stack assumes its calls use. */
+ * §7): the bytes of stack mote stack assumes its calls use; #[c_leaf]
+ * there: its C code calls no #[c_callback] fn. */
 static void stack_bound_attr(struct node *x)
 {
 	for (uint32_t i = 0; x->attrs && i < x->attrs->n; i++) {
 		struct node *a = x->attrs->list[i];
 		uint64_t v;
+		if (a->op == ATTR_C_LEAF + 1) {
+			if (!(x->flags & NF_EXTERN) || x->kind != N_FN || x->c || a->n != 0)
+				error_at(a->nsp, "#[c_leaf] belongs on an extern \"C\" function or block, "
+					 "without arguments: it says the C code calls no #[c_callback] fn");
+			continue;
+		}
 		if (a->op != ATTR_STACK_BOUND + 1)
 			continue;
 		if (!(x->flags & NF_EXTERN) || x->kind != N_FN || x->c)

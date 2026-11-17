@@ -32,7 +32,8 @@ static const char usage_text[] =
 	"  flash    program a device\n"
 	"  debug    GDB/LLDB wrapper that knows ISRs, tasks and registers\n"
 	"  sign     sign a host image (macOS, Windows)\n"
-	"  fuse     burn one fuse or option byte (asks for confirmation)\n"
+	"  fuse     an ESP part's eFuse read and decoded (--read, --table), and what a burn\n"
+	"           would change (NAME[=VALUE]... --dry-run); nothing is burned (docs/esp.md §14)\n"
 	"  crypto   SHA-256 of files, RSA-PSS signatures and Secure Boot V2 signature\n"
 	"           blocks: sha256, key, sign, verify, block, dump-block (docs/crypto.md)\n"
 	"\n"
@@ -141,7 +142,7 @@ static const char usage_opts2[] =
 	"                  else the volume found where the system mounts it)\n"
 	"  --probe PATH    flash, debug: the CMSIS-DAP probe (default: $MOTE_PROBE, else\n"
 	"                  the one found in /sys/class/hidraw, Linux)\n"
-	"  --dry-run       flash: say what would be written, write nothing\n"
+	"  --dry-run       flash, fuse: say what would be written, write nothing\n"
 	"  --monitor       flash: decode the deferred log from the port (after\n"
 	"                  writing; alone with a .fmt or .hex, or after --dry-run)\n"
 	"  --baud N        flash --monitor: the rate when the log table names none\n"
@@ -154,10 +155,18 @@ static const char usage_opts2[] =
 	"  -h, --help      show this help\n"
 	"  --version       show version\n";
 
+/* mote fuse's (docs/esp.md §14). */
+static const char usage_opts3[] =
+	"  --read          fuse: read the eFuse through the ROM loader and decode it\n"
+	"  --table         fuse: print the manifest's eFuse table\n"
+	"  --from DUMP     fuse: the eFuse from a dump (-o DUMP of --read), not a board\n"
+	"  --block NAME    fuse secure_boot_digestN: the key block (default: the first free)\n";
+
 static void usage(FILE *f)
 {
 	fputs(usage_text, f);
 	fputs(usage_opts, f);
+	fputs(usage_opts3, f);
 	fputs(usage_opts2, f);
 }
 
@@ -257,6 +266,14 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->locked = 1;
 			} else if (strcmp(a, "--secure") == 0) {   /* docs/esp.md §13 */
 				o->secure = 1;
+			} else if (strcmp(a, "--read") == 0) {   /* docs/esp.md §14 */
+				o->fuse_read = 1;
+			} else if (strcmp(a, "--table") == 0) {
+				o->fuse_table = 1;
+			} else if (strcmp(a, "--from") == 0 || strcmp(a, "--block") == 0) {
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				*(a[2] == 'f' ? &o->from : &o->block) = argv[++i];
 			} else if (strcmp(a, "--check") == 0) {
 				o->fmt_check = 1;
 			} else if (strcmp(a, "--driver") == 0) {

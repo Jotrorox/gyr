@@ -85,6 +85,10 @@ if [ $# -eq 0 ]; then
 	# extended and read back, every field changed in turn, the key file's
 	# rules (docs/esp.md §13.9).
 	run unit:esp_secure "$OUT/test_esp_secure" "$root"
+	# mote fuse's decoder, dumps and dry-run checks against eFuse words worked
+	# out from esptool's esp32c3.yaml; the C3's table; the eFuse write guard
+	# (docs/esp.md §14.7).
+	run unit:fuse "$OUT/test_fuse" "$root/std"
 	# tools/svd2mote against a miniature SVD (docs/manifest.md §16.4).
 	run tools:svd2mote sh "$root/test/svd2mote.sh" "$OUT"
 	run ir_corpus sh "$root/test/ir_corpus.sh" "$OUT/mote" "$root"
@@ -117,6 +121,9 @@ if [ $# -eq 0 ]; then
 	# back, the wrong chip, faults, --monitor; declared blobs and mote.lock; the
 	# dumps and plans (docs/esp.md §10).
 	run flash:esp sh "$root/test/esp.sh" "$OUT/mote" "$root" "$OUT"
+	# mote fuse --read and --dry-run on the fixtures and the fake ROM loader's
+	# eFuse, the refusals, and no eFuse write anywhere (docs/esp.md §14.7).
+	run flash:fuse sh "$root/test/fuse.sh" "$OUT/mote" "$root" "$OUT"
 	# Git dependencies against repositories made on the fly (docs/deps.md §8).
 	run deps sh "$root/test/deps.sh" "$OUT/mote" "$root"
 	# The linker against arm-none-eabi-ld and ld.lld on the committed fixtures,

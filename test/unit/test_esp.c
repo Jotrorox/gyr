@@ -12,7 +12,9 @@
  * the fake then starts in the application), --app HEX (bytes the application
  * sends every 100 ms: a deferred log's records), --dump FILE (the flash from 0
  * to the highest byte written), --report FILE, --drop N, --bad N, --always-bad,
- * --stall N, --stuck ADDR, --no-security-info, --magic HEX.
+ * --stall N, --stuck ADDR, --no-security-info, --magic HEX, --efuse DUMP (the
+ * eFuse's read registers from a mote fuse dump; the report then counts eFuse
+ * reads and the refused eFuse writes, docs/esp.md §14.7).
  *
  * Every expected byte here is worked out from Espressif's documentation
  * (docs/esp.md §0), not copied from the code under test. */
@@ -660,7 +662,7 @@ static uint64_t ms_now(void)
 static int serve(int argc, char **argv)
 {
 	struct fake_esp f;
-	const char *lines = NULL, *dump = NULL, *report = NULL;
+	const char *lines = NULL, *dump = NULL, *report = NULL, *efuse = NULL;
 	uint8_t app[64];
 	size_t napp = 0;
 	int k = 2, c6 = 0;
@@ -685,7 +687,13 @@ static int serve(int argc, char **argv)
 			f.stall_after = atoi(v), k++;
 		else if (!strcmp(a, "--stuck"))
 			f.stuck = 1, f.stuck_at = (uint32_t)strtoul(v, NULL, 0), k++;
-		else if (!strcmp(a, "--no-security-info"))
+		else if (!strcmp(a, "--efuse")) {   /* docs/esp.md §14.7 */
+			efuse = v, k++;
+			if (fake_esp_efuse_load(&f, v) != 0) {
+				fprintf(stderr, "test_esp --serve: cannot read the eFuse dump %s\n", v);
+				return 2;
+			}
+		} else if (!strcmp(a, "--no-security-info"))
 			f.has_security_info = 0;
 		else if (!strcmp(a, "--magic"))
 			f.magic = (uint32_t)strtoul(v, NULL, 0), k++;
@@ -799,6 +807,8 @@ static int serve(int argc, char **argv)
 		fprintf(o, "at the first FLASH_BEGIN: rtc watchdog %s, super watchdog %s, flash size 0x%x\n",
 			f.wdt_off_at_begin ? "off" : "running", f.swd_fed_at_begin ? "feeding itself"
 			: "running", (unsigned)f.size_at_begin);
+		if (efuse)
+			fprintf(o, "efuse reads %d, efuse writes %d\n", f.efuse_reads, f.efuse_writes);
 		if (o != stdout)
 			fclose(o);
 	}

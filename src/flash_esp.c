@@ -173,6 +173,7 @@ struct esp {
 	size_t rxn, rxi;
 	char *err;
 	size_t errlen;
+	int reading;    /* mote fuse --read: nothing is written (docs/esp.md §14.3) */
 };
 
 static void sleep_ms(int ms)
@@ -328,8 +329,20 @@ static int read_reg(struct esp *e, uint32_t addr, uint32_t *v)
 	return command(e, ESP_READ_REG, d, 4, 0, e->timeout_ms, v, NULL, 0, NULL);
 }
 
+/* The eFuse controllers' register windows of the C3 and the C6 (docs/esp.md
+ * §14.5): no WRITE_REG goes there, whatever asks for it. */
+int esp_efuse_window(uint32_t addr)
+{
+	return (addr >= 0x60008800u && addr < 0x60008A00u) || (addr >= 0x600B0800u && addr < 0x600B0A00u);
+}
+
 static int write_reg(struct esp *e, uint32_t addr, uint32_t v)
 {
+	if (esp_efuse_window(addr)) {
+		snprintf(e->err, e->errlen, "WRITE_REG to 0x%08" PRIx32 " refused: it is in an eFuse "
+			 "controller's registers, and mote writes no eFuse (docs/esp.md §14.5)", addr);
+		return A_STATUS;
+	}
 	uint32_t w[4] = {addr, v, 0xFFFFFFFF, 0};
 	return words(e, ESP_WRITE_REG, w, 4, e->timeout_ms);
 }
@@ -402,8 +415,12 @@ static int identify(struct esp *e)
 		snprintf(what, sizeof what, "magic 0x%08" PRIx32, magic);
 	}
 	if (is != want) {
-		snprintf(e->err, e->errlen, "the chip on %s is an %s (%s), and the images are for the "
-			 "%s: nothing was written", e->o->port, title, what, want->title);
+		if (e->reading)
+			snprintf(e->err, e->errlen, "the chip on %s is an %s (%s), and the part is the %s: "
+				 "its eFuse was not read", e->o->port, title, what, want->title);
+		else
+			snprintf(e->err, e->errlen, "the chip on %s is an %s (%s), and the images are for the "
+				 "%s: nothing was written", e->o->port, title, what, want->title);
 		return -1;
 	}
 	if (e->o->log)
@@ -574,6 +591,35 @@ int esp_flash(const struct esp_flash_opts *o, char *err, size_t errlen)
 		if (o->log)
 			fprintf(o->log, "esp: FLASH_END %s; reset into the application (RTS)\n",
 				answered == A_OK ? "answered" : "not answered");
+	}
+	close(e.fd);
+	return rc;
+}
+
+/* mote fuse --read (docs/esp.md §14.3): §8.4's steps 1 to 3, then READ_REG
+ * at each address, then the reset into the application. Nothing else is
+ * sent. */
+int esp_read_regs(const struct esp_flash_opts *o, const uint32_t *addr, uint32_t n, uint32_t *out,
+		  char *err, size_t errlen)
+{
+	struct esp e = {.o = o, .err = err, .errlen = errlen, .reading = 1};
+	e.timeout_ms = o->timeout_ms > 0 ? o->timeout_ms : ESP_TIMEOUT_MS;
+	e.fd = serial_open(o->port, ESP_BAUD, 1, &e.tty, err, errlen);
+	if (e.fd < 0)
+		return -1;
+	int rc = enter_download(&e);
+	if (rc == 0)
+		rc = identify(&e);
+	if (rc == 0)
+		rc = watchdogs(&e);
+	for (uint32_t i = 0; rc == 0 && i < n; i++)
+		if (read_reg(&e, addr[i], &out[i]) != A_OK)
+			rc = -1;
+	if (rc == 0) {
+		run_steps(&e, esp_run_steps, esp_run_nsteps);
+		if (o->log)
+			fprintf(o->log, "esp: %" PRIu32 " registers read; reset into the application (RTS)\n",
+				n);
 	}
 	close(e.fd);
 	return rc;

@@ -108,6 +108,17 @@ struct esp_flash_opts {
 /* The whole sequence of docs/esp.md §8.4. 0, or -1 with the reason in err. */
 int esp_flash(const struct esp_flash_opts *o, char *err, size_t errlen);
 
+/* ---- reading registers: mote fuse (docs/esp.md §14.3, §14.5) ----------------------- */
+
+/* 1 when addr is in the eFuse controller's register window of the C3 or
+ * the C6: flash_esp.c sends no WRITE_REG there. */
+int esp_efuse_window(uint32_t addr);
+/* Download mode, the chip checked against o->chip, the watchdogs, then
+ * READ_REG at each of the n addresses into out, then the reset into the
+ * application; o's images are not used. 0, or -1 with the reason in err. */
+int esp_read_regs(const struct esp_flash_opts *o, const uint32_t *addr, uint32_t n, uint32_t *out,
+		  char *err, size_t errlen);
+
 /* ---- the commands (esp_cmd.c, docs/esp.md §3, §9) -------------------------------------- */
 
 struct opts;

@@ -92,3 +92,17 @@ on the Arm cores first, so that a failure there has one cause.
 | an ESP32-C3 SuperMini, and a second one to fuse | tasks 57–61, 64; task 67's third step |
 | a Linux VM with `/dev/net/tun` | task 62 (§2.6) |
 | an SHT40 on the C3's I2C, a phone with a BLE scanner | task 61 |
+
+## 5. Task 67's third step: deferred
+
+Task 67 closes at step two "with the fence noted", as its paragraph
+allows: `mote fuse --read` and `mote fuse NAME --dry-run` (step one,
+docs/esp.md §14) and Secure Boot V2 signing with `mote flash --secure`
+(step two, docs/esp.md §13) are in; burning `SECURE_BOOT_EN` and the
+flash-encryption key on a sacrificial C3 (step three) moves to Phase 4.
+mote has no code that burns an eFuse, and `flash_esp.c` refuses a
+register write into the eFuse controller's window (docs/esp.md §14.5).
+What step three needs — the board and `test/hw/esp32c3/fused.md`, a
+Secure Boot bootloader as a declared blob, the program sequence with its
+Reed-Solomon encoder, the typed-back confirmation, the evidence — is
+docs/esp.md §14.6.

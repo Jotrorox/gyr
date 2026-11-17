@@ -53,7 +53,15 @@ struct fake_esp {
 	int ncmd, ndata, nsync, nend, nmd5, nresets;
 	int wdt_off_at_begin, swd_fed_at_begin, size_at_begin; /* at the first FLASH_BEGIN */
 	uint32_t hi;                  /* one past the highest byte written */
+	/* the eFuse (docs/esp.md §14.5): its read registers, served from a
+	 * dump; a WRITE_REG into the controller's window is refused and
+	 * counted, never applied */
+	uint32_t efuse_base;          /* the controller's window, 0x200 bytes */
+	uint32_t efuse[0x200 / 4];
+	int efuse_reads, efuse_writes;
 };
+
+#define FAKE_EFUSE_WINDOW 0x200u
 
 static void fake_esp_init(struct fake_esp *f, int c6)
 {
@@ -63,6 +71,7 @@ static void fake_esp_init(struct fake_esp *f, int c6)
 	f->has_security_info = 1;
 	f->mode = FAKE_DOWNLOAD;
 	f->wdt_config0 = 0x80000000u;   /* the RTC watchdog runs */
+	f->efuse_base = c6 ? 0x600B0800u : 0x60008800u;   /* the TRMs' DR_REG_EFUSE_BASE */
 	if (c6) {
 		f->magic = 0x2CE0806F;
 		f->chip_id = 13;
@@ -84,6 +93,44 @@ static void fake_esp_init(struct fake_esp *f, int c6)
 		f->swd_key = 0x8F1D312A;
 		f->swd_auto_feed = 1u << 31;
 	}
+}
+
+/* A dump of mote fuse's format (docs/esp.md §14.3) into the eFuse's read
+ * registers: BLOCK0 is six words from EFUSE_RD_WR_DIS_REG (window + 0x2C),
+ * BLOCK1 six from + 0x44, BLOCK2 to BLOCK10 eight each from + 0x5C (the
+ * C3's TRM; esptool's mem_definition.py). 0, or -1 on a line it cannot
+ * read. */
+static int fake_esp_efuse_load(struct fake_esp *f, const char *path)
+{
+	FILE *in = fopen(path, "r");
+	char line[512];
+	if (!in)
+		return -1;
+	while (fgets(line, sizeof line, in)) {
+		unsigned blk, w[8];
+		int n, at = 0;
+		if (line[0] == '#' || line[0] == '\n')
+			continue;
+		if (sscanf(line, "BLOCK%u%n", &blk, &at) != 1 || blk > 10) {
+			fclose(in);
+			return -1;
+		}
+		for (n = 0; n < 8; n++) {
+			int k = 0;
+			if (sscanf(line + at, " %8x%n", &w[n], &k) != 1)
+				break;
+			at += k;
+		}
+		uint32_t off = blk == 0 ? 0x2C : blk == 1 ? 0x44 : 0x5C + 0x20 * (blk - 2);
+		if (n != (blk < 2 ? 6 : 8)) {
+			fclose(in);
+			return -1;
+		}
+		for (int k = 0; k < n; k++)
+			f->efuse[off / 4 + (uint32_t)k] = w[k];
+	}
+	fclose(in);
+	return 0;
 }
 
 static uint32_t fake_get32(const uint8_t *p)
@@ -182,6 +229,10 @@ static size_t fake_esp_command(struct fake_esp *f, const uint8_t *p, size_t n, u
 		if (dn != 4)
 			return fake_respond(out, op, 0, NULL, 0, 1, 0x05);
 		uint32_t a = fake_get32(d), v = 0;
+		if (a - f->efuse_base < FAKE_EFUSE_WINDOW) {
+			f->efuse_reads++;
+			return fake_respond(out, op, f->efuse[(a - f->efuse_base) / 4], NULL, 0, 0, 0);
+		}
 		if (a == 0x40001000)
 			v = f->magic;
 		else if (a == f->uartdev_addr)
@@ -196,6 +247,10 @@ static size_t fake_esp_command(struct fake_esp *f, const uint8_t *p, size_t n, u
 		if (dn != 16)
 			return fake_respond(out, op, 0, NULL, 0, 1, 0x05);
 		uint32_t a = fake_get32(d), v = fake_get32(d + 4);
+		if (a - f->efuse_base < FAKE_EFUSE_WINDOW) {
+			f->efuse_writes++;   /* counted, refused, not applied */
+			return fake_respond(out, op, 0, NULL, 0, 1, 0x06);
+		}
 		if (a == f->wdt_wprotect_addr)
 			f->wdt_wprotect = v;
 		else if (a == f->swd_wprotect_addr)

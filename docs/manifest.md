@@ -1660,3 +1660,21 @@ The ESP32-C3's is `std/hal/devices/esp32c3/efuse.mt`, from the sources of
 docs/esp.md §14.1 (the fact is not named `EFUSE`: that is the part's
 interrupt source of the controller, a `Wake`). `mote fuse --table`
 prints it.
+
+## 30. Blocks only the simulator has: `SIM_BLOCKS` (Phase 3, task 62)
+
+`pub const SIM_BLOCKS: [Block; N]`, in BLOCKS' shape (§16), lists blocks
+no silicon has: models that stand for a resource of the host, which the
+simulator's machine of the part (`cm_machine_from_manifest`, §24.5) gets
+after BLOCKS. They are read by `read_blocks` with BLOCKS' checks — in the
+I/O space, a cost of at least 1, no overlap with each other or with a
+block of BLOCKS, at most `MF_MAX_PARAMS` parameters — each error naming
+SIM_BLOCKS (`test/manifest/cm/badsimblocks.mt`), and `--manifest` prints
+them among the blocks. Nothing but the simulator uses them: on a board
+the addresses are unmapped. A part's file that declares them also
+declares the block's registers and the hooks its HAL module calls, so
+that the part's other files do not change.
+
+The one so far is the RP2350's network device, `netdev` at 0x5FFF0000 on
+SPARE_IRQ_5, in `std/hal/devices/rp2350/simnet.mt`, which both core
+sections load (docs/sim_net.md §5, §6).

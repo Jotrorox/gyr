@@ -15,6 +15,7 @@ VCD and the write hook are the ones Phase 2 has, unchanged. Its files:
 | `src/sim_rv32_irq.c` | the ESP32-C3's interrupt matrix, a peripheral model (§6.2) |
 | `src/sim_rv32_pmp.c` | the PMP: its CSRs and the check of every access (§5.1) |
 | `src/sim_cm.c`, `sim_cm_io.c`, `sim_cm_impl.h` | the machine, the bus and the run both kinds of core share; what changed in them for RV32 is §2 and §8 |
+| `src/sim_net.c` | the network device of the machine, behind either kind of core, with its host (`mote sim --net`): docs/sim_net.md |
 
 The code follows this file; when they disagree, the code is wrong or this
 file is changed first, in the same commit. Sources, in order of

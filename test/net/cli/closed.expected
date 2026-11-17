@@ -1,0 +1,4 @@
+--- stderr
+mote: error: sim: --net fd:999: not an open descriptor
+1 error generated.
+--- exit 1

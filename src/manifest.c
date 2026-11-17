@@ -1530,18 +1530,36 @@ static void read_core_vectors(struct program *p, struct manifest *m)
 	m->ncore_vectors = diag_error_count() == before ? (n > MF_MAX_CORE_VECTORS ? MF_MAX_CORE_VECTORS : n) : 0;
 }
 
+/* BLOCKS, then SIM_BLOCKS (docs/manifest.md §30, docs/sim_net.md §5):
+ * blocks no silicon has, which the simulator's machine adds after the
+ * part's own, read with the same checks. */
+static void read_blocks_of(struct program *p, struct manifest *m, struct decl *d, const char *what);
+
 static void read_blocks(struct program *p, struct manifest *m)
 {
-	struct decl *d = item(m->mod, p, "BLOCKS");
-	if (!d)
-		return;
+	struct decl *d = item(m->mod, p, "BLOCKS"), *sd = item(m->mod, p, "SIM_BLOCKS");
+	uint32_t n = 0;
+	for (int k = 0; k < 2; k++) {
+		struct decl *x = k ? sd : d;
+		if (x && x->ty && x->ty->kind == TY_ARRAY && array_of(x->val))
+			n += x->val->u.agg.n;
+	}
+	m->blocks = arena_alloc(&p->a, (n ? n : 1) * sizeof *m->blocks);
+	if (d)
+		read_blocks_of(p, m, d, "BLOCKS");
+	if (sd)
+		read_blocks_of(p, m, sd, "SIM_BLOCKS");
+}
+
+static void read_blocks_of(struct program *p, struct manifest *m, struct decl *d, const char *what)
+{
 	if (!d->ty || d->ty->kind != TY_ARRAY || !schema(d->ty->a, "Block") || !array_of(d->val)) {
-		error_at(d->sp, "BLOCKS is the device's peripheral blocks, [Block; N]");
+		error_at(d->sp, "%s is the device's %s, [Block; N]", what, strcmp(what, "BLOCKS") ?
+			 "blocks only the simulator has" : "peripheral blocks");
 		return;
 	}
 	uint32_t n = d->val->u.agg.n;
 	struct type *t = d->ty->a, *pt = NULL;
-	m->blocks = arena_alloc(&p->a, (n ? n : 1) * sizeof *m->blocks);
 	for (uint32_t i = 0; i < n; i++) {
 		const struct cval *e = &d->val->u.agg.e[i];
 		struct mf_block b;
@@ -1556,16 +1574,16 @@ static void read_blocks(struct program *p, struct manifest *m)
 		struct type *et = pt && pt->a ? pt->a : NULL;
 		for (uint32_t k = 0; pv && et && k < pv->u.agg.n; k++) {
 			if (b.nparams == MF_MAX_PARAMS) {
-				error_at(d->sp, "BLOCKS: '%s' has more than MF_MAX_PARAMS = %d parameters",
-					 b.name, MF_MAX_PARAMS);
+				error_at(d->sp, "%s: '%s' has more than MF_MAX_PARAMS = %d parameters",
+					 what, b.name, MF_MAX_PARAMS);
 				break;
 			}
 			b.params[b.nparams].key = text(p, sfield(&pv->u.agg.e[k], et, "key", NULL));
 			b.params[b.nparams++].value = (uint32_t)ifield(&pv->u.agg.e[k], et, "value");
 		}
 		if (!b.size || b.base < m->io_base || (uint64_t)b.base + b.size > m->io_end || !b.cost) {
-			error_at(d->sp, "BLOCKS: '%s' at 0x%08X, %u bytes, cost %u: a block lies in the I/O "
-				 "space 0x%08X..0x%08X and costs at least 1", b.name, b.base, b.size, b.cost,
+			error_at(d->sp, "%s: '%s' at 0x%08X, %u bytes, cost %u: a block lies in the I/O "
+				 "space 0x%08X..0x%08X and costs at least 1", what, b.name, b.base, b.size, b.cost,
 				 m->io_base, m->io_end ? m->io_end - 1 : 0);
 			continue;
 		}
@@ -1573,7 +1591,7 @@ static void read_blocks(struct program *p, struct manifest *m)
 		for (uint32_t k = 0; k < m->nblocks && !clash; k++)
 			if (b.base < m->blocks[k].base + m->blocks[k].size &&
 			    m->blocks[k].base < b.base + b.size) {
-				error_at(d->sp, "BLOCKS: '%s' overlaps '%s'", b.name, m->blocks[k].name);
+				error_at(d->sp, "%s: '%s' overlaps '%s'", what, b.name, m->blocks[k].name);
 				clash = 1;
 			}
 		if (!clash)

@@ -616,7 +616,9 @@ are listed in `cms_periph_kinds[]`: `testio` (§8.1) and the RP2 family's
 `resets`, `xosc`, `pll`, `watchdog`, `clocks`, `timer`, `pads`, `sio`,
 `pl011`, `iobank`, `ssi`, `qspipads` (task 26) and the stand-in `absent`
 (task 24, `src/sim_rp2.c`, docs/sim_rp2.md), `pio` (task 41, `src/sim_pio.c`, docs/sim_pio.md)
-and `dma` (task 37, `src/sim_dma.c`, docs/sim_rp2.md §13).
+and `dma` (task 37, `src/sim_dma.c`, docs/sim_rp2.md §13), and the
+simulator's own network device `netdev` (Phase 3 task 62, `src/sim_net.c`,
+docs/sim_net.md).
 
 **A bus master that is not a core** (the DMA) reaches memory and the
 peripherals with `cms_bus_access(s, write, addr, size, &v, why, n)`: a

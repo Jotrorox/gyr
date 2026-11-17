@@ -22,6 +22,7 @@ is the short version of the rules both of them set.
 | pick the executor of `async fn main` (else `[std] exec` in mote.toml, else the part's default), and of core N's block (else `[core.N] exec`, else the image's) | `--exec full\|micro`, `--exec N=full\|micro` on any command |
 | the priority executors' Done lines on the RP2040 and the RP2350: a high task's cycles after each edge under a spinning task (≤ 350), none without the attribute, the three-level stack against the watermark, the cost of one high task, stack and profiles locked | `test/exec/prio/run.sh ./mote .` (`UPDATE=1` rewrites `test/exec/prio/expected/`) |
 | the full executor's Done lines on each part of its TARGETS (the RP2040 and the RP2350): 3 tasks + 2 ISRs ≤ 3 KB, idle > 99 % asleep, the storm, the server and select, profiled, with --tasks, --events, stack and timing locked | `test/exec/full/run.sh ./mote .` (`UPDATE=1` rewrites `test/exec/full/expected/`) |
+| the simulator's network device (docs/sim_net.md): std.net on the RP2350's Hazard3 cores against test/net/netclient.c over a socket pair in lockstep (its DHCP server, four pings, a TCP echo over 32 connections at once, 60 s of malformed frames with no trap and the write hook silent, a ping and a connection after), the RAM at 16 connections ≤ 30 KB / the same over a Linux TAP interface (CI's `net-tap`; skips elsewhere) / a program with a host | `sh test/net/host/run.sh ./mote .` (`UPDATE=1` rewrites `test/net/host/expected/`), `sh test/net/host/run.sh ./mote . tap`, `./mote sim PROG.mt --target rp2350-riscv --net fd:N\|tap:NAME` |
 | std.net, Mote's own TCP/IP stack (docs/net.md): its tests against the mock device (ARP, IPv4, ICMP, UDP, TCP's state table and timers, DHCP) / its RAM at 16 connections ≤ 30 KB as `mote size`'s `net` line prints it, the echo server over the loopback device and a lossy one on the executor, 5244 malformed frames with no trap and the write hook silent, the stack's code against its budget | `./mote test std/net`, `sh test/net/run.sh ./mote .` (`UPDATE=1` rewrites `test/net/expected/`), `./mote size --driver std/net` |
 | each data stack (proven or checked), its share of `[memory] data` and its growing arrays | `./mote size --stacks FILE` |
 | every data-stack program on the ATmega328P, the RP2040 and the RP2350, write hook on | `test/stacks/run.sh ./mote .` |
@@ -361,6 +362,12 @@ state table and timers, the DHCP client, the handles `TcpListener`,
 `ct_toml_net` in `src/comptime_io.c`, `modules_configure` in
 `src/modreq.c`) and of the `net` line of `mote size` (`print_net`,
 `src/thumb_out.c`), with `test/net/`;
+`docs/sim_net.md` is the spec of `src/sim_net.c` (the simulator's network
+device `netdev`: its registers, receive FIFO and interrupt; its hosts,
+`mote sim --net fd:N` in lockstep with the machine's time and `--net
+tap:NAME` on Linux paced to the wall clock), of `SIM_BLOCKS` (docs/
+manifest.md §30), of the RP2350's `simnet.mt` and `hal.netdev`, and of
+`test/net/netclient.c` and `test/net/host/` with the CI job `net-tap`;
 `docs/deps.md` is the spec of `src/deps.c` (`[deps]`: path and git
 dependencies, `use drivers.x` reaching them first, the git cache, the
 `[[dep]]` entries of `mote.lock`, `--locked`, `mote check --deps`, and

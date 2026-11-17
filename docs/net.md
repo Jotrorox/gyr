@@ -17,8 +17,9 @@ This file is the spec of `std/net/` (the package `net`: `src/`, and
 (`toml_net`, `ct_toml_net` in `src/comptime_io.c`; `modules_configure`
 in `src/modreq.c`) and of the `net` line of `mote size` (`print_net`,
 `src/thumb_out.c`). The simulator's host-backed device (frames to and
-from a host socket or a Linux TAP interface), the C test client and the
-plan's Done line over TAP are a later task, which builds on §4 and §10.
+from a host program on a socket or a Linux TAP interface), its HAL module
+`hal.netdev`, the C test client and the plan's Done line over TAP are
+docs/sim_net.md's, built on §4 and §10 (§13 below).
 
 | module | files | what |
 |---|---|---|
@@ -568,13 +569,8 @@ connections = 16, rx = "536 B", tx = "536 B" }`:
 
 ## 12. For the tasks that build on this
 
-- **The simulator's device and TAP** (the rest of task 62): implement
-  `NetDevice` in a HAL module over the model's registers; `recv` must be
-  cancel-safe (§4). The echo example's `net.run(…)` line is the one that
-  changes. 32 concurrent connections are `connections = 32`, the most
-  the stack has bits for, each served by a task of a `#[pool(dynamic)]`
-  (one waker for all, docs/exec.md §14.9); the fuzz is §10's table,
-  from outside.
+- **The simulator's device and TAP** (the rest of task 62): done,
+  docs/sim_net.md and §13.
 - **`std.http`** (task 63): `read` into and `write_all` from the task's
   buffer; `Ok(0)` is the end of the request stream; `close()` after the
   response (unread request bytes make it a reset: read to the end, or
@@ -584,3 +580,30 @@ connections = 16, rx = "536 B", tx = "536 B" }`:
   (`exec.event.register`/`fire`), as a UART's receive does.
 - A second executor's tasks (docs/exec.md §15) must not use the handles:
   the rings are not locked.
+
+## 13. On the simulator's network device (task 62's harness)
+
+docs/sim_net.md is the spec; what it means for the stack. `hal.netdev`
+implements §4 over the simulator's `netdev` block (a frame copied in one
+poll: `recv` is cancel-safe), so `test/net/host/host.mt` is the echo
+example with `net.run(netdev.open())` and `net.dhcp()`: 32 connections
+(`connections = 32`, rings of 256 B), each served by a task of a
+`#[pool(dynamic, stack = clients)]` (32 static slots and the stack's own
+tasks would pass the full executor's 32 wakers, docs/exec.md §14.9). On
+the RP2350's Hazard3 cores, `test/net/netclient.c` over `mote sim --net
+fd:3` (`test/net/host/run.sh`, in the suite as `net:host`):
+
+| Done line | measured |
+|---|---|
+| ping answered | four echo requests answered with their own bytes |
+| an address from the client's DHCP server | 10.62.0.2 in the fourth ms, the program's log naming it |
+| a TCP echo to 32 concurrent connections | 32 established at once, 1000 bytes each echoed right and in order, all closed both ways |
+| a 60-second fuzz without a trap | 60 s of the machine's time, 6000 frames (one every 10 ms, seed 1; 59 999 at one a ms take 80 s of wall time), no fault, the write hook silent, then a ping and a connection answered |
+| ≤ 30 KB of RAM at 16 connections | 23 457 bytes (`mote size` of `host.mt` with 16 connections of 536 B, RV32) |
+
+What the fuzz shows of the stack, by design: a SYN whose source the fuzz
+changed holds a slot until its SYN,ACK gives up (63 s, §8.3), since
+nobody answers ARP for that address; the log's count of connections in
+use, every 10 s, rises to 20 during the minute. The listener's limit
+bounds it, and the connection after the fuzz finds a slot.
+

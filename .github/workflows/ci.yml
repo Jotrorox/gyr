@@ -132,9 +132,20 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y gdb-multiarch binutils-arm-none-eabi
       - run: ./test/debuggers.sh
 
+  # The simulator's network device on a TAP interface (docs/sim_net.md §7):
+  # the simulated part a station on mote62, test/net/netclient.c's DHCP
+  # server, pings, a TCP echo over 32 connections and 60 s of malformed
+  # frames, paced to the wall clock. /dev/net/tun and sudo are the runner's.
+  net-tap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./build.sh
+      - run: MOTE_TAP_REQUIRED=1 sh test/net/host/run.sh ./mote . tap
+
   ci-finished:
     if: always()
-    needs: [build, build-debug, test, fuzz, fuzz-bytes, coverage, size, fmt, check-speed, lsp-speed, debuggers]
+    needs: [build, build-debug, test, fuzz, fuzz-bytes, coverage, size, fmt, check-speed, lsp-speed, debuggers, net-tap]
     runs-on: ubuntu-latest
     steps:
       - run: |

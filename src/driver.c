@@ -2894,6 +2894,8 @@ static int cmd_sim_cm(const struct opts *o, const char *image, int nmt, const ch
 		}
 		if (rc == 0 && cms_reset(s) != 0)
 			rc = 1;
+		if (rc == 0 && o->net && cms_net_attach(s, o->net) != 0)
+			rc = 1;   /* the network device's host (docs/sim_net.md §3, §4) */
 		if (rc == 0) {
 			cms_set_trace(s, o->trace ? stdout : NULL);
 			if (o->vcd)
@@ -3026,6 +3028,13 @@ int cmd_sim(const struct opts *o)
 			arena_free(&a);
 			return cmd_sim_cm(o, NULL, nmt, script, &tcm, mts);
 		}
+		if (s && o->net) {
+			error_plain("sim: --net is the network device of a Cortex-M or RISC-V part's machine "
+				    "(docs/sim_net.md §4), not the AVR simulator's");
+			arena_free(&a);
+			diag_summary();
+			return EXIT_USAGE;
+		}
 		if (!s) {
 			arena_free(&a);
 			fflush(stdout);
@@ -3066,6 +3075,13 @@ int cmd_sim(const struct opts *o)
 		if (o->manifest) {
 			sim_device_print(stdout, &dev);
 			return EXIT_OK;
+		}
+		if (o->net) {
+			error_plain("sim: --net is the network device of a Cortex-M or RISC-V part's machine "
+				    "(docs/sim_net.md §4), not the AVR simulator's");
+			arena_free(&a);
+			diag_summary();
+			return EXIT_USAGE;
 		}
 		if (hex && ends_with(hex, ".uf2")) {
 			error_plain("sim: %s is a UF2 image, which runs on a Cortex-M part's machine: give "

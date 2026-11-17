@@ -3,9 +3,9 @@
  * connection (keep-alive), every response checked, for a given time;
  * then silence, and each connection timed from its last response to the
  * server's close (the 10-second timeout). One line per event on stdout,
- * in the format of `mote flash --monitor` and of the simulator's run of
- * the same server (test/http/gate/loop.mt), which test/hw/check_http.sh
- * reads:
+ * in the format of `mote flash --monitor` and of test/net/netclient.c -H
+ * against the same server on the simulator (test/http/gate/net.mt), which
+ * test/hw/check_http.sh reads:
  *
  *   TIME info  conn K opened
  *   TIME info  conn K req R GET / 200 BYTES ok
@@ -14,7 +14,7 @@
  *   TIME info  conn K closed by the server after MS ms idle
  *   TIME info  conn K FAIL no connection
  *
- * TIME is seconds since the start, why W as loop.mt numbers it (1 the
+ * TIME is seconds since the start, why W (1 the
  * status, 2 the page's bytes, 3 the JSON, 4 keep-alive refused, 5 the
  * connection lost). POSIX and C11, no library beyond libc, built by
  * http.sh with cc.

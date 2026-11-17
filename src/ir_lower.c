@@ -1897,6 +1897,11 @@ static struct val coerce(struct lower *L, struct val v, struct type *to, span sp
 		unsupported(L, sp, "an immediate of type %s", tys(to));
 	}
 	struct type *vt = rty(L, v.reg);
+	/* A reference where a raw pointer is wanted (an if's arms, a let of
+	 * raw type): the same word, as an extern call's argument is
+	 * (docs/cabi.md §2), never the value it names. */
+	if (to->kind == TY_PTR && is_ref(vt))
+		return vreg(op1(L, IR_CAST, to, v, sp), to);
 	/* References read as their target. */
 	while (is_ref(vt) && !is_ref(to)) {
 		v = vreg(load(L, v.reg, sp), NULL);

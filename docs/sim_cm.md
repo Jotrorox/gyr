@@ -788,6 +788,23 @@ wrote. The report prints the depth below each top per core (`stack core
 that compare them with `mote stack` (task 35: NVIC nesting; task 36: a
 line per core).
 
+**The blob threads' stacks** (Phase 3 task 64, docs/wifi.md §11): the
+blob OS layer runs each of a vendor blob's threads on a stack it takes
+from the `[c] blob_heap` (docs/blob_osi.md §4), below the main stack. A
+run of a program that links a heap is told its range
+(`cms_thread_stacks`, from the link's heap symbol): an sp inside it is a
+thread's, and marks a watermark of its own (`tsp_min`,
+`cms_lowest_thread_sp`) instead of the main stack's, which stays what
+`mote stack`'s bound is checked against; an sp below the heap, or
+anywhere else, is the main stack's as before, so an overrun past the
+heap is still one. The report adds `; the blob threads' stacks in the
+blob heap: lowest sp X, N bytes above the heap's start`. What a thread
+does inside the heap (its stack is the size the blob asked
+`task_create` for) is not checked: an overflow there writes into the
+heap's next block, which neither the watermark nor `mote stack` sees
+(`test/hw/esp32c3/web/web.run.sim` is the golden; counted as one stack,
+that run's threads read 210 928 bytes against a bound of 49 184).
+
 ### 9.6 VCD
 
 docs/sim.md §9.6's writer (`simc_write_vcd`): the machine's pins, and a

@@ -355,7 +355,7 @@ extern const struct cms_periph_ops cms_sha256_ops, cms_trng_ops;   /* sim_accel.
 /* The ESP32-C3's and -C6's blocks (sim_esp.c, docs/sim_esp.md). */
 extern const struct cms_periph_ops cms_plicmx_ops;   /* sim_rv32_irq.c: the ESP32-C6's PLIC MX */
 extern const struct cms_periph_ops cms_espsys_ops, cms_espgpio_ops, cms_espiomux_ops, cms_espuart_ops,
-	cms_espi2c_ops, cms_systimer_ops, cms_usbjtag_ops, cms_espregs_ops;
+	cms_espi2c_ops, cms_systimer_ops, cms_usbjtag_ops, cms_espregs_ops, cms_espradio_ops;
 /* The ESP32-C3's SHA and AES accelerators (sim_esp_accel.c, docs/sim_esp.md
  * §13); a word of SYSTEM's register file (dflt without an espsys block),
  * PERIP_CLK_EN1 and PERIP_RST_EN1 among them; `trng SEED` for an espregs
@@ -447,6 +447,7 @@ enum cms_stop {
 	CMS_STOP_BREAK,
 	CMS_STOP_ERROR,
 	CMS_STOP_BOOTSEL,         /* the boot ROM's reboot into BOOTSEL (docs/sim_rp2.md §2.3) */
+	CMS_STOP_RADIO,           /* a radio's registers, not modelled (docs/sim_esp.md §15) */
 };
 
 /* A simulator for m, powered on, with erased memories (core 0 not yet
@@ -540,6 +541,14 @@ uint32_t cms_resets(const struct cms *s);
 int cms_log_uart(struct cms *s, const char *pin, uint32_t baud);
 uint32_t cms_uart_bytes(const struct cms *s, int u, const uint8_t **bytes, const uint64_t **times);
 uint32_t cms_lowest_msp(const struct cms *s, int core);
+/* The blob OS layer's threads run on stacks in the [c] blob_heap, [lo, hi):
+ * an sp there marks the threads' watermark, not the main stack's
+ * (docs/sim_cm.md §9.5); the lowest such sp (0xFFFFFFFF: none). */
+void cms_thread_stacks(struct cms *s, uint32_t lo, uint32_t hi);
+/* The program touched a radio's registers (block NAME, address ADDR), which
+ * the simulator does not model: the run stops there (docs/sim_esp.md §15). */
+void cms_stop_radio(struct cms *s, const char *name, uint32_t addr);
+uint32_t cms_lowest_thread_sp(const struct cms *s, int core);
 uint32_t cms_lowest_psp(const struct cms *s, int core);
 enum cms_stop cms_stopped(const struct cms *s);
 int cms_asleep_now(const struct cms *s, int core);

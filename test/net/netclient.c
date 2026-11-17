@@ -30,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -520,6 +521,8 @@ static void conn_in(struct conn *c, const uint8_t *t, uint32_t len)
 	}
 }
 
+static int h_tcp_in(const uint8_t *ip, const uint8_t *t, uint32_t len);
+
 static void tcp_in(const uint8_t *ip, const uint8_t *t, uint32_t len)
 {
 	if (len < 20 || (t[12] >> 4) < 5 || (uint32_t)(t[12] >> 4) * 4 > len)
@@ -528,6 +531,8 @@ static void tcp_in(const uint8_t *ip, const uint8_t *t, uint32_t len)
 		bad_from_dev++;
 		return;
 	}
+	if (h_tcp_in(ip, t, len))
+		return;
 	uint32_t dport = get16(t + 2);
 	for (int i = 0; i <= MAX_CONNS; i++) {
 		struct conn *c = &conns[i];
@@ -551,6 +556,257 @@ static void tcp_in(const uint8_t *ip, const uint8_t *t, uint32_t len)
 	}
 	xmit(f, n);
 	resets_sent++;
+}
+
+/* ---- the HTTP client (-H PAGE: the web-server gate, docs/wifi.md §9) ------------------------------- */
+
+/* N connections to port 80, each fetching /temp and / in turn on its one
+ * connection (keep-alive), -r rounds of both, -w ms apart, every response
+ * checked (status 200, no Connection: close, the page byte for byte, the
+ * JSON's shape and a reading from -40 to 125 degrees C); then silence, and
+ * each connection timed from its last response to the server's FIN. Its
+ * lines are test/hw/esp32c3/http_host.c's, "TIME info  conn K …", which
+ * test/hw/check_http.sh reads. */
+
+enum { H_IDLE, H_SYN_SENT, H_EST, H_DONE, H_FAILED };
+
+struct hconn {
+	int state, id, req, peer_fin, ack_due, silent, waiting;   /* waiting: a request not yet answered */
+	uint16_t port;
+	uint32_t iss, snd_una, snd_nxt, snd_max, rcv_nxt, wnd, mss;
+	uint8_t tx[96];
+	uint32_t ntx, tx_base;          /* the request in flight, from sequence number tx_base */
+	uint8_t rx[4096];
+	uint32_t nrx;
+	uint64_t rto_at, next_req, last_resp;
+};
+
+static struct hconn hconns[MAX_CONNS];
+static int http_mode, http_rounds = 2;
+static uint64_t http_pace = 500 * MS;
+static uint8_t page[16384];
+static uint32_t npage;
+
+static void http_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void http_log(const char *fmt, ...)
+{
+	va_list ap;
+	va_start(ap, fmt);
+	printf("%.6f info  ", (double)now / 1e9);
+	vprintf(fmt, ap);
+	fputc('\n', stdout);
+	fflush(stdout);
+	va_end(ap);
+}
+
+static void h_send(struct hconn *c, int flags, uint32_t seq, const uint8_t *d, uint32_t len)
+{
+	uint8_t f[FRAME_MAX];
+	uint32_t n = tcp_frame(f, MY_IP, DEV_IP, c->port, 80, seq, c->rcv_nxt, flags, 4096, d, len,
+			       (flags & SYN) ? 1460 : 0);
+	xmit(f, n);
+	c->ack_due = 0;
+}
+
+static void h_fail(struct hconn *c, int why, int status, uint32_t bytes)
+{
+	http_log("conn %d req %d FAIL path %d status %d bytes %" PRIu32 " why %d", c->id, c->req, c->req % 2, status,
+		 bytes, why);
+	c->state = H_FAILED;
+}
+
+/* {"seq": N, "c": X}: 0 and the reading in hundredths, or -1 */
+static int h_json(const uint8_t *b, uint32_t n, long *seq, long *c100)
+{
+	char s[128], num[32];
+	int used = 0;
+	if (n >= sizeof s)
+		return -1;
+	memcpy(s, b, n);
+	s[n] = 0;
+	if (sscanf(s, "{\"seq\": %ld, \"c\": %31[-0-9.]}%n", seq, num, &used) != 2 || (uint32_t)used != n)
+		return -1;
+	char *dot = strchr(num, '.');
+	long whole = atol(num), frac = 0;
+	if (dot) {
+		char f[3] = {'0', '0', 0};
+		for (int i = 0; i < 2 && dot[1 + i]; i++)
+			f[i] = dot[1 + i];
+		frac = atol(f);
+	}
+	*c100 = whole * 100 + (num[0] == '-' ? -frac : frac);
+	return 0;
+}
+
+/* A whole response in rx: checked and logged (1); 0 while it is not whole. */
+static int h_response(struct hconn *c)
+{
+	uint32_t h = 0;
+	for (uint32_t i = 3; i < c->nrx && !h; i++)
+		if (!memcmp(c->rx + i - 3, "\r\n\r\n", 4))
+			h = i + 1;
+	if (!h)
+		return 0;
+	long clen = -1;
+	int status = 0, close_it = 0;
+	if (c->nrx > 12 && !memcmp(c->rx, "HTTP/1.1 ", 9))
+		status = atoi((const char *)c->rx + 9);
+	for (uint32_t k = 0; k + 1 < h; k++) {
+		if (c->rx[k] != '\n')
+			continue;
+		const char *l = (const char *)c->rx + k + 1;
+		if (!strncasecmp(l, "content-length:", 15))
+			clen = atol(l + 15);
+		else if (!strncasecmp(l, "connection:", 11) && l[12] == 'c')
+			close_it = 1;
+	}
+	if (clen < 0 || c->nrx < h + (uint32_t)clen)
+		return 0;
+	int temp = c->req % 2;
+	const uint8_t *body = c->rx + h;
+	long seq = 0, c100 = 0;
+	int why = status != 200 ? 1 : close_it ? 4
+		: temp ? (h_json(body, (uint32_t)clen, &seq, &c100) || c100 < -4000 || c100 > 12500 ? 3 : 0)
+		: ((uint32_t)clen != npage || memcmp(body, page, npage) ? 2 : 0);
+	if (why) {
+		h_fail(c, why, status, (uint32_t)clen);
+		return 1;
+	}
+	if (temp)
+		http_log("conn %d req %d GET /temp 200 %ld ok seq %ld c100 %ld", c->id, c->req, clen, seq, c100);
+	else
+		http_log("conn %d req %d GET / 200 %ld ok", c->id, c->req, clen);
+	c->last_resp = now;
+	c->nrx = 0;
+	c->waiting = 0;
+	if (c->req == 2 * http_rounds)
+		c->silent = 1;
+	else
+		c->next_req = now + http_pace;
+	return 1;
+}
+
+static int h_out(struct hconn *c, int budget)
+{
+	int used = 0;
+	if (c->state == H_SYN_SENT) {
+		if (c->snd_max == c->iss || now >= c->rto_at) {
+			h_send(c, SYN, c->iss, NULL, 0);
+			c->snd_max = c->iss + 1;
+			c->rto_at = now + RTO;
+			used++;
+		}
+		return used;
+	}
+	if (c->state != H_EST)
+		return 0;
+	if (!c->silent && !c->waiting && c->ntx == 0 && c->snd_una == c->snd_max && now >= c->next_req) {
+		c->req++;
+		c->waiting = 1;
+		c->ntx = (uint32_t)snprintf((char *)c->tx, sizeof c->tx, "GET %s HTTP/1.1\r\nHost: mote.local\r\n\r\n",
+					    c->req % 2 ? "/temp" : "/");
+		c->tx_base = c->snd_nxt;
+	}
+	if (c->snd_una != c->snd_max && now >= c->rto_at) {
+		c->snd_nxt = c->snd_una;   /* go back */
+		c->rto_at = now + RTO;
+	}
+	uint32_t end = c->tx_base + c->ntx;
+	if (c->ntx && c->snd_nxt < end && used < budget && c->snd_nxt - c->snd_una < c->wnd) {
+		uint32_t len = end - c->snd_nxt;
+		if (c->snd_una == c->snd_max)
+			c->rto_at = now + RTO;
+		h_send(c, ACK | PSH, c->snd_nxt, c->tx + (c->snd_nxt - c->tx_base), len);
+		c->snd_nxt += len;
+		if (c->snd_nxt - c->snd_max < 0x80000000u)
+			c->snd_max = c->snd_nxt;
+		used++;
+	}
+	if (c->ack_due && used < budget) {
+		h_send(c, ACK, c->snd_nxt, NULL, 0);
+		used++;
+	}
+	return used;
+}
+
+static void h_in(struct hconn *c, const uint8_t *t, uint32_t len)
+{
+	uint32_t hl = (uint32_t)(t[12] >> 4) * 4;
+	int flags = t[13];
+	uint32_t seq = get32(t + 4), ack = get32(t + 8), dlen = len - hl;
+	if (flags & RST) {
+		if (c->state != H_DONE && c->state != H_FAILED)
+			h_fail(c, 5, 0, 0);
+		return;
+	}
+	if (c->state == H_SYN_SENT) {
+		if ((flags & (SYN | ACK)) != (SYN | ACK) || ack != c->iss + 1)
+			return;
+		c->rcv_nxt = seq + 1;
+		c->snd_una = c->snd_nxt = c->snd_max = c->iss + 1;
+		c->wnd = get16(t + 14);
+		c->mss = 536;
+		c->state = H_EST;
+		c->ack_due = 1;
+		c->next_req = now + http_pace / MAX_CONNS * (uint64_t)c->id;   /* spread over the pace */
+		http_log("conn %d opened", c->id);
+		return;
+	}
+	if (c->state == H_DONE) {
+		if (flags & FIN)
+			h_send(c, ACK, c->snd_nxt, NULL, 0);   /* our last ACK again */
+		return;
+	}
+	if (c->state != H_EST)
+		return;
+	if ((flags & ACK) && ack - c->snd_una - 1 < c->snd_max - c->snd_una) {
+		c->snd_una = ack;
+		if (c->snd_nxt - c->snd_una > 0x80000000u)
+			c->snd_nxt = c->snd_una;
+		c->rto_at = now + RTO;
+		if (c->ntx && c->snd_una == c->tx_base + c->ntx)
+			c->ntx = 0;   /* the request is acknowledged */
+	}
+	if (flags & ACK)
+		c->wnd = get16(t + 14);
+	if (dlen || (flags & FIN))
+		c->ack_due = 1;
+	if (dlen && seq == c->rcv_nxt) {
+		if (c->nrx + dlen > sizeof c->rx) {
+			h_fail(c, 2, 0, c->nrx + dlen);
+			return;
+		}
+		memcpy(c->rx + c->nrx, t + hl, dlen);
+		c->nrx += dlen;
+		c->rcv_nxt += dlen;
+		while (c->state == H_EST && h_response(c))
+			;
+	}
+	if ((flags & FIN) && seq + dlen == c->rcv_nxt && !c->peer_fin) {
+		c->peer_fin = 1;
+		c->rcv_nxt++;
+		if (!c->silent) {
+			h_fail(c, 5, 0, 0);   /* closed before its requests were done */
+			return;
+		}
+		http_log("conn %d closed by the server after %" PRIu64 " ms idle", c->id, (now - c->last_resp) / MS);
+		h_send(c, ACK | FIN, c->snd_nxt, NULL, 0);   /* our side closed too */
+		c->snd_nxt++;
+		c->state = H_DONE;
+	}
+}
+
+static int h_tcp_in(const uint8_t *ip, const uint8_t *t, uint32_t len)
+{
+	if (!http_mode || get16(t) != 80 || get32(ip + 16) != MY_IP)
+		return 0;
+	uint32_t dport = get16(t + 2);
+	for (int i = 0; i < nconns; i++)
+		if (hconns[i].state != H_IDLE && hconns[i].port == dport) {
+			h_in(&hconns[i], t, len);
+			return 1;
+		}
+	return 0;
 }
 
 /* ---- a frame from the device ---------------------------------------------------------------- */
@@ -684,7 +940,7 @@ static uint32_t fuzz_frame(uint8_t *f)
 
 /* ---- the steps ------------------------------------------------------------------------------ */
 
-enum { P_DHCP, P_PING, P_TCP, P_FUZZ, P_AFTER, P_END };
+enum { P_DHCP, P_PING, P_TCP, P_FUZZ, P_AFTER, P_END, P_HTTP };
 static int phase = P_DHCP, failed, all_est;
 static uint64_t phase_start, deadline, fuzz_ns = 60000 * MS, fuzz_frames, last_ping;
 static uint64_t fuzz_period = MS, fuzz_next;
@@ -727,17 +983,48 @@ static void tick(void)
 {
 	if (phase != P_END && phase != P_FUZZ && now >= deadline) {
 		static const char *const what[] = {"no DHCP lease", "pings unanswered", "the TCP echo did not finish",
-						   "", "the stack did not answer after the fuzz"};
+						   "", "the stack did not answer after the fuzz", "", "the HTTP run did not finish"};
 		fail(what[phase]);
 		return;
 	}
 	switch (phase) {
 	case P_DHCP:
-		if (leased && now - phase_start > 0) {
+		if (leased && now - phase_start > 0 && http_mode) {
+			out("http: %d connections to port 80, %d rounds of /temp and / each, %" PRIu64 " ms apart", nconns,
+			    http_rounds, http_pace / MS);
+			next_phase(P_HTTP, (uint64_t)http_rounds * 2 * http_pace + 40000 * MS);
+			for (int i = 0; i < nconns; i++) {
+				struct hconn *c = &hconns[i];
+				memset(c, 0, sizeof *c);
+				c->id = i, c->port = (uint16_t)(42000 + i), c->iss = 0x20000000u + (uint32_t)i * 7919;
+				c->snd_una = c->snd_nxt = c->snd_max = c->iss;
+				c->state = H_SYN_SENT;
+			}
+		} else if (leased && now - phase_start > 0) {
 			next_phase(P_PING, 10000 * MS);
 			pings_sent = 0;
 		}
 		break;
+	case P_HTTP: {
+		int done = 0, budget = PACE;
+		for (int i = 0; i < nconns; i++) {
+			if (hconns[i].state == H_FAILED) {
+				fail("an HTTP response was wrong, or a connection failed");
+				return;
+			}
+			done += hconns[i].state == H_DONE;
+		}
+		if (done == nconns) {
+			out("http: %d connections, every response right, each closed by the server", nconns);
+			phase = P_END;
+			break;
+		}
+		static int hr;
+		for (int k = 0; k < nconns && budget > 0; k++)
+			budget -= h_out(&hconns[(hr + k) % nconns], budget);
+		hr = (hr + 1) % nconns;
+		break;
+	}
 	case P_PING:
 		if (ping_step(1, 4)) {
 			out("ping: 4 of 4 echo requests answered with their own bytes%s", ping_bad ? " (and bad ones)" : "");
@@ -921,7 +1208,8 @@ static void run_tap(void)
 static int usage(void)
 {
 	fputs("usage: netclient [-f SECONDS] [-p MS] [-c N] [-s SEED] fd -- COMMAND...\n"
-	      "       netclient [-f SECONDS] [-p MS] [-c N] [-s SEED] tap NAME\n", stderr);
+	      "       netclient [-f SECONDS] [-p MS] [-c N] [-s SEED] tap NAME\n"
+	      "       netclient -H PAGE [-c N] [-r ROUNDS] [-w MS] fd -- COMMAND...   (the HTTP gate)\n", stderr);
 	return 2;
 }
 
@@ -929,6 +1217,15 @@ int main(int argc, char **argv)
 {
 	int i = 1;
 	for (; i + 1 < argc && argv[i][0] == '-'; i += 2) {
+		if (!strcmp(argv[i], "-H")) {   /* the HTTP mode, with the page / must serve */
+			FILE *pf = fopen(argv[i + 1], "rb");
+			if (!pf)
+				die("cannot open %s", argv[i + 1]);
+			npage = (uint32_t)fread(page, 1, sizeof page, pf);
+			fclose(pf);
+			http_mode = 1;
+			continue;
+		}
 		char *end;
 		unsigned long long v = strtoull(argv[i + 1], &end, 10);
 		if (*end)
@@ -941,6 +1238,10 @@ int main(int argc, char **argv)
 			rng = seed = v;
 		else if (!strcmp(argv[i], "-p") && v >= 1 && v <= 1000)
 			fuzz_period = v * MS;
+		else if (!strcmp(argv[i], "-r") && v >= 1 && v <= 1000)
+			http_rounds = (int)v;
+		else if (!strcmp(argv[i], "-w") && v >= 1 && v <= 60000)
+			http_pace = v * MS;
 		else
 			return usage();
 	}

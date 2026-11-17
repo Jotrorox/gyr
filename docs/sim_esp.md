@@ -537,3 +537,27 @@ mirror, a data value, the record printed, a file that is no ELF, a bad
 up to the stub PHY (docs/blob_osi.md §6.3), and `rom_missing` of
 `test/blob_osi/run.sh` the refusal; `test/rv_corpus.sh c3` runs the
 corpus's projects that call the ROM.
+
+## 15. Where a program needs the radio (`espradio`, Phase 3 task 64)
+
+The C3's radio is not modelled. A block of model `espradio` stands for
+a radio's registers: its first load or store ends the run, a stop of its
+own (`CMS_STOP_RADIO`), reported `stop      radio at PC: NAME's register
+ADDR, which the simulator does not model`, and `expect stop radio` in a
+script; a load reads 0, which no instruction after it sees. It is the
+point where a program needs the radio, as the BLE run's stub PHY is
+(docs/blob_osi.md §6.3), and the run is otherwise clean: the stop is not
+an error and not a fault.
+
+The C3's manifest has one, `WIFI_MAC` at 0x60033000 (20 KB): the Wi-Fi
+MAC's registers, where libpp.a's `hal_*` functions read and write, an
+address range ESP-IDF's `reg_base.h` names no other block for. And
+`EFUSE` at 0x60008800 (512 bytes) is a register file (§9): a blank
+eFuse, every word 0, so the MAC address the layer reads is
+00:00:00:00:00:00 (a board's is what `mote fuse --read` decodes,
+docs/esp.md §14).
+
+`test/hw/esp32c3/web/web.run.sim` runs the web-server gate's program
+until the driver first touches WIFI_MAC (the layer's threads up, the
+driver's task on its stack in the blob heap, 167 calls into the mask
+ROM); `test/rv_corpus.sh c3` runs it too.

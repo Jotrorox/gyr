@@ -142,7 +142,9 @@ program calls gets one small part in the image, its **call stub**
 function and which realigns SP, copies the stacked arguments below it,
 calls the C function through its linked address and restores SP. An
 argument slice of an extern call is built as for any call; a `*T`
-argument from a reference is a `cast` of the same word; a
+argument from a reference is a `cast` of the same word (and so is a
+reference that reaches a raw pointer any other way, an `if`'s arms
+among them: `coerce` in `src/ir_lower.c`, `test/ir/raw_ptr_if.mt`); a
 `#[c_callback]` fn passed for a `fn` parameter is a `fnaddr` (§6).
 
 On RV32, Mote keeps sp as aligned as the psABI wants (16 bytes, 4 on

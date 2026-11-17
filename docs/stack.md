@@ -304,7 +304,9 @@ every program of the suite):
 
 - the watermark (docs/sim.md §9.5) must not pass the bound: an error
   `the stack reached N bytes, more than the bound of M bytes that mote
-  stack computed`;
+  stack computed` (the main stack's: the blob OS layer's threads run on
+  stacks in the `[c] blob_heap`, whose sp the simulator keeps apart,
+  docs/sim_cm.md §9.5);
 - with `--profile` the simulator times every call (docs/sim.md §9.9);
   each part's measured cycles must lie in its `best..worst`, and an
   exact part's must equal it: an error `NAME took LO..HI cycles in the

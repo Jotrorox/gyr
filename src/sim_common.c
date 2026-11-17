@@ -1006,15 +1006,15 @@ static int parse_expect(struct simc_script *sc, struct simc_line *l, span stmt)
 			return -1;
 		x->n = v;
 	} else if (simc_tok_is(l, a, b, "stop")) {
-		static const char *const why[] = {"until", "break", "error", "sleep", "bootsel"};
+		static const char *const why[] = {"until", "break", "error", "sleep", "bootsel", "radio"};
 		uint32_t c, e;
 		int w = -1;
 		if (simc_token(l, 1, &c, &e))
-			for (int k = 0; k < 5; k++)
+			for (int k = 0; k < 6; k++)
 				if (simc_tok_is(l, c, e, why[k]))
 					w = k;
 		if (w < 0) {
-			error_at(stmt, "expect stop break, until, sleep, error or bootsel");
+			error_at(stmt, "expect stop break, until, sleep, error, bootsel or radio");
 			return -1;
 		}
 		if (!(x = simc_new_expect(sc, stmt, SIMC_X_STOP)))
@@ -1283,7 +1283,7 @@ int simc_load_script(struct simc_script *sc, uint32_t file)
 /* ---- after the run ---------------------------------------------------------------- */
 
 static const char *const level_names[3] = {"low", "high", "z"};
-static const char *const stop_names[] = {"until", "break", "error", "sleep", "bootsel"};
+static const char *const stop_names[] = {"until", "break", "error", "sleep", "bootsel", "radio"};
 
 /* An `expect ws2812` after the run (§9.10). */
 static void ws_check(const struct simc_script *sc, const struct simc_expect *x, const char *pin)

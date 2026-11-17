@@ -281,6 +281,21 @@ same code runs over the socket pair on a Mac, where no TAP device exists,
 and over TAP on Linux, with Linux's stack out of the path (the TAP
 interface has no IPv4 address).
 
+**The HTTP mode** (Phase 3 task 64, docs/wifi.md §9): `netclient -H PAGE
+[-c N] [-r ROUNDS] [-w MS] fd -- COMMAND…` leases the address as above,
+then opens N connections to port 80 (from ports 42000..), each fetching
+`/temp` and `/` in turn on its one connection, ROUNDS of both, MS apart
+(spread over the first MS), every response checked as
+`test/hw/esp32c3/http_host.c` checks it (status 200, no `Connection:
+close`, `/` the bytes of PAGE, `/temp` `{"seq": N, "c": X}` with X from
+-40 to 125); then it sends nothing and times each connection from its
+last response to the server's FIN, answers with its own FIN, and ends
+when every connection is closed. Its lines are http.log's (`TIME info
+conn K …`, the clock the `T` records'), which `test/hw/check_http.sh`
+reads; a wrong response or a connection lost fails the run. The other
+steps (ping, the echo, the fuzz) are not run. `test/hw/esp32c3/http.sh
+--dry-run` runs it against `test/http/gate/net.mt`.
+
 **`test/net/host/run.sh MOTE ROOT [fd|tap]`**: builds the client and
 `host.mt` (with `--debug`, so the write hook's side table is loaded),
 runs the client in the mode given (fd by default, in `./test/run.sh` as

@@ -230,17 +230,25 @@ pub const MASK_ROM: MaskRom = MaskRom {
 // `rng` is the offset of RNG_DATA in it. The crypto blocks' `clk` is
 // their bit of SYSTEM_PERIP_CLK_EN1, `rst` the bits of PERIP_RST_EN1 that
 // hold them in reset: AES with the digital signature's, SHA with the
-// digital signature's and the HMAC's (ESP-IDF's periph_ctrl).
-pub const BLOCKS: [Block; 16] = [
+// digital signature's and the HMAC's (ESP-IDF's periph_ctrl). EFUSE is a
+// register file too: it reads 0, a blank eFuse's words (the MAC address
+// 00:00:00:00:00:00; mote fuse reads a board's, docs/esp.md §14). WIFI_MAC
+// is the Wi-Fi MAC's registers, where libpp.a's hal_* functions read and
+// write (an address range reg_base.h names no other block for): espradio,
+// whose first access ends the run, "the program reached the radio"
+// (docs/sim_esp.md §15).
+pub const BLOCKS: [Block; 18] = [
     Block { model: "espuart", name: "UART0", base: 0x60000000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 21 }, Param { key: "unit", value: 0 }, Param { key: "signal", value: 6 }] },
     Block { model: "espgpio", name: "GPIO", base: 0x60004000, size: 0x1000, cost: 1, wait: 0, params: [Param { key: "irq", value: 16 }, Param { key: "pins", value: 22 }] },
     Block { model: "espregs", name: "RTC_CNTL", base: 0x60008000, size: 0x800, cost: 1, wait: 0, params: [Param { key: "reset", value: 0x0 }, Param { key: "reset_mask", value: 0x80000000 }] },
+    Block { model: "espregs", name: "EFUSE", base: 0x60008800, size: 0x200, cost: 1, wait: 0, params: [] },
     Block { model: "espiomux", name: "IO_MUX", base: 0x60009000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "gpio0", value: 0x000C0F0F }, Param { key: "txd", value: 21 }, Param { key: "rxd", value: 20 }] },
     Block { model: "espuart", name: "UART1", base: 0x60010000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 22 }, Param { key: "unit", value: 1 }, Param { key: "signal", value: 9 }] },
     Block { model: "espi2c", name: "I2C0", base: 0x60013000, size: 0x200, cost: 1, wait: 0, params: [Param { key: "irq", value: 29 }, Param { key: "scl", value: 53 }, Param { key: "sda", value: 54 }, Param { key: "hz", value: 40_000_000 }] },
     Block { model: "espregs", name: "TIMG0", base: 0x6001F000, size: 0x100, cost: 1, wait: 0, params: [] },
     Block { model: "espregs", name: "TIMG1", base: 0x60020000, size: 0x100, cost: 1, wait: 0, params: [] },
     Block { model: "systimer", name: "SYSTIMER", base: 0x60023000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 37 }, Param { key: "hz", value: 16_000_000 }] },
+    Block { model: "espradio", name: "WIFI_MAC", base: 0x60033000, size: 0x5000, cost: 1, wait: 0, params: [] },
     Block { model: "espregs", name: "APB_CTRL", base: 0x60026000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "rng", value: 0xB0 }] },
     Block { model: "espaes", name: "AES", base: 0x6003A000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "clk", value: 0x2 }, Param { key: "rst", value: 0x12 }] },
     Block { model: "espsha", name: "SHA", base: 0x6003B000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "clk", value: 0x4 }, Param { key: "rst", value: 0x34 }] },

@@ -2749,6 +2749,12 @@ static int sim_build_thumb(const struct opts *o, const char *const *mts, int nmt
 			}
 			for (uint32_t k = 0; p.c && k < p.c->nfiles; k++)
 				ck->calls_rom |= p.c->files[k].symbols;
+			/* the blob OS layer's threads run on stacks in the [c]
+			 * blob_heap: their sp is not the main stack's (docs/sim_cm.md
+			 * §9.5); one below the heap still is */
+			uint32_t heap_at = 0, heap_n = img->clink ? link_heap_size(img->clink, &heap_at) : 0;
+			if (heap_n && heap_at)
+				cms_thread_stacks(s, heap_at, heap_at + heap_n);
 			if (si->img->xip_miss) {
 				ck->xip = arena_alloc(a, (img->nfns + 1) * sizeof *ck->xip);
 				ck->resident = arena_alloc(a, img->nfns + 1);

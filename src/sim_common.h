@@ -269,7 +269,8 @@ uint32_t simc_uart_bytes(const struct simc_script *sc, int u, const uint8_t **by
 
 /* The expectations after the run, given the simulator's state; each that
  * fails is an error at its line. stop: 0 until, 1 break, 2 error, 3
- * sleep, 4 bootsel (the Cortex-M simulator's boot ROM stand-in). Returns
+ * sleep, 4 bootsel (the Cortex-M simulator's boot ROM stand-in), 5 radio
+ * (a radio's registers, which the simulator does not model). Returns
  * the number that failed. */
 int simc_check(struct simc_script *sc, uint64_t cycles, uint64_t resets, int stop);
 /* The report's uart (and ws2812), mem and expect lines. */

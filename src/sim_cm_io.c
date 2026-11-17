@@ -1045,6 +1045,8 @@ static int stop_kind(const struct cms *s)
 		return 2;
 	case CMS_STOP_BOOTSEL:
 		return 4;
+	case CMS_STOP_RADIO:
+		return 5;
 	default:
 		return cms_asleep_now(s, 0) ? 3 : 0;
 	}
@@ -1083,6 +1085,10 @@ void cms_report(struct cms *s, FILE *out)
 		break;
 	case CMS_STOP_BOOTSEL:
 		fprintf(out, "stop      bootsel%s\n", on);
+		break;
+	case CMS_STOP_RADIO:
+		fprintf(out, "stop      radio at 0x%08" PRIx32 "%s: %s's register 0x%08" PRIx32 ", which the "
+			"simulator does not model\n", s->stop_pc, on, s->radio_name, s->radio_addr);
 		break;
 	default:
 		if (cms_asleep_now(s, 0))
@@ -1134,6 +1140,9 @@ void cms_report(struct cms *s, FILE *out)
 				fprintf(out, ", PSP %" PRIu32 " bytes (lowest 0x%08" PRIx32 ", from 0x%08" PRIx32 ")",
 					c->psp_top - c->psp_min, c->psp_min, c->psp_top);
 		}
+		if (c->tsp_min != 0xFFFFFFFFu)
+			fprintf(out, "; the blob threads' stacks in the blob heap: lowest sp 0x%08" PRIx32
+				", %" PRIu32 " bytes above the heap's start", c->tsp_min, c->tsp_min - c->tstk_lo);
 		fputc('\n', out);
 	}
 	for (int k = 0; k < s->m.ncores; k++) {

@@ -19,11 +19,13 @@
 #   3. check_http.sh checks the log; the exit status is its.
 #
 # --dry-run, what the suite runs (no board, no radio):
-#   1. web.mt's and test/http/gate/loop.mt's serve lines are the same,
+#   1. web.mt's and test/http/gate/net.mt's serve lines are the same,
 #      and so are their pages;
-#   2. loop.mt (the same server with 64 clients over std.net's loopback)
-#      runs on the C3's simulator, its log decoded as the monitor decodes
-#      the board's, and check_http.sh checks it (-m 1: its two rounds);
+#   2. net.mt (the same server alone, its address by DHCP) runs on the
+#      C3's simulator on the simulator's network device (docs/sim_net.md
+#      §8), test/net/netclient.c -H the other station: 64 connections over
+#      the device, two rounds of both paths each, then the silence; its
+#      lines are http.log's, and check_http.sh checks them (-m 1);
 #   3. http_host builds with the compiler's warnings, runs against its own
 #      stand-in for the board on 127.0.0.1 (the same page, the JSON,
 #      keep-alive, ten seconds), and check_http.sh checks that log;
@@ -71,11 +73,11 @@ bad() { echo "FAIL  $*"; fail=1; }
 
 # the two programs serve with the same lines, the same page
 sed -n '/^\/\/ ---- serve:/,/^\/\/ ---- end serve/p' "$web/web.mt" >"$tmp/a"
-sed -n '/^\/\/ ---- serve:/,/^\/\/ ---- end serve/p' "$gate/loop.mt" >"$tmp/b"
+sed -n '/^\/\/ ---- serve:/,/^\/\/ ---- end serve/p' "$gate/net.mt" >"$tmp/b"
 if [ -s "$tmp/a" ] && cmp -s "$tmp/a" "$tmp/b"; then
-	ok "web.mt and test/http/gate/loop.mt serve with the same $(wc -l <"$tmp/a" | tr -d ' ') lines"
+	ok "web.mt and test/http/gate/net.mt serve with the same $(wc -l <"$tmp/a" | tr -d ' ') lines"
 else
-	bad "the serve lines of web.mt and test/http/gate/loop.mt differ"
+	bad "the serve lines of web.mt and test/http/gate/net.mt differ"
 	diff "$tmp/a" "$tmp/b" | head -n 20
 fi
 if cmp -s "$web/index.html" "$gate/index.html"; then
@@ -94,19 +96,27 @@ else
 fi
 
 if [ $dry = 1 ]; then
-	# the same server and 64 clients on the C3's simulator
-	printf 'until 20s\ni2c GPIO5 GPIO6\nsht40 0x44 25 50\n' >"$tmp/gate.sim"
-	if (cd "$gate" && bounded 900 "$mote" sim loop.mt "$tmp/gate.sim" --log "$tmp/sim.log") \
-		>"$tmp/sim.out" 2>&1; then
-		if sh "$root/test/hw/check_http.sh" -n 64 -m 1 "$tmp/sim.log" >"$tmp/check" 2>&1; then
-			ok "the simulator: $(head -n 1 "$tmp/check")"
-		else
-			bad "the simulator's log"
-			cat "$tmp/check"
-		fi
+	# the same server on the C3's simulator, 64 connections over its
+	# network device from netclient's own TCP
+	nc=$tmp/netclient
+	if ! ${CC:-cc} -std=c11 -Wall -Wextra -Wpedantic -Werror -Wshadow -Wstrict-prototypes \
+		-Wmissing-prototypes -Wformat=2 -Wvla -O2 -o "$nc" "$root/test/net/netclient.c"; then
+		bad "test/net/netclient.c does not build"
+		exit 1
+	fi
+	printf 'i2c GPIO5 GPIO6\nsht40 0x44 25 50\n' >"$tmp/gate.sim"
+	(cd "$gate" && bounded 900 "$nc" -H index.html -c 64 -r 2 -w 500 fd -- \
+		"$mote" sim net.mt "$tmp/gate.sim" --net fd:3) >"$tmp/sim.out" 2>&1
+	grep ' info  conn ' "$tmp/sim.out" >"$tmp/sim.log"
+	if ! grep -q '^client ok$' "$tmp/sim.out" || grep -q '^fault\|write hook\|error:' "$tmp/sim.out" ||
+		! grep -q '^stop      until$' "$tmp/sim.out"; then
+		bad "netclient -H against test/http/gate/net.mt on the simulator's network device"
+		grep -v ' info  conn \|^  rom' "$tmp/sim.out" | tail -n 20
+	elif sh "$root/test/hw/check_http.sh" -n 64 -m 1 "$tmp/sim.log" >"$tmp/check" 2>&1; then
+		ok "the simulator's network device: $(head -n 1 "$tmp/check")"
 	else
-		bad "mote sim test/http/gate/loop.mt"
-		tail -n 20 "$tmp/sim.out"
+		bad "the simulator's log"
+		cat "$tmp/check"
 	fi
 	# the client against its stand-in for the board
 	"$host" serve 0 "$web/index.html" 30 >"$tmp/port" 2>&1 &

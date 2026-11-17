@@ -85,6 +85,10 @@ struct cm_core {
 	uint64_t st_t;
 	/* the watermark (§9.5) */
 	uint32_t msp_top, msp_min, psp_top, psp_min;
+	/* the blob threads' stacks (§9.5): an sp in [tstk_lo, tstk_hi) is a
+	 * thread's of the blob OS layer, in the [c] blob_heap, and leaves the
+	 * main stack's watermark alone; tsp_min the lowest of them */
+	uint32_t tstk_lo, tstk_hi, tsp_min;
 	/* the report's counts */
 	uint64_t taken, tails;
 	unsigned depth, max_depth;
@@ -105,6 +109,23 @@ struct cm_core {
 	int extra;                /* cycles the instruction adds beyond cm_cycles: a divide, a lazy save */
 	int16_t itc;              /* the running instruction's IT condition (-1: none), for the trace */
 };
+
+/* An sp in the blob threads' stacks (§9.5). */
+static inline int cms_in_threads(const struct cm_core *c, uint32_t v)
+{
+	return v >= c->tstk_lo && v < c->tstk_hi;
+}
+
+/* The watermark of the main stack, or of the threads' when sp is theirs. */
+static inline void cms_mark_msp(struct cm_core *c, uint32_t v)
+{
+	if (cms_in_threads(c, v)) {
+		if (v < c->tsp_min)
+			c->tsp_min = v;
+	} else if (v < c->msp_min) {
+		c->msp_min = v;
+	}
+}
 
 /* What an RV32 core has beyond a struct cm_core's id, state, pc, time,
  * cycle counts, trap counts (taken, depth), reservation (excl) and
@@ -170,6 +191,9 @@ struct cms {
 	struct rv_core rvc[CM_MAX_CORES];
 	uint64_t now;
 	enum cms_stop stop;
+	/* CMS_STOP_RADIO: the radio's block and the address touched */
+	char radio_name[24];
+	uint32_t radio_addr;
 	uint32_t stop_pc;
 	uint8_t stop_core;
 	struct simc_host host;

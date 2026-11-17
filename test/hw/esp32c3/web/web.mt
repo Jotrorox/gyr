@@ -30,7 +30,7 @@ struct Sample {
 
 static latest: Watch<Sample> = Watch.new()
 
-// ---- serve: the same lines in web/web.mt and test/http/gate/loop.mt (http.sh checks)
+// ---- serve: the same lines in web/web.mt and test/http/gate/net.mt (http.sh checks)
 #[pool(dynamic, stack = conns)]
 async fn serve(var conn: net.TcpStream) {
     var buf: [u8; ..384] = []

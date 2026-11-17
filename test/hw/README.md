@@ -511,9 +511,9 @@ for ten minutes against that address and writes `esp32c3/http.log`,
 which `check_http.sh` checks. Commit the log.
 
 **Not run on a board yet**: no board was attached. `http.sh --dry-run`
-(in the suite) runs the same server with 64 clients on the C3's
-simulator over std.net's loopback device, and the client against its
-own stand-in, each log checked by `check_http.sh`.
+(in the suite) runs the same server on the C3's simulator on its network
+device with 64 connections from `test/net/netclient.c -H`, and the
+client against its own stand-in, each log checked by `check_http.sh`.
 
 ## Self-tests over USB alone (`selftest.sh`)
 

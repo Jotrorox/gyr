@@ -23,11 +23,11 @@ static void wr(struct cms *s, struct cm_core *c, unsigned rd, uint32_t v)
 		return;
 	rvc(s, c)->x[rd] = v;
 	if (rd == 2) {
-		/* sp: the top is the first value it is given, or a higher one */
-		if (c->msp_top == 0xFFFFFFFFu || v > c->msp_top)
+		/* sp: the top is the first value it is given, or a higher one; a
+		 * blob thread's sp marks the threads' watermark instead (§9.5) */
+		if (!cms_in_threads(c, v) && (c->msp_top == 0xFFFFFFFFu || v > c->msp_top))
 			c->msp_top = v;
-		if (v < c->msp_min)
-			c->msp_min = v;
+		cms_mark_msp(c, v);
 	}
 }
 

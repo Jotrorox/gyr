@@ -102,6 +102,30 @@ const struct cms_periph_ops cms_espregs_ops = {
 	.read = regs_read, .write = regs_write, .report = regs_report,
 };
 
+/* ---- espradio: a radio's registers, which the simulator does not model (§15) ---------------- */
+
+/* The first access ends the run with CMS_STOP_RADIO: the point where a
+ * program needs the radio, as the BLE run's stub PHY is (docs/blob_osi.md
+ * §6.3). A load reads 0, which no instruction after it sees. */
+static int radio_read(struct cms_periph *p, uint32_t off, unsigned size, uint32_t *v)
+{
+	(void)size;
+	*v = 0;
+	cms_stop_radio(p->s, p->cfg->name, p->cfg->base + off);
+	return 0;
+}
+
+static int radio_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t v)
+{
+	(void)size, (void)v;
+	cms_stop_radio(p->s, p->cfg->name, p->cfg->base + off);
+	return 0;
+}
+
+const struct cms_periph_ops cms_espradio_ops = {
+	.kind = "espradio", .state = 1, .read = radio_read, .write = radio_write,
+};
+
 /* `trng SEED` on a machine whose random number register is an espregs
  * block's (§13.3): 0, or -1 when it has none. */
 int cms_esp_rng_seed(struct cms *s, uint64_t seed)

@@ -1,8 +1,9 @@
-# test/http/gate (docs/wifi.md §9): the web-server gate's server and 64
-# clients in one program on the ESP32-C3's simulator, over std.net's
-# loopback device in place of the Wi-Fi driver: the same serve lines as
+# test/http/gate (docs/wifi.md §9): the web-server gate's server alone on
+# the ESP32-C3's simulator, on the simulator's network device in place of
+# the Wi-Fi driver (docs/sim_net.md §8): the same serve lines as
 # test/hw/esp32c3/web/web.mt (test/hw/esp32c3/http.sh checks), the page
-# the same file, the log in http.log's format for check_http.sh.
+# the same file, the board's 64 connections; test/net/netclient.c -H is the
+# other station, its log in http.log's format for check_http.sh.
 [project]
 name = "http_gate"
 
@@ -12,10 +13,8 @@ device = "esp32c3"
 [std]
 exec = "full"
 
-# both ends of the 64 connections are slots of the one table; smaller
-# rings than the board's, so that 128 fit beside the two pools
 [memory]
-net = { connections = 128, rx = "256 B", tx = "256 B" }
+net = { connections = 64, rx = "536 B", tx = "536 B" }
 stacks = { conns = "64512 B" }
 
 [build]

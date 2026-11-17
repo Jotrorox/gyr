@@ -102,8 +102,7 @@ static void set_sp(struct cm_core *c, uint32_t v)
 			c->psp_min = v;
 	} else {
 		c->msp = v;
-		if (v < c->msp_min)
-			c->msp_min = v;
+		cms_mark_msp(c, v);
 	}
 }
 
@@ -1686,10 +1685,9 @@ static void msr(struct cms *s, struct cm_core *c, unsigned sysm, uint32_t v)
 	switch (sysm) {
 	case 8:
 		c->msp = v & ~3u;
-		if (c->msp > c->msp_top || c->msp_top == 0xFFFFFFFFu)
+		if (!cms_in_threads(c, c->msp) && (c->msp > c->msp_top || c->msp_top == 0xFFFFFFFFu))
 			c->msp_top = c->msp;
-		if (c->msp < c->msp_min)
-			c->msp_min = c->msp;
+		cms_mark_msp(c, c->msp);
 		break;
 	case 9:
 		c->psp = v & ~3u;
@@ -2497,11 +2495,13 @@ static void core_reset(struct cms *s, struct cm_core *c, int id)
 	uint64_t t = c->t, cycles = c->cycles, sl = c->asleep, taken = c->taken, tails = c->tails;
 	unsigned md = c->max_depth;
 	uint32_t mt = c->msp_top, mm = c->msp_min, pt = c->psp_top, pm = c->psp_min;
+	uint32_t tl = c->tstk_lo, th = c->tstk_hi, tm = c->tsp_min;
 	memset(c, 0, sizeof *c);
 	c->id = (uint8_t)id;
 	c->t = t, c->cycles = cycles, c->asleep = sl, c->taken = taken, c->tails = tails;
 	c->max_depth = md;
 	c->msp_top = mt, c->msp_min = mm, c->psp_top = pt, c->psp_min = pm;
+	c->tstk_lo = tl, c->tstk_hi = th, c->tsp_min = tm;
 	c->st_t = t;
 	c->vtor = s->m.boot;
 	c->state = CS_HELD;
@@ -2910,7 +2910,8 @@ struct cms *cms_new(arena *a, const struct cm_machine *m)
 		}
 	for (int k = 0; k < m->ncores; k++) {
 		struct cm_core *c = &s->core[k];
-		c->msp_top = c->msp_min = c->psp_top = c->psp_min = 0xFFFFFFFFu;
+		c->msp_top = c->msp_min = c->psp_top = c->psp_min = c->tsp_min = 0xFFFFFFFFu;
+		c->tstk_lo = c->tstk_hi = 0;
 		core_reset(s, c, k);
 	}
 	for (int p = 0; p < CM_MAX_PINS; p++)
@@ -3147,6 +3148,28 @@ uint64_t cms_time(const struct cms *s) { return s->now; }
 uint64_t cms_exceptions(const struct cms *s, int core) { return s->core[core].taken; }
 uint64_t cms_tailchains(const struct cms *s, int core) { return s->core[core].tails; }
 uint32_t cms_lowest_msp(const struct cms *s, int core) { return s->core[core].msp_min; }
+
+void cms_thread_stacks(struct cms *s, uint32_t lo, uint32_t hi)
+{
+	for (int k = 0; k < CM_MAX_CORES; k++) {
+		s->core[k].tstk_lo = lo;
+		s->core[k].tstk_hi = hi;
+	}
+}
+
+uint32_t cms_lowest_thread_sp(const struct cms *s, int core) { return s->core[core].tsp_min; }
+
+void cms_stop_radio(struct cms *s, const char *name, uint32_t addr)
+{
+	if (s->stop != CMS_RUNNING)
+		return;
+	struct cm_core *c = cur_core(s);
+	s->stop = CMS_STOP_RADIO;
+	s->stop_pc = c->ipc;
+	s->stop_core = c->id;
+	s->radio_addr = addr;
+	snprintf(s->radio_name, sizeof s->radio_name, "%s", name);
+}
 uint32_t cms_lowest_psp(const struct cms *s, int core) { return s->core[core].psp_min; }
 enum cms_stop cms_stopped(const struct cms *s) { return s->stop; }
 int cms_asleep_now(const struct cms *s, int core) { return asleep(&s->core[core]); }

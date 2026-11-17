@@ -409,16 +409,20 @@ default), and one close by the server within 9.5 to 11.5 s.
 
 `http.sh --dry-run`, in the suite as `wifi:http`:
 
-1. the serve lines of `web.mt` and `test/http/gate/loop.mt` (between the
+1. the serve lines of `web.mt` and `test/http/gate/net.mt` (between the
    `// ---- serve` markers) are the same, and so are their pages;
-2. `test/http/gate/loop.mt` runs on the C3's simulator: the same server
-   and 64 client connections (16 tasks of four, two rounds of both paths
-   half a second apart: more rounds cost the sanitizer build's suite
-   minutes) over std.net's loopback device in place of the
-   radio (task 62b's simulator device had not landed), the SHT40 the
-   script's mock at 25 °C; its log, decoded as the monitor decodes the
-   board's, checked with `-m 1`: 256 responses, 64 closes after 9.93 to
-   10.01 s;
+2. `test/http/gate/net.mt`, the same server alone with the board's
+   `[memory] net` (64 connections of 536 B), runs on the C3's simulator on
+   the simulator's network device (task 62b, docs/sim_net.md §8) in place
+   of the radio: its address by DHCP from `test/net/netclient.c -H`, the
+   other station, which then opens 64 connections over the device with
+   its own TCP and makes `http_host`'s requests and checks (two rounds of
+   both paths half a second apart, then the silence), its lines http.log's
+   (docs/sim_net.md §7); the SHT40 the script's mock at 25 °C; `client
+   ok`, no fault, `stop until`, and `check_http.sh -m 1` on the lines: 256
+   responses, 64 closes after 9.997 to 10.000 s. About 6 s of wall time
+   (the loopback run it replaces, server and clients in one image, took
+   13 s and 7 minutes under the sanitizers);
 3. `http_host run` against `http_host serve`, 64 connections for 5 s,
    checked: the client's own path;
 4. the board run's steps printed.
@@ -432,7 +436,9 @@ default), and one close by the server within 9.5 to 11.5 s.
 - `mote test std/wpa`, `mote test std/hal/arch/riscv/esp_wifi` (in `mote
   test std`).
 - Golden cases: `test/hw/esp32c3/web/web.mt` (`mote size`: the four lines,
-  the link with nothing undefined), `test/http/gate/loop.mt` (`mote size
+  the link with nothing undefined), `web.run.sim` (the program on the C3's
+  simulator up to the radio, its main stack within `mote stack`'s bound
+  and the blob threads' stacks in the heap apart, docs/sim_cm.md §9.5), `test/http/gate/net.mt` (`mote size
   --tasks`: 64 instances of serve in the pinned stack).
 - What this task fixed on the way, each with what catches it:
   `pass_mono` roots the callbacks C calls once only an instance's extern
@@ -442,6 +448,12 @@ default), and one close by the server within 9.5 to 11.5 s.
   (`src/stack.c`): `web.mt`; std.net's `TcpStream.write` writes all of the
   data, std.stream's contract that std.http relies on (until now a
   response longer than the send ring was cut): `test/http/gate/`;
+  a reference given for a raw pointer through an `if`'s arms was lowered
+  as a load of what it names, so `join` handed the C half a byte for the
+  passphrase's address (the debug build's verifier refuses it):
+  `test/ir/raw_ptr_if.mt`; the simulator kept the blob threads' sp out of
+  the main stack's watermark and stops at the radio (`espradio`), with
+  the C3's eFuse a blank register file: `web.run.sim`;
   std.net's table takes up to 128 connections (`NET_MAX_CONNECTIONS`):
   `test/net/cfg_keys`; the C3 simulator's console keeps 65 536 bytes
   (`J_LOG`): the gate's log; `mote link` takes 160 options
@@ -458,9 +470,13 @@ default), and one close by the server within 9.5 to 11.5 s.
   and the supplicant's hooks are written from ESP-IDF v5.4.1's sources
   and headers and checked against their layouts and MD5s, not against the
   silicon.
-- **The simulator's init.** The C3's machine has no mask ROM
-  (docs/blob_osi.md §9), so the driver cannot start in the simulator; the
-  suite's run replaces the radio by std.net's loopback.
+- **The simulator's init.** With task 60b's mask ROM loaded, the gate's
+  program runs on the C3's machine (`web.run.sim`) until libpp.a first
+  touches the Wi-Fi MAC's registers, which the simulator does not model
+  (`espradio`, docs/sim_esp.md §15): the layer's threads, the API thread,
+  `esp_wifi_init_internal` up to the MAC. No frame goes over the air in
+  the simulator; the suite's server run is on the simulator's network
+  device (§9).
 - **12 KB of Mote code** (§8): 80 128.
 - **The supplicant** checks no message 3 RSN element against the beacon's
   (a downgrade an active attacker could try), offers CCMP only (no TKIP

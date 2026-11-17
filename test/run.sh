@@ -144,6 +144,7 @@ if [ $# -eq 0 ]; then
 	# check_beacon.sh against the committed ten-minute log, and the
 	# checker's refusals.
 	run esp32c3:beacon env MOTE="$OUT/mote" sh "$root/test/hw/esp32c3/beacon.sh" --dry-run
+	run esp32c3:beacon_sleep env MOTE="$OUT/mote" sh "$root/test/hw/esp32c3/beacon.sh" --sleep --dry-run
 	# mote build --lib on both parts: the archive, the header, the relink, Mote
 	# calling the library, the C program on the simulator (docs/export.md §8).
 	run export sh "$root/test/export/run.sh" "$OUT/mote" "$root"

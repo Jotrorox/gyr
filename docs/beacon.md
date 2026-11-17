@@ -6,7 +6,7 @@ Espressif's BLE controller and also written COBS-framed over the
 USB-Serial-JTAG port; `mote size` with Mote's bytes beside the blob and
 the blob on its own line; a ten-minute `--monitor` log checked by a
 script; then the deep-sleep variant. This file is the spec of the
-beacon's project `test/hw/esp32c3/beacon/`, of `test/hw/esp32c3/beacon.sh`
+beacon's projects `test/hw/esp32c3/beacon/` and `beacon_sleep/`, of `test/hw/esp32c3/beacon.sh`
 and `check_beacon.sh`, and of the parts of other specs the task added:
 `mote size`'s `mote code` line (docs/link.md §8.1), frames in the
 decoder of `mote sim` and `mote flash --monitor` (docs/fmt.md §6.1), and
@@ -25,6 +25,8 @@ drivers.ble's `init` and `set_payload` (docs/blob_osi.md §7).
 | `test/hw/esp32c3/beacon.sh` | the board run, and `--dry-run` (§6) |
 | `test/hw/esp32c3/check_beacon.sh` | the log's check (§5) |
 | `test/hw/esp32c3/beacon.sim.log` | the simulator's ten-minute log, checked by `check_beacon.sh` |
+| `test/hw/esp32c3/beacon_sleep/` | the deep-sleep variant: `src/main.mt`, `src/wake/wake.mt`, `sim.mt`, `sim.run.sim` (§7) |
+| `test/hw/esp32c3/beacon_sleep.sim.log` | its simulator's ten-minute log, 19 wakes |
 
 ## 2. The program
 
@@ -182,32 +184,59 @@ frame cases; `mote test std/drivers/ble` (`init_then_set_payload`).
 
 ## 7. The deep-sleep variant
 
-Not written yet: it needs task 59 (`power.sleep(Mode.DeepSleep, …)`
-typed `never` on the C3, `power.wake_cause()`, statics in `rtc_sram`,
-the simulator's deep-sleep model), which is not in `main` at the commit
-this task was built on (600a818). What it will be, within this spec:
+`test/hw/esp32c3/beacon_sleep/` (a project of its own, naming the same
+`common` and the same controller, bootloader and flash keys) is the
+plan's "sample, advertise for a few seconds, DeepSleep with the sequence
+number in rtc_sram, wake on the RTC timer, repeat", on task 59's
+`hal.power` (docs/power.md):
 
-- `beacon/src/` gains a second program (a project of its own beside
-  `beacon/`, `beacon_sleep/`, naming the same `common` and `sample`'s
-  module): at each boot, read the SHT40, `init` and `set_payload` the
-  Sample with `seq` from a static in `rtc_sram`, write its frame, advertise
-  for 3 s, increment `seq`, `power.sleep(Mode.DeepSleep, wake_on =
-  [rtc_timer(30.s())])`;
-- its log is checked by `check_beacon.sh -s -p 33` (a frame per wake,
-  `seq` in order across the resets: the number that survived);
-- the board run takes `-c "N uA"`, the sleep current a person measured
-  once by hand in series with the board's supply, and writes it as the
-  log's `# sleep current:` header line; without it the line says `not
-  measured`, which `check_beacon.sh -s` refuses on a board log;
-- `--dry-run` runs it on the simulator's deep-sleep model for ten wake
-  cycles.
+    static var SEQ: u16 in rtc_sram = 0
+
+    async fn main() -> never {
+        let _ = spawn osi.run()
+        … the bus, the sensor, the console, ble.init as in §2 …
+        await once(&mut sensor, &mut adv, &mut log, SEQ)
+        SEQ +%= 1
+        power.wake_after(30.s())
+        power.sleep(Mode.DeepSleep, wake_on = [RTC_CORE])   // never: the wake is a reset
+    }
+
+`src/wake/wake.mt`'s `once` reads the SHT40, `set_payload`s the Sample
+with `seq`, writes its frame, advertises for `ADVERTISE_MS` (3 s) and
+stops. `SEQ` is a kept static: the startup sets it to 0 at a cold boot
+and leaves it at a wake (docs/power.md §3, §4), so the frames' sequence
+numbers count on across the resets, and `mote check` gives no warning
+for it (docs/power.md §5). `sim.mt` is the same program with §4's stub
+controller; on the simulator's deep-sleep model (docs/sim_esp.md §15)
+the core powers down at each sleep, the RTC timer wakes it 30 s later
+(RC_SLOW at its nominal 136 kHz), and it boots again with `SEQ` kept: a
+frame every 33.010 s, the core off 90 % of the time
+(`beacon_sleep/sim.run.sim`, three wakes).
+
+`beacon.sh --sleep` does for it what §6 says for the beacon (its size is
+printed, not gated; `bench/gates.txt`'s line is the always-on beacon's):
+the board run writes `test/hw/esp32c3/beacon_sleep.board.log` with the
+header line `# sleep current: CURRENT` from `-c CURRENT`, the current a
+person measured once by hand in series with the board's supply (`not
+measured` without it, which `check_beacon.sh -s` refuses on a board
+log), checked with `check_beacon.sh -s -p 33`; `--dry-run` runs `sim.mt`
+for 140 s (five wakes), checks it, compares its frames with the committed
+ten-minute simulator log `test/hw/esp32c3/beacon_sleep.sim.log` (19
+wakes, seq 0..18; its header says the current was not measured), checks
+that log, and that a lost wake's frame is refused. The suite runs it as
+`esp32c3:beacon_sleep`.
 
 ## 8. What is open
 
 - **The board logs.** The ten-minute always-on log of a SuperMini with an
   SHT40 on GPIO6/GPIO7 (`test/hw/esp32c3/beacon.sh`, then committed as
-  `beacon.board.log`), and the deep-sleep variant's with its current. No
-  board is attached here; no log has been written for one.
-- **The sleep current**, measured by hand: not measured.
-- **The deep-sleep variant** (§7): task 59.
+  `beacon.board.log`), and the deep-sleep variant's
+  (`beacon.sh --sleep -c CURRENT`, `beacon_sleep.board.log`). No board is
+  attached here; no board log has been written.
+- **The sleep current**, measured by hand: not measured (no number is
+  given anywhere in the tree).
+- **The deep sleep on a board**: task 59's C3 sequence has not run on a
+  SuperMini either (docs/power.md §2); the slow clock is taken at its
+  nominal frequency, so a board's period is within a few per cent of
+  33 s, inside `check_beacon.sh`'s 10 %.
 - **The 6 KB line** (§3): not met, 18 458 bytes.

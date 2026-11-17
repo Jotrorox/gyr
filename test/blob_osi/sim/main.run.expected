@@ -1,5 +1,5 @@
 stop      until (asleep, wfi)
-time      3200000 cycles (20.000 ms), 200512 executed, 2924383 asleep (18.277 ms)
+time      3200000 cycles (20.000 ms), 200372 executed, 2924323 asleep (18.277 ms)
 maskrom   esp32c3_rev3_rom.elf: 32 sections, 393802 bytes; 35 calls into it, 3313 instructions executed there
   rom     r_sdk_config_get_opts            0x40001578 (jump table) 17
   rom     memcpy                           0x40000358 (jump table) 5
@@ -13,12 +13,12 @@ maskrom   esp32c3_rev3_rom.elf: 32 sections, 393802 bytes; 35 calls into it, 331
   rom     r_ble_util_buf_env_init          0x40002ea0              1
   rom     r_sdk_config_set_hl_derived_opts 0x40001584 (jump table) 1
   rom     r_sdk_config_set_opts            0x40001588 (jump table) 1
-stack     core 0: 848 bytes (lowest sp 0x3fcde3b0)
+stack     core 0: 832 bytes (lowest sp 0x3fcde3c0)
 GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
 SYSTIMER  unit 0 at 320000, 0 alarms
 USB_DEVICE tx "\x01\x00\x02\x00\x05\x00\x00\x10\x00\x00HX\x00\x00" (14 bytes), rx 0 bytes
 SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
-log       0.000950 info  ble: starting the controller
-log       0.001634 info  ble: no radio (the stub PHY)
-log       0.001636 info  ble: heap 4096 bytes used, 22600 at most
+log       0.000954 info  ble: starting the controller
+log       0.001638 info  ble: no radio (the stub PHY)
+log       0.001640 info  ble: heap 4096 bytes used, 22600 at most
 --- exit 0

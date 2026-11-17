@@ -1,0 +1,7 @@
+stack of main: 48 bytes
+      0  __reset         no frame
+      0  main            no frame
+     48  climb ×3       recursive: 3 × 16 bytes (each activation's frame and the stack arguments it pushes)
+worst case 48 bytes: main (no interrupts)
+stack from 0x20041f70 down to 0x20041f40; its guard ends at 0x20000040, 270080 bytes spare
+--- exit 0

@@ -1,0 +1,4 @@
+--- stderr
+mote: error: [security] mpu = "guard": the layout needs 9 PMP entries and the rv32full has 8 (PROTECT.regions): guard: main stack 1, guard: data stack 0 1, guard: data stack 1 1, guard: data stack 2 1, .ramtext 2, flash 1, ram 1, peripherals 1; a row that is not an aligned power of two takes one per aligned power of two in it (the unit has no TOR), so fewer data stacks or no #[ram] code makes it fit
+1 error generated.
+--- exit 1

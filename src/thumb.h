@@ -30,6 +30,7 @@ struct stack_info;
 struct link;
 struct guard_table;
 struct guard_pmsav8;
+struct guard_pmp;
 
 #define THUMB_MAX_FRAME (1u << 20)    /* bytes of one frame */
 #define THUMB_MAX_MI (1u << 20)       /* machine instructions of one function */
@@ -199,6 +200,7 @@ struct thumb_image {
 	 * of __mpu, __guard and the startup's calls of __mpu. */
 	struct guard_table *guard;
 	struct guard_pmsav8 *guard_mpu;
+	struct guard_pmp *guard_pmp;   /* an RV32 image's PMP entries instead (docs/security.md §10) */
 	/* The second-stage loader (docs/thumb.md §2): the manifest's BOOT2
 	 * bytes at boot2_at (DEVICE.flash.start), the flash from their end to
 	 * base 0xFF; boot2_size 0 when the image has none (an image for the

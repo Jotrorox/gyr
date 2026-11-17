@@ -1,0 +1,12 @@
+# Memory-protection guards on RISC-V (docs/security.md §10) on rv32noa,
+# the RV32 test part in the shape of the ESP32-C3's core: a PMP of sixteen
+# entries with a granule of 4 bytes, TOR, NA4 and NAPOT, and an mtval that
+# holds an access fault's address.
+[project]
+name = "security-rv32noa"
+
+[target]
+device = "rv32noa"
+
+[security]
+mpu = "guard"

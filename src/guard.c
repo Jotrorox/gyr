@@ -16,7 +16,8 @@ uint32_t guard_granule(const struct program *p)
 	const struct manifest *m = p ? p->manifest : NULL;
 	if (!m || p->cfg.mpu != CFG_MPU_GUARD)
 		return 0;
-	return m->protect.kind == MF_PROT_PMSAV8 || m->protect.kind == MF_PROT_PMP ? m->protect.granule : 0;
+	return m->protect.kind == MF_PROT_PMSAV8 || m->protect.kind == MF_PROT_PMP ||
+	       m->protect.kind == MF_PROT_PMP_NAPOT ? m->protect.granule : 0;
 }
 
 static uint32_t up(uint32_t v, uint32_t g)
@@ -46,6 +47,7 @@ int guard_build(const struct guard_layout *l, struct guard_table *t)
 	t->granule = g;
 	t->single = l->ncores == 1;
 	uint32_t ram_end = l->ram_start + l->ram_size;
+	uint32_t sg = l->stack_guard ? l->stack_guard : g;   /* a stack's guard: size and alignment */
 	if (!g || l->flash_start % g || l->flash_size % g || l->ram_start % g || l->ram_size % g ||
 	    l->rom_start % g || l->rom_size % g || l->io_start % g || l->io_end % g ||
 	    l->ramtext_start % g || l->ramtext_size % g) {
@@ -56,24 +58,24 @@ int guard_build(const struct guard_layout *l, struct guard_table *t)
 	/* a guard under each stack: above the next stack below it, else above
 	 * the statics */
 	for (uint32_t i = 0; i < l->ncores && i < GUARD_MAX_CORES; i++) {
-		uint32_t top = l->cores[i].top, floor = up(l->statics_end, g);
+		uint32_t top = l->cores[i].top, floor = up(l->statics_end, sg);
 		for (uint32_t j = 0; j < l->ncores; j++)
-			if (j != i && l->cores[j].top < top && up(l->cores[j].top, g) > floor)
-				floor = up(l->cores[j].top, g);
-		struct guard_row *r = row(t, GUARD_STACK, floor, floor + g, "---");
+			if (j != i && l->cores[j].top < top && up(l->cores[j].top, sg) > floor)
+				floor = up(l->cores[j].top, sg);
+		struct guard_row *r = row(t, GUARD_STACK, floor, floor + sg, "---");
 		r->index = l->cores[i].core;
 		if (t->single)
 			snprintf(r->name, sizeof r->name, "guard: main stack");
 		else
 			snprintf(r->name, sizeof r->name, "guard: core %u stack", r->index);
-		if (floor < l->ram_start || floor + g > top || top > ram_end) {
+		if (floor < l->ram_start || floor + sg > top || top > ram_end) {
 			error_plain("[security] mpu = \"guard\": no room for the %u-byte guard under %s: the "
-				    "stack's top is 0x%08x and what lies below it ends at 0x%08x", g,
+				    "stack's top is 0x%08x and what lies below it ends at 0x%08x", sg,
 				    t->single ? "the main stack" : r->name + 7, top, floor);
 			errors++;
 		}
 		if (r->index < GUARD_MAX_CORES)
-			t->limit[r->index] = floor + g;
+			t->limit[r->index] = floor + sg;
 	}
 	for (uint32_t i = 0; i < l->ndata && i < GUARD_MAX_DATA; i++) {
 		struct guard_row *r = row(t, GUARD_DATA, l->data[i].at, l->data[i].at + g, "---");
@@ -198,19 +200,10 @@ int guard_encode_pmsav8(const struct guard_table *t, uint32_t regions, struct gu
 
 /* ---- the dump (docs/security.md §7) ------------------------------------------ */
 
-void guard_print(const struct guard_table *t, const struct guard_pmsav8 *e, uint32_t regions, FILE *out)
+/* The rows and the limits, after the header line. */
+static void print_rows(const struct guard_table *t, FILE *out)
 {
-	uint32_t guards = 0, bytes = 0;
-	for (uint32_t i = 0; i < t->n; i++)
-		if (t->rows[i].kind <= GUARD_DATA) {
-			guards++;
-			bytes += t->rows[i].end - t->rows[i].start;
-		}
-	fprintf(out, "mpu      guard on the %s: %u guard%s of %u bytes (%u bytes of RAM)", t->part, guards,
-		guards == 1 ? "" : "s", t->granule, bytes);
-	if (e)
-		fprintf(out, ", %u of %u regions", e->n, regions);
-	fprintf(out, "\n row  region                 start       end         access       bytes\n");
+	fprintf(out, " row  region                 start       end         access       bytes\n");
 	for (uint32_t i = 0; i < t->n; i++) {
 		const struct guard_row *r = &t->rows[i];
 		fprintf(out, " %3u  %-21s  0x%08x  0x%08x  %c%c%c     %10" PRIu32 "\n", i, r->name, r->start,
@@ -220,6 +213,29 @@ void guard_print(const struct guard_table *t, const struct guard_pmsav8 *e, uint
 	for (uint32_t c = 0; c < GUARD_MAX_CORES; c++)
 		if (t->limit[c])
 			fprintf(out, "limit    core %u: the stack pointer stays at or above 0x%08x\n", c, t->limit[c]);
+}
+
+static uint32_t guards_of(const struct guard_table *t, uint32_t *bytes)
+{
+	uint32_t guards = 0;
+	*bytes = 0;
+	for (uint32_t i = 0; i < t->n; i++)
+		if (t->rows[i].kind <= GUARD_DATA) {
+			guards++;
+			*bytes += t->rows[i].end - t->rows[i].start;
+		}
+	return guards;
+}
+
+void guard_print(const struct guard_table *t, const struct guard_pmsav8 *e, uint32_t regions, FILE *out)
+{
+	uint32_t bytes, guards = guards_of(t, &bytes);
+	fprintf(out, "mpu      guard on the %s: %u guard%s of %u bytes (%u bytes of RAM)", t->part, guards,
+		guards == 1 ? "" : "s", t->granule, bytes);
+	if (e)
+		fprintf(out, ", %u of %u regions", e->n, regions);
+	fputc('\n', out);
+	print_rows(t, out);
 	if (!e)
 		return;
 	for (uint32_t i = 0; i < e->n; i++) {
@@ -231,6 +247,147 @@ void guard_print(const struct guard_table *t, const struct guard_pmsav8 *e, uint
 	}
 	fprintf(out, "pmsav8   MAIR0 0x%08x, CTRL 0x00000001 (ENABLE; no PRIVDEFENA: a guard is a hole)\n",
 		e->mair0);
+}
+
+/* ---- RISC-V's PMP (docs/security.md §10) ---------------------------------------- */
+
+static int perms(const struct guard_row *r)
+{
+	return r->r | r->w << 1 | r->x << 2;
+}
+
+/* Do rows 0..upto cover every byte of [lo, hi)? */
+static int covered(const struct guard_table *t, uint32_t upto, uint64_t lo, uint64_t hi)
+{
+	while (lo < hi) {
+		uint64_t next = lo;
+		for (uint32_t k = 0; k <= upto && k < t->n; k++)
+			if (t->rows[k].start <= lo && lo < t->rows[k].end && t->rows[k].end > next)
+				next = t->rows[k].end;
+		if (next == lo)
+			return 0;
+		lo = next;
+	}
+	return 1;
+}
+
+/* May row i's entry match all of [lo, hi)? Its bytes beyond the row are
+ * an earlier row's (decided by an earlier entry), or no later row's that
+ * allows something else: a gap, where machine mode without an entry would
+ * be allowed everything, gets the row's permissions, which is no more. */
+static int widen_ok(const struct guard_table *t, uint32_t i, uint64_t lo, uint64_t hi)
+{
+	for (uint32_t j = i + 1; j < t->n; j++) {
+		const struct guard_row *r = &t->rows[j];
+		if (perms(r) == perms(&t->rows[i]))
+			continue;
+		uint64_t a = r->start > lo ? r->start : lo, b = r->end < hi ? r->end : hi;
+		if (a < b && !covered(t, i, a, b))
+			return 0;
+	}
+	return 1;
+}
+
+static void entry(struct guard_pmp *e, uint32_t *n, uint32_t row, uint8_t cfg, uint32_t addr, uint32_t lo,
+		  uint64_t hi)
+{
+	if (*n < GUARD_MAX_REGIONS) {
+		e->addr[*n] = addr;
+		e->cfg[*n] = cfg;
+		e->row[*n] = (uint8_t)row;
+		e->lo[*n] = lo;
+		e->hi[*n] = hi;
+	}
+	(*n)++;
+}
+
+static void napot(struct guard_pmp *e, uint32_t *n, uint32_t row, uint8_t perm, uint32_t base, uint64_t size)
+{
+	if (size == 4)
+		entry(e, n, row, GUARD_PMP_L | GUARD_PMP_NA4 | perm, base >> 2, base, base + 4);
+	else
+		entry(e, n, row, GUARD_PMP_L | GUARD_PMP_NAPOT | perm, (uint32_t)((base >> 2) | ((size >> 3) - 1)),
+		      base, base + size);
+}
+
+int guard_encode_pmp(const struct guard_table *t, uint32_t entries, int tor, struct guard_pmp *e)
+{
+	memset(e, 0, sizeof *e);
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < t->n; i++) {
+		const struct guard_row *r = &t->rows[i];
+		uint8_t perm = (uint8_t)perms(r);
+		uint64_t s = r->start, end = r->end, size = 4;
+		/* the smallest aligned power of two that holds the row */
+		while ((s & ~(size - 1)) + size < end)
+			size <<= 1;
+		uint64_t base = s & ~(size - 1);
+		if (base == s && size == end - s) {
+			napot(e, &n, i, perm, (uint32_t)s, size);   /* the row is one */
+		} else if (widen_ok(t, i, base, base + size)) {
+			napot(e, &n, i, perm, (uint32_t)base, size);
+		} else if (tor) {
+			entry(e, &n, i, GUARD_PMP_L, (uint32_t)(s >> 2), (uint32_t)s, s);
+			entry(e, &n, i, GUARD_PMP_L | GUARD_PMP_TOR | perm, (uint32_t)(end >> 2), (uint32_t)s, end);
+		} else {
+			/* no TOR: the row in aligned powers of two, largest first */
+			for (uint64_t x = s; x < end;) {
+				uint64_t z = 4;
+				while (!(x & z) && z < (1ull << 32) && x + 2 * z <= end)
+					z <<= 1;
+				napot(e, &n, i, perm, (uint32_t)x, z);
+				x += z;
+			}
+		}
+	}
+	if (n > entries || n > GUARD_MAX_REGIONS) {
+		char buf[1200];
+		size_t o = 0;
+		for (uint32_t i = 0; i < t->n && o < sizeof buf; i++) {
+			uint32_t k = 0;
+			for (uint32_t j = 0; j < n && j < GUARD_MAX_REGIONS; j++)
+				k += e->row[j] == i;
+			o += (size_t)snprintf(buf + o, sizeof buf - o, "%s%s %u", i ? ", " : "", t->rows[i].name, k);
+		}
+		error_plain("[security] mpu = \"guard\": the layout needs %u PMP entries and the %s has %u "
+			    "(PROTECT.regions): %s; a row that is not an aligned power of two takes %s, so fewer "
+			    "data stacks or no #[ram] code makes it fit", n, t->part, entries, buf,
+			    tor ? "two (TOR)" : "one per aligned power of two in it (the unit has no TOR)");
+		return 1;
+	}
+	e->n = n;
+	return 0;
+}
+
+uint32_t guard_pmpcfg(const struct guard_pmp *e, uint32_t k)
+{
+	uint32_t w = 0;
+	for (uint32_t j = 0; j < 4; j++)
+		if (4 * k + j < e->n)
+			w |= (uint32_t)e->cfg[4 * k + j] << (8 * j);
+	return w;
+}
+
+void guard_print_pmp(const struct guard_table *t, const struct guard_pmp *e, uint32_t entries, FILE *out)
+{
+	static const char *const modes[4] = {"OFF", "TOR", "NA4", "NAPOT"};
+	uint32_t bytes, guards = guards_of(t, &bytes);
+	fprintf(out, "mpu      guard on the %s: %u guard%s (%u bytes of RAM), %u of %u PMP entries\n", t->part,
+		guards, guards == 1 ? "" : "s", bytes, e->n, entries);
+	print_rows(t, out);
+	for (uint32_t i = 0; i < e->n; i++) {
+		uint8_t c = e->cfg[i];
+		fprintf(out, "pmp      entry %2u  pmpaddr 0x%08x  cfg 0x%02x  L %-5s %c%c%c", i, e->addr[i], c,
+			modes[(c >> 3) & 3], c & 1 ? 'r' : '-', c & 2 ? 'w' : '-', c & 4 ? 'x' : '-');
+		if ((c & GUARD_PMP_NAPOT) == 0)
+			fprintf(out, "  (the base of the TOR entry after it)  %s\n", t->rows[e->row[i]].name);
+		else
+			fprintf(out, "  0x%08x..0x%08" PRIx64 "  %s\n", e->lo[i], e->hi[i], t->rows[e->row[i]].name);
+	}
+	fprintf(out, "pmp      pmpcfg");
+	for (uint32_t k = 0; k < (entries + 3) / 4; k++)
+		fprintf(out, "%s%u 0x%08x", k ? ", pmpcfg" : "", k, guard_pmpcfg(e, k));
+	fprintf(out, " (every entry locked: it binds machine mode; an address no entry matches is allowed)\n");
 }
 
 int guard_trap_of(const struct guard_table *t, uint16_t w, uint32_t beside, char *buf, size_t n)

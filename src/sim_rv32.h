@@ -130,6 +130,8 @@ void rv_text_line(const struct rv_insn *i, uint32_t pc, char *buf, size_t n);
 #define RV_CSR_MCAUSE 0x342
 #define RV_CSR_MTVAL 0x343
 #define RV_CSR_MIP 0x344
+#define RV_CSR_PMPCFG0 0x3A0       /* pmpcfg0..3 (§5.1) */
+#define RV_CSR_PMPADDR0 0x3B0      /* pmpaddr0..15 */
 #define RV_CSR_MCYCLE 0xB00
 #define RV_CSR_MINSTRET 0xB02
 #define RV_CSR_MCYCLEH 0xB80

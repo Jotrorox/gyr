@@ -225,6 +225,10 @@ struct cm_machine {
 	 * controller (RV_IRQC_*) and cycle table (RV_TIMING_*). */
 	uint8_t rv[CM_MAX_CORES];
 	uint8_t rv_irqc, rv_timing;
+	/* their PMP (docs/sim_rv32.md §5.1): entries (0: none), the grain G (a
+	 * granule of 2^(G+2) bytes), NAPOT and NA4 only (no TOR); and whether
+	 * an access fault writes its address to mtval (else mtval reads 0) */
+	uint8_t rv_pmp, rv_pmp_grain, rv_pmp_napot, rv_mtval;
 	/* A core released at reset at entry_pc with the stack pointer entry_sp
 	 * (a test machine's stand-in for a launch protocol, docs/sim_rv32.md §2). */
 	uint8_t entry[CM_MAX_CORES];

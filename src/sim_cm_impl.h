@@ -129,6 +129,11 @@ struct rv_core {
 	 * whether it was an exclusive access, and the branch predictor */
 	uint8_t load_rd, excl_prev, bp_valid;
 	uint32_t bp_pc;
+	/* the PMP (§5.1): each entry's configuration byte and address */
+	uint8_t pmpcfg[16];
+	uint32_t pmpaddr[16];
+	/* mtval, and what the running instruction's fault puts there */
+	uint32_t mtval, tval;
 };
 
 /* The trace's snapshot of a core (sim_cm.c, sim_cm_io.c): r0-r12, sp, lr,
@@ -210,6 +215,15 @@ int cms_mpu_reg(const struct cms *s, uint32_t off);
 int cms_mpu_read(struct cms *s, struct cm_core *c, uint32_t off, uint32_t *v);
 int cms_mpu_write(struct cms *s, struct cm_core *c, uint32_t off, uint32_t v);
 int cms_mpu_check(struct cms *s, const struct cm_core *c, uint32_t addr, int access, int priv, int negpri);
+
+/* An RV32 core's PMP (sim_rv32_pmp.c, docs/sim_rv32.md §5.1): a CSR of
+ * pmpcfg0..3 and pmpaddr0..15 read or written (-1: the machine has no
+ * PMP, or csr is none of them), and the check of a machine-mode access of
+ * size bytes at addr (RV_PMP_R, _W, _X): 0, or -1 with s->why set. */
+enum { RV_PMP_R = 1, RV_PMP_W = 2, RV_PMP_X = 4 };
+int rv_pmp_get(struct cms *s, struct cm_core *c, unsigned csr, uint32_t *v);
+int rv_pmp_put(struct cms *s, struct cm_core *c, unsigned csr, uint32_t v);
+int rv_pmp_check(struct cms *s, struct cm_core *c, uint32_t addr, unsigned size, int access);
 
 /* sim_cm.c */
 int cms_region_of(const struct cms *s, uint32_t addr);

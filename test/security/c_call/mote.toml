@@ -1,0 +1,15 @@
+# The guard against a C call (docs/security.md §8): the RP2350 with
+# [security] mpu = "guard", and deep.o, a C recursion whose [c]
+# stack_bound below is a lie.
+[project]
+name = "c_call"
+
+[target]
+device = "rp2350"
+
+[security]
+mpu = "guard"
+
+[c]
+objects = ["deep.o"]
+stack_bound = 32

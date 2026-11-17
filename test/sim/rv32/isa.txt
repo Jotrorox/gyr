@@ -1765,3 +1765,235 @@ want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
 test illegal_amo_width
 code 00c5b52f <unknown>
 want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+# ---- the PMP and mtval (docs/sim_rv32.md §5.1) ---------------------------------
+# The privileged specification's physical memory protection (version
+# 1.12, §3.7): pmpcfg0..3 hold four entries' bytes each (R 0, W 1, X 2, A
+# 4:3 = OFF, TOR, NA4, NAPOT, bits 6:5 read 0, L 7), pmpaddrN an address's
+# bits 33:2. NAPOT with k trailing ones in pmpaddr is 2^(k+3) bytes from
+# the address with those ones and the zero above them cleared, times 4;
+# TOR is pmpaddr[i-1]*4 <= a < pmpaddr[i]*4 (0 below entry 0). The lowest
+# entry that matches decides; a locked one binds machine mode, an unlocked
+# one does not, and no match is allowed in machine mode. A locked entry's
+# registers ignore writes, and so does the pmpaddr below a locked TOR
+# entry. With a grain G >= 1 NA4 is not selectable and pmpaddr's bits G-1:0
+# read 0 for OFF and TOR, with G >= 2 bits G-2:0 read 1 for NAPOT. machine
+# pmp16: 16 entries, G 0, TOR (the ESP32-C3's); pmp8: 8 entries, G 3,
+# NAPOT and NA4 only (the RP2350's Hazard3); mtval: an access fault writes
+# its address there (else mtval reads 0, as Hazard3's). Hazard3's
+# documentation gives a write to a PMP CSR 3 cycles.
+
+test pmp_csrs_absent_without_a_pmp
+code 3b059073 csrrw zero, pmpaddr0, a1
+set a1=0x08000040
+want mepc=0x10000100 mcause=2 pc=0x10000800 traps=1 cycles=3
+
+test pmpaddr_write
+machine pmp16
+code 3b059073 csrrw zero, pmpaddr0, a1
+set a1=0x08000040
+want csr[0x3b0]=0x08000040 cycles=3
+
+test pmpaddr_read_is_one_cycle
+machine pmp16
+code 3b002573 csrrs a0, pmpaddr0, zero
+set csr[0x3b0]=0x123
+want a0=0x123 cycles=1
+
+test pmpcfg_bits_6_5_read_zero
+machine pmp16
+code 3a059073 csrrw zero, pmpcfg0, a1
+set a1=0x0000007f
+want csr[0x3a0]=0x1f cycles=3
+
+test pmp_locked_entry_ignores_writes
+machine pmp16
+code 3b059073 csrrw zero, pmpaddr0, a1
+set csr[0x3b0]=0x123 csr[0x3a0]=0x80 a1=0x456
+want csr[0x3b0]=0x123 cycles=3
+
+test pmp_locked_cfg_ignores_writes
+machine pmp16
+code 3a059073 csrrw zero, pmpcfg0, a1
+set csr[0x3a0]=0x00000099 a1=0x0000809b
+want csr[0x3a0]=0x00008099 cycles=3
+
+test pmp_base_of_a_locked_tor_is_locked
+machine pmp16
+code 3b059073 csrrw zero, pmpaddr0, a1
+set csr[0x3b0]=0x10 csr[0x3a0]=0x8800 a1=0x20
+want csr[0x3b0]=0x10 cycles=3
+
+test pmp_entries_past_the_count_read_zero
+machine pmp8
+code 3a259073 csrrw zero, pmpcfg2, a1
+set a1=0x9f9f9f9f
+want csr[0x3a2]=0 cycles=3
+
+test pmp_pmpaddr_past_the_count_reads_zero
+machine pmp8
+code 3b859073 csrrw zero, pmpaddr8, a1
+set a1=0x123
+want csr[0x3b8]=0 cycles=3
+
+test pmp_napot_only_tor_stays_off
+machine pmp8
+code 3a059073 csrrw zero, pmpcfg0, a1
+set a1=0x0f
+want csr[0x3a0]=0x07 cycles=3
+
+test pmp_grain_na4_stays_off
+machine pmp8
+code 3a059073 csrrw zero, pmpcfg0, a1
+set a1=0x17
+want csr[0x3a0]=0x07 cycles=3
+
+# G 3: an OFF entry's bits 2:0 read 0, a NAPOT entry's bits 1:0 read 1
+test pmp_grain_off_low_bits_read_zero
+machine pmp8
+code 3b059073 csrrw zero, pmpaddr0, a1
+set a1=0x0800000f
+want csr[0x3b0]=0x08000008 cycles=3
+
+test pmp_grain_napot_low_bits_read_one
+machine pmp8
+code 3b059073 csrrw zero, pmpaddr0, a1
+set csr[0x3a0]=0x18 a1=0x08000000
+want csr[0x3b0]=0x08000003 cycles=3
+
+# 0x0800001f: five trailing ones, 256 bytes from 0x20000000; 0x99 is L,
+# NAPOT, R: a store is refused and mtval holds its address
+test pmp_store_to_a_read_only_entry
+machine pmp16 mtval
+code 00c5a023 sw a2, 0x0(a1)
+set csr[0x3b0]=0x0800001f csr[0x3a0]=0x99 a1=0x20000080 a2=5
+want mepc=0x10000100 mcause=7 pc=0x10000800 traps=1 cycles=3 csr[0x343]=0x20000080
+
+test pmp_mtval_reads_zero_without_mtval
+machine pmp16
+code 00c5a023 sw a2, 0x0(a1)
+set csr[0x3b0]=0x0800001f csr[0x3a0]=0x99 a1=0x20000080 a2=5
+want mepc=0x10000100 mcause=7 pc=0x10000800 traps=1 cycles=3 csr[0x343]=0
+
+test pmp_mtval_write_ignored_without_mtval
+machine pmp16
+code 34359073 csrrw zero, mtval, a1
+set a1=0x55
+want csr[0x343]=0 cycles=1
+
+test pmp_mtval_write_with_mtval
+machine pmp16 mtval
+code 34359073 csrrw zero, mtval, a1
+set a1=0x55
+want csr[0x343]=0x55 cycles=1
+
+test pmp_load_from_a_read_only_entry
+machine pmp16 mtval
+code 0005a503 lw a0, 0x0(a1)
+set csr[0x3b0]=0x0800001f csr[0x3a0]=0x99 a1=0x20000080 [0x20000080]=7
+want a0=7 cycles=1
+
+test pmp_load_from_a_write_only_place
+machine pmp16 mtval
+code 0005a503 lw a0, 0x0(a1)
+set csr[0x3b0]=0x0800001f csr[0x3a0]=0x98 a1=0x20000080 [0x20000080]=7
+want mepc=0x10000100 mcause=5 pc=0x10000800 traps=1 cycles=3 csr[0x343]=0x20000080
+
+test pmp_unlocked_entry_does_not_bind_machine_mode
+machine pmp16 mtval
+code 00c5a023 sw a2, 0x0(a1)
+set csr[0x3b0]=0x0800001f csr[0x3a0]=0x18 a1=0x20000080 a2=5
+want [0x20000080]=5 cycles=1
+
+test pmp_no_entry_matches
+machine pmp16 mtval
+code 00c5a023 sw a2, 0x0(a1)
+set csr[0x3b0]=0x0800001f csr[0x3a0]=0x98 a1=0x20000100 a2=5
+want [0x20000100]=5 cycles=1
+
+# entry 0 (0x08000023: 32 bytes at 0x20000080, no access) before entry 1
+# (256 bytes at 0x20000000, read and write): the lowest decides
+test pmp_lowest_entry_decides
+machine pmp16 mtval
+code 00c5a023 sw a2, 0x0(a1)
+set csr[0x3b0]=0x08000023 csr[0x3b1]=0x0800001f csr[0x3a0]=0x9b98 a1=0x20000084 a2=5
+want mepc=0x10000100 mcause=7 pc=0x10000800 traps=1 cycles=3 csr[0x343]=0x20000084
+
+test pmp_lower_entry_misses_higher_decides
+machine pmp16 mtval
+code 00c5a023 sw a2, 0x0(a1)
+set csr[0x3b0]=0x08000023 csr[0x3b1]=0x0800001f csr[0x3a0]=0x9b98 a1=0x200000a0 a2=5
+want [0x200000a0]=5 cycles=1
+
+# TOR: entry 1 (L, R) from pmpaddr0*4 = 0x20000080 to pmpaddr1*4 = 0x20000100
+test pmp_tor_last_word
+machine pmp16 mtval
+code 00c5a023 sw a2, 0x0(a1)
+set csr[0x3b0]=0x08000020 csr[0x3b1]=0x08000040 csr[0x3a0]=0x8900 a1=0x200000fc a2=5
+want mepc=0x10000100 mcause=7 pc=0x10000800 traps=1 cycles=3 csr[0x343]=0x200000fc
+
+test pmp_tor_end_excluded
+machine pmp16 mtval
+code 00c5a023 sw a2, 0x0(a1)
+set csr[0x3b0]=0x08000020 csr[0x3b1]=0x08000040 csr[0x3a0]=0x8900 a1=0x20000100 a2=5
+want [0x20000100]=5 cycles=1
+
+test pmp_tor_below_the_base
+machine pmp16 mtval
+code 00c5a023 sw a2, 0x0(a1)
+set csr[0x3b0]=0x08000020 csr[0x3b1]=0x08000040 csr[0x3a0]=0x8900 a1=0x2000007c a2=5
+want [0x2000007c]=5 cycles=1
+
+# (its R and X: the code at 0x10000100 is below the end too)
+test pmp_tor_entry_0_from_zero
+machine pmp16 mtval
+code 00c5a023 sw a2, 0x0(a1)
+set csr[0x3b0]=0x08000040 csr[0x3a0]=0x8d a1=0x20000000 a2=5
+want mepc=0x10000100 mcause=7 pc=0x10000800 traps=1 cycles=3 csr[0x343]=0x20000000
+
+# NA4: the four bytes at pmpaddr*4
+test pmp_na4
+machine pmp16 mtval
+code 00c5a023 sw a2, 0x0(a1)
+set csr[0x3b0]=0x08000021 csr[0x3a0]=0x91 a1=0x20000084 a2=5
+want mepc=0x10000100 mcause=7 pc=0x10000800 traps=1 cycles=3 csr[0x343]=0x20000084
+
+test pmp_na4_next_word
+machine pmp16 mtval
+code 00c5a023 sw a2, 0x0(a1)
+set csr[0x3b0]=0x08000021 csr[0x3a0]=0x91 a1=0x20000088 a2=5
+want [0x20000088]=5 cycles=1
+
+# pmpaddr all ones: NAPOT over the whole 34-bit space (L, R, X)
+test pmp_napot_everything
+machine pmp16 mtval
+code 00c5a023 sw a2, 0x0(a1)
+set csr[0x3b0]=0xffffffff csr[0x3a0]=0x9d a1=0x20000000 a2=5
+want mepc=0x10000100 mcause=7 pc=0x10000800 traps=1 cycles=3 csr[0x343]=0x20000000
+
+# 0x04001fff: 64 KB from 0x10000000, L, NAPOT, R: no X, so the fetch at
+# 0x10000100 is an instruction access fault, mtval the fetch's address
+test pmp_fetch_without_x
+machine pmp16 mtval
+code 00150513 addi a0, a0, 0x1
+set csr[0x3b0]=0x04001fff csr[0x3a0]=0x99
+want mepc=0x10000100 mcause=1 pc=0x10000800 traps=1 cycles=3 csr[0x343]=0x10000100
+
+test pmp_fetch_with_x
+machine pmp16 mtval
+code 00150513 addi a0, a0, 0x1
+set csr[0x3b0]=0x04001fff csr[0x3a0]=0x9d a0=1
+want a0=2 cycles=1
+
+# an AMO needs R and W; refused, it is a store/AMO access fault; lr.w a load's
+test pmp_amo_needs_write
+machine pmp16 mtval
+code 00c5a52f amoadd.w a0, a2, (a1)
+set csr[0x3b0]=0x0800001f csr[0x3a0]=0x99 a1=0x20000080 a2=1
+want mepc=0x10000100 mcause=7 pc=0x10000800 traps=1 cycles=3 csr[0x343]=0x20000080
+
+test pmp_lr_needs_read
+machine pmp16 mtval
+code 1005a52f lr.w a0, (a1)
+set csr[0x3b0]=0x0800001f csr[0x3a0]=0x9a a1=0x20000080
+want mepc=0x10000100 mcause=5 pc=0x10000800 traps=1 cycles=3 csr[0x343]=0x20000080

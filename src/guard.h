@@ -38,6 +38,11 @@ struct guard_layout {
 	uint32_t io_start, io_end;             /* the peripherals, [start, end) */
 	uint32_t ramtext_start, ramtext_size;  /* the code in SRAM */
 	uint32_t statics_end;                  /* the end of the statics and that code */
+	/* the bytes of the guard under each stack, a power of two of at least
+	 * the granule, the guard aligned to it (0: the granule). A unit with a
+	 * stack limit register needs no more; without one (the PMP) the guard
+	 * must be deeper than the frames that could step over it (§10) */
+	uint32_t stack_guard;
 	/* each core that runs a program: its stack's top (the initial stack
 	 * pointer and the reserved bytes above it) */
 	uint32_t ncores;
@@ -90,6 +95,35 @@ int guard_encode_pmsav8(const struct guard_table *t, uint32_t regions, struct gu
 
 /* mote size --mpu: the table, and with e the unit's registers. */
 void guard_print(const struct guard_table *t, const struct guard_pmsav8 *e, uint32_t regions, FILE *out);
+
+/* RISC-V's PMP (docs/security.md §10): entries in priority order, the
+ * lowest-numbered entry that matches an address decides, each NAPOT (NA4
+ * for 4 bytes) or the pair of an OFF entry and a TOR one, all locked so
+ * they bind machine-mode code. row[k] is the table row entry k is (part
+ * of); lo[k]..hi[k] what it matches (a TOR pair's OFF entry: nothing). */
+#define GUARD_PMP_L 0x80
+#define GUARD_PMP_TOR 0x08
+#define GUARD_PMP_NA4 0x10
+#define GUARD_PMP_NAPOT 0x18
+struct guard_pmp {
+	uint32_t n;
+	uint32_t addr[GUARD_MAX_REGIONS];   /* pmpaddr: the address bits 33..2 */
+	uint8_t cfg[GUARD_MAX_REGIONS];     /* pmpcfg's byte: L, A, X, W, R */
+	uint8_t row[GUARD_MAX_REGIONS];
+	uint32_t lo[GUARD_MAX_REGIONS];
+	uint64_t hi[GUARD_MAX_REGIONS];
+};
+
+/* Encodes t for a PMP of `entries` entries; tor: the unit has TOR (else
+ * NAPOT and NA4 only, as Hazard3's). Returns the number of errors: a table
+ * that needs more entries is an error naming the limit and the entries. */
+int guard_encode_pmp(const struct guard_table *t, uint32_t entries, int tor, struct guard_pmp *e);
+
+/* pmpcfg register k's word: the bytes of entries 4k..4k+3. */
+uint32_t guard_pmpcfg(const struct guard_pmp *e, uint32_t k);
+
+/* mote size --mpu on a PMP part: the table and the entries. */
+void guard_print_pmp(const struct guard_table *t, const struct guard_pmp *e, uint32_t entries, FILE *out);
 
 /* The kinds of a guard trap (bits 8-11 of its trap word, docs/security.md §6). */
 enum { GUARD_TRAP_DATA = 1, GUARD_TRAP_EXEC = 2, GUARD_TRAP_STACK = 3, GUARD_TRAP_OTHER = 4 };

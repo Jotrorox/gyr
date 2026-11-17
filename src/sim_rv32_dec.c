@@ -86,6 +86,15 @@ const char *rv_reg_name(unsigned r)
 
 const char *rv_csr_name(unsigned csr)
 {
+	static const char *const pmp[20] = {
+		"pmpcfg0", "pmpcfg1", "pmpcfg2", "pmpcfg3", "pmpaddr0", "pmpaddr1", "pmpaddr2", "pmpaddr3",
+		"pmpaddr4", "pmpaddr5", "pmpaddr6", "pmpaddr7", "pmpaddr8", "pmpaddr9", "pmpaddr10", "pmpaddr11",
+		"pmpaddr12", "pmpaddr13", "pmpaddr14", "pmpaddr15",
+	};
+	if (csr >= RV_CSR_PMPCFG0 && csr < RV_CSR_PMPCFG0 + 4)
+		return pmp[csr - RV_CSR_PMPCFG0];
+	if (csr >= RV_CSR_PMPADDR0 && csr < RV_CSR_PMPADDR0 + 16)
+		return pmp[4 + csr - RV_CSR_PMPADDR0];
 	switch (csr) {
 	case RV_CSR_MSTATUS: return "mstatus";
 	case RV_CSR_MISA: return "misa";
@@ -561,6 +570,10 @@ unsigned rv_cycles(const struct rv_insn *i, int timing)
 		return 2;
 	if (is_div(op))
 		return 18;
+	/* Hazard3: a write to a PMP CSR takes 3 (its documentation, §3.3) */
+	if (op >= RV_CSRRW && op <= RV_CSRRCI && i->csr >= RV_CSR_PMPCFG0 && i->csr < RV_CSR_PMPADDR0 + 16 &&
+	    (op == RV_CSRRW || op == RV_CSRRWI || (op < RV_CSRRWI ? i->rs1 != 0 : i->imm != 0)))
+		return 3;
 	return is_amo(op) ? 4 : 1;
 }
 

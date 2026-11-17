@@ -204,7 +204,7 @@ struct mf_imagedef {
 
 /* PROTECT (docs/manifest.md §28): the part's memory protection unit, which
  * [security] mpu = "guard" programs (docs/security.md). */
-enum { MF_PROT_NONE, MF_PROT_PMSAV8, MF_PROT_PMSAV6, MF_PROT_PMP };
+enum { MF_PROT_NONE, MF_PROT_PMSAV8, MF_PROT_PMSAV6, MF_PROT_PMP, MF_PROT_PMP_NAPOT /* no TOR */ };
 #define MF_MAX_PROTECT 16      /* regions (PMP: entries) */
 struct mf_protect {
 	uint8_t kind;          /* MF_PROT_*; MF_PROT_NONE without PROTECT */

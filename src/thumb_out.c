@@ -1654,6 +1654,20 @@ static void print_guard(const struct thumb_image *img, FILE *out)
 	if (!t)
 		return;
 	uint32_t n = 0, bytes = 0, code = 0;
+	if (img->guard_pmp) {   /* an RV32 image's PMP (docs/security.md §10) */
+		for (uint32_t i = 0; i < t->n; i++)
+			if (t->rows[i].kind <= GUARD_DATA) {
+				n++;
+				bytes += t->rows[i].end - t->rows[i].start;
+			}
+		for (uint32_t i = 0; i < img->nfns; i++)
+			if (!strcmp(img->fns[i].name, "__pmp") || !strcmp(img->fns[i].name, "__guard"))
+				code += img->fns[i].size;
+		fprintf(out, "guard    ram %u bytes: %u guard%s, the stack's %u; and %u of the handler's save "
+			"area; flash %u bytes (__pmp, __guard); %u of %u PMP entries\n", bytes, n, n == 1 ? "" : "s",
+			t->rows[0].end - t->rows[0].start, 128u, code, img->guard_pmp->n, img->m->protect.regions);
+		return;
+	}
 	for (uint32_t i = 0; i < t->n; i++)
 		if (t->rows[i].kind <= GUARD_DATA) {
 			n++;

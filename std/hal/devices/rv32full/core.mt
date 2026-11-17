@@ -5,7 +5,7 @@
 // Its peripherals are periph.mt, the RP2040's blocks, and its registers
 // the RP2040's regs.mt.
 
-use hal.device.{Arch, Caps, Device, Io, IrqEnables, Memory, Region, Reset, Riscv}
+use hal.device.{Arch, Caps, Device, Io, IrqEnables, Memory, Protect, Region, Reset, Riscv}
 
 pub const DEVICE: Device = Device {
     name: "rv32full",
@@ -62,3 +62,10 @@ pub const MEMORY: [Region; 2] = [
     Region { name: "xip", start: 0x10000000, size: 2 * 1024 * 1024, access: "rx", cost: 2, wait: 0, miss: 48, line: 8 },
     Region { name: "sram", start: 0x20000000, size: 264 * 1024, access: "rwx", cost: 2, wait: 0, miss: 0, line: 0 },
 ]
+
+// Memory protection (docs/manifest.md §28, docs/security.md §10): Hazard3's
+// PMP as the RP2350 configures it (its datasheet's Hazard3 table: eight
+// configurable entries, a granule of 32 bytes, NAPOT matching only, no
+// TOR); its three hardwired entries are not locked, so machine mode does
+// not see them. No boot ROM is called.
+pub const PROTECT: Protect = Protect { kind: "pmp-napot", regions: 8, granule: 32, rom_start: 0, rom_size: 0 }

@@ -2605,9 +2605,29 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 	case IRI_RUN_CODE:
 		unsupported(g, "the cpu engine's routine (intrinsic run_code: the engine has no RV32 code yet)");
 		return;
-	case IRI_ROM_U16: case IRI_ROM_CALL:
-		unsupported(g, "a boot ROM call (rom_u16, rom_call: a Cortex-M part's ROM)");
+	case IRI_ROM_U16: {   /* a halfword the program does not own (docs/rv32.md §6.7) */
+		struct val d = dst_val(g, in);
+		struct val a = val_of(g, &in->a[0], NULL);
+		int r = rw(g, &a, 0, T0);
+		OP(RV_LHU, T0, r, 0, 0);
+		put(g, &d, 0, T0);
 		return;
+	}
+	case IRI_ROM_CALL: {   /* a function at an address, by the standard convention */
+		struct val ops[5];
+		for (int k = 0; k < 5; k++)
+			ops[k] = val_of(g, &in->a[k], NULL);
+		struct val d = dst_val(g, in);
+		struct pm m[5];
+		int k = 0;
+		for (int j = 0; j < 4; j++)
+			k = pm_add(m, k, &ops[1 + j], 1, X_A0 + j);
+		k = pm_add(m, k, &ops[0], 1, X_A4);   /* a caller-saved register of RV32E too */
+		pmove(g, m, k);
+		OP(RV_JALR, X_RA, X_A4, 0, 0);
+		from_a0(g, &d);
+		return;
+	}
 	default:
 		unsupported(g, "this intrinsic");
 		return;

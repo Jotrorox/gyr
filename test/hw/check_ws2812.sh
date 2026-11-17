@@ -47,7 +47,8 @@ shift $((OPTIND - 1))
 case $part in
 rp2350) board="the Pico 2" ;;
 rp2040) board="the Pico" ;;
-*) echo "check_ws2812: no part '$part' (rp2350 or rp2040)" >&2; exit 2 ;;
+rp2350-riscv) board="the Pico 2 in RISC-V mode" ;;
+*) echo "check_ws2812: no part '$part' (rp2350, rp2350-riscv or rp2040)" >&2; exit 2 ;;
 esac
 case $win in
 *..*) lo=${win%..*} hi=${win#*..} ;;

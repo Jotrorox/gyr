@@ -21,7 +21,7 @@
 |       2a: 01074733     	xor	a4, a4, a6
 |       2e: 00475813     	srli	a6, a4, 0x4
 |       32: 00000897     	auipc	a7, 0x0
-|       36: 0ce88893     	addi	a7, a7, 0xce
+|       36: 0ca88893     	addi	a7, a7, 0xca
 |       3a: 00f77e13     	andi	t3, a4, 0xf
 |       3e: 211e42b3     	sh2add	t0, t3, a7
 |       42: 8e96         	c.mv	t4, t0
@@ -52,7 +52,7 @@
 |       82: 3e800313     	addi	t1, zero, 0x3e8
 |       86: c1850213     	addi	tp, a0, -0x3e8
 |       8a: 00657463     	bgeu	a0, t1, 0x92
-|       8e: 05e000ef     	jal	ra, 0xec
+|       8e: 05a000ef     	jal	ra, 0xe8
 |       92: 8512         	c.mv	a0, tp
 |       94: 8082         	c.jr	ra
 | 
@@ -74,66 +74,66 @@
 | 000000aa <mote_split>:
 | ; frame 16: 0 pushed, 16 locals (0 spilled, 0 outgoing)
 |       aa: 1141         	c.addi	sp, -0x10
-|       ac: 00010793     	addi	a5, sp, 0x0
+|       ac: 878a         	c.mv	a5, sp
 | ; bb0
-|       b0: 00078713     	addi	a4, a5, 0x0
-|       b4: 080546b3     	zext.h	a3, a0
-|       b8: 00d71023     	sh	a3, 0x0(a4)
-|       bc: 0791         	c.addi	a5, 0x4
-|       be: 8141         	c.srli	a0, 0x10
-|       c0: c388         	c.sw	a0, 0x0(a5)
-|       c2: 4502         	c.lwsp	a0, 0x0(sp)
-|       c4: 4592         	c.lwsp	a1, 0x4(sp)
-|       c6: 0141         	c.addi	sp, 0x10
-|       c8: 8082         	c.jr	ra
+|       ae: 873e         	c.mv	a4, a5
+|       b0: 080546b3     	zext.h	a3, a0
+|       b4: 00d71023     	sh	a3, 0x0(a4)
+|       b8: 0791         	c.addi	a5, 0x4
+|       ba: 8141         	c.srli	a0, 0x10
+|       bc: c388         	c.sw	a0, 0x0(a5)
+|       be: 4502         	c.lwsp	a0, 0x0(sp)
+|       c0: 4592         	c.lwsp	a1, 0x4(sp)
+|       c2: 0141         	c.addi	sp, 0x10
+|       c4: 8082         	c.jr	ra
 | 
-| 000000ca <mote_div>:
+| 000000c6 <mote_div>:
 | ; frame 0: 0 pushed, 0 locals (0 spilled, 0 outgoing)
 | ; bb0
-|       ca: e199         	c.bnez	a1, 0xd0
-|       cc: 024000ef     	jal	ra, 0xf0
-|       d0: 02b557b3     	divu	a5, a0, a1
-|       d4: 853e         	c.mv	a0, a5
-|       d6: 8082         	c.jr	ra
+|       c6: e199         	c.bnez	a1, 0xcc
+|       c8: 024000ef     	jal	ra, 0xec
+|       cc: 02b557b3     	divu	a5, a0, a1
+|       d0: 853e         	c.mv	a0, a5
+|       d2: 8082         	c.jr	ra
 | 
-| 000000d8 <__trap>:
-|       d8: ffc08593     	addi	a1, ra, -0x4
-|       dc: 2829         	c.jal	0xf6
-|       de: 4005a2b7     	lui	t0, 0x4005a
-|       e2: 29f01313     	bseti	t1, zero, 0x1f
-|       e6: 0062a023     	sw	t1, 0x0(t0)
-|       ea: a001         	c.j	0xea
+| 000000d4 <__trap>:
+|       d4: ffc08593     	addi	a1, ra, -0x4
+|       d8: 2829         	c.jal	0xf2
+|       da: 4005a2b7     	lui	t0, 0x4005a
+|       de: 29f01313     	bseti	t1, zero, 0x1f
+|       e2: 0062a023     	sw	t1, 0x0(t0)
+|       e6: a001         	c.j	0xe6
 | 
-| 000000ec <__trap_overflow>:
-|       ec: 4505         	c.li	a0, 0x1
-|       ee: b7ed         	c.j	0xd8
+| 000000e8 <__trap_overflow>:
+|       e8: 4505         	c.li	a0, 0x1
+|       ea: b7ed         	c.j	0xd4
 | 
-| 000000f0 <__trap_div_zero>:
-|       f0: 4509         	c.li	a0, 0x2
-|       f2: b7dd         	c.j	0xd8
+| 000000ec <__trap_div_zero>:
+|       ec: 4509         	c.li	a0, 0x2
+|       ee: b7dd         	c.j	0xd4
 | 
-| 000000f4 <mote_trap>:
-|       f4: 8082         	c.jr	ra
+| 000000f0 <mote_trap>:
+|       f0: 8082         	c.jr	ra
 | 
-| 000000f6 <__trap_hook>:
-|       f6: 00000297     	auipc	t0, 0x0
-|       fa: ffe28293     	addi	t0, t0, -0x2
-|       fe: 8282         	c.jr	t0
+| 000000f2 <__trap_hook>:
+|       f2: 00000297     	auipc	t0, 0x0
+|       f6: ffe28293     	addi	t0, t0, -0x2
+|       fa: 8282         	c.jr	t0
 | 
-| 00000100 <.data>:
-|      100:	.byte	0x00, 0x00, 0x00, 0x00
+| 000000fc <.data>:
+|       fc:	.byte	0x00, 0x00, 0x00, 0x00
 | 
-| 00000100 <@TABLE>:
-|      100:	.byte	0x00, 0x00, 0x00, 0x00, 0x64, 0x10, 0xb7, 0x1d
-|      108:	.byte	0xc8, 0x20, 0x6e, 0x3b, 0xac, 0x30, 0xd9, 0x26
-|      110:	.byte	0x90, 0x41, 0xdc, 0x76, 0xf4, 0x51, 0x6b, 0x6b
-|      118:	.byte	0x58, 0x61, 0xb2, 0x4d, 0x3c, 0x71, 0x05, 0x50
-|      120:	.byte	0x20, 0x83, 0xb8, 0xed, 0x44, 0x93, 0x0f, 0xf0
-|      128:	.byte	0xe8, 0xa3, 0xd6, 0xd6, 0x8c, 0xb3, 0x61, 0xcb
-|      130:	.byte	0xb0, 0xc2, 0x64, 0x9b, 0xd4, 0xd2, 0xd3, 0x86
-|      138:	.byte	0x78, 0xe2, 0x0a, 0xa0, 0x1c, 0xf2, 0xbd, 0xbd
+| 000000fc <@TABLE>:
+|       fc:	.byte	0x00, 0x00, 0x00, 0x00, 0x64, 0x10, 0xb7, 0x1d
+|      104:	.byte	0xc8, 0x20, 0x6e, 0x3b, 0xac, 0x30, 0xd9, 0x26
+|      10c:	.byte	0x90, 0x41, 0xdc, 0x76, 0xf4, 0x51, 0x6b, 0x6b
+|      114:	.byte	0x58, 0x61, 0xb2, 0x4d, 0x3c, 0x71, 0x05, 0x50
+|      11c:	.byte	0x20, 0x83, 0xb8, 0xed, 0x44, 0x93, 0x0f, 0xf0
+|      124:	.byte	0xe8, 0xa3, 0xd6, 0xd6, 0x8c, 0xb3, 0x61, 0xcb
+|      12c:	.byte	0xb0, 0xc2, 0x64, 0x9b, 0xd4, 0xd2, 0xd3, 0x86
+|      134:	.byte	0x78, 0xe2, 0x0a, 0xa0, 0x1c, 0xf2, 0xbd, 0xbd
 | libcrc.a: crc.o for the rv32full (rv32imac_zba_zbb_zbs_zbkb, ilp32)
-|   .text 256 .rodata 64 .data 4 .bss 4
+|   .text 252 .rodata 64 .data 4 .bss 4
 | crc.h: 6 exports
 |   mote_crc32         fn(&[u8]) -> u32             stack 0 bytes
 |   mote_crc32_calls   fn() -> u32                  stack 0 bytes
@@ -201,9 +201,9 @@ archive libcrc.a: 1 member, 7 symbols (its symbol table)
   mote_div                 in crc.o
   mote_split               in crc.o
   mote_trap                in crc.o
-object crc.o: elf32 little-endian riscv (machine 243), flags 0x1, 1664 bytes
+object crc.o: elf32 little-endian riscv (machine 243), flags 0x1, 1660 bytes
   sections:
-      1 .text                progbits   AX   size 0x100 align 4
+      1 .text                progbits   AX   size 0xfc align 4
       2 .rodata              progbits   A    size 0x40 align 4
       3 .data                progbits   AW   size 0x4 align 4
       4 .bss                 nobits     AW   size 0x4 align 4
@@ -217,10 +217,10 @@ object crc.o: elf32 little-endian riscv (machine 243), flags 0x1, 1664 bytes
       4 .data                    0x00000000 size 0     section local  .data
       5 .bss                     0x00000000 size 0     section local  .bss
       6 $x                       0x00000000 size 0     notype  local  .text
-      7 __trap                   0x000000d8 size 20    func    local  .text
-      8 __trap_overflow          0x000000ec size 4     func    local  .text
-      9 __trap_div_zero          0x000000f0 size 4     func    local  .text
-     10 __trap_hook              0x000000f6 size 10    func    local  .text
+      7 __trap                   0x000000d4 size 20    func    local  .text
+      8 __trap_overflow          0x000000e8 size 4     func    local  .text
+      9 __trap_div_zero          0x000000ec size 4     func    local  .text
+     10 __trap_hook              0x000000f2 size 10    func    local  .text
      11 calls                    0x00000000 size 4     object  local  .data
      12 last                     0x00000000 size 4     object  local  .bss
      13 TABLE                    0x00000000 size 64    object  local  .rodata
@@ -230,14 +230,14 @@ object crc.o: elf32 little-endian riscv (machine 243), flags 0x1, 1664 bytes
      17 .Lpcrel_hi3              0x0000006c size 0     notype  local  .text
      18 .Lpcrel_hi4              0x00000078 size 0     notype  local  .text
      19 .Lpcrel_hi5              0x00000096 size 0     notype  local  .text
-     20 .Lpcrel_hi6              0x000000f6 size 0     notype  local  .text
+     20 .Lpcrel_hi6              0x000000f2 size 0     notype  local  .text
      21 mote_crc32               0x00000000 size 120   func    global .text
      22 mote_crc32_calls         0x00000078 size 30    func    global .text
      23 mote_crc32_last          0x00000096 size 12    func    global .text
      24 mote_add8                0x000000a2 size 8     func    global .text
-     25 mote_split               0x000000aa size 32    func    global .text
-     26 mote_div                 0x000000ca size 14    func    global .text
-     27 mote_trap                0x000000f4 size 2     func    weak   .text
+     25 mote_split               0x000000aa size 28    func    global .text
+     26 mote_div                 0x000000c6 size 14    func    global .text
+     27 mote_trap                0x000000f0 size 2     func    weak   .text
   relocations of .text:
     0x00000000 R_RISCV_PCREL_HI20       .data
     0x00000004 R_RISCV_PCREL_LO12_I     .Lpcrel_hi0
@@ -251,11 +251,11 @@ object crc.o: elf32 little-endian riscv (machine 243), flags 0x1, 1664 bytes
     0x0000007c R_RISCV_PCREL_LO12_I     .Lpcrel_hi4
     0x00000096 R_RISCV_PCREL_HI20       .bss
     0x0000009a R_RISCV_PCREL_LO12_I     .Lpcrel_hi5
-    0x000000f6 R_RISCV_PCREL_HI20       mote_trap
-    0x000000fa R_RISCV_PCREL_LO12_I     .Lpcrel_hi6
+    0x000000f2 R_RISCV_PCREL_HI20       mote_trap
+    0x000000f6 R_RISCV_PCREL_LO12_I     .Lpcrel_hi6
 --- shapes.mt: mote build --lib
 shapes.o: shapes.o for the rv32full (rv32imac_zba_zbb_zbs_zbkb, ilp32)
-  .text 272
+  .text 270
 shapes.h: 4 exports
   mote_area          fn(&Box) -> u32              stack 2064 bytes
   mote_sum_list      fn(Option<&Node>) -> u32     stack 16 bytes
@@ -332,7 +332,7 @@ _Static_assert(offsetof(Node, value) == 4, "Node.value as Mote lays it out");
 --- mote link --dump shapes.o
 object shapes.o: elf32 little-endian riscv (machine 243), flags 0x1, 1092 bytes
   sections:
-      1 .text                progbits   AX   size 0x110 align 4
+      1 .text                progbits   AX   size 0x10e align 4
       2 .rela.text           rela       -    size 0x30 align 4 of .text
       3 .symtab              symtab     -    size 0x110 align 4
       4 .strtab              strtab     -    size 0xa2 align 1
@@ -340,21 +340,21 @@ object shapes.o: elf32 little-endian riscv (machine 243), flags 0x1, 1092 bytes
   symbols:
       2 .text                    0x00000000 size 0     section local  .text
       3 $x                       0x00000000 size 0     notype  local  .text
-      4 __ccall_host_log         0x000000aa size 10    func    local  .text
-      5 __trap                   0x000000b4 size 20    func    local  .text
-      6 __trap_overflow          0x000000c8 size 4     func    local  .text
-      7 __memcpy                 0x000000cc size 56    func    local  .text
-      8 __trap_hook              0x00000106 size 10    func    local  .text
-      9 .Lpcrel_hi0              0x000000aa size 0     notype  local  .text
-     10 .Lpcrel_hi1              0x00000106 size 0     notype  local  .text
+      4 __ccall_host_log         0x000000a8 size 10    func    local  .text
+      5 __trap                   0x000000b2 size 20    func    local  .text
+      6 __trap_overflow          0x000000c6 size 4     func    local  .text
+      7 __memcpy                 0x000000ca size 56    func    local  .text
+      8 __trap_hook              0x00000104 size 10    func    local  .text
+      9 .Lpcrel_hi0              0x000000a8 size 0     notype  local  .text
+     10 .Lpcrel_hi1              0x00000104 size 0     notype  local  .text
      11 mote_area                0x00000000 size 94    func    global .text
-     12 mote_sum_list            0x0000005e size 32    func    global .text
-     13 mote_fill                0x0000007e size 30    func    global .text
-     14 mote_grow                0x0000009c size 14    func    global .text
-     15 mote_trap                0x00000104 size 2     func    weak   .text
+     12 mote_sum_list            0x0000005e size 30    func    global .text
+     13 mote_fill                0x0000007c size 30    func    global .text
+     14 mote_grow                0x0000009a size 14    func    global .text
+     15 mote_trap                0x00000102 size 2     func    weak   .text
      16 host_log                 0x00000000 size 0     notype  global undefined
   relocations of .text:
-    0x000000aa R_RISCV_PCREL_HI20       host_log
-    0x000000ae R_RISCV_PCREL_LO12_I     .Lpcrel_hi0
-    0x00000106 R_RISCV_PCREL_HI20       mote_trap
-    0x0000010a R_RISCV_PCREL_LO12_I     .Lpcrel_hi1
+    0x000000a8 R_RISCV_PCREL_HI20       host_log
+    0x000000ac R_RISCV_PCREL_LO12_I     .Lpcrel_hi0
+    0x00000104 R_RISCV_PCREL_HI20       mote_trap
+    0x00000108 R_RISCV_PCREL_LO12_I     .Lpcrel_hi1

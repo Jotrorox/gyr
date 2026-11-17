@@ -664,7 +664,26 @@ void cms_rv_exec(struct cms *s, struct cm_core *c)
 	case RV_ADD: wr(s, c, i.rd, a + b); break;
 	case RV_SUB: wr(s, c, i.rd, a - b); break;
 	case RV_SLL: wr(s, c, i.rd, a << (b & 31)); break;
-	case RV_SLT: wr(s, c, i.rd, (int32_t)a < (int32_t)b); break;
+	case RV_SLT:
+		/* Hazard3's hints (docs/sim_rv32.md §7): h3.block, slt x0, x0, x0,
+		 * sleeps until an h3.unblock of another core (or one since its
+		 * last block, which it consumes) or an interrupt that would end a
+		 * wfi; h3.unblock, slt x0, x0, x1, posts the unblock to every
+		 * core. Any other slt to x0 is the no-op it is elsewhere. */
+		if (i.rd == 0 && i.rs1 == 0 && i.rs2 <= 1 && s->m.rv_timing == RV_TIMING_HAZARD3) {
+			if (i.rs2) {
+				for (int k = 0; k < s->m.ncores; k++)
+					if (&s->core[k] != c)
+						s->core[k].event = 1;
+			} else if (c->event) {
+				c->event = 0;
+			} else {
+				c->state = CS_WFE;
+			}
+			break;
+		}
+		wr(s, c, i.rd, (int32_t)a < (int32_t)b);
+		break;
 	case RV_SLTU: wr(s, c, i.rd, a < b); break;
 	case RV_XOR: wr(s, c, i.rd, a ^ b); break;
 	case RV_SRL: wr(s, c, i.rd, a >> (b & 31)); break;
@@ -849,11 +868,11 @@ void cms_rv_exec(struct cms *s, struct cm_core *c)
 	}
 	if (s->trace)
 		trace_insn(s, c, &i, t0, total, before);
-	if (i.op == RV_WFI) {
-		/* WFI takes its cycle, then the core sleeps (§7) */
+	if (i.op == RV_WFI || c->state == CS_WFE) {
+		/* WFI (and h3.block) take their cycle, then the core sleeps (§7) */
 		if (s->sleep_sig)
 			simc_record(&s->sc.tl, c->t, CM_SIG_SLEEP + c->id, 1);
-		cms_trace_event(s, c->id, c->t, "wfi: asleep");
+		cms_trace_event(s, c->id, c->t, i.op == RV_WFI ? "wfi: asleep" : "h3.block: asleep");
 	}
 }
 
@@ -876,6 +895,11 @@ void cms_rv_start(struct cms *s, struct cm_core *c, uint32_t pc, uint32_t sp)
 	c->pc = c->ipc = pc & ~1u;
 	if (sp)
 		wr(s, c, 2, sp);
+}
+
+void cms_rv_set_mtvec(struct cms *s, int core, uint32_t v)
+{
+	s->rvc[core].mtvec = v;
 }
 
 /* ---- state (§10) ---------------------------------------------------------------------------- */

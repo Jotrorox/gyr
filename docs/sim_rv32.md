@@ -440,6 +440,16 @@ or not: with it clear the core wakes and goes on after the `wfi`
 Waking takes no cycles beyond the entry's. The core clock (docs/sim_cm.md
 §7.1) applies to an RV32 core's cycles as to an Arm core's.
 
+**Hazard3's hints** (task 49; the Hazard3 documentation's custom hint
+instructions, on a machine whose `timing` is `hazard3`): `h3.block`,
+`slt x0, x0, x0` (0x00002033), sleeps as `wfi` does, and also wakes at an
+`h3.unblock` of another core; an unblock posted since the core's last
+block (its latch, the Arm event register's model) makes it fall through
+and clears the latch. `h3.unblock`, `slt x0, x0, x1` (0x00102033), sets
+every other core's latch. Each takes the cycle of an `slt`; the trace
+says `h3.block: asleep` and `wake (unblock)`. With the `c3` table they
+are the no-ops they are architecturally.
+
 **The watermark**: each core keeps the lowest `sp` (`x2`) it had; the top
 it is measured from is the first value its program gave `sp` (or
 `cms_core_start`'s), raised by any higher value later. The report's

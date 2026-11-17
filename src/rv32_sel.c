@@ -98,8 +98,12 @@ static uint64_t norm_imm(uint64_t v, const struct type *t)
 	return v;
 }
 
+static struct val val_imm(uint64_t x, uint32_t n);
+
 static struct val val_reg(const struct cg *g, uint32_t r)
 {
+	if (g->remat && g->remat[r])   /* a static's address, made where it is used (§6.2) */
+		return val_imm(g->remat[r], 1);
 	const struct thumb_loc *l = &g->ra.loc[r];
 	struct val v;
 	memset(&v, 0, sizeof v);
@@ -858,6 +862,8 @@ static int pending(const struct cg *g, const struct ir_opnd *o)
 
 /* The address operand o holds (a folded one from the instruction before,
  * §6.2), its pointer loaded into s when it is spilled. */
+static int abs_base(struct cg *g, uint32_t addr, int32_t *lo);
+
 static struct addr addr_of(struct cg *g, const struct ir_opnd *o, int s)
 {
 	struct addr a;
@@ -869,6 +875,12 @@ static struct addr addr_of(struct cg *g, const struct ir_opnd *o, int s)
 		return a;
 	}
 	struct val p = val_of(g, o, t_uint_bits(32));
+	if (p.kind == V_IMM && s == T2 && o->kind == IRO_REG) {
+		/* a static in SRAM (§6.2): t2's upper part and the offset */
+		a.base = abs_base(g, (uint32_t)p.imm, &a.off);
+		a.align = g->align[o->reg];
+		return a;
+	}
 	a.base = rw(g, &p, 0, s);
 	a.off = 0;
 	a.align = o->kind == IRO_REG ? g->align[o->reg] : 4;
@@ -2294,68 +2306,116 @@ static void gen_atomic(struct cg *g, const struct ir_insn *in)
 		return;
 	}
 	if (R->a && n < 4) {
-		/* narrower than a word: an lr.w/sc.w loop on the word that holds
-		 * it. t2 the word's address, tp the field's shift, gp its mask,
-		 * t1 the operand in place, t0 the word read, ra the word to store
-		 * (the prologue saved ra: rv32.c) */
-		struct addr a = addr_of(g, &in->a[0], T2);
-		rv_addi(T, T2, a.base, a.off, T1);
-		OP(RV_ANDI, X_TP, T2, 0, 3);
-		OP(RV_SLLI, X_TP, X_TP, 0, 3);
-		OP(RV_ANDI, T2, T2, 0, -4);
-		rv_li(T, X_GP, n == 1 ? 0xFF : 0xFFFF);
-		OP(RV_SLL, X_GP, X_GP, X_TP, 0);
-		int rv;
-		if (op == IR_SUB && in->aux != IRI_ATOMIC_SWAP && v.kind == V_IMM) {
-			rv_li(T, T1, (uint32_t)-v.imm);   /* the negated constant */
-			rv = T1;
+		/* narrower than a word, on the word that holds it (docs/rv32.md
+		 * §6.5): t2 the word's address, the field's shift a constant when
+		 * the address is one (a static, §6.2), else in tp; gp the field's
+		 * mask in place, t1 the operand in place */
+		uint32_t mask = n == 1 ? 0xFF : 0xFFFF;
+		struct val av = val_of(g, &in->a[0], t_uint_bits(32));
+		int csh = av.kind == V_IMM ? (int)(8 * ((uint32_t)av.imm & 3)) : -1;
+		if (csh >= 0) {
+			int32_t lo;
+			int base = abs_base(g, (uint32_t)av.imm & ~3u, &lo);
+			if (lo)
+				OP(RV_ADDI, T2, base, 0, lo);
+			rv_t2_clobber(T);
 		} else {
-			rv = rw(g, &v, 0, T1);
-			if (op == IR_SUB && in->aux != IRI_ATOMIC_SWAP) {
-				OP(RV_SUB, T1, X_ZERO, rv, 0);
+			struct addr a = addr_of(g, &in->a[0], T2);
+			rv_addi(T, T2, a.base, a.off, T1);
+			rv_t2_clobber(T);
+			OP(RV_ANDI, X_TP, T2, 0, 3);
+			OP(RV_SLLI, X_TP, X_TP, 0, 3);
+			OP(RV_ANDI, T2, T2, 0, -4);
+		}
+		uint32_t fm = csh >= 0 ? mask << csh : 0;   /* the mask in place, when known */
+		int sub = op == IR_SUB && in->aux != IRI_ATOMIC_SWAP;
+		/* t1 <- the operand (negated for sub) in place, under the mask */
+		if (v.kind == V_IMM && csh >= 0) {
+			rv_li(T, T1, (((uint32_t)(sub ? -v.imm : v.imm) & mask) << csh));
+		} else {
+			int rv;
+			if (sub && v.kind == V_IMM) {
+				rv_li(T, T1, (uint32_t)-v.imm);
 				rv = T1;
+			} else {
+				rv = rw(g, &v, 0, T1);
+				if (sub) {
+					OP(RV_SUB, T1, X_ZERO, rv, 0);
+					rv = T1;
+				}
+			}
+			if (n == 1)
+				OP(RV_ANDI, T1, rv, 0, 0xFF);
+			else if (R->zbb)
+				OP(RV_PACK, T1, rv, 0, 0);   /* zext.h */
+			else {
+				OP(RV_SLLI, T1, rv, 0, 16);
+				OP(RV_SRLI, T1, T1, 0, 16);
+			}
+			if (csh > 0)
+				OP(RV_SLLI, T1, T1, 0, csh);
+			else if (csh < 0)
+				OP(RV_SLL, T1, T1, X_TP, 0);
+		}
+		/* gp <- the mask in place */
+		int need_gp = !((op == IR_OR && in->aux != IRI_ATOMIC_SWAP) && d.kind == V_NONE);
+		if (need_gp) {
+			if (csh >= 0) {
+				rv_li(T, X_GP, fm);
+			} else {
+				rv_li(T, X_GP, mask);
+				OP(RV_SLL, X_GP, X_GP, X_TP, 0);
 			}
 		}
-		OP(RV_SLL, T1, rv, X_TP, 0);
-		OP(RV_AND, T1, T1, X_GP, 0);
+		int zero_swap = in->aux == IRI_ATOMIC_SWAP && v.kind == V_IMM && ((uint64_t)v.imm & mask) == 0;
+		if (((op == IR_OR || op == IR_AND) && in->aux != IRI_ATOMIC_SWAP) || zero_swap) {
+			/* one AMO: or with the other bytes' bits 0, and with them 1;
+			 * a swap of 0 is an and of the field's complement */
+			if (op == IR_AND || zero_swap) {
+				OP(RV_XORI, T0, X_GP, 0, -1);
+				OP(RV_OR, T1, T1, T0, 0);
+			}
+			OP(op == IR_OR && !zero_swap ? RV_AMOOR : RV_AMOAND, d.kind == V_NONE ? X_ZERO : T0, T2, T1, 0);
+			if (d.kind != V_NONE) {
+				/* the new field (the old one for a swap) from the old word */
+				if (!zero_swap)
+					OP(op == IR_OR ? RV_OR : RV_AND, T0, T0, T1, 0);
+				OP(RV_AND, T0, T0, X_GP, 0);
+				if (csh > 0)
+					OP(RV_SRLI, T0, T0, 0, csh);
+				else if (csh < 0)
+					OP(RV_SRL, T0, T0, X_TP, 0);
+				if (sgn)
+					norm(g, T0, t);
+				put(g, &d, 0, T0);
+			}
+			return;
+		}
+		/* an lr.w/sc.w loop: t0 the word read, ra the word to store (the
+		 * prologue saved ra: rv32.c) */
 		uint32_t l = thumb_label(T);
 		rv_place(T, l);
-		struct thumb_mi *lr = OP(RV_LR_W, T0, T2, 0, 0);
-		(void)lr;
-		if (in->aux == IRI_ATOMIC_SWAP)
+		OP(RV_LR_W, T0, T2, 0, 0);
+		if (in->aux == IRI_ATOMIC_SWAP) {
 			OP(RV_XOR, X_RA, T0, T1, 0);
-		else if (op == IR_OR)
-			OP(RV_OR, X_RA, T0, T1, 0);
-		else if (op == IR_AND) {
-			/* the field's bits anded, the others kept: t0 & (t1 | ~mask) */
-			OP(RV_XORI, X_RA, X_GP, 0, -1);
-			OP(RV_OR, X_RA, X_RA, T1, 0);
-			OP(RV_AND, X_RA, X_RA, T0, 0);
 		} else {
 			OP(RV_ADD, X_RA, T0, T1, 0);
 			OP(RV_XOR, X_RA, X_RA, T0, 0);
 		}
-		if (in->aux == IRI_ATOMIC_SWAP || (op != IR_OR && op != IR_AND)) {
-			/* merge under the mask: t0 ^ ((t0 ^ new) & mask) */
-			OP(RV_AND, X_RA, X_RA, X_GP, 0);
-			OP(RV_XOR, X_RA, X_RA, T0, 0);
-		}
+		/* merge under the mask: t0 ^ ((t0 ^ new) & mask) */
+		OP(RV_AND, X_RA, X_RA, X_GP, 0);
+		OP(RV_XOR, X_RA, X_RA, T0, 0);
 		OP(RV_SC_W, X_RA, T2, X_RA, 0);
 		rv_b(T, RV_BNE, X_RA, X_ZERO, l);
 		thumb_loop_mark(T, l, 1, 0);
 		if (d.kind != V_NONE) {
-			if (in->aux == IRI_ATOMIC_SWAP)
-				;   /* the old field */
-			else if (op == IR_OR)
-				OP(RV_OR, T0, T0, T1, 0);
-			else if (op == IR_AND) {
-				OP(RV_XORI, X_RA, X_GP, 0, -1);
-				OP(RV_OR, X_RA, X_RA, T1, 0);
-				OP(RV_AND, T0, T0, X_RA, 0);
-			} else
+			if (in->aux != IRI_ATOMIC_SWAP)
 				OP(RV_ADD, T0, T0, T1, 0);
 			OP(RV_AND, T0, T0, X_GP, 0);
-			OP(RV_SRL, T0, T0, X_TP, 0);
+			if (csh > 0)
+				OP(RV_SRLI, T0, T0, 0, csh);
+			else if (csh < 0)
+				OP(RV_SRL, T0, T0, X_TP, 0);
 			if (sgn)
 				norm(g, T0, t);
 			put(g, &d, 0, T0);
@@ -2443,10 +2503,19 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 	struct thumb *T = g->T;
 	const struct rv32 *R = T->rvx;
 	switch (in->aux) {
-	case IRI_SEV:   /* one core: nothing to signal (docs/rv32.md §10) */
+	case IRI_SEV:
+		/* Hazard3's h3.unblock, slt x0, x0, x1: the other core's h3.block
+		 * ends (docs/rv32.md §6.13); another core has no event to signal */
+		if (R->timing == RV_TIMING_HAZARD3)
+			OP(RV_SLT, X_ZERO, X_ZERO, X_RA, 0);
 		return;
 	case IRI_WFE:
-		OP(RV_WFI, 0, 0, 0, 0);
+		/* h3.block, slt x0, x0, x0: asleep until an h3.unblock or an
+		 * interrupt; elsewhere wfi */
+		if (R->timing == RV_TIMING_HAZARD3)
+			OP(RV_SLT, X_ZERO, X_ZERO, X_ZERO, 0);
+		else
+			OP(RV_WFI, 0, 0, 0, 0);
 		return;
 	case IRI_FENCE:
 		OP(RV_FENCE, 0, 0, 0, 0xFF);
@@ -2789,6 +2858,198 @@ static int bit_test(struct cg *g, uint32_t b, uint32_t i, uint32_t next)
 	return 2;
 }
 
+/* ---- an io store chain as one indexed store (docs/rv32.md §6.4) ----------------------------- */
+
+#define IO_SWITCH_MAX 256   /* cases of one chain */
+
+/* Block s as one arm of a chain: a store of an io register and a branch. */
+static const struct ir_insn *chain_arm(const struct cg *g, uint32_t s, uint32_t *join)
+{
+	const struct ir_block *bl = &g->f->blocks[s];
+	if (bl->n != 2 || bl->ins[1].op != IR_BR || bl->ins[0].op != IR_STORE || bl->ins[0].a[0].kind != IRO_IMM)
+		return NULL;
+	*join = bl->ins[1].succ[0];
+	return &bl->ins[0];
+}
+
+static uint32_t io_store_size(const struct cg *g, const struct ir_insn *st)
+{
+	const struct mf_reg *mr = st->name ? manifest_reg(g->T->m, st->name) : NULL;
+	struct type *t = otype(g, &st->a[1], NULL);
+	return mr ? mr->size : t ? ssize(t) : 4;
+}
+
+static int same_opnd(const struct ir_opnd *a, const struct ir_opnd *b)
+{
+	return a->kind == b->kind && (a->kind == IRO_REG ? a->reg == b->reg : a->imm == b->imm);
+}
+
+/* The predecessors of every IR block, counted once. */
+static void preds(struct cg *g)
+{
+	const struct ir_func *f = g->f;
+	if (g->npred)
+		return;
+	g->npred = arena_alloc(g->T->a, (f->nblocks + 1) * sizeof *g->npred);
+	memset(g->npred, 0, (f->nblocks + 1) * sizeof *g->npred);
+	for (uint32_t k = 0; k < f->nblocks; k++) {
+		const struct ir_insn *t = &f->blocks[k].ins[f->blocks[k].n - 1];
+		for (uint32_t s = 0; s < t->nsucc; s++)
+			g->npred[t->succ[s]]++;
+	}
+}
+
+/* `if x == k0 { R0 = v } else if x == k0 + 1 { R1 = v } ...` as the
+ * Thumb backend's io_switch finds it (docs/thumb.md §6.4): each test
+ * after the first a block of its own, each arm one store of the same v to
+ * a register and a branch to one join after them all, the addresses a
+ * progression by 1, 2, 4 or 8 bytes. One range check and an indexed store:
+ *     [addi t0, x, -k0] ; li t1, n ; bgeu t0, t1, else ; li t2, R0 ;
+ *     sh{k}add t0, t0, t2 (slli and add without Zba) ; s{b,h,w} v, 0(t0)
+ * The eq at (b, i) with the cbr after it; 1 when it was made so. */
+static int io_switch(struct cg *g, uint32_t b, uint32_t i)
+{
+	const struct ir_func *f = g->f;
+	const struct ir_block *bl = &f->blocks[b];
+	const struct ir_insn *in = &bl->ins[i];
+	if (!g->skip_block || g->T->img->opt == 2 || in->op != IR_EQ || in->a[0].kind != IRO_REG ||
+	    in->a[1].kind != IRO_IMM || in->a[1].imm < 0 || in->a[1].imm > 7 || nwords(rty(g, in->a[0].reg)) != 1)
+		return 0;
+	preds(g);
+	uint32_t x = in->a[0].reg, k0 = (uint32_t)in->a[1].imm;
+	uint32_t skip[2 * IO_SWITCH_MAX], nskip = 0, n = 0, join = 0, size = 0, a0 = 0, els;
+	int64_t stride = 0;
+	const struct ir_insn *br = &bl->ins[i + 1], *st0 = NULL;
+	for (;;) {
+		uint32_t s = br->succ[0], j;
+		els = br->succ[1];
+		const struct ir_insn *st = s > b && g->npred[s] == 1 ? chain_arm(g, s, &j) : NULL;
+		if (!st || n == IO_SWITCH_MAX)
+			break;
+		if (!n) {
+			st0 = st, join = j, size = io_store_size(g, st), a0 = (uint32_t)st->a[0].imm;
+		} else {
+			int64_t d = st->a[0].imm - (int64_t)a0;
+			if (n == 1)
+				stride = d;
+			if (j != join || !same_opnd(&st->a[1], &st0->a[1]) || io_store_size(g, st) != size ||
+			    d != stride * (int64_t)n)
+				break;
+		}
+		skip[nskip++] = s;
+		n++;
+		const struct ir_block *nb = &f->blocks[els];
+		if (els <= b || g->npred[els] != 1 || nb->n != 2 || nb->ins[0].op != IR_EQ ||
+		    nb->ins[1].op != IR_CBR || nb->ins[0].a[0].kind != IRO_REG || nb->ins[0].a[0].reg != x ||
+		    nb->ins[0].a[1].kind != IRO_IMM || nb->ins[0].a[1].imm != (int64_t)(k0 + n) ||
+		    nb->ins[1].a[0].kind != IRO_REG || nb->ins[1].a[0].reg != nb->ins[0].dst ||
+		    g->uses[nb->ins[0].dst] != 1)
+			break;
+		uint32_t s2 = nb->ins[1].succ[0], j2;
+		const struct ir_insn *st2 = s2 > b && g->npred[s2] == 1 ? chain_arm(g, s2, &j2) : NULL;
+		int64_t d2 = st2 ? st2->a[0].imm - (int64_t)a0 : 0;
+		if (!st2 || j2 != join || !same_opnd(&st2->a[1], &st0->a[1]) || io_store_size(g, st2) != size ||
+		    (n >= 2 && d2 != stride * (int64_t)n) || n == IO_SWITCH_MAX)
+			break;
+		skip[nskip++] = els;
+		br = &nb->ins[1];
+	}
+	int sh = stride == 1 ? 0 : stride == 2 ? 1 : stride == 4 ? 2 : stride == 8 ? 3 : -1;
+	if (n < 3 || sh < 0 || (int64_t)size > stride || n > 255 || join <= b || (size != 1 && size != 2 && size != 4))
+		return 0;
+	/* the enable words become CSR writes, and the rest of the private
+	 * peripheral bus is refused, store by store (§4) */
+	if ((uint64_t)a0 + (uint64_t)stride * n > 0xE0000000u && a0 < 0xE0100000u)
+		return 0;
+	for (uint32_t k = 0; k < nskip; k++)
+		if (skip[k] >= join)
+			return 0;   /* a skipped block after the join: a loop might end there */
+	struct thumb *T = g->T;
+	const struct rv32 *R = T->rvx;
+	struct val xv = val_reg(g, x);
+	int ri = rw(g, &xv, 0, T0);
+	if (k0) {
+		OP(RV_ADDI, T0, ri, 0, -(int32_t)k0);
+		ri = T0;
+	}
+	rv_li(T, T1, n);
+	rv_b(T, RV_BGEU, ri, T1, els);
+	rv_t2_clobber(T);
+	rv_li(T, T2, a0);
+	if (!sh)
+		OP(RV_ADD, T0, ri, T2, 0);
+	else if (R->zba)
+		OP(sh == 1 ? RV_SH1ADD : sh == 2 ? RV_SH2ADD : RV_SH3ADD, T0, ri, T2, 0);
+	else {
+		OP(RV_SLLI, T0, ri, 0, sh);
+		OP(RV_ADD, T0, T0, T2, 0);
+	}
+	rv_t2_clobber(T);
+	struct type *vt = otype(g, &st0->a[1], t_uint_bits(32));
+	struct val v = val_of(g, &st0->a[1], vt);
+	int rv = rw(g, &v, 0, T1);
+	OP(size == 1 ? RV_SB : size == 2 ? RV_SH : RV_SW, 0, T0, rv, 0);
+	for (uint32_t k = 0; k < nskip; k++)
+		g->skip_block[skip[k]] = 1;
+	uint32_t nx = b + 1;
+	while (nx < f->nblocks && g->skip_block[nx])
+		nx++;
+	if (join != nx)
+		rv_j(T, join);
+	return 1;
+}
+
+void rv_remat(struct cg *g, arena *tmp)
+{
+	const struct ir_func *f = g->f;
+	struct thumb *T = g->T;
+	g->remat = arena_alloc(tmp, (f->nregs + 1) * sizeof *g->remat);
+	memset(g->remat, 0, (f->nregs + 1) * sizeof *g->remat);
+	uint8_t *defs = arena_alloc(tmp, f->nregs + 1);
+	memset(defs, 0, f->nregs + 1);
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			uint32_t r = f->blocks[b].ins[i].dst;
+			if (r != IR_NONE && r < f->nregs && defs[r] < 2)
+				defs[r]++;
+		}
+	/* to a fixed point: a field of a static's address may come before the
+	 * address's definition in the blocks' order */
+	for (int more = 1, round = 0; more && round < 8; round++) {
+		more = 0;
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+				const struct ir_insn *in = &f->blocks[b].ins[i];
+				uint32_t r = in->dst, a = 0;
+				if (r == IR_NONE || r >= f->nregs || r < f->nparams || defs[r] != 1 || g->remat[r])
+					continue;
+				if (in->op == IR_GLOBAL && in->glob && in->glob->id < T->nids && !T->img->lib) {
+					/* a library's statics move (§15): their addresses stay relocated */
+					uint32_t si = T->static_of_id[in->glob->id];
+					if (si != UINT32_MAX && T->img->statics[si].space == IRS_RAM)
+						a = T->img->statics[si].addr;
+				} else if ((in->op == IR_FIELD || in->op == IR_PAYLOAD) && in->a[0].kind == IRO_REG &&
+					   in->a[0].reg < f->nregs && g->remat[in->a[0].reg]) {
+					struct type *t = pointee(g, &in->a[0]);
+					if (t)
+						a = g->remat[in->a[0].reg] + field_off(t, in);
+				} else if (in->op == IR_ELEM && in->a[0].kind == IRO_REG && in->a[1].kind == IRO_IMM &&
+					   in->a[0].reg < f->nregs && g->remat[in->a[0].reg]) {
+					struct type *prt = otype(g, &in->a[0], NULL), *at = pointee(g, &in->a[0]);
+					if (at && at->kind == TY_ARRAY && !is_fat(prt) && at->sub != ARR_CAP) {
+						type_layout(at->a);
+						uint32_t es = align_up(at->a->size, at->a->align);
+						a = g->remat[in->a[0].reg] + (uint32_t)in->a[1].imm * es;
+					}
+				}
+				if (a) {
+					g->remat[r] = a;
+					more = 1;
+				}
+			}
+	}
+}
+
 void rv_gen_insn(struct cg *g, uint32_t b, uint32_t i)
 {
 	struct thumb *T = g->T;
@@ -2809,6 +3070,10 @@ void rv_gen_insn(struct cg *g, uint32_t b, uint32_t i)
 		unsupported(g, "f32 (no part of this backend has an FPU, CAPS.fpu32)");
 		return;
 	}
+	/* a constant address in SRAM, made where it is used (§6.2) */
+	if (in->dst != IR_NONE && g->remat && g->remat[in->dst] &&
+	    (in->op == IR_GLOBAL || in->op == IR_FIELD || in->op == IR_PAYLOAD || in->op == IR_ELEM))
+		return;
 	if (in->op == IR_AND && (g->skip_next = bit_test(g, b, i, next)) != 0)
 		return;
 	switch (in->op) {
@@ -2916,6 +3181,11 @@ void rv_gen_insn(struct cg *g, uint32_t b, uint32_t i)
 		}
 		struct val a = val_of(g, &in->a[0], t), c = val_of(g, &in->a[1], t);
 		const struct ir_insn *nx = i + 1 < bl->n ? &bl->ins[i + 1] : NULL;
+		if (nx && nx->op == IR_CBR && nx->a[0].kind == IRO_REG && nx->a[0].reg == in->dst &&
+		    g->uses[in->dst] == 1 && io_switch(g, b, i)) {
+			g->skip_next = 1;
+			break;
+		}
 		if (nx && nx->op == IR_CBR && nx->a[0].kind == IRO_REG && nx->a[0].reg == in->dst &&
 		    g->uses[in->dst] == 1) {
 			branch2(g, in->op, t, a, c, nx->succ[0], nx->succ[1], next);
@@ -3044,7 +3314,8 @@ void rv_gen_insn(struct cg *g, uint32_t b, uint32_t i)
 		 * (docs/rv32.md §15) */
 		if (st->space == IRS_RAM && !T->img->lib) {
 			/* in SRAM: an address known now (the statics are placed before
-			 * selection), lui and a 12-bit offset the access takes */
+			 * selection), lui and a 12-bit offset the access takes; made at
+			 * each use when this is the register's one definition */
 			if (fold_addr(g, b, i)) {
 				int32_t lo;
 				int base = abs_base(g, st->addr, &lo);

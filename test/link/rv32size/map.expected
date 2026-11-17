@@ -2,30 +2,30 @@ C objects: 3 linked from 2 files
   libcrc.a  3756 bytes  sha256 92f6d63e9ce923562f3c0765d9b605925224d9ad1db66bf5c4f9449a0a664f48
   libfold.a  1572 bytes  sha256 21a28d992313c8bc555f31727978f7aa63a09efc993dd395ea52a431ebe2154c
 regions:
-  flash 0x1000025c     396 bytes  align 4
+  flash 0x1000022c     396 bytes  align 4
   data  0x20000000       4 bytes  align 4
   bss   0x20000004       4 bytes  align 4
 libcrc.a(crc32.o)
-  flash 0x1000025c      58  .text
+  flash 0x1000022c      58  .text
   data  0x20000000       4  .data
   bss   0x20000004       4  .bss
 libcrc.a(crc32_update_table.o)
-  flash 0x10000296      54  .text
-  flash 0x100002cc      64  .rodata
+  flash 0x10000266      54  .text
+  flash 0x1000029c      64  .rodata
 libfold.a(fold.o)
-  flash 0x1000030c     220  .text
+  flash 0x100002dc     220  .text
 symbols:
-  0x100003da  bump  libfold.a(fold.o)
-  0x1000025c  crc32  libcrc.a(crc32.o)
-  0x1000028c  crc32_calls  libcrc.a(crc32.o)
-  0x10000296  crc32_update  libcrc.a(crc32_update_table.o)
+  0x100003aa  bump  libfold.a(fold.o)
+  0x1000022c  crc32  libcrc.a(crc32.o)
+  0x1000025c  crc32_calls  libcrc.a(crc32.o)
+  0x10000266  crc32_update  libcrc.a(crc32_update_table.o)
   0x20000004  crc_calls  libcrc.a(crc32.o)
   0x20000000  crc_seed  libcrc.a(crc32.o)
-  0x1000030c  fold  libfold.a(fold.o)
-  0x10000360  measure  libfold.a(fold.o)
-  0x10000200  mote_report  the Mote image
-  0x1000033e  report  libfold.a(fold.o)
-  0x10000356  swap_pair  libfold.a(fold.o)
-  0x100003ae  wide  libfold.a(fold.o)
-flash 1000 of 2097152 bytes, ram 8 of 270320 bytes (+16 reserved), stack 1056 bytes from 0x20041ff0
+  0x100002dc  fold  libfold.a(fold.o)
+  0x10000330  measure  libfold.a(fold.o)
+  0x100001d0  mote_report  the Mote image
+  0x1000030e  report  libfold.a(fold.o)
+  0x10000326  swap_pair  libfold.a(fold.o)
+  0x1000037e  wide  libfold.a(fold.o)
+flash 952 of 2097152 bytes, ram 8 of 270320 bytes (+16 reserved), stack 1056 bytes from 0x20041ff0
 --- exit 0

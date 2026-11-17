@@ -1360,7 +1360,10 @@ static void bootrom_word(struct cms_periph *p, uint32_t w)
 		o->launch_t = now(p);
 		o->launch_vt = o->vt, o->launch_sp = o->sp, o->launch_pc = w;
 		cms_core_start(p->s, 1, w, o->sp);
-		cms_store(p->s, 1, 0xE000ED08u, o->vt);   /* VTOR */
+		if (cms_core_rv(p->s, 1))
+			cms_rv_set_mtvec(p->s, 1, o->vt);   /* a Hazard3 core: mtvec (datasheet §5.3) */
+		else
+			cms_store(p->s, 1, 0xE000ED08u, o->vt);   /* VTOR */
 	}
 }
 

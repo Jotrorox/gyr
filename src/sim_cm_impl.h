@@ -203,6 +203,7 @@ struct cms {
 	uint8_t booted_rom;       /* the last reset started through the boot ROM's second stage */
 	uint32_t stage2_crc;      /* the CRC it checked */
 	uint32_t imagedef;        /* the IMAGE_DEF block the boot ROM started the image by (0: none) */
+	uint32_t imagedef_pc;     /* an RV32 core's: where it entered the image (docs/sim_rp2.md §2.2) */
 	/* the script's I2C bus on two pins (sim_cm_i2c.c, docs/sim_esp.md §6), or NULL */
 	struct sim_i2c *bus;
 	uint8_t bus_sda, bus_scl;

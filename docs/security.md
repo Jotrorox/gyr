@@ -375,7 +375,11 @@ board's evidence, open until a board runs it.
   the programs of `rv32/` and `rv32noa/` that the compiler of commit
   434742f (main before the RISC-V half) builds (those without `rom_u16`
   and `rom_call`, which it refused) and test/rv32's and test/thumb's on rv32full, rv32noa
-  and rv32e, hashed as above from `git archive 434742f`.
+  and rv32e, hashed as above from `git archive 434742f`, and again from
+  `git archive 116d057` (main before the RISC-V half with tasks 49 and
+  50, whose RV32 size work, docs/rv32.md §4, §6, changed these images
+  and not the guards' absence: the same check, against a compiler with
+  the same backend and no guards).
 
 ## 10. The RISC-V half: the PMP
 

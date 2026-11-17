@@ -2,12 +2,12 @@ cycles on the rv32full at 125000000 Hz, from a function's first instruction to i
 code in SRAM (#[ram]) takes these cycles; from XIP flash each 8-byte line it reads costs a miss of 48 cycles the first time, so its worst case is bounded (mote timing FN: how many lines)
      best   worst  function
         -       -  __reset              does not return
-      246       -  main                 unbounded: calls twice, which is unbounded
-       70       -  hal.devices.rv32full.clock_init unbounded: the loop at 0x100000d4 (bb1) has no constant trip count
+      256       -  main                 unbounded: calls twice, which is unbounded
+       62       -  hal.devices.rv32full.clock_init unbounded: the loop at 0x100000d4 (bb1) has no constant trip count
         4     101  straight             bounded (XIP miss cost 96: 2 lines)
        87     328  counted              bounded (XIP miss cost 240: 5 lines)
-       75     412  summed               bounded (XIP miss cost 336: 7 lines)
+       85     422  summed               bounded (XIP miss cost 336: 7 lines)
         7     252  pick                 bounded (XIP miss cost 240: 5 lines)
        30       -  twice                unbounded: calls spin, which is unbounded
-        7       -  spin                 unbounded: the loop at 0x10000294 (bb1) has no constant trip count
+        7       -  spin                 unbounded: the loop at 0x10000274 (bb1) has no constant trip count
 --- exit 0

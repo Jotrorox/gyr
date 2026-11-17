@@ -1,13 +1,13 @@
-flash 276 of 2097152 bytes, ram 4 of 270336 bytes, stack 0 bytes from 0x20042000
+flash 244 of 2097152 bytes, ram 4 of 270336 bytes, stack 0 bytes from 0x20042000
 elf32 riscv executable, entry 0x10000000, flags 0x00000001
 sections:
-   1 .text            progbits   ax  0x10000000    272
+   1 .text            progbits   ax  0x10000000    240
    2 .data            progbits   aw  0x20000000      4
    3 .debug_abbrev    progbits       0x00000000     39
    4 .debug_info      progbits       0x00000000    113
    5 .debug_str       progbits       0x00000000     42
    6 .debug_line_str  progbits       0x00000000  paths
-   7 .debug_line      progbits       0x00000000    215
+   7 .debug_line      progbits       0x00000000    212
    8 .debug_aranges   progbits       0x00000000     64
    9 .debug_rnglists  progbits       0x00000000     27
   10 .debug_frame     progbits       0x00000000     76
@@ -15,66 +15,65 @@ sections:
   12 .strtab          strtab         0x00000000     48
   13 .shstrtab        strtab         0x00000000    148
 segments:
-  load vma 0x10000000 lma 0x10000000 file 272 mem 272 r-x
-  load vma 0x20000000 lma 0x10000110 file 4 mem 4 rw-
+  load vma 0x10000000 lma 0x10000000 file 240 mem 240 r-x
+  load vma 0x20000000 lma 0x100000f0 file 4 mem 4 rw-
 symbols:
   0x10000000     26 func   global __reset
-  0x1000001a     16 func   global main
-  0x1000002a    228 func   global hal.devices.rv32full.clock_init
+  0x1000001a     22 func   global main
+  0x10000030    192 func   global hal.devices.rv32full.clock_init
   0x20000000      4 object global n
 units:
   elf.mt (dir ., producer mote, language 0x000c)
-    ranges 0x1000001a..0x1000002a
-    fn main 0x1000001a..0x1000002a decl 1:11:4
+    ranges 0x1000001a..0x10000030
+    fn main 0x1000001a..0x10000030 decl 1:11:4
   ../../std/hal/devices/rv32full/periph.mt (dir ., producer mote, language 0x000c)
-    ranges 0x1000002a..0x1000010e
-    fn hal.devices.rv32full.clock_init 0x1000002a..0x1000010e decl 1:205:8
+    ranges 0x10000030..0x100000f0
+    fn hal.devices.rv32full.clock_init 0x10000030..0x100000f0 decl 1:205:8
 lines:
   unit elf.mt
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
     dir 0 .
     file 0 elf.mt (dir 0)
     file 1 elf.mt (dir 0)
-    0x1000001a elf.mt:12:12 prologue_end
-    0x1000001e elf.mt:12:22
-    0x10000020 elf.mt:9:27
-    0x10000022 elf.mt:9:37
-    0x10000024 elf.mt:9:27
-    0x10000026 elf.mt:12:12
-    0x10000028 elf.mt:12:5
-    0x1000002a end
+    0x1000001a elf.mt:12:22 prologue_end
+    0x10000022 elf.mt:9:27
+    0x10000024 elf.mt:9:37
+    0x10000028 elf.mt:9:27
+    0x1000002a elf.mt:12:12
+    0x1000002e elf.mt:12:5
+    0x10000030 end
   unit ../../std/hal/devices/rv32full/periph.mt
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
     dir 0 .
     dir 1 ../../std/hal/devices/rv32full
     file 0 periph.mt (dir 1)
     file 1 periph.mt (dir 1)
-    0x1000002a periph.mt:206:5 prologue_end
-    0x10000036 periph.mt:207:5
-    0x10000042 periph.mt:208:11
-    0x10000050 periph.mt:209:5
-    0x10000058 periph.mt:210:11
-    0x10000066 periph.mt:211:5
-    0x10000070 periph.mt:212:11
-    0x1000007e periph.mt:213:5
-    0x1000008a periph.mt:214:5
-    0x10000096 periph.mt:215:11
-    0x100000a4 periph.mt:216:5
-    0x100000ae periph.mt:217:5
-    0x100000b6 periph.mt:218:5
-    0x100000bc periph.mt:219:11
-    0x100000ca periph.mt:220:5
-    0x100000d6 periph.mt:221:5
-    0x100000dc periph.mt:222:5
-    0x100000e6 periph.mt:223:11
-    0x100000f4 periph.mt:224:5
-    0x10000100 periph.mt:225:5
-    0x1000010c periph.mt:205:21
-    0x1000010e end
+    0x10000030 periph.mt:206:5 prologue_end
+    0x1000003c periph.mt:207:5
+    0x10000048 periph.mt:208:11
+    0x10000052 periph.mt:209:5
+    0x1000005a periph.mt:210:11
+    0x10000064 periph.mt:211:5
+    0x1000006a periph.mt:212:11
+    0x10000074 periph.mt:213:5
+    0x1000007e periph.mt:214:5
+    0x10000088 periph.mt:215:11
+    0x10000096 periph.mt:216:5
+    0x100000a0 periph.mt:217:5
+    0x100000a8 periph.mt:218:5
+    0x100000ae periph.mt:219:11
+    0x100000b8 periph.mt:220:5
+    0x100000c0 periph.mt:221:5
+    0x100000c6 periph.mt:222:5
+    0x100000d0 periph.mt:223:11
+    0x100000da periph.mt:224:5
+    0x100000e2 periph.mt:225:5
+    0x100000ee periph.mt:205:21
+    0x100000f0 end
 frames:
   cie @0: version 4, augmentation "", address size 4, code 2, data -4, return r1: cfa r2+0
   fde 0x10000000..0x1000001a (cie @0): undefined r1
-  fde 0x1000001a..0x1000002a (cie @0): undefined r1
-  fde 0x1000002a..0x1000010e (cie @0):
-check: ok, 2 units, 2 functions, 30 rows
+  fde 0x1000001a..0x10000030 (cie @0): undefined r1
+  fde 0x10000030..0x100000f0 (cie @0):
+check: ok, 2 units, 2 functions, 29 rows
 --- exit 0

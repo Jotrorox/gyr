@@ -23,6 +23,7 @@ struct deps_opts {
 	FILE *out;      /* where the dump goes; NULL: stdout */
 	const char *family; /* the part's family: which NAME.FAMILY.mt files load (docs/manifest.md §19) */
 	const char *target; /* --target: the part whose C ABI use c.NAME reads with (docs/bindgen.md §5) */
+	const char *arch;   /* "riscv": NAME.riscv.mt files in place of NAME.mt (docs/manifest.md §24.10) */
 };
 
 struct dep {

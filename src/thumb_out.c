@@ -1720,6 +1720,8 @@ void thumb_print_size(const struct thumb_image *img, FILE *out)
 			/* the IMAGE_DEF block after the table, a row of its own */
 			size = 4 * img->vec_words;
 			rows[n++] = (struct row){"__image_def", 4 * img->imagedef_words, img->fns[i].addr + size, NULL};
+			if (!size)
+				continue;   /* the block alone (an RV32 image's, after __reset) */
 		}
 		rows[n++] = (struct row){img->fns[i].name, size, img->fns[i].addr, img->fns[i].ram ? "ram" : NULL};
 	}

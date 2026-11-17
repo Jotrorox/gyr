@@ -31,17 +31,20 @@ a08f4dd3407e685f9e79e84a2c3d5d66fed7fafab659ea50ca34d36e5e6bf927  std/drivers/ws
 # The RISC-V half (docs/security.md §9, §10): the same, as the compiler of
 # commit 434742f (main before the RISC-V half) built them; test/security's
 # rv32 programs it could build (without rom_u16 and rom_call) and
-# test/rv32's and test/thumb's on the three RV32 test parts.
-82f3358c725842bd79539924a68d5c3748d35513269a28e903395587f9c0a0ae  test/security/rv32/overflow_main.mt  rv32full
-4f5eaa7b7cba1379837e31ad12acbbbf8bcae32955274b5a74de8e18c797e0af  test/security/rv32/isr.mt  rv32full
-42eddfe3336b913ab88cdd0bf4dc02dccc91a79b488e2592c677e73223738939  test/security/rv32/hook.mt  rv32full
-e62025cd3d3e44fe5a1ea9913103f1ac78192a09f4bd8919bd6e1c33c3c0a3f0  test/security/rv32/stack.mt  rv32full
-7b495f0b34f107392e8f675099e6ea8b668fc1f0a251f0f8a9570c93a736f38f  test/security/rv32/table.mt  rv32full
-77b22f32c213eeeb6644adb512ad0e2a1a2cb7a1e5cb241bb1e8364af2389d0f  test/security/rv32/err_entries.mt  rv32full
-01ede1eadc53b0d6e57028b11ef29236d700fe12d3fa603833d1975b0e51348d  test/security/rv32noa/overflow_main.mt  rv32noa
-ae32863239d74c4f17484f938df3dd97a5a8f1695fd8536156a1d26d02a3d6dc  test/security/rv32noa/table.mt  rv32noa
-fcbd9d222d3f040574d5952956b827054f37bf3413e86c8559fa599ceb2ff605  test/rv32/isr.mt  rv32full
-5e9dc39f451b5915014e0390129a074f5020e026e790bf26a17e92b3bad9e79d  test/rv32/atomics_why.mt  rv32noa
-0945c1a5135fd269197e2a9bbdea67c6de8fbd31e2614d1dc8bc19063a286a89  test/rv32/elf.mt  rv32noa
-8ea45f47717130f07a4b1968b338ff6d14ea78a621e126f5a5884748f811c71b  test/thumb/known.mt  rv32e
-03eea32e23bfda429e3539ad5fb57e2077f2a4e3505297e8099f12bb1951c6cd  test/thumb/hex.mt  rv32e
+# test/rv32's and test/thumb's on the three RV32 test parts. Hashed again
+# with the compiler of commit 116d057 (main before the RISC-V half, with
+# Phase 3 tasks 49 and 50, whose RV32 size work changed these images; the
+# guards still not in it), from git archive 116d057.
+67e88225b3d861ba3f01ab5c1c11b8b70555375c5630e209dfeb16b4bc18798e  test/security/rv32/overflow_main.mt  rv32full
+35dd77d0664ca060bf74662bd8615440f25cf9fcb75b0536e33e2c2f9590566b  test/security/rv32/isr.mt  rv32full
+72ea7f2ded5a44dd8af13db5d606d12bd930c9d753bf4b5687083ef312789c5e  test/security/rv32/hook.mt  rv32full
+cb9ce6041204c85474acaca929fe48dd7a9fd76dc85dcc9ded5fb351361cde99  test/security/rv32/stack.mt  rv32full
+eb34c8c936b968f83fca22f661c05f26ea809da211571b04da3d87ee7d8a3f10  test/security/rv32/table.mt  rv32full
+5d2fe74e88da20554b0aafec9fdc6bcb7468818a7ba31187c30f1a524a4926aa  test/security/rv32/err_entries.mt  rv32full
+87255e883ec336c28b8c5a67ffe3557b45aa6d80dc86743444728c40a7abe39e  test/security/rv32noa/overflow_main.mt  rv32noa
+2e25bcf9044429c40ef8d98b232b70d4ae926ff700ea004d8b70876c756bca9f  test/security/rv32noa/table.mt  rv32noa
+b75605b3b1b6d1703b86f087d62a905d349686081427caf241240bc24db649e0  test/rv32/isr.mt  rv32full
+215f52a3fb83b62fc36e49238ceaef985a900dec56a1f7431a85d21fa57760eb  test/rv32/atomics_why.mt  rv32noa
+a7ea845eb3a1d0d81145fb185b07bf98d33338c971df8752b8ca224f061640b7  test/rv32/elf.mt  rv32noa
+2caf774c49bbe789e690d9fbfa206846e8d3038c92027bb37c06f3b3cd333311  test/thumb/known.mt  rv32e
+100879d536d1ec1490a056b1cafdcf8ddc390a2013a881314b913136bdd8100e  test/thumb/hex.mt  rv32e

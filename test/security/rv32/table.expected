@@ -1,0 +1,19 @@
+mpu      guard on the rv32full: 2 guards (288 bytes of RAM), 7 of 8 PMP entries
+ row  region                 start       end         access       bytes
+   0  guard: main stack      0x20000100  0x20000200  ---            256
+   1  guard: data stack 0    0x20000060  0x20000080  ---             32
+   2  .ramtext               0x200000a0  0x200000e0  r-x             64
+   3  flash                  0x10000000  0x10200000  r-x        2097152
+   4  ram                    0x20000000  0x20042000  rw-         270336
+   5  peripherals            0x14000000  0xe0100000  rw-     3423600640
+   6  outside every region
+limit    core 0: the stack pointer stays at or above 0x20000200
+pmp      entry  0  pmpaddr 0x0800005f  cfg 0x98  L NAPOT ---  0x20000100..0x20000200  guard: main stack
+pmp      entry  1  pmpaddr 0x0800001b  cfg 0x98  L NAPOT ---  0x20000060..0x20000080  guard: data stack 0
+pmp      entry  2  pmpaddr 0x0800002b  cfg 0x9d  L NAPOT r-x  0x200000a0..0x200000c0  .ramtext
+pmp      entry  3  pmpaddr 0x08000033  cfg 0x9d  L NAPOT r-x  0x200000c0..0x200000e0  .ramtext
+pmp      entry  4  pmpaddr 0x0403ffff  cfg 0x9d  L NAPOT r-x  0x10000000..0x10200000  flash
+pmp      entry  5  pmpaddr 0x0800ffff  cfg 0x9b  L NAPOT rw-  0x20000000..0x20080000  ram
+pmp      entry  6  pmpaddr 0x1fffffff  cfg 0x9b  L NAPOT rw-  0x00000000..0x100000000  peripherals
+pmp      pmpcfg0 0x9d9d9898, pmpcfg1 0x009b9b9d (every entry locked: it binds machine mode; an address no entry matches is allowed)
+--- exit 0

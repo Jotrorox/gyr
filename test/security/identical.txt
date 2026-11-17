@@ -27,3 +27,21 @@ a08f4dd3407e685f9e79e84a2c3d5d66fed7fafab659ea50ca34d36e5e6bf927  std/drivers/ws
 5222ccf679ed10d88248ffa42ec2bebfeb63ce7622f65b83be043336e71e7f5e  test/hw/attiny85/heartbeat/src/main.mt  attiny85
 74ed3cd469bb16d86844fc694ea25ad9056fa4cbae58e6368e371788818323bf  test/hw/atmega328p/heartbeat/src/main.mt  atmega328p
 116057cf185e10e2cfb340efd4a5fbf3901bba26c65861c5c3654c0531809db4  std/drivers/sht40/examples/log_temp.mt  attiny85
+#
+# The RISC-V half (docs/security.md §9, §10): the same, as the compiler of
+# commit 434742f (main before the RISC-V half) built them; test/security's
+# rv32 programs it could build (without rom_u16 and rom_call) and
+# test/rv32's and test/thumb's on the three RV32 test parts.
+82f3358c725842bd79539924a68d5c3748d35513269a28e903395587f9c0a0ae  test/security/rv32/overflow_main.mt  rv32full
+4f5eaa7b7cba1379837e31ad12acbbbf8bcae32955274b5a74de8e18c797e0af  test/security/rv32/isr.mt  rv32full
+42eddfe3336b913ab88cdd0bf4dc02dccc91a79b488e2592c677e73223738939  test/security/rv32/hook.mt  rv32full
+e62025cd3d3e44fe5a1ea9913103f1ac78192a09f4bd8919bd6e1c33c3c0a3f0  test/security/rv32/stack.mt  rv32full
+7b495f0b34f107392e8f675099e6ea8b668fc1f0a251f0f8a9570c93a736f38f  test/security/rv32/table.mt  rv32full
+77b22f32c213eeeb6644adb512ad0e2a1a2cb7a1e5cb241bb1e8364af2389d0f  test/security/rv32/err_entries.mt  rv32full
+01ede1eadc53b0d6e57028b11ef29236d700fe12d3fa603833d1975b0e51348d  test/security/rv32noa/overflow_main.mt  rv32noa
+ae32863239d74c4f17484f938df3dd97a5a8f1695fd8536156a1d26d02a3d6dc  test/security/rv32noa/table.mt  rv32noa
+fcbd9d222d3f040574d5952956b827054f37bf3413e86c8559fa599ceb2ff605  test/rv32/isr.mt  rv32full
+5e9dc39f451b5915014e0390129a074f5020e026e790bf26a17e92b3bad9e79d  test/rv32/atomics_why.mt  rv32noa
+0945c1a5135fd269197e2a9bbdea67c6de8fbd31e2614d1dc8bc19063a286a89  test/rv32/elf.mt  rv32noa
+8ea45f47717130f07a4b1968b338ff6d14ea78a621e126f5a5884748f811c71b  test/thumb/known.mt  rv32e
+03eea32e23bfda429e3539ad5fb57e2077f2a4e3505297e8099f12bb1951c6cd  test/thumb/hex.mt  rv32e

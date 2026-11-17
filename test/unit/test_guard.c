@@ -12,6 +12,26 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* rv32full's map (docs/security.md §10): 2 MB of flash, 264 KB of SRAM,
+ * the peripherals from 0x14000000; a PMP's granule of 32 bytes, the
+ * stack's guard 256 bytes. */
+static void rv32(struct guard_layout *l)
+{
+	memset(l, 0, sizeof *l);
+	l->part = "rv part";
+	l->granule = 32;
+	l->stack_guard = 256;
+	l->flash_start = 0x10000000;
+	l->flash_size = 2u << 20;
+	l->ram_start = 0x20000000;
+	l->ram_size = 264u << 10;
+	l->io_start = 0x14000000;
+	l->io_end = 0xE0100000;
+	l->statics_end = 0x20000104;   /* the guard: aligned to its 256 bytes, 0x20000200 */
+	l->ncores = 1;
+	l->cores[0].top = 0x20041f70;
+}
+
 /* The RP2350's map: the boot ROM's 32 KB at 0, 4 MB of flash, 520 KB of
  * SRAM, the peripherals up to the private peripheral bus. */
 static void rp2350(struct guard_layout *l)
@@ -148,6 +168,63 @@ int main(void)
 	rp2350(&l);
 	l.granule = 0;
 	CHECK(errors_of(&l, &t) == 1);
+
+	/* RISC-V's PMP (§10), the entries worked out from the privileged
+	 * specification (§3.7: pmpcfg L 7, A 4:3 with TOR 1, NA4 2, NAPOT 3,
+	 * X 2, W 1, R 0; a NAPOT pmpaddr is base/4 with size/8 - 1 below) */
+	struct guard_pmp p;
+	rv32(&l);
+	CHECK(errors_of(&l, &t) == 0);
+	CHECK(t.n == 4 && t.rows[0].start == 0x20000200 && t.rows[0].end == 0x20000300);
+	CHECK(t.limit[0] == 0x20000300);
+	CHECK(guard_encode_pmp(&t, 8, 0, &p) == 0);
+	CHECK(p.n == 4);
+	CHECK(p.addr[0] == 0x0800009f && p.cfg[0] == 0x98);   /* the guard: 256 bytes, no access */
+	CHECK(p.addr[1] == 0x0403ffff && p.cfg[1] == 0x9d);   /* flash: 2 MB, r-x */
+	CHECK(p.addr[2] == 0x0800ffff && p.cfg[2] == 0x9b);   /* RAM widened to 512 KB: the rest is the peripherals' */
+	CHECK(p.lo[2] == 0x20000000 && p.hi[2] == 0x20080000);
+	CHECK(p.addr[3] == 0x1fffffff && p.cfg[3] == 0x9b);   /* the peripherals: everything else */
+	CHECK(p.hi[3] == 0x100000000ull);
+	CHECK(guard_pmpcfg(&p, 0) == 0x9b9b9d98 && guard_pmpcfg(&p, 1) == 0);
+	/* .ramtext of 64 bytes at 0x20000120, inside the RAM's row: not widened */
+	rv32(&l);
+	l.ramtext_start = 0x20000120;
+	l.ramtext_size = 64;
+	l.statics_end = 0x20000160;
+	CHECK(errors_of(&l, &t) == 0);
+	CHECK(t.n == 5 && t.rows[1].kind == GUARD_RAMTEXT);
+	CHECK(guard_encode_pmp(&t, 16, 1, &p) == 0);   /* with TOR: a pair */
+	CHECK(p.n == 6 && p.addr[1] == 0x08000048 && p.cfg[1] == 0x80);
+	CHECK(p.addr[2] == 0x08000058 && p.cfg[2] == 0x8d);
+	CHECK(guard_pmpcfg(&p, 0) == 0x9d8d8098);
+	CHECK(guard_encode_pmp(&t, 8, 0, &p) == 0);    /* without: 32 at 0x120, 32 at 0x140 */
+	CHECK(p.n == 6 && p.addr[1] == 0x0800004b && p.cfg[1] == 0x9d);
+	CHECK(p.addr[2] == 0x08000053 && p.cfg[2] == 0x9d);
+	f = open_memstream(&text, &len);
+	guard_print_pmp(&t, &p, 8, f);
+	fclose(f);
+	CHECK(strstr(text, "2 guards") == NULL && strstr(text, "1 guard (256 bytes of RAM), 6 of 8 PMP entries") != NULL);
+	CHECK(strstr(text, "pmpcfg0 0x9d9d9d98, pmpcfg1 0x00009b9b") != NULL);
+	free(text);
+	f = open_memstream(&text, &len);
+	CHECK(guard_encode_pmp(&t, 16, 1, &p) == 0);
+	guard_print_pmp(&t, &p, 16, f);
+	fclose(f);
+	CHECK(strstr(text, "L OFF") != NULL && strstr(text, "L TOR   r-x") != NULL);
+	free(text);
+	/* a granule of 4: a data stack's guard of 4 bytes is NA4 */
+	rv32(&l);
+	l.granule = 4;
+	l.ndata = 1;
+	l.data[0].at = 0x20000040;
+	CHECK(errors_of(&l, &t) == 0);
+	CHECK(guard_encode_pmp(&t, 16, 1, &p) == 0);
+	CHECK(p.addr[1] == 0x08000010 && p.cfg[1] == 0x90);
+	/* too many entries: an error naming the limit */
+	rv32(&l);
+	int before = diag_error_count();
+	CHECK(errors_of(&l, &t) == 0);
+	CHECK(guard_encode_pmp(&t, 3, 0, &p) == 1 && diag_error_count() == before + 1);
 
 	return CHECK_DONE();
 }

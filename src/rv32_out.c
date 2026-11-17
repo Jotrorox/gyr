@@ -381,6 +381,7 @@ static uint32_t sym_addr(struct thumb *T, uint32_t s)
 	case TS_DATALOAD: return img->data_load;
 	case TS_RAMLOAD: return img->ramtext_load;
 	case TS_RAMEND: return img->ramtext_start + img->ramtext_size;
+	case TS_GUARD: return T->guard_word[y->idx];   /* docs/security.md §10 */
 	default: return y->idx;
 	}
 }
@@ -488,11 +489,14 @@ int rv_link(struct thumb *T)
 	 * to RISCV.vector_align (at least 4, docs/rv32.md §4) */
 	uint32_t irq_part = R->irq_sym != UINT32_MAX ? T->syms[R->irq_sym].idx : UINT32_MAX;
 	uint32_t irq_align = T->m->riscv.vector_align > 4 ? T->m->riscv.vector_align : 4;
+	/* the guards' handler is mtvec's base too when nothing else is (docs/security.md §10) */
+	uint32_t guard_part = R->guard_sym != UINT32_MAX && irq_part == UINT32_MAX ? T->syms[R->guard_sym].idx
+										       : UINT32_MAX;
 	for (int round = 0;; round++) {
 		uint32_t pos = img->base, rpos = img->ramtext_start;
 		for (uint32_t i = 0; i < nf; i++) {
 			struct thumb_fn *fn = &img->fns[i];
-			if (i == irq_part)
+			if (i == irq_part || i == guard_part)
 				pos = align_up(pos, irq_align);
 			if (fn->ram) {
 				fn->addr = rpos;
@@ -505,7 +509,7 @@ int rv_link(struct thumb *T)
 			fn->size = pos - fn->addr;
 		}
 		end = pos;
-		img->ramtext_size = align_up(rpos - img->ramtext_start, 4);
+		img->ramtext_size = align_up(rpos - img->ramtext_start, T->guard ? T->guard : 4);
 		int grew = 0;
 		for (uint32_t i = 0; i < nf; i++) {
 			struct thumb_fn *fn = &img->fns[i];
@@ -549,6 +553,11 @@ int rv_link(struct thumb *T)
 		error_plain("the statics (%u bytes) and the code in SRAM (.ramtext, %u bytes) do not fit the "
 			    "SRAM below the stack top 0x%08x", img->data_size + img->bss_size, img->ramtext_size,
 			    img->stack_top);
+		T->errors++;
+		arena_free(&tmp);
+		return -1;
+	}
+	if (T->guard && T->has_ram && rv_guard_table(T)) {   /* with .ramtext's size (docs/security.md §10) */
 		T->errors++;
 		arena_free(&tmp);
 		return -1;

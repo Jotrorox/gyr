@@ -7,6 +7,7 @@
 
 #include "rv32_impl.h"
 #include "diag.h"
+#include "guard.h"
 #include "opt.h"
 #include "stack.h"
 
@@ -283,6 +284,8 @@ int rv_calllike(struct thumb *T, const struct ir_func *f, const struct ir_insn *
 	case IR_INTRINSIC:
 		if (in->aux == IRI_SPIN)
 			return in->n && in->a[0].kind != IRO_IMM;
+		if (in->aux == IRI_ROM_CALL)
+			return 1;
 		if (in->aux == IRI_UNIT) {
 			int64_t s = ir_unit_scale(in->name);
 			return !is_pow2(s) && (opsize(f, in) > 4 || !R->m);
@@ -572,6 +575,53 @@ static void vector_enables(struct thumb *T)
 
 /* ---- the driver ---------------------------------------------------------------------- */
 
+/* [security] mpu = "guard" (docs/security.md §10), once every function's
+ * frame is known: the guard under the stack deep enough that no frame
+ * steps over it, the region table and its PMP entries, the parts __pmp
+ * and __guard. */
+static void guard_parts(struct thumb *T, const struct ir_func *mainf)
+{
+	struct thumb_image *img = T->img;
+	struct rv32 *R = T->rvx;
+	const struct ir_program *ir = T->ir;
+	(void)mainf;
+	/* there is no stack limit register: the first frame that reaches into
+	 * the guard starts at most F below its end, F the largest frame; the
+	 * next frame, or the trap entry's I bytes, then lies wholly in the
+	 * guard if it is 2F + I deep, so the first store of either is the
+	 * guard's (F at least I) */
+	uint32_t frame = 0, irq = 0;
+	for (uint32_t i = 0; i < img->nfns; i++)
+		if (img->fns[i].kind == THF_FUNC || img->fns[i].kind == THF_ISR)
+			if (img->fns[i].pushed + img->fns[i].locals > frame)
+				frame = img->fns[i].pushed + img->fns[i].locals;
+	for (uint32_t v = 0; v < ir->nvectors; v++)
+		if (ir->vectors[v].fn)
+			R->bound = 1;
+	if (R->bound)
+		irq = R->e ? 48 : 80;
+	if (frame < irq)
+		frame = irq;
+	if (frame < 16)   /* at least a 16-byte frame: code mote stack does not see (rom_call) */
+		frame = 16;
+	uint32_t need = 2 * frame + irq, sg = T->guard;
+	while (sg < need)
+		sg <<= 1;
+	R->stack_guard = sg;
+	if (rv_guard_table(T)) {
+		T->errors++;
+		return;
+	}
+	T->guard_rows = img->guard->n;
+	R->pmp_entries = T->has_ram ? T->m->protect.regions : img->guard_pmp->n;
+	struct thumb_fn *pf = thumb_part(T, "__pmp", THF_RUNTIME);
+	pf->vector = -201;
+	R->pmp_sym = thumb_sym(T, TS_FN, thumb_part_index(T, pf));
+	struct thumb_fn *gf = thumb_part(T, "__guard", THF_RUNTIME);
+	gf->vector = -202;
+	R->guard_sym = thumb_sym(T, TS_FN, thumb_part_index(T, gf));
+}
+
 struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 {
 	struct program *p = ir->p;
@@ -650,13 +700,27 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 	img->base = rv->boot;
 	img->ram_end = m->sram.start + m->sram.size;
 	uint32_t top = rv->stack ? rv->stack : img->ram_end;
+	T.guard = guard_granule(p);
+	R.pmp_sym = R.guard_sym = UINT32_MAX;
+	if (T.guard && m->protect.kind != MF_PROT_PMP && m->protect.kind != MF_PROT_PMP_NAPOT) {
+		error_plain("[security] mpu = \"guard\": the RV32 backend programs RISC-V's PMP, which the "
+			    "%s does not have", m->name);
+		thumb_free(img);
+		return NULL;
+	}
 	/* 16 bytes, so that sp stays 16-byte aligned: the trap word 4 bytes above
 	 * the stack top and the faulting call's address at it, as the Thumb
 	 * backend has them; a test image's verdict and case below the trap word
 	 * as there too (docs/rv32.md §3) */
-	if (thumb_needs_trap_word(ir) || p->test_image) {
+	if (thumb_needs_trap_word(ir) || p->test_image || T.guard) {   /* a guard hit is a trap */
 		img->reserved = 16;
 		img->trap_word = top - 12;
+	}
+	if (T.guard) {
+		/* below the reserved words, the save area of the guards' handler:
+		 * x0..x31 (docs/security.md §10) */
+		img->reserved += 128;
+		R.guard_save = top - img->reserved;
 	}
 	if (p->test_image) {
 		img->trap_word = top - 4;
@@ -677,6 +741,8 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 	for (uint32_t i = 0; i < ir->nfuncs; i++)
 		T.has_ram |= (ir->funcs[i]->flags & IRF_RAM) != 0;
 	img->ramtext_start = (img->bss_start + img->bss_size + 3) & ~3u;
+	if (T.guard && T.has_ram)   /* its region's start on the granule (docs/security.md §3) */
+		img->ramtext_start = (img->bss_start + img->bss_size + T.guard - 1) / T.guard * T.guard;
 	thumb_params_used(&T);
 	struct thumb_fn *init = thumb_part(&T, "__reset", THF_INIT);
 	T.reset_sym = thumb_sym(&T, TS_FN, thumb_part_index(&T, init));
@@ -741,6 +807,8 @@ struct thumb_image *rv32_build(struct ir_program *ir, int opt)
 			    img->data_size + img->bss_size, img->stack_top);
 		T.errors++;
 	}
+	if (!T.errors && T.guard)
+		guard_parts(&T, mainf);
 	if (!T.errors) {
 		T.src_file = 0;
 		T.src_pos = 0;

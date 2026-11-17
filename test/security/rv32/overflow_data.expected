@@ -1,0 +1,10 @@
+stop      until
+time      625001 cycles (5.000 ms), 337738 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+trap      core 0: 1 taken, nested 1 deep
+fault     core 0 at 0x10000628 (cycle 39749): store access fault: store to 0x20000060 in PMP entry 1 (locked, ---)
+reset     watchdog at 201881 (1.615 ms)
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+timer     2326 us counted, 0 alarms fired
+guard     trap word 0xc101: data access in 'guard: data stack 0' (row 1) at 0x20000060
+--- exit 0

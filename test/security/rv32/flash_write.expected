@@ -1,0 +1,10 @@
+stop      until
+time      625000 cycles (5.000 ms), 345868 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+trap      core 0: 1 taken, nested 1 deep
+fault     core 0 at 0x100004f4 (cycle 31586): store access fault: store to 0x10000100 in PMP entry 1 (locked, r-x)
+reset     watchdog at 187463 (1.499 ms)
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+timer     2458 us counted, 0 alarms fired
+guard     trap word 0xc101: data access in 'flash' (row 1) at 0x10000100
+--- exit 0

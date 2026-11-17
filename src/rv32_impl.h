@@ -72,6 +72,15 @@ struct rv32 {
 	uint8_t t2_known;
 	uint32_t t2_val;
 	uint32_t masked_atomics;  /* read-modify-writes made with interrupts masked (mote size -v) */
+	/* [security] mpu = "guard" (docs/security.md §10): the bytes of the
+	 * guard under the stack, the parts __pmp and __guard, the PMP entries
+	 * __pmp writes, the registers' save area of __guard, whether the trap
+	 * entry has a handler (mtvec is __irq, which sends exceptions on) */
+	uint32_t stack_guard;
+	uint32_t pmp_sym, guard_sym;
+	uint32_t pmp_entries;
+	uint32_t guard_save;
+	uint8_t bound;
 };
 
 /* ---- emission (rv32.c) ---------------------------------------------------------- */
@@ -115,6 +124,10 @@ void rv_emit_init(struct thumb *T, struct thumb_fn *init);
 void rv_emit_runtime(struct thumb *T);
 /* The exact delay of c core cycles inline, its counter in r: 0, or -1. */
 int rv_emit_delay(struct thumb *T, uint64_t c, int r);
+/* The guards (docs/security.md §10): the region table and its PMP entries
+ * into the image, T->guard_word for TS_GUARD's literals. Returns the
+ * number of errors. */
+int rv_guard_table(struct thumb *T);
 
 /* ---- rv32_out.c ------------------------------------------------------------------ */
 

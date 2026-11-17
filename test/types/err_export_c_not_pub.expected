@@ -1,0 +1,6 @@
+--- stderr
+err_export_c_not_pub.mt:5:15: error: extern "C" fn mote_id has a body, so C calls it: write pub extern "C" fn mote_id to export it, or drop extern "C" to keep it Mote's
+   5 | extern "C" fn mote_id(x: u32) -> u32 { x }
+     |               ^~~~~~~
+1 error generated.
+--- exit 1

@@ -13,6 +13,7 @@
 #include "deps.h"
 #include "blobs.h"
 #include "cabi.h"
+#include "export.h"
 #include "flash_esp.h"
 #include "modreq.h"
 #include "diag.h"
@@ -643,6 +644,7 @@ reload:
 							   .dump = dump && o->manifest, .out = stdout};
 				ok = manifest_check(p, &mo) == 0 && cores_check(p) == 0 &&
 				     calls_check(p) == 0 &&
+				     cabi_names(p) == 0 &&   /* docs/export.md §1 */
 				     cores_after(p, dump && o->cores, stdout) == 0 &&
 				     stacks_check(p) == 0;
 			}
@@ -1101,6 +1103,58 @@ static int build_thumb(const struct opts *o, struct program *p)
 	return bad_out;
 }
 
+/* mote build --lib (docs/export.md §2): the program's exports as an
+ * archive (or object) and a header, for a Thumb part. Returns 1 when an
+ * output could not be written or the program is not a library. */
+static int build_lib(const struct opts *o, struct program *p)
+{
+	const struct manifest *m = p->manifest;
+	if (!m || !thumb_target(m)) {
+		int rv = m && m->arch && !strncmp(m->arch, "Rv32", 4);
+		error_plain("build --lib: the %s is %s, and --lib makes ELF objects for a C toolchain of a "
+			    "Thumb part (rp2040, rp2350)%s; docs/export.md §%s", m ? m->name : "target",
+			    rv ? "an RV32 part" : m && m->arch && !strncmp(m->arch, "Avr", 3) ? "an AVR part"
+			    : "not a part", rv ? "; the RV32 backend's objects are a follow-up" : "",
+			    rv ? "7" : "2");
+		return 0;
+	}
+	if (p->c && p->c->nfiles) {
+		error_plain("build --lib: [c] names %u file%s; a library leaves C to the project it is "
+			    "linked into: declare what it calls extern \"C\" and link the C there",
+			    p->c->nfiles, p->c->nfiles == 1 ? "" : "s");
+		return 0;
+	}
+	if (p->ncores) {
+		error_plain("build --lib: the program has core blocks, which the image's startup starts, "
+			    "and a library has none (docs/export.md §2)");
+		return 0;
+	}
+	p->lib = 1;
+	struct ir_program *ir = NULL;
+	struct thumb_image *img = backend_thumb(o, p, &ir);
+	int bad = 0;
+	if (img && o->asm_)
+		thumb_print_asm(img, stdout);
+	if (img) {
+		char path[4200];
+		if (o->output) {
+			snprintf(path, sizeof path, "%s", o->output);
+		} else {
+			image_path(o, path, sizeof path);   /* NAME.hex: libNAME.a */
+			size_t n = strlen(path);
+			if (n > 4)
+				path[n - 4] = 0;
+			char tmp[4200];
+			snprintf(tmp, sizeof tmp, "lib%s.a", path);
+			snprintf(path, sizeof path, "%s", tmp);
+		}
+		bad = export_write(img, path, stdout) != 0;
+	}
+	thumb_free(img);
+	ir_free(ir);
+	return bad;
+}
+
 /* mote build: the Intel HEX image (and with --debug the write hook's side
  * table beside it), or with --asm the listing (docs/avr.md §11). */
 int cmd_build(const struct opts *o)
@@ -1121,7 +1175,9 @@ int cmd_build(const struct opts *o)
 	struct program p;
 	int rc, bad_out = 0;
 	int fe = front_end(o, &p, &rc, 0);
-	if (fe && thumb_target(p.manifest)) {
+	if (fe && o->lib) {
+		bad_out = build_lib(o, &p);
+	} else if (fe && thumb_target(p.manifest)) {
 		bad_out = build_thumb(o, &p);
 	} else if (fe) {
 		struct ir_program *ir = NULL;

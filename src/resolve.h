@@ -261,6 +261,10 @@ struct program {
 	 * thumb.md §2): set by the driver for an image for the part, not for
 	 * the simulator. */
 	int boot2;
+	/* mote build --lib (docs/export.md §2), set by the driver: the
+	 * program's entry points are its exported functions (pass_reach), and
+	 * the Thumb backend builds no startup and records relocations. */
+	int lib;
 	/* The log table (docs/fmt.md §3): a site per log call the type
 	 * checker turned into a record; NULL until the first. */
 	struct fmt_table *logs;

@@ -1,0 +1,4 @@
+--- stderr
+mote: error: build --lib: [c] names 1 file; a library leaves C to the project it is linked into: declare what it calls extern "C" and link the C there
+1 error generated.
+--- exit 1

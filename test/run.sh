@@ -62,6 +62,9 @@ if [ $# -eq 0 ]; then
 	run unit:fmt "$OUT/test_fmt"
 	# LEB128 and the DWARF line program against the ELF reader (docs/debug.md §10).
 	run unit:dwarf "$OUT/test_dwarf"
+	# The relocatable object and archive writer against the linker's reader
+	# (docs/export.md §9).
+	run unit:elf_obj "$OUT/test_elf_obj"
 	# UF2 files, the drive's checks, and the boot ROM's CRC over the first
 	# 256 bytes of an image mote builds (docs/flash.md §9).
 	run unit:uf2 "$OUT/test_uf2" "$OUT/mote" "$root/test/thumb/blink/blink.mt"
@@ -120,6 +123,9 @@ if [ $# -eq 0 ]; then
 	# the RV32 crc32 on the RV32 simulator, mote link's dumps, map and refusals
 	# (docs/link.md §9).
 	run link sh "$root/test/link/run.sh" "$OUT/mote" "$root"
+	# mote build --lib on both parts: the archive, the header, the relink, Mote
+	# calling the library, the C program on the simulator (docs/export.md §8).
+	run export sh "$root/test/export/run.sh" "$OUT/mote" "$root"
 	# mote crypto's files and refusals, and its RSA-PSS against OpenSSL's each
 	# way (skipped without openssl) (docs/crypto.md §9).
 	run crypto sh "$root/test/crypto/run.sh" "$OUT/mote" "$root"

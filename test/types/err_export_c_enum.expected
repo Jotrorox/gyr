@@ -1,0 +1,6 @@
+--- stderr
+err_export_c_enum.mt:5:31: error: parameter 'm' of pub extern "C" fn mote_set has type Mode, which has no C representation: an enum has Mote's layout, and a C enum's size is the compiler's choice; pass its integer
+   5 | pub extern "C" fn mote_set(m: Mode) {}
+     |                               ^~~~
+1 error generated.
+--- exit 1

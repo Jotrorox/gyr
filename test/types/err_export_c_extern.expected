@@ -1,0 +1,6 @@
+--- stderr
+err_export_c_extern.mt:7:19: error: 'c_version' is exported here and declared extern "C" at cexport/cexport.mt:9: C sees one symbol of that name
+   7 | pub extern "C" fn c_version() -> u32 { 3 }
+     |                   ^~~~~~~~~
+1 error generated.
+--- exit 1

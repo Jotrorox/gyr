@@ -881,7 +881,8 @@ static struct known lit_known(const struct thumb *T, const struct thumb_fn *fn, 
 	if (L->sym == UINT32_MAX)
 		return (struct known){1, L->value};
 	const struct thumb_sym *y = &T->syms[L->sym];
-	if (T->v8m && y->kind == TS_STATIC && T->img->statics[y->idx].space == IRS_RAM)
+	if (T->v8m && y->kind == TS_STATIC && T->img->statics[y->idx].space == IRS_RAM &&
+	    !T->img->lib)   /* a library's statics move (docs/thumb.md §18) */
 		return (struct known){1, T->img->statics[y->idx].addr + L->value};
 	return (struct known){2, l};
 }
@@ -1629,7 +1630,8 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 	for (uint32_t i = 0; i < ir->nfuncs; i++)   /* core 0's (docs/cores.md §6) */
 		if ((ir->funcs[i]->flags & (IRF_MAIN | IRF_START)) && !ir->funcs[i]->core)
 			mainf = ir->funcs[i];
-	if (!mainf) {
+	int lib = p->lib;   /* mote build --lib (docs/thumb.md §18) */
+	if (!mainf && !lib) {
 		int async_main = 0;
 		for (uint32_t t = 0; t < ir->ntasks; t++)
 			async_main |= ir->tasks[t].main;
@@ -1660,8 +1662,9 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 	img->v8m = T.v8m;
 	T.a = &img->a;
 	img->opt = opt >= 0 ? opt : m->sram.size > (1u << 20) ? 1 : 0;
-	img->base = m->cortex.vectors;
-	if (p->boot2 && m->boot2.present) {
+	img->lib = (uint8_t)lib;
+	img->base = lib ? 0 : m->cortex.vectors;
+	if (p->boot2 && m->boot2.present && !lib) {
 		img->boot2 = m->boot2.bytes;
 		img->boot2_at = m->boot2.at;
 		img->boot2_size = m->boot2.size;
@@ -1678,7 +1681,11 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 			    "%s does not have", m->name);
 		return NULL;
 	}
-	if (thumb_needs_trap_word(ir) || p->test_image || T.guard) {   /* a guard hit is a trap (docs/security.md §6) */
+	if (T.guard && lib) {
+		error_plain("[security] mpu = \"guard\" does not apply to mote build --lib: a library has no startup to program the MPU (docs/export.md §2)");
+		return NULL;
+	}
+	if ((thumb_needs_trap_word(ir) || p->test_image || T.guard) && !lib) {   /* a guard hit is a trap (docs/security.md §6) */
 		img->reserved = 8;
 		img->trap_word = top - 4;
 	}
@@ -1701,12 +1708,13 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 		T.trap_ram_sym[i] = UINT32_MAX;
 	T.nparts_max = ir->nfuncs + ir->nvectors + 16 + 2 * (TH__COUNT + IRT__COUNT);   /* copies in .ramtext too */
 	img->fns = arena_alloc(T.a, T.nparts_max * sizeof *img->fns);
-	T.main_never = mainf->ret && mainf->ret->kind == TY_NEVER;
+	T.main_never = mainf && mainf->ret && mainf->ret->kind == TY_NEVER;
 
 	/* The C objects the program links (docs/thumb.md §17): resolved here, so
-	 * that the layout knows their sizes; placed and relocated by thumb_link. */
+	 * that the layout knows their sizes; placed and relocated by thumb_link.
+	 * A library links none: the C it calls is the project's (§18). */
 	int c_failed = 0;
-	img->clink = cabi_link(ir, T.a, LINK_THUMB, T.v8m, &c_failed);
+	img->clink = lib ? NULL : cabi_link(ir, T.a, LINK_THUMB, T.v8m, &c_failed);
 	T.errors += c_failed;
 	thumb_layout_statics(&T);
 	/* .ramtext after .bss (docs/thumb.md §15): the statics keep their
@@ -1718,9 +1726,10 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 		img->ramtext_start = align_up(img->bss_start + img->bss_size, T.guard);
 	thumb_params_used(&T);
 	vector_enables(&T, img->opt);
-	struct thumb_fn *vec = thumb_part(&T, "(vectors)", THF_VECTORS);
-	struct thumb_fn *init = thumb_part(&T, "__reset", THF_INIT);
-	T.reset_sym = thumb_sym(&T, TS_FN, thumb_part_index(&T, init));
+	struct thumb_fn *vec = lib ? NULL : thumb_part(&T, "(vectors)", THF_VECTORS);
+	struct thumb_fn *init = lib ? NULL : thumb_part(&T, "__reset", THF_INIT);
+	if (init)
+		T.reset_sym = thumb_sym(&T, TS_FN, thumb_part_index(&T, init));
 	T.fn_sym = arena_alloc(T.a, (ir->nfuncs + 1) * sizeof *T.fn_sym);
 	struct thumb_fn **part = arena_alloc(T.a, (ir->nfuncs + 1) * sizeof *part);
 	/* main first; a function the programs share (docs/cores.md §2) after
@@ -1730,7 +1739,8 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 		for (uint32_t i = 0; i < ir->nfuncs; i++) {
 			struct ir_func *f = ir->funcs[i];
 			f->mark = i;
-			if (pass != (f == mainf ? 0 : (f->flags & IRF_SHARED) ? 2 : 1))
+			int first = lib ? (f->flags & IRF_EXPORT) != 0 : f == mainf;
+			if (pass != (first ? 0 : (f->flags & IRF_SHARED) ? 2 : 1))
 				continue;
 			struct thumb_fn *fn = thumb_part(&T, f->name, (f->flags & IRF_EXTERN) ? THF_CCALL
 							 : (f->flags & IRF_ISR) ? THF_ISR : THF_FUNC);
@@ -1745,6 +1755,11 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 					if (ir->vectors[v].fn == f)
 						fn->vector = ir->vectors[v].number;
 			fn->ram = (f->flags & IRF_RAM) != 0;
+			if (fn->ram && lib) {
+				error_at(f->sp, "build --lib: #[ram] fn %s is copied to SRAM by the image's "
+					 "startup, and a library has none (docs/export.md §2)", f->name);
+				T.errors++;
+			}
 			part[i] = fn;
 			T.fn_sym[i] = thumb_sym(&T, TS_FN, thumb_part_index(&T, fn));
 			if (f->flags & IRF_TRAP)
@@ -1758,7 +1773,13 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 			if (f == mainf)
 				T.main_fn = thumb_part_index(&T, fn);
 		}
-	if (mainf->flags & IRF_RAM) {
+	if (lib) {   /* the exports, in the program's order (docs/export.md §2) */
+		img->exports = arena_alloc(T.a, (ir->nfuncs + 1) * sizeof *img->exports);
+		for (uint32_t i = 0; i < img->nfns; i++)
+			if (img->fns[i].ir && (img->fns[i].ir->flags & IRF_EXPORT))
+				img->exports[img->nexports++] = i;
+	}
+	if (mainf && (mainf->flags & IRF_RAM)) {
 		/* the startup falls into main, which runs once (docs/thumb.md §15) */
 		error_at(mainf->sp, "#[ram] on fn main: the startup falls into main, which runs from "
 			 "flash; mark the functions whose timing matters #[ram] instead");
@@ -1808,14 +1829,19 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 	if (!T.errors) {
 		T.src_file = 0;
 		T.src_pos = 0;
-		T.cur = vec;
-		thumb_emit_vectors(&T, vec);
-		T.cur = init;
-		thumb_emit_init(&T, init);
+		if (!lib) {
+			T.cur = vec;
+			thumb_emit_vectors(&T, vec);
+			T.cur = init;
+			thumb_emit_init(&T, init);
+		}
 		thumb_emit_runtime(&T);
+		if (lib)
+			img->uses_fp = T.uses_fp;   /* the C program's startup turns the FPU on */
 	}
 	if (!T.errors)
 		thumb_link(&T);
+	img->syms = T.syms;
 	img->traps = arena_alloc(T.a, (T.nsites + 1) * sizeof *img->traps);
 	for (uint32_t i = 0; !T.errors && i < img->nfns; i++)
 		for (uint32_t k = 0; k < img->fns[i].nmi; k++) {
@@ -1827,8 +1853,9 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 		}
 	/* mote stack and mote timing (docs/stack.md §10): the main path starts
 	 * at the startup, which calls the start-up hook and falls into main. */
-	if (!T.errors && !diag_error_count())
-		T.errors += stack_analyse_thumb(img, thumb_part_index(&T, init), p->strict_timing);
+	if (!T.errors && !diag_error_count() && (init || img->nexports))
+		T.errors += stack_analyse_thumb(img, init ? thumb_part_index(&T, init) : img->exports[0],
+						p->strict_timing);
 	if (T.errors || diag_error_count()) {
 		thumb_free(img);
 		return NULL;

@@ -32,7 +32,11 @@ in that task's spec.
 2. **Task 55 verifies on the Longan Nano**, a GD32VF103, and no task
    writes its manifest. Proposal: verify on the Pico 2 in RISC-V mode
    (task 49's part, already on the desk), and leave the GD32VF103 to the
-   day a driver wants it.
+   day a driver wants it. Done for now on the Thumb backend (docs/export.md:
+   the RP2040 and the RP2350, arm-none-eabi-gcc the system cross compiler,
+   the simulator's run in the suite, `test/hw/export.sh` for the board);
+   the RV32 side is the small addition docs/export.md §7 lists, once task
+   48 is in.
 3. **The intro puts the radio archives "on the C6"**; tasks 60 and 64
    link the C3's (`libbt.a`, `libphy.a`, `libnet80211.a`, `libpp.a`,
    `libcoexist.a`). The tasks are right: the C3 is the board.

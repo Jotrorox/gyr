@@ -1,0 +1,6 @@
+--- stderr
+err_export_c_fn_param.mt:5:34: error: parameter 'next' of pub extern "C" fn mote_run is a function pointer, which Mote cannot call
+   5 | pub extern "C" fn mote_run(next: fn(u32) -> u32) {}
+     |                                  ^~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

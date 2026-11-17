@@ -1,0 +1,10 @@
+stop      until
+time      7500000 cycles (50.000 ms), 550000 executed, 0 asleep (0.000 us)
+boot      the boot ROM's start: the IMAGE_DEF at 0x10000010, entered through the vector table at 0x10000000
+core 1    held
+stack     core 0: 60 bytes (lowest MSP 0x2001ffc4)
+clocks    clk_sys 11000000 Hz, clk_ref 11000000 Hz, clk_peri 0 Hz
+timer     TIMER0: 0 us counted, 0 alarms fired
+timer     TIMER1: 0 us counted, 0 alarms fired
+expect    4 met
+--- exit 0

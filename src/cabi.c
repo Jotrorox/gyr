@@ -239,7 +239,8 @@ int cabi_uses_c(const struct ir_program *ir)
 	return 0;
 }
 
-/* Every #[c_callback] fn of the program, to f. */
+/* Every #[c_callback] fn and every exported one (docs/export.md §1) of
+ * the program, to f. */
 static void each_callback(const struct program *p, void (*f)(void *ctx, struct node *fn), void *ctx)
 {
 	for (uint32_t i = 0; i < p->nmods; i++)
@@ -247,7 +248,7 @@ static void each_callback(const struct program *p, void (*f)(void *ctx, struct n
 			struct node *root = p->mods[i]->files[fi].root;
 			for (uint32_t k = 0; root && k < root->n; k++)
 				if (root->list[k]->kind == N_FN && root->list[k]->decl &&
-				    fn_is_c_callback(root->list[k]))
+				    (fn_is_c_callback(root->list[k]) || fn_is_c_export(root->list[k])))
 					f(ctx, root->list[k]);
 		}
 }
@@ -264,6 +265,8 @@ static void provide(void *ctx, struct node *fn)
 	struct provide *P = ctx;
 	for (uint32_t i = 0; i < P->n; i++)
 		if (P->seen[i]->name == fn->name) {
+			if (fn_is_c_export(fn) || fn_is_c_export(P->seen[i]))
+				return;   /* cabi_names has said so (docs/export.md §1) */
 			error_at(fn->nsp, "two #[c_callback] functions are named '%s': C sees one symbol of "
 				 "that name", fn->name);
 			note_at(P->seen[i]->nsp, "the other is here");
@@ -342,6 +345,100 @@ uint32_t cabi_wanted_callbacks(const struct ir_program *ir, const struct link *L
 	struct wanted W = {ir, L, out, 0, max};
 	each_callback(ir->p, wanted, &W);
 	return W.n;
+}
+
+/* ---- the names C sees (docs/export.md §1) -------------------------------------- */
+
+static int c_keyword(const char *s)
+{
+	static const char *const kw[] = {
+		"auto", "bool", "break", "case", "char", "const", "continue", "default", "do",
+		"double", "else", "enum", "extern", "false", "float", "for", "goto", "if", "inline",
+		"int", "long", "register", "restrict", "return", "short", "signed", "sizeof",
+		"static", "struct", "switch", "true", "typedef", "union", "unsigned", "void",
+		"volatile", "while", "_Alignas", "_Alignof", "_Atomic", "_Bool", "_Complex",
+		"_Generic", "_Imaginary", "_Noreturn", "_Static_assert", "_Thread_local",
+	};
+	for (size_t i = 0; i < sizeof kw / sizeof *kw; i++)
+		if (!strcmp(s, kw[i]))
+			return 1;
+	return 0;
+}
+
+int cabi_c_keyword(const char *s)
+{
+	return c_keyword(s);
+}
+
+struct cname {
+	struct node *n;
+	uint8_t kind;    /* 0 export, 1 callback, 2 extern declaration */
+};
+
+int cabi_names(struct program *p)
+{
+	int errors = 0;
+	arena a = {0};
+	uint32_t cap = 256, n = 0;
+	struct cname *v = arena_alloc(&a, cap * sizeof *v);
+	for (uint32_t i = 0; i < p->nmods; i++)
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; root && k < root->n; k++) {
+				struct node *x = root->list[k];
+				if (x->kind != N_FN || !x->name)
+					continue;
+				int kind = fn_is_c_export(x) ? 0 : fn_is_c_callback(x) ? 1
+					: (x->flags & NF_EXTERN) && !x->c ? 2 : -1;
+				if (kind < 0)
+					continue;
+				if (n == cap) {
+					struct cname *w = arena_alloc(&a, 2 * cap * sizeof *w);
+					memcpy(w, v, n * sizeof *v);
+					v = w;
+					cap *= 2;
+				}
+				v[n++] = (struct cname){x, (uint8_t)kind};
+			}
+		}
+	uint32_t nexp = 0;
+	for (uint32_t i = 0; i < n; i++) {
+		struct node *x = v[i].n;
+		if (v[i].kind != 0)
+			continue;
+		if (++nexp == EXPORT_MAX + 1) {
+			error_at(x->nsp, "more than EXPORT_MAX = %d exported functions", EXPORT_MAX);
+			errors++;
+		}
+		if (!strcmp(x->name, "mote_trap")) {
+			error_at(x->nsp, "the name mote_trap is the library's trap hook (docs/export.md §5)");
+			errors++;
+		} else if (c_keyword(x->name)) {
+			error_at(x->nsp, "'%s' is a C keyword: the header could not declare it", x->name);
+			errors++;
+		}
+		for (uint32_t j = 0; j < n; j++) {
+			struct node *y = v[j].n;
+			if (j == i || strcmp(y->name, x->name) || (v[j].kind == 0 && j < i))
+				continue;   /* two exports: once, at the first */
+			char at[300];
+			uint32_t line, col;
+			diag_line_col(y->nsp.file, y->nsp.start, &line, &col);
+			snprintf(at, sizeof at, "%s:%u", diag_file(y->nsp.file)->name, line);
+			if (v[j].kind == 0)
+				error_at(x->nsp, "two exported functions are named '%s': C sees one symbol of "
+					 "that name", x->name);
+			else
+				error_at(x->nsp, "'%s' is exported here and %s at %s: C sees one symbol of that "
+					 "name", x->name, v[j].kind == 1 ? "is a #[c_callback] fn"
+					 : "declared extern \"C\"", at);
+			if (v[j].kind == 0)
+				note_at(y->nsp, "the other is here");
+			errors++;
+		}
+	}
+	arena_free(&a);
+	return errors;
 }
 
 /* ---- mote size --unsafe (docs/cabi.md §8) --------------------------------------- */

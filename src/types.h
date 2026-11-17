@@ -222,6 +222,8 @@ int tuple_field(const struct type *t, const char *name);
 /* Is call `r.or_else { e => ... }` on a Result (check.c), the method the
  * passes model as a branch rather than a call? */
 int is_or_else(const struct node *call);
+/* Is fn exported: pub extern "C" fn with a body (docs/export.md §1)? */
+int fn_is_c_export(const struct node *fn);
 
 /* Does t hold an affine value at any depth? */
 int type_is_affine(const struct type *t);

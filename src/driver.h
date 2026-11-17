@@ -93,6 +93,7 @@ struct opts {
 	int debug;           /* --debug: mote build writes the write hook's side table */
 	int asm_;            /* --asm: mote build prints the listing */
 	int strip;           /* --strip: mote build writes no PROG.elf (docs/debug.md §2) */
+	int lib;             /* --lib: mote build makes an archive and a header (docs/export.md §2) */
 	/* mote debug (docs/debug.md §7, §8) and mote sim --gdb (§9) */
 	int dump;            /* --dump: decode an ELF file (or a program's) */
 	const char *line;    /* --line FILE:LINE: with --dump, that line's addresses */

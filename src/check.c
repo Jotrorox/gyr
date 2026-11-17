@@ -1968,7 +1968,8 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 			struct decl *d = v->kind == N_IDENT || v->kind == N_MEMBER ? v->decl : NULL;
 			while (d && d->kind == DK_IMPORT && d->target)
 				d = d->target;
-			if (!d || d->kind != DK_FN || !d->node || !fn_is_c_callback(d->node))
+			if (!d || d->kind != DK_FN || !d->node ||
+			    (!fn_is_c_callback(d->node) && !fn_is_c_export(d->node)))
 				error_at(a->sp, "argument '%s' of %s is a function C will call: only a fn "
 					 "marked #[c_callback] can be passed, by its name",
 					 j < fnode->n ? fnode->list[j]->name : "?", what);

@@ -25,6 +25,7 @@
 #include "comptime.h"
 #include "cores.h"
 #include "manifest.h"
+#include "types.h"
 
 #include <assert.h>
 #include <stdarg.h>
@@ -197,6 +198,8 @@ static void entry_desc(const struct ir_func *f, char *buf, size_t n)
 		snprintf(buf, n, "the start method");
 	else if (f->flags & IRF_CORE)
 		snprintf(buf, n, "core %u", f->core);
+	else if (f->flags & IRF_EXPORT)
+		snprintf(buf, n, "exported");
 	else
 		snprintf(buf, n, "library mode");
 }
@@ -657,7 +660,8 @@ static int c_entries(struct ir_program *ir, int mode, arena *a, struct walk *w, 
 				more = 1;
 			}
 		}
-		if (cabi_uses_c(ir) && !ir->core) {
+		/* a library links no C: what it calls is the project's (docs/export.md §2) */
+		if (cabi_uses_c(ir) && !ir->core && !ir->p->lib) {
 			arena la = {0};
 			int failed = 0;
 			const struct manifest *m = ir->p->manifest;
@@ -748,8 +752,20 @@ int pass_reach(struct ir_program *ir)
 			add_entry(ir, f, &cap);
 		}
 	}
+	/* mote build --lib (docs/export.md §2): every exported function, of
+	 * every module, and no fn main */
+	for (uint32_t i = 0; i < p->nmods && !ir->core && p->lib; i++)
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; root && k < root->n; k++) {
+				struct node *x = root->list[k];
+				struct ir_func *f;
+				if (fn_is_c_export(x) && (f = entry_of(ir, x, &errors)))
+					add_entry(ir, f, &cap);
+			}
+		}
 	/* fn main of the root module, or library mode. */
-	for (uint32_t i = 0; i < p->nmods && !ir->core; i++) {
+	for (uint32_t i = 0; i < p->nmods && !ir->core && !p->lib; i++) {
 		if (!is_root(p->mods[i]))
 			continue;
 		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
@@ -800,8 +816,8 @@ int pass_reach(struct ir_program *ir)
 			}
 		}
 	}
-	ir->library = ir->nentries == 0;
-	for (uint32_t i = 0; i < p->nmods && ir->library; i++) {
+	ir->library = ir->nentries == 0 || p->lib;
+	for (uint32_t i = 0; i < p->nmods && ir->library && !p->lib; i++) {
 		if (!is_root(p->mods[i]))
 			continue;
 		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
@@ -888,6 +904,43 @@ int pass_reach(struct ir_program *ir)
 		hook = f;
 	}
 
+	/* mote build --lib (docs/export.md §2): exports, and what C is handed,
+	 * are a library's only entry points; fn main is the C program's */
+	for (uint32_t i = 0; p->lib && !ir->core && i < p->nmods; i++) {
+		if (!is_root(p->mods[i]))
+			continue;
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; root && k < root->n; k++)
+				if (root->list[k]->kind == N_FN && root->list[k]->name &&
+				    !strcmp(root->list[k]->name, "main") && root->list[k]->op != TOK_KW_CORE) {
+					error_at(root->list[k]->nsp, "build --lib: the program has fn main; a "
+						 "library's entry points are its exported functions, and the C "
+						 "program has the main");
+					errors++;
+				}
+		}
+	}
+	if (p->lib && !ir->core && !errors) {
+		uint32_t nexp = 0;
+		for (uint32_t i = 0; i < ir->nentries; i++) {
+			const struct ir_func *f = ir->entries[i];
+			char d[128];
+			nexp += (f->flags & IRF_EXPORT) != 0;
+			if (f->flags & (IRF_EXPORT | IRF_CCALLBACK))
+				continue;
+			entry_desc(f, d, sizeof d);
+			error_at(f->fn ? f->fn->nsp : f->sp, "build --lib: '%s' (%s) would need the image's %s, "
+				 "and a library has none (docs/export.md §2)", f->name, d,
+				 f->flags & (IRF_ISR | IRF_TRAP) ? "vector table" : "startup");
+			errors++;
+		}
+		if (!nexp && !errors) {
+			error_plain("build --lib: the program exports no function: mark what C calls pub "
+				    "extern \"C\" fn");
+			errors++;
+		}
+	}
 	/* The vectors the kept handlers bind. */
 	build_vectors(ir);
 	/* hal.cpu.bound(v): whether the program binds vector v, now that it
@@ -918,7 +971,9 @@ int pass_reach(struct ir_program *ir)
 				vlog(ir, " (%s)", d);
 		}
 		vlog(ir, "%s\n", ir->nentries ? "" : " none");
-		if (ir->library)
+		if (ir->library && p->lib)
+			vlog(ir, "reach: --lib: the exported functions are the entry points\n");
+		else if (ir->library)
 			vlog(ir, "reach: library mode: no fn main, so every function of the root "
 			     "module is an entry point\n");
 		vlog(ir, "reach: kept %u %s", w.kept, plural(w.kept, "function", "functions"));

@@ -27,9 +27,9 @@ fn heap_free_merges_neighbours() {
     assert(o.free(&mut H, b))
     assert(H.n == 4)                // a, hole, c, rest
     assert(o.free(&mut H, a))       // merges with the hole after it
-    assert(H.n == 3 && H.blocks[0].size == 128)
+    assert(H.n == 3 && o.size_of(&H, 0) == 128)
     assert(o.free(&mut H, c))       // merges with both sides
-    assert(H.n == 1 && H.used == 0 && H.blocks[0].size == 256)
+    assert(H.n == 1 && H.used == 0 && o.size_of(&H, 0) == 256)
     assert(H.peak == 192)
 }
 

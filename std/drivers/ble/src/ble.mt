@@ -117,19 +117,31 @@ pub fn cmd_adv_enable(on: bool, out: &mut [u8; 36]) -> usize {
 
 // The advertising data: Flags (LE General Discoverable, BR/EDR not
 // supported), the Complete Local Name, and the payload as Manufacturer
-// Specific Data under company (left out when the payload is empty). Its
-// length, or TooLong (and out as it was).
+// Specific Data under company (left out when the payload is empty), the
+// rest of the 31 bytes zero. Its length, or TooLong (and out as it was).
 pub fn ad_data(name: &[u8], company: u16, payload: &[u8], out: &mut [u8; 31]) -> Result<usize, Error> {
-    if 5 + name.len() + if payload.len() > 0 { 4 + payload.len() } else { 0 } > AD_MAX {
+    let n = name.len()
+    let p = payload.len()
+    // Flags 3, the name 2 + n, the payload 4 + p when there is one (one
+    // test after another, so each bounds what the next adds)
+    if n > AD_MAX - 5 {
         return Err(Error.TooLong)
+    }
+    if p > AD_MAX - 9 {
+        return Err(Error.TooLong)
+    }
+    if p > 0 {
+        if n + p > AD_MAX - 9 {
+            return Err(Error.TooLong)
+        }
     }
     out[0] = 2
     out[1] = AD_FLAGS
     out[2] = 0x06
-    out[3] = (name.len() + 1) as u8
+    out[3] = (n + 1) as u8
     out[4] = AD_NAME
     var i: usize = 0
-    while i < name.len() {
+    while i < n {
         out[5 + i] = name[i]
         i += 1
     }
@@ -137,38 +149,50 @@ pub fn ad_data(name: &[u8], company: u16, payload: &[u8], out: &mut [u8; 31]) ->
 }
 
 // The payload's structure after the name already in out (ad_data's
-// layout), in place: the data's length, or TooLong (and out as it was).
+// layout), in place, the rest of the 31 bytes zero (the AdvData's
+// non-significant part, Core 5.4 Vol 3 Part C §11): the data's length, or
+// TooLong (and out as it was).
 pub fn ad_payload(company: u16, payload: &[u8], out: &mut [u8; 31]) -> Result<usize, Error> {
-    let at = 4 + out[3] as usize
-    if payload.len() == 0 {
-        return Ok(at)
+    let p = payload.len()
+    var at = out[3] as usize + 4
+    if p > 0 {
+        if at > AD_MAX - 5 {
+            return Err(Error.TooLong)
+        }
+        if p > AD_MAX - 4 - at {
+            return Err(Error.TooLong)
+        }
+        out[at] = (p + 3) as u8
+        out[at + 1] = AD_MANUFACTURER
+        out[at + 2] = company as u8
+        out[at + 3] = (company >> 8) as u8
+        at += 4
     }
-    if at + 4 + payload.len() > AD_MAX {
-        return Err(Error.TooLong)
-    }
-    out[at] = (payload.len() + 3) as u8
-    out[at + 1] = AD_MANUFACTURER
-    out[at + 2] = company as u8
-    out[at + 3] = (company >> 8) as u8
+    let end = at + p
     var i: usize = 0
-    while i < payload.len() {
-        out[at + 4 + i] = payload[i]
-        i += 1
+    while at < AD_MAX {
+        if i < p {
+            out[at] = payload[i]
+        } else {
+            out[at] = 0
+        }
+        at += 1
+        i +%= 1      // at most 31 turns
     }
-    Ok(at + 4 + payload.len())
+    Ok(end)
 }
 
-// What event ev says about command op: Some(status) for its Command
+// What event ev[..n] says about command op: Some(status) for its Command
 // Complete (the first return parameter) or Command Status; None for any
 // other event.
-pub fn answer(ev: &[u8], op: u16) -> Option<u8> {
-    if ev.len() < 3 || ev[0] != H4_EVENT || ev.len() < 3 + ev[2] as usize {
+pub fn answer(ev: &[u8; 64], n: usize, op: u16) -> Option<u8> {
+    if n < 7 || ev[0] != H4_EVENT || ev[2] < 4 || n < 3 + ev[2] as usize {
         return None
     }
-    if ev[1] == 0x0E && ev[2] >= 4 && (ev[4] as u16 | (ev[5] as u16) << 8) == op {
+    if ev[1] == 0x0E && (ev[4] as u16 | (ev[5] as u16) << 8) == op {
         return Some(ev[6])
     }
-    if ev[1] == 0x0F && ev[2] >= 4 && (ev[5] as u16 | (ev[6] as u16) << 8) == op {
+    if ev[1] == 0x0F && (ev[5] as u16 | (ev[6] as u16) << 8) == op {
         return Some(ev[3])
     }
     None
@@ -181,25 +205,9 @@ pub fn answer(ev: &[u8], op: u16) -> Option<u8> {
 pub struct Advertiser<H: Hci> {
     pub hci: H,        // the controller's transport
     ad: [u8; 31],
-    ad_len: usize,
+    ad_len: u8,
     units: u16,
     pub on: bool,
-}
-
-// Sends the command in pkt[..n] and waits for its answer: Ok, the
-// controller's refusal, or BadEvent after 8 events that are not its.
-async fn command<H: Hci>(hci: &mut H, pkt: &[u8], op: u16) -> Result<(), Error> {
-    await hci.send(pkt)
-    var ev: [u8; 64] = [0; 64]
-    var tries: u8 = 0
-    while tries < 8 {
-        let n = await hci.recv(&mut ev)
-        if let Some(status) = answer(&ev[..n], op) {
-            return if status == 0 { Ok(()) } else { Err(Error.Status(status)) }
-        }
-        tries += 1
-    }
-    Err(Error.BadEvent)
 }
 
 // The steps every exchange with the controller is a run of: HCI_Reset,
@@ -213,41 +221,74 @@ const S_ON: u8 = 4
 // The interval set_payload starts advertising at, 1 s in 0.625 ms units.
 pub const INTERVAL_UNITS: u16 = 1600
 
-// Step s's command into out: its length.
-fn step_cmd<H: Hci>(a: &Advertiser<H>, s: u8, out: &mut [u8; 36]) -> usize {
-    match s {
-        0 => cmd_reset(out),
-        1 => cmd_adv_enable(false, out),
-        2 => cmd_adv_params(a.units, false, out),
-        3 => cmd_adv_data(&a.ad[..a.ad_len], out),
-        _ => cmd_adv_enable(true, out),
+// The steps' commands as the encoders above make them, 19 bytes each (a
+// command's length is its byte 3 plus 4): HCI_Reset, advertising off, the
+// parameters (not connectable, the interval patched in at 4..8), the
+// data's header (the data follows), advertising on.
+const STEPS: [u8; 95] = [
+    0x01, 0x03, 0x0C, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0x01, 0x0A, 0x20, 0x01, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0x01, 0x06, 0x20, 0x0F, 0, 0, 0, 0, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0x07, 0x00,
+    0x01, 0x08, 0x20, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0x01, 0x0A, 0x20, 0x01, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]
+
+// Step s's command into out.
+fn step_cmd<H: Hci>(a: &Advertiser<H>, s: u8, out: &mut [u8; 36]) {
+    let row = (s % 5) as usize * 19
+    var i: usize = 0
+    while i < 19 {
+        out[i] = STEPS[row + i]
+        i += 1
+    }
+    if s == S_PARAMS {
+        out[4] = a.units as u8
+        out[5] = (a.units >> 8) as u8
+        out[6] = a.units as u8
+        out[7] = (a.units >> 8) as u8
+    } else if s == S_DATA {
+        out[4] = a.ad_len
+        i = 0
+        while i < AD_MAX {
+            out[5 + i] = a.ad[i]
+            i += 1
+        }
     }
 }
 
-fn step_op(s: u8) -> u16 {
-    match s {
-        0 => OP_RESET,
-        2 => OP_ADV_PARAMS,
-        3 => OP_ADV_DATA,
-        _ => OP_ADV_ENABLE,
-    }
-}
-
-// Steps first to last, each command answered before the next is sent;
-// the first refusal ends it. One await of command for every sequence, so
-// a program that uses the Advertiser has its exchange once.
+// Steps first to last, each command answered (its Command Complete or
+// Command Status, the opcode its bytes 1 and 2) before the next is sent:
+// the first refusal ends it, as do 8 events that answer nothing
+// (BadEvent). One await of each transport call for every sequence, so a
+// program that uses the Advertiser has its exchange once.
 async fn exchange<H: Hci>(a: &mut Advertiser<H>, first: u8, last: u8) -> Result<(), Error> {
-    var pkt: [u8; 36] = [0; 36]
+    var c: [u8; 36] = [0; 36]
+    var ev: [u8; 64] = [0; 64]
     var s = first
     while s <= last {
-        let n = step_cmd(a, s, &mut pkt)
-        await command(&mut a.hci, &pkt[..n], step_op(s))?
+        step_cmd(a, s, &mut c)
+        await a.hci.send(&c[..if s == S_DATA { 36 } else { (c[3] & 15) as usize + 4 }])
+        let op = c[1] as u16 | (c[2] as u16) << 8
+        var tries: u8 = 0
+        loop {
+            if tries == 8 {
+                return Err(Error.BadEvent)
+            }
+            let n = await a.hci.recv(&mut ev)
+            if let Some(status) = answer(&ev, n, op) {
+                if status != 0 {
+                    return Err(Error.Status(status))
+                }
+                break
+            }
+            tries +%= 1
+        }
         if s == S_OFF {
             a.on = false
         } else if s == S_ON {
             a.on = true
         }
-        s += 1
+        s +%= 1
     }
     Ok(())
 }
@@ -261,9 +302,11 @@ pub async fn advertiser<H: Hci>(var hci: H) -> Result<Advertiser<H>, Error> {
 
 // doc.pdf's form: an advertiser on hci that will advertise name, the
 // controller reset, not advertising yet (set_payload starts it).
+// (A name too long is TooLong before anything is sent.)
 pub async fn init<H: Hci>(var hci: H, name: &[u8]) -> Result<Advertiser<H>, Error> {
-    var a = await advertiser(hci)?
-    a.ad_len = ad_data(name, COMPANY_TEST, &[], &mut a.ad)?
+    var a: Advertiser<H> = Advertiser { hci: hci, ad: [0; 31], ad_len: 0, units: INTERVAL_UNITS, on: false }
+    a.ad_len = ad_data(name, COMPANY_TEST, &[], &mut a.ad)? as u8
+    await exchange(&mut a, S_RESET, S_RESET)?
     Ok(a)
 }
 
@@ -273,7 +316,7 @@ pub async fn init<H: Hci>(var hci: H, name: &[u8]) -> Result<Advertiser<H>, Erro
 pub async fn advertise<H: Hci>(a: &mut Advertiser<H>, name: &[u8], payload: &[u8], interval: Duration)
     -> Result<(), Error> {
     let units = interval_units(interval)?
-    a.ad_len = ad_data(name, COMPANY_TEST, payload, &mut a.ad)?
+    a.ad_len = ad_data(name, COMPANY_TEST, payload, &mut a.ad)? as u8
     a.units = units
     await exchange(a, if a.on { S_OFF } else { S_PARAMS }, S_ON)
 }
@@ -287,7 +330,7 @@ fn renew<H: Hci>(a: &mut Advertiser<H>, payload: &[u8]) -> Result<(), Error> {
         a.ad[3] = 1
         a.ad[4] = AD_NAME
     }
-    a.ad_len = ad_payload(COMPANY_TEST, payload, &mut a.ad)?
+    a.ad_len = ad_payload(COMPANY_TEST, payload, &mut a.ad)? as u8
     Ok(())
 }
 
@@ -312,4 +355,4 @@ pub async fn stop<H: Hci>(a: &mut Advertiser<H>) -> Result<(), Error> {
 }
 
 // The advertising data as last sent.
-pub fn data<H: Hci>(a: &Advertiser<H>) -> &[u8] { &a.ad[..a.ad_len] }
+pub fn data<H: Hci>(a: &Advertiser<H>) -> &[u8] { &a.ad[..a.ad_len as usize % 32] }

@@ -318,7 +318,7 @@ Cortex-M or RISC-V part prints one more line when at least one object is
 linked (Phase 3 task 61, docs/beacon.md §3):
 
 ```
-mote code 18458 bytes of flash beside the C objects' 321058: 11346 of the program, 7112 of the modules that bind them (hal.arch.riscv.esp_ble, hal.arch.riscv.esp_osi, c.esp_ble, and the modules below them)
+mote code 12666 bytes of flash beside the C objects' 321086: 7256 of the program, 5410 of the modules that bind them (hal.arch.riscv.esp_ble, hal.arch.riscv.esp_osi, c.esp_ble, and the modules below them)
 ```
 
 - **The C objects' bytes**: each linked object's flash and data (its

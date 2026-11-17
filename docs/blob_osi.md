@@ -36,7 +36,7 @@ So the unresolved-symbol list decides the work in three steps
 | + a Mote program using the layer | 0 | `test/blob_osi/link/main.mt`, `test/blob_osi/size/` |
 
 The plan's fallback, ESP-IDF's own OSI linked as one more archive, is not
-taken: the table is 58 entries over objects the full executor carries
+taken: the table is 58 entries over objects an executor carries
 (§4, §5), and ESP-IDF's would bring FreeRTOS with it.
 
 Task 64 hands the same layer to the Wi-Fi driver, whose table is
@@ -126,7 +126,7 @@ blocking take, a give, a send and a yield across it, the thread's end,
 malloc in the heap and its alignment, an interrupt slot with `is_in_isr`,
 nested critical sections and sprintf (`harness` in `run.sh`).
 
-## 4. Threads on the full executor
+## 4. Threads on the executor
 
 A blob task is a C function that never returns and blocks inside the OS
 calls it makes; the controller makes one (`btdm_controller_task`).
@@ -138,9 +138,16 @@ calls it makes; the controller makes one (`btdm_controller_task`).
 - `esp_osi.run()`, an `async fn` the program spawns once, is the reserved
   loop: it resumes each runnable thread, highest priority first (the
   controller's numbers, higher first), until it blocks, ends or yields;
-  then it waits on the executor for its `Signal` (a give, a send, a
-  receive a blocked thread waits for, a new thread) or the earliest
-  timeout, with `timeout_wait`. One task serves every thread: a `#[pool]`
+  then it waits on the executor for its wake-up flag (`WAKE`, an
+  `Atomic<bool>`: a give, a send, a receive a blocked thread waits for,
+  a new thread; the store wakes the task, docs/async.md §9) or the
+  earliest timeout. The layer uses nothing of the full executor, so a
+  program runs it on either (the beacon on the micro one, docs/beacon.md
+  §3; the web server on the full one): a yield is `event.wake()` and a
+  `pending()`, a timed wait a loop of `pending()` that tests the flag and
+  the clock (`event.now()`), with the deadline in the full executor's
+  timer queue (`event.schedule`) or, on the micro executor, a look at
+  every tick. One task serves every thread: a `#[pool]`
   task per thread, each on a signal of its own, is what the plan
   describes, and the two-waiters check (docs/exec.md §14.6) cannot follow
   which instance waits on which signal; one waiter on one signal it can.
@@ -191,9 +198,13 @@ Plain tables with no executor, interrupt or C, so `mote test` runs them
 (`std/hal/arch/riscv/esp_osi/tests/`, 13 tests on the C3's machine):
 
 1. **The heap**: first fit over a table of at most `HEAP_BLOCKS` (96)
-   blocks covering the heap without a gap; sizes and offsets multiples of
-   8 (the ilp32 ABI's largest alignment); free merges with free
-   neighbours; a split that would need one entry more gives the whole block.
+   blocks covering the heap without a gap, each entry a block's offset
+   with bit 0 set while it is used (a block ends where the next starts:
+   the size is no entry of its own); sizes and offsets multiples of
+   8 (the ilp32 ABI's largest alignment), the heap at most `HEAP_LIMIT`
+   (16 MB, so sums of offsets cannot wrap); free merges with free
+   neighbours by dropping a boundary; a split that would need one entry
+   more gives the whole block.
    `used`, `peak` and `fails` (`esp_osi.heap_used()` …) are what `mote
    size` cannot know. The heap's size is the link's `mote_blob_heap_size`.
 2. **Semaphores** (`SEMS` = 24): counting from
@@ -202,7 +213,8 @@ Plain tables with no executor, interrupt or C, so `mote test` runs them
    recursive mutexes keep an owner and a depth beside it, docs/wifi.md
    §3.1). `block_size` gives a used block's size (a realloc's copy).
 3. **Queues** (`QUEUES` = 8): a ring of `len` items of `item` bytes in
-   the heap; `queue_slot` gives the offset the next send writes or the
+   the heap (each at most 0xFFFF), read and written at slot indices that
+   wrap round by a comparison (no division); `queue_slot` gives the offset the next send writes or the
    next receive reads, `queue_done` counts it; `queue_front_slot` and
    `queue_front_done` a send to the front, `queue_count` the items
    waiting (the Wi-Fi table's, docs/wifi.md §3.1).
@@ -212,7 +224,16 @@ Plain tables with no executor, interrupt or C, so `mote test` runs them
 4. **Threads** (`THREADS` = 4): what each waits for (a semaphore, a
    queue's room or items, an event group's bits, only its timeout), until
    when; `waiters` gives and clears the
-   threads blocked on an object.
+   threads blocked on an object, `timeouts` and `next_timeout` the timed
+   waits that are over and the next to end, `highest` the runnable
+   thread of the highest priority.
+
+The tables are arrays side by side (a semaphore's `max` of 0, a queue's
+`off` of 0 mark a free entry; the threads' `used` is a bit mask), written
+so that `pass_checks` proves their indices (docs/passes.md §5): each
+function tests an index against its table's length itself, in an `if`
+of its own (a test inside `&&` or `||`, or one made by another function,
+proves nothing there). The beacon's size gate is why (docs/beacon.md §3).
 5. **The rest**: the low-power clock's conversions (bt.c's, on the 40 MHz
    crystal divided to 1 MHz: `LP_US` = 2^19, `LP_FRAC` = 19), xorshift32
    for `rand`, the MAC address from the eFuse words.
@@ -253,9 +274,13 @@ task's stack (§4).
 ### 6.2 `Vhci`, the transport
 
 `send` waits for `API_vhci_host_check_send_available` (the controller's
-`notify_host_send_available` fires a signal) and hands the packet over;
-`mote_ble_recv` copies each event (at most 64 bytes, more is counted in
-`dropped()`) into a `Channel` of 4, which `recv` reads.
+`notify_host_send_available` sets the flag `READY`) and hands the packet
+over from a static buffer (`Vhci` holds nothing); `mote_ble_recv` copies
+each event (at most 64 bytes; more, or no room, is counted in
+`dropped()`) into a ring of 256 bytes, its length first, and sets the
+flag `RX_HAS`, which `recv` waits on when the ring is empty. Flags, so
+the binding runs on either executor; the callbacks run on a blob thread,
+from `run()`'s task, so no interrupt touches the ring.
 
 ### 6.3 The stub PHY
 
@@ -290,12 +315,17 @@ typed `Advertiser` over it, legacy advertising (Core 5.4 Vol 4 Part E):
 - Each command waits for its Command Complete or Command Status: a
   non-zero status is `Status(code)`, eight events that answer nothing are
   `BadEvent`. Every sequence (reset; off, parameters, data, on; or a part
-  of it) goes through one `exchange` that awaits `command` in a loop, so
-  a program that uses the Advertiser has the command's state machine once
-  in each task that awaits it, not once per command (the beacon's size,
-  docs/beacon.md §3). The payload is rebuilt in place after the name
-  (`ad_payload`), and the encoders write into `[u8; CMD_MAX]` (36), the
-  longest command, and the advertising data into `[u8; 31]`.
+  of it) goes through one `exchange` that sends each step's command and
+  awaits its answer in a loop, so a program that uses the Advertiser has
+  the exchange's state machine once, not once per command (the beacon's
+  size, docs/beacon.md §3). A step's command is a row of one constant
+  table (`STEPS`: the encoders' bytes, the interval patched in, the data
+  appended), not an encoder call; `answer` reads the event in the
+  exchange's `[u8; 64]` buffer. The payload is rebuilt in place after the
+  name (`ad_payload`, the rest of the 31 bytes zero, as the AdvData's
+  non-significant part must be), and the encoders write into
+  `[u8; CMD_MAX]` (36), the longest command, and the advertising data
+  into `[u8; 31]`.
 - The encoders are plain functions. `std/drivers/ble/tests/hci.mt` (11
   tests on the C3's machine) checks every command's bytes against the
   specification's layout, the AD structures, the events, and the

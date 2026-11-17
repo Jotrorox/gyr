@@ -1,5 +1,5 @@
 # doc.pdf's BLE beacon on an ESP32-C3 SuperMini (Phase 3 task 61,
-# docs/beacon.md): src/main.mt on the full executor, Espressif's BLE
+# docs/beacon.md): src/main.mt on the micro executor (§3), Espressif's BLE
 # controller linked behind the blob OS layer (the [c] keys as drivers.ble's
 # example has them, docs/blob_osi.md §7), flashed with Espressif's
 # second-stage bootloader (a declared blob) through the ROM loader
@@ -9,7 +9,7 @@
 device = "esp32c3"
 
 [std]
-exec = "full"
+exec = "micro"
 
 [c]
 blobs = ["../../../../vendor/esp32c3/bootloader.bin"]

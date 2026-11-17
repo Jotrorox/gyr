@@ -28,8 +28,9 @@ rv_gate  4096   std/drivers/ws2812/examples/two_cores.mt
 # Mote's bytes of flash beside the BLE blob (mote size's "mote code" line,
 # docs/link.md §8.1: the image's flash less the C objects' code and data).
 # doc.pdf's line is 6144 bytes; the beacon does not meet it yet (the blob
-# OS layer alone is 7 KB of Mote, the full executor and drivers.ble's
-# state machines most of the rest: docs/beacon.md §3 says where the bytes
-# are), so its line is its size, which only tightens until it does.
+# OS layer and the controller's binding are 5.4 KB of Mote, drivers.ble's
+# exchange, the SHT40 on hal.i2c and the framing most of the rest:
+# docs/beacon.md §3 says where the bytes are and what would close the
+# gap), so its line is its size, which only tightens until it does.
 # test/hw/esp32c3/beacon.sh enforces it.
-c3_beacon 18458 test/hw/esp32c3/beacon
+c3_beacon 12666 test/hw/esp32c3/beacon

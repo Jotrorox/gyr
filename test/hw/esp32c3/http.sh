@@ -20,7 +20,8 @@
 #
 # --dry-run, what the suite runs (no board, no radio):
 #   1. web.mt's and test/http/gate/net.mt's serve lines are the same,
-#      and so are their pages;
+#      and so are their pages; web.mt's Mote code (mote size's `mote
+#      code` line) is within bench/gates.txt's http line;
 #   2. net.mt (the same server alone, its address by DHCP) runs on the
 #      C3's simulator on the simulator's network device (docs/sim_net.md
 #      §8), test/net/netclient.c -H the other station: 64 connections over
@@ -79,6 +80,22 @@ if [ -s "$tmp/a" ] && cmp -s "$tmp/a" "$tmp/b"; then
 else
 	bad "the serve lines of web.mt and test/http/gate/net.mt differ"
 	diff "$tmp/a" "$tmp/b" | head -n 20
+fi
+# the Mote code beside the blob (docs/link.md §8.1) against bench/gates.txt's
+# http line, which only tightens (the plan's 12 KB is not met: docs/wifi.md §8)
+if (cd "$web" && "$mote" size --std "$root/std" web.mt) >"$tmp/size" 2>"$tmp/err"; then
+	code=$(awk '$1 == "mote" && $2 == "code" { print $3 }' "$tmp/size")
+	limit=$(awk '$1 == "http" { print $2 }' "$root/bench/gates.txt")
+	if [ -z "$code" ] || [ -z "$limit" ]; then
+		bad "no mote code line, or no http line in bench/gates.txt"
+	elif [ "$code" -gt "$limit" ]; then
+		bad "$code bytes of Mote code, more than bench/gates.txt's $limit"
+	else
+		ok "$code bytes of Mote code beside the blob, within bench/gates.txt's $limit (the plan's line: 12288)"
+	fi
+else
+	cat "$tmp/err"
+	bad "mote size web.mt fails"
 fi
 if cmp -s "$web/index.html" "$gate/index.html"; then
 	ok "the same page, $(wc -c <"$web/index.html" | tr -d ' ') bytes"

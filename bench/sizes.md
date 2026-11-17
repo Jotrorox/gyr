@@ -91,8 +91,9 @@ columns are `mote size`'s lines: the Mote code (`mote code`, the image less the
 linked C objects), the stack's RAM at 64 connections (`net`), the blob's flash
 (`linked C objects`: Espressif's archives and the layer's C halves) and its
 heap (`blob heap`); the whole image's flash beside
-them. The plan's line is 12 KB of Mote code; it is not met (docs/wifi.md §8).
+them. The plan's line is 12 KB of Mote code; it is not met (docs/wifi.md §8), and
+`bench/gates.txt`'s `http` line holds the number, which only tightens.
 
 | | program | Mote code | line | stack's RAM | blob | blob heap | flash | measured by |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `http` | the web server: 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive, the 10 s timeout | 78594 | 12288 (not met) | 79137 | 378126 | 98304 | 464076 | `mote size web.mt` in `test/hw/esp32c3/web` |
+| `http` | the web server: 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive, the 10 s timeout | 68610 | 12288 (not met) | 79137 | 378126 | 98304 | 454092 | `mote size web.mt` in `test/hw/esp32c3/web` |

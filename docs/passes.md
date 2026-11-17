@@ -217,8 +217,8 @@ where the survivor takes a ram one, and the other way round (docs/ir.md
 §6); stage inline copies such a call's callee with a register of the
 parameter's type set by a `copy` from the argument, and the folding of a
 constant slice's `elem` does not look through that copy. The web-server
-gate's std.http, std.net and std.wpa instances for flash and RAM: 2.3 KB
-(docs/wifi.md §8).
+gate's std.http, std.net and std.wpa instances for flash and RAM: about
+2.3 KB (docs/wifi.md §8).
 
 Instances are hashed on that representation, compared within a bucket,
 and merged into the first of them in program order; merging repeats until
@@ -665,8 +665,8 @@ qualifies when it
   its registers and the constants its arguments bring spread over more
   code). The executor's loop keeps the small polls it calls (the echo's,
   `three`'s) and calls the large ones (the web-server gate's serve, the
-  stack's task: `exec.full.run` went from 39 KB to 8 KB, its frame from
-  1664 bytes to 1232); or is **small**: its body has
+  stack's task: the web-server gate's `exec.full.run` went from 39 KB to
+  7.8 KB, its frame from 1664 bytes to 192); or is **small**: its body has
   no loop (no edge to an earlier block) and costs at most
   `OPT_INLINE_SMALL` (5) plus 2 per aggregate it takes by value (the copy
   each caller makes for it). The cost counts each instruction as 1,

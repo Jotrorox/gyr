@@ -18,14 +18,14 @@ c23cc4c6f9b099b72372852ac4bafa0a2b63a813a845ada263912c1e60a2e71c  test/security/
 ac7660b349b9aad2e0bc3f950c94d36b04491cc9767df0017b192b77627a55ce  test/hw/selftest/baseline/src/main.mt  rp2350
 e20bf56809eb491df39038fe0ad27e491c0062a5a473b4a31b9428079c1440de  test/hw/selftest/baseline/src/main.mt  rp2040
 38f955bca90cccdf8f6181e7a5918f59f32c1bc6fad800d24e35a912c09041e0  test/hw/selftest/ram/src/main.mt  rp2350
-e6534ade2bd323f58d9c81b5cb37bd575b23d4d3fd73d91ae17f60462a9ff9c7  test/hw/selftest/cores/src/main.mt  rp2350
-cce434c5cc8004cbe6b4fb93a7e43fa612399b0b5bd6b4733e9af473c11c834b  test/hw/selftest/dma/src/main.mt  rp2350
+490a719af93714740a9781dc5dcedd50414785af722db77559567be7558dfd94  test/hw/selftest/cores/src/main.mt  rp2350
+c7a188bd5fbf2da89d4a74320d68587a90ec18413d1209bdc61195fbf5750f1a  test/hw/selftest/dma/src/main.mt  rp2350
 0b53e6cfc08e3d27d912d2f4d42c8d04a83b65867a4c842647193b5aa18180bd  test/hw/selftest/fpu/src/main.mt  rp2350
-33d90251d72fddfd61fa333859f3f91577f3749dfe7f9afb9a0539d5c2e71e51  test/hw/selftest/exec/src/main.mt  rp2040
+d80240562d4114a6fae940de3cd1afe3c368d45a36fb246bcec5445bd3dd8ea1  test/hw/selftest/exec/src/main.mt  rp2040
 1c1a4bd1c1c9b2ff7a8c49f10e9750f5d5d05b213498c559d181f1c030d0f106  std/drivers/ws2812/examples/two_cores.mt  rp2350
 a08f4dd3407e685f9e79e84a2c3d5d66fed7fafab659ea50ca34d36e5e6bf927  std/drivers/ws2812/examples/two_cores.mt  rp2040
-b084d4cc9ba433a5dba6ef751f7416d10eae4760343ed39ef2d8b64b65b87e43  test/hw/attiny85/heartbeat/src/main.mt  attiny85
-04280792f60366eb81ba51a5d81266c90f617c3c84ad39d270bc9a7904a22dcb  test/hw/atmega328p/heartbeat/src/main.mt  atmega328p
+5222ccf679ed10d88248ffa42ec2bebfeb63ce7622f65b83be043336e71e7f5e  test/hw/attiny85/heartbeat/src/main.mt  attiny85
+74ed3cd469bb16d86844fc694ea25ad9056fa4cbae58e6368e371788818323bf  test/hw/atmega328p/heartbeat/src/main.mt  atmega328p
 116057cf185e10e2cfb340efd4a5fbf3901bba26c65861c5c3654c0531809db4  std/drivers/sht40/examples/log_temp.mt  attiny85
 #
 # The RISC-V half (docs/security.md §9, §10): the same, as the compiler of

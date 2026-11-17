@@ -1,5 +1,5 @@
 accel     esp32c3
 aes128    software  std.crypto.aes128  1330 bytes of flash, 0 of RAM  ([accel] aes128 = "software" in mote.toml; the esp32c3 has the engine esp32c3_aes)
 rng       software  std.crypto.rng  124 bytes of flash, 16 of RAM  ([accel] rng = "software" in mote.toml; the esp32c3 has the engine esp32c3_rng)
-sha256    software  std.crypto.sha256  1786 bytes of flash, 0 of RAM  ([accel] sha256 = "software" in mote.toml; the esp32c3 has the engine esp32c3_sha)
+sha256    software  std.crypto.sha256  1714 bytes of flash, 0 of RAM  ([accel] sha256 = "software" in mote.toml; the esp32c3 has the engine esp32c3_sha)
 --- exit 0

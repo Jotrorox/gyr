@@ -440,8 +440,12 @@ if [ -z "$http_mote" ] || [ -z "$http_blob" ] || [ -z "$http_heap" ] || [ -z "$h
 	cat "$tmp/err" >&2
 	exit 2
 fi
+line=$(lim http)
 was=$(oldmd http 4)
-if [ -n "$was" ] && [ "$http_mote" -gt "$was" ] && [ "$update" != 1 ]; then
+if [ -n "$line" ] && [ "$http_mote" -gt "$line" ]; then
+	echo "size.sh: the web server has $http_mote bytes of Mote code, more than bench/gates.txt's http line of $line"
+	fail=1
+elif [ -n "$was" ] && [ "$http_mote" -gt "$was" ] && [ "$update" != 1 ]; then
 	echo "size.sh: the web server's Mote code grew from $was to $http_mote bytes; update $md (UPDATE=1 bench/size.sh) in the same commit"
 	fail=1
 elif [ -z "$was" ] && [ "$update" != 1 ]; then
@@ -584,7 +588,8 @@ if [ "$update" = 1 ]; then
 		echo "linked C objects), the stack's RAM at 64 connections (\`net\`), the blob's flash"
 		echo "(\`linked C objects\`: Espressif's archives and the layer's C halves) and its"
 		echo "heap (\`blob heap\`); the whole image's flash beside"
-		echo "them. The plan's line is 12 KB of Mote code; it is not met (docs/wifi.md §8)."
+		echo "them. The plan's line is 12 KB of Mote code; it is not met (docs/wifi.md §8), and"
+		echo "\`bench/gates.txt\`'s \`http\` line holds the number, which only tightens."
 		echo
 		echo "| | program | Mote code | line | stack's RAM | blob | blob heap | flash | measured by |"
 		echo "|---|---|---:|---:|---:|---:|---:|---:|---|"

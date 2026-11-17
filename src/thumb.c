@@ -608,7 +608,11 @@ void thumb_layout_statics(struct thumb *T)
 		ts->cores = uses[s->id];
 		ts->space = s->space == IRS_FLASH ? IRS_FLASH : IRS_RAM;
 		ts->size = s->ty->size;
-		if (s->init) {
+		if (s->blob) {   /* a loaded core's image (docs/cores.md §11) */
+			ts->size = s->blob_len;
+			ts->init = arena_alloc(T->a, ts->size + 1);
+			memcpy(ts->init, s->blob, s->blob_len);
+		} else if (s->init) {
 			ts->init = arena_alloc(T->a, ts->size + 1);
 			memset(ts->init, 0, ts->size + 1);
 			int rc = lay(s->init, s->ty, ts->init);
@@ -622,17 +626,40 @@ void thumb_layout_statics(struct thumb *T)
 			if (ts->space == IRS_RAM && all_zero(ts->init, ts->size))
 				ts->init = NULL;
 		}
+		if (s->addr && ts->space == IRS_RAM) {
+			/* a kept static at the address power_place gave it
+			 * (docs/power.md §4): this image's to initialise, or another's */
+			ts->addr = s->addr;
+			ts->kept = s->ext ? 2 : 1;
+			if (!T->rvx) {
+				error_at(s->sp, "static %s is placed in a region a reset-on-wake sleep keeps, which "
+					 "the %s backend does not initialise (docs/power.md §4)", s->name, T->backend);
+				T->errors++;
+			}
+		}
 		if (s->id < T->nids)
 			T->static_of_id[s->id] = img->nstatics;
 		T->static_sym[img->nstatics] = thumb_sym(T, TS_STATIC, img->nstatics);
 		img->nstatics++;
 	}
-	uint32_t addr = T->m->sram.start;
+	/* the kept statics this image initialises: one block (power_place lays
+	 * them out from the top of their region down, without gaps) */
+	for (uint32_t i = 0; i < img->nstatics; i++) {
+		const struct thumb_static *ts = &img->statics[i];
+		if (ts->kept != 1)
+			continue;
+		uint32_t end = img->kept_size ? img->kept_start + img->kept_size : 0;
+		uint32_t lo = img->kept_size && img->kept_start < ts->addr ? img->kept_start : ts->addr;
+		uint32_t hi = end > ts->addr + ts->size ? end : align_up(ts->addr + ts->size, 4);
+		img->kept_start = lo;
+		img->kept_size = hi - lo;
+	}
+	uint32_t addr = T->statics_base ? T->statics_base : T->m->sram.start;
 	img->data_start = addr;
 	for (int pass = 0; pass < 2; pass++) {
 		for (uint32_t i = 0; i < img->nstatics; i++) {
 			struct thumb_static *ts = &img->statics[i];
-			if (ts->space != IRS_RAM || (pass == 0) != (ts->init != NULL))
+			if (ts->space != IRS_RAM || ts->kept || (pass == 0) != (ts->init != NULL))
 				continue;
 			/* the data stacks' region on the guards' granule (docs/security.md §3) */
 			addr = align_up(addr, T->guard && ts->ir == T->ir->ds_region ? T->guard : 4);
@@ -1897,6 +1924,8 @@ void thumb_free(struct thumb_image *img)
 {
 	if (!img)
 		return;
+	for (int k = 0; k < 4; k++)
+		thumb_free(img->loaded_img[k]);   /* docs/cores.md §11 */
 	arena a = img->a;
 	arena_free(&a);
 }

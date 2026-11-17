@@ -1,0 +1,7 @@
+# mote: sim --target esp32c6 blink.mt --vcd -
+# 21 ms: the HP core starts the LP core at about 60 us (its startup, then
+# core_load's copy and core_start); the LP core's startup sets its tick and
+# drives GPIO3 high at once, then every 5 ms of ticks (five LP timer
+# targets of 136 counts at 136 kHz) it changes: sleep1 is the LP core
+# between its ticks, sleep0 the HP core in its executor.
+until 21ms

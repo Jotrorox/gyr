@@ -3,6 +3,7 @@
  * None and integer literals take their type from it) and gets node->ty.
  * Locals get decl->ty when their binding is checked. */
 
+#include "power.h"
 #include "types_impl.h"
 #include "calls.h"
 #include "fmt.h"
@@ -197,8 +198,9 @@ static void place_of(struct tc *c, struct node *x, struct place *pl)
 		case DK_STATIC:
 			pl->ok = 1;
 			pl->mut = d->mut;
-			pl->space = d->node && d->node->d && !calls_shared_decl(d) ? iname(c, d->node->d->name)
-				: sp_ram;   /* a shared static's `in` names a region of RAM */
+			pl->space = d->node && d->node->d && !calls_shared_decl(d) &&
+				!power_region_name(d->node->d->name) ? iname(c, d->node->d->name)
+				: sp_ram;   /* a shared static's `in`, or a static's region (docs/power.md §4), names a region of RAM */
 			return;
 		case DK_CONST:
 			pl->ok = 1;
@@ -4251,8 +4253,12 @@ static struct type *expr1(struct tc *c, struct node *x, struct type *want)
 				 tys(t->b), tys(ret));
 		return t->a;
 	}
-	case N_CALL:
-		return call(c, x, want);
+	case N_CALL: {
+		struct type *ct = call(c, x, want);
+		/* a sleep that resets the part on waking does not return
+		 * (docs/power.md §2) */
+		return ct && ct->kind == TY_UNIT && power_call_resets(c->p, x) ? t_never : ct;
+	}
 	case N_MEMBER:
 		return member(c, x, want);
 	case N_INDEX:

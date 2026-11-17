@@ -96,7 +96,8 @@ enum { TS_FN, TS_STATIC, TS_ABS, TS_DATALOAD, TS_RAMLOAD, TS_RAMEND,   /* .ramte
        TS_CSYM,      /* a function of the linked C objects: idx the IR function that names it,
 		      * its address with the Thumb bit (docs/thumb.md §17) */
        TS_GUARD,     /* a word of the guards' MPU table (docs/security.md) */
-       TS_HOOK };    /* a library's trap hook mote_trap: idx its part (docs/thumb.md §18) */
+       TS_HOOK,      /* a library's trap hook mote_trap: idx its part (docs/thumb.md §18) */
+       TS_KEPTLOAD };   /* the kept statics' bytes in flash (docs/power.md §4) */
 struct thumb_sym {
 	uint8_t kind;
 	uint32_t idx;         /* fns or statics index; TS_ABS: the value */
@@ -194,6 +195,7 @@ struct thumb {
 	uint32_t nsites, capsites;
 	const char *backend;      /* "Thumb", or "RV32" (docs/rv32.md): for the errors both share */
 	struct rv32 *rvx;         /* the RV32 backend's own state (rv32_impl.h), else NULL */
+	uint32_t statics_base;    /* where the RAM statics start; 0: DEVICE.sram (a loaded core's image, docs/cores.md §11) */
 	uint8_t has_ram;          /* a #[ram] function: the image has .ramtext */
 	/* [security] mpu = "guard" (docs/security.md): the granule (0: no
 	 * guards), the parts __mpu and __guard, and the words their literals

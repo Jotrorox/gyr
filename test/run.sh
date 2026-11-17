@@ -228,6 +228,11 @@ if [ $# -eq 0 ]; then
 	# Core blocks on both parts (docs/cores.md §10): frames through a ring at four
 	# speed pairs, the FIFO awaited asleep, size and stack per core, the write hook.
 	run cores sh "$root/test/cores/run.sh" "$OUT/mote" "$root"
+	# Phase 3 task 59 (docs/cores.md §11, docs/power.md §7): the ESP32-C6's
+	# LP-core beacon in the simulator, its VCD checked; the C3's wake
+	# counter for ten deep sleeps (wake.sh --dry-run) and check_wake.sh.
+	run esp:lp sh "$root/test/esp/lp/run.sh" "$OUT/mote" "$root"
+	run esp:wake sh "$root/test/power/run.sh" "$OUT/mote" "$root"
 	# Core blocks with executors of their own on both parts (docs/cores.md §10): two
 	# executors, interrupts per core, Spsc both ways, the shared Channel and Watch.
 	run cores:exec sh "$root/test/cores/exec/run.sh" "$OUT/mote" "$root"

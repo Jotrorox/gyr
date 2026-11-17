@@ -1,0 +1,92 @@
+static var @WAKES: u32 in ram (rtc_sram) = 0
+static @hal.devices.esp32c3.RTC_CORE: Wake in flash = Wake { vector: 28 }
+
+fn main() -> never main {
+  var %9 at: u64
+  var %33 ena: u32
+  var %55 w.vector: u8
+  slot $0 _: [Wake; ..8]
+  slot $1 _: [Wake; ..8]
+bb0:
+  %0: &mut ram u32 = global @WAKES
+  %1: u32 = load.ram %0
+  check_add %1, 1 : u32 @9:5
+  %2: u32 = add %1, 1
+  store.ram %0, %2
+  store.io RTC_CNTL_TIME_UPDATE@0x6000800c, 2147483648
+  %21: u32 = load.io RTC_CNTL_TIME_HIGH0@0x60008014
+  %22: u32 = and %21, 65535
+  %23: u64 = cast %22
+  %24: u64 = shl %23, 32
+  %25: u32 = load.io RTC_CNTL_TIME_LOW0@0x60008010
+  %26: u64 = cast %25
+  %10: u64 = or %24, %26
+  check_add %10, 136 : u64 @556:14
+  %9: u64 = add %10, 136
+  %16: u32 = cast %9
+  store.io RTC_CNTL_SLP_TIMER0@0x60008004, %16
+  %17: u64 = shr %9, 32
+  %18: u32 = cast %17
+  %19: u32 = and %18, 65535
+  %20: u32 = or %19, 65536
+  store.io RTC_CNTL_SLP_TIMER1@0x60008008, %20
+  %4: &mut ram [Wake; ..8] = addr $0
+  set_len %4, 1
+  %5: &mut ram Wake = elem %4, 0
+  %6: &flash Wake = global @hal.devices.esp32c3.RTC_CORE
+  memcpy.flash %5, %6 : Wake
+  %32: &mut ram [Wake; ..8] = addr $1
+  memcpy.ram %32, %4 : [Wake; ..8]
+  %33: u32 = copy 0
+  %34: usize = len %32
+  %35: usize = copy 0
+  br bb1
+bb1:
+  %36: bool = lt %35, %34
+  cbr %36, bb2, bb7
+bb2:
+  %37: &mut ram Wake = elem %32, %35
+  %56: &mut ram u8 = field %37, vector
+  %55: u8 = load.ram %56
+  %44: bool = eq %55, 28
+  cbr %44, bb3, bb4
+bb3:
+  %33: u32 = or %33, 8
+  br bb4
+bb4:
+  %51: bool = eq %55, 17
+  cbr %51, bb5, bb6
+bb5:
+  %33: u32 = or %33, 4
+  br bb6
+bb6:
+  %35: usize = add %35, 1
+  br bb1
+bb7:
+  field_rmw.io RTC_CNTL_DIG_PWC@0x60008088, 1, mask 0x80000000, shift 31, width 1, keep 0x787ff81f
+  field_rmw.io RTC_CNTL_WAKEUP_STATE@0x6000803c, %33, mask 0xffff8000, shift 15, width 17, keep 0x00
+  store.io RTC_CNTL_SLP_REJECT_CONF@0x60008068, 0
+  store.io RTC_CNTL_INT_CLR_RTC@0x6000804c, 3
+  field_rmw.io RTC_CNTL_STATE0@0x60008018, 1, mask 0x80000000, shift 31, width 1, keep 0x60400000
+  br bb8
+bb8:
+  br bb8
+}
+
+fn hal.devices.esp32c3.clock_init() init {
+bb0:
+  store.io RTC_CNTL_WDTWPROTECT@0x600080a8, 1356348065
+  store.io RTC_CNTL_WDTCONFIG0@0x60008090, 0
+  store.io RTC_CNTL_WDTWPROTECT@0x600080a8, 0
+  store.io RTC_CNTL_SWD_WPROTECT@0x600080b0, 2401055018
+  field_rmw.io RTC_CNTL_SWD_CONF@0x600080ac, 1, mask 0x80000000, shift 31, width 1, keep 0x4ffe0000
+  store.io RTC_CNTL_SWD_WPROTECT@0x600080b0, 0
+  store.io TIMG0_WDTWPROTECT@0x6001f064, 1356348065
+  store.io TIMG0_WDTCONFIG0@0x6001f048, 0
+  store.io TIMG0_WDTWPROTECT@0x6001f064, 0
+  field_rmw.io SYSTEM_CPU_PER_CONF@0x600c0008, 1, mask 0x04, shift 2, width 1, keep 0xfb
+  field_rmw.io SYSTEM_CPU_PER_CONF@0x600c0008, 1, mask 0x03, shift 0, width 2, keep 0xfc
+  field_rmw.io SYSTEM_SYSCLK_CONF@0x600c0058, 1, mask 0xc00, shift 10, width 2, keep 0x3ff
+  ret
+}
+--- exit 0

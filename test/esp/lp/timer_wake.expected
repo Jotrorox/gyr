@@ -1,0 +1,17 @@
+stop      until (asleep, powered down)
+time      5600000 cycles (35.000 ms), 5644 executed, 0 asleep (0.000 us), 5594356 off (34.964 ms)
+core 1    held
+stack     core 0: 48 bytes (lowest sp 0x4087e5d0)
+sleep     core 0 powered down by PMU at 3922 (24.512 us), woken by the LP timer at 1602353 (10.014 ms)
+sleep     core 0 powered down by PMU at 1603375 (10.021 ms), woken by the LP timer at 3202353 (20.014 ms)
+sleep     core 0 powered down by PMU at 3202703 (20.016 ms), woken by the LP timer at 4802353 (30.014 ms)
+sleep     core 0 powered down by PMU at 4802703 (30.016 ms)
+USB_DEVICE tx "\x02\x00\x01\x00\x01\x00\x00\x00\x01\x00\x02\x00\x00\x00\x01\x00\x03\x00\x00\x00" (20 bytes), rx 0 bytes
+GPIO      out 0x00000000, enable 0x00000000, in 0x00020000
+PMU       4 sleeps of the HP core, the LP core started 0 times, 0 requests from it
+LP_TIMER  target 0 fired 3 times, target 1 0; at 4760 counts
+log       0.000016 info  cold boot
+log       0.010018 info  woken by the LP timer, 1
+log       0.020015 info  woken by the LP timer, 2
+log       0.030015 info  woken by the LP timer, 3
+--- exit 0

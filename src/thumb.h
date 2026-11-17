@@ -131,6 +131,7 @@ struct thumb_static {
 	uint32_t addr, size;      /* bus address */
 	uint8_t *init;            /* the initial bytes, or NULL (zero-filled) */
 	uint8_t cores;            /* bit k: a function of core k's program uses it (docs/cores.md §8) */
+	uint8_t kept;             /* at its fixed address in a kept region (docs/power.md §4); 2: another image's */
 };
 
 /* A literal word of a library's code that holds an address (docs/export.md
@@ -178,6 +179,13 @@ struct thumb_image {
 	 * bytes in flash at ramtext_load (after the .data image); size 0:
 	 * nothing runs from SRAM */
 	uint32_t ramtext_start, ramtext_size, ramtext_load;
+	/* The kept statics this image initialises (docs/power.md §4): from
+	 * kept_start, their bytes in flash at kept_load (after .ramtext's),
+	 * copied by the startup at every boot that is no wake (WAKE_RESET);
+	 * size 0: none. A loaded core's image (docs/cores.md §11): its code
+	 * region's base, and 1 when it is one. */
+	uint32_t kept_start, kept_size, kept_load;
+	uint8_t loaded;
 	/* .ramtext's run address where SRAM is fetched from another window
 	 * (docs/rv32.md §8: the C3's iram, dram's bytes again); 0: ramtext_start */
 	uint32_t ramtext_exec;
@@ -213,6 +221,10 @@ struct thumb_image {
 	 * once mote stack knows it. */
 	uint32_t core_part[4], core_top[4];
 	uint64_t core_bound[4];
+	/* A loaded core's image (docs/cores.md §11), built before this one and
+	 * embedded in it, owned by it; its line in mote size and mote stack. */
+	struct thumb_image *loaded_img[4];
+	char core_line[4][224];
 	struct stack_info *stack; /* mote stack and mote timing (docs/stack.md §10) */
 	/* [security] mpu = "guard" (docs/security.md): the region table and its
 	 * MPU encoding; NULL in an image without guards. guard_flash: the bytes

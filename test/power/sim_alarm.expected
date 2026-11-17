@@ -1,0 +1,11 @@
+stop      error at 0x420000c8
+time      2831 cycles (17.693 us), 1955 executed, 0 asleep (0.000 us)
+stack     core 0: 32 bytes (lowest sp 0x3fcde6f0)
+sleep     core 0 powered down by RTC_CNTL at 2831 (17.693 us)
+GPIO      out 0x00000000, enable 0x00000000, in 0x00000000
+RTC_CNTL  1 deep sleep, the RTC timer at 2 counts
+SYSTEM    cpu 80000000 Hz, apb 80000000 Hz
+--- stderr
+mote: error: at 0x420000c8 (cycle 1955): RTC_CNTL: a deep sleep that the RTC timer wakes, and its alarm is not ahead (armed 0, alarm 0, count 2)
+1 error generated.
+--- exit 1

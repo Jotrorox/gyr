@@ -30,6 +30,13 @@ int rv32_target(const struct manifest *m);
 /* Builds the image of ir for p->manifest, a RISC-V part with RISCV
  * (docs/manifest.md §24); NULL after errors. opt as thumb_build's. */
 struct thumb_image *rv32_build(struct ir_program *ir, int opt);
+/* The image of a loaded core's program (docs/cores.md §11, docs/rv32.md
+ * §16): view is the part's manifest as that core sees it (its code region
+ * as flash and SRAM, RISCV.boot its vectors, RISCV.stack the top of its
+ * own stack, view->view_core its CORES section), its statics from
+ * statics_base. */
+struct thumb_image *rv32_build_view(struct ir_program *ir, int opt, const struct manifest *view,
+				    uint32_t statics_base);
 /* One instruction of the listing (docs/rv32.md §9) at run address a, its
  * bytes at b: as llvm-objdump -d -M no-aliases prints it. Returns its
  * length. thumb_print_asm prints an RV32 image's parts with it. */

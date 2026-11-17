@@ -26,7 +26,7 @@ mask rom
 blocks
   UART0      espuart  0x60000000, 256 bytes, cost 1, irq 21, unit 0, signal 6
   GPIO       espgpio  0x60004000, 4096 bytes, cost 1, irq 16, pins 22
-  RTC_CNTL   espregs  0x60008000, 2048 bytes, cost 1, reset 0, reset_mask 2147483648
+  RTC_CNTL   esprtc   0x60008000, 1024 bytes, cost 1, reset 0, reset_mask 2147483648, hz 136000, kept 1
   IO_MUX     espiomux 0x60009000, 256 bytes, cost 1, gpio0 790287, txd 21, rxd 20
   UART1      espuart  0x60010000, 256 bytes, cost 1, irq 22, unit 1, signal 9
   I2C0       espi2c   0x60013000, 512 bytes, cost 1, irq 29, scl 53, sda 54, hz 40000000
@@ -116,6 +116,7 @@ sleep
 power
   LightSleep  keeps dram rtc_sram
   DeepSleep   keeps rtc_sram; waking is a reset
+  a wake when (0x60008038 & 0x3F) == 5
 registers
   0x60000000  UART0_FIFO ldr/str rxfifo_rd_byte 0..7
   0x60000004  UART0_INT_RAW ldr/str rxfifo_full_int_raw 0, txfifo_empty_int_raw 1, parity_err_int_raw 2, frm_err_int_raw 3, rxfifo_ovf_int_raw 4, dsr_chg_int_raw 5, cts_chg_int_raw 6, brk_det_int_raw 7, rxfifo_tout_int_raw 8, sw_xon_int_raw 9, sw_xoff_int_raw 10, glitch_det_int_raw 11, tx_brk_done_int_raw 12, tx_brk_idle_done_int_raw 13, tx_done_int_raw 14, rs485_parity_err_int_raw 15, rs485_frm_err_int_raw 16, rs485_clash_int_raw 17, at_cmd_char_det_int_raw 18, wakeup_int_raw 19

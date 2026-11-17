@@ -1361,6 +1361,9 @@ common one):
 | `exec.micro` | `std/exec/micro/micro.esp.mt` | micro.arm.mt's loop on `SYSTIMER_TARGET0` |
 | `exec.full` | `std/exec/full/start.esp.mt` | start.arm.mt's on `SYSTIMER_TARGET0` |
 | `exec.event` | `std/exec/event/clock.esp.mt` | clock.arm.mt's, with one executor level (`exec_ceiling` 0: no EXECUTORS on an ESP part) |
+| `hal.power` | `std/hal/power/power.esp.mt` | sleep (DeepSleep typed `never`, docs/power.md §2), `wake_after`, `wake_cause`, `wake`, `reset` on the manifests' `deep_sleep`, `rtc_alarm`, `wake_source`, `core_wake` (task 59) |
+| `hal.lp` | `std/hal/lp/lp.esp.mt` | the C6's LP I2C master and LP pins, for its LP core's program (docs/cores.md §11, task 59) |
+| `sync` | `std/sync/sync.esp.mt` | Spsc between the C6's cores, a ring without lock or doorbell (docs/cores.md §11, task 59) |
 
 The manifest's hooks they rest on: `clock_init` (the watchdogs off, the
 CPU to DEVICE.clock), `exec_tick`, `tick_start`, `exec_tick_ack`,
@@ -1422,10 +1425,10 @@ on the part's machine (§24.5). Since Phase 3 task 56:
 - on the C6, `mote size`, `mote stack` and `mote timing` print a line
   per core (docs/rv32.md §11).
 
-Still refused by name: a core block (the C6's LP core, §25: `core blocks
-are not supported by the RV32 backend yet (docs/rv32.md §10): F is of
-core 1`, `test/esp/backend/c6_core.mt`): its image and `core.lp.start()`
-are task 59's.
+Since task 59 a core block of the C6's LP core (§25, §25.1) is an image
+of its own, embedded in the HP image and started by `core.lp.start()`
+(docs/cores.md §11, docs/rv32.md §16; `test/esp/backend/c6_core.mt`, a
+block never started).
 
 ### 24.10 A second core section: the RP2350's Hazard3 cores (task 49)
 
@@ -1560,6 +1563,40 @@ core's image is and how `core.lp.start()` loads it are task 59's.
 | `CORES: core X starts at reset, so nothing starts it: its via is "", not "V"`, `CORES: core X's boot is "reset" or "loaded_by(NAME)" with another core's name, not "…"`, `CORES: core X is the first, the one the image starts on: its boot is "reset"`, `CORES: core X is loaded by core Y, which does not start at reset`, `CORES: core X is loaded by core Y; via says what starts it ("PMU")`, `CORES: core Y loads core X, and does not reach its code region 'R'` | |
 | `CORES: core X, the first, is I, and RISCV, the core the image starts on, is J` | |
 
+### 25.1 A loaded core: `LOADED_CORES`, `CORE_NAME` (task 59)
+
+`LOADED_CORES: [LoadedCore; N]` (`hal.device.LoadedCore { name, entry,
+line, status, sources }`) gives each core another core loads what its
+image and the simulator need beyond its CORES section (docs/cores.md §11,
+docs/rv32.md §16, docs/sim_esp.md §15.4): `entry`, where the core starts
+when its loader starts it (a word of its code region, at or above its
+`vectors`; the RV32 backend's image puts its startup at `vectors +
+0x80`); `line`, its one interrupt line, the mcause its peripherals share
+(16 to 31); `status`, the register whose bit k says that source k asks
+for it; `sources`, bit k's source by its name in VECTORS (`""` for a bit
+VECTORS names no source of). The ESP32-C6: `lp`, entry 0x50000080, line
+30, status 0x600B2820 (LPPERI's INTERRUPT_SOURCE), sources `""`
+(LP_IO), `LP_I2C`, `LP_UART`, `LP_TIMER`, `""`, `PMU` — ESP-IDF's
+order as recalled, unchecked against the TRM. `--manifest` prints `loaded
+core lp` with them. Errors at the constant: `LOADED_CORES is what each
+loaded core needs beyond CORES, [LoadedCore; N]`, `LOADED_CORES[i] names
+'X', which is no core of CORES` (or `a core that starts at reset`, or
+`named twice`), `LOADED_CORES[i]: core X starts at 0x…, which is no word
+of its code region R above its vectors`, `… line N is no platform
+interrupt of mie (16 to 31)`, `… status 0x… is no word in the I/O space
+of P`, `… N sources; the status register has 32 bits`, `… source 'S' is
+no external interrupt of VECTORS`.
+
+`CORE_NAME: Wake` (one per core, NAME the core's name in capitals) is what
+`core.name` stands for outside a core block (docs/cores.md §11): the C6's
+`CORE_LP`, the LP core's request as a wake source (the PMU's, vector 14),
+and `CORE_HP` (vector 0: it names the HP core for `power.wake`, and wakes
+nothing). They are exempt from §10's rule that a Wake is named after its
+vector. The C6's `core_start()` starts the loaded core once the
+compiler's `core_load` has copied its image (docs/cores.md §11), and its
+`core_wake(target)`, `deep_sleep`, `wake_source`, `rtc_alarm` are
+hal.power's hooks (docs/power.md §2).
+
 ## 26. What a sleep keeps: `POWER`
 
 `POWER: [PowerMode; N]` (`hal.device.PowerMode { mode, keeps,
@@ -1577,6 +1614,20 @@ reset. `--manifest` prints `power`. Errors at the constant: `POWER is
 what the sleep modes keep and whether waking resets, [PowerMode; N]`,
 `POWER lists mode 'X', which SLEEP does not list`, `POWER lists mode 'X'
 twice`, `POWER: mode X keeps 'R', which is no writable region of MEMORY`.
+
+`WAKE_RESET: WakeReset { reg, mask, value }` (task 59, docs/power.md §3)
+says how the startup tells a wake from a reset-on-wake sleep: the boot is
+one when the word at `reg`, masked, is `value`; the kept statics are
+initialised at every other boot. The C3: RTC_CNTL_RESET_STATE 0x60008038,
+mask 0x3F, value 5 (DEEPSLEEP_RESET); the C6: LP_CLKRST_RESET_CAUSE
+0x600B0410, mask 0x1F, value 5. `--manifest` prints `a wake when (0x… &
+0x…) == N` under `power`. Error at the constant: `WAKE_RESET says how a
+RISC-V part's startup tells a wake from a reset-on-wake sleep, a
+WakeReset, on a part whose POWER has such a mode`, `WAKE_RESET: reg 0x…
+is a word in the I/O space of P, and value 0x… a value of mask 0x…`. The
+type checker reads POWER's literal too, for the type `never` of a sleep
+that resets (docs/power.md §2); a statics' `in R` may name a kept region
+(docs/power.md §4).
 
 Tests (§24-§26): `test/manifest/esp32c3.mt`, `esp32c6.mt` (the dumps),
 `test/manifest/esp/` (`badrv`, `badisa`, `badisa2`, `badatomic`,

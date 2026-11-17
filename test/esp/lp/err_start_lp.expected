@@ -1,0 +1,6 @@
+--- stderr
+err_start_lp.mt:4:5: error: core lp is loaded by core hp: core.lp.start() belongs in that core's program
+   4 |     core.lp.start()   // error@+0: core lp is loaded by core hp: core.lp.start() belongs in that core's program
+     |     ^~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

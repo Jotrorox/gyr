@@ -2688,6 +2688,38 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 		put(g, &d, 0, T0);
 		return;
 	}
+	case IRI_CORE_LOAD: {
+		/* a loaded core's image into its code region (docs/cores.md §11,
+		 * docs/rv32.md §16): the flash constant holds its address, its
+		 * words and its bytes; a word at a time, as a call clobbers */
+		struct val a = val_of(g, &in->a[0], NULL);
+		struct pm m[1];
+		int k = pm_add(m, 0, &a, 1, X_A0);
+		pmove(g, m, k);
+		uint32_t words = 0;
+		for (uint32_t i = 0; i < T->ir->nstatics; i++) {
+			const struct ir_static *s = T->ir->statics[i];
+			if (s->blob && s->blob_len >= 8 && in->name && !strncmp(s->name, "core.", 5) &&
+			    !strncmp(s->name + 5, in->name, strlen(in->name)))
+				words = (uint32_t)s->blob[4] | (uint32_t)s->blob[5] << 8 | (uint32_t)s->blob[6] << 16 |
+					(uint32_t)s->blob[7] << 24;
+		}
+		uint32_t loop = thumb_label(T), done = thumb_label(T);
+		OP(RV_LW, X_A1, X_A0, 0, 0);
+		OP(RV_LW, X_A2, X_A0, 0, 4);
+		OP(RV_ADDI, X_A0, X_A0, 0, 8);
+		rv_b(T, RV_BEQ, X_A2, X_ZERO, done);
+		rv_place(T, loop);
+		OP(RV_LW, X_A3, X_A0, 0, 0);
+		OP(RV_SW, 0, X_A1, X_A3, 0);
+		OP(RV_ADDI, X_A0, X_A0, 0, 4);
+		OP(RV_ADDI, X_A1, X_A1, 0, 4);
+		OP(RV_ADDI, X_A2, X_A2, 0, -1);
+		rv_b(T, RV_BNE, X_A2, X_ZERO, loop);
+		thumb_loop_mark(T, loop, words, 0);
+		rv_place(T, done);
+		return;
+	}
 	case IRI_ROM_CALL: {   /* a function at an address, by the standard convention */
 		struct val ops[5];
 		for (int k = 0; k < 5; k++)

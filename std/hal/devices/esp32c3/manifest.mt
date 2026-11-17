@@ -9,7 +9,7 @@
 // sim_esp.md), the sleep modes and the capability set. Addresses are bus
 // addresses.
 
-use hal.device.{Accel, Arch, Block, Caps, Device, Edge, Engine, ExtInt, Io, IrqMatrix, MaskRom, Memory, Mirror, Param, Pin, PowerMode, Pull, Region, Reset, Riscv, Sense, Sleep, Wake}
+use hal.device.{Accel, Arch, Block, Caps, Device, Edge, Engine, ExtInt, Io, IrqMatrix, MaskRom, Memory, Mirror, Param, Pin, PowerMode, Pull, Region, Reset, Riscv, Sense, Sleep, Wake, WakeReset}
 
 // clock: what clock_init() configures, the CPU on the 480 MHz PLL divided
 // to 160 MHz; [target] clock = "80MHz" leaves it where the second stage
@@ -234,7 +234,7 @@ pub const MASK_ROM: MaskRom = MaskRom {
 pub const BLOCKS: [Block; 16] = [
     Block { model: "espuart", name: "UART0", base: 0x60000000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 21 }, Param { key: "unit", value: 0 }, Param { key: "signal", value: 6 }] },
     Block { model: "espgpio", name: "GPIO", base: 0x60004000, size: 0x1000, cost: 1, wait: 0, params: [Param { key: "irq", value: 16 }, Param { key: "pins", value: 22 }] },
-    Block { model: "espregs", name: "RTC_CNTL", base: 0x60008000, size: 0x800, cost: 1, wait: 0, params: [Param { key: "reset", value: 0x0 }, Param { key: "reset_mask", value: 0x80000000 }] },
+    Block { model: "esprtc", name: "RTC_CNTL", base: 0x60008000, size: 0x400, cost: 1, wait: 0, params: [Param { key: "reset", value: 0x0 }, Param { key: "reset_mask", value: 0x80000000 }, Param { key: "hz", value: 136_000 }, Param { key: "kept", value: 1 }] },
     Block { model: "espiomux", name: "IO_MUX", base: 0x60009000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "gpio0", value: 0x000C0F0F }, Param { key: "txd", value: 21 }, Param { key: "rxd", value: 20 }] },
     Block { model: "espuart", name: "UART1", base: 0x60010000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 22 }, Param { key: "unit", value: 1 }, Param { key: "signal", value: 9 }] },
     Block { model: "espi2c", name: "I2C0", base: 0x60013000, size: 0x200, cost: 1, wait: 0, params: [Param { key: "irq", value: 29 }, Param { key: "scl", value: 53 }, Param { key: "sda", value: 54 }, Param { key: "hz", value: 40_000_000 }] },
@@ -390,6 +390,11 @@ pub const POWER: [PowerMode; 2] = [
     PowerMode { mode: "DeepSleep", keeps: ["rtc_sram"], reset_on_wake: true },
 ]
 
+// How the startup tells a wake from deep sleep (docs/power.md §3):
+// RTC_CNTL_RESET_STATE's reset_cause_procpu is 5, DEEPSLEEP_RESET (ESP-IDF's
+// soc/reset_reasons.h), after the core's deep sleep and at no other boot.
+pub const WAKE_RESET: WakeReset = WakeReset { reg: 0x60008038, mask: 0x3F, value: 5 }
+
 // The default console (docs/manifest.md §24.8): the deferred log goes out
 // of the USB-Serial-JTAG port, hal.usbjtag's UartTx.
 pub const CONSOLE: Str = "usb-serial-jtag"
@@ -526,3 +531,61 @@ pub fn i2c0_inputs(sda: u8, scl: u8) {
     GPIO_FUNC54_IN_SEL_CFG = IN_SEL_ON | sda as u32
     GPIO_FUNC53_IN_SEL_CFG = IN_SEL_ON | scl as u32
 }
+
+// ---- deep sleep and its wake (hal.power's esp file, docs/power.md) -----------------
+
+// The RTC's slow clock, RC_SLOW, which counts the RTC's main timer while
+// the part sleeps: 136 kHz nominal (the TRM's figure; ESP-IDF calibrates
+// it against the crystal, which this does not: a board's is within a few
+// per cent).
+pub const RTC_SLOW_HZ: u64 = 136_000
+
+// RTC_CNTL's wake enables (ESP-IDF's rtc_cntl_reg.h for the C3: GPIO 2,
+// the RTC timer 3), the same bits in SLP_WAKEUP_CAUSE.
+const WAKE_GPIO: u32 = 1 << 2
+const WAKE_TIMER: u32 = 1 << 3
+
+// The RTC's main timer, 48 bits of RC_SLOW cycles from power-on.
+fn rtc_now() -> u64 {
+    RTC_CNTL_TIME_UPDATE = 1 << 31
+    (RTC_CNTL_TIME_HIGH0.timer_value0_high as u64) << 32 | RTC_CNTL_TIME_LOW0 as u64
+}
+
+// The timer wake `d` from now: the main timer's alarm.
+pub fn rtc_alarm(d: Duration) {
+    let at = rtc_now() + d / 1.us() * RTC_SLOW_HZ / 1_000_000
+    RTC_CNTL_SLP_TIMER0 = at as u32
+    RTC_CNTL_SLP_TIMER1 = (at >> 32) as u32 & 0xFFFF | 1 << 16   // main_timer_alarm_en
+}
+
+// Deep sleep (ESP-IDF's rtc_sleep_init and rtc_sleep_start, as far as a
+// deep sleep needs them): the digital domain powered down
+// (dg_wrap_pd_en), the wake enables of wake_on, no rejection, the wake
+// and reject flags cleared, then sleep_en. The part wakes through a
+// reset; should it not sleep (a rejection), this waits for the reset.
+pub fn deep_sleep(wake_on: [Wake; ..8]) -> never {
+    var ena: u32 = 0
+    for w in wake_on {
+        if w.vector == RTC_CORE.vector { ena = ena | WAKE_TIMER }
+        if w.vector == GPIO.vector { ena = ena | WAKE_GPIO }
+    }
+    RTC_CNTL_DIG_PWC.dg_wrap_pd_en = 1
+    RTC_CNTL_WAKEUP_STATE.wakeup_ena = ena
+    RTC_CNTL_SLP_REJECT_CONF = 0
+    RTC_CNTL_INT_CLR_RTC = 3
+    RTC_CNTL_STATE0.sleep_en = 1
+    loop {}
+}
+
+// What ended the deep sleep this boot wakes from: None after any other
+// reset (WAKE_RESET), else the source by SLP_WAKEUP_CAUSE.
+pub fn wake_source() -> Option<Wake> {
+    if RTC_CNTL_RESET_STATE.reset_cause_procpu != 5 { return None }
+    let c = RTC_CNTL_SLP_WAKEUP_CAUSE.wakeup_cause as u32
+    if c & WAKE_TIMER != 0 { return Some(RTC_CORE) }
+    if c & WAKE_GPIO != 0 { return Some(GPIO) }
+    None
+}
+
+// The C3 has one core: there is no other core to wake.
+pub fn core_wake(target: Wake) {}

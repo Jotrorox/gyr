@@ -14,7 +14,7 @@ region    rom1      0x40040000  128 KiB  rx   cost 1
 region    drom1     0x3ff00000  128 KiB  r    cost 1, the bytes of rom1
 periph    UART0     0x60000000  256 B    espuart, cost 1, irq 21, unit 0, signal 6
 periph    GPIO      0x60004000  4 KiB    espgpio, cost 1, irq 16, pins 22
-periph    RTC_CNTL  0x60008000  2 KiB    espregs, cost 1, reset 0, reset_mask 2147483648
+periph    RTC_CNTL  0x60008000  1 KiB    esprtc, cost 1, reset 0, reset_mask 2147483648, hz 136000, kept 1
 periph    IO_MUX    0x60009000  256 B    espiomux, cost 1, gpio0 790287, txd 21, rxd 20
 periph    UART1     0x60010000  256 B    espuart, cost 1, irq 22, unit 1, signal 9
 periph    I2C0      0x60013000  512 B    espi2c, cost 1, irq 29, scl 53, sda 54, hz 40000000

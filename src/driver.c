@@ -27,6 +27,8 @@
 #include "stacks.h"
 #include "manifest.h"
 #include "opt.h"
+#include "loaded.h"
+#include "power.h"
 #include "program.h"
 #include "contract.h"
 #include "resolve.h"
@@ -793,6 +795,7 @@ reload:
 				     calls_check(p) == 0 &&
 				     cabi_names(p) == 0 &&   /* docs/export.md §1 */
 				     cores_after(p, dump && o->cores, stdout) == 0 &&
+				     power_check(p) == 0 &&   /* docs/power.md §4, §5 */
 				     stacks_check(p) == 0;
 			}
 		}
@@ -910,6 +913,10 @@ static struct ir_program *pipeline(const struct opts *o, struct program *p, size
 		if (!p->cores[k])
 			continue;
 		struct ir_program *c = pipeline_one(o, p, stop, verify, k);
+		if (p->manifest && k < p->manifest->ncores && p->manifest->cores[k].loaded_by >= 0 && stop == NSTAGES - 1) {
+			ir->loaded[k] = c;   /* a loaded core's program: an image of its own (docs/cores.md §11) */
+			continue;
+		}
 		ir_link(ir, c);
 		if (diag_error_count() == 0 && verify)
 			verify_stage(ir, "link");
@@ -966,6 +973,11 @@ int cmd_ir(const struct opts *o)
 		fflush(stderr);
 		if (diag_error_count() == 0)
 			ir_print(stdout, ir);
+		for (uint32_t k = 1; k < 4 && diag_error_count() == 0; k++)
+			if (ir->loaded[k]) {   /* a loaded core's program, an image of its own (docs/cores.md §11) */
+				printf("\nthe program of core %s, an image of its own:\n\n", p.manifest->cores[k].name);
+				ir_print(stdout, ir->loaded[k]);
+			}
 		ir_free(ir);
 	}
 	types_reset();
@@ -1070,7 +1082,18 @@ static struct thumb_image *backend_thumb(const struct opts *o, struct program *p
 	p->strict_timing = o->strict_timing;
 	p->boot2 = !o->sim;   /* an image for the part starts with its second stage (docs/thumb.md §2) */
 	ir_select_variants(ir);
-	return thumb_build(ir, p->opt ? p->opt - 1 : -1);
+	/* the kept statics' addresses (docs/power.md §4), and each loaded
+	 * core's image, embedded in this one (docs/cores.md §11) */
+	struct thumb_image *li[4] = {NULL};
+	int bad = loaded_build(p, ir, p->opt ? p->opt - 1 : -1, li);
+	struct thumb_image *img = bad || diag_error_count() ? NULL : thumb_build(ir, p->opt ? p->opt - 1 : -1);
+	for (int k = 0; k < 4; k++) {
+		if (img && li[k])
+			loaded_attach(img, li[k], k);
+		else
+			thumb_free(li[k]);
+	}
+	return img;
 }
 
 /* The log table's uart line (docs/fmt.md §4): the UART the logger sends
@@ -1219,6 +1242,12 @@ static int build_thumb(const struct opts *o, struct program *p)
 			fputc('\n', stdout);
 			thumb_write_regions(img, stdout);
 		}
+		for (int k = 1; k < 4; k++)
+			if (img->loaded_img[k]) {   /* docs/cores.md §11 */
+				printf("\nthe image of core %s, in core 0's as @core.%s.image:\n\n",
+				       p->manifest->cores[k].name, p->manifest->cores[k].name);
+				thumb_print_asm(img->loaded_img[k], stdout);
+			}
 	}
 	if (img && (!o->asm_ || o->output)) {
 		char path[4200];
@@ -2254,6 +2283,22 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 	 * ESP32-C6) gets the core its image starts on; a loaded core (its LP
 	 * core) joins with task 59 */
 	m->ncores = (uint8_t)(mf->ncores ? 1 : mf->caps.present ? mf->caps.cores : 1);
+	/* a loaded core (LOADED_CORES, docs/sim_esp.md §15): the next core,
+	 * held until its loader starts it, at its own clock, its interrupts
+	 * one line its sources share */
+	for (uint32_t k = 1; k < mf->ncores && m->ncores < CM_MAX_CORES; k++) {
+		const struct mf_core *lc = &mf->cores[k];
+		if (!lc->load.present || m->lp_core)
+			continue;
+		m->rv[m->ncores] = (uint8_t)(RV_ON | (lc->isa.e ? RV_E : 0) | (lc->isa.a ? 0 : RV_NO_A) |
+					     (lc->isa.m ? 0 : RV_NO_M) | (lc->isa.zb ? RV_ZB : 0));
+		m->core_clock[m->ncores] = lc->clock_hz;
+		m->lp_core = (uint8_t)(m->ncores + 1);
+		m->lp_line = lc->load.line;
+		for (uint32_t b = 0; b < lc->load.nsources && b < 32; b++)
+			m->lp_src[b] = (uint8_t)(lc->load.source[b] >= 1 ? lc->load.source[b] : 0);
+		m->ncores++;
+	}
 	m->prio_bits = mf->cortex.prio_bits;
 	/* a RISC-V part's VECTORS[1 + n] is source n (docs/manifest.md §24);
 	 * the simulator models its first CM_MAX_IRQS sources */
@@ -2292,6 +2337,8 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 		r->exec = g->exec, r->cost = g->cost, r->wait = g->wait;
 		r->miss = g->miss, r->line = g->line;
 		r->mirror = g->mirror;   /* MIRRORS (§24.2): the same indices, the regions come first */
+		if (g->kept && i < 64)   /* POWER (§26): through a sleep that resets */
+			m->kept |= (uint64_t)1 << i;
 	}
 	/* the mask ROM a run that calls into it loads (docs/sim_esp.md §14) */
 	if (mf->maskrom.present) {
@@ -2730,6 +2777,10 @@ static int sim_build_thumb(const struct opts *o, const char *const *mts, int nmt
 			for (int k = 1; k < 4; k++) {
 				ck->core_bound[k] = img->core_bound[k];
 				ck->core_top[k] = img->core_part[k] ? img->core_top[k] : 0;
+				if (img->loaded_img[k]) {   /* a loaded core's own image (docs/cores.md §11) */
+					ck->core_bound[k] = img->loaded_img[k]->stack_bound;
+					ck->core_top[k] = img->loaded_img[k]->stack_top;
+				}
 			}
 			ck->n = img->nfns;
 			/* the linked C functions after the parts: named in the profile,

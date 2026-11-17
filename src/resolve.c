@@ -123,6 +123,24 @@ static void ident(struct resolver *r, struct node *x)
 static void member(struct resolver *r, struct node *x)
 {
 	struct decl *base = x->a ? x->a->decl : NULL;
+	/* core.NAME outside a core block (docs/cores.md §11): the device's
+	 * constant CORE_NAME, a Wake, when the part names its cores */
+	if (base && base->kind == DK_BUILTIN && !strcmp(base->name, "core") && x->a->kind == N_IDENT && x->name) {
+		char up[40] = "CORE_";
+		size_t n = strlen(x->name);
+		for (size_t i = 0; i < n && i + 6 < sizeof up; i++)
+			up[5 + i] = (char)(x->name[i] >= 'a' && x->name[i] <= 'z' ? x->name[i] - 32 : x->name[i]);
+		struct decl *d = r->dev ? symtab_get(&r->dev->items, intern_cstr(&r->p->names, up)) : NULL;
+		if (d && d->kind == DK_CONST)
+			x->decl = d;
+		else if (r->dev)
+			error_at(x->nsp, "core.%s: %s has no constant %s, so its part names no such core "
+				 "(docs/cores.md §11)", x->name, r->dev->name, up);
+		else
+			error_at(x->nsp, "core.%s names a core of the part, and the program has no device",
+				 x->name);
+		return;
+	}
 	if (!base || base->kind != DK_MODULE || (x->a->kind != N_IDENT && x->a->kind != N_MEMBER))
 		return;
 	struct module *m = base->mod;

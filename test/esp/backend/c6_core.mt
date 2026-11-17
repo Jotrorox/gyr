@@ -1,8 +1,8 @@
-// mote: build --std ../../../std --target esp32c6 -o /dev/null
-// A core block on the ESP32-C6 (docs/manifest.md §25, §24.9): the program
-// checks, and the RV32 backend refuses the LP core's program by name, at
-// the first function of core 1 (its executor's run); the LP core's image
-// and how core.lp.start() loads it are task 59's.
+// mote: size --std ../../../std --target esp32c6
+// A core block on the ESP32-C6 (docs/manifest.md §25, §24.9): since task
+// 59 the LP core's program is an image of its own in lp_sram (docs/cores.md
+// §11), built and shown on its own line; nothing calls core.lp.start(), so
+// it is never started, which the build warns about.
 use hal.gpio
 
 core lp {

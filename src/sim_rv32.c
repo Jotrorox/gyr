@@ -71,10 +71,29 @@ static int xh3_best(const struct cms *s, const struct cm_core *c, unsigned min)
 	return best;
 }
 
+/* A core whose interrupts are one line its sources share (the ESP32-C6's
+ * LP core, docs/sim_esp.md §15): is a source of its status register
+ * requesting? */
+static int lp_core(const struct cms *s, const struct cm_core *c)
+{
+	return s->m.lp_core && c->id == s->m.lp_core - 1;
+}
+
+static int lp_request(const struct cms *s, const struct cm_core *c)
+{
+	uint64_t lines = ext_lines(s, c);
+	for (int b = 0; b < 32; b++)
+		if (s->m.lp_src[b] && (lines >> (s->m.lp_src[b] - 1) & 1))
+			return 1;
+	return 0;
+}
+
 static uint32_t mip_of(const struct cms *s, const struct cm_core *c)
 {
 	const struct rv_core *r = &s->rvc[c->id];
 	uint32_t v = r->mip_lines & (RV_MIP_MTIP | RV_MIP_MSIP);
+	if (lp_core(s, c))
+		return v | (lp_request(s, c) ? 1u << s->m.lp_line : 0);
 	if (s->m.rv_irqc == RV_IRQC_XH3IRQ ? xh3_best(s, c, r->preempt) >= 0
 	    : s->m.rv_irqc == RV_IRQC_NONE && ext_lines(s, c) != 0)
 		v |= RV_MIP_MEIP;
@@ -86,6 +105,8 @@ int cms_rv_pending(struct cms *s, struct cm_core *c, int wake)
 	const struct rv_core *r = rvc(s, c);
 	if (!wake && !(r->mstatus & RV_MSTATUS_MIE))
 		return 0;
+	if (lp_core(s, c))   /* its one line, mcause lp_line */
+		return (mip_of(s, c) & r->mie) >> s->m.lp_line & 1 ? s->m.lp_line : 0;
 	if (s->m.rv_irqc == RV_IRQC_C3) {
 		struct cms_periph *p = cms_find_periph(s, "intmatrix", 0);
 		return p ? rv_c3_best(p, ext_lines(s, c)) : 0;
@@ -105,6 +126,8 @@ static const char *cause_name(const struct cms *s, uint32_t cause, char *buf, si
 	unsigned code = cause & 0x7FFFFFFFu;
 	if (!(cause & RV_CAUSE_IRQ))
 		snprintf(buf, n, "%s", code < 12 && exc[code] ? exc[code] : "exception");
+	else if (code == s->m.lp_line && s->m.lp_core && s->cur == s->m.lp_core - 1)
+		snprintf(buf, n, "LP interrupt %u", code);
 	else if (s->m.rv_irqc == RV_IRQC_C3)
 		snprintf(buf, n, "CPU interrupt %u", code);
 	else
@@ -120,7 +143,9 @@ static void trap(struct cms *s, struct cm_core *c, uint32_t cause, uint32_t epc)
 	int irq = (cause & RV_CAUSE_IRQ) != 0;
 	unsigned code = cause & 0x7FFFFFFFu;
 	char name[48], what[24] = "";
-	if (s->m.rv_irqc == RV_IRQC_XH3IRQ) {
+	if (lp_core(s, c)) {
+		/* its sources are levels: nothing to take */
+	} else if (s->m.rv_irqc == RV_IRQC_XH3IRQ) {
 		if (irq && code == 11) {
 			/* the external interrupt vector: the priority stack is saved,
 			 * preempt becomes one above the request's priority (§6.1) */
@@ -316,7 +341,9 @@ static int csr_put(struct cms *s, struct cm_core *c, unsigned csr, uint32_t raw,
 	}
 	switch (csr) {
 	case RV_CSR_MSTATUS: r->mstatus = v & (RV_MSTATUS_MIE | RV_MSTATUS_MPIE); return 0;
-	case RV_CSR_MIE: r->mie = v & (RV_MIP_MEIP | RV_MIP_MTIP | RV_MIP_MSIP); return 0;
+	case RV_CSR_MIE:
+		r->mie = v & (RV_MIP_MEIP | RV_MIP_MTIP | RV_MIP_MSIP | (lp_core(s, c) ? 1u << s->m.lp_line : 0));
+		return 0;
 	/* Hazard3: direct or vectored, bit 1 hardwired to 0; the C3: vectored
 	 * only, from a 256-byte boundary (§6.2) */
 	case RV_CSR_MTVEC: r->mtvec = c3 ? (v & ~0xFFu) | 1u : v & ~2u; return 0;

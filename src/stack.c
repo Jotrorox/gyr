@@ -2138,6 +2138,7 @@ int stack_analyse_thumb(struct thumb_image *img, uint32_t root, int strict)
 	si_img->nested = (uint8_t)sets_priority(img);
 	si_img->v8m = img->v8m;
 	si_img->fp = img->uses_fp;
+	si_img->core_line = img->core_line;
 	for (int k = 0; k < 4; k++) {
 		si_img->core_part[k] = img->core_part[k];
 		si_img->core_top[k] = img->core_top[k];
@@ -2370,7 +2371,7 @@ static void entry_text(const struct stack_image *img, uint32_t g, char *buf, siz
 		snprintf(buf, n, "%s", fn->name);
 }
 
-void stack_print_cores(const struct manifest *m, const uint32_t core_part[4], FILE *out)
+void stack_print_cores(const struct manifest *m, const uint32_t core_part[4], const char (*lines)[224], FILE *out)
 {
 	if (!m || m->ncores < 2)
 		return;
@@ -2385,8 +2386,11 @@ void stack_print_cores(const struct manifest *m, const uint32_t core_part[4], FI
 				c->clock_hz, r->name);
 			continue;
 		}
-		fprintf(out, "core %-4s no program (a core %s { } block, which Phase 3 task 59 compiles): ",
-			c->name, c->name);
+		if (lines && k < 4 && lines[k][0]) {   /* its image (docs/cores.md §11) */
+			fprintf(out, "%s\n", lines[k]);
+			continue;
+		}
+		fprintf(out, "core %-4s no program (no core %s { } block): ", c->name, c->name);
 		if (c->loaded_by >= 0)
 			fprintf(out, "loaded by %s via %s into %s, ", m->cores[c->loaded_by].name, c->via, r->name);
 		fprintf(out, "%u bytes, %" PRIu64 " Hz, tier %u, the %s executor\n", r->size, c->clock_hz, c->tier,
@@ -2485,7 +2489,7 @@ void stack_print(const struct stack_info *si, FILE *out)
 			" bytes spare\n", w, img->stack_top, w, (uint64_t)img->stack_top - si->bound,
 			img->limit[0] ? "its guard ends at" : "statics end at", w, end,
 			(int64_t)img->stack_top - (int64_t)si->bound - (int64_t)end);
-		stack_print_cores(img->m, img->core_part, out);
+		stack_print_cores(img->m, img->core_part, img->core_line, out);
 		arena_free(&a);
 		return;
 	}
@@ -2717,7 +2721,7 @@ int timing_print(const struct stack_info *si, const char *fn, FILE *out)
 	}
 	fprintf(out, "cycles on the %s at %" PRIu64 " Hz, from a function's first instruction to its return\n",
 		img->m->name, img->m->clock_hz);
-	stack_print_cores(img->m, img->core_part, out);
+	stack_print_cores(img->m, img->core_part, img->core_line, out);
 	if (img->xip_miss)
 		fprintf(out, "code in SRAM (#[ram]) takes these cycles; from XIP flash each %u-byte line it "
 			"reads costs a miss of %u cycles the first time, so its worst case is bounded "

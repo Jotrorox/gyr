@@ -8,5 +8,5 @@ stack of isr SYSTIMER_TARGET0 (vector 58): 80 bytes
 worst case 144 bytes: main 64 + isr SYSTIMER_TARGET0 80 (one interrupt level)
 stack from 0x4087e600 down to 0x4087e570; statics end at 0x40800020, 517456 bytes spare
 core hp   the image above: starts at reset, 160000000 Hz, ram hp_sram
-core lp   no program (a core lp { } block, which Phase 3 task 59 compiles): loaded by hp via PMU into lp_sram, 16384 bytes, 20000000 Hz, tier 0, the micro executor
+core lp   no program (no core lp { } block): loaded by hp via PMU into lp_sram, 16384 bytes, 20000000 Hz, tier 0, the micro executor
 --- exit 0

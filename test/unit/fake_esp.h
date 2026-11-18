@@ -23,7 +23,8 @@
 #define FAKE_SECTOR 0x1000u
 #define FAKE_KEY_WDT 0x50D83AA1u
 
-enum { FAKE_APP, FAKE_DOWNLOAD, FAKE_RESET };
+/* FAKE_EXITED: the ROM loader left after FLASH_END and answers nothing */
+enum { FAKE_APP, FAKE_DOWNLOAD, FAKE_RESET, FAKE_EXITED };
 
 struct fake_esp {
 	uint8_t *flash;
@@ -387,12 +388,14 @@ static size_t fake_esp_command(struct fake_esp *f, const uint8_t *p, size_t n, u
 			f->hi = at + f->bsize;
 		return fake_respond(out, op, 0, NULL, 0, 0, 0);
 	}
-	case 0x04:   /* FLASH_END */
-		if (dn != 4)
-			return fake_respond(out, op, 0, NULL, 0, 1, 0x05);
+	case 0x04:   /* FLASH_END: the ROM loader leaves to run the application,
+		      * unanswered (esptool skips it for the ROM: "it causes the
+		      * loader to exit and run user code"; a C3 never answered it),
+		      * and answers nothing until the next reset */
 		f->nend++;
 		f->begun = 0;
-		return fake_respond(out, op, 0, NULL, 0, 0, 0);
+		f->mode = FAKE_EXITED;
+		return 0;
 	case 0x13: {   /* SPI_FLASH_MD5: address, size, 0, 0; 32 hex digits from the ROM */
 		uint8_t dg[16], text[33];
 		if (dn != 16)

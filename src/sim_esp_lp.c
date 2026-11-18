@@ -253,6 +253,112 @@ const struct cms_periph_ops cms_esprtc_ops = {
 	.write = rtc_write, .next = rtc_next, .advance = rtc_advance, .report = rtc_report,
 };
 
+/* ---- esptimg: a timer group with the slow clock's calibration (§15.1.1) --------------------- */
+
+/* TIMG's registers that count (timer_group_reg.h): RTCCALICFG (0x68:
+ * start_cycling 12, clk_sel 13..14, rdy 15, max 16..30, start 31),
+ * RTCCALICFG1 (0x6C: cycling_data_vld 0, value 7..31), RTCCALICFG2 (0x80:
+ * timeout 0, timeout_thres 7..31). Every other register keeps what is
+ * written (the watchdog, which never bites). */
+enum { T_CALI = 0x68, T_CALI1 = 0x6C, T_CALI2 = 0x80, T_RC_FAST_D256 = 17500000 / 256 };
+
+struct esptimg {
+	uint32_t w[LP_WORDS];
+	uint8_t running, timedout;
+	uint64_t done_at;     /* the one-off count's end */
+	uint32_t value;       /* its crystal cycles */
+	uint32_t counts;
+};
+
+/* The clock clk_sel counts: 0 the RTC's slow clock (the esprtc block's
+ * `hz`, RC_SLOW, whatever the slow clock source: rtc_time.c), 1 RC_FAST /
+ * 256, 2 the 32 kHz crystal (none on the board: 0, a timeout). */
+static uint64_t timg_cal_hz(struct cms_periph *p, uint32_t sel)
+{
+	if (sel == 1)
+		return T_RC_FAST_D256;
+	if (sel != 0)
+		return 0;
+	struct cms_periph *rtc = cms_find_periph(p->s, "esprtc", 0);
+	return rtc ? cms_param(rtc, "hz", 136000) : 136000;
+}
+
+static void timg_reset(struct cms_periph *p)
+{
+	struct esptimg *t = p->st;
+	uint32_t counts = t->counts, value = t->value;
+	memset(t, 0, sizeof *t);
+	t->counts = counts;   /* the report's, across a power-down */
+	t->value = value;
+	t->w[T_CALI / 4] = 0x00013000;    /* the SVD's: cycling on, clk_sel 1, max 1 */
+	t->w[T_CALI2 / 4] = 0xFFFFFF98;
+}
+
+static void timg_catch_up(struct cms_periph *p)
+{
+	struct esptimg *t = p->st;
+	if (t->running && cms_now(p->s) >= t->done_at)
+		t->running = 0;
+}
+
+static int timg_read(struct cms_periph *p, uint32_t off, unsigned size, uint32_t *v)
+{
+	struct esptimg *t = p->st;
+	if (!word(off, size))
+		return -1;
+	timg_catch_up(p);
+	uint32_t cfg = t->w[T_CALI / 4];
+	int cycling = cfg >> 12 & 1;
+	int rdy = cycling || ((cfg >> 31) && !t->running && !t->timedout);
+	switch (off) {
+	case T_CALI: *v = (cfg & ~(1u << 15)) | (uint32_t)rdy << 15; break;
+	case T_CALI1: *v = (uint32_t)cycling | (rdy && !cycling ? t->value << 7 : 0); break;
+	case T_CALI2: *v = (t->w[off / 4] & ~1u) | t->timedout; break;
+	default: *v = t->w[off / 4]; break;
+	}
+	return 0;
+}
+
+static int timg_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t v)
+{
+	struct esptimg *t = p->st;
+	if (!word(off, size))
+		return -1;
+	uint32_t was = t->w[off / 4];
+	t->w[off / 4] = v;
+	if (off == T_CALI2 && (v >> 7) == 1)
+		t->timedout = 1;   /* a threshold of 1 ends a cycling count at once (rtc_time.c) */
+	if (off != T_CALI || !(v >> 31) || (was >> 31))
+		return 0;
+	/* start 0 -> 1: a one-off count of max slow cycles in crystal cycles */
+	uint64_t hz = timg_cal_hz(p, v >> 13 & 3), max = v >> 16 & 0x7FFF;
+	uint64_t xtal = cms_param(p, "xtal", 40000000), thres = t->w[T_CALI2 / 4] >> 7;
+	t->timedout = 0;
+	t->counts++;
+	if (!hz || !max || max * xtal / hz > thres) {
+		t->timedout = 1;   /* no such clock, or more than the threshold */
+		t->running = 0;
+		return 0;
+	}
+	t->value = (uint32_t)(max * xtal / hz);
+	t->running = 1;
+	t->done_at = cms_now(p->s) + simc_muldiv(max, cms_clock(p->s), hz);
+	return 0;
+}
+
+static void timg_report(struct cms_periph *p, FILE *out)
+{
+	struct esptimg *t = p->st;
+	if (t->counts)
+		fprintf(out, "%-9s %" PRIu32 " slow-clock calibration%s, the last %" PRIu32 " crystal cycles\n",
+			p->cfg->name, t->counts, t->counts == 1 ? "" : "s", t->value);
+}
+
+const struct cms_periph_ops cms_esptimg_ops = {
+	.kind = "esptimg", .state = sizeof(struct esptimg), .reset = timg_reset, .read = timg_read,
+	.write = timg_write, .report = timg_report,
+};
+
 /* ---- lpclkrst: the ESP32-C6's LP_CLKRST and its reset cause (§15.2) ----------------------- */
 
 enum { CLK_RESET_CAUSE = 0x10 };

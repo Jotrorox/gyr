@@ -359,11 +359,15 @@ fake c3 --strapped --app 0100d20401
 echo "--- exit $?" >>"$tmp/got"
 done_fake
 golden flash_strapped
+has "^esp: GPIO_STRAP 0x0004: the chip was strapped into download mode" "the strap was not read early"
 cp "$tmp/report" "$tmp/got"
 golden flash_strapped_report
 grep -q "^mode application" "$tmp/report" || no "after a BOOT-button entry the fake is not running its application"
 grep -q "watchdog resets 1 (CONFIG1 2000, CONFIG0 0xd0000102)" "$tmp/report" ||
 	no "the watchdog reset did not write esptool's CONFIG1 and CONFIG0"
+# the ROM loader leaves at FLASH_END and answers nothing after it (as a
+# C3's did on a board): no FLASH_END is sent, the strap was read before
+grep -q "flash_end 0," "$tmp/report" || no "a FLASH_END was sent to the ROM loader"
 # the lines: the entry sequence alone, no RTS reset after it
 printf 'dtr=0 rts=0\ndtr=1 rts=0\ndtr=1 rts=1\ndtr=0 rts=1\ndtr=0 rts=0\n' >"$tmp/lines.want"
 cmp "$tmp/lines.want" "$tmp/lines" || { no "after a BOOT-button entry the lines moved after the flash:"; cat "$tmp/lines"; }
@@ -451,7 +455,7 @@ dd if="$tmp/dump" bs=1024 skip=64 2>/dev/null | head -c "$asize" | cmp - "$tmp/a
 # the trace: a line per command, answer and line state
 for want in "esp: lines dtr=1 rts=0" "esp: > SYNC, 36 bytes" "esp: > SPI_ATTACH, 8 bytes" \
 	"esp: > SPI_SET_PARAMS, 24 bytes" "esp: > FLASH_BEGIN, 20 bytes" "esp: > FLASH_DATA, 1040 bytes" \
-	"esp: < SPI_FLASH_MD5, 36 bytes" "esp: > FLASH_END, 4 bytes"; do
+	"esp: < SPI_FLASH_MD5, 36 bytes"; do
 	grep -q "^$want" "$tmp/trace" || { no "MOTE_ESP_TRACE has no line '$want'"; }
 done
 fake c6

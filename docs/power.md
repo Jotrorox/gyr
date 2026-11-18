@@ -60,7 +60,7 @@ u32, found ()`).
 |---|---|
 | `sleep(mode, wake_on)` | `Mode.DeepSleep`: the manifest's `deep_sleep(wake_on) -> never`; else the core's wfi (Idle; LightSleep too, for now: the clocks are not stopped, §6) |
 | `wake_after(d: Duration)` | the timer that wakes the part from a sleep that resets, `d` from now: the manifest's `rtc_alarm(d)` (the C3's RTC main timer, the C6's LP timer target 0), which counts the slow clock (RC_SLOW, 136 kHz nominal) through the sleep |
-| `wake_every(period: Duration)` | the same timer one `period` after the alarm that ended the last sleep (the manifest's `rtc_alarm_every`: the alarm registers are the RTC's, the C6's LP timer's, which the sleep's reset leaves alone), so the wakes keep a fixed period however long each boot stays awake; one period from now when that alarm is not at least a millisecond ahead (a cold boot, a missed period) |
+| `wake_every(period: Duration)` | the same timer one `period` after the alarm that ended the last sleep (the manifest's `rtc_alarm_every`: the alarm registers are the RTC's, the C6's LP timer's, which the sleep's reset leaves alone), so the wakes keep a fixed period however long each boot stays awake; one period from now when that alarm is not ahead (on the C3 by a thousandth of a period, on the C6 by a millisecond: a cold boot, a missed period) |
 | `wake_cause() -> Option<Wake>` | the manifest's `wake_source()`: after a wake, the wake source that ended the sleep as `wake_on` names it (the C3's `RTC_CORE` or `GPIO`; the C6's `core.lp` or `LP_RTC_TIMER`), None after a cold boot. doc.pdf: "power.wake_cause() answers at the next boot" |
 | `wake(target: Wake)` | the manifest's `core_wake(target)`: on the C6's LP core, `power.wake(core.hp)` is the PMU's `lp_trigger_hp` (docs/cores.md §11); the C3's does nothing |
 | `reset() -> never` | hal.cpu.restart (the manifest's RESET) |
@@ -133,8 +133,29 @@ over the analog I2C bus through a ROM function (I2C_DIG_REG's
 EXT_RTC_DREG_SLEEP 25 with `dbg_atten_deep_slp` 15), are left at reset,
 and `dbg_atten_deep_slp` with them at 0, "no drop", the choice ESP-IDF
 itself makes for its RC_FAST and pre-ECO3 cases: a higher sleep current
-than ESP-IDF's, never a lower RTC voltage. The RTC slow clock is not
-calibrated (§6).
+than ESP-IDF's, never a lower RTC voltage.
+
+**The slow clock, calibrated.** With §2.1's sleep entry a board woke and
+counted (2026-11-18), but its `wake_every(3 s)` came every 2.743 s on
+average: RC_SLOW ran about 149 kHz against the nominal 136 kHz
+(`clk_tree_defs.h`'s SOC_CLK_RC_SLOW_FREQ_APPROX; `rtc_time.c` itself
+calls it "the 150k RTC clock"). ESP-IDF calibrates it against the
+crystal before every sleep (`sleep_low_power_clock_calibration` →
+`rtc_clk_cal(RTC_CAL_RTC_MUX, CONFIG_RTC_CLK_CAL_CYCLES)`); the C3's
+`rtc_alarm` and `rtc_alarm_every` now do the same each time they set an
+alarm (`rtc_slow_period`, `rtc_clk_cal_internal` in
+`port/esp32c3/rtc_time.c`, the registers of `timer_group_reg.h`): a
+cycling calibration still running (RTCCALICFG's `start_cycling`, set at
+reset) is ended by a timeout threshold of 1; then `clk_sel` 0 (RTC_MUX:
+the slow clock), `start_cycling` 0, `max` 1024, RTCCALICFG2's
+`timeout_thres` 1024 << 10 (RTC_SLOW_CLK_150K_CAL_TIMEOUT_THRES), `start`
+0 then 1, a wait for `rdy` or `timeout`, RTCCALICFG1's `value` (the
+crystal's cycles), `start` 0. The period is rtc_clk_cal's, in
+microseconds with 19 fractional bits (RTC_CLK_CAL_FRACT), from the 40
+MHz crystal: (cycles << 19 + 40·1024/2 − 1) / (40·1024); a duration is
+`rtc_time_us_to_slowclk`'s (µs << 19) / period. A calibration that
+times out falls back to the nominal 136 kHz. It takes 1024 slow cycles,
+about 7 ms, each time.
 
 `rtc_alarm` is `rtc_cntl_ll_set_wakeup_timer`: SLP_TIMER0 and SLP_TIMER1,
 MAIN_TIMER_INT_CLR (bit 10 of INT_CLR), then `main_timer_alarm_en`; the
@@ -251,13 +272,14 @@ same. Tests: `test/power/warn_static.mt` (golden), `test/power/kept.mt`
 - **GPIO wake from deep sleep** is in the C3's wake enables, and the
   simulator does not model the RTC GPIO's wake (only the RTC timer and,
   on the C6, the LP core's request and the LP timer wake it).
-- **The slow clock's calibration**: RC_SLOW is taken at its nominal
-  136 kHz; ESP-IDF measures it against the crystal. A board's period is
-  within a few per cent of what the program asks.
+- **The C6's slow clock** is still taken at its nominal 136 kHz: the
+  calibration of §2.1 is the C3's (the C6's LP timer has its own; no
+  board has run it).
 - **The board runs**: the wake counter on a C3 SuperMini
   (`test/hw/esp32c3/wake.sh`, its log checked by `test/hw/check_wake.sh`)
-  waits for a run with §2.1's sleep entry (the first one, with task 59's,
-  slept for good); the LP beacon on a C6 waits for a board.
+  ran with §2.1's sleep entry before the calibration (deep sleep and the
+  count right, the period 2.743 s for 3 s: the reason for it) and waits
+  for a run with it; the LP beacon on a C6 waits for a board.
 
 ## 7. Tests
 
@@ -267,7 +289,9 @@ same. Tests: `test/power/warn_static.mt` (golden), `test/power/kept.mt`
   `err_core_c3.mt` (`core.lp` on a part without named cores),
   `restart.mt` (the reset causes 1, 5 and 3, the kept static initialised
   again after a software reset), `sim_nowake.mt`, `sim_alarm.mt` (the RTC
-  model's refusals), and the two that would have caught §2.1's board
+  model's refusals), `sim_slowclk.mt` (an alarm at the nominal 136 kHz
+  wakes after 0.906 s on the simulated 150 kHz RC_SLOW; `wake_after`'s 1 s,
+  calibrated, is 1.000 s), and the two that would have caught §2.1's board
   findings: `sim_light.mt` (task 59's sleep entry, `dg_wrap_force_pu` at
   its reset value: a light sleep, the core going on after the store, no
   reset) and `sim_nohost.mt` (a record written right after the wake,
@@ -285,5 +309,13 @@ same. Tests: `test/power/warn_static.mt` (golden), `test/power/kept.mt`
   coming back each time. `test/hw/esp32c3/wake.sh --dry-run` runs it in
   the simulator for a cold boot and ten wakes (33 s) and checks the
   decoded log with `test/hw/check_wake.sh -p 3` (in the suite through
-  `test/power/run.sh`); `test/hw/esp32c3/wake.run.sim`, the golden run;
+  `test/power/run.sh`); `test/hw/esp32c3/wake.run.sim`, the golden run.
+  check_wake.sh judges what a host's timestamps can say: each record
+  comes after the part woke and the host found and reopened the port
+  again, a few hundred milliseconds that vary from wake to wake (about
+  ±0.6 s on a SuperMini), so the mean period from wake 1 to the last
+  must be within `-t` (3 %) of `-p`, each single period, the cold boot's
+  to wake 1 too, only within `-b` (1 s). `run.sh` has it refuse a mean
+  out of tolerance, a single period past the bound, and the board's
+  uncalibrated run (2.743 s for 3 s), and pass a host's jitter;
 - docs/sim_esp.md §15's cases for the deep-sleep model.

@@ -243,9 +243,10 @@ numbers count on across the resets, and `mote check` gives no warning
 for it (docs/power.md §5). `sim.mt` is the same program with §4's stub
 controller; on the simulator's deep-sleep model (docs/sim_esp.md §15)
 the core powers down at each sleep, the RTC timer wakes it 30 s later
-(RC_SLOW at its nominal 136 kHz), and it boots again with `SEQ` kept: a
-frame every 33.010 s, 3.01 s after each boot, the core off 90 % of the
-time (`beacon_sleep/sim.run.sim`, three wakes).
+(`wake_after` calibrates the slow clock first, 7 ms, against the
+simulator's RC_SLOW at 150 kHz, docs/power.md §2.1), and it boots again
+with `SEQ` kept: a frame every 33.017 s, 3.01 s after each boot, the core
+off 90 % of the time (`beacon_sleep/sim.run.sim`, three wakes).
 
 `beacon.sh --sleep` does for it what §6 says for the beacon (its size is
 printed, not gated; `bench/gates.txt`'s line is the always-on beacon's):

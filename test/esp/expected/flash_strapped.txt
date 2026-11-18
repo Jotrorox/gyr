@@ -25,12 +25,13 @@ esp: plan for the ESP32-C3, flash dio 80 MHz 4 MB
 esp: PORT is in download mode (the USB-Serial-JTAG reset sequence; SYNC answered)
 esp: the chip is the ESP32-C3 (chip ID 5)
 esp: the ROM talks through the USB-Serial-JTAG: RTC watchdog off, super watchdog feeding itself
+esp: GPIO_STRAP 0x0004: the chip was strapped into download mode (its BOOT button)
 esp: bootloader.bin: 11776 bytes at 0x000000 in 12 blocks of 1024
 esp: partition table: 3072 bytes at 0x008000 in 3 blocks of 1024
 esp: app.bin: 131152 bytes at 0x010000 in 129 blocks of 1024
 esp: bootloader.bin: md5 0e6ee7698fc1139ecd88980376b9b0c7 verified
 esp: partition table: md5 20f126eb81bed8b4a243b8c480776e7c verified
 esp: app.bin: md5 50c454d6b84a860e78c17df4eff75fdf verified
-esp: FLASH_END answered; reset into the application (the RTC watchdog: GPIO_STRAP 0x0004 says the chip was strapped into download mode, which an RTS reset keeps)
+esp: reset into the application (the RTC watchdog: GPIO_STRAP 0x0004 says the chip was strapped into download mode, which an RTS reset keeps)
 esp: 3 images written and verified on the ESP32-C3
 --- exit 0

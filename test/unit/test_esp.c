@@ -693,6 +693,13 @@ static void test_fake(void)
 	fake_esp_wdt_fire(&f);   /* once */
 	CHECK(f.nwdt == 1);
 	free(f.flash);
+	/* FLASH_END is not answered and the loader answers nothing after it,
+	 * until a reset */
+	fake_esp_init(&f, 0);
+	uint8_t one[4] = {1, 0, 0, 0};
+	CHECK(fake_cmd(&f, 0x04, one, 4, 0, st) == 0 && f.mode == FAKE_EXITED && f.nend == 1);
+	CHECK(fake_cmd(&f, 0x0D, z, 8, 0, st) == 0);
+	free(f.flash);
 }
 
 /* ---- the fake on a pseudo-terminal -------------------------------------------------------- */
@@ -866,7 +873,7 @@ static int serve(int argc, char **argv)
 	FILE *o = report ? fopen(report, "w") : stdout;
 	if (o) {
 		fprintf(o, "mode %s\n", f.mode == FAKE_APP ? "application" : f.mode == FAKE_DOWNLOAD
-			? "download" : "reset");
+			? "download" : f.mode == FAKE_EXITED ? "loader exited" : "reset");
 		fprintf(o, "commands %d, sync %d, flash_data %d, md5 %d, flash_end %d, resets %d\n", f.ncmd,
 			f.nsync, f.ndata, f.nmd5, f.nend, f.nresets);
 		fprintf(o, "at the first FLASH_BEGIN: rtc watchdog %s, super watchdog %s, flash size 0x%x\n",

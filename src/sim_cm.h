@@ -368,7 +368,7 @@ extern const struct cms_periph_ops cms_plicmx_ops;   /* sim_rv32_irq.c: the ESP3
 extern const struct cms_periph_ops cms_espsys_ops, cms_espgpio_ops, cms_espiomux_ops, cms_espuart_ops,
 	cms_espi2c_ops, cms_systimer_ops, cms_usbjtag_ops, cms_espregs_ops, cms_espradio_ops;
 /* What runs on while an ESP core sleeps (sim_esp_lp.c, docs/sim_esp.md §15). */
-extern const struct cms_periph_ops cms_esprtc_ops, cms_c6pmu_ops, cms_lpclkrst_ops, cms_lptimer_ops,
+extern const struct cms_periph_ops cms_esprtc_ops, cms_esptimg_ops, cms_c6pmu_ops, cms_lpclkrst_ops, cms_lptimer_ops,
 	cms_lpperi_ops, cms_lpio_ops;
 /* An LP pin the LP side owns (§15.5): 1 with its GPIO's out and oe, 2 with
  * an LP I2C line's (open drain), 0 when the LP side does not own it; an

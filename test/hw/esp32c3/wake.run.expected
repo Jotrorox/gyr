@@ -1,30 +1,31 @@
 stop      until (asleep, powered down)
-time      5040000000 cycles (31.500 s), 1937812101 executed, 0 asleep (0.000 us), 3102180103 off (19.388 s)
+time      5040000000 cycles (31.500 s), 1949872742 executed, 0 asleep (0.000 us), 3090119462 off (19.313 s)
 stack     core 0: 48 bytes (lowest sp 0x3fcde6d0)
-sleep     core 0 powered down by RTC_CNTL at 160172793 (1.001 s), woken by the RTC timer at 480000000 (3.000 s)
-sleep     core 0 powered down by RTC_CNTL at 657765164 (4.111 s), woken by the RTC timer at 960000000 (6.000 s)
-sleep     core 0 powered down by RTC_CNTL at 1137764660 (7.111 s), woken by the RTC timer at 1440000000 (9.000 s)
-sleep     core 0 powered down by RTC_CNTL at 1617764660 (10.111 s), woken by the RTC timer at 1920000000 (12.000 s)
-sleep     core 0 powered down by RTC_CNTL at 2097764660 (13.111 s), woken by the RTC timer at 2400000000 (15.000 s)
-sleep     core 0 powered down by RTC_CNTL at 2577764660 (16.111 s), woken by the RTC timer at 2880000000 (18.000 s)
-sleep     core 0 powered down by RTC_CNTL at 3057764660 (19.111 s), woken by the RTC timer at 3360000000 (21.000 s)
-sleep     core 0 powered down by RTC_CNTL at 3537764660 (22.111 s), woken by the RTC timer at 3840000000 (24.000 s)
-sleep     core 0 powered down by RTC_CNTL at 4017764660 (25.111 s), woken by the RTC timer at 4320000000 (27.000 s)
-sleep     core 0 powered down by RTC_CNTL at 4497764660 (28.111 s), woken by the RTC timer at 4800000000 (30.000 s)
-sleep     core 0 powered down by RTC_CNTL at 4977764660 (31.111 s)
+sleep     core 0 powered down by RTC_CNTL at 161271804 (1.007 s), woken by the RTC timer at 480001067 (3.000 s)
+sleep     core 0 powered down by RTC_CNTL at 658862394 (4.117 s), woken by the RTC timer at 960002134 (6.000 s)
+sleep     core 0 powered down by RTC_CNTL at 1138862957 (7.117 s), woken by the RTC timer at 1440003200 (9.000 s)
+sleep     core 0 powered down by RTC_CNTL at 1618864023 (10.117 s), woken by the RTC timer at 1920004267 (12.000 s)
+sleep     core 0 powered down by RTC_CNTL at 2098865090 (13.117 s), woken by the RTC timer at 2400005334 (15.000 s)
+sleep     core 0 powered down by RTC_CNTL at 2578866157 (16.117 s), woken by the RTC timer at 2880006400 (18.000 s)
+sleep     core 0 powered down by RTC_CNTL at 3058867223 (19.117 s), woken by the RTC timer at 3360007467 (21.000 s)
+sleep     core 0 powered down by RTC_CNTL at 3538868290 (22.117 s), woken by the RTC timer at 3840008534 (24.000 s)
+sleep     core 0 powered down by RTC_CNTL at 4018869357 (25.117 s), woken by the RTC timer at 4320009600 (27.000 s)
+sleep     core 0 powered down by RTC_CNTL at 4498870423 (28.117 s), woken by the RTC timer at 4800010667 (30.000 s)
+sleep     core 0 powered down by RTC_CNTL at 4978871490 (31.117 s)
 GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
-RTC_CNTL  11 deep sleeps, the RTC timer at 4284000 counts
+RTC_CNTL  11 deep sleeps, the RTC timer at 4725000 counts
+TIMG0     11 slow-clock calibrations, the last 273066 crystal cycles
 USB_DEVICE tx "\x02\x00\x01\x00\x01\x00\x00\x00\x01\x00\x02\x00\x00\x00\x01\x00\x03\x00\x00\x00\x01\x00\x04\x00\x00\x00\x01\x00\x05\x00\x00\x00\x01\x00\x06\x00\x00\x00\x01\x00\x07\x00\x00\x00\x01\x00\x08\x00\x00\x00\x01\x00\t\x00\x00\x00\x01\x00\n\x00\x00\x00" (62 bytes), rx 0 bytes
 SYSTEM    cpu 80000000 Hz, apb 80000000 Hz
 log       1.001031 info  cold boot
-log       4.111027 info  wake 1
-log       7.111025 info  wake 2
-log       10.111025 info  wake 3
-log       13.111025 info  wake 4
-log       16.111025 info  wake 5
-log       19.111025 info  wake 6
-log       22.111025 info  wake 7
-log       25.111025 info  wake 8
-log       28.111025 info  wake 9
-log       31.111025 info  wake 10
+log       4.111034 info  wake 1
+log       7.111038 info  wake 2
+log       10.111045 info  wake 3
+log       13.111052 info  wake 4
+log       16.111058 info  wake 5
+log       19.111065 info  wake 6
+log       22.111072 info  wake 7
+log       25.111078 info  wake 8
+log       28.111085 info  wake 9
+log       31.111092 info  wake 10
 --- exit 0

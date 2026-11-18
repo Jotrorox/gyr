@@ -356,9 +356,11 @@ strapping pins again (esptool v5.6.0's `docs/en/esptool/advanced-options.rst`:
 plugged in with its BOOT button held (GPIO9 low) therefore stayed in
 download mode after `HardReset`, its application not started, until it
 was plugged in again (seen on a SuperMini, 2026-11-18). So on the
-USB-Serial-JTAG (§8.4's step 3 saw `UARTDEV_BUF_NO` 3), before the reset,
-READ_REG `GPIO_STRAP` (the chip's `strap_reg`: 0x60004038 on the C3,
-ESP-IDF's `gpio_reg.h`): when its SPI-boot bit (`strap_boot`, bit 3,
+USB-Serial-JTAG (§8.4's step 3 saw `UARTDEV_BUF_NO` 3), right after the
+watchdogs, while the ROM answers, READ_REG `GPIO_STRAP` (the chip's
+`strap_reg`: 0x60004038 on the C3, ESP-IDF's `gpio_reg.h`; logged as
+`esp: GPIO_STRAP 0x0004: the chip was strapped into download mode (its
+BOOT button)`): when its SPI-boot bit (`strap_boot`, bit 3,
 GPIO9: ESP-IDF's `boot_mode.h` `IS_1XXX`) is 0, the chip was strapped
 into download mode and is reset by the RTC watchdog instead, as esptool's
 `ESP32C3ROM.watchdog_reset` (`esptool/targets/esp32c3.py`) writes it:
@@ -412,8 +414,11 @@ keeps)`. `mote fuse --read` ends the same way (§14.3).
    `ESP_BLOCK_TRIES` = 3 times in all.
 6. **Verify**: SPI_FLASH_MD5 of each image's range (8 s per MB) against
    the MD5 of what was sent. A difference is an error naming both.
-7. FLASH_END once, with 1; the ROM need not answer it. Then the reset
-   into the application (§8.3).
+7. No FLASH_END: to the ROM loader it means leaving the loader for the
+   application, after which it answers nothing (a C3 never answered it;
+   esptool's `write_flash` does not send it to the ROM: "it causes the
+   loader to exit and run user code"). Then the reset into the
+   application (§8.3).
 
 There is no stub loader and no compressed path. The base timeout is
 3 s; `MOTE_ESP_TIMEOUT_MS` overrides it (the suite shortens it).
@@ -476,8 +481,10 @@ goes and comes back, across the reset, which the monitor waits for.
   ROM that never answers timed out, a stuck bit caught by the MD5;
   `--monitor` printing a decoded line from the fake board; the line
   states against esptool's sequence; after a BOOT-button entry
-  (`--strapped`, §8.3) the watchdog's exact writes, the application
-  running and no line moved after the flash (`flash_strapped.txt`,
+  (`--strapped`, §8.3) the strap read before the first write, no
+  FLASH_END sent (the fake's ROM loader, like a C3's, leaves at FLASH_END
+  and answers nothing after it), the watchdog's exact writes, the
+  application running and no line moved after the flash (`flash_strapped.txt`,
   `flash_strapped_report.txt`), `mote fuse --read` reset the same way,
   and a strapped C6 reset by RTS and left in download mode;
   `test/hw/esp32c3/blink.sh --dry-run`.

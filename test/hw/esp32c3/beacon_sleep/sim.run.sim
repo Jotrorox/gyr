@@ -4,10 +4,11 @@
 # is read (21.5 degrees C, then 21.75 from 40 s), the Sample advertised
 # through the stub controller for 3 s and then written COBS-framed on the
 # console (by then the host is back on the bus: the manifest's attach and
-# open, 0.41 s after the wake); the RTC timer armed for 30 s (RC_SLOW at
-# 136 kHz) and the core powered down: a frame every 33.01 s, at 3.01 s
-# after each boot, its seq from rtc_sram counting on across the resets
-# (0, 1, 2, 3), the core off 90 % of the time.
+# open, 0.41 s after the wake); the slow clock calibrated (7 ms: 1024
+# cycles of the simulated RC_SLOW at 150 kHz, docs/power.md §2.1), the
+# RTC timer armed for 30 s and the core powered down: a frame every
+# 33.017 s, at 3.01 s after each boot, its seq from rtc_sram counting on
+# across the resets (0, 1, 2, 3), the core off 90 % of the time.
 until 103s
 i2c GPIO6 GPIO7
 sht40 0x44 21.5 45

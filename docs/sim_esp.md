@@ -638,6 +638,12 @@ STATE0's `sleep_en` (bit 31) takes WAKEUP_STATE's `wakeup_ena` (bits
   RTC timer: its alarm past, `main_timer_int_raw` not cleared): INT_RAW's
   `slp_reject` and SLP_REJECT_CAUSE set, no sleep.
 
+The C3's manifest gives `hz` 150 000: the simulated RC_SLOW runs fast
+against its nominal 136 kHz, as a board's does (a SuperMini's about 149
+kHz), so a program that sets an alarm from the nominal frequency wakes
+early here too (`test/power/sim_slowclk.mt`); hal.power calibrates it
+(docs/power.md §2.1, §15.1.1 here).
+
 Errors (simulator errors, which end the run): `a deep|light sleep with
 no wake source enabled`; `a deep|light sleep that the RTC timer wakes,
 and its alarm is not ahead` (the part would sleep until a reset). Not
@@ -648,6 +654,23 @@ is not reset by the digital system's reset either (its timer and
 registers go on; the cause becomes 3). Its report: `RTC_CNTL  [N deep
 sleeps,] [N light sleeps (the digital domain held up),] [N rejected,]
 the RTC timer at C counts`.
+
+#### 15.1.1 TIMG0's slow-clock calibration (`esptimg`)
+
+A register file (the timer group's watchdog keeps what is written and
+never bites) with the calibration of `timer_group_reg.h`: RTCCALICFG
+(0x68: `start_cycling` 12, `clk_sel` 13..14, `rdy` 15, `max` 16..30,
+`start` 31; reset 0x00013000, the SVD's, cycling), RTCCALICFG1 (0x6C:
+`cycling_data_vld` 0, `value` 7..31), RTCCALICFG2 (0x80: `timeout` 0,
+`timeout_thres` 7..31; reset 0xFFFFFF98). `start` going from 0 to 1 counts
+the crystal (`xtal`, 40 MHz) in `max` cycles of the clock `clk_sel`
+names (0: the esprtc block's `hz`, 1: RC_FAST / 256, 2: a 32 kHz crystal
+the board has not, a timeout): `rdy` and `value` (max · xtal / hz) when
+`max` slow cycles have passed, or `timeout` at once when that count is
+more than `timeout_thres`. While `start_cycling` is set `rdy` reads 1;
+a `timeout_thres` of 1 sets `timeout` (ESP-IDF's way to end a cycling
+count). Its report: `TIMG0  N slow-clock calibrations, the last V
+crystal cycles`.
 
 ### 15.2 The C6's PMU (`c6pmu`) and LP_CLKRST (`lpclkrst`)
 

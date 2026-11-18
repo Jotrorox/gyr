@@ -236,7 +236,12 @@ pub const MASK_ROM: MaskRom = MaskRom {
 // is the Wi-Fi MAC's registers, where libpp.a's hal_* functions read and
 // write (an address range reg_base.h names no other block for): espradio,
 // whose first access ends the run, "the program reached the radio"
-// (docs/sim_esp.md §16). USB_DEVICE's `attach` and `open` (microseconds)
+// (docs/sim_esp.md §16). RTC_CNTL's `hz` is the simulated RC_SLOW: 150 kHz,
+// not the nominal 136 kHz (ESP-IDF's rtc_time.c calls it "the 150k RTC
+// clock"; a SuperMini's measured about 149 kHz through wake_every), so a
+// program that does not calibrate it sleeps short in the simulator too.
+// TIMG0 is esptimg: a register file with the slow clock's calibration
+// against the crystal (`xtal`, docs/sim_esp.md §15.1.1). USB_DEVICE's `attach` and `open` (microseconds)
 // are its host across a deep sleep (docs/sim_esp.md §8.1): the device
 // leaves the bus while the part sleeps; after the wake the host sends its
 // first SOF `attach` later (USB 2.0 §7.1.7.3 and §7.1.7.5: a 100 ms
@@ -246,12 +251,12 @@ pub const MASK_ROM: MaskRom = MaskRom {
 pub const BLOCKS: [Block; 18] = [
     Block { model: "espuart", name: "UART0", base: 0x60000000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 21 }, Param { key: "unit", value: 0 }, Param { key: "signal", value: 6 }] },
     Block { model: "espgpio", name: "GPIO", base: 0x60004000, size: 0x1000, cost: 1, wait: 0, params: [Param { key: "irq", value: 16 }, Param { key: "pins", value: 22 }] },
-    Block { model: "esprtc", name: "RTC_CNTL", base: 0x60008000, size: 0x400, cost: 1, wait: 0, params: [Param { key: "reset", value: 0x0 }, Param { key: "reset_mask", value: 0x80000000 }, Param { key: "hz", value: 136_000 }, Param { key: "kept", value: 1 }] },
+    Block { model: "esprtc", name: "RTC_CNTL", base: 0x60008000, size: 0x400, cost: 1, wait: 0, params: [Param { key: "reset", value: 0x0 }, Param { key: "reset_mask", value: 0x80000000 }, Param { key: "hz", value: 150_000 }, Param { key: "kept", value: 1 }] },
     Block { model: "espregs", name: "EFUSE", base: 0x60008800, size: 0x200, cost: 1, wait: 0, params: [] },
     Block { model: "espiomux", name: "IO_MUX", base: 0x60009000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "gpio0", value: 0x000C0F0F }, Param { key: "txd", value: 21 }, Param { key: "rxd", value: 20 }] },
     Block { model: "espuart", name: "UART1", base: 0x60010000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 22 }, Param { key: "unit", value: 1 }, Param { key: "signal", value: 9 }] },
     Block { model: "espi2c", name: "I2C0", base: 0x60013000, size: 0x200, cost: 1, wait: 0, params: [Param { key: "irq", value: 29 }, Param { key: "scl", value: 53 }, Param { key: "sda", value: 54 }, Param { key: "hz", value: 40_000_000 }] },
-    Block { model: "espregs", name: "TIMG0", base: 0x6001F000, size: 0x100, cost: 1, wait: 0, params: [] },
+    Block { model: "esptimg", name: "TIMG0", base: 0x6001F000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "xtal", value: 40_000_000 }] },
     Block { model: "espregs", name: "TIMG1", base: 0x60020000, size: 0x100, cost: 1, wait: 0, params: [] },
     Block { model: "systimer", name: "SYSTIMER", base: 0x60023000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 37 }, Param { key: "hz", value: 16_000_000 }] },
     Block { model: "espradio", name: "WIFI_MAC", base: 0x60033000, size: 0x5000, cost: 1, wait: 0, params: [] },
@@ -557,10 +562,54 @@ pub fn i2c0_inputs(sda: u8, scl: u8) {
 // wake enables, and Espressif's SVD for the registers' reset values.
 
 // The RTC's slow clock, RC_SLOW, which counts the RTC's main timer while
-// the part sleeps: 136 kHz nominal (the TRM's figure; ESP-IDF calibrates
-// it against the crystal, which this does not: a board's is within a few
-// per cent).
+// the part sleeps: 136 kHz nominal (clk_tree_defs.h's
+// SOC_CLK_RC_SLOW_FREQ_APPROX), but far from it on a part (a SuperMini's ran
+// about 149 kHz), so it is calibrated against the crystal before each alarm
+// is set (rtc_slow_period); the nominal value is the fallback when the
+// calibration times out.
 pub const RTC_SLOW_HZ: u64 = 136_000
+
+// ESP-IDF's rtc_clk_cal(RTC_CAL_RTC_MUX, 1024) (port/esp32c3/rtc_time.c,
+// rtc_clk_cal_internal): TIMG0 counts the 40 MHz crystal's cycles in 1024
+// cycles of the slow clock (about 7 ms). The registers are
+// timer_group_reg.h's: RTCCALICFG's start_cycling, clk_sel (0: RTC_MUX, the
+// slow clock), rdy, max and start; RTCCALICFG1's value; RTCCALICFG2's
+// timeout and timeout_thres (RTC_SLOW_CLK_150K_CAL_TIMEOUT_THRES: cycles <<
+// 10). The answer is the slow clock's period in microseconds with 19
+// fractional bits (RTC_CLK_CAL_FRACT), rounded as rtc_clk_cal rounds it.
+const CAL_CYCLES: u64 = 1024
+const CAL_FRACT: u64 = 19
+const XTAL_MHZ: u64 = 40
+
+fn rtc_slow_period() -> u64 {
+    // a cycling calibration may be running (the reset value): a threshold
+    // of 1 ends it at once
+    if TIMG0_RTCCALICFG.rtc_cali_start_cycling == 1 {
+        TIMG0_RTCCALICFG2.rtc_cali_timeout_thres = 1
+        while TIMG0_RTCCALICFG.rtc_cali_rdy == 0 && TIMG0_RTCCALICFG2.rtc_cali_timeout == 0 {}
+    }
+    TIMG0_RTCCALICFG.rtc_cali_clk_sel = 0
+    TIMG0_RTCCALICFG.rtc_cali_start_cycling = 0
+    TIMG0_RTCCALICFG.rtc_cali_max = CAL_CYCLES as u32
+    TIMG0_RTCCALICFG2.rtc_cali_timeout_thres = (CAL_CYCLES << 10) as u32
+    TIMG0_RTCCALICFG.rtc_cali_start = 0
+    TIMG0_RTCCALICFG.rtc_cali_start = 1
+    var xtal: u64 = 0
+    loop {
+        if TIMG0_RTCCALICFG.rtc_cali_rdy == 1 {
+            xtal = TIMG0_RTCCALICFG1.rtc_cali_value as u64
+            break
+        }
+        if TIMG0_RTCCALICFG2.rtc_cali_timeout == 1 { break }
+    }
+    TIMG0_RTCCALICFG.rtc_cali_start = 0
+    let divider = XTAL_MHZ * CAL_CYCLES
+    if xtal == 0 { return (1_000_000 << CAL_FRACT) / RTC_SLOW_HZ }
+    ((xtal << CAL_FRACT) + divider / 2 - 1) / divider
+}
+
+// rtc_time_us_to_slowclk: `d` in cycles of the calibrated slow clock.
+fn rtc_ticks(d: Duration) -> u64 { (d / 1.us() << CAL_FRACT) / rtc_slow_period() }
 
 // RTC_CNTL's wake enables (soc/rtc.h: RTC_GPIO_TRIG_EN bit 2,
 // RTC_TIMER_TRIG_EN bit 3), the same bits in SLP_WAKEUP_CAUSE.
@@ -584,19 +633,22 @@ fn rtc_alarm_at(at: u64) {
 }
 
 // The timer wake `d` from now: the main timer's alarm.
-pub fn rtc_alarm(d: Duration) { rtc_alarm_at(rtc_now() + d / 1.us() * RTC_SLOW_HZ / 1_000_000) }
+pub fn rtc_alarm(d: Duration) {
+    let ticks = rtc_ticks(d)
+    rtc_alarm_at(rtc_now() + ticks)
+}
 
 // The timer wake one `period` after the last alarm (hal.power's wake_every):
 // SLP_TIMER0/1 are RTC registers, which a deep sleep's reset leaves as
 // they were, so they still hold the alarm that ended the sleep; when that
-// is not at least a millisecond ahead (a cold boot, or a period missed),
+// is not at least a thousandth of a period ahead (a cold boot, or a period missed),
 // one period from now.
 pub fn rtc_alarm_every(period: Duration) {
-    let step = period / 1.us() * RTC_SLOW_HZ / 1_000_000
+    let step = rtc_ticks(period)
     let now = rtc_now()
     var at = (RTC_CNTL_SLP_TIMER1.slp_val_hi as u64) << 32 | RTC_CNTL_SLP_TIMER0 as u64
     at = at + step
-    if at <= now + RTC_SLOW_HZ / 1000 { at = now + step }
+    if at <= now + step / 1000 { at = now + step }
     rtc_alarm_at(at)
 }
 

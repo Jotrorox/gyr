@@ -26,7 +26,7 @@ periph    WIFI_MAC  0x60033000  20 KiB   espradio, cost 1
 periph    APB_CTRL  0x60026000  256 B    espregs, cost 1, rng 176
 periph    AES       0x6003a000  256 B    espaes, cost 1, clk 2, rst 18
 periph    SHA       0x6003b000  256 B    espsha, cost 1, clk 4, rst 52
-periph    USB_DEVICE 0x60043000  256 B    usbjtag, cost 1, irq 26
+periph    USB_DEVICE 0x60043000  256 B    usbjtag, cost 1, irq 26, attach 110000, open 300000
 periph    SYSTEM    0x600c0000  4 KiB    espsys, cost 1, xtal 40000000
 periph    INTERRUPT_CORE0 0x600c2000  2 KiB    intmatrix, cost 1
 periph    EXTMEM    0x600c4000  4 KiB    espregs, cost 1

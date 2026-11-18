@@ -13,7 +13,9 @@
 
 #include <stdarg.h>
 
-enum { CS_RUN, CS_WFI, CS_WFE, CS_HELD, CS_LOCKUP, CS_OFF };   /* CS_OFF: powered down (docs/sim_esp.md §15) */
+/* CS_OFF: powered down; CS_GATED: its clock stopped by a light sleep, its
+ * state kept (docs/sim_esp.md §15) */
+enum { CS_RUN, CS_WFI, CS_WFE, CS_HELD, CS_LOCKUP, CS_OFF, CS_GATED };
 enum {
 	EXC_RESET = 1, EXC_NMI = 2, EXC_HARDFAULT = 3, EXC_MEMMANAGE = 4, EXC_BUSFAULT = 5,
 	EXC_USAGEFAULT = 6, EXC_SVC = 11, EXC_PENDSV = 14, EXC_SYSTICK = 15, EXC_IRQ0 = 16,
@@ -223,7 +225,7 @@ struct cms {
 	uint32_t nresets;
 	/* the sleeps that reset (docs/sim_esp.md §15): when a core powered
 	 * down, when it woke (0: not yet) and what woke it */
-	struct { uint64_t t0, t1; uint8_t core; const char *by, *woke; } deeps[CMS_MAX_FAULTS];
+	struct { uint64_t t0, t1; uint8_t core, light; const char *by, *woke; } deeps[CMS_MAX_FAULTS];
 	uint32_t ndeeps;
 	uint8_t *snap[CM_MAX_REGIONS];   /* a RAM region's bytes the image put there, as loaded */
 	char why[112];            /* the reason of the fault being raised */

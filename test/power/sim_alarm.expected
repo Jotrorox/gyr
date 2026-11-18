@@ -1,11 +1,11 @@
-stop      error at 0x420000c0
-time      2663 cycles (16.643 us), 1787 executed, 0 asleep (0.000 us)
+stop      error at 0x4200017c
+time      6982 cycles (43.637 us), 2863 executed, 0 asleep (0.000 us)
 stack     core 0: 32 bytes (lowest sp 0x3fcde6f0)
-sleep     core 0 powered down by RTC_CNTL at 2663 (16.643 us)
+sleep     core 0 powered down by RTC_CNTL at 6982 (43.637 us)
 GPIO      out 0x00000000, enable 0x00000000, in 0x00000000
-RTC_CNTL  1 deep sleep, the RTC timer at 2 counts
+RTC_CNTL  1 deep sleep, the RTC timer at 5 counts
 SYSTEM    cpu 80000000 Hz, apb 80000000 Hz
 --- stderr
-mote: error: at 0x420000c0 (cycle 1787): RTC_CNTL: a deep sleep that the RTC timer wakes, and its alarm is not ahead (armed 0, alarm 0, count 2)
+mote: error: at 0x4200017c (cycle 2863): RTC_CNTL: a deep sleep that the RTC timer wakes, and its alarm is not ahead (armed 0, alarm 0, count 5)
 1 error generated.
 --- exit 1

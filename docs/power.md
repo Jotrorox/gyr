@@ -11,7 +11,8 @@ reset_on_wake sleep and not placed in a kept region."
 | piece | where | what |
 |---|---|---|
 | the type `never` of a sleep that resets | `power_call_resets` in `src/power.c`, called by `src/check.c` at every call; `src/ir_lower.c` | §2 |
-| `hal.power` on the ESP parts | `std/hal/power/power.esp.mt`, the manifests' hooks (`deep_sleep`, `wake_source`, `rtc_alarm`, `core_wake`) | §2, §3 |
+| `hal.power` on the ESP parts | `std/hal/power/power.esp.mt`, the manifests' hooks (`deep_sleep`, `wake_source`, `rtc_alarm`, `rtc_alarm_every`, `core_wake`) | §2, §2.1, §3 |
+| the console across a sleep | `connected`, `wait_host`, `wait_sent` in `std/hal/usbjtag/usbjtag.esp.mt` | §2.1 |
 | the startup's test of a wake, the kept statics' copy | `WAKE_RESET` (docs/manifest.md §26), `src/rv32_rt.c`'s startup | §3 |
 | `in R` of a static, the kept statics' addresses | `power_static_region`, `power_place` in `src/power.c`; `thumb_layout_statics` in `src/thumb.c`; `src/rv32_out.c` | §4 |
 | the warning | `power_check` in `src/power.c`, after `cores_after` in the front end | §5 |
@@ -59,6 +60,7 @@ u32, found ()`).
 |---|---|
 | `sleep(mode, wake_on)` | `Mode.DeepSleep`: the manifest's `deep_sleep(wake_on) -> never`; else the core's wfi (Idle; LightSleep too, for now: the clocks are not stopped, §6) |
 | `wake_after(d: Duration)` | the timer that wakes the part from a sleep that resets, `d` from now: the manifest's `rtc_alarm(d)` (the C3's RTC main timer, the C6's LP timer target 0), which counts the slow clock (RC_SLOW, 136 kHz nominal) through the sleep |
+| `wake_every(period: Duration)` | the same timer one `period` after the alarm that ended the last sleep (the manifest's `rtc_alarm_every`: the alarm registers are the RTC's, the C6's LP timer's, which the sleep's reset leaves alone), so the wakes keep a fixed period however long each boot stays awake; one period from now when that alarm is not at least a millisecond ahead (a cold boot, a missed period) |
 | `wake_cause() -> Option<Wake>` | the manifest's `wake_source()`: after a wake, the wake source that ended the sleep as `wake_on` names it (the C3's `RTC_CORE` or `GPIO`; the C6's `core.lp` or `LP_RTC_TIMER`), None after a cold boot. doc.pdf: "power.wake_cause() answers at the next boot" |
 | `wake(target: Wake)` | the manifest's `core_wake(target)`: on the C6's LP core, `power.wake(core.hp)` is the PMU's `lp_trigger_hp` (docs/cores.md §11); the C3's does nothing |
 | `reset() -> never` | hal.cpu.restart (the manifest's RESET) |
@@ -67,18 +69,94 @@ The ESP family's `wake_cause()` gives the wake source, where the AVR and
 Arm files give a `Cause` (a trap, the reset pin, …): on an ESP part the
 question a program asks at boot is what woke it.
 
-The C3's `deep_sleep` (ESP-IDF's `rtc_sleep_init` and `rtc_sleep_start`,
-as far as a deep sleep needs them): RTC_CNTL_DIG_PWC's `dg_wrap_pd_en` (the
-digital domain powered down), RTC_CNTL_WAKEUP_STATE's `wakeup_ena` from
-`wake_on` (the RTC timer bit 3, GPIO bit 2), SLP_REJECT_CONF 0, the wake
-and reject flags cleared, then RTC_CNTL_STATE0's `sleep_en`, and a loop.
-Its `wake_source`: RTC_CNTL_RESET_STATE's `reset_cause_procpu` is 5
-(DEEPSLEEP_RESET) on a wake, SLP_WAKEUP_CAUSE's bits say which. The C6's
-(ESP-IDF's `pmu_sleep_start`): PMU_SLP_WAKEUP_CNTL2 the wake enables (the
-LP timer bit 4, the LP core's request bit 11, as recalled from ESP-IDF's
-`pmu_reg.h`; unchecked against the TRM), CNTL1 0, CNTL0's `sleep_req`;
-LP_CLKRST_RESET_CAUSE's `reset_cause` is 5 on a wake, PMU_SLP_WAKEUP_STATUS0
-says why. Neither part's sequence has run on a board.
+The C6's `deep_sleep` (ESP-IDF's `pmu_sleep_start`): PMU_SLP_WAKEUP_CNTL2
+the wake enables (the LP timer bit 4, the LP core's request bit 11, as
+recalled from ESP-IDF's `pmu_reg.h`; unchecked against the TRM), CNTL1
+0, CNTL0's `sleep_req`; LP_CLKRST_RESET_CAUSE's `reset_cause` is 5 on a
+wake, PMU_SLP_WAKEUP_STATUS0 says why. It has not run on a board.
+
+### 2.1 The C3's deep sleep, as ESP-IDF enters it
+
+Task 59 wrote the C3's `deep_sleep` from memory: DIG_PWC's `dg_wrap_pd_en`,
+the wake enables, no rejection, `sleep_en`, a loop. On a SuperMini
+(2026-11-18) the part slept and never came back: the RTC timer's wake
+did not reset it, and with a host connected it never left the program at
+all. The cause is in Espressif's SVD (the source of regs.mt): DIG_PWC
+resets to 0x00555010, with `dg_wrap_force_pu` (bit 20) and
+`cpu_top_force_pu` (22) set, and DIG_ISO to 0xAA805080 with the domains'
+`force_noiso` bits set. Only ESP-IDF's application startup clears them
+(`esp_rtc_init` → `rtc_init`, `pwrctl_init`, in `port/esp32c3/rtc_init.c`;
+the second-stage bootloader does not: `bootloader_esp32c3.c`,
+`bootloader_clock_init.c` and `rtc_clk_init.c` leave DIG_PWC and DIG_ISO
+alone). With `dg_wrap_force_pu` set, `sleep_en` keeps the digital domain
+powered: a light sleep, after which the core goes on from the store,
+into the loop, and never resets. The simulator had modelled a deep sleep
+on `dg_wrap_pd_en` alone; it now models this (docs/sim_esp.md §15.1).
+
+The manifest's `deep_sleep` is now ESP-IDF v5.4.1's `esp_deep_sleep_start`
+on the C3, with the flags it gives a deep sleep (PD_DIG, PD_VDDSDIO,
+PD_INT_8M, PD_XTAL, PD_WIFI, PD_BT, and NO_ULTRA_LOW, since nothing asks
+for the ultra-low mode), each register write marked in the source with
+its origin (`sleep_modes.c`, `rtc_sleep.c`, `rtc_init.c`, `rtc_clk.c`,
+`hal/esp32c3/include/hal/rtc_cntl_ll.h`, `rtc_cntl_reg.h`, `soc/rtc.h`):
+
+1. `rtc_clk_cpu_freq_set_xtal`: the CPU on the crystal (SYSCLK_CONF's
+   divider to 1, then the source), the PLL powered down (OPTIONS0's
+   `bb_i2c_force_pd`, `bbpll_i2c_force_pd`, `bbpll_force_pd`).
+2. `rtc_init`'s power control: DIG_PWC's `force_pu` of the digital wrap,
+   Wi-Fi, BT, CPU and peripheral domains cleared, DIG_ISO's `force_noiso`
+   of the same and the pads' `force_unhold` and `force_noiso` cleared.
+3. `rtc_sleep_init` with `rtc_sleep_get_default_config`'s deep-sleep
+   values: `wifi_pd_en`, `bt_pd_en`, `dg_wrap_pd_en` set, `cpu_top_pd_en`
+   and `dg_peri_pd_en` clear; the bias monitors 0, `bias_sleep_deep_slp`
+   and `pd_cur_deep_slp` 1; ANA_CONF's I2C power-ups off; OPTIONS0's
+   `bb_i2c_force_pu` and `xtl_force_pu` off; `lslp_mem_force_pu` and
+   `fastmem_force_lpu` on; the RTC regulator forced up; RC_FAST's forces
+   and the crystal's global no-gating off; VDD_SDIO under the state
+   machine (`sdio_force` 0, `sdio_reg_pd_en` 1).
+4. `rtc_sleep_low_init(…, true)`: TIMER1's waits at their defaults (20,
+   100, 20).
+5. `rtc_deep_sleep_start`: WAKEUP_STATE's `wakeup_ena` from `wake_on`
+   (RTC_TIMER_TRIG_EN bit 3, RTC_GPIO_TRIG_EN bit 2), SLP_REJECT_CONF
+   written 0 (the whole register: `esp_deep_sleep_start` allows no
+   rejection), INT_CLR's `slp_reject` and `slp_wakeup`, STATE0's
+   `sleep_en`, then the wait for INT_RAW's reject or wake bit. A deep
+   sleep never gets past it; should it return (a rejection, or a domain
+   still held up), a software reset (OPTIONS0's `sw_sys_rst`,
+   `rtc_cntl_ll_reset_system`) follows, so the program starts again as
+   a cold boot instead of hanging.
+
+What differs from ESP-IDF, on purpose: the wake stub's RTC-memory CRC is
+not computed (Mote has no wake stub; RTC_CNTL_STORE6 stays 0, so the ROM
+boots normally); the RTC regulator's sleep voltages, which ESP-IDF writes
+over the analog I2C bus through a ROM function (I2C_DIG_REG's
+EXT_RTC_DREG_SLEEP 25 with `dbg_atten_deep_slp` 15), are left at reset,
+and `dbg_atten_deep_slp` with them at 0, "no drop", the choice ESP-IDF
+itself makes for its RC_FAST and pre-ECO3 cases: a higher sleep current
+than ESP-IDF's, never a lower RTC voltage. The RTC slow clock is not
+calibrated (§6).
+
+`rtc_alarm` is `rtc_cntl_ll_set_wakeup_timer`: SLP_TIMER0 and SLP_TIMER1,
+MAIN_TIMER_INT_CLR (bit 10 of INT_CLR), then `main_timer_alarm_en`; the
+count it starts from is `rtc_cntl_ll_get_rtc_time`'s (TIME_UPDATE, then
+TIME_LOW0 and TIME_HIGH0). `wake_source`: RTC_CNTL_RESET_STATE's
+`reset_cause_procpu` is 5 (DEEPSLEEP_RESET, `reset_reasons.h`) on a wake,
+SLP_WAKEUP_CAUSE's bits say which.
+
+**The console across the sleep.** The USB-Serial-JTAG is in the digital
+domain: while the part sleeps it is off the bus, and after the wake the
+host must find it again (a 100 ms debounce and a 10 ms reset at least,
+USB 2.0 §7.1.7.3 and §7.1.7.5, then enumeration, its driver, and a
+monitor reopening the port, docs/flash.md §11.3). A record written
+before then is lost. hal.usbjtag has what a program needs:
+`connected()` (a start-of-frame since the last look: INT_RAW's
+`sof_int_raw`, as ESP-IDF's `usb_serial_jtag_connection_monitor.c`
+counts a host), `wait_host(max, settle)` (up to `max` for the first SOF,
+then `settle` for the port to open; there is no register that says a
+terminal has the port open: the C3's USB-Serial-JTAG has no DTR
+register) and `wait_sent(tx, max)` (a flush, then the FIFO free again:
+ESP-IDF's `usb_serial_jtag_wait_tx_done`, so the record is the host's
+before the sleep powers the port down).
 
 ## 3. The startup: a wake or a cold boot
 
@@ -178,7 +256,8 @@ same. Tests: `test/power/warn_static.mt` (golden), `test/power/kept.mt`
   within a few per cent of what the program asks.
 - **The board runs**: the wake counter on a C3 SuperMini
   (`test/hw/esp32c3/wake.sh`, its log checked by `test/hw/check_wake.sh`)
-  and the LP beacon on a C6 wait for the boards.
+  waits for a run with §2.1's sleep entry (the first one, with task 59's,
+  slept for good); the LP beacon on a C6 waits for a board.
 
 ## 7. Tests
 
@@ -187,15 +266,24 @@ same. Tests: `test/power/warn_static.mt` (golden), `test/power/kept.mt`
   static's region, no warning), `err_region.mt`, `err_region2.mt` (§4),
   `err_core_c3.mt` (`core.lp` on a part without named cores),
   `restart.mt` (the reset causes 1, 5 and 3, the kept static initialised
-  again after a software reset), `sim_light.mt`, `sim_nowake.mt`,
-  `sim_alarm.mt` (the RTC model's refusals); `run.sh` (wired as
-  `esp:wake`): `wake.sh --dry-run` and check_wake.sh's refusals of bad
-  logs; on the C6, `test/esp/lp/timer_wake.mt` (the LP timer's wake, a
-  kept static in lp_sram) and `test/esp/lp/shared_default.mt` (a shared
-  static without `in`);
+  again after a software reset), `sim_nowake.mt`, `sim_alarm.mt` (the RTC
+  model's refusals), and the two that would have caught §2.1's board
+  findings: `sim_light.mt` (task 59's sleep entry, `dg_wrap_force_pu` at
+  its reset value: a light sleep, the core going on after the store, no
+  reset) and `sim_nohost.mt` (a record written right after the wake,
+  before the host has the port again: lost); `sim_reject.mt` (a sleep
+  the RTC rejects); `run.sh` (wired as `esp:wake`): `wake.sh --dry-run`
+  and check_wake.sh's refusals of bad logs; on the C6,
+  `test/esp/lp/timer_wake.mt` (the LP timer's wake, a kept static in
+  lp_sram), `test/esp/lp/every.mt` (`wake_every`: the wakes at 10, 20, 30
+  ms however long each boot spins) and `test/esp/lp/shared_default.mt`
+  (a shared static without `in`);
 - `test/hw/esp32c3/wake/` (a project: the wake counter, its `mote size`
-  golden) and `test/hw/esp32c3/wake.sh --dry-run`, which runs it in the
-  simulator for ten wake cycles and checks the decoded log with
-  `test/hw/check_wake.sh` (in the suite through `test/power/run.sh`);
-  `test/hw/esp32c3/wake.run.sim`, the golden run;
+  golden): each boot waits for the host (`wait_host(2 s, 1 s)`), logs,
+  waits for the record to be taken (`wait_sent`, 100 ms at most) and
+  sleeps with `wake_every(3 s)`: a wake every 3 s, the console going and
+  coming back each time. `test/hw/esp32c3/wake.sh --dry-run` runs it in
+  the simulator for a cold boot and ten wakes (33 s) and checks the
+  decoded log with `test/hw/check_wake.sh -p 3` (in the suite through
+  `test/power/run.sh`); `test/hw/esp32c3/wake.run.sim`, the golden run;
 - docs/sim_esp.md §15's cases for the deep-sleep model.

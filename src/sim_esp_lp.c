@@ -51,17 +51,38 @@ static uint64_t slow_time(struct cms_periph *p, uint64_t target)
 enum {
 	RTC_OPTIONS0 = 0x00, RTC_SLP_TIMER0 = 0x04, RTC_SLP_TIMER1 = 0x08, RTC_TIME_UPDATE = 0x0C,
 	RTC_TIME_LOW0 = 0x10, RTC_TIME_HIGH0 = 0x14, RTC_STATE0 = 0x18, RTC_RESET_STATE = 0x38,
-	RTC_WAKEUP_STATE = 0x3C, RTC_DIG_PWC = 0x88, RTC_WAKEUP_CAUSE = 0xF8,
-	RTC_WAKE_GPIO = 1 << 2, RTC_WAKE_TIMER = 1 << 3,
+	RTC_WAKEUP_STATE = 0x3C, RTC_INT_ENA = 0x40, RTC_INT_RAW = 0x44, RTC_INT_ST = 0x48,
+	RTC_INT_CLR = 0x4C, RTC_SLP_REJECT_CONF = 0x68, RTC_DIG_PWC = 0x88, RTC_REJECT_CAUSE = 0xF0,
+	RTC_WAKEUP_CAUSE = 0xF8,
+	RTC_WAKE_GPIO = 1 << 2, RTC_WAKE_TIMER = 1 << 3,   /* soc/rtc.h's RTC_GPIO_TRIG_EN, RTC_TIMER_TRIG_EN */
+	/* INT_RAW's slp_wakeup (0), slp_reject (1) and main_timer (10) */
+	RTC_INT_WAKEUP = 1 << 0, RTC_INT_REJECT = 1 << 1, RTC_INT_TIMER = 1 << 10,
+};
+
+/* DIG_PWC's dg_wrap_force_pu (20) and dg_wrap_pd_en (31) */
+#define RTC_DG_WRAP_FORCE_PU (1u << 20)
+#define RTC_DG_WRAP_PD_EN (1u << 31)
+
+/* The registers' values at the RTC domain's reset, as Espressif's SVD
+ * (svd/esp32c3.svd, the source of regs.mt) gives them; the second-stage
+ * bootloader leaves these alone (only ESP-IDF's application startup,
+ * rtc_init, clears DIG_PWC's and DIG_ISO's forces). DIG_PWC's
+ * 0x00555010 has dg_wrap_force_pu and cpu_top_force_pu set: a sleep_en
+ * then keeps the digital domain powered, a light sleep. */
+static const struct { uint16_t off; uint32_t v; } rtc_resets[] = {
+	{0x00, 0x1C00A000}, {0x1C, 0x28140403}, {0x2C, 0x00008000}, {0x34, 0x00C40000},
+	{0x38, 0x00003000}, {0x3C, 0x00060000}, {0x70, 0x11583218}, {0x74, 0x00400000},
+	{0x78, 0x0AB0BE0A}, {0x7C, 0x00010800}, {0x88, 0x00555010}, {0x8C, 0xAA805080},
 };
 
 struct esprtc {
 	uint32_t w[LP_WORDS];
-	uint8_t inited, armed, asleep;
+	uint8_t inited, armed, asleep, light;
 	uint64_t alarm;           /* the main timer's alarm, a slow-clock count */
 	uint32_t ena;             /* the wake enables of the sleep in progress */
 	uint32_t cause, woke;     /* RESET_STATE's reset cause, SLP_WAKEUP_CAUSE */
-	uint32_t sleeps;
+	uint32_t raw, rejected;   /* INT_RAW's bits, SLP_REJECT_CAUSE */
+	uint32_t sleeps, lights, rejects;
 };
 
 static void rtc_reset(struct cms_periph *p)
@@ -73,6 +94,8 @@ static void rtc_reset(struct cms_periph *p)
 		memset(r, 0, sizeof *r);
 		r->inited = 1;
 		r->cause = CAUSE_POWERON;
+		for (size_t k = 0; k < sizeof rtc_resets / sizeof *rtc_resets; k++)
+			r->w[rtc_resets[k].off / 4] = rtc_resets[k].v;
 	} else {
 		r->cause = CAUSE_SW;
 		r->woke = 0;
@@ -88,10 +111,67 @@ static int rtc_read(struct cms_periph *p, uint32_t off, unsigned size, uint32_t 
 	switch (off) {
 	case RTC_RESET_STATE: *v = (r->w[off / 4] & ~0x3Fu) | r->cause; break;
 	case RTC_WAKEUP_CAUSE: *v = r->woke; break;
+	case RTC_REJECT_CAUSE: *v = r->rejected; break;
 	case RTC_SLP_TIMER1: *v = r->w[off / 4] & 0xFFFF; break;
+	case RTC_INT_RAW: *v = r->raw; break;
+	case RTC_INT_ST: *v = r->raw & r->w[RTC_INT_ENA / 4]; break;
+	case RTC_INT_CLR: *v = 0; break;
 	default: *v = r->w[off / 4]; break;
 	}
 	return 0;
+}
+
+/* The wake sources that are already asking: the RTC timer past its alarm
+ * (its main_timer_int_raw not cleared since). */
+static uint32_t rtc_pending(struct cms_periph *p)
+{
+	struct esprtc *r = p->st;
+	return (r->raw & RTC_INT_TIMER) || (r->armed && r->alarm <= slow_count(p, cms_now(p->s)))
+		? RTC_WAKE_TIMER : 0;
+}
+
+/* STATE0's sleep_en (ESP-IDF's rtc_sleep_start, rtc_deep_sleep_start). */
+static void rtc_sleep(struct cms_periph *p)
+{
+	struct esprtc *r = p->st;
+	uint32_t pwc = r->w[RTC_DIG_PWC / 4], rej = r->w[RTC_SLP_REJECT_CONF / 4];
+	/* the digital domain powers down only when dg_wrap_pd_en asks and
+	 * dg_wrap_force_pu does not hold it up (rtc_cntl_reg.h; rtc_init
+	 * clears the force) */
+	int deep = (pwc & RTC_DG_WRAP_PD_EN) && !(pwc & RTC_DG_WRAP_FORCE_PU);
+	r->ena = r->w[RTC_WAKEUP_STATE / 4] >> 15;
+	/* a rejection: SLP_REJECT_CONF's deep_slp_reject_en (31) or
+	 * light_slp_reject_en (30), and a source of sleep_reject_ena (bits
+	 * 12..29) already asking */
+	uint32_t asking = rtc_pending(p) & (rej >> 12 & 0x3FFFF);
+	if (asking && (rej >> (deep ? 31 : 30) & 1)) {
+		r->rejected = asking;
+		r->raw |= RTC_INT_REJECT;
+		r->rejects++;
+		cms_trace_event(p->s, 0, cms_now(p->s), "%s: the sleep is rejected (cause 0x%" PRIx32 ")",
+				p->cfg->name, asking);
+		return;
+	}
+	if (!(r->ena & (RTC_WAKE_TIMER | RTC_WAKE_GPIO)))
+		cms_fail(p->s, "%s: a %s sleep with no wake source enabled (WAKEUP_STATE 0x%08" PRIx32 "): "
+			 "the part would sleep until it is reset", p->cfg->name, deep ? "deep" : "light",
+			 r->w[RTC_WAKEUP_STATE / 4]);
+	if ((r->ena & RTC_WAKE_TIMER) && (!r->armed || r->alarm <= slow_count(p, cms_now(p->s))))
+		cms_fail(p->s, "%s: a %s sleep that the RTC timer wakes, and its alarm is not ahead "
+			 "(armed %u, alarm %" PRIu64 ", count %" PRIu64 ")", p->cfg->name, deep ? "deep" : "light",
+			 r->armed, r->alarm, slow_count(p, cms_now(p->s)));
+	r->asleep = 1;
+	r->light = (uint8_t)!deep;
+	if (deep) {
+		r->sleeps++;
+		cms_power_down(p->s, 0, p->cfg->name);
+	} else {
+		/* DIG_PWC holds the digital domain up (dg_wrap_force_pu, its
+		 * reset value): the core's clock stops, its state is kept, and
+		 * at the wake it goes on after the store (§15.1) */
+		r->lights++;
+		cms_core_gate(p->s, 0, p->cfg->name);
+	}
 }
 
 static int rtc_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t v)
@@ -99,6 +179,12 @@ static int rtc_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t
 	struct esprtc *r = p->st;
 	if (!word(off, size))
 		return -1;
+	if (off == RTC_INT_CLR) {
+		r->raw &= ~v;
+		return 0;
+	}
+	if (off == RTC_INT_RAW || off == RTC_INT_ST)
+		return 0;
 	r->w[off / 4] = v;
 	uint32_t mask = cms_param(p, "reset_mask", 0);
 	if (mask && off == cms_param(p, "reset", 0) && (v & mask)) {   /* the software reset (§9) */
@@ -114,24 +200,7 @@ static int rtc_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t
 		r->w[RTC_TIME_HIGH0 / 4] = (uint32_t)(n >> 32) & 0xFFFF;
 	} else if (off == RTC_STATE0 && (v & 1u << 31)) {   /* sleep_en */
 		r->w[off / 4] &= ~(1u << 31);
-		if (!(r->w[RTC_DIG_PWC / 4] & 1u << 31)) {
-			/* a light sleep: the digital domain stays on; the model has
-			 * none (docs/sim_esp.md §15.1) */
-			cms_fail(p->s, "%s: sleep_en without dg_wrap_pd_en, a light sleep, which the model does "
-				 "not have (docs/sim_esp.md §15.1)", p->cfg->name);
-			return 0;
-		}
-		r->ena = r->w[RTC_WAKEUP_STATE / 4] >> 15;
-		if (!(r->ena & (RTC_WAKE_TIMER | RTC_WAKE_GPIO)))
-			cms_fail(p->s, "%s: a deep sleep with no wake source enabled (WAKEUP_STATE 0x%08" PRIx32 "): "
-				 "the part would sleep until it is reset", p->cfg->name, r->w[RTC_WAKEUP_STATE / 4]);
-		if ((r->ena & RTC_WAKE_TIMER) && (!r->armed || r->alarm <= slow_count(p, cms_now(p->s))))
-			cms_fail(p->s, "%s: a deep sleep that the RTC timer wakes, and its alarm is not ahead "
-				 "(armed %u, alarm %" PRIu64 ", count %" PRIu64 ")", p->cfg->name, r->armed, r->alarm,
-				 slow_count(p, cms_now(p->s)));
-		r->asleep = 1;
-		r->sleeps++;
-		cms_power_down(p->s, 0, p->cfg->name);
+		rtc_sleep(p);
 	}
 	return 0;
 }
@@ -139,27 +208,44 @@ static int rtc_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t
 static uint64_t rtc_next(struct cms_periph *p)
 {
 	struct esprtc *r = p->st;
-	return r->asleep && r->armed && (r->ena & RTC_WAKE_TIMER) ? slow_time(p, r->alarm) : UINT64_MAX;
+	return r->armed ? slow_time(p, r->alarm) : UINT64_MAX;
 }
 
 static void rtc_advance(struct cms_periph *p, uint64_t t)
 {
 	struct esprtc *r = p->st;
-	if (!r->asleep || !r->armed || !(r->ena & RTC_WAKE_TIMER) || slow_count(p, t) < r->alarm)
+	if (!r->armed || slow_count(p, t) < r->alarm)
+		return;
+	r->armed = 0;
+	r->raw |= RTC_INT_TIMER;   /* main_timer_int_raw */
+	if (!r->asleep || !(r->ena & RTC_WAKE_TIMER))
 		return;
 	r->asleep = 0;
-	r->armed = 0;
-	r->cause = CAUSE_DEEP_SLEEP;
 	r->woke = RTC_WAKE_TIMER;
-	cms_power_up(p->s, 0, "the RTC timer");
+	if (r->light) {
+		/* the core goes on where it stopped; INT_RAW says it woke */
+		r->raw |= RTC_INT_WAKEUP;
+		cms_core_ungate(p->s, 0, "the RTC timer");
+	} else {
+		r->cause = CAUSE_DEEP_SLEEP;
+		cms_power_up(p->s, 0, "the RTC timer");
+	}
 }
 
 static void rtc_report(struct cms_periph *p, FILE *out)
 {
 	struct esprtc *r = p->st;
+	if (!r->sleeps && !r->lights && !r->rejects)
+		return;
+	fprintf(out, "%-9s", p->cfg->name);
 	if (r->sleeps)
-		fprintf(out, "%-9s %" PRIu32 " deep sleep%s, the RTC timer at %" PRIu64 " counts\n", p->cfg->name,
-			r->sleeps, r->sleeps == 1 ? "" : "s", slow_count(p, cms_now(p->s)));
+		fprintf(out, " %" PRIu32 " deep sleep%s,", r->sleeps, r->sleeps == 1 ? "" : "s");
+	if (r->lights)
+		fprintf(out, " %" PRIu32 " light sleep%s (the digital domain held up),", r->lights,
+			r->lights == 1 ? "" : "s");
+	if (r->rejects)
+		fprintf(out, " %" PRIu32 " rejected,", r->rejects);
+	fprintf(out, " the RTC timer at %" PRIu64 " counts\n", slow_count(p, cms_now(p->s)));
 }
 
 const struct cms_periph_ops cms_esprtc_ops = {

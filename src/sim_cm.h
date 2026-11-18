@@ -338,6 +338,9 @@ struct cms_periph_ops {
 	void (*report)(struct cms_periph *p, FILE *out);
 	/* The name of the register at off for the trace, or NULL. */
 	const char *(*reg_name)(struct cms_periph *p, uint32_t off);
+	/* Core 0 powered down (up 0, after the domain's reset) or up again
+	 * (up 1) by a sleep that resets (docs/sim_esp.md §15), or NULL. */
+	void (*power)(struct cms_periph *p, int up);
 };
 
 struct cms_periph {
@@ -463,6 +466,8 @@ void cms_power_down(struct cms *s, int core, const char *by);
 void cms_power_up(struct cms *s, int core, const char *by);
 /* Is the core powered down? */
 int cms_core_off(const struct cms *s, int core);
+void cms_core_gate(struct cms *s, int core, const char *by);
+void cms_core_ungate(struct cms *s, int core, const char *by);
 /* A peripheral model resets the machine (a watchdog's trigger), as an Arm
  * core's SYSRESETREQ does: every core and block as cms_reset leaves them,
  * the memories kept, the reset reported with `why`. */

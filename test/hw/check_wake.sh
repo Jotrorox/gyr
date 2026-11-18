@@ -8,8 +8,8 @@
 #
 #   -n WAKES   how many wakes the log must hold after its cold boot
 #              (default 10)
-#   -p PERIOD  the expected time from one boot to the next, in seconds
-#              (default 1: power.wake_after(1.s()))
+#   -p PERIOD  the expected time from one record to the next, in seconds
+#              (default 3: power.wake_every(3.s()))
 #   -t PCT     the tolerance of each period, in percent (default 10: the
 #              RTC's slow clock is RC_SLOW, uncalibrated, and a board's
 #              boot through its ROM and second stage adds its own time)
@@ -22,7 +22,7 @@
 # usage.
 
 wakes=10
-period=1
+period=3
 tol=10
 usage="usage: check_wake.sh [-n WAKES] [-p PERIOD] [-t PCT] LOG"
 while getopts n:p:t: opt; do

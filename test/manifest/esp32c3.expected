@@ -38,7 +38,7 @@ blocks
   APB_CTRL   espregs  0x60026000, 256 bytes, cost 1, rng 176
   AES        espaes   0x6003A000, 256 bytes, cost 1, clk 2, rst 18
   SHA        espsha   0x6003B000, 256 bytes, cost 1, clk 4, rst 52
-  USB_DEVICE  usbjtag  0x60043000, 256 bytes, cost 1, irq 26
+  USB_DEVICE  usbjtag  0x60043000, 256 bytes, cost 1, irq 26, attach 110000, open 300000
   SYSTEM     espsys   0x600C0000, 4096 bytes, cost 1, xtal 40000000
   INTERRUPT_CORE0  intmatrix 0x600C2000, 2048 bytes, cost 1
   EXTMEM     espregs  0x600C4000, 4096 bytes, cost 1

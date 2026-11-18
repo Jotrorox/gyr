@@ -1,9 +1,10 @@
-stop      error at 0x4200003a
-time      1600 cycles (10.000 us), 892 executed, 0 asleep (0.000 us)
-stack     core 0: 0 bytes
+stop      until
+time      480002 cycles (3.000 ms), 320958 executed, 158168 asleep (988.550 us)
+stack     core 0: 16 bytes (lowest sp 0x3fcde6f0)
+sleep     core 0 clock stopped (a light sleep) by RTC_CNTL at 3008 (18.800 us), woken by the RTC timer at 161177 (1.007 ms)
 GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
+RTC_CNTL  1 light sleep (the digital domain held up), the RTC timer at 408 counts
+USB_DEVICE tx "\x01\x00\x01\x00\x00\x00\x08\x00\x00\x00" (10 bytes), rx 0 bytes
 SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
---- stderr
-mote: error: at 0x4200003a (cycle 892): RTC_CNTL: sleep_en without dg_wrap_pd_en, a light sleep, which the model does not have (docs/sim_esp.md §15.1)
-1 error generated.
---- exit 1
+log       0.001010 info  still running, reset cause 1, woken by 8
+--- exit 0

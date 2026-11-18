@@ -1,0 +1,9 @@
+stop      until
+time      480002 cycles (3.000 ms), 479126 executed, 0 asleep (0.000 us)
+stack     core 0: 16 bytes (lowest sp 0x3fcde6f0)
+GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
+RTC_CNTL  1 rejected, the RTC timer at 408 counts
+USB_DEVICE tx "\x01\x00\x08\x00\x00\x00" (6 bytes), rx 0 bytes
+SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
+log       0.001023 info  rejected, cause 8
+--- exit 0

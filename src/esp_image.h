@@ -33,10 +33,20 @@ struct esp_chip {
 	uint32_t uartdev;             /* UARTDEV_BUF_NO: its low byte is 3 on the USB-Serial-JTAG */
 	uint32_t wdt_wprotect, wdt_config0;           /* the RTC watchdog */
 	uint32_t swd_wprotect, swd_conf, swd_key, swd_auto_feed; /* the super watchdog */
+	/* the reset into the application (docs/esp.md §8.3): the RTC watchdog's
+	 * CONFIG1 (its timeout), and GPIO_STRAP with its SPI-boot bit, whose 0
+	 * says the chip was strapped into download mode; strap_reg 0: the RTS
+	 * reset alone (the C6: esptool's watchdog_reset falls back to it) */
+	uint32_t wdt_config1, strap_reg, strap_boot;
 };
 
 #define ESP_MAGIC_REG 0x40001000u     /* READ_REG here names the chip */
 #define ESP_WDT_KEY 0x50D83AA1u       /* the RTC watchdog's write key */
+/* esptool's ESP32C3ROM.watchdog_reset: CONFIG1 (the timeout, in slow-clock
+ * cycles), then CONFIG0 = wdt_en (31), stage 0 (bits 28..30) 5, bit 8
+ * (wdt_chip_reset_en) and a chip reset width of 2 */
+#define ESP_WDT_RESET_TIMEOUT 2000u
+#define ESP_WDT_RESET_CONFIG0 (1u << 31 | 5u << 28 | 1u << 8 | 2u)
 #define ESP_UARTDEV_USB_JTAG 3
 
 const struct esp_chip *esp_chip_by_name(const char *name);

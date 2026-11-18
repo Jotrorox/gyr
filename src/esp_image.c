@@ -24,6 +24,10 @@ static const struct esp_chip esp_chips[] = {
 		.wdt_wprotect = 0x600080A8, .wdt_config0 = 0x60008090,
 		.swd_wprotect = 0x600080B0, .swd_conf = 0x600080AC, .swd_key = 0x8F1D312A,
 		.swd_auto_feed = 1u << 31,
+		/* esptool's esp32c3.py RTC_CNTL_WDTCONFIG1_REG; ESP-IDF's
+		 * gpio_reg.h GPIO_STRAP_REG and boot_mode.h's IS_1XXX (bit 3,
+		 * GPIO9: fast SPI boot) */
+		.wdt_config1 = 0x60008094, .strap_reg = 0x60004038, .strap_boot = 1u << 3,
 	},
 	{
 		.name = "esp32c6", .title = "ESP32-C6", .chip_id = 13,
@@ -36,6 +40,7 @@ static const struct esp_chip esp_chips[] = {
 		.wdt_wprotect = 0x600B1C18, .wdt_config0 = 0x600B1C00,
 		.swd_wprotect = 0x600B1C20, .swd_conf = 0x600B1C1C, .swd_key = 0x50D83AA1,
 		.swd_auto_feed = 1u << 18,
+		.wdt_config1 = 0x600B1C04,   /* esptool's esp32c6.py; no strap check: RTS alone */
 	},
 };
 #define NCHIPS (sizeof esp_chips / sizeof *esp_chips)

@@ -24,7 +24,7 @@ else
 fi
 # bad LOG CASE: check_wake.sh must refuse it
 bad() {
-	if sh "$root/test/hw/check_wake.sh" -n 3 "$1" >"$tmp/check" 2>&1; then
+	if sh "$root/test/hw/check_wake.sh" -n 3 -p 1 "$1" >"$tmp/check" 2>&1; then
 		echo "power: check_wake.sh passed a log with $2"
 		fail=1
 	else

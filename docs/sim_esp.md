@@ -270,9 +270,34 @@ report line says `the first 65536 kept` when more came).
 The script: `at TIME: usbjtag "TEXT"` (1 to 16 bytes the host sends,
 escapes as `expect uart`'s), `expect usbjtag "TEXT"` (the host got
 exactly TEXT). The report line is `USB_DEVICE tx "…" (N bytes[, the
-first 65536 kept][, N written and not flushed]), rx N bytes`. `cms_console_bytes` gives the
+first 65536 kept][, N written and not flushed|taken by the host][, N
+lost: the host's port closed or the part asleep]), rx N bytes`. `cms_console_bytes` gives the
 host's bytes with their times to whatever decodes a deferred log from the
 console (the monitor's half is a later task's).
+
+### 8.1 The host across a sleep that resets
+
+With the parameters `attach` and `open` (microseconds; the C3's
+manifest gives 110 000 and 300 000, the C6's none, which keeps the host
+that is always there), the host is modelled across a deep sleep
+(§15): the port is in the digital domain, so when core 0 powers down
+(the block's `power` hook) the device leaves the bus, and when it powers
+up again the host sends its first SOF `attach` later (USB 2.0
+§7.1.7.3 and §7.1.7.5: a 100 ms debounce, a reset of at least 10 ms) and
+has its port open `open` after that (enumeration, the driver, a monitor
+reopening the port: a stand-in for a host's time, not a measurement). At
+power-on the host is there from time 0. While the host is on the bus it
+sends an SOF every millisecond: FRAM_NUM (0x24) counts them (11 bits)
+and INT_RAW's `sof_int_raw` (bit 1) is set when a frame has begun since
+INT_CLR last cleared it (read; its interrupt is not raised). A packet
+flushed while the device is off the bus stays in the FIFO
+(`serial_in_ep_data_free` 0, so a writer waits or drops) until the host
+comes, which takes it with its first IN token; a packet the host takes
+before its port is open is lost, and so is what the FIFO holds when the
+part powers down again. Both are counted in the report's `lost`. A
+program waits for the host with hal.usbjtag's `wait_host` and for its
+record to be taken with `wait_sent` (docs/power.md §2.1);
+`test/power/sim_nohost.mt` is one that does not.
 
 ## 9. Register files (`espregs`)
 
@@ -563,7 +588,17 @@ the boot address with every register 0, as at power-on. The VCD's
 `sleep     core 0 powered down by RTC_CNTL at C (T), woken by the RTC
 timer at C (T)` (at most CMS_MAX_FAULTS, then `sleep     N more`). A core
 that is off is no core that runs: the others go on, and time runs to the
-next event of a model, which is what wakes it.
+next event of a model, which is what wakes it. Core 0's power-down and
+power-up are told to every block with a `power` hook (the
+USB-Serial-JTAG's host, §8.1).
+
+**A light sleep** (`cms_core_gate(s, core, by)`, `CS_GATED`): the core's
+clock stops after the instruction that asked for it (the store
+completes), and everything is kept: registers, RAM, blocks. It counts as
+asleep (the VCD's `sleepN` high), no interrupt wakes it, and only its
+model's `cms_core_ungate` starts it again at the next instruction. The
+report's line is `sleep     core 0 clock stopped (a light sleep) by
+RTC_CNTL at C (T), woken by the RTC timer at C (T)`.
 
 ### 15.1 The C3's RTC_CNTL (`esprtc`)
 
@@ -572,19 +607,47 @@ reset of §9 (`reset`, `reset_mask`: OPTIONS0's `sw_sys_rst`); the RTC
 main timer, the count of RC_SLOW (`hz`, 136 000) since power-on, latched
 into TIME_LOW0/TIME_HIGH0 by TIME_UPDATE's bit 31; the alarm SLP_TIMER0
 and SLP_TIMER1's low 16 bits, armed by SLP_TIMER1's `main_timer_alarm_en`
-(bit 16); RESET_STATE's `reset_cause_procpu` (1 at power-on, 3 after a
-software reset, 5 after a deep sleep's wake); SLP_WAKEUP_CAUSE (the
-wake's bit). STATE0's `sleep_en` (bit 31) with DIG_PWC's `dg_wrap_pd_en`
-(bit 31) is a deep sleep: the wake enables of WAKEUP_STATE's `wakeup_ena`
-(bits 15..31) are taken, core 0 powers down, and the RTC timer (enable
-bit 3) wakes it at the alarm. Errors (simulator errors, which end the
-run): `sleep_en without dg_wrap_pd_en, a light sleep, which the model does
-not have`; `a deep sleep with no wake source enabled`; `a deep sleep that
-the RTC timer wakes, and its alarm is not ahead`. Not modelled: the
-GPIO wake (bit 2 is taken and nothing raises it), the light sleep, the
-RTC watchdog. The block is `kept`; it is not reset by the digital
-system's reset either (its timer and registers go on; the cause becomes
-3). Its report: `RTC_CNTL  N deep sleeps, the RTC timer at C counts`.
+(bit 16), which sets INT_RAW's `main_timer_int_raw` (bit 10) when the
+count reaches it; RESET_STATE's `reset_cause_procpu` (1 at power-on, 3
+after a software reset, 5 after a deep sleep's wake); SLP_WAKEUP_CAUSE
+(the wake's bit); INT_RAW (0x44: `slp_wakeup` bit 0, `slp_reject` bit 1,
+`main_timer` bit 10), INT_ST (under INT_ENA; no interrupt line), INT_CLR
+(0x4C) clearing them; SLP_REJECT_CAUSE (0xF0). At power-on the registers
+take the SVD's reset values (`rtc_resets` in `src/sim_esp_lp.c`:
+OPTIONS0 0x1C00A000, TIMER1, TIMER5, ANA_CONF, RESET_STATE, WAKEUP_STATE
+0x00060000, CLK_CONF, SLOW_CLK_CONF, SDIO_CONF, BIAS_CONF, DIG_PWC
+0x00555010, DIG_ISO 0xAA805080), which the second-stage bootloader
+leaves as they are (docs/power.md §2.1).
+
+STATE0's `sleep_en` (bit 31) takes WAKEUP_STATE's `wakeup_ena` (bits
+15..31) and sleeps:
+
+- a **deep sleep** when DIG_PWC's `dg_wrap_pd_en` (bit 31) is set and
+  its `dg_wrap_force_pu` (bit 20) clear (the force holds the digital
+  domain up, `rtc_cntl_reg.h`; ESP-IDF's `rtc_init` clears it): core 0
+  powers down, and the RTC timer (enable bit 3) wakes it at the alarm
+  through a reset, cause 5;
+- else a **light sleep**: the digital domain stays powered, core 0's
+  clock stops, and at the RTC timer's alarm it goes on after the store
+  with INT_RAW's `slp_wakeup` and SLP_WAKEUP_CAUSE set: no reset. This
+  is what task 59's first sleep entry did on a board, with
+  `dg_wrap_force_pu` at its reset value (`test/power/sim_light.mt`);
+- **rejected** when SLP_REJECT_CONF enables a rejection for the kind
+  (`deep_slp_reject_en` bit 31, `light_slp_reject_en` bit 30) and a
+  source of its `sleep_reject_ena` (bits 12..29) is already asking (the
+  RTC timer: its alarm past, `main_timer_int_raw` not cleared): INT_RAW's
+  `slp_reject` and SLP_REJECT_CAUSE set, no sleep.
+
+Errors (simulator errors, which end the run): `a deep|light sleep with
+no wake source enabled`; `a deep|light sleep that the RTC timer wakes,
+and its alarm is not ahead` (the part would sleep until a reset). Not
+modelled: the GPIO wake (bit 2 is taken and nothing raises it), the
+light sleep's clock and power settings (the core simply stops), the RTC
+watchdog, the analog I2C bus's sleep voltages. The block is `kept`; it
+is not reset by the digital system's reset either (its timer and
+registers go on; the cause becomes 3). Its report: `RTC_CNTL  [N deep
+sleeps,] [N light sleeps (the digital domain held up),] [N rejected,]
+the RTC timer at C counts`.
 
 ### 15.2 The C6's PMU (`c6pmu`) and LP_CLKRST (`lpclkrst`)
 
@@ -651,7 +714,9 @@ model's 32 bytes, the LP controller's 16 not enforced.
 `test/esp/lp/` (docs/cores.md §11) and `test/power/`,
 `test/hw/esp32c3/wake/` (docs/power.md §7): the C3's ten deep sleeps
 and wakes by the RTC timer, `rtc_sram` kept and everything else forgotten,
-the cycle counter stopped; the C6's beacon (the LP core started by the
+the cycle counter stopped, the console's host back after each wake; the
+light sleep of a domain held up (`sim_light.mt`), a rejection
+(`sim_reject.mt`), records lost to a host not yet back (`sim_nohost.mt`); the C6's beacon (the LP core started by the
 PMU, the LP timer's ticks, the SHT40 on the LP I2C, the HP core's sleeps
 and the LP core's requests, `lp_sram` kept), and an LP pin in the VCD.
 

@@ -349,6 +349,42 @@ none (a pseudo-terminal) is left alone. `MOTE_ESP_LINES=FILE` appends
 each state the lines are set to as a line `dtr=D rts=R` to FILE: the
 side channel through which the suite's fake board sees them.
 
+**Out, after a BOOT-button entry** (`reset_into_app`). On the
+USB-Serial-JTAG, RTS is a core reset, which does not sample the
+strapping pins again (esptool v5.6.0's `docs/en/esptool/advanced-options.rst`:
+"a chip that entered download mode manually may remain there"). A C3
+plugged in with its BOOT button held (GPIO9 low) therefore stayed in
+download mode after `HardReset`, its application not started, until it
+was plugged in again (seen on a SuperMini, 2026-11-18). So on the
+USB-Serial-JTAG (§8.4's step 3 saw `UARTDEV_BUF_NO` 3), before the reset,
+READ_REG `GPIO_STRAP` (the chip's `strap_reg`: 0x60004038 on the C3,
+ESP-IDF's `gpio_reg.h`): when its SPI-boot bit (`strap_boot`, bit 3,
+GPIO9: ESP-IDF's `boot_mode.h` `IS_1XXX`) is 0, the chip was strapped
+into download mode and is reset by the RTC watchdog instead, as esptool's
+`ESP32C3ROM.watchdog_reset` (`esptool/targets/esp32c3.py`) writes it:
+
+    WRITE_REG RTC_CNTL_WDTWPROTECT 0x600080A8 = 0x50D83AA1   (the key)
+    WRITE_REG RTC_CNTL_WDTCONFIG1  0x60008094 = 2000         (the timeout, slow-clock cycles)
+    WRITE_REG RTC_CNTL_WDTCONFIG0  0x60008090 = 0xD0000102   (wdt_en, stage 0 action 5, bit 8, width 2)
+    WRITE_REG RTC_CNTL_WDTWPROTECT 0x600080A8 = 0            (the lock; its answer may not come)
+    then 500 ms
+
+a system reset, which samples the straps again (the button is released
+by then) and boots the application; the line states do not move. The
+choice follows esptool's own for a chip on its USB port
+(`ESP32S3ROM.hard_reset`: the watchdog when the strap says download mode,
+RTS otherwise); esptool leaves the C3 to `--after watchdog-reset`, which
+`mote flash` does not need, since it reads the strap itself. A refused
+or unanswered READ_REG (Secure Download Mode, where esptool also falls
+back) or a refused write leaves the RTS reset. The C6 has no
+`strap_reg`: esptool's `ESP32C6ROM.watchdog_reset` falls back to RTS
+("the USB-Serial/JTAG controller can cause the port to disappear"), so a
+strapped C6 stays in download mode, as with esptool. None of these
+addresses is in an eFuse window (§14.5). The log's last line names the
+reset: `reset into the application (RTS)` or `(the RTC watchdog: GPIO_STRAP
+0x0004 says the chip was strapped into download mode, which an RTS reset
+keeps)`. `mote fuse --read` ends the same way (§14.3).
+
 ### 8.4 The sequence
 
 1. Open the port at 115200 baud (`serial_open`; USB CDC ignores the
@@ -426,15 +462,25 @@ goes and comes back, across the reset, which the monitor waits for.
   line states (`MOTE_ESP_LINES`): download mode only after §8.3's
   sequence, the application after the reset pulse, when it sends a
   capture of a deferred log; it can be another chip, drop a frame, call
-  a checksum wrong, stall, or have a bit that will not program.
+  a checksum wrong, stall, or have a bit that will not program. With
+  `--strapped` it was plugged in with BOOT held: `GPIO_STRAP` (C3 only)
+  reads 0x0004, the RTS reset is a core reset that keeps download mode,
+  and the RTC watchdog, armed by CONFIG0's `wdt_en` with the key in place
+  and a CONFIG1 timeout, resets the system 15 ms later into the
+  application (the straps sampled again); its report then gives the
+  strap reads and the watchdog's CONFIG1 and CONFIG0.
 - `test/esp.sh`: the dumps and plans against `test/esp/expected/`
   (`UPDATE=1` rewrites them); the blob's refusals; a three-image flash
   read back out of the fake's flash byte for byte; the wrong chip refused
   by name; a dropped frame and a wrong checksum survived, a stall and a
   ROM that never answers timed out, a stuck bit caught by the MD5;
   `--monitor` printing a decoded line from the fake board; the line
-  states against esptool's sequence; `test/hw/esp32c3/blink.sh
-  --dry-run`.
+  states against esptool's sequence; after a BOOT-button entry
+  (`--strapped`, §8.3) the watchdog's exact writes, the application
+  running and no line moved after the flash (`flash_strapped.txt`,
+  `flash_strapped_report.txt`), `mote fuse --read` reset the same way,
+  and a strapped C6 reset by RTS and left in download mode;
+  `test/hw/esp32c3/blink.sh --dry-run`.
 - `test/esp/esptool.sh`: the same images through `esptool.py image_info`
   when esptool is installed (its checksum and validation hash must read
   valid); skipped with a reason otherwise. Not in the suite.

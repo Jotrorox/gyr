@@ -670,6 +670,21 @@ pub fn rtc_alarm(d: Duration) {
     LP_TIMER_TAR0_HIGH = (at >> 32) as u32 & 0xFFFF | 1 << 31
 }
 
+// The timer wake one `period` after the last alarm (hal.power's
+// wake_every): target 0's registers are the LP timer's, which a deep
+// sleep's reset of the HP system leaves as they were; when that alarm is
+// not at least a millisecond ahead (a cold boot, or a period missed), one
+// period from now.
+pub fn rtc_alarm_every(period: Duration) {
+    let step = period / 1.us() * LP_SLOW_HZ / 1_000_000
+    let now = lp_count()
+    var at = (LP_TIMER_TAR0_HIGH.main_timer_tar_high0 as u64) << 32 | LP_TIMER_TAR0_LOW as u64
+    at = at + step
+    if at <= now + LP_SLOW_HZ / 1000 { at = now + step }
+    LP_TIMER_TAR0_LOW = at as u32
+    LP_TIMER_TAR0_HIGH = (at >> 32) as u32 & 0xFFFF | 1 << 31
+}
+
 // Deep sleep (ESP-IDF's pmu_sleep_start, as far as a deep sleep needs it):
 // the wake enables of wake_on, no rejection, then sleep_req. The HP
 // system's power domains are left as the PMU's reset has them (the model

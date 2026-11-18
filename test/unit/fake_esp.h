@@ -34,6 +34,7 @@ struct fake_esp {
 	uint32_t uartdev_addr;        /* reads 3: the USB-Serial-JTAG */
 	uint32_t wdt_wprotect_addr, wdt_config0_addr, swd_wprotect_addr, swd_conf_addr;
 	uint32_t swd_key, swd_auto_feed;
+	uint32_t wdt_config1_addr, strap_addr;   /* strap_addr 0: not modelled (the C6) */
 	/* faults */
 	int drop_data;                /* the Nth FLASH_DATA (from 1) is not answered, once */
 	int bad_data;                 /* the Nth FLASH_DATA is answered "invalid CRC", once */
@@ -44,13 +45,22 @@ struct fake_esp {
 	/* state */
 	int mode;                     /* FAKE_* */
 	int boot_latch, dtr, rts;
+	/* GPIO_STRAP as the last system reset latched it: bit 3 is GPIO9, 1
+	 * for SPI boot, 0 when the BOOT button held it low (ESP-IDF's
+	 * boot_mode.h); an RTS reset is a core reset and keeps it (esptool's
+	 * advanced-options page), the RTC watchdog's system reset samples the
+	 * pins again, the button released by then */
+	uint32_t strap;
+	uint32_t wdt_config1;
+	int wdt_armed;                /* CONFIG0 enabled the watchdog: a system reset follows */
+	uint32_t armed_config0, armed_config1;
 	int attached;
 	uint32_t params_size;
 	int begun;
 	uint32_t off, size, blocks, bsize;
 	uint32_t wdt_wprotect, wdt_config0, swd_wprotect, swd_conf;
 	/* what happened */
-	int ncmd, ndata, nsync, nend, nmd5, nresets;
+	int ncmd, ndata, nsync, nend, nmd5, nresets, nwdt, nstrap_reads;
 	int wdt_off_at_begin, swd_fed_at_begin, size_at_begin; /* at the first FLASH_BEGIN */
 	uint32_t hi;                  /* one past the highest byte written */
 	/* the eFuse (docs/esp.md §14.5): its read registers, served from a
@@ -71,6 +81,7 @@ static void fake_esp_init(struct fake_esp *f, int c6)
 	f->has_security_info = 1;
 	f->mode = FAKE_DOWNLOAD;
 	f->wdt_config0 = 0x80000000u;   /* the RTC watchdog runs */
+	f->strap = 0x0C;                /* GPIO8 and GPIO9 high: SPI boot */
 	f->efuse_base = c6 ? 0x600B0800u : 0x60008800u;   /* the TRMs' DR_REG_EFUSE_BASE */
 	if (c6) {
 		f->magic = 0x2CE0806F;
@@ -82,6 +93,7 @@ static void fake_esp_init(struct fake_esp *f, int c6)
 		f->swd_conf_addr = 0x600B1C1C;
 		f->swd_key = 0x50D83AA1;
 		f->swd_auto_feed = 1u << 18;
+		f->wdt_config1_addr = 0x600B1C04;
 	} else {
 		f->magic = 0x1B31506F;      /* an ESP32-C3 of revision 3 */
 		f->chip_id = 5;
@@ -92,7 +104,36 @@ static void fake_esp_init(struct fake_esp *f, int c6)
 		f->swd_conf_addr = 0x600080AC;
 		f->swd_key = 0x8F1D312A;
 		f->swd_auto_feed = 1u << 31;
+		f->wdt_config1_addr = 0x60008094;
+		f->strap_addr = 0x60004038;     /* the C3's TRM: GPIO_STRAP_REG */
 	}
+}
+
+/* The board was plugged in with its BOOT button held: GPIO9 latched low,
+ * the ROM in download mode from the start. */
+static void fake_esp_strapped(struct fake_esp *f)
+{
+	f->strap = 0x04;
+	f->mode = FAKE_DOWNLOAD;
+}
+
+/* The RTC watchdog's reset, once armed: a system reset, which samples the
+ * strapping pins again (the button released: SPI boot) and boots the
+ * application; the watchdog runs again after it. */
+static void fake_esp_wdt_fire(struct fake_esp *f)
+{
+	if (!f->wdt_armed)
+		return;
+	f->wdt_armed = 0;
+	f->strap = 0x0C;
+	f->mode = FAKE_APP;
+	f->boot_latch = 0;
+	f->attached = f->begun = 0;
+	f->wdt_config0 = 0x80000000u;
+	f->wdt_config1 = 0;
+	f->swd_conf = 0;
+	f->nresets++;
+	f->nwdt++;
 }
 
 /* A dump of mote fuse's format (docs/esp.md §14.3) into the eFuse's read
@@ -187,7 +228,8 @@ static void fake_esp_lines(struct fake_esp *f, int dtr, int rts)
 	if (rts && !dtr) {
 		f->mode = FAKE_RESET;
 	} else if (was_reset) {
-		f->mode = f->boot_latch ? FAKE_DOWNLOAD : FAKE_APP;
+		/* a core reset: the straps as latched, download mode while GPIO9 was low */
+		f->mode = f->boot_latch || !(f->strap & 0x08) ? FAKE_DOWNLOAD : FAKE_APP;
 		f->boot_latch = 0;
 		f->attached = f->begun = 0;
 		f->wdt_config0 = 0x80000000u;
@@ -241,6 +283,10 @@ static size_t fake_esp_command(struct fake_esp *f, const uint8_t *p, size_t n, u
 			v = f->swd_conf;
 		else if (a == f->wdt_config0_addr)
 			v = f->wdt_config0;
+		else if (f->strap_addr && a == f->strap_addr) {
+			v = f->strap;
+			f->nstrap_reads++;
+		}
 		return fake_respond(out, op, v, NULL, 0, 0, 0);
 	}
 	case 0x09: {   /* WRITE_REG: address, value, mask, delay */
@@ -255,8 +301,16 @@ static size_t fake_esp_command(struct fake_esp *f, const uint8_t *p, size_t n, u
 			f->wdt_wprotect = v;
 		else if (a == f->swd_wprotect_addr)
 			f->swd_wprotect = v;
-		else if (a == f->wdt_config0_addr && f->wdt_wprotect == FAKE_KEY_WDT)
+		else if (a == f->wdt_config1_addr && f->wdt_wprotect == FAKE_KEY_WDT)
+			f->wdt_config1 = v;
+		else if (a == f->wdt_config0_addr && f->wdt_wprotect == FAKE_KEY_WDT) {
 			f->wdt_config0 = v;   /* only with the key in place */
+			if ((v & 1u << 31) && f->wdt_config1) {   /* wdt_en with a timeout: armed */
+				f->wdt_armed = 1;
+				f->armed_config0 = v;
+				f->armed_config1 = f->wdt_config1;
+			}
+		}
 		else if (a == f->swd_conf_addr && f->swd_wprotect == f->swd_key)
 			f->swd_conf = v;
 		return fake_respond(out, op, 0, NULL, 0, 0, 0);

@@ -1066,6 +1066,8 @@ static const char *sleep_name(const struct cm_core *c)
 {
 	if (c->state == CS_OFF)
 		return "powered down";
+	if (c->state == CS_GATED)
+		return "light sleep";
 	if (c->rv)
 		return "wfi";
 	return c->state == CS_WFI ? ((c->scr & 4) ? "wfi, deep" : "wfi")
@@ -1187,8 +1189,9 @@ void cms_report(struct cms *s, FILE *out)
 	}
 	for (uint32_t k = 0; k < s->ndeeps && k < CMS_MAX_FAULTS; k++) {   /* docs/sim_esp.md §15 */
 		fmt_time(s, s->deeps[k].t0, a, sizeof a);
-		fprintf(out, "sleep     core %u powered down by %s at %" PRIu64 " (%s)", s->deeps[k].core,
-			s->deeps[k].by, s->deeps[k].t0, a);
+		fprintf(out, "sleep     core %u %s by %s at %" PRIu64 " (%s)", s->deeps[k].core,
+			s->deeps[k].light ? "clock stopped (a light sleep)" : "powered down", s->deeps[k].by,
+			s->deeps[k].t0, a);
 		if (s->deeps[k].t1) {
 			fmt_time(s, s->deeps[k].t1, a, sizeof a);
 			fprintf(out, ", woken by %s at %" PRIu64 " (%s)", s->deeps[k].woke, s->deeps[k].t1, a);

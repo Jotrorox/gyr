@@ -1,5 +1,5 @@
 stop      until (asleep, wfi)
-time      336000000 cycles (2.100 s), 31648 executed, 335966436 asleep (2.099 s)
+time      336000000 cycles (2.100 s), 29888 executed, 335968195 asleep (2.099 s)
 stack     core 0: 144 bytes (lowest sp 0x3fcde670)
 trap      core 0: 11 taken, nested 1 deep
 uart GPIO21 "hello\n" (6 bytes at 115200 baud)
@@ -8,19 +8,19 @@ GPIO      out 0x00000500, enable 0x00000500, in 0x003fffff
 SYSTIMER  unit 0 at 33600000, 4 alarms
 SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
 profile     calls       min       max  function
-               1        41        41  0x42000946 hal.devices.esp32c3.clock_init
-               2        92        92  0x420009ce hal.gpio.output
-               3        25        30  0x42000a54 hal.gpio.matrix
-               9        47        47  0x42000aa0 exec.event.due
-               4        26        26  0x42000ace exec.event.remove
-               5      1430      1430  0x42000b92 exec.event.alarm
-              35        24        24  0x42000c5c hal.devices.esp32c3.systimer_ticks
-              14        13        26  0x42000ca8 exec.event.fire
-               3        19        19  0x42000cf0 exec.event.ready
-               5      1271      1271  0x42000d76 __ovf_umul64
-              11        83       167  0x42000e00 __irq
-               5        13        13  0x42000e86 __mul64
-               5      1223      1223  0x42000e9c __udiv64
+               1        41        41  0x420008aa hal.devices.esp32c3.clock_init
+               2        92        92  0x42000922 hal.gpio.output
+               3        25        30  0x420009a8 hal.gpio.matrix
+               9        47        47  0x420009f0 exec.event.due
+               4        24        24  0x42000a1c exec.event.remove
+               5      1430      1430  0x42000ac0 exec.event.alarm
+              35        24        24  0x42000b86 hal.devices.esp32c3.systimer_ticks
+              14        13        23  0x42000bcc exec.event.fire
+               3        17        17  0x42000c06 exec.event.ready
+               5      1271      1271  0x42000c82 __ovf_umul64
+              11        82       161  0x42000d00 __irq
+               5        13        13  0x42000d86 __mul64
+               5      1223      1223  0x42000d9c __udiv64
 expect    3 met
 bound     stack 208 bytes (mote stack)
 timing    3 exact as computed, 0 differ; 9 data-dependent within their range, 0 outside

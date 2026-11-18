@@ -1,4 +1,4 @@
-stop      error at 0x42000094 (core 0)
+stop      error at 0x4200008c (core 0)
 time      1239 cycles (7.743 us), 1239 executed, 0 asleep (0.000 us)
 core 1    held
 stack     core 0: 32 bytes (lowest sp 0x4087e5f0)
@@ -6,6 +6,6 @@ sleep     core 0 powered down by PMU at 1239 (7.743 us)
 GPIO      out 0x00000000, enable 0x00000000, in 0x00000000
 PMU       1 sleep of the HP core, the LP core started 0 times, 0 requests from it
 --- stderr
-mote: error: at 0x42000094 (core 0, cycle 1239): PMU: a sleep with no wake source enabled (SLP_WAKEUP_CNTL2 0): the part would sleep until it is reset
+mote: error: at 0x4200008c (core 0, cycle 1239): PMU: a sleep with no wake source enabled (SLP_WAKEUP_CNTL2 0): the part would sleep until it is reset
 1 error generated.
 --- exit 1

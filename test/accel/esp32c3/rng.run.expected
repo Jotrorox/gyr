@@ -1,5 +1,5 @@
 stop      until
-time      800002 cycles (5.000 ms), 799126 executed, 0 asleep (0.000 us)
+time      800001 cycles (5.000 ms), 799125 executed, 0 asleep (0.000 us)
 stack     core 0: 0 bytes
 uart GPIO21 "\xb8\xd7\x1d\xc6\xb0\xf0\xed" (7 bytes at 115200 baud)
 UART0     tx "\xb8\xd7\x1d\xc6\xb0\xf0\xed" (7 bytes), rx 0 bytes

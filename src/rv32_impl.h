@@ -97,6 +97,13 @@ struct rv32 {
 	uint32_t pmp_entries;
 	uint32_t guard_save;
 	uint8_t bound;
+	/* gp holds the statics' base (docs/rv32.md §5): set by every startup and
+	 * core entry, never written by Mote code; an address within 2 KiB of it
+	 * is gp and a 12-bit offset. t3 is then the code generator's fifth
+	 * scratch register in gp's place (rv32_sel.c's XG). gp_live: function
+	 * code is being generated (rv_li may use gp) */
+	uint8_t gpbase, gp_live;
+	uint32_t gp;
 };
 
 /* ---- emission (rv32.c) ---------------------------------------------------------- */

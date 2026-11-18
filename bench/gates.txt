@@ -16,11 +16,11 @@ two_cores 4096  test/rp2350/two_cores
 # The RISC-V lines (Phase 3 task 50, docs/hw.md §17): the same programs on
 # the RP2350's Hazard3 cores (--target rp2350-riscv), the concept's RP2350
 # column met by a second ISA on the same silicon; test/rp2350_riscv/run.sh
-# and test/hw/pico.sh rp2350-riscv enforce them. rv_echo does not meet the
-# concept's 900 bytes yet: its line is its size, which only tightens until
-# it does (bench/sizes.md says why it is larger).
+# and test/hw/pico.sh rp2350-riscv enforce them. rv_echo met the concept's
+# 900 bytes after the backend's size work (docs/hw.md §17): its line is its
+# size, which only tightens.
 rv_blink 400    test/hw/rp2350-riscv/blink
-rv_echo  1004   test/hw/echo
+rv_echo  824    test/hw/echo
 rv_three 3072   test/exec/full/three/three.mt
 rv_gate  4096   std/drivers/ws2812/examples/two_cores.mt
 
@@ -33,4 +33,4 @@ rv_gate  4096   std/drivers/ws2812/examples/two_cores.mt
 # docs/beacon.md §3 says where the bytes are and what would close the
 # gap), so its line is its size, which only tightens until it does.
 # test/hw/esp32c3/beacon.sh enforces it.
-c3_beacon 12666 test/hw/esp32c3/beacon
+c3_beacon 12410 test/hw/esp32c3/beacon

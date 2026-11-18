@@ -1,11 +1,11 @@
 stop      until (asleep, wfi)
-time      16000000000 cycles (100.000 s), 8347823 executed, 1591407254 asleep (9.946 s), 14399996058 off (89.999 s)
+time      16000000000 cycles (100.000 s), 8206822 executed, 1591547889 asleep (9.947 s), 14399996420 off (89.999 s)
 maskrom   esp32c3_rev3_rom.elf: 32 sections, 393802 bytes; 0 calls into it, 0 instructions executed there
 stack     core 0: 352 bytes (lowest sp 0x3fcde5a0)
 trap      core 0: 9996 taken, nested 1 deep
-sleep     core 0 powered down by RTC_CNTL at 481572254 (3.009 s), woken by the RTC timer at 5281570589 (33.009 s)
-sleep     core 0 powered down by RTC_CNTL at 5763136432 (36.019 s), woken by the RTC timer at 10563135295 (66.019 s)
-sleep     core 0 powered down by RTC_CNTL at 11044701140 (69.029 s), woken by the RTC timer at 15844700000 (99.029 s)
+sleep     core 0 powered down by RTC_CNTL at 481571903 (3.009 s), woken by the RTC timer at 5281570589 (33.009 s)
+sleep     core 0 powered down by RTC_CNTL at 5763136428 (36.019 s), woken by the RTC timer at 10563135295 (66.019 s)
+sleep     core 0 powered down by RTC_CNTL at 11044701133 (69.029 s), woken by the RTC timer at 15844700000 (99.029 s)
 i2c       SDA GPIO6, SCL GPIO7: 303 transactions, 295 not acknowledged; SCL at most 100.0 kHz (high 5.000 us, low 5.000 us at least)
 sht40     0x44: 4 measurements, 4 read out, 295 headers not acknowledged
 GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
@@ -15,8 +15,8 @@ SYSTIMER  unit 0 at 495529886, 9996 alarms
 USB_DEVICE tx "\x01\x01\x0b\x80\x15\x07c3-desk\x02r\x00\x02\x01\x0b\x80\x15\x07c3-desk\x02\xe6\x00\x02\x02\x0b\xc0\x15\x07c3-desk\x02\x88\x00\x02\x03\x0b\xc0\x15\x07c3-desk\x02\x1c\x00" (64 bytes), rx 0 bytes
 SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
 expect    1 met
-log       0.010044 frame 13 bytes: 00 00 80 15 07 63 33 2d 64 65 73 6b 00
-log       33.019790 frame 13 bytes: 01 00 80 15 07 63 33 2d 64 65 73 6b 00
+log       0.010038 frame 13 bytes: 00 00 80 15 07 63 33 2d 64 65 73 6b 00
+log       33.019789 frame 13 bytes: 01 00 80 15 07 63 33 2d 64 65 73 6b 00
 log       66.029568 frame 13 bytes: 02 00 c0 15 07 63 33 2d 64 65 73 6b 00
 log       99.039347 frame 13 bytes: 03 00 c0 15 07 63 33 2d 64 65 73 6b 00
 --- exit 0

@@ -1,22 +1,22 @@
 # simulator output, not a board log: mote sim sim.mt, 600.000000 s simulated; the USB-Serial-JTAG console decoded as mote flash --monitor --frames does, times are the simulator's (docs/sim.md §9.7)
 # sleep current: not measured (simulator output: a board's is measured by hand, beacon.sh -c)
-0.010044 frame 13 bytes: 00 00 80 15 07 63 33 2d 64 65 73 6b 00
-33.019790 frame 13 bytes: 01 00 80 15 07 63 33 2d 64 65 73 6b 00
+0.010038 frame 13 bytes: 00 00 80 15 07 63 33 2d 64 65 73 6b 00
+33.019789 frame 13 bytes: 01 00 80 15 07 63 33 2d 64 65 73 6b 00
 66.029568 frame 13 bytes: 02 00 c0 15 07 63 33 2d 64 65 73 6b 00
 99.039347 frame 13 bytes: 03 00 c0 15 07 63 33 2d 64 65 73 6b 00
 132.049127 frame 13 bytes: 04 00 00 16 07 63 33 2d 64 65 73 6b 00
 165.058906 frame 13 bytes: 05 00 00 16 07 63 33 2d 64 65 73 6b 00
-198.068686 frame 13 bytes: 06 00 40 16 07 63 33 2d 64 65 73 6b 00
+198.068685 frame 13 bytes: 06 00 40 16 07 63 33 2d 64 65 73 6b 00
 231.078465 frame 13 bytes: 07 00 40 16 07 63 33 2d 64 65 73 6b 00
 264.088244 frame 13 bytes: 08 00 80 16 07 63 33 2d 64 65 73 6b 00
 297.098024 frame 13 bytes: 09 00 80 16 07 63 33 2d 64 65 73 6b 00
 330.107803 frame 13 bytes: 0a 00 bf 16 07 63 33 2d 64 65 73 6b 00
-363.117583 frame 13 bytes: 0b 00 00 17 07 63 33 2d 64 65 73 6b 00
+363.117582 frame 13 bytes: 0b 00 00 17 07 63 33 2d 64 65 73 6b 00
 396.127362 frame 13 bytes: 0c 00 00 17 07 63 33 2d 64 65 73 6b 00
 429.137141 frame 13 bytes: 0d 00 40 17 07 63 33 2d 64 65 73 6b 00
 462.146921 frame 13 bytes: 0e 00 40 17 07 63 33 2d 64 65 73 6b 00
 495.156700 frame 13 bytes: 0f 00 80 17 07 63 33 2d 64 65 73 6b 00
 528.166480 frame 13 bytes: 10 00 80 17 07 63 33 2d 64 65 73 6b 00
 561.176259 frame 13 bytes: 11 00 c0 17 07 63 33 2d 64 65 73 6b 00
-594.186039 frame 13 bytes: 12 00 c0 17 07 63 33 2d 64 65 73 6b 00
+594.186038 frame 13 bytes: 12 00 c0 17 07 63 33 2d 64 65 73 6b 00
 # 19 frames, 0 bytes dropped; end of the run

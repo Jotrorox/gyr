@@ -1,16 +1,16 @@
-stop      break at 0x10000048
-time      275141 cycles (2.201 ms), 133898 executed, 0 asleep (0.000 us)
+stop      break at 0x1000004c
+time      275992 cycles (2.207 ms), 133874 executed, 0 asleep (0.000 us)
 stack     core 0: 80 bytes (lowest sp 0x20041fb0)
 trap      core 0: 20 taken, nested 1 deep
 clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
-timer     1004 us counted, 20 alarms fired
+timer     1003 us counted, 20 alarms fired
 profile     calls       min       max  function
-               1    122055    122055  0x10000050 main
-               1      5456      5456  0x10000114 hal.devices.rv32full.clock_init
-            4881        14        14  0x100001fc wide
-              20         3         3  0x10000220 bump
-            4881         3         3  0x10000228 leaf
-              20        58        58  0x10000230 __irq
+               1    121975    121975  0x10000054 main
+               1      5316      5316  0x10000108 hal.devices.rv32full.clock_init
+            5302        14        14  0x100001e8 wide
+              20         3         3  0x1000020c bump
+            5302         3         3  0x10000214 leaf
+              20        56       104  0x1000021c __irq
 expect    1 met
 bound     stack 80 bytes (mote stack)
 timing    0 exact as computed, 0 differ; 6 data-dependent within their range, 0 outside

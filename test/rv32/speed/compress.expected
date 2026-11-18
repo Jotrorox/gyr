@@ -1,74 +1,74 @@
 10000000 <__reset>:
-; loop 0x1000001c..0x10000030: 4 trips
+; loop 0x10000020..0x10000034: 4 trips
 10000000: 200422b7     	lui	t0, 0x20042
 10000004: ff028293     	addi	t0, t0, -0x10
 10000008: 00028113     	addi	sp, t0, 0x0
-1000000c: 00000297     	auipc	t0, 0x0
-10000010: 20028293     	addi	t0, t0, 0x200
-10000014: 29d01313     	bseti	t1, zero, 0x1d
-10000018: 01030393     	addi	t2, t1, 0x10
-1000001c: 0002a503     	lw	a0, 0x0(t0)
-10000020: 00428293     	addi	t0, t0, 0x4
-10000024: 00a32023     	sw	a0, 0x0(t1)
-10000028: 00430313     	addi	t1, t1, 0x4
-1000002c: fe7368e3     	bltu	t1, t2, 0x1000001c
-10000030: 20000337     	lui	t1, 0x20000
-10000034: 01030313     	addi	t1, t1, 0x10
-10000038: 00032023     	sw	zero, 0x0(t1)
-1000003c: 094000ef     	jal	ra, 0x100000d0
-10000040: 010000ef     	jal	ra, 0x10000050
-10000044: 30047073     	csrrci	zero, mstatus, 0x8
-10000048: 00100073     	ebreak
-1000004c: ffdff06f     	jal	zero, 0x10000048
+1000000c: 29d01193     	bseti	gp, zero, 0x1d
+10000010: 00000297     	auipc	t0, 0x0
+10000014: 1f428293     	addi	t0, t0, 0x1f4
+10000018: 29d01313     	bseti	t1, zero, 0x1d
+1000001c: 01030393     	addi	t2, t1, 0x10
+10000020: 0002a503     	lw	a0, 0x0(t0)
+10000024: 00428293     	addi	t0, t0, 0x4
+10000028: 00a32023     	sw	a0, 0x0(t1)
+1000002c: 00430313     	addi	t1, t1, 0x4
+10000030: fe7368e3     	bltu	t1, t2, 0x10000020
+10000034: 20000337     	lui	t1, 0x20000
+10000038: 01030313     	addi	t1, t1, 0x10
+1000003c: 00032023     	sw	zero, 0x0(t1)
+10000040: 090000ef     	jal	ra, 0x100000d0
+10000044: 010000ef     	jal	ra, 0x10000054
+10000048: 30047073     	csrrci	zero, mstatus, 0x8
+1000004c: 00100073     	ebreak
+10000050: ffdff06f     	jal	zero, 0x1000004c
 
-10000050 <main>:
+10000054 <main>:
 ; frame 0: 0 pushed, 0 locals (0 spilled, 0 outgoing)
-; loop 0x1000005c..0x100000bc (bb1): 16 trips
+; loop 0x10000060..0x100000c0 (bb1): 16 trips
 ; bb0
-10000050: 00100693     	addi	a3, zero, 0x1
-10000054: 00000613     	addi	a2, zero, 0x0
-10000058: 00000593     	addi	a1, zero, 0x0
+10000054: 00100693     	addi	a3, zero, 0x1
+10000058: 00000613     	addi	a2, zero, 0x0
+1000005c: 00000593     	addi	a1, zero, 0x0
 ; bb1
-1000005c: 01000313     	addi	t1, zero, 0x10
-10000060: 0465fe63     	bgeu	a1, t1, 0x100000bc
+10000060: 01000313     	addi	t1, zero, 0x10
+10000064: 0465fe63     	bgeu	a1, t1, 0x100000c0
 ; bb2
-10000064: 00058513     	addi	a0, a1, 0x0
-10000068: 29d01293     	bseti	t0, zero, 0x1d
-1000006c: 00a282b3     	add	t0, t0, a0
-10000070: 00028813     	addi	a6, t0, 0x0
-10000074: 00084803     	lbu	a6, 0x0(a6)
-10000078: 01068233     	add	tp, a3, a6
-1000007c: 01027463     	bgeu	tp, a6, 0x10000084
-10000080: 184000ef     	jal	ra, 0x10000204
-10000084: 00020813     	addi	a6, tp, 0x0
-10000088: 00010337     	lui	t1, 0x10
-1000008c: ff130313     	addi	t1, t1, -0xf
-10000090: 026876b3     	remu	a3, a6, t1
-10000094: 00d60233     	add	tp, a2, a3
-10000098: 00d27463     	bgeu	tp, a3, 0x100000a0
-1000009c: 168000ef     	jal	ra, 0x10000204
-100000a0: 00020513     	addi	a0, tp, 0x0
-100000a4: 00010337     	lui	t1, 0x10
-100000a8: ff130313     	addi	t1, t1, -0xf
-100000ac: 02657633     	remu	a2, a0, t1
-100000b0: 00158593     	addi	a1, a1, 0x1
-100000b4: 0ff5f593     	andi	a1, a1, 0xff
-100000b8: fa5ff06f     	jal	zero, 0x1000005c
+10000068: 00058513     	addi	a0, a1, 0x0
+1000006c: 29d01293     	bseti	t0, zero, 0x1d
+10000070: 00a282b3     	add	t0, t0, a0
+10000074: 00028813     	addi	a6, t0, 0x0
+10000078: 00084803     	lbu	a6, 0x0(a6)
+1000007c: 01068233     	add	tp, a3, a6
+10000080: 01027463     	bgeu	tp, a6, 0x10000088
+10000084: 178000ef     	jal	ra, 0x100001fc
+10000088: 00020813     	addi	a6, tp, 0x0
+1000008c: 00010337     	lui	t1, 0x10
+10000090: ff130313     	addi	t1, t1, -0xf
+10000094: 026876b3     	remu	a3, a6, t1
+10000098: 00d60233     	add	tp, a2, a3
+1000009c: 00d27463     	bgeu	tp, a3, 0x100000a4
+100000a0: 15c000ef     	jal	ra, 0x100001fc
+100000a4: 00020513     	addi	a0, tp, 0x0
+100000a8: 00010337     	lui	t1, 0x10
+100000ac: ff130313     	addi	t1, t1, -0xf
+100000b0: 02657633     	remu	a2, a0, t1
+100000b4: 00158593     	addi	a1, a1, 0x1
+100000b8: 0ff5f593     	andi	a1, a1, 0xff
+100000bc: fa5ff06f     	jal	zero, 0x10000060
 ; bb3
-100000bc: 01061613     	slli	a2, a2, 0x10
-100000c0: 00d66633     	or	a2, a2, a3
-100000c4: 200003b7     	lui	t2, 0x20000
-100000c8: 00c3a823     	sw	a2, 0x10(t2)
+100000c0: 01061613     	slli	a2, a2, 0x10
+100000c4: 00d66633     	or	a2, a2, a3
+100000c8: 00c1a823     	sw	a2, 0x10(gp)
 100000cc: 00008067     	jalr	zero, 0x0(ra)
 
 100000d0 <hal.devices.rv32full.clock_init>:
 ; frame 0: 0 pushed, 0 locals (0 spilled, 0 outgoing)
-; loop 0x100000e8..0x100000f8 (bb1): trips unknown
-; loop 0x10000100..0x1000010c (bb3): trips unknown
-; loop 0x10000114..0x10000120 (bb5): trips unknown
-; loop 0x10000138..0x1000014c (bb7): trips unknown
-; loop 0x10000168..0x10000178 (bb9): trips unknown
-; loop 0x10000194..0x100001a0 (bb11): trips unknown
+; loop 0x100000e8..0x100000f4 (bb1): trips unknown
+; loop 0x100000fc..0x10000108 (bb3): trips unknown
+; loop 0x10000110..0x1000011c (bb5): trips unknown
+; loop 0x10000134..0x10000148 (bb7): trips unknown
+; loop 0x10000164..0x10000170 (bb9): trips unknown
+; loop 0x1000018c..0x10000198 (bb11): trips unknown
 ; bb0
 100000d0: 02f00293     	addi	t0, zero, 0x2f
 100000d4: 400243b7     	lui	t2, 0x40024
@@ -79,94 +79,92 @@
 ; bb1
 100000e8: 0043a783     	lw	a5, 0x4(t2)
 100000ec: 01f7d793     	srli	a5, a5, 0x1f
-100000f0: 0017f793     	andi	a5, a5, 0x1
-100000f4: fe078ae3     	beq	a5, zero, 0x100000e8
+100000f0: fe078ce3     	beq	a5, zero, 0x100000e8
 ; bb2
-100000f8: 400083b7     	lui	t2, 0x40008
-100000fc: 0203ae23     	sw	zero, 0x3c(t2)
+100000f4: 400083b7     	lui	t2, 0x40008
+100000f8: 0203ae23     	sw	zero, 0x3c(t2)
 ; bb3
-10000100: 0443a783     	lw	a5, 0x44(t2)
-10000104: 00100313     	addi	t1, zero, 0x1
-10000108: fe679ce3     	bne	a5, t1, 0x10000100
+100000fc: 0443a783     	lw	a5, 0x44(t2)
+10000100: 00100313     	addi	t1, zero, 0x1
+10000104: fe679ce3     	bne	a5, t1, 0x100000fc
 ; bb4
-1000010c: 00200293     	addi	t0, zero, 0x2
-10000110: 0253a823     	sw	t0, 0x30(t2)
+10000108: 00200293     	addi	t0, zero, 0x2
+1000010c: 0253a823     	sw	t0, 0x30(t2)
 ; bb5
-10000114: 0383a783     	lw	a5, 0x38(t2)
-10000118: 00400313     	addi	t1, zero, 0x4
-1000011c: fe679ce3     	bne	a5, t1, 0x10000114
+10000110: 0383a783     	lw	a5, 0x38(t2)
+10000114: 00400313     	addi	t1, zero, 0x4
+10000118: fe679ce3     	bne	a5, t1, 0x10000110
 ; bb6
-10000120: 28c01293     	bseti	t0, zero, 0xc
-10000124: 4000e3b7     	lui	t2, 0x4000e
-10000128: 0053a023     	sw	t0, 0x0(t2)
-1000012c: 28c01293     	bseti	t0, zero, 0xc
-10000130: 4000f3b7     	lui	t2, 0x4000f
-10000134: 0053a023     	sw	t0, 0x0(t2)
+1000011c: 28c01293     	bseti	t0, zero, 0xc
+10000120: 4000e3b7     	lui	t2, 0x4000e
+10000124: 0053a023     	sw	t0, 0x0(t2)
+10000128: 28c01293     	bseti	t0, zero, 0xc
+1000012c: 4000f3b7     	lui	t2, 0x4000f
+10000130: 0053a023     	sw	t0, 0x0(t2)
 ; bb7
-10000138: 4000c3b7     	lui	t2, 0x4000c
-1000013c: 0083a783     	lw	a5, 0x8(t2)
-10000140: 00c7d793     	srli	a5, a5, 0xc
-10000144: 0017f793     	andi	a5, a5, 0x1
-10000148: fe0788e3     	beq	a5, zero, 0x10000138
+10000134: 4000c3b7     	lui	t2, 0x4000c
+10000138: 0083a783     	lw	a5, 0x8(t2)
+1000013c: 00c7d793     	srli	a5, a5, 0xc
+10000140: 0017f793     	andi	a5, a5, 0x1
+10000144: fe0788e3     	beq	a5, zero, 0x10000134
 ; bb8
-1000014c: 00100293     	addi	t0, zero, 0x1
-10000150: 400283b7     	lui	t2, 0x40028
-10000154: 0053a023     	sw	t0, 0x0(t2)
-10000158: 07d00293     	addi	t0, zero, 0x7d
-1000015c: 0053a423     	sw	t0, 0x8(t2)
-10000160: 00c00293     	addi	t0, zero, 0xc
-10000164: 0053a223     	sw	t0, 0x4(t2)
+10000148: 00100293     	addi	t0, zero, 0x1
+1000014c: 400283b7     	lui	t2, 0x40028
+10000150: 0053a023     	sw	t0, 0x0(t2)
+10000154: 07d00293     	addi	t0, zero, 0x7d
+10000158: 0053a423     	sw	t0, 0x8(t2)
+1000015c: 00c00293     	addi	t0, zero, 0xc
+10000160: 0053a223     	sw	t0, 0x4(t2)
 ; bb9
-10000168: 0003a783     	lw	a5, 0x0(t2)
-1000016c: 01f7d793     	srli	a5, a5, 0x1f
-10000170: 0017f793     	andi	a5, a5, 0x1
-10000174: fe078ae3     	beq	a5, zero, 0x10000168
+10000164: 0003a783     	lw	a5, 0x0(t2)
+10000168: 01f7d793     	srli	a5, a5, 0x1f
+1000016c: fe078ce3     	beq	a5, zero, 0x10000164
 ; bb10
-10000178: 000622b7     	lui	t0, 0x62
-1000017c: 0053a623     	sw	t0, 0xc(t2)
-10000180: 00400293     	addi	t0, zero, 0x4
-10000184: 0053a223     	sw	t0, 0x4(t2)
-10000188: 00100293     	addi	t0, zero, 0x1
-1000018c: 400083b7     	lui	t2, 0x40008
-10000190: 0253ae23     	sw	t0, 0x3c(t2)
+10000170: 000622b7     	lui	t0, 0x62
+10000174: 0053a623     	sw	t0, 0xc(t2)
+10000178: 00400293     	addi	t0, zero, 0x4
+1000017c: 0053a223     	sw	t0, 0x4(t2)
+10000180: 00100293     	addi	t0, zero, 0x1
+10000184: 400083b7     	lui	t2, 0x40008
+10000188: 0253ae23     	sw	t0, 0x3c(t2)
 ; bb11
-10000194: 0443a783     	lw	a5, 0x44(t2)
-10000198: 00200313     	addi	t1, zero, 0x2
-1000019c: fe679ce3     	bne	a5, t1, 0x10000194
+1000018c: 0443a783     	lw	a5, 0x44(t2)
+10000190: 00200313     	addi	t1, zero, 0x2
+10000194: fe679ce3     	bne	a5, t1, 0x1000018c
 ; bb12
-100001a0: 28b01293     	bseti	t0, zero, 0xb
-100001a4: 0453a423     	sw	t0, 0x48(t2)
-100001a8: 20c00293     	addi	t0, zero, 0x20c
-100001ac: 400583b7     	lui	t2, 0x40058
-100001b0: 0253a623     	sw	t0, 0x2c(t2)
-100001b4: 00008067     	jalr	zero, 0x0(ra)
+10000198: 28b01293     	bseti	t0, zero, 0xb
+1000019c: 0453a423     	sw	t0, 0x48(t2)
+100001a0: 20c00293     	addi	t0, zero, 0x20c
+100001a4: 400583b7     	lui	t2, 0x40058
+100001a8: 0253a623     	sw	t0, 0x2c(t2)
+100001ac: 00008067     	jalr	zero, 0x0(ra)
 
-100001b8 <__trap>:
-100001b8: 30047073     	csrrci	zero, mstatus, 0x8
-100001bc: ffc08293     	addi	t0, ra, -0x4
-100001c0: 20042337     	lui	t1, 0x20042
-100001c4: ff430313     	addi	t1, t1, -0xc
-100001c8: fe532e23     	sw	t0, -0x4(t1)
-100001cc: 29c01393     	bseti	t2, zero, 0x1c
-100001d0: 407282b3     	sub	t0, t0, t2
-100001d4: 01329293     	slli	t0, t0, 0x13
-100001d8: 0142d293     	srli	t0, t0, 0x14
-100001dc: 00c51513     	slli	a0, a0, 0xc
-100001e0: 00556533     	or	a0, a0, t0
-100001e4: fff54293     	xori	t0, a0, -0x1
-100001e8: 01029293     	slli	t0, t0, 0x10
-100001ec: 00a2e2b3     	or	t0, t0, a0
-100001f0: 00532023     	sw	t0, 0x0(t1)
-100001f4: 4005a2b7     	lui	t0, 0x4005a
-100001f8: 29f01313     	bseti	t1, zero, 0x1f
-100001fc: 0062a023     	sw	t1, 0x0(t0)
-10000200: 0000006f     	jal	zero, 0x10000200
+100001b0 <__trap>:
+100001b0: 30047073     	csrrci	zero, mstatus, 0x8
+100001b4: ffc08293     	addi	t0, ra, -0x4
+100001b8: 20042337     	lui	t1, 0x20042
+100001bc: ff430313     	addi	t1, t1, -0xc
+100001c0: fe532e23     	sw	t0, -0x4(t1)
+100001c4: 29c01393     	bseti	t2, zero, 0x1c
+100001c8: 407282b3     	sub	t0, t0, t2
+100001cc: 01329293     	slli	t0, t0, 0x13
+100001d0: 0142d293     	srli	t0, t0, 0x14
+100001d4: 00c51513     	slli	a0, a0, 0xc
+100001d8: 00556533     	or	a0, a0, t0
+100001dc: fff54293     	xori	t0, a0, -0x1
+100001e0: 01029293     	slli	t0, t0, 0x10
+100001e4: 00a2e2b3     	or	t0, t0, a0
+100001e8: 00532023     	sw	t0, 0x0(t1)
+100001ec: 4005a2b7     	lui	t0, 0x4005a
+100001f0: 29f01313     	bseti	t1, zero, 0x1f
+100001f4: 0062a023     	sw	t1, 0x0(t0)
+100001f8: 0000006f     	jal	zero, 0x100001f8
 
-10000204 <__trap_overflow>:
-10000204: 00100513     	addi	a0, zero, 0x1
-10000208: fb1ff06f     	jal	zero, 0x100001b8
+100001fc <__trap_overflow>:
+100001fc: 00100513     	addi	a0, zero, 0x1
+10000200: fb1ff06f     	jal	zero, 0x100001b0
 
-1000020c <.data>:
-1000020c:	.byte	0x4d, 0x6f, 0x74, 0x65, 0x20, 0x6f, 0x6e, 0x20
-10000214:	.byte	0x61, 0x6e, 0x20, 0x41, 0x54, 0x74, 0x69, 0x6e
+10000204 <.data>:
+10000204:	.byte	0x4d, 0x6f, 0x74, 0x65, 0x20, 0x6f, 0x6e, 0x20
+1000020c:	.byte	0x61, 0x6e, 0x20, 0x41, 0x54, 0x74, 0x69, 0x6e
 --- exit 0

@@ -1228,16 +1228,20 @@ test asleep above 99 %; the same programs on the CH32V003-shaped `rv32e`
 `bench/size.sh` puts the numbers in `bench/sizes.md`'s RISC-V and RV32E
 columns, with a line a row on why RISC-V is larger.
 
-**The budgets** (the concept's RP2350 column): blink 400, three 3072 and
-the gate 4096 are met on the Hazard3 cores; the echo is not yet (its
-`rv_echo` line is its size, 1004 bytes against 900): every register
-address is `lui` and an offset where Thumb-2 shares literal-pool words,
-and the trap entry stacks in software what the M33 stacks in hardware.
-The backend's size work that task 50 did to get here — the io store chain
-as one indexed store, the trap entry stacking only what its handlers
-write and testing few sources one by one, constant SRAM addresses at
-their uses, t2 kept across block starts and one-block loops, a byte's
-or/and as one AMO — is docs/rv32.md §4, §6.2, §6.4, §6.5, §6.9.
+**The budgets** (the concept's RP2350 column): blink 400, echo 900, three
+3072 and the gate 4096 are met on the Hazard3 cores (the `rv_` lines of
+`bench/gates.txt`, each the measured size: the echo's 824). The backend's
+size work that task 50 did to get here — the io store chain as one
+indexed store, the trap entry stacking only what its handlers write and
+testing few sources one by one, constant SRAM addresses at their uses, t2
+kept across block starts and one-block loops, a byte's or/and as one AMO
+— is docs/rv32.md §4, §6.2, §6.4, §6.5, §6.9; what brought the echo from
+1004 bytes under 900 — gp as the statics' base, a copy of a static's
+address made at its uses, a byte's swap of 0 at a constant address as one
+AMO of a constant, the trap entry without a1 when it tests sources one by
+one, an `andi` of a value already narrower left out, and the scratch
+registers renamed into the compressed set where a function leaves a0–a5
+free — is docs/rv32.md §4, §5, §6.1, §6.2, §6.5, §6.12.
 
 **Open, a board away**: `test/hw/rp2350-riscv/blink.sh` (blink by copy on
 a Pico 2), `test/hw/pico.sh -w PORT rp2350-riscv` (the echo log and the

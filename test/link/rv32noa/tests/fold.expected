@@ -1,7 +1,7 @@
-test      fold.mt (rv32noa, 4 tests, 1088 bytes of flash)
-ok        pointer    7009 cycles
-ok        by_name    6925 cycles
-ok        structs    7122 cycles
-ok        wide_args  6929 cycles
+test      fold.mt (rv32noa, 4 tests, 1036 bytes of flash)
+ok        pointer    7003 cycles
+ok        by_name    6917 cycles
+ok        structs    7116 cycles
+ok        wide_args  6923 cycles
 result    4 passed, 0 failed
 --- exit 0

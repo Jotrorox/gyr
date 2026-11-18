@@ -1,5 +1,5 @@
 stop      until (asleep, wfi)
-time      3360000000 cycles (21.000 s), 12285184 executed, 3347651730 asleep (20.922 s)
+time      3360000000 cycles (21.000 s), 11968044 executed, 3347968869 asleep (20.924 s)
 maskrom   esp32c3_rev3_rom.elf: 32 sections, 393802 bytes; 0 calls into it, 0 instructions executed there
 stack     core 0: 320 bytes (lowest sp 0x3fcde5c0)
 trap      core 0: 20999 taken, nested 1 deep
@@ -11,7 +11,7 @@ SYSTIMER  unit 0 at 336000000, 20999 alarms
 USB_DEVICE tx "\x01\x01\x0b\x80\x16\x07c3-desk\x02\xca\x00\x02\x01\x0b\x80\x16\x07c3-desk\x02^\x00\x02\x02\x0b@\x17\x07c3-desk\x02\xf5\x00\x02\x03\x0b@\x17\x07c3-desk\x02a\x00\x02\x04\x0b@\x17\x07c3-desk\x02\x84\x00" (80 bytes), rx 0 bytes
 SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
 expect    1 met
-log       0.010053 frame 13 bytes: 00 00 80 16 07 63 33 2d 64 65 73 6b 00
+log       0.010041 frame 13 bytes: 00 00 80 16 07 63 33 2d 64 65 73 6b 00
 log       5.018973 frame 13 bytes: 01 00 80 16 07 63 33 2d 64 65 73 6b 00
 log       10.027973 frame 13 bytes: 02 00 40 17 07 63 33 2d 64 65 73 6b 00
 log       15.036972 frame 13 bytes: 03 00 40 17 07 63 33 2d 64 65 73 6b 00

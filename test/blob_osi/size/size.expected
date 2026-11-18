@@ -1,47 +1,47 @@
-flash 325220 of 4194304 bytes, ram 52624 of 393216 bytes, stack 2192 bytes from 0x3fcde710
+flash 324932 of 4194304 bytes, ram 52624 of 393216 bytes, stack 2192 bytes from 0x3fcde710
    size  addr        function
-    310  0x4200055e  hal.arch.riscv.esp_osi.mote_osi_queue_slot
-    296  0x42000694  hal.arch.riscv.esp_osi.mote_osi_queue_done
-    296  0x420003b0  hal.arch.riscv.esp_osi.mote_osi_queue_new
-    288  0x42000b84  hal.arch.riscv.esp_osi.objects.free
-    280  0x42000a6c  hal.arch.riscv.esp_osi.objects.alloc
-    230  0x42000cce  hal.arch.riscv.esp_osi.block
-    150  0x42000290  hal.arch.riscv.esp_osi.mote_osi_sem_take
-    138  0x42000326  hal.arch.riscv.esp_osi.mote_osi_sem_give
-    136  0x4200090c  hal.arch.riscv.esp_osi.mote_osi_read_mac
-    136  0x420001d8  hal.arch.riscv.esp_osi.mote_osi_sem_new
-    136  0x4200007c  hal.devices.esp32c3.clock_init
-    132  0x420007bc  hal.arch.riscv.esp_osi.mote_osi_task_new
-    116  0x42000db4  hal.arch.riscv.esp_osi.objects.waiters
-     90  0x420009d2  hal.arch.riscv.esp_osi.mote_osi_lp_to_hus
-     80  0x420004d8  hal.arch.riscv.esp_osi.mote_osi_queue_free
-     74  0x42000840  hal.arch.riscv.esp_osi.mote_osi_task_end
-     74  0x42000e92  hal.arch.riscv.esp_osi.objects.close_at
-     70  0x42000020  __reset
-     70  0x42000edc  exec.event.now
-     70  0x42000170  hal.arch.riscv.esp_osi.mote_osi_alloc
-     66  0x4200088a  hal.arch.riscv.esp_osi.mote_osi_intr_alloc
-     64  0x420008cc  hal.arch.riscv.esp_osi.mote_osi_intr_enable
-     56  0x42000e5a  hal.arch.riscv.esp_osi.intr
-     54  0x42000528  hal.arch.riscv.esp_osi.mote_osi_queue_item
-     52  0x4200099e  hal.arch.riscv.esp_osi.mote_osi_rand
-     50  0x42000a3a  hal.arch.riscv.esp_osi.objects.heap_init
-     50  0x42000e28  hal.arch.riscv.esp_osi.wake
-     48  0x42000260  hal.arch.riscv.esp_osi.mote_osi_sem_free
-     42  0x42000ca4  hal.arch.riscv.esp_osi.deadline
-     42  0x42000146  hal.arch.riscv.esp_osi.mote_osi_unmask
-     40  0x42000f36  __shr64
-     36  0x42000122  hal.arch.riscv.esp_osi.mote_osi_mask
-     34  0x420001b6  hal.arch.riscv.esp_osi.mote_osi_free
-     22  0x42000066  main
-     10  0x42000104  btdm_controller_init
-     10  0x42000f2c  hal.arch.riscv.esp_osi.esp_osi_block
-     10  0x42000a30  hal.arch.riscv.esp_osi.esp_osi_heap_size
-     10  0x42000118  hal.arch.riscv.esp_osi.esp_osi_register
-     10  0x42000f22  hal.arch.riscv.esp_osi.esp_osi_thread
-     10  0x4200010e  hal.arch.riscv.esp_osi.ets_update_cpu_frequency
-     10  0x42000994  hal.arch.riscv.esp_osi.mote_osi_srand
-      4  0x42000a2c  hal.arch.riscv.esp_osi.mote_osi_hus_to_lp
+    290  0x42000970  hal.arch.riscv.esp_osi.objects.alloc
+    288  0x42000a92  hal.arch.riscv.esp_osi.objects.free
+    286  0x420004c6  hal.arch.riscv.esp_osi.mote_osi_queue_slot
+    256  0x42000356  hal.arch.riscv.esp_osi.mote_osi_queue_new
+    248  0x420005e4  hal.arch.riscv.esp_osi.mote_osi_queue_done
+    210  0x42000bdc  hal.arch.riscv.esp_osi.block
+    138  0x42000252  hal.arch.riscv.esp_osi.mote_osi_sem_take
+    136  0x4200081c  hal.arch.riscv.esp_osi.mote_osi_read_mac
+    124  0x420001aa  hal.arch.riscv.esp_osi.mote_osi_sem_new
+    122  0x420002dc  hal.arch.riscv.esp_osi.mote_osi_sem_give
+    120  0x420006dc  hal.arch.riscv.esp_osi.mote_osi_task_new
+    120  0x42000080  hal.devices.esp32c3.clock_init
+    116  0x42000cae  hal.arch.riscv.esp_osi.objects.waiters
+     90  0x420008d6  hal.arch.riscv.esp_osi.mote_osi_lp_to_hus
+     78  0x42000020  __reset
+     74  0x42000d74  hal.arch.riscv.esp_osi.objects.close_at
+     70  0x42000dbe  exec.event.now
+     70  0x42000754  hal.arch.riscv.esp_osi.mote_osi_task_end
+     68  0x42000456  hal.arch.riscv.esp_osi.mote_osi_queue_free
+     66  0x4200079a  hal.arch.riscv.esp_osi.mote_osi_intr_alloc
+     64  0x420007dc  hal.arch.riscv.esp_osi.mote_osi_intr_enable
+     52  0x42000158  hal.arch.riscv.esp_osi.mote_osi_alloc
+     50  0x4200093e  hal.arch.riscv.esp_osi.objects.heap_init
+     44  0x4200049a  hal.arch.riscv.esp_osi.mote_osi_queue_item
+     44  0x420008aa  hal.arch.riscv.esp_osi.mote_osi_rand
+     44  0x42000226  hal.arch.riscv.esp_osi.mote_osi_sem_free
+     42  0x42000bb2  hal.arch.riscv.esp_osi.deadline
+     42  0x42000d22  hal.arch.riscv.esp_osi.wake
+     40  0x42000e18  __shr64
+     40  0x42000d4c  hal.arch.riscv.esp_osi.intr
+     38  0x42000132  hal.arch.riscv.esp_osi.mote_osi_unmask
+     30  0x4200018c  hal.arch.riscv.esp_osi.mote_osi_free
+     28  0x42000116  hal.arch.riscv.esp_osi.mote_osi_mask
+     18  0x4200006e  main
+     10  0x420000f8  btdm_controller_init
+     10  0x42000e0e  hal.arch.riscv.esp_osi.esp_osi_block
+     10  0x42000934  hal.arch.riscv.esp_osi.esp_osi_heap_size
+     10  0x4200010c  hal.arch.riscv.esp_osi.esp_osi_register
+     10  0x42000e04  hal.arch.riscv.esp_osi.esp_osi_thread
+     10  0x42000102  hal.arch.riscv.esp_osi.ets_update_cpu_frequency
+      6  0x420008a4  hal.arch.riscv.esp_osi.mote_osi_srand
+      4  0x42000930  hal.arch.riscv.esp_osi.mote_osi_hus_to_lp
    size  addr        static
    1428  0x3c050020  (.data image) (flash)
     404  0x3fc805fc  @hal.arch.riscv.esp_osi.HEAP (ram .bss)
@@ -137,5 +137,5 @@ linked C objects: 77, 319627 bytes of flash, 1415 of data, 1030 of bss
   libesp_osi.a(switch.o)               64 flash      0 data      0 bss
   libbtdm_app.a(osi.o)                234 flash      0 data      0 bss
 blob heap ([c] blob_heap): 49152 bytes of bss at 0x3fc80d90, for the C objects alone
-mote code 4178 bytes of flash beside the C objects' 321042: 666 of the program, 3512 of the modules that bind them (hal.arch.riscv.esp_osi, and the modules below them)
+mote code 3890 bytes of flash beside the C objects' 321042: 652 of the program, 3238 of the modules that bind them (hal.arch.riscv.esp_osi, and the modules below them)
 --- exit 0

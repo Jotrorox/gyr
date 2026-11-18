@@ -1,17 +1,17 @@
-stop      break at 0x10000040
-time      153342 cycles (1.226 ms), 10951 executed, 0 asleep (0.000 us)
+stop      break at 0x10000044
+time      154207 cycles (1.233 ms), 10941 executed, 0 asleep (0.000 us)
 stack     core 0: 32 bytes (lowest sp 0x20041fe0)
 clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
 timer     19 us counted, 0 alarms fired
 profile     calls       min       max  function
-               1       330       330  0x10000048 main
-               1      5456      5456  0x100000bc hal.devices.rv32full.clock_init
-               1         4         4  0x100001a4 straight
-               1        87        87  0x100001b0 counted
-               1        85        85  0x100001d8 summed
-               2         7        11  0x10000210 pick
-               1       100       100  0x10000238 twice
-               2        14        70  0x1000026c spin
+               1       320       320  0x1000004c main
+               1      5316      5316  0x100000b0 hal.devices.rv32full.clock_init
+               1         4         4  0x10000190 straight
+               1        87        87  0x1000019c counted
+               1        79        79  0x100001c4 summed
+               2         7        11  0x100001f8 pick
+               1       100       100  0x10000220 twice
+               2        14        70  0x10000254 spin
 expect    1 met
 bound     stack 32 bytes (mote stack)
 timing    0 exact as computed, 0 differ; 8 data-dependent within their range, 0 outside

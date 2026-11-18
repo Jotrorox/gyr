@@ -27,38 +27,38 @@ table
   guard  flash 1120 of 4194304 bytes, ram 200 of 532472 bytes (+8 reserved), stack 12 bytes from 0x20081ff8
          guard    ram 96 bytes: 3 guards of 32; flash 440 bytes (__mpu, __guard); 7 of 8 MPU regions
 rv32/overflow_main
-  off    flash 356 of 2097152 bytes, ram 4 of 270320 bytes (+16 reserved), stack 64 bytes from 0x20041ff0
-  guard  flash 976 of 2097152 bytes, ram 4 of 270192 bytes (+144 reserved), stack 64 bytes from 0x20041f70
+  off    flash 308 of 2097152 bytes, ram 4 of 270320 bytes (+16 reserved), stack 64 bytes from 0x20041ff0
+  guard  flash 928 of 2097152 bytes, ram 4 of 270192 bytes (+144 reserved), stack 64 bytes from 0x20041f70
          guard    ram 32 bytes: 1 guard, the stack's 32; and 128 of the handler's save area; flash 600 bytes (__pmp, __guard); 4 of 8 PMP entries
 rv32/overflow_data
-  off    flash 860 of 2097152 bytes, ram 72 of 270320 bytes (+16 reserved), stack 0 bytes from 0x20041ff0
-  guard  flash 1540 of 2097152 bytes, ram 132 of 270192 bytes (+144 reserved), stack 0 bytes from 0x20041f70
+  off    flash 804 of 2097152 bytes, ram 72 of 270320 bytes (+16 reserved), stack 0 bytes from 0x20041ff0
+  guard  flash 1472 of 2097152 bytes, ram 132 of 270192 bytes (+144 reserved), stack 0 bytes from 0x20041f70
          guard    ram 64 bytes: 2 guards, the stack's 32; and 128 of the handler's save area; flash 642 bytes (__pmp, __guard); 5 of 8 PMP entries
 rv32/flash_write
-  off    flash 616 of 2097152 bytes, ram 8 of 270320 bytes (+16 reserved), stack 0 bytes from 0x20041ff0
-  guard  flash 1236 of 2097152 bytes, ram 8 of 270192 bytes (+144 reserved), stack 0 bytes from 0x20041f70
+  off    flash 580 of 2097152 bytes, ram 8 of 270320 bytes (+16 reserved), stack 0 bytes from 0x20041ff0
+  guard  flash 1196 of 2097152 bytes, ram 8 of 270192 bytes (+144 reserved), stack 0 bytes from 0x20041f70
          guard    ram 32 bytes: 1 guard, the stack's 32; and 128 of the handler's save area; flash 600 bytes (__pmp, __guard); 4 of 8 PMP entries
 rv32/xn_jump
-  off    flash 396 of 2097152 bytes, ram 12 of 270320 bytes (+16 reserved), stack 0 bytes from 0x20041ff0
-  guard  flash 1016 of 2097152 bytes, ram 12 of 270192 bytes (+144 reserved), stack 0 bytes from 0x20041f70
+  off    flash 348 of 2097152 bytes, ram 12 of 270320 bytes (+16 reserved), stack 0 bytes from 0x20041ff0
+  guard  flash 964 of 2097152 bytes, ram 12 of 270192 bytes (+144 reserved), stack 0 bytes from 0x20041f70
          guard    ram 32 bytes: 1 guard, the stack's 32; and 128 of the handler's save area; flash 600 bytes (__pmp, __guard); 4 of 8 PMP entries
 rv32/table
-  off    flash 748 of 2097152 bytes, ram 100 of 270320 bytes (+16 reserved), stack 48 bytes from 0x20041ff0
-  guard  flash 1560 of 2097152 bytes, ram 200 of 270192 bytes (+144 reserved), stack 48 bytes from 0x20041f70
+  off    flash 688 of 2097152 bytes, ram 100 of 270320 bytes (+16 reserved), stack 48 bytes from 0x20041ff0
+  guard  flash 1492 of 2097152 bytes, ram 200 of 270192 bytes (+144 reserved), stack 48 bytes from 0x20041f70
          guard    ram 288 bytes: 2 guards, the stack's 256; and 128 of the handler's save area; flash 740 bytes (__pmp, __guard); 7 of 8 PMP entries
 rv32/isr
-  off    flash 560 of 2097152 bytes, ram 8 of 270320 bytes (+16 reserved), stack 112 bytes from 0x20041ff0
-  guard  flash 1184 of 2097152 bytes, ram 8 of 270192 bytes (+144 reserved), stack 112 bytes from 0x20041f70
+  off    flash 488 of 2097152 bytes, ram 8 of 270320 bytes (+16 reserved), stack 112 bytes from 0x20041ff0
+  guard  flash 1116 of 2097152 bytes, ram 8 of 270192 bytes (+144 reserved), stack 112 bytes from 0x20041f70
          guard    ram 256 bytes: 1 guard, the stack's 256; and 128 of the handler's save area; flash 602 bytes (__pmp, __guard); 4 of 8 PMP entries
 rv32noa/overflow_main
-  off    flash 360 of 2097152 bytes, ram 4 of 270320 bytes (+16 reserved), stack 64 bytes from 0x20041ff0
-  guard  flash 984 of 2097152 bytes, ram 4 of 270192 bytes (+144 reserved), stack 64 bytes from 0x20041f70
+  off    flash 312 of 2097152 bytes, ram 4 of 270320 bytes (+16 reserved), stack 64 bytes from 0x20041ff0
+  guard  flash 940 of 2097152 bytes, ram 4 of 270192 bytes (+144 reserved), stack 64 bytes from 0x20041f70
          guard    ram 32 bytes: 1 guard, the stack's 32; and 128 of the handler's save area; flash 608 bytes (__pmp, __guard); 4 of 16 PMP entries
 rv32noa/flash_write
-  off    flash 624 of 2097152 bytes, ram 8 of 270320 bytes (+16 reserved), stack 0 bytes from 0x20041ff0
-  guard  flash 1252 of 2097152 bytes, ram 8 of 270192 bytes (+144 reserved), stack 0 bytes from 0x20041f70
+  off    flash 588 of 2097152 bytes, ram 8 of 270320 bytes (+16 reserved), stack 0 bytes from 0x20041ff0
+  guard  flash 1212 of 2097152 bytes, ram 8 of 270192 bytes (+144 reserved), stack 0 bytes from 0x20041f70
          guard    ram 32 bytes: 1 guard, the stack's 32; and 128 of the handler's save area; flash 608 bytes (__pmp, __guard); 4 of 16 PMP entries
 rv32noa/table
-  off    flash 760 of 2097152 bytes, ram 100 of 270320 bytes (+16 reserved), stack 32 bytes from 0x20041ff0
-  guard  flash 1644 of 2097152 bytes, ram 104 of 270192 bytes (+144 reserved), stack 32 bytes from 0x20041f70
+  off    flash 700 of 2097152 bytes, ram 100 of 270320 bytes (+16 reserved), stack 32 bytes from 0x20041ff0
+  guard  flash 1584 of 2097152 bytes, ram 104 of 270192 bytes (+144 reserved), stack 32 bytes from 0x20041f70
          guard    ram 260 bytes: 2 guards, the stack's 256; and 128 of the handler's save area; flash 860 bytes (__pmp, __guard); 7 of 16 PMP entries

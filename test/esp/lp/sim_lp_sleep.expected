@@ -1,11 +1,11 @@
-stop      error at 0x4200006e (core 0)
-time      2471 cycles (15.443 us), 2472 executed, 0 asleep (0.000 us)
+stop      error at 0x4200006c (core 0)
+time      2303 cycles (14.393 us), 2304 executed, 0 asleep (0.000 us)
 core 1    6 executed, 0 asleep (0.000 us)
 stack     core 0: 0 bytes
 stack     core 1: 0 bytes
 GPIO      out 0x00000000, enable 0x00000000, in 0x00020000
 PMU       0 sleeps of the HP core, the LP core started 1 time, 0 requests from it
 --- stderr
-mote: error: at 0x4200006e (core 0, cycle 2472): PMU: sleep_req from core 1; the HP core asks for its own sleep
+mote: error: at 0x4200006c (core 0, cycle 2304): PMU: sleep_req from core 1; the HP core asks for its own sleep
 1 error generated.
 --- exit 1

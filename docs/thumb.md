@@ -531,7 +531,8 @@ pending interrupt (ARMv6-M B1.5.19), which the `cpsie` then takes, so an
 interrupt that came after the executor's test is not lost (`cpsie i ;
 wfi` would take it before the WFI and then sleep). `restart` is `dsb ;
 str` of `0x05FA0004` to `AIRCR` (the SYSRESETREQ of the architecture) `;
-dsb`.
+dsb`; when the manifest has `fn system_reset()` (docs/manifest.md §20.4)
+it is `bl system_reset`, which does not return.
 
 ### 6.6 Helpers
 
@@ -810,7 +811,11 @@ S − 8 the faulting `bl`'s whole address. The handler: `cpsid i`; the
 faulting address `lr − 5`; both words written; with a `#[trap] fn
 on_trap(t: Trap)` (docs/exec.md §6) it calls it with the 16-bit word in r0
 (a `Trap` is two bytes, by value, §5); then the reset: `str` of
-`0x05FA0004` to `AIRCR` and a `b .` while it takes effect. The simulator
+`0x05FA0004` to `AIRCR` and a `b .` while it takes effect, or, when the
+manifest has `fn system_reset()` (docs/manifest.md §20.4), `bl
+system_reset` (the RP2350's: its AIRCR resets only the core, so a trap's
+reset would leave clocks, SIO and blocks as the program left them; the
+board's guard self-test did not come back from it, docs/hw.md §15.2). The simulator
 reports the reset (`reset SYSRESETREQ at T`, docs/sim_cm.md §4); SRAM
 survives it.
 

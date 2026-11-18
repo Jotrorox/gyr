@@ -1,12 +1,12 @@
 stop      until
-time      300037 cycles (2.000 ms), 57248 executed, 0 asleep (0.000 us)
+time      300012 cycles (2.000 ms), 58073 executed, 0 asleep (0.000 us)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000044, entered through the vector table at 0x10000000
-core 1    280 executed, 36547 asleep (243.646 us), held
+core 1    280 executed, 37483 asleep (249.886 us), held
 stack     core 0: 3920 bytes (lowest MSP 0x200810a8)
 stack     core 1: 0 bytes
 exception core 0: 1 taken, 0 tail-chained, nested 1 deep
-fault     core 0 at 0x10000642 (cycle 50366): HardFault (escalated UsageFault): the stack pointer would be 0x20080fc4, below MSPLIM 0x20081020
-reset     SYSRESETREQ at 220428 (1.469 ms)
+fault     core 0 at 0x100006c6 (cycle 51146): HardFault (escalated UsageFault): the stack pointer would be 0x20080fc4, below MSPLIM 0x20081020
+reset     watchdog at 221262 (1.475 ms)
 clocks    clk_sys 11000000 Hz, clk_ref 11000000 Hz, clk_peri 0 Hz
 timer     TIMER0: 0 us counted, 0 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired

@@ -196,6 +196,8 @@ static void entry_desc(const struct ir_func *f, char *buf, size_t n)
 		snprintf(buf, n, "the start-up hook");
 	else if (f->flags & IRF_LAUNCH)
 		snprintf(buf, n, "the start method");
+	else if (f->flags & IRF_RESET)
+		snprintf(buf, n, "the reset");
 	else if (f->flags & IRF_CORE)
 		snprintf(buf, n, "core %u", f->core);
 	else if (f->flags & IRF_EXPORT)
@@ -872,6 +874,15 @@ int pass_reach(struct ir_program *ir)
 		if (d && d->kind == DK_FN && d->node && d->node->kind == N_FN &&
 		    (f = entry_of(ir, d->node, &errors))) {
 			f->flags |= IRF_LAUNCH;
+			add_entry(ir, f, &cap);
+		}
+		/* The part's reset, when its manifest has fn system_reset()
+		 * (docs/manifest.md §20.4): the trap handler and hal.cpu.restart
+		 * call it in place of AIRCR's SYSRESETREQ (docs/thumb.md §7). */
+		d = symtab_get(&p->manifest->mod->items, intern_cstr(&p->names, "system_reset"));
+		if (d && d->kind == DK_FN && d->node && d->node->kind == N_FN &&
+		    (f = entry_of(ir, d->node, &errors))) {
+			f->flags |= IRF_RESET;
 			add_entry(ir, f, &cap);
 		}
 	}

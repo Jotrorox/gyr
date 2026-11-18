@@ -319,6 +319,34 @@ pub fn rom_bootsel_cancel() {
     WATCHDOG_SCRATCH4 = 0
 }
 
+// ---- the part's reset (docs/manifest.md §20.4) ---------------------------------
+
+// The trap handler, the guards' handler and hal.cpu.restart reset the part
+// through this (docs/thumb.md §7). AIRCR.SYSRESETREQ will not do on this
+// part: "This resets only the core on which SYSRESETREQ is asserted, and
+// not the wider system" (datasheet §3.7.5, M33 AIRCR), so the boot ROM and
+// then the startup would run again on clocks, PLL, SIO and blocks as the
+// program left them (the board's guard self-test did not come back after
+// its trap's reset, docs/hw.md §15.2). This is the pico-sdk's
+// watchdog_reboot(0, 0, 0) (hardware_watchdog/watchdog.c): the watchdog
+// stopped, SCRATCH4 cleared so the boot ROM takes no boot vector (a
+// regular boot, datasheet §5.2.4), PSM_WDSEL selecting everything but the
+// two oscillators (pico-sdk hardware/regs/psm.h: WDSEL at 0x40018008, bits
+// 0x01ffffff, ROSC 0x4, XOSC 0x8), so the power-on state machine's
+// sequence from the clocks on runs again (datasheet §7.4: the processor
+// complex, SIO, RESETS, the clocks), then CTRL.TRIGGER (bit 31). It is not
+// a chip-level reset: the watchdog's scratch registers survive it (§7.3),
+// and so does SRAM's content, which holds the trap word.
+reg PSM_WDSEL @0x40018008 : u32
+
+pub fn system_reset() {
+    WATCHDOG_CTRL = 0
+    WATCHDOG_SCRATCH4 = 0
+    PSM_WDSEL = 0x01FFFFF3
+    WATCHDOG_CTRL = 0x80000000
+    loop {}
+}
+
 // Memory protection (docs/manifest.md §28): each Cortex-M33 has ARMv8-M's
 // MPU with eight regions (datasheet §3.7.2.1), aligned to 32 bytes; the
 // boot ROM is the 32 KB at 0 (§2.2), which hal.power.bootsel() calls.

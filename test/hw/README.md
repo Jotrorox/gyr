@@ -546,8 +546,10 @@ the mount's, taken off every other test's. The checks are numbered in
 each test's `src/main.mt`. The run goes on after a test that comes back
 in any of these ways, and stops only at one that does not come back at
 all (on the Pico, whose boot ROM cannot reboot later, a hang; on either,
-15 blinks: the boot ROM had no reboot function): the board is then in
-that test; hold BOOTSEL and plug it in again before the next run. With
+15 blinks: the boot ROM had no reboot function), and the last line before
+the summary names the tests it did not reach (`selftest: not run: …`):
+the board is then in that test; hold BOOTSEL and plug it in again before
+the next run. With
 `-f` the tests that stop on purpose run last (`hang`, `trap`, `rcp`: back
 after 10, 9 and 10 s; `fail`: 3 blinks, back after 23 s) and pass when
 they come back as they should. `-t` sets the tolerance (1.0 s); `-d` the

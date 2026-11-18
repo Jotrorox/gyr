@@ -841,6 +841,8 @@ void ir_print_func(FILE *out, const struct ir_func *f)
 		fputs(" init", out);
 	if (f->flags & IRF_LAUNCH)
 		fputs(" launch", out);
+	if (f->flags & IRF_RESET)
+		fputs(" reset", out);
 	if (f->flags & IRF_CORE)
 		fprintf(out, " core(%u)", f->core);
 	if (f->flags & IRF_RAM)
@@ -2260,7 +2262,7 @@ static int same_body(const struct ir_func *f, const struct ir_func *g, const str
 uint32_t ir_merge_copies(struct ir_program *ir)
 {
 	const uint32_t no = IRF_ISR | IRF_MAIN | IRF_START | IRF_TRAP | IRF_INIT | IRF_CORE |
-		IRF_LAUNCH | IRF_RAM | IRF_ASYNC | IRF_FAILED;
+		IRF_LAUNCH | IRF_RESET | IRF_RAM | IRF_ASYNC | IRF_FAILED;
 	arena a = {0};
 	struct mpair *mp = arena_alloc(&a, (ir->nfuncs + 1) * sizeof *mp);
 	uint32_t n = 0;

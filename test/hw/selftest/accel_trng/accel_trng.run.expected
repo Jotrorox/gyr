@@ -1,12 +1,12 @@
 stop      bootsel (core 0)
-time      300172177 cycles (2.001 s), 75708 executed, 299941439 asleep (1.999 s)
+time      300172327 cycles (2.001 s), 75756 executed, 299941541 asleep (1.999 s)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000044, entered through the vector table at 0x10000000
 core 1    held
 stack     core 0: 32 bytes (lowest MSP 0x20081fd8)
 exception core 0: 1 taken, 0 tail-chained, nested 1 deep
-bootsel   the boot ROM's reboot(0x102, 10, 0x0, 0x0) at 300172177 (2.001 s): the rp2350 reboots into BOOTSEL, its USB drive, after 10 ms
+bootsel   the boot ROM's reboot(0x102, 10, 0x0, 0x0) at 300172327 (2.001 s): the rp2350 reboots into BOOTSEL, its USB drive, after 10 ms
 clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
-timer     TIMER0: 2000031 us counted, 1 alarm fired
+timer     TIMER0: 2000032 us counted, 1 alarm fired
 timer     TIMER1: 0 us counted, 0 alarms fired
 TRNG      66 words read
 expect    2 met

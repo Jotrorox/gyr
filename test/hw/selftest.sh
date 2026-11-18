@@ -21,7 +21,7 @@
 # The baseline, which reboots at once, always runs first: what the copy,
 # the boot ROM's reboot, USB enumeration and the host's mount cost is its
 # time, taken off every other test's. The run stops at the first test that
-# does not come back at all (the board is then in that program until
+# does not come back at all, and names the tests it did not reach (the board is then in that program until
 # someone holds BOOTSEL: a hang on the RP2040, whose boot ROM has no
 # delayed reboot). The tests that stop on purpose (tests.txt's hN and fN:
 # hang, trap, rcp, fail) run only with -f, after the others; coming back
@@ -200,7 +200,9 @@ passed=0
 failed=0
 stuck=0
 echo "$plan" >"$tmp/plan"
+: >"$tmp/done"
 while read -r name at parts; do
+	echo "$name" >>"$tmp/done"
 	case " $parts " in
 	*" $part "*) ;;
 	*) logged "$(printf '%-9s skipped: not for the %s' "$name" "$part")"; continue ;;
@@ -268,5 +270,8 @@ while read -r name at parts; do
 	logged "$(printf '%-9s %s' "$name" "$line")"
 	case $line in pass*) passed=$((passed + 1)) ;; *) failed=$((failed + 1)) ;; esac
 done <"$tmp/plan"
+# every test of the plan reached, or named as not run (a stop above)
+left=$(awk '{ print $1 }' "$tmp/plan" | grep -vxF -f "$tmp/done" | tr '\n' ' ' | sed 's/ $//')
+[ -z "$left" ] || logged "selftest: not run: $left"
 logged "selftest: $passed passed, $failed failed$([ "$stuck" -eq 1 ] && echo ", stopped at a test that did not come back")"
-[ "$failed" -eq 0 ]
+[ "$failed" -eq 0 ] && [ -z "$left" ]

@@ -242,6 +242,20 @@ at once. Setting a bit puts the block back to its reset state (its model's
 `reset`: the IO bank, the pads, the PLLs, the UARTs, the timers, the
 TRNG and the SHA-256 block), and a block in reset drives no pin.
 
+**SYSRESETREQ that resets the core alone** (`warm`, the RP2350's
+0x02A206C0): on the RP2350 AIRCR's SYSRESETREQ "resets only the core on
+which SYSRESETREQ is asserted, and not the wider system" (datasheet
+§3.7.5), and the boot ROM then runs again on core 0. With `warm` the model
+restarts the cores as at reset (the boot ROM forces core 1 off and on
+again, pico-bootrom-rp2350 `varm_boot_path.c`, `psm_frce_off`: it waits
+in the ROM for the launch sequence afresh, §6), keeps every block, clock
+and the core clock as they were, and resets only the blocks the boot ROM
+resets on every boot, `warm`'s bits: TIMER0, IO_BANK0, PADS_BANK0,
+IO_QSPI and PADS_QSPI (`varm_boot_path.c`'s `rst_mask`), and TRNG,
+SHA256 and SYSINFO (its per-boot random; the TRNG as it leaves it,
+§14.2). The report's line is still `reset     SYSRESETREQ at T`. Without
+`warm` (the RP2040) SYSRESETREQ resets the machine whole.
+
 ## 4. The clocks: XOSC, the PLLs, CLOCKS
 
 **XOSC** (`hz` its crystal): `CTRL` (`freq_range`, `enable`: 0xFAB starts
@@ -338,7 +352,9 @@ error), no atomic aliases; `irq` is SIO_IRQ_PROC0, `irq + 1` PROC1.
   `VTOR`, or `mtvec` on a Hazard3 core, datasheet §5.3); a 0 starts the sequence over, any other unexpected word resets
   it. The report says when (`sio  core 1 launched at T by the bootrom's
   handshake (…)`). The echo's latency is the model's: none. A core started
-  by a test (`cms_core_start`) uses the FIFO as a program would.
+  by a test (`cms_core_start`) uses the FIFO as a program would. A warm
+  reset (§3), after which the boot ROM holds core 1 again, starts its wait
+  over: the next launch is a fresh handshake.
   `fifo.sim` launches core 1 the pico-sdk's way and exchanges words.
 - **Spinlocks** `SPINLOCK0..31`: a read claims a free lock and returns `1
   << n`, else 0; a write releases it; `SPINLOCK_ST` shows them.
@@ -357,7 +373,9 @@ error), no atomic aliases; `irq` is SIO_IRQ_PROC0, `irq + 1` PROC1.
 
 **WATCHDOG**: `TICK` (`cycles`, `enable`; `running` reads 1 while it
 ticks; resets to 0x200, enabled with 0 cycles, which gives no ticks),
-`SCRATCH0..7`, `REASON` (0), `LOAD`, `CTRL` (setting `TRIGGER` resets
+`SCRATCH0..7` (kept through every reset the machine models: "Information
+persists through soft reset of the chip"; only a chip-level reset or the
+RUN pin clears them, datasheet §12.9.5), `REASON` (0), `LOAD`, `CTRL` (setting `TRIGGER` resets
 the machine at once, as an Arm core's SYSRESETREQ does: every core and
 block as at reset, the memories kept, the report's line `reset watchdog
 at T`; which blocks the part's PSM would leave alone is not modelled.
@@ -385,6 +403,19 @@ modelled. The same vector check is made before a reset of the part, by
 SYSRESETREQ or `TRIGGER` (`rp2_boot_vector`): the boot ROM honours the
 vector on any reset but power-on (datasheet §5.2.4), so such a reset
 stops the run in BOOTSEL too (`a reset (SYSRESETREQ) at T`).
+
+### 7.2 PSM (`psm`)
+
+The power-on state machine at 0x40018000: `WDSEL` (0x8, 25 bits, which
+stages a watchdog reset runs again; kept and read back) and `DONE` (0xC,
+every stage done); `FRCE_ON` and `FRCE_OFF` stop the run. The watchdog's
+reset (`TRIGGER`, or its timer without a boot vector) resets the machine
+whole whatever `WDSEL` holds: the datasheet has the PSM restart "from a
+point selected by the PSM WDSEL register" (§7.4.1), so a trigger with
+`WDSEL` 0 may reset nothing on silicon; the boot ROM's reboot and the
+pico-sdk's both set it first, as the RP2350's `system_reset` does
+(docs/manifest.md §20.4). The RISC-V core section's `RESET` writes only
+`TRIGGER`: whether that resets the part is open until a board shows it.
 
 **TIMER** (reset bit 21, `irq` its first alarm's interrupt): the 64-bit
 microsecond count is the ticks plus an offset. A reset of the watchdog,

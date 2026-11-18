@@ -15,8 +15,9 @@
 #     quarter scaled) the tests that stop on purpose, each read as
 #     tests.txt says; a table that expects hang and fail to pass: each
 #     read as what it did (back after: stopped after check 2, check 3
-#     failed); a tolerance no time meets (FAIL: took), a test that stops on
-#     purpose without -f, an unknown test, no drive.
+#     failed); a test that does not come back, and the one after it named
+#     as not run; a tolerance no time meets (FAIL: took), a test that
+#     stops on purpose without -f, an unknown test, no drive.
 #
 # usage: test/hw/selftest/run.sh MOTE ROOT
 
@@ -109,6 +110,22 @@ fi
 grep -q "^hang      FAIL: back after [0-9.]* s: stopped after check 2 (it hung, faulted or trapped), expected 1 ± 1 s$" "$tmp/out" &&
 	grep -q "^fail      FAIL: back after [0-9.]* s: check 3 failed (GPIO25 blinked 3), expected 1 ± 1 s$" "$tmp/out" &&
 	grep -q "^selftest: 0 passed, 2 failed$" "$tmp/out" || { no "hang and fail not read:"; cat "$tmp/out"; }
+
+# 2c. A test that does not come back stops the run, and the tests it did
+# not reach are named: hang on the RP2040 (no delayed reboot there), then
+# lang, planned after it.
+{
+	grep -v '^hang \|^lang ' "$dir/tests.txt"
+	echo "hang        2    rp2040"
+	echo "lang        2    rp2040"
+} >"$tmp/table2"
+if MOTE=$mote MOTE_SELFTEST_TABLE=$tmp/table2 sh "$st" --dry-run -t 2 -P rp2040 hang lang >"$tmp/out" 2>&1; then
+	no "a run that stopped passed"
+fi
+grep -q "^hang      FAIL: no reboot within " "$tmp/out" &&
+	grep -q "^selftest: not run: lang$" "$tmp/out" &&
+	grep -q "^selftest: 0 passed, 1 failed, stopped at a test that did not come back$" "$tmp/out" ||
+	{ no "the test not reached is not named:"; cat "$tmp/out"; }
 
 # 3. A tolerance no time meets: a FAIL line, the run goes on, exit 1.
 if MOTE=$mote sh "$st" --dry-run -t 0.0001 pio lang >"$tmp/out" 2>&1; then

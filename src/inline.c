@@ -2043,7 +2043,7 @@ static uint32_t sweep_uncalled(struct inl *S)
 			int keep = f->mark >= S->n || refs[f->mark] || S->keep[f->mark] ||
 				   !(f->flags & IRF_LOWERED) ||
 				   (f->flags & (IRF_ISR | IRF_MAIN | IRF_START | IRF_TRAP | IRF_INIT |
-						IRF_CCALLBACK));
+						IRF_CCALLBACK | IRF_RESET));
 			for (uint32_t s = 0; !keep && s < ir->nstates; s++)
 				keep = ir->states[s]->poll == f || ir->states[s]->cancel == f;
 			if (keep)

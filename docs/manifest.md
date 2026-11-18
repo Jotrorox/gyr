@@ -1107,6 +1107,33 @@ fn rom_bootsel_after(ms: u32) -> bool` and `pub fn rom_bootsel_cancel()`
   `rom_bootsel` does nothing (the RP2350's Hazard3 cores, the RV32 test
   parts).
 
+### 20.4 The part's reset: `fn system_reset()`
+
+A Cortex-M manifest may have `pub fn system_reset()`, which resets the
+whole part and does not return. When it has one, the trap handler and the
+guards' handler call it after the `#[trap]` hook in place of AIRCR's
+SYSRESETREQ, and `hal.cpu.restart` (so `hal.power.reset()`) calls it too
+(docs/thumb.md §6.5, §7); it is an entry point (`IRF_RESET`, `reset` in
+the IR dump, "the reset" in `mote size --why`). Without it they write
+AIRCR as before.
+
+The RP2350 has one because its AIRCR.SYSRESETREQ "resets only the core on
+which SYSRESETREQ is asserted, and not the wider system" (datasheet
+§3.7.5): the boot ROM and the startup then run again with the clocks,
+the PLL, the SIO and the blocks as the program left them (its guard
+self-test did not come back from such a reset, docs/hw.md §15.2).
+`system_reset` does what the pico-sdk's `watchdog_reboot(0, 0, 0)` does:
+`WATCHDOG_CTRL` 0, `WATCHDOG_SCRATCH4` 0 (a regular boot, no boot vector),
+`PSM_WDSEL` = 0x01FFFFF3 (every stage of the power-on state machine but
+ROSC and XOSC, pico-sdk `hardware/regs/psm.h`), then `CTRL.TRIGGER`: the
+PSM's sequence from the clocks on runs again (datasheet §7.4), which is
+not a chip-level reset, so the watchdog's scratch registers (§12.9.5) and
+SRAM's content (the trap word) survive it. The RP2040, whose
+`system_reset` is not stated, keeps AIRCR (its SYSRESETREQ is not checked
+on a board); the RISC-V core section resets through `RESET` (§24.4),
+which writes `TRIGGER` alone, without `PSM_WDSEL` (open: to check on a
+board, docs/sim_rp2.md §7.2).
+
 ## 21. The priority executors' interrupts: `EXECUTORS` (task 35)
 
 `EXECUTORS: [Executor; N]` (`hal.device.Executor { level, vector,

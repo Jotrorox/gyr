@@ -791,6 +791,7 @@ unmodelled:
 }
 
 static void sys_reset(struct cms *s);
+static void warm_reset(struct cms *s);
 
 /* CPACR's implemented bits: CP10 and CP11 with the FPU, and the
  * coprocessors the boot ROM enables (docs/sim_rp2.md §2.3); the others are
@@ -882,7 +883,7 @@ static int scs_write(struct cms *s, struct cm_core *c, uint32_t addr, uint32_t v
 				}
 				if (s->nresets < CMS_MAX_FAULTS)
 					s->resets[s->nresets].why = NULL;
-				sys_reset(s);
+				warm_reset(s);
 			}
 		}
 		return 0;
@@ -2931,6 +2932,25 @@ void cms_bootsel_vector(struct cms *s, const char *by, uint32_t p0, uint32_t p1)
 	s->stop_pc = c->pc;
 	s->stop_core = c->id;
 	cms_trace_event(s, c->id, s->now, "%s with the watchdog's BOOTSEL vector: the run stops", by);
+}
+
+/* SYSRESETREQ: the system reset, or on a part whose AIRCR resets only
+ * the core (docs/sim_rp2.md §3, the RP2350) the cores restarted by the
+ * boot ROM (which holds core 1 again) and the blocks it resets, every
+ * other block, clock and the core clock as they were. */
+static void warm_reset(struct cms *s)
+{
+	if (!rp2_warm_reset(s)) {
+		sys_reset(s);
+		return;
+	}
+	if (s->nresets < CMS_MAX_FAULTS)
+		s->resets[s->nresets].t = s->now;
+	s->nresets++;
+	if (cms_reset(s) != 0)
+		lockup(s, &s->core[0], "the vector table cannot be read after the reset");
+	for (int k = 0; k < s->m.ncores; k++)
+		s->core[k].faulted = 1;   /* the storing instruction ends here */
 }
 
 static void sys_reset(struct cms *s)

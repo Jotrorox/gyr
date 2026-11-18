@@ -1118,7 +1118,7 @@ host script and `run.sh` read:
 | `lang` | data stacks, a generational pool, variable-mode enums, `return e from f` | 2 s |
 | `ram` | a `#[ram]` function's result, and its cycles (SysTick on the processor clock) within 10 % of mote timing's 12 013 | 3 s |
 | `accel` | the accelerated traits as the part resolves them (docs/accel.md §9): sha256.hash on FIPS 180-4's four examples and against the software on 201 lengths (the RP2350's SHA-256 block), crc32.of's check value 0xCBF43926 (the DMA sniffer), 64 words of rng.next with every bit both 1 and 0 (the RP2350's TRNG), AES-128 on FIPS 197 C.1 | 3 s |
-| `guard` (RP2350) | `[security] mpu = "guard"` (docs/security.md §8): core 0's stack overflowed by a lying `#[recursive]` bound on the first boot, caught by its guard (MSPLIM, the trap word, the reset); the second boot finds code 4, kind 3, row 0 in the boot record | 2 s after the second start |
+| `guard` (RP2350) | `[security] mpu = "guard"` (docs/security.md §8): core 0's stack overflowed by a lying `#[recursive]` bound on the first boot, caught by its guard (MSPLIM, the trap word, the reset through the manifest's `system_reset`, docs/manifest.md §20.4); the second boot finds code 4, kind 3, row 0 in the boot record; check 4: a first boot that finds the watchdog's SCRATCH1 marked by the dive (the trap word lost in the reset) fails rather than dive again | 2 s after the second start |
 | `bootrom` (RP2350) | what the boot ROM leaves for the image, read first thing (docs/sim_rp2.md §2.3, §14.2): CPACR's CP7, the TRNG and SHA-256 out of reset, the TRNG's source stopped, SAMPLE_CNT1 0, its checks bypassed, RNG_ISR EHR_VALID alone | 2 s |
 | `fpu_rom`, `fpu_arith`, `fpu_conv`, `fpu_prio` (RP2350) | `fpu` in parts: one product and the ROM's reboot; checks 1–2; check 3; f32 in main under a high-priority task without f32 | 2, 2, 2, 3 s |
 | `accel_sha`, `accel_crc`, `accel_trng` | `accel` in parts: its checks 1–2 (SHA-256), 3 (the sniffer), 4 (the TRNG) | 3, 2, 2 s |
@@ -1143,8 +1143,20 @@ boot ROM leaves out of reset with its source stopped, so the engine,
 which started it only when RESETS held it, waited for ever on its second
 sample (docs/accel.md §4.2). The simulator now starts the part as the
 boot ROM leaves it and faults that reboot (docs/sim_rp2.md §2.3, §3,
-§14.2), so both goldens failed as the board did before the fixes;
-`bootrom` and the parts above are what the next board run checks.
+§14.2), so both goldens failed as the board did before the fixes.
+
+The second board run (the fixes in, 2026-11-18): `fpu` and `accel`
+passed; `guard` did not come back, and the run stopped there, so the
+tests planned after it (then `bootrom` and the parts above) were not run
+— the script now names those (`selftest: not run: …`), and `guard` comes
+after them in `tests.txt`. `guard`'s trap reset the part by AIRCR's
+SYSRESETREQ, which on the RP2350 resets only the core (datasheet
+§3.7.5): the boot ROM and the startup ran again on a system the first
+boot had configured, and that boot did not finish. The trap now resets
+the whole system by the watchdog (`system_reset`, docs/manifest.md
+§20.4), and the simulator's SYSRESETREQ resets the core alone (`warm`,
+docs/sim_rp2.md §3), where the old `guard` stopped too, at its second
+start's launch of core 1.
 
 ### 15.3 The host: `test/hw/selftest.sh`
 
@@ -1171,7 +1183,8 @@ or trapped), expected Y ± Z s`; `FAIL: back after X s: check n failed
 (read as neither; the run goes on after each); `FAIL: no reboot within T
 s` (T: the baseline plus 20 + 15 + 10 s, the latest a test comes back;
 the run stops, the board being stuck in that test until BOOTSEL: a hang
-on the RP2040); `skipped: not for the PART`. The tests that stop on
+on the RP2040; `selftest: not run: …` names the tests it did not reach,
+and the run fails); `skipped: not for the PART`. The tests that stop on
 purpose (`hN`, `fN`) run only with `-f`, after the others, and pass when
 they come back as their entry says: `pass: back after X s: stopped after
 check 2, as it should`. `MOTE_SELFTEST_TABLE` names another table of the

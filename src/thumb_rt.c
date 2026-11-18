@@ -849,6 +849,22 @@ static void emit_helper(struct thumb *T, int id)
 
 /* ---- the trap handler (docs/thumb.md §7) ---------------------------------------------- */
 
+/* The reset at a trap's end (§7): the manifest's fn system_reset() when it
+ * has one (the RP2350's, whose AIRCR resets only the core: docs/manifest.md
+ * §20.4), which does not return; else AIRCR.SYSRESETREQ. */
+static void emit_reset(struct thumb *T)
+{
+	if (T->reset_hook != UINT32_MAX) {
+		thumb_bl(T, T->reset_hook);
+		return;
+	}
+	thumb_lit(T, R2, 0xE000ED0Cu, UINT32_MAX);
+	thumb_lit(T, R3, 0x05FA0004u, UINT32_MAX);
+	OP(CM_DSB, 0, 0, 0, 15);
+	OP(CM_STR_I, R3, R2, 0, 0);    /* AIRCR.SYSRESETREQ */
+	OP(CM_DSB, 0, 0, 0, 15);
+}
+
 static void emit_trap(struct thumb *T)
 {
 	struct thumb_image *img = T->img;
@@ -873,11 +889,7 @@ static void emit_trap(struct thumb *T)
 	OP(CM_STR_I, R3, R2, 0, 4);
 	if (T->on_trap != UINT32_MAX)
 		thumb_bl(T, T->on_trap);       /* the Trap in r0, by value */
-	thumb_lit(T, R2, 0xE000ED0Cu, UINT32_MAX);
-	thumb_lit(T, R3, 0x05FA0004u, UINT32_MAX);
-	OP(CM_DSB, 0, 0, 0, 15);
-	OP(CM_STR_I, R3, R2, 0, 0);    /* AIRCR.SYSRESETREQ */
-	OP(CM_DSB, 0, 0, 0, 15);
+	emit_reset(T);
 	thumb_place(T, hang);
 	thumb_b(T, C_AL, hang);
 }
@@ -1077,11 +1089,7 @@ static void emit_guard(struct thumb *T)
 		OP(CM_MSR, 0, R1, 0, SYSM_MSP);
 		thumb_bl(T, T->on_trap);   /* the Trap in r0, by value */
 	}
-	thumb_lit(T, R2, 0xE000ED0Cu, UINT32_MAX);
-	thumb_lit(T, R3, 0x05FA0004u, UINT32_MAX);
-	OP(CM_DSB, 0, 0, 0, 15);
-	OP(CM_STR_I, R3, R2, 0, 0);    /* AIRCR.SYSRESETREQ */
-	OP(CM_DSB, 0, 0, 0, 15);
+	emit_reset(T);
 	thumb_place(T, hang);
 	thumb_b(T, C_AL, hang);
 }

@@ -234,7 +234,9 @@ faulting one may be full.
    r0 as `__trap` calls it, on the core's whole stack: MSP is set to the
    core's stack top (core 0: below the reserved words; core N: its top, the
    core told by `CORE_NUMBER`), since the faulting stack may be full.
-5. **The reset**: `SYSRESETREQ`, as `__trap` does. The boot record reports
+5. **The reset**: as `__trap` does it (docs/thumb.md §7): `SYSRESETREQ`,
+   or the manifest's `system_reset` where it has one (the RP2350's, a
+   watchdog reset of the whole system, docs/manifest.md §20.4). The boot record reports
    the trap on the next boot (bit 15), `hal.power.wake_cause()` gives it:
    `reason` Bounds, `addr` the low 12 bits shifted left by one (kind 3, row
    0: 0x600).

@@ -1,5 +1,5 @@
 stop      bootsel (core 0)
-time      900171202 cycles (6.001 s), 30025345 executed, 869991387 asleep (5.799 s)
+time      900171202 cycles (6.001 s), 30025441 executed, 869991291 asleep (5.799 s)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000044, entered through the vector table at 0x10000000
 core 1    held
 stack     core 0: 32 bytes (lowest MSP 0x20081fd8)

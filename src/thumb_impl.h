@@ -170,6 +170,7 @@ struct thumb {
 	uint32_t init_hook;      /* the IRF_INIT function's symbol, or UINT32_MAX */
 	uint32_t on_trap;        /* the #[trap] function's symbol, or UINT32_MAX */
 	uint32_t launch_hook;    /* the IRF_LAUNCH function's symbol, or UINT32_MAX (docs/cores.md §6) */
+	uint32_t reset_hook;     /* the IRF_RESET function's symbol, or UINT32_MAX (§7) */
 	uint32_t core_sym[4];    /* each core block's function's symbol, or UINT32_MAX */
 	struct thumb_fn *cur;
 	uint32_t src_file;

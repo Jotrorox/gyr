@@ -360,6 +360,7 @@ int cms_bus_access(struct cms *s, int write, uint32_t addr, unsigned size, uint3
 extern const struct cms_periph_ops *const cms_periph_kinds[];
 /* The RP2 family's blocks (sim_rp2.c, docs/sim_rp2.md), and the stand-in for
  * a block no model exists for. */
+extern const struct cms_periph_ops cms_psm_ops;
 extern const struct cms_periph_ops cms_resets_ops, cms_xosc_ops, cms_pll_ops, cms_watchdog_ops,
 	cms_clocks_ops, cms_timer_ops, cms_pads_ops, cms_sio_ops, cms_pl011_ops, cms_iobank_ops, cms_ticks_ops,
 	cms_absent_ops, cms_pio_ops, cms_ssi_ops, cms_qspipads_ops, cms_dma_ops;
@@ -413,6 +414,9 @@ int rp2_in_reset(struct cms_periph *p);
  * reboot arming the watchdog and returning: 0, or -1 without one. The
  * stop in BOOTSEL by the vector, by what reset the part. */
 int rp2_boot_vector(struct cms *s, const char *by);
+/* A SYSRESETREQ that resets the core alone, and the blocks the boot ROM
+ * resets (docs/sim_rp2.md §3): 1 when the part's RESETS says so. */
+int rp2_warm_reset(struct cms *s);
 int rp2_watchdog_reboot(struct cms *s, uint32_t delay_ms, uint32_t p0, uint32_t p1);
 void cms_bootsel_vector(struct cms *s, const char *by, uint32_t p0, uint32_t p1);
 void rp2_pins_update(struct cms *s);

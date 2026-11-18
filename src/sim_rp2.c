@@ -246,6 +246,42 @@ static int resets_write(struct cms_periph *p, uint32_t off, unsigned size, uint3
 	return 0;
 }
 
+/* A SYSRESETREQ on a part whose AIRCR resets only the core asserting it
+ * (`warm`, the RP2350's: "This resets only the core on which SYSRESETREQ
+ * is asserted, and not the wider system", datasheet §3.7.5, AIRCR): the
+ * blocks keep their state, but for those the boot ROM's start resets on
+ * every boot, `warm`'s bits (docs/sim_rp2.md §3), each back to its reset
+ * state and released (the TRNG as the ROM leaves it). 0 without `warm`:
+ * the machine resets whole. */
+static void sio_held_again(struct cms_periph *p);
+
+int rp2_warm_reset(struct cms *s)
+{
+	struct cms_periph *p = cms_find_periph(s, "resets", 0);
+	uint32_t mask = p ? cms_param(p, "warm", 0) : 0;
+	if (!mask)
+		return 0;
+	struct resets *r = p->st;
+	r->reset &= ~mask;
+	static const char *const kinds[] = {"iobank", "pads", "pll", "pl011", "timer", "trng", "sha256"};
+	for (size_t i = 0; i < sizeof kinds / sizeof kinds[0]; i++)
+		for (int n = 0;; n++) {
+			struct cms_periph *q = cms_find_periph(s, kinds[i], n);
+			if (!q)
+				break;
+			if (reset_bit(q) >= 0 && (mask >> reset_bit(q) & 1) && q->ops->reset)
+				q->ops->reset(q);
+		}
+	/* the boot ROM holds core 1 again: its wait for the launch sequence
+	 * starts over (§6) */
+	struct cms_periph *q = cms_find_periph(s, "sio", 0);
+	if (q)
+		sio_held_again(q);
+	clocks_update(s);
+	iobank_update(s);
+	return 1;
+}
+
 static const char *resets_reg(struct cms_periph *p, uint32_t off)
 {
 	(void)p;
@@ -544,11 +580,18 @@ static void timers_restart(struct cms *s)
 	}
 }
 
+/* SCRATCH0..7 survive every reset the machine models: "Information
+ * persists through soft reset of the chip"; only a chip-level reset or
+ * the RUN pin clears them (datasheet §12.9.5), and a machine starts with
+ * them 0. */
 static void wd_reset(struct cms_periph *p)
 {
 	struct watchdog *d = p->st;
 	uint64_t ref = d->ref_hz;
+	uint32_t keep[8];
+	memcpy(keep, d->scratch, sizeof keep);
 	memset(d, 0, sizeof *d);
+	memcpy(d->scratch, keep, sizeof keep);
 	d->ref_hz = ref;
 	d->end_tick = UINT64_MAX;
 	d->g.on = !layout2(p);   /* TICK resets to 0x200: enabled, CYCLES 0 */
@@ -697,6 +740,63 @@ static int ticks_write(struct cms_periph *p, uint32_t off, unsigned size, uint32
 	}
 	return 0;
 }
+
+/* ---- PSM (docs/sim_rp2.md §7.2) ------------------------------------------------------------ */
+
+/* The power-on state machine: WDSEL (0x8), which of its stages a watchdog
+ * reset runs again, kept and read back (pico-sdk hardware/regs/psm.h: 25
+ * bits, reset 0), and DONE (0xC), every stage done. FRCE_ON and FRCE_OFF
+ * are not modelled. The watchdog's reset (§7, §7.1) resets the machine
+ * whatever WDSEL says (docs/sim_rp2.md §7.2). */
+struct psm {
+	uint32_t wdsel;
+};
+
+static const struct rname psm_names[] = {
+	{0x0, "FRCE_ON"}, {0x4, "FRCE_OFF"}, {0x8, "WDSEL"}, {0xC, "DONE"}, {0, NULL},
+};
+
+static void psm_reset(struct cms_periph *p)
+{
+	((struct psm *)p->st)->wdsel = 0;
+}
+
+static int psm_read(struct cms_periph *p, uint32_t off, unsigned size, uint32_t *v)
+{
+	uint32_t o = off & ~3u;
+	window(&o);
+	if (o == 0x8)
+		*v = lane(((struct psm *)p->st)->wdsel, off, size);
+	else if (o == 0xC)
+		*v = lane(0x01FFFFFFu, off, size);
+	else
+		return unmodelled(p, o, name_in(psm_names, o), 0);
+	return 0;
+}
+
+static int psm_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t v)
+{
+	struct psm *d = p->st;
+	bus_word(&off, size, &v);
+	int w = window(&off);
+	if (off != 0x8)
+		return unmodelled(p, off, name_in(psm_names, off), 1);
+	uint32_t mask, val;
+	masked(w, v, d->wdsel, &mask, &val);
+	d->wdsel = merge(d->wdsel, mask, val) & 0x01FFFFFFu;
+	return 0;
+}
+
+static const char *psm_reg(struct cms_periph *p, uint32_t off)
+{
+	(void)p;
+	return name_in(psm_names, off & 0xFFF);
+}
+
+const struct cms_periph_ops cms_psm_ops = {
+	.kind = "psm", .state = sizeof(struct psm), .reset = psm_reset, .read = psm_read,
+	.write = psm_write, .reg_name = psm_reg,
+};
 
 /* ---- the watchdog's timer (docs/sim_rp2.md §7.1) ------------------------------------------ */
 
@@ -1463,6 +1563,15 @@ static void sio_reset(struct cms_periph *p)
 	o->irq = irq;
 	iobank_update(p->s);
 	sio_line(p);
+}
+
+/* Core 1 held by the boot ROM again (a warm reset, §3): the handshake
+ * starts from its first word. */
+static void sio_held_again(struct cms_periph *p)
+{
+	struct sio *o = p->st;
+	o->seq = 0;
+	o->launched = 0;
 }
 
 static void fifo_push(struct sio *o, int k, uint32_t v)

@@ -24,7 +24,6 @@ atomic      3    rp2350 rp2040
 lang        2    rp2350 rp2040
 ram         3    rp2350 rp2040
 accel       3    rp2350 rp2040
-guard       2    rp2350
 # what the RP2350's boot ROM leaves for the image (docs/hw.md §15.2)
 bootrom     2    rp2350
 # fpu and accel in parts, so that a board that stops in one says where
@@ -35,6 +34,8 @@ fpu_prio    3    rp2350
 accel_sha   3    rp2350 rp2040
 accel_crc   2    rp2350 rp2040
 accel_trng  2    rp2350 rp2040
+# the guards' trap and its reset of the whole part, last of those that pass
+guard       2    rp2350
 # on purpose, with -f: the ways back of a test that does not pass
 hang        h2   rp2350
 trap        h1   rp2350

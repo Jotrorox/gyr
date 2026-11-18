@@ -143,6 +143,7 @@ const struct cms_periph_ops *const cms_periph_kinds[] = {
 	&cms_xosc_ops,
 	&cms_pll_ops,
 	&cms_watchdog_ops,
+	&cms_psm_ops,
 	&cms_clocks_ops,
 	&cms_timer_ops,
 	&cms_ticks_ops,

@@ -1722,7 +1722,7 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 		img->test_case = top - 16;
 	}
 	img->stack_top = top - img->reserved;
-	T.trap_main = T.sym_bad = T.init_hook = T.on_trap = T.launch_hook = UINT32_MAX;
+	T.trap_main = T.sym_bad = T.init_hook = T.on_trap = T.launch_hook = T.reset_hook = UINT32_MAX;
 	for (int i = 0; i < 4; i++)
 		T.core_sym[i] = UINT32_MAX;
 	for (int i = 0; i < IRT__COUNT; i++)
@@ -1795,6 +1795,8 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 				T.init_hook = T.fn_sym[i];
 			if (f->flags & IRF_LAUNCH)
 				T.launch_hook = T.fn_sym[i];
+			if (f->flags & IRF_RESET)
+				T.reset_hook = T.fn_sym[i];
 			if ((f->flags & IRF_CORE) && f->core < 4)
 				T.core_sym[f->core] = T.fn_sym[i];
 			if (f == mainf)

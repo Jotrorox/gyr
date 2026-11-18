@@ -243,6 +243,8 @@ enum {
 				 * a library's entry point; IRF_CCALLBACK too */
 	IRF_CLEAF = 65536,     /* #[c_leaf] on an extern "C" fn (docs/cabi.md §7): it calls no
 				 * #[c_callback] fn, so its calls add no callback below them */
+	IRF_RESET = 131072,    /* a Cortex-M manifest's fn system_reset(): the trap handler
+				 * and hal.cpu.restart reset the part through it (docs/thumb.md §7) */
 };
 
 struct ir_func {

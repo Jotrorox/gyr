@@ -38,7 +38,7 @@ aliases
   SIO_GPIO_HI_OE  set 0xD000003C, clear 0xD0000044, xor 0xD000004C
 blocks
   CLOCKS     clocks   0x40010000, 16384 bytes, cost 2, wait 1, irq 30, layout 2
-  RESETS     resets   0x40020000, 16384 bytes, cost 2, wait 1, all 536870911, boot 501087103
+  RESETS     resets   0x40020000, 16384 bytes, cost 2, wait 1, all 536870911, boot 501087103, warm 44172992
   IO_BANK0   iobank   0x40028000, 16384 bytes, cost 2, wait 1, reset 6, irq 21, layout 2
   PADS_BANK0  pads     0x40038000, 16384 bytes, cost 2, wait 1, reset 9, layout 2
   XOSC       xosc     0x40048000, 16384 bytes, cost 2, wait 1, hz 12000000, layout 2
@@ -48,6 +48,7 @@ blocks
   UART1      pl011    0x40078000, 16384 bytes, cost 2, wait 1, reset 27, irq 34, unit 1, dreq 30
   TIMER0     timer    0x400B0000, 16384 bytes, cost 2, wait 1, reset 23, irq 0, tick 2, layout 2
   TIMER1     timer    0x400B8000, 16384 bytes, cost 2, wait 1, reset 24, irq 4, tick 3, layout 2
+  PSM        psm      0x40018000, 16384 bytes, cost 2, wait 1
   WATCHDOG   watchdog 0x400D8000, 16384 bytes, cost 2, wait 1, layout 2
   TRNG       trng     0x400F0000, 16384 bytes, cost 2, wait 1, reset 25, irq 39, boot 1
   SHA256     sha256   0x400F8000, 16384 bytes, cost 2, wait 1, reset 17, dreq 54
@@ -184,6 +185,7 @@ registers
   0x400100C8  CLOCKS_INTE atomic  clk_sys_resus 0
   0x400100CC  CLOCKS_INTF atomic  clk_sys_resus 0
   0x400100D0  CLOCKS_INTS atomic  clk_sys_resus 0 ro
+  0x40018008  PSM_WDSEL atomic  u32
   0x40020000  RESETS_RESET atomic  adc 0, busctrl 1, dma 2, hstx 3, i2c0 4, i2c1 5, io_bank0 6, io_qspi 7, jtag 8, pads_bank0 9, pads_qspi 10, pio0 11, pio1 12, pio2 13, pll_sys 14, pll_usb 15, pwm 16, sha256 17, spi0 18, spi1 19, syscfg 20, sysinfo 21, tbman 22, timer0 23, timer1 24, trng 25, uart0 26, uart1 27, usbctrl 28
   0x40020004  RESETS_WDSEL atomic  adc 0, busctrl 1, dma 2, hstx 3, i2c0 4, i2c1 5, io_bank0 6, io_qspi 7, jtag 8, pads_bank0 9, pads_qspi 10, pio0 11, pio1 12, pio2 13, pll_sys 14, pll_usb 15, pwm 16, sha256 17, spi0 18, spi1 19, syscfg 20, sysinfo 21, tbman 22, timer0 23, timer1 24, trng 25, uart0 26, uart1 27, usbctrl 28
   0x40020008  RESETS_RESET_DONE atomic  adc 0 ro, busctrl 1 ro, dma 2 ro, hstx 3 ro, i2c0 4 ro, i2c1 5 ro, io_bank0 6 ro, io_qspi 7 ro, jtag 8 ro, pads_bank0 9 ro, pads_qspi 10 ro, pio0 11 ro, pio1 12 ro, pio2 13 ro, pll_sys 14 ro, pll_usb 15 ro, pwm 16 ro, sha256 17 ro, spi0 18 ro, spi1 19 ro, syscfg 20 ro, sysinfo 21 ro, tbman 22 ro, timer0 23 ro, timer1 24 ro, trng 25 ro, uart0 26 ro, uart1 27 ro, usbctrl 28 ro

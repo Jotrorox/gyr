@@ -1052,7 +1052,29 @@ struct mono {
 	struct ir_func **funcs;   /* by index (f->mark) */
 	uint32_t *rep;            /* the function each was merged into, or itself */
 	uint32_t *hash;
+	int mapped;               /* the part reads flash with RAM's loads (§3) */
 };
+
+/* Does memory space a stand for b in the merged code: the same, or flash
+ * and ram on a part that reads both with the same loads (§3)? */
+static int space_eq(const struct mono *m, int a, int b)
+{
+	return a == b || (m->mapped && (a == IRS_RAM || a == IRS_FLASH) && (b == IRS_RAM || b == IRS_FLASH));
+}
+
+/* How many of f's space-generic parameters are in flash. */
+static uint32_t flash_spaces(const struct ir_func *f)
+{
+	uint32_t n = 0;
+	for (uint32_t k = 0; k < f->nspaces; k++)
+		n += f->spaces[k] == IRS_FLASH;
+	return n;
+}
+
+static int rep_eq(const struct mono *m, const struct type *a, const struct type *b)
+{
+	return m->mapped ? ir_same_rep_mapped(a, b) : ir_same_rep(a, b);
+}
 
 static uint32_t rep_of(const struct mono *m, const struct ir_func *f)
 {
@@ -1065,7 +1087,7 @@ static uint32_t rep_of(const struct mono *m, const struct ir_func *f)
 static int insn_eq(const struct mono *m, const struct ir_func *f, const struct ir_insn *a,
 		   const struct ir_func *g, const struct ir_insn *b)
 {
-	if (a->op != b->op || a->space != b->space || a->aux != b->aux || a->dst != b->dst ||
+	if (a->op != b->op || !space_eq(m, a->space, b->space) || a->aux != b->aux || a->dst != b->dst ||
 	    a->n != b->n || a->k != b->k || a->j != b->j || a->mask != b->mask ||
 	    a->keep != b->keep || a->sret != b->sret || a->nsucc != b->nsucc ||
 	    a->glob != b->glob || !str_eq(a->name, b->name))
@@ -1089,7 +1111,7 @@ static int insn_eq(const struct mono *m, const struct ir_func *f, const struct i
 		if (ir_op_flags(a->op) & IR_CHECK) {
 			if (!strict_eq(a->ty, b->ty))
 				return 0;
-		} else if (!ir_same_rep(a->ty, b->ty)) {
+		} else if (!rep_eq(m, a->ty, b->ty)) {
 			return 0;
 		}
 	}
@@ -1108,9 +1130,9 @@ static int insn_eq(const struct mono *m, const struct ir_func *f, const struct i
 	}
 }
 
-static int same_type_or_rep(const struct type *a, const struct type *b)
+static int same_type_or_rep(const struct mono *m, const struct type *a, const struct type *b)
 {
-	return a == b || ir_same_rep(a, b);
+	return a == b || rep_eq(m, a, b);
 }
 
 /* Would f and g be the same machine code (§3)? */
@@ -1118,17 +1140,17 @@ static int func_eq(const struct mono *m, const struct ir_func *f, const struct i
 {
 	if (f->decl != g->decl || f->nparams != g->nparams || f->sret != g->sret ||
 	    f->nregs != g->nregs || f->nslots != g->nslots || f->nblocks != g->nblocks ||
-	    f->flags != g->flags || f->pool != g->pool || !str_eq(f->vector, g->vector) ||
-	    !same_type_or_rep(f->ret, g->ret))
+	    ((f->flags ^ g->flags) & ~(uint32_t)IRF_FLASHREF) || f->pool != g->pool ||
+	    !str_eq(f->vector, g->vector) || !same_type_or_rep(m, f->ret, g->ret))
 		return 0;
 	for (uint32_t i = 0; i < f->nparams; i++)
 		if ((f->byval ? f->byval[i] : 0) != (g->byval ? g->byval[i] : 0))
 			return 0;
 	for (uint32_t i = 0; i < f->nregs; i++)
-		if (!same_type_or_rep(f->regs[i].ty, g->regs[i].ty))
+		if (!same_type_or_rep(m, f->regs[i].ty, g->regs[i].ty))
 			return 0;
 	for (uint32_t i = 0; i < f->nslots; i++)
-		if (!same_type_or_rep(f->slots[i].ty, g->slots[i].ty))
+		if (!same_type_or_rep(m, f->slots[i].ty, g->slots[i].ty))
 			return 0;
 	for (uint32_t b = 0; b < f->nblocks; b++) {
 		if (f->blocks[b].n != g->blocks[b].n)
@@ -1222,12 +1244,32 @@ int pass_mono(struct ir_program *ir)
 	uint32_t n = ir->nfuncs;
 	struct mono m;
 	m.funcs = ir->funcs;
+	m.mapped = ir->p && manifest_bus_part(ir->p->manifest);
 	m.rep = arena_alloc(&a, (n ? n : 1) * sizeof *m.rep);
 	m.hash = arena_alloc(&a, (n ? n : 1) * sizeof *m.hash);
-	for (uint32_t i = 0; i < n; i++) {
+	for (uint32_t i = 0; i < n; i++)
 		ir->funcs[i]->mark = i;
+	/* What merges (§3): instances; on a part that reads flash with RAM's
+	 * loads also a function's all-ram instance (with flash and ram the
+	 * same, the instances for flash arguments are its code) and async
+	 * instances, other than tasks (a spawned function's slots are its
+	 * own). */
+	uint8_t *spawned = arena_alloc(&a, n ? n : 1);
+	for (uint32_t i = 0; i < n; i++)
+		for (uint32_t b = 0; b < ir->funcs[i]->nblocks; b++)
+			for (uint32_t k = 0; k < ir->funcs[i]->blocks[b].n; k++) {
+				const struct ir_insn *in = &ir->funcs[i]->blocks[b].ins[k];
+				if (in->op == IR_SPAWN && in->callee && in->callee->mark < n &&
+				    ir->funcs[in->callee->mark] == in->callee)
+					spawned[in->callee->mark] = 1;
+			}
+	uint8_t *can = arena_alloc(&a, n ? n : 1);
+	for (uint32_t i = 0; i < n; i++) {
+		const struct ir_func *f = ir->funcs[i];
+		can[i] = (is_instance(f) || (m.mapped && f->nspaces)) && (f->flags & IRF_LOWERED) &&
+			 (!(f->flags & IRF_ASYNC) || (m.mapped && !spawned[i] && !f->pool));
 		m.rep[i] = i;
-		m.hash[i] = is_instance(ir->funcs[i]) ? func_hash(ir->funcs[i]) : 0;
+		m.hash[i] = can[i] ? func_hash(ir->funcs[i]) : 0;
 	}
 	int changed = 1;
 	uint32_t merges = 0;
@@ -1235,18 +1277,23 @@ int pass_mono(struct ir_program *ir)
 		changed = 0;
 		for (uint32_t i = 0; i < n; i++) {
 			struct ir_func *f = ir->funcs[i];
-			if (m.rep[i] != i || !is_instance(f) || (f->flags & IRF_ASYNC) ||
-			    !(f->flags & IRF_LOWERED))
+			if (m.rep[i] != i || !can[i])
 				continue;
 			for (uint32_t j = 0; j < i; j++) {
 				struct ir_func *g = ir->funcs[j];
-				if (m.rep[j] != j || m.hash[j] != m.hash[i] || g->decl != f->decl ||
-				    !is_instance(g) || !func_eq(&m, g, f))
+				if (m.rep[j] != j || m.hash[j] != m.hash[i] || g->decl != f->decl || !can[j] ||
+				    !func_eq(&m, g, f))
 					continue;
-				m.rep[i] = j;
+				/* the all-ram instance survives where there is one */
+				if (flash_spaces(g) > flash_spaces(f)) {
+					m.rep[j] = i;
+					vlog(ir, "mono: merged %s into %s\n", g->name, f->name);
+				} else {
+					m.rep[i] = j;
+					vlog(ir, "mono: merged %s into %s\n", f->name, g->name);
+				}
 				merges++;
 				changed = 1;
-				vlog(ir, "mono: merged %s into %s\n", f->name, g->name);
 				break;
 			}
 		}
@@ -1258,6 +1305,11 @@ int pass_mono(struct ir_program *ir)
 			if (r == i)
 				continue;
 			struct ir_func *s = ir->funcs[r];
+			/* it absorbed an instance given flash: it reads flash (§3) */
+			for (uint32_t k = 0; k < ir->funcs[i]->nspaces; k++)
+				if (ir->funcs[i]->spaces[k] == IRS_FLASH)
+					s->flags |= IRF_FLASHREF;
+			s->flags |= ir->funcs[i]->flags & IRF_FLASHREF;
 			const char **l = arena_alloc(&ir->a, (s->nmerged + 1) * sizeof *l);
 			if (s->nmerged)
 				memcpy(l, s->merged, s->nmerged * sizeof *l);

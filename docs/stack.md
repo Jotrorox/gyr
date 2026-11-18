@@ -481,7 +481,9 @@ those its bytes span when it is in flash (0 in SRAM, docs/thumb.md §15),
 and those of the flash data its literal pools name (`stack_fn.data_lines`):
 each flash constant (and the `.data` and `.ramtext` images, which only the
 startup reads) an address in its pools falls in, once. An instance with a
-reference into flash (`total[flash]`, a space-generic parameter in flash)
+reference into flash (`total[flash]`, a space-generic parameter in flash,
+or on a part that reads flash with RAM's loads an instance that absorbed
+one in flash, `IRF_FLASHREF`, docs/passes.md §3)
 may read any flash constant through it: it counts the lines of all of
 them. `stack_part.lines` adds up the lines of the part and of every part
 it calls or goes on in, each once along the walk (a callee shared by two

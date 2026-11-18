@@ -34,3 +34,12 @@ rv_gate  4096   std/drivers/ws2812/examples/two_cores.mt
 # gap), so its line is its size, which only tightens until it does.
 # test/hw/esp32c3/beacon.sh enforces it.
 c3_beacon 12410 test/hw/esp32c3/beacon
+
+# The web-server gate's line (Phase 3 task 64, docs/wifi.md §8): Mote's bytes
+# of flash beside the Wi-Fi blob, the same "mote code" line. The plan's line
+# is 12288 bytes; the server does not meet it (std.net, std.http, std.wpa
+# and the blob's binding are each larger than a third of it: docs/wifi.md §8
+# says where the bytes are and what would close the gap), so its line is its
+# size, which only tightens until it does. test/hw/esp32c3/http.sh and
+# bench/size.sh enforce it.
+http 68610 test/hw/esp32c3/web

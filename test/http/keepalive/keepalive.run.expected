@@ -1,13 +1,13 @@
 stop      until (asleep, wfi)
-time      1500000000 cycles (12.000 s), 262099 executed, 1499546579 asleep (11.996 s)
+time      1500000000 cycles (12.000 s), 260209 executed, 1499548469 asleep (11.996 s)
 core 1    held
-stack     core 0: 852 bytes (lowest MSP 0x20041ca4)
+stack     core 0: 828 bytes (lowest MSP 0x20041cbc)
 exception core 0: 1 taken, 0 tail-chained, nested 1 deep
 clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
 UART0     tx "\x01\x00\x02\xc1\x00\x01\x01\x02\x00\x00P\x00\x00\x01\x03\x00\x01a\x00\x00\x01" (21 bytes), rx 0 bytes
 timer     11998381 us counted, 1 alarm fired
 expect    1 met
-log       10.002696 info  1: 2 requests, 193 bytes, timeout true, closed true
-log       10.003303 info  2: 0 requests, 80 bytes, timeout false, closed true
-log       10.003911 info  3: 1 requests, 97 bytes, timeout false, closed true
+log       10.002688 info  1: 2 requests, 193 bytes, timeout true, closed true
+log       10.003296 info  2: 0 requests, 80 bytes, timeout false, closed true
+log       10.003903 info  3: 1 requests, 97 bytes, timeout false, closed true
 --- exit 0

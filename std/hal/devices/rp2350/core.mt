@@ -239,6 +239,14 @@ pub const UF2: Uf2 = Uf2 { family: 0xE48BFF59, board: "RP2350", volume: "RP2350"
 // halfword per flag set, and the Arm Secure entry (flag 0x0004) is the one
 // called. The boot ROM's state is reset for the core (SR, 1) and the
 // flash's address translation reset (RA) before the flash functions.
+// rom_cpacr: the boot ROM's start enables coprocessor 7, the redundancy
+// coprocessor (RCP, datasheet §3.6.3), in each core's CPACR and leaves it
+// so for the image (pico-bootrom-rp2350 src/main/arm/arm8_bootrom_rt0.S:
+// "CPACR = M33_CPACR_CP7_BITS", 0x0000C000), and its functions execute
+// RCP instructions (reboot's canary_entry and rcp_iequal_nodelay,
+// src/main/arm/varm_apis.c): with CP7 off they take the NOCP UsageFault
+// (datasheet §3.7.4.8.1), so the startup keeps those bits (docs/thumb.md
+// §3).
 pub const SWD: Swd = Swd {
     dpidr: 0x4C013477,
     targetid: 0x00040927,
@@ -254,6 +262,7 @@ pub const SWD: Swd = Swd {
     sector: 4096,
     block: 65536,
     block_cmd: 0xD8,
+    rom_cpacr: 0x0000C000,
 }
 
 // ---- the boot ROM's USB boot (docs/manifest.md §20.3) -------------------------
@@ -276,6 +285,38 @@ pub fn rom_bootsel() {
     if f != 0 {
         _ = cpu.rom_call(f | 1, 0x0102, 10, 0, 0)
     }
+}
+
+// hal.power.bootsel_after(ms): the same reboot without NO_RETURN_ON_SUCCESS
+// (flags 0x0002), which arms the watchdog and returns BOOTROM_OK (0): "by
+// default this method is asynchronous ... the method will return and the
+// reboot will happen this many milliseconds later" (datasheet §5.4.8.24).
+// The ROM stops the watchdog, writes the BOOTSEL boot vector into
+// SCRATCH2..7, loads LOAD with delay_ms * 1000 ticks and enables it
+// (pico-bootrom-rp2350 src/main/arm/varm_apis.c, s_varm_hx_reboot), so a
+// second call arms it again from its own time. LOAD is 24 bits of 1 µs
+// ticks (pico-sdk hardware/regs/watchdog.h, WATCHDOG_LOAD_BITS 0xffffff;
+// the RP2350 counts once a tick, hardware_watchdog's WATCHDOG_XFACTOR 1)
+// and the ROM does not clamp, so neither may ms exceed 16 777. The vector
+// is honoured on any reset but power-on (datasheet §5.2.4): a SYSRESETREQ
+// meanwhile boots into BOOTSEL too.
+pub fn rom_bootsel_after(ms: u32) -> bool {
+    TICKS_WATCHDOG_CYCLES = XOSC / 1.mhz()
+    TICKS_WATCHDOG_CTRL = 1
+    let lookup = cpu.rom_u16(0x16) as u32 | 1
+    let f = cpu.rom_call(lookup, b'R' as u32 | (b'B' as u32) << 8, 0x0004, 0, 0)
+    if f == 0 { return false }
+    let d = if ms > 16_777 { 16_777 } else { ms }
+    cpu.rom_call(f | 1, 0x0002, d, 0, 0) == 0
+}
+
+// hal.power.bootsel_cancel(): CTRL.ENABLE cleared stops the countdown (the
+// ROM's own first step, varm_apis.c), and SCRATCH4 cleared invalidates the
+// boot vector, whose magic 0xb007c0d3 the boot ROM looks for there
+// (datasheet §5.2.4), so a later reset boots the image again.
+pub fn rom_bootsel_cancel() {
+    WATCHDOG_CTRL = 0
+    WATCHDOG_SCRATCH4 = 0
 }
 
 // Memory protection (docs/manifest.md §28): each Cortex-M33 has ARMv8-M's

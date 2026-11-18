@@ -521,30 +521,40 @@ A Pico 2 (or a Pico, `-P rp2040`) on its USB cable and nothing else: no
 serial adapter, no probe, nothing wired. Each program of
 `test/hw/selftest/` checks itself on the part (the timer and the clocks,
 the full and the priority executors, both cores, PIO, DMA, the UART in
-loopback, the FPU, atomics, the language, SRAM code; docs/hw.md §15.2)
-and reports by rebooting into BOOTSEL a known time after its start; a
-failed check never reboots, and the LED on GPIO25 blinks the check's
-number (n short blinks, 1.5 s dark, again). Hold BOOTSEL while plugging
-the board in (the drive `RP2350` appears), then
+loopback, the FPU, atomics, the language, SRAM code, the accelerators,
+the guards, what the boot ROM leaves; docs/hw.md §15.2) and reports by
+rebooting into BOOTSEL a known time after its start. A test that does
+not pass comes back too, at a time that says how far it got: a failed
+check n blinks n on GPIO25 (n short blinks, 1.5 s dark, again) and
+reboots itself 20 + n s after its start; on the Pico 2 a hang, a fault or
+a trap after check n held is brought back by the watchdog 8 + n s after
+the start. Hold BOOTSEL while plugging the board in (the drive `RP2350`
+appears), then
 
     test/hw/selftest.sh              # every test, the baseline first
-    test/hw/selftest.sh -f           # and the one that fails on purpose, last
+    test/hw/selftest.sh -f           # and the ones that stop on purpose, last
     test/hw/selftest.sh timer dma    # some of them (the baseline always runs)
+    test/hw/selftest.sh bootrom fpu_rom fpu_arith fpu_conv fpu_prio fpu accel_sha accel_crc accel_trng accel
 
 prints one line per test (`pass: 6.014 s after its start (expected 6 ± 1
-s)`, `FAIL: took …`, `FAIL: no reboot within …`) and appends them to
-`test/hw/rp2350/selftest.board.log` (`test/hw/rp2040/…` with `-P
+s)`, `FAIL: back after 12.003 s: stopped after check 4 (it hung, faulted
+or trapped), …`, `FAIL: back after 24.010 s: check 4 failed (GPIO25
+blinked 4), …`, `FAIL: took …`, `FAIL: no reboot within …`) and appends
+them to `test/hw/rp2350/selftest.board.log` (`test/hw/rp2040/…` with `-P
 rp2040`). The baseline reboots at once: its time is the copy's, USB's and
-the mount's, taken off every other test's. The run stops at a test that
-does not come back: the board is then in that test, blinking the failed
-check's number (count the blinks: the checks are numbered in its
-`src/main.mt`; 15 blinks: the boot ROM had no reboot function); hold
-BOOTSEL and plug it in again before the next run. With `-f` the failing
-test (3 blinks) ends the run the same way, as it should. `-t` sets the
-tolerance (1.0 s); `-d` the drive's mount point. Commit the log after a
-run on a board; `test/hw/selftest/run.sh` runs the whole loop against a
-fake drive and the simulator (`selftest.sh --dry-run`), so nothing claims
-a board's pass until the log exists.
+the mount's, taken off every other test's. The checks are numbered in
+each test's `src/main.mt`. The run goes on after a test that comes back
+in any of these ways, and stops only at one that does not come back at
+all (on the Pico, whose boot ROM cannot reboot later, a hang; on either,
+15 blinks: the boot ROM had no reboot function): the board is then in
+that test; hold BOOTSEL and plug it in again before the next run. With
+`-f` the tests that stop on purpose run last (`hang`, `trap`, `rcp`: back
+after 10, 9 and 10 s; `fail`: 3 blinks, back after 23 s) and pass when
+they come back as they should. `-t` sets the tolerance (1.0 s); `-d` the
+drive's mount point. Commit the log after a run on a board;
+`test/hw/selftest/run.sh` runs the whole loop against a fake drive and
+the simulator (`selftest.sh --dry-run`), so nothing claims a board's pass
+until the log exists.
 
 ## The Picos' gate in one go (`pico.sh`)
 

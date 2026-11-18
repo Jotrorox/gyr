@@ -10,8 +10,9 @@
  * a documented sequence from a seed the script may set (`trng SEED`), so
  * a run is the same every time.
  *
- * What is not modelled is an error, never a guess: the TRNG's debug,
- * built-in self test and autocorrelation registers. */
+ * What is not modelled is an error, never a guess: the TRNG's built-in
+ * self test and autocorrelation registers; its debug control is kept and
+ * read back, with no check behind it to bypass. */
 
 #include "sim_dma.h"
 
@@ -247,14 +248,22 @@ static const char *sha_reg(struct cms_periph *p, uint32_t off)
 
 enum { RNG_IMR = 0x100, RNG_ISR = 0x104, RNG_ICR = 0x108, TRNG_CONFIG = 0x10C, TRNG_VALID = 0x110,
        EHR_DATA0 = 0x114, EHR_DATA5 = 0x128, RND_SOURCE_ENABLE = 0x12C, SAMPLE_CNT1 = 0x130,
-       TRNG_SW_RESET = 0x140, TRNG_BUSY = 0x1B8, RNG_VERSION = 0x1C0 };
+       DEBUG_CONTROL = 0x138, TRNG_SW_RESET = 0x140, TRNG_BUSY = 0x1B8, RNG_VERSION = 0x1C0 };
+/* TRNG_DEBUG_CONTROL's bits: the bypasses of the von Neumann decorrelator,
+ * the CRNGT and the autocorrelation test (pico-sdk hardware/regs/trng.h,
+ * TRNG_TRNG_DEBUG_CONTROL_BITS). The model has none of them to bypass:
+ * the register is kept and read back. */
+#define DEBUG_BITS 0x0000000Eu
 /* The seed of a run whose script gives none. */
 #define TRNG_SEED 0x4D6F7465u   /* "Mote" */
+/* The seed of the sample the boot ROM leaves in EHR_DATA (`boot`), a
+ * sequence of its own so that the run's from TRNG_SEED is not used up. */
+#define TRNG_BOOT_SEED 0x626F6F74u   /* "boot" */
 
 struct trng {
 	uint64_t state;           /* the sequence's (splitmix64) */
 	uint32_t ehr[6];
-	uint32_t imr, isr, config, sample;
+	uint32_t imr, isr, config, sample, debug;
 	uint8_t on, collecting, used, irq_lv;
 	uint64_t valid_at;
 	uint64_t words;
@@ -329,7 +338,7 @@ static int trng_init(struct cms_periph *p)
 	return 0;
 }
 
-static void trng_reset(struct cms_periph *p)
+static void trng_clear(struct cms_periph *p)
 {
 	struct trng *r = p->st;
 	uint64_t state = r->state, words = r->words;
@@ -342,6 +351,30 @@ static void trng_reset(struct cms_periph *p)
 	r->imr = 0xF;
 	r->sample = 0xFFFF;
 	cms_exact(p, 0);
+}
+
+/* A reset of the part, or of the block by RESETS. With `boot` the TRNG is
+ * as the RP2350's boot ROM leaves it for the image when RESETS does not
+ * hold it (docs/sim_rp2.md §14.2; pico-bootrom-rp2350
+ * src/main/arm/varm_boot_path.c, the per-boot random, as datasheet
+ * §12.12.4.1 shows it): released from reset, SAMPLE_CNT1 0, every check
+ * bypassed (DEBUG_CONTROL written 0xff), its last sample whole in EHR_DATA
+ * and RNG_ISR's EHR_VALID set (the ROM asserts RNG_ISR == EHR_VALID after
+ * the loop), TRNG_CONFIG 0 and the source stopped (RND_SOURCE_ENABLE 0):
+ * no sample follows the one there until a program starts the source. */
+static void trng_reset(struct cms_periph *p)
+{
+	struct trng *r = p->st;
+	trng_clear(p);
+	if (!cms_param(p, "boot", 0) || rp2_in_reset(p))
+		return;
+	uint64_t st = TRNG_BOOT_SEED;
+	for (int k = 0; k < 6; k++)
+		r->ehr[k] = cms_splitmix_word(&st);
+	r->sample = 0;
+	r->debug = DEBUG_BITS;
+	r->isr = 1;
+	trng_line(p);
 }
 
 static int trng_read(struct cms_periph *p, uint32_t off, unsigned size, uint32_t *v)
@@ -375,6 +408,8 @@ static int trng_read(struct cms_periph *p, uint32_t off, unsigned size, uint32_t
 		w = r->on;
 	} else if (o == SAMPLE_CNT1) {
 		w = r->sample;
+	} else if (o == DEBUG_CONTROL) {
+		w = r->debug;
 	} else if (o == TRNG_BUSY) {
 		w = r->collecting;
 	} else if (o == RNG_VERSION) {
@@ -422,10 +457,12 @@ static int trng_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_
 		trng_collect(p);
 	} else if (o == SAMPLE_CNT1) {
 		r->sample = v;
+	} else if (o == DEBUG_CONTROL) {
+		r->debug = v & DEBUG_BITS;
 	} else if (o == TRNG_SW_RESET) {
 		if (v & 1) {
 			uint64_t state = r->state;
-			trng_reset(p);
+			trng_clear(p);
 			r->state = state;
 		}
 		return 0;
@@ -464,7 +501,8 @@ static const char *trng_reg(struct cms_periph *p, uint32_t off)
 		{TRNG_CONFIG, "TRNG_CONFIG"}, {TRNG_VALID, "TRNG_VALID"}, {0x114, "EHR_DATA0"},
 		{0x118, "EHR_DATA1"}, {0x11C, "EHR_DATA2"}, {0x120, "EHR_DATA3"}, {0x124, "EHR_DATA4"},
 		{0x128, "EHR_DATA5"}, {RND_SOURCE_ENABLE, "RND_SOURCE_ENABLE"},
-		{SAMPLE_CNT1, "SAMPLE_CNT1"}, {TRNG_SW_RESET, "TRNG_SW_RESET"}, {TRNG_BUSY, "TRNG_BUSY"},
+		{SAMPLE_CNT1, "SAMPLE_CNT1"}, {DEBUG_CONTROL, "TRNG_DEBUG_CONTROL"},
+		{TRNG_SW_RESET, "TRNG_SW_RESET"}, {TRNG_BUSY, "TRNG_BUSY"},
 		{RNG_VERSION, "RNG_VERSION"},
 	};
 	(void)p;

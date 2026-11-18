@@ -1,0 +1,8 @@
+# mote: sim src/main.mt
+# The self-test rcp (docs/hw.md §15; src/main.mt): checks 1 and 2 hold
+# with CP7 cleared from CPACR, so the boot ROM's reboot at 2 s takes the
+# NOCP UsageFault (docs/sim_rp2.md §2.3), whose handler sleeps; the
+# watchdog check 2 armed brings it back 8 + 2 s after the start, at 10 s.
+until 11s
+expect stop bootsel
+expect bootsel after 10000ms before 10005ms

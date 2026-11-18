@@ -199,6 +199,22 @@ void thumb_emit_vectors(struct thumb *T, struct thumb_fn *vec)
 }
 
 /* Up to `unroll` words stored by str rt, [rb, #4k]; else a loop. */
+/* The FPU on (docs/thumb.md §3): CP10 and CP11 or'ed into CPACR, full
+ * access, so that the bits the boot ROM left there stay: the RP2350's
+ * CP7, the redundancy coprocessor, which its functions use (the
+ * manifest's SWD.rom_cpacr; pico-bootrom-rp2350 arm8_bootrom_rt0.S;
+ * pico-sdk runtime_init.c ors CP10 in the same way). Then DSB, ISB. */
+static void fpu_on(struct thumb *T)
+{
+	thumb_lit(T, R0, 0xE000ED88u, UINT32_MAX);
+	thumb_op(T, CM_LDR_I, R1, R0, 0, 0);
+	thumb_lit(T, R2, 0x00F00000u, UINT32_MAX);
+	thumb_op(T, CM_ORR, R1, R1, R2, 0);
+	thumb_op(T, CM_STR_I, R1, R0, 0, 0);
+	thumb_op(T, CM_DSB, 0, 0, 0, 15);
+	thumb_op(T, CM_ISB, 0, 0, 0, 15);
+}
+
 void thumb_emit_init(struct thumb *T, struct thumb_fn *init)
 {
 	struct thumb_image *img = T->img;
@@ -294,11 +310,7 @@ void thumb_emit_init(struct thumb *T, struct thumb_fn *init)
 	if (T->uses_fp) {
 		/* the FPU's coprocessors on, only when the program uses it
 		 * (docs/thumb.md §3): CPACR's CP10 and CP11, full access */
-		thumb_lit(T, R0, 0xE000ED88u, UINT32_MAX);
-		thumb_lit(T, R1, 0x00F00000u, UINT32_MAX);
-		thumb_op(T, CM_STR_I, R1, R0, 0, 0);
-		thumb_op(T, CM_DSB, 0, 0, 0, 15);
-		thumb_op(T, CM_ISB, 0, 0, 0, 15);
+		fpu_on(T);
 		T->img->uses_fp = 1;
 	}
 	if (T->init_hook != UINT32_MAX)
@@ -348,13 +360,8 @@ void thumb_emit_init(struct thumb *T, struct thumb_fn *init)
 			thumb_lit(T, R0, 0, thumb_sym(T, TS_GUARD, TG_LIMIT(k)));
 			thumb_bl(T, T->mpu_sym);
 		}
-		if (T->uses_fp) {
-			thumb_lit(T, R0, 0xE000ED88u, UINT32_MAX);
-			thumb_lit(T, R1, 0x00F00000u, UINT32_MAX);
-			thumb_op(T, CM_STR_I, R1, R0, 0, 0);
-			thumb_op(T, CM_DSB, 0, 0, 0, 15);
-			thumb_op(T, CM_ISB, 0, 0, 0, 15);
-		}
+		if (T->uses_fp)
+			fpu_on(T);
 		thumb_bl(T, T->core_sym[k]);
 		uint32_t l = thumb_label(T);
 		thumb_place(T, l);

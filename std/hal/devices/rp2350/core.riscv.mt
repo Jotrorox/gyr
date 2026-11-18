@@ -232,3 +232,9 @@ pub const UF2: Uf2 = Uf2 { family: 0xE48BFF5A, board: "RP2350", volume: "RP2350"
 // RV32 backend makes no boot ROM calls (docs/rv32.md §10), so it returns at
 // once, as rom_bootsel does on a part whose ROM lacks the function.
 pub fn rom_bootsel() {}
+
+// hal.power.bootsel_after(ms) and bootsel_cancel(): no boot ROM call here
+// either, so nothing is armed.
+pub fn rom_bootsel_after(ms: u32) -> bool { false }
+
+pub fn rom_bootsel_cancel() {}

@@ -200,11 +200,19 @@ on AVR (docs/avr.md §3); the simulator stops at the `bkpt`.
 
 **The FPU (ARMv8-M Main).** When the image has an FP instruction (§6.11)
 the startup turns the coprocessors CP10 and CP11 on for both privilege
-levels after `.data` and `.bss` and before `clock_init` and main: `ldr
-r0, =0xE000ED88 ; ldr r1, =0x00F00000
-; str r1, [r0] ; dsb ; isb` (CPACR; FPCCR keeps its reset value, ASPEN and
-LSPEN set: automatic, lazy state preservation). An image without one
-leaves CPACR at 0, so a stray FP instruction faults (NOCP).
+levels after `.data` and `.bss` and before `clock_init` and main, or'ing
+their bits into CPACR: `ldr r0, =0xE000ED88 ; ldr r1, [r0] ; ldr r2,
+=0x00F00000 ; orrs r1, r2 ; str r1, [r0] ; dsb ; isb` (FPCCR keeps its
+reset value, ASPEN and LSPEN set: automatic, lazy state preservation).
+The or keeps what the boot ROM enabled: the RP2350's leaves CP7, the
+redundancy coprocessor, which its own functions use (`SWD.rom_cpacr`,
+docs/manifest.md §16.7), and a store of 0x00F00000 cleared it, so that
+`hal.power.bootsel()`'s ROM call took the NOCP UsageFault (the board's
+`fpu` self-test, docs/hw.md §15.2; the pico-sdk's
+`runtime_init_per_core_enable_coprocessors` ors CP10 in the same way).
+Each core block's entry does the same for its core's CPACR. An image
+without FP instructions leaves CPACR as the boot ROM left it (0 on a part
+whose ROM enables nothing), so a stray FP instruction faults (NOCP).
 
 ## 4. Vectors
 

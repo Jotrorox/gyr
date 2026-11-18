@@ -363,6 +363,11 @@ board's evidence, open until a board runs it.
   library (built from `git archive 9b8b8f1`; test/security's programs in
   a copy of the directory without `[security]`). `run.sh` builds each
   again without `[security]` and compares; it never rewrites the file.
+  The seven self-tests' rows were hashed again when their library came to
+  arm the watchdog (docs/hw.md §15.1), which the compiler of 9b8b8f1
+  cannot build, and the FPU's startup came to or CPACR (docs/thumb.md
+  §3): built without `[security]` by that commit's compiler, they lock
+  the no-guard build from there on.
 - **What the guards cost.** `bytes.txt`: each program of test/security
   built both ways, `mote size`'s first line without guards and with them,
   and its `guard` line; `UPDATE=1` rewrites it. On the RP2350, 330 to 440

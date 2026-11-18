@@ -195,6 +195,7 @@ struct mf_swd {
 	uint32_t nsetup;
 	char functions[6][3];  /* connect, exit XIP, erase, program, flush, enter XIP */
 	uint32_t scratch, sector, block, block_cmd;
+	uint32_t rom_cpacr;    /* CPACR as the boot ROM leaves it, and what its functions need */
 };
 
 /* IMAGE_DEF (docs/manifest.md §20.2): the metadata block a boot ROM wants

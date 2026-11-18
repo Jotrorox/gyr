@@ -569,6 +569,7 @@ pub const SWD: Swd = Swd {
     sector: 4096,
     block: 65536,
     block_cmd: 0xD8,
+    rom_cpacr: 0,
 }
 
 // ---- DMA (docs/dma.md §6) --------------------------------------------------------
@@ -850,6 +851,13 @@ pub fn rom_bootsel() {
         _ = cpu.rom_call(f | 1, 0, 0, 0, 0)
     }
 }
+
+// hal.power.bootsel_after(ms): the RP2040's reset_usb_boot takes no delay
+// and always reboots at once (datasheet §2.8.3.1.5), so there is nothing
+// to arm: false. bootsel_cancel has nothing to disarm.
+pub fn rom_bootsel_after(ms: u32) -> bool { false }
+
+pub fn rom_bootsel_cancel() {}
 
 // Memory protection (docs/manifest.md §28): each Cortex-M0+ has ARMv6-M's
 // MPU with eight regions (datasheet §2.4.3), a power of two of at least 256

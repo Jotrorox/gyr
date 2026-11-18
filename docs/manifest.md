@@ -846,6 +846,7 @@ SWD and how its boot ROM flashes it (docs/flash.md §10); `src/dap.c` and
 | `functions` | the six two-letter codes: connect, exit XIP, erase, program, flush, enter XIP | IF EX RE RP FC CX | the same |
 | `scratch` | 8 KB of SRAM the flash algorithm may use (trampoline, stack, a sector) | 0x20000000 | 0x20000000 |
 | `sector`, `block`, `block_cmd` | bytes one erase clears; the erase function's block size and command | 4096, 65536, 0xD8 | the same |
+| `rom_cpacr` | the CPACR bits the boot ROM leaves set when it enters the image, which its functions need (RCP instructions); 0 on a core without CPACR. The startup keeps them (docs/thumb.md §3); the simulator starts each core with them and faults a reboot without them (docs/sim_rp2.md §2.3) | 0 | 0x0000C000 (CP7, the RCP: pico-bootrom-rp2350 `arm8_bootrom_rt0.S`) |
 
 The CPUID the probe checks is `CORTEX.cpuid`'s part number (bits 15:4),
 the flash's place `DEVICE.flash`, and the image's UF2 family names a UF2
@@ -1087,6 +1088,24 @@ The Thumb bit is or'ed into each address the ROM gives. A part without
 the hook has no `bootsel` (the call is refused: no such item). The
 simulator's stand-in of the boot ROM, built from `SWD` (docs/sim_rp2.md
 §2.3), answers both lookups and ends the run at the reboot.
+
+`hal.power.bootsel_after(ms)` and `bootsel_cancel()` call the hooks `pub
+fn rom_bootsel_after(ms: u32) -> bool` and `pub fn rom_bootsel_cancel()`
+(every manifest with `rom_bootsel` has them):
+
+- the RP2350: `reboot` called with `(0x0002, ms, 0, 0)`, BOOTSEL without
+  NO_RETURN_ON_SUCCESS, which arms the watchdog and returns BOOTROM_OK
+  (datasheet §5.4.8.24; pico-bootrom-rp2350 `src/main/arm/varm_apis.c`:
+  the watchdog stopped, the BOOTSEL vector into `SCRATCH2..7`, `LOAD` =
+  ms × 1000, `ENABLE`); true when it gave 0. `ms` is clamped to 16 777:
+  `LOAD` has 24 bits of 1 µs ticks (pico-sdk `WATCHDOG_LOAD_BITS`) and
+  the ROM does not clamp. The cancel clears `WATCHDOG_CTRL` (`ENABLE`
+  off, as the ROM's own first step) and `WATCHDOG_SCRATCH4`, the vector's
+  magic (datasheet §5.2.4);
+- the RP2040: `reset_usb_boot` has no delay, so `rom_bootsel_after`
+  gives false and the cancel does nothing; likewise on the parts whose
+  `rom_bootsel` does nothing (the RP2350's Hazard3 cores, the RV32 test
+  parts).
 
 ## 21. The priority executors' interrupts: `EXECUTORS` (task 35)
 

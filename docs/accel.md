@@ -220,15 +220,37 @@ reads `SUM0..7`. A transfer a cancelled call left behind is aborted first.
 ### 4.2 hal.accel.rp2350_trng
 
 The RP2350's TRNG (datasheet §12.12; at 0x400F0000; RESETS bit 25). The
-pico-sdk's headers in the tree have no `trng.h`: the register offsets are
-the datasheet's list as docs/sim_rp2.md §14.2 records it, **not checked
-against a header**, and the start-up sequence (out of reset, `SAMPLE_CNT1`
-= 32, `RND_SOURCE_ENABLE` = 1) and the restart (reading `EHR_DATA5` and
-clearing `EHR_VALID` through `RNG_ICR`) are this file's reading of it, to
-be confirmed by the board run (§9). The engine keeps a sample's six words
-and hands them out one a call, the sixth first; it waits for a sample by
-polling `TRNG_VALID` (192 × 32 ring-oscillator samples), so `next` never
-sleeps: an interrupt-driven wait (TRNG_IRQ, 39) is left for later.
+register offsets and bits are the pico-sdk's `hardware/regs/trng.h`
+(docs/sim_rp2.md §14.2). **The boot ROM uses the TRNG first**: for its
+per-boot random it cycles the TRNG (and the SHA-256 block) out of reset,
+streams raw ring-oscillator samples into the SHA-256 with every check
+bypassed and `SAMPLE_CNT1` 0, and then stops the source
+(`RND_SOURCE_ENABLE` 0), leaving the block out of reset with its last
+sample in `EHR_DATA` (pico-bootrom-rp2350 `src/main/arm/varm_boot_path.c`;
+datasheet §12.12.4.1). A TRNG out of reset is therefore not one ready for
+use: an engine that configured it only when RESETS held it read that one
+sample and then waited for ever on the stopped source — the board's
+`accel` hang (docs/hw.md §15.2, `accel_trng`, `bootrom`).
+
+So the first claim of a boot (a static `STARTED`, zero at every start)
+**starts it from reset**: RESETS asserts and releases bit 25 and waits for
+`RESET_DONE`; `TRNG_DEBUG_CONTROL` 0 (the three checks on: the von Neumann
+decorrelator, the CRNGT and the autocorrelation test, their reset state,
+datasheet §12.12.2), `TRNG_CONFIG` 0 (chain length 0) and `SAMPLE_CNT1` 25
+("for acceptable results with an average generation time of about 2
+milliseconds, use ROSC chain length settings of 0 or 1 and sample count
+settings of 20-25", §12.12.2), every `RNG_ISR` bit cleared, then
+`RND_SOURCE_ENABLE` 1. The engine keeps a sample's six words and hands
+them out one a call, the sixth first; it waits for a sample by polling
+`RNG_ISR`, so `next` never sleeps (an interrupt-driven wait, TRNG_IRQ 39,
+is left for later): `EHR_VALID` (bit 0) ends the wait, the six words are
+read (`EHR_DATA5` last, which starts the next sample, §12.12.3) and
+`EHR_VALID` is cleared through `RNG_ICR`; any error bit (bits 3..1:
+`VN_ERR`, `CRNGT_ERR`, `AUTOCORR_ERR`) starts the TRNG again from reset,
+since a run whose check fails presents no sample (§12.12.3) and an
+autocorrelation failure stops the TRNG "until next reset" (trng.h,
+`RNG_ISR_AUTOCORR_ERR`). A failed check's run "can occasionally take much
+longer to complete: in excess of 100 times the average" (§12.12.4).
 
 ### 4.3 hal.accel.rp2_sniffer
 
@@ -434,7 +456,8 @@ with the software forced), with the package `test/accel/strict/`.
   the software on the RP2350); `test/accel/rng.run.sim`: the TRNG path,
   seeded by the script, its bytes worked out from the model's documented
   sequence; `rp2040_rng.run.sim`: the software's;
-- `test/accel/regs.mt`: both RP2350 models at their registers;
+- `test/accel/regs.mt`: both RP2350 models at their registers, the TRNG
+  first as the boot ROM leaves it (`trng_boot`, docs/sim_rp2.md §14.2);
 - the ESP32-C3 (`test/accel/esp32c3/`, its mote.toml the part's):
   `sha256.mt` with `sha256.run.sim`, ../sha256.mt's checks on the SHA
   accelerator (FIPS 180-4's four examples, the engine against the
@@ -461,10 +484,13 @@ with the software forced), with the package `test/accel/strict/`.
   engines' byte order, START's bit, the reset bits and RNG_DATA on
   silicon;
 - `test/hw/selftest/accel/`: the board self-test (docs/hw.md §15),
-  run in the simulator on both parts by `test/hw/selftest/run.sh`.
-  **Open: the run on a Pico 2 and a Pico** (no board here): it is what
-  checks the SHA-256 block's byte order, the TRNG's offsets and start-up,
-  and the sniffer's CRC mode on silicon.
+  run in the simulator on both parts by `test/hw/selftest/run.sh`, with
+  its parts `accel_sha`, `accel_crc`, `accel_trng` and the boot ROM's
+  leftovers `bootrom` (docs/hw.md §15.2). On a Pico 2 (2026-11-18, the
+  engine before §4.2's start from reset) `accel` did not come back: the
+  TRNG's stopped source; the run of this engine on a Pico 2 and a Pico
+  is **open**: it is what checks the SHA-256 block's byte order, the
+  TRNG's start-up, and the sniffer's CRC mode on silicon.
 
 The software implementations' bytes (`mote size --accel`, one program
 using all of a trait's resolved functions; RAM: the module's statics;

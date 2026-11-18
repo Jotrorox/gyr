@@ -375,6 +375,7 @@ pub struct Swd {
     pub sector: u32,            // bytes one erase clears
     pub block: u32,             // the erase function's block size and block command
     pub block_cmd: u32,
+    pub rom_cpacr: u32,         // the CPACR bits the boot ROM leaves set when it enters the image, which its functions need: 0 on a core without CPACR
 }
 
 // A boot ROM function called with one argument (Swd.setup).

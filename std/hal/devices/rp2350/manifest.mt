@@ -40,11 +40,17 @@ pub const MEMORY: [Region; 2] = [
 // RESETS_RESET (`reset`), its interrupts, a PIO's first DREQ (`dreq`), a
 // timer's tick generator in TICKS (`tick`), and `layout` 2 for the blocks
 // whose registers the RP2350 moved (docs/sim_rp2.md §12); RESETS has 29
-// bits, all held at boot but IO_QSPI and PADS_QSPI. APB blocks cost
-// a wait state behind the bridge; the SIO is single-cycle.
+// bits, all held at boot but IO_QSPI and PADS_QSPI, and TRNG, SHA256 and
+// SYSINFO, which the boot ROM cycles out of reset for its per-boot random
+// and leaves so (pico-bootrom-rp2350 src/main/arm/varm_boot_path.c:
+// trng_sha_reset_mask; datasheet §12.12.4.1, "The bootrom resets the
+// SHA-256 and TRNG via RESETS immediately before the above code runs"):
+// 0x1FFFFB7F less bits 25, 21 and 17. The TRNG is as that code leaves it
+// (`boot`, docs/sim_rp2.md §14.2): its source stopped. APB blocks cost a
+// wait state behind the bridge; the SIO is single-cycle.
 pub const BLOCKS: [Block; 20] = [
     Block { model: "clocks", name: "CLOCKS", base: 0x40010000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "irq", value: 30 }, Param { key: "layout", value: 2 }] },
-    Block { model: "resets", name: "RESETS", base: 0x40020000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "all", value: 0x1FFFFFFF }, Param { key: "boot", value: 0x1FFFFB7F }] },
+    Block { model: "resets", name: "RESETS", base: 0x40020000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "all", value: 0x1FFFFFFF }, Param { key: "boot", value: 0x1DDDFB7F }] },
     Block { model: "iobank", name: "IO_BANK0", base: 0x40028000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "reset", value: 6 }, Param { key: "irq", value: 21 }, Param { key: "layout", value: 2 }] },
     Block { model: "pads", name: "PADS_BANK0", base: 0x40038000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "reset", value: 9 }, Param { key: "layout", value: 2 }] },
     Block { model: "xosc", name: "XOSC", base: 0x40048000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "hz", value: 12_000_000 }, Param { key: "layout", value: 2 }] },
@@ -55,7 +61,7 @@ pub const BLOCKS: [Block; 20] = [
     Block { model: "timer", name: "TIMER0", base: 0x400B0000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "reset", value: 23 }, Param { key: "irq", value: 0 }, Param { key: "tick", value: 2 }, Param { key: "layout", value: 2 }] },
     Block { model: "timer", name: "TIMER1", base: 0x400B8000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "reset", value: 24 }, Param { key: "irq", value: 4 }, Param { key: "tick", value: 3 }, Param { key: "layout", value: 2 }] },
     Block { model: "watchdog", name: "WATCHDOG", base: 0x400D8000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "layout", value: 2 }] },
-    Block { model: "trng", name: "TRNG", base: 0x400F0000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "reset", value: 25 }, Param { key: "irq", value: 39 }] },
+    Block { model: "trng", name: "TRNG", base: 0x400F0000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "reset", value: 25 }, Param { key: "irq", value: 39 }, Param { key: "boot", value: 1 }] },
     Block { model: "sha256", name: "SHA256", base: 0x400F8000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "reset", value: 17 }, Param { key: "dreq", value: 54 }] },
     Block { model: "ticks", name: "TICKS", base: 0x40108000, size: 0x4000, cost: 2, wait: 1, params: [] },
     Block { model: "dma", name: "DMA", base: 0x50000000, size: 0x4000, cost: 2, wait: 0, params: [Param { key: "reset", value: 2 }, Param { key: "irq", value: 10 }, Param { key: "channels", value: 16 }, Param { key: "layout", value: 2 }] },

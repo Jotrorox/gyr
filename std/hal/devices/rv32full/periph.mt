@@ -701,3 +701,9 @@ pub fn fifo_irq_off() {
 // so it returns at once, as rom_bootsel does on a part whose ROM lacks the
 // function.
 pub fn rom_bootsel() {}
+
+// hal.power.bootsel_after(ms) and bootsel_cancel(): no boot ROM call here
+// either, so nothing is armed.
+pub fn rom_bootsel_after(ms: u32) -> bool { false }
+
+pub fn rom_bootsel_cancel() {}

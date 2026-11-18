@@ -242,6 +242,12 @@ struct cms {
 	 * BOOTSEL that stopped the run, its time and arguments */
 	uint64_t bootsel_t;
 	uint32_t bootsel_args[4];
+	/* a reboot armed and returning (§2.3): its call's arguments, the
+	 * calls; and what took the part into BOOTSEL by the watchdog's boot
+	 * vector (NULL: the reboot's own call) */
+	uint32_t armed_args[4];
+	uint32_t narmed;
+	const char *bootsel_by;
 	/* the part's mask ROM, loaded (sim_rom.c, docs/sim_esp.md §14), or NULL */
 	struct cms_maskrom *maskrom;
 };

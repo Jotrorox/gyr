@@ -16,3 +16,9 @@ lang      pass: 2.207 s after its start (expected 2 ± 1 s)
 ram       pass: 3.260 s after its start (expected 3 ± 1 s)
 accel     FAIL: no reboot within 14.4 s (the board is stuck in the test: hold BOOTSEL and plug it in again)
 selftest: 3 passed, 1 failed, stopped at a test that did not come back
+# test/hw/selftest.sh -P rp2350, 2026-11-18T08:17:59Z, mote 0.0.0 (fcb18848c118-dirty)
+baseline  back after 1.405 s (copy, reboot, USB and mount: taken off the others)
+fpu       pass: 4.304 s after its start (expected 4 ± 1 s)
+accel     pass: 3.363 s after its start (expected 3 ± 1 s)
+guard     FAIL: no reboot within 46.4 s (the board is stuck in the test: hold BOOTSEL and plug it in again)
+selftest: 2 passed, 1 failed, stopped at a test that did not come back

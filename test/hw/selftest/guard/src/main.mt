@@ -8,8 +8,10 @@
 //      makes the stack that short, so the overflow takes a fraction of a
 //      millisecond); the push past it is a stack overflow, which __guard
 //      reports in the trap word and resets the part (SRAM survives the
-//      reset). Should the stack get past the guard, it runs into core 1's
-//      and the part crashes and never reboots into BOOTSEL.
+//      reset; selftest.expect_trap() first disarms the watchdog, whose
+//      boot vector would turn that reset into a reboot into BOOTSEL).
+//      Should the stack get past the guard, it runs into core 1's and
+//      the part crashes, and the watchdog is not there to bring it back.
 //   2. The second boot: the boot record holds that trap, code 4 (Bounds)
 //      with kind 3 (a stack overflow) and row 0 ('guard: core 0 stack',
 //      mote size --mpu) in its low 12 bits, which hal.power's addr gives
@@ -43,6 +45,7 @@ async fn main() {
             await selftest.check(power.addr(&t) == 0x600, 3)
         }
         _ => {
+            selftest.expect_trap()   // the reset, not the armed reboot into BOOTSEL
             depth = dive(1_000_000)
             await selftest.fail(1)
         }

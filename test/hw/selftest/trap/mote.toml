@@ -1,0 +1,10 @@
+# The self-test trap (docs/hw.md §15; what it checks: src/main.mt).
+# The RP2350 only: it traps on purpose (test/hw/selftest.sh -f).
+[project]
+name = "trap"
+
+[target]
+device = "rp2350"
+
+[deps]
+selftest = { path = "../lib" }

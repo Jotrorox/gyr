@@ -25,6 +25,18 @@ pub fn reset() -> never {
 // ROM's function; this returns only when the part's boot ROM has none.
 pub fn bootsel() { rom_bootsel() }
 
+// Arms a reboot into USB boot ms milliseconds from now and returns at once
+// (docs/exec.md §13.2): the watchdog counts the delay, so it comes even
+// when the program hangs, faults or masks every interrupt, and a reset in
+// the meantime (a trap's) boots into USB boot at once. A second call arms
+// it again from its own time; bootsel() and bootsel_cancel() end it. False
+// when the part's boot ROM has no such reboot (the RP2040's) or refused.
+pub fn bootsel_after(ms: u32) -> bool { rom_bootsel_after(ms) }
+
+// Disarms what bootsel_after armed: the watchdog stopped and its boot
+// vector cleared, so a later reset boots the program again.
+pub fn bootsel_cancel() { rom_bootsel_cancel() }
+
 // Why a trap stopped the program (docs/thumb.md §7: the codes are
 // docs/avr.md §7's; a failed assert shares Unreachable, a stale pool link
 // Unwrap).

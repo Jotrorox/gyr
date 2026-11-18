@@ -1,16 +1,16 @@
 stop      bootsel (core 0)
-time      750175366 cycles (5.001 s), 123848 executed, 749893898 asleep (4.999 s)
+time      750175823 cycles (5.001 s), 126151 executed, 749891538 asleep (4.999 s)
 boot      the boot ROM's start: the IMAGE_DEF at 0x100000a8, entered through the vector table at 0x10000000
-core 1    69178 executed, 749934839 asleep (4.999 s), asleep
+core 1    68843 executed, 749935120 asleep (4.999 s), asleep
 stack     core 0: 56 bytes (lowest MSP 0x20081fc0)
 stack     core 1: 48 bytes (lowest MSP 0x20080fd0)
-exception core 0: 316 taken, 0 tail-chained, nested 1 deep
-exception core 1: 210 taken, 0 tail-chained, nested 1 deep
-bootsel   the boot ROM's reboot(0x102, 10, 0x0, 0x0) at 750175366 (5.001 s): the rp2350 reboots into BOOTSEL, its USB drive, after 10 ms
+exception core 0: 311 taken, 0 tail-chained, nested 1 deep
+exception core 1: 208 taken, 0 tail-chained, nested 1 deep
+bootsel   the boot ROM's reboot(0x102, 10, 0x0, 0x0) at 750175823 (5.001 s): the rp2350 reboots into BOOTSEL, its USB drive, after 10 ms
 clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
-timer     TIMER0: 5000033 us counted, 124 alarms fired
+timer     TIMER0: 5000032 us counted, 116 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
-sio       core 1 launched at 171349 by the bootrom's handshake (vector table 0x10000000, sp 0x20081000, entry 0x10000fb5)
+sio       core 1 launched at 171860 by the bootrom's handshake (vector table 0x10000000, sp 0x20081000, entry 0x100012ad)
 sio       fifo: core 0 wrote 107 words, core 1 101
 expect    2 met
 --- exit 0

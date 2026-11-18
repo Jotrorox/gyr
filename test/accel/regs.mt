@@ -6,11 +6,16 @@
 // example); a seventeenth write while the block runs sets
 // ERR_WDATA_NOT_RDY, which a 1 clears; fields written through the CSR's
 // atomic aliases. TRNG:
-// the reset values, the registers a program writes, no sample before the
-// source is on, and the model's sequence from its default seed, 0x4D6F7465
-// ("Mote"): EHR_DATA0 and EHR_DATA5 of the first sample are splitmix64's
-// sixth and first outputs' high halves, 0x71986dfb and 0x3a9f6e53, worked
-// out by a separate script from that definition.
+// as the boot ROM leaves it (docs/sim_rp2.md §14.2: out of reset, the
+// source stopped, SAMPLE_CNT1 0, the checks bypassed, a whole sample whose
+// EHR_DATA0 and EHR_DATA5 are splitmix64's first and sixth outputs' high
+// halves from the seed 0x626F6F74, "boot": 0xa93cf28c and 0xacb15672, and
+// none after it); after a reset through RESETS the reset values, the
+// registers a program writes, no sample before the source is on, and the
+// model's sequence from its default seed, 0x4D6F7465 ("Mote"): EHR_DATA0
+// and EHR_DATA5 of the first sample are splitmix64's first and sixth
+// outputs' high halves, 0x71986dfb and 0x3a9f6e53. Each value worked out
+// by a separate script from that definition.
 
 use hal.dma
 
@@ -34,6 +39,7 @@ reg TRNG_EHR4 @0x400F0124 : u32 access ro
 reg TRNG_EHR5 @0x400F0128 : u32 access ro
 reg TRNG_SOURCE @0x400F012C : u32
 reg TRNG_SAMPLE @0x400F0130 : u32
+reg TRNG_DEBUG @0x400F0138 : u32
 reg TRNG_SWRESET @0x400F0140 : u32
 reg TRNG_BUSY @0x400F01B8 : u32 access ro
 reg TRNG_VERSION @0x400F01C0 : u32 access ro
@@ -151,9 +157,22 @@ fn sha_fields() {
     assert(SHA_CSR as u32 & (BSWAP | 3 << 8) == BSWAP | 1 << 8)
 }
 
+// The TRNG from reset: the boot ROM left it released (trng_boot).
 fn trng_on() {
+    RESETS_RESET.trng = 1
     RESETS_RESET.trng = 0
     while RESETS_RESET_DONE.trng == 0 {}
+}
+
+#[test]
+fn trng_boot() {
+    assert(RESETS_RESET.trng == 0 && RESETS_RESET.sha256 == 0 && RESETS_RESET.sysinfo == 0)
+    assert(TRNG_SOURCE as u32 == 0 && TRNG_SAMPLE as u32 == 0 && TRNG_DEBUG as u32 == 0xE)
+    assert(TRNG_CONFIG as u32 == 0 && TRNG_RNG_ISR as u32 == 1 && TRNG_VALID as u32 == 1)
+    assert(TRNG_EHR0 as u32 == 0xa93cf28c)
+    assert(TRNG_EHR5 as u32 == 0xacb15672)   // the last: a sample would start, but the source is off
+    TRNG_RNG_ICR = 0xF
+    assert(TRNG_VALID as u32 == 0 && TRNG_BUSY as u32 == 0 && TRNG_EHR0 as u32 == 0)
 }
 
 #[test]
@@ -170,8 +189,11 @@ fn trng_registers() {
     assert(TRNG_BUSY as u32 == 1 && TRNG_SOURCE as u32 == 1)
     TRNG_SOURCE = 0
     assert(TRNG_BUSY as u32 == 0)
+    TRNG_DEBUG = 0xFF
+    assert(TRNG_DEBUG as u32 == 0xE)
     TRNG_SWRESET = 1
     assert(TRNG_RNG_IMR as u32 == 0xF && TRNG_SAMPLE as u32 == 0xFFFF && TRNG_CONFIG as u32 == 0)
+    assert(TRNG_DEBUG as u32 == 0)
 }
 
 #[test]

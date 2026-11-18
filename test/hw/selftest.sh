@@ -3,23 +3,29 @@
 # test/hw/README.md): each test of test/hw/selftest/tests.txt is flashed
 # by copy to the boot ROM's drive and checks itself on the part; one that
 # passes reboots into BOOTSEL a known time after its start, so the drive
-# comes back; one that fails never does, and blinks its check's number on
-# GPIO25. For each test this script waits for the drive, runs mote flash
-# (which returns when the drive has gone), times the drive's return with
-# test/hw/selftest_wait.c's clock and compares it with the table's time:
+# comes back. One that does not pass comes back too, at a time that says
+# how far it got (docs/hw.md §15.2): 8 + n s after its start when it hung,
+# faulted or trapped after check n held (the watchdog brings it back; the
+# RP2350 only), 20 + n s when check n failed (it blinked n on GPIO25
+# meanwhile). For each test this script waits for the drive, runs mote
+# flash (which returns when the drive has gone), times the drive's return
+# with test/hw/selftest_wait.c's clock and reads it against the table:
 #
 #   baseline  back after 2.731 s (copy, reboot, USB and mount: taken off the others)
 #   timer     pass: 6.014 s after its start (expected 6 ± 1.0 s)
 #   uart      FAIL: took 3.402 s, expected 2 ± 1.0 s
-#   dma       FAIL: no reboot within 15.7 s (the board is stuck in the test: hold BOOTSEL and plug it in again)
+#   fpu       FAIL: back after 12.003 s: stopped after check 4 (it hung, faulted or trapped), expected 4 ± 1.0 s
+#   accel     FAIL: back after 24.010 s: check 4 failed (GPIO25 blinked 4), expected 3 ± 1.0 s
+#   dma       FAIL: no reboot within 45.7 s (the board is stuck in the test: hold BOOTSEL and plug it in again)
 #
 # The baseline, which reboots at once, always runs first: what the copy,
 # the boot ROM's reboot, USB enumeration and the host's mount cost is its
 # time, taken off every other test's. The run stops at the first test that
-# does not come back (the board is then in that program until someone
-# holds BOOTSEL). The test that fails on purpose (fail: blinks 3, never
-# reboots) runs only with -f, last; that it does not come back is its
-# pass. A run on a board appends its lines to
+# does not come back at all (the board is then in that program until
+# someone holds BOOTSEL: a hang on the RP2040, whose boot ROM has no
+# delayed reboot). The tests that stop on purpose (tests.txt's hN and fN:
+# hang, trap, rcp, fail) run only with -f, after the others; coming back
+# as their entry says is their pass. A run on a board appends its lines to
 # test/hw/PART/selftest.board.log (-l LOG elsewhere); nothing else writes
 # that file.
 #
@@ -34,9 +40,11 @@
 #        -P: rp2350 (default) or rp2040; -d: the drive's mount point (else
 #        MOTE_DRIVE, else /Volumes/VOLUME, /media/$USER/VOLUME or
 #        /run/media/$USER/VOLUME); -t: the tolerance (default 1.0 s);
-#        -f: the failing test too, last. MOTE: the mote binary (default
-#        ./mote), CC: the C compiler (default cc), MOTE_SELFTEST_WAIT: how
-#        long to wait for the drive at first (default 30 s).
+#        -f: the tests that stop on purpose too, last. MOTE: the mote
+#        binary (default ./mote), CC: the C compiler (default cc),
+#        MOTE_SELFTEST_WAIT: how long to wait for the drive at first
+#        (default 30 s), MOTE_SELFTEST_TABLE: another table of the same
+#        tests (test/hw/selftest/run.sh's, to see how a time is read).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -51,6 +59,11 @@ with_fail=0
 dry=0
 scale=5
 margin=10
+# when a test that did not pass comes back (docs/hw.md §15.2): after a
+# hang, fault or trap after check n, hung_s + n seconds (n at most 8); after
+# check n failed, failed_s + n (n at most 15)
+hung_s=8
+failed_s=20
 usage() {
 	echo "usage: $0 [-P rp2350|rp2040] [-d DRIVE] [-t SECONDS] [-l LOG] [-f] [--dry-run [-x SCALE]] [TEST...]" >&2
 	exit 2
@@ -85,25 +98,29 @@ esac
 
 # The tests to run, in the table's order: the baseline first, the failing
 # test last and only with -f; each line "NAME AT PARTS...".
-table=$dir/tests.txt
+table=${MOTE_SELFTEST_TABLE:-$dir/tests.txt}
 for t in "$@"; do
 	grep -q "^$t " "$table" || { echo "selftest.sh: no test $t in $table" >&2; exit 2; }
-	[ "$t" != fail ] || [ "$with_fail" -eq 1 ] ||
-		{ echo "selftest.sh: fail never comes back; give -f to run it (last)" >&2; exit 2; }
+	case $(awk -v t="$t" '$1 == t { print $2 }' "$table") in
+	h* | f*) [ "$with_fail" -eq 1 ] ||
+		{ echo "selftest.sh: $t stops on purpose; give -f to run it (after the others)" >&2; exit 2; } ;;
+	esac
 done
 sel=$*
 want() {
-	case $1 in
-	baseline) return 0 ;;
-	fail) return "$((1 - with_fail))" ;;
-	esac
+	[ "$1" = baseline ] && return 0
+	case $2 in h* | f*) [ "$with_fail" -eq 1 ] || return 1 ;; esac
 	[ -z "$sel" ] && return 0
 	case " $sel " in *" $1 "*) return 0 ;; esac
 	return 1
 }
 plan=$(grep -v '^#' "$table" | while read -r name at parts; do
 	[ -n "$name" ] || continue
-	if want "$name"; then echo "$name $at $parts"; fi
+	case $at in (h* | f*) continue ;; esac
+	if want "$name" "$at"; then echo "$name $at $parts"; fi
+done
+grep -v '^#' "$table" | while read -r name at parts; do
+	case $at in (h* | f*) if want "$name" "$at"; then echo "$name $at $parts"; fi ;; esac
 done)
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-selftest.XXXXXX") || exit 2
@@ -139,7 +156,7 @@ fake_board() {
 		s2=$(wc -c <"$f")
 		[ "$s1" -gt 0 ] && [ "$s1" -eq "$s2" ] && [ $((s1 % 512)) -eq 0 ] || continue
 		mv "$f" "$tmp/board.uf2"
-		"$mote" sim "$tmp/board.uf2" --target "$part" --until 10s >"$tmp/board.out" 2>&1
+		"$mote" sim "$tmp/board.uf2" --target "$part" --until 40s >"$tmp/board.out" 2>&1
 		ms=$(sed -n 's/^bootsel .* at [0-9]* (\([0-9.]*\) \([mu]*s\)).*/\1 \2/p' "$tmp/board.out" |
 			awk '{ v = $1; if ($2 == "s") v *= 1000; if ($2 == "us") v /= 1000; printf "%d\n", v }')
 		rm -rf "$drive"
@@ -196,22 +213,16 @@ while read -r name at parts; do
 		failed=$((failed + 1))
 		break
 	fi
+	# the latest a test comes back: a failed check 15
 	if [ "$name" = baseline ]; then
 		limit=30
-	elif [ "$at" = - ]; then
-		limit=$(echo "$base $margin $scale" | awk '{ printf "%.1f", $1 + $2 / $3 }')
 	else
-		limit=$(echo "$base $at $margin $scale" | awk '{ printf "%.1f", $1 + ($2 + $3) / $4 }')
+		limit=$(echo "$base $failed_s $margin $scale" | awk '{ printf "%.1f", $1 + ($2 + 15 + $3) / $4 }')
 	fi
 	ms=$(echo "$limit" | awk '{ printf "%d", $1 * 1000 }')
 	if ! got=$("$wait_bin" back "$ms" "$drive"); then
-		if [ "$name" = fail ]; then
-			logged "$(printf '%-9s pass: no reboot within %s s, as it should (GPIO25 blinks 3; hold BOOTSEL and plug the board in again)' "$name" "$limit")"
-			passed=$((passed + 1))
-		else
-			logged "$(printf '%-9s FAIL: no reboot within %s s (the board is stuck in the test: hold BOOTSEL and plug it in again)' "$name" "$limit")"
-			failed=$((failed + 1))
-		fi
+		logged "$(printf '%-9s FAIL: no reboot within %s s (the board is stuck in the test: hold BOOTSEL and plug it in again)' "$name" "$limit")"
+		failed=$((failed + 1))
 		stuck=1
 		break
 	fi
@@ -222,17 +233,38 @@ while read -r name at parts; do
 		logged "$(printf '%-9s back after %s s (copy, reboot, USB and mount: taken off the others)' "$name" "$s")"
 		continue
 	fi
-	if [ "$at" = - ]; then
-		logged "$(printf '%-9s FAIL: came back after %s s; it must never reboot' "$name" "$s")"
-		failed=$((failed + 1))
-		continue
-	fi
-	line=$(echo "$s $base $at $tol $scale" | awk '{
-		d = $1 - $2; want = $3 / $5; t = $4 / $5
-		if (d >= want - t && d <= want + t)
-			printf "pass: %.3f s after its start (expected %g ± %g s)", d, want, t
-		else
-			printf "FAIL: took %.3f s, expected %g ± %g s", d, want, t }')
+	# the time read (docs/hw.md §15.3): d after the start, D unscaled; a
+	# stop after check n within half a second of hung + n, a failed check
+	# n of failed + n
+	line=$(echo "$s $base $at $tol $scale $hung_s $failed_s" | awk '{
+		d = $1 - $2; at = $3; t = $4 / $5; D = d * $5
+		why = ""; got = ""
+		n = int(D - $6 + 0.5)
+		if (n >= 0 && n <= 8 && D - $6 - n < 0.5 && n - (D - $6) < 0.5) {
+			got = "h" n
+			why = n ? "stopped after check " n " (it hung, faulted or trapped)" : "stopped before check 1 (it hung, faulted or trapped)"
+		}
+		n = int(D - $7 + 0.5)
+		if (n >= 1 && n <= 15 && D - $7 - n < 0.5 && n - (D - $7) < 0.5) {
+			got = "f" n
+			why = "check " n " failed (GPIO25 blinked " n ")"
+		}
+		if (at ~ /^[hf]/) {
+			if (got == at)
+				printf "pass: back after %.3f s: %s, as it should", d, why
+			else if (why != "")
+				printf "FAIL: back after %.3f s: %s, expected %s", d, why, at
+			else
+				printf "FAIL: took %.3f s, expected %s", d, at
+		} else {
+			want = at / $5
+			if (d >= want - t && d <= want + t)
+				printf "pass: %.3f s after its start (expected %g ± %g s)", d, want, t
+			else if (why != "")
+				printf "FAIL: back after %.3f s: %s, expected %g ± %g s", d, why, want, t
+			else
+				printf "FAIL: took %.3f s, expected %g ± %g s", d, want, t
+		} }')
 	logged "$(printf '%-9s %s' "$name" "$line")"
 	case $line in pass*) passed=$((passed + 1)) ;; *) failed=$((failed + 1)) ;; esac
 done <"$tmp/plan"

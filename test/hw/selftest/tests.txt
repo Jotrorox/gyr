@@ -1,7 +1,14 @@
 # The self-tests (docs/hw.md §15), in the order test/hw/selftest.sh runs
-# them: each one's directory, when it reboots into BOOTSEL after its start
-# (seconds), and the parts it is for. run.sh checks each NAME.run.sim
-# against this table; the host takes the baseline's time off every other.
+# them: each one's directory, when it reboots into BOOTSEL after its start,
+# and the parts it is for. run.sh checks each NAME.run.sim against this
+# table; the host takes the baseline's time off every other.
+#
+# at: N, a pass N seconds after the start; hN, a test that stops after
+# check N on purpose (a hang, a trap, a fault), which the watchdog brings
+# back 8 + N s after the start; fN, a test whose check N fails on purpose,
+# which blinks N and reboots itself 20 + N s after the start. The hN and
+# fN tests run only with -f, after the others. Any test can come back as
+# an hN or an fN; selftest.sh says which (docs/hw.md §15.3).
 #
 # name      at   parts
 baseline    0    rp2350 rp2040
@@ -18,5 +25,18 @@ lang        2    rp2350 rp2040
 ram         3    rp2350 rp2040
 accel       3    rp2350 rp2040
 guard       2    rp2350
-# fail: never reboots, blinks 3 (run last, and only with -f)
-fail        -    rp2350 rp2040
+# what the RP2350's boot ROM leaves for the image (docs/hw.md §15.2)
+bootrom     2    rp2350
+# fpu and accel in parts, so that a board that stops in one says where
+fpu_rom     2    rp2350
+fpu_arith   2    rp2350
+fpu_conv    2    rp2350
+fpu_prio    3    rp2350
+accel_sha   3    rp2350 rp2040
+accel_crc   2    rp2350 rp2040
+accel_trng  2    rp2350 rp2040
+# on purpose, with -f: the ways back of a test that does not pass
+hang        h2   rp2350
+trap        h1   rp2350
+rcp         h2   rp2350
+fail        f3   rp2350 rp2040

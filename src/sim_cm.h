@@ -267,6 +267,10 @@ struct cm_machine {
 	 * (the RP2350's) and rom_flags is the one its functions are entered by. */
 	uint8_t rom;
 	uint32_t rom_at, rom_table, rom_flags;
+	/* CPACR as the boot ROM leaves it for the image and what its functions
+	 * need (the manifest's SWD.rom_cpacr: the RP2350's CP7, the RCP); these
+	 * bits are writable beside the FPU's, and reboot faults without them. */
+	uint32_t rom_cpacr;
 	uint8_t rom_magic[3];
 	/* The part's mask ROM (docs/sim_esp.md §14): the ELF file a run that
 	 * calls into it loads, by name and SHA-256, and the regions it fills
@@ -402,6 +406,15 @@ int cms_net_attach(struct cms *s, const char *spec);
  * configuration (pads, overrides) changed. */
 uint32_t rp2_inputs(struct cms_periph *bank);
 int rp2_held(struct cms_periph *p, uint32_t off, int write);
+/* Whether RESETS holds the block in reset now (no error). */
+int rp2_in_reset(struct cms_periph *p);
+/* The watchdog's boot vector of a reset (docs/sim_rp2.md §7.1): 1 when it
+ * takes the part into BOOTSEL (the run stopped), else 0. The boot ROM's
+ * reboot arming the watchdog and returning: 0, or -1 without one. The
+ * stop in BOOTSEL by the vector, by what reset the part. */
+int rp2_boot_vector(struct cms *s, const char *by);
+int rp2_watchdog_reboot(struct cms *s, uint32_t delay_ms, uint32_t p0, uint32_t p1);
+void cms_bootsel_vector(struct cms *s, const char *by, uint32_t p0, uint32_t p1);
 void rp2_pins_update(struct cms *s);
 void rp2_pio_inputs(struct cms *s);
 /* A PIO block's pad outputs and output enables (DBG_PADOUT, DBG_PADOE). */

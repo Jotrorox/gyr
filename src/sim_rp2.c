@@ -178,6 +178,13 @@ int rp2_held(struct cms_periph *p, uint32_t off, int write)
 	return held(p, off, write);
 }
 
+int rp2_in_reset(struct cms_periph *p)
+{
+	int b = reset_bit(p);
+	struct cms_periph *r = b >= 0 ? cms_find_periph(p->s, "resets", 0) : NULL;
+	return r && (((struct resets *)r->st)->reset >> b & 1);
+}
+
 void rp2_pins_update(struct cms *s)
 {
 	iobank_update(s);
@@ -225,7 +232,7 @@ static int resets_write(struct cms_periph *p, uint32_t off, unsigned size, uint3
 	r->reset = merge(old, mask, val) & cms_param(p, "all", RESETS_ALL);
 	/* a block put into reset loses its state */
 	uint32_t asserted = r->reset & ~old;
-	static const char *const kinds[] = {"iobank", "pads", "pll", "pl011", "timer"};
+	static const char *const kinds[] = {"iobank", "pads", "pll", "pl011", "timer", "trng", "sha256"};
 	for (size_t i = 0; asserted && i < sizeof kinds / sizeof kinds[0]; i++)
 		for (int n = 0;; n++) {
 			struct cms_periph *q = cms_find_periph(p->s, kinds[i], n);
@@ -510,7 +517,14 @@ struct watchdog {
 	uint32_t ctrl, load, scratch[8];
 	struct tickgen g;
 	uint64_t ref_hz;
+	/* its timer (layout 2, docs/sim_rp2.md §7.1): the count LOAD gave,
+	 * and while ENABLE is set the tick it ends at (UINT64_MAX: stopped) */
+	uint32_t count;
+	uint64_t end_tick;
 };
+
+static struct tickgen *wd_gen(struct cms_periph *p, uint64_t *ref_hz);
+static void wd_fire(struct cms_periph *p);
 
 static const struct rname wd_names[] = {
 	{0x00, "CTRL"}, {0x04, "LOAD"}, {0x08, "REASON"}, {0x0C, "SCRATCH0"}, {0x10, "SCRATCH1"},
@@ -536,6 +550,7 @@ static void wd_reset(struct cms_periph *p)
 	uint64_t ref = d->ref_hz;
 	memset(d, 0, sizeof *d);
 	d->ref_hz = ref;
+	d->end_tick = UINT64_MAX;
 	d->g.on = !layout2(p);   /* TICK resets to 0x200: enabled, CYCLES 0 */
 	d->g.t0 = now(p);
 	timers_restart(p->s);
@@ -546,9 +561,13 @@ static int wd_read(struct cms_periph *p, uint32_t off, unsigned size, uint32_t *
 	struct watchdog *d = p->st;
 	uint32_t o = off & ~3u;
 	window(&o);
-	if (o == 0x00)
-		*v = d->ctrl;
-	else if (o == 0x04)
+	if (o == 0x00) {
+		*v = d->ctrl & ~0xFFFFFFu;
+		if (layout2(p)) {   /* TIME: the count left */
+			uint64_t hz, k = gen_ticks(p->s, wd_gen(p, &hz), hz, now(p));
+			*v |= d->end_tick == UINT64_MAX ? d->count : d->end_tick > k ? (uint32_t)(d->end_tick - k) : 0;
+		}
+	} else if (o == 0x04)
 		*v = 0;
 	else if (o == 0x08)
 		*v = 0;   /* REASON: not a watchdog reset */
@@ -578,10 +597,24 @@ static int wd_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t 
 			cms_sys_reset(p->s, "watchdog");
 			return 0;
 		}
-		if (d->ctrl & 0x40000000u)
-			cms_fail(p->s, "WATCHDOG_CTRL: the watchdog's timer (ENABLE) is not modelled");
+		uint64_t hz;
+		struct tickgen *g = wd_gen(p, &hz);
+		if ((d->ctrl & 0x40000000u) && !layout2(p)) {
+			cms_fail(p->s, "WATCHDOG_CTRL: the RP2040 watchdog's timer (ENABLE) is not modelled");
+		} else if ((d->ctrl & 0x40000000u) && d->end_tick == UINT64_MAX) {
+			d->end_tick = gen_ticks(p->s, g, hz, now(p)) + d->count;
+		} else if (!(d->ctrl & 0x40000000u) && d->end_tick != UINT64_MAX) {
+			uint64_t k = gen_ticks(p->s, g, hz, now(p));
+			d->count = d->end_tick > k ? (uint32_t)(d->end_tick - k) : 0;
+			d->end_tick = UINT64_MAX;
+		}
 	} else if (off == 0x04) {
 		d->load = v & 0xFFFFFF;
+		d->count = d->load;   /* LOAD loads the counter (datasheet §12.9.3) */
+		if (d->end_tick != UINT64_MAX) {
+			uint64_t hz;
+			d->end_tick = gen_ticks(p->s, wd_gen(p, &hz), hz, now(p)) + d->count;
+		}
 	} else if (off >= 0x0C && off <= 0x28) {
 		uint32_t *r = &d->scratch[(off - 0x0C) / 4];
 		masked(w, v, *r, &mask, &val);
@@ -662,6 +695,109 @@ static int ticks_write(struct cms_periph *p, uint32_t off, unsigned size, uint32
 		masked(w, v, g->cycles, &mask, &val);
 		g->cycles = merge(g->cycles, mask, val) & 0x1FF;
 	}
+	return 0;
+}
+
+/* ---- the watchdog's timer (docs/sim_rp2.md §7.1) ------------------------------------------ */
+
+/* Its tick: the RP2040's own generator, the RP2350's TICKS WATCHDOG. */
+static struct tickgen *wd_gen(struct cms_periph *p, uint64_t *ref_hz)
+{
+	struct watchdog *d = p->st;
+	struct cms_periph *t = layout2(p) ? cms_find_periph(p->s, "ticks", 0) : NULL;
+	if (t) {
+		struct ticks *k = t->st;
+		*ref_hz = k->ref_hz;
+		return &k->g[4];
+	}
+	*ref_hz = d->ref_hz;
+	return &d->g;
+}
+
+static uint64_t wd_next(struct cms_periph *p)
+{
+	struct watchdog *d = p->st;
+	if (d->end_tick == UINT64_MAX)
+		return UINT64_MAX;
+	uint64_t hz;
+	struct tickgen *g = wd_gen(p, &hz);
+	if (gen_ticks(p->s, g, hz, now(p)) >= d->end_tick)
+		return now(p);
+	return gen_tick_time(p->s, g, hz, d->end_tick);
+}
+
+static void wd_advance(struct cms_periph *p, uint64_t t)
+{
+	struct watchdog *d = p->st;
+	uint64_t hz;
+	if (d->end_tick != UINT64_MAX && gen_ticks(p->s, wd_gen(p, &hz), hz, t) >= d->end_tick) {
+		d->end_tick = UINT64_MAX;
+		d->count = 0;
+		wd_fire(p);
+	}
+}
+
+/* The boot ROM's watchdog boot vector (datasheet §5.2.4): SCRATCH4 the
+ * magic 0xb007c0d3, SCRATCH5 the entry XORed with -0xb007c0d3, SCRATCH6
+ * the stack pointer, SCRATCH7 the entry. The RP2350's (layout 2) one-shot
+ * BOOTSEL boot is the entry 0xb007c0d3 with sp 2 (§5.2.4.1); any other
+ * valid vector is not modelled. 1: the run stopped in BOOTSEL. */
+#define WD_MAGIC 0xB007C0D3u
+static int wd_vector(struct cms_periph *p, const char *by)
+{
+	struct watchdog *d = p->st;
+	const uint32_t *sc = d->scratch;
+	if (!layout2(p) || sc[4] != WD_MAGIC || (sc[7] ^ (0u - WD_MAGIC)) != sc[5])
+		return 0;
+	if (sc[7] != WD_MAGIC || sc[6] != 2) {
+		cms_fail(p->s, "%s with the watchdog's boot vector to 0x%08" PRIx32 " (sp 0x%08" PRIx32 "): "
+			 "only its BOOTSEL boot is modelled", by, sc[7], sc[6]);
+		return 1;
+	}
+	cms_bootsel_vector(p->s, by, sc[2], sc[3]);
+	return 1;
+}
+
+static void wd_fire(struct cms_periph *p)
+{
+	if (!wd_vector(p, "the watchdog's timer"))
+		cms_sys_reset(p->s, "watchdog timer");
+}
+
+int rp2_boot_vector(struct cms *s, const char *by)
+{
+	struct cms_periph *p = cms_find_periph(s, "watchdog", 0);
+	return p && wd_vector(p, by);
+}
+
+/* The boot ROM's reboot as it arms the watchdog when it returns
+ * (pico-bootrom-rp2350 src/main/arm/varm_apis.c, s_varm_hx_reboot): the
+ * timer stopped, p0 and p1 into SCRATCH2 and 3, the BOOTSEL vector into
+ * SCRATCH4..7, LOAD delay_ms x 1000, the WATCHDOG tick started at 12
+ * cycles when it is not running, ENABLE. -1 without a watchdog. */
+int rp2_watchdog_reboot(struct cms *s, uint32_t delay_ms, uint32_t p0, uint32_t p1)
+{
+	struct cms_periph *p = cms_find_periph(s, "watchdog", 0);
+	if (!p || !layout2(p))
+		return -1;
+	struct watchdog *d = p->st;
+	uint64_t hz;
+	struct tickgen *g = wd_gen(p, &hz);
+	d->ctrl = 0;
+	d->end_tick = UINT64_MAX;
+	d->scratch[2] = p0, d->scratch[3] = p1;
+	d->scratch[4] = WD_MAGIC;
+	d->scratch[5] = WD_MAGIC ^ (0u - WD_MAGIC);
+	d->scratch[6] = 2;
+	d->scratch[7] = WD_MAGIC;
+	d->load = d->count = (delay_ms * 1000u) & 0xFFFFFF;
+	if (!g->on) {
+		gen_rebase(s, g, hz, now(p));
+		g->cycles = 12;
+		g->on = 1;
+	}
+	d->ctrl = 0x40000000u;
+	d->end_tick = gen_ticks(s, g, hz, now(p)) + d->count;
 	return 0;
 }
 
@@ -2866,7 +3002,7 @@ const struct cms_periph_ops cms_pll_ops = {
 };
 const struct cms_periph_ops cms_watchdog_ops = {
 	.kind = "watchdog", .state = sizeof(struct watchdog), .reset = wd_reset, .read = wd_read,
-	.write = wd_write, .reg_name = wd_reg,
+	.write = wd_write, .next = wd_next, .advance = wd_advance, .reg_name = wd_reg,
 };
 const struct cms_periph_ops cms_ticks_ops = {
 	.kind = "ticks", .state = sizeof(struct ticks), .reset = ticks_reset, .read = ticks_read,

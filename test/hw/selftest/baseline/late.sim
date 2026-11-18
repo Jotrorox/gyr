@@ -1,7 +1,7 @@
 # mote: sim src/main.mt
 # How expect bootsel fails (docs/sim_cm.md §9.1): the baseline reboots
-# into BOOTSEL at 1.125 ms, outside the window asked for, and the run
+# into BOOTSEL at 1.132 ms, outside the window asked for, and the run
 # stopped by it, not by until.
 until 10ms
-expect bootsel after 2ms before 3ms   # // error@+0: expectation failed: the reboot into BOOTSEL at 168776 (1.125 ms)
+expect bootsel after 2ms before 3ms   # // error@+0: expectation failed: the reboot into BOOTSEL at 169858 (1.132 ms)
 expect stop until                     # // error@+0: expectation failed: the run stopped by bootsel

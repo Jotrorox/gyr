@@ -1,0 +1,10 @@
+stop      bootsel (core 0)
+time      163872 cycles (1.092 ms), 12671 executed, 0 asleep (0.000 us)
+boot      the boot ROM's start: the IMAGE_DEF at 0x10000010, entered through the vector table at 0x10000000
+core 1    held
+stack     core 0: 0 bytes
+bootsel   the boot ROM's reboot(0x2, 500, 0x0, 0x0) armed the watchdog (1 call); a reset (SYSRESETREQ) at 163872 (1.092 ms): the rp2350 reboots into BOOTSEL by the watchdog's boot vector, its USB drive
+clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
+timer     TIMER0: 3 us counted, 0 alarms fired
+timer     TIMER1: 0 us counted, 0 alarms fired
+--- exit 0

@@ -1042,11 +1042,20 @@ reports by when, and whether, the drive returns:
   the full executor's 1 µs count, the TIMER, from main's start, about
   1.1 ms after reset). Where a test measures time, its time is the
   measurement: the host compares it with its own clock;
-- **fail**: check n does not hold; the program never reboots and the LED
-  on GPIO25 blinks n times (150 ms on, 300 ms off), then 1.5 s dark, over
-  and over, until someone holds BOOTSEL and plugs the board in again.
-  15 blinks: the boot ROM has no reboot function (`hal.power.bootsel()`
-  returned).
+- **fail**: check n does not hold; the LED on GPIO25 blinks n times
+  (150 ms on, 300 ms off), then 1.5 s dark, over and over, until 20 + n s
+  after the start, when the program reboots into BOOTSEL itself, so the
+  host reads the failed check from the time. 15 blinks: the boot ROM has
+  no reboot function (`hal.power.bootsel()` returned), and the blinking
+  goes on until someone holds BOOTSEL and plugs the board in again;
+- **stopped**: the program hangs, faults or traps after check n held
+  (n = 0: before check 1). On the RP2350 the watchdog brings it back
+  8 + n s after the start: `selftest.start()` arms the boot ROM's reboot
+  into BOOTSEL for 8 s ahead and each check that holds with a new number
+  arms it again for its own time, counted from the start (§15.1), so the
+  last check that held is in the time whatever the program does after.
+  The RP2040's boot ROM has no delayed reboot: there a stopped test stays
+  in the program, as before.
 
 ### 15.1 The reboot: `hal.power.bootsel()`
 
@@ -1061,7 +1070,25 @@ is named in src/:
 | RP2350 | `reboot` (`'R' 'B'`, datasheet §5.4.8.24) | `rom_table_lookup(code, mask)`, the halfword at 0x16, for the Arm Secure entry (0x0004, `SWD.flags`) | `(0x0102, 10, 0, 0)`: BOOTSEL (2) with NO_RETURN_ON_SUCCESS (0x100) after 10 ms (the pico-sdk's `rom_reset_usb_boot_extra`), no activity pin, both interfaces; the TICKS block's WATCHDOG generator is started first (1 µs from clk_ref), which counts the delay |
 
 Either returns only when the ROM's table has no such function (or the
-RP2350's reboot refused its arguments). The simulator has no boot ROM's
+RP2350's reboot refused its arguments).
+
+**Armed ahead** (`hal.power.bootsel_after(ms)`, docs/exec.md §13.2): the
+RP2350's `reboot` without NO_RETURN_ON_SUCCESS, `(0x0002, ms, 0, 0)`,
+arms the watchdog and returns; the reboot comes ms later whatever the
+program does, and a second call arms it again. LOAD has 24 bits of 1 µs
+ticks, so the furthest is 16.777 s ahead, which bounds what a hang can
+tell: checks up to 8 (8 + 8 s). While it is armed the watchdog's boot
+vector is in its scratch registers, and the boot ROM honours that on any
+reset but power-on (datasheet §5.2.4): a trap's reset would boot into
+BOOTSEL at once, at a time that says nothing. So selftest has a `#[trap]`
+hook that sleeps (the trap handler calls it before its reset, interrupts
+masked), and the watchdog brings the part back at the time of the last
+check that held; a test that means to reset by a trap (`guard`) calls
+`selftest.expect_trap()` first, which disarms it (`bootsel_cancel()`: the
+watchdog stopped, the vector cleared) and lets the hook return. A fault
+without a handler of its own is the HardFault's `b .` (docs/thumb.md §4),
+which the watchdog ends just the same. `fail(n)` disarms it too, blinks,
+and calls `bootsel()` itself at 20 + n s. The simulator has no boot ROM's
 code; its stand-in (docs/sim_rp2.md §2.3) has the well-known pointers, a
 table with these two functions and a lookup, and ends the run at the
 reboot (`stop      bootsel`, `bootsel   the boot ROM's reboot(0x102, 10,
@@ -1092,11 +1119,32 @@ host script and `run.sh` read:
 | `ram` | a `#[ram]` function's result, and its cycles (SysTick on the processor clock) within 10 % of mote timing's 12 013 | 3 s |
 | `accel` | the accelerated traits as the part resolves them (docs/accel.md §9): sha256.hash on FIPS 180-4's four examples and against the software on 201 lengths (the RP2350's SHA-256 block), crc32.of's check value 0xCBF43926 (the DMA sniffer), 64 words of rng.next with every bit both 1 and 0 (the RP2350's TRNG), AES-128 on FIPS 197 C.1 | 3 s |
 | `guard` (RP2350) | `[security] mpu = "guard"` (docs/security.md §8): core 0's stack overflowed by a lying `#[recursive]` bound on the first boot, caught by its guard (MSPLIM, the trap word, the reset); the second boot finds code 4, kind 3, row 0 in the boot record | 2 s after the second start |
-| `fail` | fails check 3 on purpose | never: blinks 3 |
+| `bootrom` (RP2350) | what the boot ROM leaves for the image, read first thing (docs/sim_rp2.md §2.3, §14.2): CPACR's CP7, the TRNG and SHA-256 out of reset, the TRNG's source stopped, SAMPLE_CNT1 0, its checks bypassed, RNG_ISR EHR_VALID alone | 2 s |
+| `fpu_rom`, `fpu_arith`, `fpu_conv`, `fpu_prio` (RP2350) | `fpu` in parts: one product and the ROM's reboot; checks 1–2; check 3; f32 in main under a high-priority task without f32 | 2, 2, 2, 3 s |
+| `accel_sha`, `accel_crc`, `accel_trng` | `accel` in parts: its checks 1–2 (SHA-256), 3 (the sniffer), 4 (the TRNG) | 3, 2, 2 s |
+| `hang` (RP2350) | checks 1 and 2, then sleeps for ever | stopped after check 2: 10 s |
+| `trap` (RP2350) | check 1, then an index out of bounds (the hook sleeps) | stopped after check 1: 9 s |
+| `rcp` (RP2350) | the old fpu fault on purpose: checks 1 and 2, then CP7 cleared from CPACR; `pass`'s reboot takes the NOCP UsageFault, whose handler traps | stopped after check 2: 10 s |
+| `fail` | fails check 3 on purpose | check 3 failed: blinks 3, then 23 s |
 
 Each `NAME/NAME.run.sim` expects the reboot in a 5 ms window at its time
-(`fail.run.sim`: no reboot, the blinks' edges); they are golden cases of
-the suite on the RP2350, and `run.sh` runs them on the RP2040.
+(`fail.run.sim` also the blinks' edges); they are golden cases of the
+suite on the RP2350, and `run.sh` runs them on the RP2040. In
+`tests.txt` a pass's time is its seconds, a test that stops after check
+N on purpose is `hN`, one whose check N fails on purpose `fN`.
+
+**What a board said** (Mote main at a1699cd, a Pico 2, 2026-11-18): every
+test passed but `fpu` and `accel`, which did not come back and left the
+LED dark. `fpu`: every check held, and the reboot into BOOTSEL faulted —
+the startup's store of 0x00F00000 into CPACR had cleared CP7, which the
+boot ROM leaves on and its `reboot` uses (docs/thumb.md §3), so the NOCP
+UsageFault ended in the HardFault's `b .`. `accel`: the TRNG, which the
+boot ROM leaves out of reset with its source stopped, so the engine,
+which started it only when RESETS held it, waited for ever on its second
+sample (docs/accel.md §4.2). The simulator now starts the part as the
+boot ROM leaves it and faults that reboot (docs/sim_rp2.md §2.3, §3,
+§14.2), so both goldens failed as the board did before the fixes;
+`bootrom` and the parts above are what the next board run checks.
 
 ### 15.3 The host: `test/hw/selftest.sh`
 
@@ -1114,12 +1162,21 @@ volume whose old mount point lingers; milliseconds by
 end, the boot ROM's reboot, the program's 1 ms, the ROM's 10 ms delay,
 USB enumeration and the host's mount cost, and it is taken off every
 other test's time, which must then be the table's ± the tolerance (`-t`,
-1.0 s: the mount's jitter). One line per test: `pass: X s after its start
-(expected Y ± Z s)`, `FAIL: took X s, expected Y ± Z s` (the run goes
-on), `FAIL: no reboot within T s` (T: the baseline plus the test's time
-plus 10 s; the run stops, the board being stuck in that test until
-BOOTSEL), `skipped: not for the PART`. `fail` passes when it does not
-come back (within the baseline plus 10 s), and the run ends there.
+1.0 s: the mount's jitter). A time within half a second of 8 + n s is
+read as a stop after check n, one within half a second of 20 + n s as a
+failed check n. One line per test: `pass: X s after its start (expected
+Y ± Z s)`; `FAIL: back after X s: stopped after check n (it hung, faulted
+or trapped), expected Y ± Z s`; `FAIL: back after X s: check n failed
+(GPIO25 blinked n), expected …`; `FAIL: took X s, expected Y ± Z s`
+(read as neither; the run goes on after each); `FAIL: no reboot within T
+s` (T: the baseline plus 20 + 15 + 10 s, the latest a test comes back;
+the run stops, the board being stuck in that test until BOOTSEL: a hang
+on the RP2040); `skipped: not for the PART`. The tests that stop on
+purpose (`hN`, `fN`) run only with `-f`, after the others, and pass when
+they come back as their entry says: `pass: back after X s: stopped after
+check 2, as it should`. `MOTE_SELFTEST_TABLE` names another table of the
+same tests (`run.sh` gives one that expects `hang` and `fail` to pass, to
+see them read).
 
 A run on a board appends its lines, with a header (date, `mote
 --version`), to `test/hw/PART/selftest.board.log`; nothing else writes
@@ -1128,7 +1185,10 @@ board behind it: the board takes each whole UF2 file copied there, runs
 it on the simulator (`mote sim FILE.uf2 --target PART`), takes the drive
 away and brings it back 0.2 s plus the simulated reboot time divided by
 `-x` (5) later, or never; the expected times and the tolerance are
-divided likewise, and nothing is logged unless `-l` names a log.
+divided likewise (so `run.sh` runs the tests that stop on purpose with
+`-x 2`: half a second between two codes is a quarter of a second
+scaled), the simulator runs each image up to 40 s, and nothing is logged
+unless `-l` names a log.
 
 ### 15.4 What the simulator does not show
 
@@ -1140,7 +1200,10 @@ come back, or blinks, is diagnosed against them:
   with two-byte well-known pointers, the A2 boot ROM and later); the
   RP2040's at 0x18 with `(table, code)` and the table at 0x14; that the
   ROM's halfwords already carry the Thumb bit (it is or'ed in anyway);
-  `reboot`'s flags (BOOTSEL 2, NO_RETURN_ON_SUCCESS 0x100) and p0/p1 0;
+  `reboot`'s flags (BOOTSEL 2, NO_RETURN_ON_SUCCESS 0x100) and p0/p1 0,
+  and its asynchronous form's watchdog and boot vector as the ROM's
+  source writes them (§15.1; a first board run of `hang`, `trap` and
+  `rcp` confirms them);
   that it may be called from code running in flash (the pico-sdk keeps
   its caller in SRAM) and needs the WATCHDOG tick for its delay; that the
   ROM's own stack use fits main's stack (mote stack counts a `blx` as

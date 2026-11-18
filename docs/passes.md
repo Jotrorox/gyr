@@ -192,7 +192,33 @@ compared by the function it was merged into), where
   type, so `255` in a `u8` instance equals `-1` in an `i8` one;
 - spans and register names do not count.
 
-Async functions never merge (task 13 gives each its own state machine).
+Async functions never merge (task 13 gives each its own state machine),
+except as follows.
+
+**Flash and RAM, one code.** On a part that reads flash with the loads it
+reads RAM with (a Cortex-M or a RISC-V part, `manifest_bus_part`: a
+manifest with `CORTEX` or `RISCV`), a reference to flash and one to RAM
+have the same representation (`ir_same_rep_mapped`) and `load.flash` is
+`load.ram`'s code, so a function's instances for flash and RAM
+arguments (`net.write[ram,flash]` and `net.write`) merge, its all-ram
+instance among them (which is no instance elsewhere), and so do async
+ones that are no task (a spawned function and a `#[pool]` keep their
+own). The all-ram instance survives where there is one. The AVR, whose
+flash is another address space (`lpm`), keeps both. A survivor that
+absorbed an instance with a flash parameter is marked `IRF_FLASHREF`, and
+so are its poll and cancel functions after async lowering: it may read
+any flash constant, and `mote stack`'s and `mote timing`'s XIP lines
+count all of them for it (docs/stack.md §10.2), as for an instance in
+flash; a caller that passes the reference on was an instance in flash
+too, and merged the same way, so the mark follows the reference
+(`test/accel/sha256.mt` under `--profile --xip`: `same`, given a digest
+from flash through `vector`). The verifier accepts the flash reference
+where the survivor takes a ram one, and the other way round (docs/ir.md
+§6); stage inline copies such a call's callee with a register of the
+parameter's type set by a `copy` from the argument, and the folding of a
+constant slice's `elem` does not look through that copy. The web-server
+gate's std.http, std.net and std.wpa instances for flash and RAM: about
+2.3 KB (docs/wifi.md §8).
 
 Instances are hashed on that representation, compared within a bucket,
 and merged into the first of them in program order; merging repeats until
@@ -573,7 +599,20 @@ It differs from the inlining after async lowering in three ways:
   constant arguments fold. A plain function holds nothing across an
   await, so its callees are small up to 5, as after async lowering (a
   program with one async function, such as hal.uart's `write`, does not
-  have every 24-instruction helper copied into every plain caller);
+  have every 24-instruction helper copied into every plain caller). A
+  call that came into the async function with the body of a large plain
+  callee (cost over `OPT_INLINE_ONCE_BIG`, 300) is still that plain
+  function's call: its body's budget is the plain 5 (the stage marks the
+  calls it copies in with such a body), while a call its constant
+  arguments make small at the call keeps the 24, so a HAL pin still
+  folds. Otherwise a large plain function called once from a task,
+  std.net's `output` in its task's `drain`, would have every
+  24-instruction helper it calls copied at every call, where called from
+  the plain function each stays one function: about 4 KB of the
+  web-server gate (docs/wifi.md §8). A small plain function (a HAL
+  wrapper such as `hal.dma.start`) brings no mark: what its calls give is
+  often held across the task's await (`hal.traits.addr`'s address, 24
+  bytes of `test/dma/uart_tx.mt`'s state);
 - an **awaited leaf wait** is copied too: a `future @G(args)` whose block
   ends in `await_point` of it, whose resume block starts with its
   `await_take` (or nothing, for `()`), where nothing else uses the future
@@ -619,7 +658,15 @@ qualifies when it
   executor `exec.micro.run` calls the polls, and a poll called once is
   copied into the executor's loop like any function called once,
   docs/exec.md §3), and not on a cycle of the call graph; and
-- has **one call** in the whole program, or is **small**: its body has
+- has **one call** in the whole program, unless its body and its
+  caller's both cost more than `OPT_INLINE_ONCE_BIG` (300): the call
+  it would save is a few bytes, and the larger function's cost is more
+  (its frame holds the slots of every body copied in side by side, and
+  its registers and the constants its arguments bring spread over more
+  code). The executor's loop keeps the small polls it calls (the echo's,
+  `three`'s) and calls the large ones (the web-server gate's serve, the
+  stack's task: the web-server gate's `exec.full.run` went from 39 KB to
+  7.8 KB, its frame from 1664 bytes to 192); or is **small**: its body has
   no loop (no edge to an earlier block) and costs at most
   `OPT_INLINE_SMALL` (5) plus 2 per aggregate it takes by value (the copy
   each caller makes for it). The cost counts each instruction as 1,
@@ -785,6 +832,7 @@ inline: 5 slots became 11 registers, 0 unread slots went; 11 copies went; folded
 | `OPT_RANGE_MAX_CELLS` | 4 194 304 | register states of one function in §5 |
 | `OPT_INLINE_SMALL` | 5 | the cost of a function inlined at every call (§9) |
 | `OPT_INLINE_FLAT` | 24 | the same, in stage flatten (§9.1) |
+| `OPT_INLINE_ONCE_BIG` | 300 | the cost above which a callee called once from a caller as large stays a call (§9) |
 | `OPT_FLAT_FRAME` | 64 | slot bytes above which a callee stays a call from an async function in stage flatten (§9.1) |
 | `OPT_INLINE_MAX_INSNS` | 65 536 | instructions a function may grow by through inlining (§9; a call past it stays) |
 | `OPT_SROA_MAX_LEAVES` | 32 | scalars of one slot replaced by registers (§9; a larger slot stays) |

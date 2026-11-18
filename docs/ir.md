@@ -550,6 +550,12 @@ ram. The all-ram instance of a function without type arguments has the
 plain name. Outside the root module a name is qualified by its module
 (`crc16.compute`).
 
+On a part that reads flash with the loads it reads RAM with (a Cortex-M
+or a RISC-V part), the instances for flash and RAM arguments are the same
+code, and `pass_mono` merges them (docs/passes.md §3); lowering still
+makes them, so what it refuses for a flash instance (storing its
+reference where the type names no space, §8) it still refuses.
+
 A value generic (`<N: usize>`, docs/bytes.md §6.2) is a type argument
 too: its value is a `TY_VALUE` in `targs`, the name prints it
 (`std.bytes.frame<13>`), and substitution evaluates the array lengths
@@ -645,7 +651,10 @@ The rules:
    arrays of one mode and length, structs and tuples of one layout with
    fields of the same representation, `Option`/`Result` of one size over
    payloads of the same representation), since the caller still uses the
-   types of the instance that was merged away.
+   types of the instance that was merged away. Another: on a part that
+   reads flash with RAM's loads (docs/passes.md §3), an operand may be a
+   flash reference where a shared ram reference to the same target is
+   taken, or a ram one where a flash one is (`ir_same_rep_mapped`).
 4. **Placement.** `isr_enter` only as the first instruction of an `#[isr]`
    function's entry; `isr_exit` only in one, and `ret` never in one;
    `await_point` and `select` only in async functions.

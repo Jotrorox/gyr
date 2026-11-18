@@ -365,10 +365,10 @@ objects` line and its `blob heap` line after the object table, and
 the Mote code into the program's and the binding's):
 
 ```
-net      ram 79137 bytes: 4897 + 64 connections x 1160; task net.run<Wifi> 72 bytes, its device's included
+net      ram 79137 bytes: 4897 + 64 connections x 1160; task net.run<Wifi> 64 bytes, its device's included
 linked C objects: 82, 378126 bytes of flash, 7356 of data, 10209 of bss
-blob heap ([c] blob_heap): 98304 bytes of bss at 0x3fca9c50, for the C objects alone
-mote code 80130 bytes of flash beside the C objects' 385482: 66274 of the program, 13856 of the modules that bind them (…)
+blob heap ([c] blob_heap): 98304 bytes of bss at 0x3fca98c0, for the C objects alone
+mote code 68610 bytes of flash beside the C objects' 385482: 56244 of the program, 12366 of the modules that bind them (…)
 ```
 
 (Until the merge with task 61 this task printed lines of its own,
@@ -376,16 +376,63 @@ mote code 80130 bytes of flash beside the C objects' 385482: 66274 of the progra
 `mote code` line is the same figure, the bar's flash less the C
 objects', so its lines are kept and this task's dropped.)
 
-The plan's line, 12 KB of Mote code, is **not met**: 80 130 bytes. Of
-them 39 438 are `exec.full.run`, into which the inliner copies the tasks'
-polls (serve, the stack's task, the layer's run, the timers, main); the
-same server over the loopback device without Wi-Fi is about 49 KB
-(std.net's own code 25 KB, docs/net.md §11; std.http's server about
-8 KB); the Wi-Fi binding, std.wpa and the layer's Wi-Fi callbacks are the
-rest. `bench/sizes.md`'s HTTP row records the number, which only
-tightens; closing the gap is the compiler's (the inlining budget into the
-executor's loop) and std.net's, not this task's. The RAM is 271 KB of the
-C3's 393 KB: the stack 79 KB, serve's instances 63 KB, the heap 96 KB.
+The plan's line, 12 KB of Mote code, is **not met**: 68 610 bytes
+(80 130 when this task was merged; 78 594 after the blob OS layer's
+rewrite for the beacon, docs/beacon.md §3). The compiler work that took it
+there is general, and every program it touches shrinks or stays
+(`bench/sizes.md`): the inlining rules of docs/passes.md §9 and §9.1 (a
+large plain function's calls keep the plain budget inside a task; a
+callee called once stays a call when it and its caller are both large,
+so `exec.full.run` is 7.8 KB, not 39 KB, with a frame of 192 bytes, not
+1664), and on the Cortex-M and RISC-V parts the merge of a function's
+instances for flash and RAM arguments (docs/passes.md §3), together
+9 984 bytes of the merged tree's 78 594. `bench/gates.txt`'s `http` line
+is the size, which only tightens; `http.sh --dry-run` and
+`bench/size.sh` enforce it.
+
+Where the 68 610 bytes are, by source file (the ELF's line table: each
+instruction for the file of the IR instruction it came from, wherever
+the middle end copied it; flash constants, the startup's tables, trap
+stubs and alignment are the 7.8 KB the table leaves out):
+
+| | bytes |
+|---|---:|
+| std.net (`std/net/`: TCP 7.1 KB, DHCP 3.1 KB, ARP, UDP, IP, sockets, the buffers' accessors) | 21 576 |
+| std.wpa (the WPA2-PSK supplicant: SHA-1, HMAC, PBKDF2, the PRF, the 4-way and group handshakes, key unwrap) | 10 094 |
+| std.http (the request reader, the response writers) | 6 278 |
+| the blob OS layer (`hal.arch.riscv.esp_osi`, with its objects) | 6 224 |
+| the Wi-Fi binding (`hal.arch.riscv.esp_wifi`, its link logic and ISRs) | 6 014 |
+| the executor (`exec.full`, `exec.event`) | 3 112 |
+| web.mt (serve, server, sensor, main) | 1 992 |
+| the SHT40 and hal.i2c | 1 548 |
+| fmt (the log and `respond_fmt`'s formatter) | 1 376 |
+| std.crypto.aes128 in software (std.wpa's key unwrap runs from a C callback, where the engine's async calls cannot) | 1 340 |
+| the rest of the HAL, the startup, the runtime | 1 250 |
+
+12 KB cannot be met by the compiler and library as they are: std.net
+alone is 21.6 KB and std.wpa 10 KB. What would close the gap, in the
+order of its size:
+
+- **The RV32 backend's code density.** The image has 3 191 `c.mv` (6.4
+  KB of register moves the allocator leaves), every static's address made
+  again with `lui` at each use (only within a block is `t2` reused, so a
+  run of small blocks repeats it), `sb`/`sh` with a full 12-bit offset
+  where a held base would allow the compressed forms, and a growing
+  array's `push` of a constant byte at about 22 bytes (DHCP's options,
+  TCP's header). std.net's code in its echo example on the RP2350's
+  Cortex-M33 is 19.3 KB (docs/net.md §11); a backend that held addresses
+  and coalesced its moves would take a large share off every module.
+- **Checks.** About 590 bounds and overflow checks remain (`mote size
+  --checks`), each a compare and a 4-byte `jal` to its trap stub: ~5 KB.
+  The check elimination learns only from a plain `if` (not from `&&`,
+  `||`, an if-expression, a value a call returns or a loaded field).
+- **The libraries.** A WPA2-PSK supplicant in the blob (ESP-IDF's own,
+  which the plan's figure may have assumed: libnet80211.a does not hold
+  it) would take 10 KB of Mote with it; std.net builds its frames a byte
+  at a time where a template copied and patched would be shorter.
+
+The RAM is 268 KB of the C3's 393 KB: the stack 79 KB, serve's instances
+63 KB, the heap 96 KB.
 
 ## 9. The check script and the suite's path
 
@@ -484,7 +531,7 @@ default), and one close by the server within 9.5 to 11.5 s.
   `esp_wifi_init_internal` up to the MAC. No frame goes over the air in
   the simulator; the suite's server run is on the simulator's network
   device (§9).
-- **12 KB of Mote code** (§8): 80 130.
+- **12 KB of Mote code** (§8): 68 610.
 - **The supplicant** checks no message 3 RSN element against the beacon's
   (a downgrade an active attacker could try), offers CCMP only (no TKIP
   group cipher, no WPA3, no PMF), and keeps no PMK cache across joins.

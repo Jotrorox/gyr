@@ -1176,7 +1176,16 @@ void cms_report(struct cms *s, FILE *out)
 	if (s->stop == CMS_STOP_BOOTSEL) {
 		const uint32_t *g = s->bootsel_args;
 		fmt_time(s, s->bootsel_t, a, sizeof a);
-		if (s->m.rom_flags)
+		if (s->bootsel_by) {
+			const uint32_t *w = s->armed_args;
+			fprintf(out, "bootsel   ");
+			if (s->narmed)
+				fprintf(out, "the boot ROM's reboot(0x%" PRIx32 ", %" PRIu32 ", 0x%" PRIx32 ", 0x%" PRIx32
+					") armed the watchdog (%" PRIu32 " call%s); ", w[0], w[1], w[2], w[3],
+					s->narmed, s->narmed == 1 ? "" : "s");
+			fprintf(out, "%s at %" PRIu64 " (%s): the %s reboots into BOOTSEL by the watchdog's boot "
+				"vector, its USB drive\n", s->bootsel_by, s->bootsel_t, a, s->m.name);
+		} else if (s->m.rom_flags)
 			fprintf(out, "bootsel   the boot ROM's reboot(0x%" PRIx32 ", %" PRIu32 ", 0x%" PRIx32 ", 0x%" PRIx32
 				") at %" PRIu64 " (%s): the %s reboots into BOOTSEL, its USB drive, after %" PRIu32
 				" ms\n", g[0], g[1], g[2], g[3], s->bootsel_t, a, s->m.name, g[1]);

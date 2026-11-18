@@ -1,0 +1,10 @@
+# The self-test bootrom (docs/hw.md §15; what it checks: src/main.mt).
+# The RP2350 only: what its boot ROM leaves for the image.
+[project]
+name = "bootrom"
+
+[target]
+device = "rp2350"
+
+[deps]
+selftest = { path = "../lib" }

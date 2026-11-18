@@ -450,7 +450,9 @@ On ARMv8-M Main also: `ICTR` (0xe000e004), the second words of
 DIV_0_TRP, BFHFNMIGN, STKOFHFNMIGN writable; reset 0x201), `SHPR1`
 (0xe000ed18), `SHCSR` (0xe000ed24: the three enables, and the active bits
 of the system exceptions), `CFSR`, `HFSR` (write one to clear), `MMFAR`,
-`BFAR`, `AFSR` (0), `CPACR` (0xe000ed88: CP10 and CP11), `STIR`
+`BFAR`, `AFSR` (0), `CPACR` (0xe000ed88: CP10 and CP11 with the FPU, and
+the bits `SWD.rom_cpacr` names, which a machine with the boot ROM's
+stand-in starts with: docs/sim_rp2.md §2.3; the others RAZ/WI), `STIR`
 (0xe000ef00), `FPCCR`, `FPCAR`, `FPDSCR`, `MVFR0`..`2`; and byte and
 halfword accesses to `NVIC_IPR` and the `SHPR`s, which ARMv8-M allows;
 with `mpu N` in the machine record, the MPU (§5.1). The SAU, the debug

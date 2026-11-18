@@ -34,7 +34,7 @@ aliases
   SIO_GPIO_HI_OE  set 0xD000003C, clear 0xD0000044, xor 0xD000004C
 blocks
   CLOCKS     clocks   0x40010000, 16384 bytes, cost 2, wait 1, irq 30, layout 2
-  RESETS     resets   0x40020000, 16384 bytes, cost 2, wait 1, all 536870911, boot 536869759
+  RESETS     resets   0x40020000, 16384 bytes, cost 2, wait 1, all 536870911, boot 501087103
   IO_BANK0   iobank   0x40028000, 16384 bytes, cost 2, wait 1, reset 6, irq 21, layout 2
   PADS_BANK0  pads     0x40038000, 16384 bytes, cost 2, wait 1, reset 9, layout 2
   XOSC       xosc     0x40048000, 16384 bytes, cost 2, wait 1, hz 12000000, layout 2
@@ -45,7 +45,7 @@ blocks
   TIMER0     timer    0x400B0000, 16384 bytes, cost 2, wait 1, reset 23, irq 0, tick 2, layout 2
   TIMER1     timer    0x400B8000, 16384 bytes, cost 2, wait 1, reset 24, irq 4, tick 3, layout 2
   WATCHDOG   watchdog 0x400D8000, 16384 bytes, cost 2, wait 1, layout 2
-  TRNG       trng     0x400F0000, 16384 bytes, cost 2, wait 1, reset 25, irq 39
+  TRNG       trng     0x400F0000, 16384 bytes, cost 2, wait 1, reset 25, irq 39, boot 1
   SHA256     sha256   0x400F8000, 16384 bytes, cost 2, wait 1, reset 17, dreq 54
   TICKS      ticks    0x40108000, 16384 bytes, cost 2, wait 1
   DMA        dma      0x50000000, 16384 bytes, cost 2, reset 2, irq 10, channels 16, layout 2

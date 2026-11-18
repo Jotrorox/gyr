@@ -792,6 +792,14 @@ unmodelled:
 
 static void sys_reset(struct cms *s);
 
+/* CPACR's implemented bits: CP10 and CP11 with the FPU, and the
+ * coprocessors the boot ROM enables (docs/sim_rp2.md §2.3); the others are
+ * RAZ/WI. */
+static uint32_t cpacr_bits(const struct cms *s)
+{
+	return (s->m.fpu ? 0x00F00000u : 0) | (s->m.rom ? s->m.rom_cpacr : 0);
+}
+
 static int scs_write(struct cms *s, struct cm_core *c, uint32_t addr, uint32_t v)
 {
 	st_advance(s, c, c->t);
@@ -868,6 +876,10 @@ static int scs_write(struct cms *s, struct cm_core *c, uint32_t addr, uint32_t v
 				c->prigroup = (uint8_t)((v >> 8) & 7);
 			if (v & 4) {
 				cms_trace_event(s, c->id, c->t, "reset (SYSRESETREQ)");
+				if (rp2_boot_vector(s, "a reset (SYSRESETREQ)")) {
+					c->faulted = 1;   /* the storing instruction ends here */
+					return 0;
+				}
 				if (s->nresets < CMS_MAX_FAULTS)
 					s->resets[s->nresets].why = NULL;
 				sys_reset(s);
@@ -899,7 +911,7 @@ static int scs_write(struct cms *s, struct cm_core *c, uint32_t addr, uint32_t v
 		case 0xD34: c->mmfar = v; return 0;
 		case 0xD38: c->bfar = v; return 0;
 		case 0xD3C: return 0;
-		case 0xD88: c->cpacr = s->m.fpu ? v & 0x00F00000u : 0; return 0;
+		case 0xD88: c->cpacr = v & cpacr_bits(s); return 0;
 		case 0xF00:   /* STIR */
 			if ((int)(v & 0x1FF) < s->m.nirqs) {
 				if (!(c->nvic_pend & ((uint64_t)1 << (v & 0x1FF))))
@@ -2426,6 +2438,8 @@ enum cms_stop cms_step(struct cms *s)
 		s->now = c->t;
 	apply_events(s, s->now);
 	periph_advance(s, s->now);
+	if (s->stop != CMS_RUNNING)
+		return s->stop;   /* a model stopped the run (the watchdog's BOOTSEL boot) */
 	st_advance(s, c, c->t);
 	if (c->state == CS_RUN) {
 		int e = c->rv ? cms_rv_pending(s, c, 0) : preempting(s, c, 1);
@@ -2528,6 +2542,7 @@ static void core_reset(struct cms *s, struct cm_core *c, int id)
 		c->ccr = 0x201;            /* STKALIGN, and bit 0 RES1 */
 		if (s->m.fpu)
 			c->fpccr = FPCCR_ASPEN | FPCCR_LSPEN;
+		c->cpacr = s->m.rom ? s->m.rom_cpacr & cpacr_bits(s) : 0;   /* the boot ROM's (§2.3) */
 	}
 	if (s->prof)
 		cms_prof_reset(s, id);
@@ -2695,9 +2710,35 @@ static int rom_service(struct cms *s, struct cm_core *c, uint32_t pc, unsigned n
 		cms_trace_event(s, c->id, c->t, "the boot ROM's lookup of '%c%c': 0x%04" PRIx32,
 				(int)(code & 0x7F), (int)(code >> 8 & 0x7F), r[0]);
 	} else if (n == ROM_SVC_BOOTSEL) {
+		if (s->m.rom_cpacr && (c->cpacr & s->m.rom_cpacr) != s->m.rom_cpacr) {
+			/* the ROM's reboot starts with RCP instructions (its canary):
+			 * with CP7 off in CPACR, the NOCP UsageFault at its first */
+			cmx_fault(s, c, EXC_USAGEFAULT, UF_NOCP, "the boot ROM's reboot runs RCP "
+				  "instructions, and CPACR 0x%08" PRIx32 " lacks 0x%08" PRIx32, c->cpacr,
+				  s->m.rom_cpacr);
+			return 1;
+		}
 		if (s->m.rom_flags && (r[0] & 0xF) != 2) {
 			fail(s, c, "the boot ROM's reboot(0x%08" PRIx32 ", ...) is of type %" PRIu32 "; the "
 			     "simulator models only BOOTSEL (2)", r[0], r[0] & 0xF);
+			return 1;
+		}
+		if (s->m.rom_flags && !(r[0] & 0x100)) {
+			/* without NO_RETURN_ON_SUCCESS the ROM arms the watchdog and
+			 * returns BOOTROM_OK: the reboot comes delay_ms later (§2.3) */
+			if (rp2_watchdog_reboot(s, r[1], r[2], r[3]) != 0) {
+				fail(s, c, "the boot ROM's reboot(0x%08" PRIx32 ", %" PRIu32 ", ...) arms the "
+				     "watchdog, and the machine has no RP2350 watchdog", r[0], r[1]);
+				return 1;
+			}
+			memcpy(s->armed_args, r, sizeof s->armed_args);
+			s->narmed++;
+			r[0] = 0;
+			cms_trace_event(s, c->id, c->t, "the boot ROM's reboot into BOOTSEL armed: the watchdog in "
+					"%" PRIu32 " ms", s->armed_args[1]);
+			c->pc = pc + 2;
+			c->cycles += 1;
+			c->t += core_time(s, c, 1);
 			return 1;
 		}
 		s->bootsel_t = c->t;
@@ -2866,9 +2907,30 @@ int cms_reset(struct cms *s)
 
 void cms_sys_reset(struct cms *s, const char *why)
 {
+	if (rp2_boot_vector(s, why)) {
+		for (int k = 0; k < s->m.ncores; k++)
+			s->core[k].faulted = 1;   /* the storing instruction ends here */
+		return;
+	}
 	if (s->nresets < CMS_MAX_FAULTS)
 		s->resets[s->nresets].why = why;
 	sys_reset(s);
+}
+
+/* The boot ROM's BOOTSEL boot by the watchdog's vector (docs/sim_rp2.md
+ * §2.3, §7.1): the run stops as at the reboot's own call. */
+void cms_bootsel_vector(struct cms *s, const char *by, uint32_t p0, uint32_t p1)
+{
+	if (s->stop != CMS_RUNNING)
+		return;
+	struct cm_core *c = &s->core[s->cur];
+	s->bootsel_t = s->now;
+	s->bootsel_by = by;
+	s->bootsel_args[0] = 2, s->bootsel_args[1] = 0, s->bootsel_args[2] = p0, s->bootsel_args[3] = p1;
+	s->stop = CMS_STOP_BOOTSEL;
+	s->stop_pc = c->pc;
+	s->stop_core = c->id;
+	cms_trace_event(s, c->id, s->now, "%s with the watchdog's BOOTSEL vector: the run stops", by);
 }
 
 static void sys_reset(struct cms *s)
@@ -3134,7 +3196,7 @@ void cms_set_reg(struct cms *s, int core, int r, uint32_t v)
 	case CMS_R_MSPLIM: c->msplim = v & ~7u; break;
 	case CMS_R_PSPLIM: c->psplim = v & ~7u; break;
 	case CMS_R_FPSCR: c->fpscr = v & 0xF7C0009Fu; break;
-	case CMS_R_CPACR: c->cpacr = s->m.fpu ? v & 0x00F00000u : 0; break;
+	case CMS_R_CPACR: c->cpacr = v & cpacr_bits(s); break;
 	case CMS_R_FPCCR: c->fpccr = v & 0xC000003Fu; break;
 	case CMS_R_FPCAR: c->fpcar = v & ~7u; break;
 	case CMS_R_CFSR: c->cfsr = v; break;

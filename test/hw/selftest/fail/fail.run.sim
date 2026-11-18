@@ -1,12 +1,13 @@
 # mote: sim src/main.mt
-# The self-test that fails (docs/hw.md §15): check 3 fails, so no reboot
-# into BOOTSEL (the run ends by until, asleep) and GPIO25 blinks 3: on at
-# the start (1.1 ms: clock_init), off 150 ms later, on again 300 ms after
-# that, three times, then 1.5 s dark: the fourth on at 1.1 + 3 × 450 +
-# 1500 = 2851.1 ms. Each wait is a TIMER alarm (a microsecond more than
-# asked, ticks_of), so the windows are 1 ms wide.
-until 3s
-expect GPIO25 toggles 7
+# The self-test that fails (docs/hw.md §15): check 3 fails, so GPIO25
+# blinks 3: on at the start (1.1 ms: clock_init), off 150 ms later, on
+# again 300 ms after that, three times, then 1.5 s dark: the fourth on at
+# 1.1 + 3 × 450 + 1500 = 2851.1 ms. Each wait is a TIMER alarm (a
+# microsecond more than asked, ticks_of), so the windows are 1 ms wide.
+# Rounds of 2.85 s go on until the next would end after 20 + 3 s from the
+# start; it then waits for that time, dark, and reboots into BOOTSEL
+# itself: 23 s after the start, a 5 ms window.
+until 24s
 expect GPIO25 high at 2ms
 expect GPIO25 low at 152ms
 expect GPIO25 high at 452ms
@@ -15,4 +16,5 @@ expect GPIO25 high at 902ms
 expect GPIO25 low at 1052ms
 expect GPIO25 low at 2850ms
 expect GPIO25 high at 2852ms
-expect stop sleep
+expect stop bootsel
+expect bootsel after 23000ms before 23005ms

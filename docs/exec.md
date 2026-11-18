@@ -668,6 +668,24 @@ part's boot ROM has no such function; a part whose manifest has no
 reports with nothing but USB (docs/hw.md §15); the simulator's stand-in
 of the boot ROM ends the run there (docs/sim_rp2.md §2.3).
 
+`power.bootsel_after(ms) -> bool` arms the same reboot `ms` milliseconds
+ahead and returns at once: the watchdog counts the delay, so the reboot
+comes whatever the program does meanwhile (hangs, faults, masks every
+interrupt), and a reset of the part meanwhile (a trap's) boots into
+BOOTSEL at once, the boot ROM finding the vector the call left in the
+watchdog's scratch registers (datasheet §5.2.4). A second call arms it
+again from its own time; `bootsel()` ends it with its own reboot, and
+`power.bootsel_cancel()` disarms it (the watchdog stopped, the vector
+cleared), so that a later reset boots the program again. It is the
+manifest's hooks `rom_bootsel_after(ms)` and `rom_bootsel_cancel()`
+(docs/manifest.md §20.3): on the RP2350 `reboot` without
+NO_RETURN_ON_SUCCESS, which is asynchronous, `ms` at most 16 777 (the
+watchdog's 24 bits of 1 µs ticks; more is clamped); the RP2040's
+`reset_usb_boot` takes no delay, so there `bootsel_after` arms nothing and
+gives false (as on the parts whose `rom_bootsel` does nothing). The
+self-tests arm it so that a test that does not pass still comes back
+(docs/hw.md §15.2).
+
 ## 14. The full executor (Phase 2, task 34)
 
 doc.pdf, "Concurrency": "The full executor (Tier 1+) has a ready mask

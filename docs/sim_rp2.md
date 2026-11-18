@@ -163,7 +163,43 @@ says `stop      bootsel` and
     bootsel   the boot ROM's reboot(0x102, 10, 0x0, 0x0) at 900170772 (6.001 s): the rp2350 reboots into BOOTSEL, its USB drive, after 10 ms
     bootsel   the boot ROM's reset_usb_boot(0x0, 0x0) at 146328 (1.170 ms): the rp2040 reboots into BOOTSEL, its USB drive
 
-(the time is the call's; the delay is the part's). A script expects it
+(the time is the call's; the delay is the part's).
+
+**The reboot that returns.** Without `NO_RETURN_ON_SUCCESS` (0x100) the
+RP2350's `reboot` is asynchronous: "the method will return and the
+reboot will happen this many milliseconds later" (datasheet §5.4.8.24).
+The stand-in does what the ROM does to the watchdog (pico-bootrom-rp2350
+`src/main/arm/varm_apis.c`, `s_varm_hx_reboot`; `rp2_watchdog_reboot`):
+the timer stopped, p0 and p1 into `SCRATCH2` and `SCRATCH3`, the BOOTSEL
+boot vector into `SCRATCH4..7` (the magic 0xb007c0d3, the entry XORed
+with its negation, sp 2, the entry 0xb007c0d3: datasheet §5.2.4.1),
+`LOAD` delay_ms × 1000, the TICKS block's WATCHDOG generator started at
+12 cycles when it is not running, `ENABLE`; then r0 = 0 (BOOTROM_OK) and
+the `bx lr`. A second call arms it again from its own time. The run then
+stops in BOOTSEL when the watchdog's count runs out (§7.1), or at once at
+a reset of the part while the vector is there (a trap's SYSRESETREQ, the
+watchdog's `TRIGGER`): the boot ROM honours it on any reset but power-on
+(datasheet §5.2.4). The report says what took it there, after the last
+arming call:
+
+    bootsel   the boot ROM's reboot(0x2, 10000, 0x0, 0x0) armed the watchdog (3 calls); the watchdog's timer at 1500170055 (10.001 s): the rp2350 reboots into BOOTSEL by the watchdog's boot vector, its USB drive
+
+and `expect bootsel` reads that time. A program disarms it by clearing
+`ENABLE` and `SCRATCH4` (hal.power.bootsel_cancel, docs/exec.md §13.2).
+
+**The RCP.** The boot ROM's start enables coprocessor 7, the redundancy
+coprocessor, in each core's CPACR and leaves it so for the image
+(pico-bootrom-rp2350 `src/main/arm/arm8_bootrom_rt0.S`: `CPACR =
+M33_CPACR_CP7_BITS`), and its functions run RCP instructions from their
+first (`canary_entry`, then `rcp_iequal_nodelay` in `s_varm_hx_reboot`).
+`SWD.rom_cpacr` says so (docs/manifest.md §16.7): each core of a v8-M
+machine with the stand-in starts with CPACR = `rom_cpacr`, those bits are
+writable beside CP10 and CP11, and a call of the reboot with any of them
+clear takes the NOCP UsageFault at the stand-in's `bkpt` (`the boot ROM's
+reboot runs RCP instructions, and CPACR 0x00f00000 lacks 0x0000c000`), as
+the M33 does at the ROM's first RCP instruction (datasheet §3.7.4.8.1). The
+model has no RCP otherwise: a program's own coprocessor instructions are
+not modelled. A script expects it
 with `expect stop bootsel` and `expect bootsel after T1 before T2`
 (docs/sim_cm.md §9.1). The other functions of the boot ROM (the flash
 functions, the RP2040's `memcpy`, …) are not in the stand-in: a lookup of
@@ -194,12 +230,17 @@ the block, the address and the register when known, never a silent zero.
 `RESET` (rw), `RESET_DONE` (ro, the complement of `RESET`); `WDSEL` is
 not modelled. The state a program finds is the bootrom's: every block
 held in reset but `IO_QSPI` and `PADS_QSPI`, which it releases to reach
-the flash (`RESET` reads 0x01FFFDBF). A block with a `reset` parameter
+the flash (`RESET` reads 0x01FFFDBF); the `boot` parameter gives another
+part's (the RP2350's 0x1DDDFB7F: also TRNG, SHA256 and SYSINFO, which its
+boot ROM cycles out of reset for the per-boot random and leaves so,
+pico-bootrom-rp2350 `src/main/arm/varm_boot_path.c`,
+`trng_sha_reset_mask`; datasheet §12.12.4.1). A block with a `reset` parameter
 whose bit is set **does not respond**: an access is a simulator error
 (`... which is held in reset (RESETS_RESET bit 22): clear the bit and
 wait for RESET_DONE first`, `err_held.sim`). `RESET_DONE` follows `RESET`
 at once. Setting a bit puts the block back to its reset state (its model's
-`reset`), and a block in reset drives no pin.
+`reset`: the IO bank, the pads, the PLLs, the UARTs, the timers, the
+TRNG and the SHA-256 block), and a block in reset drives no pin.
 
 ## 4. The clocks: XOSC, the PLLs, CLOCKS
 
@@ -321,10 +362,29 @@ the machine at once, as an Arm core's SYSRESETREQ does: every core and
 block as at reset, the memories kept, the report's line `reset watchdog
 at T`; which blocks the part's PSM would leave alone is not modelled.
 A RISC-V part's trap handler and `hal.cpu.restart` reset through it,
-docs/rv32.md §7. Setting `ENABLE` is an error: the watchdog's timer is
-not modelled). The tick
+docs/rv32.md §7. Setting `ENABLE` on the RP2040 is an error: its
+watchdog's timer is not modelled; the RP2350's is, §7.1). The tick
 comes every `cycles` cycles of clk_ref; the count is kept in closed form
 and rebased when `TICK` or clk_ref changes.
+
+### 7.1 The RP2350's watchdog timer
+
+On the RP2350 (layout 2) the watchdog counts the TICKS block's WATCHDOG
+ticks (datasheet §12.9.2; 1 µs once clock_init or the boot ROM's reboot
+sets it, §2.3). `LOAD` (24 bits) loads the count (§12.9.3); while
+`CTRL.ENABLE` is set it counts down a tick at a time (the RP2040's
+double decrement, erratum RP2040-E1, is gone: the pico-sdk's
+`WATCHDOG_XFACTOR` is 1 for the RP2350); clearing `ENABLE` holds it;
+`CTRL.TIME` reads what is left. At 0 the watchdog fires: with the boot
+ROM's BOOTSEL vector in `SCRATCH4..7` (§2.3) the run stops in BOOTSEL
+(`the watchdog's timer at T`), any other valid vector is a simulator error
+(only the BOOTSEL boot is modelled), and without one it resets the
+machine as `TRIGGER` does (`reset watchdog timer at T`). `REASON` still
+reads 0, and which blocks its PSM sequence would leave alone is not
+modelled. The same vector check is made before a reset of the part, by
+SYSRESETREQ or `TRIGGER` (`rp2_boot_vector`): the boot ROM honours the
+vector on any reset but power-on (datasheet §5.2.4), so such a reset
+stops the run in BOOTSEL too (`a reset (SYSRESETREQ) at T`).
 
 **TIMER** (reset bit 21, `irq` its first alarm's interrupt): the 64-bit
 microsecond count is the ticks plus an offset. A reset of the watchdog,
@@ -718,16 +778,32 @@ The model is exact while the block runs (its next event is the end of the
 57 cycles). The report line: `SHA256    903 blocks` (with
 `, ERR_WDATA_NOT_RDY` when that is set).
 
-### 14.2 The TRNG (`trng`: parameters `reset` 25, `irq` 39)
+### 14.2 The TRNG (`trng`: parameters `reset` 25, `irq` 39, `boot`)
 
-The pico-sdk's headers in the tree have no `trng.h`; the offsets are the
-RP2350 datasheet's TRNG register list (§12.12) as this file records them,
-not checked against a header: `RNG_IMR` 0x100 (reset 0xF: all masked),
+The offsets, checked against the pico-sdk's `hardware/regs/trng.h`
+(2.x, the RP2350's): `RNG_IMR` 0x100 (reset 0xF: all masked),
 `RNG_ISR` 0x104, `RNG_ICR` 0x108 (write 1 to clear an `RNG_ISR` bit),
 `TRNG_CONFIG` 0x10C, `TRNG_VALID` 0x110, `EHR_DATA0..5` 0x114..0x128,
 `RND_SOURCE_ENABLE` 0x12C, `SAMPLE_CNT1` 0x130 (reset 0xFFFF),
+`TRNG_DEBUG_CONTROL` 0x138 (bits 3..1, the bypasses of the
+autocorrelation test, the CRNGT and the von Neumann decorrelator: kept
+and read back, the model having none of them to bypass),
 `TRNG_SW_RESET` 0x140, `TRNG_BUSY` 0x1B8, `RNG_VERSION` 0x1C0 (reads 0).
 Any other register, and the set, clear and xor aliases, stop the run.
+
+**As the boot ROM leaves it** (`boot` 1, the RP2350's manifest): the
+boot ROM samples the TRNG into the SHA-256 block for its per-boot random
+before the image runs (pico-bootrom-rp2350 `src/main/arm/varm_boot_path.c`;
+datasheet §12.12.4.1, which shows the A1 ROM's version), and a part reset
+with the block not held by RESETS (§3) finds what that code leaves:
+`SAMPLE_CNT1` 0, `TRNG_DEBUG_CONTROL` every bypass set (the ROM writes
+0xff), its last sample whole in `EHR_DATA0..5` with `TRNG_VALID` and
+`RNG_ISR`'s `EHR_VALID` set (the ROM asserts `RNG_ISR == EHR_VALID`
+after the loop), `TRNG_CONFIG` 0 and `RND_SOURCE_ENABLE` 0: the source
+stopped, so no sample follows that one until a program starts it. That
+sample's words are splitmix64's (below) from a seed of its own,
+0x626F6F74 ("boot"), so the run's sequence is not used up. A reset
+through RESETS puts the block back to its reset values.
 
 - With `RND_SOURCE_ENABLE` set and no sample waiting, a sample is
   collected: 192 bits, each after `SAMPLE_CNT1` cycles (counted on

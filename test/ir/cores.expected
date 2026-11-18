@@ -152,7 +152,7 @@ bb19:
   %23: bool = eq %22, %5
   cbr %23, bb20, bb21
 bb20:
-  check_add %3, 1 : u32 @823:31
+  check_add %3, 1 : u32 @824:31
   %3: u32 = add %3, 1
   br bb1
 bb21:

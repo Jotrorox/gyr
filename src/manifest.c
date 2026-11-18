@@ -1749,6 +1749,7 @@ static void read_swd(struct program *p, struct manifest *m)
 	s->sector = (uint32_t)ifield(d->val, t, "sector");
 	s->block = (uint32_t)ifield(d->val, t, "block");
 	s->block_cmd = (uint32_t)ifield(d->val, t, "block_cmd");
+	s->rom_cpacr = (uint32_t)ifield(d->val, t, "rom_cpacr");
 	const struct cval *mg = array_of(sfield(d->val, t, "rom_magic", NULL));
 	const struct cval *su = array_of(sfield(d->val, t, "setup", &st));
 	const struct cval *fn = array_of(sfield(d->val, t, "functions", &ft));
@@ -3860,6 +3861,8 @@ static void print_bus(FILE *out, const struct manifest *m)
 			fprintf(out, " %s", w->functions[k]);
 		fprintf(out, "\n  scratch 0x%08X, sector %u, erase block %u (command 0x%02X)\n", w->scratch,
 			w->sector, w->block, w->block_cmd);
+		if (w->rom_cpacr)
+			fprintf(out, "  CPACR 0x%08X at the image's entry, which its functions need\n", w->rom_cpacr);
 	}
 	if (m->imagedef.present) {
 		fprintf(out, "imagedef\n  %u words within %u bytes of the image's start:", m->imagedef.nwords,

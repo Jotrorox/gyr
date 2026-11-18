@@ -1,12 +1,12 @@
 stop      until (asleep, wfi)
-time      750000 cycles (5.000 ms), 26695 executed, 569530 asleep (3.796 ms)
+time      750000 cycles (5.000 ms), 24396 executed, 571712 asleep (3.811 ms)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000010, entered through the vector table at 0x10000000
 core 1    held
 stack     core 0: 0 bytes
 uart GPIO0 "\xc3qq\xf8\xbe\x91\x9a" (7 bytes at 115200 baud)
 clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
 UART0     tx "\xc3qq\xf8\xbe\x91\x9a" (7 bytes), rx 0 bytes
-timer     TIMER0: 3892 us counted, 0 alarms fired
+timer     TIMER0: 3891 us counted, 0 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
 TRNG      12 words read
 expect    1 met

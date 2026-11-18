@@ -1,0 +1,10 @@
+# The self-test rcp (docs/hw.md §15; what it checks: src/main.mt).
+# The RP2350 only: it stops on purpose (test/hw/selftest.sh -f).
+[project]
+name = "rcp"
+
+[target]
+device = "rp2350"
+
+[deps]
+selftest = { path = "../lib" }

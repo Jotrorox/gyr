@@ -1,0 +1,10 @@
+# The self-test fpu_arith (docs/hw.md §15; what it checks: src/main.mt).
+# The RP2350 only: fpu's bisection (docs/hw.md §15.2).
+[project]
+name = "fpu_arith"
+
+[target]
+device = "rp2350"
+
+[deps]
+selftest = { path = "../lib" }

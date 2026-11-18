@@ -2355,6 +2355,7 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 		r->kind = CM_MEM_ROM, r->exec = 1, r->cost = 2;
 		m->rom = (uint8_t)m->nregions;
 		m->rom_at = mf->swd.rom_at, m->rom_table = mf->swd.table, m->rom_flags = mf->swd.flags;
+		m->rom_cpacr = mf->swd.rom_cpacr;
 		memcpy(m->rom_magic, mf->swd.magic, 3);
 	}
 	int clocks = 0, matrix = 0;

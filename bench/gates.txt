@@ -42,4 +42,4 @@ c3_beacon 12410 test/hw/esp32c3/beacon
 # says where the bytes are and what would close the gap), so its line is its
 # size, which only tightens until it does. test/hw/esp32c3/http.sh and
 # bench/size.sh enforce it.
-http 68610 test/hw/esp32c3/web
+http 68354 test/hw/esp32c3/web

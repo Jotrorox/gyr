@@ -86,7 +86,7 @@ if [ "$dry" -eq 1 ]; then
 fi
 
 [ -n "$log" ] || log=$here/accel.board.log
-if ! "$mote" flash ${port:+--port "$port"} "$here/accel" >"$tmp/out" 2>&1; then
+if ! (cd "$tmp" && "$mote" flash ${port:+--port "$port"} "$here/accel") >"$tmp/out" 2>&1; then
 	cat "$tmp/out"
 	echo "accel.sh: mote flash failed (is the board plugged in, its USB-Serial-JTAG port the one named? does mote build application images for the part yet, docs/esp.md §12?)" >&2
 	exit 1

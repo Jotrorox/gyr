@@ -348,6 +348,48 @@ has "esp: 3 images written and verified on the ESP32-C3" "the flash before the m
 has "^# monitor .* at 115200 baud, log table .*app.fmt" "the monitor does not read the table beside the application"
 has "info  count = 1234, fast true" "the monitor printed no decoded line from the fake board"
 
+# ---- 5b. a flash after the BOOT button's download mode (docs/esp.md §8.3) ----------------------
+# plugged in with BOOT held: GPIO9 latched low. RTS is a core reset that
+# keeps the straps, so the reset into the application is the RTC
+# watchdog's: esptool's watchdog_reset, CONFIG1 2000 and CONFIG0
+# 0xd0000102 (wdt_en, stage 0 action 5, bit 8, width 2) under the key
+copy p5b
+fake c3 --strapped --app 0100d20401
+(cd "$root" && MOTE_ESP_LINES="$tmp/lines" bounded 60 "$mote" flash --port "$port" "$proj") >"$tmp/got" 2>&1
+echo "--- exit $?" >>"$tmp/got"
+done_fake
+golden flash_strapped
+has "^esp: GPIO_STRAP 0x0004: the chip was strapped into download mode" "the strap was not read early"
+cp "$tmp/report" "$tmp/got"
+golden flash_strapped_report
+grep -q "^mode application" "$tmp/report" || no "after a BOOT-button entry the fake is not running its application"
+grep -q "watchdog resets 1 (CONFIG1 2000, CONFIG0 0xd0000102)" "$tmp/report" ||
+	no "the watchdog reset did not write esptool's CONFIG1 and CONFIG0"
+# the ROM loader leaves at FLASH_END and answers nothing after it (as a
+# C3's did on a board): no FLASH_END is sent, the strap was read before
+grep -q "flash_end 0," "$tmp/report" || no "a FLASH_END was sent to the ROM loader"
+# the lines: the entry sequence alone, no RTS reset after it
+printf 'dtr=0 rts=0\ndtr=1 rts=0\ndtr=1 rts=1\ndtr=0 rts=1\ndtr=0 rts=0\n' >"$tmp/lines.want"
+cmp "$tmp/lines.want" "$tmp/lines" || { no "after a BOOT-button entry the lines moved after the flash:"; cat "$tmp/lines"; }
+# mote fuse --read ends the same way
+fake c3 --strapped
+(cd "$root" && bounded 60 "$mote" fuse --read --port "$port" --target esp32c3) >"$tmp/got" 2>&1
+echo "--- exit $?" >>"$tmp/got"
+done_fake
+grep -q "registers read; reset into the application (the RTC watchdog: GPIO_STRAP 0x0004" "$tmp/got" ||
+	{ no "mote fuse --read after a BOOT-button entry is not reset by the watchdog:"; cat "$tmp/got"; }
+grep -q "^mode application" "$tmp/report" || no "mote fuse --read left the strapped fake in download mode"
+# the C6: esptool resets it by RTS alone (its watchdog_reset falls back:
+# the USB-Serial-JTAG can lose the port), so it stays in download mode
+fake c6 --strapped
+(cd "$root" && MOTE_ESP_LINES="$tmp/lines" bounded 60 "$mote" flash --port "$port" --target esp32c6 \
+	"0x10000=$tmp/c6.bin") >"$tmp/got" 2>&1
+echo "--- exit $?" >>"$tmp/got"
+done_fake
+has "reset into the application (RTS)" "the C6 was not reset by RTS"
+grep -q "^mode download" "$tmp/report" && grep -q "watchdog resets 0" "$tmp/report" ||
+	no "the strapped C6 should stay in download mode after its RTS reset"
+
 # ---- 6. the wrong chip ------------------------------------------------------------------------
 copy p6
 chip() {   # chip NAME FAKEARGS...: the project flashed into this fake; nothing may be written
@@ -413,7 +455,7 @@ dd if="$tmp/dump" bs=1024 skip=64 2>/dev/null | head -c "$asize" | cmp - "$tmp/a
 # the trace: a line per command, answer and line state
 for want in "esp: lines dtr=1 rts=0" "esp: > SYNC, 36 bytes" "esp: > SPI_ATTACH, 8 bytes" \
 	"esp: > SPI_SET_PARAMS, 24 bytes" "esp: > FLASH_BEGIN, 20 bytes" "esp: > FLASH_DATA, 1040 bytes" \
-	"esp: < SPI_FLASH_MD5, 36 bytes" "esp: > FLASH_END, 4 bytes"; do
+	"esp: < SPI_FLASH_MD5, 36 bytes"; do
 	grep -q "^$want" "$tmp/trace" || { no "MOTE_ESP_TRACE has no line '$want'"; }
 done
 fake c6

@@ -14,6 +14,6 @@ esp: the chip is the ESP32-C3 (chip ID 5)
 esp: the ROM talks through the USB-Serial-JTAG: RTC watchdog off, super watchdog feeding itself
 esp: app.bin: 131152 bytes at 0x010000 in 129 blocks of 1024
 esp: app.bin: md5 50c454d6b84a860e78c17df4eff75fdf verified
-esp: FLASH_END answered; reset into the application (RTS)
+esp: reset into the application (RTS)
 esp: 1 image written and verified on the ESP32-C3
 --- exit 0

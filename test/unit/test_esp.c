@@ -12,7 +12,9 @@
  * the fake then starts in the application), --app HEX (bytes the application
  * sends every 100 ms: a deferred log's records), --dump FILE (the flash from 0
  * to the highest byte written), --report FILE, --drop N, --bad N, --always-bad,
- * --stall N, --stuck ADDR, --no-security-info, --magic HEX, --efuse DUMP (the
+ * --stall N, --stuck ADDR, --no-security-info, --strapped (plugged in with
+ * the BOOT button held: GPIO9 latched low, download mode from the start;
+ * the report then says how the chip was reset), --magic HEX, --efuse DUMP (the
  * eFuse's read registers from a mote fuse dump; the report then counts eFuse
  * reads and the refused eFuse writes, docs/esp.md §14.7).
  *
@@ -602,6 +604,27 @@ static size_t fake_cmd(struct fake_esp *f, uint8_t op, const uint8_t *d, size_t 
 	return k;
 }
 
+static void put_le32(uint8_t *p, uint32_t v)
+{
+	p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8), p[2] = (uint8_t)(v >> 16), p[3] = (uint8_t)(v >> 24);
+}
+
+/* A command whose answer's value field is wanted (a READ_REG): 1 when it
+ * was answered without error, its value in *v (a frame with nothing to
+ * escape in its first bytes). */
+static int fake_cmd_value(struct fake_esp *f, uint8_t op, const uint8_t *d, size_t n, uint32_t *v)
+{
+	uint8_t p[8 + 16], out[1024];
+	p[0] = 0, p[1] = op, p[2] = (uint8_t)n, p[3] = 0;
+	p[4] = p[5] = p[6] = p[7] = 0;
+	memcpy(p + 8, d, n);
+	size_t k = fake_esp_command(f, p, 8 + n, out);
+	if (k < 14 || out[0] != 0xC0 || out[2] != op || out[k - 5] != 0)
+		return 0;
+	*v = (uint32_t)out[5] | (uint32_t)out[6] << 8 | (uint32_t)out[7] << 16 | (uint32_t)out[8] << 24;
+	return 1;
+}
+
 static void test_fake(void)
 {
 	struct fake_esp f;
@@ -640,6 +663,43 @@ static void test_fake(void)
 	fake_esp_lines(&f, 0, 0);
 	CHECK(f.mode == FAKE_DOWNLOAD && !f.attached && fake_cmd(&f, 0x0D, z, 8, 0, st) > 0);
 	free(f.flash);
+	/* strapped into download mode by the BOOT button: an RTS reset (a core
+	 * reset) keeps it there; the RTC watchdog, armed with the key and a
+	 * timeout, resets the system and samples the straps again */
+	fake_esp_init(&f, 0);
+	fake_esp_strapped(&f);
+	uint8_t r[16];
+	memset(r, 0, sizeof r);
+	r[0] = 0x38, r[1] = 0x40, r[2] = 0x00, r[3] = 0x60;   /* READ_REG GPIO_STRAP */
+	uint32_t v = 0;
+	CHECK(fake_cmd_value(&f, 0x0A, r, 4, &v) && v == 0x04 && f.nstrap_reads == 1);
+	fake_esp_lines(&f, 0, 1);
+	fake_esp_lines(&f, 0, 0);
+	CHECK(f.mode == FAKE_DOWNLOAD);
+	/* CONFIG0 without the key, or without a timeout, arms nothing */
+	put_le32(r, 0x60008090), put_le32(r + 4, ESP_WDT_RESET_CONFIG0), put_le32(r + 8, 0xFFFFFFFF);
+	CHECK(fake_cmd(&f, 0x09, r, 16, 0, st) && st[0] == 0 && !f.wdt_armed);
+	put_le32(r, 0x600080A8), put_le32(r + 4, ESP_WDT_KEY);
+	CHECK(fake_cmd(&f, 0x09, r, 16, 0, st) && st[0] == 0);
+	put_le32(r, 0x60008090), put_le32(r + 4, ESP_WDT_RESET_CONFIG0);
+	CHECK(fake_cmd(&f, 0x09, r, 16, 0, st) && st[0] == 0 && !f.wdt_armed);
+	put_le32(r, 0x60008094), put_le32(r + 4, ESP_WDT_RESET_TIMEOUT);
+	CHECK(fake_cmd(&f, 0x09, r, 16, 0, st) && st[0] == 0);
+	put_le32(r, 0x60008090), put_le32(r + 4, ESP_WDT_RESET_CONFIG0);
+	CHECK(fake_cmd(&f, 0x09, r, 16, 0, st) && st[0] == 0 && f.wdt_armed);
+	fake_esp_wdt_fire(&f);
+	CHECK(f.mode == FAKE_APP && f.nwdt == 1 && f.strap == 0x0C && f.armed_config1 == 2000 &&
+	      f.armed_config0 == 0xD0000102u);
+	fake_esp_wdt_fire(&f);   /* once */
+	CHECK(f.nwdt == 1);
+	free(f.flash);
+	/* FLASH_END is not answered and the loader answers nothing after it,
+	 * until a reset */
+	fake_esp_init(&f, 0);
+	uint8_t one[4] = {1, 0, 0, 0};
+	CHECK(fake_cmd(&f, 0x04, one, 4, 0, st) == 0 && f.mode == FAKE_EXITED && f.nend == 1);
+	CHECK(fake_cmd(&f, 0x0D, z, 8, 0, st) == 0);
+	free(f.flash);
 }
 
 /* ---- the fake on a pseudo-terminal -------------------------------------------------------- */
@@ -665,7 +725,7 @@ static int serve(int argc, char **argv)
 	const char *lines = NULL, *dump = NULL, *report = NULL, *efuse = NULL;
 	uint8_t app[64];
 	size_t napp = 0;
-	int k = 2, c6 = 0;
+	int k = 2, c6 = 0, strapped = 0;
 	if (k < argc && (!strcmp(argv[k], "c3") || !strcmp(argv[k], "c6")))
 		c6 = argv[k++][1] == '6';
 	fake_esp_init(&f, c6);
@@ -695,6 +755,8 @@ static int serve(int argc, char **argv)
 			}
 		} else if (!strcmp(a, "--no-security-info"))
 			f.has_security_info = 0;
+		else if (!strcmp(a, "--strapped"))   /* plugged in with BOOT held */
+			strapped = 1;
 		else if (!strcmp(a, "--magic"))
 			f.magic = (uint32_t)strtoul(v, NULL, 0), k++;
 		else if (!strcmp(a, "--app")) {
@@ -710,6 +772,8 @@ static int serve(int argc, char **argv)
 	}
 	if (lines)
 		f.mode = FAKE_APP;   /* a board runs its program until it is reset */
+	if (strapped)
+		fake_esp_strapped(&f);
 	int m = posix_openpt(O_RDWR | O_NOCTTY);
 	if (m < 0 || grantpt(m) || unlockpt(m)) {
 		perror("test_esp --serve: no pseudo-terminal");
@@ -734,7 +798,7 @@ static int serve(int argc, char **argv)
 	size_t fn = 0;
 	int in_frame = 0, esc = 0;
 	long lines_at = 0;
-	uint64_t start = ms_now(), app_at = 0;
+	uint64_t start = ms_now(), app_at = 0, wdt_at = 0;
 	while (!serve_stop && ms_now() - start < 120000) {
 		fd_set rd;
 		struct timeval tv = {0, 10000};
@@ -784,6 +848,14 @@ static int serve(int argc, char **argv)
 				}
 			}
 		}
+		/* the RTC watchdog's reset 2000 slow-clock cycles (15 ms) after it
+		 * was armed */
+		if (f.wdt_armed && !wdt_at)
+			wdt_at = ms_now() + 15;
+		if (wdt_at && ms_now() >= wdt_at) {
+			fake_esp_wdt_fire(&f);
+			wdt_at = 0;
+		}
 		/* the application: its log's records, again and again */
 		if (f.mode == FAKE_APP && napp && ms_now() >= app_at) {
 			ssize_t w = write(m, app, napp);
@@ -801,7 +873,7 @@ static int serve(int argc, char **argv)
 	FILE *o = report ? fopen(report, "w") : stdout;
 	if (o) {
 		fprintf(o, "mode %s\n", f.mode == FAKE_APP ? "application" : f.mode == FAKE_DOWNLOAD
-			? "download" : "reset");
+			? "download" : f.mode == FAKE_EXITED ? "loader exited" : "reset");
 		fprintf(o, "commands %d, sync %d, flash_data %d, md5 %d, flash_end %d, resets %d\n", f.ncmd,
 			f.nsync, f.ndata, f.nmd5, f.nend, f.nresets);
 		fprintf(o, "at the first FLASH_BEGIN: rtc watchdog %s, super watchdog %s, flash size 0x%x\n",
@@ -809,6 +881,10 @@ static int serve(int argc, char **argv)
 			: "running", (unsigned)f.size_at_begin);
 		if (efuse)
 			fprintf(o, "efuse reads %d, efuse writes %d\n", f.efuse_reads, f.efuse_writes);
+		if (strapped || f.nwdt)
+			fprintf(o, "strapped into download mode at the start: %s; GPIO_STRAP read %d times; watchdog "
+				"resets %d (CONFIG1 %u, CONFIG0 0x%08x)\n", strapped ? "yes" : "no", f.nstrap_reads,
+				f.nwdt, (unsigned)f.armed_config1, (unsigned)f.armed_config0);
 		if (o != stdout)
 			fclose(o);
 	}

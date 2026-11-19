@@ -14,19 +14,19 @@ region    rom1      0x40040000  128 KiB  rx   cost 1
 region    drom1     0x3ff00000  128 KiB  r    cost 1, the bytes of rom1
 periph    UART0     0x60000000  256 B    espuart, cost 1, irq 21, unit 0, signal 6
 periph    GPIO      0x60004000  4 KiB    espgpio, cost 1, irq 16, pins 22
-periph    RTC_CNTL  0x60008000  1 KiB    esprtc, cost 1, reset 0, reset_mask 2147483648, hz 136000, kept 1
+periph    RTC_CNTL  0x60008000  1 KiB    esprtc, cost 1, reset 0, reset_mask 2147483648, hz 150000, kept 1
 periph    EFUSE     0x60008800  512 B    espregs, cost 1
 periph    IO_MUX    0x60009000  256 B    espiomux, cost 1, gpio0 790287, txd 21, rxd 20
 periph    UART1     0x60010000  256 B    espuart, cost 1, irq 22, unit 1, signal 9
 periph    I2C0      0x60013000  512 B    espi2c, cost 1, irq 29, scl 53, sda 54, hz 40000000
-periph    TIMG0     0x6001f000  256 B    espregs, cost 1
+periph    TIMG0     0x6001f000  256 B    esptimg, cost 1, xtal 40000000
 periph    TIMG1     0x60020000  256 B    espregs, cost 1
 periph    SYSTIMER  0x60023000  256 B    systimer, cost 1, irq 37, hz 16000000
 periph    WIFI_MAC  0x60033000  20 KiB   espradio, cost 1
 periph    APB_CTRL  0x60026000  256 B    espregs, cost 1, rng 176
 periph    AES       0x6003a000  256 B    espaes, cost 1, clk 2, rst 18
 periph    SHA       0x6003b000  256 B    espsha, cost 1, clk 4, rst 52
-periph    USB_DEVICE 0x60043000  256 B    usbjtag, cost 1, irq 26
+periph    USB_DEVICE 0x60043000  256 B    usbjtag, cost 1, irq 26, attach 110000, open 300000
 periph    SYSTEM    0x600c0000  4 KiB    espsys, cost 1, xtal 40000000
 periph    INTERRUPT_CORE0 0x600c2000  2 KiB    intmatrix, cost 1
 periph    EXTMEM    0x600c4000  4 KiB    espregs, cost 1

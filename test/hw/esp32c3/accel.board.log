@@ -1,0 +1,19 @@
+# test/hw/esp32c3/accel.sh, 2026-11-19T00:33:27Z, mote 0.0.0 (bd5129fbb5a1)
+blob ../../../../vendor/esp32c3/bootloader.bin: 11776 bytes, sha256 e800f0513c2737c03fe9167636e6be8f5aca12514f73ca6d7f6e5dabd23b4d04 (as mote.lock records)
+esp: plan for the ESP32-C3, flash dio 80 MHz 4 MB
+  0x000000  bootloader.bin          11776 bytes  md5 0e6ee7698fc1139ecd88980376b9b0c7  sha256 00607807be3457b25042dc0bb37788ba5c04692ac25431591c40cbc17cab23d4  (flash bytes 02 1f -> 02 2f)
+  0x008000  partition table          3072 bytes  md5 20f126eb81bed8b4a243b8c480776e7c  sha256 4d02417ef1902b866e90e7d2e4a5824aa415d01561e70d71c5bb62541716cee0
+  0x010000  accel.bin               74496 bytes  md5 1722b911d06922e71069ddc3c6ca1527  sha256 8a919a8650bebcc3c21ade4b0cfbb9322257106612bf1d6c355dba67fae01b74
+esp: /dev/cu.usbmodem11201 is in download mode (the USB-Serial-JTAG reset sequence; SYNC answered)
+esp: the chip is the ESP32-C3 (chip ID 5)
+esp: the ROM talks through the USB-Serial-JTAG: RTC watchdog off, super watchdog feeding itself
+esp: GPIO_STRAP 0x0005: the chip was strapped into download mode (its BOOT button)
+esp: bootloader.bin: 11776 bytes at 0x000000 in 12 blocks of 1024
+esp: partition table: 3072 bytes at 0x008000 in 3 blocks of 1024
+esp: accel.bin: 74496 bytes at 0x010000 in 73 blocks of 1024
+esp: bootloader.bin: md5 0e6ee7698fc1139ecd88980376b9b0c7 verified
+esp: partition table: md5 20f126eb81bed8b4a243b8c480776e7c verified
+esp: accel.bin: md5 1722b911d06922e71069ddc3c6ca1527 verified
+esp: reset into the application (the RTC watchdog: GPIO_STRAP 0x0005 says the chip was strapped into download mode, which an RTS reset keeps)
+esp: 3 images written and verified on the ESP32-C3
+observed: the LED on GPIO8 steadily on

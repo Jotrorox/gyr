@@ -1,0 +1,37 @@
+blob ../../../vendor/esp32c3/bootloader.bin: 11776 bytes, sha256 e800f0513c2737c03fe9167636e6be8f5aca12514f73ca6d7f6e5dabd23b4d04 (as mote.lock records)
+bootloader.bin: ESP image for the ESP32-C3 (chip ID 5), 3 segments, 11776 bytes
+  flash dio, 80 MHz, 2 MB (bytes 2-3: 02 1f); entry 0x403ce000; revisions 0.00 to 0.00 (byte 14: 3)
+  segment 0: 0x3fcd6100     908 bytes at 0x000020  loaded
+  segment 1: 0x403ce000    1704 bytes at 0x0003b4  loaded
+  segment 2: 0x403d0000    9068 bytes at 0x000a64  loaded
+  checksum 0x02 (ok)
+  sha256 e7bbd322b12b609ed444a0547cebdc54bbcf46aefed1e04449d9827791f3e8ab (ok)
+partition table: ESP partition table, 2 entries, md5 e6c39985bd0f443a39e6865e110adaa5 (ok)
+  nvs      data nvs      0x009000  0x006000 (24 KB)
+  factory  app  factory  0x010000  0x100000 (1024 KB)
+app.bin: ESP image for the ESP32-C3 (chip ID 5), 5 segments, 131152 bytes
+  flash dio, 80 MHz, 4 MB (bytes 2-3: 02 2f); entry 0x42000020; revisions 0.03 to any (byte 14: 3)
+  segment 0: 0x3fc80000       8 bytes at 0x000020  loaded
+  segment 1: padding      65512 bytes at 0x000030
+  segment 2: 0x3c000020      64 bytes at 0x010020  mapped (DROM)
+  segment 3: padding      65456 bytes at 0x010068
+  segment 4: 0x42000020       8 bytes at 0x020020  mapped (IROM)
+  checksum 0x92 (ok)
+  sha256 ad93e3e273bd723f13059f3b7273f5ac0d0f874876d80adced1fa12f46222ee7 (ok)
+esp: plan for the ESP32-C3, flash dio 80 MHz 4 MB
+  0x000000  bootloader.bin          11776 bytes  md5 0e6ee7698fc1139ecd88980376b9b0c7  sha256 00607807be3457b25042dc0bb37788ba5c04692ac25431591c40cbc17cab23d4  (flash bytes 02 1f -> 02 2f)
+  0x008000  partition table          3072 bytes  md5 20f126eb81bed8b4a243b8c480776e7c  sha256 4d02417ef1902b866e90e7d2e4a5824aa415d01561e70d71c5bb62541716cee0
+  0x010000  app.bin                131152 bytes  md5 50c454d6b84a860e78c17df4eff75fdf  sha256 4733e411b0a88357616e47da321a15c09f512f8212c46a534ee021cd138c4531
+esp: PORT is in download mode (the USB-Serial-JTAG reset sequence; SYNC answered)
+esp: the chip is the ESP32-C3 (chip ID 5)
+esp: the ROM talks through the USB-Serial-JTAG: RTC watchdog off, super watchdog feeding itself
+esp: GPIO_STRAP 0x0004: the chip was strapped into download mode (its BOOT button)
+esp: bootloader.bin: 11776 bytes at 0x000000 in 12 blocks of 1024
+esp: partition table: 3072 bytes at 0x008000 in 3 blocks of 1024
+esp: app.bin: 131152 bytes at 0x010000 in 129 blocks of 1024
+esp: bootloader.bin: md5 0e6ee7698fc1139ecd88980376b9b0c7 verified
+esp: partition table: md5 20f126eb81bed8b4a243b8c480776e7c verified
+esp: app.bin: md5 50c454d6b84a860e78c17df4eff75fdf verified
+esp: reset into the application (the RTC watchdog: GPIO_STRAP 0x0004 says the chip was strapped into download mode, which an RTS reset keeps)
+esp: 3 images written and verified on the ESP32-C3
+--- exit 0

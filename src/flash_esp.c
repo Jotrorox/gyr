@@ -174,6 +174,9 @@ struct esp {
 	char *err;
 	size_t errlen;
 	int reading;    /* mote fuse --read: nothing is written (docs/esp.md §14.3) */
+	int usj;        /* the ROM talks through the USB-Serial-JTAG */
+	int strapped;   /* GPIO_STRAP said download mode by strapping (§8.3) */
+	uint32_t strap; /* its value, when strapped */
 };
 
 static void sleep_ms(int ms)
@@ -438,6 +441,7 @@ static int watchdogs(struct esp *e)
 		return -1;
 	if ((dev & 0xFF) != ESP_UARTDEV_USB_JTAG)
 		return 0;
+	e->usj = 1;
 	if (write_reg(e, c->wdt_wprotect, ESP_WDT_KEY) != A_OK ||
 	    write_reg(e, c->wdt_config0, 0) != A_OK || write_reg(e, c->wdt_wprotect, 0) != A_OK ||
 	    write_reg(e, c->swd_wprotect, c->swd_key) != A_OK ||
@@ -448,6 +452,25 @@ static int watchdogs(struct esp *e)
 	if (e->o->log)
 		fprintf(e->o->log, "esp: the ROM talks through the USB-Serial-JTAG: RTC watchdog off, "
 			"super watchdog feeding itself\n");
+	/* the strap now, while the ROM answers (§8.3): a refusal or no answer
+	 * (Secure Download Mode) leaves the RTS reset */
+	uint32_t strap;
+	if (c->strap_reg) {
+		char ignored[200], *err = e->err;
+		size_t errlen = e->errlen;
+		e->err = ignored;
+		e->errlen = sizeof ignored;
+		int got = read_reg(e, c->strap_reg, &strap);
+		e->err = err;
+		e->errlen = errlen;
+		if (got == A_OK && !(strap & c->strap_boot)) {
+			e->strapped = 1;
+			e->strap = strap;
+			if (e->o->log)
+				fprintf(e->o->log, "esp: GPIO_STRAP 0x%04" PRIx32 ": the chip was strapped into download "
+					"mode (its BOOT button)\n", strap & 0xFFFF);
+		}
+	}
 	return 0;
 }
 
@@ -556,6 +579,39 @@ static int verify_image(struct esp *e, const struct esp_flash_image *im)
 	return 0;
 }
 
+/* §8.3: out of download mode into the application. On the
+ * USB-Serial-JTAG, RTS is a core reset, which does not sample the strapping
+ * pins again (esptool's advanced-options page): a chip put into download
+ * mode by its BOOT button (GPIO_STRAP's SPI-boot bit 0) would stay there.
+ * So, as esptool's ESP32-S3 hard_reset does for its USB port, such a chip
+ * is reset by the RTC watchdog instead (ESP32C3ROM.watchdog_reset's four
+ * writes, then 500 ms), a system reset that samples them again; the C6
+ * has no strap_reg (esptool does not reset it by its watchdog). The words
+ * that say which into how. */
+static void reset_into_app(struct esp *e, char *how, size_t n)
+{
+	const struct esp_chip *c = e->o->chip;
+	char ignored[200];
+	struct esp q = *e;   /* a refusal here leaves the RTS reset: no error */
+	q.err = ignored;
+	q.errlen = sizeof ignored;
+	q.timeout_ms = e->timeout_ms < 500 ? e->timeout_ms : 500;
+	uint32_t strap = e->strap;
+	if (e->usj && e->strapped && write_reg(&q, c->wdt_wprotect, ESP_WDT_KEY) == A_OK &&
+	    write_reg(&q, c->wdt_config1, ESP_WDT_RESET_TIMEOUT) == A_OK &&
+	    write_reg(&q, c->wdt_config0, ESP_WDT_RESET_CONFIG0) == A_OK) {
+		/* the lock: the reset may come before its answer */
+		q.timeout_ms = 100;
+		write_reg(&q, c->wdt_wprotect, 0);
+		sleep_ms(500);
+		snprintf(how, n, "the RTC watchdog: GPIO_STRAP 0x%04" PRIx32 " says the chip was strapped into "
+			 "download mode, which an RTS reset keeps", strap & 0xFFFF);
+		return;
+	}
+	run_steps(e, esp_run_steps, esp_run_nsteps);
+	snprintf(how, n, "RTS");
+}
+
 int esp_flash(const struct esp_flash_opts *o, char *err, size_t errlen)
 {
 	struct esp e = {.o = o, .err = err, .errlen = errlen};
@@ -580,17 +636,14 @@ int esp_flash(const struct esp_flash_opts *o, char *err, size_t errlen)
 	for (uint32_t i = 0; rc == 0 && i < o->n; i++)
 		rc = verify_image(&e, &o->img[i]);
 	if (rc == 0) {
-		/* FLASH_END once, not to reboot; the ROM need not answer */
-		uint32_t end = 1;
-		char ignored[200];
-		struct esp q = e;
-		q.err = ignored;
-		q.errlen = sizeof ignored;
-		int answered = words(&q, ESP_FLASH_END, &end, 1, e.timeout_ms < 500 ? e.timeout_ms : 500);
-		run_steps(&e, esp_run_steps, esp_run_nsteps);
+		/* no FLASH_END: to the ROM loader it means leaving the loader for
+		 * the application (esptool's write_flash skips it for the ROM:
+		 * "it causes the loader to exit and run user code"), after which
+		 * nothing answers; the reset of §8.3 starts the application */
+		char how[160];
+		reset_into_app(&e, how, sizeof how);
 		if (o->log)
-			fprintf(o->log, "esp: FLASH_END %s; reset into the application (RTS)\n",
-				answered == A_OK ? "answered" : "not answered");
+			fprintf(o->log, "esp: reset into the application (%s)\n", how);
 	}
 	close(e.fd);
 	return rc;
@@ -616,10 +669,11 @@ int esp_read_regs(const struct esp_flash_opts *o, const uint32_t *addr, uint32_t
 		if (read_reg(&e, addr[i], &out[i]) != A_OK)
 			rc = -1;
 	if (rc == 0) {
-		run_steps(&e, esp_run_steps, esp_run_nsteps);
+		char how[160];
+		reset_into_app(&e, how, sizeof how);
 		if (o->log)
-			fprintf(o->log, "esp: %" PRIu32 " registers read; reset into the application (RTS)\n",
-				n);
+			fprintf(o->log, "esp: %" PRIu32 " registers read; reset into the application (%s)\n",
+				n, how);
 	}
 	close(e.fd);
 	return rc;

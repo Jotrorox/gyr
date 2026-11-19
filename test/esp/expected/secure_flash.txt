@@ -37,6 +37,6 @@ esp: app.bin: 200704 bytes at 0x010000 in 196 blocks of 1024
 esp: bootloader.bin: md5 378213e095fee59429134faf942573fd verified
 esp: partition table: md5 20f126eb81bed8b4a243b8c480776e7c verified
 esp: app.bin: md5 2d2925cee23b5e3ab529c5590062dada verified
-esp: FLASH_END answered; reset into the application (RTS)
+esp: reset into the application (RTS)
 esp: 3 images written and verified on the ESP32-C3
 --- exit 0

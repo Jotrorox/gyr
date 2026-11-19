@@ -6,8 +6,14 @@
 # log with test/hw/check_wake.sh, and appends the log, with how it was made,
 # to test/hw/esp32c3/wake.board.log.
 #
+# The program wakes every 3 s (power.wake_every) and each boot waits for
+# the host to enumerate the port again before it logs (hal.usbjtag's
+# wait_host), so the console goes away and comes back every 3 s; the
+# monitor waits for it each time (docs/flash.md §11.3). A cold boot and N
+# wakes take 3 * N + 3 s.
+#
 # Not part of the suite, except with --dry-run: then no board is touched,
-# the program runs in the simulator (`mote sim --log`) for 10.5 s, and the
+# the program runs in the simulator (`mote sim --log`) for as long, and the
 # simulator's log is what is checked; nothing goes to wake.board.log (-l
 # names a log for it).
 #
@@ -34,7 +40,7 @@ while [ $# -gt 0 ]; do
 done
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/esp32c3-wake.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
-secs=$((wakes + 1))
+secs=$((3 * wakes + 3))
 if [ "$dry" -eq 1 ]; then
 	# the simulator's run, its log in the monitor's format
 	if ! (cd "$tmp" && "$mote" sim "$here/wake" --until "${secs}s" --log "$tmp/wake.log") >"$tmp/out" 2>&1; then
@@ -51,7 +57,7 @@ else
 		exit 1
 	fi
 	cat "$tmp/out"
-	echo "wake.sh: the board sleeps and wakes every second; reading its console for ${secs} s"
+	echo "wake.sh: the board sleeps and wakes every 3 s; reading its console for ${secs} s"
 	if ! (cd "$tmp" && "$mote" flash --monitor wake.fmt ${port:+--port "$port"} --until "${secs}s") \
 		>"$tmp/wake.log" 2>"$tmp/mon.err"; then
 		cat "$tmp/mon.err"
@@ -59,7 +65,7 @@ else
 		exit 1
 	fi
 fi
-if ! sh "$root/test/hw/check_wake.sh" -n "$wakes" "$tmp/wake.log" >"$tmp/check"; then
+if ! sh "$root/test/hw/check_wake.sh" -n "$wakes" -p 3 "$tmp/wake.log" >"$tmp/check"; then
 	cat "$tmp/wake.log" "$tmp/check"
 	exit 1
 fi

@@ -2357,7 +2357,7 @@ static void exact_until(struct cms *s, uint64_t t1)
 
 static int asleep(const struct cm_core *c)
 {
-	return c->state == CS_WFI || c->state == CS_WFE || c->state == CS_OFF;
+	return c->state == CS_WFI || c->state == CS_WFE || c->state == CS_OFF || c->state == CS_GATED;
 }
 
 /* The core that steps next: the earliest, a running one before a
@@ -2378,8 +2378,8 @@ static struct cm_core *pick(struct cms *s)
 /* Whether a sleeping core wakes (§7), and why. */
 static int wakes(struct cms *s, struct cm_core *c)
 {
-	if (c->state == CS_OFF)
-		return 0;   /* only its waking model's cms_power_up ends it */
+	if (c->state == CS_OFF || c->state == CS_GATED)
+		return 0;   /* only its waking model's cms_power_up or cms_core_ungate ends it */
 	if (c->rv)   /* h3.block also ends at an unblock (docs/sim_rv32.md §7) */
 		return (c->state == CS_WFE && c->event) || cms_rv_pending(s, c, 1) != 0;
 	if (c->state == CS_WFE && c->event)
@@ -2952,19 +2952,67 @@ int cms_core_off(const struct cms *s, int core)
 	return core >= 0 && core < s->m.ncores && s->core[core].state == CS_OFF;
 }
 
+/* A sleep in the report's list (its end is filled in by sleep_end). */
+static void sleep_begin(struct cms *s, int core, const char *by, int light)
+{
+	if (s->ndeeps < CMS_MAX_FAULTS) {
+		s->deeps[s->ndeeps].t0 = s->now;
+		s->deeps[s->ndeeps].t1 = 0;
+		s->deeps[s->ndeeps].core = (uint8_t)core;
+		s->deeps[s->ndeeps].light = (uint8_t)light;
+		s->deeps[s->ndeeps].by = by;
+		s->deeps[s->ndeeps].woke = NULL;
+	}
+	s->ndeeps++;
+}
+
+static void sleep_end(struct cms *s, int core, const char *by)
+{
+	for (uint32_t k = s->ndeeps < CMS_MAX_FAULTS ? s->ndeeps : CMS_MAX_FAULTS; k-- > 0;)
+		if (s->deeps[k].core == core && !s->deeps[k].t1) {
+			s->deeps[k].t1 = s->now;
+			s->deeps[k].woke = by;
+			break;
+		}
+}
+
+/* A light sleep (docs/sim_esp.md §15.1): the core's clock stops after the
+ * instruction that asked for it, and everything it holds is kept; only
+ * cms_core_ungate starts it again, at the next instruction. */
+void cms_core_gate(struct cms *s, int core, const char *by)
+{
+	struct cm_core *c = &s->core[core];
+	if (c->state == CS_OFF || c->state == CS_GATED)
+		return;
+	sleep_begin(s, core, by, 1);
+	c->state = CS_GATED;
+	if (c->t < s->now)
+		c->t = s->now;
+	cms_trace_event(s, core, c->t, "clock stopped, a light sleep (%s)", by);
+	if (s->sleep_sig)
+		simc_record(&s->sc.tl, c->t, CM_SIG_SLEEP + core, 1);
+}
+
+void cms_core_ungate(struct cms *s, int core, const char *by)
+{
+	struct cm_core *c = &s->core[core];
+	if (c->state != CS_GATED)
+		return;
+	sleep_end(s, core, by);
+	c->state = CS_RUN;
+	if (c->t < s->now)
+		c->t = s->now;
+	cms_trace_event(s, core, c->t, "clock started again (%s)", by);
+	if (s->sleep_sig)
+		simc_record(&s->sc.tl, c->t, CM_SIG_SLEEP + core, 0);
+}
+
 void cms_power_down(struct cms *s, int core, const char *by)
 {
 	struct cm_core *c = &s->core[core];
 	if (c->state == CS_OFF)
 		return;
-	if (s->ndeeps < CMS_MAX_FAULTS) {
-		s->deeps[s->ndeeps].t0 = s->now;
-		s->deeps[s->ndeeps].t1 = 0;
-		s->deeps[s->ndeeps].core = (uint8_t)core;
-		s->deeps[s->ndeeps].by = by;
-		s->deeps[s->ndeeps].woke = NULL;
-	}
-	s->ndeeps++;
+	sleep_begin(s, core, by, 0);
 	core_reset(s, c, core);
 	c->state = CS_OFF;
 	c->faulted = 1;   /* the storing instruction ends here */
@@ -2985,6 +3033,9 @@ void cms_power_down(struct cms *s, int core, const char *by)
 	for (int k = 0; k < s->m.nperiphs; k++)
 		if (!cms_param(&s->periph[k], "kept", 0) && s->periph[k].ops->reset)
 			s->periph[k].ops->reset(&s->periph[k]);
+	for (int k = 0; k < s->m.nperiphs; k++)
+		if (core == 0 && s->periph[k].ops->power)
+			s->periph[k].ops->power(&s->periph[k], 0);
 	s->irq_line[core] = 0;
 	c->nvic_pend = 0;
 	cms_pins_update(s, s->now);
@@ -2995,12 +3046,7 @@ void cms_power_up(struct cms *s, int core, const char *by)
 	struct cm_core *c = &s->core[core];
 	if (c->state != CS_OFF)
 		return;
-	for (uint32_t k = s->ndeeps < CMS_MAX_FAULTS ? s->ndeeps : CMS_MAX_FAULTS; k-- > 0;)
-		if (s->deeps[k].core == core && !s->deeps[k].t1) {
-			s->deeps[k].t1 = s->now;
-			s->deeps[k].woke = by;
-			break;
-		}
+	sleep_end(s, core, by);
 	for (int k = 0; k < s->m.nregions; k++)
 		if (s->snap[k] && s->loaded[k])
 			for (uint32_t i = 0; i < s->m.regions[k].size; i++)
@@ -3011,6 +3057,9 @@ void cms_power_up(struct cms *s, int core, const char *by)
 	cms_trace_event(s, core, c->t, "powered up (%s)", by);
 	if (s->sleep_sig)
 		simc_record(&s->sc.tl, c->t, CM_SIG_SLEEP + core, 0);
+	for (int k = 0; k < s->m.nperiphs; k++)
+		if (core == 0 && s->periph[k].ops->power)
+			s->periph[k].ops->power(&s->periph[k], 1);
 	cms_core_start(s, core, s->m.boot, 0);
 }
 

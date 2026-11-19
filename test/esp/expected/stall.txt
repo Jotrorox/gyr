@@ -27,8 +27,6 @@ esp: the chip is the ESP32-C3 (chip ID 5)
 esp: the ROM talks through the USB-Serial-JTAG: RTC watchdog off, super watchdog feeding itself
 esp: bootloader.bin: 11776 bytes at 0x000000 in 12 blocks of 1024
 esp: partition table: 3072 bytes at 0x008000 in 3 blocks of 1024
-esp: app.bin: block 0 of 129 again (no answer to FLASH_DATA on PORT in 2000 ms)
-esp: app.bin: block 0 of 129 again (no answer to FLASH_DATA on PORT in 2000 ms)
-mote: error: flash: app.bin: block 0 of 129 at 0x010000 was not written in 3 tries: no answer to FLASH_DATA on PORT in 2000 ms
+mote: error: flash: no answer to FLASH_BEGIN on PORT in 3752 ms
 1 error generated.
 --- exit 1

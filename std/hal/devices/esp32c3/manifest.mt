@@ -236,23 +236,34 @@ pub const MASK_ROM: MaskRom = MaskRom {
 // is the Wi-Fi MAC's registers, where libpp.a's hal_* functions read and
 // write (an address range reg_base.h names no other block for): espradio,
 // whose first access ends the run, "the program reached the radio"
-// (docs/sim_esp.md §16).
+// (docs/sim_esp.md §16). RTC_CNTL's `hz` is the simulated RC_SLOW: 150 kHz,
+// not the nominal 136 kHz (ESP-IDF's rtc_time.c calls it "the 150k RTC
+// clock"; a SuperMini's measured about 149 kHz through wake_every), so a
+// program that does not calibrate it sleeps short in the simulator too.
+// TIMG0 is esptimg: a register file with the slow clock's calibration
+// against the crystal (`xtal`, docs/sim_esp.md §15.1.1). USB_DEVICE's `attach` and `open` (microseconds)
+// are its host across a deep sleep (docs/sim_esp.md §8.1): the device
+// leaves the bus while the part sleeps; after the wake the host sends its
+// first SOF `attach` later (USB 2.0 §7.1.7.3 and §7.1.7.5: a 100 ms
+// debounce, then a reset of at least 10 ms) and has its port open `open`
+// after that (its enumeration, its driver, the monitor's reopen, docs/
+// flash.md §11.3: a stand-in, not measured).
 pub const BLOCKS: [Block; 18] = [
     Block { model: "espuart", name: "UART0", base: 0x60000000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 21 }, Param { key: "unit", value: 0 }, Param { key: "signal", value: 6 }] },
     Block { model: "espgpio", name: "GPIO", base: 0x60004000, size: 0x1000, cost: 1, wait: 0, params: [Param { key: "irq", value: 16 }, Param { key: "pins", value: 22 }] },
-    Block { model: "esprtc", name: "RTC_CNTL", base: 0x60008000, size: 0x400, cost: 1, wait: 0, params: [Param { key: "reset", value: 0x0 }, Param { key: "reset_mask", value: 0x80000000 }, Param { key: "hz", value: 136_000 }, Param { key: "kept", value: 1 }] },
+    Block { model: "esprtc", name: "RTC_CNTL", base: 0x60008000, size: 0x400, cost: 1, wait: 0, params: [Param { key: "reset", value: 0x0 }, Param { key: "reset_mask", value: 0x80000000 }, Param { key: "hz", value: 150_000 }, Param { key: "kept", value: 1 }] },
     Block { model: "espregs", name: "EFUSE", base: 0x60008800, size: 0x200, cost: 1, wait: 0, params: [] },
     Block { model: "espiomux", name: "IO_MUX", base: 0x60009000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "gpio0", value: 0x000C0F0F }, Param { key: "txd", value: 21 }, Param { key: "rxd", value: 20 }] },
     Block { model: "espuart", name: "UART1", base: 0x60010000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 22 }, Param { key: "unit", value: 1 }, Param { key: "signal", value: 9 }] },
     Block { model: "espi2c", name: "I2C0", base: 0x60013000, size: 0x200, cost: 1, wait: 0, params: [Param { key: "irq", value: 29 }, Param { key: "scl", value: 53 }, Param { key: "sda", value: 54 }, Param { key: "hz", value: 40_000_000 }] },
-    Block { model: "espregs", name: "TIMG0", base: 0x6001F000, size: 0x100, cost: 1, wait: 0, params: [] },
+    Block { model: "esptimg", name: "TIMG0", base: 0x6001F000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "xtal", value: 40_000_000 }] },
     Block { model: "espregs", name: "TIMG1", base: 0x60020000, size: 0x100, cost: 1, wait: 0, params: [] },
     Block { model: "systimer", name: "SYSTIMER", base: 0x60023000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 37 }, Param { key: "hz", value: 16_000_000 }] },
     Block { model: "espradio", name: "WIFI_MAC", base: 0x60033000, size: 0x5000, cost: 1, wait: 0, params: [] },
     Block { model: "espregs", name: "APB_CTRL", base: 0x60026000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "rng", value: 0xB0 }] },
     Block { model: "espaes", name: "AES", base: 0x6003A000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "clk", value: 0x2 }, Param { key: "rst", value: 0x12 }] },
     Block { model: "espsha", name: "SHA", base: 0x6003B000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "clk", value: 0x4 }, Param { key: "rst", value: 0x34 }] },
-    Block { model: "usbjtag", name: "USB_DEVICE", base: 0x60043000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 26 }] },
+    Block { model: "usbjtag", name: "USB_DEVICE", base: 0x60043000, size: 0x100, cost: 1, wait: 0, params: [Param { key: "irq", value: 26 }, Param { key: "attach", value: 110_000 }, Param { key: "open", value: 300_000 }] },
     Block { model: "espsys", name: "SYSTEM", base: 0x600C0000, size: 0x1000, cost: 1, wait: 0, params: [Param { key: "xtal", value: 40_000_000 }] },
     Block { model: "intmatrix", name: "INTERRUPT_CORE0", base: 0x600C2000, size: 0x800, cost: 1, wait: 0, params: [] },
     Block { model: "espregs", name: "EXTMEM", base: 0x600C4000, size: 0x1000, cost: 1, wait: 0, params: [] },
@@ -541,47 +552,172 @@ pub fn i2c0_inputs(sda: u8, scl: u8) {
 }
 
 // ---- deep sleep and its wake (hal.power's esp file, docs/power.md) -----------------
+//
+// Sources (docs/power.md §2.1): ESP-IDF v5.4.1's esp_hw_support (sleep_modes.c's
+// esp_deep_sleep_start and esp_sleep_start; port/esp32c3/rtc_init.c's rtc_init;
+// port/esp32c3/rtc_sleep.c's rtc_sleep_get_default_config, rtc_sleep_init,
+// rtc_sleep_low_init and rtc_deep_sleep_start; port/esp32c3/rtc_clk.c's
+// rtc_clk_cpu_freq_set_xtal), hal/esp32c3/include/hal/rtc_cntl_ll.h,
+// soc/esp32c3/register/soc/rtc_cntl_reg.h for the bits, soc/rtc.h for the
+// wake enables, and Espressif's SVD for the registers' reset values.
 
 // The RTC's slow clock, RC_SLOW, which counts the RTC's main timer while
-// the part sleeps: 136 kHz nominal (the TRM's figure; ESP-IDF calibrates
-// it against the crystal, which this does not: a board's is within a few
-// per cent).
+// the part sleeps: 136 kHz nominal (clk_tree_defs.h's
+// SOC_CLK_RC_SLOW_FREQ_APPROX), but far from it on a part (a SuperMini's ran
+// about 149 kHz), so it is calibrated against the crystal before each alarm
+// is set (rtc_slow_period); the nominal value is the fallback when the
+// calibration times out.
 pub const RTC_SLOW_HZ: u64 = 136_000
 
-// RTC_CNTL's wake enables (ESP-IDF's rtc_cntl_reg.h for the C3: GPIO 2,
-// the RTC timer 3), the same bits in SLP_WAKEUP_CAUSE.
+// ESP-IDF's rtc_clk_cal(RTC_CAL_RTC_MUX, 1024) (port/esp32c3/rtc_time.c,
+// rtc_clk_cal_internal): TIMG0 counts the 40 MHz crystal's cycles in 1024
+// cycles of the slow clock (about 7 ms). The registers are
+// timer_group_reg.h's: RTCCALICFG's start_cycling, clk_sel (0: RTC_MUX, the
+// slow clock), rdy, max and start; RTCCALICFG1's value; RTCCALICFG2's
+// timeout and timeout_thres (RTC_SLOW_CLK_150K_CAL_TIMEOUT_THRES: cycles <<
+// 10). The answer is the slow clock's period in microseconds with 19
+// fractional bits (RTC_CLK_CAL_FRACT), rounded as rtc_clk_cal rounds it.
+const CAL_CYCLES: u64 = 1024
+const CAL_FRACT: u64 = 19
+const XTAL_MHZ: u64 = 40
+
+fn rtc_slow_period() -> u64 {
+    // a cycling calibration may be running (the reset value): a threshold
+    // of 1 ends it at once
+    if TIMG0_RTCCALICFG.rtc_cali_start_cycling == 1 {
+        TIMG0_RTCCALICFG2.rtc_cali_timeout_thres = 1
+        while TIMG0_RTCCALICFG.rtc_cali_rdy == 0 && TIMG0_RTCCALICFG2.rtc_cali_timeout == 0 {}
+    }
+    TIMG0_RTCCALICFG.rtc_cali_clk_sel = 0
+    TIMG0_RTCCALICFG.rtc_cali_start_cycling = 0
+    TIMG0_RTCCALICFG.rtc_cali_max = CAL_CYCLES as u32
+    TIMG0_RTCCALICFG2.rtc_cali_timeout_thres = (CAL_CYCLES << 10) as u32
+    TIMG0_RTCCALICFG.rtc_cali_start = 0
+    TIMG0_RTCCALICFG.rtc_cali_start = 1
+    var xtal: u64 = 0
+    loop {
+        if TIMG0_RTCCALICFG.rtc_cali_rdy == 1 {
+            xtal = TIMG0_RTCCALICFG1.rtc_cali_value as u64
+            break
+        }
+        if TIMG0_RTCCALICFG2.rtc_cali_timeout == 1 { break }
+    }
+    TIMG0_RTCCALICFG.rtc_cali_start = 0
+    let divider = XTAL_MHZ * CAL_CYCLES
+    if xtal == 0 { return (1_000_000 << CAL_FRACT) / RTC_SLOW_HZ }
+    ((xtal << CAL_FRACT) + divider / 2 - 1) / divider
+}
+
+// rtc_time_us_to_slowclk: `d` in cycles of the calibrated slow clock.
+fn rtc_ticks(d: Duration) -> u64 { (d / 1.us() << CAL_FRACT) / rtc_slow_period() }
+
+// RTC_CNTL's wake enables (soc/rtc.h: RTC_GPIO_TRIG_EN bit 2,
+// RTC_TIMER_TRIG_EN bit 3), the same bits in SLP_WAKEUP_CAUSE.
 const WAKE_GPIO: u32 = 1 << 2
 const WAKE_TIMER: u32 = 1 << 3
 
-// The RTC's main timer, 48 bits of RC_SLOW cycles from power-on.
+// The RTC's main timer, 48 bits of RC_SLOW cycles from power-on
+// (rtc_cntl_ll_get_rtc_time: TIME_UPDATE, then TIME_LOW0 and TIME_HIGH0).
 fn rtc_now() -> u64 {
     RTC_CNTL_TIME_UPDATE = 1 << 31
     (RTC_CNTL_TIME_HIGH0.timer_value0_high as u64) << 32 | RTC_CNTL_TIME_LOW0 as u64
 }
 
-// The timer wake `d` from now: the main timer's alarm.
-pub fn rtc_alarm(d: Duration) {
-    let at = rtc_now() + d / 1.us() * RTC_SLOW_HZ / 1_000_000
+// The main timer's alarm at count `at` (rtc_cntl_ll_set_wakeup_timer:
+// SLP_TIMER0 and SLP_TIMER1, MAIN_TIMER_INT_CLR, then main_timer_alarm_en).
+fn rtc_alarm_at(at: u64) {
     RTC_CNTL_SLP_TIMER0 = at as u32
+    RTC_CNTL_SLP_TIMER1 = (at >> 32) as u32 & 0xFFFF
+    RTC_CNTL_INT_CLR_RTC = 1 << 10   // main_timer_int_clr
     RTC_CNTL_SLP_TIMER1 = (at >> 32) as u32 & 0xFFFF | 1 << 16   // main_timer_alarm_en
 }
 
-// Deep sleep (ESP-IDF's rtc_sleep_init and rtc_sleep_start, as far as a
-// deep sleep needs them): the digital domain powered down
-// (dg_wrap_pd_en), the wake enables of wake_on, no rejection, the wake
-// and reject flags cleared, then sleep_en. The part wakes through a
-// reset; should it not sleep (a rejection), this waits for the reset.
+// The timer wake `d` from now: the main timer's alarm.
+pub fn rtc_alarm(d: Duration) {
+    let ticks = rtc_ticks(d)
+    rtc_alarm_at(rtc_now() + ticks)
+}
+
+// The timer wake one `period` after the last alarm (hal.power's wake_every):
+// SLP_TIMER0/1 are RTC registers, which a deep sleep's reset leaves as
+// they were, so they still hold the alarm that ended the sleep; when that
+// is not at least a thousandth of a period ahead (a cold boot, or a period missed),
+// one period from now.
+pub fn rtc_alarm_every(period: Duration) {
+    let step = rtc_ticks(period)
+    let now = rtc_now()
+    var at = (RTC_CNTL_SLP_TIMER1.slp_val_hi as u64) << 32 | RTC_CNTL_SLP_TIMER0 as u64
+    at = at + step
+    if at <= now + step / 1000 { at = now + step }
+    rtc_alarm_at(at)
+}
+
+// Deep sleep, as ESP-IDF's esp_deep_sleep_start does it on the C3, with
+// the flags it gives a deep sleep (PD_DIG, PD_VDDSDIO, PD_INT_8M, PD_XTAL,
+// PD_WIFI, PD_BT, NO_ULTRA_LOW) and no rejection. The part wakes through a
+// reset; should the sleep not happen after all (a rejection, or the
+// digital domain held up), the wake or the rejection ends the wait and a
+// software reset follows, so the program starts again either way.
 pub fn deep_sleep(wake_on: [Wake; ..8]) -> never {
     var ena: u32 = 0
     for w in wake_on {
         if w.vector == RTC_CORE.vector { ena = ena | WAKE_TIMER }
         if w.vector == GPIO.vector { ena = ena | WAKE_GPIO }
     }
-    RTC_CNTL_DIG_PWC.dg_wrap_pd_en = 1
+    // rtc_clk_cpu_freq_set_xtal: the CPU on the crystal, the divider to 1
+    // first (SYSCLK_CONF's pre_div_cnt, bits 0..9), then the source
+    // (soc_clk_sel, bits 10..11, 0); the PLL powered down
+    // (clk_ll_bbpll_disable: OPTIONS0's bb_i2c_force_pd 6, bbpll_i2c_force_pd
+    // 8, bbpll_force_pd 10), and from rtc_sleep_init bb_i2c_force_pu (7) and
+    // xtl_force_pu (13) off
+    SYSTEM_SYSCLK_CONF = SYSTEM_SYSCLK_CONF as u32 & ~0x3FF
+    SYSTEM_SYSCLK_CONF = SYSTEM_SYSCLK_CONF as u32 & ~0xC00
+    RTC_CNTL_OPTIONS0 = RTC_CNTL_OPTIONS0 as u32 & ~(1 << 7 | 1 << 13) | (1 << 6 | 1 << 8 | 1 << 10)
+    // DIG_PWC. rtc_init's power control (pwrctl_init), which only ESP-IDF's
+    // application startup runs, clears the forces that hold the digital
+    // domains up, set at reset (0x00555010): dg_wrap_force_pu 20, wifi 18,
+    // bt 12, cpu_top 22, dg_peri 14. With dg_wrap_force_pu left set,
+    // sleep_en is a light sleep: no power-down, no reset (docs/power.md
+    // §2.1). rtc_sleep_init's deep-sleep configuration: wifi_pd_en 30,
+    // bt_pd_en 27, dg_wrap_pd_en 31 on, cpu_top_pd_en 29 and dg_peri_pd_en
+    // 28 off, lslp_mem_force_pu 4 and fastmem_force_lpu 16 on.
+    RTC_CNTL_DIG_PWC = RTC_CNTL_DIG_PWC as u32 & ~(1 << 12 | 1 << 14 | 1 << 18 | 1 << 20 | 1 << 22 | 1 << 28 | 1 << 29) |
+        (1 << 4 | 1 << 16 | 1 << 27 | 1 << 30 | 1 << 31)
+    // DIG_ISO: rtc_init's and rtc_sleep_init's forces off (reset
+    // 0xAA805080): dg_wrap_force_noiso 31, wifi 29, cpu_top 27, dg_peri 25,
+    // bt 23, dg_pad_force_unhold 14, dg_pad_force_noiso 12
+    RTC_CNTL_DIG_ISO = RTC_CNTL_DIG_ISO as u32 & ~(1 << 12 | 1 << 14 | 1 << 23 | 1 << 25 | 1 << 27 | 1 << 29 | 1 << 31)
+    // BIAS_CONF: dbg_atten_monitor (22..25), bias_sleep_monitor (17) and
+    // pd_cur_monitor (15) 0; bias_sleep_deep_slp (16) and pd_cur_deep_slp
+    // (14) 1, as a sleep without the crystal has them. ESP-IDF sets
+    // dbg_atten_deep_slp (18..21) to 15 together with the RTC regulator's
+    // sleep voltage over the analog I2C bus (I2C_DIG_REG's
+    // EXT_RTC_DREG_SLEEP 25, a ROM call this does not make); without that
+    // write it stays at its reset value 0, "no drop", ESP-IDF's own choice
+    // for its RC_FAST and ECO2 cases (docs/power.md §2.1).
+    RTC_CNTL_BIAS_CONF = RTC_CNTL_BIAS_CONF as u32 & ~(0xF << 22 | 1 << 17 | 1 << 15) | (1 << 16 | 1 << 14)
+    // ANA_CONF: pll_i2c_pu 31, ckgen_i2c_pu 30, rfrx_pbus_pu 28,
+    // txrf_i2c_pu 27 off; the RTC regulator forced up (RTC_CNTL's
+    // regulator_force_pu 31); CLK_CONF: ck8m_force_pu 26, ck8m_force_nogating
+    // 16, xtal_global_force_nogating 28 off; SDIO_CONF: sdio_force 22 off,
+    // sdio_reg_pd_en 21 on
+    RTC_CNTL_ANA_CONF = RTC_CNTL_ANA_CONF as u32 & ~(1 << 27 | 1 << 28 | 1 << 30 | 1 << 31)
+    RTC_CNTL_RTC_CNTL = RTC_CNTL_RTC_CNTL as u32 | 1 << 31
+    RTC_CNTL_CLK_CONF = RTC_CNTL_CLK_CONF as u32 & ~(1 << 16 | 1 << 26 | 1 << 28)
+    RTC_CNTL_SDIO_CONF = RTC_CNTL_SDIO_CONF as u32 & ~(1 << 22) | 1 << 21
+    // rtc_sleep_low_init for a deep sleep: TIMER1's waits at their defaults
+    // (soc/rtc.h: pll_buf_wait 20, bits 24..31; xtl_buf_wait 100, 14..23;
+    // ck8m_wait 20, 6..13)
+    RTC_CNTL_TIMER1 = RTC_CNTL_TIMER1 as u32 & 0x3F | (20 << 24 | 100 << 14 | 20 << 6)
+    // rtc_deep_sleep_start: the wake enables, no rejection (the whole
+    // register 0), the wake and reject flags cleared, sleep_en; then the
+    // wait for the reject or wake flag
     RTC_CNTL_WAKEUP_STATE.wakeup_ena = ena
     RTC_CNTL_SLP_REJECT_CONF = 0
     RTC_CNTL_INT_CLR_RTC = 3
     RTC_CNTL_STATE0.sleep_en = 1
+    while RTC_CNTL_INT_RAW_RTC.slp_wakeup_int_raw == 0 && RTC_CNTL_INT_RAW_RTC.slp_reject_int_raw == 0 {}
+    RTC_CNTL_OPTIONS0 = 1 << 31   // RESET: rtc_cntl_ll_reset_system's sw_sys_rst
     loop {}
 }
 

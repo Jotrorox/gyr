@@ -1,0 +1,36 @@
+# test/hw/esp32c3/wake.sh, 2026-11-19T00:12:49Z, mote 0.0.0 (bd5129fbb5a1)
+# monitor /dev/cu.usbmodem11201 at 115200 baud, log table wake.fmt; times are the host's, from opening the port
+0.449786 info  cold boot
+# /dev/cu.usbmodem11201 went away at 0.468721 s; waiting up to 10.000 s for it
+# /dev/cu.usbmodem11201 is back at 3.210463 s
+3.652739 info  wake 1
+# /dev/cu.usbmodem11201 went away at 3.672707 s; waiting up to 10.000 s for it
+# /dev/cu.usbmodem11201 is back at 5.987695 s
+6.468204 info  wake 2
+# /dev/cu.usbmodem11201 went away at 6.488369 s; waiting up to 10.000 s for it
+# /dev/cu.usbmodem11201 is back at 9.066017 s
+9.540418 info  wake 3
+# /dev/cu.usbmodem11201 went away at 9.559738 s; waiting up to 10.000 s for it
+# /dev/cu.usbmodem11201 is back at 12.141446 s
+12.611198 info  wake 4
+# /dev/cu.usbmodem11201 went away at 12.632229 s; waiting up to 10.000 s for it
+# /dev/cu.usbmodem11201 is back at 15.217718 s
+15.684741 info  wake 5
+# /dev/cu.usbmodem11201 went away at 15.704835 s; waiting up to 10.000 s for it
+# /dev/cu.usbmodem11201 is back at 18.009595 s
+18.500408 info  wake 6
+# /dev/cu.usbmodem11201 went away at 18.520082 s; waiting up to 10.000 s for it
+# /dev/cu.usbmodem11201 is back at 21.114270 s
+21.571147 info  wake 7
+# /dev/cu.usbmodem11201 went away at 21.590930 s; waiting up to 10.000 s for it
+# /dev/cu.usbmodem11201 is back at 24.178198 s
+24.643158 info  wake 8
+# /dev/cu.usbmodem11201 went away at 24.664705 s; waiting up to 10.000 s for it
+# /dev/cu.usbmodem11201 is back at 26.990875 s
+27.459441 info  wake 9
+# /dev/cu.usbmodem11201 went away at 27.479529 s; waiting up to 10.000 s for it
+# /dev/cu.usbmodem11201 is back at 30.072270 s
+30.531076 info  wake 10
+# /dev/cu.usbmodem11201 went away at 30.547829 s; waiting up to 10.000 s for it
+# 11 records, 0 bytes dropped; time is up
+check_wake: a cold boot, then wakes 1 to 10 in order, a mean period of 2.986482 s (3 s within 3 %), each 2.815465 to 3.202953 s (within 1 s)

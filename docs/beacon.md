@@ -229,16 +229,24 @@ number in rtc_sram, wake on the RTC timer, repeat", on task 59's
     }
 
 `src/wake/wake.mt`'s `once` reads the SHT40, `set_payload`s the Sample
-with `seq`, writes its frame, advertises for `ADVERTISE_MS` (3 s) and
-stops. `SEQ` is a kept static: the startup sets it to 0 at a cold boot
+with `seq`, advertises for `ADVERTISE_MS` (3 s), stops, and then writes
+its frame and waits (100 ms at most) for the host to take it
+(hal.usbjtag's `wait_sent`). The frame comes at the end of the window
+because the USB-Serial-JTAG port is off the bus while the part sleeps,
+and after each wake the host takes a few hundred milliseconds to find it
+and open it again (docs/power.md §2.1, docs/sim_esp.md §8.1): a frame
+written at the start of the window, as task 61 had it, would be lost on
+a board, and is on the simulator now. The deep sleep itself is
+docs/power.md §2.1's (task 59's first sleep entry never reset a board). `SEQ` is a kept static: the startup sets it to 0 at a cold boot
 and leaves it at a wake (docs/power.md §3, §4), so the frames' sequence
 numbers count on across the resets, and `mote check` gives no warning
 for it (docs/power.md §5). `sim.mt` is the same program with §4's stub
 controller; on the simulator's deep-sleep model (docs/sim_esp.md §15)
 the core powers down at each sleep, the RTC timer wakes it 30 s later
-(RC_SLOW at its nominal 136 kHz), and it boots again with `SEQ` kept: a
-frame every 33.010 s, the core off 90 % of the time
-(`beacon_sleep/sim.run.sim`, three wakes).
+(`wake_after` calibrates the slow clock first, 7 ms, against the
+simulator's RC_SLOW at 150 kHz, docs/power.md §2.1), and it boots again
+with `SEQ` kept: a frame every 33.017 s, 3.01 s after each boot, the core
+off 90 % of the time (`beacon_sleep/sim.run.sim`, three wakes).
 
 `beacon.sh --sleep` does for it what §6 says for the beacon (its size is
 printed, not gated; `bench/gates.txt`'s line is the always-on beacon's):

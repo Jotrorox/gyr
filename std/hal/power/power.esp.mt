@@ -31,6 +31,12 @@ pub fn sleep(mode: Mode, wake_on: [Wake; ..8]) {
 // the C3, LP_RTC_TIMER on the C6).
 pub fn wake_after(d: Duration) { rtc_alarm(d) }
 
+// The same timer one `period` after the alarm that ended the last sleep,
+// so the wakes keep a fixed period however long each boot stays awake;
+// one period from now after a cold boot, or when the period was missed
+// (docs/power.md §2).
+pub fn wake_every(period: Duration) { rtc_alarm_every(period) }
+
 // What ended the sleep this boot wakes from (doc.pdf: "power.wake_cause()
 // answers at the next boot"): the wake source, as wake_on names it, after
 // a reset-on-wake sleep (core.lp on the C6 when its LP core asked), None

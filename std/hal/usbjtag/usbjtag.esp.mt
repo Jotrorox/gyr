@@ -53,6 +53,47 @@ pub fn flush(t: &mut Tx) { USB_DEVICE_EP1_CONF = 1 }
 // The bytes dropped for want of a host.
 pub fn lost(t: &Tx) -> u32 { t.lost }
 
+// Whether a host is on the bus: a start-of-frame came since the last look
+// (INT_RAW's sof_int_raw, then cleared). A host sends an SOF every
+// millisecond on a full-speed bus, and none while the device is off it
+// (ESP-IDF's usb_serial_jtag_connection_monitor.c counts a host this way).
+pub fn connected() -> bool {
+    if USB_DEVICE_INT_RAW.sof_int_raw == 0 { return false }
+    USB_DEVICE_INT_CLR = 1 << 1   // sof_int_clr
+    true
+}
+
+// Waits for a host after a boot (docs/power.md §7): up to `max` for its
+// first SOF, then `settle` more for its port to open (the SOF comes when
+// the host has reset the port; enumeration, its driver and a monitor's
+// reopen follow, and a byte sent before a terminal has the port open is
+// lost). Whether a host came.
+pub fn wait_host(max: Duration, settle: Duration) -> bool {
+    var waited = 0.ms()
+    USB_DEVICE_INT_CLR = 1 << 1
+    while !connected() {
+        if waited >= max { return false }
+        1.ms().spin()
+        waited = waited + 1.ms()
+    }
+    settle.spin()
+    true
+}
+
+// Waits up to `max` for the host to take what was written (ESP-IDF's
+// usb_serial_jtag_wait_tx_done: a flush, then the FIFO free again), so a
+// sleep that powers the port down loses nothing. Whether it did.
+pub fn wait_sent(t: &mut Tx, max: Duration) -> bool {
+    var waited = 0.us()
+    flush(t)
+    while USB_DEVICE_EP1_CONF.serial_in_ep_data_free == 0 {
+        if waited >= max { return false }
+        100.us().spin()
+        waited = waited + 100.us()
+    }
+    true
+}
+
 // The next byte from the host (UartRx's method): it waits on the OUT
 // endpoint, and never suspends.
 pub async fn read(r: &mut Rx) -> u8 {

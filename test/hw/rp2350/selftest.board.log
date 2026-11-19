@@ -57,3 +57,31 @@ trap      pass: back after 9.090 s: stopped after check 1 (it hung, faulted or t
 rcp       pass: back after 10.247 s: stopped after check 2 (it hung, faulted or trapped), as it should
 fail      pass: back after 23.165 s: check 3 failed (GPIO25 blinked 3), as it should
 selftest: 4 passed, 0 failed
+# test/hw/selftest.sh -P rp2350, 2026-11-19T23:32:12Z, mote 0.0.0 (6ffb72657089)
+baseline  back after 1.323 s (copy, reboot, USB and mount: taken off the others)
+timer     pass: 6.314 s after its start (expected 6 ± 1 s)
+exec      pass: 3.457 s after its start (expected 3 ± 1 s)
+prio      pass: 4.288 s after its start (expected 4 ± 1 s)
+cores     pass: 5.245 s after its start (expected 5 ± 1 s)
+pio       pass: 2.382 s after its start (expected 2 ± 1 s)
+dma       pass: 3.475 s after its start (expected 3 ± 1 s)
+uart      pass: 2.405 s after its start (expected 2 ± 1 s)
+fpu       pass: 4.289 s after its start (expected 4 ± 1 s)
+atomic    pass: 3.403 s after its start (expected 3 ± 1 s)
+lang      pass: 2.365 s after its start (expected 2 ± 1 s)
+ram       pass: 3.329 s after its start (expected 3 ± 1 s)
+accel     pass: 3.205 s after its start (expected 3 ± 1 s)
+bootrom   pass: 2.305 s after its start (expected 2 ± 1 s)
+fpu_rom   pass: 2.250 s after its start (expected 2 ± 1 s)
+fpu_arith pass: 2.249 s after its start (expected 2 ± 1 s)
+fpu_conv  pass: 2.283 s after its start (expected 2 ± 1 s)
+fpu_prio  pass: 3.225 s after its start (expected 3 ± 1 s)
+accel_sha pass: 3.436 s after its start (expected 3 ± 1 s)
+accel_crc pass: 2.188 s after its start (expected 2 ± 1 s)
+accel_trng pass: 2.272 s after its start (expected 2 ± 1 s)
+guard     pass: 2.191 s after its start (expected 2 ± 1 s)
+hang      pass: back after 10.139 s: stopped after check 2 (it hung, faulted or trapped), as it should
+trap      pass: back after 9.460 s: stopped after check 1 (it hung, faulted or trapped), as it should
+rcp       pass: back after 10.155 s: stopped after check 2 (it hung, faulted or trapped), as it should
+fail      pass: back after 23.181 s: check 3 failed (GPIO25 blinked 3), as it should
+selftest: 25 passed, 0 failed

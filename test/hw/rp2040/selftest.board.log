@@ -1,0 +1,28 @@
+# test/hw/selftest.sh -P rp2040, 2026-11-19T23:35:23Z, mote 0.0.0 (6ffb72657089)
+baseline  back after 1.304 s (copy, reboot, USB and mount: taken off the others)
+timer     pass: 6.189 s after its start (expected 6 ± 1 s)
+exec      pass: 3.376 s after its start (expected 3 ± 1 s)
+prio      pass: 4.410 s after its start (expected 4 ± 1 s)
+cores     pass: 5.393 s after its start (expected 5 ± 1 s)
+pio       pass: 2.232 s after its start (expected 2 ± 1 s)
+dma       pass: 3.375 s after its start (expected 3 ± 1 s)
+uart      pass: 2.306 s after its start (expected 2 ± 1 s)
+fpu       skipped: not for the rp2040
+atomic    pass: 3.307 s after its start (expected 3 ± 1 s)
+lang      pass: 2.234 s after its start (expected 2 ± 1 s)
+ram       pass: 3.178 s after its start (expected 3 ± 1 s)
+accel     pass: 3.268 s after its start (expected 3 ± 1 s)
+bootrom   skipped: not for the rp2040
+fpu_rom   skipped: not for the rp2040
+fpu_arith skipped: not for the rp2040
+fpu_conv  skipped: not for the rp2040
+fpu_prio  skipped: not for the rp2040
+accel_sha pass: 3.291 s after its start (expected 3 ± 1 s)
+accel_crc pass: 2.188 s after its start (expected 2 ± 1 s)
+accel_trng pass: 2.244 s after its start (expected 2 ± 1 s)
+guard     skipped: not for the rp2040
+hang      skipped: not for the rp2040
+trap      skipped: not for the rp2040
+rcp       skipped: not for the rp2040
+fail      pass: back after 23.279 s: check 3 failed (GPIO25 blinked 3), as it should
+selftest: 15 passed, 0 failed

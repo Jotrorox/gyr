@@ -1,0 +1,14 @@
+stop      until (asleep, powered down)
+time      560000000 cycles (3.500 s), 5710001 executed, 0 asleep (0.000 us), 554284058 off (3.464 s)
+stack     core 0: 48 bytes (lowest sp 0x3fcde6d0)
+sleep     core 0 powered down by RTC_CNTL at 1108443 (6.927 ms), woken by the RTC timer at 161101867 (1.006 s)
+sleep     core 0 powered down by RTC_CNTL at 162638036 (1.016 s), woken by the RTC timer at 322636800 (2.016 s)
+sleep     core 0 powered down by RTC_CNTL at 324172465 (2.026 s), woken by the RTC timer at 484171734 (3.026 s)
+sleep     core 0 powered down by RTC_CNTL at 485707399 (3.035 s)
+GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
+RTC_CNTL  4 deep sleeps, the RTC timer at 525000 counts
+TIMG0     4 slow-clock calibrations, the last 273066 crystal cycles
+USB_DEVICE tx "\x02\x00" (2 bytes, 3 lost: the host's port closed or the part asleep), rx 0 bytes
+SYSTEM    cpu 80000000 Hz, apb 80000000 Hz
+log       0.000026 info  cold boot
+--- exit 0

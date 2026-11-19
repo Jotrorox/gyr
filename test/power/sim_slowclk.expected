@@ -1,0 +1,13 @@
+stop      until
+time      480000001 cycles (3.000 s), 174936248 executed, 0 asleep (0.000 us), 305058296 off (1.906 s)
+stack     core 0: 32 bytes (lowest sp 0x3fcde6e0)
+sleep     core 0 powered down by RTC_CNTL at 64171993 (401.074 ms), woken by the RTC timer at 209232000 (1.307 s)
+sleep     core 0 powered down by RTC_CNTL at 292094511 (1.825 s), woken by the RTC timer at 452092800 (2.825 s)
+GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
+RTC_CNTL  2 deep sleeps, the RTC timer at 450000 counts
+TIMG0     1 slow-clock calibration, the last 273066 crystal cycles
+USB_DEVICE tx "\x01\x00\x00\x00\x00\x00\x01\x00\x01\x00\x00\x00" (12 bytes), rx 0 bytes
+SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
+log       0.401026 info  boot 0
+log       1.818725 info  boot 1
+--- exit 0

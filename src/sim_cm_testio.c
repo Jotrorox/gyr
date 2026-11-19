@@ -169,6 +169,7 @@ const struct cms_periph_ops *const cms_periph_kinds[] = {
 	&cms_espregs_ops,
 	&cms_espradio_ops,
 	&cms_esprtc_ops,
+	&cms_esptimg_ops,
 	&cms_c6pmu_ops,
 	&cms_lpclkrst_ops,
 	&cms_lptimer_ops,

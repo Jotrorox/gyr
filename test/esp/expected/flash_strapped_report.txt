@@ -1,0 +1,4 @@
+mode application
+commands 167, sync 1, flash_data 144, md5 3, flash_end 0, resets 2
+at the first FLASH_BEGIN: rtc watchdog off, super watchdog feeding itself, flash size 0x400000
+strapped into download mode at the start: yes; GPIO_STRAP read 1 times; watchdog resets 1 (CONFIG1 2000, CONFIG0 0xd0000102)

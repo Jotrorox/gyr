@@ -342,6 +342,9 @@ struct cms_periph_ops {
 	void (*report)(struct cms_periph *p, FILE *out);
 	/* The name of the register at off for the trace, or NULL. */
 	const char *(*reg_name)(struct cms_periph *p, uint32_t off);
+	/* Core 0 powered down (up 0, after the domain's reset) or up again
+	 * (up 1) by a sleep that resets (docs/sim_esp.md §15), or NULL. */
+	void (*power)(struct cms_periph *p, int up);
 };
 
 struct cms_periph {
@@ -370,7 +373,7 @@ extern const struct cms_periph_ops cms_plicmx_ops;   /* sim_rv32_irq.c: the ESP3
 extern const struct cms_periph_ops cms_espsys_ops, cms_espgpio_ops, cms_espiomux_ops, cms_espuart_ops,
 	cms_espi2c_ops, cms_systimer_ops, cms_usbjtag_ops, cms_espregs_ops, cms_espradio_ops;
 /* What runs on while an ESP core sleeps (sim_esp_lp.c, docs/sim_esp.md §15). */
-extern const struct cms_periph_ops cms_esprtc_ops, cms_c6pmu_ops, cms_lpclkrst_ops, cms_lptimer_ops,
+extern const struct cms_periph_ops cms_esprtc_ops, cms_esptimg_ops, cms_c6pmu_ops, cms_lpclkrst_ops, cms_lptimer_ops,
 	cms_lpperi_ops, cms_lpio_ops;
 /* An LP pin the LP side owns (§15.5): 1 with its GPIO's out and oe, 2 with
  * an LP I2C line's (open drain), 0 when the LP side does not own it; an
@@ -480,6 +483,8 @@ void cms_power_down(struct cms *s, int core, const char *by);
 void cms_power_up(struct cms *s, int core, const char *by);
 /* Is the core powered down? */
 int cms_core_off(const struct cms *s, int core);
+void cms_core_gate(struct cms *s, int core, const char *by);
+void cms_core_ungate(struct cms *s, int core, const char *by);
 /* A peripheral model resets the machine (a watchdog's trigger), as an Arm
  * core's SYSRESETREQ does: every core and block as cms_reset leaves them,
  * the memories kept, the reset reported with `why`. */

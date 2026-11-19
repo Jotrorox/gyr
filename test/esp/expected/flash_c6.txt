@@ -20,6 +20,6 @@ esp: pt.want: 3072 bytes at 0x008000 in 3 blocks of 1024
 esp: c6.bin: 65648 bytes at 0x010000 in 65 blocks of 1024
 esp: pt.want: md5 20f126eb81bed8b4a243b8c480776e7c verified
 esp: c6.bin: md5 5ccc04b0d98a8bd695e7c8c3b3572c78 verified
-esp: FLASH_END answered; reset into the application (RTS)
+esp: reset into the application (RTS)
 esp: 2 images written and verified on the ESP32-C6
 --- exit 0

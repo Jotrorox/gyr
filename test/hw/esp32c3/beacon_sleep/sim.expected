@@ -1,20 +1,22 @@
-flash 6360 of 4194304 bytes, ram 49344 of 393200 bytes (+16 reserved), stack 432 bytes from 0x3fcde700
+flash 7384 of 4194304 bytes, ram 49344 of 393200 bytes (+16 reserved), stack 432 bytes from 0x3fcde700
    size  addr        function
-   3820  0x420000dc  exec.micro.run
-    866  0x42001040  ble.exchange<Stub>.poll
-    216  0x420013a2  ble.ad_payload
+   4880  0x420000dc  exec.micro.run
+    866  0x42001464  ble.exchange<Stub>.poll
+    216  0x420017c6  ble.ad_payload
     188  0x42000020  __reset
-    188  0x4200147a  hal.i2c.go
-    120  0x42000fc8  hal.devices.esp32c3.clock_init
-    118  0x42001700  __irq
-     72  0x420015bc  __trap
-     62  0x42001536  hal.i2c.op
-     56  0x42001584  __memcpy
-     30  0x42001610  __fill
-     16  0x42001574  hal.timer.tick.alarm
-      4  0x42001608  __trap_bounds
-      4  0x4200160c  __trap_overflow
-      4  0x42001604  __trap_unwrap
+    188  0x4200189e  hal.i2c.go
+    120  0x420013ec  hal.devices.esp32c3.clock_init
+    118  0x42001b00  __irq
+     78  0x42001a34  __udiv64
+     72  0x420019e0  __trap
+     62  0x4200195a  hal.i2c.op
+     56  0x420019a8  __memcpy
+     30  0x42001a86  __fill
+     16  0x42001998  hal.timer.tick.alarm
+      4  0x42001a2c  __trap_bounds
+      4  0x42001a82  __trap_div_zero
+      4  0x42001a30  __trap_overflow
+      4  0x42001a28  __trap_unwrap
    size  addr        static
     256  0x3c0100a0  @std.bytes.CRC8 (flash)
     160  0x3fc80014  @main.slots (ram .bss)

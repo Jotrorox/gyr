@@ -1492,8 +1492,8 @@ const struct cms_periph_ops cms_systimer_ops = {
 
 enum {
 	J_EP1 = 0x00, J_EP1_CONF = 0x04, J_INT_RAW = 0x08, J_INT_ST = 0x0C, J_INT_ENA = 0x10,
-	J_INT_CLR = 0x14, J_WORDS = 64, J_PACKET = 64, J_LOG = 65536, J_RX = 256,
-	JI_OUT_RECV = 1 << 2, JI_IN_EMPTY = 1 << 3,
+	J_INT_CLR = 0x14, J_FRAM_NUM = 0x24, J_WORDS = 64, J_PACKET = 64, J_LOG = 65536, J_RX = 256,
+	JI_SOF = 1 << 1, JI_OUT_RECV = 1 << 2, JI_IN_EMPTY = 1 << 3,
 };
 
 struct usbjtag {
@@ -1508,6 +1508,13 @@ struct usbjtag {
 	uint8_t rx[J_RX];
 	uint32_t rxh, rxn, received;
 	int irq;
+	/* the host across a sleep that resets (§8.1): with the parameters
+	 * attach and open, the device leaves the bus while core 0 is powered
+	 * down; after the wake the host sends its first SOF at attach_at and
+	 * has its port open at open_at */
+	uint8_t hosted, gone, waiting;   /* the model on; off the bus; a flushed packet waits */
+	uint64_t attach_at, open_at, frame, sof_mark;
+	uint32_t lost;
 };
 
 static void uj_line(struct cms_periph *p)
@@ -1516,11 +1523,32 @@ static void uj_line(struct cms_periph *p)
 	cms_irq_level(p->s, j->irq, (j->raw & j->w[J_INT_ENA / 4]) != 0);
 }
 
-/* The packet goes to the host, which is always there and always asks. */
-static void uj_flush(struct cms_periph *p)
+/* The host's frames (a full-speed SOF every millisecond) since it came on
+ * the bus: at power-on it is there from time 0. */
+static int uj_on_bus(struct cms_periph *p, uint64_t t)
 {
 	struct usbjtag *j = p->st;
+	return !j->gone || t >= j->attach_at;
+}
+
+static uint64_t uj_frames(struct cms_periph *p, uint64_t t)
+{
+	struct usbjtag *j = p->st;
+	uint64_t base = j->gone ? j->attach_at : 0;
+	return t >= base ? simc_muldiv(t - base, 1000, cms_clock(p->s)) : 0;
+}
+
+/* The packet goes to the host when it is on the bus and asks, at time t:
+ * into its log when its port is open, else lost (no one reads it). */
+static void uj_take(struct cms_periph *p, uint64_t t)
+{
+	struct usbjtag *j = p->st;
+	int open = !j->gone || t >= j->open_at;
 	for (uint32_t k = 0; k < j->nin; k++) {
+		if (!open) {
+			j->lost++;
+			continue;
+		}
 		if (j->nlog < J_LOG) {
 			j->log[j->nlog] = j->in[k];
 			j->times[j->nlog] = j->pend[k];
@@ -1529,8 +1557,27 @@ static void uj_flush(struct cms_periph *p)
 		j->sent++;
 	}
 	j->nin = 0;
+	j->waiting = 0;
 	j->raw |= JI_IN_EMPTY;
 	uj_line(p);
+}
+
+/* A packet flushed while the device was off the bus is taken when the
+ * host comes (its first IN token, before its port opens). */
+static void uj_catch_up(struct cms_periph *p)
+{
+	struct usbjtag *j = p->st;
+	if (j->waiting && uj_on_bus(p, cms_now(p->s)))
+		uj_take(p, j->attach_at);
+}
+
+static void uj_flush(struct cms_periph *p)
+{
+	struct usbjtag *j = p->st;
+	if (uj_on_bus(p, cms_now(p->s)))
+		uj_take(p, cms_now(p->s));
+	else
+		j->waiting = 1;   /* the FIFO holds it: no room until the host takes it */
 }
 
 static int uj_init(struct cms_periph *p)
@@ -1542,6 +1589,7 @@ static int uj_init(struct cms_periph *p)
 		return -1;
 	}
 	j->irq = (int)irq;
+	j->hosted = cms_param(p, "attach", UINT32_MAX) != UINT32_MAX;
 	return 0;
 }
 
@@ -1551,8 +1599,30 @@ static void uj_reset(struct cms_periph *p)
 	memset(j->w, 0, sizeof j->w);
 	j->w[0x18 / 4] = 0x4200;   /* CONF0: the pads on, D+ pulled up */
 	j->raw = JI_IN_EMPTY;
+	j->lost += j->nin;   /* what the FIFO held is gone with its power */
 	j->nin = 0, j->rxh = j->rxn = 0;
+	j->waiting = 0;
+	j->sof_mark = uj_frames(p, cms_now(p->s));
 	uj_line(p);
+}
+
+static void uj_power(struct cms_periph *p, int up)
+{
+	struct usbjtag *j = p->st;
+	if (!j->hosted)
+		return;
+	if (!up) {
+		j->gone = 1;   /* the pads unpowered: the host sees the device go */
+		j->attach_at = j->open_at = UINT64_MAX;
+		cms_trace_event(p->s, 0, cms_now(p->s), "%s: off the bus", p->cfg->name);
+		return;
+	}
+	uint64_t clk = cms_clock(p->s), now = cms_now(p->s);
+	j->attach_at = now + simc_muldiv(cms_param(p, "attach", 0), clk, 1000000);
+	j->open_at = j->attach_at + simc_muldiv(cms_param(p, "open", 0), clk, 1000000);
+	j->sof_mark = 0;
+	cms_trace_event(p->s, 0, now, "%s: back on the bus; the host's first SOF at %" PRIu64 ", its port "
+			"open at %" PRIu64, p->cfg->name, j->attach_at, j->open_at);
 }
 
 static int uj_read(struct cms_periph *p, uint32_t off, unsigned size, uint32_t *v)
@@ -1560,6 +1630,13 @@ static int uj_read(struct cms_periph *p, uint32_t off, unsigned size, uint32_t *
 	struct usbjtag *j = p->st;
 	if (!word(off, size) || off / 4 >= J_WORDS)
 		return -1;
+	uint64_t now = cms_now(p->s);
+	uj_catch_up(p);
+	if (uj_on_bus(p, now)) {
+		j->frame = uj_frames(p, now);
+		if (j->frame > j->sof_mark)
+			j->raw |= JI_SOF;   /* read, not raised as an interrupt (§8.1) */
+	}
 	switch (off) {
 	case J_EP1:
 		*v = 0;
@@ -1569,10 +1646,11 @@ static int uj_read(struct cms_periph *p, uint32_t off, unsigned size, uint32_t *
 			j->rxn--;
 		}
 		break;
-	case J_EP1_CONF: *v = (j->nin < J_PACKET ? 2u : 0) | (j->rxn ? 4u : 0); break;
+	case J_EP1_CONF: *v = (j->nin < J_PACKET && !j->waiting ? 2u : 0) | (j->rxn ? 4u : 0); break;
 	case J_INT_RAW: *v = j->raw; break;
 	case J_INT_ST: *v = j->raw & j->w[J_INT_ENA / 4]; break;
 	case J_INT_CLR: *v = 0; break;
+	case J_FRAM_NUM: *v = (uint32_t)(j->frame & 0x7FF); break;
 	default: *v = j->w[off / 4]; break;
 	}
 	return 0;
@@ -1583,21 +1661,26 @@ static int uj_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t 
 	struct usbjtag *j = p->st;
 	if (!word(off, size) || off / 4 >= J_WORDS)
 		return -1;
+	uj_catch_up(p);
 	switch (off) {
 	case J_EP1:
-		if (j->nin < J_PACKET) {   /* a byte written to a full packet is lost */
+		if (j->nin < J_PACKET && !j->waiting) {   /* a byte written to a full packet is lost */
 			j->pend[j->nin] = cms_now(p->s);
 			j->in[j->nin++] = (uint8_t)v;
 		}
-		if (j->nin == J_PACKET)
+		if (j->nin == J_PACKET && !j->waiting)
 			uj_flush(p);   /* a full packet goes by itself */
 		break;
 	case J_EP1_CONF:
-		if (v & 1)
+		if ((v & 1) && !j->waiting)
 			uj_flush(p);
 		break;
-	case J_INT_CLR: j->raw &= ~v; break;
-	case J_INT_RAW: case J_INT_ST: break;
+	case J_INT_CLR:
+		j->raw &= ~v;
+		if (v & JI_SOF)
+			j->sof_mark = uj_on_bus(p, cms_now(p->s)) ? uj_frames(p, cms_now(p->s)) : 0;
+		break;
+	case J_INT_RAW: case J_INT_ST: case J_FRAM_NUM: break;
 	default: j->w[off / 4] = v; break;
 	}
 	uj_line(p);
@@ -1607,7 +1690,7 @@ static int uj_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t 
 static void uj_report(struct cms_periph *p, FILE *out)
 {
 	struct usbjtag *j = p->st;
-	if (!j->sent && !j->received && !j->nin)
+	if (!j->sent && !j->received && !j->nin && !j->lost)
 		return;
 	fprintf(out, "%-9s tx ", p->cfg->name);
 	simc_put_string(out, j->log, j->nlog < J_LOG ? j->nlog : J_LOG);
@@ -1615,13 +1698,16 @@ static void uj_report(struct cms_periph *p, FILE *out)
 	if (j->sent > J_LOG)
 		fprintf(out, ", the first %d kept", J_LOG);
 	if (j->nin)
-		fprintf(out, ", %" PRIu32 " written and not flushed", j->nin);
+		fprintf(out, ", %" PRIu32 " written and not %s", j->nin, j->waiting ? "taken by the host"
+			: "flushed");
+	if (j->lost)
+		fprintf(out, ", %" PRIu32 " lost: the host's port closed or the part asleep", j->lost);
 	fprintf(out, "), rx %" PRIu32 " byte%s\n", j->received, j->received == 1 ? "" : "s");
 }
 
 const struct cms_periph_ops cms_usbjtag_ops = {
 	.kind = "usbjtag", .state = sizeof(struct usbjtag), .init = uj_init, .reset = uj_reset,
-	.read = uj_read, .write = uj_write, .report = uj_report,
+	.read = uj_read, .write = uj_write, .report = uj_report, .power = uj_power,
 };
 
 uint32_t cms_console_bytes(struct cms *s, const uint8_t **bytes, const uint64_t **times)

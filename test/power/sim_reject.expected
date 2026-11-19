@@ -1,0 +1,7 @@
+stop      until
+time      480000 cycles (3.000 ms), 479124 executed, 0 asleep (0.000 us)
+stack     core 0: 16 bytes (lowest sp 0x3fcde6f0)
+GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
+TIMG0     1 slow-clock calibration, the last 273066 crystal cycles
+SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
+--- exit 0

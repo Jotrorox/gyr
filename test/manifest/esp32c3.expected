@@ -26,19 +26,19 @@ mask rom
 blocks
   UART0      espuart  0x60000000, 256 bytes, cost 1, irq 21, unit 0, signal 6
   GPIO       espgpio  0x60004000, 4096 bytes, cost 1, irq 16, pins 22
-  RTC_CNTL   esprtc   0x60008000, 1024 bytes, cost 1, reset 0, reset_mask 2147483648, hz 136000, kept 1
+  RTC_CNTL   esprtc   0x60008000, 1024 bytes, cost 1, reset 0, reset_mask 2147483648, hz 150000, kept 1
   EFUSE      espregs  0x60008800, 512 bytes, cost 1
   IO_MUX     espiomux 0x60009000, 256 bytes, cost 1, gpio0 790287, txd 21, rxd 20
   UART1      espuart  0x60010000, 256 bytes, cost 1, irq 22, unit 1, signal 9
   I2C0       espi2c   0x60013000, 512 bytes, cost 1, irq 29, scl 53, sda 54, hz 40000000
-  TIMG0      espregs  0x6001F000, 256 bytes, cost 1
+  TIMG0      esptimg  0x6001F000, 256 bytes, cost 1, xtal 40000000
   TIMG1      espregs  0x60020000, 256 bytes, cost 1
   SYSTIMER   systimer 0x60023000, 256 bytes, cost 1, irq 37, hz 16000000
   WIFI_MAC   espradio 0x60033000, 20480 bytes, cost 1
   APB_CTRL   espregs  0x60026000, 256 bytes, cost 1, rng 176
   AES        espaes   0x6003A000, 256 bytes, cost 1, clk 2, rst 18
   SHA        espsha   0x6003B000, 256 bytes, cost 1, clk 4, rst 52
-  USB_DEVICE  usbjtag  0x60043000, 256 bytes, cost 1, irq 26
+  USB_DEVICE  usbjtag  0x60043000, 256 bytes, cost 1, irq 26, attach 110000, open 300000
   SYSTEM     espsys   0x600C0000, 4096 bytes, cost 1, xtal 40000000
   INTERRUPT_CORE0  intmatrix 0x600C2000, 2048 bytes, cost 1
   EXTMEM     espregs  0x600C4000, 4096 bytes, cost 1

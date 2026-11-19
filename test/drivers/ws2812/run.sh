@@ -207,7 +207,9 @@ done
 # constants one of the HAL's that the manifests make differ (docs/drivers.md
 # §9.5): the full executor's round and the uart's handler (an atomic swap:
 # ldrex/strex on ARMv8-M Main, masked on ARMv6-M), the timer's alarm
-# (TIMER against TIMER0) and the manifests' clock_init.
+# (TIMER against TIMER0) and the manifests' clock_init; and the RP2350's
+# system_reset, the part's reset its manifest alone states (docs/manifest.md
+# §20.4).
 for part in rp2040 rp2350; do
 	(cd "$tmp" && "$mote" ir "$ex" --target "$part") >"$tmp/ir_$part.txt" 2>&1 || { cp "$tmp/ir_$part.txt" "$tmp/out"; bad "mote ir for the $part"; }
 	awk -f "$dir/ir.awk" "$tmp/ir_$part.txt" >"$tmp/n_$part.txt"
@@ -234,7 +236,8 @@ else
 fi
 others=$(awk '$1 == "same" { next } $2 == "core.1" { next }
 	$1 == "differs" && ($2 == "exec.full.run" || $2 == "hal.devices.PART.clock_init" || $2 == "exec.event.alarm" ||
-		$2 == "hal.timer.tick.alarm" || $2 == "hal.uart.irq.received") { next } { print }' "$tmp/fns.txt")
+		$2 == "hal.timer.tick.alarm" || $2 == "hal.uart.irq.received") { next }
+	$1 == "rp2350" && $2 == "hal.devices.PART.system_reset" { next } { print }' "$tmp/fns.txt")
 if [ -z "$others" ]; then
 	ok "the image's functions on both parts: $(grep -c '^same' "$tmp/fns.txt") the same but for constants, $(grep -c '^differs' "$tmp/fns.txt") differing ($(awk '$1 == "differs" { printf "%s%s", s, $2; s = ", " }' "$tmp/fns.txt"))"
 else

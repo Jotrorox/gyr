@@ -131,9 +131,15 @@ expect GPIO16 toggles 96
 EOS
 check "$tmp/ws2812_load.sim" 375 875 ws2812_load.mt "$prog" || status=1
 # The same program on the RP2350 at 150 MHz (6.7 ns cycles), the PIO
-# engine's clock divider from its DEVICE.clock (docs/sim_pio.md §11).
+# engine's clock divider from its DEVICE.clock (docs/sim_pio.md §11); it
+# starts main some 64 ms after reset (its crystal's start-up, docs/hw.md
+# §15.4), so 64 ms more.
 part=rp2350
-check "$tmp/ws2812_load.sim" 375 875 ws2812_load.mt "$prog" || status=1
+cat >"$tmp/ws2812_load_2350.sim" <<'EOS'
+until 65500us
+expect GPIO16 toggles 96
+EOS
+check "$tmp/ws2812_load_2350.sim" 375 875 ws2812_load.mt "$prog" || status=1
 part=rp2040
 
 # The edges of PIN in the VCD: "time level" lines.

@@ -37,6 +37,10 @@ set -u
 mote=$1
 root=$2
 cmpart=${3:-rp2040}
+# how much later main runs than on the AVR, in µs (the comment at "A time"
+# below): the RP2350 waits 64 ms for its crystal (docs/hw.md §15.4)
+late=2000
+[ "$cmpart" != rp2350 ] || late=66000
 cd "$root/test" || exit 2
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/cm_corpus.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
@@ -65,11 +69,11 @@ EOF
 
 # The microseconds of an AVR script time T plus 2 ms ($clock: the AVR's Hz).
 later() {
-	awk -v t="$1" -v hz="${clock:-1000000}" 'BEGIN {
+	awk -v t="$1" -v hz="${clock:-1000000}" -v late="$late" 'BEGIN {
 		n = t + 0; u = t; sub(/^[0-9.]+/, "", u)
 		if (u == "ns") us = n / 1000; else if (u == "us") us = n; else if (u == "ms") us = n * 1000
 		else if (u == "s") us = n * 1000000; else us = n * 1000000 / hz
-		printf "%d", us + 2000 }'
+		printf "%d", us + late }'
 }
 
 for f in $(find . -name '*.sim' | sort); do
@@ -152,9 +156,10 @@ EOF
 			continue
 		fi
 		# A time: the RP2040 runs main some 1.3 ms after power-on (clock_init
-		# waits for the crystal, about 1 ms, and the PLL's lock), the AVR at
-		# once: every time of the script is 2 ms later, cycles of the AVR's
-		# clock first made microseconds.
+		# waits for the crystal, about 1 ms, and the PLL's lock), the RP2350
+		# some 64.3 ms (its crystal's 64 ms), the AVR at once: every time of
+		# the script is `late` later (2 ms, 66 ms), cycles of the AVR's clock
+		# first made microseconds.
 		if [ "${1-}" = until ]; then
 			echo "until $(later "$2")us"
 			continue

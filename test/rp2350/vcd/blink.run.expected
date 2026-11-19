@@ -1,5 +1,5 @@
 stop      until
-time      270001 cycles (1.800 ms), 118800 executed, 0 asleep (0.000 us)
+time      9745201 cycles (64.968 ms), 813648 executed, 0 asleep (0.000 us)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000010, entered through the vector table at 0x10000000
 core 1    held
 stack     core 0: 0 bytes
@@ -80,15 +80,15 @@ z>
 0?
 0@
 $end
-#1092073333333
+#64260393333333
 0:
-#1092080000000
+#64260400000000
 1:
-#1292413333333
+#64460733333333
 0:
-#1492426666666
+#64660746666666
 1:
-#1692440000000
+#64860760000000
 0:
-#1800006666666
+#64968006666666
 --- exit 0

@@ -4,4 +4,4 @@
 # watchdog check 1 armed brings it back 8 + 1 s after the start, at 9 s.
 until 10s
 expect stop bootsel
-expect bootsel after 9000ms before 9005ms
+expect bootsel after 9000ms before 9070ms

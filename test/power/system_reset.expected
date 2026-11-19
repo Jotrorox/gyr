@@ -1,10 +1,9 @@
 stop      until
-time      750000 cycles (5.000 ms), 455708 executed, 0 asleep (0.000 us)
+time      750013 cycles (5.000 ms), 55001 executed, 0 asleep (0.000 us)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000010, entered through the vector table at 0x10000000
 core 1    held
 stack     core 0: 0 bytes
-reset     watchdog at 163869 (1.092 ms)
-clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
-timer     TIMER0: 2877 us counted, 0 alarms fired
+clocks    clk_sys 11000000 Hz, clk_ref 11000000 Hz, clk_peri 0 Hz
+timer     TIMER0: 0 us counted, 0 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
 --- exit 0

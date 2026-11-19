@@ -50,7 +50,7 @@ units:
     fn weight 0x10000248..0x1000026a decl 1:14:4
   ../../std/hal/devices/rp2040/manifest.mt (dir ., producer mote, language 0x000c)
     ranges 0x100001b4..0x10000248
-    fn hal.devices.rp2040.clock_init 0x100001b4..0x10000248 decl 1:291:8
+    fn hal.devices.rp2040.clock_init 0x100001b4..0x10000248 decl 1:298:8
   ../../std/hal/gpio/gpio.arm.mt (dir ., producer mote, language 0x000c)
     ranges 0x1000026a..0x10000290
     fn hal.gpio.banks_on 0x1000026a..0x10000290 decl 1:35:8
@@ -102,27 +102,27 @@ lines:
     dir 1 ../../std/hal/devices/rp2040
     file 0 manifest.mt (dir 1)
     file 1 manifest.mt (dir 1)
-    0x100001b4 manifest.mt:292:5 prologue_end
-    0x100001ba manifest.mt:293:5
-    0x100001be manifest.mt:294:11
-    0x100001c4 manifest.mt:295:5
-    0x100001ca manifest.mt:296:11
-    0x100001d0 manifest.mt:297:5
-    0x100001d4 manifest.mt:298:11
-    0x100001da manifest.mt:299:5
-    0x100001e2 manifest.mt:300:5
-    0x100001e6 manifest.mt:301:11
-    0x100001ee manifest.mt:302:5
-    0x100001f4 manifest.mt:303:5
-    0x100001f8 manifest.mt:304:5
-    0x100001fc manifest.mt:305:11
-    0x10000202 manifest.mt:306:5
-    0x10000208 manifest.mt:307:5
-    0x1000020c manifest.mt:308:5
-    0x10000210 manifest.mt:309:11
-    0x10000216 manifest.mt:310:5
-    0x1000021c manifest.mt:311:5
-    0x10000224 manifest.mt:291:21
+    0x100001b4 manifest.mt:299:5 prologue_end
+    0x100001ba manifest.mt:300:5
+    0x100001be manifest.mt:301:11
+    0x100001c4 manifest.mt:302:5
+    0x100001ca manifest.mt:303:11
+    0x100001d0 manifest.mt:304:5
+    0x100001d4 manifest.mt:305:11
+    0x100001da manifest.mt:306:5
+    0x100001e2 manifest.mt:307:5
+    0x100001e6 manifest.mt:308:11
+    0x100001ee manifest.mt:309:5
+    0x100001f4 manifest.mt:310:5
+    0x100001f8 manifest.mt:311:5
+    0x100001fc manifest.mt:312:11
+    0x10000202 manifest.mt:313:5
+    0x10000208 manifest.mt:314:5
+    0x1000020c manifest.mt:315:5
+    0x10000210 manifest.mt:316:11
+    0x10000216 manifest.mt:317:5
+    0x1000021c manifest.mt:318:5
+    0x10000224 manifest.mt:298:21
     0x10000226 end
   unit ../../std/hal/gpio/gpio.arm.mt
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13

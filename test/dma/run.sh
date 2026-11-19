@@ -45,14 +45,25 @@ levels() {
 	id != "" && length($0) == 1 + length(id) && substr($0, 2) == id { print now, substr($0, 1, 1) }' "$2"
 }
 
+# A script for PART: on the RP2350, which starts main 63168 us later (its
+# crystal's start-up, docs/hw.md §15.4), its times moved that much.
+scr() {
+	if [ "$1" = rp2350 ]; then
+		sh "$root/test/sim_shift.sh" 63168 <"$2" >"$tmp/shifted.$2"
+		echo "$tmp/shifted.$2"
+	else
+		echo "$2"
+	fi
+}
+
 for part in $PARTS; do
 	for ex in full micro; do
 		out=$tmp/tx.txt
-		if ! "$mote" sim uart_tx.mt uart_tx.run.sim --target "$part" --exec "$ex" --vcd "$tmp/tx.vcd" \
+		if ! "$mote" sim uart_tx.mt "$(scr "$part" uart_tx.run.sim)" --target "$part" --exec "$ex" --vcd "$tmp/tx.vcd" \
 			>"$out" 2>&1; then
 			fail "$part/$ex: uart_tx.mt's run failed:"; cat "$out"; continue
 		fi
-		"$mote" sim uart_tx.mt uart_tx.run.sim --target "$part" --exec "$ex" --trace 2>/dev/null |
+		"$mote" sim uart_tx.mt "$(scr "$part" uart_tx.run.sim)" --target "$part" --exec "$ex" --trace 2>/dev/null |
 			grep -E 'wake \(|dma channel' >"$tmp/trace.txt"
 		levels GPIO0 "$tmp/tx.vcd" >"$tmp/gpio0"
 		levels sleep0 "$tmp/tx.vcd" >"$tmp/sleep"
@@ -77,7 +88,7 @@ for part in $PARTS; do
 	done
 
 	for p in uart_rx timeout copy; do
-		if "$mote" sim "$p.mt" "$p.run.sim" --target "$part" >"$tmp/out.txt" 2>&1 &&
+		if "$mote" sim "$p.mt" "$(scr "$part" "$p.run.sim")" --target "$part" >"$tmp/out.txt" 2>&1 &&
 			grep -q '^expect    2 met$' "$tmp/out.txt"; then
 			echo "$part: $p.run.sim: $(grep '^DMA' "$tmp/out.txt" | tr -s ' ')"
 		else
@@ -85,7 +96,8 @@ for part in $PARTS; do
 		fi
 	done
 
-	printf 'until 2ms\n' >"$tmp/feed.sim"
+	printf 'until 2ms\n' >"$tmp/feed0.sim"
+	sh "$root/test/sim_shift.sh" "$([ "$part" = rp2350 ] && echo 63168 || echo 0)" <"$tmp/feed0.sim" >"$tmp/feed.sim"
 	for p in "$dir/ws2812.mt" "$root/test/program/pio/ws2812_spin.mt"; do
 		n=${p##*/}
 		(cd "${p%/*}" && "$mote" sim "$n" "$tmp/feed.sim" --target "$part" --exec micro --vcd "$tmp/$n.vcd") \
@@ -117,14 +129,15 @@ for part in $PARTS; do
 		fail "$part: model/sniff.mt:"; cat "$tmp/sniff.txt"
 	fi
 
-	"$mote" sim uart_tx.mt uart_tx.run.sim --target "$part" --profile >"$tmp/prof.txt" 2>&1 || fail "$part: the profiled run failed"
+	"$mote" sim uart_tx.mt "$(scr "$part" uart_tx.run.sim)" --target "$part" --profile >"$tmp/prof.txt" 2>&1 || fail "$part: the profiled run failed"
 	if grep -q '^bound     stack' "$tmp/prof.txt" && grep -q '^timing    .* 0 differ; .* 0 outside$' "$tmp/prof.txt"; then
 		echo "$part: profile: $(grep '^bound' "$tmp/prof.txt" | tr -s ' '); $(grep '^timing' "$tmp/prof.txt" | tr -s ' ')"
 	else
 		fail "$part: the profile disagrees with mote stack or mote timing:"; grep 'bound\|timing\|error' "$tmp/prof.txt"
 	fi
 
-	cp uart_rx.mt uart_rx.run.sim "$tmp/"
+	cp uart_rx.mt "$tmp/"
+	cp "$(scr "$part" uart_rx.run.sim)" "$tmp/uart_rx.run.sim"
 	if (cd "$tmp" && "$mote" build uart_rx.mt --target "$part" --sim --debug -o rx.hex >/dev/null &&
 		"$mote" sim rx.hex uart_rx.run.sim --target "$part" >hook.txt 2>&1); then
 		if grep -q 'hits region' "$tmp/hook.txt"; then

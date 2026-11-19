@@ -1,9 +1,9 @@
-flash 508 of 4194304 bytes, ram 8 of 532472 bytes (+8 reserved), stack 4 bytes from 0x20081ff8
+flash 512 of 4194304 bytes, ram 8 of 532472 bytes (+8 reserved), stack 4 bytes from 0x20081ff8
 elf32 arm executable, entry 0x10000025, flags 0x05000200
 sections:
-   1 .text            progbits   ax  0x10000000    500
+   1 .text            progbits   ax  0x10000000    504
    2 .data            progbits   aw  0x20000000      4
-   3 .rodata          progbits   a   0x100001f8      4
+   3 .rodata          progbits   a   0x100001fc      4
    4 .bss             nobits     aw  0x20000004      4
    5 .ARM.attributes  attributes     0x00000000     34
    6 .debug_abbrev    progbits       0x00000000     39
@@ -18,43 +18,43 @@ sections:
   15 .strtab          strtab         0x00000000    188
   16 .shstrtab        strtab         0x00000000    177
 segments:
-  load vma 0x10000000 lma 0x10000000 file 500 mem 500 r-x
-  load vma 0x20000000 lma 0x100001f4 file 4 mem 4 rw-
-  load vma 0x100001f8 lma 0x100001f8 file 4 mem 4 r--
+  load vma 0x10000000 lma 0x10000000 file 504 mem 504 r-x
+  load vma 0x20000000 lma 0x100001f8 file 4 mem 4 rw-
+  load vma 0x100001fc lma 0x100001fc file 4 mem 4 r--
   load vma 0x20000004 lma 0x20000004 file 0 mem 4 rw-
 symbols:
   0x10000000     36 object global __vectors
   0x10000025     32 func   global __reset
   0x10000045    136 func   global main
-  0x100000cd    140 func   global hal.devices.rp2350.clock_init
-  0x10000159     32 func   global hal.devices.rp2350.system_reset
-  0x10000179     34 func   global weight
-  0x1000019b     34 func   global hal.gpio.banks_on
-  0x100001bd     44 func   global __trap
-  0x100001e9      4 func   global __trap_overflow
-  0x100001ed      4 func   global __trap_shift
-  0x100001f1      2 func   global __bad_interrupt
-  0x100001f8      4 object global STEPS
+  0x100000cd    144 func   global hal.devices.rp2350.clock_init
+  0x1000015d     32 func   global hal.devices.rp2350.system_reset
+  0x1000017d     34 func   global weight
+  0x1000019f     34 func   global hal.gpio.banks_on
+  0x100001c1     44 func   global __trap
+  0x100001ed      4 func   global __trap_overflow
+  0x100001f1      4 func   global __trap_shift
+  0x100001f5      2 func   global __bad_interrupt
+  0x100001fc      4 object global STEPS
   0x20000000      4 object global presses
   0x20000004      4 object global seen
   mapping: $d 0x10000000, $t 0x10000024, $d 0x10000038, $t 0x10000044, $d 0x100000b8, $t 0x100000cc,
-  $d 0x1000014c, $t 0x10000158, $d 0x10000170, $t 0x10000178, $t 0x1000019a, $d 0x100001b8,
-  $t 0x100001bc, $d 0x100001e0, $t 0x100001e8, $t 0x100001ec, $t 0x100001f0
+  $d 0x1000014e, $t 0x1000015c, $d 0x10000174, $t 0x1000017c, $t 0x1000019e, $d 0x100001bc,
+  $t 0x100001c0, $d 0x100001e4, $t 0x100001ec, $t 0x100001f0, $t 0x100001f4
 attributes: aeabi, length 33, file tag 1 length 23: 5="8-M.MAIN" 6=17 7=77 8=0 9=3
 units:
   dump_rp2350.mt (dir ., producer mote, language 0x000c)
-    ranges 0x10000044..0x100000cc 0x10000178..0x1000019a
+    ranges 0x10000044..0x100000cc 0x1000017c..0x1000019e
     fn main 0x10000044..0x100000cc decl 1:24:4
-    fn weight 0x10000178..0x1000019a decl 1:14:4
+    fn weight 0x1000017c..0x1000019e decl 1:14:4
   ../../std/hal/devices/rp2350/manifest.mt (dir ., producer mote, language 0x000c)
-    ranges 0x100000cc..0x10000158
-    fn hal.devices.rp2350.clock_init 0x100000cc..0x10000158 decl 1:186:8
+    ranges 0x100000cc..0x1000015c
+    fn hal.devices.rp2350.clock_init 0x100000cc..0x1000015c decl 1:200:8
   ../../std/hal/devices/rp2350/core.mt (dir ., producer mote, language 0x000c)
-    ranges 0x10000158..0x10000178
-    fn hal.devices.rp2350.system_reset 0x10000158..0x10000178 decl 1:342:8
+    ranges 0x1000015c..0x1000017c
+    fn hal.devices.rp2350.system_reset 0x1000015c..0x1000017c decl 1:342:8
   ../../std/hal/gpio/gpio.arm.mt (dir ., producer mote, language 0x000c)
-    ranges 0x1000019a..0x100001bc
-    fn hal.gpio.banks_on 0x1000019a..0x100001bc decl 1:35:8
+    ranges 0x1000019e..0x100001c0
+    fn hal.gpio.banks_on 0x1000019e..0x100001c0 decl 1:35:8
 lines:
   unit dump_rp2350.mt
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
@@ -88,81 +88,81 @@ lines:
     0x100000b4 gpio.arm.mt:196:29
     0x100000b6 gpio.arm.mt:196:27
     0x100000b8 end
-    0x10000178 dump_rp2350.mt:14:4
-    0x1000017a dump_rp2350.mt:15:20 prologue_end
-    0x1000017c dump_rp2350.mt:16:18
-    0x1000017e dump_rp2350.mt:17:11
-    0x10000182 dump_rp2350.mt:18:23
-    0x1000018e dump_rp2350.mt:18:15
-    0x10000190 dump_rp2350.mt:19:9
-    0x10000192 dump_rp2350.mt:17:5
-    0x10000194 dump_rp2350.mt:14:34
-    0x1000019a end
+    0x1000017c dump_rp2350.mt:14:4
+    0x1000017e dump_rp2350.mt:15:20 prologue_end
+    0x10000180 dump_rp2350.mt:16:18
+    0x10000182 dump_rp2350.mt:17:11
+    0x10000186 dump_rp2350.mt:18:23
+    0x10000192 dump_rp2350.mt:18:15
+    0x10000194 dump_rp2350.mt:19:9
+    0x10000196 dump_rp2350.mt:17:5
+    0x10000198 dump_rp2350.mt:14:34
+    0x1000019e end
   unit ../../std/hal/devices/rp2350/manifest.mt
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
     dir 0 .
     dir 1 ../../std/hal/devices/rp2350
     file 0 manifest.mt (dir 1)
     file 1 manifest.mt (dir 1)
-    0x100000cc manifest.mt:187:5 prologue_end
-    0x100000d2 manifest.mt:188:5
-    0x100000d6 manifest.mt:189:11
-    0x100000dc manifest.mt:190:5
-    0x100000e2 manifest.mt:191:11
-    0x100000e8 manifest.mt:192:5
-    0x100000ec manifest.mt:193:11
-    0x100000f2 manifest.mt:194:5
-    0x100000fc manifest.mt:195:5
-    0x10000102 manifest.mt:196:11
-    0x1000010c manifest.mt:197:5
-    0x10000114 manifest.mt:198:5
-    0x10000118 manifest.mt:199:5
-    0x1000011c manifest.mt:200:11
-    0x10000122 manifest.mt:201:5
-    0x10000128 manifest.mt:202:5
-    0x1000012c manifest.mt:203:5
-    0x10000130 manifest.mt:204:11
-    0x10000136 manifest.mt:205:5
-    0x1000013c manifest.mt:206:5
-    0x10000144 manifest.mt:207:5
-    0x10000146 manifest.mt:208:5
-    0x10000148 manifest.mt:209:5
-    0x1000014a manifest.mt:186:21
-    0x1000014c end
+    0x100000cc manifest.mt:201:5 prologue_end
+    0x100000d4 manifest.mt:202:5
+    0x100000d8 manifest.mt:203:11
+    0x100000de manifest.mt:204:5
+    0x100000e4 manifest.mt:205:11
+    0x100000ea manifest.mt:206:5
+    0x100000ee manifest.mt:207:11
+    0x100000f4 manifest.mt:208:5
+    0x100000fe manifest.mt:209:5
+    0x10000104 manifest.mt:210:11
+    0x1000010e manifest.mt:211:5
+    0x10000116 manifest.mt:212:5
+    0x1000011a manifest.mt:213:5
+    0x1000011e manifest.mt:214:11
+    0x10000124 manifest.mt:215:5
+    0x1000012a manifest.mt:216:5
+    0x1000012e manifest.mt:217:5
+    0x10000132 manifest.mt:218:11
+    0x10000138 manifest.mt:219:5
+    0x1000013e manifest.mt:220:5
+    0x10000146 manifest.mt:221:5
+    0x10000148 manifest.mt:222:5
+    0x1000014a manifest.mt:223:5
+    0x1000014c manifest.mt:200:21
+    0x1000014e end
   unit ../../std/hal/devices/rp2350/core.mt
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
     dir 0 .
     dir 1 ../../std/hal/devices/rp2350
     file 0 core.mt (dir 1)
     file 1 core.mt (dir 1)
-    0x10000158 core.mt:343:5 prologue_end
-    0x1000015e core.mt:344:5
-    0x10000160 core.mt:345:5
-    0x10000168 core.mt:346:5
-    0x1000016e core.mt:347:5
-    0x10000170 end
+    0x1000015c core.mt:343:5 prologue_end
+    0x10000162 core.mt:344:5
+    0x10000164 core.mt:345:5
+    0x1000016c core.mt:346:5
+    0x10000172 core.mt:347:5
+    0x10000174 end
   unit ../../std/hal/gpio/gpio.arm.mt
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
     dir 0 .
     dir 1 ../../std/hal/gpio
     file 0 gpio.arm.mt (dir 1)
     file 1 gpio.arm.mt (dir 1)
-    0x1000019a gpio.arm.mt:36:5 prologue_end
-    0x100001a0 gpio.arm.mt:37:5
-    0x100001a6 gpio.arm.mt:38:11
-    0x100001b6 gpio.arm.mt:35:19
-    0x100001b8 end
+    0x1000019e gpio.arm.mt:36:5 prologue_end
+    0x100001a4 gpio.arm.mt:37:5
+    0x100001aa gpio.arm.mt:38:11
+    0x100001ba gpio.arm.mt:35:19
+    0x100001bc end
 frames:
   cie @0: version 4, augmentation "", address size 4, code 2, data -4, return r14: cfa r13+0
   fde 0x10000024..0x10000044 (cie @0): undefined r14
   fde 0x10000044..0x100000cc (cie @0): undefined r14
-  fde 0x100000cc..0x10000158 (cie @0):
-  fde 0x10000158..0x10000178 (cie @0):
-  fde 0x10000178..0x1000019a (cie @0): @0x1000017a cfa 4 r4@cfa-4 @0x10000198 cfa 0 restore r4
-  fde 0x1000019a..0x100001bc (cie @0):
-  fde 0x100001bc..0x100001e8 (cie @0):
-  fde 0x100001e8..0x100001ec (cie @0):
+  fde 0x100000cc..0x1000015c (cie @0):
+  fde 0x1000015c..0x1000017c (cie @0):
+  fde 0x1000017c..0x1000019e (cie @0): @0x1000017e cfa 4 r4@cfa-4 @0x1000019c cfa 0 restore r4
+  fde 0x1000019e..0x100001c0 (cie @0):
+  fde 0x100001c0..0x100001ec (cie @0):
   fde 0x100001ec..0x100001f0 (cie @0):
-  fde 0x100001f0..0x100001f2 (cie @0):
+  fde 0x100001f0..0x100001f4 (cie @0):
+  fde 0x100001f4..0x100001f6 (cie @0):
 check: ok, 4 units, 5 functions, 69 rows
 --- exit 0

@@ -1,6 +1,6 @@
-flash 300 of 4194304 bytes, ram 0 of 532480 bytes, stack 0 bytes from 0x20082000
+flash 304 of 4194304 bytes, ram 0 of 532480 bytes, stack 0 bytes from 0x20082000
 uf2 main.uf2: 2 blocks of 256 bytes, family 0xe48bff5a (rp2350-riscv)
-  0x10000000..0x10000200  blocks 0..1  crc32 0x78f3c36a
+  0x10000000..0x10000200  blocks 0..1  crc32 0x63c6b1cf
 uf2: the drive at ../../../../flash/rp2350drive is the rp2350-riscv (Board-ID RP2350)
 uf2: would copy main.uf2 (1024 bytes) to ../../../../flash/rp2350drive/main.uf2, then wait for the drive to go
 --- exit 0

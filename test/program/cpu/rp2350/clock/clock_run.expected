@@ -1,36 +1,36 @@
-flash 4840 of 4194304 bytes, ram 1476 of 532472 bytes (+8 reserved), stack 168 bytes from 0x20081ff8
+flash 4844 of 4194304 bytes, ram 1476 of 532472 bytes (+8 reserved), stack 168 bytes from 0x20081ff8
    size  addr        function
    2576  0x10000078  exec.full.run
-    564  0x10000b34  hal.engines.cpu.tick0.fired
-    140  0x10000a88  hal.devices.rp2350.clock_init
-    120  0x10000d68  hal.engines.cpu.can_go
-     88  0x10000ed4  hal.engines.cpu.plan
-     78  0x10000f92  __ovf_smul64
-     76  0x10000e4c  hal.engines.cpu.due
-     76  0x10000e00  hal.engines.cpu.set_compare<0>
+    564  0x10000b38  hal.engines.cpu.tick0.fired
+    144  0x10000a88  hal.devices.rp2350.clock_init
+    120  0x10000d6c  hal.engines.cpu.can_go
+     88  0x10000ed8  hal.engines.cpu.plan
+     78  0x10000f96  __ovf_smul64
+     76  0x10000e50  hal.engines.cpu.due
+     76  0x10000e04  hal.engines.cpu.set_compare<0>
      72  0x10000000  (vectors)
-     60  0x10000e98  exec.event.fire
-     58  0x10001058  __ovf_umul64
-     48  0x10000ff6  __div64
-     44  0x10000f3c  __trap
-     44  0x1000102c  __umull
-     42  0x10001092  __udiv64
-     34  0x10000f70  __shl64
-     32  0x10000b14  hal.devices.rp2350.system_reset
-     32  0x10000de0  hal.engines.cpu.on<0>
+     60  0x10000e9c  exec.event.fire
+     58  0x1000105c  __ovf_umul64
+     48  0x10000ffa  __div64
+     44  0x10000f40  __trap
+     44  0x10001030  __umull
+     42  0x10001096  __udiv64
+     34  0x10000f74  __shl64
+     32  0x10000b18  hal.devices.rp2350.system_reset
+     32  0x10000de4  hal.engines.cpu.on<0>
      28  0x1000005c  __reset
-     22  0x10000fe0  __mul64
+     22  0x10000fe4  __mul64
      20  0x10000048  __image_def
-     16  0x10000f2c  __ovf_umul32
-      4  0x10001026  __trap_bounds
-      4  0x10000f68  __trap_overflow
-      4  0x10000f6c  __trap_shift
-      2  0x1000102a  __bad_interrupt
+     16  0x10000f30  __ovf_umul32
+      4  0x1000102a  __trap_bounds
+      4  0x10000f6c  __trap_overflow
+      4  0x10000f70  __trap_shift
+      2  0x1000102e  __bad_interrupt
    size  addr        static
    1460  0x20000004  @hal.engines.cpu.ISR (ram .bss)
-    552  0x100010bc  @uart_tx.image (flash)
+    552  0x100010c0  @uart_tx.image (flash)
       8  0x200005b8  @main.slots (ram .bss)
-      4  0x100012e4  @str.0 (flash)
+      4  0x100012e8  @str.0 (flash)
       1  0x20000000  @exec.event.CURRENT (ram .bss)
       1  0x200005c0  @exec.ready (ram .bss)
   bytes  program

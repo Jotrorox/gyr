@@ -263,7 +263,16 @@ it, 0xD1E stops it, anything else sets `STATUS.badwrite`), `STATUS`
 (`enabled`, `badwrite` w1c, `stable`), `STARTUP` (`delay`, `x4`), `COUNT`
 (counts down at the crystal's rate), `DORMANT` (writing the dormant key
 is an error: dormant is not modelled). `STATUS.stable` sets `delay × 256`
-(× 4 with `x4`) crystal cycles after the enable.
+(× 4 with `x4`) crystal cycles after the enable. With `settle` (µs, the
+RP2350's 3000: the crystal's own start-up, "of the order of a few
+milliseconds", datasheet §8.2.3) an enable whose delay expires sooner is a
+simulator error (`XOSC_CTRL: enabled with STARTUP.delay 0x2f (1002 us),
+shorter than the crystal's start-up …`): `STATUS.stable` is the timer's,
+and a part that proceeds on it may run from a crystal not yet oscillating,
+as a Pico 2 did with the old 1 ms (docs/hw.md §15.4,
+`test/manifest/rp2350/xosc_settle.mt`). The 3 ms is the model's reading of
+"a few", not a measurement: the board showed only that 1 ms is too short
+and 64 ms enough.
 
 **PLL** (`PLL_SYS`, `PLL_USB`; reset bits 12 and 13): `CS` (`refdiv`,
 `bypass`, `lock` ro), `PWR` (`pd`, `dsmpd`, `postdivpd`, `vcopd`; resets to

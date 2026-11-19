@@ -4,5 +4,7 @@
 # each cycles x 10^15 / 150000000 rounded down, as the $comment says (it
 # once said "times are cycles x 0"). GPIO25 toggles every 200 us from
 # about 1.1 ms on.
-until 1800us
+# The times below include the RP2350's 64 ms crystal start-up: 63.168 ms
+# more than the 1 ms they were worked out with (docs/hw.md §15.4).
+until 64968us
 expect GPIO25 toggles 4

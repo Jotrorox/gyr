@@ -2,7 +2,8 @@
 # The self-test hang (docs/hw.md §15; src/main.mt): checks 1 and 2 hold,
 # then main sleeps for ever. The watchdog the second check armed brings
 # it back 8 + 2 s after its start: the reboot into BOOTSEL by the boot
-# vector at 10 s (the start about 1.1 ms after reset: a 5 ms window).
+# vector at 10 s (the start about 64 ms after reset on the RP2350, 1.1 ms on the RP2040:
+# a 70 ms window).
 until 11s
 expect stop bootsel
-expect bootsel after 10000ms before 10005ms
+expect bootsel after 10000ms before 10070ms

@@ -3,5 +3,7 @@
 # TIMER_IRQ_0 over an FP context (the extended frame below main's stack),
 # and the write hook silent (it would stop the run with an error): the
 # run ends asleep, in WFI, at 20 ms.
-until 20ms
+# The times below include the RP2350's 64 ms crystal start-up: 63.168 ms
+# more than the 1 ms they were worked out with (docs/hw.md §15.4).
+until 83168us
 expect stop sleep

@@ -1,17 +1,17 @@
-flash 1012 of 4194304 bytes, ram 144 of 532472 bytes (+8 reserved), stack 44 bytes from 0x20081ff8
+flash 1016 of 4194304 bytes, ram 144 of 532472 bytes (+8 reserved), stack 44 bytes from 0x20081ff8
    size  addr        function
     428  0x100000b0  exec.full.run
-    140  0x1000025c  hal.devices.rp2350.clock_init
+    144  0x1000025c  hal.devices.rp2350.clock_init
     108  0x10000000  (vectors)
-    104  0x10000308  hal.dma.irq.finished
+    104  0x1000030c  hal.dma.irq.finished
      48  0x10000080  __reset
-     44  0x10000370  __trap
-     32  0x100002e8  hal.devices.rp2350.system_reset
+     44  0x10000374  __trap
+     32  0x100002ec  hal.devices.rp2350.system_reset
      20  0x1000006c  __image_def
-      4  0x1000039c  __trap_bounds
-      2  0x100003a0  __bad_interrupt
+      4  0x100003a0  __trap_bounds
+      2  0x100003a4  __bad_interrupt
    size  addr        static
-     80  0x100003a4  (.data image) (flash)
+     80  0x100003a8  (.data image) (flash)
      79  0x20000000  @MSG (ram .data)
      40  0x20000064  @main.slots (ram .bss)
      16  0x20000054  @hal.dma.irq.DONE (ram .bss)

@@ -1,5 +1,5 @@
 stop      until
-time      900001 cycles (6.000 ms), 745405 executed, 0 asleep (0.000 us)
+time      10375200 cycles (69.168 ms), 1440252 executed, 0 asleep (0.000 us)
 boot      the boot ROM's start: the IMAGE_DEF at 0x100000fc, entered through the vector table at 0x10000000
 core 1    held
 stack     core 0: 176 bytes (lowest MSP 0x20081f48)
@@ -9,17 +9,17 @@ timer     TIMER0: 4886 us counted, 18 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
 profile     calls       min       max  function
               25        98       204  0x10000308 exec.full.run_high
-              20        88     34209  0x100003b0 exec.full.run_mid
+              20        88     34219  0x100003b0 exec.full.run_mid
                4        92        92  0x10000568 edge
-               1      9394      9394  0x10000618 hal.devices.rp2350.clock_init
-               2       128       158  0x100006c4 hal.gpio.output
-              25        20       157  0x10000864 exec.full.timer_queue_top
-               3        16        16  0x1000094c hal.gpio.banks_on
-               2        11        11  0x10000970 hal.gpio.function
-              18        26        26  0x10000984 exec.event.remove
-              18        12        12  0x100009e4 exec.event.alarm
-              18        16        16  0x10000a0c hal.timer.tick.alarm
-               2        63        63  0x10000a2c exec.event.ready
+               1    588434    588434  0x10000618 hal.devices.rp2350.clock_init
+               2       128       158  0x100006c8 hal.gpio.output
+              25        20       157  0x10000868 exec.full.timer_queue_top
+               3        16        16  0x10000950 hal.gpio.banks_on
+               2        11        11  0x10000974 hal.gpio.function
+              18        26        26  0x10000988 exec.event.remove
+              18        12        12  0x100009e8 exec.event.alarm
+              18        16        16  0x10000a10 hal.timer.tick.alarm
+               2        63        63  0x10000a30 exec.event.ready
 expect    8 met
 bound     stack 248 bytes (mote stack)
 timing    1 exact as computed, 0 differ; 11 data-dependent within their range, 0 outside

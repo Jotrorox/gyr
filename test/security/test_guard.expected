@@ -1,5 +1,5 @@
-test      test_guard.mt (rp2350, 3 tests, 840 bytes of flash)
-ok        passes        13654 cycles
+test      test_guard.mt (rp2350, 3 tests, 844 bytes of flash)
+ok        passes        708550 cycles
 FAIL      writes_flash  guard trap: data access in 'flash' (row 1) at 0x10000100
 FAIL      overflows     guard trap: stack overflow in 'guard: main stack' (row 0) at 0x2000003f
 result    1 passed, 2 failed

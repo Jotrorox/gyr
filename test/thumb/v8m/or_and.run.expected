@@ -1,5 +1,5 @@
 stop      break at 0x10000140 (core 0)
-time      213761 cycles (1.425 ms), 56691 executed, 0 asleep (0.000 us)
+time      9689609 cycles (64.597 ms), 751635 executed, 0 asleep (0.000 us)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000110, entered through the vector table at 0x10000000
 core 1    held
 stack     core 0: 32 bytes (lowest MSP 0x20081fd8)

@@ -269,6 +269,17 @@ mote puts right after the vector table and enters the image through it
 (docs/thumb.md §2.1). An RP2040 image copied to it is refused, naming
 both parts.
 
+**The crystal needs 64 ms to start.** With the pico-sdk's old 1 ms
+(`XOSC_STARTUP.delay` 0x2f) the startup's `clock_init` hung about half
+the time on this Pico 2, somewhere around PLL_SYS's bring-up and the
+switch of clk_sys (from SRAM too: not the flash, not an interrupt); the
+image had booted, so nothing showed but a dark LED (the RISC-V blink
+never blinked; the Arm images passed by luck of timing). 0xbc0 (× 64)
+passed 6 times in 6 and 0x3fff 10 in 10, and the manifest now waits 64 ms
+(docs/hw.md §15.4), so every program starts about 64 ms after reset. A
+board that hangs at random before main, with the LED dark and no fault,
+is the sign of a crystal that has not started yet.
+
 | program | proves | needs |
 |---|---|---|
 | `blink/` | blink lands on a real Pico 2 by copy (Phase 2 task 27): the LED on 500 ms, off 500 ms | the Pico 2, a USB cable |

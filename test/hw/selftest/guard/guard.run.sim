@@ -1,10 +1,11 @@
 # mote: sim src/main.mt
 # The self-test guard (docs/hw.md §15; its checks: src/main.mt): core 0's stack guard.
 # The first boot overflows core 0's stack into its guard, which traps and
-# resets the part about 1.5 ms after reset (clock_init, then the dive); the
-# second boot finds the trap and reboots into BOOTSEL 2 s after its own
-# start, about 1.1 ms after that reset: the window is 5 ms wide. The RP2350
-# only (tests.txt).
+# resets the part about 65 ms after reset (clock_init with the crystal's
+# 64 ms start-up, docs/hw.md §15.4, then the dive); the second boot finds
+# the trap and reboots into BOOTSEL 2 s after its own start, another 64 ms
+# after that reset: two start-ups, so the window is 140 ms wide. The
+# RP2350 only (tests.txt).
 until 3s
 expect stop bootsel
-expect bootsel after 2000ms before 2005ms
+expect bootsel after 2000ms before 2140ms

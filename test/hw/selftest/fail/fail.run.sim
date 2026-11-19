@@ -1,20 +1,14 @@
 # mote: sim src/main.mt
 # The self-test that fails (docs/hw.md §15): check 3 fails, so GPIO25
-# blinks 3: on at the start (1.1 ms: clock_init), off 150 ms later, on
-# again 300 ms after that, three times, then 1.5 s dark: the fourth on at
-# 1.1 + 3 × 450 + 1500 = 2851.1 ms. Each wait is a TIMER alarm (a
-# microsecond more than asked, ticks_of), so the windows are 1 ms wide.
-# Rounds of 2.85 s go on until the next would end after 20 + 3 s from the
-# start; it then waits for that time, dark, and reboots into BOOTSEL
-# itself: 23 s after the start, a 5 ms window.
+# blinks 3 (on 150 ms, off 300 ms, three times, then 1.5 s dark: rounds of
+# 2.85 s from the start), until the next round would end after 20 + 3 s
+# from the start; it then waits for that time, dark, and reboots into
+# BOOTSEL itself: 23 s after the start, which is about 64 ms after reset on
+# the RP2350 (the crystal's start-up, docs/hw.md §15.4) and 1.1 ms on the
+# RP2040, so the window is 70 ms wide. Eight whole rounds fit in 22.8 s,
+# six edges each: 48 toggles (the blinks' own times, relative to the
+# start, are not stated here, since the start differs by part).
 until 24s
-expect GPIO25 high at 2ms
-expect GPIO25 low at 152ms
-expect GPIO25 high at 452ms
-expect GPIO25 low at 602ms
-expect GPIO25 high at 902ms
-expect GPIO25 low at 1052ms
-expect GPIO25 low at 2850ms
-expect GPIO25 high at 2852ms
+expect GPIO25 toggles 48
 expect stop bootsel
-expect bootsel after 23000ms before 23005ms
+expect bootsel after 23000ms before 23070ms

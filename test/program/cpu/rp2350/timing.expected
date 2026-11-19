@@ -3,11 +3,11 @@ code in SRAM (#[ram]) takes these cycles; from XIP flash each 8-byte line it rea
      best   worst  function
         -       -  __reset              does not return
         -       -  main                 does not return
-       84       -  hal.devices.rp2350.clock_init unbounded: the loop at 0x100004be (bb1) has no constant trip count
+       84       -  hal.devices.rp2350.clock_init unbounded: the loop at 0x100004c0 (bb1) has no constant trip count
         -       -  hal.devices.rp2350.system_reset does not return
        92       -  hal.engines.cpu.push_block<0, 0, 0>[flash] unbounded: calls hal.engines.cpu.kick<0>[flash], which is unbounded
-       18       -  hal.engines.cpu.kick<0>[flash] unbounded: the loop at 0x100005be (bb1) has no constant trip count
-       38     472  __ovf_umul32         bounded (XIP miss cost 432: 9 lines)
+       18       -  hal.engines.cpu.kick<0>[flash] unbounded: the loop at 0x100005c2 (bb1) has no constant trip count
+       38     424  __ovf_umul32         bounded (XIP miss cost 384: 8 lines)
         -       -  __trap               does not return
         -       -  __trap_overflow      does not return
         -       -  __trap_shift         does not return

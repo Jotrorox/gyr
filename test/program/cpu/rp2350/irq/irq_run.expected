@@ -1,22 +1,22 @@
-flash 2248 of 4194304 bytes, ram 1256 of 532472 bytes (+8 reserved), stack 44 bytes from 0x20081ff8
+flash 2252 of 4194304 bytes, ram 1256 of 532472 bytes (+8 reserved), stack 44 bytes from 0x20081ff8
    size  addr        function
    1160  0x10000040  main
-    152  0x10000574  hal.engines.cpu.kick<0>[flash]
-    140  0x100004c8  hal.devices.rp2350.clock_init
-     44  0x1000061c  __trap
-     44  0x10000674  __umull
-     34  0x10000650  __shl64
-     32  0x10000554  hal.devices.rp2350.system_reset
+    152  0x10000578  hal.engines.cpu.kick<0>[flash]
+    144  0x100004c8  hal.devices.rp2350.clock_init
+     44  0x10000620  __trap
+     44  0x10000678  __umull
+     34  0x10000654  __shl64
+     32  0x10000558  hal.devices.rp2350.system_reset
      28  0x10000024  __reset
      20  0x10000010  __image_def
      16  0x10000000  (vectors)
-     16  0x1000060c  __ovf_umul32
-      4  0x10000648  __trap_overflow
-      4  0x1000064c  __trap_shift
-      2  0x10000672  __bad_interrupt
+     16  0x10000610  __ovf_umul32
+      4  0x1000064c  __trap_overflow
+      4  0x10000650  __trap_shift
+      2  0x10000676  __bad_interrupt
    size  addr        static
    1024  0x20000000  @hal.engines.cpu.CODE (ram .bss)
-    552  0x100006a0  @pulse.image (flash)
+    552  0x100006a4  @pulse.image (flash)
     232  0x20000400  @hal.engines.cpu.STATE (ram .bss)
   bytes  program
     186  pulse: cpu slot 0

@@ -3,7 +3,7 @@ code in SRAM (#[ram]) takes these cycles; from XIP flash each 8-byte line it rea
      best   worst  function
         -       -  __reset              does not return
       299    1172  main                 bounded (XIP miss cost 864: 18 lines)
-      124       -  hal.devices.rp2350.clock_init unbounded: the loop at 0x100001d8 (bb1) has no constant trip count
+      124       -  hal.devices.rp2350.clock_init unbounded: the loop at 0x100001da (bb1) has no constant trip count
         -       -  hal.devices.rp2350.system_reset does not return
       148     148  checksum             exact
        11      20  share                data-dependent

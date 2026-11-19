@@ -83,8 +83,13 @@ expect 1 "echo_host vcd: a file that is no VCD" "$host" vcd "$script"
 # 2. The simulator's runs, on both parts.
 for part in rp2040 rp2350; do
 	log=test/hw/$part/echo.sim.log
+	# the RP2350 starts main 63168 us later (its crystal's start-up,
+	# docs/hw.md §15.4): the sequence that much later
+	late=0
+	[ "$part" != rp2350 ] || late=63168
+	sh test/sim_shift.sh "$late" <"$script" >"$tmp/$part.script"
 	expect 0 "echo ($part): the sequence in the simulator" "$mote" sim test/hw/echo --target "$part" \
-		--script "$script" --vcd "$tmp/$part.vcd"
+		--script "$tmp/$part.script" --vcd "$tmp/$part.vcd"
 	has "rx 1369 bytes" "echo ($part): UART0 received all 1369 bytes"
 	expect 0 "echo ($part): the VCD as a log" "$host" vcd -L "$log" -o "$tmp/$part.log" "$tmp/$part.vcd"
 	same "$tmp/$part.log" "$log" "echo ($part): the log equals $log"

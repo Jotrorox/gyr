@@ -18,11 +18,13 @@
 # --dry-run does it without a board, as the suite does (test/hw/pico.sh
 # --dry-run, run by test/hw_pico.sh): the copy goes to a fake BOOTSEL drive
 # (MOTE_DRIVE, made here unless pico.sh made it), the frame log comes from
-# the simulator (mote sim --log, -T simulated seconds, 0.2 by default),
+# the simulator (mote sim --log, -T simulated seconds, 0.3 by default: the
+# RP2350 starts 64 ms after reset, its crystal's start-up, docs/hw.md §15.4),
 # checked with -m of 0.15 s (600 from -T 600 on), and nothing is written
 # under test/hw but a -l LOG given. The simulator's ten minutes,
-# test/hw/rp2350/ws2812.sim.log, are
-#     sh test/hw/ws2812.sh --dry-run -T 600 -l test/hw/rp2350/ws2812.sim.log
+# test/hw/rp2350/ws2812.sim.log, are (601 s: ten minutes of frames after
+# the RP2350's 64 ms start-up)
+#     sh test/hw/ws2812.sh --dry-run -T 601 -l test/hw/rp2350/ws2812.sim.log
 # (docs/hw.md §14.4: hours of the simulator, not in the suite).
 #
 # usage: test/hw/ws2812.sh [--dry-run] [-P PART] [-p PORT] [-l LOG] [-T SECONDS] [-d] [-n]
@@ -69,7 +71,7 @@ boot=
 trap '[ -n "$boot" ] && kill "$boot" 2>/dev/null; rm -rf "$tmp"' EXIT
 if [ "$dry" -eq 1 ]; then
 	[ -n "$log" ] || log=$tmp/ws2812.log
-	[ -n "$secs" ] || secs=0.2
+	[ -n "$secs" ] || secs=0.3
 	if [ -z "${MOTE_DRIVE:-}" ] || [ ! -d "$MOTE_DRIVE" ]; then
 		# the boot ROM's drive, taken away once a whole UF2 file is on it
 		export MOTE_DRIVE="$tmp/drive" MOTE_UF2_TIMEOUT_MS=10000

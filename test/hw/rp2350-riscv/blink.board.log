@@ -1,0 +1,5 @@
+# test/hw/rp2350-riscv/blink.sh, 2026-11-19T10:59:26Z, mote 0.0.0 (be017e28b544-dirty)
+flash 304 of 4194304 bytes, ram 0 of 532480 bytes, stack 0 bytes from 0x20082000
+uf2 blink.uf2: 2 blocks of 256 bytes, family 0xe48bff5a (rp2350-riscv)
+  0x10000000..0x10000200  blocks 0..1  crc32 0x63c6b1cf
+observed: the LED on GPIO25 blinks, 500 ms on, 500 ms off (the Hazard3 cores)

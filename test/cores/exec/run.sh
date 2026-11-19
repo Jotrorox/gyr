@@ -57,9 +57,16 @@ lock() {
 }
 
 # run PART PROG SCRIPT [FLAGS]: the simulator, every expectation met
+# (on the RP2350 SCRIPT's times moved 63.168 ms later: it starts main that
+# much later, its crystal's start-up, docs/hw.md §15.4)
 run() {
 	part=$1 prog=$2 script=$3
 	shift 3
+	if [ "$part" = rp2350 ]; then
+		case $script in /*) ;; *) script=$dir/$script ;; esac
+		sh "$root/test/sim_shift.sh" 63168 <"$script" >"$tmp/late.sim"
+		script=$tmp/late.sim
+	fi
 	if (cd "$dir" && "$mote" sim "$prog" "$script" --target "$part" "$@") >"$tmp/run.out" 2>&1 &&
 	   grep -q '^expect    [0-9]* met$' "$tmp/run.out"; then
 		return 0
@@ -145,9 +152,13 @@ for part in $TARGETS; do
 		awk -v a="$a" -v b="$b" -v part="$part" -f /dev/stdin "$tmp/run.out" <<'AWK' || fail=1
 $1 == "time" { total = $2 }
 $1 == "core" && $2 == "1" { asleep1 = $5 }
+$1 == "sio" && $2 == "core" && $4 == "launched" { launch = $6 }
 END {
+	# of the time after core 1's launch: it is held in the boot ROM
+	# before (64 ms on the RP2350, its crystal's start-up, docs/hw.md §15.4)
+	total -= launch
 	split(a, x, " "); split(b, y, " ")
-	printf "cores:exec: %s two_async: core 1 asleep %.1f %%; flash %d bytes against two_cores' %d: an executor on core 1 costs %d bytes of flash and %d of RAM\n", part, 100 * asleep1 / total, x[1], y[1], x[1] - y[1], x[2] - y[2]
+	printf "cores:exec: %s two_async: core 1 asleep %.1f %% after its launch; flash %d bytes against two_cores' %d: an executor on core 1 costs %d bytes of flash and %d of RAM\n", part, 100 * asleep1 / total, x[1], y[1], x[1] - y[1], x[2] - y[2]
 	exit asleep1 / total < 0.9
 }
 AWK

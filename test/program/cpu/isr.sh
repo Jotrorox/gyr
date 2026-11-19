@@ -34,6 +34,10 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/cpuisr.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 status=0
 text='Mote at 9600 baud\n'
+# how much later main starts than the scripts assume, in µs: the RP2350's
+# crystal's start-up (docs/hw.md §15.4); its scripts are moved that much
+late=0
+[ "$part" != rp2350 ] || late=63168
 
 # sim PROG SCRIPT OUT [ARGS...]: mote sim in dir (or D=edir); its report into OUT.
 sim() {
@@ -59,15 +63,16 @@ edges() {
 }
 
 # The transmitter.
-printf 'until 30ms\nuart %s 9600\nexpect uart %s "%s"\n' "$tx" "$tx" "$text" >"$tmp/tx.sim"
+printf 'until 30ms\nuart %s 9600\nexpect uart %s "%s"\n' "$tx" "$tx" "$text" |
+	sh "$root/test/sim_shift.sh" "$late" >"$tmp/tx.sim"
 sim uart_tx.mt "$tmp/tx.sim" "$tmp/tx.txt" --vcd "$tmp/tx.vcd" || exit 1
 edges "$tmp/tx.vcd" "$tx" >"$tmp/tx.edges"
 edges "$tmp/tx.vcd" "$led" >"$tmp/led.edges"
 # frames: a falling edge 1.5 ms on or later, while idle, starts one; every
 # edge of it must be a whole number of bits from its start
-awk -v tol="$tol" -v name="$part" '
+awk -v tol="$tol" -v name="$part" -v late="$late" '
 	BEGIN { bit = 1e9 / 9600 }
-	$1 < 1500000 { prev = $2; next }
+	$1 < 1500000 + late * 1000 { prev = $2; next }
 	{
 		t = $1
 		if (!inframe) {
@@ -132,7 +137,7 @@ prof=", the profile as mote timing"
 
 # The echo: a receiver and a transmitter in isr mode at once.
 printf 'until 40ms\nat 0us: %s high\nat 2ms: uart %s %s "Hi!\\n"\nuart %s %s\nexpect uart %s "Hi!\\n"\n' \
-	"$rx" "$rx" "$ebaud" "$tx" "$ebaud" "$tx" >"$tmp/echo.sim"
+	"$rx" "$rx" "$ebaud" "$tx" "$ebaud" "$tx" | sh "$root/test/sim_shift.sh" "$late" >"$tmp/echo.sim"
 if D=$edir sim echo.mt "$tmp/echo.sim" "$tmp/echo.txt"; then
 	printf 'echo: "Hi!\\n" at %s baud from %s back on %s, both programs in isr mode\n' "$ebaud" "$rx" "$tx"
 else

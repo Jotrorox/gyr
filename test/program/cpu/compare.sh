@@ -26,10 +26,30 @@ trap 'rm -rf "$tmp"' EXIT
 status=0
 
 # run DIR PROG OUT [ARGS...]: mote sim PROG in DIR, its VCD into OUT.
+# A run on the RP2350 (its directory's project, or --target rp2350) gets
+# 64 ms more: main starts that much later there (the crystal's start-up,
+# docs/hw.md §15.4), and the comparisons are of each run's own edges.
 run() {
 	d=$1 p=$2 o=$3
 	shift 3
-	(cd "$d" && "$mote" sim "$p" --std "$root/std" --until 3ms --vcd "$o" "$@") >"$tmp/out.txt" 2>&1 || {
+	u=3
+	case "$d $*" in *rp2350*) late=64 ;; *) late=0 ;; esac
+	grep -q '^device = "rp2350"' "$d/mote.toml" 2>/dev/null && late=64
+	n=$#
+	i=0
+	while [ "$i" -lt "$n" ]; do
+		a=$1
+		shift
+		i=$((i + 1))
+		if [ "$a" = --until ] && [ "$i" -lt "$n" ]; then
+			u=${1%ms}
+			shift
+			i=$((i + 1))
+			continue
+		fi
+		set -- "$@" "$a"
+	done
+	(cd "$d" && "$mote" sim "$p" --std "$root/std" --until "$((u + late))ms" --vcd "$o" "$@") >"$tmp/out.txt" 2>&1 || {
 		echo "compare.sh: $p: mote sim failed:"
 		cat "$tmp/out.txt"
 		return 1

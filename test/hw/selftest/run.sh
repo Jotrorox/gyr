@@ -44,7 +44,10 @@ grep -v '^#' "$dir/tests.txt" | while read -r name at parts; do
 	f*) ms=$(((20 + ${at#f}) * 1000)) ;;
 	*) ms=$((at * 1000)) ;;
 	esac
-	grep -q "^expect bootsel after ${ms}ms before $((ms + 5))ms$" "$sim" ||
+	# the window: from the table's time, at most 140 ms wide (the RP2350's
+	# start is 64 ms after reset, the crystal's start-up; guard starts twice)
+	w=$(sed -n "s/^expect bootsel after ${ms}ms before \([0-9]*\)ms$/\1/p" "$sim")
+	[ -n "$w" ] && [ "$w" -gt "$ms" ] && [ "$w" -le $((ms + 140)) ] ||
 		no "$name.run.sim does not expect the reboot at $ms ms ($at, tests.txt)"
 	case " $parts " in *" rp2040 "*) ;; *) continue ;; esac
 	if ! (cd "$dir/$name" && "$mote" sim src/main.mt "$name.run.sim" --target rp2040) >"$tmp/out" 2>&1; then

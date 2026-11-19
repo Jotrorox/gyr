@@ -1,8 +1,8 @@
-flash 520 of 4194304 bytes, ram 112 of 532472 bytes (+8 reserved), stack 44 bytes from 0x20081ff8
-ramtext 80 bytes of code in SRAM at 0x20000020, in both figures: its image in flash at 0x100001b8
+flash 524 of 4194304 bytes, ram 112 of 532472 bytes (+8 reserved), stack 44 bytes from 0x20081ff8
+ramtext 80 bytes of code in SRAM at 0x20000020, in both figures: its image in flash at 0x100001bc
 elf32 arm executable, entry 0x10000059, flags 0x05000200
 sections:
-   1 .text            progbits   ax  0x10000000    416
+   1 .text            progbits   ax  0x10000000    420
    2 .data            progbits   aw  0x20000000     24
    3 .ramtext         progbits   ax  0x20000020     80
    4 .bss             nobits     aw  0x20000018      8
@@ -19,18 +19,18 @@ sections:
   15 .strtab          strtab         0x00000000    166
   16 .shstrtab        strtab         0x00000000    178
 segments:
-  load vma 0x10000000 lma 0x10000000 file 416 mem 416 r-x
-  load vma 0x20000000 lma 0x100001a0 file 24 mem 24 rw-
-  load vma 0x20000020 lma 0x100001b8 file 80 mem 80 r-x
+  load vma 0x10000000 lma 0x10000000 file 420 mem 420 r-x
+  load vma 0x20000000 lma 0x100001a4 file 24 mem 24 rw-
+  load vma 0x20000020 lma 0x100001bc file 80 mem 80 r-x
   load vma 0x20000018 lma 0x20000018 file 0 mem 8 rw-
 symbols:
   0x10000000     88 object global __vectors
   0x10000059     60 func   global __reset
   0x10000095     48 func   global main
-  0x100000c5    140 func   global hal.devices.rp2350.clock_init
-  0x10000151     32 func   global hal.devices.rp2350.system_reset
-  0x10000171     44 func   global __trap
-  0x1000019d      2 func   global __bad_interrupt
+  0x100000c5    144 func   global hal.devices.rp2350.clock_init
+  0x10000155     32 func   global hal.devices.rp2350.system_reset
+  0x10000175     44 func   global __trap
+  0x100001a1      2 func   global __bad_interrupt
   0x20000000     24 object global seeds
   0x20000018      4 object global out
   0x2000001c      4 object global ticks
@@ -38,7 +38,7 @@ symbols:
   0x20000039     44 func   global tick_twice
   0x20000065     12 func   global __trap_bounds_ram
   mapping: $d 0x10000000, $t 0x10000058, $d 0x10000080, $t 0x10000094, $d 0x100000ba, $t 0x100000c4,
-  $d 0x10000144, $t 0x10000150, $d 0x10000168, $t 0x10000170, $d 0x10000194, $t 0x1000019c,
+  $d 0x10000146, $t 0x10000154, $d 0x1000016c, $t 0x10000174, $d 0x10000198, $t 0x100001a0,
   $t 0x20000020, $d 0x20000032, $t 0x20000038, $t 0x20000064, $d 0x2000006a
 attributes: aeabi, length 33, file tag 1 length 23: 5="8-M.MAIN" 6=17 7=77 8=0 9=3
 units:
@@ -48,11 +48,11 @@ units:
     fn alarm 0x20000020..0x20000038 decl 1:18:4
     fn tick_twice 0x20000038..0x20000064 decl 1:23:4
   ../../std/hal/devices/rp2350/manifest.mt (dir ., producer mote, language 0x000c)
-    ranges 0x100000c4..0x10000150
-    fn hal.devices.rp2350.clock_init 0x100000c4..0x10000150 decl 1:186:8
+    ranges 0x100000c4..0x10000154
+    fn hal.devices.rp2350.clock_init 0x100000c4..0x10000154 decl 1:200:8
   ../../std/hal/devices/rp2350/core.mt (dir ., producer mote, language 0x000c)
-    ranges 0x10000150..0x10000170
-    fn hal.devices.rp2350.system_reset 0x10000150..0x10000170 decl 1:342:8
+    ranges 0x10000154..0x10000174
+    fn hal.devices.rp2350.system_reset 0x10000154..0x10000174 decl 1:342:8
 lines:
   unit dump_ram_rp2350.mt
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
@@ -86,53 +86,53 @@ lines:
     dir 1 ../../std/hal/devices/rp2350
     file 0 manifest.mt (dir 1)
     file 1 manifest.mt (dir 1)
-    0x100000c4 manifest.mt:187:5 prologue_end
-    0x100000ca manifest.mt:188:5
-    0x100000ce manifest.mt:189:11
-    0x100000d4 manifest.mt:190:5
-    0x100000da manifest.mt:191:11
-    0x100000e0 manifest.mt:192:5
-    0x100000e4 manifest.mt:193:11
-    0x100000ea manifest.mt:194:5
-    0x100000f4 manifest.mt:195:5
-    0x100000fa manifest.mt:196:11
-    0x10000104 manifest.mt:197:5
-    0x1000010c manifest.mt:198:5
-    0x10000110 manifest.mt:199:5
-    0x10000114 manifest.mt:200:11
-    0x1000011a manifest.mt:201:5
-    0x10000120 manifest.mt:202:5
-    0x10000124 manifest.mt:203:5
-    0x10000128 manifest.mt:204:11
-    0x1000012e manifest.mt:205:5
-    0x10000134 manifest.mt:206:5
-    0x1000013c manifest.mt:207:5
-    0x1000013e manifest.mt:208:5
-    0x10000140 manifest.mt:209:5
-    0x10000142 manifest.mt:186:21
-    0x10000144 end
+    0x100000c4 manifest.mt:201:5 prologue_end
+    0x100000cc manifest.mt:202:5
+    0x100000d0 manifest.mt:203:11
+    0x100000d6 manifest.mt:204:5
+    0x100000dc manifest.mt:205:11
+    0x100000e2 manifest.mt:206:5
+    0x100000e6 manifest.mt:207:11
+    0x100000ec manifest.mt:208:5
+    0x100000f6 manifest.mt:209:5
+    0x100000fc manifest.mt:210:11
+    0x10000106 manifest.mt:211:5
+    0x1000010e manifest.mt:212:5
+    0x10000112 manifest.mt:213:5
+    0x10000116 manifest.mt:214:11
+    0x1000011c manifest.mt:215:5
+    0x10000122 manifest.mt:216:5
+    0x10000126 manifest.mt:217:5
+    0x1000012a manifest.mt:218:11
+    0x10000130 manifest.mt:219:5
+    0x10000136 manifest.mt:220:5
+    0x1000013e manifest.mt:221:5
+    0x10000140 manifest.mt:222:5
+    0x10000142 manifest.mt:223:5
+    0x10000144 manifest.mt:200:21
+    0x10000146 end
   unit ../../std/hal/devices/rp2350/core.mt
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
     dir 0 .
     dir 1 ../../std/hal/devices/rp2350
     file 0 core.mt (dir 1)
     file 1 core.mt (dir 1)
-    0x10000150 core.mt:343:5 prologue_end
-    0x10000156 core.mt:344:5
-    0x10000158 core.mt:345:5
-    0x10000160 core.mt:346:5
-    0x10000166 core.mt:347:5
-    0x10000168 end
+    0x10000154 core.mt:343:5 prologue_end
+    0x1000015a core.mt:344:5
+    0x1000015c core.mt:345:5
+    0x10000164 core.mt:346:5
+    0x1000016a core.mt:347:5
+    0x1000016c end
 frames:
   cie @0: version 4, augmentation "", address size 4, code 2, data -4, return r14: cfa r13+0
   fde 0x10000058..0x10000094 (cie @0): undefined r14
   fde 0x10000094..0x100000c4 (cie @0): undefined r14 @0x100000a4 cfa 4 @0x100000aa cfa 0
   fde 0x20000020..0x20000038 (cie @0):
-  fde 0x100000c4..0x10000150 (cie @0):
-  fde 0x10000150..0x10000170 (cie @0):
+  fde 0x100000c4..0x10000154 (cie @0):
+  fde 0x10000154..0x10000174 (cie @0):
   fde 0x20000038..0x20000064 (cie @0): @0x2000003a cfa 4 r4@cfa-4 @0x20000062 cfa 0 restore r4
-  fde 0x10000170..0x1000019c (cie @0):
+  fde 0x10000174..0x100001a0 (cie @0):
   fde 0x20000064..0x20000070 (cie @0):
-  fde 0x1000019c..0x1000019e (cie @0):
+  fde 0x100001a0..0x100001a2 (cie @0):
 check: ok, 3 units, 5 functions, 50 rows
 --- exit 0

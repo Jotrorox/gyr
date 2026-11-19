@@ -1,15 +1,15 @@
-flash 648 of 4194304 bytes, ram 0 of 532480 bytes, stack 0 bytes from 0x20082000
+flash 652 of 4194304 bytes, ram 0 of 532480 bytes, stack 0 bytes from 0x20082000
    size  addr        function
     280  0x10000028  main
-    140  0x10000140  hal.devices.rp2350.clock_init
-     32  0x100001cc  hal.devices.rp2350.system_reset
-     24  0x100001ec  hal.engines.pio.push_block<0, 0, 0>[flash]
+    144  0x10000140  hal.devices.rp2350.clock_init
+     32  0x100001d0  hal.devices.rp2350.system_reset
+     24  0x100001f0  hal.engines.pio.push_block<0, 0, 0>[flash]
      20  0x10000010  __image_def
      16  0x10000000  (vectors)
       4  0x10000024  __reset
-      2  0x10000204  __bad_interrupt
+      2  0x10000208  __bad_interrupt
    size  addr        static
-    128  0x10000208  @nibbles.image (flash)
+    128  0x1000020c  @nibbles.image (flash)
   slots  program
       1  nibbles: pio block 0, machine 0, slots 0..0
 --- exit 0

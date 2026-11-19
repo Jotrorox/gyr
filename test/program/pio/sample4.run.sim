@@ -1,31 +1,33 @@
 # mote: sim sample4.mt --target rp2350
 # The nibbles a, 5, 3, c clocked in on GPIO3..GPIO6, GPIO2 rising 3 us after each:
 # the bytes 0xa5 and 0x3c, which main shows on GPIO10 and GPIO11.
-at 0us: GPIO2 low
-at 1600us: GPIO3 low
-at 1600us: GPIO4 high
-at 1600us: GPIO5 low
-at 1600us: GPIO6 high
-at 1603us: GPIO2 high
-at 1606us: GPIO2 low
-at 1640us: GPIO3 high
-at 1640us: GPIO4 low
-at 1640us: GPIO5 high
-at 1640us: GPIO6 low
-at 1643us: GPIO2 high
-at 1646us: GPIO2 low
-at 1680us: GPIO3 high
-at 1680us: GPIO4 high
-at 1680us: GPIO5 low
-at 1680us: GPIO6 low
-at 1683us: GPIO2 high
-at 1686us: GPIO2 low
-at 1720us: GPIO3 low
-at 1720us: GPIO4 low
-at 1720us: GPIO5 high
-at 1720us: GPIO6 high
-at 1723us: GPIO2 high
-at 1726us: GPIO2 low
-until 1860us
-expect GPIO10 high at 1860us
-expect GPIO11 high at 1860us
+# The times below include the RP2350's 64 ms crystal start-up: 63.168 ms
+# more than the 1 ms they were worked out with (docs/hw.md §15.4).
+at 63168us: GPIO2 low
+at 64768us: GPIO3 low
+at 64768us: GPIO4 high
+at 64768us: GPIO5 low
+at 64768us: GPIO6 high
+at 64771us: GPIO2 high
+at 64774us: GPIO2 low
+at 64808us: GPIO3 high
+at 64808us: GPIO4 low
+at 64808us: GPIO5 high
+at 64808us: GPIO6 low
+at 64811us: GPIO2 high
+at 64814us: GPIO2 low
+at 64848us: GPIO3 high
+at 64848us: GPIO4 high
+at 64848us: GPIO5 low
+at 64848us: GPIO6 low
+at 64851us: GPIO2 high
+at 64854us: GPIO2 low
+at 64888us: GPIO3 low
+at 64888us: GPIO4 low
+at 64888us: GPIO5 high
+at 64888us: GPIO6 high
+at 64891us: GPIO2 high
+at 64894us: GPIO2 low
+until 65028us
+expect GPIO10 high at 65028us
+expect GPIO11 high at 65028us

@@ -1,6 +1,6 @@
-test      roundtrip.mt (rp2350, 3 tests, 1358 bytes of flash)
-ok        crc        14719 cycles
-ok        callbacks  15122 cycles
-ok        structs    15805 cycles
+test      roundtrip.mt (rp2350, 3 tests, 1362 bytes of flash)
+ok        crc        709471 cycles
+ok        callbacks  709826 cycles
+ok        structs    710701 cycles
 result    3 passed, 0 failed
 --- exit 0

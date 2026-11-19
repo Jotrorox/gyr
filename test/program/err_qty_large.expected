@@ -1,6 +1,0 @@
---- stderr
-err_qty_large.mt:5:10: error: this quantity is not a whole number of its base unit, or too large
-   5 |     wait 9223372039.s() // error@+0: this quantity is not a whole number of its base unit, or too large
-     |          ^~~~~~~~~~~~~~
-1 error generated.
---- exit 1

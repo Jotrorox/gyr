@@ -217,7 +217,9 @@ grep -q "^boot      the boot ROM's start: the second stage's CRC-32" "$tmp/out" 
 	{ no "ram.uf2 did not boot into its handler in SRAM:"; cat "$tmp/out"; }
 (cd "$tmp" && "$mote" build "$root/test/thumb/ram/budget_rp2350.mt" --target rp2350 -o ram2.uf2 \
 	>/dev/null 2>&1) || no "no ram2.uf2"
-"$mote" sim --until 3ms "$tmp/ram2.uf2" >"$tmp/out" 2>&1
+# (67 ms: the RP2350 starts main some 64 ms after reset, its crystal's
+# start-up, docs/hw.md §15.4)
+"$mote" sim --until 67ms "$tmp/ram2.uf2" >"$tmp/out" 2>&1
 grep -q "^boot      the boot ROM's start: the IMAGE_DEF" "$tmp/out" &&
 	grep -q "^exception core 0: [1-9][0-9]* taken" "$tmp/out" ||
 	{ no "ram2.uf2 did not boot into its handler in SRAM:"; cat "$tmp/out"; }

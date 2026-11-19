@@ -205,7 +205,9 @@ for part in rp2040 rp2350; do
 	for l in "$TWO0 0" "$TWO1 1"; do
 		set -- $l
 		a=$("$mote" debug --dump "$tmp/two-$part.elf" --line "$1" | sed -n '1s/^[^ ]* \(0x[0-9a-f]*\) in .*/\1/p')
-		serve $part "$tmp/two-$part.hex" 40ms
+		# 40 ms of the RP2040, 104 ms of the RP2350 (it starts main 64 ms
+		# later, its crystal's start-up, docs/hw.md §15.4)
+		serve $part "$tmp/two-$part.hex" "$([ $part = rp2350 ] && echo 104ms || echo 40ms)"
 		[ -n "$port" ] && [ -n "$a" ] || { say "$part: no server or no address for $1"; fail=1; finish; continue; }
 		if bounded 60 "$out/test_rsp" "$port" "$a" $(($2 + 1)) >"$tmp/rsp.out" 2>&1; then
 			say "$part: two cores: test_rsp stopped both cores at core $2's $1 ($a), thread $(($2 + 1))"

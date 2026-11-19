@@ -63,6 +63,14 @@ same() {
 	fi
 }
 
+# SCRIPT moved 63.168 ms later into $tmp: the RP2350 starts main that much
+# later than the scripts assume (its crystal's 64 ms start-up, docs/hw.md
+# §15.4; test/sim_shift.sh)
+late() {
+	sh "$root/test/sim_shift.sh" 63168 <"$1" >"$tmp/late.${1##*/}"
+	echo "$tmp/late.${1##*/}"
+}
+
 # 1. test/rp2040's programs on the Hazard3 cores.
 n=0 nfail=0
 cd "$root/test/rp2040" || exit 2
@@ -70,14 +78,14 @@ for s in *.run.sim; do
 	p=${s%.run.sim}
 	[ "$p" = hook ] && continue
 	n=$((n + 1))
-	"$mote" sim "$p.mt" "$s" --target "$part" >"$tmp/out" 2>&1
+	"$mote" sim "$p.mt" "$(late "$s")" --target "$part" >"$tmp/out" 2>&1
 	rc=$?
 	if [ "$rc" -ne 0 ] || ! grep -q '^expect .* met$' "$tmp/out"; then
 		bad "$p.mt with $s on the $part (exit $rc)"
 		nfail=$((nfail + 1))
 	fi
 done
-[ "$nfail" -eq 0 ] && ok "test/rp2040's $n programs run on the $part with their scripts, expectations unchanged"
+[ "$nfail" -eq 0 ] && ok "test/rp2040's $n programs run on the $part with their scripts, expectations unchanged but 63.168 ms later"
 rm -f "$tmp/out"
 
 # size NAME PROG PART [ARGS]: PROG's flash for PART, appended to sizes.new
@@ -114,7 +122,9 @@ done
 
 # 3. The Phase 2 gate on the Hazard3 cores.
 ex=$root/std/drivers/ws2812/examples/two_cores.mt
-printf 'until 70ms\nat 20ms: uart GPIO1 115200 "Mote\\n"\nuart GPIO0 115200\nws2812 GPIO16\nexpect uart GPIO0 "Mote\\n"\nexpect ws2812 GPIO16 timing\nexpect ws2812 GPIO16 frame 0 "ff0000 cf3000 9f6000 6f9000 3fc000 0ff000 00de21 00ae51 007e81 004eb1 001ee1 1200ed 4200bd 72008d a2005d d2002d"\n' >"$tmp/gate.sim"
+printf 'until 70ms\nat 20ms: uart GPIO1 115200 "Mote\\n"\nuart GPIO0 115200\nws2812 GPIO16\nexpect uart GPIO0 "Mote\\n"\nexpect ws2812 GPIO16 timing\nexpect ws2812 GPIO16 frame 0 "ff0000 cf3000 9f6000 6f9000 3fc000 0ff000 00de21 00ae51 007e81 004eb1 001ee1 1200ed 4200bd 72008d a2005d d2002d"\n' >"$tmp/gate0.sim"
+late "$tmp/gate0.sim" >/dev/null
+cp "$tmp/late.gate0.sim" "$tmp/gate.sim"
 if (cd "$tmp" && "$mote" build "$ex" --target "$part" -o "$tmp/gate.uf2") >"$tmp/build.txt" 2>&1 &&
 	"$mote" flash --dry-run "$tmp/gate.uf2" --target "$part" --drive "$root/test/flash/rp2350drive" >"$tmp/flash.txt" 2>&1 &&
 	grep -q "family 0xe48bff5a ($part)" "$tmp/flash.txt"; then
@@ -147,7 +157,7 @@ fi
 	awk -v sig=GPIO16 -v rainbow=1 -f "$root/test/drivers/ws2812/vcd.awk" "$tmp/gate.vcd"
 } >"$tmp/vcd.txt" 2>&1 || { cp "$tmp/vcd.txt" "$tmp/out"; bad "vcd.awk over the gate's VCD"; }
 same "$tmp/vcd.txt" "$root/test/hw/$part/ws2812.vcd.txt" "the gate's WS2812 timing over the VCD"
-if (cd "$tmp" && "$mote" sim "$ex" --target "$part" --until 200ms --log "$tmp/frames.log") >/dev/null 2>&1 &&
+if (cd "$tmp" && "$mote" sim "$ex" --target "$part" --until 263168us --log "$tmp/frames.log") >/dev/null 2>&1 &&
 	sh "$root/test/hw/check_ws2812.sh" -P "$part" -m 0.15 "$tmp/frames.log" >"$tmp/out" 2>&1; then
 	ok "mote sim --log of 200 ms passes check_ws2812.sh -P $part ($(sed -n 's/^period    \([0-9.]*\) ms.*/\1 ms a frame/p' "$tmp/out"))"
 else
@@ -182,13 +192,13 @@ fi
 
 # 4. The three tasks and two ISRs, and the idle test.
 cd "$root/test/exec/full/three" || exit 2
-if "$mote" sim three.mt three.run.sim --profile --target "$part" >"$tmp/out" 2>&1 && grep -q '^expect .* met$' "$tmp/out" &&
+if "$mote" sim three.mt "$(late three.run.sim)" --profile --target "$part" >"$tmp/out" 2>&1 && grep -q '^expect .* met$' "$tmp/out" &&
 	grep -q '^timing .* 0 differ; .* 0 outside$' "$tmp/out"; then
 	ok "three.mt on the $part: its script's expectations, every function within mote timing (--profile)"
 else
 	bad "three.mt on the $part"
 fi
-"$mote" sim idle.mt idle.run.sim --target "$part" >"$tmp/idle.txt" 2>&1
+"$mote" sim idle.mt "$(late idle.run.sim)" --target "$part" >"$tmp/idle.txt" 2>&1
 cp "$tmp/idle.txt" "$tmp/out"
 if grep -q '^expect .* met$' "$tmp/idle.txt" && awk '$1 == "time" {
 		for (i = 1; i <= NF; i++) if ($i == "asleep") a = $(i - 1)

@@ -11,14 +11,16 @@
 # 1.1 + k x 500 ms: the same period, 1 s within 0.04 %, on the other
 # cores. The board's check is a person's look
 # (test/hw/rp2350-riscv/blink.sh).
-until 2100ms
+# The times below include the RP2350's 64 ms crystal start-up: 63.168 ms
+# more than the 1 ms they were worked out with (docs/hw.md §15.4).
+until 2163168us
 expect GPIO25 toggles 5
-expect GPIO25 z at 900us
-expect GPIO25 high at 1300us
-expect GPIO25 high at 500900us
-expect GPIO25 low at 501300us
-expect GPIO25 low at 1000900us
-expect GPIO25 high at 1001300us
-expect GPIO25 high at 1500900us
-expect GPIO25 low at 1501300us
+expect GPIO25 z at 64068us
+expect GPIO25 high at 64468us
+expect GPIO25 high at 564068us
+expect GPIO25 low at 564468us
+expect GPIO25 low at 1064068us
+expect GPIO25 high at 1064468us
+expect GPIO25 high at 1564068us
+expect GPIO25 low at 1564468us
 expect stop until

@@ -47,7 +47,7 @@ bb6:
 
 fn hal.devices.rp2350.clock_init() init {
 bb0:
-  store.io XOSC_STARTUP@0x4004800c, 47
+  store.io XOSC_STARTUP@0x4004800c, 3008
   store.io XOSC_CTRL@0x40048000, 16431776
   br bb1
 bb1:

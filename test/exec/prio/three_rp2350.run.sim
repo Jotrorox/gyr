@@ -12,21 +12,23 @@
 # come first (the alarm: 17 + 30) + the longest section the interrupted
 # code masks (an Atomic's add, under 10): 326, within 350. Measured:
 # test/exec/prio/run.sh prints each edge's cycles.
-until 6ms
-at 2ms: GPIO2 low
-at 2100us: GPIO2 z
-at 3ms: GPIO2 low
-at 3100us: GPIO2 z
-at 4ms: GPIO2 low
-at 4100us: GPIO2 z
-at 5ms: GPIO2 low
-expect GPIO25 high at 3000000ns
-expect GPIO25 low at 3002333ns
-expect GPIO25 low at 4000000ns
-expect GPIO25 high at 4002333ns
-expect GPIO25 high at 5000000ns
-expect GPIO25 low at 5002333ns
+# The times below include the RP2350's 64 ms crystal start-up: 63.168 ms
+# more than the 1 ms they were worked out with (docs/hw.md §15.4).
+until 69168us
+at 65168us: GPIO2 low
+at 65268us: GPIO2 z
+at 66168us: GPIO2 low
+at 66268us: GPIO2 z
+at 67168us: GPIO2 low
+at 67268us: GPIO2 z
+at 68168us: GPIO2 low
+expect GPIO25 high at 66168000ns
+expect GPIO25 low at 66170333ns
+expect GPIO25 low at 67168000ns
+expect GPIO25 high at 67170333ns
+expect GPIO25 high at 68168000ns
+expect GPIO25 low at 68170333ns
 # GPIO15 high: the edges at 3 ms and at 5 ms come while the logger counts
 # (its windows' phase follows its loop's cycles)
-expect GPIO15 high at 3000us
-expect GPIO15 high at 5000us
+expect GPIO15 high at 66168us
+expect GPIO15 high at 68168us

@@ -1,11 +1,11 @@
 stop      until (asleep, wfi)
-time      3000000 cycles (20.000 ms), 59500 executed, 2781889 asleep (18.545 ms)
+time      12475200 cycles (83.168 ms), 754444 executed, 2781241 asleep (18.541 ms)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000110, entered through the vector table at 0x10000000
 core 1    held
 stack     core 0: 116 bytes (lowest MSP 0x20081f84)
 exception core 0: 18 taken, 0 tail-chained, nested 1 deep
 clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
-timer     TIMER0: 18856 us counted, 18 alarms fired
+timer     TIMER0: 18852 us counted, 18 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
 expect    1 met
 --- exit 0

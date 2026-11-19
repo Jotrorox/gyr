@@ -2,9 +2,11 @@
 # Phase 1's programs and the Phase 2 gate on the RP2350 (docs/thumb.md
 # §13, docs/sim_rp2.md §12): every program of test/rp2040 but hook.mt
 # (whose script names RP2040 addresses) built with --target rp2350 and
-# run by its own .run.sim, its expectations unchanged (the shared HAL
-# with the RP2350's constants and hooks; its clocks at 150 MHz keep the
-# microsecond times); the gate project test/rp2040/gate built for the
+# run by its own .run.sim, its times moved 63.168 ms later
+# (test/sim_shift.sh: the RP2350 starts main that much later, its
+# crystal's 64 ms start-up, docs/hw.md §15.4) and its expectations
+# otherwise unchanged (the shared HAL with the RP2350's constants and
+# hooks; its clocks at 150 MHz keep the microsecond times); the gate project test/rp2040/gate built for the
 # RP2350 as gate.uf2, booted from it through the boot ROM's IMAGE_DEF
 # check, its frames logged and its pushes waiting on PIO0_IRQ_0; and the
 # gate's numbers, the lines of bench/gates.txt: blink (test/hw/rp2350/blink,
@@ -30,7 +32,8 @@ cd "$root/test/rp2040" || exit 2
 for s in *.run.sim; do
 	p=${s%.run.sim}
 	[ "$p" = hook ] && continue
-	out=$("$mote" sim "$p.mt" "$s" --target rp2350 2>&1)
+	sh "$root/test/sim_shift.sh" 63168 <"$s" >"$tmp/$s"
+	out=$("$mote" sim "$p.mt" "$tmp/$s" --target rp2350 2>&1)
 	rc=$?
 	ran=$((ran + 1))
 	if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -q '^expect .* met$'; then
@@ -65,7 +68,8 @@ if [ -z "$gate" ] || [ "$gate" -gt "$(lim rehearsal)" ]; then
 	echo "rp2350: the rehearsal is ${gate:-no} bytes of flash, over $(lim rehearsal)"
 	fail=1
 fi
-"$mote" sim "$tmp/gate.uf2" --until 70ms >"$tmp/sim.txt" 2>&1 || { echo "rp2350: the gate's run failed"; fail=1; }
+# 134 ms: 70 ms from main's start, 64 ms after reset (the crystal, docs/hw.md §15.4)
+"$mote" sim "$tmp/gate.uf2" --until 134ms >"$tmp/sim.txt" 2>&1 || { echo "rp2350: the gate's run failed"; fail=1; }
 s=$tmp/sim.txt
 grep -q "^boot      the boot ROM's start: the IMAGE_DEF at 0x100000" "$s" ||
 	{ echo "rp2350: gate.uf2 did not start through its IMAGE_DEF"; fail=1; }
@@ -92,7 +96,9 @@ for part in rp2040 rp2350; do
 		echo "rp2350: the gate on the full executor is $n bytes on the $part, over $(lim rehearsal)"
 		fail=1
 	fi
-	"$mote" sim "$tmp/full.uf2" --until 70ms >"$tmp/full.sim" 2>&1 &&
+	late=0   # ms more on the RP2350, which starts main 64 ms after reset
+	[ "$part" != rp2350 ] || late=64
+	"$mote" sim "$tmp/full.uf2" --until "$((70 + late))ms" >"$tmp/full.sim" 2>&1 &&
 		grep -q "^log .* info  frame 15: 16 pixels$" "$tmp/full.sim" ||
 		{ echo "rp2350: the gate on the full executor did not log frame 15 on the $part"; fail=1; }
 	full="$full $part $n"
@@ -108,9 +114,11 @@ done
 # each the rainbow at hue 3k, every high within 8 ns of 375 or 875 ns,
 # every bit 1250 ns (ws2812.awk over the VCD); each core's flash, RAM and
 # stack printed.
-printf 'until 60ms\nat 20ms: uart GPIO1 115200 "Mote\\n"\nuart GPIO0 115200\nexpect uart GPIO0 "Mote\\n"\n' >"$tmp/tc.sim"
+printf 'until 60ms\nat 20ms: uart GPIO1 115200 "Mote\\n"\nuart GPIO0 115200\nexpect uart GPIO0 "Mote\\n"\n' >"$tmp/tc0.sim"
 two=
 for part in rp2350 rp2040; do
+	# moved 63.168 ms on the RP2350 (its crystal's start-up, docs/hw.md §15.4)
+	sh "$root/test/sim_shift.sh" "$([ "$part" = rp2350 ] && echo 63168 || echo 0)" <"$tmp/tc0.sim" >"$tmp/tc.sim"
 	if ! "$mote" build rp2350/two_cores --target "$part" -o "$tmp/tc.uf2" >"$tmp/tc.txt" 2>&1; then
 		echo "rp2350: the two-core rehearsal does not build for the $part:"
 		cat "$tmp/tc.txt"

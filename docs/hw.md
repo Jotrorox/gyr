@@ -969,23 +969,28 @@ exits 0, 1 (a check failed) or 2 (usage, no log).
 ### 14.4 The simulator's ten minutes
 
 `test/hw/rp2350/ws2812.sim.log` is the frame log of `mote sim` running
-the example for 600 s on the RP2350, headed as simulator output:
+the example for 601 s on the RP2350 (ten minutes of frames after its
+64 ms start-up, §15.4; with 600 s they covered 599.943 s), headed as
+simulator output:
 
-    sh test/hw/ws2812.sh --dry-run -T 600 -l test/hw/rp2350/ws2812.sim.log
+    sh test/hw/ws2812.sh --dry-run -T 601 -l test/hw/rp2350/ws2812.sim.log
 
-(or `mote sim std/drivers/ws2812/examples/two_cores.mt --until 600s --log
+(or `mote sim std/drivers/ws2812/examples/two_cores.mt --until 601s --log
 FILE` with a script holding `ws2812 GPIO16` and `expect ws2812 GPIO16
 timing`, as it was made). It passes `check_ws2812.sh` with the board's
-defaults: 37 470 frames, 0 to 37 469, a frame every 16.013000 ms, the
-longest gap 16.014 ms, 600.007 s covered. The same run's decoder saw
-37 470 frames of 16 pixels on GPIO16, every high 373..380 or 873..880 ns,
-every bit 1247..1253 ns, every latch at least 15.5 ms, all within the
-datasheet's windows; core 0 asleep 599.495 of the 600 s, 37 469 timer
-alarms, 224 820 bytes of log. It was made again when task 36's second
-half joined task 42 (two functions both programs reach merged,
-docs/cores.md §2: every record 0 to 2 µs earlier, the same numbers and
-counts) and took **170 minutes** of wall time (213 the first time, on
-a busier machine; macOS on an arm64 laptop): the Cortex-M simulator runs
+defaults: 37 528 frames, 0 to 37 527, the first at 65.138 ms, a frame
+every 16.013000 ms, the longest gap 16.014 ms, 600.936 s covered. The
+600 s run before the crystal's start-up grew (37 470 frames from 1.1 ms,
+600.007 s covered) had its decoder see 37 470 frames of 16 pixels on
+GPIO16, every high 373..380 or 873..880 ns, every bit 1247..1253 ns,
+every latch at least 15.5 ms, all within the datasheet's windows; core 0
+asleep 599.495 of the 600 s, 37 469 timer alarms, 224 820 bytes of log
+(the 601 s run's report was not kept; its frames are the same code's,
+64 ms later). It was made again when task 36's second half joined task
+42 (two functions both programs reach merged, docs/cores.md §2: every
+record 0 to 2 µs earlier, the same numbers and counts), took **170
+minutes** of wall time then (213 the first time, 235 for the 601 s run,
+each beside other suites; macOS on an arm64 laptop): the Cortex-M simulator runs
 two cores, PIO and the peripherals at about 1/17 of real time here, core
 1 spinning on the ring with no executor to sleep in. So the suite does
 not make it again; it checks the committed file, and runs the example
@@ -1040,7 +1045,8 @@ reports by when, and whether, the drive returns:
 - **pass**: every check holds, and the program reboots into BOOTSEL at a
   time after its start that the test states (`selftest.pass(&c, at)`:
   the full executor's 1 µs count, the TIMER, from main's start, about
-  1.1 ms after reset). Where a test measures time, its time is the
+  64 ms after reset on the RP2350, the crystal's start-up, §15.4, and
+  1.1 ms on the RP2040). Where a test measures time, its time is the
   measurement: the host compares it with its own clock;
 - **fail**: check n does not hold; the LED on GPIO25 blinks n times
   (150 ms on, 300 ms off), then 1.5 s dark, over and over, until 20 + n s
@@ -1127,8 +1133,9 @@ host script and `run.sh` read:
 | `rcp` (RP2350) | the old fpu fault on purpose: checks 1 and 2, then CP7 cleared from CPACR; `pass`'s reboot takes the NOCP UsageFault, whose handler traps | stopped after check 2: 10 s |
 | `fail` | fails check 3 on purpose | check 3 failed: blinks 3, then 23 s |
 
-Each `NAME/NAME.run.sim` expects the reboot in a 5 ms window at its time
-(`fail.run.sim` also the blinks' edges); they are golden cases of the
+Each `NAME/NAME.run.sim` expects the reboot in a 70 ms window from its time
+(the RP2350's programs start 64 ms after reset, §15.4; guard's, which
+starts twice, 140 ms; `fail.run.sim` also the blinks' count); they are golden cases of the
 suite on the RP2350, and `run.sh` runs them on the RP2040. In
 `tests.txt` a pass's time is its seconds, a test that stops after check
 N on purpose is `hN`, one whose check N fails on purpose `fN`.
@@ -1204,6 +1211,25 @@ scaled), the simulator runs each image up to 40 s, and nothing is logged
 unless `-l` names a log.
 
 ### 15.4 What the simulator does not show
+
+**The crystal's start-up** (2026-11-18, a Pico 2): `clock_init` hung about
+half the time with `XOSC_STARTUP.delay` 0x2f, the pico-sdk's old 1 ms, and
+passed 6 times in 6 with 0xbc0 (× 64) and 10 in 10 with 0x3fff; the RISC-V
+blink runs at 1 Hz with × 64 (the Arm images had passed by timing luck).
+× 6, the pico-sdk's default, was not tried on that board.
+`STATUS_STABLE` is the delay's timer, not the crystal's, and the
+datasheet's 1 ms (§8.2.4) is too short for this board's crystal. The
+RP2350's manifest now waits 64 ms, the pico-sdk's
+`PICO_XOSC_STARTUP_DELAY_MULTIPLIER` 64 of the board headers of
+slow-starting crystals (its own default is 6, and `pico2.h` sets none), so
+every RP2350 program starts about 64 ms after reset (the self-tests'
+windows are 70 ms wide, guard's 140). The simulator states the crystal's
+start-up as 3 ms (`settle`, docs/sim_rp2.md §4) and refuses a shorter
+delay. The RP2040 keeps 1 ms until a Pico shows the same (its manifest
+says why). With the manifest's 64 ms (2026-11-19, the same Pico 2) the
+self-tests passed 21 in 21 and the four of `-f` came back at their times
+(`test/hw/rp2350/selftest.board.log`), and the RISC-V blink blinked at
+1 Hz (`test/hw/rp2350-riscv/blink.board.log`).
 
 The stand-in and the models take these on trust; a board that does not
 come back, or blinks, is diagnosed against them:

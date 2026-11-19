@@ -37,7 +37,7 @@ blocks
   RESETS     resets   0x40020000, 16384 bytes, cost 2, wait 1, all 536870911, boot 501087103, warm 44172992
   IO_BANK0   iobank   0x40028000, 16384 bytes, cost 2, wait 1, reset 6, irq 21, layout 2
   PADS_BANK0  pads     0x40038000, 16384 bytes, cost 2, wait 1, reset 9, layout 2
-  XOSC       xosc     0x40048000, 16384 bytes, cost 2, wait 1, hz 12000000, layout 2
+  XOSC       xosc     0x40048000, 16384 bytes, cost 2, wait 1, hz 12000000, layout 2, settle 3000
   PLL_SYS    pll      0x40050000, 16384 bytes, cost 2, wait 1, reset 14
   PLL_USB    pll      0x40058000, 16384 bytes, cost 2, wait 1, reset 15
   UART0      pl011    0x40070000, 16384 bytes, cost 2, wait 1, reset 26, irq 33, unit 0, dreq 28

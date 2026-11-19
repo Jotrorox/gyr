@@ -45,17 +45,32 @@ lock() {
 	fi
 }
 
+# scr DIR SCRIPT PART: the script for PART: on the RP2350, which starts
+# main 63.168 ms later (its crystal's start-up, docs/hw.md §15.4), its
+# times moved that much (test/sim_shift.sh), else itself.
+scr() {
+	if [ "$3" = rp2350 ]; then
+		sh "$root/test/sim_shift.sh" 63168 <"$1/$2" >"$tmp/late.$2"
+		echo "$tmp/late.$2"
+	else
+		echo "$2"
+	fi
+}
+
 # latency PROG SCRIPT PART: the cycles from each edge of GPIO2 at 3, 4 and
-# 5 ms to the next change of GPIO25, from the run's VCD.
+# 5 ms (63.168 ms later on the RP2350, whose scripts say so) to the next
+# change of GPIO25, from the run's VCD.
 latency() {
 	(cd "$dir" && "$mote" sim "$1" "$2" --target "$3" --vcd "$tmp/l.vcd") >/dev/null 2>&1 </dev/null
-	awk -v name="$1 on the $3" -v bound=$BOUND '
+	from=2.5e-3
+	[ "$3" != rp2350 ] || from=65.668e-3
+	awk -v name="$1 on the $3" -v bound=$BOUND -v from="$from" '
 		BEGIN { n = 0; done = 0; max = 0 }
 		/^\$comment/ { for (i = 1; i <= NF; i++) if ($(i + 1) == "Hz;") hz = $i }
 		/^\$timescale/ { unit = $3 == "fs" ? 1e15 : $3 == "ps" ? 1e12 : 1e9 }
 		/^\$var/ { if ($5 == "GPIO2") e = $4; if ($5 == "GPIO25") o = $4 }
 		/^#/ { t = substr($0, 2) + 0 }
-		substr($0, 2) == e && substr($0, 1, 1) == "0" && t >= 2.5e-3 * unit { at[n++] = t }
+		substr($0, 2) == e && substr($0, 1, 1) == "0" && t >= from * unit { at[n++] = t }
 		substr($0, 2) == o && n > done { c = (t - at[done]) * hz / unit; line = line sprintf(" %d", c + 0.5); if (c > max) max = c; done++ }
 		END {
 			if (done < 3 || max > bound) { printf "FAIL %s: GPIO25 after the edges:%s cycles (%d of 3 edges answered), bound %d\n", name, line, done, bound; exit 1 }
@@ -69,7 +84,7 @@ for t in $TARGETS; do
 	latency motor.mt "motor$m.run.sim" "$t"
 	latency three.mt "three$m.run.sim" "$t"
 	# without the attribute: no answer at all
-	(cd "$dir" && "$mote" sim spin.mt spin.run.sim --target "$t" --vcd "$tmp/s.vcd") >/dev/null 2>&1
+	(cd "$dir" && "$mote" sim spin.mt "$(scr "$dir" spin.run.sim "$t")" --target "$t" --vcd "$tmp/s.vcd") >/dev/null 2>&1
 	if awk '/^\$var/ && $5 == "GPIO25" { o = $4 } /^#/ { t = substr($0, 2) + 0 } substr($0, 2) == o && t > 0 { n++ } END { exit n > 1 }' "$tmp/s.vcd"; then
 		echo "spin.mt on the $t: GPIO25 never toggles: without the attribute the control task misses every bound"
 	else
@@ -78,7 +93,7 @@ for t in $TARGETS; do
 	fi
 	# the worst nesting: mote stack against the watermark
 	b=$(cd "$dir/nest" && "$mote" stack nest.mt --target "$t" 2>&1 | awk '$1 == "worst" { print $3 }')
-	w=$(cd "$dir/nest" && "$mote" sim nest.mt nest.run.sim --target "$t" 2>&1 | awk '$1 == "stack" && $2 == "core" { print $4 }')
+	w=$(cd "$dir/nest" && "$mote" sim nest.mt "$(scr "$dir/nest" nest.run.sim "$t")" --target "$t" 2>&1 | awk '$1 == "stack" && $2 == "core" { print $4 }')
 	if [ -z "$b" ] || [ -z "$w" ] || [ "$w" -gt "$b" ] || [ $((b - w)) -gt $MARGIN ]; then
 		echo "FAIL nest.mt on the $t: mote stack ${b:-?} bytes, the simulator's watermark ${w:-?} (within $MARGIN below it)"
 		fail=$((fail + 1))
@@ -97,7 +112,7 @@ for t in $TARGETS; do
 		lock three.stack$s . stack three.mt $o
 		lock three.profile$s . sim three.mt "three$m.run.sim" --profile $o
 		lock nest.stack$s nest stack nest.mt $o
-		lock nest.profile$s nest sim nest.mt nest.run.sim --profile $o
+		lock nest.profile$s nest sim nest.mt "$(scr "$dir/nest" nest.run.sim "$t")" --profile $o
 	}
 done
 [ $fail -eq 0 ] || exit 1

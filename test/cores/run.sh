@@ -62,10 +62,15 @@ toggles() {
 
 for part in $TARGETS; do
 	sfx=; [ "$part" = rp2040 ] || sfx=.$part
+	# the RP2350 starts main 63168 us later (its crystal's start-up,
+	# docs/hw.md §15.4): its scripts' times move that much
+	late=0
+	[ "$part" != rp2350 ] || late=63168
 	line=
 	for c in low high; do
 		for p in low high; do
-			printf 'until 5ms\nat 0us: GPIO10 %s\nat 0us: GPIO11 %s\n' "$c" "$p" >"$tmp/f.sim"
+			printf 'until 5ms\nat 0us: GPIO10 %s\nat 0us: GPIO11 %s\n' "$c" "$p" |
+				sh "$root/test/sim_shift.sh" "$late" >"$tmp/f.sim"
 			if ! (cd "$dir" && "$mote" sim frames.mt "$tmp/f.sim" --target "$part" --vcd "$tmp/out.vcd") \
 				>"$tmp/f.out" 2>&1; then
 				echo "cores: frames.mt on the $part ($c, $p) failed:"
@@ -86,7 +91,8 @@ for part in $TARGETS; do
 
 	for ex in full micro; do
 	for prog in fifo ring; do
-	if (cd "$dir" && "$mote" sim $prog.mt $prog.run.sim --target "$part" --exec $ex) >"$tmp/fifo.out" 2>&1 &&
+	sh "$root/test/sim_shift.sh" "$late" <"$dir/$prog.run.sim" >"$tmp/$prog.run.sim"
+	if (cd "$dir" && "$mote" sim $prog.mt "$tmp/$prog.run.sim" --target "$part" --exec $ex) >"$tmp/fifo.out" 2>&1 &&
 		grep -q '^expect    3 met$' "$tmp/fifo.out"; then
 		launch=$(awk '$1 == "sio" && $3 == "1" { print $6 }' "$tmp/fifo.out")
 		awk -v launch="$launch" -v part="$part" -v prog="$prog ($ex)" '

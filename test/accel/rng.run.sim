@@ -4,7 +4,9 @@
 # definition: the first sample's six are 0x9afcd44d … 0xc34d0bff, handed
 # out from the sixth, so the top bytes are c3 71 71 f8 be 91, and the
 # second sample's sixth word starts 9a. Twelve words read.
+# The times below include the RP2350's 64 ms crystal start-up: 63.168 ms
+# more than the 1 ms they were worked out with (docs/hw.md §15.4).
 trng 1
-until 5ms
+until 68168us
 uart GPIO0 115200
 expect uart GPIO0 "\xc3qq\xf8\xbe\x91\x9a"

@@ -378,6 +378,16 @@ static int xosc_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_
 			x->on_at = now(p);
 			x->told = 0;
 			x->stable_at = now(p) + cycles_of(p, n, cms_param(p, "hz", 1));
+			/* the crystal's own start-up (`settle`, µs, docs/sim_rp2.md
+			 * §4): STATUS_STABLE is the delay's timer alone, and a
+			 * delay shorter than the crystal takes is a part that may
+			 * run from a clock not yet oscillating */
+			uint64_t settle = cms_param(p, "settle", 0), hz = cms_param(p, "hz", 1);
+			if (settle && n * 1000000 < settle * hz)
+				cms_fail(p->s, "XOSC_CTRL: enabled with STARTUP.delay 0x%" PRIx32 " (%" PRIu64 " us), "
+					 "shorter than the crystal's start-up the machine states (settle %" PRIu64
+					 " us): STATUS_STABLE would rise before it oscillates", d,
+					 n * 1000000 / hz, settle);
 		} else if (en == 0xD1E) {
 			x->on_at = x->stable_at = UINT64_MAX;
 		} else if (en != 0xFAB && en != 0) {

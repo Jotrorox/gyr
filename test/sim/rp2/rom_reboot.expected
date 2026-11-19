@@ -1,12 +1,9 @@
-stop      error at 0x00000104 (core 0)
-time      163760 cycles (1.091 ms), 12614 executed, 0 asleep (0.000 us)
+stop      until
+time      750013 cycles (5.000 ms), 55001 executed, 0 asleep (0.000 us)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000010, entered through the vector table at 0x10000000
 core 1    held
 stack     core 0: 0 bytes
-clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
-timer     TIMER0: 2 us counted, 0 alarms fired
+clocks    clk_sys 11000000 Hz, clk_ref 11000000 Hz, clk_peri 0 Hz
+timer     TIMER0: 0 us counted, 0 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
---- stderr
-mote: error: at 0x00000104 (core 0, cycle 12614): the boot ROM's reboot(0x00000100, ...) is of type 0; the simulator models only BOOTSEL (2)
-1 error generated.
---- exit 1
+--- exit 0

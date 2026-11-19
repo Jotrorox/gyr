@@ -22,3 +22,38 @@ fpu       pass: 4.304 s after its start (expected 4 ± 1 s)
 accel     pass: 3.363 s after its start (expected 3 ± 1 s)
 guard     FAIL: no reboot within 46.4 s (the board is stuck in the test: hold BOOTSEL and plug it in again)
 selftest: 2 passed, 1 failed, stopped at a test that did not come back
+# test/hw/selftest.sh -P rp2350, 2026-11-19T10:55:15Z, mote 0.0.0 (be017e28b544-dirty)
+baseline  FAIL: mote flash failed (above); stopped
+selftest: not run: timer exec prio cores pio dma uart fpu atomic lang ram accel bootrom fpu_rom fpu_arith fpu_conv fpu_prio accel_sha accel_crc accel_trng guard
+selftest: 0 passed, 1 failed
+# test/hw/selftest.sh -P rp2350, 2026-11-19T10:55:21Z, mote 0.0.0 (be017e28b544-dirty)
+baseline  back after 1.304 s (copy, reboot, USB and mount: taken off the others)
+timer     pass: 6.482 s after its start (expected 6 ± 1 s)
+exec      pass: 3.268 s after its start (expected 3 ± 1 s)
+prio      pass: 4.424 s after its start (expected 4 ± 1 s)
+cores     pass: 5.409 s after its start (expected 5 ± 1 s)
+pio       pass: 2.256 s after its start (expected 2 ± 1 s)
+dma       pass: 3.252 s after its start (expected 3 ± 1 s)
+uart      pass: 2.399 s after its start (expected 2 ± 1 s)
+fpu       pass: 4.274 s after its start (expected 4 ± 1 s)
+atomic    pass: 3.271 s after its start (expected 3 ± 1 s)
+lang      pass: 2.219 s after its start (expected 2 ± 1 s)
+ram       pass: 3.412 s after its start (expected 3 ± 1 s)
+accel     pass: 3.484 s after its start (expected 3 ± 1 s)
+bootrom   pass: 2.224 s after its start (expected 2 ± 1 s)
+fpu_rom   pass: 2.327 s after its start (expected 2 ± 1 s)
+fpu_arith pass: 2.359 s after its start (expected 2 ± 1 s)
+fpu_conv  pass: 2.381 s after its start (expected 2 ± 1 s)
+fpu_prio  pass: 3.239 s after its start (expected 3 ± 1 s)
+accel_sha pass: 3.493 s after its start (expected 3 ± 1 s)
+accel_crc pass: 2.431 s after its start (expected 2 ± 1 s)
+accel_trng pass: 2.267 s after its start (expected 2 ± 1 s)
+guard     pass: 2.362 s after its start (expected 2 ± 1 s)
+selftest: 21 passed, 0 failed
+# test/hw/selftest.sh -P rp2350, 2026-11-19T10:57:29Z, mote 0.0.0 (be017e28b544-dirty)
+baseline  back after 1.368 s (copy, reboot, USB and mount: taken off the others)
+hang      pass: back after 10.126 s: stopped after check 2 (it hung, faulted or trapped), as it should
+trap      pass: back after 9.090 s: stopped after check 1 (it hung, faulted or trapped), as it should
+rcp       pass: back after 10.247 s: stopped after check 2 (it hung, faulted or trapped), as it should
+fail      pass: back after 23.165 s: check 3 failed (GPIO25 blinked 3), as it should
+selftest: 4 passed, 0 failed

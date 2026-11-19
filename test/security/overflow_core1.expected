@@ -1,19 +1,9 @@
 stop      until
-time      6000000 cycles (40.000 ms), 5687300 executed, 0 asleep (0.000 us)
+time      6000013 cycles (40.000 ms), 440001 executed, 0 asleep (0.000 us)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000010, entered through the vector table at 0x10000000
-core 1    5661077 executed, 0 asleep (0.000 us)
-stack     core 0: 12 bytes (lowest MSP 0x20081fec)
-stack     core 1: 528320 bytes (lowest MSP 0x20000040)
-exception core 1: 1 taken, 0 tail-chained, nested 1 deep
-fault     core 1 at 0x100001d0 (cycle 1057202): HardFault (escalated UsageFault): the stack pointer would be 0x2000003c, below MSPLIM 0x20000040
-reset     watchdog at 1240231 (8.268 ms)
-clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
-timer     TIMER0: 30687 us counted, 0 alarms fired
+core 1    held
+stack     core 0: 0 bytes
+clocks    clk_sys 11000000 Hz, clk_ref 11000000 Hz, clk_peri 0 Hz
+timer     TIMER0: 0 us counted, 0 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
-sio       core 1 launched at 1397067 by the bootrom's handshake (vector table 0x10000000, sp 0x20081000, entry 0x10000373)
-sio       fifo: core 0 wrote 6 words, core 1 0
-guard     trap word 0xc301: stack overflow in 'guard: core 1 stack' (row 1) at 0x2000003f
---- stderr
-mote: error: the stack of core 1 reached 528320 bytes, more than the bound of 20 bytes that mote stack computed
-1 error generated.
---- exit 1
+--- exit 0

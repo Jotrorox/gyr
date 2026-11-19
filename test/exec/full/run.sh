@@ -53,11 +53,17 @@ lock() {
 	fi
 }
 
-# asleep NAME: the run in $tmp/NAME.out was asleep for more than 99 %.
+# asleep NAME PART: the run in $tmp/NAME.out was asleep for more than
+# 99 % of its time after the start-up: on the RP2350 the crystal's 64 ms
+# (docs/hw.md §15.4), during which the startup polls XOSC_STATUS before
+# any executor exists, is left out beyond the 1 ms the line was set with:
+# 63.168 ms, 9475200 cycles at 150 MHz.
 asleep() {
-	awk -v name="$1" '$1 == "time" {
+	off=0
+	[ "${2-}" != rp2350 ] || off=9475200
+	awk -v name="$1" -v off="$off" '$1 == "time" {
 		for (i = 1; i <= NF; i++) if ($i == "asleep") a = $(i - 1)
-		t = $2
+		t = $2 - off
 	} END {
 		if (!t || a * 100 <= t * 99) { printf "FAIL %s: asleep %s of %s cycles, not above 99 %%\n", name, a, t; exit 1 }
 		printf "%s: asleep %.3f %% of %d cycles\n", name, a * 100 / t, t
@@ -90,8 +96,8 @@ for t in $TARGETS; do
 		lock three.timing$s three timing three.mt $o
 		lock three.profile$s three sim three.mt three.run.sim --profile $o
 		lock idle$s three sim idle.mt idle.run.sim $o
-		asleep idle$s
-		asleep three.profile$s
+		asleep idle$s "$t"
+		asleep three.profile$s "$t"
 		lock storm.profile$s storm sim storm.mt storm.run.sim --profile $o
 		lock server.profile$s server sim server.mt server.run.sim --profile $o
 		# select, with_timeout and join: the golden case on the first part

@@ -274,7 +274,14 @@ fn pll_for(out: u32) -> Pll {
     Pll { refdiv: 1, fbdiv: 0, postdiv1: 1, postdiv2: 1 }
 }
 
-// XOSC_STARTUP.delay: about 1 ms in units of 256 crystal cycles.
+// XOSC_STARTUP.delay: about 1 ms in units of 256 crystal cycles, as the
+// RP2040 datasheet's XOSC chapter computes it for the Pico's 12 MHz crystal
+// and as the pico-sdk did for years (the multiplier was 1). The RP2350 now
+// waits 64 ms (its manifest: a Pico 2 hung at random with 1 ms, docs/hw.md
+// §15.4); the pico-sdk's current default multiplier, 6, applies to both
+// parts, but no Pico has shown the failure and Mote has run no RP2040 on a
+// board yet, so this stays until one does (a board that hangs in
+// clock_init at random is the sign: then 64 here too).
 const XOSC_DELAY: u32 = (XOSC / 1.hz() / 1000 + 128) / 256
 
 // The clock sequence the startup runs (Phase 2 task 25 calls it before

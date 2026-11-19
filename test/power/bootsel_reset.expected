@@ -1,24 +1,23 @@
 stop      until
-time      150000017 cycles (1.000 s), 11100697 executed, 0 asleep (0.000 us)
+time      150000012 cycles (1.000 s), 11002287 executed, 0 asleep (0.000 us)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000010, entered through the vector table at 0x10000000
 core 1    held
 stack     core 0: 0 bytes
-reset     watchdog at 164028 (1.093 ms)
-reset     watchdog at 318554 (2.123 ms)
-reset     watchdog at 473080 (3.153 ms)
-reset     watchdog at 627606 (4.184 ms)
-reset     watchdog at 782132 (5.214 ms)
-reset     watchdog at 936658 (6.244 ms)
-reset     watchdog at 1091184 (7.274 ms)
-reset     watchdog at 1245710 (8.304 ms)
-reset     watchdog at 1400236 (9.334 ms)
-reset     watchdog at 1554762 (10.365 ms)
-reset     watchdog at 1709288 (11.395 ms)
-reset     watchdog at 1863814 (12.425 ms)
-reset     watchdog at 2018340 (13.455 ms)
-reset     watchdog at 2172866 (14.485 ms)
-reset     watchdog at 2327392 (15.515 ms)
-reset     watchdog at 2481918 (16.546 ms)
+reset     watchdog at 9639276 (64.261 ms)
+reset     watchdog at 19269002 (128.460 ms)
+reset     watchdog at 28898728 (192.658 ms)
+reset     watchdog at 38528454 (256.856 ms)
+reset     watchdog at 48158180 (321.054 ms)
+reset     watchdog at 57787906 (385.252 ms)
+reset     watchdog at 67417632 (449.450 ms)
+reset     watchdog at 77047358 (513.649 ms)
+reset     watchdog at 86677084 (577.847 ms)
+reset     watchdog at 96306810 (642.045 ms)
+reset     watchdog at 105936536 (706.243 ms)
+reset     watchdog at 115566262 (770.441 ms)
+reset     watchdog at 125195988 (834.639 ms)
+reset     watchdog at 134825714 (898.838 ms)
+reset     watchdog at 144455440 (963.036 ms)
 clocks    clk_sys 11000000 Hz, clk_ref 11000000 Hz, clk_peri 0 Hz
 timer     TIMER0: 0 us counted, 0 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired

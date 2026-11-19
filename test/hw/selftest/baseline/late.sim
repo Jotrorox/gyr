@@ -1,7 +1,8 @@
 # mote: sim src/main.mt
 # How expect bootsel fails (docs/sim_cm.md §9.1): the baseline reboots
-# into BOOTSEL at 1.132 ms, outside the window asked for, and the run
-# stopped by it, not by until.
-until 10ms
-expect bootsel after 2ms before 3ms   # // error@+0: expectation failed: the reboot into BOOTSEL at 169858 (1.132 ms)
+# into BOOTSEL at 64.300 ms (the crystal's 64 ms start-up, docs/hw.md
+# §15.4), outside the window asked for, and the run stopped by it, not by
+# until.
+until 100ms
+expect bootsel after 2ms before 3ms   # // error@+0: expectation failed: the reboot into BOOTSEL at 9645106 (64.300 ms)
 expect stop until                     # // error@+0: expectation failed: the run stopped by bootsel

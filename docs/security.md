@@ -371,7 +371,8 @@ board's evidence, open until a board runs it.
   §3): built without `[security]` by that commit's compiler, they lock
   the no-guard build from there on. Every RP2350 row was hashed again so
   when the trap handler came to reset that part through the manifest's
-  `system_reset` (docs/manifest.md §20.4).
+  `system_reset` (docs/manifest.md §20.4), and again when its startup came
+  to wait 64 ms for the crystal (docs/hw.md §15.4).
 - **What the guards cost.** `bytes.txt`: each program of test/security
   built both ways, `mote size`'s first line without guards and with them,
   and its `guard` line; `UPDATE=1` rewrites it. On the RP2350, 330 to 440

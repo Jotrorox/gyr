@@ -1,10 +1,10 @@
 stop      until
-time      315000001 cycles (2.100 s), 314848446 executed, 0 asleep (0.000 us)
+time      324475201 cycles (2.163 s), 315543201 executed, 0 asleep (0.000 us)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000008 of a RISC-V image, entered at 0x10000000
 core 1    held
 stack     core 0: 0 bytes
 clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
-timer     TIMER0: 2098907 us counted, 0 alarms fired
+timer     TIMER0: 2098906 us counted, 0 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
 expect    10 met
 --- exit 0

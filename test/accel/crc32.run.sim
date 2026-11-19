@@ -1,5 +1,7 @@
 # mote: sim crc32.mt --target rp2350
 # The check value 0xCBF43926 through the sniffer, DMA11's nine transfers.
-until 5ms
+# The times below include the RP2350's 64 ms crystal start-up: 63.168 ms
+# more than the 1 ms they were worked out with (docs/hw.md §15.4).
+until 68168us
 uart GPIO0 115200
 expect uart GPIO0 "\xcb\xf49&"

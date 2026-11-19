@@ -1,5 +1,5 @@
 stop      break at 0x10000150 (core 0)
-time      184178 cycles (1.227 ms), 14169 executed, 0 asleep (0.000 us)
+time      9660729 cycles (64.404 ms), 709209 executed, 0 asleep (0.000 us)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000110, entered through the vector table at 0x10000000
 core 1    held
 stack     core 0: 16 bytes (lowest MSP 0x20081fe8)
@@ -8,8 +8,8 @@ timer     TIMER0: 2 us counted, 0 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
 profile     calls       min       max  function
                1        70        70  0x10000168 main
-               1      9861      9861  0x10000190 hal.devices.rp2350.clock_init
-               1         4         4  0x10000278 slow
+               1    617895    617895  0x10000190 hal.devices.rp2350.clock_init
+               1         4         4  0x1000027c slow
                1        42        42  0x20000038 tick_twice
 expect    2 met
 bound     stack 56 bytes (mote stack)

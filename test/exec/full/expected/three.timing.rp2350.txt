@@ -5,14 +5,14 @@ code in SRAM (#[ram]) takes these cycles; from XIP flash each 8-byte line it rea
         0       -  exec.full.run        unbounded: its control flow has a cycle that is not a loop
        53       -  sensor_edge          unbounded: the loop at 0x10000590 (bb1) has no constant trip count
        25       -  uart_rx              unbounded: the loop at 0x100005fe (bb1) has no constant trip count
-       84       -  hal.devices.rp2350.clock_init unbounded: the loop at 0x10000672 (bb1) has no constant trip count
+       84       -  hal.devices.rp2350.clock_init unbounded: the loop at 0x10000674 (bb1) has no constant trip count
         -       -  hal.devices.rp2350.system_reset does not return
-       16       -  hal.gpio.banks_on    unbounded: the loop at 0x10000720 (bb1) has no constant trip count
-       26       -  exec.event.remove    unbounded: the loop at 0x1000073a (bb1) has no constant trip count
+       16       -  hal.gpio.banks_on    unbounded: the loop at 0x10000724 (bb1) has no constant trip count
+       26       -  exec.event.remove    unbounded: the loop at 0x1000073e (bb1) has no constant trip count
        12     208  exec.event.alarm     bounded (XIP miss cost 192: 4 lines)
        11     155  hal.timer.tick.alarm bounded (XIP miss cost 144: 3 lines)
-       25       -  hal.uart.on          unbounded: the loop at 0x100007d0 (bb1) has no constant trip count
-       11       -  exec.event.fire      unbounded: the loop at 0x100007f8 (bb1) has no constant trip count
+       25       -  hal.uart.on          unbounded: the loop at 0x100007d4 (bb1) has no constant trip count
+       11       -  exec.event.fire      unbounded: the loop at 0x100007fc (bb1) has no constant trip count
        24     312  exec.event.ready     bounded (XIP miss cost 288: 6 lines)
         -       -  __trap               does not return
         -       -  __trap_shift         does not return

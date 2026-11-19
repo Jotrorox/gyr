@@ -53,7 +53,7 @@ pub const BLOCKS: [Block; 21] = [
     Block { model: "resets", name: "RESETS", base: 0x40020000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "all", value: 0x1FFFFFFF }, Param { key: "boot", value: 0x1DDDFB7F }, Param { key: "warm", value: 0x02A206C0 }] },
     Block { model: "iobank", name: "IO_BANK0", base: 0x40028000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "reset", value: 6 }, Param { key: "irq", value: 21 }, Param { key: "layout", value: 2 }] },
     Block { model: "pads", name: "PADS_BANK0", base: 0x40038000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "reset", value: 9 }, Param { key: "layout", value: 2 }] },
-    Block { model: "xosc", name: "XOSC", base: 0x40048000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "hz", value: 12_000_000 }, Param { key: "layout", value: 2 }] },
+    Block { model: "xosc", name: "XOSC", base: 0x40048000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "hz", value: 12_000_000 }, Param { key: "layout", value: 2 }, Param { key: "settle", value: 3000 }] },
     Block { model: "pll", name: "PLL_SYS", base: 0x40050000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "reset", value: 14 }] },
     Block { model: "pll", name: "PLL_USB", base: 0x40058000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "reset", value: 15 }] },
     Block { model: "pl011", name: "UART0", base: 0x40070000, size: 0x4000, cost: 2, wait: 1, params: [Param { key: "reset", value: 26 }, Param { key: "irq", value: 33 }, Param { key: "unit", value: 0 }, Param { key: "dreq", value: 28 }] },
@@ -173,8 +173,22 @@ fn pll_for(out: u32) -> Pll {
     Pll { refdiv: 1, fbdiv: 0, postdiv1: 1, postdiv2: 1 }
 }
 
-// XOSC_STARTUP.delay: about 1 ms in units of 256 crystal cycles.
-const XOSC_DELAY: u32 = (XOSC / 1.hz() / 1000 + 128) / 256
+// XOSC_STARTUP.delay, in units of 256 crystal cycles: 64 ms, the
+// pico-sdk's 1 ms ((XOSC_HZ / KHZ + 128) / 256, hardware_xosc/xosc.c's
+// STARTUP_DELAY) times PICO_XOSC_STARTUP_DELAY_MULTIPLIER 64, the value the
+// board headers of slow-starting crystals set (adafruit_feather_rp2350.h,
+// adafruit_metro_rp2350.h, waveshare_rp2350_usb_a.h and fifteen more; the
+// pico-sdk's own default is 6, hardware/xosc.h, and pico2.h sets none).
+// The datasheet calls 1 ms sufficient for its 12 MHz design (§8.2.4) and
+// the start-up "of the order of a few milliseconds" (§8.2.3), but on a Pico
+// 2 clock_init hung about half the time with 1 ms (0x2f) and passed 6 times
+// in 6 with 0xbc0 (×64) and 10 in 10 with 0x3fff (2026-11-18, docs/hw.md
+// §15.4): the STATUS_STABLE flag is only the timer's, not the crystal's.
+// ×64 is what was measured on silicon; the pico-sdk's default 6 was not
+// tried on this board, and nothing in the pico-sdk or the datasheet calls
+// a longer delay harmful (it only costs about 63 ms at each start).
+// 64 × 47 = 3008 is below the field's 8192 the pico-sdk checks.
+const XOSC_DELAY: u32 = 64 * ((XOSC / 1.hz() / 1000 + 128) / 256)
 
 // The clock sequence the startup runs before main, the pico-sdk's
 // clocks_init() for clk_ref, clk_sys and clk_peri, as the RP2040's (the

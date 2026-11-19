@@ -1,13 +1,13 @@
 stop      until
-time      750000 cycles (5.000 ms), 437301 executed, 0 asleep (0.000 us)
+time      750001 cycles (5.000 ms), 436695 executed, 0 asleep (0.000 us)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000010, entered through the vector table at 0x10000000
 core 1    held
 stack     core 0: 32 bytes (lowest MSP 0x20081fd8)
 exception core 0: 1 taken, 0 tail-chained, nested 1 deep
-fault     core 0 at 0x20000000 (cycle 13764): HardFault (escalated MemManage): instruction fetch from 0x20000000 in MPU region 1, which is execute-never
-reset     SYSRESETREQ at 182106 (1.214 ms)
+fault     core 0 at 0x20000000 (cycle 13812): HardFault (escalated MemManage): instruction fetch from 0x20000000 in MPU region 1, which is execute-never
+reset     watchdog at 182821 (1.218 ms)
 clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
-timer     TIMER0: 2737 us counted, 0 alarms fired
+timer     TIMER0: 2732 us counted, 0 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
 guard     trap word 0xc203: instruction fetch in 'ram' (row 3) at 0x20000000
 --- exit 0

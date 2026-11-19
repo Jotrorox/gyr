@@ -1,6 +1,6 @@
-flash 188 of 4194304 bytes, ram 0 of 532480 bytes, stack 0 bytes from 0x20082000
+flash 220 of 4194304 bytes, ram 0 of 532480 bytes, stack 0 bytes from 0x20082000
 uf2 dap_rp2350.uf2: 1 block of 256 bytes, family 0xe48bff59 (rp2350)
-  0x10000000..0x10000100  blocks 0..0  crc32 0xe14ff65a
+  0x10000000..0x10000100  blocks 0..0  crc32 0x40966458
 cmsis-dap: would flash through the probe /dev/hidraw7
   connect over SWD; check DPIDR 0x4c013477, TARGETID 0x00040927, the CPUID part 0xd21 and the boot ROM's magic 4D 75 02 at 0x10
   halt at the reset vector; call the boot ROM's SR(1) RA(0) IF CX FC through a trampoline at 0x20000000

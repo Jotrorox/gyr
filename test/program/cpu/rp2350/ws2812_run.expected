@@ -1,23 +1,24 @@
-flash 2312 of 4194304 bytes, ram 1256 of 532472 bytes (+8 reserved), stack 56 bytes from 0x20081ff8
+flash 2324 of 4194304 bytes, ram 1256 of 532472 bytes (+8 reserved), stack 56 bytes from 0x20081ff8
    size  addr        function
    1140  0x10000040  main
-    152  0x1000059c  hal.engines.cpu.kick<0>[flash]
+    152  0x100005bc  hal.engines.cpu.kick<0>[flash]
     140  0x100004b4  hal.devices.rp2350.clock_init
-     92  0x10000540  hal.engines.cpu.push_block<0, 0, 0>[flash]
-     64  0x10000644  __trap
-     44  0x100006b4  __umull
-     34  0x1000068c  __shl64
+     92  0x10000560  hal.engines.cpu.push_block<0, 0, 0>[flash]
+     44  0x10000664  __trap
+     44  0x100006c0  __umull
+     34  0x10000698  __shl64
+     32  0x10000540  hal.devices.rp2350.system_reset
      28  0x10000024  __reset
      20  0x10000010  __image_def
      16  0x10000000  (vectors)
-     16  0x10000634  __ovf_umul32
-      4  0x100006ae  __trap_bounds
-      4  0x10000684  __trap_overflow
-      4  0x10000688  __trap_shift
-      2  0x100006b2  __bad_interrupt
+     16  0x10000654  __ovf_umul32
+      4  0x100006ba  __trap_bounds
+      4  0x10000690  __trap_overflow
+      4  0x10000694  __trap_shift
+      2  0x100006be  __bad_interrupt
    size  addr        static
    1024  0x20000000  @hal.engines.cpu.CODE (ram .bss)
-    552  0x100006e0  @ws2812.image (flash)
+    552  0x100006ec  @ws2812.image (flash)
     232  0x20000400  @hal.engines.cpu.STATE (ram .bss)
   bytes  program
     214  ws2812: cpu slot 0

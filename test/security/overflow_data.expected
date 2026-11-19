@@ -1,13 +1,13 @@
 stop      until
-time      750001 cycles (5.000 ms), 430731 executed, 0 asleep (0.000 us)
+time      750000 cycles (5.000 ms), 431337 executed, 0 asleep (0.000 us)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000010, entered through the vector table at 0x10000000
 core 1    held
 stack     core 0: 32 bytes (lowest MSP 0x20081fd8)
 exception core 0: 1 taken, 0 tail-chained, nested 1 deep
-fault     core 0 at 0x100003ac (cycle 28861): HardFault (escalated MemManage): store to 0x20000060, which is in no MPU region
-reset     SYSRESETREQ at 201644 (1.344 ms)
+fault     core 0 at 0x100003a4 (cycle 28717): HardFault (escalated MemManage): store to 0x20000060, which is in no MPU region
+reset     watchdog at 200905 (1.339 ms)
 clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
-timer     TIMER0: 2601 us counted, 0 alarms fired
+timer     TIMER0: 2605 us counted, 0 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
 guard     trap word 0xc101: data access in 'guard: data stack 0' (row 1) at 0x20000060
 --- exit 0

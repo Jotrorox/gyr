@@ -1,8 +1,8 @@
 stop      until (asleep, wfi)
-time      750000 cycles (5.000 ms), 117614 executed, 477474 asleep (3.183 ms)
+time      750000 cycles (5.000 ms), 126817 executed, 468271 asleep (3.121 ms)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000010, entered through the vector table at 0x10000000
 core 1    held
-stack     core 0: 368 bytes (lowest MSP 0x20081e90)
+stack     core 0: 356 bytes (lowest MSP 0x20081e9c)
 uart GPIO0 "PP" (2 bytes at 115200 baud)
 clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
 UART0     tx "PP" (2 bytes), rx 0 bytes

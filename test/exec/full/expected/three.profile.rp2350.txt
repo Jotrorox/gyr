@@ -1,5 +1,5 @@
 stop      until (asleep, wfi)
-time      315000000 cycles (2.100 s), 27154 executed, 314817808 asleep (2.098 s)
+time      315000000 cycles (2.100 s), 27202 executed, 314817760 asleep (2.098 s)
 boot      the boot ROM's start: the IMAGE_DEF at 0x100000c8, entered through the vector table at 0x10000000
 core 1    held
 stack     core 0: 68 bytes (lowest MSP 0x20081fb4)
@@ -13,13 +13,13 @@ profile     calls       min       max  function
                5       112       112  0x10000580 sensor_edge
                1       461       461  0x100005f8 uart_rx
                1      9394      9394  0x10000668 hal.devices.rp2350.clock_init
-               5        16        16  0x100006f4 hal.gpio.banks_on
-               4        26        26  0x10000718 exec.event.remove
-               5        12        12  0x10000778 exec.event.alarm
-               4        11        11  0x10000794 hal.timer.tick.alarm
-               2        25        25  0x100007a8 hal.uart.on
-              22        11        33  0x100007d8 exec.event.fire
-               3        24        24  0x10000814 exec.event.ready
+               5        16        16  0x10000714 hal.gpio.banks_on
+               4        26        26  0x10000738 exec.event.remove
+               5        12        12  0x10000798 exec.event.alarm
+               4        11        11  0x100007b4 hal.timer.tick.alarm
+               2        25        25  0x100007c8 hal.uart.on
+              22        11        33  0x100007f8 exec.event.fire
+               3        24        24  0x10000834 exec.event.ready
 expect    4 met
 bound     stack 72 bytes (mote stack)
 timing    2 exact as computed, 0 differ; 8 data-dependent within their range, 0 outside

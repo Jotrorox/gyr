@@ -1,0 +1,9 @@
+--- stderr
+err_caps.mt:8:5: error: package 'ws2812' cannot be used on the plain: it requires programs | exact-timing, and the plain has none of them (it has: ram = 512 B, flash = 8 KB, cores = 1)
+   8 | use ws2812 // error@+0: package 'ws2812' cannot be used on the plain: it requires programs | exact-timing, and the plain has none of them (it has: ram = 512 B, flash = 8 KB, cores = 1)
+     |     ^~~~~~
+/Users/johannes/.t3/worktrees/mote/t3-8c383ac2-d92103879e04bd3c/std/drivers/ws2812/mote.toml:12:1: note: 'ws2812' declares what it requires here
+  12 | requires = ["programs | exact-timing"]
+     | ^~~~~~~~
+1 error generated.
+--- exit 1

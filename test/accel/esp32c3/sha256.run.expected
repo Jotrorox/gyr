@@ -1,6 +1,6 @@
 stop      until
 time      48000002 cycles (300.000 ms), 47998582 executed, 0 asleep (0.000 us)
-stack     core 0: 688 bytes (lowest sp 0x3fcde450)
+stack     core 0: 720 bytes (lowest sp 0x3fcde430)
 uart GPIO21 "PPPP\x00" (5 bytes at 115200 baud)
 UART0     tx "PPPP\x00" (5 bytes), rx 0 bytes
 GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff

@@ -1,5 +1,5 @@
 stop      until (asleep, wfi)
-time      450000 cycles (3.000 ms), 22269 executed, 270313 asleep (1.802 ms)
+time      450000 cycles (3.000 ms), 22221 executed, 270968 asleep (1.806 ms)
 boot      the boot ROM's start: the IMAGE_DEF at 0x1000006c, entered through the vector table at 0x10000000
 core 1    held
 stack     core 0: 128 bytes (lowest MSP 0x20081f78)
@@ -7,7 +7,7 @@ exception core 0: 1 taken, 0 tail-chained, nested 1 deep
 uart GPIO0 "Mote\nM" (6 bytes at 115200 baud)
 clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
 UART0     tx "Mote\nM" (6 bytes), rx 0 bytes
-timer     TIMER0: 1866 us counted, 0 alarms fired
+timer     TIMER0: 1870 us counted, 0 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
 DMA       ch4 5 transfers
 expect    2 met

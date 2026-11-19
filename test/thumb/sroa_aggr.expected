@@ -80,4 +80,15 @@ bb12:
   store.io TICKS_TIMER0_CTRL@0x40108018, 1
   ret
 }
+
+fn hal.devices.rp2350.system_reset() reset {
+bb0:
+  store.io WATCHDOG_CTRL@0x400d8000, 0
+  store.io WATCHDOG_SCRATCH4@0x400d801c, 0
+  store.io PSM_WDSEL@0x40018008, 33554419
+  store.io WATCHDOG_CTRL@0x400d8000, 2147483648
+  br bb1
+bb1:
+  br bb1
+}
 --- exit 0

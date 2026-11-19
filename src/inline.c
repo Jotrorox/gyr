@@ -17,6 +17,7 @@
  * the walks are explicit stacks and worklists. */
 
 #include "opt.h"
+#include "manifest.h"
 #include "ast.h"
 #include "types_impl.h"
 
@@ -25,6 +26,7 @@
 #include <string.h>
 
 #define DEAD_OP IR__COUNT   /* an instruction to delete, inside one step */
+#define INL_FROM_PLAIN 0x80 /* a call's aux in stage flatten: copied in with a large plain body (§9.1) */
 
 struct inl {
 	struct ir_program *ir;
@@ -331,8 +333,16 @@ static int inlinable(struct inl *S, const struct ir_func *f, const struct ir_fun
 	 * §9.1). */
 	if (S->pre && (f->flags & IRF_ASYNC) && slot_bytes(g) > OPT_FLAT_FRAME)
 		return 0;
-	if (S->sites[g->mark] == 1)
-		return 1;
+	/* Called once: copied, unless callee and caller are both large. Then
+	 * the call it saves is a few bytes against the larger function's
+	 * cost: the slots of every body copied in add up in its frame, and
+	 * its registers and constants spread over more code (a task's poll
+	 * and a stack's input routine into the executor's loop, docs/passes.md
+	 * §9). */
+	if (S->sites[g->mark] == 1) {
+		int lg, lf;
+		return body_cost(g, &lg) <= OPT_INLINE_ONCE_BIG || body_cost(f, &lf) <= OPT_INLINE_ONCE_BIG;
+	}
 	/* An aggregate passed by value is a copy the caller makes at every
 	 * call: inlining saves it. */
 	uint32_t byval = 0;
@@ -342,36 +352,47 @@ static int inlinable(struct inl *S, const struct ir_func *f, const struct ir_fun
 	/* Before async lowering a value held across an await costs RAM in the
 	 * task's state; copying a HAL function into an async function lets
 	 * its constant arguments fold, so nothing is held (docs/passes.md
-	 * §9.1). A plain function holds nothing across an await. */
+	 * §9.1). A plain function holds nothing across an await. A call
+	 * copied in with a large plain function's body is still the plain
+	 * function's: its body's budget is a plain caller's, unless its
+	 * constant arguments fold it (a HAL pin's). */
 	uint32_t small = S->pre && (f->flags & IRF_ASYNC) ? OPT_INLINE_FLAT : OPT_INLINE_SMALL;
-	if (body_cost(g, &loops) <= small + 2 * byval && !loops)
+	uint32_t body = call->aux & INL_FROM_PLAIN ? OPT_INLINE_SMALL : small;
+	if (body_cost(g, &loops) <= body + 2 * byval && !loops)
 		return 1;
 	return folded_cost(S, g, call) <= small + 2 * byval;
 }
 
 /* Is a value of type got a parameter of type want: the same type, or a
- * mutable reference where a shared one is taken? */
-static int passes_as(const struct type *want, const struct type *got)
+ * mutable reference where a shared one is taken, or (mapped: a part that
+ * reads flash with RAM's loads, docs/passes.md §3) a flash reference where a
+ * shared ram one is? */
+static int passes_as(const struct type *want, const struct type *got, int mapped)
 {
 	if (want == got)
 		return 1;
-	return want && got && want->kind == TY_REF && got->kind == TY_REF && want->a == got->a &&
-	       want->name == got->name && want->b == got->b && !(want->sub & REF_MUT);
+	if (!want || !got || want->kind != TY_REF || got->kind != TY_REF || want->a != got->a ||
+	    want->b != got->b || (want->sub & REF_MUT))
+		return 0;
+	if (want->name == got->name)
+		return 1;
+	return mapped && ir_space_of(want->name) <= IRS_RAM && ir_space_of(got->name) == IRS_FLASH;
 }
 
 /* Do the call's operands have the callee's types? A call of an instance
  * that absorbed merged ones may pass types of the same representation
  * only (docs/passes.md §3); it is not inlined. */
-static int exact_types(const struct ir_func *f, const struct ir_insn *in)
+static int exact_types(const struct inl *S, const struct ir_func *f, const struct ir_insn *in)
 {
+	int mapped = S->ir->p && manifest_bus_part(S->ir->p->manifest);
 	const struct ir_func *g = in->callee;
 	uint32_t base = g->sret ? 1 : 0;
 	if (in->n + base != g->nparams)
 		return 0;
-	if (g->sret && (in->sret == IR_NONE || !passes_as(g->regs[0].ty, f->regs[in->sret].ty)))
+	if (g->sret && (in->sret == IR_NONE || !passes_as(g->regs[0].ty, f->regs[in->sret].ty, 0)))
 		return 0;
 	for (uint32_t k = 0; k < in->n; k++)
-		if (in->a[k].kind == IRO_REG && !passes_as(g->regs[base + k].ty, f->regs[in->a[k].reg].ty))
+		if (in->a[k].kind == IRO_REG && !passes_as(g->regs[base + k].ty, f->regs[in->a[k].reg].ty, mapped))
 			return 0;
 	if (in->dst != IR_NONE && f->regs[in->dst].ty != g->ret)
 		return 0;
@@ -467,6 +488,8 @@ static void inline_call(struct inl *S, struct ir_func *f, uint32_t b, uint32_t i
 	x.sp = call.sp;
 	ir_append(ir, f, b, &x);
 
+	int gl;
+	int big_plain = S->pre && !(g->flags & IRF_ASYNC) && body_cost(g, &gl) > OPT_INLINE_ONCE_BIG;
 	/* The body, renamed. */
 	struct ir_opnd ops[IR_MAX_ARGS + 4];
 	uint32_t succ[64];
@@ -514,6 +537,9 @@ static void inline_call(struct inl *S, struct ir_func *f, uint32_t b, uint32_t i
 			}
 			if (is_call(&x)) {
 				S->sites[x.callee->mark]++;
+				/* from a large plain body: a plain caller's budget (§9.1) */
+				if (big_plain)
+					x.aux |= INL_FROM_PLAIN;
 			}
 			ir_append(ir, f, bbase + gb, &x);
 		}
@@ -721,7 +747,7 @@ static void inline_into(struct inl *S, struct ir_func *f)
 			for (uint32_t i = 0; i < f->blocks[b].n && !found; i++) {
 				const struct ir_insn *in = &f->blocks[b].ins[i];
 				if (!is_call(in) || in->callee == f || !inlinable(S, f, in->callee, in) ||
-				    !exact_types(f, in))
+				    !exact_types(S, f, in))
 					continue;
 				const struct ir_func *g = in->callee;
 				if ((uint64_t)f->nregs + g->nregs > IR_MAX_REGS ||
@@ -1748,7 +1774,10 @@ static uint32_t slices(struct inl *S, struct ir_func *f)
 				in->a = o;
 				in->n = 1;
 				made++;
-			} else if (lo == 0 || in->a[1].kind == IRO_IMM) {
+			} else if ((lo == 0 || in->a[1].kind == IRO_IMM) &&
+				   /* not through a flash slice passed as a ram one (§5) */
+				   (ir_space_of(at->name) == IRS_FLASH) ==
+				   (ir_space_of(f->regs[in->a[0].reg].ty->name) == IRS_FLASH)) {
 				struct ir_opnd *o = arena_alloc(&S->ir->a, 2 * sizeof *o);
 				o[0].kind = IRO_REG;
 				o[0].reg = m->a[0].reg;
@@ -2162,6 +2191,12 @@ static int run_inline(struct ir_program *ir, int pre)
 			inline_into(&S, f);
 	}
 
+	for (uint32_t i = 0; S.pre && i < S.n; i++)   /* the marks of step 1 go */
+		for (uint32_t b = 0; b < ir->funcs[i]->nblocks; b++)
+			for (uint32_t k = 0; k < ir->funcs[i]->blocks[b].n; k++)
+				if (ir->funcs[i]->blocks[b].ins[k].op == IR_CALL)
+					ir->funcs[i]->blocks[b].ins[k].aux &= (uint8_t)~INL_FROM_PLAIN;
+
 	/* 2. Functions nothing calls any more go. */
 	uint8_t *removed = arena_alloc(&S.a, n);
 	uint32_t m = 0, nremoved = 0;
@@ -2225,7 +2260,7 @@ static int run_inline(struct ir_program *ir, int pre)
 			for (uint32_t k = 0; k < f->blocks[b].n && !again; k++) {
 				const struct ir_insn *in = &f->blocks[b].ins[k];
 				if (!is_call(in) || in->callee == f || in->callee->mark >= S.n ||
-				    !exact_types(f, in))
+				    !exact_types(&S, f, in))
 					continue;
 				const struct ir_func *g = in->callee;
 				int loops;

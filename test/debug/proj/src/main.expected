@@ -1,4 +1,4 @@
-flash 200 of 4194304 bytes, ram 0 of 532480 bytes, stack 0 bytes from 0x20082000
+flash 232 of 4194304 bytes, ram 0 of 532480 bytes, stack 0 bytes from 0x20082000
 debugger: gdb-multiarch
 command: gdb-multiarch -q -x main.gdb
 --- main.gdb

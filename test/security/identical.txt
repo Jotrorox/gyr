@@ -1,3 +1,9 @@
+# Every RP2350 row was hashed again with the compiler of the commit whose
+# trap handler resets the RP2350 through the manifest's system_reset (a
+# watchdog reset of the whole system: its AIRCR resets only the core,
+# docs/manifest.md §20.4), which the compiler before the guards does not
+# have; built without [security], as run.sh builds them.
+#
 # The no-guard build is byte-identical (docs/security.md §9): the SHA-256
 # of each image as the compiler of commit 9b8b8f1 (main before task 66)
 # built it, with that commit's standard library, the program and the
@@ -7,12 +13,12 @@
 # [security] section, as run.sh builds them.
 #
 # sha256                                                            program  part
-f66a31bcc2451c70fdcfb86386a5346c9b6a99f5e98f382686404c2f9b5761c1  test/security/overflow_main.mt  rp2350
-0c0350419b5629feec00f315ae0a5b31f19d847f3d2666bacd15aa7bd1473fd2  test/security/overflow_core1.mt  rp2350
-60638385f643666610a4c0e197e8851058d8935229777a299fdfe1c4051e5dff  test/security/overflow_data.mt  rp2350
-e77599137d09ec5cb41bc28d5b19c133f735464f5e1ffc32f9fe4846abb05b83  test/security/flash_write.mt  rp2350
-29b4f8b11f7fb79d71fce69d3eed13dfd6fba13c9c22ced5b9e068a2086afa96  test/security/xn_jump.mt  rp2350
-9daf19f16b9a7fbd9bcbc556e08f5c81e1554ca2b6c68ed051f80f3b4368f237  test/security/table.mt  rp2350
+75977a031ae832019cc1b584f079d435be03b01cc227830dc70e59ceb7d60534  test/security/overflow_main.mt  rp2350
+2cb5aab30addcbf121d548be48c1c7a2a918f6e620b4199f5a92cc83c0518188  test/security/overflow_core1.mt  rp2350
+96991e0bc4ce0354371119b9eb6a34182cd7169223f5f41f2f6ea0d3bfd8ff95  test/security/overflow_data.mt  rp2350
+724a28cb3535c228f2ccd0fd2a0a8c124f77f2c64e8b4bb9a0d19672aef08b30  test/security/flash_write.mt  rp2350
+6d8f92f9545442dc88fdff5f1849f8d61cbcfec23e80ff94d763f36d7c64c9df  test/security/xn_jump.mt  rp2350
+1b450428b8dd2d25f6af295a13a57ac00db83b114b66ee446d3e79d365117fea  test/security/table.mt  rp2350
 c26bbe2f13e9473a45a0e23e0f5a5552f9fbd6ff5504acbc8d275adc1500c649  test/security/table.mt  rp2040
 c23cc4c6f9b099b72372852ac4bafa0a2b63a813a845ada263912c1e60a2e71c  test/security/overflow_data.mt  rp2040
 # The self-tests' rows hashed again with the compiler of the commit that
@@ -20,14 +26,14 @@ c23cc4c6f9b099b72372852ac4bafa0a2b63a813a845ada263912c1e60a2e71c  test/security/
 # a #[trap] hook; the compiler before the guards cannot build that) and
 # the FPU's startup or CPACR (docs/thumb.md §3); built without
 # [security], as run.sh builds them: from here on they lock that build.
-a9a67a598739a78a07ad4462cc413923fd88d421dc1ac4fa36b4ee79a9d767aa  test/hw/selftest/baseline/src/main.mt  rp2350
+b2c826eb1cc8317df71eff8b84f42fc44c13017cca89e4638a19526f1632ce67  test/hw/selftest/baseline/src/main.mt  rp2350
 8d56ebeae8064ed48673a4928f4858b50c61dfcfe27a004ed6a27f2621d4f7f4  test/hw/selftest/baseline/src/main.mt  rp2040
-73d50aa424ae797de27596d788f2b93cfdc1273926b5ce591624cc7b867ac7a9  test/hw/selftest/ram/src/main.mt  rp2350
-c6034d15100e76fe475c307e5d2d51050f7e7be002de61000664c416b2d46a17  test/hw/selftest/cores/src/main.mt  rp2350
-53f7b7ea9914b643481b6c3f7151432b7ab5fd50ff00eccf530c4f048a429f63  test/hw/selftest/dma/src/main.mt  rp2350
-cf44e3e1b53502470d6c3b6361a805e74eda76cb5666bc1e007c557ab50b1e5e  test/hw/selftest/fpu/src/main.mt  rp2350
+5a02858dc256b274f8c6f87ef748b05a438bd1465578519b20383ddc456aa809  test/hw/selftest/ram/src/main.mt  rp2350
+7de38439600a044e203637540bf16ea169ddfd22f15738394ae51397c6d9e086  test/hw/selftest/cores/src/main.mt  rp2350
+f116890dac2bfa184e34c31233994e02b5c56220ced54df8cddb290b52cfde77  test/hw/selftest/dma/src/main.mt  rp2350
+ec57b6304ee83ee193efdeb1870eab26dd50bdeceb1a02fac68723bb10fb177d  test/hw/selftest/fpu/src/main.mt  rp2350
 ca1530197a8a81304c7ba6f6bebb69b905275b0bb3b5e065e7daf5aaa8513f45  test/hw/selftest/exec/src/main.mt  rp2040
-1c1a4bd1c1c9b2ff7a8c49f10e9750f5d5d05b213498c559d181f1c030d0f106  std/drivers/ws2812/examples/two_cores.mt  rp2350
+44b78507267394b5d4fad72ba5d747b65abbe82f42f29d2e30b22a128bcb09ea  std/drivers/ws2812/examples/two_cores.mt  rp2350
 a08f4dd3407e685f9e79e84a2c3d5d66fed7fafab659ea50ca34d36e5e6bf927  std/drivers/ws2812/examples/two_cores.mt  rp2040
 5222ccf679ed10d88248ffa42ec2bebfeb63ce7622f65b83be043336e71e7f5e  test/hw/attiny85/heartbeat/src/main.mt  attiny85
 74ed3cd469bb16d86844fc694ea25ad9056fa4cbae58e6368e371788818323bf  test/hw/atmega328p/heartbeat/src/main.mt  atmega328p

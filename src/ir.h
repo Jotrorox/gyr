@@ -243,7 +243,10 @@ enum {
 				 * a library's entry point; IRF_CCALLBACK too */
 	IRF_CLEAF = 65536,     /* #[c_leaf] on an extern "C" fn (docs/cabi.md §7): it calls no
 				 * #[c_callback] fn, so its calls add no callback below them */
-	IRF_RESET = 131072,    /* a Cortex-M manifest's fn system_reset(): the trap handler
+	IRF_FLASHREF = 131072, /* on a part that reads flash with RAM's loads, it absorbed an
+				* instance with a parameter in flash (docs/passes.md §3): it
+				* may read any flash constant */
+	IRF_RESET = 262144,    /* a Cortex-M manifest's fn system_reset(): the trap handler
 				 * and hal.cpu.restart reset the part through it (docs/thumb.md §7) */
 };
 
@@ -535,6 +538,9 @@ int ir_is_scalar(const struct type *t);
  * integers of one width and byte order whatever their sign, references
  * of one space to the same representation, and so on? */
 int ir_same_rep(const struct type *a, const struct type *b);
+/* The same, where a flash reference is a ram one: a part that reads flash
+ * with RAM's loads (docs/passes.md §3). */
+int ir_same_rep_mapped(const struct type *a, const struct type *b);
 
 /* ---- ir.c: printer and verifier ----------------------------------------------- */
 

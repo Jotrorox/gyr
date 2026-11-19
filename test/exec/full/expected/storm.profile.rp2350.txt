@@ -11,12 +11,12 @@ timer     TIMER1: 0 us counted, 0 alarms fired
 profile     calls       min       max  function
              400        68       124  0x1000051c storm
                1      9394      9394  0x100005c0 hal.devices.rp2350.clock_init
-               2        16        16  0x10000666 hal.gpio.banks_on
-             274        31        52  0x10000688 exec.event.schedule
-               3        12        12  0x100006cc exec.event.alarm
-               2        11        11  0x100006e8 hal.timer.tick.alarm
-             684        11        33  0x100006fc exec.event.fire
-              12        10        10  0x10000738 hal.uart.write<115200>
+               2        16        16  0x10000686 hal.gpio.banks_on
+             274        31        52  0x100006a8 exec.event.schedule
+               3        12        12  0x100006ec exec.event.alarm
+               2        11        11  0x10000708 hal.timer.tick.alarm
+             684        11        33  0x1000071c exec.event.fire
+              12        10        10  0x10000758 hal.uart.write<115200>
 expect    1 met
 log       0.077931 info  produced 400 consumed 342 rejected 58 out of order 0
 log       0.078799 info  no item lost

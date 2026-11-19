@@ -1,23 +1,23 @@
 C objects: 2 linked from 1 file
   libcrc.a  3384 bytes  sha256 b454254cd11124a4767152c8d8503ee105a246d211c1dd61cae496835ded85ae
 regions:
-  flash 0x1000011c     164 bytes  align 4
+  flash 0x1000013c     164 bytes  align 4
   data  0x20000000       4 bytes  align 4
   bss   0x20000010   49168 bytes  align 16
 libcrc.a(crc32.o)
-  flash 0x1000011c      48  .text
+  flash 0x1000013c      48  .text
   data  0x20000000       4  .data
   bss   0x20000010       4  .bss
 libcrc.a(crc32_update_table.o)
-  flash 0x1000014c      52  .text
-  flash 0x10000180      64  .rodata
+  flash 0x1000016c      52  .text
+  flash 0x100001a0      64  .rodata
 symbols:
-  0x1000011d  crc32  libcrc.a(crc32.o)
-  0x10000141  crc32_calls  libcrc.a(crc32.o)
-  0x1000014d  crc32_update  libcrc.a(crc32_update_table.o)
+  0x1000013d  crc32  libcrc.a(crc32.o)
+  0x10000161  crc32_calls  libcrc.a(crc32.o)
+  0x1000016d  crc32_update  libcrc.a(crc32_update_table.o)
   0x20000010  crc_calls  libcrc.a(crc32.o)
   0x20000000  crc_seed  libcrc.a(crc32.o)
   0x20000020  mote_blob_heap  [c] blob_heap, 49152 bytes
   0x0000c000  mote_blob_heap_size  [c] blob_heap's size
-flash 448 of 4194304 bytes, ram 49184 of 532480 bytes, stack 2072 bytes from 0x20082000
+flash 480 of 4194304 bytes, ram 49184 of 532480 bytes, stack 2072 bytes from 0x20082000
 --- exit 0

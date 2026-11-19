@@ -2088,9 +2088,11 @@ static void data_lines(const struct thumb_image *img, const struct thumb_fn *s, 
 		}
 		a += x.size;
 	}
-	/* an instance with a reference into flash (`f[flash]`) may read any
-	 * flash constant: all their lines */
-	int flash_ref = 0;
+	/* an instance with a reference into flash (`f[flash]`, or one that
+	 * absorbed such an instance on a part that reads flash and RAM
+	 * alike, docs/passes.md §3) may read any flash constant: all their
+	 * lines */
+	int flash_ref = s->ir && (s->ir->flags & IRF_FLASHREF);
 	for (uint32_t k = 0; s->ir && k < s->ir->nspaces; k++)
 		flash_ref |= s->ir->spaces[k] == IRS_FLASH;
 	for (uint32_t i = 0; flash_ref && i < img->nstatics; i++) {

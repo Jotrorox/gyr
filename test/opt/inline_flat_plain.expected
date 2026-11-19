@@ -1,0 +1,346 @@
+static var @acc: [u32; 4] in ram = [1, 2, 3, 4]
+
+fn main() async main {
+  var %12 a: u32
+bb0:
+  %0: &mut ram [u32; 4] = global @acc
+  %1: &mut ram u32 = elem %0, 0
+  %3: &mut ram u32 = elem %0, 1
+  %12: u32 = load.ram %3
+  %13: u32 = mul %12, 3
+  %15: &mut ram u32 = elem %0, 0
+  %16: u32 = load.ram %15
+  %12: u32 = add %13, %16
+  %19: &mut ram u32 = elem %0, 1
+  %20: u32 = xor %12, 1
+  store.ram %19, %20
+  %21: u32 = mul %12, 4
+  %23: &mut ram u32 = elem %0, 1
+  %24: u32 = load.ram %23
+  %12: u32 = add %21, %24
+  %27: &mut ram u32 = elem %0, 2
+  %28: u32 = xor %12, 2
+  store.ram %27, %28
+  %29: u32 = mul %12, 5
+  %31: &mut ram u32 = elem %0, 2
+  %32: u32 = load.ram %31
+  %12: u32 = add %29, %32
+  %35: &mut ram u32 = elem %0, 3
+  %36: u32 = xor %12, 3
+  store.ram %35, %36
+  %37: u32 = mul %12, 6
+  %39: &mut ram u32 = elem %0, 3
+  %40: u32 = load.ram %39
+  %12: u32 = add %37, %40
+  %43: &mut ram u32 = elem %0, 0
+  %44: u32 = xor %12, 4
+  store.ram %43, %44
+  %45: u32 = mul %12, 7
+  %47: &mut ram u32 = elem %0, 0
+  %48: u32 = load.ram %47
+  %12: u32 = add %45, %48
+  %51: &mut ram u32 = elem %0, 1
+  %52: u32 = xor %12, 5
+  store.ram %51, %52
+  %53: u32 = mul %12, 3
+  %55: &mut ram u32 = elem %0, 1
+  %56: u32 = load.ram %55
+  %12: u32 = add %53, %56
+  %59: &mut ram u32 = elem %0, 2
+  %60: u32 = xor %12, 6
+  store.ram %59, %60
+  %61: u32 = mul %12, 4
+  %63: &mut ram u32 = elem %0, 2
+  %64: u32 = load.ram %63
+  %12: u32 = add %61, %64
+  %67: &mut ram u32 = elem %0, 3
+  %68: u32 = xor %12, 7
+  store.ram %67, %68
+  %69: u32 = mul %12, 5
+  %71: &mut ram u32 = elem %0, 3
+  %72: u32 = load.ram %71
+  %12: u32 = add %69, %72
+  %75: &mut ram u32 = elem %0, 0
+  %76: u32 = xor %12, 8
+  store.ram %75, %76
+  %77: u32 = mul %12, 6
+  %79: &mut ram u32 = elem %0, 0
+  %80: u32 = load.ram %79
+  %12: u32 = add %77, %80
+  %83: &mut ram u32 = elem %0, 1
+  %84: u32 = xor %12, 9
+  store.ram %83, %84
+  %85: u32 = mul %12, 7
+  %87: &mut ram u32 = elem %0, 1
+  %88: u32 = load.ram %87
+  %12: u32 = add %85, %88
+  %91: &mut ram u32 = elem %0, 2
+  %92: u32 = xor %12, 10
+  store.ram %91, %92
+  %93: u32 = mul %12, 3
+  %95: &mut ram u32 = elem %0, 2
+  %96: u32 = load.ram %95
+  %12: u32 = add %93, %96
+  %99: &mut ram u32 = elem %0, 3
+  %100: u32 = xor %12, 11
+  store.ram %99, %100
+  %101: u32 = mul %12, 4
+  %103: &mut ram u32 = elem %0, 3
+  %104: u32 = load.ram %103
+  %12: u32 = add %101, %104
+  %107: &mut ram u32 = elem %0, 0
+  %108: u32 = xor %12, 12
+  store.ram %107, %108
+  %109: u32 = mul %12, 5
+  %111: &mut ram u32 = elem %0, 0
+  %112: u32 = load.ram %111
+  %12: u32 = add %109, %112
+  %115: &mut ram u32 = elem %0, 1
+  %116: u32 = xor %12, 13
+  store.ram %115, %116
+  %117: u32 = mul %12, 6
+  %119: &mut ram u32 = elem %0, 1
+  %120: u32 = load.ram %119
+  %12: u32 = add %117, %120
+  %123: &mut ram u32 = elem %0, 2
+  %124: u32 = xor %12, 14
+  store.ram %123, %124
+  %125: u32 = mul %12, 7
+  %127: &mut ram u32 = elem %0, 2
+  %128: u32 = load.ram %127
+  %12: u32 = add %125, %128
+  %131: &mut ram u32 = elem %0, 3
+  %132: u32 = xor %12, 15
+  store.ram %131, %132
+  %133: u32 = mul %12, 3
+  %135: &mut ram u32 = elem %0, 3
+  %136: u32 = load.ram %135
+  %12: u32 = add %133, %136
+  %139: &mut ram u32 = elem %0, 0
+  %140: u32 = xor %12, 16
+  store.ram %139, %140
+  %141: u32 = mul %12, 4
+  %143: &mut ram u32 = elem %0, 0
+  %144: u32 = load.ram %143
+  %12: u32 = add %141, %144
+  %147: &mut ram u32 = elem %0, 1
+  %148: u32 = xor %12, 17
+  store.ram %147, %148
+  %149: u32 = mul %12, 5
+  %151: &mut ram u32 = elem %0, 1
+  %152: u32 = load.ram %151
+  %12: u32 = add %149, %152
+  %155: &mut ram u32 = elem %0, 2
+  %156: u32 = xor %12, 18
+  store.ram %155, %156
+  %157: u32 = mul %12, 6
+  %159: &mut ram u32 = elem %0, 2
+  %160: u32 = load.ram %159
+  %12: u32 = add %157, %160
+  %163: &mut ram u32 = elem %0, 3
+  %164: u32 = xor %12, 19
+  store.ram %163, %164
+  %165: u32 = mul %12, 7
+  %167: &mut ram u32 = elem %0, 3
+  %168: u32 = load.ram %167
+  %12: u32 = add %165, %168
+  %171: &mut ram u32 = elem %0, 0
+  %172: u32 = xor %12, 20
+  store.ram %171, %172
+  %173: u32 = mul %12, 3
+  %175: &mut ram u32 = elem %0, 0
+  %176: u32 = load.ram %175
+  %12: u32 = add %173, %176
+  %179: &mut ram u32 = elem %0, 1
+  %180: u32 = xor %12, 21
+  store.ram %179, %180
+  %181: u32 = mul %12, 4
+  %183: &mut ram u32 = elem %0, 1
+  %184: u32 = load.ram %183
+  %12: u32 = add %181, %184
+  %187: &mut ram u32 = elem %0, 2
+  %188: u32 = xor %12, 22
+  store.ram %187, %188
+  %189: u32 = mul %12, 5
+  %191: &mut ram u32 = elem %0, 2
+  %192: u32 = load.ram %191
+  %12: u32 = add %189, %192
+  %195: &mut ram u32 = elem %0, 3
+  %196: u32 = xor %12, 23
+  store.ram %195, %196
+  %197: u32 = mul %12, 6
+  %199: &mut ram u32 = elem %0, 3
+  %200: u32 = load.ram %199
+  %12: u32 = add %197, %200
+  %203: &mut ram u32 = elem %0, 0
+  %204: u32 = xor %12, 24
+  store.ram %203, %204
+  %205: u32 = mul %12, 7
+  %207: &mut ram u32 = elem %0, 0
+  %208: u32 = load.ram %207
+  %12: u32 = add %205, %208
+  %211: &mut ram u32 = elem %0, 1
+  %212: u32 = xor %12, 25
+  store.ram %211, %212
+  %213: u32 = mul %12, 3
+  %215: &mut ram u32 = elem %0, 1
+  %216: u32 = load.ram %215
+  %12: u32 = add %213, %216
+  %219: &mut ram u32 = elem %0, 2
+  %220: u32 = xor %12, 26
+  store.ram %219, %220
+  %221: u32 = mul %12, 4
+  %223: &mut ram u32 = elem %0, 2
+  %224: u32 = load.ram %223
+  %12: u32 = add %221, %224
+  %227: &mut ram u32 = elem %0, 3
+  %228: u32 = xor %12, 27
+  store.ram %227, %228
+  %229: u32 = mul %12, 5
+  %231: &mut ram u32 = elem %0, 3
+  %232: u32 = load.ram %231
+  %12: u32 = add %229, %232
+  %235: &mut ram u32 = elem %0, 0
+  %236: u32 = xor %12, 28
+  store.ram %235, %236
+  %237: u32 = mul %12, 6
+  %239: &mut ram u32 = elem %0, 0
+  %240: u32 = load.ram %239
+  %12: u32 = add %237, %240
+  %243: &mut ram u32 = elem %0, 1
+  %244: u32 = xor %12, 29
+  store.ram %243, %244
+  %245: u32 = mul %12, 7
+  %247: &mut ram u32 = elem %0, 1
+  %248: u32 = load.ram %247
+  %12: u32 = add %245, %248
+  %251: &mut ram u32 = elem %0, 2
+  %252: u32 = xor %12, 30
+  store.ram %251, %252
+  %253: u32 = mul %12, 3
+  %255: &mut ram u32 = elem %0, 2
+  %256: u32 = load.ram %255
+  %12: u32 = add %253, %256
+  %259: &mut ram u32 = elem %0, 3
+  %260: u32 = xor %12, 31
+  store.ram %259, %260
+  %261: u32 = mul %12, 4
+  %263: &mut ram u32 = elem %0, 3
+  %264: u32 = load.ram %263
+  %12: u32 = add %261, %264
+  %267: &mut ram u32 = elem %0, 0
+  %268: u32 = xor %12, 32
+  store.ram %267, %268
+  %269: u32 = mul %12, 5
+  %271: &mut ram u32 = elem %0, 0
+  %272: u32 = load.ram %271
+  %12: u32 = add %269, %272
+  %275: &mut ram u32 = elem %0, 1
+  %276: u32 = xor %12, 33
+  store.ram %275, %276
+  %277: u32 = mul %12, 6
+  %279: &mut ram u32 = elem %0, 1
+  %280: u32 = load.ram %279
+  %12: u32 = add %277, %280
+  %283: &mut ram u32 = elem %0, 2
+  %284: u32 = xor %12, 34
+  store.ram %283, %284
+  %285: u32 = mul %12, 7
+  %287: &mut ram u32 = elem %0, 2
+  %288: u32 = load.ram %287
+  %12: u32 = add %285, %288
+  %291: &mut ram u32 = elem %0, 3
+  %292: u32 = xor %12, 35
+  store.ram %291, %292
+  %293: u32 = mul %12, 3
+  %295: &mut ram u32 = elem %0, 3
+  %296: u32 = load.ram %295
+  %12: u32 = add %293, %296
+  %299: &mut ram u32 = elem %0, 0
+  %300: u32 = xor %12, 36
+  store.ram %299, %300
+  %301: u32 = mul %12, 4
+  %303: &mut ram u32 = elem %0, 0
+  %304: u32 = load.ram %303
+  %12: u32 = add %301, %304
+  %307: &mut ram u32 = elem %0, 1
+  %308: u32 = xor %12, 37
+  store.ram %307, %308
+  %309: u32 = mul %12, 5
+  %311: &mut ram u32 = elem %0, 1
+  %312: u32 = load.ram %311
+  %12: u32 = add %309, %312
+  %315: &mut ram u32 = elem %0, 2
+  %316: u32 = xor %12, 38
+  store.ram %315, %316
+  %317: u32 = mul %12, 6
+  %319: &mut ram u32 = elem %0, 2
+  %320: u32 = load.ram %319
+  %12: u32 = add %317, %320
+  %323: &mut ram u32 = elem %0, 3
+  %324: u32 = xor %12, 39
+  store.ram %323, %324
+  %325: u32 = mul %12, 7
+  %327: &mut ram u32 = elem %0, 3
+  %328: u32 = load.ram %327
+  %12: u32 = add %325, %328
+  %331: &mut ram u32 = elem %0, 0
+  %332: u32 = xor %12, 40
+  store.ram %331, %332
+  %333: u32 = mul %12, 3
+  %335: &mut ram u32 = elem %0, 0
+  %336: u32 = load.ram %335
+  %12: u32 = add %333, %336
+  %339: &mut ram u32 = elem %0, 1
+  %340: u32 = xor %12, 41
+  store.ram %339, %340
+  %341: u32 = mul %12, 4
+  %343: &mut ram u32 = elem %0, 1
+  %344: u32 = load.ram %343
+  %12: u32 = add %341, %344
+  %347: &mut ram u32 = elem %0, 2
+  %348: u32 = xor %12, 42
+  store.ram %347, %348
+  %349: u32 = mul %12, 5
+  %351: &mut ram u32 = elem %0, 2
+  %352: u32 = load.ram %351
+  %12: u32 = add %349, %352
+  %355: &mut ram u32 = elem %0, 3
+  %356: u32 = xor %12, 43
+  store.ram %355, %356
+  %357: u32 = mul %12, 6
+  %359: &mut ram u32 = elem %0, 3
+  %360: u32 = load.ram %359
+  %12: u32 = add %357, %360
+  %363: &mut ram u32 = elem %0, 0
+  %364: u32 = xor %12, 44
+  store.ram %363, %364
+  %365: u32 = call @mix(%12)
+  %366: u32 = add %12, 1
+  %367: u32 = call @mix(%366)
+  %5: u32 = add %365, %367
+  store.ram %1, %5
+  %7: &mut ram u32 = elem %0, 2
+  %9: &mut ram u32 = elem %0, 3
+  %10: u32 = load.ram %9
+  %369: u32 = mul %10, 3
+  %370: u32 = shr %10, 2
+  %371: u32 = xor %369, %370
+  %372: u32 = shl %10, 5
+  %373: u32 = add %371, %372
+  %11: u32 = xor %373, 7
+  store.ram %7, %11
+  ret
+}
+
+fn mix(%0 x: u32) -> u32 {
+bb0:
+  %1: u32 = mul %0, 3
+  %2: u32 = shr %0, 2
+  %3: u32 = xor %1, %2
+  %4: u32 = shl %0, 5
+  %5: u32 = add %3, %4
+  %6: u32 = xor %5, 7
+  ret %6
+}
+--- exit 0

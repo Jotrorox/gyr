@@ -3768,7 +3768,9 @@ static struct ir_func *new_fn(struct ctx *C, struct mach *M, const char *suffix,
 	g->ret = ret;
 	g->sp = M->f->sp;
 	g->nparams = 1;
-	g->flags = M->f->flags & IRF_RAM;   /* #[ram] async fn: its poll function in SRAM */
+	/* #[ram] async fn: its poll function in SRAM; a flash reference
+	 * passed in: it may read any flash constant (docs/passes.md §3) */
+	g->flags = M->f->flags & (IRF_RAM | IRF_FLASHREF);
 	g->byval = arena_alloc(&C->ir->a, 1);
 	ir_reg_new(C->ir, g, ref_to(C, M->st->ty), "s");
 	return g;

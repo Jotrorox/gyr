@@ -9,7 +9,7 @@ timer     TIMER1: 0 us counted, 0 alarms fired
 profile     calls       min       max  function
                1        70        70  0x10000168 main
                1      9861      9861  0x10000190 hal.devices.rp2350.clock_init
-               1         4         4  0x10000250 slow
+               1         4         4  0x10000278 slow
                1        42        42  0x20000038 tick_twice
 expect    2 met
 bound     stack 56 bytes (mote stack)

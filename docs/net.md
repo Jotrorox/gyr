@@ -566,8 +566,8 @@ connections = 16, rx = "536 B", tx = "536 B" }`:
 | | |
 |---|---|
 | the stack's RAM | 23 457 bytes: 4 897 + 16 × 1 160 (at most 30 720, the plan's line) |
-| the image | 33 058 bytes of flash: the stack, the full executor, the echo server and its client, the loopback device, the log |
-| the stack's own code (`mote size --driver std/net`) | 25 394 bytes, against the package's budget of 28 KB |
+| the image | 25 734 bytes of flash: the stack, the full executor, the echo server and its client, the loopback device, the log (33 058 before the inlining rules and the flash/RAM merge of docs/passes.md §3, §9) |
+| the stack's own code (`mote size --driver std/net`) | 19 302 bytes (25 394 before), against the package's budget of 28 KB |
 
 ## 12. For the tasks that build on this
 

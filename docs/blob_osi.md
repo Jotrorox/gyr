@@ -255,15 +255,31 @@ initialisers: the project's `[c] headers` name that directory and
 ESP-IDF v5.4.1's `esp_bt_controller_init` and `_enable`, in order:
 `isr.bind()`; the modem's power domain on, its common clocks on
 (`0x78078F`), its blocks reset once (`MODEM_RESET_FIELD_WHEN_PU`,
-`0x2A1F`), out of isolation; `btdm_controller_rom_data_init`; the OS
+`0x2A1F`), out of isolation; the BT module's clock on
+(`SYSTEM_WIFI_CLK_BT_EN_M`, bits 11, 16 and 17, `0x30800`, which the
+common bits do not include) and its blocks reset once (BTBB, RW_BTMAC,
+RW_BTLP and their registers', `0x3E08`), as `periph_module_enable` and
+`_reset` of `PERIPH_BT_MODULE` do: without that clock the BT block's
+registers at `0x60031000` read 0 and drop writes, the exchange memory's
+mapping is lost, and the controller's task faults in the ROM's
+`r_rf_em_init` storing to `0x3FC00100`; `btdm_controller_rom_data_init`; the OS
 table (`osi.register()`, which first tells the ROM's `ets_delay_us`, an
 entry of the table, the CPU clock with the ROM's
 `ets_update_cpu_frequency`, as ESP-IDF's startup does: the ROM's data
 hold the crystal's 40 MHz until then); the low-power clock on the main
 crystal divided by 40; the controller initialised with `config()`; the
 PHY (`register_chipv7_phy` with ESP-IDF's C3 init data at the default
-20 dBm and a full calibration); the controller enabled for BLE; the VHCI
-callbacks. Each step's refusal is an `Error`. A refusal after the
+20 dBm and a full calibration), then `coex_pti_v2()`, the coexistence
+arbiter's priorities for BLE, which ESP-IDF's `esp_phy_enable` calls
+after the calibration when BT is enabled (without it the controller
+runs and answers every command, but the radio neither sends nor
+receives); the controller enabled for BLE; the VHCI callbacks.
+`API_vhci_host_register_callback` gives -1 until the controller's task
+has made the VHCI layer (`r_vhci_init`, from the task's first round),
+which ESP-IDF's FreeRTOS runs at once but `run()` only once main
+awaits: `start()` tries once, and on -1 leaves the registration to the
+transport's first `send`, which yields a round of the executor between
+tries (§6.2). Each step's refusal is an `Error`. A refusal after the
 controller is initialised takes it down again, as ESP-IDF's error path
 does (`bt_controller_deinit_internal`): `btdm_controller_deinit` (after
 `btdm_controller_disable` once it is enabled), which deletes the
@@ -273,7 +289,10 @@ task's stack (§4).
 
 ### 6.2 `Vhci`, the transport
 
-`send` waits for `API_vhci_host_check_send_available` (the controller's
+`send` first registers the VHCI callbacks if `start()` could not
+(`REGISTERED`; between tries `event.wake()` and `await event.pending()`,
+a round of the executor in which `run()` resumes the controller's task),
+then waits for `API_vhci_host_check_send_available` (the controller's
 `notify_host_send_available` sets the flag `READY`) and hands the packet
 over from a static buffer (`Vhci` holds nothing); `mote_ble_recv` copies
 each event (at most 64 bytes; more, or no room, is counted in
@@ -288,7 +307,11 @@ A build for the simulator names `libphy_stub.a` (`c/phy_stub.c`) in
 place of `libphy.a` and `libbtbb.a`: it defines what the controller and
 `start()` call of them, and its `register_chipv7_phy` returns -1, so
 `start()` gives `Error.NoRadio` there: the point where the blob needs
-the radio. `test/blob_osi/sim/` runs that on the simulated C3 with its
+the radio (its `coex_pti_v2`, like its baseband functions, does nothing;
+nothing reaches it). The archive committed with `coex_pti_v2` was built
+by Espressif's `riscv32-esp-elf-gcc` with `c/build.sh`'s flags
+(`-march=rv32imc_zicsr`) and `ar rcsD`, `libesp_osi.a` left as it was:
+`c/build.sh`, with Homebrew LLVM, makes both again. `test/blob_osi/sim/` runs that on the simulated C3 with its
 mask ROM (docs/sim_esp.md §14): §9 says what runs.
 
 ## 7. `drivers.ble` and `hal.traits.Hci`

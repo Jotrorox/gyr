@@ -22,14 +22,14 @@ only, the blink the RP2040's (whose registers the part has).
 
 | | program | ATtiny85 | RP2040 | RP2350 | RISC-V | RV32E | line | RISC-V line | measured by | enforced by |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|---|
-| `blink` | Blink: the LED on GPIO25 every 500 ms, flashed by copy (`test/hw/rp2350/blink`, `test/hw/rp2040/blink`) | 26 (`bench/blink.mt`; Phase 1's line, 120) | 500 | **264** | 300 | 256 | 400 | 400 | `mote size test/hw/rp2350/blink` | `test/rp2350/run.sh` |
-| `echo` | UART echo with ring buffer, on the full executor, the parts' default (`test/hw/echo`; docs/hw.md §13) | — (soft UART over USI, line 400: not built) | 1076 | **864** | 824 | 812 | 900 | 824 | `mote size test/hw/echo --target rp2350` | `test/rp2350/run.sh` |
-| `echo_micro` | the same echo on the micro executor (two cooperative tasks and one interrupt: the micro executor's kind of program) | — | 1008 | 820 | 816 | 812 | — | — | `mote size test/hw/echo --target rp2350 --exec micro` | — |
-| `three` | 3 cooperative tasks + 2 ISRs, on the full executor (`test/exec/full/three/three.mt`) | — (line 400, micro executor) | 2412 | **2188** | 2512 | 2752 | 3072 | 3072 | `mote size --target rp2350 three.mt` in `test/exec/full/three` | `test/exec/full/run.sh` |
-| `gate` | WS2812 on 2 cores, 16 LEDs: the Phase 2 gate (task 42, docs/hw.md §14), the concept's two-core example `std/drivers/ws2812/examples/two_cores.mt`: core 1 drives the strip through the ws2812 driver (PIO) from the `Spsc` core 0's animate task fills and logs each frame, core 0's console task echoes UART0; per core on the RP2350: core 0 1652, core 1 840, shared 452; on the RP2040: core 0 1700, core 1 832, shared 636; on the Hazard3 cores: core 0 1836, core 1 1022, shared 406 | — | 3168 | **2944** | 3264 | - | 4096 | 4096 | `mote size std/drivers/ws2812/examples/two_cores.mt` | `test/rp2350/run.sh`, `test/drivers/ws2812/run.sh` |
-| `rehearsal` | the gate's first rehearsal `test/rp2040/gate` (one core, the micro executor, a data stack, a log) | — | 1876 | 1548 | - | - | 4096 | - | `mote size test/rp2040/gate --target rp2350` | `test/rp2350/run.sh` |
-| `rehearsal_full` | the rehearsal on the full executor | — | 2176 | 1864 | - | - | 4096 | - | `mote size test/rp2040/gate --target rp2350 --exec full` | `test/rp2350/run.sh` |
-| `two_cores` | the rehearsal on two cores (`test/rp2350/two_cores`, docs/cores.md §10): core 0 an animate and a console task on the full executor, core 1 driving 16 WS2812 pixels by PIO from the `Spsc` ring core 0 fills; line per core in `mote size` | — | 3048 | **2820** | - | - | 4096 | - | `mote size test/rp2350/two_cores --target rp2350` | `test/rp2350/run.sh` |
+| `blink` | Blink: the LED on GPIO25 every 500 ms, flashed by copy (`test/hw/rp2350/blink`, `test/hw/rp2040/blink`) | 26 (`bench/blink.mt`; Phase 1's line, 120) | 500 | **300** | 304 | 256 | 400 | 400 | `mote size test/hw/rp2350/blink` | `test/rp2350/run.sh` |
+| `echo` | UART echo with ring buffer, on the full executor, the parts' default (`test/hw/echo`; docs/hw.md §13) | — (soft UART over USI, line 400: not built) | 1076 | **900** | 824 | 812 | 900 | 824 | `mote size test/hw/echo --target rp2350` | `test/rp2350/run.sh` |
+| `echo_micro` | the same echo on the micro executor (two cooperative tasks and one interrupt: the micro executor's kind of program) | — | 1008 | 856 | 816 | 812 | — | — | `mote size test/hw/echo --target rp2350 --exec micro` | — |
+| `three` | 3 cooperative tasks + 2 ISRs, on the full executor (`test/exec/full/three/three.mt`) | — (line 400, micro executor) | 2412 | **2204** | 2512 | 2752 | 3072 | 3072 | `mote size --target rp2350 three.mt` in `test/exec/full/three` | `test/exec/full/run.sh` |
+| `gate` | WS2812 on 2 cores, 16 LEDs: the Phase 2 gate (task 42, docs/hw.md §14), the concept's two-core example `std/drivers/ws2812/examples/two_cores.mt`: core 1 drives the strip through the ws2812 driver (PIO) from the `Spsc` core 0's animate task fills and logs each frame, core 0's console task echoes UART0; per core on the RP2350: core 0 1688, core 1 840, shared 432; on the RP2040: core 0 1700, core 1 832, shared 636; on the Hazard3 cores: core 0 1838, core 1 1022, shared 404 | — | 3168 | **2960** | 3264 | - | 4096 | 4096 | `mote size std/drivers/ws2812/examples/two_cores.mt` | `test/rp2350/run.sh`, `test/drivers/ws2812/run.sh` |
+| `rehearsal` | the gate's first rehearsal `test/rp2040/gate` (one core, the micro executor, a data stack, a log) | — | 1876 | 1564 | - | - | 4096 | - | `mote size test/rp2040/gate --target rp2350` | `test/rp2350/run.sh` |
+| `rehearsal_full` | the rehearsal on the full executor | — | 2176 | 1880 | - | - | 4096 | - | `mote size test/rp2040/gate --target rp2350 --exec full` | `test/rp2350/run.sh` |
+| `two_cores` | the rehearsal on two cores (`test/rp2350/two_cores`, docs/cores.md §10): core 0 an animate and a console task on the full executor, core 1 driving 16 WS2812 pixels by PIO from the `Spsc` ring core 0 fills; line per core in `mote size` | — | 3048 | **2836** | - | - | 4096 | - | `mote size test/rp2350/two_cores --target rp2350` | `test/rp2350/run.sh` |
 
 Where the Hazard3 cores' image is larger than the M33s' (one line a row):
 
@@ -49,11 +49,11 @@ sides. The ratio is Mote / C. The notes on what makes each difference are in
 
 | program | ATtiny85 | avr-gcc | ratio | RP2040 | arm-gcc | ratio | RP2350 | m33-gcc | ratio | RV32 | rv-gcc | ratio | no C | rv-gcc | ratio | no Zb | rv-gcc | ratio | RV32E | rv-gcc | ratio |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| blink | 26 | 80 | 0.33 | 244 | 300 | 0.81 | 264 | 276 | 0.96 | 248 | 264 | 0.94 | 352 | 352 | 1.00 | 252 | 266 | 0.95 | 256 | 270 | 0.95 |
-| counter | 30 | 80 | 0.38 | 256 | 332 | 0.77 | 264 | 296 | 0.89 | 260 | 274 | 0.95 | 384 | 376 | 1.02 | 264 | 276 | 0.96 | 268 | 280 | 0.96 |
-| uart | 114 | 162 | 0.70 | 366 | 442 | 0.83 | 382 | 394 | 0.97 | 398 | 438 | 0.91 | 574 | 598 | 0.96 | 398 | 442 | 0.90 | 418 | 434 | 0.96 |
-| checksum | 76 | 120 | 0.63 | 304 | 384 | 0.79 | 316 | 340 | 0.93 | 348 | 324 | 1.07 | 456 | 432 | 1.06 | 348 | 328 | 1.06 | 356 | 332 | 1.07 |
-| debounce | 34 | 90 | 0.38 | 292 | 356 | 0.82 | 308 | 308 | 1.00 | 304 | 312 | 0.97 | 440 | 428 | 1.03 | 308 | 314 | 0.98 | 312 | 318 | 0.98 |
+| blink | 26 | 80 | 0.33 | 244 | 300 | 0.81 | 300 | 276 | 1.09 | 248 | 264 | 0.94 | 352 | 352 | 1.00 | 252 | 266 | 0.95 | 256 | 270 | 0.95 |
+| counter | 30 | 80 | 0.38 | 256 | 332 | 0.77 | 300 | 296 | 1.01 | 260 | 274 | 0.95 | 384 | 376 | 1.02 | 264 | 276 | 0.96 | 268 | 280 | 0.96 |
+| uart | 114 | 162 | 0.70 | 366 | 442 | 0.83 | 418 | 394 | 1.06 | 398 | 438 | 0.91 | 574 | 598 | 0.96 | 398 | 442 | 0.90 | 418 | 434 | 0.96 |
+| checksum | 76 | 120 | 0.63 | 304 | 384 | 0.79 | 352 | 340 | 1.04 | 348 | 324 | 1.07 | 456 | 432 | 1.06 | 348 | 328 | 1.06 | 356 | 332 | 1.07 |
+| debounce | 34 | 90 | 0.38 | 292 | 356 | 0.82 | 344 | 308 | 1.12 | 304 | 312 | 0.97 | 440 | 428 | 1.03 | 308 | 314 | 0.98 | 312 | 318 | 0.98 |
 
 ## The ESP32-C3
 
@@ -72,11 +72,11 @@ held to `bench/gates.txt`'s `c3_beacon` line; the others are recorded.
 | `c3_echo` | UART echo with ring buffer, the receiver asleep on its interrupt | 1112 | 66720 | `mote size --target esp32c3 echo.mt` |
 | `c3_sensor` | log_temp: the SHT40 driver on I2C0, the log on the USB-Serial-JTAG console | 1988 | 67600 | `mote size --target esp32c3 sht40.mt` |
 | `c3_tasks` | 3 cooperative tasks + 2 ISRs on the full executor | 3533 | 69136 | `mote size --target esp32c3 --exec full three.mt` |
-| `c3_beacon` | The BLE beacon (Phase 3 gate): the SHT40, a Sample advertised over Espressif's controller and COBS-framed on the console; Mote's bytes beside the blob | 12410 | 397168 | `mote size` of `test/hw/esp32c3/beacon`, its `mote code` line |
+| `c3_beacon` | The BLE beacon (Phase 3 gate): the SHT40, a Sample advertised over Espressif's controller and COBS-framed on the console; Mote's bytes beside the blob | 12666 | 397424 | `mote size` of `test/hw/esp32c3/beacon`, its `mote code` line |
 
-The beacon's 12410 bytes are 7230 of the program (the executor, drivers.ble,
+The beacon's 12666 bytes are 7266 of the program (the executor, drivers.ble,
 the SHT40 driver, the I2C and console HAL, std.bytes, the startup and runtime)
-and 5180 of the modules that bind the blob (the blob OS layer, the controller's
+and 5400 of the modules that bind the blob (the blob OS layer, the controller's
 binding and its generated `c.esp_ble`); the blob itself, Espressif's archives
 and the layer's C half, is on `mote size`'s `linked C objects` line, about
 320 KB. doc.pdf's line for the beacon is 6 KB beside the blob: not met

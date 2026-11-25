@@ -20,11 +20,11 @@
 # rv32e (rv32e, RV32EC; C rv32ec_zicsr -mabi=ilp32e). Not gated: where
 # Mote is larger, the reason is in the notes.
 program      mote  avr-gcc  ratio  rp2040  arm-gcc  ratio  rp2350  m33-gcc  ratio   rv32 rv-gcc ratio    noc rv-gcc ratio   nozb rv-gcc ratio  rv32e rv-gcc ratio
-blink          26       80   0.33     244      300   0.81     264      276   0.96    248    264  0.94    352    352  1.00    252    266  0.95    256    270  0.95
-counter        30       80   0.38     256      332   0.77     264      296   0.89    260    274  0.95    384    376  1.02    264    276  0.96    268    280  0.96
-uart          114      162   0.70     366      442   0.83     382      394   0.97    398    438  0.91    574    598  0.96    398    442  0.90    418    434  0.96
-checksum       76      120   0.63     304      384   0.79     316      340   0.93    348    324  1.07    456    432  1.06    348    328  1.06    356    332  1.07
-debounce       34       90   0.38     292      356   0.82     308      308   1.00    304    312  0.97    440    428  1.03    308    314  0.98    312    318  0.98
+blink          26       80   0.33     244      300   0.81     300      276   1.09    248    264  0.94    352    352  1.00    252    266  0.95    256    270  0.95
+counter        30       80   0.38     256      332   0.77     300      296   1.01    260    274  0.95    384    376  1.02    264    276  0.96    268    280  0.96
+uart          114      162   0.70     366      442   0.83     418      394   1.06    398    438  0.91    574    598  0.96    398    442  0.90    418    434  0.96
+checksum       76      120   0.63     304      384   0.79     352      340   1.04    348    324  1.07    456    432  1.06    348    328  1.06    356    332  1.07
+debounce       34       90   0.38     292      356   0.82     344      308   1.12    304    312  0.97    440    428  1.03    308    314  0.98    312    318  0.98
 # notes (kept by UPDATE=1)
 # - No program is larger than its C equivalent. What makes the
 #   difference (task 16, docs/passes.md §9, docs/avr.md §3, §5, §6): the

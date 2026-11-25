@@ -10,18 +10,30 @@
 // (the project names that directory and ESP-IDF's in [c] headers), and the
 // controller is the archives of hal.devices.esp32c3's osi.mt. start()
 // follows ESP-IDF v5.4.1's esp_bt_controller_init and _enable (bt.c,
-// phy_init.c): the modem's power and clocks, the ROM's data, the OS table,
-// the low-power clock on the main crystal, the controller with
-// BT_CONTROLLER_INIT_CONFIG_DEFAULT's values, the PHY, the controller
-// enabled for BLE, the VHCI callbacks. A build for the simulator links
-// libphy_stub.a in place of libphy.a and libbtbb.a: its PHY reports no
-// hardware, and start() gives NoRadio there, the point where the blob
+// phy_init.c): the modem's power and clocks with the BT module's, the
+// ROM's data, the OS table, the low-power clock on the main crystal, the
+// controller with BT_CONTROLLER_INIT_CONFIG_DEFAULT's values, the PHY and
+// the coexistence priorities, the controller enabled for BLE, the VHCI
+// callbacks (or, before the controller's task has run, at the first send).
+// A build for the simulator links libphy_stub.a in place of libphy.a
+// and libbtbb.a: its PHY reports no hardware, and start() gives NoRadio there, the point where the blob
 // needs the radio, with the controller taken down again
 // (test/blob_osi/sim/ runs it on the simulated C3 with its mask ROM).
 
 use c.esp_ble as bt
+use exec.event
 use hal.arch.riscv.esp_osi as osi
 use hal.arch.riscv.esp_osi.isr
+
+// The coexistence arbiter's priorities for BLE (libbtbb.a's bt_bb_v2.o;
+// the stub PHY's in the simulator). ESP-IDF's esp_phy_enable calls it
+// after the PHY's calibration when BT is enabled on the C3 (phy_init.c);
+// without it the controller runs, its interrupts fire and every HCI
+// command succeeds, but the radio neither sends nor hears a packet (found
+// on a SuperMini: no advertisement seen, no scan report heard).
+extern "C" {
+    fn coex_pti_v2()
+}
 
 pub enum Error {
     Osi(i32),      // the controller refused the OS table (btdm_osi_funcs_register)
@@ -29,7 +41,7 @@ pub enum Error {
     NoRadio,       // the PHY found no radio (the simulator's stub PHY)
     Phy(i32),      // the PHY failed otherwise
     Enable(i32),   // btdm_controller_enable failed
-    Vhci(i32),     // the VHCI callbacks were refused
+    Vhci(i32),     // the VHCI callbacks were refused (other than -1: not yet)
 }
 
 // An event from the controller, as long as drivers.ble reads one.
@@ -84,7 +96,30 @@ pub fn dropped() -> u32 { DROPPED }
 // is the statics above.
 pub struct Vhci {}
 
+// The VHCI callbacks are registered. The controller's own task makes the
+// VHCI layer (r_vhci_init, through the ROM's platform table) when it first
+// runs; ESP-IDF's FreeRTOS runs it the moment btdm_controller_init makes
+// it, but on Mote's executors it runs only once the caller of start()
+// awaits, and until then API_vhci_host_register_callback gives -1 (its
+// vhci_env_p is still null). So start() tries once, and the first send
+// registers them, letting osi.run() take a round of the executor between
+// tries (the controller's task, runnable from its creation, makes the
+// layer in its first round).
+static var REGISTERED: bool = false
+
+async fn register() {
+    while !REGISTERED {
+        if bt.esp_osi_vhci_register() == 0 {
+            REGISTERED = true
+        } else {
+            event.wake()
+            await event.pending()
+        }
+    }
+}
+
 pub async fn send(v: &mut Vhci, packet: &[u8]) {
+    await register()
     while !bt.API_vhci_host_check_send_available() {
         await READY.wait()
     }
@@ -193,14 +228,24 @@ static var CAL: [u8; 1904] = [0; 1904]
 // reset once, out of isolation (ESP-IDF v5.4.1's
 // esp_wifi_bt_power_domain_on and esp_phy_common_clock_enable; soc's
 // syscon_reg.h: SYSTEM_WIFI_CLK_WIFI_BT_COMMON_M is 0x78078F, and
-// MODEM_RESET_FIELD_WHEN_PU bits 0-4, 9, 11 and 13, 0x2A1F). The clocks
-// stay on: the PHY comes next.
+// MODEM_RESET_FIELD_WHEN_PU bits 0-4, 9, 11 and 13, 0x2A1F). Then the BT
+// module's own clock and reset, as periph_module_enable and _reset of
+// PERIPH_BT_MODULE do: SYSTEM_WIFI_CLK_BT_EN_M, bits 11, 16 and 17
+// (0x30800), not among the common bits; without them the BT block's
+// registers (0x60031000) read 0 and ignore writes, so the exchange
+// memory's mapping (r_emi_em_base_init) is lost and the controller's task
+// faults storing to 0x3FC00100 in r_rf_em_init (found on a SuperMini);
+// the reset bits BTBB, RW_BTMAC, RW_BTLP and their registers', 3 and
+// 9-13 (0x3E08). The clocks stay on: the PHY comes next.
 fn modem_on() {
     RTC_CNTL_DIG_PWC.wifi_force_pd = 0
     APB_CTRL_WIFI_CLK_EN = APB_CTRL_WIFI_CLK_EN | 0x0078_078F
     APB_CTRL_WIFI_RST_EN = APB_CTRL_WIFI_RST_EN | 0x0000_2A1F
     APB_CTRL_WIFI_RST_EN = APB_CTRL_WIFI_RST_EN & ~0x0000_2A1F
     RTC_CNTL_DIG_ISO.wifi_force_iso = 0
+    APB_CTRL_WIFI_CLK_EN = APB_CTRL_WIFI_CLK_EN | 0x0003_0800
+    APB_CTRL_WIFI_RST_EN = APB_CTRL_WIFI_RST_EN | 0x0000_3E08
+    APB_CTRL_WIFI_RST_EN = APB_CTRL_WIFI_RST_EN & ~0x0000_3E08
 }
 
 // The controller up, advertising nothing yet: its transport, or why not.
@@ -236,13 +281,18 @@ pub fn start() -> Result<Vhci, Error> {
         bt.btdm_controller_deinit()
         return Err(Error.Phy(p))
     }
+    coex_pti_v2()
     let r3 = bt.btdm_controller_enable(bt.esp_bt_mode_t.ESP_BT_MODE_BLE as u32)
     if r3 != 0 {
         bt.btdm_controller_deinit()
         return Err(Error.Enable(r3))
     }
+    // -1 while the controller's task has not run yet: send() registers
+    // them then (REGISTERED's comment); any other refusal is final
     let r4 = bt.esp_osi_vhci_register()
-    if r4 != 0 {
+    if r4 == 0 {
+        REGISTERED = true
+    } else if r4 != -1 {
         bt.btdm_controller_disable()
         bt.btdm_controller_deinit()
         return Err(Error.Vhci(r4))

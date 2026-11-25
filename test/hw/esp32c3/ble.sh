@@ -2,7 +2,8 @@
 # mote-temp advertising on an ESP32-C3 SuperMini (Phase 3 task 60's board
 # step; docs/blob_osi.md §7, §9): drivers.ble's example
 # std/drivers/ble/examples/advertise.mt, the controller linked behind the
-# blob OS layer, flashed through the ROM loader; then a phone's BLE
+# blob OS layer, flashed through the ROM loader as a project in a
+# temporary directory (bootloader, partition table); then a BLE
 # scanner (nRF Connect, LightBlue, …) must list "mote-temp" with
 # manufacturer data of company 0xFFFF whose two bytes count up once a
 # second. The script asks; a yes is appended to
@@ -64,12 +65,28 @@ else
 	exit 1
 fi
 if [ "$dry" -eq 1 ]; then
-	echo "plan  ble: mote flash ${port:+--port $port }advertise.mt; scan for mote-temp (company 0xFFFF, a counter)"
+	echo "plan  ble: mote flash ${port:+--port $port }a project of advertise.mt (bootloader, partition table); scan for mote-temp (company 0xFFFF, a counter)"
 	exit 0
 fi
 [ "$built" -eq 1 ] || { echo "ble.sh: nothing to flash yet" >&2; exit 1; }
 [ -n "$log" ] || log=$here/ble.board.log
-if ! "$mote" flash --std "$root/std" ${port:+--port "$port"} advertise.mt >"$tmp/flash" 2>&1; then
+# The C3 is flashed with its second-stage bootloader and partition table,
+# so from a project (docs/esp.md §12): the example as src/main.mt of one
+# in the temporary directory, its mote.toml the example's with the paths
+# made relative to there (a blob is named relative to its project), the
+# bootloader declared, and [flash] and [esp] as test/hw/esp32c3/mote_blink's.
+# The build's files land in the temporary directory too.
+proj=$tmp/advertise
+mkdir -p "$proj/src" || exit 2
+cp "$ex/advertise.mt" "$proj/src/main.mt" || exit 2
+up=$(cd "$proj" && pwd -P | sed 's#[^/][^/]*#..#g; s#^/##')
+awk -v r="$up$root/" -v boot="$up$root/vendor/esp32c3/bootloader.bin" '
+	{ gsub(/"\.\.\/\.\.\/\.\.\/\.\.\//, "\"" r); print }
+	/^\[c\]$/ { print "blobs = [\"" boot "\"]" }
+	END { print ""; print "[flash]"; print "programmer = \"esp\""; print ""; print "[esp]"
+	      print "flash_mode = \"dio\""; print "flash_freq = \"80m\""; print "flash_size = \"4MB\"" }
+' "$ex/mote.toml" >"$proj/mote.toml" || exit 2
+if ! (cd "$tmp" && "$mote" flash --std "$root/std" ${port:+--port "$port"} "$proj") >"$tmp/flash" 2>&1; then
 	cat "$tmp/flash"
 	exit 1
 fi

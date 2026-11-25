@@ -32,8 +32,12 @@ rv_gate  4096   std/drivers/ws2812/examples/two_cores.mt
 # exchange, the SHT40 on hal.i2c and the framing most of the rest:
 # docs/beacon.md §3 says where the bytes are and what would close the
 # gap), so its line is its size, which only tightens until it does.
-# test/hw/esp32c3/beacon.sh enforces it.
-c3_beacon 12410 test/hw/esp32c3/beacon
+# Raised once, 12410 -> 12666 (2026-11-20): the 12410-byte build never
+# advertised on a board; its 256 bytes are what made the controller run on
+# silicon (the BT module's clock, the coexistence priorities, the VHCI
+# callbacks registered after the controller's task has run: docs/blob_osi.md
+# §6.1). test/hw/esp32c3/beacon.sh enforces it.
+c3_beacon 12666 test/hw/esp32c3/beacon
 
 # The web-server gate's line (Phase 3 task 64, docs/wifi.md §8): Mote's bytes
 # of flash beside the Wi-Fi blob, the same "mote code" line. The plan's line

@@ -38,3 +38,7 @@ void bt_bb_tx_cca_set(uint8_t en, uint8_t thresh)
 void bt_track_pll_cap(void)
 {
 }
+
+void coex_pti_v2(void)
+{
+}

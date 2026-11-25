@@ -238,8 +238,8 @@ sha256 = "923bc8ca0eee161ed3c5a1806beb39cd8bb729b3256edfa8edb6b08698c00f8b"
 
 [[blob]]
 path = "../../../std/hal/arch/riscv/esp_osi/c/libphy_stub.a"
-size = 1144
-sha256 = "6cb307c0a0a408f2dc6a8415e653f6180a37c9a91a3c8e65b113c72c52c8c8da"
+size = 1372
+sha256 = "5768f3c495d12b8ccdfb77464ad1dd486655325268b64ca2f1d67b235d89ad49"
 
 [[blob]]
 path = "../../../vendor/esp32c3/libbtdm_app.a"

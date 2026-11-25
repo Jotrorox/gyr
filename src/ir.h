@@ -430,7 +430,7 @@ struct ir_program {
 	 * (a u16 offset into it), made on first use; a stack's base and share
 	 * in the region. ds_top[k] is NULL for a stack no lowered code uses. */
 	struct ir_static *ds_region, *ds_top[IR_MAX_DS];
-	uint32_t ds_base[IR_MAX_DS], ds_share[IR_MAX_DS];
+	uint64_t ds_base[IR_MAX_DS], ds_share[IR_MAX_DS];
 	uint32_t nds;
 	/* The core programs ir_link moved into this one (docs/cores.md §2), freed
 	 * with it. */

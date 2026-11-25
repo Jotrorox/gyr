@@ -630,8 +630,9 @@ void a64_print_size(const struct a64_image *img, FILE *out)
 		img->text_size, img->rodata_size, img->data_size, img->bss_size, img->nimports,
 		img->size);
 	if (img->ds_region)   /* docs/host.md §13.1 */
-		fprintf(out, "data stacks: a region of %" PRIu64 " bytes mapped at the start, a guard "
-			"of %u bytes above each of its %u stack%s\n", img->ds_region, img->ds_guard,
+		fprintf(out, "data stacks: %" PRIu64 " bytes of address space reserved at the start "
+			"(MAP_NORESERVE), a guard of %u bytes above each of its %u stack%s\n",
+			img->ds_region, img->ds_guard,
 			img->ds_guards, img->ds_guards == 1 ? "" : "s");
 	if (img->stack_size) {   /* docs/host.md §13.2 */
 		if (img->stack_bound)

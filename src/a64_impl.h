@@ -28,6 +28,7 @@
 #define A64_LINUX_SYS_RT_SIGACTION 134u
 #define A64_LINUX_SYS_MMAP         222u
 #define A64_LINUX_SYS_MPROTECT     226u
+#define A64_LINUX_SYS_MINCORE      232u
 
 /* A trap exits with 128 + its reason (enum ir_trap), as the x86-64
  * backend's does (docs/x64.md); a failed root check exits with
@@ -49,6 +50,7 @@
  * --check-roots builds (above both Linux's SIGSTKSZ and Darwin's
  * MINSIGSTKSZ). */
 #define A64_ALTSTACK_SIZE          65536u
+#define A64_MINCORE_PAGES          4096u   /* pages __mote_stacks asks mincore about at once */
 
 /* Value register class. */
 enum a64_rclass {
@@ -111,7 +113,8 @@ enum a64_helper {
 	A64H_ROOT_WHERE = 7,  /* __mote_root_where: what an address is */
 	A64H_EXIT       = 8,  /* __mote_exit: the process ends (docs/host.md §9.1) */
 	A64H_BENCH      = 9,  /* __mote_bench: a bench image's line (docs/tools.md §2.9) */
-	A64H__COUNT     = 10,
+	A64H_STACKS     = 10, /* __mote_stacks: a test image's stacks line (docs/host.md §13.1) */
+	A64H__COUNT     = 11,
 };
 
 /* Symbol kinds resolved during two-pass linking. */
@@ -280,6 +283,7 @@ struct a64_ctx {
 	/* Runtime rodata (created lazily by a64_rt.c). */
 	uint32_t trap_tab_sym;    /* per-reason (offset, length) table + messages */
 	uint32_t test_msg_sym;    /* "mote: test trap " (test images) */
+	uint32_t bss_mincore_sym; /* __mote_stacks' mincore vector, A64_MINCORE_PAGES bytes */
 	uint32_t bss_bench_sym;   /* the counter before main (bench images, docs/tools.md §2.9) */
 };
 

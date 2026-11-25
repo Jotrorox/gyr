@@ -15,20 +15,23 @@
  *    (test_case()); the status is the verdict byte (docs/tools.md §2.2);
  *  - bench images (HOST_OPT_BENCH): cntvct_el0 read just before main and
  *    again after it, and "mote: bench TICKS HZ" written (docs/tools.md §2.9);
- *  - data stacks (ir->nds > 0): maps their region, with a PROT_NONE guard
- *    page above each stack where the front end laid one out, and records
- *    its base and size in __mote_ds (docs/host.md §13.1);
- *  - --check-roots (docs/host.md §13.2): installs a SIGSEGV/SIGBUS handler
- *    on an alternate signal stack that turns a guard-page hit into a trap
- *    report naming the stack, and moves main onto a stack of its own, sized
- *    from the frames and the C calls' bounds, with a guard below it;
- *  - calls main; a main returning an integer gives the exit status.
+ *  - data stacks (ir->nds > 0): maps their reservations (MAP_NORESERVE),
+ *    with a PROT_NONE guard above each stack, and records the mapping's
+ *    base and size in __mote_ds (docs/host.md §13.1);
+ *  - data stacks or --check-roots (docs/host.md §13.1, §13.2): installs a
+ *    SIGSEGV/SIGBUS handler on an alternate signal stack that turns a
+ *    guard-page hit into a trap report naming the stack; --check-roots
+ *    also moves main onto a stack of its own, sized from the frames and
+ *    the C calls' bounds, with a guard below it;
+ *  - calls main; a main returning an integer gives the exit status; a test
+ *    image with data stacks then writes its stacks line (__mote_stacks).
  *
  * Helpers (a64_need_helper): __mote_trap (x0 = reason: writes
  * "mote: trap: REASON" to fd 2 and exits with 128 + reason), __mote_memcpy,
  * __mote_memset, __mote_memcmp (x0, x1, x2 as C's; they touch only x0-x2,
  * x16 and x17), __mote_root_check and __mote_root_where (--check-roots'
- * stores, docs/host.md §13.3), __mote_sigsegv and __mote_statics. */
+ * stores, docs/host.md §13.3), __mote_sigsegv, __mote_statics and
+ * __mote_stacks. */
 
 #include "a64_impl.h"
 #include "cabi.h"
@@ -41,6 +44,7 @@
 /* Linux AArch64 constants (asm-generic). */
 #define LINUX_PROT_RW        3u          /* PROT_READ | PROT_WRITE */
 #define LINUX_MAP_PRIV_ANON  0x22u       /* MAP_PRIVATE | MAP_ANONYMOUS */
+#define LINUX_MAP_NORESERVE  0x4000u
 #define LINUX_SA_ONSTACK     0x08000000u
 #define LINUX_SA_SIGINFO     0x4u
 #define LINUX_SIGBUS         7u
@@ -49,6 +53,7 @@
 /* Darwin constants (<sys/mman.h>, <sys/signal.h>). */
 #define DARWIN_PROT_RW       3u
 #define DARWIN_MAP_PRIV_ANON 0x1002u     /* MAP_PRIVATE | MAP_ANON */
+#define DARWIN_MAP_NORESERVE 0x40u
 #define DARWIN_SA_ONSTACK    0x1u
 #define DARWIN_SA_SIGINFO    0x40u
 #define DARWIN_SIGBUS        10u
@@ -649,6 +654,93 @@ static void emit_sigsegv_helper(struct a64_ctx *C)
 	emit(C, fn, a64_ret(A64_LR));
 }
 
+/* ---- __mote_stacks --------------------------------------------------------- */
+
+static uint64_t page_of(const struct a64_ctx *C);
+
+/* Called when main returns in a test image with data stacks (docs/host.md
+ * §13.1): writes "mote: stacks HHHHHHHHHHHHHHHH …\n" to fd 2, for each
+ * stack the bytes of its pages that are resident, mincore over the pages
+ * from the one holding its base to its guard, A64_MINCORE_PAGES at a time,
+ * in hex. An ordinary function: x19-x24 saved. */
+static void emit_stacks_helper(struct a64_ctx *C)
+{
+	static const char prefix[] = "mote: stacks";
+	const struct ds_info *ds = C->ir->p ? C->ir->p->stacks : NULL;
+	uint32_t pre = a64_add_rodata(C, prefix, (uint32_t)(sizeof prefix - 1u), 1u);
+	struct a64_fn *fn = helper_fn(C, A64H_STACKS, "__mote_stacks");
+	uint64_t page = page_of(C);
+	if (C->bss_mincore_sym == UINT32_MAX)
+		C->bss_mincore_sym = a64_add_bss(C, A64_MINCORE_PAGES, 16u);
+	fn->stack_frame = 64u + 32u;   /* its frame and the digits below it */
+
+	emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -64));
+	emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));
+	emit(C, fn, a64_stp(1, A64_X19, A64_X20, A64_SP, 16));
+	emit(C, fn, a64_stp(1, A64_X21, A64_X22, A64_SP, 32));
+	emit(C, fn, a64_stp(1, A64_X23, A64_X24, A64_SP, 48));
+	emit(C, fn, a64_sub_imm(1, A64_SP, A64_SP, 32, 0));
+	a64_emit_adrp_add(C, fn, A64_X1, pre, 0);
+	a64_emit_mov_imm(C, fn, 1, A64_X2, sizeof prefix - 1u);
+	emit_write_stderr(C, fn);
+	for (uint32_t k = 0; ds && k < ds->ns && k < C->ir->nds; k++) {
+		uint64_t first = ds->s[k].base / page * page;
+		uint64_t npages = (ds->s[k].guard_at - first + page - 1) / page;
+		uint32_t loop = a64_label_new(C, fn), done = a64_label_new(C, fn);
+		uint32_t count = a64_label_new(C, fn);
+		a64_emit_adrp_add(C, fn, A64_X19, C->bss_ds_base_sym, 0);
+		emit(C, fn, a64_ldr_uimm(1, A64_X19, A64_X19, 0));
+		a64_emit_add_imm(C, fn, A64_X19, A64_X19, (int64_t)first, A64_X9);  /* the next page */
+		a64_emit_mov_imm(C, fn, 1, A64_X20, npages);                        /* pages left */
+		emit(C, fn, a64_movz(1, A64_X21, 0, 0));                            /* resident */
+		a64_label_place(fn, loop);
+		a64_emit_cbz_lbl(C, fn, 1, A64_X20, done);
+		a64_emit_mov_imm(C, fn, 1, A64_X9, A64_MINCORE_PAGES);
+		emit(C, fn, a64_cmp_reg(1, A64_X20, A64_X9, A64_LSL, 0));
+		emit(C, fn, a64_csel(1, A64_X22, A64_X20, A64_X9, A64_LO));        /* pages now */
+		a64_emit_mov_imm(C, fn, 1, A64_X9, page);
+		emit(C, fn, a64_madd(1, A64_X23, A64_X22, A64_X9, A64_XZR));       /* their bytes */
+		emit(C, fn, a64_mov_reg(1, A64_X0, A64_X19));
+		emit(C, fn, a64_mov_reg(1, A64_X1, A64_X23));
+		a64_emit_adrp_add(C, fn, A64_X2, C->bss_mincore_sym, 0);
+		emit_os_call(C, fn, A64_LINUX_SYS_MINCORE, "mincore");
+		a64_emit_cbnz_lbl(C, fn, 1, A64_X0, done);   /* refused: what was counted */
+		a64_emit_adrp_add(C, fn, A64_X10, C->bss_mincore_sym, 0);
+		emit(C, fn, a64_movz(1, A64_X11, 0, 0));
+		a64_label_place(fn, count);
+		emit(C, fn, a64_ldrb_reg(A64_X12, A64_X10, A64_X11, A64_UXTX, 0));
+		emit(C, fn, a64_ubfx(1, A64_X12, A64_X12, 0, 1));
+		emit(C, fn, a64_add_reg(1, A64_X21, A64_X21, A64_X12, A64_LSL, 0));
+		emit(C, fn, a64_add_imm(1, A64_X11, A64_X11, 1, 0));
+		emit(C, fn, a64_cmp_reg(1, A64_X11, A64_X22, A64_LSL, 0));
+		a64_emit_bcond_lbl(C, fn, A64_LO, count);
+		emit(C, fn, a64_add_reg(1, A64_X19, A64_X19, A64_X23, A64_LSL, 0));
+		emit(C, fn, a64_sub_reg(1, A64_X20, A64_X20, A64_X22, A64_LSL, 0));
+		a64_emit_b_lbl(C, fn, loop);
+		a64_label_place(fn, done);
+		/* [sp] = " HHHHHHHHHHHHHHHH", 17 bytes */
+		a64_emit_mov_imm(C, fn, 1, A64_X9, page);
+		emit(C, fn, a64_madd(1, A64_X21, A64_X21, A64_X9, A64_XZR));
+		a64_emit_mov_imm(C, fn, 0, A64_X9, ' ');
+		emit(C, fn, a64_strb_uimm(A64_X9, A64_SP, 0));
+		emit_hex(C, fn, A64_X21, 1, 16);
+		emit(C, fn, a64_mov_sp(1, A64_X1, A64_SP));
+		a64_emit_mov_imm(C, fn, 1, A64_X2, 17);
+		emit_write_stderr(C, fn);
+	}
+	a64_emit_mov_imm(C, fn, 0, A64_X9, '\n');
+	emit(C, fn, a64_strb_uimm(A64_X9, A64_SP, 0));
+	emit(C, fn, a64_mov_sp(1, A64_X1, A64_SP));
+	a64_emit_mov_imm(C, fn, 1, A64_X2, 1);
+	emit_write_stderr(C, fn);
+	emit(C, fn, a64_add_imm(1, A64_SP, A64_SP, 32, 0));
+	emit(C, fn, a64_ldp(1, A64_X19, A64_X20, A64_SP, 16));
+	emit(C, fn, a64_ldp(1, A64_X21, A64_X22, A64_SP, 32));
+	emit(C, fn, a64_ldp(1, A64_X23, A64_X24, A64_SP, 48));
+	emit(C, fn, a64_ldp_post(1, A64_FP, A64_LR, A64_SP, 64));
+	emit(C, fn, a64_ret(A64_LR));
+}
+
 /* ---- __mote_statics -------------------------------------------------------- */
 
 /* One hex digit of the nibble in x9's bits [lsb, lsb + 4) into w10. */
@@ -767,6 +859,9 @@ void a64_emit_helpers(struct a64_ctx *C)
 			case A64H_BENCH:
 				emit_bench_helper(C);
 				break;
+			case A64H_STACKS:
+				emit_stacks_helper(C);
+				break;
 			case A64H__COUNT:
 				break;
 			}
@@ -802,14 +897,16 @@ static uint64_t page_of(const struct a64_ctx *C)
 	return C->hm->page_size ? C->hm->page_size : (C->is_macos ? 16384u : 4096u);
 }
 
-/* x0 = mmap(NULL, x1, read and write, private and anonymous, -1, 0); a
- * failure is the trap of reason stack. */
-static void emit_mmap_x1(struct a64_ctx *C, struct a64_fn *fn)
+/* x0 = mmap(NULL, x1, read and write, private and anonymous, -1, 0), and
+ * MAP_NORESERVE with noreserve; a failure is the trap of reason stack. */
+static void emit_mmap_x1(struct a64_ctx *C, struct a64_fn *fn, int noreserve)
 {
 	uint32_t ok = a64_label_new(C, fn);
 	emit(C, fn, a64_movz(1, A64_X0, 0, 0));
 	a64_emit_mov_imm(C, fn, 0, A64_X2, C->is_macos ? DARWIN_PROT_RW : LINUX_PROT_RW);
-	a64_emit_mov_imm(C, fn, 0, A64_X3, C->is_macos ? DARWIN_MAP_PRIV_ANON : LINUX_MAP_PRIV_ANON);
+	a64_emit_mov_imm(C, fn, 0, A64_X3, C->is_macos
+			 ? DARWIN_MAP_PRIV_ANON | (noreserve ? DARWIN_MAP_NORESERVE : 0u)
+			 : LINUX_MAP_PRIV_ANON | (noreserve ? LINUX_MAP_NORESERVE : 0u));
 	emit(C, fn, a64_movn(1, A64_X4, 0, 0)); /* fd -1 */
 	emit(C, fn, a64_movz(1, A64_X5, 0, 0));
 	emit_os_call(C, fn, A64_LINUX_SYS_MMAP, "mmap");
@@ -821,21 +918,22 @@ static void emit_mmap_x1(struct a64_ctx *C, struct a64_fn *fn)
 	a64_label_place(fn, ok);
 }
 
-/* The data stacks' region (docs/host.md §13.1): mapped, its base and size
- * in __mote_ds, and the guard page above each stack the front end laid out
+/* The data stacks' reservations (docs/host.md §13.1): one mapping, its
+ * pages committed as they are touched (MAP_NORESERVE), its base and size in
+ * __mote_ds, and the guard above each stack the front end laid out
  * (docs/stacks.md §5) made PROT_NONE. */
 static void emit_ds_map(struct a64_ctx *C, struct a64_fn *fn)
 {
 	const struct ds_info *ds = C->ir->p ? C->ir->p->stacks : NULL;
 	uint64_t page = page_of(C);
-	uint64_t len = C->ir->ds_region && C->ir->ds_region->ty ? C->ir->ds_region->ty->len : 0;
+	uint64_t len = ds ? ds->region : 0;   /* not the static's type: it may pass 4 GiB */
 	len = a64_align_up64(len ? len : 1u, page);
 
 	C->img->ds_region = len;
 	C->img->ds_guard = ds && ds->guard ? ds->guard : 0;
 	C->img->ds_guards = ds && ds->guard ? ds->ns : 0;
 	a64_emit_mov_imm(C, fn, 1, A64_X1, len);
-	emit_mmap_x1(C, fn);
+	emit_mmap_x1(C, fn, 1);
 	a64_emit_adrp_add(C, fn, A64_X9, C->bss_ds_base_sym, 0);
 	emit(C, fn, a64_str_uimm(1, A64_X0, A64_X9, 0));
 	a64_emit_mov_imm(C, fn, 1, A64_X10, len);
@@ -864,7 +962,7 @@ static void emit_main_stack(struct a64_ctx *C, struct a64_fn *fn)
 
 	a64_emit_adrp_add(C, fn, A64_X9, C->stack_need_sym, 0);
 	emit(C, fn, a64_ldr_uimm(1, A64_X1, A64_X9, 0));
-	emit_mmap_x1(C, fn);
+	emit_mmap_x1(C, fn, 0);
 	a64_emit_adrp_add(C, fn, A64_X9, C->bss_stack_sym, 0);
 	emit(C, fn, a64_str_uimm(1, A64_X0, A64_X9, 0));
 	a64_emit_add_imm(C, fn, A64_X10, A64_X0, (int64_t)guard, A64_X11);
@@ -1133,10 +1231,10 @@ void a64_emit_start(struct a64_ctx *C)
 
 	if (ds)
 		emit_ds_map(C, fn);
-	if (C->check_roots) {
+	if (ds || C->check_roots)   /* a guard hit names its stack (docs/host.md §13.1) */
 		emit_guard_handler(C, fn);
+	if (C->check_roots)
 		emit_main_stack(C, fn);
-	}
 
 	int bench = (C->flags & HOST_OPT_BENCH) && C->main_sym != UINT32_MAX;
 	if (bench) {   /* the counter just before main (docs/tools.md §2.9) */
@@ -1159,6 +1257,9 @@ void a64_emit_start(struct a64_ctx *C)
 		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_STATICS));
 		emit(C, fn, a64_ldr_post(1, A64_X0, A64_SP, 16));
 	}
+
+	if (test && ds)   /* the stacks line (docs/host.md §13.1) */
+		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_STACKS));
 
 	/* The status: the verdict of a test image, main's integer, else 0. */
 	if (test) {

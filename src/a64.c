@@ -1104,6 +1104,7 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 	C.trap_tab_sym = UINT32_MAX;
 	C.test_msg_sym = UINT32_MAX;
 	C.bss_bench_sym = UINT32_MAX;
+	C.bss_mincore_sym = UINT32_MAX;
 	for (int h = 0; h < A64H__COUNT; h++)
 		C.helper_sym[h] = UINT32_MAX;
 

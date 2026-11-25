@@ -1,0 +1,45 @@
+static var @ds.region: [u8; 268451840] in ram
+static var @ds.top0: usize in ram
+
+fn main() -> u8 main {
+  var %8 i: u32
+bb0:
+  %0: &mut ram usize = global @ds.top0
+  %1: usize = load.ram %0
+  %2: usize = add %1, 7
+  %3: usize = and %2, -8
+  %4: usize = add %3, 4
+  store.ram %0, %4
+  %5: &mut ram [u8; 268451840] = global @ds.region
+  %6: &mut ram u8 = elem %5, %3
+  %7: &mut ram [u32; ..268435456] = cast %6
+  set_len %7, 0
+  %8: u32 = copy 0
+  br bb1
+bb1:
+  %9: bool = lt %8, 1000
+  cbr %9, bb2, bb3
+bb2:
+  %10: usize = len %7
+  %11: &mut ram u32 = elem %7, %10
+  %12: usize = cast %11
+  %13: &mut ram [u8; 268451840] = global @ds.region
+  %14: usize = cast %13
+  %15: usize = sub %12, %14
+  %16: usize = add %15, 4
+  %17: &mut ram usize = global @ds.top0
+  store.ram %17, %16
+  store.ram %11, %8
+  %18: usize = add %10, 1
+  set_len %7, %18
+  %8: u32 = add %8, 1
+  br bb1
+bb3:
+  %20: usize = len %7
+  %21: usize = rem %20, 251
+  %22: u8 = cast %21
+  %23: &mut ram usize = global @ds.top0
+  store.ram %23, %1
+  ret %22
+}
+--- exit 0

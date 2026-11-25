@@ -15,7 +15,8 @@
 #    registers, pins, vectors or HAL, a capability the host does not have
 #    (cores, DMA, the program construct's engines, accelerated traits),
 #    the IR's refusals, programs without fn main. Growing arrays run: a
-#    host maps the data stacks' region at the start (docs/host.md §13.1).
+#    host maps the data stacks' reservations at the start (docs/host.md
+#    §13.1).
 #
 # 2. Simulator cases. Every `# mote: sim PROG.mt` case of the suite whose
 #    program builds for the host runs there with the case's expectations

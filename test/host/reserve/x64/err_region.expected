@@ -1,0 +1,6 @@
+--- stderr
+mote.toml:8:8: error: [memory] data is 2147483648 bytes, and the linux-x86_64 backend's region is at most 1 GiB (1073741824 bytes): its data stacks are not reservations yet (docs/host.md §13.1)
+   8 | data = "2 GB"
+     |        ^~~~~~
+1 error generated.
+--- exit 1

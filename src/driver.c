@@ -2754,6 +2754,8 @@ static void size_accel(const struct opts *o, struct program *p)
 	ir_free(ir);
 }
 
+static void size_stacks(const struct opts *o, struct program *p);
+
 /* mote size: the per-function and per-static byte table (docs/avr.md
  * §11), or the reports that need only the IR (docs/passes.md §7,
  * docs/async.md §11), after the passes up to checks (--why, --checks) or
@@ -2773,7 +2775,7 @@ int cmd_size(const struct opts *o)
 		if (o->accel) {   /* docs/accel.md §6 */
 			size_accel(o, &p);
 		} else if (o->stacks) {  /* the front end's (docs/stacks.md §6) */
-			stacks_print(&p, stdout);
+			size_stacks(o, &p);
 		} else if (o->mpu) {   /* the guards' region table (docs/security.md §7) */
 			if (!guard_granule(&p)) {
 				error_plain("size --mpu: the program has no guards (they need [security] mpu = "
@@ -5523,12 +5525,26 @@ struct host_test_run {
 	char why[160];               /* "mote: trap: WHY" */
 	int benched;                 /* a bench image wrote "mote: bench" (docs/tools.md §2.9) */
 	uint64_t ticks, hz;          /* its ticks and the counter's frequency */
+	uint32_t nstacks;            /* a test image's stacks line (docs/host.md §13.1): */
+	uint64_t stacks[DS_MAX_STACKS];   /* each stack's resident bytes */
 };
 
 static void host_test_line(struct host_test_run *r, const char *line, size_t n)
 {
 	static const char trap[] = "mote: trap: ", test[] = "mote: test trap ", bench[] = "mote: bench ";
-	if (n >= sizeof bench - 1 && !memcmp(line, bench, sizeof bench - 1)) {
+	static const char stacks[] = "mote: stacks";
+	if (n >= sizeof stacks - 1 && !memcmp(line, stacks, sizeof stacks - 1)) {
+		char buf[TEST_HOST_LINE_MAX + 1];
+		snprintf(buf, sizeof buf, "%.*s", (int)(n - (sizeof stacks - 1)), line + sizeof stacks - 1);
+		char *q = buf, *end;
+		r->nstacks = 0;
+		for (unsigned long long v; r->nstacks < DS_MAX_STACKS; q = end) {
+			v = strtoull(q, &end, 16);
+			if (end == q)
+				break;
+			r->stacks[r->nstacks++] = v;
+		}
+	} else if (n >= sizeof bench - 1 && !memcmp(line, bench, sizeof bench - 1)) {
 		char buf[64];
 		snprintf(buf, sizeof buf, "%.*s", (int)(n - (sizeof bench - 1)), line + sizeof bench - 1);
 		unsigned long long t, f;
@@ -5726,6 +5742,155 @@ static int host_test_verdict(const struct a64_image *img, const struct node *fn,
 	return 0;
 }
 
+/* ---- the high-water marks of mote test on a host (docs/host.md §13.1) ---- */
+
+#define STACKS_LAST_MAX 1024u    /* lines of .mote/stacks/last.txt */
+
+struct stacks_row {
+	char root[1024], host[64];
+	uint32_t k;
+	uint64_t reserved, resident;
+};
+
+/* A root as mote test names it, a leading ./ aside. */
+static const char *stacks_root(const char *root)
+{
+	while (root[0] == '.' && root[1] == '/')
+		root += 2;
+	return root;
+}
+
+/* .mote/stacks/last.txt's lines: ROOT HOST K RESERVED RESIDENT. */
+static uint32_t stacks_last_load(const char *projdir, struct stacks_row *rows)
+{
+	char path[1100], line[1400];
+	snprintf(path, sizeof path, "%s.mote/stacks/last.txt", projdir);
+	FILE *f = fopen(path, "r");
+	uint32_t n = 0;
+	while (f && n < STACKS_LAST_MAX && fgets(line, sizeof line, f)) {
+		char *t[4] = {strchr(line, '\t'), NULL, NULL, NULL};
+		for (int i = 1; i < 4 && t[i - 1]; i++)
+			t[i] = strchr(t[i - 1] + 1, '\t');
+		if (!t[3])
+			continue;
+		for (int i = 0; i < 4; i++)
+			*t[i] = '\0';
+		snprintf(rows[n].root, sizeof rows[n].root, "%s", line);
+		snprintf(rows[n].host, sizeof rows[n].host, "%s", t[0] + 1);
+		rows[n].k = (uint32_t)strtoul(t[1] + 1, NULL, 10);
+		rows[n].reserved = strtoull(t[2] + 1, NULL, 10);
+		rows[n].resident = strtoull(t[3] + 1, NULL, 10);
+		n++;
+	}
+	if (f)
+		fclose(f);
+	return n;
+}
+
+/* The lines of root on host replaced by this run's high-water marks, the
+ * file written again. */
+static void stacks_last_save(const char *projdir, const char *root, const char *host,
+			     const struct ds_info *ds, const uint64_t *resident, uint32_t ns)
+{
+	struct stacks_row *rows = calloc(STACKS_LAST_MAX, sizeof *rows);
+	if (!rows)
+		abort();
+	uint32_t n = stacks_last_load(projdir, rows), keep = 0;
+	root = stacks_root(root);
+	for (uint32_t i = 0; i < n; i++)
+		if (strcmp(rows[i].root, root) || strcmp(rows[i].host, host))
+			rows[keep++] = rows[i];
+	n = keep;
+	for (uint32_t k = 0; k < ns && k < ds->ns && n < STACKS_LAST_MAX; k++, n++) {
+		snprintf(rows[n].root, sizeof rows[n].root, "%s", root);
+		snprintf(rows[n].host, sizeof rows[n].host, "%s", host);
+		rows[n].k = k;
+		rows[n].reserved = ds->s[k].share;
+		rows[n].resident = resident[k];
+	}
+	char dir[1100], path[1200];
+	snprintf(dir, sizeof dir, "%s.mote", projdir);
+	mkdir(dir, 0777);
+	snprintf(dir, sizeof dir, "%s.mote/stacks", projdir);
+	mkdir(dir, 0777);
+	snprintf(path, sizeof path, "%s/last.txt", dir);
+	FILE *f = fopen(path, "w");
+	if (!f) {
+		error_plain("test: cannot write the stacks' high-water marks to '%s'", path);
+	} else {
+		for (uint32_t i = 0; i < n; i++)
+			fprintf(f, "%s\t%s\t%u\t%" PRIu64 "\t%" PRIu64 "\n", rows[i].root, rows[i].host,
+				rows[i].k, rows[i].reserved, rows[i].resident);
+		fclose(f);
+	}
+	free(rows);
+}
+
+/* mote size --stacks on a host: the measured lines of file's root. */
+static void stacks_measured_print(const char *projdir, const char *file, const char *host)
+{
+	struct stacks_row *rows = calloc(STACKS_LAST_MAX, sizeof *rows);
+	if (!rows)
+		abort();
+	uint32_t n = stacks_last_load(projdir, rows), shown = 0;
+	const char *root = stacks_root(file);
+	for (uint32_t i = 0; i < n; i++)
+		if (!strcmp(rows[i].root, root) && !strcmp(rows[i].host, host)) {
+			printf("measured stack %u  %" PRIu64 " of its %" PRIu64 " bytes resident at most, the "
+			       "last mote test --host %s of %s (.mote/stacks/last.txt)\n", rows[i].k,
+			       rows[i].resident, rows[i].reserved, host, root);
+			shown++;
+		}
+	if (!shown)
+		printf("measured no mote test --host %s run of %s is recorded (.mote/stacks/last.txt)\n",
+		       host, root);
+	free(rows);
+}
+
+/* Whether the root module is a root of tests: #[test] functions and no
+ * fn main (docs/tools.md §2.2). */
+static int tests_root(const struct program *p)
+{
+	const struct module *m = p->nmods ? p->mods[0] : NULL;
+	int tests = 0;
+	for (uint32_t fi = 0; m && fi < m->nfiles; fi++) {
+		const struct node *root = m->files[fi].root;
+		for (uint32_t k = 0; root && k < root->n; k++) {
+			const struct node *x = root->list[k];
+			if (x->kind == N_FN && x->name && !strcmp(x->name, "main"))
+				return 0;
+			tests |= test_attr(x) != NULL;
+		}
+	}
+	return tests;
+}
+
+/* mote size --stacks (docs/stacks.md §6). On an AArch64 host (docs/host.md
+ * §13.1) a root of tests is sized as mote test builds it, with its
+ * harness, and the high-water marks of its last mote test run follow. */
+static void size_stacks(const struct opts *o, struct program *p)
+{
+	const struct host_manifest *hm = p->host_mf;
+	if (hm && hm->arch == HOST_ARCH_AARCH64 && tests_root(p)) {
+		struct test_set *ts = calloc(1, sizeof *ts);
+		if (!ts)
+			abort();
+		struct opts d = *o;
+		d.load_hook = test_hook;
+		d.hook_ctx = ts;
+		int rc;
+		types_reset();
+		program_free(p);
+		int fe = front_end(&d, p, &rc, 0);
+		free(ts);
+		if (!fe)
+			return;
+	}
+	stacks_print(p, stdout);
+	if (p->host_mf && p->stacks && p->stacks->reserved)
+		stacks_measured_print(p->toml && p->proj ? p->proj : "", o->inputs[0], p->host_mf->name);
+}
+
 /* The tests of a host program (docs/tools.md §2.8): one image, written
  * into a fresh directory, each test a process of its own: natively when
  * the host is this machine, else through its container. 0, or -1 when
@@ -5769,14 +5934,24 @@ static int test_host(const struct opts *o, struct program *p, const struct test_
 				for (uint32_t k = 0; k < ts->n; k++)
 					if ((int)strlen(ts->t[k].fn->name) > width)
 						width = (int)strlen(ts->t[k].fn->name);
+				uint64_t hw[DS_MAX_STACKS] = {0};
+				uint32_t nhw = 0;
 				for (uint32_t k = 0; k < ts->n; k++) {
 					struct host_test_run r;
 					host_test_run(path, dir, "test", container, k, limit, &r);
+					for (uint32_t s = 0; s < r.nstacks; s++)   /* docs/host.md §13.1 */
+						if (r.stacks[s] > hw[s])
+							hw[s] = r.stacks[s];
+					if (r.nstacks > nhw)
+						nhw = r.nstacks;
 					if (host_test_verdict(hb.a64, ts->t[k].fn, &r, limit, width))
 						(*passed)++;
 					else
 						(*failed)++;
 				}
+				if (nhw && p->stacks)
+					stacks_last_save(p->toml && p->proj ? p->proj : "", label, hm->name,
+							 p->stacks, hw, nhw);
 				res = 0;
 				remove(path);
 			}

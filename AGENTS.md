@@ -26,6 +26,7 @@ is the short version of the rules both of them set.
 | std.net, Mote's own TCP/IP stack (docs/net.md): its tests against the mock device (ARP, IPv4, ICMP, UDP, TCP's state table and timers, DHCP) / its RAM at 16 connections ≤ 30 KB as `mote size`'s `net` line prints it, the echo server over the loopback device and a lossy one on the executor, 5244 malformed frames with no trap and the write hook silent, the stack's code against its budget | `./mote test std/net`, `sh test/net/run.sh ./mote .` (`UPDATE=1` rewrites `test/net/expected/`), `./mote size --driver std/net` |
 | each data stack (proven or checked), its share of `[memory] data` and its growing arrays | `./mote size --stacks FILE` |
 | every data-stack program on the ATmega328P, the RP2040 and the RP2350, write hook on | `test/stacks/run.sh ./mote .` |
+| data stacks as reserved address space on the AArch64 hosts (docs/host.md §13.1, task 73): every test/stacks program natively (linux-aarch64 in `MOTE_CONTAINER`), plain and `--check-roots` / a stack grown to 100 MiB resident as that and no more (`VmRSS` of `/proc/self/status`, `ru_maxrss` on macOS), growth past a reservation trapped naming the stack, `mote test --host`'s high-water mark (`.mote/stacks/last.txt`) in `mote size --stacks` | `sh test/stacks/host.sh ./mote .`, `sh test/host/reserve/run.sh ./mote .` (`UPDATE=1` rewrites `over/*.expected`, `hwm/*.expected`) |
 | test/rp2040's programs on the RP2350 with their scripts, the gate built and booted through its IMAGE_DEF, and the gate's numbers (blink ≤ 400 B, echo ≤ 900 B, gate ≤ 4 KB, and ≤ 4 KB on the full executor on both parts); the corpora on the RP2350; blink on a real Pico 2 (hardware) | `sh test/rp2350/run.sh ./mote .`, `sh test/thumb_corpus.sh ./mote . rp2350`, `sh test/cm_corpus.sh ./mote . rp2350`, `test/hw/rp2350/blink.sh` |
 | the RP2350 in RISC-V mode (docs/hw.md §17): test/rp2040's programs on its Hazard3 cores, the gate's four programs against bench/gates.txt's `rv_` lines and the rv32e's sizes (`test/rp2350_riscv/sizes.txt`), the two-core gate booted from its UF2 file on both Hazard3 cores with its frames checked, the three tasks profiled; blink by copy on a Pico 2 in RISC-V mode (hardware) | `sh test/rp2350_riscv/run.sh ./mote .` (`UPDATE=1` rewrites `sizes.txt` and `test/hw/rp2350-riscv/ws2812.vcd.txt`), `test/hw/rp2350-riscv/blink.sh`, `test/hw/pico.sh rp2350-riscv` |
 | every variable-mode enum program (`Shape..`) on the ATmega328P, the RP2040 and the RP2350, write hook on | `test/enums/run.sh ./mote .` |
@@ -578,12 +579,17 @@ calls lowered to `syscall`/`import` built-ins, §9; `mote build`, `size`,
 `run` (with `--until`, `--statics` and the container command) and `sign`
 for a host, §10-§11, in `src/driver.c`; the native corpus
 `test/host_corpus.sh`, §12; data stacks, the root checks and the guard
-pages on a host, §13: the host's region in `src/stacks.c`, its `usize`
-tops in `src/ir_lower.c`, the sites `roots_check` keeps and
+pages on a host, §13: the data stacks as reservations of address space
+(task 73: each stack's reservation, its guard the bound, the address-space
+check against `HOST.va_bits`, `mote size --stacks`' reservations and
+measured high-water marks) in `src/stacks.c`, its `usize`
+tops and no compares in `src/ir_lower.c`, the sites `roots_check` keeps and
 `--no-root-check`'s quiet pass in `src/roots.c` (docs/roots.md §12), the
-`root_check` intrinsic, and `_start`, `__mote_root_check`,
-`__mote_root_where`, `__mote_sigsegv` and the main stack's bound in
-`src/a64_rt.c`, `test/host/roots/`), with docs/tools.md §2.8 (`mote test` on a
+`root_check` intrinsic, and `_start`'s `MAP_NORESERVE` mapping,
+`__mote_root_check`, `__mote_root_where`, `__mote_sigsegv`,
+`__mote_stacks` and the main stack's bound in `src/a64_rt.c`,
+`.mote/stacks/last.txt` in `src/driver.c`, `test/host/roots/`,
+`test/host/reserve/`, `test/stacks/host.sh`), with docs/tools.md §2.8 (`mote test` on a
 host: the test image of `src/a64_rt.c`, its trap's test line, `test_host`
 in `src/driver.c`, `test/testing/host/`), and of the process built-ins
 and the arguments (§9.1, §10.1: `hal.host`'s `exit` (the IR's `exit`,

@@ -119,8 +119,9 @@ struct project_cfg {
 	char programmer[16];         /* [flash] programmer; "" when not given */
 	uint32_t bootloader;         /* [flash] bootloader: its start address; 0 when not given */
 	uint32_t baud;               /* [flash] baud: the programmer's rate; 0 when not given */
-	uint32_t data;               /* [memory] data: the data-stack region in bytes; 0 when not
-				      * given (docs/stacks.md §5) */
+	uint64_t data;               /* [memory] data: the data-stack region in bytes (an AArch64
+				      * host's reservation per checked stack); 0 when not given
+				      * (docs/stacks.md §5) */
 	span data_sp;                /* where it is given, for messages */
 	uint32_t npinned;            /* [memory] stacks: the named stacks (docs/stacks.md §11.1) */
 	struct {

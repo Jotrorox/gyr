@@ -1,7 +1,7 @@
 host linux-aarch64 (AArch64, Linux, abi Aapcs64, image Elf64)
   link: static, dynamic
   boundary: Syscall
-  memory: page 4096 B, va_bits 48, data_stack 256 MiB
+  memory: page 4096 B, va_bits 39, data_stack 256 MiB
   regs: tls tpidr_el0
   wake: io_uring, epoll
   threads: Clone3

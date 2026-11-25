@@ -311,13 +311,16 @@ A stack is **proven** when every array on it has a bounded part and its
 need is known: no push onto it compares with the stack's limit. It is
 **checked** otherwise: each push, and each declaration (whose length
 must fit too), compares the new top with the limit and traps (`stack`)
-past it.
+past it. On an AArch64 host a checked stack is a reservation of address
+space with a guard above it, and nothing compares: the guard is the bound
+(§5, docs/host.md §13.1).
 
 ## 5. The region
 
-`[memory] data = "N B"`, `"N KB"` or `"N MB"` (KB is 1024, MB 1024 KB;
-at most 65535 bytes on a part, the tops being u16 offsets, an error at the
-value otherwise; at most 1024 MB on a host) in mote.toml declares the region
+`[memory] data = "N B"`, `"N KB"` or `"N MB"` (KB is 1024, MB 1024 KB, GB
+1024 MB; at most 65535 bytes on a part, the tops being u16 offsets, an
+error at the value otherwise; on a host each checked stack's reservation,
+at most 1024 GB, below) in mote.toml declares the region
 (docs/manifest.md §13). Without it, a program that has growing arrays on
 a part with `CAPS.datastacks` gets a quarter of the part's RAM (512 B on
 the ATmega328P; the RP2040's quarter, cut to 65535), rounded down to the
@@ -344,11 +347,24 @@ at the first array when the region is the default):
 
 A checked stack's share must hold one element of its largest array.
 
-On a host (docs/host.md §13.1) the region is `[memory] data`, else the
-manifest's `data_stack`, at most 1 GiB (`DS_HOST_REGION_MAX`) without its
-guards, and it always has the guards below, G the host's page size;
-`mote size --stacks` says "the host's data_stack" for the default and
-names the host's pages on its guards' line.
+**On an AArch64 host** (docs/host.md §13.1, task 73) there is no split:
+every checked stack **reserves** the whole of `[memory] data`, else the
+manifest's `data_stack` (256 MiB), rounded up to the page, at most
+`DS_HOST_RESERVE_MAX` (1024 GB); a proven stack its need and a pinned one
+its size, as above. Every stack has the guards below, G the host's page
+size or more (the largest element or header of the program's arrays,
+rounded up to the page), and the stacks with their guards are one mapping
+of address space, `MAP_NORESERVE`, committed as it is touched. Nothing
+compares a top with a limit: the guard is the bound, and a store into it
+is the trap `stack` naming the stack. The sum must fit in half the host's
+address space, 2^(HOST.va_bits − 1) bytes, else an error at `[memory]
+data` (or the first array): "the data stacks reserve N bytes of address
+space with their guards, more than half of linux-aarch64's (2^39 bytes,
+HOST.va_bits 39): lower [memory] data". On the **x86-64** host the region
+is task 72's: `[memory] data`, else the manifest's `data_stack`, at most
+1 GiB (`DS_HOST_REGION_MAX`, an error naming the backend past it), split
+as on a part, no guards. `mote size --stacks` says "the host's data_stack"
+for the default and names the host's pages on its guards' line.
 
 **Guards** (`[security] mpu = "guard"`, docs/security.md §3): the region
 starts on the protection unit's granule, each stack's end is rounded up to
@@ -378,6 +394,22 @@ declares a larger max, `max N (checked)` when the length is compared,
 declared. "a quarter of the RAM" replaces "[memory] data" for the
 default region. `test/stacks/*.mt` lock the output.
 
+On an AArch64 host (docs/host.md §13.1) the `data` line gives the
+reservation of each checked stack and the address space all of them take
+with their guards against half the host's, a checked stack's line says
+`N bytes reserved, its guard the bound (no compare)`, and `measured`
+lines follow the guards': the high-water mark of each stack in the last
+`mote test --host` run of the same root, the resident bytes of its pages,
+from `.mote/stacks/last.txt` (or that there is no such record):
+
+```
+data     1048576 bytes reserved for each checked stack ([memory] data), 1 stack: 0 proven (0 bytes), 1 checked (1048576 bytes); 1064960 bytes of address space with the guards, at most 2^46 (half of macos-aarch64's)
+checked  stack 0  at +0     1048576 bytes reserved, its guard the bound (no compare)
+  bytes        fill           [u8; >..]      elem 1   unbounded             hwm.mt:10:9
+guards   16384 bytes: a guard of 16384 bytes above each stack, the stack's end on a 16384-byte boundary (the host's pages, mapped PROT_NONE)
+measured stack 0  212992 of its 1048576 bytes resident at most, the last mote test --host macos-aarch64 of hwm.mt (.mote/stacks/last.txt)
+```
+
 `mote size --checks` lists the remaining data-stack checks ("data-stack
 check in fn main: the top after 'xs.push(…)' is not proven within its
 data stack (top …, limit 1010)", "the length at 'ys.push(x)' is not
@@ -402,7 +434,9 @@ reaches the backends but one trap reason.
   start, initialised to the stack's base (in `.data` when not 0).
   `ir->ds_region`, `ds_top[]`, `ds_base[]`, `ds_share[]` tell the
   backends. On a host the tops are `usize` offsets, the region is mapped
-  by the startup rather than placed in `.bss`, and the view is `[T; ..N]`
+  by the startup rather than placed in `.bss` (on an AArch64 host a
+  mapping of every stack's reservation with its guard, docs/host.md
+  §13.1, and no push or declaration compares with a limit), and the view is `[T; ..N]`
   with N the most elements of T the region holds (at least 65 536), so its
   length is four bytes (docs/host.md §13.1). A capped array's length is
   one byte up to N = 255, two up to 65 535, else four (`cap_len_size`,

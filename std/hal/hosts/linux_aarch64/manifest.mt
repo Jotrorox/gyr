@@ -14,7 +14,10 @@ pub const HOST: Host = Host {
     boundary: BoundaryKind.Syscall,
     boundary_lib: "",
     page_size: 4096,
-    va_bits: 48,
+    // The smallest AArch64 Linux kernel configuration in wide use (4 KiB
+    // pages, three levels: 512 GiB a process): the data stacks' reservations
+    // must fit in half of it (docs/host.md §13.1).
+    va_bits: 39,
     data_stack: 256 * 1024 * 1024,
     reserved_reg: "",
     tls_reg: "tpidr_el0",

@@ -23,6 +23,7 @@
 #include "types_impl.h"
 
 #include <assert.h>
+#include <inttypes.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1985,6 +1986,51 @@ static void needs(struct sctx *S, uint32_t *need)
 			need[k] = sat_add(need[k], taskmax[lvl][k]);
 }
 
+/* An AArch64 host (docs/host.md §13.1): no split. Each checked stack
+ * reserves ds->declared, a proven stack its need, a pinned stack its size;
+ * a guard of G above each (the page, or the largest element or header of
+ * the program's arrays rounded up to the page), the stack's end against
+ * it; all of it one mapping, which must fit in half the host's address
+ * space. */
+static void reserve(struct sctx *S, uint32_t ns, span at)
+{
+	struct ds_info *ds = S->ds;
+	const struct host_manifest *hm = S->p->host_mf;
+	uint64_t page = hm->page_size ? hm->page_size : 4096u, g = page, base = 0;
+	for (uint32_t v = 0; v < S->ng; v++) {
+		uint32_t one = value_bytes(S, v, 1);
+		if (one != DS_INF && one > g)
+			g = one;
+	}
+	g = (g + page - 1) / page * page;
+	ds->guard = (uint32_t)g;
+	for (uint32_t k = 0; k < ns; k++) {
+		struct ds_stack *s = &ds->s[k];
+		s->share = s->checked ? ds->declared : s->need;
+		for (uint32_t v = 0; s->checked && v < S->ng; v++) {
+			uint32_t one = (uint32_t)S->colour[v] == k ? value_bytes(S, v, 1) : 0;
+			if (one != DS_INF && one > s->share) {
+				error_at(at, "data stack %u reserves %" PRIu64 " bytes, and one element of "
+					 "'%s' takes %u: raise [memory] data", k, s->share,
+					 S->f[S->gfn[v]].v[S->gloc[v]].decl->name, one);
+				S->errors++;
+				return;
+			}
+		}
+		s->guard_at = (base + s->share + g - 1) / g * g;
+		s->base = s->guard_at - s->share;
+		base = s->guard_at + g;
+	}
+	ds->region = base;
+	uint64_t half = 1ull << (hm->va_bits > 1 ? hm->va_bits - 1 : 0);
+	if (base > half) {
+		error_at(at, "the data stacks reserve %" PRIu64 " bytes of address space with their "
+			 "guards, more than half of %s's (2^%u bytes, HOST.va_bits %u): lower [memory] "
+			 "data", base, hm->name, hm->va_bits, hm->va_bits);
+		S->errors++;
+	}
+}
+
 static void split(struct sctx *S, uint32_t ns, const uint32_t *need, span at)
 {
 	struct ds_info *ds = S->ds;
@@ -2007,6 +2053,10 @@ static void split(struct sctx *S, uint32_t ns, const uint32_t *need, span at)
 	}
 	if (!ds->has_region)
 		return;
+	if (ds->reserved) {
+		reserve(S, ns, at);
+		return;
+	}
 	if (proven > ds->declared) {
 		char buf[256];
 		size_t o = 0;
@@ -2014,13 +2064,14 @@ static void split(struct sctx *S, uint32_t ns, const uint32_t *need, span at)
 			if (!ds->s[k].checked)
 				o += (size_t)snprintf(buf + o, sizeof buf - o, "%sstack %u %u", o ? ", " : "",
 						      k, ds->s[k].need);
-		error_at(at, "the proven data stacks need %u bytes and the region has %u (%s)", proven,
-			 ds->declared, buf);
+		error_at(at, "the proven data stacks need %u bytes and the region has %" PRIu64 " (%s)",
+			 proven, ds->declared, buf);
 		S->errors++;
 		return;
 	}
-	uint32_t rest = ds->declared - proven, each = nchecked ? rest / nchecked / a * a : 0;
-	uint32_t extra = nchecked ? rest - each * nchecked : 0, base = 0;
+	uint32_t rest = (uint32_t)ds->declared - proven, each = nchecked ? rest / nchecked / a * a : 0;
+	uint32_t extra = nchecked ? rest - each * nchecked : 0;
+	uint64_t base = 0;
 	/* [security] mpu = "guard" (docs/security.md §3): a guard of the unit's
 	 * granule above each stack, the stack's end on the granule, so that the
 	 * first byte past it is the guard's */
@@ -2047,8 +2098,8 @@ static void split(struct sctx *S, uint32_t ns, const uint32_t *need, span at)
 				}
 			if (s->share < least || !s->share) {
 				error_at(at, "no room for data stack %u: the proven stacks take %u of the "
-					 "region's %u bytes and %u checked stack%s share the rest", k, proven,
-					 ds->declared, nchecked, nchecked == 1 ? "" : "s");
+					 "region's %" PRIu64 " bytes and %u checked stack%s share the rest", k,
+					 proven, ds->declared, nchecked, nchecked == 1 ? "" : "s");
 				S->errors++;
 				return;
 			}
@@ -2427,12 +2478,17 @@ int stacks_check(struct program *p)
 		if (m && p->cfg.data > 65535) {
 			/* a part's tops are u16 offsets (§5); a host's region may be
 			 * larger (docs/host.md §13.1) */
-			error_at(p->cfg.data_sp, "[memory] data is %u bytes, and a part's region is at most "
-				 "65535 (its data stacks' tops are u16 offsets)", p->cfg.data);
+			error_at(p->cfg.data_sp, "[memory] data is %" PRIu64 " bytes, and a part's region is "
+				 "at most 65535 (its data stacks' tops are u16 offsets)", p->cfg.data);
+			S->errors++;
+		} else if (!m && hm && hm->arch != HOST_ARCH_AARCH64 && p->cfg.data > DS_HOST_REGION_MAX) {
+			error_at(p->cfg.data_sp, "[memory] data is %" PRIu64 " bytes, and the %s backend's "
+				 "region is at most 1 GiB (%u bytes): its data stacks are not reservations "
+				 "yet (docs/host.md §13.1)", p->cfg.data, hm->name, DS_HOST_REGION_MAX);
 			S->errors++;
 		} else if (m && m->caps.datastacks && (S->ng || p->cfg.npinned)) {
 			ds->has_region = 1;
-			ds->declared = p->cfg.data;
+			ds->declared = (uint32_t)p->cfg.data;
 			ds->from_toml = p->cfg.data != 0;
 			if (!ds->declared) {
 				uint32_t q = m->sram.size / 4;
@@ -2440,16 +2496,24 @@ int stacks_check(struct program *p)
 			}
 			ds->declared = ds->declared / ds->align * ds->align;
 		} else if (!m && hm && hm->caps.datastacks && (S->ng || p->cfg.npinned)) {
-			/* a host (docs/host.md §13.1): the region is mapped at the
-			 * start, [memory] data or the manifest's data_stack, with a
-			 * guard page above each stack */
+			/* a host (docs/host.md §13.1): on AArch64 each checked
+			 * stack reserves [memory] data or the manifest's data_stack,
+			 * rounded up to the page, with a guard above each stack, all
+			 * of it mapped at the start; on x86-64 that is the region,
+			 * split as on a part */
 			ds->has_region = 1;
+			ds->reserved = hm->arch == HOST_ARCH_AARCH64;
 			ds->declared = p->cfg.data;
 			ds->from_toml = p->cfg.data != 0;
+			uint64_t most = ds->reserved ? DS_HOST_RESERVE_MAX : DS_HOST_REGION_MAX;
 			if (!ds->declared)
-				ds->declared = hm->data_stack > DS_HOST_REGION_MAX ? DS_HOST_REGION_MAX
-					: (uint32_t)hm->data_stack;
-			ds->declared = ds->declared / ds->align * ds->align;
+				ds->declared = hm->data_stack > most ? most : hm->data_stack;
+			if (ds->reserved) {
+				uint64_t page = hm->page_size ? hm->page_size : 4096u;
+				ds->declared = (ds->declared + page - 1) / page * page;
+			} else {
+				ds->declared = ds->declared / ds->align * ds->align;
+			}
 		}
 		span at = ds->from_toml ? p->cfg.data_sp : S->ng ? vspan(S, 0) : (span){0, 0, 0};
 		split(S, ds->ns, need, at);
@@ -2532,7 +2596,8 @@ void stacks_print(const struct program *p, FILE *out)
 		fprintf(out, "data     no growing arrays: no data stacks\n");
 		return;
 	}
-	uint32_t np = 0, nc = 0, bp = 0, bc = 0;
+	uint32_t np = 0, nc = 0;
+	uint64_t bp = 0, bc = 0;
 	for (uint32_t k = 0; k < ds->ns; k++) {
 		if (ds->s[k].checked) {
 			nc++;
@@ -2542,11 +2607,17 @@ void stacks_print(const struct program *p, FILE *out)
 			bp += ds->s[k].share;
 		}
 	}
-	if (ds->has_region)
-		fprintf(out, "data     %u of %u bytes (%s), %u stack%s: %u proven (%u bytes), %u "
-			"checked (%u bytes)\n", bp + bc, ds->declared,
-			ds->from_toml ? "[memory] data" : p->host_mf && !p->manifest
-			? "the host's data_stack" : "a quarter of the RAM", ds->ns,
+	const char *src = ds->from_toml ? "[memory] data" : p->host_mf && !p->manifest
+		? "the host's data_stack" : "a quarter of the RAM";
+	if (ds->reserved)   /* docs/host.md §13.1 */
+		fprintf(out, "data     %" PRIu64 " bytes reserved for each checked stack (%s), %u stack%s: "
+			"%u proven (%" PRIu64 " bytes), %u checked (%" PRIu64 " bytes); %" PRIu64 " bytes of "
+			"address space with the guards, at most 2^%u (half of %s's)\n", ds->declared, src,
+			ds->ns, ds->ns == 1 ? "" : "s", np, bp, nc, bc, ds->region,
+			p->host_mf->va_bits - 1u, p->host_mf->name);
+	else if (ds->has_region)
+		fprintf(out, "data     %" PRIu64 " of %" PRIu64 " bytes (%s), %u stack%s: %u proven (%" PRIu64
+			" bytes), %u checked (%" PRIu64 " bytes)\n", bp + bc, ds->declared, src, ds->ns,
 			ds->ns == 1 ? "" : "s", np, bp, nc, bc);
 	else
 		fprintf(out, "data     no part with data stacks: %u stack%s, no region\n", ds->ns,
@@ -2557,24 +2628,27 @@ void stacks_print(const struct program *p, FILE *out)
 			if (s->checked != pass)
 				continue;
 			if (s->pinned && !pass) {   /* §11.1 */
-				fprintf(out, "pinned   stack %u  at +%-5u %u bytes, '%s': the task pool of async fn "
-					"%s, instances drawn from it for the program's life\n", k, s->base,
-					s->share, s->pinned, s->pool->name);
+				fprintf(out, "pinned   stack %u  at +%-5" PRIu64 " %" PRIu64 " bytes, '%s': the task "
+					"pool of async fn %s, instances drawn from it for the program's life\n", k,
+					s->base, s->share, s->pinned, s->pool->name);
 				continue;
 			}
 			if (!ds->has_region)
 				fprintf(out, "%-8s stack %u\n", pass ? "checked" : "proven", k);
+			else if (pass && ds->reserved)
+				fprintf(out, "checked  stack %u  at +%-5" PRIu64 " %" PRIu64 " bytes reserved, its "
+					"guard the bound (no compare)\n", k, s->base, s->share);
 			else if (pass)
-				fprintf(out, "checked  stack %u  at +%-5u %u bytes, each push compares with "
-					"the limit\n", k, s->base, s->share);
+				fprintf(out, "checked  stack %u  at +%-5" PRIu64 " %" PRIu64 " bytes, each push "
+					"compares with the limit\n", k, s->base, s->share);
 			else
-				fprintf(out, "proven   stack %u  at +%-5u %u bytes, the high-water mark\n", k,
-					s->base, s->share);
+				fprintf(out, "proven   stack %u  at +%-5" PRIu64 " %" PRIu64 " bytes, the high-water "
+					"mark\n", k, s->base, s->share);
 			print_values(p, k, out);
 		}
 	if (ds->has_region && ds->guard)   /* docs/security.md §3 */
-		fprintf(out, "guards   %u bytes: a guard of %u bytes above each stack, the stack's end on a "
-			"%u-byte boundary (%s)\n", ds->region - bp - bc, ds->guard, ds->guard,
+		fprintf(out, "guards   %" PRIu64 " bytes: a guard of %u bytes above each stack, the stack's "
+			"end on a %u-byte boundary (%s)\n", ds->region - bp - bc, ds->guard, ds->guard,
 			p->host_mf && !p->manifest ? "the host's pages, mapped PROT_NONE"
 			: "[security] mpu = \"guard\"");
 }

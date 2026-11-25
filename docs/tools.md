@@ -305,6 +305,13 @@ records every call of its trap with the IR's reason and place
 (`a64_image.traps`), so the offset names the line as the simulator's trap
 word does (§2.4), without its modulo.
 
+A test image with data stacks writes, when main returns, its **stacks
+line**, `mote: stacks HHHHHHHHHHHHHHHH …`, each stack's resident bytes in
+hex (task 73, docs/host.md §13.1): mote test keeps the most of each stack
+over the root's tests and writes them to `.mote/stacks/last.txt` in the
+project's directory, which `mote size --stacks --host` prints as each
+stack's measured high-water mark. The line changes no verdict.
+
 The verdicts, in §2.4's order: a test passes when its process exits with
 status 2 (`PASSED`) and printed no test line; else a test line's verdict
 of `0x40` or more is the MockI2c's message; a test line with a known

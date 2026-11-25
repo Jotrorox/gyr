@@ -26,6 +26,7 @@
 #include "manifest.h"
 
 #include <assert.h>
+#include <inttypes.h>
 #include <stdarg.h>
 #include <string.h>
 
@@ -1660,10 +1661,10 @@ static int dyn_task(struct ctx *C, struct task *T)
 	keep_static(ir, ir->ds_top[k]);
 	uint32_t a = TARGET_USIZE_BITS / 8;
 	T->isize = (T->m->st->size + a - 1) / a * a;
-	uint32_t cap = ir->ds_share[k] / T->isize;
+	uint64_t cap = ir->ds_share[k] / T->isize;
 	if (!cap) {
-		err(C, g->sp, "the pinned stack of async fn %s's pool holds %u bytes, less than one "
-		    "instance (%u bytes)", g->name, ir->ds_share[k], T->isize);
+		err(C, g->sp, "the pinned stack of async fn %s's pool holds %" PRIu64 " bytes, less than "
+		    "one instance (%u bytes)", g->name, ir->ds_share[k], T->isize);
 		return -1;
 	}
 	T->slots = cap > 255 ? 255 : cap;
@@ -2442,7 +2443,7 @@ static uint32_t e_cast(struct em *E, struct ir_opnd v, struct type *t, span sp);
 static uint32_t e_slot(struct em *E, struct task *T, struct ir_opnd idx, span sp)
 {
 	if (T->dyn && !T->main) {
-		uint32_t base = E->C->ir->ds_base[T->dyn - 1];
+		uint64_t base = E->C->ir->ds_base[T->dyn - 1];
 		if (idx.kind == IRO_IMM)
 			return e_dyn_at(E, T, IMM(base + (int64_t)idx.imm * T->isize), sp);
 		struct ir_insn c = mk(IR_CAST, sp);
@@ -2620,7 +2621,8 @@ static struct ir_opnd e_find(struct em *E, struct task *T, uint32_t site, uint32
 		 * when the stack has room (before the state is built there, so
 		 * the write hook sees it below the top), else none. */
 		struct ir_program *ir = C->ir;
-		uint32_t k = T->dyn - 1, base = ir->ds_base[k], end = base + T->slots * T->isize;
+		uint32_t k = T->dyn - 1;
+		uint64_t base = ir->ds_base[k], end = base + (uint64_t)T->slots * T->isize;
 		struct type *u16 = ir->ds_top[k]->ty;  /* a usize on a host (docs/host.md §13.1) */
 		uint32_t i = nreg(E, C->u8), off = nreg(E, C->usize);
 		uint32_t head = nblock(E), body = nblock(E), next = nblock(E), up = nblock(E);

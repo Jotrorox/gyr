@@ -2745,8 +2745,10 @@ static struct ir_static *ds_region(struct lower *L, span sp)
 		unsupported(L, sp, "a growing array without a part that has data stacks (give "
 			    "--target or [target] device)");
 	assert(ds->ns <= IR_MAX_DS);
-	ir->ds_region = ir_static_new(ir, "ds.region", t_array(t_u8, ARR_FIXED, ds->region, NULL),
-				      IRS_RAM);
+	/* an AArch64 host's mapping may pass 4 GiB (docs/host.md §13.1): its
+	 * type is nominal there, the startup maps ds->region */
+	uint32_t len = ds->region > 0x7FFFFFFFu ? 0x7FFFFFFFu : (uint32_t)ds->region;
+	ir->ds_region = ir_static_new(ir, "ds.region", t_array(t_u8, ARR_FIXED, len, NULL), IRS_RAM);
 	ir->ds_region->var = 1;
 	ir->nds = ds->ns;
 	for (uint32_t k = 0; k < ds->ns; k++) {
@@ -2777,10 +2779,13 @@ static struct ir_static *ds_top(struct lower *L, int k, span sp)
 	return ir->ds_top[k];
 }
 
+/* Whether a push onto stack k compares the top with its limit: on a
+ * checked stack, but on an AArch64 host, whose stacks are reservations with
+ * a guard above, the bound (docs/host.md §13.1). */
 static int ds_checked(struct lower *L, int k)
 {
 	const struct ds_info *ds = L->p->stacks;
-	return ds && k >= 0 && (uint32_t)k < ds->ns && ds->s[k].checked;
+	return ds && !ds->reserved && k >= 0 && (uint32_t)k < ds->ns && ds->s[k].checked;
 }
 
 /* The stack (and the max a push compares with) of the growing array x
@@ -2889,8 +2894,15 @@ static void ds_push(struct lower *L, uint32_t h, int k, uint32_t max, struct nod
 		check(L, IR_CHECK_LT, IRT_STACK, NULL, n, &mx, sp);
 	} else if (TARGET_PTR_SIZE == 8 && sz == 0) {
 		/* a host's length is a u32 (docs/host.md §13.1): the top's check
-		 * bounds it, but for elements of no bytes, which never move it */
+		 * or the guard bounds it, but for elements of no bytes, which
+		 * never move the top */
 		struct val mx = vimm(0xFFFFFFFFu, t_usize);
+		check(L, IR_CHECK_LT, IRT_STACK, NULL, n, &mx, sp);
+	} else if (TARGET_PTR_SIZE == 8 && L->p->stacks && L->p->stacks->reserved && k >= 0 &&
+		   (uint32_t)k < L->p->stacks->ns &&
+		   L->p->stacks->s[k].share / sz > rty(L, h)->a->len) {
+		/* a reservation that holds more elements than the view's N */
+		struct val mx = vimm(rty(L, h)->a->len, t_usize);
 		check(L, IR_CHECK_LT, IRT_STACK, NULL, n, &mx, sp);
 	}
 	uint32_t a = elem_addr(L, h, n, sp);

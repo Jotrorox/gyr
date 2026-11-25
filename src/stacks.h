@@ -20,7 +20,9 @@
 int stacks_check(struct program *p);
 
 #define DS_MAX_STACKS 16      /* data stacks per program */
-#define DS_HOST_REGION_MAX (1u << 30)  /* a host's region without its guards (docs/host.md §13.1) */
+#define DS_HOST_REGION_MAX (1u << 30)  /* the x86-64 host's region without its guards, and
+					* the span of a host's array view (docs/host.md §13.1) */
+#define DS_HOST_RESERVE_MAX (1ull << 40) /* an AArch64 host's reservation of one checked stack */
 #define DS_MAX_VALUES 256     /* growing arrays per program */
 #define DS_MAX_FN_VALUES 64   /* growing arrays per function */
 #define DS_INF UINT32_MAX     /* an unbounded count or size */
@@ -49,8 +51,9 @@ struct ds_value {
 };
 
 struct ds_stack {
-	uint32_t base, share;  /* in the region: offset and bytes */
-	uint32_t guard_at;     /* with ds_info.guard: where its guard starts, the stack's end */
+	uint64_t base, share;  /* in the region: offset and bytes (on an AArch64 host a
+				* checked stack's share is its reservation) */
+	uint64_t guard_at;     /* with ds_info.guard: where its guard starts, the stack's end */
 	uint32_t need;         /* proven high-water mark; DS_INF for a checked stack */
 	uint8_t checked;       /* every push compares the top with the limit */
 	const char *pinned;    /* a named stack of [memory] stacks: its name (§11.1) */
@@ -63,8 +66,12 @@ struct ds_info {
 	uint32_t nv;
 	struct ds_stack s[DS_MAX_STACKS];
 	uint32_t ns;
-	uint32_t region;       /* bytes the region static holds (the shares) */
-	uint32_t declared;     /* [memory] data, or the default (§5) */
+	uint64_t region;       /* bytes the region static holds (the shares), or an AArch64
+				* host's mapping (the reservations and their guards) */
+	uint64_t declared;     /* [memory] data, or the default (§5); on an AArch64 host
+				* each checked stack's reservation */
+	uint8_t reserved;      /* an AArch64 host: each stack a reservation of address space,
+				* its guard the bound, no compares (docs/host.md §13.1) */
 	uint8_t from_toml;     /* declared by mote.toml */
 	uint8_t has_region;    /* a part with datastacks: shares and the region exist */
 	uint8_t align;         /* a value's header is aligned to this (1 or 4) */

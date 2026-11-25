@@ -473,9 +473,10 @@ into `program.cfg.exec` and `tick_us`; any other key is an error
 the full executor runs where `CAPS.datastacks` is true.
 
 **`[memory] data`** (Phase 2 task 30) is the region the data stacks are
-split from: `data = "4 KB"` (`"N B"`, `"N KB"` or `"N MB"`, KB being
-1024, a decimal point allowed, at most 65535 bytes on a part and 1024 MB
-on a host, docs/stacks.md §5), read with the rest into
+split from: `data = "4 KB"` (`"N B"`, `"N KB"`, `"N MB"` or `"N GB"`, KB
+being 1024, a decimal point allowed, at most 65535 bytes on a part; on an
+AArch64 host each checked stack's reservation, at most 1024 GB, docs/host.md
+§13.1; docs/stacks.md §5), read with the rest into
 `program.cfg.data`; without it a program with growing arrays gets a
 quarter of the part's RAM. A part whose `CAPS.datastacks` is false
 refuses a growing array. Any other key of `[memory]` is an error. The

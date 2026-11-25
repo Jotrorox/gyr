@@ -1,0 +1,7 @@
+# test/host/reserve/over (docs/host.md §13.1): a reservation of 1 MB for
+# each checked data stack, so that growth past it is quick to reach.
+[project]
+name = "over"
+
+[memory]
+data = "1 MB"

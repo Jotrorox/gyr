@@ -6,6 +6,6 @@ name = "badtoml"
 device = "atmega328p"
 
 [memory]
-data = "2048 MB"
+data = "2048 GB"
 stacks = { clients = "96 KB", "x" }
 heap = "1 KB"

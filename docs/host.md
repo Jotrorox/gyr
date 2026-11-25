@@ -7,10 +7,11 @@ boundary's calls (§9), what `mote build`, `mote size`, `mote run` and
 `build_host`, `size_host`, `cmd_run` with `--watch` and `cmd_sign` in `src/driver.c`,
 `elf64_print_segments` in `src/elf64.c`, `macho_print_segments` in
 `src/macho.c`), and of data stacks, the root checks and the guard pages
-on a host (§13, task 72: the host's region in `src/stacks.c`, its tops in
+on a host (§13, tasks 72 and 73: the host's reservations in `src/stacks.c`, its tops in
 `src/ir_lower.c`, the sites `roots_check` keeps in `src/roots.c`, the
 `root_check` intrinsic, and `src/a64_rt.c`'s `_start`, `__mote_root_check`,
-`__mote_root_where`, `__mote_sigsegv` and the main stack's bound), of
+`__mote_root_where`, `__mote_sigsegv`, `__mote_stacks` and the main stack's
+bound; the high-water marks of `mote test` in `src/driver.c`), of
 the process built-ins and the arguments (§9.1, §10.1: `hal.host`'s `exit`,
 `mem_u8`, `mem_word`, `addr`, `addr_of` and `ARGS`, `src/a64_rt.c`'s
 `__mote_exit` and `_start`'s argc, argv and envp), and of what a host
@@ -106,8 +107,11 @@ type error, and using a `Fd` after a consuming operation such as
 
 - **`manifest.mt`**: `AArch64`, `Linux`, `Aapcs64`, `Elf64`, link modes
   `[Static, Dynamic]`, `BoundaryKind.Syscall`, 4 KiB page (`4096`),
-  `va_bits: 48` (overridable at runtime via `host_va_bits()` from
-  `/proc/cpuinfo`), 256 MiB virtual `data_stack` reservation, TLS register
+  `va_bits: 39` (the smallest AArch64 Linux kernel configuration in wide
+  use: the data stacks' reservations must fit in half of it, §13.1; the
+  build machine's own width, `host_va_bits()` from `/proc/cpuinfo`, is
+  not the target's and is not used for that), 256 MiB virtual
+  `data_stack` reservation per checked data stack, TLS register
   `tpidr_el0`, wake `[IoUring, Epoll]`, `ThreadModel.Clone3`, baseline CPU
   features `[neon, crc32, aes, sha2, atomics]`, Linux `SIGNALS`
   (`SIGINT=2`, `SIGSEGV=11`, `SIGPIPE=13`, `SIGALRM=14`, `SIGTERM=15`,
@@ -127,7 +131,7 @@ type error, and using a `Fd` after a consuming operation such as
   Darwin), `MachO64`, link modes `[Dynamic]` (Apple Silicon prohibits
   static userland binaries), `BoundaryKind.Import` against
   `/usr/lib/libSystem.B.dylib`, 16 KiB page (`16384`), `va_bits: 47`,
-  256 MiB virtual `data_stack` reservation, TLS register `tpidrro_el0`,
+  256 MiB virtual `data_stack` reservation per checked data stack, TLS register `tpidrro_el0`,
   wake `[Kqueue]`, `ThreadModel.Pthread`, baseline CPU features
   `[neon, crc32, aes, sha2, atomics]`, Darwin `SIGNALS` (`SIGCHLD=20`),
   Darwin `MAP_*` flags, and Darwin `Errno` constants.
@@ -546,7 +550,7 @@ with a line. For each host:
 Everything not run is counted by its reason, none silently: a part's
 registers, pins, vectors or HAL; a capability a host does not have
 (cores, DMA, the program construct's engines, accelerated traits);
-growing arrays (task 73: data stacks in reserved address space); cycle
+cycle
 counts, times and stimuli of a script; the simulator's pins, UART, log
 and devices; an address that is no static; a static laid out otherwise
 with 8-byte `usize` and references; a case whose golden expects the
@@ -569,48 +573,154 @@ guards its own stacks. The x86-64 backend refuses the flag ("the x86-64
 backend has no root checks or guard pages yet",
 test/host/err_check_roots_x64.mt).
 
-### 13.1 Data stacks on a host
+### 13.1 Data stacks on a host: reserved address space (tasks 72, 73)
 
 A host's manifest has `CAPS.datastacks`, so growing arrays (docs/stacks.md)
-are placed, coloured and bounded as on a part. What differs:
+are placed, coloured and bounded as on a part: the stack assignment, the
+one-on-top rule, the counts and the proven stacks are docs/stacks.md's,
+unchanged. What differs is the backing (task 73): on an AArch64 host each
+data stack is a **reservation** of address space with a guard at its
+growing end, so that growth needs no compare at all: the bound is the
+guard.
 
-- **The region** is `[memory] data` (in B, KB or MB), else the manifest's
-  `data_stack` (256 MiB on both AArch64 hosts), at most `DS_HOST_REGION_MAX`
-  (1 GiB, `data = "1024 MB"`)
-  without its guards; split into the stacks' shares as docs/stacks.md §5
-  says (when every stack is proven, the sum of their needs).
-- **Guards**: the layout of docs/stacks.md §5's guards with G the host's
-  page size: each stack's end on a page and one page after it, which
-  `_start` makes `PROT_NONE`. A data stack grows up, so its guard is above
-  it (the main stack's, which grows down, is below it, §13.2). `mote size
-  --stacks` prints the guards' line.
-- **Tops** are `usize` offsets from the region's start (a part's are
-  `u16`: its region has at most 65 535 bytes, a host's more with its guard
-  pages); the IR's `@ds.topK` has that type (`ds_tty` in
+- **The reservation.** A checked stack (docs/stacks.md §4.3: an array on
+  it is unbounded) reserves `[memory] data` (in B, KB, MB or GB, at most
+  `DS_HOST_RESERVE_MAX`, 1024 GB, `data = "1024 GB"`), else the
+  manifest's `data_stack` (256 MiB on both AArch64 hosts), rounded up to
+  the host's page: **each** checked stack the whole of it, not a share of
+  one region. A proven stack reserves its need, and a pinned stack its
+  size (docs/stacks.md §11.1), as on a part. There is no per-stack
+  figure: a stack is numbered by the colouring, which moves as the program
+  changes, so a key naming stack 2 would silently name other arrays
+  tomorrow; an array that needs less says so with `max =` (its stack is
+  then proven and reserves its need), and a program that needs more
+  raises `[memory] data` for all its checked stacks. `mote size --stacks`
+  shows each stack's reservation.
+- **The guard** above each stack is `PROT_NONE`, G bytes: the host's page
+  (4 KiB on linux-aarch64, 16 KiB on macos-aarch64), or, when an element or
+  a header of an array of the program is larger, that rounded up to the
+  page, so that no element straddles a guard: every byte a push or a
+  declaration stores lies in its stack's reservation or in its guard.
+  The stacks and their guards are laid out end to end as docs/stacks.md §5
+  lays out guards (each stack's end against its guard, its guard on a
+  G-byte boundary); a data stack grows up, so its guard is above it (the
+  main stack's, which grows down, is below it, §13.2).
+- **No compare.** No push and no declaration compares the top with a
+  limit (`ds_checked` is false on an AArch64 host; `mote size --checks`
+  lists no data-stack check): the first store past a reservation is a
+  store into its guard, which faults. A push compares the length only for
+  elements of no bytes, which never move the top (with 2³² − 1), and when
+  the stack's reservation holds more elements than the view's N (below:
+  `[memory] data` above 1 GiB with elements of fewer than 4 bytes), with N.
+- **Tops** are `usize` offsets from the base of the reservations' mapping
+  (a part's are `u16`: its region has at most 65 535 bytes, a host's
+  more); the IR's `@ds.topK` has that type (`ds_tty` in
   `src/ir_lower.c`). The array's length is a `u32`: the view is `[T; ..N]`,
-  N the most elements of T the region holds and at least 65 536
-  (`gview_host_len`), so its length is four bytes (a capped array's length
-  is four bytes above 65 535 elements, docs/stacks.md §7) and its size fits
-  a `u32`. A push needs no length compare (the top's check bounds the
-  length), but for elements of no bytes, which compare it with 2³² − 1.
-  Task 71's ports hold up to 128 M elements on one stack
-  (bench/goose/sum.mt); the length was a `u16` until then, and a push past
-  65 535 trapped.
-- **The backing**: the region is no static of the image. `_start` maps it
-  (`mmap` of the region rounded up to a page; a failure is the trap
-  `stack`), keeps its base and size in `__mote_ds`, and makes each stack's
-  guard `PROT_NONE`, in every build; the IR's `global @ds.region` reads the
-  base from `__mote_ds`. So `mote run --statics` shows no region. The
-  x86-64 backend keeps the region a `.bss` static and maps no guard.
+  N the most elements of T 1 GiB (`DS_HOST_REGION_MAX`) holds and at least
+  65 536 (`gview_host_len`), so its length is four bytes (a capped array's
+  length is four bytes above 65 535 elements, docs/stacks.md §7) and its
+  size fits a `u32`. Task 71's ports hold up to 128 M elements on one
+  stack (bench/goose/sum.mt); the length was a `u16` until then, and a
+  push past 65 535 trapped.
+- **The mapping.** The reservations are no static of the image. `_start`
+  maps all of them, with their guards, in one `mmap` (`PROT_READ |
+  PROT_WRITE`, `MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE`), so a page is
+  committed when it is first touched and an untouched reservation costs no
+  memory and no commit charge (Linux does not count a `MAP_NORESERVE`
+  mapping against its overcommit limit; macOS commits anonymous memory as
+  it is touched anyway), keeps its base and size in `__mote_ds`, and makes
+  each guard `PROT_NONE`; a failed `mmap` is the trap `stack`. One mapping,
+  not one per stack: the address space each stack gets is the same, and
+  the tops stay offsets from one base, so the lowering, `--check-roots`'
+  `__mote_root_where` (§13.3) and a pinned pool's instances need nothing
+  new; the IR's `global @ds.region` reads the base from `__mote_ds`. So
+  `mote run --statics` shows no region.
+- **A guard hit** is task 72's trap report (§13.2), in **every** build of
+  a program with data stacks, not only a `--check-roots` one: `_start`
+  installs `__mote_sigsegv` on its alternate signal stack whenever it maps
+  data stacks (without it, growth past a reservation would end the process
+  by a bare SIGSEGV or SIGBUS, which names nothing):
 
-Task 73 changes only the backing: a mapping of the reservation per stack,
-its guard the bound, no compares.
+      mote: trap: stack: data stack 0 ran into its guard page
+
+  then the statics (`--statics`) and exit 128 + 9.
+- **The address space.** The reservations and their guards together must
+  fit in half the host's user address space, 2^(`va_bits` − 1) bytes,
+  `va_bits` the manifest's `HOST.va_bits`: 39 on linux-aarch64 (the
+  smallest AArch64 Linux kernel configuration in wide use, 4 KiB pages
+  and three levels of tables: 512 GiB a process; a kernel with more takes
+  the image as it is) and 47 on macos-aarch64. The other half is left to
+  the image, its libraries, main's stack and the program's own mappings.
+  Past it, an error at `[memory] data` (or at the first growing array):
+
+      error: the data stacks reserve 322122551296 bytes of address space with their guards, more than half of linux-aarch64's (2^39 bytes, HOST.va_bits 39): lower [memory] data
+
+  (`test/host/reserve/va/`: `data = "300 GB"` refused on linux-aarch64,
+  taken on macos-aarch64).
+- **x86-64** keeps task 72's region: a `.bss` static of `[memory] data`
+  (at most `DS_HOST_REGION_MAX`, 1 GiB, an error naming the backend past
+  it) or the manifest's `data_stack`, split into the stacks' shares as
+  docs/stacks.md §5 says, each push onto a checked stack comparing the
+  top with its share's end, and no guard: its startup maps nothing yet
+  (task 69 makes its runtime), and a reservation without a guard would
+  be a region without a bound (`test/host/reserve/x64/err_region.mt`:
+  `data = "2 GB"` refused there).
+
+**`mote size --stacks`** on an AArch64 host (docs/stacks.md §6) prints the
+reservations, the guards and the address space they take, and the
+**high-water marks measured** by the last `mote test --host` run of the
+same root:
+
+```
+data     1048576 bytes reserved for each checked stack ([memory] data), 1 stack: 0 proven (0 bytes), 1 checked (1048576 bytes); 1064960 bytes of address space with the guards, at most 2^46 (half of macos-aarch64's)
+checked  stack 0  at +0     1048576 bytes reserved, its guard the bound (no compare)
+  bytes        fill           [u8; >..]      elem 1   unbounded             hwm.mt:10:9
+guards   16384 bytes: a guard of 16384 bytes above each stack, the stack's end on a 16384-byte boundary (the host's pages, mapped PROT_NONE)
+measured stack 0  212992 of its 1048576 bytes resident at most, the last mote test --host macos-aarch64 of hwm.mt (.mote/stacks/last.txt)
+```
+
+(test/host/reserve/hwm: a test pushes 200 KB after the 4-byte length, 13
+pages of 16 KiB; 51 of 4 KiB on linux-aarch64.)
+
+A **test image** (`HOST_OPT_TEST`, docs/tools.md §2.8) with data stacks
+writes, when main returns, `mote: stacks HHHHHHHHHHHHHHHH …`: for each
+stack, in hex, the bytes of its pages that are resident (`__mote_stacks`
+in `src/a64_rt.c`: `mincore` over the pages from the one holding the
+stack's base to its guard, 4096 pages at a time — the system call on
+Linux, libSystem's on macOS). A stack's pages are touched upward from its
+base and committed on first touch, so that count is the stack's
+high-water mark, to the page (a page the kernel swapped out is not
+counted; on Linux a transparent huge page counts its 2 MiB). `mote test
+--host H` keeps, per stack, the most over the root's tests that wrote the
+line, and writes it to **`.mote/stacks/last.txt`** in the project's
+directory (that of mote.toml, else the current directory, as
+`.mote/bench/last.txt`, docs/tools.md §2.9): one line per stack, `ROOT
+HOST K RESERVED RESIDENT`, tab-separated, ROOT as mote test names the root
+(its directory, or the first file given); a run replaces the lines of its
+root and host and keeps the others. `mote size --stacks --host H FILE`
+prints the lines of host H whose ROOT is FILE as it is given (a leading
+`./` aside), or, with none, `measured no mote test --host H run of FILE
+is recorded (.mote/stacks/last.txt)`; a FILE with `#[test]` functions and
+no `fn main` is sized as mote test builds it, with its harness (docs/
+tools.md §2.2), so its layout is the test image's.
+
+That the reservation costs only what is used is measured by
+`test/host/reserve/run.sh` (§13.4): a stack grown to 100 MiB (13 107 200
+pushes of a u64 onto a stack reserving the default 256 MiB), then the
+process's resident set, `VmRSS` of `/proc/self/status` on linux-aarch64
+and `ru_maxrss` of `getrusage` on macos-aarch64, must lie within 100 MiB
+and 100 MiB + 4 MiB, with `VmSize` above the 256 MiB reservation. Measured
+on 2026-11-25 (Apple silicon; linux-aarch64 in a podman machine, kernel
+7.2, busybox): linux-aarch64 `VmRSS` 104 878 080 bytes (100 MiB and 20 KiB:
+the image and its stacks), `VmSize` 268 673 024 (the reservation and
+236 KiB); macos-aarch64 `ru_maxrss` 106 332 160 (100 MiB and 1.4 MiB, dyld
+and libSystem's pages with it).
 
 ### 13.2 Guard pages and main's stack
 
-A `--check-roots` image installs a SIGSEGV and SIGBUS handler
-(`__mote_sigsegv`, `SA_SIGINFO | SA_ONSTACK`) on a 64 KB alternate signal
-stack. A fault whose address (`si_addr`) is in a guard page is a trap of
+A `--check-roots` image, and every image with data stacks (§13.1),
+installs a SIGSEGV and SIGBUS handler (`__mote_sigsegv`, `SA_SIGINFO |
+SA_ONSTACK`) on a 64 KB alternate signal stack. A fault whose address (`si_addr`) is in a guard page is a trap of
 reason `stack`, its line naming the stack, then the statics (`--statics`)
 and exit 128 + 9:
 
@@ -645,7 +755,7 @@ above the guard (the mapping's rounding to a page is above the top), so a
 C function that uses more than its bound runs into the guard. `mote size`
 prints both lines of a `--check-roots` image:
 
-    data stacks: a region of 8192 bytes mapped at the start, a guard of 4096 bytes above each of its 1 stack
+    data stacks: 8192 bytes of address space reserved at the start (MAP_NORESERVE), a guard of 4096 bytes above each of its 1 stack
     main stack: 336 bytes (the frames and C calls' bound 80 and 256 more), a guard of 65536 bytes below
 
 Without `--check-roots`, main runs on the stack the OS gave, behind the
@@ -718,13 +828,31 @@ program it refuses can be built to show the check trapping. `mote ir
   declared with `#[stack_bound(64)]`; `overrun.mt`, libSystem's `memset`
   told to clear a megabyte from a growing array's first element, into its
   data stack's guard (the last two on macos-aarch64 only: a Linux image
-  links no C; without `--check-roots` the guard ends it by SIGBUS). The
+  links no C; without `--check-roots` the guard's trap is the same, §13.1). The
   cases are golden `mote check` cases too.
 - `test/host/roots_size.mt`: `mote size --check-roots`'s two lines;
   `test/host/err_check_roots_x64.mt`: the x86-64 refusal;
   `test/ir/host_roots.mt`: the intrinsic.
 - `CHECK_ROOTS=1 test/host_corpus.sh` (§12): the corpus silent under the
   checks.
+- `test/stacks/host.sh` (`./test/run.sh`'s `stacks:host`, task 73): every
+  program of test/stacks (docs/stacks.md §9, the Phase 2 stack suite) built
+  for each AArch64 host that runs here and run, plain and with
+  `--check-roots`: each checks itself with `assert`, so it passes when it
+  exits 0.
+- `test/host/reserve/run.sh` (`host:reserve`, task 73), on each host that
+  runs here: `grow.mt`, a stack grown to 100 MiB, its resident set read by
+  the program (§13.1: `VmRSS` and `VmSize` of `/proc/self/status`, which
+  the container's shell opens for it as fd 3, on linux-aarch64; `ru_maxrss`
+  on macos-aarch64) and checked within 100 MiB and 100 MiB + 4 MiB, the
+  numbers measured printed; `over/over.mt`, growth past a reservation of
+  1 MB, against `over.HOST.expected` (the trap naming data stack 0);
+  `hwm/`, `mote test --host` of a root whose test grows a stack to 200 KB
+  and then `mote size --stacks` of it, the measured line against
+  `hwm.HOST.expected`, in a copy under `$TMPDIR` so that `.mote/stacks/`
+  lands there. `test/host/reserve/va/` holds the address-space error
+  (`err_va.mt`, linux-aarch64) and the same reservation taken on
+  macos-aarch64 (`ok_va.mt`), golden cases of the suite.
 
 ## 14. The executor and std.os on a host (task 81)
 
@@ -777,7 +905,9 @@ committed as bench/goose/results.md with the machine named".
   algorithm, input (Goose's xorshift64) and checksum lines, its size on
   a `// BENCH_N` line at Goose's large size, its header naming every
   difference of representation. `bench/goose/mote.toml` names
-  macos-aarch64, `opt = "speed"` and the 1024 MB region.
+  macos-aarch64, `opt = "speed"` and `[memory] data = "1024 MB"`, each
+  checked data stack's reservation (§13.1; the region the stacks shared
+  until task 73).
 - **Goose's lines** at the small and large sizes, from its own build, are
   `bench/goose/expected/NAME.small` and `NAME.large`.
 - **`bench/goose/run.sh MOTE ROOT`** (./test/run.sh's `goose`) builds every

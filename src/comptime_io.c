@@ -717,17 +717,18 @@ static void toml_flash_key(struct toml *t, struct ct_project *pr)
 
 /* A size ("4 KB", "512 B", "1.5 KB"; KB is 1024 bytes) in bytes, 1 to
  * 65535; 0 when v is not one. */
-static uint32_t mem_size_max(const char *v, uint64_t max);
+static uint64_t mem_size_max(const char *v, uint64_t max);
 
 /* A size of at most 65535 bytes ("N B", "N KB"): a pinned stack's. */
 static uint32_t mem_size(const char *v)
 {
-	return mem_size_max(v, 65535);
+	return (uint32_t)mem_size_max(v, 65535);
 }
 
-/* A size in B, KB or MB (KiB, MiB; 1024 each), a decimal point allowed,
- * from 1 byte to max, or 0. */
-static uint32_t mem_size_max(const char *v, uint64_t max)
+/* A size in B, KB, MB or GB (KiB, MiB, GiB; 1024 each; MB only when max
+ * is above 65535, GB above 1 GiB), a decimal point allowed, from 1 byte to
+ * max, or 0. */
+static uint64_t mem_size_max(const char *v, uint64_t max)
 {
 	const char *q = v;
 	uint64_t whole = 0, frac = 0, fdiv = 1;
@@ -744,11 +745,12 @@ static uint32_t mem_size_max(const char *v, uint64_t max)
 	while (*q == ' ')
 		q++;
 	uint64_t unit = !strcmp(q, "B") ? 1 : !strcmp(q, "KB") || !strcmp(q, "KiB") ? 1024 :
-		max > 65535 && (!strcmp(q, "MB") || !strcmp(q, "MiB")) ? 1024 * 1024 : 0;
+		max > 65535 && (!strcmp(q, "MB") || !strcmp(q, "MiB")) ? 1024 * 1024 :
+		max > (1u << 30) && (!strcmp(q, "GB") || !strcmp(q, "GiB")) ? 1024u * 1024 * 1024 : 0;
 	uint64_t bytes = whole * unit + frac * unit / fdiv;
 	if (!digits || !unit || (frac * unit) % fdiv || bytes == 0 || bytes > max)
 		return 0;
-	return (uint32_t)bytes;
+	return bytes;
 }
 
 /* [memory] stacks = { clients = "4 KB", … }: the named stacks (docs/
@@ -958,11 +960,11 @@ static void toml_memory_key(struct toml *t, struct ct_project *pr)
 	}
 	char v[64];
 	uint32_t va = t->i;
-	static const char what[] = "a size in B, KB or MB, at most 65535 bytes on a part and 1024 MB "
-		"on a host, as in data = \"4 KB\"";
+	static const char what[] = "a size in B, KB, MB or GB, at most 65535 bytes on a part and "
+		"1024 GB on a host, as in data = \"4 KB\"";
 	if (toml_str_value(t, v, sizeof v, "memory", "data", what) != 0)
 		return;
-	uint32_t bytes = mem_size_max(v, DS_HOST_REGION_MAX);
+	uint64_t bytes = mem_size_max(v, DS_HOST_RESERVE_MAX);
 	if (!bytes) {
 		error_at(tspan(t, va, t->i), "[memory] data must be %s, not \"%s\"", what, v);
 		t->errors++;

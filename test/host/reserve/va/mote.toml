@@ -1,0 +1,8 @@
+# test/host/reserve/va (docs/host.md §13.1): 300 GB of address space for
+# each checked data stack, more than half of a 39-bit AArch64 Linux
+# process (256 GiB) and well within half of macOS's 47 bits.
+[project]
+name = "va"
+
+[memory]
+data = "300 GB"

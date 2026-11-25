@@ -1,0 +1,6 @@
+--- stderr
+mote.toml:8:8: error: the data stacks reserve 322122551296 bytes of address space with their guards, more than half of linux-aarch64's (2^39 bytes, HOST.va_bits 39): lower [memory] data
+   8 | data = "300 GB"
+     |        ^~~~~~~~
+1 error generated.
+--- exit 1

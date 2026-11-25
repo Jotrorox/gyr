@@ -312,6 +312,13 @@ if [ $# -eq 0 ]; then
 	# a reference kept across a pop, one past its array's scope, a recursion
 	# with no end and a C call with a lying #[stack_bound], against goldens.
 	run host:roots sh "$root/test/host/roots/run.sh" "$OUT/mote" "$root"
+	# Data stacks in reserved address space (docs/host.md §13.1, task 73): a
+	# stack grown to 100 MiB resident as that and no more, growth past a
+	# reservation trapped naming the stack, mote test's high-water mark in mote
+	# size --stacks; and every program of test/stacks natively, plain and
+	# under --check-roots.
+	run host:reserve sh "$root/test/host/reserve/run.sh" "$OUT/mote" "$root"
+	run stacks:host sh "$root/test/stacks/host.sh" "$OUT/mote" "$root"
 	# mote run --watch (docs/host.md §10.2): an edited copy built and run again.
 	run host:watch sh "$root/test/host/watch.sh" "$OUT/mote" "$root"
 	# std.os and the host's executor (docs/os.md §8, docs/exec.md §16): a TCP

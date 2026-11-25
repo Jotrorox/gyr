@@ -1,6 +1,6 @@
 --- stderr
-mote.toml:9:8: error: [memory] data must be a size in B, KB or MB, at most 65535 bytes on a part and 1024 MB on a host, as in data = "4 KB", not "2048 MB"
-   9 | data = "2048 MB"
+mote.toml:9:8: error: [memory] data must be a size in B, KB, MB or GB, at most 65535 bytes on a part and 1024 GB on a host, as in data = "4 KB", not "2048 GB"
+   9 | data = "2048 GB"
      |        ^~~~~~~~~
 mote.toml:10:22: error: the stack 'clients' must have a size in B or KB, at most 65535 bytes, not "96 KB"
   10 | stacks = { clients = "96 KB", "x" }

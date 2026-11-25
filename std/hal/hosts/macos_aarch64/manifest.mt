@@ -1,0 +1,102 @@
+// macOS AArch64 (Apple Silicon) host manifest.
+// Darwin AAPCS64 reserves x18 as the platform register, uses 16 KB virtual
+// memory pages, requires dynamic Mach-O binaries linked against
+// /usr/lib/libSystem.B.dylib (direct kernel syscalls are not an ABI), and
+// wakes asynchronous I/O through kqueue.
+
+use hal.host.{AbiKind, BoundaryKind, CpuFeatures, Errno, Host, HostArch, HostCaps, HostOs, ImageKind, LinkMode, MapFlags, SignalVec, ThreadModel, WakeKind}
+
+pub const HOST: Host = Host {
+    name: "macos-aarch64",
+    arch: HostArch.AArch64,
+    os: HostOs.MacOS,
+    abi: AbiKind.Aapcs64Darwin,
+    image: ImageKind.MachO64,
+    link_modes: [LinkMode.Dynamic],
+    boundary: BoundaryKind.Import,
+    boundary_lib: "/usr/lib/libSystem.B.dylib",
+    page_size: 16384,
+    va_bits: 47,
+    data_stack: 256 * 1024 * 1024,
+    reserved_reg: "x18",
+    tls_reg: "tpidrro_el0",
+    wake: [WakeKind.Kqueue],
+    thread_model: ThreadModel.Pthread,
+    cpu: CpuFeatures {
+        neon: true,
+        crc32: true,
+        aes: true,
+        sha2: true,
+        atomics: true,
+        sve: false,
+        sse42: false,
+        avx2: false,
+        avx512: false,
+    },
+}
+
+pub const CAPS: HostCaps = HostCaps {
+    fpu32: true,
+    fpu64: true,
+    simd: true,
+    mmu: true,
+    os: true,
+    threads: true,
+    datastacks: true,
+    net: true,
+    fs: true,
+    gpu: true,
+}
+
+// Darwin signal numbers (sys/signal.h).
+pub const SIGINT: u8 = 2
+pub const SIGSEGV: u8 = 11
+pub const SIGPIPE: u8 = 13
+pub const SIGALRM: u8 = 14
+pub const SIGTERM: u8 = 15
+pub const SIGCHLD: u8 = 20
+pub const SIGPROF: u8 = 27
+
+pub const SIGNALS: [SignalVec; 7] = [
+    SignalVec { name: "SIGINT", num: SIGINT, catchable: true },
+    SignalVec { name: "SIGSEGV", num: SIGSEGV, catchable: true },
+    SignalVec { name: "SIGPIPE", num: SIGPIPE, catchable: true },
+    SignalVec { name: "SIGALRM", num: SIGALRM, catchable: true },
+    SignalVec { name: "SIGTERM", num: SIGTERM, catchable: true },
+    SignalVec { name: "SIGCHLD", num: SIGCHLD, catchable: true },
+    SignalVec { name: "SIGPROF", num: SIGPROF, catchable: true },
+]
+
+// Darwin mmap flags (sys/mman.h).
+pub const MAP_SHARED: MapFlags = MapFlags { bits: 0x0001 }
+pub const MAP_PRIVATE: MapFlags = MapFlags { bits: 0x0002 }
+pub const MAP_FIXED: MapFlags = MapFlags { bits: 0x0010 }
+pub const MAP_ANON: MapFlags = MapFlags { bits: 0x1000 }
+
+// Common Darwin errno values (sys/errno.h).
+pub const EPERM: Errno = Errno { code: 1 }
+pub const ENOENT: Errno = Errno { code: 2 }
+pub const ESRCH: Errno = Errno { code: 3 }
+pub const EINTR: Errno = Errno { code: 4 }
+pub const EIO: Errno = Errno { code: 5 }
+pub const EBADF: Errno = Errno { code: 9 }
+pub const ECHILD: Errno = Errno { code: 10 }
+pub const ENOMEM: Errno = Errno { code: 12 }
+pub const EACCES: Errno = Errno { code: 13 }
+pub const EFAULT: Errno = Errno { code: 14 }
+pub const EBUSY: Errno = Errno { code: 16 }
+pub const EEXIST: Errno = Errno { code: 17 }
+pub const ENOTDIR: Errno = Errno { code: 20 }
+pub const EISDIR: Errno = Errno { code: 21 }
+pub const EINVAL: Errno = Errno { code: 22 }
+pub const EMFILE: Errno = Errno { code: 24 }
+pub const ENOSPC: Errno = Errno { code: 28 }
+pub const ESPIPE: Errno = Errno { code: 29 }
+pub const EPIPE: Errno = Errno { code: 32 }
+pub const ERANGE: Errno = Errno { code: 34 }
+pub const EAGAIN: Errno = Errno { code: 35 }
+pub const EADDRINUSE: Errno = Errno { code: 48 }
+pub const ECONNRESET: Errno = Errno { code: 54 }
+pub const ETIMEDOUT: Errno = Errno { code: 60 }
+pub const ECONNREFUSED: Errno = Errno { code: 61 }
+pub const ENOSYS: Errno = Errno { code: 78 }

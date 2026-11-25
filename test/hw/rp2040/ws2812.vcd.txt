@@ -2,9 +2,9 @@
 # std/drivers/ws2812/examples/two_cores.mt built for the rp2040 as a UF2 file, booted from it and run for 70 ms from its start;
 # GPIO16 of its VCD summarised by test/drivers/ws2812/vcd.awk (test/drivers/ws2812/run.sh; UPDATE=1 rewrites it)
 frames    4 of 16 pixels, each the rainbow at hue 3k (GRB)
-highs 0   368 ns x192 376 ns x832
-highs 1   872 ns x352 880 ns x160
+highs 0   368 ns x64 376 ns x960
+highs 1   872 ns x288 880 ns x224
 bits      1248..1256 ns rise to rise within a frame
 lows      368..880 ns within a frame
-latch     15536.8 us between frames at least
+latch     15536.3 us between frames at least
 datasheet every high and low within the WS2812B's windows: T0H 250..550, T1H 650..950, T0L 700..1000, T1L 300..600 ns, a latch of 50 us or more

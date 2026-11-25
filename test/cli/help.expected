@@ -5,7 +5,8 @@ project and build:
   build    compile to an Intel HEX image (docs/avr.md)
   check    type-check without generating code
   run      build and run the host target
-  test     run #[test] functions in the simulator (docs/tools.md)
+  test     run #[test] functions in the simulator, or natively with --host
+           (docs/tools.md)
   fmt      format source files in place (--check: only say which)
   doc      generate documentation
 
@@ -14,7 +15,9 @@ analysis:
            --stacks, --mpu, --driver NAME: a driver's bytes against its [size] budget)
   stack    worst-case call-stack depth per entry point and the path to it
   timing   cycle estimate of every function, or of one (mote timing FN FILE)
-  bench    run #[bench] functions with the cycle counter
+  bench    run #[bench] functions on a host's cycle counter: the median and
+           spread of each over [bench] runs (--runs N, --diff, --json;
+           docs/tools.md §2.9)
   prof     sample a running host program
 
 hardware and images:
@@ -47,7 +50,16 @@ compiler internals:
 
 options:
   --target NAME   target device (e.g. attiny85)
-  --host NAME     target host (e.g. linux-x86_64)
+  --host NAME     target host (e.g. linux-aarch64, macos-aarch64)
+                  (test: --until is each test's wall-clock limit, default 10s;
+                  bench: each run's, default 60s)
+  --runs N        bench: the runs of each bench (default: [bench] runs, else 5)
+  --diff          bench: each median against the last run's
+  --json          bench: the results as one JSON object
+  --statics       run: print the statics' bytes when main returns or a trap
+                  ends the program (docs/host.md §10)
+  --watch         run: build and run again whenever a file of the program
+                  changes (docs/host.md §10.2)
   --exec E        the executor of async fn main: full or micro (default: [std]
                   exec of mote.toml, else the part's); N=full or N=micro:
                   the executor of core N's block (default: [core.N] exec,

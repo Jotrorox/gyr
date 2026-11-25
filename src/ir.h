@@ -151,7 +151,9 @@ enum ir_trap {
 	X(TOP, "top") X(MASK_TO, "mask_to") X(UNMASK_TO, "unmask_to")      \
 	X(SEV, "sev") X(WFE, "wfe") X(FENCE, "fence")                  \
 	X(ROM_U16, "rom_u16") X(ROM_CALL, "rom_call")                  \
-	X(CORE_LOAD, "core_load")
+	X(CORE_LOAD, "core_load")                                      \
+	X(SYSCALL, "syscall") X(IMPORT, "import")                      \
+	X(ROOT_CHECK, "root_check") X(EXIT, "exit")
 
 enum ir_intrinsic {
 #define X(name, s) IRI_##name,

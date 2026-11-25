@@ -1,0 +1,401 @@
+#ifndef MOTE_A64_IMPL_H
+#define MOTE_A64_IMPL_H
+
+/* Internal definitions shared by the AArch64 backend modules:
+ *   a64.c, a64_ra.c, a64_sel.c, a64_rt.c, a64_out.c */
+
+#include "a64.h"
+#include "a64_enc.h"
+
+#include <stdint.h>
+
+/* Reserved scratch registers (never allocated by linear-scan RA).
+ * On Darwin (HOST_ABI_AAPCS64_DARWIN), x18 is also never allocated. */
+#define A64_SCR0  A64_X16
+#define A64_SCR1  A64_X17
+#define A64_SCR2  A64_X15
+#define A64_FSCR0 A64_V30
+#define A64_FSCR1 A64_V31
+
+/* Maximum virtual registers handled in one function. */
+#define A64_MAX_SPILL_ALIGN 16u
+
+/* Linux AArch64 syscall numbers (asm-generic/unistd.h). */
+#define A64_LINUX_SYS_WRITE        64u
+#define A64_LINUX_SYS_EXIT         93u
+#define A64_LINUX_SYS_EXIT_GROUP   94u
+#define A64_LINUX_SYS_SIGALTSTACK  132u
+#define A64_LINUX_SYS_RT_SIGACTION 134u
+#define A64_LINUX_SYS_MMAP         222u
+#define A64_LINUX_SYS_MPROTECT     226u
+
+/* A trap exits with 128 + its reason (enum ir_trap), as the x86-64
+ * backend's does (docs/x64.md); a failed root check exits with
+ * 128 + IRT_BOUNDS, a guard-page hit with 128 + IRT_STACK. */
+#define A64_TRAP_EXIT_BASE         128u
+
+/* --check-roots' main stack (docs/host.md §13.2): its own mapping, sized
+ * from the frames and the C calls' bounds plus A64_STACK_MARGIN, or
+ * A64_STACK_DEFAULT when that is unbounded (recursion, a call through a
+ * function value), with A64_STACK_GUARD bytes of PROT_NONE below it (at
+ * least a page). The runtime's own boundary calls (write, _exit, mmap,
+ * mprotect, sigaction: system-call stubs) count A64_RT_IMPORT_STACK. */
+#define A64_STACK_DEFAULT          (8u << 20)
+#define A64_STACK_MARGIN           256u
+#define A64_STACK_GUARD            (64u << 10)
+#define A64_RT_IMPORT_STACK        1024u
+
+/* Size of the alternate signal stack the SIGSEGV/SIGBUS handler runs on in
+ * --check-roots builds (above both Linux's SIGSTKSZ and Darwin's
+ * MINSIGSTKSZ). */
+#define A64_ALTSTACK_SIZE          65536u
+
+/* Value register class. */
+enum a64_rclass {
+	A64C_NONE = 0,
+	A64C_GPR  = 1, /* single 64-bit GPR (integers, bool, ptr, thin ref) */
+	A64C_PAIR = 2, /* 2 GPRs: r[0]=ptr, r[1]=len (fat slice &[T] or Str) */
+	A64C_F32  = 3, /* scalar single-precision float (sN) */
+	A64C_F64  = 4, /* scalar double-precision float (dN) */
+};
+
+/* Register allocator assignment for one IR virtual register. */
+enum a64_loc_kind {
+	A64L_NONE  = 0,
+	A64L_REG   = 1,
+	A64L_STACK = 2,
+};
+
+struct a64_loc {
+	uint8_t kind;  /* enum a64_loc_kind */
+	uint8_t cls;   /* enum a64_rclass */
+	uint8_t r[2];  /* physical GPR or V reg(s) when kind == A64L_REG */
+	uint32_t off;  /* byte offset from spill_base when kind == A64L_STACK */
+};
+
+struct a64_ra {
+	struct a64_loc *loc;   /* length f->nregs */
+	uint32_t *pos;         /* length f->nblocks: linear insn index of block start */
+	uint32_t saved_gprs;   /* bitmask of callee-saved GPRs x19..x28 used */
+	uint32_t saved_fprs;   /* bitmask of callee-saved FPRs v8..v15 used */
+	uint32_t spill_bytes;  /* total bytes of spill slots (16-byte aligned) */
+	int has_call;          /* 1 if function executes any call/trap/helper */
+};
+
+/* Calling convention layout for one IR function (AAPCS64 / Darwin). */
+struct a64_abi {
+	uint32_t np;
+	uint8_t cls[IR_MAX_ARGS + 1];
+	uint8_t byval[IR_MAX_ARGS + 1];
+	uint8_t byref[IR_MAX_ARGS + 1];  /* byval aggregate > 16B: ptr passed */
+	uint8_t nwords[IR_MAX_ARGS + 1]; /* 1 or 2 GPRs, or 1 FPR */
+	int8_t reg[IR_MAX_ARGS + 1];     /* first arg reg 0..7, or -1 if stack */
+	uint32_t size[IR_MAX_ARGS + 1];  /* byte size of byval aggregate */
+	uint32_t stk_off[IR_MAX_ARGS + 1];
+	uint32_t stack_args;             /* outgoing stack arg bytes */
+	uint8_t ret_cls;                 /* enum a64_rclass */
+	uint8_t ret_agg;                 /* 1 if sret <= 16B returned in x0(,x1) */
+	uint8_t ret_x8;                  /* 1 if sret > 16B passed in x8 */
+	uint32_t ret_size;               /* byte size of sret aggregate */
+};
+
+/* Runtime helper indices (emitted on demand). */
+enum a64_helper {
+	A64H_TRAP       = 0,
+	A64H_MEMCPY     = 1,
+	A64H_MEMSET     = 2,
+	A64H_MEMCMP     = 3,
+	A64H_ROOT_CHECK = 4,  /* __mote_root_check (docs/host.md §13.3) */
+	A64H_SIGSEGV    = 5,
+	A64H_STATICS    = 6,
+	A64H_ROOT_WHERE = 7,  /* __mote_root_where: what an address is */
+	A64H_EXIT       = 8,  /* __mote_exit: the process ends (docs/host.md §9.1) */
+	A64H_BENCH      = 9,  /* __mote_bench: a bench image's line (docs/tools.md §2.9) */
+	A64H__COUNT     = 10,
+};
+
+/* Symbol kinds resolved during two-pass linking. */
+enum a64_sym_kind {
+	A64SYM_FUNC   = 0, /* idx into ctx->fns[] */
+	A64SYM_STATIC = 1, /* idx into ctx->statics[] */
+	A64SYM_RODATA = 2, /* byte offset into ctx->extra_ro */
+	A64SYM_BSS    = 3, /* byte offset into ctx->extra_bss */
+	A64SYM_GOT    = 4, /* idx into ctx->imports[] */
+	A64SYM_MARK   = 5, /* enum a64_mark: an address the layout decides */
+};
+
+/* Addresses only the final layout knows (A64SYM_MARK). */
+enum a64_mark {
+	A64M_RW_START = 0, /* first byte of .data (or .bss when .data is empty) */
+	A64M_RW_END   = 1, /* one past the last byte of .bss */
+	A64M_TEXT     = 2, /* first byte of .text */
+};
+
+struct a64_sym {
+	uint8_t kind;
+	uint32_t idx;
+};
+
+/* Instruction fixup kinds inside an emitted function. */
+enum a64_fixup_kind {
+	A64FX_B26_LABEL    = 0,
+	A64FX_BCOND19_LABEL = 1,
+	A64FX_CBZ19_LABEL  = 2,
+	A64FX_CBNZ19_LABEL = 3,
+	A64FX_B26_SYM      = 4,
+	A64FX_BL26_SYM     = 5,
+	A64FX_ADRP_ADD     = 6,
+	A64FX_ADRP_LDR_GOT = 7,
+};
+
+struct a64_fixup {
+	uint8_t kind;
+	uint32_t word;    /* index in fn->words[] */
+	uint32_t target;  /* local label index OR symbol index */
+	int64_t addend;   /* byte addend for ADRP_ADD */
+	uint32_t aux;     /* cond / rd / ((sf<<5)|rt) */
+};
+
+struct a64_line_mark {
+	uint32_t word;
+	span sp;
+};
+
+/* A call of __mote_trap: the bl's word, the reason, the IR's place
+ * (the image's trap sites, which mote test names a trap by). */
+struct a64_trap_mark {
+	uint32_t word;
+	uint8_t reason;
+	span sp;
+};
+
+struct a64_fn {
+	const char *name;
+	struct ir_func *ir;
+	int is_start;
+	int is_helper;
+	int is_export;
+	int indirect;         /* calls through a function value (the stack bound) */
+	uint32_t text_off;    /* byte offset inside .text */
+	uint64_t vaddr;       /* final virtual address */
+	uint32_t stack_frame; /* total frame bytes */
+
+	uint32_t *words;
+	uint32_t nwords, capwords;
+
+	uint32_t *label_pos;  /* label -> word index */
+	uint32_t nlabels, caplabels;
+
+	struct a64_fixup *fixups;
+	uint32_t nfixups, capfixups;
+
+	struct a64_line_mark *lines;
+	uint32_t nlines, caplines;
+
+	struct a64_trap_mark *traps;
+	uint32_t ntraps, captraps;
+};
+
+struct a64_static {
+	struct ir_static *ir;
+	const char *name;
+	uint8_t sect;         /* enum host_section */
+	uint32_t align;
+	uint32_t size;
+	uint32_t off;         /* offset within its section */
+	uint64_t vaddr;       /* final virtual address */
+	uint8_t *init;        /* NULL for .bss */
+};
+
+struct a64_import {
+	const char *name;     /* Mach-O: with leading '_', Linux: raw C name */
+	const char *raw_name; /* unprefixed symbol name for lookup */
+	const char *lib;      /* optional library path */
+	uint32_t got_sym;     /* symbol index (A64SYM_GOT) */
+};
+
+/* Whole-image AArch64 build context. */
+struct a64_ctx {
+	arena *a;                 /* points to img->a */
+	struct a64_image *img;
+	struct ir_program *ir;
+	const struct host_manifest *hm;
+	unsigned flags;
+	int darwin;               /* 1 when hm->abi == HOST_ABI_AAPCS64_DARWIN */
+	int is_macos;             /* 1 when hm->os == HOST_OS_MACOS */
+	int is_dynamic;
+	int is_lib;
+	int check_roots;
+	int errors;
+
+	/* Functions (user + _start + on-demand helpers). */
+	struct a64_fn *fns;
+	uint32_t nfns, capfns;
+	uint32_t *fn_sym;         /* ir_func->mark -> sym idx */
+	uint32_t *fn_idx;         /* ir_func->mark -> fns[] idx, or UINT32_MAX */
+	struct a64_abi *abi;      /* ir_func->mark -> ABI */
+	uint32_t start_fn_idx;    /* index in fns[] of _start, or UINT32_MAX */
+	uint32_t main_sym;        /* sym idx of main function, or UINT32_MAX */
+
+	/* Runtime helpers (created lazily on first reference). */
+	uint32_t helper_sym[A64H__COUNT];
+	uint8_t helper_used[A64H__COUNT];
+
+	/* Statics. */
+	struct a64_static *statics;
+	uint32_t nstatics, capstatics;
+	uint32_t *static_sym;     /* static index -> sym idx */
+	uint32_t *static_of_id;   /* ir_static->id -> static index */
+	uint32_t nstatic_ids;
+
+	/* Symbols. */
+	struct a64_sym *syms;
+	uint32_t nsyms, capsyms;
+
+	/* Dynamic imports (GOT slots). */
+	struct a64_import *imports;
+	uint32_t nimports, capimports;
+	const char **needed;
+	uint32_t nneeded, capneeded;
+
+	/* Extra internal rodata (trap strings, root names) & bss (data stacks,
+	 * test_case/test_verdict, root guard region table). */
+	uint8_t *extra_ro;
+	uint32_t extra_ro_len, extra_ro_cap;
+	uint32_t extra_ro_base;   /* offset inside final .rodata */
+
+	uint32_t extra_bss_len;
+	uint32_t extra_bss_base;  /* offset inside final .bss */
+
+	/* Runtime BSS slots (UINT32_MAX if not allocated). */
+	uint32_t bss_ds_base_sym; /* [0] = base ptr, [8] = size of data stack */
+	uint32_t bss_test_case_sym;
+	const char *ident;               /* a Mach-O's signature identifier (NULL: "a.out") */
+	uint32_t args_sym;               /* hal.host.ARGS: _start stores argc, argv, envp (docs/host.md §10.1) */
+	uint32_t bss_test_verdict_sym;
+	uint32_t bss_stack_sym;      /* --check-roots' main stack: guard, lowest byte, top */
+	uint32_t bss_altstack_sym;   /* A64_ALTSTACK_SIZE bytes (--check-roots) */
+	uint32_t stack_need_sym;     /* rodata: the main stack's mapping and top, patched */
+
+	/* Runtime rodata (created lazily by a64_rt.c). */
+	uint32_t trap_tab_sym;    /* per-reason (offset, length) table + messages */
+	uint32_t test_msg_sym;    /* "mote: test trap " (test images) */
+	uint32_t bss_bench_sym;   /* the counter before main (bench images, docs/tools.md §2.9) */
+};
+
+/* Per-function codegen state. */
+struct a64_cg {
+	struct a64_ctx *C;
+	struct ir_func *f;
+	struct a64_fn *fn;
+	struct a64_ra ra;
+	const struct a64_abi *abi;
+
+	/* Frame layout (offsets from SP after prologue sub sp, sp, #frame):
+	 *   [0 .. outgoing)              outgoing stack args
+	 *   [calltmp_base ..)            caller temp copies for byval aggregates
+	 *   [res_slot ..)                local result slot for ret_agg (<=16B)
+	 *   [psave_base ..)              callee copy area for register byval args
+	 *   [slot_base ..)               IR slots (f->slots[])
+	 *   [spill_base ..)              RA spill slots
+	 *   [save_fpr_off ..)            saved d8..d15 pairs
+	 *   [save_gpr_off ..)            saved x19..x28 pairs
+	 *   [fp_off .. frame)            saved x29, x30 (16 bytes at top of frame) */
+	uint32_t outgoing;
+	uint32_t calltmp_base;
+	uint32_t res_slot;
+	uint32_t *psave;          /* per-param offset in frame */
+	uint32_t *slot_off;       /* per IR slot offset in frame */
+	uint32_t spill_base;
+	uint32_t save_fpr_off;
+	uint32_t save_gpr_off;
+	uint32_t fp_off;
+	uint32_t frame;           /* total 16-byte aligned stack frame */
+
+	uint32_t *blk_lbl;        /* IR block -> local label */
+	uint32_t epi_lbl;         /* epilogue label */
+	uint32_t *uses;           /* per-reg use count (for cmp+cbr fusion) */
+	uint32_t cur_block;
+	uint32_t pos;
+	int skip_next;
+	span sp;
+};
+
+/* ---- Type & scalar classification (a64.c) -------------------------------- */
+
+uint32_t a64_align_up(uint32_t v, uint32_t a);
+uint64_t a64_align_up64(uint64_t v, uint64_t a);
+int a64_is_float(const struct type *t);
+int a64_is_fat(const struct type *t);
+int a64_is_signed(const struct type *t);
+int a64_is_endian_be(const struct type *t);
+uint32_t a64_scalar_size(const struct type *t);
+enum a64_rclass a64_reg_class(const struct type *t);
+
+/* ---- Function, symbol, rodata, import & emission helpers (a64.c) --------- */
+
+uint32_t a64_add_sym(struct a64_ctx *C, uint8_t kind, uint32_t idx);
+struct a64_fn *a64_new_fn(struct a64_ctx *C, const char *name, struct ir_func *ir,
+			  uint32_t *out_fn_idx);
+uint32_t a64_add_rodata(struct a64_ctx *C, const void *bytes, uint32_t len, uint32_t align);
+uint32_t a64_add_bss(struct a64_ctx *C, uint32_t size, uint32_t align);
+uint32_t a64_add_import(struct a64_ctx *C, const char *raw_name, const char *lib);
+uint32_t a64_need_helper(struct a64_ctx *C, enum a64_helper h);
+
+uint32_t a64_label_new(struct a64_ctx *C, struct a64_fn *fn);
+void a64_label_place(struct a64_fn *fn, uint32_t lbl);
+void a64_emit(struct a64_ctx *C, struct a64_fn *fn, uint32_t word);
+void a64_mark_line(struct a64_ctx *C, struct a64_fn *fn, span sp);
+void a64_mark_trap(struct a64_ctx *C, struct a64_fn *fn, int reason, span sp);
+void a64_emit_b_lbl(struct a64_ctx *C, struct a64_fn *fn, uint32_t lbl);
+void a64_emit_bcond_lbl(struct a64_ctx *C, struct a64_fn *fn, int cond, uint32_t lbl);
+void a64_emit_cbz_lbl(struct a64_ctx *C, struct a64_fn *fn, int sf, int rt, uint32_t lbl);
+void a64_emit_cbnz_lbl(struct a64_ctx *C, struct a64_fn *fn, int sf, int rt, uint32_t lbl);
+void a64_emit_bl_sym(struct a64_ctx *C, struct a64_fn *fn, uint32_t sym);
+void a64_emit_b_sym(struct a64_ctx *C, struct a64_fn *fn, uint32_t sym);
+void a64_emit_adrp_add(struct a64_ctx *C, struct a64_fn *fn, int rd, uint32_t sym, int64_t addend);
+void a64_emit_adrp_ldr_got(struct a64_ctx *C, struct a64_fn *fn, int rd, uint32_t got_sym);
+
+/* Materialize any 64-bit / 32-bit immediate into rd (never uses x18). */
+void a64_emit_mov_imm(struct a64_ctx *C, struct a64_fn *fn, int sf, int rd, uint64_t val);
+/* rd = rn + imm (arbitrary signed 64-bit imm; tmp scratch if |imm| won't fit add/sub imm). */
+void a64_emit_add_imm(struct a64_ctx *C, struct a64_fn *fn, int rd, int rn, int64_t imm, int tmp);
+/* Load/store from [sp, #off] for GPR or FP/V, handling arbitrary offsets. */
+void a64_emit_sp_load_gpr(struct a64_ctx *C, struct a64_fn *fn, int sf, int rt, uint32_t off, int tmp);
+uint32_t a64_import_fixed(const struct a64_ctx *C, const char *name, uint32_t n);
+void a64_emit_sp_store_gpr(struct a64_ctx *C, struct a64_fn *fn, int sf, int rt, uint32_t off, int tmp);
+void a64_emit_sp_load_fp(struct a64_ctx *C, struct a64_fn *fn, int sz, int rt, uint32_t off, int tmp);
+void a64_emit_sp_store_fp(struct a64_ctx *C, struct a64_fn *fn, int sz, int rt, uint32_t off, int tmp);
+/* Call an imported C symbol (adds import automatically, loads via GOT + blr x16). */
+void a64_emit_call_import(struct a64_ctx *C, struct a64_fn *fn, const char *raw_name, const char *lib);
+
+/* ---- ABI & Register Allocation (a64.c, a64_ra.c) ------------------------- */
+
+void a64_compute_abi(const struct a64_ctx *C, const struct ir_func *f, struct a64_abi *a);
+void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi *abi,
+		struct a64_ra *out);
+
+/* ---- Instruction Selection (a64_sel.c) ----------------------------------- */
+
+void a64_gen_entry(struct a64_cg *g);
+void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i);
+
+/* ---- Runtime & Startup (a64_rt.c) ---------------------------------------- */
+
+void a64_emit_start(struct a64_ctx *C);
+void a64_emit_helpers(struct a64_ctx *C);
+/* After the helpers: the main stack's bound into _start's words
+ * (--check-roots, docs/host.md §13.2). */
+void a64_finish_stack(struct a64_ctx *C);
+/* The bound itself, 0 when unbounded. */
+uint64_t a64_stack_bound(struct a64_ctx *C);
+/* --check-roots (docs/host.md §13.3): the rodata descriptor
+ * __mote_root_check takes in x2: u32 lengths of the place's text
+ * ("FILE:LINE:COL") and of roots (0: none), then both texts. */
+uint32_t a64_root_desc(struct a64_ctx *C, span sp, const char *roots);
+
+/* ---- Two-pass Linker & Output (a64_out.c) -------------------------------- */
+
+int a64_link_and_emit(struct a64_ctx *C);
+
+#endif

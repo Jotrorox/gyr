@@ -1,26 +1,26 @@
-flash 1928 of 2097152 bytes, ram 1256 of 270328 bytes (+8 reserved), stack 88 bytes from 0x20041ff8
+flash 1916 of 2097152 bytes, ram 1256 of 270328 bytes (+8 reserved), stack 88 bytes from 0x20041ff8
    size  addr        function
-    420  0x1000012c  main
+    408  0x1000012c  main
     256  0x10000000  __boot2
-    156  0x10000418  hal.engines.cpu.kick<0>[flash]
-    148  0x100002d0  hal.devices.rp2040.clock_init
-     72  0x10000398  hal.engines.cpu.pop_u8_block<0, 0, 0>[flash]
-     64  0x100004c4  __trap
-     52  0x10000364  hal.gpio.output
-     44  0x10000534  __umull
-     36  0x100003e0  hal.gpio.banks_on
-     34  0x1000050c  __shl64
+    156  0x1000040c  hal.engines.cpu.kick<0>[flash]
+    148  0x100002c4  hal.devices.rp2040.clock_init
+     72  0x1000038c  hal.engines.cpu.pop_u8_block<0, 0, 0>[flash]
+     64  0x100004b8  __trap
+     52  0x10000358  hal.gpio.output
+     44  0x10000528  __umull
+     36  0x100003d4  hal.gpio.banks_on
+     34  0x10000500  __shl64
      28  0x10000110  __reset
-     20  0x10000404  hal.gpio.function
+     20  0x100003f8  hal.gpio.function
      16  0x10000100  (vectors)
-     16  0x100004b4  __ovf_umul32
-      4  0x1000052e  __trap_bounds
-      4  0x10000504  __trap_overflow
-      4  0x10000508  __trap_shift
-      2  0x10000532  __bad_interrupt
+     16  0x100004a8  __ovf_umul32
+      4  0x10000522  __trap_bounds
+      4  0x100004f8  __trap_overflow
+      4  0x100004fc  __trap_shift
+      2  0x10000526  __bad_interrupt
    size  addr        static
    1024  0x20000000  @hal.engines.cpu.CODE (ram .bss)
-    552  0x10000560  @sample4.image (flash)
+    552  0x10000554  @sample4.image (flash)
     232  0x20000400  @hal.engines.cpu.STATE (ram .bss)
   bytes  program
     236  sample4: cpu slot 0

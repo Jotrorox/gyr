@@ -66,6 +66,9 @@ rp2040) board="the Pico" id=RPI-RP2 ;;
 rp2350-riscv) board="the Pico 2 in RISC-V mode" id=RP2350 ;;
 *) echo "ws2812.sh: no part '$part' (rp2350, rp2350-riscv or rp2040)" >&2; exit 2 ;;
 esac
+# the log as an absolute path: the simulator runs in $tmp (task 71: a
+# relative -l, as docs/hw.md §14.4 gives it, failed after the 601 s run)
+case $log in "" | /*) ;; *) log=$PWD/$log ;; esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/hw-ws2812.XXXXXX") || exit 2
 boot=
 trap '[ -n "$boot" ] && kill "$boot" 2>/dev/null; rm -rf "$tmp"' EXIT

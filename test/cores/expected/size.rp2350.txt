@@ -1,26 +1,24 @@
-flash 1704 of 4194304 bytes, ram 60 of 532472 bytes (+8 reserved), stack 100 bytes from 0x20081ff8
-core 0   flash 584 bytes, ram 0 bytes, stack 100 bytes from 0x20081ff8
+flash 1644 of 4194304 bytes, ram 60 of 532480 bytes, stack 100 bytes from 0x20082000
+core 0   flash 576 bytes, ram 0 bytes, stack 100 bytes from 0x20082000
 core 1   flash 460 bytes, ram 0 bytes, stack 240 bytes from 0x20081000
-shared   flash 660 bytes (startup, runtime, vectors, functions both call), ram 60 bytes (statics both use)
+shared   flash 608 bytes (startup, runtime, vectors, functions both call), ram 60 bytes (statics both use)
    size  addr        function
-    416  0x10000460  hal.gpio.output
+    416  0x10000458  hal.gpio.output
     296  0x10000054  main
-    244  0x1000036c  core1.sync.pop<Frame, 2>.poll
-    208  0x1000029c  core.1
+    244  0x10000364  core1.sync.pop<Frame, 2>.poll
+    208  0x10000294  core.1
     144  0x1000017c  hal.devices.rp2350.clock_init
-    112  0x1000020c  hal.devices.rp2350.core_launch
+    104  0x1000020c  hal.devices.rp2350.core_launch
      48  0x10000024  __reset
-     46  0x1000066a  __trap
-     36  0x10000600  hal.gpio.banks_on
-     32  0x1000027c  hal.devices.rp2350.system_reset
-     30  0x1000064c  __memcpy
+     36  0x100005f8  hal.gpio.banks_on
+     32  0x10000274  hal.devices.rp2350.system_reset
+     30  0x10000644  __memcpy
      20  0x10000010  __image_def
-     20  0x10000624  hal.gpio.function
-     20  0x10000638  sync.lock
+     20  0x1000061c  hal.gpio.function
+     20  0x10000630  sync.lock
      16  0x10000000  (vectors)
-      8  0x1000069e  __core1
-      4  0x10000698  __trap_overflow
-      2  0x1000069c  __bad_interrupt
+      8  0x10000664  __core1
+      2  0x10000662  __bad_interrupt
    size  addr        static
      60  0x20000000  @frames (ram .bss)
 --- exit 0

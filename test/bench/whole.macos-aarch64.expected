@@ -1,0 +1,4 @@
+bench     whole.mt (macos-aarch64, 1 bench, 5 runs, 16784 bytes of image, counter 24000000 Hz)
+ok        main  1.250 ms  30000 ticks  spread 2.0 %
+result    1 ok, 0 noisy, 0 failed
+--- exit 0

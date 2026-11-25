@@ -1,0 +1,192 @@
+// The facts a host manifest states, as types. A host manifest is the module
+// hal.hosts.NAME: it declares HOST, SIGNALS, CAPS, and either SYSCALLS (for a
+// direct syscall boundary) or IMPORTS (for a dynamic library boundary), plus
+// typed boundary wrappers over Fd. The compiler reads these constants after
+// comptime has evaluated them, so a new host OS or architecture is a new
+// manifest. The rules are in docs/host.md.
+
+// The host CPU instruction set architecture (64-bit).
+pub enum HostArch { AArch64, X86_64 }
+
+// The host operating system family.
+pub enum HostOs { Linux, MacOS, Windows }
+
+// The C and platform calling convention ABI.
+pub enum AbiKind { Aapcs64, Aapcs64Darwin, SysV64, Win64 }
+
+// The native executable / image container format.
+pub enum ImageKind { Elf64, MachO64, Pe64 }
+
+// Supported binary linking modes.
+pub enum LinkMode { Static, Dynamic }
+
+// How Mote programs cross the OS kernel boundary: directly via trap
+// instructions (Linux syscalls) or via imported system library stubs
+// (macOS libSystem, Windows kernel32/ntdll).
+pub enum BoundaryKind { Syscall, Import }
+
+// Native asynchronous I/O and readiness wakeup mechanisms.
+pub enum WakeKind { IoUring, Epoll, Kqueue, Iocp }
+
+// Native OS thread creation and TLS model.
+pub enum ThreadModel { Clone3, Pthread, CreateThread }
+
+// Baseline CPU ISA features guaranteed by the host target.
+pub struct CpuFeatures {
+    pub neon: bool,
+    pub crc32: bool,
+    pub aes: bool,
+    pub sha2: bool,
+    pub atomics: bool,
+    pub sve: bool,
+    pub sse42: bool,
+    pub avx2: bool,
+    pub avx512: bool,
+}
+
+// The top-level host description, declared as `pub const HOST: Host`.
+pub struct Host {
+    pub name: Str,              // canonical CLI name, e.g. "linux-aarch64"
+    pub arch: HostArch,
+    pub os: HostOs,
+    pub abi: AbiKind,
+    pub image: ImageKind,
+    pub link_modes: [LinkMode], // supported link modes; first is the default
+    pub boundary: BoundaryKind,
+    pub boundary_lib: Str,      // dynamic library path for Import boundary, else ""
+    pub page_size: u32,         // virtual memory page size in bytes (4096 or 16384)
+    pub va_bits: u8,            // default user virtual address width (overridable at runtime)
+    pub data_stack: u64,        // default virtual reservation for a data stack (e.g. 256 MiB)
+    pub reserved_reg: Str,      // ABI-reserved platform register (e.g. "x18" on Darwin), else ""
+    pub tls_reg: Str,           // thread-pointer register ("tpidr_el0", "tpidrro_el0", "fs", "gs")
+    pub wake: [WakeKind],       // available readiness mechanisms; first is preferred
+    pub thread_model: ThreadModel,
+    pub cpu: CpuFeatures,
+}
+
+// A direct kernel system call entry, listed in `pub const SYSCALLS`.
+pub struct Syscall {
+    pub name: Str,
+    pub nr: u32,
+    pub args: u8,
+}
+
+// A system library import entry, listed in `pub const IMPORTS`.
+pub struct Import {
+    pub name: Str,
+    pub lib: Str,
+    pub symbol: Str,
+    pub args: u8,
+}
+
+// A variadic C function among the imports, listed in `pub const
+// VARIADIC`: its IMPORTS entry's name and how many of its arguments come
+// before the "...". Darwin's AAPCS64 passes the rest on the stack, so
+// open's mode, fcntl's and ioctl's third argument go there
+// (docs/host.md §9).
+pub struct Variadic {
+    pub name: Str,
+    pub fixed: u8,
+}
+
+// A POSIX/OS signal vector, listed in `pub const SIGNALS`.
+pub struct SignalVec {
+    pub name: Str,
+    pub num: u8,
+    pub catchable: bool,
+}
+
+// The capability set of a host target, declared as `pub const CAPS: HostCaps`.
+// Packages with `tier = 3` or `requires = ["mmu", "os", "threads", "fpu64", ...]`
+// are checked against these fields (docs/host.md, docs/deps.md).
+pub struct HostCaps {
+    pub fpu32: bool,
+    pub fpu64: bool,
+    pub simd: bool,
+    pub mmu: bool,
+    pub os: bool,
+    pub threads: bool,
+    pub datastacks: bool,
+    pub net: bool,
+    pub fs: bool,
+    pub gpu: bool,
+}
+
+// ---- typed OS boundary primitives ----------------------------------------------
+
+// An owned OS file descriptor. Affine so a descriptor cannot be silently
+// dropped without closing it or explicitly transferring its raw number.
+pub affine struct Fd {
+    pub raw: i32,
+}
+
+pub fn fd_from_raw(raw: i32) -> Fd {
+    return Fd { raw: raw }
+}
+
+pub fn fd_raw(fd: &Fd) -> i32 {
+    return fd.raw
+}
+
+pub fn fd_into_raw(fd: Fd) -> i32 {
+    let Fd { raw } = fd
+    return raw
+}
+
+pub const STDIN_RAW: i32 = 0
+pub const STDOUT_RAW: i32 = 1
+pub const STDERR_RAW: i32 = 2
+
+// A struct timespec: seconds and nanoseconds, as clock_gettime and
+// nanosleep take them on both AArch64 hosts.
+pub struct Timespec c {
+    pub sec: i64,
+    pub nsec: i64,
+}
+
+// ---- the process (docs/host.md §9.1) --------------------------------------------
+
+// The process ends with status, from any depth: as when main returns (a
+// `mote run --statics` image writes its statics first), then exit_group on
+// Linux and _exit on macOS. std.os's process.exit and the executor's end
+// (docs/exec.md §16) are this.
+#[intrinsic] pub fn exit(status: i32) -> never
+
+// Loads from the process's own memory at an address the OS gave it (argv,
+// envp): a byte, a word. Nothing can be stored through them.
+#[intrinsic] pub fn mem_u8(addr: usize) -> u8
+#[intrinsic] pub fn mem_word(addr: usize) -> usize
+
+// The address of b's first byte, as the OS takes it in an array of
+// pointers (posix_spawn's argv): a number, through which nothing can be
+// reached. b must not be empty.
+#[intrinsic] pub fn addr(b: &[u8]) -> usize
+
+// The address of what r refers to (an array of such addresses, for the
+// OS): a number too.
+#[intrinsic] pub fn addr_of<T>(r: &T) -> usize
+
+// argc, argv and envp as the OS gave them: _start stores them here only
+// when the program reads this static (std.os.env does), so a program
+// that does not has no such code (docs/host.md §10.1).
+pub static var ARGS: [usize; 3] = [0; 3]
+
+// A typed OS error code (positive errno number).
+pub struct Errno {
+    pub code: i32,
+}
+
+// Virtual memory protection flags for mmap / mprotect.
+pub struct Prot {
+    pub bits: u32,
+}
+
+pub const PROT_NONE: Prot = Prot { bits: 0 }
+pub const PROT_READ: Prot = Prot { bits: 1 }
+pub const PROT_WRITE: Prot = Prot { bits: 2 }
+pub const PROT_EXEC: Prot = Prot { bits: 4 }
+
+// Virtual memory mapping flags for mmap.
+pub struct MapFlags {
+    pub bits: u32,
+}

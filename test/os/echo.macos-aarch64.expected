@@ -1,0 +1,3 @@
+server: echoed 34 bytes, then the end
+client: 34 bytes back: ping over loopback, through kqueue
+--- exit 0

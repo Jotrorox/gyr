@@ -1,5 +1,5 @@
 stop      until (asleep, idle)
-time      800000 cycles (100.000 ms), 87627 executed, 712373 asleep (89.046 ms)
+time      800000 cycles (100.000 ms), 87580 executed, 712420 asleep (89.052 ms)
 stack     67 bytes (lowest SP 0x021a)
 uart PB1  "t85 isr\n" (8 bytes at 1200 baud)
 expect    1 met

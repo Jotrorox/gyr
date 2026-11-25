@@ -1,13 +1,12 @@
-flash 1150 of 32768 bytes, ram 168 of 2046 bytes (+2 reserved), stack 28 bytes from 0x08fd
+flash 1116 of 32768 bytes, ram 168 of 2046 bytes (+2 reserved), stack 28 bytes from 0x08fd
    size  addr    function
-    320  0x0020  main
-    200  0x0160  hal.engines.cpu.kick<0>[flash]
-     34  0x0228  __trap
+    292  0x0020  main
+    200  0x0144  hal.engines.cpu.kick<0>[flash]
+     34  0x020c  __trap
      32  0x0000  __init
-      6  0x024a  __trap_bounds
-      6  0x0250  __trap_overflow
+      6  0x022e  __trap_overflow
       0  0x0000  (vectors)
    size  addr    static
-    552  0x0256  @pulse.image (flash)
+    552  0x0234  @pulse.image (flash)
     168  0x0100  @hal.engines.cpu.STATE (ram .bss)
 --- exit 0

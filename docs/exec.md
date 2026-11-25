@@ -23,9 +23,10 @@ the mask is empty".
 - **Loading.** When the root module declares `async fn main` and the
   program has a device (`--target NAME`, or a loaded `hal.devices`
   module), the front end loads the module `exec.micro` of the standard
-  library as if a file imported it (`driver.c`, `front_end`). Without a
-  device nothing is loaded and `mote build` reports that the executor is
-  missing; `mote ir` and `mote check` work as before.
+  library as if a file imported it (`driver.c`, `front_end`); with a host,
+  `exec.full` (§16). Without a device or a host nothing is loaded and
+  `mote build` reports that the executor is missing; `mote ir` and `mote
+  check` work as before.
 - **Entry point.** `pass_reach` (docs/passes.md §2) adds `exec.micro.run`
   as an entry point after `main` and marks it `IRF_START` (the dump says
   `start`). After async lowering `main`'s poll is no entry point: `run`
@@ -1437,3 +1438,72 @@ own SIO FIFO interrupt (`sync.wake`, docs/cores.md §5).
 `exec.event.executor()` (`waker.mt`, `#[intrinsic]`): whether the program
 runs an executor at all (async fn main, on either one), folded like
 `exec_full()` — sync's Spsc arms its wake only where one runs.
+
+## 16. On a host (Phase 4, task 81)
+
+A host program's `async fn main` runs on the full executor of §14,
+unchanged: the same `run`, the same wakers, ready mask and timer queue,
+the same async lowering. What a host changes is underneath, in the host
+family's files (docs/manifest.md §19: `NAME.host.mt`, beside a part's
+`NAME.arm.mt`), because a host has no interrupt to end a sleep:
+
+| module | file | what |
+|---|---|---|
+| `exec.event` | `event.host.mt` | event.arm.mt's statics and names; `spin` without a masked section; `main_end` |
+| `exec.event` | `clock.host.mt` | `now()`: the monotonic clock in µs (`os.clock`, docs/os.md §6), cut to u32; `alarm(at)` a deadline kept in statics, `alarm_due()`, `alarm_wait_us()` |
+| `exec.full` | `start.host.mt` | `clock_start`: the wake source opened; `timer_queue`; `idle`: the wait in the wake source |
+| `hal.timer.tick` | `tick.host.mt` | `TICK` = 1 µs, `wanted()`; no handler |
+| `hal.timer` | `timer.host.mt` | `after(d)`: the full executor's deadline, and where no executor runs the thread asleep for `d` (`os.clock.sleep`); `delay(d)` asleep too |
+
+- **Selection.** On a host the driver loads `exec.full` for `async fn
+  main` (`front_end`, src/driver.c). The micro executor counts the ticks
+  of a part's timer interrupt, which a host does not have, so `--exec
+  micro` or `[std] exec = "micro"` with a host is an error saying so;
+  priority executors (§15) are refused by `calls_check` (a host's
+  manifest names no EXECUTORS). The x86-64 backend runs no executor yet:
+  `async fn main` on `linux-x86_64` or `windows-x86_64` is an error naming
+  task 69 (test/host/err_async_main.mt).
+- **The clock.** `now()` is `CLOCK_MONOTONIC` in microseconds (the
+  manifests' `clock_gettime`), so `ticks_of(d)` is `d / 1.us() + 1` as on
+  a Cortex-M part and the queue's wrap-safe u32 deadlines wrap every 71.6
+  minutes; a longer wait goes in steps of 2³⁰ ticks (§14.4).
+- **The alarm** is no interrupt: `alarm(at)` keeps the deadline (and
+  raises the alarm at once when it has come); each round's `timer_queue`
+  calls `alarm_due()`, which raises it when it has come, then expires the
+  queue on the flag as on a part.
+- **The sleep.** When the ready mask is empty, `idle` asks the clock for
+  the time to the armed deadline (`alarm_wait_us`: µs, 0 when it has come,
+  −1 with none) and blocks in the host's wake source (`os.wake.wait`,
+  docs/os.md §3: kqueue on macOS, epoll on Linux) with it as the
+  timeout; the wake source sets the ready bits of the tasks whose
+  descriptors became ready. So an idle program is blocked in `kevent` or
+  `epoll_pwait`, not spinning: `test/os/idle.mt` sleeps a second in
+  `hal.timer.after` and must use under 20 ms of CPU time (it uses about 10
+  µs on an M-series Mac and in the arm64 container).
+- **The end.** A host's process ends: when `async fn main` returns, the
+  hook `exec.event.main_end()` — which async lowering calls where main's
+  task finishes, after its `wake()` (docs/async.md §6), and which only the
+  host's `exec.event` declares — calls `hal.host.exit(0)`, the other tasks
+  ending with the process, as a plain `fn main`'s return ends it; and when
+  the ready mask is empty, no deadline is queued and no descriptor is
+  armed, nothing can make a task ready again, and `idle` ends the
+  process with status 0 (where a part sleeps for good: the simulator's
+  `expect stop sleep`, which test/host_corpus.sh reads so). Both go
+  through `exit`, so a `mote run --statics` image writes its statics
+  first (docs/host.md §9.1).
+- **What wakes a task.** Another task (`wake()`, `ready()`, `fire()`,
+  the sync primitives, all §14.3's), a deadline, and a descriptor's
+  readiness through the wake source. A host has no ISR: `event.tick()`,
+  `event.change()` and `cpu.cli()`/`cpu.sei()` exist so that the shared
+  files check, and do nothing anyone waits on.
+
+`.block()` on a host polls the future in a loop as anywhere (§3.3); a
+descriptor's wait there blocks on the spot (`os.wake.arm` without an
+executor, docs/os.md §3.1), and so does `hal.timer.after(d)`, which has
+no tick to count on a host: its host file sleeps the thread for `d`
+(test/os/sleep.mt). So a plain `fn main` and `mote test` use std.os's
+async calls and timer waits without spinning.
+
+Tests: test/os/ (docs/os.md §8: `echo.mt`, `idle.mt`, `ticks.mt`,
+`sleep.mt` on the AArch64 hosts where they run), test/host_corpus.sh's programs with
+`async fn main` (docs/host.md §12), test/host/err_async_main.mt.

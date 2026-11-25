@@ -1,0 +1,6 @@
+--- stderr
+err_link_literal.mt:11:34: error: field 'next' is a relative link: a literal takes None for it, and the link is set by assignment in place, where its displacement is known (docs/bytes.md §5)
+  11 |     pool[1] = Node { v: 1, next: first } // error@+0: field 'next' is a relative link: a literal takes None for it, and the link is set by assignment in place, where its displacement is known (docs/bytes.md §5)
+     |                                  ^~~~~
+1 error generated.
+--- exit 1

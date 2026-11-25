@@ -3,10 +3,10 @@ cycles on the atmega328p at 16000000 Hz, from a function's first instruction to 
         -       -  __init               does not return
         -       -  main                 does not return
       169       -  hal.engines.cpu.push_block<0, 0, 0>[flash] unbounded: calls hal.engines.cpu.kick<0>[flash], which is unbounded
-       34       -  hal.engines.cpu.kick<0>[flash] unbounded: the loop at 0x01ec (bb1) has no constant trip count
+       34       -  hal.engines.cpu.kick<0>[flash] unbounded: the loop at 0x01d0 (bb1) has no constant trip count
         -       -  __trap               does not return
-        -       -  __trap_bounds        does not return
         -       -  __trap_overflow      does not return
+        -       -  __trap_bounds        does not return
 program ws2812 on the cpu engine at 16000000 Hz: its cycle contract, counted with the instruction set's cycles
      want  counted  at       what
         2        2  @11:9    a pin write, 1 program cycle from its anchor

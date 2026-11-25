@@ -1,0 +1,1202 @@
+/* AArch64 backend driver, ABI (AAPCS64 & AAPCS64 Darwin), frame layout,
+ * immediate/stack emission helpers, and static data placement. */
+
+#include "a64_impl.h"
+#include "comptime.h"
+#include "diag.h"
+#include "opt_speed.h"
+#include "thumb.h"
+
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---- Alignment & type classification ------------------------------------- */
+
+uint32_t a64_align_up(uint32_t v, uint32_t a)
+{
+	return a > 1 ? (v + a - 1u) / a * a : v;
+}
+
+uint64_t a64_align_up64(uint64_t v, uint64_t a)
+{
+	return a > 1 ? (v + a - 1u) / a * a : v;
+}
+
+int a64_is_float(const struct type *t)
+{
+	return t && t->kind == TY_FLOAT;
+}
+
+int a64_is_fat(const struct type *t)
+{
+	if (!t)
+		return 0;
+	if (t->kind == TY_OPAQUE && t->name && !strcmp(t->name, "Str"))
+		return 1;
+	if (t->kind == TY_REF && t->a && t->a->kind == TY_ARRAY &&
+	    t->a->sub != ARR_FIXED && t->a->sub != ARR_CAP)
+		return 1;
+	return 0;
+}
+
+int a64_is_signed(const struct type *t)
+{
+	if (!t)
+		return 0;
+	if (t->kind == TY_BITS)
+		t = t->a;
+	if (!t)
+		return 0;
+	if (t->kind == TY_INT)
+		return (t->flags & INT_SIGNED) != 0;
+	if (t->kind == TY_FLOAT)
+		return 1;
+	return 0;
+}
+
+int a64_is_endian_be(const struct type *t)
+{
+	if (t && t->kind == TY_BITS)
+		t = t->a;
+	if (!t || t->kind != TY_INT || !(t->flags & INT_ENDIAN) || !t->name)
+		return 0;
+	size_t n = strlen(t->name);
+	return n >= 2 && !strcmp(t->name + n - 2, "be");
+}
+
+uint32_t a64_scalar_size(const struct type *t)
+{
+	if (!t)
+		return 8;
+	switch (t->kind) {
+	case TY_UNIT:
+	case TY_NEVER:
+		return 0;
+	case TY_BOOL:
+	case TY_HANDLE:
+		return 1;
+	case TY_INT:
+		if (t->bits)
+			return (uint32_t)((t->bits + 7u) / 8u);
+		if (t->name && (!strcmp(t->name, "usize") || !strcmp(t->name, "isize")))
+			return 8;
+		return 8;
+	case TY_INTLIT:
+		return 8;
+	case TY_FLOAT:
+		return t->bits == 32 ? 4u : 8u;
+	case TY_BITS:
+		return a64_scalar_size(t->a);
+	case TY_UNITQ:
+		if (t->name && !strcmp(t->name, "Duration"))
+			return 8;
+		if (t->name && !strcmp(t->name, "Voltage"))
+			return 2;
+		return 4;
+	case TY_PTR:
+	case TY_FN:
+		return 8;
+	case TY_REF:
+		/* a link into a pool (&<u8 in pool> T) is its slot number, the
+		 * link width's bytes (two with a generation): not an address */
+		if (t->b && type_layout((struct type *)t) == 0)
+			return t->size;
+		return a64_is_fat(t) ? 16u : 8u;
+	case TY_OPAQUE:
+		if (t->name && !strcmp(t->name, "Str"))
+			return 16;
+		if (t->name && !strcmp(t->name, "Critical"))
+			return 4;
+		return 8;
+	default:
+		if (t->laid == 2 && t->size <= 16)
+			return t->size;
+		return 8;
+	}
+}
+
+enum a64_rclass a64_reg_class(const struct type *t)
+{
+	if (!t)
+		return A64C_GPR;
+	if (t->kind == TY_UNIT || t->kind == TY_NEVER)
+		return A64C_NONE;
+	if (t->kind == TY_FLOAT)
+		return t->bits == 32 ? A64C_F32 : A64C_F64;
+	if (a64_is_fat(t))
+		return A64C_PAIR;
+	return A64C_GPR;
+}
+
+/* ---- Symbol, function, rodata, BSS, import builders ---------------------- */
+
+uint32_t a64_add_sym(struct a64_ctx *C, uint8_t kind, uint32_t idx)
+{
+	if (C->nsyms == C->capsyms) {
+		uint32_t cap = C->capsyms ? C->capsyms * 2u : 64u;
+		struct a64_sym *ns = arena_alloc(C->a, cap * sizeof *ns);
+		if (C->nsyms)
+			memcpy(ns, C->syms, C->nsyms * sizeof *ns);
+		C->syms = ns;
+		C->capsyms = cap;
+	}
+	uint32_t id = C->nsyms++;
+	C->syms[id].kind = kind;
+	C->syms[id].idx = idx;
+	return id;
+}
+
+struct a64_fn *a64_new_fn(struct a64_ctx *C, const char *name, struct ir_func *ir,
+			  uint32_t *out_fn_idx)
+{
+	if (C->nfns == C->capfns) {
+		uint32_t cap = C->capfns ? C->capfns * 2u : 32u;
+		struct a64_fn *nf = arena_alloc(C->a, cap * sizeof *nf);
+		if (C->nfns)
+			memcpy(nf, C->fns, C->nfns * sizeof *nf);
+		C->fns = nf;
+		C->capfns = cap;
+	}
+	uint32_t idx = C->nfns++;
+	struct a64_fn *fn = &C->fns[idx];
+	memset(fn, 0, sizeof *fn);
+	fn->name = name;
+	fn->ir = ir;
+	if (out_fn_idx)
+		*out_fn_idx = idx;
+	return fn;
+}
+
+uint32_t a64_add_rodata(struct a64_ctx *C, const void *bytes, uint32_t len, uint32_t align)
+{
+	uint32_t off = a64_align_up(C->extra_ro_len, align ? align : 1u);
+	uint32_t need = off + len;
+	if (need > C->extra_ro_cap) {
+		uint32_t cap = C->extra_ro_cap ? C->extra_ro_cap * 2u : 256u;
+		while (cap < need)
+			cap *= 2u;
+		uint8_t *nb = arena_alloc(C->a, cap);
+		memset(nb, 0, cap);
+		if (C->extra_ro_len)
+			memcpy(nb, C->extra_ro, C->extra_ro_len);
+		C->extra_ro = nb;
+		C->extra_ro_cap = cap;
+	}
+	if (len && bytes)
+		memcpy(C->extra_ro + off, bytes, len);
+	C->extra_ro_len = need;
+	return a64_add_sym(C, A64SYM_RODATA, off);
+}
+
+uint32_t a64_add_bss(struct a64_ctx *C, uint32_t size, uint32_t align)
+{
+	uint32_t off = a64_align_up(C->extra_bss_len, align ? align : 8u);
+	C->extra_bss_len = off + size;
+	return a64_add_sym(C, A64SYM_BSS, off);
+}
+
+static void add_needed(struct a64_ctx *C, const char *lib)
+{
+	if (!lib || !*lib)
+		return;
+	for (uint32_t i = 0; i < C->nneeded; i++) {
+		if (!strcmp(C->needed[i], lib))
+			return;
+	}
+	if (C->nneeded == C->capneeded) {
+		uint32_t cap = C->capneeded ? C->capneeded * 2u : 8u;
+		const char **nn = arena_alloc(C->a, cap * sizeof *nn);
+		if (C->nneeded)
+			memcpy(nn, C->needed, C->nneeded * sizeof *nn);
+		C->needed = nn;
+		C->capneeded = cap;
+	}
+	C->needed[C->nneeded++] = lib;
+}
+
+uint32_t a64_add_import(struct a64_ctx *C, const char *raw_name, const char *lib)
+{
+	for (uint32_t i = 0; i < C->nimports; i++) {
+		if (!strcmp(C->imports[i].raw_name, raw_name))
+			return C->imports[i].got_sym;
+	}
+	if (C->nimports == C->capimports) {
+		uint32_t cap = C->capimports ? C->capimports * 2u : 16u;
+		struct a64_import *ni = arena_alloc(C->a, cap * sizeof *ni);
+		if (C->nimports)
+			memcpy(ni, C->imports, C->nimports * sizeof *ni);
+		C->imports = ni;
+		C->capimports = cap;
+	}
+	uint32_t idx = C->nimports++;
+	struct a64_import *imp = &C->imports[idx];
+	imp->raw_name = raw_name;
+	if (C->is_macos) {
+		size_t n = strlen(raw_name);
+		char *pref = arena_alloc(C->a, n + 2);
+		pref[0] = '_';
+		memcpy(pref + 1, raw_name, n + 1);
+		imp->name = pref;
+		imp->lib = (lib && *lib) ? lib : "/usr/lib/libSystem.B.dylib";
+	} else {
+		imp->name = raw_name;
+		imp->lib = (lib && *lib) ? lib : "libc.so.6";
+	}
+	add_needed(C, imp->lib);
+	imp->got_sym = a64_add_sym(C, A64SYM_GOT, idx);
+	if (!C->is_macos)
+		C->is_dynamic = 1;
+	return imp->got_sym;
+}
+
+uint32_t a64_need_helper(struct a64_ctx *C, enum a64_helper h)
+{
+	assert(h < A64H__COUNT);
+	if (C->helper_sym[h] == UINT32_MAX) {
+		/* Reserve a symbol slot; a64_emit_helpers() fills in the function index. */
+		C->helper_sym[h] = a64_add_sym(C, A64SYM_FUNC, UINT32_MAX);
+	}
+	C->helper_used[h] = 1;
+	return C->helper_sym[h];
+}
+
+/* ---- Instruction buffer & fixup helpers ---------------------------------- */
+
+uint32_t a64_label_new(struct a64_ctx *C, struct a64_fn *fn)
+{
+	if (fn->nlabels == fn->caplabels) {
+		uint32_t cap = fn->caplabels ? fn->caplabels * 2u : 32u;
+		uint32_t *nl = arena_alloc(C->a, cap * sizeof *nl);
+		if (fn->nlabels)
+			memcpy(nl, fn->label_pos, fn->nlabels * sizeof *nl);
+		fn->label_pos = nl;
+		fn->caplabels = cap;
+	}
+	uint32_t lbl = fn->nlabels++;
+	fn->label_pos[lbl] = UINT32_MAX;
+	return lbl;
+}
+
+void a64_label_place(struct a64_fn *fn, uint32_t lbl)
+{
+	assert(lbl < fn->nlabels);
+	fn->label_pos[lbl] = fn->nwords;
+}
+
+void a64_emit(struct a64_ctx *C, struct a64_fn *fn, uint32_t word)
+{
+	if (fn->nwords == fn->capwords) {
+		uint32_t cap = fn->capwords ? fn->capwords * 2u : 64u;
+		uint32_t *nw = arena_alloc(C->a, cap * sizeof *nw);
+		if (fn->nwords)
+			memcpy(nw, fn->words, fn->nwords * sizeof *nw);
+		fn->words = nw;
+		fn->capwords = cap;
+	}
+	fn->words[fn->nwords++] = word;
+}
+
+void a64_mark_line(struct a64_ctx *C, struct a64_fn *fn, span sp)
+{
+	if (!sp.end && !sp.start && !sp.file)
+		return;
+	if (fn->nlines && fn->lines[fn->nlines - 1].word == fn->nwords) {
+		fn->lines[fn->nlines - 1].sp = sp;
+		return;
+	}
+	if (fn->nlines == fn->caplines) {
+		uint32_t cap = fn->caplines ? fn->caplines * 2u : 32u;
+		struct a64_line_mark *nl = arena_alloc(C->a, cap * sizeof *nl);
+		if (fn->nlines)
+			memcpy(nl, fn->lines, fn->nlines * sizeof *nl);
+		fn->lines = nl;
+		fn->caplines = cap;
+	}
+	fn->lines[fn->nlines++] = (struct a64_line_mark){fn->nwords, sp};
+}
+
+void a64_mark_trap(struct a64_ctx *C, struct a64_fn *fn, int reason, span sp)
+{
+	if (fn->ntraps == fn->captraps) {
+		uint32_t cap = fn->captraps ? fn->captraps * 2u : 16u;
+		struct a64_trap_mark *nt = arena_alloc(C->a, cap * sizeof *nt);
+		if (fn->ntraps)
+			memcpy(nt, fn->traps, fn->ntraps * sizeof *nt);
+		fn->traps = nt;
+		fn->captraps = cap;
+	}
+	fn->traps[fn->ntraps++] = (struct a64_trap_mark){fn->nwords, (uint8_t)reason, sp};
+}
+
+static void add_fixup(struct a64_ctx *C, struct a64_fn *fn, uint8_t kind, uint32_t word,
+		      uint32_t target, int64_t addend, uint32_t aux)
+{
+	if (fn->nfixups == fn->capfixups) {
+		uint32_t cap = fn->capfixups ? fn->capfixups * 2u : 32u;
+		struct a64_fixup *nf = arena_alloc(C->a, cap * sizeof *nf);
+		if (fn->nfixups)
+			memcpy(nf, fn->fixups, fn->nfixups * sizeof *nf);
+		fn->fixups = nf;
+		fn->capfixups = cap;
+	}
+	fn->fixups[fn->nfixups++] = (struct a64_fixup){kind, word, target, addend, aux};
+}
+
+void a64_emit_b_lbl(struct a64_ctx *C, struct a64_fn *fn, uint32_t lbl)
+{
+	uint32_t w = fn->nwords;
+	a64_emit(C, fn, a64_b(0));
+	add_fixup(C, fn, A64FX_B26_LABEL, w, lbl, 0, 0);
+}
+
+void a64_emit_bcond_lbl(struct a64_ctx *C, struct a64_fn *fn, int cond, uint32_t lbl)
+{
+	uint32_t w = fn->nwords;
+	a64_emit(C, fn, a64_b_cond(cond, 0));
+	add_fixup(C, fn, A64FX_BCOND19_LABEL, w, lbl, 0, (uint32_t)cond);
+}
+
+void a64_emit_cbz_lbl(struct a64_ctx *C, struct a64_fn *fn, int sf, int rt, uint32_t lbl)
+{
+	uint32_t w = fn->nwords;
+	a64_emit(C, fn, a64_cbz(sf, rt, 0));
+	add_fixup(C, fn, A64FX_CBZ19_LABEL, w, lbl, 0, ((uint32_t)(sf & 1) << 5) | (uint32_t)(rt & 31));
+}
+
+void a64_emit_cbnz_lbl(struct a64_ctx *C, struct a64_fn *fn, int sf, int rt, uint32_t lbl)
+{
+	uint32_t w = fn->nwords;
+	a64_emit(C, fn, a64_cbnz(sf, rt, 0));
+	add_fixup(C, fn, A64FX_CBNZ19_LABEL, w, lbl, 0, ((uint32_t)(sf & 1) << 5) | (uint32_t)(rt & 31));
+}
+
+void a64_emit_bl_sym(struct a64_ctx *C, struct a64_fn *fn, uint32_t sym)
+{
+	uint32_t w = fn->nwords;
+	a64_emit(C, fn, a64_bl(0));
+	add_fixup(C, fn, A64FX_BL26_SYM, w, sym, 0, 0);
+}
+
+void a64_emit_b_sym(struct a64_ctx *C, struct a64_fn *fn, uint32_t sym)
+{
+	uint32_t w = fn->nwords;
+	a64_emit(C, fn, a64_b(0));
+	add_fixup(C, fn, A64FX_B26_SYM, w, sym, 0, 0);
+}
+
+void a64_emit_adrp_add(struct a64_ctx *C, struct a64_fn *fn, int rd, uint32_t sym, int64_t addend)
+{
+	uint32_t w = fn->nwords;
+	a64_emit(C, fn, a64_adrp(rd, 0));
+	a64_emit(C, fn, a64_add_imm(1, rd, rd, 0, 0));
+	add_fixup(C, fn, A64FX_ADRP_ADD, w, sym, addend, (uint32_t)rd);
+}
+
+void a64_emit_adrp_ldr_got(struct a64_ctx *C, struct a64_fn *fn, int rd, uint32_t got_sym)
+{
+	uint32_t w = fn->nwords;
+	a64_emit(C, fn, a64_adrp(rd, 0));
+	a64_emit(C, fn, a64_ldr_uimm(1, rd, rd, 0));
+	add_fixup(C, fn, A64FX_ADRP_LDR_GOT, w, got_sym, 0, (uint32_t)rd);
+}
+
+void a64_emit_call_import(struct a64_ctx *C, struct a64_fn *fn, const char *raw_name, const char *lib)
+{
+	uint32_t got_sym = a64_add_import(C, raw_name, lib);
+	a64_emit_adrp_ldr_got(C, fn, A64_SCR0, got_sym);
+	a64_emit(C, fn, a64_blr(A64_SCR0));
+}
+
+/* ---- Immediate & stack-slot emission helpers ----------------------------- */
+
+void a64_emit_mov_imm(struct a64_ctx *C, struct a64_fn *fn, int sf, int rd, uint64_t val)
+{
+	if (!sf)
+		val &= 0xFFFFFFFFULL;
+
+	if (val == 0) {
+		a64_emit(C, fn, a64_movz(sf, rd, 0, 0));
+		return;
+	}
+
+	uint32_t nhw = sf ? 4u : 2u;
+	uint16_t hw[4];
+	uint32_t nzero = 0, nones = 0;
+	for (uint32_t i = 0; i < nhw; i++) {
+		hw[i] = (uint16_t)((val >> (16u * i)) & 0xFFFFu);
+		if (hw[i] == 0)
+			nzero++;
+		else if (hw[i] == 0xFFFFu)
+			nones++;
+	}
+
+	/* Single MOVZ if only one halfword is non-zero. */
+	if (nzero == nhw - 1u) {
+		for (uint32_t i = 0; i < nhw; i++) {
+			if (hw[i] != 0) {
+				a64_emit(C, fn, a64_movz(sf, rd, hw[i], i));
+				return;
+			}
+		}
+	}
+
+	/* Single MOVN if at most one halfword is not 0xFFFF. */
+	if (nones >= nhw - 1u) {
+		for (uint32_t i = 0; i < nhw; i++) {
+			if (hw[i] != 0xFFFFu) {
+				a64_emit(C, fn, a64_movn(sf, rd, (uint16_t)~hw[i], i));
+				return;
+			}
+		}
+		a64_emit(C, fn, a64_movn(sf, rd, 0, 0));
+		return;
+	}
+
+	/* Single ORR with logical bitmask immediate. */
+	uint32_t imm13 = 0;
+	if (a64_encode_bitmask(val, sf, &imm13)) {
+		a64_emit(C, fn, a64_orr_imm(sf, rd, A64_XZR, imm13));
+		return;
+	}
+
+	/* Multi-instruction sequence: choose MOVN + MOVK if more 0xFFFF halfwords, else MOVZ + MOVK. */
+	if (nones > nzero) {
+		int first = 1;
+		for (uint32_t i = 0; i < nhw; i++) {
+			if (hw[i] == 0xFFFFu)
+				continue;
+			if (first) {
+				a64_emit(C, fn, a64_movn(sf, rd, (uint16_t)~hw[i], i));
+				first = 0;
+			} else {
+				a64_emit(C, fn, a64_movk(sf, rd, hw[i], i));
+			}
+		}
+	} else {
+		int first = 1;
+		for (uint32_t i = 0; i < nhw; i++) {
+			if (hw[i] == 0)
+				continue;
+			if (first) {
+				a64_emit(C, fn, a64_movz(sf, rd, hw[i], i));
+				first = 0;
+			} else {
+				a64_emit(C, fn, a64_movk(sf, rd, hw[i], i));
+			}
+		}
+	}
+}
+
+void a64_emit_add_imm(struct a64_ctx *C, struct a64_fn *fn, int rd, int rn, int64_t imm, int tmp)
+{
+	if (imm == 0) {
+		if (rd != rn) {
+			if (rd == A64_SP || rn == A64_SP)
+				a64_emit(C, fn, a64_mov_sp(1, rd, rn));
+			else
+				a64_emit(C, fn, a64_mov_reg(1, rd, rn));
+		}
+		return;
+	}
+	int neg = imm < 0;
+	uint64_t mag = neg ? (uint64_t)(-(imm + 1)) + 1u : (uint64_t)imm;
+	if (mag < 4096u) {
+		a64_emit(C, fn, neg ? a64_sub_imm(1, rd, rn, (uint32_t)mag, 0)
+				    : a64_add_imm(1, rd, rn, (uint32_t)mag, 0));
+		return;
+	}
+	if ((mag & 0xFFFu) == 0 && (mag >> 12) < 4096u) {
+		a64_emit(C, fn, neg ? a64_sub_imm(1, rd, rn, (uint32_t)(mag >> 12), 1)
+				    : a64_add_imm(1, rd, rn, (uint32_t)(mag >> 12), 1));
+		return;
+	}
+	if (mag < (1u << 24)) {
+		uint32_t hi = (uint32_t)(mag >> 12);
+		uint32_t lo = (uint32_t)(mag & 0xFFFu);
+		a64_emit(C, fn, neg ? a64_sub_imm(1, rd, rn, hi, 1)
+				    : a64_add_imm(1, rd, rn, hi, 1));
+		a64_emit(C, fn, neg ? a64_sub_imm(1, rd, rd, lo, 0)
+				    : a64_add_imm(1, rd, rd, lo, 0));
+		return;
+	}
+	a64_emit_mov_imm(C, fn, 1, tmp, mag);
+	if (rd == A64_SP || rn == A64_SP) {
+		a64_emit(C, fn, neg ? a64_sub_ext(1, rd, rn, tmp, A64_UXTX, 0)
+				    : a64_add_ext(1, rd, rn, tmp, A64_UXTX, 0));
+	} else {
+		a64_emit(C, fn, neg ? a64_sub_reg(1, rd, rn, tmp, A64_LSL, 0)
+				    : a64_add_reg(1, rd, rn, tmp, A64_LSL, 0));
+	}
+}
+
+void a64_emit_sp_load_gpr(struct a64_ctx *C, struct a64_fn *fn, int sf, int rt, uint32_t off, int tmp)
+{
+	uint32_t scale = sf ? 8u : 4u;
+	if ((off % scale) == 0 && (off / scale) < 4096u) {
+		a64_emit(C, fn, a64_ldr_uimm(sf, rt, A64_SP, off));
+		return;
+	}
+	a64_emit_add_imm(C, fn, tmp, A64_SP, (int64_t)off, tmp);
+	a64_emit(C, fn, a64_ldr_uimm(sf, rt, tmp, 0));
+}
+
+void a64_emit_sp_store_gpr(struct a64_ctx *C, struct a64_fn *fn, int sf, int rt, uint32_t off, int tmp)
+{
+	uint32_t scale = sf ? 8u : 4u;
+	if ((off % scale) == 0 && (off / scale) < 4096u) {
+		a64_emit(C, fn, a64_str_uimm(sf, rt, A64_SP, off));
+		return;
+	}
+	a64_emit_add_imm(C, fn, tmp, A64_SP, (int64_t)off, tmp);
+	a64_emit(C, fn, a64_str_uimm(sf, rt, tmp, 0));
+}
+
+void a64_emit_sp_load_fp(struct a64_ctx *C, struct a64_fn *fn, int sz, int rt, uint32_t off, int tmp)
+{
+	uint32_t scale = sz == A64_FP_Q ? 16u : sz == A64_FP_D ? 8u : 4u;
+	if ((off % scale) == 0 && (off / scale) < 4096u) {
+		a64_emit(C, fn, a64_ldr_fp_uimm(sz, rt, A64_SP, off));
+		return;
+	}
+	a64_emit_add_imm(C, fn, tmp, A64_SP, (int64_t)off, tmp);
+	a64_emit(C, fn, a64_ldr_fp_uimm(sz, rt, tmp, 0));
+}
+
+void a64_emit_sp_store_fp(struct a64_ctx *C, struct a64_fn *fn, int sz, int rt, uint32_t off, int tmp)
+{
+	uint32_t scale = sz == A64_FP_Q ? 16u : sz == A64_FP_D ? 8u : 4u;
+	if ((off % scale) == 0 && (off / scale) < 4096u) {
+		a64_emit(C, fn, a64_str_fp_uimm(sz, rt, A64_SP, off));
+		return;
+	}
+	a64_emit_add_imm(C, fn, tmp, A64_SP, (int64_t)off, tmp);
+	a64_emit(C, fn, a64_str_fp_uimm(sz, rt, tmp, 0));
+}
+
+/* ---- AAPCS64 / AAPCS64 Darwin Calling Convention ------------------------- */
+
+/* The arguments of import name passed in registers: on Darwin those
+ * before a variadic C function's "..." (the manifest's VARIADIC,
+ * docs/host.md §9), the rest on the stack; elsewhere all n. */
+uint32_t a64_import_fixed(const struct a64_ctx *C, const char *name, uint32_t n)
+{
+	const struct host_manifest *hm = C->hm;
+	if (!C->darwin || !hm || !name)
+		return n;
+	for (uint32_t i = 0; i < hm->nimports; i++) {
+		const char *sym = hm->imports[i].symbol;
+		if ((sym && sym[0] == '_' && !strcmp(sym + 1, name)) || !strcmp(hm->imports[i].name, name))
+			return hm->imports[i].fixed < n ? hm->imports[i].fixed : n;
+	}
+	return n;
+}
+
+void a64_compute_abi(const struct a64_ctx *C, const struct ir_func *f, struct a64_abi *a)
+{
+	(void)C;
+	memset(a, 0, sizeof *a);
+	a->np = f->nparams;
+	for (uint32_t i = 0; i < IR_MAX_ARGS + 1; i++)
+		a->reg[i] = -1;
+
+	/* Return value handling. */
+	if (f->sret) {
+		struct type *rt = f->ret;
+		uint32_t rsz = (rt && type_layout(rt) == 0) ? rt->size : 0;
+		a->ret_size = rsz;
+		if (rsz <= 16u) {
+			a->ret_agg = 1;
+			a->ret_cls = rsz > 8u ? A64C_PAIR : rsz > 0 ? A64C_GPR : A64C_NONE;
+		} else {
+			/* Indirect result location register x8 per AAPCS64. */
+			a->ret_x8 = 1;
+			a->ret_cls = A64C_NONE;
+		}
+	} else {
+		a->ret_cls = (uint8_t)a64_reg_class(f->ret);
+	}
+
+	uint32_t ngpr = 0, nfpr = 0, stk = 0;
+	uint32_t start_p = f->sret ? 1u : 0u;
+
+	if (f->sret && a->np > 0) {
+		a->cls[0] = A64C_GPR;
+		a->nwords[0] = 1;
+		a->reg[0] = a->ret_x8 ? A64_X8 : -1;
+	}
+
+	for (uint32_t j = start_p; j < a->np && j <= IR_MAX_ARGS; j++) {
+		struct type *pt = j < f->nregs ? f->regs[j].ty : NULL;
+		if (f->byval && f->byval[j]) {
+			/* IR parameter j is a TY_REF to the aggregate passed by value. */
+			struct type *agg = (pt && pt->kind == TY_REF) ? pt->a : pt;
+			uint32_t sz = (agg && type_layout(agg) == 0) ? agg->size : 8u;
+			a->byval[j] = 1;
+			a->size[j] = sz;
+			a->cls[j] = A64C_GPR;
+			if (sz == 0) {
+				a->nwords[j] = 0;
+				continue;
+			}
+			if (sz <= 16u) {
+				uint32_t nw = (sz + 7u) / 8u;
+				a->nwords[j] = (uint8_t)nw;
+				if (ngpr + nw <= 8u) {
+					a->reg[j] = (int8_t)ngpr;
+					ngpr += nw;
+				} else {
+					ngpr = 8u;
+					stk = a64_align_up(stk, 8u);
+					a->stk_off[j] = stk;
+					stk += nw * 8u;
+				}
+			} else {
+				/* AAPCS64: aggregates > 16B passed via pointer to caller copy. */
+				a->byref[j] = 1;
+				a->nwords[j] = 1;
+				if (ngpr < 8u) {
+					a->reg[j] = (int8_t)ngpr++;
+				} else {
+					stk = a64_align_up(stk, 8u);
+					a->stk_off[j] = stk;
+					stk += 8u;
+				}
+			}
+			continue;
+		}
+
+		enum a64_rclass cls = a64_reg_class(pt);
+		a->cls[j] = (uint8_t)cls;
+		if (cls == A64C_NONE) {
+			a->nwords[j] = 0;
+			continue;
+		}
+		if (cls == A64C_F32 || cls == A64C_F64) {
+			a->nwords[j] = 1;
+			if (nfpr < 8u) {
+				a->reg[j] = (int8_t)nfpr++;
+			} else {
+				stk = a64_align_up(stk, 8u);
+				a->stk_off[j] = stk;
+				stk += 8u;
+			}
+			continue;
+		}
+		if (cls == A64C_PAIR) {
+			a->nwords[j] = 2;
+			if (ngpr + 2u <= 8u) {
+				a->reg[j] = (int8_t)ngpr;
+				ngpr += 2u;
+			} else {
+				ngpr = 8u;
+				stk = a64_align_up(stk, 8u);
+				a->stk_off[j] = stk;
+				stk += 16u;
+			}
+			continue;
+		}
+		a->nwords[j] = 1;
+		if (ngpr < 8u) {
+			a->reg[j] = (int8_t)ngpr++;
+		} else {
+			stk = a64_align_up(stk, 8u);
+			a->stk_off[j] = stk;
+			stk += 8u;
+		}
+	}
+
+	a->stack_args = a64_align_up(stk, 16u);
+}
+
+/* ---- Static placement ---------------------------------------------------- */
+
+static void place_statics(struct a64_ctx *C)
+{
+	struct ir_program *ir = C->ir;
+	C->nstatic_ids = ir->nstatic_ids + 1;
+	C->static_of_id = arena_alloc(C->a, C->nstatic_ids * sizeof *C->static_of_id);
+	for (uint32_t i = 0; i < C->nstatic_ids; i++)
+		C->static_of_id[i] = UINT32_MAX;
+
+	if (!ir->nstatics)
+		return;
+
+	C->statics = arena_alloc(C->a, ir->nstatics * sizeof *C->statics);
+	C->static_sym = arena_alloc(C->a, ir->nstatics * sizeof *C->static_sym);
+	C->capstatics = ir->nstatics;
+
+	for (uint32_t i = 0; i < ir->nstatics; i++) {
+		struct ir_static *s = ir->statics[i];
+		uint32_t sz = 0, al = 1;
+		/* The data stacks' region is no static of the image: _start maps it
+		 * with its guard pages (docs/host.md §13.1), and the IR's global of
+		 * it reads the base from __mote_ds. */
+		if (s == ir->ds_region)
+			continue;
+		uint8_t *init = NULL;
+		if (s->blob && s->blob_len) {
+			sz = s->blob_len;
+			al = s->align ? s->align : 8u;
+			init = arena_alloc(C->a, sz);
+			memcpy(init, s->blob, sz);
+		} else if (s->ty && type_layout(s->ty) == 0) {
+			sz = s->ty->size;
+			al = s->ty->align ? s->ty->align : 1u;
+			if (s->align > al)
+				al = s->align;
+			if (s->init && sz > 0) {
+				init = arena_alloc(C->a, sz + 1);
+				memset(init, 0, sz + 1);
+				long got = comptime_to_bytes(s->init, s->ty, init, sz);
+				if (got > 0 && (uint32_t)got > sz)
+					sz = (uint32_t)got;
+				/* what comptime's own layout does not take (a Critical<T>'s
+				 * or an Atomic's value, quantities, floats), as the part
+				 * backends lay it out; never silently zero */
+				if (got < 0) {
+					memset(init, 0, sz + 1);
+					int rc = thumb_lay(s->init, s->ty, init);
+					if (rc) {
+						error_at(s->sp, rc == -2 ? "the initial value of static %s holds a "
+							 "reference, which is not supported by the AArch64 backend"
+							 : "the initial value of static %s cannot be laid out by the "
+							 "AArch64 backend", s->name);
+						C->errors++;
+					}
+				}
+			}
+		} else if (s->init) {
+			/* Unsized array / string literal: serialize directly. */
+			uint32_t cap = 4096u;
+			if (s->init->kind == CV_ARRAY && s->init->u.agg.n > 0)
+				cap = s->init->u.agg.n * 16u + 64u;
+			uint8_t *tmp = arena_alloc(C->a, cap);
+			long got = comptime_to_bytes(s->init, s->ty, tmp, cap);
+			if (got > 0) {
+				sz = (uint32_t)got;
+				init = tmp;
+			}
+			al = s->align ? s->align : 1u;
+		}
+		if (al == 0)
+			al = 1;
+
+		/* Classify section as the part backends do: what the IR places in
+		 * flash -> .rodata; RAM with a non-zero init -> .data, else .bss. A
+		 * RAM static need not be `var`: a Critical<T>, an Atomic<T> or a
+		 * Pool changes through its methods. */
+		uint8_t sect;
+		int all_zero = 1;
+		if (init) {
+			for (uint32_t k = 0; k < sz; k++) {
+				if (init[k] != 0) {
+					all_zero = 0;
+					break;
+				}
+			}
+		}
+		if (s->space != IRS_RAM) {
+			sect = HOST_SECT_RODATA;
+		} else if (init && !all_zero) {
+			sect = HOST_SECT_DATA;
+		} else {
+			sect = HOST_SECT_BSS;
+			init = NULL;
+		}
+
+		uint32_t idx = C->nstatics++;
+		struct a64_static *st = &C->statics[idx];
+		memset(st, 0, sizeof *st);
+		st->ir = s;
+		st->name = s->name ? s->name : "<static>";
+		st->sect = sect;
+		st->align = al;
+		st->size = sz;
+		st->init = init;
+		if (s->id < C->nstatic_ids)
+			C->static_of_id[s->id] = idx;
+		C->static_sym[idx] = a64_add_sym(C, A64SYM_STATIC, idx);
+		if (s->name && !strcmp(s->name, "hal.host.ARGS") && sz == 24u)
+			C->args_sym = C->static_sym[idx];
+	}
+}
+
+/* ---- Per-function frame layout, prologue, body, epilogue ----------------- */
+
+static void emit_save_pair_or_one(struct a64_ctx *C, struct a64_fn *fn, int is_fp,
+				  int is_load, int r1, int r2, uint32_t off)
+{
+	if (r2 >= 0) {
+		if (off <= 504u && (off & 7u) == 0) {
+			if (is_fp)
+				a64_emit(C, fn, is_load ? a64_ldp_fp(A64_FP_D, r1, r2, A64_SP, (int32_t)off)
+							: a64_stp_fp(A64_FP_D, r1, r2, A64_SP, (int32_t)off));
+			else
+				a64_emit(C, fn, is_load ? a64_ldp(1, r1, r2, A64_SP, (int32_t)off)
+							: a64_stp(1, r1, r2, A64_SP, (int32_t)off));
+			return;
+		}
+		a64_emit_add_imm(C, fn, A64_SCR0, A64_SP, (int64_t)off, A64_SCR1);
+		if (is_fp)
+			a64_emit(C, fn, is_load ? a64_ldp_fp(A64_FP_D, r1, r2, A64_SCR0, 0)
+						: a64_stp_fp(A64_FP_D, r1, r2, A64_SCR0, 0));
+		else
+			a64_emit(C, fn, is_load ? a64_ldp(1, r1, r2, A64_SCR0, 0)
+						: a64_stp(1, r1, r2, A64_SCR0, 0));
+		return;
+	}
+	if (is_fp) {
+		if (is_load)
+			a64_emit_sp_load_fp(C, fn, A64_FP_D, r1, off, A64_SCR0);
+		else
+			a64_emit_sp_store_fp(C, fn, A64_FP_D, r1, off, A64_SCR0);
+	} else {
+		if (is_load)
+			a64_emit_sp_load_gpr(C, fn, 1, r1, off, A64_SCR0);
+		else
+			a64_emit_sp_store_gpr(C, fn, 1, r1, off, A64_SCR0);
+	}
+}
+
+static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
+{
+	struct a64_cg g;
+	memset(&g, 0, sizeof g);
+	g.C = C;
+	g.f = f;
+	g.fn = &C->fns[fn_idx];
+	g.abi = &C->abi[f->mark];
+	g.res_slot = UINT32_MAX;
+
+	/* Register allocation. */
+	a64_ra_run(C, f, g.abi, &g.ra);
+
+	/* Count per-reg uses for cmp+cbr fusion. */
+	g.uses = arena_alloc(C->a, (f->nregs + 1) * sizeof *g.uses);
+	memset(g.uses, 0, (f->nregs + 1) * sizeof *g.uses);
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		const struct ir_block *bb = &f->blocks[b];
+		for (uint32_t i = 0; i < bb->n; i++) {
+			const struct ir_insn *in = &bb->ins[i];
+			for (uint32_t k = 0; k < in->n; k++) {
+				if (in->a[k].kind == IRO_REG && in->a[k].reg < f->nregs)
+					g.uses[in->a[k].reg]++;
+			}
+			if (in->sret != IR_NONE && in->sret < f->nregs)
+				g.uses[in->sret]++;
+		}
+	}
+
+	/* Compute outgoing stack arg & call-temporary sizes across all calls in f. */
+	uint32_t max_out = 0, max_ct = 0;
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		const struct ir_block *bb = &f->blocks[b];
+		for (uint32_t i = 0; i < bb->n; i++) {
+			const struct ir_insn *in = &bb->ins[i];
+			if (in->op == IR_INTRINSIC && in->aux == IRI_IMPORT && in->name) {
+				/* a variadic import's arguments after its fixed ones (Darwin) */
+				uint32_t fx = a64_import_fixed(C, in->name, in->n);
+				uint32_t out = a64_align_up(8u * (in->n - fx), 16u);
+				if (out > max_out)
+					max_out = out;
+			}
+			if (in->op != IR_CALL || !in->callee)
+				continue;
+			const struct a64_abi *ca = &C->abi[in->callee->mark];
+			if (ca->stack_args > max_out)
+				max_out = ca->stack_args;
+			uint32_t ct = 0;
+			uint32_t po = in->callee->sret ? 1u : 0u;
+			for (uint32_t k = 0; k < in->n && k + po < ca->np; k++) {
+				uint32_t j = k + po;
+				if (ca->byval[j] && ca->size[j])
+					ct += a64_align_up(ca->size[j], 16u);
+			}
+			if (ct > max_ct)
+				max_ct = ct;
+		}
+	}
+
+	/* Frame layout from sp = 0 upward. */
+	uint32_t off = 0;
+	g.outgoing = max_out;
+	off += max_out;
+
+	g.calltmp_base = a64_align_up(off, 16u);
+	off = g.calltmp_base + max_ct;
+
+	if (g.abi->ret_agg && g.abi->ret_size > 0) {
+		off = a64_align_up(off, 8u);
+		g.res_slot = off;
+		off += a64_align_up(g.abi->ret_size, 8u);
+	}
+
+	/* Callee save slots for byval parameters arriving in registers (<= 16B). */
+	g.psave = arena_alloc(C->a, (g.abi->np + 1) * sizeof *g.psave);
+	for (uint32_t j = 0; j < g.abi->np; j++) {
+		g.psave[j] = UINT32_MAX;
+		if (g.abi->byval[j] && !g.abi->byref[j] && g.abi->reg[j] >= 0 && g.abi->size[j] > 0) {
+			off = a64_align_up(off, 8u);
+			g.psave[j] = off;
+			off += a64_align_up(g.abi->size[j], 8u);
+		}
+	}
+
+	/* IR stack slots (f->slots[]). */
+	g.slot_off = arena_alloc(C->a, (f->nslots + 1) * sizeof *g.slot_off);
+	for (uint32_t s = 0; s < f->nslots; s++) {
+		struct type *st = f->slots[s].ty;
+		uint32_t sz = 8u, al = 8u;
+		if (st && type_layout(st) == 0) {
+			sz = st->size;
+			al = st->align ? st->align : 1u;
+		}
+		if (al > 16u)
+			al = 16u;
+		off = a64_align_up(off, al);
+		g.slot_off[s] = off;
+		off += sz ? sz : 1u;
+	}
+
+	/* RA spill slots. */
+	g.spill_base = a64_align_up(off, 16u);
+	off = g.spill_base + g.ra.spill_bytes;
+
+	/* Collect callee-saved FPRs (v8..v15) and GPRs (x19..x28). */
+	int sfpr[8], nsfpr = 0;
+	for (int r = 8; r <= 15; r++) {
+		if ((g.ra.saved_fprs >> r) & 1u)
+			sfpr[nsfpr++] = r;
+	}
+	int sgpr[10], nsgpr = 0;
+	for (int r = 19; r <= 28; r++) {
+		if ((g.ra.saved_gprs >> r) & 1u)
+			sgpr[nsgpr++] = r;
+	}
+
+	g.save_fpr_off = a64_align_up(off, 8u);
+	off = g.save_fpr_off + (uint32_t)nsfpr * 8u;
+
+	g.save_gpr_off = a64_align_up(off, 8u);
+	off = g.save_gpr_off + (uint32_t)nsgpr * 8u;
+
+	int save_fp_lr = g.ra.has_call || (C->flags & HOST_OPT_DEBUG) != 0;
+	if (save_fp_lr) {
+		off = a64_align_up(off, 16u);
+		g.fp_off = off;
+		off += 16u;
+	}
+
+	g.frame = a64_align_up(off, 16u);
+	g.fn->stack_frame = g.frame;
+
+	/* Create block labels and epilogue label. */
+	g.blk_lbl = arena_alloc(C->a, (f->nblocks + 1) * sizeof *g.blk_lbl);
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		g.blk_lbl[b] = a64_label_new(C, g.fn);
+	g.epi_lbl = a64_label_new(C, g.fn);
+
+	/* ---- Prologue ---- */
+	if (g.frame > 0) {
+		if (save_fp_lr && g.frame == 16u && nsfpr == 0 && nsgpr == 0) {
+			a64_emit(C, g.fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -16));
+			a64_emit(C, g.fn, a64_mov_sp(1, A64_FP, A64_SP));
+		} else {
+			a64_emit_add_imm(C, g.fn, A64_SP, A64_SP, -(int64_t)g.frame, A64_SCR0);
+			if (save_fp_lr) {
+				emit_save_pair_or_one(C, g.fn, 0, 0, A64_FP, A64_LR, g.fp_off);
+				a64_emit_add_imm(C, g.fn, A64_FP, A64_SP, (int64_t)g.fp_off, A64_SCR0);
+			}
+			for (int k = 0; k < nsgpr; k += 2) {
+				int r2 = (k + 1 < nsgpr) ? sgpr[k + 1] : -1;
+				emit_save_pair_or_one(C, g.fn, 0, 0, sgpr[k], r2, g.save_gpr_off + (uint32_t)k * 8u);
+			}
+			for (int k = 0; k < nsfpr; k += 2) {
+				int r2 = (k + 1 < nsfpr) ? sfpr[k + 1] : -1;
+				emit_save_pair_or_one(C, g.fn, 1, 0, sfpr[k], r2, g.save_fpr_off + (uint32_t)k * 8u);
+			}
+		}
+	}
+
+	/* Parameter moves from incoming ABI locations into RA locations. */
+	a64_gen_entry(&g);
+
+	/* ---- Basic blocks ---- */
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		a64_label_place(g.fn, g.blk_lbl[b]);
+		const struct ir_block *bb = &f->blocks[b];
+		for (uint32_t i = 0; i < bb->n; i++) {
+			g.skip_next = 0;
+			a64_gen_insn(&g, b, i);
+			if (g.skip_next)
+				i += (uint32_t)g.skip_next;
+		}
+	}
+
+	/* ---- Epilogue ---- */
+	a64_label_place(g.fn, g.epi_lbl);
+	if (g.frame > 0) {
+		if (save_fp_lr && g.frame == 16u && nsfpr == 0 && nsgpr == 0) {
+			a64_emit(C, g.fn, a64_ldp_post(1, A64_FP, A64_LR, A64_SP, 16));
+		} else {
+			for (int k = 0; k < nsfpr; k += 2) {
+				int r2 = (k + 1 < nsfpr) ? sfpr[k + 1] : -1;
+				emit_save_pair_or_one(C, g.fn, 1, 1, sfpr[k], r2, g.save_fpr_off + (uint32_t)k * 8u);
+			}
+			for (int k = 0; k < nsgpr; k += 2) {
+				int r2 = (k + 1 < nsgpr) ? sgpr[k + 1] : -1;
+				emit_save_pair_or_one(C, g.fn, 0, 1, sgpr[k], r2, g.save_gpr_off + (uint32_t)k * 8u);
+			}
+			if (save_fp_lr)
+				emit_save_pair_or_one(C, g.fn, 0, 1, A64_FP, A64_LR, g.fp_off);
+			a64_emit_add_imm(C, g.fn, A64_SP, A64_SP, (int64_t)g.frame, A64_SCR0);
+		}
+	}
+	a64_emit(C, g.fn, a64_ret(A64_LR));
+}
+
+/* ---- Public build driver ------------------------------------------------- */
+
+struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *hm, unsigned flags,
+			    const char *ident)
+{
+	if (!ir || !hm)
+		return NULL;
+
+	/* Rewrite variable-mode enum IR_NEXT_VARIANT first (matches avr/thumb/rv32). */
+	ir_select_variants(ir);
+
+	/* Run opt = "speed" IR passes when requested. */
+	if (flags & HOST_OPT_SPEED)
+		opt_speed_run(ir);
+
+	struct a64_image *img = calloc(1, sizeof *img);
+	if (!img)
+		return NULL;
+	img->host = hm;
+	img->is_lib = (flags & HOST_OPT_LIB) != 0;
+	img->is_dynamic = (flags & HOST_OPT_DYNAMIC) != 0 || hm->os == HOST_OS_MACOS;
+	img->check_roots = (flags & HOST_OPT_CHECK_ROOTS) != 0;
+
+	struct a64_ctx C;
+	memset(&C, 0, sizeof C);
+	C.a = &img->a;
+	C.img = img;
+	C.ir = ir;
+	C.hm = hm;
+	C.flags = flags;
+	C.darwin = hm->abi == HOST_ABI_AAPCS64_DARWIN;
+	C.is_macos = hm->os == HOST_OS_MACOS;
+	C.is_dynamic = img->is_dynamic;
+	C.is_lib = img->is_lib;
+	C.check_roots = img->check_roots;
+	C.start_fn_idx = UINT32_MAX;
+	C.main_sym = UINT32_MAX;
+	C.bss_ds_base_sym = UINT32_MAX;
+	C.bss_test_case_sym = UINT32_MAX;
+	C.args_sym = UINT32_MAX;
+	C.ident = ident;
+	C.bss_test_verdict_sym = UINT32_MAX;
+	C.bss_stack_sym = UINT32_MAX;
+	C.stack_need_sym = UINT32_MAX;
+	C.bss_altstack_sym = UINT32_MAX;
+	C.trap_tab_sym = UINT32_MAX;
+	C.test_msg_sym = UINT32_MAX;
+	C.bss_bench_sym = UINT32_MAX;
+	for (int h = 0; h < A64H__COUNT; h++)
+		C.helper_sym[h] = UINT32_MAX;
+
+	/* Assign marks and precompute ABI + symbols for all IR functions. */
+	C.fn_sym = arena_alloc(C.a, (ir->nfuncs + 1) * sizeof *C.fn_sym);
+	C.fn_idx = arena_alloc(C.a, (ir->nfuncs + 1) * sizeof *C.fn_idx);
+	C.abi = arena_alloc(C.a, (ir->nfuncs + 1) * sizeof *C.abi);
+
+	/* Reserve _start as function 0 for executables so entry_offset is 0. */
+	if (!C.is_lib) {
+		struct a64_fn *sfn = a64_new_fn(&C, "_start", NULL, &C.start_fn_idx);
+		sfn->is_start = 1;
+	}
+
+	int start_found = 0;
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		struct ir_func *f = ir->funcs[i];
+		f->mark = i;
+		C.fn_idx[i] = UINT32_MAX;
+		a64_compute_abi(&C, f, &C.abi[i]);
+
+		if (f->flags & IRF_EXTERN) {
+			/* External C symbol: bound through GOT. */
+			const char *cname = (f->decl && f->decl->name) ? f->decl->name : f->name;
+			C.fn_sym[i] = a64_add_import(&C, cname, NULL);
+			continue;
+		}
+		if (!(f->flags & IRF_LOWERED) || !f->nblocks) {
+			C.fn_sym[i] = UINT32_MAX;
+			continue;
+		}
+		uint32_t fi = 0;
+		struct a64_fn *fn = a64_new_fn(&C, f->name ? f->name : "<fn>", f, &fi);
+		fn->is_export = (f->flags & IRF_EXPORT) != 0 ||
+				(C.is_lib && !(f->flags & IRF_MAIN));
+		C.fn_idx[i] = fi;
+		C.fn_sym[i] = a64_add_sym(&C, A64SYM_FUNC, fi);
+		/* the executor's run when main is async (docs/exec.md §16), else
+		 * main */
+		if (f->flags & IRF_START) {
+			C.main_sym = C.fn_sym[i];
+			start_found = 1;
+		} else if (!start_found && ((f->flags & IRF_MAIN) || (f->name && !strcmp(f->name, "main")))) {
+			if (C.main_sym == UINT32_MAX || (f->flags & IRF_MAIN))
+				C.main_sym = C.fn_sym[i];
+		}
+	}
+
+	/* Place statics into rodata/data/bss buckets. */
+	place_statics(&C);
+
+	/* Allocate data-stack runtime metadata in BSS only if needed. */
+	if (ir->nds > 0)
+		C.bss_ds_base_sym = a64_add_bss(&C, 16u, 8u); /* [0]=base, [8]=size */
+	if (flags & HOST_OPT_TEST) {
+		C.bss_test_case_sym = a64_add_bss(&C, 8u, 8u);
+		C.bss_test_verdict_sym = a64_add_bss(&C, 8u, 8u);
+	}
+
+	/* Compile all lowered IR functions. */
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		struct ir_func *f = ir->funcs[i];
+		if (C.fn_idx[i] != UINT32_MAX)
+			compile_func(&C, f, C.fn_idx[i]);
+	}
+
+	/* Emit _start entry point (for executables) and on-demand runtime helpers. */
+	if (!C.is_lib)
+		a64_emit_start(&C);
+	a64_emit_helpers(&C);
+	a64_finish_stack(&C);
+
+	if (C.errors) {
+		a64_image_free(img);
+		return NULL;
+	}
+
+	/* Propagate dynamic flag (imports may have flipped C.is_dynamic on Linux). */
+	img->is_dynamic = C.is_dynamic;
+
+	/* Two-pass linking & ELF64 / Mach-O packaging. */
+	if (a64_link_and_emit(&C) != 0) {
+		a64_image_free(img);
+		return NULL;
+	}
+
+	return img;
+}
+
+void a64_image_free(struct a64_image *img)
+{
+	if (!img)
+		return;
+	arena_free(&img->a);
+	free(img);
+}

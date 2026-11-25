@@ -1,0 +1,6 @@
+--- stderr
+freed.mt:14:9: error: this block's value refers to local 'ys', which ends with the block
+  14 |         &mut ys[1]
+     |         ^~~~~~~~~~
+1 error generated.
+--- exit 1

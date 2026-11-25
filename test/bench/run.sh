@@ -1,0 +1,87 @@
+#!/bin/sh
+# mote bench on the AArch64 hosts (docs/tools.md §2.9), against goldens,
+# with the fake counter (MOTE_BENCH_FAKE): the images are built and run,
+# only the ticks are made up, so the rows are the same on every machine.
+# Each step runs in a copy of this directory under $TMPDIR, where
+# .mote/bench/last.txt lands: timing.mt (an ok bench and a noisy one),
+# --diff with no last run, then against it, --json, a program benched
+# whole, the failures (a trap, a hang at --until), and proj/ with no PATH
+# (its mote.toml names macos-aarch64 and [bench]). Each against
+# CASE.HOST.expected in the golden runner's format. A host runs natively
+# when it is this machine, linux-aarch64 else in the container
+# MOTE_CONTAINER names (docs/host.md §10); a host that can run neither way
+# is skipped with a line. The cases are golden `mote check` cases as well.
+#
+# usage: sh test/bench/run.sh MOTE ROOT     (UPDATE=1 rewrites the goldens)
+set -u   # not -e: test/timeout.sh's bounded ends with a wait that fails
+
+mote=$1
+root=$2
+case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
+case $root in /*) ;; *) root=$(pwd)/$root ;; esac
+here=$root/test/bench
+. "$root/test/timeout.sh"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-bench.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+
+native=
+case "$(uname -s) $(uname -m)" in
+"Darwin arm64") native=macos-aarch64 ;;
+"Linux aarch64") native=linux-aarch64 ;;
+esac
+
+fail=0
+ran=0
+quiet=30000,29800,30400,30000,30100,60000,59000,60000,60000,61000
+noisy=30000,29800,30400,30000,30100,60000,55000,60000,60000,61000
+later=30500,30500,30500,30500,30500,50000,50000,50000,50000,50000
+
+# golden NAME DIR CMD...: CMD run in DIR, against $here/NAME
+golden() {
+	name=$1
+	dir=$2
+	shift 2
+	(cd "$dir" && bounded 600 "$@") </dev/null >"$tmp/out" 2>"$tmp/err"
+	code=$?
+	{
+		cat "$tmp/out"
+		if [ -s "$tmp/err" ]; then
+			echo "--- stderr"
+			cat "$tmp/err"
+		fi
+		echo "--- exit $code"
+	} >"$tmp/actual"
+	ran=$((ran + 1))
+	if [ "${UPDATE:-0}" = 1 ]; then
+		if [ ! -f "$here/$name" ] || ! cmp -s "$here/$name" "$tmp/actual"; then
+			cp "$tmp/actual" "$here/$name"
+			echo "UPDATED test/bench/$name"
+		fi
+	elif ! diff -u "$here/$name" "$tmp/actual" >"$tmp/diff"; then
+		echo "FAIL test/bench/$name differs"
+		sed '1,2d; s/^/  /' "$tmp/diff"
+		fail=$((fail + 1))
+	fi
+}
+
+for h in macos-aarch64 linux-aarch64; do
+	if [ "$h" != "$native" ] && { [ "$h" = macos-aarch64 ] || [ -z "${MOTE_CONTAINER:-}" ]; }; then
+		echo "bench: $h skipped: not this machine${MOTE_CONTAINER:+ (MOTE_CONTAINER runs Linux images only)}"
+		continue
+	fi
+	w=$tmp/$h
+	mkdir -p "$w"
+	cp -R "$here/timing.mt" "$here/whole.mt" "$here/fails.mt" "$here/proj" "$w/"
+	golden "timing.$h.expected" "$w" env MOTE_BENCH_FAKE=$noisy "$mote" bench --host "$h" timing.mt
+	golden "diff.$h.expected" "$w" sh -c "MOTE_BENCH_FAKE=$quiet '$mote' bench --host $h --diff timing.mt &&
+		cat .mote/bench/last.txt &&
+		MOTE_BENCH_FAKE=$later '$mote' bench --host $h --diff --runs 5 timing.mt"
+	golden "json.$h.expected" "$w" env MOTE_BENCH_FAKE=$quiet "$mote" bench --host "$h" --diff --json timing.mt
+	golden "whole.$h.expected" "$w" env MOTE_BENCH_FAKE=$quiet "$mote" bench --host "$h" whole.mt
+	golden "fails.$h.expected" "$w" env MOTE_BENCH_FAKE=$quiet "$mote" bench --host "$h" --until 1s fails.mt
+	if [ "$h" = macos-aarch64 ]; then
+		golden proj.expected "$w/proj" env MOTE_BENCH_FAKE=$quiet "$mote" bench
+	fi
+done
+echo "bench: $ran runs, $fail differ"
+[ "$fail" -eq 0 ]

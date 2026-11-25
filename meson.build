@@ -92,6 +92,7 @@ lib_src = files(
   'src/fuse.c',
   'src/gdbstub.c',
   'src/guard.c',
+  'src/host.c',
   'src/inline.c',
   'src/intern.c',
   'src/ir.c',

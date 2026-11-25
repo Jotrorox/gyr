@@ -11,6 +11,6 @@ worst case 48 bytes: main 12 + __bad_interrupt 36 (one interrupt level)
 stack of core 1: 0 bytes
       0  __core1         no frame
 worst case of core 1 36 bytes: core 1 0 + its interrupt entries 36 (1 level)
-core 0: 48 bytes, stack from 0x20081ff8 down to 0x20081fc8; the next core's stack at 0x20081000, 4040 bytes spare
+core 0: 48 bytes, stack from 0x20082000 down to 0x20081fd0; the next core's stack at 0x20081000, 4048 bytes spare
 core 1: 36 bytes, stack from 0x20081000 down to 0x20080fdc; statics end at 0x20000038, 528292 bytes spare
 --- exit 0

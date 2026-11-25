@@ -21,6 +21,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* roots_check(…, ROOTS_QUIET): the rules' errors are computed and not
+ * reported (mote --no-root-check, docs/host.md §13.3); the limits' are. */
+static int quiet;
+#define error_at(...) do { if (!quiet) (error_at)(__VA_ARGS__); } while (0)
+#define note_at(...) do { if (!quiet) (note_at)(__VA_ARGS__); } while (0)
+
 #define ROOTS_MAX 128           /* roots and locations per function */
 #define ROOTS_MAX_BLOCKS 4096
 #define ROOTS_MAX_TEMPS 16384
@@ -174,6 +180,8 @@ enum op_kind {
 	O_RET,       /* return a (S2) */
 	O_ESCAPE,    /* a leaves the scope of depth ent (S3) */
 	O_SPAWN,     /* args go to a spawned task (S4) */
+	O_SITE,      /* a store through a reference into the locations in a, at the
+		      * assignment at: recorded for --check-roots (docs/host.md §13.3) */
 };
 
 enum { LD_PLAIN, LD_ITER, LD_LINK, LD_UNKNOWN };  /* O_LOAD flag: how the value is typed */
@@ -189,6 +197,7 @@ struct op {
 	struct rfn *callee;
 	struct type *fty;     /* O_CALLV: the type of the function value */
 	const char *what;     /* O_TRUNC: the method; O_CALL: the callee */
+	struct node *at;      /* O_SITE: the assignment */
 	span sp;
 	rset c;
 };
@@ -391,8 +400,8 @@ static void limit_hit(struct cfg *g, struct node *fn, const char *what, int lim)
 	if (g->full)
 		return;
 	g->full = 1;
-	error_at(fn->nsp, "too many %s in function '%s' for root inference (limit %d)", what,
-		 fn->name ? fn->name : "?", lim);
+	(error_at)(fn->nsp, "too many %s in function '%s' for root inference (limit %d)", what,
+		   fn->name ? fn->name : "?", lim);
 }
 
 static struct node *cur_fn;  /* for limit messages */
@@ -708,6 +717,32 @@ static void e_store(struct lctx *L, span sp, int locs, int v, int strong, int li
 	o->b = v;
 	o->ent = strong;
 	o->flag = (uint8_t)link;
+}
+
+static void e_site(struct lctx *L, struct node *at, int locs)
+{
+	if (locs < 0)
+		return;
+	use_temp(L, locs);
+	uint32_t i = emit(L, O_SITE, at->sp);
+	opat(L, i)->a = locs;
+	opat(L, i)->at = at;
+}
+
+/* Whether the place x is reached through a reference: a field or element
+ * of what a reference (or slice) points to (docs/host.md §13.3). */
+static int through_ref(struct node *x, int depth)
+{
+	while (x && x->kind == N_PAREN)
+		x = x->a;
+	if (!x || depth > 64 || (x->kind != N_MEMBER && x->kind != N_INDEX))
+		return 0;
+	if (x->kind == N_MEMBER && x->decl)
+		return 0;  /* a module's item */
+	struct node *base = x->a;
+	if (!base || (base->ty && base->ty->kind == TY_TYPE))
+		return 0;
+	return is_ref(base->ty) || through_ref(base, depth + 1);
 }
 
 static void e_trunc(struct lctx *L, span sp, int locs, const char *what)
@@ -1616,7 +1651,10 @@ static void lassign(struct lctx *L, struct node *x)
 	struct node *a = x->a;
 	if (x->op != TOK_EQ) {  /* += and friends: integers */
 		lv(L, x->b);
-		lv(L, a);
+		int isp;
+		int locs = lv_or_loc(L, a, &isp);
+		if (isp && (through_ref(a, 0) || is_ref(a->ty)))
+			e_site(L, x, locs);
 		return;
 	}
 	int v = lv(L, x->b);
@@ -1627,12 +1665,16 @@ static void lassign(struct lctx *L, struct node *x)
 	int through = is_ref(ta) && tb && tb->kind != TY_ERROR &&
 		      (tb->kind != TY_REF || (is_ref(ta->a) && tb->a == ta->a->a));
 	if (through) {
-		e_store(L, x->b->sp, lv(L, a), v, -1, store_kind(tb));
+		int locs = lv(L, a);
+		e_store(L, x->b->sp, locs, v, -1, store_kind(tb));
+		e_site(L, x, locs);
 		return;
 	}
 	if (!has_refs(ta)) {
 		int isp;
-		lv_or_loc(L, a, &isp);
+		int locs = lv_or_loc(L, a, &isp);
+		if (isp && through_ref(a, 0))
+			e_site(L, x, locs);
 		return;
 	}
 	struct node *t = a;
@@ -1647,6 +1689,8 @@ static void lassign(struct lctx *L, struct node *x)
 	int locs = lv_or_loc(L, a, &isp);
 	if (isp)
 		e_store(L, x->b->sp, locs, v, -1, store_kind(tb));
+	if (isp && through_ref(a, 0))
+		e_site(L, x, locs);
 }
 
 static int lbinary(struct lctx *L, struct node *x)
@@ -2474,6 +2518,81 @@ static void observe(struct an *A, int ent, const rset *v)
 	observer(observer_ctx, g->ent[ent].decl, buf);
 }
 
+/* O_SITE in the reporting round: the roots of the locations a store
+ * through a reference writes (docs/host.md §13.3), into p->root_sites. */
+static void record_site(struct an *A, struct op *o)
+{
+	struct cfg *g = A->g;
+	struct program *p = A->R->p;
+	int t = o->a, sl = t >= 0 ? g->tslot[t] : -1;
+	rset v = t < 0 ? rs_none : sl >= 0 ? A->cur.held[sl] : A->tv[t];
+	struct root_sites *S = p->root_sites;
+	if (!S) {
+		S = p->root_sites = arena_alloc(&p->a, sizeof *S);
+		memset(S, 0, sizeof *S);
+	}
+	struct root_site *e = NULL;
+	for (uint32_t k = S->n; k > 0 && !e; k--)   /* a block analysed again */
+		if (S->s[k - 1].at == o->at)
+			e = &S->s[k - 1];
+	if (!e) {
+		S->s = grow(&p->a, S->s, S->n, &S->cap, sizeof *S->s);
+		e = &S->s[S->n++];
+		memset(e, 0, sizeof *e);
+		e->at = o->at;
+	}
+	char buf[512];
+	size_t n = 0;
+	buf[0] = '\0';
+	if (e->names)
+		n = (size_t)snprintf(buf, sizeof buf, "%s", e->names);
+	for (int i = 0; i < g->nent; i++)
+		for (int in = 0; in < 2; in++) {
+			if (!rs_get(&v, i, in))
+				continue;
+			struct entry *en = &g->ent[i];
+			int kind = en->kind == E_STATIC ? RSR_STATIC : en->kind == E_LOCAL ? RSR_LOCAL : -1;
+			int dup = 0;
+			for (uint32_t j = 0; j < e->n; j++)
+				dup |= kind >= 0 && e->r[j].kind == kind && e->r[j].decl == en->decl &&
+				       e->r[j].interior == in;
+			if (dup)
+				continue;
+			if (kind < 0 || !en->decl || e->n == ROOTS_SITE_MAX)
+				e->other = 1;
+			else
+				e->r[e->n++] = (struct root_ref){(uint8_t)kind, (uint8_t)in, en->decl};
+			if (n < sizeof buf)
+				n += (size_t)snprintf(buf + n, sizeof buf - n, "%s%s%s", n ? ", " : "",
+						      desc(g, i), in ? " (interior)" : "");
+		}
+	e->names = arena_strndup(&p->a, buf, n < sizeof buf ? n : sizeof buf - 1);
+}
+
+static int cmp_site(const void *a, const void *b)
+{
+	uintptr_t x = (uintptr_t)((const struct root_site *)a)->at;
+	uintptr_t y = (uintptr_t)((const struct root_site *)b)->at;
+	return x < y ? -1 : x > y;
+}
+
+const struct root_site *roots_site(const struct program *p, const struct node *at)
+{
+	const struct root_sites *S = p->root_sites;
+	uint32_t lo = 0, hi = S ? S->n : 0;
+	while (lo < hi) {
+		uint32_t m = lo + (hi - lo) / 2;
+		uintptr_t x = (uintptr_t)S->s[m].at;
+		if (x == (uintptr_t)at)
+			return &S->s[m];
+		if (x < (uintptr_t)at)
+			lo = m + 1;
+		else
+			hi = m;
+	}
+	return NULL;
+}
+
 static void exec(struct an *A, struct op *o)
 {
 	struct cfg *g = A->g;
@@ -2581,6 +2700,10 @@ static void exec(struct an *A, struct op *o)
 					 : "this block's value refers to %s, which ends with the block",
 					 desc(g, i));
 			}
+		return;
+	case O_SITE:
+		if (A->report)
+			record_site(A, o);
 		return;
 	case O_SPAWN:
 		for (uint32_t j = 0; j < o->n; j++) {
@@ -2888,5 +3011,15 @@ int roots_check(struct program *p, int dump, FILE *out)
 	arena_free(&R->scratch);
 	arena_free(&R->a);
 	arena_free(&ctx);
+	if (p->root_sites && p->root_sites->n)
+		qsort(p->root_sites->s, p->root_sites->n, sizeof *p->root_sites->s, cmp_site);
 	return diag_error_count() - before;
+}
+
+int roots_check_quiet(struct program *p)
+{
+	quiet = 1;
+	int n = roots_check(p, 0, NULL);
+	quiet = 0;
+	return n;
 }

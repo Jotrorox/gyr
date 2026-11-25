@@ -20,6 +20,39 @@
  * Returns the number of errors reported. */
 int roots_check(struct program *p, int dump, FILE *out);
 
+/* roots_check_quiet(): the same pass, its rules' errors computed and not
+ * reported (the test flag --no-root-check, docs/host.md §13.3); its limits'
+ * errors still are. Returns the number of errors reported. */
+int roots_check_quiet(struct program *p);
+
+/* A store through a reference (docs/host.md §13.3): the assignment and the
+ * roots of the place it writes, at that point, as the reporting round finds
+ * them; --check-roots checks each against the current extent of its
+ * roots. A root that is no static and no local of the function (a
+ * parameter's target, data behind one, a temporary, "a static") has no
+ * extent the function knows: `other`. */
+#define ROOTS_SITE_MAX 4
+enum { RSR_STATIC, RSR_LOCAL };
+struct root_ref {
+	uint8_t kind;          /* RSR_* */
+	uint8_t interior;
+	struct decl *decl;
+};
+struct root_site {
+	const struct node *at;  /* the N_ASSIGN */
+	struct root_ref r[ROOTS_SITE_MAX];
+	uint8_t n;
+	uint8_t other;          /* some root has no extent here, or more than ROOTS_SITE_MAX */
+	const char *names;      /* every root as messages name them, joined by ", " */
+};
+struct root_sites {
+	struct root_site *s;   /* sorted by at */
+	uint32_t n, cap;
+};
+
+/* The site of the assignment at, or NULL. */
+const struct root_site *roots_site(const struct program *p, const struct node *at);
+
 /* mote lsp's hover (docs/lsp.md §6): when set, the reporting pass calls
  * fn for every binding of a local that holds references and every
  * assignment to one, with the local's decl and the roots it holds there,

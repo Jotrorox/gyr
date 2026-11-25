@@ -1,0 +1,102 @@
+static var @S: P in ram = P { x: 0, y: 0 }
+static var @ds.region: [u8; 32768] in ram
+static var @ds.top0: usize in ram = 16360
+
+fn main() -> u8 main {
+  var %53 e: &mut ram u32
+  slot $0 local: P
+bb0:
+  %0: &mut ram P = addr $0
+  %1: &mut ram u32 = field %0, x
+  store.ram %1, 1
+  %2: &mut ram u32 = field %0, y
+  store.ram %2, 2
+  %4: &mut ram u32 = field %0, y
+  %5: usize = cast %4
+  %6: usize = cast %0
+  %7: usize = add %6, 8
+  intrinsic root_check(%5, 4, %6, %7) "local 'local'"
+  store.ram %4, 5
+  %8: &mut ram P = global @S
+  %75: &mut ram u32 = field %8, x
+  %76: usize = cast %75
+  intrinsic root_check(%76, 4) "the target of parameter 'p'"
+  store.ram %75, 3
+  %11: &mut ram u32 = field %8, x
+  %12: u32 = load.ram %11
+  check_add %12, 1 : u32 @24:5
+  %13: u32 = add %12, 1
+  %14: usize = cast %11
+  %16: usize = cast %8
+  %17: usize = add %16, 8
+  intrinsic root_check(%14, 4, %16, %17) "static 'S'"
+  store.ram %11, %13
+  %18: &mut ram usize = global @ds.top0
+  %19: usize = load.ram %18
+  %20: usize = add %19, 7
+  %21: usize = and %20, -8
+  %22: usize = add %21, 4
+  store.ram %18, %22
+  %23: &mut ram [u8; 32768] = global @ds.region
+  %24: &mut ram u8 = elem %23, %21
+  %25: &mut ram [u32; ..268435456] = cast %24
+  set_len %25, 0
+  %26: usize = len %25
+  %27: &mut ram u32 = elem %25, %26
+  %28: usize = cast %27
+  %30: usize = cast %23
+  %31: usize = sub %28, %30
+  %32: usize = add %31, 4
+  store.ram %18, %32
+  store.ram %27, 1
+  %34: usize = add %26, 1
+  set_len %25, %34
+  %35: usize = len %25
+  %36: &mut ram u32 = elem %25, %35
+  %37: usize = cast %36
+  %39: usize = cast %23
+  %40: usize = sub %37, %39
+  %41: usize = add %40, 4
+  store.ram %18, %41
+  store.ram %36, 2
+  %43: usize = add %35, 1
+  set_len %25, %43
+  %44: usize = len %25
+  %45: &mut ram u32 = elem %25, %44
+  %46: usize = cast %45
+  %48: usize = cast %23
+  %49: usize = sub %46, %48
+  %50: usize = add %49, 4
+  store.ram %18, %50
+  store.ram %45, 3
+  %52: usize = add %44, 1
+  set_len %25, %52
+  %54: usize = len %25
+  check_lt 1, %54 @26:18
+  %53: &mut ram u32 = elem %25, 1
+  %56: usize = cast %53
+  %57: usize = len %25
+  %58: &mut ram u32 = elem %25, %57
+  %59: usize = cast %25
+  %60: usize = cast %58
+  intrinsic root_check(%56, 4, %59, %60) "local 'xs'"
+  store.ram %53, 9
+  %61: &mut ram u32 = field %0, x
+  store.ram %61, 4
+  %62: &mut ram u32 = field %0, y
+  %63: u32 = load.ram %62
+  %65: &mut ram u32 = field %8, x
+  %66: u32 = load.ram %65
+  check_add %63, %66 : u32 @29:6
+  %67: u32 = add %63, %66
+  %68: usize = len %25
+  check_lt 1, %68 @29:22
+  %69: &mut ram u32 = elem %25, 1
+  %70: u32 = load.ram %69
+  check_add %67, %70 : u32 @29:6
+  %71: u32 = add %67, %70
+  %72: u8 = cast %71
+  store.ram %18, %19
+  ret %72
+}
+--- exit 0

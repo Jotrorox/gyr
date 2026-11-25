@@ -6,5 +6,5 @@ highs 0   373 ns x1152 380 ns x128
 highs 1   873 ns x576 880 ns x64
 bits      1247..1253 ns rise to rise within a frame
 lows      373..880 ns within a frame
-latch     15533.3 us between frames at least
+latch     15532.9 us between frames at least
 datasheet every high and low within the WS2812B's windows: T0H 250..550, T1H 650..950, T0L 700..1000, T1L 300..600 ns, a latch of 50 us or more

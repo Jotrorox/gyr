@@ -1,0 +1,100 @@
+// Linux x86-64 host manifest (System V AMD64 ABI, ELF64, direct kernel syscall boundary).
+// Syscall numbers follow the Linux kernel's arch/x86/entry/syscalls/syscall_64.tbl ABI
+// and live in syscalls.mt alongside this file (regenerable via tools/syscall2mote).
+
+use hal.host.{AbiKind, BoundaryKind, CpuFeatures, Errno, Host, HostArch, HostCaps, HostOs, ImageKind, LinkMode, MapFlags, SignalVec, ThreadModel, WakeKind}
+
+pub const HOST: Host = Host {
+    name: "linux-x86_64",
+    arch: HostArch.X86_64,
+    os: HostOs.Linux,
+    abi: AbiKind.SysV64,
+    image: ImageKind.Elf64,
+    link_modes: [LinkMode.Static, LinkMode.Dynamic],
+    boundary: BoundaryKind.Syscall,
+    boundary_lib: "",
+    page_size: 4096,
+    va_bits: 48,
+    data_stack: 256 * 1024 * 1024,
+    reserved_reg: "",
+    tls_reg: "fs_base",
+    wake: [WakeKind.IoUring, WakeKind.Epoll],
+    thread_model: ThreadModel.Clone3,
+    cpu: CpuFeatures {
+        neon: false,
+        crc32: true,
+        aes: false,
+        sha2: false,
+        atomics: true,
+        sve: false,
+        sse42: true,
+        avx2: true,
+        avx512: false,
+    },
+}
+
+pub const CAPS: HostCaps = HostCaps {
+    fpu32: true,
+    fpu64: true,
+    simd: true,
+    mmu: true,
+    os: true,
+    threads: true,
+    datastacks: true,
+    net: true,
+    fs: true,
+    gpu: false,
+}
+
+// Linux x86-64 signal numbers (asm-generic/signal.h).
+pub const SIGINT: u8 = 2
+pub const SIGSEGV: u8 = 11
+pub const SIGPIPE: u8 = 13
+pub const SIGALRM: u8 = 14
+pub const SIGTERM: u8 = 15
+pub const SIGCHLD: u8 = 17
+pub const SIGPROF: u8 = 27
+
+pub const SIGNALS: [SignalVec; 7] = [
+    SignalVec { name: "SIGINT", num: SIGINT, catchable: true },
+    SignalVec { name: "SIGSEGV", num: SIGSEGV, catchable: true },
+    SignalVec { name: "SIGPIPE", num: SIGPIPE, catchable: true },
+    SignalVec { name: "SIGALRM", num: SIGALRM, catchable: true },
+    SignalVec { name: "SIGTERM", num: SIGTERM, catchable: true },
+    SignalVec { name: "SIGCHLD", num: SIGCHLD, catchable: true },
+    SignalVec { name: "SIGPROF", num: SIGPROF, catchable: true },
+]
+
+// Linux x86-64 mmap flags.
+pub const MAP_SHARED: MapFlags = MapFlags { bits: 0x01 }
+pub const MAP_PRIVATE: MapFlags = MapFlags { bits: 0x02 }
+pub const MAP_FIXED: MapFlags = MapFlags { bits: 0x10 }
+pub const MAP_ANON: MapFlags = MapFlags { bits: 0x20 }
+
+// Common Linux errno values (asm-generic/errno-base.h, errno.h).
+pub const EPERM: Errno = Errno { code: 1 }
+pub const ENOENT: Errno = Errno { code: 2 }
+pub const ESRCH: Errno = Errno { code: 3 }
+pub const EINTR: Errno = Errno { code: 4 }
+pub const EIO: Errno = Errno { code: 5 }
+pub const EBADF: Errno = Errno { code: 9 }
+pub const ECHILD: Errno = Errno { code: 10 }
+pub const EAGAIN: Errno = Errno { code: 11 }
+pub const ENOMEM: Errno = Errno { code: 12 }
+pub const EACCES: Errno = Errno { code: 13 }
+pub const EFAULT: Errno = Errno { code: 14 }
+pub const EBUSY: Errno = Errno { code: 16 }
+pub const EEXIST: Errno = Errno { code: 17 }
+pub const ENOTDIR: Errno = Errno { code: 20 }
+pub const EISDIR: Errno = Errno { code: 21 }
+pub const EINVAL: Errno = Errno { code: 22 }
+pub const EMFILE: Errno = Errno { code: 24 }
+pub const ENOSPC: Errno = Errno { code: 28 }
+pub const ESPIPE: Errno = Errno { code: 29 }
+pub const EPIPE: Errno = Errno { code: 32 }
+pub const ERANGE: Errno = Errno { code: 34 }
+pub const ENOSYS: Errno = Errno { code: 38 }
+pub const EADDRINUSE: Errno = Errno { code: 98 }
+pub const ECONNRESET: Errno = Errno { code: 104 }
+pub const ETIMEDOUT: Errno = Errno { code: 110 }
+pub const ECONNREFUSED: Errno = Errno { code: 111 }

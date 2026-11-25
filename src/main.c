@@ -15,7 +15,8 @@ static const char usage_text[] =
 	"  build    compile to an Intel HEX image (docs/avr.md)\n"
 	"  check    type-check without generating code\n"
 	"  run      build and run the host target\n"
-	"  test     run #[test] functions in the simulator (docs/tools.md)\n"
+	"  test     run #[test] functions in the simulator, or natively with --host\n"
+	"           (docs/tools.md)\n"
 	"  fmt      format source files in place (--check: only say which)\n"
 	"  doc      generate documentation\n"
 	"\n"
@@ -24,7 +25,9 @@ static const char usage_text[] =
 	"           --stacks, --mpu, --driver NAME: a driver's bytes against its [size] budget)\n"
 	"  stack    worst-case call-stack depth per entry point and the path to it\n"
 	"  timing   cycle estimate of every function, or of one (mote timing FN FILE)\n"
-	"  bench    run #[bench] functions with the cycle counter\n"
+	"  bench    run #[bench] functions on a host's cycle counter: the median and\n"
+	"           spread of each over [bench] runs (--runs N, --diff, --json;\n"
+	"           docs/tools.md §2.9)\n"
 	"  prof     sample a running host program\n"
 	"\n"
 	"hardware and images:\n"
@@ -60,7 +63,16 @@ static const char usage_text[] =
 static const char usage_opts[] =
 	"options:\n"
 	"  --target NAME   target device (e.g. attiny85)\n"
-	"  --host NAME     target host (e.g. linux-x86_64)\n"
+	"  --host NAME     target host (e.g. linux-aarch64, macos-aarch64)\n"
+	"                  (test: --until is each test's wall-clock limit, default 10s;\n"
+	"                  bench: each run's, default 60s)\n"
+	"  --runs N        bench: the runs of each bench (default: [bench] runs, else 5)\n"
+	"  --diff          bench: each median against the last run's\n"
+	"  --json          bench: the results as one JSON object\n"
+	"  --statics       run: print the statics' bytes when main returns or a trap\n"
+	"                  ends the program (docs/host.md §10)\n"
+	"  --watch         run: build and run again whenever a file of the program\n"
+	"                  changes (docs/host.md §10.2)\n"
 	"  --exec E        the executor of async fn main: full or micro (default: [std]\n"
 	"                  exec of mote.toml, else the part's); N=full or N=micro:\n"
 	"                  the executor of core N's block (default: [core.N] exec,\n"
@@ -191,6 +203,7 @@ static int parse_args(int argc, char **argv, struct opts *o)
 		if (!only_files && a[0] == '-' && a[1] != '\0') {
 			if (strcmp(a, "--") == 0) {
 				only_files = 1;
+				o->dashdash = o->ninputs + 1;
 			} else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
 				usage(stdout);
 				return EXIT_OK;
@@ -407,12 +420,37 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->accel = 1;
 			} else if (strcmp(a, "--mpu") == 0) {   /* docs/security.md §7 */
 				o->mpu = 1;
+			} else if (strcmp(a, "--check-roots") == 0) {
+				o->check_roots = 1;
+			} else if (strcmp(a, "--statics") == 0) {
+				o->statics = 1;
+			} else if (strcmp(a, "--watch") == 0) {
+				o->watch = 1;
+			} else if (strcmp(a, "--json") == 0) {
+				o->json = 1;
+			} else if (strcmp(a, "--flame") == 0) {
+				o->flame = 1;
+			} else if (strcmp(a, "--no-root-check") == 0) {
+				o->no_root_check = 1;
+			} else if (strcmp(a, "--diff") == 0) {   /* docs/tools.md §2.9 */
+				o->diff = 1;
+			} else if (strcmp(a, "--runs") == 0 || strcmp(a, "--gpu") == 0 ||
+				   strcmp(a, "--shader") == 0) {
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				const char **dst = a[2] == 'r' ? &o->runs
+					: a[2] == 'g' ? &o->gpu : &o->shader;
+				*dst = argv[++i];
 			} else if (strncmp(a, "--why=", 6) == 0) {
 				o->why = a + 6;
 			} else if (strncmp(a, "--after=", 8) == 0) {
 				o->after = a + 8;
 			} else if (strncmp(a, "--target=", 9) == 0) {
 				o->target = a + 9;
+			} else if (strcmp(a, "--identity") == 0) {   /* sign: refused (docs/host.md §11) */
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				o->identity = argv[++i];
 			} else if (strncmp(a, "--host=", 7) == 0) {
 				o->host = a + 7;
 			} else if (strncmp(a, "--std=", 6) == 0) {

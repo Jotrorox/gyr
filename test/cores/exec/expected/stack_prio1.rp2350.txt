@@ -19,6 +19,6 @@ worst case 104 bytes: main 12 + executor high (PENDSV) 56 + __bad_interrupt 36 (
 stack of core 1: 0 bytes
       0  __core1         no frame
 worst case of core 1 92 bytes: core 1 0 + its interrupt entries 92 (2 levels)
-core 0: 104 bytes, stack from 0x20081ff8 down to 0x20081f90; the next core's stack at 0x20081000, 3984 bytes spare
+core 0: 104 bytes, stack from 0x20082000 down to 0x20081f98; the next core's stack at 0x20081000, 3992 bytes spare
 core 1: 92 bytes, stack from 0x20081000 down to 0x20080fa4; statics end at 0x20000068, 528188 bytes spare
 --- exit 0

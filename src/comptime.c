@@ -3220,7 +3220,7 @@ static int lay(const struct cval *v, struct type *t, uint8_t *b)
 		if (t->sub == ARR_FIXED && v->u.agg.n != t->len)
 			return -1;
 		if (t->sub == ARR_CAP) {
-			uint32_t pre = t->len > 0xff ? 2 : 1;
+			uint32_t pre = cap_len_size(t->len);
 			put_int(b, v->u.agg.n, pre, 0);
 			off = (pre + t->a->align - 1) / t->a->align * t->a->align;
 		}

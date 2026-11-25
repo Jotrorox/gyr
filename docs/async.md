@@ -731,6 +731,10 @@ The executor is `exec.micro.run` (docs/exec.md); this pass gives it:
   is set, a task finishes, a task is cancelled — this pass adds a call of
   `exec.event.wake()` (§6, §9). Cancellation is handled inside `poll`
   (the CANCEL bit).
+- Where `async fn main`'s task finishes, after that `wake()`, a call of
+  `exec.event.main_end()` when the program's `exec.event` declares one:
+  only a host's does (its process ends, docs/exec.md §16); on a part
+  nothing changes.
 - The hooks the pass did not call are dropped after it.
 
 ## 14. Errors

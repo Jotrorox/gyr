@@ -1,0 +1,6 @@
+--- stderr
+err_double_close.mt:10:24: error: 'f' is used after it was consumed
+  10 |     let _ = file.close(f)
+     |                        ^
+1 error generated.
+--- exit 1

@@ -812,7 +812,7 @@ static struct type *pointee(const struct cg *g, const struct ir_opnd *o)
 
 static uint32_t cap_prefix(const struct type *arr, uint32_t *pre)
 {
-	*pre = arr->len > 0xFF ? 2 : 1;
+	*pre = cap_len_size(arr->len);
 	return align_up(*pre, arr->a->align);
 }
 

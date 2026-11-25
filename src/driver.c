@@ -1,4 +1,5 @@
 #define _XOPEN_SOURCE 700  /* realpath */
+#define _DARWIN_C_SOURCE   /* macOS: mkdtemp, which POSIX puts in stdlib.h */
 
 #include "driver.h"
 #include "accel.h"
@@ -25,6 +26,11 @@
 #include "calls.h"
 #include "cores.h"
 #include "stacks.h"
+#include "host.h"
+#include "a64.h"
+#include "x64.h"
+#include "macho.h"
+#include "sign.h"
 #include "manifest.h"
 #include "opt.h"
 #include "loaded.h"
@@ -47,7 +53,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
+#include <errno.h>
+#include <poll.h>
+#include <signal.h>
+#include <time.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 typedef int (*cmd_fn)(const struct opts *);
 
@@ -111,6 +123,8 @@ int driver_run(const struct opts *o)
 	for (int k = 0; k < d.ninputs; k++) {
 		struct stat st;
 		const char *in = d.inputs[k];
+		if ((o->cmd == CMD_RUN && k > 0) || o->cmd == CMD_SIGN)   /* the program's arguments, a file */
+			continue;
 		if (o->cmd == CMD_LEX || o->cmd == CMD_PARSE || o->cmd == CMD_TEST ||
 		    o->cmd == CMD_FMT || o->cmd == CMD_CPARSE || o->cmd == CMD_LINK || stat(in, &st) != 0 ||
 		    !S_ISDIR(st.st_mode))
@@ -146,13 +160,9 @@ static int not_yet(const struct opts *o)
 }
 
 int cmd_new(const struct opts *o) { return not_yet(o); }
-int cmd_run(const struct opts *o) { return not_yet(o); }
 int cmd_doc(const struct opts *o) { return not_yet(o); }
-int cmd_bench(const struct opts *o) { return not_yet(o); }
 int cmd_prof(const struct opts *o) { return not_yet(o); }
-int cmd_sign(const struct opts *o) { return not_yet(o); }
 
-int cmd_host(const struct opts *o) { return not_yet(o); }
 
 /* mote lex: one token per line, KIND text @line:col. NEWLINE prints its
  * text as \\n and EOF prints none. */
@@ -633,14 +643,49 @@ static const char *device_family(const struct program *p, const char *target)
 	return device_ptr_size(p, target) == 4 ? "arm" : "avr";
 }
 
+/* The family of a host's files (docs/manifest.md §19, docs/host.md §14):
+ * its operating system, the part of its name before the first '-' or '_'
+ * ("macos-aarch64": "macos"), when module.c has files for it, else
+ * "host". */
+static const char *host_family(const char *host)
+{
+	static const char *const oses[] = {"macos", "linux", "windows"};
+	for (size_t k = 0; host && k < sizeof oses / sizeof *oses; k++) {
+		size_t n = strlen(oses[k]);
+		if (!strncmp(host, oses[k], n) && (host[n] == '-' || host[n] == '_' || !host[n]))
+			return oses[k];
+	}
+	return "host";
+}
+
+/* The host manifest a program loaded (hal.hosts.NAME): NAME, or NULL. */
+static const char *loaded_host(const struct program *p)
+{
+	for (uint32_t i = 0; i < p->nmods; i++)
+		if (!strncmp(p->mods[i]->name, "hal.hosts.", 10))
+			return p->mods[i]->name + 10;
+	return NULL;
+}
+
+static int has_host(const struct program *p)
+{
+	for (uint32_t i = 0; i < p->nmods; i++)
+		if (!strncmp(p->mods[i]->name, "hal.hosts.", 10))
+			return 1;
+	return 0;
+}
+
 /* The front end, as mote check runs it: loads the files named as the root
  * module plus every module they use (and with --target NAME the device
- * manifest hal.devices.NAME), resolves names, type-checks, infers roots,
+ * manifest hal.devices.NAME, or with --host NAME the host manifest
+ * hal.hosts.NAME), resolves names, type-checks, infers roots,
  * runs the comptime interpreter (which writes mote.lock) and checks the
- * program against the device manifest. Each stage runs only if the one
+ * program against the device or host manifest. Each stage runs only if the one
  * before it reported nothing; dump turns on the --layout, --roots,
  * --comptime and --manifest dumps. Returns program_load()'s result in
  * *loaded, and 1 when every stage ran and reported nothing. */
+static int bench_on_part(const struct program *p);
+
 static int front_end(const struct opts *o, struct program *p, int *loaded, int dump)
 {
 	const char *std = o->std ? o->std : getenv("MOTE_STD");
@@ -656,12 +701,15 @@ static int front_end(const struct opts *o, struct program *p, int *loaded, int d
 	static char cli_dev[64];
 	const char *cli_arch = NULL;
 	const char *cli_target = split_target(o->target, cli_dev, sizeof cli_dev, &cli_arch);
-	dop.family = target_family(cli_target, std);
+	dop.family = o->host ? host_family(o->host) : target_family(cli_target, std);
 	dop.arch = cli_arch;
 	int rc, no_device = 0, ok = 0, again = 0;
-	static char toml_dev[32], toml_arch[16];
-	const char *target;
-reload:
+	static char toml_dev[32], toml_arch[16], toml_host[48];
+	const char *target, *host;
+reload:;
+	/* a load with errors (a syntax error) is not loaded again for another
+	 * family: its errors would be reported twice */
+	int before_load = diag_error_count();
 	rc = program_load_deps(p, o->inputs, o->ninputs, std && *std ? std : NULL, &dop);
 	/* [c] blobs against mote.lock (docs/esp.md §6) */
 	int blob_errors = rc == 0 && p->toml ? blobs_resolve(p, o->locked) : 0;
@@ -671,24 +719,42 @@ reload:
 	no_device = 0;
 	*loaded = rc;
 	int load_errors = diag_error_count();
+	if (load_errors != before_load)
+		load_errors = -1;   /* never equal: no second load */
 	if (rc == 0 && o->load_hook)
 		o->load_hook(p, o->hook_ctx);
-	/* The part: --target, else mote.toml's [target] device (docs/manifest.md
-	 * §13), else the caller's fallback (mote sim: the attiny85). */
+	if (rc == 0 && o->target && o->host) {
+		error_plain("cannot specify both --target '%s' and --host '%s'", o->target, o->host);
+		no_device = 1;
+	}
+	/* The part or host: --target / --host, else mote.toml's [target] device or
+	 * host (docs/manifest.md §13, docs/host.md), else the caller's fallback. */
 	target = cli_target;
-	if (rc == 0 && !target) {
+	host = o->host;
+	if (rc == 0 && !target && !host) {
 		ct_toml_device(p, toml_dev, sizeof toml_dev);
-		target = toml_dev[0] ? toml_dev : o->fallback_target;
+		ct_toml_host(p, toml_host, sizeof toml_host);
+		if (toml_dev[0] && toml_host[0]) {
+			error_plain("mote.toml sets both [target] device = \"%s\" and host = \"%s\"",
+				    toml_dev, toml_host);
+			no_device = 1;
+		} else if (toml_dev[0]) {
+			target = toml_dev;
+		} else if (toml_host[0]) {
+			host = toml_host;
+		} else {
+			target = o->fallback_target;
+		}
 	}
 	/* The core section: --target PART-riscv, else [target] arch
 	 * (docs/manifest.md §24.10); another than the files were loaded for
 	 * loads the program again. */
 	const char *want_arch = cli_arch;
-	if (rc == 0 && !o->target) {
+	if (rc == 0 && !o->target && !host) {
 		ct_toml_arch(p, toml_arch, sizeof toml_arch);
 		want_arch = toml_arch[0] ? toml_arch : NULL;
 	}
-	if (rc == 0 && target) {
+	if (rc == 0 && !no_device && target) {
 		char dotted[256];
 		snprintf(dotted, sizeof dotted, "hal.devices.%s", target);
 		no_device = strchr(target, '.') || strchr(target, '/') ||
@@ -698,13 +764,28 @@ reload:
 				    "of the standard library%s", target, target,
 				    p->std ? "" : " (none was found: use --std DIR or MOTE_STD)");
 	}
-	/* An image needs a part: with none named, the HAL's registers would
+	if (rc == 0 && !no_device && host) {
+		char mod_name[64], dotted[256];
+		if (host_normalize_name(host, mod_name, sizeof mod_name) != 0) {
+			no_device = 1;
+			error_plain("invalid host name '%s'", host);
+		} else {
+			snprintf(dotted, sizeof dotted, "hal.hosts.%s", mod_name);
+			no_device = !program_add_module(p, dotted);
+			if (no_device)
+				error_plain("no host manifest for '%s': hal/hosts/%s is not a module "
+					    "of the standard library%s", host, mod_name,
+					    p->std ? "" : " (none was found: use --std DIR or MOTE_STD)");
+		}
+	}
+	int is_host = rc == 0 && !no_device && (host != NULL || has_host(p));
+	/* An image needs a part or host: with none named, the HAL's registers would
 	 * only be a cascade of undefined names (docs/flash.md §1). */
-	if (rc == 0 && !target && o->need_part && !has_device(p)) {
-		error_plain("no target part: give --target NAME or [target] device in mote.toml");
+	if (rc == 0 && !target && !host && o->need_part && !has_device(p) && !has_host(p)) {
+		error_plain("no target part or host: give --target NAME, --host NAME, or [target] device/host in mote.toml");
 		no_device = 1;
 	}
-	if (rc == 0 && !again && !blob_errors && load_errors == diag_error_count() &&
+	if (rc == 0 && !again && !blob_errors && !is_host && load_errors == diag_error_count() &&
 	    (strcmp(device_family(p, target), dop.family) ||
 	     (want_arch && !no_device ? !dop.arch || strcmp(want_arch, dop.arch) : dop.arch != NULL))) {
 		dop.family = device_family(p, target);
@@ -713,11 +794,20 @@ reload:
 		again = 1;
 		goto reload;
 	}
+	/* a host from mote.toml, or a hal.hosts module a file uses: its OS's
+	 * files (docs/host.md §14), loaded again when they were another's */
+	if (rc == 0 && !again && !blob_errors && is_host && load_errors == diag_error_count() &&
+	    strcmp(host_family(host ? host : loaded_host(p)), dop.family)) {
+		dop.family = host_family(host ? host : loaded_host(p));
+		program_free(p);
+		again = 1;
+		goto reload;
+	}
 	/* async fn main on a part runs on the micro executor, std's
 	 * exec.micro (docs/exec.md §1): it is loaded as if imported. */
-	if (rc == 0)
+	if (rc == 0 && !is_host)
 		device_core_names(p);   /* a part that names its cores (docs/manifest.md §25) */
-	int am = rc == 0 && !no_device && p->std ? has_async_main(p) : 0;
+	int am = rc == 0 && !no_device && !is_host && p->std ? has_async_main(p) : 0;
 	if (am && has_device(p)) {
 		/* --exec, else [std] exec, else full where the part has data
 		 * stacks (docs/exec.md §14.1). */
@@ -755,6 +845,33 @@ reload:
 		p->exec_loaded = 1;
 		p->exec_levels = exec_levels_of(p);   /* docs/exec.md §15 */
 	}
+	/* async fn main on a host runs on the full executor, its sleep a wait
+	 * in the host's wake source (docs/host.md §14): exec.full is loaded
+	 * as if imported. The micro executor counts the ticks of a part's
+	 * timer interrupt, which a host has none of. */
+	if (rc == 0 && !no_device && is_host && p->std && (has_async_main(p) & 1)) {
+		int ex = o->exec ? o->exec : ct_toml_exec(p, 0);
+		const char *hn = host ? host : loaded_host(p);
+		if (hn && (strstr(hn, "x86_64") || strstr(hn, "x86-64"))) {
+			error_plain("host %s: async fn main runs on the hosted executor, which the x86-64 "
+				    "backend does not build yet (Phase 4 task 69); the AArch64 hosts run it "
+				    "(docs/host.md §14)", hn);
+			no_device = 1;
+		} else if (ex == CFG_EXEC_MICRO) {
+			error_plain("host %s: async fn main runs on the full executor: the micro executor "
+				    "counts the ticks of a part's timer interrupt, which a host does not have "
+				    "(its deadlines are waits in the host's wake source, docs/host.md §14); "
+				    "leave out --exec micro and [std] exec = \"micro\"",
+				    host ? host : loaded_host(p));
+			no_device = 1;
+		} else {
+			p->exec_full = 1;
+			program_add_module(p, "exec.full");
+			p->has_exec = 1;
+			p->exec_loaded = 1;
+			p->exec_levels = exec_levels_of(p);   /* refused on a host by calls_check */
+		}
+	}
 	/* program blocks are parsed by std.program (docs/program.md §5): loaded
 	 * only when there is one, so other programs check as fast as before. */
 	if (rc == 0 && !no_device && p->std && program_any(p)) {
@@ -763,9 +880,9 @@ reload:
 	}
 	/* The accelerated traits the program uses, and the engine of each the
 	 * part has one for (docs/accel.md §2): its module is loaded here. */
-	if (rc == 0 && !no_device && p->std && accel_load(p))
+	if (rc == 0 && !no_device && !is_host && p->std && accel_load(p))
 		no_device = 1;
-	if (rc == 0 && !no_device && part_mismatch(p, target))
+	if (rc == 0 && !no_device && !is_host && part_mismatch(p, target))
 		no_device = 1;   /* nothing is resolved */
 	if (rc == 0 && !no_device)
 		modules_configure(p);   /* [memory] net into net.mem (docs/net.md §3) */
@@ -781,22 +898,39 @@ reload:
 	 * add noise; import errors do not stop it. */
 	if (rc == 0 && p->parse_errors == 0 && p->dep_errors == 0 && !no_device) {
 		int before = diag_error_count();
-		types_set_ptr_size(device_ptr_size(p, target));
+		types_set_ptr_size(is_host ? 8 : device_ptr_size(p, target));
+		p->check_roots = o->check_roots;
 		program_resolve(p);
+		/* --no-root-check: the pass runs and keeps its sites, its rules'
+		 * errors unreported, so a program it refuses can be built to show
+		 * --check-roots trapping (docs/host.md §13.3) */
 		if (diag_error_count() == before && types_check(p, dump && o->layout, stdout) == 0 &&
-		    accel_check(p) == 0 && roots_check(p, dump && o->roots, stdout) == 0) {
+		    accel_check(p) == 0 &&
+		    (o->no_root_check ? roots_check_quiet(p) == 0
+		     : roots_check(p, dump && o->roots, stdout) == 0)) {
 			struct comptime_opts co = {.dump = dump && o->comptime, .out = stdout,
 						   .no_lock = o->no_lock,
 						   .programs = dump && o->programs};
 			if (comptime_run(p, &co) == 0) {
-				struct manifest_opts mo = {.target = target,
-							   .dump = dump && o->manifest, .out = stdout};
-				ok = manifest_check(p, &mo) == 0 && cores_check(p) == 0 &&
-				     calls_check(p) == 0 &&
-				     cabi_names(p) == 0 &&   /* docs/export.md §1 */
-				     cores_after(p, dump && o->cores, stdout) == 0 &&
-				     power_check(p) == 0 &&   /* docs/power.md §4, §5 */
-				     stacks_check(p) == 0;
+				if (is_host) {
+					struct host_opts ho = {.host = host,
+							       .dump = dump && o->manifest,
+							       .out = stdout};
+					ok = host_check(p, &ho) == 0 &&
+					     calls_check(p) == 0 &&
+					     cabi_names(p) == 0 &&
+					     stacks_check(p) == 0;
+				} else {
+					struct manifest_opts mo = {.target = target,
+								   .dump = dump && o->manifest, .out = stdout};
+					ok = manifest_check(p, &mo) == 0 && bench_on_part(p) == 0 &&
+					     cores_check(p) == 0 &&
+					     calls_check(p) == 0 &&
+					     cabi_names(p) == 0 &&   /* docs/export.md §1 */
+					     cores_after(p, dump && o->cores, stdout) == 0 &&
+					     power_check(p) == 0 &&   /* docs/power.md §4, §5 */
+					     stacks_check(p) == 0;
+				}
 			}
 		}
 	}
@@ -1220,6 +1354,779 @@ static int esp_write_app(struct program *p, const struct thumb_image *img, FILE 
 	return 0;
 }
 
+/* ---- host images (docs/host.md §10) ---------------------------------------- */
+
+/* A host program's image: the AArch64 backend's (both AArch64 hosts) or
+ * the x86-64 backend's, and the IR program it was made from. */
+struct host_build {
+	struct ir_program *ir;
+	struct a64_image *a64;
+	struct x64_image *x64;
+	const uint8_t *bytes;
+	size_t size;
+};
+
+static void host_build_free(struct host_build *hb)
+{
+	if (hb->a64)
+		a64_image_free(hb->a64);
+	if (hb->x64)
+		x64_free(hb->x64);
+	ir_free(hb->ir);
+	memset(hb, 0, sizeof *hb);
+}
+
+/* The whole pipeline and the host's backend: 0 with hb filled, or -1
+ * after errors (hb freed by the caller either way). test: a test image
+ * (docs/tools.md §2.8). */
+static int host_backend_flags(const struct opts *o, struct program *p, struct host_build *hb,
+			      unsigned extra, const char *path)
+{
+	int test = (extra & HOST_OPT_TEST) != 0;
+	const struct host_manifest *hm = p->host_mf;
+	memset(hb, 0, sizeof *hb);
+	if (hm->image == HOST_IMAGE_PE64) {
+		error_plain("host %s: its PE32+ image is not written yet (Phase 4 task 69); "
+			    "mote check and mote ir take it", hm->name);
+		return -1;
+	}
+	if (test && hm->arch != HOST_ARCH_AARCH64) {
+		error_plain("test: host %s: the x86-64 backend makes no test images yet (Phase 4 task "
+			    "69); mote test runs on the AArch64 hosts", hm->name);
+		return -1;
+	}
+	if ((extra & HOST_OPT_BENCH) && hm->arch != HOST_ARCH_AARCH64) {
+		error_plain("bench: host %s: the x86-64 backend makes no bench images yet (rdtsc, with "
+			    "its test images, is Phase 4 task 69's); mote bench runs on the AArch64 hosts "
+			    "(docs/tools.md §2.9)", hm->name);
+		return -1;
+	}
+	if ((extra & HOST_OPT_STATICS) && hm->arch != HOST_ARCH_AARCH64) {
+		error_plain("run: --statics: host %s: the x86-64 backend does not write its statics yet "
+			    "(Phase 4 task 69)", hm->name);
+		return -1;
+	}
+	if (o->check_roots && hm->arch != HOST_ARCH_AARCH64) {
+		error_plain("--check-roots: host %s: the x86-64 backend has no root checks or guard "
+			    "pages yet (Phase 4 task 72 is the AArch64 hosts'); build it without "
+			    "--check-roots", hm->name);
+		return -1;
+	}
+	hb->ir = pipeline(o, p, NSTAGES - 1, want_verify(o));
+	fflush(stderr);
+	if (diag_error_count())
+		return -1;
+	/* the arguments (docs/host.md §10.1): the AArch64 _start keeps them */
+	for (uint32_t i = 0; i < hb->ir->nstatics && hm->arch != HOST_ARCH_AARCH64; i++)
+		if (hb->ir->statics[i]->name && !strcmp(hb->ir->statics[i]->name, "hal.host.ARGS")) {
+			error_plain("host %s: the program reads its arguments (hal.host.ARGS, std.os.env), "
+				    "which the x86-64 backend's _start does not keep yet (Phase 4 task 69)",
+				    hm->name);
+			return -1;
+		}
+	int dyn = !strcmp(p->cfg.link_mode, "dynamic");
+	if (hm->arch == HOST_ARCH_AARCH64) {
+		unsigned f = (p->opt == 2 ? HOST_OPT_SPEED : 0) | (o->debug ? HOST_OPT_DEBUG : 0) |
+			     (o->check_roots ? HOST_OPT_CHECK_ROOTS : 0) | (dyn ? HOST_OPT_DYNAMIC : 0) |
+			     (extra & (HOST_OPT_TEST | HOST_OPT_BENCH | HOST_OPT_STATICS));
+		/* a Mach-O is signed with its file's name, as codesign and mote
+		 * sign name it (docs/host.md §11) */
+		const char *ident = path;
+		for (const char *q = path; q && *q; q++)
+			if (*q == '/')
+				ident = q + 1;
+		hb->a64 = a64_build(hb->ir, hm, f, ident && *ident ? ident : NULL);
+		if (hb->a64) {
+			hb->bytes = hb->a64->bytes;
+			hb->size = hb->a64->size;
+		}
+	} else {
+		unsigned f = (p->opt == 2 ? X64_F_OPT_SPEED : X64_F_OPT_SIZE) | (o->debug ? X64_F_DEBUG : 0) |
+			     (dyn ? X64_F_DYNAMIC : 0);
+		hb->x64 = x64_build(hb->ir, hm, f);
+		if (hb->x64) {
+			hb->bytes = hb->x64->elf.bytes;
+			hb->size = hb->x64->elf.size;
+		}
+	}
+	return hb->bytes && !diag_error_count() ? 0 : -1;
+}
+
+static int host_backend(const struct opts *o, struct program *p, struct host_build *hb, const char *path)
+{
+	return host_backend_flags(o, p, hb, 0, path);
+}
+
+/* The executable at path, mode 0755: Mach-O through its writer (a fresh
+ * inode, so the kernel never sees a stale signature, docs/host.md §10),
+ * signed with its file's name when it was built (host_backend's path),
+ * ELF directly. 0, or -1 after reporting. */
+static int host_write(struct host_build *hb, const struct host_manifest *hm, const char *path)
+{
+	char err[300];
+	if (hm->image == HOST_IMAGE_MACHO64) {
+		if (macho_write_file(path, hb->bytes, hb->size, 1, err, sizeof err) != 0) {
+			error_plain("cannot write '%s': %s", path, err);
+			return -1;
+		}
+		return 0;
+	}
+	FILE *f = fopen(path, "wb");
+	if (!f || fwrite(hb->bytes, 1, hb->size, f) != hb->size || fclose(f) != 0) {
+		error_plain("cannot write '%s'", path);
+		return -1;
+	}
+	if (chmod(path, 0755) != 0) {
+		error_plain("cannot make '%s' executable", path);
+		return -1;
+	}
+	return 0;
+}
+
+static const char *host_image_kind(const struct host_manifest *hm, const struct host_build *hb)
+{
+	if (hm->image == HOST_IMAGE_MACHO64)
+		return "Mach-O 64, signed ad hoc";
+	int dyn = hb->a64 ? hb->a64->is_dynamic : hb->x64 && hb->x64->nneeded;
+	return dyn ? "ELF64, dynamic" : "ELF64, static";
+}
+
+/* mote build for a host: the image (NAME beside nothing: in the current
+ * directory, or -o), the listing with --asm, a line for the file. */
+static int build_host(const struct opts *o, struct program *p)
+{
+	struct host_build hb;
+	int bad = 0;
+	char path[4200];
+	image_path(o, path, sizeof path);
+	if (!o->output)   /* an executable has no suffix */
+		path[strlen(path) - 4] = '\0';
+	if (host_backend(o, p, &hb, path) == 0) {
+		const struct host_manifest *hm = p->host_mf;
+		if (o->asm_) {
+			if (hb.a64)
+				a64_print_asm(hb.a64, stdout);
+			else
+				x64_print_asm(hb.x64, stdout);
+		}
+		if (!o->asm_ || o->output) {
+			bad = host_write(&hb, hm, path) != 0;
+			if (!bad)
+				printf("%s: %s %s, %zu bytes\n", path, hm->name, host_image_kind(hm, &hb), hb.size);
+		}
+	}
+	host_build_free(&hb);
+	return bad;
+}
+
+/* mote size for a host: the backend's table, then the segments read back
+ * from the image (docs/host.md §10). */
+static int size_host(const struct opts *o, struct program *p)
+{
+	struct host_build hb;
+	char path[4200];   /* the image as mote build names and signs it */
+	image_path(o, path, sizeof path);
+	if (!o->output)
+		path[strlen(path) - 4] = '\0';
+	if (host_backend(o, p, &hb, path) == 0) {
+		const struct host_manifest *hm = p->host_mf;
+		if (hb.a64)
+			a64_print_size(hb.a64, stdout);
+		else
+			x64_print_size(hb.x64, stdout);
+		printf("\n%s image: %s, %zu bytes\n", hm->name, host_image_kind(hm, &hb), hb.size);
+		if (hm->image == HOST_IMAGE_MACHO64)
+			macho_print_segments(hb.bytes, hb.size, stdout);
+		else
+			elf64_print_segments(hb.bytes, hb.size, stdout);
+	}
+	host_build_free(&hb);
+	return 0;
+}
+
+/* Is hm the machine mote runs on? Then its images run natively. */
+static int host_is_native(const struct host_manifest *hm)
+{
+#if defined(__APPLE__) && defined(__aarch64__)
+	return hm->os == HOST_OS_MACOS && hm->arch == HOST_ARCH_AARCH64;
+#elif defined(__linux__) && defined(__aarch64__)
+	return hm->os == HOST_OS_LINUX && hm->arch == HOST_ARCH_AARCH64;
+#elif defined(__linux__) && defined(__x86_64__)
+	return hm->os == HOST_OS_LINUX && hm->arch == HOST_ARCH_X86_64;
+#else
+	(void)hm;
+	return 0;
+#endif
+}
+
+#define RUN_CMD_MAX 8192   /* bytes of a [run] container command, arguments included */
+
+/* The command an image of a host that is not this machine runs in
+ * (docs/host.md §10): mote.toml's [run] container, else the environment's
+ * MOTE_CONTAINER; NULL for none ("none" is none). */
+static const char *host_container(const struct program *p)
+{
+	const char *c = p->cfg.container[0] ? p->cfg.container : getenv("MOTE_CONTAINER");
+	return c && *c && strcmp(c, "none") != 0 ? c : NULL;
+}
+
+/* s single-quoted for sh at the end of buf; -1 when it does not fit. */
+static int sh_quote(char *buf, size_t cap, const char *s)
+{
+	size_t n = strlen(buf);
+	if (n + 3 >= cap)
+		return -1;
+	buf[n++] = '\'';
+	for (; *s; s++) {
+		if (*s == '\'') {
+			if (n + 5 >= cap)
+				return -1;
+			memcpy(buf + n, "'\\''", 4);
+			n += 4;
+		} else {
+			if (n + 2 >= cap)
+				return -1;
+			buf[n++] = *s;
+		}
+	}
+	buf[n++] = '\'';
+	buf[n] = '\0';
+	return 0;
+}
+
+/* [run] container's command for the image at dir/name and the program's
+ * arguments (docs/host.md §10): {dir}, {name} and {image} replaced, the
+ * image's path appended when the command names neither {name} nor
+ * {image}, then each argument, quoted. -1 when RUN_CMD_MAX is too small. */
+static int container_cmd(char *buf, size_t cap, const char *tmpl, const char *dir, const char *name,
+			 const char *const *args, int nargs)
+{
+	char image[4300];
+	snprintf(image, sizeof image, "%s/%s", dir, name);
+	int named = strstr(tmpl, "{name}") || strstr(tmpl, "{image}");
+	size_t n = 0;
+	buf[0] = '\0';
+	for (const char *t = tmpl; *t;) {
+		const char *v = !strncmp(t, "{dir}", 5) ? dir : !strncmp(t, "{name}", 6) ? name
+			: !strncmp(t, "{image}", 7) ? image : NULL;
+		if (v) {
+			size_t vl = strlen(v);
+			if (n + vl + 1 >= cap)
+				return -1;
+			memcpy(buf + n, v, vl + 1);
+			n += vl;
+			t += v == dir ? 5 : v == name ? 6 : 7;
+			continue;
+		}
+		if (n + 2 >= cap)
+			return -1;
+		buf[n++] = *t++;
+		buf[n] = '\0';
+	}
+	if (!named && (n + 2 >= cap || (strcat(buf, " "), sh_quote(buf, cap, image)) != 0))
+		return -1;
+	for (int i = 0; i < nargs; i++) {
+		if (strlen(buf) + 2 >= cap)
+			return -1;
+		strcat(buf, " ");
+		if (sh_quote(buf, cap, args[i]) != 0)
+			return -1;
+	}
+	return 0;
+}
+
+#define RUN_STATICS_MAX (1u << 20)   /* bytes of a --statics run's stderr kept */
+#define RUN_TERM_MS 5000u            /* from a stopped run's SIGTERM to its SIGKILL */
+#define RUN_WATCH_MS 100u            /* mote run --watch: how often the files are looked at */
+#define RUN_WATCH_MAX 256            /* mote run --watch: the most files watched */
+
+/* --until on a host: a wall-clock time (ns, us, ms, s or min) in ms,
+ * rounded up. -1 when it is not one. */
+static int host_until_ms(const char *s, uint64_t *ms)
+{
+	char *end;
+	double v = strtod(s, &end);
+	double scale = !strcmp(end, "ns") ? 1e-6 : !strcmp(end, "us") ? 1e-3 : !strcmp(end, "ms") ? 1
+		: !strcmp(end, "s") ? 1e3 : !strcmp(end, "min") ? 6e4 : -1;
+	if (end == s || scale < 0 || !(v > 0) || v * scale > 864e5)
+		return -1;
+	*ms = (uint64_t)(v * scale);
+	if ((double)*ms < v * scale)
+		(*ms)++;
+	return 0;
+}
+
+static uint64_t now_ms(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
+}
+
+/* Stops the process group of pid (docs/host.md §10): SIGTERM, which a
+ * container's client passes on to the image (run under an init), then
+ * after RUN_TERM_MS SIGKILL. Reaps pid. */
+static void stop_group(pid_t pid)
+{
+	kill(-pid, SIGTERM);
+	uint64_t until = now_ms() + RUN_TERM_MS;
+	int st;
+	while (now_ms() < until) {
+		if (waitpid(pid, &st, WNOHANG) == pid) {
+			kill(-pid, SIGKILL);   /* anything else the group started */
+			return;
+		}
+		poll(NULL, 0, 20);
+	}
+	kill(-pid, SIGKILL);
+	kill(pid, SIGKILL);
+	while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+		;
+}
+
+struct run_watch;
+static int watch_changed(struct run_watch *w);
+static int run_child_watch(char *const argv[], char *err, size_t cap, uint64_t limit_ms, int *stopped,
+			   struct run_watch *watch);
+
+/* Runs argv (argv[0] a path) and gives its exit status, 128 + the signal
+ * that ended it, or -1 when it could not be started. err: its stderr read
+ * into err (NUL-ended, at most cap - 1 bytes kept, the rest dropped), else
+ * passed through. limit_ms: stopped after that long (a process group of its
+ * own), *stopped set and -1 given. watch (mote run --watch, docs/host.md
+ * §10.2): the watched files looked at every RUN_WATCH_MS while it runs;
+ * when one changed, the run is stopped as at the limit and -3 given. */
+static int run_child_watch(char *const argv[], char *err, size_t cap, uint64_t limit_ms, int *stopped,
+			   struct run_watch *watch)
+{
+	int fd[2] = {-1, -1};
+	if (stopped)
+		*stopped = 0;
+	if (err && pipe(fd) != 0)
+		return -1;
+	fflush(stdout);
+	fflush(stderr);
+	pid_t pid = fork();
+	if (pid < 0) {
+		if (err) {
+			close(fd[0]);
+			close(fd[1]);
+		}
+		return -1;
+	}
+	if (pid == 0) {
+		if (limit_ms || watch)
+			setpgid(0, 0);
+		if (err) {
+			dup2(fd[1], 2);
+			close(fd[0]);
+			close(fd[1]);
+		}
+		execv(argv[0], argv);
+		fprintf(stderr, "mote: run: cannot execute '%s'\n", argv[0]);
+		_exit(127);
+	}
+	uint64_t deadline = limit_ms ? now_ms() + limit_ms : 0;
+	int st = 0, done = 0, late = 0, changed = 0;
+	size_t n = 0;
+	if (err)
+		close(fd[1]);
+	while (err) {
+		uint64_t t = now_ms();
+		if (deadline && t >= deadline) {
+			late = 1;
+			break;
+		}
+		if (watch && watch_changed(watch)) {
+			late = changed = 1;
+			break;
+		}
+		struct pollfd pf = {fd[0], POLLIN, 0};
+		int wait = watch ? (int)RUN_WATCH_MS : 1000;
+		if (poll(&pf, 1, deadline && deadline - t < (uint64_t)wait ? (int)(deadline - t) : wait) <= 0)
+			continue;
+		char buf[4096];
+		ssize_t got = read(fd[0], buf, sizeof buf);
+		if (got == 0)
+			break;
+		if (got < 0)
+			continue;
+		size_t take = (size_t)got < cap - 1 - n ? (size_t)got : cap - 1 - n;
+		memcpy(err + n, buf, take);
+		n += take;
+	}
+	if (err) {
+		err[n] = '\0';
+		close(fd[0]);
+	}
+	uint64_t look = now_ms() + RUN_WATCH_MS;
+	while (!late && !done) {
+		pid_t w = waitpid(pid, &st, deadline || watch ? WNOHANG : 0);
+		if (w == pid || (w < 0 && errno != EINTR))
+			done = 1;
+		else if (deadline && now_ms() >= deadline)
+			late = 1;
+		else if (watch && now_ms() >= look && (look = now_ms() + RUN_WATCH_MS, watch_changed(watch)))
+			late = changed = 1;
+		else if (deadline || watch)
+			poll(NULL, 0, 10);
+	}
+	if (changed) {
+		stop_group(pid);
+		return -3;
+	}
+	if (late) {
+		stop_group(pid);
+		if (stopped)
+			*stopped = 1;
+		return -1;
+	}
+	if (WIFSIGNALED(st)) {
+		/* said, so that 128 + N is not taken for main's status */
+		fprintf(stderr, "mote: run: the program was ended by signal %d (%s)\n", WTERMSIG(st),
+			strsignal(WTERMSIG(st)));
+		return 128 + WTERMSIG(st);
+	}
+	return WIFEXITED(st) ? WEXITSTATUS(st) : 1;
+}
+
+/* --statics (docs/host.md §10): the run's stderr passed on without the
+ * image's "mote: statics HEX" line, then that line read back static by
+ * static, a line each on stdout: "static    @NAME  BYTES". */
+static void run_statics(const struct a64_image *img, const char *err)
+{
+	static const char tag[] = "mote: statics ";
+	const char *hex = NULL;
+	size_t nhex = 0;
+	for (const char *l = err; *l;) {
+		const char *e = strchr(l, '\n');
+		size_t n = e ? (size_t)(e - l) : strlen(l);
+		if (n >= sizeof tag - 1 && !memcmp(l, tag, sizeof tag - 1)) {
+			hex = l + sizeof tag - 1;
+			nhex = n - (sizeof tag - 1);
+		} else {
+			fprintf(stderr, "%.*s\n", (int)n, l);
+		}
+		l += n + (e != NULL);
+	}
+	fflush(stderr);
+	if (!hex) {
+		error_plain("run: --statics: the program wrote no statics (it ended before main returned "
+			    "or a trap stopped it)");
+		return;
+	}
+	uint64_t base = img->data_size ? img->data_vaddr : img->bss_vaddr;
+	int width = 0;
+	for (uint32_t i = 0; i < img->nstatics; i++)
+		if (img->statics[i].section != HOST_SECT_RODATA && (int)strlen(img->statics[i].name) > width)
+			width = (int)strlen(img->statics[i].name);
+	for (uint32_t i = 0; i < img->nstatics; i++) {
+		const struct host_static_rec *st = &img->statics[i];
+		if (st->section == HOST_SECT_RODATA)
+			continue;
+		uint64_t off = st->vaddr - base;
+		printf("static    @%-*s ", width, st->name);
+		for (uint32_t k = 0; k < st->size; k++) {
+			uint64_t at = (off + k) * 2u;
+			if (at + 2 <= nhex)
+				printf(" %.2s", hex + at);
+			else
+				printf(" ??");
+		}
+		printf("\n");
+	}
+	fflush(stdout);
+}
+
+/* mote run --watch (docs/host.md §10.2): the program's own source files
+ * (its modules' that are not the standard library's) and its mote.toml,
+ * with their modification times when they were read. */
+struct run_watch {
+	char *path[RUN_WATCH_MAX];
+	struct timespec mtime[RUN_WATCH_MAX];
+	int n;
+};
+
+/* SIGINT or SIGTERM to mote run --watch: the run stops, then mote. */
+static volatile sig_atomic_t watch_signal;
+
+static void watch_on_signal(int sig)
+{
+	watch_signal = sig;
+}
+
+static struct timespec file_mtime(const char *path)
+{
+	struct stat st;
+	struct timespec z = {0, 0};
+	if (stat(path, &st) != 0)
+		return z;
+#ifdef __APPLE__
+	return st.st_mtimespec;
+#else
+	return st.st_mtim;
+#endif
+}
+
+static void watch_free(struct run_watch *w)
+{
+	for (int i = 0; i < w->n; i++)
+		free(w->path[i]);
+	w->n = 0;
+}
+
+static void watch_add(struct run_watch *w, const char *path)
+{
+	for (int i = 0; i < w->n; i++)
+		if (!strcmp(w->path[i], path))
+			return;
+	if (w->n == RUN_WATCH_MAX) {
+		static int said;
+		if (!said++)
+			fprintf(stderr, "mote: run: --watch looks at RUN_WATCH_MAX = %d files; '%s' and any "
+				"after it are not watched\n", RUN_WATCH_MAX, path);
+		return;
+	}
+	size_t len = strlen(path) + 1;
+	w->path[w->n] = malloc(len);
+	if (!w->path[w->n])
+		abort();
+	memcpy(w->path[w->n], path, len);
+	w->mtime[w->n] = file_mtime(path);
+	w->n++;
+}
+
+/* The files of p to watch: replaces what w held. */
+static void watch_collect(struct run_watch *w, const struct program *p)
+{
+	watch_free(w);
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		if (p->mods[i]->std)
+			continue;
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			const struct node *root = p->mods[i]->files[fi].root;
+			const struct source_file *sf = root ? diag_file(root->sp.file) : NULL;
+			if (sf && sf->name && sf->name[0] != '(')
+				watch_add(w, sf->name);
+		}
+	}
+	if (p->toml && p->proj) {
+		char t[4200];
+		snprintf(t, sizeof t, "%smote.toml", p->proj);
+		watch_add(w, t);
+	}
+}
+
+/* Whether a watched file changed (or went) since it was read; names it.
+ * A signal to stop counts as a change (its run is stopped). */
+static int watch_changed(struct run_watch *w)
+{
+	if (watch_signal)
+		return 1;
+	for (int i = 0; i < w->n; i++) {
+		struct timespec t = file_mtime(w->path[i]);
+		if (t.tv_sec != w->mtime[i].tv_sec || t.tv_nsec != w->mtime[i].tv_nsec) {
+			fprintf(stderr, "mote: run: %s changed: building again\n", w->path[i]);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild);
+
+/* mote run FILE [-- ARGS] (docs/host.md §10): the image built into a
+ * temporary directory, then run natively when the host is this machine,
+ * else through [run] container; the program's status is mote's. With
+ * --watch (§10.2) it builds and runs again whenever one of the program's
+ * files changes, until it is stopped (SIGINT, SIGTERM). */
+int cmd_run(const struct opts *o)
+{
+	if (!o->watch) {
+		int again = 0;
+		return run_once(o, NULL, &again);
+	}
+	struct run_watch w;
+	memset(&w, 0, sizeof w);
+	struct sigaction sa;
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = watch_on_signal;
+	sigemptyset(&sa.sa_mask);
+	sigaction(SIGINT, &sa, NULL);
+	sigaction(SIGTERM, &sa, NULL);
+	for (;;) {
+		int again = 0;
+		int status = run_once(o, &w, &again);
+		if (watch_signal) {
+			watch_free(&w);
+			return 128 + watch_signal;
+		}
+		if (!again) {
+			/* it ended (or did not build): wait for a save */
+			fprintf(stderr, "mote: run: exit %d; watching %d file%s for a change\n", status, w.n,
+				w.n == 1 ? "" : "s");
+			while (!watch_changed(&w)) {
+				if (w.n == 0)
+					break;
+				poll(NULL, 0, RUN_WATCH_MS);
+			}
+			if (w.n == 0 || watch_signal) {
+				watch_free(&w);
+				return watch_signal ? 128 + watch_signal : status;
+			}
+		}
+		diag_reset();   /* a fresh count, and the files read again */
+	}
+}
+
+static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
+{
+	if (o->ninputs == 0) {
+		error_plain("run: no input file");
+		return EXIT_USAGE;
+	}
+	struct opts d = *o;
+	int first_arg = o->dashdash ? o->dashdash - 1 : 1;
+	if (first_arg < 1)
+		first_arg = 1;
+	d.ninputs = 1;
+	struct program p;
+	int rc, status = -2;
+	char dir[4096] = "", path[4200] = "";
+	char *err = o->statics ? malloc(RUN_STATICS_MAX) : NULL;
+	if (o->statics && !err)
+		abort();
+	uint64_t limit = 0;
+	int stopped = 0;
+	if (o->until && host_until_ms(o->until, &limit) != 0) {
+		error_plain("run: --until '%s' is not a time; it is the program's wall-clock limit (a "
+			    "number and ns, us, ms, s or min)", o->until);
+		free(err);
+		return EXIT_USAGE;
+	}
+	int built = front_end(&d, &p, &rc, 0);
+	if (watch && rc == 0)
+		watch_collect(watch, &p);
+	if (built) {
+		struct host_build hb = {0};
+		const struct host_manifest *hm = p.host_mf;
+		if (!hm) {
+			error_plain("run: builds and runs a host program; give --host NAME or [target] host "
+				    "in mote.toml (a part's program runs in the simulator: mote sim)");
+			rc = 1;
+		} else if (!host_is_native(hm) && !host_container(&p)) {
+			error_plain("run: host %s is not this machine, and neither mote.toml's [run] container "
+				    "nor MOTE_CONTAINER names a command to run its image in (docs/host.md §10)",
+				    hm->name);
+			rc = 1;
+		} else {
+			char name[256];
+			image_path(&d, path, sizeof path);
+			snprintf(name, sizeof name, "%.*s", (int)(strlen(path) - 4), path);
+			path[0] = '\0';
+			if (host_backend_flags(&d, &p, &hb, o->statics ? HOST_OPT_STATICS : 0, name) != 0)
+				goto built;
+			const char *tmp = getenv("TMPDIR");
+			snprintf(dir, sizeof dir, "%s/mote-run.XXXXXX", tmp && *tmp ? tmp : "/tmp");
+			if (!mkdtemp(dir)) {
+				error_plain("run: cannot make a temporary directory '%s'", dir);
+				dir[0] = '\0';
+			} else {
+				snprintf(path, sizeof path, "%s/%s", dir, name);
+				if (host_write(&hb, hm, path) == 0) {
+					const char *const *args = o->inputs + first_arg;
+					int nargs = o->ninputs - first_arg;
+					if (host_is_native(hm)) {
+						char *argv[OPTS_MAX_INPUTS + 2];
+						argv[0] = path;
+						for (int i = 0; i < nargs; i++)
+							argv[1 + i] = (char *)args[i];
+						argv[1 + nargs] = NULL;
+						status = run_child_watch(argv, err, RUN_STATICS_MAX, limit, &stopped, watch);
+					} else {
+						char cmd[RUN_CMD_MAX];
+						if (container_cmd(cmd, sizeof cmd, host_container(&p), dir, name, args, nargs)) {
+							error_plain("run: the [run] container command with its arguments is "
+								    "over RUN_CMD_MAX = %d bytes", RUN_CMD_MAX);
+						} else {
+							char *argv[] = {"/bin/sh", "-c", cmd, NULL};
+							status = run_child_watch(argv, err, RUN_STATICS_MAX, limit, &stopped,
+										 watch);
+						}
+					}
+					if (status == -3) {   /* --watch: a file changed */
+						*rebuild = 1;
+						status = -2;
+					} else if (stopped) {
+						if (err)
+							fputs(err, stderr);
+						error_plain("run: the program did not end in %s and was stopped", o->until);
+						status = 124;
+					} else if (status == -1) {
+						error_plain("run: cannot start '%s'", path);
+					} else if (o->statics) {
+						run_statics(hb.a64, err);
+					}
+				}
+			}
+		}
+	built:
+		host_build_free(&hb);
+	}
+	if (path[0] && dir[0])
+		remove(path);
+	if (dir[0])
+		rmdir(dir);
+	free(err);
+	types_reset();
+	program_free(&p);
+	fflush(stdout);
+	diag_summary();
+	if (status >= 0)
+		return status;
+	if (rc != 0)
+		return EXIT_USAGE;
+	return diag_error_count() ? EXIT_ERRORS : EXIT_OK;
+}
+
+/* mote sign FILE (docs/host.md §11): an ad hoc signature for a Mach-O
+ * image, made again, then the signature read back and verified. */
+int cmd_sign(const struct opts *o)
+{
+	if (o->ninputs != 1) {
+		error_plain("sign: give one Mach-O file");
+		return EXIT_USAGE;
+	}
+	if (o->identity) {
+		error_plain("sign: --identity (a developer certificate) is not in Phase 4; mote signs ad hoc");
+		return EXIT_USAGE;
+	}
+	char err[400];
+	const char *path = o->inputs[0];
+	if (macho_sign_file(path, NULL, err, sizeof err) != 0) {
+		error_plain("sign: %s", err);
+		diag_summary();
+		return EXIT_ERRORS;
+	}
+	FILE *f = fopen(path, "rb");
+	uint8_t *buf = NULL;
+	long n = -1;
+	if (f && fseek(f, 0, SEEK_END) == 0 && (n = ftell(f)) > 0 && fseek(f, 0, SEEK_SET) == 0 &&
+	    (buf = malloc((size_t)n)) && fread(buf, 1, (size_t)n, f) == (size_t)n) {
+		printf("%s: signed ad hoc\n", path);
+		if (macho_verify_signature(buf, (size_t)n, stdout, err, sizeof err) != 0)
+			error_plain("sign: the signature read back does not verify: %s", err);
+	} else {
+		error_plain("sign: cannot read '%s' back", path);
+	}
+	free(buf);
+	if (f)
+		fclose(f);
+	diag_summary();
+	return diag_error_count() ? EXIT_ERRORS : EXIT_OK;
+}
+
+
 /* mote build for a Cortex-M part (docs/thumb.md §11): the image as Intel
  * HEX with extended linear addresses, or a raw binary for -o NAME.bin (its
  * load address the part's CORTEX.vectors), the record beside it, the bar;
@@ -1407,7 +2314,9 @@ int cmd_build(const struct opts *o)
 	struct program p;
 	int rc, bad_out = 0;
 	int fe = front_end(o, &p, &rc, 0);
-	if (fe && o->lib) {
+	if (fe && p.host_mf) {
+		bad_out = build_host(o, &p);
+	} else if (fe && o->lib) {
 		bad_out = build_lib(o, &p);
 	} else if (fe && thumb_target(p.manifest)) {
 		bad_out = build_thumb(o, &p);
@@ -1881,6 +2790,8 @@ int cmd_size(const struct opts *o)
 			} else {
 				error_plain("size --mpu: the %s's backend makes no guards", p.manifest->name);
 			}
+		} else if (table && p.host_mf) {   /* docs/host.md §10 */
+			size_host(o, &p);
 		} else if (table && thumb_target(p.manifest)) {
 			struct ir_program *ir = NULL;
 			struct thumb_image *img = backend_thumb(o, &p, &ir);
@@ -4594,6 +5505,288 @@ static int test_verdict(const struct test_sites *sites, const struct node *fn,
 	return 0;
 }
 
+/* ---- mote test on a host (docs/tools.md §2.8) ---- */
+
+#define TEST_HOST_LIMIT_MS 10000u   /* a test's wall-clock limit without --until */
+#define TEST_HOST_LINE_MAX 512u     /* bytes of an output line kept: its "mote: " lines are read */
+
+/* One run of a host test image for test k: argv[1] is k, the exit status
+ * the verdict; a trap prints its test line (src/a64_rt.c). */
+struct host_test_run {
+	int started;
+	int status;                  /* exit status, or -1 */
+	int signal;                  /* the signal that ended it natively, or 0 */
+	int timed_out;
+	int trapped;                 /* the image printed "mote: test trap" */
+	unsigned verdict;            /* the verdict byte: the status, or the trap line's */
+	uint64_t off;                /* the trap's bl, from .text */
+	char why[160];               /* "mote: trap: WHY" */
+	int benched;                 /* a bench image wrote "mote: bench" (docs/tools.md §2.9) */
+	uint64_t ticks, hz;          /* its ticks and the counter's frequency */
+};
+
+static void host_test_line(struct host_test_run *r, const char *line, size_t n)
+{
+	static const char trap[] = "mote: trap: ", test[] = "mote: test trap ", bench[] = "mote: bench ";
+	if (n >= sizeof bench - 1 && !memcmp(line, bench, sizeof bench - 1)) {
+		char buf[64];
+		snprintf(buf, sizeof buf, "%.*s", (int)(n - (sizeof bench - 1)), line + sizeof bench - 1);
+		unsigned long long t, f;
+		if (sscanf(buf, "%16llx %16llx", &t, &f) == 2) {
+			r->benched = 1;
+			r->ticks = t;
+			r->hz = f;
+		}
+	} else if (n >= sizeof test - 1 && !memcmp(line, test, sizeof test - 1)) {
+		char buf[64];
+		snprintf(buf, sizeof buf, "%.*s", (int)(n - (sizeof test - 1)), line + sizeof test - 1);
+		unsigned v;
+		unsigned long long off;
+		if (sscanf(buf, "%2x %16llx", &v, &off) == 2) {
+			r->trapped = 1;
+			r->verdict = v;
+			r->off = off;
+		}
+	} else if (n >= sizeof trap - 1 && !memcmp(line, trap, sizeof trap - 1) && !r->why[0]) {
+		snprintf(r->why, sizeof r->why, "%.*s", (int)(n - (sizeof trap - 1)), line + sizeof trap - 1);
+	}
+}
+
+static void host_test_run(const char *path, const char *dir, const char *name, const char *container,
+			  uint32_t k, uint64_t limit_ms, struct host_test_run *r)
+{
+	memset(r, 0, sizeof *r);
+	r->status = -1;
+	char karg[16], cmd[RUN_CMD_MAX];
+	snprintf(karg, sizeof karg, "%u", k);
+	const char *args[1] = {karg};
+	if (container && container_cmd(cmd, sizeof cmd, container, dir, name, args, 1) != 0) {
+		error_plain("test: the container command with its arguments is over RUN_CMD_MAX = %d bytes",
+			    RUN_CMD_MAX);
+		return;
+	}
+	int fd[2];
+	if (pipe(fd) != 0)
+		return;
+	fflush(stdout);
+	fflush(stderr);
+	pid_t pid = fork();
+	if (pid < 0) {
+		close(fd[0]);
+		close(fd[1]);
+		return;
+	}
+	if (pid == 0) {
+		setpgid(0, 0);   /* a hang is killed with whatever it started */
+		dup2(fd[1], 1);
+		dup2(fd[1], 2);
+		close(fd[0]);
+		close(fd[1]);
+		if (container) {
+			char *argv[] = {"/bin/sh", "-c", cmd, NULL};
+			execv(argv[0], argv);
+		} else {
+			char *argv[] = {(char *)path, karg, NULL};
+			execv(argv[0], argv);
+		}
+		_exit(127);
+	}
+	close(fd[1]);
+	r->started = 1;
+	char line[TEST_HOST_LINE_MAX];   /* the line being read: its first bytes */
+	size_t n = 0;
+	uint64_t deadline = now_ms() + limit_ms;
+	for (;;) {
+		uint64_t t = now_ms();
+		if (t >= deadline) {
+			r->timed_out = 1;
+			break;
+		}
+		struct pollfd pf = {fd[0], POLLIN, 0};
+		int pr = poll(&pf, 1, (int)(deadline - t > 1000 ? 1000 : deadline - t));
+		if (pr < 0)
+			continue;
+		if (pr == 0)
+			continue;
+		char buf[4096];
+		ssize_t got = read(fd[0], buf, sizeof buf);
+		if (got <= 0)
+			break;
+		for (ssize_t i = 0; i < got; i++) {   /* line by line, however much it prints */
+			if (buf[i] == '\n') {
+				host_test_line(r, line, n);
+				n = 0;
+			} else if (n < sizeof line) {
+				line[n++] = buf[i];
+			}
+		}
+	}
+	if (n)
+		host_test_line(r, line, n);   /* a last line with no end */
+	int st = 0;
+	close(fd[0]);
+	while (!r->timed_out) {   /* its output closed: it may still run on */
+		pid_t w = waitpid(pid, &st, WNOHANG);
+		if (w == pid || (w < 0 && errno != EINTR))
+			break;
+		if (now_ms() >= deadline)
+			r->timed_out = 1;
+		else
+			poll(NULL, 0, 10);
+	}
+	if (r->timed_out) {
+		stop_group(pid);
+		return;
+	}
+	if (WIFEXITED(st))
+		r->status = WEXITSTATUS(st);
+	else if (WIFSIGNALED(st))
+		r->signal = WTERMSIG(st);
+	if (!r->trapped && r->status >= 0)
+		r->verdict = (unsigned)r->status;
+}
+
+/* Why a host run failed, as test_verdict says it for the simulator's
+ * (docs/tools.md §2.4, §2.8), into why; *sp is its trap's place when it
+ * has one (returns 1), else left. bench: a bench's run (§2.9), which
+ * fails for want of its bench line rather than of a verdict. */
+static int host_run_why(const struct a64_image *img, const struct host_test_run *r, uint64_t limit_ms,
+			int bench, char *why, size_t n, span *sp)
+{
+	char at[256];
+	int site = 0;
+	if (r->trapped && r->verdict >= 0x80) {
+		snprintf(why, n, "MockI2c: transaction %u is not the script's next step",
+			 (r->verdict & 0x7F) + 1);
+	} else if (r->trapped && r->verdict >= 0x40) {
+		snprintf(why, n, "MockI2c: the test returned after %u transaction%s, with "
+			 "steps of the script left", r->verdict & 0x3F, (r->verdict & 0x3F) == 1 ? "" : "s");
+	} else if (r->trapped) {
+		const struct host_trap_rec *t = NULL;
+		for (uint32_t i = 0; i < img->ntraps && !t; i++)
+			if (img->traps[i].vaddr - img->text_vaddr == r->off)
+				t = &img->traps[i];
+		if (t && diag_file(t->sp.file)) {
+			*sp = t->sp;
+			site = 1;
+			site_text(at, sizeof at, *sp);
+			if (t->reason == IRT_ASSERT)
+				snprintf(why, n, "assertion failed at %s", at);
+			else
+				snprintf(why, n, "trap %s at %s", ir_trap_name(t->reason), at);
+		} else {
+			snprintf(why, n, "trap %s", r->why[0] ? r->why : "?");
+		}
+	} else if (r->why[0]) {
+		snprintf(why, n, "trap %s", r->why);   /* a root check's, or a guard page's */
+	} else if (r->timed_out) {
+		snprintf(why, n, "no %s in %" PRIu64 " ms: a hang, or give it more with --until",
+			 bench ? "bench line" : "verdict", limit_ms);
+	} else if (!r->started) {
+		snprintf(why, n, "its image could not be started");
+	} else if (r->signal) {
+		snprintf(why, n, "it ended with signal %d (%s)", r->signal, strsignal(r->signal));
+	} else {
+		snprintf(why, n, "it stopped without a %s (exit status %d)", bench ? "bench line" : "verdict",
+			 r->status);
+	}
+	return site;
+}
+
+/* A failed host run's FAIL row and its error, at the trap's place when it
+ * has one, else at fn (what: "test" or "bench"). */
+static void host_run_fail(const char *what, const struct node *fn, const char *why, span sp,
+			  int site, int width)
+{
+	char text[400];
+	snprintf(text, sizeof text, "%s", why);
+	printf("FAIL      %-*s  %s\n", width, fn->name, text);
+	if (site) {
+		char *cut = strstr(text, " at ");
+		*cut = '\0';
+		error_at(sp, "%s in %s %s", text, what, fn->name);
+	} else {
+		error_at(sp, "%s %s: %s", what, fn->name, text);
+	}
+}
+
+/* The verdict of one host run (docs/tools.md §2.4, §2.8). Returns 1 when
+ * it passed. */
+static int host_test_verdict(const struct a64_image *img, const struct node *fn,
+			     const struct host_test_run *r, uint64_t limit_ms, int width)
+{
+	char why[400];
+	span sp = fn->nsp;
+	if (r->status == 2 && !r->trapped && !r->timed_out) {
+		printf("ok        %s\n", fn->name);
+		return 1;
+	}
+	int site = host_run_why(img, r, limit_ms, 0, why, sizeof why, &sp);
+	host_run_fail("test", fn, why, sp, site, width);
+	return 0;
+}
+
+/* The tests of a host program (docs/tools.md §2.8): one image, written
+ * into a fresh directory, each test a process of its own: natively when
+ * the host is this machine, else through its container. 0, or -1 when
+ * nothing could run. */
+static int test_host(const struct opts *o, struct program *p, const struct test_set *ts,
+		     const char *label, uint32_t *passed, uint32_t *failed)
+{
+	const struct host_manifest *hm = p->host_mf;
+	const char *container = host_is_native(hm) ? NULL : host_container(p);
+	uint64_t limit = TEST_HOST_LIMIT_MS;
+	if (o->until && host_until_ms(o->until, &limit) != 0) {
+		error_plain("test: --until '%s' is not a time; on a host it is each test's wall-clock "
+			    "limit (a number and ns, us, ms, s or min)", o->until);
+		return -1;
+	}
+	if (hm->arch != HOST_ARCH_AARCH64) {
+		error_plain("test: host %s: the x86-64 backend makes no test images yet (Phase 4 task "
+			    "69); mote test runs on the AArch64 hosts", hm->name);
+		return -1;
+	}
+	if (!host_is_native(hm) && !container) {
+		error_plain("test: host %s is not this machine, and neither mote.toml's [run] container "
+			    "nor MOTE_CONTAINER names a command to run its image in (docs/host.md §10)",
+			    hm->name);
+		return -1;
+	}
+	struct host_build hb;
+	int res = -1;
+	if (host_backend_flags(o, p, &hb, HOST_OPT_TEST, "test") == 0) {
+		const char *tmp = getenv("TMPDIR");
+		char dir[4096], path[4200];
+		snprintf(dir, sizeof dir, "%s/mote-test.XXXXXX", tmp && *tmp ? tmp : "/tmp");
+		if (!mkdtemp(dir)) {
+			error_plain("test: cannot make a temporary directory '%s'", dir);
+		} else {
+			snprintf(path, sizeof path, "%s/test", dir);
+			if (host_write(&hb, hm, path) == 0) {
+				printf("test      %s (%s, %u test%s, %zu bytes of image)\n", label, hm->name,
+				       ts->n, ts->n == 1 ? "" : "s", hb.size);
+				int width = 0;
+				for (uint32_t k = 0; k < ts->n; k++)
+					if ((int)strlen(ts->t[k].fn->name) > width)
+						width = (int)strlen(ts->t[k].fn->name);
+				for (uint32_t k = 0; k < ts->n; k++) {
+					struct host_test_run r;
+					host_test_run(path, dir, "test", container, k, limit, &r);
+					if (host_test_verdict(hb.a64, ts->t[k].fn, &r, limit, width))
+						(*passed)++;
+					else
+						(*failed)++;
+				}
+				res = 0;
+				remove(path);
+			}
+			rmdir(dir);
+		}
+	}
+	host_build_free(&hb);
+	return res;
+}
+
 static int has_mt(const char *dir)
 {
 	DIR *d = opendir(dir);
@@ -4612,14 +5805,17 @@ static int cmp_str(const void *a, const void *b)
 }
 
 /* The test directories at or below dir: each directory named tests that
- * holds .mt files (docs/tools.md §2.1), in path order. */
-static int test_dirs(const char *dir, int depth, char (*roots)[1024], uint32_t *n)
+ * holds .mt files (docs/tools.md §2.1), in path order; mote bench's,
+ * named benches (§2.9), with sub "benches". */
+static int test_dirs(const char *dir, int depth, char (*roots)[1024], uint32_t *n, const char *sub)
 {
 	const char *base = strrchr(dir, '/');
 	base = base ? base + 1 : dir;
-	if (!strcmp(base, "tests") && has_mt(dir)) {
+	if (!strcmp(base, sub) && has_mt(dir)) {
 		if (*n == TEST_MAX_ROOTS) {
-			error_plain("more than TEST_MAX_ROOTS = %d test directories", TEST_MAX_ROOTS);
+			error_plain("more than %s = %d %s directories",
+				    !strcmp(sub, "tests") ? "TEST_MAX_ROOTS" : "BENCH_MAX_ROOTS",
+				    TEST_MAX_ROOTS, !strcmp(sub, "tests") ? "test" : "bench");
 			return -1;
 		}
 		snprintf(roots[(*n)++], 1024, "%s", dir);
@@ -4650,7 +5846,7 @@ static int test_dirs(const char *dir, int depth, char (*roots)[1024], uint32_t *
 	int rc = 0;
 	for (uint32_t i = 0; i < ns; i++) {
 		if (!rc)
-			rc = test_dirs(subs[i], depth + 1, roots, n);
+			rc = test_dirs(subs[i], depth + 1, roots, n, sub);
 		free(subs[i]);
 	}
 	return rc;
@@ -4702,6 +5898,8 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 	if (fe && !ts->n && !diag_error_count()) {
 		printf("test      %s: no #[test] functions\n", label);
 		res = 0;
+	} else if (fe && p.host_mf) {
+		res = test_host(o, &p, ts, label, passed, failed);
 	} else if (fe && thumb_target(p.manifest)) {
 		struct ir_program *ir = NULL;
 		struct thumb_image *img = backend_thumb(&d, &p, &ir);
@@ -4806,12 +6004,6 @@ int cmd_test(const struct opts *o)
 		diag_summary();
 		return EXIT_USAGE;
 	}
-	if (o->host) {
-		error_plain("test: host targets (--host %s) are not in Phase 1; mote test runs a part's "
-			    "tests in the simulator", o->host);
-		diag_summary();
-		return EXIT_USAGE;
-	}
 	static char roots[TEST_MAX_ROOTS][1024];
 	static char files[OPTS_MAX_INPUTS][1024];
 	const char *given[OPTS_MAX_INPUTS];
@@ -4830,7 +6022,7 @@ int cmd_test(const struct opts *o)
 				n--;
 			snprintf(dir, sizeof dir, "%.*s", (int)n, in);
 			uint32_t before = nroots;
-			if (test_dirs(dir, 0, roots, &nroots) != 0)
+			if (test_dirs(dir, 0, roots, &nroots, "tests") != 0)
 				rc = -1;
 			else if (nroots == before)
 				error_plain("test: no test directory (a tests/ with .mt files) at or under %s", dir);
@@ -4863,6 +6055,639 @@ int cmd_test(const struct opts *o)
 	if (rc != 0)
 		return EXIT_USAGE;
 	return diag_error_count() || failed ? EXIT_ERRORS : EXIT_OK;
+}
+
+/* ---- mote bench (docs/tools.md §2.9) ----------------------------------------- */
+
+#define BENCH_MAX 250            /* benches in one image: the selection is a byte */
+#define BENCH_RUNS_MAX 100       /* --runs and [bench] runs */
+#define BENCH_RUNS_DEFAULT 5
+#define BENCH_TOLERANCE_DEFAULT 5u   /* percent */
+#define BENCH_HOST_LIMIT_MS 60000u   /* a run's wall-clock limit without --until */
+#define BENCH_FAKE_MAX 1024      /* values of MOTE_BENCH_FAKE */
+#define BENCH_FAKE_HZ 24000000u  /* the fake counter's frequency */
+#define BENCH_LAST_MAX 4096      /* lines of .mote/bench/last.txt */
+#define BENCH_HARNESS "(mote bench harness)"
+
+struct bench_set {
+	const struct node *fn[BENCH_MAX];
+	uint32_t n;
+	int over;
+	int whole;                   /* no #[bench] fn: main is benched whole */
+};
+
+static const struct node *bench_attr(const struct node *x)
+{
+	for (uint32_t i = 0; x->attrs && i < x->attrs->n; i++)
+		if (x->attrs->list[i]->name && !strcmp(x->attrs->list[i]->name, "bench"))
+			return x->attrs->list[i];
+	return NULL;
+}
+
+/* A bench's signature (§2.9): fn NAME(), nothing more. 0, or -1 after
+ * an error. */
+static int bench_signature(const struct node *x, const struct node *attr)
+{
+	const char *why = x->flags & NF_ASYNC ? "is async: a bench is a plain fn, which calls async "
+		"code with .block()" : x->b ? "returns a value: a bench returns nothing" : !x->c ?
+		"has no body" : x->n ? "takes parameters: a bench takes none" : x->a ? "is generic" :
+		attr->n ? "has an argument on its attribute: #[bench] takes none" : NULL;
+	if (!why)
+		return 0;
+	error_at(x->nsp, "#[bench] fn %s %s (docs/tools.md §2.9)", x->name, why);
+	return -1;
+}
+
+/* front_end's hook: the #[bench] functions of the root module, and the
+ * harness that runs the one argv[1] selects; with none, a fn main is
+ * benched whole (docs/tools.md §2.9). */
+static void bench_hook(struct program *p, void *ctx)
+{
+	struct bench_set *bs = ctx;
+	const struct node *mainfn = NULL;
+	bs->n = 0;   /* a front end that loads the program again calls it again */
+	bs->over = 0;
+	bs->whole = 0;
+	const struct module *m = p->mods[0];
+	for (uint32_t fi = 0; fi < m->nfiles; fi++) {
+		const struct node *root = m->files[fi].root;
+		for (uint32_t k = 0; root && k < root->n; k++) {
+			const struct node *x = root->list[k], *attr = bench_attr(x);
+			if (x->kind == N_FN && x->name && !strcmp(x->name, "main"))
+				mainfn = x;
+			if (!attr)
+				continue;
+			if (x->kind != N_FN) {
+				error_at(attr->sp, "#[bench] marks a fn");
+				continue;
+			}
+			if (bench_signature(x, attr) != 0)
+				continue;
+			if (bs->n == BENCH_MAX) {
+				if (!bs->over++)
+					error_at(x->nsp, "more than BENCH_MAX = %d benches in one image", BENCH_MAX);
+				continue;
+			}
+			bs->fn[bs->n++] = x;
+		}
+	}
+	if (!bs->n) {
+		if (mainfn) {
+			bs->fn[bs->n++] = mainfn;
+			bs->whole = 1;
+		}
+		return;
+	}
+	if (mainfn) {
+		error_at(mainfn->nsp, "a root with #[bench] functions declares no fn main: mote bench "
+			 "adds its own (docs/tools.md §2.9)");
+		return;
+	}
+	p->test_image = 1;
+	char *text = NULL;
+	size_t len = 0;
+	FILE *f = open_memstream(&text, &len);
+	if (!f)
+		return;
+	fputs("// mote bench's harness (docs/tools.md §2.9)\nuse std.test as mote_test__\n\n"
+	      "fn main() {\n    match mote_test__.begin() {\n", f);
+	for (uint32_t i = 0; i < bs->n; i++)
+		fprintf(f, "        %u => %s(),\n", i, bs->fn[i]->name);
+	fputs("        _ => {},\n    }\n    mote_test__.pass()\n}\n", f);
+	fclose(f);
+	program_add_root_text(p, BENCH_HARNESS, text, len);
+	free(text);
+}
+
+/* #[bench] on a fn of a program built for a part (docs/tools.md §2.9):
+ * an error at the attribute, in every command. */
+static int bench_on_part(const struct program *p)
+{
+	int errors = 0;
+	for (uint32_t mi = 0; mi < p->nmods; mi++) {
+		const struct module *m = p->mods[mi];
+		for (uint32_t fi = 0; fi < m->nfiles; fi++) {
+			const struct node *root = m->files[fi].root;
+			for (uint32_t k = 0; root && k < root->n; k++) {
+				const struct node *a = bench_attr(root->list[k]);
+				if (!a)
+					continue;
+				error_at(a->sp, "#[bench] needs a host's cycle counter (docs/tools.md §2.9); on a "
+					 "part, mote timing and mote sim --profile count cycles");
+				errors++;
+			}
+		}
+	}
+	return errors;
+}
+
+/* The fake counter (MOTE_BENCH_FAKE, §2.9): its values, read once. */
+static struct {
+	int read, n;
+	uint32_t next;
+	uint64_t v[BENCH_FAKE_MAX];
+} bench_fake;
+
+static int bench_fake_on(void)
+{
+	if (!bench_fake.read) {
+		bench_fake.read = 1;
+		const char *e = getenv("MOTE_BENCH_FAKE");
+		while (e && *e && bench_fake.n < BENCH_FAKE_MAX) {
+			char *end;
+			unsigned long long v = strtoull(e, &end, 10);
+			if (end == e)
+				break;
+			bench_fake.v[bench_fake.n++] = v;
+			e = *end == ',' ? end + 1 : end;
+		}
+	}
+	return bench_fake.n > 0;
+}
+
+/* One bench's numbers over its runs. */
+struct bench_res {
+	const struct node *fn;
+	int failed;                  /* a run failed: why says so */
+	char why[400];
+	span sp;
+	int site;
+	uint32_t nruns;
+	uint64_t ticks[BENCH_RUNS_MAX];
+	uint64_t hz, median, min, max, ns;
+	uint32_t spread;             /* permille */
+	int noisy;
+	int has_last;
+	uint64_t last_ns;
+};
+
+static int cmp_u64(const void *a, const void *b)
+{
+	uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+	return x < y ? -1 : x > y;
+}
+
+static uint64_t ticks_ns(uint64_t t, uint64_t hz)
+{
+	return hz ? t / hz * 1000000000u + t % hz * 1000000000u / hz : 0;
+}
+
+/* A time in the unit that gives it a digit before the point. */
+static void bench_time(char *b, size_t n, uint64_t ns)
+{
+	if (ns < 1000u)
+		snprintf(b, n, "%" PRIu64 " ns", ns);
+	else if (ns < 1000000u)
+		snprintf(b, n, "%" PRIu64 ".%03" PRIu64 " us", ns / 1000u, ns % 1000u);
+	else if (ns < 1000000000u)
+		snprintf(b, n, "%" PRIu64 ".%03" PRIu64 " ms", ns / 1000000u, ns % 1000000u / 1000u);
+	else
+		snprintf(b, n, "%" PRIu64 ".%03" PRIu64 " s", ns / 1000000000u,
+			 ns % 1000000000u / 1000000u);
+}
+
+/* The last run (§2.9): .mote/bench/last.txt's lines, ROOT NAME NS TICKS. */
+struct bench_last {
+	char dir[1024];
+	uint32_t n;
+	char (*root)[1024];
+	char (*name)[128];
+	uint64_t *ns, *ticks;
+};
+
+static void bench_last_load(struct bench_last *L, const char *projdir)
+{
+	memset(L, 0, sizeof *L);
+	snprintf(L->dir, sizeof L->dir, "%s.mote/bench", projdir);
+	L->root = calloc(BENCH_LAST_MAX, sizeof *L->root);
+	L->name = calloc(BENCH_LAST_MAX, sizeof *L->name);
+	L->ns = calloc(BENCH_LAST_MAX, sizeof *L->ns);
+	L->ticks = calloc(BENCH_LAST_MAX, sizeof *L->ticks);
+	if (!L->root || !L->name || !L->ns || !L->ticks)
+		abort();
+	char path[1100], line[1400];
+	snprintf(path, sizeof path, "%s/last.txt", L->dir);
+	FILE *f = fopen(path, "r");
+	while (f && L->n < BENCH_LAST_MAX && fgets(line, sizeof line, f)) {
+		char *t1 = strchr(line, '\t'), *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+		char *t3 = t2 ? strchr(t2 + 1, '\t') : NULL;
+		if (!t3)
+			continue;
+		*t1 = *t2 = *t3 = '\0';
+		snprintf(L->root[L->n], sizeof L->root[0], "%s", line);
+		snprintf(L->name[L->n], sizeof L->name[0], "%s", t1 + 1);
+		L->ns[L->n] = strtoull(t2 + 1, NULL, 10);
+		L->ticks[L->n] = strtoull(t3 + 1, NULL, 10);
+		L->n++;
+	}
+	if (f)
+		fclose(f);
+}
+
+static int bench_last_find(const struct bench_last *L, const char *root, const char *name)
+{
+	for (uint32_t i = 0; i < L->n; i++)
+		if (!strcmp(L->root[i], root) && !strcmp(L->name[i], name))
+			return (int)i;
+	return -1;
+}
+
+/* The root's lines replaced by this run's, the file written again. */
+static void bench_last_save(struct bench_last *L, const char *root, const struct bench_res *res,
+			    uint32_t n)
+{
+	uint32_t keep = 0;
+	for (uint32_t i = 0; i < L->n; i++) {
+		if (!strcmp(L->root[i], root))
+			continue;
+		if (keep != i) {
+			memcpy(L->root[keep], L->root[i], sizeof L->root[0]);
+			memcpy(L->name[keep], L->name[i], sizeof L->name[0]);
+			L->ns[keep] = L->ns[i];
+			L->ticks[keep] = L->ticks[i];
+		}
+		keep++;
+	}
+	L->n = keep;
+	for (uint32_t k = 0; k < n && L->n < BENCH_LAST_MAX; k++, L->n++) {
+		snprintf(L->root[L->n], sizeof L->root[0], "%s", root);
+		snprintf(L->name[L->n], sizeof L->name[0], "%s", res[k].fn->name);
+		L->ns[L->n] = res[k].ns;
+		L->ticks[L->n] = res[k].median;
+	}
+	char mote_dir[1100], path[1100];
+	snprintf(mote_dir, sizeof mote_dir, "%.*s", (int)(strlen(L->dir) - strlen("/bench")), L->dir);
+	mkdir(mote_dir, 0777);
+	mkdir(L->dir, 0777);
+	snprintf(path, sizeof path, "%s/last.txt", L->dir);
+	FILE *f = fopen(path, "w");
+	if (!f) {
+		error_plain("bench: cannot write the last run to '%s'", path);
+		return;
+	}
+	for (uint32_t i = 0; i < L->n; i++)
+		fprintf(f, "%s\t%s\t%" PRIu64 "\t%" PRIu64 "\n", L->root[i], L->name[i], L->ns[i],
+			L->ticks[i]);
+	fclose(f);
+}
+
+static void bench_last_free(struct bench_last *L)
+{
+	free(L->root);
+	free(L->name);
+	free(L->ns);
+	free(L->ticks);
+}
+
+static void json_str(FILE *f, const char *s)
+{
+	fputc('"', f);
+	for (; *s; s++) {
+		if (*s == '"' || *s == '\\')
+			fprintf(f, "\\%c", *s);
+		else if ((unsigned char)*s < 0x20)
+			fprintf(f, "\\u%04x", (unsigned)(unsigned char)*s);
+		else
+			fputc(*s, f);
+	}
+	fputc('"', f);
+}
+
+/* What one mote bench command has seen, across its roots. */
+struct bench_run {
+	uint32_t ok, noisy, failed;
+	FILE *json;                  /* --json: the roots' objects, joined */
+	int json_roots;
+	uint32_t runs, tol;          /* of the first root, for the JSON's head */
+	const char *host;
+};
+
+/* The benches of a host program (§2.9): one image, written into a fresh
+ * directory, each bench a warm-up and runs processes of their own. 0, or
+ * -1 when nothing could run. */
+static int bench_host(const struct opts *o, struct program *p, const struct bench_set *bs,
+		      const char *label, struct bench_run *br)
+{
+	const struct host_manifest *hm = p->host_mf;
+	const char *container = host_is_native(hm) ? NULL : host_container(p);
+	uint64_t limit = BENCH_HOST_LIMIT_MS;
+	uint32_t runs = p->cfg.bench_runs ? p->cfg.bench_runs : BENCH_RUNS_DEFAULT;
+	uint32_t tol = p->cfg.bench_tolerance_pct ? p->cfg.bench_tolerance_pct : BENCH_TOLERANCE_DEFAULT;
+	if (o->until && host_until_ms(o->until, &limit) != 0) {
+		error_plain("bench: --until '%s' is not a time; it is each run's wall-clock limit (a "
+			    "number and ns, us, ms, s or min)", o->until);
+		return -1;
+	}
+	if (o->runs) {
+		char *end;
+		unsigned long v = strtoul(o->runs, &end, 10);
+		if (end == o->runs || *end || v == 0 || v > BENCH_RUNS_MAX) {
+			error_plain("bench: --runs '%s' is not a number from 1 to BENCH_RUNS_MAX = %d", o->runs,
+				    BENCH_RUNS_MAX);
+			return -1;
+		}
+		runs = (uint32_t)v;
+	} else if (runs > BENCH_RUNS_MAX) {
+		error_plain("bench: [bench] runs = %u is over BENCH_RUNS_MAX = %d", runs, BENCH_RUNS_MAX);
+		return -1;
+	}
+	if (hm->arch != HOST_ARCH_AARCH64) {
+		error_plain("bench: host %s: the x86-64 backend makes no bench images yet (rdtsc, with "
+			    "its test images, is Phase 4 task 69's); mote bench runs on the AArch64 hosts "
+			    "(docs/tools.md §2.9)", hm->name);
+		return -1;
+	}
+	if (!host_is_native(hm) && !container) {
+		error_plain("bench: host %s is not this machine, and neither mote.toml's [run] container "
+			    "nor MOTE_CONTAINER names a command to run its image in (docs/host.md §10)",
+			    hm->name);
+		return -1;
+	}
+	struct host_build hb;
+	int res = -1;
+	unsigned flags = HOST_OPT_BENCH | (bs->whole ? 0u : HOST_OPT_TEST);
+	if (host_backend_flags(o, p, &hb, flags, "bench") != 0) {
+		host_build_free(&hb);
+		return -1;
+	}
+	const char *tmp = getenv("TMPDIR");
+	char dir[4096], path[4200];
+	snprintf(dir, sizeof dir, "%s/mote-bench.XXXXXX", tmp && *tmp ? tmp : "/tmp");
+	if (!mkdtemp(dir)) {
+		error_plain("bench: cannot make a temporary directory '%s'", dir);
+		host_build_free(&hb);
+		return -1;
+	}
+	snprintf(path, sizeof path, "%s/bench", dir);
+	struct bench_res *rs = calloc(bs->n, sizeof *rs);
+	if (!rs)
+		abort();
+	struct bench_last last;
+	bench_last_load(&last, p->toml && p->proj ? p->proj : "");
+	if (host_write(&hb, hm, path) == 0) {
+		int fake = bench_fake_on();
+		uint64_t hz = 0;
+		for (uint32_t k = 0; k < bs->n; k++) {
+			struct bench_res *b = &rs[k];
+			b->fn = bs->fn[k];
+			b->sp = b->fn->nsp;
+			for (uint32_t i = 0; i <= runs && !b->failed; i++) {   /* run 0: the warm-up */
+				struct host_test_run r;
+				host_test_run(path, dir, "bench", container, k, limit, &r);
+				int good = r.benched && !r.trapped && !r.timed_out && r.started &&
+					   (bs->whole || r.status == 2);
+				if (!good) {
+					b->failed = 1;
+					b->site = host_run_why(hb.a64, &r, limit, 1, b->why, sizeof b->why, &b->sp);
+					break;
+				}
+				if (fake) {
+					r.hz = BENCH_FAKE_HZ;
+					if (i)
+						r.ticks = bench_fake.v[bench_fake.next++ % (uint32_t)bench_fake.n];
+				}
+				if (!hz)
+					hz = r.hz;
+				b->hz = r.hz;
+				if (i)
+					b->ticks[b->nruns++] = r.ticks;
+			}
+			if (b->failed)
+				continue;
+			uint64_t t[BENCH_RUNS_MAX];
+			memcpy(t, b->ticks, b->nruns * sizeof *t);
+			qsort(t, b->nruns, sizeof *t, cmp_u64);
+			b->min = t[0];
+			b->max = t[b->nruns - 1];
+			b->median = b->nruns % 2 ? t[b->nruns / 2]
+				: (t[b->nruns / 2 - 1] + t[b->nruns / 2]) / 2;
+			b->ns = ticks_ns(b->median, b->hz);
+			b->spread = b->median ? (uint32_t)((b->max - b->min) * 1000u / b->median) : 0;
+			b->noisy = b->spread > tol * 10u;
+			int li = bench_last_find(&last, label, b->fn->name);
+			if (li >= 0) {
+				b->has_last = 1;
+				b->last_ns = last.ns[li];
+			}
+		}
+		int width = 0;
+		for (uint32_t k = 0; k < bs->n; k++)
+			if ((int)strlen(rs[k].fn->name) > width)
+				width = (int)strlen(rs[k].fn->name);
+		uint32_t ok = 0, noisy = 0, failed = 0;
+		if (!o->json) {
+			printf("bench     %s (%s, %u bench%s, %u run%s, %zu bytes of image", label, hm->name,
+			       bs->n, bs->n == 1 ? "" : "es", runs, runs == 1 ? "" : "s", hb.size);
+			if (hz)
+				printf(", counter %" PRIu64 " Hz", hz);
+			printf(")\n");
+		}
+		for (uint32_t k = 0; k < bs->n; k++) {
+			struct bench_res *b = &rs[k];
+			if (b->failed) {
+				failed++;
+				if (o->json) {   /* the error alone, on stderr */
+					char text[400];
+					snprintf(text, sizeof text, "%s", b->why);
+					if (b->site) {
+						*strstr(text, " at ") = '\0';
+						error_at(b->sp, "%s in bench %s", text, b->fn->name);
+					} else {
+						error_at(b->sp, "bench %s: %s", b->fn->name, text);
+					}
+				} else {
+					host_run_fail("bench", b->fn, b->why, b->sp, b->site, width);
+				}
+				continue;
+			}
+			char tm[64];
+			bench_time(tm, sizeof tm, b->ns);
+			b->noisy ? noisy++ : ok++;
+			if (!o->json) {
+				printf("%-9s %-*s  %s  %" PRIu64 " ticks  spread %u.%u %%", b->noisy ? "NOISY" : "ok",
+				       width, b->fn->name, tm, b->median, b->spread / 10u, b->spread % 10u);
+				if (b->noisy) {
+					printf(", over the tolerance of %u %%", tol);
+				} else if (o->diff && !b->has_last) {
+					printf("  new");
+				} else if (o->diff) {
+					int64_t ch = b->last_ns ? ((int64_t)b->ns - (int64_t)b->last_ns) * 1000 /
+						(int64_t)b->last_ns : 0;
+					int64_t a = ch < 0 ? -ch : ch;
+					if (a <= (int64_t)tol * 10)
+						printf("  same (%c%" PRId64 ".%" PRId64 " %%)", ch < 0 ? '-' : '+', a / 10, a % 10);
+					else
+						printf("  %c%" PRId64 ".%" PRId64 " %% %s", ch < 0 ? '-' : '+', a / 10, a % 10,
+						       ch < 0 ? "faster" : "slower");
+				}
+				printf("\n");
+			}
+			if (b->noisy)
+				error_at(b->fn->nsp, "bench %s: the spread of its %u runs is %u.%u %%, over [bench] "
+					 "tolerance %u %%: its median is no result (quiet the machine, or raise runs "
+					 "or tolerance)", b->fn->name, b->nruns, b->spread / 10u, b->spread % 10u, tol);
+		}
+		if (o->json) {
+			FILE *j = br->json;
+			if (!br->json_roots++) {
+				br->runs = runs;
+				br->tol = tol;
+				br->host = hm->name;
+			} else {
+				fputc(',', j);
+			}
+			fputs("{\"root\":", j);
+			json_str(j, label);
+			fprintf(j, ",\"image_bytes\":%zu,\"counter_hz\":%" PRIu64 ",\"benches\":[", hb.size, hz);
+			for (uint32_t k = 0; k < bs->n; k++) {
+				struct bench_res *b = &rs[k];
+				fprintf(j, "%s{\"name\":", k ? "," : "");
+				json_str(j, b->fn->name);
+				if (b->failed) {
+					fputs(",\"status\":\"failed\",\"why\":", j);
+					json_str(j, b->why);
+					fputc('}', j);
+					continue;
+				}
+				fprintf(j, ",\"status\":\"%s\",\"median_ns\":%" PRIu64 ",\"median_ticks\":%" PRIu64
+					",\"min_ticks\":%" PRIu64 ",\"max_ticks\":%" PRIu64 ",\"spread_permille\":%u,"
+					"\"ticks\":[", b->noisy ? "noisy" : "ok", b->ns, b->median, b->min, b->max,
+					b->spread);
+				for (uint32_t i = 0; i < b->nruns; i++)
+					fprintf(j, "%s%" PRIu64, i ? "," : "", b->ticks[i]);
+				fputs("],\"last_ns\":", j);
+				if (o->diff && b->has_last)
+					fprintf(j, "%" PRIu64, b->last_ns);
+				else
+					fputs("null", j);
+				fputc('}', j);
+			}
+			fputs("]}", j);
+		}
+		br->ok += ok;
+		br->noisy += noisy;
+		br->failed += failed;
+		if (!noisy && !failed)
+			bench_last_save(&last, label, rs, bs->n);
+		res = 0;
+		remove(path);
+	}
+	rmdir(dir);
+	bench_last_free(&last);
+	free(rs);
+	host_build_free(&hb);
+	return res;
+}
+
+/* Builds the benches of one root into one image and runs them. -2 when
+ * nothing could be loaded, -1 when nothing ran, else 0. */
+static int bench_root(const struct opts *o, const char *label, const char *const *files, int nfiles,
+		      struct bench_run *br)
+{
+	struct opts d = *o;
+	d.ninputs = 0;
+	for (int k = 0; k < nfiles; k++)
+		d.inputs[d.ninputs++] = files[k];
+	d.project = NULL;
+	struct bench_set *bs = calloc(1, sizeof *bs);
+	if (!bs)
+		abort();
+	d.load_hook = bench_hook;
+	d.hook_ctx = bs;
+	struct program p;
+	int rc, res = -1;
+	int fe = front_end(&d, &p, &rc, 0);
+	if (fe && !bs->n && !diag_error_count()) {
+		error_plain("bench: %s has no #[bench] functions and no fn main", label);
+	} else if (fe && p.host_mf) {
+		res = bench_host(o, &p, bs, label, br);
+	} else if (fe && p.manifest) {
+		error_plain("bench: #[bench] runs on a host's cycle counter; %s is a part: mote timing and "
+			    "mote sim --profile count a part's cycles (docs/tools.md §2.9)", p.manifest->name);
+	} else if (fe) {
+		error_plain("bench: no host: --host NAME or mote.toml's [target] host names the machine "
+			    "whose cycle counter times the benches (docs/tools.md §2.9)");
+	}
+	free(bs);
+	types_reset();
+	program_free(&p);
+	fflush(stdout);
+	return rc != 0 ? -2 : res;
+}
+
+/* mote bench (docs/tools.md §2.9): every bench directory under each
+ * directory given (or the files given, as one), one image each, every
+ * bench of it run under the host's cycle counter. */
+int cmd_bench(const struct opts *o)
+{
+	static char roots[TEST_MAX_ROOTS][1024];
+	static char files[OPTS_MAX_INPUTS][1024];
+	const char *given[OPTS_MAX_INPUTS];
+	int ngiven = 0, rc = 0;
+	uint32_t nroots = 0;
+	struct bench_run br = {0};
+	char *jtext = NULL;
+	size_t jlen = 0;
+	for (int k = 0; k < (o->ninputs ? o->ninputs : 1); k++) {
+		const char *in = o->ninputs ? o->inputs[k] : ".";
+		struct stat st;
+		if (stat(in, &st) != 0) {
+			error_plain("bench: cannot read '%s'", in);
+			rc = -1;
+		} else if (S_ISDIR(st.st_mode)) {
+			char dir[1024];
+			size_t n = strlen(in);
+			while (n > 1 && in[n - 1] == '/')
+				n--;
+			snprintf(dir, sizeof dir, "%.*s", (int)n, in);
+			uint32_t before = nroots;
+			if (test_dirs(dir, 0, roots, &nroots, "benches") != 0)
+				rc = -1;
+			else if (nroots == before)
+				error_plain("bench: no bench directory (a benches/ with .mt files) at or under %s", dir);
+		} else {
+			given[ngiven++] = in;
+		}
+	}
+	if (rc != 0 || diag_error_count()) {
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	if (o->json) {
+		br.json = open_memstream(&jtext, &jlen);
+		if (!br.json)
+			abort();
+	}
+	if (ngiven) {
+		char label[1024];
+		snprintf(label, sizeof label, "%s%s", given[0], ngiven > 1 ? " …" : "");
+		if (bench_root(o, label, given, ngiven, &br) == -2)
+			rc = -1;
+	}
+	for (uint32_t r = 0; r < nroots && rc == 0; r++) {
+		uint32_t n = test_files(roots[r], files, OPTS_MAX_INPUTS);
+		const char *fl[OPTS_MAX_INPUTS];
+		for (uint32_t i = 0; i < n; i++)
+			fl[i] = files[i];
+		if (bench_root(o, roots[r], fl, (int)n, &br) == -2)
+			rc = -1;
+	}
+	if (o->json) {
+		fclose(br.json);
+		if (br.json_roots) {
+			printf("{\"host\":");
+			json_str(stdout, br.host);
+			printf(",\"runs\":%u,\"tolerance_pct\":%u,\"roots\":[%s]}\n", br.runs, br.tol, jtext);
+		}
+		free(jtext);
+	} else if (br.ok + br.noisy + br.failed) {
+		printf("result    %u ok, %u noisy, %u failed\n", br.ok, br.noisy, br.failed);
+	}
+	fflush(stdout);
+	diag_summary();
+	if (rc != 0)
+		return EXIT_USAGE;
+	return diag_error_count() ? EXIT_ERRORS : EXIT_OK;
 }
 
 /* ---- mote fmt (docs/tools.md §4) ------------------------------------------- */

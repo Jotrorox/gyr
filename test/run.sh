@@ -91,6 +91,27 @@ if [ $# -eq 0 ]; then
 	# out from esptool's esp32c3.yaml; the C3's table; the eFuse write guard
 	# (docs/esp.md §14.7).
 	run unit:fuse "$OUT/test_fuse" "$root/std"
+	# Phase 4's host back ends and images: the AArch64 and x86-64 encoders
+	# (against llvm-objdump when LLVM is there), the x86-64 back end's ELF
+	# files (llvm-readelf), ELF64, PE32+, DWARF 64 (llvm-dwarfdump --verify),
+	# Mach-O with its ad hoc signature (run natively, with otool and
+	# codesign, on an Apple Silicon Mac; skipped elsewhere), and the IR cache
+	# (docs/host.md, docs/x64.md, docs/pe.md, docs/dwarf64.md, docs/cache.md).
+	run unit:a64_enc "$OUT/test_a64_enc"
+	# every form of the AArch64 encoder: the words LLVM's assembler made of
+	# their text and llvm-objdump's listing, committed (test/a64/objdump.sh
+	# made it); every entry point of src/a64_enc.h called
+	run unit:a64_forms "$OUT/test_a64_forms" "$root/src/a64_enc.h" "$root/test/a64/forms.objdump"
+	run unit:x64_enc "$OUT/test_x64_enc"
+	run unit:x64_backend "$OUT/test_x64_backend"
+	run unit:elf64 "$OUT/test_elf64"
+	run unit:pe "$OUT/test_pe"
+	run unit:dwarf64 "$OUT/test_dwarf64"
+	run unit:macho "$OUT/test_macho"
+	# the ad hoc signature of a fixed Mach-O against test/sign/adhoc.txt and
+	# the codesign lines recorded in it (test/sign/fixture.sh made it)
+	run unit:sign "$OUT/test_sign" "$root/test/sign/adhoc.txt"
+	run unit:cache "$OUT/test_cache"
 	# tools/svd2mote against a miniature SVD (docs/manifest.md §16.4).
 	run tools:svd2mote sh "$root/test/svd2mote.sh" "$OUT"
 	run ir_corpus sh "$root/test/ir_corpus.sh" "$OUT/mote" "$root"
@@ -269,6 +290,40 @@ if [ $# -eq 0 ]; then
 	# modules, formatted and type-checked; the cases, the committed form in the
 	# simulator, use c.NAME's [[header]] entries and --locked's refusal.
 	run bindgen sh "$root/test/bindgen/run.sh" "$OUT/mote" "$root"
+	# Host manifests (docs/host.md §8): mote host list with and without a
+	# program, --host names hyphenated and underscored, mote cparse's 64-bit
+	# C ABIs, and tools/syscall2mote (built into $OUT by tools:svd2mote).
+	run host sh "$root/test/host/run.sh" "$OUT/mote" "$root" "$OUT"
+	# mote test on the AArch64 hosts against goldens (docs/tools.md §2.8),
+	# natively, or linux-aarch64 in MOTE_CONTAINER; skipped with a line where
+	# neither runs.
+	run host:test sh "$root/test/testing/host/run.sh" "$OUT/mote" "$root"
+	# mote bench on the AArch64 hosts against goldens (docs/tools.md §2.9),
+	# with the fake counter: the rows, the noisy refusal, --diff, --json, a
+	# program benched whole, the failures; skipped with a line where no host
+	# runs.
+	run host:bench sh "$root/test/bench/run.sh" "$OUT/mote" "$root"
+	# Goose's sixteen benchmarks ported to Mote (bench/goose, task 71): each at
+	# its small size, natively, its lines against Goose's; skipped with a line
+	# on a machine that is no AArch64 host. The comparison with Goose itself
+	# (bench/goose/results.md) is `sh bench/goose/run.sh MOTE . compare`.
+	run goose sh "$root/bench/goose/run.sh" "$OUT/mote" "$root"
+	# The root checks and guard pages without a simulator (docs/host.md §13.4):
+	# a reference kept across a pop, one past its array's scope, a recursion
+	# with no end and a C call with a lying #[stack_bound], against goldens.
+	run host:roots sh "$root/test/host/roots/run.sh" "$OUT/mote" "$root"
+	# mote run --watch (docs/host.md §10.2): an edited copy built and run again.
+	run host:watch sh "$root/test/host/watch.sh" "$OUT/mote" "$root"
+	# std.os and the host's executor (docs/os.md §8, docs/exec.md §16): a TCP
+	# echo on the executor, an idle second asleep in the wake source, the
+	# timer queue, the arguments, files and a child process, std.os's tests.
+	run os sh "$root/test/os/run.sh" "$OUT/mote" "$root"
+	# The Phase 1-3 corpus natively on the AArch64 hosts (docs/host.md §12):
+	# the programs, the simulator cases' part-independent expectations and
+	# mote test on std's test directories, exclusions by reason; every run
+	# made again under --check-roots (the write hook's replacement, §13),
+	# which must end alike.
+	run host_corpus env CHECK_ROOTS=1 sh "$root/test/host_corpus.sh" "$OUT/mote" "$root"
 fi
 
 # The golden runner prints one line per failure (or update) and a summary.

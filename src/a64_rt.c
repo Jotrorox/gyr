@@ -1,0 +1,1181 @@
+/* AArch64 startup (_start) and the runtime helpers emitted on demand
+ * (Phase 4, tasks 70, 72, 79, 81).
+ *
+ * The same code serves both AArch64 hosts; only the boundary differs:
+ *  - linux-aarch64: raw `svc #0` system calls (asm-generic numbers), and
+ *    `_start` is the ELF entry point: it never returns, it ends in
+ *    exit_group with main's status.
+ *  - macos-aarch64: libSystem functions through bound GOT slots (no raw
+ *    system calls: Darwin's are not a stable interface), and `_start` is the
+ *    LC_MAIN entry, which dyld calls like main(argc, argv, envp, apple): it
+ *    returns the status and dyld calls exit().
+ *
+ * What `_start` does, each step only when the program needs it:
+ *  - test images (HOST_OPT_TEST): argv[1], in decimal, is the selected test
+ *    (test_case()); the status is the verdict byte (docs/tools.md §2.2);
+ *  - bench images (HOST_OPT_BENCH): cntvct_el0 read just before main and
+ *    again after it, and "mote: bench TICKS HZ" written (docs/tools.md §2.9);
+ *  - data stacks (ir->nds > 0): maps their region, with a PROT_NONE guard
+ *    page above each stack where the front end laid one out, and records
+ *    its base and size in __mote_ds (docs/host.md §13.1);
+ *  - --check-roots (docs/host.md §13.2): installs a SIGSEGV/SIGBUS handler
+ *    on an alternate signal stack that turns a guard-page hit into a trap
+ *    report naming the stack, and moves main onto a stack of its own, sized
+ *    from the frames and the C calls' bounds, with a guard below it;
+ *  - calls main; a main returning an integer gives the exit status.
+ *
+ * Helpers (a64_need_helper): __mote_trap (x0 = reason: writes
+ * "mote: trap: REASON" to fd 2 and exits with 128 + reason), __mote_memcpy,
+ * __mote_memset, __mote_memcmp (x0, x1, x2 as C's; they touch only x0-x2,
+ * x16 and x17), __mote_root_check and __mote_root_where (--check-roots'
+ * stores, docs/host.md §13.3), __mote_sigsegv and __mote_statics. */
+
+#include "a64_impl.h"
+#include "cabi.h"
+#include "stacks.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+/* Linux AArch64 constants (asm-generic). */
+#define LINUX_PROT_RW        3u          /* PROT_READ | PROT_WRITE */
+#define LINUX_MAP_PRIV_ANON  0x22u       /* MAP_PRIVATE | MAP_ANONYMOUS */
+#define LINUX_SA_ONSTACK     0x08000000u
+#define LINUX_SA_SIGINFO     0x4u
+#define LINUX_SIGBUS         7u
+#define LINUX_SIGSEGV        11u
+
+/* Darwin constants (<sys/mman.h>, <sys/signal.h>). */
+#define DARWIN_PROT_RW       3u
+#define DARWIN_MAP_PRIV_ANON 0x1002u     /* MAP_PRIVATE | MAP_ANON */
+#define DARWIN_SA_ONSTACK    0x1u
+#define DARWIN_SA_SIGINFO    0x40u
+#define DARWIN_SIGBUS        10u
+#define DARWIN_SIGSEGV       11u
+
+#define TRAP_TAB_MAX         1024u       /* bytes of the trap message table */
+
+static void emit(struct a64_ctx *C, struct a64_fn *fn, uint32_t w)
+{
+	a64_emit(C, fn, w);
+}
+
+/* A system call on Linux, a libSystem call on macOS; arguments in x0-x5. */
+static void emit_os_call(struct a64_ctx *C, struct a64_fn *fn, uint32_t linux_nr,
+			 const char *darwin_name)
+{
+	if (C->is_macos) {
+		a64_emit_call_import(C, fn, darwin_name, NULL);
+	} else {
+		a64_emit_mov_imm(C, fn, 1, A64_X8, linux_nr);
+		emit(C, fn, a64_svc(0));
+	}
+}
+
+/* write(2, x1, x2) */
+static void emit_write_stderr(struct a64_ctx *C, struct a64_fn *fn)
+{
+	a64_emit_mov_imm(C, fn, 0, A64_X0, 2);
+	emit_os_call(C, fn, A64_LINUX_SYS_WRITE, "write");
+}
+
+/* Ends the process with status x0; never returns. */
+static void emit_exit(struct a64_ctx *C, struct a64_fn *fn)
+{
+	/* libSystem's _exit (the Mach-O symbol __exit): no atexit handlers, as
+	 * exit_group on Linux. */
+	emit_os_call(C, fn, A64_LINUX_SYS_EXIT_GROUP, "_exit");
+	emit(C, fn, a64_brk(1));
+}
+
+/* Binds helper h's reserved symbol to a new function and returns it. The
+ * pointer is valid until the next a64_new_fn. */
+static struct a64_fn *helper_fn(struct a64_ctx *C, enum a64_helper h, const char *name)
+{
+	uint32_t idx = 0;
+	struct a64_fn *fn = a64_new_fn(C, name, NULL, &idx);
+	fn->is_helper = 1;
+	C->syms[C->helper_sym[h]].idx = idx;
+	return fn;
+}
+
+/* ---- __mote_trap ---------------------------------------------------------- */
+
+/* The rodata the trap reads: IRT__COUNT + 1 entries of (u32 offset from the
+ * table, u32 length), the last for an unknown reason, then the messages. */
+static uint32_t trap_table(struct a64_ctx *C)
+{
+	if (C->trap_tab_sym != UINT32_MAX)
+		return C->trap_tab_sym;
+	uint8_t buf[TRAP_TAB_MAX];
+	uint32_t n = IRT__COUNT + 1u;
+	uint32_t pos = n * 8u;
+	assert(pos < sizeof buf);
+	for (uint32_t r = 0; r < n; r++) {
+		char msg[64];
+		int len = snprintf(msg, sizeof msg, "mote: trap: %s\n",
+				   ir_trap_name(r < IRT__COUNT ? (int)r : -1));
+		assert(len > 0 && (size_t)len < sizeof msg && pos + (uint32_t)len <= sizeof buf);
+		uint32_t ent[2] = {pos, (uint32_t)len};
+		for (int k = 0; k < 2; k++) {
+			for (int b = 0; b < 4; b++)
+				buf[r * 8u + (uint32_t)k * 4u + (uint32_t)b] = (uint8_t)(ent[k] >> (8 * b));
+		}
+		memcpy(buf + pos, msg, (size_t)len);
+		pos += (uint32_t)len;
+	}
+	C->trap_tab_sym = a64_add_rodata(C, buf, pos, 8u);
+	return C->trap_tab_sym;
+}
+
+/* The low n hex digits of x (a callee-saved register, consumed) into
+ * [sp + off, sp + off + n), most significant first; uses x10-x14. */
+static void emit_hex(struct a64_ctx *C, struct a64_fn *fn, int x, uint32_t off, uint32_t n)
+{
+	uint32_t loop = a64_label_new(C, fn);
+	a64_emit_mov_imm(C, fn, 1, A64_X10, n);
+	emit(C, fn, a64_add_imm(1, A64_X14, A64_SP, off, 0));
+	a64_label_place(fn, loop);
+	emit(C, fn, a64_ubfx(1, A64_X11, x, 0, 4));
+	emit(C, fn, a64_add_imm(1, A64_X12, A64_X11, '0', 0));
+	emit(C, fn, a64_add_imm(1, A64_X13, A64_X11, 'a' - 10, 0));
+	emit(C, fn, a64_cmp_imm(1, A64_X11, 10, 0));
+	emit(C, fn, a64_csel(1, A64_X11, A64_X12, A64_X13, A64_LO));
+	emit(C, fn, a64_sub_imm(1, A64_X10, A64_X10, 1, 0));
+	emit(C, fn, a64_strb_reg(A64_X11, A64_X14, A64_X10, A64_UXTX, 0));
+	emit(C, fn, a64_lsr_imm(1, x, x, 4));
+	a64_emit_cbnz_lbl(C, fn, 1, A64_X10, loop);
+}
+
+/* A test image's trap also says what mote test needs (docs/tools.md
+ * §2.8): "mote: test trap VV OOOOOOOOOOOOOOOO\n", the verdict byte and the
+ * offset of the trap's bl from .text (ASLR moves the image, not the
+ * offset), in hex. x24 holds lr, the bl's address + 4; x19 the reason. */
+static void emit_test_trap_line(struct a64_ctx *C, struct a64_fn *fn)
+{
+	static const char prefix[] = "mote: test trap ";
+	if (C->test_msg_sym == UINT32_MAX)
+		C->test_msg_sym = a64_add_rodata(C, prefix, (uint32_t)(sizeof prefix - 1u), 1u);
+	if (C->bss_test_verdict_sym == UINT32_MAX)
+		C->bss_test_verdict_sym = a64_add_bss(C, 8u, 8u);
+	uint32_t text = a64_add_sym(C, A64SYM_MARK, A64M_TEXT);
+
+	emit(C, fn, a64_sub_imm(1, A64_X22, A64_X24, 4, 0));
+	a64_emit_adrp_add(C, fn, A64_X9, text, 0);
+	emit(C, fn, a64_sub_reg(1, A64_X22, A64_X22, A64_X9, A64_LSL, 0));
+	a64_emit_adrp_add(C, fn, A64_X9, C->bss_test_verdict_sym, 0);
+	emit(C, fn, a64_ldrb_uimm(A64_X23, A64_X9, 0));
+
+	a64_emit_adrp_add(C, fn, A64_X1, C->test_msg_sym, 0);
+	a64_emit_mov_imm(C, fn, 1, A64_X2, sizeof prefix - 1u);
+	emit_write_stderr(C, fn);
+
+	/* [sp] = "VV OOOOOOOOOOOOOOOO\n", 20 bytes */
+	emit(C, fn, a64_sub_imm(1, A64_SP, A64_SP, 32, 0));
+	emit_hex(C, fn, A64_X23, 0, 2);
+	a64_emit_mov_imm(C, fn, 0, A64_X9, ' ');
+	emit(C, fn, a64_strb_uimm(A64_X9, A64_SP, 2));
+	emit_hex(C, fn, A64_X22, 3, 16);
+	a64_emit_mov_imm(C, fn, 0, A64_X9, '\n');
+	emit(C, fn, a64_strb_uimm(A64_X9, A64_SP, 19));
+	emit(C, fn, a64_mov_sp(1, A64_X1, A64_SP));
+	a64_emit_mov_imm(C, fn, 1, A64_X2, 20);
+	emit_write_stderr(C, fn);
+}
+
+static void emit_trap_helper(struct a64_ctx *C)
+{
+	uint32_t tab = trap_table(C);
+	struct a64_fn *fn = helper_fn(C, A64H_TRAP, "__mote_trap");
+	if (C->flags & HOST_OPT_TEST)
+		fn->stack_frame = 32u;   /* the test line's digits */
+
+	/* It never returns, so callee-saved registers are free to hold the
+	 * reason across the libSystem call on macOS. */
+	emit(C, fn, a64_mov_reg(0, A64_X19, A64_X0));
+	if (C->flags & HOST_OPT_TEST)
+		emit(C, fn, a64_mov_reg(1, A64_X24, A64_LR));   /* the first call clobbers lr */
+	a64_emit_mov_imm(C, fn, 1, A64_X9, IRT__COUNT);
+	emit(C, fn, a64_cmp_reg(1, A64_X19, A64_X9, A64_LSL, 0));
+	emit(C, fn, a64_csel(1, A64_X20, A64_X19, A64_X9, A64_LO));
+	a64_emit_adrp_add(C, fn, A64_X21, tab, 0);
+	emit(C, fn, a64_ldr_reg(1, A64_X9, A64_X21, A64_X20, A64_UXTX, 1));
+	emit(C, fn, a64_mov_reg(0, A64_X10, A64_X9));       /* offset */
+	emit(C, fn, a64_lsr_imm(1, A64_X2, A64_X9, 32));     /* length */
+	emit(C, fn, a64_add_reg(1, A64_X1, A64_X21, A64_X10, A64_LSL, 0));
+	emit_write_stderr(C, fn);
+	if (C->flags & HOST_OPT_TEST)
+		emit_test_trap_line(C, fn);
+	if (C->flags & HOST_OPT_STATICS)
+		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_STATICS));
+	emit(C, fn, a64_add_imm(0, A64_X0, A64_X19, A64_TRAP_EXIT_BASE, 0));
+	emit_exit(C, fn);
+}
+
+/* ---- __mote_exit (docs/host.md §9.1) --------------------------------------- */
+
+/* The intrinsic exit(status): the process ends with status w0 as when
+ * main returns (a --statics image writes its statics first), from any
+ * depth. It never returns, so x19 holds the status across the dump. */
+static void emit_exit_helper(struct a64_ctx *C)
+{
+	struct a64_fn *fn = helper_fn(C, A64H_EXIT, "__mote_exit");
+	emit(C, fn, a64_mov_reg(0, A64_X19, A64_X0));
+	if (C->flags & HOST_OPT_STATICS)
+		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_STATICS));
+	emit(C, fn, a64_mov_reg(0, A64_X0, A64_X19));
+	emit_exit(C, fn);
+}
+
+/* ---- __mote_bench (docs/tools.md §2.9) ------------------------------------ */
+
+/* The counter, read after an isb so that nothing before it is still in
+ * flight, into x. */
+static void emit_counter(struct a64_ctx *C, struct a64_fn *fn, int x)
+{
+	emit(C, fn, a64_isb(15));
+	emit(C, fn, a64_mrs(x, A64_SYS_CNTVCT_EL0));
+}
+
+/* Called when main returns in a bench image: reads the counter, and writes
+ * "mote: bench TTTTTTTTTTTTTTTT FFFFFFFFFFFFFFFF\n" to fd 2, the ticks
+ * since the read before main (kept in .bss) and cntfrq_el0, in hex. An
+ * ordinary function: x19-x22 saved. */
+static void emit_bench_helper(struct a64_ctx *C)
+{
+	static const char prefix[] = "mote: bench ";
+	uint32_t pre = a64_add_rodata(C, prefix, (uint32_t)(sizeof prefix - 1u), 1u);
+	struct a64_fn *fn = helper_fn(C, A64H_BENCH, "__mote_bench");
+	fn->stack_frame = 48u + 48u;   /* its frame and the digits below it */
+
+	emit_counter(C, fn, A64_X9);
+	emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -48));
+	emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));
+	emit(C, fn, a64_stp(1, A64_X19, A64_X20, A64_SP, 16));
+	emit(C, fn, a64_stp(1, A64_X21, A64_X22, A64_SP, 32));
+	a64_emit_adrp_add(C, fn, A64_X10, C->bss_bench_sym, 0);
+	emit(C, fn, a64_ldr_uimm(1, A64_X10, A64_X10, 0));
+	emit(C, fn, a64_sub_reg(1, A64_X19, A64_X9, A64_X10, A64_LSL, 0));
+	emit(C, fn, a64_mrs(A64_X20, A64_SYS_CNTFRQ_EL0));
+	a64_emit_adrp_add(C, fn, A64_X1, pre, 0);
+	a64_emit_mov_imm(C, fn, 1, A64_X2, sizeof prefix - 1u);
+	emit_write_stderr(C, fn);
+
+	/* [sp] = "TTTTTTTTTTTTTTTT FFFFFFFFFFFFFFFF\n", 34 bytes */
+	emit(C, fn, a64_sub_imm(1, A64_SP, A64_SP, 48, 0));
+	emit_hex(C, fn, A64_X19, 0, 16);
+	a64_emit_mov_imm(C, fn, 0, A64_X9, ' ');
+	emit(C, fn, a64_strb_uimm(A64_X9, A64_SP, 16));
+	emit_hex(C, fn, A64_X20, 17, 16);
+	a64_emit_mov_imm(C, fn, 0, A64_X9, '\n');
+	emit(C, fn, a64_strb_uimm(A64_X9, A64_SP, 33));
+	emit(C, fn, a64_mov_sp(1, A64_X1, A64_SP));
+	a64_emit_mov_imm(C, fn, 1, A64_X2, 34);
+	emit_write_stderr(C, fn);
+	emit(C, fn, a64_add_imm(1, A64_SP, A64_SP, 48, 0));
+	emit(C, fn, a64_ldp(1, A64_X19, A64_X20, A64_SP, 16));
+	emit(C, fn, a64_ldp(1, A64_X21, A64_X22, A64_SP, 32));
+	emit(C, fn, a64_ldp_post(1, A64_FP, A64_LR, A64_SP, 48));
+	emit(C, fn, a64_ret(A64_LR));
+}
+
+/* ---- __mote_memcpy, __mote_memset, __mote_memcmp -------------------------- */
+
+static void emit_memcpy_helper(struct a64_ctx *C)
+{
+	struct a64_fn *fn = helper_fn(C, A64H_MEMCPY, "__mote_memcpy");
+	uint32_t l8 = a64_label_new(C, fn), l1 = a64_label_new(C, fn), done = a64_label_new(C, fn);
+
+	emit(C, fn, a64_movz(1, A64_X17, 0, 0));                 /* i = 0 */
+	a64_label_place(fn, l8);
+	emit(C, fn, a64_sub_reg(1, A64_X16, A64_X2, A64_X17, A64_LSL, 0));
+	emit(C, fn, a64_cmp_imm(1, A64_X16, 8, 0));
+	a64_emit_bcond_lbl(C, fn, A64_LO, l1);
+	emit(C, fn, a64_ldr_reg(1, A64_X16, A64_X1, A64_X17, A64_UXTX, 0));
+	emit(C, fn, a64_str_reg(1, A64_X16, A64_X0, A64_X17, A64_UXTX, 0));
+	emit(C, fn, a64_add_imm(1, A64_X17, A64_X17, 8, 0));
+	a64_emit_b_lbl(C, fn, l8);
+	a64_label_place(fn, l1);
+	emit(C, fn, a64_cmp_reg(1, A64_X17, A64_X2, A64_LSL, 0));
+	a64_emit_bcond_lbl(C, fn, A64_HS, done);
+	emit(C, fn, a64_ldrb_reg(A64_X16, A64_X1, A64_X17, A64_UXTX, 0));
+	emit(C, fn, a64_strb_reg(A64_X16, A64_X0, A64_X17, A64_UXTX, 0));
+	emit(C, fn, a64_add_imm(1, A64_X17, A64_X17, 1, 0));
+	a64_emit_b_lbl(C, fn, l1);
+	a64_label_place(fn, done);
+	emit(C, fn, a64_ret(A64_LR));
+}
+
+static void emit_memset_helper(struct a64_ctx *C)
+{
+	struct a64_fn *fn = helper_fn(C, A64H_MEMSET, "__mote_memset");
+	uint32_t l8 = a64_label_new(C, fn), l1 = a64_label_new(C, fn), done = a64_label_new(C, fn);
+
+	/* x16 = the byte in every lane */
+	emit(C, fn, a64_uxtb(A64_X16, A64_X1));
+	emit(C, fn, a64_orr_reg(1, A64_X16, A64_X16, A64_X16, A64_LSL, 8));
+	emit(C, fn, a64_orr_reg(1, A64_X16, A64_X16, A64_X16, A64_LSL, 16));
+	emit(C, fn, a64_orr_reg(1, A64_X16, A64_X16, A64_X16, A64_LSL, 32));
+	emit(C, fn, a64_movz(1, A64_X17, 0, 0));
+	a64_label_place(fn, l8);
+	emit(C, fn, a64_sub_reg(1, A64_X1, A64_X2, A64_X17, A64_LSL, 0));
+	emit(C, fn, a64_cmp_imm(1, A64_X1, 8, 0));
+	a64_emit_bcond_lbl(C, fn, A64_LO, l1);
+	emit(C, fn, a64_str_reg(1, A64_X16, A64_X0, A64_X17, A64_UXTX, 0));
+	emit(C, fn, a64_add_imm(1, A64_X17, A64_X17, 8, 0));
+	a64_emit_b_lbl(C, fn, l8);
+	a64_label_place(fn, l1);
+	emit(C, fn, a64_cmp_reg(1, A64_X17, A64_X2, A64_LSL, 0));
+	a64_emit_bcond_lbl(C, fn, A64_HS, done);
+	emit(C, fn, a64_strb_reg(A64_X16, A64_X0, A64_X17, A64_UXTX, 0));
+	emit(C, fn, a64_add_imm(1, A64_X17, A64_X17, 1, 0));
+	a64_emit_b_lbl(C, fn, l1);
+	a64_label_place(fn, done);
+	emit(C, fn, a64_ret(A64_LR));
+}
+
+static void emit_memcmp_helper(struct a64_ctx *C)
+{
+	struct a64_fn *fn = helper_fn(C, A64H_MEMCMP, "__mote_memcmp");
+	uint32_t loop = a64_label_new(C, fn), eq = a64_label_new(C, fn);
+
+	a64_label_place(fn, loop);
+	a64_emit_cbz_lbl(C, fn, 1, A64_X2, eq);
+	emit(C, fn, a64_ldrb_uimm(A64_X16, A64_X0, 0));
+	emit(C, fn, a64_ldrb_uimm(A64_X17, A64_X1, 0));
+	emit(C, fn, a64_add_imm(1, A64_X0, A64_X0, 1, 0));
+	emit(C, fn, a64_add_imm(1, A64_X1, A64_X1, 1, 0));
+	emit(C, fn, a64_sub_imm(1, A64_X2, A64_X2, 1, 0));
+	emit(C, fn, a64_cmp_reg(0, A64_X16, A64_X17, A64_LSL, 0));
+	a64_emit_bcond_lbl(C, fn, A64_EQ, loop);
+	emit(C, fn, a64_sub_reg(0, A64_X0, A64_X16, A64_X17, A64_LSL, 0));
+	emit(C, fn, a64_ret(A64_LR));
+	a64_label_place(fn, eq);
+	emit(C, fn, a64_movz(0, A64_X0, 0, 0));
+	emit(C, fn, a64_ret(A64_LR));
+}
+
+/* ---- --check-roots: __mote_root_check, __mote_root_where ------------------ */
+
+/* A text in rodata: its symbol, its length in *len. */
+static uint32_t ro_text(struct a64_ctx *C, const char *t, uint32_t *len)
+{
+	*len = (uint32_t)strlen(t);
+	return a64_add_rodata(C, t, *len ? *len : 1u, 1u);
+}
+
+/* write(2, text) for a text known now (x0-x18 clobbered on macOS). */
+static void emit_write_text(struct a64_ctx *C, struct a64_fn *fn, const char *t)
+{
+	uint32_t len, sym = ro_text(C, t, &len);
+	a64_emit_adrp_add(C, fn, A64_X1, sym, 0);
+	a64_emit_mov_imm(C, fn, 1, A64_X2, len);
+	emit_write_stderr(C, fn);
+}
+
+/* The end of a trap that wrote its own line: the statics (mote run
+ * --statics), then exit 128 + reason. Never returns. */
+static void emit_trap_end(struct a64_ctx *C, struct a64_fn *fn, int reason)
+{
+	if (C->flags & HOST_OPT_STATICS)
+		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_STATICS));
+	a64_emit_mov_imm(C, fn, 0, A64_X0, A64_TRAP_EXIT_BASE + (uint32_t)reason);
+	emit_exit(C, fn);
+}
+
+uint32_t a64_root_desc(struct a64_ctx *C, span sp, const char *roots)
+{
+	char site[512];
+	const struct source_file *sf = sp.file != UINT32_MAX && sp.file < diag_file_count()
+		? diag_file(sp.file) : NULL;
+	if (sf) {
+		uint32_t line, col;
+		diag_line_col(sp.file, sp.start, &line, &col);
+		snprintf(site, sizeof site, "%s:%u:%u", sf->name, line, col);
+	} else {
+		snprintf(site, sizeof site, "?");
+	}
+	uint32_t sl = (uint32_t)strlen(site), rl = roots ? (uint32_t)strlen(roots) : 0;
+	uint8_t *buf = arena_alloc(C->a, 8u + sl + rl);
+	for (int b = 0; b < 4; b++) {
+		buf[b] = (uint8_t)(sl >> (8 * b));
+		buf[4 + b] = (uint8_t)(rl >> (8 * b));
+	}
+	memcpy(buf + 8, site, sl);
+	if (rl)
+		memcpy(buf + 8 + sl, roots, rl);
+	return a64_add_rodata(C, buf, 8u + sl + rl, 4u);
+}
+
+/* x16 = the text t, x17 = its length, x15 = dead; then ret. */
+static void emit_where_answer(struct a64_ctx *C, struct a64_fn *fn, const char *t, int dead)
+{
+	uint32_t len, sym = ro_text(C, t, &len);
+	a64_emit_adrp_add(C, fn, A64_X16, sym, 0);
+	a64_emit_mov_imm(C, fn, 1, A64_X17, len);
+	a64_emit_mov_imm(C, fn, 1, A64_X15, (uint64_t)dead);
+	emit(C, fn, a64_ret(A64_LR));
+}
+
+/* __mote_root_where (x14 = an address): what it is, as the write hook's
+ * regions see memory (docs/host.md §13.3): x15 = 1 when no store may reach
+ * it now (a data stack above its top, the stack below sp, the main stack's
+ * guard), else 0; x16, x17 = its name. Clobbers x4-x11; no frame, so sp is
+ * its caller's caller's. */
+static void emit_root_where_helper(struct a64_ctx *C)
+{
+	struct ir_program *ir = C->ir;
+	const struct ds_info *ds = ir->p ? ir->p->stacks : NULL;
+	struct a64_fn *fn = helper_fn(C, A64H_ROOT_WHERE, "__mote_root_where");
+	char t[160];
+
+	/* the data stacks: [base + base_k, + share_k), live below the top */
+	if (C->bss_ds_base_sym != UINT32_MAX && ds) {
+		a64_emit_adrp_add(C, fn, A64_X4, C->bss_ds_base_sym, 0);
+		emit(C, fn, a64_ldr_uimm(1, A64_X4, A64_X4, 0));
+		for (uint32_t k = 0; k < ir->nds && k < ds->ns; k++) {
+			if (!ir->ds_top[k] || ir->ds_top[k]->id >= C->nstatic_ids ||
+			    C->static_of_id[ir->ds_top[k]->id] == UINT32_MAX)
+				continue;
+			uint32_t next = a64_label_new(C, fn), dead = a64_label_new(C, fn);
+			a64_emit_add_imm(C, fn, A64_X5, A64_X4, (int64_t)ds->s[k].base, A64_X7);
+			a64_emit_add_imm(C, fn, A64_X6, A64_X5, (int64_t)ds->s[k].share, A64_X7);
+			emit(C, fn, a64_cmp_reg(1, A64_X14, A64_X5, A64_LSL, 0));
+			a64_emit_bcond_lbl(C, fn, A64_LO, next);
+			emit(C, fn, a64_cmp_reg(1, A64_X14, A64_X6, A64_LSL, 0));
+			a64_emit_bcond_lbl(C, fn, A64_HS, next);
+			a64_emit_adrp_add(C, fn, A64_X7, C->static_sym[C->static_of_id[ir->ds_top[k]->id]], 0);
+			emit(C, fn, a64_ldr_uimm(1, A64_X7, A64_X7, 0));
+			emit(C, fn, a64_add_reg(1, A64_X7, A64_X4, A64_X7, A64_LSL, 0));
+			emit(C, fn, a64_cmp_reg(1, A64_X14, A64_X7, A64_LSL, 0));
+			a64_emit_bcond_lbl(C, fn, A64_HS, dead);
+			snprintf(t, sizeof t, "data stack %u", k);
+			emit_where_answer(C, fn, t, 0);
+			a64_label_place(fn, dead);
+			snprintf(t, sizeof t, "data stack %u above its top (freed or not yet pushed)", k);
+			emit_where_answer(C, fn, t, 1);
+			a64_label_place(fn, next);
+		}
+	}
+
+	/* the main stack: its guard, below sp, a live frame */
+	if (C->bss_stack_sym != UINT32_MAX) {
+		uint32_t next = a64_label_new(C, fn), guard = a64_label_new(C, fn);
+		uint32_t below = a64_label_new(C, fn);
+		a64_emit_adrp_add(C, fn, A64_X4, C->bss_stack_sym, 0);
+		emit(C, fn, a64_ldr_uimm(1, A64_X5, A64_X4, 0));
+		emit(C, fn, a64_ldr_uimm(1, A64_X6, A64_X4, 8));
+		emit(C, fn, a64_ldr_uimm(1, A64_X7, A64_X4, 16));
+		a64_emit_cbz_lbl(C, fn, 1, A64_X5, next);
+		emit(C, fn, a64_cmp_reg(1, A64_X14, A64_X5, A64_LSL, 0));
+		a64_emit_bcond_lbl(C, fn, A64_LO, next);
+		emit(C, fn, a64_cmp_reg(1, A64_X14, A64_X7, A64_LSL, 0));
+		a64_emit_bcond_lbl(C, fn, A64_HS, next);
+		emit(C, fn, a64_cmp_reg(1, A64_X14, A64_X6, A64_LSL, 0));
+		a64_emit_bcond_lbl(C, fn, A64_LO, guard);
+		emit(C, fn, a64_mov_sp(1, A64_X8, A64_SP));
+		emit(C, fn, a64_cmp_reg(1, A64_X14, A64_X8, A64_LSL, 0));
+		a64_emit_bcond_lbl(C, fn, A64_LO, below);
+		emit_where_answer(C, fn, "the stack (a live frame)", 0);
+		a64_label_place(fn, below);
+		emit_where_answer(C, fn, "the stack below sp (a frame that returned)", 1);
+		a64_label_place(fn, guard);
+		emit_where_answer(C, fn, "the main stack's guard page", 1);
+		a64_label_place(fn, next);
+	}
+
+	/* the statics, by name */
+	for (uint32_t i = 0; i < C->nstatics; i++) {
+		const struct a64_static *st = &C->statics[i];
+		if (st->sect == HOST_SECT_RODATA || !st->size)
+			continue;
+		uint32_t next = a64_label_new(C, fn);
+		a64_emit_adrp_add(C, fn, A64_X5, C->static_sym[i], 0);
+		emit(C, fn, a64_cmp_reg(1, A64_X14, A64_X5, A64_LSL, 0));
+		a64_emit_bcond_lbl(C, fn, A64_LO, next);
+		a64_emit_add_imm(C, fn, A64_X6, A64_X5, (int64_t)st->size, A64_X7);
+		emit(C, fn, a64_cmp_reg(1, A64_X14, A64_X6, A64_LSL, 0));
+		a64_emit_bcond_lbl(C, fn, A64_HS, next);
+		snprintf(t, sizeof t, "static '%s'", st->name);
+		emit_where_answer(C, fn, t, 0);
+		a64_label_place(fn, next);
+	}
+	emit_where_answer(C, fn, "memory outside the program's statics and stacks", 0);
+}
+
+/* __mote_root_check (docs/host.md §13.3): x0 = the address of a store, x1
+ * its bytes, x2 the place's descriptor (a64_root_desc), x3 the number of
+ * extents its roots have here (0-4), x4..x11 those extents, [lo, hi) each.
+ * The bytes must lie in one of the extents, and neither the first nor the
+ * last may be memory no store may reach now (__mote_root_where); else the
+ * trap's line names the place, the roots and what the store hits, and the
+ * program exits 128 + bounds. Clobbers x0-x17 (the allocator counts the
+ * call as one). */
+static void emit_root_check_helper(struct a64_ctx *C)
+{
+	uint32_t where = a64_need_helper(C, A64H_ROOT_WHERE);
+	struct a64_fn *fn = helper_fn(C, A64H_ROOT_CHECK, "__mote_root_check");
+	uint32_t live = a64_label_new(C, fn), outside = a64_label_new(C, fn);
+	uint32_t report = a64_label_new(C, fn), noroots = a64_label_new(C, fn);
+	uint32_t in_msg = a64_label_new(C, fn), msg = a64_label_new(C, fn);
+
+	emit(C, fn, a64_mov_reg(1, A64_X13, A64_LR));
+	emit(C, fn, a64_add_reg(1, A64_X12, A64_X0, A64_X1, A64_LSL, 0));   /* end */
+	a64_emit_cbz_lbl(C, fn, 1, A64_X3, live);
+	for (int k = 0; k < 4; k++) {
+		uint32_t next = a64_label_new(C, fn);
+		if (k) {
+			emit(C, fn, a64_cmp_imm(1, A64_X3, (uint32_t)k + 1u, 0));
+			a64_emit_bcond_lbl(C, fn, A64_LO, outside);
+		}
+		emit(C, fn, a64_cmp_reg(1, A64_X0, A64_X4 + 2 * k, A64_LSL, 0));
+		a64_emit_bcond_lbl(C, fn, A64_LO, next);
+		emit(C, fn, a64_cmp_reg(1, A64_X12, A64_X5 + 2 * k, A64_LSL, 0));
+		a64_emit_bcond_lbl(C, fn, A64_LS, live);
+		a64_label_place(fn, next);
+	}
+	a64_label_place(fn, outside);
+	emit(C, fn, a64_mov_reg(1, A64_X14, A64_X0));
+	a64_emit_bl_sym(C, fn, where);
+	a64_emit_mov_imm(C, fn, 1, A64_X15, 2);
+	a64_emit_b_lbl(C, fn, report);
+
+	a64_label_place(fn, live);
+	emit(C, fn, a64_mov_reg(1, A64_X14, A64_X0));
+	a64_emit_bl_sym(C, fn, where);
+	a64_emit_cbnz_lbl(C, fn, 1, A64_X15, report);
+	emit(C, fn, a64_sub_imm(1, A64_X14, A64_X12, 1, 0));
+	a64_emit_bl_sym(C, fn, where);
+	a64_emit_cbnz_lbl(C, fn, 1, A64_X15, report);
+	emit(C, fn, a64_ret(A64_X13));
+
+	/* "mote: trap: root: store at SITE[ through a reference rooted at
+	 * ROOTS] lands (in|outside that root, in) WHAT\n"; it never returns,
+	 * so callee-saved registers hold what the writes must keep */
+	a64_label_place(fn, report);
+	emit(C, fn, a64_mov_reg(1, A64_X19, A64_X15));
+	emit(C, fn, a64_mov_reg(1, A64_X20, A64_X16));
+	emit(C, fn, a64_mov_reg(1, A64_X21, A64_X17));
+	emit(C, fn, a64_mov_reg(1, A64_X22, A64_X2));
+	emit_write_text(C, fn, "mote: trap: root: store at ");
+	emit(C, fn, a64_ldr_uimm(0, A64_X23, A64_X22, 0));
+	emit(C, fn, a64_ldr_uimm(0, A64_X24, A64_X22, 4));
+	emit(C, fn, a64_add_imm(1, A64_X1, A64_X22, 8, 0));
+	emit(C, fn, a64_mov_reg(1, A64_X2, A64_X23));
+	emit_write_stderr(C, fn);
+	a64_emit_cbz_lbl(C, fn, 1, A64_X24, noroots);
+	emit_write_text(C, fn, " through a reference rooted at ");
+	emit(C, fn, a64_add_imm(1, A64_X1, A64_X22, 8, 0));
+	emit(C, fn, a64_add_reg(1, A64_X1, A64_X1, A64_X23, A64_LSL, 0));
+	emit(C, fn, a64_mov_reg(1, A64_X2, A64_X24));
+	emit_write_stderr(C, fn);
+	a64_label_place(fn, noroots);
+	emit(C, fn, a64_cmp_imm(1, A64_X19, 2, 0));
+	a64_emit_bcond_lbl(C, fn, A64_NE, in_msg);
+	emit_write_text(C, fn, " lands outside that root, in ");
+	a64_emit_b_lbl(C, fn, msg);
+	a64_label_place(fn, in_msg);
+	emit_write_text(C, fn, " lands in ");
+	a64_label_place(fn, msg);
+	emit(C, fn, a64_mov_reg(1, A64_X1, A64_X20));
+	emit(C, fn, a64_mov_reg(1, A64_X2, A64_X21));
+	emit_write_stderr(C, fn);
+	emit_write_text(C, fn, "\n");
+	emit_trap_end(C, fn, IRT_BOUNDS);
+}
+
+/* ---- __mote_sigsegv -------------------------------------------------------- */
+
+/* The SIGSEGV/SIGBUS handler of --check-roots builds (docs/host.md §13.2):
+ * a fault in a guard page is the trap of reason stack, "mote: trap: stack:
+ * … ran into its guard page"; any other fault puts the signal's default
+ * action back and returns, so the instruction faults again and the process
+ * ends by the signal, as without the handler. */
+static void emit_sigsegv_helper(struct a64_ctx *C)
+{
+	struct ir_program *ir = C->ir;
+	const struct ds_info *ds = ir->p ? ir->p->stacks : NULL;
+	struct a64_fn *fn = helper_fn(C, A64H_SIGSEGV, "__mote_sigsegv");
+	char t[160];
+
+	emit(C, fn, a64_ldr_uimm(1, A64_X9, A64_X1, C->is_macos ? 24 : 16));   /* si_addr */
+	if (C->bss_stack_sym != UINT32_MAX) {
+		uint32_t next = a64_label_new(C, fn);
+		a64_emit_adrp_add(C, fn, A64_X10, C->bss_stack_sym, 0);
+		emit(C, fn, a64_ldr_uimm(1, A64_X11, A64_X10, 0));
+		emit(C, fn, a64_ldr_uimm(1, A64_X12, A64_X10, 8));
+		a64_emit_cbz_lbl(C, fn, 1, A64_X11, next);
+		emit(C, fn, a64_cmp_reg(1, A64_X9, A64_X11, A64_LSL, 0));
+		a64_emit_bcond_lbl(C, fn, A64_LO, next);
+		emit(C, fn, a64_cmp_reg(1, A64_X9, A64_X12, A64_LSL, 0));
+		a64_emit_bcond_lbl(C, fn, A64_HS, next);
+		emit_write_text(C, fn, "mote: trap: stack: the main stack ran into its guard page\n");
+		emit_trap_end(C, fn, IRT_STACK);
+		a64_label_place(fn, next);
+	}
+	if (C->bss_ds_base_sym != UINT32_MAX && ds && ds->guard) {
+		uint32_t none = a64_label_new(C, fn);
+		a64_emit_adrp_add(C, fn, A64_X10, C->bss_ds_base_sym, 0);
+		emit(C, fn, a64_ldr_uimm(1, A64_X11, A64_X10, 0));
+		a64_emit_cbz_lbl(C, fn, 1, A64_X11, none);
+		for (uint32_t k = 0; k < ds->ns; k++) {
+			uint32_t next = a64_label_new(C, fn);
+			a64_emit_add_imm(C, fn, A64_X12, A64_X11, (int64_t)ds->s[k].guard_at, A64_X14);
+			a64_emit_add_imm(C, fn, A64_X13, A64_X12, (int64_t)ds->guard, A64_X14);
+			emit(C, fn, a64_cmp_reg(1, A64_X9, A64_X12, A64_LSL, 0));
+			a64_emit_bcond_lbl(C, fn, A64_LO, next);
+			emit(C, fn, a64_cmp_reg(1, A64_X9, A64_X13, A64_LSL, 0));
+			a64_emit_bcond_lbl(C, fn, A64_HS, next);
+			snprintf(t, sizeof t, "mote: trap: stack: data stack %u ran into its guard page\n", k);
+			emit_write_text(C, fn, t);
+			emit_trap_end(C, fn, IRT_STACK);
+			a64_label_place(fn, next);
+		}
+		a64_label_place(fn, none);
+	}
+	/* sigaction(sig, {SIG_DFL}, NULL), then return into the fault */
+	emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -48));
+	emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));
+	emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 16));
+	emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 24));
+	emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 32));
+	emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 40));
+	emit(C, fn, a64_add_imm(1, A64_X1, A64_SP, 16, 0));
+	emit(C, fn, a64_movz(1, A64_X2, 0, 0));
+	emit(C, fn, a64_movz(1, A64_X3, 8, 0));   /* Linux: sizeof(sigset_t) */
+	emit_os_call(C, fn, A64_LINUX_SYS_RT_SIGACTION, "sigaction");
+	emit(C, fn, a64_ldp_post(1, A64_FP, A64_LR, A64_SP, 48));
+	emit(C, fn, a64_ret(A64_LR));
+}
+
+/* ---- __mote_statics -------------------------------------------------------- */
+
+/* One hex digit of the nibble in x9's bits [lsb, lsb + 4) into w10. */
+static void emit_nibble(struct a64_ctx *C, struct a64_fn *fn, unsigned lsb)
+{
+	emit(C, fn, a64_ubfx(1, A64_X10, A64_X9, lsb, 4));
+	emit(C, fn, a64_add_imm(1, A64_X11, A64_X10, '0', 0));
+	emit(C, fn, a64_add_imm(1, A64_X12, A64_X10, 'a' - 10, 0));
+	emit(C, fn, a64_cmp_imm(1, A64_X10, 10, 0));
+	emit(C, fn, a64_csel(1, A64_X10, A64_X11, A64_X12, A64_LO));
+}
+
+/* mote run --statics (docs/host.md §10): "mote: statics HEX\n" on fd 2,
+ * the bytes of .data and .bss, which mote run names static by static.
+ * Called when main returns and by the trap; an ordinary function. */
+static void emit_statics_helper(struct a64_ctx *C)
+{
+	static const char prefix[] = "mote: statics ";
+	uint32_t pre = a64_add_rodata(C, prefix, (uint32_t)(sizeof prefix - 1u), 1u);
+	uint32_t rw_lo = a64_add_sym(C, A64SYM_MARK, A64M_RW_START);
+	uint32_t rw_hi = a64_add_sym(C, A64SYM_MARK, A64M_RW_END);
+	struct a64_fn *fn = helper_fn(C, A64H_STATICS, "__mote_statics");
+	fn->stack_frame = 48u + 64u;   /* its frame and the digits below it */
+	uint32_t outer = a64_label_new(C, fn), inner = a64_label_new(C, fn);
+	uint32_t flush = a64_label_new(C, fn), done = a64_label_new(C, fn);
+
+	emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -48));
+	emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));
+	emit(C, fn, a64_stp(1, A64_X19, A64_X20, A64_SP, 16));
+	emit(C, fn, a64_stp(1, A64_X21, A64_X22, A64_SP, 32));
+	a64_emit_adrp_add(C, fn, A64_X1, pre, 0);
+	a64_emit_mov_imm(C, fn, 1, A64_X2, sizeof prefix - 1u);
+	emit_write_stderr(C, fn);
+	a64_emit_adrp_add(C, fn, A64_X19, rw_lo, 0);
+	a64_emit_adrp_add(C, fn, A64_X20, rw_hi, 0);
+	emit(C, fn, a64_sub_imm(1, A64_SP, A64_SP, 64, 0));   /* 64 digits a write */
+
+	a64_label_place(fn, outer);
+	emit(C, fn, a64_cmp_reg(1, A64_X19, A64_X20, A64_LSL, 0));
+	a64_emit_bcond_lbl(C, fn, A64_HS, done);
+	emit(C, fn, a64_movz(1, A64_X21, 0, 0));
+	a64_label_place(fn, inner);
+	emit(C, fn, a64_cmp_reg(1, A64_X19, A64_X20, A64_LSL, 0));
+	a64_emit_bcond_lbl(C, fn, A64_HS, flush);
+	emit(C, fn, a64_cmp_imm(1, A64_X21, 64, 0));
+	a64_emit_bcond_lbl(C, fn, A64_HS, flush);
+	emit(C, fn, a64_ldrb_uimm(A64_X9, A64_X19, 0));
+	emit(C, fn, a64_add_imm(1, A64_X19, A64_X19, 1, 0));
+	emit_nibble(C, fn, 4);
+	emit(C, fn, a64_strb_reg(A64_X10, A64_SP, A64_X21, A64_UXTX, 0));
+	emit(C, fn, a64_add_imm(1, A64_X21, A64_X21, 1, 0));
+	emit_nibble(C, fn, 0);
+	emit(C, fn, a64_strb_reg(A64_X10, A64_SP, A64_X21, A64_UXTX, 0));
+	emit(C, fn, a64_add_imm(1, A64_X21, A64_X21, 1, 0));
+	a64_emit_b_lbl(C, fn, inner);
+	a64_label_place(fn, flush);
+	emit(C, fn, a64_mov_sp(1, A64_X1, A64_SP));
+	emit(C, fn, a64_mov_reg(1, A64_X2, A64_X21));
+	emit_write_stderr(C, fn);
+	a64_emit_b_lbl(C, fn, outer);
+
+	a64_label_place(fn, done);
+	a64_emit_mov_imm(C, fn, 0, A64_X9, '\n');
+	emit(C, fn, a64_strb_uimm(A64_X9, A64_SP, 0));
+	emit(C, fn, a64_mov_sp(1, A64_X1, A64_SP));
+	a64_emit_mov_imm(C, fn, 1, A64_X2, 1);
+	emit_write_stderr(C, fn);
+	emit(C, fn, a64_add_imm(1, A64_SP, A64_SP, 64, 0));
+	emit(C, fn, a64_ldp(1, A64_X19, A64_X20, A64_SP, 16));
+	emit(C, fn, a64_ldp(1, A64_X21, A64_X22, A64_SP, 32));
+	emit(C, fn, a64_ldp_post(1, A64_FP, A64_LR, A64_SP, 48));
+	emit(C, fn, a64_ret(A64_LR));
+}
+
+void a64_emit_helpers(struct a64_ctx *C)
+{
+	/* A helper may ask for another (the handler for the trap), so go round
+	 * until every helper asked for has its function. */
+	uint8_t done[A64H__COUNT];
+	memset(done, 0, sizeof done);
+	for (;;) {
+		int any = 0;
+		for (int h = 0; h < A64H__COUNT; h++) {
+			if (!C->helper_used[h] || done[h])
+				continue;
+			done[h] = 1;
+			any = 1;
+			switch ((enum a64_helper)h) {
+			case A64H_TRAP:
+				emit_trap_helper(C);
+				break;
+			case A64H_MEMCPY:
+				emit_memcpy_helper(C);
+				break;
+			case A64H_MEMSET:
+				emit_memset_helper(C);
+				break;
+			case A64H_MEMCMP:
+				emit_memcmp_helper(C);
+				break;
+			case A64H_ROOT_CHECK:
+				emit_root_check_helper(C);
+				break;
+			case A64H_ROOT_WHERE:
+				emit_root_where_helper(C);
+				break;
+			case A64H_SIGSEGV:
+				emit_sigsegv_helper(C);
+				break;
+			case A64H_STATICS:
+				emit_statics_helper(C);
+				break;
+			case A64H_EXIT:
+				emit_exit_helper(C);
+				break;
+			case A64H_BENCH:
+				emit_bench_helper(C);
+				break;
+			case A64H__COUNT:
+				break;
+			}
+		}
+		if (!any)
+			break;
+	}
+}
+
+/* ---- _start ---------------------------------------------------------------- */
+
+/* Parses the decimal string at x10 into the selected-test byte. */
+static void emit_parse_test_case(struct a64_ctx *C, struct a64_fn *fn)
+{
+	uint32_t loop = a64_label_new(C, fn), end = a64_label_new(C, fn);
+	emit(C, fn, a64_movz(1, A64_X11, 0, 0));
+	a64_emit_mov_imm(C, fn, 1, A64_X13, 10);
+	a64_label_place(fn, loop);
+	emit(C, fn, a64_ldrb_uimm(A64_X12, A64_X10, 0));
+	emit(C, fn, a64_add_imm(1, A64_X10, A64_X10, 1, 0));
+	emit(C, fn, a64_sub_imm(0, A64_X12, A64_X12, '0', 0));
+	emit(C, fn, a64_cmp_imm(0, A64_X12, 9, 0));
+	a64_emit_bcond_lbl(C, fn, A64_HI, end);
+	emit(C, fn, a64_madd(1, A64_X11, A64_X11, A64_X13, A64_X12));
+	a64_emit_b_lbl(C, fn, loop);
+	a64_label_place(fn, end);
+	a64_emit_adrp_add(C, fn, A64_X9, C->bss_test_case_sym, 0);
+	emit(C, fn, a64_strb_uimm(A64_X11, A64_X9, 0));
+}
+
+static uint64_t page_of(const struct a64_ctx *C)
+{
+	return C->hm->page_size ? C->hm->page_size : (C->is_macos ? 16384u : 4096u);
+}
+
+/* x0 = mmap(NULL, x1, read and write, private and anonymous, -1, 0); a
+ * failure is the trap of reason stack. */
+static void emit_mmap_x1(struct a64_ctx *C, struct a64_fn *fn)
+{
+	uint32_t ok = a64_label_new(C, fn);
+	emit(C, fn, a64_movz(1, A64_X0, 0, 0));
+	a64_emit_mov_imm(C, fn, 0, A64_X2, C->is_macos ? DARWIN_PROT_RW : LINUX_PROT_RW);
+	a64_emit_mov_imm(C, fn, 0, A64_X3, C->is_macos ? DARWIN_MAP_PRIV_ANON : LINUX_MAP_PRIV_ANON);
+	emit(C, fn, a64_movn(1, A64_X4, 0, 0)); /* fd -1 */
+	emit(C, fn, a64_movz(1, A64_X5, 0, 0));
+	emit_os_call(C, fn, A64_LINUX_SYS_MMAP, "mmap");
+	/* Linux returns -errno, Darwin MAP_FAILED (-1): negative either way. */
+	emit(C, fn, a64_cmp_imm(1, A64_X0, 0, 0));
+	a64_emit_bcond_lbl(C, fn, A64_GE, ok);
+	a64_emit_mov_imm(C, fn, 0, A64_X0, IRT_STACK);
+	a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_TRAP));
+	a64_label_place(fn, ok);
+}
+
+/* The data stacks' region (docs/host.md §13.1): mapped, its base and size
+ * in __mote_ds, and the guard page above each stack the front end laid out
+ * (docs/stacks.md §5) made PROT_NONE. */
+static void emit_ds_map(struct a64_ctx *C, struct a64_fn *fn)
+{
+	const struct ds_info *ds = C->ir->p ? C->ir->p->stacks : NULL;
+	uint64_t page = page_of(C);
+	uint64_t len = C->ir->ds_region && C->ir->ds_region->ty ? C->ir->ds_region->ty->len : 0;
+	len = a64_align_up64(len ? len : 1u, page);
+
+	C->img->ds_region = len;
+	C->img->ds_guard = ds && ds->guard ? ds->guard : 0;
+	C->img->ds_guards = ds && ds->guard ? ds->ns : 0;
+	a64_emit_mov_imm(C, fn, 1, A64_X1, len);
+	emit_mmap_x1(C, fn);
+	a64_emit_adrp_add(C, fn, A64_X9, C->bss_ds_base_sym, 0);
+	emit(C, fn, a64_str_uimm(1, A64_X0, A64_X9, 0));
+	a64_emit_mov_imm(C, fn, 1, A64_X10, len);
+	emit(C, fn, a64_str_uimm(1, A64_X10, A64_X9, 8));
+	for (uint32_t k = 0; ds && ds->guard && k < ds->ns; k++) {
+		a64_emit_adrp_add(C, fn, A64_X9, C->bss_ds_base_sym, 0);
+		emit(C, fn, a64_ldr_uimm(1, A64_X0, A64_X9, 0));
+		a64_emit_add_imm(C, fn, A64_X0, A64_X0, (int64_t)ds->s[k].guard_at, A64_X9);
+		a64_emit_mov_imm(C, fn, 1, A64_X1, ds->guard);
+		emit(C, fn, a64_movz(1, A64_X2, 0, 0)); /* PROT_NONE */
+		emit_os_call(C, fn, A64_LINUX_SYS_MPROTECT, "mprotect");
+	}
+}
+
+/* --check-roots (docs/host.md §13.2): a stack of main's own, its mapping
+ * length and its top's offset in it read from the two words a64_finish_stack
+ * patches; __mote_stack = {guard, its lowest byte, its top}; the guard
+ * PROT_NONE; x19 = the stack _start was given, sp = the new top. */
+static void emit_main_stack(struct a64_ctx *C, struct a64_fn *fn)
+{
+	uint8_t zero[16] = {0};
+	C->stack_need_sym = a64_add_rodata(C, zero, sizeof zero, 8u);
+	if (C->bss_stack_sym == UINT32_MAX)
+		C->bss_stack_sym = a64_add_bss(C, 24u, 8u);
+	uint64_t guard = a64_align_up64(A64_STACK_GUARD, page_of(C));
+
+	a64_emit_adrp_add(C, fn, A64_X9, C->stack_need_sym, 0);
+	emit(C, fn, a64_ldr_uimm(1, A64_X1, A64_X9, 0));
+	emit_mmap_x1(C, fn);
+	a64_emit_adrp_add(C, fn, A64_X9, C->bss_stack_sym, 0);
+	emit(C, fn, a64_str_uimm(1, A64_X0, A64_X9, 0));
+	a64_emit_add_imm(C, fn, A64_X10, A64_X0, (int64_t)guard, A64_X11);
+	emit(C, fn, a64_str_uimm(1, A64_X10, A64_X9, 8));
+	a64_emit_adrp_add(C, fn, A64_X11, C->stack_need_sym, 0);
+	emit(C, fn, a64_ldr_uimm(1, A64_X11, A64_X11, 8));
+	emit(C, fn, a64_add_reg(1, A64_X11, A64_X0, A64_X11, A64_LSL, 0));
+	emit(C, fn, a64_str_uimm(1, A64_X11, A64_X9, 16));
+	a64_emit_mov_imm(C, fn, 1, A64_X1, guard);
+	emit(C, fn, a64_movz(1, A64_X2, 0, 0)); /* PROT_NONE */
+	emit_os_call(C, fn, A64_LINUX_SYS_MPROTECT, "mprotect");
+	emit(C, fn, a64_mov_sp(1, A64_X19, A64_SP));
+	a64_emit_adrp_add(C, fn, A64_X9, C->bss_stack_sym, 0);
+	emit(C, fn, a64_ldr_uimm(1, A64_X10, A64_X9, 16));
+	emit(C, fn, a64_add_imm(1, A64_SP, A64_X10, 0, 0));
+}
+
+/* ---- the main stack's bound (docs/host.md §13.2) ---------------------------- */
+
+#define STACK_INF UINT64_MAX
+
+/* The bound of a C call through import sym: an extern "C" function's
+ * #[stack_bound] (or [c] stack_bound, else 64 KB) and the deepest
+ * #[c_callback] below it; a manifest's import 64 KB; the runtime's own
+ * system-call stubs A64_RT_IMPORT_STACK. */
+static uint64_t import_bound(struct a64_ctx *C, const struct a64_fn *caller, uint32_t sym,
+			     uint64_t callbacks)
+{
+	const struct a64_sym *s = &C->syms[sym];
+	for (uint32_t i = 0; i < C->ir->nfuncs; i++) {
+		struct ir_func *f = C->ir->funcs[i];
+		if ((f->flags & IRF_EXTERN) && C->fn_sym[i] == sym)
+			return (uint64_t)cabi_stack_bound(C->ir->p, f) +
+			       ((f->flags & IRF_CLEAF) ? 0 : callbacks);
+	}
+	(void)s;
+	if (caller->is_helper || caller->is_start)
+		return A64_RT_IMPORT_STACK;
+	return CABI_STACK_HOST;
+}
+
+/* The deepest stack below function fi's entry, its frame included;
+ * STACK_INF for a cycle or a call through a function value. state: 0 not
+ * seen, 1 on the path, 2 done (depth[fi]). */
+static uint64_t fn_depth(struct a64_ctx *C, uint32_t fi, uint8_t *state, uint64_t *depth,
+			 uint64_t callbacks, int level)
+{
+	if (state[fi] == 2)
+		return depth[fi];
+	if (state[fi] == 1 || level > 4096)
+		return STACK_INF;
+	state[fi] = 1;
+	const struct a64_fn *fn = &C->fns[fi];
+	uint64_t below = 0;
+	int inf = fn->indirect;
+	for (uint32_t i = 0; i < fn->nfixups && !inf; i++) {
+		const struct a64_fixup *fx = &fn->fixups[i];
+		uint64_t d = 0;
+		if ((fx->kind == A64FX_BL26_SYM || fx->kind == A64FX_B26_SYM) && fx->target < C->nsyms &&
+		    C->syms[fx->target].kind == A64SYM_FUNC && C->syms[fx->target].idx < C->nfns) {
+			d = fn_depth(C, C->syms[fx->target].idx, state, depth, callbacks, level + 1);
+		} else if (fx->kind == A64FX_ADRP_LDR_GOT && fx->target < C->nsyms &&
+			   C->syms[fx->target].kind == A64SYM_GOT) {
+			d = import_bound(C, fn, fx->target, callbacks);
+		} else {
+			continue;
+		}
+		if (d == STACK_INF)
+			inf = 1;
+		else if (d > below)
+			below = d;
+	}
+	state[fi] = 2;
+	depth[fi] = inf ? STACK_INF : fn->stack_frame + below;
+	return depth[fi];
+}
+
+uint64_t a64_stack_bound(struct a64_ctx *C)
+{
+	if (C->start_fn_idx == UINT32_MAX)
+		return 0;
+	uint8_t *state = arena_alloc(C->a, C->nfns + 1u);
+	uint64_t *depth = arena_alloc(C->a, (C->nfns + 1u) * sizeof *depth);
+	memset(state, 0, C->nfns + 1u);
+	/* the #[c_callback] functions C may call on top of its bound */
+	uint64_t callbacks = 0;
+	for (uint32_t i = 0; i < C->ir->nfuncs; i++)
+		if ((C->ir->funcs[i]->flags & IRF_CCALLBACK) && C->fn_idx[i] != UINT32_MAX) {
+			uint64_t d = fn_depth(C, C->fn_idx[i], state, depth, 0, 0);
+			if (d == STACK_INF)
+				return 0;
+			if (d > callbacks)
+				callbacks = d;
+		}
+	memset(state, 0, C->nfns + 1u);
+	/* what _start calls on main's stack: main, and the statics after it */
+	uint64_t need = 0;
+	const struct a64_fn *sf = &C->fns[C->start_fn_idx];
+	for (uint32_t i = 0; i < sf->nfixups; i++) {
+		const struct a64_fixup *fx = &sf->fixups[i];
+		if (fx->kind != A64FX_BL26_SYM || fx->target >= C->nsyms ||
+		    C->syms[fx->target].kind != A64SYM_FUNC || C->syms[fx->target].idx >= C->nfns)
+			continue;
+		uint32_t fi = C->syms[fx->target].idx;
+		if (C->helper_used[A64H_TRAP] && fi == C->syms[C->helper_sym[A64H_TRAP]].idx)
+			continue;   /* a failed mmap's trap, on the stack _start was given */
+		uint64_t d = fn_depth(C, fi, state, depth, callbacks, 0);
+		if (d == STACK_INF)
+			return 0;
+		if (d > need)
+			need = d;
+	}
+	return need;
+}
+
+void a64_finish_stack(struct a64_ctx *C)
+{
+	if (C->stack_need_sym == UINT32_MAX)
+		return;
+	uint64_t page = page_of(C), guard = a64_align_up64(A64_STACK_GUARD, page);
+	uint64_t need = a64_stack_bound(C);
+	need = need ? a64_align_up64(need + A64_STACK_MARGIN, 16u) : A64_STACK_DEFAULT;
+	uint64_t words[2] = {guard + a64_align_up64(need, page), guard + need};
+	C->img->stack_bound = a64_stack_bound(C);
+	C->img->stack_size = need;
+	C->img->stack_guard = guard;
+	uint8_t *at = C->extra_ro + C->syms[C->stack_need_sym].idx;
+	for (int w = 0; w < 2; w++)
+		for (int b = 0; b < 8; b++)
+			at[w * 8 + b] = (uint8_t)(words[w] >> (8 * b));
+}
+
+/* sigaltstack + sigaction(SIGSEGV), sigaction(SIGBUS) to __mote_sigsegv.
+ * A 64-byte frame: stack_t at [sp], struct sigaction at [sp, #32]. */
+static void emit_guard_handler(struct a64_ctx *C, struct a64_fn *fn)
+{
+	uint32_t handler = a64_need_helper(C, A64H_SIGSEGV);
+	if (C->bss_altstack_sym == UINT32_MAX)
+		C->bss_altstack_sym = a64_add_bss(C, A64_ALTSTACK_SIZE, 16u);
+
+	emit(C, fn, a64_sub_imm(1, A64_SP, A64_SP, 64, 0));
+	a64_emit_adrp_add(C, fn, A64_X9, C->bss_altstack_sym, 0);
+	a64_emit_mov_imm(C, fn, 1, A64_X10, A64_ALTSTACK_SIZE);
+	emit(C, fn, a64_str_uimm(1, A64_X9, A64_SP, 0));
+	if (C->is_macos) {
+		/* Darwin stack_t: ss_sp, ss_size, ss_flags */
+		emit(C, fn, a64_str_uimm(1, A64_X10, A64_SP, 8));
+		emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 16));
+	} else {
+		/* Linux stack_t: ss_sp, ss_flags, ss_size */
+		emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 8));
+		emit(C, fn, a64_str_uimm(1, A64_X10, A64_SP, 16));
+	}
+	emit(C, fn, a64_mov_sp(1, A64_X0, A64_SP));
+	emit(C, fn, a64_movz(1, A64_X1, 0, 0));
+	emit_os_call(C, fn, A64_LINUX_SYS_SIGALTSTACK, "sigaltstack");
+
+	a64_emit_adrp_add(C, fn, A64_X9, handler, 0);
+	emit(C, fn, a64_str_uimm(1, A64_X9, A64_SP, 32));
+	if (C->is_macos) {
+		/* Darwin struct sigaction: handler, u32 sa_mask, i32 sa_flags */
+		a64_emit_mov_imm(C, fn, 1, A64_X10,
+				 (uint64_t)(DARWIN_SA_ONSTACK | DARWIN_SA_SIGINFO) << 32);
+		emit(C, fn, a64_str_uimm(1, A64_X10, A64_SP, 40));
+	} else {
+		/* Linux struct sigaction: handler, flags, restorer, mask */
+		a64_emit_mov_imm(C, fn, 1, A64_X10, LINUX_SA_ONSTACK | LINUX_SA_SIGINFO);
+		emit(C, fn, a64_str_uimm(1, A64_X10, A64_SP, 40));
+		emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 48));
+		emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 56));
+	}
+	uint32_t sigs[2] = {C->is_macos ? DARWIN_SIGSEGV : LINUX_SIGSEGV,
+			    C->is_macos ? DARWIN_SIGBUS : LINUX_SIGBUS};
+	for (int k = 0; k < 2; k++) {
+		a64_emit_mov_imm(C, fn, 0, A64_X0, sigs[k]);
+		emit(C, fn, a64_add_imm(1, A64_X1, A64_SP, 32, 0));
+		emit(C, fn, a64_movz(1, A64_X2, 0, 0));
+		emit(C, fn, a64_movz(1, A64_X3, 8, 0)); /* Linux: sizeof(sigset_t) */
+		emit_os_call(C, fn, A64_LINUX_SYS_RT_SIGACTION, "sigaction");
+	}
+	emit(C, fn, a64_add_imm(1, A64_SP, A64_SP, 64, 0));
+}
+
+static int main_returns_int(const struct a64_ctx *C)
+{
+	if (C->main_sym == UINT32_MAX)
+		return 0;
+	const struct a64_sym *s = &C->syms[C->main_sym];
+	if (s->kind != A64SYM_FUNC || s->idx >= C->nfns)
+		return 0;
+	const struct ir_func *f = C->fns[s->idx].ir;
+	if (!f || f->sret || !f->ret)
+		return 0;
+	const struct type *t = f->ret;
+	if (t->kind == TY_BITS)
+		t = t->a;
+	return t && (t->kind == TY_INT || t->kind == TY_BOOL);
+}
+
+void a64_emit_start(struct a64_ctx *C)
+{
+	if (C->start_fn_idx == UINT32_MAX)
+		return;
+	int test = (C->flags & HOST_OPT_TEST) != 0;
+	int ds = C->ir->nds > 0 && C->bss_ds_base_sym != UINT32_MAX;
+
+	if (test) {
+		if (C->bss_test_case_sym == UINT32_MAX)
+			C->bss_test_case_sym = a64_add_bss(C, 8u, 8u);
+		if (C->bss_test_verdict_sym == UINT32_MAX)
+			C->bss_test_verdict_sym = a64_add_bss(C, 8u, 8u);
+	}
+	if (C->check_roots && C->bss_stack_sym == UINT32_MAX)
+		C->bss_stack_sym = a64_add_bss(C, 24u, 8u);
+
+	struct a64_fn *fn = &C->fns[C->start_fn_idx];
+
+	if (C->is_macos) {
+		/* Called by dyld: a frame of its own (x19, which holds dyld's
+		 * stack while main runs on its own, saved), x0 = argc, x1 = argv. */
+		emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, C->check_roots ? -32 : -16));
+		emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));
+		if (C->check_roots)
+			emit(C, fn, a64_stp(1, A64_X19, A64_X20, A64_SP, 16));
+		/* argc, argv, envp as dyld calls main, for a program that reads
+		 * hal.host.ARGS (docs/host.md §10.1) */
+		if (C->args_sym != UINT32_MAX) {
+			a64_emit_adrp_add(C, fn, A64_X9, C->args_sym, 0);
+			emit(C, fn, a64_stp(1, A64_X0, A64_X1, A64_X9, 0));
+			emit(C, fn, a64_str_uimm(1, A64_X2, A64_X9, 16));
+		}
+		if (test) {
+			uint32_t noarg = a64_label_new(C, fn);
+			emit(C, fn, a64_cmp_imm(1, A64_X0, 2, 0));
+			a64_emit_bcond_lbl(C, fn, A64_LT, noarg);
+			emit(C, fn, a64_ldr_uimm(1, A64_X10, A64_X1, 8));
+			emit_parse_test_case(C, fn);
+			a64_label_place(fn, noarg);
+		}
+	} else {
+		/* The ELF entry: [sp] = argc, [sp, #8] = argv[0], ...; the
+		 * outermost frame has fp = lr = 0. */
+		emit(C, fn, a64_movz(1, A64_FP, 0, 0));
+		emit(C, fn, a64_movz(1, A64_LR, 0, 0));
+		/* argc at [sp], argv after it, envp after argv's NULL, for a
+		 * program that reads hal.host.ARGS (docs/host.md §10.1) */
+		if (C->args_sym != UINT32_MAX) {
+			a64_emit_adrp_add(C, fn, A64_X9, C->args_sym, 0);
+			emit(C, fn, a64_ldr_uimm(1, A64_X10, A64_SP, 0));
+			emit(C, fn, a64_add_imm(1, A64_X11, A64_SP, 8, 0));
+			emit(C, fn, a64_add_reg(1, A64_X12, A64_X11, A64_X10, A64_LSL, 3));
+			emit(C, fn, a64_add_imm(1, A64_X12, A64_X12, 8, 0));
+			emit(C, fn, a64_stp(1, A64_X10, A64_X11, A64_X9, 0));
+			emit(C, fn, a64_str_uimm(1, A64_X12, A64_X9, 16));
+		}
+		if (test) {
+			uint32_t noarg = a64_label_new(C, fn);
+			emit(C, fn, a64_ldr_uimm(1, A64_X9, A64_SP, 0));
+			emit(C, fn, a64_cmp_imm(1, A64_X9, 2, 0));
+			a64_emit_bcond_lbl(C, fn, A64_LT, noarg);
+			emit(C, fn, a64_ldr_uimm(1, A64_X10, A64_SP, 16));
+			emit_parse_test_case(C, fn);
+			a64_label_place(fn, noarg);
+		}
+	}
+
+	if (ds)
+		emit_ds_map(C, fn);
+	if (C->check_roots) {
+		emit_guard_handler(C, fn);
+		emit_main_stack(C, fn);
+	}
+
+	int bench = (C->flags & HOST_OPT_BENCH) && C->main_sym != UINT32_MAX;
+	if (bench) {   /* the counter just before main (docs/tools.md §2.9) */
+		if (C->bss_bench_sym == UINT32_MAX)
+			C->bss_bench_sym = a64_add_bss(C, 8u, 8u);
+		emit_counter(C, fn, A64_X9);
+		a64_emit_adrp_add(C, fn, A64_X10, C->bss_bench_sym, 0);
+		emit(C, fn, a64_str_uimm(1, A64_X9, A64_X10, 0));
+	}
+	if (C->main_sym != UINT32_MAX)
+		a64_emit_bl_sym(C, fn, C->main_sym);
+	if (bench) {   /* and after it: the line, main's status kept */
+		emit(C, fn, a64_str_pre(1, A64_X0, A64_SP, -16));
+		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_BENCH));
+		emit(C, fn, a64_ldr_post(1, A64_X0, A64_SP, 16));
+	}
+	if (C->flags & HOST_OPT_STATICS) {
+		/* main's status kept across the dump */
+		emit(C, fn, a64_str_pre(1, A64_X0, A64_SP, -16));
+		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_STATICS));
+		emit(C, fn, a64_ldr_post(1, A64_X0, A64_SP, 16));
+	}
+
+	/* The status: the verdict of a test image, main's integer, else 0. */
+	if (test) {
+		a64_emit_adrp_add(C, fn, A64_X9, C->bss_test_verdict_sym, 0);
+		emit(C, fn, a64_ldrb_uimm(A64_X0, A64_X9, 0));
+	} else if (!main_returns_int(C)) {
+		emit(C, fn, a64_movz(0, A64_X0, 0, 0));
+	}
+
+	if (C->is_macos) {
+		if (C->check_roots) {
+			emit(C, fn, a64_add_imm(1, A64_SP, A64_X19, 0, 0));   /* dyld's stack */
+			emit(C, fn, a64_ldp(1, A64_X19, A64_X20, A64_SP, 16));
+		}
+		emit(C, fn, a64_ldp_post(1, A64_FP, A64_LR, A64_SP, C->check_roots ? 32 : 16));
+		emit(C, fn, a64_ret(A64_LR));
+	} else {
+		emit_exit(C, fn);
+	}
+}

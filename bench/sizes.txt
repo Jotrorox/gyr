@@ -18,13 +18,17 @@
 # rv32imac_zba_zbb_zbs), noc (the same, opt = "speed": no compressed
 # forms; C rv32ima_zba_zbb_zbs), nozb (rv32noa, RV32IMC; C rv32imc),
 # rv32e (rv32e, RV32EC; C rv32ec_zicsr -mabi=ilp32e). Not gated: where
-# Mote is larger, the reason is in the notes.
-program      mote  avr-gcc  ratio  rp2040  arm-gcc  ratio  rp2350  m33-gcc  ratio   rv32 rv-gcc ratio    noc rv-gcc ratio   nozb rv-gcc ratio  rv32e rv-gcc ratio
-blink          26       80   0.33     244      300   0.81     300      276   1.09    248    264  0.94    352    352  1.00    252    266  0.95    256    270  0.95
-counter        30       80   0.38     256      332   0.77     300      296   1.01    260    274  0.95    384    376  1.02    264    276  0.96    268    280  0.96
-uart          114      162   0.70     366      442   0.83     418      394   1.06    398    438  0.91    574    598  0.96    398    442  0.90    418    434  0.96
-checksum       76      120   0.63     304      384   0.79     352      340   1.04    348    324  1.07    456    432  1.06    348    328  1.06    356    332  1.07
-debounce       34       90   0.38     292      356   0.82     344      308   1.12    304    312  0.97    440    428  1.03    308    314  0.98    312    318  0.98
+# Mote is larger, the reason is in the notes. The AArch64 columns
+# (Phase 4 task 79): bench/host/'s ports of the five as static ELFs
+# for Linux on AArch64, mote size --host linux-aarch64's text + rodata
+# + data, against bench/c/host/ by clang -Os --target=aarch64-linux-gnu
+# and ld.lld, .text + .rodata + .data. Not gated.
+program      mote  avr-gcc  ratio  rp2040  arm-gcc  ratio  rp2350  m33-gcc  ratio   rv32 rv-gcc ratio    noc rv-gcc ratio   nozb rv-gcc ratio  rv32e rv-gcc ratio    a64  clang ratio
+blink          26       80   0.33     244      300   0.81     300      276   1.09    248    264  0.94    352    352  1.00    252    266  0.95    256    270  0.95    214    112  1.91
+counter        30       80   0.38     256      332   0.77     300      296   1.01    260    274  0.95    384    376  1.02    264    276  0.96    268    280  0.96    184     96  1.92
+uart          114      162   0.70     366      442   0.83     418      394   1.06    398    438  0.91    574    598  0.96    398    442  0.90    418    434  0.96    408    211  1.93
+checksum       76      120   0.63     304      384   0.79     352      340   1.04    348    324  1.07    456    432  1.06    348    328  1.06    356    332  1.07    148     24  6.17
+debounce       34       90   0.38     292      356   0.82     344      308   1.12    304    312  0.97    440    428  1.03    308    314  0.98    312    318  0.98    538    336  1.60
 # notes (kept by UPDATE=1)
 # - No program is larger than its C equivalent. What makes the
 #   difference (task 16, docs/passes.md §9, docs/avr.md §3, §5, §6): the
@@ -112,3 +116,21 @@ debounce       34       90   0.38     292      356   0.82     344      308   1.1
 #   selection (docs/thumb.md §6.13: known registers at a label, a
 #   constant kept in a free register, a counted loop tested at its bottom
 #   without a mask), and branches on the sign bit.
+# - The AArch64 columns (Phase 4 task 79): Mote is 1.6-1.9 times
+#   clang -Os on four rows and 6 times on checksum. Not gated (the plan
+#   sets no line). Both sides have their _start (Mote's 24 bytes: fp and
+#   lr zeroed, bl main, exit_group, brk; host.h's 36: a frame, bl,
+#   exit_group, brk). What makes the difference, from the listings: a slice
+#   passed to sys_write is copied through x16 and x15 and its length made
+#   by a sub of two constants before the svc; the Result each system call
+#   makes is tested (cmp x0, #-4095 ; b.lo) even where it is discarded; a
+#   u8 loop counter or sum is masked with uxtb after every add, and the
+#   loop tests at its top; Mote keeps uart's line and debounce's sample
+#   as functions with frames (x29/x30 and callee-saved registers stored)
+#   where clang inlines them, and send, into one leaf function without a
+#   frame (a system call is no call). checksum: clang evaluates the loop over the
+#   constant table at compile time and returns 19 (mov w0, #19), 24
+#   bytes with _start; Mote runs the loop (92 bytes) over the table (32).
+#   What would close it: copy propagation and the known-bits clean-up of
+#   the Thumb backend (docs/thumb.md §6.13) on AArch64, a counted loop
+#   tested at its bottom, and leaf frames without x29/x30.

@@ -1,5 +1,5 @@
 stop      until
-time      128000 cycles (8.000 ms), 74842 executed, 53158 asleep (3.322 ms)
+time      128000 cycles (8.000 ms), 74859 executed, 53141 asleep (3.321 ms)
 stack     59 bytes (lowest SP 0x08c2)
 expect    1 met
 --- exit 0

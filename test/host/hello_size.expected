@@ -1,0 +1,15 @@
+function                                    bytes    frame
+_start                                         24        0
+main                                          160       48
+
+static                                      bytes  section
+str.0                                          13   rodata
+
+text 184, rodata 13, data 0, bss 0, imports 0; image 381 bytes
+
+linux-aarch64 image: ELF64, static, 381 bytes
+ELF64 EXEC, AArch64, entry 0x4000b0, 2 program headers, 0 section headers
+  type         offset     vaddr              filesz     memsz      flags align
+  LOAD         0x00000000 0x0000000000400000 0x0000017d 0x0000017d R E   0x1000
+  GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
+--- exit 0

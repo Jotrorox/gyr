@@ -1,4 +1,4 @@
 --- stderr
-mote: error: no target part: give --target NAME or [target] device in mote.toml
+mote: error: no target part or host: give --target NAME, --host NAME, or [target] device/host in mote.toml
 1 error generated.
 --- exit 1

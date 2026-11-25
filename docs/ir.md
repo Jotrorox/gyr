@@ -494,6 +494,9 @@ What the type checker accepts on built-in types lowers as follows.
 | an argument a default fills in, a place borrowed for a `&T` parameter | nothing of its own: the type checker wrote them into the call (docs/exec.md §2) |
 | `h.cancel()` | `cancel` |
 | `x.leak()` | nothing (the value is consumed without being closed) |
+| a call of a host manifest's `#[intrinsic] fn sys_NAME` (`--host`, docs/host.md §9) | its arguments as `i64` words (an integer or `bool` by its own signedness, a slice its `elem 0` address and its `len`, a struct of one integer field such as `Fd`, `Prot` or `MapFlags`, by value or by reference, that field, any other reference its address, each through `cast`), then on a Syscall host `%r: i64 = intrinsic syscall.NAME(nr, w0, …, w5)`, `nr` an immediate from the manifest's SYSCALLS, at most six words; on an Import host `%r: i64 = intrinsic import.SYM(w0, …, w7)`, `SYM` the C name of the IMPORTS entry (its Mach-O symbol without the leading `_`), at most eight; the words must be as many as the entry's `args`. Then `%r` as the declared result: an integer by `cast`, a one-field struct its field, unit nothing; a `Result<T, Errno>` in a slot: Err when `cast %r` to `u64` is `ge` −4095 (Linux: the errno is `neg %r`), or when `%r` is −1 (a `T` of 64 bits) or its low 32 bits are (Import: the errno is the `i32` at the address `intrinsic import.__error()` gives, `cast` to `&ram i32` and loaded); `set_tag`, the payload stored. `test/ir/host_syscall.mt`, `test/ir/host_import.mt` |
+| `hal.host.exit(status)` (a host, docs/host.md §9.1) | `intrinsic exit(s)`, `s` the status as an `i32`, then `trap unreachable`: the process ends as when main returns (a `--statics` image writes its statics first), the AArch64 backend's `__mote_exit`, the x86-64 one's `exit_group`. The part backends refuse it. `hal.host.mem_u8(a)`, `mem_word(a)` are no built-in: `cast` of `a` to `&ram u8` (`&ram usize`) and a `load`; `hal.host.addr(b)` and `addr_of(r)` the address `cast` to `usize`. `test/ir/host_exit.mt` |
+| an assignment through a reference (a field or element of what a reference or slice points to, or `r = v` through `r`), in a `--check-roots` build for a host (docs/host.md §13.3) | before its store, `intrinsic root_check(a, size, lo0, hi0, …) "ROOTS"`: the place's address and bytes, `cast` to `usize`, and the current extent of each root root inference found for the place there (docs/roots.md §12), `[lo, hi)` as `usize`: a static's `global` and its size, a local's address and its size, an interior root that is a capped or growing array its `elem 0` and its `elem` at `len`; no extents when a root is none of these (a parameter's target, "a static") or there are more than four; ROOTS the roots as messages name them. The dump prints them after the operands. `test/ir/host_roots.mt` |
 | `v.to_bytes()` on a wire value | the value's address `cast` to `&S [u8; size]`, then the copy any value makes (`memcpy.S`) (docs/bytes.md §2) |
 | `bytes.from_bytes<T>(data)` | a `call` of the instance `std.bytes.from_bytes<T>`, whose body lowering makes for T: the verifier of docs/bytes.md §2 (`synth_from_bytes`) |
 | reading a link field (`n.next`, of type `&<uW> T` or `?&<uW> T`) | the field's address and its W bits (`cast`, `load`), both as `usize` (`cast`, sign-extending a `u8` through `i8`), `add`, `cast` to `&S T`; for `?&` a test of 0 and an `Option<&T>` in a slot (docs/bytes.md §5) |
@@ -666,7 +669,10 @@ The rules:
    slot or an instruction, the `u8` slot index: `Result<u8, Busy<f>>`.)
 
 Task 12 and task 13 call the verifier after each of their passes (the
-driver does, per stage); `wait` takes a reference to an `Atomic<bool>`
+driver does, per stage); `syscall` names its call and takes an immediate
+number and at most six `i64` words, `import` names its symbol and takes at
+most eight, and each gives an `i64` or nothing (docs/host.md §9); `exit` takes an
+`i32` status and gives nothing (docs/host.md §9.1); `wait` takes a reference to an `Atomic<bool>`
 and gives a `Future<()>`; `spin` takes a `Duration` (a register of that
 type, or an immediate) and gives nothing.
 

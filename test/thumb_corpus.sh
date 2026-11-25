@@ -34,6 +34,7 @@ part=${3:-rp2040}
 until=20ms
 [ "$part" = rp2040 ] || until=2500000cycles
 fail=0
+host=0
 ran=0
 frontend=0
 refused=0
@@ -50,6 +51,16 @@ xclean=0
 xmissed=0
 cd "$root/test" || exit 2
 
+# A host program (docs/host.md §1: --host on its first line, or [target]
+# host in its project's mote.toml, beside it or above its src/) is no
+# part's program: it runs natively, in test/host_corpus.sh.
+host_program() {
+	case $1 in *' --host '*) return 0 ;; esac
+	t=$2/mote.toml
+	[ -f "$t" ] || t=${2%/src}/mote.toml
+	[ -f "$t" ] && grep -q '^host *=' "$t"
+}
+
 for f in $(find . -name '*.mt' | sort); do
 	first=$(head -n 1 "$f")
 	case $first in
@@ -60,6 +71,10 @@ for f in $(find . -name '*.mt' | sort); do
 	grep -q 'error@' "$f" && continue
 	exp=${f%.mt}.expected
 	if [ -f "$exp" ] && [ "$(tail -n 1 "$exp")" != '--- exit 0' ]; then
+		continue
+	fi
+	if host_program "$first " "${f%/*}"; then
+		host=$((host + 1))
 		continue
 	fi
 	args=$(printf '%s\n' "$first" | awk '{
@@ -164,5 +179,5 @@ echo "thumb_corpus: $prio programs with priority executors, each watermark withi
 echo "thumb_corpus: xip: $xwithin functions in flash within worst + XIP miss cost with the cache's misses," \
 	"$xover over; $xclean wholly in SRAM without a miss, $xmissed with one"
 [ "$xover" -eq 0 ] && [ "$xmissed" -eq 0 ] || fail=$((fail + 1))
-echo "thumb_corpus: $ran programs built and run, $frontend refused by the front end for the $part, $refused by the IR, $library without fn main, $enables refused for an interrupt they enable and do not bind, $fail failed"
+echo "thumb_corpus: $ran programs built and run, $frontend refused by the front end for the $part, $refused by the IR, $library without fn main, $enables refused for an interrupt they enable and do not bind, $host host programs (test/host_corpus.sh), $fail failed"
 [ "$fail" -eq 0 ]

@@ -25,6 +25,7 @@ set -u
 mote=$1
 root=$2
 fail=0
+host=0
 ran=0
 refused=0
 library=0
@@ -36,6 +37,16 @@ inrange=0
 outside=0
 cd "$root/test" || exit 2
 
+# A host program (docs/host.md §1: --host on its first line, or [target]
+# host in its project's mote.toml, beside it or above its src/) is no
+# part's program: it runs natively, in test/host_corpus.sh.
+host_program() {
+	case $1 in *' --host '*) return 0 ;; esac
+	t=$2/mote.toml
+	[ -f "$t" ] || t=${2%/src}/mote.toml
+	[ -f "$t" ] && grep -q '^host *=' "$t"
+}
+
 for f in $(find . -name '*.mt' | sort); do
 	first=$(head -n 1 "$f")
 	case $first in
@@ -46,6 +57,10 @@ for f in $(find . -name '*.mt' | sort); do
 	grep -q 'error@' "$f" && continue
 	exp=${f%.mt}.expected
 	if [ -f "$exp" ] && [ "$(tail -n 1 "$exp")" != '--- exit 0' ]; then
+		continue
+	fi
+	if host_program "$first " "${f%/*}"; then
+		host=$((host + 1))
 		continue
 	fi
 	# Keep --std DIR and --target NAME from the directive.
@@ -122,5 +137,6 @@ echo "sim_corpus: timing: $exact exact functions measured equal to mote timing, 
 	"$inrange data-dependent ones within their best..worst, $outside outside"
 [ "$differ" -eq 0 ] && [ "$outside" -eq 0 ] || fail=1
 echo "sim_corpus: $ran built and ran ($nasync with async fn main, on the micro executor)," \
-	"$refused refused by the IR, $library without fn main, $other for another part"
+	"$refused refused by the IR, $library without fn main, $other for another part," \
+	"$host host programs (test/host_corpus.sh)"
 exit $fail

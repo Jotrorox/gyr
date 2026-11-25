@@ -1,4 +1,4 @@
-# mote test, mote check, mote fmt — the specification of the tools of task 22
+# mote test, mote bench, mote check, mote fmt — the specification of the tools of task 22
 
 This file is the spec of three commands (task 22, part 1): `mote test`
 (`cmd_test` in `src/driver.c`, with std's `std/test/test.mt` and
@@ -28,13 +28,14 @@ test` against a mock I2cBus".
 
 ## 1. Phase 1's part of doc.pdf's `mote test`
 
-Parts only, in the simulator. `--on-device` (tests on hardware) and a
-host target (`--host`) are refused with an error that says they are not
-in Phase 1 (exit 2): there is no host backend and no on-device runner.
+Parts only, in the simulator. `--on-device` (tests on hardware) is
+refused with an error that says it is not in Phase 1 (exit 2): there is
+no on-device runner. A host target (`--host`, or `[target] host` of
+mote.toml) runs its tests natively since Phase 4 (§2.8).
 
 ## 2. `mote test`
 
-    mote test [PATH…] [--target NAME] [--until TIME] [--std DIR]
+    mote test [PATH…] [--target NAME | --host NAME] [--until TIME] [--check-roots] [--std DIR]
 
 ### 2.1 What it runs
 
@@ -268,6 +269,204 @@ pins, their sleep and their reports.
 per run, `TEST_MAX_DEPTH` = 16 directories below a PATH. A trap is found
 by its word address modulo 4096 words (docs/avr.md §7): on a part above
 8 KiB two trap calls 8 KiB apart would be one; the first is named.
+
+### 2.8 On a host
+
+`mote test PATH --host NAME`, or a test directory or project whose
+mote.toml says `[target] host = "NAME"` (Phase 4, tasks 79 and 81;
+`test_host` in `src/driver.c`): the root is found, checked and given
+the same harness (§2.2) as for a part, and built by the host's backend
+as a **test image** (`HOST_OPT_TEST`, src/a64_rt.c) for the AArch64
+hosts. The x86-64 backend makes none yet: `--host linux-x86_64` is
+refused (task 69; test/testing/host.mt).
+
+The test block is two bytes of the image's `.bss`: `_start` reads the
+selected test from `argv[1]` (decimal) into the selected-test byte, and
+the process's exit status is the verdict byte (§2.2's values) when main
+returns. The image is written once into a fresh directory under
+`$TMPDIR` (removed afterwards), and each test is a **process of its
+own**, `IMAGE K`: natively when the host is the machine mote runs on,
+else through the container command of docs/host.md §10 (`[run]
+container`, else `MOTE_CONTAINER`), with `K` as its one argument; with
+neither, it is an error that says so. The process's stdout and stderr
+are read line by line, however much it prints, and not shown: only
+lines that start `mote: ` mean anything (the first 512 bytes of a line
+are kept, `TEST_HOST_LINE_MAX`).
+
+A trap in a test image writes, after the trap's own `mote: trap:
+REASON` line, its **test line** to stderr:
+
+    mote: test trap VV OOOOOOOOOOOOOOOO
+
+the verdict byte `VV` (a MockI2c's verdict is set before it traps, §2.5)
+and the offset of the trap's `bl` from the start of `.text`, both in hex
+(the offset, not the address: the loader may move the image). The image
+records every call of its trap with the IR's reason and place
+(`a64_image.traps`), so the offset names the line as the simulator's trap
+word does (§2.4), without its modulo.
+
+The verdicts, in §2.4's order: a test passes when its process exits with
+status 2 (`PASSED`) and printed no test line; else a test line's verdict
+of `0x40` or more is the MockI2c's message; a test line with a known
+offset is `assertion failed at FILE:LINE:COL` or `trap REASON at
+FILE:LINE:COL` (an error at that place, `… in test NAME`), with an
+unknown one `trap REASON`; a root check's or a guard page's `mote: trap:`
+line without a test line (`--check-roots` builds, task 72) is `trap
+WHY`; then the time limit; a process that could not start; a signal
+(`it ended with signal N (NAME)`); any other exit `it stopped without a
+verdict (exit status N)`.
+
+What is the simulator's has a host's equivalent or is refused:
+
+- **the cycle limit**: `--until TIME` is each test's **wall-clock**
+  limit on a host (ns, us, ms, s or min; default 10 s,
+  `TEST_HOST_LIMIT_MS`); cycles are refused. At the limit the process
+  group gets SIGTERM, then after 5 s SIGKILL (a container's client passes
+  the SIGTERM on to the image when the image runs under an init:
+  `podman run --init`, docs/host.md §10), and the test fails with `no
+  verdict in N ms: a hang, or give it more with --until`;
+- **the write hook**: there is no simulator to watch stores. Its host
+  replacement is `--check-roots` (task 72), which mote test passes to
+  the build; a failed root check or a guard-page hit is the test's trap;
+- **cycles**: an `ok` line gives no number (a wall-clock time is not
+  reproducible), and the header gives the image's bytes:
+
+```
+test      verdicts.mt (macos-aarch64, 9 tests, 33264 bytes of image)
+ok        adds
+FAIL      asserts        assertion failed at verdicts.mt:25:5
+```
+
+The goldens of the host runner are `test/testing/host/` (every verdict
+of §2.4, a pool link test, and a project whose mote.toml names the host),
+run by `test/testing/host/run.sh` against `CASE.HOST.expected`: golden
+cases cannot skip by platform, so they are golden `mote check` cases and
+the runs a script step, skipped with a line for a host that can run
+neither natively nor in `MOTE_CONTAINER`. `test/host_corpus.sh` runs
+`mote test` on every test directory of std/ on both AArch64 hosts
+(docs/host.md §12).
+
+### 2.9 `mote bench`
+
+    mote bench [PATH…] [--host NAME] [--runs N] [--diff] [--json] [--until TIME] [--std DIR]
+
+Phase 4 task 71 (`cmd_bench` in `src/driver.c`, the bench image in
+`src/a64_rt.c`): "`#[bench]` functions run under the cycle counter
+(`cntvct_el0` on AArch64, `rdtsc` on x86-64) with the median and spread
+over `[bench] runs`, a refusal to print silently when spread exceeds
+tolerance, `--diff` against the last run, `--json` for CI".
+
+**What it runs.** As `mote test` (§2.1), with `benches` for `tests`: a
+directory runs every *bench directory* (one named `benches` that holds
+`.mt` files) at or below it, each the root module of one image
+(`BENCH_MAX_ROOTS` = 64, the same depth limit); files given are together
+the root of one more. Every fn of the root module marked `#[bench]` is a
+bench, at most `BENCH_MAX` = 250 an image: `fn NAME()`, no parameters, no
+result, not async, not generic, with no argument on the attribute (each
+refusal an error at the fn, as §2.1's). A root with `#[bench]` functions
+declares no `fn main`: mote bench adds its own, the harness of §2.2
+(shown as `(mote bench harness)`), the bench selected by `argv[1]`. A
+root with no `#[bench]` fn but a `fn main` is **benched whole**: `main`
+is its one bench, named `main`, and the image is the program itself (so
+a program `mote run` runs is benched as it is: `bench/goose/*.mt`). A
+root with neither is an error.
+
+**Only on a host.** The counter is the host's: `--host NAME`, else
+`[target] host` of mote.toml. Without a host it is an error ("bench:
+#[bench] runs on a host's cycle counter; NAME is a part: mote timing and
+mote sim --profile count a part's cycles"), and `#[bench]` on a fn of a
+program built for a part is an error at the attribute in every command
+(`mote check` too): "#[bench] needs a host's cycle counter (docs/tools.md
+§2.9); on a part, mote timing and mote sim --profile count cycles". The
+AArch64 hosts read `cntvct_el0` (an `isb` before each read) and its
+frequency `cntfrq_el0` (24 MHz on Apple silicon); the x86-64 backend
+makes no bench image yet, so `--host linux-x86_64` is refused as `mote
+test` refuses it (`rdtsc` is task 69's, with its test images).
+
+**The bench image** (`HOST_OPT_BENCH`, with `HOST_OPT_TEST` for a
+harness): `_start` reads the counter just before its call of `main` and
+again when `main` returns, and writes to stderr, before the process ends,
+
+    mote: bench TTTTTTTTTTTTTTTT FFFFFFFFFFFFFFFF
+
+the ticks between the two reads and the counter's frequency, in hex. What
+is timed is `main`: for a harness the selection and the bench, for a
+program benched whole all of it but `_start`'s mapping of the data
+stacks. A trap writes its lines as a test image's do (§2.8) and no bench
+line.
+
+**Runs.** The image is written once into a fresh directory under
+`$TMPDIR` (removed afterwards), and each run is a process, `IMAGE K`,
+natively or through the container command, as §2.8's tests. Each bench
+runs once as a **warm-up**, not counted (a fresh image is paged in, and on
+macOS checked, on its first runs), then `[bench] runs` times (mote.toml,
+default 5; `--runs N` overrides it; at most `BENCH_RUNS_MAX` = 100). A
+run counts when its process wrote its bench line and, for a harness,
+exited with status 2 (`PASSED`); else the bench fails with §2.8's words
+(`trap REASON at FILE:LINE:COL`, `it ended with signal N (NAME)`, `no
+bench line in N ms: …`), an error at its fn, and its other runs are not
+made. `--until TIME` is each run's wall-clock limit (default 60 s,
+`BENCH_HOST_LIMIT_MS`). The process's output is read line by line and
+only its `mote: ` lines are kept.
+
+**The numbers.** Over a bench's runs: the **median** of their ticks (of an
+even count, the mean of the two middle ones, rounded down), in ns
+(ticks × 10⁹ / frequency, rounded down), and the **spread**, (max − min)
+/ median, in tenths of a percent. A bench is `ok` when its spread is at
+most `[bench] tolerance` (percent, default 5; `tolerance = 5` or `"5%"`),
+else `NOISY`: its row is printed with the spread and the tolerance, and
+it is an error, "bench NAME: the spread of its N runs is S %, over
+[bench] tolerance T %: its median is no result (quiet the machine, or
+raise runs or tolerance)". A noisy bench makes the command exit 1: a
+number that is mostly noise is never printed as if it were a result.
+
+```
+bench     timing.mt (macos-aarch64, 2 benches, 5 runs, 33360 bytes of image, counter 24000000 Hz)
+ok        adds    1.250 ms  30000 ticks  spread 2.0 %
+NOISY     loops   2.500 ms  60000 ticks  spread 8.3 %, over the tolerance of 5 %
+result    1 ok, 1 noisy, 0 failed
+```
+
+A time is printed in the unit that gives it at least one digit before the
+point (ns, us, ms, s), with three decimals (none for ns).
+
+**`--diff`** compares each bench with **the last run**: the file
+`.mote/bench/last.txt` in the project's directory (that of mote.toml,
+else the current directory), written after every run of mote bench in
+which no bench failed or was noisy, one line per bench, `ROOT NAME
+MEDIAN_NS TICKS` (tab-separated; a run replaces the lines of the roots it
+ran and keeps the others). With `--diff` each `ok` row ends with the
+change, `+3.1 % slower` or `-2.0 % faster` against the last median, or
+`same` when the change is within the tolerance, or `new` for a bench the
+file has no line for. The change is information: it does not change the
+exit status.
+
+**`--json`** prints one JSON object on stdout in place of the text (the
+diagnostics stay on stderr):
+
+```
+{"host":"macos-aarch64","runs":5,"tolerance_pct":5,"roots":[{"root":"timing.mt",
+ "image_bytes":33360,"counter_hz":24000000,"benches":[{"name":"adds","status":"ok",
+ "median_ns":1250000,"median_ticks":30000,"min_ticks":29800,"max_ticks":30400,
+ "spread_permille":20,"ticks":[30000,29800,30400,30000,30100],"last_ns":null}]}]}
+```
+
+`status` is `ok`, `noisy` or `failed` (with `"why"`); `last_ns` is the
+last run's median with `--diff` and a line for it, else `null`.
+
+**A fake counter for the goldens.** With `MOTE_BENCH_FAKE=T1,T2,…`
+(decimal ticks) in the environment, every counted run's ticks are the
+list's next value instead of the image's, in order across the whole
+command and from the start again when it ends, and the frequency is
+24 000 000 Hz. The image is still built and every run still made and
+checked, so only the numbers are made up. `test/bench/run.sh` runs
+`test/bench/`'s cases this way on each AArch64 host that can run here
+(skipping with a line otherwise), in a copy of the directory under
+`$TMPDIR` so that `.mote/bench/` lands there, against
+`CASE.HOST.expected`: the text, the noisy refusal, `--diff` before and
+after a last run, `--json`, a program benched whole, and the failures.
+The refusals that need no run are golden `mote check` and `mote bench`
+cases of `test/bench/` (`err_*.mt`).
 
 ## 3. `mote check`
 

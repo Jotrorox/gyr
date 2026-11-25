@@ -2358,6 +2358,10 @@ struct rf {
 	uint32_t nt;
 	struct iv *in;         /* nblocks * nt */
 	uint8_t *reached, *head, *pending;
+	uint32_t *pre, *post;  /* a depth-first walk's order: an edge to an ancestor is a back edge */
+	uint32_t *hidx;        /* loop head -> its forward state's index */
+	struct iv *fwd;        /* per loop head: the join of what its forward edges bring */
+	uint8_t *freached;
 	uint32_t total, removed;
 };
 
@@ -2629,11 +2633,27 @@ static int refine(const struct rf *R, struct iv *S, int op, const struct ir_opnd
 	return 1;
 }
 
-/* Joins S into the entry state of block s; widens at a loop head. 1 if
- * the state moved. */
-static int join(struct rf *R, uint32_t s, const struct iv *S)
+/* Joins S, from block b, into the entry state of block s; widens at a
+ * loop head, but only what a back edge brings beyond what the forward
+ * edges do (§5): a register the loop does not change keeps the range
+ * its entry gives it, so an outer loop's counter keeps its bounds in an
+ * inner loop. 1 if the state moved. */
+static int join(struct rf *R, uint32_t b, uint32_t s, const struct iv *S)
 {
 	struct iv *D = R->in + (size_t)s * R->nt;
+	int back = R->head[s] && R->pre[s] <= R->pre[b] && R->post[s] >= R->post[b];
+	struct iv *F = R->head[s] ? R->fwd + (size_t)R->hidx[s] * R->nt : NULL;
+	if (F && !back) {   /* the forward edges' join, never widened */
+		if (!R->freached[s]) {
+			memcpy(F, S, R->nt * sizeof *F);
+			R->freached[s] = 1;
+		} else {
+			for (uint32_t t = 0; t < R->nt; t++) {
+				F[t].lo = min64(F[t].lo, S[t].lo);
+				F[t].hi = max64(F[t].hi, S[t].hi);
+			}
+		}
+	}
 	if (!R->reached[s]) {
 		memcpy(D, S, R->nt * sizeof *D);
 		R->reached[s] = 1;
@@ -2644,7 +2664,7 @@ static int join(struct rf *R, uint32_t s, const struct iv *S)
 		struct iv o = D[t], v = S[t], nv = o;
 		nv.lo = min64(o.lo, v.lo);
 		nv.hi = max64(o.hi, v.hi);
-		if (R->head[s]) {
+		if (back && !(R->freached[s] && v.lo >= F[t].lo && v.hi <= F[t].hi)) {
 			if (nv.lo < o.lo)
 				nv.lo = ity_min(R->ty[t]);
 			if (nv.hi > o.hi)
@@ -2662,15 +2682,19 @@ static int join(struct rf *R, uint32_t s, const struct iv *S)
 	return moved;
 }
 
-/* The blocks with an incoming back edge of a depth-first walk. */
-static void loop_heads(arena *a, const struct ir_func *f, uint8_t *head)
+/* The blocks with an incoming back edge of a depth-first walk, and the
+ * walk's pre- and post-order numbers. */
+static void loop_heads(arena *a, const struct ir_func *f, uint8_t *head, uint32_t *pre,
+		       uint32_t *post)
 {
+	uint32_t npre = 0, npost = 0;
 	uint32_t nb = f->nblocks;
 	uint32_t *stack = arena_alloc(a, nb * sizeof *stack), *next = arena_alloc(a, nb * sizeof *next);
 	uint8_t *state = arena_alloc(a, nb);   /* 0 new, 1 on the stack, 2 done */
 	uint32_t sp = 0;
 	stack[sp++] = 0;
 	state[0] = 1;
+	pre[0] = npre++;
 	while (sp) {
 		uint32_t b = stack[sp - 1];
 		const struct ir_insn *t = &f->blocks[b].ins[f->blocks[b].n - 1];
@@ -2680,11 +2704,13 @@ static void loop_heads(arena *a, const struct ir_func *f, uint8_t *head)
 				head[s] = 1;
 			else if (state[s] == 0) {
 				state[s] = 1;
+				pre[s] = npre++;
 				stack[sp++] = s;
 			}
 			continue;
 		}
 		state[b] = 2;
+		post[b] = npost++;
 		sp--;
 	}
 }
@@ -2858,7 +2884,16 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 	R->head = arena_alloc(a, nb);
 	R->pending = arena_alloc(a, nb);
 	struct iv *S = arena_alloc(a, nt * sizeof *S), *E = arena_alloc(a, nt * sizeof *E);
-	loop_heads(a, f, R->head);
+	R->pre = arena_alloc(a, nb * sizeof *R->pre);
+	R->post = arena_alloc(a, nb * sizeof *R->post);
+	R->hidx = arena_alloc(a, nb * sizeof *R->hidx);
+	R->freached = arena_alloc(a, nb);
+	loop_heads(a, f, R->head, R->pre, R->post);
+	uint32_t nh = 0;
+	for (uint32_t b = 0; b < nb; b++)
+		if (R->head[b])
+			R->hidx[b] = nh++;
+	R->fwd = arena_alloc(a, (size_t)(nh ? nh : 1) * nt * sizeof *R->fwd);
 	for (uint32_t t = 0; t < R->nt; t++)
 		R->in[t] = iv_full(R->ty[t]);
 	R->reached[0] = 1;
@@ -2883,7 +2918,7 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 			memcpy(E, S, R->nt * sizeof *E);
 			if (cmp && !refine(R, E, k == 0 ? cmp->op : negate(cmp->op), &cmp->a[0], &cmp->a[1]))
 				continue;
-			if (join(R, t->succ[k], E))
+			if (join(R, b, t->succ[k], E))
 				R->pending[t->succ[k]] = 1;
 		}
 	}

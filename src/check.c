@@ -813,8 +813,11 @@ static const char *format_arg(struct tc *c, struct node **arg, struct type *t, s
 	}
 	if (t->kind == TY_INT && !(t->flags & (INT_ENDIAN | INT_VAR))) {
 		int sgn = (t->flags & INT_SIGNED) != 0;
-		if (t->bits == 64)
+		if (t->bits == 64) {   /* usize and isize too on a 64-bit host */
+			if (strcmp(t->name, sgn ? "i64" : "u64"))
+				*arg = synth_cast(c, *arg, sgn ? "i64" : "u64");
 			return sgn ? "add_i64" : "add_u64";
+		}
 		if (strcmp(t->name, sgn ? "i32" : "u32"))   /* narrower, or the address width */
 			*arg = synth_cast(c, *arg, sgn ? "i32" : "u32");
 		return sgn ? "add_i32" : "add_u32";
@@ -2769,6 +2772,19 @@ static struct type *struct_lit(struct tc *c, struct node *x, struct type *want)
 		fi->ty = ft;
 		if (fi->a)
 			expect(c, fi->a, ft);
+		/* an in-array link's displacement depends on where the field is,
+		 * so a literal takes None for it (docs/bytes.md §5): a value
+		 * once went through and was stored as an address */
+		struct type *lt = ft->kind == TY_OPTION ? ft->a : ft;
+		struct node *v0 = fi->a;
+		while (v0 && v0->kind == N_PAREN)
+			v0 = v0->a;
+		if (v0 && lt && lt->kind == TY_REF && lt->b && !(lt->flags & REF_POOL) &&
+		    !(v0->kind == N_IDENT && v0->decl && v0->decl->kind == DK_BUILTIN &&
+		      !strcmp(v0->decl->name, "None")))
+			error_at(fi->a->sp, "field '%s' is a relative link: a literal takes None for it, and "
+				 "the link is set by assignment in place, where its displacement is known "
+				 "(docs/bytes.md §5)", fi->name);
 	}
 	for (uint32_t i = 0; i < fields->n; i++) {
 		struct node *f = fields->list[i];

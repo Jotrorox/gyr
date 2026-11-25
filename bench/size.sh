@@ -71,6 +71,24 @@
 # esp32c3 and the application image's bytes, into bench/sizes.md; fails
 # when one grows without UPDATE=1.
 #
+# The hosts' hello (Phase 4, docs/host.md §10): bench/host/hello.mt on each
+# host with an image writer, mote size's image and the file's bytes,
+# against bench/gates.txt's host_elf (1 KB) and host_macho (20 KB) lines.
+#
+# The AArch64 columns (Phase 4 task 79, docs/host.md §10): the five
+# programs ported to a host (bench/host/PROG.mt: a pin is a byte on stdout
+# or a sample read from stdin, no delays, a fixed number of steps, main's
+# u8 the exit status), `mote size --host linux-aarch64`'s text + rodata +
+# data (the static ELF's bytes less its headers: _start and the program),
+# against bench/c/host/PROG.c (the same, with bench/c/host/host.h's system
+# calls and _start, no libc) built with clang -Os --target=aarch64-linux-gnu
+# -ffreestanding -nostdlib, linked by ld.lld, .text + .rodata + .data
+# (HOST_CLANG, else Homebrew's clang (llvm@22, llvm), else clang on the PATH;
+# HOST_LLD, else Homebrew's ld.lld (lld@22, lld), else ld.lld on the PATH;
+# HOST_SIZE, else llvm-size beside the clang or on the PATH). Without them
+# the C column comes from the table. Fails when a Mote row grows; the ratio
+# is recorded, not gated (the plan sets no line for it).
+#
 # env: MOTE  the mote binary (default: built into build-bench/ by build.sh)
 
 set -u
@@ -111,6 +129,32 @@ if [ -n "$rgcc" ] && [ -z "$robjcopy" ]; then
 	[ -x "$robjcopy" ] || robjcopy=$(command -v "$(basename "$robjcopy")" 2>/dev/null || true)
 fi
 [ -n "$robjcopy" ] || rgcc=
+hclang=${HOST_CLANG:-}
+if [ -z "$hclang" ]; then
+	for c in /opt/homebrew/opt/llvm@22/bin/clang /opt/homebrew/opt/llvm/bin/clang \
+		"$(command -v clang 2>/dev/null || true)"; do
+		if [ -n "$c" ] && [ -x "$c" ]; then
+			hclang=$c
+			break
+		fi
+	done
+fi
+hlld=${HOST_LLD:-}
+if [ -z "$hlld" ]; then
+	for c in /opt/homebrew/opt/lld@22/bin/ld.lld /opt/homebrew/opt/lld/bin/ld.lld \
+		"$(command -v ld.lld 2>/dev/null || true)"; do
+		if [ -n "$c" ] && [ -x "$c" ]; then
+			hlld=$c
+			break
+		fi
+	done
+fi
+hsize=${HOST_SIZE:-}
+if [ -z "$hsize" ] && [ -n "$hclang" ] && [ -x "$(dirname "$hclang")/llvm-size" ]; then
+	hsize=$(dirname "$hclang")/llvm-size
+fi
+[ -n "$hsize" ] || hsize=$(command -v llvm-size 2>/dev/null || true)
+[ -n "$hlld" ] && [ -n "$hsize" ] || hclang=
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/bench.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 
@@ -262,6 +306,38 @@ for prog in blink counter uart checksum debounce; do
 		fi
 		col=$((col + 3))
 	done
+	# the AArch64 columns (task 79): the host port as a static ELF for Linux
+	# on AArch64, text + rodata + data, against bench/c/host/PROG.c
+	ha=$("$MOTE" size --std "$root/std" --host linux-aarch64 "bench/host/$prog.mt" 2>"$tmp/err" |
+		awk '$1 == "text" && $3 == "rodata" { print $2 + $4 + $6 }')
+	if [ -z "$ha" ]; then
+		echo "size.sh: mote could not build bench/host/$prog.mt for linux-aarch64:" >&2
+		cat "$tmp/err" >&2
+		exit 2
+	fi
+	hc=
+	if [ -n "$hclang" ]; then
+		"$hclang" --target=aarch64-linux-gnu -Os -ffreestanding -nostdlib -static -fno-stack-protector \
+			-fno-asynchronous-unwind-tables -fno-unwind-tables -fno-pic -fno-pie -ffunction-sections \
+			-fdata-sections -fuse-ld=lld --ld-path="$hlld" -Wl,--gc-sections \
+			-o "$tmp/$prog.a64.elf" "bench/c/host/$prog.c" 2>"$tmp/err" &&
+			hc=$("$hsize" -A "$tmp/$prog.a64.elf" |
+				awk '$1 ~ /^\.(text|rodata|data)/ { s += $2 } END { if (NR) print s + 0 }')
+	fi
+	[ -n "$hc" ] || hc=$(old "$prog" $((col + 1)))   # col is 23 here: Mote's, then clang's
+	[ -n "$hc" ] || hc=-
+	hwas=$(old "$prog" "$col")
+	if [ "$hc" = - ]; then hr=-; else hr=$(awk -v m="$ha" -v c="$hc" 'BEGIN { printf "%.2f", m / c }'); fi
+	printf ' %6s %6s %5s' "$ha" "$hc" "$hr" >>"$tmp/rows"
+	if [ -n "$hwas" ] && [ "$ha" -gt "$hwas" ] && [ "$update" != 1 ]; then
+		echo "size.sh: bench/host/$prog.mt for linux-aarch64 grew from $hwas to $ha bytes; update $table (UPDATE=1 bench/size.sh) in the same commit"
+		fail=1
+	elif [ -n "$hwas" ] && [ "$ha" -lt "$hwas" ] && [ "$update" != 1 ]; then
+		echo "size.sh: bench/host/$prog.mt for linux-aarch64 shrank from $hwas to $ha bytes; UPDATE=1 bench/size.sh records it"
+	elif [ -z "$hwas" ] && [ "$update" != 1 ]; then
+		echo "size.sh: bench/host/$prog.mt has no a64 row in $table; UPDATE=1 bench/size.sh adds it"
+		fail=1
+	fi
 	printf '\n' >>"$tmp/rows"
 	if [ -n "$was3" ] && [ "$m3" -gt "$was3" ] && [ "$update" != 1 ]; then
 		echo "size.sh: $src for the rp2350 grew from $was3 to $m3 bytes; update $table (UPDATE=1 bench/size.sh) in the same commit"
@@ -454,6 +530,50 @@ elif [ -z "$was" ] && [ "$update" != 1 ]; then
 fi
 printf 'http %s %s %s %s %s\n' "$http_mote" "$http_net" "$http_blob" "$http_heap" "$http_flash" >>"$tmp/c3rows"
 
+# The hosts' hello (Phase 4 tasks 70 and 81, docs/host.md §10):
+# bench/host/hello.mt as a static ELF for Linux on AArch64 and on x86-64 and
+# as a Mach-O for macOS, mote size's image line and wc -c of the file mote
+# build writes (they must agree), against bench/gates.txt's host_elf and
+# host_macho lines; into bench/sizes.md, failing when one grows without
+# UPDATE=1.
+: >"$tmp/hostrows"
+hostrow() {
+	key=$1
+	h=$2
+	gate=$3
+	n=$("$MOTE" size --std "$root/std" --host "$h" "$root/bench/host/hello.mt" 2>"$tmp/err" |
+		awk '$2 == "image:" { print $(NF - 1) }')
+	(cd "$tmp" && "$MOTE" build --std "$root/std" --host "$h" "$root/bench/host/hello.mt" -o "$tmp/$key" \
+		>/dev/null 2>&1)
+	b=$(wc -c <"$tmp/$key" 2>/dev/null | tr -d ' ')
+	if [ -z "$n" ] || [ -z "$b" ]; then
+		echo "size.sh: mote could not build bench/host/hello.mt for $h:" >&2
+		cat "$tmp/err" >&2
+		exit 2
+	fi
+	line=$(lim "$gate")
+	was=$(oldmd "$key" 4)
+	if [ "$n" != "$b" ]; then
+		echo "size.sh: hello for $h: mote size says $n bytes, the file has $b"
+		fail=1
+	elif [ -n "$line" ] && [ "$n" -gt "$line" ]; then
+		echo "size.sh: hello for $h is $n bytes, over bench/gates.txt's $gate line of $line"
+		fail=1
+	elif [ -n "$was" ] && [ "$n" -gt "$was" ] && [ "$update" != 1 ]; then
+		echo "size.sh: hello for $h grew from $was to $n bytes; update $md (UPDATE=1 bench/size.sh) in the same commit"
+		fail=1
+	elif [ -n "$was" ] && [ "$n" -lt "$was" ] && [ "$update" != 1 ]; then
+		echo "size.sh: hello for $h shrank from $was to $n bytes; UPDATE=1 bench/size.sh records it"
+	elif [ -z "$was" ] && [ "$update" != 1 ]; then
+		echo "size.sh: hello for $h has no row in $md; UPDATE=1 bench/size.sh adds it"
+		fail=1
+	fi
+	printf '%s %s %s %s\n' "$key" "$n" "$b" "$line" >>"$tmp/hostrows"
+}
+hostrow host_linux_aarch64 linux-aarch64 host_elf
+hostrow host_linux_x86_64 linux-x86_64 host_elf
+hostrow host_macos_aarch64 macos-aarch64 host_macho
+
 if [ "$update" = 1 ]; then
 	{
 		echo "# Flash bytes of the five bench programs (bench/size.sh): Mote's image"
@@ -476,10 +596,14 @@ if [ "$update" = 1 ]; then
 		echo "# rv32imac_zba_zbb_zbs), noc (the same, opt = \"speed\": no compressed"
 		echo "# forms; C rv32ima_zba_zbb_zbs), nozb (rv32noa, RV32IMC; C rv32imc),"
 		echo "# rv32e (rv32e, RV32EC; C rv32ec_zicsr -mabi=ilp32e). Not gated: where"
-		echo "# Mote is larger, the reason is in the notes."
-		printf '%-10s %6s %8s %6s %7s %8s %6s %7s %8s %6s %6s %6s %5s %6s %6s %5s %6s %6s %5s %6s %6s %5s\n' \
+		echo "# Mote is larger, the reason is in the notes. The AArch64 columns"
+		echo "# (Phase 4 task 79): bench/host/'s ports of the five as static ELFs"
+		echo "# for Linux on AArch64, mote size --host linux-aarch64's text + rodata"
+		echo "# + data, against bench/c/host/ by clang -Os --target=aarch64-linux-gnu"
+		echo "# and ld.lld, .text + .rodata + .data. Not gated."
+		printf '%-10s %6s %8s %6s %7s %8s %6s %7s %8s %6s %6s %6s %5s %6s %6s %5s %6s %6s %5s %6s %6s %5s %6s %6s %5s\n' \
 			program mote avr-gcc ratio rp2040 arm-gcc ratio rp2350 m33-gcc ratio \
-			rv32 rv-gcc ratio noc rv-gcc ratio nozb rv-gcc ratio rv32e rv-gcc ratio
+			rv32 rv-gcc ratio noc rv-gcc ratio nozb rv-gcc ratio rv32e rv-gcc ratio a64 clang ratio
 		cat "$tmp/rows"
 		[ -f "$table" ] && sed -n '/^# notes/,$p' "$table"
 	} >"$tmp/table"
@@ -543,11 +667,15 @@ if [ "$update" = 1 ]; then
 		echo "\`bench/*.mt\` (ATtiny85), \`bench/rp2040/*.mt\` and \`bench/rp2350/*.mt\` against the"
 		echo "same programs in C (\`bench/c/\`) built with avr-gcc and arm-none-eabi-gcc -Os, as"
 		echo "\`bench/size.sh\` says; the RP2040's column leaves the second stage out on both"
-		echo "sides. The ratio is Mote / C. The notes on what makes each difference are in"
-		echo "\`bench/sizes.txt\`."
+		echo "sides. The AArch64 column (Phase 4 task 79) is the five ported to a host"
+		echo "(\`bench/host/\`: a pin a byte on stdout or a sample from stdin, no delays) as"
+		echo "static ELFs for Linux on AArch64, Mote's text, rodata and data against"
+		echo "\`bench/c/host/\` by clang -Os and ld.lld (.text, .rodata, .data), both with their"
+		echo "\`_start\`; recorded, not gated. The ratio is Mote / C. The notes on what makes"
+		echo "each difference are in \`bench/sizes.txt\`."
 		echo
-		echo "| program | ATtiny85 | avr-gcc | ratio | RP2040 | arm-gcc | ratio | RP2350 | m33-gcc | ratio | RV32 | rv-gcc | ratio | no C | rv-gcc | ratio | no Zb | rv-gcc | ratio | RV32E | rv-gcc | ratio |"
-		echo "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+		echo "| program | ATtiny85 | avr-gcc | ratio | RP2040 | arm-gcc | ratio | RP2350 | m33-gcc | ratio | RV32 | rv-gcc | ratio | no C | rv-gcc | ratio | no Zb | rv-gcc | ratio | RV32E | rv-gcc | ratio | AArch64 | clang | ratio |"
+		echo "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
 		awk '{ printf "| %s |", $1; for (i = 2; i <= NF; i++) printf " %s |", $i; printf "\n" }' "$tmp/rows"
 		c3() { awk -v k="c3_$1" -v c="$2" '$1 == k { print $c }' "$tmp/c3rows"; }
 		echo
@@ -594,10 +722,28 @@ if [ "$update" = 1 ]; then
 		echo "| | program | Mote code | line | stack's RAM | blob | blob heap | flash | measured by |"
 		echo "|---|---|---:|---:|---:|---:|---:|---:|---|"
 		echo "| \`http\` | the web server: 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive, the 10 s timeout | $(h 2) | 12288 (not met) | $(h 3) | $(h 4) | $(h 5) | $(h 6) | \`mote size web.mt\` in \`test/hw/esp32c3/web\` |"
+		hr() { awk -v k="$1" -v c="$2" '$1 == k { print $c }' "$tmp/hostrows"; }
+		echo
+		echo "## The hosts"
+		echo
+		echo "Phase 4 (docs/host.md §10): \`bench/host/hello.mt\`, hello, world through the"
+		echo "manifest's \`sys_write\`, as each host's executable. The image is \`mote size\`'s"
+		echo "figure, the file \`wc -c\` of what \`mote build\` writes; they agree. The lines are"
+		echo "\`bench/gates.txt\`'s: a static ELF at most 1 KB (task 70: one \`PT_LOAD\` and"
+		echo "\`PT_GNU_STACK\`, no section headers), a Mach-O at most 20 KB (task 81: the floor"
+		echo "of 16 KB pages, \`__TEXT\` one page, \`__LINKEDIT\` with the binds and the ad hoc"
+		echo "signature of task 82)."
+		echo
+		echo "| | program | image | file | line | measured by |"
+		echo "|---|---|---:|---:|---:|---|"
+		echo "| \`host_linux_aarch64\` | hello as a static ELF for Linux on AArch64 | $(hr host_linux_aarch64 2) | $(hr host_linux_aarch64 3) | $(hr host_linux_aarch64 4) | \`mote size --host linux-aarch64 bench/host/hello.mt\` |"
+		echo "| \`host_linux_x86_64\` | hello as a static ELF for Linux on x86-64 | $(hr host_linux_x86_64 2) | $(hr host_linux_x86_64 3) | $(hr host_linux_x86_64 4) | \`mote size --host linux-x86_64 bench/host/hello.mt\` |"
+		echo "| \`host_macos_aarch64\` | hello as a Mach-O for macOS on Apple silicon, signed ad hoc | $(hr host_macos_aarch64 2) | $(hr host_macos_aarch64 3) | $(hr host_macos_aarch64 4) | \`mote size --host macos-aarch64 bench/host/hello.mt\` |"
 	} >"$md"
 	echo "size.sh: wrote $md"
 fi
 cat "$tmp/gaterows"
 cat "$tmp/c3rows"
+cat "$tmp/hostrows"
 cat "$tmp/rows"
 exit $fail

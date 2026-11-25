@@ -1,14 +1,14 @@
-flash 1280 of 32768 bytes, ram 168 of 2046 bytes (+2 reserved), stack 36 bytes from 0x08fd
+flash 1252 of 32768 bytes, ram 168 of 2046 bytes (+2 reserved), stack 36 bytes from 0x08fd
    size  addr    function
-    292  0x0020  main
-    200  0x01e2  hal.engines.cpu.kick<0>[flash]
-    158  0x0144  hal.engines.cpu.push_block<0, 0, 0>[flash]
-     34  0x02aa  __trap
+    264  0x0020  main
+    200  0x01c6  hal.engines.cpu.kick<0>[flash]
+    158  0x0128  hal.engines.cpu.push_block<0, 0, 0>[flash]
+     34  0x028e  __trap
      32  0x0000  __init
-      6  0x02cc  __trap_bounds
-      6  0x02d2  __trap_overflow
+      6  0x02b6  __trap_bounds
+      6  0x02b0  __trap_overflow
       0  0x0000  (vectors)
    size  addr    static
-    552  0x02d8  @ws2812.image (flash)
+    552  0x02bc  @ws2812.image (flash)
     168  0x0100  @hal.engines.cpu.STATE (ram .bss)
 --- exit 0

@@ -1,4 +1,4 @@
 // mote: check
-// [std] exec, tick and an unknown key, each wrong: three errors in
-// mote.toml.
+// [std] exec, tick and features, each wrong, and an unknown key: four
+// errors in mote.toml.
 fn main() {}

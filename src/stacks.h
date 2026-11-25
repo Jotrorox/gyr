@@ -20,6 +20,7 @@
 int stacks_check(struct program *p);
 
 #define DS_MAX_STACKS 16      /* data stacks per program */
+#define DS_HOST_REGION_MAX (1u << 30)  /* a host's region without its guards (docs/host.md §13.1) */
 #define DS_MAX_VALUES 256     /* growing arrays per program */
 #define DS_MAX_FN_VALUES 64   /* growing arrays per function */
 #define DS_INF UINT32_MAX     /* an unbounded count or size */

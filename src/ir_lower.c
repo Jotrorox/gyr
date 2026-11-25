@@ -24,11 +24,13 @@
 
 #include "ir.h"
 #include "power.h"
+#include "host.h"
 #include "manifest.h"
 #include "comptime.h"
 #include "calls.h"
 #include "manifest.h"
 #include "program.h"
+#include "roots.h"
 #include "stacks.h"
 #include "types_impl.h"
 
@@ -390,12 +392,25 @@ static int growing(const struct type *t)
 	return t && t->kind == TY_ARRAY && (t->sub == ARR_GROW || t->sub == ARR_SHRINK);
 }
 
+/* A growing array's view on a host: [T; ..N], N the most elements of T the
+ * region holds and at least 65536, so its length is four bytes (docs/host.md
+ * §13.1) and the view's size fits a u32. */
+static uint32_t gview_host_len(struct type *e)
+{
+	if (type_layout(e) != 0)
+		return 0x10000u;
+	uint32_t stride = e->align > 1 ? (e->size + e->align - 1) / e->align * e->align : e->size;
+	uint32_t n = stride ? DS_HOST_REGION_MAX / stride : 0xFFFFFFFFu;
+	return n > 0x10000u ? n : 0x10000u;
+}
+
 /* A growing array in the IR is the [T; ..65535] it is laid out as: a
- * length and its elements, on a data stack (docs/stacks.md §7). */
+ * length and its elements, on a data stack (docs/stacks.md §7); on a host
+ * a longer view with a four-byte length (gview_host_len). */
 static struct type *gview(struct type *t)
 {
 	if (growing(t))
-		return t_array(t->a, ARR_CAP, 65535, NULL);
+		return t_array(t->a, ARR_CAP, TARGET_PTR_SIZE == 8 ? gview_host_len(t->a) : 65535u, NULL);
 	if (t && t->kind == TY_REF && !t->b && growing(t->a))
 		return t_ref(gview(t->a), t->sub & REF_MUT, t->name, NULL);
 	return t;
@@ -464,12 +479,24 @@ static struct type *concrete(struct lower *L, struct type *decl, struct type *ac
 	return decl;
 }
 
-/* Whether the part has a single-precision FPU (CAPS.fpu32): f32 values
+/* Whether the target has a single-precision FPU (CAPS.fpu32): f32 values
  * and arithmetic in the IR (docs/ir.md §2.6). */
 static int fpu32(struct lower *L)
 {
 	const struct manifest *m = L->p->manifest;
-	return m && m->caps.present && m->caps.fpu32;
+	if (m && m->caps.present && m->caps.fpu32)
+		return 1;
+	return L->p->host_mf && L->p->host_mf->caps.fpu32;
+}
+
+/* Whether the target has a double-precision FPU (CAPS.fpu64): f64 values
+ * and arithmetic in the IR (docs/host.md). */
+static int fpu64(struct lower *L)
+{
+	const struct manifest *m = L->p->manifest;
+	if (m && m->caps.present && m->caps.fpu64)
+		return 1;
+	return L->p->host_mf && L->p->host_mf->caps.fpu64;
 }
 
 /* An f32's bits as an immediate, and back. */
@@ -488,9 +515,25 @@ static float f32_of(int64_t b)
 	return x;
 }
 
-/* Why the IR cannot hold a value of type t, or NULL (f32: whether the
- * part has its FPU). */
-static const char *bad_type(struct type *t, int depth, int f32)
+/* An f64's bits as an immediate, and back. */
+static int64_t f64_bits(double x)
+{
+	uint64_t w;
+	memcpy(&w, &x, 8);
+	return (int64_t)w;
+}
+
+static double f64_of(int64_t b)
+{
+	uint64_t w = (uint64_t)b;
+	double x;
+	memcpy(&x, &w, 8);
+	return x;
+}
+
+/* Why the IR cannot hold a value of type t, or NULL (f32/f64: whether the
+ * target has single/double-precision FPU). */
+static const char *bad_type(struct type *t, int depth, int f32, int f64)
 {
 	if (!t || depth > 64)
 		return NULL;
@@ -498,10 +541,10 @@ static const char *bad_type(struct type *t, int depth, int f32)
 	case TY_ERROR: return "a value whose type the checker could not model yet";
 	case TY_INTLIT: return "an integer without a width (give the binding a type)";
 	case TY_GENERIC: return "a value of a generic type outside an instance";
-	case TY_FLOAT:  /* f32 on a part with an FPU (docs/ir.md §2.6) */
-		if (t->bits != 32)
-			return "f64 (no part has a double-precision FPU, and there is no software "
-			       "floating point)";
+	case TY_FLOAT:  /* f32/f64 on a target with an FPU (docs/ir.md §2.6, docs/host.md) */
+		if (t->bits == 64)
+			return f64 ? NULL : "f64 (no part has a double-precision FPU, and there is no software "
+					    "floating point)";
 		return f32 ? NULL : "f32 on a part without a single-precision FPU (CAPS.fpu32)";
 	case TY_TYPE: return "a type as a value";
 	case TY_RANGE: return "a range as a value";
@@ -511,26 +554,26 @@ static const char *bad_type(struct type *t, int depth, int f32)
 			return NULL;  /* a slot number: a value anywhere (docs/bytes.md §5.1) */
 		if (t->b)
 			return depth == 0 ? "a relative link outside a field" : NULL;
-		return bad_type(t->a, depth + 1, f32);
+		return bad_type(t->a, depth + 1, f32, f64);
 	case TY_ARRAY:
 		if (t->sub == ARR_GROW || t->sub == ARR_SHRINK)
 			return "a growable array (a data stack)";
 		if (t->decl)
 			return "an array sized by a comptime parameter";
-		return bad_type(t->a, depth + 1, f32);
+		return bad_type(t->a, depth + 1, f32, f64);
 	case TY_OPTION:
 		if (depth == 0 && t->a->kind == TY_REF && t->a->b && !(t->a->flags & REF_POOL))
 			return "a relative link outside a field";
-		return bad_type(t->a, depth + 1, f32);
+		return bad_type(t->a, depth + 1, f32, f64);
 	case TY_FUTURE: case TY_HANDLE:
-		return bad_type(t->a, depth + 1, f32);
+		return bad_type(t->a, depth + 1, f32, f64);
 	case TY_RESULT: {
-		const char *w = bad_type(t->a, depth + 1, f32);
-		return w ? w : bad_type(t->b, depth + 1, f32);
+		const char *w = bad_type(t->a, depth + 1, f32, f64);
+		return w ? w : bad_type(t->b, depth + 1, f32, f64);
 	}
 	case TY_TUPLE: case TY_OPAQUE:
 		for (uint32_t i = 0; i < t->n; i++) {
-			const char *w = bad_type(t->list[i], depth + 1, f32);
+			const char *w = bad_type(t->list[i], depth + 1, f32, f64);
 			if (w)
 				return w;
 		}
@@ -542,12 +585,12 @@ static const char *bad_type(struct type *t, int depth, int f32)
 			if (t->kind == TY_STRUCT) {
 				if (f->kind != N_FIELD)
 					continue;
-				const char *w = bad_type(field_type(t, f), depth + 1, f32);
+				const char *w = bad_type(field_type(t, f), depth + 1, f32, f64);
 				if (w)
 					return w;
 			} else {
 				for (uint32_t j = 0; j < f->n; j++) {
-					const char *w = bad_type(field_type(t, f->list[j]), depth + 1, f32);
+					const char *w = bad_type(field_type(t, f->list[j]), depth + 1, f32, f64);
 					if (w)
 						return w;
 				}
@@ -562,7 +605,7 @@ static const char *bad_type(struct type *t, int depth, int f32)
 
 static void need_type(struct lower *L, struct type *t, span sp)
 {
-	const char *w = bad_type(t, 0, fpu32(L));
+	const char *w = bad_type(t, 0, fpu32(L), fpu64(L));
 	if (w)
 		unsupported(L, sp, "%s", w);
 	if (!ir_is_scalar(t) && t->kind != TY_UNIT && t->kind != TY_NEVER &&
@@ -793,7 +836,7 @@ static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type 
 		ret = t_result(ret->kind == TY_NEVER ? t_unit : ret, rm->payload);
 	ret = gview(ret);  /* a growing result: built in the caller's array */
 	g->ret = ret;
-	const char *w = bad_type(ret, 0, fpu32(L));
+	const char *w = bad_type(ret, 0, fpu32(L), fpu64(L));
 	if (!w && !ir_is_scalar(ret) && ret->kind != TY_UNIT && ret->kind != TY_NEVER &&
 	    (type_layout(ret) != 0 || ret->varsize))
 		w = "a result whose size is not fixed";
@@ -817,7 +860,7 @@ static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type 
 		pt = gview(pt);
 		if (is_extern && pt->kind == TY_FN)   /* a function's address */
 			pt = c_fn_ptr();
-		w = bad_type(pt, 0, fpu32(L));
+		w = bad_type(pt, 0, fpu32(L), fpu64(L));
 		if (!w && pt->kind == TY_UNIT)
 			w = "a parameter of type ()";
 		if (!w && !ir_is_scalar(pt) && (type_layout(pt) != 0 || pt->varsize))
@@ -1126,6 +1169,47 @@ static int64_t f32_to_int(int64_t bits, const struct type *t)
 	return (int64_t)(x <= lo ? lo : x >= hi ? hi : x);
 }
 
+/* A decimal as the nearest f64, its digits without underscores. */
+static int64_t decimal_f64(struct node *x)
+{
+	const struct source_file *f = diag_file(x->sp.file);
+	char t[80];
+	size_t n = 0;
+	for (const char *s = f->text + x->sp.start, *e = f->text + x->sp.end;
+	     s < e && n + 1 < sizeof t; s++)
+		if (*s != '_')
+			t[n++] = *s;
+	t[n] = 0;
+	return f64_bits(strtod(t, NULL));
+}
+
+/* An f64 constant as an integer of type t: toward zero, saturating at t's
+ * bounds, NaN 0. */
+static int64_t f64_to_int(int64_t bits, const struct type *t)
+{
+	double x = f64_of(bits);
+	unsigned w = t->bits ? t->bits : 64;
+	if (x != x)
+		return 0;
+	if (w == 64) {
+		if (t->flags & INT_SIGNED) {
+			if (x <= -9223372036854775808.0)
+				return INT64_MIN;
+			if (x >= 9223372036854775808.0)
+				return INT64_MAX;
+			return (int64_t)x;
+		}
+		if (x <= 0.0)
+			return 0;
+		if (x >= 18446744073709551616.0)
+			return (int64_t)UINT64_MAX;
+		return (int64_t)(uint64_t)x;
+	}
+	double p = (double)(INT64_C(1) << (w - 1));
+	double lo = t->flags & INT_SIGNED ? -p : 0, hi = t->flags & INT_SIGNED ? p - 1 : 2 * p - 1;
+	return (int64_t)(x <= lo ? lo : x >= hi ? hi : x);
+}
+
 static int literal_int(struct node *x, int64_t *v)
 {
 	uint64_t u;
@@ -1319,6 +1403,11 @@ static struct cval *fold(struct lower *L, struct node *x, struct type *t)
 		if (t->kind == TY_FLOAT && t->bits == 32 && fpu32(L)) {  /* its bits */
 			struct cval *v = cv(L, CV_INT, t);
 			v->u.i = decimal_f32(x);
+			return v;
+		}
+		if (t->kind == TY_FLOAT && t->bits == 64 && fpu64(L)) {
+			struct cval *v = cv(L, CV_INT, t);
+			v->u.i = decimal_f64(x);
 			return v;
 		}
 		break;
@@ -1890,8 +1979,8 @@ static struct val coerce(struct lower *L, struct val v, struct type *to, span sp
 			return v;
 		}
 		if (to->kind == TY_FLOAT && v.ty && (v.ty == to || v.ty->kind == TY_INTLIT)) {
-			if (v.ty != to)  /* 2 as an f32 */
-				v.imm = f32_bits((float)v.imm);
+			if (v.ty != to)  /* 2 as an f32 or f64 */
+				v.imm = to->bits == 64 ? f64_bits((double)v.imm) : f32_bits((float)v.imm);
 			v.ty = to;
 			v.loose = 0;
 			return v;
@@ -2212,7 +2301,7 @@ static void link_put(struct lower *L, uint32_t field, struct type *w, struct val
 	trap(L, IRT_OVERFLOW, sp);
 	set_cur(L, yes);
 	if (w->bits < TARGET_USIZE_BITS) {
-		struct type *si = ity(L, TARGET_USIZE_BITS == 16 ? "i16" : "i32");
+		struct type *si = ity(L, TARGET_USIZE_BITS == 16 ? "i16" : TARGET_USIZE_BITS == 32 ? "i32" : "i64");
 		struct ir_opnd o = opnd(vreg(op1(L, IR_CAST, si, dd, sp), si));
 		struct val f = vreg(intrinsic(L, IRI_FITS, w->bits == 8 ? "i8" : "i16", t_bool, &o, 1,
 					      IR_NONE, sp), t_bool);
@@ -2637,6 +2726,14 @@ static uint32_t ds_align(uint32_t v, uint32_t a)
 	return a > 1 ? (v + a - 1) / a * a : v;
 }
 
+/* A stack's top: a u16 offset into the region on a part, a usize one on a
+ * host, whose region is larger than 64 KB with its guard pages (docs/host.md
+ * §13.1). */
+static struct type *ds_tty(struct lower *L)
+{
+	return TARGET_PTR_SIZE == 8 ? t_usize : ity(L, "u16");
+}
+
 /* The region, made on first use: a [u8; N] in .bss holding every stack. */
 static struct ir_static *ds_region(struct lower *L, span sp)
 {
@@ -2668,7 +2765,7 @@ static struct ir_static *ds_top(struct lower *L, int k, span sp)
 		unsupported(L, sp, "a push onto a caller's growing array in a function lowered "
 			    "without a call (its instances are per data stack, docs/stacks.md §7)");
 	if (!ir->ds_top[k]) {
-		struct type *u16 = ity(L, "u16");
+		struct type *u16 = ds_tty(L);
 		struct ir_static *s = ir_static_new(ir, aprintf(L, "ds.top%d", k), u16, IRS_RAM);
 		s->var = 1;
 		if (ir->ds_base[k]) {
@@ -2729,7 +2826,7 @@ static void ds_reset(struct lower *L, uint32_t from, span sp)
 		for (uint32_t i = from; i < L->ndsm; i++)
 			if (L->dsm[i].stack == k) {
 				uint32_t t = global(L, ds_top(L, k, sp), sp);
-				store(L, t, vreg(L->dsm[i].mark, ity(L, "u16")), sp);
+				store(L, t, vreg(L->dsm[i].mark, ds_tty(L)), sp);
 				break;
 			}
 }
@@ -2739,10 +2836,10 @@ static void ds_reset(struct lower *L, uint32_t from, span sp)
  * hook sees it below the top), length 0. Returns the header's address. */
 static uint32_t ds_alloc(struct lower *L, int k, struct type *view, span sp)
 {
-	struct type *u16 = ity(L, "u16"), *et = view->a;
+	struct type *u16 = ds_tty(L), *et = view->a;
 	const struct ds_info *ds = L->p->stacks;
 	type_layout(et);
-	uint32_t hdr = ds_align(2, et->align), a = ds ? ds->align : 1;
+	uint32_t hdr = ds_align(cap_len_size(view->len), et->align), a = ds ? ds->align : 1;
 	uint32_t top = global(L, ds_top(L, k, sp), sp);
 	uint32_t mark = load(L, top, sp);
 	struct val m = vreg(mark, u16);
@@ -2779,7 +2876,7 @@ static uint32_t ds_alloc(struct lower *L, int k, struct type *view, span sp)
 static void ds_push(struct lower *L, uint32_t h, int k, uint32_t max, struct node *arg,
 		    struct decl *root, span sp)
 {
-	struct type *u16 = ity(L, "u16"), *et = rty(L, h)->a->a;
+	struct type *u16 = ds_tty(L), *et = rty(L, h)->a->a;
 	type_layout(et);
 	uint32_t sz = ds_align(et->size, et->align);
 	int scalar = ir_is_scalar(norm(et));
@@ -2789,6 +2886,11 @@ static void ds_push(struct lower *L, uint32_t h, int k, uint32_t max, struct nod
 	struct val n = len_of(L, h, sp);
 	if (max) {
 		struct val mx = vimm(max, t_usize);
+		check(L, IR_CHECK_LT, IRT_STACK, NULL, n, &mx, sp);
+	} else if (TARGET_PTR_SIZE == 8 && sz == 0) {
+		/* a host's length is a u32 (docs/host.md §13.1): the top's check
+		 * bounds it, but for elements of no bytes, which never move it */
+		struct val mx = vimm(0xFFFFFFFFu, t_usize);
 		check(L, IR_CHECK_LT, IRT_STACK, NULL, n, &mx, sp);
 	}
 	uint32_t a = elem_addr(L, h, n, sp);
@@ -2840,7 +2942,7 @@ static void ds_init(struct lower *L, uint32_t h, int k, uint32_t max, struct nod
 		struct ir_static *str = string_static(L, init, &len);
 		if (!len)
 			return;
-		struct type *u16 = ity(L, "u16"), *bt = t_array(t_u8, ARR_FIXED, len, NULL);
+		struct type *u16 = ds_tty(L), *bt = t_array(t_u8, ARR_FIXED, len, NULL);
 		uint32_t a = elem_addr(L, h, vimm(0, t_usize), sp);
 		struct val ai = vreg(op1(L, IR_CAST, t_usize, vreg(a, NULL), sp), t_usize);
 		uint32_t r = global(L, ds_region(L, sp), sp);
@@ -2970,7 +3072,7 @@ static void seq_write(struct lower *L, uint32_t e, struct type *ev, uint32_t k, 
 static void seq_push_k(struct lower *L, uint32_t h, struct type *ev, int stack, uint32_t max,
 		       uint32_t k, struct node *arg, uint32_t src, uint32_t res, span sp)
 {
-	struct type *u16 = ity(L, "u16");
+	struct type *u16 = ds_tty(L);
 	uint32_t sz = type_variant_size(ev, k);
 	struct val n = len_of(L, h, sp);
 	if (stack < 0) {
@@ -3363,9 +3465,18 @@ static struct val binary(struct lower *L, struct node *x, struct dest *d)
 			b.loose = 0;
 	}
 	if (cmp && a.kind == V_IMM && b.kind == V_IMM && t->kind == TY_FLOAT) {
-		float fa = f32_of(a.imm), fb = f32_of(b.imm);  /* IEEE: NaN is unordered */
-		int r = op == TOK_EQ_EQ ? fa == fb : op == TOK_BANG_EQ ? fa != fb : op == TOK_LT ? fa < fb
-			: op == TOK_LT_EQ ? fa <= fb : op == TOK_GT ? fa > fb : fa >= fb;
+		int r;
+		if (t->bits == 64) {
+			double fa = f64_of(a.imm), fb = f64_of(b.imm);
+			r = op == TOK_EQ_EQ ? fa == fb : op == TOK_BANG_EQ ? fa != fb
+				: op == TOK_LT ? fa < fb : op == TOK_LT_EQ ? fa <= fb
+				: op == TOK_GT ? fa > fb : fa >= fb;
+		} else {
+			float fa = f32_of(a.imm), fb = f32_of(b.imm);  /* IEEE: NaN is unordered */
+			r = op == TOK_EQ_EQ ? fa == fb : op == TOK_BANG_EQ ? fa != fb
+				: op == TOK_LT ? fa < fb : op == TOK_LT_EQ ? fa <= fb
+				: op == TOK_GT ? fa > fb : fa >= fb;
+		}
 		return deliver(L, vimm(r, t_bool), d, sp);
 	}
 	if (cmp && a.kind == V_IMM && b.kind == V_IMM)
@@ -3409,8 +3520,10 @@ static struct val unary(struct lower *L, struct node *x, struct dest *d)
 				return deliver(L, vimm(-a.imm, t), d, sp);
 			t = t_usize;
 		}
-		if (t->kind == TY_FLOAT && a.kind == V_IMM)  /* -1.5: the sign bit */
-			return deliver(L, vimm(a.imm ^ INT64_C(0x80000000), t), d, sp);
+		if (t->kind == TY_FLOAT && a.kind == V_IMM) {  /* -1.5: the sign bit */
+			uint64_t sb = t->bits == 64 ? UINT64_C(0x8000000000000000) : UINT64_C(0x80000000);
+			return deliver(L, vimm((int64_t)((uint64_t)a.imm ^ sb), t), d, sp);
+		}
 		if (t->kind == TY_INT && (t->flags & INT_SIGNED))
 			check(L, IR_CHECK_NEG, IRT_OVERFLOW, t, a, NULL, sp);
 		return deliver(L, vreg(op1(L, IR_NEG, t, a, sp), t), d, sp);
@@ -3520,20 +3633,36 @@ static struct val cast(struct lower *L, struct node *x, struct dest *d)
 		return deliver(L, vreg(op1(L, IR_CAST, to, vreg(tg, rty(L, tg)), sp), to), d, sp);
 	}
 	if (to->kind == TY_FLOAT || from->kind == TY_FLOAT) {
-		/* f32 to and from an integer of at most 32 bits (§2.6) */
+		/* f32 to and from an integer of at most 32 bits (§2.6), or f32/f64
+		 * to and from up to 64-bit integers and each other on an fpu64 target. */
+		struct type *ft = to->kind == TY_FLOAT ? to : from;
 		struct type *it = to->kind == TY_FLOAT ? from : to;
-		need_type(L, to->kind == TY_FLOAT ? to : from, sp);
-		if (it->kind == TY_INT && (it->bits > 32 || (it->flags & (INT_FIXED | INT_ENDIAN |
-									  INT_VAR))))
-			unsupported(L, sp, "converting between f32 and %s", tys(it));
+		if (to->kind == TY_FLOAT)
+			need_type(L, to, sp);
+		if (from->kind == TY_FLOAT)
+			need_type(L, from, sp);
+		unsigned max_bits = fpu64(L) ? 64 : 32;
+		if (it->kind == TY_INT && (it->bits > max_bits || (it->flags & (INT_FIXED | INT_ENDIAN |
+										INT_VAR))))
+			unsupported(L, sp, "converting between %s and %s", tys(ft), tys(it));
 		struct val f = rv(L, x->a, from->kind == TY_INTLIT ? NULL : from);
 		if (f.kind == V_IMM && from == to)
 			return deliver(L, f, d, sp);
-		if (f.kind == V_IMM && to->kind == TY_FLOAT)
-			return deliver(L, vimm(f32_bits(from->kind == TY_FLOAT ? f32_of(f.imm)
-							: (float)f.imm), to), d, sp);
-		if (f.kind == V_IMM)
-			return deliver(L, vimm(f32_to_int(f.imm, to), to), d, sp);
+		if (f.kind == V_IMM && to->kind == TY_FLOAT) {
+			double dv;
+			if (from->kind == TY_FLOAT)
+				dv = from->bits == 64 ? f64_of(f.imm) : (double)f32_of(f.imm);
+			else if (from->kind == TY_INT && !(from->flags & INT_SIGNED))
+				dv = (double)(uint64_t)f.imm;
+			else
+				dv = (double)f.imm;
+			int64_t bits = to->bits == 64 ? f64_bits(dv) : f32_bits((float)dv);
+			return deliver(L, vimm(bits, to), d, sp);
+		}
+		if (f.kind == V_IMM) {
+			int64_t iv = from->bits == 64 ? f64_to_int(f.imm, to) : f32_to_int(f.imm, to);
+			return deliver(L, vimm(iv, to), d, sp);
+		}
 		if (rty(L, f.reg) == to)
 			return deliver(L, f, d, sp);
 		return deliver(L, vreg(op1(L, IR_CAST, to, f, sp), to), d, sp);
@@ -3960,6 +4089,233 @@ static struct val core_start_call(struct lower *L, struct node *arg, span sp)
 /* A call of a standard-library built-in, `#[intrinsic] fn NAME(...)`
  * without a body (docs/exec.md §2): the IR intrinsic of that name, with
  * the arguments as scalar operands. An async one gives a future. */
+/* ---- the host boundary (docs/host.md §9, docs/ir.md §4) ------------------ */
+
+/* A struct of exactly one integer or bool field (hal.host's Fd, Errno,
+ * Prot, MapFlags): that field's type, else NULL. Such a struct crosses
+ * the boundary as its field. */
+static struct type *handle_field_n(struct type *t, const char **name)
+{
+	struct node *s = struct_node(t);
+	if (!t || t->kind != TY_STRUCT || !s)
+		return NULL;
+	struct node *f = NULL;
+	for (uint32_t i = 0; i < s->n; i++) {
+		if (s->list[i]->kind != N_FIELD)
+			continue;
+		if (f)
+			return NULL;
+		f = s->list[i];
+	}
+	struct type *ft = f ? norm(field_type(t, f)) : NULL;
+	if (name && f)
+		*name = f->name;
+	return ft && (ft->kind == TY_INT || ft->kind == TY_BOOL) ? ft : NULL;
+}
+
+static struct type *handle_field(struct type *t)
+{
+	return handle_field_n(t, NULL);
+}
+
+/* v as the i64 word the boundary carries: an integer or bool extended by
+ * its own signedness, a reference as its address. */
+static struct val host_word(struct lower *L, struct val v, span sp)
+{
+	struct type *i64 = ity(L, "i64");
+	if (v.kind == V_IMM)
+		return vimm(v.imm, i64);
+	struct type *t = rty(L, v.reg);
+	if (is_ref(t)) {
+		v = vreg(op1(L, IR_CAST, t_usize, v, sp), t_usize);
+		t = t_usize;
+	}
+	return t == i64 ? v : vreg(op1(L, IR_CAST, i64, v, sp), i64);
+}
+
+/* The field of a handle (a one-field struct) at address a, as a word. */
+static struct val handle_word(struct lower *L, uint32_t a, struct type *hf, span sp)
+{
+	const char *fname = NULL;
+	struct type *rt = rty(L, a);
+	handle_field_n(is_ref(rt) ? rt->a : NULL, &fname);
+	return host_word(L, vreg(load(L, field_addr(L, a, 0, fname, hf, sp), sp), hf), sp);
+}
+
+/* Stores the word w into the value of type t at address a: an integer
+ * cast to t, a handle's field. */
+static void host_put(struct lower *L, uint32_t a, struct type *t, struct val w, span sp)
+{
+	const char *fname = NULL;
+	struct type *hf = handle_field_n(t, &fname);
+	if (hf)
+		a = field_addr(L, a, 0, fname, hf, sp);
+	struct type *to = hf ? hf : norm(t);
+	store(L, a, vreg(op1(L, IR_CAST, to, w, sp), to), sp);
+}
+
+static int host_scalar(const struct type *t)
+{
+	return t && (t->kind == TY_INT || t->kind == TY_BOOL) && !(t->flags & (INT_VAR | INT_FIXED | INT_ENDIAN));
+}
+
+#define HOST_MAX_WORDS 8   /* register arguments of the AAPCS64 and SysV calls */
+
+/* A call of a host manifest's `#[intrinsic] fn sys_NAME` (docs/host.md §9):
+ * the arguments flattened into i64 words, the raw call (`intrinsic
+ * syscall.NAME(nr, …)` on a Syscall host, the number from SYSCALLS;
+ * `intrinsic import.SYMBOL(…)` on an Import host, the symbol from
+ * IMPORTS), and its i64 result made into the declared type: a
+ * Result<T, Errno> from the kernel's -errno (Linux) or from -1 and errno
+ * (libSystem's __error()). */
+static struct val host_call(struct lower *L, struct node *x, struct decl *fd, struct node **slot,
+			    struct dest *d, int mode)
+{
+	const struct host_manifest *hm = L->p->host_mf;
+	struct type *ft = fd->ty, *i64 = ity(L, "i64");
+	span sp = x->sp;
+	const char *bname = fd->name + 4;
+	const struct host_syscall *sc = NULL;
+	const struct host_import *im = NULL;
+	if (mode != M_CALL)
+		unsupported(L, sp, "spawning a call of the host boundary");
+	if (hm->boundary == HOST_BOUNDARY_SYSCALL) {
+		sc = host_syscall(hm, bname);
+		if (!sc) {
+			error_at(sp, "'%s' is a system call of host %s, but its manifest's SYSCALLS has no "
+				 "entry '%s'", fd->name, hm->name, bname);
+			stop(L);
+		}
+	} else {
+		im = host_import(hm, bname);
+		if (!im) {
+			error_at(sp, "'%s' is an import of host %s, but its manifest's IMPORTS has no "
+				 "entry '%s'", fd->name, hm->name, bname);
+			stop(L);
+		}
+	}
+	struct ir_opnd w[HOST_MAX_WORDS + 1];
+	uint32_t n = sc ? 1 : 0, lim = sc ? 6 : HOST_MAX_WORDS;
+	for (uint32_t j = 0; j < ft->n; j++) {
+		struct type *pt = norm(ft->list[j]), *hf;
+		struct val a[2];
+		uint32_t k = 0;
+		if (!slot[j])
+			unsupported(L, sp, "a call with a missing argument");
+		if ((hf = handle_field(pt))) {   /* a handle by value: its field */
+			struct val v = rv(L, slot[j], pt);
+			a[k++] = handle_word(L, v.reg, hf, sp);
+		} else if (host_scalar(pt)) {
+			a[k++] = host_word(L, rv(L, slot[j], pt), sp);
+		} else if (is_ref(pt) && (hf = handle_field(pt->a))) {   /* &Fd: the field */
+			a[k++] = handle_word(L, rv(L, slot[j], pt).reg, hf, sp);
+		} else if (is_ref(pt) && pt->a->kind == TY_ARRAY && pt->a->sub == ARR_FROZEN) {
+			/* a slice: its address and its length */
+			struct val s = rv(L, slot[j], pt);
+			a[k++] = host_word(L, vreg(elem_addr(L, s.reg, vimm(0, t_usize), sp), NULL), sp);
+			a[k++] = host_word(L, len_of(L, s.reg, sp), sp);
+		} else if (is_ref(pt) && (host_scalar(pt->a) || pt->a->kind == TY_ARRAY ||
+					   pt->a->kind == TY_STRUCT)) {
+			a[k++] = host_word(L, rv(L, slot[j], pt), sp);   /* an address */
+		} else {
+			error_at(sp, "'%s' takes a %s, which does not cross the host boundary (an integer, a "
+				 "slice, a one-field struct or a reference does; a Str has no NUL terminator: "
+				 "docs/host.md §9)", fd->name, tys(pt));
+			stop(L);
+		}
+		for (uint32_t i = 0; i < k; i++) {
+			if (n >= lim + (sc ? 1 : 0)) {
+				error_at(sp, "'%s' passes more than %u words at the host boundary", fd->name, lim);
+				stop(L);
+			}
+			w[n++] = opnd(a[i]);
+		}
+	}
+	uint32_t words = n - (sc ? 1 : 0), want = sc ? sc->args : im->args;
+	if (words != want) {
+		error_at(sp, "'%s' passes %u word%s at the host boundary, but the manifest's %s entry "
+			 "'%s' takes %u", fd->name, words, words == 1 ? "" : "s", sc ? "SYSCALLS" : "IMPORTS",
+			 bname, want);
+		stop(L);
+	}
+	const char *cname = NULL;
+	if (sc) {
+		w[0] = opnd(vimm(sc->nr, i64));
+	} else {   /* the C name: the Mach-O symbol without its leading underscore */
+		cname = im->symbol && im->symbol[0] == '_' ? im->symbol + 1 : im->symbol;
+		if (!cname || !*cname)
+			cname = im->name;
+	}
+	struct type *rt = norm(ft->a);
+	int none = !rt || rt->kind == TY_UNIT || rt->kind == TY_NEVER;
+	uint32_t r = intrinsic(L, sc ? IRI_SYSCALL : IRI_IMPORT, sc ? sc->name : cname, i64, w, n,
+			       IR_NONE, sp);
+	struct val raw = vreg(r, i64);
+	if (none)
+		return vnone();
+	if (host_scalar(rt))
+		return deliver(L, vreg(op1(L, IR_CAST, rt, raw, sp), rt), d, sp);
+	if (handle_field(rt)) {
+		struct dest dd = need_dest(L, rt, d, sp);
+		host_put(L, dd.reg, rt, raw, sp);
+		return dest_val(&dd);
+	}
+	struct type *ok = rt->kind == TY_RESULT ? norm(rt->a) : NULL;
+	struct type *ef = rt->kind == TY_RESULT ? handle_field(rt->b) : NULL;
+	if (!ok || !ef || !(ok->kind == TY_UNIT || host_scalar(ok) || handle_field(ok))) {
+		error_at(sp, "'%s' gives a %s, which the host boundary does not make (an integer, a "
+			 "one-field struct, or a Result of one of them or () with Errno does: docs/host.md §9)",
+			 fd->name, tys(rt));
+		stop(L);
+	}
+	/* Result<T, Errno>: which words are errors, and the errno. */
+	struct dest dd = need_dest(L, rt, d, sp);
+	struct val iserr, okw = raw;
+	if (sc) {   /* the kernel's -4095..-1 */
+		struct type *u64 = ity(L, "u64");
+		struct val u = vreg(op1(L, IR_CAST, u64, raw, sp), u64);
+		iserr = vreg(op2(L, IR_GE, t_bool, u, vimm(-4095, u64), sp), t_bool);
+	} else if (host_scalar(ok) && ok->bits == 64) {   /* ssize_t, off_t, a pointer: -1 */
+		iserr = vreg(op2(L, IR_EQ, t_bool, raw, vimm(-1, i64), sp), t_bool);
+	} else {   /* an int: -1 in its low 32 bits */
+		struct type *i32 = ity(L, "i32");
+		struct val lo = vreg(op1(L, IR_CAST, i32, raw, sp), i32);
+		iserr = vreg(op2(L, IR_EQ, t_bool, lo, vimm(-1, i32), sp), t_bool);
+		okw = vreg(op1(L, IR_CAST, i64, lo, sp), i64);
+	}
+	uint32_t eb = new_block(L), ob = new_block(L), join = new_block(L);
+	cbr(L, iserr, eb, ob, sp);
+	set_cur(L, eb);
+	set_tag(L, dd.reg, 1, sp);
+	struct val code;
+	if (sc) {
+		code = vreg(op1(L, IR_NEG, i64, raw, sp), i64);
+	} else {   /* libSystem: *__error() */
+		const struct host_import *ei = host_import(hm, "__error");
+		if (!ei) {
+			error_at(sp, "'%s' gives a Result<_, Errno>, but host %s's manifest has no IMPORTS "
+				 "entry '__error' to read errno with", fd->name, hm->name);
+			stop(L);
+		}
+		const char *en = ei->symbol && ei->symbol[0] == '_' ? ei->symbol + 1 : ei->name;
+		uint32_t p = intrinsic(L, IRI_IMPORT, en, i64, NULL, 0, IR_NONE, sp);
+		struct type *i32 = ity(L, "i32");
+		struct val pa = vreg(op1(L, IR_CAST, t_usize, vreg(p, i64), sp), t_usize);
+		struct type *rt32 = ref_to(L, i32, IRS_RAM, 0);
+		uint32_t at = op1(L, IR_CAST, rt32, pa, sp);
+		code = host_word(L, vreg(load(L, at, sp), i32), sp);
+	}
+	host_put(L, payload_addr(L, dd.reg, 1, 0, sp), rt->b, code, sp);
+	br(L, join, sp);
+	set_cur(L, ob);
+	set_tag(L, dd.reg, 0, sp);
+	if (ok->kind != TY_UNIT)
+		host_put(L, payload_addr(L, dd.reg, 0, 0, sp), ok, okw, sp);
+	br(L, join, sp);
+	set_cur(L, join);
+	return dest_val(&dd);
+}
+
 static struct val intrinsic_call(struct lower *L, struct node *x, struct decl *fd,
 				 struct node **slot, struct dest *d, int mode)
 {
@@ -4006,6 +4362,42 @@ static struct val intrinsic_call(struct lower *L, struct node *x, struct decl *f
 	if (!strcmp(fd->name, "start") && ft->n == 1 && slot[0] && mode == M_CALL && fd->mod &&
 	    !strcmp(fd->mod->name, "hal.device"))   /* core.NAME.start() (docs/cores.md §11) */
 		return core_start_call(L, slot[0], sp);
+	/* a host manifest's system call or import (docs/host.md §9) */
+	if (L->p->host_mf && fd->mod && !strncmp(fd->mod->name, "hal.hosts.", 10) &&
+	    !strncmp(fd->name, "sys_", 4))
+		return host_call(L, x, fd, slot, d, mode);
+	/* hal.host's views of the process's own memory (docs/host.md §9.1):
+	 * mem_u8(a) and mem_word(a), a load at an address the OS gave (argv,
+	 * envp), as the errno of an import is read: a cast and a load. */
+	if (L->p->host_mf && fd->mod && !strcmp(fd->mod->name, "hal.host") && ft->n == 1 && slot[0] &&
+	    mode == M_CALL && (!strcmp(fd->name, "mem_u8") || !strcmp(fd->name, "mem_word"))) {
+		struct type *t = fd->name[4] == 'u' ? ity(L, "u8") : t_usize;
+		struct val a = rv(L, slot[0], t_usize);
+		uint32_t at = op1(L, IR_CAST, ref_to(L, t, IRS_RAM, 0), a, sp);
+		return deliver(L, vreg(load(L, at, sp), t), d, sp);
+	}
+	/* hal.host's addr(b): the address of a slice's first byte, a usize */
+	if (L->p->host_mf && fd->mod && !strcmp(fd->mod->name, "hal.host") && ft->n == 1 && slot[0] &&
+	    mode == M_CALL && !strcmp(fd->name, "addr")) {
+		struct val b = rv(L, slot[0], ft->list[0]);
+		struct val a = vreg(elem_addr(L, b.reg, vimm(0, t_usize), sp), NULL);
+		uint32_t r = op1(L, IR_CAST, t_usize, a, sp);
+		return deliver(L, vreg(r, t_usize), d, sp);
+	}
+	/* hal.host's addr_of(r): the address a reference holds, a usize */
+	if (L->p->host_mf && fd->mod && !strcmp(fd->mod->name, "hal.host") && ft->n == 1 && slot[0] &&
+	    mode == M_CALL && !strcmp(fd->name, "addr_of")) {
+		struct val r = rv(L, slot[0], nty(L, slot[0]));
+		return deliver(L, vreg(op1(L, IR_CAST, t_usize, r, sp), t_usize), d, sp);
+	}
+	/* hal.host's exit(status): the process ends (docs/host.md §9.1) */
+	if (!strcmp(fd->name, "exit") && ft->n == 1 && slot[0] && mode == M_CALL && fd->mod &&
+	    !strcmp(fd->mod->name, "hal.host")) {
+		struct ir_opnd a[1] = {opnd(rv(L, slot[0], ity(L, "i32")))};
+		intrinsic(L, IRI_EXIT, NULL, NULL, a, 1, IR_NONE, sp);
+		trap(L, IRT_UNREACHABLE, sp);
+		return vnone();
+	}
 	for (size_t k = 0; k < sizeof known / sizeof *known; k++)
 		if (!strcmp(ir_intrinsic_name(known[k]), fd->name))
 			id = known[k];
@@ -5352,9 +5744,10 @@ static struct val ex1(struct lower *L, struct node *x, struct dest *d)
 		struct type *t = norm(nty(L, x));
 		if (t->kind == TY_INT && (t->flags & INT_FIXED))  /* 21.5 as a q<8,8> */
 			return deliver(L, vimm(decimal_raw(x, t), t), d, x->sp);
-		if (t->kind == TY_FLOAT) {  /* 1.5 as an f32: its bits */
+		if (t->kind == TY_FLOAT) {  /* 1.5 as an f32 or f64: its bits */
 			need_type(L, t, x->sp);
-			return deliver(L, vimm(decimal_f32(x), t), d, x->sp);
+			return deliver(L, vimm(t->bits == 64 ? decimal_f64(x) : decimal_f32(x), t),
+				       d, x->sp);
 		}
 		unsupported(L, x->sp, "a decimal number other than with a unit method or as fixed "
 			    "point");
@@ -6513,6 +6906,85 @@ static int compound_op(int op)
 	}
 }
 
+/* --check-roots (docs/host.md §13.3): the extent of root r at this point,
+ * as two usize registers, [lo, hi); 0 when the function cannot say. An
+ * interior root that is a capped or growing array is its elements below
+ * the length, a whole growing array its header and those elements; any
+ * other root its whole object. */
+static int root_extent(struct lower *L, const struct root_ref *r, struct ir_opnd *lo,
+		       struct ir_opnd *hi, span sp)
+{
+	uint32_t base;
+	struct type *t;
+	int grows = 0;
+	if (r->kind == RSR_STATIC) {
+		if (r->decl->kind != DK_STATIC)
+			return 0;
+		struct ir_static *s = static_of(L, r->decl);
+		if (s->space != IRS_RAM)
+			return 0;
+		base = global(L, s, sp);
+		t = s->ty;
+	} else {
+		struct binding *b = lookup(L, r->decl);
+		if (!b || b->kind != B_MEM || !b->ty)
+			return 0;
+		base = b->reg;
+		t = b->ty;
+		grows = growing(r->decl->ty);
+	}
+	struct type *rt = rty(L, base);
+	if (!rt || rt->kind != TY_REF || !rt->a)
+		return 0;
+	t = rt->a;
+	if (type_layout(t) != 0 || !t->size)
+		return 0;
+	uint32_t a, e;
+	if ((r->interior || grows) && t->kind == TY_ARRAY && t->sub == ARR_CAP) {
+		/* its elements below the length (a growing array's header too,
+		 * when the reference is to the whole array: it never moves) */
+		a = r->interior ? elem_addr(L, base, vimm(0, t_usize), sp) : base;
+		e = elem_addr(L, base, len_of(L, base, sp), sp);
+	} else {
+		a = base;
+		e = IR_NONE;
+	}
+	uint32_t ai = op1(L, IR_CAST, t_usize, vreg(a, NULL), sp);
+	uint32_t ei = e != IR_NONE ? op1(L, IR_CAST, t_usize, vreg(e, NULL), sp)
+		: op2(L, IR_ADD, t_usize, vreg(ai, t_usize), vimm(t->size, t_usize), sp);
+	*lo = OR(ai);
+	*hi = OR(ei);
+	return 1;
+}
+
+/* --check-roots (docs/host.md §13.3): before the store of assignment x,
+ * of a t at address a, the check of a against the current extents of the
+ * roots root inference found for x's place: intrinsic root_check(a, size,
+ * lo, hi, …) "roots". With a root whose extent this function does not
+ * know, no bounds: the backend's check of what is live remains. */
+static void root_check(struct lower *L, struct node *x, uint32_t a, struct type *t, span sp)
+{
+	if (!L->p->check_roots || !L->p->host_mf || ended(L))
+		return;
+	const struct root_site *rs = roots_site(L->p, x);
+	if (!rs || !t || type_layout(t) != 0)
+		return;
+	struct ir_opnd o[2 + 2 * ROOTS_SITE_MAX];
+	uint32_t n = 2;
+	o[0] = OR(op1(L, IR_CAST, t_usize, vreg(a, NULL), sp));
+	o[1] = OI(t->size ? t->size : 1);
+	for (uint32_t k = 0; !rs->other && k < rs->n; k++) {
+		if (!root_extent(L, &rs->r[k], &o[n], &o[n + 1], sp)) {
+			n = 2;
+			break;
+		}
+		n += 2;
+	}
+	if (rs->other)
+		n = 2;
+	intrinsic(L, IRI_ROOT_CHECK, rs->names, NULL, o, n, IR_NONE, sp);
+}
+
 static void assign(struct lower *L, struct node *x)
 {
 	/* `_ = v`: v for what it does, its value dropped (docs/async.md §10.1). */
@@ -6541,9 +7013,12 @@ static void assign(struct lower *L, struct node *x)
 		if (is_ref(P.ty) && P.kind != PL_IO) {  /* through the reference */
 			struct type *tg;
 			uint32_t a = addr_of(L, pl_read(L, &P, sp), &tg, sp);
+			root_check(L, x, a, tg, sp);
 			store(L, a, r, sp);
 			return;
 		}
+		if (P.kind == PL_MEM)
+			root_check(L, x, P.reg, norm(P.ty), sp);
 		pl_write(L, &P, r, sp);
 		return;
 	}
@@ -6551,6 +7026,7 @@ static void assign(struct lower *L, struct node *x)
 	if (is_ref(ta) && tb->kind != TY_REF && tb->kind != TY_NEVER) {
 		struct type *tg;
 		uint32_t a = addr_of(L, pl_read(L, &P, sp), &tg, sp);
+		root_check(L, x, a, tg, sp);
 		into(L, x->b, a, tg);
 		return;
 	}
@@ -6559,9 +7035,11 @@ static void assign(struct lower *L, struct node *x)
 		if (rd && mentions(x->b, rd)) {  /* the value reads what it overwrites */
 			uint32_t t = temp(L, P.ty, NULL, sp);
 			into(L, x->b, t, P.ty);
+			root_check(L, x, P.reg, P.ty, sp);
 			mcopy(L, P.reg, t, P.ty, sp);
 			return;
 		}
+		root_check(L, x, P.reg, P.ty, sp);
 		into(L, x->b, P.reg, P.ty);
 		return;
 	}
@@ -6571,6 +7049,8 @@ static void assign(struct lower *L, struct node *x)
 		return;
 	}
 	struct val v = rv(L, x->b, norm(P.ty ? P.ty : ta));
+	if (P.kind == PL_MEM)
+		root_check(L, x, P.reg, norm(P.ty ? P.ty : ta), sp);
 	pl_write(L, &P, v, sp);
 }
 

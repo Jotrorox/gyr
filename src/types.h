@@ -179,6 +179,8 @@ void types_reset(void);
 /* Computes size, align and varsize of t; 0 or -1 for a type with no
  * size (a recursive struct by value). */
 int type_layout(struct type *t);
+/* The bytes of [T; ..n]'s length: 1 up to 255, 2 up to 65535, else 4. */
+uint32_t cap_len_size(uint32_t n);
 
 /* Field types and byte offsets of a struct (declaration order) or tuple,
  * per its layout rule. Call after type_layout(t) == 0. Returns the number

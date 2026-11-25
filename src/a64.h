@@ -1,0 +1,150 @@
+#ifndef MOTE_A64_H
+#define MOTE_A64_H
+
+/* The AArch64 native host backend (Phase 4, Task 79).
+ *
+ * Consumes Mote IR after the middle-end passes and emits native AArch64
+ * machine code packaged into either:
+ *   - Linux AArch64 ELF64 (static, dynamic, or shared library via elf64.h), or
+ *   - macOS Apple Silicon Mach-O 64 (PIE executable or dylib via macho.h,
+ *     automatically ad-hoc code signed via sign.h).
+ *
+ * Files:
+ *   src/a64_enc.h/.c  AArch64 fixed-width instruction encoder & disassembler
+ *   src/opt_speed.h/.c shared opt = "speed" IR passes (LICM, layout, schedule)
+ *   src/a64.h         the a64_image record and public backend API
+ *   src/a64_impl.h    internal codegen, ABI, symbol, and fixup structures
+ *   src/a64.c         driver, AAPCS64 / Darwin ABI, frame layout, helpers
+ *   src/a64_ra.c      backward liveness and linear-scan register allocator
+ *   src/a64_sel.c     IR instruction selection & --check-roots instrumentation
+ *   src/a64_rt.c      _start entry, data stacks, SIGSEGV guard, trap, helpers
+ *   src/a64_out.c     two-pass linker, ELF64/Mach-O emission, asm/size dump */
+
+#include "arena.h"
+#include "host.h"
+#include "ir.h"
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+enum host_build_flags {
+	HOST_OPT_SPEED       = 1u << 0,
+	HOST_OPT_DEBUG       = 1u << 1,
+	HOST_OPT_CHECK_ROOTS = 1u << 2,
+	HOST_OPT_LIB         = 1u << 3,
+	HOST_OPT_DYNAMIC     = 1u << 4,
+	HOST_OPT_TEST        = 1u << 5,
+	HOST_OPT_BENCH       = 1u << 6,
+	HOST_OPT_STATICS     = 1u << 7, /* mote run --statics (docs/host.md §10) */
+};
+
+enum host_section {
+	HOST_SECT_RODATA = 0,
+	HOST_SECT_DATA   = 1,
+	HOST_SECT_BSS    = 2,
+};
+
+struct host_func_rec {
+	const char *name;
+	uint64_t vaddr;
+	uint32_t size;
+	uint32_t stack_frame;
+	int is_export;
+	struct ir_func *ir_fn;
+};
+
+struct host_static_rec {
+	const char *name;
+	uint64_t vaddr;
+	uint32_t size;
+	uint8_t section; /* enum host_section */
+};
+
+struct host_line_rec {
+	uint64_t vaddr;
+	uint32_t file;
+	uint32_t line;
+	uint32_t col;
+};
+
+/* A call of the trap helper: the bl's address, the reason (enum ir_trap)
+ * and the IR's place. A test image's trap prints the bl's offset from
+ * .text, which mote test looks up here (docs/tools.md §2.8). */
+struct host_trap_rec {
+	uint64_t vaddr;
+	uint8_t reason;
+	span sp;
+};
+
+/* Common 64-bit host backend output record shared by native host targets. */
+struct a64_image {
+	arena a;
+	const struct host_manifest *host;
+
+	/* Complete packaged executable or shared library image (ELF64 / Mach-O). */
+	uint8_t *bytes;
+	size_t size;
+	uint64_t entry_vaddr;
+
+	/* Raw section contents and their final virtual addresses. */
+	uint8_t *text;
+	size_t text_size;
+	uint64_t text_vaddr;
+
+	uint8_t *rodata;
+	size_t rodata_size;
+	uint64_t rodata_vaddr;
+
+	uint8_t *data;
+	size_t data_size;
+	uint64_t data_vaddr;
+
+	size_t bss_size;
+	uint64_t bss_vaddr;
+
+	uint64_t got_vaddr;
+	uint32_t nimports;
+	const char **imports;
+
+	uint32_t nfuncs;
+	struct host_func_rec *funcs;
+
+	uint32_t nstatics;
+	struct host_static_rec *statics;
+
+	uint32_t nlines;
+	struct host_line_rec *lines;
+
+	uint32_t ntraps;
+	struct host_trap_rec *traps;
+
+	int is_dynamic;
+	int is_lib;
+	int check_roots;
+
+	/* docs/host.md §13: the data stacks' region _start maps (0: none), its
+	 * guard pages; --check-roots' main stack: its bound (0: unbounded), the
+	 * bytes below its top, its guard. */
+	uint64_t ds_region;
+	uint32_t ds_guards, ds_guard;
+	uint64_t stack_bound, stack_size, stack_guard;
+};
+
+/* Builds a complete AArch64 native host image for IR program `ir` targeting `hm`.
+ * ident: a Mach-O's signature identifier, the last part of the path its
+ * file will have (docs/host.md §11; NULL: "a.out"). Returns NULL if an
+ * error is reported via diag. Free with a64_image_free(). */
+struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *hm, unsigned flags,
+			    const char *ident);
+
+/* Releases all memory owned by an a64_image. */
+void a64_image_free(struct a64_image *img);
+
+/* Disassembles every function in img in arm64 objdump-style format. */
+void a64_print_asm(const struct a64_image *img, FILE *out);
+
+/* Prints a per-function, per-static, and per-section byte size summary. */
+void a64_print_size(const struct a64_image *img, FILE *out);
+
+#endif

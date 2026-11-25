@@ -1,13 +1,13 @@
 stop      until (asleep, wfi)
-time      375000 cycles (3.000 ms), 11999 executed, 227556 asleep (1.820 ms)
-core 1    3047 executed, 227543 asleep (1.820 ms), asleep
-stack     core 0: 32 bytes (lowest MSP 0x20041fd8)
+time      375000 cycles (3.000 ms), 11933 executed, 227622 asleep (1.820 ms)
+core 1    3047 executed, 227606 asleep (1.820 ms), asleep
+stack     core 0: 32 bytes (lowest MSP 0x20041fe0)
 stack     core 1: 32 bytes (lowest MSP 0x20040fe0)
 exception core 0: 2 taken, 0 tail-chained, nested 1 deep
 exception core 1: 3 taken, 0 tail-chained, nested 1 deep
 clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
 timer     1852 us counted, 0 alarms fired
-sio       core 1 launched at 144410 by the bootrom's handshake (vector table 0x10000100, sp 0x20041000, entry 0x100005dd)
+sio       core 1 launched at 144347 by the bootrom's handshake (vector table 0x10000100, sp 0x20041000, entry 0x10000591)
 sio       fifo: core 0 wrote 6 words, core 1 0
 expect    2 met
 --- exit 0

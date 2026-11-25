@@ -1,0 +1,5 @@
+data     280016 of 268435456 bytes (the host's data_stack), 1 stack: 1 proven (280016 bytes), 0 checked (0 bytes)
+proven   stack 0  at +14896 280016 bytes, the high-water mark
+  xs           main           [u32; >..]     elem 4   70000 (counted)       bigarray.mt:11:9
+guards   31280 bytes: a guard of 16384 bytes above each stack, the stack's end on a 16384-byte boundary (the host's pages, mapped PROT_NONE)
+--- exit 0

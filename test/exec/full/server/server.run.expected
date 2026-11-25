@@ -1,5 +1,5 @@
 stop      until (asleep, wfi)
-time      87500000 cycles (700.000 ms), 1213795 executed, 86123414 asleep (688.987 ms)
+time      87500000 cycles (700.000 ms), 1213883 executed, 86123326 asleep (688.986 ms)
 core 1    held
 stack     core 0: 72 bytes (lowest MSP 0x20041fb0)
 exception core 0: 141 taken, 0 tail-chained, nested 1 deep

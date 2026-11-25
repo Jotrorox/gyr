@@ -1,33 +1,33 @@
-flash 2836 of 4194304 bytes, ram 164 of 532472 bytes (+8 reserved), stack 152 bytes from 0x20081ff8
-core 0   flash 1724 bytes, ram 56 bytes, stack 152 bytes from 0x20081ff8
+flash 2828 of 4194304 bytes, ram 164 of 532472 bytes (+8 reserved), stack 152 bytes from 0x20081ff8
+core 0   flash 1716 bytes, ram 56 bytes, stack 152 bytes from 0x20081ff8
 core 1   flash 716 bytes, ram 0 bytes, stack 344 bytes from 0x20081000
 shared   flash 396 bytes (startup, runtime, vectors, functions both call), ram 108 bytes (statics both use)
    size  addr        function
    1136  0x1000010c  exec.full.run
-    336  0x100007c8  core.1
-    244  0x10000918  core1.sync.pop<[Rgb; 16], 2>.poll
+    336  0x100007c0  core.1
+    244  0x10000910  core1.sync.pop<[Rgb; 16], 2>.poll
     200  0x10000000  (vectors)
     144  0x1000057c  hal.devices.rp2350.clock_init
-    112  0x1000060c  hal.devices.rp2350.core_launch
-     96  0x1000069c  exec.event.remove
-     72  0x1000072c  hal.uart.irq.received
+    104  0x1000060c  hal.devices.rp2350.core_launch
+     96  0x10000694  exec.event.remove
+     72  0x10000724  hal.uart.irq.received
      48  0x100000dc  __reset
-     48  0x10000798  hal.uart.on
-     44  0x10000a20  __trap
-     36  0x10000774  hal.gpio.banks_on
-     32  0x1000067c  hal.devices.rp2350.system_reset
-     30  0x10000a6c  __memcpy
-     28  0x100006fc  exec.event.alarm
-     24  0x10000a54  __fill
+     48  0x10000790  hal.uart.on
+     44  0x10000a18  __trap
+     36  0x1000076c  hal.gpio.banks_on
+     32  0x10000674  hal.devices.rp2350.system_reset
+     30  0x10000a64  __memcpy
+     28  0x100006f4  exec.event.alarm
+     24  0x10000a4c  __fill
      20  0x100000c8  __image_def
-     20  0x10000718  hal.timer.tick.alarm
-     20  0x10000a0c  sync.lock
-      8  0x10000a8c  __core1
-      4  0x10000a50  __trap_overflow
-      4  0x10000a4c  __trap_shift
-      2  0x10000a8a  __bad_interrupt
+     20  0x10000710  hal.timer.tick.alarm
+     20  0x10000a04  sync.lock
+      8  0x10000a84  __core1
+      4  0x10000a48  __trap_overflow
+      4  0x10000a44  __trap_shift
+      2  0x10000a82  __bad_interrupt
    size  addr        static
-    128  0x10000a94  @ws2812.image (flash)
+    128  0x10000a8c  @ws2812.image (flash)
     108  0x20000000  @frames (ram .bss)
      12  0x20000080  @animate.slots (ram .bss)
      12  0x20000094  @exec.tq_when (ram .bss)

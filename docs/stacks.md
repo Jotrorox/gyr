@@ -106,7 +106,9 @@ on bytes; `&xs` is a reference to the growing array and coerces to `&[T]`.
   to a growing array inside one of them, type-check (roots tests use
   them) but are refused by the IR ("a growable array (a data stack) …
   is not supported").
-- **Element types** are any sized type: records are built in place in
+- **Element types** are any sized type (an unsized one, `[[u8]; >..]`, is
+  an error naming the array, `err_unsized.mt`; it once built and read
+  garbage): records are built in place in
   the slot a push reserves (`records.mt`). An element of a generic type
   is sized per instance, which the front end does not know (§4.3).
 
@@ -292,7 +294,8 @@ parameter has one instance per stack and max it is given (§7).
 ### 4.3 Bytes and high-water marks
 
 An array's part of its stack is its padding (`align − 1`: 0 on AVR, 3 on
-Cortex-M, §7), its 2-byte length (rounded up to the element's alignment)
+Cortex-M, §7), its 2-byte length (4 bytes on a host, docs/host.md §13.1;
+rounded up to the element's alignment)
 and its bound times the element's stride; unbounded when its bound is,
 or when its element type is generic (the front end does not size it).
 
@@ -312,8 +315,9 @@ past it.
 
 ## 5. The region
 
-`[memory] data = "N B"` or `"N KB"` (KB is 1024; at most 65535 bytes,
-the tops being u16 offsets) in mote.toml declares the region
+`[memory] data = "N B"`, `"N KB"` or `"N MB"` (KB is 1024, MB 1024 KB;
+at most 65535 bytes on a part, the tops being u16 offsets, an error at the
+value otherwise; at most 1024 MB on a host) in mote.toml declares the region
 (docs/manifest.md §13). Without it, a program that has growing arrays on
 a part with `CAPS.datastacks` gets a quarter of the part's RAM (512 B on
 the ATmega328P; the RP2040's quarter, cut to 65535), rounded down to the
@@ -339,6 +343,12 @@ at the first array when the region is the default):
     error: no room for data stack 2: the proven stacks take … of the region's … bytes and 1 checked stack share the rest
 
 A checked stack's share must hold one element of its largest array.
+
+On a host (docs/host.md §13.1) the region is `[memory] data`, else the
+manifest's `data_stack`, at most 1 GiB (`DS_HOST_REGION_MAX`) without its
+guards, and it always has the guards below, G the host's page size;
+`mote size --stacks` says "the host's data_stack" for the default and
+names the host's pages on its guards' line.
 
 **Guards** (`[security] mpu = "guard"`, docs/security.md §3): the region
 starts on the protection unit's granule, each stack's end is rounded up to
@@ -391,7 +401,12 @@ reaches the backends but one trap reason.
   u16`, the offset of the stack's first free byte from the region's
   start, initialised to the stack's base (in `.data` when not 0).
   `ir->ds_region`, `ds_top[]`, `ds_base[]`, `ds_share[]` tell the
-  backends.
+  backends. On a host the tops are `usize` offsets, the region is mapped
+  by the startup rather than placed in `.bss`, and the view is `[T; ..N]`
+  with N the most elements of T the region holds (at least 65 536), so its
+  length is four bytes (docs/host.md §13.1). A capped array's length is
+  one byte up to N = 255, two up to 65 535, else four (`cap_len_size`,
+  src/types.c), in every backend.
 - **A declaration** on stack k: the mark (`load` of the top), the
   header's offset (the mark, aligned up to 4 on Cortex-M), the top past
   the length, compared with the stack's limit on a checked stack, stored

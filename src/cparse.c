@@ -112,6 +112,22 @@ static const struct cabi abis[] = {
 	{"rv32", SZ(1, 2, 4, 4, 8, 4, 8, 16, 4), SZ(1, 2, 4, 4, 8, 4, 8, 16, 4), 4, 4, 0, 0, 0,
 	 CT_SHORT, CT_LONG, CT_LLONG, CT_UINT, CT_INT, CT_INT, CT_INT,
 	 "#define __riscv 1\n#define __riscv_xlen 32\n"},
+	/* Generic 64-bit LP64 model: long and pointers are 64 bits. */
+	{"lp64", SZ(1, 2, 4, 8, 8, 4, 8, 16, 8), SZ(1, 2, 4, 8, 8, 4, 8, 16, 8), 8, 8, 1, 0, 0,
+	 CT_SHORT, CT_INT, CT_LONG, CT_ULONG, CT_LONG, CT_LONG, CT_INT,
+	 "#define __LP64__ 1\n"},
+	/* AAPCS64 (Linux and Darwin AArch64): char unsigned, LP64. */
+	{"aarch64", SZ(1, 2, 4, 8, 8, 4, 8, 16, 8), SZ(1, 2, 4, 8, 8, 4, 8, 16, 8), 8, 8, 0, 0, 0,
+	 CT_SHORT, CT_INT, CT_LONG, CT_ULONG, CT_LONG, CT_LONG, CT_INT,
+	 "#define __aarch64__ 1\n#define __AARCH64EL__ 1\n#define __LP64__ 1\n"},
+	/* System V AMD64 ABI (Linux/BSD/macOS x86_64): char signed, LP64. */
+	{"sysv64", SZ(1, 2, 4, 8, 8, 4, 8, 16, 8), SZ(1, 2, 4, 8, 8, 4, 8, 16, 8), 8, 8, 1, 0, 0,
+	 CT_SHORT, CT_INT, CT_LONG, CT_ULONG, CT_LONG, CT_LONG, CT_INT,
+	 "#define __x86_64__ 1\n#define __LP64__ 1\n"},
+	/* Microsoft x64 LLP64 ABI: long is 32 bits, long long and pointers are 64 bits. */
+	{"win64", SZ(1, 2, 4, 4, 8, 4, 8, 8, 8), SZ(1, 2, 4, 4, 8, 4, 8, 8, 8), 8, 8, 1, 0, 0,
+	 CT_SHORT, CT_INT, CT_LLONG, CT_ULLONG, CT_LLONG, CT_LLONG, CT_USHORT,
+	 "#define _WIN64 1\n#define _M_X64 1\n"},
 };
 
 const struct cabi *cabi_find(const char *name)
@@ -135,6 +151,10 @@ const struct cabi *cabi_of_arch(const char *arch)
 		return cabi_find("arm");
 	if (!strncmp(arch, "Rv32", 4) || !strncmp(arch, "Riscv32", 7))
 		return cabi_find("rv32");
+	if (!strcmp(arch, "AArch64"))
+		return cabi_find("aarch64");
+	if (!strcmp(arch, "X86_64"))
+		return cabi_find("sysv64");
 	return NULL;
 }
 
@@ -154,6 +174,10 @@ void cabi_arch_defines(const char *arch, char *buf, size_t cap)
 			 strchr(arch + 4, 'm') ? "#define __riscv_mul 1\n#define __riscv_div 1\n" : "",
 			 strchr(arch + 4, 'a') ? "#define __riscv_atomic 1\n" : "",
 			 strchr(arch + 4, 'c') ? "#define __riscv_compressed 1\n" : "");
+	else if (!strcmp(arch, "AArch64"))
+		snprintf(buf, cap, "#define __ARM_ARCH 8\n#define __ARM_NEON 1\n");
+	else if (!strcmp(arch, "X86_64"))
+		snprintf(buf, cap, "#define __amd64__ 1\n");
 }
 
 static const char *const kind_names[CT__NBASIC] = {

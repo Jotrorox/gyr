@@ -422,12 +422,13 @@ literal, the format string, and then its arguments:
   |---|---|---|
   | `u8`, `u16`, `u32`, `usize` | decimal, no leading zeros | `add_u32(a as u32)` |
   | `i8`, `i16`, `i32`, `isize` | decimal, `-` when negative | `add_i32(a as i32)` |
-  | `u64`, `i64` | the same | `add_u64(a)`, `add_i64(a)` |
+  | `u64`, `i64`; `usize`, `isize` on a 64-bit host | the same | `add_u64(a)`, `add_i64(a)` (`a as u64`, `a as i64` for `usize`, `isize`) |
   | `bool` | `true`, `false` | `add_bool(a)` |
   | `q<I,F>` of 8, 16 or 32 bits | raw / 2^F to the fewest decimals d with 10^d ≥ 2^F, rounded half up: what §6's decoder prints (`q<8,8>`: `21.500`, `-10.250`) | `add_q((a as iN) as i32, F)` |
   | `[u8; N]`, `[u8; ..N]`, `&[u8]` in RAM or flash, a string literal | its bytes | `add_str(a)` (`&a` for an array by value) |
 
-  `usize` goes as 32 bits, a part's address width at most. Anything else
+  `usize` goes as 32 bits on a part, whose address width is at most that,
+  and as 64 on a 64-bit host (docs/host.md §7). Anything else
   is an error (`format argument 1 is Pair; the buffer formatter takes u8
   .. u64, i8 .. i64, usize, bool, q<I,F> of 8, 16 or 32 bits, and u8
   arrays and slices (a string)`); an untyped literal needs a type (`(5 as

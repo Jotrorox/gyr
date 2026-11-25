@@ -47,6 +47,7 @@ enum decl_kind {
 struct module;
 struct reg_info;
 struct manifest;
+struct host_manifest;
 
 struct decl {
 	enum decl_kind kind;
@@ -138,6 +139,18 @@ struct project_cfg {
 	span exec_sp, tick_sp;
 	uint8_t mpu;                 /* [security] mpu: CFG_MPU_* (docs/security.md §1) */
 	span mpu_sp;
+	/* Phase 4 host project settings (docs/host.md). */
+	char host[48];               /* [target] host; "" when not given */
+	char link_mode[16];          /* [target] link: "static" or "dynamic"; "" when not given */
+	char container[128];         /* [run] container; "" when not given */
+	uint32_t threads_max;        /* [threads] max; 0 when not given */
+	uint32_t threads_workers;    /* [threads] workers; 0 when not given */
+	char cpu_require[16][24];    /* [cpu] require: baseline ISA features */
+	uint32_t ncpu_require;
+	uint32_t bench_runs;         /* [bench] runs; 0 when not given */
+	uint32_t bench_tolerance_pct; /* [bench] tolerance (integer %); 0 when not given */
+	char std_features[16][32];   /* [std] features */
+	uint32_t nstd_features;
 };
 enum { CFG_MPU_OFF, CFG_MPU_GUARD };
 enum { CFG_EXEC_DEFAULT, CFG_EXEC_MICRO, CFG_EXEC_FULL };
@@ -243,6 +256,9 @@ struct program {
 	/* The target's device facts, set by the manifest pass (manifest.h);
 	 * NULL when the program loads no device manifest. */
 	struct manifest *manifest;
+	/* The target's host facts, set by the host manifest pass (host.h);
+	 * NULL when the program targets a device or loads no host manifest. */
+	struct host_manifest *host_mf;
 	/* [build] mono_budget of mote.toml (docs/passes.md §3), set by
 	 * comptime_run() when it reads mote.toml; 0 when not given. */
 	uint64_t mono_budget;
@@ -303,6 +319,11 @@ struct program {
 	struct prog_table *progs;
 	/* The data stacks (docs/stacks.md), set by stacks_check() in p->a. */
 	struct ds_info *stacks;
+	/* The stores through a reference and their roots (docs/host.md §13.3),
+	 * set by roots_check() in p->a; --check-roots lowers each to a range
+	 * check. check_roots: the driver's --check-roots, for the lowering. */
+	struct root_sites *root_sites;
+	int check_roots;
 	/* The core blocks of the root module (docs/cores.md §1), by core
 	 * number, set by cores_check(): each one's function (N_FN, op
 	 * TOK_KW_CORE) is the entry of a program of its own. */

@@ -6,6 +6,6 @@ stack of core 1: 244 bytes
       0  __core1         no frame
     152  core.1          12 pushed, 140 locals
      92  core1.sync.pop<[u32; 8], 2>.poll 28 pushed, 64 locals
-core 0: 32 bytes, stack from 0x20041ff8 down to 0x20041fd8; the next core's stack at 0x20041000, 4056 bytes spare
+core 0: 32 bytes, stack from 0x20042000 down to 0x20041fe0; the next core's stack at 0x20041000, 4064 bytes spare
 core 1: 244 bytes, stack from 0x20041000 down to 0x20040f0c; statics end at 0x2000004c, 265920 bytes spare
 --- exit 0

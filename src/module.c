@@ -233,8 +233,9 @@ static struct module *load_dir(struct program *p, const char *path, char *dir, c
 }
 
 /* The families a module directory's NAME.FAMILY.mt files name (docs/
- * manifest.md §19). */
-static const char *const families[] = {"avr", "arm", "esp"};
+ * manifest.md §19): the parts' and, for a host (docs/host.md §1), the
+ * host's operating system under "host", the files every host shares. */
+static const char *const families[] = {"avr", "arm", "esp", "host", "macos", "linux", "windows"};
 
 /* NAME.FAMILY.mt: the family's index and, in *stem, NAME's length; -1
  * for any other file (*stem: the length before ".mt"). */
@@ -267,10 +268,16 @@ static int same_stem(const char *a, size_t na, const char *b, size_t nb)
  * its own (docs/manifest.md §19): an ESP part's registers sit on a 32-bit
  * bus as a Cortex-M part's do, so the Arm files that rest on the
  * manifest's hooks alone (exec.event, exec.micro, the full executor's
- * clock) serve it too. -1: none. */
+ * clock) serve it too; a host's operating system (macos, linux, windows)
+ * falls back on NAME.host.mt, what every host shares (docs/host.md §14).
+ * -1: none. */
 static int family_parent(int k)
 {
-	return !strcmp(families[k], "esp") ? 1 : -1;
+	if (!strcmp(families[k], "esp"))
+		return 1;
+	if (!strcmp(families[k], "macos") || !strcmp(families[k], "linux") || !strcmp(families[k], "windows"))
+		return 3;   /* an OS's files fall back on every host's */
+	return -1;
 }
 
 /* The family's rank for a file of family v: 0 its own, 1 its parent's,

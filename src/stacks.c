@@ -18,6 +18,7 @@
 #include "stacks.h"
 #include "comptime.h"
 #include "guard.h"
+#include "host.h"
 #include "manifest.h"
 #include "types_impl.h"
 
@@ -525,6 +526,11 @@ static void binding(struct sctx *S, struct node *x, int depth)
 	struct type *t = d ? d->ty : NULL;
 	if (d && growing(t)) {
 		int call = 0;
+		struct type *e = t->a;
+		if (e && e->kind != TY_GENERIC && !is_varenum(e) && type_layout(e) == 0 && e->varsize)
+			refuse(S, x->sp, aprintf(S, "'%s' holds %s, whose size is not fixed: a growing "
+						 "array's elements are sized (docs/stacks.md §2)", d->name,
+						 tys(e)));
 		if (!x->c || !growing_init(S, x->c, &call)) {
 			refuse(S, x->c ? x->c->sp : x->sp,
 			       aprintf(S, "a growing array starts empty ([]), from a literal, or from a "
@@ -1817,7 +1823,8 @@ static uint32_t value_bytes(struct sctx *S, uint32_t g, uint32_t bound)
 		e = t_u8;
 	if (e->varsize)
 		return DS_INF;
-	uint32_t stride = align_up(e->size, e->align), hdr = align_up(2, e->align);
+	uint32_t stride = align_up(e->size, e->align);
+	uint32_t hdr = align_up(TARGET_PTR_SIZE == 8 ? 4 : 2, e->align);   /* the length (§4.3) */
 	uint64_t b = (uint64_t)(S->ds->align - 1) + hdr + (uint64_t)bound * stride;
 	return b >= DS_INF ? DS_INF : (uint32_t)b;
 }
@@ -2018,6 +2025,8 @@ static void split(struct sctx *S, uint32_t ns, const uint32_t *need, span at)
 	 * granule above each stack, the stack's end on the granule, so that the
 	 * first byte past it is the guard's */
 	ds->guard = guard_granule(S->p);
+	if (!S->p->manifest && S->p->host_mf)   /* a host's pages (docs/host.md §13.1) */
+		ds->guard = (uint32_t)S->p->host_mf->page_size;
 	for (uint32_t k = 0; k < ns; k++) {
 		struct ds_stack *s = &ds->s[k];
 		s->base = base;
@@ -2272,7 +2281,7 @@ int stacks_check(struct program *p)
 	}
 	struct ds_info *ds = S->ds;
 	struct manifest *m = p->manifest;
-	ds->align = (uint8_t)(TARGET_PTR_SIZE == 4 ? 4 : 1);
+	ds->align = (uint8_t)(TARGET_PTR_SIZE >= 4 ? TARGET_PTR_SIZE : 1);
 	if (S->ng && m && m->caps.present && !m->caps.datastacks) {
 		error_at(vspan(S, 0), "'%s' needs a data stack, and the %s has none (CAPS.datastacks is "
 			 "false): use [T; ..N]", vname(S, 0), m->name);
@@ -2377,7 +2386,8 @@ int stacks_check(struct program *p)
 				S->errors++;
 				mx = 0;
 			}
-			S->max[g] = mx > 65535 ? 65535 : (uint32_t)mx;
+			int64_t lmax = TARGET_PTR_SIZE == 8 ? 0xFFFFFFFFll : 65535;   /* the length's */
+			S->max[g] = mx > lmax ? (uint32_t)lmax : (uint32_t)mx;
 			uint32_t bound = S->count[g];
 			if (S->max[g] && bound > S->max[g]) {
 				bound = S->max[g];
@@ -2413,7 +2423,14 @@ int stacks_check(struct program *p)
 		uint32_t need[DS_MAX_STACKS];
 		needs(S, need);
 		pinned(S, need);
-		if (m && m->caps.datastacks && (S->ng || p->cfg.npinned)) {
+		const struct host_manifest *hm = p->host_mf;
+		if (m && p->cfg.data > 65535) {
+			/* a part's tops are u16 offsets (§5); a host's region may be
+			 * larger (docs/host.md §13.1) */
+			error_at(p->cfg.data_sp, "[memory] data is %u bytes, and a part's region is at most "
+				 "65535 (its data stacks' tops are u16 offsets)", p->cfg.data);
+			S->errors++;
+		} else if (m && m->caps.datastacks && (S->ng || p->cfg.npinned)) {
 			ds->has_region = 1;
 			ds->declared = p->cfg.data;
 			ds->from_toml = p->cfg.data != 0;
@@ -2421,6 +2438,17 @@ int stacks_check(struct program *p)
 				uint32_t q = m->sram.size / 4;
 				ds->declared = q > 65535 ? 65535 : q;
 			}
+			ds->declared = ds->declared / ds->align * ds->align;
+		} else if (!m && hm && hm->caps.datastacks && (S->ng || p->cfg.npinned)) {
+			/* a host (docs/host.md §13.1): the region is mapped at the
+			 * start, [memory] data or the manifest's data_stack, with a
+			 * guard page above each stack */
+			ds->has_region = 1;
+			ds->declared = p->cfg.data;
+			ds->from_toml = p->cfg.data != 0;
+			if (!ds->declared)
+				ds->declared = hm->data_stack > DS_HOST_REGION_MAX ? DS_HOST_REGION_MAX
+					: (uint32_t)hm->data_stack;
 			ds->declared = ds->declared / ds->align * ds->align;
 		}
 		span at = ds->from_toml ? p->cfg.data_sp : S->ng ? vspan(S, 0) : (span){0, 0, 0};
@@ -2517,7 +2545,8 @@ void stacks_print(const struct program *p, FILE *out)
 	if (ds->has_region)
 		fprintf(out, "data     %u of %u bytes (%s), %u stack%s: %u proven (%u bytes), %u "
 			"checked (%u bytes)\n", bp + bc, ds->declared,
-			ds->from_toml ? "[memory] data" : "a quarter of the RAM", ds->ns,
+			ds->from_toml ? "[memory] data" : p->host_mf && !p->manifest
+			? "the host's data_stack" : "a quarter of the RAM", ds->ns,
 			ds->ns == 1 ? "" : "s", np, bp, nc, bc);
 	else
 		fprintf(out, "data     no part with data stacks: %u stack%s, no region\n", ds->ns,
@@ -2545,6 +2574,7 @@ void stacks_print(const struct program *p, FILE *out)
 		}
 	if (ds->has_region && ds->guard)   /* docs/security.md §3 */
 		fprintf(out, "guards   %u bytes: a guard of %u bytes above each stack, the stack's end on a "
-			"%u-byte boundary ([security] mpu = \"guard\")\n", ds->region - bp - bc, ds->guard,
-			ds->guard);
+			"%u-byte boundary (%s)\n", ds->region - bp - bc, ds->guard, ds->guard,
+			p->host_mf && !p->manifest ? "the host's pages, mapped PROT_NONE"
+			: "[security] mpu = \"guard\"");
 }

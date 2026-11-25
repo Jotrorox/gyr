@@ -160,6 +160,21 @@ struct opts {
 	int nlink;
 	int map;             /* --map: mote link, mote build print the link map (docs/link.md §8) */
 	int unsafe;          /* --unsafe: mote size lists every escape hatch (docs/cabi.md §8) */
+	/* Phase 4 host & tooling flags (docs/host.md) */
+	int check_roots;     /* --check-roots: enforce root proofs on host targets */
+	int statics;         /* --statics: mote run prints the statics' final bytes (docs/host.md §10) */
+	int watch;           /* --watch: re-run on file changes */
+	int diff;            /* --diff: mote bench against the last run (docs/tools.md §2.9) */
+	const char *runs;    /* --runs N: mote bench's runs per bench, over [bench] runs */
+	int json;            /* --json: machine-readable output */
+	int flame;           /* --flame: emit folded flamegraph stacks */
+	const char *gpu;     /* --gpu BACKEND: GPU backend selection */
+	const char *shader;  /* --shader NAME: shader entry / target */
+	int no_root_check;   /* --no-root-check: test-only: root inference reports none of its
+			      * rules' errors (docs/host.md §13.3) */
+	int dashdash;        /* 1 + the number of inputs before "--"; 0: no "--" (mote run's
+			      * program arguments follow it, docs/host.md §10) */
+	const char *identity; /* sign --identity NAME: refused, not in Phase 4 */
 	/* internal: mote test's, run on the loaded program before it is
 	 * resolved (it adds the harness, docs/tools.md §2.2) */
 	void (*load_hook)(struct program *p, void *ctx);

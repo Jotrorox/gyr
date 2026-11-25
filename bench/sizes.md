@@ -44,16 +44,20 @@ Where the Hazard3 cores' image is larger than the M33s' (one line a row):
 `bench/*.mt` (ATtiny85), `bench/rp2040/*.mt` and `bench/rp2350/*.mt` against the
 same programs in C (`bench/c/`) built with avr-gcc and arm-none-eabi-gcc -Os, as
 `bench/size.sh` says; the RP2040's column leaves the second stage out on both
-sides. The ratio is Mote / C. The notes on what makes each difference are in
-`bench/sizes.txt`.
+sides. The AArch64 column (Phase 4 task 79) is the five ported to a host
+(`bench/host/`: a pin a byte on stdout or a sample from stdin, no delays) as
+static ELFs for Linux on AArch64, Mote's text, rodata and data against
+`bench/c/host/` by clang -Os and ld.lld (.text, .rodata, .data), both with their
+`_start`; recorded, not gated. The ratio is Mote / C. The notes on what makes
+each difference are in `bench/sizes.txt`.
 
-| program | ATtiny85 | avr-gcc | ratio | RP2040 | arm-gcc | ratio | RP2350 | m33-gcc | ratio | RV32 | rv-gcc | ratio | no C | rv-gcc | ratio | no Zb | rv-gcc | ratio | RV32E | rv-gcc | ratio |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| blink | 26 | 80 | 0.33 | 244 | 300 | 0.81 | 300 | 276 | 1.09 | 248 | 264 | 0.94 | 352 | 352 | 1.00 | 252 | 266 | 0.95 | 256 | 270 | 0.95 |
-| counter | 30 | 80 | 0.38 | 256 | 332 | 0.77 | 300 | 296 | 1.01 | 260 | 274 | 0.95 | 384 | 376 | 1.02 | 264 | 276 | 0.96 | 268 | 280 | 0.96 |
-| uart | 114 | 162 | 0.70 | 366 | 442 | 0.83 | 418 | 394 | 1.06 | 398 | 438 | 0.91 | 574 | 598 | 0.96 | 398 | 442 | 0.90 | 418 | 434 | 0.96 |
-| checksum | 76 | 120 | 0.63 | 304 | 384 | 0.79 | 352 | 340 | 1.04 | 348 | 324 | 1.07 | 456 | 432 | 1.06 | 348 | 328 | 1.06 | 356 | 332 | 1.07 |
-| debounce | 34 | 90 | 0.38 | 292 | 356 | 0.82 | 344 | 308 | 1.12 | 304 | 312 | 0.97 | 440 | 428 | 1.03 | 308 | 314 | 0.98 | 312 | 318 | 0.98 |
+| program | ATtiny85 | avr-gcc | ratio | RP2040 | arm-gcc | ratio | RP2350 | m33-gcc | ratio | RV32 | rv-gcc | ratio | no C | rv-gcc | ratio | no Zb | rv-gcc | ratio | RV32E | rv-gcc | ratio | AArch64 | clang | ratio |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| blink | 26 | 80 | 0.33 | 244 | 300 | 0.81 | 300 | 276 | 1.09 | 248 | 264 | 0.94 | 352 | 352 | 1.00 | 252 | 266 | 0.95 | 256 | 270 | 0.95 | 214 | 112 | 1.91 |
+| counter | 30 | 80 | 0.38 | 256 | 332 | 0.77 | 300 | 296 | 1.01 | 260 | 274 | 0.95 | 384 | 376 | 1.02 | 264 | 276 | 0.96 | 268 | 280 | 0.96 | 184 | 96 | 1.92 |
+| uart | 114 | 162 | 0.70 | 366 | 442 | 0.83 | 418 | 394 | 1.06 | 398 | 438 | 0.91 | 574 | 598 | 0.96 | 398 | 442 | 0.90 | 418 | 434 | 0.96 | 408 | 211 | 1.93 |
+| checksum | 76 | 120 | 0.63 | 304 | 384 | 0.79 | 352 | 340 | 1.04 | 348 | 324 | 1.07 | 456 | 432 | 1.06 | 348 | 328 | 1.06 | 356 | 332 | 1.07 | 148 | 24 | 6.17 |
+| debounce | 34 | 90 | 0.38 | 292 | 356 | 0.82 | 344 | 308 | 1.12 | 304 | 312 | 0.97 | 440 | 428 | 1.03 | 308 | 314 | 0.98 | 312 | 318 | 0.98 | 538 | 336 | 1.60 |
 
 ## The ESP32-C3
 
@@ -97,3 +101,19 @@ them. The plan's line is 12 KB of Mote code; it is not met (docs/wifi.md §8), a
 | | program | Mote code | line | stack's RAM | blob | blob heap | flash | measured by |
 |---|---|---:|---:|---:|---:|---:|---:|---|
 | `http` | the web server: 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive, the 10 s timeout | 68354 | 12288 (not met) | 79137 | 378126 | 98304 | 453836 | `mote size web.mt` in `test/hw/esp32c3/web` |
+
+## The hosts
+
+Phase 4 (docs/host.md §10): `bench/host/hello.mt`, hello, world through the
+manifest's `sys_write`, as each host's executable. The image is `mote size`'s
+figure, the file `wc -c` of what `mote build` writes; they agree. The lines are
+`bench/gates.txt`'s: a static ELF at most 1 KB (task 70: one `PT_LOAD` and
+`PT_GNU_STACK`, no section headers), a Mach-O at most 20 KB (task 81: the floor
+of 16 KB pages, `__TEXT` one page, `__LINKEDIT` with the binds and the ad hoc
+signature of task 82).
+
+| | program | image | file | line | measured by |
+|---|---|---:|---:|---:|---|
+| `host_linux_aarch64` | hello as a static ELF for Linux on AArch64 | 381 | 381 | 1024 | `mote size --host linux-aarch64 bench/host/hello.mt` |
+| `host_linux_x86_64` | hello as a static ELF for Linux on x86-64 | 365 | 365 | 1024 | `mote size --host linux-x86_64 bench/host/hello.mt` |
+| `host_macos_aarch64` | hello as a Mach-O for macOS on Apple silicon, signed ad hoc | 16768 | 16768 | 20480 | `mote size --host macos-aarch64 bench/host/hello.mt` |

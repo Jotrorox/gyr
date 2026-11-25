@@ -349,3 +349,25 @@ its bounds need constants (`test/roots/err_on_top_match.mt`,
 moves memory, so a push is no truncation point, and `pop` and `clear` on
 a growing array are (§5).
 
+
+## 12. The sites `--check-roots` checks
+
+The reporting round also keeps, for every store through a reference — an
+assignment (`=` or a compound one) whose place is a field or element of
+what a reference or slice points to (`through_ref`), or `r = v` that
+stores through `r` — the roots of the place's locations at that point
+(an op `O_SITE` after the assignment's place, read without the T1 check
+its loads already made): `p->root_sites`, sorted by the assignment node,
+`roots_site()` (`src/roots.h`). Each root is a static or a local (with
+its whole/interior mark), up to `ROOTS_SITE_MAX` (4); any other root (a
+parameter's target, data behind one, "a static", a temporary), or more,
+marks the site `other`. The names are those of messages, joined by ", ".
+It changes nothing the pass decides. A `--check-roots` build for a host
+lowers each site to a range check against the current extent of its
+roots (docs/host.md §13.3).
+
+`roots_check_quiet()` runs the same pass with its rules' errors (S1–S4,
+T1–T4, the call constraints) computed and not reported, its limits'
+errors still reported: the test flag `--no-root-check`, so that a program
+the pass refuses can be built to show the check trapping
+(`test/host/roots/`).

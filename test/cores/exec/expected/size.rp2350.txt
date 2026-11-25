@@ -1,25 +1,24 @@
-flash 1340 of 4194304 bytes, ram 64 of 532472 bytes (+8 reserved), stack 48 bytes from 0x20081ff8
-core 0   flash 708 bytes, ram 32 bytes, stack 48 bytes from 0x20081ff8
+flash 1328 of 4194304 bytes, ram 64 of 532472 bytes (+8 reserved), stack 48 bytes from 0x20081ff8
+core 0   flash 700 bytes, ram 32 bytes, stack 48 bytes from 0x20081ff8
 core 1   flash 428 bytes, ram 32 bytes, stack 36 bytes from 0x20081000
-shared   flash 204 bytes (startup, runtime, vectors, functions both call), ram 0 bytes (statics both use)
+shared   flash 200 bytes (startup, runtime, vectors, functions both call), ram 0 bytes (statics both use)
    size  addr        function
     372  0x10000094  exec.full.run
-    368  0x10000358  core1.exec.full.run
+    368  0x10000350  core1.exec.full.run
     144  0x10000208  hal.devices.rp2350.clock_init
-    112  0x10000298  hal.devices.rp2350.core_launch
+    104  0x10000298  hal.devices.rp2350.core_launch
      80  0x10000000  (vectors)
      48  0x10000064  __reset
-     44  0x100004fc  __trap
-     32  0x10000308  hal.devices.rp2350.system_reset
-     28  0x100004c8  core1.exec.event.alarm
-     28  0x10000328  exec.event.alarm
-     24  0x100004e4  core1.hal.timer.tick.alarm
+     44  0x100004f4  __trap
+     32  0x10000300  hal.devices.rp2350.system_reset
+     28  0x100004c0  core1.exec.event.alarm
+     28  0x10000320  exec.event.alarm
+     24  0x100004dc  core1.hal.timer.tick.alarm
      20  0x10000050  __image_def
-     20  0x10000344  hal.timer.tick.alarm
-      8  0x10000532  __core1
-      4  0x1000052c  __trap_overflow
-      4  0x10000528  __trap_shift
-      2  0x10000530  __bad_interrupt
+     20  0x1000033c  hal.timer.tick.alarm
+      8  0x10000526  __core1
+      4  0x10000520  __trap_shift
+      2  0x10000524  __bad_interrupt
    size  addr        static
       8  0x2000002c  @core.1.slots (ram .bss)
       8  0x2000000c  @main.slots (ram .bss)

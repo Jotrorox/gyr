@@ -277,6 +277,12 @@ int thumb_object(const struct thumb_image *img, arena *a, const char *file, stru
 /* Is m a part this backend generates code for (an Arm architecture)? */
 int thumb_target(const struct manifest *m);
 
+/* A static's initial value v of type t laid out into b (t->size bytes,
+ * zeroed by the caller), little-endian, as the part backends place it:
+ * 0, -1 when it cannot be laid out, -2 when it holds a reference. The
+ * AArch64 backend uses it too (a Critical<T>'s or an Atomic's value). */
+int thumb_lay(struct cval *v, struct type *t, uint8_t *b);
+
 /* Writers (docs/thumb.md §11). */
 void thumb_write_hex(const struct thumb_image *img, FILE *out);
 void thumb_write_bin(const struct thumb_image *img, FILE *out);

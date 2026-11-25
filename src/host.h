@@ -1,0 +1,160 @@
+#ifndef MOTE_HOST_H
+#define MOTE_HOST_H
+
+#include "resolve.h"
+
+#include <stdint.h>
+#include <stdio.h>
+
+/* Host manifests (Phase 4, docs/host.md).
+ *
+ * A host manifest is a Mote module, hal.hosts.NAME in the standard library,
+ * that declares HOST, SIGNALS, CAPS, and either SYSCALLS (direct syscall
+ * boundary) or IMPORTS (dynamic system library boundary) with the types of
+ * hal.host. After comptime_run() evaluates those constants, host_check()
+ * populates p->host_mf, validates consistency, checks package tier/requires
+ * against host capabilities, and optionally prints the manifest summary. */
+
+enum host_arch {
+	HOST_ARCH_AARCH64 = 0,
+	HOST_ARCH_X86_64  = 1,
+};
+
+enum host_os {
+	HOST_OS_LINUX   = 0,
+	HOST_OS_MACOS   = 1,
+	HOST_OS_WINDOWS = 2,
+};
+
+enum host_abi {
+	HOST_ABI_AAPCS64        = 0,
+	HOST_ABI_AAPCS64_DARWIN = 1,
+	HOST_ABI_SYSV64         = 2,
+	HOST_ABI_WIN64          = 3,
+};
+
+enum host_image {
+	HOST_IMAGE_ELF64   = 0,
+	HOST_IMAGE_MACHO64 = 1,
+	HOST_IMAGE_PE64    = 2,
+};
+
+enum host_link {
+	HOST_LINK_STATIC  = 0,
+	HOST_LINK_DYNAMIC = 1,
+};
+
+enum host_boundary {
+	HOST_BOUNDARY_SYSCALL = 0,
+	HOST_BOUNDARY_IMPORT  = 1,
+};
+
+enum host_wake {
+	HOST_WAKE_IO_URING = 0,
+	HOST_WAKE_EPOLL    = 1,
+	HOST_WAKE_KQUEUE   = 2,
+	HOST_WAKE_IOCP     = 3,
+};
+
+enum host_thread {
+	HOST_THREAD_CLONE3        = 0,
+	HOST_THREAD_PTHREAD       = 1,
+	HOST_THREAD_CREATE_THREAD = 2,
+};
+
+#define HOST_MAX_MODES 4
+#define HOST_MAX_WAKES 4
+
+struct host_cpu_features {
+	uint8_t neon, crc32, aes, sha2, atomics, sve, sse42, avx2, avx512;
+};
+
+struct host_caps {
+	uint8_t present;
+	uint8_t fpu32, fpu64, simd, mmu, os, threads, datastacks, net, fs, gpu;
+	uint8_t tier;
+};
+
+struct host_syscall {
+	const char *name; /* interned */
+	uint32_t nr;
+	uint8_t args;
+};
+
+struct host_import {
+	const char *name;   /* interned */
+	const char *lib;    /* interned */
+	const char *symbol; /* interned */
+	uint8_t args;
+	uint8_t fixed;      /* the arguments before a variadic C function's "...": VARIADIC's, else args */
+};
+
+struct host_signal {
+	const char *name; /* interned */
+	uint8_t num;
+	uint8_t catchable;
+};
+
+struct host_manifest {
+	struct module *mod;     /* hal.hosts.NAME */
+	const char *name;       /* canonical CLI name: "linux-aarch64" */
+	const char *mod_name;   /* module directory name: "linux_aarch64" */
+	const char *arch_name;  /* "AArch64", "X86_64" */
+	const char *os_name;    /* "Linux", "MacOS", "Windows" */
+	const char *abi_name;   /* "Aapcs64", "Aapcs64Darwin", ... */
+	const char *image_name; /* "Elf64", "MachO64", "Pe64" */
+	const char *boundary_name;
+	const char *thread_name;
+	uint8_t arch, os, abi, image, boundary, thread_model;
+	uint8_t link_modes[HOST_MAX_MODES];
+	uint32_t nlink_modes;
+	uint8_t wake[HOST_MAX_WAKES];
+	uint32_t nwake;
+	const char *boundary_lib; /* "" for Syscall, library path for Import */
+	uint32_t page_size;
+	uint8_t va_bits;          /* manifest default virtual address width */
+	uint64_t data_stack;      /* default virtual reservation in bytes */
+	const char *reserved_reg; /* e.g. "x18" on Darwin, "" otherwise */
+	const char *tls_reg;      /* e.g. "tpidr_el0", "tpidrro_el0" */
+	struct host_cpu_features cpu;
+	struct host_caps caps;
+	struct host_syscall *syscalls;
+	uint32_t nsyscalls;
+	struct host_import *imports;
+	uint32_t nimports;
+	struct host_signal *signals;
+	uint32_t nsignals;
+};
+
+struct host_opts {
+	const char *host; /* CLI host name (may use '-' or '_') */
+	int dump;         /* print the host table (--manifest) */
+	FILE *out;        /* where the dump goes; NULL: stdout */
+};
+
+/* Normalizes a CLI host name ("linux-aarch64" or "linux_aarch64") to its
+ * module name ("linux_aarch64"). Returns 0 on success, -1 if invalid. */
+int host_normalize_name(const char *cli_name, char *mod_buf, size_t cap);
+
+/* Builds p->host_mf from hal.hosts.NAME after comptime_run(), validates it,
+ * checks package capabilities, and dumps it when o->dump is set. Returns
+ * the number of errors reported. */
+int host_check(struct program *p, const struct host_opts *o);
+
+/* Effective user virtual address bits for h: on Linux hosts, probes
+ * /proc/cpuinfo ("address sizes : ... bits virtual") and falls back to
+ * h->va_bits when unavailable. */
+uint8_t host_va_bits(const struct host_manifest *h);
+
+/* Prints the host manifest summary (used by `mote check --manifest --host`). */
+void host_print(const struct host_manifest *h, FILE *out);
+
+/* Queries on a checked host manifest. */
+const struct host_syscall *host_syscall(const struct host_manifest *h, const char *name);
+const struct host_import *host_import(const struct host_manifest *h, const char *name);
+const struct host_signal *host_signal(const struct host_manifest *h, const char *name);
+int host_has_feature(const struct host_manifest *h, const char *feat);
+int host_supports_link(const struct host_manifest *h, uint8_t mode);
+const char *host_cabi_name(const struct host_manifest *h);
+
+#endif

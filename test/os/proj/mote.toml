@@ -1,0 +1,8 @@
+# std.os's tests (docs/os.md §8): plain `mote test` of this project builds
+# them for macOS and runs them natively (test/os/run.sh, on an Apple
+# silicon Mac; elsewhere it says it skips them).
+[project]
+name = "os_tests"
+
+[target]
+host = "macos-aarch64"

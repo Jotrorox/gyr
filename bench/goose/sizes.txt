@@ -1,0 +1,19 @@
+# bench/goose/sizes.txt: the sixteen benchmarks of Goose's bench/run_bench.py
+# (commit 1838de45): NAME, the Goose file its headline row uses, and the N of
+# its `// BENCH_N` line at the small, medium and large sizes. run.sh reads it.
+sum sum.goose 1000000 16000000 128000000
+push push.goose 1000000 16000000 64000000
+strlist strlist.goose 200000 2000000 8000000
+records records_var.goose 500000 4000000 16000000
+tree tree.goose 16 20 24
+interp interp.goose 16 20 24
+graph graph_csr.goose 100000 500000 2000000
+words words.goose 500000 4000000 16000000
+particles particles_scalar.goose 100000 1000000 4000000
+sexp sexp.goose 20000 100000 300000
+lru lru.goose 2000000 8000000 32000000
+scene scene.goose 12 14 16
+calc calc.goose 100000 400000 1600000
+bintrees bintrees.goose 15 17 19
+respond respond_stream.goose 100000 400000 1600000
+blur blur.goose 1024 2048 8192

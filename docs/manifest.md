@@ -473,8 +473,9 @@ into `program.cfg.exec` and `tick_us`; any other key is an error
 the full executor runs where `CAPS.datastacks` is true.
 
 **`[memory] data`** (Phase 2 task 30) is the region the data stacks are
-split from: `data = "4 KB"` (`"N B"` or `"N KB"`, KB being 1024, a
-decimal point allowed, at most 65535 bytes), read with the rest into
+split from: `data = "4 KB"` (`"N B"`, `"N KB"` or `"N MB"`, KB being
+1024, a decimal point allowed, at most 65535 bytes on a part and 1024 MB
+on a host, docs/stacks.md §5), read with the rest into
 `program.cfg.data`; without it a program with growing arrays gets a
 quarter of the part's RAM. A part whose `CAPS.datastacks` is false
 refuses a growing array. Any other key of `[memory]` is an error. The
@@ -938,7 +939,7 @@ name, ISA, clock, tier, its RAM region's size, its default executor and
 how it starts (`core lp   rv32imac   20 MHz    tier 0  16384 bytes in
 lp_sram, exec = micro, loaded by hp via PMU`).
 
-## 19. A part's family: `NAME.avr.mt`, `NAME.arm.mt` and `NAME.esp.mt`
+## 19. A part's family: `NAME.avr.mt`, `NAME.arm.mt` and `NAME.esp.mt`; a host's
 
 The HAL offers the same modules on every part (`hal.gpio`, `hal.timer`,
 `hal.uart`, `hal.pcint`, `hal.power`, `exec.event`, `exec.micro`, …)
@@ -983,6 +984,21 @@ waker and queue) serve it unchanged. The ESP family's own files are §24.6's.
 So the two kinds of RISC-V part coexist: the RV32 test parts state no
 family and load the Arm files; the ESP parts state `esp` and load their
 own, else the Arm ones.
+
+**A host's family** (Phase 4 task 81, docs/host.md §14). For a host
+(`--host NAME`, `[target] host`, or a `hal.hosts` module a file uses) the
+family is its operating system, the part of its name before the first
+`-` or `_` — `macos`, `linux`, `windows` — and it **falls back on
+`host`**, the files every host shares: of `NAME.mt`, `NAME.host.mt` and
+`NAME.macos.mt`, a macOS host loads its own file, else the host one,
+else `NAME.mt` (`family_parent`, `host_family` in `src/driver.c`; a host
+from mote.toml loads the program again with its family, as a part does).
+A part never loads a host's files, nor a host a part's. The host files:
+`std/exec/event/event.host.mt` and `clock.host.mt`,
+`std/exec/full/start.host.mt`, `std/hal/timer/timer.host.mt`,
+`std/hal/timer/tick/tick.host.mt` (docs/exec.md §16); std.os's OS files (`std/os/sys/sys.macos.mt`,
+`sys.linux.mt`, `std/os/wake/source.macos.mt`, `source.linux.mt`, and the
+pending `.linux.mt` and `.windows.mt` files, docs/os.md §1, §7).
 
 ## 20. A Cortex-M33 part: the RP2350 (task 27)
 

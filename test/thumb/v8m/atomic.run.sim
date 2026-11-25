@@ -1,8 +1,10 @@
 # mote: sim atomic.mt
-# 672 SysTick interrupts: hits (0x20000000) is 2000 + 672 = 2672 (0xa70),
-# isrs (0x20000004) 672 (0x2a0), and ok (0x20000008) 1. The handler takes
-# main's loop between its LDREX and its STREX 334 times (counted with
-# --trace: the STREX's status 1), and each time main tries again.
+# 550 SysTick interrupts: hits (0x20000000) is 2000 + 550 = 2550 (0x9f6),
+# isrs (0x20000004) 550 (0x226), and ok (0x20000008) 1. The handler takes
+# main's loop between its LDREX and its STREX once (counted with --trace:
+# main's STREX runs 2001 times for 2000 adds), and main tries again. (Until
+# task 71 main's loop kept an overflow check of its counter, which the
+# range analysis now proves: 672 interrupts then, and 334 retries.)
 expect stop break
-expect exceptions 672
-expect mem 0x20000000 0x70 0x0a 0 0 0xa0 0x02 0 0 1 0 0 0
+expect exceptions 550
+expect mem 0x20000000 0xf6 0x09 0 0 0x26 0x02 0 0 1 0 0 0

@@ -1,0 +1,12 @@
+# bench/goose: Goose's sixteen benchmarks ported to Mote (Phase 4 task 71,
+# bench/goose/results.md), each file a program of its own, run natively.
+[project]
+name = "goose"
+
+[target]
+host = "macos-aarch64"
+opt = "speed"
+
+# the largest sizes hold up to 520 MB on one stack (sum, push)
+[memory]
+data = "1024 MB"

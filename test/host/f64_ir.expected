@@ -1,0 +1,27 @@
+static var @OUT: f64 in ram = 0
+static var @IN_A: f64 in ram = 4608308318706860032
+static var @IN_B: f64 in ram = 4613374868287651840
+static var @IN_N: usize in ram = 42
+
+fn main() main {
+  var %8 f: f64
+  var %10 g: f64
+  var %13 s: f32
+bb0:
+  %0: &mut ram f64 = global @OUT
+  %1: &mut ram f64 = global @IN_A
+  %2: f64 = load.ram %1
+  %3: &mut ram f64 = global @IN_B
+  %4: f64 = load.ram %3
+  %5: &mut ram usize = global @IN_N
+  %6: usize = load.ram %5
+  %8: f64 = cast %6
+  %11: f64 = add %2, %4
+  %10: f64 = mul %11, 0.5
+  %13: f32 = cast %10
+  %15: f64 = cast %13
+  %7: f64 = add %8, %15
+  store.ram %0, %7
+  ret
+}
+--- exit 0

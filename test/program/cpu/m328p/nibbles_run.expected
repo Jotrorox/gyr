@@ -1,14 +1,14 @@
-flash 1268 of 32768 bytes, ram 168 of 2046 bytes (+2 reserved), stack 36 bytes from 0x08fd
+flash 1240 of 32768 bytes, ram 168 of 2046 bytes (+2 reserved), stack 36 bytes from 0x08fd
    size  addr    function
-    280  0x0020  main
-    200  0x01d6  hal.engines.cpu.kick<0>[flash]
-    158  0x0138  hal.engines.cpu.push_block<0, 0, 0>[flash]
-     34  0x029e  __trap
+    252  0x0020  main
+    200  0x01ba  hal.engines.cpu.kick<0>[flash]
+    158  0x011c  hal.engines.cpu.push_block<0, 0, 0>[flash]
+     34  0x0282  __trap
      32  0x0000  __init
-      6  0x02c0  __trap_bounds
-      6  0x02c6  __trap_overflow
+      6  0x02aa  __trap_bounds
+      6  0x02a4  __trap_overflow
       0  0x0000  (vectors)
    size  addr    static
-    552  0x02cc  @nibbles.image (flash)
+    552  0x02b0  @nibbles.image (flash)
     168  0x0100  @hal.engines.cpu.STATE (ram .bss)
 --- exit 0

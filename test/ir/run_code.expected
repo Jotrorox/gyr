@@ -140,14 +140,12 @@ bb11:
 bb12:
   %147: &mut ram [u8; 8] = field %114, mask
   %148: usize = cast %124
-  check_lt %148, 8 @531:13
   %149: &mut ram u8 = elem %147, %148
   %150: u8 = and %131, 7
   %151: u8 = shl %141, %150
   store.ram %149, %151
   br bb13
 bb13:
-  check_add %124, 1 : u8 @533:9
   %124: u8 = add %124, 1
   br bb4
 bb14:

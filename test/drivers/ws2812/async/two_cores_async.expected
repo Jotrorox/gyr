@@ -1,38 +1,38 @@
-flash 3616 of 4194304 bytes, ram 352 of 532472 bytes (+8 reserved), stack 152 bytes from 0x20081ff8
-core 0   flash 1688 bytes, ram 56 bytes, stack 152 bytes from 0x20081ff8
+flash 3608 of 4194304 bytes, ram 352 of 532472 bytes (+8 reserved), stack 152 bytes from 0x20081ff8
+core 0   flash 1680 bytes, ram 56 bytes, stack 152 bytes from 0x20081ff8
 core 1   flash 1496 bytes, ram 188 bytes, stack 156 bytes from 0x20081000
 shared   flash 432 bytes (startup, runtime, vectors, functions both call), ram 108 bytes (statics both use)
    size  addr        function
    1136  0x1000010c  exec.full.run
-   1080  0x100007a4  core1.exec.full.run
+   1080  0x1000079c  core1.exec.full.run
     200  0x10000000  (vectors)
     144  0x1000057c  hal.devices.rp2350.clock_init
-    112  0x10000c48  core1.hal.engines.pio.irq0.woken
-    112  0x1000060c  hal.devices.rp2350.core_launch
-     96  0x1000069c  exec.event.remove
-     72  0x1000072c  hal.uart.irq.received
-     64  0x10000bdc  core1.sync.wake.woken
-     60  0x10000cb8  core1.exec.event.fire
+    112  0x10000c40  core1.hal.engines.pio.irq0.woken
+    104  0x1000060c  hal.devices.rp2350.core_launch
+     96  0x10000694  exec.event.remove
+     72  0x10000724  hal.uart.irq.received
+     64  0x10000bd4  core1.sync.wake.woken
+     60  0x10000cb0  core1.exec.event.fire
      48  0x100000dc  __reset
-     48  0x10000774  hal.uart.on
-     44  0x10000d2c  __trap
-     36  0x10000cf4  hal.gpio.banks_on
-     32  0x1000067c  hal.devices.rp2350.system_reset
-     30  0x10000d78  __memcpy
-     28  0x100006fc  exec.event.alarm
-     26  0x10000c1c  core1.fmt.put_u16<Tx<115200>>
-     24  0x10000d60  __fill
+     48  0x1000076c  hal.uart.on
+     44  0x10000d24  __trap
+     36  0x10000cec  hal.gpio.banks_on
+     32  0x10000674  hal.devices.rp2350.system_reset
+     30  0x10000d70  __memcpy
+     28  0x100006f4  exec.event.alarm
+     26  0x10000c14  core1.fmt.put_u16<Tx<115200>>
+     24  0x10000d58  __fill
      20  0x100000c8  __image_def
-     20  0x10000718  hal.timer.tick.alarm
-     20  0x10000d18  sync.lock
-     18  0x10000c36  core1.hal.uart1.write<115200>
-      8  0x10000d98  __core1
-      4  0x10000d5c  __trap_overflow
-      4  0x10000d58  __trap_shift
-      2  0x10000d96  __bad_interrupt
+     20  0x10000710  hal.timer.tick.alarm
+     20  0x10000d10  sync.lock
+     18  0x10000c2e  core1.hal.uart1.write<115200>
+      8  0x10000d90  __core1
+      4  0x10000d54  __trap_overflow
+      4  0x10000d50  __trap_shift
+      2  0x10000d8e  __bad_interrupt
    size  addr        static
     164  0x200000b8  @core.1.slots (ram .bss)
-    128  0x10000da0  @ws2812.ws2812.image (flash)
+    128  0x10000d98  @ws2812.ws2812.image (flash)
     108  0x20000000  @frames (ram .bss)
      12  0x20000080  @animate.slots (ram .bss)
      12  0x20000094  @exec.tq_when (ram .bss)

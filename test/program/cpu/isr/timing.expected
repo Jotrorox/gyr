@@ -3,14 +3,14 @@ cycles on the atmega328p at 16000000 Hz, from a function's first instruction to 
      2311       -  __init               unbounded: goes on in exec.micro.run, which is unbounded
         0       -  exec.micro.run       unbounded: its control flow has a cycle that is not a loop
        17      17  hal.timer.tick.overflow exact
-      145       -  hal.engines.cpu.tick0.fired unbounded: the loop at 0x0768 (bb8) has no constant trip count
+      145       -  hal.engines.cpu.tick0.fired unbounded: the loop at 0x074c (bb8) has no constant trip count
        19      49  hal.engines.cpu.can_go data-dependent
        25      25  hal.engines.cpu.set_compare<0> exact
       196     429  hal.engines.cpu.due  data-dependent
        78     137  hal.engines.cpu.plan data-dependent
         -       -  __trap               does not return
-        -       -  __trap_bounds        does not return
         -       -  __trap_overflow      does not return
+        -       -  __trap_bounds        does not return
 isr TIMER0_OVF hal.timer.tick.overflow: 17 cycles, exact (interrupt response and vector jump: 6 more)
 isr TIMER1_COMPA hal.engines.cpu.tick0.fired: unbounded (interrupt response and vector jump: 6 more)
 program uart_tx on the cpu engine at 16000000 Hz: its cycle contract, counted with the instruction set's cycles

@@ -1,26 +1,26 @@
-flash 2512 of 4194304 bytes, ram 124 of 532472 bytes (+8 reserved), stack 72 bytes from 0x20081ff8
-core 0   flash 1752 bytes, ram 64 bytes, stack 72 bytes from 0x20081ff8
+flash 2504 of 4194304 bytes, ram 124 of 532472 bytes (+8 reserved), stack 72 bytes from 0x20081ff8
+core 0   flash 1744 bytes, ram 64 bytes, stack 72 bytes from 0x20081ff8
 core 1   flash 440 bytes, ram 32 bytes, stack 36 bytes from 0x20081000
 shared   flash 320 bytes (startup, runtime, vectors, functions both call), ram 28 bytes (statics both use)
    size  addr        function
-    828  0x10000448  hal.gpio.output
+    828  0x10000440  hal.gpio.output
     572  0x100000ec  exec.full.run
-    360  0x100007c4  core1.exec.micro.run
+    360  0x100007bc  core1.exec.micro.run
     168  0x10000000  (vectors)
     144  0x10000328  hal.devices.rp2350.clock_init
-    112  0x100003b8  hal.devices.rp2350.core_launch
-     64  0x10000784  sync.wake.woken
+    104  0x100003b8  hal.devices.rp2350.core_launch
+     64  0x1000077c  sync.wake.woken
      48  0x100000bc  __reset
-     44  0x10000974  __trap
-     40  0x1000092c  core1.hal.timer.tick.alarm
-     32  0x10000954  core1.sync.wake.woken
-     32  0x10000428  hal.devices.rp2350.system_reset
-     30  0x100009aa  __dispatch_SIO_IRQ_PROC0
+     44  0x1000096c  __trap
+     40  0x10000924  core1.hal.timer.tick.alarm
+     32  0x1000094c  core1.sync.wake.woken
+     32  0x10000420  hal.devices.rp2350.system_reset
+     30  0x100009a2  __dispatch_SIO_IRQ_PROC0
      20  0x100000a8  __image_def
-      8  0x100009c8  __core1
-      4  0x100009a4  __trap_overflow
-      4  0x100009a0  __trap_shift
-      2  0x100009a8  __bad_interrupt
+      8  0x100009c0  __core1
+      4  0x1000099c  __trap_overflow
+      4  0x10000998  __trap_shift
+      2  0x100009a0  __bad_interrupt
    size  addr        static
      28  0x20000000  @samples (ram .bss)
      24  0x2000002c  @main.slots (ram .bss)

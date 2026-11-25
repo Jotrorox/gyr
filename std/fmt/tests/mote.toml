@@ -7,3 +7,8 @@ name = "fmt_tests"
 
 [target]
 device = "rp2040"
+
+# check_f64, check_f32 and std.fmt.decode's record decoder (float_decode.mt)
+# have flash instances of a few kilobytes
+[build]
+mono_budget = 4096

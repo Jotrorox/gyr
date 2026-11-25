@@ -1,0 +1,14 @@
+test      ./tests (macos-aarch64, 11 tests, 50896 bytes of image)
+ok        the_monotonic_clock_never_goes_back
+ok        a_sleep_takes_its_time
+ok        the_wall_clock_is_past_2024
+ok        written_and_read_back
+ok        a_missing_file_is_enoent
+ok        a_path_with_a_nul_is_einval
+ok        a_pipe_through_a_child
+ok        a_child_ended_by_a_signal
+ok        a_program_that_is_not_there
+ok        bytes_each_way_over_loopback
+ok        a_connection_refused
+result    11 passed, 0 failed
+--- exit 0

@@ -8,6 +8,7 @@
 #include "deps.h"
 
 #include "comptime.h"
+#include "host.h"
 #include "manifest.h"
 #include "resolve.h"
 
@@ -771,6 +772,7 @@ const struct dep *deps_find(const struct program *p, const char *name)
 static const char *const cap_names[] = {
 	"ram", "flash", "softfloat", "softfloat64", "fpu32", "fpu64", "exact-timing", "datastacks",
 	"dma", "radio", "usb", "cores", "programs", "mmu", "os", "threads", "gpu",
+	"simd", "net", "fs",
 };
 
 /* The tier presets (doc.pdf's tier table): what tier t needs beyond tier
@@ -1216,6 +1218,66 @@ int deps_check_caps(struct program *p, const struct manifest *m)
 		if (c && p->accel[k].cfg == ACCEL_SOFT)
 			snprintf(c->value, sizeof c->value, "software");
 	}
+	caps_join(&cs, has, sizeof has);
+	int errors = 0;
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		char toml[DEPS_MAX_PATH * 2 + 16];
+		if (package_toml(p, p->mods[i], toml, sizeof toml))
+			errors += check_package(&cs, has, p, p->mods[i], toml);
+	}
+	return errors;
+}
+
+static void caps_of_host(const struct host_manifest *h, struct caps *cs)
+{
+	const struct host_caps *c = &h->caps;
+	char v[64];
+	cs->part = h->name;
+	cs->n = 0;
+	if (h->data_stack) {
+		size_text(h->data_stack, v, sizeof v);
+		caps_add(cs, "ram", v);
+	}
+	if (c->fpu32)
+		caps_add(cs, "softfloat", "");
+	if (c->fpu64)
+		caps_add(cs, "softfloat64", "");
+	static const char *const flags[] = {
+		"fpu32", "fpu64", "simd", "datastacks", "mmu", "os", "threads", "net", "fs", "gpu"
+	};
+	const uint8_t on[] = {
+		c->fpu32, c->fpu64, c->simd, c->datastacks, c->mmu,
+		c->os, c->threads, c->net, c->fs, c->gpu
+	};
+	for (size_t i = 0; i < sizeof on; i++)
+		if (on[i])
+			caps_add(cs, flags[i], "");
+}
+
+void deps_host_caps_text(const struct host_manifest *h, char *buf, size_t n)
+{
+	struct caps cs;
+	caps_of_host(h, &cs);
+	caps_join(&cs, buf, n);
+}
+
+uint8_t deps_host_tier(const struct host_manifest *h)
+{
+	struct caps cs;
+	char why[160];
+	caps_of_host(h, &cs);
+	for (int t = 1; t <= 3; t++)
+		for (int k = 0; k < TIER_NEEDS && tier_needs[t][k]; k++)
+			if (!req_met(&cs, tier_needs[t][k], why, sizeof why))
+				return (uint8_t)(t - 1);
+	return 3;
+}
+
+int deps_check_host_caps(struct program *p, const struct host_manifest *h)
+{
+	struct caps cs;
+	char has[512];
+	caps_of_host(h, &cs);
 	caps_join(&cs, has, sizeof has);
 	int errors = 0;
 	for (uint32_t i = 0; i < p->nmods; i++) {

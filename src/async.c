@@ -155,6 +155,9 @@ struct ctx {
 	 * on it: exec.event.ready(slot) after a spawn, exec.event.wake() where
 	 * something a task may wait for happens. */
 	struct ir_func *ready, *wake;
+	/* exec.event.main_end(), where the executor's exec.event has one (a
+	 * host's, docs/exec.md §16): called when async fn main returns. */
+	struct ir_func *main_end;
 	/* .block() where no executor runs (docs/exec.md §3.3): on a future
 	 * that suspends on exec.event.pending(), each turn of its loop calls
 	 * exec.event.spin(), and when hal.timer.tick's handler is bound the
@@ -1386,8 +1389,8 @@ static void overlap(struct ctx *C, struct mach *M, struct type **ft, uint32_t *o
 	offs[0] = 0;
 	for (uint32_t i = 1; i < nf; i++) {
 		type_layout(ft[i]);
-		/* on a 32-bit part a field keeps its alignment (docs/thumb.md §2) */
-		uint32_t al = TARGET_PTR_SIZE == 4 && ft[i]->align > 1 ? ft[i]->align : 1;
+		/* on a 32- or 64-bit target a field keeps its alignment (docs/thumb.md §2) */
+		uint32_t al = TARGET_PTR_SIZE >= 4 && ft[i]->align > 1 ? ft[i]->align : 1;
 		uint32_t off = al, sz = ft[i]->size;
 		for (int moved = 1; moved;) {
 			moved = 0;
@@ -2617,8 +2620,8 @@ static struct ir_opnd e_find(struct em *E, struct task *T, uint32_t site, uint32
 		 * when the stack has room (before the state is built there, so
 		 * the write hook sees it below the top), else none. */
 		struct ir_program *ir = C->ir;
-		struct type *u16 = t_int(C, "u16", 16);
 		uint32_t k = T->dyn - 1, base = ir->ds_base[k], end = base + T->slots * T->isize;
+		struct type *u16 = ir->ds_top[k]->ty;  /* a usize on a host (docs/host.md §13.1) */
 		uint32_t i = nreg(E, C->u8), off = nreg(E, C->usize);
 		uint32_t head = nblock(E), body = nblock(E), next = nblock(E), up = nblock(E);
 		uint32_t bump = nblock(E);
@@ -2945,6 +2948,8 @@ static void rewrite(struct em *E, const struct ir_insn *in)
 			e_store(E, e_field(E, 0, M->st, 0, in->sp), IMM(ASYNC_DONE), in->sp);
 			if (M->task)   /* a task that finished: who joins it is polled (docs/exec.md §3) */
 				e_hook(E, C->wake, IMM(0), in->sp);
+			if (M->task && M->task->main && C->main_end)   /* a host's process ends (docs/exec.md §16) */
+				e_hook(E, C->main_end, IMM(0), in->sp);
 			e_ret(E, 1, 1, in->sp);
 			return;
 		}
@@ -3264,7 +3269,7 @@ static void e_poll_dyn(struct em *E, struct task *T, span sp)
 	e_copy(E, off, IMM(ir->ds_base[k]), sp);
 	e_br(E, head, sp);
 	E->cur = head;
-	uint32_t top = e_cast(E, R(e_load(E, e_global(E, ir->ds_top[k], sp), t_int(C, "u16", 16), sp)),
+	uint32_t top = e_cast(E, R(e_load(E, e_global(E, ir->ds_top[k], sp), ir->ds_top[k]->ty, sp)),
 			      C->usize, sp);
 	e_cbr(E, e_op(E, IR_LT, C->tbool, R(off), R(top), sp), body, done, sp);
 	E->cur = body;
@@ -4114,6 +4119,7 @@ int pass_async(struct ir_program *ir)
 			C->executor = 1;
 			C->ready = exec_hook(C, "ready");
 			C->wake = exec_hook(C, "wake");
+			C->main_end = exec_hook(C, "main_end");
 		}
 	if (block_hooks(C, funcs, nfuncs, scans) != 0)
 		goto out;
@@ -4186,8 +4192,8 @@ int pass_async(struct ir_program *ir)
 		C->setcur = exec_hook(C, "set_current");
 	exec_rewrite(C);
 	/* A hook nothing calls goes (it was lowered for the rewrite). */
-	struct ir_func *hooks[] = {C->ready, C->wake, C->spin, C->tick};
-	for (int h = 0; h < 4; h++) {
+	struct ir_func *hooks[] = {C->ready, C->wake, C->spin, C->tick, C->main_end};
+	for (int h = 0; h < 5; h++) {
 		struct ir_func *g = hooks[h];
 		int used = 0;
 		for (uint32_t i = 0; g && i < ir->nfuncs && !used; i++)

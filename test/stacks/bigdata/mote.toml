@@ -1,0 +1,10 @@
+# test/stacks/bigdata: a part's [memory] data is at most 65535 bytes, its
+# tops being u16 offsets; a host's may be larger (docs/stacks.md §5).
+[project]
+name = "bigdata"
+
+[target]
+device = "atmega328p"
+
+[memory]
+data = "96 KB"

@@ -10,7 +10,9 @@
  * set is one error at the `use` that brings the module in, and nothing
  * is resolved, so the program gets that error and no cascade of names a
  * missing file would leave undefined. Without a device nothing is
- * checked. */
+ * checked. A module not written for a host's operating system yet holds,
+ * in its file for that OS, `pub const PENDING: Str = "WHY"` instead
+ * (docs/os.md §7): its use is one error giving WHY. */
 
 #include "modreq.h"
 
@@ -89,9 +91,12 @@ static int literal_text(const struct node *x, char *buf, size_t n)
 int modules_require(struct program *p)
 {
 	const struct module *dev = NULL;
-	for (uint32_t i = 0; i < p->nmods && !dev; i++)
+	for (uint32_t i = 0; i < p->nmods && !dev; i++) {
 		if (!strncmp(p->mods[i]->name, "hal.devices.", 12) && binding(p->mods[i], "DEVICE"))
 			dev = p->mods[i];
+		else if (!strncmp(p->mods[i]->name, "hal.hosts.", 10) && binding(p->mods[i], "HOST"))
+			dev = p->mods[i];
+	}
 	if (!dev)
 		return 0;
 	const struct node *caps = binding(dev, "CAPS");
@@ -99,7 +104,18 @@ int modules_require(struct program *p)
 	int errors = 0;
 	for (uint32_t i = 0; i < p->nmods; i++) {
 		const struct module *m = p->mods[i];
-		char need[32];
+		char need[32], why[512];
+		/* a module not written for this host yet (docs/os.md §7): its file
+		 * for the host's OS holds only `pub const PENDING: Str = "WHY"` */
+		if (m->std && literal_text(binding(m, "PENDING"), why, sizeof why)) {
+			const struct node *u = use_site(p, m);
+			if (u)
+				error_at(u->sp, "%s cannot be used on %s yet: %s", m->name, part, why);
+			else
+				error_plain("%s cannot be used on %s yet: %s", m->name, part, why);
+			errors++;
+			continue;
+		}
 		if (!m->std || !literal_text(binding(m, "REQUIRES"), need, sizeof need))
 			continue;
 		int has = 0;

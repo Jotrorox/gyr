@@ -1,10 +1,10 @@
 stop      until
-time      1750001 cycles (14.000 ms), 1581409 executed, 0 asleep (0.000 us)
+time      1750001 cycles (14.000 ms), 1581832 executed, 0 asleep (0.000 us)
 core 1    held
 stack     core 0: 184 bytes (lowest MSP 0x20041f40)
 exception core 0: 136 taken, 12 tail-chained, nested 2 deep
 uart GPIO1 "Mote, high\n" (11 bytes at 9600 baud)
 clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
-timer     12573 us counted, 121 alarms fired
+timer     12576 us counted, 121 alarms fired
 expect    1 met
 --- exit 0

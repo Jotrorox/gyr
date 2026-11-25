@@ -96,8 +96,8 @@ int ir_is_scalar(const struct type *t)
 	case TY_INT: case TY_BOOL: case TY_UNITQ: case TY_REF: case TY_BITS:
 	case TY_FUTURE: case TY_HANDLE: case TY_PTR:
 		return 1;
-	case TY_FLOAT:  /* an f32, its bits (§2.6) */
-		return t->bits == 32;
+	case TY_FLOAT:  /* an f32 or f64, its bits (§2.6) */
+		return t->bits == 32 || t->bits == 64;
 	case TY_OPAQUE:
 		return t->n == 0 && t->name && !strcmp(t->name, "Str");
 	default:
@@ -599,12 +599,19 @@ static void put_opnd(struct sbuf *b, const struct ir_func *f, const struct ir_op
 	} else if (as && as->kind == TY_BOOL) {
 		put(b, o->imm ? "true" : "false");
 	} else if (as && as->kind == TY_FLOAT) {
-		/* an f32's bits, printed as the number (§2.6) */
-		uint32_t w = (uint32_t)o->imm;
-		float x;
-		char t[40];
-		memcpy(&x, &w, 4);
-		snprintf(t, sizeof t, "%.9g", (double)x);
+		/* an f32 or f64's bits, printed as the number (§2.6) */
+		char t[48];
+		if (as->bits == 64) {
+			uint64_t w = (uint64_t)o->imm;
+			double x;
+			memcpy(&x, &w, 8);
+			snprintf(t, sizeof t, "%.17g", x);
+		} else {
+			uint32_t w = (uint32_t)o->imm;
+			float x;
+			memcpy(&x, &w, 4);
+			snprintf(t, sizeof t, "%.9g", (double)x);
+		}
 		put(b, t);
 		if (!strpbrk(t, ".eni"))
 			put(b, ".0");
@@ -736,6 +743,12 @@ const char *ir_insn_str(const struct ir_func *f, const struct ir_insn *in, char 
 		break;
 	case IR_INTRINSIC:
 		putf(&b, " %s", ir_intrinsic_name(in->aux));
+		if (in->name && in->aux == IRI_ROOT_CHECK) {  /* the roots, as messages name them */
+			put(&b, "(");
+			put_args(&b, f, in, 0);
+			putf(&b, ") \"%s\"", in->name);
+			break;
+		}
 		if (in->name)
 			putf(&b, ".%s", in->name);
 		put(&b, "(");
@@ -1080,13 +1093,13 @@ static int imm_fits(const struct type *t, int64_t x)
 		int64_t hi = (int64_t)((UINT64_C(1) << t->bits) - 1);
 		return x >= lo && x <= hi;
 	}
-	if (t->kind == TY_FLOAT)  /* an f32's bits */
-		return x >= 0 && x <= (int64_t)UINT32_MAX;
+	if (t->kind == TY_FLOAT)  /* an f32's or f64's bits */
+		return t->bits == 64 ? 1 : (x >= 0 && x <= (int64_t)UINT32_MAX);
 	return t->kind == TY_INT || t->kind == TY_UNITQ;
 }
 
 /* Operand k has type want: a register of exactly that type, or an
- * immediate of an integer, bool, unit or f32 type that fits. */
+ * immediate of an integer, bool, unit, f32 or f64 type that fits. */
 static int want_opnd(struct vctx *v, uint32_t k, const struct type *want, const char *what)
 {
 	want = norm(want);
@@ -1097,7 +1110,7 @@ static int want_opnd(struct vctx *v, uint32_t k, const struct type *want, const 
 		return -1;
 	if (!t) {
 		if (!want || (want->kind != TY_INT && want->kind != TY_BOOL && want->kind != TY_UNITQ &&
-			      !(want->kind == TY_FLOAT && want->bits == 32)))
+			      !(want->kind == TY_FLOAT && (want->bits == 32 || want->bits == 64))))
 			return fail(v, "%s is an immediate, but must have type %s", what, ts(want));
 		if (!imm_fits(want, v->in->a[k].imm))
 			return fail(v, "the immediate %lld does not fit %s", (long long)v->in->a[k].imm,
@@ -1458,16 +1471,20 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 					    "not %s", ts(d), ts(t));
 		}
 		if (in->n == 1 && (is_intk(norm(d)) || norm(d)->kind == TY_FLOAT)) {
-			/* an f32 from or to an integer of at most 32 bits (§2.6) */
+			/* float <-> float, or float <-> integer (<=32 bits on parts, <=64 on f64/hosts) */
 			t = otype(v, 0);
 			if (v->bad)
 				return -1;
-			const struct type *ft = norm(d)->kind == TY_FLOAT ? norm(d)
-				: t && norm(t)->kind == TY_FLOAT ? norm(t) : NULL;
-			const struct type *it = ft == norm(d) ? (t ? norm(t) : NULL) : norm(d);
-			if (ft && it && !(is_intk(it) && it->bits <= 32))
-				return fail(v, "cast converts an f32 to and from an integer of at most 32 "
-					    "bits, not %s", ts(it));
+			const struct type *dn = norm(d), *tn = t ? norm(t) : NULL;
+			if (dn->kind == TY_FLOAT && tn && tn->kind == TY_FLOAT)
+				return 0;
+			const struct type *ft = dn->kind == TY_FLOAT ? dn
+				: tn && tn->kind == TY_FLOAT ? tn : NULL;
+			const struct type *it = ft == dn ? tn : dn;
+			unsigned max_bits = (ft && ft->bits == 64) || TARGET_PTR_SIZE == 8 ? 64 : 32;
+			if (ft && it && !(is_intk(it) && it->bits <= max_bits))
+				return fail(v, "cast converts %s to and from an integer of at most %u "
+					    "bits, not %s", ts(ft), max_bits, ts(it));
 			if (ft)
 				return 0;
 		}
@@ -1932,6 +1949,39 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 			return in->n == 1 && in->a[0].kind == IRO_REG && is_ref_t(otype(v, 0)) && in->dst == IR_NONE &&
 				in->name ? 0 : fail(v, "core_load takes its image's reference, names its core and gives "
 						    "nothing");
+		case IRI_EXIT:   /* a host process's end (docs/host.md §9.1) */
+			if (in->n != 1 || in->dst != IR_NONE)
+				return fail(v, "exit takes a status and gives nothing");
+			if (in->a[0].kind == IRO_REG && (!(t = otype(v, 0)) || t->kind != TY_INT || t->bits != 32))
+				return v->bad ? -1 : fail(v, "exit takes an i32 status");
+			return 0;
+		case IRI_SYSCALL: case IRI_IMPORT: {   /* the host boundary (docs/host.md §9) */
+			int sys = in->aux == IRI_SYSCALL;
+			uint32_t lo = sys ? 1 : 0, hi = sys ? 7 : 8;
+			if (!in->name || in->n < lo || in->n > hi || (sys && in->a[0].kind != IRO_IMM))
+				return fail(v, sys ? "syscall names its call and takes an immediate number and "
+						     "at most six words"
+					    : "import names its symbol and takes at most eight words");
+			for (uint32_t k = lo; k < in->n; k++)
+				if (in->a[k].kind == IRO_REG && (!(t = otype(v, k)) || t->kind != TY_INT ||
+								 t->bits != 64 || !(t->flags & INT_SIGNED)))
+					return v->bad ? -1 : fail(v, "%s takes i64 words", ir_intrinsic_name(in->aux));
+			if (in->dst == IR_NONE)
+				return 0;
+			d = dst_type(v);
+			return d && d->kind == TY_INT && d->bits == 64 && (d->flags & INT_SIGNED) ? 0
+				: v->bad ? -1 : fail(v, "%s gives i64", ir_intrinsic_name(in->aux));
+		}
+		case IRI_ROOT_CHECK:   /* --check-roots on a host (docs/host.md §13.3) */
+			if (!in->name || in->n < 2 || in->n % 2 || in->dst != IR_NONE ||
+			    in->a[1].kind != IRO_IMM)
+				return fail(v, "root_check names its roots, takes an address, an immediate "
+					    "size and pairs of bounds, and gives nothing");
+			for (uint32_t k = 0; k < in->n; k++)
+				if (in->a[k].kind == IRO_REG && (!(t = otype(v, k)) || t->kind != TY_INT ||
+								 (t->flags & INT_SIGNED)))
+					return v->bad ? -1 : fail(v, "root_check takes usize operands");
+			return 0;
 		case IRI_CLI: case IRI_SEI: case IRI_RESTART: case IRI_SEV: case IRI_WFE: case IRI_FENCE:
 			return !in->n && in->dst == IR_NONE ? 0
 				: fail(v, "%s takes and gives nothing", ir_intrinsic_name(in->aux));
@@ -2148,7 +2198,8 @@ static int check_defs(struct vctx *v)
 
 static int verify_func(const struct ir_program *ir, const struct ir_func *f, char *msg, size_t n)
 {
-	struct vctx v = {f, 0, 0, NULL, msg, n, 0, 0, ir && ir->p && manifest_bus_part(ir->p->manifest)};
+	struct vctx v = {f, 0, 0, NULL, msg, n, 0, 0,
+			 ir && ir->p && (manifest_bus_part(ir->p->manifest) || ir->p->host_mf != NULL)};
 	if (f->flags & IRF_EXTERN) {   /* a signature: C has the body (docs/ir.md §2) */
 		if (f->nblocks) {
 			snprintf(msg, n, "ir: extern fn %s has blocks", f->name);

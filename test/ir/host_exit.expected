@@ -1,0 +1,30 @@
+static var @BUF: [u8; 4] in ram = [1, 2, 3, 4]
+static var @hal.host.ARGS: [usize; 3] in ram = [0, 0, 0]
+
+fn main() -> u8 main {
+  var %0 a: usize
+  var %5 b: u8
+  var %9 w: usize
+bb0:
+  %1: &mut ram [u8; 4] = global @BUF
+  %3: &mut ram u8 = elem %1, 0
+  %0: usize = cast %3
+  check_add %0, 1 : usize @12:25
+  %6: usize = add %0, 1
+  %7: &ram u8 = cast %6
+  %5: u8 = load.ram %7
+  %10: &mut ram [usize; 3] = global @hal.host.ARGS
+  %11: &mut ram usize = elem %10, 1
+  %12: usize = load.ram %11
+  %13: &ram usize = cast %12
+  %9: usize = load.ram %13
+  %15: bool = eq %9, 0
+  cbr %15, bb1, bb2
+bb1:
+  %16: i32 = cast %5
+  intrinsic exit(%16)
+  trap unreachable @15:9
+bb2:
+  ret %5
+}
+--- exit 0

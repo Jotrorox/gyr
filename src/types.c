@@ -210,7 +210,7 @@ unsigned target_ptr_size = 2;
 
 void types_set_ptr_size(unsigned bytes)
 {
-	target_ptr_size = bytes == 4 ? 4 : 2;
+	target_ptr_size = bytes == 8 ? 8 : bytes == 4 ? 4 : 2;
 }
 
 static struct type *t_int_named(const char *name)
@@ -302,6 +302,14 @@ int pool_decl_gen(const struct decl *d)
 int pool_flag_arg(const struct node *x)
 {
 	return x && x->kind == N_IDENT && x->name && !strcmp(x->name, "gen");
+}
+
+/* The bytes of a capped array's length (`[T; ..N]`): 1 up to N = 255,
+ * 2 up to 65535, else 4 (a growing array's view on a host, docs/host.md
+ * §13.1, is [T; ..4294967295]). */
+uint32_t cap_len_size(uint32_t n)
+{
+	return n > 0xffffu ? 4u : n > 0xffu ? 2u : 1u;
 }
 
 /* The bytes of a pool's length: 1 up to 255 slots, else 2. */
@@ -1497,7 +1505,8 @@ static int is_varint(const struct type *t)
  * serves RV32 too: "rv32" agrees with it on every type that crosses. */
 static uint32_t c_align(const struct type *t)
 {
-	const struct cabi *abi = cabi_find(TARGET_PTR_SIZE == 2 ? "avr" : "arm");
+	const struct cabi *abi = cabi_find(TARGET_PTR_SIZE == 2 ? "avr"
+					   : TARGET_PTR_SIZE == 8 ? "lp64" : "arm");
 	switch (t->kind) {
 	case TY_BOOL:
 		return abi->align[CT_BOOL];
@@ -1631,7 +1640,7 @@ int type_layout(struct type *t)
 			/* a sequential array is laid out as [u8; ..N]: N bytes and
 			 * their length (docs/enums.md §2) */
 			if (t->sub == ARR_CAP && !t->decl) {
-				uint32_t pre = t->len > 0xff ? 2 : 1;
+				uint32_t pre = cap_len_size(t->len);
 				align = pre;
 				size = align_up(pre + t->len, pre);
 			} else {
@@ -1645,7 +1654,7 @@ int type_layout(struct type *t)
 		} else if (t->sub == ARR_FIXED) {
 			size = align_up(t->a->size, t->a->align) * t->len;
 		} else if (t->sub == ARR_CAP) {
-			uint32_t pre = t->len > 0xff ? 2 : 1;
+			uint32_t pre = cap_len_size(t->len);
 			if (pre > align)
 				align = pre;
 			size = align_up(align_up(pre, t->a->align) +
@@ -2256,7 +2265,8 @@ const char *c_repr_why(struct type *t, int ret, int field, char *buf, size_t n)
 			return "C has no fixed-point type; pass its integer";
 		return NULL;
 	case TY_FLOAT:
-		return t->bits == 32 ? NULL : "only f32 crosses; Mote has no f64 on a part";
+		return t->bits == 32 || (t->bits == 64 && TARGET_PTR_SIZE == 8)
+			? NULL : "only f32 crosses; Mote has no f64 on a part";
 	case TY_PTR:
 		return c_repr_why(t->a, 0, 1, buf, n);
 	case TY_REF: {

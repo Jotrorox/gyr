@@ -6,6 +6,7 @@
 
 #include "comptime.h"
 #include "cores.h"
+#include "stacks.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -541,6 +542,37 @@ static void toml_target_key(struct toml *t, struct ct_project *pr)
 		toml_eol(t, "target");
 		return;
 	}
+	if (!strcmp(key, "host")) {
+		char v[64];
+		uint32_t va = t->i;
+		if (toml_str_value(t, v, sizeof v, "target", "host", "a host's name, as in host = "
+				   "\"linux-aarch64\"") != 0)
+			return;
+		if (!v[0] || strlen(v) >= sizeof pr->cfg.host || strchr(v, '.') || strchr(v, '/')) {
+			error_at(tspan(t, va, t->i), "[target] host must be a host's name, as in "
+				 "host = \"linux-aarch64\"");
+			t->errors++;
+			return;
+		}
+		snprintf(pr->cfg.host, sizeof pr->cfg.host, "%s", v);
+		toml_eol(t, "target");
+		return;
+	}
+	if (!strcmp(key, "link")) {
+		char v[32];
+		uint32_t va = t->i;
+		if (toml_str_value(t, v, sizeof v, "target", "link", "\"static\" or \"dynamic\"") != 0)
+			return;
+		if (strcmp(v, "static") && strcmp(v, "dynamic")) {
+			error_at(tspan(t, va, t->i), "[target] link must be \"static\" or \"dynamic\", "
+				 "not \"%s\"", v);
+			t->errors++;
+			return;
+		}
+		snprintf(pr->cfg.link_mode, sizeof pr->cfg.link_mode, "%s", v);
+		toml_eol(t, "target");
+		return;
+	}
 	if (strcmp(key, "opt")) {
 		skip_line(t);
 		return;
@@ -685,7 +717,17 @@ static void toml_flash_key(struct toml *t, struct ct_project *pr)
 
 /* A size ("4 KB", "512 B", "1.5 KB"; KB is 1024 bytes) in bytes, 1 to
  * 65535; 0 when v is not one. */
+static uint32_t mem_size_max(const char *v, uint64_t max);
+
+/* A size of at most 65535 bytes ("N B", "N KB"): a pinned stack's. */
 static uint32_t mem_size(const char *v)
+{
+	return mem_size_max(v, 65535);
+}
+
+/* A size in B, KB or MB (KiB, MiB; 1024 each), a decimal point allowed,
+ * from 1 byte to max, or 0. */
+static uint32_t mem_size_max(const char *v, uint64_t max)
 {
 	const char *q = v;
 	uint64_t whole = 0, frac = 0, fdiv = 1;
@@ -701,9 +743,10 @@ static uint32_t mem_size(const char *v)
 			}
 	while (*q == ' ')
 		q++;
-	uint64_t unit = !strcmp(q, "B") ? 1 : !strcmp(q, "KB") || !strcmp(q, "KiB") ? 1024 : 0;
+	uint64_t unit = !strcmp(q, "B") ? 1 : !strcmp(q, "KB") || !strcmp(q, "KiB") ? 1024 :
+		max > 65535 && (!strcmp(q, "MB") || !strcmp(q, "MiB")) ? 1024 * 1024 : 0;
 	uint64_t bytes = whole * unit + frac * unit / fdiv;
-	if (!digits || !unit || (frac * unit) % fdiv || bytes == 0 || bytes > 65535)
+	if (!digits || !unit || (frac * unit) % fdiv || bytes == 0 || bytes > max)
 		return 0;
 	return (uint32_t)bytes;
 }
@@ -915,10 +958,11 @@ static void toml_memory_key(struct toml *t, struct ct_project *pr)
 	}
 	char v[64];
 	uint32_t va = t->i;
-	static const char what[] = "a size in B or KB, at most 65535 bytes, as in data = \"4 KB\"";
+	static const char what[] = "a size in B, KB or MB, at most 65535 bytes on a part and 1024 MB "
+		"on a host, as in data = \"4 KB\"";
 	if (toml_str_value(t, v, sizeof v, "memory", "data", what) != 0)
 		return;
-	uint32_t bytes = mem_size(v);
+	uint32_t bytes = mem_size_max(v, DS_HOST_REGION_MAX);
 	if (!bytes) {
 		error_at(tspan(t, va, t->i), "[memory] data must be %s, not \"%s\"", what, v);
 		t->errors++;
@@ -927,6 +971,52 @@ static void toml_memory_key(struct toml *t, struct ct_project *pr)
 	pr->cfg.data = bytes;
 	pr->cfg.data_sp = tspan(t, va, t->i);
 	toml_eol(t, "memory");
+}
+
+static void toml_cfg_str_list(struct toml *t, const char *table, const char *key,
+			  char *out, size_t stride, uint32_t max, uint32_t *count)
+{
+	skip_ws(t, 0);
+	if (t->i >= t->len || t->s[t->i] != '[') {
+		error_at(tspan(t, t->i, t->i + 1), "[%s] %s must be an array of strings", table, key);
+		t->errors++;
+		skip_line(t);
+		return;
+	}
+	t->i++;
+	for (;;) {
+		skip_ws(t, 1);
+		if (t->i < t->len && t->s[t->i] == ']') {
+			t->i++;
+			toml_eol(t, table);
+			return;
+		}
+		if (t->i >= t->len || t->s[t->i] != '"') {
+			error_at(tspan(t, t->i, t->i + 1), "expected a string in [%s] %s", table, key);
+			t->errors++;
+			skip_line(t);
+			return;
+		}
+		char elem[128];
+		uint32_t a = t->i;
+		if (toml_string(t, elem, sizeof elem) != 0)
+			return;
+		if (*count >= max) {
+			error_at(tspan(t, a, t->i), "[%s] %s has more than %u entries",
+				 table, key, max);
+			t->errors++;
+		} else if (strlen(elem) >= stride) {
+			error_at(tspan(t, a, t->i), "[%s] %s entry '%s' is too long",
+				 table, key, elem);
+			t->errors++;
+		} else {
+			snprintf(out + (size_t)(*count) * stride, stride, "%s", elem);
+			(*count)++;
+		}
+		skip_ws(t, 1);
+		if (t->i < t->len && t->s[t->i] == ',')
+			t->i++;
+	}
 }
 
 /* [std] (docs/exec.md §14.1): exec, the executor async fn main runs on
@@ -980,7 +1070,113 @@ static void toml_std_key(struct toml *t, struct ct_project *pr)
 		toml_eol(t, "std");
 		return;
 	}
-	error_at(tspan(t, ka, kb), "unknown key '%s' in [std]; expected exec or tick", key);
+	if (!strcmp(key, "features")) {
+		toml_cfg_str_list(t, "std", "features", &pr->cfg.std_features[0][0],
+			      sizeof pr->cfg.std_features[0], 16, &pr->cfg.nstd_features);
+		return;
+	}
+	error_at(tspan(t, ka, kb), "unknown key '%s' in [std]; expected exec, tick or features", key);
+	t->errors++;
+	skip_line(t);
+}
+
+static void toml_run_key(struct toml *t, struct ct_project *pr)
+{
+	char key[64], v[128];
+	uint32_t ka, kb;
+	if (toml_key(t, key, sizeof key, &ka, &kb, "run") != 0)
+		return;
+	if (!strcmp(key, "container")) {
+		if (toml_str_value(t, v, sizeof v, "run", "container",
+				   "a container image or runtime name") != 0)
+			return;
+		snprintf(pr->cfg.container, sizeof pr->cfg.container, "%s", v);
+		toml_eol(t, "run");
+		return;
+	}
+	error_at(tspan(t, ka, kb), "unknown key '%s' in [run]; expected container", key);
+	t->errors++;
+	skip_line(t);
+}
+
+static void toml_threads_key(struct toml *t, struct ct_project *pr)
+{
+	char key[64];
+	uint32_t ka, kb;
+	if (toml_key(t, key, sizeof key, &ka, &kb, "threads") != 0)
+		return;
+	if (!strcmp(key, "max") || !strcmp(key, "workers")) {
+		uint64_t v = 0;
+		if (toml_positive(t, "threads", key, &v) != 0)
+			return;
+		if (key[0] == 'm')
+			pr->cfg.threads_max = (uint32_t)v;
+		else
+			pr->cfg.threads_workers = (uint32_t)v;
+		toml_eol(t, "threads");
+		return;
+	}
+	error_at(tspan(t, ka, kb), "unknown key '%s' in [threads]; expected max or workers", key);
+	t->errors++;
+	skip_line(t);
+}
+
+static void toml_cpu_key(struct toml *t, struct ct_project *pr)
+{
+	char key[64];
+	uint32_t ka, kb;
+	if (toml_key(t, key, sizeof key, &ka, &kb, "cpu") != 0)
+		return;
+	if (!strcmp(key, "require")) {
+		toml_cfg_str_list(t, "cpu", "require", &pr->cfg.cpu_require[0][0],
+			      sizeof pr->cfg.cpu_require[0], 16, &pr->cfg.ncpu_require);
+		return;
+	}
+	error_at(tspan(t, ka, kb), "unknown key '%s' in [cpu]; expected require", key);
+	t->errors++;
+	skip_line(t);
+}
+
+static void toml_bench_key(struct toml *t, struct ct_project *pr)
+{
+	char key[64];
+	uint32_t ka, kb;
+	if (toml_key(t, key, sizeof key, &ka, &kb, "bench") != 0)
+		return;
+	if (!strcmp(key, "runs")) {
+		uint64_t v = 0;
+		if (toml_positive(t, "bench", "runs", &v) != 0)
+			return;
+		pr->cfg.bench_runs = (uint32_t)v;
+		toml_eol(t, "bench");
+		return;
+	}
+	if (!strcmp(key, "tolerance")) {
+		skip_ws(t, 0);
+		if (t->i < t->len && t->s[t->i] == '"') {
+			char v[32];
+			uint32_t va = t->i;
+			if (toml_str_value(t, v, sizeof v, "bench", "tolerance",
+					   "a percentage such as \"5%\"") != 0)
+				return;
+			char *end = NULL;
+			unsigned long pct = strtoul(v, &end, 10);
+			if (end == v || (end[0] != '\0' && strcmp(end, "%") != 0) || pct == 0 || pct > 100) {
+				error_at(tspan(t, va, t->i), "[bench] tolerance must be 1%% to 100%%, not \"%s\"", v);
+				t->errors++;
+				return;
+			}
+			pr->cfg.bench_tolerance_pct = (uint32_t)pct;
+		} else {
+			uint64_t v = 0;
+			if (toml_positive(t, "bench", "tolerance", &v) != 0)
+				return;
+			pr->cfg.bench_tolerance_pct = (uint32_t)v;
+		}
+		toml_eol(t, "bench");
+		return;
+	}
+	error_at(tspan(t, ka, kb), "unknown key '%s' in [bench]; expected runs or tolerance", key);
 	t->errors++;
 	skip_line(t);
 }
@@ -1127,6 +1323,11 @@ static void toml_target_str(const struct program *p, const char *key, char *buf,
 void ct_toml_device(const struct program *p, char *buf, size_t cap)
 {
 	toml_target_str(p, "device", buf, cap);
+}
+
+void ct_toml_host(const struct program *p, char *buf, size_t cap)
+{
+	toml_target_str(p, "host", buf, cap);
 }
 
 /* [target] arch (docs/manifest.md §24.10): "riscv" or "arm", else "". */
@@ -1336,7 +1537,7 @@ static int toml_load(struct ct_project *pr, const char *path)
 	const struct source_file *f = diag_file((uint32_t)file);
 	struct toml t = {(uint32_t)file, f->text, 0, f->len, 0};
 	int in_comptime = 0, in_build = 0, in_target = 0, in_flash = 0, in_memory = 0, in_std = 0;
-	int in_security = 0;
+	int in_security = 0, in_run = 0, in_threads = 0, in_cpu = 0, in_bench = 0;
 	uint32_t in_core = 0;
 	char part[40] = "", table[48] = "";
 	while (t.i < t.len) {
@@ -1359,6 +1560,10 @@ static int toml_load(struct ct_project *pr, const char *path)
 			in_memory = b - a == 6 && !strncmp(t.s + a, "memory", 6);
 			in_std = b - a == 3 && !strncmp(t.s + a, "std", 3);
 			in_security = b - a == 8 && !strncmp(t.s + a, "security", 8);
+			in_run = b - a == 3 && !strncmp(t.s + a, "run", 3);
+			in_threads = b - a == 7 && !strncmp(t.s + a, "threads", 7);
+			in_cpu = b - a == 3 && !strncmp(t.s + a, "cpu", 3);
+			in_bench = b - a == 5 && !strncmp(t.s + a, "bench", 5);
 			part[0] = 0;
 			/* [core.N]: the block of core N, 1 to 3 (docs/cores.md §2) */
 			in_core = 0;
@@ -1413,6 +1618,22 @@ static int toml_load(struct ct_project *pr, const char *path)
 		}
 		if (in_security) {
 			toml_security_key(&t, pr);
+			continue;
+		}
+		if (in_run) {
+			toml_run_key(&t, pr);
+			continue;
+		}
+		if (in_threads) {
+			toml_threads_key(&t, pr);
+			continue;
+		}
+		if (in_cpu) {
+			toml_cpu_key(&t, pr);
+			continue;
+		}
+		if (in_bench) {
+			toml_bench_key(&t, pr);
 			continue;
 		}
 		if (part[0]) {

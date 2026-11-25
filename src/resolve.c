@@ -556,7 +556,7 @@ void program_resolve(struct program *p)
 	uint32_t ndev = 0;
 	for (uint32_t i = 0; i < p->nmods; i++) {
 		const char *n = p->mods[i]->name;
-		if (n && !strncmp(n, "hal.devices.", 12)) {
+		if (n && (!strncmp(n, "hal.devices.", 12) || !strncmp(n, "hal.hosts.", 10))) {
 			r.dev = p->mods[i];
 			ndev++;
 		}

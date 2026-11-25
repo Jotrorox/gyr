@@ -1,0 +1,6 @@
+--- stderr
+err_fd_use_after_close.mt:9:23: error: 'fd' is used after it was consumed
+   9 |     let _ = sys_close(fd)
+     |                       ^~
+1 error generated.
+--- exit 1

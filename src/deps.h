@@ -12,6 +12,7 @@
 
 struct program;
 struct manifest;
+struct host_manifest;
 
 #define DEPS_MAX 32          /* packages in one program */
 #define DEPS_MAX_PATH 1024
@@ -77,5 +78,10 @@ uint8_t deps_tier(const struct manifest *m);
 /* The capability set as one line, as the requires grammar writes it
  * ("ram = 512 B, flash = 8 KB, exact-timing, cores = 1"). */
 void deps_caps_text(const struct manifest *m, char *buf, size_t n);
+
+/* Host capability equivalents (docs/host.md). */
+int deps_check_host_caps(struct program *p, const struct host_manifest *h);
+uint8_t deps_host_tier(const struct host_manifest *h);
+void deps_host_caps_text(const struct host_manifest *h, char *buf, size_t n);
 
 #endif

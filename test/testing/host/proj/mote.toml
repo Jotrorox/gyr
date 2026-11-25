@@ -1,0 +1,5 @@
+[package]
+name = "proj"
+
+[target]
+host = "macos-aarch64"

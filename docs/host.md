@@ -1,0 +1,791 @@
+# Host manifests — the specification of `src/host.c`
+
+This file is the spec of host manifests, the OS boundary schema, the
+64-bit host front-end plumbing (Phase 4, task 68), the lowering of the
+boundary's calls (§9), what `mote build`, `mote size`, `mote run` and
+`mote sign` do for a host (§10, §11; tasks 70, 81, 82; `host_*`,
+`build_host`, `size_host`, `cmd_run` with `--watch` and `cmd_sign` in `src/driver.c`,
+`elf64_print_segments` in `src/elf64.c`, `macho_print_segments` in
+`src/macho.c`), and of data stacks, the root checks and the guard pages
+on a host (§13, task 72: the host's region in `src/stacks.c`, its tops in
+`src/ir_lower.c`, the sites `roots_check` keeps in `src/roots.c`, the
+`root_check` intrinsic, and `src/a64_rt.c`'s `_start`, `__mote_root_check`,
+`__mote_root_where`, `__mote_sigsegv` and the main stack's bound), of
+the process built-ins and the arguments (§9.1, §10.1: `hal.host`'s `exit`,
+`mem_u8`, `mem_word`, `addr`, `addr_of` and `ARGS`, `src/a64_rt.c`'s
+`__mote_exit` and `_start`'s argc, argv and envp), and of what a host
+changes for the executor and std.os (§14: the host family's files,
+docs/exec.md §16, docs/os.md). The code follows this
+file; when they disagree, the code is wrong or this file is changed first,
+in the same commit.
+
+A host manifest is Mote source: the module `hal.hosts.NAME` in the
+standard library (`std/hal/hosts/NAME/`). It states a hosted OS target's
+facts as constants whose types come from `hal.host` (`std/hal/host/host.mt`),
+and it declares the host's kernel boundary (raw syscalls on Linux, typed
+dynamic-library imports on macOS). Adding a host target is writing a
+manifest; nothing in `src/` changes.
+
+`std/hal/hosts/` holds host manifests and nothing else: every module whose
+name starts `hal.hosts.` is taken for one (the target prelude in
+`resolve.c`, the two-manifests check of `host_check`, `mote host list`'s
+directory walk), so a second module there, or a submodule of one, would be
+a second manifest. Code for a host that is not its manifest lives
+elsewhere: the hosted Linux HAL of Phase 4 task 80 (`Pin`, `SpiBus`,
+`I2cBus`, `UartTx`/`UartRx` over character devices) is `hal.linux`,
+`std/hal/linux/`; the operating system's own API is `std.os` (`std/os/`,
+docs/os.md), and a module's files for one OS are its `NAME.macos.mt`,
+`NAME.linux.mt` (§14).
+
+## 1. Selecting a host
+
+A host is selected in one of two ways:
+
+- On the command line: `--host NAME` (e.g. `--host linux-aarch64` or
+  `--host macos-aarch64`). Hyphens in `NAME` are normalized to underscores
+  when resolving the module directory (`linux-aarch64` →
+  `hal.hosts.linux_aarch64`, `macos-aarch64` → `hal.hosts.macos_aarch64`).
+  Both forms are accepted identically.
+- In `mote.toml`: `[target] host = "linux-aarch64"`.
+
+`--target` (a bare-metal device) and `--host` (an OS host) are mutually
+exclusive; specifying both is a usage error.
+
+When a host is active:
+
+- `front_end()` loads `hal.hosts.<mod_name>` instead of `hal.devices.<target>`,
+  and the modules' files of the host's family: its OS's, else every
+  host's (§14, docs/manifest.md §19).
+- `types_set_ptr_size(8)` sets pointers, `usize`, and `isize` to 64 bits
+  (8-byte aligned).
+- The host module acts as the target prelude in `resolve.c`, just as a
+  device module does for bare-metal targets.
+- After `comptime_run()`, `host_check()` reads `HOST`, `CAPS`, `SIGNALS`,
+  and `SYSCALLS` or `IMPORTS` into `p->host_mf` (`struct host_manifest`)
+  and validates them.
+
+`mote check --manifest --host NAME FILE.mt` prints the host table.
+
+`mote host list [FILE.mt]` enumerates every host directory under
+`std/hal/hosts/`, checks its manifest, and prints its name, architecture,
+ABI, executable image format, capability tier, and capability set. When
+`FILE.mt` is given, it also checks `FILE.mt` against each host and prints
+either `checks` or the first error.
+
+## 2. Schema (`std/hal/host/host.mt`)
+
+`hal.host` defines the shared vocabulary of all host manifests:
+
+| type | purpose |
+|---|---|
+| `HostArch` | `AArch64`, `X86_64` |
+| `HostOs` | `Linux`, `MacOS`, `Windows` |
+| `AbiKind` | `Aapcs64`, `Aapcs64Darwin`, `SysV64`, `Win64` |
+| `ImageKind` | `Elf64`, `MachO64`, `Pe64` |
+| `LinkMode` | `Static`, `Dynamic` |
+| `BoundaryKind` | `Syscall`, `Import` |
+| `WakeKind` | `IoUring`, `Epoll`, `Kqueue`, `Iocp` |
+| `ThreadModel` | `Clone3`, `Pthread`, `CreateThread` |
+| `CpuFeatures` | baseline and optional CPU feature names (`neon`, `crc32`, `aes`, `sha2`, `atomics`, …) |
+| `Host` | host identity, ABI, image format, supported link modes, boundary kind/library, `page_size`, `va_bits`, `data_stack_bytes`, `tls_reg`, `reserved_reg`, wake kinds, thread model, CPU features |
+| `Syscall` | `{ name, nr, args }` entry in a raw-syscall host's `SYSCALLS` table |
+| `Import` | `{ name, lib, args }` entry in an import-boundary host's `IMPORTS` table |
+| `SignalVec` | `{ name, num }` signal number entry in `SIGNALS` |
+| `HostCaps` | tier-3 host capabilities (`ram_bytes`, `fpu32`, `fpu64`, `simd`, `mmu`, `os`, `threads`, `net`, `fs`, `gpu`, `datastacks`) |
+| `Fd` | `affine struct Fd { pub raw: i32 }` — linear/affine file descriptor handle with `fd_from_raw`, `fd_raw`, and `fd_into_raw` |
+| `Errno` | `pub struct Errno { pub code: i32 }` |
+| `Prot`, `MapFlags` | `mmap`/`mprotect` protection and mapping bitflags (`PROT_NONE`, `PROT_READ`, `PROT_WRITE`, `PROT_EXEC`) |
+
+Because `Fd` is `affine`, passing an integer where a `Fd` is expected is a
+type error, and using a `Fd` after a consuming operation such as
+`sys_close(fd)` is rejected by the affine checker.
+
+## 3. Checked-in hosts
+
+### 3.1 `linux-aarch64` (`std/hal/hosts/linux_aarch64/`)
+
+- **`manifest.mt`**: `AArch64`, `Linux`, `Aapcs64`, `Elf64`, link modes
+  `[Static, Dynamic]`, `BoundaryKind.Syscall`, 4 KiB page (`4096`),
+  `va_bits: 48` (overridable at runtime via `host_va_bits()` from
+  `/proc/cpuinfo`), 256 MiB virtual `data_stack` reservation, TLS register
+  `tpidr_el0`, wake `[IoUring, Epoll]`, `ThreadModel.Clone3`, baseline CPU
+  features `[neon, crc32, aes, sha2, atomics]`, Linux `SIGNALS`
+  (`SIGINT=2`, `SIGSEGV=11`, `SIGPIPE=13`, `SIGALRM=14`, `SIGTERM=15`,
+  `SIGCHLD=17`, `SIGPROF=27`), `MAP_*` flags, and Linux `Errno` constants.
+- **`syscalls.mt`**: 53 `SYS_*` constants and `SYSCALLS: [Syscall; 53]`
+  following Linux `asm-generic/unistd.h` (AArch64), plus typed
+  `#[intrinsic]` wrappers (`sys_read`, `sys_write`, `sys_openat`,
+  `sys_close`, `sys_mmap`, `sys_munmap`, `sys_mprotect`, `sys_socket`,
+  `sys_clock_gettime`, `sys_nanosleep`, `sys_getrusage`,
+  `sys_epoll_create1`, `sys_epoll_ctl`, `sys_epoll_pwait`, `sys_exit`,
+  `sys_exit_group`, …) and the C structs they take (`EpollEvent`,
+  `Rusage`; `hal.host.Timespec`).
+
+### 3.2 `macos-aarch64` (`std/hal/hosts/macos_aarch64/`)
+
+- **`manifest.mt`**: `AArch64`, `MacOS`, `Aapcs64Darwin` (`x18` reserved by
+  Darwin), `MachO64`, link modes `[Dynamic]` (Apple Silicon prohibits
+  static userland binaries), `BoundaryKind.Import` against
+  `/usr/lib/libSystem.B.dylib`, 16 KiB page (`16384`), `va_bits: 47`,
+  256 MiB virtual `data_stack` reservation, TLS register `tpidrro_el0`,
+  wake `[Kqueue]`, `ThreadModel.Pthread`, baseline CPU features
+  `[neon, crc32, aes, sha2, atomics]`, Darwin `SIGNALS` (`SIGCHLD=20`),
+  Darwin `MAP_*` flags, and Darwin `Errno` constants.
+- **`imports.mt`**: 59 typed `libSystem` entries in `IMPORTS: [Import; 59]`
+  (`read`, `write`, `open`, `close`, `lseek`, `pread`, `pwrite`, `fstat`,
+  `opendir`, `readdir`, `closedir`, `mmap`, `munmap`, `mprotect`, sockets,
+  `pipe`, `dup2`, `fcntl`, `ioctl`, `posix_spawn`, `waitpid`, pthreads,
+  `exit`, `_exit`, signals, `clock_gettime`, `nanosleep`, `kqueue`,
+  `kevent`, `sysctlbyname`, `getenv`, `arc4random_buf`, `unlink`, `mkdir`,
+  `setitimer`, `gettimeofday`, `getsockname`, `getsockopt`, `getrusage`,
+  `fsync`, the `posix_spawn_file_actions_*`, `__error`: errno's address,
+  which the lowering of a `Result<_, Errno>` reads, §9, …), `VARIADIC`
+  (open, fcntl, ioctl: §9), the C structs the wrappers take (`Kevent`,
+  `Rusage`), plus typed `#[intrinsic]` wrappers: std.os's macOS half
+  rests on them (docs/os.md §2). A path crosses as `&u8`, the first byte
+  of a NUL-terminated copy (`sys_open`, `sys_unlink`, `sys_posix_spawn`).
+
+## 4. `tools/syscall2mote`
+
+`tools/syscall2mote.c` is a standalone C11 tool (built by `tools/build.sh`
+into `build-tools/syscall2mote`) that generates Mote `SYS_*` constants and
+a `SYSCALLS: [Syscall; N]` array from Linux kernel tables:
+
+```sh
+build-tools/syscall2mote /usr/include/asm-generic/unistd.h [NAME...]
+build-tools/syscall2mote --abi 64 arch/x86/entry/syscalls/syscall_64.tbl [NAME...]
+```
+
+It understands `#define __NR_<name> <expr>` (including macro references and
+`+`/`-` offsets, skipping non-syscall sentinel macros such as
+`__NR_arch_specific_syscall` and `__NR_syscalls`) as well as `.tbl` files
+(`nr abi name entry`, selecting `common` plus the requested `--abi`,
+default `64`). Optional trailing `NAME...` arguments filter the emitted
+syscalls.
+
+## 5. `mote.toml` host configuration
+
+In addition to embedded project tables, `mote.toml` accepts these host
+configuration keys (`src/comptime_io.c`, `struct project_cfg` in
+`src/resolve.h`):
+
+```toml
+[target]
+host = "macos-aarch64"   # mutually exclusive with [target] device
+opt = "speed"            # "size" | "speed"
+link = "dynamic"         # "static" | "dynamic"
+
+[std]
+features = ["net", "fs"]
+
+[run]
+container = "none"       # a command mote run shells out to (§10)
+
+[threads]
+max = 8
+workers = 4
+
+[cpu]
+require = ["neon", "aes"]
+
+[bench]
+runs = 5
+tolerance = 3
+```
+
+`[bench]` (task 71) is mote bench's (docs/tools.md §2.9): `runs`, the
+counted runs of each bench (default 5, at most 100; `--runs N` overrides
+it), and `tolerance`, the most a bench's spread may be, in percent (`3` or
+`"3%"`, 1 to 100; default 5); over it, the bench is refused as noisy.
+Any other key is an error.
+
+## 6. Validation (`src/host.c`)
+
+`host_check()` checks that:
+
+1. `HOST` exists, has type `hal.host.Host`, and has a non-empty name, a
+   power-of-two `page_size` (≥ 4096), valid `va_bits` (32..57), a positive
+   `data_stack_bytes` aligned to `page_size`, at least one `LinkMode`, and
+   at least one `WakeKind`.
+2. When `boundary == BoundaryKind.Syscall`, `SYSCALLS` is present and has
+   no duplicate names. When `boundary == BoundaryKind.Import`, `boundary_lib`
+   is non-empty and `IMPORTS` is present with no duplicate names; an
+   optional `VARIADIC` names only IMPORTS entries, each with at most its
+   `args` fixed arguments (§9).
+3. `SIGNALS` has no duplicate signal names.
+4. `CAPS` exists and is converted to Mote's capability bitmap
+   (`caps_of_host`, tier 3 in `src/deps.c`).
+
+`host_va_bits(const struct host_manifest *h)` returns `h->va_bits`, except
+on Linux hosts where it probes `/proc/cpuinfo` (`address sizes: ... virtual`)
+and returns the detected virtual address width when present (in 36..57).
+
+## 7. 64-bit front-end, C ABI, and IR rules
+
+When targeting a 64-bit host (`TARGET_PTR_SIZE == 8` / `p->host_mf != NULL`):
+
+- **Pointer width**: `usize`, `isize`, references, and raw pointers are
+  64-bit with 8-byte alignment (`types_set_ptr_size(8)`).
+- **Data stacks**: `src/stacks.c` aligns data stacks to `TARGET_PTR_SIZE`
+  (8 bytes on 64-bit hosts, 4 on 32-bit targets, 1 on 16-bit AVR).
+- **64-bit floating point (`f64`)**: `src/types.c` (`c_repr`), `src/ir.c`
+  (scalar type, `%.17g` immediate printing, `IR_CAST` verification), and
+  `src/ir_lower.c` (decimal literals, static initializers, constant folding,
+  `f32 ↔ f64` and up to 64-bit integer ↔ float casts) accept `f64` whenever
+  the host exposes `fpu64`.
+- **C ABIs (`src/cparse.c`)**: adds `"lp64"`, `"aarch64"` (unsigned `char`,
+  LP64, 16-byte `long double`), `"sysv64"` (signed `char`, LP64, 16-byte
+  `long double`), and `"win64"` (signed `char`, LLP64 where `long` is 4
+  bytes and pointers are 8 bytes). `c_align` in `src/types.c` selects
+  `"lp64"` when `TARGET_PTR_SIZE == 8`.
+- **IR verification**: `verify_func()` in `src/ir.c` treats host targets as
+  flat memory-mapped address spaces (`v.mapped = 1`).
+
+## 8. Tests
+
+- `test/host/linux_aarch64.mt` — `mote check --manifest --host linux-aarch64`
+- `test/host/macos_aarch64.mt` — `mote check --manifest --host macos-aarch64`
+- `test/host/err_fd.mt` — type error passing raw integer where `Fd` is required
+- `test/host/err_fd_use_after_close.mt` — affine error closing `Fd` twice
+- `test/host/err_target_host.mt` — error passing both `--target` and `--host`
+- `test/host/f64_ir.mt` — 64-bit `usize` and `f64` IR lowering + verification
+- `test/host/toml_host/` — `[target] host` and Phase 4 `mote.toml` tables
+- `test/host/pool_link.mt` — a pool link is its width's bytes on a
+  64-bit host, not a pointer's (the AArch64 backend once stored it as
+  eight, over the pool's length)
+- `test/host/image.sh` — the images end to end (§10, §11): hello's sizes
+  against bench/gates.txt, `readelf -l` and `otool -l` goldens, the
+  Mach-O run natively and its signature, `mote sign`, `mote run`'s
+  status, `[run] container`, and with `MOTE_CONTAINER` the Linux images
+  in a container; test/host/run.sh runs it
+- `test/testing/host/run.sh` — `mote test` on the hosts (docs/tools.md
+  §2.8), `./test/run.sh`'s `host:test`; `test/host_corpus.sh` — the
+  native corpus (§12), its `host_corpus`
+- `test/unit/test_a64_forms.c` — every instruction form of the AArch64
+  encoder (`src/a64_enc.c`, through which every word the backend emits
+  goes, its fixups re-encoded too): a table that calls each entry point
+  of `src/a64_enc.h` in each of its forms (both widths, every FP size and
+  NEON arrangement it takes, the shift and extend kinds, sp and zr, the
+  offsets' ends; 1337 rows, 259 entry points) beside the assembly it
+  means. `test/a64/objdump.sh` (not in the suite; skipped without LLVM)
+  assembled that text with llvm-mc and committed llvm-objdump
+  `--no-print-imm-hex`'s listing of the object as `test/a64/forms.objdump`;
+  the suite's `unit:a64_forms` checks, without LLVM, that each row's word
+  is the word LLVM's assembler made of its text, that `a64_disasm` prints
+  what llvm-objdump printed (its preferred aliases: `mov` for a move
+  wide, an ORR from zr, `orr` and `ins` of vectors and `umov` of a word;
+  `sbfiz`/`ubfiz`; `cinv`/`cneg`; `lsl` for the extend that changes
+  nothing beside sp; system registers by their upper-case names), and
+  that every entry point of the header is called by some row. adrp's rows
+  go to the assembler as `.inst` words (a page address needs a linker);
+  their decoding is still llvm-objdump's.
+- `test/unit/test_sign.c` — the ad hoc signature (§11) of a fixed Mach-O
+  against `test/sign/adhoc.txt`: the superblob byte for byte, and the
+  lines `codesign -dv --verbose=4` and `codesign -d -r-` printed of the
+  same image when `test/sign/fixture.sh` made the fixture on a Mac
+  (identifier, CodeDirectory version, size, flags, hash count, page size,
+  executable segment, its SHA-256 and the CDHash) checked against the
+  superblob on any machine; the image verified, signed again to the same
+  bytes, renamed, tampered with. `fixture.sh` (not in the suite; on an
+  Apple Silicon Mac only) runs the image, has codesign verify and read it
+  and writes the fixture (`UPDATE=1`) or compares it.
+- `test/host/variadic.mt` — open's mode on the stack on Darwin (§9);
+  `test/ir/host_exit.mt` — `exit`, `mem_u8`, `mem_word`, `addr` (§9.1);
+  `test/host/args_linux.mt`, `args_macos.mt`, `args_none.mt` — `_start`
+  keeps argc, argv and envp only for a program that reads them (§10.1);
+  `test/host/watch.sh` — `mote run --watch` (§10.2);
+  `test/host/err_async_main.mt` — `async fn main` on an x86-64 host
+- `test/os/` — std.os and the executor on the hosts (docs/os.md §8)
+- `test/host/run.sh` — `mote host list` (the four hosts, and a program
+  checked against each), hyphen/underscore parity, 64-bit `cparse` ABIs,
+  and `tools/syscall2mote` end-to-end check; `./test/run.sh` runs it as
+  `host`
+
+## 9. The boundary's calls
+
+A host manifest's `#[intrinsic] pub fn sys_NAME(…)` (any `#[intrinsic]`
+function of a `hal.hosts.*` module whose name starts with `sys_`) is a
+call across the OS boundary. `src/ir_lower.c` (`host_call`) lowers it to
+one of two IR built-ins (docs/ir.md §4), the facts from the manifest:
+
+- on a Syscall host, `intrinsic syscall.NAME(nr, w0, …)`: `nr` is the
+  number of the SYSCALLS entry named `NAME` (an error when there is none),
+  at most six words;
+- on an Import host, `intrinsic import.SYM(w0, …)`: `SYM` is the C name of
+  the IMPORTS entry named `NAME` (its `symbol` without the Mach-O leading
+  underscore), at most eight words.
+
+Every argument becomes `i64` words: an integer or `bool` extended by its
+own signedness; a slice (`&[u8]`, `&mut [u8]`) its address and its length,
+two words; a struct of exactly one integer field (`Fd`, `Errno`, `Prot`,
+`MapFlags`), by value or by reference, that field; any other reference
+(`&mut u8`, `&mut [i32; 2]`, a struct) its address. Anything else (`Str`,
+which has no NUL terminator, a function) is an error naming the wrapper,
+and so is a result type other than those below. The
+number of words must equal the entry's `args`, or the call is an error that
+names both.
+
+The built-in gives the raw `i64` result (x0, rax). The lowering makes it
+the declared result: an integer by `cast`; a one-field struct its field;
+unit nothing; a `Result<T, Errno>` (T unit, an integer or a one-field
+struct) is
+
+- on a Syscall host Err when the word, unsigned, is at least −4095 (the
+  kernel's −errno), the errno its negation;
+- on an Import host Err when the word is −1, or, for a T narrower than 64
+  bits (C's `int`), when its low 32 bits are −1 (the Ok value is then
+  those 32 bits sign-extended); the errno is the `i32` at the address
+  libSystem's `__error()` gives, itself `intrinsic import.__error()`, so
+  the manifest's IMPORTS must have an `__error` entry. (A libSystem call
+  that returns its error code instead of −1, as the pthread functions do,
+  is not a `Result<_, Errno>` wrapper.)
+
+The backends expand the built-ins: AArch64 moves the words to x0–x5 and
+the number to x8 and issues `svc #0`, or moves them to x0–x7 and calls
+through the import's bound pointer (its library from the IMPORTS entry,
+else the manifest's `boundary_lib`); x86-64 pushes the words and pops them
+into rdi, rsi, rdx, r10, r8, r9 with the number in rax and issues
+`syscall`, or into the SysV argument registers with al = 0 and calls
+through the import's GOT slot. Both treat the built-ins as calls (caller-
+saved registers clobbered). Darwin passes a variadic argument on the
+stack: an Import host's manifest lists its variadic imports in
+`VARIADIC: [Variadic; N]` (`hal.host.Variadic { name, fixed }`, checked
+against IMPORTS by `host_check`), and on Darwin the AArch64 backend
+passes an import's arguments after its `fixed` ones in the caller's
+outgoing area, 8 bytes each from `[sp]` (`a64_import_fixed`), the rest
+in registers (test/host/variadic.mt: open's mode at `[sp]`). Before,
+open's mode went in x2, where Darwin does not look, and a file it
+created got whatever mode the stack held. Linux passes variadic
+arguments as the others; so does the SysV x86-64 ABI.
+
+### 9.1 The process built-ins (`hal.host`)
+
+`hal.host` (std/hal/host/host.mt) declares what a hosted program needs
+of its own process beyond the manifest's calls, lowered by
+`src/ir_lower.c` (`intrinsic_call`) only for a host:
+
+- **`exit(status: i32) -> never`**: the IR built-in `exit` (docs/ir.md
+  §4), then `trap unreachable`. The process ends as when main returns,
+  from any depth: the AArch64 backend calls `__mote_exit`, which in a
+  `mote run --statics` image writes the statics first (§10), then
+  `exit_group` on Linux and libSystem's `_exit` on macOS; the x86-64
+  backend issues `exit_group`. std.os's `process.exit` and the
+  executor's end (docs/exec.md §16) are it. A part's backend refuses it.
+- **`mem_u8(addr: usize) -> u8`, `mem_word(addr: usize) -> usize`**:
+  loads from memory the OS gave the process (argv's and envp's
+  strings): a `cast` of the address to a reference and a `load`, no
+  built-in. Nothing can be stored through them.
+- **`addr(b: &[u8]) -> usize`, `addr_of<T>(r: &T) -> usize`**: an
+  address as the OS takes it in an array of pointers (posix_spawn's
+  argv): a `cast`; a number, through which nothing can be reached.
+- **`static var ARGS: [usize; 3]`**: argc, argv and envp (§10.1).
+- **`Timespec`** (`c`: seconds and nanoseconds), what `clock_gettime`,
+  `nanosleep` and `kevent` take on both AArch64 hosts.
+
+## 10. Images, `mote build`, `mote size`, `mote run`
+
+For a host program (`--host NAME` or `[target] host`) the driver runs the
+whole pipeline and the host's backend: `a64_build` (docs: `src/a64.h`) for
+an AArch64 host, `x64_build` (docs/x64.md) for an x86-64 one; a PE32+ host
+(windows-x86_64) is refused at `mote build` until task 69. `[target] opt =
+"speed"` selects the backends' speed mode, `[target] link = "dynamic"` a
+dynamic ELF, `--debug` symbols, `--check-roots` the root checks and guard pages (§13).
+
+- **`mote build FILE`** writes the executable, named as the program
+  without `.mt` in the current directory, or `-o PATH`, mode 0755: a
+  static ELF64 on Linux (no `.interp`, no dynamic section, no section
+  headers without `--debug`; one `PT_LOAD` for text and rodata, a second,
+  read-write, only when the program has data or bss, and
+  `PT_GNU_STACK`), a Mach-O on macOS (`__PAGEZERO`, `__TEXT`, `__DATA`
+  for the imports' bound pointers and the statics, `__LINKEDIT` with the
+  bind opcodes and the ad hoc signature of §11; written to a sibling file
+  and renamed, so the kernel never sees a cached signature of an earlier
+  file at that path). It prints one line: the path, the host, the image
+  kind and its bytes. With `--asm` it prints the listing instead
+  (`a64_print_asm`, `x64_print_asm`), and writes the file only with `-o`;
+  an AArch64 listing's instructions read as `llvm-objdump -d
+  --no-print-imm-hex` prints them (§8, `test_a64_forms`).
+  `async fn main` runs on the hosted executor (§14, docs/exec.md §16) on
+  the AArch64 hosts; on an x86-64 host it is refused at the front end
+  (task 69, test/host/err_async_main.mt).
+  `fn main() -> u8` gives the process's exit status: `_start` ends in
+  `exit_group` with it on Linux, and returns it to dyld on macOS; a
+  `fn main()` exits 0.
+- **`mote size FILE`** prints the backend's table (functions, statics,
+  sections, the image's bytes), the image kind and its bytes, and the
+  image read back: for ELF64 its type, machine, entry and program headers
+  (`elf64_print_segments`, as `readelf -l`), for Mach-O its header, its
+  `LC_SEGMENT_64` commands with their protections and the names of the
+  other load commands (`macho_print_segments`, as `otool -l`). hello is
+  381 bytes as a static ELF for linux-aarch64 and 16 768 bytes as a
+  Mach-O (bench/sizes.md). The Mach-O's figure is that of the file `mote
+  build` writes by default, signed with its name (§11). bench/size.sh's
+  AArch64 column (task 79) is the five bench programs ported to a host
+  (`bench/host/`) against the same in C (`bench/c/host/`, no libc) by
+  clang -Os and ld.lld: `mote size --host linux-aarch64`'s text, rodata
+  and data against the ELF's `.text`, `.rodata` and `.data`, recorded in
+  bench/sizes.md, not gated.
+- **`mote run FILE [-- ARGS…]`** builds the image into a fresh directory
+  under `$TMPDIR` and runs it with ARGS (which the program reads through
+  std.os.env, §10.1; `test/os/args.mt` on both AArch64 hosts), then
+  removes it; the program's
+  exit status (or 128 + the signal that ended it, which mote run then
+  names on stderr: `mote: run: the program was ended by signal N (NAME)`,
+  so it is not taken for main's status) is `mote run`'s. When
+  the host is the machine mote runs on (macOS or Linux on AArch64, Linux
+  on x86-64) the image runs natively. Otherwise `[run] container` of
+  mote.toml, else the environment's `MOTE_CONTAINER`, is a command line
+  mote runs with `/bin/sh -c`: `{dir}` in it
+  is replaced by the directory holding the image, `{name}` by the image's
+  file name and `{image}` by its path; when it names neither `{name}` nor
+  `{image}`, the image's path is appended; then each argument, quoted for
+  the shell. So a podman machine runs a Linux image with `container =
+  "podman run --rm --arch arm64 -v {dir}:/w:ro docker.io/library/busybox
+  /w/{name}"`, and a `docker exec` or `limactl shell` command with the
+  temporary directory shared is given the image's path. With neither, or
+  with `container = "none"`, `mote run` is an error. The command with its
+  arguments has at most `RUN_CMD_MAX` (8192) bytes. A container command
+  should run the image under an init (`podman run --init`, `docker run
+  --init`): the image is the container's process 1 otherwise, which the
+  kernel does not end by a signal it has no handler for, so a stopped run
+  (below) would leave it running in the container's machine. Where the
+  image is local, `--pull=never` saves a registry round trip a run (with
+  podman's `--arch arm64` one is made every time).
+
+  `--until TIME` (ns, us, ms, s or min) is the run's wall-clock limit:
+  the image runs in a process group of its own, which at the limit gets
+  SIGTERM (which a container's client passes on to its image), then after
+  5 s (`RUN_TERM_MS`) SIGKILL; `mote run` says so and exits 124.
+
+  `--statics` (AArch64 hosts; `HOST_OPT_STATICS`, `__mote_statics` in
+  src/a64_rt.c): the image writes, when main returns and when a trap ends
+  it (after the trap's line), the bytes of its writable sections to
+  stderr as one line, `mote: statics HEX`; `mote run` reads the run's
+  stderr (at most `RUN_STATICS_MAX`, 1 MB), passes the rest of it on, and
+  prints that line static by static on stdout, `static    @NAME  BYTES`
+  in hex, in the backend's table's order (the names are `mote size --sim`'s
+  on a part). So a host run shows what the simulator's `expect mem` reads
+  (test/host_corpus.sh, §12). A run that ends otherwise (a signal, the
+  limit) wrote none, which is an error.
+
+### 10.1 The arguments and the environment
+
+`_start` keeps argc, argv and envp in `hal.host.ARGS` — on Linux from the
+initial stack (argc at `[sp]`, argv after it, envp after argv's NULL), on
+macOS from dyld's call of the entry as `main(argc, argv, envp, apple)`
+(x0, x1, x2) — **only in a program that reaches `ARGS`**: the AArch64
+backend finds the static `hal.host.ARGS` among the image's (`args_sym`,
+src/a64.c) and emits the stores before anything else in `_start`; a
+program that never reads its arguments has no `ARGS` and no such code
+(`test/host/args_linux.mt`, `args_macos.mt` with them, `args_none.mt`
+and `hello.mt` without). std.os.env reads the strings where the OS left
+them (`mem_word`, `mem_u8`, §9.1; docs/os.md §6). The x86-64 backend
+does not keep them yet: a program that reads `ARGS` is refused there
+(task 69).
+
+### 10.2 `mote run --watch`
+
+`mote run --watch FILE [-- ARGS…]` builds and runs the program as `mote
+run` does, then watches its source files — every file of its modules
+that are not the standard library's, and its mote.toml — for a change
+of their modification time, looking every `RUN_WATCH_MS` (100 ms), at
+most `RUN_WATCH_MAX` (256) files (one more is a line saying it is not
+watched). While the program runs, a change stops it (its process group:
+SIGTERM, then after `RUN_TERM_MS` SIGKILL, as `--until` does) and builds
+and runs it again; once it has ended, mote prints `mote: run: exit N;
+watching K files for a change` and waits for one. A change is named,
+`mote: run: FILE changed: building again`; a build that fails is reported
+and watched the same way. SIGINT or SIGTERM to mote stops the program
+and mote, whose status is then 128 + the signal. `test/host/watch.sh`
+(`./test/run.sh`'s `host:watch`) runs a copy, edits it and sees the
+second run, on each AArch64 host that runs here, every wait bounded
+(test/timeout.sh).
+
+## 11. `mote sign`
+
+Apple silicon refuses to run an unsigned arm64 binary, so `mote build`
+signs every Mach-O it writes ad hoc (`src/sign.c`: `LC_CODE_SIGNATURE`, a
+CodeDirectory of SHA-256 hashes of every 4 KB page, the superblob in
+`__LINKEDIT`). The identifier is the file's name, as codesign gives it:
+the backend signs the image as the last part of the path its file will
+have, which the driver gives `a64_build` (`mote build` the file it writes,
+`mote size` the name `mote build` would give it, so the two count the
+same bytes, `mote run` and `mote test` their temporary files' names;
+`a.out` when there is none). **`mote sign FILE`**
+signs an existing Mach-O again (one whose signature was removed, or that
+another tool changed) through a sibling file and a rename, keeping its
+mode, with the file's name as the identifier, then reads the signature
+back, verifies it and prints the summary
+(`macho_verify_signature`): identifier, CodeDirectory, CDHash. A file that
+is not a 64-bit Mach-O is an error. `--identity` (a developer certificate)
+is refused: it is not in Phase 4.
+
+## 12. The native corpus (`test/host_corpus.sh`)
+
+Phase 4 task 79's Done line ("every Phase 1–3 test that is not
+ISA-specific runs natively … with the expected output") is
+`test/host_corpus.sh MOTE ROOT [HOST]`, run by `./test/run.sh` as
+`host_corpus`, on macos-aarch64 natively on an Apple silicon Mac and on
+linux-aarch64 natively on Linux on AArch64 or in the container
+`MOTE_CONTAINER` names (§10); a host that can run neither way is skipped
+with a line. For each host:
+
+1. every program of the golden suite (the selection of
+   test/rv_corpus.sh) is built for the host and run, `mote run --statics
+   --until 2s`: a fault (an end by a signal) fails, a trap of the
+   program's own is counted by reason, and a run still going at the limit
+   is counted as the simulator's runs to their `--until` are;
+2. every simulator case (`# mote: sim PROG.mt`) whose program builds for
+   the host runs with its part-independent expectations: `expect stop
+   break`, `expect resets N` (a trap or none), the AVR's trap word's
+   reason code, and `expect mem` of a static's bytes, through `--statics`
+   by name (from the case's part's `mote size --sim` table) at the same
+   offset;
+3. `mote test` on every test directory of std/ (docs/tools.md §2.8).
+
+Everything not run is counted by its reason, none silently: a part's
+registers, pins, vectors or HAL; a capability a host does not have
+(cores, DMA, the program construct's engines, accelerated traits);
+growing arrays (task 73: data stacks in reserved address space); cycle
+counts, times and stimuli of a script; the simulator's pins, UART, log
+and devices; an address that is no static; a static laid out otherwise
+with 8-byte `usize` and references; a case whose golden expects the
+simulator to fail. With `CHECK_ROOTS=1` (as `./test/run.sh` runs it)
+every run of the first two halves is made again from a `--check-roots`
+build (§13), and must end alike: the same trap or none, the simulator
+case's expectations met again (a program's statics may differ in padding
+that a stack temporary's bytes filled, which a fresh stack holds as
+zeros); and every test directory of the third passes again under
+`mote test --check-roots`. The programs of `test/host/roots/` run into a
+guard on purpose and are counted apart (§13.4).
+
+## 13. Root checks and guard pages without a simulator (task 72)
+
+On a part the simulator's write hook watches every store against the
+regions the compiler states (docs/sim.md §9.3, docs/avr.md §9); a host has
+no simulator. `--check-roots` (`mote build`, `size`, `run`, `test` for an
+AArch64 host) is its replacement: the image checks its own stores and
+guards its own stacks. The x86-64 backend refuses the flag ("the x86-64
+backend has no root checks or guard pages yet",
+test/host/err_check_roots_x64.mt).
+
+### 13.1 Data stacks on a host
+
+A host's manifest has `CAPS.datastacks`, so growing arrays (docs/stacks.md)
+are placed, coloured and bounded as on a part. What differs:
+
+- **The region** is `[memory] data` (in B, KB or MB), else the manifest's
+  `data_stack` (256 MiB on both AArch64 hosts), at most `DS_HOST_REGION_MAX`
+  (1 GiB, `data = "1024 MB"`)
+  without its guards; split into the stacks' shares as docs/stacks.md §5
+  says (when every stack is proven, the sum of their needs).
+- **Guards**: the layout of docs/stacks.md §5's guards with G the host's
+  page size: each stack's end on a page and one page after it, which
+  `_start` makes `PROT_NONE`. A data stack grows up, so its guard is above
+  it (the main stack's, which grows down, is below it, §13.2). `mote size
+  --stacks` prints the guards' line.
+- **Tops** are `usize` offsets from the region's start (a part's are
+  `u16`: its region has at most 65 535 bytes, a host's more with its guard
+  pages); the IR's `@ds.topK` has that type (`ds_tty` in
+  `src/ir_lower.c`). The array's length is a `u32`: the view is `[T; ..N]`,
+  N the most elements of T the region holds and at least 65 536
+  (`gview_host_len`), so its length is four bytes (a capped array's length
+  is four bytes above 65 535 elements, docs/stacks.md §7) and its size fits
+  a `u32`. A push needs no length compare (the top's check bounds the
+  length), but for elements of no bytes, which compare it with 2³² − 1.
+  Task 71's ports hold up to 128 M elements on one stack
+  (bench/goose/sum.mt); the length was a `u16` until then, and a push past
+  65 535 trapped.
+- **The backing**: the region is no static of the image. `_start` maps it
+  (`mmap` of the region rounded up to a page; a failure is the trap
+  `stack`), keeps its base and size in `__mote_ds`, and makes each stack's
+  guard `PROT_NONE`, in every build; the IR's `global @ds.region` reads the
+  base from `__mote_ds`. So `mote run --statics` shows no region. The
+  x86-64 backend keeps the region a `.bss` static and maps no guard.
+
+Task 73 changes only the backing: a mapping of the reservation per stack,
+its guard the bound, no compares.
+
+### 13.2 Guard pages and main's stack
+
+A `--check-roots` image installs a SIGSEGV and SIGBUS handler
+(`__mote_sigsegv`, `SA_SIGINFO | SA_ONSTACK`) on a 64 KB alternate signal
+stack. A fault whose address (`si_addr`) is in a guard page is a trap of
+reason `stack`, its line naming the stack, then the statics (`--statics`)
+and exit 128 + 9:
+
+    mote: trap: stack: the main stack ran into its guard page
+    mote: trap: stack: data stack 0 ran into its guard page
+
+Any other fault puts the signal's default action back and returns, so the
+instruction faults again and the process ends by the signal, as it would
+without the handler (a fault stays a fault, which the corpus fails).
+
+**Main's stack** is the image's own in a `--check-roots` build: `_start`
+maps a guard of `A64_STACK_GUARD` (64 KB, at least a page) and the stack
+above it, makes the guard `PROT_NONE`, keeps `{guard, lowest byte, top}`
+in `__mote_stack`, and runs main (and the statics after it) with sp at the
+top, dyld's or the kernel's stack kept in x19. The stack's size is the
+backend's bound of what _start calls on it (`a64_stack_bound`), plus
+`A64_STACK_MARGIN` (256 bytes), 16-aligned: over the image's functions,
+each frame plus the deepest of what it calls by `bl` or `b`, and each C
+call through an import:
+
+- an `extern "C"` function: its `#[stack_bound]`, else `[c] stack_bound`,
+  else 64 KB on a host (`cabi_stack_bound`, docs/cabi.md §7), plus the
+  deepest `#[c_callback]` fn unless it is `#[c_leaf]`;
+- a manifest's import (a `sys_*` wrapper on macOS): 64 KB;
+- the runtime's own (write, `_exit`, `mmap`, `mprotect`, `sigaction`:
+  libSystem's system-call stubs): `A64_RT_IMPORT_STACK` (1 KB).
+
+A Linux image's boundary is `svc`, which uses no stack. A cycle of calls
+or a call through a function value makes the bound unbounded, and the
+stack is `A64_STACK_DEFAULT` (8 MB). The stack starts exactly its size
+above the guard (the mapping's rounding to a page is above the top), so a
+C function that uses more than its bound runs into the guard. `mote size`
+prints both lines of a `--check-roots` image:
+
+    data stacks: a region of 8192 bytes mapped at the start, a guard of 4096 bytes above each of its 1 stack
+    main stack: 336 bytes (the frames and C calls' bound 80 and 256 more), a guard of 65536 bytes below
+
+Without `--check-roots`, main runs on the stack the OS gave, behind the
+OS's own guard. Threads get theirs with task 76.
+
+### 13.3 The root check
+
+Root inference keeps, for every store through a reference — an
+assignment (`=`, or a compound one) whose place is a field or element of
+what a reference or slice points to, or `r = v` that stores through `r` —
+the roots of the place there, as its reporting round finds them
+(`p->root_sites`, `roots_site()`, docs/roots.md §12). A `--check-roots`
+build for a host lowers each such store with, before it (docs/ir.md §4):
+
+    intrinsic root_check(addr, size, lo0, hi0, …) "ROOTS"
+
+the current extent of each root, `[lo, hi)`: a static's object; a local's
+(its slot, a growing array's header and elements below its length); an
+interior root that is a capped or growing array, its elements below the
+current length, so that `pop` and `clear` truncate it. A root with no
+extent in the function (a parameter's target, data behind one, "a
+static", a temporary, a local out of scope) or more than four roots give
+no extents.
+
+The AArch64 backend calls `__mote_root_check` for it (x0 the address, x1
+the size, x2 the place and the roots' names, x3 the number of extents,
+x4–x11 the extents; the allocator counts the call as a call). The bytes
+must lie in one of the extents; and neither their first nor their last
+byte may be memory no store may reach now, which `__mote_root_where`
+tells from the address, as the write hook's regions do (docs/avr.md §9):
+
+- **a data stack above its top** (docs/stacks.md §7: freed, or not yet
+  pushed): the region's base from `__mote_ds`, each stack's share from the
+  front end, its top `@ds.topK` — the tops exported to the check;
+- **the stack below sp** (a frame that returned), or the main stack's
+  guard;
+
+and it names what an address is otherwise: `data stack K`, `the stack (a
+live frame)`, `static 'NAME'`, or memory outside the program's statics
+and stacks. A failed check writes one line, then the statics
+(`--statics`), and exits 128 + 3 (bounds):
+
+    mote: trap: root: store at kept.mt:14:5 through a reference rooted at local 'xs' (interior) lands outside that root, in data stack 0
+    mote: trap: root: store at freed.mt:16:5 through a reference rooted at local 'ys' lands in data stack 0 above its top (freed or not yet pushed)
+
+Every other store, `memcpy` and fill of the program to an address in a
+register gets the same call with no extents and no roots ("store at
+FILE:LINE:COL lands in …"): the write hook checks every store. What the
+write hook states and the host check does not: the tail of a `[T; ..N]`
+at a static address after a `set_len` (docs/avr.md §9, its third kind) — a push stores
+its element before its length, so only a check that knows the store is
+through a reference may hold it to the length, which is the extent above;
+a slot after its last use (its fourth) — the frame is live until it returns,
+after which the stack-below-sp check holds; ISRs — a host has none.
+
+`--no-root-check` is a test flag: root inference runs and keeps its
+sites, and reports none of its rules' errors (its limits' still), so a
+program it refuses can be built to show the check trapping. `mote ir
+--check-roots --host H` shows the intrinsics (test/ir/host_roots.mt).
+
+### 13.4 Tests
+
+- `test/host/roots/run.sh` (`./test/run.sh`'s `host:roots`): each case
+  built with `--check-roots --no-root-check` and run on each host that
+  runs here (natively, or linux-aarch64 in `MOTE_CONTAINER`), against
+  `CASE.HOST.expected`: `kept.mt`, a reference kept across a pop;
+  `freed.mt`, one that outlives its array's block; `deep.mt`, a recursion
+  with no end into the main stack's guard; `lying.mt`, libSystem's
+  `realpath` (which keeps more than 4 KB of path buffers on the stack)
+  declared with `#[stack_bound(64)]`; `overrun.mt`, libSystem's `memset`
+  told to clear a megabyte from a growing array's first element, into its
+  data stack's guard (the last two on macos-aarch64 only: a Linux image
+  links no C; without `--check-roots` the guard ends it by SIGBUS). The
+  cases are golden `mote check` cases too.
+- `test/host/roots_size.mt`: `mote size --check-roots`'s two lines;
+  `test/host/err_check_roots_x64.mt`: the x86-64 refusal;
+  `test/ir/host_roots.mt`: the intrinsic.
+- `CHECK_ROOTS=1 test/host_corpus.sh` (§12): the corpus silent under the
+  checks.
+
+## 14. The executor and std.os on a host (task 81)
+
+A module directory's files for a host's operating system — `NAME.macos.mt`,
+`NAME.linux.mt`, `NAME.windows.mt` — and for every host, `NAME.host.mt`,
+are loaded as a part's family files are (docs/manifest.md §19): the
+host's family is its OS, the part of its name before the first `-` or
+`_`, and it falls back on `host`. That is how the executor and std.os
+are written once with what differs per OS behind the same names:
+
+- **The executor** (docs/exec.md §16): `async fn main` on an AArch64 host
+  runs on the full executor; its host files (`exec.event`'s
+  `event.host.mt` and `clock.host.mt`, `exec.full`'s `start.host.mt`,
+  `hal.timer`'s `timer.host.mt`, `hal.timer.tick`'s `tick.host.mt`) put the clock on the host's
+  monotonic clock and the sleep in the wake source, `os.wake`'s
+  `WakeSource` trait (docs/os.md §3): kqueue on macOS, epoll on Linux,
+  task 75's io_uring next. The process ends when `async fn main` returns
+  or nothing can wake a task again. The micro executor, priority
+  executors and an x86-64 host are refused, each with its reason.
+- **std.os** (docs/os.md): files, TCP sockets, processes, clocks, the
+  arguments and the environment, stdio. Its OS-specific half, `os.sys`,
+  is one file per OS behind one set of names; on macOS over the
+  manifest's imports, on Linux what the executor needs, the rest task 74's
+  (its modules' Linux files hold only a `PENDING` reason, which their use
+  gives as one error, docs/os.md §7).
+
+The corpus (§12) runs the suite's programs with `async fn main` on the
+executor: a program whose main returns ends with status 0, one whose
+tasks wait for nothing that can come ends likewise (a simulator case's
+`expect stop sleep`), and one that waits for ever (a heartbeat) runs to
+the limit.
+
+## 15. The Goose benchmark (task 71)
+
+The plan: "Goose's sixteen benchmarks rewritten in Mote under
+bench/goose/, one file per benchmark, run natively on the Mac against
+Goose's Apple-silicon build compiled with clang, same machine, same day,
+committed as bench/goose/results.md with the machine named".
+
+- **The sixteen** are those of Goose's `bench/run_bench.py` at commit
+  1838de45 (github.com/aardappel/goose), with the file its headline row
+  uses where it has two (graph: CSR; words: the hand-written table;
+  particles: per component; respond: streaming; blur: flat indexing):
+  `bench/goose/sizes.txt` lists them with their small, medium and large
+  sizes. None of them uses threads; the plan's two threaded benchmarks
+  (the threaded Mandelbrot task 76 names, and matmul, from Goose's
+  `bench/kostya`) are task 76's.
+- **A port** is `bench/goose/NAME.mt`, one program (benched whole by mote
+  bench, §2.9 of docs/tools.md, and run by `mote run`): the same
+  algorithm, input (Goose's xorshift64) and checksum lines, its size on
+  a `// BENCH_N` line at Goose's large size, its header naming every
+  difference of representation. `bench/goose/mote.toml` names
+  macos-aarch64, `opt = "speed"` and the 1024 MB region.
+- **Goose's lines** at the small and large sizes, from its own build, are
+  `bench/goose/expected/NAME.small` and `NAME.large`.
+- **`bench/goose/run.sh MOTE ROOT`** (./test/run.sh's `goose`) builds every
+  port at its small size natively and compares its lines with Goose's;
+  `… compare` (with `GOOSE` and `GOOSE_BENCH`) builds both sides at
+  `SIZE` (default large) and times each as a whole process, two warm-up
+  runs then the best of `REPS` (3), as Goose's results are measured
+  (`bench/goose/wall.c`), and prints the ratios (Mote / Goose) and their
+  geometric mean. `bench/goose/results.md` is that table, the machine and
+  the decision for task 79 on its first line.
+

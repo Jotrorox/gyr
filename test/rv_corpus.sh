@@ -49,6 +49,7 @@ c3) part=esp32c3 ;;
 esac
 until=20ms
 fail=0
+host=0
 ran=0
 library=0
 refused=0
@@ -99,6 +100,16 @@ EOF
 	echo "front end, other: $first"
 }
 
+# A host program (docs/host.md §1: --host on its first line, or [target]
+# host in its project's mote.toml, beside it or above its src/) is no
+# part's program: it runs natively, in test/host_corpus.sh.
+host_program() {
+	case $1 in *' --host '*) return 0 ;; esac
+	t=$2/mote.toml
+	[ -f "$t" ] || t=${2%/src}/mote.toml
+	[ -f "$t" ] && grep -q '^host *=' "$t"
+}
+
 for f in $(find . -name '*.mt' | sort); do
 	first=$(head -n 1 "$f")
 	case $first in
@@ -109,6 +120,10 @@ for f in $(find . -name '*.mt' | sort); do
 	grep -q 'error@' "$f" && continue
 	exp=${f%.mt}.expected
 	if [ -f "$exp" ] && [ "$(tail -n 1 "$exp")" != '--- exit 0' ]; then
+		continue
+	fi
+	if host_program "$first " "${f%/*}"; then
+		host=$((host + 1))
 		continue
 	fi
 	args=$(printf '%s\n' "$first" | awk '{
@@ -240,7 +255,8 @@ echo "rv_corpus: xip: $xwithin functions in flash within worst + XIP miss cost w
 	"$xover over; $xclean wholly in SRAM without a miss, $xmissed with one"
 [ "$xover" -eq 0 ] && [ "$xmissed" -eq 0 ] || fail=$((fail + 1))
 echo "rv_corpus: $ran programs built and run on the $part, $fail failed; not built: $library without fn main," \
-	"$refused refused by the IR, $enables for an interrupt they enable and do not bind, and by reason:"
+	"$refused refused by the IR, $enables for an interrupt they enable and do not bind," \
+	"$host host programs (test/host_corpus.sh), and by reason:"
 sort "$reasons" | uniq -c | sed 's/^ */      /'
 sh "$root/test/cm_corpus.sh" "$mote" "$root" "$part" || fail=$((fail + 1))
 [ "$fail" -eq 0 ]

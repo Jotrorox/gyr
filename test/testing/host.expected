@@ -1,4 +1,4 @@
 --- stderr
-mote: error: test: host targets (--host linux-x86_64) are not in Phase 1; mote test runs a part's tests in the simulator
+mote: error: test: host linux-x86_64: the x86-64 backend makes no test images yet (Phase 4 task 69); mote test runs on the AArch64 hosts
 1 error generated.
---- exit 2
+--- exit 1

@@ -364,9 +364,16 @@ length cannot change). Wider integers are always their full range.
   on the false one); an edge whose narrowing is empty is not taken.
   `lt i, len` makes `i` below that slice's length.
 - At a block with an incoming back edge (a loop head), joins **widen**: a
-  bound that moves after the first visit goes straight to the type's
-  limit, so the analysis terminates; the branch at the loop head then
-  narrows it again.
+  bound that a back edge moves goes straight to the type's limit, so the
+  analysis terminates; the branch at the loop head then narrows it again.
+  A back edge (an edge to an ancestor in a depth-first walk) widens only
+  what it brings beyond the join of the head's forward edges, which is
+  kept apart and never widened: a register the loop does not change keeps
+  the range its entry gives it, so an outer loop's counter keeps its
+  bounds in an inner loop (`test/opt/checks_nested.mt`; it once widened
+  at the inner head, and task 71's blur kept every check of its kernel).
+  What forward edges bring changes only as often as the blocks before the
+  head do, so this terminates too.
 
 A check is deleted when the state before it proves it cannot fail:
 

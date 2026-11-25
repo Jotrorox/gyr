@@ -472,7 +472,7 @@ static int is_be(const struct type *t)
 
 static uint32_t cap_prefix(const struct type *arr, uint32_t *pre)
 {
-	*pre = arr->len > 0xFF ? 2 : 1;
+	*pre = cap_len_size(arr->len);
 	return align_up(*pre, arr->a->align);
 }
 
@@ -555,6 +555,11 @@ static int lay(struct cval *v, struct type *t, uint8_t *b)
 	default:
 		return -1;
 	}
+}
+
+int thumb_lay(struct cval *v, struct type *t, uint8_t *b)
+{
+	return lay(v, t, b);
 }
 
 static int all_zero(const uint8_t *b, uint32_t n)

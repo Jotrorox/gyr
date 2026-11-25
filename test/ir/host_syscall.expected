@@ -1,0 +1,119 @@
+static @str.0: [u8; 3] in flash = "hi\n"
+
+fn main() -> u8 main {
+  var %1 n: u8
+  var %25 n: usize
+  var %28 pid: i32
+  slot $0 _: Result<usize, Errno>
+  slot $1 m: Result<usize, Errno>
+  slot $2 c: Result<u32, Errno>
+  slot $3 _: (Result<usize, Errno>, Result<u32, Errno>)
+bb0:
+  %4: i64 = copy 1
+  %5: &flash [u8; 3] = global @str.0
+  %7: &flash u8 = elem %5, 0
+  %8: usize = cast %7
+  %9: i64 = cast %8
+  %11: i64 = copy 3
+  %12: i64 = intrinsic syscall.write(64, %4, %9, %11)
+  %13: &mut ram Result<usize, Errno> = addr $0
+  %14: u64 = cast %12
+  %15: bool = ge %14, -4095
+  cbr %15, bb1, bb2
+bb1:
+  set_tag %13, 1
+  %16: i64 = neg %12
+  %17: &mut ram Errno = payload %13, Err.0
+  %18: &mut ram i32 = field %17, code
+  %19: i32 = cast %16
+  store.ram %18, %19
+  br bb3
+bb2:
+  set_tag %13, 0
+  %20: &mut ram usize = payload %13, Ok.0
+  %21: usize = cast %12
+  store.ram %20, %21
+  br bb3
+bb3:
+  %22: u8 = get_tag.ram %13
+  %23: bool = eq %22, 0
+  cbr %23, bb4, bb5
+bb4:
+  %24: &mut ram usize = payload %13, Ok.0
+  %25: usize = load.ram %24
+  %1: u8 = cast %25
+  br bb6
+bb5:
+  %1: u8 = copy 1
+  br bb6
+bb6:
+  %29: i64 = intrinsic syscall.getpid(172)
+  %28: i32 = cast %29
+  %31: &mut ram Result<usize, Errno> = addr $1
+  %35: i64 = copy 1
+  %40: i64 = copy 34
+  %41: i64 = intrinsic syscall.mmap(222, 0, 4096, %35, %40, -1, 0)
+  %42: u64 = cast %41
+  %43: bool = ge %42, -4095
+  cbr %43, bb7, bb8
+bb7:
+  set_tag %31, 1
+  %44: i64 = neg %41
+  %45: &mut ram Errno = payload %31, Err.0
+  %46: &mut ram i32 = field %45, code
+  %47: i32 = cast %44
+  store.ram %46, %47
+  br bb9
+bb8:
+  set_tag %31, 0
+  %48: &mut ram usize = payload %31, Ok.0
+  %49: usize = cast %41
+  store.ram %48, %49
+  br bb9
+bb9:
+  %50: &mut ram Result<u32, Errno> = addr $2
+  %53: i64 = copy 1
+  %54: i64 = intrinsic syscall.close(57, %53)
+  %55: u64 = cast %54
+  %56: bool = ge %55, -4095
+  cbr %56, bb10, bb11
+bb10:
+  set_tag %50, 1
+  %57: i64 = neg %54
+  %58: &mut ram Errno = payload %50, Err.0
+  %59: &mut ram i32 = field %58, code
+  %60: i32 = cast %57
+  store.ram %59, %60
+  br bb12
+bb11:
+  set_tag %50, 0
+  %61: &mut ram u32 = payload %50, Ok.0
+  %62: u32 = cast %54
+  store.ram %61, %62
+  br bb12
+bb12:
+  %63: &mut ram (Result<usize, Errno>, Result<u32, Errno>) = addr $3
+  %64: &mut ram Result<usize, Errno> = field %63, 0
+  memcpy.ram %64, %31 : Result<usize, Errno>
+  %65: &mut ram Result<u32, Errno> = field %63, 1
+  memcpy.ram %65, %50 : Result<u32, Errno>
+  %67: &mut ram Result<usize, Errno> = field %63, 0
+  %68: u8 = get_tag.ram %67
+  %69: bool = eq %68, 0
+  cbr %69, bb13, bb15
+bb13:
+  %70: &mut ram Result<u32, Errno> = field %63, 1
+  %71: u8 = get_tag.ram %70
+  %72: bool = eq %71, 0
+  cbr %72, bb14, bb15
+bb14:
+  %73: u8 = cast %28
+  %66: u8 = add %1, %73
+  br bb16
+bb15:
+  %66: u8 = copy 2
+  br bb16
+bb16:
+  ret %66
+}
+--- exit 0

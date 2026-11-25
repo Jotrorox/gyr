@@ -1,11 +1,11 @@
 stop      break at 0x10000140 (core 0)
-time      9689609 cycles (64.597 ms), 751635 executed, 0 asleep (0.000 us)
+time      9687247 cycles (64.581 ms), 749273 executed, 0 asleep (0.000 us)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000110, entered through the vector table at 0x10000000
 core 1    held
-stack     core 0: 32 bytes (lowest MSP 0x20081fd8)
-exception core 0: 440 taken, 2 tail-chained, nested 1 deep
+stack     core 0: 32 bytes (lowest MSP 0x20081fe0)
+exception core 0: 417 taken, 2 tail-chained, nested 1 deep
 clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
-timer     TIMER0: 292 us counted, 0 alarms fired
+timer     TIMER0: 277 us counted, 0 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
 expect    3 met
 --- exit 0

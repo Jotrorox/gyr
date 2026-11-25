@@ -74,10 +74,25 @@ is the short version of the rules both of them set.
 | the cpu engine against PIO: the WS2812 body on the ATmega328P simulator and on PART's (rp2040, default, or rp2350) on the cpu engine, VCD against PART's PIO run (bits, highs and periods within the contract's 62.5 ns, idle low between words), and an input body | `test/program/cpu/compare.sh ./mote . [PART]` |
 | the cpu engine's isr mode on PART (m328p, default, rp2040, rp2350): a 9600-baud transmitter, each bit a timer interrupt's step, decoded, every edge within tolerance, the core asleep, a task running meanwhile (and `--profile` on the m328p); a receiver and a transmitter in isr mode at once, echoing a script's UART | `test/program/cpu/isr.sh ./mote . [PART]` |
 | every device manifest with its arch, clock, tier and capability set; with a program, whether it checks on each part | `./mote device list [FILE.mt]` |
+| every host manifest (docs/host.md) with its arch, ABI, image format, tier and capability set; with a program, whether it checks on each host / a host's table / the host tests: the list, `--host` names, the 64-bit C ABIs, syscall2mote | `./mote host list [FILE.mt]`, `./mote check --manifest --host linux-aarch64\|linux-x86_64\|macos-aarch64\|windows-x86_64 FILE`, `sh test/host/run.sh ./mote . build-sh` |
+| Linux syscall tables as Mote constants (docs/host.md §4) / a C header's layouts on a 64-bit host's C ABI | `build-tools/syscall2mote [--abi 64] unistd.h\|syscall_64.tbl [NAME…]`, `./mote cparse --abi aarch64\|lp64\|sysv64\|win64 FILE.h` |
+| the host back ends' pieces alone: the AArch64 and x86-64 encoders (against llvm-objdump when Homebrew LLVM is there), the x86-64 back end's ELF files, ELF64, PE32+, DWARF 64, Mach-O with its ad hoc signature (run natively on an Apple Silicon Mac, skipped elsewhere), the IR cache | `build-sh/test_a64_enc`, `test_x64_enc`, `test_x64_backend`, `test_elf64`, `test_pe`, `test_dwarf64`, `test_macho`, `test_cache` (in `./test/run.sh`) |
+| every instruction form of the AArch64 encoder against llvm-objdump (docs/host.md §8, task 79): each row's word as LLVM's assembler made it, `a64_disasm` as `llvm-objdump --no-print-imm-hex` prints it, every entry point of `src/a64_enc.h` called, from the committed `test/a64/forms.objdump` (no LLVM needed) / the table assembled and disassembled again by llvm-mc and llvm-objdump (not in the suite; skipped without LLVM) | `build-sh/test_a64_forms src/a64_enc.h test/a64/forms.objdump` (in `./test/run.sh`; `--source`, `--list`), `test/a64/objdump.sh build-sh` (`UPDATE=1` rewrites `test/a64/forms.objdump`) |
+| the ad hoc signature of a fixed Mach-O against its fixture (docs/host.md §8, §11, task 82): the superblob byte for byte, and the codesign lines recorded in it (identifier, CodeDirectory, CDHash) checked on any machine / the fixture made again on an Apple Silicon Mac: the image run, `codesign --verify`, `-dv --verbose=4`, `-d -r-` (not in the suite) | `build-sh/test_sign test/sign/adhoc.txt` (in `./test/run.sh`; `--image PATH`, `--hex`), `test/sign/fixture.sh build-sh` (`UPDATE=1` rewrites `test/sign/adhoc.txt`) |
+| build a host program (docs/host.md §10): a static ELF64 for Linux, a Mach-O signed ad hoc for macOS (`--asm`: the listing); its table and segments read back as `readelf -l`/`otool -l` | `./mote build --host linux-aarch64\|macos-aarch64\|linux-x86_64 FILE [-o OUT] [--asm]`, `./mote size --host NAME FILE` |
+| build and run a host program (docs/host.md §10): natively when the host is this machine, else through `[run] container` of mote.toml or `MOTE_CONTAINER` (`{dir}`, `{name}`, `{image}`; run the image under an init, `podman run --init`); `--until`: a wall-clock limit (exit 124); `--statics`: the statics' bytes, a line each, when main returns or a trap ends it; ARGS reach the program (std.os.env, §10.1); `--watch`: built and run again whenever one of its files is saved (§10.2) / the watch on an edited copy, each host that runs here | `./mote run [--host NAME] FILE\|DIR [--until 2s] [--statics] [--watch] [-- ARGS…]`, `sh test/host/watch.sh ./mote .` |
+| `async fn main` on a host (docs/exec.md §16): the full executor asleep in the wake source (kqueue on macOS, epoll on Linux) / std.os (docs/os.md: files, TCP sockets, processes, clocks, arguments, stdio; macOS now, Linux's files, sockets and processes task 74): a TCP echo on the executor, an idle second under 20 ms of CPU (the measurement logged), the timer queue, `mote run -- ARGS`, files and a child, std.os's tests through `mote test`, each host that runs here (`UPDATE=1` rewrites `test/os/*.HOST.expected`, `proj.expected`) | `./mote run --host macos-aarch64\|linux-aarch64 PROG.mt`, `sh test/os/run.sh ./mote .` |
+| sign a Mach-O ad hoc again and verify it (docs/host.md §11; `mote build` signs every Mach-O it writes) | `./mote sign FILE` |
+| the host images end to end (docs/host.md §10, §11): hello ≤ 1 KB as a static ELF, ≤ 20 KB as a Mach-O (bench/gates.txt), `readelf -l` and `otool -l` goldens, run natively without codesign, `codesign -dv`, an unsigned copy refused and `mote sign` making it run, `mote run`'s status, `[run] container`; with `MOTE_CONTAINER` the Linux images in a container | `sh test/host/image.sh ./mote .` (`UPDATE=1` rewrites `test/host/expected/`; also run by `test/host/run.sh`) |
+| `#[bench]` functions (or a program whole) under a host's cycle counter (docs/tools.md §2.9): the median and spread of each over `[bench] runs`, a noisy one refused, `--diff` against `.mote/bench/last.txt`, `--json` / the goldens with the fake counter (`MOTE_BENCH_FAKE`), each AArch64 host that runs here | `./mote bench PATH --host macos-aarch64\|linux-aarch64 [--runs N] [--diff] [--json] [--until 60s]`, `sh test/bench/run.sh ./mote .` (`UPDATE=1` rewrites `test/bench/*.HOST.expected`) |
+| Goose's sixteen benchmarks ported to Mote (docs/host.md §15): each port at its small size natively against Goose's lines / both sides built and timed natively at `SIZE` (default large), the table and the geometric mean of bench/goose/results.md (needs Goose built from source; skipped without it) | `sh bench/goose/run.sh ./mote .`, `GOOSE=…/build/goose GOOSE_BENCH=…/bench/goose sh bench/goose/run.sh ./mote . compare` |
+| `#[test]` functions natively on an AArch64 host (docs/tools.md §2.8): a test image, each test a process (in `MOTE_CONTAINER` for a host that is not this machine), `--until` its wall-clock limit (default 10 s), a trap named at its line / the host runner's goldens, both hosts (each skipped with a line where it cannot run) | `./mote test PATH --host macos-aarch64\|linux-aarch64 [--until 2s] [--check-roots]` (or `[target] host` in mote.toml), `sh test/testing/host/run.sh ./mote .` (`UPDATE=1` rewrites `test/testing/host/*.expected`) |
+| the Phase 1-3 corpus natively (docs/host.md §12, task 79's Done line): every program built and run, every simulator case's part-independent expectations (`expect stop break`, `resets`, the trap's reason, a static's bytes through `--statics`), `mote test` on std's test directories, exclusions by reason; macos-aarch64 on an Apple silicon Mac, linux-aarch64 natively or in `MOTE_CONTAINER` (each skipped with a line otherwise); `CHECK_ROOTS=1` (as `./test/run.sh` runs it): every run and test directory again from a `--check-roots` build, which must end alike | `sh test/host_corpus.sh ./mote . [macos-aarch64\|linux-aarch64]` |
+| the root checks and guard pages without a simulator (docs/host.md §13, task 72): a host's data stacks mapped with a guard page above each; `--check-roots`: each store through a reference checked against the current extent of its roots, every store against what no store may reach (a data stack above its top, the stack below sp), main on its own stack sized from the frames and C bounds with a guard below, a guard hit a trap naming the stack (AArch64 hosts; x86-64 refuses it) / the intrinsics / the bad programs against goldens: a reference kept across a pop, one past its scope, a recursion with no end, a C call with a lying `#[stack_bound]` (`--no-root-check`: root inference reports none of its rules' errors) | `./mote run\|build\|size\|test --host NAME --check-roots FILE`, `./mote ir --check-roots --host NAME FILE`, `sh test/host/roots/run.sh ./mote .` (`UPDATE=1` rewrites `test/host/roots/*.HOST.expected`) |
 | build `tools/` (svd2mote: an SVD to `reg` declarations, how `std/hal/devices/rp2040/regs.mt` was made) | `tools/build.sh` (`OUT`, default `build-tools/`), `build-tools/svd2mote FILE.svd [PERIPH[=PREFIX]]...`; against a miniature SVD: `sh test/svd2mote.sh build-sh` (`UPDATE=1`) |
 | adopt new output on purpose | `UPDATE=1 ./test/run.sh` (then read the diff) |
 | coverage with enforced floors | `./test/coverage.sh` |
-| Mote against avr-gcc on five programs: the blink gate (≤ 120 bytes) and ≤ 1.10 × avr-gcc -Os; the same five for the RP2040 against arm-none-eabi-gcc -Os, ≤ 1.00, and for the RP2350 against `-mcpu=cortex-m33`, ≤ 1.00 | `bench/size.sh` (`UPDATE=1` rewrites `bench/sizes.txt` and `bench/sizes.md`, with the Phase 2 gate's rows against `bench/gates.txt`; `AVR_GCC=…`, `ARM_GCC=…`; without a compiler its C column comes from the table) |
+| Mote against avr-gcc on five programs: the blink gate (≤ 120 bytes) and ≤ 1.10 × avr-gcc -Os; the same five for the RP2040 against arm-none-eabi-gcc -Os, ≤ 1.00, and for the RP2350 against `-mcpu=cortex-m33`, ≤ 1.00; their host ports (`bench/host/`) as static ELFs for Linux on AArch64 against clang -Os and ld.lld (`bench/c/host/`), recorded (task 79) | `bench/size.sh` (`UPDATE=1` rewrites `bench/sizes.txt` and `bench/sizes.md`, with the Phase 2 gate's rows against `bench/gates.txt`; `AVR_GCC=…`, `ARM_GCC=…`, `HOST_CLANG=…`, `HOST_LLD=…`; without a compiler its C column comes from the table) |
 | fuzz the lexer / parser / checker / middle end / backend / formatter / language server | `CMD=lex ./test/fuzz_lex.sh 60` (or `parse`, `check`, `ir`; `CMD=build ARGS="--target attiny85 --asm"`, or `--target rp2040`; `CMD=fmt ARGS="-o -"`; `CMD=lsp`; `CMD=cparse`, and `ARGS=-E`: the C preprocessor and declaration parser on mutated headers; `CMD=link`, and `ARGS="--isa thumb --want crc32 --want fold --want rel_entry"` or `--isa rv32 …`: the archive and ELF reader, and the linker, on mutated fixtures) |
 | fuzz `from_bytes` and `Framed` inside the simulator, a new seed per run | `./test/fuzz_bytes.sh 60` (`SEED=a,b,c` for one seed) |
 | run the `#[test]` functions of every `tests/` directory under a path (or of the files given), in the simulator | `./mote test std` (`--until 10ms`: each test's cycle limit; `--target`, `--target rp2040` on the Cortex-M simulator); `./mote test std/drivers/sht40` for one driver |
@@ -350,7 +365,9 @@ handle calls in `src/ir_lower.c` and load's pin claims in
 `docs/comptime.md` §7;
 `docs/tools.md` is the spec of `mote test`
 (its harness, the test block, `assert`, `std/test` and its `MockI2c`,
-`hal.traits.I2cBus`), of what `mote check` runs and how fast, and of
+`hal.traits.I2cBus`), of `mote bench` (§2.9: `#[bench]`, the bench image's
+counter reads in `src/a64_rt.c`, `[bench]`, `--diff`, `--json`, the fake
+counter, `test/bench/`), of what `mote check` runs and how fast, and of
 `mote fmt` (`ast_format` in `src/print.c`: the style, the comments, the
 checks before writing, the rule that leaves golden inputs out);
 `docs/cores.md` is the spec of `src/cores.c` and of core blocks as
@@ -549,7 +566,56 @@ own, `core.NAME`, `core.NAME.start()` and the built-in `core_load`,
 `std/hal/lp/`, `std/sync/sync.esp.mt`), with docs/rv32.md §16
 (`rv32_build_view`), docs/manifest.md §25.1 (`LOADED_CORES`, `CORE_NAME`)
 and docs/sim_esp.md §15 (`src/sim_esp_lp.c`: deep sleep, the C3's RTC_CNTL,
-the C6's PMU, LP timer, LP pins, the LP core). When the code and its spec disagree, the code is wrong,
+the C6's PMU, LP timer, LP pins, the LP core);
+`docs/host.md` is the spec of `src/host.c` and of host manifests (Phase 4:
+`hal.hosts.NAME` in `std/hal/hosts/NAME/`, which holds manifests and
+nothing else, the schema `hal.host` in `std/hal/host/host.mt`, `--host` and
+`[target] host`, the host table of `mote check --manifest`, `mote host
+list`, `host_check`'s validation, the 64-bit front end and the C ABIs
+`aarch64`, `lp64`, `sysv64` and `win64` of `mote cparse`, the Phase 4
+tables of mote.toml, `tools/syscall2mote`, `test/host/`; the boundary's
+calls lowered to `syscall`/`import` built-ins, §9; `mote build`, `size`,
+`run` (with `--until`, `--statics` and the container command) and `sign`
+for a host, §10-§11, in `src/driver.c`; the native corpus
+`test/host_corpus.sh`, §12; data stacks, the root checks and the guard
+pages on a host, §13: the host's region in `src/stacks.c`, its `usize`
+tops in `src/ir_lower.c`, the sites `roots_check` keeps and
+`--no-root-check`'s quiet pass in `src/roots.c` (docs/roots.md §12), the
+`root_check` intrinsic, and `_start`, `__mote_root_check`,
+`__mote_root_where`, `__mote_sigsegv` and the main stack's bound in
+`src/a64_rt.c`, `test/host/roots/`), with docs/tools.md §2.8 (`mote test` on a
+host: the test image of `src/a64_rt.c`, its trap's test line, `test_host`
+in `src/driver.c`, `test/testing/host/`), and of the process built-ins
+and the arguments (§9.1, §10.1: `hal.host`'s `exit` (the IR's `exit`,
+docs/ir.md §4), `mem_u8`, `mem_word`, `addr`, `addr_of`, `ARGS`;
+`__mote_exit` and `_start`'s argc, argv and envp in `src/a64_rt.c`),
+`VARIADIC` (§9, `a64_import_fixed`), `mote run --watch` (§10.2) and a
+host's family files (§14, docs/manifest.md §19: `host_family` in
+`src/driver.c`, `family_parent` in `src/module.c`), and of the Goose
+benchmark (§15: `bench/goose/`, its ports, sizes, Goose's lines, `run.sh`,
+`wall.c`, `results.md`); docs/exec.md §16 is
+the spec of the full executor on a host (`std/exec/event/event.host.mt`,
+`clock.host.mt`, `std/exec/full/start.host.mt`,
+`std/hal/timer/timer.host.mt`, `std/hal/timer/tick/tick.host.mt`, the `main_end` hook of `src/async.c`,
+the executor's loading for a host in `src/driver.c`); `docs/os.md` is the
+spec of `std.os` (`std/os/`: `os.sys` per OS, the wake source
+`os.wake` with its `WakeSource` trait, `os.kqueue`, `os.epoll`,
+`os.file`, `os.socket`, `os.socket.tcp`, `os.process`, `os.clock`,
+`os.env`, `os.stdio`; a module's `PENDING` reason in `src/modreq.c`),
+with `test/os/`;
+`docs/x64.md` is the spec of the x86-64 back end, `src/x64.c`,
+`src/x64_enc.c`, `src/x64_ra.c`, `src/x64_sel.c`, `src/x64_rt.c` and
+`src/x64_out.c` (the table-driven encoder and disassembler, the System V
+and Win64 conventions, allocation, selection, the startup, branch
+relaxation and the ELF64 image), and of the Linux x86-64 host manifest
+`std/hal/hosts/linux_x86_64/`; `docs/pe.md` is the spec of `src/pe.c` (the
+PE32+ executable and DLL writer, its checksum, `.pdata`/`.xdata` unwind
+records, reader and dump) and of the Windows x86-64 host manifest
+`std/hal/hosts/windows_x86_64/`; `docs/dwarf64.md` is the spec of
+`src/dwarf64.c` (64-bit DWARF 5 for ELF64 and Mach-O, and the GDB and LLDB
+pretty-printer scripts); `docs/cache.md` is the spec of `src/cache.c` (the
+content-addressed IR cache under `.mote/cache/`: its key, its entries,
+tamper detection, atomic writes). When the code and its spec disagree, the code is wrong,
 or the spec is changed first, in the same commit.
 
 ## Tests

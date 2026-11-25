@@ -1,0 +1,6 @@
+--- stderr
+mote.toml:10:8: error: [memory] data is 98304 bytes, and a part's region is at most 65535 (its data stacks' tops are u16 offsets)
+  10 | data = "96 KB"
+     |        ^~~~~~~
+1 error generated.
+--- exit 1

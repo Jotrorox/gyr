@@ -1226,7 +1226,7 @@ static struct type *pointee(struct cg *g, const struct ir_opnd *o)
 /* The offset of the elements of a [T; ..N] (after its length prefix). */
 static uint32_t cap_prefix(const struct type *arr, uint32_t *pre)
 {
-	*pre = arr->len > 0xFF ? 2 : 1;
+	*pre = cap_len_size(arr->len);
 	return align_up(*pre, arr->a->align);
 }
 
@@ -1656,7 +1656,7 @@ static void gen_len(struct cg *g, const struct ir_insn *in)
 	struct ov p = ov_of(g, &in->a[0], 2);
 	to_ptr(g, R_ZL, &p);
 	struct ov lo = d;
-	lo.n = (uint8_t)pre;
+	lo.n = (uint8_t)(pre < d.n ? pre : d.n);   /* a 4-byte length: its low bytes */
 	load_z(g, &lo, sp, 0);
 	for (uint32_t i = pre; i < d.n; i++)
 		wdone(g, &d, i, R_ZERO);
@@ -1685,7 +1685,9 @@ static void gen_set_len(struct cg *g, const struct ir_insn *in)
 	cap_prefix(arr, &pre);
 	struct ov p = ov_of(g, &in->a[0], 2), n = ov_of(g, &in->a[1], 2);
 	to_ptr(g, R_ZL, &p);
-	store_z(g, &n, pre, 0);
+	store_z(g, &n, pre < n.n ? pre : n.n, 0);
+	for (uint32_t i = n.n; i < pre; i++)   /* a 4-byte length: zeros above */
+		avr_std(g->A, R_ZL, (int)i, R_ZERO);
 	/* The side table (docs/avr.md §9): a length set at a static address
 	 * (a static, or a slot of a frame) makes the elements beyond it
 	 * free until the length can change again: a constant length a fixed

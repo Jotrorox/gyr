@@ -1,0 +1,4 @@
+--- stderr
+mote: error: bench: err_none.mt has no #[bench] functions and no fn main
+1 error generated.
+--- exit 1

@@ -47,3 +47,11 @@ c3_beacon 12666 test/hw/esp32c3/beacon
 # size, which only tightens until it does. test/hw/esp32c3/http.sh and
 # bench/size.sh enforce it.
 http 68354 test/hw/esp32c3/web
+
+# The hosts' hello (Phase 4, docs/host.md §10): the bytes of the file mote
+# build writes, which mote size's image line says too. A static ELF at most
+# 1 KB (task 70, on Linux for AArch64 and for x86-64); a Mach-O at most
+# 20 KB, the floor of 16 KB pages (task 81). bench/size.sh and
+# test/host/image.sh enforce them.
+host_elf    1024   bench/host/hello.mt
+host_macho  20480  bench/host/hello.mt

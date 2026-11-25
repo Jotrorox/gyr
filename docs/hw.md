@@ -986,7 +986,15 @@ GPIO16, every high 373..380 or 873..880 ns, every bit 1247..1253 ns,
 every latch at least 15.5 ms, all within the datasheet's windows; core 0
 asleep 599.495 of the 600 s, 37 469 timer alarms, 224 820 bytes of log
 (the 601 s run's report was not kept; its frames are the same code's,
-64 ms later). It was made again when task 36's second half joined task
+64 ms later). It was made again for Phase 4 task 71, whose range analysis
+dropped a loop counter's overflow check in `core_launch` (docs/passes.md
+§5) and so moved every record 1 µs earlier (37 528 frames, the same
+counts; `check_ws2812.sh` passes): that 601 s run, 3 h 45 min of wall
+time beside a loaded machine, could not write its `-l` file (a relative
+path, while the simulator ran in its temporary directory; ws2812.sh makes
+it absolute now), so the file is that run's records as `mote sim` printed
+them on its report (the same decoder's lines, `log ` prefix removed), with
+the header and the end line `--log` writes. It was made again when task 36's second half joined task
 42 (two functions both programs reach merged, docs/cores.md §2: every
 record 0 to 2 µs earlier, the same numbers and counts), took **170
 minutes** of wall time then (213 the first time, 235 for the 601 s run,

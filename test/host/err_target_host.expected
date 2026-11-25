@@ -1,0 +1,4 @@
+--- stderr
+mote: error: cannot specify both --target 'rp2040' and --host 'linux-aarch64'
+1 error generated.
+--- exit 1

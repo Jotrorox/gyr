@@ -224,7 +224,9 @@ and not the backend):
 
 The roots pass already treats a link as a reference rooted at its
 container (docs/roots.md §1), so a link read out of a local cannot leave
-the function. A struct literal takes `None` for a `?&` link; a non-null
+the function. A struct literal takes `None` for a `?&` link (any other
+value is an error at it, `test/types/err_link_literal.mt`: a `?&T` value
+once went through and was stored as an address); a non-null
 link is set by assignment in place (`var r: Ring = undefined`, then
 `r.cells[i].next = &r.cells[j]`), because the displacement depends on
 where the field is. A whole structure moves as bytes (`to_bytes`,

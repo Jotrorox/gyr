@@ -1,0 +1,12 @@
+host linux-aarch64 (AArch64, Linux, abi Aapcs64, image Elf64)
+  link: static, dynamic
+  boundary: Syscall
+  memory: page 4096 B, va_bits 48, data_stack 256 MiB
+  regs: tls tpidr_el0
+  wake: io_uring, epoll
+  threads: Clone3
+  cpu: [neon, crc32, aes, sha2, atomics]
+  caps: tier 3 (ram = 256 MB, softfloat, softfloat64, fpu32, fpu64, simd, datastacks, mmu, os, threads, net, fs)
+  signals (7): SIGINT=2, SIGSEGV=11, SIGPIPE=13, SIGALRM=14, SIGTERM=15, SIGCHLD=17, SIGPROF=27
+  syscalls: 53
+--- exit 0

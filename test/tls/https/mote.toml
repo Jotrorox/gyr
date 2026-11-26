@@ -1,0 +1,14 @@
+# test/tls/https (docs/tls.md §10): the Phase 3 web server with tls, on a
+# host, for curl.
+[project]
+name = "tls_https"
+
+[std]
+features = { net = ["tls"] }
+
+[build]
+mono_budget = 60000
+
+# the page is the Phase 3 gate's own file; the credentials the test's
+[comptime]
+allow = ["../../http/gate", "../certs"]

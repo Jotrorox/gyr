@@ -693,6 +693,18 @@ void a64_print_size(const struct a64_image *img, FILE *out)
 	fprintf(out, "\ntext %zu, rodata %zu, data %zu, bss %zu, imports %u; image %zu bytes\n",
 		img->text_size, img->rodata_size, img->data_size, img->bss_size, img->nimports,
 		img->size);
+	uint64_t tls = 0;   /* std.tls's RAM per connection (docs/tls.md §7) */
+	int any_tls = 0;
+	for (uint32_t i = 0; i < img->nstatics; i++)
+		if (!strncmp(img->statics[i].name, "tls.mem.", 8)) {
+			tls += img->statics[i].size;
+			any_tls = 1;
+		}
+	if (any_tls) {
+		uint32_t n = img->tls_connections ? img->tls_connections : 1;
+		fprintf(out, "tls ram %" PRIu64 " bytes: %u connection%s x %" PRIu64 "\n", tls, n,
+			n == 1 ? "" : "s", tls / n);
+	}
 	if (img->ds_region)   /* docs/host.md §13.1 */
 		fprintf(out, "data stacks: %" PRIu64 " bytes of address space reserved at the start "
 			"(MAP_NORESERVE), a guard of %u bytes above each of its %u stack%s\n",

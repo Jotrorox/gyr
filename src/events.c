@@ -103,6 +103,7 @@ struct ev {
 	int over;          /* a limit was hit (reported once) */
 	int errors;
 	uint32_t cur;      /* the context being walked */
+	uint8_t *mat;      /* per function of ir->funcs: 0 not known, 1 being looked at, 2 no, 3 yes */
 	struct ir_func *path[EV_MAX_DEPTH + 2];   /* the functions being walked, outermost first */
 };
 
@@ -264,6 +265,47 @@ static struct av opnd(const struct av *r, const struct ir_opnd *o)
 static struct av walk(struct ev *E, struct ir_func *f, const struct av *env, uint32_t nenv,
 		      uint32_t depth, int record, span origin);
 
+/* Whether a call of g can matter to the recording walk: g, or what it
+ * calls, registers a waker, spawns, makes a future, or stores a reference
+ * (docs/exec.md §14.6). A function that does none of these gives the walk
+ * nothing but its result, so a call of it whose result is no reference
+ * or integer is not walked: the plain arithmetic under a task (std.tls's
+ * field multiplications) costs the check nothing. Recursion and a call
+ * chain deeper than EV_MAX_DEPTH count as mattering. */
+static int matters(struct ev *E, struct ir_func *g, uint32_t depth)
+{
+	if (!g || !(g->flags & IRF_LOWERED) || !g->nblocks)
+		return 0;
+	uint32_t k = 0;
+	while (k < E->ir->nfuncs && E->ir->funcs[k] != g)
+		k++;
+	if (k == E->ir->nfuncs || depth > EV_MAX_DEPTH)
+		return 1;
+	if (!E->mat) {
+		E->mat = arena_alloc(E->a, E->ir->nfuncs ? E->ir->nfuncs : 1);
+		memset(E->mat, 0, E->ir->nfuncs ? E->ir->nfuncs : 1);
+	}
+	if (E->mat[k])
+		return E->mat[k] != 2;
+	E->mat[k] = 1;
+	int yes = 0;
+	for (uint32_t b = 0; b < g->nblocks && !yes; b++)
+		for (uint32_t i = 0; i < g->blocks[b].n && !yes; i++) {
+			const struct ir_insn *in = &g->blocks[b].ins[i];
+			if (is_register_call(in) || in->op == IR_SPAWN || in->op == IR_FUTURE)
+				yes = 1;
+			else if (in->op == IR_STORE && in->n >= 2 && in->a[1].kind == IRO_REG &&
+				 g->regs[in->a[1].reg].ty->kind == TY_REF)
+				yes = 1;
+			else if (in->op == IR_MEMCPY && in->n >= 2 && has_ref(in->ty, 0))
+				yes = 1;
+			else if (in->op == IR_CALL && matters(E, in->callee, depth + 1))
+				yes = 1;
+		}
+	E->mat[k] = yes ? 3 : 2;
+	return yes;
+}
+
 /* The value of one instruction's result; with record, also what it
  * registers, spawns and awaits. */
 static struct av step(struct ev *E, struct ir_func *f, const struct ir_insn *in, struct av *r,
@@ -384,8 +426,9 @@ static struct av step(struct ev *E, struct ir_func *f, const struct ir_insn *in,
 		}
 		if (!g || !(g->flags & IRF_LOWERED) || !g->nblocks)
 			return v;
-		if (!record && (in->dst == IR_NONE || (f->regs[in->dst].ty->kind != TY_REF &&
-						       f->regs[in->dst].ty->kind != TY_INT)))
+		if ((!record || !matters(E, g, depth)) &&
+		    (in->dst == IR_NONE || (f->regs[in->dst].ty->kind != TY_REF &&
+					    f->regs[in->dst].ty->kind != TY_INT)))
 			return v;
 		struct av args[IR_MAX_ARGS + 1];
 		uint32_t base = g->sret ? 1 : 0, n = 0;

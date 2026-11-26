@@ -1,0 +1,12 @@
+--- stderr
+mote.toml:7:12: error: [std] features must be an array of strings or a table of them, as in features = { net = ["tls"] }
+   7 | features = { net = "tls" }
+     |            ^~~~~~~~~~~~~~~
+mote.toml:10:23: error: [memory] tls: connections must be a number from 1 to 64
+  10 | tls = { connections = 99, buffers = 2 }
+     |                       ^~
+mote.toml:10:27: error: unknown key 'buffers' in [memory] tls; expected connections
+  10 | tls = { connections = 99, buffers = 2 }
+     |                           ^~~~~~~
+3 errors generated.
+--- exit 1

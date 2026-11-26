@@ -137,9 +137,14 @@ The file is made from what an OpenSSL-style tool writes:
 holding an Ed25519 key (RFC 8410 §7) or a P-256 one (id-ecPublicKey on
 prime256v1), or SEC 1's ECPrivateKey (RFC 5915) alone, and works the public
 half out (never taking a public key in the file on trust);
-`credentials(key_der, chain)` makes the struct. `test/tls/mkcred/` is a
-host program over them that writes a credentials file
-(`mote run --host H mkcred.mt -- KEY.der OUT.bin CERT.der…`).
+`credentials(key_der, chain)` makes the struct, the bytes after the
+chain zeros (so that a file of it is the same each time it is made).
+`test/tls/mkcred/` is a host program over them that writes a credentials
+file (`mote run --host H mkcred.mt -- KEY.der OUT.bin CERT.der…`);
+test/tls/run.sh makes `test/tls/certs/*.cred` again with it, byte for
+byte. The file's layout is the struct's wire layout: the key's 98 bytes
+(kind, secret, public), the chain's length (two bytes, little endian:
+a capped array's length, docs/stacks.md §7), then CHAIN_MAX bytes.
 
 A client's `ClientConfig` names the server (`host`: sent as server_name,
 RFC 6066 §3, and looked for in the leaf's subjectAltName; empty: neither)
@@ -366,11 +371,24 @@ it does `[memory] net` (docs/net.md §3). Every static of tls.mem is an
 array of CONNECTIONS elements and nothing else lives there, so `mote size`
 prints std.tls's RAM per connection on a line of its own:
 
-    tls      ram 33748 bytes: 2 connections x 16874
+    tls      ram 38086 bytes: 2 connections x 19043
 
 (`print_tls`, beside `print_net`, in `src/thumb_out.c` for Thumb and RV32
-images and `src/a64_out.c` for a host's: tls.mem's bytes divided by the
-connections). Nothing for a program without std.tls.
+images, and `tls ram …` in `src/a64_out.c`'s table of a host image,
+x86-64's too: tls.mem's bytes divided by the connections). Nothing for a
+program without std.tls. The numbers of `test/tls/c3/https.mt` (the web
+server gate with tls on the ESP32-C3) and `test/tls/https/https.mt` (on
+the Mac), at the last run:
+
+| target | per connection | of it: RX, TX, state |
+|---|---|---|
+| esp32c3 | 19 043 bytes (plan: ≤ 24 KB) | 16 645, 2 070, 328 |
+| macos-aarch64 | 19 059 bytes | 16 645, 2 070, 344 |
+
+test/tls/run.sh prints both and fails above 24 KB on the C3. What a
+handshake keeps while it runs (the ephemeral key, the messages being
+built, about 1.5 KB) is in the state of the task that awaits `accept` or
+`connect`, which `mote size --tasks` shows, not in tls.mem.
 
 ## 8. Random numbers
 
@@ -438,13 +456,26 @@ which the server hears as Alert), and `verify = false`.
 
 ### 9.4 The record layer under a fuzzer
 
-`test/tls/fuzz.sh SECS` (`SEED=…` for one seed): a host program that runs
-the server over a stream of mutated bytes, a new seed per run — a
-recorded client flight (ClientHello and Finished of a real handshake) with
-bytes flipped, inserted, deleted and records cut and spliced — for the
-given seconds; no run may trap, and each must end with Ok or an Error.
-The suite runs it for a few seconds; the 60-second run's result is in
-`test/tls/fuzz.txt`.
+`sh test/tls/fuzz.sh MOTE ROOT SECS` (`SEED=N` for one seed, `ROOTS=1`
+for a `--check-roots` build): `test/tls/fuzz/fuzz.mt`, natively, rounds
+of three kinds for SECS seconds from xorshift32 seeded anew each run:
+
+- feed: a server reads, a few hundred bytes at a time, the client's own
+  ClientHello record (captured at the start from `tls.connect`) with bits
+  flipped (a few, sometimes up to 40) and now and then a length byte set
+  to anything, then up to five records of random types (mostly 20 to 23)
+  and lengths (sometimes up to 17 000) with random contents, the whole cut
+  anywhere;
+- garbage: the same without the ClientHello;
+- noise: a server and a client over `std.test.pipe.wire` with one byte in
+  50 to 2 050 having a bit flipped (`wire.noise`), a handshake, data both
+  ways, close_notify. The wire's deadlock rule (a read whose other end
+  waits for what this end has not written is `Err(Timeout)`) ends a round
+  whose flipped length leaves both ends waiting.
+
+Every round must end with Ok or an Error; a trap, a hang or a crash fails
+the script with the seed. The suite runs five seconds of it; the
+60-second runs are recorded in `test/tls/fuzz.txt`.
 
 ### 9.5 The HTTPS gate
 
@@ -454,14 +485,28 @@ The suite runs it for a few seconds; the 60-second run's result is in
 
 `test/tls/https/https.mt`: test/os/http's server (the Phase 3 web server
 on a host, docs/net.md §14) with each connection wrapped by `tls.accept`
-under the credentials of `test/tls/certs/p256.*` (loaded with from_bytes),
-std.http's keep-alive loop over the `Conn` unchanged, and close_notify at
-the end. `test/tls/run.sh` builds it for each host that runs here, starts
-it, and runs curl (a test-only tool; on the Mac /usr/bin/curl with
-LibreSSL) against https://localhost:PORT/temp and / with `--cacert
-p256.pem --tlsv1.3`, checking the bodies; and the reverse: std.tls's
-client (`test/tls/client/client.mt`) against `openssl s_server -tls1_3`
-with the Ed25519 and P-256 certificates, when an OpenSSL 3 is there.
+under `test/tls/certs/p256.cred` (a self-signed P-256 certificate for
+localhost, mote.local and 127.0.0.1, loaded with from_bytes), std.http's
+keep-alive loop over the `Conn` unchanged, and close_notify at the end;
+it serves the connections its argument says, one after another, and
+exits with the number that failed. `test/tls/run.sh` builds it for the
+machine's own host, starts it, and runs curl (a test-only tool; on the
+Mac /usr/bin/curl, curl 8.14.1 with LibreSSL 3.3.6, which has no
+`--tlsv1.3` but negotiates it) twice with `--cacert p256.pem`: /temp and
+/ over one kept-alive connection, then / with `Connection: close`; the
+bodies must be the reading and the gate's page, and curl's report must
+show TLS 1.3 with CHACHA20-POLY1305, the certificate verified and the
+connection reused. `test/tls/c3/https.mt` is the same server on the
+ESP32-C3 (its tls line, §7); it is checked and sized, not run (two
+X25519s and a P-256 signature take seconds of simulated time there, §11).
+
+The reverse: std.tls's client (`test/tls/client/client.mt`) against
+`openssl s_server -tls1_3 -www` with the P-256 and the Ed25519
+certificates, and with the CA's leaf and the CA as its chain (the client
+trusting the CA), each giving `HTTP/1.0 200 ok` and close_notify; and the
+CA's leaf under the P-256 certificate as anchor, refused (Certificate).
+It runs when an OpenSSL 3 or later is there (`OPENSSL`; on the Mac
+Homebrew's).
 
 ## 11. Limits and deviations
 

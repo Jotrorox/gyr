@@ -130,6 +130,12 @@ pub fn credentials(key_der: &[u8], chain: &[u8]) -> Option<Credentials> {
         return None
     }
     var c = Credentials { key: key, chain: [] }
+    // the bytes after the chain are zeros, so that a file of the struct's
+    // bytes is the same each time it is made
+    for _ in 0..CHAIN_MAX {
+        c.chain.push(0)
+    }
+    c.chain.clear()
     for b in chain {
         c.chain.push(b)
     }

@@ -104,6 +104,7 @@ is the short version of the rules both of them set.
 | fuzz `from_bytes` and `Framed` inside the simulator, a new seed per run | `./test/fuzz_bytes.sh 60` (`SEED=a,b,c` for one seed) |
 | run the `#[test]` functions of every `tests/` directory under a path (or of the files given), in the simulator | `./mote test std` (`--until 10ms`: each test's cycle limit; `--target`, `--target rp2040` on the Cortex-M simulator); `./mote test std/drivers/sht40` for one driver |
 | std.http's reader against the corpus of 40 raw requests (`test/http/corpus/*.http`, read into flash at comptime), whole, a byte a read and seven a read, against `test/http/corpus.txt`; the keep-alive server's size (≤ 16 KB with executor and pipe) / its tests alone / the keep-alive loop and its timeout on the full executor | `sh test/http/run.sh ./mote . [rp2350]`, `./mote test std/http`, `./test/run.sh test/http/keepalive` |
+| std.tls, TLS 1.3 behind `[std] features = { net = ["tls"] }` (docs/tls.md): ChaCha20-Poly1305, HMAC, HKDF, SHA-512 and the key schedule against RFC 8439, 4231, 5869, FIPS 180-4 and RFC 8448 in the simulator / X25519, Ed25519 and P-256 against RFC 7748, 8032, 6979 and Wycheproof natively, server and client over `std.test.pipe.wire`, the credentials files made again, the Phase 3 web server with tls serving curl (`CURL`), the client against `openssl s_server` (`OPENSSL`), the record layer's fuzz, the RAM per connection on the C3 (≤ 24 KB) and the host / the fuzz alone, a new seed per run / a credentials file from a key's and certificates' DER | `./mote test std/tls`, `sh test/tls/run.sh ./mote .` (`FUZZ_SECS`, default 5), `sh test/tls/fuzz.sh ./mote . [SECS]` (`SEED=N`, `ROOTS=1`: --check-roots), `./mote run --host H test/tls/mkcred/mkcred.mt -- KEY.der OUT.bin CERT.der…` |
 | the buffer formatter's flash cost: `fmt.write` with every 32-bit conversion ≤ 1024 bytes on the RP2040 and the RP2350, the ATmega328P's recorded (`UPDATE=1` rewrites `test/fmt/write/size.txt`) / its tests | `sh test/fmt/write/size.sh ./mote .`, `./mote test std/fmt` |
 | affine DMA's Done lines on both parts: UART over DMA with the core asleep (over the VCD), RX, a copy, a cancelled wait, a PIO stream fed by DMA, the model's registers, the profile, the write hook; the cache hooks recorded | `test/dma/run.sh ./mote .`, `test/dma/hooks.sh ./mote . rp2350` |
 | the deferred log's decoder written in Mote (docs/fmt.md §10): which decoder mote links (build.sh's bootstrap: stage 0 builds std/fmt/decode as an object for this machine, the final mote links it; x86-64, `MOTE_C_DECODER=1` and coverage builds keep the C one) / `--monitor` byte-identical with both decoders on the committed captures, the Phase 1-3 logs' programs (`FULL=1`: their whole length, `FULL=2` with the ws2812 log's hours) and gen.c's streams (`$OUT/mote-c` is stage 0) / a run's log bytes as a capture | `./mote --version`, `MOTE_C_DECODER=1 ./build.sh`, `sh test/fmt/decoder/run.sh ./mote . [MOTE_C]`, `./mote sim PROG.mt --capture FILE` |
@@ -445,6 +446,16 @@ trait `std.net`'s TcpStream implements) and `std.test.pipe` (a stream in
 memory), of the corpus and scripts of `test/http/`, and of a constant
 that names a variant as a pattern (`pat` in `src/ir_lower.c`), with a
 `[T]` constant's length in docs/comptime.md §4;
+`docs/tls.md` is the spec of std.tls (`std/tls/`: TLS 1.3 as server and
+client over any `std.stream.Stream`, the record layer, the key schedule,
+the handshakes, the X.509 parser, the primitives with the new
+constant-time P-256 and what is and is not constant-time, keys and
+certificates as wire structs, `tls.mem` and `[memory] tls`), of the
+feature flag it is behind (`[std] features`' table form, a module's
+`FEATURE` in `src/modreq.c`, `ct_toml_features` and `ct_toml_tls` in
+`src/comptime_io.c`), of the `tls` line of `mote size` (`print_tls` in
+`src/thumb_out.c`, `src/a64_out.c`), of `std.test.pipe.wire`, os.sys's
+`random`, and of `std/tls/tests/` and `test/tls/`;
 `docs/debug.md` is the spec of `src/elf.c`, `src/dwarf.c`, `src/elf_read.c`,
 `src/debug.c`, `src/gdbstub.c` and `src/dap_gdb.c` (the ELF file beside every image and
 its DWARF 5 lines, ranges and Arm frames, the line records the backends

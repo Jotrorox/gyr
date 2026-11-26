@@ -1,0 +1,17 @@
+# mote.lock: the dependencies and the files read at compile time, written by mote. Do not edit.
+version = 1
+
+[[read]]
+path = "../certs/ca.der"
+size = 344
+sha256 = "5f5e4590cc5249f50238cbc3d65b4438ebc958374370b177102b4c2f829a44bc"
+
+[[read]]
+path = "../certs/ed25519.der"
+size = 310
+sha256 = "d01ee233c963df07d4c26f2dad2759342eccf59c8aff426b6abc989f6ba15c87"
+
+[[read]]
+path = "../certs/p256.der"
+size = 406
+sha256 = "b857d45f50a47174183613c88b240f53e5ca819b06d77b9365af3e776cb6dc62"

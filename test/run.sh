@@ -353,6 +353,13 @@ if [ $# -eq 0 ]; then
 	# signals through #[isr(SIG)], the Phase 3 web server on std.net's host
 	# implementation, std.os's tests.
 	run os sh "$root/test/os/run.sh" "$OUT/mote" "$root"
+	# std.tls (docs/tls.md §9, §10): the public-key primitives against their
+	# standards and server and client over a pipe, on each host that runs
+	# here; the credentials files made again; the Phase 3 web server with
+	# tls serving curl; the client against openssl s_server; five seconds
+	# of the record layer's fuzz; the RAM per connection on the C3 (<= 24 KB)
+	# and the host.
+	run tls sh "$root/test/tls/run.sh" "$OUT/mote" "$root"
 	# Task 75's Done lines (docs/os.md §3.5): an echo server with 10 000
 	# connections from netclient.c's socket mode on io_uring, on epoll and
 	# on kqueue (≤ 32 KB of code, ≤ 4 MB resident, 0 % CPU idle), the

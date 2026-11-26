@@ -1,0 +1,7 @@
+# test/tls/fuzz.sh's 60-second runs (docs/tls.md §9.4), on an Apple M5
+# (macos-aarch64), 2026-11-27: the plain build, then the --check-roots
+# one (ROOTS=1). Every round ended with Ok or an Error.
+tls fuzz: seed 3073573655, 60 s: 4654 feed, 4609 garbage, 4654 noise rounds, no trap
+tls fuzz: outcomes: ok 3451, closed 4304, io 50, alert 1433, protocol 8008, unsupported 358, certificate 0, signature 0, finished 0, too large 967
+tls fuzz: seed 3229218969, 60 s: 1697 feed, 1762 garbage, 1738 noise rounds, no trap (--check-roots)
+tls fuzz: outcomes: ok 1341, closed 1565, io 17, alert 545, protocol 2963, unsupported 132, certificate 0, signature 0, finished 0, too large 372

@@ -1,0 +1,14 @@
+# test/tls/client (docs/tls.md §10): std.tls's client against another
+# server, on a host.
+[project]
+name = "tls_client"
+
+[std]
+features = { net = ["tls"] }
+
+[build]
+mono_budget = 60000
+
+# the test certificates
+[comptime]
+allow = ["../certs"]

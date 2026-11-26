@@ -221,7 +221,7 @@ link = "dynamic"         # "static" | "dynamic"
 wake = "epoll"           # "io_uring" | "epoll" | "kqueue" | "iocp": one the manifest lists
 
 [std]
-features = ["net", "fs"]
+features = ["net", "fs"]   # or a table of a module's features: { net = ["tls"] } (docs/tls.md §1)
 
 [run]
 container = "none"       # a command mote run shells out to (§10)

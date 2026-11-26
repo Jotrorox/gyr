@@ -931,7 +931,12 @@ still calls of `exec.event.register` and the waits still futures:
   dynamic pool many. From each, the pass follows calls and futures (not
   spawns: each spawn found becomes a context of its own), at most
   `EV_MAX_DEPTH` (32) deep and `EV_MAX_WORK` instructions in all (a
-  function already on the path is recursion, reported elsewhere).
+  function already on the path is recursion, reported elsewhere). A call
+  of a function that cannot matter — neither it nor anything it calls
+  registers, spawns, makes a future or stores a reference (`matters`,
+  each function's answer kept) — is not followed unless its result is a
+  reference or an integer: the plain arithmetic under a task (std.tls's
+  field multiplications, docs/tls.md) costs the check nothing.
 - **Values.** Every register gets an abstract value: an integer (a
   constant, "the value at place P", or unknown) or a reference (a place:
   a root, a static or a slot of a context's frame, and a path of fields

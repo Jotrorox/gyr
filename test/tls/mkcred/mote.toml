@@ -1,0 +1,10 @@
+# test/tls/mkcred (docs/tls.md §3): a credentials file from DER.
+
+[project]
+name = "mkcred"
+
+[std]
+features = { net = ["tls"] }
+
+[build]
+mono_budget = 60000

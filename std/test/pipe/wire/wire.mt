@@ -27,6 +27,11 @@ struct Ring {
 }
 
 static var RINGS: [Ring; 2] = [Ring { buf: [0; WIRE], head: 0, len: 0, closed: false, sent: 0 }; 2]
+// End k waits to read (a stalled pair of ends is a deadlock, read's Timeout).
+static var WAITING: [bool; 2] = [false; 2]
+// noise(): one byte written in RATE has a bit flipped, by xorshift32 from X.
+static var RATE: u32 = 0
+static var X: u32 = 1
 static DATA0: Atomic<bool> = Atomic.new(false)
 static DATA1: Atomic<bool> = Atomic.new(false)
 static ROOM0: Atomic<bool> = Atomic.new(false)
@@ -39,8 +44,27 @@ pub fn wire() -> (Wire, Wire) {
         RINGS[k].len = 0
         RINGS[k].closed = false
         RINGS[k].sent = 0
+        WAITING[k] = false
     }
+    RATE = 0
     (Wire { end: 0 }, Wire { end: 1 })
+}
+
+// From now on one byte written in `rate` (either way) has one of its bits
+// flipped, chosen by xorshift32 from `seed` (0: no noise): what a fuzzer
+// does to the traffic between two ends (docs/tls.md §9.4).
+pub fn noise(rate: u32, seed: u32) {
+    RATE = rate
+    X = if seed == 0 { 1 } else { seed }
+}
+
+fn next() -> u32 {
+    var x = X
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    X = x
+    x
 }
 
 // Ring k carries end k's writes to end 1 - k.
@@ -76,14 +100,25 @@ fn has_room(k: usize) {
     }
 }
 
+// A read with nothing to read waits; Ok(0) once the other end closed; and
+// Err(Timeout) when the other end waits too, for what this end has not
+// written: neither can go on (a test that would hang fails instead).
 pub async fn read(w: &mut Wire, buf: &mut [u8]) -> Result<usize, Error> {
-    let k = 1 - w.end as usize
+    let me = w.end as usize
+    let k = 1 - me
     while RINGS[k].len == 0 {
         if RINGS[k].closed {
+            WAITING[me] = false
             return Ok(0)
         }
+        if WAITING[k] && RINGS[me].len == 0 && !RINGS[me].closed {
+            WAITING[me] = false
+            return Err(Error.Timeout)
+        }
+        WAITING[me] = true
         await wait_data(k)
     }
+    WAITING[me] = false
     var n: usize = 0
     while n < buf.len() && RINGS[k].len > 0 {
         buf[n] = RINGS[k].buf[RINGS[k].head]
@@ -107,7 +142,14 @@ pub async fn write(w: &mut Wire, data: &[u8]) -> Result<(), Error> {
         }
         while i < data.len() && RINGS[k].len < WIRE {
             let at = (RINGS[k].head + RINGS[k].len) % WIRE
-            RINGS[k].buf[at] = data[i]
+            var b = data[i]
+            if RATE != 0 {
+                let x = next()
+                if x % RATE == 0 {
+                    b = b ^ (1 << ((x >> 8) & 7) as u8)
+                }
+            }
+            RINGS[k].buf[at] = b
             RINGS[k].len += 1
             i += 1
         }

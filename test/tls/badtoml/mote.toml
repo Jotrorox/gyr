@@ -1,0 +1,10 @@
+# test/tls/badtoml: what [memory] tls and [std] features take (docs/tls.md
+# §1, §7).
+[project]
+name = "tls_badtoml"
+
+[std]
+features = { net = "tls" }
+
+[memory]
+tls = { connections = 99, buffers = 2 }

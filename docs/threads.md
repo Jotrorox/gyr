@@ -322,6 +322,21 @@ on macOS, both through the manifests' `sys_futex` and `sys_ulock_*`) and
 is woken by the other side's end when a waiter is counted. A value is
 copied once in and once out.
 
+**The exclusive loop** (`gen_atomic`, `src/a64_sel.c`) keeps its four
+registers apart: the old value in x16, the address where it is (x17 when
+it needs a scratch register), the operand, and `stlxr`'s status, which
+the architecture forbids to be the stored value or the address. An add,
+sub, or or and loads an operand that needs a scratch register again at
+the top of each attempt, so its register is the status once the new value
+is made; a swap whose address and operand both hold scratch registers
+saves x30 on the stack around the loop and uses it for the status. Until
+task 76 a swap there gave the status (0) for the old value, and an add
+stored the status register as its value: harmless while no two threads
+shared a word, but a lock that excluded nobody once they did (about one
+run in thirty of the threaded Mandelbrot, built for speed, hung; test/
+threads/contend, with `opt = "speed"`, hangs every time on such a
+compiler).
+
 ## 7. The runtime
 
 The AArch64 backend emits, for an image with thread programs:
@@ -423,7 +438,9 @@ the queues, each thread's statics its own, the slots used again),
 supervisor until it returns; `wait`'s reasons; `qpoll`), `blocking.mt`
 (two `thread.blocking` calls awaited while the executor ticks),
 `async.mt` (a thread program on its own executor, twice), `stacks.mt`
-(three workers on their own data stacks at once), `proj/` (`[threads]`);
+(three workers on their own data stacks at once), `proj/` (`[threads]`),
+`contend/` (eight workers and 40 000 jobs through two queues, built for
+speed: the case of the exclusive loop's registers, §6);
 `guard.mt` plain only (a contained worker into its stack's guard, then a
 plain worker's trap ending the program with 128 + bounds). It also runs
 Goose's threaded Mandelbrot (`bench/goose/mandel.mt`) at its small size,

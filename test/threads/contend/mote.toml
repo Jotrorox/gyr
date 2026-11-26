@@ -1,0 +1,10 @@
+# test/threads/contend: the queues under contention, built for speed (the
+# allocation under which the AArch64 backend's Atomic swap had its address
+# and its operand in scratch registers and gave its status, not the old
+# value: docs/threads.md §6).
+[project]
+name = "contend"
+
+[target]
+host = "macos-aarch64"
+opt = "speed"

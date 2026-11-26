@@ -72,7 +72,7 @@ sed -E "s|^(const MAXITER: i64 = )[0-9]+( // BENCH_N)$|\\1$small\\2|" "$root/ben
 	>"$tmp/mandel.mt"
 grep -q "= $small // BENCH_N" "$tmp/mandel.mt" || { echo "FAIL mandel.mt has no BENCH_N line"; exit 1; }
 
-cases="spawn supervisor blocking async stacks proj"
+cases="spawn supervisor blocking async stacks proj contend"
 for h in macos-aarch64 linux-aarch64; do
 	if [ "$h" != "$native" ] && { [ "$h" = macos-aarch64 ] || [ -z "${MOTE_CONTAINER:-}" ]; }; then
 		echo "threads: $h skipped: not this machine${MOTE_CONTAINER:+ (MOTE_CONTAINER runs Linux images only)}"

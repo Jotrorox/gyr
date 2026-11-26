@@ -71,19 +71,20 @@ the CPUs: Goose's `hardware_threads()`), takes the rows back through
 checks them against the serial render. Its lines are Goose's byte for
 byte at the small size (2 000 iterations, checked by `bench/goose/run.sh`
 and `test/threads/run.sh` every run, on both AArch64 hosts, plain and
-with `--check-roots`) and at the large one. Timed on 2026-11-26, 11:35,
-on the machine above (load average about 2.8), Goose built from 1838de45
+with `--check-roots`) and at the large one. Timed on 2026-11-26, 12:39,
+on the machine above (load average about 3), Goose built from 1838de45
 with the same clang, as the sixteen were, whole processes, two warm-ups
 then the best of five, three runs (`GOOSE=… GOOSE_BENCH=… ONLY=mandel
 REPS=5 sh bench/goose/run.sh ./mote . compare`):
 
 | benchmark | Goose file | Mote ms | Goose ms | ratio | threads |
 |---|---|---:|---:|---:|---:|
-| mandel | samples/23_mandelbrot_threads.goose | 34.1 | 28.1 | 1.21 | 10 |
+| mandel | samples/23_mandelbrot_threads.goose | 33.7 | 27.9 | 1.21 | 10 |
 
-(The three runs: 1.21, 1.23, 1.22.) Each program prints its two phases
-on stderr; the last runs said, for Mote, `serial 27 ms, 10 threads 4 ms`,
-and for Goose, `serial 22.5 ms, 10 threads 3.7 ms`: the gap is the serial
+(The best of the three runs; the others 1.23 and 1.26.) Each program
+prints its two phases on stderr; the runs said, for Mote, `serial 27-28
+ms, 10 threads 4 ms`, and for Goose, `serial 22.3-26.7 ms, 10 threads
+3.5-5.5 ms`: the gap is the serial
 render's scalar `f64` loop (task 79's, as in the sixteen), while the
 threaded phase, the spawns, the queues and the joins of ten workers, is
 within a third of a millisecond of Goose's. In the linux-aarch64

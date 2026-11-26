@@ -1,5 +1,5 @@
 stop      until (asleep, powered down)
-time      16480000000 cycles (103.000 s), 13113918 executed, 1917300747 asleep (11.983 s), 14549332062 off (90.933 s)
+time      16480000000 cycles (103.000 s), 13113926 executed, 1917300739 asleep (11.983 s), 14549332062 off (90.933 s)
 maskrom   esp32c3_rev3_rom.elf: 32 sections, 393802 bytes; 0 calls into it, 0 instructions executed there
 stack     core 0: 352 bytes (lowest sp 0x3fcde5a0)
 trap      core 0: 12060 taken, nested 1 deep

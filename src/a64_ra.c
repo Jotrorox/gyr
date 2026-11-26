@@ -136,6 +136,7 @@ struct ra_iv {
 	uint8_t cls;
 	uint8_t crosses_call;
 	int8_t hint; /* preferred physical reg, or -1 */
+	uint64_t weight; /* its reads and writes, 8^loop depth each: what a spill costs */
 };
 
 static int cmp_iv_start(const void *a, const void *b)
@@ -296,13 +297,18 @@ static void run_linear_scan(const struct a64_ctx *C, struct a64_ra *out,
 			continue;
 		}
 
-		/* Try spilling the active interval with the farthest end that
-		 * frees compatible registers (and ends strictly later than cur). */
+		/* Spill what costs least: of cur and the active intervals whose
+		 * registers would make cur allocatable, the one whose reads and
+		 * writes weigh least (8^loop depth each), and of equal weights
+		 * the one with the farthest end (cur when none ends later). A
+		 * value an inner loop does not use goes to the stack before one
+		 * it does. */
 		int victim_pos = -1;
 		uint32_t far_end = cur->end;
+		uint64_t least = cur->weight;
 		for (uint32_t a = 0; a < nactive; a++) {
 			uint32_t ai = active[a];
-			if (ivs[ai].end <= far_end)
+			if (ivs[ai].weight > least || (ivs[ai].weight == least && ivs[ai].end <= far_end))
 				continue;
 			const struct a64_loc *vl = &out->loc[ivs[ai].reg];
 			if (vl->kind != A64L_REG)
@@ -313,6 +319,7 @@ static void run_linear_scan(const struct a64_ctx *C, struct a64_ra *out,
 				cand_mask |= 1u << vl->r[1];
 			if (pick_regs(cand_mask, pool, npool, cur->hint, need, picked)) {
 				far_end = ivs[ai].end;
+				least = ivs[ai].weight;
 				victim_pos = (int)a;
 			}
 		}
@@ -558,6 +565,36 @@ void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi
 		}
 	}
 
+	/* Each block's loop depth, from the layout: a branch from block b back
+	 * to h <= b puts h..b in a loop. Then each register's weight. */
+	uint32_t *ldepth = arena_alloc(&tmp, (nb + 1) * sizeof *ldepth);
+	uint64_t *weight = arena_alloc(&tmp, nr * sizeof *weight);
+	memset(ldepth, 0, (nb + 1) * sizeof *ldepth);
+	memset(weight, 0, nr * sizeof *weight);
+	for (uint32_t b = 0; b < nb; b++) {
+		const struct ir_block *bb = &f->blocks[b];
+		if (!bb->n)
+			continue;
+		const struct ir_insn *t = &bb->ins[bb->n - 1];
+		for (uint32_t k = 0; k < t->nsucc; k++)
+			if (t->succ[k] <= b)
+				for (uint32_t h = t->succ[k]; h <= b; h++)
+					ldepth[h]++;
+	}
+	for (uint32_t b = 0; b < nb; b++) {
+		uint64_t w = UINT64_C(1) << (3u * (ldepth[b] < 6u ? ldepth[b] : 6u));
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			for (uint32_t k = 0; k < in->n; k++)
+				if (in->a[k].kind == IRO_REG && in->a[k].reg < nr)
+					weight[in->a[k].reg] += w;
+			if (in->sret != IR_NONE && in->sret < nr)
+				weight[in->sret] += w;
+			if (in->dst != IR_NONE && in->dst < nr)
+				weight[in->dst] += w;
+		}
+	}
+
 	/* Split intervals into GPR vs FP lists and detect call crossings. */
 	struct ra_iv *gpr_ivs = arena_alloc(&tmp, nr * sizeof *gpr_ivs);
 	struct ra_iv *fpr_ivs = arena_alloc(&tmp, nr * sizeof *fpr_ivs);
@@ -590,6 +627,7 @@ void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi
 		iv.cls = (uint8_t)cls;
 		iv.crosses_call = (uint8_t)crosses;
 		iv.hint = hint[r];
+		iv.weight = weight[r];
 		if (is_fp_cls((uint8_t)cls))
 			fpr_ivs[nfpr++] = iv;
 		else

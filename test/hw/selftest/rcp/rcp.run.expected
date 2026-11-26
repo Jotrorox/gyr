@@ -1,10 +1,10 @@
 stop      bootsel (core 0)
-time      1509649913 cycles (10.064 s), 716994 executed, 1499994239 asleep (9.999 s)
+time      1509649913 cycles (10.064 s), 716891 executed, 1499994342 asleep (9.999 s)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000044, entered through the vector table at 0x10000000
 core 1    held
 stack     core 0: 108 bytes (lowest MSP 0x20081f8c)
 exception core 0: 2 taken, 0 tail-chained, nested 1 deep
-fault     core 0 at 0x00000104 (cycle 716404): UsageFault: the boot ROM's reboot runs RCP instructions, and CPACR 0x00f00000 lacks 0x0000c000
+fault     core 0 at 0x00000104 (cycle 716253): UsageFault: the boot ROM's reboot runs RCP instructions, and CPACR 0x00f00000 lacks 0x0000c000
 bootsel   the boot ROM's reboot(0x2, 10000, 0x0, 0x0) armed the watchdog (3 calls); the watchdog's timer at 1509649913 (10.064 s): the rp2350 reboots into BOOTSEL by the watchdog's boot vector, its USB drive
 clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
 timer     TIMER0: 10000023 us counted, 1 alarm fired

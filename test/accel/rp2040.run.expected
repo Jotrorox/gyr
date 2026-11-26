@@ -1,7 +1,7 @@
 stop      until (asleep, wfi)
-time      62500000 cycles (500.000 ms), 58907976 executed, 3444215 asleep (27.553 ms)
+time      62500000 cycles (500.000 ms), 59946312 executed, 2405879 asleep (19.247 ms)
 core 1    held
-stack     core 0: 404 bytes (lowest MSP 0x20041e64)
+stack     core 0: 408 bytes (lowest MSP 0x20041e60)
 uart GPIO0 "PPPP\x00" (5 bytes at 115200 baud)
 clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
 UART0     tx "PPPP\x00" (5 bytes), rx 0 bytes

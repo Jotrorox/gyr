@@ -1,5 +1,5 @@
 stop      until (asleep, wfi)
-time      336000000 cycles (2.100 s), 31262 executed, 335966821 asleep (2.099 s)
+time      336000000 cycles (2.100 s), 23779 executed, 335974304 asleep (2.099 s)
 stack     core 0: 144 bytes (lowest sp 0x3fcde670)
 trap      core 0: 15 taken, nested 1 deep
 uart GPIO21 "hello\n" (6 bytes at 115200 baud)

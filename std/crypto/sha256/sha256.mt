@@ -59,16 +59,19 @@ pub fn compress(h: &mut [u32; 8], block: &[u8; 64]) {
     var g = h[6]
     var hh = h[7]
     for i in 0..64 {
+        // W_t: the block's word, or from the schedule's last sixteen
+        var wt = w[i & 15]
         if i >= 16 {
             let w15 = w[(i + 1) & 15]
             let w2 = w[(i + 14) & 15]
             let s0 = rotr(w15, 7) ^ rotr(w15, 18) ^ (w15 >> 3)
             let s1 = rotr(w2, 17) ^ rotr(w2, 19) ^ (w2 >> 10)
-            w[i & 15] = w[i & 15] +% s0 +% w[(i + 9) & 15] +% s1
+            wt = wt +% s0 +% w[(i + 9) & 15] +% s1
+            w[i & 15] = wt
         }
         let e1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)
         let ch = (e & f) ^ (~e & g)
-        let t1 = hh +% e1 +% ch +% K[i] +% w[i & 15]
+        let t1 = hh +% e1 +% ch +% K[i] +% wt
         let e0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)
         let maj = (a & b) ^ (a & c) ^ (b & c)
         let t2 = e0 +% maj
@@ -104,16 +107,20 @@ pub fn new() -> Soft {
     Soft { h: H0, buf: [0; 64], fill: 0, len: 0 }
 }
 
-// Takes data into the hash.
+// Takes data into the hash. The fill count is a local while the bytes go
+// in: a field written for every byte would be stored and loaded again
+// each time.
 pub fn update(s: &mut Soft, data: &[u8]) {
+    var fill = s.fill
     for b in data {
-        s.buf[s.fill & 63] = b
-        s.fill = (s.fill & 63) + 1
-        if s.fill == 64 {
+        s.buf[fill & 63] = b
+        fill = (fill & 63) + 1
+        if fill == 64 {
             compress(&mut s.h, &s.buf)
-            s.fill = 0
+            fill = 0
         }
     }
+    s.fill = fill
     s.len = s.len +% data.len() as u32
 }
 

@@ -1,21 +1,18 @@
-flash 1989 of 4194304 bytes, ram 64 of 393200 bytes (+16 reserved), stack 176 bytes from 0x3fcde700
+flash 1633 of 4194304 bytes, ram 64 of 393200 bytes (+16 reserved), stack 144 bytes from 0x3fcde700
    size  addr        function
     642  0x420000b6  exec.full.run
-    198  0x42000424  exec.event.alarm
+    162  0x42000424  exec.event.alarm
     150  0x42000020  __reset
-    126  0x42000700  __irq
+    126  0x42000600  __irq
     120  0x42000338  hal.devices.esp32c3.clock_init
-    106  0x42000520  hal.gpio.edge.changed
-     78  0x42000794  __udiv64
-     72  0x4200059a  __trap
+    106  0x420004fc  hal.gpio.edge.changed
+     72  0x42000576  __trap
      72  0x420003b0  hal.gpio.matrix
-     56  0x420005e6  __ovf_umul64
-     54  0x420004ea  hal.devices.esp32c3.systimer_ticks
+     54  0x420004c6  hal.devices.esp32c3.systimer_ticks
      44  0x420003f8  exec.event.due
-     22  0x4200077e  __mul64
-     16  0x4200058a  hal.timer.tick.alarm
-      4  0x4200061e  __trap_overflow
-      4  0x420005e2  __trap_shift
+     16  0x42000566  hal.timer.tick.alarm
+      4  0x420005c2  __trap_overflow
+      4  0x420005be  __trap_shift
    size  addr        static
      32  0x3fc80000  @hal.gpio.edge.EDGES (ram .bss)
       8  0x3fc8002c  @main.slots (ram .bss)

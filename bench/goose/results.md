@@ -188,7 +188,7 @@ Each port's header names its own. The ones forced by gaps in Mote today:
   (docs/threads.md §1) and a queue carries fixed-size flat values, so the
   port would send the matrix row by row through a queue to every worker:
   a different algorithm's costs, not ported.
-- The x86-64 repeat on a CI runner against Goose's Linux build is M17's.
+- The x86-64 repeat against Goose's Linux build: M17's task 69, below (on an x86-64 machine; the CI job `speed-x86` can repeat it on a runner).
 
 ## Bugs found by the ports, fixed in this task
 
@@ -203,3 +203,93 @@ Each port's header names its own. The ones forced by gaps in Mote today:
   `test/stacks/bigdata/`).
 - A syntax error in a project whose mote.toml names a host was reported
   twice (test/host/run.sh checks it once).
+
+# On x86-64: Mote's own x86-64 backend (Phase 4 task 69)
+
+**More than 20 % behind on x86-64 too: geometric mean 1.85 × Goose's time.**
+
+The same sixteen ports and the threaded Mandelbrot, built by `mote build
+--host linux-x86_64` (the x86-64 backend, docs/x64.md) and by Goose with
+clang, both natively on the same x86-64 machine on 2026-11-26, 20:38 to
+20:41 UTC, the machine otherwise idle (load average 0.79 before, 1.22
+after; no other job of ours on it).
+
+| | |
+|---|---|
+| machine | Intel Core i9-13900HX (Raptor Lake), an unprivileged Debian 13.6 LXC container pinned to P-cores 8-15 (4 cores, 8 threads, `nproc` 8), 8 GB, kernel 7.0.2-6-pve (Proxmox); AVX2, SSE4.2, BMI2, no AVX-512 |
+| C compiler | Debian clang 19.1.7 (3+b1) |
+| Goose | github.com/aardappel/goose at 1838de45 (`goose v2026.4-86-g1838de45`, runtime 68cc5acec0ef), built from that source with the clang above (`cmake -DCMAKE_BUILD_TYPE=Release`, Ninja); each benchmark `goose -O2 --standalone`, then `clang -O2 -DGS_STACK_RESERVE=2147483648ull -pthread -lm` |
+| Mote | this tree's `mote build --host linux-x86_64`, `bench/goose/mote.toml` (`opt = "speed"`, `[memory] data = "1024 MB"`): a static ELF, no C compiler anywhere |
+| size, timing, checks | as above: Goose's large size, whole processes, two warm-ups then the best of three (`bench/goose/wall.c`); every port's lines are Goose's (the small size is checked by `sh bench/goose/run.sh ./mote .` on this machine too: 17 ports, 0 differ) |
+| command | `GOOSE=/root/goose/build/goose GOOSE_BENCH=/root/goose/bench/goose sh bench/goose/run.sh ./mote . compare` |
+
+| benchmark | Goose file | Mote ms | Goose ms | ratio |
+|---|---|---:|---:|---:|
+| sum | sum.goose | 603.8 | 492.2 | 1.23 |
+| push | push.goose | 268.8 | 223.9 | 1.20 |
+| strlist | strlist.goose | 487.9 | 319.1 | 1.53 |
+| records | records_var.goose | 665.6 | 444.6 | 1.50 |
+| tree | tree.goose | 837.4 | 625.1 | 1.34 |
+| interp | interp.goose | 86.2 | 55.1 | 1.56 |
+| graph | graph_csr.goose | 967.2 | 641.6 | 1.51 |
+| words | words.goose | 2689.9 | 1001.2 | 2.69 |
+| particles | particles_scalar.goose | 1441.2 | 1242.8 | 1.16 |
+| sexp | sexp.goose | 2559.1 | 1306.1 | 1.96 |
+| lru | lru.goose | 2580.2 | 1558.9 | 1.66 |
+| scene | scene.goose | 1040.2 | 503.0 | 2.07 |
+| calc | calc.goose | 817.9 | 512.1 | 1.60 |
+| bintrees | bintrees.goose | 615.8 | 294.2 | 2.09 |
+| respond | respond_stream.goose | 837.7 | 389.2 | 2.15 |
+| blur | blur.goose | 3757.7 | 314.6 | 11.94 |
+| **geometric mean** | | | | **1.85** |
+
+The runs that led to it, the same day on the same machine:
+
+| run | Mote | geometric mean |
+|---|---|---:|
+| 1 | the rewritten backend, before any of the work below | 1.97 |
+| 2 | with the folds, the fused checks and the division by constants | 1.83 |
+| 3 | the same (the table above; the rows moved by a few per cent) | 1.85 |
+
+The threaded Mandelbrot (`samples/23_mandelbrot_threads.goose`, 8
+workers, its lines Goose's), REPS=5, three runs: 1.23, 1.38, 1.26 (Mote
+33.5-38.5 ms, Goose 26.6-31.1 ms; the phases on stderr: Mote serial 28-33
+ms and 8 threads 5 ms, Goose serial 26.2-26.6 ms and 8 threads 4.2-4.6 ms).
+As on the Mac, the threads, spawns, queues and joins are within a
+millisecond of Goose's; the gap is the serial render's scalar `f64` loop.
+
+**What this task changed for speed** (src/x64_sel.c, docs/x64.md §5;
+measured runs 1 → 2): a field's or element's address folded into the
+`[base + index*scale + disp]` of the load or store after it, also through
+an element's field (bintrees' `pool[n].l`); `check_add`/`check_sub` and the
+`add`/`sub` of the same operands as one instruction and a `jno`/`jae`; an
+unsigned division or remainder by a constant as a multiply by its
+reciprocal (every generator's `% k`: sum 1.36 → 1.23); no `mov r32, r32`
+of a register onto itself; a comparison's value kept and branched on by
+its flags.
+
+**What it points at, in order of what it would buy** (from the listings;
+perf counters are not available in the container, so these are the
+listings' reading, not a profile):
+
+1. **Vectorisation** (blur, 11.9 ×): clang turns the stencil into AVX2;
+   Mote's loop is scalar. As on AArch64, std.simd in the port or an
+   auto-vectoriser is the only thing that closes it.
+2. **Load combining and inlining of small helpers** (words, 2.7 ×):
+   `hash_le64` is eight bounds-checked byte loads, shifts and ors, a call
+   each time; clang makes it one 8-byte load inline.
+3. **Registers.** rax, rcx and rdx are never allocated (docs/x64.md §4)
+   and no XMM register survives a call, so large functions spill (sexp,
+   lru, scene, respond); allocating the scratch registers to intervals
+   that cross no division, shift or call would give the allocator twelve
+   GPRs instead of nine.
+4. **Bounds checks over `usize`** (scene, graph, blur, the line counter):
+   the range analysis tracks at most 32 bits, so every host index keeps its
+   check and a reload of the length (as on AArch64).
+5. **Memory operands**: a spilled value is loaded into a scratch register
+   before each use where x86 could use it in place (`add r, [rsp + n]`).
+6. **Calls**: every calling function keeps rbp and saves its callee-saved
+   registers with movs; recursion is never unrolled (tree, bintrees).
+
+The SIMD line counter (bench/simd/results.md) on the same machine is 1.11
+to 1.13 × the AVX2 intrinsics C, over the task 77 gate's 1.10.

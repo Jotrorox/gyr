@@ -684,6 +684,12 @@ static enum x64_cc emit_fcmp(struct x64_cg *g, const struct type *t, int op, con
 	return op == IR_GT ? X64_CC_A : op == IR_GE ? X64_CC_AE : X64_CC_E;
 }
 
+/* the condition emit_fcmp leaves for an ordered comparison */
+static enum x64_cc emit_fcmp_cc(int op)
+{
+	return op == IR_LT || op == IR_GT ? X64_CC_A : X64_CC_AE;
+}
+
 /* rd = (a op b) as 0 or 1 */
 static void emit_cmp_value(struct x64_cg *g, const struct type *t, int op, const struct val *a,
 			   const struct val *b, uint8_t rd)
@@ -2301,6 +2307,23 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 		uint8_t rd = dst_gpr(&d, 0, X64_SCR2);
 		emit_cmp_value(g, t, in->op, &a, &c, rd);
 		store_gpr(g, &d, 0, rd);
+		/* read again later, and by the branch right after it: the value
+		 * kept, the branch on its flags (setcc, movzx and a store keep
+		 * them; a float's == and != end in an and or or, whose ZF is the
+		 * value's too) */
+		if (nx && nx->op == IR_CBR && nx->a[0].kind == IRO_REG && nx->a[0].reg == in->dst) {
+			enum x64_cc cc = fl ? (in->op == IR_EQ || in->op == IR_NE ? X64_CC_NE
+						: emit_fcmp_cc(in->op)) : int_cc(in->op, x64_is_signed(t));
+			uint32_t tb = nx->succ[0], fb = nx->succ[1];
+			if (tb == next_blk) {
+				x64_em_jcc(C, (enum x64_cc)(cc ^ 1), g->blk_lbl[fb]);
+			} else {
+				x64_em_jcc(C, cc, g->blk_lbl[tb]);
+				if (fb != next_blk)
+					x64_em_jmp(C, g->blk_lbl[fb]);
+			}
+			g->skip_next = 1;
+		}
 		break;
 	}
 

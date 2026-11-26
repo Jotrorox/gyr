@@ -36,11 +36,36 @@ but not timed:
 - the three bodies' kernel runs correctly as an x86-64 image under QEMU in
   an amd64 container (`MOTE_CONTAINER_AMD64=... sh test/simd/run.sh`,
   `test/simd/x86_smoke.mt`, each body first in turn);
-- the timing against `count_lines.c` built with `clang -O2 -mavx2` is
-  deferred to an x86-64 machine: `UPDATE=1 sh bench/simd/run.sh MOTE . x86`
-  there (task 87's runner). A time taken under emulation means nothing.
-  The x86-64 line counter cannot run yet in any case: it reads stdin into
-  a slice, and the x86-64 backend builds no slices (docs/x64.md).
+- the timing against `count_lines.c` built with `clang -O2 -mavx2` was
+  deferred to an x86-64 machine; task 69 took it (below).
+
+## On x86-64 (Phase 4 task 69)
+
+Measured by `ROUNDS=20 sh bench/simd/run.sh MOTE . x86` on 2026-11-26 on
+an Intel Core i9-13900HX (a Debian 13.6 container pinned to P-cores 8-15,
+kernel 7.0.2), Debian clang 19.1.7, the machine otherwise idle (load
+average 0.8-0.9); the 1 GiB file in the page cache, the avx2 body (the one
+this CPU picks). Three runs, the best rounds:
+
+| run | C, AVX2 intrinsics, clang -O2 -mavx2 (wall, user, sys s) | Mote (wall, user, sys s) | Mote / C, best | median round |
+|---|---|---|---:|---:|
+| 1 | 0.0877, 0.0159, 0.0717 | 0.0971, 0.0250, 0.0719 | 1.107 | 1.084 |
+| 2 | 0.0870, 0.0130, 0.0738 | 0.0969, 0.0309, 0.0658 | 1.114 | 1.105 |
+| 3 | 0.0853, 0.0140, 0.0711 | 0.0964, 0.0268, 0.0694 | 1.130 | 1.116 |
+
+**MISS**: 1.11-1.13 against the gate's 1.10 (not moved; recorded). The
+`sys` time, `read(2)` copying the page cache, is the same on both sides;
+the difference is the counting (`user`, 25-31 ms against 13-16 ms). The
+avx2 body's inner loop (`mote build --host linux-x86_64 --asm
+bench/simd/count_lines.mt`) does per 64 bytes the same vector work as C
+(two `vmovdqu`, two `vpcmpeqb`, two `vpsubb`) and also: `V.load`'s two
+bounds checks (`cmp`/`jae` each), and the loop's `k < 255 && i +% 64 <= n`,
+which the IR keeps as a boolean that each half sets (`setb`, `movzx`) and
+a `test` at the join tests, where clang branches straight on the compares.
+What would close it: the same range facts over `usize` (docs/passes.md
+§5) that would remove the checks on AArch64, and branching a short-circuit
+condition's halves to their targets in the IR (jump threading). The image
+fits the concept's 4 KB with its three bodies (4096 bytes).
 
 ## Where the time goes
 

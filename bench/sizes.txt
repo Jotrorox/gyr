@@ -22,13 +22,15 @@
 # (Phase 4 task 79): bench/host/'s ports of the five as static ELFs
 # for Linux on AArch64, mote size --host linux-aarch64's text + rodata
 # + data, against bench/c/host/ by clang -Os --target=aarch64-linux-gnu
-# and ld.lld, .text + .rodata + .data. Not gated.
-program      mote  avr-gcc  ratio  rp2040  arm-gcc  ratio  rp2350  m33-gcc  ratio   rv32 rv-gcc ratio    noc rv-gcc ratio   nozb rv-gcc ratio  rv32e rv-gcc ratio    a64  clang ratio
-blink          26       80   0.33     244      300   0.81     300      276   1.09    248    264  0.94    352    352  1.00    252    266  0.95    256    270  0.95    214    112  1.91
-counter        30       80   0.38     256      332   0.77     300      296   1.01    260    274  0.95    384    376  1.02    264    276  0.96    268    280  0.96    184     96  1.92
-uart          114      162   0.70     366      442   0.83     418      394   1.06    398    438  0.91    574    598  0.96    398    442  0.90    418    434  0.96    408    211  1.93
-checksum       76      120   0.63     304      384   0.79     352      340   1.04    348    324  1.07    456    432  1.06    348    328  1.06    356    332  1.07    148     24  6.17
-debounce       34       90   0.38     292      356   0.82     344      308   1.12    304    312  0.97    440    428  1.03    308    314  0.98    312    318  0.98    538    336  1.60
+# and ld.lld, .text + .rodata + .data. Not gated. The x86-64 columns
+# (Phase 4 task 69): the same ports for Linux on x86-64, mote size --host
+# linux-x86_64 against clang -Os --target=x86_64-linux-gnu. Not gated.
+program      mote  avr-gcc  ratio  rp2040  arm-gcc  ratio  rp2350  m33-gcc  ratio   rv32 rv-gcc ratio    noc rv-gcc ratio   nozb rv-gcc ratio  rv32e rv-gcc ratio    a64  clang ratio    x64  clang ratio
+blink          26       80   0.33     244      300   0.81     300      276   1.09    248    264  0.94    352    352  1.00    252    266  0.95    256    270  0.95    210    108  1.94    226     80  2.83
+counter        30       80   0.38     256      332   0.77     300      296   1.01    260    274  0.95    384    376  1.02    264    276  0.96    268    280  0.96    168     96  1.75    175     67  2.61
+uart          114      162   0.70     366      442   0.83     418      394   1.06    398    438  0.91    574    598  0.96    398    442  0.90    418    434  0.96    384    207  1.86    373    163  2.29
+checksum       76      120   0.63     304      384   0.79     352      340   1.04    348    324  1.07    456    432  1.06    348    328  1.06    356    332  1.07    128     24  5.33    143     18  7.94
+debounce       34       90   0.38     292      356   0.82     344      308   1.12    304    312  0.97    440    428  1.03    308    314  0.98    312    318  0.98    506    336  1.51    512    282  1.82
 # notes (kept by UPDATE=1)
 # - No program is larger than its C equivalent. What makes the
 #   difference (task 16, docs/passes.md §9, docs/avr.md §3, §5, §6): the
@@ -134,3 +136,18 @@ debounce       34       90   0.38     292      356   0.82     344      308   1.1
 #   What would close it: copy propagation and the known-bits clean-up of
 #   the Thumb backend (docs/thumb.md §6.13) on AArch64, a counted loop
 #   tested at its bottom, and leaf frames without x29/x30.
+# - The x86-64 columns (Phase 4 task 69), measured on an x86-64 Linux
+#   machine with Debian's clang 19.1.7 and ld.lld (which also gave the
+#   AArch64 column's C numbers of this table; Homebrew's LLVM 22 on the
+#   Mac gave 112, 96, 211, 24, 336): Mote is 1.8-2.8 times clang -Os,
+#   7.9 times on checksum (clang folds the loop to a constant, as on
+#   AArch64). Not gated. What makes the difference, from the listings:
+#   Mote's rodata holds the trap table (about 300 bytes) when any check
+#   remains, where host.h has none; every function that calls keeps rbp
+#   and saves its callee-saved registers with movs; rax, rcx and rdx are
+#   never allocated (docs/x64.md §4), so values move through rsi, rdi, r8
+#   and r9; a u8 counter is zero-extended after each add; the system
+#   call's Result is tested even where it is discarded. What would close
+#   it: the AArch64 notes' copy propagation and known-bits clean-up,
+#   allocating the scratch registers to short intervals, and a trap table
+#   of only the reasons a program uses.

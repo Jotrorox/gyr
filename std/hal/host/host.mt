@@ -152,6 +152,11 @@ pub struct Timespec c {
 // (docs/exec.md §16) are this.
 #[intrinsic] pub fn exit(status: i32) -> never
 
+// The program ends with status: in main's program the process, as exit;
+// in a thread program (docs/threads.md §2) its thread alone, the others
+// running on. The executor's end on a host (docs/exec.md §16) is this.
+#[intrinsic] pub fn end(status: i32) -> never
+
 // Loads from the process's own memory at an address the OS gave it (argv,
 // envp): a byte, a word. Nothing can be stored through them.
 #[intrinsic] pub fn mem_u8(addr: usize) -> u8

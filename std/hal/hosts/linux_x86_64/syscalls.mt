@@ -198,3 +198,10 @@ pub struct Rusage c {
 #[intrinsic] pub fn sys_execve(path: &u8, argv: usize, envp: usize) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_wait4(pid: i32, status: &mut i32, options: i32, rusage: usize) -> Result<i32, Errno>
 #[intrinsic] pub fn sys_rt_sigprocmask(how: i32, set: &u64, old: &mut u64, size: usize) -> Result<u32, Errno>
+// std.thread (docs/threads.md §6): uaddr a 32-bit word's address, op
+// FUTEX_WAIT_PRIVATE (128) or FUTEX_WAKE_PRIVATE (129), val what it must
+// hold to wait, or how many to wake; timeout a struct timespec's address
+// (0: none).
+#[intrinsic] pub fn sys_futex(uaddr: usize, op: i32, val: u32, timeout: usize, uaddr2: usize, val3: u32) -> Result<i32, Errno>
+// the CPUs pid (0: this thread) may run on, a bit each, into mask's size bytes
+#[intrinsic] pub fn sys_sched_getaffinity(pid: i32, size: usize, mask: &mut [u64; 16]) -> Result<i32, Errno>

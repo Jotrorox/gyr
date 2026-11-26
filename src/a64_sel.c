@@ -2112,6 +2112,32 @@ static void gen_intrinsic(struct a64_cg *g, const struct ir_insn *in)
 	case IRI_IMPORT:
 		gen_host_call(g, in);
 		return;
+	case IRI_THREAD_START: {   /* x0 the program, x1 the slot (docs/threads.md §7) */
+		struct val sv = val_of(g, &in->a[0], t_uint_bits(64));
+		int r = load_gpr(g, &sv, 0, A64_X1);
+		if (r != A64_X1)
+			EMIT(g, a64_mov_reg(1, A64_X1, r));
+		a64_emit_mov_imm(g->C, g->fn, 1, A64_X0, in->k);
+		a64_emit_bl_sym(g->C, g->fn, a64_need_helper(g->C, A64H_THREAD_SPAWN));
+		struct val d = dst_val(g, in);
+		if (d.kind != V_NONE)
+			store_gpr(g, &d, 0, A64_X0);
+		return;
+	}
+	case IRI_THREAD_REAP: {
+		struct val sv = val_of(g, &in->a[0], t_uint_bits(64));
+		int r = load_gpr(g, &sv, 0, A64_X0);
+		if (r != A64_X0)
+			EMIT(g, a64_mov_reg(1, A64_X0, r));
+		a64_emit_bl_sym(g->C, g->fn, a64_need_helper(g->C, A64H_THREAD_REAP));
+		return;
+	}
+	case IRI_THREAD_EXIT: {   /* a thread program ends: its thread (docs/threads.md §2) */
+		a64_emit_mov_imm(g->C, g->fn, 1, A64_X0, 2);
+		a64_emit_mov_imm(g->C, g->fn, 1, A64_X1, 0);
+		a64_emit_bl_sym(g->C, g->fn, a64_need_helper(g->C, A64H_THREAD_EXIT));
+		return;
+	}
 	case IRI_EXIT: {   /* the process ends (docs/host.md §9.1) */
 		struct val st = val_of(g, &in->a[0], t_uint_bits(32));
 		int r = load_gpr(g, &st, 0, A64_X0);
@@ -2488,6 +2514,25 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 		struct val d = dst_val(g, in);
 		if (d.kind == V_NONE)
 			break;
+		/* a thread program's own static: its block, through the TLS base;
+		 * its data stacks' region: [B + 8] (docs/threads.md §4) */
+		if (in->glob && in->glob->thread && in->glob->thread <= g->C->nthreads &&
+		    in->glob == g->C->ir->tds_region[in->glob->thread]) {
+			int rd = dst_gpr(&d, 0, A64_SCR0);
+			a64_emit_tls_base(g->C, g->fn, rd, A64_SCR1);
+			EMIT(g, a64_ldr_uimm(1, rd, rd, A64_TB_DS));
+			store_gpr(g, &d, 0, rd);
+			break;
+		}
+		if (in->glob && in->glob->id < g->C->nstatic_ids &&
+		    g->C->tls_off_of_id[in->glob->id] != UINT32_MAX) {
+			int rd = dst_gpr(&d, 0, A64_SCR0);
+			a64_emit_tls_base(g->C, g->fn, rd, A64_SCR1);
+			a64_emit_add_imm(g->C, g->fn, rd, rd, (int64_t)g->C->tls_off_of_id[in->glob->id],
+					 A64_SCR1);
+			store_gpr(g, &d, 0, rd);
+			break;
+		}
 		if (in->glob && in->glob == g->C->ir->ds_region &&
 		    g->C->bss_ds_base_sym != UINT32_MAX) {
 			/* the region _start mapped (docs/host.md §13.1) */

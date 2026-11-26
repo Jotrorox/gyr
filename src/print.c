@@ -1238,6 +1238,8 @@ static void pr(struct out *o, const struct node *x)
 		pr(o, x->a);
 		break;
 	case N_TY_FN:
+		if (x->flags & NF_ASYNC)
+			put(o, "async ");
 		if (o->src) {
 			put(o, "fn");
 			fl_delim(o, x->sp.start, TOK_LPAREN, "(", ")", x->list, x->n, FL_COMMA);

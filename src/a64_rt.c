@@ -62,6 +62,9 @@
 
 #define TRAP_TAB_MAX         1024u       /* bytes of the trap message table */
 
+static uint64_t page_of(const struct a64_ctx *C);
+static void emit_worker_base(struct a64_ctx *C, struct a64_fn *fn, int rd, int tmp);
+
 static void emit(struct a64_ctx *C, struct a64_fn *fn, uint32_t w)
 {
 	a64_emit(C, fn, w);
@@ -202,6 +205,8 @@ static void emit_trap_helper(struct a64_ctx *C)
 	emit(C, fn, a64_mov_reg(0, A64_X19, A64_X0));
 	if (C->flags & HOST_OPT_TEST)
 		emit(C, fn, a64_mov_reg(1, A64_X24, A64_LR));   /* the first call clobbers lr */
+	if (C->nthreads)   /* a contained thread's trap ends the thread (docs/threads.md §7) */
+		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_THREAD_TRAPPED));
 	a64_emit_mov_imm(C, fn, 1, A64_X9, IRT__COUNT);
 	emit(C, fn, a64_cmp_reg(1, A64_X19, A64_X9, A64_LSL, 0));
 	emit(C, fn, a64_csel(1, A64_X20, A64_X19, A64_X9, A64_LO));
@@ -544,6 +549,10 @@ static void emit_write_text(struct a64_ctx *C, struct a64_fn *fn, const char *t)
  * --statics), then exit 128 + reason. Never returns. */
 static void emit_trap_end(struct a64_ctx *C, struct a64_fn *fn, int reason)
 {
+	if (C->nthreads) {   /* a contained thread's ends the thread (docs/threads.md §7) */
+		a64_emit_mov_imm(C, fn, 0, A64_X0, (uint64_t)reason);
+		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_THREAD_TRAPPED));
+	}
 	if (C->flags & HOST_OPT_STATICS)
 		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_STATICS));
 	a64_emit_mov_imm(C, fn, 0, A64_X0, A64_TRAP_EXIT_BASE + (uint32_t)reason);
@@ -595,6 +604,70 @@ static void emit_root_where_helper(struct a64_ctx *C)
 	const struct ds_info *ds = ir->p ? ir->p->stacks : NULL;
 	struct a64_fn *fn = helper_fn(C, A64H_ROOT_WHERE, "__mote_root_where");
 	char t[160];
+	uint32_t main_part = a64_label_new(C, fn), statics_part = a64_label_new(C, fn);
+
+	/* on a thread (docs/threads.md §7): its data stacks, [B + 8] and its
+	 * program's tops in its block, and its stack, from its block */
+	if (C->nthreads) {
+		emit_worker_base(C, fn, A64_X8, A64_X9);
+		a64_emit_cbz_lbl(C, fn, 1, A64_X8, main_part);
+		for (uint32_t pk = 1; pk <= C->nthreads && ds; pk++) {
+			if (!ir->tds_region[pk])
+				continue;
+			uint32_t nextp = a64_label_new(C, fn);
+			emit(C, fn, a64_ldr_uimm(1, A64_X10, A64_X8, A64_TB_PROG));
+			emit(C, fn, a64_cmp_imm(1, A64_X10, pk, 0));
+			a64_emit_bcond_lbl(C, fn, A64_NE, nextp);
+			emit(C, fn, a64_ldr_uimm(1, A64_X4, A64_X8, A64_TB_DS));
+			a64_emit_cbz_lbl(C, fn, 1, A64_X4, nextp);
+			for (uint32_t k = 0; k < IR_MAX_DS && k < ds->ns; k++) {
+				const struct ir_static *top = ir->tds_top[pk][k];
+				if (!top || top->id >= C->nstatic_ids || C->tls_off_of_id[top->id] == UINT32_MAX)
+					continue;
+				uint32_t next = a64_label_new(C, fn), dead = a64_label_new(C, fn);
+				a64_emit_add_imm(C, fn, A64_X5, A64_X4, (int64_t)ds->s[k].base, A64_X7);
+				a64_emit_add_imm(C, fn, A64_X6, A64_X5, (int64_t)ds->s[k].share, A64_X7);
+				emit(C, fn, a64_cmp_reg(1, A64_X14, A64_X5, A64_LSL, 0));
+				a64_emit_bcond_lbl(C, fn, A64_LO, next);
+				emit(C, fn, a64_cmp_reg(1, A64_X14, A64_X6, A64_LSL, 0));
+				a64_emit_bcond_lbl(C, fn, A64_HS, next);
+				a64_emit_add_imm(C, fn, A64_X7, A64_X8, (int64_t)C->tls_off_of_id[top->id], A64_X9);
+				emit(C, fn, a64_ldr_uimm(1, A64_X7, A64_X7, 0));
+				emit(C, fn, a64_add_reg(1, A64_X7, A64_X4, A64_X7, A64_LSL, 0));
+				emit(C, fn, a64_cmp_reg(1, A64_X14, A64_X7, A64_LSL, 0));
+				a64_emit_bcond_lbl(C, fn, A64_HS, dead);
+				snprintf(t, sizeof t, "data stack %u of the thread", k);
+				emit_where_answer(C, fn, t, 0);
+				a64_label_place(fn, dead);
+				snprintf(t, sizeof t, "data stack %u of the thread above its top (freed or not yet pushed)", k);
+				emit_where_answer(C, fn, t, 1);
+				a64_label_place(fn, next);
+			}
+			a64_label_place(fn, nextp);
+		}
+		uint32_t next = a64_label_new(C, fn), guard = a64_label_new(C, fn);
+		uint32_t below = a64_label_new(C, fn);
+		emit(C, fn, a64_ldr_uimm(1, A64_X5, A64_X8, A64_TB_GUARD));
+		emit(C, fn, a64_ldr_uimm(1, A64_X6, A64_X8, A64_TB_LOW));
+		emit(C, fn, a64_ldr_uimm(1, A64_X7, A64_X8, A64_TB_TOP));
+		emit(C, fn, a64_cmp_reg(1, A64_X14, A64_X5, A64_LSL, 0));
+		a64_emit_bcond_lbl(C, fn, A64_LO, next);
+		emit(C, fn, a64_cmp_reg(1, A64_X14, A64_X7, A64_LSL, 0));
+		a64_emit_bcond_lbl(C, fn, A64_HS, next);
+		emit(C, fn, a64_cmp_reg(1, A64_X14, A64_X6, A64_LSL, 0));
+		a64_emit_bcond_lbl(C, fn, A64_LO, guard);
+		emit(C, fn, a64_mov_sp(1, A64_X10, A64_SP));
+		emit(C, fn, a64_cmp_reg(1, A64_X14, A64_X10, A64_LSL, 0));
+		a64_emit_bcond_lbl(C, fn, A64_LO, below);
+		emit_where_answer(C, fn, "the thread's stack (a live frame)", 0);
+		a64_label_place(fn, below);
+		emit_where_answer(C, fn, "the thread's stack below sp (a frame that returned)", 1);
+		a64_label_place(fn, guard);
+		emit_where_answer(C, fn, "the thread's stack's guard page", 1);
+		a64_label_place(fn, next);
+		a64_emit_b_lbl(C, fn, statics_part);
+	}
+	a64_label_place(fn, main_part);
 
 	/* the data stacks: [base + base_k, + share_k), live below the top */
 	if (C->bss_ds_base_sym != UINT32_MAX && ds) {
@@ -652,6 +725,7 @@ static void emit_root_where_helper(struct a64_ctx *C)
 	}
 
 	/* the statics, by name */
+	a64_label_place(fn, statics_part);
 	for (uint32_t i = 0; i < C->nstatics; i++) {
 		const struct a64_static *st = &C->statics[i];
 		if (st->sect == HOST_SECT_RODATA || !st->size)
@@ -766,6 +840,54 @@ static void emit_sigsegv_helper(struct a64_ctx *C)
 	char t[160];
 
 	emit(C, fn, a64_ldr_uimm(1, A64_X9, A64_X1, C->is_macos ? 24 : 16));   /* si_addr */
+	/* on a thread (docs/threads.md §7): its stack's guard and its data
+	 * stacks', from its block; then the default action */
+	uint32_t main_part = a64_label_new(C, fn), dflt = a64_label_new(C, fn);
+	if (C->nthreads) {
+		uint64_t tguard = a64_align_up64(A64_STACK_GUARD, page_of(C));
+		uint32_t not_stack = a64_label_new(C, fn);
+		emit_worker_base(C, fn, A64_X10, A64_X11);
+		a64_emit_cbz_lbl(C, fn, 1, A64_X10, main_part);
+		emit(C, fn, a64_ldr_uimm(1, A64_X11, A64_X10, A64_TB_GUARD));
+		a64_emit_add_imm(C, fn, A64_X12, A64_X11, (int64_t)tguard, A64_X14);
+		emit(C, fn, a64_cmp_reg(1, A64_X9, A64_X11, A64_LSL, 0));
+		a64_emit_bcond_lbl(C, fn, A64_LO, not_stack);
+		emit(C, fn, a64_cmp_reg(1, A64_X9, A64_X12, A64_LSL, 0));
+		a64_emit_bcond_lbl(C, fn, A64_HS, not_stack);
+		emit(C, fn, a64_ldr_uimm(1, A64_X13, A64_X10, A64_TB_PROG));
+		for (uint32_t pk = 1; pk <= C->nthreads; pk++) {
+			uint32_t nk = a64_label_new(C, fn);
+			emit(C, fn, a64_cmp_imm(1, A64_X13, pk, 0));
+			a64_emit_bcond_lbl(C, fn, A64_NE, nk);
+			snprintf(t, sizeof t, "mote: trap: stack: the stack of thread %s ran into its guard page\n",
+				 C->img->threads[pk - 1].name ? C->img->threads[pk - 1].name : "?");
+			emit_write_text(C, fn, t);
+			emit_trap_end(C, fn, IRT_STACK);
+			a64_label_place(fn, nk);
+		}
+		emit_write_text(C, fn, "mote: trap: stack: a thread's stack ran into its guard page\n");
+		emit_trap_end(C, fn, IRT_STACK);
+		a64_label_place(fn, not_stack);
+		if (ds && ds->guard) {
+			emit(C, fn, a64_ldr_uimm(1, A64_X11, A64_X10, A64_TB_DS));
+			a64_emit_cbz_lbl(C, fn, 1, A64_X11, dflt);
+			for (uint32_t k = 0; k < ds->ns; k++) {
+				uint32_t next = a64_label_new(C, fn);
+				a64_emit_add_imm(C, fn, A64_X12, A64_X11, (int64_t)ds->s[k].guard_at, A64_X14);
+				a64_emit_add_imm(C, fn, A64_X13, A64_X12, (int64_t)ds->guard, A64_X14);
+				emit(C, fn, a64_cmp_reg(1, A64_X9, A64_X12, A64_LSL, 0));
+				a64_emit_bcond_lbl(C, fn, A64_LO, next);
+				emit(C, fn, a64_cmp_reg(1, A64_X9, A64_X13, A64_LSL, 0));
+				a64_emit_bcond_lbl(C, fn, A64_HS, next);
+				snprintf(t, sizeof t, "mote: trap: stack: data stack %u of a thread ran into its guard page\n", k);
+				emit_write_text(C, fn, t);
+				emit_trap_end(C, fn, IRT_STACK);
+				a64_label_place(fn, next);
+			}
+		}
+		a64_emit_b_lbl(C, fn, dflt);
+	}
+	a64_label_place(fn, main_part);
 	if (C->bss_stack_sym != UINT32_MAX) {
 		uint32_t next = a64_label_new(C, fn);
 		a64_emit_adrp_add(C, fn, A64_X10, C->bss_stack_sym, 0);
@@ -801,6 +923,7 @@ static void emit_sigsegv_helper(struct a64_ctx *C)
 		a64_label_place(fn, none);
 	}
 	/* sigaction(sig, {SIG_DFL}, NULL), then return into the fault */
+	a64_label_place(fn, dflt);
 	emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -48));
 	emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));
 	emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 16));
@@ -976,6 +1099,437 @@ static void emit_statics_helper(struct a64_ctx *C)
 	emit(C, fn, a64_ret(A64_LR));
 }
 
+/* ---- threads (docs/threads.md §4, §7) -------------------------------------- */
+
+#define LINUX_SIG_SETMASK    2u
+#define DARWIN_SIG_SETMASK   3u
+/* every signal but the synchronous ones (SIGILL, SIGTRAP, SIGBUS, SIGFPE,
+ * SIGSEGV), bit n - 1 for signal n: what a new thread starts with blocked */
+#define LINUX_THREAD_MASK    (~((UINT64_C(1) << 3) | (UINT64_C(1) << 4) | (UINT64_C(1) << 6) | \
+				(UINT64_C(1) << 7) | (UINT64_C(1) << 10)))
+#define DARWIN_THREAD_MASK   (0xFFFFFFFFu & ~((1u << 3) | (1u << 4) | (1u << 7) | (1u << 9) | (1u << 10)))
+/* CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD |
+ * CLONE_SYSVSEM | CLONE_SETTLS | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID */
+#define LINUX_CLONE_THREAD_FLAGS 0x3D0F00u
+#define LINUX_ENOMEM         12u
+
+void a64_emit_tls_base(struct a64_ctx *C, struct a64_fn *fn, int rd, int tmp)
+{
+	if (!C->is_macos) {
+		emit(C, fn, a64_mrs(rd, A64_SYS_TPIDR_EL0));
+		return;
+	}
+	if (C->bss_tkey_sym == UINT32_MAX)
+		C->bss_tkey_sym = a64_add_bss(C, 8u, 8u);
+	emit(C, fn, a64_mrs(rd, A64_SYS_TPIDRRO_EL0));
+	emit(C, fn, a64_and_imm(1, rd, rd, (1u << 12) | (61u << 6) | 60u));   /* & ~7 */
+	a64_emit_adrp_add(C, fn, tmp, C->bss_tkey_sym, 0);
+	emit(C, fn, a64_ldr_uimm(1, tmp, tmp, 0));
+	emit(C, fn, a64_ldr_reg(1, rd, rd, tmp, A64_UXTX, 1));
+}
+
+/* rd = this thread's block, 0 on main's thread or before _start made the
+ * key (macOS): what the trap, the guard handler and the root check ask. */
+static void emit_worker_base(struct a64_ctx *C, struct a64_fn *fn, int rd, int tmp)
+{
+	if (!C->is_macos) {
+		emit(C, fn, a64_mrs(rd, A64_SYS_TPIDR_EL0));
+		return;
+	}
+	uint32_t none = a64_label_new(C, fn), done = a64_label_new(C, fn);
+	if (C->bss_tkey_sym == UINT32_MAX)
+		C->bss_tkey_sym = a64_add_bss(C, 8u, 8u);
+	a64_emit_adrp_add(C, fn, tmp, C->bss_tkey_sym, 0);
+	emit(C, fn, a64_ldr_uimm(1, tmp, tmp, 0));
+	a64_emit_cbz_lbl(C, fn, 1, tmp, none);
+	emit(C, fn, a64_mrs(rd, A64_SYS_TPIDRRO_EL0));
+	emit(C, fn, a64_and_imm(1, rd, rd, (1u << 12) | (61u << 6) | 60u));
+	emit(C, fn, a64_ldr_reg(1, rd, rd, tmp, A64_UXTX, 1));
+	a64_emit_b_lbl(C, fn, done);
+	a64_label_place(fn, none);
+	emit(C, fn, a64_movz(1, rd, 0, 0));
+	a64_label_place(fn, done);
+}
+
+/* The descriptor of each thread program (rodata): +0 its stack (patched by
+ * a64_finish_stack), +8 its block's bytes, a page multiple, +16 its
+ * template's length, +24 its data stacks' mapping (0: none), +32 its number,
+ * then the template: its statics' initial bytes up to the last that is not
+ * zero (the rest of a fresh mapping is zero). */
+void a64_thread_descs(struct a64_ctx *C)
+{
+	const struct ds_info *ds = C->ir->p ? C->ir->p->stacks : NULL;
+	uint64_t page = page_of(C);
+	for (uint32_t k = 1; k <= C->nthreads; k++) {
+		uint32_t statics = C->tls_size[k] - A64_THREAD_HEADER, init = statics;
+		while (init && (!C->tls_tmpl[k] || !C->tls_tmpl[k][init - 1]))
+			init--;
+		uint8_t *d = arena_alloc(C->a, 48u + init);
+		memset(d, 0, 48u + init);
+		uint64_t w[5] = {0, a64_align_up64(C->tls_size[k], page), init,
+				 C->ir->tds_region[k] && ds ? a64_align_up64(ds->region ? ds->region : 1u, page) : 0,
+				 k};
+		for (int i = 0; i < 5; i++)
+			for (int b = 0; b < 8; b++)
+				d[i * 8 + b] = (uint8_t)(w[i] >> (8 * b));
+		if (init)
+			memcpy(d + 48, C->tls_tmpl[k], init);
+		C->tdesc_sym[k] = a64_add_rodata(C, d, 48u + init, 8u);
+		struct a64_thread_rec *t = &C->img->threads[k - 1];
+		const struct node *x = C->ir->p && k <= C->ir->p->nthreads ? C->ir->p->threads[k - 1] : NULL;
+		t->name = x && x->name ? x->name : "?";
+		t->block = (uint32_t)w[1];
+		t->statics = statics;
+		t->init = init;
+	}
+	C->img->nthreads = C->nthreads;
+}
+
+/* x0 = mmap(NULL, x1, read and write, private and anonymous [, noreserve],
+ * -1, 0); a failure branches to fail with x0 negative. */
+static void emit_mmap_or(struct a64_ctx *C, struct a64_fn *fn, int noreserve, uint32_t fail)
+{
+	emit(C, fn, a64_movz(1, A64_X0, 0, 0));
+	a64_emit_mov_imm(C, fn, 0, A64_X2, C->is_macos ? DARWIN_PROT_RW : LINUX_PROT_RW);
+	a64_emit_mov_imm(C, fn, 0, A64_X3, C->is_macos
+			 ? DARWIN_MAP_PRIV_ANON | (noreserve ? DARWIN_MAP_NORESERVE : 0u)
+			 : LINUX_MAP_PRIV_ANON | (noreserve ? LINUX_MAP_NORESERVE : 0u));
+	emit(C, fn, a64_movn(1, A64_X4, 0, 0));
+	emit(C, fn, a64_movz(1, A64_X5, 0, 0));
+	emit_os_call(C, fn, A64_LINUX_SYS_MMAP, "mmap");
+	emit(C, fn, a64_cmp_imm(1, A64_X0, 0, 0));
+	a64_emit_bcond_lbl(C, fn, A64_LT, fail);
+}
+
+/* sigprocmask(SIG_SETMASK, [sp + set], [sp + old]) in this thread. */
+static void emit_setmask(struct a64_ctx *C, struct a64_fn *fn, uint32_t set, uint32_t old)
+{
+	a64_emit_mov_imm(C, fn, 0, A64_X0, C->is_macos ? DARWIN_SIG_SETMASK : LINUX_SIG_SETMASK);
+	emit(C, fn, a64_add_imm(1, A64_X1, A64_SP, set, 0));
+	if (old == UINT32_MAX)
+		emit(C, fn, a64_movz(1, A64_X2, 0, 0));
+	else
+		emit(C, fn, a64_add_imm(1, A64_X2, A64_SP, old, 0));
+	emit(C, fn, a64_movz(1, A64_X3, 8, 0));   /* Linux: sizeof(sigset_t) */
+	emit_os_call(C, fn, A64_LINUX_SYS_RT_SIGPROCMASK, "pthread_sigmask");
+}
+
+/* __mote_thread_spawn (x0 the program's number, x1 the slot): the thread's
+ * mapping [altstack][guard][stack][block], its block from the template and
+ * the header, its data stacks, the signals blocked around the creation, and
+ * the thread (clone3, or pthread_create); x0 = 0, or -errno with the
+ * mappings unmapped. An ordinary function: x19-x26 saved. Frame: fp, lr,
+ * x19-x26 at [sp, #16..80), the masks at 80 and 88, the clone_args or the
+ * pthread attribute at [sp, #96..208). */
+#define SP_FRAME 208u
+static void emit_thread_spawn_helper(struct a64_ctx *C)
+{
+	const struct ds_info *ds = C->ir->p ? C->ir->p->stacks : NULL;
+	uint32_t entry = a64_need_helper(C, A64H_THREAD_ENTRY);
+	uint32_t memcpy_h = a64_need_helper(C, A64H_MEMCPY);
+	struct a64_fn *fn = helper_fn(C, A64H_THREAD_SPAWN, "__mote_thread_spawn");
+	uint64_t page = page_of(C), guard = a64_align_up64(A64_STACK_GUARD, page);
+	uint64_t alt = a64_align_up64(A64_ALTSTACK_SIZE, page);
+	uint32_t found = a64_label_new(C, fn), out = a64_label_new(C, fn);
+	uint32_t nomem = a64_label_new(C, fn), unmap = a64_label_new(C, fn);
+	uint32_t no_ds = a64_label_new(C, fn), made = a64_label_new(C, fn);
+	fn->stack_frame = SP_FRAME;
+
+	emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -(int32_t)SP_FRAME));
+	emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));
+	emit(C, fn, a64_stp(1, A64_X19, A64_X20, A64_SP, 16));
+	emit(C, fn, a64_stp(1, A64_X21, A64_X22, A64_SP, 32));
+	emit(C, fn, a64_stp(1, A64_X23, A64_X24, A64_SP, 48));
+	emit(C, fn, a64_stp(1, A64_X25, A64_X26, A64_SP, 64));
+	emit(C, fn, a64_mov_reg(1, A64_X20, A64_X1));
+	/* x19 = the descriptor, x25 = the entry, by the program's number */
+	for (uint32_t k = 1; k <= C->nthreads; k++) {
+		const struct ir_func *e = C->ir->thread_entry[k];
+		if (!e || e->mark >= C->ir->nfuncs || C->fn_sym[e->mark] == UINT32_MAX)
+			continue;
+		uint32_t next = a64_label_new(C, fn);
+		emit(C, fn, a64_cmp_imm(1, A64_X0, k, 0));
+		a64_emit_bcond_lbl(C, fn, A64_NE, next);
+		a64_emit_adrp_add(C, fn, A64_X19, C->tdesc_sym[k], 0);
+		a64_emit_adrp_add(C, fn, A64_X25, C->fn_sym[e->mark], 0);
+		a64_emit_b_lbl(C, fn, found);
+		a64_label_place(fn, next);
+	}
+	emit(C, fn, a64_movn(1, A64_X0, 21, 0));   /* -EINVAL: no such program */
+	a64_emit_b_lbl(C, fn, out);
+
+	a64_label_place(fn, found);
+	emit(C, fn, a64_movz(1, A64_X24, 0, 0));          /* no data stacks yet */
+	/* x22 = the mapping's length: altstack, guard, stack, block */
+	emit(C, fn, a64_ldr_uimm(1, A64_X9, A64_X19, 0));
+	emit(C, fn, a64_ldr_uimm(1, A64_X10, A64_X19, 8));
+	emit(C, fn, a64_add_reg(1, A64_X22, A64_X9, A64_X10, A64_LSL, 0));
+	a64_emit_add_imm(C, fn, A64_X22, A64_X22, (int64_t)(alt + guard), A64_X11);
+	emit(C, fn, a64_mov_reg(1, A64_X1, A64_X22));
+	emit_mmap_or(C, fn, 0, nomem);
+	emit(C, fn, a64_mov_reg(1, A64_X21, A64_X0));
+	/* the guard */
+	a64_emit_add_imm(C, fn, A64_X0, A64_X21, (int64_t)alt, A64_X11);
+	a64_emit_mov_imm(C, fn, 1, A64_X1, guard);
+	emit(C, fn, a64_movz(1, A64_X2, 0, 0));
+	emit_os_call(C, fn, A64_LINUX_SYS_MPROTECT, "mprotect");
+	/* x23 = B, above the stack; the template after its header */
+	emit(C, fn, a64_ldr_uimm(1, A64_X9, A64_X19, 0));
+	a64_emit_add_imm(C, fn, A64_X23, A64_X21, (int64_t)(alt + guard), A64_X11);
+	emit(C, fn, a64_add_reg(1, A64_X23, A64_X23, A64_X9, A64_LSL, 0));
+	emit(C, fn, a64_add_imm(1, A64_X0, A64_X23, A64_THREAD_HEADER, 0));
+	emit(C, fn, a64_add_imm(1, A64_X1, A64_X19, 48, 0));
+	emit(C, fn, a64_ldr_uimm(1, A64_X2, A64_X19, 16));
+	a64_emit_bl_sym(C, fn, memcpy_h);
+	emit(C, fn, a64_str_uimm(1, A64_X20, A64_X23, A64_TB_SLOT));
+	a64_emit_add_imm(C, fn, A64_X9, A64_X21, (int64_t)alt, A64_X11);
+	emit(C, fn, a64_str_uimm(1, A64_X9, A64_X23, A64_TB_GUARD));
+	a64_emit_add_imm(C, fn, A64_X9, A64_X9, (int64_t)guard, A64_X11);
+	emit(C, fn, a64_str_uimm(1, A64_X9, A64_X23, A64_TB_LOW));
+	emit(C, fn, a64_str_uimm(1, A64_X23, A64_X23, A64_TB_TOP));
+	emit(C, fn, a64_str_uimm(1, A64_X25, A64_X23, A64_TB_ENTRY));
+	emit(C, fn, a64_ldr_uimm(1, A64_X9, A64_X19, 32));
+	emit(C, fn, a64_str_uimm(1, A64_X9, A64_X23, A64_TB_PROG));
+	emit(C, fn, a64_str_uimm(1, A64_X21, A64_X20, A64_SLOT_MAP));
+	emit(C, fn, a64_str_uimm(1, A64_X22, A64_X20, A64_SLOT_MAP_LEN));
+	emit(C, fn, a64_str_uimm(1, A64_XZR, A64_X20, A64_SLOT_DS));
+	emit(C, fn, a64_str_uimm(1, A64_XZR, A64_X20, A64_SLOT_DS_LEN));
+	/* its data stacks, their guards as _start makes main's */
+	emit(C, fn, a64_ldr_uimm(1, A64_X1, A64_X19, 24));
+	a64_emit_cbz_lbl(C, fn, 1, A64_X1, no_ds);
+	emit_mmap_or(C, fn, 1, unmap);
+	emit(C, fn, a64_mov_reg(1, A64_X24, A64_X0));
+	emit(C, fn, a64_ldr_uimm(1, A64_X9, A64_X19, 24));
+	emit(C, fn, a64_str_uimm(1, A64_X24, A64_X23, A64_TB_DS));
+	emit(C, fn, a64_str_uimm(1, A64_X9, A64_X23, A64_TB_DS_LEN));
+	emit(C, fn, a64_str_uimm(1, A64_X24, A64_X20, A64_SLOT_DS));
+	emit(C, fn, a64_str_uimm(1, A64_X9, A64_X20, A64_SLOT_DS_LEN));
+	for (uint32_t k = 0; ds && ds->guard && k < ds->ns; k++) {
+		a64_emit_add_imm(C, fn, A64_X0, A64_X24, (int64_t)ds->s[k].guard_at, A64_X9);
+		a64_emit_mov_imm(C, fn, 1, A64_X1, ds->guard);
+		emit(C, fn, a64_movz(1, A64_X2, 0, 0));
+		emit_os_call(C, fn, A64_LINUX_SYS_MPROTECT, "mprotect");
+	}
+	a64_label_place(fn, no_ds);
+	/* every signal but the synchronous ones blocked while the thread is
+	 * made: it starts, and stays, with them blocked (docs/threads.md §7) */
+	a64_emit_mov_imm(C, fn, 1, A64_X9, C->is_macos ? DARWIN_THREAD_MASK : LINUX_THREAD_MASK);
+	emit(C, fn, a64_str_uimm(1, A64_X9, A64_SP, 80));
+	emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 88));
+	emit_setmask(C, fn, 80, 88);
+	if (!C->is_macos) {
+		/* clone3: struct clone_args at [sp, #96], 88 bytes */
+		for (uint32_t o = 96; o < 96 + 88; o += 8)
+			emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, o));
+		a64_emit_mov_imm(C, fn, 1, A64_X9, LINUX_CLONE_THREAD_FLAGS);
+		emit(C, fn, a64_str_uimm(1, A64_X9, A64_SP, 96 + 0));
+		emit(C, fn, a64_add_imm(1, A64_X9, A64_X20, A64_SLOT_TID, 0));
+		emit(C, fn, a64_str_uimm(1, A64_X9, A64_SP, 96 + 16));     /* child_tid */
+		emit(C, fn, a64_str_uimm(1, A64_X9, A64_SP, 96 + 24));     /* parent_tid */
+		a64_emit_add_imm(C, fn, A64_X9, A64_X21, (int64_t)(alt + guard), A64_X11);
+		emit(C, fn, a64_str_uimm(1, A64_X9, A64_SP, 96 + 40));     /* stack */
+		emit(C, fn, a64_ldr_uimm(1, A64_X9, A64_X19, 0));
+		emit(C, fn, a64_str_uimm(1, A64_X9, A64_SP, 96 + 48));     /* stack_size */
+		emit(C, fn, a64_str_uimm(1, A64_X23, A64_SP, 96 + 56));    /* tls */
+		emit(C, fn, a64_add_imm(1, A64_X0, A64_SP, 96, 0));
+		emit(C, fn, a64_movz(1, A64_X1, 88, 0));
+		a64_emit_mov_imm(C, fn, 1, A64_X8, A64_LINUX_SYS_CLONE3);
+		emit(C, fn, a64_svc(0));
+		a64_emit_cbnz_lbl(C, fn, 1, A64_X0, made);
+		/* the new thread, on its stack (sp = B), its registers the
+		 * parent's: the outermost frame, then its entry */
+		emit(C, fn, a64_movz(1, A64_FP, 0, 0));
+		emit(C, fn, a64_movz(1, A64_LR, 0, 0));
+		emit(C, fn, a64_mov_reg(1, A64_X0, A64_X23));
+		a64_emit_b_sym(C, fn, entry);
+		a64_label_place(fn, made);
+		emit(C, fn, a64_mov_reg(1, A64_X26, A64_X0));          /* tid, or -errno */
+	} else {
+		/* pthread_create(&slot.handle, attr whose stack is ours, entry, B) */
+		emit(C, fn, a64_add_imm(1, A64_X0, A64_SP, 96, 0));
+		a64_emit_call_import(C, fn, "pthread_attr_init", NULL);
+		emit(C, fn, a64_add_imm(1, A64_X0, A64_SP, 96, 0));
+		a64_emit_add_imm(C, fn, A64_X1, A64_X21, (int64_t)(alt + guard), A64_X11);
+		emit(C, fn, a64_ldr_uimm(1, A64_X2, A64_X19, 0));
+		a64_emit_call_import(C, fn, "pthread_attr_setstack", NULL);
+		emit(C, fn, a64_add_imm(1, A64_X0, A64_X20, A64_SLOT_HANDLE, 0));
+		emit(C, fn, a64_add_imm(1, A64_X1, A64_SP, 96, 0));
+		a64_emit_adrp_add(C, fn, A64_X2, entry, 0);
+		emit(C, fn, a64_mov_reg(1, A64_X3, A64_X23));
+		a64_emit_call_import(C, fn, "pthread_create", NULL);
+		emit(C, fn, a64_neg_reg(0, A64_X26, A64_X0, A64_LSL, 0));
+		emit(C, fn, a64_sxtw(A64_X26, A64_X26));             /* -errno, or 0 */
+		uint32_t failed = a64_label_new(C, fn);
+		a64_emit_cbnz_lbl(C, fn, 1, A64_X26, failed);
+		emit(C, fn, a64_movz(0, A64_X9, 1, 0));
+		emit(C, fn, a64_str_uimm(0, A64_X9, A64_X20, A64_SLOT_TID));   /* joinable */
+		a64_label_place(fn, failed);
+		emit(C, fn, a64_add_imm(1, A64_X0, A64_SP, 96, 0));
+		a64_emit_call_import(C, fn, "pthread_attr_destroy", NULL);
+	}
+	/* the mask as it was */
+	emit_setmask(C, fn, 88, UINT32_MAX);
+	emit(C, fn, a64_cmp_imm(1, A64_X26, 0, 0));
+	emit(C, fn, a64_csel(1, A64_X0, A64_X26, A64_XZR, A64_LT));
+	a64_emit_bcond_lbl(C, fn, A64_GE, out);
+	/* refused: what was mapped unmapped */
+	{
+		uint32_t keep_ds = a64_label_new(C, fn);
+		a64_emit_cbz_lbl(C, fn, 1, A64_X24, keep_ds);
+		emit(C, fn, a64_mov_reg(1, A64_X0, A64_X24));
+		emit(C, fn, a64_ldr_uimm(1, A64_X1, A64_X19, 24));
+		emit_os_call(C, fn, A64_LINUX_SYS_MUNMAP, "munmap");
+		a64_label_place(fn, keep_ds);
+		emit(C, fn, a64_mov_reg(1, A64_X0, A64_X21));
+		emit(C, fn, a64_mov_reg(1, A64_X1, A64_X22));
+		emit_os_call(C, fn, A64_LINUX_SYS_MUNMAP, "munmap");
+		emit(C, fn, a64_mov_reg(1, A64_X0, A64_X26));
+		a64_emit_b_lbl(C, fn, out);
+	}
+	a64_label_place(fn, unmap);   /* the data stacks' mmap failed */
+	emit(C, fn, a64_mov_reg(1, A64_X0, A64_X21));
+	emit(C, fn, a64_mov_reg(1, A64_X1, A64_X22));
+	emit_os_call(C, fn, A64_LINUX_SYS_MUNMAP, "munmap");
+	a64_label_place(fn, nomem);
+	emit(C, fn, a64_movn(1, A64_X0, LINUX_ENOMEM - 1, 0));   /* -ENOMEM */
+	a64_label_place(fn, out);
+	emit(C, fn, a64_ldp(1, A64_X19, A64_X20, A64_SP, 16));
+	emit(C, fn, a64_ldp(1, A64_X21, A64_X22, A64_SP, 32));
+	emit(C, fn, a64_ldp(1, A64_X23, A64_X24, A64_SP, 48));
+	emit(C, fn, a64_ldp(1, A64_X25, A64_X26, A64_SP, 64));
+	emit(C, fn, a64_ldp_post(1, A64_FP, A64_LR, A64_SP, (int32_t)SP_FRAME));
+	emit(C, fn, a64_ret(A64_LR));
+}
+
+/* __mote_thread_entry (x0 = B): where a new thread starts, on its own
+ * stack: macOS's key set to B, its alternate signal stack (the mapping's
+ * first 64 KB) installed, its entry called, and what that gives stored as
+ * the thread ends with state 2. */
+static void emit_thread_entry_helper(struct a64_ctx *C)
+{
+	uint32_t ex = a64_need_helper(C, A64H_THREAD_EXIT);
+	struct a64_fn *fn = helper_fn(C, A64H_THREAD_ENTRY, "__mote_thread_entry");
+	uint64_t alt = a64_align_up64(A64_ALTSTACK_SIZE, page_of(C));
+	fn->stack_frame = 64u;
+	emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -64));
+	emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));
+	emit(C, fn, a64_str_uimm(1, A64_X19, A64_SP, 16));
+	emit(C, fn, a64_mov_reg(1, A64_X19, A64_X0));
+	if (C->is_macos) {
+		if (C->bss_tkey_sym == UINT32_MAX)
+			C->bss_tkey_sym = a64_add_bss(C, 8u, 8u);
+		a64_emit_adrp_add(C, fn, A64_X9, C->bss_tkey_sym, 0);
+		emit(C, fn, a64_ldr_uimm(1, A64_X0, A64_X9, 0));
+		emit(C, fn, a64_mov_reg(1, A64_X1, A64_X19));
+		a64_emit_call_import(C, fn, "pthread_setspecific", NULL);
+	}
+	/* sigaltstack: stack_t at [sp, #24] */
+	emit(C, fn, a64_ldr_uimm(1, A64_X9, A64_X19, A64_TB_GUARD));
+	a64_emit_add_imm(C, fn, A64_X9, A64_X9, -(int64_t)alt, A64_X11);
+	a64_emit_mov_imm(C, fn, 1, A64_X10, alt);
+	emit(C, fn, a64_str_uimm(1, A64_X9, A64_SP, 24));
+	if (C->is_macos) {   /* ss_sp, ss_size, ss_flags */
+		emit(C, fn, a64_str_uimm(1, A64_X10, A64_SP, 32));
+		emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 40));
+	} else {             /* ss_sp, ss_flags, ss_size */
+		emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 32));
+		emit(C, fn, a64_str_uimm(1, A64_X10, A64_SP, 40));
+	}
+	emit(C, fn, a64_add_imm(1, A64_X0, A64_SP, 24, 0));
+	emit(C, fn, a64_movz(1, A64_X1, 0, 0));
+	emit_os_call(C, fn, A64_LINUX_SYS_SIGALTSTACK, "sigaltstack");
+	emit(C, fn, a64_ldr_uimm(1, A64_X9, A64_X19, A64_TB_ENTRY));
+	emit(C, fn, a64_blr(A64_X9));
+	emit(C, fn, a64_mov_reg(1, A64_X1, A64_X0));
+	emit(C, fn, a64_movz(1, A64_X0, 2, 0));
+	a64_emit_bl_sym(C, fn, ex);
+	emit(C, fn, a64_brk(1));
+}
+
+/* __mote_thread_exit (x0 the state, x1 the result): the thread ends. The
+ * result and the state into its slot (the state last, with release), one
+ * byte to the slot's notify descriptor, then exit (Linux: the thread alone;
+ * the kernel clears tid when it is gone) or pthread_exit. Never returns. */
+static void emit_thread_exit_helper(struct a64_ctx *C)
+{
+	struct a64_fn *fn = helper_fn(C, A64H_THREAD_EXIT, "__mote_thread_exit");
+	uint32_t main_thread = a64_label_new(C, fn), quiet = a64_label_new(C, fn);
+	emit(C, fn, a64_mov_reg(1, A64_X19, A64_X0));
+	emit(C, fn, a64_mov_reg(1, A64_X20, A64_X1));
+	emit_worker_base(C, fn, A64_X21, A64_X9);
+	a64_emit_cbz_lbl(C, fn, 1, A64_X21, main_thread);
+	emit(C, fn, a64_ldr_uimm(1, A64_X22, A64_X21, A64_TB_SLOT));
+	emit(C, fn, a64_str_uimm(1, A64_X20, A64_X22, A64_SLOT_RESULT));
+	emit(C, fn, a64_ldr_uimm(0, A64_X23, A64_X22, A64_SLOT_NOTIFY));
+	emit(C, fn, a64_stlr(0, A64_X19, A64_X22));   /* state, at offset 0 */
+	a64_emit_cbz_lbl(C, fn, 0, A64_X23, quiet);
+	emit(C, fn, a64_sub_imm(1, A64_SP, A64_SP, 16, 0));
+	emit(C, fn, a64_strb_uimm(A64_XZR, A64_SP, 0));
+	emit(C, fn, a64_sub_imm(0, A64_X0, A64_X23, 1, 0));
+	emit(C, fn, a64_mov_sp(1, A64_X1, A64_SP));
+	emit(C, fn, a64_movz(1, A64_X2, 1, 0));
+	emit_os_call(C, fn, A64_LINUX_SYS_WRITE, "write");
+	a64_label_place(fn, quiet);
+	emit(C, fn, a64_movz(1, A64_X0, 0, 0));
+	if (C->is_macos)
+		a64_emit_call_import(C, fn, "pthread_exit", NULL);
+	else
+		emit_os_call(C, fn, A64_LINUX_SYS_EXIT, NULL);
+	emit(C, fn, a64_brk(1));
+	/* on main's thread: the process ends, as main's return does */
+	a64_label_place(fn, main_thread);
+	emit(C, fn, a64_movz(1, A64_X0, 0, 0));
+	emit_exit(C, fn);
+}
+
+/* __mote_thread_trapped (x0 the reason): on a contained thread the reason
+ * into its slot and the thread ends with state 3; anywhere else it returns
+ * (touching x9-x11 alone), and the trap is the process's. */
+static void emit_thread_trapped_helper(struct a64_ctx *C)
+{
+	uint32_t ex = a64_need_helper(C, A64H_THREAD_EXIT);
+	struct a64_fn *fn = helper_fn(C, A64H_THREAD_TRAPPED, "__mote_thread_trapped");
+	uint32_t no = a64_label_new(C, fn);
+	emit_worker_base(C, fn, A64_X9, A64_X10);
+	a64_emit_cbz_lbl(C, fn, 1, A64_X9, no);
+	emit(C, fn, a64_ldr_uimm(1, A64_X10, A64_X9, A64_TB_SLOT));
+	emit(C, fn, a64_ldr_uimm(0, A64_X11, A64_X10, A64_SLOT_FLAGS));
+	emit(C, fn, a64_and_imm(0, A64_X11, A64_X11, 0));   /* w11 & 1: contained */
+	a64_emit_cbz_lbl(C, fn, 0, A64_X11, no);
+	emit(C, fn, a64_str_uimm(0, A64_X0, A64_X10, A64_SLOT_REASON));
+	emit(C, fn, a64_movz(1, A64_X1, 0, 0));
+	emit(C, fn, a64_movz(1, A64_X0, 3, 0));
+	a64_emit_b_sym(C, fn, ex);
+	a64_label_place(fn, no);
+	emit(C, fn, a64_ret(A64_LR));
+}
+
+/* __mote_thread_reap (x0 the slot): an ended thread's mappings unmapped.
+ * An ordinary function. */
+static void emit_thread_reap_helper(struct a64_ctx *C)
+{
+	struct a64_fn *fn = helper_fn(C, A64H_THREAD_REAP, "__mote_thread_reap");
+	fn->stack_frame = 32u;
+	emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -32));
+	emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));
+	emit(C, fn, a64_str_uimm(1, A64_X19, A64_SP, 16));
+	emit(C, fn, a64_mov_reg(1, A64_X19, A64_X0));
+	for (int m = 0; m < 2; m++) {
+		uint32_t skip = a64_label_new(C, fn);
+		uint32_t at = m ? A64_SLOT_DS : A64_SLOT_MAP, len = m ? A64_SLOT_DS_LEN : A64_SLOT_MAP_LEN;
+		emit(C, fn, a64_ldr_uimm(1, A64_X0, A64_X19, at));
+		emit(C, fn, a64_ldr_uimm(1, A64_X1, A64_X19, len));
+		a64_emit_cbz_lbl(C, fn, 1, A64_X0, skip);
+		emit_os_call(C, fn, A64_LINUX_SYS_MUNMAP, "munmap");
+		emit(C, fn, a64_str_uimm(1, A64_XZR, A64_X19, at));
+		emit(C, fn, a64_str_uimm(1, A64_XZR, A64_X19, len));
+		a64_label_place(fn, skip);
+	}
+	emit(C, fn, a64_ldr_uimm(1, A64_X19, A64_SP, 16));
+	emit(C, fn, a64_ldp_post(1, A64_FP, A64_LR, A64_SP, 32));
+	emit(C, fn, a64_ret(A64_LR));
+}
+
 void a64_emit_helpers(struct a64_ctx *C)
 {
 	/* A helper may ask for another (the handler for the trap), so go round
@@ -1031,6 +1585,21 @@ void a64_emit_helpers(struct a64_ctx *C)
 				break;
 			case A64H_CPU:
 				emit_cpu_helper(C);
+				break;
+			case A64H_THREAD_SPAWN:
+				emit_thread_spawn_helper(C);
+				break;
+			case A64H_THREAD_ENTRY:
+				emit_thread_entry_helper(C);
+				break;
+			case A64H_THREAD_EXIT:
+				emit_thread_exit_helper(C);
+				break;
+			case A64H_THREAD_TRAPPED:
+				emit_thread_trapped_helper(C);
+				break;
+			case A64H_THREAD_REAP:
+				emit_thread_reap_helper(C);
 				break;
 			case A64H__COUNT:
 				break;
@@ -1272,8 +1841,39 @@ void a64_export_depths(struct a64_ctx *C)
 			C->fns[i].depth = fn_depth(C, i, state, depth, 0, 0);
 }
 
+/* Each thread program's stack into its descriptor's first word: the bound
+ * of what its entry calls, A64_STACK_MARGIN and what the runtime keeps
+ * below the entry, a page multiple; A64_STACK_DEFAULT when unbounded
+ * (docs/threads.md §7). */
+static void finish_threads(struct a64_ctx *C)
+{
+	uint64_t page = page_of(C), guard = a64_align_up64(A64_STACK_GUARD, page);
+	for (uint32_t k = 1; k <= C->nthreads; k++) {
+		const struct ir_func *e = C->ir->thread_entry[k];
+		uint64_t d = STACK_INF;
+		if (e && e->mark < C->ir->nfuncs && C->fn_idx[e->mark] != UINT32_MAX) {
+			uint8_t *state = arena_alloc(C->a, C->nfns + 1u);
+			uint64_t *depth = arena_alloc(C->a, (C->nfns + 1u) * sizeof *depth);
+			memset(state, 0, C->nfns + 1u);
+			d = fn_depth(C, C->fn_idx[e->mark], state, depth, 0, 0);
+		}
+		uint64_t bound = d == STACK_INF ? 0 : d;
+		uint64_t need = bound ? bound + A64_STACK_MARGIN + A64_THREAD_RT_STACK : A64_STACK_DEFAULT;
+		uint64_t s = a64_align_up64(need, page);
+		if (C->tdesc_sym[k] != UINT32_MAX) {
+			uint8_t *at = C->extra_ro + C->syms[C->tdesc_sym[k]].idx;
+			for (int b = 0; b < 8; b++)
+				at[b] = (uint8_t)(s >> (8 * b));
+		}
+		C->img->threads[k - 1].bound = bound;
+		C->img->threads[k - 1].stack = s;
+		C->img->threads[k - 1].guard = guard;
+	}
+}
+
 void a64_finish_stack(struct a64_ctx *C)
 {
+	finish_threads(C);
 	if (C->stack_need_sym == UINT32_MAX)
 		return;
 	uint64_t page = page_of(C), guard = a64_align_up64(A64_STACK_GUARD, page);
@@ -1480,7 +2080,15 @@ void a64_emit_start(struct a64_ctx *C)
 
 	if (ds)
 		emit_ds_map(C, fn);
-	if (ds || C->check_roots)   /* a guard hit names its stack (docs/host.md §13.1) */
+	if (C->is_macos && C->nthreads) {   /* the threads' key (docs/threads.md §4) */
+		if (C->bss_tkey_sym == UINT32_MAX)
+			C->bss_tkey_sym = a64_add_bss(C, 8u, 8u);
+		a64_emit_adrp_add(C, fn, A64_X0, C->bss_tkey_sym, 0);
+		emit(C, fn, a64_movz(1, A64_X1, 0, 0));
+		a64_emit_call_import(C, fn, "pthread_key_create", NULL);
+	}
+	/* a guard hit names its stack (docs/host.md §13.1, docs/threads.md §7) */
+	if (ds || C->check_roots || C->nthreads)
 		emit_guard_handler(C, fn);
 	if (C->check_roots)
 		emit_main_stack(C, fn);

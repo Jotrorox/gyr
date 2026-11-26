@@ -6,7 +6,7 @@ use hal.host.{Errno, Fd, Import, MapFlags, Prot, Timespec, Variadic}
 
 pub const LIBSYSTEM: Str = "/usr/lib/libSystem.B.dylib"
 
-pub const IMPORTS: [Import; 61] = [
+pub const IMPORTS: [Import; 63] = [
     Import { name: "read", lib: LIBSYSTEM, symbol: "_read", args: 3 },
     Import { name: "write", lib: LIBSYSTEM, symbol: "_write", args: 3 },
     Import { name: "open", lib: LIBSYSTEM, symbol: "_open", args: 3 },
@@ -41,6 +41,9 @@ pub const IMPORTS: [Import; 61] = [
     Import { name: "pthread_join", lib: LIBSYSTEM, symbol: "_pthread_join", args: 2 },
     Import { name: "pthread_self", lib: LIBSYSTEM, symbol: "_pthread_self", args: 0 },
     Import { name: "pthread_sigmask", lib: LIBSYSTEM, symbol: "_pthread_sigmask", args: 3 },
+    // a thread's park and wake on a 32-bit word (std.thread, docs/threads.md §6)
+    Import { name: "ulock_wait", lib: LIBSYSTEM, symbol: "___ulock_wait", args: 4 },
+    Import { name: "ulock_wake", lib: LIBSYSTEM, symbol: "___ulock_wake", args: 3 },
     Import { name: "exit", lib: LIBSYSTEM, symbol: "_exit", args: 1 },
     Import { name: "_exit", lib: LIBSYSTEM, symbol: "__exit", args: 1 },
     Import { name: "getpid", lib: LIBSYSTEM, symbol: "_getpid", args: 0 },
@@ -138,6 +141,16 @@ pub struct Rusage c {
 #[intrinsic] pub fn sys_setsockopt(fd: &Fd, level: i32, name: i32, val: &i32, len: u32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_clock_gettime(clock: i32, ts: &mut Timespec) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_nanosleep(req: &Timespec, rem: usize) -> Result<u32, Errno>
+// std.thread (docs/threads.md §5, §6): op UL_COMPARE_AND_WAIT (1) with
+// ULF_NO_ERRNO (0x01000000), addr a 32-bit word's address, value what it
+// must hold to wait, timeout in microseconds (0: none); a wake wakes one.
+// pthread_join's result is its error number, not -1.
+#[intrinsic] pub fn sys_ulock_wait(op: u32, addr: usize, value: u64, timeout: u32) -> i32
+#[intrinsic] pub fn sys_ulock_wake(op: u32, addr: usize, value: u64) -> i32
+#[intrinsic] pub fn sys_pthread_join(thread: usize, ret: usize) -> i32
+// name: the first byte of a NUL-terminated name; old, oldlen: the value's
+// bytes and their count.
+#[intrinsic] pub fn sys_sysctlbyname(name: &u8, old: &mut u32, oldlen: &mut usize, new: usize, newlen: usize) -> Result<u32, Errno>
 // changes, events: arrays of Kevent (address and count); timeout: a
 // Timespec: the longest wait.
 #[intrinsic] pub fn sys_kevent(kq: &Fd, changes: &[Kevent], events: &mut [Kevent], timeout: &Timespec) -> Result<u32, Errno>

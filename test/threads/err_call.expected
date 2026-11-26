@@ -1,0 +1,9 @@
+--- stderr
+err_call.mt:10:5: error: worker is a #[thread] fn: its program starts it, through thread.spawn(worker) (spawn_contained, spawn_async) or blocking.start(worker), and nothing calls it or takes its value otherwise (docs/threads.md §1)
+  10 |     worker()
+     |     ^~~~~~~~
+err_call.mt:12:13: error: worker is a #[thread] fn: its program starts it, through thread.spawn(worker) (spawn_contained, spawn_async) or blocking.start(worker), and nothing calls it or takes its value otherwise (docs/threads.md §1)
+  12 |     let f = worker
+     |             ^~~~~~
+2 errors generated.
+--- exit 1

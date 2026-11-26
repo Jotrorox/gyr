@@ -687,4 +687,17 @@ void a64_print_size(const struct a64_image *img, FILE *out)
 				"through a function value), a guard of %" PRIu64 " bytes below\n",
 				img->stack_size, img->stack_guard);
 	}
+	for (uint32_t k = 0; k < img->nthreads; k++) {   /* docs/threads.md §8 */
+		const struct a64_thread_rec *t = &img->threads[k];
+		if (t->bound)
+			fprintf(out, "thread %s: stack %" PRIu64 " bytes (the frames' bound %" PRIu64 " and %u "
+				"more, a page multiple)", t->name, t->stack, t->bound,
+				A64_STACK_MARGIN + A64_THREAD_RT_STACK);
+		else
+			fprintf(out, "thread %s: stack %" PRIu64 " bytes (unbounded: recursion or a call "
+				"through a function value)", t->name, t->stack);
+		fprintf(out, ", a guard of %" PRIu64 " bytes below; %u bytes of block (%u of header, %u of "
+			"statics, %u initialised)\n", t->guard, t->block, A64_THREAD_HEADER, t->statics,
+			t->init);
+	}
 }

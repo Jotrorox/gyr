@@ -1483,8 +1483,9 @@ family's files (docs/manifest.md §19: `NAME.host.mt`, beside a part's
 - **The end.** A host's process ends: when `async fn main` returns, the
   hook `exec.event.main_end()` — which async lowering calls where main's
   task finishes, after its `wake()` (docs/async.md §6), and which only the
-  host's `exec.event` declares — calls `hal.host.exit(0)`, the other tasks
-  ending with the process, as a plain `fn main`'s return ends it; and when
+  host's `exec.event` declares — calls `hal.host.end(0)` (the IR's `exit`;
+  in a thread program its thread's end, docs/threads.md §2), the other
+  tasks ending with the process, as a plain `fn main`'s return ends it; and when
   the ready mask is empty, no deadline is queued, no descriptor is
   armed and the program handles no signal (`hal.host.HANDLED`, docs/os.md
   §10), nothing can make a task ready again, and `idle` ends the

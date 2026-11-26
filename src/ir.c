@@ -295,6 +295,14 @@ static const char *core_name(struct ir_program *ir, uint32_t k, const char *name
 	return arena_strndup(&ir->a, buf, strlen(buf));
 }
 
+/* A thread program's name for its function or static (docs/threads.md §2). */
+static const char *thread_name(struct ir_program *ir, uint32_t k, const char *name)
+{
+	char buf[512];
+	snprintf(buf, sizeof buf, "thread%u.%s", k, name);
+	return arena_strndup(&ir->a, buf, strlen(buf));
+}
+
 static int same_by_name(const struct ir_static *s)
 {
 	/* the data stacks' region and tops, and flash tables made from a
@@ -319,16 +327,20 @@ static int same_by_decl(const struct ir_static *s)
 
 void ir_link(struct ir_program *ir, struct ir_program *k)
 {
-	uint32_t core = k->core;
+	uint32_t core = k->core, th = k->thread;
 	/* each static of k: one of ir's (by declaration, or by name for the
-	 * compiler's own), or a static of its own, appended */
+	 * compiler's own), or a static of its own, appended; a thread
+	 * program's data stacks are its own (docs/threads.md §2), and the
+	 * queues, shared statics the lowering makes, one by name (§6) */
 	struct ir_static **map = arena_alloc(&ir->a, (k->nstatic_ids + 1) * sizeof *map);
 	memset(map, 0, (k->nstatic_ids + 1) * sizeof *map);
 	for (uint32_t i = 0; i < k->nstatics; i++) {
 		struct ir_static *s = k->statics[i], *t = NULL;
+		int by_name = (same_by_name(s) && !(th && !strncmp(s->name, "ds.", 3))) ||
+			      (s->shared && !s->decl);
 		for (uint32_t j = 0; j < ir->nstatics && !t; j++) {
 			struct ir_static *u = ir->statics[j];
-			if (s->decl ? u->decl == s->decl && same_by_decl(s) : (same_by_name(s) && !u->decl &&
+			if (s->decl ? u->decl == s->decl && same_by_decl(s) : (by_name && !u->decl &&
 								       !strcmp(u->name, s->name)))
 				t = u;
 		}
@@ -337,7 +349,11 @@ void ir_link(struct ir_program *ir, struct ir_program *k)
 			for (uint32_t j = 0; j < ir->nstatics && !clash; j++)
 				clash = !strcmp(ir->statics[j]->name, s->name);
 			if (clash)
-				s->name = core_name(ir, core, s->name);
+				s->name = th ? thread_name(ir, th, s->name) : core_name(ir, core, s->name);
+			/* a thread program's own: its block's (docs/threads.md §4) */
+			if (th && s->space == IRS_RAM && !s->shared &&
+			    !(s->decl && calls_shared_decl(s->decl)))
+				s->thread = (uint8_t)th;
 			ir->statics = grow(&ir->a, ir->statics, ir->nstatics, &ir->capstatics,
 					   sizeof *ir->statics);
 			ir->statics[ir->nstatics++] = s;
@@ -348,7 +364,10 @@ void ir_link(struct ir_program *ir, struct ir_program *k)
 	for (uint32_t i = 0; i < k->nfuncs; i++) {
 		struct ir_func *f = k->funcs[i];
 		f->core = (uint8_t)core;
-		if (strncmp(f->name, "core.", 5))   /* its block keeps its name */
+		f->thread = (uint8_t)th;
+		if (th)
+			f->name = thread_name(ir, th, f->name);
+		else if (strncmp(f->name, "core.", 5))   /* its block keeps its name */
 			f->name = core_name(ir, core, f->name);
 		for (uint32_t b = 0; b < f->nblocks; b++)
 			for (uint32_t n = 0; n < f->blocks[b].n; n++) {
@@ -391,7 +410,30 @@ void ir_link(struct ir_program *ir, struct ir_program *k)
 		ir->vectors = v;
 		ir->nvectors = n;
 	}
-	if (k->ds_region) {
+	if (th) {
+		/* a thread program binds no vector: signals are main's (§7) */
+		for (uint32_t i = 0; i < k->nvectors; i++)
+			error_at(k->vectors[i].fn ? k->vectors[i].fn->sp : ir->p->threads[th - 1]->nsp,
+				 "the program of thread %s binds %s; signals are delivered to main's "
+				 "program, and a thread program handles none (docs/threads.md §2)",
+				 ir->p->threads[th - 1]->name, k->vectors[i].name);
+		k->nvectors = 0;
+		if (k->ds_region) {
+			ir->tds_region[th] = map[k->ds_region->id];
+			for (uint32_t d = 0; d < IR_MAX_DS; d++)
+				if (k->ds_top[d])
+					ir->tds_top[th][d] = map[k->ds_top[d]->id];
+			if (k->nds > ir->nds)
+				ir->nds = k->nds;
+		}
+		struct ir_func *e = k->nentries ? k->entries[0] : NULL;
+		for (uint32_t i = 0; i < k->nentries; i++)
+			if (k->entries[i]->flags & IRF_START)
+				e = k->entries[i];
+		ir->thread_entry[th] = e;
+		if (th > ir->nthreads)
+			ir->nthreads = th;
+	} else if (k->ds_region) {
 		ir->ds_region = map[k->ds_region->id];
 		for (uint32_t d = 0; d < IR_MAX_DS; d++)
 			if (k->ds_top[d]) {
@@ -954,6 +996,10 @@ void ir_print(FILE *out, const struct ir_program *ir)
 			type_str(s->ty, tb, sizeof tb), ir_space_name(s->space));
 		if (s->region && ir->p && ir->p->manifest && s->region <= ir->p->manifest->nregions)
 			fprintf(out, " (%s)", ir->p->manifest->regions[s->region - 1].name);   /* docs/power.md §4 */
+		if (s->thread)   /* a thread's block's (docs/threads.md §4) */
+			fprintf(out, " (thread %u)", s->thread);
+		else if (s->shared && !s->decl)
+			fputs(" (shared)", out);
 		if (s->init) {
 			fputs(" = ", out);
 			comptime_print(out, s->init, 2);

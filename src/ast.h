@@ -116,7 +116,7 @@ enum node_kind {
 /* Flags. Which kinds carry which is noted beside each. */
 #define NODE_FLAGS(X)                                                        \
 	X(PUB, "pub")             /* items, fields */                       \
-	X(ASYNC, "async")         /* FN */                                  \
+	X(ASYNC, "async")         /* FN, TY_FN (async fn(): docs/threads.md §5) */ \
 	X(EXTERN, "extern")       /* FN; aux holds the ABI string if any */ \
 	X(VAR, "var")             /* PARAM, BINDING (static var) */         \
 	X(SHARED, "shared")       /* BINDING (static shared) */             \

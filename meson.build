@@ -139,6 +139,7 @@ lib_src = files(
   'src/sim_i2c.c',
   'src/stack.c',
   'src/stacks.c',
+  'src/threads.c',
   'src/thumb.c',
   'src/thumb_out.c',
   'src/thumb_peep.c',

@@ -19,6 +19,7 @@
  * recurses: the analyses are worklists over blocks, the walk is a queue. */
 
 #include "opt.h"
+#include "threads.h"
 #include "cabi.h"
 #include "accel.h"
 #include "ast.h"
@@ -769,6 +770,18 @@ int pass_reach(struct ir_program *ir)
 			add_entry(ir, f, &cap);
 		}
 	}
+	/* A thread program (docs/threads.md §2): its thread fn is its only
+	 * root; an async one is its program's async fn main, which the
+	 * executor (below) runs. */
+	if (ir->thread && ir->thread <= p->nthreads) {
+		struct node *x = p->threads[ir->thread - 1];
+		struct ir_func *f = entry_of(ir, x, &errors);
+		if (f) {
+			if (x->flags & NF_ASYNC)
+				f->flags |= IRF_MAIN;
+			add_entry(ir, f, &cap);
+		}
+	}
 	/* mote build --lib (docs/export.md §2): every exported function, of
 	 * every module, and no fn main */
 	for (uint32_t i = 0; i < p->nmods && !ir->core && p->lib; i++)
@@ -782,7 +795,7 @@ int pass_reach(struct ir_program *ir)
 			}
 		}
 	/* fn main of the root module, or library mode. */
-	for (uint32_t i = 0; i < p->nmods && !ir->core && !p->lib; i++) {
+	for (uint32_t i = 0; i < p->nmods && !ir->core && !ir->thread && !p->lib; i++) {
 		if (!is_root(p->mods[i]))
 			continue;
 		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
@@ -850,13 +863,16 @@ int pass_reach(struct ir_program *ir)
 	/* Interrupt handlers of the root module and threads, everywhere: core
 	 * 0's, but the #[isr] fns of a core block's item form, which are that
 	 * core's (docs/cores.md §2). */
-	for (uint32_t i = 0; i < p->nmods; i++)
+	for (uint32_t i = 0; i < p->nmods && !ir->thread; i++)
 		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
 			struct node *root = p->mods[i]->files[fi].root;
 			for (uint32_t k = 0; k < root->n; k++) {
 				struct node *x = root->list[k];
 				struct ir_func *f;
 				int isr = attr_of(x, ATTR_ISR) && is_root(p->mods[i]);
+				/* a thread fn is the root of its own program (docs/threads.md §2) */
+				if (threads_index(p, x))
+					continue;
 				if (x->kind != N_FN || cores_item_core(x) != ir->core ||
 				    (ir->core && !isr) ||
 				    (!isr && !attr_of(x, ATTR_THREAD) && !attr_of(x, ATTR_TRAP)) ||

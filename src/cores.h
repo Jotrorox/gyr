@@ -50,4 +50,11 @@ int cores_number(const char *name, size_t len);
  * Channel, 3 a Watch of std's sync; 0 anything else. */
 int cores_shared_kind(const struct decl *d);
 
+/* The first thing in t that is not flat (docs/cores.md §4: a reference, a
+ * slice or a growing array, a function value, a future, a task handle, an
+ * affine value, a cell or a sync primitive), its path appended to path;
+ * NULL when t is flat. std.thread's queues hold flat values too
+ * (docs/threads.md §6). */
+const char *cores_not_flat(struct type *t, char *path, size_t cap);
+
 #endif

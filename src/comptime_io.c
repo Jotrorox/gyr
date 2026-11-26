@@ -1107,18 +1107,49 @@ static void toml_threads_key(struct toml *t, struct ct_project *pr)
 	uint32_t ka, kb;
 	if (toml_key(t, key, sizeof key, &ka, &kb, "threads") != 0)
 		return;
-	if (!strcmp(key, "max") || !strcmp(key, "workers")) {
+	if (!strcmp(key, "max") || !strcmp(key, "workers") || !strcmp(key, "queue")) {
 		uint64_t v = 0;
+		/* workers = "cores": as many as the process's CPUs, which
+		 * thread.workers() asks the OS (docs/threads.md §5.1) */
+		if (key[0] == 'w' && t->i < t->len && t->s[t->i] == '"') {
+			char w[16];
+			uint32_t a = t->i;
+			if (toml_string(t, w, sizeof w) != 0)
+				return;
+			if (strcmp(w, "cores")) {
+				error_at(tspan(t, a, t->i), "[threads] workers must be a positive integer "
+					 "or \"cores\", not \"%s\"", w);
+				t->errors++;
+				skip_line(t);
+				return;
+			}
+			pr->cfg.threads_workers = 0;
+			toml_eol(t, "threads");
+			return;
+		}
+		uint32_t a = t->i;
 		if (toml_positive(t, "threads", key, &v) != 0)
 			return;
+		uint64_t most = key[0] == 'm' ? THREADS_MAX_SLOTS : key[0] == 'q' ? THREADS_MAX_QUEUE
+			: UINT32_MAX;
+		if (v > most) {
+			error_at(tspan(t, a, t->i), "[threads] %s is at most %" PRIu64 " (%s)", key, most,
+				 key[0] == 'm' ? "THREADS_MAX_SLOTS" : key[0] == 'q' ? "THREADS_MAX_QUEUE"
+				 : "a u32");
+			t->errors++;
+			skip_line(t);
+			return;
+		}
 		if (key[0] == 'm')
 			pr->cfg.threads_max = (uint32_t)v;
+		else if (key[0] == 'q')
+			pr->cfg.threads_queue = (uint32_t)v;
 		else
 			pr->cfg.threads_workers = (uint32_t)v;
 		toml_eol(t, "threads");
 		return;
 	}
-	error_at(tspan(t, ka, kb), "unknown key '%s' in [threads]; expected max or workers", key);
+	error_at(tspan(t, ka, kb), "unknown key '%s' in [threads]; expected max, workers or queue", key);
 	t->errors++;
 	skip_line(t);
 }
@@ -1260,6 +1291,51 @@ int ct_toml_exec(const struct program *p, uint32_t core)
 /* [memory] net, read before the program is resolved (net.mem's constants
  * are array lengths, docs/net.md §3): the values that are in range into
  * cfg->net, the others left 0. The full read reports what is wrong. */
+void ct_toml_threads(const struct program *p, struct project_cfg *cfg)
+{
+	cfg->threads_max = cfg->threads_workers = cfg->threads_queue = 0;
+	if (!p->toml)
+		return;
+	char path[CT_MAX_PATH + 16];
+	snprintf(path, sizeof path, "%smote.toml", p->proj ? p->proj : "");
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return;
+	char line[512];
+	int in_threads = 0;
+	while (fgets(line, sizeof line, f)) {
+		char *s = line;
+		while (*s == ' ' || *s == '\t')
+			s++;
+		if (*s == '[') {
+			in_threads = !strncmp(s, "[threads]", 9);
+			continue;
+		}
+		if (!in_threads)
+			continue;
+		uint32_t *at = !strncmp(s, "max", 3) ? &cfg->threads_max
+			: !strncmp(s, "workers", 7) ? &cfg->threads_workers
+			: !strncmp(s, "queue", 5) ? &cfg->threads_queue : NULL;
+		char *eq = at ? strchr(s, '=') : NULL;
+		if (!eq)
+			continue;
+		eq++;
+		while (*eq == ' ' || *eq == '\t')
+			eq++;
+		unsigned long v = 0;
+		int digits = 0;
+		for (; (*eq >= '0' && *eq <= '9') || *eq == '_'; eq++)
+			if (*eq != '_' && v < UINT32_MAX) {
+				v = v * 10u + (unsigned long)(*eq - '0');
+				digits++;
+			}
+		if (digits && v <= (at == &cfg->threads_max ? THREADS_MAX_SLOTS
+				    : at == &cfg->threads_queue ? THREADS_MAX_QUEUE : UINT32_MAX))
+			*at = (uint32_t)v;   /* "cores", or what the reader refuses: 0 */
+	}
+	fclose(f);
+}
+
 void ct_toml_net(const struct program *p, struct project_cfg *cfg)
 {
 	memset(&cfg->net, 0, sizeof cfg->net);

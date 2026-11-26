@@ -60,6 +60,39 @@ moved far less, and every run of it is far over the 20 % line:
 
 No row is blocked: all sixteen run and agree with Goose.
 
+## The threaded Mandelbrot (task 76)
+
+Goose's `samples/23_mandelbrot_threads.goose` (78 × 36 cells, 20 000
+iterations at most) ported as `bench/goose/mandel.mt` (docs/threads.md
+§10): main renders the rows serially, then queues a job per row through
+`thread.qput`, spawns `thread.workers()` `#[thread]` workers (as many as
+the CPUs: Goose's `hardware_threads()`), takes the rows back through
+`thread.qget<Row>()` in whatever order they come, prints them in order and
+checks them against the serial render. Its lines are Goose's byte for
+byte at the small size (2 000 iterations, checked by `bench/goose/run.sh`
+and `test/threads/run.sh` every run, on both AArch64 hosts, plain and
+with `--check-roots`) and at the large one. Timed on 2026-11-26, 11:35,
+on the machine above (load average about 2.8), Goose built from 1838de45
+with the same clang, as the sixteen were, whole processes, two warm-ups
+then the best of five, three runs (`GOOSE=… GOOSE_BENCH=… ONLY=mandel
+REPS=5 sh bench/goose/run.sh ./mote . compare`):
+
+| benchmark | Goose file | Mote ms | Goose ms | ratio | threads |
+|---|---|---:|---:|---:|---:|
+| mandel | samples/23_mandelbrot_threads.goose | 34.1 | 28.1 | 1.21 | 10 |
+
+(The three runs: 1.21, 1.23, 1.22.) Each program prints its two phases
+on stderr; the last runs said, for Mote, `serial 27 ms, 10 threads 4 ms`,
+and for Goose, `serial 22.5 ms, 10 threads 3.7 ms`: the gap is the serial
+render's scalar `f64` loop (task 79's, as in the sixteen), while the
+threaded phase, the spawns, the queues and the joins of ten workers, is
+within a third of a millisecond of Goose's. In the linux-aarch64
+container (podman machine, 5 CPUs, kernel 7.2) the same image runs five
+workers, `serial 28 ms, 5 threads 6 ms` over three runs, its lines
+Goose's large ones; Goose's C is not built there (the container has no C
+compiler). The row stays out of the sixteen's geometric mean, which the
+plan defines over Goose's run_bench.py set.
+
 ## The decision for task 79
 
 Mote trails by 2.1×, not by 20 %. The concept's claim that Mote's speed
@@ -147,10 +180,13 @@ Each port's header names its own. The ones forced by gaps in Mote today:
 
 ## Deferred
 
-- **The two benchmarks that need threads** run after task 76. None of the
-  sixteen of Goose's `bench/run_bench.py` uses threads; the plan's two are
-  the threaded Mandelbrot task 76 names and the threaded matmul of Goose's
-  `bench/kostya` suite. Their numbers join this file with task 76.
+- **The threaded matmul** of Goose's `bench/kostya` suite. The threaded
+  Mandelbrot, the one task 76's Done line names, is above. Goose's matmul
+  hands each worker the whole matrix as a spawn argument (`thread_fn
+  worker(a_cells: f64[], n: i64)`); a Mote thread fn takes no parameters
+  (docs/threads.md §1) and a queue carries fixed-size flat values, so the
+  port would send the matrix row by row through a queue to every worker:
+  a different algorithm's costs, not ported.
 - The x86-64 repeat on a CI runner against Goose's Linux build is M17's.
 
 ## Bugs found by the ports, fixed in this task

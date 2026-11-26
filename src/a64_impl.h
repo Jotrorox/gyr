@@ -29,9 +29,38 @@
 #define A64_LINUX_SYS_RT_SIGACTION 134u
 #define A64_LINUX_SYS_RT_SIGPROCMASK 135u
 #define A64_LINUX_SYS_RT_SIGRETURN 139u
+#define A64_LINUX_SYS_MUNMAP       215u
 #define A64_LINUX_SYS_MMAP         222u
 #define A64_LINUX_SYS_MPROTECT     226u
 #define A64_LINUX_SYS_MINCORE      232u
+#define A64_LINUX_SYS_CLONE3       435u
+
+/* Threads (docs/threads.md §4, §5, §7): a thread's block starts with
+ * A64_THREAD_HEADER bytes (its slot, data stacks, stack, entry, program),
+ * then its program's statics; the offsets of std.thread's Slot the runtime
+ * reads and writes. */
+#define A64_THREAD_HEADER          64u
+#define A64_TB_SLOT                0u
+#define A64_TB_DS                  8u
+#define A64_TB_DS_LEN              16u
+#define A64_TB_GUARD               24u
+#define A64_TB_LOW                 32u
+#define A64_TB_TOP                 40u
+#define A64_TB_ENTRY               48u
+#define A64_TB_PROG                56u
+#define A64_SLOT_STATE             0u
+#define A64_SLOT_TID               4u
+#define A64_SLOT_REASON            8u
+#define A64_SLOT_FLAGS             12u
+#define A64_SLOT_NOTIFY            16u
+#define A64_SLOT_RESULT            24u
+#define A64_SLOT_MAP               32u
+#define A64_SLOT_MAP_LEN           40u
+#define A64_SLOT_DS                48u
+#define A64_SLOT_DS_LEN            56u
+#define A64_SLOT_HANDLE            64u
+#define A64_MAX_THREADS            16u   /* THREADS_MAX_PROGS */
+#define A64_THREAD_RT_STACK        1088u /* below a thread's entry: __mote_thread_entry's frame, its import stubs */
 
 /* A trap exits with 128 + its reason (enum ir_trap), as the x86-64
  * backend's does (docs/x64.md); a failed root check exits with
@@ -126,7 +155,12 @@ enum a64_helper {
 	A64H_SIGMASK    = 11, /* __mote_sigmask: the handled signals blocked or let through */
 	A64H_SIGRETURN  = 12, /* __mote_sigreturn: a Linux handler's return (rt_sigreturn) */
 	A64H_CPU        = 13, /* __mote_cpu: the CPU's feature bits (docs/simd.md §9.2) */
-	A64H__COUNT     = 14,
+	A64H_THREAD_SPAWN = 14,   /* __mote_thread_spawn: a thread started (docs/threads.md §7) */
+	A64H_THREAD_ENTRY = 15,   /* __mote_thread_entry: where a new thread starts */
+	A64H_THREAD_EXIT  = 16,   /* __mote_thread_exit: the thread ends */
+	A64H_THREAD_TRAPPED = 17, /* __mote_thread_trapped: a contained thread's trap */
+	A64H_THREAD_REAP  = 18,   /* __mote_thread_reap: an ended thread's mappings unmapped */
+	A64H__COUNT     = 19,
 };
 
 /* Symbol kinds resolved during two-pass linking. */
@@ -301,6 +335,18 @@ struct a64_ctx {
 	uint32_t bss_mincore_sym; /* __mote_stacks' mincore vector, A64_MINCORE_PAGES bytes */
 	uint32_t bss_bench_sym;   /* the counter before main (bench images, docs/tools.md §2.9) */
 	uint32_t bss_cpu_sym;     /* Linux: AT_HWCAP, which _start finds (docs/simd.md §9.2) */
+
+	/* Thread programs (docs/threads.md §4, §7): each one's block, statics
+	 * by IR id (UINT32_MAX: not a thread's) and the template of its
+	 * statics; its descriptor (rodata, patched by a64_finish_stack); the
+	 * pthread key on macOS. */
+	uint32_t nthreads;
+	uint32_t *tls_off_of_id;
+	uint8_t *tls_prog_of_id;
+	uint32_t tls_size[1 + A64_MAX_THREADS];
+	uint8_t *tls_tmpl[1 + A64_MAX_THREADS];
+	uint32_t tdesc_sym[1 + A64_MAX_THREADS];
+	uint32_t bss_tkey_sym;
 };
 
 /* Per-function codegen state. */
@@ -425,6 +471,11 @@ uint64_t a64_stack_bound(struct a64_ctx *C);
  * __mote_root_check takes in x2: u32 lengths of the place's text
  * ("FILE:LINE:COL") and of roots (0: none), then both texts. */
 uint32_t a64_root_desc(struct a64_ctx *C, span sp, const char *roots);
+/* rd = this thread's block (docs/threads.md §4), 0 on main's thread: Linux's
+ * tpidr_el0; macOS's TSD slot of the key, read through tmp. */
+void a64_emit_tls_base(struct a64_ctx *C, struct a64_fn *fn, int rd, int tmp);
+/* The descriptors of the thread programs (rodata), made before the code. */
+void a64_thread_descs(struct a64_ctx *C);
 
 /* ---- Two-pass Linker & Output (a64_out.c) -------------------------------- */
 

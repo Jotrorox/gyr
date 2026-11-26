@@ -171,6 +171,10 @@ corpus() {   # corpus HOST
 			# programs that run into a guard on purpose (docs/host.md §13.4)
 			echo "a program of test/host/roots/run.sh: it runs into a guard page on purpose" >>"$reasons"
 			continue ;;
+		./threads/guard.mt)
+			# a worker into its stack's guard on purpose (docs/threads.md §10)
+			echo "test/threads/guard.mt: a worker runs into its stack's guard page on purpose" >>"$reasons"
+			continue ;;
 		esac
 		exp=${f%.mt}.expected
 		if [ -f "$exp" ] && [ "$(tail -n 1 "$exp")" != '--- exit 0' ]; then

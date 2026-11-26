@@ -99,6 +99,9 @@ struct module {
  * §2), read with the rest of mote.toml by comptime_run(). */
 #define CFG_MAX_CLOCKS 8
 #define CFG_MAX_PINNED 8
+#define THREADS_MAX_PROGS 16     /* #[thread] fns of a program (docs/threads.md §1) */
+#define THREADS_MAX_SLOTS 1024   /* [threads] max at most (docs/threads.md §5.1) */
+#define THREADS_MAX_QUEUE 65536  /* [threads] queue at most (docs/threads.md §5.1) */
 /* [memory] net (docs/net.md §3): its limits, and the connections of a
  * program without the key (net.mem's CONNECTIONS). */
 #define NET_MAX_CONNECTIONS 128
@@ -145,7 +148,8 @@ struct project_cfg {
 	char link_mode[16];          /* [target] link: "static" or "dynamic"; "" when not given */
 	char container[128];         /* [run] container; "" when not given */
 	uint32_t threads_max;        /* [threads] max; 0 when not given */
-	uint32_t threads_workers;    /* [threads] workers; 0 when not given */
+	uint32_t threads_workers;    /* [threads] workers; 0 when not given or "cores" */
+	uint32_t threads_queue;      /* [threads] queue; 0 when not given */
 	char cpu_require[16][24];    /* [cpu] require: baseline ISA features */
 	uint32_t ncpu_require;
 	uint32_t bench_runs;         /* [bench] runs; 0 when not given */
@@ -338,6 +342,10 @@ struct program {
 	 * TOK_KW_CORE) is the entry of a program of its own. */
 	struct node *cores[4];
 	uint32_t ncores;
+	/* The #[thread] fns on a host with CAPS.threads (docs/threads.md §1),
+	 * set by threads_check(): thread program K is threads[K - 1]'s. */
+	struct node *threads[THREADS_MAX_PROGS];
+	uint32_t nthreads;
 	/* The priority levels each core block's program spawns tasks on (bit e
 	 * for executor e), set by calls_check (cores_exec). */
 	uint8_t core_levels[4];

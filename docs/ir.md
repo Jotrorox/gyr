@@ -675,7 +675,11 @@ Task 12 and task 13 call the verifier after each of their passes (the
 driver does, per stage); `syscall` names its call and takes an immediate
 number and at most six `i64` words, `import` names its symbol and takes at
 most eight, and each gives an `i64` or nothing (docs/host.md §9); `exit` takes an
-`i32` status and gives nothing (docs/host.md §9.1); `wait` takes a reference to an `Atomic<bool>`
+`i32` status and gives nothing (docs/host.md §9.1); `thread_start.NAME`
+takes a slot's address and gives an `i64`, its `k` the thread program it
+starts (docs/threads.md §5), `thread_reap` takes a slot's address,
+`thread_exit` takes an `i32` status (a thread program's `hal.host.end`,
+docs/threads.md §2), and none of them is lowered for a part; `wait` takes a reference to an `Atomic<bool>`
 and gives a `Future<()>`; `spin` takes a `Duration` (a register of that
 type, or an immediate) and gives nothing.
 

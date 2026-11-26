@@ -33,6 +33,7 @@
 #include "program.h"
 #include "roots.h"
 #include "stacks.h"
+#include "threads.h"
 #include "types_impl.h"
 
 #include <assert.h>
@@ -4582,6 +4583,165 @@ static struct val host_call(struct lower *L, struct node *x, struct decl *fd, st
 	return dest_val(&dd);
 }
 
+/* ---- std.thread (docs/threads.md §5, §6) --------------------------------- */
+
+static struct decl *thread_decl(struct lower *L, const char *name)
+{
+	for (uint32_t i = 0; i < L->p->nmods; i++)
+		if (L->p->mods[i]->std && !strcmp(L->p->mods[i]->name, "thread"))
+			return symtab_get(&L->p->mods[i]->items, intern_cstr(&L->p->names, name));
+	return NULL;
+}
+
+/* call @thread.NAME(q): a u32 when ret. */
+static uint32_t thread_rt_call(struct lower *L, const char *name, uint32_t q, int ret, span sp)
+{
+	struct decl *fd = thread_decl(L, name);
+	if (!fd || fd->kind != DK_FN || !fd->node) {
+		error_at(sp, "std.thread has no fn %s, which a queue's lowering calls (docs/threads.md §6)",
+			 name);
+		stop(L);
+	}
+	struct ir_func *g = instance(L, fd, NULL, 0, NULL, 0, sp);
+	if (!g)
+		stop(L);
+	struct ir_opnd o[1] = {OR(q)};
+	struct ir_insn c = mk(IR_CALL, sp);
+	c.callee = g;
+	c.a = o;
+	c.n = 1;
+	c.dst = ret ? new_reg(L, ity(L, "u32"), NULL) : IR_NONE;
+	emit(L, &c);
+	return c.dst;
+}
+
+/* The queue of t (§6): its head, a QHead, or its buffer, [T; QUEUE]; shared
+ * statics without a declaration, which ir_link merges by name. */
+static struct ir_static *thread_queue(struct lower *L, struct type *t, int buf, span sp)
+{
+	char tn[96], name[160];
+	type_str(t, tn, sizeof tn);
+	snprintf(name, sizeof name, buf ? "thread.q.%s.buf" : "thread.q.%s", tn);
+	for (uint32_t i = 0; i < L->ir->nstatics; i++)
+		if (!L->ir->statics[i]->decl && !strcmp(L->ir->statics[i]->name, name))
+			return L->ir->statics[i];
+	struct decl *qd = thread_decl(L, buf ? "QUEUE" : "QHead");
+	struct type *ty = NULL;
+	if (buf && qd && qd->kind == DK_CONST && qd->val && qd->val->kind == CV_INT)
+		ty = t_array(t, ARR_FIXED, (uint32_t)qd->val->u.i, NULL);
+	else if (!buf && qd && qd->kind == DK_STRUCT)
+		ty = t_named(TY_STRUCT, qd, NULL, 0);
+	if (!ty) {
+		error_at(sp, "std.thread has no %s, which a queue's lowering needs (docs/threads.md §6)",
+			 buf ? "const QUEUE" : "struct QHead");
+		stop(L);
+	}
+	need_type(L, ty, sp);
+	struct ir_static *s = ir_static_new(L->ir, arena_strndup(&L->ir->a, name, strlen(name)), ty,
+					    IRS_RAM);
+	s->var = 1;
+	s->shared = 1;
+	s->sp = sp;
+	return s;
+}
+
+/* The thread fn an argument names: the fn itself, or a fn parameter of an
+ * expansion bound to one (thread.spawn's f). */
+static struct decl *thread_fn_of(struct lower *L, struct node *a)
+{
+	a = unparen(a);
+	struct decl *d = a && (a->kind == N_IDENT || a->kind == N_MEMBER) ? real(a->decl) : NULL;
+	if (d && (d->kind == DK_PARAM || d->kind == DK_LOCAL)) {
+		struct binding *b = lookup(L, d);
+		d = b && b->kind == B_FN ? b->fn : NULL;
+	}
+	return d && d->kind == DK_FN && d->node && threads_index(L->p, d->node) ? d : NULL;
+}
+
+static struct val thread_intrinsic(struct lower *L, struct node *x, struct decl *fd,
+				   struct node **slot, struct dest *d)
+{
+	span sp = x->sp;
+	const char *m = fd->name;
+	struct type *u32 = ity(L, "u32");
+	if (!strcmp(m, "start") || !strcmp(m, "start_value") || !strcmp(m, "start_async")) {
+		/* intrinsic thread_start.NAME(slot), k the program (§5) */
+		struct decl *td = thread_fn_of(L, slot[0]);
+		if (!td) {
+			error_at(slot[0] ? slot[0]->sp : sp, "thread.start starts a #[thread] fn's program, "
+				 "and this names none (docs/threads.md §1)");
+			stop(L);
+		}
+		struct type *i64 = ity(L, "i64");
+		struct ir_opnd a[1] = {opnd(rv(L, slot[1], t_usize))};
+		struct ir_insn in = mk(IR_INTRINSIC, sp);
+		in.aux = IRI_THREAD_START;
+		in.name = td->name;
+		in.k = threads_index(L->p, td->node);
+		in.dst = new_reg(L, i64, NULL);
+		in.a = a;
+		in.n = 1;
+		emit(L, &in);
+		return deliver(L, vreg(in.dst, i64), d, sp);
+	}
+	if (!strcmp(m, "reap")) {
+		struct ir_opnd a[1] = {opnd(rv(L, slot[0], t_usize))};
+		intrinsic(L, IRI_THREAD_REAP, NULL, NULL, a, 1, IR_NONE, sp);
+		return vnone();
+	}
+	int put = !strcmp(m, "qput"), get = !strcmp(m, "qget"), poll = !strcmp(m, "qpoll");
+	if (!put && !get && !poll) {
+		error_at(sp, "'%s' is declared #[intrinsic] in std.thread, and the lowering has no "
+			 "built-in of that name", m);
+		stop(L);
+	}
+	struct type *t = put ? nty(L, slot[0]) : get ? nty(L, x) : strip_refs(nty(L, slot[0]));
+	t = norm(t);
+	uint32_t h = global(L, thread_queue(L, t, 0, sp), sp);
+	if (put) {
+		/* put_begin waits for room and gives the slot, the lock held */
+		struct val v = rv(L, slot[0], t);
+		uint32_t i = thread_rt_call(L, "put_begin", h, 1, sp);
+		uint32_t b = global(L, thread_queue(L, t, 1, sp), sp);
+		uint32_t at = elem_addr(L, b, vreg(op1(L, IR_CAST, t_usize, vreg(i, u32), sp), t_usize), sp);
+		struct dest ed = {D_MEM, at, t};
+		deliver(L, v, &ed, sp);
+		thread_rt_call(L, "put_end", h, 0, sp);
+		return vnone();
+	}
+	if (get) {
+		struct dest dd = need_dest(L, t, d, sp);
+		uint32_t i = thread_rt_call(L, "get_begin", h, 1, sp);
+		uint32_t b = global(L, thread_queue(L, t, 1, sp), sp);
+		uint32_t at = elem_addr(L, b, vreg(op1(L, IR_CAST, t_usize, vreg(i, u32), sp), t_usize), sp);
+		deliver(L, ir_is_scalar(t) ? vreg(load(L, at, sp), t) : vmem(at, t), &dd, sp);
+		thread_rt_call(L, "get_end", h, 0, sp);
+		return dest_val(&dd);
+	}
+	/* qpoll(&mut out): poll_begin gives QUEUE when there is none, the lock
+	 * not held */
+	struct val out = rv(L, slot[0], nty(L, slot[0]));
+	struct decl *qd = thread_decl(L, "QUEUE");
+	int64_t qn = qd && qd->val && qd->val->kind == CV_INT ? qd->val->u.i : 0;
+	uint32_t r = new_reg(L, t_bool, NULL);
+	uint32_t i = thread_rt_call(L, "poll_begin", h, 1, sp);
+	uint32_t some = new_block(L), none = new_block(L), join = new_block(L);
+	cbr(L, vreg(op2(L, IR_EQ, t_bool, vreg(i, u32), vimm(qn, u32), sp), t_bool), none, some, sp);
+	set_cur(L, some);
+	uint32_t b = global(L, thread_queue(L, t, 1, sp), sp);
+	uint32_t at = elem_addr(L, b, vreg(op1(L, IR_CAST, t_usize, vreg(i, u32), sp), t_usize), sp);
+	struct dest od = {D_MEM, out.reg, t};
+	deliver(L, ir_is_scalar(t) ? vreg(load(L, at, sp), t) : vmem(at, t), &od, sp);
+	thread_rt_call(L, "get_end", h, 0, sp);
+	copy_to(L, r, vimm(1, t_bool), sp);
+	br(L, join, sp);
+	set_cur(L, none);
+	copy_to(L, r, vimm(0, t_bool), sp);
+	br(L, join, sp);
+	set_cur(L, join);
+	return deliver(L, vreg(r, t_bool), d, sp);
+}
+
 static struct val intrinsic_call(struct lower *L, struct node *x, struct decl *fd,
 				 struct node **slot, struct dest *d, int mode)
 {
@@ -4671,14 +4831,23 @@ static struct val intrinsic_call(struct lower *L, struct node *x, struct decl *f
 				  a, sp);
 		return deliver(L, vreg(mkslice(L, at, vimm(0, t_usize), n, sp), NULL), d, sp);
 	}
-	/* hal.host's exit(status): the process ends (docs/host.md §9.1) */
-	if (!strcmp(fd->name, "exit") && ft->n == 1 && slot[0] && mode == M_CALL && fd->mod &&
-	    !strcmp(fd->mod->name, "hal.host")) {
+	/* hal.host's exit(status): the process ends (docs/host.md §9.1); its
+	 * end(status): the program does, which is the process in main's and
+	 * the thread in a thread program's (docs/threads.md §2) */
+	if ((!strcmp(fd->name, "exit") || !strcmp(fd->name, "end")) && ft->n == 1 && slot[0] &&
+	    mode == M_CALL && fd->mod && !strcmp(fd->mod->name, "hal.host")) {
 		struct ir_opnd a[1] = {opnd(rv(L, slot[0], ity(L, "i32")))};
-		intrinsic(L, IRI_EXIT, NULL, NULL, a, 1, IR_NONE, sp);
+		int iid = fd->name[0] == 'e' && fd->name[1] == 'n' && L->ir->thread ? IRI_THREAD_EXIT
+			: IRI_EXIT;
+		intrinsic(L, iid, NULL, NULL, a, 1, IR_NONE, sp);
 		trap(L, IRT_UNREACHABLE, sp);
 		return vnone();
 	}
+	/* std.thread's built-ins (docs/threads.md §5, §6) */
+	if (L->p->host_mf && fd->mod && fd->mod->std &&
+	    (!strcmp(fd->mod->name, "thread") || !strcmp(fd->mod->name, "thread.blocking")) &&
+	    mode == M_CALL)
+		return thread_intrinsic(L, x, fd, slot, d);
 	for (size_t k = 0; k < sizeof known / sizeof *known; k++)
 		if (!strcmp(ir_intrinsic_name(known[k]), fd->name))
 			id = known[k];

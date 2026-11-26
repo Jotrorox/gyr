@@ -148,21 +148,40 @@ int modules_require(struct program *p)
  * the configured value is put into the tree: the constant's initialiser,
  * an integer literal, is made to span the number in a source text made
  * here, named after where the number came from. */
+static void configure_consts(const struct module *m, const char *const *names, const uint32_t *vals,
+			     uint32_t n, const char *label);
+
 void modules_configure(struct program *p)
 {
-	const struct module *m = NULL;
-	for (uint32_t i = 0; i < p->nmods && !m; i++)
-		if (p->mods[i]->std && !strcmp(p->mods[i]->name, "net.mem"))
-			m = p->mods[i];
-	if (!m)
-		return;
-	ct_toml_net(p, &p->cfg);
-	static const char *const names[] = {"CONNECTIONS", "RX", "TX", "SOCKETS", "UDP"};
-	const uint32_t vals[] = {p->cfg.net.connections, p->cfg.net.rx, p->cfg.net.tx,
-				 p->cfg.net.sockets, p->cfg.net.udp};
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		const struct module *m = p->mods[i];
+		if (!m->std)
+			continue;
+		if (!strcmp(m->name, "net.mem")) {
+			ct_toml_net(p, &p->cfg);
+			static const char *const names[] = {"CONNECTIONS", "RX", "TX", "SOCKETS", "UDP"};
+			const uint32_t vals[] = {p->cfg.net.connections, p->cfg.net.rx, p->cfg.net.tx,
+						 p->cfg.net.sockets, p->cfg.net.udp};
+			configure_consts(m, names, vals, 5, "mote.toml ([memory] net)");
+		} else if (!strcmp(m->name, "thread")) {
+			/* [threads] max, workers and queue into std.thread (docs/threads.md §5.1) */
+			ct_toml_threads(p, &p->cfg);
+			static const char *const names[] = {"MAX", "WORKERS", "QUEUE"};
+			const uint32_t vals[] = {p->cfg.threads_max, p->cfg.threads_workers,
+						 p->cfg.threads_queue};
+			configure_consts(m, names, vals, 3, "mote.toml ([threads])");
+		}
+	}
+}
+
+/* The constants names[0..n) of module m given vals (0: the module's own
+ * stays), in a source text named label. */
+static void configure_consts(const struct module *m, const char *const *names, const uint32_t *vals,
+			     uint32_t n, const char *label)
+{
 	char text[96];
 	uint32_t at[5], end[5], len = 0;
-	for (uint32_t k = 0; k < 5; k++) {
+	for (uint32_t k = 0; k < n && k < 5; k++) {
 		at[k] = len;
 		len += (uint32_t)snprintf(text + len, sizeof text - len, "%u", vals[k]);
 		end[k] = len;
@@ -171,13 +190,13 @@ void modules_configure(struct program *p)
 	text[len] = '\0';
 	uint32_t file = 0;
 	int made = 0;
-	for (uint32_t k = 0; k < 5; k++) {
+	for (uint32_t k = 0; k < n && k < 5; k++) {
 		/* the tree is the program's own: binding() only reads it */
 		struct node *x = (struct node *)binding(m, names[k]);
 		if (!vals[k] || !x || x->kind != N_INT)
 			continue;
 		if (!made) {
-			file = diag_add_file("mote.toml ([memory] net)", text, len);
+			file = diag_add_file(label, text, len);
 			made = 1;
 		}
 		x->sp.file = file;

@@ -1,0 +1,4 @@
+slots 3, workers 2, queue 4
+a fourth: Full, errno 0
+ten ticks through a queue of four, their sum 55
+--- exit 0

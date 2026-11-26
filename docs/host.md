@@ -21,7 +21,9 @@ the process built-ins and the arguments (§9.1, §10.1: `hal.host`'s `exit`,
 `mem_u8`, `mem_word`, `addr`, `addr_of` and `ARGS`, `src/a64_rt.c`'s
 `__mote_exit` and `_start`'s argc, argv and envp), and of what a host
 changes for the executor and std.os (§14: the host family's files,
-docs/exec.md §16, docs/os.md). The code follows this
+docs/exec.md §16, docs/os.md), and of what threads take of a host (§18:
+the thread model, the TLS register, the manifests' thread calls; the
+rest is docs/threads.md). The code follows this
 file; when they disagree, the code is wrong or this file is changed first,
 in the same commit.
 
@@ -132,7 +134,8 @@ type error, and using a `Fd` after a consuming operation such as
   `sys_fstat`, `sys_getdents64`, `sys_bind`, `sys_connect`,
   `sys_accept4`, `sys_getsockname`, `sys_getsockopt`, `sys_setsockopt`,
   `sys_sendto`, `sys_recvfrom`, `sys_clone`, `sys_execve`, `sys_wait4`,
-  `sys_rt_sigprocmask`, …) and the C structs they take (`EpollEvent`,
+  `sys_rt_sigprocmask`, …, and std.thread's `sys_futex` and
+  `sys_sched_getaffinity`, docs/threads.md §5, §6) and the C structs they take (`EpollEvent`,
   `Rusage`; `hal.host.Timespec`). A path is `&u8`, the first byte of a
   NUL-terminated copy (`sys_openat`, `sys_unlinkat`, `sys_mkdirat`,
   `sys_execve`).
@@ -147,7 +150,7 @@ type error, and using a `Fd` after a consuming operation such as
   wake `[Kqueue]`, `ThreadModel.Pthread`, baseline CPU features
   `[neon, crc32, aes, sha2, atomics]`, Darwin `SIGNALS` (`SIGCHLD=20`),
   Darwin `MAP_*` flags, and Darwin `Errno` constants.
-- **`imports.mt`**: 61 typed `libSystem` entries in `IMPORTS: [Import; 61]`
+- **`imports.mt`**: 63 typed `libSystem` entries in `IMPORTS: [Import; 63]`
   (`read`, `write`, `open`, `close`, `lseek`, `pread`, `pwrite`, `fstat`,
   `opendir`, `readdir`, `closedir`, `mmap`, `munmap`, `mprotect`, sockets,
   `pipe`, `dup2`, `fcntl`, `ioctl`, `posix_spawn`, `waitpid`, pthreads,
@@ -213,8 +216,9 @@ features = ["net", "fs"]
 container = "none"       # a command mote run shells out to (§10)
 
 [threads]
-max = 8
-workers = 4
+max = 8          # docs/threads.md §5.1: the slots
+workers = 4      # or "cores"
+queue = 256      # each type's queue
 
 [cpu]
 require = ["neon", "aes"]
@@ -808,7 +812,8 @@ prints both lines of a `--check-roots` image:
     main stack: 336 bytes (the frames and C calls' bound 80 and 256 more), a guard of 65536 bytes below
 
 Without `--check-roots`, main runs on the stack the OS gave, behind the
-OS's own guard. Threads get theirs with task 76.
+OS's own guard. A thread's stack is its own mapping with a guard below
+it, sized from its entry's frames (docs/threads.md §7).
 
 ### 13.3 The root check
 
@@ -954,9 +959,11 @@ committed as bench/goose/results.md with the machine named".
   uses where it has two (graph: CSR; words: the hand-written table;
   particles: per component; respond: streaming; blur: flat indexing):
   `bench/goose/sizes.txt` lists them with their small, medium and large
-  sizes. None of them uses threads; the plan's two threaded benchmarks
-  (the threaded Mandelbrot task 76 names, and matmul, from Goose's
-  `bench/kostya`) are task 76's.
+  sizes. None of them uses threads; the threaded Mandelbrot task 76 names
+  is `bench/goose/mandel.mt` (`bench/goose/threads.txt`, docs/threads.md
+  §10), run in both modes of `run.sh` as a row of its own outside the
+  geometric mean; the threaded matmul of Goose's `bench/kostya` is not
+  ported (results.md says why).
 - **A port** is `bench/goose/NAME.mt`, one program (benched whole by mote
   bench, §2.9 of docs/tools.md, and run by `mote run`): the same
   algorithm, input (Goose's xorshift64) and checksum lines, its size on
@@ -1127,3 +1134,34 @@ prints Mote / C with the 1.20 gate; `UPDATE=1` writes the table into
 `bench/kernels/results.md`, which says what misses and why: at the last
 run crc32 1.00, sha256 1.21 (on the gate, 1.16 to 1.27 over runs on a
 loaded machine), chacha20 2.99.
+
+## 18. Threads (task 76)
+
+What a host gives threads, the rest being docs/threads.md:
+
+- **The thread model.** `ThreadModel.Clone3` (linux-aarch64): a thread is
+  `clone3` with `CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND |
+  CLONE_THREAD | CLONE_SYSVSEM | CLONE_SETTLS | CLONE_PARENT_SETTID |
+  CLONE_CHILD_CLEARTID`, on a stack and with a TLS base of its own, raw
+  system calls throughout (no libc). `ThreadModel.Pthread`
+  (macos-aarch64): `pthread_create` with a stack of Mote's own
+  (`pthread_attr_setstack`), through libSystem's imports, as everything on
+  macOS. `ThreadModel.CreateThread` (windows-x86_64) and the x86-64
+  backend: none yet (task 69); a program with a `#[thread]` fn is refused
+  at `mote build` there.
+- **The TLS register.** `HOST.tls_reg` names what a thread program's
+  statics are addressed through (docs/threads.md §4): `tpidr_el0` on
+  linux-aarch64, which `CLONE_SETTLS` sets to the thread's block;
+  `tpidrro_el0` on macos-aarch64, the TSD array, whose slot of a pthread
+  key holds the block.
+- **The manifests' calls** std.thread makes from Mote: `sys_futex` and
+  `sys_sched_getaffinity` (both Linux hosts' tables, so std.thread
+  type-checks on linux-x86_64 too), `sys_ulock_wait`, `sys_ulock_wake`
+  (IMPORTS `ulock_wait`, `ulock_wake`: libSystem's `__ulock_wait` and
+  `__ulock_wake`), `sys_pthread_join` and `sys_sysctlbyname` on macOS. The
+  runtime's own (`clone3`, `munmap`, `pthread_create`,
+  `pthread_attr_setstack`, `pthread_key_create`, `pthread_setspecific`,
+  `pthread_exit`, `pthread_sigmask`) are emitted by the backend
+  (src/a64_rt.c), as `_start`'s are.
+- **`[threads]`** of mote.toml (§5): `max`, `workers`, `queue`
+  (docs/threads.md §5.1).

@@ -344,6 +344,11 @@ if [ $# -eq 0 ]; then
 	# signals through #[isr(SIG)], the Phase 3 web server on std.net's host
 	# implementation, std.os's tests.
 	run os sh "$root/test/os/run.sh" "$OUT/mote" "$root"
+	# #[thread] workers and typed queues (docs/threads.md §10) on each
+	# AArch64 host, plain and --check-roots: spawn and join, a supervisor's
+	# restarts, thread.blocking, a thread's own executor and data stacks,
+	# the guard and a plain thread's trap, Goose's threaded Mandelbrot.
+	run threads sh "$root/test/threads/run.sh" "$OUT/mote" "$root"
 	# std.simd and #[dispatch] (docs/simd.md §11): test/simd/lanes.mt and the
 	# line counter's kernel natively on an AArch64 host, the x86-64 line
 	# counter's size and three bodies, and with MOTE_CONTAINER_AMD64 the

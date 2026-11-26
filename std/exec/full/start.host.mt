@@ -30,7 +30,7 @@ fn idle() {
         return   // the deadline has come: the next round raises it
     }
     if t < 0 && !wake.armed() && host.HANDLED == 0 {
-        host.exit(0)
+        host.end(0)
     }
     wake.wait(t)
 }

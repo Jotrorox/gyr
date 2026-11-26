@@ -809,10 +809,16 @@ static struct node *parse_type_inner(struct parser *p)
 		x->sp = join(x->sp, prev_span(p));
 		return x;
 	}
+	case TOK_KW_ASYNC:   /* async fn(…): an async fn's value (docs/threads.md §5) */
 	case TOK_KW_FN: {
 		struct vec v = {0};
+		int is_async = t->kind == TOK_KW_ASYNC;
 		advance(p);
+		if (is_async && !expect(p, TOK_KW_FN, "'fn' after 'async' in a type"))
+			return error_node(p);
 		x = mk(p, N_TY_FN, t->sp);
+		if (is_async)
+			x->flags |= NF_ASYNC;
 		if (at(p, TOK_LPAREN))
 			paren_list(p, &v, TOK_RPAREN, parse_type, "a function type");
 		else
@@ -2482,7 +2488,10 @@ static struct node *parse_fn(struct parser *p, struct node *x, int in_trait)
 	x->kind = N_FN;
 	if (!expect(p, TOK_KW_FN, "'fn'"))
 		return x;
-	struct node *n = parse_name(p, "a function name");
+	/* fn spawn: std.thread's, which only a member access calls,
+	 * thread.spawn(worker) (docs/threads.md §5) */
+	struct node *n = at(p, TOK_KW_SPAWN) ? ident_from(p, advance(p))
+		: parse_name(p, "a function name");
 	x->name = n->name;
 	x->nsp = n->sp;
 	if (at(p, TOK_LT))

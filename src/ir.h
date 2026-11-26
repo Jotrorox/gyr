@@ -154,7 +154,9 @@ enum ir_trap {
 	X(CORE_LOAD, "core_load")                                      \
 	X(SYSCALL, "syscall") X(IMPORT, "import")                      \
 	X(ROOT_CHECK, "root_check") X(EXIT, "exit")                    \
-	X(SIMD, "simd") X(CPU, "cpu") X(CALL_PTR, "call_ptr")
+	X(SIMD, "simd") X(CPU, "cpu") X(CALL_PTR, "call_ptr")          \
+	X(THREAD_START, "thread_start") X(THREAD_REAP, "thread_reap")  \
+	X(THREAD_EXIT, "thread_exit")
 
 enum ir_intrinsic {
 #define X(name, s) IRI_##name,
@@ -282,6 +284,9 @@ struct ir_func {
 	/* The program (core) it belongs to (docs/cores.md §2): 0 for fn main's,
 	 * k for the block of core k, set when the programs are linked. */
 	uint8_t core;
+	/* The thread program it belongs to (docs/threads.md §2): 0, or K for
+	 * p->threads[K - 1]'s, set when the programs are linked. */
+	uint8_t thread;
 	/* IRF_EXTERN: the stack its calls may use, #[stack_bound(N)], or 0 for
 	 * [c] stack_bound's (docs/cabi.md §7). */
 	uint32_t c_stack;
@@ -311,6 +316,7 @@ struct ir_static {
 	uint8_t space;         /* enum ir_space */
 	uint8_t var;           /* static var */
 	uint8_t shared;        /* static shared */
+	uint8_t thread;        /* a thread program's own: in its block, through the TLS base (docs/threads.md §4) */
 	uint8_t align;         /* flash: start at a multiple of it (a program's Image holds code, docs/program.md §17) */
 	/* docs/power.md §4: the region of MEMORY it lives in (1 + its index; 0:
 	 * the statics' own), its fixed address there (0: the backend places
@@ -406,6 +412,16 @@ struct ir_program {
 	/* The core whose program this is (docs/cores.md §2): 0, fn main's; k, the
 	 * block of core k, which pass_reach roots alone. */
 	uint8_t core;
+	/* The thread program this is (docs/threads.md §2): 0, or K, the
+	 * program of p->threads[K - 1], which pass_reach roots alone. */
+	uint8_t thread;
+	/* After the link: each thread program's entry, the function its
+	 * threads start in (the thread fn, or its exec.full.run), and its data
+	 * stacks' region and tops, which are its block's (NULL: none). */
+	struct ir_func *thread_entry[1 + THREADS_MAX_PROGS];
+	struct ir_static *tds_region[1 + THREADS_MAX_PROGS];
+	struct ir_static *tds_top[1 + THREADS_MAX_PROGS][IR_MAX_DS];
+	uint32_t nthreads;
 	struct ir_func **funcs;
 	uint32_t nfuncs, capfuncs;
 	struct ir_static **statics;

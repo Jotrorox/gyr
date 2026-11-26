@@ -1449,7 +1449,7 @@ struct type *ty_expr(struct tc *c, struct node *x)
 		uint32_t n = x->n < 16 ? x->n : 16;
 		for (uint32_t i = 0; i < n; i++)
 			ps[i] = ty_expr(c, x->list[i]);
-		t = t_fn(ps, n, x->a ? ty_expr(c, x->a) : t_unit, 0);
+		t = t_fn(ps, n, x->a ? ty_expr(c, x->a) : t_unit, (x->flags & NF_ASYNC) != 0);
 		break;
 	}
 	case N_TY_BITS: {

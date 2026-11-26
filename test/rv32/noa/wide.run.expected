@@ -1,5 +1,5 @@
 stop      break at 0x10000050
-time      140798 cycles (1.126 ms), 17520 executed, 0 asleep (0.000 us)
+time      140794 cycles (1.126 ms), 17516 executed, 0 asleep (0.000 us)
 stack     core 0: 176 bytes (lowest sp 0x20041f40)
 clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
 timer     84 us counted, 0 alarms fired

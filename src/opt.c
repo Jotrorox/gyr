@@ -1375,11 +1375,17 @@ struct iv {
 };
 
 /* The types the range analysis tracks: integers and unit quantities of
- * at most 32 bits, so that sums and differences of bounds fit int64. */
+ * any width. Bounds are int64: an interval of a 64-bit register whose
+ * bound reaches IV_BIG (2^62) is normalised to its type's end, which then
+ * means "unbounded" on that side (an unsigned 64-bit value may be above
+ * INT64_MAX, the end ity_max gives it), and no rule derives a bound from
+ * an unbounded side (§5). */
+#define IV_BIG (INT64_C(1) << 62)
+
 static struct ity tracked_ity(const struct type *t)
 {
 	struct ity it = ity_of(t);
-	if (!it.ok || it.bits > 32 || norm(t)->kind == TY_BOOL)
+	if (!it.ok || norm(t)->kind == TY_BOOL)
 		it.ok = 0;
 	return it;
 }
@@ -1475,7 +1481,7 @@ static int proven(const struct ir_insn *in, const struct iv *x, const struct iv 
 		return (x->lenof != IR_NONE && x->lenof == y->lenof) ||
 		       (y->lenof != IR_NONE && x->ltlen == y->lenof);
 	case IR_CHECK_ADD: case IR_CHECK_SUB: case IR_CHECK_MUL:
-		if (!t.ok || t.bits > 32 || !exact(check_arith(in->op), x, y, &lo, &hi))
+		if (!t.ok || !exact(check_arith(in->op), x, y, &lo, &hi))
 			return 0;
 		return lo >= ity_min(t) && hi <= ity_max(t);
 	case IR_CHECK_DIV:
@@ -2374,12 +2380,52 @@ struct rf {
 	uint32_t total, removed;
 };
 
-static struct iv opiv(const struct rf *R, const struct iv *S, const struct ir_opnd *o)
+/* The machine integer an instruction's operands are: its first register
+ * operand's type, else the instruction's own. */
+static struct ity opnd_ity(const struct rf *R, const struct ir_insn *in)
 {
-	if (o->kind == IRO_IMM)
+	for (uint32_t k = 0; k < in->n; k++)
+		if (in->a[k].kind == IRO_REG && in->a[k].reg < R->f->nregs)
+			return ity_of(reg_ty(R->f, in->a[k].reg));
+	return ity_of(in->ty);
+}
+
+/* Operand k of in. An immediate of an unsigned 64-bit operation that int64
+ * holds as negative (a value above INT64_MAX) is unknown. */
+static struct iv opiv(const struct rf *R, const struct iv *S, const struct ir_insn *in, uint32_t k)
+{
+	if (k >= in->n)
+		return iv_none();
+	const struct ir_opnd *o = &in->a[k];
+	if (o->kind == IRO_IMM) {
+		struct ity c = opnd_ity(R, in);
+		if (c.ok && c.bits >= 64 && !c.sgn && o->imm < 0)
+			return iv_none();
 		return iv_range(o->imm, o->imm);
+	}
 	uint32_t t = o->reg < R->f->nregs ? R->idx[o->reg] : IR_NONE;
 	return t == IR_NONE ? iv_none() : S[t];
+}
+
+/* A 64-bit type's interval with each bound past IV_BIG at the type's end
+ * (unbounded on that side). */
+static void norm64(struct ity it, struct iv *v)
+{
+	if (it.bits < 64)
+		return;
+	if (v->hi >= IV_BIG)
+		v->hi = ity_max(it);
+	if (v->lo <= -IV_BIG)
+		v->lo = ity_min(it);
+}
+
+/* x as an operand rules derive bounds from: unknown (its slice facts
+ * kept) when a side is unbounded. */
+static struct iv bounded(struct iv x)
+{
+	if (x.ok && (x.hi >= IV_BIG || x.lo <= -IV_BIG))
+		x.ok = 0;
+	return x;
 }
 
 /* The interval when it fits the type, else the type's range. */
@@ -2398,12 +2444,17 @@ static void set_reg(const struct rf *R, struct iv *S, uint32_t r, struct iv v)
 	uint32_t t = R->idx[r];
 	if (t != IR_NONE) {
 		struct ity it = R->ty[t];
-		if (!v.ok)
-			v = iv_full(it);
+		if (!v.ok) {
+			struct iv full = iv_full(it);
+			full.lenof = v.lenof;
+			full.ltlen = v.ltlen;
+			v = full;
+		}
 		v.lo = max64(v.lo, ity_min(it));
 		v.hi = min64(v.hi, ity_max(it));
 		if (v.lo > v.hi)
 			v = iv_full(it);
+		norm64(it, &v);
 		S[t] = v;
 	}
 	if (R->slice[r])
@@ -2444,8 +2495,8 @@ static struct iv value(const struct rf *R, const struct iv *S, const struct ir_i
 	if (t == IR_NONE && in->op != IR_COPY)
 		return iv_none();
 	struct ity it = t != IR_NONE ? R->ty[t] : ity_of(NULL);
-	struct iv x = in->n > 0 ? opiv(R, S, &in->a[0]) : iv_none();
-	struct iv y = in->n > 1 ? opiv(R, S, &in->a[1]) : iv_none();
+	struct iv x = bounded(opiv(R, S, in, 0));
+	struct iv y = bounded(opiv(R, S, in, 1));
 	int64_t lo = 0, hi = 0;
 	switch (in->op) {
 	case IR_COPY:
@@ -2493,7 +2544,7 @@ static struct iv value(const struct rf *R, const struct iv *S, const struct ir_i
 	case IR_NEG:
 		return x.ok ? fit(it, -x.hi, -x.lo) : iv_full(it);
 	case IR_NOT:
-		if (!x.ok)
+		if (!x.ok || (it.bits >= 64 && !it.sgn))
 			return iv_full(it);
 		return it.sgn ? iv_range(-x.hi - 1, -x.lo - 1)
 			      : iv_range(ity_max(it) - x.hi, ity_max(it) - x.lo);
@@ -2520,6 +2571,17 @@ static struct iv value(const struct rf *R, const struct iv *S, const struct ir_i
 	}
 }
 
+/* v + 1 and v - 1, kept within int64 (64-bit bounds may sit at its ends). */
+static int64_t inc64(int64_t v)
+{
+	return v < INT64_MAX ? v + 1 : v;
+}
+
+static int64_t dec64(int64_t v)
+{
+	return v > INT64_MIN ? v - 1 : v;
+}
+
 static void narrow(const struct rf *R, struct iv *S, const struct ir_opnd *o, int64_t lo, int64_t hi)
 {
 	if (o->kind != IRO_REG || R->idx[o->reg] == IR_NONE)
@@ -2527,19 +2589,20 @@ static void narrow(const struct rf *R, struct iv *S, const struct ir_opnd *o, in
 	struct iv *v = &S[R->idx[o->reg]];
 	v->lo = max64(v->lo, lo);
 	v->hi = min64(v->hi, hi);
+	norm64(R->ty[R->idx[o->reg]], v);
 }
 
 /* After a check passes, what it checked holds. 0 if it can never pass. */
 static int after_check(const struct rf *R, struct iv *S, const struct ir_insn *in)
 {
-	struct iv x = in->n > 0 ? opiv(R, S, &in->a[0]) : iv_none();
-	struct iv y = in->n > 1 ? opiv(R, S, &in->a[1]) : iv_none();
+	struct iv x = opiv(R, S, in, 0);
+	struct iv y = opiv(R, S, in, 1);
 	switch (in->op) {
 	case IR_CHECK_LT:
 		if (y.ok)
-			narrow(R, S, &in->a[0], INT64_MIN, y.hi - 1);
+			narrow(R, S, &in->a[0], INT64_MIN, dec64(y.hi));
 		if (x.ok)
-			narrow(R, S, &in->a[1], x.lo + 1, INT64_MAX);
+			narrow(R, S, &in->a[1], inc64(x.lo), INT64_MAX);
 		if (y.lenof != IR_NONE && in->a[0].kind == IRO_REG && R->idx[in->a[0].reg] != IR_NONE)
 			S[R->idx[in->a[0].reg]].ltlen = y.lenof;
 		break;
@@ -2595,22 +2658,29 @@ static int negate(int op)
 }
 
 /* Narrows S by `a op b` holding. 0 if it cannot hold. */
-static int refine(const struct rf *R, struct iv *S, int op, const struct ir_opnd *a,
-		  const struct ir_opnd *b)
+static int refine(const struct rf *R, struct iv *S, int op, const struct ir_insn *cmp)
 {
+	const struct ir_opnd *a = &cmp->a[0], *b = &cmp->a[1];
+	struct iv x = opiv(R, S, cmp, 0), y = opiv(R, S, cmp, 1);
 	if (op == IR_GT || op == IR_GE) {
 		const struct ir_opnd *t = a;
+		struct iv tv = x;
 		a = b;
 		b = t;
+		x = y;
+		y = tv;
 		op = op == IR_GT ? IR_LT : IR_LE;
 	}
-	struct iv x = opiv(R, S, a), y = opiv(R, S, b), nx = x, ny = y;
-	if (!x.ok || !y.ok)
+	struct iv nx = x, ny = y;
+	if (!x.ok || !y.ok) {
+		if (op == IR_LT && y.lenof != IR_NONE && a->kind == IRO_REG && R->idx[a->reg] != IR_NONE)
+			S[R->idx[a->reg]].ltlen = y.lenof;
 		return 1;
+	}
 	switch (op) {
 	case IR_LT:
-		nx.hi = min64(x.hi, y.hi - 1);
-		ny.lo = max64(y.lo, x.lo + 1);
+		nx.hi = min64(x.hi, dec64(y.hi));
+		ny.lo = max64(y.lo, inc64(x.lo));
 		if (y.lenof != IR_NONE)
 			nx.ltlen = y.lenof;
 		break;
@@ -2624,15 +2694,19 @@ static int refine(const struct rf *R, struct iv *S, int op, const struct ir_opnd
 		break;
 	default:  /* IR_NE */
 		if (y.lo == y.hi && x.lo == y.lo)
-			nx.lo++;
+			nx.lo = inc64(nx.lo);
 		if (y.lo == y.hi && x.hi == y.lo)
-			nx.hi--;
+			nx.hi = dec64(nx.hi);
 		if (x.lo == x.hi && y.lo == x.lo)
-			ny.lo++;
+			ny.lo = inc64(ny.lo);
 		if (x.lo == x.hi && y.hi == x.lo)
-			ny.hi--;
+			ny.hi = dec64(ny.hi);
 		break;
 	}
+	/* an unbounded side stays unbounded before the emptiness test */
+	struct ity c = opnd_ity(R, cmp);
+	norm64(a->kind == IRO_REG && R->idx[a->reg] != IR_NONE ? R->ty[R->idx[a->reg]] : c, &nx);
+	norm64(b->kind == IRO_REG && R->idx[b->reg] != IR_NONE ? R->ty[R->idx[b->reg]] : c, &ny);
 	if (nx.lo > nx.hi || ny.lo > ny.hi)
 		return 0;
 	if (a->kind == IRO_REG && R->idx[a->reg] != IR_NONE)
@@ -2746,7 +2820,7 @@ static const struct ir_insn *branch_cmp(const struct ir_block *bb)
 
 static const char *iv_str(const struct iv *v, char *buf, size_t n)
 {
-	if (!v->ok)
+	if (!v->ok || v->hi >= IV_BIG || v->lo <= -IV_BIG)
 		snprintf(buf, n, "unknown");
 	else if (v->lo == v->hi)
 		snprintf(buf, n, "%lld", (long long)v->lo);
@@ -2925,7 +2999,7 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 		const struct ir_insn *cmp = branch_cmp(bb);
 		for (uint32_t k = 0; k < t->nsucc; k++) {
 			memcpy(E, S, R->nt * sizeof *E);
-			if (cmp && !refine(R, E, k == 0 ? cmp->op : negate(cmp->op), &cmp->a[0], &cmp->a[1]))
+			if (cmp && !refine(R, E, k == 0 ? cmp->op : negate(cmp->op), cmp))
 				continue;
 			if (join(R, b, t->succ[k], E))
 				R->pending[t->succ[k]] = 1;
@@ -2942,8 +3016,8 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 			if (ir_op_flags(in->op) & IR_CHECK) {
 				struct iv x = iv_none(), y = iv_none();
 				if (live) {
-					x = in->n > 0 ? opiv(R, S, &in->a[0]) : iv_none();
-					y = in->n > 1 ? opiv(R, S, &in->a[1]) : iv_none();
+					x = bounded(opiv(R, S, in, 0));
+					y = opiv(R, S, in, 1);
 				}
 				if (live && !proven(in, &x, &y)) {
 					/* Lowering checks a slice's start against its end, then

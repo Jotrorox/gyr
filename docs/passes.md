@@ -342,11 +342,19 @@ on different paths.
 
 A forward value-range analysis per function over the CFG: an iterative
 worklist over blocks (lowest block number first), no recursion. The state
-at each point gives every integer register of at most 32 bits (and every
-unit quantity of at most 4 bytes) an interval `[lo, hi]` in its type's
-values, and two symbolic facts about slices: *equals the length of slice `p`* and *is
-below the length of slice `p`* (`p` a register holding a `&[T]`, whose
-length cannot change). Wider integers are always their full range.
+at each point gives every integer register (and every unit quantity) an
+interval `[lo, hi]` in its type's values, and two symbolic facts about
+slices: *equals the length of slice `p`* and *is below the length of slice
+`p`* (`p` a register holding a `&[T]`, whose length cannot change). Bounds
+are 64-bit signed: a 64-bit register's bound at or past 2^62 (`IV_BIG`)
+is its type's end, which then means *unbounded* on that side (a `u64` or
+a host's `usize` may be above INT64_MAX, the end the interval gives it);
+no rule derives a bound from an unbounded side (it is unknown there,
+its slice facts kept), an immediate of an unsigned 64-bit operation that
+int64 holds as negative is unknown, and the edges' narrowing saturates.
+Until task 77 wider integers were always their full range, so on a 64-bit
+host no `usize` index was proven and `#[checkfree]` kernels did not build
+(`std.crypto.sha256.compress`).
 
 - Parameters start at their type's range. Immediates are points.
 - Transfer: `copy` copies; `add`/`sub`/`mul` give the exact interval when
@@ -357,7 +365,8 @@ length cannot change). Wider integers are always their full range.
   non-negative values stay below the next power of two; `cast` keeps the
   interval when it fits the result type; `len` of a `[T; ..N]` is
   `0..=N`; `len` of a slice is `0..=max` and equals that slice's length;
-  everything else (loads, calls) is the type's range.
+  `not` of an unsigned 64-bit value is its type's range; everything else
+  (loads, calls) is the type's range.
 - A check that passes refines its operands: after `check_lt i, n`,
   `i < n` holds.
 - **Branches** refine: on each edge of a `cbr` on a comparison of two
@@ -688,7 +697,9 @@ qualifies when it
   stack's task: the web-server gate's `exec.full.run` went from 39 KB to
   7.8 KB, its frame from 1664 bytes to 192); or is **small**: its body has
   no loop (no edge to an earlier block) and costs at most
-  `OPT_INLINE_SMALL` (5) plus 2 per aggregate it takes by value (the copy
+  `OPT_INLINE_SMALL` (5; with `[target] opt = "speed"`, after async
+  lowering, `OPT_INLINE_SPEED`, 64, task 77) plus 2 per aggregate it
+  takes by value (the copy
   each caller makes for it). The cost counts each instruction as 1,
   except `br`, `ret`, `copy`, `field`, `payload`, `addr` and `global` (0:
   they fold away or are part of a load), a shift by a register (4: a
@@ -697,7 +708,9 @@ qualifies when it
   parameter the body never writes, and what is left of the body from its
   entry when each branch on a comparison of such a parameter with a
   constant goes the one way it can (copies and casts of known values
-  followed) has no loop and costs no more. A match on a pin number
+  followed) has no loop and costs no more (with `opt = "speed"` an `elem`
+  at a known index, an offset of its access as a field is, and a check of
+  known values, which folds, cost nothing there). A match on a pin number
   (hal.gpio's `function` on the RP2040, docs/exec.md §13) is one store at
   a call with a constant pin.
 
@@ -818,6 +831,13 @@ of instructions nobody reads (§4), and:
   (which the backend folds into the address, docs/avr.md §6.2). `for i in
   0..8` and `for x in DATA` over a short array count in a byte.
 
+**5. The checks once more** (`opt = "speed"` only, task 77): after the
+rounds of stage `inline`, `pass_checks` (§5) runs again over the whole
+program: inlining has put the callers' constants and loop bounds before
+the callees' checks (std.tls's `cc_put_le32` in its loop of sixteen keeps
+none). `-v` prints its `checks:` line twice, and `mote size --checks` lists
+what is left after it.
+
 Then a function nothing calls any more goes (stage `inline` only), and
 with it the callees only it called: the folding may have found the
 branch that held its last call dead, on a constant only async lowering
@@ -852,6 +872,7 @@ inline: 5 slots became 11 registers, 0 unread slots went; 11 copies went; folded
 | `OPT_RANGE_MAX_CELLS` | 4 194 304 | register states of one function in §5 |
 | `OPT_INLINE_SMALL` | 5 | the cost of a function inlined at every call (§9) |
 | `OPT_INLINE_FLAT` | 24 | the same, in stage flatten (§9.1) |
+| `OPT_INLINE_SPEED` | 64 | the same with `opt = "speed"`, in stage inline (§9) |
 | `OPT_INLINE_ONCE_BIG` | 300 | the cost above which a callee called once from a caller as large stays a call (§9) |
 | `OPT_FLAT_FRAME` | 64 | slot bytes above which a callee stays a call from an async function in stage flatten (§9.1) |
 | `OPT_INLINE_MAX_INSNS` | 65 536 | instructions a function may grow by through inlining (§9; a call past it stays) |

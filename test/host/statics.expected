@@ -1,18 +1,18 @@
 function                                    bytes    frame
 _start                                         24        0
-main                                          168       16
+main                                          124       16
 __mote_trap                                    68        0
 
 static                                      bytes  section
 BUF                                            64      bss
 COUNT                                           4     data
 
-text 260, rodata 301, data 4, bss 64, imports 0; image 4100 bytes
+text 216, rodata 301, data 4, bss 64, imports 0; image 4100 bytes
 
 linux-aarch64 image: ELF64, static, 4100 bytes
 ELF64 EXEC, AArch64, entry 0x4000f0, 3 program headers, 0 section headers
   type         offset     vaddr              filesz     memsz      flags align
-  LOAD         0x00000000 0x0000000000400000 0x0000032d 0x0000032d R E   0x1000
+  LOAD         0x00000000 0x0000000000400000 0x000002fd 0x000002fd R E   0x1000
   LOAD         0x00001000 0x0000000000401000 0x00000004 0x00000050 RW    0x1000
   GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
 --- exit 0

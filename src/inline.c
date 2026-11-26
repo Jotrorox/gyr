@@ -39,6 +39,8 @@ struct inl {
 	uint32_t *nhosts, *caphosts;
 	uint32_t calls, slots, leaves, copies, unread;
 	int pre;               /* stage flatten: before async lowering (docs/passes.md §9.1) */
+	uint32_t small;        /* stage inline: the small budget, OPT_INLINE_SMALL or, with
+				* [target] opt = "speed", OPT_INLINE_SPEED (§9) */
 	int cancels;           /* pre: the program has a cancel instruction */
 	uint32_t flattened;    /* pre: awaited calls copied into their callers */
 };
@@ -284,6 +286,13 @@ static uint32_t folded_cost(struct inl *S, const struct ir_func *g, const struct
 					q[qt++] = in->succ[s];
 				}
 			}
+			/* opt = "speed": an element at a known index is an
+			 * offset of the access, as a field is, and a check of
+			 * known values folds */
+			if (S->small == OPT_INLINE_SPEED &&
+			    ((in->op == IR_ELEM && ky) || ((ir_op_flags(in->op) & IR_CHECK) &&
+							   kx && (in->n < 2 || ky))))
+				continue;
 			switch (in->op) {
 			case IR_BR: case IR_RET: case IR_COPY: case IR_FIELD: case IR_PAYLOAD:
 			case IR_ADDR: case IR_GLOBAL:
@@ -356,8 +365,8 @@ static int inlinable(struct inl *S, const struct ir_func *f, const struct ir_fun
 	 * copied in with a large plain function's body is still the plain
 	 * function's: its body's budget is a plain caller's, unless its
 	 * constant arguments fold it (a HAL pin's). */
-	uint32_t small = S->pre && (f->flags & IRF_ASYNC) ? OPT_INLINE_FLAT : OPT_INLINE_SMALL;
-	uint32_t body = call->aux & INL_FROM_PLAIN ? OPT_INLINE_SMALL : small;
+	uint32_t small = S->pre && (f->flags & IRF_ASYNC) ? OPT_INLINE_FLAT : S->small;
+	uint32_t body = call->aux & INL_FROM_PLAIN ? S->small : small;
 	if (body_cost(g, &loops) <= body + 2 * byval && !loops)
 		return 1;
 	return folded_cost(S, g, call) <= small + 2 * byval;
@@ -2144,6 +2153,9 @@ static int run_inline(struct ir_program *ir, int pre)
 	memset(&S, 0, sizeof S);
 	S.ir = ir;
 	S.pre = pre;
+	/* opt = "speed": a loop-free callee up to OPT_INLINE_SPEED is copied
+	 * at every call after async lowering (docs/passes.md §9) */
+	S.small = !pre && ir->p && ir->p->opt == 2 ? OPT_INLINE_SPEED : OPT_INLINE_SMALL;
 	S.n = ir->nfuncs;
 	uint32_t n = S.n ? S.n : 1;
 	S.sites = arena_alloc(&S.a, n * sizeof *S.sites);
@@ -2268,8 +2280,8 @@ static int run_inline(struct ir_program *ir, int pre)
 				    S.keep[g->mark] || S.rec[g->mark] || !g->nblocks || ram_split(f, g))
 					continue;
 				/* small now (its body folded after the round), or at the call */
-				again = (body_cost(g, &loops) <= OPT_INLINE_SMALL && !loops) ||
-					folded_cost(&S, g, in) <= OPT_INLINE_SMALL;
+				again = (body_cost(g, &loops) <= S.small && !loops) ||
+					folded_cost(&S, g, in) <= S.small;
 			}
 	}
 
@@ -2302,6 +2314,11 @@ int pass_inline(struct ir_program *ir)
 	for (int round = 0; round < 3; round++)
 		if (run_inline(ir, 0) <= 0)
 			break;
+	/* opt = "speed": check elimination once more, now that inlining has
+	 * put the callers' constants and loop bounds before the callees'
+	 * checks (docs/passes.md §9, step 5) */
+	if (ir->p && ir->p->opt == 2)
+		return pass_checks(ir);
 	return 0;
 }
 

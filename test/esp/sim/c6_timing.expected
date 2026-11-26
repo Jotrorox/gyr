@@ -7,15 +7,12 @@ code in SRAM (#[ram]) takes these cycles; from XIP flash each 32-byte line it re
         0       -  exec.full.run        unbounded: its control flow has a cycle that is not a loop
        33     705  hal.devices.esp32c6.clock_init bounded (XIP miss cost 672: 4 lines)
        47       -  exec.event.due       unbounded: calls hal.devices.esp32c6.systimer_ticks, which is unbounded
-      167       -  exec.event.alarm     unbounded: calls hal.devices.esp32c6.systimer_ticks, which is unbounded
-       24       -  hal.devices.esp32c6.systimer_ticks unbounded: the loop at 0x420003d4 (bb1) has no constant trip count
+      135       -  exec.event.alarm     unbounded: calls hal.devices.esp32c6.systimer_ticks, which is unbounded
+       24       -  hal.devices.esp32c6.systimer_ticks unbounded: the loop at 0x420003b0 (bb1) has no constant trip count
         8     344  hal.timer.tick.alarm bounded (XIP miss cost 336: 2 lines)
         -       -  __trap               does not return
         -       -  __trap_shift         does not return
-        8    2868  __ovf_umul64         bounded (XIP miss cost 1344: 8 lines)
         -       -  __trap_overflow      does not return
         -       -  __irq                does not return
-       13     349  __mul64              bounded (XIP miss cost 336: 2 lines)
-     1092    1980  __udiv64             bounded (XIP miss cost 504: 3 lines)
 isr SYSTIMER_TARGET0 hal.timer.tick.alarm: up to 344 cycles, bounded (XIP miss cost 336: 2 lines) (trap entry: 4 more)
 --- exit 0

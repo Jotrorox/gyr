@@ -23,18 +23,22 @@ afc7459c9566a81acbc1ebe9a1cd8f331b4c8bfb4ebe6f7d6ae68ed6e7091ef0  test/security/
 6448072339e3242af23fd9c1e9cbc955af7709556a1d1389e27ae52daf62d908  test/security/table.mt  rp2350
 fcc27e95435447f07c1360ec838b60a1d5a647e2410bfeb5171505b371a36af2  test/security/table.mt  rp2040
 c23cc4c6f9b099b72372852ac4bafa0a2b63a813a845ada263912c1e60a2e71c  test/security/overflow_data.mt  rp2040
+# Seven self-test rows (baseline, ram, cores, dma, fpu on the rp2350;
+# baseline, exec on the rp2040) hashed again with the compiler of Phase 4
+# task 77's kernels, whose check elimination tracks 64-bit registers
+# (docs/passes.md §5): their u64 time arithmetic keeps fewer checks.
 # The self-tests' rows hashed again with the compiler of the commit that
 # made their library arm the watchdog (docs/hw.md §15.1: bootsel_after,
 # a #[trap] hook; the compiler before the guards cannot build that) and
 # the FPU's startup or CPACR (docs/thumb.md §3); built without
 # [security], as run.sh builds them: from here on they lock that build.
-cdeb4a040f18833bcc08049655d8540fa9f15e67c4f461c94e11e1f0282bd68f  test/hw/selftest/baseline/src/main.mt  rp2350
-8d56ebeae8064ed48673a4928f4858b50c61dfcfe27a004ed6a27f2621d4f7f4  test/hw/selftest/baseline/src/main.mt  rp2040
-222eac1f3d06b1b53430119d6b46cb14362f04b3c4b30286c4cf55c8a109171b  test/hw/selftest/ram/src/main.mt  rp2350
-f6cfa5b79039d90fa93c20bdcba8f8b4e1de70f4dd104e73b2a5edcd3f4a5039  test/hw/selftest/cores/src/main.mt  rp2350
-7245c7f6badda81fb6f700cf48b4c819f1aa329c1380300d9565321ae3f7263c  test/hw/selftest/dma/src/main.mt  rp2350
-d2541b6804908543b094128400c14c7a1456d499220f689b6b610c8a25bcb506  test/hw/selftest/fpu/src/main.mt  rp2350
-848bf83c5ed8aba7e8d48b157ae1ab6b07bc3e5633856b25100e8cd934e5de79  test/hw/selftest/exec/src/main.mt  rp2040
+d2ea81c3783785dfaf14996dfb59588b5a628af24698d8264540977512e900ed  test/hw/selftest/baseline/src/main.mt  rp2350
+c1f7ea22db74551e605254afb94c59d12e1c43725f7313544e643e3252672c65  test/hw/selftest/baseline/src/main.mt  rp2040
+40c3633796e0a7af345a21553238572d555995a80f102f3c11d6719f776dcd63  test/hw/selftest/ram/src/main.mt  rp2350
+c1b938778f46de091540e9270f934edb75b15e850980280ab312eabd394f88d4  test/hw/selftest/cores/src/main.mt  rp2350
+e9c828bf7281a3e5b5924cb7355175d4499fc97b2b86aa13f361fd59b56b3059  test/hw/selftest/dma/src/main.mt  rp2350
+793e75d08e295ff9331372a4de43be073095f30677055e4ddf1d714ea0261f58  test/hw/selftest/fpu/src/main.mt  rp2350
+5b7512ff08ba921208b6911953c268706902dc2bf3d0b45567f24129ce3b0225  test/hw/selftest/exec/src/main.mt  rp2040
 d08b8b3f7424646a0210c2b3511e0b2abd978ccc23e3d246a82648799895104e  std/drivers/ws2812/examples/two_cores.mt  rp2350
 a2703ef14f6bf40f65318b7d6c7709e818093b4d338462bec0dbae2d684204be  std/drivers/ws2812/examples/two_cores.mt  rp2040
 5222ccf679ed10d88248ffa42ec2bebfeb63ce7622f65b83be043336e71e7f5e  test/hw/attiny85/heartbeat/src/main.mt  attiny85

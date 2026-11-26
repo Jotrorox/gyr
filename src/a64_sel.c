@@ -1017,16 +1017,19 @@ static void gen_cast(struct a64_cg *g, const struct val *d, const struct val *a,
 		} else if (fs == 2) {
 			if (fsgn)
 				EMIT(g, a64_sxth(1, rd, ra));
-			else
-				EMIT(g, a64_uxth(rd, ra));
+			else  /* zero-extended to 32 bits already (norm_gpr) */
+				EMIT(g, a64_mov_reg(0, rd, ra));
 		} else {
 			if (fsgn)
 				EMIT(g, a64_sxtb(1, rd, ra));
-			else
-				EMIT(g, a64_uxtb(rd, ra));
+			else  /* zero-extended to 32 bits already (norm_gpr) */
+				EMIT(g, a64_mov_reg(0, rd, ra));
 		}
 	} else if (ts == 4) {
-		EMIT(g, a64_mov_reg(0, rd, ra));
+		/* a normalised unsigned narrow value (norm_gpr) is its 32-bit
+		 * value already, and a 32-bit one is itself */
+		if (rd != ra || !(fs == 4 || (fs < 4 && !fsgn)) || a64_is_endian_be(ft))
+			EMIT(g, a64_mov_reg(0, rd, ra));
 	} else if (ts < 4) {
 		norm_gpr(g, rd, ra, tt);
 	} else {
@@ -1038,6 +1041,305 @@ static void gen_cast(struct a64_cg *g, const struct val *d, const struct val *a,
 		emit_rev_bytes(g, rd, rd, ts, tsgn);
 
 	store_gpr(g, d, 0, rd);
+}
+
+/* ---- Folds into the next instruction (docs/host.md §16) ----------------- */
+
+/* The load or store right after an address producer (elem, field) that
+ * reads its result, its one use, as its address; NULL otherwise. A store
+ * --check-roots instruments keeps its address in a register. */
+static const struct ir_insn *fold_access_of(const struct a64_cg *g, const struct ir_block *bl,
+					    uint32_t i, const struct ir_insn *in)
+{
+	if (i + 1u >= bl->n || in->dst == IR_NONE || in->dst >= g->f->nregs || g->uses[in->dst] != 1)
+		return NULL;
+	const struct ir_insn *nx = &bl->ins[i + 1u];
+	if ((nx->op != IR_LOAD && nx->op != IR_STORE) || nx->a[0].kind != IRO_REG ||
+	    nx->a[0].reg != in->dst)
+		return NULL;
+	if (nx->op == IR_STORE && g->C->check_roots && nx->space != IRS_IO)
+		return NULL;
+	return nx;
+}
+
+/* Can an access of sz bytes take this address: base + off (idx < 0), or
+ * base + (idx << shift) (off 0)? */
+static int amode_ok(uint32_t sz, int64_t off, int idx, unsigned shift)
+{
+	if (!sz || (sz & (sz - 1u)))
+		return 0;
+	if (idx < 0)
+		return off >= 0 && off % (int64_t)sz == 0 && off / (int64_t)sz < 4096;
+	return off == 0 && (shift == 0 || (1u << shift) == sz);
+}
+
+/* The access nx (a scalar or a fat reference) at base + off or base +
+ * (idx << shift), idx extended by ext (A64_UXTX: a 64-bit index, A64_UXTW:
+ * the low 32 bits), as gen_load and gen_store do it at [base]; 0 when that
+ * address is no addressing mode of it (nothing emitted). The value of a
+ * store goes through SCR2: base and index may be SCR0 and SCR1. */
+static int emit_folded_access_ext(struct a64_cg *g, const struct ir_insn *nx, int base, int64_t off,
+				  int idx, int ext, unsigned shift)
+{
+	int sc = shift != 0;
+	uint32_t uo = (uint32_t)off;
+	if (nx->op == IR_LOAD) {
+		struct val d = dst_val(g, nx);
+		struct type *t = nx->dst != IR_NONE ? rty(g, nx->dst) : NULL;
+		if (d.kind == V_NONE || !t)
+			return 0;
+		if (d.cls == A64C_F32 || d.cls == A64C_F64) {
+			int fsz = d.cls == A64C_F32 ? A64_FP_S : A64_FP_D;
+			uint32_t sz = d.cls == A64C_F32 ? 4u : 8u;
+			if (!amode_ok(sz, off, idx, shift))
+				return 0;
+			int rd = dst_fp(&d, A64_FSCR0);
+			EMIT(g, idx < 0 ? a64_ldr_fp_uimm(fsz, rd, base, uo)
+					: a64_ldr_fp_reg(fsz, rd, base, idx, ext, sc));
+			store_fp(g, &d, rd);
+			return 1;
+		}
+		if (d.cls == A64C_PAIR) {
+			if (idx >= 0 || !amode_ok(8u, off, -1, 0) || !amode_ok(8u, off + 8, -1, 0))
+				return 0;
+			int r0 = dst_gpr(&d, 0, A64_SCR0), r1 = dst_gpr(&d, 1, A64_SCR2);
+			if (r0 == base) {
+				EMIT(g, a64_ldr_uimm(1, r1, base, uo + 8u));
+				EMIT(g, a64_ldr_uimm(1, r0, base, uo));
+			} else {
+				EMIT(g, a64_ldr_uimm(1, r0, base, uo));
+				EMIT(g, a64_ldr_uimm(1, r1, base, uo + 8u));
+			}
+			store_gpr(g, &d, 0, r0);
+			store_gpr(g, &d, 1, r1);
+			return 1;
+		}
+		uint32_t sz = a64_scalar_size(t);
+		int sgn = a64_is_signed(t);
+		if (!amode_ok(sz, off, idx, shift))
+			return 0;
+		int rd = dst_gpr(&d, 0, A64_SCR0);
+		if (idx < 0) {
+			if (sz == 1)
+				EMIT(g, sgn ? a64_ldrsb_uimm(0, rd, base, uo) : a64_ldrb_uimm(rd, base, uo));
+			else if (sz == 2)
+				EMIT(g, sgn ? a64_ldrsh_uimm(0, rd, base, uo) : a64_ldrh_uimm(rd, base, uo));
+			else
+				EMIT(g, a64_ldr_uimm(sz == 8, rd, base, uo));
+		} else {
+			if (sz == 1)
+				EMIT(g, sgn ? a64_ldrsb_reg(0, rd, base, idx, ext, sc)
+					    : a64_ldrb_reg(rd, base, idx, ext, sc));
+			else if (sz == 2)
+				EMIT(g, sgn ? a64_ldrsh_reg(0, rd, base, idx, ext, sc)
+					    : a64_ldrh_reg(rd, base, idx, ext, sc));
+			else
+				EMIT(g, a64_ldr_reg(sz == 8, rd, base, idx, ext, sc));
+		}
+		store_gpr(g, &d, 0, rd);
+		return 1;
+	}
+	struct type *t = otype(g, &nx->a[1], NULL);
+	if (!t)
+		t = pointee(g, &nx->a[0]);
+	if (!t)
+		return 0;
+	struct val vv = val_of(g, &nx->a[1], t);
+	if (vv.cls == A64C_F32 || vv.cls == A64C_F64) {
+		int fsz = vv.cls == A64C_F32 ? A64_FP_S : A64_FP_D;
+		uint32_t sz = vv.cls == A64C_F32 ? 4u : 8u;
+		if (!amode_ok(sz, off, idx, shift))
+			return 0;
+		int rf = load_fp(g, &vv, A64_FSCR0);
+		EMIT(g, idx < 0 ? a64_str_fp_uimm(fsz, rf, base, uo)
+				: a64_str_fp_reg(fsz, rf, base, idx, ext, sc));
+		return 1;
+	}
+	if (vv.cls == A64C_PAIR) {
+		if (idx >= 0 || !amode_ok(8u, off, -1, 0) || !amode_ok(8u, off + 8, -1, 0))
+			return 0;
+		int r0 = load_gpr(g, &vv, 0, A64_SCR2);
+		EMIT(g, a64_str_uimm(1, r0, base, uo));
+		int r1 = load_gpr(g, &vv, 1, A64_SCR2);
+		EMIT(g, a64_str_uimm(1, r1, base, uo + 8u));
+		return 1;
+	}
+	uint32_t sz = a64_scalar_size(t);
+	if (!amode_ok(sz, off, idx, shift))
+		return 0;
+	int rv = load_gpr(g, &vv, 0, A64_SCR2);
+	if (idx < 0) {
+		if (sz == 1)
+			EMIT(g, a64_strb_uimm(rv, base, uo));
+		else if (sz == 2)
+			EMIT(g, a64_strh_uimm(rv, base, uo));
+		else
+			EMIT(g, a64_str_uimm(sz == 8, rv, base, uo));
+	} else {
+		if (sz == 1)
+			EMIT(g, a64_strb_reg(rv, base, idx, ext, sc));
+		else if (sz == 2)
+			EMIT(g, a64_strh_reg(rv, base, idx, ext, sc));
+		else
+			EMIT(g, a64_str_reg(sz == 8, rv, base, idx, ext, sc));
+	}
+	return 1;
+}
+
+static int emit_folded_access(struct a64_cg *g, const struct ir_insn *nx, int base, int64_t off,
+			      int idx, unsigned shift)
+{
+	return emit_folded_access_ext(g, nx, base, off, idx, A64_UXTX, shift);
+}
+
+/* An array's element size and the offset of its elements (a capacity
+ * array's length prefix), as IR_ELEM computes them. */
+static uint32_t elem_layout(const struct a64_cg *g, const struct ir_opnd *base, uint32_t *off)
+{
+	struct type *at = pointee(g, base);
+	uint32_t es = 1u, pre = 0u;
+	*off = 0u;
+	if (at && at->kind == TY_ARRAY && at->a) {
+		type_layout(at->a);
+		es = a64_align_up(at->a->size, at->a->align ? at->a->align : 1u);
+		if (at->sub == ARR_CAP)
+			*off = cap_prefix(at, &pre);
+	}
+	return es;
+}
+
+/* A widening cast of an unsigned integer of at most 4 bytes (in, at i)
+ * whose one use is the index of the element right after it, whose one use
+ * is the access after that: the access reads the cast's operand as its
+ * index, extended (uxtw). 1 when done (g->skip_next set). */
+static int fold_cast_index(struct a64_cg *g, const struct ir_block *bl, uint32_t i,
+			   const struct ir_insn *in, const struct type *ft, const struct type *tt)
+{
+	if (i + 2u >= bl->n || in->dst == IR_NONE || g->uses[in->dst] != 1 ||
+	    in->a[0].kind != IRO_REG || !ft || ft->kind != TY_INT || a64_is_float(ft) ||
+	    a64_is_signed(ft) || a64_is_endian_be(ft) || a64_scalar_size(ft) > 4 ||
+	    a64_scalar_size(tt) != 8)
+		return 0;
+	const struct ir_insn *e = &bl->ins[i + 1u];
+	if (e->op != IR_ELEM || e->a[1].kind != IRO_REG || e->a[1].reg != in->dst ||
+	    e->a[0].kind != IRO_REG || e->a[0].reg == in->dst)
+		return 0;
+	const struct ir_insn *acc = fold_access_of(g, bl, i + 1u, e);
+	uint32_t off = 0;
+	uint32_t es = elem_layout(g, &e->a[0], &off);
+	if (!acc || off || log2_exact(es) < 0)
+		return 0;
+	struct type *prt = otype(g, &e->a[0], NULL);
+	struct val p = val_of(g, &e->a[0], prt ? prt : t_uint_bits(64));
+	int rp = load_gpr(g, &p, 0, A64_SCR0);
+	struct val ix = val_of(g, &in->a[0], ft);
+	int ri = load_gpr(g, &ix, 0, A64_SCR1);
+	if (!emit_folded_access_ext(g, acc, rp, 0, ri, A64_UXTW, (unsigned)log2_exact(es)))
+		return 0;
+	g->skip_next = 2;
+	return 1;
+}
+
+/* A shift by an immediate (in, at i) folded into what follows it: with the
+ * opposite shift of the same register and an `or`, `xor` or `add` of the
+ * two, a rotate; read once by an add, sub (as its second operand), and,
+ * or or xor of the same width, that instruction's shifted operand. 1 when
+ * done (g->skip_next set). */
+static int fold_shift(struct a64_cg *g, const struct ir_block *bl, uint32_t i, const struct ir_insn *in)
+{
+	struct type *dt = rty(g, in->dst);
+	uint32_t sz = a64_scalar_size(dt);
+	if (sz < 4 || a64_is_float(dt) || in->a[0].kind != IRO_REG || i + 1u >= bl->n ||
+	    g->uses[in->dst] != 1)
+		return 0;
+	int sf = sz >= 8;
+	uint32_t wbits = sf ? 64u : 32u, sh = (uint32_t)in->a[1].imm;
+	if (in->a[1].imm <= 0 || sh >= wbits)
+		return 0;
+	int left = in->op == IR_SHL, sgn = a64_is_signed(dt);
+	const struct ir_insn *nx = &bl->ins[i + 1u];
+	/* the rotate: shl x, k; shr x, W - k; or (either order, unsigned) */
+	if (!sgn && i + 2u < bl->n && (nx->op == IR_SHL || nx->op == IR_SHR) && nx->op != in->op &&
+	    nx->a[0].kind == IRO_REG && nx->a[0].reg == in->a[0].reg && nx->a[1].kind == IRO_IMM &&
+	    nx->a[1].imm == (int64_t)(wbits - sh) && nx->dst != IR_NONE && nx->dst != in->a[0].reg &&
+	    g->uses[nx->dst] == 1 && rty(g, nx->dst) == dt) {
+		const struct ir_insn *o = &bl->ins[i + 2u];
+		if ((o->op == IR_OR || o->op == IR_XOR || o->op == IR_ADD) && o->n == 2 &&
+		    o->a[0].kind == IRO_REG && o->a[1].kind == IRO_REG && o->dst != IR_NONE &&
+		    rty(g, o->dst) == dt &&
+		    ((o->a[0].reg == in->dst && o->a[1].reg == nx->dst) ||
+		     (o->a[0].reg == nx->dst && o->a[1].reg == in->dst))) {
+			unsigned rot = left ? wbits - sh : sh;
+			/* read once by the and, or or xor after it: its rotated operand */
+			const struct ir_insn *u = i + 3u < bl->n ? &bl->ins[i + 3u] : NULL;
+			if (u && (u->op == IR_AND || u->op == IR_OR || u->op == IR_XOR) && u->n == 2 &&
+			    g->uses[o->dst] == 1 && u->dst != IR_NONE && rty(g, u->dst) == dt &&
+			    ((u->a[0].kind == IRO_REG && u->a[0].reg == o->dst) !=
+			     (u->a[1].kind == IRO_REG && u->a[1].reg == o->dst))) {
+				const struct ir_opnd *other = u->a[0].kind == IRO_REG && u->a[0].reg == o->dst
+							      ? &u->a[1] : &u->a[0];
+				if (other->kind == IRO_REG) {
+					struct val d = dst_val(g, u);
+					if (d.kind != V_NONE) {
+						struct val ov = val_of(g, other, dt), sv = val_of(g, &in->a[0], dt);
+						int ro = load_gpr(g, &ov, 0, A64_SCR0);
+						int rs = load_gpr(g, &sv, 0, A64_SCR1);
+						int rd = dst_gpr(&d, 0, A64_SCR0);
+						if (u->op == IR_AND)
+							EMIT(g, a64_and_reg(sf, rd, ro, rs, A64_ROR, rot));
+						else if (u->op == IR_OR)
+							EMIT(g, a64_orr_reg(sf, rd, ro, rs, A64_ROR, rot));
+						else
+							EMIT(g, a64_eor_reg(sf, rd, ro, rs, A64_ROR, rot));
+						store_gpr(g, &d, 0, rd);
+					}
+					g->skip_next = 3;
+					return 1;
+				}
+			}
+			struct val d = dst_val(g, o);
+			if (d.kind != V_NONE) {
+				struct val a = val_of(g, &in->a[0], dt);
+				int ra = load_gpr(g, &a, 0, A64_SCR0);
+				int rd = dst_gpr(&d, 0, A64_SCR0);
+				EMIT(g, a64_ror_imm(sf, rd, ra, rot));
+				store_gpr(g, &d, 0, rd);
+			}
+			g->skip_next = 2;
+			return 1;
+		}
+	}
+	/* the shifted operand */
+	if (nx->op != IR_ADD && nx->op != IR_SUB && nx->op != IR_AND && nx->op != IR_OR &&
+	    nx->op != IR_XOR)
+		return 0;
+	if (nx->n != 2 || nx->dst == IR_NONE || rty(g, nx->dst) != dt)
+		return 0;
+	int at0 = nx->a[0].kind == IRO_REG && nx->a[0].reg == in->dst;
+	int at1 = nx->a[1].kind == IRO_REG && nx->a[1].reg == in->dst;
+	if (at0 == at1 || (nx->op == IR_SUB && !at1))
+		return 0;
+	const struct ir_opnd *other = at0 ? &nx->a[1] : &nx->a[0];
+	if (other->kind != IRO_REG)
+		return 0;
+	struct val d = dst_val(g, nx);
+	if (d.kind != V_NONE) {
+		struct val ov = val_of(g, other, dt), sv = val_of(g, &in->a[0], dt);
+		int ro = load_gpr(g, &ov, 0, A64_SCR0);
+		int rs = load_gpr(g, &sv, 0, A64_SCR1);
+		int rd = dst_gpr(&d, 0, A64_SCR0);
+		int st = left ? A64_LSL : sgn ? A64_ASR : A64_LSR;
+		switch (nx->op) {
+		case IR_ADD: EMIT(g, a64_add_reg(sf, rd, ro, rs, st, sh)); break;
+		case IR_SUB: EMIT(g, a64_sub_reg(sf, rd, ro, rs, st, sh)); break;
+		case IR_AND: EMIT(g, a64_and_reg(sf, rd, ro, rs, st, sh)); break;
+		case IR_OR: EMIT(g, a64_orr_reg(sf, rd, ro, rs, st, sh)); break;
+		default: EMIT(g, a64_eor_reg(sf, rd, ro, rs, st, sh)); break;
+		}
+		store_gpr(g, &d, 0, rd);
+	}
+	g->skip_next = 1;
+	return 1;
 }
 
 /* ---- Loads & Stores (with --check-roots instrumentation) ----------------- */
@@ -1960,8 +2262,9 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 			else
 				EMIT(g, a64_eor_reg(sf, rd, ra, rb, A64_LSL, 0));
 		}
-		if (sz < 4)
-			norm_gpr(g, rd, rd, dt);
+		/* operands of fewer than 4 bytes are normalised (zero- or
+		 * sign-extended to 32 bits, immediates by norm_imm), and so is
+		 * their and, or and xor: nothing to extend */
 		store_gpr(g, &d, 0, rd);
 		break;
 	}
@@ -1979,6 +2282,8 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 		int ra = load_gpr(g, &a, 0, A64_SCR0);
 		int rd = dst_gpr(&d, 0, A64_SCR0);
 
+		if (in->a[1].kind == IRO_IMM && fold_shift(g, bl, i, in))
+			break;
 		if (in->a[1].kind == IRO_IMM) {
 			uint32_t sh = (uint32_t)in->a[1].imm;
 			uint32_t wbits = sf ? 64u : 32u;
@@ -2047,6 +2352,32 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 		} else {
 			uint32_t sz = a64_scalar_size(dt);
 			int sf = (sz >= 8) ? 1 : 0;
+			/* read once by the and, or or xor right after it: bic, orn, eon */
+			const struct ir_insn *u = i + 1u < bl->n ? &bl->ins[i + 1u] : NULL;
+			if (sz >= 4 && u && (u->op == IR_AND || u->op == IR_OR || u->op == IR_XOR) &&
+			    u->n == 2 && g->uses[in->dst] == 1 && u->dst != IR_NONE && rty(g, u->dst) == dt &&
+			    ((u->a[0].kind == IRO_REG && u->a[0].reg == in->dst) !=
+			     (u->a[1].kind == IRO_REG && u->a[1].reg == in->dst))) {
+				const struct ir_opnd *other = u->a[0].kind == IRO_REG && u->a[0].reg == in->dst
+							      ? &u->a[1] : &u->a[0];
+				if (other->kind == IRO_REG) {
+					struct val ud = dst_val(g, u);
+					if (ud.kind != V_NONE) {
+						struct val ov = val_of(g, other, dt);
+						int ro = load_gpr(g, &ov, 0, A64_SCR1);
+						int rud = dst_gpr(&ud, 0, A64_SCR0);
+						if (u->op == IR_AND)
+							EMIT(g, a64_bic_reg(sf, rud, ro, ra, A64_LSL, 0));
+						else if (u->op == IR_OR)
+							EMIT(g, a64_orn_reg(sf, rud, ro, ra, A64_LSL, 0));
+						else
+							EMIT(g, a64_eon_reg(sf, rud, ro, ra, A64_LSL, 0));
+						store_gpr(g, &ud, 0, rud);
+					}
+					g->skip_next = 1;
+					break;
+				}
+			}
 			EMIT(g, a64_mvn_reg(sf, rd, ra));
 			if (sz < 4)
 				norm_gpr(g, rd, rd, dt);
@@ -2096,6 +2427,8 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 	case IR_CAST: {
 		struct val d = dst_val(g, in);
 		struct type *ft = otype(g, &in->a[0], dt);
+		if (fold_cast_index(g, bl, i, in, ft, dt))
+			break;
 		struct val a = val_of(g, &in->a[0], ft);
 		gen_cast(g, &d, &a, ft, dt);
 		break;
@@ -2173,6 +2506,11 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 		uint32_t off = pt ? field_off(pt, in) : 0;
 		struct val p = val_of(g, &in->a[0], t_uint_bits(64));
 		int rp = load_gpr(g, &p, 0, A64_SCR0);
+		const struct ir_insn *acc = fold_access_of(g, bl, i, in);
+		if (acc && emit_folded_access(g, acc, rp, (int64_t)off, -1, 0)) {
+			g->skip_next = 1;
+			break;
+		}
 		int rd = dst_gpr(&d, 0, A64_SCR0);
 		a64_emit_add_imm(g->C, g->fn, rd, rp, (int64_t)off, A64_SCR1);
 		store_gpr(g, &d, 0, rd);
@@ -2195,6 +2533,20 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 		}
 		struct val p = val_of(g, &in->a[0], prt ? prt : t_uint_bits(64));
 		int rp = load_gpr(g, &p, 0, A64_SCR0);
+		const struct ir_insn *acc = in->op == IR_ELEM ? fold_access_of(g, bl, i, in) : NULL;
+		if (acc && in->a[1].kind == IRO_IMM &&
+		    emit_folded_access(g, acc, rp, (int64_t)off + in->a[1].imm * (int64_t)es, -1, 0)) {
+			g->skip_next = 1;
+			break;
+		}
+		if (acc && in->a[1].kind == IRO_REG && !off && log2_exact(es) >= 0) {
+			struct val ix = val_of(g, &in->a[1], otype(g, &in->a[1], t_uint_bits(64)));
+			int ri = load_gpr(g, &ix, 0, A64_SCR1);
+			if (emit_folded_access(g, acc, rp, 0, ri, (unsigned)log2_exact(es))) {
+				g->skip_next = 1;
+				break;
+			}
+		}
 		/* an element's address straight into its register (no copy) */
 		int ra = in->op == IR_ELEM ? dst_gpr(&d, 0, A64_SCR0) : A64_SCR0;
 

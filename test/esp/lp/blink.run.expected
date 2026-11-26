@@ -1,7 +1,7 @@
 stop      until (asleep, wfi)
-time      3360000 cycles (21.000 ms), 14438 executed, 3345562 asleep (20.909 ms)
+time      3360000 cycles (21.000 ms), 11967 executed, 3348033 asleep (20.925 ms)
 core 1    4688 executed, 3312834 asleep (20.705 ms), asleep
-stack     core 0: 64 bytes (lowest sp 0x4087e5c0)
+stack     core 0: 32 bytes (lowest sp 0x4087e5e0)
 stack     core 1: 80 bytes (lowest sp 0x50003fa0)
 trap      core 1: 20 taken, nested 1 deep
 SYSTIMER  unit 0 at 336000, 0 alarms
@@ -90,7 +90,7 @@ $end
 1$
 #6948750
 1A
-#9023750
+#7479375
 1@
 #105882500
 0A

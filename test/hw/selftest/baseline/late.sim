@@ -4,5 +4,5 @@
 # §15.4), outside the window asked for, and the run stopped by it, not by
 # until.
 until 100ms
-expect bootsel after 2ms before 3ms   # // error@+0: expectation failed: the reboot into BOOTSEL at 9645106 (64.300 ms)
+expect bootsel after 2ms before 3ms   # // error@+0: expectation failed: the reboot into BOOTSEL at 9645003 (64.300 ms)
 expect stop until                     # // error@+0: expectation failed: the run stopped by bootsel

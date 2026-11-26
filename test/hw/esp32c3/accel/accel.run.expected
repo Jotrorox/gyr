@@ -8,6 +8,6 @@ AES       38 blocks encrypted, 34 decrypted
 SHA       450 blocks
 SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
 expect    2 met
-log       0.080452 info  accel: pass
-log       1.080453 info  accel: pass
+log       0.079297 info  accel: pass
+log       1.079298 info  accel: pass
 --- exit 0

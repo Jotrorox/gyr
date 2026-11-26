@@ -800,3 +800,106 @@ committed as bench/goose/results.md with the machine named".
   geometric mean. `bench/goose/results.md` is that table, the machine and
   the decision for task 79 on its first line.
 
+
+## 16. `opt = "speed"` on the AArch64 backend, and std's kernels (task 77)
+
+The plan's Done line: "the CRC32, ChaCha20 and SHA-256 kernels from std
+within 20 % of clang -O2". What `opt = "speed"` does for a host, after the
+middle end (docs/passes.md §5, §9: check elimination over 64-bit
+registers, `OPT_INLINE_SPEED`, the checks once more after inlining), in
+`src/opt_speed.c` (each pass per function, in this order) and in the
+selector:
+
+1. **LICM** from every block of a natural loop with one preheader, not
+   only its header: an instruction that cannot trap (`insn_is_pure`),
+   writes a register defined once in the loop and not live into the
+   header, from operands invariant and defined at the preheader's end.
+   Not hoisted: a field's, a slot's or an element's address at an
+   immediate index read only as the address of loads and stores, and a
+   `copy` of an immediate (`folds_into_access`): one instruction where
+   used, nothing once folded into the access (below), a register or a
+   reloaded spill across the loop if hoisted. Such an address that is an
+   element's base (`s.buf[i]`) is hoisted.
+2. **Layout** (unchanged).
+3. **Loop rotation** (`pass_rotate`): a header of at most
+   `ROTATE_MAX_HEAD` (4) pure instructions, a comparison and the `cbr` on
+   it, whose comparison's register is written there alone and read by
+   that `cbr` alone, is copied over each latch's `br` to it, the copy's
+   comparison into a register of its own: one conditional branch per
+   iteration instead of a branch back and the header's. A comparison read
+   elsewhere stays (`while a && b`, whose second half writes the first's
+   register: the case `test/testing/host/speed` keeps).
+4. **Values in memory within a block** (`pass_memfwd`): an address's
+   *descriptor* is a root (a slot, or a register written once that the
+   walk does not follow) and a byte range, through `field`, `elem` (an
+   immediate index exactly; a register index anywhere in a fixed or
+   capacity array, every access being in bounds), `copy` and `addr`. A
+   load of what a store or a load earlier in the block left at the same
+   address (the same register or the same exact descriptor, the same
+   type), with no store between whose range may overlap and no call,
+   intrinsic, `memcpy`, `fill` or other write between, is a `copy` of
+   that value; backward, a store that a later store to the same exact
+   address overwrites, with no read of an overlapping range, no check
+   and no barrier between, goes (a trap ends the program with memory as
+   it is). Two slots never overlap; a slot and a register root may.
+   `MEM_MAX_KNOWN` (64) values at once. Then copies are propagated
+   (`pass_copyprop`): `%d = copy %v` with d and v each written once (v a
+   parameter never written, or written there alone) everywhere, d being
+   defined before each read and v never changing (the references
+   inlining copies); otherwise within a block, while v is not written; and
+   what nothing reads goes (`pass_dce`).
+5. **The same value twice in a block** (`pass_cse`): arithmetic, logic,
+   shifts, comparisons and a static's address, on the same operands with
+   none written between, both results written once: the later one goes.
+   Not addresses or casts the selector folds (two of those cost nothing),
+   except an address a constant away that both times is an element's base.
+6. **Scheduling** (unchanged).
+7. **Sinking** (`pass_sink`): a shift by an immediate, an element's or a
+   field's address, a cast or a `not`, read once later in its block, moves
+   to just before its reader (before the producers already sunk next to
+   that reader: an index cast stays next to its element), unless an
+   operand is written or a call is between; then a rotate (two opposite
+   shifts of one register and their `or`, `xor` or `add`) read once later
+   moves, all three, next to its reader.
+
+The selector (`src/a64_sel.c`) folds a producer into the instruction right
+after it when that instruction is its one reader (`g->uses`):
+
+| producer, then | emitted |
+|---|---|
+| `elem p, k` or `field p` → `load`/`store` of it | the access at `[p, #off]` (scaled, in range) |
+| `elem p, i` → `load`/`store` | `[p, i, lsl #log2 size]` (the element's size a power of two, no prefix) |
+| `cast` of an unsigned ≤ 32-bit `j` to usize → `elem p, (that)` → access | `[p, wj, uxtw #k]` |
+| `shl x, k`, `shr x, W − k` (either order, unsigned) → `or`/`xor`/`add` | `ror` |
+| the same rotate → `and`/`or`/`xor` | that operation with the operand `ror #k` |
+| `shl`/`shr` by an immediate → `add`, `sub` (second operand), `and`, `or`, `xor` | the shifted-register form (`asr` for a signed `shr`) |
+| `not y` → `and`/`or`/`xor` | `bic`, `orn`, `eon` |
+
+The allocator (`src/a64_ra.c`) weighs each register by its reads and
+writes, 8^loop depth each (the depth from the layout's backward branches,
+at most 6), and spills, of the interval it allocates and the active ones
+whose registers would do, the one that weighs least (of equal weights the
+one ending last, as before): a value an inner loop does not use goes to
+the stack before one it does.
+
+The selector also no longer extends the result of an `and`, `or` or `xor` of operands of
+fewer than four bytes (both are normalised), nor a
+normalised unsigned narrow value cast to 32 or 64 bits (`mov w`, or
+nothing to the same register).
+
+**The kernels** (`bench/kernels/`, as `bench/goose/`): `crc32.mt`,
+`chacha20.mt`, `sha256.mt` run std's `std.math.crc32.update`,
+`std.tls.chacha20_xor` (verified against RFC 8439 §2.3.2 and §2.4.2 on the
+host) and `std.crypto.sha256.digest_of` over a 64 MB buffer filled from
+xorshift32, `REPS` passes, timing the passes alone with
+`os.clock.monotonic_ns`; `c/NAME.c` is the same algorithm in portable C
+(clock_gettime), built with `clang -std=c11 -O2`. `sh bench/kernels/run.sh
+MOTE ROOT` (./test/run.sh's `kernels`) runs each at 1 MB, one pass, against
+`expected/NAME.small` (made by the C side, the CRC and the digest checked
+against zlib's and hashlib's); `… compare` builds both at full size, keeps
+the best of `RUNS` (7) runs after a warm-up, Mote's and C's alternating,
+checks the outputs equal and
+prints Mote / C with the 1.20 gate; `UPDATE=1` writes the table into
+`bench/kernels/results.md`, which says what misses and why: at the last
+run crc32 1.00, sha256 1.21 (on the gate, 1.16 to 1.27 over runs on a
+loaded machine), chacha20 2.99.

@@ -85,12 +85,16 @@ for h in macos-aarch64 linux-aarch64 linux-x86_64; do
 		echo "threads: $h skipped: not this machine, and no container for it"
 		continue
 	fi
+	# QEMU user mode has no io_uring: in the container async.mt's executor
+	# waits in epoll (docs/os.md §3.4)
+	wake=
+	[ "$h" = linux-x86_64 ] && [ "$h" != "$native" ] && wake="--wake epoll"
 	for c in $cases; do
 		src=$c.mt
 		[ -d "$here/$c" ] && src=$c   # a project (proj: [threads] of its mote.toml)
-		golden "$c.$h.expected" "$here" "$mote" run --host "$h" --until 60s "$src"
+		golden "$c.$h.expected" "$here" "$mote" run --host "$h" $wake --until 60s "$src"
 		checking=1
-		golden "$c.$h.expected" "$here" "$mote" run --host "$h" --check-roots --until 60s "$src"
+		golden "$c.$h.expected" "$here" "$mote" run --host "$h" $wake --check-roots --until 60s "$src"
 		checking=0
 	done
 	golden "guard.$h.expected" "$here" "$mote" run --host "$h" --until 60s guard.mt

@@ -85,21 +85,21 @@ for h in macos-aarch64 linux-aarch64 linux-x86_64; do
 			>"$tmp/out" 2>&1
 		rc=$?
 	else
-		rm -rf "$tmp/img"
-		mkdir "$tmp/img"
-		(cd "$here" && "$mote" build --host "$h" grow_linux.mt -o "$tmp/img/grow_linux") \
+		rm -rf "$tmp/img-$h"   # a directory of its own per host: a container's view of a reused one may lag
+		mkdir "$tmp/img-$h"
+		(cd "$here" && "$mote" build --host "$h" grow_linux.mt -o "$tmp/img-$h/grow_linux") \
 			</dev/null >"$tmp/out" 2>&1
 		rc=$?
 		if [ "$rc" -eq 0 ]; then
 			# a shell opens /proc/self/status as fd 3, then becomes the program
 			printf '#!/bin/sh\nexec 3</proc/self/status\nexec "${0%%/*}/grow_linux"\n' \
-				>"$tmp/img/grow.sh"
-			chmod 755 "$tmp/img/grow.sh"
+				>"$tmp/img-$h/grow.sh"
+			chmod 755 "$tmp/img-$h/grow.sh"
 			if [ "$h" = "$native" ]; then
-				bounded 120 "$tmp/img/grow.sh" </dev/null >"$tmp/out" 2>&1
+				bounded 120 "$tmp/img-$h/grow.sh" </dev/null >"$tmp/out" 2>&1
 			else
 				cmd=$(printf '%s\n' "$ccmd" |
-					sed "s|{dir}|$tmp/img|g; s|{name}|grow.sh|g; s|{image}|$tmp/img/grow.sh|g")
+					sed "s|{dir}|$tmp/img-$h|g; s|{name}|grow.sh|g; s|{image}|$tmp/img-$h/grow.sh|g")
 				bounded 120 sh -c "$cmd" </dev/null >"$tmp/out" 2>&1
 			fi
 			rc=$?

@@ -1,7 +1,8 @@
 /* The x86-64 backend's thread runtime (docs/threads.md §7, docs/x64.md
  * §7), a64_rt.c's on Linux x86-64: each thread program's descriptor,
  * __mote_thread_spawn (its mapping [altstack][guard][stack][block], the
- * block from the template, its data stacks, clone3 with CLONE_SETTLS so
+ * block from the template, its data stacks, clone3 (clone where the kernel
+ * or QEMU's user mode has no clone3) with CLONE_SETTLS so
  * that fs_base is the block), __mote_thread_entry, __mote_thread_exit,
  * __mote_thread_trapped and __mote_thread_reap, main's thread's block
  * (arch_prctl(ARCH_SET_FS)) and each program's stack in its descriptor.
@@ -90,6 +91,7 @@ void x64_thread_descs(struct x64_ctx *C)
 		t->init = init;
 	}
 	C->img->nthreads = C->nthreads;
+	C->img->thread_header = X64_THREAD_HEADER;
 }
 
 /* rax = mmap(NULL, rsi, rw, private anonymous [noreserve], -1, 0); a
@@ -247,6 +249,18 @@ static void emit_spawn(struct x64_ctx *C)
 	x64_em_lea(C, X64_RDI, AT(X64_RSP, 16));
 	x64_em_mov_ri(C, X64_SZ32, X64_RSI, 88);
 	x64_em_syscall(C, X64_SYS_CLONE3);
+	/* a kernel (or QEMU's user mode) without clone3: clone(flags, stack,
+	 * parent_tid, child_tid, tls), x86-64's order */
+	uint32_t have3 = x64_new_label(C);
+	x64_em_alu_ri(C, X64_ALU_CMP, X64_SZ64, X64_RAX, -38);   /* -ENOSYS */
+	x64_em_jcc(C, X64_CC_NE, have3);
+	x64_em_mov_ri(C, X64_SZ64, X64_RDI, LINUX_CLONE_THREAD_FLAGS);
+	x64_em_mov_rr(C, X64_SZ64, X64_RSI, X64_R15);
+	x64_em_lea(C, X64_RDX, AT(X64_R12, SLOT_TID));
+	x64_em_mov_rr(C, X64_SZ64, X64_R10, X64_RDX);
+	x64_em_mov_rr(C, X64_SZ64, X64_R8, X64_R15);
+	x64_em_syscall(C, X64_SYS_CLONE);
+	x64_place_label(C, have3);
 	x64_em_test_rr(C, X64_SZ64, X64_RAX, X64_RAX);
 	x64_em_jcc(C, X64_CC_NE, made);
 	/* the new thread on its stack (rsp = B): the outermost frame, its entry */

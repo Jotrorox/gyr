@@ -44,6 +44,10 @@ for h in macos-aarch64 linux-aarch64 linux-x86_64; do
 		echo "stacks: $h skipped: not this machine, and no container for it"
 		continue
 	fi
+	# QEMU user mode has no io_uring: in the container the executor's
+	# programs wait in epoll (docs/os.md §3.4)
+	wake=
+	[ "$h" = linux-x86_64 ] && [ "$h" != "$native" ] && wake="--wake epoll"
 	ran=0
 	refused=0
 	bad=0
@@ -60,7 +64,7 @@ for h in macos-aarch64 linux-aarch64 linux-x86_64; do
 		for mode in plain check-roots; do
 			flag=
 			[ "$mode" = check-roots ] && flag=--check-roots
-			(cd "$dir" && "$mote" run --host "$h" $flag --until 20s "$base") \
+			(cd "$dir" && "$mote" run --host "$h" $flag $wake --until 20s "$base") \
 				</dev/null >"$tmp/out" 2>&1
 			rc=$?
 			if [ "$rc" -eq 1 ] && grep -q ': error: ' "$tmp/out"; then

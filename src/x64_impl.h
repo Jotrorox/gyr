@@ -44,6 +44,7 @@
 #define X64_SYS_ARCH_PRCTL    158u
 #define X64_SYS_FUTEX         202u
 #define X64_SYS_EXIT_GROUP    231u
+#define X64_SYS_CLONE         56u
 #define X64_SYS_CLONE3        435u
 #define X64_ARCH_SET_FS       0x1002u
 

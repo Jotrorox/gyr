@@ -98,7 +98,11 @@ for h in macos-aarch64 linux-aarch64 linux-x86_64; do
 	for c in $cases; do
 		golden "$c.$h.expected" "$here" "$mote" run --host "$h" $wake --until 20s "$c.mt"
 	done
-	MOTE_OS_ARG="set by run.sh" golden "args.$h.expected" "$here" "$mote" run --host "$h" $wake args.mt \
+	# (a container does not pass the variable on: the x86-64 leg's golden in
+	# one is args.linux-x86_64.container.expected)
+	an=args.$h.expected
+	[ -n "$wake" ] && an=args.$h.container.expected
+	MOTE_OS_ARG="set by run.sh" golden "$an" "$here" "$mote" run --host "$h" $wake args.mt \
 		-- one "two words"
 	golden "http.$h.expected" "$here/http" "$mote" run --host "$h" $wake --until 20s http.mt
 	# the measurement, for the log

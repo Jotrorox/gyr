@@ -1,0 +1,56 @@
+function                                    bytes    frame
+_start                                        319        0
+main                                         5408     1088
+thread.claim                                  687      176
+thread.started                                372      144
+thread.put_begin                              381      128
+thread.put_end                                237      128
+thread.join                                   675      192
+fmt.sink.add_str<Stdout>[ram,flash]           320      144
+fmt.sink.flush<Stdout>                        983      224
+thread.lock                                    87       96
+thread.park                                    62       80
+thread.unpark                                  68       80
+fmt.sink.add_str<Stdout>                      320      144
+fmt.put                                       259      112
+thread1.worker                               1444      176
+thread1.thread.lock                            87       96
+thread1.thread.park                            62       80
+thread1.thread.unpark                          68       80
+__mote_trap                                    74       40
+__mote_root_check                             359       16
+__mote_sigsegv                                279       48
+__mote_root_where                             443        0
+__mote_sigreturn                                9        0
+__mote_thread_spawn                           727      168
+__mote_thread_entry                            77       48
+__mote_thread_exit                             85       24
+__mote_thread_trapped                          44        8
+__mote_thread_reap                             78       24
+
+static                                      bytes  section
+thread.SLOTS                                 4616      bss
+thread.q.Job                                   28      bss
+thread.q.Job.buf                             1024      bss
+thread.q.Done                                  28      bss
+thread.q.Done.buf                            4096      bss
+str.0                                          26   rodata
+str.1                                           1   rodata
+str.2                                          37   rodata
+str.3                                          15   rodata
+str.4                                           1   rodata
+str.5                                          35   rodata
+str.6                                           4   rodata
+str.7                                           5   rodata
+
+text 14014, rodata 14941, data 0, bss 77936, imports 0; image 32768 bytes
+main stack: 2784 bytes (the frames and C calls' bound 2528 and 256 more), a guard of 65536 bytes below
+thread worker: stack 4096 bytes (the frames' bound 352 and 1344 more, a page multiple), a guard of 65536 bytes below; 4096 bytes of block (72 of header, 4 of statics, 1 initialised)
+
+linux-x86_64 image: ELF64, static, 32768 bytes
+ELF64 EXEC, x86-64, entry 0x4000f0, 3 program headers, 0 section headers
+  type         offset     vaddr              filesz     memsz      flags align
+  LOAD         0x00000000 0x0000000000400000 0x0000720d 0x0000720d R E   0x1000
+  LOAD         0x00008000 0x0000000000408000 0x00000000 0x00013070 RW    0x1000
+  GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
+--- exit 0

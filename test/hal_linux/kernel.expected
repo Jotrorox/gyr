@@ -1,0 +1,68 @@
+gpio-sim: a chip of 8 lines
+gpio (io_uring):
+  chip: 8 lines
+  line 0: low
+  sysfs: sim_gpio0/value 0
+  line 0: high
+  sysfs: sim_gpio0/value 1
+  line 0: low
+  sysfs: sim_gpio0/value 0
+  line 1: input, high false
+  sysfs: sim_gpio1/value 0
+  line 1: waiting for a rising edge
+  sysfs: pull-up into sim_gpio1/pull
+  line 1: rising edge true, high true
+  line 1: waiting for a falling edge
+  sysfs: pull-down into sim_gpio1/pull
+  line 1: falling edge true, high false
+  done
+  gpio: exit 0
+gpio (epoll):
+  chip: 8 lines
+  line 0: low
+  sysfs: sim_gpio0/value 0
+  line 0: high
+  sysfs: sim_gpio0/value 1
+  line 0: low
+  sysfs: sim_gpio0/value 0
+  line 1: input, high false
+  sysfs: sim_gpio1/value 0
+  line 1: waiting for a rising edge
+  sysfs: pull-up into sim_gpio1/pull
+  line 1: rising edge true, high true
+  line 1: waiting for a falling edge
+  sysfs: pull-down into sim_gpio1/pull
+  line 1: falling edge true, high false
+  done
+  gpio_epoll: exit 0
+i2c-stub: a device at 0x44
+sht40, 23.5 C and 45 %RH in the registers:
+  stub: exit 0
+  adapter: SMBus only (I2C_SMBUS)
+  23.500 C 45.000 %RH
+  sht40: exit 0
+sht40, the temperature's CRC wrong:
+  stub: exit 0
+  adapter: SMBus only (I2C_SMBUS)
+  CRC error
+  sht40: exit 0
+sht40, -10.25 C and 80 %RH:
+  stub: exit 0
+  adapter: SMBus only (I2C_SMBUS)
+  -10.250 C 80.000 %RH
+  sht40: exit 0
+sht40_async, 23.5 C and 45 %RH:
+  stub: exit 0
+  23.500 C 45.000 %RH
+  ioctls on threads of their own: 0
+  byte true 100, word true 100 0, block true 100 52 86
+  word written true, read true 171 205
+  0x50 answers: false
+  the executor ticked meanwhile: true
+  ioctls on threads of their own: 6
+  sht40_async: exit 0
+i2c-stub: a device at 0x45, nothing at 0x44
+  adapter: SMBus only (I2C_SMBUS)
+  no sensor (NACK)
+  sht40: exit 0
+--- exit 0

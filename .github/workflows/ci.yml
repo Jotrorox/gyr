@@ -143,9 +143,21 @@ jobs:
       - run: ./build.sh
       - run: MOTE_TAP_REQUIRED=1 sh test/net/host/run.sh ./mote . tap
 
+  # hal.linux against the kernel's simulated devices (docs/hal_linux.md §6):
+  # gpio-sim and i2c-stub loaded on an arm64 runner (linux-modules-extra
+  # has them), the GPIO test through sysfs and the SHT40 driver on
+  # i2c-stub as root, the layout and the pty test natively; a skip fails.
+  hal-linux:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+      - run: ./build.sh
+      - run: MOTE_HAL_REQUIRED=1 MOTE_HAL_VM="sudo -n" sh test/hal_linux/run.sh ./mote .
+
   ci-finished:
     if: always()
-    needs: [build, build-debug, test, fuzz, fuzz-bytes, coverage, size, fmt, check-speed, lsp-speed, debuggers, net-tap]
+    needs: [build, build-debug, test, fuzz, fuzz-bytes, coverage, size, fmt, check-speed, lsp-speed, debuggers, net-tap, hal-linux]
     runs-on: ubuntu-latest
     steps:
       - run: |

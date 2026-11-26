@@ -361,6 +361,12 @@ if [ $# -eq 0 ]; then
 	# restarts, thread.blocking, a thread's own executor and data stacks,
 	# the guard and a plain thread's trap, Goose's threaded Mandelbrot.
 	run threads sh "$root/test/threads/run.sh" "$OUT/mote" "$root"
+	# hal.linux, the hosted HAL (docs/hal_linux.md §6): its ioctl numbers
+	# and layouts against the kernel's headers, a tty over a pty pair; and,
+	# on a Linux machine that loads modules (the podman machine's VM),
+	# gpio-sim's lines through sysfs and the SHT40 driver on i2c-stub;
+	# skipped with a line where there is none.
+	run hal_linux sh "$root/test/hal_linux/run.sh" "$OUT/mote" "$root"
 	# std.simd and #[dispatch] (docs/simd.md §11): test/simd/lanes.mt and the
 	# line counter's kernel natively on an AArch64 host, the x86-64 line
 	# counter's size and three bodies, and with MOTE_CONTAINER_AMD64 the

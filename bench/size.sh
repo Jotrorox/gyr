@@ -574,6 +574,28 @@ hostrow host_linux_aarch64 linux-aarch64 host_elf
 hostrow host_linux_x86_64 linux-x86_64 host_elf
 hostrow host_macos_aarch64 macos-aarch64 host_macho
 
+# The bridge (Phase 4 task 80, docs/hal_linux.md §7): the SHT40 driver,
+# unchanged, over hal.linux.i2c, as a static ELF for Linux on AArch64
+# (test/hal_linux/sht40.mt): mote size's image, which run.sh runs against
+# i2c-stub in a VM; the reading of a real sensor on a Raspberry Pi 5 waits
+# for a board (the deferral is the row's text).
+bridge=$("$MOTE" size --std "$root/std" --host linux-aarch64 "$root/test/hal_linux/sht40.mt" 2>"$tmp/err" |
+	awk '$2 == "image:" { print $(NF - 1) }')
+if [ -z "$bridge" ]; then
+	echo "size.sh: mote could not build test/hal_linux/sht40.mt for linux-aarch64:" >&2
+	cat "$tmp/err" >&2
+	exit 2
+fi
+was=$(oldmd host_bridge 4)
+if [ -n "$was" ] && [ "$bridge" -gt "$was" ] && [ "$update" != 1 ]; then
+	echo "size.sh: the bridge grew from $was to $bridge bytes; update $md (UPDATE=1 bench/size.sh) in the same commit"
+	fail=1
+elif [ -z "$was" ] && [ "$update" != 1 ]; then
+	echo "size.sh: the bridge has no row in $md; UPDATE=1 bench/size.sh adds it"
+	fail=1
+fi
+printf 'host_bridge %s\n' "$bridge" >>"$tmp/hostrows"
+
 if [ "$update" = 1 ]; then
 	{
 		echo "# Flash bytes of the five bench programs (bench/size.sh): Mote's image"
@@ -739,6 +761,19 @@ if [ "$update" = 1 ]; then
 		echo "| \`host_linux_aarch64\` | hello as a static ELF for Linux on AArch64 | $(hr host_linux_aarch64 2) | $(hr host_linux_aarch64 3) | $(hr host_linux_aarch64 4) | \`mote size --host linux-aarch64 bench/host/hello.mt\` |"
 		echo "| \`host_linux_x86_64\` | hello as a static ELF for Linux on x86-64 | $(hr host_linux_x86_64 2) | $(hr host_linux_x86_64 3) | $(hr host_linux_x86_64 4) | \`mote size --host linux-x86_64 bench/host/hello.mt\` |"
 		echo "| \`host_macos_aarch64\` | hello as a Mach-O for macOS on Apple silicon, signed ad hoc | $(hr host_macos_aarch64 2) | $(hr host_macos_aarch64 3) | $(hr host_macos_aarch64 4) | \`mote size --host macos-aarch64 bench/host/hello.mt\` |"
+		echo
+		echo "The bridge (Phase 4 task 80, docs/hal_linux.md §7): the SHT40 driver,"
+		echo "unchanged, over the hosted HAL's I2C (\`hal.linux.i2c\`), as a static ELF for"
+		echo "Linux on AArch64. \`test/hal_linux/run.sh\` runs it against i2c-stub, the"
+		echo "kernel's simulated SMBus device, in the podman machine's VM (or on an arm64"
+		echo "runner that loads modules). Deferred until a board arrives: the line that"
+		echo "reads a real SHT40 on a Raspberry Pi 5's I2C (\`/dev/i2c-1\`, through"
+		echo "I2C_RDWR, which i2c-stub cannot take), after which \`raspberrypi5\` joins"
+		echo "\`tested_on\` in \`std/drivers/sht40/mote.toml\`."
+		echo
+		echo "| | program | image | tested on | deferred | measured by |"
+		echo "|---|---|---:|---|---|---|"
+		echo "| \`host_bridge\` | the SHT40 driver over \`hal.linux.i2c\` (\`test/hal_linux/sht40.mt\`) | $(hr host_bridge 2) | i2c-stub (Linux 7.2, aarch64, VM) | a real SHT40 on a Raspberry Pi 5; \`raspberrypi5\` in \`tested_on\` | \`mote size --host linux-aarch64 test/hal_linux/sht40.mt\` |"
 	} >"$md"
 	echo "size.sh: wrote $md"
 fi

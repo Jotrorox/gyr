@@ -1,241 +1,340 @@
-// hal.linux.gpio: Linux GPIO character device v2 (/dev/gpiochipN)
-// (docs/hosted_hal.md, Task 80). Uses GPIO_V2_GET_LINE_IOCTL,
-// GPIO_V2_LINE_GET_VALUES_IOCTL, and GPIO_V2_LINE_SET_VALUES_IOCTL.
-// Edge waits submit IORING_OP_READ on the line event fd when io_uring is
-// available, and fall back to blocking read on the line fd otherwise.
+// hal.linux.gpio: a line of a GPIO chip, /dev/gpiochipN, through the
+// character device's v2 ioctls (linux/gpio.h; docs/hal_linux.md §3): an
+// Output or an Input, with hal.gpio's names (set_high, set_low, set,
+// toggle, is_high, is_low, edge, release, close), so code written
+// against hal.traits' OutputPin and InputPin runs on both.
+//
+//     var led = gpio.output("/dev/gpiochip0", 17, false)?
+//     led.set_high()
+//     var btn = gpio.input("/dev/gpiochip0", 27, gpio.Pull.Up)?
+//     let e = await btn.edge(gpio.Edge.Falling)?
+//
+// A line is requested with GPIO_V2_GET_LINE_IOCTL, which gives a
+// descriptor of its own; its value is set and read with
+// GPIO_V2_LINE_SET_VALUES_IOCTL and GPIO_V2_LINE_GET_VALUES_IOCTL, on the
+// spot (they do not wait). An input is requested with both edges detected,
+// and edge() reads the line's next struct gpio_v2_line_event: one io_uring
+// read where the wake source is io_uring and an executor runs, else a wait
+// for the descriptor (os.wake.ready) and a read.
 
-use hal.host.{Errno, Fd, HostOs, fd_from_raw, fd_raw as raw_of}
-use os.iouring
+use exec.event
+use hal.host
+use hal.host.{Errno, Fd, fd_from_raw}
+use hal.linux
 use os.sys
+use os.wake
+use os.wake.Interest
 
-// Linux include/uapi/linux/gpio.h v2 ioctl numbers.
-pub const GPIO_V2_GET_LINE_IOCTL: usize = 0xC250_B407
-pub const GPIO_V2_LINE_GET_VALUES_IOCTL: usize = 0xC010_B40E
-pub const GPIO_V2_LINE_SET_VALUES_IOCTL: usize = 0xC010_B40F
+// The requests (linux/gpio.h: _IOWR(0xB4, nr, struct)).
+pub const GET_LINE: u64 = 0xC250_B407
+pub const SET_CONFIG: u64 = 0xC110_B40D
+pub const GET_VALUES: u64 = 0xC010_B40E
+pub const SET_VALUES: u64 = 0xC010_B40F
+pub const GET_CHIPINFO: u64 = 0x8044_B401
 
-// gpio_v2_line_flag bit definitions.
-pub const GPIO_V2_LINE_FLAG_INPUT: u64 = 1 << 2
-pub const GPIO_V2_LINE_FLAG_OUTPUT: u64 = 1 << 3
-pub const GPIO_V2_LINE_FLAG_EDGE_RISING: u64 = 1 << 4
-pub const GPIO_V2_LINE_FLAG_EDGE_FALLING: u64 = 1 << 5
-pub const GPIO_V2_LINE_FLAG_BIAS_PULL_UP: u64 = 1 << 8
-pub const GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN: u64 = 1 << 9
-pub const GPIO_V2_LINE_FLAG_BIAS_DISABLED: u64 = 1 << 10
+// enum gpio_v2_line_flag.
+pub const FLAG_ACTIVE_LOW: u64 = 0x2
+pub const FLAG_INPUT: u64 = 0x4
+pub const FLAG_OUTPUT: u64 = 0x8
+pub const FLAG_EDGE_RISING: u64 = 0x10
+pub const FLAG_EDGE_FALLING: u64 = 0x20
+pub const FLAG_OPEN_DRAIN: u64 = 0x40
+pub const FLAG_BIAS_PULL_UP: u64 = 0x100
+pub const FLAG_BIAS_PULL_DOWN: u64 = 0x200
+pub const FLAG_BIAS_DISABLED: u64 = 0x400
 
-// ABI struct sizes: gpio_v2_line_request (592 B), gpio_v2_line_values (16 B),
-// gpio_v2_line_event (48 B).
-const LINE_REQ_SIZE: usize = 592
-const LINE_VALS_SIZE: usize = 16
-const LINE_EVENT_SIZE: usize = 48
+// enum gpio_v2_line_attr_id's OUTPUT_VALUES; enum gpio_v2_line_event_id.
+pub const ATTR_OUTPUT_VALUES: u32 = 2
+pub const EVENT_RISING: u32 = 1
+pub const EVENT_FALLING: u32 = 2
 
-pub enum GpioBias {
-    Disabled,
-    PullUp,
-    PullDown,
+// The kernel's structs, laid out as C lays them (c: the lp64 ABI's
+// alignment), sizes and offsets checked against the headers by
+// test/hal_linux/layout.mt.
+pub struct LineAttribute c {
+    pub id: u32,
+    pub padding: u32,
+    // the union's flags, values or debounce_period_us (u32): one u64
+    pub value: u64,
 }
 
-pub enum GpioDir {
-    Input,
-    Output,
+pub struct ConfigAttribute c {
+    pub attr: LineAttribute,
+    pub mask: u64,
 }
 
-pub enum EdgeKind {
-    None,
-    Rising,
-    Falling,
-    Both,
+pub struct LineConfig c {
+    pub flags: u64,
+    pub num_attrs: u32,
+    pub padding: [u32; 5],
+    pub attrs: [ConfigAttribute; 10],
 }
 
-pub struct EdgeEvent {
+pub struct LineRequest c {
+    pub offsets: [u32; 64],
+    pub consumer: [u8; 32],
+    pub config: LineConfig,
+    pub num_lines: u32,
+    pub event_buffer_size: u32,
+    pub padding: [u32; 5],
+    pub fd: i32,
+}
+
+pub struct LineValues c {
+    pub bits: u64,
+    pub mask: u64,
+}
+
+pub struct LineEvent c {
     pub timestamp_ns: u64,
-    pub rising: bool,
+    pub id: u32,
     pub offset: u32,
+    pub seqno: u32,
+    pub line_seqno: u32,
+    pub padding: [u32; 6],
+}
+
+pub struct ChipInfo c {
+    pub name: [u8; 32],
+    pub label: [u8; 32],
+    pub lines: u32,
+}
+
+// An input's bias, hal.gpio's names: none (the line as the board leaves
+// it), pull-up, pull-down.
+pub enum Pull { Floating, Up, Down }
+
+// What edge() waits for: a change either way, or one way.
+pub enum Edge { Change, Rising, Falling }
+
+// One edge: which way, the kernel's timestamp (CLOCK_MONOTONIC, ns), and
+// its sequence number on the line (a gap: events the buffer dropped).
+pub struct EdgeEvent {
+    pub rising: bool,
+    pub timestamp_ns: u64,
     pub seqno: u32,
 }
 
-pub affine struct GpioLine {
-    fd: Fd,
-    offset: u32,
-    dir: GpioDir,
-}
+// A requested line, driven or read: its descriptor (the request's).
+pub affine struct Output { fd: Fd, pub line: u32 }
 
-fn put_u32le(b: &mut [u8], off: usize, v: u32) {
-    b[off] = (v & 0xFF) as u8
-    b[off + 1] = ((v >> 8) & 0xFF) as u8
-    b[off + 2] = ((v >> 16) & 0xFF) as u8
-    b[off + 3] = ((v >> 24) & 0xFF) as u8
-}
+pub affine struct Input { fd: Fd, pub line: u32 }
 
-fn put_u64le(b: &mut [u8], off: usize, v: u64) {
+// The request of one line with flags (and its first value, for an output),
+// made on the chip at chip ("/dev/gpiochip0"): the line's descriptor.
+fn request(chip: &[u8], line: u32, flags: u64, high: bool) -> Result<Fd, Errno> {
+    let c = linux.open(chip)?
+    var r = LineRequest {
+        offsets: [0; 64],
+        consumer: [0; 32],
+        config: LineConfig {
+            flags: flags,
+            num_attrs: 0,
+            padding: [0; 5],
+            attrs: [ConfigAttribute { attr: LineAttribute { id: 0, padding: 0, value: 0 }, mask: 0 }; 10],
+        },
+        num_lines: 1,
+        event_buffer_size: 0,
+        padding: [0; 5],
+        fd: 0,
+    }
+    r.offsets[0] = line
+    let name = "mote"
     var i: usize = 0
-    while i < 8 {
-        b[off + i] = ((v >> (i * 8)) & 0xFF) as u8
+    while i < name.len() {
+        r.consumer[i] = name[i]
         i += 1
     }
+    if flags & FLAG_OUTPUT != 0 {
+        r.config.num_attrs = 1
+        r.config.attrs[0].attr.id = ATTR_OUTPUT_VALUES
+        r.config.attrs[0].attr.value = if high { 1 } else { 0 }
+        r.config.attrs[0].mask = 1
+    }
+    let res = linux.ioctl(&c, GET_LINE, host.addr_of(&r))
+    let _ = sys.close(c)
+    res?
+    Ok(fd_from_raw(r.fd))
 }
 
-fn get_u32le(b: &[u8], off: usize) -> u32 {
-    (b[off] as u32) | ((b[off + 1] as u32) << 8) | ((b[off + 2] as u32) << 16) | ((b[off + 3] as u32) << 24)
+// The line as an output driven high or low.
+pub fn output(chip: &[u8], line: u32, high: bool) -> Result<Output, Errno> {
+    let fd = request(chip, line, FLAG_OUTPUT, high)?
+    Ok(Output { fd: fd, line: line })
 }
 
-fn get_u64le(b: &[u8], off: usize) -> u64 {
-    var v: u64 = 0
+// The same as an open-drain output (driven low, or let go).
+pub fn output_open_drain(chip: &[u8], line: u32, high: bool) -> Result<Output, Errno> {
+    let fd = request(chip, line, FLAG_OUTPUT | FLAG_OPEN_DRAIN, high)?
+    Ok(Output { fd: fd, line: line })
+}
+
+// The line as an input with its bias, both edges detected (edge()).
+pub fn input(chip: &[u8], line: u32, pull: Pull) -> Result<Input, Errno> {
+    let bias = match pull {
+        Pull.Floating => 0,
+        Pull.Up => FLAG_BIAS_PULL_UP,
+        Pull.Down => FLAG_BIAS_PULL_DOWN,
+    }
+    let fd = request(chip, line, FLAG_INPUT | FLAG_EDGE_RISING | FLAG_EDGE_FALLING | bias, false)?
+    Ok(Input { fd: fd, line: line })
+}
+
+// The number of lines of the chip at chip, and its name into name (the
+// bytes copied: "gpiochip0").
+pub fn lines(chip: &[u8], name: &mut [u8]) -> Result<u32, Errno> {
+    let c = linux.open(chip)?
+    var info = ChipInfo { name: [0; 32], label: [0; 32], lines: 0 }
+    let res = linux.ioctl(&c, GET_CHIPINFO, host.addr_of(&info))
+    let _ = sys.close(c)
+    res?
     var i: usize = 0
-    while i < 8 {
-        v = v | ((b[off + i] as u64) << (i * 8))
+    while i < name.len() && i < 32 && info.name[i] != 0 {
+        name[i] = info.name[i]
         i += 1
     }
-    v
+    Ok(info.lines)
 }
 
-fn bias_flags(bias: GpioBias) -> u64 {
-    match bias {
-        GpioBias.Disabled => GPIO_V2_LINE_FLAG_BIAS_DISABLED,
-        GpioBias.PullUp => GPIO_V2_LINE_FLAG_BIAS_PULL_UP,
-        GpioBias.PullDown => GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN,
-    }
+fn get(fd: &Fd) -> Result<bool, Errno> {
+    var v = LineValues { bits: 0, mask: 1 }
+    linux.ioctl(fd, GET_VALUES, host.addr_of(&v))?
+    Ok(v.bits & 1 != 0)
 }
 
-fn edge_flags(edge: EdgeKind) -> u64 {
-    match edge {
-        EdgeKind.None => 0,
-        EdgeKind.Rising => GPIO_V2_LINE_FLAG_EDGE_RISING,
-        EdgeKind.Falling => GPIO_V2_LINE_FLAG_EDGE_FALLING,
-        EdgeKind.Both => GPIO_V2_LINE_FLAG_EDGE_RISING | GPIO_V2_LINE_FLAG_EDGE_FALLING,
-    }
-}
+// ---- an output --------------------------------------------------------------------
 
-fn request_line(chip_path: Str, offset: u32, flags: u64, dir: GpioDir) -> Result<GpioLine, Errno> {
-    match HOST.os {
-        HostOs.Linux => {}
-        _ => return Err(sys.enotsup()),
-    }
-    let chip_fd = sys.os_open(chip_path, sys.O_RDWR | sys.o_cloexec(), 0)?
-    // struct gpio_v2_line_request layout:
-    //   offsets[64] (0..256), consumer[32] (256..288),
-    //   config.flags (288..296), num_lines (576..580), fd (588..592).
-    var req: [u8; 592] = [0; 592]
-    put_u32le(&mut req, 0, offset)
-    req[256] = 109 // 'm'
-    req[257] = 111 // 'o'
-    req[258] = 116 // 't'
-    req[259] = 101 // 'e'
-    put_u64le(&mut req, 288, flags)
-    put_u32le(&mut req, 576, 1)
-    let res = sys.os_ioctl_buf(&chip_fd, GPIO_V2_GET_LINE_IOCTL, &mut req)
-    let _ = sys.os_close_fd(chip_fd)
-    match res {
-        Ok(_) => {
-            let line_raw = get_u32le(&req, 588) as i32
-            if line_raw < 0 {
-                return Err(sys.ebadf())
-            }
-            Ok(GpioLine { fd: fd_from_raw(line_raw), offset: offset, dir: dir })
-        }
-        Err(e) => Err(e),
-    }
-}
-
-// Opens a single GPIO line on /dev/gpiochipN configured as an output.
-pub fn open_output(chip_path: Str, offset: u32, initial_high: bool) -> Result<GpioLine, Errno> {
-    var line = request_line(chip_path, offset, GPIO_V2_LINE_FLAG_OUTPUT, GpioDir.Output)?
-    match set(&mut line, initial_high) {
-        Ok(_) => Ok(line),
-        Err(e) => {
-            let _ = close(line)
-            Err(e)
-        }
-    }
-}
-
-// Opens a single GPIO line on /dev/gpiochipN configured as an input with bias
-// and optional edge detection.
-pub fn open_input(
-    chip_path: Str,
-    offset: u32,
-    bias: GpioBias,
-    edge: EdgeKind,
-) -> Result<GpioLine, Errno> {
-    let flags = GPIO_V2_LINE_FLAG_INPUT | bias_flags(bias) | edge_flags(edge)
-    request_line(chip_path, offset, flags, GpioDir.Input)
-}
-
-// Drives an output line high or low via GPIO_V2_LINE_SET_VALUES_IOCTL.
-pub fn set(g: &mut GpioLine, high: bool) -> Result<(), Errno> {
-    var vals: [u8; 16] = [0; 16]
-    put_u64le(&mut vals, 0, if high { 1 } else { 0 })
-    put_u64le(&mut vals, 8, 1)
-    let _ = sys.os_ioctl_buf(&g.fd, GPIO_V2_LINE_SET_VALUES_IOCTL, &mut vals)?
+// Drives the line: Err only when the request's descriptor is gone.
+pub fn write(o: &Output, high: bool) -> Result<(), Errno> {
+    var v = LineValues { bits: if high { 1 } else { 0 }, mask: 1 }
+    linux.ioctl(&o.fd, SET_VALUES, host.addr_of(&v))?
     Ok(())
 }
 
-pub fn set_high(g: &mut GpioLine) -> Result<(), Errno> {
-    set(g, true)
-}
+// The value it drives.
+pub fn level(o: &Output) -> Result<bool, Errno> { get(&o.fd) }
 
-pub fn set_low(g: &mut GpioLine) -> Result<(), Errno> {
-    set(g, false)
-}
+// hal.gpio's names (hal.traits.OutputPin): an error is dropped, as a
+// part's register store has none.
+pub fn set(o: &Output, high: bool) { let _ = write(o, high) }
 
-// Reads the current logic level of the line via GPIO_V2_LINE_GET_VALUES_IOCTL.
-pub fn is_high(g: &GpioLine) -> Result<bool, Errno> {
-    var vals: [u8; 16] = [0; 16]
-    put_u64le(&mut vals, 8, 1)
-    let _ = sys.os_ioctl_buf(&g.fd, GPIO_V2_LINE_GET_VALUES_IOCTL, &mut vals)?
-    Ok((get_u64le(&vals, 0) & 1) != 0)
-}
+pub fn set_high(o: &Output) { let _ = write(o, true) }
 
-pub fn is_low(g: &GpioLine) -> Result<bool, Errno> {
-    let h = is_high(g)?
-    Ok(!h)
-}
+pub fn set_low(o: &Output) { let _ = write(o, false) }
 
-fn decode_edge_event(buf: &[u8; 48]) -> EdgeEvent {
-    let ts = get_u64le(buf, 0)
-    let id = get_u32le(buf, 8)
-    let off = get_u32le(buf, 12)
-    let seq = get_u32le(buf, 16)
-    EdgeEvent {
-        timestamp_ns: ts,
-        rising: id == 1,
-        offset: off,
-        seqno: seq,
-    }
-}
-
-// Waits asynchronously for the next edge event on an input line.
-// Uses io_uring IORING_OP_READ when io_uring is available, falling back to
-// direct fd read when io_uring is unavailable or blocked.
-pub async fn wait_edge(g: &mut GpioLine) -> Result<EdgeEvent, Errno> {
-    var ev_buf: [u8; 48] = [0; 48]
-    match iouring.open(4) {
-        Ok(ring) => {
-            var r = ring
-            let addr = sys.os_addr_of_mut_bytes(&mut ev_buf) as u64
-            let _ = iouring.submit_read(&mut r, raw_of(&g.fd), addr, LINE_EVENT_SIZE as u32, 0, 1)
-            let _ = iouring.enter(&mut r, 1, true)
-            let _ = iouring.close(r)
-            return Ok(decode_edge_event(&ev_buf))
-        }
+pub fn toggle(o: &Output) {
+    match level(o) {
+        Ok(h) => { let _ = write(o, !h) }
         Err(_) => {}
     }
-    let n = sys.os_read_fd(&g.fd, &mut ev_buf)?
-    if n < LINE_EVENT_SIZE {
-        return Err(sys.eio())
+}
+
+// The closer: the line given back to the kernel.
+pub fn release(o: Output) {
+    let Output { fd: fd, line: line } = o
+    let _ = sys.close(fd)
+}
+
+// ---- an input ---------------------------------------------------------------------
+
+// The line's level.
+pub fn read(i: &Input) -> Result<bool, Errno> { get(&i.fd) }
+
+// hal.gpio's names (hal.traits.InputPin): false when the line cannot be
+// read.
+pub fn is_high(i: &Input) -> bool {
+    match get(&i.fd) {
+        Ok(h) => h,
+        Err(_) => false,
     }
-    Ok(decode_edge_event(&ev_buf))
 }
 
-pub fn offset(g: &GpioLine) -> u32 {
-    g.offset
+pub fn is_low(i: &Input) -> bool {
+    match get(&i.fd) {
+        Ok(h) => !h,
+        Err(_) => false,
+    }
 }
 
-pub fn fd_raw(g: &GpioLine) -> i32 {
-    raw_of(&g.fd)
+const F_GETFL: i32 = 3
+const F_SETFL: i32 = 4
+
+// The events the kernel queued before the wait, dropped (edges before the
+// wait do not count, as on a part): the descriptor read until EAGAIN with
+// O_NONBLOCK on, then as it was (io_uring honours O_NONBLOCK, and a read
+// it submits must wait).
+fn drain(fd: &Fd) {
+    let fl = match sys_fcntl(fd, F_GETFL, 0) {
+        Ok(f) => f as i64,
+        Err(_) => return,
+    }
+    let _ = sys_fcntl(fd, F_SETFL, fl | sys.O_NONBLOCK as i64)
+    var b: [u8; 48] = [0; 48]
+    loop {
+        match sys.read(fd, &mut b) {
+            Ok(n) => if n == 0 { break },
+            Err(e) => if e.code != sys.EINTR { break },
+        }
+    }
+    let _ = sys_fcntl(fd, F_SETFL, fl)
 }
 
-pub fn close(g: GpioLine) -> Result<(), Errno> {
-    let GpioLine { fd, offset, dir } = g
-    let _ = sys.os_close_fd(fd)?
-    Ok(())
+fn le32(b: &[u8; 48], at: usize) -> u32 {
+    b[at] as u32 | (b[at + 1] as u32) << 8 | (b[at + 2] as u32) << 16 | (b[at + 3] as u32) << 24
+}
+
+// The next struct gpio_v2_line_event of the line.
+async fn next_event(fd: &Fd, b: &mut [u8; 48]) -> Result<(), Errno> {
+    if host.wake_ring() {
+        if event.executor() {
+            let n = await wake.read(fd, b, wake.AT_POSITION)?
+            if n == 48 {
+                return Ok(())
+            }
+            return Err(Errno { code: 5 })
+        }
+    }
+    loop {
+        await wake.ready(fd, Interest.Read)?
+        match sys.read(fd, b) {
+            Ok(n) => {
+                if n == 48 {
+                    return Ok(())
+                }
+                return Err(Errno { code: 5 })
+            }
+            Err(e) => if e.code != sys.EINTR && e.code != sys.EAGAIN { return Err(e) },
+        }
+    }
+}
+
+// Waits for the line's next edge of kind e, from now on.
+pub async fn edge(i: &Input, e: Edge) -> Result<EdgeEvent, Errno> {
+    drain(&i.fd)
+    var b: [u8; 48] = [0; 48]
+    loop {
+        await next_event(&i.fd, &mut b)?
+        let rising = le32(&b, 8) == EVENT_RISING
+        let want = match e {
+            Edge.Change => true,
+            Edge.Rising => rising,
+            Edge.Falling => !rising,
+        }
+        if want {
+            var ts: u64 = 0
+            var k: usize = 8
+            while k > 0 {
+                k -= 1
+                ts = ts << 8 | b[k] as u64
+            }
+            return Ok(EdgeEvent { rising: rising, timestamp_ns: ts, seqno: le32(&b, 20) })
+        }
+    }
+}
+
+// The closer.
+pub fn close(i: Input) {
+    let Input { fd: fd, line: line } = i
+    wake.disarm(&fd)
+    let _ = sys.close(fd)
 }

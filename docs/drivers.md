@@ -171,7 +171,9 @@ only lengthens a phase.
 ## 3. The SHT40 driver
 
 `std/drivers/sht40/src/sht40.mt`, written against `hal.traits` only
-(`use hal.traits.{I2cBus, I2cError}`):
+(`use hal.traits.{I2cBus, I2cError}`), so on a Linux host it runs unchanged
+over `hal.linux.i2c` (docs/hal_linux.md §4; tested against i2c-stub, the
+Raspberry Pi's run deferred, §7):
 
 | item | what |
 |---|---|

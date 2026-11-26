@@ -1,0 +1,131 @@
+GPIO_GET_CHIPINFO_IOCTL 2151986177
+GPIO_V2_GET_LINE_IOCTL 3260068871
+GPIO_V2_LINE_SET_CONFIG_IOCTL 3239097357
+GPIO_V2_LINE_GET_VALUES_IOCTL 3222320142
+GPIO_V2_LINE_SET_VALUES_IOCTL 3222320143
+GPIO_MAX_NAME_SIZE 32
+GPIO_V2_LINES_MAX 64
+GPIO_V2_LINE_NUM_ATTRS_MAX 10
+GPIO_V2_LINE_FLAG_ACTIVE_LOW 2
+GPIO_V2_LINE_FLAG_INPUT 4
+GPIO_V2_LINE_FLAG_OUTPUT 8
+GPIO_V2_LINE_FLAG_EDGE_RISING 16
+GPIO_V2_LINE_FLAG_EDGE_FALLING 32
+GPIO_V2_LINE_FLAG_OPEN_DRAIN 64
+GPIO_V2_LINE_FLAG_BIAS_PULL_UP 256
+GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN 512
+GPIO_V2_LINE_FLAG_BIAS_DISABLED 1024
+GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES 2
+GPIO_V2_LINE_EVENT_RISING_EDGE 1
+GPIO_V2_LINE_EVENT_FALLING_EDGE 2
+sizeof gpiochip_info 68
+offsetof gpiochip_info.lines 64
+sizeof gpio_v2_line_attribute 16
+offsetof gpio_v2_line_attribute.values 8
+sizeof gpio_v2_line_config_attribute 24
+offsetof gpio_v2_line_config_attribute.mask 16
+sizeof gpio_v2_line_config 272
+offsetof gpio_v2_line_config.num_attrs 8
+offsetof gpio_v2_line_config.attrs 32
+sizeof gpio_v2_line_request 592
+offsetof gpio_v2_line_request.consumer 256
+offsetof gpio_v2_line_request.config 288
+offsetof gpio_v2_line_request.num_lines 560
+offsetof gpio_v2_line_request.event_buffer_size 564
+offsetof gpio_v2_line_request.fd 588
+sizeof gpio_v2_line_values 16
+offsetof gpio_v2_line_values.mask 8
+sizeof gpio_v2_line_event 48
+offsetof gpio_v2_line_event.id 8
+offsetof gpio_v2_line_event.offset 12
+offsetof gpio_v2_line_event.seqno 16
+offsetof gpio_v2_line_event.line_seqno 20
+I2C_SLAVE 1795
+I2C_FUNCS 1797
+I2C_RDWR 1799
+I2C_SMBUS 1824
+I2C_M_RD 1
+I2C_FUNC_I2C 1
+I2C_FUNC_SMBUS_QUICK 65536
+I2C_FUNC_SMBUS_READ_BYTE 131072
+I2C_FUNC_SMBUS_WRITE_BYTE 262144
+I2C_FUNC_SMBUS_READ_BYTE_DATA 524288
+I2C_FUNC_SMBUS_WRITE_BYTE_DATA 1048576
+I2C_FUNC_SMBUS_READ_WORD_DATA 2097152
+I2C_FUNC_SMBUS_WRITE_WORD_DATA 4194304
+I2C_FUNC_SMBUS_READ_I2C_BLOCK 67108864
+I2C_FUNC_SMBUS_WRITE_I2C_BLOCK 134217728
+I2C_SMBUS_READ 1
+I2C_SMBUS_WRITE 0
+I2C_SMBUS_QUICK 0
+I2C_SMBUS_BYTE 1
+I2C_SMBUS_BYTE_DATA 2
+I2C_SMBUS_WORD_DATA 3
+I2C_SMBUS_I2C_BLOCK_DATA 8
+I2C_SMBUS_BLOCK_MAX 32
+sizeof i2c_msg 16
+offsetof i2c_msg.flags 2
+offsetof i2c_msg.len 4
+offsetof i2c_msg.buf 8
+sizeof i2c_rdwr_ioctl_data 16
+offsetof i2c_rdwr_ioctl_data.nmsgs 8
+sizeof i2c_smbus_ioctl_data 16
+offsetof i2c_smbus_ioctl_data.command 1
+offsetof i2c_smbus_ioctl_data.size 4
+offsetof i2c_smbus_ioctl_data.data 8
+sizeof i2c_smbus_data 34
+SPI_IOC_MESSAGE(1) 1075866368
+SPI_IOC_MESSAGE(2) 1077963520
+SPI_IOC_WR_MODE 1073834753
+SPI_IOC_WR_BITS_PER_WORD 1073834755
+SPI_IOC_WR_MAX_SPEED_HZ 1074031364
+SPI_IOC_WR_MODE32 1074031365
+sizeof spi_ioc_transfer 32
+offsetof spi_ioc_transfer.rx_buf 8
+offsetof spi_ioc_transfer.len 16
+offsetof spi_ioc_transfer.speed_hz 20
+offsetof spi_ioc_transfer.delay_usecs 24
+offsetof spi_ioc_transfer.bits_per_word 26
+offsetof spi_ioc_transfer.cs_change 27
+TCGETS 21505
+TCSETS 21506
+TCFLSH 21515
+TIOCGPTN 2147767344
+TIOCSPTLCK 1074025521
+sizeof termios 36
+offsetof termios.c_oflag 4
+offsetof termios.c_cflag 8
+offsetof termios.c_lflag 12
+offsetof termios.c_line 16
+offsetof termios.c_cc 17
+VTIME 5
+VMIN 6
+IGNBRK 1
+BRKINT 2
+PARMRK 8
+ISTRIP 32
+INLCR 64
+IGNCR 128
+ICRNL 256
+IXON 1024
+OPOST 1
+ECHO 8
+ECHONL 64
+ICANON 2
+ISIG 1
+IEXTEN 32768
+CSIZE 48
+CS8 48
+CSTOPB 64
+PARENB 256
+CREAD 128
+CLOCAL 2048
+CBAUD 4111
+B9600 13
+B19200 14
+B38400 15
+B57600 4097
+B115200 4098
+B230400 4099
+B460800 4100
+B921600 4103

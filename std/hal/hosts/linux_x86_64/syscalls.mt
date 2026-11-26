@@ -205,3 +205,8 @@ pub struct Rusage c {
 #[intrinsic] pub fn sys_futex(uaddr: usize, op: i32, val: u32, timeout: usize, uaddr2: usize, val3: u32) -> Result<i32, Errno>
 // the CPUs pid (0: this thread) may run on, a bit each, into mask's size bytes
 #[intrinsic] pub fn sys_sched_getaffinity(pid: i32, size: usize, mask: &mut [u64; 16]) -> Result<i32, Errno>
+// hal.linux (docs/hal_linux.md §2): ioctl(fd, request, arg), arg the
+// address of the struct the request names (hal.host.addr_of: a number,
+// which the kernel reads or writes through), or an integer for a request
+// that takes one (I2C_SLAVE's address).
+#[intrinsic] pub fn sys_ioctl(fd: &Fd, req: u64, arg: usize) -> Result<i32, Errno>

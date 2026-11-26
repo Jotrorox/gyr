@@ -186,3 +186,29 @@ pub trait Hci {
     async fn send(&mut self, packet: &[u8])
     async fn recv(&mut self, buf: &mut [u8]) -> usize
 }
+
+// ---- pins and SPI (docs/hal_linux.md) ---------------------------------------
+
+// Why an SPI transfer failed: the controller refused it (on a Linux host,
+// the spidev's ioctl failed; a transfer longer than the controller takes).
+pub enum SpiError { Bus }
+
+// An SPI master on one chip select (doc.pdf, "Hardware buses via traits":
+// SpiBus). transfer clocks max(tx.len(), rx.len()) bytes out and in at once,
+// tx's bytes out (an empty tx: zeros) and rx filled with what came in (an
+// empty rx: nothing kept); a tx neither empty nor that long is refused.
+// hal.linux.spi's Dev is one (docs/hal_linux.md §5).
+pub trait SpiBus {
+    async fn transfer(&mut self, tx: &[u8], rx: &mut [u8]) -> Result<(), SpiError>
+}
+
+// A pin the program drives, and one it reads (hal.gpio's Output and Input
+// on a part, hal.linux.gpio's on a Linux host: docs/hal_linux.md §3).
+pub trait OutputPin {
+    fn set_high(&self)
+    fn set_low(&self)
+}
+
+pub trait InputPin {
+    fn is_high(&self) -> bool
+}

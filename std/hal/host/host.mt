@@ -166,6 +166,19 @@ pub struct Timespec c {
 // OS): a number too.
 #[intrinsic] pub fn addr_of<T>(r: &T) -> usize
 
+// len bytes the OS mapped at addr (os.mmap's maps, docs/os.md §9), as a
+// slice: a cast and a slice, no built-in. The slice is rooted at what
+// owner points to, interior (docs/roots.md §5): the handle that owns the
+// mapping, whose move (its unmap) ends the slice, and which it cannot
+// outlive. view_mut's is writable: a copy-on-write map's.
+#[intrinsic] pub fn view<T>(owner: &T, addr: usize, len: usize) -> &mapped [u8]
+#[intrinsic] pub fn view_mut<T>(owner: &mut T, addr: usize, len: usize) -> &mut mapped [u8]
+
+// The signals the program handles (an #[isr(SIG)] fn bound, docs/host.md
+// §16), bit n - 1 for signal n: _start stores them here only when the
+// program reads this static (os.wake does), as it does ARGS.
+pub static var HANDLED: u64 = 0
+
 // argc, argv and envp as the OS gave them: _start stores them here only
 // when the program reads this static (std.os.env does), so a program
 // that does not has no such code (docs/host.md §10.1).

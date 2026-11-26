@@ -6,7 +6,7 @@ use hal.host.{Errno, Fd, Import, MapFlags, Prot, Timespec, Variadic}
 
 pub const LIBSYSTEM: Str = "/usr/lib/libSystem.B.dylib"
 
-pub const IMPORTS: [Import; 59] = [
+pub const IMPORTS: [Import; 61] = [
     Import { name: "read", lib: LIBSYSTEM, symbol: "_read", args: 3 },
     Import { name: "write", lib: LIBSYSTEM, symbol: "_write", args: 3 },
     Import { name: "open", lib: LIBSYSTEM, symbol: "_open", args: 3 },
@@ -18,6 +18,7 @@ pub const IMPORTS: [Import; 59] = [
     Import { name: "opendir", lib: LIBSYSTEM, symbol: "_opendir", args: 1 },
     Import { name: "readdir", lib: LIBSYSTEM, symbol: "_readdir", args: 1 },
     Import { name: "closedir", lib: LIBSYSTEM, symbol: "_closedir", args: 1 },
+    Import { name: "fdopendir", lib: LIBSYSTEM, symbol: "_fdopendir", args: 1 },
     Import { name: "mmap", lib: LIBSYSTEM, symbol: "_mmap", args: 6 },
     Import { name: "munmap", lib: LIBSYSTEM, symbol: "_munmap", args: 2 },
     Import { name: "mprotect", lib: LIBSYSTEM, symbol: "_mprotect", args: 3 },
@@ -55,6 +56,7 @@ pub const IMPORTS: [Import; 59] = [
     Import { name: "arc4random_buf", lib: LIBSYSTEM, symbol: "_arc4random_buf", args: 2 },
     Import { name: "unlink", lib: LIBSYSTEM, symbol: "_unlink", args: 1 },
     Import { name: "mkdir", lib: LIBSYSTEM, symbol: "_mkdir", args: 2 },
+    Import { name: "rmdir", lib: LIBSYSTEM, symbol: "_rmdir", args: 1 },
     Import { name: "setitimer", lib: LIBSYSTEM, symbol: "_setitimer", args: 3 },
     Import { name: "gettimeofday", lib: LIBSYSTEM, symbol: "_gettimeofday", args: 2 },
     Import { name: "getsockname", lib: LIBSYSTEM, symbol: "_getsockname", args: 3 },
@@ -150,3 +152,20 @@ pub struct Rusage c {
 // of NULL-terminated arrays of string addresses. Gives 0 or an errno.
 #[intrinsic] pub fn sys_posix_spawn(pid: &mut i32, path: &u8, fa: &usize, attr: usize, argv: usize, envp: usize) -> i32
 #[intrinsic] pub fn sys_waitpid(pid: i32, status: &mut i32, options: i32) -> Result<u32, Errno>
+
+// std.os's directories, maps, datagrams and signals (docs/os.md §2).
+// st: a struct stat (144 bytes; st_mode at 4, st_size at 96).
+#[intrinsic] pub fn sys_fstat(fd: &Fd, st: &mut [u8; 144]) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_mkdir(path: &u8, mode: u32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_rmdir(path: &u8) -> Result<u32, Errno>
+// A DIR* of a directory's descriptor, which it then owns (0: none);
+// readdir's struct dirent, 0 at the end; closedir closes the descriptor.
+#[intrinsic] pub fn sys_fdopendir(fd: i32) -> usize
+#[intrinsic] pub fn sys_readdir(dir: usize) -> usize
+#[intrinsic] pub fn sys_closedir(dir: usize) -> Result<u32, Errno>
+// addr: a struct sockaddr's address, or 0; addrlen: its length, or (for
+// recvfrom) the address of a socklen_t to update.
+#[intrinsic] pub fn sys_sendto(fd: &Fd, buf: &[u8], flags: i32, addr: usize, addrlen: u32) -> Result<usize, Errno>
+#[intrinsic] pub fn sys_recvfrom(fd: &Fd, buf: &mut [u8], flags: i32, addr: usize, addrlen: usize) -> Result<usize, Errno>
+// how: SIG_BLOCK 1, SIG_UNBLOCK 2, SIG_SETMASK 3; a sigset_t is 4 bytes.
+#[intrinsic] pub fn sys_sigprocmask(how: i32, set: &u32, old: &mut u32) -> Result<u32, Errno>

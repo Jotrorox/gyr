@@ -21,6 +21,7 @@ pub const SYS_write: u32 = 64
 pub const SYS_pread64: u32 = 67
 pub const SYS_pwrite64: u32 = 68
 pub const SYS_fstat: u32 = 80
+pub const SYS_fsync: u32 = 82
 pub const SYS_exit: u32 = 93
 pub const SYS_exit_group: u32 = 94
 pub const SYS_futex: u32 = 98
@@ -40,11 +41,14 @@ pub const SYS_socket: u32 = 198
 pub const SYS_bind: u32 = 200
 pub const SYS_listen: u32 = 201
 pub const SYS_connect: u32 = 203
+pub const SYS_getsockname: u32 = 204
 pub const SYS_sendto: u32 = 206
 pub const SYS_recvfrom: u32 = 207
 pub const SYS_setsockopt: u32 = 208
+pub const SYS_getsockopt: u32 = 209
 pub const SYS_shutdown: u32 = 210
 pub const SYS_munmap: u32 = 215
+pub const SYS_clone: u32 = 220
 pub const SYS_execve: u32 = 221
 pub const SYS_mmap: u32 = 222
 pub const SYS_mprotect: u32 = 226
@@ -57,7 +61,7 @@ pub const SYS_io_uring_enter: u32 = 426
 pub const SYS_io_uring_register: u32 = 427
 pub const SYS_clone3: u32 = 435
 
-pub const SYSCALLS: [Syscall; 53] = [
+pub const SYSCALLS: [Syscall; 57] = [
     Syscall { name: "epoll_create1", nr: SYS_epoll_create1, args: 1 },
     Syscall { name: "epoll_ctl", nr: SYS_epoll_ctl, args: 4 },
     Syscall { name: "epoll_pwait", nr: SYS_epoll_pwait, args: 6 },
@@ -76,6 +80,7 @@ pub const SYSCALLS: [Syscall; 53] = [
     Syscall { name: "pread64", nr: SYS_pread64, args: 4 },
     Syscall { name: "pwrite64", nr: SYS_pwrite64, args: 4 },
     Syscall { name: "fstat", nr: SYS_fstat, args: 2 },
+    Syscall { name: "fsync", nr: SYS_fsync, args: 1 },
     Syscall { name: "exit", nr: SYS_exit, args: 1 },
     Syscall { name: "exit_group", nr: SYS_exit_group, args: 1 },
     Syscall { name: "futex", nr: SYS_futex, args: 6 },
@@ -95,11 +100,14 @@ pub const SYSCALLS: [Syscall; 53] = [
     Syscall { name: "bind", nr: SYS_bind, args: 3 },
     Syscall { name: "listen", nr: SYS_listen, args: 2 },
     Syscall { name: "connect", nr: SYS_connect, args: 3 },
+    Syscall { name: "getsockname", nr: SYS_getsockname, args: 3 },
     Syscall { name: "sendto", nr: SYS_sendto, args: 6 },
     Syscall { name: "recvfrom", nr: SYS_recvfrom, args: 6 },
     Syscall { name: "setsockopt", nr: SYS_setsockopt, args: 5 },
+    Syscall { name: "getsockopt", nr: SYS_getsockopt, args: 5 },
     Syscall { name: "shutdown", nr: SYS_shutdown, args: 2 },
     Syscall { name: "munmap", nr: SYS_munmap, args: 2 },
+    Syscall { name: "clone", nr: SYS_clone, args: 5 },
     Syscall { name: "execve", nr: SYS_execve, args: 3 },
     Syscall { name: "mmap", nr: SYS_mmap, args: 6 },
     Syscall { name: "mprotect", nr: SYS_mprotect, args: 3 },
@@ -117,7 +125,9 @@ pub const SYSCALLS: [Syscall; 53] = [
 // `svc #0` with syscall number in x8 and arguments in x0..x5.
 #[intrinsic] pub fn sys_read(fd: &Fd, buf: &mut [u8]) -> Result<usize, Errno>
 #[intrinsic] pub fn sys_write(fd: &Fd, buf: &[u8]) -> Result<usize, Errno>
-#[intrinsic] pub fn sys_openat(dirfd: i32, path: Str, flags: u32, mode: u32) -> Result<Fd, Errno>
+// path: the first byte of a NUL-terminated path (std.os's CPath: a Str has
+// no NUL, docs/host.md §9).
+#[intrinsic] pub fn sys_openat(dirfd: i32, path: &u8, flags: i32, mode: u32) -> Result<Fd, Errno>
 #[intrinsic] pub fn sys_close(fd: Fd) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_lseek(fd: &Fd, offset: i64, whence: i32) -> Result<i64, Errno>
 #[intrinsic] pub fn sys_pread64(fd: &Fd, buf: &mut [u8], offset: i64) -> Result<usize, Errno>
@@ -160,3 +170,35 @@ pub struct Rusage c {
 // events: where the ready ones go (address and count); timeout in ms, -1
 // none; sigmask: 0, with its size 8.
 #[intrinsic] pub fn sys_epoll_pwait(ep: &Fd, events: &mut [EpollEvent], timeout: i32, sigmask: usize, size: usize) -> Result<u32, Errno>
+
+// std.os's files, sockets, processes and signals (docs/os.md §2): the
+// rest of what os.sys's Linux file calls. A path is the first byte of a
+// NUL-terminated copy; a struct sockaddr_in is its 16 bytes; an address
+// the kernel may write to or read from that is not always there (accept's,
+// sendto's) crosses as a number (hal.host.addr_of, 0 for none).
+#[intrinsic] pub fn sys_fsync(fd: &Fd) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_unlinkat(dirfd: i32, path: &u8, flags: i32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_mkdirat(dirfd: i32, path: &u8, mode: u32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_fcntl(fd: &Fd, cmd: i32, arg: i64) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_pipe2(fds: &mut [i32; 2], flags: i32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_dup3(old: i32, new: i32, flags: i32) -> Result<u32, Errno>
+// st: a struct stat (128 bytes on AArch64; st_mode at 16, st_size at 48).
+#[intrinsic] pub fn sys_fstat(fd: &Fd, st: &mut [u8; 144]) -> Result<u32, Errno>
+// buf: where the struct linux_dirent64 records go.
+#[intrinsic] pub fn sys_getdents64(fd: &Fd, buf: &mut [u8]) -> Result<usize, Errno>
+#[intrinsic] pub fn sys_bind(fd: &Fd, addr: &[u8]) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_connect(fd: &Fd, addr: &[u8]) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_accept4(fd: &Fd, addr: usize, addrlen: usize, flags: i32) -> Result<Fd, Errno>
+#[intrinsic] pub fn sys_getsockname(fd: &Fd, addr: &mut [u8; 16], addrlen: &mut u32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_getsockopt(fd: &Fd, level: i32, name: i32, val: &mut i32, len: &mut u32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_setsockopt(fd: &Fd, level: i32, name: i32, val: &i32, len: u32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_sendto(fd: &Fd, buf: &[u8], flags: i32, addr: usize, addrlen: u32) -> Result<usize, Errno>
+#[intrinsic] pub fn sys_recvfrom(fd: &Fd, buf: &mut [u8], flags: i32, addr: usize, addrlen: usize) -> Result<usize, Errno>
+// clone(flags, stack, parent_tid, tls, child_tid), AArch64's order: with
+// SIGCHLD alone and no stack, a fork; 0 in the child.
+#[intrinsic] pub fn sys_clone(flags: u64, stack: usize, ptid: usize, tls: usize, ctid: usize) -> Result<i32, Errno>
+#[intrinsic] pub fn sys_execve(path: &u8, argv: usize, envp: usize) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_wait4(pid: i32, status: &mut i32, options: i32, rusage: usize) -> Result<i32, Errno>
+// how: SIG_BLOCK 0, SIG_UNBLOCK 1, SIG_SETMASK 2; set, old: a sigset_t of
+// 8 bytes (its size the last argument).
+#[intrinsic] pub fn sys_rt_sigprocmask(how: i32, set: &u64, old: &mut u64, size: usize) -> Result<u32, Errno>

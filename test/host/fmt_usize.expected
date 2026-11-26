@@ -1,3 +1,4 @@
+static var @hal.host.HANDLED: u64 in ram = 0
 static var @hal.host.ARGS: [usize; 3] in ram = [0, 0, 0]
 static @str.0: [u8; 1] in flash = " "
 static @str.1: [u8; 4] in flash = "true"

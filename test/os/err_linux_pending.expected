@@ -1,6 +1,0 @@
---- stderr
-err_linux_pending.mt:6:8: error: os.file cannot be used on linux_aarch64 yet: std.os's files on Linux are Phase 4 task 74 (raw system calls behind the names of the macOS implementation, docs/os.md §7)
-   6 | use os.file
-     |        ^~~~
-1 error generated.
---- exit 1

@@ -6,7 +6,10 @@ boundary's calls (§9), what `mote build`, `mote size`, `mote run` and
 `mote sign` do for a host (§10, §11; tasks 70, 81, 82; `host_*`,
 `build_host`, `size_host`, `cmd_run` with `--watch` and `cmd_sign` in `src/driver.c`,
 `elf64_print_segments` in `src/elf64.c`, `macho_print_segments` in
-`src/macho.c`), and of data stacks, the root checks and the guard pages
+`src/macho.c`), of signals as a host's interrupts (§16, task 74:
+`check_signal_isrs` in `src/host.c`, the vectors' numbers in
+`src/opt.c`, `src/a64_rt.c`'s handlers, `__mote_sigmask` and
+`__mote_sigreturn`), and of data stacks, the root checks and the guard pages
 on a host (§13, task 72: the host's region in `src/stacks.c`, its tops in
 `src/ir_lower.c`, the sites `roots_check` keeps in `src/roots.c`, the
 `root_check` intrinsic, and `src/a64_rt.c`'s `_start`, `__mote_root_check`,
@@ -90,7 +93,7 @@ either `checks` or the first error.
 | `Host` | host identity, ABI, image format, supported link modes, boundary kind/library, `page_size`, `va_bits`, `data_stack_bytes`, `tls_reg`, `reserved_reg`, wake kinds, thread model, CPU features |
 | `Syscall` | `{ name, nr, args }` entry in a raw-syscall host's `SYSCALLS` table |
 | `Import` | `{ name, lib, args }` entry in an import-boundary host's `IMPORTS` table |
-| `SignalVec` | `{ name, num }` signal number entry in `SIGNALS` |
+| `SignalVec` | `{ name, num, catchable }` signal number entry in `SIGNALS`: the host's vector table, the names an `#[isr(SIG)]` fn may handle (§16) |
 | `HostCaps` | tier-3 host capabilities (`ram_bytes`, `fpu32`, `fpu64`, `simd`, `mmu`, `os`, `threads`, `net`, `fs`, `gpu`, `datastacks`) |
 | `Fd` | `affine struct Fd { pub raw: i32 }` — linear/affine file descriptor handle with `fd_from_raw`, `fd_raw`, and `fd_into_raw` |
 | `Errno` | `pub struct Errno { pub code: i32 }` |
@@ -112,14 +115,21 @@ type error, and using a `Fd` after a consuming operation such as
   features `[neon, crc32, aes, sha2, atomics]`, Linux `SIGNALS`
   (`SIGINT=2`, `SIGSEGV=11`, `SIGPIPE=13`, `SIGALRM=14`, `SIGTERM=15`,
   `SIGCHLD=17`, `SIGPROF=27`), `MAP_*` flags, and Linux `Errno` constants.
-- **`syscalls.mt`**: 53 `SYS_*` constants and `SYSCALLS: [Syscall; 53]`
+- **`syscalls.mt`**: 57 `SYS_*` constants and `SYSCALLS: [Syscall; 57]`
   following Linux `asm-generic/unistd.h` (AArch64), plus typed
   `#[intrinsic]` wrappers (`sys_read`, `sys_write`, `sys_openat`,
   `sys_close`, `sys_mmap`, `sys_munmap`, `sys_mprotect`, `sys_socket`,
   `sys_clock_gettime`, `sys_nanosleep`, `sys_getrusage`,
   `sys_epoll_create1`, `sys_epoll_ctl`, `sys_epoll_pwait`, `sys_exit`,
-  `sys_exit_group`, …) and the C structs they take (`EpollEvent`,
-  `Rusage`; `hal.host.Timespec`).
+  `sys_exit_group`, and std.os's (docs/os.md §2): `sys_fsync`,
+  `sys_unlinkat`, `sys_mkdirat`, `sys_fcntl`, `sys_pipe2`, `sys_dup3`,
+  `sys_fstat`, `sys_getdents64`, `sys_bind`, `sys_connect`,
+  `sys_accept4`, `sys_getsockname`, `sys_getsockopt`, `sys_setsockopt`,
+  `sys_sendto`, `sys_recvfrom`, `sys_clone`, `sys_execve`, `sys_wait4`,
+  `sys_rt_sigprocmask`, …) and the C structs they take (`EpollEvent`,
+  `Rusage`; `hal.host.Timespec`). A path is `&u8`, the first byte of a
+  NUL-terminated copy (`sys_openat`, `sys_unlinkat`, `sys_mkdirat`,
+  `sys_execve`).
 
 ### 3.2 `macos-aarch64` (`std/hal/hosts/macos_aarch64/`)
 
@@ -131,19 +141,34 @@ type error, and using a `Fd` after a consuming operation such as
   wake `[Kqueue]`, `ThreadModel.Pthread`, baseline CPU features
   `[neon, crc32, aes, sha2, atomics]`, Darwin `SIGNALS` (`SIGCHLD=20`),
   Darwin `MAP_*` flags, and Darwin `Errno` constants.
-- **`imports.mt`**: 59 typed `libSystem` entries in `IMPORTS: [Import; 59]`
+- **`imports.mt`**: 61 typed `libSystem` entries in `IMPORTS: [Import; 61]`
   (`read`, `write`, `open`, `close`, `lseek`, `pread`, `pwrite`, `fstat`,
   `opendir`, `readdir`, `closedir`, `mmap`, `munmap`, `mprotect`, sockets,
   `pipe`, `dup2`, `fcntl`, `ioctl`, `posix_spawn`, `waitpid`, pthreads,
   `exit`, `_exit`, signals, `clock_gettime`, `nanosleep`, `kqueue`,
   `kevent`, `sysctlbyname`, `getenv`, `arc4random_buf`, `unlink`, `mkdir`,
+  `rmdir`, `fdopendir`,
   `setitimer`, `gettimeofday`, `getsockname`, `getsockopt`, `getrusage`,
   `fsync`, the `posix_spawn_file_actions_*`, `__error`: errno's address,
   which the lowering of a `Result<_, Errno>` reads, §9, …), `VARIADIC`
   (open, fcntl, ioctl: §9), the C structs the wrappers take (`Kevent`,
   `Rusage`), plus typed `#[intrinsic]` wrappers: std.os's macOS half
-  rests on them (docs/os.md §2). A path crosses as `&u8`, the first byte
-  of a NUL-terminated copy (`sys_open`, `sys_unlink`, `sys_posix_spawn`).
+  rests on them (docs/os.md §2: with task 74 also `sys_fstat`,
+  `sys_mkdir`, `sys_rmdir`, `sys_fdopendir`, `sys_readdir`,
+  `sys_closedir`, `sys_sendto`, `sys_recvfrom`, `sys_sigprocmask`). A path
+  crosses as `&u8`, the first byte of a NUL-terminated copy (`sys_open`,
+  `sys_unlink`, `sys_mkdir`, `sys_posix_spawn`).
+
+### 3.3 `linux-x86_64` (`std/hal/hosts/linux_x86_64/`)
+
+The x86-64 table (`syscall_64.tbl`, 64 entries) with the same wrappers as
+linux-aarch64's over its own numbers, so that std.os's Linux file
+(`sys.linux.mt`, shared by both Linux hosts, §14) type-checks on it;
+struct stat's `st_size` is at 48 on both, and clone's argument order,
+which differs after the stack, does not matter to a fork's zeros. The
+x86-64 backend runs no executor, keeps no arguments and installs no
+signal handler yet (task 69): those programs are refused, each with its
+reason.
 
 ## 4. `tools/syscall2mote`
 
@@ -323,7 +348,8 @@ two words; a struct of exactly one integer field (`Fd`, `Errno`, `Prot`,
 which has no NUL terminator, a function) is an error naming the wrapper,
 and so is a result type other than those below. The
 number of words must equal the entry's `args`, or the call is an error that
-names both.
+names both. (No manifest's wrapper takes a `Str` any more: every path is
+`&u8`, task 74; the refusal stays for a manifest that would.)
 
 The built-in gives the raw `i64` result (x0, rax). The lowering makes it
 the declared result: an integer by `cast`; a one-field struct its field;
@@ -379,6 +405,16 @@ of its own process beyond the manifest's calls, lowered by
   address as the OS takes it in an array of pointers (posix_spawn's
   argv): a `cast`; a number, through which nothing can be reached.
 - **`static var ARGS: [usize; 3]`**: argc, argv and envp (§10.1).
+- **`view<T>(owner: &T, addr: usize, len: usize) -> &mapped [u8]`,
+  `view_mut<T>(owner: &mut T, …) -> &mut mapped [u8]`**: `len` bytes the
+  OS mapped at `addr` as a slice (os.mmap's maps, docs/os.md §9): a `cast`
+  of the address to a reference to `[u8; 1]` in the mapped space and a
+  `mkslice` of it, no built-in; `owner` is evaluated and dropped, and is
+  what root inference roots the slice at, interior (docs/roots.md §5).
+- **`static var HANDLED: u64`**: the signals the program handles, bit
+  n − 1 for signal n, which `_start` stores only when the program reads
+  this static (os.wake's sources do, docs/os.md §3.2a), as it does `ARGS`
+  (§16).
 - **`Timespec`** (`c`: seconds and nanoseconds), what `clock_gettime`,
   `nanosleep` and `kevent` take on both AArch64 hosts.
 
@@ -665,8 +701,10 @@ build for a host lowers each such store with, before it (docs/ir.md §4):
 the current extent of each root, `[lo, hi)`: a static's object; a local's
 (its slot, a growing array's header and elements below its length); an
 interior root that is a capped or growing array, its elements below the
-current length, so that `pop` and `clear` truncate it. A root with no
-extent in the function (a parameter's target, data behind one, "a
+current length, so that `pop` and `clear` truncate it. An interior root
+that is no array — an `Mmap`, whose slice `hal.host.view` roots there
+(docs/os.md §9) — has no extent: its bytes do not bound the map it owns. A
+root with no extent in the function (a parameter's target, data behind one, "a
 static", a temporary, a local out of scope) or more than four roots give
 no extents.
 
@@ -744,12 +782,18 @@ are written once with what differs per OS behind the same names:
   task 75's io_uring next. The process ends when `async fn main` returns
   or nothing can wake a task again. The micro executor, priority
   executors and an x86-64 host are refused, each with its reason.
-- **std.os** (docs/os.md): files, TCP sockets, processes, clocks, the
-  arguments and the environment, stdio. Its OS-specific half, `os.sys`,
-  is one file per OS behind one set of names; on macOS over the
-  manifest's imports, on Linux what the executor needs, the rest task 74's
-  (its modules' Linux files hold only a `PENDING` reason, which their use
-  gives as one error, docs/os.md §7).
+- **std.os** (docs/os.md): files, directories, maps, TCP and UDP
+  sockets, processes, clocks and the calendar, the arguments and the
+  environment, stdio, signals. Its OS-specific half, `os.sys`, is one
+  file per OS behind one set of names: on macOS over the manifest's
+  imports, on Linux over its system calls (task 74; both Linux hosts
+  share it, §3.3); on Windows it holds only a `PENDING` reason, which its
+  use gives as one error (docs/os.md §7).
+- **std.net** (docs/net.md): the package's host files
+  (`std/net/src/NAME.host.mt`) are the Tier 3 implementation of its
+  handles over std.os's sockets (docs/os.md §12), so a program written
+  against std.net — std.http's server among them — builds for a host
+  unchanged.
 
 The corpus (§12) runs the suite's programs with `async fn main` on the
 executor: a program whose main returns ends with status 0, one whose
@@ -789,3 +833,51 @@ committed as bench/goose/results.md with the machine named".
   geometric mean. `bench/goose/results.md` is that table, the machine and
   the decision for task 79 on its first line.
 
+## 16. Signals: a host's interrupts (task 74)
+
+A host has no interrupt controller; what interrupts a running program is
+a signal, and the manifest's `SIGNALS` (`hal.host.SignalVec { name, num,
+catchable }`) is its vector table. An `#[isr(SIG)]` fn on a host is SIG's
+handler:
+
+- **The front end.** `host_check` (`check_signal_isrs`, `src/host.c`)
+  refuses an `#[isr]` whose name is not in `SIGNALS` (`'SIGWINCH' is not
+  a signal of linux-aarch64; SIGNALS in hal.hosts.linux_aarch64 lists
+  them`), one that is not catchable, and two handlers of one signal in a
+  module, as the manifest pass refuses a part's vectors (a library's
+  handler of a part's vector is let through and refused by pass_reach if
+  the program binds it on a host). `calls_check` holds the handler to the
+  ISR rules (docs/calls.md §2) unchanged: `#[isr_safe]` calls only, and an
+  `Atomic<T>` or `Critical<T>` for what it shares. `pass_reach` binds it
+  as an entry; `ir->vectors` gives each bound signal its number
+  (`build_vectors`, `src/opt.c`).
+- **Installation.** The AArch64 `_start` installs each bound handler
+  before main (after the data stacks and the guard handler):
+  `rt_sigaction(num, act, NULL, 8)` on Linux with `SA_RESTORER` and the
+  restorer `__mote_sigreturn` (`rt_sigreturn`), libSystem's `sigaction`
+  on macOS (whose `_sigtramp` returns for the handler); `sa_mask` is the
+  set of handled signals, so handlers do not nest. A handler is an
+  ordinary Mote function — AAPCS64's callee-saved registers saved by its
+  prologue, its return through x30 into the trampoline — so nothing else
+  is generated for it; the kernel saves and restores everything else.
+  When the program reads `hal.host.HANDLED`, `_start` stores the set
+  there.
+- **Masking.** On such a host an interrupt is a signal: the IR's
+  `intrinsic cli`/`sei` and `mask`/`unmask` (`mask_to`/`unmask_to`) —
+  empty on a host whose program handles none — call `__mote_sigmask`,
+  which blocks the handled signals (`rt_sigprocmask`/`sigprocmask`,
+  `SIG_BLOCK`) and gives whether they were blocked already, or lets them
+  through; `unmask(s)` lets them through unless `s` says they were
+  blocked before. So a `Critical<T>`'s section, `exec.full`'s sync
+  primitives and the executor's test of its ready mask hold against a
+  handler as against an ISR (docs/os.md §3.2a, §10), and the allocator
+  treats those built-ins as calls.
+- **The stack.** A `--check-roots` main stack's bound (§13.2) adds the
+  deepest handler and `A64_SIGFRAME_STACK` (16 KB) for the kernel's
+  signal frame.
+- **x86-64.** Its `_start` installs no handler yet: a program that binds
+  one is refused at `mote build`/`run` naming task 69.
+
+Tests: test/os/sigint.mt, sigexec.mt, sigterm.mt and
+proj/tests/signal.mt run on both AArch64 hosts; test/os/err_signal_*.mt
+are the refusals (docs/os.md §11).

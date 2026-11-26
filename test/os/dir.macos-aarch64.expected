@@ -1,0 +1,6 @@
+file apple
+file fig
+file pear
+dir  sub
+dir: ok
+--- exit 0

@@ -7,7 +7,14 @@
 // entries, so the executor knows when nothing is armed. A descriptor is
 // one registration: arming it for reading and for writing at once leaves
 // the later interest.
+//
+// A program that handles signals (hal.host.HANDLED, docs/os.md §10)
+// waits with them blocked (the executor's masked section), and the wait
+// lets them through for epoll_pwait alone, by its signal mask: one that
+// came between the executor's test of its mask and the call is pending,
+// and is delivered as the call starts, which it ends (EINTR).
 
+use hal.host
 use hal.host.{Errno, fd_from_raw, fd_into_raw}
 use os.wake.Interest
 
@@ -109,8 +116,10 @@ pub fn wait(e: &mut Epoll, timeout_us: i64) -> u32 {
     // goes round again
     let ms: i32 = if timeout_us < 0 || timeout_us >= 86_400_000_000 { 86_400_000 } else { ((timeout_us + 999) / 1000) as i32 }
     var evs: [EpollEvent; 16] = [EpollEvent { events: 0, data: 0 }; 16]
+    let none: u64 = 0
+    let mask = if host.HANDLED != 0 { host.addr_of(&none) } else { 0 }
     let q = fd_from_raw(e.ep)
-    let r = sys_epoll_pwait(&q, &mut evs, ms, 0, 8)
+    let r = sys_epoll_pwait(&q, &mut evs, ms, mask, 8)
     let _ = fd_into_raw(q)
     let got = match r {
         Ok(n) => n as usize,

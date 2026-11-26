@@ -1,0 +1,3 @@
+server: echoed 43 bytes, then the end
+client: 43 bytes back: ping over loopback, through the wake source
+--- exit 0

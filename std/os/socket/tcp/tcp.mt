@@ -75,7 +75,7 @@ pub async fn read(s: &mut TcpStream, buf: &mut [u8]) -> Result<usize, stream.Err
 pub async fn write(s: &mut TcpStream, data: &[u8]) -> Result<(), stream.Error> {
     var at: usize = 0
     while at < data.len() {
-        match sys.write(&s.fd, &data[at..data.len()]) {
+        match sys.send(&s.fd, &data[at..data.len()]) {
             Ok(n) => { at += n }
             Err(e) => {
                 if e.code != sys.EAGAIN && e.code != sys.EINTR {

@@ -8,5 +8,5 @@ host linux-aarch64 (AArch64, Linux, abi Aapcs64, image Elf64)
   cpu: [neon, crc32, aes, sha2, atomics]
   caps: tier 3 (ram = 256 MB, softfloat, softfloat64, fpu32, fpu64, simd, datastacks, mmu, os, threads, net, fs)
   signals (7): SIGINT=2, SIGSEGV=11, SIGPIPE=13, SIGALRM=14, SIGTERM=15, SIGCHLD=17, SIGPROF=27
-  syscalls: 53
+  syscalls: 57
 --- exit 0

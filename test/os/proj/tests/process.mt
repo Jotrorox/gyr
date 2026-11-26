@@ -4,6 +4,7 @@
 // ../../run.sh through `mote test`.
 use os.file
 use os.process
+use os.sys
 use std.str
 
 #[test]
@@ -42,6 +43,55 @@ fn a_program_that_is_not_there() {
             let _ = process.wait(c)
             assert(false)
         }
-        Err(e) => assert(e.code == 2),
+        Err(e) => assert(e.code == sys.ENOENT),
+    }
+}
+
+#[test]
+fn a_child_s_stderr_through_a_pipe() {
+    let p = process.pipe().unwrap()
+    let process.Pipe { read, write } = p
+    var cmd = process.command("/bin/sh")
+    process.arg(&mut cmd, "-c")
+    process.arg(&mut cmd, "echo oops >&2")
+    process.stderr(&mut cmd, &write)
+    let c = process.start(&cmd).unwrap()
+    file.close(write).unwrap()
+    var r = read
+    var b: [u8; 16] = [0; 16]
+    let n = file.read_all(&mut r, &mut b).unwrap()
+    file.close(r).unwrap()
+    assert(str.eq(&b[0..n], "oops\n"))
+    assert(process.success(&process.wait(c).unwrap()))
+}
+
+#[test]
+fn too_many_arguments_is_e2big() {
+    var cmd = process.command("/bin/true")
+    var i: u32 = 0
+    while i < 40 {
+        process.arg(&mut cmd, "x")
+        i += 1
+    }
+    match process.start(&cmd) {
+        Ok(c) => {
+            let _ = process.wait(c)
+            assert(false)
+        }
+        Err(e) => assert(e.code == sys.E2BIG),
+    }
+}
+
+#[test]
+fn an_argument_with_a_nul_is_einval() {
+    var cmd = process.command("/bin/sh")
+    let bad: [u8; 3] = [97, 0, 98]
+    process.arg(&mut cmd, &bad)
+    match process.start(&cmd) {
+        Ok(c) => {
+            let _ = process.wait(c)
+            assert(false)
+        }
+        Err(e) => assert(e.code == sys.EINVAL),
     }
 }

@@ -225,6 +225,56 @@ static void read_caps(struct host_manifest *h, struct decl *d)
 	h->caps.tier = deps_host_tier(h);
 }
 
+/* #[isr(SIG)] on a host (docs/host.md §16): SIG names a signal of the
+ * manifest's SIGNALS, its vector table, that may be caught; one handler per
+ * signal in a module (two modules' handlers of one signal are pass_reach's
+ * clash, docs/passes.md §2). */
+static void check_signal_isrs(struct program *p, const struct host_manifest *h)
+{
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		struct node *seen[64] = {0};
+		for (uint32_t f = 0; f < p->mods[i]->nfiles; f++) {
+			struct node *root = p->mods[i]->files[f].root;
+			for (uint32_t k = 0; root && k < root->n; k++) {
+				struct node *fn = root->list[k], *a = NULL;
+				if (fn->kind != N_FN)
+					continue;
+				for (uint32_t j = 0; fn->attrs && j < fn->attrs->n && !a; j++)
+					if (fn->attrs->list[j]->op == ATTR_ISR + 1)
+						a = fn->attrs->list[j];
+				if (!a)
+					continue;
+				struct node *v = a->n ? a->list[0] : NULL;
+				while (v && v->kind == N_PAREN)
+					v = v->a;
+				if (!v || v->kind != N_IDENT) {
+					error_at(v ? v->sp : a->sp, "#[isr] names the signal it handles on a "
+						 "host, as in #[isr(SIGINT)]");
+					continue;
+				}
+				const struct host_signal *sg = host_signal(h, v->name);
+				if (!sg && p->mods[i]->std) {
+					/* a library's handler of a part's vector: never bound on a
+					 * host, which pass_reach checks if it is */
+					continue;
+				} else if (!sg) {
+					error_at(v->sp, "'%s' is not a signal of %s; SIGNALS in %s lists them",
+						 v->name, h->name, h->mod ? h->mod->name : "its manifest");
+				} else if (!sg->catchable) {
+					error_at(v->sp, "signal '%s' cannot be caught on %s; it cannot have an "
+						 "#[isr] handler", v->name, h->name);
+				} else if (sg->num < 64 && seen[sg->num]) {
+					error_at(v->sp, "signal '%s' already has a handler, '%s'", v->name,
+						 seen[sg->num]->name);
+					note_at(seen[sg->num]->nsp, "'%s' handles %s", seen[sg->num]->name, v->name);
+				} else if (sg->num < 64) {
+					seen[sg->num] = fn;
+				}
+			}
+		}
+	}
+}
+
 static void read_signals(struct program *p, struct host_manifest *h, struct decl *d)
 {
 	const struct cval *v = d->val;
@@ -405,6 +455,7 @@ int host_check(struct program *p, const struct host_opts *o)
 	}
 
 	p->host_mf = h;
+	check_signal_isrs(p, h);
 
 	/* Check package tier / requires against host capabilities. */
 	if (diag_error_count() == before)

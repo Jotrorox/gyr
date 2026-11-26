@@ -1,0 +1,5 @@
+read-only: one line, mapped
+copy-on-write: One Line, mapped
+the file: one line, mapped
+mmap: ok
+--- exit 0

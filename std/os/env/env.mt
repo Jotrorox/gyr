@@ -79,3 +79,23 @@ pub fn get(name: &[u8], buf: &mut [u8]) -> Option<usize> {
 // envp as the OS gave it, for a child that gets the same environment
 // (os.process).
 pub fn envp() -> usize { host.ARGS[2] }
+
+// The arguments one after another, argument 0 (the program) first:
+//
+//     var a = env.args()
+//     while let Some(n) = env.next(&mut a, &mut buf) { … buf[0..n] … }
+pub struct Args {
+    at: usize,
+}
+
+pub fn args() -> Args { Args { at: 0 } }
+
+// The next argument, copied into buf and cut to it: Some(the bytes
+// copied), or None after the last.
+pub fn next(a: &mut Args, buf: &mut [u8]) -> Option<usize> {
+    let r = arg(a.at, buf)
+    if r.is_some() {
+        a.at += 1
+    }
+    r
+}

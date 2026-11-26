@@ -6,6 +6,7 @@
 // echo is test/os/echo.mt. Run by ../../run.sh through `mote test`.
 use os.socket
 use os.socket.tcp
+use os.sys
 use std.str
 
 #[test]
@@ -40,6 +41,6 @@ fn a_connection_refused() {
             tcp.close(c)
             assert(false)
         }
-        Err(e) => assert(e.code == 61),   // ECONNREFUSED
+        Err(e) => assert(e.code == sys.ECONNREFUSED),
     }
 }

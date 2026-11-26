@@ -30,12 +30,16 @@ pub const SYS_recvfrom: u32 = 45
 pub const SYS_shutdown: u32 = 48
 pub const SYS_bind: u32 = 49
 pub const SYS_listen: u32 = 50
+pub const SYS_getsockname: u32 = 51
 pub const SYS_setsockopt: u32 = 54
+pub const SYS_getsockopt: u32 = 55
+pub const SYS_clone: u32 = 56
 pub const SYS_execve: u32 = 59
 pub const SYS_exit: u32 = 60
 pub const SYS_wait4: u32 = 61
 pub const SYS_kill: u32 = 62
 pub const SYS_fcntl: u32 = 72
+pub const SYS_fsync: u32 = 74
 pub const SYS_mkdir: u32 = 83
 pub const SYS_unlink: u32 = 87
 pub const SYS_getrusage: u32 = 98
@@ -64,12 +68,13 @@ pub const SYS_io_uring_enter: u32 = 426
 pub const SYS_io_uring_register: u32 = 427
 pub const SYS_clone3: u32 = 435
 
-pub const SYSCALLS: [Syscall; 60] = [
+pub const SYSCALLS: [Syscall; 64] = [
     Syscall { name: "read", nr: SYS_read, args: 3 },
     Syscall { name: "write", nr: SYS_write, args: 3 },
     Syscall { name: "open", nr: SYS_open, args: 3 },
     Syscall { name: "close", nr: SYS_close, args: 1 },
     Syscall { name: "fstat", nr: SYS_fstat, args: 2 },
+    Syscall { name: "fsync", nr: SYS_fsync, args: 1 },
     Syscall { name: "lseek", nr: SYS_lseek, args: 3 },
     Syscall { name: "mmap", nr: SYS_mmap, args: 6 },
     Syscall { name: "mprotect", nr: SYS_mprotect, args: 3 },
@@ -86,6 +91,7 @@ pub const SYSCALLS: [Syscall; 60] = [
     Syscall { name: "getpid", nr: SYS_getpid, args: 0 },
     Syscall { name: "socket", nr: SYS_socket, args: 3 },
     Syscall { name: "connect", nr: SYS_connect, args: 3 },
+    Syscall { name: "getsockname", nr: SYS_getsockname, args: 3 },
     Syscall { name: "accept", nr: SYS_accept, args: 3 },
     Syscall { name: "sendto", nr: SYS_sendto, args: 6 },
     Syscall { name: "recvfrom", nr: SYS_recvfrom, args: 6 },
@@ -93,6 +99,8 @@ pub const SYSCALLS: [Syscall; 60] = [
     Syscall { name: "bind", nr: SYS_bind, args: 3 },
     Syscall { name: "listen", nr: SYS_listen, args: 2 },
     Syscall { name: "setsockopt", nr: SYS_setsockopt, args: 5 },
+    Syscall { name: "getsockopt", nr: SYS_getsockopt, args: 5 },
+    Syscall { name: "clone", nr: SYS_clone, args: 5 },
     Syscall { name: "execve", nr: SYS_execve, args: 3 },
     Syscall { name: "exit", nr: SYS_exit, args: 1 },
     Syscall { name: "wait4", nr: SYS_wait4, args: 4 },
@@ -131,7 +139,9 @@ pub const SYSCALLS: [Syscall; 60] = [
 // `syscall` with syscall number in rax and arguments in rdi, rsi, rdx, r10, r8, r9.
 #[intrinsic] pub fn sys_read(fd: &Fd, buf: &mut [u8]) -> Result<usize, Errno>
 #[intrinsic] pub fn sys_write(fd: &Fd, buf: &[u8]) -> Result<usize, Errno>
-#[intrinsic] pub fn sys_openat(dirfd: i32, path: Str, flags: u32, mode: u32) -> Result<Fd, Errno>
+// path: the first byte of a NUL-terminated path (std.os's CPath: a Str has
+// no NUL, docs/host.md §9).
+#[intrinsic] pub fn sys_openat(dirfd: i32, path: &u8, flags: i32, mode: u32) -> Result<Fd, Errno>
 #[intrinsic] pub fn sys_close(fd: Fd) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_lseek(fd: &Fd, offset: i64, whence: i32) -> Result<i64, Errno>
 #[intrinsic] pub fn sys_pread64(fd: &Fd, buf: &mut [u8], offset: i64) -> Result<usize, Errno>
@@ -162,3 +172,29 @@ pub struct Rusage c {
 #[intrinsic] pub fn sys_clock_gettime(clock: i32, ts: &mut Timespec) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_nanosleep(req: &Timespec, rem: usize) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_getrusage(who: i32, usage: &mut Rusage) -> Result<u32, Errno>
+
+// std.os's files, sockets, processes and signals (docs/os.md §2): what
+// os.sys's Linux file calls, as on linux-aarch64 (whose comments say what
+// each argument is). x86-64's struct stat has st_size at 48 too; clone's
+// argument order differs from AArch64's after the stack (child_tid, then
+// tls), which a fork, all of them 0, does not see.
+#[intrinsic] pub fn sys_fsync(fd: &Fd) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_unlinkat(dirfd: i32, path: &u8, flags: i32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_mkdirat(dirfd: i32, path: &u8, mode: u32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_fcntl(fd: &Fd, cmd: i32, arg: i64) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_pipe2(fds: &mut [i32; 2], flags: i32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_dup3(old: i32, new: i32, flags: i32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_fstat(fd: &Fd, st: &mut [u8; 144]) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_getdents64(fd: &Fd, buf: &mut [u8]) -> Result<usize, Errno>
+#[intrinsic] pub fn sys_bind(fd: &Fd, addr: &[u8]) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_connect(fd: &Fd, addr: &[u8]) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_accept4(fd: &Fd, addr: usize, addrlen: usize, flags: i32) -> Result<Fd, Errno>
+#[intrinsic] pub fn sys_getsockname(fd: &Fd, addr: &mut [u8; 16], addrlen: &mut u32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_getsockopt(fd: &Fd, level: i32, name: i32, val: &mut i32, len: &mut u32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_setsockopt(fd: &Fd, level: i32, name: i32, val: &i32, len: u32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_sendto(fd: &Fd, buf: &[u8], flags: i32, addr: usize, addrlen: u32) -> Result<usize, Errno>
+#[intrinsic] pub fn sys_recvfrom(fd: &Fd, buf: &mut [u8], flags: i32, addr: usize, addrlen: usize) -> Result<usize, Errno>
+#[intrinsic] pub fn sys_clone(flags: u64, stack: usize, ptid: usize, ctid: usize, tls: usize) -> Result<i32, Errno>
+#[intrinsic] pub fn sys_execve(path: &u8, argv: usize, envp: usize) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_wait4(pid: i32, status: &mut i32, options: i32, rusage: usize) -> Result<i32, Errno>
+#[intrinsic] pub fn sys_rt_sigprocmask(how: i32, set: &u64, old: &mut u64, size: usize) -> Result<u32, Errno>

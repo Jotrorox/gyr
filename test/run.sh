@@ -314,9 +314,11 @@ if [ $# -eq 0 ]; then
 	run host:roots sh "$root/test/host/roots/run.sh" "$OUT/mote" "$root"
 	# mote run --watch (docs/host.md §10.2): an edited copy built and run again.
 	run host:watch sh "$root/test/host/watch.sh" "$OUT/mote" "$root"
-	# std.os and the host's executor (docs/os.md §8, docs/exec.md §16): a TCP
-	# echo on the executor, an idle second asleep in the wake source, the
-	# timer queue, the arguments, files and a child process, std.os's tests.
+	# std.os and the host's executor (docs/os.md §11, docs/exec.md §16) on
+	# each AArch64 host: TCP and UDP on the executor, an idle second asleep in
+	# the wake source, files, maps, directories, a pipe through a child,
+	# signals through #[isr(SIG)], the Phase 3 web server on std.net's host
+	# implementation, std.os's tests.
 	run os sh "$root/test/os/run.sh" "$OUT/mote" "$root"
 	# The Phase 1-3 corpus natively on the AArch64 hosts (docs/host.md §12):
 	# the programs, the simulator cases' part-independent expectations and

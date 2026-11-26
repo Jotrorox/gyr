@@ -43,7 +43,7 @@ pub fn pipe() -> Result<Pipe, Errno> {
 pub fn id(c: &Child) -> i32 { c.pid }
 
 // What to start: a program's path, its arguments, and the descriptors
-// its stdin and stdout are (-1: this program's). The strings are copied
+// its stdin, stdout and stderr are (-1: this program's). The strings are copied
 // in, each with the NUL the OS wants after it.
 pub struct Command {
     bytes: [u8; 4096],
@@ -52,12 +52,13 @@ pub struct Command {
     n: usize,
     stdin: i32,
     stdout: i32,
+    stderr: i32,
     bad: i32,
 }
 
 // The program at path, argument 0 its path.
 pub fn command(path: &[u8]) -> Command {
-    var c = Command { bytes: [0; 4096], len: 0, starts: [0; 32], n: 0, stdin: -1, stdout: -1, bad: 0 }
+    var c = Command { bytes: [0; 4096], len: 0, starts: [0; 32], n: 0, stdin: -1, stdout: -1, stderr: -1, bad: 0 }
     arg(&mut c, path)
     c
 }
@@ -90,6 +91,9 @@ pub fn stdin(c: &mut Command, f: &file.File) { c.stdin = file.raw(f) }
 // The child's stdout is f (a pipe's write end, a file).
 pub fn stdout(c: &mut Command, f: &file.File) { c.stdout = file.raw(f) }
 
+// The child's stderr is f (a pipe's write end, a file).
+pub fn stderr(c: &mut Command, f: &file.File) { c.stderr = file.raw(f) }
+
 // Starts the command, with this program's environment.
 pub fn start(c: &Command) -> Result<Child, Errno> {
     if c.bad != 0 {
@@ -102,7 +106,7 @@ pub fn start(c: &Command) -> Result<Child, Errno> {
         ptrs[k] = host.addr(&c.bytes[at..c.len])
         k += 1
     }
-    let pid = sys.start_process(&c.bytes[0], host.addr_of(&ptrs), env.envp(), c.stdin, c.stdout)?
+    let pid = sys.start_process(&c.bytes[0], host.addr_of(&ptrs), env.envp(), c.stdin, c.stdout, c.stderr)?
     Ok(Child { pid: pid })
 }
 

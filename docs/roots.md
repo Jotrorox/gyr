@@ -238,6 +238,23 @@ is the shrink-and-regrow case doc.pdf names (`test/roots/
 err_varmode_regrow.mt`, `err_varmode_payload.mt`, `err_varmode_loop.mt`,
 `ok_varmode_grow.mt`).
 
+**A move is a truncation point.** Moving an affine local or parameter —
+passing it by value to a function (a call, or a method whose receiver is
+taken by value), binding it to another name (`let n = m`), assigning it,
+or putting it in a struct literal's field — is a truncation point of its
+root: the interior references rooted at it end there, and a later read
+of one is the T1 error, worded for the move (`'b' is used after local
+'m' was moved on line N, which ends the references into it`, the note
+`local 'm' is moved here`). A move gives what the value owns to someone
+else, who may free it where the pass does not look. What makes a
+reference interior to an affine value is `hal.host.view` and
+`view_mut` (docs/os.md §9): their result is rooted at what their first
+argument points to, interior, so that an `Mmap`'s slice ends when the
+`Mmap` is moved — into `unmap`, which unmaps it — and a read of memory no
+longer mapped is an error at compile time (`test/os/err_mmap_unmapped.mt`,
+`err_mmap_moved.mt`). A whole reference (`&m.field`) is not ended by a
+move: the local's storage lives to the end of its scope.
+
 **T2.** A loop `for x in a` over a shrinkable `a` holds an interior
 reference for the whole loop: truncating `a` in the body is an error at
 the loop.

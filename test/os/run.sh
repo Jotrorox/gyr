@@ -1,6 +1,6 @@
 #!/bin/sh
 # std.os and the host's executor, run (docs/os.md §11, docs/exec.md §16):
-# on each AArch64 host that runs here, the programs of this directory
+# on each host that runs here (both AArch64 hosts and Linux on x86-64), the programs of this directory
 # built and run with `mote run`, their stdout, stderr and exit status (in
 # the golden runner's format) against CASE.HOST.expected; http/http.mt, the
 # Phase 3 web server's serve lines on std.net's host implementation (and
@@ -32,6 +32,7 @@ native=
 case "$(uname -s) $(uname -m)" in
 "Darwin arm64") native=macos-aarch64 ;;
 "Linux aarch64") native=linux-aarch64 ;;
+"Linux x86_64") native=linux-x86_64 ;;
 esac
 
 fail=0
@@ -78,24 +79,35 @@ fi
 
 # the programs, each run on each host
 cases="idle ticks sleep echo files mmap pipe dir udp netudp wall sigint sigexec sigterm"
-for h in macos-aarch64 linux-aarch64; do
-	if [ "$h" != "$native" ] && { [ "$h" = macos-aarch64 ] || [ -z "${MOTE_CONTAINER:-}" ]; }; then
-		echo "os: $h skipped: not this machine${MOTE_CONTAINER:+ (MOTE_CONTAINER runs Linux images only)}"
+for h in macos-aarch64 linux-aarch64 linux-x86_64; do
+	# how h runs here: natively, in MOTE_CONTAINER (Linux on AArch64) or in
+	# MOTE_CONTAINER_AMD64 (Linux on x86-64, under QEMU: no io_uring there,
+	# so only --wake epoll runs, docs/os.md §3.4)
+	wake=
+	if [ "$h" = "$native" ]; then
+		:
+	elif [ "$h" = linux-aarch64 ] && [ -n "${MOTE_CONTAINER:-}" ]; then
+		:
+	elif [ "$h" = linux-x86_64 ] && [ -n "${MOTE_CONTAINER_AMD64:-}" ]; then
+		wake="--wake epoll"
+		echo "os: linux-x86_64 in MOTE_CONTAINER_AMD64 (QEMU has no io_uring): built with --wake epoll"
+	else
+		echo "os: $h skipped: not this machine, and no container for it"
 		continue
 	fi
 	for c in $cases; do
-		golden "$c.$h.expected" "$here" "$mote" run --host "$h" --until 20s "$c.mt"
+		golden "$c.$h.expected" "$here" "$mote" run --host "$h" $wake --until 20s "$c.mt"
 	done
-	MOTE_OS_ARG="set by run.sh" golden "args.$h.expected" "$here" "$mote" run --host "$h" args.mt \
+	MOTE_OS_ARG="set by run.sh" golden "args.$h.expected" "$here" "$mote" run --host "$h" $wake args.mt \
 		-- one "two words"
-	golden "http.$h.expected" "$here/http" "$mote" run --host "$h" --until 20s http.mt
+	golden "http.$h.expected" "$here/http" "$mote" run --host "$h" $wake --until 20s http.mt
 	# the measurement, for the log
-	(cd "$here" && bounded 120 "$mote" run --host "$h" --until 20s idle.mt -- -v) </dev/null 2>&1 |
+	(cd "$here" && bounded 120 "$mote" run --host "$h" $wake --until 20s idle.mt -- -v) </dev/null 2>&1 |
 		sed -n "s/^slept/os: $h: idle.mt slept/p"
-	golden "proj.$h.expected" "$here/proj" "$mote" test --host "$h" --until 20s
+	[ -z "$wake" ] && golden "proj.$h.expected" "$here/proj" "$mote" test --host "$h" --until 20s
 	# Linux's other wake source (docs/os.md §3.3): what waits in it, built
 	# with --wake epoll, against the same lines as on io_uring
-	if [ "$h" = linux-aarch64 ]; then
+	if [ "$h" != macos-aarch64 ] && [ -z "$wake" ]; then
 		for c in idle ticks sleep echo pipe udp netudp sigint sigexec sigterm; do
 			golden "$c.$h.expected" "$here" "$mote" run --host "$h" --wake epoll --until 20s "$c.mt"
 		done

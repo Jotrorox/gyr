@@ -29,6 +29,7 @@ native=
 case "$(uname -s) $(uname -m)" in
 "Darwin arm64") native=macos-aarch64 ;;
 "Linux aarch64") native=linux-aarch64 ;;
+"Linux x86_64") native=linux-x86_64 ;;
 esac
 
 fail=0
@@ -73,9 +74,15 @@ sed -E "s|^(const MAXITER: i64 = )[0-9]+( // BENCH_N)$|\\1$small\\2|" "$root/ben
 grep -q "= $small // BENCH_N" "$tmp/mandel.mt" || { echo "FAIL mandel.mt has no BENCH_N line"; exit 1; }
 
 cases="spawn supervisor blocking async stacks proj contend"
-for h in macos-aarch64 linux-aarch64; do
-	if [ "$h" != "$native" ] && { [ "$h" = macos-aarch64 ] || [ -z "${MOTE_CONTAINER:-}" ]; }; then
-		echo "threads: $h skipped: not this machine${MOTE_CONTAINER:+ (MOTE_CONTAINER runs Linux images only)}"
+for h in macos-aarch64 linux-aarch64 linux-x86_64; do
+	if [ "$h" = "$native" ]; then
+		:
+	elif [ "$h" = linux-aarch64 ] && [ -n "${MOTE_CONTAINER:-}" ]; then
+		:
+	elif [ "$h" = linux-x86_64 ] && [ -n "${MOTE_CONTAINER_AMD64:-}" ]; then
+		:
+	else
+		echo "threads: $h skipped: not this machine, and no container for it"
 		continue
 	fi
 	for c in $cases; do

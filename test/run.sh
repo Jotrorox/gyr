@@ -105,8 +105,11 @@ if [ $# -eq 0 ]; then
 	# their text and llvm-objdump's listing, committed (test/a64/objdump.sh
 	# made it); every entry point of src/a64_enc.h called
 	run unit:a64_forms "$OUT/test_a64_forms" "$root/src/a64_enc.h" "$root/test/a64/forms.objdump"
-	run unit:x64_enc "$OUT/test_x64_enc"
-	run unit:x64_backend "$OUT/test_x64_backend"
+	# every case of the x86-64 encoder: the bytes LLVM's assembler made of
+	# their text and llvm-objdump's mnemonics, committed (test/x64/objdump.sh
+	# made it); every entry point of src/x64_enc.h called
+	run unit:x64_enc "$OUT/test_x64_enc" "$root/src/x64_enc.h" "$root/test/unit/test_x64_enc.c" \
+		"$root/test/x64/forms.objdump"
 	run unit:elf64 "$OUT/test_elf64"
 	run unit:pe "$OUT/test_pe"
 	run unit:dwarf64 "$OUT/test_dwarf64"

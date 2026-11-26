@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L   /* strnlen, fileno */
 /* The ESP32 application image and partition table (docs/esp.md §1, §2,
  * §4): the chips, the writer, the reader and their dumps. Every layout is
  * Espressif's, from the sources docs/esp.md §0 names. */

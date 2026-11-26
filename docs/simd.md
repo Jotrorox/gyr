@@ -449,7 +449,7 @@ bb4:
 (`test/ir/simd.mt`.) `call_ptr` is the only indirect call the IR has: its
 callee field names a body for the signature (all are the same), its
 operands are the pointer and the arguments, `sret` as a call's; the
-AArch64 backend makes it `blr x17`, the x86-64 one `call r11`. Two calls
+AArch64 backend makes it `blr x17`, the x86-64 one `call r10`. Two calls
 racing to resolve store the same pointer. `fnaddr` may name an
 `IRF_DISPATCH` body; that reference keeps the bodies (pass_reach, the
 inliner's clean-up), pass_mconst enters them as it enters an entry point

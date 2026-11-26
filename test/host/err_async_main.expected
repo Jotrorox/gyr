@@ -1,4 +1,0 @@
---- stderr
-mote: error: host linux-x86_64: async fn main runs on the hosted executor, which the x86-64 backend does not build yet (Phase 4 task 69); the AArch64 hosts run it (docs/host.md §14)
-1 error generated.
---- exit 1

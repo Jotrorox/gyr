@@ -1,483 +1,257 @@
-/* x86-64 native host backend driver (Phase 4, Task 69).
- *
- * Sets up the calling convention (System V AMD64 or Win64), lowers IR statics
- * into .rodata/.data/.bss, compiles all functions through x64_ra.c and
- * x64_sel.c, attaches _start and lazy runtime helpers via x64_rt.c, and
- * links/packages the final ELF64 image via x64_out.c. */
+/* The x86-64 backend's driver (Phase 4, task 69; docs/x64.md): value
+ * classes, symbols, the machine-instruction emitters, the System V AMD64
+ * convention, the statics, each function's frame, prologue and epilogue,
+ * and x64_build. It mirrors a64.c. */
 
 #include "x64_impl.h"
-#include "thumb.h"
-
 #include "comptime.h"
 #include "diag.h"
+#include "opt_speed.h"
+#include "thumb.h"
 
-#include <inttypes.h>
+#include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* ---- Type and layout helpers ---- */
+/* ---- Alignment and value classes ---------------------------------------- */
 
-static uint32_t align_up32(uint32_t v, uint32_t a)
+uint32_t x64_align_up(uint32_t v, uint32_t a)
 {
-	if (a <= 1u)
-		return v;
-	return (v + a - 1u) & ~(a - 1u);
+	return a > 1 ? (v + a - 1u) / a * a : v;
 }
 
-uint32_t x64_type_align(struct type *t)
+uint64_t x64_align_up64(uint64_t v, uint64_t a)
+{
+	return a > 1 ? (v + a - 1u) / a * a : v;
+}
+
+int x64_is_float(const struct type *t)
+{
+	return t && t->kind == TY_FLOAT;
+}
+
+int x64_is_fat(const struct type *t)
 {
 	if (!t)
-		return 1u;
-	if (t->kind == TY_SIMD)
-		type_layout(t);
-	if (t->laid == 2 && t->align)
-		return t->align;
-	switch (t->kind) {
-	case TY_UNIT:
-	case TY_NEVER:
-	case TY_BOOL:
-		return 1u;
-	case TY_HANDLE:   /* a u16 on a host (docs/async.md §6) */
-		return 2u;
-	case TY_INT:
-	case TY_FLOAT: {
-		uint32_t b = (t->bits + 7u) / 8u;
-		return b ? (b > 8u ? 8u : b) : 8u;
-	}
-	case TY_UNITQ:
-		if (t->name && strcmp(t->name, "Duration") == 0)
-			return 8u;
-		if (t->name && strcmp(t->name, "Voltage") == 0)
-			return 2u;
-		return 4u;
-	case TY_REF:
-	case TY_PTR:
-	case TY_FN:
-		return 8u;
-	case TY_ARRAY:
-		return t->a ? x64_type_align(t->a) : 1u;
-	case TY_BITS:
-		return t->a ? x64_type_align(t->a) : 4u;
-	default:
-		return t->align ? t->align : 8u;
-	}
-}
-
-uint32_t x64_type_size(struct type *t)
-{
-	if (!t)
-		return 0u;
-	if (t->kind == TY_SIMD)   /* docs/simd.md §2.1 */
-		type_layout(t);
-	if (t->laid == 2)
-		return t->size;
-	switch (t->kind) {
-	case TY_UNIT:
-	case TY_NEVER:
-		return 0u;
-	case TY_BOOL:
-		return 1u;
-	case TY_HANDLE:
-		return 2u;
-	case TY_INT:
-	case TY_FLOAT: {
-		uint32_t b = (t->bits + 7u) / 8u;
-		return b ? b : 8u;
-	}
-	case TY_UNITQ:
-		if (t->name && strcmp(t->name, "Duration") == 0)
-			return 8u;
-		if (t->name && strcmp(t->name, "Voltage") == 0)
-			return 2u;
-		return 4u;
-	case TY_REF:
-		if (t->a && t->a->kind == TY_ARRAY && t->a->sub == ARR_FROZEN)
-			return 16u; /* fat slice pointer: (ptr, len) */
-		return 8u;
-	case TY_PTR:
-	case TY_FN:
-		return 8u;
-	case TY_ARRAY:
-		if (t->sub == ARR_FIXED)
-			return x64_type_size(t->a) * t->len;
-		if (t->sub == ARR_CAP)
-			return align_up32(8u + x64_type_size(t->a) * t->len, x64_type_align(t));
-		return 16u;
-	case TY_BITS:
-		return t->a ? x64_type_size(t->a) : 4u;
-	case TY_OPTION: {
-		uint32_t ps = x64_type_size(t->a);
-		uint32_t pa = x64_type_align(t->a);
-		return align_up32(align_up32(1u, pa) + ps, pa);
-	}
-	case TY_RESULT: {
-		uint32_t s1 = x64_type_size(t->a), s2 = x64_type_size(t->b);
-		uint32_t a1 = x64_type_align(t->a), a2 = x64_type_align(t->b);
-		uint32_t ma = a1 > a2 ? a1 : a2;
-		uint32_t ms = s1 > s2 ? s1 : s2;
-		return align_up32(align_up32(1u, ma) + ms, ma);
-	}
-	case TY_TUPLE: {
-		uint32_t off = 0u, ma = 1u;
-		for (uint32_t i = 0; i < t->n; i++) {
-			uint32_t fa = x64_type_align(t->list[i]);
-			if (fa > ma)
-				ma = fa;
-			off = align_up32(off, fa) + x64_type_size(t->list[i]);
-		}
-		return align_up32(off, ma);
-	}
-	default:
-		return t->size ? t->size : 8u;
-	}
-}
-
-uint8_t x64_scalar_sz(const struct type *t)
-{
-	if (!t)
-		return X64_SZ64;
-	switch (t->kind) {
-	case TY_BOOL:
-		return X64_SZ8;
-	case TY_HANDLE:
-		return X64_SZ16;
-	case TY_INT:
-	case TY_FLOAT:
-		if (t->bits <= 8u)
-			return X64_SZ8;
-		if (t->bits <= 16u)
-			return X64_SZ16;
-		if (t->bits <= 32u)
-			return X64_SZ32;
-		return X64_SZ64;
-	case TY_UNITQ:
-		if (t->name && strcmp(t->name, "Duration") == 0)
-			return X64_SZ64;
-		if (t->name && strcmp(t->name, "Voltage") == 0)
-			return X64_SZ16;
-		return X64_SZ32;
-	case TY_BITS:
-		return x64_scalar_sz(t->a);
-	default:
-		return X64_SZ64;
-	}
-}
-
-int x64_is_fp(const struct type *t)
-{
-	return t && (t->kind == TY_FLOAT || t->kind == TY_SIMD);   /* XMM: floats and vectors */
-}
-
-void x64_em_raw(struct x64_ctx *C, const uint8_t *bytes, size_t len)
-{
-	while (len) {
-		size_t k = len < 8 ? len : 8;
-		struct x64_mi *m = x64_emit(C, XM_RAW);
-		m->sz = (uint8_t)k;
-		m->imm = 0;
-		memcpy(&m->imm, bytes, k);
-		bytes += k;
-		len -= k;
-	}
-}
-
-int x64_xkind(const struct type *t)
-{
-	if (t && t->kind == TY_SIMD)
-		return type_layout((struct type *)t) == 0 && t->size == 32 ? 3 : 2;
-	return t && t->kind == TY_FLOAT && t->bits == 64;
-}
-
-void x64_xmov_rr(struct x64_ctx *C, int kind, uint8_t dst, uint8_t src)
-{
-	uint8_t b[16];
-	if (dst == src)
-		return;
-	if (kind == 3) {
-		x64_em_raw(C, b, x64_avx_rr(b, X64_AVX_VMOVDQU, 1, dst, 0, src));
-		return;
-	}
-	x64_em_sse_rr(C, kind == 2 ? X64_SSE_MOVAPS : kind ? X64_SSE_MOVSD : X64_SSE_MOVSS, dst, src);
-}
-
-void x64_xmov_rm(struct x64_ctx *C, int kind, uint8_t dst, struct x64_mem m)
-{
-	uint8_t b[16];
-	if (kind == 3) {
-		x64_em_raw(C, b, x64_avx_rm(b, X64_AVX_VMOVDQU, 1, dst, 0, m));
-		return;
-	}
-	x64_em_sse_rm(C, kind == 2 ? X64_SSE_MOVDQU : kind ? X64_SSE_MOVSD : X64_SSE_MOVSS, dst, m);
-}
-
-void x64_xmov_mr(struct x64_ctx *C, int kind, struct x64_mem m, uint8_t src)
-{
-	uint8_t b[16];
-	if (kind == 3) {
-		x64_em_raw(C, b, x64_avx_mr(b, X64_AVX_VMOVDQU, 1, m, src));
-		return;
-	}
-	x64_em_sse_mr(C, kind == 2 ? X64_SSE_MOVDQU : kind ? X64_SSE_MOVSD : X64_SSE_MOVSS, m, src);
+		return 0;
+	if (t->kind == TY_OPAQUE && t->name && !strcmp(t->name, "Str"))
+		return 1;
+	return t->kind == TY_REF && t->a && t->a->kind == TY_ARRAY && t->a->sub != ARR_FIXED &&
+	       t->a->sub != ARR_CAP;
 }
 
 int x64_is_signed(const struct type *t)
 {
-	return t && t->kind == TY_INT && (t->flags & INT_SIGNED) != 0u;
-}
-
-int x64_calllike(const struct ir_insn *in)
-{
-	switch (in->op) {
-	case IR_CALL:
-		return 1;
-	case IR_INTRINSIC:   /* the host boundary (docs/host.md §9); docs/simd.md §8, §9.2 */
-		return in->aux == IRI_SYSCALL || in->aux == IRI_IMPORT || in->aux == IRI_EXIT ||
-		       in->aux == IRI_CPU || in->aux == IRI_CALL_PTR;
-	default:
+	if (t && t->kind == TY_BITS)
+		t = t->a;
+	if (!t)
 		return 0;
-	}
+	if (t->kind == TY_INT)
+		return (t->flags & INT_SIGNED) != 0;
+	return t->kind == TY_FLOAT;
 }
 
-/* ---- Calling convention setup (SysV64 & Win64) ---- */
-
-static void init_cc_info(struct x64_cc_info *cc, int win64)
+int x64_is_endian_be(const struct type *t)
 {
-	memset(cc, 0, sizeof *cc);
-	cc->win64 = (uint8_t)(win64 ? 1u : 0u);
-	if (win64) {
-		cc->ngpr_args = 4;
-		cc->nxmm_args = 4;
-		cc->gpr_args[0] = X64_RCX;
-		cc->gpr_args[1] = X64_RDX;
-		cc->gpr_args[2] = X64_R8;
-		cc->gpr_args[3] = X64_R9;
-		for (uint8_t i = 0; i < 4; i++)
-			cc->xmm_args[i] = i;
-		cc->saved_gprs = X64_BIT(X64_RBX) | X64_BIT(X64_RDI) | X64_BIT(X64_RSI) |
-				 X64_BIT(X64_R12) | X64_BIT(X64_R13) | X64_BIT(X64_R14) |
-				 X64_BIT(X64_R15);
-		cc->saved_xmms = X64_BIT(X64_XMM6)  | X64_BIT(X64_XMM7)  |
-				 X64_BIT(X64_XMM8)  | X64_BIT(X64_XMM9)  |
-				 X64_BIT(X64_XMM10) | X64_BIT(X64_XMM11) |
-				 X64_BIT(X64_XMM12) | X64_BIT(X64_XMM13);
-		cc->shadow_bytes = 32u;
-	} else {
-		cc->ngpr_args = 6;
-		cc->nxmm_args = 8;
-		cc->gpr_args[0] = X64_RDI;
-		cc->gpr_args[1] = X64_RSI;
-		cc->gpr_args[2] = X64_RDX;
-		cc->gpr_args[3] = X64_RCX;
-		cc->gpr_args[4] = X64_R8;
-		cc->gpr_args[5] = X64_R9;
-		for (uint8_t i = 0; i < 8; i++)
-			cc->xmm_args[i] = i;
-		cc->saved_gprs = X64_BIT(X64_RBX) | X64_BIT(X64_R12) | X64_BIT(X64_R13) |
-				 X64_BIT(X64_R14) | X64_BIT(X64_R15);
-		cc->saved_xmms = 0u;
-		cc->shadow_bytes = 0u;
-	}
-	/* All GPRs except RSP, RBP, R10 (SCR0), R11 (SCR1). */
-	cc->alloc_gprs = 0xffffu & ~(X64_BIT(X64_RSP) | X64_BIT(X64_RBP) |
-				     X64_BIT(X64_SCR0) | X64_BIT(X64_SCR1));
-	/* All XMMs except XMM14 (FSCR0), XMM15 (FSCR1). */
-	cc->alloc_xmms = 0xffffu & ~(X64_BIT(X64_FSCR0) | X64_BIT(X64_FSCR1));
+	if (t && t->kind == TY_BITS)
+		t = t->a;
+	if (!t || t->kind != TY_INT || !(t->flags & INT_ENDIAN) || !t->name)
+		return 0;
+	size_t n = strlen(t->name);
+	return n >= 2 && !strcmp(t->name + n - 2, "be");
 }
 
-static void compute_fn_abi(const struct x64_cc_info *cc, const struct ir_func *f,
-			   struct x64_abi *abi)
+uint32_t x64_scalar_size(const struct type *t)
 {
-	memset(abi, 0, sizeof *abi);
-	abi->np = f->nparams;
-	if (abi->np > IR_MAX_ARGS + 1)
-		abi->np = IR_MAX_ARGS + 1;
-
-	/* Classify return value. */
-	if (f->sret) {
-		abi->ret_kind = 3;
-		abi->sret_in_reg = 1;
-	} else if (!f->ret || f->ret->kind == TY_UNIT || f->ret->kind == TY_NEVER) {
-		abi->ret_kind = 0;
-	} else if (x64_is_fp(f->ret)) {
-		abi->ret_kind = 2;
-	} else {
-		abi->ret_kind = 1;
+	if (!t)
+		return 8;
+	switch (t->kind) {
+	case TY_UNIT:
+	case TY_NEVER:
+		return 0;
+	case TY_SIMD:
+		return type_layout((struct type *)t) == 0 ? t->size : 16;
+	case TY_BOOL:
+		return 1;
+	case TY_HANDLE:
+		return 2;
+	case TY_INT:
+		return t->bits ? (uint32_t)((t->bits + 7u) / 8u) : 8u;
+	case TY_INTLIT:
+		return 8;
+	case TY_FLOAT:
+		return t->bits == 32 ? 4u : 8u;
+	case TY_BITS:
+		return x64_scalar_size(t->a);
+	case TY_UNITQ:
+		if (t->name && !strcmp(t->name, "Duration"))
+			return 8;
+		if (t->name && !strcmp(t->name, "Voltage"))
+			return 2;
+		return 4;
+	case TY_PTR:
+	case TY_FN:
+		return 8;
+	case TY_REF:
+		/* a link into a pool is its slot number, not an address */
+		if (t->b && type_layout((struct type *)t) == 0)
+			return t->size;
+		return x64_is_fat(t) ? 16u : 8u;
+	case TY_OPAQUE:
+		if (t->name && !strcmp(t->name, "Str"))
+			return 16;
+		if (t->name && !strcmp(t->name, "Critical"))
+			return 4;
+		return 8;
+	default:
+		if (t->laid == 2 && t->size <= 16)
+			return t->size;
+		return 8;
 	}
-
-	uint32_t gi = 0, xi = 0, stk = 0;
-	for (uint32_t i = 0; i < abi->np; i++) {
-		const struct type *pt = (i < f->nregs) ? f->regs[i].ty : NULL;
-		int byref = (f->byval && f->byval[i]) ? 1 : 0;
-		int fp = (!byref && !(f->sret && i == 0) && x64_is_fp(pt)) ? 1 : 0;
-		abi->is_fp[i] = (uint8_t)fp;
-		abi->byref[i] = (uint8_t)byref;
-
-		if (cc->win64) {
-			/* Win64 pairs GPR and XMM slots by positional index 0..3. */
-			if (i < 4u) {
-				abi->reg[i] = (int8_t)(fp ? cc->xmm_args[i] : cc->gpr_args[i]);
-			} else {
-				abi->reg[i] = -1;
-				abi->stack_off[i] = stk;
-				stk += 8u;
-			}
-		} else {
-			if (fp) {
-				if (xi < cc->nxmm_args) {
-					abi->reg[i] = (int8_t)cc->xmm_args[xi++];
-				} else {
-					abi->reg[i] = -1;
-					abi->stack_off[i] = stk;
-					stk += 8u;
-				}
-			} else {
-				if (gi < cc->ngpr_args) {
-					abi->reg[i] = (int8_t)cc->gpr_args[gi++];
-				} else {
-					abi->reg[i] = -1;
-					abi->stack_off[i] = stk;
-					stk += 8u;
-				}
-			}
-		}
-	}
-	abi->stack_bytes = stk;
 }
 
-/* ---- Symbol, function, static, and instruction builders ---- */
-
-struct x64_fn *x64_fn_add(struct x64_ctx *C, const char *name, uint8_t kind, struct ir_func *ir)
+enum x64_rclass x64_reg_class(const struct type *t)
 {
-	struct x64_image *img = C->img;
-	if (img->nfns == img->capfns) {
-		uint32_t nc = img->capfns ? img->capfns * 2u : 16u;
-		struct x64_fn *nf = arena_alloc(C->a, nc * sizeof *nf);
-		if (img->nfns)
-			memcpy(nf, img->fns, img->nfns * sizeof *nf);
-		img->fns = nf;
-		img->capfns = nc;
-	}
-	struct x64_fn *fn = &img->fns[img->nfns++];
-	memset(fn, 0, sizeof *fn);
-	fn->name = name;
-	fn->kind = kind;
-	fn->ir = ir;
-	if (ir && (ir->flags & IRF_EXPORT))
-		fn->exported = 1;
-	return fn;
+	if (!t)
+		return X64C_GPR;
+	if (t->kind == TY_UNIT || t->kind == TY_NEVER)
+		return X64C_NONE;
+	if (t->kind == TY_FLOAT)
+		return t->bits == 32 ? X64C_F32 : X64C_F64;
+	if (t->kind == TY_SIMD)
+		return type_layout((struct type *)t) == 0 && t->size == 32 ? X64C_V256 : X64C_V128;
+	if (x64_is_fat(t))
+		return X64C_PAIR;
+	return X64C_GPR;
 }
 
-uint32_t x64_sym_add(struct x64_ctx *C, uint8_t kind, uint32_t idx, const char *name)
+int x64_is_fp(const struct type *t)
+{
+	return t && (t->kind == TY_FLOAT || t->kind == TY_SIMD);
+}
+
+/* ---- Symbols, functions, data, imports ----------------------------------- */
+
+uint32_t x64_add_sym(struct x64_ctx *C, uint8_t kind, uint32_t idx)
 {
 	if (C->nsyms == C->capsyms) {
-		uint32_t nc = C->capsyms ? C->capsyms * 2u : 32u;
-		struct x64_sym *ns = arena_alloc(C->a, nc * sizeof *ns);
+		uint32_t cap = C->capsyms ? C->capsyms * 2u : 64u;
+		struct x64_sym *ns = arena_alloc(C->a, cap * sizeof *ns);
 		if (C->nsyms)
 			memcpy(ns, C->syms, C->nsyms * sizeof *ns);
 		C->syms = ns;
-		C->capsyms = nc;
+		C->capsyms = cap;
 	}
-	uint32_t id = C->nsyms++;
-	C->syms[id].kind = kind;
-	C->syms[id].idx = idx;
-	C->syms[id].name = name;
-	return id;
+	C->syms[C->nsyms] = (struct x64_sym){kind, idx};
+	return C->nsyms++;
 }
 
-static struct x64_static *add_static_rec(struct x64_ctx *C, const char *name,
-					 uint8_t sect, uint32_t size, uint32_t align,
-					 const void *init_bytes, struct ir_static *irs)
+struct x64_fn *x64_new_fn(struct x64_ctx *C, const char *name, struct ir_func *ir, uint32_t *idx)
 {
-	struct x64_image *img = C->img;
-	if (img->nstatics == img->capstatics) {
-		uint32_t nc = img->capstatics ? img->capstatics * 2u : 16u;
-		struct x64_static *ns = arena_alloc(C->a, nc * sizeof *ns);
-		if (img->nstatics)
-			memcpy(ns, img->statics, img->nstatics * sizeof *ns);
-		img->statics = ns;
-		img->capstatics = nc;
+	if (C->nfns == C->capfns) {
+		uint32_t cap = C->capfns ? C->capfns * 2u : 32u;
+		struct x64_fn *nf = arena_alloc(C->a, cap * sizeof *nf);
+		if (C->nfns)
+			memcpy(nf, C->fns, C->nfns * sizeof *nf);
+		/* the current function moves with the table */
+		if (C->cur)
+			C->cur = nf + (C->cur - C->fns);
+		C->fns = nf;
+		C->capfns = cap;
 	}
-	struct x64_static *st = &img->statics[img->nstatics++];
-	memset(st, 0, sizeof *st);
-	st->ir = irs;
-	st->name = name;
-	st->sect = sect;
-	st->align = align ? align : 1u;
-	st->size = size;
-	if (init_bytes && size) {
-		st->init = arena_alloc(C->a, size);
-		memcpy(st->init, init_bytes, size);
+	uint32_t i = C->nfns++;
+	struct x64_fn *fn = &C->fns[i];
+	memset(fn, 0, sizeof *fn);
+	fn->name = name;
+	fn->ir = ir;
+	if (idx)
+		*idx = i;
+	return fn;
+}
+
+uint32_t x64_add_rodata(struct x64_ctx *C, const void *bytes, uint32_t len, uint32_t align)
+{
+	uint32_t off = x64_align_up(C->extra_ro_len, align ? align : 1u);
+	uint32_t need = off + len;
+	if (need > C->extra_ro_cap) {
+		uint32_t cap = C->extra_ro_cap ? C->extra_ro_cap * 2u : 256u;
+		while (cap < need)
+			cap *= 2u;
+		uint8_t *nb = arena_alloc(C->a, cap);
+		memset(nb, 0, cap);
+		if (C->extra_ro_len)
+			memcpy(nb, C->extra_ro, C->extra_ro_len);
+		C->extra_ro = nb;
+		C->extra_ro_cap = cap;
 	}
-	return st;
+	if (len && bytes)
+		memcpy(C->extra_ro + off, bytes, len);
+	C->extra_ro_len = need;
+	return x64_add_sym(C, X64SYM_RODATA, off);
 }
 
-uint32_t x64_add_rodata(struct x64_ctx *C, const char *name, const void *bytes,
-			uint32_t len, uint32_t align)
+uint32_t x64_add_bss(struct x64_ctx *C, uint32_t size, uint32_t align)
 {
-	uint32_t idx = C->img->nstatics;
-	add_static_rec(C, name, X64S_RODATA, len, align, bytes, NULL);
-	return x64_sym_add(C, X64SYM_STATIC, idx, name);
+	uint32_t off = x64_align_up(C->extra_bss_len, align ? align : 8u);
+	C->extra_bss_len = off + size;
+	return x64_add_sym(C, X64SYM_BSS, off);
 }
 
-uint32_t x64_add_bss(struct x64_ctx *C, const char *name, uint32_t size, uint32_t align)
+uint32_t x64_add_import(struct x64_ctx *C, const char *name, const char *lib)
 {
-	uint32_t idx = C->img->nstatics;
-	add_static_rec(C, name, X64S_BSS, size, align, NULL, NULL);
-	return x64_sym_add(C, X64SYM_STATIC, idx, name);
-}
-
-uint32_t x64_get_import_sym(struct x64_ctx *C, const char *name)
-{
-	struct x64_image *img = C->img;
-	for (uint32_t i = 0; i < C->nsyms; i++) {
-		if (C->syms[i].kind == X64SYM_IMPORT && C->syms[i].name &&
-		    strcmp(C->syms[i].name, name) == 0)
-			return i;
+	for (uint32_t i = 0; i < C->nimports; i++)
+		if (!strcmp(C->imports[i].name, name))
+			return C->imports[i].got_sym;
+	if (C->nimports == C->capimports) {
+		uint32_t cap = C->capimports ? C->capimports * 2u : 16u;
+		struct x64_import *ni = arena_alloc(C->a, cap * sizeof *ni);
+		if (C->nimports)
+			memcpy(ni, C->imports, C->nimports * sizeof *ni);
+		C->imports = ni;
+		C->capimports = cap;
 	}
-	uint32_t imp_idx = img->nimports;
-	const char **ni = arena_alloc(C->a, (imp_idx + 1u) * sizeof *ni);
-	if (imp_idx)
-		memcpy(ni, img->imports, imp_idx * sizeof *ni);
-	ni[imp_idx] = name;
-	img->imports = ni;
-	img->nimports = imp_idx + 1u;
-	return x64_sym_add(C, X64SYM_IMPORT, imp_idx, name);
-}
-
-uint32_t x64_new_label(struct x64_ctx *C)
-{
-	struct x64_fn *fn = C->cur;
-	uint32_t id = fn->nlabels++;
-	/* Reallocate label_at array on growth in chunks of 32. */
-	if (id == 0 || (id & 31u) == 0u) {
-		uint32_t nc = (id + 32u) & ~31u;
-		uint32_t *na = arena_alloc(C->a, nc * sizeof *na);
-		if (id)
-			memcpy(na, fn->label_at, id * sizeof *na);
-		for (uint32_t i = id; i < nc; i++)
-			na[i] = UINT32_MAX;
-		fn->label_at = na;
+	uint32_t i = C->nimports++;
+	C->imports[i].name = name;
+	C->imports[i].lib = lib && *lib ? lib : "libc.so.6";
+	int have = 0;
+	for (uint32_t k = 0; k < C->nneeded; k++)
+		have |= !strcmp(C->needed[k], C->imports[i].lib);
+	if (!have) {
+		if (C->nneeded == C->capneeded) {
+			uint32_t cap = C->capneeded ? C->capneeded * 2u : 8u;
+			const char **nn = arena_alloc(C->a, cap * sizeof *nn);
+			if (C->nneeded)
+				memcpy(nn, C->needed, C->nneeded * sizeof *nn);
+			C->needed = nn;
+			C->capneeded = cap;
+		}
+		C->needed[C->nneeded++] = C->imports[i].lib;
 	}
-	return id;
+	C->imports[i].got_sym = x64_add_sym(C, X64SYM_GOT, i);
+	return C->imports[i].got_sym;
 }
 
-void x64_place_label(struct x64_ctx *C, uint32_t lbl)
+uint32_t x64_need_helper(struct x64_ctx *C, enum x64_helper h)
 {
-	struct x64_mi *m = x64_emit(C, XM_LABEL);
-	m->target = lbl;
-	C->cur->label_at[lbl] = C->cur->nmi - 1u;
+	assert(h < X64H__COUNT);
+	if (C->helper_sym[h] == UINT32_MAX)
+		C->helper_sym[h] = x64_add_sym(C, X64SYM_FUNC, UINT32_MAX);
+	C->helper_used[h] = 1;
+	return C->helper_sym[h];
 }
+
+/* ---- Machine instructions -------------------------------------------------- */
 
 struct x64_mi *x64_emit(struct x64_ctx *C, uint8_t kind)
 {
 	struct x64_fn *fn = C->cur;
 	if (fn->nmi == fn->capmi) {
-		uint32_t nc = fn->capmi ? fn->capmi * 2u : 64u;
-		struct x64_mi *nm = arena_alloc(C->a, nc * sizeof *nm);
+		uint32_t cap = fn->capmi ? fn->capmi * 2u : 64u;
+		struct x64_mi *nm = arena_alloc(C->a, cap * sizeof *nm);
 		if (fn->nmi)
 			memcpy(nm, fn->mi, fn->nmi * sizeof *nm);
 		fn->mi = nm;
-		fn->capmi = nc;
+		fn->capmi = cap;
 	}
 	struct x64_mi *m = &fn->mi[fn->nmi++];
 	memset(m, 0, sizeof *m);
@@ -485,8 +259,67 @@ struct x64_mi *x64_emit(struct x64_ctx *C, uint8_t kind)
 	return m;
 }
 
+uint32_t x64_new_label(struct x64_ctx *C)
+{
+	struct x64_fn *fn = C->cur;
+	if (fn->nlabels == fn->caplabels) {
+		uint32_t cap = fn->caplabels ? fn->caplabels * 2u : 32u;
+		uint32_t *nl = arena_alloc(C->a, cap * sizeof *nl);
+		if (fn->nlabels)
+			memcpy(nl, fn->label_mi, fn->nlabels * sizeof *nl);
+		fn->label_mi = nl;
+		fn->caplabels = cap;
+	}
+	fn->label_mi[fn->nlabels] = UINT32_MAX;
+	return fn->nlabels++;
+}
+
+void x64_place_label(struct x64_ctx *C, uint32_t lbl)
+{
+	assert(lbl < C->cur->nlabels);
+	C->cur->label_mi[lbl] = C->cur->nmi;
+	x64_emit(C, XM_LABEL)->target = lbl;
+}
+
+void x64_mark_line(struct x64_ctx *C, span sp)
+{
+	struct x64_fn *fn = C->cur;
+	if (!sp.end && !sp.start && !sp.file)
+		return;
+	if (fn->nlines && fn->lines[fn->nlines - 1].mi == fn->nmi) {
+		fn->lines[fn->nlines - 1].sp = sp;
+		return;
+	}
+	if (fn->nlines == fn->caplines) {
+		uint32_t cap = fn->caplines ? fn->caplines * 2u : 32u;
+		struct x64_line_mark *nl = arena_alloc(C->a, cap * sizeof *nl);
+		if (fn->nlines)
+			memcpy(nl, fn->lines, fn->nlines * sizeof *nl);
+		fn->lines = nl;
+		fn->caplines = cap;
+	}
+	fn->lines[fn->nlines++] = (struct x64_line_mark){fn->nmi, sp};
+}
+
+void x64_mark_trap(struct x64_ctx *C, int reason, span sp)
+{
+	struct x64_fn *fn = C->cur;
+	if (fn->ntraps == fn->captraps) {
+		uint32_t cap = fn->captraps ? fn->captraps * 2u : 16u;
+		struct x64_trap_mark *nt = arena_alloc(C->a, cap * sizeof *nt);
+		if (fn->ntraps)
+			memcpy(nt, fn->traps, fn->ntraps * sizeof *nt);
+		fn->traps = nt;
+		fn->captraps = cap;
+	}
+	/* the call that follows is the site */
+	fn->traps[fn->ntraps++] = (struct x64_trap_mark){fn->nmi, (uint8_t)reason, sp};
+}
+
 void x64_em_mov_rr(struct x64_ctx *C, uint8_t sz, uint8_t dst, uint8_t src)
 {
+	if (sz < X64_SZ32)
+		sz = X64_SZ32;
 	if (dst == src && sz == X64_SZ64)
 		return;
 	struct x64_mi *m = x64_emit(C, XM_MOV_RR);
@@ -497,34 +330,10 @@ void x64_em_mov_rr(struct x64_ctx *C, uint8_t sz, uint8_t dst, uint8_t src)
 
 void x64_em_mov_ri(struct x64_ctx *C, uint8_t sz, uint8_t dst, int64_t imm)
 {
-	if (imm == 0) {
-		/* xor r32, r32 zero-extends to 64 bits and is shorter (2-3 bytes). */
-		struct x64_mi *m = x64_emit(C, XM_ALU_RR);
-		m->aux = X64_ALU_XOR;
-		m->sz = X64_SZ32;
-		m->rd = dst;
-		m->rs = dst;
-		return;
-	}
-	if (sz == X64_SZ64 && (imm < INT32_MIN || imm > INT32_MAX)) {
-		if ((uint64_t)imm <= UINT32_MAX) {
-			/* mov r32, imm32 zero-extends to 64 bits (5-6 bytes vs 10). */
-			struct x64_mi *m = x64_emit(C, XM_MOV_RI32);
-			m->sz = X64_SZ32;
-			m->rd = dst;
-			m->imm = imm;
-			return;
-		}
-		struct x64_mi *m = x64_emit(C, XM_MOV_RI64);
-		m->sz = X64_SZ64;
-		m->rd = dst;
-		m->imm = imm;
-		return;
-	}
-	struct x64_mi *m = x64_emit(C, XM_MOV_RI32);
-	m->sz = sz;
+	struct x64_mi *m = x64_emit(C, XM_MOV_RI);
+	m->sz = sz == X64_SZ64 ? X64_SZ64 : X64_SZ32;
 	m->rd = dst;
-	m->imm = imm;
+	m->imm = sz == X64_SZ64 ? imm : (int64_t)(uint32_t)imm;
 }
 
 void x64_em_mov_rm(struct x64_ctx *C, uint8_t sz, uint8_t dst, struct x64_mem mem)
@@ -543,22 +352,53 @@ void x64_em_mov_mr(struct x64_ctx *C, uint8_t sz, struct x64_mem mem, uint8_t sr
 	m->mem = mem;
 }
 
+void x64_em_load(struct x64_ctx *C, uint32_t size, int sgn, uint8_t dst, struct x64_mem mem)
+{
+	if (size == 1 || size == 2) {
+		struct x64_mi *m = x64_emit(C, sgn ? XM_MOVSX_RM : XM_MOVZX_RM);
+		m->sz = X64_SZ32;
+		m->aux = (uint8_t)size;
+		m->rd = dst;
+		m->mem = mem;
+		return;
+	}
+	x64_em_mov_rm(C, size >= 8 ? X64_SZ64 : X64_SZ32, dst, mem);
+}
+
+void x64_em_store(struct x64_ctx *C, uint32_t size, struct x64_mem mem, uint8_t src)
+{
+	x64_em_mov_mr(C, size >= 8 ? X64_SZ64 : size == 4 ? X64_SZ32 : size == 2 ? X64_SZ16 : X64_SZ8,
+		      mem, src);
+}
+
 void x64_em_alu_rr(struct x64_ctx *C, enum x64_alu op, uint8_t sz, uint8_t dst, uint8_t src)
 {
 	struct x64_mi *m = x64_emit(C, XM_ALU_RR);
 	m->aux = (uint8_t)op;
-	m->sz = sz;
+	m->sz = sz < X64_SZ32 ? X64_SZ32 : sz;
 	m->rd = dst;
 	m->rs = src;
 }
 
-void x64_em_alu_ri(struct x64_ctx *C, enum x64_alu op, uint8_t sz, uint8_t dst, int32_t imm)
+static int fits_i32(int64_t v)
 {
+	return v >= INT32_MIN && v <= INT32_MAX;
+}
+
+void x64_em_alu_ri(struct x64_ctx *C, enum x64_alu op, uint8_t sz, uint8_t dst, int64_t imm)
+{
+	if (sz < X64_SZ32)
+		sz = X64_SZ32;
+	if (sz == X64_SZ64 && !fits_i32(imm)) {
+		x64_em_mov_ri(C, X64_SZ64, X64_SCR4, imm);
+		x64_em_alu_rr(C, op, sz, dst, X64_SCR4);
+		return;
+	}
 	struct x64_mi *m = x64_emit(C, XM_ALU_RI);
 	m->aux = (uint8_t)op;
 	m->sz = sz;
 	m->rd = dst;
-	m->imm = imm;
+	m->imm = (int32_t)imm;
 }
 
 void x64_em_alu_mi(struct x64_ctx *C, enum x64_alu op, uint8_t sz, struct x64_mem mem, int32_t imm)
@@ -570,6 +410,72 @@ void x64_em_alu_mi(struct x64_ctx *C, enum x64_alu op, uint8_t sz, struct x64_me
 	m->imm = imm;
 }
 
+void x64_em_alu_rm(struct x64_ctx *C, enum x64_alu op, uint8_t sz, uint8_t dst, struct x64_mem mem)
+{
+	struct x64_mi *m = x64_emit(C, XM_ALU_RM);
+	m->aux = (uint8_t)op;
+	m->sz = sz;
+	m->rd = dst;
+	m->mem = mem;
+}
+
+void x64_em_shift_ri(struct x64_ctx *C, enum x64_shift op, uint8_t sz, uint8_t dst, uint8_t k)
+{
+	struct x64_mi *m = x64_emit(C, XM_SHIFT_RI);
+	m->aux = (uint8_t)op;
+	m->sz = sz < X64_SZ32 ? X64_SZ32 : sz;
+	m->rd = dst;
+	m->imm = k;
+}
+
+void x64_em_unary(struct x64_ctx *C, enum x64_unary op, uint8_t sz, uint8_t reg)
+{
+	struct x64_mi *m = x64_emit(C, XM_UNARY_R);
+	m->aux = (uint8_t)op;
+	m->sz = sz < X64_SZ32 ? X64_SZ32 : sz;
+	m->rd = reg;
+}
+
+void x64_em_test_rr(struct x64_ctx *C, uint8_t sz, uint8_t a, uint8_t b)
+{
+	struct x64_mi *m = x64_emit(C, XM_TEST_RR);
+	m->sz = sz < X64_SZ32 ? X64_SZ32 : sz;
+	m->rd = a;
+	m->rs = b;
+}
+
+void x64_em_movzx(struct x64_ctx *C, uint8_t dsz, uint8_t ssz, uint8_t dst, uint8_t src)
+{
+	struct x64_mi *m = x64_emit(C, XM_MOVZX_RR);
+	m->sz = dsz;
+	m->aux = ssz;
+	m->rd = dst;
+	m->rs = src;
+}
+
+void x64_em_movsx(struct x64_ctx *C, uint8_t dsz, uint8_t ssz, uint8_t dst, uint8_t src)
+{
+	if (ssz == X64_SZ32) {
+		struct x64_mi *m = x64_emit(C, XM_MOVSXD_RR);
+		m->rd = dst;
+		m->rs = src;
+		return;
+	}
+	struct x64_mi *m = x64_emit(C, XM_MOVSX_RR);
+	m->sz = dsz;
+	m->aux = ssz;
+	m->rd = dst;
+	m->rs = src;
+}
+
+void x64_em_setcc(struct x64_ctx *C, enum x64_cc cc, uint8_t dst)
+{
+	struct x64_mi *m = x64_emit(C, XM_SETCC);
+	m->cc = (uint8_t)cc;
+	m->rd = dst;
+	x64_em_movzx(C, X64_SZ32, X64_SZ8, dst, dst);
+}
+
 void x64_em_lea(struct x64_ctx *C, uint8_t dst, struct x64_mem mem)
 {
 	struct x64_mi *m = x64_emit(C, XM_LEA);
@@ -578,19 +484,49 @@ void x64_em_lea(struct x64_ctx *C, uint8_t dst, struct x64_mem mem)
 	m->mem = mem;
 }
 
+void x64_em_add_imm(struct x64_ctx *C, uint8_t dst, uint8_t src, int64_t imm)
+{
+	if (imm == 0) {
+		x64_em_mov_rr(C, X64_SZ64, dst, src);
+		return;
+	}
+	if (fits_i32(imm)) {
+		x64_em_lea(C, dst, x64_mem_disp(src, (int32_t)imm));
+		return;
+	}
+	x64_em_mov_ri(C, X64_SZ64, X64_SCR4, imm);
+	x64_em_lea(C, dst, x64_mem_sib(src, X64_SCR4, 1, 0));
+}
+
 void x64_em_lea_sym(struct x64_ctx *C, uint8_t dst, uint32_t sym, int32_t addend)
 {
 	struct x64_mi *m = x64_emit(C, XM_LEA_SYM);
-	m->sz = X64_SZ64;
 	m->rd = dst;
+	m->target = sym;
+	m->imm = addend;
+}
+
+void x64_em_load_sym(struct x64_ctx *C, uint8_t sz, uint8_t dst, uint32_t sym, int32_t addend)
+{
+	struct x64_mi *m = x64_emit(C, XM_LOAD_SYM);
+	m->sz = sz;
+	m->rd = dst;
+	m->target = sym;
+	m->imm = addend;
+}
+
+void x64_em_store_sym(struct x64_ctx *C, uint8_t sz, uint32_t sym, int32_t addend, uint8_t src)
+{
+	struct x64_mi *m = x64_emit(C, XM_STORE_SYM);
+	m->sz = sz;
+	m->rs = src;
 	m->target = sym;
 	m->imm = addend;
 }
 
 void x64_em_jmp(struct x64_ctx *C, uint32_t lbl)
 {
-	struct x64_mi *m = x64_emit(C, XM_JMP_LBL);
-	m->target = lbl;
+	x64_emit(C, XM_JMP_LBL)->target = lbl;
 }
 
 void x64_em_jcc(struct x64_ctx *C, enum x64_cc cc, uint32_t lbl)
@@ -602,14 +538,28 @@ void x64_em_jcc(struct x64_ctx *C, enum x64_cc cc, uint32_t lbl)
 
 void x64_em_call_sym(struct x64_ctx *C, uint32_t sym)
 {
-	struct x64_mi *m = x64_emit(C, XM_CALL_SYM);
-	m->target = sym;
+	x64_emit(C, XM_CALL_SYM)->target = sym;
 }
 
 void x64_em_call_got(struct x64_ctx *C, uint32_t sym)
 {
-	struct x64_mi *m = x64_emit(C, XM_CALL_GOT);
-	m->target = sym;
+	x64_emit(C, XM_CALL_GOT)->target = sym;
+}
+
+void x64_em_push(struct x64_ctx *C, uint8_t r)
+{
+	x64_emit(C, XM_PUSH_R)->rd = r;
+}
+
+void x64_em_pop(struct x64_ctx *C, uint8_t r)
+{
+	x64_emit(C, XM_POP_R)->rd = r;
+}
+
+void x64_em_syscall(struct x64_ctx *C, uint32_t nr)
+{
+	x64_em_mov_ri(C, X64_SZ32, X64_RAX, nr);
+	x64_emit(C, XM_SYSCALL);
 }
 
 void x64_em_sse_rr(struct x64_ctx *C, enum x64_sse_op op, uint8_t dst, uint8_t src)
@@ -636,268 +586,575 @@ void x64_em_sse_mr(struct x64_ctx *C, enum x64_sse_op op, struct x64_mem mem, ui
 	m->mem = mem;
 }
 
-/* ---- Static lowering ---- */
-
-static int is_all_zero(const uint8_t *p, uint32_t n)
+void x64_em_movd_xr(struct x64_ctx *C, uint8_t sz, uint8_t xmm, uint8_t gpr)
 {
-	for (uint32_t i = 0; i < n; i++) {
-		if (p[i] != 0u)
-			return 0;
-	}
-	return 1;
+	struct x64_mi *m = x64_emit(C, XM_MOVD_XR);
+	m->sz = sz;
+	m->rd = xmm;
+	m->rs = gpr;
 }
 
-static void lower_statics(struct x64_ctx *C)
+void x64_em_movd_rx(struct x64_ctx *C, uint8_t sz, uint8_t gpr, uint8_t xmm)
+{
+	struct x64_mi *m = x64_emit(C, XM_MOVD_RX);
+	m->sz = sz;
+	m->rd = gpr;
+	m->rs = xmm;
+}
+
+void x64_em_raw(struct x64_ctx *C, const uint8_t *bytes, size_t len)
+{
+	while (len) {
+		size_t k = len < 8 ? len : 8;
+		struct x64_mi *m = x64_emit(C, XM_RAW);
+		m->sz = (uint8_t)k;
+		memcpy(&m->imm, bytes, k);
+		bytes += k;
+		len -= k;
+	}
+}
+
+int x64_xkind(const struct type *t)
+{
+	if (t && t->kind == TY_SIMD)
+		return type_layout((struct type *)t) == 0 && t->size == 32 ? 3 : 2;
+	return t && t->kind == TY_FLOAT && t->bits == 64;
+}
+
+void x64_xmov_rr(struct x64_ctx *C, int kind, uint8_t dst, uint8_t src)
+{
+	uint8_t b[16];
+	if (dst == src)
+		return;
+	if (kind == 3) {
+		x64_em_raw(C, b, x64_avx_rr(b, X64_AVX_VMOVDQU, 1, dst, 0, src));
+		return;
+	}
+	/* movaps: the whole register, whatever the kind (no partial merge) */
+	x64_em_sse_rr(C, X64_SSE_MOVAPS, dst, src);
+}
+
+void x64_xmov_rm(struct x64_ctx *C, int kind, uint8_t dst, struct x64_mem m)
+{
+	uint8_t b[16];
+	if (kind == 3) {
+		x64_em_raw(C, b, x64_avx_rm(b, X64_AVX_VMOVDQU, 1, dst, 0, m));
+		return;
+	}
+	x64_em_sse_rm(C, kind == 2 ? X64_SSE_MOVDQU : kind ? X64_SSE_MOVSD : X64_SSE_MOVSS, dst, m);
+}
+
+void x64_xmov_mr(struct x64_ctx *C, int kind, struct x64_mem m, uint8_t src)
+{
+	uint8_t b[16];
+	if (kind == 3) {
+		x64_em_raw(C, b, x64_avx_mr(b, X64_AVX_VMOVDQU, 1, m, src));
+		return;
+	}
+	x64_em_sse_mr(C, kind == 2 ? X64_SSE_MOVDQU : kind ? X64_SSE_MOVSD : X64_SSE_MOVSS, m, src);
+}
+
+/* ---- System V AMD64 ---------------------------------------------------------- */
+
+static const uint8_t arg_gprs[6] = {X64_RDI, X64_RSI, X64_RDX, X64_RCX, X64_R8, X64_R9};
+
+/* A Mote function's convention: System V's registers and stack; an
+ * aggregate of at most 16 bytes is returned in rax (and rdx), and a byval
+ * one of at most 16 bytes passed in one or two GPRs, as System V's INTEGER
+ * class; a larger byval aggregate is passed as the address of the caller's
+ * copy (docs/x64.md §3), and a larger result through the address in rdi. */
+void x64_compute_abi(const struct x64_ctx *C, const struct ir_func *f, struct x64_abi *a)
+{
+	(void)C;
+	memset(a, 0, sizeof *a);
+	a->np = f->nparams;
+	for (uint32_t i = 0; i < IR_MAX_ARGS + 1; i++)
+		a->reg[i] = -1;
+
+	uint32_t ngpr = 0, nxmm = 0, stk = 0;
+	if (f->sret) {
+		struct type *rt = f->ret;
+		uint32_t rsz = rt && type_layout(rt) == 0 ? rt->size : 0;
+		a->ret_size = rsz;
+		if (rsz <= 16u) {
+			a->ret_agg = 1;
+			a->ret_cls = rsz > 8u ? X64C_PAIR : rsz ? X64C_GPR : X64C_NONE;
+		} else {
+			a->ret_mem = 1;
+			a->ret_cls = X64C_NONE;
+		}
+		if (a->np > 0) {
+			a->cls[0] = X64C_GPR;
+			a->nwords[0] = a->ret_mem;
+			if (a->ret_mem)
+				a->reg[0] = (int8_t)arg_gprs[ngpr++];
+		}
+	} else {
+		a->ret_cls = (uint8_t)x64_reg_class(f->ret);
+	}
+
+	for (uint32_t j = f->sret ? 1u : 0u; j < a->np && j <= IR_MAX_ARGS; j++) {
+		struct type *pt = j < f->nregs ? f->regs[j].ty : NULL;
+		if (f->byval && f->byval[j]) {
+			struct type *agg = pt && pt->kind == TY_REF ? pt->a : pt;
+			uint32_t sz = agg && type_layout(agg) == 0 ? agg->size : 8u;
+			a->byval[j] = 1;
+			a->size[j] = sz;
+			a->cls[j] = X64C_GPR;
+			if (sz == 0)
+				continue;
+			if (sz <= 16u) {
+				uint32_t nw = (sz + 7u) / 8u;
+				a->nwords[j] = (uint8_t)nw;
+				if (ngpr + nw <= 6u) {
+					a->reg[j] = (int8_t)arg_gprs[ngpr];
+					a->reg2[j] = nw == 2 ? arg_gprs[ngpr + 1] : 0;
+					ngpr += nw;
+				} else {
+					a->stk_off[j] = stk;
+					stk += nw * 8u;
+				}
+			} else {
+				a->byref[j] = 1;
+				a->nwords[j] = 1;
+				if (ngpr < 6u) {
+					a->reg[j] = (int8_t)arg_gprs[ngpr++];
+				} else {
+					a->stk_off[j] = stk;
+					stk += 8u;
+				}
+			}
+			continue;
+		}
+		enum x64_rclass cls = x64_reg_class(pt);
+		a->cls[j] = (uint8_t)cls;
+		if (cls == X64C_NONE)
+			continue;
+		if (cls == X64C_F32 || cls == X64C_F64 || cls == X64C_V128 || cls == X64C_V256) {
+			uint32_t sz = cls == X64C_V256 ? 32u : cls == X64C_V128 ? 16u : 8u;
+			a->nwords[j] = 1;
+			if (nxmm < 8u) {
+				a->reg[j] = (int8_t)nxmm++;
+			} else {
+				stk = x64_align_up(stk, sz);
+				a->stk_off[j] = stk;
+				stk += sz;
+			}
+			continue;
+		}
+		if (cls == X64C_PAIR) {
+			a->nwords[j] = 2;
+			if (ngpr + 2u <= 6u) {
+				a->reg[j] = (int8_t)arg_gprs[ngpr];
+				a->reg2[j] = arg_gprs[ngpr + 1];
+				ngpr += 2u;
+			} else {
+				a->stk_off[j] = stk;
+				stk += 16u;
+			}
+			continue;
+		}
+		a->nwords[j] = 1;
+		if (ngpr < 6u) {
+			a->reg[j] = (int8_t)arg_gprs[ngpr++];
+		} else {
+			a->stk_off[j] = stk;
+			stk += 8u;
+		}
+	}
+	a->stack_args = x64_align_up(stk, 16u);
+}
+
+/* ---- Statics ------------------------------------------------------------------- */
+
+static void place_statics(struct x64_ctx *C)
 {
 	struct ir_program *ir = C->ir;
-	C->st_sym = arena_alloc(C->a, (ir->nstatics ? ir->nstatics : 1u) * sizeof *C->st_sym);
+	C->nstatic_ids = ir->nstatic_ids + 1;
+	C->static_of_id = arena_alloc(C->a, C->nstatic_ids * sizeof *C->static_of_id);
+	C->tls_off_of_id = arena_alloc(C->a, C->nstatic_ids * sizeof *C->tls_off_of_id);
+	C->tls_prog_of_id = arena_alloc(C->a, C->nstatic_ids);
+	for (uint32_t i = 0; i < C->nstatic_ids; i++) {
+		C->static_of_id[i] = UINT32_MAX;
+		C->tls_off_of_id[i] = UINT32_MAX;
+		C->tls_prog_of_id[i] = 0;
+	}
+	uint32_t tcap[1 + X64_MAX_THREADS] = {0};
+	for (uint32_t k = 0; k <= X64_MAX_THREADS; k++)
+		C->tls_size[k] = X64_THREAD_HEADER;
+	if (!ir->nstatics)
+		return;
+	C->statics = arena_alloc(C->a, ir->nstatics * sizeof *C->statics);
+	C->static_sym = arena_alloc(C->a, ir->nstatics * sizeof *C->static_sym);
+	C->capstatics = ir->nstatics;
 
 	for (uint32_t i = 0; i < ir->nstatics; i++) {
 		struct ir_static *s = ir->statics[i];
-		uint32_t sz = s->blob ? s->blob_len : x64_type_size(s->ty);
-		uint32_t al = s->align ? (uint32_t)s->align : x64_type_align(s->ty);
-		uint8_t *buf = NULL;
-		uint8_t sect;
-
+		uint32_t sz = 0, al = 1;
+		/* the data stacks' region: _start maps it (docs/host.md §13.1) */
+		if (s == ir->ds_region)
+			continue;
+		if (s->thread && s->thread <= C->nthreads && s == ir->tds_region[s->thread])
+			continue;
+		uint8_t *init = NULL;
 		if (s->blob && s->blob_len) {
-			buf = arena_alloc(C->a, s->blob_len);
-			memcpy(buf, s->blob, s->blob_len);
 			sz = s->blob_len;
-		} else if (s->init && sz) {
-			buf = arena_alloc(C->a, sz);
-			memset(buf, 0, sz);
-			long n = comptime_to_bytes(s->init, s->ty, buf, sz);
-			/* what comptime's layout does not take (a Critical<T>'s or an
-			 * Atomic's value), as the part backends lay it out */
-			if (n < 0) {
-				memset(buf, 0, sz);
-				if (type_layout(s->ty) != 0 || s->ty->size > sz || thumb_lay(s->init, s->ty, buf) != 0) {
-					error_at(s->sp, "the initial value of static %s cannot be laid out by the "
-						 "x86-64 backend", s->name ? s->name : "<static>");
-					memset(buf, 0, sz);
+			al = s->align ? s->align : 8u;
+			init = arena_alloc(C->a, sz);
+			memcpy(init, s->blob, sz);
+		} else if (s->ty && type_layout(s->ty) == 0) {
+			sz = s->ty->size;
+			al = s->ty->align ? s->ty->align : 1u;
+			if (s->align > al)
+				al = s->align;
+			if (s->init && sz > 0) {
+				init = arena_alloc(C->a, sz + 1);
+				memset(init, 0, sz + 1);
+				long got = comptime_to_bytes(s->init, s->ty, init, sz);
+				if (got > 0 && (uint32_t)got > sz)
+					sz = (uint32_t)got;
+				if (got < 0) {
+					memset(init, 0, sz + 1);
+					int rc = thumb_lay(s->init, s->ty, init);
+					if (rc) {
+						error_at(s->sp, rc == -2 ? "the initial value of static %s holds a "
+							 "reference, which is not supported by the x86-64 backend"
+							 : "the initial value of static %s cannot be laid out by the "
+							 "x86-64 backend", s->name);
+						C->errors++;
+					}
 				}
 			}
-		}
-
-		/* by the IR's space, as the part backends place statics: a RAM
-		 * static need not be `var` (Critical<T>, Atomic<T>, Pool) */
-		if (s->space != IRS_RAM) {
-			sect = X64S_RODATA;
-			if (!buf && sz) {
-				buf = arena_alloc(C->a, sz);
-				memset(buf, 0, sz);
+		} else if (s->init) {
+			uint32_t cap = 4096u;
+			if (s->init->kind == CV_ARRAY && s->init->u.agg.n > 0)
+				cap = s->init->u.agg.n * 16u + 64u;
+			uint8_t *tmp = arena_alloc(C->a, cap);
+			long got = comptime_to_bytes(s->init, s->ty, tmp, cap);
+			if (got > 0) {
+				sz = (uint32_t)got;
+				init = tmp;
 			}
-		} else if (buf && !is_all_zero(buf, sz)) {
-			sect = X64S_DATA;
-		} else {
-			sect = X64S_BSS;
-			buf = NULL;
+			al = s->align ? s->align : 1u;
+		}
+		if (!al)
+			al = 1;
+		if (C->hm && C->hm->page_size && sz >= C->hm->page_size && al < C->hm->page_size)
+			al = C->hm->page_size;
+
+		/* a thread program's own static: in its block (docs/threads.md §4) */
+		if (s->thread && s->thread <= C->nthreads && s->space == IRS_RAM) {
+			uint32_t k = s->thread, off = x64_align_up(C->tls_size[k], al);
+			uint32_t need = off + sz - X64_THREAD_HEADER;
+			if (need > tcap[k]) {
+				uint32_t nc = tcap[k] ? tcap[k] : 256u;
+				while (nc < need)
+					nc *= 2;
+				uint8_t *t = arena_alloc(C->a, nc);
+				memset(t, 0, nc);
+				if (tcap[k])
+					memcpy(t, C->tls_tmpl[k], tcap[k]);
+				C->tls_tmpl[k] = t;
+				tcap[k] = nc;
+			}
+			if (init)
+				memcpy(C->tls_tmpl[k] + off - X64_THREAD_HEADER, init, sz);
+			C->tls_size[k] = off + sz;
+			if (s->id < C->nstatic_ids) {
+				C->tls_off_of_id[s->id] = off;
+				C->tls_prog_of_id[s->id] = (uint8_t)k;
+			}
+			continue;
 		}
 
-		uint32_t st_idx = C->img->nstatics;
-		add_static_rec(C, s->name ? s->name : "<static>", sect, sz, al, buf, s);
-		C->st_sym[i] = x64_sym_add(C, X64SYM_STATIC, st_idx, s->name);
+		int all_zero = 1;
+		for (uint32_t k = 0; init && k < sz; k++)
+			if (init[k]) {
+				all_zero = 0;
+				break;
+			}
+		uint8_t sect;
+		if (s->space != IRS_RAM) {
+			sect = HOST_SECT_RODATA;
+		} else if (init && !all_zero) {
+			sect = HOST_SECT_DATA;
+		} else {
+			sect = HOST_SECT_BSS;
+			init = NULL;
+		}
+		uint32_t idx = C->nstatics++;
+		struct x64_static *st = &C->statics[idx];
+		memset(st, 0, sizeof *st);
+		st->ir = s;
+		st->name = s->name ? s->name : "<static>";
+		st->sect = sect;
+		st->align = al;
+		st->size = sz;
+		st->init = init;
+		if (s->id < C->nstatic_ids)
+			C->static_of_id[s->id] = idx;
+		C->static_sym[idx] = x64_add_sym(C, X64SYM_STATIC, idx);
+		if (s->name && !strcmp(s->name, "hal.host.ARGS") && sz == 24u)
+			C->args_sym = C->static_sym[idx];
+		if (s->name && !strcmp(s->name, "hal.host.HANDLED") && sz == 8u)
+			C->handled_sym = C->static_sym[idx];
 	}
 }
 
-/* ---- Main build driver ---- */
+/* ---- One function -------------------------------------------------------------- */
 
-struct x64_image *x64_build(struct ir_program *ir, const struct host_manifest *hm, unsigned flags)
+static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 {
-	if (!ir)
-		return NULL;
+	struct x64_cg g;
+	memset(&g, 0, sizeof g);
+	g.C = C;
+	g.f = f;
+	g.fn = &C->fns[fn_idx];
+	C->cur = g.fn;
+	g.abi = &C->abi[f->mark];
+	g.res_slot = UINT32_MAX;
 
-	struct x64_image *img = calloc(1, sizeof *img);
+	x64_ra_run(C, f, g.abi, &g.ra);
+
+	g.uses = arena_alloc(C->a, (f->nregs + 1) * sizeof *g.uses);
+	memset(g.uses, 0, (f->nregs + 1) * sizeof *g.uses);
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			for (uint32_t k = 0; k < in->n; k++)
+				if (in->a[k].kind == IRO_REG && in->a[k].reg < f->nregs)
+					g.uses[in->a[k].reg]++;
+			if (in->sret != IR_NONE && in->sret < f->nregs)
+				g.uses[in->sret]++;
+		}
+
+	/* the outgoing arguments and the call temporaries over every call */
+	uint32_t max_out = 0, max_ct = 0;
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			if (in->op == IR_INTRINSIC && in->aux == IRI_IMPORT && in->n > 6u) {
+				uint32_t out = x64_align_up(8u * (in->n - 6u), 16u);
+				if (out > max_out)
+					max_out = out;
+			}
+			int call_ptr = in->op == IR_INTRINSIC && in->aux == IRI_CALL_PTR;
+			if ((in->op != IR_CALL && !call_ptr) || !in->callee) {
+				if (in->op == IR_CALL && !in->callee) {   /* through a function value */
+					uint32_t out = in->n > 7u ? x64_align_up(16u * (in->n - 1u), 16u) : 0;
+					if (out > max_out)
+						max_out = out;
+				}
+				continue;
+			}
+			const struct x64_abi *ca = &C->abi[in->callee->mark];
+			if (ca->stack_args > max_out)
+				max_out = ca->stack_args;
+			uint32_t ct = 0, po = in->callee->sret ? 1u : 0u, base = call_ptr ? 1u : 0u;
+			for (uint32_t k = 0; k + base < in->n && k + po < ca->np; k++)
+				if (ca->byval[k + po] && ca->size[k + po])
+					ct += x64_align_up(ca->size[k + po], 16u);
+			if (ct > max_ct)
+				max_ct = ct;
+		}
+
+	if (C->check_roots && max_out < 64u)
+		max_out = 64u;   /* root_check's extents (x64_sel.c) */
+	uint32_t off = max_out;
+	g.outgoing = max_out;
+	g.calltmp_base = x64_align_up(off, 16u);
+	off = g.calltmp_base + max_ct;
+	if (g.abi->ret_agg && g.abi->ret_size > 0) {
+		off = x64_align_up(off, 8u);
+		g.res_slot = off;
+		off += x64_align_up(g.abi->ret_size, 8u);
+	}
+	g.psave = arena_alloc(C->a, (g.abi->np + 1) * sizeof *g.psave);
+	for (uint32_t j = 0; j < g.abi->np; j++) {
+		g.psave[j] = UINT32_MAX;
+		if (g.abi->byval[j] && !g.abi->byref[j] && g.abi->reg[j] >= 0 && g.abi->size[j] > 0) {
+			off = x64_align_up(off, 8u);
+			g.psave[j] = off;
+			off += x64_align_up(g.abi->size[j], 8u);
+		}
+	}
+	g.slot_off = arena_alloc(C->a, (f->nslots + 1) * sizeof *g.slot_off);
+	for (uint32_t s = 0; s < f->nslots; s++) {
+		struct type *st = f->slots[s].ty;
+		uint32_t sz = 8u, al = 8u;
+		if (st && type_layout(st) == 0) {
+			sz = st->size;
+			al = st->align ? st->align : 1u;
+		}
+		if (al > 16u)
+			al = 16u;
+		off = x64_align_up(off, al);
+		g.slot_off[s] = off;
+		off += sz ? sz : 1u;
+	}
+	g.spill_base = x64_align_up(off, 32u);
+	off = g.spill_base + g.ra.spill_bytes;
+
+	uint8_t sgpr[8];
+	int nsgpr = 0;
+	static const uint8_t callee[] = {X64_RBX, X64_R12, X64_R13, X64_R14, X64_R15};
+	for (size_t k = 0; k < sizeof callee; k++)
+		if (g.ra.saved_gprs & X64_BIT(callee[k]))
+			sgpr[nsgpr++] = callee[k];
+	g.save_gpr_off = x64_align_up(off, 8u);
+	off = g.save_gpr_off + (uint32_t)nsgpr * 8u;
+	g.frame = x64_align_up(off, 16u);
+	g.has_frame = g.frame > 0 || g.ra.has_call || (C->flags & HOST_OPT_DEBUG) != 0;
+	g.fn->stack_frame = g.frame + (g.has_frame ? 8u : 0u) + 8u;
+
+	g.blk_lbl = arena_alloc(C->a, (f->nblocks + 1) * sizeof *g.blk_lbl);
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		g.blk_lbl[b] = x64_new_label(C);
+	g.epi_lbl = x64_new_label(C);
+
+	/* prologue: rbp, the frame, the callee-saved registers */
+	if (g.has_frame) {
+		x64_em_push(C, X64_RBP);
+		x64_em_mov_rr(C, X64_SZ64, X64_RBP, X64_RSP);
+		if (g.frame)
+			x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, g.frame);
+		for (int k = 0; k < nsgpr; k++)
+			x64_em_mov_mr(C, X64_SZ64, x64_mem_disp(X64_RSP, (int32_t)(g.save_gpr_off + 8u * (uint32_t)k)),
+				      sgpr[k]);
+	}
+	x64_gen_entry(&g);
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		x64_place_label(C, g.blk_lbl[b]);
+		const struct ir_block *bb = &f->blocks[b];
+		for (uint32_t i = 0; i < bb->n; i++) {
+			g.skip_next = 0;
+			x64_gen_insn(&g, b, i);
+			i += (uint32_t)g.skip_next;
+		}
+	}
+	x64_place_label(C, g.epi_lbl);
+	if (x64_uses_ymm(&g))
+		x64_em_raw(C, (const uint8_t *)"\xc5\xf8\x77", 3);   /* vzeroupper */
+	if (g.has_frame) {
+		for (int k = 0; k < nsgpr; k++)
+			x64_em_mov_rm(C, X64_SZ64, sgpr[k],
+				      x64_mem_disp(X64_RSP, (int32_t)(g.save_gpr_off + 8u * (uint32_t)k)));
+		x64_em_mov_rr(C, X64_SZ64, X64_RSP, X64_RBP);
+		x64_em_pop(C, X64_RBP);
+	}
+	x64_emit(C, XM_RET);
+}
+
+/* ---- The build ---------------------------------------------------------------- */
+
+struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *hm, unsigned flags)
+{
+	if (!ir || !hm)
+		return NULL;
+	ir_select_variants(ir);
+	if (flags & HOST_OPT_SPEED)
+		opt_speed_run(ir);
+
+	struct a64_image *img = calloc(1, sizeof *img);
 	if (!img)
 		return NULL;
-	arena_init(&img->a, 0);
-	img->hm = hm;
-	img->flags = flags;
-	img->win64 = (hm && hm->abi == HOST_ABI_WIN64) ? 1u : 0u;
-	if (ir->ds_region != NULL)
-		img->has_data_stacks = 1u;
+	img->host = hm;
+	img->check_roots = (flags & HOST_OPT_CHECK_ROOTS) != 0;
 
 	struct x64_ctx C;
 	memset(&C, 0, sizeof C);
 	C.a = &img->a;
-	C.ir = ir;
 	C.img = img;
-	C.start_sym = UINT32_MAX;
-	C.trap_sym = UINT32_MAX;
-	C.trap_msg_sym = UINT32_MAX;
-	C.ds_base_sym = UINT32_MAX;
+	C.ir = ir;
+	C.hm = hm;
+	C.flags = flags;
+	C.check_roots = img->check_roots;
+	C.start_fn_idx = UINT32_MAX;
+	C.main_sym = UINT32_MAX;
+	C.bss_ds_base_sym = UINT32_MAX;
+	C.bss_test_case_sym = UINT32_MAX;
+	C.bss_test_verdict_sym = UINT32_MAX;
+	C.args_sym = UINT32_MAX;
+	C.handled_sym = UINT32_MAX;
+	C.bss_stack_sym = UINT32_MAX;
+	C.bss_altstack_sym = UINT32_MAX;
+	C.stack_need_sym = UINT32_MAX;
+	C.trap_tab_sym = UINT32_MAX;
+	C.test_msg_sym = UINT32_MAX;
+	C.bss_mincore_sym = UINT32_MAX;
+	C.bss_bench_sym = UINT32_MAX;
+	C.bss_cpu_sym = UINT32_MAX;
+	C.bss_main_tcb_sym = UINT32_MAX;
 	C.f32_neg_sym = UINT32_MAX;
 	C.f64_neg_sym = UINT32_MAX;
-	C.cpu_sym = UINT32_MAX;
-	init_cc_info(&C.abi_info, img->win64);
+	for (uint32_t k = 0; k < ir->nvectors; k++)
+		if (ir->vectors[k].fn && ir->vectors[k].number > 0 && ir->vectors[k].number <= 64)
+			C.sigmask |= UINT64_C(1) << (ir->vectors[k].number - 1);
+	C.nthreads = ir->nthreads < X64_MAX_THREADS ? ir->nthreads : X64_MAX_THREADS;
+	for (uint32_t k = 0; k <= X64_MAX_THREADS; k++)
+		C.tdesc_sym[k] = UINT32_MAX;
+	for (int h = 0; h < X64H__COUNT; h++)
+		C.helper_sym[h] = UINT32_MAX;
 
-	/* Lower IR statics into .rodata/.data/.bss. */
-	lower_statics(&C);
+	C.fn_sym = arena_alloc(C.a, (ir->nfuncs + 1) * sizeof *C.fn_sym);
+	C.fn_idx = arena_alloc(C.a, (ir->nfuncs + 1) * sizeof *C.fn_idx);
+	C.abi = arena_alloc(C.a, (ir->nfuncs + 1) * sizeof *C.abi);
 
-	/* Allocate .bss pointer for data-stack reservation only when used. */
-	if (img->has_data_stacks)
-		C.ds_base_sym = x64_add_bss(&C, "__mote_ds_base", 8u, 8u);
+	/* _start first: a static ELF's entry is the start of .text */
+	struct x64_fn *sfn = x64_new_fn(&C, "_start", NULL, &C.start_fn_idx);
+	sfn->is_start = 1;
 
-	/* Compute ABI and register symbols for all IR functions. */
-	uint32_t nf = ir->nfuncs;
-	C.fn_abi = arena_alloc(C.a, (nf ? nf : 1u) * sizeof *C.fn_abi);
-	C.fn_sym = arena_alloc(C.a, (nf ? nf : 1u) * sizeof *C.fn_sym);
-
-	struct ir_func *main_fn = NULL;
-	uint32_t main_sym = UINT32_MAX;
-
-	/* Reserve _start slot first so it sits at text_vaddr (clean entry). */
-	if (!(flags & X64_F_SHARED)) {
-		uint32_t sidx = img->nfns;
-		x64_fn_add(&C, "_start", X64F_START, NULL);
-		C.start_sym = x64_sym_add(&C, X64SYM_FN, sidx, "_start");
-	}
-
-	int has_extern = 0;
-	for (uint32_t i = 0; i < nf; i++) {
+	int start_found = 0;
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
 		struct ir_func *f = ir->funcs[i];
 		f->mark = i;
-		compute_fn_abi(&C.abi_info, f, &C.fn_abi[i]);
-
+		C.fn_idx[i] = UINT32_MAX;
+		x64_compute_abi(&C, f, &C.abi[i]);
 		if (f->flags & IRF_EXTERN) {
-			has_extern = 1;
-			C.fn_sym[i] = x64_get_import_sym(&C, f->name);
-		} else if (f->nblocks == 0 && f->name && strncmp(f->name, "sys_", 4) == 0) {
-			/* Pure syscall intrinsic stub — lowered inline, no body emitted. */
-			C.fn_sym[i] = UINT32_MAX;
-		} else {
-			uint32_t fidx = img->nfns;
-			x64_fn_add(&C, f->name ? f->name : "<fn>", X64F_FUNC, f);
-			C.fn_sym[i] = x64_sym_add(&C, X64SYM_FN, fidx, f->name);
-			if ((f->flags & IRF_MAIN) ||
-			    (!main_fn && f->name && strcmp(f->name, "main") == 0)) {
-				main_fn = f;
-				main_sym = C.fn_sym[i];
-			}
-		}
-	}
-
-	/* Default DT_NEEDED to libc.so.6 for dynamic builds with external imports. */
-	if (has_extern && (flags & (X64_F_DYNAMIC | X64_F_SHARED)) && img->nneeded == 0) {
-		const char **nd = arena_alloc(C.a, sizeof *nd);
-		nd[0] = "libc.so.6";
-		img->needed = nd;
-		img->nneeded = 1u;
-	}
-
-	/* Emit _start before user functions (populates img->fns[0]). */
-	if (C.start_sym != UINT32_MAX) {
-		int main_ret_int = (main_fn && main_fn->ret &&
-				    main_fn->ret->kind == TY_INT) ? 1 : 0;
-		x64_emit_start(&C, main_sym, main_ret_int);
-	}
-
-	/* Compile every non-extern IR function. */
-	arena tmp;
-	arena_init(&tmp, 0);
-	for (uint32_t i = 0; i < img->nfns; i++) {
-		struct x64_fn *fn = &img->fns[i];
-		if (fn->kind != X64F_FUNC || !fn->ir)
+			const char *cname = f->decl && f->decl->name ? f->decl->name : f->name;
+			C.fn_sym[i] = x64_add_import(&C, cname, NULL);
 			continue;
-		arena_reset(&tmp);
-		if (x64_compile_func(&C, fn->ir, fn, &tmp) != 0) {
-			arena_free(&tmp);
-			x64_free(img);
-			return NULL;
+		}
+		if (!(f->flags & IRF_LOWERED) || !f->nblocks) {
+			C.fn_sym[i] = UINT32_MAX;
+			continue;
+		}
+		uint32_t fi = 0;
+		struct x64_fn *fn = x64_new_fn(&C, f->name ? f->name : "<fn>", f, &fi);
+		fn->is_export = (f->flags & IRF_EXPORT) != 0;
+		C.fn_idx[i] = fi;
+		C.fn_sym[i] = x64_add_sym(&C, X64SYM_FUNC, fi);
+		if (f->thread) {
+		} else if (f->flags & IRF_START) {
+			C.main_sym = C.fn_sym[i];
+			start_found = 1;
+		} else if (!start_found && ((f->flags & IRF_MAIN) || (f->name && !strcmp(f->name, "main")))) {
+			if (C.main_sym == UINT32_MAX || (f->flags & IRF_MAIN))
+				C.main_sym = C.fn_sym[i];
 		}
 	}
-	arena_free(&tmp);
 
-	/* Emit lazily referenced runtime helpers (e.g. __mote_trap). */
-	x64_emit_runtime(&C);
+	place_statics(&C);
+	if (C.nthreads)
+		x64_thread_descs(&C);
+	if (ir->nds > 0)
+		C.bss_ds_base_sym = x64_add_bss(&C, 16u, 8u);
+	if (flags & HOST_OPT_TEST) {
+		C.bss_test_case_sym = x64_add_bss(&C, 8u, 8u);
+		C.bss_test_verdict_sym = x64_add_bss(&C, 8u, 8u);
+	}
 
-	/* Relax branches, compute ELF64 layout, encode bytes, package ELF64. */
-	if (x64_link_and_emit(&C) != 0) {
-		x64_free(img);
+	for (uint32_t i = 0; i < ir->nfuncs; i++)
+		if (C.fn_idx[i] != UINT32_MAX)
+			compile_func(&C, ir->funcs[i], C.fn_idx[i]);
+
+	x64_emit_start(&C);
+	x64_emit_helpers(&C);
+	x64_finish_stack(&C);
+
+	if (C.errors || diag_error_count() || x64_link_and_emit(&C) != 0) {
+		a64_image_free(img);
 		return NULL;
 	}
-
 	return img;
-}
-
-void x64_free(struct x64_image *img)
-{
-	if (!img)
-		return;
-	arena_free(&img->a);
-	free(img);
-}
-
-int x64_write_fp(const struct x64_image *img, FILE *fp)
-{
-	if (!img || !fp)
-		return -1;
-	return elf64_write_fp(&img->elf, fp);
-}
-
-int x64_write_file(const struct x64_image *img, const char *path)
-{
-	if (!img || !path)
-		return -1;
-	FILE *fp = fopen(path, "wb");
-	if (!fp)
-		return -1;
-	int rc = elf64_write_fp(&img->elf, fp);
-	if (fclose(fp) != 0)
-		rc = -1;
-	return rc;
-}
-
-void x64_print_asm(const struct x64_image *img, FILE *out)
-{
-	if (!img || !out)
-		return;
-	for (uint32_t i = 0; i < img->nfns; i++) {
-		const struct x64_fn *fn = &img->fns[i];
-		fprintf(out, "%016" PRIx64 " <%s>:\n", fn->vaddr, fn->name ? fn->name : "<fn>");
-		uint32_t off = 0;
-		while (off < fn->size) {
-			const uint8_t *p = img->text + fn->text_off + off;
-			uint64_t pc = fn->vaddr + off;
-			char line[128];
-			size_t n = x64_disasm(p, fn->size - off, pc, line, sizeof line);
-			if (n == 0)
-				n = 1;
-			fprintf(out, "  %8" PRIx64 ":  ", pc);
-			for (size_t k = 0; k < n && k < 10; k++)
-				fprintf(out, "%02x ", p[k]);
-			for (size_t k = n; k < 10; k++)
-				fputs("   ", out);
-			fprintf(out, "%s\n", line);
-			off += (uint32_t)n;
-		}
-		fputc('\n', out);
-	}
-}
-
-void x64_print_size(const struct x64_image *img, FILE *out)
-{
-	if (!img || !out)
-		return;
-	fprintf(out, "x86-64 (%s) ELF64: %zu bytes total\n",
-		img->win64 ? "Win64" : "SysV64", img->elf.size);
-	fprintf(out, "  .text   %6" PRIu64 " B @ 0x%" PRIx64 "\n",
-		img->text_size, img->text_vaddr);
-	if (img->rodata_size)
-		fprintf(out, "  .rodata %6" PRIu64 " B @ 0x%" PRIx64 "\n",
-			img->rodata_size, img->rodata_vaddr);
-	if (img->nimports)
-		fprintf(out, "  .got    %6u B @ 0x%" PRIx64 " (%u imports)\n",
-			img->nimports * 8u, img->got_vaddr, img->nimports);
-	if (img->data_size)
-		fprintf(out, "  .data   %6" PRIu64 " B @ 0x%" PRIx64 "\n",
-			img->data_size, img->data_vaddr);
-	if (img->bss_size)
-		fprintf(out, "  .bss    %6" PRIu64 " B @ 0x%" PRIx64 "\n",
-			img->bss_size, img->bss_vaddr);
-	for (uint32_t i = 0; i < img->nfns; i++) {
-		const struct x64_fn *fn = &img->fns[i];
-		fprintf(out, "  fn %-24s %5u B (frame %u B, spill %u B)\n",
-			fn->name ? fn->name : "<fn>", fn->size, fn->frame_size, fn->spill_bytes);
-	}
 }

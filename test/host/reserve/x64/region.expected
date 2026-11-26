@@ -1,0 +1,6 @@
+data     2147483648 bytes reserved for each checked stack ([memory] data), 1 stack: 0 proven (0 bytes), 1 checked (2147483648 bytes); 2147487744 bytes of address space with the guards, at most 2^47 (half of linux-x86_64's)
+checked  stack 0  at +0     2147483648 bytes reserved, its guard the bound (no compare)
+  xs           main           [u8; >..]      elem 1   unbounded             region.mt:8:9
+guards   4096 bytes: a guard of 4096 bytes above each stack, the stack's end on a 4096-byte boundary (the host's pages, mapped PROT_NONE)
+measured no mote test --host linux-x86_64 run of region.mt is recorded (.mote/stacks/last.txt)
+--- exit 0

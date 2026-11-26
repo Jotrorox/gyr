@@ -37,6 +37,7 @@ native=
 case "$(uname -s) $(uname -m)" in
 "Darwin arm64") native=macos-aarch64 ;;
 "Linux aarch64") native=linux-aarch64 ;;
+"Linux x86_64") native=linux-x86_64 ;;
 esac
 
 fail=0
@@ -67,9 +68,13 @@ check() {
 	fi
 }
 
-for h in macos-aarch64 linux-aarch64; do
-	if [ "$h" != "$native" ] && { [ "$h" = macos-aarch64 ] || [ -z "${MOTE_CONTAINER:-}" ]; }; then
-		echo "host reserve: $h skipped: not this machine${MOTE_CONTAINER:+ (MOTE_CONTAINER runs Linux images only)}"
+for h in macos-aarch64 linux-aarch64 linux-x86_64; do
+	# natively, or in MOTE_CONTAINER (Linux on AArch64), MOTE_CONTAINER_AMD64 (on x86-64)
+	ccmd=
+	[ "$h" = linux-aarch64 ] && ccmd=${MOTE_CONTAINER:-}
+	[ "$h" = linux-x86_64 ] && ccmd=${MOTE_CONTAINER_AMD64:-}
+	if [ "$h" != "$native" ] && [ -z "$ccmd" ]; then
+		echo "host reserve: $h skipped: not this machine, and no container for it"
 		continue
 	fi
 
@@ -93,7 +98,7 @@ for h in macos-aarch64 linux-aarch64; do
 			if [ "$h" = "$native" ]; then
 				bounded 120 "$tmp/img/grow.sh" </dev/null >"$tmp/out" 2>&1
 			else
-				cmd=$(printf '%s\n' "$MOTE_CONTAINER" |
+				cmd=$(printf '%s\n' "$ccmd" |
 					sed "s|{dir}|$tmp/img|g; s|{name}|grow.sh|g; s|{image}|$tmp/img/grow.sh|g")
 				bounded 120 sh -c "$cmd" </dev/null >"$tmp/out" 2>&1
 			fi

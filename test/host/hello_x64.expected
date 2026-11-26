@@ -1,12 +1,15 @@
-x86-64 (SysV64) ELF64: 365 bytes total
-  .text      162 B @ 0x4000b0
-  .rodata     13 B @ 0x400160
-  fn _start                      16 B (frame 0 B, spill 0 B)
-  fn main                       146 B (frame 40 B, spill 0 B)
+function                                    bytes    frame
+_start                                         23        0
+main                                          158       64
 
-linux-x86_64 image: ELF64, static, 365 bytes
+static                                      bytes  section
+str.0                                          13   rodata
+
+text 181, rodata 16, data 0, bss 0, imports 0; image 384 bytes
+
+linux-x86_64 image: ELF64, static, 384 bytes
 ELF64 EXEC, x86-64, entry 0x4000b0, 2 program headers, 0 section headers
   type         offset     vaddr              filesz     memsz      flags align
-  LOAD         0x00000000 0x0000000000400000 0x0000016d 0x0000016d R E   0x1000
+  LOAD         0x00000000 0x0000000000400000 0x00000180 0x00000180 R E   0x1000
   GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
 --- exit 0

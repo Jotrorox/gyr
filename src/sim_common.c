@@ -195,14 +195,14 @@ int simc_unquote(arena *ar, const struct simc_line *l, uint32_t a, uint32_t b, u
 
 void simc_fmt_time(uint64_t clock_hz, uint64_t cycles, char *buf, size_t n)
 {
-	uint64_t ns = simc_muldiv(cycles, 1000000000ull, clock_hz);
-	if (ns >= 1000000000ull)
-		snprintf(buf, n, "%" PRIu64 ".%03" PRIu64 " s", ns / 1000000000ull,
-			 ns % 1000000000ull / 1000000ull);
-	else if (ns >= 1000000ull)
-		snprintf(buf, n, "%" PRIu64 ".%03" PRIu64 " ms", ns / 1000000ull, ns % 1000000ull / 1000ull);
+	uint64_t ns = simc_muldiv(cycles, UINT64_C(1000000000), clock_hz);
+	if (ns >= UINT64_C(1000000000))
+		snprintf(buf, n, "%" PRIu64 ".%03" PRIu64 " s", ns / UINT64_C(1000000000),
+			 ns % UINT64_C(1000000000) / UINT64_C(1000000));
+	else if (ns >= UINT64_C(1000000))
+		snprintf(buf, n, "%" PRIu64 ".%03" PRIu64 " ms", ns / UINT64_C(1000000), ns % UINT64_C(1000000) / UINT64_C(1000));
 	else
-		snprintf(buf, n, "%" PRIu64 ".%03" PRIu64 " us", ns / 1000ull, ns % 1000ull);
+		snprintf(buf, n, "%" PRIu64 ".%03" PRIu64 " us", ns / UINT64_C(1000), ns % UINT64_C(1000));
 }
 
 void simc_put_string(FILE *out, const uint8_t *b, uint32_t n)

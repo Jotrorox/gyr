@@ -2494,11 +2494,6 @@ int stacks_check(struct program *p)
 			error_at(p->cfg.data_sp, "[memory] data is %" PRIu64 " bytes, and a part's region is "
 				 "at most 65535 (its data stacks' tops are u16 offsets)", p->cfg.data);
 			S->errors++;
-		} else if (!m && hm && hm->arch != HOST_ARCH_AARCH64 && p->cfg.data > DS_HOST_REGION_MAX) {
-			error_at(p->cfg.data_sp, "[memory] data is %" PRIu64 " bytes, and the %s backend's "
-				 "region is at most 1 GiB (%u bytes): its data stacks are not reservations "
-				 "yet (docs/host.md §13.1)", p->cfg.data, hm->name, DS_HOST_REGION_MAX);
-			S->errors++;
 		} else if (m && m->caps.datastacks && (S->ng || p->cfg.npinned)) {
 			ds->has_region = 1;
 			ds->declared = (uint32_t)p->cfg.data;
@@ -2509,13 +2504,12 @@ int stacks_check(struct program *p)
 			}
 			ds->declared = ds->declared / ds->align * ds->align;
 		} else if (!m && hm && hm->caps.datastacks && (S->ng || p->cfg.npinned)) {
-			/* a host (docs/host.md §13.1): on AArch64 each checked
-			 * stack reserves [memory] data or the manifest's data_stack,
-			 * rounded up to the page, with a guard above each stack, all
-			 * of it mapped at the start; on x86-64 that is the region,
-			 * split as on a part */
+			/* a host (docs/host.md §13.1): each checked stack reserves
+			 * [memory] data or the manifest's data_stack, rounded up to
+			 * the page, with a guard above each stack, all of it mapped
+			 * at the start (both backends, AArch64 and x86-64) */
 			ds->has_region = 1;
-			ds->reserved = hm->arch == HOST_ARCH_AARCH64;
+			ds->reserved = 1;
 			ds->declared = p->cfg.data;
 			ds->from_toml = p->cfg.data != 0;
 			uint64_t most = ds->reserved ? DS_HOST_RESERVE_MAX : DS_HOST_REGION_MAX;

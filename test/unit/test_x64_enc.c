@@ -148,6 +148,8 @@ static void populate_cases(void)
 	n = x64_unary_r(b, X64_UN_NEG,  X64_SZ64, X64_RAX); add_case("neg rax", "neg", b, n);
 	n = x64_unary_r(b, X64_UN_NOT,  X64_SZ32, X64_R10); add_case("not r10d", "not", b, n);
 	n = x64_unary_r(b, X64_UN_MUL,  X64_SZ64, X64_RCX); add_case("mul rcx", "mul", b, n);
+	n = x64_unary_m(b, X64_UN_NEG, X64_SZ32, x64_mem_disp(X64_RSP, 8)); add_case("neg dword ptr [rsp + 8]", "neg", b, n);
+	n = x64_unary_m(b, X64_UN_NOT, X64_SZ64, x64_mem_disp(X64_R13, 0)); add_case("not qword ptr [r13]", "not", b, n);
 	n = x64_unary_r(b, X64_UN_IMUL, X64_SZ64, X64_R9);  add_case("imul r9", "imul", b, n);
 	n = x64_unary_r(b, X64_UN_DIV,  X64_SZ64, X64_RBX); add_case("div rbx", "div", b, n);
 	n = x64_unary_r(b, X64_UN_IDIV, X64_SZ32, X64_R11); add_case("idiv r11d", "idiv", b, n);
@@ -306,7 +308,7 @@ static void populate_cases(void)
 	n = x64_sse_rr(b, X64_SSE_DIVPD, X64_XMM6, X64_XMM7);  add_case("divpd xmm6, xmm7", "divpd", b, n);
 	n = x64_sse_rr(b, X64_SSE_MINPS, X64_XMM0, X64_XMM1);  add_case("minps xmm0, xmm1", "minps", b, n);
 	n = x64_sse_rr(b, X64_SSE_MAXPS, X64_XMM2, X64_XMM3);  add_case("maxps xmm2, xmm3", "maxps", b, n);
-	n = x64_cmpps(b, X64_XMM0, X64_XMM1, 1);               add_case("cmpps xmm0, xmm1, 1", "cmpps", b, n);
+	n = x64_cmpps(b, X64_XMM0, X64_XMM1, 1);               add_case("cmpps xmm0, xmm1, 1", "cmpltps", b, n);
 	n = x64_sse_rr(b, X64_SSE_BLENDVPS, X64_XMM1, X64_XMM2); add_case("blendvps xmm1, xmm2, xmm0", "blendvps", b, n);
 
 	/* ---- SSE4.2 ---- */
@@ -421,109 +423,185 @@ static int hex_val(char c)
 	return -1;
 }
 
-static void verify_against_llvm(void)
+/* The fixture: llvm-objdump -d -M intel's listing of the cases' text as
+ * LLVM's assembler made it (test/x64/objdump.sh). */
+#define FIX_MAX 1024
+
+struct fix_insn {
+	uint64_t addr;
+	uint8_t bytes[16];
+	size_t len;
+	char mnem[32];
+};
+
+static struct fix_insn fix[FIX_MAX];
+static size_t nfix;
+
+static int read_fixture(const char *path)
 {
-	const char *clang = "/opt/homebrew/opt/llvm@22/bin/clang";
-	const char *objdump = "/opt/homebrew/opt/llvm@22/bin/llvm-objdump";
-	if (access(clang, X_OK) != 0 || access(objdump, X_OK) != 0)
-		return;
-
-	char s_path[600];
-	snprintf(s_path, sizeof s_path, "%s/mote_x64_enc_XXXXXX", check_tmp());
-	int fd = mkstemp(s_path);
-	CHECK(fd >= 0);
-	if (fd < 0)
-		return;
-	FILE *fp = fdopen(fd, "w");
-	CHECK(fp != NULL);
-	if (!fp) { close(fd); unlink(s_path); return; }
-
-	fprintf(fp, ".intel_syntax noprefix\n.text\n");
-	for (size_t i = 0; i < ncases; i++) {
-		if (cases[i].asm_text)
-			fprintf(fp, "%s\n", cases[i].asm_text);
+	FILE *f = fopen(path, "r");
+	if (!f) {
+		fprintf(stderr, "test_x64_enc: cannot read %s\n", path);
+		return -1;
 	}
-	fclose(fp);
-
-	char o_path[610], cmd[1400];
-	snprintf(o_path, sizeof o_path, "%s.o", s_path);
-	snprintf(cmd, sizeof cmd, "%s --target=x86_64-linux-gnu -x assembler -c '%s' -o '%s'",
-		 clang, s_path, o_path);
-	int rc = system(cmd);
-	CHECK(rc == 0);
-	if (rc != 0) {
-		unlink(s_path);
-		unlink(o_path);
-		return;
-	}
-
-	snprintf(cmd, sizeof cmd, "%s -d --no-show-raw-insn=false '%s'", objdump, o_path);
-	/* Use plain -d so hex bytes appear between ':' and '\t'. */
-	snprintf(cmd, sizeof cmd, "%s -d '%s'", objdump, o_path);
-	FILE *pp = popen(cmd, "r");
-	CHECK(pp != NULL);
-	if (!pp) {
-		unlink(s_path);
-		unlink(o_path);
-		return;
-	}
-
-	/* Collect the flat byte stream from llvm-objdump -d (which splits
-	 * `lock` prefixes and wraps instructions > 7 bytes across lines). */
-	uint8_t stream[8192];
-	size_t nstream = 0;
 	char line[512];
-	while (fgets(line, sizeof line, pp) != NULL) {
-		char *colon = strchr(line, ':');
-		if (!colon)
-			continue;
+	while (fgets(line, sizeof line, f)) {
 		char *p = line;
-		while (*p == ' ') p++;
-		if (!isxdigit((unsigned char)*p))
+		while (*p == ' ')
+			p++;
+		char *colon = strchr(p, ':');
+		if (!colon || !isxdigit((unsigned char)*p))
 			continue;
-		while (isxdigit((unsigned char)*p)) p++;
-		if (p != colon || colon[1] != ' ')
+		char *q = p;
+		while (isxdigit((unsigned char)*q))
+			q++;
+		if (q != colon || colon[1] != ' ')
 			continue;
-
+		uint64_t addr = strtoull(p, NULL, 16);
 		p = colon + 2;
-		while (*p && *p != '\t' && *p != '\n' && nstream < sizeof stream) {
-			while (*p == ' ') p++;
-			if (!isxdigit((unsigned char)p[0]) || !isxdigit((unsigned char)p[1]))
+		uint8_t b[16];
+		size_t n = 0;
+		while (n < 16) {
+			while (*p == ' ')
+				p++;
+			if (!isxdigit((unsigned char)p[0]) || !isxdigit((unsigned char)p[1]) ||
+			    (p[2] != ' ' && p[2] != '\t' && p[2] != '\n'))
 				break;
-			stream[nstream++] = (uint8_t)((hex_val(p[0]) << 4) | hex_val(p[1]));
+			b[n++] = (uint8_t)((hex_val(p[0]) << 4) | hex_val(p[1]));
 			p += 2;
 		}
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (nfix >= FIX_MAX)
+			break;
+		struct fix_insn *x = &fix[nfix++];
+		x->addr = addr;
+		memcpy(x->bytes, b, n);
+		x->len = n;
+		size_t k = 0;
+		while (*p && *p != ' ' && *p != '\t' && *p != '\n' && k + 1 < sizeof x->mnem)
+			x->mnem[k++] = *p++;
+		x->mnem[k] = '\0';
+		if (!strcmp(x->mnem, "lock") || !strcmp(x->mnem, "rep"))
+			x->mnem[0] = '\0';   /* a prefix llvm-objdump prints on its own line */
 	}
-	pclose(pp);
-	unlink(s_path);
-	unlink(o_path);
+	fclose(f);
+	return 0;
+}
 
-	size_t off = 0;
+/* Every `size_t x64_NAME(` of the header appears as a call in the source. */
+static int check_entry_points(const char *header, const char *source, int *n)
+{
+	static char src[1 << 18];
+	FILE *h = fopen(header, "r"), *s = fopen(source, "r");
+	int missing = 0;
+	*n = 0;
+	if (!h || !s) {
+		fprintf(stderr, "test_x64_enc: cannot read %s or %s\n", header, source);
+		if (h)
+			fclose(h);
+		if (s)
+			fclose(s);
+		return 1;
+	}
+	size_t ns = fread(src, 1, sizeof src - 1, s);
+	src[ns] = '\0';
+	char line[512];
+	while (fgets(line, sizeof line, h)) {
+		if (strncmp(line, "size_t x64_", 11) != 0)
+			continue;
+		char name[64], call[80];
+		size_t k = 0;
+		const char *p = line + 7;
+		while (*p && *p != '(' && k + 1 < sizeof name)
+			name[k++] = *p++;
+		name[k] = '\0';
+		snprintf(call, sizeof call, "%s(", name);
+		(*n)++;
+		if (!strstr(src, call)) {
+			fprintf(stderr, "test_x64_enc: no case calls %s\n", name);
+			missing++;
+		}
+	}
+	fclose(h);
+	fclose(s);
+	return missing;
+}
+
+int main(int argc, char **argv)
+{
+	populate_cases();
+	if (argc == 2 && !strcmp(argv[1], "--source")) {
+		printf("# The cases of test/unit/test_x64_enc.c, for test/x64/objdump.sh.\n");
+		printf("\t.intel_syntax noprefix\n\t.text\n\t.globl\tforms\nforms:\n");
+		for (size_t i = 0; i < ncases; i++)
+			if (cases[i].asm_text)
+				printf("\t%s\n", cases[i].asm_text);
+		return 0;
+	}
+	if (argc != 4) {
+		fprintf(stderr, "usage: test_x64_enc HEADER SOURCE FIXTURE | --source\n");
+		return 2;
+	}
+	CHECK(ncases >= 180);
+	int nentries = 0;
+	CHECK(check_entry_points(argv[1], argv[2], &nentries) == 0);
+	if (read_fixture(argv[3]) != 0)
+		return 1;
+	size_t fi = 0;
+	uint64_t off = 0;
+	int bad_bytes = 0, bad_mnem = 0, checked = 0;
 	for (size_t i = 0; i < ncases; i++) {
 		const struct enc_case *c = &cases[i];
 		if (!c->asm_text)
 			continue;
-		if (off + c->len > nstream || memcmp(stream + off, c->bytes, c->len) != 0) {
-			fprintf(stderr, "MISMATCH at case %zu ('%s') off=%zu:\n  ours (%zu):",
-				i, c->asm_text, off, c->len);
+		/* the fixture's bytes from off: one listed instruction, or a
+		 * prefix and the instruction after it */
+		uint8_t got[32];
+		size_t ng = 0;
+		const char *mnem = NULL;
+		while (fi < nfix && ng < c->len && fix[fi].addr == off + ng) {
+			if (!mnem && fix[fi].mnem[0])
+				mnem = fix[fi].mnem;
+			if (ng + fix[fi].len <= sizeof got)
+				memcpy(got + ng, fix[fi].bytes, fix[fi].len);
+			ng += fix[fi].len;
+			fi++;
+		}
+		checked++;
+		if (ng != c->len || memcmp(got, c->bytes, c->len) != 0) {
+			fprintf(stderr, "bytes %4llx '%s': mote", (unsigned long long)off, c->asm_text);
 			for (size_t k = 0; k < c->len; k++)
 				fprintf(stderr, " %02x", c->bytes[k]);
-			fprintf(stderr, "\n  llvm:");
-			for (size_t k = 0; k < c->len && off + k < nstream; k++)
-				fprintf(stderr, " %02x", stream[off + k]);
+			fprintf(stderr, ", llvm");
+			for (size_t k = 0; k < ng && k < sizeof got; k++)
+				fprintf(stderr, " %02x", got[k]);
 			fprintf(stderr, "\n");
-			CHECK(0);
-			break;
+			bad_bytes++;
+			break;   /* the offsets after it mean nothing */
+		}
+		if (mnem) {
+			char dbuf[128], mine[32];
+			size_t k = 0;
+			x64_disasm(c->bytes, c->len, off, dbuf, sizeof dbuf);
+			const char *p = dbuf;
+			if (!strncmp(p, "lock ", 5))
+				p += 5;
+			while (*p && *p != ' ' && k + 1 < sizeof mine)
+				mine[k++] = *p++;
+			mine[k] = '\0';
+			if (strcmp(mine, mnem) != 0) {
+				fprintf(stderr, "mnem  %4llx '%s': mote '%s', llvm-objdump '%s'\n",
+					(unsigned long long)off, c->asm_text, mine, mnem);
+				bad_mnem++;
+			}
 		}
 		off += c->len;
 	}
-	CHECK(off == nstream);
-}
-
-int main(void)
-{
-	populate_cases();
-	CHECK(ncases >= 180);
-	verify_against_llvm();
+	CHECK(bad_bytes == 0);
+	CHECK(bad_mnem == 0);
+	if (!check_failures)
+		printf("x64 forms: %d instructions as LLVM's assembler encodes them and llvm-objdump "
+		       "names them, %d entry points\n", checked, nentries);
 	return CHECK_DONE();
 }

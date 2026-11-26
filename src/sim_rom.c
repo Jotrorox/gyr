@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L   /* strnlen, fileno */
 /* sim_rom.c: a part's mask ROM on the machine of the Cortex-M and RV32
  * simulator (docs/sim_esp.md §14, Phase 3 task 60): Espressif's ELF file of
  * the ROM checked against the SHA-256 its manifest's MASK_ROM records, its

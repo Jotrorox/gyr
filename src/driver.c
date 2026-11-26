@@ -30,6 +30,7 @@
 #include "host.h"
 #include "a64.h"
 #include "x64.h"
+#include "elf64.h"
 #include "macho.h"
 #include "sign.h"
 #include "manifest.h"
@@ -868,12 +869,8 @@ reload:;
 	if (rc == 0 && !no_device && is_host && p->std && (has_async_main(p) & (1 | 32))) {
 		int ex = o->exec ? o->exec : ct_toml_exec(p, 0);
 		const char *hn = host ? host : loaded_host(p);
-		if (hn && (strstr(hn, "x86_64") || strstr(hn, "x86-64"))) {
-			error_plain("host %s: async fn main runs on the hosted executor, which the x86-64 "
-				    "backend does not build yet (Phase 4 task 69); the AArch64 hosts run it "
-				    "(docs/host.md §14)", hn);
-			no_device = 1;
-		} else if (ex == CFG_EXEC_MICRO) {
+		(void)hn;
+		if (ex == CFG_EXEC_MICRO) {
 			error_plain("host %s: async fn main runs on the full executor: the micro executor "
 				    "counts the ticks of a part's timer interrupt, which a host does not have "
 				    "(its deadlines are waits in the host's wake source, docs/host.md §14); "
@@ -1396,8 +1393,7 @@ static int esp_write_app(struct program *p, const struct thumb_image *img, FILE 
  * the x86-64 backend's, and the IR program it was made from. */
 struct host_build {
 	struct ir_program *ir;
-	struct a64_image *a64;
-	struct x64_image *x64;
+	struct a64_image *a64;   /* either backend's (x64_build makes one too) */
 	const uint8_t *bytes;
 	size_t size;
 };
@@ -1406,8 +1402,6 @@ static void host_build_free(struct host_build *hb)
 {
 	if (hb->a64)
 		a64_image_free(hb->a64);
-	if (hb->x64)
-		x64_free(hb->x64);
 	ir_free(hb->ir);
 	memset(hb, 0, sizeof *hb);
 }
@@ -1418,7 +1412,6 @@ static void host_build_free(struct host_build *hb)
 static int host_backend_flags(const struct opts *o, struct program *p, struct host_build *hb,
 			      unsigned extra, const char *path)
 {
-	int test = (extra & HOST_OPT_TEST) != 0;
 	const struct host_manifest *hm = p->host_mf;
 	memset(hb, 0, sizeof *hb);
 	if (hm->image == HOST_IMAGE_PE64) {
@@ -1426,53 +1419,10 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 			    "mote check and mote ir take it", hm->name);
 		return -1;
 	}
-	if (test && hm->arch != HOST_ARCH_AARCH64) {
-		error_plain("test: host %s: the x86-64 backend makes no test images yet (Phase 4 task "
-			    "69); mote test runs on the AArch64 hosts", hm->name);
-		return -1;
-	}
-	if ((extra & HOST_OPT_BENCH) && hm->arch != HOST_ARCH_AARCH64) {
-		error_plain("bench: host %s: the x86-64 backend makes no bench images yet (rdtsc, with "
-			    "its test images, is Phase 4 task 69's); mote bench runs on the AArch64 hosts "
-			    "(docs/tools.md §2.9)", hm->name);
-		return -1;
-	}
-	if ((extra & HOST_OPT_STATICS) && hm->arch != HOST_ARCH_AARCH64) {
-		error_plain("run: --statics: host %s: the x86-64 backend does not write its statics yet "
-			    "(Phase 4 task 69)", hm->name);
-		return -1;
-	}
-	if (o->check_roots && hm->arch != HOST_ARCH_AARCH64) {
-		error_plain("--check-roots: host %s: the x86-64 backend has no root checks or guard "
-			    "pages yet (Phase 4 task 72 is the AArch64 hosts'); build it without "
-			    "--check-roots", hm->name);
-		return -1;
-	}
-	if (p->nthreads && hm->arch != HOST_ARCH_AARCH64) {
-		error_at(p->threads[0]->nsp, "#[thread] runs on a host's threads (CAPS.threads), and %s's "
-			 "backend has no thread runtime yet (Phase 4 task 69; docs/threads.md §9)", hm->name);
-		return -1;
-	}
 	hb->ir = pipeline(o, p, NSTAGES - 1, want_verify(o));
 	fflush(stderr);
 	if (diag_error_count())
 		return -1;
-	/* the arguments (docs/host.md §10.1): the AArch64 _start keeps them */
-	for (uint32_t i = 0; i < hb->ir->nstatics && hm->arch != HOST_ARCH_AARCH64; i++)
-		if (hb->ir->statics[i]->name && !strcmp(hb->ir->statics[i]->name, "hal.host.ARGS")) {
-			error_plain("host %s: the program reads its arguments (hal.host.ARGS, std.os.env), "
-				    "which the x86-64 backend's _start does not keep yet (Phase 4 task 69)",
-				    hm->name);
-			return -1;
-		}
-	/* the signals' handlers (docs/host.md §16): the AArch64 _start installs them */
-	for (uint32_t i = 0; i < hb->ir->nvectors && hm->arch != HOST_ARCH_AARCH64; i++)
-		if (hb->ir->vectors[i].fn) {
-			error_plain("host %s: the program handles %s (an #[isr] fn), which the x86-64 "
-				    "backend's _start does not install yet (Phase 4 task 69)", hm->name,
-				    hb->ir->vectors[i].name);
-			return -1;
-		}
 	int dyn = !strcmp(p->cfg.link_mode, "dynamic");
 	if (hm->arch == HOST_ARCH_AARCH64) {
 		unsigned f = (p->opt == 2 ? HOST_OPT_SPEED : 0) | (o->debug ? HOST_OPT_DEBUG : 0) |
@@ -1490,12 +1440,14 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 			hb->size = hb->a64->size;
 		}
 	} else {
-		unsigned f = (p->opt == 2 ? X64_F_OPT_SPEED : X64_F_OPT_SIZE) | (o->debug ? X64_F_DEBUG : 0) |
-			     (dyn ? X64_F_DYNAMIC : 0);
-		hb->x64 = x64_build(hb->ir, hm, f);
-		if (hb->x64) {
-			hb->bytes = hb->x64->elf.bytes;
-			hb->size = hb->x64->elf.size;
+		/* the x86-64 backend (docs/x64.md): the same image record */
+		unsigned f = (p->opt == 2 ? HOST_OPT_SPEED : 0) | (o->debug ? HOST_OPT_DEBUG : 0) |
+			     (o->check_roots ? HOST_OPT_CHECK_ROOTS : 0) |
+			     (extra & (HOST_OPT_TEST | HOST_OPT_BENCH | HOST_OPT_STATICS));
+		hb->a64 = x64_build(hb->ir, hm, f);
+		if (hb->a64) {
+			hb->bytes = hb->a64->bytes;
+			hb->size = hb->a64->size;
 		}
 	}
 	return hb->bytes && !diag_error_count() ? 0 : -1;
@@ -1536,7 +1488,7 @@ static const char *host_image_kind(const struct host_manifest *hm, const struct 
 {
 	if (hm->image == HOST_IMAGE_MACHO64)
 		return "Mach-O 64, signed ad hoc";
-	int dyn = hb->a64 ? hb->a64->is_dynamic : hb->x64 && hb->x64->nneeded;
+	int dyn = hb->a64 && hb->a64->is_dynamic;
 	return dyn ? "ELF64, dynamic" : "ELF64, static";
 }
 
@@ -1553,10 +1505,10 @@ static int build_host(const struct opts *o, struct program *p)
 	if (host_backend(o, p, &hb, path) == 0) {
 		const struct host_manifest *hm = p->host_mf;
 		if (o->asm_) {
-			if (hb.a64)
+			if (hm->arch == HOST_ARCH_AARCH64)
 				a64_print_asm(hb.a64, stdout);
 			else
-				x64_print_asm(hb.x64, stdout);
+				x64_print_asm(hb.a64, stdout);
 		}
 		if (!o->asm_ || o->output) {
 			bad = host_write(&hb, hm, path) != 0;
@@ -1620,10 +1572,10 @@ static int size_host(const struct opts *o, struct program *p)
 		path[strlen(path) - 4] = '\0';
 	if (host_backend(o, p, &hb, path) == 0) {
 		const struct host_manifest *hm = p->host_mf;
-		if (hb.a64)
+		if (hm->arch == HOST_ARCH_AARCH64)
 			a64_print_size(hb.a64, stdout);
 		else
-			x64_print_size(hb.x64, stdout);
+			x64_print_size(hb.a64, stdout);
 		printf("\n%s image: %s, %zu bytes\n", hm->name, host_image_kind(hm, &hb), hb.size);
 		if (p->has_exec)   /* the executor's wake source (docs/os.md §3.4) */
 			printf("wake source: %s%s\n", host_wake_name(hm->wake_sel),
@@ -1656,10 +1608,16 @@ static int host_is_native(const struct host_manifest *hm)
 
 /* The command an image of a host that is not this machine runs in
  * (docs/host.md §10): mote.toml's [run] container, else the environment's
- * MOTE_CONTAINER; NULL for none ("none" is none). */
+ * MOTE_CONTAINER_AMD64 for an x86-64 host and MOTE_CONTAINER for the
+ * others; NULL for none ("none" is none). */
+static const char *host_container_var(const struct host_manifest *hm)
+{
+	return hm && hm->arch == HOST_ARCH_X86_64 ? "MOTE_CONTAINER_AMD64" : "MOTE_CONTAINER";
+}
+
 static const char *host_container(const struct program *p)
 {
-	const char *c = p->cfg.container[0] ? p->cfg.container : getenv("MOTE_CONTAINER");
+	const char *c = p->cfg.container[0] ? p->cfg.container : getenv(host_container_var(p->host_mf));
 	return c && *c && strcmp(c, "none") != 0 ? c : NULL;
 }
 
@@ -2109,8 +2067,8 @@ static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
 			rc = 1;
 		} else if (!host_is_native(hm) && !host_container(&p)) {
 			error_plain("run: host %s is not this machine, and neither mote.toml's [run] container "
-				    "nor MOTE_CONTAINER names a command to run its image in (docs/host.md §10)",
-				    hm->name);
+				    "nor %s names a command to run its image in (docs/host.md §10)",
+				    hm->name, host_container_var(hm));
 			rc = 1;
 		} else {
 			char name[256];
@@ -5992,7 +5950,7 @@ static int tests_root(const struct program *p)
 static void size_stacks(const struct opts *o, struct program *p)
 {
 	const struct host_manifest *hm = p->host_mf;
-	if (hm && hm->arch == HOST_ARCH_AARCH64 && tests_root(p)) {
+	if (hm && tests_root(p)) {
 		struct test_set *ts = calloc(1, sizeof *ts);
 		if (!ts)
 			abort();
@@ -6027,15 +5985,10 @@ static int test_host(const struct opts *o, struct program *p, const struct test_
 			    "limit (a number and ns, us, ms, s or min)", o->until);
 		return -1;
 	}
-	if (hm->arch != HOST_ARCH_AARCH64) {
-		error_plain("test: host %s: the x86-64 backend makes no test images yet (Phase 4 task "
-			    "69); mote test runs on the AArch64 hosts", hm->name);
-		return -1;
-	}
 	if (!host_is_native(hm) && !container) {
 		error_plain("test: host %s is not this machine, and neither mote.toml's [run] container "
-			    "nor MOTE_CONTAINER names a command to run its image in (docs/host.md §10)",
-			    hm->name);
+			    "nor %s names a command to run its image in (docs/host.md §10)",
+			    hm->name, host_container_var(hm));
 		return -1;
 	}
 	struct host_build hb;
@@ -6687,16 +6640,10 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 		error_plain("bench: [bench] runs = %u is over BENCH_RUNS_MAX = %d", runs, BENCH_RUNS_MAX);
 		return -1;
 	}
-	if (hm->arch != HOST_ARCH_AARCH64) {
-		error_plain("bench: host %s: the x86-64 backend makes no bench images yet (rdtsc, with "
-			    "its test images, is Phase 4 task 69's); mote bench runs on the AArch64 hosts "
-			    "(docs/tools.md §2.9)", hm->name);
-		return -1;
-	}
 	if (!host_is_native(hm) && !container) {
 		error_plain("bench: host %s is not this machine, and neither mote.toml's [run] container "
-			    "nor MOTE_CONTAINER names a command to run its image in (docs/host.md §10)",
-			    hm->name);
+			    "nor %s names a command to run its image in (docs/host.md §10)",
+			    hm->name, host_container_var(hm));
 		return -1;
 	}
 	struct host_build hb;

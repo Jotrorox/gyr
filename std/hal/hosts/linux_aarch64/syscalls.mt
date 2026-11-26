@@ -121,6 +121,10 @@ pub const SYSCALLS: [Syscall; 57] = [
     Syscall { name: "clone3", nr: SYS_clone3, args: 2 },
 ]
 
+// open(2)'s O_DIRECTORY, the one flag std.os uses whose value differs
+// between the Linux architectures (asm-generic/fcntl.h's on AArch64; os.sys takes it from here).
+pub const LINUX_O_DIRECTORY: i32 = 0x4000
+
 // Typed syscall boundary wrappers. Lowered by the AArch64 host backend to
 // `svc #0` with syscall number in x8 and arguments in x0..x5.
 #[intrinsic] pub fn sys_read(fd: &Fd, buf: &mut [u8]) -> Result<usize, Errno>
@@ -150,6 +154,15 @@ pub const SYSCALLS: [Syscall; 57] = [
 pub struct EpollEvent c {
     pub events: u32,
     pub data: u64,
+}
+
+// make and read one (std.os's epoll; x86-64's is packed, docs/os.md §3.2)
+pub fn epoll_event(events: u32, data: u64) -> EpollEvent {
+    EpollEvent { events: events, data: data }
+}
+
+pub fn epoll_data(e: &EpollEvent) -> u64 {
+    e.data
 }
 
 // struct rusage's first two fields, user and system time (seconds,

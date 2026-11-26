@@ -1,7 +1,8 @@
-// mote: size --host linux-x86_64 --check-roots
-// test/threads/spawn.mt for linux-x86_64 with --check-roots (docs/x64.md
-// §6.4, §6.5): the thread runtime and its helpers, the root checks, each
-// thread program's stack and block in mote size's lines. run.sh runs the
+// mote: size --host linux-x86_64
+// test/threads/spawn.mt for linux-x86_64 (docs/x64.md §6.4): the thread
+// runtime and its helpers, each thread program's stack and block in mote
+// size's lines (no --check-roots here: its descriptors hold std's paths,
+// which move with the tree). run.sh runs the
 // program itself on linux-x86_64 natively or in MOTE_CONTAINER_AMD64.
 use fmt.sink
 use os.stdio

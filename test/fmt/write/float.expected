@@ -1,0 +1,6 @@
+test      float.mt (rp2350, 3 tests, 17616 bytes of flash)
+ok        simple_values       1062513 cycles
+ok        bits_of_every_kind  752488 cycles
+ok        in_a_sentence       780293 cycles
+result    3 passed, 0 failed
+--- exit 0

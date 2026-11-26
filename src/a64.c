@@ -1138,8 +1138,7 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 		}
 		uint32_t fi = 0;
 		struct a64_fn *fn = a64_new_fn(&C, f->name ? f->name : "<fn>", f, &fi);
-		fn->is_export = (f->flags & IRF_EXPORT) != 0 ||
-				(C.is_lib && !(f->flags & IRF_MAIN));
+		fn->is_export = (f->flags & IRF_EXPORT) != 0;
 		C.fn_idx[i] = fi;
 		C.fn_sym[i] = a64_add_sym(&C, A64SYM_FUNC, fi);
 		/* the executor's run when main is async (docs/exec.md §16), else
@@ -1176,6 +1175,8 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 		a64_emit_start(&C);
 	a64_emit_helpers(&C);
 	a64_finish_stack(&C);
+	if (C.is_lib)
+		a64_export_depths(&C);
 
 	if (C.errors) {
 		a64_image_free(img);

@@ -62,6 +62,9 @@ if [ $# -eq 0 ]; then
 		$(grep -l '^  pio: ' "$root"/test/program/*.expected "$root"/test/program/pio/*.expected)
 	run unit:flash "$OUT/test_flash"
 	run unit:fmt "$OUT/test_fmt"
+	# the same cases against the C decoder, where build.sh linked the one in
+	# Mote into mote (docs/fmt.md §10.3)
+	[ -x "$OUT/test_fmt_c" ] && run unit:fmt_c "$OUT/test_fmt_c"
 	# LEB128 and the DWARF line program against the ELF reader (docs/debug.md §10).
 	run unit:dwarf "$OUT/test_dwarf"
 	# The relocatable object and archive writer against the linker's reader
@@ -280,6 +283,18 @@ if [ $# -eq 0 ]; then
 	run http:corpus sh "$root/test/http/run.sh" "$OUT/mote" "$root"
 	run http:corpus_rp2350 sh "$root/test/http/run.sh" "$OUT/mote" "$root" rp2350
 	run size:fmt_write sh "$root/test/fmt/write/size.sh" "$OUT/mote" "$root"
+	# The decoder swap (docs/fmt.md §10.4): --monitor byte-identical with the C
+	# decoder (stage 0, $OUT/mote-c) and the Mote one on the committed captures,
+	# the Phase 1-3 logs' programs and gen.c's streams; the AArch64 library
+	# objects linked by the system's C compiler (docs/export.md §10).
+	run fmt:decoder sh "$root/test/fmt/decoder/run.sh" "$OUT/mote" "$root"
+	# std.fmt.ryu against 10 000 doubles and 10 000 floats, and fmt.sink.print
+	# to stdout, natively on each AArch64 host that runs here (docs/fmt.md §11.4).
+	run fmt:ryu sh "$root/test/fmt/ryu/run.sh" "$OUT/mote" "$root"
+	# std.str's 63 tests natively (in the simulator they run with mote test std),
+	# and the AArch64 library object linked by the system's C compiler.
+	run str:host sh "$root/test/str/host.sh" "$OUT/mote" "$root"
+	run export:host sh "$root/test/export/host.sh" "$OUT/mote" "$root"
 	# The bundled C preprocessor and declaration parser (docs/cparse.md §9): its
 	# golden headers (test/cparse/**/*.h, at least 80) and the vendor headers,
 	# ESP-IDF's for the ESP32-C3 and the pico-sdk's hardware/*.h, skipped lists golden.

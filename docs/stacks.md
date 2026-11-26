@@ -488,13 +488,72 @@ with a deliberately misplaced tail and show it firing.
 
 ## 8. std.str
 
-`std/str/str.mt`: text over byte arrays (doc.pdf, "Strings": `[u8; >..]`
-builds). The builders push onto their caller's array, on its stack, and
+doc.pdf's "Strings": no String type; `[u8; >..]` builds, `[u8]` stores,
+`[u8; ..N]` sits in a struct, views look; std.str is UTF-8 functions over
+them. Phase 2 gave it its builders; Phase 4 task 78 its views and UTF-8.
+
+### 8.1 Builders (`std/str/str.mt`, `text.mt`)
+
+The builders push onto their caller's growing array, on its stack, and
 declare no growing array of their own: `push_bytes`, `push_u32`,
-`push_i32`, `push_hex`, `push_repeat`; the queries take any byte slice:
-`eq`, `starts_with`, `ends_with`, `find`, `count`, `parse_u32`, `trim`.
-`std/str/tests` (with a mote.toml naming the ATmega328P) runs under
-`mote test std`.
+`push_i32`, `push_u64`, `push_i64`, `push_hex`, `push_repeat`,
+`push_lower`, `push_upper`, `push_replace(buf, s, old, new)`, and
+`utf8.push(buf, cp)`.
+
+### 8.2 Views (`std/str/str.mt`, `text.mt`)
+
+A view is a slice of the bytes it looks at, in RAM or flash: nothing
+copies, and what a function returns is part of what it was given (its
+root, docs/roots.md). The built-in `Str` stays opaque (a `Str` does not
+say which memory its bytes are in, docs/fmt.md §9.2): std.str's views are
+`&[u8]`.
+
+| group | functions |
+|---|---|
+| comparison | `eq`, `cmp` (`enum Ordering { Less, Equal, Greater }`: bytes unsigned, then length), `less`, `eq_ignore_case` (ASCII letters) |
+| search | `starts_with`, `ends_with`, `find`, `rfind` (a byte), `find_str`, `rfind_str` (an empty needle at 0, at the end), `contains`, `count` (a byte), `count_str` (not overlapping) |
+| split | `split(s, b)`, `split_str(s, sep)`, `lines(s)`, `fields(s)`, each a `Split` whose `next()` gives the pieces one at a time (`while let Some(p) = it.next()`); `split_once`, `rsplit_once` |
+| trim | `trim`, `trim_start`, `trim_end` (space, tab, CR, LF), `trim_byte`, `strip_prefix`, `strip_suffix` |
+| ASCII | `is_digit`, `is_alpha`, `is_alnum`, `is_hex`, `is_blank`, `is_ascii`, `lower`, `upper` |
+| numbers | `parse_u32`, `parse_i32` (a sign in front), `parse_u64`, `parse_hex` (at most eight digits); None for anything else, and for a value that does not fit |
+
+`split` and `split_str` give every piece between separators, empty ones
+too (`"a,,b"` is `a`, ``, `b`; `""` is one empty piece); `lines` gives
+each line without its `\n` or `\r\n`, and nothing after a last newline;
+`fields` gives the runs between ASCII blanks, never an empty one. A
+`Split` keeps the separator by value (`split_str`'s at most `SEP_MAX` =
+16 bytes) and the view itself, so — like any value that holds a
+reference, and like a function's result inside an `Option` — on a part
+whose flash is a space of its own the view is in RAM: a string literal
+goes into an array first (`let s: [u8; 7] = "a,bc,,d"`).
+
+### 8.3 UTF-8 (`std/str/utf8/utf8.mt`, `use str.utf8`)
+
+RFC 3629: a valid sequence is the shortest encoding of a scalar value,
+not an overlong form, not a surrogate (U+D800..U+DFFF), not above
+U+10FFFF.
+
+| function | what |
+|---|---|
+| `len_of(lead)` | the length a lead byte starts (1 to 4), 0 for none |
+| `decode(s) -> Option<(u32, usize)>` | the scalar value at the start of s and its length |
+| `valid(s)`, `valid_up_to(s)` | all of s valid; the length of its valid prefix |
+| `count(s) -> Option<usize>` | the scalar values of a valid s |
+| `index(s, k) -> Option<usize>` | the byte index of the k-th value |
+| `width(cp)`, `encode(cp, out) -> Option<usize>`, `push(buf, cp) -> bool` | a value's encoding |
+| `chars(s) -> Chars`, `next()`, `offset()` | the values one at a time, U+FFFD for each byte that starts no valid sequence (skipped alone) |
+
+### 8.4 Tests
+
+`std/str/tests` (its mote.toml names the RP2040: the 63 tests, 64-bit
+numbers among them, are larger than the ATmega328P's flash) runs under
+`mote test std` in the simulator and natively under `mote test --host`
+(`test/str/host.sh`, both AArch64 hosts where they run): the builders,
+every view function at its edges (empty inputs, separators at the ends,
+both line endings, unsigned order), the parsers at their limits, and
+RFC 3629's cases (each length's boundaries, overlong forms, surrogates,
+past U+10FFFF, cut-short and stray bytes, U+FFFD in `chars`), text split
+and searched in UTF-8.
 
 ## 9. Tests
 

@@ -2,6 +2,7 @@
  * off to driver_run(). Nothing else belongs here. */
 
 #include "driver.h"
+#include "fmt.h"
 #include "rev.h"
 
 #include <stdio.h>
@@ -208,7 +209,8 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				usage(stdout);
 				return EXIT_OK;
 			} else if (strcmp(a, "--version") == 0) {
-				printf("mote %s (%s)\n", MOTE_VERSION, MOTE_REV);
+				printf("mote %s (%s)\nlog decoder: %s\n", MOTE_VERSION, MOTE_REV,
+				       fmt_decoder_impl());
 				return EXIT_OK;
 			} else if (strcmp(a, "--script") == 0 || strcmp(a, "--until") == 0 ||
 				   strcmp(a, "--vcd") == 0 || strcmp(a, "--regions") == 0) {
@@ -346,10 +348,11 @@ static int parse_args(int argc, char **argv, struct opts *o)
 							 "for the block of core N (1 to 3) or of the core a part "
 							 "names N, not", a);
 				*dst = v[0] == 'f' ? 2 : 1;
-			} else if (strcmp(a, "--bootloader") == 0 || strcmp(a, "--log") == 0) {
+			} else if (strcmp(a, "--bootloader") == 0 || strcmp(a, "--log") == 0 ||
+				   strcmp(a, "--capture") == 0) {
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);
-				*(a[2] == 'b' ? &o->bootloader : &o->log) = argv[++i];
+				*(a[2] == 'b' ? &o->bootloader : a[2] == 'c' ? &o->capture : &o->log) = argv[++i];
 			} else if (strcmp(a, "--port") == 0 || strcmp(a, "--programmer") == 0 ||
 				   strcmp(a, "--baud") == 0) {
 				if (i + 1 >= argc)

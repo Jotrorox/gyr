@@ -800,6 +800,8 @@ static const char *format_arg(struct tc *c, struct node **arg, struct type *t, s
 	*extra = NULL;
 	if (t->kind == TY_BOOL)
 		return "add_bool";
+	if (t->kind == TY_FLOAT)   /* the shortest text that reads back (docs/fmt.md §11.3) */
+		return t->bits == 64 ? "add_f64" : "add_f32";
 	if (t->kind == TY_INT && (t->flags & INT_FIXED)) {   /* q<I,F>: its raw bits and F */
 		char digits[8];
 		int dl = snprintf(digits, sizeof digits, "%u", (unsigned)t->len);
@@ -830,6 +832,41 @@ static const char *format_arg(struct tc *c, struct node **arg, struct type *t, s
 			*arg = amp;
 		}
 		return "add_str";
+	}
+	return NULL;
+}
+
+/* A format argument's float conversion m ("add_f32", "add_f64") on the
+ * Writer w of type st: w.m(arg) when the Writer's module has an m
+ * (fmt.sink's), else the call m(w, arg) of the module fmt.float when the
+ * program loaded it, which keeps the float code and fmt.ryu out of every
+ * program that formats no float (docs/fmt.md §11.3). NULL: neither. */
+static struct node *float_call(struct tc *c, struct type *st, struct node *w, const char *m,
+			       struct node *arg)
+{
+	const char *name = iname(c, m);
+	struct node *args[1] = {arg};
+	if (st && st->decl && st->decl->mod && symtab_get(&st->decl->mod->items, name))
+		return synth_call(c, w, m, args, 1, arg->sp);
+	for (uint32_t i = 0; i < c->p->nmods; i++) {
+		const struct module *md = c->p->mods[i];
+		size_t n = md->name ? strlen(md->name) : 0;
+		if (!md->std || n < 9 || strcmp(md->name + n - 9, "fmt.float"))
+			continue;
+		struct decl *fd = symtab_get(&md->items, name);
+		if (!fd || fd->kind != DK_FN)
+			return NULL;
+		struct node *call = synth(c, N_CALL, arg->sp), *fn = synth(c, N_IDENT, arg->sp);
+		struct node *r = synth(c, N_IDENT, arg->sp);
+		*r = *w;
+		fn->name = name;
+		fn->decl = fd;
+		call->a = fn;
+		call->list = arena_alloc(&c->p->a, 2 * sizeof *call->list);
+		call->list[0] = r;
+		call->list[1] = arg;
+		call->n = 2;
+		return call;
 	}
 	return NULL;
 }
@@ -932,7 +969,7 @@ static int format_call(struct tc *c, struct node *x, struct decl *fd, int recv)
 					 "one, as in (5 as u16)", ai);
 			} else if (t->kind != TY_ERROR && !(m = format_arg(c, &arg, t, &extra))) {
 				error_at(arg->sp, "format argument %u is %s; the buffer formatter takes "
-					 "u8 .. u64, i8 .. i64, usize, bool, q<I,F> of 8, 16 or 32 bits, "
+					 "u8 .. u64, i8 .. i64, usize, bool, q<I,F> of 8, 16 or 32 bits, f32, f64, "
 					 "and u8 arrays and slices (a string)", ai, tys(t));
 			}
 			if (!m) {
@@ -942,6 +979,19 @@ static int format_call(struct tc *c, struct node *x, struct decl *fd, int recv)
 		}
 		args[0] = arg;
 		args[1] = extra;
+		if (k == 2 && !strncmp(m, "add_f", 5)) {
+			/* a float: the Writer's own conversion (fmt.sink's), else
+			 * fmt.float's, which the program imports (docs/fmt.md §11.3) */
+			struct node *fc = float_call(c, st, prm, m, arg);
+			if (!fc) {
+				error_at(arg->sp, "format argument %u is %s: formatting a float needs "
+					 "`use fmt.float` (docs/fmt.md §11.3)", ai, m[5] == '3' ? "f32" : "f64");
+				bad = 1;
+				continue;
+			}
+			stmts[ns++] = fc;
+			continue;
+		}
 		stmts[ns++] = synth_call(c, prm, m, args, extra ? 2 : 1, arg->sp);
 	}
 	if (bad) {

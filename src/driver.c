@@ -1428,7 +1428,7 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 	if (hm->arch == HOST_ARCH_AARCH64) {
 		unsigned f = (p->opt == 2 ? HOST_OPT_SPEED : 0) | (o->debug ? HOST_OPT_DEBUG : 0) |
 			     (o->check_roots ? HOST_OPT_CHECK_ROOTS : 0) | (dyn ? HOST_OPT_DYNAMIC : 0) |
-			     (extra & (HOST_OPT_TEST | HOST_OPT_BENCH | HOST_OPT_STATICS));
+			     (extra & (HOST_OPT_TEST | HOST_OPT_BENCH | HOST_OPT_STATICS | HOST_OPT_LIB));
 		/* a Mach-O is signed with its file's name, as codesign and mote
 		 * sign name it (docs/host.md §11) */
 		const char *ident = path;
@@ -1514,6 +1514,47 @@ static int build_host(const struct opts *o, struct program *p)
 			if (!bad)
 				printf("%s: %s %s, %zu bytes\n", path, hm->name, host_image_kind(hm, &hb), hb.size);
 		}
+	}
+	host_build_free(&hb);
+	return bad;
+}
+
+/* mote build --lib for a host (docs/export.md §10): the exports as a
+ * relocatable object for the host's C toolchain, and NAME.h. */
+static int build_host_lib(const struct opts *o, struct program *p)
+{
+	const struct host_manifest *hm = p->host_mf;
+	if (hm->arch != HOST_ARCH_AARCH64) {
+		error_plain("build --lib: host %s: the x86-64 backend makes no relocatable objects yet; "
+			    "--lib takes the AArch64 hosts (docs/export.md §10)", hm->name);
+		return 0;
+	}
+	if (p->c && p->c->nfiles) {
+		error_plain("build --lib: [c] names %u file%s; a library leaves C to the project it is "
+			    "linked into: declare what it calls extern \"C\" and link the C there",
+			    p->c->nfiles, p->c->nfiles == 1 ? "" : "s");
+		return 0;
+	}
+	char path[4200];
+	if (o->output) {
+		snprintf(path, sizeof path, "%s", o->output);
+	} else {
+		image_path(o, path, sizeof path);   /* NAME.hex: NAME.o */
+		size_t n = strlen(path);
+		if (n > 4)
+			snprintf(path + n - 4, sizeof path - (n - 4), ".o");
+	}
+	p->lib = 1;
+	struct host_build hb;
+	int bad = 0;
+	const char *bn = path;
+	for (const char *q = path; *q; q++)
+		if (*q == '/')
+			bn = q + 1;
+	if (host_backend_flags(o, p, &hb, HOST_OPT_LIB, bn) == 0) {
+		if (o->asm_)
+			a64_print_asm(hb.a64, stdout);
+		bad = export_write_host(hb.a64, path, stdout) != 0;
 	}
 	host_build_free(&hb);
 	return bad;
@@ -2314,7 +2355,9 @@ int cmd_build(const struct opts *o)
 	struct program p;
 	int rc, bad_out = 0;
 	int fe = front_end(o, &p, &rc, 0);
-	if (fe && p.host_mf) {
+	if (fe && p.host_mf && o->lib) {
+		bad_out = build_host_lib(o, &p);
+	} else if (fe && p.host_mf) {
 		bad_out = build_host(o, &p);
 	} else if (fe && o->lib) {
 		bad_out = build_lib(o, &p);
@@ -3591,6 +3634,16 @@ static void sim_print_log(struct sim *s, int u, const struct fmt_table *logs, FI
 			d.records, d.records == 1 ? "" : "s", d.dropped, d.dropped == 1 ? "" : "s");
 }
 
+/* --capture FILE (docs/sim.md §9.7): the log's bytes as the simulator's
+ * UART or console received them, nothing else: a capture that mote flash
+ * --dry-run --monitor decodes (docs/fmt.md §10.4). */
+static void write_capture(const char *path, const uint8_t *b, uint32_t n)
+{
+	FILE *f = fopen(path, "wb");
+	if (!f || fwrite(b, 1, n, f) != n || fclose(f) != 0)
+		error_plain("cannot write '%s'", path);
+}
+
 /* --log FILE (docs/sim.md §9.7): the decoded log in the monitor's format
  * (docs/flash.md §6), headed as simulator output: no board wrote it. */
 static void sim_write_log(struct sim *s, int u, const struct fmt_table *logs, const char *path,
@@ -4091,9 +4144,11 @@ static int cmd_sim_cm(const struct opts *o, const char *image, int nmt, const ch
 				if (o->log)
 					cm_write_log(lb, lt, ln, m.clock_hz, cms_time(s), &logs, o->log, mts[0],
 						     log_u == -2, o->frames);
-			} else if (o->log) {
+				if (o->capture)
+					write_capture(o->capture, lb, ln);
+			} else if (o->log || o->capture) {
 				error_plain("sim: --log %s: the program has no log the simulator can decode",
-					    o->log);
+					    o->log ? o->log : o->capture);
 			}
 			if (nmt && ck.syms) {
 				uint32_t low = cms_lowest_msp(s, 0);
@@ -4346,9 +4401,15 @@ int cmd_sim(const struct opts *o)
 				sim_print_log(s, log_u, &logs, stdout, "log       ");
 			if (log_u >= 0 && o->log)
 				sim_write_log(s, log_u, &logs, o->log, hex ? hex : mts[0]);
-			else if (o->log)
+			if (log_u >= 0 && o->capture) {
+				const uint8_t *cb;
+				const uint64_t *ct;
+				uint32_t cn = sim_uart_bytes(s, log_u, &cb, &ct);
+				write_capture(o->capture, cb, cn);
+			}
+			if (log_u < 0 && (o->log || o->capture))
 				error_plain("sim: --log '%s': the program sends no log the simulator can decode",
-					    o->log);
+					    o->log ? o->log : o->capture);
 			if (ck.syms) {
 				uint16_t low = sim_lowest_sp(s);
 				sim_check_analysis(s, avr_profile, low == 0xFFFF || low >= ck.stack_top ? 0

@@ -41,3 +41,14 @@ pub fn read_in(buf: &mut [u8]) -> Result<usize, Errno> {
     let _ = fd_into_raw(fd)
     r
 }
+
+// The standard streams as byte sinks, fmt.sink's Write (docs/os.md §6,
+// docs/fmt.md §11.5): `sink.print(&mut stdio.stdout(), "n = {}\n", n)`.
+pub struct Stdout { raw: i32 }
+
+pub fn stdout() -> Stdout { Stdout { raw: STDOUT_RAW } }
+
+pub fn stderr() -> Stdout { Stdout { raw: STDERR_RAW } }
+
+// data, all of it; false when the stream failed.
+pub fn write(s: &mut Stdout, data: &[u8]) -> bool { write_all(s.raw, data).is_ok() }

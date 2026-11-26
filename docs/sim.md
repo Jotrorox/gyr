@@ -705,6 +705,12 @@ Options:
   summary (`# 1211 records, 0 bytes dropped; end of the run`). A program
   without a log the simulator can decode is an error. test/hw.sh checks
   such a log with the board's checker (docs/hw.md §6).
+- `--capture FILE`: writes the log's bytes as they came (the log UART's,
+  or a Cortex-M or RV32 machine's console), nothing else: a capture that
+  `mote flash --dry-run --monitor PROG.fmt --port FILE` decodes, at the
+  bytes' places at the baud (docs/flash.md §6). The decoder swap's test
+  (docs/fmt.md §10.4) decodes the Phase 1-3 logs' programs so. A program
+  without such a log is an error, as for `--log`.
 - `--disasm`: prints the static disassembly of the loaded bytes instead
   of running them, line for line what `avr-objdump -D -z -m avr25`
   prints for the same Intel HEX file (without its headers; a two-word

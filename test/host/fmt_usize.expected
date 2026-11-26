@@ -73,6 +73,22 @@ bb6:
   ret %27
 }
 
+fn std.fmt.writer(%0 ret: &mut ram Writer sret, %1 buf: &mut ram [u8]) -> Writer {
+bb0:
+  %2: &mut ram &mut [u8] = field %0, buf
+  store.ram %2, %1
+  %3: &mut ram usize = field %0, n
+  store.ram %3, 0
+  ret
+}
+
+fn std.fmt.written(%0 w: &ram Writer) -> usize {
+bb0:
+  %1: &ram usize = field %0, n
+  %2: usize = load.ram %1
+  ret %2
+}
+
 fn std.fmt.put(%0 w: &mut ram Writer, %1 b: u8) {
 bb0:
   %2: &mut ram usize = field %0, n
@@ -88,14 +104,14 @@ bb1:
   %10: &mut ram usize = field %0, n
   %11: usize = load.ram %10
   %12: usize = len %9
-  check_lt %11, %12 @63:28
+  check_lt %11, %12 @70:28
   %13: &mut ram u8 = elem %9, %11
   store.ram %13, %1
   br bb2
 bb2:
   %14: &mut ram usize = field %0, n
   %15: usize = load.ram %14
-  check_add %15, 1 : usize @64:5
+  check_add %15, 1 : usize @71:5
   %16: usize = add %15, 1
   store.ram %14, %16
   ret
@@ -150,14 +166,14 @@ bb0:
   %4: u32 = copy %1
   br bb1
 bb1:
-  check_lt %3, 10 @83:9
+  check_lt %3, 10 @90:9
   %5: &mut ram u8 = elem %2, %3
   %6: u32 = rem %4, 10
   %7: u8 = cast %6
-  check_add 48, %7 : u8 @83:21
+  check_add 48, %7 : u8 @90:21
   %8: u8 = add 48, %7
   store.ram %5, %8
-  check_add %3, 1 : usize @84:9
+  check_add %3, 1 : usize @91:9
   %9: usize = add %3, 1
   %3: usize = copy %9
   %10: u32 = div %4, 10
@@ -168,10 +184,10 @@ bb2:
   %12: bool = gt %3, 0
   cbr %12, bb3, bb4
 bb3:
-  check_sub %3, 1 : usize @89:9
+  check_sub %3, 1 : usize @96:9
   %13: usize = sub %3, 1
   %3: usize = copy %13
-  check_lt %3, 10 @90:16
+  check_lt %3, 10 @97:16
   %14: &mut ram u8 = elem %2, %3
   %15: u8 = load.ram %14
   call @std.fmt.put(%0, %15)
@@ -208,14 +224,14 @@ bb0:
   %4: u64 = copy %1
   br bb1
 bb1:
-  check_lt %3, 20 @109:9
+  check_lt %3, 20 @116:9
   %5: &mut ram u8 = elem %2, %3
   %6: u64 = rem %4, 10
   %7: u8 = cast %6
-  check_add 48, %7 : u8 @109:21
+  check_add 48, %7 : u8 @116:21
   %8: u8 = add 48, %7
   store.ram %5, %8
-  check_add %3, 1 : usize @110:9
+  check_add %3, 1 : usize @117:9
   %9: usize = add %3, 1
   %3: usize = copy %9
   %10: u64 = div %4, 10
@@ -226,10 +242,10 @@ bb2:
   %12: bool = gt %3, 0
   cbr %12, bb3, bb4
 bb3:
-  check_sub %3, 1 : usize @115:9
+  check_sub %3, 1 : usize @122:9
   %13: usize = sub %3, 1
   %3: usize = copy %13
-  check_lt %3, 20 @116:16
+  check_lt %3, 20 @123:16
   %14: &mut ram u8 = elem %2, %3
   %15: u8 = load.ram %14
   call @std.fmt.put(%0, %15)
@@ -275,7 +291,7 @@ bb1:
   %3: u32 = copy %6
   br bb2
 bb2:
-  check_shift %2 : u32 @138:16
+  check_shift %2 : u32 @145:16
   %7: u32 = shr %3, %2
   call @std.fmt.add_u32(%0, %7)
   %8: bool = eq %2, 0
@@ -284,13 +300,13 @@ bb3:
   ret
 bb4:
   %10: usize = cast %2
-  check_mul %10, 1233 : usize @142:14
+  check_mul %10, 1233 : usize @149:14
   %11: usize = mul %10, 1233
-  check_add %11, 4095 : usize @142:14
+  check_add %11, 4095 : usize @149:14
   %12: usize = add %11, 4095
   %13: usize = shr %12, 12
   %9: usize = copy %13
-  check_shift %2 : u32 @143:22
+  check_shift %2 : u32 @150:22
   %15: u32 = shl 1, %2
   %16: u32 = sub %15, 1
   %14: u32 = copy %16
@@ -307,23 +323,23 @@ bb6:
   %23: u64 = cast %17
   %24: u64 = mul %23, 10
   %22: u64 = copy %24
-  check_lt %20, 10 @149:9
+  check_lt %20, 10 @156:9
   %25: &mut ram u8 = elem %19, %20
-  check_shift %2 : u64 @149:22
+  check_shift %2 : u64 @156:22
   %26: u64 = shr %22, %2
   %27: u8 = cast %26
   store.ram %25, %27
   %28: u32 = cast %22
   %29: u32 = and %28, %14
   %17: u32 = copy %29
-  check_add %20, 1 : usize @151:9
+  check_add %20, 1 : usize @158:9
   %30: usize = add %20, 1
   %20: usize = copy %30
   br bb5
 bb7:
-  check_sub %2, 1 : u8 @155:15
+  check_sub %2, 1 : u8 @162:15
   %31: u8 = sub %2, 1
-  check_shift %31 : u32 @155:9
+  check_shift %31 : u32 @162:9
   %32: u32 = shr %17, %31
   %33: bool = ne %32, 0
   cbr %33, bb8, bb13
@@ -334,24 +350,24 @@ bb9:
   %35: bool = gt %34, 0
   cbr %35, bb10, bb13
 bb10:
-  check_sub %34, 1 : usize @158:13
+  check_sub %34, 1 : usize @165:13
   %36: usize = sub %34, 1
   %34: usize = copy %36
-  check_lt %34, 10 @159:16
+  check_lt %34, 10 @166:16
   %37: &mut ram u8 = elem %19, %34
   %38: u8 = load.ram %37
   %39: bool = lt %38, 9
   cbr %39, bb11, bb12
 bb11:
-  check_lt %34, 10 @160:17
+  check_lt %34, 10 @167:17
   %40: &mut ram u8 = elem %19, %34
   %41: u8 = load.ram %40
-  check_add %41, 1 : u8 @160:17
+  check_add %41, 1 : u8 @167:17
   %42: u8 = add %41, 1
   store.ram %40, %42
   br bb13
 bb12:
-  check_lt %34, 10 @163:13
+  check_lt %34, 10 @170:13
   %43: &mut ram u8 = elem %19, %34
   store.ram %43, 0
   br bb9
@@ -363,13 +379,13 @@ bb14:
   %44: bool = lt %20, %9
   cbr %44, bb15, bb16
 bb15:
-  check_lt %20, 10 @169:21
+  check_lt %20, 10 @176:21
   %45: &mut ram u8 = elem %19, %20
   %46: u8 = load.ram %45
-  check_add 48, %46 : u8 @169:16
+  check_add 48, %46 : u8 @176:16
   %47: u8 = add 48, %46
   call @std.fmt.put(%0, %47)
-  check_add %20, 1 : usize @170:9
+  check_add %20, 1 : usize @177:9
   %48: usize = add %20, 1
   %20: usize = copy %48
   br bb14

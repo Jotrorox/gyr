@@ -97,6 +97,8 @@ int fmt_read(struct fmt_table *t, uint32_t file);
  * text" with the format string filled in, and a line for bytes it had
  * to skip to find the next record. */
 #define FMT_FRAME_MAX 256           /* a frame's bytes before the zero, COBS-encoded */
+#define FMT_MOTE_STATE 2048         /* bytes kept for std.fmt.decode's Decoder (docs/fmt.md §10.3) */
+#define FMT_MOTE_OUT 16384          /* bytes of text one call of it may write */
 struct fmt_decoder {
 	const struct fmt_table *t;
 	FILE *out;
@@ -114,6 +116,14 @@ struct fmt_decoder {
 	uint8_t frame[FMT_FRAME_MAX + 1];
 	uint32_t fn;                   /* bytes of the frame so far (the first FMT_FRAME_MAX + 1 kept) */
 	uint64_t ftime;                /* when its first byte came */
+	/* When mote links the decoder written in Mote (docs/fmt.md §10.3): its
+	 * state, and the table as the bytes it reads (§10.2). Unused otherwise. */
+	union {
+		uint64_t align;
+		unsigned char bytes[FMT_MOTE_STATE];
+	} mote;
+	const uint8_t *table;
+	size_t table_len;
 };
 
 /* Frames instead of records (docs/fmt.md §6.1): each run of bytes up to a
@@ -127,6 +137,14 @@ void fmt_decoder_init(struct fmt_decoder *d, const struct fmt_table *t, FILE *ou
 void fmt_decoder_feed(struct fmt_decoder *d, uint8_t b, uint64_t t_ns);
 /* The end of the stream: a record cut short is reported. */
 void fmt_decoder_finish(struct fmt_decoder *d, uint64_t t_ns);
+
+/* Which decoder this mote links (docs/fmt.md §10.3): "std.fmt.decode
+ * (Mote, built by stage 0 for HOST)" or "src/fmt.c (C)". */
+const char *fmt_decoder_impl(void);
+
+/* The table as the bytes std.fmt.decode reads (docs/fmt.md §10.2), in
+ * t's arena; an empty table for NULL. *n: their length. */
+const uint8_t *fmt_table_bytes(const struct fmt_table *t, size_t *n);
 
 /* The soft UART's bit time (docs/avr.md §6.9): round(hz / baud) cycles,
  * which must be at least the transmitter's 9 and within 2 % of the baud.

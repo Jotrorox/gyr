@@ -1,20 +1,28 @@
-// std.fmt.decode: deferred-log binary stream decoder (docs/fmt.md),
-// matching src/fmt.c byte-for-byte for log records, timestamps, escapes,
-// placeholders ({}, {:x}, {:X}, {:b}, {u8}, {u16}, {u32}, {i8}, {i16},
-// {i32}, {x}, {b}, {s}), q<I,F> fixed-point values, stream resync, and
-// COBS + CRC-8/SMBUS framing.
+// std.fmt.decode: the deferred log's decoder (docs/fmt.md §6, §10), in
+// Mote. It is src/fmt.c's decoder line for line: the same records, the
+// same resynchronisation, the same frames, the same text, byte for byte.
+// mote links it into its own binary (build.sh's bootstrap, docs/fmt.md
+// §10.3): `mote sim` and `mote flash --monitor` print what this module
+// writes. A program can use it too: `use fmt.decode`.
 //
-// Exports C-ABI entry points (`pub extern "C"`) so `mote build --lib`
-// can build and link the decoder as a reusable library.
+// The state is a c struct the caller holds (C embeds it in its struct
+// fmt_decoder); the log table comes as bytes (§10.2's layout), the text
+// goes into the caller's buffer, a call at a time:
+//
+//     var d: decode.Decoder = decode.new()
+//     decode.start(&mut d, "", false)
+//     var n = decode.feed(&mut d, &table, b, t_ns, &mut out)    // out[0..n]
+//     while d.more != 0 { n = decode.pump(&mut d, &table, &mut out) }
+//     n = decode.finish(&mut d, &table, t_ns, &mut out)
 
-// Log severity levels (matching enum fmt_level in src/fmt.h).
-pub const LEVEL_TRACE: u8 = 0
-pub const LEVEL_DEBUG: u8 = 1
-pub const LEVEL_INFO: u8 = 2
-pub const LEVEL_WARN: u8 = 3
-pub const LEVEL_ERROR: u8 = 4
+// docs/fmt.md §7's limits, as src/fmt.h has them.
+pub const MAX_ARGS: usize = 16
+pub const RECORD_MAX: usize = 130        // 2 + 8 x MAX_ARGS: the longest record
+pub const FRAME_MAX: usize = 256         // a frame's bytes before its zero (FMT_FRAME_MAX)
+pub const PREFIX_MAX: usize = 32         // bytes of the prefix before each line
 
-// Wire argument kinds (matching enum fmt_kind in src/fmt.h).
+// The argument kinds of a record (src/fmt.h's enum fmt_kind) and their
+// sizes in wire layout.
 pub const KIND_U8: u8 = 0
 pub const KIND_U16: u8 = 1
 pub const KIND_U32: u8 = 2
@@ -27,46 +35,112 @@ pub const KIND_BOOL: u8 = 8
 pub const KIND_Q8: u8 = 9
 pub const KIND_Q16: u8 = 10
 pub const KIND_Q32: u8 = 11
-pub const KIND_STR: u8 = 12
 
-// Wire size in bytes for a fixed-size argument kind (matching fmt_kind_size).
 pub fn kind_size(kind: u8) -> usize {
     match kind {
-        0 => 1,
-        1 => 2,
-        2 => 4,
-        3 => 8,
-        4 => 1,
-        5 => 2,
-        6 => 4,
-        7 => 8,
-        8 => 1,
-        9 => 1,
-        10 => 2,
-        11 => 4,
+        0 | 4 | 8 | 9 => 1,
+        1 | 5 | 10 => 2,
+        2 | 6 | 11 => 4,
+        3 | 7 => 8,
         _ => 0,
     }
 }
+
+// The decoder's state (src/fmt.h's struct fmt_decoder, less what C keeps:
+// the table, the stream, the prefix's pointer).
+pub struct Decoder c {
+    buf: [u8; 130],          // the record being read
+    times: [u64; 130],       // when each byte of buf came
+    n: u32,                  // bytes of it so far
+    need: u32,               // its length once its ID is known (0: not yet)
+    site: u32,               // its ID, 0: none yet
+    skipped: u64,            // bytes dropped since the last record
+    skip_time: u64,
+    pub records: u64,        // totals
+    pub dropped: u64,
+    frame: [u8; 257],        // a frame's bytes (the first FRAME_MAX + 1 kept)
+    fn_: u32,                // bytes of the frame so far
+    ftime: u64,              // when its first byte came
+    prefix: [u8; 32],
+    prefix_len: u32,
+    frames: u8,              // the stream is frames (docs/fmt.md §6.1)
+    pub more: u8,            // feed or pump stopped for room: call pump
+}
+
+pub fn new() -> Decoder {
+    Decoder {
+        buf: [0; 130],
+        times: [0; 130],
+        n: 0,
+        need: 0,
+        site: 0,
+        skipped: 0,
+        skip_time: 0,
+        records: 0,
+        dropped: 0,
+        frame: [0; 257],
+        fn_: 0,
+        ftime: 0,
+        prefix: [0; 32],
+        prefix_len: 0,
+        frames: 0,
+        more: 0,
+    }
+}
+
+// ---- the table (docs/fmt.md §10.2) -------------------------------------------------
+//
+// u32 N, N u32 offsets (from the table's start), then per site: u8 level,
+// u8 nargs, nargs kinds, nargs fraction bits, u16 the format's length, the
+// format as written. Little-endian.
+
+fn rd16(t: &[u8], at: usize) -> usize { (t[at] as usize) | ((t[at + 1] as usize) << 8) }
+
+fn rd32(t: &[u8], at: usize) -> usize {
+    rd16(t, at) | (rd16(t, at + 2) << 16)
+}
+
+fn sites(t: &[u8]) -> usize { if t.len() < 4 { 0 } else { rd32(t, 0) } }
+
+// Where site id's record starts.
+fn site_at(t: &[u8], id: u32) -> usize { rd32(t, 4 * (id as usize)) }
+
+fn site_level(t: &[u8], id: u32) -> u8 { t[site_at(t, id)] }
+
+fn site_nargs(t: &[u8], id: u32) -> usize { t[site_at(t, id) + 1] as usize }
+
+fn site_kind(t: &[u8], id: u32, k: usize) -> u8 { t[site_at(t, id) + 2 + k] }
+
+fn site_frac(t: &[u8], id: u32, k: usize) -> u8 {
+    t[site_at(t, id) + 2 + site_nargs(t, id) + k]
+}
+
+fn site_text(t: &[u8], id: u32) -> &[u8] {
+    let at = site_at(t, id) + 2 + 2 * site_nargs(t, id)
+    &t[at + 2..at + 2 + rd16(t, at)]
+}
+
+// ---- text into the caller's buffer -------------------------------------------------
 
 struct Out {
     buf: &mut [u8],
     pos: usize,
 }
 
-struct ArgCur {
-    off: usize,
-}
-
+// Bytes past the buffer are dropped: the caller's buffer is sized so that
+// none is (feed stops for room before a line, §10.2).
 fn put(w: &mut Out, b: u8) {
-    if w.pos < w.buf.len() { w.buf[w.pos] = b }
-    w.pos += 1
+    if w.pos < w.buf.len() {
+        w.buf[w.pos] = b
+        w.pos += 1
+    }
 }
 
-fn put_bytes(w: &mut Out, s: &[u8]) {
+fn puts(w: &mut Out, s: &[u8]) {
     for b in s { put(w, b) }
 }
 
-fn put_u64(w: &mut Out, v: u64) {
+fn put_dec(w: &mut Out, v: u64) {
     var d: [u8; 20] = [0; 20]
     var n: usize = 0
     var x = v
@@ -82,37 +156,22 @@ fn put_u64(w: &mut Out, v: u64) {
     }
 }
 
-fn put_u64_padded(w: &mut Out, v: u64, width: usize) {
-    var d: [u8; 20] = [0; 20]
-    var n: usize = 0
-    var x = v
-    loop {
-        d[n] = 48 + (x % 10) as u8
-        n += 1
+// v in decimal with zeros in front to `width` digits (printf's %0*llu).
+fn put_dec_width(w: &mut Out, v: u64, width: usize) {
+    var digits: usize = 1
+    var x = v / 10
+    while x != 0 {
+        digits += 1
         x = x / 10
-        if x == 0 { break }
     }
-    var pad = if width > n { width - n } else { 0 }
-    while pad > 0 {
+    while digits < width {
         put(w, 48)
-        pad -= 1
+        digits += 1
     }
-    while n > 0 {
-        n -= 1
-        put(w, d[n])
-    }
+    put_dec(w, v)
 }
 
-fn put_i64(w: &mut Out, v: i64) {
-    if v < 0 {
-        put(w, 45)
-        put_u64(w, (0 -% v) as u64)
-    } else {
-        put_u64(w, v as u64)
-    }
-}
-
-fn put_hex_u64(w: &mut Out, v: u64, upper: bool) {
+fn put_hex(w: &mut Out, v: u64, upper: bool) {
     var d: [u8; 16] = [0; 16]
     var n: usize = 0
     var x = v
@@ -129,31 +188,80 @@ fn put_hex_u64(w: &mut Out, v: u64, upper: bool) {
     }
 }
 
-fn put_bin_u64(w: &mut Out, v: u64) {
-    var top: usize = 63
-    while top > 0 && ((v >> top) & 1) == 0 {
-        top -= 1
-    }
-    loop {
-        put(w, 48 + ((v >> top) & 1) as u8)
-        if top == 0 { break }
-        top -= 1
+fn put_hex2(w: &mut Out, b: u8) {
+    let hi = b >> 4
+    let lo = b & 15
+    put(w, if hi < 10 { 48 + hi } else { 87 + hi })
+    put(w, if lo < 10 { 48 + lo } else { 87 + lo })
+}
+
+fn put_prefix(w: &mut Out, d: &Decoder) {
+    var i: usize = 0
+    while i < (d.prefix_len as usize) {
+        put(w, d.prefix[i])
+        i += 1
     }
 }
 
-fn hexval(c: u8) -> u8 {
+// "12.345678": seconds, to the microsecond, rounded down (fmt_time).
+fn put_time(w: &mut Out, t_ns: u64) {
+    put_dec(w, t_ns / 1000000000)
+    put(w, 46)
+    put_dec_width(w, t_ns / 1000 % 1000000, 6)
+}
+
+fn plural(w: &mut Out, n: u64) {
+    if n != 1 { put(w, 115) }
+}
+
+// ---- a record's text ---------------------------------------------------------------
+
+fn hexval(c: u8) -> u32 {
     if c >= 48 && c <= 57 {
-        c - 48
+        (c - 48) as u32
     } else if c >= 97 && c <= 102 {
-        c - 87
+        (c - 87) as u32
     } else if c >= 65 && c <= 70 {
-        c - 55
+        (c - 55) as u32
     } else {
         0
     }
 }
 
-fn put_utf8_cp(w: &mut Out, cp: u32) {
+// The escape at s[p] (a backslash) as the lexer accepted it: its length.
+fn escape_len(s: &[u8], p: usize) -> usize {
+    let e = s.len()
+    if p + 1 >= e { return 1 }
+    if s[p + 1] == 120 { return if p + 4 <= e { 4 } else { e - p } }
+    if s[p + 1] == 117 {
+        var q = p + 2
+        while q < e && s[q] != 125 { q += 1 }
+        return if q < e { q + 1 - p } else { e - p }
+    }
+    2
+}
+
+// The placeholder at s[p] ('{', not "{{"): its length and spec ('d', 'x',
+// 'X', 'b'), or length 0 when it is none.
+fn hole(s: &[u8], p: usize) -> (usize, u8) {
+    let e = s.len()
+    if p + 1 < e && s[p + 1] == 125 { return (2, 100) }
+    if p + 3 < e && s[p + 1] == 58 && (s[p + 2] == 120 || s[p + 2] == 88 || s[p + 2] == 98) &&
+        s[p + 3] == 125 {
+        return (4, s[p + 2])
+    }
+    (0, 0)
+}
+
+// The code point of the hex digits s[a..b] as UTF-8, each byte as C's
+// fputc of an int keeps it (its low eight bits).
+fn put_utf8(w: &mut Out, s: &[u8], a: usize, b: usize) {
+    var cp: u32 = 0
+    var i = a
+    while i < b {
+        cp = cp *% 16 +% hexval(s[i])
+        i += 1
+    }
     if cp < 0x80 {
         put(w, cp as u8)
     } else if cp < 0x800 {
@@ -171,296 +279,245 @@ fn put_utf8_cp(w: &mut Out, cp: u32) {
     }
 }
 
-// Formats timestamp `t_ns` as "SEC.UUUUUU" (matching fmt_time in src/fmt.c).
-pub fn format_time(t_ns: u64, out: &mut [u8]) -> usize {
-    var w = Out { buf: out, pos: 0 }
-    let secs = t_ns / 1000000000
-    let usecs = (t_ns / 1000) % 1000000
-    put_u64(&mut w, secs)
-    put(&mut w, 46)
-    put_u64_padded(&mut w, usecs, 6)
-    w.pos
-}
-
-// Formats a single wire value matching put_value in src/fmt.c.
-fn put_value(
-    w: &mut Out,
-    kind: u8,
-    frac: u8,
-    args: &[u8],
-    cur: &mut ArgCur,
-    spec: u8,
-) {
-    if kind == KIND_STR {
-        if cur.off + 2 > args.len() { return }
-        let slen = (args[cur.off] as usize) | ((args[cur.off + 1] as usize) << 8)
-        cur.off += 2
-        let avail = if cur.off + slen <= args.len() { slen } else { args.len() - cur.off }
-        var i: usize = 0
-        while i < avail {
-            put(w, args[cur.off + i])
-            i += 1
-        }
-        cur.off += avail
-        return
-    }
-    let sz = kind_size(kind)
-    if sz == 0 || cur.off + sz > args.len() { return }
+// One argument, as its placeholder asks (put_value); frac: a q's F.
+fn put_value(w: &mut Out, kind: u8, frac: u8, b: &[u8], at: usize, spec: u8) {
+    let size = kind_size(kind)
     var u: u64 = 0
     var i: usize = 0
-    while i < sz {
-        u = u | ((args[cur.off + i] as u64) << (8 * i))
+    while i < size {
+        u = u | ((b[at + i] as u64) << (8 * i))
         i += 1
     }
-    cur.off += sz
-
     if kind == KIND_BOOL && spec == 100 {
-        if u == 0 {
-            put_bytes(w, "false")
-        } else if u == 1 {
-            put_bytes(w, "true")
+        if u <= 1 {
+            puts(w, if u == 1 { "true" } else { "false" })
         } else {
             put(w, 63)
-            put_u64(w, u)
+            put_dec(w, u)
         }
         return
     }
-    if spec == 120 {
-        put_hex_u64(w, u, false)
-        return
-    }
-    if spec == 88 {
-        put_hex_u64(w, u, true)
+    if spec == 120 || spec == 88 {
+        put_hex(w, u, spec == 88)
         return
     }
     if spec == 98 {
-        put_bin_u64(w, u)
+        var top: u64 = 63
+        while top > 0 && ((u >> top) & 1) == 0 { top -= 1 }
+        loop {
+            put(w, 48 + ((u >> top) & 1) as u8)
+            if top == 0 { break }
+            top -= 1
+        }
         return
     }
-    let is_signed = (kind >= KIND_I8 && kind <= KIND_I64) || kind >= KIND_Q8
-    if is_signed && sz < 8 {
-        let sign_bit = (u >> (8 * sz - 1)) & 1
-        if sign_bit != 0 {
-            u = u | (~0 << (8 * sz))
-        }
+    let sgn = (kind >= KIND_I8 && kind <= KIND_I64) || kind >= KIND_Q8
+    if sgn && size < 8 && ((u >> (8 * size - 1)) & 1) != 0 {
+        u = u | (0xFFFF_FFFF_FFFF_FFFF << (8 * size))
     }
-    if kind >= KIND_Q8 && kind <= KIND_Q32 {
-        let v = u as i64
-        let m: u64 = if v < 0 { (0 -% v) as u64 } else { v as u64 }
-        let fbits = frac as u64
-        let one: u64 = 1 << fbits
-        let whole = m >> fbits
+    let neg = sgn && (u >> 63) != 0
+    let m = if neg { 0 -% u } else { u }
+    if kind >= KIND_Q8 {
+        // raw / 2^F, to the fewest decimals d with 10^d >= 2^F (q<8,8>: 3)
+        let f = frac as u64
+        let one: u64 = 1 << f
+        let whole = m >> f
         var r = m & (one - 1)
         var p10: u64 = 1
-        var fval: u64 = 0
+        var fv: u64 = 0
         var d: usize = 0
         while p10 < one {
             p10 = p10 * 10
             r = r * 10
-            fval = fval * 10 + (r >> fbits)
+            fv = fv * 10 + (r >> f)
             r = r & (one - 1)
             d += 1
         }
-        if 2 * r >= one {
-            fval += 1
-        }
-        if v < 0 { put(w, 45) }
-        put_u64(w, whole)
+        if 2 * r >= one { fv += 1 }
+        if neg { put(w, 45) }
+        put_dec(w, whole)
         if d > 0 {
             put(w, 46)
-            put_u64_padded(w, fval, d)
+            put_dec_width(w, fv, d)
         }
         return
     }
-    if kind >= KIND_I8 && kind <= KIND_I64 {
-        put_i64(w, u as i64)
-    } else {
-        put_u64(w, u)
+    if neg { put(w, 45) }
+    put_dec(w, m)
+}
+
+// The format string with its escapes decoded and its placeholders filled.
+fn render(w: &mut Out, t: &[u8], id: u32, args: &[u8]) {
+    let s = site_text(t, id)
+    let nargs = site_nargs(t, id)
+    let e = s.len()
+    var p: usize = 0
+    var k: usize = 0
+    var off: usize = 2
+    while p < e {
+        let c0 = s[p]
+        if c0 == 92 {
+            let n = escape_len(s, p)
+            let c = if n > 1 { s[p + 1] } else { 92 }
+            if c == 110 {
+                put(w, 10)
+            } else if c == 116 {
+                put(w, 9)
+            } else if c == 114 {
+                put(w, 13)
+            } else if c == 48 {
+                put(w, 0)
+            } else if c == 120 && n == 4 {
+                put(w, (hexval(s[p + 2]) * 16 + hexval(s[p + 3])) as u8)
+            } else if c == 117 {
+                put_utf8(w, s, p + 3, p + n - 1)
+            } else {
+                put(w, c)
+            }
+            p += n
+            continue
+        }
+        if (c0 == 123 || c0 == 125) && p + 1 < e && s[p + 1] == c0 {
+            put(w, c0)
+            p += 2
+            continue
+        }
+        if c0 == 123 && k < nargs {
+            let (n, spec) = hole(s, p)
+            if n > 0 {
+                let kind = site_kind(t, id, k)
+                put_value(w, kind, site_frac(t, id, k), args, off, spec)
+                off += kind_size(kind)
+                k += 1
+                p += n
+                continue
+            }
+        }
+        put(w, c0)
+        p += 1
     }
 }
 
-fn slice_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() { return false }
+// ---- records -----------------------------------------------------------------------
+
+// The level, padded to five (%-5s).
+fn put_level(w: &mut Out, l: u8) {
+    match l {
+        0 => puts(w, "trace"),
+        1 => puts(w, "debug"),
+        2 => puts(w, "info "),
+        3 => puts(w, "warn "),
+        _ => puts(w, "error"),
+    }
+}
+
+fn flush_skipped(d: &mut Decoder, w: &mut Out) {
+    if d.skipped == 0 { return }
+    put_prefix(w, d)
+    put_time(w, d.skip_time)
+    puts(w, " ?     skipped ")
+    put_dec(w, d.skipped)
+    puts(w, " byte")
+    plural(w, d.skipped)
+    puts(w, " that start")
+    if d.skipped == 1 { put(w, 115) }
+    puts(w, " no record\n")
+    d.dropped += d.skipped
+    d.skipped = 0
+}
+
+// Drops the first k bytes of the record buffer.
+fn shift(d: &mut Decoder, k: u32) {
+    d.n -= k
     var i: usize = 0
-    while i < a.len() {
-        if a[i] != b[i] { return false }
+    while i < (d.n as usize) {
+        d.buf[i] = d.buf[i + (k as usize)]
+        d.times[i] = d.times[i + (k as usize)]
         i += 1
+    }
+}
+
+// Prints the record in the first d.need bytes and keeps the bytes after it.
+fn emit(d: &mut Decoder, t: &[u8], w: &mut Out) {
+    flush_skipped(d, w)
+    put_prefix(w, d)
+    put_time(w, d.times[0])
+    put(w, 32)
+    put_level(w, site_level(t, d.site))
+    put(w, 32)
+    render(w, t, d.site, &d.buf)
+    put(w, 10)
+    d.records += 1
+    shift(d, d.need)
+    d.need = 0
+    d.site = 0
+}
+
+// Does the record in buf hold a value its types allow (a bool is 0 or 1)?
+fn plausible(d: &Decoder, t: &[u8]) -> bool {
+    var off: usize = 2
+    var k: usize = 0
+    while k < site_nargs(t, d.site) {
+        let kind = site_kind(t, d.site, k)
+        if kind == KIND_BOOL && d.buf[off] > 1 { return false }
+        off += kind_size(kind)
+        k += 1
     }
     true
 }
 
-// Parses a placeholder starting at `fmt_str[p]` ('{').
-// Returns (length_consumed, spec_byte, inline_kind_or_255).
-fn parse_placeholder(fmt_str: &[u8], p: usize) -> (usize, u8, u8) {
-    let n = fmt_str.len()
-    if p + 1 >= n || fmt_str[p] != 123 { return (0, 0, 255) }
-    if fmt_str[p + 1] == 125 {
-        return (2, 100, 255)
-    }
-    if p + 3 < n && fmt_str[p + 1] == 58 && fmt_str[p + 3] == 125 {
-        let sp = fmt_str[p + 2]
-        if sp == 120 || sp == 88 || sp == 98 {
-            return (4, sp, 255)
-        }
-    }
-    var q = p + 1
-    while q < n && fmt_str[q] != 125 && q - p <= 6 {
-        q += 1
-    }
-    if q >= n || fmt_str[q] != 125 { return (0, 0, 255) }
-    let tag = &fmt_str[p + 1..q]
-    let len = q - p + 1
-    if slice_eq(tag, "u8") { return (len, 100, KIND_U8) }
-    if slice_eq(tag, "u16") { return (len, 100, KIND_U16) }
-    if slice_eq(tag, "u32") { return (len, 100, KIND_U32) }
-    if slice_eq(tag, "u64") { return (len, 100, KIND_U64) }
-    if slice_eq(tag, "i8") { return (len, 100, KIND_I8) }
-    if slice_eq(tag, "i16") { return (len, 100, KIND_I16) }
-    if slice_eq(tag, "i32") { return (len, 100, KIND_I32) }
-    if slice_eq(tag, "i64") { return (len, 100, KIND_I64) }
-    if slice_eq(tag, "bool") { return (len, 100, KIND_BOOL) }
-    if slice_eq(tag, "x") { return (len, 120, 254) }
-    if slice_eq(tag, "X") { return (len, 88, 254) }
-    if slice_eq(tag, "b") { return (len, 98, 254) }
-    if slice_eq(tag, "s") { return (len, 100, KIND_STR) }
-    (0, 0, 255)
+// The room a record's line may need: the prefix, the time and level, a
+// skipped line before it, the format as written and 64 bytes a value.
+fn room(d: &Decoder, t: &[u8]) -> usize {
+    (d.prefix_len as usize) * 2 + 160 + site_text(t, d.site).len() + 64 * site_nargs(t, d.site)
 }
 
-// Decodes one deferred-log record body: renders `fmt_str` substituting
-// placeholders from `args` according to `kinds`/`fracs` (or inline
-// `{u8}`/`{i32}`/`{x}`/`{b}`/`{s}` tags). Returns bytes written (or needed).
-pub fn decode_record(
-    fmt_str: &[u8],
-    kinds: &[u8],
-    fracs: &[u8],
-    args: &[u8],
-    out: &mut [u8],
-) -> usize {
-    var w = Out { buf: out, pos: 0 }
-    var cur = ArgCur { off: 0 }
-    var p: usize = 0
-    var k: usize = 0
-    let n = fmt_str.len()
-
-    while p < n {
-        let ch = fmt_str[p]
-        if ch == 92 {
-            if p + 1 >= n {
-                put(&mut w, 92)
-                p += 1
-            } else {
-                let c = fmt_str[p + 1]
-                if c == 110 {
-                    put(&mut w, 10)
-                    p += 2
-                } else if c == 116 {
-                    put(&mut w, 9)
-                    p += 2
-                } else if c == 114 {
-                    put(&mut w, 13)
-                    p += 2
-                } else if c == 48 {
-                    put(&mut w, 0)
-                    p += 2
-                } else if c == 120 && p + 4 <= n {
-                    let b = (hexval(fmt_str[p + 2]) << 4) | hexval(fmt_str[p + 3])
-                    put(&mut w, b)
-                    p += 4
-                } else if c == 117 && p + 3 < n && fmt_str[p + 2] == 123 {
-                    var q = p + 3
-                    var cp: u32 = 0
-                    while q < n && fmt_str[q] != 125 {
-                        cp = (cp << 4) | (hexval(fmt_str[q]) as u32)
-                        q += 1
-                    }
-                    put_utf8_cp(&mut w, cp)
-                    p = if q < n { q + 1 } else { n }
-                } else {
-                    put(&mut w, c)
-                    p += 2
-                }
-            }
-        } else if (ch == 123 || ch == 125) && p + 1 < n && fmt_str[p + 1] == ch {
-            put(&mut w, ch)
-            p += 2
-        } else if ch == 123 {
-            let (plen, spec, inline_kind) = parse_placeholder(fmt_str, p)
-            if plen > 0 {
-                let eff_kind: u8 = if inline_kind < 254 {
-                    inline_kind
-                } else if k < kinds.len() {
-                    kinds[k]
-                } else if inline_kind == 254 {
-                    KIND_U32
-                } else {
-                    255
-                }
-                if eff_kind != 255 {
-                    let eff_frac: u8 = if k < fracs.len() { fracs[k] } else { 0 }
-                    put_value(&mut w, eff_kind, eff_frac, args, &mut cur, spec)
+// The resynchronising loop of fmt_decoder_feed, until it needs a byte or
+// the buffer has no room for the next line.
+fn run(d: &mut Decoder, t: &[u8], w: &mut Out) {
+    d.more = 0
+    loop {
+        if d.n >= 2 && d.site == 0 {
+            let id = (d.buf[0] as u32) | ((d.buf[1] as u32) << 8)
+            if id >= 1 && (id as usize) <= sites(t) {
+                d.site = id
+                d.need = 2
+                var k: usize = 0
+                while k < site_nargs(t, id) {
+                    d.need += kind_size(site_kind(t, id, k)) as u32
                     k += 1
-                    p += plen
-                    continue
                 }
             }
-            put(&mut w, ch)
-            p += 1
-        } else {
-            put(&mut w, ch)
-            p += 1
         }
+        if d.n >= 2 && (d.site == 0 || (d.n >= d.need && !plausible(d, t))) {
+            // no record starts at the first byte: drop it, and look again
+            // from the next one with the bytes already read
+            if d.skipped == 0 { d.skip_time = d.times[0] }
+            d.skipped += 1
+            shift(d, 1)
+            d.site = 0
+            d.need = 0
+            continue
+        }
+        if d.site != 0 && d.n >= d.need {
+            if w.pos > 0 && w.buf.len() - w.pos < room(d, t) {
+                d.more = 1
+                return
+            }
+            emit(d, t, w)
+            continue
+        }
+        return
     }
-    w.pos
 }
 
-fn put_level_padded(w: &mut Out, level: u8) {
-    match level {
-        0 => put_bytes(w, "trace "),
-        1 => put_bytes(w, "debug "),
-        2 => put_bytes(w, "info  "),
-        3 => put_bytes(w, "warn  "),
-        4 => put_bytes(w, "error "),
-        _ => put_bytes(w, "?     "),
-    }
-}
+// ---- frames (docs/fmt.md §6.1) -------------------------------------------------------
 
-// Formats a complete deferred-log line matching emit() in src/fmt.c:
-// `<prefix><SEC.UUUUUU> <level_5> <message>\n`
-pub fn decode_line(
-    prefix: &[u8],
-    t_ns: u64,
-    level: u8,
-    fmt_str: &[u8],
-    kinds: &[u8],
-    fracs: &[u8],
-    args: &[u8],
-    out: &mut [u8],
-) -> usize {
-    var w = Out { buf: out, pos: 0 }
-    put_bytes(&mut w, prefix)
-    var ts_buf: [u8; 32] = [0; 32]
-    let ts_len = format_time(t_ns, &mut ts_buf)
-    let ts_n = if ts_len <= 32 { ts_len } else { 32 }
-    put_bytes(&mut w, &ts_buf[0..ts_n])
-    put(&mut w, 32)
-    put_level_padded(&mut w, level)
-    let rem = if w.pos < w.buf.len() { w.buf.len() - w.pos } else { 0 }
-    if rem > 0 {
-        let body_len = decode_record(fmt_str, kinds, fracs, args, &mut w.buf[w.pos..w.buf.len()])
-        w.pos += body_len
-    } else {
-        var scratch: [u8; 1] = [0; 1]
-        w.pos += decode_record(fmt_str, kinds, fracs, args, &mut scratch)
-    }
-    put(&mut w, 10)
-    w.pos
-}
-
-// CRC-8/SMBUS (polynomial 0x07, initial 0), matching crc8() in src/fmt.c.
-pub fn crc8(data: &[u8]) -> u8 {
+// CRC-8/SMBUS: polynomial 0x07, initial 0.
+pub fn crc8(b: &[u8]) -> u8 {
     var c: u8 = 0
-    for b in data {
-        c = c ^ b
+    for x in b {
+        c = c ^ x
         var k: u8 = 0
         while k < 8 {
             c = if (c & 0x80) != 0 { (c << 1) ^ 0x07 } else { c << 1 }
@@ -470,90 +527,188 @@ pub fn crc8(data: &[u8]) -> u8 {
     c
 }
 
-// Decodes one COBS-encoded frame (without trailing 0 delimiter) and
-// verifies its trailing CRC-8/SMBUS byte, matching frame_end() in src/fmt.c.
-// Returns Some(payload_len) excluding the CRC byte, or None on error.
-pub fn decode_cobs_frame(frame: &[u8], out: &mut [u8]) -> Option<usize> {
-    if frame.len() == 0 || frame.len() > 256 { return None }
+fn frame_drop(d: &mut Decoder, w: &mut Out, why: &[u8]) {
+    put_prefix(w, d)
+    put_time(w, d.ftime)
+    puts(w, " ?     frame dropped (")
+    put_dec(w, d.fn_ as u64)
+    puts(w, " byte")
+    plural(w, d.fn_ as u64)
+    puts(w, "): ")
+    puts(w, why)
+    put(w, 10)
+    d.dropped += (d.fn_ as u64) + 1   // and its zero
+}
+
+// The frame in d.frame[0..fn_) has ended at a zero.
+fn frame_end(d: &mut Decoder, w: &mut Out) {
+    let len = d.fn_ as usize
+    if len > FRAME_MAX {
+        frame_drop(d, w, "longer than FMT_FRAME_MAX (256) bytes")
+        return
+    }
+    if len == 0 {
+        frame_drop(d, w, "a lone zero")
+        return
+    }
     var dec: [u8; 256] = [0; 256]
     var i: usize = 0
     var n: usize = 0
-    while i < frame.len() {
-        let code = frame[i] as usize
+    while i < len {
+        let code = d.frame[i] as usize
         i += 1
-        if code == 0 || i + code - 1 > frame.len() { return None }
+        if i + code - 1 > len {
+            frame_drop(d, w, "a COBS run cut short")
+            return
+        }
         var k: usize = 1
         while k < code {
-            if n >= 256 { return None }
-            dec[n] = frame[i]
+            dec[n] = d.frame[i]
             n += 1
             i += 1
             k += 1
         }
-        if code != 0xFF && i < frame.len() {
-            if n >= 256 { return None }
+        if code != 0xFF && i < len {
             dec[n] = 0
             n += 1
         }
     }
-    if n < 1 || crc8(&dec[0..n]) != 0 { return None }
-    let payload_len = n - 1
-    var j: usize = 0
-    while j < payload_len && j < out.len() {
-        out[j] = dec[j]
-        j += 1
+    if n < 1 {
+        frame_drop(d, w, "no CRC byte")
+        return
     }
-    Some(payload_len)
-}
-
-// Checks whether a buffered record payload matches its declared bool fields
-// (0 or 1), matching plausible() in src/fmt.c for stream resynchronization.
-pub fn is_plausible(kinds: &[u8], args: &[u8]) -> bool {
-    var off: usize = 0
-    for kind in kinds {
-        let sz = kind_size(kind)
-        if off + sz > args.len() { return false }
-        if kind == KIND_BOOL && args[off] > 1 { return false }
-        off += sz
+    if crc8(&dec[0..n]) != 0 {
+        frame_drop(d, w, "its CRC-8 does not check")
+        return
     }
-    true
-}
-
-// ---- C-ABI library exports (`mote build --lib`) -----------------------------
-
-pub extern "C" fn mote_fmt_format_time(t_ns: u64, out: &mut [u8]) -> usize {
-    format_time(t_ns, out)
-}
-
-pub extern "C" fn mote_fmt_crc8(data: &[u8]) -> u8 {
-    crc8(data)
-}
-
-pub extern "C" fn mote_fmt_decode_record(
-    fmt_str: &[u8],
-    kinds: &[u8],
-    fracs: &[u8],
-    args: &[u8],
-    out: &mut [u8],
-) -> usize {
-    decode_record(fmt_str, kinds, fracs, args, out)
-}
-
-pub extern "C" fn mote_fmt_decode_line(
-    t_ns: u64,
-    level: u8,
-    fmt_str: &[u8],
-    kinds: &[u8],
-    fracs: &[u8],
-    args: &[u8],
-    out: &mut [u8],
-) -> usize {
-    decode_line("", t_ns, level, fmt_str, kinds, fracs, args, out)
-}
-
-pub extern "C" fn mote_fmt_decode_frame(frame: &[u8], out: &mut [u8]) -> usize {
-    match decode_cobs_frame(frame, out) {
-        Some(n) => n,
-        None => (0 as usize) -% 1,
+    put_prefix(w, d)
+    put_time(w, d.ftime)
+    puts(w, " frame ")
+    put_dec(w, (n - 1) as u64)
+    puts(w, " byte")
+    plural(w, (n - 1) as u64)
+    put(w, 58)
+    var k: usize = 0
+    while k + 1 < n {
+        put(w, 32)
+        put_hex2(w, dec[k])
+        k += 1
     }
+    put(w, 10)
+    d.records += 1
+}
+
+fn frame_feed(d: &mut Decoder, w: &mut Out, b: u8, t_ns: u64) {
+    if d.fn_ == 0 { d.ftime = t_ns }
+    if b == 0 {
+        frame_end(d, w)
+        d.fn_ = 0
+        return
+    }
+    if (d.fn_ as usize) < FRAME_MAX + 1 { d.frame[d.fn_ as usize] = b }
+    if d.fn_ < 0xFFFF_FFFF { d.fn_ += 1 }
+}
+
+// ---- the calls -----------------------------------------------------------------------
+
+// A fresh stream: prefix before each line, frames or records.
+pub fn start(d: &mut Decoder, prefix: &[u8], frames: bool) {
+    d.n = 0
+    d.need = 0
+    d.site = 0
+    d.skipped = 0
+    d.skip_time = 0
+    d.fn_ = 0
+    d.ftime = 0
+    d.more = 0
+    d.frames = if frames { 1 } else { 0 }
+    var i: usize = 0
+    while i < prefix.len() && i < PREFIX_MAX {
+        d.prefix[i] = prefix[i]
+        i += 1
+    }
+    d.prefix_len = i as u32
+}
+
+// Byte b of the stream, which came at t_ns: the lines it completes into
+// out, their length the result. d.more: call pump for the rest.
+pub fn feed(d: &mut Decoder, t: &[u8], b: u8, t_ns: u64, out: &mut [u8]) -> usize {
+    var w = Out { buf: out, pos: 0 }
+    if d.frames != 0 {
+        frame_feed(d, &mut w, b, t_ns)
+        return w.pos
+    }
+    d.times[d.n as usize] = t_ns
+    d.buf[d.n as usize] = b
+    d.n += 1
+    run(d, t, &mut w)
+    w.pos
+}
+
+// The lines feed had no room for.
+pub fn pump(d: &mut Decoder, t: &[u8], out: &mut [u8]) -> usize {
+    var w = Out { buf: out, pos: 0 }
+    run(d, t, &mut w)
+    w.pos
+}
+
+// The end of the stream at t_ns: a record or a frame cut short is reported.
+pub fn finish(d: &mut Decoder, t: &[u8], t_ns: u64, out: &mut [u8]) -> usize {
+    var w = Out { buf: out, pos: 0 }
+    if d.frames != 0 {
+        if d.fn_ != 0 {
+            put_prefix(&mut w, d)
+            put_time(&mut w, d.ftime)
+            puts(&mut w, " ?     the stream ends inside a frame (")
+            put_dec(&mut w, d.fn_ as u64)
+            puts(&mut w, " byte")
+            plural(&mut w, d.fn_ as u64)
+            puts(&mut w, ")\n")
+            d.dropped += d.fn_ as u64
+            d.fn_ = 0
+        }
+        return w.pos
+    }
+    flush_skipped(d, &mut w)
+    if d.n != 0 && d.site == 0 {
+        put_prefix(&mut w, d)
+        put_time(&mut w, d.times[0])
+        puts(&mut w, " ?     the stream ends inside a record's ID (1 byte)\n")
+        d.dropped += d.n as u64
+        d.n = 0
+    }
+    if d.site != 0 {
+        put_prefix(&mut w, d)
+        put_time(&mut w, t_ns)
+        puts(&mut w, " ?     record ")
+        put_dec(&mut w, d.site as u64)
+        puts(&mut w, " cut short: ")
+        put_dec(&mut w, d.n as u64)
+        puts(&mut w, " of its ")
+        put_dec(&mut w, d.need as u64)
+        puts(&mut w, " bytes came\n")
+        d.dropped += d.n as u64
+        d.n = 0
+        d.need = 0
+        d.site = 0
+    }
+    w.pos
+}
+
+// ---- what C calls (docs/fmt.md §10.3) -----------------------------------------------
+
+pub extern "C" fn mote_fmt_start(d: &mut Decoder, prefix: &[u8], frames: bool) {
+    start(d, prefix, frames)
+}
+
+pub extern "C" fn mote_fmt_feed(d: &mut Decoder, table: &[u8], b: u8, t_ns: u64, out: &mut [u8]) -> usize {
+    feed(d, table, b, t_ns, out)
+}
+
+pub extern "C" fn mote_fmt_pump(d: &mut Decoder, table: &[u8], out: &mut [u8]) -> usize {
+    pump(d, table, out)
+}
+
+pub extern "C" fn mote_fmt_finish(d: &mut Decoder, table: &[u8], t_ns: u64, out: &mut [u8]) -> usize {
+    finish(d, table, t_ns, out)
 }

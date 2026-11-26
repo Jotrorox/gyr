@@ -247,7 +247,7 @@ static int patch_fn(struct a64_ctx *C, struct a64_fn *fn)
 	return 0;
 }
 
-static void assign_vaddrs(struct a64_ctx *C)
+void a64_assign_vaddrs(struct a64_ctx *C)
 {
 	struct a64_image *img = C->img;
 	for (uint32_t i = 0; i < C->nfns; i++)
@@ -280,6 +280,7 @@ static void fill_tables(struct a64_ctx *C)
 		r->size = fn->nwords * 4u;
 		r->stack_frame = fn->stack_frame;
 		r->is_export = fn->is_export;
+		r->depth = fn->depth;
 		r->ir_fn = fn->ir;
 		nlines += fn->nlines;
 		ntraps += fn->ntraps;
@@ -322,7 +323,7 @@ static void fill_tables(struct a64_ctx *C)
 		img->imports[i] = C->imports[i].name;
 }
 
-static void put_text(struct a64_ctx *C)
+void a64_put_text(struct a64_ctx *C)
 {
 	struct a64_image *img = C->img;
 	for (uint32_t i = 0; i < C->nfns; i++) {
@@ -421,12 +422,12 @@ static int emit_elf(struct a64_ctx *C)
 	img->got_vaddr = lay.got_vaddr;
 	img->is_dynamic = mode != MODE_STATIC;
 
-	assign_vaddrs(C);
+	a64_assign_vaddrs(C);
 	for (uint32_t i = 0; i < C->nfns; i++) {
 		if (patch_fn(C, &C->fns[i]) != 0)
 			return -1;
 	}
-	put_text(C);
+	a64_put_text(C);
 
 	k = 0;
 	for (uint32_t i = 0; i < C->nfns && nexp; i++) {
@@ -514,12 +515,12 @@ static int emit_macho(struct a64_ctx *C)
 	img->got_vaddr = C->nimports ? lay.got_vmaddr : 0;
 	img->is_dynamic = 1;
 
-	assign_vaddrs(C);
+	a64_assign_vaddrs(C);
 	for (uint32_t i = 0; i < C->nfns; i++) {
 		if (patch_fn(C, &C->fns[i]) != 0)
 			return -1;
 	}
-	put_text(C);
+	a64_put_text(C);
 
 	uint32_t k = 0;
 	for (uint32_t i = 0; i < C->nfns && nexp; i++) {
@@ -584,7 +585,8 @@ int a64_link_and_emit(struct a64_ctx *C)
 	pack_sections(C);
 
 	/* 2. the writer's layout, the addresses, the image. */
-	int rc = C->is_macos ? emit_macho(C) : emit_elf(C);
+	int rc = C->is_lib ? a64_emit_object(C, C->ident ? C->ident : "a.o")
+		 : C->is_macos ? emit_macho(C) : emit_elf(C);
 	if (rc != 0)
 		return -1;
 	fill_tables(C);

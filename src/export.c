@@ -6,6 +6,9 @@
 
 #include "export.h"
 
+#include "a64.h"
+#include "host.h"
+
 #include "cabi.h"
 #include "diag.h"
 #include "elf.h"
@@ -248,8 +251,19 @@ static void prototype(struct dbuf *b, const struct ir_func *f)
 	say(b, "%s);\n", np ? "" : "void");
 }
 
+/* What a header declares: the target's name, the exports in order with
+ * their worst-case stacks (STACK_INF: unbounded; NULL: none known), and
+ * the trap hook's reset, or NULL when the library has none. */
+struct export_desc {
+	const char *target;
+	uint32_t n;
+	const struct ir_func **fns;
+	const uint64_t *depth;
+	const char *trap_reset;
+};
+
 static void header(struct dbuf *b, const char *hname, const char *oname, const char *aname,
-		   const char *root, const struct thumb_image *img, int *full)
+		   const char *root, const struct export_desc *e, int *full)
 {
 	char guard[256];
 	size_t g = 0;
@@ -262,14 +276,14 @@ static void header(struct dbuf *b, const char *hname, const char *oname, const c
 	if (aname)
 		say(b, " (%s)", aname);
 	say(b, ", made by mote build --lib\n * from %s for the %s (docs/export.md §4). Do not edit. */\n",
-	    root, img->m->name);
+	    root, e->target);
 	say(b, "#ifndef %s\n#define %s\n\n", guard, guard);
 	say(b, "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n");
 	say(b, "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
 	struct structs *S = arena_alloc(b->a, sizeof *S);
 	memset(S, 0, sizeof *S);
-	for (uint32_t k = 0; k < img->nexports; k++) {
-		const struct ir_func *f = img->fns[img->exports[k]].ir;
+	for (uint32_t k = 0; k < e->n; k++) {
+		const struct ir_func *f = e->fns[k];
 		const struct type *ft = f->decl->ty;
 		for (uint32_t i = 0; i < ft->n; i++)
 			collect(S, ft->list[i], 1, 0);
@@ -282,26 +296,24 @@ static void header(struct dbuf *b, const char *hname, const char *oname, const c
 		struct_def(b, S->t[i]);
 	if (S->n)
 		say(b, "\n");
-	for (uint32_t k = 0; k < img->nexports; k++) {
-		uint32_t part = img->exports[k];
-		const struct ir_func *f = img->fns[part].ir;
+	for (uint32_t k = 0; k < e->n; k++) {
+		const struct ir_func *f = e->fns[k];
 		uint32_t line, col;
 		diag_line_col(f->fn->nsp.file, f->fn->nsp.start, &line, &col);
 		say(b, "/* %s:%u: ", base_name(diag_file(f->fn->nsp.file)->name), line);
-		uint64_t d = img->stack ? img->stack->p[part].depth : STACK_INF;
+		uint64_t d = e->depth ? e->depth[k] : STACK_INF;
 		if (d == STACK_INF)
 			say(b, "stack unbounded (a recursion without a bound) */\n");
 		else
 			say(b, "stack %llu bytes */\n", (unsigned long long)d);
 		prototype(b, f);
 	}
-	if (img->trap_hook) {
+	if (e->trap_reset) {
 		say(b, "\n/* A check of the Mote code failed: code 1 overflow, 2 division by zero,\n"
 		    " * 3 shift, 4 bounds, 5 unreachable, 6 cancelled, 7 unwrap; pc the address\n"
 		    " * of the check. The library's own mote_trap is weak and returns, and the\n"
 		    " * library then resets the part (%s); define it to do\n"
-		    " * otherwise. */\nvoid mote_trap(uint32_t code, uint32_t pc);\n",
-		    img->rv ? "the manifest's RESET store" : "AIRCR.SYSRESETREQ");
+		    " * otherwise. */\nvoid mote_trap(uint32_t code, uint32_t pc);\n", e->trap_reset);
 	}
 	if (S->n) {
 		say(b, "\n#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n");
@@ -365,7 +377,16 @@ int export_write(struct thumb_image *img, const char *out, FILE *report)
 		if (o.syms[i].bind != ELF_STB_LOCAL && o.syms[i].sect)
 			syms[nsyms++] = o.syms[i].name;
 	int full = 0;
-	header(&hb, hname, oname, is_obj ? NULL : base_name(out), root, img, &full);
+	const struct ir_func *efns[EXPORT_MAX + 1];
+	uint64_t edepth[EXPORT_MAX + 1];
+	for (uint32_t k = 0; k < img->nexports && k <= EXPORT_MAX; k++) {
+		efns[k] = img->fns[img->exports[k]].ir;
+		edepth[k] = img->stack ? img->stack->p[img->exports[k]].depth : STACK_INF;
+	}
+	struct export_desc e = {img->m->name, img->nexports, efns, edepth,
+				!img->trap_hook ? NULL : img->rv ? "the manifest's RESET store"
+								 : "AIRCR.SYSRESETREQ"};
+	header(&hb, hname, oname, is_obj ? NULL : base_name(out), root, &e, &full);
 	if (full) {
 		error_plain("build --lib: the exports' signatures name more than EXPORT_MAX_STRUCTS = %d c "
 			    "structs", EXPORT_MAX_STRUCTS);
@@ -413,6 +434,78 @@ int export_write(struct thumb_image *img, const char *out, FILE *report)
 		fprintf(report, "  mote_trap: weak in %s, the default resets the part\n", oname);
 	if (img->uses_fp)
 		fprintf(report, "  uses the FPU, which the C program's startup turns on\n");
+	rc = 0;
+done:
+	arena_free(&a);
+	return rc;
+}
+
+/* mote build --lib for an AArch64 host (docs/export.md §10): the object
+ * the backend wrote (a Mach-O MH_OBJECT or an ELF64 ET_REL), NAME.h beside
+ * it, and the summary. */
+int export_write_host(const struct a64_image *img, const char *out, FILE *report)
+{
+	arena a = {0};
+	int rc = -1;
+	size_t ol = strlen(out);
+	if (ol < 3 || strcmp(out + ol - 2, ".o")) {
+		error_plain("build --lib: for a host, -o names an object (NAME.o), which the host's C "
+			    "toolchain links; '%s' is not one (docs/export.md §10)", out);
+		return -1;
+	}
+	const char *bn = base_name(out);
+	char name[256], hpath[4400], hname[300];
+	snprintf(name, sizeof name, "%.*s", (int)(strlen(bn) - 2), bn);
+	snprintf(hname, sizeof hname, "%s.h", name);
+	snprintf(hpath, sizeof hpath, "%.*s%s", (int)(bn - out), out, hname);
+	const struct ir_func *efns[EXPORT_MAX + 1];
+	uint64_t edepth[EXPORT_MAX + 1];
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < img->nfuncs && n <= EXPORT_MAX; i++)
+		if (img->funcs[i].is_export && img->funcs[i].ir_fn) {
+			efns[n] = img->funcs[i].ir_fn;
+			edepth[n++] = img->funcs[i].depth;
+		}
+	if (!n) {
+		error_plain("build --lib: the program exports no function: mark what C calls pub extern "
+			    "\"C\" fn");
+		return -1;
+	}
+	const char *root = efns[0]->fn ? base_name(diag_file(efns[0]->fn->nsp.file)->name) : "?";
+	struct export_desc e = {img->host->name, n, efns, edepth, NULL};
+	struct dbuf hb = {&a, NULL, 0, 0};
+	int full = 0;
+	header(&hb, hname, bn, NULL, root, &e, &full);
+	if (full) {
+		error_plain("build --lib: the exports' signatures name more than EXPORT_MAX_STRUCTS = %d c "
+			    "structs", EXPORT_MAX_STRUCTS);
+		goto done;
+	}
+	if (write_file(out, img->bytes, (uint32_t)img->size) != 0 ||
+	    write_file(hpath, hb.b, hb.n) != 0)
+		goto done;
+	int macho = img->host->image == HOST_IMAGE_MACHO64;
+	fprintf(report, "%s: %s for the %s (AAPCS64%s)\n", bn,
+		macho ? "a Mach-O MH_OBJECT" : "an ELF64 ET_REL object", img->host->name,
+		macho ? ", Apple's variant" : "");
+	fprintf(report, "  text %zu rodata %zu data %zu bss %zu, %u relocations\n", img->text_size,
+		img->rodata_size, img->data_size, img->bss_size, img->nrelocs);
+	fprintf(report, "%s: %u export%s\n", hname, n, n == 1 ? "" : "s");
+	for (uint32_t k = 0; k < n; k++) {
+		char ts[200], sd[48];
+		type_str(efns[k]->decl->ty, ts, sizeof ts);
+		if (edepth[k] == STACK_INF)
+			snprintf(sd, sizeof sd, "stack unbounded");
+		else
+			snprintf(sd, sizeof sd, "stack %llu bytes", (unsigned long long)edepth[k]);
+		fprintf(report, "  %-18s %-28s %s\n", efns[k]->decl->name, ts, sd);
+	}
+	for (uint32_t i = 0; i < img->nimports; i++)
+		fprintf(report, "  needs %s (undefined in %s: %s)\n", img->imports[i], bn,
+			macho ? "libSystem's, or the C program's" : "the C program's");
+	if (img->ntraps)
+		fprintf(report, "  a failed check ends the process as an image's does (docs/export.md "
+			"§10)\n");
 	rc = 0;
 done:
 	arena_free(&a);

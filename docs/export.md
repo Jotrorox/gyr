@@ -11,7 +11,11 @@ backend's library mode (`src/thumb.c`, `src/thumb_rt.c`,
 records; `src/thumb_lib.c`: the object made of it, docs/thumb.md §18),
 of the RV32 backend's (`src/rv32.c`, `src/rv32_rt.c`, `src/rv32_out.c`,
 `src/rv32_lib.c`: §7, docs/rv32.md §15) and of the relocatable object and archive writer (`src/elf_obj.c`, its
-interface in `src/elf.h`).
+interface in `src/elf.h`); §10 (Phase 4 task 78) of the AArch64 backend's
+library mode for the hosts (`src/a64_lib.c`: a Mach-O `MH_OBJECT` or an
+ELF64 `ET_REL`; `export_write_host` in `src/export.c`; `build_host_lib` in
+`src/driver.c`), which build.sh's bootstrap uses to link std.fmt.decode
+into mote itself (docs/fmt.md §10.3).
 
 Tasks 52 and 53 brought C into a Mote image (docs/cabi.md, docs/link.md).
 This is the other way round: Mote code in a C program, so that a Mote
@@ -420,3 +424,104 @@ symbols), `OBJ_MAX_RELS` (2^20 relocations), `AR_MAX_MEMBERS` (64
 members of an archive Mote writes), `EXPORT_MAX` (256 exports of a
 program), `EXPORT_MAX_STRUCTS` (128 `c` structs in one header); each is
 an error that names it.
+
+## 10. The AArch64 hosts' library mode
+
+Phase 4 task 78. `mote build --lib --host macos-aarch64|linux-aarch64
+FILE.mt|DIR [-o NAME.o] [--asm]` makes the program's exports a
+relocatable object for the host's own C toolchain (`cc`, clang, gcc and
+their linkers), and the header of §4 beside it. It is what build.sh's
+bootstrap uses: stage 0 builds `std/fmt/decode` so, and the C compiler
+links the object into the final mote (docs/fmt.md §10.3).
+
+### 10.1 The command
+
+```
+decode.o: a Mach-O MH_OBJECT for the macos-aarch64 (AAPCS64, Apple's variant)
+  text 12816 rodata 669 data 0 bss 0, 64 relocations
+decode.h: 4 exports
+  mote_fmt_start     fn(&mut Decoder, &[u8], bool) stack 1040 bytes
+  …
+  needs _write (undefined in decode.o: libSystem's, or the C program's)
+  needs __exit (undefined in decode.o: libSystem's, or the C program's)
+  a failed check ends the process as an image's does (docs/export.md §10)
+```
+
+The output is an object, `NAME.o` (default: the input's base name in the
+current directory); no archive (`build --lib: for a host, -o names an
+object (NAME.o), which the host's C toolchain links; 'libcrc.a' is not
+one`). The roots are §2's: the exports, nothing else; each export's stack
+is `fn_depth` of the backend's analysis from it (docs/host.md §13.2),
+the runtime's own system-call stubs counting 1 KB. Refused: an x86-64 host
+(`build --lib: host linux-x86_64: the x86-64 backend makes no relocatable
+objects yet; --lib takes the AArch64 hosts`), `[c]` files (as §2), and a
+program with data stacks (`the program has data stacks, which an image's
+_start reserves, and a library has none`): a library has no `_start`.
+
+### 10.2 The object
+
+The backend lays the image out from address 0 (`.text`, then `.rodata`,
+`.data` and `.bss`, each 16-aligned: the addresses relocations subtract
+again) and `a64_emit_object` writes it:
+
+- **Mach-O** (macos-aarch64): `MH_OBJECT` for `CPU_TYPE_ARM64`, without
+  `MH_SUBSECTIONS_VIA_SYMBOLS` (each section is one atom to the linker);
+  one unnamed `LC_SEGMENT_64` with `__TEXT,__text` (pure instructions),
+  `__TEXT,__const`, `__DATA,__data` and `__DATA,__bss` (zero fill), each
+  2^4-aligned; `LC_BUILD_VERSION` (macOS, the backend's minimum, 14.0);
+  `LC_SYMTAB` and `LC_DYSYMTAB`. Symbols: a local at each section's start
+  (`ltmp0` … `ltmp3`, as clang names them), each function that is not
+  exported (`_` and its IR name); then the exports (`N_SECT | N_EXT`) and
+  the imports (`N_UNDF | N_EXT`), each group sorted by name.
+- **ELF64** (linux-aarch64): `ET_REL` for `EM_AARCH64`, sections
+  `.text`, `.rodata`, `.data`, `.bss`, `.rela.text`, an empty
+  `.note.GNU-stack` (no executable stack), `.symtab`, `.strtab`,
+  `.shstrtab`. Symbols: the file, a section symbol each, each function
+  that is not exported (`STT_FUNC`, local), then the exports and the
+  imports (global).
+
+**Relocations.** A `b`/`bl` between two of the object's functions is
+resolved: they lie in one section. Everything else the C program's
+linker places gets a pair:
+
+| the instructions | Mach-O | ELF64 |
+|---|---|---|
+| `adrp` + `add` of a static, the runtime's rodata or bss, or a function's address | `ARM64_RELOC_PAGE21` + `ARM64_RELOC_PAGEOFF12` against the section's `ltmpN`, each after an `ARM64_RELOC_ADDEND` with the offset when it is not 0 | `R_AARCH64_ADR_PREL_PG_HI21` + `R_AARCH64_ADD_ABS_LO12_NC` against the section symbol, the offset the addend |
+| `adrp` + `ldr` of an imported function's GOT slot | `ARM64_RELOC_GOT_LOAD_PAGE21` + `ARM64_RELOC_GOT_LOAD_PAGEOFF12` against the undefined symbol | `R_AARCH64_ADR_GOT_PAGE` + `R_AARCH64_LD64_GOT_LO12_NC` |
+
+The instructions' immediates are 0 (the linker writes them). An offset
+past `ARM64_RELOC_ADDEND`'s 24 bits (8 MB into a section) is an error
+that names it; the runtime's test-image symbols that need the statics'
+bounds have no place in a library and are refused by name.
+
+**Traps.** A host has no reset to fall back on, so a library's failed
+check does what an image's does: `__mote_trap` writes `mote: trap:
+REASON` to stderr and ends the process with 128 + the reason (docs/x64.md,
+docs/host.md §9). On macOS it calls libSystem's `write` and `_exit`
+through the GOT (the object's two undefined symbols, which the C link
+resolves); on Linux it makes the system calls. There is no `mote_trap`
+hook on a host.
+
+### 10.3 The header
+
+§4's, with the host's name; `size_t` is the host's 64 bits, so a slice
+parameter is `const T *p, size_t p_len` as on a part. A `c` struct is laid
+out by the host's C ABI (`aarch64`, docs/host.md), and the
+`_Static_assert`s let the C compiler check it: build.sh's bridge includes
+`decode.h` and asserts `sizeof(Decoder)` against the room `struct
+fmt_decoder` keeps for it.
+
+### 10.4 Tests
+
+`test/export/host.sh MOTE ROOT` (in `./test/run.sh` as `export:host`):
+`crc.mt` built for both hosts, its summary and header against
+`test/export/expected/macos-aarch64.lib.txt` and `linux-aarch64.lib.txt`
+(`UPDATE=1`); for the host that is this machine, the object linked by
+`$CC` into `test/export/c/host.c` and run (the CRC-32 of "123456789"
+0xCBF43926, the calls, 200 +% 100 = 44 as a u8, a struct by value, a
+division), and a division by zero in the library ending the process with
+129 and `mote: trap: div_zero`; the refusals of an x86-64 host and of an
+archive. `test/fmt/decoder/run.sh` (docs/fmt.md §10.4) is the bootstrap's
+own evidence. Verified by hand (2026-11-26): the ELF64 object linked by
+gcc and by clang in a Debian arm64 container, and build.sh's whole
+bootstrap there.

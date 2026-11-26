@@ -1485,17 +1485,25 @@ family's files (docs/manifest.md §19: `NAME.host.mt`, beside a part's
   task finishes, after its `wake()` (docs/async.md §6), and which only the
   host's `exec.event` declares — calls `hal.host.exit(0)`, the other tasks
   ending with the process, as a plain `fn main`'s return ends it; and when
-  the ready mask is empty, no deadline is queued and no descriptor is
-  armed, nothing can make a task ready again, and `idle` ends the
+  the ready mask is empty, no deadline is queued, no descriptor is
+  armed and the program handles no signal (`hal.host.HANDLED`, docs/os.md
+  §10), nothing can make a task ready again, and `idle` ends the
   process with status 0 (where a part sleeps for good: the simulator's
   `expect stop sleep`, which test/host_corpus.sh reads so). Both go
   through `exit`, so a `mote run --statics` image writes its statics
   first (docs/host.md §9.1).
 - **What wakes a task.** Another task (`wake()`, `ready()`, `fire()`,
-  the sync primitives, all §14.3's), a deadline, and a descriptor's
-  readiness through the wake source. A host has no ISR: `event.tick()`,
-  `event.change()` and `cpu.cli()`/`cpu.sei()` exist so that the shared
-  files check, and do nothing anyone waits on.
+  the sync primitives, all §14.3's), a deadline, a descriptor's
+  readiness through the wake source, and a signal's handler: on a host
+  an ISR is an `#[isr(SIG)]` fn (docs/host.md §16), which may call the
+  `#[isr_safe]` `wake()`, `fire()` or a `Signal`'s `signal()`. In such a
+  program `cpu.cli()`/`cpu.sei()` and `mask`/`unmask` block and let
+  through the handled signals, so `run`'s test of the ready mask is made
+  with them blocked and the wake source lets them through for its wait
+  alone (docs/os.md §3.2a): no wake is lost between the test and the
+  sleep, as `cli ; wfi` loses none on a part. In a program that handles
+  none they are empty. `event.tick()` and `event.change()` exist so that
+  the shared files check, and do nothing anyone waits on.
 
 `.block()` on a host polls the future in a loop as anywhere (§3.3); a
 descriptor's wait there blocks on the spot (`os.wake.arm` without an

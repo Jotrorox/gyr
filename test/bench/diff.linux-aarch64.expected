@@ -1,0 +1,11 @@
+bench     timing.mt (linux-aarch64, 2 benches, 5 runs, 4096 bytes of image, counter 24000000 Hz)
+ok        short  1.250 ms  30000 ticks  spread 2.0 %  new
+ok        long   2.500 ms  60000 ticks  spread 3.3 %  new
+result    2 ok, 0 noisy, 0 failed
+timing.mt	short	1250000	30000
+timing.mt	long	2500000	60000
+bench     timing.mt (linux-aarch64, 2 benches, 5 runs, 4096 bytes of image, counter 24000000 Hz)
+ok        short  1.270 ms  30500 ticks  spread 0.0 %  same (+1.6 %)
+ok        long   2.083 ms  50000 ticks  spread 0.0 %  -16.6 % faster
+result    2 ok, 0 noisy, 0 failed
+--- exit 0

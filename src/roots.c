@@ -1142,9 +1142,53 @@ static int ltrailing(struct lctx *L, struct node *tb, int *slot, uint32_t n)
 
 /* A call of a function declared in the program: arguments in parameter
  * order (recv first for a method call), then the summary at analysis. */
+/* The O_TRUNC of a move (§5): an affine local or parameter moved — taken
+ * by value by a call, bound to another name, assigned, or put in a struct
+ * literal — and the references into it end there. */
+static const char MOVED[] = "a move";
+
+static void move_of(struct lctx *L, struct node *a)
+{
+	while (a && a->kind == N_PAREN)
+		a = a->a;
+	if (!a || a->kind != N_IDENT || !a->ty || is_ref(a->ty) || !type_is_affine(a->ty))
+		return;
+	struct decl *d = name_decl(L, a);
+	if (d && !d->payload && (d->kind == DK_LOCAL || d->kind == DK_PARAM))
+		e_trunc(L, a->sp, e_root(L, a->sp, local_ent(L, d), 0), MOVED);
+}
+
+static void moves(struct lctx *L, struct node *x, struct type *ft, int recv)
+{
+	for (uint32_t i = 0; ft && i < x->n; i++) {
+		struct node *a = x->list[i];
+		if (a->kind == N_NAMED_ARG)
+			continue;
+		struct type *pt = i + (uint32_t)recv < ft->n ? ft->list[i + (uint32_t)recv] : NULL;
+		if (pt && !is_ref(pt))
+			move_of(L, a);
+	}
+}
+
+/* hal.host.view and view_mut (docs/os.md §9): a slice of memory the OS
+ * mapped, rooted at what its first argument (the handle that owns the
+ * mapping) points to, interior, so that moving the handle (os.mmap's
+ * unmap) ends it. */
+static int host_view(const struct decl *fd)
+{
+	return fd->mod && !strcmp(fd->mod->name, "hal.host") && fd->name &&
+	       (!strcmp(fd->name, "view") || !strcmp(fd->name, "view_mut"));
+}
+
 static int lapply(struct lctx *L, struct node *x, struct decl *fd, struct node *recv, int spawn)
 {
 	struct node *fnode = fd->node;
+	if (host_view(fd) && x->n == 3 && !recv) {
+		int owner = lv(L, x->list[0]);
+		lv(L, x->list[1]);
+		lv(L, x->list[2]);
+		return owner < 0 ? -1 : e_interior(L, x->sp, owner);
+	}
 	struct type *ft = fd->ty && fd->ty->kind == TY_FN ? fd->ty : NULL;
 	uint32_t np = fnode->n < MAX_ARGS ? fnode->n : MAX_ARGS;
 	int slot[MAX_ARGS], extra[MAX_ARGS];
@@ -1200,6 +1244,7 @@ static int lapply(struct lctx *L, struct node *x, struct decl *fd, struct node *
 		for (uint32_t i = 0; i < nextra && np + i < MAX_ARGS; i++)
 			slot[np + i] = extra[i];
 		int r = lcallx(L, x, slot, np + (nextra < MAX_ARGS - np ? nextra : 0));
+		moves(L, x, ft, recv != NULL);
 		return e_union(L, x->sp, r, bv);
 	}
 	int dst = has_refs(x->ty) ? new_temp(L) : -1;
@@ -1218,6 +1263,8 @@ static int lapply(struct lctx *L, struct node *x, struct decl *fd, struct node *
 	o->flag = (uint8_t)((fnode->flags & NF_ASYNC) != 0);
 	def_temp(L, dst, i);
 	int res = e_union(L, x->sp, dst, bv);
+	if (!spawn)
+		moves(L, x, ft, recv != NULL);
 	if (spawn) {
 		i = emit(L, O_SPAWN, x->sp);
 		o = opat(L, i);
@@ -1658,6 +1705,7 @@ static void lassign(struct lctx *L, struct node *x)
 		return;
 	}
 	int v = lv(L, x->b);
+	move_of(L, x->b);
 	struct type *ta = a->ty, *tb = x->b->ty;
 	/* r = v for r: &mut T rebinds r when v is a reference, and stores
 	 * through it when v is a T (check.c, assign); for r: &mut &U a &U is
@@ -1767,6 +1815,9 @@ static int lv(struct lctx *L, struct node *x)
 		for (uint32_t i = 0; i < x->n; i++)
 			if (x->list[i]->kind == N_FIELD_INIT)
 				v = e_union(L, x->sp, v, lv(L, x->list[i]->a));
+		for (uint32_t i = 0; i < x->n; i++)
+			if (x->list[i]->kind == N_FIELD_INIT)
+				move_of(L, x->list[i]->a);
 		return keep(x->ty, v);
 	}
 	case N_FIELD_INIT: case N_NAMED_ARG:
@@ -1806,6 +1857,7 @@ static int lv(struct lctx *L, struct node *x)
 		if (x->c)
 			subject(L, x->c, &sv, &sl);
 		bind_pat(L, x->a, sv, sl);
+		move_of(L, x->c);
 		return -1;
 	}
 	case N_ASSIGN:
@@ -1909,6 +1961,7 @@ struct st {
 				  * caller roots (maybe the same memory) */
 	int16_t troot[ROOTS_MAX];  /* for messages: which root was truncated, */
 	span tsp[ROOTS_MAX];       /* and where; -1 if none */
+	uint8_t tmv[ROOTS_MAX];    /* and whether by a move of an affine value (§5) */
 	uint8_t live;
 };
 
@@ -1966,6 +2019,7 @@ static int st_join(struct st *into, const struct st *b)
 		if (into->troot[i] < 0 && b->troot[i] >= 0) {
 			into->troot[i] = b->troot[i];
 			into->tsp[i] = b->tsp[i];
+			into->tmv[i] = b->tmv[i];
 		}
 	}
 	return ch;
@@ -2034,7 +2088,13 @@ static void check_read(struct an *A, int ent, span sp, int flag)
 			int r = s->troot[ent] >= 0 ? s->troot[ent] : 0;
 			struct entry *e = &g->ent[ent];
 			uint32_t ln = line_of(s->tsp[ent]);
-			if (flag == LD_ITER)
+			if (s->tmv[ent] && e->kind == E_LOCAL)
+				error_at(sp, "'%s' is used after %s was moved on line %u, which ends "
+					 "the references into it", e->decl->name, desc(g, r), ln);
+			else if (s->tmv[ent])
+				error_at(sp, "a reference into %s is used after it was moved on line "
+					 "%u, which ends the references into it", desc(g, r), ln);
+			else if (flag == LD_ITER)
 				error_at(sp, "the loop continues over %s after it was truncated on line %u",
 					 desc(g, r), ln);
 			else if (e->kind == E_LOCAL)
@@ -2046,7 +2106,8 @@ static void check_read(struct an *A, int ent, span sp, int flag)
 			else
 				error_at(sp, "a reference held by %s is used after %s was truncated on "
 					 "line %u", desc(g, ent), desc(g, r), ln);
-			note_at(s->tsp[ent], "%s is truncated here", desc(g, r));
+			note_at(s->tsp[ent], s->tmv[ent] ? "%s is moved here" : "%s is truncated here",
+				desc(g, r));
 		}
 	}
 	if (!A->final || ls_empty(&s->cpo[ent]))
@@ -2203,8 +2264,9 @@ static void store_effect(struct an *A, int d, const rset *v)
 		rs_or(&A->cur.held[d], v);
 }
 
-/* A truncation point of the locations in T (§5). */
-static void truncate_at(struct an *A, const lset *T, span sp)
+/* A truncation point of the locations in T (§5); moved: a move of an
+ * affine value, for the messages. */
+static void truncate_at(struct an *A, const lset *T, span sp, int moved)
 {
 	struct cfg *g = A->g;
 	struct st *s = &A->cur;
@@ -2244,12 +2306,14 @@ static void truncate_at(struct an *A, const lset *T, span sp)
 			ls_put(&s->dpo, l);
 			s->troot[l] = (int16_t)hit;
 			s->tsp[l] = sp;
+			s->tmv[l] = (uint8_t)moved;
 		}
 		if (anyext && !ls_empty(&ext)) {
 			ls_or(&s->cpo[l], &ext);
 			if (s->troot[l] < 0) {
 				s->troot[l] = (int16_t)first;
 				s->tsp[l] = sp;
+				s->tmv[l] = (uint8_t)moved;
 			}
 		}
 	}
@@ -2403,7 +2467,7 @@ static rset call(struct an *A, struct op *o)
 	for (uint32_t i = 0; i < S->ntr; i++) {
 		rset t = image(A, &S->tr[i].a, av);
 		lset T = rs_idx(&t, g->nent);
-		truncate_at(A, &T, o->sp);
+		truncate_at(A, &T, o->sp, 0);
 	}
 	for (uint32_t i = 0; i < S->nal; i++) {
 		struct sentry *e = &S->al[i];
@@ -2655,7 +2719,7 @@ static void exec(struct an *A, struct op *o)
 	case O_TRUNC: {
 		w = read_temp(A, o->a, o->sp);
 		lset T = rs_idx(&w, g->nent);
-		truncate_at(A, &T, o->sp);
+		truncate_at(A, &T, o->sp, o->what == MOVED);
 		return;
 	}
 	case O_CALL:

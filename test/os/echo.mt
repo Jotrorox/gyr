@@ -4,8 +4,8 @@
 // port of 127.0.0.1, hands the port over in a Signal, accepts and echoes
 // until the client closes its side; main connects, writes, shuts down and
 // reads everything back. Every wait (accept, connect, read, write) is in
-// the wake source: kqueue. run.sh runs it natively on macOS against
-// echo.macos-aarch64.expected (os.socket is task 74's on Linux).
+// the wake source: kqueue on macOS, epoll on Linux. run.sh runs it on
+// both AArch64 hosts.
 use exec.full.Signal
 use os.socket
 use os.socket.tcp
@@ -37,7 +37,7 @@ async fn main() {
     spawn server()
     let port = await PORT.wait()
     var s = (await tcp.connect(socket.localhost(port))).unwrap()
-    (await s.write("ping over loopback, through kqueue")).unwrap()
+    (await s.write("ping over loopback, through the wake source")).unwrap()
     tcp.shutdown(&s).unwrap()
     var b: [u8; 64] = [0; 64]
     var at: usize = 0

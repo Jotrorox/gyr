@@ -1,0 +1,9 @@
+--- stderr
+err_mmap_unmapped.mt:17:13: error: 'b' is used after local 'm' was moved on line 15, which ends the references into it
+  17 |     first + b[1]
+     |             ^
+err_mmap_unmapped.mt:15:16: note: local 'm' is moved here
+  15 |     mmap.unmap(m).unwrap()
+     |                ^
+1 error generated.
+--- exit 1

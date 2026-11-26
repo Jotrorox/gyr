@@ -84,6 +84,12 @@ pub fn write(f: &mut File, data: &[u8]) -> Result<(), Errno> {
 // What was written reaches the disk.
 pub fn sync(f: &File) -> Result<(), Errno> { sys.fsync(&f.fd) }
 
+// The file's size in bytes (fstat).
+pub fn size(f: &File) -> Result<u64, Errno> { sys.file_size(&f.fd) }
+
+// The descriptor, borrowed (os.mmap maps it).
+pub fn fd(f: &File) -> &Fd { &f.fd }
+
 // The descriptor's number, for the OS (os.process gives it to a child).
 pub fn raw(f: &File) -> i32 { fd_raw(&f.fd) }
 

@@ -26,6 +26,8 @@
 #define A64_LINUX_SYS_EXIT_GROUP   94u
 #define A64_LINUX_SYS_SIGALTSTACK  132u
 #define A64_LINUX_SYS_RT_SIGACTION 134u
+#define A64_LINUX_SYS_RT_SIGPROCMASK 135u
+#define A64_LINUX_SYS_RT_SIGRETURN 139u
 #define A64_LINUX_SYS_MMAP         222u
 #define A64_LINUX_SYS_MPROTECT     226u
 #define A64_LINUX_SYS_MINCORE      232u
@@ -51,6 +53,11 @@
  * MINSIGSTKSZ). */
 #define A64_ALTSTACK_SIZE          65536u
 #define A64_MINCORE_PAGES          4096u   /* pages __mote_stacks asks mincore about at once */
+
+/* What the kernel puts on the stack for a signal it delivers to an
+ * #[isr(SIG)] handler (docs/host.md §16): the signal frame, which a
+ * --check-roots main stack's bound adds to the deepest handler's. */
+#define A64_SIGFRAME_STACK         (16u << 10)
 
 /* Value register class. */
 enum a64_rclass {
@@ -114,7 +121,9 @@ enum a64_helper {
 	A64H_EXIT       = 8,  /* __mote_exit: the process ends (docs/host.md §9.1) */
 	A64H_BENCH      = 9,  /* __mote_bench: a bench image's line (docs/tools.md §2.9) */
 	A64H_STACKS     = 10, /* __mote_stacks: a test image's stacks line (docs/host.md §13.1) */
-	A64H__COUNT     = 11,
+	A64H_SIGMASK    = 11, /* __mote_sigmask: the handled signals blocked or let through */
+	A64H_SIGRETURN  = 12, /* __mote_sigreturn: a Linux handler's return (rt_sigreturn) */
+	A64H__COUNT     = 13,
 };
 
 /* Symbol kinds resolved during two-pass linking. */
@@ -275,6 +284,8 @@ struct a64_ctx {
 	uint32_t bss_test_case_sym;
 	const char *ident;               /* a Mach-O's signature identifier (NULL: "a.out") */
 	uint32_t args_sym;               /* hal.host.ARGS: _start stores argc, argv, envp (docs/host.md §10.1) */
+	uint32_t handled_sym;            /* hal.host.HANDLED: _start stores sigmask (docs/host.md §16) */
+	uint64_t sigmask;                /* the signals #[isr(SIG)] handlers bind, bit SIG - 1 */
 	uint32_t bss_test_verdict_sym;
 	uint32_t bss_stack_sym;      /* --check-roots' main stack: guard, lowest byte, top */
 	uint32_t bss_altstack_sym;   /* A64_ALTSTACK_SIZE bytes (--check-roots) */

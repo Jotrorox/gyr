@@ -41,6 +41,11 @@ doc.pdf, "Interrupts and signals": "An ISR cannot call anything not
 marked `#[isr_safe]` … and cannot touch a plain static var. Shared data
 must be Atomic<T>, a Critical<T> cell, or a lock-free Queue<T, N>."
 
+On a host an `#[isr]` function is a signal's handler (`#[isr(SIGINT)]`,
+docs/host.md §16), and the rule is the same: a signal interrupts the
+program anywhere, as an interrupt does (test/os/err_signal_unsafe.mt,
+err_signal_static.mt).
+
 For each `#[isr]` function, in order, a breadth-first walk follows the
 calls into the `#[isr_safe]` functions it reaches. Every function the
 walk reaches (the ISR and each `#[isr_safe]` function under it) is held

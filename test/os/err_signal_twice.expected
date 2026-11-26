@@ -1,0 +1,9 @@
+--- stderr
+err_signal_twice.mt:12:7: error: signal 'SIGINT' already has a handler, 'first'
+  12 | #[isr(SIGINT)]
+     |       ^~~~~~
+err_signal_twice.mt:7:4: note: 'first' handles SIGINT
+   7 | fn first() {
+     |    ^~~~~
+1 error generated.
+--- exit 1

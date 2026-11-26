@@ -1424,6 +1424,14 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 				    hm->name);
 			return -1;
 		}
+	/* the signals' handlers (docs/host.md §16): the AArch64 _start installs them */
+	for (uint32_t i = 0; i < hb->ir->nvectors && hm->arch != HOST_ARCH_AARCH64; i++)
+		if (hb->ir->vectors[i].fn) {
+			error_plain("host %s: the program handles %s (an #[isr] fn), which the x86-64 "
+				    "backend's _start does not install yet (Phase 4 task 69)", hm->name,
+				    hb->ir->vectors[i].name);
+			return -1;
+		}
 	int dyn = !strcmp(p->cfg.link_mode, "dynamic");
 	if (hm->arch == HOST_ARCH_AARCH64) {
 		unsigned f = (p->opt == 2 ? HOST_OPT_SPEED : 0) | (o->debug ? HOST_OPT_DEBUG : 0) |

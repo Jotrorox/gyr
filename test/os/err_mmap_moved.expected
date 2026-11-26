@@ -1,0 +1,9 @@
+--- stderr
+err_mmap_moved.mt:17:5: error: 'b' is used after local 'm' was moved on line 14, which ends the references into it
+  17 |     b[0]
+     |     ^
+err_mmap_moved.mt:14:13: note: local 'm' is moved here
+  14 |     let n = m
+     |             ^
+1 error generated.
+--- exit 1

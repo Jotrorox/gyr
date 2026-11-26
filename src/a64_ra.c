@@ -85,14 +85,17 @@ static int insn_clobbers_caller_saved(const struct a64_ctx *C, const struct ir_i
 		case IRI_UNIT:
 		case IRI_TEST_CASE:
 		case IRI_TEST_VERDICT:
+		case IRI_ROM_U16:
+			return 0;
 		case IRI_CLI:
 		case IRI_SEI:
 		case IRI_MASK:
 		case IRI_UNMASK:
 		case IRI_MASK_TO:
 		case IRI_UNMASK_TO:
-		case IRI_ROM_U16:
-			return 0;
+			/* with signal handlers, masking interrupts blocks them: a
+			 * call of __mote_sigmask (docs/host.md §16) */
+			return C->sigmask != 0;
 		default:
 			return 1;
 		}

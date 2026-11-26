@@ -1,0 +1,6 @@
+--- stderr
+err_dir_twice.mt:11:27: error: 'd' is used after it was consumed
+  11 |     let _ = dir.next(&mut d, &mut name)
+     |                           ^
+1 error generated.
+--- exit 1

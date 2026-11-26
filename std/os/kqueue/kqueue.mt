@@ -4,12 +4,21 @@
 // wait is one kevent call, with the timer queue's next deadline as its
 // timeout. The armed descriptors are kept in a table of WAKE_MAX entries,
 // so the executor knows when nothing is armed.
+//
+// A program that handles signals (hal.host.HANDLED, docs/os.md §10) has
+// them registered too, as EVFILT_SIGNAL events: the executor waits with
+// them blocked (its masked section), and a wait lets them through for the
+// kevent call alone; one that comes between the executor's test of its
+// mask and the call is still an event in the queue, so kevent returns at
+// once and the wake the handler made is not lost.
 
+use hal.host
 use hal.host.{Errno, Timespec, fd_from_raw, fd_into_raw}
 use os.wake.Interest
 
 const EVFILT_READ: i16 = -1
 const EVFILT_WRITE: i16 = -2
+const EVFILT_SIGNAL: i16 = -6
 const EV_ADD: u16 = 0x0001
 const EV_ONESHOT: u16 = 0x0010
 const EV_RECEIPT: u16 = 0x0040
@@ -45,6 +54,18 @@ pub fn open(k: &mut Kqueue) -> Result<(), Errno> {
     }
     let fd = sys_kqueue()?
     k.kq = fd_into_raw(fd)
+    var s: u8 = 1
+    while s <= 32 {
+        if host.HANDLED & (1 as u64) << (s - 1) as u64 != 0 {
+            let ch: [Kevent; 1] = [Kevent { ident: s as usize, filter: EVFILT_SIGNAL, flags: EV_ADD, fflags: 0, data: 0, udata: 0 }]
+            var out: [Kevent; 1] = [blank()]
+            let ts = Timespec { sec: 0, nsec: 0 }
+            let q = fd_from_raw(k.kq)
+            let _ = sys_kevent(&q, &ch, &mut out[0..0], &ts)
+            let _ = fd_into_raw(q)
+        }
+        s += 1
+    }
     Ok(())
 }
 
@@ -117,9 +138,17 @@ pub fn wait(k: &mut Kqueue, timeout_us: i64) -> u32 {
     let ts = Timespec { sec: t / 1_000_000, nsec: (t % 1_000_000) * 1000 }
     let none: [Kevent; 1] = [blank()]
     var evs: [Kevent; 16] = [blank(); 16]
+    let sigs = host.HANDLED as u32
+    var old: u32 = 0
+    if sigs != 0 {
+        let _ = sys_sigprocmask(2, &sigs, &mut old)   // SIG_UNBLOCK
+    }
     let q = fd_from_raw(k.kq)
     let r = sys_kevent(&q, &none[0..0], &mut evs, &ts)
     let _ = fd_into_raw(q)
+    if sigs != 0 {
+        let _ = sys_sigprocmask(1, &sigs, &mut old)   // SIG_BLOCK
+    }
     let got = match r {
         Ok(n) => n as usize,
         Err(_) => 0,   // EINTR: the executor goes round again

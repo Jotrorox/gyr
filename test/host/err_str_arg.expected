@@ -1,6 +1,0 @@
---- stderr
-err_str_arg.mt:9:11: error: 'sys_openat' takes a Str, which does not cross the host boundary (an integer, a slice, a one-field struct or a reference does; a Str has no NUL terminator: docs/host.md §9)
-   9 |     match sys_openat(-100, "/etc/hostname", 0, 0) {
-     |           ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-1 error generated.
---- exit 1

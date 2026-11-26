@@ -1,0 +1,6 @@
+--- stderr
+err_mmap_escape.mt:14:5: error: cannot return a reference to local 'm' from 'contents': it ends when 'contents' returns
+  14 |     b
+     |     ^
+1 error generated.
+--- exit 1

@@ -1,0 +1,6 @@
+--- stderr
+err_wait_twice.mt:11:26: error: 'c' is used after it was consumed
+  11 |     let _ = process.wait(c)
+     |                          ^
+1 error generated.
+--- exit 1

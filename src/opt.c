@@ -24,6 +24,7 @@
 #include "ast.h"
 #include "comptime.h"
 #include "cores.h"
+#include "host.h"
 #include "manifest.h"
 #include "types.h"
 
@@ -619,6 +620,14 @@ static int bind_handlers(struct ir_program *ir, int mode, arena *a, struct walk 
 						errors++;
 						continue;
 					}
+					if (vn && vn->kind == N_IDENT && !p->manifest && p->host_mf &&
+					    !host_signal(p->host_mf, vn->name)) {
+						error_at(vn->sp, "'%s' is not a signal of %s; the program binds "
+							 "this handler by using module %s", vn->name,
+							 p->host_mf->name, p->mods[i]->name);
+						errors++;
+						continue;
+					}
 					if ((f = entry_of(ir, x, &errors))) {
 						/* core k's own line of it (docs/cores.md §2) */
 						if (ir->core && f->vector)
@@ -731,6 +740,10 @@ static void build_vectors(struct ir_program *ir)
 		struct ir_vector *v = &ir->vectors[ir->nvectors++];
 		v->name = f->vector;
 		v->number = p->manifest ? manifest_vector(p->manifest, f->vector) : -1;
+		if (!p->manifest && p->host_mf) {   /* a signal (docs/host.md §16) */
+			const struct host_signal *sg = host_signal(p->host_mf, f->vector);
+			v->number = sg ? sg->num : -1;
+		}
 		v->fn = f;
 	}
 	if (ir->nvectors)

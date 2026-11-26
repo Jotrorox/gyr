@@ -4402,6 +4402,21 @@ static struct val intrinsic_call(struct lower *L, struct node *x, struct decl *f
 		struct val r = rv(L, slot[0], nty(L, slot[0]));
 		return deliver(L, vreg(op1(L, IR_CAST, t_usize, r, sp), t_usize), d, sp);
 	}
+	/* hal.host's view(owner, addr, len) and view_mut: len bytes the OS
+	 * mapped at addr as a slice (docs/os.md §9): a cast to a reference in
+	 * the mapped space and a slice of it; owner is for root inference */
+	if (L->p->host_mf && fd->mod && !strcmp(fd->mod->name, "hal.host") && ft->n == 3 &&
+	    slot[1] && slot[2] && mode == M_CALL &&
+	    (!strcmp(fd->name, "view") || !strcmp(fd->name, "view_mut"))) {
+		int mut = fd->name[4] == '_';
+		if (slot[0])
+			(void)rv(L, slot[0], nty(L, slot[0]));
+		struct val a = rv(L, slot[1], t_usize), n = rv(L, slot[2], t_usize);
+		struct type *u8 = ity(L, "u8");
+		uint32_t at = op1(L, IR_CAST, ref_to(L, t_array(u8, ARR_FIXED, 1, NULL), IRS_MAPPED, mut),
+				  a, sp);
+		return deliver(L, vreg(mkslice(L, at, vimm(0, t_usize), n, sp), NULL), d, sp);
+	}
 	/* hal.host's exit(status): the process ends (docs/host.md §9.1) */
 	if (!strcmp(fd->name, "exit") && ft->n == 1 && slot[0] && mode == M_CALL && fd->mod &&
 	    !strcmp(fd->mod->name, "hal.host")) {
@@ -6921,8 +6936,9 @@ static int compound_op(int op)
 /* --check-roots (docs/host.md §13.3): the extent of root r at this point,
  * as two usize registers, [lo, hi); 0 when the function cannot say. An
  * interior root that is a capped or growing array is its elements below
- * the length, a whole growing array its header and those elements; any
- * other root its whole object. */
+ * the length, a whole growing array its header and those elements; an
+ * interior root that is no array (a map's handle) none; any other root
+ * its whole object. */
 static int root_extent(struct lower *L, const struct root_ref *r, struct ir_opnd *lo,
 		       struct ir_opnd *hi, span sp)
 {
@@ -6950,6 +6966,11 @@ static int root_extent(struct lower *L, const struct root_ref *r, struct ir_opnd
 		return 0;
 	t = rt->a;
 	if (type_layout(t) != 0 || !t->size)
+		return 0;
+	/* an interior root that is no array: memory the object owns elsewhere,
+	 * as an Mmap owns its map (hal.host.view, docs/os.md §9), which its
+	 * own bytes do not bound */
+	if (r->interior && t->kind != TY_ARRAY)
 		return 0;
 	uint32_t a, e;
 	if ((r->interior || grows) && t->kind == TY_ARRAY && t->sub == ARR_CAP) {

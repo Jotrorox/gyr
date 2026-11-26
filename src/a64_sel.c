@@ -1595,12 +1595,36 @@ static void gen_intrinsic(struct a64_cg *g, const struct ir_insn *in)
 		return;
 	case IRI_CLI:
 	case IRI_SEI:
+		/* an interrupt is a signal on a host: with handlers, cli and sei
+		 * block and let through the signals they handle (docs/host.md §16) */
+		if (g->C->sigmask) {
+			a64_emit_mov_imm(g->C, g->fn, 0, A64_X0, in->aux == IRI_SEI);
+			a64_emit_bl_sym(g->C, g->fn, a64_need_helper(g->C, A64H_SIGMASK));
+		}
+		return;
 	case IRI_UNMASK:
 	case IRI_UNMASK_TO:
+		/* unmask(s): let them through unless they were blocked before */
+		if (g->C->sigmask && in->n > 0) {
+			uint32_t skip = a64_label_new(g->C, g->fn);
+			struct val s = val_of(g, &in->a[0], otype(g, &in->a[0], t_uint_bits(8)));
+			int rs = load_gpr(g, &s, 0, A64_SCR0);
+			a64_emit_cbnz_lbl(g->C, g->fn, 0, rs, skip);
+			a64_emit_mov_imm(g->C, g->fn, 0, A64_X0, 1);
+			a64_emit_bl_sym(g->C, g->fn, a64_need_helper(g->C, A64H_SIGMASK));
+			a64_label_place(g->fn, skip);
+		}
 		return;
 	case IRI_MASK:
 	case IRI_MASK_TO: {
 		struct val d = dst_val(g, in);
+		if (g->C->sigmask) {   /* blocked; whether they were before */
+			a64_emit_mov_imm(g->C, g->fn, 0, A64_X0, 0);
+			a64_emit_bl_sym(g->C, g->fn, a64_need_helper(g->C, A64H_SIGMASK));
+			if (d.kind != V_NONE)
+				store_gpr(g, &d, 0, A64_X0);
+			return;
+		}
 		if (d.kind != V_NONE) {
 			int rd = dst_gpr(&d, 0, A64_SCR0);
 			a64_emit_mov_imm(g->C, g->fn, 0, rd, 0);

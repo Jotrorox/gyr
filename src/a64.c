@@ -819,6 +819,8 @@ static void place_statics(struct a64_ctx *C)
 		C->static_sym[idx] = a64_add_sym(C, A64SYM_STATIC, idx);
 		if (s->name && !strcmp(s->name, "hal.host.ARGS") && sz == 24u)
 			C->args_sym = C->static_sym[idx];
+		if (s->name && !strcmp(s->name, "hal.host.HANDLED") && sz == 8u)
+			C->handled_sym = C->static_sym[idx];
 	}
 }
 
@@ -1096,6 +1098,12 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 	C.bss_ds_base_sym = UINT32_MAX;
 	C.bss_test_case_sym = UINT32_MAX;
 	C.args_sym = UINT32_MAX;
+	C.handled_sym = UINT32_MAX;
+	/* the signals the program handles (docs/host.md §16): on a host, an
+	 * interrupt is a signal, and masking interrupts blocks these */
+	for (uint32_t k = 0; k < ir->nvectors; k++)
+		if (ir->vectors[k].fn && ir->vectors[k].number > 0 && ir->vectors[k].number <= 64)
+			C.sigmask |= UINT64_C(1) << (ir->vectors[k].number - 1);
 	C.ident = ident;
 	C.bss_test_verdict_sym = UINT32_MAX;
 	C.bss_stack_sym = UINT32_MAX;

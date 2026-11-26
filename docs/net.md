@@ -615,3 +615,32 @@ nobody answers ARP for that address; the log's count of connections in
 use, every 10 s, rises to 20 during the minute. The listener's limit
 bounds it, and the connection after the fuzz finds a slot.
 
+
+## 14. On a host: the Tier 3 implementation (task 74)
+
+On a host the OS has a TCP/IP stack of its own, and std.net's handles are
+an implementation over it: the package's host family files
+(`src/NAME.host.mt`, loaded for a host in place of `NAME.mt`,
+docs/host.md §14) — `net.host.mt` (`ip`, `Error`, `Stats`, `init`,
+`set_addr`, `addr`, `up`, …), `sock.host.mt` (`TcpListener`,
+`TcpStream`: `listen`, `try_accept`, `accept`, `stop`, `connect`,
+`local_port`, `set_nagle`, `try_read`, `read`, `try_write`,
+`write_some`, `write`, `write_all`, `flush`, `shutdown`, `close`,
+`abort`), `udp.host.mt` (`Udp`, `From`: `udp`, `port`, `unbind`,
+`try_send_to`, `send_to`, `try_recv_from`, `recv_from`), `dhcp.host.mt`
+(`dhcp()` does nothing, `lease()` is for ever) and empty `arp`, `ip`,
+`tcp` and `wire` files — over std.os's sockets (docs/os.md §5, §12): a
+`TcpStream` owns a non-blocking descriptor, and every wait is in the
+executor's wake source. The names and types are the stack's, so a
+program written against them builds for a host unchanged: std.http's
+keep-alive server over `net.TcpStream` (test/os/http/http.mt has
+test/http/gate/net.mt's serve lines, which test/os/run.sh compares, and
+serves a client task over the loopback interface on both AArch64 hosts),
+and std.net's UDP (test/os/netudp.mt). Errors are the OS's errno mapped
+to `Error` (`ECONNREFUSED` → `Refused`, `ETIMEDOUT` → `Timeout`,
+`EADDRINUSE` → `InUse`, `EMFILE` → `NoSlots`, `EAGAIN` → `Again`, the
+rest `Reset`); `listen` takes every address of the machine, its `limit`
+the backlog; `net.udp(0)` lets the OS pick a port. Left out, as only a
+stack has them: `input`, `output`, `poll`, `service`, `run`, `state`,
+`established`, `readable`, `writable`, `in_use`, `try_connect`; `abort`
+closes as `close` does (a reset needs `SO_LINGER`).

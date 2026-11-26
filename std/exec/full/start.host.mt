@@ -3,7 +3,8 @@
 // kqueue on macOS, epoll on Linux) with the timer queue's next deadline as
 // its timeout. When no task is ready, no deadline is queued and no
 // descriptor is armed, nothing can make a task ready again: the process
-// ends, with status 0 (the simulator's "stop sleep" on a part).
+// ends, with status 0 (the simulator's "stop sleep" on a part) — unless
+// the program handles a signal, whose handler may (docs/os.md §10).
 
 use exec.event
 use hal.host
@@ -28,7 +29,7 @@ fn idle() {
     if t == 0 {
         return   // the deadline has come: the next round raises it
     }
-    if t < 0 && !wake.armed() {
+    if t < 0 && !wake.armed() && host.HANDLED == 0 {
         host.exit(0)
     }
     wake.wait(t)

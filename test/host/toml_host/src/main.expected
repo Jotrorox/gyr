@@ -8,5 +8,5 @@ host macos-aarch64 (AArch64, MacOS, abi Aapcs64Darwin, image MachO64)
   cpu: [neon, crc32, aes, sha2, atomics]
   caps: tier 3 (ram = 256 MB, softfloat, softfloat64, fpu32, fpu64, simd, datastacks, mmu, os, threads, net, fs, gpu)
   signals (7): SIGINT=2, SIGSEGV=11, SIGPIPE=13, SIGALRM=14, SIGTERM=15, SIGCHLD=20, SIGPROF=27
-  imports: 59
+  imports: 61
 --- exit 0

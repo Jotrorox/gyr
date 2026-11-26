@@ -233,6 +233,49 @@ static void emit_exit_helper(struct a64_ctx *C)
 	emit_exit(C, fn);
 }
 
+/* ---- signals (docs/host.md §16) -------------------------------------------- */
+
+/* __mote_sigmask(x0): x0 = 0 blocks the signals the program handles and
+ * gives 1 when they were blocked already, else 0; x0 = 1 lets them
+ * through. What cli, sei, mask and unmask are on a host whose program
+ * handles signals: an interrupt is a signal there. An ordinary function
+ * (what a call clobbers clobbered). */
+static void emit_sigmask_helper(struct a64_ctx *C)
+{
+	struct a64_fn *fn = helper_fn(C, A64H_SIGMASK, "__mote_sigmask");
+	fn->stack_frame = 32u;
+	emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -32));
+	emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));
+	a64_emit_mov_imm(C, fn, 1, A64_X10, C->sigmask);
+	emit(C, fn, a64_str_uimm(1, A64_X10, A64_SP, 16));
+	emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 24));
+	if (C->is_macos)   /* SIG_BLOCK 1, SIG_UNBLOCK 2; a sigset_t of 32 bits */
+		emit(C, fn, a64_add_imm(0, A64_X0, A64_X0, 1, 0));
+	emit(C, fn, a64_add_imm(1, A64_X1, A64_SP, 16, 0));
+	emit(C, fn, a64_add_imm(1, A64_X2, A64_SP, 24, 0));
+	emit(C, fn, a64_movz(1, A64_X3, 8, 0));   /* Linux: sizeof(sigset_t) */
+	emit_os_call(C, fn, A64_LINUX_SYS_RT_SIGPROCMASK, "sigprocmask");
+	emit(C, fn, a64_ldr_uimm(1, A64_X9, A64_SP, 24));
+	if (C->is_macos)
+		emit(C, fn, a64_mov_reg(0, A64_X9, A64_X9));   /* the 32 bits Darwin wrote */
+	a64_emit_mov_imm(C, fn, 1, A64_X10, C->sigmask);
+	emit(C, fn, a64_and_reg(1, A64_X9, A64_X9, A64_X10, A64_LSL, 0));
+	emit(C, fn, a64_cmp_imm(1, A64_X9, 0, 0));
+	emit(C, fn, a64_cset(1, A64_X0, A64_NE));
+	emit(C, fn, a64_ldp_post(1, A64_FP, A64_LR, A64_SP, 32));
+	emit(C, fn, a64_ret(A64_LR));
+}
+
+/* __mote_sigreturn: where a Linux handler returns (SA_RESTORER), as libc's
+ * restorer is: rt_sigreturn, which puts back what the signal interrupted. */
+static void emit_sigreturn_helper(struct a64_ctx *C)
+{
+	struct a64_fn *fn = helper_fn(C, A64H_SIGRETURN, "__mote_sigreturn");
+	a64_emit_mov_imm(C, fn, 1, A64_X8, A64_LINUX_SYS_RT_SIGRETURN);
+	emit(C, fn, a64_svc(0));
+	emit(C, fn, a64_brk(1));
+}
+
 /* ---- __mote_bench (docs/tools.md §2.9) ------------------------------------ */
 
 /* The counter, read after an isb so that nothing before it is still in
@@ -862,6 +905,12 @@ void a64_emit_helpers(struct a64_ctx *C)
 			case A64H_STACKS:
 				emit_stacks_helper(C);
 				break;
+			case A64H_SIGMASK:
+				emit_sigmask_helper(C);
+				break;
+			case A64H_SIGRETURN:
+				emit_sigreturn_helper(C);
+				break;
 			case A64H__COUNT:
 				break;
 			}
@@ -1058,6 +1107,20 @@ uint64_t a64_stack_bound(struct a64_ctx *C)
 				callbacks = d;
 		}
 	memset(state, 0, C->nfns + 1u);
+	/* a signal's handler on top of anything, with the kernel's frame
+	 * (docs/host.md §16): the deepest one, since they do not nest */
+	uint64_t sigs = 0;
+	for (uint32_t k = 0; k < C->ir->nvectors; k++) {
+		const struct ir_vector *v = &C->ir->vectors[k];
+		if (!C->sigmask || !v->fn || v->fn->mark >= C->ir->nfuncs ||
+		    C->fn_idx[v->fn->mark] == UINT32_MAX)
+			continue;
+		uint64_t d = fn_depth(C, C->fn_idx[v->fn->mark], state, depth, callbacks, 0);
+		if (d == STACK_INF)
+			return 0;
+		if (d + A64_SIGFRAME_STACK > sigs)
+			sigs = d + A64_SIGFRAME_STACK;
+	}
 	/* what _start calls on main's stack: main, and the statics after it */
 	uint64_t need = 0;
 	const struct a64_fn *sf = &C->fns[C->start_fn_idx];
@@ -1075,7 +1138,7 @@ uint64_t a64_stack_bound(struct a64_ctx *C)
 		if (d > need)
 			need = d;
 	}
-	return need;
+	return need + sigs;
 }
 
 void a64_finish_stack(struct a64_ctx *C)
@@ -1144,6 +1207,53 @@ static void emit_guard_handler(struct a64_ctx *C, struct a64_fn *fn)
 		emit_os_call(C, fn, A64_LINUX_SYS_RT_SIGACTION, "sigaction");
 	}
 	emit(C, fn, a64_add_imm(1, A64_SP, A64_SP, 64, 0));
+}
+
+/* Each #[isr(SIG)] fn the program binds installed as SIG's handler
+ * (docs/host.md §16): rt_sigaction on Linux (SA_RESTORER, its return
+ * __mote_sigreturn), sigaction on macOS (whose _sigtramp returns for it);
+ * the handled signals blocked while one runs, so that handlers do not nest,
+ * as an MCU's ISRs do not. hal.host.HANDLED gets their set when the program
+ * reads it. A 32-byte frame: the struct sigaction at [sp]. */
+#define LINUX_SA_RESTORER 0x04000000u
+
+static void emit_signal_handlers(struct a64_ctx *C, struct a64_fn *fn)
+{
+	if (!C->sigmask)
+		return;
+	emit(C, fn, a64_sub_imm(1, A64_SP, A64_SP, 32, 0));
+	for (uint32_t k = 0; k < C->ir->nvectors; k++) {
+		const struct ir_vector *v = &C->ir->vectors[k];
+		if (!v->fn || v->number <= 0 || v->number > 64 || v->fn->mark >= C->ir->nfuncs ||
+		    C->fn_sym[v->fn->mark] == UINT32_MAX)
+			continue;
+		a64_emit_adrp_add(C, fn, A64_X9, C->fn_sym[v->fn->mark], 0);
+		emit(C, fn, a64_str_uimm(1, A64_X9, A64_SP, 0));
+		if (C->is_macos) {
+			/* Darwin struct sigaction: handler, u32 sa_mask, i32 sa_flags */
+			a64_emit_mov_imm(C, fn, 1, A64_X10, C->sigmask & 0xFFFFFFFFu);
+			emit(C, fn, a64_str_uimm(1, A64_X10, A64_SP, 8));
+		} else {
+			/* Linux struct sigaction: handler, flags, restorer, mask */
+			a64_emit_mov_imm(C, fn, 1, A64_X10, LINUX_SA_RESTORER);
+			emit(C, fn, a64_str_uimm(1, A64_X10, A64_SP, 8));
+			a64_emit_adrp_add(C, fn, A64_X10, a64_need_helper(C, A64H_SIGRETURN), 0);
+			emit(C, fn, a64_str_uimm(1, A64_X10, A64_SP, 16));
+			a64_emit_mov_imm(C, fn, 1, A64_X10, C->sigmask);
+			emit(C, fn, a64_str_uimm(1, A64_X10, A64_SP, 24));
+		}
+		a64_emit_mov_imm(C, fn, 0, A64_X0, (uint64_t)v->number);
+		emit(C, fn, a64_mov_sp(1, A64_X1, A64_SP));
+		emit(C, fn, a64_movz(1, A64_X2, 0, 0));
+		emit(C, fn, a64_movz(1, A64_X3, 8, 0)); /* Linux: sizeof(sigset_t) */
+		emit_os_call(C, fn, A64_LINUX_SYS_RT_SIGACTION, "sigaction");
+	}
+	emit(C, fn, a64_add_imm(1, A64_SP, A64_SP, 32, 0));
+	if (C->handled_sym != UINT32_MAX) {
+		a64_emit_adrp_add(C, fn, A64_X9, C->handled_sym, 0);
+		a64_emit_mov_imm(C, fn, 1, A64_X10, C->sigmask);
+		emit(C, fn, a64_str_uimm(1, A64_X10, A64_X9, 0));
+	}
 }
 
 static int main_returns_int(const struct a64_ctx *C)
@@ -1235,6 +1345,7 @@ void a64_emit_start(struct a64_ctx *C)
 		emit_guard_handler(C, fn);
 	if (C->check_roots)
 		emit_main_stack(C, fn);
+	emit_signal_handlers(C, fn);
 
 	int bench = (C->flags & HOST_OPT_BENCH) && C->main_sym != UINT32_MAX;
 	if (bench) {   /* the counter just before main (docs/tools.md §2.9) */

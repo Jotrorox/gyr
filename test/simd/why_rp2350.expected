@@ -1,0 +1,8 @@
+kernel is kept alive by:
+  main (entry point: fn main)
+  -> kernel, called at why_rp2350.mt:18:11
+kernel has no code of its own: pass inline copied it into main
+simd: main: simd<q<8,8>, 4> falls back to scalar code (the part has no SIMD table): a register and an operation per lane
+simd: main: mask<q<8,8>, 4> falls back to scalar code (the part has no SIMD table): a register and an operation per lane
+simd: main: 5 vector operations in scalar code: 31 scalar operations
+--- exit 0

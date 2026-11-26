@@ -1,5 +1,5 @@
 stop      bootsel (core 0)
-time      759651023 cycles (5.064 s), 824080 executed, 749888457 asleep (4.999 s)
+time      759651023 cycles (5.064 s), 823977 executed, 749888560 asleep (4.999 s)
 boot      the boot ROM's start: the IMAGE_DEF at 0x100000a8, entered through the vector table at 0x10000000
 core 1    67069 executed, 749936909 asleep (4.999 s), asleep
 stack     core 0: 56 bytes (lowest MSP 0x20081fc0)
@@ -10,7 +10,7 @@ bootsel   the boot ROM's reboot(0x102, 10, 0x0, 0x0) at 759651023 (5.064 s): the
 clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
 timer     TIMER0: 5000032 us counted, 131 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
-sio       core 1 launched at 9647045 by the bootrom's handshake (vector table 0x10000000, sp 0x20081000, entry 0x10001291)
+sio       core 1 launched at 9647045 by the bootrom's handshake (vector table 0x10000000, sp 0x20081000, entry 0x10001281)
 sio       fifo: core 0 wrote 107 words, core 1 101
 expect    2 met
 --- exit 0

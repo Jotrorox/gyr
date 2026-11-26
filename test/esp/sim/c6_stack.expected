@@ -1,12 +1,12 @@
-stack of main: 64 bytes
+stack of main: 32 bytes
       0  __reset         no frame
       0  exec.full.run   no frame
-     32  exec.event.alarm 24 pushed, 8 locals
-     32  __ovf_umul64    32 pushed
+     16  exec.event.alarm 8 pushed, 8 locals
+     16  exec.event.due  8 pushed, 8 locals
 stack of isr SYSTIMER_TARGET0 (vector 58): 80 bytes
      80  hal.timer.tick.alarm 80 trap entry frame
-worst case 144 bytes: main 64 + isr SYSTIMER_TARGET0 80 (one interrupt level)
-stack from 0x4087e600 down to 0x4087e570; statics end at 0x40800020, 517456 bytes spare
+worst case 112 bytes: main 32 + isr SYSTIMER_TARGET0 80 (one interrupt level)
+stack from 0x4087e600 down to 0x4087e590; statics end at 0x40800020, 517488 bytes spare
 core hp   the image above: starts at reset, 160000000 Hz, ram hp_sram
 core lp   no program (no core lp { } block): loaded by hp via PMU into lp_sram, 16384 bytes, 20000000 Hz, tier 0, the micro executor
 --- exit 0

@@ -370,6 +370,47 @@ static void populate_cases(void)
 	n = x64_avx_rr(b, X64_AVX_VBROADCASTSS, 1, X64_XMM1, 0, X64_XMM2);    add_case("vbroadcastss ymm1, xmm2", "vbroadcastss", b, n);
 	n = x64_avx_rm(b, X64_AVX_VBROADCASTSD, 1, X64_XMM3, 0, x64_mem_disp(X64_RDI, 0)); add_case("vbroadcastsd ymm3, qword ptr [rdi]", "vbroadcastsd", b, n);
 	n = x64_vzeroupper(b);                                                add_case("vzeroupper", "vzeroupper", b, n);
+	/* std.simd's (docs/simd.md §7) */
+	n = x64_sse_rr(b, X64_SSE_PSADBW, X64_XMM14, X64_XMM15); add_case("psadbw xmm14, xmm15", "psadbw", b, n);
+	n = x64_sse_rr(b, X64_SSE_PUNPCKLBW, X64_XMM1, X64_XMM1); add_case("punpcklbw xmm1, xmm1", "punpcklbw", b, n);
+	n = x64_sse_rr(b, X64_SSE_PUNPCKLWD, X64_XMM9, X64_XMM9); add_case("punpcklwd xmm9, xmm9", "punpcklwd", b, n);
+	n = x64_sse_rr(b, X64_SSE_PUNPCKLQDQ, X64_XMM2, X64_XMM3); add_case("punpcklqdq xmm2, xmm3", "punpcklqdq", b, n);
+	n = x64_sse_rr(b, X64_SSE_PMINUB, X64_XMM0, X64_XMM1); add_case("pminub xmm0, xmm1", "pminub", b, n);
+	n = x64_sse_rr(b, X64_SSE_PMAXUB, X64_XMM8, X64_XMM1); add_case("pmaxub xmm8, xmm1", "pmaxub", b, n);
+	n = x64_sse_rr(b, X64_SSE_PMINSW, X64_XMM2, X64_XMM10); add_case("pminsw xmm2, xmm10", "pminsw", b, n);
+	n = x64_sse_rr(b, X64_SSE_PMAXSW, X64_XMM3, X64_XMM4); add_case("pmaxsw xmm3, xmm4", "pmaxsw", b, n);
+	n = x64_sse_rr(b, X64_SSE_PSLLW_X, X64_XMM0, X64_XMM15); add_case("psllw xmm0, xmm15", "psllw", b, n);
+	n = x64_sse_rr(b, X64_SSE_PSLLD_X, X64_XMM1, X64_XMM15); add_case("pslld xmm1, xmm15", "pslld", b, n);
+	n = x64_sse_rr(b, X64_SSE_PSLLQ_X, X64_XMM2, X64_XMM15); add_case("psllq xmm2, xmm15", "psllq", b, n);
+	n = x64_sse_rr(b, X64_SSE_PSRLW_X, X64_XMM3, X64_XMM15); add_case("psrlw xmm3, xmm15", "psrlw", b, n);
+	n = x64_sse_rr(b, X64_SSE_PSRLD_X, X64_XMM4, X64_XMM15); add_case("psrld xmm4, xmm15", "psrld", b, n);
+	n = x64_sse_rr(b, X64_SSE_PSRLQ_X, X64_XMM5, X64_XMM15); add_case("psrlq xmm5, xmm15", "psrlq", b, n);
+	n = x64_sse_rr(b, X64_SSE_PSRAW_X, X64_XMM6, X64_XMM15); add_case("psraw xmm6, xmm15", "psraw", b, n);
+	n = x64_sse_rr(b, X64_SSE_PSRAD_X, X64_XMM7, X64_XMM15); add_case("psrad xmm7, xmm15", "psrad", b, n);
+	n = x64_sse_rr(b, X64_SSE_MINPD, X64_XMM0, X64_XMM1); add_case("minpd xmm0, xmm1", "minpd", b, n);
+	n = x64_sse_rr(b, X64_SSE_MAXPD, X64_XMM0, X64_XMM9); add_case("maxpd xmm0, xmm9", "maxpd", b, n);
+	n = x64_avx_rr(b, X64_AVX_VPSADBW, 1, X64_XMM14, X64_XMM0, X64_XMM15); add_case("vpsadbw ymm14, ymm0, ymm15", "vpsadbw", b, n);
+	n = x64_avx_rr(b, X64_AVX_VPMULLW, 1, X64_XMM1, X64_XMM2, X64_XMM3); add_case("vpmullw ymm1, ymm2, ymm3", "vpmullw", b, n);
+	n = x64_avx_rr(b, X64_AVX_VPMINUB, 1, X64_XMM1, X64_XMM2, X64_XMM3); add_case("vpminub ymm1, ymm2, ymm3", "vpminub", b, n);
+	n = x64_avx_rr(b, X64_AVX_VPMAXUB, 1, X64_XMM1, X64_XMM2, X64_XMM3); add_case("vpmaxub ymm1, ymm2, ymm3", "vpmaxub", b, n);
+	n = x64_avx_rr(b, X64_AVX_VPMINSW, 1, X64_XMM1, X64_XMM2, X64_XMM3); add_case("vpminsw ymm1, ymm2, ymm3", "vpminsw", b, n);
+	n = x64_avx_rr(b, X64_AVX_VPMAXSW, 1, X64_XMM1, X64_XMM2, X64_XMM3); add_case("vpmaxsw ymm1, ymm2, ymm3", "vpmaxsw", b, n);
+	n = x64_avx_rr(b, X64_AVX_VPMINSB, 1, X64_XMM1, X64_XMM2, X64_XMM3); add_case("vpminsb ymm1, ymm2, ymm3", "vpminsb", b, n);
+	n = x64_avx_rr(b, X64_AVX_VPMAXSB, 1, X64_XMM1, X64_XMM2, X64_XMM3); add_case("vpmaxsb ymm1, ymm2, ymm3", "vpmaxsb", b, n);
+	n = x64_avx_rr(b, X64_AVX_VPMINUW, 1, X64_XMM1, X64_XMM2, X64_XMM3); add_case("vpminuw ymm1, ymm2, ymm3", "vpminuw", b, n);
+	n = x64_avx_rr(b, X64_AVX_VPMAXUW, 1, X64_XMM1, X64_XMM2, X64_XMM3); add_case("vpmaxuw ymm1, ymm2, ymm3", "vpmaxuw", b, n);
+	n = x64_avx_rr(b, X64_AVX_VPMINSD, 1, X64_XMM1, X64_XMM2, X64_XMM3); add_case("vpminsd ymm1, ymm2, ymm3", "vpminsd", b, n);
+	n = x64_avx_rr(b, X64_AVX_VPMAXSD, 1, X64_XMM1, X64_XMM2, X64_XMM3); add_case("vpmaxsd ymm1, ymm2, ymm3", "vpmaxsd", b, n);
+	n = x64_avx_rr(b, X64_AVX_VPMINUD, 1, X64_XMM1, X64_XMM2, X64_XMM3); add_case("vpminud ymm1, ymm2, ymm3", "vpminud", b, n);
+	n = x64_avx_rr(b, X64_AVX_VPMAXUD, 1, X64_XMM1, X64_XMM2, X64_XMM3); add_case("vpmaxud ymm1, ymm2, ymm3", "vpmaxud", b, n);
+	n = x64_avx_rr(b, X64_AVX_VMINPS, 1, X64_XMM1, X64_XMM2, X64_XMM3); add_case("vminps ymm1, ymm2, ymm3", "vminps", b, n);
+	n = x64_avx_rr(b, X64_AVX_VMAXPS, 1, X64_XMM1, X64_XMM2, X64_XMM3); add_case("vmaxps ymm1, ymm2, ymm3", "vmaxps", b, n);
+	n = x64_avx_rr(b, X64_AVX_VMINPD, 1, X64_XMM1, X64_XMM2, X64_XMM3); add_case("vminpd ymm1, ymm2, ymm3", "vminpd", b, n);
+	n = x64_avx_rr(b, X64_AVX_VMAXPD, 1, X64_XMM1, X64_XMM2, X64_XMM3); add_case("vmaxpd ymm1, ymm2, ymm3", "vmaxpd", b, n);
+	n = x64_vextracti128(b, X64_XMM15, X64_XMM14, 1); add_case("vextracti128 xmm15, ymm14, 1", "vextracti128", b, n);
+	n = x64_vextracti128(b, X64_XMM1, X64_XMM2, 0); add_case("vextracti128 xmm1, ymm2, 0", "vextracti128", b, n);
+	n = x64_xgetbv(b); add_case("xgetbv", "xgetbv", b, n);
+
 }
 
 static int hex_val(char c)

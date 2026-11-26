@@ -26,6 +26,7 @@
 #define OPT_RANGE_MAX_CELLS (1u << 22)   /* register states of one function */
 #define OPT_INLINE_SMALL 5               /* cost of a function inlined at every call */
 #define OPT_INLINE_FLAT 24               /* the same, before async lowering (§9.1) */
+#define OPT_INLINE_SPEED 64              /* the same with [target] opt = "speed" (§9) */
 #define OPT_INLINE_ONCE_BIG 300          /* cost above which a callee called once from a caller
 					  * as large stays a call (§9) */
 #define OPT_FLAT_FRAME 64                /* slot bytes of a callee kept a call from an async fn (§9.1) */

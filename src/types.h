@@ -66,6 +66,8 @@ enum type_kind {
 	TY_PTR,      /* a: target; sub: REF_MUT. *T, *mut T: a raw pointer of C, written
 		      * only in an extern "C" or #[c_callback] signature and in a
 		      * c-layout struct (docs/cabi.md §2) */
+	TY_SIMD,     /* simd<T, N> (flags SIMD_MASK: mask<T, N>): a: the lane type, len:
+		      * N; node: a value generic's length expression (docs/simd.md §2) */
 };
 
 enum array_mode {
@@ -88,6 +90,8 @@ enum { FN_ASYNC = 1 };
  * variant's payload, packed; it lives only in a sequential array and is
  * reached by reference. */
 enum { ENUM_VAR = 1 };
+/* struct type.flags of a TY_SIMD: a comparison's result, mask<T, N> (docs/simd.md §2.1). */
+enum { SIMD_MASK = 1 };
 /* struct type.flags of a TY_INT. INT_FIXED: q<I,F>, fixed point, signed,
  * bits = I + F, len = F (docs/bytes.md §4). */
 enum { INT_SIGNED = 1, INT_ENDIAN = 2, INT_VAR = 4, INT_FIXED = 8 };
@@ -203,6 +207,13 @@ uint32_t type_variant(struct type *e, uint32_t k, int64_t *tag, uint32_t *tag_si
  * the payload at 1 and its fields packed. */
 struct type *t_varmode(struct type *e);
 struct type *t_fixed_of(struct type *e);
+/* simd<T, N> and mask<T, N> (docs/simd.md §2.1): n the lanes, or 0 and gen
+ * the value generic N; simd_shape_why says why T and n make none (NULL:
+ * they do); simd_bits_type is simd<uK, N> of a mask's lane width. */
+struct type *t_simd(struct type *lane, uint32_t n, int mask, struct type *gen);
+const char *simd_shape_why(const struct type *t, uint32_t n, char *buf, size_t len);
+struct type *simd_bits_type(const struct type *m);
+struct type *t_int_signed64(void);
 int is_varenum(const struct type *t);
 int is_seq(const struct type *t);
 uint32_t type_variant_size(struct type *e, uint32_t k);

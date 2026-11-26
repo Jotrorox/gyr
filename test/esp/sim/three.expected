@@ -1,26 +1,23 @@
-flash 3533 of 4194304 bytes, ram 128 of 393200 bytes (+16 reserved), stack 208 bytes from 0x3fcde700
+flash 3433 of 4194304 bytes, ram 128 of 393200 bytes (+16 reserved), stack 208 bytes from 0x3fcde700
    size  addr        function
    1724  0x420000d2  exec.full.run
-    198  0x42000ac0  exec.event.alarm
     178  0x42000020  __reset
     164  0x42000a1c  exec.event.remove
+    162  0x42000ac0  exec.event.alarm
     150  0x4200078e  sensor_edge
     134  0x42000d00  __irq
     134  0x42000922  hal.gpio.output
     134  0x42000824  uart_rx
     120  0x420008aa  hal.devices.esp32c3.clock_init
-     78  0x42000d9c  __udiv64
-     72  0x42000c32  __trap
+     72  0x42000c0e  __trap
      72  0x420009a8  hal.gpio.matrix
-     58  0x42000bcc  exec.event.fire
-     56  0x42000c82  __ovf_umul64
-     54  0x42000b86  hal.devices.esp32c3.systimer_ticks
+     58  0x42000ba8  exec.event.fire
+     54  0x42000b62  hal.devices.esp32c3.systimer_ticks
      44  0x420009f0  exec.event.due
-     44  0x42000c06  exec.event.ready
-     22  0x42000d86  __mul64
-     16  0x42000bbc  hal.timer.tick.alarm
-      4  0x42000c7e  __trap_overflow
-      4  0x42000c7a  __trap_shift
+     44  0x42000be2  exec.event.ready
+     16  0x42000b98  hal.timer.tick.alarm
+      4  0x42000c5a  __trap_overflow
+      4  0x42000c56  __trap_shift
    size  addr        static
      28  0x3fc80004  @EDGES (ram .bss)
      28  0x3fc80020  @RXQ (ram .bss)

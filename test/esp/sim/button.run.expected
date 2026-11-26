@@ -1,5 +1,5 @@
 stop      until (asleep, wfi)
-time      8000000 cycles (50.000 ms), 14410 executed, 7983929 asleep (49.899 ms)
+time      8000000 cycles (50.000 ms), 10644 executed, 7987695 asleep (49.923 ms)
 stack     core 0: 112 bytes (lowest sp 0x3fcde690)
 trap      core 0: 4 taken, nested 1 deep
 GPIO      out 0x00000000, enable 0x00000100, in 0x003ffeff

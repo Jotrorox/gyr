@@ -4,9 +4,9 @@
  *   - GPR caller-saved: x0..x14 (plus x18 on non-Darwin; NEVER x18 on Darwin)
  *   - GPR callee-saved: x19..x28
  *   - GPR reserved scratch: x15 (SCR2), x16 (SCR0), x17 (SCR1)
- *   - FP/V caller-saved: v0..v7, v16..v29
+ *   - FP/V caller-saved: v0..v7, v16..v28
  *   - FP/V callee-saved: v8..v15 (d8..d15 low 64 bits saved in prologue)
- *   - FP/V reserved scratch: v30 (FSCR0), v31 (FSCR1)
+ *   - FP/V reserved scratch: v30 (FSCR0), v31 (FSCR1), v29 (FSCR2, NEON)
  *
  * Intervals that cross any call/helper site are restricted to callee-saved
  * registers (or spilled). 16-byte fat references (A64C_PAIR) hold two GPRs
@@ -96,6 +96,8 @@ static int insn_clobbers_caller_saved(const struct a64_ctx *C, const struct ir_i
 			/* with signal handlers, masking interrupts blocks them: a
 			 * call of __mote_sigmask (docs/host.md §16) */
 			return C->sigmask != 0;
+		case IRI_SIMD:   /* NEON instructions (docs/simd.md §6) */
+			return 0;
 		default:
 			return 1;
 		}
@@ -139,6 +141,7 @@ struct ra_iv {
 	uint8_t cls;
 	uint8_t crosses_call;
 	int8_t hint; /* preferred physical reg, or -1 */
+	uint64_t weight; /* its reads and writes, 8^loop depth each: what a spill costs */
 };
 
 static int cmp_iv_start(const void *a, const void *b)
@@ -153,8 +156,8 @@ static int cmp_iv_start(const void *a, const void *b)
 
 static uint32_t alloc_spill(struct a64_ra *out, uint8_t cls)
 {
-	uint32_t sz = (cls == A64C_PAIR) ? 16u : 8u;
-	uint32_t al = (cls == A64C_PAIR) ? 16u : 8u;
+	uint32_t sz = (cls == A64C_PAIR || cls == A64C_V128) ? 16u : 8u;
+	uint32_t al = (cls == A64C_PAIR || cls == A64C_V128) ? 16u : 8u;
 	uint32_t off = a64_align_up(out->spill_bytes, al);
 	out->spill_bytes = off + sz;
 	return off;
@@ -162,7 +165,7 @@ static uint32_t alloc_spill(struct a64_ra *out, uint8_t cls)
 
 static int is_fp_cls(uint8_t cls)
 {
-	return cls == A64C_F32 || cls == A64C_F64;
+	return cls == A64C_F32 || cls == A64C_F64 || cls == A64C_V128;
 }
 
 /* Try to pick `need` (1 or 2) free physical registers from `pool` (preferring
@@ -222,9 +225,9 @@ static void run_linear_scan(const struct a64_ctx *C, struct a64_ra *out,
 	static const uint8_t gpr_callee[] = {
 		19, 20, 21, 22, 23, 24, 25, 26, 27, 28
 	};
-	static const uint8_t fpr_caller[] = {
+	static const uint8_t fpr_caller[] = {   /* v29..v31: scratch (A64_FSCR0..2) */
 		0, 1, 2, 3, 4, 5, 6, 7,
-		16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29
+		16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28
 	};
 	static const uint8_t fpr_callee[] = {
 		8, 9, 10, 11, 12, 13, 14, 15
@@ -284,6 +287,10 @@ static void run_linear_scan(const struct a64_ctx *C, struct a64_ra *out,
 		uint32_t need = (cur->cls == A64C_PAIR) ? 2u : 1u;
 		const uint8_t *pool = cur->crosses_call ? callee_pool : all_pool;
 		uint32_t npool = cur->crosses_call ? ncallee : nall;
+		/* v8..v15 keep only their low 64 bits across a call: a vector that
+		 * crosses one lives on the stack (docs/simd.md §6) */
+		if (cur->crosses_call && cur->cls == A64C_V128)
+			npool = 0;
 
 		uint8_t picked[2] = {0, 0};
 		if (pick_regs(free_mask, pool, npool, cur->hint, need, picked)) {
@@ -299,13 +306,18 @@ static void run_linear_scan(const struct a64_ctx *C, struct a64_ra *out,
 			continue;
 		}
 
-		/* Try spilling the active interval with the farthest end that
-		 * frees compatible registers (and ends strictly later than cur). */
+		/* Spill what costs least: of cur and the active intervals whose
+		 * registers would make cur allocatable, the one whose reads and
+		 * writes weigh least (8^loop depth each), and of equal weights
+		 * the one with the farthest end (cur when none ends later). A
+		 * value an inner loop does not use goes to the stack before one
+		 * it does. */
 		int victim_pos = -1;
 		uint32_t far_end = cur->end;
+		uint64_t least = cur->weight;
 		for (uint32_t a = 0; a < nactive; a++) {
 			uint32_t ai = active[a];
-			if (ivs[ai].end <= far_end)
+			if (ivs[ai].weight > least || (ivs[ai].weight == least && ivs[ai].end <= far_end))
 				continue;
 			const struct a64_loc *vl = &out->loc[ivs[ai].reg];
 			if (vl->kind != A64L_REG)
@@ -316,6 +328,7 @@ static void run_linear_scan(const struct a64_ctx *C, struct a64_ra *out,
 				cand_mask |= 1u << vl->r[1];
 			if (pick_regs(cand_mask, pool, npool, cur->hint, need, picked)) {
 				far_end = ivs[ai].end;
+				least = ivs[ai].weight;
 				victim_pos = (int)a;
 			}
 		}
@@ -561,6 +574,36 @@ void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi
 		}
 	}
 
+	/* Each block's loop depth, from the layout: a branch from block b back
+	 * to h <= b puts h..b in a loop. Then each register's weight. */
+	uint32_t *ldepth = arena_alloc(&tmp, (nb + 1) * sizeof *ldepth);
+	uint64_t *weight = arena_alloc(&tmp, nr * sizeof *weight);
+	memset(ldepth, 0, (nb + 1) * sizeof *ldepth);
+	memset(weight, 0, nr * sizeof *weight);
+	for (uint32_t b = 0; b < nb; b++) {
+		const struct ir_block *bb = &f->blocks[b];
+		if (!bb->n)
+			continue;
+		const struct ir_insn *t = &bb->ins[bb->n - 1];
+		for (uint32_t k = 0; k < t->nsucc; k++)
+			if (t->succ[k] <= b)
+				for (uint32_t h = t->succ[k]; h <= b; h++)
+					ldepth[h]++;
+	}
+	for (uint32_t b = 0; b < nb; b++) {
+		uint64_t w = UINT64_C(1) << (3u * (ldepth[b] < 6u ? ldepth[b] : 6u));
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			for (uint32_t k = 0; k < in->n; k++)
+				if (in->a[k].kind == IRO_REG && in->a[k].reg < nr)
+					weight[in->a[k].reg] += w;
+			if (in->sret != IR_NONE && in->sret < nr)
+				weight[in->sret] += w;
+			if (in->dst != IR_NONE && in->dst < nr)
+				weight[in->dst] += w;
+		}
+	}
+
 	/* Split intervals into GPR vs FP lists and detect call crossings. */
 	struct ra_iv *gpr_ivs = arena_alloc(&tmp, nr * sizeof *gpr_ivs);
 	struct ra_iv *fpr_ivs = arena_alloc(&tmp, nr * sizeof *fpr_ivs);
@@ -593,6 +636,7 @@ void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi
 		iv.cls = (uint8_t)cls;
 		iv.crosses_call = (uint8_t)crosses;
 		iv.hint = hint[r];
+		iv.weight = weight[r];
 		if (is_fp_cls((uint8_t)cls))
 			fpr_ivs[nfpr++] = iv;
 		else

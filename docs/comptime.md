@@ -22,6 +22,13 @@ it meets has a type and every name a decl. It evaluates:
 Results stay on `decl->val` (constants) and `node->val` (`comptime`
 expressions) for the IR. `mote check --comptime` prints them.
 
+A type function called where a type is written (`type V = Simd(u8,
+16)`) is not run here: the checker binds its parameters and reads its
+body, one type expression, as the type (docs/simd.md §2.2). std.cpu's
+`require(F)` evaluates to `()` (the checker keeps the build fact,
+docs/simd.md §9); its `has(F)` is refused here, since its answer is the
+instruction set of the function it is lowered in.
+
 Statics are not evaluated here; their initial values belong to the IR.
 
 ## 1. Values

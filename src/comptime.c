@@ -1639,6 +1639,16 @@ static struct cval *call_user(struct ev *ev, struct node *x, struct node *fn, st
 {
 	struct cval *args[CT_MAX_ARGS];
 	uint32_t first = 0;
+	/* std.cpu (docs/simd.md §9): require is the checker's record of a build
+	 * fact, nothing at comptime; has is known per function when it is
+	 * lowered, never here. */
+	if (!fn->c && !recv && fn->decl && fn->decl->mod && fn->decl->mod->std && is_intrinsic(fn) &&
+	    fn->name && (!strcmp(fn->decl->mod->name, "cpu") || !strcmp(fn->decl->mod->name, "std.cpu"))) {
+		if (!strcmp(fn->name, "require"))
+			return unit(ev);
+		return ct_error(ev, x->sp, "cpu.has is known per function when it is lowered (a "
+				"#[dispatch] body's feature), not at comptime (docs/simd.md §9)");
+	}
 	/* hw.has(T) (docs/accel.md §7): its argument names a trait, which is
 	 * no value: asked of the part's manifest by the trait's declaration. */
 	if (!fn->c && !recv && fn->decl && fn->decl->mod && fn->decl->mod->std && is_intrinsic(fn) &&

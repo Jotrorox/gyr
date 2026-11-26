@@ -1,0 +1,399 @@
+/* NEON selection for the AArch64 backend: intrinsic simd.OP on native
+ * vectors (docs/simd.md §6). The stage simd left only the shapes and
+ * operations simd_has() claims for NEON; each is one instruction or a
+ * short fixed sequence here. A vector is the class A64C_V128 (a whole q
+ * register; a 64-bit shape uses the low half and the .8b/.4h/.2s
+ * arrangements). v30 and v31 are the scratch registers. */
+
+#include "a64_impl.h"
+#include "diag.h"
+#include "simd.h"
+
+#include <string.h>
+
+#define EMIT(g, w) a64_emit((g)->C, (g)->fn, (w))
+
+static struct type *ty_of(const struct a64_cg *g, uint32_t r)
+{
+	return r < g->f->nregs ? g->f->regs[r].ty : NULL;
+}
+
+/* The arrangement of vector type v: .8b … .2d. */
+static int arr_of(const struct type *v)
+{
+	int q = v->len * (v->a->bits / 8) == 16;
+	switch (v->a->bits) {
+	case 8: return q ? A64_ARR_16B : A64_ARR_8B;
+	case 16: return q ? A64_ARR_8H : A64_ARR_4H;
+	case 32: return q ? A64_ARR_4S : A64_ARR_2S;
+	default: return q ? A64_ARR_2D : A64_ARR_1D;
+	}
+}
+
+static int q_of(const struct type *v)
+{
+	return v->len * (v->a->bits / 8) == 16;
+}
+
+static int es_of(const struct type *v)
+{
+	return v->a->bits == 8 ? A64_ES_B : v->a->bits == 16 ? A64_ES_H : v->a->bits == 32 ? A64_ES_S
+		: A64_ES_D;
+}
+
+static int is_fl(const struct type *v)
+{
+	return v->a->kind == TY_FLOAT;
+}
+
+static int is_sg(const struct type *v)
+{
+	return !is_fl(v) && (v->a->flags & INT_SIGNED);
+}
+
+static void unsupported(struct a64_cg *g, const struct ir_insn *in, const struct type *v)
+{
+	char buf[64];
+	error_at(in->sp, "simd.%s of %s is not supported by the AArch64 backend", in->name,
+		 type_str(v, buf, sizeof buf));
+	g->C->errors++;
+}
+
+/* A lane of a vector into a general register, as a T of the IR holds it
+ * (a narrow signed lane sign-extended). */
+static void lane_to_gpr(struct a64_cg *g, const struct type *v, int rd, int rn, unsigned lane)
+{
+	int es = es_of(v);
+	if (is_sg(v) && es < A64_ES_S)
+		EMIT(g, a64_vsmov(0, es, rd, rn, lane));
+	else
+		EMIT(g, a64_vumov(es, rd, rn, lane));
+}
+
+static void vec_op2(struct a64_cg *g, const struct ir_insn *in, const struct type *v, int op)
+{
+	int arr = arr_of(v), q = q_of(v), fl = is_fl(v), sg = is_sg(v);
+	int ra = a64_v_src(g, &in->a[0], NULL, A64_FSCR0);
+	int rb = a64_v_src(g, &in->a[1], NULL, A64_FSCR1);
+	int rd = a64_v_dst(g, in, A64_FSCR0);
+	uint32_t w = 0;
+	switch (op) {
+	case SIMD_ADD: w = fl ? a64_vfadd(arr, rd, ra, rb) : a64_vadd(arr, rd, ra, rb); break;
+	case SIMD_SUB: w = fl ? a64_vfsub(arr, rd, ra, rb) : a64_vsub(arr, rd, ra, rb); break;
+	case SIMD_MUL: w = fl ? a64_vfmul(arr, rd, ra, rb) : a64_vmul(arr, rd, ra, rb); break;
+	case SIMD_DIV: w = a64_vfdiv(arr, rd, ra, rb); break;
+	case SIMD_AND: w = a64_vand(q, rd, ra, rb); break;
+	case SIMD_OR: w = a64_vorr(q, rd, ra, rb); break;
+	case SIMD_XOR: w = a64_veor(q, rd, ra, rb); break;
+	case SIMD_MIN:
+		w = fl ? a64_vfmin(arr, rd, ra, rb) : sg ? a64_vsmin(arr, rd, ra, rb)
+			: a64_vumin(arr, rd, ra, rb);
+		break;
+	case SIMD_MAX:
+		w = fl ? a64_vfmax(arr, rd, ra, rb) : sg ? a64_vsmax(arr, rd, ra, rb)
+			: a64_vumax(arr, rd, ra, rb);
+		break;
+	case SIMD_EQ: case SIMD_NE:
+		w = fl ? a64_vfcmeq(arr, rd, ra, rb) : a64_vcmeq(arr, rd, ra, rb);
+		break;
+	case SIMD_GT:
+		w = fl ? a64_vfcmgt(arr, rd, ra, rb) : sg ? a64_vcmgt(arr, rd, ra, rb)
+			: a64_vcmhi(arr, rd, ra, rb);
+		break;
+	case SIMD_GE:
+		w = fl ? a64_vfcmge(arr, rd, ra, rb) : sg ? a64_vcmge(arr, rd, ra, rb)
+			: a64_vcmhs(arr, rd, ra, rb);
+		break;
+	case SIMD_LT:   /* b > a */
+		w = fl ? a64_vfcmgt(arr, rd, rb, ra) : sg ? a64_vcmgt(arr, rd, rb, ra)
+			: a64_vcmhi(arr, rd, rb, ra);
+		break;
+	case SIMD_LE:
+		w = fl ? a64_vfcmge(arr, rd, rb, ra) : sg ? a64_vcmge(arr, rd, rb, ra)
+			: a64_vcmhs(arr, rd, rb, ra);
+		break;
+	default:
+		break;
+	}
+	EMIT(g, w);
+	if (op == SIMD_NE)
+		EMIT(g, a64_vnot(q, rd, rd));
+	a64_v_put(g, in, rd);
+}
+
+static void gen_splat(struct a64_cg *g, const struct ir_insn *in, const struct type *v)
+{
+	int arr = arr_of(v);
+	int rd = a64_v_dst(g, in, A64_FSCR0);
+	const struct ir_opnd *o = &in->a[0];
+	if (!is_fl(v) && o->kind == IRO_IMM) {
+		uint64_t bits = (uint64_t)o->imm;
+		if (v->a->bits < 64)
+			bits &= (UINT64_C(1) << v->a->bits) - 1u;
+		if (bits == 0 || v->a->bits == 8) {   /* movi v.16b, #imm */
+			EMIT(g, a64_vmovi(q_of(v) ? A64_ARR_16B : A64_ARR_8B, rd, (uint8_t)bits, 0));
+			a64_v_put(g, in, rd);
+			return;
+		}
+	}
+	if (is_fl(v)) {
+		int rs = a64_v_src(g, o, v->a, A64_FSCR1);
+		EMIT(g, a64_vdup_lane(arr, rd, rs, 0));
+	} else {
+		int rs = a64_x_src(g, o, v->a, A64_SCR0);
+		EMIT(g, a64_vdup_gpr(arr, rd, rs));
+	}
+	a64_v_put(g, in, rd);
+}
+
+static void gen_shift(struct a64_cg *g, const struct ir_insn *in, const struct type *v, int left)
+{
+	int arr = arr_of(v);
+	int ra = a64_v_src(g, &in->a[0], NULL, A64_FSCR0);
+	int rd = a64_v_dst(g, in, A64_FSCR0);
+	if (in->a[1].kind == IRO_IMM) {
+		unsigned sh = (unsigned)in->a[1].imm;
+		if (sh == 0)
+			EMIT(g, a64_vorr(1, rd, ra, ra));
+		else if (left)
+			EMIT(g, a64_vshl_imm(arr, rd, ra, sh));
+		else
+			EMIT(g, is_sg(v) ? a64_vsshr_imm(arr, rd, ra, sh) : a64_vushr_imm(arr, rd, ra, sh));
+	} else {   /* ushl/sshl by the count in every lane, negated for a right shift */
+		int rn = a64_x_src(g, &in->a[1], t_uint_bits(32), A64_SCR0);
+		int dup_arr = v->a->bits == 64 ? A64_ARR_2D : arr;
+		EMIT(g, a64_vdup_gpr(dup_arr, A64_FSCR1, rn));
+		if (!left)
+			EMIT(g, a64_vneg(dup_arr, A64_FSCR1, A64_FSCR1));
+		EMIT(g, is_sg(v) ? a64_vsshl(arr, rd, ra, A64_FSCR1) : a64_vushl(arr, rd, ra, A64_FSCR1));
+	}
+	a64_v_put(g, in, rd);
+}
+
+static void gen_shuffle(struct a64_cg *g, const struct ir_insn *in, const struct type *v)
+{
+	uint8_t idx[16];
+	uint32_t e = v->a->bits / 8, n = v->len;
+	memset(idx, 0, sizeof idx);
+	for (uint32_t i = 0; i < n; i++)
+		for (uint32_t b = 0; b < e; b++)
+			idx[i * e + b] = (uint8_t)(in->a[1 + i].imm * e + b);
+	uint32_t sym = a64_add_rodata(g->C, idx, 16, 16);
+	a64_emit_adrp_add(g->C, g->fn, A64_SCR0, sym, 0);
+	EMIT(g, a64_ldr_fp_uimm(A64_FP_Q, A64_FSCR1, A64_SCR0, 0));
+	int ra = a64_v_src(g, &in->a[0], NULL, A64_FSCR0);
+	int rd = a64_v_dst(g, in, A64_FSCR0);
+	EMIT(g, a64_vtbl(q_of(v), rd, ra, 1, A64_FSCR1));
+	a64_v_put(g, in, rd);
+}
+
+/* Lane 0 of v30 after a reduction into the result register. */
+static void reduce_out(struct a64_cg *g, const struct ir_insn *in, const struct type *v, int es)
+{
+	struct type *rt = ty_of(g, in->dst);
+	if (rt && rt->kind == TY_FLOAT) {
+		a64_v_put(g, in, A64_FSCR0);
+		return;
+	}
+	int rd = a64_x_dst(g, in, A64_SCR0);
+	int sg = rt && rt->kind == TY_INT && (rt->flags & INT_SIGNED);
+	if (sg && es < A64_ES_S)
+		EMIT(g, a64_vsmov(0, es, rd, A64_FSCR0, 0));
+	else
+		EMIT(g, a64_vumov(es, rd, A64_FSCR0, 0));
+	a64_x_put(g, in, rd);
+	(void)v;
+}
+
+static void gen_reduce(struct a64_cg *g, const struct ir_insn *in, const struct type *v, int op)
+{
+	int arr = arr_of(v), fl = is_fl(v), sg = is_sg(v), es = es_of(v);
+	int ra = a64_v_src(g, &in->a[0], NULL, A64_FSCR0);
+	int pair = arr == A64_ARR_2S || arr == A64_ARR_2D;
+	switch (op) {
+	case SIMD_REDUCE_ADD:
+		if (fl) {
+			EMIT(g, a64_vfaddp(arr, A64_FSCR0, ra, ra));
+			if (arr == A64_ARR_4S)
+				EMIT(g, a64_vfaddp(arr, A64_FSCR0, A64_FSCR0, A64_FSCR0));
+		} else {
+			EMIT(g, pair ? a64_vaddp(arr, A64_FSCR0, ra, ra) : a64_vaddv(arr, A64_FSCR0, ra));
+		}
+		break;
+	case SIMD_REDUCE_MIN:
+		EMIT(g, sg ? a64_vsminv(arr, A64_FSCR0, ra) : a64_vuminv(arr, A64_FSCR0, ra));
+		break;
+	case SIMD_REDUCE_MAX:
+		EMIT(g, sg ? a64_vsmaxv(arr, A64_FSCR0, ra) : a64_vumaxv(arr, A64_FSCR0, ra));
+		break;
+	case SIMD_SUM:   /* the widened sum: uaddlv/saddlv, or addp for .2d */
+		if (arr == A64_ARR_2D) {
+			EMIT(g, a64_vaddp(arr, A64_FSCR0, ra, ra));
+		} else {
+			EMIT(g, sg ? a64_vsaddlv(arr, A64_FSCR0, ra) : a64_vuaddlv(arr, A64_FSCR0, ra));
+			es++;
+		}
+		if (sg && es < A64_ES_D) {   /* sign-extend the h or s sum to 64 bits */
+			int rd = a64_x_dst(g, in, A64_SCR0);
+			EMIT(g, a64_vsmov(1, es, rd, A64_FSCR0, 0));
+			a64_x_put(g, in, rd);
+			return;
+		}
+		break;
+	default:
+		break;
+	}
+	reduce_out(g, in, v, es);
+}
+
+/* any, all, count of a mask. */
+static void gen_mask_reduce(struct a64_cg *g, const struct ir_insn *in, const struct type *v,
+			    int op)
+{
+	int q = q_of(v), arr = arr_of(v);
+	int ra = a64_v_src(g, &in->a[0], NULL, A64_FSCR0);
+	int rd = a64_x_dst(g, in, A64_SCR0);
+	if (op == SIMD_COUNT) {
+		EMIT(g, a64_vushr_imm(arr, A64_FSCR0, ra, v->a->bits - 1u));
+		int pair = arr == A64_ARR_2S || arr == A64_ARR_2D;
+		EMIT(g, pair ? a64_vaddp(arr, A64_FSCR0, A64_FSCR0, A64_FSCR0)
+		     : a64_vaddv(arr, A64_FSCR0, A64_FSCR0));
+		EMIT(g, a64_vumov(es_of(v) == A64_ES_D ? A64_ES_D : es_of(v), rd, A64_FSCR0, 0));
+	} else {   /* the bytes' largest (any) or smallest (all): 0xff or 0 */
+		int barr = q ? A64_ARR_16B : A64_ARR_8B;
+		EMIT(g, op == SIMD_ANY ? a64_vumaxv(barr, A64_FSCR0, ra) : a64_vuminv(barr, A64_FSCR0, ra));
+		EMIT(g, a64_vumov(A64_ES_B, rd, A64_FSCR0, 0));
+		EMIT(g, a64_lsr_imm(0, rd, rd, 7));
+	}
+	a64_x_put(g, in, rd);
+}
+
+/* simd.load and simd.store (§5.2): ldr/str q (d) at the offset. */
+static void gen_part_mem(struct a64_cg *g, const struct ir_insn *in, int op)
+{
+	struct type *pt = op == SIMD_LOAD ? ty_of(g, in->dst) : ty_of(g, in->a[2].reg);
+	int sz = pt->len * (pt->a->bits / 8) == 16 ? A64_FP_Q : A64_FP_D;
+	uint32_t off = (uint32_t)in->a[1].imm, scale = sz == A64_FP_Q ? 16u : 8u;
+	int rb = a64_x_src(g, &in->a[0], NULL, A64_SCR1);
+	if (off % scale || off / scale >= 4096u) {
+		a64_emit_add_imm(g->C, g->fn, A64_SCR1, rb, (int64_t)off, A64_SCR0);
+		rb = A64_SCR1;
+		off = 0;
+	}
+	if (op == SIMD_LOAD) {
+		int rd = a64_v_dst(g, in, A64_FSCR0);
+		EMIT(g, a64_ldr_fp_uimm(sz, rd, rb, off));
+		a64_v_put(g, in, rd);
+	} else {
+		int rv = a64_v_src(g, &in->a[2], NULL, A64_FSCR0);
+		EMIT(g, a64_str_fp_uimm(sz, rv, rb, off));
+	}
+}
+
+void a64_gen_simd(struct a64_cg *g, const struct ir_insn *in)
+{
+	int op = (int)in->k;
+	if (op == SIMD_LOAD || op == SIMD_STORE) {
+		gen_part_mem(g, in, op);
+		return;
+	}
+	struct type *v = (op == SIMD_SPLAT || op == SIMD_GATHER) ? ty_of(g, in->dst)
+		: ty_of(g, in->a[0].reg);
+	if (!v || v->kind != TY_SIMD) {
+		unsupported(g, in, v);
+		return;
+	}
+	int arr = arr_of(v), q = q_of(v);
+	switch (op) {
+	case SIMD_SPLAT:
+		gen_splat(g, in, v);
+		return;
+	case SIMD_ADD: case SIMD_SUB: case SIMD_MUL: case SIMD_DIV: case SIMD_AND: case SIMD_OR:
+	case SIMD_XOR: case SIMD_MIN: case SIMD_MAX: case SIMD_EQ: case SIMD_NE: case SIMD_LT:
+	case SIMD_LE: case SIMD_GT: case SIMD_GE:
+		vec_op2(g, in, v, op);
+		return;
+	case SIMD_NEG: case SIMD_NOT: case SIMD_BITS: {
+		int ra = a64_v_src(g, &in->a[0], NULL, A64_FSCR0);
+		int rd = a64_v_dst(g, in, A64_FSCR0);
+		if (op == SIMD_NOT)
+			EMIT(g, a64_vnot(q, rd, ra));
+		else if (op == SIMD_NEG)
+			EMIT(g, is_fl(v) ? a64_vfneg(arr, rd, ra) : a64_vneg(arr, rd, ra));
+		else if (rd != ra)
+			EMIT(g, a64_vorr(1, rd, ra, ra));
+		a64_v_put(g, in, rd);
+		return;
+	}
+	case SIMD_SHL: case SIMD_SHR:
+		gen_shift(g, in, v, op == SIMD_SHL);
+		return;
+	case SIMD_SELECT: {   /* bsl: rd = (m & a) | (~m & b), the mask copied to rd */
+		int ra = a64_v_src(g, &in->a[1], NULL, A64_FSCR1);
+		int rb = a64_v_src(g, &in->a[2], NULL, A64_FSCR2);
+		int rd = a64_v_dst(g, in, A64_FSCR0);
+		if (rd == ra || rd == rb)
+			rd = A64_FSCR0;
+		int rm = a64_v_src(g, &in->a[0], NULL, rd);
+		if (rm != rd)
+			EMIT(g, a64_vorr(1, rd, rm, rm));
+		EMIT(g, a64_vbsl(q, rd, ra, rb));
+		a64_v_put(g, in, rd);
+		return;
+	}
+	case SIMD_LANE: {
+		unsigned lane = (unsigned)in->a[1].imm;
+		int ra = a64_v_src(g, &in->a[0], NULL, A64_FSCR0);
+		if (is_fl(v)) {
+			int rd = a64_v_dst(g, in, A64_FSCR0);
+			EMIT(g, a64_vdup_lane(v->a->bits == 64 ? A64_ARR_2D : A64_ARR_4S, rd, ra, lane));
+			a64_v_put(g, in, rd);
+		} else {
+			int rd = a64_x_dst(g, in, A64_SCR0);
+			lane_to_gpr(g, v, rd, ra, lane);
+			a64_x_put(g, in, rd);
+		}
+		return;
+	}
+	case SIMD_WITH_LANE: {
+		unsigned lane = (unsigned)in->a[1].imm;
+		int ra = a64_v_src(g, &in->a[0], NULL, A64_FSCR0);
+		if (ra != A64_FSCR0)
+			EMIT(g, a64_vorr(1, A64_FSCR0, ra, ra));
+		if (is_fl(v)) {
+			int rx = a64_v_src(g, &in->a[2], v->a, A64_FSCR1);
+			EMIT(g, a64_vins_lane(es_of(v), A64_FSCR0, lane, rx, 0));
+		} else {
+			int rx = a64_x_src(g, &in->a[2], v->a, A64_SCR0);
+			EMIT(g, a64_vins_gpr(es_of(v), A64_FSCR0, lane, rx));
+		}
+		a64_v_put(g, in, A64_FSCR0);
+		return;
+	}
+	case SIMD_SHUFFLE:
+		gen_shuffle(g, in, v);
+		return;
+	case SIMD_REDUCE_ADD: case SIMD_REDUCE_MIN: case SIMD_REDUCE_MAX: case SIMD_SUM:
+		gen_reduce(g, in, v, op);
+		return;
+	case SIMD_ANY: case SIMD_ALL: case SIMD_COUNT:
+		gen_mask_reduce(g, in, v, op);
+		return;
+	case SIMD_DOT_ADD: {   /* udot (dotprod) into the result, the accumulator copied there */
+		int ra = a64_v_src(g, &in->a[1], NULL, A64_FSCR1);
+		int rb = a64_v_src(g, &in->a[2], NULL, A64_FSCR2);
+		int rd = a64_v_dst(g, in, A64_FSCR0);
+		if (rd == ra || rd == rb)
+			rd = A64_FSCR0;
+		int racc = a64_v_src(g, &in->a[0], NULL, rd);
+		if (racc != rd)
+			EMIT(g, a64_vorr(1, rd, racc, racc));
+		EMIT(g, a64_vudot(q, rd, ra, rb));
+		a64_v_put(g, in, rd);
+		return;
+	}
+	default:
+		unsupported(g, in, v);
+		return;
+	}
+}

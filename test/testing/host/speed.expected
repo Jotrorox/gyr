@@ -1,0 +1,20 @@
+test      ./tests (macos-aarch64, 12 tests, 33264 bytes of image)
+ok        and_and_loop
+ok        may_alias
+ok        disjoint_fields
+ok        read_between_stores
+ok        cse_written_between
+ok        rotates
+ok        shifted_operands
+ok        bic_orn_eon
+ok        cast_index
+ok        invariant_in_branch
+ok        wide_ranges
+FAIL      big_index_traps      trap bounds at ./tests/speed.mt:175:12
+result    11 passed, 1 failed
+--- stderr
+./tests/speed.mt:175:12: error: trap bounds in test big_index_traps
+ 175 |     assert(BYTES[i] == 0)
+     |            ^~~~~~~~
+1 error generated.
+--- exit 1

@@ -808,7 +808,37 @@ void cabi_print_unsafe(const struct program *p, const struct ir_program *ir, con
 			}
 		}
 	fprintf(out, "  %u in all\n", w.ncross);
-	/* 4. what was linked */
+	/* 4. indirect calls in Mote code: #[dispatch] functions (docs/simd.md §8),
+	 * listed when there are any */
+	uint32_t nind = 0;
+	for (uint32_t i = 0; ir && i < ir->nfuncs; i++)
+		for (uint32_t b = 0; b < ir->funcs[i]->nblocks; b++)
+			for (uint32_t k = 0; k < ir->funcs[i]->blocks[b].n; k++) {
+				const struct ir_insn *in = &ir->funcs[i]->blocks[b].ins[k];
+				nind += in->op == IR_INTRINSIC && in->aux == IRI_CALL_PTR;
+			}
+	if (nind) {
+		fprintf(out, "indirect calls: %u\n", nind);
+		for (uint32_t i = 0; i < ir->nfuncs; i++) {
+			const struct ir_func *f = ir->funcs[i];
+			for (uint32_t b = 0; b < f->nblocks; b++)
+				for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+					const struct ir_insn *in = &f->blocks[b].ins[k];
+					if (in->op != IR_INTRINSIC || in->aux != IRI_CALL_PTR || !in->callee)
+						continue;
+					char at[300];
+					where(in->sp, at, sizeof at);
+					fprintf(out, "  %s  in %s: #[dispatch] %s, one of", at, f->name,
+						in->callee->decl ? in->callee->decl->name : "?");
+					for (uint32_t j = 0; j < ir->nfuncs; j++)
+						if ((ir->funcs[j]->flags & IRF_DISPATCH) &&
+						    ir->funcs[j]->decl == in->callee->decl)
+							fprintf(out, " %s", ir->funcs[j]->name);
+					fprintf(out, "\n");
+				}
+		}
+	}
+	/* 5. what was linked */
 	if (L && link_nobjects(L)) {
 		cabi_print_size(L, out);
 	} else {

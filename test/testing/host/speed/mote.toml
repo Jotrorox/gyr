@@ -1,0 +1,6 @@
+[package]
+name = "speed"
+
+[target]
+host = "macos-aarch64"
+opt = "speed"

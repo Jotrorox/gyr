@@ -1141,8 +1141,11 @@ static struct node *parse_field_init(struct parser *p)
 	return f;
 }
 
-/* Does `<` here open generic arguments of a call (`qget<Job>()`)? Scans
- * ahead for a matching `>` over type-like tokens followed by `(`. */
+/* Does `<` here open generic arguments of a call (`qget<Job>()`), of an
+ * associated function (`simd<u8, 16>.splat(0)`) or close a type function's
+ * body (`{ simd<T, N> }`, docs/simd.md §2.2)? Scans ahead for a matching
+ * `>` over type-like tokens followed by `(`, `.` or `}`, none of which can
+ * follow a comparison's right operand. */
 static int generic_call_follows(struct parser *p)
 {
 	uint32_t i = (uint32_t)(tok(p) - p->t);
@@ -1167,7 +1170,8 @@ static int generic_call_follows(struct parser *p)
 			return 0;
 		}
 		if (depth == 0)
-			return p->t[i + 1].kind == TOK_LPAREN;
+			return p->t[i + 1].kind == TOK_LPAREN || p->t[i + 1].kind == TOK_DOT ||
+			       p->t[i + 1].kind == TOK_RBRACE;
 		if (depth < 0)
 			return 0;
 	}

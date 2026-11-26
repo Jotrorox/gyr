@@ -1276,6 +1276,24 @@ static const struct sse_desc sse_tab[X64_SSE__COUNT] = {
 	[X64_SSE_PMAXUD]   = { "pmaxud",   0x66, 2, 0x3f, 0x00 },
 	[X64_SSE_PCMPEQQ]  = { "pcmpeqq",  0x66, 2, 0x29, 0x00 },
 	[X64_SSE_PCMPGTQ]  = { "pcmpgtq",  0x66, 2, 0x37, 0x00 },
+	[X64_SSE_PSADBW]   = { "psadbw",   0x66, 1, 0xf6, 0x00 },
+	[X64_SSE_PUNPCKLBW] = { "punpcklbw", 0x66, 1, 0x60, 0x00 },
+	[X64_SSE_PUNPCKLWD] = { "punpcklwd", 0x66, 1, 0x61, 0x00 },
+	[X64_SSE_PUNPCKLQDQ] = { "punpcklqdq", 0x66, 1, 0x6c, 0x00 },
+	[X64_SSE_PMINUB]   = { "pminub",   0x66, 1, 0xda, 0x00 },
+	[X64_SSE_PMAXUB]   = { "pmaxub",   0x66, 1, 0xde, 0x00 },
+	[X64_SSE_PMINSW]   = { "pminsw",   0x66, 1, 0xea, 0x00 },
+	[X64_SSE_PMAXSW]   = { "pmaxsw",   0x66, 1, 0xee, 0x00 },
+	[X64_SSE_PSLLW_X]  = { "psllw",    0x66, 1, 0xf1, 0x00 },
+	[X64_SSE_PSLLD_X]  = { "pslld",    0x66, 1, 0xf2, 0x00 },
+	[X64_SSE_PSLLQ_X]  = { "psllq",    0x66, 1, 0xf3, 0x00 },
+	[X64_SSE_PSRLW_X]  = { "psrlw",    0x66, 1, 0xd1, 0x00 },
+	[X64_SSE_PSRLD_X]  = { "psrld",    0x66, 1, 0xd2, 0x00 },
+	[X64_SSE_PSRLQ_X]  = { "psrlq",    0x66, 1, 0xd3, 0x00 },
+	[X64_SSE_PSRAW_X]  = { "psraw",    0x66, 1, 0xe1, 0x00 },
+	[X64_SSE_PSRAD_X]  = { "psrad",    0x66, 1, 0xe2, 0x00 },
+	[X64_SSE_MINPD]    = { "minpd",    0x66, 1, 0x5d, 0x00 },
+	[X64_SSE_MAXPD]    = { "maxpd",    0x66, 1, 0x5f, 0x00 },
 };
 
 static size_t emit_sse_hdr(uint8_t *out, uint8_t pfx, uint8_t map, uint8_t opc,
@@ -1560,6 +1578,24 @@ static const struct avx_desc avx_tab[X64_AVX__COUNT] = {
 	[X64_AVX_VSUBPD]       = { "vsubpd",       1, 1, 0x5c, 0x00, 1, 0 },
 	[X64_AVX_VMULPD]       = { "vmulpd",       1, 1, 0x59, 0x00, 1, 1 },
 	[X64_AVX_VDIVPD]       = { "vdivpd",       1, 1, 0x5e, 0x00, 1, 0 },
+	[X64_AVX_VPSADBW]      = { "vpsadbw",      1, 1, 0xf6, 0x00, 1, 1 },
+	[X64_AVX_VPMULLW]      = { "vpmullw",      1, 1, 0xd5, 0x00, 1, 1 },
+	[X64_AVX_VPMINUB]      = { "vpminub",      1, 1, 0xda, 0x00, 1, 1 },
+	[X64_AVX_VPMAXUB]      = { "vpmaxub",      1, 1, 0xde, 0x00, 1, 1 },
+	[X64_AVX_VPMINSW]      = { "vpminsw",      1, 1, 0xea, 0x00, 1, 1 },
+	[X64_AVX_VPMAXSW]      = { "vpmaxsw",      1, 1, 0xee, 0x00, 1, 1 },
+	[X64_AVX_VPMINSB]      = { "vpminsb",      1, 2, 0x38, 0x00, 1, 1 },
+	[X64_AVX_VPMAXSB]      = { "vpmaxsb",      1, 2, 0x3c, 0x00, 1, 1 },
+	[X64_AVX_VPMINUW]      = { "vpminuw",      1, 2, 0x3a, 0x00, 1, 1 },
+	[X64_AVX_VPMAXUW]      = { "vpmaxuw",      1, 2, 0x3e, 0x00, 1, 1 },
+	[X64_AVX_VPMINSD]      = { "vpminsd",      1, 2, 0x39, 0x00, 1, 1 },
+	[X64_AVX_VPMAXSD]      = { "vpmaxsd",      1, 2, 0x3d, 0x00, 1, 1 },
+	[X64_AVX_VPMINUD]      = { "vpminud",      1, 2, 0x3b, 0x00, 1, 1 },
+	[X64_AVX_VPMAXUD]      = { "vpmaxud",      1, 2, 0x3f, 0x00, 1, 1 },
+	[X64_AVX_VMINPS]       = { "vminps",       0, 1, 0x5d, 0x00, 1, 0 },
+	[X64_AVX_VMAXPS]       = { "vmaxps",       0, 1, 0x5f, 0x00, 1, 0 },
+	[X64_AVX_VMINPD]       = { "vminpd",       1, 1, 0x5d, 0x00, 1, 0 },
+	[X64_AVX_VMAXPD]       = { "vmaxpd",       1, 1, 0x5f, 0x00, 1, 0 },
 };
 
 size_t x64_avx_rr(uint8_t *out, enum x64_avx_op op, int l256, uint8_t dst, uint8_t src1, uint8_t src2)
@@ -1624,6 +1660,29 @@ size_t x64_vpmovmskb(uint8_t *out, int l256, uint8_t dst_gpr, uint8_t src_vec)
 	put_u8(out, &n, 0xd7u);
 	emit_modrm_reg(out, &n, dst_gpr, src_vec);
 	return n;
+}
+
+size_t x64_vextracti128(uint8_t *out, uint8_t dst_xmm, uint8_t src_ymm, uint8_t imm8)
+{
+	if (!out || !valid_reg(dst_xmm) || !valid_reg(src_ymm))
+		return 0;
+	size_t n = 0;
+	/* VEX.256.66.0F3A.W0 39 /r ib: ModRM.reg the source, r/m the destination */
+	emit_vex(out, &n, 3, 1, 1, 0, src_ymm, 0, 0, (dst_xmm >> 3) & 1);
+	put_u8(out, &n, 0x39u);
+	emit_modrm_reg(out, &n, src_ymm, dst_xmm);
+	put_u8(out, &n, imm8);
+	return n;
+}
+
+size_t x64_xgetbv(uint8_t *out)
+{
+	if (!out)
+		return 0;
+	out[0] = 0x0fu;
+	out[1] = 0x01u;
+	out[2] = 0xd0u;
+	return 3;
 }
 
 size_t x64_vzeroupper(uint8_t *out)
@@ -1814,6 +1873,15 @@ static size_t dis_vex(const uint8_t *code, size_t len, char *buf, size_t n)
 		snprintf(buf, n, "vpmovmskb %s, %s", gpr32_names[reg & 15u], rm);
 		return pos;
 	}
+	if (map == 3 && pp == 1 && opc == 0x39u && l256) {   /* vextracti128 xmm, ymm, imm8 */
+		uint8_t reg = 0;
+		char rm[96];
+		if (dis_modrm(code, len, &pos, rex_r, rex_x, rex_b, 0, X64_SZ32, 1, 0,
+			      &reg, rm, sizeof rm) < 0 || pos >= len)
+			return 0;
+		snprintf(buf, n, "vextracti128 %s, ymm%u, 0x%x", rm, reg & 15u, code[pos]);
+		return pos + 1;
+	}
 
 	for (unsigned i = 0; i < X64_AVX__COUNT; i++) {
 		const struct avx_desc *d = &avx_tab[i];
@@ -1900,6 +1968,10 @@ size_t x64_disasm(const uint8_t *code, size_t len, uint64_t pc, char *buf, size_
 		if (op2 == 0x0bu) { snprintf(buf, n, "ud2"); return pos; }
 		if (op2 == 0x31u) { snprintf(buf, n, "rdtsc"); return pos; }
 		if (op2 == 0xa2u) { snprintf(buf, n, "cpuid"); return pos; }
+		if (op2 == 0x01u && pos < len && code[pos] == 0xd0u) {
+			snprintf(buf, n, "xgetbv");
+			return pos + 1;
+		}
 		if (op2 == 0xaeu && pos < len) {
 			uint8_t m = code[pos++];
 			if (m == 0xe8u) { snprintf(buf, n, "lfence"); return pos; }

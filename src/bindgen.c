@@ -98,7 +98,7 @@ static const char *const prelude[] = {
 	"u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "usize", "isize",
 	"u16le", "u16be", "u32le", "u32be", "u64le", "u64be",
 	"i16le", "i16be", "i32le", "i32be", "i64le", "i64be",
-	"varint", "f32", "f64", "bool", "never", "type", "Str", "Int", "q",
+	"varint", "f32", "f64", "bool", "never", "type", "Str", "Int", "q", "simd", "mask",
 	"Option", "Some", "None", "Result", "Ok", "Err", "Atomic", "Critical", "Pool",
 	"core", "io", "Duration", "Frequency", "Voltage", "Cycles", "Handle",
 	"Program", "Loaded", "Running", "assert", "_",

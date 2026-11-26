@@ -1,0 +1,6 @@
+checks_wide.mt:18:61: overflow check in fn masked: 'i + 9' is not proven to fit usize (operands unknown and 9)
+checks_wide.mt:28:46: bounds check in fn unbounded: index 'i as usize' of 'a' is not proven in bounds (index unknown, length 16)
+checks_wide.mt:30:38: overflow check in fn may_wrap: 'x + y' is not proven to fit u64 (operands unknown and 1)
+checks_wide.mt:33:60: overflow check in fn huge_bound: 'i + 1' is not proven to fit u64 (operands unknown and 1)
+4 checks remain
+--- exit 0

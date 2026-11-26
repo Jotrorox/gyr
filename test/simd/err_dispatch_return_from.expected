@@ -1,0 +1,6 @@
+--- stderr
+err_dispatch_return_from.mt:6:4: error: 'return ... from outer' cannot cross the #[dispatch] fn 'body' (body): its body is called through a pointer
+   6 | fn body(x: u32) -> u32 {
+     |    ^~~~
+1 error generated.
+--- exit 1

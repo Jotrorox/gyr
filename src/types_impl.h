@@ -8,6 +8,9 @@
 
 #include "types.h"
 
+#define TYPE_FN_DEPTH 8     /* type functions calling type functions */
+#define TYPE_FN_PARAMS 32   /* parameters bound at once over that depth */
+
 struct loopctx {
 	struct loopctx *up;
 	struct type *brk;    /* type of break values so far, NULL if none */
@@ -30,6 +33,11 @@ struct tc {
 	/* A raw pointer type may be written here: an extern "C" or #[c_callback]
 	 * signature, a field of a c-layout struct (docs/cabi.md §2). */
 	int c_ok;
+	/* A type function called where a type is written (docs/simd.md §2.2):
+	 * its parameters bound to the arguments while its body is read. */
+	struct decl *tf_param[TYPE_FN_PARAMS];
+	struct type *tf_arg[TYPE_FN_PARAMS];
+	uint32_t ntf, tf_depth;
 };
 
 extern struct type *t_error, *t_unit, *t_never, *t_bool, *t_intlit, *t_usize, *t_u8, *t_type;

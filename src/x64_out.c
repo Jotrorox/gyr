@@ -29,6 +29,9 @@ static size_t encode_mi(const struct x64_mi *m, uint8_t *buf, int32_t disp)
 	case XM_LABEL:
 	case XM_BLOCK:
 		return 0;
+	case XM_RAW:
+		memcpy(buf, &m->imm, m->sz);
+		return m->sz;
 	case XM_MOV_RR:
 		return x64_mov_rr(buf, m->sz, m->rd, m->rs);
 	case XM_MOV_RI32:

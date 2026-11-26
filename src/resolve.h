@@ -194,6 +194,14 @@ struct program {
 	arena a;
 	/* mote.toml's [target] and [flash] (comptime_run() fills it). */
 	struct project_cfg cfg;
+	/* The features `comptime cpu.require(F)` adds for the whole program,
+	 * bits of the target's arch (docs/simd.md §9); the checker sets them. */
+	uint32_t cpu_feats;
+	/* the cpu.require calls the checker saw: the features' names and
+	 * places, which simd_check() validates against the target */
+	const char *cpu_req[8];
+	span cpu_req_sp[8];
+	uint32_t ncpu_req;
 	intern_table names;
 	const char *root;    /* project root as a path prefix: "" or "../" */
 	const char *proj;    /* directory of mote.toml as a path prefix, else

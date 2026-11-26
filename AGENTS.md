@@ -82,6 +82,7 @@ is the short version of the rules both of them set.
 | the ad hoc signature of a fixed Mach-O against its fixture (docs/host.md §8, §11, task 82): the superblob byte for byte, and the codesign lines recorded in it (identifier, CodeDirectory, CDHash) checked on any machine / the fixture made again on an Apple Silicon Mac: the image run, `codesign --verify`, `-dv --verbose=4`, `-d -r-` (not in the suite) | `build-sh/test_sign test/sign/adhoc.txt` (in `./test/run.sh`; `--image PATH`, `--hex`), `test/sign/fixture.sh build-sh` (`UPDATE=1` rewrites `test/sign/adhoc.txt`) |
 | build a host program (docs/host.md §10): a static ELF64 for Linux, a Mach-O signed ad hoc for macOS (`--asm`: the listing); its table and segments read back as `readelf -l`/`otool -l` | `./mote build --host linux-aarch64\|macos-aarch64\|linux-x86_64 FILE [-o OUT] [--asm]`, `./mote size --host NAME FILE` |
 | build and run a host program (docs/host.md §10): natively when the host is this machine, else through `[run] container` of mote.toml or `MOTE_CONTAINER` (`{dir}`, `{name}`, `{image}`; run the image under an init, `podman run --init`); `--until`: a wall-clock limit (exit 124); `--statics`: the statics' bytes, a line each, when main returns or a trap ends it; ARGS reach the program (std.os.env, §10.1); `--watch`: built and run again whenever one of its files is saved (§10.2) / the watch on an edited copy, each host that runs here | `./mote run [--host NAME] FILE\|DIR [--until 2s] [--statics] [--watch] [-- ARGS…]`, `sh test/host/watch.sh ./mote .` |
+| std.simd, `#[dispatch]`, `std.cpu` (docs/simd.md): the stage simd's splits and scalar fallbacks of FN / the RP2350's scalar fallback (golden) / the lanes and the line counter's kernel natively, the x86-64 line counter ≤ 4096 bytes with its three bodies, the x86-64 bodies in an amd64 container (`MOTE_CONTAINER_AMD64`, `{dir}`, `{name}`) / the SIMD line counter against NEON (AVX2) intrinsics C on a 1 GiB file, the images' sizes (`UPDATE=1` rewrites `bench/simd/results.md`; `x86` on an x86-64 Linux runner) | `./mote size --why FN FILE`, `./test/run.sh test/simd`, `sh test/simd/run.sh ./mote .`, `sh bench/simd/run.sh ./mote . [x86]` |
 | `async fn main` on a host (docs/exec.md §16): the full executor asleep in the wake source (kqueue on macOS, epoll on Linux) / std.os (docs/os.md: files, directories, maps, TCP and UDP sockets, processes, clocks, arguments, stdio, signals through `#[isr(SIG)]`, on macOS and Linux; std.net's handles over it, §12): a TCP and a UDP echo on the executor, an idle second under 20 ms of CPU (the measurement logged), the timer queue, `mote run -- ARGS`, a file through Mmap, a pipe through a child, a SIGINT the program sends itself and one from a child while the executor sleeps, the Phase 3 web server's serve lines on a host, std.os's 32 tests through `mote test --host`, each host that runs here (`UPDATE=1` rewrites `test/os/*.HOST.expected`, `proj.HOST.expected`) | `./mote run --host macos-aarch64\|linux-aarch64 PROG.mt`, `sh test/os/run.sh ./mote .` |
 | sign a Mach-O ad hoc again and verify it (docs/host.md §11; `mote build` signs every Mach-O it writes) | `./mote sign FILE` |
 | the host images end to end (docs/host.md §10, §11): hello ≤ 1 KB as a static ELF, ≤ 20 KB as a Mach-O (bench/gates.txt), `readelf -l` and `otool -l` goldens, run natively without codesign, `codesign -dv`, an unsigned copy refused and `mote sign` making it run, `mote run`'s status, `[run] container`; with `MOTE_CONTAINER` the Linux images in a container | `sh test/host/image.sh ./mote .` (`UPDATE=1` rewrites `test/host/expected/`; also run by `test/host/run.sh`) |
@@ -620,6 +621,15 @@ spec of `std.os` (`std/os/`: `os.sys` per OS, the wake source
 `os.socket.udp`, `os.process`, `os.clock`, `os.env`, `os.stdio`,
 `os.signal`; a module's `PENDING` reason in `src/modreq.c`; std.net's
 host files, §12), with `test/os/`;
+`docs/simd.md` is the spec of std.simd, `#[dispatch]` and `f64`
+wherever their code is (`simd<T, N>`, `mask<T, N>` and type functions
+used as types in `src/types.c`; the operators and methods in
+`src/check.c`; `std/simd/`, `std/cpu/`; their lowering, `synth_dispatcher`
+and `cpu.has` in `src/ir_lower.c`; the intrinsics `simd`, `cpu`,
+`call_ptr` in `src/ir.c`; `src/simd.c`: the feature tables, the stage
+`simd` with its splits and scalar fallbacks, `simd_check`; NEON in
+`src/a64_simd.c`, SSE2/SSE4.2/AVX2 in `src/x64_simd.c`, `__mote_cpu` in
+`src/a64_rt.c` and `src/x64_rt.c`; `bench/simd/`, `test/simd/`);
 `docs/x64.md` is the spec of the x86-64 back end, `src/x64.c`,
 `src/x64_enc.c`, `src/x64_ra.c`, `src/x64_sel.c`, `src/x64_rt.c` and
 `src/x64_out.c` (the table-driven encoder and disassembler, the System V

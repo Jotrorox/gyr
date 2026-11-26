@@ -94,6 +94,7 @@ enum x64_mi_kind {
 	XM_CVTSI2SD,     /* cvtsi2sd xmm_rd, gpr_rs (sz=4/8) */
 	XM_CVTTSS2SI,    /* cvttss2si gpr_rd, xmm_rs (sz=4/8) */
 	XM_CVTTSD2SI,    /* cvttsd2si gpr_rd, xmm_rs (sz=4/8) */
+	XM_RAW,          /* sz (1..8) bytes already encoded, in imm (std.simd, docs/simd.md §7) */
 };
 
 struct x64_mi {
@@ -182,6 +183,7 @@ struct x64_ctx {
 	/* FP sign-bit constants in .rodata (lazily allocated). */
 	uint32_t f32_neg_sym;
 	uint32_t f64_neg_sym;
+	uint32_t cpu_sym;        /* __mote_cpu (docs/simd.md §9.2), UINT32_MAX until needed */
 };
 
 /* Per-function codegen context passed to x64_sel.c. */
@@ -240,6 +242,14 @@ void x64_em_sse_rm(struct x64_ctx *C, enum x64_sse_op op, uint8_t dst, struct x6
 void x64_em_sse_mr(struct x64_ctx *C, enum x64_sse_op op, struct x64_mem m, uint8_t src);
 
 int x64_calllike(const struct ir_insn *in);
+/* Encoded bytes as XM_RAW, eight to a machine instruction. */
+void x64_em_raw(struct x64_ctx *C, const uint8_t *bytes, size_t len);
+/* The XMM move kind of a type (0 f32, 1 f64, 2 a 128-bit vector, 3 a
+ * 256-bit one) and its moves (docs/simd.md §7). */
+int x64_xkind(const struct type *t);
+void x64_xmov_rr(struct x64_ctx *C, int kind, uint8_t dst, uint8_t src);
+void x64_xmov_rm(struct x64_ctx *C, int kind, uint8_t dst, struct x64_mem m);
+void x64_xmov_mr(struct x64_ctx *C, int kind, struct x64_mem m, uint8_t src);
 
 /* ---- Register allocator (x64_ra.c) ---- */
 
@@ -249,10 +259,25 @@ int x64_ra_run(struct x64_ctx *C, struct ir_func *f, const struct x64_abi *abi,
 /* ---- Instruction selection (x64_sel.c) ---- */
 
 int x64_compile_func(struct x64_ctx *C, struct ir_func *f, struct x64_fn *fn, arena *tmp);
+/* The vector instructions (x64_simd.c, docs/simd.md §7), and what they
+ * read and write values through (x64_sel.c): a vector or float operand into
+ * an XMM (scratch when it is not in one), a general one into a GPR; the
+ * destination's register or scratch; the result put where it lives. */
+void x64_gen_simd(struct x64_cg *g, const struct ir_insn *in);
+uint8_t x64_v_src(struct x64_cg *g, struct ir_opnd o, uint8_t scratch);
+uint8_t x64_v_dst(struct x64_cg *g, uint32_t v, uint8_t scratch);
+void x64_v_put(struct x64_cg *g, uint32_t v, uint8_t reg);
+uint8_t x64_x_src(struct x64_cg *g, struct ir_opnd o, uint8_t sz, uint8_t scratch);
+uint8_t x64_x_dst(struct x64_cg *g, uint32_t v, uint8_t scratch);
+void x64_x_put(struct x64_cg *g, uint32_t v, uint8_t sz, uint8_t reg);
+/* Does the function use AVX2's 256-bit registers (a vzeroupper before its
+ * calls and returns)? */
+int x64_uses_ymm(const struct x64_cg *g);
 
 /* ---- Runtime & startup (x64_rt.c) ---- */
 
 uint32_t x64_trap_sym(struct x64_ctx *C);
+uint32_t x64_cpu_sym(struct x64_ctx *C);
 void     x64_emit_start(struct x64_ctx *C, uint32_t main_sym, int main_returns_int);
 void     x64_emit_runtime(struct x64_ctx *C);
 

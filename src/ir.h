@@ -153,7 +153,8 @@ enum ir_trap {
 	X(ROM_U16, "rom_u16") X(ROM_CALL, "rom_call")                  \
 	X(CORE_LOAD, "core_load")                                      \
 	X(SYSCALL, "syscall") X(IMPORT, "import")                      \
-	X(ROOT_CHECK, "root_check") X(EXIT, "exit")
+	X(ROOT_CHECK, "root_check") X(EXIT, "exit")                    \
+	X(SIMD, "simd") X(CPU, "cpu") X(CALL_PTR, "call_ptr")
 
 enum ir_intrinsic {
 #define X(name, s) IRI_##name,
@@ -250,6 +251,8 @@ enum {
 				* may read any flash constant */
 	IRF_RESET = 262144,    /* a Cortex-M manifest's fn system_reset(): the trap handler
 				 * and hal.cpu.restart reset the part through it (docs/thumb.md §7) */
+	IRF_DISPATCH = 524288, /* a #[dispatch] body (docs/simd.md §8): compiled for feats, reached
+				* through its dispatcher's pointer, an entry point never inlined */
 };
 
 struct ir_func {
@@ -282,6 +285,10 @@ struct ir_func {
 	/* IRF_EXTERN: the stack its calls may use, #[stack_bound(N)], or 0 for
 	 * [c] stack_bound's (docs/cabi.md §7). */
 	uint32_t c_stack;
+	/* The CPU features its body is compiled for beyond the program's
+	 * baseline (docs/simd.md §5.1, a mask of its arch's bits): a #[dispatch]
+	 * body's feature, else 0. */
+	uint32_t feats;
 	struct ir_reg *regs;
 	uint32_t nregs, capregs;
 	struct ir_slot *slots;
@@ -437,6 +444,15 @@ struct ir_program {
 	struct ir_program *linked;
 	/* a loaded core's program (docs/cores.md §11): not linked, its own image */
 	struct ir_program *loaded[4];
+	/* The stage simd (docs/simd.md §5.5): its splits and fallbacks, a line
+	 * each, for mote size --why and -v. */
+	struct ir_simd_note *simd_notes;
+	uint32_t nsimd_notes, capsimd_notes;
+};
+
+struct ir_simd_note {
+	const char *fn;        /* the function's IR name */
+	const char *text;      /* "simd<u8, 32> is 2 x simd<u8, 16> (...)" */
 };
 
 /* ---- ir_lower.c ------------------------------------------------------------ */

@@ -323,6 +323,8 @@ if [ $# -eq 0 ]; then
 	# on a machine that is no AArch64 host. The comparison with Goose itself
 	# (bench/goose/results.md) is `sh bench/goose/run.sh MOTE . compare`.
 	run goose sh "$root/bench/goose/run.sh" "$OUT/mote" "$root"
+	# std's CRC32, ChaCha20 and SHA-256 kernels at 1 MB against their lines (bench/kernels, task 77; timing: `run.sh MOTE . compare`).
+	run kernels sh "$root/bench/kernels/run.sh" "$OUT/mote" "$root"
 	# The root checks and guard pages without a simulator (docs/host.md §13.4):
 	# a reference kept across a pop, one past its array's scope, a recursion
 	# with no end and a C call with a lying #[stack_bound], against goldens.
@@ -342,6 +344,11 @@ if [ $# -eq 0 ]; then
 	# signals through #[isr(SIG)], the Phase 3 web server on std.net's host
 	# implementation, std.os's tests.
 	run os sh "$root/test/os/run.sh" "$OUT/mote" "$root"
+	# std.simd and #[dispatch] (docs/simd.md §11): test/simd/lanes.mt and the
+	# line counter's kernel natively on an AArch64 host, the x86-64 line
+	# counter's size and three bodies, and with MOTE_CONTAINER_AMD64 the
+	# x86-64 bodies run.
+	run simd sh "$root/test/simd/run.sh" "$OUT/mote" "$root"
 	# The Phase 1-3 corpus natively on the AArch64 hosts (docs/host.md §12):
 	# the programs, the simulator cases' part-independent expectations and
 	# mote test on std's test directories, exclusions by reason; every run

@@ -75,6 +75,10 @@ pub fn open(path: &u8, flags: i32, mode: u32) -> Result<Fd, Errno> {
 
 pub fn read(fd: &Fd, buf: &mut [u8]) -> Result<usize, Errno> { sys_read(fd, buf) }
 
+// buf filled from the system's random number generator (arc4random_buf(3),
+// which cannot fail): std.tls's keys.
+pub fn random(buf: &mut [u8]) { sys_arc4random_buf(buf) }
+
 pub fn write(fd: &Fd, data: &[u8]) -> Result<usize, Errno> { sys_write(fd, data) }
 
 pub fn pread(fd: &Fd, buf: &mut [u8], offset: u64) -> Result<usize, Errno> { sys_pread(fd, buf, offset as i64) }

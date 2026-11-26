@@ -5,9 +5,9 @@ mote.toml:11:8: error: [std] exec must be "full" or "micro", as in exec = "full"
 mote.toml:12:8: error: [std] tick must be a whole number of microseconds, as in tick = "1us" or tick = "1ms", from 1us to 1s, not "3 days"
   12 | tick = "3 days"
      |        ^~~~~~~~
-mote.toml:13:12: error: [std] features must be an array of strings
-  13 | features = { ssd1306 = ["text"] }
-     |            ^
+mote.toml:13:12: error: [std] features must be an array of strings or a table of them, as in features = { net = ["tls"] }
+  13 | features = { ssd1306 = "text" }
+     |            ^~~~~~~~~~~~~~~~~~~~
 mote.toml:14:1: error: unknown key 'heap' in [std]; expected exec, tick or features
   14 | heap = "4k"
      | ^~~~

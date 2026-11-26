@@ -111,6 +111,10 @@ struct module {
 #define NET_MAX_BUF 16384
 #define NET_MAX_UDP 1472
 #define NET_DEFAULT_CONNECTIONS 4
+/* [memory] tls (docs/tls.md §7): the connections at most, and tls.mem's
+ * CONNECTIONS of a program without the key. */
+#define TLS_MAX_CONNECTIONS 64
+#define TLS_DEFAULT_CONNECTIONS 2
 struct project_cfg {
 	char device[32];             /* [target] device; "" when not given */
 	uint32_t clock;              /* [target] clock in Hz; 0 when not given */
@@ -138,6 +142,7 @@ struct project_cfg {
 	struct {
 		uint32_t connections, rx, tx, sockets, udp;
 	} net;
+	uint32_t tls_connections;    /* [memory] tls's connections (docs/tls.md §7); 0 when not given */
 	uint8_t exec;                /* [std] exec: CFG_EXEC_* (docs/exec.md §14.1) */
 	uint8_t core_exec[4];        /* [core.N] exec: CFG_EXEC_* (docs/cores.md §2) */
 	uint32_t tick_us;            /* [std] tick in microseconds; 0 when not given */
@@ -158,7 +163,7 @@ struct project_cfg {
 	uint32_t ncpu_require;
 	uint32_t bench_runs;         /* [bench] runs; 0 when not given */
 	uint32_t bench_tolerance_pct; /* [bench] tolerance (integer %); 0 when not given */
-	char std_features[16][32];   /* [std] features */
+	char std_features[16][32];   /* [std] features: "net", or "net.tls" of the table form (docs/tls.md §1) */
 	uint32_t nstd_features;
 };
 enum { CFG_MPU_OFF, CFG_MPU_GUARD };

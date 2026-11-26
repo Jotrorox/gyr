@@ -146,6 +146,13 @@ fn s512_finish(s: &mut Sha512) -> [u8; 64] {
     out
 }
 
+// SHA-512 of one slice.
+pub fn sha512_of(data: &[u8]) -> [u8; 64] {
+    var s = s512_new()
+    s512_update(&mut s, data)
+    s512_finish(&mut s)
+}
+
 // ---- Twisted Edwards25519 point arithmetic ----------------------------------
 
 struct EdPoint {

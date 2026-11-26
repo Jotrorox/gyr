@@ -8,6 +8,10 @@ name = "kernels"
 host = "macos-aarch64"
 opt = "speed"
 
+# chacha20.mt's std.tls is behind a feature (docs/tls.md §1)
+[std]
+features = { net = ["tls"] }
+
 # the buffer of 64 MB is a growing array on the data stack
 [memory]
 data = "128 MB"

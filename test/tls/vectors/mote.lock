@@ -1,0 +1,17 @@
+# mote.lock: the dependencies and the files read at compile time, written by mote. Do not edit.
+version = 1
+
+[[read]]
+path = "ecdsa_p256.txt"
+size = 126760
+sha256 = "b95cbe809ae4d0ab8d2112efd864566965113945df8d00b6b5f595af1690a319"
+
+[[read]]
+path = "ed25519.txt"
+size = 49066
+sha256 = "9e718694d94232304cca070263c1e5ed675ab2d888816b7e08d932bfd4dedd71"
+
+[[read]]
+path = "x25519.txt"
+size = 102116
+sha256 = "a770cddf54e54fa79115f04e75ce0433d60f96c15d6cf4b83d7ee2ffb1c016f4"

@@ -88,8 +88,47 @@ static int literal_text(const struct node *x, char *buf, size_t n)
 	return 1;
 }
 
+/* A module behind a feature (docs/tls.md §1): a top-level `pub const
+ * FEATURE: Str = "MOD.NAME"` in one of its files, and the project must
+ * name it in mote.toml, `[std] features = { MOD = ["NAME"] }`; otherwise
+ * its use is one error, whatever the part. */
+static int modules_features(struct program *p)
+{
+	int errors = 0, read = 0;
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		const struct module *m = p->mods[i];
+		char need[32];
+		if (!m->std || !literal_text(binding(m, "FEATURE"), need, sizeof need))
+			continue;
+		if (!read) {
+			ct_toml_features(p, &p->cfg);
+			read = 1;
+		}
+		int has = 0;
+		for (uint32_t k = 0; k < p->cfg.nstd_features && !has; k++)
+			has = !strcmp(p->cfg.std_features[k], need);
+		if (has)
+			continue;
+		const char *dot = strchr(need, '.');
+		int ml = dot ? (int)(dot - need) : (int)strlen(need);
+		const char *name = dot ? dot + 1 : need;
+		const struct node *u = use_site(p, m);
+		if (u)
+			error_at(u->sp, "%s is behind a feature: name it in mote.toml, [std] features = "
+				 "{ %.*s = [\"%s\"] } (docs/tls.md §1)", m->name, ml, need, name);
+		else
+			error_plain("%s is behind a feature: name it in mote.toml, [std] features = "
+				    "{ %.*s = [\"%s\"] } (docs/tls.md §1)", m->name, ml, need, name);
+		errors++;
+	}
+	return errors;
+}
+
 int modules_require(struct program *p)
 {
+	int ferrors = modules_features(p);
+	if (ferrors)
+		return ferrors;
 	const struct module *dev = NULL;
 	for (uint32_t i = 0; i < p->nmods && !dev; i++) {
 		if (!strncmp(p->mods[i]->name, "hal.devices.", 12) && binding(p->mods[i], "DEVICE"))
@@ -163,6 +202,12 @@ void modules_configure(struct program *p)
 			const uint32_t vals[] = {p->cfg.net.connections, p->cfg.net.rx, p->cfg.net.tx,
 						 p->cfg.net.sockets, p->cfg.net.udp};
 			configure_consts(m, names, vals, 5, "mote.toml ([memory] net)");
+		} else if (!strcmp(m->name, "tls.mem")) {
+			/* [memory] tls into tls.mem (docs/tls.md §7) */
+			ct_toml_tls(p, &p->cfg);
+			static const char *const names[] = {"CONNECTIONS"};
+			const uint32_t vals[] = {p->cfg.tls_connections};
+			configure_consts(m, names, vals, 1, "mote.toml ([memory] tls)");
 		} else if (!strcmp(m->name, "thread")) {
 			/* [threads] max, workers and queue into std.thread (docs/threads.md §5.1) */
 			ct_toml_threads(p, &p->cfg);

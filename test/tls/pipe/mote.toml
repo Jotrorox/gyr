@@ -1,0 +1,14 @@
+# test/tls/pipe (docs/tls.md §9.3): std.tls's server and client against
+# each other over std.test.pipe's duplex wire, natively.
+[project]
+name = "tls_pipe"
+
+[std]
+features = { net = ["tls"] }
+
+[build]
+mono_budget = 60000
+
+# the test keys and certificates
+[comptime]
+allow = ["../certs"]

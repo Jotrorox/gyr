@@ -1,72 +1,78 @@
-// RFC 5869 HMAC-SHA256 / HKDF and RFC 8446 §7.1 TLS 1.3 HKDF-Expand-Label
-// and Derive-Secret, reusing std.crypto.sha256.
-use crypto.sha256
+// std.tls: HMAC-SHA256 (RFC 2104), HKDF (RFC 5869) and TLS 1.3's
+// HKDF-Expand-Label and Derive-Secret (RFC 8446 §7.1), over std.crypto's
+// SHA-256 (its software, which finishes without a poll: the key
+// schedule is plain functions, docs/tls.md §4).
+use std.crypto.sha256
 
-// Constant-time byte-slice equality.
+// Equality of two byte strings of one length in time that depends on the
+// length alone: a MAC or a Finished is compared with it.
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() { return false }
+    if a.len() != b.len() {
+        return false
+    }
     var diff: u8 = 0
-    var i: usize = 0
-    while i < a.len() {
+    for i in 0..a.len() {
         diff = diff | (a[i] ^ b[i])
-        i += 1
     }
     diff == 0
 }
 
-// SHA-256 of the empty byte string (RFC 8446 §7.1).
-pub fn sha256_empty() -> [u8; 32] {
-    [
-        0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14,
-        0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9, 0x24,
-        0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c,
-        0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52, 0xb8, 0x55,
-    ]
+// SHA-256 of one byte string.
+pub fn sha256_of(data: &[u8]) -> [u8; 32] { sha256.digest_of(data) }
+
+// An HMAC-SHA256 under way: the inner hash, already fed the key's ipad,
+// and the key's opad for the outer one.
+pub struct Hmac {
+    inner: sha256.Soft,
+    opad: [u8; 64],
 }
 
-fn hmac_prepare_key(key: &[u8]) -> [u8; 64] {
-    var kblock: [u8; 64] = [0; 64]
+pub fn hmac_new(key: &[u8]) -> Hmac {
+    var k: [u8; 64] = [0; 64]
     if key.len() > 64 {
-        let h = sha256.digest_of(key)
-        for i in 0..32 { kblock[i] = h[i] }
+        let d = sha256.digest_of(key)
+        for i in 0..32 {
+            k[i] = d[i]
+        }
     } else {
-        var i: usize = 0
-        while i < key.len() {
-            kblock[i] = key[i]
-            i += 1
+        for i in 0..key.len() {
+            k[i] = key[i]
         }
     }
-    kblock
-}
-
-// RFC 2104 HMAC-SHA256 over a single message slice.
-pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
-    let empty: [u8; 0] = []
-    hmac_sha256_2(key, msg, &empty)
-}
-
-// RFC 2104 HMAC-SHA256 over two concatenated message slices.
-pub fn hmac_sha256_2(key: &[u8], msg1: &[u8], msg2: &[u8]) -> [u8; 32] {
-    let kb = hmac_prepare_key(key)
-    var ipad: [u8; 64] = [0; 64]
-    var opad: [u8; 64] = [0; 64]
+    var h = Hmac { inner: sha256.new(), opad: [0; 64] }
     for i in 0..64 {
-        ipad[i] = kb[i] ^ 0x36
-        opad[i] = kb[i] ^ 0x5c
+        h.opad[i] = k[i] ^ 0x5c
+        k[i] = k[i] ^ 0x36
     }
-    var inner = sha256.new()
-    sha256.update(&mut inner, &ipad)
-    sha256.update(&mut inner, msg1)
-    sha256.update(&mut inner, msg2)
-    let ih = sha256.finish(&mut inner)
+    sha256.update(&mut h.inner, &k)
+    h
+}
 
+pub fn hmac_update(h: &mut Hmac, data: &[u8]) { sha256.update(&mut h.inner, data) }
+
+pub fn hmac_finish(h: &mut Hmac) -> [u8; 32] {
+    let ih = sha256.finish(&mut h.inner)
     var outer = sha256.new()
-    sha256.update(&mut outer, &opad)
+    sha256.update(&mut outer, &h.opad)
     sha256.update(&mut outer, &ih)
     sha256.finish(&mut outer)
 }
 
-// RFC 5869 §2.2 HKDF-Extract(salt, IKM) -> PRK.
+pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    var h = hmac_new(key)
+    hmac_update(&mut h, msg)
+    hmac_finish(&mut h)
+}
+
+// HMAC of two byte strings one after the other.
+pub fn hmac_sha256_2(key: &[u8], msg1: &[u8], msg2: &[u8]) -> [u8; 32] {
+    var h = hmac_new(key)
+    hmac_update(&mut h, msg1)
+    hmac_update(&mut h, msg2)
+    hmac_finish(&mut h)
+}
+
+// HKDF-Extract(salt, IKM) (RFC 5869 §2.2): an empty salt is 32 zeros.
 pub fn hkdf_extract(salt: &[u8], ikm: &[u8]) -> [u8; 32] {
     if salt.len() == 0 {
         let zeros: [u8; 32] = [0; 32]
@@ -75,38 +81,24 @@ pub fn hkdf_extract(salt: &[u8], ikm: &[u8]) -> [u8; 32] {
     hmac_sha256(salt, ikm)
 }
 
-// RFC 5869 §2.3 HKDF-Expand(PRK, info, L). Returns false if out.len() > 255 * 32.
+// HKDF-Expand(PRK, info, L) into out, L its length (RFC 5869 §2.3): false
+// when L is above 255 hashes.
 pub fn hkdf_expand(prk: &[u8; 32], info: &[u8], out: &mut [u8]) -> bool {
-    if out.len() > 255 * 32 { return false }
-    if out.len() == 0 { return true }
-    let kb = hmac_prepare_key(prk)
-    var ipad: [u8; 64] = [0; 64]
-    var opad: [u8; 64] = [0; 64]
-    for i in 0..64 {
-        ipad[i] = kb[i] ^ 0x36
-        opad[i] = kb[i] ^ 0x5c
+    if out.len() > 255 * 32 {
+        return false
     }
     var t: [u8; 32] = [0; 32]
-    var has_t = false
     var off: usize = 0
     var ctr: u8 = 1
     while off < out.len() {
-        var inner = sha256.new()
-        sha256.update(&mut inner, &ipad)
-        if has_t {
-            sha256.update(&mut inner, &t)
+        var h = hmac_new(prk)
+        if ctr > 1 {
+            hmac_update(&mut h, &t)
         }
-        sha256.update(&mut inner, info)
+        hmac_update(&mut h, info)
         let cb: [u8; 1] = [ctr]
-        sha256.update(&mut inner, &cb)
-        let ih = sha256.finish(&mut inner)
-
-        var outer = sha256.new()
-        sha256.update(&mut outer, &opad)
-        sha256.update(&mut outer, &ih)
-        t = sha256.finish(&mut outer)
-        has_t = true
-
+        hmac_update(&mut h, &cb)
+        t = hmac_finish(&mut h)
         var i: usize = 0
         while i < 32 && off < out.len() {
             out[off] = t[i]
@@ -118,60 +110,39 @@ pub fn hkdf_expand(prk: &[u8; 32], info: &[u8], out: &mut [u8]) -> bool {
     true
 }
 
-// RFC 8446 §7.1 HKDF-Expand-Label(Secret, Label, Context, Length):
-//   struct {
-//       uint16 length = Length;
-//       opaque label<7..255> = "tls13 " + Label;
-//       opaque context<0..255> = Context;
-//   } HkdfLabel;
-pub fn hkdf_expand_label(
-    secret: &[u8; 32],
-    label: &[u8],
-    context: &[u8],
-    out: &mut [u8],
-) -> bool {
-    if out.len() > 65535 || label.len() + 6 > 255 || context.len() > 255 {
+// HKDF-Expand-Label(Secret, Label, Context, Length) (RFC 8446 §7.1): the
+// info is the HkdfLabel struct, its length, "tls13 " and the label, and
+// the context, each with its length byte. A label is at most 64 bytes
+// here (TLS 1.3's are 12 at most) and a context at most 64 (a hash).
+pub fn hkdf_expand_label(secret: &[u8; 32], label: &[u8], context: &[u8], out: &mut [u8]) -> bool {
+    if out.len() > 65535 || label.len() > 64 || context.len() > 64 {
         return false
     }
-    var info: [u8; 520] = [0; 520]
-    var pos: usize = 0
-    let olen = out.len() as u16
-    info[pos] = (olen >> 8) as u8
-    info[pos + 1] = olen as u8
-    pos += 2
-    let full_label_len = 6 + label.len()
-    info[pos] = full_label_len as u8
-    pos += 1
-    let prefix = "tls13 "
-    var i: usize = 0
-    while i < 6 {
-        info[pos] = prefix[i]
-        pos += 1
-        i += 1
+    var info: [u8; 140] = [0; 140]
+    info[0] = (out.len() >> 8) as u8
+    info[1] = out.len() as u8
+    info[2] = (6 + label.len()) as u8
+    let prefix: [u8; 6] = "tls13 "
+    for i in 0..6 {
+        info[3 + i] = prefix[i]
     }
-    i = 0
-    while i < label.len() {
+    var pos: usize = 9
+    for i in 0..label.len() {
         info[pos] = label[i]
         pos += 1
-        i += 1
     }
     info[pos] = context.len() as u8
     pos += 1
-    i = 0
-    while i < context.len() {
+    for i in 0..context.len() {
         info[pos] = context[i]
         pos += 1
-        i += 1
     }
     hkdf_expand(secret, &info[0..pos], out)
 }
 
-// RFC 8446 §7.1 Derive-Secret(Secret, Label, Transcript-Hash) -> [u8; 32].
-pub fn derive_secret(
-    secret: &[u8; 32],
-    label: &[u8],
-    transcript_hash: &[u8; 32],
-) -> [u8; 32] {
+// Derive-Secret(Secret, Label, Messages) (RFC 8446 §7.1), given the
+// transcript's hash.
+pub fn derive_secret(secret: &[u8; 32], label: &[u8], transcript_hash: &[u8; 32]) -> [u8; 32] {
     var out: [u8; 32] = [0; 32]
     let _ = hkdf_expand_label(secret, label, transcript_hash, &mut out)
     out

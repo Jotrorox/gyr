@@ -719,6 +719,7 @@ static int front_end(const struct opts *o, struct program *p, int *loaded, int d
 	const char *cli_target = split_target(o->target, cli_dev, sizeof cli_dev, &cli_arch);
 	dop.family = o->host ? host_family(o->host) : target_family(cli_target, std);
 	dop.arch = cli_arch;
+	dop.host = o->host;
 	int rc, no_device = 0, ok = 0, again = 0;
 	static char toml_dev[32], toml_arch[16], toml_host[48];
 	const char *target, *host;
@@ -795,6 +796,12 @@ reload:;
 		}
 	}
 	int is_host = rc == 0 && !no_device && (host != NULL || has_host(p));
+	if (rc == 0 && !no_device && !is_host && p->c && p->c->nshared && (target || has_device(p))) {
+		error_at(p->c->shared[0].sp, "[c] shared names a shared library, which only a host's "
+			 "dynamic loader binds; a part links C as archives and objects ([c] archives, "
+			 "docs/cabi.md §7)");
+		no_device = 1;
+	}
 	/* An image needs a part or host: with none named, the HAL's registers would
 	 * only be a cascade of undefined names (docs/flash.md §1). */
 	if (rc == 0 && !target && !host && o->need_part && !has_device(p) && !has_host(p)) {
@@ -815,6 +822,10 @@ reload:;
 	if (rc == 0 && !again && !blob_errors && is_host && load_errors == diag_error_count() &&
 	    strcmp(host_family(host ? host : loaded_host(p)), dop.family)) {
 		dop.family = host_family(host ? host : loaded_host(p));
+		/* use c.NAME then reads with the host's C ABI (docs/host.md §19.2) */
+		static char reload_host[64];
+		snprintf(reload_host, sizeof reload_host, "%s", host ? host : loaded_host(p));
+		dop.host = reload_host;
 		program_free(p);
 		again = 1;
 		goto reload;
@@ -929,6 +940,10 @@ reload:;
 						   .programs = dump && o->programs};
 			if (comptime_run(p, &co) == 0) {
 				if (is_host) {
+					/* a library's exports are its entry points, the
+					 * data stacks' among them (docs/export.md §11.3) */
+					if (o->lib)
+						p->lib = 1;
 					struct host_opts ho = {.host = host,
 							       .wake = o->wake,
 							       .dump = dump && o->manifest,
@@ -1473,11 +1488,52 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 				    hb->ir->vectors[i].name);
 			return -1;
 		}
-	int dyn = !strcmp(p->cfg.link_mode, "dynamic");
+	/* what the program imports decides its link (docs/host.md §19.1): an
+	 * extern "C" function is the system loader's to bind */
+	const struct ir_func *imp = NULL;
+	for (uint32_t i = 0; i < hb->ir->nfuncs && !imp; i++)
+		if (hb->ir->funcs[i]->flags & IRF_EXTERN)
+			imp = hb->ir->funcs[i];
+	if (imp && !strcmp(p->cfg.link_mode, "static")) {
+		const char *nm = imp->decl && imp->decl->name ? imp->decl->name : imp->name;
+		error_plain("[target] link = \"static\": the program imports %s (an extern \"C\" function), "
+			    "which only the system's dynamic loader binds, and a static image has no "
+			    "loader; a program that imports is linked dynamically (docs/host.md §19.1)", nm);
+		return -1;
+	}
+	if ((extra & HOST_OPT_LIB) && (extra & HOST_OPT_SHARED) && hm->arch != HOST_ARCH_AARCH64) {
+		error_plain("build --lib: host %s: the x86-64 backend makes no shared libraries yet "
+			    "(Phase 4 task 69); --lib takes the AArch64 hosts (docs/export.md §11)", hm->name);
+		return -1;
+	}
+	/* glibc's loader gives main's thread a TCB in tpidr_el0, where the
+	 * Linux thread runtime keeps a worker's block (docs/host.md §19.1) */
+	if (imp && p->nthreads && hm->os == HOST_OS_LINUX) {
+		error_at(p->threads[0]->nsp, "#[thread] on %s: the program imports %s, and the system "
+			 "loader that binds it owns the thread pointer the thread runtime keeps its blocks in "
+			 "(docs/host.md §19.1)", hm->name,
+			 imp->decl && imp->decl->name ? imp->decl->name : imp->name);
+		return -1;
+	}
+	/* what only _start sets up has no place in a library (docs/export.md §11.3) */
+	if ((extra & HOST_OPT_LIB) && p->nthreads) {
+		error_at(p->threads[0]->nsp, "build --lib: a #[thread] fn's runtime is set up by an "
+			 "image's _start, and a library has none (docs/export.md §11.3)");
+		return -1;
+	}
+	for (uint32_t i = 0; i < hb->ir->nvectors && (extra & HOST_OPT_LIB); i++)
+		if (hb->ir->vectors[i].fn) {
+			error_plain("build --lib: the program handles %s (an #[isr] fn), which an image's "
+				    "_start installs, and a library has none: the C program owns the "
+				    "process's signals (docs/export.md §11.3)", hb->ir->vectors[i].name);
+			return -1;
+		}
+	int dyn = !strcmp(p->cfg.link_mode, "dynamic") || imp != NULL;
 	if (hm->arch == HOST_ARCH_AARCH64) {
 		unsigned f = (p->opt == 2 ? HOST_OPT_SPEED : 0) | (o->debug ? HOST_OPT_DEBUG : 0) |
 			     (o->check_roots ? HOST_OPT_CHECK_ROOTS : 0) | (dyn ? HOST_OPT_DYNAMIC : 0) |
-			     (extra & (HOST_OPT_TEST | HOST_OPT_BENCH | HOST_OPT_STATICS | HOST_OPT_LIB));
+			     (extra & (HOST_OPT_TEST | HOST_OPT_BENCH | HOST_OPT_STATICS | HOST_OPT_LIB |
+				       HOST_OPT_SHARED));
 		/* a Mach-O is signed with its file's name, as codesign and mote
 		 * sign name it (docs/host.md §11) */
 		const char *ident = path;
@@ -1532,8 +1588,46 @@ static int host_write(struct host_build *hb, const struct host_manifest *hm, con
 	return 0;
 }
 
+/* An image's link on two lines (docs/host.md §19.5): the libraries the
+ * loader loads first, and the imports it binds into the GOT; nothing for a
+ * static image. */
+static void host_print_link(const struct host_manifest *hm, const struct host_build *hb, FILE *out)
+{
+	const char *const *needed = NULL, *const *imports = NULL;
+	uint32_t nneeded = 0, nimports = 0;
+	const char *loader = NULL;
+	if (hb->a64) {
+		needed = hb->a64->needed;
+		nneeded = hb->a64->nneeded;
+		imports = hb->a64->imports;
+		nimports = hb->a64->nimports;
+		loader = hb->a64->loader;
+	} else if (hb->x64) {
+		needed = hb->x64->needed;
+		nneeded = hb->x64->nneeded;
+		imports = hb->x64->imports;
+		nimports = hb->x64->nimports;
+		loader = nneeded || nimports ? hm->loader : NULL;
+	}
+	if (!nneeded && !nimports)
+		return;
+	fprintf(out, "needed:");
+	for (uint32_t i = 0; i < nneeded; i++)
+		fprintf(out, "%s %s", i ? "," : "", needed[i]);
+	if (!nneeded)
+		fprintf(out, " none");
+	if (loader && *loader)
+		fprintf(out, " (loaded by %s)", loader);
+	fprintf(out, "\nimports:");
+	for (uint32_t i = 0; i < nimports; i++)
+		fprintf(out, "%s %s", i ? "," : "", imports[i]);
+	fprintf(out, nimports ? " (%u, bound into the GOT)\n" : " none\n", nimports);
+}
+
 static const char *host_image_kind(const struct host_manifest *hm, const struct host_build *hb)
 {
+	if (hb->a64 && hb->a64->is_shared)
+		return hm->image == HOST_IMAGE_MACHO64 ? "Mach-O 64 dylib, signed ad hoc" : "ELF64 shared object";
 	if (hm->image == HOST_IMAGE_MACHO64)
 		return "Mach-O 64, signed ad hoc";
 	int dyn = hb->a64 ? hb->a64->is_dynamic : hb->x64 && hb->x64->nneeded;
@@ -1574,8 +1668,9 @@ static int build_host_lib(const struct opts *o, struct program *p)
 {
 	const struct host_manifest *hm = p->host_mf;
 	if (hm->arch != HOST_ARCH_AARCH64) {
-		error_plain("build --lib: host %s: the x86-64 backend makes no relocatable objects yet; "
-			    "--lib takes the AArch64 hosts (docs/export.md §10)", hm->name);
+		error_plain("build --lib: host %s: the x86-64 backend makes no relocatable objects or "
+			    "shared libraries yet; --lib takes the AArch64 hosts (docs/export.md §10, §11)",
+			    hm->name);
 		return 0;
 	}
 	if (p->c && p->c->nfiles) {
@@ -1593,6 +1688,15 @@ static int build_host_lib(const struct opts *o, struct program *p)
 		if (n > 4)
 			snprintf(path + n - 4, sizeof path - (n - 4), ".o");
 	}
+	/* -o libNAME.so or libNAME.dylib: a shared library (docs/export.md §11) */
+	size_t pl = strlen(path);
+	int so = pl > 3 && !strcmp(path + pl - 3, ".so"), dylib = pl > 6 && !strcmp(path + pl - 6, ".dylib");
+	if ((so && hm->image != HOST_IMAGE_ELF64) || (dylib && hm->image != HOST_IMAGE_MACHO64)) {
+		error_plain("build --lib: '%s' is a %s, and host %s's shared library is a %s (docs/export.md "
+			    "§11)", path, so ? ".so" : ".dylib", hm->name,
+			    hm->image == HOST_IMAGE_MACHO64 ? ".dylib" : ".so");
+		return 0;
+	}
 	p->lib = 1;
 	struct host_build hb;
 	int bad = 0;
@@ -1600,10 +1704,21 @@ static int build_host_lib(const struct opts *o, struct program *p)
 	for (const char *q = path; *q; q++)
 		if (*q == '/')
 			bn = q + 1;
-	if (host_backend_flags(o, p, &hb, HOST_OPT_LIB, bn) == 0) {
+	unsigned lf = HOST_OPT_LIB | (so || dylib ? HOST_OPT_SHARED : 0);
+	if (host_backend_flags(o, p, &hb, lf, bn) == 0) {
 		if (o->asm_)
 			a64_print_asm(hb.a64, stdout);
 		bad = export_write_host(hb.a64, path, stdout) != 0;
+		if (!bad && hb.a64->is_shared) {   /* the image read back (docs/export.md §11.4) */
+			host_print_link(hm, &hb, stdout);
+			if (hm->image == HOST_IMAGE_MACHO64) {
+				macho_print_segments(hb.bytes, hb.size, stdout);
+				macho_print_dynamic(hb.bytes, hb.size, stdout);
+			} else {
+				elf64_print_segments(hb.bytes, hb.size, stdout);
+				elf64_print_dynamic(hb.bytes, hb.size, stdout);
+			}
+		}
 	}
 	host_build_free(&hb);
 	return bad;
@@ -1625,13 +1740,17 @@ static int size_host(const struct opts *o, struct program *p)
 		else
 			x64_print_size(hb.x64, stdout);
 		printf("\n%s image: %s, %zu bytes\n", hm->name, host_image_kind(hm, &hb), hb.size);
+		host_print_link(hm, &hb, stdout);
 		if (p->has_exec)   /* the executor's wake source (docs/os.md §3.4) */
 			printf("wake source: %s%s\n", host_wake_name(hm->wake_sel),
 			       hm->nwake && hm->wake_sel != hm->wake[0] ? " (the fallback)" : "");
-		if (hm->image == HOST_IMAGE_MACHO64)
+		if (hm->image == HOST_IMAGE_MACHO64) {
 			macho_print_segments(hb.bytes, hb.size, stdout);
-		else
+			macho_print_dynamic(hb.bytes, hb.size, stdout);
+		} else {
 			elf64_print_segments(hb.bytes, hb.size, stdout);
+			elf64_print_dynamic(hb.bytes, hb.size, stdout);
+		}
 	}
 	host_build_free(&hb);
 	return 0;
@@ -1661,6 +1780,15 @@ static const char *host_container(const struct program *p)
 {
 	const char *c = p->cfg.container[0] ? p->cfg.container : getenv("MOTE_CONTAINER");
 	return c && *c && strcmp(c, "none") != 0 ? c : NULL;
+}
+
+/* The command a dynamic image runs in (docs/host.md §19.4): one whose
+ * system has the loader and the libraries, mote.toml's [run]
+ * container_dynamic, else MOTE_CONTAINER_DYNAMIC, else host_container's. */
+static const char *host_container_dyn(const struct program *p)
+{
+	const char *c = p->cfg.container_dyn[0] ? p->cfg.container_dyn : getenv("MOTE_CONTAINER_DYNAMIC");
+	return c && *c && strcmp(c, "none") != 0 ? c : host_container(p);
 }
 
 /* s single-quoted for sh at the end of buf; -1 when it does not fit. */
@@ -2107,7 +2235,7 @@ static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
 			error_plain("run: builds and runs a host program; give --host NAME or [target] host "
 				    "in mote.toml (a part's program runs in the simulator: mote sim)");
 			rc = 1;
-		} else if (!host_is_native(hm) && !host_container(&p)) {
+		} else if (!host_is_native(hm) && !host_container_dyn(&p)) {
 			error_plain("run: host %s is not this machine, and neither mote.toml's [run] container "
 				    "nor MOTE_CONTAINER names a command to run its image in (docs/host.md §10)",
 				    hm->name);
@@ -2138,7 +2266,14 @@ static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
 						status = run_child_watch(argv, err, RUN_STATICS_MAX, limit, &stopped, watch);
 					} else {
 						char cmd[RUN_CMD_MAX];
-						if (container_cmd(cmd, sizeof cmd, host_container(&p), dir, name, args, nargs)) {
+						int dyn = hb.a64 ? hb.a64->loader != NULL : hb.x64 && hb.x64->nneeded;
+						const char *ctr = dyn ? host_container_dyn(&p) : host_container(&p);
+						if (!ctr) {
+							error_plain("run: the image is static, and neither [run] container "
+								    "nor MOTE_CONTAINER names a command to run it in "
+								    "(container_dynamic is a dynamic image's, docs/host.md "
+								    "§19.4)");
+						} else if (container_cmd(cmd, sizeof cmd, ctr, dir, name, args, nargs)) {
 							error_plain("run: the [run] container command with its arguments is "
 								    "over RUN_CMD_MAX = %d bytes", RUN_CMD_MAX);
 						} else {

@@ -1530,6 +1530,31 @@ static void emit_thread_reap_helper(struct a64_ctx *C)
 	emit(C, fn, a64_ret(A64_LR));
 }
 
+static void emit_ds_map(struct a64_ctx *C, struct a64_fn *fn);
+
+/* __mote_lib_start (docs/export.md §11.3): a library has no _start, so
+ * the first call of an export reserves the data stacks as _start would
+ * (emit_ds_map); the export's arguments, x0-x8 and d0-d7, kept across it. */
+static void emit_lib_start_helper(struct a64_ctx *C)
+{
+	struct a64_fn *fn = helper_fn(C, A64H_LIB_START, "__mote_lib_start");
+	emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -160));
+	emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));
+	for (int r = 0; r < 8; r += 2)
+		emit(C, fn, a64_stp(1, r, r + 1, A64_SP, 16 + 8 * r));
+	emit(C, fn, a64_str_uimm(1, A64_X8, A64_SP, 80));
+	for (int r = 0; r < 8; r += 2)
+		emit(C, fn, a64_stp_fp(A64_FP_D, r, r + 1, A64_SP, 96 + 8 * r));
+	emit_ds_map(C, fn);
+	for (int r = 0; r < 8; r += 2)
+		emit(C, fn, a64_ldp_fp(A64_FP_D, r, r + 1, A64_SP, 96 + 8 * r));
+	emit(C, fn, a64_ldr_uimm(1, A64_X8, A64_SP, 80));
+	for (int r = 0; r < 8; r += 2)
+		emit(C, fn, a64_ldp(1, r, r + 1, A64_SP, 16 + 8 * r));
+	emit(C, fn, a64_ldp_post(1, A64_FP, A64_LR, A64_SP, 160));
+	emit(C, fn, a64_ret(A64_LR));
+}
+
 void a64_emit_helpers(struct a64_ctx *C)
 {
 	/* A helper may ask for another (the handler for the trap), so go round
@@ -1600,6 +1625,9 @@ void a64_emit_helpers(struct a64_ctx *C)
 				break;
 			case A64H_THREAD_REAP:
 				emit_thread_reap_helper(C);
+				break;
+			case A64H_LIB_START:
+				emit_lib_start_helper(C);
 				break;
 			case A64H__COUNT:
 				break;

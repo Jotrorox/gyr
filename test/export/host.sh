@@ -82,7 +82,7 @@ done
 if (cd "$tmp" && "$mote" build --lib --host linux-x86_64 --std "$root/std" "$root/test/export/crc.mt" \
 	-o x.o) >"$tmp/out" 2>&1; then
 	bad "--lib for linux-x86_64 is refused"
-elif grep -q 'the x86-64 backend makes no relocatable objects yet' "$tmp/out"; then
+elif grep -q 'the x86-64 backend makes no relocatable objects or shared libraries yet' "$tmp/out"; then
 	ok "--lib for linux-x86_64 is refused, by name"
 else
 	cat "$tmp/out"

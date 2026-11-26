@@ -1,0 +1,7 @@
+# mote.lock: the dependencies and the files read at compile time, written by mote. Do not edit.
+version = 1
+
+[[header]]
+path = "../include/m.h"
+size = 205
+sha256 = "9b765a5575cd9dccf2b84746281e64b89e3aa1a2906fcfe31624d545b18f3da6"

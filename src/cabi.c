@@ -149,6 +149,26 @@ static int add_ram(struct c_cfg *c, const char *v, span sp)
 	return 0;
 }
 
+static int add_shared(struct c_cfg *c, const char *v, span sp)
+{
+	if (c->nshared == CFG_MAX_C_SHARED) {
+		error_at(sp, "[c] shared names more than CFG_MAX_C_SHARED (%d) libraries", CFG_MAX_C_SHARED);
+		return -1;
+	}
+	if (!v[0]) {
+		error_at(sp, "[c] shared names a library by an empty string");
+		return -1;
+	}
+	for (uint32_t i = 0; i < c->nshared; i++)
+		if (!strcmp(c->shared[i].name, v)) {
+			error_at(sp, "[c] shared names '%s' twice", v);
+			return -1;
+		}
+	snprintf(c->shared[c->nshared].name, sizeof c->shared[0].name, "%s", v);
+	c->shared[c->nshared++].sp = sp;
+	return 0;
+}
+
 int cabi_config(struct program *p)
 {
 	struct c_cfg *c = arena_alloc(&p->a, sizeof *c);
@@ -196,6 +216,8 @@ int cabi_config(struct program *p)
 			bad |= str_list(&t, ksp, key, add_symbols, c) != 0;
 		} else if (!strcmp(key, "ram_sections")) {
 			bad |= str_list(&t, ksp, key, add_ram, c) != 0;
+		} else if (!strcmp(key, "shared")) {   /* docs/host.md §19.1 */
+			bad |= str_list(&t, ksp, key, add_shared, c) != 0;
 		} else if (!strcmp(key, "stack_bound") || !strcmp(key, "blob_heap")) {
 			int heap = key[0] == 'b';
 			char v[64];

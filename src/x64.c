@@ -761,7 +761,8 @@ struct x64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 
 		if (f->flags & IRF_EXTERN) {
 			has_extern = 1;
-			C.fn_sym[i] = x64_get_import_sym(&C, f->name);
+			/* its C name, as the AArch64 backend's (docs/host.md §19.3) */
+			C.fn_sym[i] = x64_get_import_sym(&C, f->decl && f->decl->name ? f->decl->name : f->name);
 		} else if (f->nblocks == 0 && f->name && strncmp(f->name, "sys_", 4) == 0) {
 			/* Pure syscall intrinsic stub — lowered inline, no body emitted. */
 			C.fn_sym[i] = UINT32_MAX;
@@ -777,12 +778,17 @@ struct x64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 		}
 	}
 
-	/* Default DT_NEEDED to libc.so.6 for dynamic builds with external imports. */
+	/* DT_NEEDED: the manifest's list, [c] shared's and the C library
+	 * (docs/host.md §19.1), else libc.so.6, for a dynamic build that imports. */
 	if (has_extern && (flags & (X64_F_DYNAMIC | X64_F_SHARED)) && img->nneeded == 0) {
-		const char **nd = arena_alloc(C.a, sizeof *nd);
-		nd[0] = "libc.so.6";
+		uint32_t nn = hm->nneeded ? hm->nneeded : 1u;
+		const char **nd = arena_alloc(C.a, nn * sizeof *nd);
+		for (uint32_t k = 0; k < hm->nneeded; k++)
+			nd[k] = hm->needed[k];
+		if (!hm->nneeded)
+			nd[0] = "libc.so.6";
 		img->needed = nd;
-		img->nneeded = 1u;
+		img->nneeded = nn;
 	}
 
 	/* Emit _start before user functions (populates img->fns[0]). */

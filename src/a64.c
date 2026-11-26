@@ -237,18 +237,24 @@ uint32_t a64_add_import(struct a64_ctx *C, const char *raw_name, const char *lib
 	uint32_t idx = C->nimports++;
 	struct a64_import *imp = &C->imports[idx];
 	imp->raw_name = raw_name;
+	/* lib: NULL is the system's (the runtime's own calls, macOS's
+	 * boundary_lib), "" any library the image needs ([c] shared's, an
+	 * extern "C" function: docs/host.md §19.3), else that one */
 	if (C->is_macos) {
 		size_t n = strlen(raw_name);
 		char *pref = arena_alloc(C->a, n + 2);
 		pref[0] = '_';
 		memcpy(pref + 1, raw_name, n + 1);
 		imp->name = pref;
-		imp->lib = (lib && *lib) ? lib : "/usr/lib/libSystem.B.dylib";
+		imp->lib = !lib ? (C->hm->boundary_lib && C->hm->boundary_lib[0] ? C->hm->boundary_lib
+				   : "/usr/lib/libSystem.B.dylib")
+			 : *lib ? lib : NULL;
 	} else {
 		imp->name = raw_name;
-		imp->lib = (lib && *lib) ? lib : "libc.so.6";
+		imp->lib = lib && *lib ? lib : NULL;
 	}
-	add_needed(C, imp->lib);
+	if (imp->lib)
+		add_needed(C, imp->lib);
 	imp->got_sym = a64_add_sym(C, A64SYM_GOT, idx);
 	if (!C->is_macos)
 		C->is_dynamic = 1;
@@ -1047,6 +1053,19 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 		g.blk_lbl[b] = a64_label_new(C, g.fn);
 	g.epi_lbl = a64_label_new(C, g.fn);
 
+	/* A library's lazy start (docs/export.md §11.3): an export's first call
+	 * reserves the data stacks, before its frame; x16 is free at an entry. */
+	if (C->is_lib && g.fn->is_export && C->bss_ds_base_sym != UINT32_MAX) {
+		uint32_t started = a64_label_new(C, g.fn);
+		a64_emit_adrp_add(C, g.fn, A64_X16, C->bss_ds_base_sym, 0);
+		a64_emit(C, g.fn, a64_ldr_uimm(1, A64_X16, A64_X16, 0));
+		a64_emit_cbnz_lbl(C, g.fn, 1, A64_X16, started);
+		a64_emit(C, g.fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -16));
+		a64_emit_bl_sym(C, g.fn, a64_need_helper(C, A64H_LIB_START));
+		a64_emit(C, g.fn, a64_ldp_post(1, A64_FP, A64_LR, A64_SP, 16));
+		a64_label_place(g.fn, started);
+	}
+
 	/* ---- Prologue ---- */
 	if (g.frame > 0) {
 		if (save_fp_lr && g.frame == 16u && nsfpr == 0 && nsgpr == 0) {
@@ -1126,6 +1145,7 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 		return NULL;
 	img->host = hm;
 	img->is_lib = (flags & HOST_OPT_LIB) != 0;
+	img->is_shared = img->is_lib && (flags & HOST_OPT_SHARED) != 0;
 	img->is_dynamic = (flags & HOST_OPT_DYNAMIC) != 0 || hm->os == HOST_OS_MACOS;
 	img->check_roots = (flags & HOST_OPT_CHECK_ROOTS) != 0;
 
@@ -1140,7 +1160,11 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 	C.is_macos = hm->os == HOST_OS_MACOS;
 	C.is_dynamic = img->is_dynamic;
 	C.is_lib = img->is_lib;
+	C.is_shared = img->is_shared;
 	C.check_roots = img->check_roots;
+	/* the libraries an image that imports needs (docs/host.md §19.1) */
+	for (uint32_t k = 0; k < hm->nneeded; k++)
+		add_needed(&C, hm->needed[k]);
 	C.start_fn_idx = UINT32_MAX;
 	C.main_sym = UINT32_MAX;
 	C.bss_ds_base_sym = UINT32_MAX;
@@ -1190,7 +1214,7 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 		if (f->flags & IRF_EXTERN) {
 			/* External C symbol: bound through GOT. */
 			const char *cname = (f->decl && f->decl->name) ? f->decl->name : f->name;
-			C.fn_sym[i] = a64_add_import(&C, cname, NULL);
+			C.fn_sym[i] = a64_add_import(&C, cname, "");
 			continue;
 		}
 		if (!(f->flags & IRF_LOWERED) || !f->nblocks) {

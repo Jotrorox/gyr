@@ -365,6 +365,7 @@ int x64_link_and_emit(struct x64_ctx *C)
 	ei.bss_size = img->bss_size;
 	ei.needed = img->needed;
 	ei.nneeded = img->nneeded;
+	ei.interp = img->hm && img->hm->loader && img->hm->loader[0] ? img->hm->loader : NULL;   /* docs/host.md §19 */
 	ei.imports = img->imports;
 	ei.nimports = img->nimports;
 	ei.exports = exports;

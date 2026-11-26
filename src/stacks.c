@@ -863,7 +863,8 @@ static void reach(struct sctx *S)
 		 * own (each thread maps its own, docs/threads.md §7): nothing
 		 * preempts it, so it is main's context for the assignment */
 		int main = (F->mod == S->p->mods[0] && F->fn->name && !strcmp(F->fn->name, "main")) ||
-			   threads_index(S->p, F->fn);
+			   threads_index(S->p, F->fn) ||
+			   (S->p->lib && fn_is_c_export(F->fn));   /* a host library's (docs/export.md §11.3) */
 		int other = attr(F->fn, ATTR_ISR) || attr(F->fn, ATTR_TRAP) || attr(F->fn, ATTR_THREAD) ||
 			F->fn->op == TOK_KW_CORE;   /* a core block's program (docs/cores.md §2) */;
 		if (!main && !other)

@@ -1,0 +1,7 @@
+# test/host/shared/x64 (docs/host.md §19.1): an import on the x86-64 host
+[package]
+name = "x64"
+
+[c]
+headers = ["../include"]
+shared = ["z"]

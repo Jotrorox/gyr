@@ -1,0 +1,7 @@
+# test/host/shared/macos (docs/host.md §19.1): [c] shared on macOS: libSystem and libz
+[package]
+name = "macos"
+
+[c]
+headers = ["../include"]
+shared = ["m", "z"]

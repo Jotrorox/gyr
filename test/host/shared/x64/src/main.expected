@@ -1,0 +1,36 @@
+x86-64 (SysV64) ELF64: 5096 bytes total
+  .text       81 B @ 0x4001f0
+  .got         8 B @ 0x4010c0 (1 imports)
+  .data        9 B @ 0x4010d0
+  fn _start                      16 B (frame 0 B, spill 0 B)
+  fn main                        65 B (frame 8 B, spill 0 B)
+
+linux-x86_64 image: ELF64, dynamic, 5096 bytes
+needed: libz.so.1, libc.so.6 (loaded by /lib64/ld-linux-x86-64.so.2)
+imports: crc32 (1, bound into the GOT)
+ELF64 EXEC, x86-64, entry 0x4001f0, 5 program headers, 11 section headers
+  type         offset     vaddr              filesz     memsz      flags align
+  INTERP       0x00000158 0x0000000000400158 0x0000001c 0x0000001c R     0x1
+  LOAD         0x00000000 0x0000000000400000 0x00000241 0x00000241 R E   0x1000
+  LOAD         0x00001000 0x0000000000401000 0x000000d9 0x000000d9 RW    0x1000
+  DYNAMIC      0x00001000 0x0000000000401000 0x000000c0 0x000000c0 RW    0x8
+  GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
+interpreter: /lib64/ld-linux-x86-64.so.2
+dynamic section at 0x401000: 12 entries
+  NEEDED    libz.so.1
+  NEEDED    libc.so.6
+  HASH      0x400174
+  STRTAB    0x4001b8
+  SYMTAB    0x400188
+  STRSZ     27 bytes
+  SYMENT    24 bytes
+  RELA      0x4001d8
+  RELASZ    24 bytes
+  RELAENT   24 bytes
+  FLAGS     0x8 BIND_NOW
+  NULL
+relocations: 1
+  0x00000000004010c0 R_X86_64_GLOB_DAT    crc32 + 0
+dynamic symbols: 1
+  GLOBAL FUNC   UND 0x0000000000000000      0  crc32
+--- exit 0

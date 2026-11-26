@@ -2,7 +2,7 @@
 // Syscall numbers follow the Linux kernel's asm-generic/unistd.h ABI and live in
 // syscalls.mt alongside this file (regenerable via tools/syscall2mote).
 
-use hal.host.{AbiKind, BoundaryKind, CpuFeatures, Errno, Host, HostArch, HostCaps, HostOs, ImageKind, LinkMode, MapFlags, SignalVec, ThreadModel, WakeKind}
+use hal.host.{AbiKind, BoundaryKind, CpuFeatures, Errno, Host, HostArch, HostCaps, HostOs, ImageKind, LinkMode, MapFlags, SharedLib, SignalVec, ThreadModel, WakeKind}
 
 pub const HOST: Host = Host {
     name: "linux-aarch64",
@@ -13,6 +13,7 @@ pub const HOST: Host = Host {
     link_modes: [LinkMode.Static, LinkMode.Dynamic],
     boundary: BoundaryKind.Syscall,
     boundary_lib: "",
+    loader: "/lib/ld-linux-aarch64.so.1",
     page_size: 4096,
     // The smallest AArch64 Linux kernel configuration in wide use (4 KiB
     // pages, three levels: 512 GiB a process): the data stacks' reservations
@@ -35,6 +36,20 @@ pub const HOST: Host = Host {
         avx512: false,
     },
 }
+
+// The shared libraries [c] shared names by a short name (docs/host.md
+// §19.1): their sonames, as glibc installs them; musl's loader takes the
+// same names for its one libc.
+pub const LIBS: [SharedLib; 8] = [
+    SharedLib { name: "c", file: "libc.so.6" },
+    SharedLib { name: "m", file: "libm.so.6" },
+    SharedLib { name: "dl", file: "libdl.so.2" },
+    SharedLib { name: "pthread", file: "libpthread.so.0" },
+    SharedLib { name: "rt", file: "librt.so.1" },
+    SharedLib { name: "z", file: "libz.so.1" },
+    SharedLib { name: "vulkan", file: "libvulkan.so.1" },
+    SharedLib { name: "SDL3", file: "libSDL3.so.0" },
+]
 
 pub const CAPS: HostCaps = HostCaps {
     fpu32: true,

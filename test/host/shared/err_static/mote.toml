@@ -1,0 +1,10 @@
+# test/host/shared/err_static (docs/host.md §19.1): link = "static" and an import
+[package]
+name = "err_static"
+
+[target]
+link = "static"
+
+[c]
+headers = ["../include"]
+shared = ["m"]

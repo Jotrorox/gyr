@@ -372,12 +372,14 @@ static int mtype(struct bg *g, struct tbuf *b, const struct ctype *ty, int ctx, 
 		tb_put(b, "bool");
 		return 0;
 	case CT_FLOAT: case CT_DOUBLE: case CT_LDOUBLE:
-		if (abi->size[ty->kind] != 4)
-			return fail(g, "%s is %u bytes on the %s ABI, and f64 does not cross the C boundary",
-				    ctype_kind_name(ty->kind), abi->size[ty->kind], abi->name);
+		/* f64 crosses on a host's 64-bit C ABIs (docs/cabi.md §2) */
+		if (abi->size[ty->kind] != 4 && (abi->size[ty->kind] != 8 || abi->ptr_size != 8))
+			return fail(g, "%s is %u bytes on the %s ABI, and %s", ctype_kind_name(ty->kind),
+				    abi->size[ty->kind], abi->name, abi->ptr_size == 8
+				    ? "only f32 and f64 cross the C boundary" : "f64 does not cross the C boundary");
 		if (ctx == X_CONST)
 			return fail(g, "a floating constant of type %s", ctype_kind_name(ty->kind));
-		tb_put(b, "f32");
+		tb_put(b, abi->size[ty->kind] == 4 ? "f32" : "f64");
 		return 0;
 	case CT_VALIST:
 		return fail(g, "a va_list: Mote declares no variadic C function");
@@ -1515,7 +1517,11 @@ static int bindgen_module_in(struct program *p, arena *a, const char *use, const
 		target = device[0] ? device : NULL;
 	const struct cabi *abi = cabi_default();
 	char arch_defines[200] = "";
-	if (target) {
+	if (p->c_host) {   /* a host's C ABI (docs/host.md §19.2) */
+		abi = cabi_find(!strncmp(p->c_host, "windows", 7) ? "win64"
+				: strstr(p->c_host, "x86") ? "sysv64" : "aarch64");
+		target = NULL;
+	} else if (target) {
 		if (device_arch(p->std, target, arch, sizeof arch, family, sizeof family) != 0 ||
 		    !(abi = cabi_of_arch(arch))) {
 			error_plain("use %s: no C ABI is known for the part '%s'", use, target);

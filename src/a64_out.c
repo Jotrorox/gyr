@@ -381,7 +381,7 @@ static char *prefixed(struct a64_ctx *C, const char *name)
 static int emit_elf(struct a64_ctx *C)
 {
 	struct a64_image *img = C->img;
-	int mode = C->is_lib ? MODE_SHARED : (C->is_dynamic || C->nimports) ? MODE_DYNAMIC : MODE_STATIC;
+	int mode = C->is_shared ? MODE_SHARED : (C->is_dynamic || C->nimports) ? MODE_DYNAMIC : MODE_STATIC;
 	int debug = (C->flags & HOST_OPT_DEBUG) != 0;
 
 	uint32_t nexp = 0;
@@ -425,8 +425,11 @@ static int emit_elf(struct a64_ctx *C)
 	ei.rodata_size = img->rodata_size;
 	ei.data_size = img->data_size;
 	ei.bss_size = img->bss_size;
-	ei.needed = C->needed;
-	ei.nneeded = C->nneeded;
+	/* the libraries only an image that imports needs (docs/host.md §19.1) */
+	ei.needed = C->nimports || mode == MODE_DYNAMIC ? C->needed : NULL;
+	ei.nneeded = C->nimports || mode == MODE_DYNAMIC ? C->nneeded : 0;
+	ei.interp = C->hm->loader && C->hm->loader[0] ? C->hm->loader : NULL;
+	ei.soname = mode == MODE_SHARED ? C->ident : NULL;
 	ei.imports = imports;
 	ei.nimports = C->nimports;
 	ei.exports = exports;
@@ -456,6 +459,10 @@ static int emit_elf(struct a64_ctx *C)
 	img->bss_vaddr = lay.bss_vaddr;
 	img->got_vaddr = lay.got_vaddr;
 	img->is_dynamic = mode != MODE_STATIC;
+	img->needed = ei.needed ? (const char **)ei.needed : NULL;
+	img->nneeded = ei.nneeded;
+	img->loader = mode == MODE_DYNAMIC ? (ei.interp ? ei.interp : ELF64_INTERP_AARCH64) : NULL;
+	img->soname = ei.soname;
 
 	a64_assign_vaddrs(C);
 	for (uint32_t i = 0; i < C->nfns; i++) {
@@ -509,8 +516,10 @@ static int emit_macho(struct a64_ctx *C)
 	struct macho_import *imports =
 		arena_alloc(C->a, (C->nimports ? C->nimports : 1u) * sizeof *imports);
 	for (uint32_t i = 0; i < C->nimports; i++) {
-		uint32_t ord = 1;
-		for (uint32_t d = 0; d < C->nneeded; d++) {
+		/* an import of any library: libSystem's when it is the only one,
+		 * else whichever image defines it (docs/host.md §19.3) */
+		uint32_t ord = C->nneeded > 1 ? MACHO_ORDINAL_FLAT : 1u;
+		for (uint32_t d = 0; C->imports[i].lib && d < C->nneeded; d++) {
 			if (!strcmp(C->needed[d], C->imports[i].lib)) {
 				ord = d + 1u;
 				break;
@@ -521,15 +530,23 @@ static int emit_macho(struct a64_ctx *C)
 
 	uint32_t nexp = 0;
 	for (uint32_t i = 0; i < C->nfns; i++)
-		nexp += C->is_lib && C->fns[i].is_export;
+		nexp += C->is_shared && C->fns[i].is_export;
 	struct macho_export *exports = arena_alloc(C->a, (nexp ? nexp : 1u) * sizeof *exports);
 	uint32_t nloc = debug ? C->nfns + C->nstatics : 0;
 	struct macho_sym *locals = arena_alloc(C->a, (nloc ? nloc : 1u) * sizeof *locals);
 
 	struct macho_input in;
 	memset(&in, 0, sizeof in);
-	in.filetype = C->is_lib ? MACHO_DYLIB : MACHO_EXECUTE;
+	in.filetype = C->is_shared ? MACHO_DYLIB : MACHO_EXECUTE;
 	in.ident = C->ident;   /* the file's name, as codesign gives it (docs/host.md §11) */
+	/* a C program linked against it finds it on its run paths (docs/export.md §11.2) */
+	char *install = NULL;
+	if (C->is_shared) {
+		const char *id = C->ident ? C->ident : "libmote.dylib";
+		install = arena_alloc(C->a, strlen(id) + 8);
+		snprintf(install, strlen(id) + 8, "@rpath/%s", id);
+	}
+	in.install_name = install;
 	in.text_size = img->text_size;
 	in.rodata_size = img->rodata_size;
 	in.entry_offset = C->start_fn_idx != UINT32_MAX ? C->fns[C->start_fn_idx].text_off : 0;
@@ -555,6 +572,10 @@ static int emit_macho(struct a64_ctx *C)
 	img->bss_vaddr = lay.bss_vmaddr;
 	img->got_vaddr = C->nimports ? lay.got_vmaddr : 0;
 	img->is_dynamic = 1;
+	img->needed = C->needed;
+	img->nneeded = C->nneeded;
+	img->loader = C->is_shared ? NULL : MACHO_DEFAULT_DYLINKER;
+	img->soname = install;
 
 	a64_assign_vaddrs(C);
 	for (uint32_t i = 0; i < C->nfns; i++) {
@@ -626,7 +647,7 @@ int a64_link_and_emit(struct a64_ctx *C)
 	pack_sections(C);
 
 	/* 2. the writer's layout, the addresses, the image. */
-	int rc = C->is_lib ? a64_emit_object(C, C->ident ? C->ident : "a.o")
+	int rc = C->is_lib && !C->is_shared ? a64_emit_object(C, C->ident ? C->ident : "a.o")
 		 : C->is_macos ? emit_macho(C) : emit_elf(C);
 	if (rc != 0)
 		return -1;

@@ -15,6 +15,7 @@ pub const HOST: Host = Host {
     link_modes: [LinkMode.Dynamic],
     boundary: BoundaryKind.Import,
     boundary_lib: "kernel32.dll",
+    loader: "",
     page_size: 4096,
     va_bits: 47,
     data_stack: 256 * 1024 * 1024,

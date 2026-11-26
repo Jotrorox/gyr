@@ -4,7 +4,7 @@
 // /usr/lib/libSystem.B.dylib (direct kernel syscalls are not an ABI), and
 // wakes asynchronous I/O through kqueue.
 
-use hal.host.{AbiKind, BoundaryKind, CpuFeatures, Errno, Host, HostArch, HostCaps, HostOs, ImageKind, LinkMode, MapFlags, SignalVec, ThreadModel, WakeKind}
+use hal.host.{AbiKind, BoundaryKind, CpuFeatures, Errno, Host, HostArch, HostCaps, HostOs, ImageKind, LinkMode, MapFlags, SharedLib, SignalVec, ThreadModel, WakeKind}
 
 pub const HOST: Host = Host {
     name: "macos-aarch64",
@@ -15,6 +15,7 @@ pub const HOST: Host = Host {
     link_modes: [LinkMode.Dynamic],
     boundary: BoundaryKind.Import,
     boundary_lib: "/usr/lib/libSystem.B.dylib",
+    loader: "/usr/lib/dyld",
     page_size: 16384,
     va_bits: 47,
     data_stack: 256 * 1024 * 1024,
@@ -34,6 +35,17 @@ pub const HOST: Host = Host {
         avx512: false,
     },
 }
+
+// The shared libraries [c] shared names by a short name (docs/host.md
+// §19.1): libSystem holds the C library, libm, libdl and the threads; a
+// library outside the system's is named by its path.
+pub const LIBS: [SharedLib; 5] = [
+    SharedLib { name: "c", file: "/usr/lib/libSystem.B.dylib" },
+    SharedLib { name: "m", file: "/usr/lib/libSystem.B.dylib" },
+    SharedLib { name: "dl", file: "/usr/lib/libSystem.B.dylib" },
+    SharedLib { name: "pthread", file: "/usr/lib/libSystem.B.dylib" },
+    SharedLib { name: "z", file: "/usr/lib/libz.1.dylib" },
+]
 
 pub const CAPS: HostCaps = HostCaps {
     fpu32: true,

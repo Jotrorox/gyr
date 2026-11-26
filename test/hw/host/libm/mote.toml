@@ -1,0 +1,9 @@
+# A program that imports libm's hypot and zlib's crc32 (docs/host.md §19):
+# built for each AArch64 host by test/hw/host/run.sh, a dynamic ELF and a
+# Mach-O with a second LC_LOAD_DYLIB, run natively and in a glibc container.
+[package]
+name = "libm"
+
+[c]
+headers = ["include"]
+shared = ["m", "z"]

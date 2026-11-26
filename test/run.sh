@@ -295,6 +295,12 @@ if [ $# -eq 0 ]; then
 	# and the AArch64 library object linked by the system's C compiler.
 	run str:host sh "$root/test/str/host.sh" "$OUT/mote" "$root"
 	run export:host sh "$root/test/export/host.sh" "$OUT/mote" "$root"
+	# Shared libraries both ways (docs/host.md §19, docs/export.md §11): libm's
+	# hypot and zlib's crc32 imported, natively and in MOTE_CONTAINER_DYNAMIC;
+	# the CRC as a .dylib and a .so called from C and Python's ctypes (in
+	# MOTE_CONTAINER_PYTHON for Linux), a library's lazy data stack; each
+	# half skipped with a line where it cannot run.
+	run hw:host sh "$root/test/hw/host/run.sh" "$OUT/mote" "$root"
 	# The bundled C preprocessor and declaration parser (docs/cparse.md §9): its
 	# golden headers (test/cparse/**/*.h, at least 80) and the vendor headers,
 	# ESP-IDF's for the ESP32-C3 and the pico-sdk's hardware/*.h, skipped lists golden.

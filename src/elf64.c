@@ -697,7 +697,7 @@ static int emit_elf64(arena *a, const struct elf64_image *img, enum elf64_mode m
 		e64_pad_to(&buf, p.dynsym_off);
 		emit_sym64(&buf, 0, ELF64_STB_LOCAL, ELF64_STT_NOTYPE, ELF64_SHN_UNDEF, 0, 0);
 		for (uint32_t i = 0; i < img->nimports; i++) {
-			emit_sym64(&buf, imp_str[i], ELF64_STB_GLOBAL, ELF64_STT_NOTYPE,
+			emit_sym64(&buf, imp_str[i], ELF64_STB_GLOBAL, ELF64_STT_FUNC,
 				   ELF64_SHN_UNDEF, 0, 0);
 		}
 		for (uint32_t i = 0; i < img->nexports; i++) {
@@ -1067,6 +1067,170 @@ int elf64_print_segments(const uint8_t *b, size_t n, FILE *out)
 		fprintf(out, "  %-12s 0x%08" PRIx64 " 0x%016" PRIx64 " 0x%08" PRIx64 " 0x%08" PRIx64 " %c%c%c   0x%" PRIx64 "\n",
 			tn, rd64(p + 8, 8), rd64(p + 16, 8), rd64(p + 32, 8), rd64(p + 40, 8), fl & 4 ? 'R' : ' ',
 			fl & 2 ? 'W' : ' ', fl & 1 ? 'E' : ' ', rd64(p + 48, 8));
+	}
+	return 0;
+}
+
+/* ---- the dynamic section read back (docs/host.md §19.5) ---- */
+
+/* The file offset of vaddr v, len bytes of it in one PT_LOAD's file
+ * bytes: 0, or -1. */
+static int v2off(const uint8_t *b, size_t n, uint64_t v, uint64_t len, uint64_t *off)
+{
+	uint64_t phoff = rd64(b + 0x20, 8);
+	unsigned phentsize = (unsigned)rd64(b + 0x36, 2), phnum = (unsigned)rd64(b + 0x38, 2);
+	for (unsigned i = 0; i < phnum; i++) {
+		const uint8_t *p = b + phoff + (uint64_t)i * phentsize;
+		uint64_t po = rd64(p + 8, 8), pv = rd64(p + 16, 8), pf = rd64(p + 32, 8);
+		if (rd64(p, 4) != ELF64_PT_LOAD || v < pv || v - pv > pf || len > pf - (v - pv))
+			continue;
+		if (po + (v - pv) + len > n)
+			return -1;
+		*off = po + (v - pv);
+		return 0;
+	}
+	return -1;
+}
+
+static const char *dyn_tag_name(uint64_t t)
+{
+	switch (t) {
+	case ELF64_DT_NEEDED: return "NEEDED";
+	case ELF64_DT_HASH: return "HASH";
+	case ELF64_DT_STRTAB: return "STRTAB";
+	case ELF64_DT_SYMTAB: return "SYMTAB";
+	case ELF64_DT_RELA: return "RELA";
+	case ELF64_DT_RELASZ: return "RELASZ";
+	case ELF64_DT_RELAENT: return "RELAENT";
+	case ELF64_DT_STRSZ: return "STRSZ";
+	case ELF64_DT_SYMENT: return "SYMENT";
+	case ELF64_DT_SONAME: return "SONAME";
+	case ELF64_DT_FLAGS: return "FLAGS";
+	default: return NULL;
+	}
+}
+
+static const char *rel_name(uint32_t t, unsigned mach)
+{
+	if (mach == EM_AARCH64)
+		return t == ELF64_R_AARCH64_GLOB_DAT ? "R_AARCH64_GLOB_DAT"
+		       : t == ELF64_R_AARCH64_RELATIVE ? "R_AARCH64_RELATIVE" : NULL;
+	return t == ELF64_R_X86_64_GLOB_DAT ? "R_X86_64_GLOB_DAT"
+	       : t == ELF64_R_X86_64_RELATIVE ? "R_X86_64_RELATIVE" : NULL;
+}
+
+int elf64_print_dynamic(const uint8_t *b, size_t n, FILE *out)
+{
+	if (n < EHDR_SIZE || memcmp(b, "\177ELF", 4) != 0 || b[4] != 2 || b[5] != 1)
+		return -1;
+	uint64_t phoff = rd64(b + 0x20, 8);
+	unsigned phentsize = (unsigned)rd64(b + 0x36, 2), phnum = (unsigned)rd64(b + 0x38, 2);
+	unsigned mach = (unsigned)rd64(b + 0x12, 2);
+	if (phnum && (phentsize < PHDR_SIZE || phoff > n || (uint64_t)phnum * phentsize > n - phoff))
+		return -1;
+	uint64_t doff = 0, dsz = 0, dv = 0;
+	int have = 0;
+	for (unsigned i = 0; i < phnum; i++) {
+		const uint8_t *p = b + phoff + (uint64_t)i * phentsize;
+		if (rd64(p, 4) == ELF64_PT_INTERP) {
+			uint64_t io = rd64(p + 8, 8), is = rd64(p + 32, 8);
+			if (io < n && is <= n - io && is > 0 && b[io + is - 1] == '\0')
+				fprintf(out, "interpreter: %s\n", (const char *)b + io);
+		}
+		if (rd64(p, 4) == ELF64_PT_DYNAMIC) {
+			doff = rd64(p + 8, 8);
+			dv = rd64(p + 16, 8);
+			dsz = rd64(p + 32, 8);
+			have = 1;
+		}
+	}
+	if (!have)
+		return 0;   /* a static image */
+	if (doff > n || dsz > n - doff) {
+		fprintf(out, "the dynamic section is outside the file\n");
+		return -1;
+	}
+	uint64_t strtab = 0, strsz = 0, symtab = 0, rela = 0, relasz = 0, hash = 0;
+	unsigned count = 0;
+	for (uint64_t o = doff; o + DYN64_SIZE <= doff + dsz; o += DYN64_SIZE) {
+		uint64_t t = rd64(b + o, 8), v = rd64(b + o + 8, 8);
+		count++;
+		if (t == ELF64_DT_NULL)
+			break;
+		strtab = t == ELF64_DT_STRTAB ? v : strtab;
+		strsz = t == ELF64_DT_STRSZ ? v : strsz;
+		symtab = t == ELF64_DT_SYMTAB ? v : symtab;
+		rela = t == ELF64_DT_RELA ? v : rela;
+		relasz = t == ELF64_DT_RELASZ ? v : relasz;
+		hash = t == ELF64_DT_HASH ? v : hash;
+	}
+	uint64_t stro = 0;
+	int strs = strtab && strsz && v2off(b, n, strtab, strsz, &stro) == 0 && b[stro + strsz - 1] == '\0';
+	fprintf(out, "dynamic section at 0x%" PRIx64 ": %u entries\n", dv, count);
+	for (uint64_t o = doff; o + DYN64_SIZE <= doff + dsz; o += DYN64_SIZE) {
+		uint64_t t = rd64(b + o, 8), v = rd64(b + o + 8, 8);
+		const char *tn = dyn_tag_name(t);
+		if (t == ELF64_DT_NULL) {
+			fprintf(out, "  NULL\n");
+			break;
+		}
+		if (!tn)
+			fprintf(out, "  0x%-7" PRIx64 " 0x%" PRIx64 "\n", t, v);
+		else if ((t == ELF64_DT_NEEDED || t == ELF64_DT_SONAME) && strs && v < strsz)
+			fprintf(out, "  %-9s %s\n", tn, (const char *)b + stro + v);
+		else if (t == ELF64_DT_FLAGS)
+			fprintf(out, "  %-9s 0x%" PRIx64 "%s\n", tn, v, v & ELF64_DF_BIND_NOW ? " BIND_NOW" : "");
+		else if (t == ELF64_DT_RELASZ || t == ELF64_DT_RELAENT || t == ELF64_DT_STRSZ ||
+			 t == ELF64_DT_SYMENT)
+			fprintf(out, "  %-9s %" PRIu64 " bytes\n", tn, v);
+		else
+			fprintf(out, "  %-9s 0x%" PRIx64 "\n", tn, v);
+	}
+	/* the symbols: as many as the hash table's chains */
+	uint64_t ho = 0, symo = 0;
+	uint32_t nsyms = 0;
+	if (hash && v2off(b, n, hash, 8, &ho) == 0)
+		nsyms = (uint32_t)rd64(b + ho + 4, 4);
+	if (!symtab || !nsyms || v2off(b, n, symtab, (uint64_t)nsyms * SYM64_SIZE, &symo) != 0)
+		nsyms = 0;
+	if (relasz) {
+		uint64_t ro = 0;
+		if (!rela || v2off(b, n, rela, relasz, &ro) != 0) {
+			fprintf(out, "the relocations are outside the file\n");
+			return -1;
+		}
+		fprintf(out, "relocations: %" PRIu64 "\n", relasz / RELA64_SIZE);
+		for (uint64_t o = ro; o + RELA64_SIZE <= ro + relasz; o += RELA64_SIZE) {
+			uint64_t info = rd64(b + o + 8, 8);
+			uint32_t type = (uint32_t)info, sym = (uint32_t)(info >> 32);
+			const char *rn = rel_name(type, mach), *sn = "?";
+			if (sym < nsyms && strs) {
+				uint32_t name = (uint32_t)rd64(b + symo + (uint64_t)sym * SYM64_SIZE, 4);
+				if (name < strsz)
+					sn = (const char *)b + stro + name;
+			}
+			char tb[24];
+			if (!rn) {
+				snprintf(tb, sizeof tb, "type %u", (unsigned)type);
+				rn = tb;
+			}
+			fprintf(out, "  0x%016" PRIx64 " %-20s %s + %" PRIu64 "\n", rd64(b + o, 8), rn, sn,
+				rd64(b + o + 16, 8));
+		}
+	}
+	if (nsyms > 1) {
+		fprintf(out, "dynamic symbols: %u\n", nsyms - 1);
+		for (uint32_t i = 1; i < nsyms; i++) {
+			const uint8_t *s = b + symo + (uint64_t)i * SYM64_SIZE;
+			uint32_t name = (uint32_t)rd64(s, 4);
+			unsigned info = s[4], shndx = (unsigned)rd64(s + 6, 2);
+			const char *sn = strs && name < strsz ? (const char *)b + stro + name : "?";
+			unsigned bind = info >> 4, type = info & 15;
+			fprintf(out, "  %-6s %-6s %s 0x%016" PRIx64 " %6" PRIu64 "  %s\n",
+				bind == ELF64_STB_GLOBAL ? "GLOBAL" : bind == ELF64_STB_WEAK ? "WEAK" : "LOCAL",
+				type == ELF64_STT_FUNC ? "FUNC" : type == ELF64_STT_OBJECT ? "OBJECT" : "NOTYPE",
+				shndx == ELF64_SHN_UNDEF ? "UND" : "DEF", rd64(s + 8, 8), rd64(s + 16, 8), sn);
+		}
 	}
 	return 0;
 }

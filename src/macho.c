@@ -41,6 +41,9 @@
 #define BIND_OPCODE_DONE                        0x00u
 #define BIND_OPCODE_SET_DYLIB_ORDINAL_IMM       0x10u
 #define BIND_OPCODE_SET_DYLIB_ORDINAL_ULEB      0x20u
+#define BIND_OPCODE_SET_DYLIB_SPECIAL_IMM       0x30u
+#define BIND_SPECIAL_DYLIB_FLAT_LOOKUP          0x0eu   /* -2, four bits */
+#define DYNAMIC_LOOKUP_ORDINAL                  0xfeu   /* n_desc's library ordinal */
 #define BIND_OPCODE_SET_SYMBOL_TRAILING_FLAGS   0x40u
 #define BIND_OPCODE_SET_TYPE_IMM                0x50u
 #define BIND_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB 0x70u
@@ -696,7 +699,7 @@ static int build_bind_opcodes(const struct macho_input *in, const struct macho_l
 			return -1;
 		}
 		uint32_t ord = imp->dylib_ordinal ? imp->dylib_ordinal : 1u;
-		if (ord > eff_ndylibs) {
+		if (ord != MACHO_ORDINAL_FLAT && ord > eff_ndylibs) {
 			if (err && errlen)
 				snprintf(err, errlen,
 					 "import '%s' dylib_ordinal %u exceeds ndylibs %u",
@@ -704,7 +707,10 @@ static int build_bind_opcodes(const struct macho_input *in, const struct macho_l
 			return -1;
 		}
 		if (ord != cur_ord) {
-			if (ord <= 15) {
+			if (ord == MACHO_ORDINAL_FLAT) {
+				bb_push(out, (uint8_t)(BIND_OPCODE_SET_DYLIB_SPECIAL_IMM |
+						       BIND_SPECIAL_DYLIB_FLAT_LOOKUP));
+			} else if (ord <= 15) {
 				bb_push(out, (uint8_t)(BIND_OPCODE_SET_DYLIB_ORDINAL_IMM | ord));
 			} else {
 				bb_push(out, BIND_OPCODE_SET_DYLIB_ORDINAL_ULEB);
@@ -913,7 +919,7 @@ int macho_write(arena *a, const struct macho_input *in, uint8_t **out, size_t *o
 	for (uint32_t i = 0; i < in->nimports; i++) {
 		uint32_t ord = in->imports[i].dylib_ordinal ? in->imports[i].dylib_ordinal : 1u;
 		uint32_t strx = add_str(&str_buf, in->imports[i].name);
-		uint16_t desc = (uint16_t)((ord & 0xffu) << 8);
+		uint16_t desc = (uint16_t)(((ord == MACHO_ORDINAL_FLAT ? DYNAMIC_LOOKUP_ORDINAL : ord) & 0xffu) << 8);
 		emit_nlist64(&sym_buf, strx, (uint8_t)(MACHO_N_EXT | MACHO_N_UNDF), 0, desc, 0);
 		n_undef++;
 	}
@@ -1330,5 +1336,238 @@ int macho_print_segments(const uint8_t *b, size_t n, FILE *out)
 		off += cs;
 	}
 	fprintf(out, "  other load commands: %s\n", others[0] ? others : "none");
+	return 0;
+}
+
+/* ---- what dyld reads, read back (docs/host.md §19.5) ---- */
+
+#define PRINT_SEGS_MAX  16    /* LC_SEGMENT_64 commands a bind may name */
+#define TRIE_STACK_MAX  64    /* export trie nodes pending at once */
+#define TRIE_NAME_MAX   256   /* bytes of an exported name */
+
+/* A ULEB128 at *p below end; *p past it. -1 when it runs out. */
+static int rd_uleb(const uint8_t **p, const uint8_t *end, uint64_t *v)
+{
+	uint64_t r = 0;
+	for (unsigned sh = 0; *p < end && sh < 64; sh += 7) {
+		uint8_t c = *(*p)++;
+		r |= (uint64_t)(c & 0x7f) << sh;
+		if (!(c & 0x80)) {
+			*v = r;
+			return 0;
+		}
+	}
+	return -1;
+}
+
+static int print_binds(const uint8_t *b, const uint8_t *end, const uint64_t *segs, uint32_t nsegs,
+		       FILE *out)
+{
+	const uint8_t *p = b;
+	int64_t ord = 0;
+	const char *sym = "?";
+	uint64_t seg = 0, off = 0, v = 0, skip = 0;
+	unsigned count = 0;
+	char line[64][300];
+	unsigned nl = 0;
+	while (p < end) {
+		uint8_t op = *p & 0xf0, imm = *p & 0x0f;
+		p++;
+		switch (op) {
+		case 0x00:   /* DONE */
+			p = end;
+			break;
+		case 0x10:
+			ord = imm;
+			break;
+		case 0x20:
+			if (rd_uleb(&p, end, &v) != 0)
+				return -1;
+			ord = (int64_t)v;
+			break;
+		case 0x30:   /* SPECIAL_IMM: 0, -1, -2 (flat), -3 */
+			ord = imm ? (int64_t)(imm | ~(uint64_t)0x0f) : 0;
+			break;
+		case 0x40:
+			sym = (const char *)p;
+			while (p < end && *p)
+				p++;
+			if (p >= end)
+				return -1;
+			p++;
+			break;
+		case 0x50:
+			break;
+		case 0x60:   /* SET_ADDEND_SLEB */
+			if (rd_uleb(&p, end, &v) != 0)
+				return -1;
+			break;
+		case 0x70:
+			seg = imm;
+			if (rd_uleb(&p, end, &off) != 0)
+				return -1;
+			break;
+		case 0x80:
+			if (rd_uleb(&p, end, &v) != 0)
+				return -1;
+			off += v;
+			break;
+		case 0x90: case 0xa0: case 0xb0: case 0xc0: {
+			uint64_t times = 1;
+			skip = 0;
+			if (op == 0xc0 && (rd_uleb(&p, end, &times) != 0 || rd_uleb(&p, end, &skip) != 0))
+				return -1;
+			for (uint64_t k = 0; k < times && k < 4096; k++) {
+				if (seg >= nsegs)
+					return -1;
+				char ob[32];
+				if (ord == -2)
+					snprintf(ob, sizeof ob, "flat lookup");
+				else if (ord <= 0)
+					snprintf(ob, sizeof ob, "special %" PRId64, ord);
+				else
+					snprintf(ob, sizeof ob, "library %" PRId64, ord);
+				if (nl < sizeof line / sizeof *line)
+					snprintf(line[nl++], sizeof line[0], "  0x%016" PRIx64 " %s (%s)",
+						 segs[seg] + off, sym, ob);
+				count++;
+				off += 8 + skip;
+			}
+			if (op == 0xa0) {
+				if (rd_uleb(&p, end, &v) != 0)
+					return -1;
+				off += v;
+			} else if (op == 0xb0) {
+				off += (uint64_t)imm * 8;
+			}
+			break;
+		}
+		default:
+			return -1;
+		}
+	}
+	fprintf(out, "binds: %u\n", count);
+	for (unsigned i = 0; i < nl; i++)
+		fprintf(out, "%s\n", line[i]);
+	if (count > nl)
+		fprintf(out, "  … and %u more\n", count - nl);
+	return 0;
+}
+
+static int cmp_export_line(const void *a, const void *b)
+{
+	return strcmp((const char *)a + 21, (const char *)b + 21);   /* past '  0x' and 16 digits */
+}
+
+/* The export trie's names, depth first: an explicit stack of nodes, each
+ * with the name that leads to it, and no recursion. */
+static int print_exports(const uint8_t *t, uint64_t size, uint64_t base, FILE *out)
+{
+	static struct {
+		uint64_t node;
+		char name[TRIE_NAME_MAX];
+	} st[TRIE_STACK_MAX];
+	static char names[64][TRIE_NAME_MAX + 32];
+	unsigned n = 0, nn = 0, sp = 0;
+	if (!size)
+		return 0;
+	st[sp].node = 0;
+	st[sp++].name[0] = '\0';
+	uint32_t visits = 0;
+	while (sp) {
+		sp--;
+		uint64_t node = st[sp].node;
+		char name[TRIE_NAME_MAX];
+		memcpy(name, st[sp].name, sizeof name);
+		if (node >= size || ++visits > 65536)
+			return -1;
+		const uint8_t *p = t + node, *end = t + size;
+		uint64_t tsize;
+		if (rd_uleb(&p, end, &tsize) != 0 || tsize > (uint64_t)(end - p))
+			return -1;
+		if (tsize) {
+			const uint8_t *q = p;
+			uint64_t flags, addr;
+			if (rd_uleb(&q, end, &flags) != 0 || rd_uleb(&q, end, &addr) != 0)
+				return -1;
+			if (nn < sizeof names / sizeof *names)
+				snprintf(names[nn++], sizeof names[0], "  0x%016" PRIx64 " %s", base + addr, name);
+			n++;
+		}
+		p += tsize;
+		if (p >= end)
+			return -1;
+		unsigned nch = *p++;
+		size_t plen = strlen(name);
+		for (unsigned c = 0; c < nch; c++) {
+			const char *lab = (const char *)p;
+			while (p < end && *p)
+				p++;
+			if (p >= end)
+				return -1;
+			size_t ll = (size_t)((const char *)p - lab);
+			p++;
+			uint64_t child;
+			if (rd_uleb(&p, end, &child) != 0 || plen + ll >= TRIE_NAME_MAX || sp == TRIE_STACK_MAX)
+				return -1;
+			st[sp].node = child;
+			memcpy(st[sp].name, name, plen);
+			memcpy(st[sp].name + plen, lab, ll);
+			st[sp++].name[plen + ll] = '\0';
+		}
+	}
+	qsort(names, nn, sizeof names[0], cmp_export_line);
+	fprintf(out, "exports: %u\n", n);
+	for (unsigned i = 0; i < nn; i++)
+		fprintf(out, "%s\n", names[i]);
+	return 0;
+}
+
+int macho_print_dynamic(const uint8_t *b, size_t n, FILE *out)
+{
+	if (n < 32 || rdle(b, 4) != 0xfeedfacfu)
+		return -1;
+	uint32_t ncmds = (uint32_t)rdle(b + 16, 4), sizeofcmds = (uint32_t)rdle(b + 20, 4);
+	if ((uint64_t)32 + sizeofcmds > n)
+		return -1;
+	uint64_t segs[PRINT_SEGS_MAX], text_vm = 0;
+	uint32_t nsegs = 0;
+	uint64_t bind_off = 0, bind_size = 0, exp_off = 0, exp_size = 0;
+	size_t off = 32, end = 32 + (size_t)sizeofcmds;
+	fprintf(out, "dylibs:\n");
+	for (uint32_t i = 0; i < ncmds && off + 8 <= end; i++) {
+		uint32_t cmd = (uint32_t)rdle(b + off, 4), cs = (uint32_t)rdle(b + off + 4, 4);
+		if (cs < 8 || off + cs > end)
+			return -1;
+		if (cmd == 0x19 && cs >= 72) {
+			if (nsegs < PRINT_SEGS_MAX)
+				segs[nsegs++] = rdle(b + off + 24, 8);
+			if (!memcmp(b + off + 8, "__TEXT\0", 7))
+				text_vm = rdle(b + off + 24, 8);
+		} else if ((cmd == 0xc || cmd == 0xd) && cs >= 24) {
+			uint32_t so = (uint32_t)rdle(b + off + 8, 4);
+			if (so >= cs || !memchr(b + off + so, '\0', cs - so))
+				return -1;
+			fprintf(out, "  %s %s\n", cmd == 0xc ? "load" : "id  ", (const char *)b + off + so);
+		} else if (cmd == 0x80000022u && cs >= 48) {
+			bind_off = rdle(b + off + 16, 4);
+			bind_size = rdle(b + off + 20, 4);
+			exp_off = rdle(b + off + 40, 4);
+			exp_size = rdle(b + off + 44, 4);
+		}
+		off += cs;
+	}
+	if (bind_off > n || bind_size > n - bind_off || exp_off > n || exp_size > n - exp_off) {
+		fprintf(out, "the dyld info is outside the file\n");
+		return -1;
+	}
+	if (print_binds(b + bind_off, b + bind_off + bind_size, segs, nsegs, out) != 0) {
+		fprintf(out, "a bind opcode that cannot be read\n");
+		return -1;
+	}
+	if (print_exports(b + exp_off, exp_size, text_vm, out) != 0) {
+		fprintf(out, "an export trie that cannot be read\n");
+		return -1;
+	}
 	return 0;
 }

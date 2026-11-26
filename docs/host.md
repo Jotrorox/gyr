@@ -23,7 +23,12 @@ the process built-ins and the arguments (§9.1, §10.1: `hal.host`'s `exit`,
 changes for the executor and std.os (§14: the host family's files,
 docs/exec.md §16, docs/os.md), and of what threads take of a host (§18:
 the thread model, the TLS register, the manifests' thread calls; the
-rest is docs/threads.md). The code follows this
+rest is docs/threads.md), and of shared libraries a program imports from
+(§19, task 83: `[c] shared` in `src/cabi.c`, `LIBS` and `loader` in
+`src/host.c`, the link's decision and `mote run`'s dynamic container in
+`src/driver.c`, the dynamic ELF of `src/elf64.c` with
+`elf64_print_dynamic`, the Mach-O's libraries and flat binds in
+`src/macho.c` with `macho_print_dynamic`). The code follows this
 file; when they disagree, the code is wrong or this file is changed first,
 in the same commit.
 
@@ -95,9 +100,10 @@ either `checks` or the first error.
 | `WakeKind` | `IoUring`, `Epoll`, `Kqueue`, `Iocp` |
 | `ThreadModel` | `Clone3`, `Pthread`, `CreateThread` |
 | `CpuFeatures` | baseline and optional CPU feature names (`neon`, `crc32`, `aes`, `sha2`, `atomics`, …) |
-| `Host` | host identity, ABI, image format, supported link modes, boundary kind/library, `page_size`, `va_bits`, `data_stack_bytes`, `tls_reg`, `reserved_reg`, wake kinds, thread model, CPU features |
+| `Host` | host identity, ABI, image format, supported link modes, boundary kind/library, `loader` (the dynamic loader a dynamic image names, §19), `page_size`, `va_bits`, `data_stack_bytes`, `tls_reg`, `reserved_reg`, wake kinds, thread model, CPU features |
 | `Syscall` | `{ name, nr, args }` entry in a raw-syscall host's `SYSCALLS` table |
 | `Import` | `{ name, lib, args }` entry in an import-boundary host's `IMPORTS` table |
+| `SharedLib` | `{ name, file }` entry in `LIBS`: the file a short name of `[c] shared` stands for (§19.1) |
 | `SignalVec` | `{ name, num, catchable }` signal number entry in `SIGNALS`: the host's vector table, the names an `#[isr(SIG)]` fn may handle (§16) |
 | `HostCaps` | tier-3 host capabilities (`ram_bytes`, `fpu32`, `fpu64`, `simd`, `mmu`, `os`, `threads`, `net`, `fs`, `gpu`, `datastacks`) |
 | `Fd` | `affine struct Fd { pub raw: i32 }` — linear/affine file descriptor handle with `fd_from_raw`, `fd_raw`, and `fd_into_raw` |
@@ -215,6 +221,10 @@ features = ["net", "fs"]
 
 [run]
 container = "none"       # a command mote run shells out to (§10)
+container_dynamic = "…"  # the same for a dynamic image (§19.4)
+
+[c]
+shared = ["m", "z"]      # the shared libraries a program imports from (§19.1)
 
 [threads]
 max = 8          # docs/threads.md §5.1: the slots
@@ -460,7 +470,8 @@ whole pipeline and the host's backend: `a64_build` (docs: `src/a64.h`) for
 an AArch64 host, `x64_build` (docs/x64.md) for an x86-64 one; a PE32+ host
 (windows-x86_64) is refused at `mote build` until task 69. `[target] opt =
 "speed"` selects the backends' speed mode, `[target] link = "dynamic"` a
-dynamic ELF, `--debug` symbols, `--check-roots` the root checks and guard pages (§13).
+dynamic ELF (which a program that imports gets anyway, and `link =
+"static"` refuses for it, §19), `--debug` symbols, `--check-roots` the root checks and guard pages (§13).
 
 - **`mote build FILE`** writes the executable, named as the program
   without `.mt` in the current directory, or `-o PATH`, mode 0755: a
@@ -1195,3 +1206,169 @@ What a host gives threads, the rest being docs/threads.md:
   (src/a64_rt.c), as `_start`'s are.
 - **`[threads]`** of mote.toml (§5): `max`, `workers`, `queue`
   (docs/threads.md §5.1).
+
+## 19. Shared libraries: imports through the GOT (task 83)
+
+A host program may call C functions of the system's shared libraries:
+libm, zlib, Vulkan, SDL3. It declares them `extern "C"`, by hand or
+through bindgen (`use c.NAME` of a header in `[c] headers`,
+docs/bindgen.md §5), and names the libraries in `[c] shared`; the system's
+loader binds them when the program starts. What the program imports
+decides its link: an image that imports is dynamic, one that does not is
+static (on Linux; every Mach-O is dynamic, §10). `mote size` says which
+(§19.5). The reverse direction, a Mote library loaded by a C program, is
+`mote build --lib -o libNAME.so|libNAME.dylib` (docs/export.md §11).
+
+### 19.1 `[c] shared` and the manifest's `LIBS`
+
+```toml
+[c]
+headers = ["include"]                 # where use c.m finds m.h (docs/bindgen.md §5)
+shared = ["m", "z", "libfoo.so.2"]   # at most CFG_MAX_C_SHARED (16), each once
+```
+
+Each entry is a library the image's loader loads before the program
+starts (`cabi_config` in src/cabi.c reads it, `resolve_shared` in
+src/host.c resolves it):
+
+- a **short name** (no `.`, no `/`): the host manifest's `LIBS:
+  [SharedLib; N]` (`hal.host.SharedLib { name, file }`) gives its file.
+  The Linux hosts map `c`, `m`, `dl`, `pthread`, `rt`, `z`, `vulkan` and
+  `SDL3` to their sonames as glibc and the distributions install them
+  (`libc.so.6`, `libm.so.6`, `libdl.so.2`, `libpthread.so.0`, `librt.so.1`,
+  `libz.so.1`, `libvulkan.so.1`, `libSDL3.so.0`); musl's loader takes the
+  same names for its one libc. macos-aarch64 maps `c`, `m`, `dl` and
+  `pthread` to `/usr/lib/libSystem.B.dylib` (libSystem holds them) and `z`
+  to `/usr/lib/libz.1.dylib`. A short name `LIBS` does not list is an
+  error at the entry that names the list and the file form;
+- a **file name** (with a `.` or a `/`): taken as it is, the soname the
+  loader searches for (`libvulkan.so.1`) or a dylib's path
+  (`/opt/homebrew/lib/libSDL3.0.dylib`).
+
+The libraries an image that imports needs, in order (`host_manifest.needed`):
+macOS's `boundary_lib` (libSystem, library 1: the runtime's own calls),
+then `[c] shared`'s files as written, then on Linux the C library (`LIBS`'
+`c`), each once. They are written only for an image that imports, or one
+`[target] link = "dynamic"` asks for; a program that names `[c] shared`
+and calls none of its functions gets a static image. `[c] shared` on a
+part is an error at the entry (a part links C as archives and objects,
+docs/cabi.md §7); on windows-x86_64 it is refused until its PE32+ image
+is written (docs/pe.md).
+
+**The link.** After the pipeline, the driver (`host_backend_flags`)
+looks for an `extern "C"` function the program still calls (an unused
+declaration is gone with `reach`). One makes the image dynamic: the
+AArch64 backend's `a64_add_import`, the x86-64 backend's `X64_F_DYNAMIC`.
+`[target] link = "static"` with one is refused, with the reason:
+
+```
+mote: error: [target] link = "static": the program imports hypot (an extern "C" function), which only the system's dynamic loader binds, and a static image has no loader; a program that imports is linked dynamically (docs/host.md §19.1)
+```
+
+A Linux program that imports and has a `#[thread]` fn is refused too:
+glibc's loader gives main's thread its TCB in `tpidr_el0`, where the
+Linux thread runtime (§18) keeps a worker's block and reads 0 as main's.
+
+### 19.2 bindgen on a host
+
+`use c.NAME` in a host program reads its header with the host's C ABI
+(`aarch64` on both AArch64 hosts, `sysv64` on linux-x86_64, `win64` on
+windows-x86_64; `deps_opts.host`, `program.c_host`), and on the 64-bit
+ABIs an 8-byte `double` is `f64` (docs/bindgen.md §3.1): `double
+hypot(double, double)` becomes `pub fn hypot(x: f64, y: f64) -> f64`.
+f64 crosses the C boundary on a host (docs/cabi.md §2): the AArch64
+backend passes it in `d0`–`d7`.
+
+### 19.3 The image
+
+**Linux (ELF64, src/elf64.c `elf64_write_dynamic`).** `ET_EXEC` at
+0x400000, as the static image, with:
+
+- `PT_INTERP`: `HOST.loader` (`/lib/ld-linux-aarch64.so.1`,
+  `/lib64/ld-linux-x86-64.so.2`), the `.interp` section first in the
+  read-execute segment;
+- `.hash` (the SysV hash, which glibc's and musl's loaders read),
+  `.dynsym` (one undefined `STT_FUNC` global per import), `.dynstr` and
+  `.rela.dyn`, then `.text` and `.rodata`;
+- in the read-write segment, page-aligned: `.dynamic` (`PT_DYNAMIC`:
+  `DT_NEEDED` per library of §19.1, `DT_HASH`, `DT_STRTAB`, `DT_SYMTAB`,
+  `DT_STRSZ`, `DT_SYMENT`, `DT_RELA`, `DT_RELASZ`, `DT_RELAENT`,
+  `DT_FLAGS` = `DF_BIND_NOW`), `.got` (8 bytes per import, zero in the
+  file), `.data`, `.bss`; `PT_GNU_STACK` read-write;
+- one `R_AARCH64_GLOB_DAT` (1025) or `R_X86_64_GLOB_DAT` (6) per import,
+  against its dynamic symbol, at its GOT slot: the loader writes the
+  function's address there before the entry runs.
+
+Mote code calls an import through its slot, never through a PLT:
+`adrp x16, slot; ldr x16, [x16, :lo12:slot]; blr x16` on AArch64, `call
+[rip + slot]` on x86-64. There is no lazy binding (no PLT, no `.got.plt`),
+so every import is bound at load (`BIND_NOW`), and a missing one stops
+the program before `_start` with the loader's message. `_start` is the
+static image's: the loader jumps to it with the kernel's stack (argc at
+`[sp]`), having run the libraries' initialisers, and the program ends in
+`exit_group` as before (the libraries' finalisers do not run, as after
+`_exit`).
+
+**macOS (Mach-O, src/macho.c).** Task 81's writer, signed ad hoc as
+before (§11): an `LC_LOAD_DYLIB` per library of §19.1 after libSystem's.
+An import's bind names its library's ordinal when the backend knows it
+(the runtime's own and the manifest's IMPORTS: libSystem, 1); an `extern
+"C"` function's is libSystem's when that is the only library, else
+**flat lookup** (`BIND_SPECIAL_DYLIB_FLAT_LOOKUP`, n_desc ordinal
+`DYNAMIC_LOOKUP_ORDINAL`, as ld64's `-undefined dynamic_lookup`): dyld
+finds it in whichever loaded image defines it, since Mote does not know
+which library of `[c] shared` holds which function.
+
+### 19.4 `mote run` of a dynamic image
+
+A dynamic Linux image needs the loader and the libraries in the system
+it runs in. `mote run` runs it natively when the host is this machine,
+else in `[run] container_dynamic` of mote.toml, else the environment's
+`MOTE_CONTAINER_DYNAMIC`, else `[run] container`/`MOTE_CONTAINER` (§10;
+`{dir}`, `{name}`, `{image}` as there). The suite's busybox image is
+busybox's glibc build: it has `/lib/ld-linux-aarch64.so.1`, libc and libm
+but no libz, so the tests use a Debian image: `docker.io/library/debian:12-slim`
+for arm64 tagged `localhost/debian:arm64` (`MOTE_CONTAINER_DYNAMIC='podman
+run --rm --init --pull=never -v {dir}:/w:ro localhost/debian:arm64
+/w/{name}'`). musl's loader (Alpine) runs the same images when the image's
+`PT_INTERP` names it; `HOST.loader` is glibc's.
+
+### 19.5 What `mote size` says, and the dumps
+
+After the image line (`ELF64, dynamic` or `ELF64, static`; a Mach-O is
+always dynamic) `mote size` prints, for an image with imports or
+libraries, two lines:
+
+```
+needed: libm.so.6, libz.so.1, libc.so.6 (loaded by /lib/ld-linux-aarch64.so.1)
+imports: hypot, crc32 (2, bound into the GOT)
+```
+
+then the image read back: the segments (§10) and what the loader reads,
+`elf64_print_dynamic` (the interpreter, the dynamic section with
+`NEEDED` and `SONAME` by name, the relocations against their symbols'
+names, the dynamic symbols; as `readelf -l -d -r --dyn-syms`) or
+`macho_print_dynamic` (each `LC_LOAD_DYLIB` and a dylib's
+`LC_ID_DYLIB`, every bind decoded from the bind opcodes with its address,
+symbol and library ordinal or flat lookup, every name of the export trie;
+as `dyld_info -dylibs -fixups -exports`).
+
+### 19.6 Tests
+
+- `test/host/shared/` (golden cases): `linux/`, `macos/`, `x64/` — `mote
+  size` of a program importing hypot and crc32 (crc32 alone on x86-64),
+  with the dumps; `err_static/` (the refusal of §19.1), `err_names/` (a
+  name twice, a short name `LIBS` lacks), `err_part/`.
+- `test/hw/host/run.sh` (`./test/run.sh`'s `hw:host`): `test/hw/host/libm`
+  (hypot, hypotf and zlib's crc32 through bindgen, `[c] shared = ["m",
+  "z"]`) built for both AArch64 hosts and run natively on a Mac and in
+  `MOTE_CONTAINER_DYNAMIC`, against `libm.out`; and the libraries of
+  docs/export.md §11.5. Each half is skipped with a line where it cannot
+  run.
+- Verified by hand (2026-11-26) on a Debian 13 x86-64 machine: `readelf
+  -a -W` of the linux-aarch64 images (the dynamic executable, the `.so`
+  files) reports nothing, and the linux-x86_64 image of
+  `test/host/shared/x64` runs natively, crc32 bound by glibc's loader
+  through `R_X86_64_GLOB_DAT`. hypot on x86-64 is not yet right: the
+  x86-64 backend's selection passes an f64 constant argument as 0 (task
+  69's, src/x64_sel.c).

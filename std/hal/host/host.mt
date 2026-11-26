@@ -54,6 +54,7 @@ pub struct Host {
     pub link_modes: [LinkMode], // supported link modes; first is the default
     pub boundary: BoundaryKind,
     pub boundary_lib: Str,      // dynamic library path for Import boundary, else ""
+    pub loader: Str,            // the dynamic loader a dynamic image names (PT_INTERP, LC_LOAD_DYLINKER), else ""
     pub page_size: u32,         // virtual memory page size in bytes (4096 or 16384)
     pub va_bits: u8,            // default user virtual address width (overridable at runtime)
     pub data_stack: u64,        // default virtual reservation for a data stack (e.g. 256 MiB)
@@ -87,6 +88,15 @@ pub struct Import {
 pub struct Variadic {
     pub name: Str,
     pub fixed: u8,
+}
+
+// A shared library by the short name `[c] shared` of mote.toml gives it,
+// listed in `pub const LIBS`: the file the image's DT_NEEDED or
+// LC_LOAD_DYLIB names, which the loader finds. The entry named "c" is the C
+// library, which every image that imports needs (docs/host.md §19.1).
+pub struct SharedLib {
+    pub name: Str,
+    pub file: Str,
 }
 
 // A POSIX/OS signal vector, listed in `pub const SIGNALS`.

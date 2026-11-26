@@ -150,6 +150,7 @@ struct project_cfg {
 	char wake[16];               /* [target] wake: "io_uring", "epoll", …; "" when not given */
 	span wake_sp;
 	char container[CFG_CONTAINER_MAX];   /* [run] container; "" when not given */
+	char container_dyn[CFG_CONTAINER_MAX];   /* [run] container_dynamic (docs/host.md §19.4) */
 	uint32_t threads_max;        /* [threads] max; 0 when not given */
 	uint32_t threads_workers;    /* [threads] workers; 0 when not given or "cores" */
 	uint32_t threads_queue;      /* [threads] queue; 0 when not given */
@@ -167,6 +168,7 @@ enum { CFG_EXEC_DEFAULT, CFG_EXEC_MICRO, CFG_EXEC_FULL };
  * objects to link, in the order written, and the stack a C call may use. */
 #define CFG_MAX_C_FILES 32
 #define CFG_MAX_C_RAM 8
+#define CFG_MAX_C_SHARED 16   /* [c] shared: a host's shared libraries (docs/host.md §19.1) */
 struct c_cfg {
 	uint32_t nfiles;
 	struct {
@@ -178,6 +180,11 @@ struct c_cfg {
 	uint32_t stack_bound;        /* bytes; 0 when not given */
 	uint32_t nram;
 	char ram[CFG_MAX_C_RAM][64]; /* ram_sections: section name patterns */
+	uint32_t nshared;            /* [c] shared, in the order written */
+	struct {
+		char name[256];      /* a short name of the host's LIBS, or a file name */
+		span sp;
+	} shared[CFG_MAX_C_SHARED];
 };
 
 /* An accelerated trait the program uses and what it resolved to
@@ -265,6 +272,7 @@ struct program {
 	/* use c.NAME (docs/bindgen.md §5): --target (deps_opts.target) and
 	 * --locked, set by program_load_deps(). */
 	const char *c_target;
+	const char *c_host;   /* a host program's host: use c.NAME reads with its C ABI */
 	int c_locked;
 	/* [c] of mote.toml, read by cabi_config() (cabi.h); NULL when there is
 	 * no mote.toml or it was not read yet. */

@@ -89,6 +89,14 @@ struct host_import {
 	uint8_t fixed;      /* the arguments before a variadic C function's "...": VARIADIC's, else args */
 };
 
+/* LIBS (docs/host.md §19.1): a shared library by its short name */
+struct host_lib {
+	const char *name; /* interned: "m" */
+	const char *file; /* interned: "libm.so.6", "/usr/lib/libSystem.B.dylib" */
+};
+
+#define HOST_MAX_SHARED 17   /* [c] shared's CFG_MAX_C_SHARED and the C library */
+
 struct host_signal {
 	const char *name; /* interned */
 	uint8_t num;
@@ -126,6 +134,14 @@ struct host_manifest {
 	uint32_t nimports;
 	struct host_signal *signals;
 	uint32_t nsignals;
+	const char *loader;       /* PT_INTERP, LC_LOAD_DYLINKER: "" for none */
+	struct host_lib *libs;    /* LIBS */
+	uint32_t nlibs;
+	/* the libraries an image that imports needs (docs/host.md §19.1), in
+	 * order: macOS's boundary_lib first, then [c] shared's files, then
+	 * Linux's C library (LIBS' "c"); each once */
+	const char *needed[HOST_MAX_SHARED];
+	uint32_t nneeded;
 };
 
 struct host_opts {

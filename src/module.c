@@ -796,6 +796,7 @@ int program_load_deps(struct program *p, const char *const *files, int nfiles, c
 	}
 	p->family = dop && dop->family ? dop->family : NULL;
 	p->c_target = dop ? dop->target : NULL;
+	p->c_host = dop ? dop->host : NULL;
 	p->c_locked = dop ? dop->locked : 0;
 	find_root(p, files[0]);
 	/* Dependencies before any use is bound (docs/deps.md §1). */

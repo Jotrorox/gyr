@@ -209,4 +209,11 @@ int elf64_write_fp(const struct elf64_buf *buf, FILE *fp);
  * with a line saying why when b is not a 64-bit little-endian ELF file. */
 int elf64_print_segments(const uint8_t *b, size_t n, FILE *out);
 
+/* Prints a dynamic image's interpreter, its dynamic section (NEEDED and
+ * SONAME by name), its relocations against the dynamic symbols' names and
+ * those symbols (docs/host.md §19.5), as readelf -l, -d, -r and --dyn-syms
+ * would; nothing for a static image. 0, or -1 (with a line saying why when
+ * it is an ELF file). */
+int elf64_print_dynamic(const uint8_t *b, size_t n, FILE *out);
+
 #endif

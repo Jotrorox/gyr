@@ -160,7 +160,8 @@ enum a64_helper {
 	A64H_THREAD_EXIT  = 16,   /* __mote_thread_exit: the thread ends */
 	A64H_THREAD_TRAPPED = 17, /* __mote_thread_trapped: a contained thread's trap */
 	A64H_THREAD_REAP  = 18,   /* __mote_thread_reap: an ended thread's mappings unmapped */
-	A64H__COUNT     = 19,
+	A64H_LIB_START  = 19,     /* __mote_lib_start: a library's data stacks (docs/export.md §11.3) */
+	A64H__COUNT     = 20,
 };
 
 /* Symbol kinds resolved during two-pass linking. */
@@ -275,6 +276,7 @@ struct a64_ctx {
 	int is_macos;             /* 1 when hm->os == HOST_OS_MACOS */
 	int is_dynamic;
 	int is_lib;
+	int is_shared;            /* with is_lib: a .so or .dylib, not an object */
 	int check_roots;
 	int errors;
 

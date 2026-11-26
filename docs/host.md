@@ -39,9 +39,9 @@ name starts `hal.hosts.` is taken for one (the target prelude in
 `resolve.c`, the two-manifests check of `host_check`, `mote host list`'s
 directory walk), so a second module there, or a submodule of one, would be
 a second manifest. Code for a host that is not its manifest lives
-elsewhere: the hosted Linux HAL of Phase 4 task 80 (`Pin`, `SpiBus`,
-`I2cBus`, `UartTx`/`UartRx` over character devices) is `hal.linux`,
-`std/hal/linux/`; the operating system's own API is `std.os` (`std/os/`,
+elsewhere: the hosted Linux HAL of Phase 4 task 80 (`OutputPin` and
+`InputPin`, `SpiBus`, `I2cBus`, `UartTx`/`UartRx` over character devices)
+is `hal.linux`, `std/hal/linux/` (docs/hal_linux.md); the operating system's own API is `std.os` (`std/os/`,
 docs/os.md), and a module's files for one OS are its `NAME.macos.mt`,
 `NAME.linux.mt` (§14).
 
@@ -135,7 +135,8 @@ type error, and using a `Fd` after a consuming operation such as
   `sys_accept4`, `sys_getsockname`, `sys_getsockopt`, `sys_setsockopt`,
   `sys_sendto`, `sys_recvfrom`, `sys_clone`, `sys_execve`, `sys_wait4`,
   `sys_rt_sigprocmask`, …, and std.thread's `sys_futex` and
-  `sys_sched_getaffinity`, docs/threads.md §5, §6) and the C structs they take (`EpollEvent`,
+  `sys_sched_getaffinity`, docs/threads.md §5, §6, and hal.linux's
+  `sys_ioctl`, docs/hal_linux.md §2) and the C structs they take (`EpollEvent`,
   `Rusage`; `hal.host.Timespec`). A path is `&u8`, the first byte of a
   NUL-terminated copy (`sys_openat`, `sys_unlinkat`, `sys_mkdirat`,
   `sys_execve`).

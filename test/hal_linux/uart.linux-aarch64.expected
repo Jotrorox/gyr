@@ -1,0 +1,5 @@
+slave opened raw at 115200
+master read: hello
+port read: ping, then byte 13
+spidev0.0: errno 2
+--- exit 0

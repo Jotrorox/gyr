@@ -24,7 +24,11 @@ attiny85 = "600 B"
 # doc.pdf's rule ("A driver with no hardware test lands in drivers/contrib/
 # and is marked so") the driver is untested, which `mote size --driver`
 # prints; log_temp's run on a Digispark with an SHT40, checked by
-# test/hw/check_temp.sh, adds "attiny85" here (test/hw/README.md).
+# test/hw/check_temp.sh, adds "attiny85" here (test/hw/README.md). On a
+# Linux host the driver runs over hal.linux.i2c, tested against i2c-stub
+# in a VM (test/hal_linux/); a real sensor on a Raspberry Pi 5's
+# /dev/i2c-1 is deferred until a board arrives, and adds "raspberrypi5"
+# here then (docs/hal_linux.md §7).
 [hardware]
 tested_on = []
 boards = []

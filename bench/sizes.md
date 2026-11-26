@@ -117,3 +117,16 @@ signature of task 82).
 | `host_linux_aarch64` | hello as a static ELF for Linux on AArch64 | 381 | 381 | 1024 | `mote size --host linux-aarch64 bench/host/hello.mt` |
 | `host_linux_x86_64` | hello as a static ELF for Linux on x86-64 | 365 | 365 | 1024 | `mote size --host linux-x86_64 bench/host/hello.mt` |
 | `host_macos_aarch64` | hello as a Mach-O for macOS on Apple silicon, signed ad hoc | 16768 | 16768 | 20480 | `mote size --host macos-aarch64 bench/host/hello.mt` |
+
+The bridge (Phase 4 task 80, docs/hal_linux.md §7): the SHT40 driver,
+unchanged, over the hosted HAL's I2C (`hal.linux.i2c`), as a static ELF for
+Linux on AArch64. `test/hal_linux/run.sh` runs it against i2c-stub, the
+kernel's simulated SMBus device, in the podman machine's VM (or on an arm64
+runner that loads modules). Deferred until a board arrives: the line that
+reads a real SHT40 on a Raspberry Pi 5's I2C (`/dev/i2c-1`, through
+I2C_RDWR, which i2c-stub cannot take), after which `raspberrypi5` joins
+`tested_on` in `std/drivers/sht40/mote.toml`.
+
+| | program | image | tested on | deferred | measured by |
+|---|---|---:|---|---|---|
+| `host_bridge` | the SHT40 driver over `hal.linux.i2c` (`test/hal_linux/sht40.mt`) | 12288 | i2c-stub (Linux 7.2, aarch64, VM) | a real SHT40 on a Raspberry Pi 5; `raspberrypi5` in `tested_on` | `mote size --host linux-aarch64 test/hal_linux/sht40.mt` |

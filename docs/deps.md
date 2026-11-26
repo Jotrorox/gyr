@@ -299,9 +299,13 @@ with its `mote.toml` beside it, docs/drivers.md §1), by `src/deps.c`:
    program is not resolved after one (`deps_check_requires`).
 2. *The part*, in the manifest pass (docs/manifest.md §1), the first that
    has the evaluated `CAPS`: each requirement the set does not meet, and
-   a tier above the part's, is an error (`deps_check_caps`). Without a
-   device manifest there is nothing to check against and nothing is
-   checked; a manifest without `CAPS` has the set `ram`, `flash`.
+   a tier above the part's, is an error (`deps_check_caps`). On a host,
+   the host manifest's `CAPS` after `host_check` (`caps_of_host`,
+   `deps_check_host_caps`): its `HostCaps` has neither `exact_timing` nor
+   `programs`, so a driver that requires them is refused by name
+   (docs/hal_linux.md §1). Without a device or host manifest there is
+   nothing to check against and nothing is checked; a manifest without
+   `CAPS` has the set `ram`, `flash`.
 
 **The error** is at the `use` that brings the package in (the root
 module's first, else any; at the key when there is none), names the
@@ -325,6 +329,7 @@ unmet requirement and one for the tier.
 |---|---|
 | `test/deps/app/` | a project with path dependencies: `meter`, its own `gauge` (transitive), and an `sht40` that shadows `std/drivers/sht40` for `use drivers.sht40`; `--deps`; its committed `mote.lock` (and `meter/`'s, a package checked as a project) |
 | `test/deps/caps/`, `caps_tier/`, `caps_ram/`, `caps_ok/`, `caps_mega/`, `caps_rp2040/`, `err_cap_unknown/` | `requires = ["programs"]` refused on the ATtiny85 with that word (the plan's case); tier 1; `ram >= 1.2 KB`; `programs \| exact-timing`, `hal.I2cBus`, `flash >= 8 KB` and the stdlib SHT40 met; tier 1 on the ATmega328P; `programs` and tier 1 met on the RP2040 (`--target rp2040`, `--deps`, `--locked` against its committed `mote.lock`); an unknown capability and a trait hal.traits lacks |
+| `test/hal_linux/err_caps.mt` | on linux-aarch64: a package requiring `exact-timing` (the DHT22 stand-in `dht22/`) and std's `ws2812` refused by name, std's `sht40` accepted (docs/hal_linux.md §1) |
 | `test/manifest/caps/` | packages beside the program (`fast`: tier 2, `dma`, `cores >= 2`, `programs \| fpu32`; `soft`: tier 1; `odd`: requirements written wrongly) on the three parts: refused on the ATtiny85 and the ATmega328P, accepted on the RP2040 (`ok_rp2040`); `mote device list` with a program (`list.mt`, docs/manifest.md §18) |
 | `test/deps/err_missing/`, `err_clash/`, `err_cycle/`, `err_self/`, `err_toml/`, `err_locked/` | a missing path, no `mote.toml`, no `src/`; clashes (std module, `std`, a project module, one name from two places); a cycle (`ping`, `pong`); the project as its own dependency; what `[deps]` refuses (`branch =`, a registry string, git without a pin, a short rev, unknown keys, path and git, a name twice, subtables); `--locked` without the entry |
 | `test/deps.sh` | git (skipped without it): a project with a path and a git dependency at a tag builds; `mote.lock` byte-stable and not rewritten across two builds; the second build a cache hit with `GIT` failing; `--locked` with and without the entry and with a changed tag; a moved tag refused (and no cache entry left); git missing, and path dependencies without it; a bad tag; `rev =`; a `file://` URL; `mote check --deps`; mote lsp with an unfetched dependency (`test/deps/lsp/unfetched.lsp`) |

@@ -65,6 +65,7 @@ integer`). What crosses:
 |---|---|
 | `u8`…`u64`, `i8`…`i64`, `usize`, `bool` | the integer of that width, `_Bool` |
 | `f32` | `float` (soft-float ABIs: in an integer register) |
+| `f64` (a host's 64-bit C ABIs) | `double` (docs/host.md §19.2) |
 | a struct with layout `c` (§3), by value | the struct, by value as the ABI passes it |
 | `&T`, `&mut T` (RAM) | `const T *`, `T *` |
 | `?&T`, `?&mut T` | a pointer that may be null (`None` is null) |
@@ -80,7 +81,7 @@ a result or a field, a struct of another layout, a generic struct, an
 affine struct (`an affine value cannot be handed to code that the
 compiler does not check`), a `Pool`, `Str` (pass a slice of its bytes),
 a varint, an integer of stated byte order, a fixed-point `q<I,F>`, a
-unit quantity, `f64`, a reference into another memory space (flash,
+unit quantity, `f64` on a part, a reference into another memory space (flash,
 EEPROM: C sees one address space only in RAM), a relative link, a function pointer as a field or a
 result, an async function type.
 

@@ -1,0 +1,4 @@
+--- stderr
+mote: error: [target] link = "static": the program imports hypot (an extern "C" function), which only the system's dynamic loader binds, and a static image has no loader; a program that imports is linked dynamically (docs/host.md §19.1)
+1 error generated.
+--- exit 1

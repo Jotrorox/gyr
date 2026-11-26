@@ -1,0 +1,7 @@
+# test/host/shared/err_names (docs/host.md §19.1): bad names
+[package]
+name = "err_names"
+
+[c]
+headers = ["../include"]
+shared = ["m", "frob", "libfoo.so.2", "m"]

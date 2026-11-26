@@ -1,0 +1,41 @@
+function                                    bytes    frame
+_start                                         24        0
+main                                          160       48
+
+static                                      bytes  section
+NUMS                                            9     data
+
+text 184, rodata 0, data 9, bss 0, imports 2; image 5112 bytes
+
+linux-aarch64 image: ELF64, dynamic, 5112 bytes
+needed: libm.so.6, libz.so.1, libc.so.6 (loaded by /lib/ld-linux-aarch64.so.1)
+imports: hypot, crc32 (2, bound into the GOT)
+ELF64 EXEC, AArch64, entry 0x400240, 5 program headers, 11 section headers
+  type         offset     vaddr              filesz     memsz      flags align
+  INTERP       0x00000158 0x0000000000400158 0x0000001b 0x0000001b R     0x1
+  LOAD         0x00000000 0x0000000000400000 0x000002f8 0x000002f8 R E   0x1000
+  LOAD         0x00001000 0x0000000000401000 0x000000e9 0x000000e9 RW    0x1000
+  DYNAMIC      0x00001000 0x0000000000401000 0x000000d0 0x000000d0 RW    0x8
+  GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
+interpreter: /lib/ld-linux-aarch64.so.1
+dynamic section at 0x401000: 13 entries
+  NEEDED    libm.so.6
+  NEEDED    libz.so.1
+  NEEDED    libc.so.6
+  HASH      0x400174
+  STRTAB    0x4001e0
+  SYMTAB    0x400198
+  STRSZ     43 bytes
+  SYMENT    24 bytes
+  RELA      0x400210
+  RELASZ    48 bytes
+  RELAENT   24 bytes
+  FLAGS     0x8 BIND_NOW
+  NULL
+relocations: 2
+  0x00000000004010d0 R_AARCH64_GLOB_DAT   hypot + 0
+  0x00000000004010d8 R_AARCH64_GLOB_DAT   crc32 + 0
+dynamic symbols: 2
+  GLOBAL FUNC   UND 0x0000000000000000      0  hypot
+  GLOBAL FUNC   UND 0x0000000000000000      0  crc32
+--- exit 0

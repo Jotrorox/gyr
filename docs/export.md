@@ -15,7 +15,10 @@ interface in `src/elf.h`); §10 (Phase 4 task 78) of the AArch64 backend's
 library mode for the hosts (`src/a64_lib.c`: a Mach-O `MH_OBJECT` or an
 ELF64 `ET_REL`; `export_write_host` in `src/export.c`; `build_host_lib` in
 `src/driver.c`), which build.sh's bootstrap uses to link std.fmt.decode
-into mote itself (docs/fmt.md §10.3).
+into mote itself (docs/fmt.md §10.3); §11 (Phase 4 task 83) of shared
+libraries on those hosts, a `.so` or a `.dylib` (`emit_elf` and
+`emit_macho` in `src/a64_out.c` with `is_shared`, the lazy start
+`__mote_lib_start` in `src/a64_rt.c`, `src/elf64.c`'s `ET_DYN`).
 
 Tasks 52 and 53 brought C into a Mote image (docs/cabi.md, docs/link.md).
 This is the other way round: Mote code in a C program, so that a Mote
@@ -454,9 +457,11 @@ one`). The roots are §2's: the exports, nothing else; each export's stack
 is `fn_depth` of the backend's analysis from it (docs/host.md §13.2),
 the runtime's own system-call stubs counting 1 KB. Refused: an x86-64 host
 (`build --lib: host linux-x86_64: the x86-64 backend makes no relocatable
-objects yet; --lib takes the AArch64 hosts`), `[c]` files (as §2), and a
-program with data stacks (`the program has data stacks, which an image's
-_start reserves, and a library has none`): a library has no `_start`.
+objects or shared libraries yet; --lib takes the AArch64 hosts`), `[c]`
+files (as §2), and what only an image's `_start` sets up (§11.3). A
+program with data stacks is a library too, since task 83: its exports
+reserve them lazily (§11.3). `-o libNAME.so` or `-o libNAME.dylib` makes a
+shared library instead (§11).
 
 ### 10.2 The object
 
@@ -525,3 +530,107 @@ archive. `test/fmt/decoder/run.sh` (docs/fmt.md §10.4) is the bootstrap's
 own evidence. Verified by hand (2026-11-26): the ELF64 object linked by
 gcc and by clang in a Debian arm64 container, and build.sh's whole
 bootstrap there.
+
+## 11. Shared libraries on the AArch64 hosts
+
+Phase 4 task 83. `mote build --lib --host linux-aarch64 FILE -o
+libNAME.so` makes an ELF64 shared object (`ET_DYN`), `--host macos-aarch64
+… -o libNAME.dylib` a Mach-O dylib (`MH_DYLIB`, signed ad hoc as every
+Mach-O, docs/host.md §11), exporting the program's `pub extern "C"`
+functions, with §4's header beside it. A C program links against it as
+against any shared library, and Python's ctypes loads it.
+
+### 11.1 The command
+
+The suffix of `-o` chooses: `.o` the object of §10, `.so` or `.dylib` a
+shared library; the other host's suffix is refused (`build --lib:
+'libx.dylib' is a .dylib, and host linux-aarch64's shared library is a
+.so`), and so is an x86-64 host (task 69). The header is named without
+the `lib`: `libcrc.so`'s is `crc.h`. The summary:
+
+```
+libcrc.dylib: a Mach-O MH_DYLIB for the macos-aarch64 (AAPCS64, Apple's variant), install name @rpath/libcrc.dylib, signed ad hoc
+  text 368 rodata 365 data 4 bss 4, 33520 bytes
+crc.h: 6 exports
+  mote_crc32         fn(&[u8]) -> u32             stack 0 bytes
+  …
+  a failed check ends the process as an image's does (docs/export.md §10)
+```
+
+then the libraries and imports (docs/host.md §19.5) and the image read
+back: its segments and what the loader reads (`elf64_print_dynamic`,
+`macho_print_dynamic`).
+
+### 11.2 The image
+
+The executable's layout (docs/host.md §19.3) from address 0, every
+reference in `.text` PC-relative and no pointer in the data (the AArch64
+backend refuses a static whose initial value holds a reference), so the
+loader relocates nothing but the GOT:
+
+- **ELF64**: `ET_DYN`, no `PT_INTERP`; `.dynsym` holds the exports
+  (`STT_FUNC`, global, defined in `.text`, with their sizes) after the
+  imports; `DT_SONAME` is the file's name (`libcrc.so`), which a C program
+  linked with `-lcrc` records as its `DT_NEEDED` (and finds through its
+  run path, `-Wl,-rpath,'$ORIGIN'`); the trap's system calls are raw, so a
+  library without `extern "C"` imports needs nothing, not even libc.
+- **Mach-O**: `MH_DYLIB` with `LC_ID_DYLIB` `@rpath/libNAME.dylib` (a C
+  program linked against it finds it through its own `LC_RPATH`,
+  `-Wl,-rpath,@executable_path`), the exports in the export trie and the
+  symbol table (`_` and the name), libSystem's `write` and `_exit` for the
+  trap bound as an executable's; written through a sibling file and a
+  rename, as `mote build` writes an executable.
+
+### 11.3 The lazy start
+
+A library has no `_start`. What `_start` does for a program that has data
+stacks (docs/host.md §13.1: reserve their region with `MAP_NORESERVE`,
+the guard pages `PROT_NONE`) the library does on the first call of an
+export: each export of a program with data stacks begins, before its
+frame, with
+
+```
+adrp x16, __mote_ds ; add x16, x16, :lo12:__mote_ds ; ldr x16, [x16]
+cbnz x16, 1f
+stp x29, x30, [sp, #-16]! ; bl __mote_lib_start ; ldp x29, x30, [sp], #16
+1:
+```
+
+and `__mote_lib_start` (`A64H_LIB_START`, src/a64_rt.c) keeps the
+arguments (x0–x8, d0–d7) across `_start`'s reservation code. The front
+end takes a library's exports for entry points of main's context
+(docs/stacks.md §3.3: `stacks_check` with `program.lib`), so a growing
+array in one is laid out on a data stack. The summary says so (`the first
+call of an export reserves the data stacks: N bytes of address space`).
+The same holds for §10's objects.
+
+What the library does not do, each the C program's business: a guard
+page hit is a plain SIGSEGV (no handler is installed in a process the
+library does not own); `cpu.has` sees no `AT_HWCAP` on Linux (`_start`
+reads it), so it reports the baseline and a `#[dispatch]` takes its
+scalar body; the data stacks are the library's statics, so two threads
+must not call into it at once. Refused, with the reason: a `#[thread]`
+fn (`a #[thread] fn's runtime is set up by an image's _start, and a
+library has none`) and an `#[isr]` fn (the C program owns the process's
+signals).
+
+### 11.4 Imports
+
+A library may import as a program does (`[c] shared`, docs/host.md
+§19): its `DT_NEEDED` entries or `LC_LOAD_DYLIB` commands and GOT are an
+executable's, so the loader loads the libraries with it.
+
+### 11.5 Tests
+
+`test/hw/host/run.sh` (docs/host.md §19.6): `test/export/crc.mt` as
+`libcrc.dylib` and `libcrc.so`, the summary, `crc.h` and the read-back
+against `test/hw/host/expected/HOST.lib.txt` (`UPDATE=1`); the dylib
+linked by the system's C compiler into `test/export/c/host.c` and run
+(every export, the trap's 129) and called from a Python ctypes one-liner
+(python3, a test-only tool); the `.so` linked by `zig cc -target
+aarch64-linux-gnu` and run in `MOTE_CONTAINER_DYNAMIC`, and called from
+Python in `MOTE_CONTAINER_PYTHON` (`localhost/debian-python:arm64`:
+debian:12-slim with `apt-get install python3-minimal`, committed by
+hand); `test/hw/host/stack.mt`, an export with a growing array, called
+from `stack.c` the same ways (its first call reserves, its second grows
+the stack past a megabyte); the refusals.

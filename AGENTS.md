@@ -105,6 +105,7 @@ is the short version of the rules both of them set.
 | affine DMA's Done lines on both parts: UART over DMA with the core asleep (over the VCD), RX, a copy, a cancelled wait, a PIO stream fed by DMA, the model's registers, the profile, the write hook; the cache hooks recorded | `test/dma/run.sh ./mote .`, `test/dma/hooks.sh ./mote . rp2350` |
 | the deferred log's decoder written in Mote (docs/fmt.md §10): which decoder mote links (build.sh's bootstrap: stage 0 builds std/fmt/decode as an object for this machine, the final mote links it; x86-64, `MOTE_C_DECODER=1` and coverage builds keep the C one) / `--monitor` byte-identical with both decoders on the committed captures, the Phase 1-3 logs' programs (`FULL=1`: their whole length, `FULL=2` with the ws2812 log's hours) and gen.c's streams (`$OUT/mote-c` is stage 0) / a run's log bytes as a capture | `./mote --version`, `MOTE_C_DECODER=1 ./build.sh`, `sh test/fmt/decoder/run.sh ./mote . [MOTE_C]`, `./mote sim PROG.mt --capture FILE` |
 | a program's exports as a relocatable object for an AArch64 host's C toolchain (docs/export.md §10: a Mach-O MH_OBJECT, an ELF64 ET_REL) / crc.mt for both hosts against goldens, linked by `$CC` and run natively (`UPDATE=1` rewrites `test/export/expected/*-aarch64.lib.txt`) | `./mote build --lib --host macos-aarch64\|linux-aarch64 FILE [-o NAME.o] [--asm]`, `sh test/export/host.sh ./mote .` |
+| shared libraries both ways on the hosts (docs/host.md §19, docs/export.md §11): a program that imports through `[c] shared` (and bindgen), a dynamic ELF (PT_INTERP, DT_NEEDED, GLOB_DAT into a GOT, no PLT) or a Mach-O with more LC_LOAD_DYLIBs, `mote size`'s needed and imports lines and the loader's view read back / a Mote library as a .so or a signed .dylib with its header, its data stacks reserved by the first call / the tests: libm's hypot and zlib's crc32 natively and in `MOTE_CONTAINER_DYNAMIC` (a glibc image: `localhost/debian:arm64`), the CRC from C (clang; `zig cc -target aarch64-linux-gnu` for the .so) and from Python's ctypes (in `MOTE_CONTAINER_PYTHON` for Linux), each half skipped with a line where it cannot run (`UPDATE=1` rewrites `test/hw/host/expected/`) | `./mote build\|size\|run --host NAME PROJECT` (`[run] container_dynamic`, `MOTE_CONTAINER_DYNAMIC`), `./mote build --lib --host macos-aarch64\|linux-aarch64 FILE -o libNAME.dylib\|libNAME.so`, `sh test/hw/host/run.sh ./mote .`, `./test/run.sh test/host/shared` |
 | floats as the shortest text that reads back (docs/fmt.md §11: fmt.ryu on bit patterns, `fmt.write` of f32/f64, `fmt.sink.print` to any sink and stdout) / against 10 000 doubles and 10 000 floats natively, print.mt's output, the tables made again by this libc / the multipliers made again / std.str's tests natively | `sh test/fmt/ryu/run.sh ./mote .`, `tools/build.sh && build-tools/ryu_tables > std/fmt/ryu/tables.mt`, `sh test/str/host.sh ./mote .` |
 | type-check without code generation, and its speed against doc.pdf's 300 ms | `./mote check FILE`, `bench/check.sh` (`UPDATE=1` rewrites `bench/check.txt`) |
 | each core's program and the statics it reaches (core blocks) | `./mote check --cores FILE` (`mote size`, `mote stack`: a line per core) |
@@ -185,7 +186,9 @@ UF2 part or file (its block table read back), `mote test`'s report,
   `sign`, `block` and `dump-block`, `mote cparse` with
   `-E`, `--skipped`, `--deps` and `--asserts`, `mote bindgen` (the module and its
   report), `mote link --dump` and the link
-  map, `mote size --unsafe`, `mote build X.espimg` and `mote flash
+  map, `mote size --unsafe`, `mote size --host` of a dynamic image or a
+  host library (its loader's view read back: dynamic section, relocations,
+  dynamic symbols; dylibs, binds, exports), `mote build X.espimg` and `mote flash
   --dry-run` of an ESP image or project: the image's and the partition
   table's dumps and the flash plan).
   The golden tests diff those dumps.
@@ -426,7 +429,10 @@ docs/fmt.md §10 is the spec of the decoder in Mote (`std/fmt/decode/`,
 the bridge under `MOTE_DECODER` in `src/fmt.c`, `fmt_table_bytes`) and of
 build.sh's bootstrap, §11 of floats (`std/fmt/ryu/`, `std/fmt/float/`,
 `tools/ryu_tables.c`, `format_arg`'s f32 and f64 and `float_call`) and of `fmt.sink`, with
-`test/fmt/decoder/` and `test/fmt/ryu/`; docs/export.md §10 is the spec of
+`test/fmt/decoder/` and `test/fmt/ryu/`; docs/export.md §11 is the spec of shared libraries on the hosts
+(`.so`, `.dylib`, the lazy start `__mote_lib_start`), and docs/host.md
+§19 of the imports that make an image dynamic (`[c] shared`, `LIBS`,
+`elf64_print_dynamic`, `macho_print_dynamic`); docs/export.md §10 is the spec of
 the AArch64 backend's library mode (`src/a64_lib.c`, `export_write_host`,
 `build_host_lib`);
 `docs/http.md` is the spec of `std.http` (`std/http/http.mt`: the request

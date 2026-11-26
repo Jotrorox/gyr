@@ -1,0 +1,7 @@
+# test/host/shared/linux (docs/host.md §19.1): [c] shared by short names, LIBS's sonames
+[package]
+name = "linux"
+
+[c]
+headers = ["../include"]
+shared = ["m", "z"]

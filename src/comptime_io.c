@@ -1116,22 +1116,26 @@ static void toml_run_key(struct toml *t, struct ct_project *pr)
 	uint32_t ka, kb;
 	if (toml_key(t, key, sizeof key, &ka, &kb, "run") != 0)
 		return;
-	if (!strcmp(key, "container")) {
+	/* container_dynamic: the command a dynamic image runs in (docs/host.md §19.4) */
+	int dyn = !strcmp(key, "container_dynamic");
+	if (dyn || !strcmp(key, "container")) {
 		uint32_t va = t->i;
-		if (toml_str_value(t, v, sizeof v, "run", "container",
-				   "a container image or runtime name") != 0)
+		if (toml_str_value(t, v, sizeof v, "run", key, "a container image or runtime name") != 0)
 			return;
 		if (strlen(v) >= CFG_CONTAINER_MAX) {   /* never cut short */
-			error_at(tspan(t, va, t->i), "[run] container is longer than CFG_CONTAINER_MAX "
-				 "(%d) bytes", CFG_CONTAINER_MAX - 1);
+			error_at(tspan(t, va, t->i), "[run] %s is longer than CFG_CONTAINER_MAX "
+				 "(%d) bytes", key, CFG_CONTAINER_MAX - 1);
 			t->errors++;
 			return;
 		}
-		snprintf(pr->cfg.container, sizeof pr->cfg.container, "%s", v);
+		if (dyn)
+			snprintf(pr->cfg.container_dyn, sizeof pr->cfg.container_dyn, "%s", v);
+		else
+			snprintf(pr->cfg.container, sizeof pr->cfg.container, "%s", v);
 		toml_eol(t, "run");
 		return;
 	}
-	error_at(tspan(t, ka, kb), "unknown key '%s' in [run]; expected container", key);
+	error_at(tspan(t, ka, kb), "unknown key '%s' in [run]; expected container or container_dynamic", key);
 	t->errors++;
 	skip_line(t);
 }

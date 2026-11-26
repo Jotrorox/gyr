@@ -1,0 +1,6 @@
+--- stderr
+../mote.toml:7:11: error: [c] shared names a shared library, which only a host's dynamic loader binds; a part links C as archives and objects ([c] archives, docs/cabi.md §7)
+   7 | shared = ["m"]
+     |           ^~~
+1 error generated.
+--- exit 1

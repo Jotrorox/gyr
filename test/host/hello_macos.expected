@@ -8,6 +8,8 @@ str.0                                          13   rodata
 text 196, rodata 13, data 0, bss 0, imports 2; image 16768 bytes
 
 macos-aarch64 image: Mach-O 64, signed ad hoc, 16768 bytes
+needed: /usr/lib/libSystem.B.dylib (loaded by /usr/lib/dyld)
+imports: _write, ___error (2, bound into the GOT)
 Mach-O 64 arm64, MH_EXECUTE, 14 load commands
   segment      vmaddr             vmsize     fileoff    filesize   prot
   __PAGEZERO   0x0000000000000000 0x100000000 0x00000000 0x00000000 ---
@@ -15,4 +17,9 @@ Mach-O 64 arm64, MH_EXECUTE, 14 load commands
   __DATA       0x0000000100004000 0x00004000 0x00000000 0x00000000 rw-
   __LINKEDIT   0x0000000100008000 0x00004000 0x00004000 0x00000180 r--
   other load commands: LC_DYLD_INFO_ONLY LC_SYMTAB LC_DYSYMTAB LC_LOAD_DYLINKER LC_UUID LC_BUILD_VERSION LC_SOURCE_VERSION LC_MAIN LC_LOAD_DYLIB LC_CODE_SIGNATURE
+dylibs:
+  load /usr/lib/libSystem.B.dylib
+binds: 2
+  0x0000000100004000 _write (library 1)
+  0x0000000100004008 ___error (library 1)
 --- exit 0

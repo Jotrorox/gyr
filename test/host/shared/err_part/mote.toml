@@ -1,0 +1,7 @@
+# test/host/shared/err_part (docs/host.md §19.1): a part
+[package]
+name = "err_part"
+
+[c]
+headers = ["../include"]
+shared = ["m"]

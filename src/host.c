@@ -168,6 +168,7 @@ static void read_host(struct program *p, struct host_manifest *h, struct decl *d
 	h->boundary_name = henum_name(f, ft);
 
 	h->boundary_lib = htext(p, hsfield(v, t, "boundary_lib", NULL));
+	h->loader = htext(p, hsfield(v, t, "loader", NULL));
 	h->page_size = (uint32_t)hifield(v, t, "page_size");
 	h->va_bits = (uint8_t)hifield(v, t, "va_bits");
 	h->data_stack = hifield(v, t, "data_stack");
@@ -352,6 +353,86 @@ static void read_imports(struct program *p, struct host_manifest *h, struct decl
 	}
 }
 
+/* LIBS (docs/host.md §19.1): the short names [c] shared may use. */
+static void read_libs(struct program *p, struct host_manifest *h, struct decl *d)
+{
+	const struct cval *v = d->val;
+	struct type *et = elem_type(d->ty);
+	if (!v || v->kind != CV_ARRAY || !hschema(et, "SharedLib")) {
+		error_at(d->sp, "LIBS must be an array of hal.host.SharedLib");
+		return;
+	}
+	uint32_t n = v->u.agg.n;
+	h->libs = arena_alloc(&p->a, (n ? n : 1) * sizeof *h->libs);
+	for (uint32_t i = 0; i < n; i++) {
+		const struct cval *e = &v->u.agg.e[i];
+		const char *nm = htext(p, hsfield(e, et, "name", NULL));
+		const char *file = htext(p, hsfield(e, et, "file", NULL));
+		if (!nm[0] || !file[0])
+			error_at(d->sp, "LIBS: an entry with an empty name or file");
+		for (uint32_t j = 0; j < h->nlibs; j++)
+			if (!strcmp(h->libs[j].name, nm))
+				error_at(d->sp, "LIBS lists '%s' twice", nm);
+		h->libs[h->nlibs++] = (struct host_lib){nm, file};
+	}
+}
+
+static const char *lib_file(const struct host_manifest *h, const char *name)
+{
+	for (uint32_t i = 0; i < h->nlibs; i++)
+		if (!strcmp(h->libs[i].name, name))
+			return h->libs[i].file;
+	return NULL;
+}
+
+static void add_needed(struct host_manifest *h, const char *file)
+{
+	for (uint32_t i = 0; i < h->nneeded; i++)
+		if (!strcmp(h->needed[i], file))
+			return;
+	if (h->nneeded < HOST_MAX_SHARED)
+		h->needed[h->nneeded++] = file;
+}
+
+/* [c] shared against LIBS (docs/host.md §19.1): a name with a '.' or a
+ * '/' is the file itself, any other a short name LIBS must list. */
+static void resolve_shared(struct program *p, struct host_manifest *h)
+{
+	if (h->boundary == HOST_BOUNDARY_IMPORT && h->boundary_lib[0])
+		add_needed(h, h->boundary_lib);
+	const struct c_cfg *c = p->c;
+	for (uint32_t i = 0; c && i < c->nshared; i++) {
+		const char *nm = c->shared[i].name;
+		if (h->image == HOST_IMAGE_PE64) {
+			error_at(c->shared[i].sp, "[c] shared: host %s writes no dynamic image yet "
+				 "(docs/pe.md)", h->name);
+			return;
+		}
+		if (strchr(nm, '.') || strchr(nm, '/')) {
+			add_needed(h, intern_cstr(&p->names, nm));
+			continue;
+		}
+		const char *file = lib_file(h, nm);
+		if (!file) {
+			char names[300] = "";
+			for (uint32_t j = 0; j < h->nlibs; j++) {
+				size_t l = strlen(names);
+				snprintf(names + l, sizeof names - l, "%s%s", j ? ", " : "", h->libs[j].name);
+			}
+			error_at(c->shared[i].sp, "[c] shared names '%s', which LIBS of hal.hosts.%s does not "
+				 "list (%s); name the file the loader finds instead, as \"%s%s%s\"", nm,
+				 h->mod_name, names[0] ? names : "none",
+				 h->image == HOST_IMAGE_MACHO64 ? "/usr/local/lib/lib" : "lib", nm,
+				 h->image == HOST_IMAGE_MACHO64 ? ".dylib" : ".so.1");
+			continue;
+		}
+		add_needed(h, file);
+	}
+	const char *clib = lib_file(h, "c");
+	if (h->boundary == HOST_BOUNDARY_SYSCALL && clib)
+		add_needed(h, clib);
+}
+
 /* VARIADIC (docs/host.md §9): the imports that are variadic C functions,
  * each with the number of its fixed arguments; Darwin passes the others
  * on the stack. */
@@ -442,6 +523,11 @@ int host_check(struct program *p, const struct host_opts *o)
 			error_plain("host manifest %s uses Import boundary but declares no IMPORTS",
 				    hmod->name);
 	}
+
+	struct decl *ld = hitem(hmod, p, "LIBS");
+	if (ld)
+		read_libs(p, h, ld);
+	resolve_shared(p, h);
 
 	/* Check [target] link against supported link modes if configured. */
 	if (p->cfg.link_mode[0]) {
@@ -645,6 +731,14 @@ void host_print(const struct host_manifest *h, FILE *out)
 	if (h->boundary_lib && h->boundary_lib[0])
 		fprintf(out, " (%s)", h->boundary_lib);
 	fprintf(out, "\n");
+	if (h->loader && h->loader[0])   /* docs/host.md §19 */
+		fprintf(out, "  loader: %s\n", h->loader);
+	if (h->nlibs) {
+		fprintf(out, "  libs (%u):", h->nlibs);
+		for (uint32_t i = 0; i < h->nlibs; i++)
+			fprintf(out, "%s %s=%s", i ? "," : "", h->libs[i].name, h->libs[i].file);
+		fprintf(out, "\n");
+	}
 	fprintf(out, "  memory: page %u B, va_bits %u, data_stack %" PRIu64 " MiB\n",
 		h->page_size, h->va_bits, h->data_stack / (1024u * 1024u));
 	fprintf(out, "  regs: tls %s", h->tls_reg && h->tls_reg[0] ? h->tls_reg : "none");

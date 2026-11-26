@@ -76,8 +76,14 @@
 /* Imported symbol bound by dyld into __DATA,__got[i] (8 bytes per slot). */
 struct macho_import {
 	const char *name;       /* Mach-O name with leading '_', e.g. "_write" */
-	uint32_t dylib_ordinal; /* 1-based index into dylibs[]; 0 defaults to 1 */
+	uint32_t dylib_ordinal; /* 1-based index into dylibs[]; 0 defaults to 1;
+				 * MACHO_ORDINAL_FLAT: whichever loaded image defines it */
 };
+
+/* An import dyld looks up in every image loaded (BIND_SPECIAL_DYLIB_FLAT_LOOKUP),
+ * as ld64's -undefined dynamic_lookup binds: a C function of [c] shared, whose
+ * library Mote does not know (docs/host.md §19.3). */
+#define MACHO_ORDINAL_FLAT 0xfffffffeu
 
 /* Exported symbol written into the LC_DYLD_INFO_ONLY export trie and symtab. */
 struct macho_export {
@@ -189,5 +195,12 @@ int macho_write_file(const char *path, const uint8_t *buf, size_t len, int execu
  * the other load commands of the image b (n bytes), read back as otool -l
  * would (docs/host.md §10). 0, or -1 with a line saying why. */
 int macho_print_segments(const uint8_t *b, size_t n, FILE *out);
+
+/* Prints what dyld reads of the image b (docs/host.md §19.5): the
+ * libraries it loads and a dylib's own install name, every bind of its
+ * bind opcodes (address, symbol, library ordinal or flat lookup) and every
+ * name of its export trie, as dyld_info -dylibs -fixups -exports would.
+ * 0, or -1 with a line saying why. */
+int macho_print_dynamic(const uint8_t *b, size_t n, FILE *out);
 
 #endif

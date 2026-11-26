@@ -122,6 +122,7 @@ On the table's ABI (docs/cparse.md §4.1):
 | `signed char` … `unsigned long long` | the integer of its size and signedness |
 | `_Bool` | `bool` |
 | `float`; `double` where it is 4 bytes (`avr`) | `f32` |
+| `double` of 8 bytes on a 64-bit ABI (`aarch64`, `lp64`, `sysv64`, `win64`: a host's, docs/host.md §19.2) | `f64` |
 | `size_t`, `uintptr_t` of the bundled headers | `usize` |
 | another typedef of the bundled headers (`uint32_t`) | what it names (`u32`) |
 | a typedef of the module (§3.4) | its name |
@@ -134,7 +135,8 @@ On the table's ABI (docs/cparse.md §4.1):
 | a pointer to a function, as a field | `*u8` (its address), with a comment |
 
 Not written, each with its reason: `double` and `long double` of 8 or
-16 bytes (f64 does not cross the C boundary), `va_list`, a union by
+16 bytes on a part's ABI (f64 does not cross the C boundary), `long
+double` of 16 bytes on a host's (only f32 and f64 cross the C boundary), `va_list`, a union by
 value, an array other than a field, a pointer to an array, a function
 pointer as a result or as a parameter of a function pointer (docs/cabi.md
 §6: Mote cannot call it), a variadic or unprototyped function pointer, an
@@ -294,8 +296,10 @@ src/module.c) runs the generator while it loads the program:
    directories, the macros `[c] defines`.
 2. The ABI is the part's: `--target`, else `[target] device`, whose
    manifest's `arch` names it (docs/cparse.md §4.1, read from the
-   manifest's text as the driver reads the part's family); without a
-   part, `ilp32`. The module is generated in the load of the program for
+   manifest's text as the driver reads the part's family); for a host
+   (`--host`, `[target] host`), the host's: `aarch64` on the AArch64
+   hosts, `sysv64` on linux-x86_64, `win64` on windows-x86_64
+   (docs/host.md §19.2); without either, `ilp32`. The module is generated in the load of the program for
    the part's family (the one its manifest's `FAMILY` states, the ESP
    parts' "esp", else arm for any part that is not an AVR, docs/manifest.md
    §19); a load for another family, which the driver repeats, generates

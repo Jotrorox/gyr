@@ -595,9 +595,6 @@ static int write_elf(struct a64_ctx *C, const struct sects *S, const struct rel 
 int a64_emit_object(struct a64_ctx *C, const char *file)
 {
 	struct a64_image *img = C->img;
-	if (C->ir->nds)
-		return lib_error(C, "the program has data stacks, which an image's _start reserves, "
-				 "and a library has none (docs/export.md §10)");
 	img->text_vaddr = 0;
 	img->rodata_vaddr = a64_align_up64(img->text_size, 16u);
 	img->data_vaddr = a64_align_up64(img->rodata_vaddr + img->rodata_size, 16u);

@@ -37,6 +37,7 @@ enum host_build_flags {
 	HOST_OPT_TEST        = 1u << 5,
 	HOST_OPT_BENCH       = 1u << 6,
 	HOST_OPT_STATICS     = 1u << 7, /* mote run --statics (docs/host.md §10) */
+	HOST_OPT_SHARED      = 1u << 8, /* with LIB: a .so or .dylib (docs/export.md §11) */
 };
 
 enum host_section {
@@ -122,6 +123,11 @@ struct a64_image {
 
 	int is_dynamic;
 	int is_lib;       /* a relocatable object for the host's C toolchain (docs/export.md §10) */
+	int is_shared;    /* with is_lib: a shared library, ET_DYN or MH_DYLIB (docs/export.md §11) */
+	const char **needed;   /* the libraries the loader loads first (docs/host.md §19) */
+	uint32_t nneeded;
+	const char *loader;    /* PT_INTERP's, LC_LOAD_DYLINKER's: NULL for a static image */
+	const char *soname;    /* a shared library's DT_SONAME or LC_ID_DYLIB */
 	uint32_t nrelocs; /* its relocations */
 	int check_roots;
 

@@ -12,6 +12,7 @@
 #include "cabi.h"
 #include "diag.h"
 #include "elf.h"
+#include "macho.h"
 #include "manifest.h"
 #include "rv32.h"
 #include "sim_rv32.h"
@@ -448,14 +449,20 @@ int export_write_host(const struct a64_image *img, const char *out, FILE *report
 	arena a = {0};
 	int rc = -1;
 	size_t ol = strlen(out);
-	if (ol < 3 || strcmp(out + ol - 2, ".o")) {
+	int macho = img->host->image == HOST_IMAGE_MACHO64;
+	const char *ext = img->is_shared ? (macho ? ".dylib" : ".so") : ".o";
+	size_t el = strlen(ext);
+	if (ol <= el || strcmp(out + ol - el, ext)) {
 		error_plain("build --lib: for a host, -o names an object (NAME.o), which the host's C "
-			    "toolchain links; '%s' is not one (docs/export.md §10)", out);
+			    "toolchain links, or a shared library (lib%s%s); '%s' is not one "
+			    "(docs/export.md §10, §11)", "NAME", macho ? ".dylib" : ".so", out);
 		return -1;
 	}
 	const char *bn = base_name(out);
 	char name[256], hpath[4400], hname[300];
-	snprintf(name, sizeof name, "%.*s", (int)(strlen(bn) - 2), bn);
+	/* the header of libcrc.so is crc.h (docs/export.md §11.1) */
+	const char *stem = img->is_shared && !strncmp(bn, "lib", 3) && strlen(bn) > 3 + el ? bn + 3 : bn;
+	snprintf(name, sizeof name, "%.*s", (int)(strlen(stem) - el), stem);
 	snprintf(hname, sizeof hname, "%s.h", name);
 	snprintf(hpath, sizeof hpath, "%.*s%s", (int)(bn - out), out, hname);
 	const struct ir_func *efns[EXPORT_MAX + 1];
@@ -481,15 +488,32 @@ int export_write_host(const struct a64_image *img, const char *out, FILE *report
 			    "structs", EXPORT_MAX_STRUCTS);
 		goto done;
 	}
-	if (write_file(out, img->bytes, (uint32_t)img->size) != 0 ||
-	    write_file(hpath, hb.b, hb.n) != 0)
+	if (img->is_shared && macho) {
+		/* a fresh inode, so the kernel never sees a stale signature (docs/host.md §10) */
+		char err[300];
+		if (macho_write_file(out, img->bytes, img->size, 1, err, sizeof err) != 0) {
+			error_plain("cannot write '%s': %s", out, err);
+			goto done;
+		}
+	} else if (write_file(out, img->bytes, (uint32_t)img->size) != 0) {
 		goto done;
-	int macho = img->host->image == HOST_IMAGE_MACHO64;
-	fprintf(report, "%s: %s for the %s (AAPCS64%s)\n", bn,
-		macho ? "a Mach-O MH_OBJECT" : "an ELF64 ET_REL object", img->host->name,
-		macho ? ", Apple's variant" : "");
-	fprintf(report, "  text %zu rodata %zu data %zu bss %zu, %u relocations\n", img->text_size,
-		img->rodata_size, img->data_size, img->bss_size, img->nrelocs);
+	}
+	if (write_file(hpath, hb.b, hb.n) != 0)
+		goto done;
+	if (img->is_shared) {
+		fprintf(report, "%s: %s for the %s (AAPCS64%s), %s %s%s\n", bn,
+			macho ? "a Mach-O MH_DYLIB" : "an ELF64 ET_DYN shared object", img->host->name,
+			macho ? ", Apple's variant" : "", macho ? "install name" : "soname",
+			img->soname ? img->soname : bn, macho ? ", signed ad hoc" : "");
+		fprintf(report, "  text %zu rodata %zu data %zu bss %zu, %zu bytes\n", img->text_size,
+			img->rodata_size, img->data_size, img->bss_size, img->size);
+	} else {
+		fprintf(report, "%s: %s for the %s (AAPCS64%s)\n", bn,
+			macho ? "a Mach-O MH_OBJECT" : "an ELF64 ET_REL object", img->host->name,
+			macho ? ", Apple's variant" : "");
+		fprintf(report, "  text %zu rodata %zu data %zu bss %zu, %u relocations\n", img->text_size,
+			img->rodata_size, img->data_size, img->bss_size, img->nrelocs);
+	}
 	fprintf(report, "%s: %u export%s\n", hname, n, n == 1 ? "" : "s");
 	for (uint32_t k = 0; k < n; k++) {
 		char ts[200], sd[48];
@@ -500,9 +524,12 @@ int export_write_host(const struct a64_image *img, const char *out, FILE *report
 			snprintf(sd, sizeof sd, "stack %llu bytes", (unsigned long long)edepth[k]);
 		fprintf(report, "  %-18s %-28s %s\n", efns[k]->decl->name, ts, sd);
 	}
-	for (uint32_t i = 0; i < img->nimports; i++)
+	for (uint32_t i = 0; i < img->nimports && !img->is_shared; i++)
 		fprintf(report, "  needs %s (undefined in %s: %s)\n", img->imports[i], bn,
 			macho ? "libSystem's, or the C program's" : "the C program's");
+	if (img->ds_region)   /* docs/export.md §11.3 */
+		fprintf(report, "  the first call of an export reserves the data stacks: %llu bytes of "
+			"address space\n", (unsigned long long)img->ds_region);
 	if (img->ntraps)
 		fprintf(report, "  a failed check ends the process as an image's does (docs/export.md "
 			"§10)\n");

@@ -1,0 +1,11 @@
+# test/uring/longrun (docs/host.md §10): a [run] container command longer
+# than CFG_CONTAINER_MAX is refused, never cut short (a cut one ran the
+# wrong image).
+[project]
+name = "longrun"
+
+[target]
+host = "linux-aarch64"
+
+[run]
+container = "podman run --rm --init --pull=never --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined -v {dir}:/w:ro docker.io/library/busybox /w/{name}"

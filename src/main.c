@@ -78,6 +78,8 @@ static const char usage_opts[] =
 	"                  exec of mote.toml, else the part's); N=full or N=micro:\n"
 	"                  the executor of core N's block (default: [core.N] exec,\n"
 	"                  else the image's)\n"
+	"  --wake W        a host's wake source: io_uring, epoll or kqueue, one its\n"
+	"                  manifest lists (default: [target] wake, else its first)\n"
 	"  -o FILE         output file (fmt: - prints the one file given)\n"
 	"  --std DIR       standard library root (default: $MOTE_STD, else\n"
 	"                  the std/ beside or above the mote binary)\n"
@@ -320,6 +322,10 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);
 				o->probe = argv[++i];
+			} else if (strcmp(a, "--wake") == 0) {   /* docs/os.md §3.4 */
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				o->wake = argv[++i];
 			} else if (strcmp(a, "--drive") == 0) {
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);

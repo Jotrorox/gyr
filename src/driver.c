@@ -915,6 +915,7 @@ reload:;
 			if (comptime_run(p, &co) == 0) {
 				if (is_host) {
 					struct host_opts ho = {.host = host,
+							       .wake = o->wake,
 							       .dump = dump && o->manifest,
 							       .out = stdout};
 					ok = host_check(p, &ho) == 0 &&
@@ -1587,6 +1588,9 @@ static int size_host(const struct opts *o, struct program *p)
 		else
 			x64_print_size(hb.x64, stdout);
 		printf("\n%s image: %s, %zu bytes\n", hm->name, host_image_kind(hm, &hb), hb.size);
+		if (p->has_exec)   /* the executor's wake source (docs/os.md §3.4) */
+			printf("wake source: %s%s\n", host_wake_name(hm->wake_sel),
+			       hm->nwake && hm->wake_sel != hm->wake[0] ? " (the fallback)" : "");
 		if (hm->image == HOST_IMAGE_MACHO64)
 			macho_print_segments(hb.bytes, hb.size, stdout);
 		else

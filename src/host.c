@@ -125,6 +125,11 @@ static const char *wake_kind_str(uint8_t w)
 	}
 }
 
+const char *host_wake_name(uint8_t w)
+{
+	return wake_kind_str(w);
+}
+
 /* ---- reading manifest sections ------------------------------------------- */
 
 static void read_host(struct program *p, struct host_manifest *h, struct decl *d)
@@ -452,6 +457,31 @@ int host_check(struct program *p, const struct host_opts *o)
 		if (!host_has_feature(h, p->cfg.cpu_require[i]))
 			error_plain("host '%s' does not provide required CPU feature '%s'",
 				    h->name, p->cfg.cpu_require[i]);
+	}
+
+	/* The program's wake source (docs/os.md §3.4): --wake, else [target]
+	 * wake, else the manifest's first; one the manifest does not list is
+	 * an error naming those it does. */
+	h->wake_sel = h->nwake ? h->wake[0] : HOST_WAKE_EPOLL;
+	const char *want = o && o->wake ? o->wake : p->cfg.wake[0] ? p->cfg.wake : NULL;
+	if (want) {
+		uint32_t i = 0;
+		while (i < h->nwake && strcmp(wake_kind_str(h->wake[i]), want))
+			i++;
+		if (i < h->nwake) {
+			h->wake_sel = h->wake[i];
+		} else {
+			char have[64] = "";
+			for (uint32_t k = 0; k < h->nwake; k++)
+				snprintf(have + strlen(have), sizeof have - strlen(have), "%s%s",
+					 k ? ", " : "", wake_kind_str(h->wake[k]));
+			if (o && o->wake)
+				error_plain("--wake %s: host '%s' has no such wake source (its manifest's "
+					    "wake: %s)", want, h->name, have);
+			else
+				error_at(p->cfg.wake_sp, "[target] wake = \"%s\": host '%s' has no such "
+					 "wake source (its manifest's wake: %s)", want, h->name, have);
+		}
 	}
 
 	p->host_mf = h;

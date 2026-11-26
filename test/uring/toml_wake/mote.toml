@@ -1,0 +1,8 @@
+# test/uring/toml_wake (docs/os.md §3.4): [target] wake picks the fallback
+# the host manifest lists, as --wake does.
+[project]
+name = "toml_wake"
+
+[target]
+host = "linux-aarch64"
+wake = "epoll"

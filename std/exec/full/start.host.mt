@@ -1,7 +1,7 @@
 // The full executor on a host (docs/exec.md §16): no interrupt ends its
 // sleep, so the sleep is a wait in the host's wake source (os.wake:
-// kqueue on macOS, epoll on Linux) with the timer queue's next deadline as
-// its timeout. When no task is ready, no deadline is queued and no
+// kqueue on macOS, io_uring or epoll on Linux) with the timer queue's
+// next deadline as its timeout. When no task is ready, no deadline is queued and no
 // descriptor is armed, nothing can make a task ready again: the process
 // ends, with status 0 (the simulator's "stop sleep" on a part) — unless
 // the program handles a signal, whose handler may (docs/os.md §10).

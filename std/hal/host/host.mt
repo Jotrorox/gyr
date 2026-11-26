@@ -153,9 +153,18 @@ pub struct Timespec c {
 #[intrinsic] pub fn exit(status: i32) -> never
 
 // Loads from the process's own memory at an address the OS gave it (argv,
-// envp): a byte, a word. Nothing can be stored through them.
+// envp): a byte, a word. Nothing can be stored through them. mem_u32 is
+// one 32-bit load (an io_uring ring's index the kernel moves, docs/os.md
+// §3.4): addr a multiple of 4.
 #[intrinsic] pub fn mem_u8(addr: usize) -> u8
+#[intrinsic] pub fn mem_u32(addr: usize) -> u32
 #[intrinsic] pub fn mem_word(addr: usize) -> usize
+
+// Whether the program's wake source is io_uring (docs/os.md §3.4): the
+// host manifest's first wake kind, or [target] wake / --wake. A constant:
+// `if wake_ring() { … } else { … }` lowers only the branch the program
+// takes, as exec.event.exec_full() does.
+#[intrinsic] pub fn wake_ring() -> bool
 
 // The address of b's first byte, as the OS takes it in an array of
 // pointers (posix_spawn's argv): a number, through which nothing can be

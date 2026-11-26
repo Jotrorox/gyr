@@ -2,7 +2,7 @@
 // An idle program is asleep, not spinning (docs/exec.md §16): a task
 // waits one second in hal.timer.after, and the process's CPU time over
 // that second (getrusage, os.clock.cpu_time) must stay under 20 ms; the
-// executor blocks in its wake source (kqueue on macOS, epoll on Linux)
+// executor blocks in its wake source (kqueue on macOS, io_uring on Linux)
 // with the deadline as the timeout. With the argument -v it prints the
 // measurement too, which run.sh logs; a failure prints it and exits 1.
 use hal.host

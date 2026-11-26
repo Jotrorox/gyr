@@ -4636,8 +4636,11 @@ static struct val intrinsic_call(struct lower *L, struct node *x, struct decl *f
 	 * mem_u8(a) and mem_word(a), a load at an address the OS gave (argv,
 	 * envp), as the errno of an import is read: a cast and a load. */
 	if (L->p->host_mf && fd->mod && !strcmp(fd->mod->name, "hal.host") && ft->n == 1 && slot[0] &&
-	    mode == M_CALL && (!strcmp(fd->name, "mem_u8") || !strcmp(fd->name, "mem_word"))) {
-		struct type *t = fd->name[4] == 'u' ? ity(L, "u8") : t_usize;
+	    mode == M_CALL && (!strcmp(fd->name, "mem_u8") || !strcmp(fd->name, "mem_u32") ||
+			       !strcmp(fd->name, "mem_word"))) {
+		/* mem_u32: one 32-bit load, an io_uring ring's index (docs/os.md §3.4) */
+		struct type *t = !strcmp(fd->name, "mem_u8") ? ity(L, "u8") :
+			!strcmp(fd->name, "mem_u32") ? ity(L, "u32") : t_usize;
 		struct val a = rv(L, slot[0], t_usize);
 		uint32_t at = op1(L, IR_CAST, ref_to(L, t, IRS_RAM, 0), a, sp);
 		return deliver(L, vreg(load(L, at, sp), t), d, sp);
@@ -6666,9 +6669,15 @@ static int exec_full_cond(struct lower *L, const struct node *c)
 	struct decl *fd = real(callee->decl);
 	if (!fd || fd->kind != DK_FN || !fd->node || fd->node->c || !fd->name ||
 	    (strcmp(fd->name, "exec_full") && strcmp(fd->name, "prio") &&
-	     strcmp(fd->name, "executor") && strcmp(fd->name, "word_sized")) ||
+	     strcmp(fd->name, "executor") && strcmp(fd->name, "word_sized") &&
+	     strcmp(fd->name, "wake_ring")) ||
 	    !attr(fd->node, ATTR_INTRINSIC))
 		return -1;
+	/* hal.host.wake_ring(): whether the program's wake source is io_uring
+	 * (docs/os.md §3.4), the host manifest's first wake kind or [target]
+	 * wake / --wake: Linux's os.wake keeps one source's code */
+	if (!strcmp(fd->name, "wake_ring"))
+		return L->p->host_mf && L->p->host_mf->wake_sel == HOST_WAKE_IO_URING;
 	/* exec.event.executor(): whether the program runs an executor at all;
 	 * sync.word_sized<T>(): whether T is an integer of at most 4 bytes,
 	 * which a Spsc carries in a FIFO word (docs/cores.md §4) */

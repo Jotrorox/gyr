@@ -344,6 +344,12 @@ if [ $# -eq 0 ]; then
 	# signals through #[isr(SIG)], the Phase 3 web server on std.net's host
 	# implementation, std.os's tests.
 	run os sh "$root/test/os/run.sh" "$OUT/mote" "$root"
+	# Task 75's Done lines (docs/os.md §3.5): an echo server with 10 000
+	# connections from netclient.c's socket mode on io_uring, on epoll and
+	# on kqueue (≤ 32 KB of code, ≤ 4 MB resident, 0 % CPU idle), the
+	# ring probed first and a failure when it is refused; skipped with a
+	# line where a host cannot run.
+	run uring sh "$root/test/uring/run.sh" "$OUT/mote" "$root"
 	# std.simd and #[dispatch] (docs/simd.md §11): test/simd/lanes.mt and the
 	# line counter's kernel natively on an AArch64 host, the x86-64 line
 	# counter's size and three bodies, and with MOTE_CONTAINER_AMD64 the

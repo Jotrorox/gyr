@@ -223,6 +223,7 @@ stack — over either transport:
 
     netclient [-f SECONDS] [-p MS] [-c N] [-s SEED] fd -- COMMAND…   COMMAND with the socket on descriptor 3
     netclient [-f SECONDS] [-p MS] [-c N] [-s SEED] tap NAME         the TAP interface NAME (Linux)
+    netclient [-c N] [-r ROUNDS] sock PORT CTLPORT                   a host's echo server (below)
 
 In `fd` mode it makes the socket pair, starts COMMAND (`mote sim … --net
 fd:3`) and speaks §3's records, its clock the `T` records'; in `tap` mode
@@ -295,6 +296,24 @@ conn K …`, the clock the `T` records'), which `test/hw/check_http.sh`
 reads; a wrong response or a connection lost fails the run. The other
 steps (ping, the echo, the fuzz) are not run. `test/hw/esp32c3/http.sh
 --dry-run` runs it against `test/http/gate/net.mt`.
+
+**The socket mode** (Phase 4 task 75, docs/os.md §3.5): `netclient [-c
+N] [-r ROUNDS] sock PORT CTLPORT` is the same TCP echo through the
+host's own sockets, against a host program's echo server on
+127.0.0.1:PORT (test/uring/echo): N connections (`-c`, up to 20 000 in
+this mode alone), non-blocking connects at most 64 in flight, each
+closed with a reset (`SO_LINGER` 0, so no `TIME_WAIT` holds the next
+run's ports); once all N are made, ROUNDS rounds (`-r`, 3) of a 32-byte
+message naming the connection and the round on every connection, every
+echo read back (`poll` over all of them) and compared; then one
+connection to CTLPORT, a byte, and the line the server sends back (its
+measurement of itself, idle) printed as `server: …`. A line per step
+with its time, `client ok` or `client: error …` (exit 2) when a
+connection, an echo or the measurement does not come within 120 s.
+DHCP, ping and the fuzz are not run. The Linux container's copy is a
+static linux-aarch64 build (test/uring/run.sh). `MS` is a `uint64_t`, so
+the file builds with `-Werror` against musl and glibc as well as
+Darwin's libc.
 
 **`test/net/host/run.sh MOTE ROOT [fd|tap]`**: builds the client and
 `host.mt` (with `--debug`, so the write hook's side table is loaded),

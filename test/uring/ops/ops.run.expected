@@ -1,0 +1,5 @@
+files: 22 bytes back: first and then the end
+deadlines: woken 1 2 3, the last after 90 ms or more
+cancel: the read cancelled after 50 ms; then 4 bytes: late
+ops: 100 of 100 round trips over 50 connections at once
+--- exit 0

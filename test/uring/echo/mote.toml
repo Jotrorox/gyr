@@ -1,0 +1,9 @@
+# test/uring/echo (docs/os.md §3.5): task 75's echo server, a task per
+# connection drawn from the data stack conns, which holds more than 10 000
+# of them (a host's pinned stack is a reservation: only what the instances
+# touch is resident).
+[project]
+name = "uring_echo"
+
+[memory]
+stacks = { conns = "2304 KB" }

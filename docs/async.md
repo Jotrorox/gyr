@@ -59,8 +59,8 @@ verifier type-checks it like any other struct. Fields, in this order:
 | tag | `tag` | `u8` | always, at offset 0 (§3) |
 | result | `ret` | the function's result type | the result is not `()` or `never` |
 | parameters | the parameter's name | its type (an aggregate parameter, `byval` in the IR, is held **by value**) | the parameter is live at the start (§4) |
-| registers | the local's name, or `rN` | its type (a `Handle<T>` is `u8`, §6) | live across at least one suspension point and not rematerialisable (§4) |
-| slots | the local's name, or `sN` | its type (every `Handle<T>` in it a `u8`, §6) | lives in the state (§4) |
+| registers | the local's name, or `rN` | its type (a `Handle<T>` is `u8`, `u16` on a host, §6) | live across at least one suspension point and not rematerialisable (§4) |
+| slots | the local's name, or `sN` | its type (every `Handle<T>` in it a `u8`, `u16` on a host, §6) | lives in the state (§4) |
 | nested states | `futN` | `G.state` of the awaited machine | one per `future` of an async function in the body, in instruction order |
 | wait flags | `flagN` | `&Atomic<bool>` | one per `Atomic<bool>.wait()` whose flag is not rematerialisable (§9) |
 
@@ -405,11 +405,17 @@ such a task may borrow (docs/roots.md, S4).
 
 ### Handles
 
-A `Handle<T>` is the **index of the slot** in its task's `@G.slots`, a
-`u8`, one byte in memory as well: after the pass every `Handle<T>` in a
-type — of a register, a slot, a state field, a `memcpy` — is `u8`, with
-the same layout, so a `Result<Handle<T>, Busy<G>>` keeps its bytes as a
-`Result<u8, Busy<G>>`.
+A `Handle<T>` is the **index of the slot** in its task's `@G.slots` (or
+of the instance of its dynamic pool, docs/exec.md §14.9), a `u8`, one
+byte in memory as well: after the pass every `Handle<T>` in a type — of a
+register, a slot, a state field, a `memcpy` — is `u8`, with the same
+layout, so a `Result<Handle<T>, Busy<G>>` keeps its bytes as a
+`Result<u8, Busy<G>>`. On a host (a 64-bit target) it is a `u16`, two
+bytes (`type_layout`, the AArch64 and x86-64 backends' scalar sizes), so
+that a dynamic pool may have up to 65 535 instances there — the 10 000
+connections of a server, docs/os.md §3.5 — where a part's stays at 255;
+`ctx.hidx` is the type, and a static task's handle (at most 32 slots) is
+cut to `u8` where it names its waker.
 
 Each handle must come from the spawns of one function, in the function
 that uses it: from a `spawn … wait`, directly or through `copy`, or

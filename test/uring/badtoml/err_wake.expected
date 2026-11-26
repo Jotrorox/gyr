@@ -1,0 +1,6 @@
+--- stderr
+mote.toml:8:8: error: [target] wake = "io_uring": host 'macos-aarch64' has no such wake source (its manifest's wake: kqueue)
+   8 | wake = "io_uring"
+     |        ^~~~~~~~~~
+1 error generated.
+--- exit 1

@@ -4,7 +4,7 @@
 // port of 127.0.0.1, hands the port over in a Signal, accepts and echoes
 // until the client closes its side; main connects, writes, shuts down and
 // reads everything back. Every wait (accept, connect, read, write) is in
-// the wake source: kqueue on macOS, epoll on Linux. run.sh runs it on
+// the wake source: kqueue on macOS, io_uring (and epoll) on Linux. run.sh runs it on
 // both AArch64 hosts.
 use exec.full.Signal
 use os.socket

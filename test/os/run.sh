@@ -6,9 +6,13 @@
 # Phase 3 web server's serve lines on std.net's host implementation (and
 # those lines compared with test/http/gate/net.mt's: the same, unchanged);
 # and proj/'s tests through `mote test --host HOST` against
-# proj.HOST.expected. macos-aarch64 runs natively on an Apple silicon Mac;
-# linux-aarch64 natively on Linux on AArch64, else in the container
-# MOTE_CONTAINER names (docs/host.md §10). A host that can run neither way
+# proj.HOST.expected; on linux-aarch64 the programs that wait in the wake
+# source again, built with --wake epoll (io_uring is the manifest's
+# first), against the same lines. macos-aarch64 runs natively on an Apple
+# silicon Mac; linux-aarch64 natively on Linux on AArch64, else in the
+# container MOTE_CONTAINER names (docs/host.md §10), which must let the
+# program make an io_uring (docs/os.md §3.4: --security-opt
+# seccomp=unconfined, and label=disable on an SELinux host). A host that can run neither way
 # is skipped with a line. The cases are golden `mote check` cases as well
 # (and the err_*.mt ones only that). idle.mt's measurement is logged.
 #
@@ -89,6 +93,14 @@ for h in macos-aarch64 linux-aarch64; do
 	(cd "$here" && bounded 120 "$mote" run --host "$h" --until 20s idle.mt -- -v) </dev/null 2>&1 |
 		sed -n "s/^slept/os: $h: idle.mt slept/p"
 	golden "proj.$h.expected" "$here/proj" "$mote" test --host "$h" --until 20s
+	# Linux's other wake source (docs/os.md §3.3): what waits in it, built
+	# with --wake epoll, against the same lines as on io_uring
+	if [ "$h" = linux-aarch64 ]; then
+		for c in idle ticks sleep echo pipe udp netudp sigint sigexec sigterm; do
+			golden "$c.$h.expected" "$here" "$mote" run --host "$h" --wake epoll --until 20s "$c.mt"
+		done
+		golden "http.$h.expected" "$here/http" "$mote" run --host "$h" --wake epoll --until 20s http.mt
+	fi
 done
 echo "os: $ran runs, $fail differ"
 [ "$fail" -eq 0 ]

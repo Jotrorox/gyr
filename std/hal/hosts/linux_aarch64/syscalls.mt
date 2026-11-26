@@ -170,6 +170,11 @@ pub struct Rusage c {
 // events: where the ready ones go (address and count); timeout in ms, -1
 // none; sigmask: 0, with its size 8.
 #[intrinsic] pub fn sys_epoll_pwait(ep: &Fd, events: &mut [EpollEvent], timeout: i32, sigmask: usize, size: usize) -> Result<u32, Errno>
+// io_uring (docs/os.md §3.4): params, a struct io_uring_params (120 bytes:
+// sq_entries, cq_entries, flags, …, the SQ ring's offsets at 40, the CQ
+// ring's at 80); enter's sig a sigset_t's address or 0, its size the last.
+#[intrinsic] pub fn sys_io_uring_setup(entries: u32, params: &mut [u8; 120]) -> Result<Fd, Errno>
+#[intrinsic] pub fn sys_io_uring_enter(ring: &Fd, to_submit: u32, min_complete: u32, flags: u32, sig: usize, size: usize) -> Result<u32, Errno>
 
 // std.os's files, sockets, processes and signals (docs/os.md §2): the
 // rest of what os.sys's Linux file calls. A path is the first byte of a

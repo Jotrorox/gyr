@@ -1,0 +1,4 @@
+--- stderr
+mote: error: --wake kqueue: host 'linux-aarch64' has no such wake source (its manifest's wake: io_uring, epoll)
+1 error generated.
+--- exit 1

@@ -573,6 +573,24 @@ static void toml_target_key(struct toml *t, struct ct_project *pr)
 		toml_eol(t, "target");
 		return;
 	}
+	if (!strcmp(key, "wake")) {   /* docs/os.md §3.4: checked against the host's manifest */
+		char v[32];
+		uint32_t va = t->i;
+		if (toml_str_value(t, v, sizeof v, "target", "wake", "\"io_uring\", \"epoll\", "
+				   "\"kqueue\" or \"iocp\"") != 0)
+			return;
+		if (strcmp(v, "io_uring") && strcmp(v, "epoll") && strcmp(v, "kqueue") &&
+		    strcmp(v, "iocp")) {
+			error_at(tspan(t, va, t->i), "[target] wake must be \"io_uring\", \"epoll\", "
+				 "\"kqueue\" or \"iocp\", not \"%s\"", v);
+			t->errors++;
+			return;
+		}
+		snprintf(pr->cfg.wake, sizeof pr->cfg.wake, "%s", v);
+		pr->cfg.wake_sp = tspan(t, va, t->i);
+		toml_eol(t, "target");
+		return;
+	}
 	if (strcmp(key, "opt")) {
 		skip_line(t);
 		return;
@@ -719,10 +737,14 @@ static void toml_flash_key(struct toml *t, struct ct_project *pr)
  * 65535; 0 when v is not one. */
 static uint64_t mem_size_max(const char *v, uint64_t max);
 
-/* A size of at most 65535 bytes ("N B", "N KB"): a pinned stack's. */
-static uint32_t mem_size(const char *v)
+/* A pinned stack's size: at most 65535 bytes ("N B", "N KB") on a part,
+ * whose tops are u16 offsets; up to 1 GiB ("N MB") on a host, whose
+ * pinned stack is a reservation (docs/stacks.md §11.1). The toml pass
+ * knows the part only when the project names it; stacks_check refuses a
+ * part's larger one otherwise. */
+static uint32_t mem_size(const char *v, int part)
 {
-	return (uint32_t)mem_size_max(v, 65535);
+	return (uint32_t)mem_size_max(v, part ? 65535 : 1u << 30);
 }
 
 /* A size in B, KB, MB or GB (KiB, MiB, GiB; 1024 each; MB only when max
@@ -796,10 +818,16 @@ static void toml_stacks(struct toml *t, struct ct_project *pr)
 			t->errors++;
 			return;
 		}
-		uint32_t bytes = mem_size(v);
+		int part = pr->cfg.device[0] && !pr->cfg.host[0];
+		uint32_t bytes = mem_size(v, part);
 		if (!bytes) {
-			error_at(tspan(t, sa, t->i), "the stack '%.*s' must have a size in B or KB, at most "
-				 "65535 bytes, not \"%s\"", (int)(kb - ka), t->s + ka, v);
+			if (part)
+				error_at(tspan(t, sa, t->i), "the stack '%.*s' must have a size in B or KB, "
+					 "at most 65535 bytes, not \"%s\"", (int)(kb - ka), t->s + ka, v);
+			else
+				error_at(tspan(t, sa, t->i), "the stack '%.*s' must have a size in B, KB or "
+					 "MB, at most 65535 bytes on a part and 1 GB on a host, not \"%s\"",
+					 (int)(kb - ka), t->s + ka, v);
 			t->errors++;
 		} else if (pr->cfg.npinned == CFG_MAX_PINNED) {
 			error_at(tspan(t, ka, kb), "more than CFG_MAX_PINNED (%d) named stacks",
@@ -844,7 +872,7 @@ static uint32_t net_value(uint32_t k, int quoted, const char *v)
 	if (quoted != net_keys[k].size)
 		return 0;
 	if (quoted) {
-		n = mem_size(v);
+		n = mem_size(v, 1);
 	} else {
 		for (const char *q = v; *q; q++) {
 			if (*q < '0' || *q > '9' || n > 100000)
@@ -1084,14 +1112,21 @@ static void toml_std_key(struct toml *t, struct ct_project *pr)
 
 static void toml_run_key(struct toml *t, struct ct_project *pr)
 {
-	char key[64], v[128];
+	char key[64], v[CFG_CONTAINER_MAX + 1];
 	uint32_t ka, kb;
 	if (toml_key(t, key, sizeof key, &ka, &kb, "run") != 0)
 		return;
 	if (!strcmp(key, "container")) {
+		uint32_t va = t->i;
 		if (toml_str_value(t, v, sizeof v, "run", "container",
 				   "a container image or runtime name") != 0)
 			return;
+		if (strlen(v) >= CFG_CONTAINER_MAX) {   /* never cut short */
+			error_at(tspan(t, va, t->i), "[run] container is longer than CFG_CONTAINER_MAX "
+				 "(%d) bytes", CFG_CONTAINER_MAX - 1);
+			t->errors++;
+			return;
+		}
 		snprintf(pr->cfg.container, sizeof pr->cfg.container, "%s", v);
 		toml_eol(t, "run");
 		return;

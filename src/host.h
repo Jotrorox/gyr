@@ -110,6 +110,8 @@ struct host_manifest {
 	uint32_t nlink_modes;
 	uint8_t wake[HOST_MAX_WAKES];
 	uint32_t nwake;
+	uint8_t wake_sel;         /* the program's wake source: --wake, [target] wake, else wake[0]
+				   * (docs/os.md §3.4) */
 	const char *boundary_lib; /* "" for Syscall, library path for Import */
 	uint32_t page_size;
 	uint8_t va_bits;          /* manifest default virtual address width */
@@ -129,6 +131,7 @@ struct host_manifest {
 struct host_opts {
 	const char *host; /* CLI host name (may use '-' or '_') */
 	int dump;         /* print the host table (--manifest) */
+	const char *wake; /* --wake NAME; NULL: [target] wake, else the manifest's first */
 	FILE *out;        /* where the dump goes; NULL: stdout */
 };
 
@@ -145,6 +148,9 @@ int host_check(struct program *p, const struct host_opts *o);
  * /proc/cpuinfo ("address sizes : ... bits virtual") and falls back to
  * h->va_bits when unavailable. */
 uint8_t host_va_bits(const struct host_manifest *h);
+
+/* A wake kind's name: "io_uring", "epoll", "kqueue", "iocp". */
+const char *host_wake_name(uint8_t w);
 
 /* Prints the host manifest summary (used by `mote check --manifest --host`). */
 void host_print(const struct host_manifest *h, FILE *out);

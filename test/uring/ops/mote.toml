@@ -1,0 +1,7 @@
+# test/uring/ops (docs/os.md §3.5): the wake source's operations, with the
+# pools of its echo server and its clients.
+[project]
+name = "uring_ops"
+
+[memory]
+stacks = { conns = "16 KB", clients = "16 KB" }

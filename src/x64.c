@@ -36,8 +36,9 @@ uint32_t x64_type_align(struct type *t)
 	case TY_UNIT:
 	case TY_NEVER:
 	case TY_BOOL:
-	case TY_HANDLE:
 		return 1u;
+	case TY_HANDLE:   /* a u16 on a host (docs/async.md §6) */
+		return 2u;
 	case TY_INT:
 	case TY_FLOAT: {
 		uint32_t b = (t->bits + 7u) / 8u;
@@ -75,8 +76,9 @@ uint32_t x64_type_size(struct type *t)
 	case TY_NEVER:
 		return 0u;
 	case TY_BOOL:
-	case TY_HANDLE:
 		return 1u;
+	case TY_HANDLE:
+		return 2u;
 	case TY_INT:
 	case TY_FLOAT: {
 		uint32_t b = (t->bits + 7u) / 8u;
@@ -136,8 +138,9 @@ uint8_t x64_scalar_sz(const struct type *t)
 		return X64_SZ64;
 	switch (t->kind) {
 	case TY_BOOL:
-	case TY_HANDLE:
 		return X64_SZ8;
+	case TY_HANDLE:
+		return X64_SZ16;
 	case TY_INT:
 	case TY_FLOAT:
 		if (t->bits <= 8u)

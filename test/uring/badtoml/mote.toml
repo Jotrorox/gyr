@@ -1,0 +1,8 @@
+# test/uring/badtoml (docs/os.md §3.4): [target] wake must name a wake
+# kind, and one the host manifest lists.
+[project]
+name = "badtoml"
+
+[target]
+host = "macos-aarch64"
+wake = "io_uring"

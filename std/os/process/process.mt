@@ -123,3 +123,12 @@ pub fn wait(c: Child) -> Result<ExitStatus, Errno> {
 
 // The process ends with status, the other tasks with it.
 pub fn exit(status: i32) -> never { host.exit(status) }
+
+// This process's CPU time, user and system, as the kernel's accounting
+// counts it, in µs: on Linux utime + stime of /proc/self/stat (whole
+// ticks of 10 ms), on macOS getrusage's (docs/os.md §6).
+pub fn cpu_us() -> u64 { sys.stat_cpu_us() }
+
+// This process's resident set in KB: on Linux VmRSS of /proc/self/status
+// (now), on macOS getrusage's ru_maxrss (the peak).
+pub fn resident_kb() -> u64 { sys.resident_kb() }

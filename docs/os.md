@@ -5,16 +5,17 @@ program (Phase 4 task 81's first implementation, on macOS over the
 manifest's libSystem imports; task 74's over Linux's raw system calls
 behind the same names, with directories, maps, UDP, the wall clock and
 signals on both), of its wake source, the trait the host's executor
-sleeps in (docs/exec.md §16; task 75's io_uring goes behind the same
-trait), and of std.net's handles on a host, which std.os's sockets
-implement (§12). The code follows this file; when they
+sleeps in (docs/exec.md §16: kqueue on macOS, and on Linux task 75's
+io_uring with epoll as the fallback a build chooses, §3.4), and of
+std.net's handles on a host, which std.os's sockets implement (§12). The code follows this file; when they
 disagree, the code is wrong or this file is changed first, in the same
 commit.
 
 What std.os rests on is the host's boundary (docs/host.md §9): the
 manifest's `sys_*` wrappers, `hal.host`'s affine `Fd` and `Errno`, and
-`hal.host`'s process built-ins (`exit`, `mem_u8`, `mem_word`, `addr`,
-`addr_of`, `view`, `view_mut`, `ARGS`, `HANDLED`; docs/host.md §9.1).
+`hal.host`'s process built-ins (`exit`, `mem_u8`, `mem_u32`, `mem_word`,
+`addr`, `addr_of`, `view`, `view_mut`, `wake_ring`, `ARGS`, `HANDLED`;
+docs/host.md §9.1).
 Nothing in `src/` knows std.os: no `os_*` built-in exists, and every call
 std.os makes is an import (an `IRI_IMPORT` on macOS) or a system call
 (`IRI_SYSCALL` on Linux) of the manifest. What the compiler does for
@@ -27,9 +28,11 @@ std.os is general: a signal's handler is an `#[isr]` fn (§10, docs/host.md
 |---|---|---|
 | `os` | `std/os/os.mt` | the list below; `Errno`, `Fd` |
 | `os.sys` | `sys/path.mt`, `sys/sys.macos.mt`, `sys/sys.linux.mt` | the boundary std.os is written against (§2) |
-| `os.wake` | `wake/wake.mt`, `wake/source.macos.mt`, `wake/source.linux.mt` | `WakeSource`, `Interest`, the executor's source, a descriptor's wait (§3) |
+| `os.wake` | `wake/wake.mt`, `wake/source.macos.mt`, `wake/source.linux.mt` | `WakeSource`, `Interest`, `Io`, `Op`, the operations' table, the executor's source, a descriptor's wait and the submitted calls (§3) |
+| `os.wake.linux` | `wake/linux/linux.mt` | Linux's source as built: io_uring or epoll (§3.4) |
 | `os.kqueue` | `kqueue/kqueue.mt` | macOS's source: kqueue (§3.2) |
-| `os.epoll` | `epoll/epoll.mt` | Linux's source: epoll (§3.3) |
+| `os.uring` | `uring/uring.mt` | Linux's source: io_uring (§3.4) |
+| `os.epoll` | `epoll/epoll.mt` | Linux's fallback source: epoll (§3.3) |
 | `os.file` | `file/file.mt` | `File` (§4) |
 | `os.dir` | `dir/dir.mt` | `Dir`, `Entry`, `Kind`; making and removing a directory (§4.1) |
 | `os.mmap` | `mmap/mmap.mt` | `Mmap`: a file mapped, its bytes a `&mapped [u8]` (§9) |
@@ -130,39 +133,87 @@ would get a mode of whatever was in a register.
 ## 3. The wake source (`os.wake`)
 
 When no task is ready, the host's full executor (docs/exec.md §16)
-blocks in its wake source until a descriptor a task armed is ready or
-the timer queue's next deadline comes; an idle program uses no CPU. The
-wake source is a trait, so each OS (and task 75's io_uring after it)
-gives one implementation and the executor is written once:
+blocks in its wake source until an operation a task started completes
+or the timer queue's next deadline comes; an idle program uses no CPU.
+The wake source is a trait, so each OS gives implementations and the
+executor is written once: macOS's kqueue (§3.2), Linux's io_uring
+(§3.4) and its fallback epoll (§3.3).
 
 ```
 pub enum Interest { Read, Write }
+pub struct Io { pub op: u8, pub fd: i32, pub addr: usize, pub len: u32, pub off: u64, pub flags: u32 }
 
 pub trait WakeSource {
     fn open(&mut self) -> Result<(), Errno>
-    fn arm(&mut self, fd: i32, interest: Interest, waker: u8) -> Result<(), Errno>
-    fn disarm(&mut self, fd: i32)
-    fn armed(&self) -> bool
-    fn wait(&mut self, timeout_us: i64) -> u32
+    fn arm(&mut self, fd: i32, interest: Interest, ud: u64) -> Result<(), Errno>
+    fn submit(&mut self, io: &Io, ud: u64) -> Result<(), Errno>
+    fn cancel(&mut self, fd: i32, interest: Interest, ud: u64)
+    fn wait(&mut self, timeout_us: i64)
     fn wait_fd(&mut self, fd: i32, interest: Interest) -> Result<(), Errno>
 }
 ```
 
+**Operations.** Whatever a task waits for in the wake source is an
+operation, a slot of `os.wake`'s table: `OPS_MAX` (12 288) slots, each a
+state (free, in flight, done), a result (`i32`), and a link of the free
+list, in statics (`STATE`, `RES`, `NEXT`; 7 bytes a slot, in `.bss`, so
+only the slots a program has used are resident). An operation's **user
+data** is `(slot + 1) << 8 | (waker + 1)`: the slot, and the ready bit of
+the task that waits (docs/exec.md §14.3), plus one (0: none). It crosses
+the kernel in the event's or the SQE's user-data field and comes back
+with the completion — the task parks with its waker in the user-data
+field. A completion (`os.wake.complete(ud, res)`) marks the slot done
+with `res` and sets the waker's ready bit; user data 0 is no operation
+(a timeout's, a cancel's, a signal's event). The task, polled, finds its
+own slot done and goes on — or not yet: the instances of a dynamic pool
+share one waker (docs/exec.md §14.9), so each looks at its own slot, and
+an instance whose slot is still in flight stays parked without a system
+call. More than `OPS_MAX` in flight is `Err(EMFILE)`.
+
+While it is in flight an operation is an affine `Op { ud, fd, kind }`
+in the waiting future's state. Its closer is `os.wake.close`: a task
+cancelled while it waits (`with_timeout`, a handle's `cancel`,
+docs/async.md §7) closes it, and the closer has the source cancel it in
+the kernel (`cancel`) — io_uring then waits until the kernel has
+completed it — before the slot is free again. So a buffer a submitted
+call writes is never written after its task is gone, and a slot is
+never completed by a stale event.
+
+**Two shapes.**
+
+- *Readiness* (kqueue, epoll, and io_uring's `POLL_ADD` for what still
+  waits by readiness): the task makes its non-blocking call; on `EAGAIN`
+  it awaits `os.wake.ready(fd, interest)`, which takes a slot, arms the
+  descriptor with its user data (`arm`) and suspends until the slot
+  completes; then it makes its call again. A spurious poll finds its slot
+  still in flight and stays parked.
+- *Completion* (io_uring): the task submits the call itself
+  (`os.wake.io(Io)`: a slot, `submit`, suspended until done) and the
+  completion's result is the call's — a count, or −errno.
+  `os.wake.recv`, `send`, `read`, `write` (at an offset, `AT_POSITION`
+  for the descriptor's), `accept` and `connect` are its calls, one SQE
+  each. A call's memory crosses as a number (`hal.host.addr`), which
+  async lowering does not see: each of them uses its buffer again after
+  its await, so the buffer and the caller's local it borrows stay in the
+  task's state until the kernel is done with them; a connect's sockaddr,
+  which the kernel reads when it takes the SQE, is submitted at once.
+
+Where no executor runs (a plain `fn main`, `.block()`, a test),
+`exec.event.executor()` is false and folded: nothing is submitted or
+armed, and a wait is `wait_fd` on the spot.
+
+The methods:
+
 - `open`: the source made (once; again does nothing).
-- `arm(fd, interest, waker)`: one readiness of `fd` for `interest`
-  notified; when it comes, `wait` gives the bit of `waker` (a ready bit
-  of the full executor, docs/exec.md §14.3). The waker crosses the kernel
-  in the event's user data, plus one (0: no waker). Arming a descriptor
-  again before it fires replaces its waiter. At most `WAKE_MAX` (64)
-  descriptors are armed at once; one more is `Err(EMFILE)`.
-- `disarm(fd)`: `fd` is being closed; it is armed no more (the kernel
-  drops a closed descriptor's registrations itself).
-- `armed()`: whether anything is armed.
-- `wait(timeout_us)`: blocks until an armed descriptor is ready or
-  `timeout_us` passes (−1: no limit; a wait of more than a day ends after
-  a day and the executor goes round again), and gives the ready bits of
-  the wakers whose descriptors came; each of them is armed no more.
-  `EINTR` gives none.
+- `arm(fd, interest, ud)`: one readiness of `fd` for `interest`
+  completes `ud`'s operation (with 0, or `POLL_ADD`'s mask).
+- `submit(io, ud)`: a completion source queues the call (a readiness
+  source has none: `Err(ENOSYS)`, and std.os never calls it there).
+- `cancel(fd, interest, ud)`: `ud`'s operation will not complete after
+  this returns, and the kernel touches none of its memory: kqueue deletes
+  the event, epoll the registration, io_uring cancels and waits.
+- `wait(timeout_us)`: blocks until an operation completes or
+  `timeout_us` passes (−1: no limit), and completes every one that came.
 - `wait_fd(fd, interest)`: blocks until `fd` allows `interest`, where no
   executor runs.
 
@@ -170,27 +221,28 @@ Each OS's file of `os.wake` names its implementation `Source` and its
 empty value `EMPTY`; `os.wake` keeps one, `static var SOURCE: Source`,
 and calls it only through functions generic over `W: WakeSource`, so a
 `Source` that lacks a method of the trait is a type error at those calls
-(dispatch is static, docs/bytes.md §6.1).
+(dispatch is static, docs/bytes.md §6.1). `armed()` is whether any slot
+is in flight.
 
 ### 3.1 What the executor and the descriptors' waits call
 
 | function | caller | what |
 |---|---|---|
-| `wake.start()` | exec.full's `clock_start` | opens the source; a host that cannot open one cannot run the executor: one line on stderr and exit 71 |
-| `wake.armed()` | exec.full's `idle` | whether a descriptor is armed |
-| `wake.wait(t)` | exec.full's `idle` | `Source.wait(t)`, its bits into the ready mask (`event.wake_bits`) |
-| `wake.arm(fd, interest)` | a descriptor's wait | with an executor, `Source.arm` with the waker of the task being polled (`event.current()`); without one (`.block()`, a plain `fn main`, a test), `Source.wait_fd` on the spot |
-| `wake.disarm(fd)` | a handle's close | `Source.disarm` |
-| `async wake.ready(fd, interest)` | `accept`, `connect`, `read`, `write` | `arm`, then (with an executor) `await event.pending()` |
+| `wake.start()` | exec.full's `clock_start` | opens the source; a host that cannot open one cannot run the executor: one line on stderr and exit 71 (on io_uring the line says io_uring_setup failed and names `--wake epoll`) |
+| `wake.armed()` | exec.full's `idle` | whether an operation is in flight |
+| `wake.wait(t)` | exec.full's `idle` | `Source.wait(t)` |
+| `async wake.ready(fd, interest)` | `accept`, `connect`, `read`, `write` and the udp and std.net waits | with an executor, a slot armed and awaited; without one, `Source.wait_fd` on the spot |
+| `async wake.recv`, `send`, `read`, `write`, `accept`, `connect` | `os.socket.tcp`, `os.socket`, `os.file` on io_uring | one submitted call, its result |
+| `wake.disarm(fd)` | a handle's close | nothing: no operation is in flight on a descriptor being closed (its task holds the handle; a cancelled one's closer cancelled it first) |
 
-**A descriptor's wait** is readiness, then the call: the task makes its
-non-blocking call; on `EAGAIN` it awaits `wake.ready`, which arms the
-descriptor with its waker and suspends; the readiness sets that bit, the
-executor polls the task, and it makes its call again. A spurious poll (an
-`event.wake()` wakes every task, docs/exec.md §14.3) finds `EAGAIN` again
-and arms again. Task 75's io_uring futures submit the call instead and
-complete with its result; the trait's `arm` and `wait` are what both
-shapes share.
+std.os's handles choose the shape when the program is built:
+`if host.wake_ring() { if event.executor() { … } }` (both folded,
+docs/host.md §9.1) takes the completion path on io_uring with an
+executor, and the readiness loop otherwise, which is also what a call
+the ring answers with `EAGAIN` falls back on. `socket.accept` first
+takes a connection already waiting with a non-blocking `accept`, so a
+server accepts a burst in one turn, and submits an `ACCEPT` only when
+there is none.
 
 The two-waiters check (docs/exec.md §14.6) does not see these waits:
 each descriptor is inside an affine handle, which one task holds, so two
@@ -199,14 +251,13 @@ system does not let them share.
 
 ### 3.2 macOS: kqueue (`os.kqueue`)
 
-`Kqueue { kq, n, fds, filters }`: the kqueue's descriptor (−1 until
-`open`), and the armed table, `(fd, filter)` pairs. `arm` adds a
+`Kqueue { kq }`: the kqueue's descriptor (−1 until `open`). `arm` adds a
 one-shot `EVFILT_READ` or `EVFILT_WRITE` event (`EV_ADD | EV_ONESHOT |
-EV_RECEIPT`, its `udata` the waker plus one) and reads its receipt back,
-so a failed registration is its errno at once. `wait` is one `kevent`
-with no changes and room for 16 events, its timeout the deadline's
-`timespec`; each event leaves the table and sets its waker's bit.
-`wait_fd` arms with no waker and waits for that event.
+EV_RECEIPT`, its `udata` the user data) and reads its receipt back, so a
+failed registration is its errno at once; `cancel` deletes it
+(`EV_DELETE`). `wait` is one `kevent` with no changes and room for 128
+events, its timeout the deadline's `timespec`; each event completes its
+operation. `wait_fd` arms with no user data and waits for that event.
 
 ### 3.2a Signals and the sleep
 
@@ -219,32 +270,153 @@ executor's test (`cli`, `take_ready`) runs with them blocked, and each
 source lets them through for its wait alone:
 
 - **kqueue**: `open` also registers each handled signal
-  (`hal.host.HANDLED`) as an `EVFILT_SIGNAL` event; `wait` unblocks the
-  handled signals, calls `kevent`, and blocks them again. A signal that
-  came while they were blocked is delivered at the unblock (its handler
-  runs) and its event is in the queue, so `kevent` returns at once; one
-  during the call ends it (`EINTR`).
+  (`hal.host.HANDLED`) as an `EVFILT_SIGNAL` event (user data 0);
+  `wait` unblocks the handled signals, calls `kevent`, and blocks them
+  again. A signal that came while they were blocked is delivered at the
+  unblock (its handler runs) and its event is in the queue, so `kevent`
+  returns at once; one during the call ends it (`EINTR`).
 - **epoll**: `wait` passes `epoll_pwait` a signal mask with nothing
   blocked: a pending signal is delivered as the call starts, which it
   ends with `EINTR`.
+- **io_uring**: the same through `io_uring_enter`'s signal mask (its
+  `sig` argument, an 8-byte `sigset_t` with nothing blocked, without
+  `IORING_ENTER_EXT_ARG`): the sleep's `io_uring_enter` returns `EINTR`
+  for a signal pending at its start or arriving during it.
 
 The executor's end changes with it: with no ready task, no deadline and
-nothing armed, a program that handles a signal sleeps (until one comes)
-rather than exit (docs/exec.md §16). A source behind the trait that waits
-some other way (task 75's io_uring: `io_uring_enter`'s signal mask) must
-let the handled signals through for its wait in the same way.
+nothing in flight, a program that handles a signal sleeps (until one
+comes) rather than exit (docs/exec.md §16). test/os's signal programs run
+on io_uring and on epoll (§11).
 
-### 3.3 Linux: epoll (`os.epoll`)
+### 3.3 Linux's fallback: epoll (`os.epoll`)
 
-`Epoll { ep, n, fds }`. `arm` registers the descriptor with
-`EPOLLIN` or `EPOLLOUT`, and `EPOLLONESHOT`, its data `fd << 8 | waker +
-1` (`EPOLL_CTL_ADD`, or `EPOLL_CTL_MOD` on `EEXIST`: a one-shot
-registration stays in the set, disabled); a descriptor is one
-registration, so arming it for reading and writing at once leaves the
-later interest. `wait` is one `epoll_pwait` with room for 16 events, its
-timeout in milliseconds rounded up (a deadline is never early, and up
-to a millisecond late). Task 75 puts io_uring before it, behind the same
-trait, selected by the manifest's `wake`.
+`Epoll { ep }`. `arm` registers the descriptor with `EPOLLIN` or
+`EPOLLOUT`, and `EPOLLONESHOT`, its data the user data (`EPOLL_CTL_ADD`,
+or `EPOLL_CTL_MOD` on `EEXIST`: a one-shot registration stays in the
+set, disabled); a descriptor is one registration, so arming it for
+reading and writing at once leaves the later interest. `cancel` deletes
+the registration. `wait` is one `epoll_pwait` with room for 128 events,
+its timeout in milliseconds rounded up (a deadline is never early, and up
+to a millisecond late); each event completes its operation.
+
+epoll is the source a program is built for where the kernel has no
+io_uring, or refuses it: `[target] wake = "epoll"` in mote.toml or
+`--wake epoll` (§3.4). It is also every Linux program's `wait_fd`: where
+no executor runs nothing is submitted, so the wait on the spot is
+`epoll_pwait` on one descriptor on either build, and a plain `fn main`
+or a test makes no ring.
+
+### 3.4 Linux: io_uring (`os.uring`)
+
+Linux's wake source is io_uring, the host manifest's first wake kind
+(`linux_aarch64`'s `wake: [WakeKind.IoUring, WakeKind.Epoll]`,
+docs/host.md §3). Which one a program is built for is the compiler's
+choice, never a run-time fallback: `--wake io_uring|epoll` on the command
+line, else `[target] wake` of mote.toml, else the manifest's first; a
+kind the manifest does not list is an error naming those it does
+(test/uring/err_wake.mt, test/uring/badtoml/). The choice is
+`hal.host.wake_ring()`, an intrinsic the lowering folds like
+`exec.event.exec_full()`, so `os.wake.linux`'s `Linux { u: Uring, e:
+Epoll }` lowers only the branch the program takes: a program's executor
+carries io_uring's code or epoll's, never both. `mote size --host`
+prints the choice on its last line, `wake source: io_uring` or `wake
+source: epoll (the fallback)` (test/uring/wake_size.mt,
+test/uring/toml_wake/).
+
+**The ring.** One per executor: its state is the `Uring` in os.wake's
+`SOURCE`, a program's statics, so task 76's workers, each a program with
+an executor of its own, each have their own. `open` is
+`io_uring_setup(1024, …)` with `IORING_SETUP_CQSIZE` and 16 384
+completion entries (room for a completion of every slot the table can
+have in flight, so the completion ring never overflows); the SQ and CQ
+rings (one map with `IORING_FEAT_SINGLE_MMAP`) and the SQE array are
+mapped `MAP_SHARED | MAP_POPULATE`, and the SQ array is written once,
+each submission slot's index its own. `Uring` keeps where the kernel's
+heads and tails are, its own submission tail and completion head, and
+the deadline's `timespec`.
+
+**Submitting.** `arm` (a one-shot `IORING_OP_POLL_ADD` with `POLLIN` or
+`POLLOUT`) and `submit` (the call's opcode — `RECV`, `SEND`, `READ`,
+`WRITE`, `ACCEPT` with `SOCK_NONBLOCK | SOCK_CLOEXEC`, `CONNECT` — its
+descriptor, address, length, offset and flags) write the next SQE, its
+user data the operation's, and move the submission tail; nothing enters
+the kernel then. When the ring is full, what is queued is submitted
+first (`io_uring_enter` with no wait). The SQ tail is stored for the
+kernel just before each `io_uring_enter`, which reads it on this thread.
+
+**The sleep.** `wait(t)` queues, when there is a deadline, an
+`IORING_OP_TIMEOUT` for `t` µs that one completion ends too (`off` 1, user
+data 0: a sleep that a completion ended leaves no timer behind; timers go
+through the ring), then makes one `io_uring_enter` that submits
+everything queued and waits for one completion (`IORING_ENTER_GETEVENTS`,
+`min_complete` 1, the signal mask of §3.2a). Then every completion on the
+ring is taken: the CQ tail read with one 32-bit load (`hal.host.mem_u32`)
+and a fence after it (the entries are read after the tail that publishes
+them), each entry's user data and result completed, a fence, and the CQ
+head stored for the kernel (byte by byte, low byte first, so the kernel
+never sees a head ahead of the real one).
+
+**Cancelling.** `cancel(…, ud)` queues an `IORING_OP_ASYNC_CANCEL` of
+`ud` and enters the kernel, taking completions, until `ud`'s own has
+come (`-ECANCELED`, or its result if it finished first). `wait_fd` —
+not used by os.wake.linux, which waits on the spot with epoll — is a
+`POLL_ADD` and completions until it came.
+
+**When the kernel refuses.** Docker's and podman's default seccomp
+profiles block the `io_uring_*` system calls (`ENOSYS`, or `EPERM`), and
+on an SELinux host (Fedora CoreOS, podman's machine) the container's
+label denies `io_uring_setup` too (`EACCES`). A program built for
+io_uring then cannot start its executor: `wake.start` prints `mote:
+io_uring_setup failed: …` and exits 71. A container that runs io_uring
+programs is started with `--security-opt seccomp=unconfined` (or a
+profile that allows the three calls) and, on an SELinux host, `--security-opt
+label=disable`; `MOTE_CONTAINER` for the suite carries both (docs/host.md
+§10). `os.uring.probe()` asks for a ring (and closes it): test/uring's
+script runs test/uring/probe.mt where its io_uring leg runs and fails
+with its line — never falls back to epoll — when there is none.
+
+### 3.5 The 10 000-connection echo (Phase 4 task 75's Done lines)
+
+`test/uring/echo` is a TCP echo server with a task per connection: a
+`#[pool(dynamic, stack = conns)]` of instances holding a 64-byte buffer
+and the stream (208 bytes each on io_uring), its stack 2304 KB (a host's
+pinned stack is a reservation, docs/stacks.md §11.1, and a host's pool
+up to 65 535 instances, docs/async.md §6). It listens on two free ports
+of 127.0.0.1; test/net/netclient.c's socket mode (the Phase 3 test
+client, `netclient -c N -r ROUNDS sock PORT CTLPORT`) makes 10 000
+connections, at most 64 connects in flight, holds them all open, sends a
+32-byte message on every one three times and compares each echo, then
+makes one connection to the control port, where the server — every
+connection still open and silent — measures itself over two seconds
+idle: its CPU time (`os.process.cpu_us`, utime + stime of
+/proc/self/stat on Linux, getrusage on macOS, §6) and its resident set
+(`os.process.resident_kb`, VmRSS of /proc/self/status; ru_maxrss on
+macOS), and sends the line back.
+
+`test/uring/run.sh` runs it on three legs — linux-aarch64 on io_uring,
+linux-aarch64 built `--wake epoll`, macos-aarch64 on kqueue (Linux
+natively on AArch64 or in `MOTE_CONTAINER`, with a static
+linux-aarch64 build of netclient.c by `$LINUX_CC` or `zig cc -target
+aarch64-linux-musl`; a leg that cannot run here is skipped with a line)
+— and gates each: the text `mote size --host` prints ≤ 32 768 bytes,
+10 000 connections at once with none refused, resident ≤ 4096 KB, 0 %
+CPU while idle; and on each leg test/uring/ops/ops.mt's lines (files by
+`read_async`/`write_async`, three deadlines through the timer queue, a
+read cancelled in flight by `with_timeout` and the connection read
+again, 100 operations over 50 connections at once) against
+`ops/ops.run.expected`. Before the io_uring leg it probes for the ring
+(§3.4). Its numbers, committed in `test/uring/results.txt` (`UPDATE=1`):
+
+| leg | code | connections | resident | CPU over 2 s idle |
+|---|---|---|---|---|
+| linux-aarch64, io_uring (container) | 19 560 B | 10 000 | 2 476 KB | 0 µs (0 %) |
+| linux-aarch64, epoll (container) | 17 676 B | 10 000 | 1 836 KB | 0 µs (0 %) |
+| macos-aarch64, kqueue (M-series Mac) | 17 688 B | 10 000 | 3 152 KB (peak) | 36 µs (0 %) |
+
+The io_uring leg's resident set is epoll's and the ring's maps: 256 KB
+of completion entries and 64 KB of SQEs, mapped populated. In the podman
+machine the 10 000 connections are made in about 0.06 s and each round
+of 10 000 echoes takes 0.03 s on either Linux source.
 
 ## 4. `os.file`
 
@@ -258,6 +430,8 @@ pub fn read(f: &mut File, buf: &mut [u8]) -> Result<usize, Errno>      // 0 at t
 pub fn read_at(f: &File, buf: &mut [u8], offset: u64) -> Result<usize, Errno>
 pub fn read_all(f: &mut File, buf: &mut [u8]) -> Result<usize, Errno>  // until full or the end
 pub fn write(f: &mut File, data: &[u8]) -> Result<(), Errno>          // all of it
+pub async fn read_async(f: &File, buf: &mut [u8], offset: u64) -> Result<usize, Errno>
+pub async fn write_async(f: &File, data: &[u8], offset: u64) -> Result<(), Errno>   // all of it
 pub fn sync(f: &File) -> Result<(), Errno>
 pub fn size(f: &File) -> Result<u64, Errno>                         // fstat's st_size
 pub fn fd(f: &File) -> &Fd                                          // borrowed (os.mmap maps it)
@@ -274,7 +448,12 @@ close — is the affine checker's error at compile time
 (docs/async.md §7): a cancelled task that held a `File` closes it. Every
 call is again on `EINTR`; reads and writes block the thread, since a
 regular file is always ready (kqueue and epoll have nothing to wait for
-on one).
+on one). `read_async` and `write_async` are the File futures of §3: on
+io_uring with an executor each is one submitted `IORING_OP_READ` or
+`IORING_OP_WRITE` at the offset (a short write goes on from where it
+ended), the task parked until it completes and the executor's other
+tasks running meanwhile; elsewhere they are `read_at` and `pwrite` on
+the spot (test/uring/ops/ops.mt).
 
 ### 4.1 `os.dir`
 
@@ -304,7 +483,7 @@ pub struct SocketAddr { pub ip: [u8; 4], pub port: u16 }
 pub fn localhost(port: u16) -> SocketAddr            // 127.0.0.1
 pub fn any(port: u16) -> SocketAddr                  // 0.0.0.0
 pub affine struct TcpListener { fd: Fd }
-pub fn listen(addr: SocketAddr) -> Result<TcpListener, Errno>     // SO_REUSEADDR, backlog BACKLOG (128)
+pub fn listen(addr: SocketAddr) -> Result<TcpListener, Errno>     // SO_REUSEADDR, backlog BACKLOG (4096, the kernel caps it)
 pub fn local_addr(l: &TcpListener) -> Result<SocketAddr, Errno>  // the port of listen(localhost(0))
 pub async fn accept(l: &mut TcpListener) -> Result<tcp.TcpStream, Errno>
 pub fn close(l: TcpListener)
@@ -369,6 +548,8 @@ pub fn success(s: &ExitStatus) -> bool
 pub affine struct Pipe { pub read: file.File, pub write: file.File }
 pub fn pipe() -> Result<Pipe, Errno>
 pub fn exit(status: i32) -> never                   // hal.host.exit
+pub fn cpu_us() -> u64                              // this process's CPU time, µs
+pub fn resident_kb() -> u64                         // this process's resident set, KB
 ```
 
 `start` builds the C argv (a NULL-terminated array of the strings'
@@ -377,6 +558,14 @@ addresses, `hal.host.addr`) and passes `envp` as the process got it
 only what `stdin`/`stdout`/`stderr` put on its 0, 1 and 2. How the child
 is started differs per OS (§8). `wait` blocks the thread (a wait in the
 wake source, `EVFILT_PROC` or a pidfd, is not written: §7).
+
+`cpu_us` and `resident_kb` are the process measuring itself (os.sys's
+`stat_cpu_us` and `resident_kb`): on Linux utime + stime of
+/proc/self/stat (its 14th and 15th fields, whole ticks of 10 ms) and
+VmRSS of /proc/self/status (now), read with `open`/`read` of os.sys; on
+macOS, which has no /proc, getrusage's user and system time and its
+`ru_maxrss` (the peak, in bytes on Darwin). test/uring/echo reports both
+(§3.5).
 
 **Clocks.** `monotonic_ns()`, `monotonic_us()` (`CLOCK_MONOTONIC`, which
 never goes back: the executor's clock, docs/exec.md §16), `realtime_ns()`
@@ -574,8 +763,16 @@ signal a single-threaded process sends itself is delivered before
   two signals, the executor asleep between; `http/http.mt`, the Phase 3
   web server (§12) answering a client task over a real socket — then
   proj/'s tests against `proj.HOST.expected`, and the web server's serve
-  lines against test/http/gate/net.mt's. The skips are lines, never
-  silent.
+  lines against test/http/gate/net.mt's. On linux-aarch64 the programs
+  run on io_uring (the manifest's first wake kind), and those that wait
+  in the wake source — `idle`, `ticks`, `sleep`, `echo`, `pipe`, `udp`,
+  `netudp`, the three signal programs and `http` — again built `--wake
+  epoll`, against the same lines. The skips are lines, never silent.
+- `test/uring/run.sh` (`./test/run.sh`'s `uring`): §3.5's echo with
+  10 000 connections and `ops/ops.mt` on io_uring, epoll and kqueue, the
+  ring probed first; golden cases of the choice of source
+  (`err_wake.mt`, `wake_size.mt`, `toml_wake/`, `badtoml/`) and
+  `echo/src/main.mt`'s `mote size --tasks` (a pool of 11 342 instances).
 - The compile errors, golden `mote check` cases: `err_double_close.mt`
   (a `File` closed twice), `err_dir_twice.mt`, `err_wait_twice.mt`,
   `err_udp_twice.mt`, `err_mmap_twice.mt` (each handle affine),

@@ -1,0 +1,7 @@
+# Phase 4 task 75's Done lines (docs/os.md §3.5), measured by test/uring/run.sh
+# (UPDATE=1 rewrites this file): the echo server test/uring/echo with 10 000
+# connections from test/net/netclient.c's socket mode, on each wake source.
+# host                   source      code    conns  resident   CPU over 2000 ms idle
+linux-aarch64            io_uring   19720 B   10000   2480 KB      0 us (0 %)
+linux-aarch64            epoll      17836 B   10000   1840 KB      0 us (0 %)
+macos-aarch64            kqueue     17728 B   10000   3136 KB     25 us (0 %)

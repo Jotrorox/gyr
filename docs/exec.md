@@ -1102,7 +1102,8 @@ order". mote.toml names the stack, `[memory] stacks = { clients = "1200 B"
 }`; the data-stack pass pins it in the region for that pool alone
 (docs/stacks.md §11.1). Async lowering gives the task one waker and, as
 its instances, the stack's bytes cut in states rounded to the part's word
-(at most 255: a handle is a byte). A spawn takes the first free instance
+(at most 255: a handle is a byte; on a host 65 535, its handle a `u16`,
+docs/async.md §6). A spawn takes the first free instance
 (IDLE or DONE) below the stack's top, else moves the top up by one
 instance when there is room — the top is stored before the state is
 built, so the write hook sees it below the top — else gives `Err(Busy)`.
@@ -1474,10 +1475,12 @@ family's files (docs/manifest.md §19: `NAME.host.mt`, beside a part's
 - **The sleep.** When the ready mask is empty, `idle` asks the clock for
   the time to the armed deadline (`alarm_wait_us`: µs, 0 when it has come,
   −1 with none) and blocks in the host's wake source (`os.wake.wait`,
-  docs/os.md §3: kqueue on macOS, epoll on Linux) with it as the
-  timeout; the wake source sets the ready bits of the tasks whose
-  descriptors became ready. So an idle program is blocked in `kevent` or
-  `epoll_pwait`, not spinning: `test/os/idle.mt` sleeps a second in
+  docs/os.md §3: kqueue on macOS, io_uring on Linux, or epoll where a
+  build chooses the fallback, §3.4) with it as the
+  timeout (on io_uring an `IORING_OP_TIMEOUT` in the sleep's own
+  submission); the wake source sets the ready bits of the tasks whose
+  operations completed. So an idle program is blocked in `kevent`,
+  `io_uring_enter` or `epoll_pwait`, not spinning: `test/os/idle.mt` sleeps a second in
   `hal.timer.after` and must use under 20 ms of CPU time (it uses about 10
   µs on an M-series Mac and in the arm64 container).
 - **The end.** A host's process ends: when `async fn main` returns, the
@@ -1485,8 +1488,8 @@ family's files (docs/manifest.md §19: `NAME.host.mt`, beside a part's
   task finishes, after its `wake()` (docs/async.md §6), and which only the
   host's `exec.event` declares — calls `hal.host.exit(0)`, the other tasks
   ending with the process, as a plain `fn main`'s return ends it; and when
-  the ready mask is empty, no deadline is queued, no descriptor is
-  armed and the program handles no signal (`hal.host.HANDLED`, docs/os.md
+  the ready mask is empty, no deadline is queued, no operation is
+  in flight in the wake source and the program handles no signal (`hal.host.HANDLED`, docs/os.md
   §10), nothing can make a task ready again, and `idle` ends the
   process with status 0 (where a part sleeps for good: the simulator's
   `expect stop sleep`, which test/host_corpus.sh reads so). Both go

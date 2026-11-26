@@ -620,7 +620,10 @@ that names it.
 ### 11.1 Pinned stacks (task 34)
 
 `[memory] stacks = { clients = "1200 B", … }` (at most `CFG_MAX_PINNED`
-= 8, each a size as `data` takes) names stacks that each hold one
+= 8, each a size in B or KB, at most 65 535 bytes on a part, whose tops
+are u16 offsets, and in B, KB or MB up to 1 GB on a host, whose pinned
+stack is a reservation like every data stack there, §13 of docs/host.md:
+only the instances a pool has used are resident) names stacks that each hold one
 `#[pool(dynamic, stack = NAME)]` of task instances for the program's life
 (doc.pdf: "holds exactly that one Pool … and nothing else, because its
 slots are freed in any order"; docs/exec.md §14.9). The pass (`pinned`,
@@ -643,7 +646,10 @@ already; a pinned stack holds one pool …`, `the stack 'S' holds no
 #[pool(dynamic, stack = S)]: a pinned stack is a task pool's` (at
 mote.toml), on a function that is not async, and on a part without
 `CAPS.datastacks` (`test/exec/full/server/err_pools.mt`,
-`test/stacks/badtoml`).
+`test/stacks/badtoml`); a part's stack over 65 535 bytes is the toml
+pass's error when mote.toml names the part, else this pass's, `the stack
+'S' is N bytes, and a part's pinned stack is at most 65535 (its tops are
+u16 offsets)` (`test/stacks/pinbig`).
 
 ## 12. Known conservative rejections (by design)
 

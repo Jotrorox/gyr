@@ -89,6 +89,8 @@ pub fn write(fd: &Fd, data: &[u8]) -> Result<usize, Errno> { sys_write(fd, data)
 
 pub fn pread(fd: &Fd, buf: &mut [u8], offset: u64) -> Result<usize, Errno> { sys_pread64(fd, buf, offset as i64) }
 
+pub fn pwrite(fd: &Fd, data: &[u8], offset: u64) -> Result<usize, Errno> { sys_pwrite64(fd, data, offset as i64) }
+
 pub fn close(fd: Fd) -> Result<(), Errno> {
     sys_close(fd)?
     Ok(())
@@ -439,4 +441,88 @@ pub fn cpu_time_us() -> u64 {
     var ru = Rusage { utime_sec: 0, utime_usec: 0, stime_sec: 0, stime_usec: 0, rest: [0; 14] }
     let _ = sys_getrusage(0, &mut ru)
     (ru.utime_sec + ru.stime_sec) as u64 * 1_000_000 + (ru.utime_usec + ru.stime_usec) as u64
+}
+
+// A file of /proc/self read whole into buf (what fits): its length, 0
+// when it cannot be read.
+fn proc_self(path: &[u8], buf: &mut [u8]) -> usize {
+    let p = match cpath(path) {
+        Ok(p) => p,
+        Err(_) => return 0,
+    }
+    let fd = match open(first(&p), O_RDONLY, 0) {
+        Ok(fd) => fd,
+        Err(_) => return 0,
+    }
+    var at: usize = 0
+    while at < buf.len() {
+        match sys_read(&fd, &mut buf[at..buf.len()]) {
+            Ok(n) => {
+                if n == 0 { break }
+                at += n
+            }
+            Err(e) => if e.code != EINTR { break },
+        }
+    }
+    let _ = close(fd)
+    at
+}
+
+fn digits(s: &[u8], at: usize) -> u64 {
+    var k = at
+    var v: u64 = 0
+    while k < s.len() && s[k] >= 48 && s[k] <= 57 {
+        v = v * 10 + (s[k] - 48) as u64
+        k += 1
+    }
+    v
+}
+
+// The CPU time as the kernel's accounting counts it: utime + stime of
+// /proc/self/stat (its 14th and 15th fields, after the command's closing
+// parenthesis), ticks of 10 ms (USER_HZ 100), in microseconds.
+pub fn stat_cpu_us() -> u64 {
+    var b: [u8; 512] = [0; 512]
+    let n = proc_self("/proc/self/stat", &mut b)
+    var i = n
+    while i > 0 && b[i - 1] != 41 {
+        i -= 1
+    }
+    var field: u32 = 2   // after ") ", the state is field 3
+    var ticks: u64 = 0
+    while i < n {
+        if b[i] == 32 {
+            field += 1
+            if field == 14 || field == 15 {
+                ticks += digits(&b[0..n], i + 1)
+            }
+        }
+        i += 1
+    }
+    ticks * 10_000
+}
+
+// The resident set now: VmRSS of /proc/self/status, in KB.
+pub fn resident_kb() -> u64 {
+    var b: [u8; 2048] = [0; 2048]
+    let n = proc_self("/proc/self/status", &mut b)
+    let key = "VmRSS:"
+    var i: usize = 0
+    while i + key.len() <= n {
+        if i == 0 || b[i - 1] == 10 {
+            var j: usize = 0
+            while j < key.len() && b[i + j] == key[j] {
+                j += 1
+            }
+            if j == key.len() {
+                var k = i + j
+                while k < n && (b[k] == 32 || b[k] == 9) {
+                    k += 1
+                }
+                return digits(&b[0..n], k)
+            }
+        }
+        i += 1
+    }
+    0
 }

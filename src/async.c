@@ -141,6 +141,7 @@ struct ctx {
 	struct ir_program *ir;
 	arena a;
 	struct type *u8, *usize, *tbool;
+	struct type *hidx;         /* a handle: the index of a slot or instance, u8 (u16 on a host) */
 	const char *ram;
 	struct mach **m;
 	uint32_t nm;
@@ -287,15 +288,15 @@ static int has_handle(const struct type *t, uint32_t depth)
 	return 0;
 }
 
-/* t with every Handle<T> in it a u8, the slot index it is after the
- * pass (§6): the same layout, so a Result<Handle<T>, Busy<f>> in memory
- * keeps its bytes. */
+/* t with every Handle<T> in it a u8 (a u16 on a host, docs/async.md
+ * §6), the slot index it is after the pass (§6): the same layout, so a
+ * Result<Handle<T>, Busy<f>> in memory keeps its bytes. */
 static struct type *hmap(struct ctx *C, struct type *t, uint32_t depth)
 {
 	if (!t || !has_handle(t, depth))
 		return t;
 	if (t->kind == TY_HANDLE)
-		return C->u8;
+		return C->hidx;
 	struct type k = *t;
 	k.a = hmap(C, t->a, depth + 1);
 	k.b = hmap(C, t->b, depth + 1);
@@ -1633,7 +1634,8 @@ static void keep_static(struct ir_program *ir, struct ir_static *s)
 
 /* A #[pool(dynamic, stack = …)] task (docs/stacks.md §11.1): its instances
  * are drawn from its pinned data stack, as many as the stack holds (at
- * most 255, a handle being a byte), each its state rounded up to the
+ * most 255 on a part, a handle being a byte; 65535 on a host, where it is
+ * a u16), each its state rounded up to the
  * part's word; a spawn takes a free one below the stack's top or moves
  * the top up by one, and the executor polls every one below the top. */
 static int dyn_task(struct ctx *C, struct task *T)
@@ -1667,7 +1669,8 @@ static int dyn_task(struct ctx *C, struct task *T)
 		    "one instance (%u bytes)", g->name, ir->ds_share[k], T->isize);
 		return -1;
 	}
-	T->slots = cap > 255 ? 255 : cap;
+	uint32_t most = C->hidx == C->u8 ? 255 : 65535;
+	T->slots = cap > most ? most : (uint32_t)cap;
 	return 0;
 }
 
@@ -2624,7 +2627,7 @@ static struct ir_opnd e_find(struct em *E, struct task *T, uint32_t site, uint32
 		uint32_t k = T->dyn - 1;
 		uint64_t base = ir->ds_base[k], end = base + (uint64_t)T->slots * T->isize;
 		struct type *u16 = ir->ds_top[k]->ty;  /* a usize on a host (docs/host.md §13.1) */
-		uint32_t i = nreg(E, C->u8), off = nreg(E, C->usize);
+		uint32_t i = nreg(E, C->hidx), off = nreg(E, C->usize);
 		uint32_t head = nblock(E), body = nblock(E), next = nblock(E), up = nblock(E);
 		uint32_t bump = nblock(E);
 		e_copy(E, i, IMM(0), sp);
@@ -2639,7 +2642,7 @@ static struct ir_opnd e_find(struct em *E, struct task *T, uint32_t site, uint32
 		uint32_t s = e_state(E, st, &tp, &tag, sp, T->m->st);
 		e_idle_or_done(E, s, found, next, sp);
 		E->cur = next;
-		e_copy(E, i, R(e_op(E, IR_ADD, C->u8, R(i), IMM(1), sp)), sp);
+		e_copy(E, i, R(e_op(E, IR_ADD, C->hidx, R(i), IMM(1), sp)), sp);
 		e_copy(E, off, R(e_op(E, IR_ADD, C->usize, R(off), IMM(T->isize), sp)), sp);
 		e_br(E, head, sp);
 		E->cur = up;
@@ -2672,7 +2675,7 @@ static struct ir_opnd e_find(struct em *E, struct task *T, uint32_t site, uint32
 		return IMM(fixed);
 	}
 	uint32_t lo = T->main ? 1 : 0;
-	uint32_t i = nreg(E, C->u8), head = nblock(E), body = nblock(E), next = nblock(E);
+	uint32_t i = nreg(E, C->hidx), head = nblock(E), body = nblock(E), next = nblock(E);
 	e_copy(E, i, IMM(lo), sp);
 	e_br(E, head, sp);
 	E->cur = head;
@@ -2682,7 +2685,7 @@ static struct ir_opnd e_find(struct em *E, struct task *T, uint32_t site, uint32
 	uint32_t s = e_state(E, st, &tp, &tag, sp, T->m->st);
 	e_idle_or_done(E, s, found, next, sp);
 	E->cur = next;
-	e_copy(E, i, R(e_op(E, IR_ADD, C->u8, R(i), IMM(1), sp)), sp);
+	e_copy(E, i, R(e_op(E, IR_ADD, C->hidx, R(i), IMM(1), sp)), sp);
 	e_br(E, head, sp);
 	E->cur = found;
 	return R(i);
@@ -2780,6 +2783,8 @@ static struct ir_opnd e_global_slot(struct em *E, struct task *T, struct ir_opnd
 		return idx;
 	if (idx.kind == IRO_IMM)
 		return IMM(idx.imm + T->first);
+	if (E->C->hidx != E->C->u8)   /* a static slot's handle, a u16 on a host */
+		idx = R(e_cast(E, idx, E->C->u8, sp));
 	return R(e_op(E, IR_ADD, E->C->u8, idx, IMM(T->first), sp));
 }
 
@@ -3121,7 +3126,7 @@ static void build_poll(struct ctx *C, struct mach *M)
 		pt->poll = nblock(&E);
 		pt->pend = nblock(&E);
 		if (pt->kind == PT_WAIT)
-			pt->waitreg = nreg(&E, C->u8);
+			pt->waitreg = nreg(&E, C->hidx);
 	}
 	/* Entry: the cancel bit, then the tag. */
 	E.cur = entry;
@@ -3982,6 +3987,7 @@ int pass_async(struct ir_program *ir)
 	C->u8 = t_int(C, "u8", 8);
 	C->u32 = t_int(C, "u32", 32);
 	C->usize = t_int(C, "usize", TARGET_USIZE_BITS);
+	C->hidx = TARGET_USIZE_BITS == 64 ? t_int(C, "u16", 16) : C->u8;
 	/* async fn main runs on the full executor (docs/exec.md §14) */
 	for (uint32_t i = 0; i < ir->nfuncs; i++)
 		if ((ir->funcs[i]->flags & IRF_START) && ir->p->exec_full)

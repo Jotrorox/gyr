@@ -76,8 +76,9 @@ uint32_t a64_scalar_size(const struct type *t)
 	case TY_SIMD:   /* 8 or 16 bytes (docs/simd.md §6) */
 		return type_layout((struct type *)t) == 0 ? t->size : 16;
 	case TY_BOOL:
-	case TY_HANDLE:
 		return 1;
+	case TY_HANDLE:   /* a u16 on a host (docs/async.md §6) */
+		return 2;
 	case TY_INT:
 		if (t->bits)
 			return (uint32_t)((t->bits + 7u) / 8u);

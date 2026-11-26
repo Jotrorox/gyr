@@ -12,7 +12,16 @@
  * The steps, each with a deadline: DHCP, ping, a TCP echo over N
  * connections established at once, the fuzz, a ping and a connection
  * again. A line per step, then "client ok" (exit 0) or "client FAIL"
- * (exit 1); 2 for a usage or system error. */
+ * (exit 1); 2 for a usage or system error.
+ *
+ *   netclient [-c N] [-r ROUNDS] sock PORT CTLPORT
+ *
+ * The socket mode (docs/os.md §3.5): the same TCP echo, through the host's
+ * own sockets, against a host's echo server on 127.0.0.1:PORT (task 75's,
+ * test/uring/echo): N connections (up to 20 000) made at most 64 at a
+ * time and all held open, ROUNDS rounds of a 32-byte message on every one
+ * of them read back and compared, then one connection to CTLPORT, whose
+ * line (the server's measurement of itself, idle) is printed. */
 
 #if defined(__APPLE__)
 #define _DARWIN_C_SOURCE
@@ -20,9 +29,11 @@
 #define _DEFAULT_SOURCE
 #endif
 
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -38,14 +49,13 @@
 #include <unistd.h>
 
 #ifdef __linux__
-#include <arpa/inet.h>
 #include <linux/if_packet.h>
 #include <net/if.h>
 #include <sys/ioctl.h>
 #endif
 
 #define FRAME_MAX 1514
-#define MS 1000000ull                   /* ns */
+#define MS ((uint64_t)1000000)          /* ns */
 #define MAX_CONNS 64
 #define DATA_LEN 1000                   /* bytes each connection echoes */
 #define RTO (300 * MS)
@@ -367,6 +377,7 @@ struct conn {
 
 static struct conn conns[MAX_CONNS + 1];
 static int nconns = 32, data_go, close_go;
+static int sock_rounds = 3;   /* the socket mode's rounds (-r) */
 static uint64_t resets_sent;
 
 static uint8_t pattern(int id, uint32_t k) { return (uint8_t)(id * 31 + k * 7 + (k >> 8)); }
@@ -1205,11 +1216,186 @@ static void run_tap(void)
 }
 #endif
 
+/* ---- the socket mode: a host's echo server (docs/os.md §3.5) ------------------------------ */
+
+#define SOCK_MAX_CONNS 20000
+#define SOCK_MSG 32                     /* bytes of each message */
+#define SOCK_AT_ONCE 64                 /* connects in flight */
+#define SOCK_DEADLINE (120000 * MS)     /* the whole run's */
+
+static uint64_t mono_ns(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void sock_addr(struct sockaddr_in *sa, int port)
+{
+	memset(sa, 0, sizeof *sa);
+	sa->sin_family = AF_INET;
+	sa->sin_port = htons((uint16_t)port);
+	sa->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+}
+
+/* A non-blocking connect to 127.0.0.1:port begun; closed with a reset (no
+ * TIME_WAIT left behind for the next run's ports). */
+static int sock_begin(int port)
+{
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0)
+		die("socket: %s (raise ulimit -n)", strerror(errno));
+	struct linger lg = {1, 0};
+	setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof lg);
+	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+	struct sockaddr_in sa;
+	sock_addr(&sa, port);
+	if (connect(fd, (struct sockaddr *)&sa, sizeof sa) < 0 && errno != EINPROGRESS)
+		die("connect: %s", strerror(errno));
+	return fd;
+}
+
+static void sock_message(uint8_t *m, int conn, int round)
+{
+	char t[SOCK_MSG + 1];
+	snprintf(t, sizeof t, "conn %05d round %03d .........", conn, round);
+	memcpy(m, t, SOCK_MSG - 1);
+	m[SOCK_MSG - 1] = '\n';
+}
+
+static int run_sock(int n, int rounds, int port, int ctl)
+{
+	int *fds = calloc((size_t)n, sizeof *fds);
+	uint8_t *state = calloc((size_t)n, 1);   /* 0 not begun, 1 connecting, 2 made */
+	uint8_t *got = calloc((size_t)n, 1);     /* bytes of this round's echo */
+	uint8_t (*buf)[SOCK_MSG] = calloc((size_t)n, SOCK_MSG);
+	struct pollfd *pf = calloc((size_t)n, sizeof *pf);
+	int *at = calloc((size_t)n, sizeof *at);
+	if (!fds || !state || !got || !buf || !pf || !at)
+		die("out of memory");
+	signal(SIGPIPE, SIG_IGN);
+	uint64_t t0 = mono_ns(), end = t0 + SOCK_DEADLINE;
+	int made = 0, begun = 0, flying = 0;
+	while (made < n) {
+		while (flying < SOCK_AT_ONCE && begun < n) {
+			fds[begun] = sock_begin(port);
+			state[begun++] = 1;
+			flying++;
+		}
+		int k = 0;
+		for (int i = 0; i < begun; i++)
+			if (state[i] == 1) {
+				pf[k] = (struct pollfd){fds[i], POLLOUT, 0};
+				at[k++] = i;
+			}
+		if (mono_ns() > end)
+			die("%d of %d connections made by the deadline", made, n);
+		if (poll(pf, (nfds_t)k, 1000) < 0 && errno != EINTR)
+			die("poll: %s", strerror(errno));
+		for (int j = 0; j < k; j++) {
+			if (!pf[j].revents)
+				continue;
+			int err = 0;
+			socklen_t len = sizeof err;
+			getsockopt(pf[j].fd, SOL_SOCKET, SO_ERROR, &err, &len);
+			if (err)
+				die("connection %d: %s", at[j], strerror(err));
+			state[at[j]] = 2;
+			made++;
+			flying--;
+		}
+	}
+	uint64_t t1 = mono_ns();
+	printf("client: %d connections in %.2f s\n", n, (double)(t1 - t0) / 1e9);
+	fflush(stdout);
+	uint64_t bytes = 0;
+	for (int r = 1; r <= rounds; r++) {
+		uint64_t ts = mono_ns();
+		for (int i = 0; i < n; i++) {
+			uint8_t m[SOCK_MSG];
+			sock_message(m, i, r);
+			ssize_t w = send(fds[i], m, SOCK_MSG, 0);
+			if (w != SOCK_MSG)
+				die("round %d: send on connection %d: %s", r, i, w < 0 ? strerror(errno) : "short");
+			got[i] = 0;
+		}
+		int left = n;
+		while (left) {
+			int k = 0;
+			for (int i = 0; i < n; i++)
+				if (got[i] < SOCK_MSG) {
+					pf[k] = (struct pollfd){fds[i], POLLIN, 0};
+					at[k++] = i;
+				}
+			if (mono_ns() > end)
+				die("round %d: %d of %d echoes back by the deadline", r, n - left, n);
+			if (poll(pf, (nfds_t)k, 1000) < 0 && errno != EINTR)
+				die("poll: %s", strerror(errno));
+			for (int j = 0; j < k; j++) {
+				if (!pf[j].revents)
+					continue;
+				int i = at[j];
+				ssize_t g = recv(fds[i], buf[i] + got[i], SOCK_MSG - got[i], 0);
+				if (g <= 0)
+					die("round %d: connection %d: %s", r, i, g < 0 ? strerror(errno) : "closed");
+				got[i] = (uint8_t)(got[i] + g);
+				if (got[i] == SOCK_MSG) {
+					uint8_t m[SOCK_MSG];
+					sock_message(m, i, r);
+					if (memcmp(m, buf[i], SOCK_MSG))
+						die("round %d: connection %d echoed other bytes", r, i);
+					left--;
+				}
+			}
+		}
+		bytes += (uint64_t)n * SOCK_MSG;
+		printf("client: round %d: %d echoes of %d bytes in %.2f s\n", r, n, SOCK_MSG,
+		       (double)(mono_ns() - ts) / 1e9);
+		fflush(stdout);
+	}
+	/* the control connection: the server measures itself, idle */
+	int c = socket(AF_INET, SOCK_STREAM, 0);
+	struct sockaddr_in sa;
+	sock_addr(&sa, ctl);
+	struct timeval tv = {30, 0};
+	setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+	if (c < 0 || connect(c, (struct sockaddr *)&sa, sizeof sa) < 0)
+		die("control connection: %s", strerror(errno));
+	if (send(c, "m", 1, 0) != 1)
+		die("control connection: %s", strerror(errno));
+	char line[512];
+	size_t ln = 0;
+	for (;;) {
+		ssize_t g = recv(c, line + ln, sizeof line - 1 - ln, 0);
+		if (g <= 0)
+			break;
+		ln += (size_t)g;
+		if (memchr(line, '\n', ln) || ln == sizeof line - 1)
+			break;
+	}
+	close(c);
+	line[ln] = 0;
+	if (!ln)
+		die("the server sent no measurement");
+	printf("server: %s%s", line, line[ln - 1] == '\n' ? "" : "\n");
+	for (int i = 0; i < n; i++)
+		close(fds[i]);
+	printf("client: %" PRIu64 " bytes echoed and compared\n", bytes);
+	free(fds);
+	free(state);
+	free(got);
+	free(buf);
+	free(pf);
+	free(at);
+	return 0;
+}
+
 static int usage(void)
 {
 	fputs("usage: netclient [-f SECONDS] [-p MS] [-c N] [-s SEED] fd -- COMMAND...\n"
 	      "       netclient [-f SECONDS] [-p MS] [-c N] [-s SEED] tap NAME\n"
-	      "       netclient -H PAGE [-c N] [-r ROUNDS] [-w MS] fd -- COMMAND...   (the HTTP gate)\n", stderr);
+	      "       netclient -H PAGE [-c N] [-r ROUNDS] [-w MS] fd -- COMMAND...   (the HTTP gate)\n"
+	      "       netclient [-c N] [-r ROUNDS] sock PORT CTLPORT   (a host's echo server)\n", stderr);
 	return 2;
 }
 
@@ -1232,20 +1418,30 @@ int main(int argc, char **argv)
 			return usage();
 		if (!strcmp(argv[i], "-f"))
 			fuzz_ns = v * 1000 * MS;
-		else if (!strcmp(argv[i], "-c") && v >= 1 && v <= MAX_CONNS)
-			nconns = (int)v;
+		else if (!strcmp(argv[i], "-c") && v >= 1 && v <= SOCK_MAX_CONNS)
+			nconns = (int)v;   /* at most MAX_CONNS but in the socket mode */
 		else if (!strcmp(argv[i], "-s") && v)
 			rng = seed = v;
 		else if (!strcmp(argv[i], "-p") && v >= 1 && v <= 1000)
 			fuzz_period = v * MS;
 		else if (!strcmp(argv[i], "-r") && v >= 1 && v <= 1000)
-			http_rounds = (int)v;
+			http_rounds = sock_rounds = (int)v;
 		else if (!strcmp(argv[i], "-w") && v >= 1 && v <= 60000)
 			http_pace = v * MS;
 		else
 			return usage();
 	}
 	if (i >= argc)
+		return usage();
+	if (!strcmp(argv[i], "sock") && i + 3 == argc) {
+		int port = atoi(argv[i + 1]), ctl = atoi(argv[i + 2]);
+		if (port <= 0 || port > 65535 || ctl <= 0 || ctl > 65535)
+			return usage();
+		int r = run_sock(nconns, sock_rounds, port, ctl);
+		puts(r ? "client FAIL" : "client ok");
+		return r;
+	}
+	if (nconns > MAX_CONNS)
 		return usage();
 	deadline = 30000 * MS;   /* the DHCP step's (the first DISCOVER may be 4 s away in tap mode) */
 	int code = 0;

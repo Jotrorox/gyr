@@ -1944,8 +1944,8 @@ int type_layout(struct type *t)
 			align = t->a->align;
 		}
 		break;
-	case TY_HANDLE:  /* the u8 index of a task slot (docs/async.md §6) */
-		size = align = 1;
+	case TY_HANDLE:  /* the index of a task slot or instance (docs/async.md §6): */
+		size = align = TARGET_USIZE_BITS == 64 ? 2 : 1;   /* a u16 on a host */
 		break;
 	case TY_PTR:     /* an address (docs/cabi.md §2) */
 		size = align = TARGET_PTR_SIZE;

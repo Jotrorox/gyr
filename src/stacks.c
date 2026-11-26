@@ -2268,6 +2268,14 @@ static void pinned(struct sctx *S, uint32_t *need)
 			S->errors++;
 			continue;
 		}
+		if (m && p->cfg.pinned[s].bytes > 65535) {
+			/* the toml pass let it through, the part not named there */
+			error_at(p->cfg.pinned[s].sp, "the stack '%s' is %u bytes, and a part's pinned "
+				 "stack is at most 65535 (its tops are u16 offsets)",
+				 p->cfg.pinned[s].name, p->cfg.pinned[s].bytes);
+			S->errors++;
+			continue;
+		}
 		if (ds->ns == DS_MAX_STACKS) {
 			error_at(p->cfg.pinned[s].sp, "the program needs more than DS_MAX_STACKS (%d) data "
 				 "stacks", DS_MAX_STACKS);

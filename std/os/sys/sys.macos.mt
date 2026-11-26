@@ -79,6 +79,8 @@ pub fn write(fd: &Fd, data: &[u8]) -> Result<usize, Errno> { sys_write(fd, data)
 
 pub fn pread(fd: &Fd, buf: &mut [u8], offset: u64) -> Result<usize, Errno> { sys_pread(fd, buf, offset as i64) }
 
+pub fn pwrite(fd: &Fd, data: &[u8], offset: u64) -> Result<usize, Errno> { sys_pwrite(fd, data, offset as i64) }
+
 pub fn close(fd: Fd) -> Result<(), Errno> {
     sys_close(fd)?
     Ok(())
@@ -404,4 +406,16 @@ pub fn cpu_time_us() -> u64 {
     var ru = Rusage { utime_sec: 0, utime_usec: 0, stime_sec: 0, stime_usec: 0, rest: [0; 14] }
     let _ = sys_getrusage(0, &mut ru)
     (ru.utime_sec + ru.stime_sec) as u64 * 1_000_000 + (ru.utime_usec + ru.stime_usec) as u64
+}
+
+// The CPU time as the kernel's accounting counts it: getrusage's, as
+// cpu_time_us (macOS has no /proc).
+pub fn stat_cpu_us() -> u64 { cpu_time_us() }
+
+// The resident set: getrusage's ru_maxrss (the peak; in bytes on
+// Darwin), in KB.
+pub fn resident_kb() -> u64 {
+    var ru = Rusage { utime_sec: 0, utime_usec: 0, stime_sec: 0, stime_usec: 0, rest: [0; 14] }
+    let _ = sys_getrusage(0, &mut ru)
+    ru.rest[0] as u64 / 1024
 }

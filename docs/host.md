@@ -205,6 +205,7 @@ configuration keys (`src/comptime_io.c`, `struct project_cfg` in
 host = "macos-aarch64"   # mutually exclusive with [target] device
 opt = "speed"            # "size" | "speed"
 link = "dynamic"         # "static" | "dynamic"
+wake = "epoll"           # "io_uring" | "epoll" | "kqueue" | "iocp": one the manifest lists
 
 [std]
 features = ["net", "fs"]
@@ -229,6 +230,13 @@ those of the host's arch join `comptime cpu.require(F)`'s, every function
 is compiled with them, and `_start` refuses a CPU without one (status
 126). A feature must be one the host's `CpuFeatures` gives, or `sse2`
 (x86-64's baseline) or `dotprod` (AArch64's), which it does not list.
+
+`[target] wake` (task 75) picks the executor's wake source among those
+the manifest's `wake` lists (docs/os.md §3.4): its first by default
+(io_uring on linux-aarch64), `"epoll"` for a kernel without io_uring.
+`--wake NAME` on the command line wins over it. A name that is no wake
+kind is the toml pass's error; one the host's manifest does not list is
+`host_check`'s, at the key (test/uring/badtoml/).
 
 `[bench]` (task 71) is mote bench's (docs/tools.md §2.9): `runs`, the
 counted runs of each bench (default 5, at most 100; `--runs N` overrides
@@ -409,10 +417,21 @@ of its own process beyond the manifest's calls, lowered by
   `exit_group` on Linux and libSystem's `_exit` on macOS; the x86-64
   backend issues `exit_group`. std.os's `process.exit` and the
   executor's end (docs/exec.md §16) are it. A part's backend refuses it.
-- **`mem_u8(addr: usize) -> u8`, `mem_word(addr: usize) -> usize`**:
-  loads from memory the OS gave the process (argv's and envp's
-  strings): a `cast` of the address to a reference and a `load`, no
+- **`mem_u8(addr: usize) -> u8`, `mem_u32(addr: usize) -> u32`,
+  `mem_word(addr: usize) -> usize`**: loads from memory the OS gave the
+  process (argv's and envp's strings; an io_uring's rings, docs/os.md
+  §3.4, where `mem_u32` is the one 32-bit load an index the kernel moves
+  needs): a `cast` of the address to a reference and a `load`, no
   built-in. Nothing can be stored through them.
+- **`wake_ring() -> bool`**: whether the program's wake source is
+  io_uring (docs/os.md §3.4): `--wake`, else `[target] wake`, else the
+  manifest's first `wake` kind (`host_check` chooses it,
+  `host_manifest.wake_sel`; a kind the manifest does not list is an
+  error naming those it does). A constant: like `exec.event.exec_full()`
+  (`exec_full_cond`), an `if` on it lowers only the branch the program
+  takes. `mote size --host` prints the choice for a program that runs
+  the executor: `wake source: io_uring`, `wake source: epoll (the
+  fallback)`.
 - **`addr(b: &[u8]) -> usize`, `addr_of<T>(r: &T) -> usize`**: an
   address as the OS takes it in an array of pointers (posix_spawn's
   argv): a `cast`; a number, through which nothing can be reached.
@@ -496,14 +515,23 @@ dynamic ELF, `--debug` symbols, `--check-roots` the root checks and guard pages 
   "podman run --rm --arch arm64 -v {dir}:/w:ro docker.io/library/busybox
   /w/{name}"`, and a `docker exec` or `limactl shell` command with the
   temporary directory shared is given the image's path. With neither, or
-  with `container = "none"`, `mote run` is an error. The command with its
-  arguments has at most `RUN_CMD_MAX` (8192) bytes. A container command
+  with `container = "none"`, `mote run` is an error. `[run] container`
+  holds at most `CFG_CONTAINER_MAX` − 1 (511) bytes, a longer one an
+  error (test/uring/longrun/); the command with its arguments has at most
+  `RUN_CMD_MAX` (8192) bytes. A container command
   should run the image under an init (`podman run --init`, `docker run
   --init`): the image is the container's process 1 otherwise, which the
   kernel does not end by a signal it has no handler for, so a stopped run
   (below) would leave it running in the container's machine. Where the
   image is local, `--pull=never` saves a registry round trip a run (with
-  podman's `--arch arm64` one is made every time).
+  podman's `--arch arm64` one is made every time). A linux-aarch64
+  program that runs the executor makes an io_uring (docs/os.md §3.4),
+  which Docker's and podman's default seccomp profiles refuse, and an
+  SELinux host's container label too: the suite's `MOTE_CONTAINER` is
+  `podman run --rm --init --pull=never --security-opt seccomp=unconfined
+  --security-opt label=disable -v {dir}:/w:ro docker.io/library/busybox
+  /w/{name}` (a program built `--wake epoll`, or one with no executor,
+  needs neither).
 
   `--until TIME` (ns, us, ms, s or min) is the run's wall-clock limit:
   the image runs in a process group of its own, which at the limit gets
@@ -919,8 +947,10 @@ are written once with what differs per OS behind the same names:
   `event.host.mt` and `clock.host.mt`, `exec.full`'s `start.host.mt`,
   `hal.timer`'s `timer.host.mt`, `hal.timer.tick`'s `tick.host.mt`) put the clock on the host's
   monotonic clock and the sleep in the wake source, `os.wake`'s
-  `WakeSource` trait (docs/os.md §3): kqueue on macOS, epoll on Linux,
-  task 75's io_uring next. The process ends when `async fn main` returns
+  `WakeSource` trait (docs/os.md §3): kqueue on macOS; on Linux task
+  75's io_uring, the manifest's first wake kind, or epoll where a build
+  chooses the fallback (`--wake`, `[target] wake`, docs/os.md §3.4).
+  The process ends when `async fn main` returns
   or nothing can wake a task again. The micro executor, priority
   executors and an x86-64 host are refused, each with its reason.
 - **std.os** (docs/os.md): files, directories, maps, TCP and UDP

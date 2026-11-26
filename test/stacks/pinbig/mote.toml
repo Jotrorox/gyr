@@ -1,0 +1,8 @@
+# test/stacks/pinbig (docs/stacks.md §11.1): a pinned stack of more than
+# 64 KB, which a host takes (a reservation) and a part refuses; the part
+# named on the command line, not here, so the toml pass lets it through.
+[project]
+name = "pinbig"
+
+[memory]
+stacks = { conns = "96 KB" }

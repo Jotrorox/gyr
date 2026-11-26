@@ -99,6 +99,7 @@ struct module {
  * §2), read with the rest of mote.toml by comptime_run(). */
 #define CFG_MAX_CLOCKS 8
 #define CFG_MAX_PINNED 8
+#define CFG_CONTAINER_MAX 512   /* [run] container's bytes with its NUL (docs/host.md §10) */
 /* [memory] net (docs/net.md §3): its limits, and the connections of a
  * program without the key (net.mem's CONNECTIONS). */
 #define NET_MAX_CONNECTIONS 128
@@ -143,7 +144,9 @@ struct project_cfg {
 	/* Phase 4 host project settings (docs/host.md). */
 	char host[48];               /* [target] host; "" when not given */
 	char link_mode[16];          /* [target] link: "static" or "dynamic"; "" when not given */
-	char container[128];         /* [run] container; "" when not given */
+	char wake[16];               /* [target] wake: "io_uring", "epoll", …; "" when not given */
+	span wake_sp;
+	char container[CFG_CONTAINER_MAX];   /* [run] container; "" when not given */
 	uint32_t threads_max;        /* [threads] max; 0 when not given */
 	uint32_t threads_workers;    /* [threads] workers; 0 when not given */
 	char cpu_require[16][24];    /* [cpu] require: baseline ISA features */

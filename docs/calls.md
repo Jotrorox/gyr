@@ -337,6 +337,19 @@ own executor (`cores_exec`: a block of statements has none, so all three
 are false there; a block of the item form has core 0's kind, with the
 levels its own tasks name).
 
+**Thread programs** (docs/threads.md §1, §3, §6; `check_thread_progs`,
+on a host with `#[thread]` fns): program 0 is main's, from main, every
+ISR and the trap hook; program K is thread fn K's, from it alone; no walk
+enters a thread fn but its own root. A static of the program's modules
+two programs reach is refused unless it is immutable (`static var
+'COUNT' is touched by two programs, main (main -> bump) and thread worker
+(worker -> bump); …`, and the Atomic/Critical form); the standard
+library's statics are each program's, its `shared` ones one. A thread fn
+named other than as the argument of `thread.spawn`, `spawn_contained`,
+`spawn_async` or `blocking.start` is refused, and so is a `qput`,
+`qget` or `qpoll` (outside the standard library) of a type that is not
+flat.
+
 `check_cores` first finds each core block's priority levels: the levels
 of the async fns its program spawns (`program.core_levels`). It then
 walks breadth first per program, core 0's from main of the root module

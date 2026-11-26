@@ -295,7 +295,8 @@ first use:
 | a shared `#[sync(cores)]` static | allowed (§4, §4a) |
 
 Each path is the shortest from the program's root to the function that
-touches it. doc.pdf: "Locks between programs, cross-thread atomics and
+touches it. On a host, each `#[thread]` fn is a program of its own under
+the same rule (docs/threads.md §3), its statics in its threads' blocks. doc.pdf: "Locks between programs, cross-thread atomics and
 memory orderings do not exist; Atomic<T> and Critical<T> exist only for
 the ISR-versus-main case inside one program" — PRIMASK masks one core.
 

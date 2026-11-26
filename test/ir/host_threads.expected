@@ -1,0 +1,894 @@
+static var @thread.SLOTS: Slots in ram
+static var @thread.q.u32: QHead in ram (shared)
+static var @thread.q.u32.buf: [u32; 256] in ram (shared)
+static var @thread.q.u64: QHead in ram (shared)
+static var @thread.q.u64.buf: [u64; 256] in ram (shared)
+static var @SEEN: u32 in ram (thread 1) = 0
+
+fn main() -> u8 main {
+  var %2 i: usize
+  var %10 r: i64
+  var %24 r: u64
+  slot $0 t: Thread
+  slot $1 _: Result<Thread, Full>
+  slot $2 _: Result<usize, Full>
+  slot $3 _: Thread
+bb0:
+  %0: &mut ram Thread = addr $0
+  %1: &mut ram Result<Thread, Full> = addr $1
+  %3: &mut ram Result<usize, Full> = addr $2
+  call @thread.claim(0, 0) -> [%3]
+  %4: u8 = get_tag.ram %3
+  %5: bool = eq %4, 0
+  cbr %5, bb1, bb2
+bb1:
+  %8: &mut ram usize = payload %3, Ok.0
+  %9: usize = load.ram %8
+  %2: usize = copy %9
+  %11: &mut ram Slots = global @thread.SLOTS
+  %12: &mut ram [Slot; 64] = field %11, s
+  check_lt %2, 64 @103:36
+  %13: &mut ram Slot = elem %12, %2
+  %14: usize = cast %13
+  %15: i64 = intrinsic thread_start.worker(%14)
+  %10: i64 = copy %15
+  call @thread.started(%2, %10) -> [%1]
+  br bb3
+bb2:
+  set_tag %1, 1
+  %6: &mut ram Full = payload %1, Err.0
+  %7: &mut ram Full = payload %3, Err.0
+  memcpy.ram %6, %7 : Full
+  br bb3
+bb3:
+  %16: u8 = get_tag.ram %1
+  %17: bool = eq %16, 0
+  cbr %17, bb4, bb5
+bb4:
+  %18: &mut ram Thread = payload %1, Ok.0
+  memcpy.ram %0, %18 : Thread
+  %19: &mut ram QHead = global @thread.q.u32
+  %20: u32 = call @thread.put_begin(%19)
+  %21: &mut ram [u32; 256] = global @thread.q.u32.buf
+  %22: usize = cast %20
+  %23: &mut ram u32 = elem %21, %22
+  store.ram %23, 1
+  call @thread.put_end(%19)
+  %25: &mut ram QHead = global @thread.q.u64
+  %26: u32 = call @thread.get_begin(%25)
+  %27: &mut ram [u64; 256] = global @thread.q.u64.buf
+  %28: usize = cast %26
+  %29: &mut ram u64 = elem %27, %28
+  %30: u64 = load.ram %29
+  %24: u64 = copy %30
+  call @thread.get_end(%25)
+  %31: &mut ram Thread = addr $3
+  memcpy.ram %31, %0 : Thread
+  call @thread.join(%31)
+  %32: u8 = cast %24
+  ret %32
+bb5:
+  trap unwrap @23:13
+}
+
+fn thread.claim(%0 ret: &mut ram Result<usize, Full> sret, %1 flags: u32, %2 notify: u32) -> Result<usize, Full> {
+  var %5 i: usize
+bb0:
+  %3: &mut ram Slots = global @thread.SLOTS
+  %4: &mut ram Atomic<u32> = field %3, lock
+  call @thread.lock(%4)
+  %5: usize = copy 0
+  br bb1
+bb1:
+  %6: bool = lt %5, 64
+  cbr %6, bb2, bb5
+bb2:
+  %7: &mut ram Slots = global @thread.SLOTS
+  %8: &mut ram [Slot; 64] = field %7, s
+  check_lt %5, 64 @129:12
+  %9: &mut ram Slot = elem %8, %5
+  %10: &mut ram Atomic<u32> = field %9, state
+  %11: u32 = intrinsic atomic_load(%10)
+  %12: bool = eq %11, 0
+  cbr %12, bb3, bb4
+bb3:
+  %13: &mut ram Slots = global @thread.SLOTS
+  %14: &mut ram [Slot; 64] = field %13, s
+  check_lt %5, 64 @130:13
+  %15: &mut ram Slot = elem %14, %5
+  %16: &mut ram Atomic<u32> = field %15, state
+  intrinsic atomic_store(%16, 1)
+  %17: &mut ram Slots = global @thread.SLOTS
+  %18: &mut ram [Slot; 64] = field %17, s
+  check_lt %5, 64 @131:13
+  %19: &mut ram Slot = elem %18, %5
+  %20: &mut ram u32 = field %19, flags
+  store.ram %20, %1
+  %21: &mut ram Slots = global @thread.SLOTS
+  %22: &mut ram [Slot; 64] = field %21, s
+  check_lt %5, 64 @132:13
+  %23: &mut ram Slot = elem %22, %5
+  %24: &mut ram u32 = field %23, notify
+  store.ram %24, %2
+  %25: &mut ram Slots = global @thread.SLOTS
+  %26: &mut ram [Slot; 64] = field %25, s
+  check_lt %5, 64 @133:13
+  %27: &mut ram Slot = elem %26, %5
+  %28: &mut ram u32 = field %27, reason
+  store.ram %28, 0
+  %29: &mut ram Slots = global @thread.SLOTS
+  %30: &mut ram [Slot; 64] = field %29, s
+  check_lt %5, 64 @134:13
+  %31: &mut ram Slot = elem %30, %5
+  %32: &mut ram u64 = field %31, result
+  store.ram %32, 0
+  %33: &mut ram Slots = global @thread.SLOTS
+  %34: &mut ram [Slot; 64] = field %33, s
+  check_lt %5, 64 @135:13
+  %35: &mut ram Slot = elem %34, %5
+  %36: &mut ram u32 = field %35, gen
+  %37: &mut ram Slots = global @thread.SLOTS
+  %38: &mut ram [Slot; 64] = field %37, s
+  check_lt %5, 64 @135:30
+  %39: &mut ram Slot = elem %38, %5
+  %40: &mut ram u32 = field %39, gen
+  %41: u32 = load.ram %40
+  %42: u32 = add %41, 1
+  store.ram %36, %42
+  %43: &mut ram Slots = global @thread.SLOTS
+  %44: &mut ram Atomic<u32> = field %43, lock
+  call @thread.unlock(%44)
+  set_tag %0, 0
+  %45: &mut ram usize = payload %0, Ok.0
+  store.ram %45, %5
+  ret
+bb4:
+  check_add %5, 1 : usize @139:9
+  %46: usize = add %5, 1
+  %5: usize = copy %46
+  br bb1
+bb5:
+  %47: &mut ram Slots = global @thread.SLOTS
+  %48: &mut ram Atomic<u32> = field %47, lock
+  call @thread.unlock(%48)
+  set_tag %0, 1
+  %49: &mut ram Full = payload %0, Err.0
+  %50: &mut ram i32 = field %49, errno
+  store.ram %50, 0
+  ret
+}
+
+fn thread.started(%0 ret: &mut ram Result<Thread, Full> sret, %1 i: usize, %2 r: i64) -> Result<Thread, Full> {
+bb0:
+  %3: bool = lt %2, 0
+  cbr %3, bb1, bb2
+bb1:
+  %4: &mut ram Slots = global @thread.SLOTS
+  %5: &mut ram [Slot; 64] = field %4, s
+  check_lt %1, 64 @147:9
+  %6: &mut ram Slot = elem %5, %1
+  %7: &mut ram Atomic<u32> = field %6, state
+  intrinsic atomic_store(%7, 0)
+  set_tag %0, 1
+  %8: &mut ram Full = payload %0, Err.0
+  %9: &mut ram i32 = field %8, errno
+  check_sub 0, %2 : i64 @148:35
+  %10: i64 = sub 0, %2
+  %11: i32 = cast %10
+  store.ram %9, %11
+  ret
+bb2:
+  set_tag %0, 0
+  %12: &mut ram Thread = payload %0, Ok.0
+  %13: &mut ram u32 = field %12, slot
+  %14: u32 = cast %1
+  store.ram %13, %14
+  %15: &mut ram u32 = field %12, gen
+  %16: &mut ram Slots = global @thread.SLOTS
+  %17: &mut ram [Slot; 64] = field %16, s
+  check_lt %1, 64 @150:38
+  %18: &mut ram Slot = elem %17, %1
+  %19: &mut ram u32 = field %18, gen
+  %20: u32 = load.ram %19
+  store.ram %15, %20
+  ret
+}
+
+fn thread.put_begin(%0 q: &ram QHead) -> u32 {
+  var %5 s: u32
+  var %19 at: u32
+bb0:
+  %1: &mut ram Atomic<u32> = field %0, lock
+  call @thread.lock(%1)
+  br bb1
+bb1:
+  %2: &mut ram u32 = field %0, n
+  %3: u32 = load.ram %2
+  %4: bool = eq %3, 256
+  cbr %4, bb2, bb3
+bb2:
+  %6: &mut ram Atomic<u32> = field %0, get_seq
+  %7: u32 = intrinsic atomic_load(%6)
+  %5: u32 = copy %7
+  %8: &mut ram u32 = field %0, putters
+  %9: &mut ram u32 = field %0, putters
+  %10: u32 = load.ram %9
+  check_add %10, 1 : u32 @248:21
+  %11: u32 = add %10, 1
+  store.ram %8, %11
+  %12: &mut ram Atomic<u32> = field %0, lock
+  call @thread.unlock(%12)
+  %13: &mut ram Atomic<u32> = field %0, get_seq
+  call @thread.park(%13, %5)
+  %14: &mut ram Atomic<u32> = field %0, lock
+  call @thread.lock(%14)
+  %15: &mut ram u32 = field %0, putters
+  %16: &mut ram u32 = field %0, putters
+  %17: u32 = load.ram %16
+  check_sub %17, 1 : u32 @252:21
+  %18: u32 = sub %17, 1
+  store.ram %15, %18
+  br bb1
+bb3:
+  %20: &mut ram u32 = field %0, head
+  %21: u32 = load.ram %20
+  %22: &mut ram u32 = field %0, n
+  %23: u32 = load.ram %22
+  check_add %21, %23 : u32 @254:14
+  %24: u32 = add %21, %23
+  %19: u32 = copy %24
+  %26: bool = ge %19, 256
+  cbr %26, bb4, bb5
+bb4:
+  check_sub %19, 256 : u32 @255:22
+  %27: u32 = sub %19, 256
+  %25: u32 = copy %27
+  br bb6
+bb5:
+  %25: u32 = copy %19
+  br bb6
+bb6:
+  ret %25
+}
+
+fn thread.put_end(%0 q: &ram QHead) {
+  var %6 any: bool
+bb0:
+  %1: &mut ram u32 = field %0, n
+  %2: &mut ram u32 = field %0, n
+  %3: u32 = load.ram %2
+  check_add %3, 1 : u32 @259:11
+  %4: u32 = add %3, 1
+  store.ram %1, %4
+  %5: &mut ram Atomic<u32> = field %0, put_seq
+  intrinsic atomic_add(%5, 1)
+  %7: &mut ram u32 = field %0, getters
+  %8: u32 = load.ram %7
+  %9: bool = ne %8, 0
+  %6: bool = copy %9
+  %10: &mut ram Atomic<u32> = field %0, lock
+  call @thread.unlock(%10)
+  cbr %6, bb1, bb2
+bb1:
+  %11: &mut ram Atomic<u32> = field %0, put_seq
+  call @thread.unpark(%11)
+  br bb2
+bb2:
+  ret
+}
+
+fn thread.get_begin(%0 q: &ram QHead) -> u32 {
+  var %5 s: u32
+bb0:
+  %1: &mut ram Atomic<u32> = field %0, lock
+  call @thread.lock(%1)
+  br bb1
+bb1:
+  %2: &mut ram u32 = field %0, n
+  %3: u32 = load.ram %2
+  %4: bool = eq %3, 0
+  cbr %4, bb2, bb3
+bb2:
+  %6: &mut ram Atomic<u32> = field %0, put_seq
+  %7: u32 = intrinsic atomic_load(%6)
+  %5: u32 = copy %7
+  %8: &mut ram u32 = field %0, getters
+  %9: &mut ram u32 = field %0, getters
+  %10: u32 = load.ram %9
+  check_add %10, 1 : u32 @272:21
+  %11: u32 = add %10, 1
+  store.ram %8, %11
+  %12: &mut ram Atomic<u32> = field %0, lock
+  call @thread.unlock(%12)
+  %13: &mut ram Atomic<u32> = field %0, put_seq
+  call @thread.park(%13, %5)
+  %14: &mut ram Atomic<u32> = field %0, lock
+  call @thread.lock(%14)
+  %15: &mut ram u32 = field %0, getters
+  %16: &mut ram u32 = field %0, getters
+  %17: u32 = load.ram %16
+  check_sub %17, 1 : u32 @276:21
+  %18: u32 = sub %17, 1
+  store.ram %15, %18
+  br bb1
+bb3:
+  %19: &mut ram u32 = field %0, head
+  %20: u32 = load.ram %19
+  ret %20
+}
+
+fn thread.get_end(%0 q: &ram QHead) {
+  var %15 any: bool
+bb0:
+  %1: &mut ram u32 = field %0, head
+  %3: &mut ram u32 = field %0, head
+  %4: u32 = load.ram %3
+  check_add %4, 1 : u32 @293:17
+  %5: u32 = add %4, 1
+  %6: bool = eq %5, 256
+  cbr %6, bb1, bb2
+bb1:
+  %2: u32 = copy 0
+  br bb3
+bb2:
+  %7: &mut ram u32 = field %0, head
+  %8: u32 = load.ram %7
+  check_add %8, 1 : u32 @293:50
+  %9: u32 = add %8, 1
+  %2: u32 = copy %9
+  br bb3
+bb3:
+  store.ram %1, %2
+  %10: &mut ram u32 = field %0, n
+  %11: &mut ram u32 = field %0, n
+  %12: u32 = load.ram %11
+  check_sub %12, 1 : u32 @294:11
+  %13: u32 = sub %12, 1
+  store.ram %10, %13
+  %14: &mut ram Atomic<u32> = field %0, get_seq
+  intrinsic atomic_add(%14, 1)
+  %16: &mut ram u32 = field %0, putters
+  %17: u32 = load.ram %16
+  %18: bool = ne %17, 0
+  %15: bool = copy %18
+  %19: &mut ram Atomic<u32> = field %0, lock
+  call @thread.unlock(%19)
+  cbr %15, bb4, bb5
+bb4:
+  %20: &mut ram Atomic<u32> = field %0, get_seq
+  call @thread.unpark(%20)
+  br bb5
+bb5:
+  ret
+}
+
+fn thread.join(%0 t: &mut ram Thread byval) {
+  slot $0 why: Why
+  slot $1 _: Thread
+bb0:
+  %1: &mut ram Why = addr $0
+  %2: &mut ram bool = field %1, trapped
+  store.ram %2, 0
+  %3: &mut ram u8 = field %1, reason
+  store.ram %3, 0
+  %4: &mut ram Thread = addr $1
+  memcpy.ram %4, %0 : Thread
+  %5: bool = call @thread.wait(%4, %1)
+  ret
+}
+
+fn thread.lock(%0 l: &ram Atomic<u32>) {
+bb0:
+  %1: u32 = intrinsic atomic_swap(%0, 1)
+  %2: bool = eq %1, 0
+  cbr %2, bb1, bb2
+bb1:
+  ret
+bb2:
+  %3: u32 = intrinsic atomic_swap(%0, 2)
+  %4: bool = ne %3, 0
+  cbr %4, bb3, bb4
+bb3:
+  call @thread.park(%0, 2)
+  br bb2
+bb4:
+  ret
+}
+
+fn thread.unlock(%0 l: &ram Atomic<u32>) {
+bb0:
+  %1: u32 = intrinsic atomic_swap(%0, 0)
+  %2: bool = eq %1, 2
+  cbr %2, bb1, bb2
+bb1:
+  call @thread.unpark(%0)
+  br bb2
+bb2:
+  ret
+}
+
+fn thread.park(%0 w: &ram Atomic<u32>, %1 v: u32) {
+  slot $0 _: Result<i32, Errno>
+bb0:
+  %2: usize = cast %0
+  %3: i64 = cast %2
+  %4: i64 = cast %1
+  %5: i64 = intrinsic syscall.futex(98, %3, 128, %4, 0, 0, 0)
+  %6: &mut ram Result<i32, Errno> = addr $0
+  %7: u64 = cast %5
+  %8: bool = ge %7, -4095
+  cbr %8, bb1, bb2
+bb1:
+  set_tag %6, 1
+  %9: i64 = neg %5
+  %10: &mut ram Errno = payload %6, Err.0
+  %11: &mut ram i32 = field %10, code
+  %12: i32 = cast %9
+  store.ram %11, %12
+  br bb3
+bb2:
+  set_tag %6, 0
+  %13: &mut ram i32 = payload %6, Ok.0
+  %14: i32 = cast %5
+  store.ram %13, %14
+  br bb3
+bb3:
+  ret
+}
+
+fn thread.unpark(%0 w: &ram Atomic<u32>) {
+  slot $0 _: Result<i32, Errno>
+bb0:
+  %1: usize = cast %0
+  %2: i64 = cast %1
+  %3: i64 = intrinsic syscall.futex(98, %2, 129, 1, 0, 0, 0)
+  %4: &mut ram Result<i32, Errno> = addr $0
+  %5: u64 = cast %3
+  %6: bool = ge %5, -4095
+  cbr %6, bb1, bb2
+bb1:
+  set_tag %4, 1
+  %7: i64 = neg %3
+  %8: &mut ram Errno = payload %4, Err.0
+  %9: &mut ram i32 = field %8, code
+  %10: i32 = cast %7
+  store.ram %9, %10
+  br bb3
+bb2:
+  set_tag %4, 0
+  %11: &mut ram i32 = payload %4, Ok.0
+  %12: i32 = cast %3
+  store.ram %11, %12
+  br bb3
+bb3:
+  ret
+}
+
+fn thread.wait(%0 t: &mut ram Thread byval, %1 why: &mut ram Why) -> bool {
+  var %2 i: usize
+  var %26 s: u32
+bb0:
+  %3: &mut ram u32 = field %0, slot
+  %4: u32 = load.ram %3
+  %5: usize = cast %4
+  %2: usize = copy %5
+  %8: bool = ge %2, 64
+  %7: bool = copy %8
+  cbr %7, bb2, bb1
+bb1:
+  %9: &mut ram Slots = global @thread.SLOTS
+  %10: &mut ram [Slot; 64] = field %9, s
+  check_lt %2, 64 @164:20
+  %11: &mut ram Slot = elem %10, %2
+  %12: &mut ram u32 = field %11, gen
+  %13: u32 = load.ram %12
+  %14: &mut ram u32 = field %0, gen
+  %15: u32 = load.ram %14
+  %16: bool = ne %13, %15
+  %7: bool = copy %16
+  br bb2
+bb2:
+  %6: bool = copy %7
+  cbr %6, bb4, bb3
+bb3:
+  %17: &mut ram Slots = global @thread.SLOTS
+  %18: &mut ram [Slot; 64] = field %17, s
+  check_lt %2, 64 @164:47
+  %19: &mut ram Slot = elem %18, %2
+  %20: &mut ram Atomic<u32> = field %19, state
+  %21: u32 = intrinsic atomic_load(%20)
+  %22: bool = eq %21, 0
+  %6: bool = copy %22
+  br bb4
+bb4:
+  cbr %6, bb5, bb6
+bb5:
+  call @thread.stale()
+  br bb6
+bb6:
+  %23: &mut ram Slots = global @thread.SLOTS
+  %24: &mut ram [Slot; 64] = field %23, s
+  check_lt %2, 64 @167:12
+  %25: &mut ram Slot = elem %24, %2
+  call @thread.ended(%25)
+  %27: &mut ram Slots = global @thread.SLOTS
+  %28: &mut ram [Slot; 64] = field %27, s
+  check_lt %2, 64 @168:13
+  %29: &mut ram Slot = elem %28, %2
+  %30: &mut ram Atomic<u32> = field %29, state
+  %31: u32 = intrinsic atomic_load(%30)
+  %26: u32 = copy %31
+  %32: &mut ram bool = field %1, trapped
+  %33: bool = eq %26, 3
+  store.ram %32, %33
+  %34: &mut ram u8 = field %1, reason
+  %35: &mut ram Slots = global @thread.SLOTS
+  %36: &mut ram [Slot; 64] = field %35, s
+  check_lt %2, 64 @170:18
+  %37: &mut ram Slot = elem %36, %2
+  %38: &mut ram u32 = field %37, reason
+  %39: u32 = load.ram %38
+  %40: u8 = cast %39
+  store.ram %34, %40
+  %41: &mut ram Slots = global @thread.SLOTS
+  %42: &mut ram [Slot; 64] = field %41, s
+  check_lt %2, 64 @171:24
+  %43: &mut ram Slot = elem %42, %2
+  %44: usize = cast %43
+  intrinsic thread_reap(%44)
+  %45: &mut ram Slots = global @thread.SLOTS
+  %46: &mut ram [Slot; 64] = field %45, s
+  check_lt %2, 64 @172:5
+  %47: &mut ram Slot = elem %46, %2
+  %48: &mut ram Atomic<u32> = field %47, state
+  intrinsic atomic_store(%48, 0)
+  %49: bool = ne %26, 3
+  ret %49
+}
+
+fn thread.stale() {
+  slot $0 p: Option<&u8>
+bb0:
+  %0: &mut ram Option<&u8> = addr $0
+  set_tag %0, 0
+  %2: u8 = get_tag.ram %0
+  %3: bool = eq %2, 1
+  cbr %3, bb1, bb2
+bb1:
+  %4: &mut ram &u8 = payload %0, Some.0
+  %5: &ram u8 = load.ram %4
+  %1: &ram u8 = copy %5
+  ret
+bb2:
+  trap unwrap @178:13
+}
+
+fn thread.ended(%0 s: &ram Slot) {
+  var %1 t: u32
+  slot $0 _: Result<i32, Errno>
+bb0:
+  br bb1
+bb1:
+  %2: &mut ram Atomic<u32> = field %0, tid
+  %3: u32 = intrinsic atomic_load(%2)
+  %1: u32 = copy %3
+  %4: bool = eq %1, 0
+  cbr %4, bb2, bb3
+bb2:
+  ret
+bb3:
+  %5: &mut ram Atomic<u32> = field %0, tid
+  %6: usize = cast %5
+  %7: i64 = cast %6
+  %8: i64 = cast %1
+  %9: i64 = intrinsic syscall.futex(98, %7, 0, %8, 0, 0, 0)
+  %10: &mut ram Result<i32, Errno> = addr $0
+  %11: u64 = cast %9
+  %12: bool = ge %11, -4095
+  cbr %12, bb4, bb5
+bb4:
+  set_tag %10, 1
+  %13: i64 = neg %9
+  %14: &mut ram Errno = payload %10, Err.0
+  %15: &mut ram i32 = field %14, code
+  %16: i32 = cast %13
+  store.ram %15, %16
+  br bb1
+bb5:
+  set_tag %10, 0
+  %17: &mut ram i32 = payload %10, Ok.0
+  %18: i32 = cast %9
+  store.ram %17, %18
+  br bb1
+}
+
+fn thread1.worker() {
+  var %0 v: u32
+bb0:
+  %1: &mut ram QHead = global @thread.q.u32
+  %2: u32 = call @thread1.thread.get_begin(%1)
+  %3: &mut ram [u32; 256] = global @thread.q.u32.buf
+  %4: usize = cast %2
+  %5: &mut ram u32 = elem %3, %4
+  %6: u32 = load.ram %5
+  %0: u32 = copy %6
+  call @thread1.thread.get_end(%1)
+  %7: &mut ram u32 = global @SEEN
+  %8: u32 = load.ram %7
+  check_add %8, %0 : u32 @15:5
+  %9: u32 = add %8, %0
+  store.ram %7, %9
+  %10: bool = eq %0, 0
+  cbr %10, bb1, bb2
+bb1:
+  intrinsic thread_exit(0)
+  trap unreachable @17:9
+bb2:
+  %11: &mut ram QHead = global @thread.q.u64
+  %12: &mut ram u32 = global @SEEN
+  %13: u32 = load.ram %12
+  %14: u64 = cast %13
+  %15: u32 = call @thread1.thread.put_begin(%11)
+  %16: &mut ram [u64; 256] = global @thread.q.u64.buf
+  %17: usize = cast %15
+  %18: &mut ram u64 = elem %16, %17
+  store.ram %18, %14
+  call @thread1.thread.put_end(%11)
+  ret
+}
+
+fn thread1.thread.get_begin(%0 q: &ram QHead) -> u32 {
+  var %5 s: u32
+bb0:
+  %1: &mut ram Atomic<u32> = field %0, lock
+  call @thread1.thread.lock(%1)
+  br bb1
+bb1:
+  %2: &mut ram u32 = field %0, n
+  %3: u32 = load.ram %2
+  %4: bool = eq %3, 0
+  cbr %4, bb2, bb3
+bb2:
+  %6: &mut ram Atomic<u32> = field %0, put_seq
+  %7: u32 = intrinsic atomic_load(%6)
+  %5: u32 = copy %7
+  %8: &mut ram u32 = field %0, getters
+  %9: &mut ram u32 = field %0, getters
+  %10: u32 = load.ram %9
+  check_add %10, 1 : u32 @272:21
+  %11: u32 = add %10, 1
+  store.ram %8, %11
+  %12: &mut ram Atomic<u32> = field %0, lock
+  call @thread1.thread.unlock(%12)
+  %13: &mut ram Atomic<u32> = field %0, put_seq
+  call @thread1.thread.park(%13, %5)
+  %14: &mut ram Atomic<u32> = field %0, lock
+  call @thread1.thread.lock(%14)
+  %15: &mut ram u32 = field %0, getters
+  %16: &mut ram u32 = field %0, getters
+  %17: u32 = load.ram %16
+  check_sub %17, 1 : u32 @276:21
+  %18: u32 = sub %17, 1
+  store.ram %15, %18
+  br bb1
+bb3:
+  %19: &mut ram u32 = field %0, head
+  %20: u32 = load.ram %19
+  ret %20
+}
+
+fn thread1.thread.get_end(%0 q: &ram QHead) {
+  var %15 any: bool
+bb0:
+  %1: &mut ram u32 = field %0, head
+  %3: &mut ram u32 = field %0, head
+  %4: u32 = load.ram %3
+  check_add %4, 1 : u32 @293:17
+  %5: u32 = add %4, 1
+  %6: bool = eq %5, 256
+  cbr %6, bb1, bb2
+bb1:
+  %2: u32 = copy 0
+  br bb3
+bb2:
+  %7: &mut ram u32 = field %0, head
+  %8: u32 = load.ram %7
+  check_add %8, 1 : u32 @293:50
+  %9: u32 = add %8, 1
+  %2: u32 = copy %9
+  br bb3
+bb3:
+  store.ram %1, %2
+  %10: &mut ram u32 = field %0, n
+  %11: &mut ram u32 = field %0, n
+  %12: u32 = load.ram %11
+  check_sub %12, 1 : u32 @294:11
+  %13: u32 = sub %12, 1
+  store.ram %10, %13
+  %14: &mut ram Atomic<u32> = field %0, get_seq
+  intrinsic atomic_add(%14, 1)
+  %16: &mut ram u32 = field %0, putters
+  %17: u32 = load.ram %16
+  %18: bool = ne %17, 0
+  %15: bool = copy %18
+  %19: &mut ram Atomic<u32> = field %0, lock
+  call @thread1.thread.unlock(%19)
+  cbr %15, bb4, bb5
+bb4:
+  %20: &mut ram Atomic<u32> = field %0, get_seq
+  call @thread1.thread.unpark(%20)
+  br bb5
+bb5:
+  ret
+}
+
+fn thread1.thread.put_begin(%0 q: &ram QHead) -> u32 {
+  var %5 s: u32
+  var %19 at: u32
+bb0:
+  %1: &mut ram Atomic<u32> = field %0, lock
+  call @thread1.thread.lock(%1)
+  br bb1
+bb1:
+  %2: &mut ram u32 = field %0, n
+  %3: u32 = load.ram %2
+  %4: bool = eq %3, 256
+  cbr %4, bb2, bb3
+bb2:
+  %6: &mut ram Atomic<u32> = field %0, get_seq
+  %7: u32 = intrinsic atomic_load(%6)
+  %5: u32 = copy %7
+  %8: &mut ram u32 = field %0, putters
+  %9: &mut ram u32 = field %0, putters
+  %10: u32 = load.ram %9
+  check_add %10, 1 : u32 @248:21
+  %11: u32 = add %10, 1
+  store.ram %8, %11
+  %12: &mut ram Atomic<u32> = field %0, lock
+  call @thread1.thread.unlock(%12)
+  %13: &mut ram Atomic<u32> = field %0, get_seq
+  call @thread1.thread.park(%13, %5)
+  %14: &mut ram Atomic<u32> = field %0, lock
+  call @thread1.thread.lock(%14)
+  %15: &mut ram u32 = field %0, putters
+  %16: &mut ram u32 = field %0, putters
+  %17: u32 = load.ram %16
+  check_sub %17, 1 : u32 @252:21
+  %18: u32 = sub %17, 1
+  store.ram %15, %18
+  br bb1
+bb3:
+  %20: &mut ram u32 = field %0, head
+  %21: u32 = load.ram %20
+  %22: &mut ram u32 = field %0, n
+  %23: u32 = load.ram %22
+  check_add %21, %23 : u32 @254:14
+  %24: u32 = add %21, %23
+  %19: u32 = copy %24
+  %26: bool = ge %19, 256
+  cbr %26, bb4, bb5
+bb4:
+  check_sub %19, 256 : u32 @255:22
+  %27: u32 = sub %19, 256
+  %25: u32 = copy %27
+  br bb6
+bb5:
+  %25: u32 = copy %19
+  br bb6
+bb6:
+  ret %25
+}
+
+fn thread1.thread.put_end(%0 q: &ram QHead) {
+  var %6 any: bool
+bb0:
+  %1: &mut ram u32 = field %0, n
+  %2: &mut ram u32 = field %0, n
+  %3: u32 = load.ram %2
+  check_add %3, 1 : u32 @259:11
+  %4: u32 = add %3, 1
+  store.ram %1, %4
+  %5: &mut ram Atomic<u32> = field %0, put_seq
+  intrinsic atomic_add(%5, 1)
+  %7: &mut ram u32 = field %0, getters
+  %8: u32 = load.ram %7
+  %9: bool = ne %8, 0
+  %6: bool = copy %9
+  %10: &mut ram Atomic<u32> = field %0, lock
+  call @thread1.thread.unlock(%10)
+  cbr %6, bb1, bb2
+bb1:
+  %11: &mut ram Atomic<u32> = field %0, put_seq
+  call @thread1.thread.unpark(%11)
+  br bb2
+bb2:
+  ret
+}
+
+fn thread1.thread.lock(%0 l: &ram Atomic<u32>) {
+bb0:
+  %1: u32 = intrinsic atomic_swap(%0, 1)
+  %2: bool = eq %1, 0
+  cbr %2, bb1, bb2
+bb1:
+  ret
+bb2:
+  %3: u32 = intrinsic atomic_swap(%0, 2)
+  %4: bool = ne %3, 0
+  cbr %4, bb3, bb4
+bb3:
+  call @thread1.thread.park(%0, 2)
+  br bb2
+bb4:
+  ret
+}
+
+fn thread1.thread.unlock(%0 l: &ram Atomic<u32>) {
+bb0:
+  %1: u32 = intrinsic atomic_swap(%0, 0)
+  %2: bool = eq %1, 2
+  cbr %2, bb1, bb2
+bb1:
+  call @thread1.thread.unpark(%0)
+  br bb2
+bb2:
+  ret
+}
+
+fn thread1.thread.park(%0 w: &ram Atomic<u32>, %1 v: u32) {
+  slot $0 _: Result<i32, Errno>
+bb0:
+  %2: usize = cast %0
+  %3: i64 = cast %2
+  %4: i64 = cast %1
+  %5: i64 = intrinsic syscall.futex(98, %3, 128, %4, 0, 0, 0)
+  %6: &mut ram Result<i32, Errno> = addr $0
+  %7: u64 = cast %5
+  %8: bool = ge %7, -4095
+  cbr %8, bb1, bb2
+bb1:
+  set_tag %6, 1
+  %9: i64 = neg %5
+  %10: &mut ram Errno = payload %6, Err.0
+  %11: &mut ram i32 = field %10, code
+  %12: i32 = cast %9
+  store.ram %11, %12
+  br bb3
+bb2:
+  set_tag %6, 0
+  %13: &mut ram i32 = payload %6, Ok.0
+  %14: i32 = cast %5
+  store.ram %13, %14
+  br bb3
+bb3:
+  ret
+}
+
+fn thread1.thread.unpark(%0 w: &ram Atomic<u32>) {
+  slot $0 _: Result<i32, Errno>
+bb0:
+  %1: usize = cast %0
+  %2: i64 = cast %1
+  %3: i64 = intrinsic syscall.futex(98, %2, 129, 1, 0, 0, 0)
+  %4: &mut ram Result<i32, Errno> = addr $0
+  %5: u64 = cast %3
+  %6: bool = ge %5, -4095
+  cbr %6, bb1, bb2
+bb1:
+  set_tag %4, 1
+  %7: i64 = neg %3
+  %8: &mut ram Errno = payload %4, Err.0
+  %9: &mut ram i32 = field %8, code
+  %10: i32 = cast %7
+  store.ram %9, %10
+  br bb3
+bb2:
+  set_tag %4, 0
+  %11: &mut ram i32 = payload %4, Ok.0
+  %12: i32 = cast %3
+  store.ram %11, %12
+  br bb3
+bb3:
+  ret
+}
+--- exit 0

@@ -1,0 +1,12 @@
+# test/threads/proj: [threads] (docs/threads.md §5.1): three slots, two
+# workers, a queue of four values.
+[project]
+name = "threads_proj"
+
+[target]
+host = "macos-aarch64"
+
+[threads]
+max = 3
+workers = 2
+queue = 4

@@ -25,6 +25,12 @@
 # each other (medium). It prints a row per benchmark, Mote's and Goose's
 # ms and their ratio (Mote / Goose: above 1 Mote is slower), and the
 # geometric mean of the ratios.
+#
+# The benchmarks that need threads (threads.txt, task 76: Goose's threaded
+# Mandelbrot sample) run in both modes too: check at the small size against
+# Goose's lines (stdout; the times go to stderr), compare as a row of its
+# own after the geometric mean, which stays the sixteen's. Goose's file is
+# the sample under $GOOSE_BENCH/../.., its MAXITER line rewritten.
 set -u
 
 mote=$1
@@ -55,12 +61,13 @@ sized() {
 
 # the sizes: NAME FILE SMALL MEDIUM LARGE
 list=$(grep -v '^#' "$here/sizes.txt")
+threaded=$(grep -v '^#' "$here/threads.txt")
 
 fail=0
 if [ "$mode" = check ]; then
 	cp "$here/mote.toml" "$tmp/mote.toml"
 	n=0
-	echo "$list" | {
+	{ echo "$list"; echo "$threaded"; } | {
 		while read -r name file small medium large; do
 			n=$((n + 1))
 			if ! sized "$name" "$small" "$tmp/$name.mt"; then
@@ -74,7 +81,11 @@ if [ "$mode" = check ]; then
 				fail=$((fail + 1))
 				continue
 			fi
-			"$tmp/$name" >"$tmp/$name.out" 2>&1
+			if echo "$threaded" | grep -q "^$name "; then
+				"$tmp/$name" >"$tmp/$name.out" 2>/dev/null   # its times on stderr
+			else
+				"$tmp/$name" >"$tmp/$name.out" 2>&1
+			fi
 			if ! cmp -s "$here/expected/$name.small" "$tmp/$name.out"; then
 				echo "FAIL goose: $name at N = $small differs from Goose's lines"
 				diff -u "$here/expected/$name.small" "$tmp/$name.out" | sed '1,2d; s/^/  /'
@@ -104,6 +115,7 @@ cp "$here/mote.toml" "$tmp/mote.toml"
 cp "$GOOSE_BENCH/rng.goose" "$tmp/rng.goose"
 echo "goose: $size size on $host; Goose $("$GOOSE" --version 2>/dev/null | head -1), $("$cc" --version | head -1)"
 printf '%-10s %12s %12s %8s\n' benchmark "Mote ms" "Goose ms" ratio
+status=0
 echo "$list" | {
 	logsum=0
 	k=0
@@ -142,4 +154,35 @@ echo "$list" | {
 		awk -v s="$logsum" -v k="$k" 'BEGIN { printf "geomean    %34.2f  (%d benchmarks)\n", exp(s / k), k }'
 	fi
 	[ "$fail" -eq 0 ]
-}
+} || status=1
+
+# the benchmarks that need threads: a row each, outside the geometric mean
+goose_root=$GOOSE_BENCH/../..
+echo "$threaded" | {
+	while read -r name file small medium large; do
+		if [ -n "${ONLY:-}" ] && ! echo " $ONLY " | grep -q " $name "; then
+			continue
+		fi
+		n=$(echo "$name $file $small $medium $large" | cut -d' ' -f$col)
+		sized "$name" "$n" "$tmp/$name.mt" || { echo "FAIL goose: $name has no BENCH_N line"; exit 1; }
+		sed -E "s/^let MAXITER = [0-9]+;/let MAXITER = $n;/" "$goose_root/$file" >"$tmp/g_$name.goose"
+		if ! (cd "$tmp" && "$mote" build --host "$host" "$name.mt" -o "m_$name") >"$tmp/build.log" 2>&1; then
+			echo "FAIL goose: $name: Mote does not build"; sed 's/^/  /' "$tmp/build.log"; exit 1
+		fi
+		if ! (cd "$tmp" && "$GOOSE" -O2 --standalone -o "g_$name.c" "g_$name.goose" &&
+			"$cc" -O2 -DGS_STACK_RESERVE=2147483648ull "g_$name.c" -o "g_$name" -pthread -lm) >"$tmp/build.log" 2>&1; then
+			echo "FAIL goose: $name: Goose does not build"; sed 's/^/  /' "$tmp/build.log"; exit 1
+		fi
+		mt=$("$tmp/wall" 2 "$reps" "$tmp/m.out" "$tmp/m_$name" 2>"$tmp/m.err" | cut -d' ' -f1)
+		gt=$("$tmp/wall" 2 "$reps" "$tmp/g.out" "$tmp/g_$name" 2>"$tmp/g.err" | cut -d' ' -f1)
+		ref=$here/expected/$name.$size
+		[ -f "$ref" ] || ref=$tmp/g.out
+		if [ -z "$mt" ] || [ -z "$gt" ] || ! cmp -s "$ref" "$tmp/m.out" || ! cmp -s "$ref" "$tmp/g.out"; then
+			echo "FAIL goose: $name: a run failed or the outputs differ"; exit 1
+		fi
+		printf '%-10s %12.1f %12.1f %8s  (threads; last runs: Mote %s, Goose %s)\n' "$name" "$mt" "$gt" \
+			"$(awk -v m="$mt" -v g="$gt" 'BEGIN { printf "%.2f", m / g }')" \
+			"$(tail -1 "$tmp/m.err")" "$(tail -1 "$tmp/g.err")"
+	done
+} || status=1
+exit $status

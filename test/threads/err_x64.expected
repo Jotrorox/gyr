@@ -1,0 +1,6 @@
+--- stderr
+err_x64.mt:7:14: error: #[thread] runs on a host's threads (CAPS.threads), and linux-x86_64's backend has no thread runtime yet (Phase 4 task 69; docs/threads.md §9)
+   7 | #[thread] fn worker() {}
+     |              ^~~~~~
+1 error generated.
+--- exit 1

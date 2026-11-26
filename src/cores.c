@@ -610,3 +610,8 @@ int cores_shared_kind(const struct decl *d)
 	return !strcmp(t->decl->name, "Spsc") ? 1 : !strcmp(t->decl->name, "Channel") ? 2
 		: !strcmp(t->decl->name, "Watch") ? 3 : 0;
 }
+
+const char *cores_not_flat(struct type *t, char *path, size_t cap)
+{
+	return not_flat(t, path, cap, 0);
+}

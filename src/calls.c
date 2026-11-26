@@ -14,6 +14,7 @@
 #include "calls.h"
 #include "cores.h"
 #include "manifest.h"
+#include "threads.h"
 #include "types.h"
 
 #include <stdio.h>
@@ -1420,6 +1421,178 @@ static void check_cores(struct cg *g)
 	}
 }
 
+/* ---- §7 thread programs (docs/threads.md §1, §3, §6) ----------------------- */
+
+/* Whether call is std.thread's NAME(…) for one of the names. */
+static int thread_call(const struct node *call, const char *const *names, int n)
+{
+	struct node *c = call ? unparen(call->a) : NULL;
+	if (c && c->kind == N_INST)
+		c = unparen(c->a);
+	struct decl *d = c && (c->kind == N_IDENT || c->kind == N_MEMBER) ? real(c->decl) : NULL;
+	if (!d || d->kind != DK_FN || !d->mod || !d->mod->std ||
+	    (strcmp(d->mod->name, "thread") && strcmp(d->mod->name, "thread.blocking")))
+		return 0;
+	for (int i = 0; i < n; i++)
+		if (!strcmp(d->name, names[i]))
+			return 1;
+	return 0;
+}
+
+/* Whether a site under cond is in thread program k's lowering: the
+ * program runs an executor when its thread fn is async (docs/threads.md
+ * §2); main's is core 0's. */
+static int thread_cond_holds(const struct program *p, uint8_t cond, uint32_t k)
+{
+	if (!k)
+		return cond_holds(p, cond, 0);
+	if (!cond)
+		return 1;
+	int has = is_async(p->threads[k - 1]);
+	int v = (cond >> 1) == 1 ? has : (cond >> 1) == 2 ? has : 0;
+	return v == (cond & 1);
+}
+
+static const char *prog_label(const struct program *p, uint32_t k, char *buf, size_t n)
+{
+	if (!k)
+		snprintf(buf, n, "main");
+	else
+		snprintf(buf, n, "thread %s", p->threads[k - 1]->name);
+	return buf;
+}
+
+static void check_thread_progs(struct cg *g)
+{
+	struct program *p = g->p;
+	static const char *const starts[] = {"spawn", "spawn_contained", "spawn_async", "start"};
+	static const char *const queues[] = {"qput", "qget", "qpoll"};
+	/* a thread fn is named as thread.spawn's argument and nowhere else (§1);
+	 * what crosses a queue is flat (§6) */
+	for (uint32_t i = 0; i < g->n; i++) {
+		struct cfn *F = &g->f[i];
+		for (uint32_t j = 0; j < F->ns; j++) {
+			struct site *s = &F->s[j];
+			if ((s->kind == S_CALL || s->kind == S_VALUE) && s->d && s->d->node &&
+			    threads_index(p, s->d->node) &&
+			    !(s->kind == S_VALUE && thread_call(s->call, starts, 4))) {
+				const char *nm = s->d->name;
+				error_at(s->sp, "%s is a #[thread] fn: its program starts it, through "
+					 "thread.spawn(%s) (spawn_contained, spawn_async) or blocking.start(%s), "
+					 "and nothing calls it or takes its value otherwise (docs/threads.md §1)",
+					 nm, nm, nm);
+				g->errors++;
+			}
+			if (s->kind != S_CALL || !thread_call(s->call, queues, 3) || (F->mod && F->mod->std))
+				continue;
+			const char *q = s->d->name;
+			struct type *t = q[1] == 'g' ? s->call->ty
+				: s->call->n ? strip(s->call->list[0]->ty) : NULL;
+			char path[192];
+			type_str(t, path, sizeof path);
+			const char *w = t ? cores_not_flat(t, path, sizeof path) : NULL;
+			if (w) {
+				error_at(s->sp, "%s's T crosses threads, and what crosses must be flat, with no "
+					 "reference at any depth: %s is %s (docs/threads.md §6)", q, path, w);
+				g->errors++;
+			}
+		}
+	}
+	/* the statics rule (§3): each program's walk, which enters no thread
+	 * fn but its own */
+	uint32_t np = 1 + p->nthreads;
+	uint32_t *from = arena_alloc(&g->a, (size_t)np * (g->n + 1) * sizeof *from);
+	uint32_t *q = arena_alloc(&g->a, (g->n + 1) * sizeof *q);
+	uint32_t cap = 16, ncs = 0;
+	struct tstat {
+		struct decl *d;
+		uint32_t progs;   /* bit k: program k */
+		uint8_t kind;     /* 0 static var or Pool, 1 a cell, 2 immutable */
+		uint32_t first[1 + THREADS_MAX_PROGS];
+		span sp[1 + THREADS_MAX_PROGS];
+	} *ts = arena_alloc(&g->a, cap * sizeof *ts);
+	for (uint32_t k = 0; k < np; k++) {
+		uint32_t *fr = from + (size_t)k * (g->n + 1), qh = 0, qt = 0;
+		for (uint32_t i = 0; i < g->n; i++) {
+			struct cfn *F = &g->f[i];
+			int root = k ? F->fn == p->threads[k - 1]
+				: entry_point(g, F) && !threads_index(p, F->fn) && F->fn->op != TOK_KW_CORE;
+			fr[i] = root ? i : UINT32_MAX;
+			if (root)
+				q[qt++] = i;
+		}
+		while (qh < qt) {
+			uint32_t v = q[qh++];
+			struct cfn *F = &g->f[v];
+			for (uint32_t j = 0; j < F->ns; j++) {
+				struct site *s = &F->s[j];
+				if (!thread_cond_holds(p, s->cond, k))
+					continue;
+				if (s->kind == S_STATIC || s->kind == S_CELL || s->kind == S_PLAIN) {
+					uint32_t c = 0;
+					while (c < ncs && ts[c].d != s->d)
+						c++;
+					if (c == ncs) {
+						if (ncs == cap) {
+							struct tstat *n2 = arena_alloc(&g->a, 2 * cap * sizeof *n2);
+							memcpy(n2, ts, cap * sizeof *ts);
+							ts = n2;
+							cap *= 2;
+						}
+						memset(&ts[c], 0, sizeof ts[c]);
+						ts[c].d = s->d;
+						ts[c].kind = s->kind == S_STATIC ? 0 : s->kind == S_CELL ? 1 : 2;
+						ncs++;
+					}
+					if (!(ts[c].progs >> k & 1)) {
+						ts[c].progs |= 1u << k;
+						ts[c].first[k] = v;
+						ts[c].sp[k] = s->sp;
+					}
+					continue;
+				}
+				uint32_t w = s->to;
+				if ((s->kind != S_CALL && s->kind != S_VALUE) || w == UINT32_MAX ||
+				    fr[w] != UINT32_MAX || threads_index(p, g->f[w].fn))
+					continue;
+				fr[w] = v;
+				q[qt++] = w;
+			}
+		}
+	}
+	char pa[CALLS_PATH_TEXT], pb[CALLS_PATH_TEXT], la[64], lb[64];
+	for (uint32_t c = 0; c < ncs; c++) {
+		struct tstat *S = &ts[c];
+		struct decl *d = S->d;
+		if (!(S->progs & (S->progs - 1)) || S->kind == 2 || (d->mod && d->mod->std))
+			continue;
+		uint32_t a = 0, b;
+		while (!(S->progs >> a & 1))
+			a++;
+		b = a + 1;
+		while (!(S->progs >> b & 1))
+			b++;
+		prog_path(g, from + (size_t)a * (g->n + 1), S->first[a], pa, sizeof pa);
+		prog_path(g, from + (size_t)b * (g->n + 1), S->first[b], pb, sizeof pb);
+		prog_label(p, a, la, sizeof la);
+		prog_label(p, b, lb, sizeof lb);
+		if (S->kind == 0) {
+			error_at(S->sp[b], "static var '%s' is touched by two programs, %s (%s) and %s (%s); "
+				 "each thread runs a program of its own, so a static belongs to one of them: "
+				 "what two programs share crosses through qput and qget (docs/threads.md §3)",
+				 d->name, la, pa, lb, pb);
+		} else {
+			char ty[96];
+			type_str(d->ty, ty, sizeof ty);
+			error_at(S->sp[b], "'%s' (%s) is reached by two programs, %s (%s) and %s (%s); "
+				 "Atomic and Critical serve a signal handler and its program, not two threads: "
+				 "what two programs share crosses through qput and qget (docs/threads.md §3)",
+				 d->name, ty, la, pa, lb, pb);
+		}
+		g->errors++;
+	}
+}
+
 int calls_check(struct program *p)
 {
 	struct cg g = {.p = p};
@@ -1436,6 +1609,8 @@ int calls_check(struct program *p)
 	p->ncstatics = 0;
 	if (p->ncores)
 		check_cores(&g);
+	if (p->nthreads)
+		check_thread_progs(&g);
 	arena_free(&g.a);
 	return g.errors;
 }

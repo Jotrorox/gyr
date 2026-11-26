@@ -722,8 +722,16 @@ static void place_statics(struct a64_ctx *C)
 	struct ir_program *ir = C->ir;
 	C->nstatic_ids = ir->nstatic_ids + 1;
 	C->static_of_id = arena_alloc(C->a, C->nstatic_ids * sizeof *C->static_of_id);
-	for (uint32_t i = 0; i < C->nstatic_ids; i++)
+	C->tls_off_of_id = arena_alloc(C->a, C->nstatic_ids * sizeof *C->tls_off_of_id);
+	C->tls_prog_of_id = arena_alloc(C->a, C->nstatic_ids);
+	for (uint32_t i = 0; i < C->nstatic_ids; i++) {
 		C->static_of_id[i] = UINT32_MAX;
+		C->tls_off_of_id[i] = UINT32_MAX;
+		C->tls_prog_of_id[i] = 0;
+	}
+	uint32_t tcap[1 + A64_MAX_THREADS] = {0};
+	for (uint32_t k = 0; k <= A64_MAX_THREADS; k++)
+		C->tls_size[k] = A64_THREAD_HEADER;
 
 	if (!ir->nstatics)
 		return;
@@ -740,6 +748,8 @@ static void place_statics(struct a64_ctx *C)
 		 * it reads the base from __mote_ds. */
 		if (s == ir->ds_region)
 			continue;
+		if (s->thread && s->thread <= C->nthreads && s == ir->tds_region[s->thread])
+			continue;   /* a thread's data stacks: [B + 8] (docs/threads.md §4) */
 		uint8_t *init = NULL;
 		if (s->blob && s->blob_len) {
 			sz = s->blob_len;
@@ -792,6 +802,33 @@ static void place_statics(struct a64_ctx *C)
 		 * (bench/simd/notes.md). */
 		if (C->hm && C->hm->page_size && sz >= C->hm->page_size && al < C->hm->page_size)
 			al = C->hm->page_size;
+
+		/* a thread program's own static: in its block, at an offset of
+		 * its own, its initial bytes in the program's template
+		 * (docs/threads.md §4) */
+		if (s->thread && s->thread <= C->nthreads && s->space == IRS_RAM) {
+			uint32_t k = s->thread, off = a64_align_up(C->tls_size[k], al);
+			uint32_t need = off + sz - A64_THREAD_HEADER;
+			if (need > tcap[k]) {
+				uint32_t nc = tcap[k] ? tcap[k] : 256u;
+				while (nc < need)
+					nc *= 2;
+				uint8_t *t = arena_alloc(C->a, nc);
+				memset(t, 0, nc);
+				if (tcap[k])
+					memcpy(t, C->tls_tmpl[k], tcap[k]);
+				C->tls_tmpl[k] = t;
+				tcap[k] = nc;
+			}
+			if (init)
+				memcpy(C->tls_tmpl[k] + off - A64_THREAD_HEADER, init, sz);
+			C->tls_size[k] = off + sz;
+			if (s->id < C->nstatic_ids) {
+				C->tls_off_of_id[s->id] = off;
+				C->tls_prog_of_id[s->id] = (uint8_t)k;
+			}
+			continue;
+		}
 
 		/* Classify section as the part backends do: what the IR places in
 		 * flash -> .rodata; RAM with a non-zero init -> .data, else .bss. A
@@ -1125,6 +1162,10 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 	C.bss_bench_sym = UINT32_MAX;
 	C.bss_mincore_sym = UINT32_MAX;
 	C.bss_cpu_sym = UINT32_MAX;
+	C.bss_tkey_sym = UINT32_MAX;
+	C.nthreads = ir->nthreads < A64_MAX_THREADS ? ir->nthreads : A64_MAX_THREADS;
+	for (uint32_t k = 0; k <= A64_MAX_THREADS; k++)
+		C.tdesc_sym[k] = UINT32_MAX;
 	for (int h = 0; h < A64H__COUNT; h++)
 		C.helper_sym[h] = UINT32_MAX;
 
@@ -1162,8 +1203,9 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 		C.fn_idx[i] = fi;
 		C.fn_sym[i] = a64_add_sym(&C, A64SYM_FUNC, fi);
 		/* the executor's run when main is async (docs/exec.md §16), else
-		 * main */
-		if (f->flags & IRF_START) {
+		 * main; a thread program's are its own (docs/threads.md §2) */
+		if (f->thread) {
+		} else if (f->flags & IRF_START) {
 			C.main_sym = C.fn_sym[i];
 			start_found = 1;
 		} else if (!start_found && ((f->flags & IRF_MAIN) || (f->name && !strcmp(f->name, "main")))) {
@@ -1174,6 +1216,8 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 
 	/* Place statics into rodata/data/bss buckets. */
 	place_statics(&C);
+	if (C.nthreads)
+		a64_thread_descs(&C);   /* docs/threads.md §7 */
 
 	/* Allocate data-stack runtime metadata in BSS only if needed. */
 	if (ir->nds > 0)

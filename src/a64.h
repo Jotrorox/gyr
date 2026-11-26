@@ -131,6 +131,16 @@ struct a64_image {
 	uint64_t ds_region;
 	uint32_t ds_guards, ds_guard;
 	uint64_t stack_bound, stack_size, stack_guard;
+
+	/* docs/threads.md §7, §8: each thread program's stack (its bound, 0:
+	 * unbounded; the bytes mapped; the guard) and block (header and
+	 * statics; the statics' bytes; those initialised from its template). */
+	uint32_t nthreads;
+	struct a64_thread_rec {
+		const char *name;
+		uint64_t bound, stack, guard;
+		uint32_t block, statics, init;
+	} threads[16];
 };
 
 /* Builds a complete AArch64 native host image for IR program `ir` targeting `hm`.

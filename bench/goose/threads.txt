@@ -1,0 +1,5 @@
+# bench/goose/threads.txt: the benchmarks that need threads (Phase 4 task 76,
+# docs/threads.md §10): NAME, the Goose file (a sample: its MAXITER line is
+# rewritten for a size), and the N of the port's `// BENCH_N` line at the
+# small, medium and large sizes. run.sh and test/threads/run.sh read it.
+mandel samples/23_mandelbrot_threads.goose 2000 8000 20000

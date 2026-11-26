@@ -74,7 +74,8 @@ pub fn spin() {
     let _ = latch()
 }
 
-// async fn main returned: the process ends with status 0, as a plain fn
-// main's return does (docs/exec.md §16). Async lowering calls it where
-// main's task finishes; the other tasks end with the process.
-pub fn main_end() { host.exit(0) }
+// async fn main returned: the program ends with status 0, as a plain fn
+// main's return does (docs/exec.md §16): the process in main's program,
+// the thread in a thread program's (docs/threads.md §2). Async lowering
+// calls it where main's task finishes; the other tasks end with it.
+pub fn main_end() { host.end(0) }

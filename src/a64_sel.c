@@ -1756,39 +1756,45 @@ static void gen_atomic(struct a64_cg *g, const struct ir_insn *in)
 		return;
 	}
 
-	/* LL/SC atomic RMW loop using ldaxr / stlxr.
-	 * Keep addr in SCR1 (if not already a dedicated reg), operand in SCR2,
-	 * old value in SCR0, new/status in X0? Wait: do not clobber allocated regs!
-	 * Use SCR1 = addr, and if vv is in a reg use it directly; if we need 3 scratches:
-	 *   A64_SCR0 = old value (ldaxr)
-	 *   A64_SCR2 = new value (or status)
-	 * If vv is not in a reg, we materialize vv BEFORE the loop if raddr != SCR1. */
-	int rval;
-	if (vv.kind == V_REG && vv.r[0] != A64_SCR0 && vv.r[0] != A64_SCR1 && vv.r[0] != A64_SCR2) {
-		rval = vv.r[0];
+	/* LL/SC read-modify-write: ldaxr old, compute, stlxr status, again
+	 * while the store failed. The old value lands in SCR0; the address
+	 * stays where it is (SCR1 when it needed a scratch register). stlxr's
+	 * status must be none of its value, its address or what is still
+	 * needed after it (the architecture leaves Ws == Wt or Ws == Xn
+	 * unpredictable), so (docs/threads.md §6, test/threads/spawn.mt):
+	 *  - add, sub, or, and: the operand, when it needs a scratch register,
+	 *    is loaded again at the top of each attempt, and its register is
+	 *    the status once the new value is computed;
+	 *  - swap: the status is a scratch register neither the address nor
+	 *    the operand holds; when both hold one, x30 is saved on the stack
+	 *    around the loop and is the status (nothing between the exclusive
+	 *    load and store touches memory). */
+	int in_reg = vv.kind == V_REG && vv.r[0] != A64_SCR0 && vv.r[0] != A64_SCR1 &&
+		     vv.r[0] != A64_SCR2;
+	int vscr = raddr == A64_SCR1 ? A64_SCR2 : A64_SCR1;   /* the operand's scratch */
+	int swap = in->aux == IRI_ATOMIC_SWAP;
+	int rval = in_reg ? vv.r[0] : vscr;
+	int status = A64_SCR0, saved_lr = 0;
+	if (!swap) {
+		status = in_reg ? (raddr == A64_SCR1 ? A64_SCR2 : A64_SCR1) : vscr;
 	} else {
-		/* Ensure raddr is not clobbered by loading vv. */
-		if (raddr == A64_SCR1) {
-			/* Load vv into SCR2; raddr stays in SCR1. */
-			rval = load_gpr(g, &vv, 0, A64_SCR2);
-		} else {
-			rval = load_gpr(g, &vv, 0, A64_SCR1);
-		}
+		static const int scr[3] = {A64_SCR2, A64_SCR1, A64_LR};
+		for (int k = 0; k < 3; k++)
+			if (scr[k] != raddr && scr[k] != rval) {
+				status = scr[k];
+				break;
+			}
+		saved_lr = status == A64_LR;
 	}
-	/* Ensure raddr and rval are distinct from SCR0 and from each other. */
-	int status_reg = (rval != A64_SCR2 && raddr != A64_SCR2) ? A64_SCR2
-		       : (rval != A64_SCR1 && raddr != A64_SCR1) ? A64_SCR1
-		       : A64_SCR0;
+	if (swap && !in_reg)
+		rval = load_gpr(g, &vv, 0, vscr);
+	if (saved_lr)
+		EMIT(g, a64_str_pre(1, A64_LR, A64_SP, -16));
 
-	/* Simple 4-register-safe LL/SC using ldaxr + compute + stlxr:
-	 *   loop:
-	 *     ldaxr SCR0, [raddr]
-	 *     <compute new into SCR0 or tmp>
-	 * If we need old value (SWAP), save old into dst_gpr or recompute; for
-	 * ADD/SUB/OR/AND Mote atomics return the new value (matches rv32_sel.c). */
 	uint32_t loop = a64_label_new(g->C, g->fn);
 	a64_label_place(g->fn, loop);
-
+	if (!swap && !in_reg)
+		rval = load_gpr(g, &vv, 0, vscr);
 	if (sz == 1)
 		EMIT(g, a64_ldaxrb(A64_SCR0, raddr));
 	else if (sz == 2)
@@ -1796,22 +1802,24 @@ static void gen_atomic(struct a64_cg *g, const struct ir_insn *in)
 	else
 		EMIT(g, a64_ldaxr(sf, A64_SCR0, raddr));
 
-	int store_val = A64_SCR0;
-	if (in->aux == IRI_ATOMIC_SWAP) {
-		store_val = rval;
+	if (swap) {
 		if (sz == 1)
-			EMIT(g, a64_stlxrb(status_reg, store_val, raddr));
+			EMIT(g, a64_stlxrb(status, rval, raddr));
 		else if (sz == 2)
-			EMIT(g, a64_stlxrh(status_reg, store_val, raddr));
+			EMIT(g, a64_stlxrh(status, rval, raddr));
 		else
-			EMIT(g, a64_stlxr(sf, status_reg, store_val, raddr));
-		a64_emit_cbnz_lbl(g->C, g->fn, 0, status_reg, loop);
+			EMIT(g, a64_stlxr(sf, status, rval, raddr));
+		a64_emit_cbnz_lbl(g->C, g->fn, 0, status, loop);
+		if (saved_lr)
+			EMIT(g, a64_ldr_post(1, A64_LR, A64_SP, 16));
 		if (sz < 4 && sgn)
 			norm_gpr(g, A64_SCR0, A64_SCR0, t);
 		store_gpr(g, &d, 0, A64_SCR0);
 		return;
 	}
 
+	/* the new value into SCR0 (Mote's add, sub, or and and give the new
+	 * value, as rv32_sel.c's do) */
 	if (in->aux == IRI_ATOMIC_ADD)
 		EMIT(g, a64_add_reg(sf, A64_SCR0, A64_SCR0, rval, A64_LSL, 0));
 	else if (in->aux == IRI_ATOMIC_SUB)
@@ -1820,14 +1828,13 @@ static void gen_atomic(struct a64_cg *g, const struct ir_insn *in)
 		EMIT(g, a64_orr_reg(sf, A64_SCR0, A64_SCR0, rval, A64_LSL, 0));
 	else if (in->aux == IRI_ATOMIC_AND)
 		EMIT(g, a64_and_reg(sf, A64_SCR0, A64_SCR0, rval, A64_LSL, 0));
-
 	if (sz == 1)
-		EMIT(g, a64_stlxrb(status_reg, A64_SCR0, raddr));
+		EMIT(g, a64_stlxrb(status, A64_SCR0, raddr));
 	else if (sz == 2)
-		EMIT(g, a64_stlxrh(status_reg, A64_SCR0, raddr));
+		EMIT(g, a64_stlxrh(status, A64_SCR0, raddr));
 	else
-		EMIT(g, a64_stlxr(sf, status_reg, A64_SCR0, raddr));
-	a64_emit_cbnz_lbl(g->C, g->fn, 0, status_reg, loop);
+		EMIT(g, a64_stlxr(sf, status, A64_SCR0, raddr));
+	a64_emit_cbnz_lbl(g->C, g->fn, 0, status, loop);
 
 	if (d.kind != V_NONE) {
 		if (sz < 4)
@@ -2112,6 +2119,32 @@ static void gen_intrinsic(struct a64_cg *g, const struct ir_insn *in)
 	case IRI_IMPORT:
 		gen_host_call(g, in);
 		return;
+	case IRI_THREAD_START: {   /* x0 the program, x1 the slot (docs/threads.md §7) */
+		struct val sv = val_of(g, &in->a[0], t_uint_bits(64));
+		int r = load_gpr(g, &sv, 0, A64_X1);
+		if (r != A64_X1)
+			EMIT(g, a64_mov_reg(1, A64_X1, r));
+		a64_emit_mov_imm(g->C, g->fn, 1, A64_X0, in->k);
+		a64_emit_bl_sym(g->C, g->fn, a64_need_helper(g->C, A64H_THREAD_SPAWN));
+		struct val d = dst_val(g, in);
+		if (d.kind != V_NONE)
+			store_gpr(g, &d, 0, A64_X0);
+		return;
+	}
+	case IRI_THREAD_REAP: {
+		struct val sv = val_of(g, &in->a[0], t_uint_bits(64));
+		int r = load_gpr(g, &sv, 0, A64_X0);
+		if (r != A64_X0)
+			EMIT(g, a64_mov_reg(1, A64_X0, r));
+		a64_emit_bl_sym(g->C, g->fn, a64_need_helper(g->C, A64H_THREAD_REAP));
+		return;
+	}
+	case IRI_THREAD_EXIT: {   /* a thread program ends: its thread (docs/threads.md §2) */
+		a64_emit_mov_imm(g->C, g->fn, 1, A64_X0, 2);
+		a64_emit_mov_imm(g->C, g->fn, 1, A64_X1, 0);
+		a64_emit_bl_sym(g->C, g->fn, a64_need_helper(g->C, A64H_THREAD_EXIT));
+		return;
+	}
 	case IRI_EXIT: {   /* the process ends (docs/host.md §9.1) */
 		struct val st = val_of(g, &in->a[0], t_uint_bits(32));
 		int r = load_gpr(g, &st, 0, A64_X0);
@@ -2488,6 +2521,25 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 		struct val d = dst_val(g, in);
 		if (d.kind == V_NONE)
 			break;
+		/* a thread program's own static: its block, through the TLS base;
+		 * its data stacks' region: [B + 8] (docs/threads.md §4) */
+		if (in->glob && in->glob->thread && in->glob->thread <= g->C->nthreads &&
+		    in->glob == g->C->ir->tds_region[in->glob->thread]) {
+			int rd = dst_gpr(&d, 0, A64_SCR0);
+			a64_emit_tls_base(g->C, g->fn, rd, A64_SCR1);
+			EMIT(g, a64_ldr_uimm(1, rd, rd, A64_TB_DS));
+			store_gpr(g, &d, 0, rd);
+			break;
+		}
+		if (in->glob && in->glob->id < g->C->nstatic_ids &&
+		    g->C->tls_off_of_id[in->glob->id] != UINT32_MAX) {
+			int rd = dst_gpr(&d, 0, A64_SCR0);
+			a64_emit_tls_base(g->C, g->fn, rd, A64_SCR1);
+			a64_emit_add_imm(g->C, g->fn, rd, rd, (int64_t)g->C->tls_off_of_id[in->glob->id],
+					 A64_SCR1);
+			store_gpr(g, &d, 0, rd);
+			break;
+		}
 		if (in->glob && in->glob == g->C->ir->ds_region &&
 		    g->C->bss_ds_base_sym != UINT32_MAX) {
 			/* the region _start mapped (docs/host.md §13.1) */

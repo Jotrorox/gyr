@@ -192,7 +192,12 @@ fine" (`test/stacks/siblings.mt`, `below.mt`, `callee.mt`,
 ### 3.3 Contexts
 
 The contexts are main (and everything main reaches, tests included),
-each `#[trap]` hook and each `#[isr]`. An interrupt may land between a
+each `#[trap]` hook and each `#[isr]`. On a host a `#[thread]` fn is the
+root of a thread program (docs/threads.md §2) and of main's context:
+nothing preempts a thread within its program, and each thread maps a
+region of its own in the image's layout, with its own tops
+(docs/threads.md §7), so a function's arrays may be on one stack in
+main's program and in a thread's without meeting. An interrupt may land between a
 push's store of the top and its element, so **arrays of two contexts
 never share a stack**: every pair of arrays of different contexts
 interferes. A function that declares a growing array and is reached from

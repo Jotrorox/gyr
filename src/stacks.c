@@ -20,6 +20,7 @@
 #include "guard.h"
 #include "host.h"
 #include "manifest.h"
+#include "threads.h"
 #include "types_impl.h"
 
 #include <assert.h>
@@ -858,7 +859,11 @@ static void reach(struct sctx *S)
 	S->ncontexts = 1;
 	for (uint32_t i = 0; i < S->n; i++) {
 		struct sfn *F = &S->f[i];
-		int main = F->mod == S->p->mods[0] && F->fn->name && !strcmp(F->fn->name, "main");
+		/* a thread program runs as main's does, on data stacks of its
+		 * own (each thread maps its own, docs/threads.md §7): nothing
+		 * preempts it, so it is main's context for the assignment */
+		int main = (F->mod == S->p->mods[0] && F->fn->name && !strcmp(F->fn->name, "main")) ||
+			   threads_index(S->p, F->fn);
 		int other = attr(F->fn, ATTR_ISR) || attr(F->fn, ATTR_TRAP) || attr(F->fn, ATTR_THREAD) ||
 			F->fn->op == TOK_KW_CORE;   /* a core block's program (docs/cores.md §2) */;
 		if (!main && !other)

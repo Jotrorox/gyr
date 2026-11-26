@@ -44,6 +44,7 @@
 #include "sim_cm.h"
 #include "sim_rv32.h"
 #include "stack.h"
+#include "threads.h"
 #include "thumb.h"
 #include "uf2.h"
 #include "dap.h"
@@ -270,6 +271,20 @@ static const char *default_std(const char *argv0)
 static int has_async_main(const struct program *p)
 {
 	int core = 0;
+	/* an async #[thread] fn runs an executor of its own (docs/threads.md
+	 * §2): bit 5, whatever its module */
+	for (uint32_t i = 0; i < p->nmods; i++)
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			const struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; root && k < root->n; k++) {
+				const struct node *x = root->list[k];
+				/* before resolution: the attribute by its name */
+				for (uint32_t j = 0; x->kind == N_FN && (x->flags & NF_ASYNC) && x->attrs &&
+				     j < x->attrs->n; j++)
+					if (x->attrs->list[j]->name && !strcmp(x->attrs->list[j]->name, "thread"))
+						core |= 32;
+			}
+		}
 	for (uint32_t i = 0; i < p->nmods; i++) {
 		if (strcmp(p->mods[i]->name, "main") != 0)
 			continue;
@@ -850,7 +865,7 @@ reload:;
 	 * in the host's wake source (docs/host.md §14): exec.full is loaded
 	 * as if imported. The micro executor counts the ticks of a part's
 	 * timer interrupt, which a host has none of. */
-	if (rc == 0 && !no_device && is_host && p->std && (has_async_main(p) & 1)) {
+	if (rc == 0 && !no_device && is_host && p->std && (has_async_main(p) & (1 | 32))) {
 		int ex = o->exec ? o->exec : ct_toml_exec(p, 0);
 		const char *hn = host ? host : loaded_host(p);
 		if (hn && (strstr(hn, "x86_64") || strstr(hn, "x86-64"))) {
@@ -868,7 +883,7 @@ reload:;
 		} else {
 			p->exec_full = 1;
 			program_add_module(p, "exec.full");
-			p->has_exec = 1;
+			p->has_exec = has_async_main(p) & 1;   /* main's; a thread's its own (docs/threads.md §2) */
 			p->exec_loaded = 1;
 			p->exec_levels = exec_levels_of(p);   /* refused on a host by calls_check */
 		}
@@ -919,6 +934,7 @@ reload:;
 							       .dump = dump && o->manifest,
 							       .out = stdout};
 					ok = host_check(p, &ho) == 0 &&
+					     threads_check(p) == 0 &&   /* docs/threads.md §1 */
 					     simd_check(p) == 0 &&   /* docs/simd.md §8, §9 */
 					     calls_check(p) == 0 &&
 					     cabi_names(p) == 0 &&
@@ -1006,22 +1022,31 @@ static void verify_stage(const struct ir_program *ir, const char *stage)
  * verify. Stage 0 alone is task 11's eager lowering of everything; the
  * passes start from lowering on demand (docs/passes.md §1). */
 static struct ir_program *pipeline_one(const struct opts *o, struct program *p, size_t stop,
-				       int verify, uint32_t core)
+				       int verify, uint32_t core, uint32_t thread)
 {
 	struct ir_program *ir = ir_lower_start(p);
 	ir->log = o->verbose ? stderr : NULL;
 	ir->core = (uint8_t)core;
+	ir->thread = (uint8_t)thread;
 	/* Each program's executor (docs/cores.md §2): what the passes read of
-	 * the program's executor while they run on it is its own. */
+	 * the program's executor while they run on it is its own; a thread
+	 * program runs one when its thread fn is async (docs/threads.md §2). */
 	int full = p->exec_full, levels = p->exec_levels, has = p->has_exec;
 	int pf, pl;
 	p->has_exec = cores_exec(p, core, &pf, &pl);
+	if (thread) {
+		p->has_exec = p->exec_loaded && (p->threads[thread - 1]->flags & NF_ASYNC);
+		pf = p->has_exec;
+		pl = 0;
+	}
 	p->exec_full = pf;
 	p->exec_levels = pl;
 	if (core) {
 		if (ir->log)
 			fprintf(ir->log, "the program of core %u:\n", core);
 	}
+	if (thread && ir->log)
+		fprintf(ir->log, "the program of thread %s:\n", p->threads[thread - 1]->name);
 	for (size_t i = 1; i <= stop && diag_error_count() == 0; i++) {
 		ir_passes[i](ir);
 		ir->stage = ir_stages[i];
@@ -1046,15 +1071,22 @@ static struct ir_program *pipeline(const struct opts *o, struct program *p, size
 			verify_stage(ir, "lower");
 		return ir;
 	}
-	struct ir_program *ir = pipeline_one(o, p, stop, verify, 0);
+	struct ir_program *ir = pipeline_one(o, p, stop, verify, 0, 0);
 	for (uint32_t k = 1; k < sizeof p->cores / sizeof *p->cores && diag_error_count() == 0; k++) {
 		if (!p->cores[k])
 			continue;
-		struct ir_program *c = pipeline_one(o, p, stop, verify, k);
+		struct ir_program *c = pipeline_one(o, p, stop, verify, k, 0);
 		if (p->manifest && k < p->manifest->ncores && p->manifest->cores[k].loaded_by >= 0 && stop == NSTAGES - 1) {
 			ir->loaded[k] = c;   /* a loaded core's program: an image of its own (docs/cores.md §11) */
 			continue;
 		}
+		ir_link(ir, c);
+		if (diag_error_count() == 0 && verify)
+			verify_stage(ir, "link");
+	}
+	/* each thread program, linked in turn (docs/threads.md §2) */
+	for (uint32_t k = 1; k <= p->nthreads && diag_error_count() == 0; k++) {
+		struct ir_program *c = pipeline_one(o, p, stop, verify, 0, k);
 		ir_link(ir, c);
 		if (diag_error_count() == 0 && verify)
 			verify_stage(ir, "link");
@@ -1414,6 +1446,11 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 		error_plain("--check-roots: host %s: the x86-64 backend has no root checks or guard "
 			    "pages yet (Phase 4 task 72 is the AArch64 hosts'); build it without "
 			    "--check-roots", hm->name);
+		return -1;
+	}
+	if (p->nthreads && hm->arch != HOST_ARCH_AARCH64) {
+		error_at(p->threads[0]->nsp, "#[thread] runs on a host's threads (CAPS.threads), and %s's "
+			 "backend has no thread runtime yet (Phase 4 task 69; docs/threads.md §9)", hm->name);
 		return -1;
 	}
 	hb->ir = pipeline(o, p, NSTAGES - 1, want_verify(o));

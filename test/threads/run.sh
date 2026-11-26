@@ -1,0 +1,106 @@
+#!/bin/sh
+# Threads on a host (docs/threads.md §10): on each AArch64 host that runs
+# here, the programs of this directory built and run with `mote run`,
+# plain and with --check-roots (which must stay silent: the same output),
+# their stdout, stderr and exit status (in the golden runner's format)
+# against CASE.HOST.expected; guard.mt (traps on purpose) plain only; and
+# Goose's threaded Mandelbrot (bench/goose/mandel.mt) at its small size,
+# plain and --check-roots, its lines against Goose's
+# (bench/goose/expected/mandel.small) and its threads as many as the
+# machine's CPUs. macos-aarch64 runs natively on an Apple silicon Mac;
+# linux-aarch64 natively on Linux on AArch64, else in the container
+# MOTE_CONTAINER names (docs/host.md §10). A host that can run neither way
+# is skipped with a line. The cases are golden `mote check` cases as well
+# (the err_*.mt ones only that).
+#
+# usage: sh test/threads/run.sh MOTE ROOT     (UPDATE=1 rewrites the goldens)
+set -u   # not -e: test/timeout.sh's bounded ends with a wait that fails
+
+mote=$1
+root=$2
+case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
+case $root in /*) ;; *) root=$(pwd)/$root ;; esac
+here=$root/test/threads
+. "$root/test/timeout.sh"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-threads.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+
+native=
+case "$(uname -s) $(uname -m)" in
+"Darwin arm64") native=macos-aarch64 ;;
+"Linux aarch64") native=linux-aarch64 ;;
+esac
+
+fail=0
+ran=0
+checking=0
+
+# golden NAME DIR CMD...: CMD run in DIR, against $here/NAME
+golden() {
+	name=$1
+	dir=$2
+	shift 2
+	(cd "$dir" && bounded 300 "$@") </dev/null >"$tmp/out" 2>"$tmp/err"
+	code=$?
+	{
+		cat "$tmp/out"
+		if [ -s "$tmp/err" ]; then
+			echo "--- stderr"
+			cat "$tmp/err"
+		fi
+		echo "--- exit $code"
+	} >"$tmp/actual"
+	ran=$((ran + 1))
+	if [ "${UPDATE:-0}" = 1 ] && [ "$checking" = 0 ]; then
+		if [ ! -f "$here/$name" ] || ! cmp -s "$here/$name" "$tmp/actual"; then
+			cp "$tmp/actual" "$here/$name"
+			echo "UPDATED test/threads/$name"
+		fi
+	elif ! diff -u "$here/$name" "$tmp/actual" >"$tmp/diff"; then
+		how=
+		[ "$checking" = 1 ] && how=" with --check-roots"
+		echo "FAIL test/threads/$name differs$how"
+		sed '1,2d; s/^/  /' "$tmp/diff"
+		fail=$((fail + 1))
+	fi
+}
+
+# the Mandelbrot at its small size, in a copy beside bench/goose's mote.toml
+small=$(grep '^mandel ' "$root/bench/goose/threads.txt" | cut -d' ' -f3)
+cp "$root/bench/goose/mote.toml" "$tmp/mote.toml"
+sed -E "s|^(const MAXITER: i64 = )[0-9]+( // BENCH_N)$|\\1$small\\2|" "$root/bench/goose/mandel.mt" \
+	>"$tmp/mandel.mt"
+grep -q "= $small // BENCH_N" "$tmp/mandel.mt" || { echo "FAIL mandel.mt has no BENCH_N line"; exit 1; }
+
+cases="spawn supervisor blocking async stacks proj contend"
+for h in macos-aarch64 linux-aarch64; do
+	if [ "$h" != "$native" ] && { [ "$h" = macos-aarch64 ] || [ -z "${MOTE_CONTAINER:-}" ]; }; then
+		echo "threads: $h skipped: not this machine${MOTE_CONTAINER:+ (MOTE_CONTAINER runs Linux images only)}"
+		continue
+	fi
+	for c in $cases; do
+		src=$c.mt
+		[ -d "$here/$c" ] && src=$c   # a project (proj: [threads] of its mote.toml)
+		golden "$c.$h.expected" "$here" "$mote" run --host "$h" --until 60s "$src"
+		checking=1
+		golden "$c.$h.expected" "$here" "$mote" run --host "$h" --check-roots --until 60s "$src"
+		checking=0
+	done
+	golden "guard.$h.expected" "$here" "$mote" run --host "$h" --until 60s guard.mt
+	for flag in "" --check-roots; do
+		(cd "$tmp" && bounded 300 "$mote" run --host "$h" $flag --until 120s mandel.mt) \
+			</dev/null >"$tmp/m.out" 2>"$tmp/m.err"
+		code=$?
+		ran=$((ran + 1))
+		if [ "$code" != 0 ] || ! cmp -s "$root/bench/goose/expected/mandel.small" "$tmp/m.out"; then
+			echo "FAIL mandel.mt on $h ${flag:-plain}: exit $code, its lines against Goose's:"
+			diff -u "$root/bench/goose/expected/mandel.small" "$tmp/m.out" | sed '1,2d; s/^/  /'
+			sed 's/^/  /' "$tmp/m.err"
+			fail=$((fail + 1))
+		else
+			echo "threads: mandel.mt on $h ${flag:-plain}: Goose's lines; $(cat "$tmp/m.err")"
+		fi
+	done
+done
+echo "threads: $ran runs, $fail differ"
+[ "$fail" -eq 0 ]

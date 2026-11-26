@@ -230,6 +230,25 @@ enum x64_sse_op {
 	X64_SSE_PMAXUD,
 	X64_SSE_PCMPEQQ,
 	X64_SSE_PCMPGTQ,
+	/* SSE2 / SSSE3, for std.simd (docs/simd.md §7) */
+	X64_SSE_PSADBW,
+	X64_SSE_PUNPCKLBW,
+	X64_SSE_PUNPCKLWD,
+	X64_SSE_PUNPCKLQDQ,
+	X64_SSE_PMINUB,
+	X64_SSE_PMAXUB,
+	X64_SSE_PMINSW,
+	X64_SSE_PMAXSW,
+	X64_SSE_PSLLW_X,
+	X64_SSE_PSLLD_X,
+	X64_SSE_PSLLQ_X,
+	X64_SSE_PSRLW_X,
+	X64_SSE_PSRLD_X,
+	X64_SSE_PSRLQ_X,
+	X64_SSE_PSRAW_X,
+	X64_SSE_PSRAD_X,
+	X64_SSE_MINPD,
+	X64_SSE_MAXPD,
 	X64_SSE__COUNT
 };
 
@@ -286,6 +305,25 @@ enum x64_avx_op {
 	X64_AVX_VSUBPD,
 	X64_AVX_VMULPD,
 	X64_AVX_VDIVPD,
+	/* for std.simd (docs/simd.md §7) */
+	X64_AVX_VPSADBW,
+	X64_AVX_VPMULLW,
+	X64_AVX_VPMINUB,
+	X64_AVX_VPMAXUB,
+	X64_AVX_VPMINSW,
+	X64_AVX_VPMAXSW,
+	X64_AVX_VPMINSB,
+	X64_AVX_VPMAXSB,
+	X64_AVX_VPMINUW,
+	X64_AVX_VPMAXUW,
+	X64_AVX_VPMINSD,
+	X64_AVX_VPMAXSD,
+	X64_AVX_VPMINUD,
+	X64_AVX_VPMAXUD,
+	X64_AVX_VMINPS,
+	X64_AVX_VMAXPS,
+	X64_AVX_VMINPD,
+	X64_AVX_VMAXPD,
 	X64_AVX__COUNT
 };
 
@@ -402,6 +440,10 @@ size_t x64_avx_rm(uint8_t *out, enum x64_avx_op op, int l256, uint8_t dst, uint8
 /* Store forms for VMOVDQU, VMOVUPS. */
 size_t x64_avx_mr(uint8_t *out, enum x64_avx_op op, int l256, struct x64_mem dst, uint8_t src);
 size_t x64_vpmovmskb(uint8_t *out, int l256, uint8_t dst_gpr, uint8_t src_vec);
+/* vextracti128 xmm_dst, ymm_src, imm8 (AVX2): the high (1) or low (0) half. */
+size_t x64_vextracti128(uint8_t *out, uint8_t dst_xmm, uint8_t src_ymm, uint8_t imm8);
+/* xgetbv: edx:eax = XCR[ecx] */
+size_t x64_xgetbv(uint8_t *out);
 size_t x64_vzeroupper(uint8_t *out);
 
 /* ---- Disassembler ---- */

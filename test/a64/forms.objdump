@@ -1341,3 +1341,15 @@ Disassembly of section .text:
     14d8: 4c407be0     	ld1	{ v0.4s }, [sp]
     14dc: 4c9fafe0     	st1	{ v0.2d, v1.2d }, [sp], #32
     14e0: 00000000     	udf	#0
+    14e4: 2e303820     	uaddlv	h0, v1.8b
+    14e8: 6e303820     	uaddlv	h0, v1.16b
+    14ec: 2e703820     	uaddlv	s0, v1.4h
+    14f0: 6e703820     	uaddlv	s0, v1.8h
+    14f4: 6eb03820     	uaddlv	d0, v1.4s
+    14f8: 0e303862     	saddlv	h2, v3.8b
+    14fc: 4e303862     	saddlv	h2, v3.16b
+    1500: 0e703862     	saddlv	s2, v3.4h
+    1504: 4e703862     	saddlv	s2, v3.8h
+    1508: 4eb03862     	saddlv	d2, v3.4s
+    150c: 6e829420     	udot	v0.4s, v1.16b, v2.16b
+    1510: 2e9f97dd     	udot	v29.2s, v30.8b, v31.8b

@@ -1342,6 +1342,197 @@ static struct type *seq_method(struct tc *c, struct node *x, struct type *rt, st
 	return t_error;
 }
 
+/* ---- simd (docs/simd.md §3) ---------------------------------------------- */
+
+static struct type *t_slice_of(struct type *e, int mut)
+{
+	return t_ref(t_array(e, ARR_FROZEN, 0, NULL), mut, NULL, NULL);
+}
+
+/* The lanes' source or destination of V.load, V.gather and v.store: a
+ * slice of T, or a reference to a fixed [T; N] taken as it is (no slice
+ * is made of it; its length is known, docs/simd.md §3.2). */
+static void simd_lanes_arg(struct tc *c, struct node *a, struct type *lane, int mut)
+{
+	struct type *t = expr(c, a, t_slice_of(lane, mut));
+	if (t->kind == TY_REF && t->a->kind == TY_ARRAY && t->a->sub == ARR_FIXED && t->a->a == lane &&
+	    (!mut || (t->sub & REF_MUT)))
+		return;
+	coerce(c, a, t, t_slice_of(lane, mut));
+}
+
+/* [T; N] of simd<T, N> */
+static struct type *simd_array(struct type *v)
+{
+	return t_array(v->a, ARR_FIXED, v->len, v->len ? NULL : v->b ? v->b->decl : NULL);
+}
+
+/* A constant lane number below N, as `v.lane(i)` takes. */
+static int simd_lane_arg(struct tc *c, struct node *a, struct type *v)
+{
+	int64_t k;
+	struct decl *sym = NULL;
+	expect(c, a, t_usize);
+	if (const_int(c, a, &k, &sym) != 0 || k < 0 || (v->len && (uint64_t)k >= v->len)) {
+		error_at(a->sp, "a lane of %s is a constant below %u", tys(v), v->len);
+		return 0;
+	}
+	return 1;
+}
+
+static struct type *simd_method(struct tc *c, struct node *x, struct type *t, struct type *want)
+{
+	struct node *callee = x->a;
+	const char *m = callee->name;
+	struct type *lane = t->a;
+	int isint = lane->kind == TY_INT, fixed = isint && (lane->flags & INT_FIXED);
+	(void)want;
+	if (t->flags & SIMD_MASK) {
+		struct type *v = t_simd(lane, t->len, 0, t->b);
+		if (!strcmp(m, "select") && argc_is(x, 2, m)) {
+			expect(c, x->list[0], v);
+			expect(c, x->list[1], v);
+			return v;
+		}
+		if ((!strcmp(m, "any") || !strcmp(m, "all")) && argc_is(x, 0, m))
+			return t_bool;
+		if (!strcmp(m, "count") && argc_is(x, 0, m))
+			return t_uint_bits(32);
+		if (!strcmp(m, "bits") && argc_is(x, 0, m))
+			return simd_bits_type(t);
+		if (strcmp(m, "select") && strcmp(m, "any") && strcmp(m, "all") && strcmp(m, "count") &&
+		    strcmp(m, "bits"))
+			error_at(callee->nsp, "%s has no method '%s' (it has select, any, all, count and "
+				 "bits)", tys(t), m);
+		args_loose(c, x);
+		return t_error;
+	}
+	if (!strcmp(m, "lane") && argc_is(x, 1, m))
+		return simd_lane_arg(c, x->list[0], t) ? lane : t_error;
+	if (!strcmp(m, "with_lane") && argc_is(x, 2, m)) {
+		int ok = simd_lane_arg(c, x->list[0], t);
+		expect(c, x->list[1], lane);
+		return ok ? t : t_error;
+	}
+	if (!strcmp(m, "store") && argc_is(x, 2, m)) {
+		simd_lanes_arg(c, x->list[0], lane, 1);
+		expect(c, x->list[1], t_usize);
+		return t_unit;
+	}
+	if (!strcmp(m, "to_array") && argc_is(x, 0, m))
+		return simd_array(t);
+	if ((!strcmp(m, "min") || !strcmp(m, "max")) && argc_is(x, 1, m)) {
+		expect(c, x->list[0], t);
+		return t;
+	}
+	if ((!strcmp(m, "reduce_add") || !strcmp(m, "reduce_min") || !strcmp(m, "reduce_max")) &&
+	    argc_is(x, 0, m))
+		return lane;
+	if (!strcmp(m, "reduce_and") || !strcmp(m, "reduce_or") || !strcmp(m, "reduce_xor") ||
+	    !strcmp(m, "sum")) {
+		if (!isint || (fixed && m[0] == 'r')) {
+			error_at(callee->nsp, "'%s' needs integer lanes, found %s", m, tys(t));
+			args_loose(c, x);
+			return t_error;
+		}
+		argc_is(x, 0, m);
+		if (m[0] == 's')
+			return (lane->flags & INT_SIGNED) ? t_int_signed64() : t_uint_bits(64);
+		return lane;
+	}
+	if (!strcmp(m, "shuffle") && argc_is(x, 1, m)) {
+		struct node *a = x->list[0];
+		while (a && a->kind == N_PAREN)
+			a = a->a;
+		expect(c, x->list[0], t_array(t_usize, ARR_FIXED, t->len, NULL));
+		int ok = a && a->kind == N_ARRAY && a->n == t->len;
+		for (uint32_t i = 0; ok && i < a->n; i++) {
+			int64_t k;
+			struct decl *sym = NULL;
+			ok = const_int(c, a->list[i], &k, &sym) == 0 && k >= 0 && (uint64_t)k < t->len;
+		}
+		if (!ok) {
+			error_at(x->list[0]->sp, "shuffle takes an array of %u constant lane numbers "
+				 "below %u, as in [3, 2, 1, 0]", t->len, t->len);
+			return t_error;
+		}
+		return t;
+	}
+	if (!strcmp(m, "dot_add") && argc_is(x, 2, m)) {
+		struct type *bytes = t->len ? t_simd(t_u8, t->len * 4, 0, NULL) : NULL;
+		if (!isint || lane->bits != 32 || (lane->flags & (INT_SIGNED | INT_FIXED)) || !bytes ||
+		    simd_shape_why(t_u8, t->len * 4, (char[160]){0}, 160)) {
+			error_at(callee->nsp, "dot_add accumulates into simd<u32, M> from two simd<u8, "
+				 "4M>, not into %s", tys(t));
+			args_loose(c, x);
+			return t_error;
+		}
+		expect(c, x->list[0], bytes);
+		expect(c, x->list[1], bytes);
+		return t;
+	}
+	error_at(callee->nsp, "%s has no method '%s'", tys(t), m);
+	args_loose(c, x);
+	return t_error;
+}
+
+/* V.splat(x), V.from(a), V.load(s, i), V.gather(s, idx) (docs/simd.md §3.2). */
+static struct type *simd_assoc(struct tc *c, struct node *x, struct type *v)
+{
+	struct node *callee = x->a;
+	const char *m = callee->name;
+	callee->a->ty = t_type;
+	if (v->flags & SIMD_MASK) {
+		error_at(callee->nsp, "%s has no associated function '%s': a mask is what a "
+			 "comparison gives", tys(v), m);
+		args_loose(c, x);
+		return t_error;
+	}
+	if (!strcmp(m, "splat") && argc_is(x, 1, m)) {
+		expect(c, x->list[0], v->a);
+		return v;
+	}
+	if (!strcmp(m, "from") && argc_is(x, 1, m)) {
+		expect(c, x->list[0], simd_array(v));
+		return v;
+	}
+	if (!strcmp(m, "load") && argc_is(x, 2, m)) {
+		simd_lanes_arg(c, x->list[0], v->a, 0);
+		expect(c, x->list[1], t_usize);
+		return v;
+	}
+	if (!strcmp(m, "gather") && argc_is(x, 2, m)) {
+		simd_lanes_arg(c, x->list[0], v->a, 0);
+		expect(c, x->list[1], t_simd(t_uint_bits(32), v->len, 0, v->b));
+		return v;
+	}
+	if (strcmp(m, "splat") && strcmp(m, "from") && strcmp(m, "load") && strcmp(m, "gather"))
+		error_at(callee->nsp, "%s has no associated function '%s' (it has splat, from, load "
+			 "and gather)", tys(v), m);
+	args_loose(c, x);
+	return t_error;
+}
+
+/* The simd type a callee's receiver names, V in V.splat(0): an alias of
+ * one, simd<u8, 16> itself; else NULL. */
+static struct type *simd_named(struct tc *c, struct node *r)
+{
+	while (r && r->kind == N_PAREN)
+		r = r->a;
+	if (!r)
+		return NULL;
+	struct decl *d = (r->kind == N_IDENT || r->kind == N_MEMBER) ? r->decl : NULL;
+	while (d && d->kind == DK_IMPORT)
+		d = d->target;
+	int named = d && d->kind == DK_TYPE;
+	int inst = r->kind == N_INST && r->a && r->a->kind == N_IDENT && r->a->name &&
+		   (!strcmp(r->a->name, "simd") || !strcmp(r->a->name, "mask"));
+	if (!named && !inst)
+		return NULL;
+	struct type *t = ty_expr(c, r);
+	return t->kind == TY_SIMD ? t : NULL;
+}
+
 static struct type *method(struct tc *c, struct node *x, struct type *want)
 {
 	struct node *callee = x->a, *recv = callee->a;
@@ -1359,6 +1550,8 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 
 	if (t->kind == TY_OPAQUE && t->decl && t->decl->kind == DK_PROGRAM)
 		return program_method(c, x, t);
+	if (t->kind == TY_SIMD)
+		return simd_method(c, x, t, want);
 	switch (t->kind) {
 	case TY_INT: case TY_INTLIT:
 		if (unit) {
@@ -2178,6 +2371,31 @@ static struct type *call(struct tc *c, struct node *x, struct type *want)
 				a->decl = td, a->ty = t_type;
 			return t_bool;
 		}
+		/* std.cpu's require(F) and has(F) (docs/simd.md §9): F a feature
+		 * constant of std.cpu, named bare; require is a build fact the
+		 * program keeps for simd_check. */
+		if (sd && sd->kind == DK_FN && sd->node && !sd->node->c && sd->mod && sd->mod->std &&
+		    (!strcmp(sd->mod->name, "cpu") || !strcmp(sd->mod->name, "std.cpu")) &&
+		    (!strcmp(sd->name, "require") || !strcmp(sd->name, "has"))) {
+			struct node *a = x->n == 1 ? x->list[0] : NULL;
+			while (a && a->kind == N_PAREN)
+				a = a->a;
+			struct decl *fd = a && (a->kind == N_IDENT || a->kind == N_MEMBER) ? a->decl : NULL;
+			while (fd && fd->kind == DK_IMPORT)
+				fd = fd->target;
+			if (!fd || fd->kind != DK_CONST || fd->mod != sd->mod) {
+				error_at(a ? a->sp : x->sp, "cpu.%s takes a CPU feature named bare, as in "
+					 "cpu.%s(avx2): one of std.cpu's (docs/simd.md §5.1)", sd->name, sd->name);
+				args_loose(c, x);
+				return sd->name[0] == 'h' ? t_bool : t_unit;
+			}
+			expect(c, x->list[0], t_opaque("Str", NULL, 0));
+			if (sd->name[0] == 'r' && c->p->ncpu_req < 8) {
+				c->p->cpu_req[c->p->ncpu_req] = fd->name;
+				c->p->cpu_req_sp[c->p->ncpu_req++] = x->sp;
+			}
+			return sd->name[0] == 'h' ? t_bool : t_unit;
+		}
 		/* a format call (docs/fmt.md §9): its string and arguments become
 		 * the function's last argument, then it is a call like any other */
 		if (sd && sd->kind == DK_FN && sd->node && fn_has_attr(sd->node, ATTR_FORMAT) &&
@@ -2186,6 +2404,9 @@ static struct type *call(struct tc *c, struct node *x, struct type *want)
 	}
 
 	if (callee->kind == N_MEMBER && !cd) {
+		struct type *vt = simd_named(c, callee->a);
+		if (vt)
+			return simd_assoc(c, x, vt);
 		struct type *et = NULL;
 		struct node *v = variant_of(c, callee, want, &et);
 		if (et) {
@@ -2337,8 +2558,20 @@ static struct type *operands(struct tc *c, struct node *x, struct node *a, struc
 			error_at(b->sp, "a shift amount must be an integer, not %s", tys(r));
 		return l;
 	}
+	if (l->kind == TY_SIMD) {  /* a lane value or literal is splatted (docs/simd.md §3.1) */
+		r = operand_type(expr(c, b, l->a));
+		if (r->kind == TY_INTLIT)
+			return coerce(c, b, r, l->a) ? l : t_error;
+		if (r == l || r->kind == TY_ERROR || r->kind == TY_NEVER ||
+		    (!(l->flags & SIMD_MASK) && ty_match(l->a, r)))
+			return l;
+		error_at(x->sp, "mismatched types: %s %s %s", tys(l), tok_spelling(op), tys(r));
+		return t_error;
+	}
 	if (l->kind == TY_INTLIT) {
 		r = operand_type(expr(c, b, hint));
+		if (r->kind == TY_SIMD)
+			return coerce(c, a, l, r->a) ? r : t_error;
 		if (r->kind != TY_INTLIT && r->kind != TY_NEVER) {
 			coerce(c, a, l, r);
 			return r;
@@ -2357,6 +2590,8 @@ static struct type *operands(struct tc *c, struct node *x, struct node *a, struc
 	if (r->kind == TY_INTLIT) {
 		return coerce(c, b, r, l) ? l : t_error;
 	}
+	if (r->kind == TY_SIMD && !(r->flags & SIMD_MASK) && ty_match(l, r->a))
+		return r;  /* a lane value, splatted */
 	if (!ty_match(l, r) && r->kind != TY_NEVER && l->kind != TY_NEVER) {
 		const char *opname = tok_spelling(op);
 		if (is_int(l) && is_int(r))
@@ -2367,6 +2602,48 @@ static struct type *operands(struct tc *c, struct node *x, struct node *a, struc
 		return t_error;
 	}
 	return l->kind == TY_ERROR ? r : l;
+}
+
+/* Is the simd or mask type t usable with the operator op (docs/simd.md
+ * §3.1)? Reports at x if not. */
+static int simd_op_ok(struct node *x, struct type *t, int op)
+{
+	const char *s = tok_spelling(op);
+	struct type *lane = t->a;
+	if (t->flags & SIMD_MASK) {
+		if (op == TOK_AMP || op == TOK_PIPE || op == TOK_CARET || op == TOK_EQ_EQ ||
+		    op == TOK_BANG_EQ)
+			return 1;
+		error_at(x->sp, "%s has '&', '|', '^', '!', '==' and '!=', not '%s'", tys(t), s);
+		return 0;
+	}
+	if (is_compare(op))
+		return 1;
+	if (lane->kind == TY_FLOAT) {
+		if (op == TOK_PLUS || op == TOK_MINUS || op == TOK_STAR || op == TOK_SLASH)
+			return 1;
+		error_at(x->sp, "'%s' needs integer lanes, found %s", s, tys(t));
+		return 0;
+	}
+	if (lane->kind != TY_INT)
+		return 1;
+	int fixed = (lane->flags & INT_FIXED) != 0;
+	if (op == TOK_PLUS || op == TOK_MINUS || op == TOK_STAR) {
+		error_at(x->sp, "%s's integer lanes wrap: write %s%% (a SIMD lane does not trap on "
+			 "overflow)", tys(t), s);
+		return 0;
+	}
+	if (op == TOK_PLUS_WRAP || op == TOK_MINUS_WRAP)
+		return 1;
+	if (!fixed && (op == TOK_STAR_WRAP || op == TOK_AMP || op == TOK_PIPE || op == TOK_CARET ||
+		       op == TOK_SHL || op == TOK_SHR))
+		return 1;
+	if (fixed)
+		error_at(x->sp, "%s's lanes are fixed point: they have +%%, -%% and comparisons, not "
+			 "'%s'", tys(t), s);
+	else
+		error_at(x->sp, "%s has no '%s'", tys(t), s);
+	return 0;
 }
 
 /* Is t usable with the arithmetic operator op? Reports at x if not. */
@@ -2411,6 +2688,8 @@ static int arith_ok(struct node *x, struct type *t, int op)
 		if (op == TOK_PLUS || op == TOK_MINUS || op == TOK_STAR || op == TOK_SLASH)
 			return 1;
 		break;
+	case TY_SIMD:
+		return simd_op_ok(x, t, op);
 	default:
 		break;
 	}
@@ -2429,6 +2708,8 @@ static struct type *binary(struct tc *c, struct node *x, struct type *want)
 	if (is_compare(op)) {
 		struct type *t = operands(c, x, x->a, x->b, NULL, op);
 		int ordering = op != TOK_EQ_EQ && op != TOK_BANG_EQ;
+		if (t->kind == TY_SIMD)  /* lane by lane: a mask (docs/simd.md §3.1) */
+			return simd_op_ok(x, t, op) ? t_simd(t->a, t->len, 1, t->b) : t_error;
 		if (ordering && t->kind != TY_ERROR && !is_int(t) && t->kind != TY_UNITQ &&
 		    t->kind != TY_FLOAT && !has_int_bound(t))
 			error_at(x->sp, "'%s' orders numbers; %s has no order", tok_spelling(op), tys(t));
@@ -2472,6 +2753,14 @@ static struct type *unary(struct tc *c, struct node *x, struct type *want)
 		}
 		t = strip_refs(expr(c, x->a, want && (is_int(want) || want->kind == TY_FLOAT) ? want
 				    : NULL));
+		if (t->kind == TY_SIMD) {  /* docs/simd.md §3.1 */
+			if ((t->flags & SIMD_MASK) || (t->a->kind == TY_INT &&
+						       !(t->a->flags & INT_SIGNED))) {
+				error_at(x->sp, "cannot negate %s: its lanes are unsigned", tys(t));
+				return t_error;
+			}
+			return t;
+		}
 		if (t->kind == TY_INT && !(t->flags & INT_SIGNED) && !(t->flags & INT_ENDIAN)) {
 			error_at(x->sp, "cannot negate %s: it is unsigned", tys(t));
 			return t_error;
@@ -2482,6 +2771,14 @@ static struct type *unary(struct tc *c, struct node *x, struct type *want)
 	}
 	case TOK_TILDE:
 		t = operand_type(expr(c, x->a, want && is_int(want) ? want : NULL));
+		if (t->kind == TY_SIMD) {  /* integer lanes, bitwise (docs/simd.md §3.1) */
+			if ((t->flags & SIMD_MASK) || t->a->kind != TY_INT || (t->a->flags & INT_FIXED)) {
+				error_at(x->sp, "'~' needs integer lanes, found %s%s", tys(t),
+					 t->flags & SIMD_MASK ? "; a mask is negated with '!'" : "");
+				return t_error;
+			}
+			return t;
+		}
 		if (t->kind == TY_UNITQ) {
 			error_at(x->sp, "'~' needs an integer, found %s", tys(t));
 			return t_error;
@@ -2489,6 +2786,8 @@ static struct type *unary(struct tc *c, struct node *x, struct type *want)
 		return arith_ok(x, t, TOK_TILDE) ? t : t_error;
 	case TOK_BANG:
 		t = strip_refs(expr(c, x->a, t_bool));
+		if (t->kind == TY_SIMD && (t->flags & SIMD_MASK))
+			return t;  /* lane by lane (docs/simd.md §3.1) */
 		if (t->kind != TY_BOOL && t->kind != TY_ERROR) {
 			error_at(x->sp, "'!' needs a bool, found %s%s", tys(t),
 				 is_int(t) ? "; for bits write '~'" : "");

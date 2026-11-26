@@ -3,6 +3,7 @@
  * typed AST with the builder functions here. */
 
 #include "ir.h"
+#include "simd.h"
 #include "calls.h"
 #include "comptime.h"
 #include "manifest.h"
@@ -98,6 +99,8 @@ int ir_is_scalar(const struct type *t)
 		return 1;
 	case TY_FLOAT:  /* an f32 or f64, its bits (§2.6) */
 		return t->bits == 32 || t->bits == 64;
+	case TY_SIMD:   /* a vector of lanes (docs/simd.md §4.1) */
+		return t->len != 0;
 	case TY_OPAQUE:
 		return t->n == 0 && t->name && !strcmp(t->name, "Str");
 	default:
@@ -1223,6 +1226,123 @@ static int call_args(struct vctx *v, const struct ir_func *g, uint32_t from)
 	return 0;
 }
 
+/* intrinsic simd.OP (docs/simd.md §4.2): the operand and result types of
+ * its table. */
+static int verify_simd(struct vctx *v)
+{
+	const struct ir_insn *in = v->in;
+	const struct type *a, *d = NULL;
+	uint32_t op = in->k;
+	if (op >= SIMD__COUNT || !in->name || strcmp(in->name, simd_op_name((int)op)))
+		return fail(v, "simd names no operation it knows");
+	if (in->dst != IR_NONE && !(d = dst_type(v)))
+		return -1;
+	if (!d && op != SIMD_STORE)
+		return fail(v, "simd.%s needs a destination", in->name);
+	if (op == SIMD_SPLAT) {
+		if (d->kind != TY_SIMD || in->n != 1)
+			return fail(v, "simd.splat takes a lane and gives a vector");
+		return want_opnd(v, 0, d->a, "the lane");
+	}
+	if (op == SIMD_LOAD || op == SIMD_STORE) {   /* the stage simd's parts (§5.2) */
+		const struct type *p = want_ref(v, 0, "the vector");
+		if (!p)
+			return -1;
+		const struct type *pt = op == SIMD_LOAD ? d : (in->n == 3 ? otype(v, 2) : NULL);
+		if (v->bad || !pt || pt->kind != TY_SIMD || p->a->kind != TY_SIMD || in->n != (op == SIMD_LOAD ? 2u : 3u) ||
+		    in->a[1].kind != IRO_IMM || in->a[1].imm < 0 ||
+		    (uint64_t)in->a[1].imm + pt->len * (pt->a->bits / 8) > p->a->len * (p->a->a->bits / 8))
+			return v->bad ? -1 : fail(v, "simd.%s takes a reference to a vector, an immediate offset "
+						  "within it%s", in->name, op == SIMD_STORE ? " and a part" : "");
+		return 0;
+	}
+	if (op == SIMD_GATHER) {
+		const struct type *p = want_ref(v, 0, "the base");
+		if (!p)
+			return -1;
+		if (d->kind != TY_SIMD || in->n != 2 || !same_ty(p->a, d->a))
+			return fail(v, "simd.gather takes a reference to a lane and indices");
+		a = otype(v, 1);
+		return a && a->kind == TY_SIMD && a->len == d->len && a->a->kind == TY_INT &&
+			a->a->bits == 32 ? 0 : v->bad ? -1 : fail(v, "simd.gather's indices are u32 lanes");
+	}
+	a = otype(v, 0);
+	if (v->bad)
+		return -1;
+	if (!a || a->kind != TY_SIMD)
+		return fail(v, "simd.%s takes a vector register first, found %s", in->name,
+			    a ? ts(a) : "an immediate");
+	int mask = (a->flags & SIMD_MASK) != 0;
+	switch (op) {
+	case SIMD_ADD: case SIMD_SUB: case SIMD_MUL: case SIMD_DIV: case SIMD_AND: case SIMD_OR:
+	case SIMD_XOR: case SIMD_MIN: case SIMD_MAX:
+		if (in->n != 2 || want_opnd(v, 1, a, "the second operand"))
+			return v->bad ? -1 : fail(v, "simd.%s takes two vectors", in->name);
+		return same_ty(d, a) ? 0 : fail(v, "simd.%s gives %s, not %s", in->name, ts(a), ts(d));
+	case SIMD_NEG: case SIMD_NOT:
+		return in->n == 1 && same_ty(d, a) ? 0 : fail(v, "simd.%s takes and gives one vector",
+							      in->name);
+	case SIMD_SHL: case SIMD_SHR: {
+		const struct type *n = in->n == 2 ? otype(v, 1) : NULL;
+		if (v->bad || in->n != 2 || (n && (n->kind != TY_INT || n->bits != 32)))
+			return v->bad ? -1 : fail(v, "simd.%s takes a vector and a u32 count", in->name);
+		return same_ty(d, a) ? 0 : fail(v, "simd.%s gives its vector's type", in->name);
+	}
+	case SIMD_EQ: case SIMD_NE: case SIMD_LT: case SIMD_LE: case SIMD_GT: case SIMD_GE:
+		if (in->n != 2 || want_opnd(v, 1, a, "the second operand"))
+			return v->bad ? -1 : fail(v, "simd.%s takes two vectors", in->name);
+		return d->kind == TY_SIMD && (d->flags & SIMD_MASK) && d->a == a->a && d->len == a->len
+			? 0 : fail(v, "simd.%s gives mask<%s, %u>, not %s", in->name, ts(a->a), a->len, ts(d));
+	case SIMD_SELECT:
+		if (!mask || in->n != 3 || d->kind != TY_SIMD || d->a != a->a || d->len != a->len ||
+		    want_opnd(v, 1, d, "the true lanes") || want_opnd(v, 2, d, "the false lanes"))
+			return v->bad ? -1 : fail(v, "simd.select takes a mask and two vectors of its lanes");
+		return 0;
+	case SIMD_BITS:
+		return mask && in->n == 1 && d->kind == TY_SIMD && !(d->flags & SIMD_MASK) &&
+			d->len == a->len && d->a->bits == a->a->bits ? 0
+			: fail(v, "simd.bits takes a mask and gives its lanes' bits");
+	case SIMD_LANE:
+		return in->n == 2 && in->a[1].kind == IRO_IMM && (uint64_t)in->a[1].imm < a->len &&
+			same_ty(d, a->a) ? 0 : fail(v, "simd.lane takes a vector and an immediate lane");
+	case SIMD_WITH_LANE:
+		if (in->n != 3 || in->a[1].kind != IRO_IMM || (uint64_t)in->a[1].imm >= a->len ||
+		    want_opnd(v, 2, a->a, "the lane"))
+			return v->bad ? -1 : fail(v, "simd.with_lane takes a vector, an immediate lane and "
+						  "a value");
+		return same_ty(d, a) ? 0 : fail(v, "simd.with_lane gives its vector's type");
+	case SIMD_SHUFFLE:
+		if (in->n != 1 + a->len || !same_ty(d, a))
+			return fail(v, "simd.shuffle takes a vector and %u immediate lanes", a->len);
+		for (uint32_t k = 1; k < in->n; k++)
+			if (in->a[k].kind != IRO_IMM || (uint64_t)in->a[k].imm >= a->len)
+				return fail(v, "simd.shuffle's lane %u is not an immediate below %u", k - 1,
+					    a->len);
+		return 0;
+	case SIMD_REDUCE_ADD: case SIMD_REDUCE_MIN: case SIMD_REDUCE_MAX: case SIMD_REDUCE_AND:
+	case SIMD_REDUCE_OR: case SIMD_REDUCE_XOR:
+		return in->n == 1 && same_ty(d, a->a) ? 0 : fail(v, "simd.%s gives a lane", in->name);
+	case SIMD_SUM:
+		return in->n == 1 && d->kind == TY_INT && d->bits == 64 ? 0
+			: fail(v, "simd.sum gives a 64-bit integer");
+	case SIMD_ANY: case SIMD_ALL:
+		return mask && in->n == 1 && d->kind == TY_BOOL ? 0
+			: fail(v, "simd.%s takes a mask and gives bool", in->name);
+	case SIMD_COUNT:
+		return mask && in->n == 1 && d->kind == TY_INT && d->bits == 32 ? 0
+			: fail(v, "simd.count takes a mask and gives u32");
+	case SIMD_DOT_ADD: {
+		const struct type *b = in->n == 3 ? otype(v, 1) : NULL;
+		if (v->bad || !b || b->kind != TY_SIMD || b->len != a->len * 4 || b->a->bits != 8 ||
+		    want_opnd(v, 2, b, "the second bytes") || !same_ty(d, a))
+			return v->bad ? -1 : fail(v, "simd.dot_add takes simd<u32, M> and two simd<u8, 4M>");
+		return 0;
+	}
+	default:
+		return fail(v, "simd.%s is not checked", in->name);
+	}
+}
+
 /* The destination of a call-like instruction whose result has type r. */
 static int result_dst(struct vctx *v, const struct type *r)
 {
@@ -1719,9 +1839,10 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 		v->rep = 0;
 		return rc;
 	}
-	case IR_FNADDR:   /* docs/ir.md §2, calls: the address C calls a #[c_callback] fn at */
-		if (!in->callee || !(in->callee->flags & IRF_CCALLBACK))
-			return fail(v, "fnaddr names no #[c_callback] function");
+	case IR_FNADDR:   /* docs/ir.md §2, calls: the address C calls a #[c_callback] fn at,
+			   * or a #[dispatch] body's (docs/simd.md §8) */
+		if (!in->callee || !(in->callee->flags & (IRF_CCALLBACK | IRF_DISPATCH)))
+			return fail(v, "fnaddr names no #[c_callback] function nor #[dispatch] body");
 		if (in->n || in->dst == IR_NONE || dst_type(v)->kind != TY_PTR)
 			return fail(v, "fnaddr gives a raw pointer and takes no operand");
 		return 0;
@@ -1982,6 +2103,24 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 								 (t->flags & INT_SIGNED)))
 					return v->bad ? -1 : fail(v, "root_check takes usize operands");
 			return 0;
+		case IRI_SIMD:   /* docs/simd.md §4.2 */
+			return verify_simd(v);
+		case IRI_CPU:    /* the CPU's feature bits (docs/simd.md §9.2) */
+			if (in->n || !(d = dst_type(v)))
+				return v->bad ? -1 : fail(v, "cpu takes nothing");
+			return d->kind == TY_INT && d->bits == 64 && !(d->flags & INT_SIGNED) ? 0
+				: fail(v, "cpu gives u64, not %s", ts(d));
+		case IRI_CALL_PTR:   /* a #[dispatch] body through its pointer (docs/simd.md §8) */
+			if (!in->callee || !(in->callee->flags & IRF_DISPATCH) || in->n < 1)
+				return fail(v, "call_ptr names a #[dispatch] body and takes the pointer first");
+			if (in->a[0].kind != IRO_REG || !(t = otype(v, 0)) || t->kind != TY_INT || t->bits != 64)
+				return v->bad ? -1 : fail(v, "call_ptr takes the pointer as a usize");
+			if (call_args(v, in->callee, 1))
+				return -1;
+			if (in->callee->sret)
+				return in->sret != IR_NONE && in->dst == IR_NONE ? 0
+					: fail(v, "call_ptr of an aggregate result writes it through sret");
+			return result_dst(v, in->callee->ret);
 		case IRI_CLI: case IRI_SEI: case IRI_RESTART: case IRI_SEV: case IRI_WFE: case IRI_FENCE:
 			return !in->n && in->dst == IR_NONE ? 0
 				: fail(v, "%s takes and gives nothing", ir_intrinsic_name(in->aux));

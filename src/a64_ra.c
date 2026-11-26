@@ -4,9 +4,9 @@
  *   - GPR caller-saved: x0..x14 (plus x18 on non-Darwin; NEVER x18 on Darwin)
  *   - GPR callee-saved: x19..x28
  *   - GPR reserved scratch: x15 (SCR2), x16 (SCR0), x17 (SCR1)
- *   - FP/V caller-saved: v0..v7, v16..v29
+ *   - FP/V caller-saved: v0..v7, v16..v28
  *   - FP/V callee-saved: v8..v15 (d8..d15 low 64 bits saved in prologue)
- *   - FP/V reserved scratch: v30 (FSCR0), v31 (FSCR1)
+ *   - FP/V reserved scratch: v30 (FSCR0), v31 (FSCR1), v29 (FSCR2, NEON)
  *
  * Intervals that cross any call/helper site are restricted to callee-saved
  * registers (or spilled). 16-byte fat references (A64C_PAIR) hold two GPRs
@@ -92,6 +92,7 @@ static int insn_clobbers_caller_saved(const struct a64_ctx *C, const struct ir_i
 		case IRI_MASK_TO:
 		case IRI_UNMASK_TO:
 		case IRI_ROM_U16:
+		case IRI_SIMD:   /* NEON instructions (docs/simd.md §6) */
 			return 0;
 		default:
 			return 1;
@@ -150,8 +151,8 @@ static int cmp_iv_start(const void *a, const void *b)
 
 static uint32_t alloc_spill(struct a64_ra *out, uint8_t cls)
 {
-	uint32_t sz = (cls == A64C_PAIR) ? 16u : 8u;
-	uint32_t al = (cls == A64C_PAIR) ? 16u : 8u;
+	uint32_t sz = (cls == A64C_PAIR || cls == A64C_V128) ? 16u : 8u;
+	uint32_t al = (cls == A64C_PAIR || cls == A64C_V128) ? 16u : 8u;
 	uint32_t off = a64_align_up(out->spill_bytes, al);
 	out->spill_bytes = off + sz;
 	return off;
@@ -159,7 +160,7 @@ static uint32_t alloc_spill(struct a64_ra *out, uint8_t cls)
 
 static int is_fp_cls(uint8_t cls)
 {
-	return cls == A64C_F32 || cls == A64C_F64;
+	return cls == A64C_F32 || cls == A64C_F64 || cls == A64C_V128;
 }
 
 /* Try to pick `need` (1 or 2) free physical registers from `pool` (preferring
@@ -219,9 +220,9 @@ static void run_linear_scan(const struct a64_ctx *C, struct a64_ra *out,
 	static const uint8_t gpr_callee[] = {
 		19, 20, 21, 22, 23, 24, 25, 26, 27, 28
 	};
-	static const uint8_t fpr_caller[] = {
+	static const uint8_t fpr_caller[] = {   /* v29..v31: scratch (A64_FSCR0..2) */
 		0, 1, 2, 3, 4, 5, 6, 7,
-		16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29
+		16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28
 	};
 	static const uint8_t fpr_callee[] = {
 		8, 9, 10, 11, 12, 13, 14, 15
@@ -281,6 +282,10 @@ static void run_linear_scan(const struct a64_ctx *C, struct a64_ra *out,
 		uint32_t need = (cur->cls == A64C_PAIR) ? 2u : 1u;
 		const uint8_t *pool = cur->crosses_call ? callee_pool : all_pool;
 		uint32_t npool = cur->crosses_call ? ncallee : nall;
+		/* v8..v15 keep only their low 64 bits across a call: a vector that
+		 * crosses one lives on the stack (docs/simd.md §6) */
+		if (cur->crosses_call && cur->cls == A64C_V128)
+			npool = 0;
 
 		uint8_t picked[2] = {0, 0};
 		if (pick_regs(free_mask, pool, npool, cur->hint, need, picked)) {

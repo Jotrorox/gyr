@@ -150,6 +150,32 @@ static void pack_sections(struct a64_ctx *C)
 		memcpy(img->rodata + C->extra_ro_base, C->extra_ro, C->extra_ro_len);
 }
 
+/* The .bss statics laid out again once the section's address is known, so
+ * that one aligned to a page or more (a64.c's place_statics) starts on
+ * such an address and not just at such an offset. Returns the new size;
+ * .bss is the last section, so its address does not move. */
+static uint32_t realign_bss(struct a64_ctx *C, uint64_t bss_vaddr)
+{
+	uint32_t bs = 0;
+	for (uint32_t i = 0; i < C->nstatics; i++) {
+		struct a64_static *st = &C->statics[i];
+		if (st->sect != HOST_SECT_BSS)
+			continue;
+		uint64_t a = st->align ? st->align : 1u;
+		uint64_t at = (bss_vaddr + bs + a - 1u) / a * a;
+		st->off = (uint32_t)(at - bss_vaddr);
+		bs = st->off + st->size;
+	}
+	if (C->extra_bss_len) {
+		bs = a64_align_up(bs, 16u);
+		C->extra_bss_base = bs;
+		bs += C->extra_bss_len;
+	} else {
+		C->extra_bss_base = bs;
+	}
+	return bs;
+}
+
 /* ---- Step 2: addresses ---------------------------------------------------- */
 
 static int sym_vaddr(struct a64_ctx *C, uint32_t sym, uint64_t *out)
@@ -414,6 +440,15 @@ static int emit_elf(struct a64_ctx *C)
 					: elf64_static_layout(&ei, &lay);
 	if (rc != 0)
 		return link_error(C, "AArch64: the ELF64 writer refused the layout");
+	uint32_t bs = realign_bss(C, lay.bss_vaddr);
+	if (bs != img->bss_size) {   /* the larger .bss, at the same address */
+		img->bss_size = ei.bss_size = bs;
+		rc = mode == MODE_SHARED ? elf64_shared_layout(&ei, &lay)
+		     : mode == MODE_DYNAMIC ? elf64_dynamic_layout(&ei, &lay)
+					    : elf64_static_layout(&ei, &lay);
+		if (rc != 0)
+			return link_error(C, "AArch64: the ELF64 writer refused the layout");
+	}
 	img->text_vaddr = lay.text_vaddr;
 	img->rodata_vaddr = lay.rodata_vaddr;
 	img->data_vaddr = lay.data_vaddr;
@@ -507,6 +542,12 @@ static int emit_macho(struct a64_ctx *C)
 	struct macho_layout lay;
 	if (macho_layout(&in, &lay, err, sizeof err) != 0)
 		return link_error(C, "AArch64: Mach-O layout: %s", err);
+	uint32_t bs = realign_bss(C, lay.bss_vmaddr);
+	if (bs != img->bss_size) {   /* the larger .bss, at the same address */
+		img->bss_size = in.bss_size = bs;
+		if (macho_layout(&in, &lay, err, sizeof err) != 0)
+			return link_error(C, "AArch64: Mach-O layout: %s", err);
+	}
 	img->text_vaddr = lay.text_vmaddr;
 	img->rodata_vaddr = lay.const_vmaddr;
 	img->data_vaddr = lay.data_vmaddr;

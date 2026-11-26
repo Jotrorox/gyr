@@ -81,6 +81,8 @@ static const char *const builtin_names[] = {
 	"u16le", "u16be", "u32le", "u32be", "u64le", "u64be",
 	"i16le", "i16be", "i32le", "i32be", "i64le", "i64be",
 	"varint", "f32", "f64", "bool", "never", "type", "Str", "Int", "q",
+	/* SIMD lanes (docs/simd.md §2). */
+	"simd", "mask",
 	"Option", "Some", "None", "Result", "Ok", "Err", "Atomic", "Critical", "Pool",
 	"core", "io",
 	/* Units: opaque quantities made only by the unit methods. */

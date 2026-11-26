@@ -878,8 +878,14 @@ static void chain(struct cg *g, uint32_t t, uint32_t *q, uint32_t *entries)
 		struct cfn *M = &g->f[m];
 		chain_text(g, m, path, sizeof path);
 		/* a #[c_callback] fn is a boundary (doc.pdf, docs/cabi.md §6):
-		 * C's frames may lie between it and any call of t; #[dispatch]
-		 * bodies will be too */
+		 * C's frames may lie between it and any call of t; so is a
+		 * #[dispatch] fn, whose bodies its pointer calls (docs/simd.md §8) */
+		if (attr(M->fn, ATTR_DISPATCH)) {
+			error_at(M->fn->nsp, "'return ... from %s' cannot cross the #[dispatch] fn '%s' "
+				 "(%s): its body is called through a pointer", tn, fn_name(M), path);
+			g->errors++;
+			continue;
+		}
 		if (attr(M->fn, ATTR_C_CALLBACK)) {
 			error_at(M->fn->nsp, "'return ... from %s' cannot cross the #[c_callback] fn '%s' "
 				 "(%s): C called it, and C's frames lie between it and any call of '%s'", tn,

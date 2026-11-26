@@ -73,6 +73,8 @@ uint32_t a64_scalar_size(const struct type *t)
 	case TY_UNIT:
 	case TY_NEVER:
 		return 0;
+	case TY_SIMD:   /* 8 or 16 bytes (docs/simd.md §6) */
+		return type_layout((struct type *)t) == 0 ? t->size : 16;
 	case TY_BOOL:
 	case TY_HANDLE:
 		return 1;
@@ -124,6 +126,8 @@ enum a64_rclass a64_reg_class(const struct type *t)
 		return A64C_NONE;
 	if (t->kind == TY_FLOAT)
 		return t->bits == 32 ? A64C_F32 : A64C_F64;
+	if (t->kind == TY_SIMD)   /* docs/simd.md §6 */
+		return A64C_V128;
 	if (a64_is_fat(t))
 		return A64C_PAIR;
 	return A64C_GPR;
@@ -672,14 +676,15 @@ void a64_compute_abi(const struct a64_ctx *C, const struct ir_func *f, struct a6
 			a->nwords[j] = 0;
 			continue;
 		}
-		if (cls == A64C_F32 || cls == A64C_F64) {
+		if (cls == A64C_F32 || cls == A64C_F64 || cls == A64C_V128) {
+			uint32_t sz = cls == A64C_V128 ? 16u : 8u;
 			a->nwords[j] = 1;
 			if (nfpr < 8u) {
 				a->reg[j] = (int8_t)nfpr++;
 			} else {
-				stk = a64_align_up(stk, 8u);
+				stk = a64_align_up(stk, sz);
 				a->stk_off[j] = stk;
-				stk += 8u;
+				stk += sz;
 			}
 			continue;
 		}
@@ -781,6 +786,11 @@ static void place_statics(struct a64_ctx *C)
 		}
 		if (al == 0)
 			al = 1;
+		/* A static of a page or more starts on a page, as C's linkers place
+		 * one: the kernel copies a read(2) into it at its best
+		 * (bench/simd/notes.md). */
+		if (C->hm && C->hm->page_size && sz >= C->hm->page_size && al < C->hm->page_size)
+			al = C->hm->page_size;
 
 		/* Classify section as the part backends do: what the IR places in
 		 * flash -> .rodata; RAM with a non-zero init -> .data, else .bss. A
@@ -1104,6 +1114,7 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 	C.trap_tab_sym = UINT32_MAX;
 	C.test_msg_sym = UINT32_MAX;
 	C.bss_bench_sym = UINT32_MAX;
+	C.bss_cpu_sym = UINT32_MAX;
 	for (int h = 0; h < A64H__COUNT; h++)
 		C.helper_sym[h] = UINT32_MAX;
 

@@ -858,6 +858,19 @@ static void all_forms(void)
 	neon();
 	/* not an entry point: the padding between functions (a64_out.c) */
 	row("padding", 0x00000000u, "udf #0");
+	/* std.simd's (docs/simd.md §6), after the padding so that every row
+	 * before keeps its place in the fixture */
+	static const char wide_char[] = "hsd";
+	for (int a = 0; a < 8; a++)
+		if (A_ACROSS & (1u << a))
+			row("a64_vuaddlv", a64_vuaddlv(a, 0, 1), "uaddlv %c0, v1.%s", wide_char[a >> 1],
+			    arr_name[a]);
+	for (int a = 0; a < 8; a++)
+		if (A_ACROSS & (1u << a))
+			row("a64_vsaddlv", a64_vsaddlv(a, 2, 3), "saddlv %c2, v3.%s", wide_char[a >> 1],
+			    arr_name[a]);
+	row("a64_vudot", a64_vudot(1, 0, 1, 2), "udot v0.4s, v1.16b, v2.16b");
+	row("a64_vudot", a64_vudot(0, 29, 30, 31), "udot v29.2s, v30.8b, v31.8b");
 }
 
 /* ---- the fixture -------------------------------------------------------------- */

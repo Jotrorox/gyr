@@ -27,9 +27,11 @@ dumped on its own with `mote ir --after x`. They run in this order:
 | `flatten` | `pass_flatten` | inlining before async lowering (§9.1) |
 | `async` | `pass_async` | turns async functions into state machines (docs/async.md, `src/async.c`) |
 | `inline` | `pass_inline` | inlines calls, replaces slots by registers, folds again (§9, `src/inline.c`) |
+| `simd` | `pass_simd` | rewrites SIMD vectors and operations into what each function's instruction set has: native, split, or scalar per lane (docs/simd.md §5, `src/simd.c`) |
 
 A pass runs only when the ones before it reported no error. The stage
-`async` is specified in docs/async.md; this file covers the others. The
+`async` is specified in docs/async.md and `simd` in docs/simd.md; this
+file covers the others. The
 verifier runs after every stage in `MOTE_DEBUG` builds and with
 `mote ir --verify`; a verifier failure is a compiler bug.
 
@@ -516,6 +518,17 @@ led has no code of its own: pass inline copied it into main
 
 (`ir_program.inlined` records the removed functions and the kept
 functions their bodies went into.)
+
+Then the stage `simd` runs and prints what it did to FN: the vectors it
+split or made scalar and the operations that fell back to scalar code,
+in FN, in FN's `#[dispatch]` bodies and in the functions FN was copied
+into, a line each (docs/simd.md §5.5).
+
+A `#[dispatch]` body (docs/simd.md §8) is reached through the `fnaddr`
+of its dispatcher like a `#[c_callback]` fn; `pass_mconst` enters it as
+it enters an entry point (its parameters are anything), and `pass_mono`
+never merges two functions of different features (`ir_func.feats`), so
+the bodies stay apart however alike their IR is.
 
 ### `mote size --checks FILE…`
 

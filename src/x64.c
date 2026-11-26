@@ -28,6 +28,8 @@ uint32_t x64_type_align(struct type *t)
 {
 	if (!t)
 		return 1u;
+	if (t->kind == TY_SIMD)
+		type_layout(t);
 	if (t->laid == 2 && t->align)
 		return t->align;
 	switch (t->kind) {
@@ -64,6 +66,8 @@ uint32_t x64_type_size(struct type *t)
 {
 	if (!t)
 		return 0u;
+	if (t->kind == TY_SIMD)   /* docs/simd.md §2.1 */
+		type_layout(t);
 	if (t->laid == 2)
 		return t->size;
 	switch (t->kind) {
@@ -158,7 +162,59 @@ uint8_t x64_scalar_sz(const struct type *t)
 
 int x64_is_fp(const struct type *t)
 {
-	return t && t->kind == TY_FLOAT;
+	return t && (t->kind == TY_FLOAT || t->kind == TY_SIMD);   /* XMM: floats and vectors */
+}
+
+void x64_em_raw(struct x64_ctx *C, const uint8_t *bytes, size_t len)
+{
+	while (len) {
+		size_t k = len < 8 ? len : 8;
+		struct x64_mi *m = x64_emit(C, XM_RAW);
+		m->sz = (uint8_t)k;
+		m->imm = 0;
+		memcpy(&m->imm, bytes, k);
+		bytes += k;
+		len -= k;
+	}
+}
+
+int x64_xkind(const struct type *t)
+{
+	if (t && t->kind == TY_SIMD)
+		return type_layout((struct type *)t) == 0 && t->size == 32 ? 3 : 2;
+	return t && t->kind == TY_FLOAT && t->bits == 64;
+}
+
+void x64_xmov_rr(struct x64_ctx *C, int kind, uint8_t dst, uint8_t src)
+{
+	uint8_t b[16];
+	if (dst == src)
+		return;
+	if (kind == 3) {
+		x64_em_raw(C, b, x64_avx_rr(b, X64_AVX_VMOVDQU, 1, dst, 0, src));
+		return;
+	}
+	x64_em_sse_rr(C, kind == 2 ? X64_SSE_MOVAPS : kind ? X64_SSE_MOVSD : X64_SSE_MOVSS, dst, src);
+}
+
+void x64_xmov_rm(struct x64_ctx *C, int kind, uint8_t dst, struct x64_mem m)
+{
+	uint8_t b[16];
+	if (kind == 3) {
+		x64_em_raw(C, b, x64_avx_rm(b, X64_AVX_VMOVDQU, 1, dst, 0, m));
+		return;
+	}
+	x64_em_sse_rm(C, kind == 2 ? X64_SSE_MOVDQU : kind ? X64_SSE_MOVSD : X64_SSE_MOVSS, dst, m);
+}
+
+void x64_xmov_mr(struct x64_ctx *C, int kind, struct x64_mem m, uint8_t src)
+{
+	uint8_t b[16];
+	if (kind == 3) {
+		x64_em_raw(C, b, x64_avx_mr(b, X64_AVX_VMOVDQU, 1, m, src));
+		return;
+	}
+	x64_em_sse_mr(C, kind == 2 ? X64_SSE_MOVDQU : kind ? X64_SSE_MOVSD : X64_SSE_MOVSS, m, src);
 }
 
 int x64_is_signed(const struct type *t)
@@ -171,8 +227,9 @@ int x64_calllike(const struct ir_insn *in)
 	switch (in->op) {
 	case IR_CALL:
 		return 1;
-	case IR_INTRINSIC:   /* the host boundary (docs/host.md §9) */
-		return in->aux == IRI_SYSCALL || in->aux == IRI_IMPORT || in->aux == IRI_EXIT;
+	case IR_INTRINSIC:   /* the host boundary (docs/host.md §9); docs/simd.md §8, §9.2 */
+		return in->aux == IRI_SYSCALL || in->aux == IRI_IMPORT || in->aux == IRI_EXIT ||
+		       in->aux == IRI_CPU || in->aux == IRI_CALL_PTR;
 	default:
 		return 0;
 	}
@@ -668,6 +725,7 @@ struct x64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 	C.ds_base_sym = UINT32_MAX;
 	C.f32_neg_sym = UINT32_MAX;
 	C.f64_neg_sym = UINT32_MAX;
+	C.cpu_sym = UINT32_MAX;
 	init_cc_info(&C.abi_info, img->win64);
 
 	/* Lower IR statics into .rodata/.data/.bss. */

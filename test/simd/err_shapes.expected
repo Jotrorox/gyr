@@ -1,0 +1,12 @@
+--- stderr
+err_shapes.mt:6:10: error: simd<T, N> takes a lane type that is an integer, a q<I,F>, f32 or f64, not bool
+   6 | type B = simd<bool, 4>
+     |          ^~~~
+err_shapes.mt:8:10: error: simd<T, N> takes N lanes, a power of two from 2 to 64, and at most 64 bytes in all; simd<u8, 3> is 3
+   8 | type C = simd<u8, 3>
+     |          ^~~~
+err_shapes.mt:10:10: error: simd<T, N> takes N lanes, a power of two from 2 to 64, and at most 64 bytes in all; simd<u64, 16> is 128
+  10 | type D = simd<u64, 16>
+     |          ^~~~
+3 errors generated.
+--- exit 1

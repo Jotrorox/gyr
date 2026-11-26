@@ -23,6 +23,7 @@
  * its IR is left out. */
 
 #include "ir.h"
+#include "simd.h"
 #include "power.h"
 #include "host.h"
 #include "manifest.h"
@@ -543,8 +544,8 @@ static const char *bad_type(struct type *t, int depth, int f32, int f64)
 	case TY_GENERIC: return "a value of a generic type outside an instance";
 	case TY_FLOAT:  /* f32/f64 on a target with an FPU (docs/ir.md §2.6, docs/host.md) */
 		if (t->bits == 64)
-			return f64 ? NULL : "f64 (no part has a double-precision FPU, and there is no software "
-					    "floating point)";
+			return f64 ? NULL : "f64 (it needs the capability fpu64, which no part has, and there is "
+					    "no software floating point)";
 		return f32 ? NULL : "f32 on a part without a single-precision FPU (CAPS.fpu32)";
 	case TY_TYPE: return "a type as a value";
 	case TY_RANGE: return "a range as a value";
@@ -567,6 +568,9 @@ static const char *bad_type(struct type *t, int depth, int f32, int f64)
 		return bad_type(t->a, depth + 1, f32, f64);
 	case TY_FUTURE: case TY_HANDLE:
 		return bad_type(t->a, depth + 1, f32, f64);
+	case TY_SIMD:   /* its lanes' (docs/simd.md §2.1) */
+		return t->len ? bad_type(t->a, depth + 1, f32, f64)
+			: "a vector whose length is a generic outside an instance";
 	case TY_RESULT: {
 		const char *w = bad_type(t->a, depth + 1, f32, f64);
 		return w ? w : bad_type(t->b, depth + 1, f32, f64);
@@ -722,7 +726,8 @@ static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type 
 	struct ir_program *ir = L->ir;
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
 		struct ir_func *g = ir->funcs[i];
-		if (g->decl != fd || g->ntargs != nt || g->nspaces != ns || g->ndskey != nk)
+		if (g->decl != fd || g->ntargs != nt || g->nspaces != ns || g->ndskey != nk ||
+		    (g->flags & IRF_DISPATCH))   /* a #[dispatch] body (docs/simd.md §8) */
 			continue;
 		int same = 1;
 		for (uint32_t k = 0; k < nt && same; k++)
@@ -3365,6 +3370,239 @@ static void eq_at(struct lower *L, uint32_t pa, uint32_t pb, struct type *t, uin
 	br(L, no, sp);
 }
 
+/* ---- simd (docs/simd.md §4.4) ------------------------------------------- */
+
+static uint32_t simd_l(struct lower *L, int op, struct type *t, struct ir_opnd *o, uint32_t n,
+		       span sp)
+{
+	struct ir_insn in = mk(IR_INTRINSIC, sp);
+	in.aux = IRI_SIMD;
+	in.k = (uint32_t)op;
+	in.name = simd_op_name(op);
+	in.dst = new_reg(L, t, NULL);
+	in.a = o;
+	in.n = n;
+	emit(L, &in);
+	return in.dst;
+}
+
+/* Operand x of an operation on vectors of type v: a vector, or a lane
+ * value splatted. */
+static struct ir_opnd simd_operand(struct lower *L, struct node *x, struct type *v)
+{
+	struct type *t = norm(strip_refs(nty(L, x)));
+	if (t->kind == TY_SIMD) {
+		struct val a = rv(L, x, t);
+		return opnd(a);
+	}
+	struct val a = rv(L, x, v->a);
+	struct ir_opnd o = opnd(a);
+	return OR(simd_l(L, SIMD_SPLAT, v, &o, 1, x->sp));
+}
+
+/* A shift count of v's lanes as a u32: checked below the width unless it
+ * is an immediate below it (docs/ir.md §2 checks). */
+static struct ir_opnd simd_count(struct lower *L, struct node *x, struct type *v)
+{
+	struct type *u32 = t_uint_bits(32);
+	struct val n = index_val(L, x);
+	if (n.kind == V_IMM) {
+		if ((uint64_t)n.imm >= v->a->bits) {
+			check(L, IR_CHECK_SHIFT, IRT_SHIFT, v->a, vimm(n.imm, t_usize), NULL, x->sp);
+			return OI(0);
+		}
+		return OI(n.imm);
+	}
+	check(L, IR_CHECK_SHIFT, IRT_SHIFT, v->a, n, NULL, x->sp);
+	return OR(op1(L, IR_CAST, u32, n, x->sp));
+}
+
+static int simd_binop(int op)
+{
+	switch (op) {
+	case TOK_PLUS: case TOK_PLUS_WRAP: case TOK_PLUS_EQ: case TOK_PLUS_WRAP_EQ: return SIMD_ADD;
+	case TOK_MINUS: case TOK_MINUS_WRAP: case TOK_MINUS_EQ: case TOK_MINUS_WRAP_EQ: return SIMD_SUB;
+	case TOK_STAR: case TOK_STAR_WRAP: case TOK_STAR_EQ: case TOK_STAR_WRAP_EQ: return SIMD_MUL;
+	case TOK_SLASH: case TOK_SLASH_EQ: return SIMD_DIV;
+	case TOK_AMP: case TOK_AMP_EQ: return SIMD_AND;
+	case TOK_PIPE: case TOK_PIPE_EQ: return SIMD_OR;
+	case TOK_CARET: case TOK_CARET_EQ: return SIMD_XOR;
+	case TOK_SHL: case TOK_SHL_EQ: return SIMD_SHL;
+	case TOK_SHR: case TOK_SHR_EQ: return SIMD_SHR;
+	case TOK_EQ_EQ: return SIMD_EQ;
+	case TOK_BANG_EQ: return SIMD_NE;
+	case TOK_LT: return SIMD_LT;
+	case TOK_LT_EQ: return SIMD_LE;
+	case TOK_GT: return SIMD_GT;
+	case TOK_GT_EQ: return SIMD_GE;
+	default: return -1;
+	}
+}
+
+/* a OP b on vectors of type v (or a vector and a lane value): its value. */
+static uint32_t simd_arith(struct lower *L, int tok, struct type *v, struct node *a, struct node *b,
+			   span sp)
+{
+	int op = simd_binop(tok);
+	struct ir_opnd o[2];
+	o[0] = simd_operand(L, a, v);
+	if (op == SIMD_SHL || op == SIMD_SHR) {
+		o[1] = simd_count(L, b, v);
+		return simd_l(L, op, v, o, 2, sp);
+	}
+	o[1] = simd_operand(L, b, v);
+	struct type *rt = op >= SIMD_EQ && op <= SIMD_GE ? t_simd(v->a, v->len, 1, NULL) : v;
+	if (rt != v && (v->flags & SIMD_MASK))
+		rt = v;   /* m1 == m2: lanes of a mask */
+	return simd_l(L, op, rt, o, 2, sp);
+}
+
+/* The vector type of a binary operation's operands. */
+static struct type *simd_of(struct lower *L, struct node *a, struct node *b)
+{
+	struct type *l = norm(strip_refs(nty(L, a))), *r = norm(strip_refs(nty(L, b)));
+	return l->kind == TY_SIMD ? l : r->kind == TY_SIMD ? r : NULL;
+}
+
+/* lanes of a slice s from i: the checks of V.load and v.store (§3.2) and
+ * the element's address as one to the vector. */
+static uint32_t simd_at(struct lower *L, struct node *s, struct node *i, struct type *v, span sp)
+{
+	struct type *at;
+	uint32_t base = agg_addr(L, s, &at);
+	struct val n = len_of(L, base, sp);
+	struct val iv = index_val(L, i);
+	struct val nv = vimm(v->len, t_usize);
+	if (!(n.kind == V_IMM && iv.kind == V_IMM && (uint64_t)iv.imm + v->len <= (uint64_t)n.imm)) {
+		check(L, IR_CHECK_LE, IRT_BOUNDS, t_usize, nv, &n, sp);
+		struct val lim = n.kind == V_IMM ? vimm(n.imm >= (int64_t)v->len ? n.imm - v->len : 0, t_usize)
+			: vreg(op2(L, IR_SUB, t_usize, n, nv, sp), t_usize);
+		check(L, IR_CHECK_LE, IRT_BOUNDS, t_usize, iv, &lim, sp);
+	}
+	uint32_t e = elem_addr(L, base, iv, sp);
+	struct type *et = rty(L, e);
+	return op1(L, IR_CAST, ref_to(L, v, rsp(et), et->sub & REF_MUT), vreg(e, et), sp);
+}
+
+/* V.splat(x), V.from(a), V.load(s, i), V.gather(s, idx) (§3.2). */
+static struct val simd_assoc(struct lower *L, struct node *x, struct dest *d)
+{
+	const char *m = x->a->name;
+	struct type *v = norm(nty(L, x));
+	span sp = x->sp;
+	if (!strcmp(m, "splat")) {
+		struct ir_opnd o = opnd(rv(L, x->list[0], v->a));
+		return deliver(L, vreg(simd_l(L, SIMD_SPLAT, v, &o, 1, sp), v), d, sp);
+	}
+	if (!strcmp(m, "from")) {
+		struct type *at;
+		uint32_t a = agg_addr(L, x->list[0], &at);
+		struct type *pt = rty(L, a);
+		uint32_t p = op1(L, IR_CAST, ref_to(L, v, rsp(pt), pt->sub & REF_MUT), vreg(a, pt), sp);
+		return deliver(L, vreg(load(L, p, sp), v), d, sp);
+	}
+	if (!strcmp(m, "load"))
+		return deliver(L, vreg(load(L, simd_at(L, x->list[0], x->list[1], v, sp), sp), v), d, sp);
+	if (!strcmp(m, "gather")) {
+		struct type *at;
+		uint32_t base = agg_addr(L, x->list[0], &at);
+		struct ir_opnd idx = opnd(rv(L, x->list[1], t_simd(t_uint_bits(32), v->len, 0, NULL)));
+		struct val n = len_of(L, base, sp);
+		uint32_t mx = simd_l(L, SIMD_REDUCE_MAX, t_uint_bits(32), &idx, 1, sp);
+		struct val mu = vreg(op1(L, IR_CAST, t_usize, vreg(mx, t_uint_bits(32)), sp), t_usize);
+		check(L, IR_CHECK_LT, IRT_BOUNDS, t_usize, mu, &n, sp);
+		uint32_t e = elem_addr(L, base, vimm(0, t_usize), sp);
+		struct ir_opnd o[2] = {OR(e), idx};
+		return deliver(L, vreg(simd_l(L, SIMD_GATHER, v, o, 2, sp), v), d, sp);
+	}
+	unsupported(L, sp, "'%s' of %s", m, tys(v));
+	return vnone();
+}
+
+static int simd_imm(struct node *a)
+{
+	int64_t k = 0;
+	literal_int(a, &k);
+	if (a && a->val && a->val->kind == CV_INT)
+		k = (int64_t)a->val->u.i;
+	return (int)k;
+}
+
+/* The methods of §3.3 on a vector or mask receiver. */
+static struct val simd_method(struct lower *L, struct node *x, struct type *t, struct dest *d)
+{
+	struct node *recv = x->a->a;
+	const char *m = x->a->name;
+	span sp = x->sp;
+	struct ir_opnd o[65];
+	struct type *rt = norm(nty(L, x));
+	o[0] = opnd(rv(L, recv, t));
+	int op = !strcmp(m, "select") ? SIMD_SELECT : !strcmp(m, "any") ? SIMD_ANY
+		: !strcmp(m, "all") ? SIMD_ALL : !strcmp(m, "count") ? SIMD_COUNT
+		: !strcmp(m, "bits") ? SIMD_BITS : !strcmp(m, "lane") ? SIMD_LANE
+		: !strcmp(m, "with_lane") ? SIMD_WITH_LANE : !strcmp(m, "min") ? SIMD_MIN
+		: !strcmp(m, "max") ? SIMD_MAX : !strcmp(m, "reduce_add") ? SIMD_REDUCE_ADD
+		: !strcmp(m, "reduce_min") ? SIMD_REDUCE_MIN : !strcmp(m, "reduce_max") ? SIMD_REDUCE_MAX
+		: !strcmp(m, "reduce_and") ? SIMD_REDUCE_AND : !strcmp(m, "reduce_or") ? SIMD_REDUCE_OR
+		: !strcmp(m, "reduce_xor") ? SIMD_REDUCE_XOR : !strcmp(m, "sum") ? SIMD_SUM
+		: !strcmp(m, "shuffle") ? SIMD_SHUFFLE : !strcmp(m, "dot_add") ? SIMD_DOT_ADD : -1;
+	uint32_t n = 1;
+	switch (op) {
+	case SIMD_SELECT: {
+		struct type *vt = t_simd(t->a, t->len, 0, NULL);
+		o[1] = opnd(rv(L, x->list[0], vt));
+		o[2] = opnd(rv(L, x->list[1], vt));
+		n = 3;
+		break;
+	}
+	case SIMD_LANE:
+		o[1] = OI(simd_imm(x->list[0]));
+		n = 2;
+		break;
+	case SIMD_WITH_LANE:
+		o[1] = OI(simd_imm(x->list[0]));
+		o[2] = opnd(rv(L, x->list[1], t->a));
+		n = 3;
+		break;
+	case SIMD_MIN: case SIMD_MAX:
+		o[1] = opnd(rv(L, x->list[0], t));
+		n = 2;
+		break;
+	case SIMD_DOT_ADD: {
+		struct type *bt = t_simd(t_u8, t->len * 4, 0, NULL);
+		o[1] = opnd(rv(L, x->list[0], bt));
+		o[2] = opnd(rv(L, x->list[1], bt));
+		n = 3;
+		break;
+	}
+	case SIMD_SHUFFLE: {
+		struct node *a = unparen(x->list[0]);
+		for (uint32_t i = 0; a && i < a->n && i < 64; i++)
+			o[1 + i] = OI(simd_imm(a->list[i]));
+		n = 1 + t->len;
+		break;
+	}
+	case -1:
+		if (!strcmp(m, "store")) {
+			uint32_t p = simd_at(L, x->list[0], x->list[1], t, sp);
+			store(L, p, vreg(o[0].reg, t), sp);
+			return vnone();
+		}
+		if (!strcmp(m, "to_array")) {
+			struct dest dd = need_dest(L, rt, d, sp);
+			struct type *pt = rty(L, dd.reg);
+			uint32_t p = op1(L, IR_CAST, ref_to(L, t, rsp(pt), 1), vreg(dd.reg, pt), sp);
+			store(L, p, vreg(o[0].reg, t), sp);
+			return dest_val(&dd);
+		}
+		unsupported(L, sp, "'%s' of %s", m, tys(t));
+		return vnone();
+	default:
+		break;
+	}
+	return deliver(L, vreg(simd_l(L, op, rt, o, n, sp), rt), d, sp);
+}
+
 static struct type *operand_type(struct lower *L, struct node *a, struct node *b)
 {
 	struct type *l = norm(strip_refs(nty(L, a))), *r = norm(strip_refs(nty(L, b)));
@@ -3393,6 +3631,9 @@ static struct val binary(struct lower *L, struct node *x, struct dest *d)
 		set_cur(L, join);
 		return deliver(L, vreg(r, t_bool), d, sp);
 	}
+	struct type *vt = simd_of(L, x->a, x->b);
+	if (vt)   /* lane by lane (docs/simd.md §4.4) */
+		return deliver(L, vreg(simd_arith(L, op, vt, x->a, x->b, sp), norm(nty(L, x))), d, sp);
 	int cmp = op == TOK_EQ_EQ || op == TOK_BANG_EQ || op == TOK_LT || op == TOK_LT_EQ ||
 		  op == TOK_GT || op == TOK_GT_EQ;
 	int tryop = op == TOK_PLUS_TRY || op == TOK_MINUS_TRY || op == TOK_STAR_TRY;
@@ -3514,6 +3755,10 @@ static struct val unary(struct lower *L, struct node *x, struct dest *d)
 		if (literal_int(x->a, &v) && unparen(x->a)->kind == N_INT)
 			return deliver(L, vimm(-v, nty(L, x)), d, sp);
 		t = norm(strip_refs(nty(L, x)));
+		if (t->kind == TY_SIMD) {
+			struct ir_opnd o = opnd(rv(L, x->a, t));
+			return deliver(L, vreg(simd_l(L, SIMD_NEG, t, &o, 1, sp), t), d, sp);
+		}
 		struct val a = rv(L, x->a, t);
 		if (t->kind == TY_INTLIT) {
 			if (a.kind == V_IMM)
@@ -3532,8 +3777,17 @@ static struct val unary(struct lower *L, struct node *x, struct dest *d)
 		t = norm(strip_refs(nty(L, x)));
 		if (t->kind == TY_INTLIT)
 			unsupported(L, sp, "'~' on an untyped integer");
+		if (t->kind == TY_SIMD) {   /* docs/simd.md §4.4 */
+			struct ir_opnd o = opnd(rv(L, x->a, t));
+			return deliver(L, vreg(simd_l(L, SIMD_NOT, t, &o, 1, sp), t), d, sp);
+		}
 		return deliver(L, vreg(op1(L, IR_NOT, t, rv(L, x->a, t), sp), t), d, sp);
 	case TOK_BANG: {
+		t = norm(strip_refs(nty(L, x)));
+		if (t->kind == TY_SIMD) {   /* a mask's lanes */
+			struct ir_opnd o = opnd(rv(L, x->a, t));
+			return deliver(L, vreg(simd_l(L, SIMD_NOT, t, &o, 1, sp), t), d, sp);
+		}
 		struct val a = rv(L, x->a, t_bool);
 		if (a.kind == V_IMM)
 			return deliver(L, vimm(!a.imm, t_bool), d, sp);
@@ -4592,6 +4846,18 @@ static struct val direct_call(struct lower *L, struct node *x, struct decl *fd, 
 			 "not inside a comptime evaluation", fd->name);
 		stop(L);
 	}
+	/* std.cpu's has(F): the function's instruction set, known now (docs/simd.md §9) */
+	if (!fnode->c && fd->mod && fd->mod->std && !strcmp(fd->name, "has") && x->n == 1 &&
+	    (!strcmp(fd->mod->name, "cpu") || !strcmp(fd->mod->name, "std.cpu"))) {
+		struct node *a = unparen(x->list[0]);
+		struct decl *fe = a ? real(a->decl) : NULL;
+		int bit = 0, arch = fe ? simd_feature(fe->name, &bit) : SIMD_ARCH_NONE;
+		uint32_t set = simd_baseline(L->p) | L->f->feats;
+		if (arch == SIMD_ARCH_X86_64 && (set & 4u))
+			set |= 2u;   /* avx2 has SSE4.2 */
+		int on = arch != SIMD_ARCH_NONE && arch == simd_target_arch(L->p) && (set >> bit & 1u);
+		return deliver(L, vimm(on, t_bool), d, sp);
+	}
 	int is_extern = (fnode->flags & NF_EXTERN) && !fnode->c && !attr(fnode, ATTR_INTRINSIC);
 	if (!fnode->c && !attr(fnode, ATTR_INTRINSIC) && !is_extern)
 		unsupported(L, sp, "calling '%s', which has no body", fd->name);
@@ -5234,6 +5500,8 @@ static struct val method(struct lower *L, struct node *x, struct dest *d, int mo
 	if (unit_scale(m, &scale) && recv->kind == N_DECIMAL)
 		return deliver(L, vimm(decimal_times(recv, scale), rt), d, sp);
 	struct type *t = norm(strip_refs(nty(L, recv)));
+	if (t->kind == TY_SIMD)   /* docs/simd.md §4.4 */
+		return simd_method(L, x, t, d);
 	if (is_seq(strip_refs(recv->ty)) && strcmp(m, "to_bytes")) {
 		/* a sequential array (docs/enums.md §8) */
 		struct type *st = seq_sub(L, recv->ty), *at;
@@ -5658,6 +5926,9 @@ static struct val call(struct lower *L, struct node *x, struct dest *d, int mode
 		}
 		unsupported(L, sp, "calling '%s'", cd->name);
 	}
+	if (callee->kind == N_MEMBER && !cd && callee->a->ty == t_type &&
+	    norm(nty(L, x))->kind == TY_SIMD)   /* V.splat(0) (docs/simd.md §4.4) */
+		return simd_assoc(L, x, d);
 	if (callee->kind == N_MEMBER && !cd) {
 		struct decl *ed = variant_enum(callee);
 		if (ed) {
@@ -7006,10 +7277,19 @@ static void assign(struct lower *L, struct node *x)
 		struct val cur = scalar(L, pl_read(L, &P, sp), P.ty ? P.ty : t, sp);
 		if (P.kind == PL_VAR || P.kind == PL_MEM)
 			t = norm(strip_refs(P.ty));
-		struct val b = rv(L, x->b, (op == TOK_SHL || op == TOK_SHR) ? NULL : t);
-		if ((op == TOK_SHL || op == TOK_SHR) && b.kind == V_IMM)
-			b.ty = t;
-		struct val r = arith(L, op, t, cur, b, sp);
+		struct val r;
+		if (t->kind == TY_SIMD) {   /* acc +%= v (docs/simd.md §4.4) */
+			int sop = simd_binop(op);
+			struct ir_opnd o[2] = {opnd(cur), OI(0)};
+			o[1] = sop == SIMD_SHL || sop == SIMD_SHR ? simd_count(L, x->b, t)
+				: simd_operand(L, x->b, t);
+			r = vreg(simd_l(L, sop, t, o, 2, sp), t);
+		} else {
+			struct val b = rv(L, x->b, (op == TOK_SHL || op == TOK_SHR) ? NULL : t);
+			if ((op == TOK_SHL || op == TOK_SHR) && b.kind == V_IMM)
+				b.ty = t;
+			r = arith(L, op, t, cur, b, sp);
+		}
 		if (is_ref(P.ty) && P.kind != PL_IO) {  /* through the reference */
 			struct type *tg;
 			uint32_t a = addr_of(L, pl_read(L, &P, sp), &tg, sp);
@@ -7075,6 +7355,106 @@ static void lower_body(struct lower *L, struct node *body)
 }
 
 static void synth_from_bytes(struct lower *L, struct ir_func *g);
+
+/* A #[dispatch] function (docs/simd.md §8): a body per feature of the
+ * target's arch in the attribute, each an IR function of g's signature
+ * compiled with that feature, and g itself the dispatcher: the body's
+ * address from @g.fn, resolved from the CPU's features at its first call,
+ * then call_ptr. */
+static void synth_dispatcher(struct lower *L, struct ir_func *g)
+{
+	struct ir_program *ir = L->ir;
+	struct node *a = attr(g->fn, ATTR_DISPATCH);
+	span sp = g->sp;
+	int arch = simd_target_arch(L->p);
+	struct ir_func *body[SIMD_MAX_FEATURES];
+	int bit[SIMD_MAX_FEATURES];
+	uint32_t nb = 0;
+	for (uint32_t i = 0; a && i < a->n && nb < SIMD_MAX_FEATURES; i++) {
+		int b;
+		struct node *f = a->list[i];
+		if (f->kind != N_IDENT || simd_feature(f->name, &b) != arch)
+			continue;
+		struct ir_func *h = ir_func_new(ir, aprintf(L, "%s[%s]", g->name, f->name));
+		h->decl = g->decl;
+		h->fn = g->fn;
+		h->sp = g->sp;
+		h->targs = g->targs;
+		h->ntargs = g->ntargs;
+		h->spaces = g->spaces;
+		h->nspaces = g->nspaces;
+		h->dskey = g->dskey;
+		h->ndskey = g->ndskey;
+		h->ret = g->ret;
+		h->sret = g->sret;
+		h->flags = IRF_DISPATCH | (g->flags & IRF_CHECKFREE);
+		h->feats = b ? 1u << b : 0;
+		h->byval = arena_alloc(&ir->a, g->nparams + 1);
+		memcpy(h->byval, g->byval, g->nparams);
+		for (uint32_t k = 0; k < g->nparams; k++)
+			ir_reg_new(ir, h, g->regs[k].ty, g->regs[k].name);
+		h->nparams = g->nparams;
+		body[nb] = h;
+		bit[nb++] = b;
+	}
+	if (!nb) {
+		unsupported(L, sp, "a #[dispatch] function with no body for the target");
+		return;
+	}
+	struct ir_static *ptr = ir_static_new(ir, aprintf(L, "%s.fn", g->name), t_usize, IRS_RAM);
+	ptr->var = 1;
+	uint32_t go = new_block(L), resolve = new_block(L);
+	uint32_t p0 = load(L, global(L, ptr, sp), sp);
+	cbr(L, vreg(op2(L, IR_EQ, t_bool, vreg(p0, t_usize), vimm(0, t_usize), sp), t_bool), resolve,
+	    go, sp);
+	set_cur(L, resolve);
+	struct type *u64 = t_uint_bits(64);
+	uint32_t m = intrinsic(L, IRI_CPU, NULL, u64, NULL, 0, IR_NONE, sp);
+	for (uint32_t i = 0; i < nb; i++) {
+		uint32_t next = i + 1 < nb ? new_block(L) : IR_NONE;
+		if (next != IR_NONE) {
+			uint32_t set = new_block(L);
+			uint32_t h = op2(L, IR_AND, u64, vreg(m, u64), vimm(1ll << bit[i], u64), sp);
+			cbr(L, vreg(op2(L, IR_NE, t_bool, vreg(h, u64), vimm(0, u64), sp), t_bool), set, next,
+			    sp);
+			set_cur(L, set);
+		}
+		struct ir_insn fa = mk(IR_FNADDR, sp);
+		fa.dst = new_reg(L, c_fn_ptr(), NULL);
+		fa.callee = body[i];
+		emit(L, &fa);
+		uint32_t w = op1(L, IR_CAST, t_usize, vreg(fa.dst, c_fn_ptr()), sp);
+		store(L, global(L, ptr, sp), vreg(w, t_usize), sp);
+		br(L, go, sp);
+		if (next != IR_NONE)
+			set_cur(L, next);
+	}
+	set_cur(L, go);
+	uint32_t q = load(L, global(L, ptr, sp), sp);
+	struct ir_opnd o[IR_MAX_ARGS + 1];
+	uint32_t n = 0, first = g->sret ? 1 : 0;
+	o[n++] = OR(q);
+	for (uint32_t k = first; k < g->nparams; k++)
+		o[n++] = OR(k);
+	struct ir_insn cp = mk(IR_INTRINSIC, sp);
+	cp.aux = IRI_CALL_PTR;
+	cp.callee = body[nb - 1];
+	cp.a = o;
+	cp.n = n;
+	int scalar = ir_is_scalar(g->ret);
+	if (g->sret)
+		cp.sret = 0;
+	else if (scalar)
+		cp.dst = new_reg(L, g->ret, NULL);
+	emit(L, &cp);
+	struct ir_insn r = mk(IR_RET, sp);
+	struct ir_opnd ro = OR(cp.dst);
+	if (scalar && !g->sret) {
+		r.a = &ro;
+		r.n = 1;
+	}
+	emit(L, &r);
+}
 
 static void lower_func(struct lower *L, struct ir_func *g)
 {
@@ -7159,6 +7539,8 @@ static void lower_func(struct lower *L, struct ir_func *g)
 	L->ndsm = 0;
 	if (ir_is_from_bytes(g->decl))
 		synth_from_bytes(L, g);
+	else if (attr(fn, ATTR_DISPATCH) && !(g->flags & IRF_DISPATCH))
+		synth_dispatcher(L, g);
 	else
 		lower_body(L, fn->c);
 	ir_prune(L->ir, g);

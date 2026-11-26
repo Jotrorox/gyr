@@ -1152,6 +1152,7 @@ static int func_eq(const struct mono *m, const struct ir_func *f, const struct i
 	if (f->decl != g->decl || f->nparams != g->nparams || f->sret != g->sret ||
 	    f->nregs != g->nregs || f->nslots != g->nslots || f->nblocks != g->nblocks ||
 	    ((f->flags ^ g->flags) & ~(uint32_t)IRF_FLASHREF) || f->pool != g->pool ||
+	    f->feats != g->feats ||   /* #[dispatch] bodies stay apart (docs/simd.md §8) */
 	    !str_eq(f->vector, g->vector) || !same_type_or_rep(m, f->ret, g->ret))
 		return 0;
 	for (uint32_t i = 0; i < f->nparams; i++)
@@ -2255,6 +2256,14 @@ static int mconst_run(struct ir_program *ir, int final, struct opt_fold *st, are
 		for (uint32_t p = 0; p < ir->entries[i]->nparams; p++)
 			F->param[p] = LBOT;
 	}
+	/* a #[dispatch] body is entered through its dispatcher's pointer
+	 * (docs/simd.md §8): its parameters are anything */
+	for (uint32_t i = 0; i < n; i++)
+		if (ir->funcs[i]->flags & IRF_DISPATCH) {
+			m.fs[i].executed = 1;
+			for (uint32_t p = 0; p < ir->funcs[i]->nparams; p++)
+				m.fs[i].param[p] = LBOT;
+		}
 	/* The machines' poll and cancel functions are entered from the task
 	 * table, unless the micro executor's run calls them (docs/exec.md §2):
 	 * then their calls say what their parameters are. */

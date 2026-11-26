@@ -1,0 +1,10 @@
+test      lanes.mt (rp2350, 7 tests, 8680 bytes of flash)
+ok        clamps_and_sums  710499 cycles
+ok        lanes            712345 cycles
+ok        bytes            729440 cycles
+ok        signed           719475 cycles
+ok        wide             713599 cycles
+ok        floats           714910 cycles
+ok        gathers          709020 cycles
+result    7 passed, 0 failed
+--- exit 0

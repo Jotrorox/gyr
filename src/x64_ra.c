@@ -444,13 +444,28 @@ int x64_ra_run(struct x64_ctx *C, struct ir_func *f, const struct x64_abi *abi,
 			continue;
 		}
 
-		/* Spill to an 8-byte stack slot (reusing dead spill slots). */
+		/* Spill to an 8-byte stack slot (reusing dead spill slots); a
+		 * vector to four fresh ones (docs/simd.md §7). */
 		uint32_t slot = 0;
-		for (; slot < n_sp; slot++) {
+		int vec = f->regs[c->v].ty && f->regs[c->v].ty->kind == TY_SIMD;
+		for (; !vec && slot < n_sp; slot++) {
 			if (sp_end[slot] < c->start)
 				break;
 		}
-		if (slot == n_sp) {
+		if (vec) {
+			while (n_sp + 4 > cap_sp) {
+				uint32_t ncap = cap_sp * 2;
+				uint32_t *nsp = arena_alloc(tmp, ncap * sizeof *nsp);
+				memcpy(nsp, sp_end, cap_sp * sizeof *sp_end);
+				memset(nsp + cap_sp, 0, (ncap - cap_sp) * sizeof *nsp);
+				sp_end = nsp;
+				cap_sp = ncap;
+			}
+			slot = n_sp + 3;   /* the lowest address of the four, from rbp's side */
+			for (uint32_t k = 0; k < 4; k++)
+				sp_end[n_sp + k] = UINT32_MAX;
+			n_sp += 4;
+		} else if (slot == n_sp) {
 			if (n_sp >= cap_sp) {
 				uint32_t ncap = cap_sp * 2;
 				uint32_t *nsp = arena_alloc(tmp, ncap * sizeof *nsp);

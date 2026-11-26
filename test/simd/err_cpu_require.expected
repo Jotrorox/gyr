@@ -1,0 +1,6 @@
+--- stderr
+err_cpu_require.mt:9:14: error: cpu.require(neon): linux-x86_64 is x86-64; neon is an AArch64 feature
+   9 |     comptime cpu.require(neon)
+     |              ^~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

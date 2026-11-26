@@ -318,6 +318,11 @@ if [ $# -eq 0 ]; then
 	# echo on the executor, an idle second asleep in the wake source, the
 	# timer queue, the arguments, files and a child process, std.os's tests.
 	run os sh "$root/test/os/run.sh" "$OUT/mote" "$root"
+	# std.simd and #[dispatch] (docs/simd.md §11): test/simd/lanes.mt and the
+	# line counter's kernel natively on an AArch64 host, the x86-64 line
+	# counter's size and three bodies, and with MOTE_CONTAINER_AMD64 the
+	# x86-64 bodies run.
+	run simd sh "$root/test/simd/run.sh" "$OUT/mote" "$root"
 	# The Phase 1-3 corpus natively on the AArch64 hosts (docs/host.md §12):
 	# the programs, the simulator cases' part-independent expectations and
 	# mote test on std's test directories, exclusions by reason; every run

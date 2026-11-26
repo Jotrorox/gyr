@@ -193,6 +193,12 @@ runs = 5
 tolerance = 3
 ```
 
+`[cpu] require` names CPU features the build assumes (docs/simd.md §9):
+those of the host's arch join `comptime cpu.require(F)`'s, every function
+is compiled with them, and `_start` refuses a CPU without one (status
+126). A feature must be one the host's `CpuFeatures` gives, or `sse2`
+(x86-64's baseline) or `dotprod` (AArch64's), which it does not list.
+
 `[bench]` (task 71) is mote bench's (docs/tools.md §2.9): `runs`, the
 counted runs of each bench (default 5, at most 100; `--runs N` overrides
 it), and `tolerance`, the most a bench's spread may be, in percent (`3` or
@@ -411,6 +417,11 @@ dynamic ELF, `--debug` symbols, `--check-roots` the root checks and guard pages 
   `fn main() -> u8` gives the process's exit status: `_start` ends in
   `exit_group` with it on Linux, and returns it to dyld on macOS; a
   `fn main()` exits 0.
+  The AArch64 backend starts a static of a page (`HOST.page_size`) or more
+  on a page, as C's linkers do: a `read(2)` into a misaligned buffer costs
+  the kernel more (bench/simd/notes.md). A `.bss` static's address is
+  only known after the layout, so `realign_bss` (src/a64_out.c) lays the
+  section out again then, its size grown by the padding.
 - **`mote size FILE`** prints the backend's table (functions, statics,
   sections, the image's bytes), the image kind and its bytes, and the
   image read back: for ELF64 its type, machine, entry and program headers

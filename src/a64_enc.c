@@ -1389,6 +1389,16 @@ uint32_t a64_vsminv(int arr, int rd, int rn) { return enc_vacross(0u, 0x1Au, arr
 uint32_t a64_vaddv(int arr, int rd, int rn)  { return enc_vacross(0u, 0x1Bu, arr, rd, rn); }
 uint32_t a64_vumaxv(int arr, int rd, int rn) { return enc_vacross(1u, 0x0Au, arr, rd, rn); }
 uint32_t a64_vuminv(int arr, int rd, int rn) { return enc_vacross(1u, 0x1Au, arr, rd, rn); }
+/* UADDLV/SADDLV: the lanes' sum one size wider (h of .8b/.16b, s of .4h/.8h,
+ * d of .4s; docs/simd.md §6). */
+uint32_t a64_vuaddlv(int arr, int rd, int rn) { return enc_vacross(1u, 0x03u, arr, rd, rn); }
+uint32_t a64_vsaddlv(int arr, int rd, int rn) { return enc_vacross(0u, 0x03u, arr, rd, rn); }
+
+/* UDOT Vd.4s, Vn.16b, Vm.16b (q = 1) or .2s, .8b (FEAT_DotProd). */
+uint32_t a64_vudot(int q, int rd, int rn, int rm)
+{
+	return 0x2E809400u | (uq(q) << 30) | (ureg(rm) << 16) | (ureg(rn) << 5) | ureg(rd);
+}
 
 /* Vector load/store (LD1 / ST1). */
 static const uint32_t ld1_opcodes[4] = { 0x7u, 0xAu, 0x6u, 0x2u };
@@ -2487,6 +2497,11 @@ static int disasm_neon(uint32_t insn, char *buf, size_t n)
 				reg_name(1, rn, 1, rnb), reg_name(1, rm, 0, rmb));
 	}
 
+	/* UDOT (vector) */
+	if ((insn & 0xBFE0FC00u) == 0x2E809400u)
+		return snprintf(buf, n, "udot v%u.%s, v%u.%s, v%u.%s", rd, q ? "4s" : "2s", rn,
+				q ? "16b" : "8b", (insn >> 16) & 31u, q ? "16b" : "8b");
+
 	/* Across lanes (ADDV, SMAXV, SMINV, UMAXV, UMINV) */
 	if ((insn & 0x9F3E0C00u) == 0x0E300800u) {
 		unsigned opcode = (insn >> 12) & 0x1Fu;
@@ -2496,6 +2511,9 @@ static int disasm_neon(uint32_t insn, char *buf, size_t n)
 		if (size > 2u || (size == 2u && !q))
 			return -1;
 		dst_p = (size == 0u) ? "b" : (size == 1u) ? "h" : "s";
+		if (opcode == 0x03u)   /* uaddlv, saddlv: one size wider */
+			return snprintf(buf, n, "%s %s%u, v%u.%s", u ? "uaddlv" : "saddlv",
+					(size == 0u) ? "h" : (size == 1u) ? "s" : "d", rd, rn, arr_names[arr]);
 		if (!u && opcode == 0x0Au) mn = "smaxv";
 		else if (!u && opcode == 0x1Au) mn = "sminv";
 		else if (!u && opcode == 0x1Bu) mn = "addv";

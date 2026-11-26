@@ -244,6 +244,35 @@ static void exprs(struct resolver *r, struct node *x)
 		expr(r, x->list[i]);
 }
 
+static void expr(struct resolver *r, struct node *x);
+
+/* std.cpu's require(avx2) and has(avx2) (docs/simd.md §9): a bare feature
+ * name is the constant of that name in std.cpu. Returns whether x was such
+ * a call (then resolved). */
+static int cpu_call(struct resolver *r, struct node *x)
+{
+	struct node *c = x->a;
+	if (!c || c->kind != N_MEMBER || !c->a || c->a->kind != N_IDENT || !c->name ||
+	    (strcmp(c->name, "require") && strcmp(c->name, "has")))
+		return 0;
+	expr(r, c);
+	struct decl *m = c->a->decl;
+	while (m && m->kind == DK_IMPORT)
+		m = m->target;
+	int cpu = m && m->kind == DK_MODULE && m->mod && m->mod->std &&
+		  (!strcmp(m->mod->name, "cpu") || !strcmp(m->mod->name, "std.cpu"));
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct node *a = x->list[i];
+		struct decl *d = cpu && a->kind == N_IDENT ? symtab_get(&m->mod->items, a->name) : NULL;
+		if (d)
+			a->decl = d;
+		else
+			expr(r, a);
+	}
+	expr(r, x->b);
+	return 1;
+}
+
 static void expr(struct resolver *r, struct node *x)
 {
 	if (!x)
@@ -329,6 +358,8 @@ static void expr(struct resolver *r, struct node *x)
 	case N_OPAQUE: case N_ERROR: case N_SELF: case N_FIELD:
 		return;
 	case N_CALL:  /* Pool(T, N, gen): gen is a flag, not a name (docs/bytes.md §5.2) */
+		if (cpu_call(r, x))
+			return;
 		if (x->a && x->a->kind == N_IDENT && x->n == 3 && x->list[2]->kind == N_IDENT &&
 		    !strcmp(x->a->name, "Pool") && !strcmp(x->list[2]->name, "gen")) {
 			ident(r, x->a);

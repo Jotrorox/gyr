@@ -227,6 +227,12 @@ static struct type *t_int_named(const char *name)
 	return NULL;
 }
 
+/* i64 */
+struct type *t_int_signed64(void)
+{
+	return t_int_named("i64");
+}
+
 /* The unsigned integer of `bits` bits (8, 16, 32, 64), or NULL. */
 struct type *t_uint_bits(uint32_t bits)
 {
@@ -328,6 +334,44 @@ struct type *t_value(uint32_t v)
 {
 	struct type k = {.kind = TY_VALUE, .len = v};
 	return type_intern(&k);
+}
+
+/* simd<T, N> and mask<T, N> (docs/simd.md §2.1): n the lanes, or 0 with
+ * gen the value generic that is N. */
+struct type *t_simd(struct type *lane, uint32_t n, int mask, struct type *gen)
+{
+	struct type k = {.kind = TY_SIMD, .a = lane, .len = n, .b = n ? NULL : gen,
+			 .flags = (uint8_t)(mask ? SIMD_MASK : 0)};
+	return type_intern(&k);
+}
+
+/* Why lane type t and N lanes make no simd<T, N>, or NULL (docs/simd.md
+ * §2.1); n 0: N is a generic, checked per instance. */
+const char *simd_shape_why(const struct type *t, uint32_t n, char *buf, size_t len)
+{
+	if (t->kind == TY_ERROR || t->kind == TY_GENERIC)
+		return NULL;
+	int lane = (t->kind == TY_INT && !(t->flags & (INT_ENDIAN | INT_VAR)) &&
+		    (t->bits == 8 || t->bits == 16 || t->bits == 32 || t->bits == 64)) ||
+		   (t->kind == TY_FLOAT && (t->bits == 32 || t->bits == 64));
+	if (!lane) {
+		snprintf(buf, len, "simd<T, N> takes a lane type that is an integer, a q<I,F>, "
+			 "f32 or f64, not %s", tys(t));
+		return buf;
+	}
+	uint32_t bytes = t->bits / 8;
+	if (n && (n < 2 || n > 64 || (n & (n - 1)) || n * bytes > 64)) {
+		snprintf(buf, len, "simd<T, N> takes N lanes, a power of two from 2 to 64, and at "
+			 "most 64 bytes in all; simd<%s, %u> is %u", tys(t), n, n * bytes);
+		return buf;
+	}
+	return NULL;
+}
+
+/* simd<uK, N> of a mask<T, N>'s width: what m.bits() gives. */
+struct type *simd_bits_type(const struct type *m)
+{
+	return t_simd(t_uint_bits(m->a->bits), m->len, 0, m->b);
 }
 
 /* q<I,F>: I + F bits, signed; NULL unless I >= 1 and I + F is 8, 16, 32
@@ -702,6 +746,18 @@ static void put_type(struct sbuf *b, const struct type *t)
 		put(b, t->sub & REF_MUT ? "*mut " : "*");
 		put_type(b, t->a);
 		return;
+	case TY_SIMD:
+		put(b, t->flags & SIMD_MASK ? "mask<" : "simd<");
+		put_type(b, t->a);
+		put(b, ", ");
+		if (t->len) {
+			snprintf(num, sizeof num, "%u", t->len);
+			put(b, num);
+		} else {
+			put_type(b, t->b);
+		}
+		put(b, ">");
+		return;
 	case TY_HANDLE:
 		put(b, "Handle<");
 		put_type(b, t->a);
@@ -967,6 +1023,11 @@ static struct type *named_builtin(struct tc *c, struct node *x, const char *name
 		error_at(x->sp, "'Program' needs a program and its state, as in Program<P, Running>");
 		return t_error;
 	}
+	if (!strcmp(name, "simd") || !strcmp(name, "mask")) {
+		error_at(x->sp, "'%s' needs a lane type and a number of lanes, as in %s<u8, 16>", name,
+			 name);
+		return t_error;
+	}
 	error_at(x->sp, "'%s' is not a type", name);
 	return t_error;
 }
@@ -1019,6 +1080,24 @@ static struct type *type_name(struct tc *c, struct node *x, struct type **args, 
 				}
 				return t_opaque(s, args, n);
 			}
+			if ((!strcmp(s, "simd") || !strcmp(s, "mask")) && n == 2) {  /* docs/simd.md §2 */
+				char why[200];
+				struct type *nv = args[1];
+				if (args[0]->kind == TY_ERROR || nv->kind == TY_ERROR)
+					return t_error;
+				if (args[0]->kind == TY_VALUE ||
+				    (nv->kind != TY_VALUE && nv->kind != TY_GENERIC)) {
+					error_at(x->sp, "%s<T, N> takes a lane type and a number of lanes, as "
+						 "in %s<u8, 16>", s, s);
+					return t_error;
+				}
+				uint32_t lanes = nv->kind == TY_VALUE ? nv->len : 0;
+				if (simd_shape_why(args[0], lanes, why, sizeof why)) {
+					error_at(x->sp, "%s", why);
+					return t_error;
+				}
+				return t_simd(args[0], lanes, s[0] == 'm', nv->kind == TY_GENERIC ? nv : NULL);
+			}
 			if (!strcmp(s, "q") && n == 2) {  /* fixed point (docs/bytes.md §4) */
 				struct type *q = args[0]->kind == TY_VALUE && args[1]->kind == TY_VALUE
 					? t_fixed(args[0]->len, args[1]->len) : NULL;
@@ -1050,6 +1129,10 @@ static struct type *type_name(struct tc *c, struct node *x, struct type **args, 
 		return type_intern(&k);
 	}
 	case DK_PARAM:   /* a comptime `T: type` parameter: known per call */
+		for (uint32_t i = c->ntf; i-- > 0;)
+			if (c->tf_param[i] == d)
+				return c->tf_arg[i];
+		return t_error;
 	case DK_ERROR:
 		return t_error;
 	default:
@@ -1194,6 +1277,55 @@ static struct type *program_type(struct node *x)
 	return t_program(p->decl, st[0] == 'L' ? PT_LOADED : PT_RUNNING, NULL, 0);
 }
 
+/* A call of a type function where a type is written (docs/simd.md §2.2):
+ * Simd(u8, 16). Its parameters are bound to the arguments, types and
+ * constants, and its body, one type expression, is the type. */
+static struct type *type_fn_call(struct tc *c, struct node *x)
+{
+	struct decl *d = x->a ? x->a->decl : NULL;
+	while (d && d->kind == DK_IMPORT)
+		d = d->target;
+	if (!d)
+		return t_error;   /* the resolver reported it */
+	struct node *fn = d->kind == DK_FN ? d->node : NULL;
+	if (!fn || !fn->b || fn->b->kind != N_IDENT || strcmp(fn->b->name, "type"))
+		return t_error;   /* no type function: the checker does not model it (as before) */
+	/* One expression the checker reads as a type: simd<T, N>, a name, a
+	 * call of another type function. Any other body (an array written as
+	 * an expression, statements) is not modelled: the type is unknown, as
+	 * every such call's was before docs/simd.md §2.2. */
+	struct node *body = fn->c && fn->c->kind == N_BLOCK && fn->c->n == 1 ? fn->c->list[0] : NULL;
+	if (!body || (body->kind != N_INST && body->kind != N_IDENT && body->kind != N_MEMBER &&
+		      body->kind != N_CALL))
+		return t_error;
+	if (x->n != fn->n) {
+		error_at(x->sp, "'%s' takes %u argument%s, found %u", d->name, fn->n,
+			 fn->n == 1 ? "" : "s", x->n);
+		return t_error;
+	}
+	if (c->tf_depth >= TYPE_FN_DEPTH || c->ntf + x->n > TYPE_FN_PARAMS) {
+		error_at(x->sp, "type functions nest deeper than TYPE_FN_DEPTH (%u) here",
+			 TYPE_FN_DEPTH);
+		return t_error;
+	}
+	struct type *args[TYPE_FN_PARAMS];
+	for (uint32_t i = 0; i < x->n; i++)
+		args[i] = type_arg(c, x->list[i]);
+	uint32_t base = c->ntf;
+	for (uint32_t i = 0; i < x->n; i++) {
+		c->tf_param[c->ntf] = fn->list[i]->decl;
+		c->tf_arg[c->ntf++] = args[i];
+	}
+	struct module *saved = c->mod;
+	c->mod = d->mod;
+	c->tf_depth++;
+	struct type *t = ty_expr(c, body);
+	c->tf_depth--;
+	c->mod = saved;
+	c->ntf = base;
+	return t;
+}
+
 struct type *ty_expr(struct tc *c, struct node *x)
 {
 	struct type *t;
@@ -1213,6 +1345,19 @@ struct type *ty_expr(struct tc *c, struct node *x)
 		}
 		for (uint32_t i = 0; i < n; i++)
 			args[i] = type_arg(c, x->list[i]);
+		/* simd<u8, 16> where `use std.simd` binds simd to the module
+		 * (docs/simd.md §2): the built-in still. */
+		struct decl *md = x->a && x->a->kind == N_IDENT ? x->a->decl : NULL;
+		while (md && md->kind == DK_IMPORT)
+			md = md->target;
+		if (md && md->kind == DK_MODULE && md->mod && md->mod->std && x->a->name &&
+		    !strcmp(x->a->name, "simd")) {
+			struct decl *saved = x->a->decl;
+			x->a->decl = symtab_get(&c->p->builtins, x->a->name);
+			t = x->a->decl ? type_name(c, x->a, args, n) : t_error;
+			x->a->decl = saved;
+			break;
+		}
 		t = type_name(c, x->a, args, n);
 		break;
 	}
@@ -1239,6 +1384,8 @@ struct type *ty_expr(struct tc *c, struct node *x)
 			} else {
 				t = t_pool(args[0], args[1]->len, gen);
 			}
+		} else {
+			t = type_fn_call(c, x);
 		}
 		break;
 	case N_TY_ARRAY:
@@ -1454,6 +1601,16 @@ struct type *subst(struct type *t, const struct node *gens, struct type **args, 
 			if (gens->list[i]->decl == t->decl)
 				return args[i] ? args[i] : t_error;
 		return t;
+	case TY_SIMD: {  /* simd<T, N>, N perhaps a value generic (docs/simd.md §2.1) */
+		struct type *lane = subst(t->a, gens, args, n);
+		if (!t->len) {
+			struct type *v = subst(t->b, gens, args, n);
+			if (v && v->kind == TY_VALUE)
+				return t_simd(lane, v->len, t->flags & SIMD_MASK, NULL);
+			return t_simd(lane, 0, t->flags & SIMD_MASK, v);
+		}
+		return t_simd(lane, t->len, t->flags & SIMD_MASK, NULL);
+	}
 	case TY_ARRAY: case TY_REF: case TY_OPTION: case TY_RESULT: case TY_FN:
 	case TY_TUPLE: case TY_STRUCT: case TY_ENUM: case TY_FUTURE: case TY_HANDLE:
 	case TY_RANGE: case TY_OPAQUE: case TY_BITS: case TY_PTR:
@@ -1627,6 +1784,15 @@ int type_layout(struct type *t)
 		break;
 	case TY_FLOAT:
 		size = align = t->bits / 8;
+		break;
+	case TY_SIMD:  /* its lanes as [T; N], aligned to its size up to 16 on a host
+			* (docs/simd.md §2.1), to a lane's on a part */
+		if (!t->len || (rc = type_layout(t->a)) != 0) {
+			rc = rc ? rc : -1;
+			break;
+		}
+		size = t->len * t->a->size;
+		align = TARGET_PTR_SIZE == 8 ? (size < 16 ? size : 16) : t->a->align;
 		break;
 	case TY_UNITQ:
 		/* Duration: u64 ns (292 years, the comptime unit, so nothing

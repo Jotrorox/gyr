@@ -1,13 +1,13 @@
 function                                    bytes    frame
 _start                                         24        0
-main                                          172       16
+main                                          168       16
 __mote_trap                                    68        0
 
 static                                      bytes  section
 BUF                                            64      bss
 COUNT                                           4     data
 
-text 264, rodata 301, data 4, bss 64, imports 0; image 4100 bytes
+text 260, rodata 301, data 4, bss 64, imports 0; image 4100 bytes
 
 linux-aarch64 image: ELF64, static, 4100 bytes
 ELF64 EXEC, AArch64, entry 0x4000f0, 3 program headers, 0 section headers

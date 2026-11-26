@@ -246,8 +246,10 @@ before step 1 at its name: `'return ... from f' cannot cross the
 #[c_callback] fn 'M' (M -> h): C called it, and C's frames lie between
 it and any call of 'f'`. So a callback neither writes `return … from`
 itself nor calls a function that can return from beyond it
-(`test/types/err_c_callback_return_from.mt`). `#[dispatch]` bodies will
-be refused at the same place (the hook is marked in `chain()`).
+(`test/types/err_c_callback_return_from.mt`). A `#[dispatch]` fn is
+refused at the same place: `'return ... from f' cannot cross the
+#[dispatch] fn 'M' (M -> h): its body is called through a pointer`
+(docs/simd.md §8, `test/simd/err_dispatch_return_from.mt`).
 
 Recursion: the walk visits a function once per target, and the return
 reaches the innermost active call of f at run time (the IR's check is in

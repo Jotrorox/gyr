@@ -16,6 +16,7 @@
 #define A64_SCR2  A64_X15
 #define A64_FSCR0 A64_V30
 #define A64_FSCR1 A64_V31
+#define A64_FSCR2 A64_V29   /* a third, for NEON's three-vector sequences (docs/simd.md §6) */
 
 /* Maximum virtual registers handled in one function. */
 #define A64_MAX_SPILL_ALIGN 16u
@@ -57,6 +58,7 @@ enum a64_rclass {
 	A64C_PAIR = 2, /* 2 GPRs: r[0]=ptr, r[1]=len (fat slice &[T] or Str) */
 	A64C_F32  = 3, /* scalar single-precision float (sN) */
 	A64C_F64  = 4, /* scalar double-precision float (dN) */
+	A64C_V128 = 5, /* a native SIMD vector, 8 or 16 bytes (qN; docs/simd.md §6) */
 };
 
 /* Register allocator assignment for one IR virtual register. */
@@ -111,7 +113,8 @@ enum a64_helper {
 	A64H_ROOT_WHERE = 7,  /* __mote_root_where: what an address is */
 	A64H_EXIT       = 8,  /* __mote_exit: the process ends (docs/host.md §9.1) */
 	A64H_BENCH      = 9,  /* __mote_bench: a bench image's line (docs/tools.md §2.9) */
-	A64H__COUNT     = 10,
+	A64H_CPU        = 10, /* __mote_cpu: the CPU's feature bits (docs/simd.md §9.2) */
+	A64H__COUNT     = 11,
 };
 
 /* Symbol kinds resolved during two-pass linking. */
@@ -281,6 +284,7 @@ struct a64_ctx {
 	uint32_t trap_tab_sym;    /* per-reason (offset, length) table + messages */
 	uint32_t test_msg_sym;    /* "mote: test trap " (test images) */
 	uint32_t bss_bench_sym;   /* the counter before main (bench images, docs/tools.md §2.9) */
+	uint32_t bss_cpu_sym;     /* Linux: AT_HWCAP, which _start finds (docs/simd.md §9.2) */
 };
 
 /* Per-function codegen state. */
@@ -379,6 +383,18 @@ void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi
 
 void a64_gen_entry(struct a64_cg *g);
 void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i);
+/* What a64_simd.c reads operands and writes results through (a64_sel.c):
+ * a vector or float operand into a V register (scratch if it is not in
+ * one; t its type for an immediate), a general one into a GPR; the
+ * destination's register, or scratch; the result put where it lives. */
+int a64_v_src(struct a64_cg *g, const struct ir_opnd *o, struct type *t, int scratch);
+int a64_v_dst(struct a64_cg *g, const struct ir_insn *in, int scratch);
+void a64_v_put(struct a64_cg *g, const struct ir_insn *in, int reg);
+int a64_x_src(struct a64_cg *g, const struct ir_opnd *o, struct type *t, int scratch);
+int a64_x_dst(struct a64_cg *g, const struct ir_insn *in, int scratch);
+void a64_x_put(struct a64_cg *g, const struct ir_insn *in, int reg);
+/* NEON selection of intrinsic simd.OP (a64_simd.c, docs/simd.md §6). */
+void a64_gen_simd(struct a64_cg *g, const struct ir_insn *in);
 
 /* ---- Runtime & Startup (a64_rt.c) ---------------------------------------- */
 

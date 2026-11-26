@@ -25,6 +25,7 @@
 #include "lex.h"
 #include "calls.h"
 #include "cores.h"
+#include "simd.h"
 #include "stacks.h"
 #include "host.h"
 #include "a64.h"
@@ -917,6 +918,7 @@ reload:;
 							       .dump = dump && o->manifest,
 							       .out = stdout};
 					ok = host_check(p, &ho) == 0 &&
+					     simd_check(p) == 0 &&   /* docs/simd.md §8, §9 */
 					     calls_check(p) == 0 &&
 					     cabi_names(p) == 0 &&
 					     stacks_check(p) == 0;
@@ -924,6 +926,7 @@ reload:;
 					struct manifest_opts mo = {.target = target,
 								   .dump = dump && o->manifest, .out = stdout};
 					ok = manifest_check(p, &mo) == 0 && bench_on_part(p) == 0 &&
+					     simd_check(p) == 0 &&
 					     cores_check(p) == 0 &&
 					     calls_check(p) == 0 &&
 					     cabi_names(p) == 0 &&   /* docs/export.md §1 */
@@ -977,10 +980,10 @@ int cmd_check(const struct opts *o)
 /* The IR stages, in order; --after names one (docs/passes.md, and
  * docs/async.md for async). */
 static const char *const ir_stages[] = {"lower", "reach", "mono", "mconst", "checks",
-					"checkfree", "events", "flatten", "async", "inline"};
+					"checkfree", "events", "flatten", "async", "inline", "simd"};
 static int (*const ir_passes[])(struct ir_program *) = {
 	NULL, pass_reach, pass_mono, pass_mconst, pass_checks, pass_checkfree, pass_events,
-	pass_flatten, pass_async, pass_inline,
+	pass_flatten, pass_async, pass_inline, pass_simd,
 };
 #define NSTAGES (sizeof ir_stages / sizeof *ir_stages)
 _Static_assert(sizeof ir_passes / sizeof *ir_passes == NSTAGES, "one pass per IR stage");
@@ -2395,7 +2398,7 @@ static void why_after_inline(const struct opts *o, struct ir_program *ir)
 	int verify = want_verify(o);
 	for (size_t i = 0; i < NSTAGES && diag_error_count() == 0; i++) {
 		if (strcmp(ir_stages[i], "flatten") && strcmp(ir_stages[i], "async") &&
-		    strcmp(ir_stages[i], "inline"))
+		    strcmp(ir_stages[i], "inline") && strcmp(ir_stages[i], "simd"))
 			continue;
 		ir_passes[i](ir);
 		ir->stage = ir_stages[i];
@@ -2405,6 +2408,8 @@ static void why_after_inline(const struct opts *o, struct ir_program *ir)
 	fflush(stderr);
 	if (diag_error_count() == 0)
 		opt_why_inlined(ir, o->why, stdout);
+	if (diag_error_count() == 0)   /* what the stage simd did to it (docs/simd.md §5.5) */
+		simd_print_why(ir, o->why, stdout);
 }
 
 /* ---- mote size --driver (docs/drivers.md §4) ------------------------------- */
@@ -2790,6 +2795,12 @@ int cmd_size(const struct opts *o)
 			} else {
 				error_plain("size --mpu: the %s's backend makes no guards", p.manifest->name);
 			}
+		} else if (table && p.host_mf && o->unsafe) {   /* docs/cabi.md §8, docs/simd.md §8 */
+			struct ir_program *ir = pipeline(o, &p, NSTAGES - 1, want_verify(o));
+			fflush(stderr);
+			if (diag_error_count() == 0)
+				cabi_print_unsafe(&p, ir, NULL, stdout);
+			ir_free(ir);
 		} else if (table && p.host_mf) {   /* docs/host.md §10 */
 			size_host(o, &p);
 		} else if (table && thumb_target(p.manifest)) {

@@ -94,6 +94,16 @@ static void store_gpr(struct x64_cg *g, uint32_t v, uint8_t sz, uint8_t src)
 static uint8_t load_xmm(struct x64_cg *g, struct ir_opnd o, int is_f64, uint8_t tmp)
 {
 	enum x64_sse_op mv = is_f64 ? X64_SSE_MOVSD : X64_SSE_MOVSS;
+	if (o.kind == IRO_REG && o.reg < g->f->nregs && g->f->regs[o.reg].ty &&
+	    g->f->regs[o.reg].ty->kind == TY_SIMD) {   /* a vector (docs/simd.md §7) */
+		const struct x64_loc *vl = &g->ra.loc[o.reg];
+		if (vl->kind == X64L_XMM)
+			return vl->reg;
+		if (vl->kind == X64L_STACK)
+			x64_xmov_rm(g->C, x64_xkind(g->f->regs[o.reg].ty), tmp,
+				    x64_mem_disp(X64_RBP, vl->rbp_off));
+		return tmp;
+	}
 	if (o.kind == IRO_IMM) {
 		if (o.imm == 0) {
 			x64_em_sse_rr(g->C, is_f64 ? X64_SSE_XORPD : X64_SSE_XORPS, tmp, tmp);
@@ -133,6 +143,15 @@ static void store_xmm(struct x64_cg *g, uint32_t v, int is_f64, uint8_t src)
 	if (v == IR_NONE || v >= g->f->nregs)
 		return;
 	enum x64_sse_op mv = is_f64 ? X64_SSE_MOVSD : X64_SSE_MOVSS;
+	if (g->f->regs[v].ty && g->f->regs[v].ty->kind == TY_SIMD) {   /* docs/simd.md §7 */
+		const struct x64_loc *vl = &g->ra.loc[v];
+		int k = x64_xkind(g->f->regs[v].ty);
+		if (vl->kind == X64L_XMM)
+			x64_xmov_rr(g->C, k, vl->reg, src);
+		else if (vl->kind == X64L_STACK)
+			x64_xmov_mr(g->C, k, x64_mem_disp(X64_RBP, vl->rbp_off), src);
+		return;
+	}
 	const struct x64_loc *l = &g->ra.loc[v];
 	if (l->kind == X64L_XMM) {
 		if (l->reg != src)
@@ -140,6 +159,47 @@ static void store_xmm(struct x64_cg *g, uint32_t v, int is_f64, uint8_t src)
 	} else if (l->kind == X64L_STACK) {
 		x64_em_sse_mr(g->C, mv, x64_mem_disp(X64_RBP, l->rbp_off), src);
 	}
+}
+
+/* ---- What x64_simd.c reads and writes values through ---------------------- */
+
+uint8_t x64_v_src(struct x64_cg *g, struct ir_opnd o, uint8_t scratch)
+{
+	return load_xmm(g, o, o.kind == IRO_REG && o.reg < g->f->nregs &&
+			x64_xkind(g->f->regs[o.reg].ty) == 1, scratch);
+}
+
+uint8_t x64_v_dst(struct x64_cg *g, uint32_t v, uint8_t scratch)
+{
+	return dst_xmm(g, v, scratch);
+}
+
+void x64_v_put(struct x64_cg *g, uint32_t v, uint8_t reg)
+{
+	store_xmm(g, v, v < g->f->nregs && g->f->regs[v].ty && g->f->regs[v].ty->bits == 64, reg);
+}
+
+uint8_t x64_x_src(struct x64_cg *g, struct ir_opnd o, uint8_t sz, uint8_t scratch)
+{
+	return load_gpr(g, o, sz, scratch);
+}
+
+uint8_t x64_x_dst(struct x64_cg *g, uint32_t v, uint8_t scratch)
+{
+	return dst_gpr(g, v, scratch);
+}
+
+void x64_x_put(struct x64_cg *g, uint32_t v, uint8_t sz, uint8_t reg)
+{
+	store_gpr(g, v, sz, reg);
+}
+
+int x64_uses_ymm(const struct x64_cg *g)
+{
+	for (uint32_t r = 0; r < g->f->nregs; r++)
+		if (x64_xkind(g->f->regs[r].ty) == 3)
+			return 1;
+	return 0;
 }
 
 static uint32_t fp_sign_mask_sym(struct x64_ctx *C, int is_f64)
@@ -227,7 +287,7 @@ static void emit_host_call(struct x64_cg *g, const struct ir_insn *in)
 
 /* ---- Call lowering (SysV64 & Win64) ---- */
 
-static void emit_call(struct x64_cg *g, const struct ir_insn *in)
+static void emit_call(struct x64_cg *g, const struct ir_insn *in, int ptr)
 {
 	struct ir_func *callee = in->callee;
 	if (!callee)
@@ -250,12 +310,9 @@ static void emit_call(struct x64_cg *g, const struct ir_insn *in)
 			continue;
 		int32_t off = (int32_t)(cc->shadow_bytes + cabi->stack_off[p]);
 		if (cabi->is_fp[p]) {
-			int is_f64 = (in->a[k].kind == IRO_REG &&
-				      g->f->regs[in->a[k].reg].ty &&
-				      g->f->regs[in->a[k].reg].ty->bits == 64);
-			uint8_t xr = load_xmm(g, in->a[k], is_f64, X64_FSCR0);
-			x64_em_sse_mr(g->C, is_f64 ? X64_SSE_MOVSD : X64_SSE_MOVSS,
-				      x64_mem_disp(X64_RSP, off), xr);
+			int is_f64 = in->a[k].kind == IRO_REG ? x64_xkind(g->f->regs[in->a[k].reg].ty) : 0;
+			uint8_t xr = load_xmm(g, in->a[k], is_f64 == 1, X64_FSCR0);
+			x64_xmov_mr(g->C, is_f64, x64_mem_disp(X64_RSP, off), xr);
 		} else {
 			uint8_t r = load_gpr(g, in->a[k], X64_SZ64, X64_SCR0);
 			x64_em_mov_mr(g->C, X64_SZ64, x64_mem_disp(X64_RSP, off), r);
@@ -277,8 +334,7 @@ static void emit_call(struct x64_cg *g, const struct ir_insn *in)
 			if (cabi->is_fp[p] && L->kind == X64L_XMM) {
 				x_dst[x_n] = (uint8_t)cabi->reg[p];
 				x_src[x_n] = L->reg;
-				x_f64[x_n] = (g->f->regs[in->a[k].reg].ty &&
-					      g->f->regs[in->a[k].reg].ty->bits == 64) ? 1u : 0u;
+				x_f64[x_n] = (uint8_t)x64_xkind(g->f->regs[in->a[k].reg].ty);
 				x_n++;
 			} else if (!cabi->is_fp[p] && L->kind == X64L_GPR) {
 				g_dst[g_n] = (uint8_t)cabi->reg[p];
@@ -348,8 +404,7 @@ static void emit_call(struct x64_cg *g, const struct ir_insn *in)
 				}
 			}
 			if (!blocked) {
-				x64_em_sse_rr(g->C, x_f64[i] ? X64_SSE_MOVSD : X64_SSE_MOVSS,
-					      x_dst[i], x_src[i]);
+				x64_xmov_rr(g->C, x_f64[i], x_dst[i], x_src[i]);
 				x_done[i] = 1;
 				progress = 1;
 			}
@@ -358,8 +413,7 @@ static void emit_call(struct x64_cg *g, const struct ir_insn *in)
 			if (rem < 0)
 				break;
 			uint8_t saved = x_src[rem];
-			x64_em_sse_rr(g->C, x_f64[rem] ? X64_SSE_MOVSD : X64_SSE_MOVSS,
-				      X64_FSCR0, saved);
+			x64_xmov_rr(g->C, x_f64[rem], X64_FSCR0, saved);
 			for (int j = 0; j < x_n; j++) {
 				if (!x_done[j] && x_src[j] == saved)
 					x_src[j] = X64_FSCR0;
@@ -375,13 +429,10 @@ static void emit_call(struct x64_cg *g, const struct ir_insn *in)
 		if (cabi->is_fp[p]) {
 			if (in->a[k].kind == IRO_REG && g->ra.loc[in->a[k].reg].kind == X64L_XMM)
 				continue;
-			int is_f64 = (in->a[k].kind == IRO_REG &&
-				      g->f->regs[in->a[k].reg].ty &&
-				      g->f->regs[in->a[k].reg].ty->bits == 64);
-			uint8_t xr = load_xmm(g, in->a[k], is_f64, (uint8_t)cabi->reg[p]);
+			int is_f64 = in->a[k].kind == IRO_REG ? x64_xkind(g->f->regs[in->a[k].reg].ty) : 0;
+			uint8_t xr = load_xmm(g, in->a[k], is_f64 == 1, (uint8_t)cabi->reg[p]);
 			if (xr != (uint8_t)cabi->reg[p])
-				x64_em_sse_rr(g->C, is_f64 ? X64_SSE_MOVSD : X64_SSE_MOVSS,
-					      (uint8_t)cabi->reg[p], xr);
+				x64_xmov_rr(g->C, is_f64, (uint8_t)cabi->reg[p], xr);
 		} else {
 			if (in->a[k].kind == IRO_REG && g->ra.loc[in->a[k].reg].kind == X64L_GPR)
 				continue;
@@ -389,9 +440,15 @@ static void emit_call(struct x64_cg *g, const struct ir_insn *in)
 		}
 	}
 
-	/* Emit direct call or GOT-indirect call for external C imports. */
+	/* Emit direct call or GOT-indirect call for external C imports; a
+	 * #[dispatch] body through the pointer in r11 (docs/simd.md §8). */
+	if (x64_uses_ymm(g))
+		x64_em_raw(g->C, (const uint8_t *)"\xc5\xf8\x77", 3);   /* vzeroupper */
 	uint32_t sym = g->C->fn_sym[callee->mark];
-	if ((callee->flags & IRF_EXTERN) &&
+	if (ptr) {
+		struct x64_mi *cm = x64_emit(g->C, XM_CALL_R);
+		cm->rd = X64_SCR1;
+	} else if ((callee->flags & IRF_EXTERN) &&
 	    (g->C->img->flags & (X64_F_DYNAMIC | X64_F_SHARED))) {
 		x64_em_call_got(g->C, sym);
 	} else {
@@ -525,9 +582,26 @@ static void emit_field_rmw(struct x64_cg *g, const struct ir_insn *in)
 	x64_em_mov_mr(g->C, sz, m, X64_SCR1);
 }
 
+static void emit_call(struct x64_cg *g, const struct ir_insn *in, int ptr);
+
 static void emit_intrinsic(struct x64_cg *g, const struct ir_insn *in)
 {
 	switch (in->aux) {
+	case IRI_SIMD:   /* docs/simd.md §7 */
+		x64_gen_simd(g, in);
+		break;
+	case IRI_CPU:    /* the feature bits (docs/simd.md §9.2) */
+		x64_em_call_sym(g->C, x64_cpu_sym(g->C));
+		store_gpr(g, in->dst, X64_SZ64, X64_RAX);
+		break;
+	case IRI_CALL_PTR: {   /* the body's address in r11, then the call (docs/simd.md §8) */
+		load_gpr_into(g, in->a[0], X64_SZ64, X64_SCR1);
+		struct ir_insn c = *in;
+		c.a = in->a + 1;
+		c.n = in->n - 1;
+		emit_call(g, &c, 1);
+		break;
+	}
 	case IRI_SYSCALL:
 	case IRI_IMPORT:
 		emit_host_call(g, in);
@@ -990,7 +1064,7 @@ static void gen_insn(struct x64_cg *g, uint32_t b, uint32_t idx)
 		if (x64_is_fp(g->f->regs[in->dst].ty)) {
 			int is_f64 = g->f->regs[in->dst].ty->bits == 64;
 			uint8_t dr = dst_xmm(g, in->dst, X64_FSCR0);
-			x64_em_sse_rm(g->C, is_f64 ? X64_SSE_MOVSD : X64_SSE_MOVSS, dr, m);
+			x64_xmov_rm(g->C, x64_xkind(g->f->regs[in->dst].ty), dr, m);
 			store_xmm(g, in->dst, is_f64, dr);
 		} else {
 			uint8_t sz = reg_sz_of(g->f, in->dst);
@@ -1015,7 +1089,7 @@ static void gen_insn(struct x64_cg *g, uint32_t b, uint32_t idx)
 		if (x64_is_fp(vt)) {
 			int is_f64 = vt->bits == 64;
 			uint8_t sr = load_xmm(g, in->a[1], is_f64, X64_FSCR0);
-			x64_em_sse_mr(g->C, is_f64 ? X64_SSE_MOVSD : X64_SSE_MOVSS, m, sr);
+			x64_xmov_mr(g->C, x64_xkind(vt), m, sr);
 		} else {
 			uint8_t sz = vt ? x64_scalar_sz(vt) : X64_SZ64;
 			if (!sz) sz = X64_SZ64;
@@ -1154,9 +1228,9 @@ static void gen_insn(struct x64_cg *g, uint32_t b, uint32_t idx)
 		break;
 	}
 
-	case IR_CHECK_SHIFT: {
+	case IR_CHECK_SHIFT: {   /* check_shift n : T, one operand (docs/ir.md §2) */
 		uint32_t bits = in->ty ? in->ty->bits : 64u;
-		uint8_t rb = load_gpr(g, in->a[1], X64_SZ64, X64_SCR0);
+		uint8_t rb = load_gpr(g, in->a[0], X64_SZ64, X64_SCR0);
 		x64_em_alu_ri(g->C, X64_ALU_CMP, X64_SZ64, rb, (int32_t)bits);
 		emit_trap_jump(g, X64_CC_AE, in->aux);
 		break;
@@ -1207,7 +1281,7 @@ static void gen_insn(struct x64_cg *g, uint32_t b, uint32_t idx)
 	}
 
 	case IR_CALL:
-		emit_call(g, in);
+		emit_call(g, in, 0);
 		break;
 
 	case IR_INTRINSIC:
@@ -1242,8 +1316,7 @@ static void gen_insn(struct x64_cg *g, uint32_t b, uint32_t idx)
 				int is_f64 = g->f->ret && g->f->ret->bits == 64;
 				uint8_t xr = load_xmm(g, in->a[0], is_f64, X64_FSCR0);
 				if (xr != X64_XMM0)
-					x64_em_sse_rr(g->C, is_f64 ? X64_SSE_MOVSD : X64_SSE_MOVSS,
-						      X64_XMM0, xr);
+					x64_xmov_rr(g->C, x64_xkind(g->f->ret), X64_XMM0, xr);
 			} else if (g->abi->ret_kind == 1) {
 				uint8_t sz = x64_scalar_sz(g->f->ret);
 				load_gpr_into(g, in->a[0], sz < X64_SZ32 ? X64_SZ32 : sz, X64_RAX);
@@ -1397,8 +1470,8 @@ int x64_compile_func(struct x64_ctx *C, struct ir_func *f, struct x64_fn *fn, ar
 			if (g.abi->is_fp[p]) {
 				int is_f64 = f->regs[p].ty && f->regs[p].ty->bits == 64;
 				uint8_t dr = dst_xmm(&g, p, X64_FSCR0);
-				x64_em_sse_rm(C, is_f64 ? X64_SSE_MOVSD : X64_SSE_MOVSS,
-					      dr, x64_mem_disp(X64_RBP, off));
+				x64_xmov_rm(C, f->regs[p].ty && f->regs[p].ty->kind == TY_SIMD
+					    ? x64_xkind(f->regs[p].ty) : is_f64, dr, x64_mem_disp(X64_RBP, off));
 				store_xmm(&g, p, is_f64, dr);
 			} else {
 				uint8_t sz = reg_sz_of(f, p);
@@ -1427,6 +1500,8 @@ int x64_compile_func(struct x64_ctx *C, struct ir_func *f, struct x64_fn *fn, ar
 
 	/* ---- Epilogue ---- */
 	x64_place_label(C, g.epi_lbl);
+	if (x64_uses_ymm(&g))   /* docs/simd.md §7 */
+		x64_em_raw(C, (const uint8_t *)"\xc5\xf8\x77", 3);
 	if (need_frame) {
 		if (nxmm_saved > 0) {
 			int32_t off = g.xmm_save_base;

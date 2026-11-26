@@ -111,6 +111,7 @@ lib_src = files(
   'src/roots.c',
   'src/rsa.c',
   'src/sha256.c',
+  'src/simd.c',
   'src/sim_avr.c',
   'src/sim_cm.c',
   'src/sim_cm_dec.c',

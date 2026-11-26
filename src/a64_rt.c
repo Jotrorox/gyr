@@ -31,6 +31,7 @@
  * stores, docs/host.md §13.3), __mote_sigsegv and __mote_statics. */
 
 #include "a64_impl.h"
+#include "simd.h"
 #include "cabi.h"
 #include "stacks.h"
 
@@ -226,6 +227,123 @@ static void emit_exit_helper(struct a64_ctx *C)
 		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_STATICS));
 	emit(C, fn, a64_mov_reg(0, A64_X0, A64_X19));
 	emit_exit(C, fn);
+}
+
+/* ---- __mote_cpu (docs/simd.md §9.2) ---------------------------------------- */
+
+/* The AArch64 feature bits of docs/simd.md §5.1 beyond neon (bit 0), with
+ * Linux's AT_HWCAP bit and macOS's sysctl name for each. */
+static const struct {
+	unsigned bit, hwcap;
+	const char *sysctl;
+} cpu_features[] = {
+	{SIMD_F_DOTPROD, 20, "hw.optional.arm.FEAT_DotProd"},
+	{SIMD_F_CRC32, 7, "hw.optional.armv8_crc32"},
+	{SIMD_F_AES, 3, "hw.optional.arm.FEAT_AES"},
+	{SIMD_F_SHA2, 6, "hw.optional.arm.FEAT_SHA256"},
+};
+
+/* x0 = the CPU's feature bits. Linux: from the AT_HWCAP _start kept; macOS:
+ * sysctlbyname(name, &v, &len, NULL, 0) for each, set when it gives a
+ * non-zero v. An ordinary function. */
+static void emit_cpu_helper(struct a64_ctx *C)
+{
+	uint32_t names[sizeof cpu_features / sizeof *cpu_features];
+	if (C->is_macos)
+		for (size_t i = 0; i < sizeof cpu_features / sizeof *cpu_features; i++)
+			names[i] = a64_add_rodata(C, cpu_features[i].sysctl,
+						  (uint32_t)strlen(cpu_features[i].sysctl) + 1u, 1u);
+	struct a64_fn *fn = helper_fn(C, A64H_CPU, "__mote_cpu");
+	if (!C->is_macos) {
+		if (C->bss_cpu_sym == UINT32_MAX)
+			C->bss_cpu_sym = a64_add_bss(C, 8u, 8u);
+		a64_emit_adrp_add(C, fn, A64_X9, C->bss_cpu_sym, 0);
+		emit(C, fn, a64_ldr_uimm(1, A64_X9, A64_X9, 0));
+		emit(C, fn, a64_movz(1, A64_X0, 1, 0));
+		for (size_t i = 0; i < sizeof cpu_features / sizeof *cpu_features; i++) {
+			emit(C, fn, a64_ubfx(1, A64_X10, A64_X9, cpu_features[i].hwcap, 1));
+			emit(C, fn, a64_orr_reg(1, A64_X0, A64_X0, A64_X10, A64_LSL, cpu_features[i].bit));
+		}
+		emit(C, fn, a64_ret(A64_LR));
+		return;
+	}
+	fn->stack_frame = 48u;   /* fp, lr, x19, v, len */
+	emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -48));
+	emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));
+	emit(C, fn, a64_str_uimm(1, A64_X19, A64_SP, 16));
+	emit(C, fn, a64_movz(1, A64_X19, 1, 0));
+	for (size_t i = 0; i < sizeof cpu_features / sizeof *cpu_features; i++) {
+		uint32_t skip = a64_label_new(C, fn);
+		emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 24));          /* v = 0 */
+		emit(C, fn, a64_movz(1, A64_X9, 4, 0));
+		emit(C, fn, a64_str_uimm(1, A64_X9, A64_SP, 32));           /* len = 4 */
+		a64_emit_adrp_add(C, fn, A64_X0, names[i], 0);
+		emit(C, fn, a64_add_imm(1, A64_X1, A64_SP, 24, 0));
+		emit(C, fn, a64_add_imm(1, A64_X2, A64_SP, 32, 0));
+		emit(C, fn, a64_movz(1, A64_X3, 0, 0));
+		emit(C, fn, a64_movz(1, A64_X4, 0, 0));
+		a64_emit_call_import(C, fn, "sysctlbyname", NULL);
+		a64_emit_cbnz_lbl(C, fn, 0, A64_X0, skip);
+		emit(C, fn, a64_ldr_uimm(0, A64_X9, A64_SP, 24));
+		a64_emit_cbz_lbl(C, fn, 0, A64_X9, skip);
+		emit(C, fn, a64_orr_imm(1, A64_X19, A64_X19,   /* one bit: N=1, immr, imms 0 */
+					(1u << 12) | (((64u - cpu_features[i].bit) % 64u) << 6)));
+		a64_label_place(fn, skip);
+	}
+	emit(C, fn, a64_mov_reg(1, A64_X0, A64_X19));
+	emit(C, fn, a64_ldr_uimm(1, A64_X19, A64_SP, 16));
+	emit(C, fn, a64_ldp_post(1, A64_FP, A64_LR, A64_SP, 48));
+	emit(C, fn, a64_ret(A64_LR));
+}
+
+/* _start on Linux: AT_HWCAP from the auxiliary vector past envp's NULL into
+ * bss_cpu_sym (x9-x14 free). */
+static void emit_find_hwcap(struct a64_ctx *C, struct a64_fn *fn)
+{
+	if (C->bss_cpu_sym == UINT32_MAX)
+		C->bss_cpu_sym = a64_add_bss(C, 8u, 8u);
+	uint32_t envp = a64_label_new(C, fn), aux = a64_label_new(C, fn), done = a64_label_new(C, fn);
+	emit(C, fn, a64_ldr_uimm(1, A64_X10, A64_SP, 0));
+	emit(C, fn, a64_add_imm(1, A64_X12, A64_SP, 16, 0));
+	emit(C, fn, a64_add_reg(1, A64_X12, A64_X12, A64_X10, A64_LSL, 3));   /* envp */
+	a64_label_place(fn, envp);
+	emit(C, fn, a64_ldr_post(1, A64_X13, A64_X12, 8));
+	a64_emit_cbnz_lbl(C, fn, 1, A64_X13, envp);
+	a64_label_place(fn, aux);
+	emit(C, fn, a64_ldp_post(1, A64_X13, A64_X14, A64_X12, 16));
+	a64_emit_cbz_lbl(C, fn, 1, A64_X13, done);
+	emit(C, fn, a64_cmp_imm(1, A64_X13, 16, 0));   /* AT_HWCAP */
+	a64_emit_bcond_lbl(C, fn, A64_NE, aux);
+	a64_emit_adrp_add(C, fn, A64_X9, C->bss_cpu_sym, 0);
+	emit(C, fn, a64_str_uimm(1, A64_X14, A64_X9, 0));
+	a64_label_place(fn, done);
+}
+
+/* _start of a build that assumes features (cpu.require, docs/simd.md §9):
+ * __mote_cpu, and when one is missing the message and status 126. */
+static void emit_cpu_require(struct a64_ctx *C, struct a64_fn *fn, uint32_t req)
+{
+	char msg[256];
+	size_t n = (size_t)snprintf(msg, sizeof msg, "mote: this program needs the CPU feature%s",
+				    (req & (req - 1u)) ? "s" : "");
+	for (int b = 1; b < SIMD_MAX_FEATURES; b++)
+		if (req & (1u << b))
+			n += (size_t)snprintf(msg + n, sizeof msg - n, " %s",
+					      simd_feature_name(SIMD_ARCH_AARCH64, b));
+	n += (size_t)snprintf(msg + n, sizeof msg - n, " (cpu.require), which this machine lacks\n");
+	uint32_t sym = a64_add_rodata(C, msg, (uint32_t)n, 1u);
+	uint32_t ok = a64_label_new(C, fn);
+	a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_CPU));
+	a64_emit_mov_imm(C, fn, 1, A64_X9, req);
+	emit(C, fn, a64_and_reg(1, A64_X10, A64_X0, A64_X9, A64_LSL, 0));
+	emit(C, fn, a64_cmp_reg(1, A64_X10, A64_X9, A64_LSL, 0));
+	a64_emit_bcond_lbl(C, fn, A64_EQ, ok);
+	a64_emit_adrp_add(C, fn, A64_X1, sym, 0);
+	a64_emit_mov_imm(C, fn, 1, A64_X2, n);
+	emit_write_stderr(C, fn);
+	a64_emit_mov_imm(C, fn, 0, A64_X0, 126);
+	emit_exit(C, fn);
+	a64_label_place(fn, ok);
 }
 
 /* ---- __mote_bench (docs/tools.md §2.9) ------------------------------------ */
@@ -767,6 +885,9 @@ void a64_emit_helpers(struct a64_ctx *C)
 			case A64H_BENCH:
 				emit_bench_helper(C);
 				break;
+			case A64H_CPU:
+				emit_cpu_helper(C);
+				break;
 			case A64H__COUNT:
 				break;
 			}
@@ -1130,6 +1251,14 @@ void a64_emit_start(struct a64_ctx *C)
 			a64_label_place(fn, noarg);
 		}
 	}
+
+	/* the CPU's features (docs/simd.md §9): Linux's AT_HWCAP first, then
+	 * the check of cpu.require's */
+	uint32_t req = simd_baseline(C->ir->p) & ~1u;
+	if (!C->is_macos && (req || C->helper_sym[A64H_CPU] != UINT32_MAX))
+		emit_find_hwcap(C, fn);
+	if (req)
+		emit_cpu_require(C, fn, req);
 
 	if (ds)
 		emit_ds_map(C, fn);

@@ -32,7 +32,8 @@ a table of stack slots, and a list of basic blocks. Block 0 is the entry.
 - A **block** `bbN` is a list of instructions that ends in exactly one
   terminator and has none before it.
 
-**Scalars** are the values that live in registers: integers (exact width,
+**Scalars** are the values that live in registers (a `simd<T, N>` or
+`mask<T, N>` too, docs/simd.md §4.1): integers (exact width,
 including the byte-order types such as `u16be`), `bool`, unit quantities
 (`Duration`, `Frequency`, `Voltage`, `Cycles`, as unsigned integers of
 8 bytes of ns, 4 of Hz, 2 of mV and 4 of cycles), references (a slice `&[T]` is a reference: pointer and
@@ -496,6 +497,8 @@ What the type checker accepts on built-in types lowers as follows.
 | `x.leak()` | nothing (the value is consumed without being closed) |
 | a call of a host manifest's `#[intrinsic] fn sys_NAME` (`--host`, docs/host.md §9) | its arguments as `i64` words (an integer or `bool` by its own signedness, a slice its `elem 0` address and its `len`, a struct of one integer field such as `Fd`, `Prot` or `MapFlags`, by value or by reference, that field, any other reference its address, each through `cast`), then on a Syscall host `%r: i64 = intrinsic syscall.NAME(nr, w0, …, w5)`, `nr` an immediate from the manifest's SYSCALLS, at most six words; on an Import host `%r: i64 = intrinsic import.SYM(w0, …, w7)`, `SYM` the C name of the IMPORTS entry (its Mach-O symbol without the leading `_`), at most eight; the words must be as many as the entry's `args`. Then `%r` as the declared result: an integer by `cast`, a one-field struct its field, unit nothing; a `Result<T, Errno>` in a slot: Err when `cast %r` to `u64` is `ge` −4095 (Linux: the errno is `neg %r`), or when `%r` is −1 (a `T` of 64 bits) or its low 32 bits are (Import: the errno is the `i32` at the address `intrinsic import.__error()` gives, `cast` to `&ram i32` and loaded); `set_tag`, the payload stored. `test/ir/host_syscall.mt`, `test/ir/host_import.mt` |
 | `hal.host.exit(status)` (a host, docs/host.md §9.1) | `intrinsic exit(s)`, `s` the status as an `i32`, then `trap unreachable`: the process ends as when main returns (a `--statics` image writes its statics first), the AArch64 backend's `__mote_exit`, the x86-64 one's `exit_group`. The part backends refuse it. `hal.host.mem_u8(a)`, `mem_word(a)` are no built-in: `cast` of `a` to `&ram u8` (`&ram usize`) and a `load`; `hal.host.addr(b)` and `addr_of(r)` the address `cast` to `usize`. `test/ir/host_exit.mt` |
+| an operator, associated function or method of a `simd<T, N>` or `mask<T, N>` (docs/simd.md §3) | `intrinsic simd.OP(…)`, the operation in the suffix and in `k`; a slice's lanes an `elem`, a `cast` to `&S simd<T, N>` and a `load` (docs/simd.md §4). The stage simd rewrites them per instruction set, adding its own `simd.load` and `simd.store` of a part (§5). `test/ir/simd.mt` |
+| a call of a `#[dispatch]` fn (docs/simd.md §8) | a call of its dispatcher, whose body lowering makes: `intrinsic cpu()` (the CPU's feature bits, a `u64`) at its first call, a `fnaddr` of the body chosen stored in the static `@F.fn`, then `intrinsic call_ptr(p, args…)`, the only indirect call of the IR, its callee field a body of the same signature, `sret` as a call's. `fnaddr` names a `#[c_callback]` fn or an `IRF_DISPATCH` body. `std.cpu.has(F)` is an immediate `bool`, the function's instruction set's answer. `test/ir/simd.mt` |
 | an assignment through a reference (a field or element of what a reference or slice points to, or `r = v` through `r`), in a `--check-roots` build for a host (docs/host.md §13.3) | before its store, `intrinsic root_check(a, size, lo0, hi0, …) "ROOTS"`: the place's address and bytes, `cast` to `usize`, and the current extent of each root root inference found for the place there (docs/roots.md §12), `[lo, hi)` as `usize`: a static's `global` and its size, a local's address and its size, an interior root that is a capped or growing array its `elem 0` and its `elem` at `len`; no extents when a root is none of these (a parameter's target, "a static") or there are more than four; ROOTS the roots as messages name them. The dump prints them after the operands. `test/ir/host_roots.mt` |
 | `v.to_bytes()` on a wire value | the value's address `cast` to `&S [u8; size]`, then the copy any value makes (`memcpy.S`) (docs/bytes.md §2) |
 | `bytes.from_bytes<T>(data)` | a `call` of the instance `std.bytes.from_bytes<T>`, whose body lowering makes for T: the verifier of docs/bytes.md §2 (`synth_from_bytes`) |
@@ -739,10 +742,11 @@ accepts them, but Phase 1 has no code for them:
   supported, docs/bytes.md §6.1), associated functions other than
   `Atomic.new`, `io.*` outside comptime, `impl Trait` parameters, a
   trait's default method bodies;
-- `f64` values, and `f32` values on a part without `CAPS.fpu32` (§2.6;
-  `f32 on a part without a single-precision FPU (CAPS.fpu32)`, `f64 (no
-  part has a double-precision FPU, and there is no software floating
-  point)`);
+- `f64` values on a target without `CAPS.fpu64` (every part), and `f32`
+  values on a part without `CAPS.fpu32` (§2.6; `f32 on a part without a
+  single-precision FPU (CAPS.fpu32)`, `f64 (it needs the capability
+  fpu64, which no part has, and there is no software floating point)`;
+  docs/simd.md §10);
 - a growing array (`[T; >..]`, `[T; >..<]`) inside a struct, a tuple,
   an enum, an `Option` or another array, a reference to one inside such
   a value, a growing array in a function no entry point reaches, and a

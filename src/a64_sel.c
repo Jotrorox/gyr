@@ -210,10 +210,27 @@ static void store_gpr(struct a64_cg *g, const struct val *d, int w, int src)
 	}
 }
 
+/* The FP/SIMD register classes: a scalar float, or a vector in a whole q
+ * register (docs/simd.md §6); their load/store size and register move. */
+static int is_vfp(uint8_t cls)
+{
+	return cls == A64C_F32 || cls == A64C_F64 || cls == A64C_V128;
+}
+
+static int fsz_of(uint8_t cls)
+{
+	return cls == A64C_F32 ? A64_FP_S : cls == A64C_V128 ? A64_FP_Q : A64_FP_D;
+}
+
+static uint32_t vfmov(int sz, int rd, int rn)
+{
+	return sz == A64_FP_Q ? a64_vorr(1, rd, rn, rn) : a64_fmov_reg(sz, rd, rn);
+}
+
 /* Load scalar FP value into V reg (returns v->r[0] if in reg, else loads into `s`). */
 static int load_fp(struct a64_cg *g, const struct val *v, int s)
 {
-	int sz = (v->cls == A64C_F32) ? A64_FP_S : A64_FP_D;
+	int sz = fsz_of(v->cls);
 	switch (v->kind) {
 	case V_REG:
 		return v->r[0];
@@ -240,10 +257,10 @@ static int dst_fp(const struct val *d, int s)
 
 static void store_fp(struct a64_cg *g, const struct val *d, int src)
 {
-	int sz = (d->cls == A64C_F32) ? A64_FP_S : A64_FP_D;
+	int sz = fsz_of(d->cls);
 	if (d->kind == V_REG) {
 		if (d->r[0] != src)
-			EMIT(g, a64_fmov_reg(sz, d->r[0], src));
+			EMIT(g, vfmov(sz, d->r[0], src));
 	} else if (d->kind == V_STACK) {
 		a64_emit_sp_store_fp(g->C, g->fn, sz, src, d->off, A64_SCR0);
 	}
@@ -276,7 +293,7 @@ static void copy_val(struct a64_cg *g, const struct val *d, const struct val *s)
 {
 	if (d->kind == V_NONE)
 		return;
-	if (d->cls == A64C_F32 || d->cls == A64C_F64) {
+	if (is_vfp(d->cls)) {
 		int rf = load_fp(g, s, dst_fp(d, A64_FSCR0));
 		store_fp(g, d, rf);
 		return;
@@ -303,6 +320,44 @@ static void copy_val(struct a64_cg *g, const struct val *d, const struct val *s)
 	store_gpr(g, d, 0, r0);
 }
 
+/* ---- What a64_simd.c reads and writes values through ---------------------- */
+
+int a64_v_src(struct a64_cg *g, const struct ir_opnd *o, struct type *t, int scratch)
+{
+	struct val v = val_of(g, o, t);
+	return load_fp(g, &v, scratch);
+}
+
+int a64_v_dst(struct a64_cg *g, const struct ir_insn *in, int scratch)
+{
+	struct val d = dst_val(g, in);
+	return dst_fp(&d, scratch);
+}
+
+void a64_v_put(struct a64_cg *g, const struct ir_insn *in, int reg)
+{
+	struct val d = dst_val(g, in);
+	store_fp(g, &d, reg);
+}
+
+int a64_x_src(struct a64_cg *g, const struct ir_opnd *o, struct type *t, int scratch)
+{
+	struct val v = val_of(g, o, t);
+	return load_gpr(g, &v, 0, scratch);
+}
+
+int a64_x_dst(struct a64_cg *g, const struct ir_insn *in, int scratch)
+{
+	struct val d = dst_val(g, in);
+	return dst_gpr(&d, 0, scratch);
+}
+
+void a64_x_put(struct a64_cg *g, const struct ir_insn *in, int reg)
+{
+	struct val d = dst_val(g, in);
+	store_gpr(g, &d, 0, reg);
+}
+
 /* ---- Parallel register moves (cycle-safe) -------------------------------- */
 
 enum { PM_REG, PM_SP, PM_IMM, PM_SPADDR };
@@ -313,9 +368,19 @@ struct pm {
 	int src;
 	uint32_t off;
 	uint64_t imm;
-	int is_fp; /* 0=GPR, 1=F32, 2=F64 */
+	int is_fp; /* 0=GPR, 1=F32, 2=F64, 3=V128 */
 	int done;
 };
+
+static int pm_sz(int is_fp)
+{
+	return is_fp == 1 ? A64_FP_S : is_fp == 3 ? A64_FP_Q : A64_FP_D;
+}
+
+static int pm_kind(uint8_t cls)
+{
+	return cls == A64C_F32 ? 1 : cls == A64C_V128 ? 3 : 2;
+}
 
 static void run_pmove_class(struct a64_cg *g, struct pm *m, int n, int fp_class)
 {
@@ -341,7 +406,7 @@ static void run_pmove_class(struct a64_cg *g, struct pm *m, int n, int fp_class)
 			if (blocked)
 				continue;
 			if (fp_class)
-				EMIT(g, a64_fmov_reg(m[i].is_fp == 1 ? A64_FP_S : A64_FP_D, m[i].dst, m[i].src));
+				EMIT(g, vfmov(pm_sz(m[i].is_fp), m[i].dst, m[i].src));
 			else
 				EMIT(g, a64_mov_reg(1, m[i].dst, m[i].src));
 			m[i].done = 1;
@@ -357,7 +422,7 @@ static void run_pmove_class(struct a64_cg *g, struct pm *m, int n, int fp_class)
 		int s = m[k].src;
 		int tmp = fp_class ? A64_FSCR0 : A64_SCR0;
 		if (fp_class)
-			EMIT(g, a64_fmov_reg(m[k].is_fp == 1 ? A64_FP_S : A64_FP_D, tmp, s));
+			EMIT(g, vfmov(pm_sz(m[k].is_fp), tmp, s));
 		else
 			EMIT(g, a64_mov_reg(1, tmp, s));
 		for (int j = 0; j < n; j++) {
@@ -372,7 +437,7 @@ static void run_pmove_class(struct a64_cg *g, struct pm *m, int n, int fp_class)
 		if ((m[i].is_fp != 0) != (fp_class != 0) || m[i].done)
 			continue;
 		if (fp_class) {
-			int sz = (m[i].is_fp == 1) ? A64_FP_S : A64_FP_D;
+			int sz = pm_sz(m[i].is_fp);
 			if (m[i].kind == PM_SP) {
 				a64_emit_sp_load_fp(g->C, g->fn, sz, m[i].dst, m[i].off, A64_SCR0);
 			} else if (m[i].kind == PM_IMM) {
@@ -399,11 +464,11 @@ static void pmove(struct a64_cg *g, struct pm *m, int n)
 
 static int pm_add_val(struct pm *m, int k, const struct val *v, int base_reg)
 {
-	if (v->cls == A64C_F32 || v->cls == A64C_F64) {
+	if (is_vfp(v->cls)) {
 		struct pm *x = &m[k++];
 		memset(x, 0, sizeof *x);
 		x->dst = base_reg;
-		x->is_fp = (v->cls == A64C_F32) ? 1 : 2;
+		x->is_fp = pm_kind(v->cls);
 		if (v->kind == V_REG) {
 			x->kind = PM_REG;
 			x->src = v->r[0];
@@ -557,8 +622,8 @@ void a64_gen_entry(struct a64_cg *g)
 		if (dst.kind == V_NONE)
 			continue;
 
-		if (fa->cls[j] == A64C_F32 || fa->cls[j] == A64C_F64) {
-			int sz = (fa->cls[j] == A64C_F32) ? A64_FP_S : A64_FP_D;
+		if (is_vfp(fa->cls[j])) {
+			int sz = fsz_of(fa->cls[j]);
 			if (fa->reg[j] >= 0) {
 				if (dst.kind == V_REG) {
 					struct pm *x = &m[nm++];
@@ -566,7 +631,7 @@ void a64_gen_entry(struct a64_cg *g)
 					x->dst = dst.r[0];
 					x->kind = PM_REG;
 					x->src = fa->reg[j];
-					x->is_fp = (fa->cls[j] == A64C_F32) ? 1 : 2;
+					x->is_fp = pm_kind(fa->cls[j]);
 				} else {
 					a64_emit_sp_store_fp(g->C, g->fn, sz, fa->reg[j], dst.off, A64_SCR0);
 				}
@@ -578,7 +643,7 @@ void a64_gen_entry(struct a64_cg *g)
 					x->dst = dst.r[0];
 					x->kind = PM_SP;
 					x->off = from;
-					x->is_fp = (fa->cls[j] == A64C_F32) ? 1 : 2;
+					x->is_fp = pm_kind(fa->cls[j]);
 				} else {
 					a64_emit_sp_load_fp(g->C, g->fn, sz, A64_FSCR0, from, A64_SCR0);
 					a64_emit_sp_store_fp(g->C, g->fn, sz, A64_FSCR0, dst.off, A64_SCR0);
@@ -825,11 +890,22 @@ static void gen_check(struct a64_cg *g, const struct ir_insn *in)
 		int sf = (a64_scalar_size(ct) >= 8) ? 1 : 0;
 		struct val a = val_of(g, &in->a[0], ct);
 		struct val b = val_of(g, &in->a[1], ct);
-		int ra = load_gpr(g, &a, 0, A64_SCR0);
-		int rb = load_gpr(g, &b, 0, A64_SCR1);
 		uint32_t ok = a64_label_new(g->C, g->fn);
-		EMIT(g, a64_cmp_reg(sf, ra, rb, A64_LSL, 0));
-		a64_emit_bcond_lbl(g->C, g->fn, in->op == IR_CHECK_LT ? A64_LO : A64_LS, ok);
+		int cond = in->op == IR_CHECK_LT ? A64_LO : A64_LS;
+		if (a.kind == V_IMM && a.imm < 4096u && b.kind != V_IMM) {
+			/* check_le 64, len: cmp len, #64 and the condition swapped */
+			int rb = load_gpr(g, &b, 0, A64_SCR1);
+			EMIT(g, a64_cmp_imm(sf, rb, (uint32_t)a.imm, 0));
+			cond = in->op == IR_CHECK_LT ? A64_HI : A64_HS;
+		} else if (b.kind == V_IMM && b.imm < 4096u) {
+			int ra = load_gpr(g, &a, 0, A64_SCR0);
+			EMIT(g, a64_cmp_imm(sf, ra, (uint32_t)b.imm, 0));
+		} else {
+			int ra = load_gpr(g, &a, 0, A64_SCR0);
+			int rb = load_gpr(g, &b, 0, A64_SCR1);
+			EMIT(g, a64_cmp_reg(sf, ra, rb, A64_LSL, 0));
+		}
+		a64_emit_bcond_lbl(g->C, g->fn, cond, ok);
 		emit_trap(g, in->aux);
 		a64_label_place(g->fn, ok);
 		break;
@@ -975,8 +1051,8 @@ static void gen_load(struct a64_cg *g, const struct ir_insn *in)
 	struct val av = val_of(g, &in->a[0], t_uint_bits(64));
 	int rbase = load_gpr(g, &av, 0, A64_SCR1);
 
-	if (d.cls == A64C_F32 || d.cls == A64C_F64) {
-		int sz = (d.cls == A64C_F32) ? A64_FP_S : A64_FP_D;
+	if (is_vfp(d.cls)) {
+		int sz = d.cls == A64C_V128 ? (a64_scalar_size(t) == 8 ? A64_FP_D : A64_FP_Q) : fsz_of(d.cls);
 		int rd = dst_fp(&d, A64_FSCR0);
 		EMIT(g, a64_ldr_fp_uimm(sz, rd, rbase, 0));
 		store_fp(g, &d, rd);
@@ -1066,8 +1142,8 @@ static void gen_store(struct a64_cg *g, const struct ir_insn *in)
 
 	int rbase = load_gpr(g, &av, 0, A64_SCR1);
 
-	if (vv.cls == A64C_F32 || vv.cls == A64C_F64) {
-		int fsz = (vv.cls == A64C_F32) ? A64_FP_S : A64_FP_D;
+	if (is_vfp(vv.cls)) {
+		int fsz = vv.cls == A64C_V128 ? (sz == 8 ? A64_FP_D : A64_FP_Q) : fsz_of(vv.cls);
 		int rf = load_fp(g, &vv, A64_FSCR0);
 		EMIT(g, a64_str_fp_uimm(fsz, rf, rbase, 0));
 		return;
@@ -1106,14 +1182,13 @@ static void gen_call(struct a64_cg *g, const struct ir_insn *in)
 		for (uint32_t k = 1; k < in->n; k++) {
 			struct type *at = otype(g, &in->a[k], t_uint_bits(64));
 			struct val v = val_of(g, &in->a[k], at);
-			if (v.cls == A64C_F32 || v.cls == A64C_F64) {
+			if (is_vfp(v.cls)) {
 				if (nfpr < 8) {
 					nm = pm_add_val(m, nm, &v, (int)nfpr++);
 				} else {
 					int rf = load_fp(g, &v, A64_FSCR0);
-					a64_emit_sp_store_fp(C, g->fn, v.cls == A64C_F32 ? A64_FP_S : A64_FP_D,
-							     rf, stk, A64_SCR0);
-					stk += 8u;
+					a64_emit_sp_store_fp(C, g->fn, fsz_of(v.cls), rf, stk, A64_SCR0);
+					stk += v.cls == A64C_V128 ? 16u : 8u;
 				}
 			} else if (v.cls == A64C_PAIR) {
 				if (ngpr + 2 <= 8) {
@@ -1144,7 +1219,7 @@ static void gen_call(struct a64_cg *g, const struct ir_insn *in)
 		EMIT(g, a64_blr(A64_SCR1));
 		struct val d = dst_val(g, in);
 		if (d.kind != V_NONE) {
-			if (d.cls == A64C_F32 || d.cls == A64C_F64) {
+			if (is_vfp(d.cls)) {
 				store_fp(g, &d, A64_V0);
 			} else if (d.cls == A64C_PAIR) {
 				struct pm rm[2];
@@ -1169,17 +1244,19 @@ static void gen_call(struct a64_cg *g, const struct ir_insn *in)
 
 	const struct a64_abi *ca = &C->abi[cf->mark];
 	uint32_t po = cf->sret ? 1u : 0u;
+	/* call_ptr (docs/simd.md §8): a[0] is the pointer, the arguments follow */
+	uint32_t base = in->op == IR_INTRINSIC ? 1u : 0u;
 
 	/* 1. Copy byval aggregates into call temporaries. */
 	uint32_t ct = g->calltmp_base;
 	uint32_t ctoff[IR_MAX_ARGS + 1];
-	for (uint32_t k = 0; k < in->n && k + po < ca->np; k++) {
+	for (uint32_t k = 0; k + base < in->n && k + po < ca->np; k++) {
 		uint32_t j = k + po;
 		ctoff[j] = UINT32_MAX;
 		if (!ca->byval[j] || !ca->size[j])
 			continue;
 		ctoff[j] = ct;
-		struct val p = val_of(g, &in->a[k], t_uint_bits(64));
+		struct val p = val_of(g, &in->a[k + base], t_uint_bits(64));
 		int rsrc = load_gpr(g, &p, 0, A64_SCR1);
 		if (ca->size[j] <= 64u) {
 			emit_copy_inline(g, A64_SP, ct, rsrc, 0, ca->size[j]);
@@ -1195,7 +1272,7 @@ static void gen_call(struct a64_cg *g, const struct ir_insn *in)
 	}
 
 	/* 2. Store outgoing stack arguments. */
-	for (uint32_t k = 0; k < in->n && k + po < ca->np; k++) {
+	for (uint32_t k = 0; k + base < in->n && k + po < ca->np; k++) {
 		uint32_t j = k + po;
 		if (!ca->nwords[j] || ca->reg[j] >= 0)
 			continue;
@@ -1211,12 +1288,11 @@ static void gen_call(struct a64_cg *g, const struct ir_insn *in)
 			}
 			continue;
 		}
-		struct type *at = otype(g, &in->a[k], j < cf->nregs ? cf->regs[j].ty : t_uint_bits(64));
-		struct val v = val_of(g, &in->a[k], at);
-		if (ca->cls[j] == A64C_F32 || ca->cls[j] == A64C_F64) {
+		struct type *at = otype(g, &in->a[k + base], j < cf->nregs ? cf->regs[j].ty : t_uint_bits(64));
+		struct val v = val_of(g, &in->a[k + base], at);
+		if (is_vfp(ca->cls[j])) {
 			int rf = load_fp(g, &v, A64_FSCR0);
-			a64_emit_sp_store_fp(C, g->fn, ca->cls[j] == A64C_F32 ? A64_FP_S : A64_FP_D,
-					     rf, ca->stk_off[j], A64_SCR0);
+			a64_emit_sp_store_fp(C, g->fn, fsz_of(ca->cls[j]), rf, ca->stk_off[j], A64_SCR0);
 		} else {
 			for (uint32_t w = 0; w < ca->nwords[j]; w++) {
 				int rv = load_gpr(g, &v, (int)w, A64_SCR0);
@@ -1232,7 +1308,7 @@ static void gen_call(struct a64_cg *g, const struct ir_insn *in)
 		struct val sv = val_reg(g, in->sret);
 		nm = pm_add_val(m, nm, &sv, A64_X8);
 	}
-	for (uint32_t k = 0; k < in->n && k + po < ca->np; k++) {
+	for (uint32_t k = 0; k + base < in->n && k + po < ca->np; k++) {
 		uint32_t j = k + po;
 		if (!ca->nwords[j] || ca->reg[j] < 0)
 			continue;
@@ -1254,15 +1330,22 @@ static void gen_call(struct a64_cg *g, const struct ir_insn *in)
 			}
 			continue;
 		}
-		struct type *at = otype(g, &in->a[k], j < cf->nregs ? cf->regs[j].ty : t_uint_bits(64));
-		struct val v = val_of(g, &in->a[k], at);
+		struct type *at = otype(g, &in->a[k + base], j < cf->nregs ? cf->regs[j].ty : t_uint_bits(64));
+		struct val v = val_of(g, &in->a[k + base], at);
 		nm = pm_add_val(m, nm, &v, ca->reg[j]);
+	}
+	if (base) {   /* the body's address, moved with the arguments */
+		struct val fp = val_of(g, &in->a[0], t_uint_bits(64));
+		nm = pm_add_val(m, nm, &fp, A64_SCR1);
 	}
 	pmove(g, m, nm);
 
 	/* 4. Emit direct BL or GOT-indirect BLR for extern functions. */
 	uint32_t sym = C->fn_sym[cf->mark];
-	if (cf->flags & IRF_EXTERN) {
+	if (base) {
+		g->fn->indirect = 1;   /* the stack bound cannot follow it */
+		EMIT(g, a64_blr(A64_SCR1));
+	} else if (cf->flags & IRF_EXTERN) {
 		a64_emit_adrp_ldr_got(C, g->fn, A64_SCR0, sym);
 		EMIT(g, a64_blr(A64_SCR0));
 	} else {
@@ -1306,7 +1389,7 @@ static void gen_call(struct a64_cg *g, const struct ir_insn *in)
 	struct val d = dst_val(g, in);
 	if (d.kind == V_NONE || ca->ret_cls == A64C_NONE)
 		return;
-	if (ca->ret_cls == A64C_F32 || ca->ret_cls == A64C_F64) {
+	if (is_vfp(ca->ret_cls)) {
 		store_fp(g, &d, A64_V0);
 	} else if (ca->ret_cls == A64C_PAIR) {
 		if (d.kind == V_REG) {
@@ -1550,6 +1633,18 @@ static void gen_host_call(struct a64_cg *g, const struct ir_insn *in)
 static void gen_intrinsic(struct a64_cg *g, const struct ir_insn *in)
 {
 	switch (in->aux) {
+	case IRI_SIMD:   /* NEON (docs/simd.md §6) */
+		a64_gen_simd(g, in);
+		return;
+	case IRI_CALL_PTR:   /* a #[dispatch] body through its pointer (docs/simd.md §8) */
+		gen_call(g, in);
+		return;
+	case IRI_CPU: {   /* the feature bits (docs/simd.md §9.2) */
+		struct val d = dst_val(g, in);
+		a64_emit_bl_sym(g->C, g->fn, a64_need_helper(g->C, A64H_CPU));
+		store_gpr(g, &d, 0, A64_X0);
+		return;
+	}
 	case IRI_ROOT_CHECK:
 		if (g->C->check_roots)
 			gen_root_check(g, in);
@@ -2489,10 +2584,10 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 		const struct a64_abi *fa = g->abi;
 		if (in->n > 0 && fa->ret_cls != A64C_NONE) {
 			struct val v = val_of(g, &in->a[0], g->f->ret);
-			if (fa->ret_cls == A64C_F32 || fa->ret_cls == A64C_F64) {
+			if (is_vfp(fa->ret_cls)) {
 				int rf = load_fp(g, &v, A64_V0);
 				if (rf != A64_V0)
-					EMIT(g, a64_fmov_reg(fa->ret_cls == A64C_F32 ? A64_FP_S : A64_FP_D, A64_V0, rf));
+					EMIT(g, vfmov(fsz_of(fa->ret_cls), A64_V0, rf));
 			} else if (fa->ret_cls == A64C_PAIR) {
 				struct pm rm[2];
 				int nm = pm_add_val(rm, 0, &v, A64_X0);

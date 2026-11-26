@@ -485,6 +485,9 @@ int host_has_feature(const struct host_manifest *h, const char *feat)
 {
 	if (!h || !feat)
 		return 0;
+	/* the baselines and dotprod, which CpuFeatures does not list (docs/simd.md §5.1) */
+	if (!strcmp(feat, "sse2"))    return h->arch == HOST_ARCH_X86_64;
+	if (!strcmp(feat, "dotprod")) return h->arch == HOST_ARCH_AARCH64;
 	if (!strcmp(feat, "neon"))    return h->cpu.neon;
 	if (!strcmp(feat, "crc32"))   return h->cpu.crc32;
 	if (!strcmp(feat, "aes"))     return h->cpu.aes;

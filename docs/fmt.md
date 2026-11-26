@@ -3,7 +3,12 @@
 §9 is the spec of the Tier 1 buffer formatter (Phase 3 task 63):
 `std/fmt/write.mt`, format calls in the type checker (`format_call` in
 `src/check.c`, `fmt_piece` in `src/fmt.c`) and the capability rule that
-keeps it out of a Tier 0 build (`src/manifest.c`). The rest of this file
+keeps it out of a Tier 0 build (`src/manifest.c`). §10 is the spec of the
+decoder written in Mote (Phase 4 task 78: `std/fmt/decode/`, the bridge
+under `MOTE_DECODER` in `src/fmt.c`, the table as bytes) and of
+`build.sh`'s bootstrap that links it into mote; §11 of floats (`fmt.ryu`,
+`std/fmt/float/`, `tools/ryu_tables.c`) and of `fmt.sink`, format calls
+into any sink, stdout among them. The rest of this file
 is the spec of Phase 1's deferred logging (task 20): the
 modules `std/fmt/fmt.mt` (`use fmt`) and `std/hal/uart/uart.mt` (`use
 hal.uart`), the trait `hal.traits.UartTx`, what the type checker does
@@ -253,7 +258,8 @@ two's complement): docs/bytes.md's `to_bytes` of the value. Records
 follow each other with nothing between them.
 
 `fmt_decoder_feed(d, byte, t_ns)` is the decoder of both `mote sim` and
-`mote flash --monitor`. It keeps the bytes of the record being read and
+`mote flash --monitor` (in C, or in Mote where build.sh links §10's; they
+print the same bytes). It keeps the bytes of the record being read and
 when each came:
 
 - Two bytes are an ID. When the ID is in the table (1 to the number of
@@ -424,13 +430,14 @@ literal, the format string, and then its arguments:
   | `i8`, `i16`, `i32`, `isize` | decimal, `-` when negative | `add_i32(a as i32)` |
   | `u64`, `i64`; `usize`, `isize` on a 64-bit host | the same | `add_u64(a)`, `add_i64(a)` (`a as u64`, `a as i64` for `usize`, `isize`) |
   | `bool` | `true`, `false` | `add_bool(a)` |
+  | `f32`, `f64` (where they exist, with `use fmt.float`: §11.3) | the shortest text that reads back (`0.1`, `1e-45`, `NaN`) | `add_f32(a)`, `add_f64(a)` |
   | `q<I,F>` of 8, 16 or 32 bits | raw / 2^F to the fewest decimals d with 10^d ≥ 2^F, rounded half up: what §6's decoder prints (`q<8,8>`: `21.500`, `-10.250`) | `add_q((a as iN) as i32, F)` |
   | `[u8; N]`, `[u8; ..N]`, `&[u8]` in RAM or flash, a string literal | its bytes | `add_str(a)` (`&a` for an array by value) |
 
   `usize` goes as 32 bits on a part, whose address width is at most that,
   and as 64 on a 64-bit host (docs/host.md §7). Anything else
   is an error (`format argument 1 is Pair; the buffer formatter takes u8
-  .. u64, i8 .. i64, usize, bool, q<I,F> of 8, 16 or 32 bits, and u8
+  .. u64, i8 .. i64, usize, bool, q<I,F> of 8, 16 or 32 bits, f32, f64, and u8
   arrays and slices (a string)`); an untyped literal needs a type (`(5 as
   u16)`). **A value of type `Str` is not taken**: a `Str` does not say
   which memory its bytes are in (docs/avr.md §2), and nothing in the
@@ -525,3 +532,268 @@ uses them, and only then.
 | `test/ir/format.mt`, `test/types/ok_format_call.mt`, `err_format_call.mt` | the block a format call becomes, in the IR; its types |
 | `test/unit/test_fmt.c` | `fmt_piece` |
 
+
+## 10. The decoder in Mote, and mote's bootstrap
+
+Phase 4 task 78. §6's decoder exists twice: in C (`src/fmt.c`, as since
+Phase 1) and in Mote (`std/fmt/decode/decode.mt`, the module
+`fmt.decode`). They are the same decoder line for line — the same
+records, the same resynchronisation, the same frames (§6.1), the same
+text byte for byte — and mote links one of them. On a machine whose own
+host the AArch64 backend builds for, it links the one in Mote: mote is
+then the first program that calls Mote code from its own binary.
+
+### 10.1 `fmt.decode`
+
+| item | what |
+|---|---|
+| `struct Decoder c { … }`, `new()` | the state of `struct fmt_decoder` that is not C's (the record and its bytes' times, the ID, the skipped bytes, the totals `records` and `dropped`, the frame, the prefix of at most `PREFIX_MAX` = 32 bytes), a `c` struct so that C holds it |
+| `start(d, prefix, frames)` | a fresh stream: the prefix before each line, records or frames |
+| `feed(d, table, b, t_ns, out) -> usize` | byte `b`, which came at `t_ns`: the lines it completes written into `out`, their length the result |
+| `pump(d, table, out) -> usize` | the lines `feed` had no room for |
+| `finish(d, table, t_ns, out) -> usize` | the end of the stream: a record or frame cut short reported |
+| `crc8(b)`, `kind_size(k)`, `KIND_*`, `MAX_ARGS`, `RECORD_MAX`, `FRAME_MAX` | CRC-8/SMBUS, the wire sizes, src/fmt.h's limits |
+| `pub extern "C" fn mote_fmt_start`, `mote_fmt_feed`, `mote_fmt_pump`, `mote_fmt_finish` | the same four for C (docs/export.md §1) |
+
+`feed` runs §6's loop. Before it writes a record's line it checks that
+`out` has room for the longest line that record can make (twice the
+prefix, 160 bytes for the time, the level and a skipped line before it,
+the format as written and 64 bytes a value); when it has not, and `out`
+holds a line already, it stops with `d.more` set, and the caller writes
+out what it has and calls `pump`, which goes on where `feed` stopped. A
+byte past `out` is dropped, never written; with §10.3's 16 KB buffer
+none is.
+
+### 10.2 The table as bytes
+
+The decoder reads the log table (§5) as bytes, which C makes once per
+decoder from its `struct fmt_table` (`fmt_table_bytes`, in the table's
+arena): a u32 N, N u32 offsets from the table's start, then per site its
+level, its argument count n, n kinds (src/fmt.h's `enum fmt_kind`), n
+fraction bits, a u16 length and the format string as written;
+little-endian. An empty table (frames, a capture without one) is the
+four bytes of N = 0.
+
+### 10.3 The bootstrap (build.sh)
+
+`build.sh` compiles `src/*.c` once (in parallel, `JOBS` at a time), then:
+
+1. **Stage 0** links them into mote with `src/fmt.c`'s decoder.
+2. On macOS on AArch64 or Linux on AArch64 (`uname`), stage 0 builds
+   `std/fmt/decode/decode.mt` with `mote build --lib --host
+   macos-aarch64` (or `linux-aarch64`) into a relocatable object for this
+   machine, a Mach-O `MH_OBJECT` or an ELF64 `ET_REL`, and its header
+   `decode.h` (docs/export.md §10).
+3. `src/fmt.c` is compiled again with `-DMOTE_DECODER` (and the header's
+   directory): its C decoder is left out, and `fmt_decoder_init`,
+   `fmt_decoder_frames`, `fmt_decoder_feed` and `fmt_decoder_finish` hand
+   each byte to `mote_fmt_feed` (with the table's bytes and a 16 KB
+   buffer, `FMT_MOTE_OUT`), write what comes back to the decoder's
+   stream, call `mote_fmt_pump` while `more` is set, and keep the totals
+   in step (callers read and set `records` and `dropped`). The Mote state
+   lives in `struct fmt_decoder` itself (`FMT_MOTE_STATE` = 2048 bytes,
+   checked by a `_Static_assert` against the header's `sizeof(Decoder)`).
+4. The final mote links every object but `fmt.o`, that `fmt.o` and
+   `decode.o`.
+
+Elsewhere — an x86-64 machine (CI's), `MOTE_C_DECODER=1`, a coverage
+build (`COVERAGE=1`, so that `src/fmt.c`'s floors count the C decoder the
+suite runs) — stage 0 is the final mote. The ground rule holds: the only
+tool beyond the C compiler is mote itself. A `TESTS=1` build
+(`./test/run.sh`) keeps stage 0 as `$OUT/mote-c` and links the unit test
+both ways (`test_fmt` against the Mote decoder, `test_fmt_c` against the
+C one).
+
+`mote --version` says which decoder it links, on its second line:
+
+```
+mote 0.0.0 (58b0b6fd06e1)
+log decoder: std.fmt.decode (Mote, built by stage 0 for macos-aarch64)
+```
+
+or `log decoder: src/fmt.c (C)` (`fmt_decoder_impl`).
+
+### 10.4 The swap's evidence
+
+`test/fmt/decoder/run.sh MOTE ROOT [MOTE_C]` (in `./test/run.sh` as
+`fmt:decoder`): `mote --version` names the Mote decoder where the
+bootstrap runs (elsewhere the script says so and stops), stage 0 names
+the C one, and then mote's output with each decoder is compared byte for
+byte:
+
+- the committed captures through `mote flash --dry-run --monitor`:
+  `test/fmt/hello.sim-capture`, `dropped.sim-capture`, `frames.capture`;
+- the programs of the committed simulator logs (Phases 1-3), each run by
+  stage 0 for a short while (`FULL=1`: as long as the committed log,
+  but for the ws2812 log, whose ten minutes of two cores take hours;
+  `FULL=2` runs that too)
+  with `--log` and `--capture` (docs/sim.md §9.7), the capture decoded by
+  both through `--monitor`; both `--log`s and both monitors compared, and
+  the records against the committed log's first ones (with `FULL`, all
+  of them): the Phase 2 gate's ws2812 frame log on the RP2350, the C3
+  beacon's and the deep-sleep beacon's frames (`--frames`), the
+  ATtiny85's and the ATmega328P's heartbeats, the SHT40's and the AHT20's
+  log_temp;
+- `test/fmt/decoder/gen.c`'s streams for three seeds: a table of 200
+  sites (every level, 0 to 16 arguments of every kind and q width, every
+  placeholder, every escape, braces) and 20 000 events (records with edge
+  and random values, noise, IDs out of the table, bools of 2 to 255,
+  records with a byte lost, a record cut short at the end), and 3 000
+  frames good and bad (every reason of §6.1, runs of 254 bytes, frames
+  too long, lone zeros, one cut short): about 27 000 lines and 1.8 MB of
+  text each, through `--monitor`.
+
+Measured (this Mac, 2026-11-26): 32 of 32 identical (the ASan build
+too), and with `FULL=1` 32 of 32 over the whole logs (the beacons' 600
+s, the heartbeats' 1211 records each; 64 s in all); `FULL=2` (the ws2812
+log's ten minutes) was not run to its end. On linux-aarch64 (a Debian
+container, mote built by gcc, clang, and gcc with ASan) 32 of 32. The
+Mote decoder is as fast as the C one (20 000 records in 0.05 s either
+way).
+
+### 10.5 Tests
+
+| case | what |
+|---|---|
+| `test/fmt/decoder/run.sh`, `gen.c` | §10.4 |
+| `std/fmt/tests/decode.mt` | `fmt.decode` driven from Mote under `mote test` (the simulator, and natively): a record after noise, a record cut short, frames good and bad |
+| `test/unit/test_fmt.c` | the decoder's unit cases against whichever decoder mote links (`test_fmt`) and against the C one (`test_fmt_c`, where they differ) |
+| `test/export/host.sh` | the library objects the bootstrap rests on (docs/export.md §10.4) |
+| every `mote sim` and `--monitor` golden of the suite | run against the Mote decoder wherever the bootstrap runs |
+
+## 11. Floats
+
+Phase 4 task 78: the shortest decimal that reads back as the same
+binary32 or binary64, for `fmt.write` and any sink.
+
+### 11.1 `fmt.ryu`
+
+`std/fmt/ryu/ryu.mt` is Ryu (Ulf Adams, PLDI 2018) on bit patterns: no
+float type is needed, so it runs alike on every part and host, and an
+f64 can be formatted from its bits before the language has the type
+everywhere.
+
+| item | what |
+|---|---|
+| `struct Decimal { digits: u64, exp: i32, neg: bool }` | digits × 10^exp, the fewest digits that read back, no trailing zero (0 for a zero) |
+| `d2d(bits: u64)`, `f2d(bits: u32)` | the shortest decimal of a finite binary64 / binary32 (the binary32's own interval: 0.1f is 1 × 10^-1, not 0.10000000149011612) |
+| `kind64`, `kind32`, `enum Kind { Finite, Zero, Inf, NaN }` | what a bit pattern holds |
+| `format64(bits, out)`, `format32(bits, out) -> usize` | the text, its length the result (bytes past `out` counted, not written; at most 24 and 15 are needed) |
+
+The algorithm is the paper's `d2d`: the value's interval of decimals
+that round to it (its bounds two bits finer, the ends accepted when the
+mantissa is even), scaled by a power of ten through a 125-bit
+multiplier, then digits removed while the interval still holds a shorter
+decimal, the last removed digit (and whether everything after it was
+zero) deciding the rounding, half to even. One core serves both widths:
+binary32 goes through it with its own mantissa, exponent and interval,
+which the 125-bit multipliers cover with room to spare. The 64 × 64 →
+128-bit products are made of 32-bit halves (Mote has no `u128`).
+
+**The text** is Rust's `Debug` form, which always reads back as a float
+and says it is one: `NaN`, `inf`, `-inf`, `0.0`, `-0.0`; a value at
+least 1e-4 and below 1e16 in decimal notation (`123.0`, `0.0001`,
+`3.141592653589793`, `281474980000000.0`); any other in scientific
+notation, the digits with a point after the first when there are
+several, then `e` and the exponent (`1e16`, `1.5e-7`, `5e-324`,
+`1.7976931348623157e308`).
+
+### 11.2 The multipliers
+
+`std/fmt/ryu/tables.mt` holds Ryu's `DOUBLE_POW5_INV_SPLIT` (`POW5_INV`,
+342 entries: ⌊2^(⌈log2 5^i⌉ − 1 + 125) / 5^i⌋ + 1) and
+`DOUBLE_POW5_SPLIT` (`POW5`, 326 entries: 5^i shifted to 125 bits), each
+entry its low and high word: 10.7 KB of flash constants, made by
+`tools/ryu_tables.c` (a bignum of 32-bit limbs, libc only;
+`tools/build.sh`, then `build-tools/ryu_tables >
+std/fmt/ryu/tables.mt`). Its first entries are the paper's.
+
+### 11.3 `fmt.write`'s floats
+
+A format argument of type `f32` takes the conversion `add_f32`, of type
+`f64` `add_f64` (`format_arg` and `float_call` in `src/check.c`; §9.2's
+table gains the two rows, and its refusal names `f32, f64`): the
+Writer's own when its module has one (fmt.sink's, §11.5), else the
+module `fmt.float`'s, `add_f32(w, a)`, which the program imports (`use
+fmt.float`); without it the argument is an error (`format argument 1 is
+f32: formatting a float needs `use fmt.float``). fmt.float is a module of
+its own so that a program that formats no float loads neither it nor
+fmt.ryu's tables. `std/fmt/float/float.mt`:
+
+| item | what |
+|---|---|
+| `f32_bits(v: f32) -> u32`, `f64_bits(v: f64) -> u64` | the bit pattern, by arithmetic: v scaled into [1, 2) by powers of two (exact both ways), the significand converted exactly (a subnormal's as v × 2^149 or × 2^1074); a NaN is the quiet NaN |
+| `add_f32_bits(w, bits)`, `add_f64_bits(w, bits)` | the text of §11.1 |
+| `add_f32(w, v)` | `add_f32_bits(w, f32_bits(v))` |
+| `add_f64(w, v)` | **the shim for task 77**: `add_f64_bits(w, f64_bits(v))` |
+
+An f32 exists only on a part with `CAPS.fpu32` (the RP2350) and on the
+hosts, an f64 only on the hosts (docs/ir.md §2.6): elsewhere none of
+this is reached, so none of it is lowered (and the eager lowering of
+`mote ir` leaves the functions whose signature names the float alone,
+docs/ir.md §8). **The f64 shim.** The f64
+type is Phase 4 task 77's; this task formats f64 values through their
+bits. Until the type gives its bits directly, `add_f64` computes them
+with `f64_bits`' arithmetic, which is exact; wiring task 77's f64 is
+replacing `f64_bits(v)` in that one function (`fmt.sink.add_f64` calls
+it), and the checker already sends an f64 argument there.
+
+### 11.4 The tables of 10 000 values
+
+`test/fmt/ryu/tests/f64.txt` and `f32.txt` are 10 000 random binary64
+and 10 000 random binary32 bit patterns (uniform over the finite
+non-zero values: every exponent, subnormals among them) with their
+shortest decimals, a line each: `BITS DIGITS EXP`.
+`test/fmt/ryu/table.c` made them with the host's libc alone (`table 64
+10000 1`, `table 32 10000 2`): for p = 1, 2, … the value printed with
+`%.*e` to p digits (correctly rounded: the nearest p-digit decimal) and
+read back with `strtod`/`strtof`; the first p that reads back gives the
+digits. `test/fmt/ryu/tests/table.mt` (`mote test --host`) compares every
+line with `d2d`/`f2d` (digits, exponent, sign) and checks that 2 000
+texts of `format64` hold the table's digits; `test/fmt/ryu/run.sh` runs
+it on each AArch64 host that runs here, `print.mt` against `print.out`
+(§11.5), and makes the tables again with this machine's libc, which must
+give the same bytes.
+
+Measured (2026-11-26, macOS's libc, and glibc in a container): 10 000 of
+10 000 doubles and 10 000 of 10 000 floats equal, on macos-aarch64 and on
+linux-aarch64; the tables made again byte for byte by both libcs.
+
+### 11.5 `fmt.sink`: any sink, stdout among them
+
+`std/fmt/sink/sink.mt` (`use fmt.sink`):
+
+| item | what |
+|---|---|
+| `trait Write { fn write(&mut self, data: &[u8]) -> bool }` | a byte sink: all of data, or false |
+| `#[format] print<S: Write>(sink: &mut S, body: fn(&mut Writer<S>)) -> Result<usize, usize>` | a format call into the sink: `Ok(n)`, the text's n bytes went to it; `Err(n)`, it failed after n |
+| `struct Writer<S: Write>` | the sink and up to `CHUNK` = 128 bytes not yet handed to it |
+| `add_str`, `add_bool`, `add_u32`, `add_i32`, `add_u64`, `add_i64`, `add_q`, `add_f32`, `add_f64` | the conversions: fmt.write's, each piece made through `fmt.writer` over a small buffer and handed on |
+
+A print collects the text in its 128 bytes and writes them to the sink
+whenever they are full and at its end, so a text of any length needs no
+buffer of its length; after a failure nothing more is written. `std.os`'s
+`stdio.stdout()` and `stdio.stderr()` are sinks (docs/os.md §6):
+
+```
+use fmt.sink
+use os.stdio
+var out = stdio.stdout()
+let _ = sink.print(&mut out, "{} of {} done, {} s\n", k, n, t)
+```
+
+The checker takes `print`'s block as it takes `write`'s: `format_tail`
+looks for a last parameter `fn(&mut Writer…)`, whichever module's
+`Writer` it is. `fmt.writer(buf)` and `fmt.written(w)`
+(`std/fmt/write.mt`) are what the sink's conversions call.
+
+### 11.6 Tests
+
+| case | what |
+|---|---|
+| `std/fmt/tests/ryu.mt` | under `mote test` in the simulator (the RP2040, no float in hardware): specials, values binary cannot hold, the layout's edges, the range's ends, `d2d`'s decimals, binary32, a short buffer |
+| `test/fmt/write/float.mt` | `fmt.write` of f32 values on the RP2350's simulator, `fmt.float.f32_bits` of every kind |
+| `test/fmt/ryu/run.sh`, `table.c`, `tests/table.mt`, `tests/*.txt` | §11.4 |
+| `test/fmt/write/err_float.mt` | a float formatted without `use fmt.float` |
+| `test/fmt/ryu/print.mt`, `print.out` | `fmt.sink.print` to stdout and to a sink of the program's own (pieces of 128 bytes, a failing sink), every conversion, f32 and f64, `fmt.write` and a full buffer, natively |
+| `tools/ryu_tables.c` | §11.2 |

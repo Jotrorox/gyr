@@ -380,6 +380,114 @@ void fmt_time(uint64_t t_ns, char *buf, size_t n)
 	snprintf(buf, n, "%" PRIu64 ".%06" PRIu64, t_ns / 1000000000u, t_ns / 1000u % 1000000u);
 }
 
+/* The table as std.fmt.decode reads it (docs/fmt.md §10.2): u32 N, N
+ * offsets, then per site level, nargs, kinds, fraction bits, u16 the
+ * format's length and the format as written; little-endian. */
+const uint8_t *fmt_table_bytes(const struct fmt_table *t, size_t *n)
+{
+	static const uint8_t empty[4];
+	if (!t || !t->n || !t->a) {
+		*n = sizeof empty;
+		return empty;
+	}
+	size_t len = 4 + 4 * (size_t)t->n;
+	for (uint32_t i = 0; i < t->n; i++)
+		len += 4 + 2 * (size_t)t->sites[i].nargs + strlen(t->sites[i].text);
+	uint8_t *b = arena_alloc(t->a, len), *p = b + 4 + 4 * (size_t)t->n;
+	for (int k = 0; k < 4; k++)
+		b[k] = (uint8_t)(t->n >> (8 * k));
+	for (uint32_t i = 0; i < t->n; i++) {
+		const struct fmt_site *s = &t->sites[i];
+		uint32_t off = (uint32_t)(p - b);
+		size_t tl = strlen(s->text);
+		for (int k = 0; k < 4; k++)
+			b[4 + 4 * i + (uint32_t)k] = (uint8_t)(off >> (8 * k));
+		*p++ = s->level;
+		*p++ = s->nargs;
+		memcpy(p, s->args, s->nargs);
+		p += s->nargs;
+		memcpy(p, s->frac, s->nargs);
+		p += s->nargs;
+		*p++ = (uint8_t)tl;
+		*p++ = (uint8_t)(tl >> 8);
+		memcpy(p, s->text, tl);
+		p += tl;
+	}
+	*n = len;
+	return b;
+}
+
+#ifdef MOTE_DECODER
+/* The decoder written in Mote (docs/fmt.md §10.3): std/fmt/decode, built
+ * by stage 0 of build.sh as a relocatable object for this machine and
+ * linked in; decode.h is the header it wrote beside the object. */
+#include "decode.h"
+
+_Static_assert(sizeof(Decoder) <= FMT_MOTE_STATE, "std.fmt.decode's Decoder fits FMT_MOTE_STATE");
+
+const char *fmt_decoder_impl(void)
+{
+	return "std.fmt.decode (Mote, built by stage 0 for " MOTE_DECODER_HOST ")";
+}
+
+static Decoder *mote_state(struct fmt_decoder *d)
+{
+	return (Decoder *)(void *)d->mote.bytes;
+}
+
+/* The totals live in the Mote state while it runs, in d for the callers. */
+static void mote_out(struct fmt_decoder *d, const uint8_t *b, size_t n)
+{
+	if (n)
+		fwrite(b, 1, n, d->out);
+	d->records = mote_state(d)->records;
+	d->dropped = mote_state(d)->dropped;
+}
+
+void fmt_decoder_init(struct fmt_decoder *d, const struct fmt_table *t, FILE *out,
+		      const char *prefix)
+{
+	memset(d, 0, sizeof *d);
+	d->t = t;
+	d->out = out;
+	d->prefix = prefix ? prefix : "";
+	d->table = fmt_table_bytes(t, &d->table_len);
+	mote_fmt_start(mote_state(d), (const uint8_t *)d->prefix, strlen(d->prefix), 0);
+}
+
+void fmt_decoder_frames(struct fmt_decoder *d)
+{
+	d->frames = 1;
+	mote_fmt_start(mote_state(d), (const uint8_t *)d->prefix, strlen(d->prefix), 1);
+}
+
+void fmt_decoder_feed(struct fmt_decoder *d, uint8_t b, uint64_t t_ns)
+{
+	static uint8_t buf[FMT_MOTE_OUT];
+	Decoder *m = mote_state(d);
+	m->records = d->records;
+	m->dropped = d->dropped;
+	mote_out(d, buf, mote_fmt_feed(m, d->table, d->table_len, b, t_ns, buf, sizeof buf));
+	while (m->more)
+		mote_out(d, buf, mote_fmt_pump(m, d->table, d->table_len, buf, sizeof buf));
+}
+
+void fmt_decoder_finish(struct fmt_decoder *d, uint64_t t_ns)
+{
+	static uint8_t buf[FMT_MOTE_OUT];
+	Decoder *m = mote_state(d);
+	m->records = d->records;
+	m->dropped = d->dropped;
+	mote_out(d, buf, mote_fmt_finish(m, d->table, d->table_len, t_ns, buf, sizeof buf));
+}
+
+#else
+
+const char *fmt_decoder_impl(void)
+{
+	return "src/fmt.c (C)";
+}
+
 void fmt_decoder_init(struct fmt_decoder *d, const struct fmt_table *t, FILE *out,
 		      const char *prefix)
 {
@@ -706,3 +814,5 @@ void fmt_decoder_finish(struct fmt_decoder *d, uint64_t t_ns)
 		d->site = NULL;
 	}
 }
+
+#endif

@@ -1,0 +1,10 @@
+u8 255 i16 -300 u32 4000000000 i64 -9223372036854775807
+bool true false str text braces {}
+f32 0.1 0.3 1e-45 16777216.0
+f64 0.3333333333333333 inf -inf 1.2345678901234568e17
+f64 0.0 -0.0 NaN 0.0001
+q 21.500 usize 12345
+tally 321 bytes in 3 writes, print says 321
+broken after 384 bytes
+0.1 0.3333333333333333 2.5e-7
+small: needs 18, kept 0.333333

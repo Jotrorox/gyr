@@ -100,6 +100,9 @@ is the short version of the rules both of them set.
 | std.http's reader against the corpus of 40 raw requests (`test/http/corpus/*.http`, read into flash at comptime), whole, a byte a read and seven a read, against `test/http/corpus.txt`; the keep-alive server's size (≤ 16 KB with executor and pipe) / its tests alone / the keep-alive loop and its timeout on the full executor | `sh test/http/run.sh ./mote . [rp2350]`, `./mote test std/http`, `./test/run.sh test/http/keepalive` |
 | the buffer formatter's flash cost: `fmt.write` with every 32-bit conversion ≤ 1024 bytes on the RP2040 and the RP2350, the ATmega328P's recorded (`UPDATE=1` rewrites `test/fmt/write/size.txt`) / its tests | `sh test/fmt/write/size.sh ./mote .`, `./mote test std/fmt` |
 | affine DMA's Done lines on both parts: UART over DMA with the core asleep (over the VCD), RX, a copy, a cancelled wait, a PIO stream fed by DMA, the model's registers, the profile, the write hook; the cache hooks recorded | `test/dma/run.sh ./mote .`, `test/dma/hooks.sh ./mote . rp2350` |
+| the deferred log's decoder written in Mote (docs/fmt.md §10): which decoder mote links (build.sh's bootstrap: stage 0 builds std/fmt/decode as an object for this machine, the final mote links it; x86-64, `MOTE_C_DECODER=1` and coverage builds keep the C one) / `--monitor` byte-identical with both decoders on the committed captures, the Phase 1-3 logs' programs (`FULL=1`: their whole length, `FULL=2` with the ws2812 log's hours) and gen.c's streams (`$OUT/mote-c` is stage 0) / a run's log bytes as a capture | `./mote --version`, `MOTE_C_DECODER=1 ./build.sh`, `sh test/fmt/decoder/run.sh ./mote . [MOTE_C]`, `./mote sim PROG.mt --capture FILE` |
+| a program's exports as a relocatable object for an AArch64 host's C toolchain (docs/export.md §10: a Mach-O MH_OBJECT, an ELF64 ET_REL) / crc.mt for both hosts against goldens, linked by `$CC` and run natively (`UPDATE=1` rewrites `test/export/expected/*-aarch64.lib.txt`) | `./mote build --lib --host macos-aarch64\|linux-aarch64 FILE [-o NAME.o] [--asm]`, `sh test/export/host.sh ./mote .` |
+| floats as the shortest text that reads back (docs/fmt.md §11: fmt.ryu on bit patterns, `fmt.write` of f32/f64, `fmt.sink.print` to any sink and stdout) / against 10 000 doubles and 10 000 floats natively, print.mt's output, the tables made again by this libc / the multipliers made again / std.str's tests natively | `sh test/fmt/ryu/run.sh ./mote .`, `tools/build.sh && build-tools/ryu_tables > std/fmt/ryu/tables.mt`, `sh test/str/host.sh ./mote .` |
 | type-check without code generation, and its speed against doc.pdf's 300 ms | `./mote check FILE`, `bench/check.sh` (`UPDATE=1` rewrites `bench/check.txt`) |
 | each core's program and the statics it reaches (core blocks) | `./mote check --cores FILE` (`mote size`, `mote stack`: a line per core) |
 | core blocks on both parts: frames through a ring at four speed pairs, the SIO FIFO and a ring awaited asleep on core 0, size and stack per core locked, the write hook | `sh test/cores/run.sh ./mote .` (`UPDATE=1` rewrites `test/cores/expected/`) |
@@ -416,6 +419,13 @@ and docs/hw.md §17 of the Pico 2 in RISC-V mode (`test/rp2350_riscv/`,
 format calls, `format_call` in `src/check.c` and `fmt_piece` in
 `src/fmt.c`; the capability rule that refuses it on a part without
 datastacks, in `src/manifest.c`; `test/fmt/write/size.sh`);
+docs/fmt.md §10 is the spec of the decoder in Mote (`std/fmt/decode/`,
+the bridge under `MOTE_DECODER` in `src/fmt.c`, `fmt_table_bytes`) and of
+build.sh's bootstrap, §11 of floats (`std/fmt/ryu/`, `std/fmt/float/`,
+`tools/ryu_tables.c`, `format_arg`'s f32 and f64 and `float_call`) and of `fmt.sink`, with
+`test/fmt/decoder/` and `test/fmt/ryu/`; docs/export.md §10 is the spec of
+the AArch64 backend's library mode (`src/a64_lib.c`, `export_write_host`,
+`build_host_lib`);
 `docs/http.md` is the spec of `std.http` (`std/http/http.mt`: the request
 reader and its views over the task's buffer, keep-alive, the response
 writers, chunked responses, the client), of `std.stream` (the transport

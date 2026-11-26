@@ -30,5 +30,12 @@ fn loop_fn(f: fn() -> u8, n: u8) -> u8 { if n == 0 { 0 } else { loop_fn(f, n - f
 
 fn deep() -> u8 { loop_fn(one, 3) }
 
-// error@+1: f32 on a part without a single-precision FPU (CAPS.fpu32) is not supported by the Phase 1 IR
+// A float in the body is the error; a function whose signature names one
+// is left to a call that reaches it (the eager lowering, docs/ir.md §8).
 fn float(x: f32) -> u8 { 0 }
+
+fn float_local() -> u8 {
+    // error@+1: f32 on a part without a single-precision FPU (CAPS.fpu32) is not supported by the Phase 1 IR
+    let x: f32 = 1.5
+    0
+}

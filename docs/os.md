@@ -401,6 +401,13 @@ them (`mem_word`, `mem_u8`), so one file serves both hosts: on Linux
 passes them to it — and only in a program that reads `ARGS`
 (docs/host.md §10.1).
 
+**Standard streams.** `out(data)`, `err(data)`, `write_out(data) ->
+Result<(), Errno>`, `read_in(&mut buf)`: straight to the descriptor,
+whole, nothing buffered. `stdout()` and `stderr()` are the streams as
+byte sinks, `struct Stdout`, whose `write(&mut s, data) -> bool` makes
+them `fmt.sink.Write`s (docs/fmt.md §11.5): `sink.print(&mut
+stdio.stdout(), "n = {}\n", n)`.
+
 **Standard streams.** `out(data)`, `err(data)` (all of it, an error
 dropped), `write_out(data) -> Result<(), Errno>`, `read_in(&mut buf) ->
 Result<usize, Errno>`. Nothing is buffered, so nothing is lost when the

@@ -191,6 +191,7 @@ struct a64_fn {
 	uint32_t text_off;    /* byte offset inside .text */
 	uint64_t vaddr;       /* final virtual address */
 	uint32_t stack_frame; /* total frame bytes */
+	uint64_t depth;       /* an export's worst-case stack (library mode), UINT64_MAX unbounded */
 
 	uint32_t *words;
 	uint32_t nwords, capwords;
@@ -412,5 +413,15 @@ uint32_t a64_root_desc(struct a64_ctx *C, span sp, const char *roots);
 /* ---- Two-pass Linker & Output (a64_out.c) -------------------------------- */
 
 int a64_link_and_emit(struct a64_ctx *C);
+/* a64_out.c's steps the object writer shares: every function's and
+ * static's address from the sections', the code into img->text. */
+void a64_assign_vaddrs(struct a64_ctx *C);
+void a64_put_text(struct a64_ctx *C);
+/* Library mode (a64_lib.c, docs/export.md §10): the image as a relocatable
+ * object, a Mach-O MH_OBJECT or an ELF64 ET_REL; file: the name of its
+ * STT_FILE symbol. */
+int a64_emit_object(struct a64_ctx *C, const char *file);
+/* Each export's worst-case stack into its host_func_rec (a64_rt.c). */
+void a64_export_depths(struct a64_ctx *C);
 
 #endif

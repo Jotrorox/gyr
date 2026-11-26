@@ -51,6 +51,7 @@ struct host_func_rec {
 	uint32_t size;
 	uint32_t stack_frame;
 	int is_export;
+	uint64_t depth;   /* an export's worst-case stack, UINT64_MAX unbounded (library mode) */
 	struct ir_func *ir_fn;
 };
 
@@ -120,7 +121,8 @@ struct a64_image {
 	struct host_trap_rec *traps;
 
 	int is_dynamic;
-	int is_lib;
+	int is_lib;       /* a relocatable object for the host's C toolchain (docs/export.md §10) */
+	uint32_t nrelocs; /* its relocations */
 	int check_roots;
 
 	/* docs/host.md §13: the data stacks' region _start maps (0: none), its

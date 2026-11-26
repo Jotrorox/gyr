@@ -1,8 +1,0 @@
-test      suite.mt (atmega328p, 5 tests, 19485 bytes of flash)
-ok        utf8_valid_sequences                           14097 cycles
-ok        utf8_invalid_overlong_surrogate_and_truncated  6524 cycles
-ok        utf8_decode_and_encode_roundtrip               7015 cycles
-ok        comparison_search_split_and_trim               12743 cycles
-ok        ascii_builders_and_parsers                     200157 cycles
-result    5 passed, 0 failed
---- exit 0

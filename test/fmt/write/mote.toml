@@ -6,3 +6,7 @@ name = "fmt_write"
 
 [target]
 device = "rp2040"
+
+# fmt.ryu's mul_shift on its flash tables (float.mt) is 332 bytes
+[build]
+mono_budget = 512

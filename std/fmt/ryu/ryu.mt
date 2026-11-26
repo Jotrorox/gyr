@@ -1,479 +1,374 @@
-// std.fmt.ryu: shortest round-trip IEEE-754 decimal formatting from raw
-// 32-bit and 64-bit float bit patterns (Burger-Dybvig / Ryu interval
-// algorithm over fixed-size multi-precision integers). Pure integer code,
-// so it runs identically on 32-bit targets and 64-bit hosts.
+// fmt.ryu: the shortest decimal that reads back as the same binary32 or
+// binary64 (docs/fmt.md §11), by Ryu (Ulf Adams, "Ryū: fast float-to-string
+// conversion", PLDI 2018): the value's interval of decimals that round to
+// it, scaled by a power of ten through a 125-bit multiplier of tables.mt,
+// then the digits removed while the interval still holds a decimal with
+// fewer, the last removed one deciding the rounding (half to even).
+//
+// It works on the bit patterns, u32 and u64, so it needs no float type and
+// runs alike on every part and host; fmt.write's f32 conversion calls it
+// with an f32's bits (fmt.f32_bits), f64's with a binary64's.
+//
+//     let d = ryu.d2d(0x3FB999999999999A)      // 0.1: d.digits 1, d.exp -1
+//     var buf: [u8; 32] = [0; 32]
+//     let n = ryu.format64(0x3FB999999999999A, &mut buf)   // "0.1"
 
-// Fixed-capacity unsigned big integer: 42 x 32-bit limbs = 1344 bits,
-// sufficient for every IEEE-754 f64 (max 1076 bits for 5e-324 and
-// 1027 bits for 1.7976931348623157e308).
-struct Big {
-    w: [u32; 42],
-    n: usize,
+// A finite value as digits x 10^exp, the digits the fewest that read back
+// (no trailing zero, but 0 itself), and its sign.
+pub struct Decimal {
+    pub digits: u64,
+    pub exp: i32,
+    pub neg: bool,
 }
 
-fn big_zero() -> Big {
-    Big { w: [0; 42], n: 0 }
+// What a bit pattern is.
+pub enum Kind {
+    Finite,
+    Zero,
+    Inf,
+    NaN,
 }
 
-fn big_from_u64(v: u64) -> Big {
-    var b = big_zero()
-    if v == 0 { return b }
-    b.w[0] = v as u32
-    let hi = (v >> 32) as u32
-    if hi != 0 {
-        b.w[1] = hi
-        b.n = 2
+// ---- the arithmetic ------------------------------------------------------------------
+
+// The high and low words of a x b.
+fn mul128(a: u64, b: u64) -> (u64, u64) {
+    let a0 = a & 0xFFFF_FFFF
+    let a1 = a >> 32
+    let b0 = b & 0xFFFF_FFFF
+    let b1 = b >> 32
+    let p00 = a0 * b0
+    let p01 = a0 * b1
+    let p10 = a1 * b0
+    let p11 = a1 * b1
+    let mid = (p00 >> 32) + (p01 & 0xFFFF_FFFF) + (p10 & 0xFFFF_FFFF)
+    let lo = (p00 & 0xFFFF_FFFF) | (mid << 32)
+    let hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32)
+    (hi, lo)
+}
+
+// (m x mul) >> j for the 128-bit multiplier mul = (lo, hi) of entry k of
+// t, j at least 64 (Ryu's mulShift64; m below 2^55).
+fn mul_shift(m: u64, t: &[u64], k: usize, j: u32) -> u64 {
+    let (h0, _) = mul128(m, t[2 * k])
+    let (h1, l1) = mul128(m, t[2 * k + 1])
+    let sum = h0 +% l1
+    let high = if sum < h0 { h1 + 1 } else { h1 }
+    let d = j - 64
+    if d == 0 { return sum }
+    (high << (64 - d)) | (sum >> d)
+}
+
+// ceil(log2(5^e)) for 0 <= e <= 3528.
+fn pow5bits(e: u32) -> u32 { ((((e as u64) * 1217359) >> 19) + 1) as u32 }
+
+// floor(log10(2^e)) for 0 <= e <= 1650.
+fn log10_pow2(e: u32) -> u32 { (((e as u64) * 78913) >> 18) as u32 }
+
+// floor(log10(5^e)) for 0 <= e <= 2620.
+fn log10_pow5(e: u32) -> u32 { (((e as u64) * 732923) >> 20) as u32 }
+
+fn pow5_factor(v: u64) -> u32 {
+    var x = v
+    var c: u32 = 0
+    while x != 0 && x % 5 == 0 {
+        x = x / 5
+        c += 1
+    }
+    c
+}
+
+fn multiple_of_pow5(v: u64, p: u32) -> bool { pow5_factor(v) >= p }
+
+fn multiple_of_pow2(v: u64, p: u32) -> bool { (v & ((1 << (p as u64)) - 1)) == 0 }
+
+// ---- the algorithm -------------------------------------------------------------------
+
+// The shortest decimal of m2 x 2^e2 with the interval of a value whose
+// stored mantissa is `mant` and biased exponent `bexp` (Ryu's d2d steps 2
+// to 4; e2 already less 2 for the bounds' two extra bits).
+fn shortest(m2: u64, e2: i32, mant: u64, bexp: u32) -> Decimal {
+    let accept = (m2 & 1) == 0
+    let mv = 4 * m2
+    let mm_shift: u64 = if mant != 0 || bexp <= 1 { 1 } else { 0 }
+    var vr: u64 = 0
+    var vp: u64 = 0
+    var vm: u64 = 0
+    var e10: i32 = 0
+    var vm_tz = false
+    var vr_tz = false
+    if e2 >= 0 {
+        let ue = e2 as u32
+        let q = log10_pow2(ue) - (if ue > 3 { 1 } else { 0 })
+        e10 = q as i32
+        let k = 125 + pow5bits(q) - 1
+        let i = (q + k) - ue
+        vr = mul_shift(4 * m2, &POW5_INV, q as usize, i)
+        vp = mul_shift(4 * m2 + 2, &POW5_INV, q as usize, i)
+        vm = mul_shift(4 * m2 - 1 - mm_shift, &POW5_INV, q as usize, i)
+        if q <= 21 {
+            // only one of mp, mv and mm can be a multiple of 5, if any
+            if mv % 5 == 0 {
+                vr_tz = multiple_of_pow5(mv, q)
+            } else if accept {
+                vm_tz = multiple_of_pow5(mv - 1 - mm_shift, q)
+            } else if multiple_of_pow5(mv + 2, q) {
+                vp -= 1
+            }
+        }
     } else {
-        b.n = 1
+        let ne = (0 - e2) as u32
+        let q = log10_pow5(ne) - (if ne > 1 { 1 } else { 0 })
+        e10 = (q as i32) + e2
+        let i = ne - q
+        let j = q + 125 - pow5bits(i)   // Ryu's q - k, k = pow5bits(i) - 125
+        vr = mul_shift(4 * m2, &POW5, i as usize, j)
+        vp = mul_shift(4 * m2 + 2, &POW5, i as usize, j)
+        vm = mul_shift(4 * m2 - 1 - mm_shift, &POW5, i as usize, j)
+        if q <= 1 {
+            // mv = 4 m2 has at least two trailing zero bits
+            vr_tz = true
+            if accept {
+                vm_tz = mm_shift == 1
+            } else {
+                vp -= 1
+            }
+        } else if q < 63 {
+            vr_tz = multiple_of_pow2(mv, q)
+        }
     }
-    b
-}
-
-fn big_trim(b: &mut Big) {
-    while b.n > 0 && b.w[b.n - 1] == 0 {
-        b.n -= 1
-    }
-}
-
-fn big_cmp(a: &Big, b: &Big) -> i8 {
-    if a.n < b.n { return -1 }
-    if a.n > b.n { return 1 }
-    var i = a.n
-    while i > 0 {
-        i -= 1
-        if a.w[i] < b.w[i] { return -1 }
-        if a.w[i] > b.w[i] { return 1 }
-    }
-    0
-}
-
-fn big_add(a: &Big, b: &Big) -> Big {
-    var out = big_zero()
-    let m = if a.n > b.n { a.n } else { b.n }
-    var carry: u64 = 0
-    var i: usize = 0
-    while i < m {
-        let av: u64 = if i < a.n { a.w[i] as u64 } else { 0 }
-        let bv: u64 = if i < b.n { b.w[i] as u64 } else { 0 }
-        let s = av + bv + carry
-        out.w[i] = s as u32
-        carry = s >> 32
-        i += 1
-    }
-    if carry != 0 && m < 42 {
-        out.w[m] = carry as u32
-        out.n = m + 1
+    // step 4: the fewest digits still in the interval
+    var removed: i32 = 0
+    var last: u64 = 0
+    var out: u64 = 0
+    if vm_tz || vr_tz {
+        // the general case (~0.7 %)
+        loop {
+            if vp / 10 <= vm / 10 { break }
+            vm_tz = vm_tz && vm % 10 == 0
+            vr_tz = vr_tz && last == 0
+            last = vr % 10
+            vr = vr / 10
+            vp = vp / 10
+            vm = vm / 10
+            removed += 1
+        }
+        if vm_tz {
+            while vm % 10 == 0 {
+                vr_tz = vr_tz && last == 0
+                last = vr % 10
+                vr = vr / 10
+                vp = vp / 10
+                vm = vm / 10
+                removed += 1
+            }
+        }
+        if vr_tz && last == 5 && vr % 2 == 0 {
+            last = 4   // the exact value is ...50..0: round half to even
+        }
+        let up = (vr == vm && (!accept || !vm_tz)) || last >= 5
+        out = vr + (if up { 1 } else { 0 })
     } else {
-        out.n = m
+        var up = false
+        if vp / 100 > vm / 100 {
+            up = vr % 100 >= 50
+            vr = vr / 100
+            vp = vp / 100
+            vm = vm / 100
+            removed += 2
+        }
+        loop {
+            if vp / 10 <= vm / 10 { break }
+            up = vr % 10 >= 5
+            vr = vr / 10
+            vp = vp / 10
+            vm = vm / 10
+            removed += 1
+        }
+        out = vr + (if vr == vm || up { 1 } else { 0 })
     }
-    big_trim(&mut out)
-    out
+    Decimal { digits: out, exp: e10 + removed, neg: false }
 }
 
-// Assumes a >= b.
-fn big_sub_assign(a: &mut Big, b: &Big) {
-    var borrow: u64 = 0
-    var i: usize = 0
-    while i < a.n {
-        let av = a.w[i] as u64
-        let bv: u64 = if i < b.n { b.w[i] as u64 } else { 0 }
-        let sub = bv + borrow
-        if av >= sub {
-            a.w[i] = (av - sub) as u32
-            borrow = 0
-        } else {
-            a.w[i] = ((1 << 32) + av - sub) as u32
-            borrow = 1
-        }
-        i += 1
-    }
-    big_trim(a)
+// What a binary64 bit pattern holds.
+pub fn kind64(bits: u64) -> Kind {
+    let e = (bits >> 52) & 0x7FF
+    let m = bits & 0x000F_FFFF_FFFF_FFFF
+    if e == 0x7FF { return if m == 0 { Kind.Inf } else { Kind.NaN } }
+    if e == 0 && m == 0 { return Kind.Zero }
+    Kind.Finite
 }
 
-fn big_mul_u32(b: &mut Big, k: u32) {
-    if b.n == 0 || k == 1 { return }
-    if k == 0 {
-        b.n = 0
-        return
-    }
-    let kk = k as u64
-    var carry: u64 = 0
-    var i: usize = 0
-    while i < b.n {
-        let p = (b.w[i] as u64) * kk + carry
-        b.w[i] = p as u32
-        carry = p >> 32
-        i += 1
-    }
-    if carry != 0 && b.n < 42 {
-        b.w[b.n] = carry as u32
-        b.n += 1
-    }
+// What a binary32 bit pattern holds.
+pub fn kind32(bits: u32) -> Kind {
+    let e = (bits >> 23) & 0xFF
+    let m = bits & 0x7F_FFFF
+    if e == 0xFF { return if m == 0 { Kind.Inf } else { Kind.NaN } }
+    if e == 0 && m == 0 { return Kind.Zero }
+    Kind.Finite
 }
 
-fn big_shl(b: &mut Big, bits: u32) {
-    if b.n == 0 || bits == 0 { return }
-    let words = (bits >> 5) as usize
-    let rem = bits & 31
-    if words > 0 {
-        var i = b.n
-        while i > 0 {
-            i -= 1
-            if i + words < 42 { b.w[i + words] = b.w[i] }
-        }
-        var z: usize = 0
-        while z < words && z < 42 {
-            b.w[z] = 0
-            z += 1
-        }
-        b.n = if b.n + words < 42 { b.n + words } else { 42 }
+// The shortest decimal of a finite binary64 (0 for a zero; an infinity or
+// a NaN is no decimal: ask kind64 first).
+pub fn d2d(bits: u64) -> Decimal {
+    let neg = (bits >> 63) != 0
+    let bexp = ((bits >> 52) & 0x7FF) as u32
+    let mant = bits & 0x000F_FFFF_FFFF_FFFF
+    if bexp == 0 && mant == 0 { return Decimal { digits: 0, exp: 0, neg: neg } }
+    var d = if bexp == 0 {
+        shortest(mant, 1 - 1023 - 52 - 2, mant, bexp)
+    } else {
+        shortest((1 << 52) | mant, (bexp as i32) - 1023 - 52 - 2, mant, bexp)
     }
-    if rem > 0 {
-        var carry: u32 = 0
-        var i: usize = 0
-        while i < b.n {
-            let v = b.w[i]
-            b.w[i] = (v << rem) | carry
-            carry = v >> (32 - rem)
-            i += 1
-        }
-        if carry != 0 && b.n < 42 {
-            b.w[b.n] = carry
-            b.n += 1
-        }
-    }
-    big_trim(b)
+    d.neg = neg
+    d
 }
 
-fn big_mul_pow10(b: &mut Big, exp: u32) {
-    var e = exp
-    while e >= 9 {
-        big_mul_u32(b, 1000000000)
-        e -= 9
+// The shortest decimal of a finite binary32: its own interval, not a
+// binary64's (0.1f is 0.1, not 0.10000000149011612).
+pub fn f2d(bits: u32) -> Decimal {
+    let neg = (bits >> 31) != 0
+    let bexp = (bits >> 23) & 0xFF
+    let mant = (bits & 0x7F_FFFF) as u64
+    if bexp == 0 && mant == 0 { return Decimal { digits: 0, exp: 0, neg: neg } }
+    var d = if bexp == 0 {
+        shortest(mant, 1 - 127 - 23 - 2, mant, bexp)
+    } else {
+        shortest((1 << 23) | mant, (bexp as i32) - 127 - 23 - 2, mant, bexp)
     }
-    if e > 0 {
-        var p: u32 = 1
-        while e > 0 {
-            p *= 10
-            e -= 1
-        }
-        big_mul_u32(b, p)
-    }
+    d.neg = neg
+    d
 }
+
+// ---- the text ------------------------------------------------------------------------
 
 struct Out {
     buf: &mut [u8],
     pos: usize,
 }
 
-fn put_byte(w: &mut Out, b: u8) {
-    if w.pos < w.buf.len() {
-        w.buf[w.pos] = b
-    }
+// Bytes past the buffer are counted, not written (fmt.write's rule).
+fn put(w: &mut Out, b: u8) {
+    if w.pos < w.buf.len() { w.buf[w.pos] = b }
     w.pos += 1
 }
 
-fn put_bytes(w: &mut Out, s: &[u8]) {
-    for b in s { put_byte(w, b) }
+fn puts(w: &mut Out, s: &[u8]) {
+    for b in s { put(w, b) }
 }
 
-fn put_u32_dec(w: &mut Out, v: u32) {
-    var d: [u8; 10] = [0; 10]
+// The text of a value: NaN, inf, -inf; 0.0 and -0.0; otherwise the
+// digits in decimal notation when the value is at least 1e-4 and below
+// 1e16 ("123.0", "0.001", "3.141592653589793"), else in scientific
+// notation ("1e16", "1.5e-7", "5e-324"): Rust's Debug form, so that the
+// text always reads back as a float and says so.
+fn text(w: &mut Out, k: Kind, d: Decimal) {
+    match k {
+        Kind.NaN => {
+            puts(w, "NaN")
+            return
+        }
+        Kind.Inf => {
+            if d.neg { put(w, 45) }
+            puts(w, "inf")
+            return
+        }
+        _ => {}
+    }
+    if d.neg { put(w, 45) }
+    if d.digits == 0 {
+        puts(w, "0.0")
+        return
+    }
+    var ds: [u8; 20] = [0; 20]
     var n: usize = 0
-    var x = v
-    loop {
-        d[n] = 48 + (x % 10) as u8
-        n += 1
+    var x = d.digits
+    while x != 0 {
+        ds[19 - n] = 48 + (x % 10) as u8
         x = x / 10
-        if x == 0 { break }
+        n += 1
     }
-    while n > 0 {
-        n -= 1
-        put_byte(w, d[n])
-    }
-}
-
-// Floor of (x * 19728) / 65536 ≈ floor(x * log10(2)).
-fn estimate_log10_pow2(x: i32) -> i32 {
-    let prod = (x as i64) * 19728
-    if prod >= 0 {
-        (prod >> 16) as i32
-    } else {
-        -(((0 - prod + 65535) >> 16) as i32)
-    }
-}
-
-fn highest_bit_u64(v: u64) -> i32 {
-    var x = v
-    var b: i32 = 0
-    while x > 1 {
-        x = x >> 1
-        b += 1
-    }
-    b
-}
-
-// Core shortest round-trip decimal generator for positive finite float
-// m * 2^e2 with round-to-even ties.
-fn format_finite(
-    neg: bool,
-    m: u64,
-    e2: i32,
-    lower_closer: bool,
-    out: &mut [u8],
-) -> usize {
-    let is_even = (m & 1) == 0
-    var r = big_zero()
-    var s = big_zero()
-    var mp = big_zero()
-    var mm = big_zero()
-
-    if e2 >= 0 {
-        let sh = e2 as u32
-        if !lower_closer {
-            r = big_from_u64(m)
-            big_shl(&mut r, sh + 1)
-            s = big_from_u64(2)
-            mp = big_from_u64(1)
-            big_shl(&mut mp, sh)
-            mm = big_from_u64(1)
-            big_shl(&mut mm, sh)
-        } else {
-            r = big_from_u64(m)
-            big_shl(&mut r, sh + 2)
-            s = big_from_u64(4)
-            mp = big_from_u64(1)
-            big_shl(&mut mp, sh + 1)
-            mm = big_from_u64(1)
-            big_shl(&mut mm, sh)
-        }
-    } else {
-        let sh = (0 - e2) as u32
-        if !lower_closer {
-            r = big_from_u64(m << 1)
-            s = big_from_u64(1)
-            big_shl(&mut s, sh + 1)
-            mp = big_from_u64(1)
-            mm = big_from_u64(1)
-        } else {
-            r = big_from_u64(m << 2)
-            s = big_from_u64(1)
-            big_shl(&mut s, sh + 2)
-            mp = big_from_u64(2)
-            mm = big_from_u64(1)
-        }
-    }
-
-    let bit_len = highest_bit_u64(m)
-    var k = estimate_log10_pow2(e2 + bit_len)
-    if k > 0 {
-        big_mul_pow10(&mut s, k as u32)
-    } else if k < 0 {
-        let p = (0 - k) as u32
-        big_mul_pow10(&mut r, p)
-        big_mul_pow10(&mut mp, p)
-        big_mul_pow10(&mut mm, p)
-    }
-
-    // Scale fixup: ensure s represents the smallest 10^k above the upper bound.
-    loop {
-        let hi = big_add(&r, &mp)
-        let c = big_cmp(&hi, &s)
-        if (is_even && c >= 0) || (!is_even && c > 0) {
-            big_mul_u32(&mut s, 10)
-            k += 1
-        } else {
-            break
-        }
-    }
-    loop {
-        var hi10 = big_add(&r, &mp)
-        big_mul_u32(&mut hi10, 10)
-        let c = big_cmp(&hi10, &s)
-        if (is_even && c < 0) || (!is_even && c <= 0) {
-            big_mul_u32(&mut r, 10)
-            big_mul_u32(&mut mp, 10)
-            big_mul_u32(&mut mm, 10)
-            k -= 1
-        } else {
-            break
-        }
-    }
-
-    // Emit shortest round-trip decimal digits.
-    var digits: [u8; 24] = [0; 24]
-    var ndigits: usize = 0
-    while ndigits < 24 {
-        big_mul_u32(&mut r, 10)
-        big_mul_u32(&mut mp, 10)
-        big_mul_u32(&mut mm, 10)
-        var d: u8 = 0
-        while big_cmp(&r, &s) >= 0 {
-            big_sub_assign(&mut r, &s)
-            d += 1
-        }
-        let c_lo = big_cmp(&r, &mm)
-        let low = if is_even { c_lo <= 0 } else { c_lo < 0 }
-        let r_plus = big_add(&r, &mp)
-        let c_hi = big_cmp(&r_plus, &s)
-        let high = if is_even { c_hi >= 0 } else { c_hi > 0 }
-
-        if !low && !high {
-            digits[ndigits] = d
-            ndigits += 1
-        } else if low && !high {
-            digits[ndigits] = d
-            ndigits += 1
-            break
-        } else if !low && high {
-            digits[ndigits] = d + 1
-            ndigits += 1
-            break
-        } else {
-            // Both bounds satisfied: pick closer to exact value, tie to even.
-            var r2 = r
-            big_shl(&mut r2, 1)
-            let ct = big_cmp(&r2, &s)
-            if ct < 0 {
-                digits[ndigits] = d
-            } else if ct > 0 {
-                digits[ndigits] = d + 1
-            } else if (d & 1) == 0 {
-                digits[ndigits] = d
-            } else {
-                digits[ndigits] = d + 1
+    let first = 20 - n
+    let sci = d.exp + (n as i32) - 1
+    if sci < -4 || sci >= 16 {
+        put(w, ds[first])
+        if n > 1 {
+            put(w, 46)
+            var i = first + 1
+            while i < 20 {
+                put(w, ds[i])
+                i += 1
             }
-            ndigits += 1
-            break
         }
+        put(w, 101)
+        var e = sci
+        if e < 0 {
+            put(w, 45)
+            e = 0 - e
+        }
+        if e >= 100 { put(w, 48 + (e / 100) as u8) }
+        if e >= 10 { put(w, 48 + (e / 10 % 10) as u8) }
+        put(w, 48 + (e % 10) as u8)
+        return
     }
+    if d.exp >= 0 {
+        var i = first
+        while i < 20 {
+            put(w, ds[i])
+            i += 1
+        }
+        var z: i32 = 0
+        while z < d.exp {
+            put(w, 48)
+            z += 1
+        }
+        puts(w, ".0")
+        return
+    }
+    if sci >= 0 {
+        let point = first + (sci as usize) + 1
+        var i = first
+        while i < 20 {
+            if i == point { put(w, 46) }
+            put(w, ds[i])
+            i += 1
+        }
+        return
+    }
+    puts(w, "0.")
+    var z: i32 = 1
+    while z < 0 - sci {
+        put(w, 48)
+        z += 1
+    }
+    var i = first
+    while i < 20 {
+        put(w, ds[i])
+        i += 1
+    }
+}
 
-    // Render sign + fixed or scientific notation.
+// The text of a binary64 into out, its length the result (bytes past out
+// are counted, not written: at most 24 are needed).
+pub fn format64(bits: u64, out: &mut [u8]) -> usize {
     var w = Out { buf: out, pos: 0 }
-    if neg { put_byte(&mut w, 45) }
-    let exp10 = k - 1
-
-    if exp10 >= -4 && exp10 < 16 {
-        if k >= ndigits as i32 {
-            var i: usize = 0
-            while i < ndigits {
-                put_byte(&mut w, 48 + digits[i])
-                i += 1
-            }
-            var z = (k as usize) - ndigits
-            while z > 0 {
-                put_byte(&mut w, 48)
-                z -= 1
-            }
-            put_byte(&mut w, 46)
-            put_byte(&mut w, 48)
-        } else if k > 0 {
-            let split = k as usize
-            var i: usize = 0
-            while i < split {
-                put_byte(&mut w, 48 + digits[i])
-                i += 1
-            }
-            put_byte(&mut w, 46)
-            while i < ndigits {
-                put_byte(&mut w, 48 + digits[i])
-                i += 1
-            }
-        } else {
-            put_byte(&mut w, 48)
-            put_byte(&mut w, 46)
-            var z = (0 - k) as usize
-            while z > 0 {
-                put_byte(&mut w, 48)
-                z -= 1
-            }
-            var i: usize = 0
-            while i < ndigits {
-                put_byte(&mut w, 48 + digits[i])
-                i += 1
-            }
-        }
-    } else {
-        put_byte(&mut w, 48 + digits[0])
-        if ndigits > 1 {
-            put_byte(&mut w, 46)
-            var i: usize = 1
-            while i < ndigits {
-                put_byte(&mut w, 48 + digits[i])
-                i += 1
-            }
-        }
-        put_byte(&mut w, 101) // 'e'
-        if exp10 < 0 {
-            put_byte(&mut w, 45)
-            put_u32_dec(&mut w, (0 - exp10) as u32)
-        } else {
-            put_u32_dec(&mut w, exp10 as u32)
-        }
+    let k = kind64(bits)
+    let d = match k {
+        Kind.Finite => d2d(bits),
+        _ => Decimal { digits: 0, exp: 0, neg: (bits >> 63) != 0 },
     }
+    text(&mut w, k, d)
     w.pos
 }
 
-// Formats an IEEE-754 binary64 bit pattern into `out` using shortest
-// round-trip decimal representation. Returns bytes written (or needed).
-pub fn format_f64_bits(bits: u64, out: &mut [u8]) -> usize {
-    let neg = (bits >> 63) != 0
-    let biased = ((bits >> 52) & 0x7FF) as u32
-    let frac = bits & 0x000F_FFFF_FFFF_FFFF
-
+// The text of a binary32 (at most 15 bytes).
+pub fn format32(bits: u32, out: &mut [u8]) -> usize {
     var w = Out { buf: out, pos: 0 }
-    if biased == 0x7FF {
-        if frac != 0 {
-            put_bytes(&mut w, "NaN")
-        } else if neg {
-            put_bytes(&mut w, "-inf")
-        } else {
-            put_bytes(&mut w, "inf")
-        }
-        return w.pos
+    let k = kind32(bits)
+    let d = match k {
+        Kind.Finite => f2d(bits),
+        _ => Decimal { digits: 0, exp: 0, neg: (bits >> 31) != 0 },
     }
-    if biased == 0 && frac == 0 {
-        if neg {
-            put_bytes(&mut w, "-0.0")
-        } else {
-            put_bytes(&mut w, "0.0")
-        }
-        return w.pos
-    }
-    let m: u64 = if biased == 0 { frac } else { (1 << 52) | frac }
-    let e2: i32 = if biased == 0 { -1074 } else { (biased as i32) - 1075 }
-    let lower_closer = frac == 0 && biased > 1
-    format_finite(neg, m, e2, lower_closer, out)
-}
-
-// Formats an IEEE-754 binary32 bit pattern into `out` using shortest
-// round-trip decimal representation. Returns bytes written (or needed).
-pub fn format_f32_bits(bits: u32, out: &mut [u8]) -> usize {
-    let neg = (bits >> 31) != 0
-    let biased = (bits >> 23) & 0xFF
-    let frac = bits & 0x007F_FFFF
-
-    var w = Out { buf: out, pos: 0 }
-    if biased == 0xFF {
-        if frac != 0 {
-            put_bytes(&mut w, "NaN")
-        } else if neg {
-            put_bytes(&mut w, "-inf")
-        } else {
-            put_bytes(&mut w, "inf")
-        }
-        return w.pos
-    }
-    if biased == 0 && frac == 0 {
-        if neg {
-            put_bytes(&mut w, "-0.0")
-        } else {
-            put_bytes(&mut w, "0.0")
-        }
-        return w.pos
-    }
-    let m: u64 = if biased == 0 { frac as u64 } else { ((1 << 23) | frac) as u64 }
-    let e2: i32 = if biased == 0 { -149 } else { (biased as i32) - 150 }
-    let lower_closer = frac == 0 && biased > 1
-    format_finite(neg, m, e2, lower_closer, out)
+    text(&mut w, k, d)
+    w.pos
 }

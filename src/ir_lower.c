@@ -7802,6 +7802,21 @@ static void lower_static(struct lower *L, struct decl *d)
 		static_of(L, d);
 }
 
+/* Does fn type t name a float the target has no FPU for (docs/ir.md §8)?
+ * The eager lowering leaves such a function to a call that reaches it. */
+static int float_less(struct lower *L, const struct type *t)
+{
+	int f32 = fpu32(L), f64 = fpu64(L);
+	if (!t || t->kind != TY_FN)
+		return 0;
+	for (uint32_t i = 0; i <= t->n; i++) {
+		const struct type *a = i < t->n ? t->list[i] : t->a;
+		if (a && a->kind == TY_FLOAT && bad_type((struct type *)a, 0, f32, f64))
+			return 1;
+	}
+	return 0;
+}
+
 struct ir_program *ir_lower(struct program *p)
 {
 	struct ir_program *ir = ir_new(p);
@@ -7826,7 +7841,7 @@ struct ir_program *ir_lower(struct program *p)
 			struct node *root = p->mods[i]->files[f].root;
 			for (uint32_t k = 0; k < root->n; k++) {
 				struct node *x = root->list[k];
-				if (x->kind != N_FN || !ir_lowered_alone(x))
+				if (x->kind != N_FN || !ir_lowered_alone(x) || float_less(L, x->decl->ty))
 					continue;
 				uint8_t spaces[IR_MAX_ARGS];
 				uint32_t ns = ram_spaces(x->decl, spaces);

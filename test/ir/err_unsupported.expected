@@ -2,9 +2,6 @@
 err_unsupported.mt:19:17: error: a function value outside a call is not supported by the Phase 1 IR
   19 | fn handler() -> fn() -> u8 { one }
      |                 ^~~~~~~~~~
-err_unsupported.mt:34:10: error: f32 on a part without a single-precision FPU (CAPS.fpu32) is not supported by the Phase 1 IR
-  34 | fn float(x: f32) -> u8 { 0 }
-     |          ^~~~~~
 err_unsupported.mt:6:5: error: a growing array in a function no entry point reaches (docs/stacks.md §1) is not supported by the Phase 1 IR
    6 |     var g: [u8; >..] = []
      |     ^~~~~~~~~~~~~~~~~~~~~
@@ -14,5 +11,8 @@ err_unsupported.mt:12:5: error: an integer without a width (give the binding a t
 err_unsupported.mt:29:65: error: expanding 'loop_fn' here nests more than IR_MAX_INLINE (8) calls of functions with fn parameters
   29 | fn loop_fn(f: fn() -> u8, n: u8) -> u8 { if n == 0 { 0 } else { loop_fn(f, n - f()) } }
      |                                                                 ^~~~~~~~~~~~~~~~~~~
+err_unsupported.mt:39:5: error: f32 on a part without a single-precision FPU (CAPS.fpu32) is not supported by the Phase 1 IR
+  39 |     let x: f32 = 1.5
+     |     ^~~~~~~~~~~~~~~~
 5 errors generated.
 --- exit 1

@@ -1141,6 +1141,16 @@ uint64_t a64_stack_bound(struct a64_ctx *C)
 	return need + sigs;
 }
 
+void a64_export_depths(struct a64_ctx *C)
+{
+	uint8_t *state = arena_alloc(C->a, C->nfns + 1u);
+	uint64_t *depth = arena_alloc(C->a, (C->nfns + 1u) * sizeof *depth);
+	memset(state, 0, C->nfns + 1u);
+	for (uint32_t i = 0; i < C->nfns; i++)
+		if (C->fns[i].is_export)
+			C->fns[i].depth = fn_depth(C, i, state, depth, 0, 0);
+}
+
 void a64_finish_stack(struct a64_ctx *C)
 {
 	if (C->stack_need_sym == UINT32_MAX)

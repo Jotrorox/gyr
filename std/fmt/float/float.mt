@@ -1,133 +1,120 @@
-// std.fmt.float: Host shortest round-trip f32/f64 decimal formatting.
+// fmt.float: a format call's f32 and f64 arguments as the shortest text
+// that reads back as the same value (fmt.ryu), and their bit patterns
+// (docs/fmt.md §11.3). A program that formats a float imports it:
 //
-// Extracts exact IEEE-754 binary64/binary32 bit patterns using pure
-// exact power-of-two scaling (zero unsafe, zero rounding loss) and
-// delegates to std.fmt.ryu for shortest round-trip decimal formatting.
+//     use fmt
+//     use fmt.float
+//     fmt.write(&mut line, "t = {} s", t)      // t: f32 -> "t = 0.1 s"
+//
+// The checker sends a float argument of fmt.write here; a separate module
+// so that a program that formats no float loads neither it nor fmt.ryu.
+// Only a part or host with the float in hardware (CAPS.fpu32, fpu64) has
+// such a value, so only there is any of this code reached.
+
+use fmt
 use fmt.ryu
 
-// Exact powers of two for binary exponent extraction.
-fn pow2_f64(exp: i32) -> f64 {
-    var v: f64 = 1.0
-    var base: f64 = if exp >= 0 { 2.0 } else { 0.5 }
-    var n: u32 = if exp >= 0 { exp as u32 } else { (0 - exp) as u32 }
-    while n > 0 {
-        if (n & 1) != 0 { v = v * base }
-        base = base * base
-        n = n >> 1
+// v's IEEE 754 binary32 bit pattern, by arithmetic: v scaled by powers of
+// two (each exact) until its significand is an integer, which converts
+// exactly. NaN gives the quiet NaN 0x7FC00000.
+pub fn f32_bits(v: f32) -> u32 {
+    if v != v { return 0x7FC0_0000 }
+    let one: f32 = 1.0
+    let neg = v < 0.0 || (v == 0.0 && one / v < 0.0)
+    let sign: u32 = if neg { 0x8000_0000 } else { 0 }
+    var x = if neg { -v } else { v }
+    if x == 0.0 { return sign }
+    if x * 0.5 == x { return sign | 0x7F80_0000 }   // an infinity
+    // x = 1.f x 2^e, x scaled into [1, 2) by powers of two: exact both ways
+    var e: i32 = 0
+    while x >= 65536.0 {
+        x = x * 0.0000152587890625   // 2^-16
+        e += 16
     }
-    v
-}
-
-// Extracts the exact IEEE-754 binary64 bit representation of `val`.
-pub fn f64_to_bits(val: f64) -> u64 {
-    if val != val {
-        return 0x7FF8_0000_0000_0000
-    }
-    if val == 0.0 {
-        let one: f64 = 1.0
-        let inv = one / val
-        return if inv < 0.0 { 0x8000_0000_0000_0000 } else { 0 }
-    }
-    let neg = val < 0.0
-    var x: f64 = if neg { -val } else { val }
-    let sign_bit: u64 = if neg { 0x8000_0000_0000_0000 } else { 0 }
-
-    // Infinity check: +inf * 0.5 == +inf for nonzero finite-or-inf x.
-    if x * 0.5 == x {
-        return sign_bit | 0x7FF0_0000_0000_0000
-    }
-
-    // Binary search exact power-of-two exponent so x lands in [1.0, 2.0).
-    // Multiplying/dividing by exact powers of two preserves all 53 significand bits.
-    var exp: i32 = 0
-    // Lift subnormals into normal range by multiplying by 2^54.
-    let min_normal = pow2_f64(-1022)
-    if x < min_normal {
-        x = x * pow2_f64(54)
-        exp -= 54
-    }
-
-    let steps: [i32; 10] = [512, 256, 128, 64, 32, 16, 8, 4, 2, 1]
-    for i in 0..10 {
-        let s = steps[i]
-        let hi = pow2_f64(s)
-        if x >= hi {
-            x = x * pow2_f64(0 - s)
-            exp += s
-        } else {
-            let lo = pow2_f64(0 - s)
-            if x < lo {
-                x = x * hi
-                exp -= s
-            }
-        }
-    }
-    if x >= 2.0 {
+    while x >= 2.0 {
         x = x * 0.5
-        exp += 1
-    } else if x < 1.0 {
+        e += 1
+    }
+    while x < 0.0000152587890625 {
+        x = x * 65536.0
+        e -= 16
+    }
+    while x < 1.0 {
         x = x * 2.0
-        exp -= 1
+        e -= 1
     }
-
-    // Now 1.0 <= x < 2.0; x * 2^52 is an exact integer in [2^52, 2^53).
-    let sig = (x * 4503599627370496.0) as u64
-    if exp >= -1022 {
-        let biased = (exp + 1023) as u64
-        let frac = sig & 0x000F_FFFF_FFFF_FFFF
-        sign_bit | (biased << 52) | frac
-    } else {
-        let shift = (-1022 - exp) as u32
-        let frac = sig >> shift
-        sign_bit | frac
+    if e < -126 {
+        // a subnormal: x x 2^(e + 149) is its significand, below 2^23
+        var k = e + 149
+        while k > 0 {
+            x = x * 2.0
+            k -= 1
+        }
+        return sign | (x as u32)
     }
+    let m = ((x - 1.0) * 8388608.0) as u32   // 2^23: exact
+    sign | (((e + 127) as u32) << 23) | m
 }
 
-// Extracts the exact IEEE-754 binary32 bit representation of `val`.
-pub fn f32_to_bits(val: f32) -> u32 {
-    if val != val {
-        return 0x7FC0_0000
+// v's IEEE 754 binary64 bit pattern, the same way.
+pub fn f64_bits(v: f64) -> u64 {
+    if v != v { return 0x7FF8_0000_0000_0000 }
+    let one: f64 = 1.0
+    let neg = v < 0.0 || (v == 0.0 && one / v < 0.0)
+    let sign: u64 = if neg { 0x8000_0000_0000_0000 } else { 0 }
+    var x = if neg { -v } else { v }
+    if x == 0.0 { return sign }
+    if x * 0.5 == x { return sign | 0x7FF0_0000_0000_0000 }
+    var e: i32 = 0
+    while x >= 4294967296.0 {
+        x = x * 0.00000000023283064365386962890625   // 2^-32
+        e += 32
     }
-    if val == 0.0 {
-        let one: f32 = 1.0
-        let inv = one / val
-        return if inv < 0.0 { 0x8000_0000 } else { 0 }
+    while x >= 2.0 {
+        x = x * 0.5
+        e += 1
     }
-    let neg = val < 0.0
-    var x: f32 = if neg { -val } else { val }
-    let sign_bit: u32 = if neg { 0x8000_0000 } else { 0 }
-    if x * 0.5 == x {
-        return sign_bit | 0x7F80_0000
+    while x < 0.00000000023283064365386962890625 {
+        x = x * 4294967296.0
+        e -= 32
     }
-
-    // Exact widen to f64 preserves all 24 significand bits and exponent.
-    let bits64 = f64_to_bits(x as f64)
-    let exp64 = (((bits64 >> 52) & 0x7FF) as i32) - 1023
-    let sig24 = (((1 << 52) | (bits64 & 0x000F_FFFF_FFFF_FFFF)) >> 29) as u32
-    if exp64 >= -126 {
-        let biased32 = (exp64 + 127) as u32
-        sign_bit | (biased32 << 23) | (sig24 & 0x007F_FFFF)
-    } else {
-        let shift = (-126 - exp64) as u32
-        sign_bit | (sig24 >> shift)
+    while x < 1.0 {
+        x = x * 2.0
+        e -= 1
     }
+    if e < -1022 {
+        // a subnormal: x x 2^(e + 1074) is its significand, below 2^52
+        var k = e + 1074
+        while k > 0 {
+            x = x * 2.0
+            k -= 1
+        }
+        return sign | (x as u64)
+    }
+    let m = ((x - 1.0) * 4503599627370496.0) as u64   // 2^52: exact
+    sign | (((e + 1023) as u64) << 52) | m
 }
 
-// Formats `val: f64` into `out` using shortest round-trip decimal notation.
-pub fn format_f64(val: f64, out: &mut [u8]) -> usize {
-    ryu.format_f64_bits(f64_to_bits(val), out)
+// The text of a binary32's bits ("0.1", "1e-45", "NaN").
+pub fn add_f32_bits(w: &mut fmt.Writer, bits: u32) {
+    var buf: [u8; 24] = [0; 24]
+    let n = ryu.format32(bits, &mut buf)
+    fmt.add_str(w, &buf[0..n])
 }
 
-// Formats `val: f32` into `out` using shortest round-trip decimal notation.
-pub fn format_f32(val: f32, out: &mut [u8]) -> usize {
-    ryu.format_f32_bits(f32_to_bits(val), out)
+// The text of a binary64's bits ("0.1", "5e-324", "1.7976931348623157e308").
+pub fn add_f64_bits(w: &mut fmt.Writer, bits: u64) {
+    var buf: [u8; 32] = [0; 32]
+    let n = ryu.format64(bits, &mut buf)
+    fmt.add_str(w, &buf[0..n])
 }
 
-// Direct bit-pattern entry points (also usable on targets without FPU64).
-pub fn format_f64_bits(bits: u64, out: &mut [u8]) -> usize {
-    ryu.format_f64_bits(bits, out)
-}
+// A format call's f32.
+pub fn add_f32(w: &mut fmt.Writer, v: f32) { add_f32_bits(w, f32_bits(v)) }
 
-pub fn format_f32_bits(bits: u32, out: &mut [u8]) -> usize {
-    ryu.format_f32_bits(bits, out)
-}
+// A format call's f64: THE SHIM for task 77 (docs/fmt.md §11.3). The f64
+// type is task 77's; until it gives a value's bits (a bit cast), this one
+// function takes them from f64_bits' arithmetic, which is exact. Wiring
+// task 77's f64 means replacing f64_bits(v) here, nothing else: the
+// checker already sends an f64 argument here (format_arg in src/check.c).
+pub fn add_f64(w: &mut fmt.Writer, v: f64) { add_f64_bits(w, f64_bits(v)) }

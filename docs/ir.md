@@ -742,7 +742,11 @@ accepts them, but Phase 1 has no code for them:
 - `f64` values, and `f32` values on a part without `CAPS.fpu32` (§2.6;
   `f32 on a part without a single-precision FPU (CAPS.fpu32)`, `f64 (no
   part has a double-precision FPU, and there is no software floating
-  point)`);
+  point)`). The eager lowering (`ir_lower`: `mote ir` before stage
+  reach, test/ir_corpus.sh) does not lower on its own a function whose
+  signature names such a float: std.fmt's float conversions (docs/fmt.md
+  §11.3) are in every program that uses fmt, and are lowered only where a
+  lowered function calls one, which on such a target is the error;
 - a growing array (`[T; >..]`, `[T; >..<]`) inside a struct, a tuple,
   an enum, an `Option` or another array, a reference to one inside such
   a value, a growing array in a function no entry point reaches, and a

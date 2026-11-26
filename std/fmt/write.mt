@@ -57,6 +57,13 @@ pub fn text<n: usize>(body: fn(&mut Writer)) -> Text<n> {
 // The text's bytes.
 pub fn bytes<n: usize>(t: &Text<n>) -> &[u8] { &t.bytes[0..t.len] }
 
+// A Writer over buf, for a conversion called by hand (fmt.sink's writers
+// make each piece's text so, docs/fmt.md §11.5), and the length of what it
+// wrote (past buf's end: counted, not written).
+pub fn writer(buf: &mut [u8]) -> Writer { Writer { buf: buf, n: 0 } }
+
+pub fn written(w: &Writer) -> usize { w.n }
+
 // ---- the conversions: what a format call's pieces become ------------------------
 
 fn put(w: &mut Writer, b: u8) {

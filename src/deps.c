@@ -1087,6 +1087,14 @@ static int package_toml(const struct program *p, const struct module *m, char *t
 			return is_file(toml);
 		}
 	}
+	/* A package of std (std/drivers/NAME) is shown through std's path as
+	 * given (--std ../../std), not as realpath made it. */
+	char rstd[PATH_MAX];
+	size_t sl = m->std && p->std && realpath(p->std, rstd) ? strlen(rstd) : 0;
+	if (sl && !strncmp(m->dir, rstd, sl) && m->dir[sl] == '/') {
+		snprintf(toml, n, "%s%.*s/mote.toml", p->std, (int)(l - 4 - sl), m->dir + sl);
+		return is_file(toml);
+	}
 	char cwd[4096];
 	size_t cl = getcwd(cwd, sizeof cwd) ? strlen(cwd) : 0;
 	if (cl && !strncmp(m->dir, cwd, cl) && m->dir[cl] == '/' && l - 4 > cl)

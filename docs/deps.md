@@ -311,7 +311,8 @@ with its `mote.toml` beside it, docs/drivers.md §1), by `src/deps.c`:
 module's first, else any; at the key when there is none), names the
 package, the target, the requirement and what is missing, with a note at
 `requires` (or `tier`) in the package's `mote.toml` (shown through the
-dependency's path, else from the current directory):
+dependency's path, a package of std through std's path as given, as in
+`../../std/drivers/ws2812/mote.toml`, else from the current directory):
 
 ```
 main.mt:3:5: error: package 'pixels' cannot be used on the attiny85: it requires programs, and the attiny85 does not have programs (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)

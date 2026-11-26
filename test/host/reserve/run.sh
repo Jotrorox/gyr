@@ -78,13 +78,20 @@ for h in macos-aarch64 linux-aarch64 linux-x86_64; do
 		continue
 	fi
 
-	# grown to 100 MiB, its resident set read by the program
-	ran=$((ran + 1))
-	if [ "$h" = macos-aarch64 ]; then
+	# grown to 100 MiB, its resident set read by the program (not under
+	# QEMU's user mode, the x86-64 container leg: the emulator's own pages
+	# are in the process's VmRSS and VmSize there; natively it runs)
+	if [ "$h" = linux-x86_64 ] && [ "$h" != "$native" ]; then
+		echo "host reserve: $h: grow not measured in the container (QEMU's pages are in its resident set)"
+		rc=0
+		: >"$tmp/out"
+	elif [ "$h" = macos-aarch64 ]; then
+		ran=$((ran + 1))
 		(cd "$here" && bounded 120 "$mote" run --host "$h" grow_macos.mt) </dev/null \
 			>"$tmp/out" 2>&1
 		rc=$?
 	else
+		ran=$((ran + 1))
 		rm -rf "$tmp/img-$h"   # a directory of its own per host: a container's view of a reused one may lag
 		mkdir "$tmp/img-$h"
 		(cd "$here" && "$mote" build --host "$h" grow_linux.mt -o "$tmp/img-$h/grow_linux") \

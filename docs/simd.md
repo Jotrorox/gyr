@@ -392,9 +392,9 @@ machine instruction); the selection is `x64_gen_simd` in
 which matches LLVM's assembler (Homebrew's LLVM 22 where the test finds
 it; Apple clang's checked by hand when they were added).
 
-The x86-64 backend builds no slice (a fat reference) yet (docs/x64.md):
-a program that takes one does not run, which is why the x86-64 tests of
-§11 read static arrays through references to them.
+The x86-64 backend passes a slice as a fat pair (docs/x64.md §3); the
+x86-64 tests of §11 still read static arrays through references to them,
+as they were written before it did.
 
 ## 8. `#[dispatch(f1, f2, …)]`
 

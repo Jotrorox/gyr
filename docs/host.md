@@ -174,10 +174,13 @@ The x86-64 table (`syscall_64.tbl`, 64 entries) with the same wrappers as
 linux-aarch64's over its own numbers, so that std.os's Linux file
 (`sys.linux.mt`, shared by both Linux hosts, §14) type-checks on it;
 struct stat's `st_size` is at 48 on both, and clone's argument order,
-which differs after the stack, does not matter to a fork's zeros. The
-x86-64 backend runs no executor, keeps no arguments and installs no
-signal handler yet (task 69): those programs are refused, each with its
-reason.
+which differs after the stack, does not matter to a fork's zeros. What
+differs and std.os uses is in the manifest: x86-64's packed `struct
+epoll_event` (`epoll_event`, `epoll_data`) and its `O_DIRECTORY`
+(`LINUX_O_DIRECTORY`), docs/x64.md §1. The x86-64 backend (task 69,
+docs/x64.md) runs everything the AArch64 hosts run: the executor on
+io_uring or epoll, the arguments, signal handlers, threads, data stacks
+as reservations and `--check-roots`.
 
 ## 4. `tools/syscall2mote`
 
@@ -343,7 +346,6 @@ When targeting a 64-bit host (`TARGET_PTR_SIZE == 8` / `p->host_mf != NULL`):
   `test/host/args_linux.mt`, `args_macos.mt`, `args_none.mt` — `_start`
   keeps argc, argv and envp only for a program that reads them (§10.1);
   `test/host/watch.sh` — `mote run --watch` (§10.2);
-  `test/host/err_async_main.mt` — `async fn main` on an x86-64 host
 - `test/os/` — std.os and the executor on the hosts (docs/os.md §8)
 - `test/host/run.sh` — `mote host list` (the four hosts, and a program
   checked against each), hyphen/underscore parity, 64-bit `cparse` ABIs,
@@ -393,10 +395,11 @@ struct) is
 The backends expand the built-ins: AArch64 moves the words to x0–x5 and
 the number to x8 and issues `svc #0`, or moves them to x0–x7 and calls
 through the import's bound pointer (its library from the IMPORTS entry,
-else the manifest's `boundary_lib`); x86-64 pushes the words and pops them
-into rdi, rsi, rdx, r10, r8, r9 with the number in rax and issues
-`syscall`, or into the SysV argument registers with al = 0 and calls
-through the import's GOT slot. Both treat the built-ins as calls (caller-
+else the manifest's `boundary_lib`); x86-64 moves the words by a parallel
+move into rdi, rsi, rdx, r10, r8, r9 with the number in rax and issues
+`syscall`, or into the SysV argument registers (the seventh and later on
+the stack) with al = 0 and calls through the import's GOT slot
+(docs/x64.md §5). Both treat the built-ins as calls (caller-
 saved registers clobbered). Darwin passes a variadic argument on the
 stack: an Import host's manifest lists its variadic imports in
 `VARIADIC: [Variadic; N]` (`hal.host.Variadic { name, fixed }`, checked
@@ -419,7 +422,7 @@ of its own process beyond the manifest's calls, lowered by
   from any depth: the AArch64 backend calls `__mote_exit`, which in a
   `mote run --statics` image writes the statics first (§10), then
   `exit_group` on Linux and libSystem's `_exit` on macOS; the x86-64
-  backend issues `exit_group`. std.os's `process.exit` and the
+  backend's `__mote_exit` does the same (docs/x64.md §6.3). std.os's `process.exit` and the
   executor's end (docs/exec.md §16) are it. A part's backend refuses it.
 - **`mem_u8(addr: usize) -> u8`, `mem_u32(addr: usize) -> u32`,
   `mem_word(addr: usize) -> usize`**: loads from memory the OS gave the
@@ -457,8 +460,9 @@ of its own process beyond the manifest's calls, lowered by
 
 For a host program (`--host NAME` or `[target] host`) the driver runs the
 whole pipeline and the host's backend: `a64_build` (docs: `src/a64.h`) for
-an AArch64 host, `x64_build` (docs/x64.md) for an x86-64 one; a PE32+ host
-(windows-x86_64) is refused at `mote build` until task 69. `[target] opt =
+an AArch64 host, `x64_build` (docs/x64.md) for an x86-64 one, which make
+the same image record (`struct a64_image`); a PE32+ host (windows-x86_64)
+is refused at `mote build` (its image is task 92's). `[target] opt =
 "speed"` selects the backends' speed mode, `[target] link = "dynamic"` a
 dynamic ELF, `--debug` symbols, `--check-roots` the root checks and guard pages (§13).
 
@@ -477,8 +481,7 @@ dynamic ELF, `--debug` symbols, `--check-roots` the root checks and guard pages 
   an AArch64 listing's instructions read as `llvm-objdump -d
   --no-print-imm-hex` prints them (§8, `test_a64_forms`).
   `async fn main` runs on the hosted executor (§14, docs/exec.md §16) on
-  the AArch64 hosts; on an x86-64 host it is refused at the front end
-  (task 69, test/host/err_async_main.mt).
+  every host that builds images.
   `fn main() -> u8` gives the process's exit status: `_start` ends in
   `exit_group` with it on Linux, and returns it to dyld on macOS; a
   `fn main()` exits 0.
@@ -510,7 +513,10 @@ dynamic ELF, `--debug` symbols, `--check-roots` the root checks and guard pages 
   so it is not taken for main's status) is `mote run`'s. When
   the host is the machine mote runs on (macOS or Linux on AArch64, Linux
   on x86-64) the image runs natively. Otherwise `[run] container` of
-  mote.toml, else the environment's `MOTE_CONTAINER`, is a command line
+  mote.toml, else the environment's `MOTE_CONTAINER` (for an x86-64 host
+  `MOTE_CONTAINER_AMD64`: on an Apple silicon Mac an amd64 container under
+  QEMU user mode, `podman run --rm --init --platform linux/amd64 -v
+  {dir}:/w:ro localhost/busybox:amd64 /w/{name}`), is a command line
   mote runs with `/bin/sh -c`: `{dir}` in it
   is replaced by the directory holding the image, `{name}` by the image's
   file name and `{image}` by its path; when it names neither `{name}` nor
@@ -564,9 +570,8 @@ src/a64.c) and emits the stores before anything else in `_start`; a
 program that never reads its arguments has no `ARGS` and no such code
 (`test/host/args_linux.mt`, `args_macos.mt` with them, `args_none.mt`
 and `hello.mt` without). std.os.env reads the strings where the OS left
-them (`mem_word`, `mem_u8`, §9.1; docs/os.md §6). The x86-64 backend
-does not keep them yet: a program that reads `ARGS` is refused there
-(task 69).
+them (`mem_word`, `mem_u8`, §9.1; docs/os.md §6). The x86-64 backend's
+`_start` keeps them the same way (docs/x64.md §6.1).
 
 ### 10.2 `mote run --watch`
 
@@ -648,11 +653,10 @@ guard on purpose and are counted apart (§13.4).
 
 On a part the simulator's write hook watches every store against the
 regions the compiler states (docs/sim.md §9.3, docs/avr.md §9); a host has
-no simulator. `--check-roots` (`mote build`, `size`, `run`, `test` for an
-AArch64 host) is its replacement: the image checks its own stores and
-guards its own stacks. The x86-64 backend refuses the flag ("the x86-64
-backend has no root checks or guard pages yet",
-test/host/err_check_roots_x64.mt).
+no simulator. `--check-roots` (`mote build`, `size`, `run`, `test` for a
+host) is its replacement: the image checks its own stores and guards its
+own stacks, on both backends (the x86-64 one's helpers in docs/x64.md
+§6.5).
 
 ### 13.1 Data stacks on a host: reserved address space (tasks 72, 73)
 
@@ -738,14 +742,9 @@ guard.
 
   (`test/host/reserve/va/`: `data = "300 GB"` refused on linux-aarch64,
   taken on macos-aarch64).
-- **x86-64** keeps task 72's region: a `.bss` static of `[memory] data`
-  (at most `DS_HOST_REGION_MAX`, 1 GiB, an error naming the backend past
-  it) or the manifest's `data_stack`, split into the stacks' shares as
-  docs/stacks.md §5 says, each push onto a checked stack comparing the
-  top with its share's end, and no guard: its startup maps nothing yet
-  (task 69 makes its runtime), and a reservation without a guard would
-  be a region without a bound (`test/host/reserve/x64/err_region.mt`:
-  `data = "2 GB"` refused there).
+- **x86-64** reserves them the same way since task 69 (docs/x64.md §6.2;
+  `test/host/reserve/x64/region.mt`: `data = "2 GB"`, each checked
+  stack's reservation, which task 72's 1 GiB `.bss` region refused).
 
 **`mote size --stacks`** on an AArch64 host (docs/stacks.md §6) prints the
 reservations, the guards and the address space they take, and the
@@ -915,7 +914,6 @@ program it refuses can be built to show the check trapping. `mote ir
   links no C; without `--check-roots` the guard's trap is the same, §13.1). The
   cases are golden `mote check` cases too.
 - `test/host/roots_size.mt`: `mote size --check-roots`'s two lines;
-  `test/host/err_check_roots_x64.mt`: the x86-64 refusal;
   `test/ir/host_roots.mt`: the intrinsic.
 - `CHECK_ROOTS=1 test/host_corpus.sh` (§12): the corpus silent under the
   checks.
@@ -956,8 +954,8 @@ are written once with what differs per OS behind the same names:
   75's io_uring, the manifest's first wake kind, or epoll where a build
   chooses the fallback (`--wake`, `[target] wake`, docs/os.md §3.4).
   The process ends when `async fn main` returns
-  or nothing can wake a task again. The micro executor, priority
-  executors and an x86-64 host are refused, each with its reason.
+  or nothing can wake a task again. The micro executor and priority
+  executors are refused, each with its reason.
 - **std.os** (docs/os.md): files, directories, maps, TCP and UDP
   sockets, processes, clocks and the calendar, the arguments and the
   environment, stdio, signals. Its OS-specific half, `os.sys`, is one
@@ -1055,8 +1053,8 @@ handler:
 - **The stack.** A `--check-roots` main stack's bound (§13.2) adds the
   deepest handler and `A64_SIGFRAME_STACK` (16 KB) for the kernel's
   signal frame.
-- **x86-64.** Its `_start` installs no handler yet: a program that binds
-  one is refused at `mote build`/`run` naming task 69.
+- **x86-64.** The same, with `SA_RESTORER` naming `__mote_sigreturn`,
+  which x86-64's kernel requires of every handler (docs/x64.md §6.3).
 
 Tests: test/os/sigint.mt, sigexec.mt, sigterm.mt and
 proj/tests/signal.mt run on both AArch64 hosts; test/os/err_signal_*.mt
@@ -1176,14 +1174,16 @@ What a host gives threads, the rest being docs/threads.md:
   system calls throughout (no libc). `ThreadModel.Pthread`
   (macos-aarch64): `pthread_create` with a stack of Mote's own
   (`pthread_attr_setstack`), through libSystem's imports, as everything on
-  macOS. `ThreadModel.CreateThread` (windows-x86_64) and the x86-64
-  backend: none yet (task 69); a program with a `#[thread]` fn is refused
+  macOS. `ThreadModel.Clone3` on linux-x86_64: the same `clone3`, its TLS
+  `fs_base` (docs/x64.md §6.4). `ThreadModel.CreateThread`
+  (windows-x86_64): none yet; a program with a `#[thread]` fn is refused
   at `mote build` there.
 - **The TLS register.** `HOST.tls_reg` names what a thread program's
   statics are addressed through (docs/threads.md §4): `tpidr_el0` on
   linux-aarch64, which `CLONE_SETTLS` sets to the thread's block;
   `tpidrro_el0` on macos-aarch64, the TSD array, whose slot of a pthread
-  key holds the block.
+  key holds the block; `fs_base` on linux-x86_64, set to the block, whose
+  word at 64 is the block's own address (`mov reg, fs:[64]`).
 - **The manifests' calls** std.thread makes from Mote: `sys_futex` and
   `sys_sched_getaffinity` (both Linux hosts' tables, so std.thread
   type-checks on linux-x86_64 too), `sys_ulock_wait`, `sys_ulock_wake`

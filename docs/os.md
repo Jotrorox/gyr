@@ -54,7 +54,11 @@ host. So `os.sys` is `path.mt` everywhere and one `sys.OS.mt` per OS;
 every other module is one file for every host, written against
 `os.sys`'s names. (Both Linux hosts share `sys.linux.mt`: the x86-64
 manifest declares the same wrappers over its own table, docs/host.md
-§3.3.)
+§3.3; where the kernel's ABI differs, the manifest carries the difference:
+`LINUX_O_DIRECTORY`, which `sys.linux.mt`'s `O_DIRECTORY` is, and
+`epoll_event`/`epoll_data`, which make and read the packed `struct
+epoll_event` of x86-64 and the plain one of AArch64 for `os.epoll`,
+docs/x64.md §1.)
 
 Every module costs nothing when unused: a program that uses none of them
 loads none, and one that uses `os.clock` alone links `clock_gettime` and

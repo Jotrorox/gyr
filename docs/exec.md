@@ -1461,9 +1461,8 @@ family's files (docs/manifest.md §19: `NAME.host.mt`, beside a part's
   of a part's timer interrupt, which a host does not have, so `--exec
   micro` or `[std] exec = "micro"` with a host is an error saying so;
   priority executors (§15) are refused by `calls_check` (a host's
-  manifest names no EXECUTORS). The x86-64 backend runs no executor yet:
-  `async fn main` on `linux-x86_64` or `windows-x86_64` is an error naming
-  task 69 (test/host/err_async_main.mt).
+  manifest names no EXECUTORS). The x86-64 backend runs it as the AArch64
+  one does (task 69, docs/x64.md §6.1); `windows-x86_64` builds no image.
 - **The clock.** `now()` is `CLOCK_MONOTONIC` in microseconds (the
   manifests' `clock_gettime`), so `ticks_of(d)` is `d / 1.us() + 1` as on
   a Cortex-M part and the queue's wrap-safe u32 deadlines wrap every 71.6
@@ -1517,5 +1516,6 @@ no tick to count on a host: its host file sleeps the thread for `d`
 async calls and timer waits without spinning.
 
 Tests: test/os/ (docs/os.md §8: `echo.mt`, `idle.mt`, `ticks.mt`,
-`sleep.mt` on the AArch64 hosts where they run), test/host_corpus.sh's programs with
-`async fn main` (docs/host.md §12), test/host/err_async_main.mt.
+`sleep.mt` on every host where they run, linux-x86_64's in
+MOTE_CONTAINER_AMD64 with `--wake epoll`), test/host_corpus.sh's programs with
+`async fn main` (docs/host.md §12).

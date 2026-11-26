@@ -5,7 +5,7 @@ name: ci
 # ci-finished: it depends on every other job, so adding a job never means
 # touching branch protection.
 
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 
 jobs:
   build:
@@ -142,6 +142,28 @@ jobs:
       - uses: actions/checkout@v4
       - run: ./build.sh
       - run: MOTE_TAP_REQUIRED=1 sh test/net/host/run.sh ./mote . tap
+
+  # The speed half of Phase 4 task 69 (bench/goose/results.md, bench/simd/
+  # results.md): Mote's x86-64 backend against Goose's clang build and
+  # against intrinsics C, timed natively on an x86-64 runner (ubuntu-latest
+  # is one). Timings on a shared runner are noisy: run by hand (workflow
+  # dispatch), read, and commit the table only from a quiet machine; not
+  # part of ci-finished.
+  speed-x86:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y ninja-build clang lld
+      - run: |
+          git clone https://github.com/aardappel/goose "$RUNNER_TEMP/goose"
+          git -C "$RUNNER_TEMP/goose" checkout 1838de45
+          cmake -S "$RUNNER_TEMP/goose" -B "$RUNNER_TEMP/goose/build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          cmake --build "$RUNNER_TEMP/goose/build"
+      - run: CC=clang ./build.sh
+      - run: GOOSE="$RUNNER_TEMP/goose/build/goose" GOOSE_BENCH="$RUNNER_TEMP/goose/bench/goose" CC=clang sh bench/goose/run.sh ./mote . compare
+      - run: sh bench/simd/run.sh ./mote . x86
 
   ci-finished:
     if: always()

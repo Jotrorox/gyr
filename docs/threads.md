@@ -414,11 +414,8 @@ table:
 
 ## 9. What stays out
 
-- **x86-64**: a program with a `#[thread]` fn is refused at `mote build`,
-  `run` and `test` for an x86-64 host, `#[thread] runs on a host's
-  threads (CAPS.threads), and linux-x86_64's backend has no thread
-  runtime yet (Phase 4 task 69; docs/threads.md §9)`
-  (test/threads/err_x64.mt), as its signals are; `mote check` takes it.
+- **x86-64** runs them since task 69: `clone3` with the block as
+  `fs_base` (docs/x64.md §6.4); test/threads/run.sh's linux-x86_64 leg.
 - **Windows** (`ThreadModel.CreateThread`): with the rest of its runtime.
 - **io_uring per thread** is task 75's: each thread program's wake source
   is already its own (§2), which is where a ring slots in.
@@ -449,8 +446,7 @@ plain and with `--check-roots`, its lines against Goose's
 CPUs (10 natively here, 5 in the container). The refusals are golden
 `mote check` cases: `err_static.mt` (a plain static and an Atomic of main
 and a worker), `err_call.mt` (a thread fn called and taken as a value),
-`err_flat.mt` (queues of types with references), `err_form.mt`,
-`err_x64.mt`. `test/ir/host_threads.mt` shows the intrinsics and the
+`err_flat.mt` (queues of types with references), `err_form.mt`. `test/ir/host_threads.mt` shows the intrinsics and the
 linked programs.
 
 **The threaded Mandelbrot** (`bench/goose/mandel.mt`, Goose's

@@ -276,9 +276,9 @@ by its word address modulo 4096 words (docs/avr.md §7): on a part above
 mote.toml says `[target] host = "NAME"` (Phase 4, tasks 79 and 81;
 `test_host` in `src/driver.c`): the root is found, checked and given
 the same harness (§2.2) as for a part, and built by the host's backend
-as a **test image** (`HOST_OPT_TEST`, src/a64_rt.c) for the AArch64
-hosts. The x86-64 backend makes none yet: `--host linux-x86_64` is
-refused (task 69; test/testing/host.mt).
+as a **test image** (`HOST_OPT_TEST`, src/a64_rt.c, src/x64_rt.c) for
+the AArch64 hosts and linux-x86_64 (its trap line's offset is the call's:
+the return address less 5, docs/x64.md §6.3).
 
 The test block is two bytes of the image's `.bss`: `_start` reads the
 selected test from `argv[1]` (decimal) into the selected-test byte, and
@@ -387,8 +387,9 @@ program built for a part is an error at the attribute in every command
 §2.9); on a part, mote timing and mote sim --profile count cycles". The
 AArch64 hosts read `cntvct_el0` (an `isb` before each read) and its
 frequency `cntfrq_el0` (24 MHz on Apple silicon); the x86-64 backend
-makes no bench image yet, so `--host linux-x86_64` is refused as `mote
-test` refuses it (`rdtsc` is task 69's, with its test images).
+reads `clock_gettime(CLOCK_MONOTONIC)`, its ticks nanoseconds and its
+frequency 10^9 (rdtsc's rate is not known to the program, docs/x64.md
+§6.3).
 
 **The bench image** (`HOST_OPT_BENCH`, with `HOST_OPT_TEST` for a
 harness): `_start` reads the counter just before its call of `main` and

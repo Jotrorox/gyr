@@ -718,7 +718,7 @@ void a64_print_size(const struct a64_image *img, FILE *out)
 			fprintf(out, "thread %s: stack %" PRIu64 " bytes (unbounded: recursion or a call "
 				"through a function value)", t->name, t->stack);
 		fprintf(out, ", a guard of %" PRIu64 " bytes below; %u bytes of block (%u of header, %u of "
-			"statics, %u initialised)\n", t->guard, t->block, A64_THREAD_HEADER, t->statics,
+			"statics, %u initialised)\n", t->guard, t->block, img->thread_header ? img->thread_header : A64_THREAD_HEADER, t->statics,
 			t->init);
 	}
 }

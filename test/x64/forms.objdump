@@ -1,0 +1,342 @@
+
+forms.o:	file format elf64-x86-64
+
+Disassembly of section .text:
+
+0000000000000000 <forms>:
+       0: 48 89 d8                     	mov	rax, rbx
+       3: 4d 89 fc                     	mov	r12, r15
+       6: 44 89 c8                     	mov	eax, r9d
+       9: 66 44 89 c1                  	mov	cx, r8w
+       d: 88 d8                        	mov	al, bl
+       f: 40 88 f7                     	mov	dil, sil
+      12: 40 88 ec                     	mov	spl, bpl
+      15: 40 b7 7f                     	mov	dil, 0x7f
+      18: 66 41 ba 34 12               	mov	r10w, 0x1234
+      1d: b8 78 56 34 12               	mov	eax, 0x12345678
+      22: 41 bb 2a 00 00 00            	mov	r11d, 0x2a
+      28: 48 c7 c0 c7 cf ff ff         	mov	rax, -0x3039
+      2f: 49 bf f0 de bc 9a 78 56 34 12	movabs	r15, 0x123456789abcdef0
+      39: 48 8b 03                     	mov	rax, qword ptr [rbx]
+      3c: 48 8b 04 24                  	mov	rax, qword ptr [rsp]
+      40: 49 8b 04 24                  	mov	rax, qword ptr [r12]
+      44: 48 8b 45 00                  	mov	rax, qword ptr [rbp]
+      48: 49 8b 45 00                  	mov	rax, qword ptr [r13]
+      4c: 4c 8b 44 24 20               	mov	r8, qword ptr [rsp + 0x20]
+      51: 4c 8b 85 00 f0 ff ff         	mov	r8, qword ptr [rbp - 0x1000]
+      58: 47 8b 4c 90 18               	mov	r9d, dword ptr [r8 + 4*r10 + 0x18]
+      5d: 48 8b 05 34 12 00 00         	mov	rax, qword ptr [rip + 0x1234] # 0x1298 <L3+0x10a6>
+      64: 48 89 7d f8                  	mov	qword ptr [rbp - 0x8], rdi
+      68: 40 88 3c 08                  	mov	byte ptr [rax + rcx], dil
+      6c: c7 44 24 10 44 33 22 11      	mov	dword ptr [rsp + 0x10], 0x11223344
+      74: 48 c7 45 f0 ff ff ff ff      	mov	qword ptr [rbp - 0x10], -0x1
+      7c: 40 0f b6 c7                  	movzx	eax, dil
+      80: 4d 0f b6 c1                  	movzx	r8, r9b
+      84: 0f b7 d9                     	movzx	ebx, cx
+      87: 0f b6 46 04                  	movzx	eax, byte ptr [rsi + 0x4]
+      8b: 45 0f b7 54 24 02            	movzx	r10d, word ptr [r12 + 0x2]
+      91: 48 0f be c3                  	movsx	rax, bl
+      95: 4d 0f bf dc                  	movsx	r11, r12w
+      99: 48 0f be 55 ff               	movsx	rdx, byte ptr [rbp - 0x1]
+      9e: 48 63 c1                     	movsxd	rax, ecx
+      a1: 4c 63 74 24 08               	movsxd	r14, dword ptr [rsp + 0x8]
+      a6: 48 8d 3d 40 00 00 00         	lea	rdi, [rip + 0x40]       # 0xed <forms+0xed>
+      ad: 48 8d 44 f7 10               	lea	rax, [rdi + 8*rsi + 0x10]
+      b2: 4c 8d 65 c0                  	lea	r12, [rbp - 0x40]
+      b6: 55                           	push	rbp
+      b7: 41 57                        	push	r15
+      b9: 5d                           	pop	rbp
+      ba: 41 5c                        	pop	r12
+      bc: 6a 07                        	push	0x7
+      be: 68 45 23 01 00               	push	0x12345
+      c3: 48 01 f8                     	add	rax, rdi
+      c6: 4d 29 da                     	sub	r10, r11
+      c9: 21 d1                        	and	ecx, edx
+      cb: 66 09 d8                     	or	ax, bx
+      ce: 31 c0                        	xor	eax, eax
+      d0: 4c 39 c6                     	cmp	rsi, r8
+      d3: 40 38 f7                     	cmp	dil, sil
+      d6: 48 83 c4 20                  	add	rsp, 0x20
+      da: 48 81 ec 00 02 00 00         	sub	rsp, 0x200
+      e1: 48 05 45 23 01 00            	add	rax, 0x12345
+      e7: 41 81 e1 00 ff 00 00         	and	r9d, 0xff00
+      ee: 0c 0f                        	or	al, 0xf
+      f0: 40 80 f7 01                  	xor	dil, 0x1
+      f4: 49 83 fc ff                  	cmp	r12, -0x1
+      f8: 48 03 45 f8                  	add	rax, qword ptr [rbp - 0x8]
+      fc: 09 77 04                     	or	dword ptr [rdi + 0x4], esi
+      ff: 83 0f 10                     	or	dword ptr [rdi], 0x10
+     102: 81 67 04 40 23 01 00         	and	dword ptr [rdi + 0x4], 0x12340
+     109: 41 80 08 04                  	or	byte ptr [r8], 0x4
+     10d: 48 85 c0                     	test	rax, rax
+     110: 40 84 ff                     	test	dil, dil
+     113: 48 a9 45 23 01 00            	test	rax, 0x12345
+     119: f7 c3 ff 00 00 00            	test	ebx, 0xff
+     11f: f6 07 01                     	test	byte ptr [rdi], 0x1
+     122: 48 f7 d8                     	neg	rax
+     125: 41 f7 d2                     	not	r10d
+     128: 48 f7 e1                     	mul	rcx
+     12b: f7 5c 24 08                  	neg	dword ptr [rsp + 0x8]
+     12f: 49 f7 55 00                  	not	qword ptr [r13]
+     133: 49 f7 e9                     	imul	r9
+     136: 48 f7 f3                     	div	rbx
+     139: 41 f7 fb                     	idiv	r11d
+     13c: 48 0f af c7                  	imul	rax, rdi
+     140: 44 0f af 44 24 04            	imul	r8d, dword ptr [rsp + 0x4]
+     146: 48 6b c3 0a                  	imul	rax, rbx, 0xa
+     14a: 4d 69 e5 e8 03 00 00         	imul	r12, r13, 0x3e8
+     151: 99                           	cdq
+     152: 48 99                        	cqo
+     154: 48 d1 e0                     	shl	rax
+     157: 48 c1 e0 05                  	shl	rax, 0x5
+     15b: 41 c1 e9 03                  	shr	r9d, 0x3
+     15f: 49 c1 fe 3f                  	sar	r14, 0x3f
+     163: 48 c1 c3 07                  	rol	rbx, 0x7
+     167: c1 c9 10                     	ror	ecx, 0x10
+     16a: 48 d3 e0                     	shl	rax, cl
+     16d: 49 d3 e8                     	shr	r8, cl
+     170: d3 fa                        	sar	edx, cl
+     172: 48 0f a3 c8                  	bt	rax, rcx
+     176: 4d 0f ab c8                  	bts	r8, r9
+     17a: 0f b3 d3                     	btr	ebx, edx
+     17d: 48 0f bb fe                  	btc	rsi, rdi
+     181: 48 0f ba e0 07               	bt	rax, 0x7
+     186: 41 0f ba ea 03               	bts	r10d, 0x3
+     18b: 0f c8                        	bswap	eax
+     18d: 49 0f cc                     	bswap	r12
+     190: f3 48 0f bd c3               	lzcnt	rax, rbx
+     195: f3 45 0f bc c1               	tzcnt	r8d, r9d
+     19a: f3 4d 0f b8 d3               	popcnt	r10, r11
+     19f: 48 0f 44 c3                  	cmove	rax, rbx
+     1a3: 45 0f 4c c1                  	cmovl	r8d, r9d
+     1a7: 4d 0f 43 e5                  	cmovae	r12, r13
+     1ab: 0f 94 c0                     	sete	al
+     1ae: 40 0f 95 c7                  	setne	dil
+     1b2: 41 0f 9f c2                  	setg	r10b
+     1b6: 48 93                        	xchg	rax, rbx
+     1b8: 48 87 ca                     	xchg	rcx, rdx
+     1bb: 48 87 07                     	xchg	qword ptr [rdi], rax
+     1be: f0                           	lock
+     1bf: 48 0f b1 37                  	cmpxchg	qword ptr [rdi], rsi
+     1c3: f0                           	lock
+     1c4: 45 0f b1 48 08               	cmpxchg	dword ptr [r8 + 0x8], r9d
+     1c9: f0                           	lock
+     1ca: 48 0f c1 07                  	xadd	qword ptr [rdi], rax
+     1ce: f0                           	lock
+     1cf: 40 0f c0 7e 01               	xadd	byte ptr [rsi + 0x1], dil
+     1d4: 0f ae e8                     	lfence
+     1d7: 0f ae f0                     	mfence
+     1da: 0f ae f8                     	sfence
+
+00000000000001dd <L0>:
+     1dd: e9 00 01 00 00               	jmp	0x2e2 <L3+0xf0>
+
+00000000000001e2 <L0b>:
+     1e2: eb 20                        	jmp	0x204 <L3+0x12>
+
+00000000000001e4 <L1>:
+     1e4: 0f 84 00 01 00 00            	je	0x2ea <L3+0xf8>
+
+00000000000001ea <L2>:
+     1ea: 0f 8c 00 fe ff ff            	jl	0xfffffffffffffff0 <L3+0xfffffffffffffdfe>
+
+00000000000001f0 <L2b>:
+     1f0: 75 e0                        	jne	0x1d2 <forms+0x1d2>
+
+00000000000001f2 <L3>:
+     1f2: e8 00 02 00 00               	call	0x3f7 <L3+0x205>
+     1f7: ff d0                        	call	rax
+     1f9: 41 ff d3                     	call	r11
+     1fc: ff 15 00 20 00 00            	call	qword ptr [rip + 0x2000] # 0x2202 <L3+0x2010>
+     202: ff e1                        	jmp	rcx
+     204: ff 25 00 10 00 00            	jmp	qword ptr [rip + 0x1000] # 0x120a <L3+0x1018>
+     20a: c3                           	ret
+     20b: 0f 05                        	syscall
+     20d: 0f 0b                        	ud2
+     20f: cc                           	int3
+     210: 90                           	nop
+     211: 0f 31                        	rdtsc
+     213: 0f a2                        	cpuid
+     215: f3 90                        	pause
+     217: f3 0f 10 c1                  	movss	xmm0, xmm1              # xmm0 = xmm1[0],xmm0[1,2,3]
+     21b: f3 44 0f 10 47 04            	movss	xmm8, dword ptr [rdi + 0x4]
+     221: f3 0f 11 14 24               	movss	dword ptr [rsp], xmm2
+     226: f2 41 0f 10 df               	movsd	xmm3, xmm15             # xmm3 = xmm15[0],xmm3[1]
+     22b: f2 0f 10 05 20 00 00 00      	movsd	xmm0, qword ptr [rip + 0x20] # 0x253 <L3+0x61>
+     233: f2 0f 11 4d f8               	movsd	qword ptr [rbp - 0x8], xmm1
+     238: 66 0f 6e c0                  	movd	xmm0, eax
+     23c: 66 4d 0f 6e ca               	movq	xmm9, r10
+     241: 66 0f 7e e3                  	movd	ebx, xmm4
+     245: 66 4d 0f 7e dc               	movq	r12, xmm11
+     24a: f3 0f 58 c1                  	addss	xmm0, xmm1
+     24e: f2 41 0f 58 d2               	addsd	xmm2, xmm10
+     253: f3 0f 5c ca                  	subss	xmm1, xmm2
+     257: f2 45 0f 5c c1               	subsd	xmm8, xmm9
+     25c: f3 0f 59 dc                  	mulss	xmm3, xmm4
+     260: f2 0f 59 ee                  	mulsd	xmm5, xmm6
+     264: f3 0f 5e c7                  	divss	xmm0, xmm7
+     268: f2 41 0f 5e c8               	divsd	xmm1, xmm8
+     26d: f3 0f 51 c1                  	sqrtss	xmm0, xmm1
+     271: f2 0f 51 d3                  	sqrtsd	xmm2, xmm3
+     275: 0f 2e c1                     	ucomiss	xmm0, xmm1
+     278: 66 45 0f 2e c1               	ucomisd	xmm8, xmm9
+     27d: f3 0f 5a c1                  	cvtss2sd	xmm0, xmm1
+     281: f2 0f 5a ca                  	cvtsd2ss	xmm1, xmm2
+     285: f3 0f 2a c0                  	cvtsi2ss	xmm0, eax
+     289: f3 4d 0f 2a c1               	cvtsi2ss	xmm8, r9
+     28e: f2 0f 2a c9                  	cvtsi2sd	xmm1, ecx
+     292: f2 48 0f 2a d7               	cvtsi2sd	xmm2, rdi
+     297: f3 0f 2c c0                  	cvttss2si	eax, xmm0
+     29b: f3 4d 0f 2c d3               	cvttss2si	r10, xmm11
+     2a0: f2 0f 2c d1                  	cvttsd2si	edx, xmm1
+     2a4: f2 48 0f 2c c2               	cvttsd2si	rax, xmm2
+     2a9: f3 0f 5d c1                  	minss	xmm0, xmm1
+     2ad: f2 0f 5d d3                  	minsd	xmm2, xmm3
+     2b1: f3 0f 5f e5                  	maxss	xmm4, xmm5
+     2b5: f2 0f 5f f7                  	maxsd	xmm6, xmm7
+     2b9: 0f 57 c0                     	xorps	xmm0, xmm0
+     2bc: 66 45 0f 57 c0               	xorpd	xmm8, xmm8
+     2c1: f3 0f 6f 07                  	movdqu	xmm0, xmmword ptr [rdi]
+     2c5: f3 0f 7f 4e 10               	movdqu	xmmword ptr [rsi + 0x10], xmm1
+     2ca: 66 0f 6f d3                  	movdqa	xmm2, xmm3
+     2ce: 0f 10 20                     	movups	xmm4, xmmword ptr [rax]
+     2d1: 0f 29 6c 24 20               	movaps	xmmword ptr [rsp + 0x20], xmm5
+     2d6: 66 0f fc c1                  	paddb	xmm0, xmm1
+     2da: 66 0f fd d3                  	paddw	xmm2, xmm3
+     2de: 66 0f fe e5                  	paddd	xmm4, xmm5
+     2e2: 66 0f d4 f7                  	paddq	xmm6, xmm7
+     2e6: 66 41 0f f8 c0               	psubb	xmm0, xmm8
+     2eb: 66 41 0f f9 c9               	psubw	xmm1, xmm9
+     2f0: 66 41 0f fa d2               	psubd	xmm2, xmm10
+     2f5: 66 41 0f fb db               	psubq	xmm3, xmm11
+     2fa: 66 0f d5 c1                  	pmullw	xmm0, xmm1
+     2fe: 66 0f db c1                  	pand	xmm0, xmm1
+     302: 66 0f eb d3                  	por	xmm2, xmm3
+     306: 66 0f ef e5                  	pxor	xmm4, xmm5
+     30a: 66 0f df f7                  	pandn	xmm6, xmm7
+     30e: 66 0f 74 c1                  	pcmpeqb	xmm0, xmm1
+     312: 66 0f 75 d3                  	pcmpeqw	xmm2, xmm3
+     316: 66 0f 76 e5                  	pcmpeqd	xmm4, xmm5
+     31a: 66 0f 64 c1                  	pcmpgtb	xmm0, xmm1
+     31e: 66 0f 65 d3                  	pcmpgtw	xmm2, xmm3
+     322: 66 0f 66 e5                  	pcmpgtd	xmm4, xmm5
+     326: 66 0f d7 c0                  	pmovmskb	eax, xmm0
+     32a: 66 45 0f d7 c7               	pmovmskb	r8d, xmm15
+     32f: 66 0f 70 c1 e4               	pshufd	xmm0, xmm1, 0xe4        # xmm0 = xmm1[0,1,2,3]
+     334: 66 0f 71 f0 02               	psllw	xmm0, 0x2
+     339: 66 41 0f 72 f0 04            	pslld	xmm8, 0x4
+     33f: 66 0f 73 f1 08               	psllq	xmm1, 0x8
+     344: 66 0f 71 d2 01               	psrlw	xmm2, 0x1
+     349: 66 0f 72 d3 03               	psrld	xmm3, 0x3
+     34e: 66 0f 73 d4 05               	psrlq	xmm4, 0x5
+     353: 66 0f 71 e5 07               	psraw	xmm5, 0x7
+     358: 66 0f 72 e6 0f               	psrad	xmm6, 0xf
+     35d: 0f 58 c1                     	addps	xmm0, xmm1
+     360: 0f 5c d3                     	subps	xmm2, xmm3
+     363: 0f 59 e5                     	mulps	xmm4, xmm5
+     366: 0f 5e f7                     	divps	xmm6, xmm7
+     369: 66 0f 58 c1                  	addpd	xmm0, xmm1
+     36d: 66 0f 5c d3                  	subpd	xmm2, xmm3
+     371: 66 0f 59 e5                  	mulpd	xmm4, xmm5
+     375: 66 0f 5e f7                  	divpd	xmm6, xmm7
+     379: 0f 5d c1                     	minps	xmm0, xmm1
+     37c: 0f 5f d3                     	maxps	xmm2, xmm3
+     37f: 0f c2 c1 01                  	cmpltps	xmm0, xmm1
+     383: 66 0f 38 14 ca               	blendvps	xmm1, xmm2, xmm0
+     388: 66 0f 38 40 c1               	pmulld	xmm0, xmm1
+     38d: 66 0f 38 38 d3               	pminsb	xmm2, xmm3
+     392: 66 0f 38 39 e5               	pminsd	xmm4, xmm5
+     397: 66 0f 38 3a f7               	pminuw	xmm6, xmm7
+     39c: 66 45 0f 38 3b c1            	pminud	xmm8, xmm9
+     3a2: 66 41 0f 38 3c c2            	pmaxsb	xmm0, xmm10
+     3a8: 66 41 0f 38 3d cb            	pmaxsd	xmm1, xmm11
+     3ae: 66 41 0f 38 3e d4            	pmaxuw	xmm2, xmm12
+     3b4: 66 41 0f 38 3f dd            	pmaxud	xmm3, xmm13
+     3ba: 66 41 0f 38 29 e6            	pcmpeqq	xmm4, xmm14
+     3c0: 66 41 0f 38 37 ef            	pcmpgtq	xmm5, xmm15
+     3c6: 66 0f 38 10 ca               	pblendvb	xmm1, xmm2, xmm0
+     3cb: f2 40 0f 38 f0 c7            	crc32	eax, dil
+     3d1: 66 f2 0f 38 f1 c3            	crc32	eax, bx
+     3d7: f2 45 0f 38 f1 c1            	crc32	r8d, r9d
+     3dd: f2 49 0f 38 f1 c4            	crc32	rax, r12
+     3e3: f2 48 0f 38 f1 47 08         	crc32	rax, qword ptr [rdi + 0x8]
+     3ea: c5 fe 6f 07                  	vmovdqu	ymm0, ymmword ptr [rdi]
+     3ee: c4 41 7e 7f 48 20            	vmovdqu	ymmword ptr [r8 + 0x20], ymm9
+     3f4: c4 81 7c 10 4c 88 10         	vmovups	ymm1, ymmword ptr [r8 + 4*r9 + 0x10]
+     3fb: c5 fc 11 16                  	vmovups	ymmword ptr [rsi], ymm2
+     3ff: c5 f5 fc c2                  	vpaddb	ymm0, ymm1, ymm2
+     403: c5 dd fd dd                  	vpaddw	ymm3, ymm4, ymm5
+     407: c4 41 35 fe c2               	vpaddd	ymm8, ymm9, ymm10
+     40c: c5 c5 d4 c6                  	vpaddq	ymm0, ymm7, ymm6
+     410: c5 ed f8 cb                  	vpsubb	ymm1, ymm2, ymm3
+     414: c5 e5 f9 d4                  	vpsubw	ymm2, ymm3, ymm4
+     418: c5 dd fa dd                  	vpsubd	ymm3, ymm4, ymm5
+     41c: c5 d5 fb e6                  	vpsubq	ymm4, ymm5, ymm6
+     420: c4 e2 75 40 c2               	vpmulld	ymm0, ymm1, ymm2
+     425: c5 f5 db c2                  	vpand	ymm0, ymm1, ymm2
+     429: c5 dd eb dd                  	vpor	ymm3, ymm4, ymm5
+     42d: c4 41 3d ef c0               	vpxor	ymm8, ymm8, ymm8
+     432: c5 f5 74 c2                  	vpcmpeqb	ymm0, ymm1, ymm2
+     436: c5 ed 75 cb                  	vpcmpeqw	ymm1, ymm2, ymm3
+     43a: c5 e5 76 d4                  	vpcmpeqd	ymm2, ymm3, ymm4
+     43e: c4 e2 5d 29 dd               	vpcmpeqq	ymm3, ymm4, ymm5
+     443: c5 f5 64 c2                  	vpcmpgtb	ymm0, ymm1, ymm2
+     447: c5 ed 65 cb                  	vpcmpgtw	ymm1, ymm2, ymm3
+     44b: c5 e5 66 d4                  	vpcmpgtd	ymm2, ymm3, ymm4
+     44f: c4 e2 5d 37 dd               	vpcmpgtq	ymm3, ymm4, ymm5
+     454: c5 fd d7 c1                  	vpmovmskb	eax, ymm1
+     458: c4 41 7d d7 c4               	vpmovmskb	r8d, ymm12
+     45d: c5 f4 58 c2                  	vaddps	ymm0, ymm1, ymm2
+     461: c5 dc 5c dd                  	vsubps	ymm3, ymm4, ymm5
+     465: c5 bc 59 f7                  	vmulps	ymm6, ymm8, ymm7
+     469: c4 41 2c 5e cb               	vdivps	ymm9, ymm10, ymm11
+     46e: c5 f5 58 c2                  	vaddpd	ymm0, ymm1, ymm2
+     472: c5 dd 5c dd                  	vsubpd	ymm3, ymm4, ymm5
+     476: c5 bd 59 f7                  	vmulpd	ymm6, ymm8, ymm7
+     47a: c4 41 2d 5e cb               	vdivpd	ymm9, ymm10, ymm11
+     47f: c4 e2 7d 78 c1               	vpbroadcastb	ymm0, xmm1
+     484: c4 e2 7d 79 d3               	vpbroadcastw	ymm2, xmm3
+     489: c4 62 7d 58 00               	vpbroadcastd	ymm8, dword ptr [rax]
+     48e: c4 62 7d 59 4b 08            	vpbroadcastq	ymm9, qword ptr [rbx + 0x8]
+     494: c4 e2 7d 18 ca               	vbroadcastss	ymm1, xmm2
+     499: c4 e2 7d 19 1f               	vbroadcastsd	ymm3, qword ptr [rdi]
+     49e: c5 f8 77                     	vzeroupper
+     4a1: 66 45 0f f6 f7               	psadbw	xmm14, xmm15
+     4a6: 66 0f 60 c9                  	punpcklbw	xmm1, xmm1      # xmm1 = xmm1[0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7]
+     4aa: 66 45 0f 61 c9               	punpcklwd	xmm9, xmm9      # xmm9 = xmm9[0,0,1,1,2,2,3,3]
+     4af: 66 0f 6c d3                  	punpcklqdq	xmm2, xmm3      # xmm2 = xmm2[0],xmm3[0]
+     4b3: 66 0f da c1                  	pminub	xmm0, xmm1
+     4b7: 66 44 0f de c1               	pmaxub	xmm8, xmm1
+     4bc: 66 41 0f ea d2               	pminsw	xmm2, xmm10
+     4c1: 66 0f ee dc                  	pmaxsw	xmm3, xmm4
+     4c5: 66 41 0f f1 c7               	psllw	xmm0, xmm15
+     4ca: 66 41 0f f2 cf               	pslld	xmm1, xmm15
+     4cf: 66 41 0f f3 d7               	psllq	xmm2, xmm15
+     4d4: 66 41 0f d1 df               	psrlw	xmm3, xmm15
+     4d9: 66 41 0f d2 e7               	psrld	xmm4, xmm15
+     4de: 66 41 0f d3 ef               	psrlq	xmm5, xmm15
+     4e3: 66 41 0f e1 f7               	psraw	xmm6, xmm15
+     4e8: 66 41 0f e2 ff               	psrad	xmm7, xmm15
+     4ed: 66 0f 5d c1                  	minpd	xmm0, xmm1
+     4f1: 66 41 0f 5f c1               	maxpd	xmm0, xmm9
+     4f6: c5 05 f6 f0                  	vpsadbw	ymm14, ymm15, ymm0
+     4fa: c5 ed d5 cb                  	vpmullw	ymm1, ymm2, ymm3
+     4fe: c5 ed da cb                  	vpminub	ymm1, ymm2, ymm3
+     502: c5 ed de cb                  	vpmaxub	ymm1, ymm2, ymm3
+     506: c5 ed ea cb                  	vpminsw	ymm1, ymm2, ymm3
+     50a: c5 ed ee cb                  	vpmaxsw	ymm1, ymm2, ymm3
+     50e: c4 e2 6d 38 cb               	vpminsb	ymm1, ymm2, ymm3
+     513: c4 e2 6d 3c cb               	vpmaxsb	ymm1, ymm2, ymm3
+     518: c4 e2 6d 3a cb               	vpminuw	ymm1, ymm2, ymm3
+     51d: c4 e2 6d 3e cb               	vpmaxuw	ymm1, ymm2, ymm3
+     522: c4 e2 6d 39 cb               	vpminsd	ymm1, ymm2, ymm3
+     527: c4 e2 6d 3d cb               	vpmaxsd	ymm1, ymm2, ymm3
+     52c: c4 e2 6d 3b cb               	vpminud	ymm1, ymm2, ymm3
+     531: c4 e2 6d 3f cb               	vpmaxud	ymm1, ymm2, ymm3
+     536: c5 ec 5d cb                  	vminps	ymm1, ymm2, ymm3
+     53a: c5 ec 5f cb                  	vmaxps	ymm1, ymm2, ymm3
+     53e: c5 ed 5d cb                  	vminpd	ymm1, ymm2, ymm3
+     542: c5 ed 5f cb                  	vmaxpd	ymm1, ymm2, ymm3
+     546: c4 43 7d 39 f7 01            	vextracti128	xmm15, ymm14, 0x1
+     54c: c4 e3 7d 39 d1 00            	vextracti128	xmm1, ymm2, 0x0
+     552: 0f 01 d0                     	xgetbv

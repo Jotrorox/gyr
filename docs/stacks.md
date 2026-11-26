@@ -368,10 +368,9 @@ is the trap `stack` naming the stack. The sum must fit in half the host's
 address space, 2^(HOST.va_bits − 1) bytes, else an error at `[memory]
 data` (or the first array): "the data stacks reserve N bytes of address
 space with their guards, more than half of linux-aarch64's (2^39 bytes,
-HOST.va_bits 39): lower [memory] data". On the **x86-64** host the region
-is task 72's: `[memory] data`, else the manifest's `data_stack`, at most
-1 GiB (`DS_HOST_REGION_MAX`, an error naming the backend past it), split
-as on a part, no guards. `mote size --stacks` says "the host's data_stack"
+HOST.va_bits 39): lower [memory] data". Both host backends reserve the
+stacks this way (the x86-64 one since task 69, docs/x64.md §6.2). `mote
+size --stacks` says "the host's data_stack"
 for the default and names the host's pages on its guards' line.
 
 **Guards** (`[security] mpu = "guard"`, docs/security.md §3): the region

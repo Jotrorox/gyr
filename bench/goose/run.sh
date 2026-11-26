@@ -11,8 +11,8 @@
 #
 # Each port has its size on a `// BENCH_N` line; as Goose's run_bench.py
 # does, the line is rewritten in a copy (under $TMPDIR, beside a copy of
-# mote.toml) for another size. check runs on an AArch64 host that is this
-# machine (macOS on Apple silicon, Linux on AArch64) and skips with a line
+# mote.toml) for another size. check runs on a host that is this
+# machine (macOS on Apple silicon, Linux on AArch64 or x86-64) and skips with a line
 # elsewhere; ./test/run.sh runs it.
 #
 # compare needs Goose's compiler built from its source with this machine's
@@ -46,9 +46,10 @@ host=
 case "$(uname -s) $(uname -m)" in
 "Darwin arm64") host=macos-aarch64 ;;
 "Linux aarch64") host=linux-aarch64 ;;
+"Linux x86_64") host=linux-x86_64 ;;
 esac
 if [ -z "$host" ]; then
-	echo "goose: skipped: this machine is no AArch64 host (the ports run natively)"
+	echo "goose: skipped: this machine is no host Mote builds for (the ports run natively)"
 	exit 0
 fi
 

@@ -431,6 +431,22 @@ bb0:
   ret
 }
 
+fn hal.hosts.linux_aarch64.epoll_event(%0 ret: &mut ram EpollEvent sret, %1 events: u32, %2 data: u64) -> EpollEvent {
+bb0:
+  %3: &mut ram u32 = field %0, events
+  store.ram %3, %1
+  %4: &mut ram u64 = field %0, data
+  store.ram %4, %2
+  ret
+}
+
+fn hal.hosts.linux_aarch64.epoll_data(%0 e: &ram EpollEvent) -> u64 {
+bb0:
+  %1: &ram u64 = field %0, data
+  %2: u64 = load.ram %1
+  ret %2
+}
+
 fn hal.host.fd_from_raw(%0 ret: &mut ram Fd sret, %1 raw: i32) -> Fd {
 bb0:
   %2: &mut ram i32 = field %0, raw

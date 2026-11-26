@@ -1,0 +1,67 @@
+function                                    bytes    frame
+_start                                         26        0
+main.poll                                    4971      512
+exec.full.run                                1339      112
+server.poll                                  6014      624
+os.socket.tcp.read.poll                      1199      176
+std.fmt.add_str[ram,flash]                    103       64
+std.fmt.add_u64                               334       80
+os.stdio.out                                  234       96
+os.sys.sockaddr_in                            139       64
+os.wake.ready.poll                            933      272
+std.fmt.put                                   121       32
+os.wake.io.poll                               897      272
+os.wake.take                                  321       48
+os.wake.finish                                228       64
+exec.event.now                                161       64
+os.uring.open                                1806      448
+os.uring.push                                 444      144
+os.uring.put32                                230       32
+os.uring.get32                                136        8
+os.uring.map                                  145       80
+os.uring.put32[mapped]                        230       32
+os.uring.enter                                287      128
+os.uring.reap                                 552       48
+os.uring.put64[mapped]                        128       48
+__mote_trap                                    69       40
+__mote_exit                                    17       16
+
+static                                      bytes  section
+PORT                                            4      bss
+str.0                                          43   rodata
+str.1                                           8   rodata
+str.2                                          13   rodata
+str.3                                           1   rodata
+str.4                                          15   rodata
+str.5                                          21   rodata
+hal.host.HANDLED                                8      bss
+exec.event.CURRENT                              1      bss
+os.wake.SOURCE                                 96     data
+exec.event.ARMED                                1      bss
+exec.event.ALARM_AT                             4      bss
+exec.event.FIRED                                1      bss
+exec.event.QUEUED                               1      bss
+os.wake.FLYING                                  4      bss
+os.wake.FREE_AT                                 4      bss
+os.wake.NEXT                                24576      bss
+os.wake.USED                                    4      bss
+os.wake.STATE                               12288      bss
+os.wake.RES                                 49152      bss
+str.6                                         124   rodata
+os.wake.FD_READY                                1      bss
+main.slots                                    336      bss
+server.slots                                  272      bss
+exec.ready                                      1      bss
+exec.tq_when                                    8      bss
+exec.tq_who                                     2      bss
+
+text 21064, rodata 541, data 96, bss 94752, imports 0; image 24672 bytes
+
+linux-x86_64 image: ELF64, static, 24672 bytes
+wake source: io_uring
+ELF64 EXEC, x86-64, entry 0x4000f0, 3 program headers, 0 section headers
+  type         offset     vaddr              filesz     memsz      flags align
+  LOAD         0x00000000 0x0000000000400000 0x0000555d 0x0000555d R E   0x1000
+  LOAD         0x00006000 0x0000000000406000 0x00000060 0x00017280 RW    0x1000
+  GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
+--- exit 0

@@ -40,10 +40,15 @@
 #    the host refuses is counted by the reason of its first error.
 #
 # HOST is macos-aarch64 (natively on an Apple silicon Mac, else skipped
-# with a line) or linux-aarch64 (natively on Linux on AArch64, else in the
+# with a line), linux-aarch64 (natively on Linux on AArch64, else in the
 # container MOTE_CONTAINER names, e.g. "podman run --rm --init --pull=never
 # -v {dir}:/w:ro docker.io/library/busybox /w/{name}" on an arm64 machine,
-# else skipped with a line). Without HOST, both. With CHECK_ROOTS=1 every
+# else skipped with a line) or linux-x86_64 (task 69: natively on Linux on
+# x86-64, else in MOTE_CONTAINER_AMD64, e.g. "podman run --rm --init
+# --pull=never --platform linux/amd64 -v {dir}:/w:ro localhost/busybox:amd64
+# /w/{name}", QEMU user mode, whose missing io_uring makes the executor's
+# programs build with --wake epoll there; else skipped with a line).
+# Without HOST, all three. With CHECK_ROOTS=1 every
 # run of the first two halves is made again from a --check-roots build
 # (docs/host.md §13: the root checks and the guard pages), which must end
 # alike: the suite is silent under them. VERBOSE=1 names each
@@ -57,7 +62,7 @@ mote=$1
 root=$2
 case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
 case $root in /*) ;; *) root=$(pwd)/$root ;; esac
-hosts=${3:-macos-aarch64 linux-aarch64}
+hosts=${3:-macos-aarch64 linux-aarch64 linux-x86_64}
 limit=2s
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/host_corpus.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
@@ -67,6 +72,7 @@ native=
 case "$(uname -s) $(uname -m)" in
 "Darwin arm64") native=macos-aarch64 ;;
 "Linux aarch64") native=linux-aarch64 ;;
+"Linux x86_64") native=linux-x86_64 ;;
 esac
 
 total_fail=0
@@ -139,6 +145,12 @@ want() {
 
 corpus() {   # corpus HOST
 	host=$1
+	bk=AArch64
+	[ "$host" = linux-x86_64 ] && bk=x86-64
+	# QEMU user mode (MOTE_CONTAINER_AMD64 on an arm64 machine) has no
+	# io_uring: the executor's programs wait in epoll there (docs/os.md §3.4)
+	wake=
+	[ "$host" = linux-x86_64 ] && [ "$native" != linux-x86_64 ] && wake="--wake epoll"
 	reasons=$tmp/reasons.$host
 	simreasons=$tmp/simreasons.$host
 	testreasons=$tmp/testreasons.$host
@@ -210,7 +222,7 @@ corpus() {   # corpus HOST
 		# main's own status may be 128 or more: only a signal mote run names is a fault
 		for cr in "" ${CHECK_ROOTS:+--check-roots}; do
 			# shellcheck disable=SC2086
-			out=$(cd "$dir" && "$mote" run $args $cr --host "$host" --statics --until "$limit" "$base" 2>&1)
+			out=$(cd "$dir" && "$mote" run $args $cr $wake --host "$host" --statics --until "$limit" "$base" 2>&1)
 			rc=$?
 			# how it ended: the limit, a trap and its reason, a fault, or main's
 			# return (whose status may depend on the machine: a main that takes
@@ -237,14 +249,14 @@ corpus() {   # corpus HOST
 				continue
 			fi
 			end0=$end
-			if printf '%s\n' "$out" | grep -q "\(spin\|boot\) is not supported by the AArch64 backend"; then
+			if printf '%s\n' "$out" | grep -q "\(spin\|boot\) is not supported by the $bk backend"; then
 				echo "a part's intrinsic (spin: a cycle-counted wait; boot: the boot record)" >>"$reasons"
 				break
 			fi
-			if printf '%s\n' "$out" | grep -q 'is not supported by the AArch64 backend'; then
-				why=$(printf '%s\n' "$out" | grep -m 1 'is not supported by the AArch64 backend' |
-					sed 's/^.*error: //; s/ is not supported by the AArch64 backend.*//')
-				echo "FAIL build $f: the AArch64 backend refuses $why"
+			if printf '%s\n' "$out" | grep -q "is not supported by the $bk backend"; then
+				why=$(printf '%s\n' "$out" | grep -m 1 "is not supported by the $bk backend" |
+					sed "s/^.*error: //; s/ is not supported by the $bk backend.*//")
+				echo "FAIL build $f: the $bk backend refuses $why"
 				fail=$((fail + 1))
 				break
 			fi
@@ -288,6 +300,11 @@ corpus() {   # corpus HOST
 		why=$(ir_reason "$ir")
 		if [ -n "$why" ]; then
 			echo "the program: $why" >>"$simreasons"
+			continue
+		fi
+		if [ "$host" = linux-x86_64 ] && [ "$f" = ./thumb/v8m/f32.run.sim ]; then
+			# r[3], -inf - -inf: SSE's default NaN is 0xffc00000, the FPU's 0x7fc00000
+			echo "the default NaN's sign: x86-64's SSE gives 0xffc00000, the part's FPU 0x7fc00000" >>"$simreasons"
 			continue
 		fi
 		exp=${f%.sim}.expected
@@ -340,10 +357,10 @@ EOF
 		case $part in attiny* | atmega*) avr=1 ;; esac
 		for cr in "" ${CHECK_ROOTS:+--check-roots}; do
 			# shellcheck disable=SC2086
-			out=$(cd "$dir" && "$mote" run $std $cr --host "$host" --statics --until 5s "$prog" 2>&1)
+			out=$(cd "$dir" && "$mote" run $std $cr $wake --host "$host" --statics --until 5s "$prog" 2>&1)
 			rc=$?
 			printf '%s\n' "$out" >"$tmp/run.out"
-			if grep -q '\(spin\|boot\) is not supported by the AArch64 backend' "$tmp/run.out"; then
+			if grep -q "\(spin\|boot\) is not supported by the $bk backend" "$tmp/run.out"; then
 				echo "the program: a part's intrinsic (spin: a cycle-counted wait; boot: the boot record)" >>"$simreasons"
 				break
 			fi
@@ -430,7 +447,7 @@ EOF
 	tdirs=0
 	for d in $(want test && cd "$root" && find std -type d -name tests | sort); do
 		ls "$root/$d"/*.mt >/dev/null 2>&1 || continue
-		out=$(cd "$root" && "$mote" test "$d" --host "$host" 2>&1)
+		out=$(cd "$root" && "$mote" test "$d" $wake --host "$host" 2>&1)
 		rc=$?
 		if ! printf '%s\n' "$out" | grep -q '^test  '; then
 			echo "$(classify "$out")" >>"$testreasons"
@@ -449,7 +466,7 @@ EOF
 		fi
 		if [ -n "${CHECK_ROOTS:-}" ]; then
 			# the same tests under the root checks and guard pages (task 72)
-			out=$(cd "$root" && "$mote" test "$d" --host "$host" --check-roots 2>&1)
+			out=$(cd "$root" && "$mote" test "$d" $wake --host "$host" --check-roots 2>&1)
 			rc=$?
 			if [ "$rc" -ne 0 ]; then
 				echo "FAIL mote test $d --host $host --check-roots (exit $rc)"
@@ -489,7 +506,12 @@ for h in $hosts; do
 			echo "host_corpus: linux-aarch64 skipped: not Linux on AArch64, and MOTE_CONTAINER names no container"
 			continue
 		fi ;;
-	*) echo "usage: test/host_corpus.sh MOTE ROOT [macos-aarch64|linux-aarch64]" >&2; exit 2 ;;
+	linux-x86_64)
+		if [ "$native" != linux-x86_64 ] && [ -z "${MOTE_CONTAINER_AMD64:-}" ]; then
+			echo "host_corpus: linux-x86_64 skipped: not Linux on x86-64, and MOTE_CONTAINER_AMD64 names no container"
+			continue
+		fi ;;
+	*) echo "usage: test/host_corpus.sh MOTE ROOT [macos-aarch64|linux-aarch64|linux-x86_64]" >&2; exit 2 ;;
 	esac
 	corpus "$h"
 done

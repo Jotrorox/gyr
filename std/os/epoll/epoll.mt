@@ -51,7 +51,7 @@ pub fn open(e: &mut Epoll) -> Result<(), Errno> {
 }
 
 fn ctl(e: &Epoll, op: i32, fd: i32, events: u32, data: u64) -> Result<(), Errno> {
-    let ev = EpollEvent { events: events, data: data }
+    let ev = epoll_event(events, data)
     let q = fd_from_raw(e.ep)
     var r = sys_epoll_ctl(&q, op, fd, &ev)
     match r {
@@ -92,7 +92,7 @@ pub fn wait(e: &mut Epoll, timeout_us: i64) {
     // milliseconds, rounded up; at most a day, after which the executor
     // goes round again
     let ms: i32 = if timeout_us < 0 || timeout_us >= 86_400_000_000 { 86_400_000 } else { ((timeout_us + 999) / 1000) as i32 }
-    var evs: [EpollEvent; 128] = [EpollEvent { events: 0, data: 0 }; 128]
+    var evs: [EpollEvent; 128] = [epoll_event(0, 0); 128]
     let none: u64 = 0
     let mask = if host.HANDLED != 0 { host.addr_of(&none) } else { 0 }
     let q = fd_from_raw(e.ep)
@@ -104,7 +104,7 @@ pub fn wait(e: &mut Epoll, timeout_us: i64) {
     }
     var j: usize = 0
     while j < got && j < BATCH {
-        wake.complete(evs[j].data, 0)
+        wake.complete(epoll_data(&evs[j]), 0)
         j += 1
     }
 }
@@ -112,14 +112,14 @@ pub fn wait(e: &mut Epoll, timeout_us: i64) {
 pub fn wait_fd(e: &mut Epoll, fd: i32, interest: Interest) -> Result<(), Errno> {
     open(e)?
     ctl(e, EPOLL_CTL_ADD, fd, events_of(interest), wake.WAIT_FD)?
-    var evs: [EpollEvent; 1] = [EpollEvent { events: 0, data: 0 }]
+    var evs: [EpollEvent; 1] = [epoll_event(0, 0)]
     loop {
         let q = fd_from_raw(e.ep)
         let r = sys_epoll_pwait(&q, &mut evs, -1, 0, 8)
         let _ = fd_into_raw(q)
         match r {
             Ok(n) => {
-                if n > 0 && evs[0].data == wake.WAIT_FD {
+                if n > 0 && epoll_data(&evs[0]) == wake.WAIT_FD {
                     return Ok(())
                 }
             }

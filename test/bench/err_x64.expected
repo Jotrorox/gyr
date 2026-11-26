@@ -1,4 +1,0 @@
---- stderr
-mote: error: bench: host linux-x86_64: the x86-64 backend makes no bench images yet (rdtsc, with its test images, is Phase 4 task 69's); mote bench runs on the AArch64 hosts (docs/tools.md §2.9)
-1 error generated.
---- exit 1

@@ -1,42 +1,59 @@
-/* x86-64 branch relaxation, RIP-relative linking, and ELF64 emission
- * (Phase 4, Task 69).
- *
- * Intra-function conditional/unconditional branches relax cleanly between
- * 2-byte rel8 and 5/6-byte rel32 before ELF64 section layout is computed.
- * Cross-function calls (call rel32) and RIP-relative accesses ([rip+disp32])
- * have fixed byte widths regardless of displacement, so final encoding
- * completes in a single pass once elf64_*_layout() supplies exact vaddrs. */
+/* The x86-64 backend's linking and image (Phase 4, task 69; docs/x64.md
+ * §6): each function's branches relaxed between rel8 and rel32 to a fixed
+ * point, .rodata, .data and .bss packed (the statics, then the runtime's
+ * own), the ELF64 writer's layout asked for, every address assigned, the
+ * machine instructions encoded with their displacements (calls and
+ * rip-relative references are fixed-size), and the static ELF64 file
+ * written; the image's tables (functions, statics, lines, trap sites) for
+ * the driver, and the listing and size table. */
 
 #include "x64_impl.h"
 
 #include "diag.h"
+#include "elf64.h"
 
-#include <limits.h>
+#include <inttypes.h>
+#include <stdarg.h>
 #include <string.h>
 
-static uint64_t align_up64(uint64_t v, uint64_t a)
+static int link_error(struct x64_ctx *C, const char *fmt, ...) DIAG_PRINTF(2, 3);
+
+static int link_error(struct x64_ctx *C, const char *fmt, ...)
 {
-	if (a <= 1u)
-		return v;
-	return (v + a - 1u) & ~(a - 1u);
+	char buf[512];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(buf, sizeof buf, fmt, ap);
+	va_end(ap);
+	error_plain("%s", buf);
+	C->errors++;
+	return -1;
 }
 
-/* Encodes a single x64_mi into buf (must hold at least 16 bytes) using `disp`
- * as the relative displacement for branch / call / RIP-relative forms. */
+static int fits_i32(int64_t v)
+{
+	return v >= INT32_MIN && v <= INT32_MAX;
+}
+
+/* One machine instruction into buf (16 bytes), disp the displacement of a
+ * branch, call or rip-relative operand; returns its length. */
 static size_t encode_mi(const struct x64_mi *m, uint8_t *buf, int32_t disp)
 {
 	switch (m->kind) {
 	case XM_LABEL:
-	case XM_BLOCK:
+	case XM_LINE:
+	case XM_TRAPMARK:
 		return 0;
 	case XM_RAW:
 		memcpy(buf, &m->imm, m->sz);
 		return m->sz;
 	case XM_MOV_RR:
 		return x64_mov_rr(buf, m->sz, m->rd, m->rs);
-	case XM_MOV_RI32:
-		return x64_mov_ri32(buf, m->sz, m->rd, (int32_t)m->imm);
-	case XM_MOV_RI64:
+	case XM_MOV_RI:
+		if (m->sz != X64_SZ64 || (m->imm >= 0 && m->imm <= (int64_t)UINT32_MAX))
+			return x64_mov_ri32(buf, X64_SZ32, m->rd, (int32_t)(uint32_t)m->imm);
+		if (fits_i32(m->imm))
+			return x64_mov_ri32(buf, X64_SZ64, m->rd, (int32_t)m->imm);
 		return x64_mov_ri64(buf, m->rd, (uint64_t)m->imm);
 	case XM_MOV_RM:
 		return x64_mov_rm(buf, m->sz, m->rd, m->mem);
@@ -45,6 +62,8 @@ static size_t encode_mi(const struct x64_mi *m, uint8_t *buf, int32_t disp)
 	case XM_MOV_MI:
 		return x64_mov_mi(buf, m->sz, m->mem, (int32_t)m->imm);
 	case XM_MOVZX_RR:
+		if (m->aux == X64_SZ32)
+			return x64_mov_rr(buf, X64_SZ32, m->rd, m->rs);
 		return x64_movzx_rr(buf, m->sz, m->aux, m->rd, m->rs);
 	case XM_MOVZX_RM:
 		return x64_movzx_rm(buf, m->sz, m->aux, m->rd, m->mem);
@@ -57,8 +76,9 @@ static size_t encode_mi(const struct x64_mi *m, uint8_t *buf, int32_t disp)
 	case XM_MOVSXD_RM:
 		return x64_movsxd_rm(buf, m->rd, m->mem);
 	case XM_LEA:
-		return x64_lea(buf, m->sz, m->rd, m->mem);
+		return x64_lea(buf, m->sz ? m->sz : X64_SZ64, m->rd, m->mem);
 	case XM_LEA_SYM:
+	case XM_LEA_LBL:
 		return x64_lea(buf, X64_SZ64, m->rd, x64_mem_rip(disp));
 	case XM_LOAD_SYM:
 		return x64_mov_rm(buf, m->sz, m->rd, x64_mem_rip(disp));
@@ -111,8 +131,7 @@ static size_t encode_mi(const struct x64_mi *m, uint8_t *buf, int32_t disp)
 	case XM_FENCE:
 		return x64_fence(buf, (enum x64_fence)m->aux);
 	case XM_JMP_LBL:
-		return m->aux ? x64_jmp_rel8(buf, (int8_t)disp)
-			      : x64_jmp_rel32(buf, disp);
+		return m->aux ? x64_jmp_rel8(buf, (int8_t)disp) : x64_jmp_rel32(buf, disp);
 	case XM_JCC_LBL:
 		return m->aux ? x64_jcc_rel8(buf, (enum x64_cc)m->cc, (int8_t)disp)
 			      : x64_jcc_rel32(buf, (enum x64_cc)m->cc, disp);
@@ -132,8 +151,8 @@ static size_t encode_mi(const struct x64_mi *m, uint8_t *buf, int32_t disp)
 		return x64_syscall(buf);
 	case XM_UD2:
 		return x64_ud2(buf);
-	case XM_NOP:
-		return x64_nop(buf);
+	case XM_INT3:
+		return x64_int3(buf);
 	case XM_PAUSE:
 		return x64_pause(buf);
 	case XM_SSE_RR:
@@ -161,201 +180,278 @@ static size_t encode_mi(const struct x64_mi *m, uint8_t *buf, int32_t disp)
 	}
 }
 
-/* Relaxes local branches inside fn and returns exact byte offsets per mi. */
-static uint32_t relax_fn(struct x64_fn *fn, arena *tmp, uint32_t **out_offs,
-			 uint32_t **out_lbl_offs)
+static int has_label(uint8_t k)
 {
-	uint32_t n = fn->nmi;
-	uint32_t nl = fn->nlabels;
-	uint32_t *offs = arena_alloc(tmp, (n + 1u) * sizeof *offs);
-	uint32_t *loffs = arena_alloc(tmp, (nl ? nl : 1u) * sizeof *loffs);
-	uint8_t scratch[16];
+	return k == XM_JMP_LBL || k == XM_JCC_LBL || k == XM_LEA_LBL;
+}
 
-	/* Start optimistically with short rel8 branches. */
-	for (uint32_t i = 0; i < n; i++) {
+/* The branches of fn relaxed: short while they reach, long when not, to
+ * a fixed point; fn->offs and fn->size. */
+static int relax_fn(struct x64_ctx *C, struct x64_fn *fn)
+{
+	uint8_t buf[16];
+	fn->offs = arena_alloc(C->a, (fn->nmi + 1u) * sizeof *fn->offs);
+	for (uint32_t i = 0; i < fn->nmi; i++) {
 		if (fn->mi[i].kind == XM_JMP_LBL || fn->mi[i].kind == XM_JCC_LBL)
 			fn->mi[i].aux = 1;
+		if (has_label(fn->mi[i].kind) &&
+		    (fn->mi[i].target >= fn->nlabels || fn->label_mi[fn->mi[i].target] == UINT32_MAX))
+			return link_error(C, "x86-64: a branch in %s goes to a label never placed", fn->name);
 	}
-
-	uint32_t total = 0;
-	for (;;) {
-		uint32_t cur = 0;
-		for (uint32_t i = 0; i < n; i++) {
-			offs[i] = cur;
-			if (fn->mi[i].kind == XM_LABEL && fn->mi[i].target < nl)
-				loffs[fn->mi[i].target] = cur;
-			cur += (uint32_t)encode_mi(&fn->mi[i], scratch, 0);
+	for (int round = 0;; round++) {
+		uint32_t pos = 0;
+		for (uint32_t i = 0; i < fn->nmi; i++) {
+			fn->offs[i] = pos;
+			size_t n = encode_mi(&fn->mi[i], buf, 0);
+			if (!n && fn->mi[i].kind != XM_LABEL && fn->mi[i].kind != XM_LINE &&
+			    fn->mi[i].kind != XM_TRAPMARK)
+				return link_error(C, "x86-64: %s has an instruction the encoder refuses (kind %u)",
+						  fn->name, fn->mi[i].kind);
+			pos += (uint32_t)n;
 		}
-		offs[n] = cur;
-		total = cur;
-
+		fn->offs[fn->nmi] = pos;
+		fn->size = pos;
 		int changed = 0;
-		for (uint32_t i = 0; i < n; i++) {
+		for (uint32_t i = 0; i < fn->nmi; i++) {
 			struct x64_mi *m = &fn->mi[i];
-			if ((m->kind == XM_JMP_LBL || m->kind == XM_JCC_LBL) && m->aux) {
-				int64_t rel = (int64_t)loffs[m->target] - (int64_t)(offs[i] + 2u);
-				if (rel < -128 || rel > 127) {
-					m->aux = 0;
-					changed = 1;
-				}
+			if ((m->kind != XM_JMP_LBL && m->kind != XM_JCC_LBL) || !m->aux)
+				continue;
+			int64_t rel = (int64_t)fn->offs[fn->label_mi[m->target]] - (int64_t)(fn->offs[i] + 2u);
+			if (rel < -128 || rel > 127) {
+				m->aux = 0;
+				changed = 1;
 			}
 		}
 		if (!changed)
-			break;
-	}
-
-	fn->size = total;
-	if (out_offs)
-		*out_offs = offs;
-	if (out_lbl_offs)
-		*out_lbl_offs = loffs;
-	return total;
-}
-
-static uint64_t sym_vaddr(const struct x64_ctx *C, uint32_t sym_id)
-{
-	const struct x64_sym *s = &C->syms[sym_id];
-	switch (s->kind) {
-	case X64SYM_FN:
-		return C->img->fns[s->idx].vaddr;
-	case X64SYM_STATIC:
-		return C->img->statics[s->idx].vaddr;
-	case X64SYM_IMPORT:
-		return C->img->got_vaddr + (uint64_t)s->idx * 8u;
-	default:
-		return 0;
+			return 0;
+		if (round > 64)
+			return link_error(C, "x86-64: the branches of %s do not settle", fn->name);
 	}
 }
 
-static void pack_statics(struct x64_ctx *C)
+static void pack_sections(struct x64_ctx *C)
 {
-	struct x64_image *img = C->img;
-	uint64_t ro_sz = 0, da_sz = 0, bs_sz = 0;
-
-	for (uint32_t i = 0; i < img->nstatics; i++) {
-		struct x64_static *st = &img->statics[i];
-		uint64_t al = st->align ? st->align : 1u;
-		if (st->sect == X64S_RODATA) {
-			ro_sz = align_up64(ro_sz, al);
-			st->off = (uint32_t)ro_sz;
-			ro_sz += st->size;
-		} else if (st->sect == X64S_DATA) {
-			da_sz = align_up64(da_sz, al);
-			st->off = (uint32_t)da_sz;
-			da_sz += st->size;
-		} else {
-			bs_sz = align_up64(bs_sz, al);
-			st->off = (uint32_t)bs_sz;
-			bs_sz += st->size;
-		}
+	struct a64_image *img = C->img;
+	uint32_t ro = 0, da = 0, bs = 0;
+	for (uint32_t i = 0; i < C->nstatics; i++) {
+		struct x64_static *st = &C->statics[i];
+		uint32_t *pos = st->sect == HOST_SECT_RODATA ? &ro : st->sect == HOST_SECT_DATA ? &da : &bs;
+		*pos = x64_align_up(*pos, st->align ? st->align : 1u);
+		st->off = *pos;
+		*pos += st->size;
 	}
-
-	img->rodata_size = ro_sz;
-	img->data_size = da_sz;
-	img->bss_size = bs_sz;
-
-	if (ro_sz) {
-		img->rodata = arena_alloc(C->a, (size_t)ro_sz);
-		memset(img->rodata, 0, (size_t)ro_sz);
-	}
-	if (da_sz) {
-		img->data = arena_alloc(C->a, (size_t)da_sz);
-		memset(img->data, 0, (size_t)da_sz);
-	}
-	for (uint32_t i = 0; i < img->nstatics; i++) {
-		const struct x64_static *st = &img->statics[i];
+	ro = x64_align_up(ro, 16u);
+	C->extra_ro_base = ro;
+	ro += C->extra_ro_len;
+	bs = x64_align_up(bs, 16u);
+	C->extra_bss_base = bs;
+	bs += C->extra_bss_len;
+	img->rodata_size = ro;
+	img->data_size = da;
+	img->bss_size = bs;
+	img->rodata = ro ? arena_alloc(C->a, ro) : NULL;
+	img->data = da ? arena_alloc(C->a, da) : NULL;
+	if (ro)
+		memset(img->rodata, 0, ro);
+	if (da)
+		memset(img->data, 0, da);
+	for (uint32_t i = 0; i < C->nstatics; i++) {
+		const struct x64_static *st = &C->statics[i];
 		if (!st->init || !st->size)
 			continue;
-		if (st->sect == X64S_RODATA)
+		if (st->sect == HOST_SECT_RODATA)
 			memcpy(img->rodata + st->off, st->init, st->size);
-		else if (st->sect == X64S_DATA)
+		else if (st->sect == HOST_SECT_DATA)
 			memcpy(img->data + st->off, st->init, st->size);
 	}
+	if (C->extra_ro_len)
+		memcpy(img->rodata + C->extra_ro_base, C->extra_ro, C->extra_ro_len);
+}
+
+/* .bss laid out again at its address, so that a static aligned to a page
+ * starts on one (a64_out.c's realign_bss) */
+static uint32_t realign_bss(struct x64_ctx *C, uint64_t bss_vaddr)
+{
+	uint32_t bs = 0;
+	for (uint32_t i = 0; i < C->nstatics; i++) {
+		struct x64_static *st = &C->statics[i];
+		if (st->sect != HOST_SECT_BSS)
+			continue;
+		uint64_t a = st->align ? st->align : 1u;
+		uint64_t at = (bss_vaddr + bs + a - 1u) / a * a;
+		st->off = (uint32_t)(at - bss_vaddr);
+		bs = st->off + st->size;
+	}
+	bs = x64_align_up(bs, 16u);
+	C->extra_bss_base = bs;
+	return bs + C->extra_bss_len;
+}
+
+static int sym_vaddr(struct x64_ctx *C, uint32_t sym, uint64_t *out)
+{
+	const struct a64_image *img = C->img;
+	if (sym >= C->nsyms)
+		return -1;
+	const struct x64_sym *s = &C->syms[sym];
+	switch (s->kind) {
+	case X64SYM_FUNC:
+		if (s->idx >= C->nfns)
+			return -1;
+		*out = C->fns[s->idx].vaddr;
+		return 0;
+	case X64SYM_STATIC: {
+		const struct x64_static *st = &C->statics[s->idx];
+		*out = (st->sect == HOST_SECT_RODATA ? img->rodata_vaddr
+			: st->sect == HOST_SECT_DATA ? img->data_vaddr : img->bss_vaddr) + st->off;
+		return 0;
+	}
+	case X64SYM_RODATA:
+		*out = img->rodata_vaddr + C->extra_ro_base + s->idx;
+		return 0;
+	case X64SYM_BSS:
+		*out = img->bss_vaddr + C->extra_bss_base + s->idx;
+		return 0;
+	case X64SYM_GOT:
+		if (!img->got_vaddr)
+			return -1;
+		*out = img->got_vaddr + (uint64_t)s->idx * 8u;
+		return 0;
+	case X64SYM_MARK:
+		if (s->idx == X64M_RW_START)
+			*out = img->data_size ? img->data_vaddr : img->bss_vaddr;
+		else if (s->idx == X64M_TEXT)
+			*out = img->text_vaddr;
+		else
+			*out = img->bss_vaddr + img->bss_size;
+		return 0;
+	default:
+		return -1;
+	}
+}
+
+static int is_sym_ref(uint8_t k)
+{
+	return k == XM_JMP_SYM || k == XM_CALL_SYM || k == XM_LEA_SYM || k == XM_LOAD_SYM ||
+	       k == XM_STORE_SYM || k == XM_CALL_GOT || k == XM_SSE_RM_SYM;
+}
+
+static int put_text(struct x64_ctx *C)
+{
+	struct a64_image *img = C->img;
+	uint8_t buf[16];
+	for (uint32_t i = 0; i < C->nfns; i++) {
+		struct x64_fn *fn = &C->fns[i];
+		for (uint32_t k = 0; k < fn->nmi; k++) {
+			const struct x64_mi *m = &fn->mi[k];
+			size_t len = encode_mi(m, buf, 0);
+			if (!len)
+				continue;
+			uint64_t pc = fn->vaddr + fn->offs[k];
+			int32_t disp = 0;
+			if (has_label(m->kind)) {
+				disp = (int32_t)((int64_t)fn->offs[fn->label_mi[m->target]] - (int64_t)(fn->offs[k] + len));
+			} else if (is_sym_ref(m->kind)) {
+				uint64_t t;
+				if (sym_vaddr(C, m->target, &t) != 0)
+					return link_error(C, "x86-64: %s refers to a symbol that has no address", fn->name);
+				t += (m->kind == XM_CALL_SYM || m->kind == XM_JMP_SYM || m->kind == XM_CALL_GOT)
+				     ? 0 : (uint64_t)m->imm;
+				int64_t rel = (int64_t)(t - (pc + len));
+				if (!fits_i32(rel))
+					return link_error(C, "x86-64: a reference in %s is out of rel32's range "
+							  "(±2 GiB)", fn->name);
+				disp = (int32_t)rel;
+			}
+			size_t n = encode_mi(m, img->text + fn->text_off + fn->offs[k], disp);
+			if (n != len)
+				return link_error(C, "x86-64: an instruction of %s changed its length", fn->name);
+		}
+	}
+	return 0;
+}
+
+static void fill_tables(struct x64_ctx *C)
+{
+	struct a64_image *img = C->img;
+	img->nfuncs = C->nfns;
+	img->funcs = arena_alloc(C->a, (C->nfns ? C->nfns : 1u) * sizeof *img->funcs);
+	uint32_t nlines = 0, ntraps = 0;
+	for (uint32_t i = 0; i < C->nfns; i++) {
+		const struct x64_fn *fn = &C->fns[i];
+		img->funcs[i] = (struct host_func_rec){fn->name, fn->vaddr, fn->size, fn->stack_frame,
+						       fn->is_export, fn->depth, fn->ir};
+		nlines += fn->nlines;
+		ntraps += fn->ntraps;
+	}
+	img->nstatics = C->nstatics;
+	img->statics = arena_alloc(C->a, (C->nstatics ? C->nstatics : 1u) * sizeof *img->statics);
+	for (uint32_t i = 0; i < C->nstatics; i++) {
+		const struct x64_static *st = &C->statics[i];
+		img->statics[i] = (struct host_static_rec){st->name, st->vaddr, st->size, st->sect};
+	}
+	img->lines = arena_alloc(C->a, (nlines ? nlines : 1u) * sizeof *img->lines);
+	img->nlines = 0;
+	for (uint32_t i = 0; i < C->nfns; i++) {
+		const struct x64_fn *fn = &C->fns[i];
+		for (uint32_t k = 0; k < fn->nlines; k++) {
+			const struct x64_line_mark *m = &fn->lines[k];
+			if (!diag_file(m->sp.file))
+				continue;
+			struct host_line_rec *l = &img->lines[img->nlines++];
+			l->vaddr = fn->vaddr + fn->offs[m->mi];
+			l->file = m->sp.file;
+			diag_line_col(m->sp.file, m->sp.start, &l->line, &l->col);
+		}
+	}
+	img->traps = arena_alloc(C->a, (ntraps ? ntraps : 1u) * sizeof *img->traps);
+	img->ntraps = 0;
+	for (uint32_t i = 0; i < C->nfns; i++) {
+		const struct x64_fn *fn = &C->fns[i];
+		for (uint32_t k = 0; k < fn->ntraps; k++)
+			img->traps[img->ntraps++] = (struct host_trap_rec){
+				fn->vaddr + fn->offs[fn->traps[k].mi], fn->traps[k].reason, fn->traps[k].sp};
+	}
+	img->nimports = C->nimports;
+	img->imports = arena_alloc(C->a, (C->nimports ? C->nimports : 1u) * sizeof *img->imports);
+	for (uint32_t i = 0; i < C->nimports; i++)
+		img->imports[i] = C->imports[i].name;
 }
 
 int x64_link_and_emit(struct x64_ctx *C)
 {
-	struct x64_image *img = C->img;
-	arena tmp;
-	arena_init(&tmp, 0);
-
-	/* 1. Relax local branches inside every function and compute .text size. */
-	uint32_t **fn_offs = arena_alloc(&tmp, (img->nfns ? img->nfns : 1u) * sizeof *fn_offs);
-	uint32_t **fn_loffs = arena_alloc(&tmp, (img->nfns ? img->nfns : 1u) * sizeof *fn_loffs);
-	uint64_t text_pos = 0;
-
-	for (uint32_t i = 0; i < img->nfns; i++) {
-		struct x64_fn *fn = &img->fns[i];
-		/* Align functions after _start on 16-byte boundaries only for speed builds;
-		 * tight packing keeps minimal static binaries well under 1 KB. */
-		if (i > 0 && (img->flags & X64_F_OPT_SPEED))
-			text_pos = align_up64(text_pos, 16u);
-		fn->text_off = (uint32_t)text_pos;
-		uint32_t sz = relax_fn(fn, &tmp, &fn_offs[i], &fn_loffs[i]);
-		text_pos += sz;
+	struct a64_image *img = C->img;
+	uint32_t pos = 0;
+	for (uint32_t i = 0; i < C->nfns; i++) {
+		struct x64_fn *fn = &C->fns[i];
+		if (relax_fn(C, fn) != 0)
+			return -1;
+		if (i > 0 && (C->flags & HOST_OPT_SPEED))
+			pos = x64_align_up(pos, 16u);
+		fn->text_off = pos;
+		pos += fn->size;
 	}
-	img->text_size = text_pos;
+	img->text_size = pos;
+	img->text = arena_alloc(C->a, pos ? pos : 1u);
+	memset(img->text, 0xCC, pos);   /* int3 between functions */
+	pack_sections(C);
 
-	/* 2. Pack .rodata, .data, and .bss. */
-	pack_statics(C);
-
-	/* 3. Build export and debug symbol tables (values filled after layout). */
-	struct elf64_sym *exports = NULL;
-	uint32_t nexports = 0;
-	if (img->flags & X64_F_SHARED) {
-		for (uint32_t i = 0; i < img->nfns; i++) {
-			if (img->fns[i].exported || img->fns[i].kind == X64F_FUNC)
-				nexports++;
-		}
-		if (nexports)
-			exports = arena_alloc(&tmp, nexports * sizeof *exports);
+	int dyn = C->nimports > 0;
+	int debug = (C->flags & HOST_OPT_DEBUG) != 0;
+	uint32_t ndbg = debug ? C->nfns + C->nstatics : 0;
+	struct elf64_sym *dbg = arena_alloc(C->a, (ndbg ? ndbg : 1u) * sizeof *dbg);
+	const char **imports = arena_alloc(C->a, (C->nimports ? C->nimports : 1u) * sizeof *imports);
+	for (uint32_t i = 0; i < C->nimports; i++)
+		imports[i] = C->imports[i].name;
+	uint32_t k = 0;
+	for (uint32_t i = 0; i < C->nfns && debug; i++)
+		dbg[k++] = (struct elf64_sym){C->fns[i].name, 0, 0, ELF64_STB_LOCAL, ELF64_STT_FUNC, ELF64_SECT_TEXT};
+	for (uint32_t i = 0; i < C->nstatics && debug; i++) {
+		const struct x64_static *st = &C->statics[i];
+		dbg[k++] = (struct elf64_sym){st->name, 0, st->size, ELF64_STB_LOCAL, ELF64_STT_OBJECT,
+					      st->sect == HOST_SECT_RODATA ? ELF64_SECT_RODATA
+					      : st->sect == HOST_SECT_DATA ? ELF64_SECT_DATA : ELF64_SECT_BSS};
 	}
 
-	struct elf64_sym *dbg_syms = NULL;
-	uint32_t ndbg_syms = 0;
-	if (img->flags & X64_F_DEBUG) {
-		ndbg_syms = img->nfns + img->nstatics;
-		if (ndbg_syms)
-			dbg_syms = arena_alloc(&tmp, ndbg_syms * sizeof *dbg_syms);
-	}
-
-	/* Populate names before layout query (names determine .dynstr/.strtab sizes). */
-	if (exports) {
-		uint32_t k = 0;
-		for (uint32_t i = 0; i < img->nfns; i++) {
-			if (img->fns[i].exported || img->fns[i].kind == X64F_FUNC) {
-				memset(&exports[k], 0, sizeof exports[k]);
-				exports[k].name = img->fns[i].name ? img->fns[i].name : "fn";
-				exports[k].bind = ELF64_STB_GLOBAL;
-				exports[k].type = ELF64_STT_FUNC;
-				exports[k].sect = ELF64_SECT_TEXT;
-				k++;
-			}
-		}
-	}
-	if (dbg_syms) {
-		uint32_t k = 0;
-		for (uint32_t i = 0; i < img->nfns; i++) {
-			memset(&dbg_syms[k], 0, sizeof dbg_syms[k]);
-			dbg_syms[k].name = img->fns[i].name ? img->fns[i].name : "fn";
-			dbg_syms[k].bind = ELF64_STB_GLOBAL;
-			dbg_syms[k].type = ELF64_STT_FUNC;
-			dbg_syms[k].sect = ELF64_SECT_TEXT;
-			k++;
-		}
-		for (uint32_t i = 0; i < img->nstatics; i++) {
-			memset(&dbg_syms[k], 0, sizeof dbg_syms[k]);
-			dbg_syms[k].name = img->statics[i].name ? img->statics[i].name : "static";
-			dbg_syms[k].bind = ELF64_STB_LOCAL;
-			dbg_syms[k].type = ELF64_STT_OBJECT;
-			dbg_syms[k].sect = (img->statics[i].sect == X64S_RODATA) ? ELF64_SECT_RODATA
-					   : (img->statics[i].sect == X64S_DATA) ? ELF64_SECT_DATA
-										 : ELF64_SECT_BSS;
-			k++;
-		}
-	}
-
-	/* 4. Query deterministic ELF64 layout. */
 	struct elf64_image ei;
 	memset(&ei, 0, sizeof ei);
 	ei.machine = EM_X86_64;
@@ -363,169 +459,93 @@ int x64_link_and_emit(struct x64_ctx *C)
 	ei.rodata_size = img->rodata_size;
 	ei.data_size = img->data_size;
 	ei.bss_size = img->bss_size;
-	ei.needed = img->needed;
-	ei.nneeded = img->nneeded;
-	ei.interp = img->hm && img->hm->loader && img->hm->loader[0] ? img->hm->loader : NULL;   /* docs/host.md §19 */
-	ei.imports = img->imports;
-	ei.nimports = img->nimports;
-	ei.exports = exports;
-	ei.nexports = nexports;
-	ei.debug = (img->flags & X64_F_DEBUG) ? 1 : 0;
-	ei.syms = dbg_syms;
-	ei.nsyms = ndbg_syms;
-
+	/* DT_NEEDED: the manifest's list, [c] shared's and the C library
+	 * (docs/host.md §19.1), else what the imports named; PT_INTERP from
+	 * HOST.loader (§19) */
+	ei.needed = C->hm && C->hm->nneeded ? (const char **)C->hm->needed : C->needed;
+	ei.nneeded = C->hm && C->hm->nneeded ? C->hm->nneeded : C->nneeded;
+	ei.interp = C->hm && C->hm->loader && C->hm->loader[0] ? C->hm->loader : NULL;
+	ei.imports = imports;
+	ei.nimports = C->nimports;
+	ei.debug = debug;
+	ei.syms = dbg;
+	ei.nsyms = ndbg;
 	struct elf64_layout lay;
-	int lrc;
-	if (img->flags & X64_F_SHARED)
-		lrc = elf64_shared_layout(&ei, &lay);
-	else if (img->flags & X64_F_DYNAMIC)
-		lrc = elf64_dynamic_layout(&ei, &lay);
-	else
-		lrc = elf64_static_layout(&ei, &lay);
-
-	if (lrc != 0) {
-		arena_free(&tmp);
-		return -1;
+	int rc = dyn ? elf64_dynamic_layout(&ei, &lay) : elf64_static_layout(&ei, &lay);
+	if (rc != 0)
+		return link_error(C, "x86-64: the ELF64 writer refused the layout");
+	uint32_t bs = realign_bss(C, lay.bss_vaddr);
+	if (bs != img->bss_size) {
+		img->bss_size = ei.bss_size = bs;
+		rc = dyn ? elf64_dynamic_layout(&ei, &lay) : elf64_static_layout(&ei, &lay);
+		if (rc != 0)
+			return link_error(C, "x86-64: the ELF64 writer refused the layout");
 	}
-
-	img->base_vaddr = lay.base_vaddr;
 	img->text_vaddr = lay.text_vaddr;
 	img->rodata_vaddr = lay.rodata_vaddr;
-	img->got_vaddr = lay.got_vaddr;
 	img->data_vaddr = lay.data_vaddr;
 	img->bss_vaddr = lay.bss_vaddr;
-
-	/* 5. Assign exact virtual addresses to every function and static. */
-	for (uint32_t i = 0; i < img->nfns; i++)
-		img->fns[i].vaddr = lay.text_vaddr + img->fns[i].text_off;
-
-	for (uint32_t i = 0; i < img->nstatics; i++) {
-		struct x64_static *st = &img->statics[i];
-		uint64_t base = (st->sect == X64S_RODATA) ? lay.rodata_vaddr
-				: (st->sect == X64S_DATA) ? lay.data_vaddr
-							  : lay.bss_vaddr;
-		st->vaddr = base + st->off;
+	img->got_vaddr = lay.got_vaddr;
+	img->is_dynamic = dyn;
+	for (uint32_t i = 0; i < C->nfns; i++)
+		C->fns[i].vaddr = img->text_vaddr + C->fns[i].text_off;
+	for (uint32_t i = 0; i < C->nstatics; i++) {
+		struct x64_static *st = &C->statics[i];
+		st->vaddr = (st->sect == HOST_SECT_RODATA ? img->rodata_vaddr
+			     : st->sect == HOST_SECT_DATA ? img->data_vaddr : img->bss_vaddr) + st->off;
 	}
-
-	img->entry_vaddr = (C->start_sym != UINT32_MAX)
-				   ? img->fns[C->syms[C->start_sym].idx].vaddr
-				   : lay.text_vaddr;
-
-	/* Update export and debug symbol values now that vaddrs are known. */
-	if (exports) {
-		uint32_t k = 0;
-		for (uint32_t i = 0; i < img->nfns; i++) {
-			if (img->fns[i].exported || img->fns[i].kind == X64F_FUNC) {
-				exports[k].value = img->fns[i].vaddr;
-				exports[k].size = img->fns[i].size;
-				k++;
-			}
-		}
+	img->entry_vaddr = C->fns[C->start_fn_idx].vaddr;
+	if (put_text(C) != 0)
+		return -1;
+	k = 0;
+	for (uint32_t i = 0; i < C->nfns && debug; i++) {
+		dbg[k].value = C->fns[i].vaddr;
+		dbg[k++].size = C->fns[i].size;
 	}
-	if (dbg_syms) {
-		uint32_t k = 0;
-		for (uint32_t i = 0; i < img->nfns; i++) {
-			dbg_syms[k].value = img->fns[i].vaddr;
-			dbg_syms[k].size = img->fns[i].size;
-			k++;
-		}
-		for (uint32_t i = 0; i < img->nstatics; i++) {
-			dbg_syms[k].value = img->statics[i].vaddr;
-			dbg_syms[k].size = img->statics[i].size;
-			k++;
-		}
-	}
-
-	/* 6. Final encoding pass into img->text. */
-	if (img->text_size) {
-		img->text = arena_alloc(C->a, (size_t)img->text_size);
-		memset(img->text, 0x90, (size_t)img->text_size); /* NOP pad */
-	}
-
-	uint8_t scratch[16];
-	for (uint32_t i = 0; i < img->nfns; i++) {
-		struct x64_fn *fn = &img->fns[i];
-		uint32_t *offs = fn_offs[i];
-		uint32_t *loffs = fn_loffs[i];
-
-		/* Count IR blocks for block address map. */
-		uint32_t nb = 0;
-		for (uint32_t j = 0; j < fn->nmi; j++) {
-			if (fn->mi[j].kind == XM_BLOCK)
-				nb++;
-		}
-		if (nb) {
-			fn->blocks = arena_alloc(C->a, nb * sizeof *fn->blocks);
-			fn->nblocks = nb;
-		}
-		uint32_t bi = 0;
-
-		for (uint32_t j = 0; j < fn->nmi; j++) {
-			const struct x64_mi *m = &fn->mi[j];
-			uint32_t cur_off = offs[j];
-			uint64_t insn_pc = fn->vaddr + cur_off;
-
-			if (m->kind == XM_BLOCK) {
-				if (bi > 0)
-					fn->blocks[bi - 1].end = insn_pc;
-				fn->blocks[bi].ir = m->target;
-				fn->blocks[bi].start = insn_pc;
-				fn->blocks[bi].end = fn->vaddr + fn->size;
-				bi++;
-				continue;
-			}
-			if (m->kind == XM_LABEL)
-				continue;
-
-			size_t len = encode_mi(m, scratch, 0);
-			int32_t disp = 0;
-
-			if (m->kind == XM_JMP_LBL || m->kind == XM_JCC_LBL) {
-				int64_t rel = (int64_t)loffs[m->target] -
-					      (int64_t)(cur_off + (uint32_t)len);
-				disp = (int32_t)rel;
-			} else if (m->kind == XM_JMP_SYM || m->kind == XM_CALL_SYM) {
-				uint64_t tv = sym_vaddr(C, m->target);
-				int64_t rel = (int64_t)tv - (int64_t)(insn_pc + len);
-				if (rel < INT32_MIN || rel > INT32_MAX) {
-					arena_free(&tmp);
-					return -1;
-				}
-				disp = (int32_t)rel;
-			} else if (m->kind == XM_LEA_SYM || m->kind == XM_LOAD_SYM ||
-				   m->kind == XM_STORE_SYM || m->kind == XM_CALL_GOT ||
-				   m->kind == XM_SSE_RM_SYM) {
-				uint64_t tv = sym_vaddr(C, m->target) + (uint64_t)m->imm;
-				int64_t rel = (int64_t)tv - (int64_t)(insn_pc + len);
-				if (rel < INT32_MIN || rel > INT32_MAX) {
-					arena_free(&tmp);
-					return -1;
-				}
-				disp = (int32_t)rel;
-			}
-
-			size_t actual = encode_mi(m, img->text + fn->text_off + cur_off, disp);
-			if (actual != len) {
-				arena_free(&tmp);
-				return -1;
-			}
-		}
-	}
-
-	/* 7. Package complete ELF64 image. */
+	for (uint32_t i = 0; i < C->nstatics && debug; i++)
+		dbg[k++].value = C->statics[i].vaddr;
 	ei.entry = img->entry_vaddr;
 	ei.text = img->text;
 	ei.rodata = img->rodata;
 	ei.data = img->data;
+	struct elf64_buf out = {0};
+	rc = dyn ? elf64_write_dynamic(C->a, &ei, &out) : elf64_write_static(C->a, &ei, &out);
+	if (rc != 0)
+		return link_error(C, "x86-64: the ELF64 writer failed");
+	img->bytes = out.bytes;
+	img->size = out.size;
+	/* the link as mote size and mote run read it (docs/host.md §19.5) */
+	img->needed = dyn ? (const char **)ei.needed : NULL;
+	img->nneeded = dyn ? ei.nneeded : 0;
+	img->loader = dyn ? (ei.interp ? ei.interp : ELF64_INTERP_X86_64) : NULL;
+	fill_tables(C);
+	return 0;
+}
 
-	int wrc;
-	if (img->flags & X64_F_SHARED)
-		wrc = elf64_write_shared(C->a, &ei, &img->elf);
-	else if (img->flags & X64_F_DYNAMIC)
-		wrc = elf64_write_dynamic(C->a, &ei, &img->elf);
-	else
-		wrc = elf64_write_static(C->a, &ei, &img->elf);
+/* ---- the dumps ----------------------------------------------------------------- */
 
-	arena_free(&tmp);
-	return wrc;
+void x64_print_asm(const struct a64_image *img, FILE *out)
+{
+	for (uint32_t i = 0; i < img->nfuncs; i++) {
+		const struct host_func_rec *f = &img->funcs[i];
+		fprintf(out, "%s%016" PRIx64 " <%s>:\n", i ? "\n" : "", f->vaddr, f->name);
+		const uint8_t *p = img->text + (f->vaddr - img->text_vaddr);
+		uint32_t off = 0;
+		while (off < f->size) {
+			char line[160], hex[64];
+			size_t n = x64_disasm(p + off, f->size - off, f->vaddr + off, line, sizeof line);
+			if (!n)
+				n = 1;
+			size_t h = 0;
+			for (size_t b = 0; b < n && h + 4 < sizeof hex; b++)
+				h += (size_t)snprintf(hex + h, sizeof hex - h, "%s%02x", b ? " " : "", p[off + b]);
+			fprintf(out, "%8" PRIx64 ":\t%-30s\t%s\n", f->vaddr + off, hex, line);
+			off += (uint32_t)n;
+		}
+	}
+}
+
+void x64_print_size(const struct a64_image *img, FILE *out)
+{
+	a64_print_size(img, out);
 }

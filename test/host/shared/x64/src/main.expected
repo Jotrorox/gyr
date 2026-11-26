@@ -1,9 +1,11 @@
-x86-64 (SysV64) ELF64: 5096 bytes total
-  .text       81 B @ 0x4001f0
-  .got         8 B @ 0x4010c0 (1 imports)
-  .data        9 B @ 0x4010d0
-  fn _start                      16 B (frame 0 B, spill 0 B)
-  fn main                        65 B (frame 8 B, spill 0 B)
+function                                    bytes    frame
+_start                                         23        0
+main                                           65       16
+
+static                                      bytes  section
+NUMS                                            9     data
+
+text 88, rodata 0, data 9, bss 0, imports 1; image 5096 bytes
 
 linux-x86_64 image: ELF64, dynamic, 5096 bytes
 needed: libz.so.1, libc.so.6 (loaded by /lib64/ld-linux-x86-64.so.2)
@@ -11,7 +13,7 @@ imports: crc32 (1, bound into the GOT)
 ELF64 EXEC, x86-64, entry 0x4001f0, 5 program headers, 11 section headers
   type         offset     vaddr              filesz     memsz      flags align
   INTERP       0x00000158 0x0000000000400158 0x0000001c 0x0000001c R     0x1
-  LOAD         0x00000000 0x0000000000400000 0x00000241 0x00000241 R E   0x1000
+  LOAD         0x00000000 0x0000000000400000 0x00000248 0x00000248 R E   0x1000
   LOAD         0x00001000 0x0000000000401000 0x000000d9 0x000000d9 RW    0x1000
   DYNAMIC      0x00001000 0x0000000000401000 0x000000c0 0x000000c0 RW    0x8
   GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10

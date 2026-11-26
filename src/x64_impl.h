@@ -1,268 +1,482 @@
 #ifndef MOTE_X64_IMPL_H
 #define MOTE_X64_IMPL_H
 
-/* Internal definitions shared across x64.c, x64_ra.c, x64_sel.c, x64_rt.c,
- * and x64_out.c. */
+/* Internal definitions shared by the x86-64 backend's modules (Phase 4,
+ * task 69; the spec is docs/x64.md): x64.c, x64_ra.c, x64_sel.c,
+ * x64_simd.c, x64_rt.c and x64_out.c. The backend mirrors the AArch64
+ * one (a64_impl.h): the same value classes, frame layout from rsp up,
+ * the same runtime helpers, and the image it makes is the same struct
+ * a64_image the driver reads (docs/host.md §10). */
 
+#include "a64.h"
 #include "x64.h"
 #include "x64_enc.h"
 
-#define X64_MAX_LIVE_BITS (1u << 27)
-#define X64_BIT(r)        (1u << (r))
+#include <stdint.h>
 
-/* Scratch registers reserved from the register allocator. */
-#define X64_SCR0  X64_R10
-#define X64_SCR1  X64_R11
+/* Scratch registers, never allocated: rax, rcx and rdx are the fixed
+ * operands of div, the shifts by a register, the returns and the system
+ * call's number, so the allocator keeps them for the selection (docs/x64.md
+ * §4); r10 and r11 are the other two. */
+#define X64_SCR0  X64_RAX
+#define X64_SCR1  X64_RCX
+#define X64_SCR2  X64_RDX
+#define X64_SCR3  X64_R11
+#define X64_SCR4  X64_R10
 #define X64_FSCR0 X64_XMM14
 #define X64_FSCR1 X64_XMM15
+#define X64_FSCR2 X64_XMM13
 
-/* Symbol table kinds for RIP-relative and direct calls/references. */
+#define X64_BIT(r) (1u << (r))
+
+/* Linux x86-64 system call numbers (arch/x86/entry/syscalls/syscall_64.tbl). */
+#define X64_SYS_READ          0u
+#define X64_SYS_WRITE         1u
+#define X64_SYS_MMAP          9u
+#define X64_SYS_MPROTECT      10u
+#define X64_SYS_MUNMAP        11u
+#define X64_SYS_RT_SIGACTION  13u
+#define X64_SYS_RT_SIGPROCMASK 14u
+#define X64_SYS_RT_SIGRETURN  15u
+#define X64_SYS_MINCORE       27u
+#define X64_SYS_EXIT          60u
+#define X64_SYS_SIGALTSTACK   131u
+#define X64_SYS_ARCH_PRCTL    158u
+#define X64_SYS_FUTEX         202u
+#define X64_SYS_EXIT_GROUP    231u
+#define X64_SYS_CLONE         56u
+#define X64_SYS_CLONE3        435u
+#define X64_ARCH_SET_FS       0x1002u
+
+/* Threads (docs/threads.md §4, §7): the block layout of a64_impl.h, and
+ * at X64_TB_SELF the block's own address, which fs:[X64_TB_SELF] reads (0
+ * in main's thread's small block). */
+#define X64_TB_SLOT            0u
+#define X64_TB_DS              8u
+#define X64_TB_DS_LEN          16u
+#define X64_TB_GUARD           24u
+#define X64_TB_LOW             32u
+#define X64_TB_TOP             40u
+#define X64_TB_ENTRY           48u
+#define X64_TB_PROG            56u
+#define X64_TB_SELF            64u
+#define X64_THREAD_HEADER      72u
+#define X64_THREAD_RT_STACK    1088u
+#define X64_MAX_THREADS        16u
+
+#define X64_TRAP_EXIT_BASE     128u
+#define X64_STACK_DEFAULT      (8u << 20)
+#define X64_STACK_MARGIN       256u
+#define X64_STACK_GUARD        (64u << 10)
+#define X64_RT_IMPORT_STACK    1024u
+#define X64_ALTSTACK_SIZE      65536u
+#define X64_MINCORE_PAGES      4096u
+#define X64_SIGFRAME_STACK     (16u << 10)
+
+/* Value register classes (as a64_rclass). */
+enum x64_rclass {
+	X64C_NONE = 0,
+	X64C_GPR  = 1, /* one GPR: integers, bool, pointers, thin references */
+	X64C_PAIR = 2, /* two GPRs: r[0] the pointer, r[1] the length (&[T], Str) */
+	X64C_F32  = 3,
+	X64C_F64  = 4,
+	X64C_V128 = 5, /* a vector in an XMM register (docs/simd.md §7) */
+	X64C_V256 = 6, /* a vector in a YMM register (AVX2 bodies) */
+};
+
+enum x64_loc_kind {
+	X64L_NONE  = 0,
+	X64L_REG   = 1,
+	X64L_STACK = 2,
+};
+
+struct x64_loc {
+	uint8_t kind;
+	uint8_t cls;
+	uint8_t r[2];
+	uint32_t off;   /* from the spill area's base when kind == X64L_STACK */
+};
+
+struct x64_ra {
+	struct x64_loc *loc;
+	uint32_t *pos;          /* per block: the linear position of its first instruction */
+	uint32_t saved_gprs;    /* callee-saved GPRs used (rbx, r12..r15) */
+	uint32_t spill_bytes;
+	int has_call;
+};
+
+/* The calling convention of one IR function (System V AMD64). */
+struct x64_abi {
+	uint32_t np;
+	uint8_t cls[IR_MAX_ARGS + 1];
+	uint8_t byval[IR_MAX_ARGS + 1];
+	uint8_t byref[IR_MAX_ARGS + 1];   /* a byval aggregate over 16 bytes: its copy's address */
+	uint8_t nwords[IR_MAX_ARGS + 1];
+	int8_t reg[IR_MAX_ARGS + 1];      /* the first register (a GPR or an XMM), -1 on the stack */
+	uint8_t reg2[IR_MAX_ARGS + 1];    /* a pair's second GPR */
+	uint32_t size[IR_MAX_ARGS + 1];
+	uint32_t stk_off[IR_MAX_ARGS + 1];
+	uint32_t stack_args;
+	uint8_t ret_cls;
+	uint8_t ret_agg;                  /* an aggregate of at most 16 bytes in rax (and rdx) */
+	uint8_t ret_mem;                  /* a larger one: its address in rdi, returned in rax */
+	uint32_t ret_size;
+};
+
+/* Runtime helpers, emitted on demand (as a64_helper). */
+enum x64_helper {
+	X64H_TRAP = 0,
+	X64H_ROOT_CHECK,
+	X64H_SIGSEGV,
+	X64H_STATICS,
+	X64H_ROOT_WHERE,
+	X64H_EXIT,
+	X64H_BENCH,
+	X64H_STACKS,
+	X64H_SIGMASK,
+	X64H_SIGRETURN,
+	X64H_CPU,
+	X64H_THREAD_SPAWN,
+	X64H_THREAD_ENTRY,
+	X64H_THREAD_EXIT,
+	X64H_THREAD_TRAPPED,
+	X64H_THREAD_REAP,
+	X64H__COUNT
+};
+
 enum x64_sym_kind {
-	X64SYM_FN = 0,     /* index into img->fns */
-	X64SYM_STATIC = 1, /* index into img->statics */
-	X64SYM_IMPORT = 2, /* index into img->imports (GOT slot) */
+	X64SYM_FUNC   = 0,
+	X64SYM_STATIC = 1,
+	X64SYM_RODATA = 2,
+	X64SYM_BSS    = 3,
+	X64SYM_GOT    = 4,
+	X64SYM_MARK   = 5,
+};
+
+enum x64_mark {
+	X64M_RW_START = 0,
+	X64M_RW_END   = 1,
+	X64M_TEXT     = 2,
 };
 
 struct x64_sym {
 	uint8_t kind;
 	uint32_t idx;
-	const char *name;
 };
 
-/* Machine instruction opcodes (lowered to bytes by x64_out.c). */
+/* Machine instructions, encoded by x64_out.c once branches are relaxed. */
 enum x64_mi_kind {
-	XM_LABEL = 0,    /* local label imm */
-	XM_BLOCK,        /* IR block boundary imm */
-	XM_MOV_RR,       /* mov rd, rs (sz) */
-	XM_MOV_RI32,     /* mov rd, imm32 (sz) */
-	XM_MOV_RI64,     /* movabs rd, imm64 */
-	XM_MOV_RM,       /* mov rd, [mem] (sz) */
-	XM_MOV_MR,       /* mov [mem], rs (sz) */
-	XM_MOV_MI,       /* mov [mem], imm32 (sz) */
-	XM_MOVZX_RR,     /* movzx rd, rs (sz=dst_sz, aux=src_sz) */
-	XM_MOVZX_RM,     /* movzx rd, [mem] (sz=dst_sz, aux=src_sz) */
-	XM_MOVSX_RR,     /* movsx rd, rs (sz=dst_sz, aux=src_sz) */
-	XM_MOVSX_RM,     /* movsx rd, [mem] (sz=dst_sz, aux=src_sz) */
-	XM_MOVSXD_RR,    /* movsxd rd, rs */
-	XM_MOVSXD_RM,    /* movsxd rd, [mem] */
-	XM_LEA,          /* lea rd, [mem] (sz) */
-	XM_LEA_SYM,      /* lea rd, [rip + sym + imm32] */
-	XM_LOAD_SYM,     /* mov rd, [rip + sym + imm32] (sz) */
-	XM_STORE_SYM,    /* mov [rip + sym + imm32], rs (sz) */
-	XM_PUSH_R,       /* push rd */
-	XM_POP_R,        /* pop rd */
-	XM_ALU_RR,       /* alu(aux) rd, rs (sz) */
-	XM_ALU_RI,       /* alu(aux) rd, imm32 (sz) */
-	XM_ALU_RM,       /* alu(aux) rd, [mem] (sz) */
-	XM_ALU_MR,       /* alu(aux) [mem], rs (sz) */
-	XM_ALU_MI,       /* alu(aux) [mem], imm32 (sz) */
-	XM_TEST_RR,      /* test rd, rs (sz) */
-	XM_TEST_RI,      /* test rd, imm32 (sz) */
-	XM_UNARY_R,      /* unary(aux) rd (sz) */
-	XM_IMUL_RR,      /* imul rd, rs (sz) */
-	XM_IMUL_RRI,     /* imul rd, rs, imm32 (sz) */
-	XM_CDQ,          /* cdq */
-	XM_CQO,          /* cqo */
-	XM_SHIFT_RI,     /* shift(aux) rd, imm8 (sz) */
-	XM_SHIFT_RCL,    /* shift(aux) rd, cl (sz) */
-	XM_BSWAP,        /* bswap rd (sz) */
-	XM_CMOVCC,       /* cmov(aux) rd, rs (sz) */
-	XM_SETCC,        /* set(aux) rd8 */
-	XM_XCHG_MR,      /* xchg [mem], rs (sz) */
-	XM_LOCK_CMPXCHG, /* lock cmpxchg [mem], rs (sz) */
-	XM_LOCK_XADD,    /* lock xadd [mem], rs (sz) */
-	XM_FENCE,        /* fence(aux) */
-	XM_JMP_LBL,      /* jmp label (target=lbl, aux=short_ok) */
-	XM_JCC_LBL,      /* jcc(cc) label (target=lbl, aux=short_ok) */
-	XM_JMP_SYM,      /* jmp sym (rel32) */
-	XM_CALL_SYM,     /* call sym (rel32) */
-	XM_CALL_GOT,     /* call [rip + got_sym] */
-	XM_CALL_R,       /* call rd */
-	XM_JMP_R,        /* jmp rd */
-	XM_RET,          /* ret */
-	XM_SYSCALL,      /* syscall */
-	XM_UD2,          /* ud2 */
-	XM_NOP,          /* nop */
-	XM_PAUSE,        /* pause */
-	XM_SSE_RR,       /* sse(aux) xmm_rd, xmm_rs */
-	XM_SSE_RM,       /* sse(aux) xmm_rd, [mem] */
-	XM_SSE_MR,       /* sse(aux) [mem], xmm_rs */
-	XM_SSE_RM_SYM,   /* sse(aux) xmm_rd, [rip + sym + imm32] */
-	XM_MOVD_XR,      /* movd/movq xmm_rd, gpr_rs (sz=4/8) */
-	XM_MOVD_RX,      /* movd/movq gpr_rd, xmm_rs (sz=4/8) */
-	XM_CVTSI2SS,     /* cvtsi2ss xmm_rd, gpr_rs (sz=4/8) */
-	XM_CVTSI2SD,     /* cvtsi2sd xmm_rd, gpr_rs (sz=4/8) */
-	XM_CVTTSS2SI,    /* cvttss2si gpr_rd, xmm_rs (sz=4/8) */
-	XM_CVTTSD2SI,    /* cvttsd2si gpr_rd, xmm_rs (sz=4/8) */
-	XM_RAW,          /* sz (1..8) bytes already encoded, in imm (std.simd, docs/simd.md §7) */
+	XM_LABEL = 0,    /* target: the label */
+	XM_LINE,         /* a line record (imm: index into fn->lines) */
+	XM_TRAPMARK,     /* the next call is a trap site (imm: index into fn->traps) */
+	XM_MOV_RR,
+	XM_MOV_RI,       /* the shortest mov of imm (sz 4: 32 bits; 8: 64) */
+	XM_MOV_RM,
+	XM_MOV_MR,
+	XM_MOV_MI,
+	XM_MOVZX_RR,     /* sz the destination's, aux the source's */
+	XM_MOVZX_RM,
+	XM_MOVSX_RR,
+	XM_MOVSX_RM,
+	XM_MOVSXD_RR,
+	XM_MOVSXD_RM,
+	XM_LEA,
+	XM_LEA_SYM,      /* lea rd, [rip + sym + imm] */
+	XM_LOAD_SYM,     /* mov rd, [rip + sym + imm] */
+	XM_STORE_SYM,    /* mov [rip + sym + imm], rs */
+	XM_PUSH_R,
+	XM_POP_R,
+	XM_ALU_RR,
+	XM_ALU_RI,
+	XM_ALU_RM,
+	XM_ALU_MR,
+	XM_ALU_MI,
+	XM_TEST_RR,
+	XM_TEST_RI,
+	XM_UNARY_R,
+	XM_IMUL_RR,
+	XM_IMUL_RRI,
+	XM_CDQ,
+	XM_CQO,
+	XM_SHIFT_RI,
+	XM_SHIFT_RCL,
+	XM_BSWAP,
+	XM_CMOVCC,
+	XM_SETCC,
+	XM_XCHG_MR,
+	XM_LOCK_CMPXCHG,
+	XM_LOCK_XADD,
+	XM_FENCE,
+	XM_JMP_LBL,      /* aux: 1 while short */
+	XM_JCC_LBL,
+	XM_JMP_SYM,
+	XM_CALL_SYM,
+	XM_CALL_GOT,
+	XM_CALL_R,
+	XM_JMP_R,
+	XM_RET,
+	XM_SYSCALL,
+	XM_UD2,
+	XM_INT3,
+	XM_PAUSE,
+	XM_SSE_RR,
+	XM_SSE_RM,
+	XM_SSE_MR,
+	XM_SSE_RM_SYM,
+	XM_MOVD_XR,
+	XM_MOVD_RX,
+	XM_CVTSI2SS,
+	XM_CVTSI2SD,
+	XM_CVTTSS2SI,
+	XM_CVTTSD2SI,
+	XM_RAW,          /* sz bytes already encoded, in imm */
+	XM_LEA_LBL,      /* lea rd, [rip + label] */
 };
 
 struct x64_mi {
-	uint8_t kind;     /* enum x64_mi_kind */
-	uint8_t sz;       /* X64_SZ8/16/32/64 */
-	uint8_t aux;      /* alu/shift/unary/sse/fence/src_sz/relaxed */
-	uint8_t cc;       /* enum x64_cc for JCC/CMOV/SETCC */
-	uint8_t rd;       /* destination reg */
-	uint8_t rs;       /* source reg */
-	uint32_t target;  /* label id or sym id */
+	uint8_t kind;
+	uint8_t sz;
+	uint8_t aux;
+	uint8_t cc;
+	uint8_t rd;
+	uint8_t rs;
+	uint32_t target;
 	struct x64_mem mem;
 	int64_t imm;
 };
 
-/* Location assigned to an IR virtual register by x64_ra.c. */
-enum x64_loc_kind {
-	X64L_NONE = 0,
-	X64L_GPR,
-	X64L_XMM,
-	X64L_STACK,
+struct x64_line_mark {
+	uint32_t mi;
+	span sp;
 };
 
-struct x64_loc {
-	uint8_t kind;     /* enum x64_loc_kind */
-	uint8_t is_fp;    /* 1 for f32/f64 */
-	uint8_t reg;      /* physical GPR or XMM */
-	int32_t rbp_off;  /* negative offset from RBP when kind == X64L_STACK */
+struct x64_trap_mark {
+	uint32_t mi;     /* the call's machine instruction */
+	uint8_t reason;
+	span sp;
 };
 
-struct x64_ra {
-	struct x64_loc *loc;
-	uint32_t used_gprs;   /* bitmask of GPRs allocated */
-	uint32_t used_xmms;   /* bitmask of XMMs allocated */
-	uint32_t spill_bytes; /* bytes needed in stack spill area */
+struct x64_fn {
+	const char *name;
+	struct ir_func *ir;
+	int is_start;
+	int is_helper;
+	int is_export;
+	int indirect;
+	uint32_t text_off;
+	uint64_t vaddr;
+	uint32_t size;
+	uint32_t stack_frame;   /* the bytes it puts below its caller's sp, the return address too */
+	uint64_t depth;
+
+	struct x64_mi *mi;
+	uint32_t nmi, capmi;
+	uint32_t *label_mi;     /* label -> its XM_LABEL */
+	uint32_t nlabels, caplabels;
+	struct x64_line_mark *lines;
+	uint32_t nlines, caplines;
+	struct x64_trap_mark *traps;
+	uint32_t ntraps, captraps;
+	uint32_t *offs;         /* after relaxation: each instruction's offset */
 };
 
-/* ABI description for one IR function (SysV64 or Win64). */
-struct x64_abi {
-	uint32_t np;
-	int8_t reg[IR_MAX_ARGS + 1];     /* GPR or XMM arg reg, or -1 if stack */
-	uint8_t is_fp[IR_MAX_ARGS + 1];  /* 1 if passed in XMM */
-	uint8_t byref[IR_MAX_ARGS + 1];  /* 1 if aggregate passed by pointer */
-	uint32_t stack_off[IR_MAX_ARGS + 1]; /* offset above caller RSP for stack args */
-	uint32_t stack_bytes;            /* total stack bytes for outgoing args (excl. Win64 shadow) */
-	uint8_t ret_kind;                /* 0=void, 1=GPR (rax), 2=XMM (xmm0), 3=sret */
-	uint8_t sret_in_reg;             /* 1 if sret pointer is passed in arg reg 0 */
+struct x64_static {
+	struct ir_static *ir;
+	const char *name;
+	uint8_t sect;
+	uint32_t align;
+	uint32_t size;
+	uint32_t off;
+	uint64_t vaddr;
+	uint8_t *init;
 };
 
-/* Calling convention constants derived from host ABI. */
-struct x64_cc_info {
-	uint8_t win64;
-	uint8_t ngpr_args;
-	uint8_t nxmm_args;
-	uint8_t gpr_args[6];
-	uint8_t xmm_args[8];
-	uint32_t alloc_gprs;
-	uint32_t saved_gprs;
-	uint32_t alloc_xmms;
-	uint32_t saved_xmms;
-	uint32_t shadow_bytes; /* 0 on SysV64, 32 on Win64 */
+struct x64_import {
+	const char *name;
+	const char *lib;
+	uint32_t got_sym;
 };
 
-/* Whole-image code generator state. */
 struct x64_ctx {
 	arena *a;
+	struct a64_image *img;
 	struct ir_program *ir;
-	struct x64_image *img;
-	struct x64_cc_info abi_info;
+	const struct host_manifest *hm;
+	unsigned flags;
+	int check_roots;
+	int errors;
 
-	struct x64_abi *fn_abi;  /* indexed by ir_func->mark */
-	uint32_t *fn_sym;        /* ir_func->mark -> x64_sym index */
-	uint32_t *st_sym;        /* ir_static index -> x64_sym index */
+	struct x64_fn *fns;
+	uint32_t nfns, capfns;
+	struct x64_fn *cur;       /* the function the emitters append to */
+	uint32_t *fn_sym;         /* ir_func->mark -> sym */
+	uint32_t *fn_idx;         /* ir_func->mark -> fns[] index or UINT32_MAX */
+	struct x64_abi *abi;      /* ir_func->mark -> its convention */
+	uint32_t start_fn_idx;
+	uint32_t main_sym;
+
+	uint32_t helper_sym[X64H__COUNT];
+	uint8_t helper_used[X64H__COUNT];
+
+	struct x64_static *statics;
+	uint32_t nstatics, capstatics;
+	uint32_t *static_sym;
+	uint32_t *static_of_id;
+	uint32_t nstatic_ids;
 
 	struct x64_sym *syms;
 	uint32_t nsyms, capsyms;
 
-	/* Currently emitting function. */
-	struct x64_fn *cur;
+	struct x64_import *imports;
+	uint32_t nimports, capimports;
+	const char **needed;
+	uint32_t nneeded, capneeded;
 
-	/* Runtime / startup symbols (UINT32_MAX until lazily created). */
-	uint32_t start_sym;
-	uint32_t trap_sym;
-	uint32_t trap_msg_sym;
-	uint32_t ds_base_sym;    /* static holding mmap'd data-stack base, if any */
+	uint8_t *extra_ro;
+	uint32_t extra_ro_len, extra_ro_cap;
+	uint32_t extra_ro_base;
+	uint32_t extra_bss_len;
+	uint32_t extra_bss_base;
 
-	/* FP sign-bit constants in .rodata (lazily allocated). */
-	uint32_t f32_neg_sym;
-	uint32_t f64_neg_sym;
-	uint32_t cpu_sym;        /* __mote_cpu (docs/simd.md §9.2), UINT32_MAX until needed */
+	uint32_t bss_ds_base_sym;     /* [0] the data stacks' base, [8] their size */
+	uint32_t bss_test_case_sym;
+	uint32_t bss_test_verdict_sym;
+	uint32_t args_sym;            /* hal.host.ARGS (docs/host.md §10.1) */
+	uint32_t handled_sym;         /* hal.host.HANDLED (docs/host.md §16) */
+	uint64_t sigmask;
+	uint32_t bss_stack_sym;
+	uint32_t bss_altstack_sym;
+	uint32_t stack_need_sym;
+	uint32_t trap_tab_sym;
+	uint32_t test_msg_sym;
+	uint32_t bss_mincore_sym;
+	uint32_t bss_bench_sym;
+	uint32_t bss_cpu_sym;
+	uint32_t bss_main_tcb_sym;    /* main's thread's block: its self word 0 (threads) */
+	uint32_t f32_neg_sym, f64_neg_sym;
+
+	uint32_t nthreads;
+	uint32_t *tls_off_of_id;
+	uint8_t *tls_prog_of_id;
+	uint32_t tls_size[1 + X64_MAX_THREADS];
+	uint8_t *tls_tmpl[1 + X64_MAX_THREADS];
+	uint32_t tdesc_sym[1 + X64_MAX_THREADS];
 };
 
-/* Per-function codegen context passed to x64_sel.c. */
 struct x64_cg {
 	struct x64_ctx *C;
 	struct ir_func *f;
 	struct x64_fn *fn;
-	const struct x64_abi *abi;
 	struct x64_ra ra;
-	int32_t *slot_off;       /* RBP-relative negative offset for each IR slot */
-	int32_t spill_base;      /* RBP-relative negative base for spills */
-	int32_t xmm_save_base;   /* RBP-relative negative base for Win64 XMM6..15 saves */
-	uint32_t saved_gprs;     /* callee-saved GPR mask pushed in prologue */
-	uint32_t saved_xmms;     /* callee-saved XMM mask saved in prologue (Win64) */
-	uint32_t outgoing;       /* max outgoing stack args + Win64 shadow */
-	uint32_t sub_rsp;        /* immediate for `sub rsp, N` in prologue */
-	uint32_t *blk_lbl;       /* IR block index -> local label id */
-	uint32_t epi_lbl;        /* epilogue label id */
+	const struct x64_abi *abi;
+
+	/* Frame layout, offsets from rsp after the prologue:
+	 *   [0 .. outgoing)       outgoing stack arguments
+	 *   [calltmp_base ..)     copies of byval aggregates for calls
+	 *   [res_slot ..)         an aggregate result of at most 16 bytes
+	 *   [psave ..)            byval parameters that arrived in registers
+	 *   [slot_off ..)         the IR's slots
+	 *   [spill_base ..)       the allocator's spills
+	 *   [save_gpr_off ..)     callee-saved GPRs
+	 *   frame                 (16-byte multiple) rbp pushed above, then the return address */
+	uint32_t outgoing;
+	uint32_t calltmp_base;
+	uint32_t res_slot;
+	uint32_t *psave;
+	uint32_t *slot_off;
+	uint32_t spill_base;
+	uint32_t save_gpr_off;
+	uint32_t frame;
+	int has_frame;            /* push rbp; mov rbp, rsp; sub rsp, frame */
+
+	uint32_t *blk_lbl;
+	uint32_t epi_lbl;
+	uint32_t *uses;
+	uint32_t cur_block;
+	int skip_next;
+	span sp;
 };
 
-/* ---- Type & layout helpers (x64.c) ---- */
+/* ---- x64.c ------------------------------------------------------------------ */
 
-uint32_t x64_type_size(struct type *t);
-uint32_t x64_type_align(struct type *t);
-uint8_t  x64_scalar_sz(const struct type *t);
-int      x64_is_fp(const struct type *t);
-int      x64_is_signed(const struct type *t);
+uint32_t x64_align_up(uint32_t v, uint32_t a);
+uint64_t x64_align_up64(uint64_t v, uint64_t a);
+int x64_is_float(const struct type *t);
+int x64_is_fat(const struct type *t);
+int x64_is_signed(const struct type *t);
+int x64_is_endian_be(const struct type *t);
+uint32_t x64_scalar_size(const struct type *t);
+enum x64_rclass x64_reg_class(const struct type *t);
+int x64_is_fp(const struct type *t);   /* in an XMM register: floats and vectors */
 
-/* ---- Symbol & emission helpers (x64.c) ---- */
-
-struct x64_fn *x64_fn_add(struct x64_ctx *C, const char *name, uint8_t kind, struct ir_func *ir);
-uint32_t x64_sym_add(struct x64_ctx *C, uint8_t kind, uint32_t idx, const char *name);
-uint32_t x64_add_rodata(struct x64_ctx *C, const char *name, const void *bytes, uint32_t len, uint32_t align);
-uint32_t x64_add_bss(struct x64_ctx *C, const char *name, uint32_t size, uint32_t align);
-uint32_t x64_get_import_sym(struct x64_ctx *C, const char *name);
+uint32_t x64_add_sym(struct x64_ctx *C, uint8_t kind, uint32_t idx);
+struct x64_fn *x64_new_fn(struct x64_ctx *C, const char *name, struct ir_func *ir, uint32_t *idx);
+uint32_t x64_add_rodata(struct x64_ctx *C, const void *bytes, uint32_t len, uint32_t align);
+uint32_t x64_add_bss(struct x64_ctx *C, uint32_t size, uint32_t align);
+uint32_t x64_add_import(struct x64_ctx *C, const char *name, const char *lib);
+uint32_t x64_need_helper(struct x64_ctx *C, enum x64_helper h);
 
 uint32_t x64_new_label(struct x64_ctx *C);
-void     x64_place_label(struct x64_ctx *C, uint32_t lbl);
+void x64_place_label(struct x64_ctx *C, uint32_t lbl);
 struct x64_mi *x64_emit(struct x64_ctx *C, uint8_t kind);
+void x64_mark_line(struct x64_ctx *C, span sp);
+void x64_mark_trap(struct x64_ctx *C, int reason, span sp);
 
 void x64_em_mov_rr(struct x64_ctx *C, uint8_t sz, uint8_t dst, uint8_t src);
 void x64_em_mov_ri(struct x64_ctx *C, uint8_t sz, uint8_t dst, int64_t imm);
 void x64_em_mov_rm(struct x64_ctx *C, uint8_t sz, uint8_t dst, struct x64_mem m);
 void x64_em_mov_mr(struct x64_ctx *C, uint8_t sz, struct x64_mem m, uint8_t src);
+void x64_em_load(struct x64_ctx *C, uint32_t size, int sgn, uint8_t dst, struct x64_mem m);
+void x64_em_store(struct x64_ctx *C, uint32_t size, struct x64_mem m, uint8_t src);
 void x64_em_alu_rr(struct x64_ctx *C, enum x64_alu op, uint8_t sz, uint8_t dst, uint8_t src);
-void x64_em_alu_ri(struct x64_ctx *C, enum x64_alu op, uint8_t sz, uint8_t dst, int32_t imm);
+void x64_em_alu_ri(struct x64_ctx *C, enum x64_alu op, uint8_t sz, uint8_t dst, int64_t imm);
 void x64_em_alu_mi(struct x64_ctx *C, enum x64_alu op, uint8_t sz, struct x64_mem m, int32_t imm);
+void x64_em_alu_rm(struct x64_ctx *C, enum x64_alu op, uint8_t sz, uint8_t dst, struct x64_mem m);
+void x64_em_shift_ri(struct x64_ctx *C, enum x64_shift op, uint8_t sz, uint8_t dst, uint8_t k);
+void x64_em_unary(struct x64_ctx *C, enum x64_unary op, uint8_t sz, uint8_t reg);
+void x64_em_test_rr(struct x64_ctx *C, uint8_t sz, uint8_t a, uint8_t b);
+void x64_em_setcc(struct x64_ctx *C, enum x64_cc cc, uint8_t dst);   /* dst = cc ? 1 : 0, 32 bits */
+void x64_em_movzx(struct x64_ctx *C, uint8_t dsz, uint8_t ssz, uint8_t dst, uint8_t src);
+void x64_em_movsx(struct x64_ctx *C, uint8_t dsz, uint8_t ssz, uint8_t dst, uint8_t src);
 void x64_em_lea(struct x64_ctx *C, uint8_t dst, struct x64_mem m);
+void x64_em_add_imm(struct x64_ctx *C, uint8_t dst, uint8_t src, int64_t imm);   /* 64 bits */
 void x64_em_lea_sym(struct x64_ctx *C, uint8_t dst, uint32_t sym, int32_t addend);
+void x64_em_load_sym(struct x64_ctx *C, uint8_t sz, uint8_t dst, uint32_t sym, int32_t addend);
+void x64_em_store_sym(struct x64_ctx *C, uint8_t sz, uint32_t sym, int32_t addend, uint8_t src);
 void x64_em_jmp(struct x64_ctx *C, uint32_t lbl);
 void x64_em_jcc(struct x64_ctx *C, enum x64_cc cc, uint32_t lbl);
 void x64_em_call_sym(struct x64_ctx *C, uint32_t sym);
 void x64_em_call_got(struct x64_ctx *C, uint32_t sym);
+void x64_em_push(struct x64_ctx *C, uint8_t r);
+void x64_em_pop(struct x64_ctx *C, uint8_t r);
+void x64_em_syscall(struct x64_ctx *C, uint32_t nr);   /* eax = nr; syscall */
 void x64_em_sse_rr(struct x64_ctx *C, enum x64_sse_op op, uint8_t dst, uint8_t src);
 void x64_em_sse_rm(struct x64_ctx *C, enum x64_sse_op op, uint8_t dst, struct x64_mem m);
 void x64_em_sse_mr(struct x64_ctx *C, enum x64_sse_op op, struct x64_mem m, uint8_t src);
-
-int x64_calllike(const struct ir_insn *in);
-/* Encoded bytes as XM_RAW, eight to a machine instruction. */
+void x64_em_movd_xr(struct x64_ctx *C, uint8_t sz, uint8_t xmm, uint8_t gpr);
+void x64_em_movd_rx(struct x64_ctx *C, uint8_t sz, uint8_t gpr, uint8_t xmm);
 void x64_em_raw(struct x64_ctx *C, const uint8_t *bytes, size_t len);
-/* The XMM move kind of a type (0 f32, 1 f64, 2 a 128-bit vector, 3 a
- * 256-bit one) and its moves (docs/simd.md §7). */
+/* An XMM move by kind (0 f32, 1 f64, 2 a 128-bit vector, 3 a 256-bit one). */
 int x64_xkind(const struct type *t);
 void x64_xmov_rr(struct x64_ctx *C, int kind, uint8_t dst, uint8_t src);
 void x64_xmov_rm(struct x64_ctx *C, int kind, uint8_t dst, struct x64_mem m);
 void x64_xmov_mr(struct x64_ctx *C, int kind, struct x64_mem m, uint8_t src);
 
-/* ---- Register allocator (x64_ra.c) ---- */
+void x64_compute_abi(const struct x64_ctx *C, const struct ir_func *f, struct x64_abi *a);
 
-int x64_ra_run(struct x64_ctx *C, struct ir_func *f, const struct x64_abi *abi,
-	       arena *tmp, struct x64_ra *out);
+/* ---- x64_ra.c ------------------------------------------------------------- */
 
-/* ---- Instruction selection (x64_sel.c) ---- */
+void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi *abi,
+		struct x64_ra *out);
+/* Does insn in make the allocator keep values in callee-saved registers
+ * across it (a call, a helper, a system call)? */
+int x64_insn_clobbers(const struct x64_ctx *C, const struct ir_insn *in);
 
-int x64_compile_func(struct x64_ctx *C, struct ir_func *f, struct x64_fn *fn, arena *tmp);
-/* The vector instructions (x64_simd.c, docs/simd.md §7), and what they
- * read and write values through (x64_sel.c): a vector or float operand into
- * an XMM (scratch when it is not in one), a general one into a GPR; the
- * destination's register or scratch; the result put where it lives. */
+/* ---- x64_sel.c ------------------------------------------------------------ */
+
+void x64_gen_entry(struct x64_cg *g);
+void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i);
+/* What x64_simd.c reads and writes values through. */
 void x64_gen_simd(struct x64_cg *g, const struct ir_insn *in);
 uint8_t x64_v_src(struct x64_cg *g, struct ir_opnd o, uint8_t scratch);
 uint8_t x64_v_dst(struct x64_cg *g, uint32_t v, uint8_t scratch);
@@ -270,18 +484,25 @@ void x64_v_put(struct x64_cg *g, uint32_t v, uint8_t reg);
 uint8_t x64_x_src(struct x64_cg *g, struct ir_opnd o, uint8_t sz, uint8_t scratch);
 uint8_t x64_x_dst(struct x64_cg *g, uint32_t v, uint8_t scratch);
 void x64_x_put(struct x64_cg *g, uint32_t v, uint8_t sz, uint8_t reg);
-/* Does the function use AVX2's 256-bit registers (a vzeroupper before its
- * calls and returns)? */
 int x64_uses_ymm(const struct x64_cg *g);
 
-/* ---- Runtime & startup (x64_rt.c) ---- */
+/* ---- x64_rt.c ------------------------------------------------------------- */
 
-uint32_t x64_trap_sym(struct x64_ctx *C);
-uint32_t x64_cpu_sym(struct x64_ctx *C);
-void     x64_emit_start(struct x64_ctx *C, uint32_t main_sym, int main_returns_int);
-void     x64_emit_runtime(struct x64_ctx *C);
+void x64_emit_start(struct x64_ctx *C);
+void x64_emit_helpers(struct x64_ctx *C);
+void x64_finish_stack(struct x64_ctx *C);
+uint64_t x64_stack_bound(struct x64_ctx *C);
+/* the worst-case stack below function fi, 0 when unbounded */
+uint64_t x64_fn_bound(struct x64_ctx *C, uint32_t fi);
+uint32_t x64_root_desc(struct x64_ctx *C, span sp, const char *roots);
+void x64_emit_tls_base(struct x64_ctx *C, uint8_t rd);
+void x64_thread_descs(struct x64_ctx *C);
+/* x64_threads.c: the thread runtime (docs/threads.md §7) */
+void x64_emit_thread_helpers(struct x64_ctx *C, enum x64_helper h);
+void x64_emit_thread_start(struct x64_ctx *C);
+void x64_finish_threads(struct x64_ctx *C);
 
-/* ---- Layout, encoding & ELF64 packaging (x64_out.c) ---- */
+/* ---- x64_out.c ------------------------------------------------------------ */
 
 int x64_link_and_emit(struct x64_ctx *C);
 

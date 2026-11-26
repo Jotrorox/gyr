@@ -15,7 +15,10 @@
 #     [run] container: a stand-in command that prints what it was given;
 #  4. with MOTE_CONTAINER set (a [run] container command for Linux on
 #     AArch64, e.g. "podman run --rm --arch arm64 -v {dir}:/w:ro
-#     docker.io/library/busybox /w/{name}"), the same programs run in it.
+#     docker.io/library/busybox /w/{name}"), the same programs run in it;
+#     with MOTE_CONTAINER_AMD64 (the same for Linux on x86-64, e.g.
+#     "podman run --rm --platform linux/amd64 -v {dir}:/w:ro
+#     localhost/busybox:amd64 /w/{name}"), in that.
 #
 # usage: sh test/host/image.sh MOTE ROOT     (UPDATE=1 rewrites the goldens)
 set -u   # not -e: test/timeout.sh's bounded ends with a wait that fails
@@ -99,6 +102,8 @@ done
 if [ -n "$readelf" ]; then
 	"$readelf" -lW "$tmp/hello-linux-aarch64" >"$tmp/readelf.txt" || fail "$readelf -l failed"
 	golden hello.readelf.txt "$tmp/readelf.txt"
+	"$readelf" -lW "$tmp/hello-linux-x86_64" >"$tmp/readelf64.txt" || fail "$readelf -l failed"
+	golden hello-x86_64.readelf.txt "$tmp/readelf64.txt"
 else
 	echo "host image: no GNU readelf, readelf -l skipped"
 fi
@@ -178,24 +183,31 @@ bounded 60 "$mote" run "$tmp/proj" -- one "two words" "it's" >"$tmp/container.tx
 printf '%s\n' '<run>' '<proj>' '<one>' '<two words>' "<it's>" >"$tmp/container.want"
 diff -u "$tmp/container.want" "$tmp/container.txt" || fail "[run] container got other arguments"
 
-# 4. The Linux images in a container, when one is configured.
-if [ -n "${MOTE_CONTAINER:-}" ]; then
+# 4. The Linux images in a container, when one is configured: MOTE_CONTAINER
+# for Linux on AArch64, MOTE_CONTAINER_AMD64 for Linux on x86-64 (each
+# skipped with a line when unset).
+for leg in "linux-aarch64 MOTE_CONTAINER" "linux-x86_64 MOTE_CONTAINER_AMD64"; do
+	h=${leg% *}
+	var=${leg#* }
+	eval "cmd=\${$var:-}"
+	if [ -z "$cmd" ]; then
+		echo "host image: $var not set, the $h images not run in a container"
+		continue
+	fi
 	for p in hello status ebadf; do
-		mkdir -p "$tmp/c$p/src"
-		cp "$tmp/$p.mt" "$tmp/c$p/src/main.mt"
-		printf '[package]\nname = "%s"\n\n[target]\nhost = "linux-aarch64"\n\n[run]\ncontainer = "%s"\n' \
-			"$p" "$MOTE_CONTAINER" >"$tmp/c$p/mote.toml"
+		mkdir -p "$tmp/c$h$p/src"
+		cp "$tmp/$p.mt" "$tmp/c$h$p/src/main.mt"
+		printf '[package]\nname = "%s"\n\n[target]\nhost = "%s"\n\n[run]\ncontainer = "%s"\n' \
+			"$p" "$h" "$cmd" >"$tmp/c$h$p/mote.toml"
 	done
-	out=$(bounded 300 "$mote" run "$tmp/chello") || fail "hello did not run in the container"
-	[ "$out" = "hello, world" ] || fail "hello printed '$out' in the container"
+	out=$(bounded 300 "$mote" run "$tmp/c${h}hello") || fail "hello did not run in the $h container"
+	[ "$out" = "hello, world" ] || fail "hello printed '$out' in the $h container"
 	st=0
-	bounded 300 "$mote" run "$tmp/cstatus" || st=$?
-	[ "$st" = 42 ] || fail "the container gave $st for main's 42"
+	bounded 300 "$mote" run "$tmp/c${h}status" || st=$?
+	[ "$st" = 42 ] || fail "the $h container gave $st for main's 42"
 	st=0
-	bounded 300 "$mote" run "$tmp/cebadf" || st=$?
-	[ "$st" = 9 ] || fail "the container gave $st for EBADF (9)"
-else
-	echo "host image: MOTE_CONTAINER not set, the Linux images not run"
-fi
+	bounded 300 "$mote" run "$tmp/c${h}ebadf" || st=$?
+	[ "$st" = 9 ] || fail "the $h container gave $st for EBADF (9)"
+done
 
 echo "host image: ok"

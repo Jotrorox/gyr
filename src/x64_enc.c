@@ -2145,8 +2145,12 @@ size_t x64_disasm(const uint8_t *code, size_t len, uint64_t pc, char *buf, size_
 			uint8_t imm = code[pos++];
 			char xstr[16];
 			fmt_vec(xstr, sizeof xstr, reg, 0);
-			snprintf(buf, n, "%s %s, %s, 0x%x", op2 == 0x70u ? "pshufd" : "cmpps",
-				 xstr, rm, (unsigned)imm);
+			static const char *const pred[8] = {"eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord"};
+			if (op2 == 0xc2u && imm < 8u)   /* as llvm-objdump names it: cmpltps */
+				snprintf(buf, n, "cmp%sps %s, %s", pred[imm], xstr, rm);
+			else
+				snprintf(buf, n, "%s %s, %s, 0x%x", op2 == 0x70u ? "pshufd" : "cmpps",
+					 xstr, rm, (unsigned)imm);
 			return pos;
 		}
 		/* Packed shifts imm8 */

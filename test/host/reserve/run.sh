@@ -37,6 +37,7 @@ native=
 case "$(uname -s) $(uname -m)" in
 "Darwin arm64") native=macos-aarch64 ;;
 "Linux aarch64") native=linux-aarch64 ;;
+"Linux x86_64") native=linux-x86_64 ;;
 esac
 
 fail=0
@@ -67,34 +68,45 @@ check() {
 	fi
 }
 
-for h in macos-aarch64 linux-aarch64; do
-	if [ "$h" != "$native" ] && { [ "$h" = macos-aarch64 ] || [ -z "${MOTE_CONTAINER:-}" ]; }; then
-		echo "host reserve: $h skipped: not this machine${MOTE_CONTAINER:+ (MOTE_CONTAINER runs Linux images only)}"
+for h in macos-aarch64 linux-aarch64 linux-x86_64; do
+	# natively, or in MOTE_CONTAINER (Linux on AArch64), MOTE_CONTAINER_AMD64 (on x86-64)
+	ccmd=
+	[ "$h" = linux-aarch64 ] && ccmd=${MOTE_CONTAINER:-}
+	[ "$h" = linux-x86_64 ] && ccmd=${MOTE_CONTAINER_AMD64:-}
+	if [ "$h" != "$native" ] && [ -z "$ccmd" ]; then
+		echo "host reserve: $h skipped: not this machine, and no container for it"
 		continue
 	fi
 
-	# grown to 100 MiB, its resident set read by the program
-	ran=$((ran + 1))
-	if [ "$h" = macos-aarch64 ]; then
+	# grown to 100 MiB, its resident set read by the program (not under
+	# QEMU's user mode, the x86-64 container leg: the emulator's own pages
+	# are in the process's VmRSS and VmSize there; natively it runs)
+	if [ "$h" = linux-x86_64 ] && [ "$h" != "$native" ]; then
+		echo "host reserve: $h: grow not measured in the container (QEMU's pages are in its resident set)"
+		rc=0
+		: >"$tmp/out"
+	elif [ "$h" = macos-aarch64 ]; then
+		ran=$((ran + 1))
 		(cd "$here" && bounded 120 "$mote" run --host "$h" grow_macos.mt) </dev/null \
 			>"$tmp/out" 2>&1
 		rc=$?
 	else
-		rm -rf "$tmp/img"
-		mkdir "$tmp/img"
-		(cd "$here" && "$mote" build --host "$h" grow_linux.mt -o "$tmp/img/grow_linux") \
+		ran=$((ran + 1))
+		rm -rf "$tmp/img-$h"   # a directory of its own per host: a container's view of a reused one may lag
+		mkdir "$tmp/img-$h"
+		(cd "$here" && "$mote" build --host "$h" grow_linux.mt -o "$tmp/img-$h/grow_linux") \
 			</dev/null >"$tmp/out" 2>&1
 		rc=$?
 		if [ "$rc" -eq 0 ]; then
 			# a shell opens /proc/self/status as fd 3, then becomes the program
 			printf '#!/bin/sh\nexec 3</proc/self/status\nexec "${0%%/*}/grow_linux"\n' \
-				>"$tmp/img/grow.sh"
-			chmod 755 "$tmp/img/grow.sh"
+				>"$tmp/img-$h/grow.sh"
+			chmod 755 "$tmp/img-$h/grow.sh"
 			if [ "$h" = "$native" ]; then
-				bounded 120 "$tmp/img/grow.sh" </dev/null >"$tmp/out" 2>&1
+				bounded 120 "$tmp/img-$h/grow.sh" </dev/null >"$tmp/out" 2>&1
 			else
-				cmd=$(printf '%s\n' "$MOTE_CONTAINER" |
-					sed "s|{dir}|$tmp/img|g; s|{name}|grow.sh|g; s|{image}|$tmp/img/grow.sh|g")
+				cmd=$(printf '%s\n' "$ccmd" |
+					sed "s|{dir}|$tmp/img-$h|g; s|{name}|grow.sh|g; s|{image}|$tmp/img-$h/grow.sh|g")
 				bounded 120 sh -c "$cmd" </dev/null >"$tmp/out" 2>&1
 			fi
 			rc=$?

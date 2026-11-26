@@ -1,6 +1,5 @@
-# test/host/reserve/x64 (docs/host.md §13.1): 2 GB of data stacks, which an
-# AArch64 host reserves for each checked stack and the x86-64 backend,
-# whose region is still a .bss static split into shares, refuses.
+# test/host/reserve/x64 (docs/host.md §13.1): 2 GB of data stacks, which
+# both host backends reserve for each checked stack.
 [project]
 name = "x64"
 

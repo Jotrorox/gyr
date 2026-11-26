@@ -135,6 +135,10 @@ pub const SYSCALLS: [Syscall; 64] = [
     Syscall { name: "clone3", nr: SYS_clone3, args: 2 },
 ]
 
+// open(2)'s O_DIRECTORY, the one flag std.os uses whose value differs
+// between the Linux architectures (x86's asm/fcntl.h; AArch64's is 0x4000; os.sys takes it from here).
+pub const LINUX_O_DIRECTORY: i32 = 0x1_0000
+
 // Typed syscall boundary wrappers. Lowered by the x86-64 host backend to
 // `syscall` with syscall number in rax and arguments in rdi, rsi, rdx, r10, r8, r9.
 #[intrinsic] pub fn sys_read(fd: &Fd, buf: &mut [u8]) -> Result<usize, Errno>
@@ -172,6 +176,33 @@ pub struct Rusage c {
 #[intrinsic] pub fn sys_clock_gettime(clock: i32, ts: &mut Timespec) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_nanosleep(req: &Timespec, rem: usize) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_getrusage(who: i32, usage: &mut Rusage) -> Result<u32, Errno>
+
+// struct epoll_event on x86-64 is packed (__EPOLL_PACKED): the events mask,
+// then the 8 bytes of data at offset 4, 12 bytes in all; the data's halves
+// as two u32 here, and epoll_event and epoll_data make and read it (std.os's
+// epoll, docs/os.md §3.2).
+pub struct EpollEvent c {
+    pub events: u32,
+    pub data_lo: u32,
+    pub data_hi: u32,
+}
+
+pub fn epoll_event(events: u32, data: u64) -> EpollEvent {
+    EpollEvent { events: events, data_lo: data as u32, data_hi: (data >> 32) as u32 }
+}
+
+pub fn epoll_data(e: &EpollEvent) -> u64 {
+    (e.data_hi as u64) << 32 | e.data_lo as u64
+}
+
+#[intrinsic] pub fn sys_epoll_create1(flags: i32) -> Result<Fd, Errno>
+#[intrinsic] pub fn sys_epoll_ctl(ep: &Fd, op: i32, fd: i32, ev: &EpollEvent) -> Result<u32, Errno>
+// events: where the ready ones go (address and count); timeout in ms, -1
+// none; sigmask: 0, with its size 8.
+#[intrinsic] pub fn sys_epoll_pwait(ep: &Fd, events: &mut [EpollEvent], timeout: i32, sigmask: usize, size: usize) -> Result<u32, Errno>
+// io_uring (docs/os.md §3.4): the same structures as on AArch64.
+#[intrinsic] pub fn sys_io_uring_setup(entries: u32, params: &mut [u8; 120]) -> Result<Fd, Errno>
+#[intrinsic] pub fn sys_io_uring_enter(ring: &Fd, to_submit: u32, min_complete: u32, flags: u32, sig: usize, size: usize) -> Result<u32, Errno>
 
 // std.os's files, sockets, processes and signals (docs/os.md §2): what
 // os.sys's Linux file calls, as on linux-aarch64 (whose comments say what

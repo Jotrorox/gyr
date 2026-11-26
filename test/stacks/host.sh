@@ -29,16 +29,25 @@ native=
 case "$(uname -s) $(uname -m)" in
 "Darwin arm64") native=macos-aarch64 ;;
 "Linux aarch64") native=linux-aarch64 ;;
+"Linux x86_64") native=linux-x86_64 ;;
 esac
 
 fail=0
 total=0
 cd "$root/test/stacks" || exit 2
-for h in macos-aarch64 linux-aarch64; do
-	if [ "$h" != "$native" ] && { [ "$h" = macos-aarch64 ] || [ -z "${MOTE_CONTAINER:-}" ]; }; then
-		echo "stacks: $h skipped: not this machine${MOTE_CONTAINER:+ (MOTE_CONTAINER runs Linux images only)}"
+for h in macos-aarch64 linux-aarch64 linux-x86_64; do
+	# natively, or in MOTE_CONTAINER (Linux on AArch64), MOTE_CONTAINER_AMD64 (on x86-64)
+	ccmd=
+	[ "$h" = linux-aarch64 ] && ccmd=${MOTE_CONTAINER:-}
+	[ "$h" = linux-x86_64 ] && ccmd=${MOTE_CONTAINER_AMD64:-}
+	if [ "$h" != "$native" ] && [ -z "$ccmd" ]; then
+		echo "stacks: $h skipped: not this machine, and no container for it"
 		continue
 	fi
+	# QEMU user mode has no io_uring: in the container the executor's
+	# programs wait in epoll (docs/os.md §3.4)
+	wake=
+	[ "$h" = linux-x86_64 ] && [ "$h" != "$native" ] && wake="--wake epoll"
 	ran=0
 	refused=0
 	bad=0
@@ -55,7 +64,7 @@ for h in macos-aarch64 linux-aarch64; do
 		for mode in plain check-roots; do
 			flag=
 			[ "$mode" = check-roots ] && flag=--check-roots
-			(cd "$dir" && "$mote" run --host "$h" $flag --until 20s "$base") \
+			(cd "$dir" && "$mote" run --host "$h" $flag $wake --until 20s "$base") \
 				</dev/null >"$tmp/out" 2>&1
 			rc=$?
 			if [ "$rc" -eq 1 ] && grep -q ': error: ' "$tmp/out"; then

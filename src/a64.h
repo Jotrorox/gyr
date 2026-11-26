@@ -142,6 +142,7 @@ struct a64_image {
 	 * unbounded; the bytes mapped; the guard) and block (header and
 	 * statics; the statics' bytes; those initialised from its template). */
 	uint32_t nthreads;
+	uint32_t thread_header;   /* a block's header bytes; 0: the AArch64 backend's */
 	struct a64_thread_rec {
 		const char *name;
 		uint64_t bound, stack, guard;

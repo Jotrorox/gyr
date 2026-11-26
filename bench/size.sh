@@ -75,13 +75,13 @@
 # host with an image writer, mote size's image and the file's bytes,
 # against bench/gates.txt's host_elf (1 KB) and host_macho (20 KB) lines.
 #
-# The AArch64 columns (Phase 4 task 79, docs/host.md §10): the five
+# The AArch64 and x86-64 columns (Phase 4 tasks 79 and 69, docs/host.md §10): the five
 # programs ported to a host (bench/host/PROG.mt: a pin is a byte on stdout
 # or a sample read from stdin, no delays, a fixed number of steps, main's
-# u8 the exit status), `mote size --host linux-aarch64`'s text + rodata +
+# u8 the exit status), `mote size --host linux-aarch64` (and linux-x86_64)'s text + rodata +
 # data (the static ELF's bytes less its headers: _start and the program),
 # against bench/c/host/PROG.c (the same, with bench/c/host/host.h's system
-# calls and _start, no libc) built with clang -Os --target=aarch64-linux-gnu
+# calls and _start, no libc) built with clang -Os --target=aarch64-linux-gnu (x86_64-linux-gnu)
 # -ffreestanding -nostdlib, linked by ld.lld, .text + .rodata + .data
 # (HOST_CLANG, else Homebrew's clang (llvm@22, llvm), else clang on the PATH;
 # HOST_LLD, else Homebrew's ld.lld (lld@22, lld), else ld.lld on the PATH;
@@ -336,6 +336,39 @@ for prog in blink counter uart checksum debounce; do
 		echo "size.sh: bench/host/$prog.mt for linux-aarch64 shrank from $hwas to $ha bytes; UPDATE=1 bench/size.sh records it"
 	elif [ -z "$hwas" ] && [ "$update" != 1 ]; then
 		echo "size.sh: bench/host/$prog.mt has no a64 row in $table; UPDATE=1 bench/size.sh adds it"
+		fail=1
+	fi
+	# the x86-64 columns (task 69): the same port for Linux on x86-64,
+	# against bench/c/host/PROG.c by clang -Os --target=x86_64-linux-gnu
+	col=$((col + 3))
+	hx=$("$MOTE" size --std "$root/std" --host linux-x86_64 "bench/host/$prog.mt" 2>"$tmp/err" |
+		awk '$1 == "text" && $3 == "rodata" { print $2 + $4 + $6 }')
+	if [ -z "$hx" ]; then
+		echo "size.sh: mote could not build bench/host/$prog.mt for linux-x86_64:" >&2
+		cat "$tmp/err" >&2
+		exit 2
+	fi
+	hxc=
+	if [ -n "$hclang" ]; then
+		"$hclang" --target=x86_64-linux-gnu -Os -ffreestanding -nostdlib -static -fno-stack-protector \
+			-fno-asynchronous-unwind-tables -fno-unwind-tables -fno-pic -fno-pie -ffunction-sections \
+			-fdata-sections -fuse-ld=lld --ld-path="$hlld" -Wl,--gc-sections \
+			-o "$tmp/$prog.x64.elf" "bench/c/host/$prog.c" 2>"$tmp/err" &&
+			hxc=$("$hsize" -A "$tmp/$prog.x64.elf" |
+				awk '$1 ~ /^\.(text|rodata|data)/ { s += $2 } END { if (NR) print s + 0 }')
+	fi
+	[ -n "$hxc" ] || hxc=$(old "$prog" $((col + 1)))
+	[ -n "$hxc" ] || hxc=-
+	hxwas=$(old "$prog" "$col")
+	if [ "$hxc" = - ]; then hxr=-; else hxr=$(awk -v m="$hx" -v c="$hxc" 'BEGIN { printf "%.2f", m / c }'); fi
+	printf ' %6s %6s %5s' "$hx" "$hxc" "$hxr" >>"$tmp/rows"
+	if [ -n "$hxwas" ] && [ "$hx" -gt "$hxwas" ] && [ "$update" != 1 ]; then
+		echo "size.sh: bench/host/$prog.mt for linux-x86_64 grew from $hxwas to $hx bytes; update $table (UPDATE=1 bench/size.sh) in the same commit"
+		fail=1
+	elif [ -n "$hxwas" ] && [ "$hx" -lt "$hxwas" ] && [ "$update" != 1 ]; then
+		echo "size.sh: bench/host/$prog.mt for linux-x86_64 shrank from $hxwas to $hx bytes; UPDATE=1 bench/size.sh records it"
+	elif [ -z "$hxwas" ] && [ "$update" != 1 ]; then
+		echo "size.sh: bench/host/$prog.mt has no x64 row in $table; UPDATE=1 bench/size.sh adds it"
 		fail=1
 	fi
 	printf '\n' >>"$tmp/rows"
@@ -622,10 +655,13 @@ if [ "$update" = 1 ]; then
 		echo "# (Phase 4 task 79): bench/host/'s ports of the five as static ELFs"
 		echo "# for Linux on AArch64, mote size --host linux-aarch64's text + rodata"
 		echo "# + data, against bench/c/host/ by clang -Os --target=aarch64-linux-gnu"
-		echo "# and ld.lld, .text + .rodata + .data. Not gated."
-		printf '%-10s %6s %8s %6s %7s %8s %6s %7s %8s %6s %6s %6s %5s %6s %6s %5s %6s %6s %5s %6s %6s %5s %6s %6s %5s\n' \
+		echo "# and ld.lld, .text + .rodata + .data. Not gated. The x86-64 columns"
+		echo "# (Phase 4 task 69): the same ports for Linux on x86-64, mote size --host"
+		echo "# linux-x86_64 against clang -Os --target=x86_64-linux-gnu. Not gated."
+		printf '%-10s %6s %8s %6s %7s %8s %6s %7s %8s %6s %6s %6s %5s %6s %6s %5s %6s %6s %5s %6s %6s %5s %6s %6s %5s %6s %6s %5s\n' \
 			program mote avr-gcc ratio rp2040 arm-gcc ratio rp2350 m33-gcc ratio \
-			rv32 rv-gcc ratio noc rv-gcc ratio nozb rv-gcc ratio rv32e rv-gcc ratio a64 clang ratio
+			rv32 rv-gcc ratio noc rv-gcc ratio nozb rv-gcc ratio rv32e rv-gcc ratio a64 clang ratio \
+			x64 clang ratio
 		cat "$tmp/rows"
 		[ -f "$table" ] && sed -n '/^# notes/,$p' "$table"
 	} >"$tmp/table"
@@ -693,11 +729,12 @@ if [ "$update" = 1 ]; then
 		echo "(\`bench/host/\`: a pin a byte on stdout or a sample from stdin, no delays) as"
 		echo "static ELFs for Linux on AArch64, Mote's text, rodata and data against"
 		echo "\`bench/c/host/\` by clang -Os and ld.lld (.text, .rodata, .data), both with their"
-		echo "\`_start\`; recorded, not gated. The ratio is Mote / C. The notes on what makes"
+		echo "\`_start\`; the x86-64 column (task 69) the same for Linux on x86-64 (clang"
+		echo "\`--target=x86_64-linux-gnu\`); recorded, not gated. The ratio is Mote / C. The notes on what makes"
 		echo "each difference are in \`bench/sizes.txt\`."
 		echo
-		echo "| program | ATtiny85 | avr-gcc | ratio | RP2040 | arm-gcc | ratio | RP2350 | m33-gcc | ratio | RV32 | rv-gcc | ratio | no C | rv-gcc | ratio | no Zb | rv-gcc | ratio | RV32E | rv-gcc | ratio | AArch64 | clang | ratio |"
-		echo "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+		echo "| program | ATtiny85 | avr-gcc | ratio | RP2040 | arm-gcc | ratio | RP2350 | m33-gcc | ratio | RV32 | rv-gcc | ratio | no C | rv-gcc | ratio | no Zb | rv-gcc | ratio | RV32E | rv-gcc | ratio | AArch64 | clang | ratio | x86-64 | clang | ratio |"
+		echo "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
 		awk '{ printf "| %s |", $1; for (i = 2; i <= NF; i++) printf " %s |", $i; printf "\n" }' "$tmp/rows"
 		c3() { awk -v k="c3_$1" -v c="$2" '$1 == k { print $c }' "$tmp/c3rows"; }
 		echo

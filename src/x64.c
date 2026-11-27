@@ -1163,7 +1163,101 @@ static void forward_reloads(struct x64_fn *fn, uint32_t from)
  * block t branches back to, h dominating t (Cooper, Harvey and Kennedy's
  * iteration over the reverse postorder), where the block before h either
  * cannot fall into it or lies outside the loop (h does not dominate it). */
-static uint8_t *loop_heads(struct x64_ctx *C, const struct ir_func *f)
+/* The length of a path from block x (entered from `from`) back to a loop's
+ * head: small blocks of one predecessor each, at most 4 - depth of them,
+ * the last branching to a head that dominates it; the blocks in path[]; 0
+ * when there is none */
+static uint32_t path_back(const struct ir_func *f, const struct x64_cfg *cfg, uint32_t from, uint32_t x,
+			  uint32_t *path, uint32_t depth)
+{
+	uint32_t nb = f->nblocks;
+	if (depth >= 4u || x >= nb || x == 0)
+		return 0;
+	const struct ir_block *xb = &f->blocks[x];
+	const struct ir_insn *xt = xb->n ? &xb->ins[xb->n - 1u] : NULL;
+	if (!xt || xb->n > 12u || cfg->pstart[x + 1u] - cfg->pstart[x] != 1u || cfg->pred[cfg->pstart[x]] != from ||
+	    (xt->op != IR_BR && xt->op != IR_CBR))
+		return 0;
+	path[depth] = x;
+	for (uint32_t j = 0; j < xt->nsucc; j++)
+		if (xt->succ[j] < nb && xt->succ[j] != x && x64_dominates(cfg, xt->succ[j], x))
+			return depth + 1u;
+	for (uint32_t j = 0; j < xt->nsucc; j++) {
+		uint32_t n = path_back(f, cfg, x, xt->succ[j], path, depth + 1u);
+		if (n)
+			return n;
+	}
+	return 0;
+}
+
+/* The order the blocks are emitted in (docs/x64.md §6.6): the IR's, but
+ * with opt = "speed" the path from a conditional branch back to a loop's
+ * head (up to four small blocks of one predecessor each, the last
+ * branching to a head that dominates it) placed right after the branch,
+ * of two such paths the one of fewer instructions, so that the loop's
+ * common path falls through. order[] and next_of[]. */
+static void block_order(struct x64_ctx *C, const struct ir_func *f, uint32_t *order, uint32_t *next_of)
+{
+	uint32_t nb = f->nblocks;
+	arena tmp = {0};
+	uint32_t *nxt = arena_alloc(&tmp, (nb + 1u) * sizeof *nxt), *prv = arena_alloc(&tmp, (nb + 1u) * sizeof *prv);
+	for (uint32_t b = 0; b < nb; b++) {
+		nxt[b] = b + 1u < nb ? b + 1u : UINT32_MAX;
+		prv[b] = b ? b - 1u : UINT32_MAX;
+	}
+	if ((C->flags & HOST_OPT_SPEED) && nb > 2) {
+		struct x64_cfg cfg;
+		x64_cfg_build(&tmp, f, &cfg);
+		for (uint32_t b = 0; b < nb; b++) {
+			const struct ir_block *bb = &f->blocks[b];
+			const struct ir_insn *t = bb->n ? &bb->ins[bb->n - 1u] : NULL;
+			if (!t || t->op != IR_CBR || t->a[0].kind == IRO_IMM || t->nsucc != 2 ||
+			    t->succ[0] >= nb || t->succ[1] >= nb || t->succ[0] == t->succ[1])
+				continue;
+			/* each successor's path back: up to 4 small blocks of a single
+			 * predecessor each, the last branching to a head that dominates it */
+			uint32_t chain[2][4], clen[2];
+			for (int k = 0; k < 2; k++)
+				clen[k] = path_back(f, &cfg, b, t->succ[k], chain[k], 0);
+			/* the one that closes, or of two the shorter path back */
+			uint32_t cost[2] = {UINT32_MAX, UINT32_MAX};
+			for (int k = 0; k < 2; k++)
+				if (clen[k]) {
+					cost[k] = 0;
+					for (uint32_t c = 0; c < clen[k]; c++)
+						cost[k] += f->blocks[chain[k][c]].n;
+				}
+			if (cost[0] == cost[1])
+				continue;
+			int k = cost[0] < cost[1] ? 0 : 1;
+			uint32_t at = b;
+			for (uint32_t c = 0; c < clen[k]; c++) {
+				uint32_t x = chain[k][c];
+				if (nxt[at] != x) {
+					/* x out of the list, then after at */
+					if (prv[x] != UINT32_MAX)
+						nxt[prv[x]] = nxt[x];
+					if (nxt[x] != UINT32_MAX)
+						prv[nxt[x]] = prv[x];
+					nxt[x] = nxt[at];
+					prv[x] = at;
+					if (nxt[at] != UINT32_MAX)
+						prv[nxt[at]] = x;
+					nxt[at] = x;
+				}
+				at = x;
+			}
+		}
+	}
+	uint32_t k = 0;
+	for (uint32_t b = 0; b != UINT32_MAX && k < nb; b = nxt[b])
+		order[k++] = b;
+	for (uint32_t b = 0; b < nb; b++)
+		next_of[b] = nxt[b];
+	arena_free(&tmp);
+}
+
+static uint8_t *loop_heads(struct x64_ctx *C, const struct ir_func *f, const uint32_t *next_of)
 {
 	uint32_t nb = f->nblocks;
 	uint8_t *head = arena_alloc(C->a, nb + 1u);
@@ -1181,15 +1275,21 @@ static uint8_t *loop_heads(struct x64_ctx *C, const struct ir_func *f)
 		const struct ir_insn *term = &tb->ins[tb->n - 1u];
 		for (uint32_t j = 0; j < term->nsucc; j++) {
 			uint32_t h = term->succ[j];
-			if (h == 0 || h > t || h >= nb || !x64_dominates(&cfg, h, t))
+			if (h == 0 || h >= nb || !x64_dominates(&cfg, h, t))
 				continue;
-			/* the block before h: falls into it from inside the loop? */
-			const struct ir_block *pb = &f->blocks[h - 1u];
+			/* the block emitted before h: falls into it from inside the loop? */
+			uint32_t pv = UINT32_MAX;
+			for (uint32_t q = 0; q < nb; q++)
+				if (next_of[q] == h)
+					pv = q;
+			if (pv == UINT32_MAX)
+				continue;
+			const struct ir_block *pb = &f->blocks[pv];
 			const struct ir_insn *pt = pb->n ? &pb->ins[pb->n - 1u] : NULL;
 			int falls = !pt || pt->op == IR_BR || pt->op == IR_CBR;
 			if (falls && pt)
 				falls = pt->succ[0] == h || (pt->op == IR_CBR && pt->succ[1] == h);
-			if (!falls || !x64_dominates(&cfg, h, h - 1u))
+			if (!falls || !x64_dominates(&cfg, h, pv))
 				head[h] = 1;
 		}
 	}
@@ -1341,11 +1441,18 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 	/* with opt = "speed", a loop's head starts at a multiple of 16 when
 	 * that takes at most 10 bytes of nops, which run only on the way in
 	 * from outside the loop (docs/x64.md §6.6) */
-	uint8_t *head = (C->flags & HOST_OPT_SPEED) ? loop_heads(C, f) : NULL;
+	uint32_t *order = arena_alloc(C->a, (f->nblocks + 1u) * sizeof *order);
+	g.next_of = arena_alloc(C->a, (f->nblocks + 1u) * sizeof *g.next_of);
+	block_order(C, f, order, g.next_of);
+	g.epos = arena_alloc(C->a, (f->nblocks + 1u) * sizeof *g.epos);
+	for (uint32_t k = 0; k < f->nblocks; k++)
+		g.epos[order[k]] = k;
+	uint8_t *head = (C->flags & HOST_OPT_SPEED) ? loop_heads(C, f, g.next_of) : NULL;
 	g.body_lbl = arena_alloc(C->a, (f->nblocks + 1u) * sizeof *g.body_lbl);
 	for (uint32_t b = 0; b < f->nblocks; b++)
 		g.body_lbl[b] = g.ra.ploop && g.ra.pentry[b] ? x64_new_label(C) : g.blk_lbl[b];
-	for (uint32_t b = 0; b < f->nblocks; b++) {
+	for (uint32_t ob = 0; ob < f->nblocks; ob++) {
+		uint32_t b = order[ob];
 		/* a loop keeping spilled values in registers: its head loads them
 		 * on the way in, and the branches back go past the loads (§4) */
 		uint32_t L = g.ra.ploop ? g.ra.ploop[b] : UINT32_MAX;
@@ -1353,6 +1460,10 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 			x64_place_label(C, g.blk_lbl[b]);
 			for (uint32_t k = 0; k < g.ra.loops[L].np; k++) {
 				const struct x64_promo *p = &g.ra.promo[g.ra.loops[L].p0 + k];
+				if (p->reg == IR_NONE) {
+					x64_em_mov_ri(C, X64_SZ64, p->r[0], p->imm);
+					continue;
+				}
 				const struct x64_loc *l = &g.ra.loc[p->reg];
 				x64_em_mov_rm(C, X64_SZ64, p->r[0], x64_mem_disp(X64_RSP, (int32_t)(g.spill_base + l->off)));
 				if (l->cls == X64C_PAIR)
@@ -1374,6 +1485,7 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 			i += (uint32_t)g.skip_next;
 		}
 	}
+	x64_emit_stubs(&g);
 	if (C->flags & HOST_OPT_SPEED)
 		forward_reloads(g.fn, g.fn->body_mi);
 	x64_place_label(C, g.epi_lbl);

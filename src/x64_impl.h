@@ -101,8 +101,9 @@ struct x64_loc {
 
 /* A spilled value kept in registers through a loop (§4): r[1] a pair's second */
 struct x64_promo {
-	uint32_t reg;
+	uint32_t reg;       /* IR_NONE: a constant, imm */
 	uint8_t r[2];
+	int64_t imm;
 };
 
 struct x64_ploop {
@@ -121,6 +122,13 @@ struct x64_ra {
 	struct x64_ploop *loops;
 	uint32_t nloops;
 	struct x64_promo *promo;
+};
+
+/* A check's trap call placed after the function's blocks (§5) */
+struct x64_stub {
+	uint32_t lbl;
+	int reason;
+	span sp;
 };
 
 /* A function's predecessors and immediate dominators (x64_ra.c) */
@@ -434,6 +442,8 @@ struct x64_cg {
 
 	uint32_t *blk_lbl;
 	uint32_t *body_lbl;     /* per block that loads a loop's registers: past the loads */
+	uint32_t *next_of;      /* per block: the block emitted after it, UINT32_MAX for the last */
+	uint32_t *epos;         /* per block: its place in the emission order */
 	uint32_t epi_lbl;
 	uint32_t *uses;
 	uint8_t *foreign;   /* per register: it may come from C with its upper bits not cleared */
@@ -444,6 +454,8 @@ struct x64_cg {
 	const struct ir_insn *alias_in;  /* the instruction it holds for */
 	uint8_t alias_word;              /* 1: alias_to's second word (a length) */
 	int64_t alias_disp;              /* an element index's constant, left out of its add */
+	struct x64_stub *stubs;          /* opt = "speed": the checks' trap calls, out of line */
+	uint32_t nstubs, capstubs;
 	uint32_t fwd_dst;
 	span sp;
 };
@@ -518,6 +530,7 @@ void x64_compute_abi(const struct x64_ctx *C, const struct ir_func *f, struct x6
 /* ---- x64_ra.c ------------------------------------------------------------- */
 
 uint32_t x64_succ_label(const struct x64_cg *g, uint32_t from, uint32_t to);
+void x64_emit_stubs(struct x64_cg *g);
 void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi *abi,
 		struct x64_ra *out);
 /* Does insn in make the allocator keep values in callee-saved registers

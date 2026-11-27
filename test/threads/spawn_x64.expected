@@ -1,6 +1,6 @@
 function                                    bytes    frame
 _start                                        196        0
-main                                         2745      704
+main                                         2742      704
 thread.claim                                  374       64
 thread.started                                181       48
 thread.put_begin                              214       32
@@ -41,7 +41,7 @@ str.5                                          35   rodata
 str.6                                           4   rodata
 str.7                                           5   rodata
 
-text 7703, rodata 615, data 0, bss 77904, imports 0; image 12288 bytes
+text 7700, rodata 615, data 0, bss 77904, imports 0; image 12288 bytes
 thread worker: stack 4096 bytes (the frames' bound 128 and 1344 more, a page multiple), a guard of 65536 bytes below; 4096 bytes of block (72 of header, 4 of statics, 1 initialised)
 
 linux-x86_64 image: ELF64, static, 12288 bytes

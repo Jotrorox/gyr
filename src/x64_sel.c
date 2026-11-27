@@ -199,6 +199,19 @@ static struct val val_of(const struct x64_cg *g, const struct ir_opnd *o, const 
 {
 	if (o->kind == IRO_REG)
 		return val_reg(g, o->reg);
+	/* a wide constant a loop keeps in a register (§4) */
+	if ((o->imm < INT32_MIN || o->imm > INT32_MAX) && g->ra.ploop && g->cur_block < g->f->nblocks &&
+	    g->ra.ploop[g->cur_block] != UINT32_MAX && x64_reg_class(t) == X64C_GPR && x64_scalar_size(t) == 8) {
+		const struct x64_ploop *L = &g->ra.loops[g->ra.ploop[g->cur_block]];
+		for (uint32_t k = 0; k < L->np; k++)
+			if (g->ra.promo[L->p0 + k].reg == IR_NONE && g->ra.promo[L->p0 + k].imm == o->imm) {
+				struct val v = val_none();
+				v.kind = V_REG;
+				v.cls = X64C_GPR;
+				v.r[0] = g->ra.promo[L->p0 + k].r[0];
+				return v;
+			}
+	}
 	return val_imm(norm_imm((uint64_t)o->imm, t), (uint8_t)x64_reg_class(t));
 }
 
@@ -551,6 +564,47 @@ static void emit_trap(struct x64_cg *g, int reason)
 	x64_em_call_sym(g->C, sym);
 }
 
+/* The trap of a check unless cc holds after it: with opt = "speed" a
+ * branch to the trap's call out of line, after the function's blocks, so
+ * that a check passed falls through (docs/x64.md §5); else the call
+ * skipped by a branch. */
+static void trap_unless(struct x64_cg *g, enum x64_cc cc, int reason)
+{
+	struct x64_ctx *C = g->C;
+	if (C->flags & HOST_OPT_SPEED) {
+		if (g->nstubs == g->capstubs) {
+			uint32_t cap = g->capstubs ? 2u * g->capstubs : 16u;
+			struct x64_stub *ns = arena_alloc(C->a, cap * sizeof *ns);
+			if (g->nstubs)
+				memcpy(ns, g->stubs, g->nstubs * sizeof *ns);
+			g->stubs = ns;
+			g->capstubs = cap;
+		}
+		struct x64_stub *st = &g->stubs[g->nstubs++];
+		st->lbl = x64_new_label(C);
+		st->reason = reason;
+		st->sp = g->sp;
+		x64_em_jcc(C, (enum x64_cc)(cc ^ 1), st->lbl);
+		return;
+	}
+	uint32_t ok = x64_new_label(C);
+	x64_em_jcc(C, cc, ok);
+	emit_trap(g, reason);
+	x64_place_label(C, ok);
+}
+
+/* The out-of-line trap calls, where the blocks end (before the epilogue,
+ * the frame as the body has it) */
+void x64_emit_stubs(struct x64_cg *g)
+{
+	for (uint32_t k = 0; k < g->nstubs; k++) {
+		x64_place_label(g->C, g->stubs[k].lbl);
+		g->sp = g->stubs[k].sp;
+		x64_mark_line(g->C, g->sp);
+		emit_trap(g, g->stubs[k].reason);
+	}
+}
+
 /* n bytes from [rdx] to [rcx]: unrolled to 64 bytes, else a loop of eight
  * at a time with eax counting; r11 carries the bytes. advance: rcx and rdx
  * end n bytes on (the loop moves them anyway). */
@@ -558,17 +612,24 @@ static void emit_copy(struct x64_cg *g, uint32_t n, int advance)
 {
 	struct x64_ctx *C = g->C;
 	uint32_t o = 0;
-	if (n > 64u) {
+	if (n > 128u) {
+		/* 32 bytes a turn through xmm15 and xmm14 (movdqu: any alignment) */
 		uint32_t loop = x64_new_label(C);
-		x64_em_mov_ri(C, X64_SZ32, X64_RAX, n / 8u);
+		x64_em_mov_ri(C, X64_SZ32, X64_RAX, n / 32u);
 		x64_place_label(C, loop);
-		x64_em_mov_rm(C, X64_SZ64, X64_SCR3, AT(X64_RDX, 0));
-		x64_em_mov_mr(C, X64_SZ64, AT(X64_RCX, 0), X64_SCR3);
-		x64_em_add_imm(C, X64_RDX, X64_RDX, 8);
-		x64_em_add_imm(C, X64_RCX, X64_RCX, 8);
+		x64_xmov_rm(C, 2, X64_FSCR1, AT(X64_RDX, 0));
+		x64_xmov_rm(C, 2, X64_FSCR0, AT(X64_RDX, 16));
+		x64_xmov_mr(C, 2, AT(X64_RCX, 0), X64_FSCR1);
+		x64_xmov_mr(C, 2, AT(X64_RCX, 16), X64_FSCR0);
+		x64_em_add_imm(C, X64_RDX, X64_RDX, 32);
+		x64_em_add_imm(C, X64_RCX, X64_RCX, 32);
 		x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ32, X64_RAX, 1);
 		x64_em_jcc(C, X64_CC_NE, loop);
-		n %= 8u;
+		n %= 32u;
+	}
+	for (; o + 16u <= n; o += 16u) {
+		x64_xmov_rm(C, 2, X64_FSCR1, AT(X64_RDX, (int32_t)o));
+		x64_xmov_mr(C, 2, AT(X64_RCX, (int32_t)o), X64_FSCR1);
 	}
 	while (o < n) {
 		uint32_t rem = n - o, step = rem >= 8 ? 8u : rem >= 4 ? 4u : rem >= 2 ? 2u : 1u;
@@ -835,10 +896,7 @@ static void gen_check(struct x64_cg *g, const struct ir_insn *in)
 	case IR_CHECK_MUL: {
 		struct val a = val_of(g, &in->a[0], t), b = val_of(g, &in->a[1], t);
 		enum x64_cc cc = emit_ovf_cond(g, in->op, t, &a, &b);
-		uint32_t ok = x64_new_label(C);
-		x64_em_jcc(C, (enum x64_cc)(cc ^ 1), ok);
-		emit_trap(g, in->aux);
-		x64_place_label(C, ok);
+		trap_unless(g, (enum x64_cc)(cc ^ 1), in->aux);
 		break;
 	}
 	case IR_CHECK_DIV: {
@@ -846,11 +904,8 @@ static void gen_check(struct x64_cg *g, const struct ir_insn *in)
 		uint8_t w = szof(sz);
 		struct val b = val_of(g, &in->a[1], t);
 		uint8_t rb = load_gpr(g, &b, 0, X64_SCR1);
-		uint32_t nz = x64_new_label(C);
 		x64_em_test_rr(C, w, rb, rb);
-		x64_em_jcc(C, X64_CC_NE, nz);
-		emit_trap(g, in->aux);
-		x64_place_label(C, nz);
+		trap_unless(g, X64_CC_NE, in->aux);
 		if (x64_is_signed(t)) {
 			struct val a = val_of(g, &in->a[0], t);
 			uint8_t ra = load_gpr(g, &a, 0, X64_SCR0);
@@ -886,9 +941,8 @@ static void gen_check(struct x64_cg *g, const struct ir_insn *in)
 		} else {
 			x64_em_alu_ri(C, X64_ALU_CMP, X64_SZ32, ra, (int32_t)smin);
 		}
-		x64_em_jcc(C, X64_CC_NE, ok);
-		emit_trap(g, in->aux);
-		x64_place_label(C, ok);
+		(void)ok;
+		trap_unless(g, X64_CC_NE, in->aux);
 		break;
 	}
 	case IR_CHECK_SHIFT: {
@@ -896,11 +950,8 @@ static void gen_check(struct x64_cg *g, const struct ir_insn *in)
 		struct type *nt = otype(g, &in->a[0], t_uint_bits(64));
 		struct val s = val_of(g, &in->a[0], nt);
 		uint8_t rs = load_gpr(g, &s, 0, X64_SCR0);
-		uint32_t ok = x64_new_label(C);
 		x64_em_alu_ri(C, X64_ALU_CMP, szof(x64_scalar_size(nt)), rs, bits);
-		x64_em_jcc(C, X64_CC_B, ok);
-		emit_trap(g, in->aux);
-		x64_place_label(C, ok);
+		trap_unless(g, X64_CC_B, in->aux);
 		break;
 	}
 	case IR_CHECK_LT:
@@ -916,9 +967,8 @@ static void gen_check(struct x64_cg *g, const struct ir_insn *in)
 		} else {
 			emit_icmp(g, ct, &a, &b);
 		}
-		x64_em_jcc(C, cc, ok);
-		emit_trap(g, in->aux);
-		x64_place_label(C, ok);
+		(void)ok;
+		trap_unless(g, cc, in->aux);
 		break;
 	}
 	default:
@@ -1093,7 +1143,7 @@ static void gen_cast(struct x64_cg *g, const struct val *d, const struct val *a,
 	}
 	uint32_t fs = x64_scalar_size(ft), ts = x64_scalar_size(tt);
 	int fsgn = x64_is_signed(ft), tsgn = x64_is_signed(tt);
-	uint8_t ra = load_gpr(g, a, 0, X64_SCR0), rd = dst_gpr(d, 0, X64_SCR0);
+	uint8_t rd = dst_gpr(d, 0, X64_SCR0), ra = load_gpr(g, a, 0, rd);
 	if (x64_is_endian_be(ft) && fs > 1) {
 		emit_rev_bytes(g, X64_SCR0, ra, fs, fsgn);
 		ra = X64_SCR0;
@@ -1947,6 +1997,83 @@ static void gen_udiv_const(struct x64_cg *g, const struct ir_insn *in, const str
 	store_gpr(g, d, 0, rd);
 }
 
+/* A signed division or remainder by a constant d > 1 (Hacker's Delight
+ * §10-1 to §10-3): by a power of two 2^k, the dividend biased by 2^k - 1
+ * when negative and shifted; else q = mulhs(m, n) (+ n when m is negative
+ * as a signed word), shifted right arithmetically by s, plus its sign bit;
+ * n % d = n - q d. Values narrower than 4 bytes, sign-extended to 32 bits,
+ * divide as 32-bit ones. */
+static void gen_sdiv_const(struct x64_cg *g, const struct ir_insn *in, const struct type *dt,
+			   const struct val *d, const struct val *a, int64_t dv)
+{
+	struct x64_ctx *C = g->C;
+	uint32_t sz = x64_scalar_size(dt);
+	uint8_t w = szof(sz);
+	unsigned nbits = w == X64_SZ64 ? 64u : 32u;
+	uint8_t rn = load_gpr(g, a, 0, X64_SCR1);
+	if (rn != X64_RCX)
+		x64_em_mov_rr(C, X64_SZ64, X64_RCX, rn);   /* n in rcx */
+	int k = log2_exact((uint64_t)dv);
+	if (k > 0) {
+		x64_em_mov_rr(C, w, X64_RAX, X64_RCX);
+		x64_em_shift_ri(C, X64_SH_SAR, w, X64_RAX, (uint8_t)(nbits - 1u));
+		x64_em_shift_ri(C, X64_SH_SHR, w, X64_RAX, (uint8_t)(nbits - (unsigned)k));
+		x64_em_alu_rr(C, X64_ALU_ADD, w, X64_RAX, X64_RCX);
+		x64_em_shift_ri(C, X64_SH_SAR, w, X64_RAX, (uint8_t)k);
+	} else {
+		/* the magic number and shift (Hacker's Delight, magic) */
+		uint64_t two = UINT64_C(1) << (nbits - 1u), ad = (uint64_t)dv;
+		uint64_t anc = two - 1u - two % ad;
+		uint64_t q1 = two / anc, r1 = two - q1 * anc, q2 = two / ad, r2 = two - q2 * ad, delta;
+		unsigned p = nbits - 1u;
+		uint64_t wmask = nbits == 64 ? ~UINT64_C(0) : 0xFFFFFFFFu;
+		do {
+			p++;
+			q1 = (2u * q1) & wmask;
+			r1 = (2u * r1) & wmask;
+			if (r1 >= anc) {
+				q1 = (q1 + 1u) & wmask;
+				r1 = (r1 - anc) & wmask;
+			}
+			q2 = (2u * q2) & wmask;
+			r2 = (2u * r2) & wmask;
+			if (r2 >= ad) {
+				q2 = (q2 + 1u) & wmask;
+				r2 = (r2 - ad) & wmask;
+			}
+			delta = ad - r2;
+		} while (q1 < delta || (q1 == delta && r1 == 0));
+		uint64_t m = (q2 + 1u) & wmask;
+		unsigned sh = p - nbits;
+		int mneg = ((m >> (nbits - 1u)) & 1u) != 0;
+		x64_em_mov_ri(C, w, X64_RAX, w == X64_SZ64 ? (int64_t)m : (int64_t)(uint32_t)m);
+		x64_em_unary(C, X64_UN_IMUL, w, X64_RCX);   /* rdx:rax = m * n, signed */
+		if (mneg)
+			x64_em_alu_rr(C, X64_ALU_ADD, w, X64_RDX, X64_RCX);
+		if (sh)
+			x64_em_shift_ri(C, X64_SH_SAR, w, X64_RDX, (uint8_t)sh);
+		x64_em_mov_rr(C, w, X64_RAX, X64_RDX);
+		x64_em_shift_ri(C, X64_SH_SHR, w, X64_RAX, (uint8_t)(nbits - 1u));
+		x64_em_alu_rr(C, X64_ALU_ADD, w, X64_RAX, X64_RDX);   /* q in rax */
+	}
+	uint8_t res = X64_RAX;
+	if (in->op == IR_REM) {
+		struct x64_mi *mi = x64_emit(C, XM_IMUL_RRI);
+		mi->sz = w;
+		mi->rd = X64_RAX;
+		mi->rs = X64_RAX;
+		mi->imm = (int32_t)dv;
+		x64_em_alu_rr(C, X64_ALU_SUB, w, X64_RCX, X64_RAX);
+		res = X64_RCX;
+	}
+	uint8_t rd = dst_gpr(d, 0, res);
+	if (sz < 4)
+		norm_gpr(g, rd, res, dt);
+	else
+		mov_if(C, w, rd, res);
+	store_gpr(g, d, 0, rd);
+}
+
 static void gen_divrem(struct x64_cg *g, const struct ir_insn *in, const struct type *dt,
 		       const struct val *d, const struct val *a, const struct val *c)
 {
@@ -1995,11 +2122,11 @@ static void gen_divrem(struct x64_cg *g, const struct ir_insn *in, const struct 
 static int check_fuses(const struct ir_func *f, const struct ir_block *bl, uint32_t i)
 {
 	const struct ir_insn *in = &bl->ins[i];
-	if ((in->op != IR_CHECK_ADD && in->op != IR_CHECK_SUB) || i + 1u >= bl->n)
+	if ((in->op != IR_CHECK_ADD && in->op != IR_CHECK_SUB && in->op != IR_CHECK_MUL) || i + 1u >= bl->n)
 		return 0;
 	const struct ir_insn *nx = &bl->ins[i + 1u];
-	if (nx->op != (in->op == IR_CHECK_ADD ? IR_ADD : IR_SUB) || nx->n != 2 || nx->dst == IR_NONE ||
-	    nx->dst >= f->nregs)
+	if (nx->op != (in->op == IR_CHECK_ADD ? IR_ADD : in->op == IR_CHECK_SUB ? IR_SUB : IR_MUL) ||
+	    nx->n != 2 || nx->dst == IR_NONE || nx->dst >= f->nregs)
 		return 0;
 	for (int k = 0; k < 2; k++)
 		if (nx->a[k].kind != in->a[k].kind ||
@@ -2011,7 +2138,8 @@ static int check_fuses(const struct ir_func *f, const struct ir_block *bl, uint3
 	if (!t || !dt || x64_is_float(dt) || t != dt)
 		return 0;
 	uint32_t sz = x64_scalar_size(t);
-	return sz == 4 || sz == 8;
+	/* a multiply's overflow is imul's OF: signed ones only */
+	return (sz == 4 || sz == 8) && (in->op != IR_CHECK_MUL || x64_is_signed(t));
 }
 
 /* check_add a, b or check_sub a, b right before the add or sub of the same
@@ -2029,6 +2157,34 @@ static int fuse_check(struct x64_cg *g, const struct ir_block *bl, uint32_t i, c
 	int add = in->op == IR_CHECK_ADD;
 	struct val a = val_of(g, &in->a[0], t), c = val_of(g, &in->a[1], t);
 	uint8_t rd = dst_gpr(&d, 0, X64_SCR0);
+	if (in->op == IR_CHECK_MUL) {
+		if (a.kind == V_IMM && c.kind != V_IMM) {
+			struct val tv = a;
+			a = c;
+			c = tv;
+		}
+		if (c.kind == V_IMM && (w == X64_SZ32 || ((int64_t)c.imm >= INT32_MIN && (int64_t)c.imm <= INT32_MAX))) {
+			uint8_t ra = load_gpr(g, &a, 0, X64_SCR0);
+			struct x64_mi *mi = x64_emit(g->C, XM_IMUL_RRI);
+			mi->sz = w;
+			mi->rd = rd;
+			mi->rs = ra;
+			mi->imm = w == X64_SZ32 ? (int32_t)(uint32_t)c.imm : (int64_t)c.imm;
+		} else {
+			uint8_t rb = load_gpr(g, &c, 0, X64_SCR3);
+			uint8_t ra = load_gpr(g, &a, 0, X64_SCR0);
+			if (rd == rb) {
+				imul_rr(g, w, rd, ra);
+			} else {
+				mov_if(g->C, X64_SZ64, rd, ra);
+				imul_rr(g, w, rd, rb);
+			}
+		}
+		trap_unless(g, X64_CC_NO, in->aux);
+		store_gpr(g, &d, 0, rd);
+		g->skip_next = 1;
+		return 1;
+	}
 	if (c.kind == V_IMM && (w == X64_SZ32 || ((int64_t)c.imm >= INT32_MIN && (int64_t)c.imm <= INT32_MAX))) {
 		uint8_t ra = load_gpr(g, &a, 0, X64_SCR0);
 		mov_if(g->C, w, rd, ra);
@@ -2039,10 +2195,7 @@ static int fuse_check(struct x64_cg *g, const struct ir_block *bl, uint32_t i, c
 		uint8_t ra = load_gpr(g, &a, 0, X64_SCR0);
 		rd = alu3(g, add ? X64_ALU_ADD : X64_ALU_SUB, w, rd, ra, rb, add);
 	}
-	uint32_t ok = x64_new_label(g->C);
-	x64_em_jcc(g->C, x64_is_signed(t) ? X64_CC_NO : X64_CC_AE, ok);
-	emit_trap(g, in->aux);
-	x64_place_label(g->C, ok);
+	trap_unless(g, x64_is_signed(t) ? X64_CC_NO : X64_CC_AE, in->aux);
 	store_gpr(g, &d, 0, rd);
 	g->skip_next = 1;
 	return 1;
@@ -2259,9 +2412,15 @@ uint32_t x64_succ_label(const struct x64_cg *g, uint32_t from, uint32_t to)
 static void emit_cbranch(struct x64_cg *g, uint32_t b, enum x64_cc cc, uint32_t tb, uint32_t fb)
 {
 	uint32_t tl = x64_succ_label(g, b, tb), fl = x64_succ_label(g, b, fb);
-	int tnext = tb == b + 1u && tl == g->blk_lbl[tb], fnext = fb == b + 1u && fl == g->blk_lbl[fb];
+	uint32_t nx = g->next_of[b];
+	int tnext = tb == nx && tl == g->blk_lbl[tb], fnext = fb == nx && fl == g->blk_lbl[fb];
 	if (tnext) {
 		x64_em_jcc(g->C, (enum x64_cc)(cc ^ 1), fl);
+	} else if (!fnext && fb < g->f->nblocks && tb < g->f->nblocks && g->epos[fb] <= g->epos[b] &&
+		   g->epos[tb] > g->epos[b]) {
+		/* neither next: the branch back (a loop's) the conditional one */
+		x64_em_jcc(g->C, (enum x64_cc)(cc ^ 1), fl);
+		x64_em_jmp(g->C, tl);
 	} else {
 		x64_em_jcc(g->C, cc, tl);
 		if (!fnext)
@@ -2276,7 +2435,7 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 	struct x64_ctx *C = g->C;
 	const struct ir_block *bl = &g->f->blocks[b];
 	const struct ir_insn *in = &bl->ins[i];
-	uint32_t next_blk = b + 1u;
+	uint32_t next_blk = g->next_of[b];
 	g->sp = in->sp;
 	g->cur_block = b;
 	x64_mark_line(C, in->sp);
@@ -2396,6 +2555,13 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 				gen_udiv_const(g, in, dt, &d, &a, imm);
 				break;
 			}
+			if (c.kind == V_IMM && sgn) {
+				int64_t sv = sz >= 8 ? (int64_t)c.imm : (int64_t)(int32_t)(uint32_t)c.imm;
+				if (sv > 1 && sv <= INT32_MAX) {
+					gen_sdiv_const(g, in, dt, &d, &a, sv);
+					break;
+				}
+			}
 			gen_divrem(g, in, dt, &d, &a, &c);
 			break;
 		}
@@ -2487,7 +2653,7 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 		struct val a = val_of(g, &in->a[0], dt);
 		uint8_t rd = dst_gpr(&d, 0, X64_SCR0);
 		if (in->a[1].kind == IRO_IMM) {
-			uint8_t ra = load_gpr(g, &a, 0, X64_SCR0);
+			uint8_t ra = load_gpr(g, &a, 0, rd);
 			uint32_t sh = (uint32_t)in->a[1].imm, wbits = w == X64_SZ64 ? 64u : 32u;
 			if (sh >= wbits && !arith) {
 				x64_em_mov_ri(C, X64_SZ32, rd, 0);
@@ -2529,7 +2695,7 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 			break;
 		}
 		uint32_t sz = x64_scalar_size(dt);
-		uint8_t ra = load_gpr(g, &a, 0, X64_SCR0), rd = dst_gpr(&d, 0, X64_SCR0);
+		uint8_t rd = dst_gpr(&d, 0, X64_SCR0), ra = load_gpr(g, &a, 0, rd);
 		mov_if(C, szof(sz), rd, ra);
 		x64_em_unary(C, X64_UN_NEG, szof(sz), rd);
 		if (sz < 4)
@@ -2543,7 +2709,7 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 		if (d.kind == V_NONE)
 			break;
 		struct val a = val_of(g, &in->a[0], dt);
-		uint8_t ra = load_gpr(g, &a, 0, X64_SCR0), rd = dst_gpr(&d, 0, X64_SCR0);
+		uint8_t rd = dst_gpr(&d, 0, X64_SCR0), ra = load_gpr(g, &a, 0, rd);
 		uint32_t sz = x64_scalar_size(dt);
 		mov_if(C, szof(sz), rd, ra);
 		if (dt && dt->kind == TY_BOOL) {
@@ -3177,13 +3343,13 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 			if (fa->ret_size > 8u)
 				x64_em_mov_rm(C, X64_SZ64, X64_RDX, SP(g->res_slot + 8u));
 		}
-		if (b + 1u < g->f->nblocks || i + 1u < bl->n)
+		if (next_blk != UINT32_MAX || i + 1u < bl->n || g->nstubs)
 			x64_em_jmp(C, g->epi_lbl);
 		break;
 	}
 
 	case IR_ISR_EXIT:
-		if (b + 1u < g->f->nblocks || i + 1u < bl->n)
+		if (next_blk != UINT32_MAX || i + 1u < bl->n || g->nstubs)
 			x64_em_jmp(C, g->epi_lbl);
 		break;
 
@@ -3271,6 +3437,7 @@ uint32_t x64_insn_scratch(const struct x64_ctx *C, const struct ir_func *f, cons
 	}
 	case IR_CHECK_ADD:
 	case IR_CHECK_SUB:
+	case IR_CHECK_MUL:
 		return check_fuses(f, bl, i) ? 0 : all;
 	case IR_LOAD:
 		return dt && x64_reg_class(dt) == X64C_PAIR ? 1u << X64_RDX : 0;

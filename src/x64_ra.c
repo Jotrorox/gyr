@@ -697,7 +697,43 @@ static void promote_loops(struct x64_ctx *C, const struct ir_func *f, struct x64
 				out->saved_gprs |= ((1u << X64_RBX) | (1u << X64_R12) | (1u << X64_R13) |
 						    (1u << X64_R14) | (1u << X64_R15)) & (1u << got[q]);
 			}
-			out->promo[npromo++] = (struct x64_promo){cand[i], {got[0], got[1]}};
+			out->promo[npromo++] = (struct x64_promo){cand[i], {got[0], got[1]}, 0};
+		}
+		/* then the constants no instruction can take as an immediate (more
+		 * than 32 bits), each in a register of its own while any is free */
+		for (uint32_t i = 0; i < n && npromo - p0 < 12u; i++) {
+			const struct ir_block *bb = &f->blocks[B[i]];
+			for (uint32_t j = 0; j < bb->n && npromo - p0 < 12u; j++) {
+				const struct ir_insn *in = &bb->ins[j];
+				for (uint32_t a = 0; a < in->n && npromo - p0 < 12u; a++) {
+					if (in->a[a].kind != IRO_IMM || (in->a[a].imm >= INT32_MIN && in->a[a].imm <= INT32_MAX) ||
+					    in->op == IR_DIV || in->op == IR_REM || in->op == IR_CHECK_DIV)
+						continue;   /* a constant divisor stays one (its reciprocal) */
+					/* of an 8-byte integer operation: the result's type, or a
+					 * compare's other operand's */
+					const struct type *ot = in->dst != IR_NONE && in->dst < nr ? f->regs[in->dst].ty : NULL;
+					if (!ot || ot->kind == TY_BOOL) {
+						ot = NULL;
+						for (uint32_t o2 = 0; o2 < in->n && !ot; o2++)
+							if (in->a[o2].kind == IRO_REG && in->a[o2].reg < nr)
+								ot = f->regs[in->a[o2].reg].ty;
+					}
+					if (!ot || x64_reg_class(ot) != X64C_GPR || x64_scalar_size(ot) != 8)
+						continue;
+					int dup = 0;
+					for (uint32_t q = p0; q < npromo && !dup; q++)
+						dup = out->promo[q].reg == IR_NONE && out->promo[q].imm == in->a[a].imm;
+					uint32_t q = 0;
+					while (q < sizeof pool && ((busy >> pool[q]) & 1u))
+						q++;
+					if (dup || q == sizeof pool)
+						continue;
+					busy |= 1u << pool[q];
+					out->saved_gprs |= ((1u << X64_RBX) | (1u << X64_R12) | (1u << X64_R13) |
+							    (1u << X64_R14) | (1u << X64_R15)) & (1u << pool[q]);
+					out->promo[npromo++] = (struct x64_promo){IR_NONE, {pool[q], 0}, in->a[a].imm};
+				}
+			}
 		}
 		if (npromo == p0)
 			continue;

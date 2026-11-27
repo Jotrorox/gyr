@@ -106,6 +106,14 @@ struct x64_promo {
 	int64_t imm;
 };
 
+/* Byte loads combined into one (§5): from [base + idx + disp], width bytes */
+struct x64_comb {
+	uint32_t base, idx;   /* idx IR_NONE: none */
+	int32_t disp;
+	uint8_t width;
+	uint8_t bswap;        /* big-endian: the load byte-swapped */
+};
+
 struct x64_ploop {
 	uint32_t head;      /* its first block */
 	uint32_t p0, np;    /* its values: promo[p0 .. p0 + np) */
@@ -122,6 +130,10 @@ struct x64_ra {
 	struct x64_ploop *loops;
 	uint32_t nloops;
 	struct x64_promo *promo;
+	uint8_t *cskip;         /* per position: left out, part of a combined load (NULL: none) */
+	uint32_t *croot;        /* per position: its combined load in comb[], UINT32_MAX none */
+	struct x64_comb *comb;
+	uint32_t ncomb;
 };
 
 /* A check's trap call placed after the function's blocks (§5) */

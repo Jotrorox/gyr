@@ -270,6 +270,20 @@ static struct x64_mem addr_mem(struct x64_cg *g, const struct val *v, uint8_t s,
 	return AT(load_gpr(g, v, 0, s), (int32_t)disp);
 }
 
+/* The address of the load or store at block b, index i: [base + disp]
+ * when the allocator forwarded its field or element there (width 0 in
+ * comb[]), else its operand's (addr_mem) */
+static struct x64_mem access_mem(struct x64_cg *g, uint32_t b, uint32_t i, const struct val *av, uint8_t s)
+{
+	uint32_t p = g->ra.pos[b] + i;
+	if (g->ra.croot && g->ra.croot[p] != UINT32_MAX && g->ra.comb[g->ra.croot[p]].width == 0) {
+		const struct x64_comb *cb = &g->ra.comb[g->ra.croot[p]];
+		struct val bv = val_reg(g, cb->base);
+		return addr_mem(g, &bv, s, cb->disp);
+	}
+	return addr_mem(g, av, s, 0);
+}
+
 static int is_vfp(uint8_t cls)
 {
 	return cls == X64C_F32 || cls == X64C_F64 || cls == X64C_V128 || cls == X64C_V256;
@@ -1167,14 +1181,14 @@ static void gen_cast(struct x64_cg *g, const struct val *d, const struct val *a,
 
 /* ---- Loads and stores ---------------------------------------------------------------- */
 
-static void gen_load(struct x64_cg *g, const struct ir_insn *in)
+static void gen_load(struct x64_cg *g, const struct ir_insn *in, uint32_t b, uint32_t i)
 {
 	struct val d = dst_val(g, in);
 	if (d.kind == V_NONE)
 		return;
 	struct type *t = rty(g, in->dst);
 	struct val av = val_of(g, &in->a[0], t_uint_bits(64));
-	struct x64_mem m = addr_mem(g, &av, X64_SCR3, 0), m8 = m;
+	struct x64_mem m = access_mem(g, b, i, &av, X64_SCR3), m8 = m;
 	m8.disp += 8;
 	if (is_vfp(d.cls)) {
 		uint8_t rd = dst_fp(&d, X64_FSCR0);
@@ -1241,7 +1255,7 @@ static void gen_root_check(struct x64_cg *g, const struct ir_insn *in)
 	x64_em_call_sym(g->C, x64_need_helper(g->C, X64H_ROOT_CHECK));
 }
 
-static void gen_store(struct x64_cg *g, const struct ir_insn *in)
+static void gen_store(struct x64_cg *g, const struct ir_insn *in, uint32_t b, uint32_t i)
 {
 	struct type *t = otype(g, &in->a[1], NULL);
 	if (!t && in->a[0].kind == IRO_REG)
@@ -1256,10 +1270,10 @@ static void gen_store(struct x64_cg *g, const struct ir_insn *in)
 		if (vv.cls == X64C_V128 && sz == 8)
 			k = 1;
 		uint8_t rf = load_fp(g, &vv, X64_FSCR0);   /* first: a constant goes through r11 */
-		x64_xmov_mr(g->C, k, addr_mem(g, &av, X64_SCR3, 0), rf);
+		x64_xmov_mr(g->C, k, access_mem(g, b, i, &av, X64_SCR3), rf);
 		return;
 	}
-	struct x64_mem m = addr_mem(g, &av, X64_SCR3, 0), m8 = m;
+	struct x64_mem m = access_mem(g, b, i, &av, X64_SCR3), m8 = m;
 	m8.disp += 8;
 	if (vv.cls == X64C_PAIR) {
 		uint8_t r0 = load_gpr(g, &vv, 0, X64_SCR0);
@@ -2443,6 +2457,9 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 
 	if (g->alias_in && g->alias_in != in)
 		g->alias_in = NULL;
+	/* part of a combined load: nothing (§5) */
+	if (g->ra.cskip && g->ra.cskip[g->ra.pos[b] + i])
+		return;
 
 	/* a result read once, by the copy right after it: computed into the
 	 * copy's destination, the copy left out (docs/x64.md §5) */
@@ -2625,6 +2642,33 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 		struct val d = dst_val(g, in);
 		if (d.kind == V_NONE)
 			break;
+		if (g->ra.croot && g->ra.croot[g->ra.pos[b] + i] != UINT32_MAX) {
+			/* the top of combined byte loads: one load (and a bswap) */
+			const struct x64_comb *cb = &g->ra.comb[g->ra.croot[g->ra.pos[b] + i]];
+			struct val bv = val_reg(g, cb->base);
+			uint8_t rb = X64_RSP;
+			int64_t disp = cb->disp;
+			if (bv.kind == V_FRAME)
+				disp += bv.off;
+			else if (bv.kind == V_REG)
+				rb = bv.r[0];
+			else
+				rb = load_gpr(g, &bv, 0, X64_SCR0);
+			struct x64_mem m = AT(rb, (int32_t)disp);
+			if (cb->idx != IR_NONE) {
+				struct val iv = val_reg(g, cb->idx);
+				m = x64_mem_sib(rb, load_gpr(g, &iv, 0, X64_SCR3), 1, (int32_t)disp);
+			}
+			uint8_t rd = dst_gpr(&d, 0, X64_SCR0);
+			x64_em_load(C, cb->width, 0, rd, m);
+			if (cb->bswap) {
+				struct x64_mi *mi = x64_emit(C, XM_BSWAP);
+				mi->sz = cb->width == 8 ? X64_SZ64 : X64_SZ32;
+				mi->rd = rd;
+			}
+			store_gpr(g, &d, 0, rd);
+			break;
+		}
 		struct val a = val_of(g, &in->a[0], dt);
 		struct val c = val_of(g, &in->a[1], dt);
 		uint8_t w = szof(x64_scalar_size(dt));
@@ -3022,16 +3066,16 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 		if (op && in->dst != IR_NONE && in->dst < g->f->nregs && g->uses[in->dst] == 1 &&
 		    (op->op == IR_ADD || op->op == IR_SUB || op->op == IR_AND || op->op == IR_OR ||
 		     op->op == IR_XOR) &&
-		    load_into_alu(g, in, op, addr_mem(g, &av, X64_SCR3, 0))) {
+		    load_into_alu(g, in, op, access_mem(g, b, i, &av, X64_SCR3))) {
 			g->skip_next = 1;
 			break;
 		}
-		gen_load(g, in);
+		gen_load(g, in, b, i);
 		break;
 	}
 
 	case IR_STORE:
-		gen_store(g, in);
+		gen_store(g, in, b, i);
 		break;
 
 	case IR_MEMCPY: {

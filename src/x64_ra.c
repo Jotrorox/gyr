@@ -749,6 +749,282 @@ static void promote_loops(struct x64_ctx *C, const struct ir_func *f, struct x64
 	}
 }
 
+/* ---- Byte loads combined (docs/x64.md §5) ----------------------------------------- */
+
+static int comb_writes_memory(const struct ir_insn *in)
+{
+	switch (in->op) {
+	case IR_STORE: case IR_MEMCPY: case IR_FILL: case IR_CALL: case IR_INTRINSIC: case IR_SET_LEN:
+	case IR_SET_TAG: case IR_FIELD_RMW:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* The or-trees of shifted byte loads from consecutive addresses (a word
+ * read a byte at a time, little- or big-endian) as one load of 4 or 8
+ * bytes (and a bswap): the or at the top records the address, every other
+ * instruction of the tree (read once each) is left out. The base and the
+ * index stay live up to the or (root_uses). */
+static void combine_loads(struct x64_ctx *C, const struct ir_func *f, struct x64_ra *out, uint32_t total,
+			  arena *tmp)
+{
+	uint32_t nr = f->nregs, nb = f->nblocks;
+	uint32_t *ucount = arena_alloc(tmp, (nr + 1u) * sizeof *ucount);
+	uint32_t *ndefs = arena_alloc(tmp, (nr + 1u) * sizeof *ndefs);
+	uint32_t *defi = arena_alloc(tmp, (nr + 1u) * sizeof *defi);   /* position of its definition */
+	memset(ucount, 0, (nr + 1u) * sizeof *ucount);
+	memset(ndefs, 0, (nr + 1u) * sizeof *ndefs);
+	for (uint32_t b = 0; b < nb; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			for (uint32_t k = 0; k < in->n; k++)
+				if (in->a[k].kind == IRO_REG && in->a[k].reg < nr)
+					ucount[in->a[k].reg]++;
+			if (in->sret != IR_NONE && in->sret < nr)
+				ucount[in->sret]++;
+			if (in->dst != IR_NONE && in->dst < nr) {
+				ndefs[in->dst]++;
+				defi[in->dst] = out->pos[b] + i;
+			}
+		}
+	for (uint32_t b = 0; b < nb; b++) {
+		const struct ir_block *bb = &f->blocks[b];
+		uint32_t p0 = out->pos[b];
+		for (uint32_t ri = bb->n; ri-- > 0;) {
+			const struct ir_insn *root = &bb->ins[ri];
+			if (root->op != IR_OR || root->dst == IR_NONE || root->dst >= nr ||
+			    (out->cskip && out->cskip[p0 + ri]))
+				continue;
+			const struct type *t = f->regs[root->dst].ty;
+			if (!t || x64_is_float(t) || x64_reg_class(t) != X64C_GPR || x64_is_signed(t) ||
+			    x64_is_endian_be(t) || (x64_scalar_size(t) != 4 && x64_scalar_size(t) != 8))
+				continue;
+			/* the tree: inner ors and shifts read once, defined in this block */
+			uint32_t stk[16], nst = 0, nodes[32], nn = 0, leaf[8], lsh[8], nl = 0;
+			int ok = 1;
+			stk[nst++] = root->dst;
+			while (nst && ok) {
+				uint32_t r = stk[--nst];
+				uint32_t sh = 0;
+				const struct ir_insn *d = NULL;
+				if (r < nr && ndefs[r] == 1 && defi[r] >= p0 && defi[r] < p0 + ri + 1u)
+					d = &bb->ins[defi[r] - p0];
+				if (d && d->op == IR_OR && (r == root->dst || ucount[r] == 1) && d->n == 2 &&
+				    d->a[0].kind == IRO_REG && d->a[1].kind == IRO_REG && f->regs[r].ty == t) {
+					if (nst + 2u > 16u || nn >= 32u) {
+						ok = 0;
+						break;
+					}
+					if (r != root->dst)
+						nodes[nn++] = defi[r];
+					stk[nst++] = d->a[0].reg;
+					stk[nst++] = d->a[1].reg;
+					continue;
+				}
+				if (d && d->op == IR_SHL && ucount[r] == 1 && d->a[0].kind == IRO_REG && d->a[1].kind == IRO_IMM &&
+				    f->regs[r].ty == t) {
+					sh = (uint32_t)d->a[1].imm;
+					if (nn >= 32u) {
+						ok = 0;
+						break;
+					}
+					nodes[nn++] = defi[r];
+					r = d->a[0].reg;
+				}
+				if (nl >= 8u) {
+					ok = 0;
+					break;
+				}
+				leaf[nl] = r;
+				lsh[nl++] = sh;
+			}
+			if (!ok || (nl != 4u && nl != 8u) || (nl == 8u && x64_scalar_size(t) != 8))
+				continue;
+			/* each leaf: cast (read once) of a u8 load (read once) of an element
+			 * (read once) of base[index + c] */
+			uint32_t base = IR_NONE, idx = IR_NONE, first = UINT32_MAX;
+			int64_t c[8];
+			uint32_t skipn = nn, skip[32 + 8 * 4];
+			memcpy(skip, nodes, nn * sizeof *nodes);
+			for (uint32_t k = 0; k < nl && ok; k++) {
+				uint32_t x = leaf[k];
+				const struct ir_insn *cst = x < nr && ndefs[x] == 1 && ucount[x] == 1 && defi[x] >= p0 &&
+					defi[x] < p0 + ri ? &bb->ins[defi[x] - p0] : NULL;
+				if (!cst || cst->op != IR_CAST || cst->a[0].kind != IRO_REG) {
+					ok = 0;
+					break;
+				}
+				uint32_t y = cst->a[0].reg;
+				const struct ir_insn *ld = y < nr && ndefs[y] == 1 && ucount[y] == 1 && defi[y] >= p0 &&
+					defi[y] < defi[x] ? &bb->ins[defi[y] - p0] : NULL;
+				const struct type *yt = y < nr ? f->regs[y].ty : NULL;
+				if (!ld || ld->op != IR_LOAD || ld->space == IRS_IO || !yt || x64_scalar_size(yt) != 1 ||
+				    x64_is_signed(yt) || yt->kind == TY_BOOL || ld->a[0].kind != IRO_REG) {
+					ok = 0;
+					break;
+				}
+				uint32_t e = ld->a[0].reg;
+				const struct ir_insn *el = e < nr && ndefs[e] == 1 && ucount[e] == 1 && defi[e] >= p0 &&
+					defi[e] < defi[y] ? &bb->ins[defi[e] - p0] : NULL;
+				if (!el || el->op != IR_ELEM || el->a[0].kind != IRO_REG) {
+					ok = 0;
+					break;
+				}
+				const struct type *bt = el->a[0].reg < nr ? f->regs[el->a[0].reg].ty : NULL;
+				const struct type *at = bt && (bt->kind == TY_REF || bt->kind == TY_PTR) ? bt->a : NULL;
+				if (!at || at->kind != TY_ARRAY || at->sub == ARR_CAP || !at->a || type_layout(at->a) != 0 ||
+				    at->a->size != 1) {
+					ok = 0;
+					break;
+				}
+				uint32_t ix = IR_NONE;
+				int64_t cc = 0;
+				if (el->a[1].kind == IRO_IMM) {
+					cc = el->a[1].imm;
+				} else {
+					/* the index through adds of constants in this block */
+					uint32_t r = el->a[1].reg, lim = defi[e];
+					for (int hop = 0; hop < 4; hop++) {
+						const struct ir_insn *ad = r < nr && ndefs[r] == 1 && defi[r] >= p0 && defi[r] < lim
+							? &bb->ins[defi[r] - p0] : NULL;
+						if (!ad || ad->op != IR_ADD || ad->a[0].kind != IRO_REG || ad->a[1].kind != IRO_IMM ||
+						    ad->a[1].imm < 0 || ad->a[1].imm >= (1 << 20) || f->regs[r].ty != f->regs[ad->a[0].reg].ty)
+							break;
+						if (hop == 0 && ucount[r] == 1)
+							skip[skipn++] = defi[r];
+						cc += ad->a[1].imm;
+						lim = defi[r];
+						if (lim < first)
+							first = lim;
+						r = ad->a[0].reg;
+					}
+					ix = r;
+				}
+				if (k == 0) {
+					base = el->a[0].reg;
+					idx = ix;
+				} else if (el->a[0].reg != base || ix != idx) {
+					ok = 0;
+					break;
+				}
+				c[k] = cc;
+				skip[skipn++] = defi[x];
+				skip[skipn++] = defi[y];
+				skip[skipn++] = defi[e];
+				if (defi[y] < first)
+					first = defi[y];
+			}
+			if (!ok)
+				continue;
+			int64_t c0 = c[0];
+			for (uint32_t k = 1; k < nl; k++)
+				if (c[k] < c0)
+					c0 = c[k];
+			if (c0 < 0 || c0 > INT32_MAX / 2)
+				continue;
+			int le = 1, be = 1;
+			uint32_t seen = 0;
+			for (uint32_t k = 0; k < nl; k++) {
+				int64_t j = c[k] - c0;
+				if (j < 0 || j >= (int64_t)nl || (seen >> j) & 1u) {
+					le = be = 0;
+					break;
+				}
+				seen |= 1u << j;
+				le &= lsh[k] == 8u * (uint32_t)j;
+				be &= lsh[k] == 8u * (nl - 1u - (uint32_t)j);
+			}
+			if (!le && !be)
+				continue;
+			/* nothing stored, and neither base nor index written, from the first
+			 * load to the or */
+			for (uint32_t q = first - p0; q <= ri && ok; q++) {
+				const struct ir_insn *in = &bb->ins[q];
+				ok = !comb_writes_memory(in) && !(in->dst != IR_NONE && (in->dst == base || in->dst == idx));
+			}
+			if (!ok || base >= nr || (idx != IR_NONE && idx >= nr) || out->ncomb >= total)
+				continue;
+			if (!out->cskip) {
+				out->cskip = arena_alloc(C->a, total + 1u);
+				memset(out->cskip, 0, total + 1u);
+				out->croot = arena_alloc(C->a, (total + 1u) * sizeof *out->croot);
+				for (uint32_t q = 0; q <= total; q++)
+					out->croot[q] = UINT32_MAX;
+				out->comb = arena_alloc(C->a, (total + 1u) * sizeof *out->comb);
+			}
+			for (uint32_t q = 0; q < skipn; q++)
+				out->cskip[skip[q]] = 1;
+			out->croot[p0 + ri] = out->ncomb;
+			out->comb[out->ncomb++] = (struct x64_comb){base, idx, (int32_t)c0, (uint8_t)nl, (uint8_t)!le};
+		}
+	}
+	if (C->check_roots)
+		return;
+	/* a constant offset from a base (a field, a payload, a constant element)
+	 * read once, by a load or store later in its block with the base not
+	 * written between: no instruction, the access at [base + disp] (width 0) */
+	for (uint32_t b = 0; b < nb; b++) {
+		const struct ir_block *bb = &f->blocks[b];
+		uint32_t p0 = out->pos[b];
+		for (uint32_t i = 0; i < bb->n; i++) {
+			const struct ir_insn *d = &bb->ins[i];
+			int64_t off;
+			if ((d->op != IR_FIELD && d->op != IR_PAYLOAD && d->op != IR_ELEM) || d->dst == IR_NONE ||
+			    d->dst >= nr || ndefs[d->dst] != 1 || ucount[d->dst] != 1 || d->a[0].kind != IRO_REG ||
+			    d->a[0].reg >= nr || (out->cskip && out->cskip[p0 + i]) || !x64_addr_const(f, d, &off) ||
+			    off < 0 || off > INT32_MAX / 2)
+				continue;
+			uint32_t base = d->a[0].reg;
+			enum x64_rclass bc = x64_reg_class(f->regs[base].ty);
+			if (bc != X64C_GPR && bc != X64C_PAIR)
+				continue;
+			/* its one reader */
+			uint32_t j = i + 1u;
+			int ok = 1;
+			for (; j < bb->n && ok; j++) {
+				const struct ir_insn *u = &bb->ins[j];
+				int reads = 0;
+				for (uint32_t k = 0; k < u->n; k++)
+					reads |= u->a[k].kind == IRO_REG && u->a[k].reg == d->dst;
+				if (reads)
+					break;
+				if (u->dst == base)
+					ok = 0;
+			}
+			if (!ok || j >= bb->n || j == i + 1u)
+				continue;   /* the access right after it folds already */
+			const struct ir_insn *u = &bb->ins[j];
+			if ((u->op != IR_LOAD && u->op != IR_STORE) || u->a[0].kind != IRO_REG || u->a[0].reg != d->dst ||
+			    (u->op == IR_STORE && u->a[1].kind == IRO_REG && u->a[1].reg == d->dst) ||
+			    (out->cskip && out->cskip[p0 + j]) || (out->croot && out->croot[p0 + j] != UINT32_MAX))
+				continue;
+			if (!out->cskip) {
+				out->cskip = arena_alloc(C->a, total + 1u);
+				memset(out->cskip, 0, total + 1u);
+				out->croot = arena_alloc(C->a, (total + 1u) * sizeof *out->croot);
+				for (uint32_t q = 0; q <= total; q++)
+					out->croot[q] = UINT32_MAX;
+				out->comb = arena_alloc(C->a, (total + 1u) * sizeof *out->comb);
+			}
+			out->cskip[p0 + i] = 1;
+			out->croot[p0 + j] = out->ncomb;
+			out->comb[out->ncomb++] = (struct x64_comb){base, IR_NONE, (int32_t)off, 0, 0};
+		}
+	}
+}
+
+/* The registers a combined load at position p reads besides its operands */
+static void root_uses(const struct x64_ra *out, uint32_t p, uint32_t r[2])
+{
+	r[0] = r[1] = IR_NONE;
+	if (out->croot && out->croot[p] != UINT32_MAX) {
+		r[0] = out->comb[out->croot[p]].base;
+		r[1] = out->comb[out->croot[p]].idx;
+	}
+}
+
 void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi *abi,
 		struct x64_ra *out)
 {
@@ -772,6 +1048,8 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 	}
 
 	arena tmp = {0};
+	if (C->flags & HOST_OPT_SPEED)
+		combine_loads(C, f, out, total, &tmp);
 	uint32_t rw = bs_words(nr);
 	uint64_t *use_b = arena_alloc(&tmp, (size_t)nb * rw * sizeof *use_b);
 	uint64_t *def_b = arena_alloc(&tmp, (size_t)nb * rw * sizeof *def_b);
@@ -826,6 +1104,11 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 			for (uint32_t k = 0; k < in->n; k++)
 				if (in->a[k].kind == IRO_REG && in->a[k].reg < nr && !bs_get(db, in->a[k].reg))
 					bs_set(ub, in->a[k].reg);
+			uint32_t xr[2];
+			root_uses(out, p, xr);
+			for (int k = 0; k < 2; k++)
+				if (xr[k] < nr && !bs_get(db, xr[k]))
+					bs_set(ub, xr[k]);
 			if (in->sret != IR_NONE && in->sret < nr && !bs_get(db, in->sret))
 				bs_set(ub, in->sret);
 			if (in->dst != IR_NONE && in->dst < nr)
@@ -917,8 +1200,11 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 		for (uint32_t i = 0; i < bb->n; i++) {
 			const struct ir_insn *in = &bb->ins[i];
 			uint32_t p = bstart + i;
-			for (uint32_t k = 0; k <= in->n; k++) {
-				uint32_t r = k < in->n ? (in->a[k].kind == IRO_REG ? in->a[k].reg : IR_NONE) : in->sret;
+			uint32_t xr[2];
+			root_uses(out, p, xr);
+			for (uint32_t k = 0; k <= in->n + 2u; k++) {
+				uint32_t r = k < in->n ? (in->a[k].kind == IRO_REG ? in->a[k].reg : IR_NONE)
+					: k == in->n ? in->sret : xr[k - in->n - 1u];
 				if (r == IR_NONE || r >= nr)
 					continue;
 				if (p < istart[r])
@@ -981,9 +1267,11 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 			for (uint32_t i = 0; i < bb->n; i++) {
 				const struct ir_insn *in = &bb->ins[i];
 				uint32_t p = bstart + i;
-				for (uint32_t k = 0; k <= in->n + 1u; k++) {
+				uint32_t xr[2];
+				root_uses(out, p, xr);
+				for (uint32_t k = 0; k <= in->n + 3u; k++) {
 					uint32_t r = k < in->n ? (in->a[k].kind == IRO_REG ? in->a[k].reg : IR_NONE)
-						: k == in->n ? in->sret : in->dst;
+						: k == in->n ? in->sret : k == in->n + 1u ? in->dst : xr[k - in->n - 2u];
 					if (r == IR_NONE || r >= nr)
 						continue;
 					if (stamp[r] != mark) {
@@ -1040,6 +1328,11 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 			for (uint32_t k = 0; k < in->n; k++)
 				if (in->a[k].kind == IRO_REG && in->a[k].reg < nr)
 					weight[in->a[k].reg] += w;
+			uint32_t xr[2];
+			root_uses(out, out->pos[b] + i, xr);
+			for (int k = 0; k < 2; k++)
+				if (xr[k] < nr)
+					weight[xr[k]] += w;
 			if (in->sret != IR_NONE && in->sret < nr)
 				weight[in->sret] += w;
 			if (in->dst != IR_NONE && in->dst < nr)

@@ -1,0 +1,56 @@
+00000000004000b0 <_start>:
+  4000b0:	bd 00 00 00 00                	mov ebp, 0x0
+  4000b5:	e8 16 00 00 00                	call 0x4000d0
+  4000ba:	89 c3                         	mov ebx, eax
+  4000bc:	89 df                         	mov edi, ebx
+  4000be:	b8 e7 00 00 00                	mov eax, 0xe7
+  4000c3:	0f 05                         	syscall
+  4000c5:	0f 0b                         	ud2
+
+00000000004000d0 <main>:
+  4000d0:	55                            	push rbp
+  4000d1:	48 89 e5                      	mov rbp, rsp
+  4000d4:	48 83 ec 20                   	sub rsp, 0x20
+  4000d8:	41 bb 00 00 00 00             	mov r11d, 0x0
+  4000de:	4c 89 1c 24                   	mov [rsp], r11
+  4000e2:	be 00 00 00 00                	mov esi, 0x0
+  4000e7:	48 83 fe 08                   	cmp rsi, 0x8
+  4000eb:	73 1c                         	jae 0x400109
+  4000ed:	0f 1f 00                      	nop [rax]
+  4000f0:	48 8d 7e 01                   	lea rdi, [rsi + 0x1]
+  4000f4:	4c 8d 04 34                   	lea r8, [rsp + rsi]
+  4000f8:	40 0f b6 ff                   	movzx edi, dil
+  4000fc:	41 88 38                      	mov [r8], dil
+  4000ff:	48 83 c6 01                   	add rsi, 0x1
+  400103:	48 83 fe 08                   	cmp rsi, 0x8
+  400107:	72 e7                         	jb 0x4000f0
+  400109:	be 00 00 00 00                	mov esi, 0x0
+  40010e:	bf 00 00 00 00                	mov edi, 0x0
+  400113:	41 b8 00 00 00 00             	mov r8d, 0x0
+  400119:	49 83 f8 02                   	cmp r8, 0x2
+  40011d:	73 25                         	jae 0x400144
+  40011f:	90                            	nop
+  400120:	4d 8d 48 02                   	lea r9, [r8 + 0x2]
+  400124:	42 8b 4c 04 02                	mov ecx, [rsp + r8 + 0x2]
+  400129:	01 ce                         	add esi, ecx
+  40012b:	4d 89 c1                      	mov r9, r8
+  40012e:	49 c1 e1 02                   	shl r9, 0x2
+  400132:	42 8b 0c 0c                   	mov ecx, [rsp + r9]
+  400136:	0f c9                         	bswap ecx
+  400138:	01 cf                         	add edi, ecx
+  40013a:	49 83 c0 01                   	add r8, 0x1
+  40013e:	49 83 f8 02                   	cmp r8, 0x2
+  400142:	72 dc                         	jb 0x400120
+  400144:	81 fe 07 09 0b 0d             	cmp esi, 0xd0b0907
+  40014a:	75 12                         	jne 0x40015e
+  40014c:	81 ff 0c 0a 08 06             	cmp edi, 0x6080a0c
+  400152:	75 0a                         	jne 0x40015e
+  400154:	be 00 00 00 00                	mov esi, 0x0
+  400159:	48 89 f0                      	mov rax, rsi
+  40015c:	eb 07                         	jmp 0x400165
+  40015e:	be 01 00 00 00                	mov esi, 0x1
+  400163:	eb f4                         	jmp 0x400159
+  400165:	48 89 ec                      	mov rsp, rbp
+  400168:	5d                            	pop rbp
+  400169:	c3                            	ret
+--- exit 0

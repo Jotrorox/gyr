@@ -1189,7 +1189,18 @@ selector:
    loop that may change it is a `set_len` of that register, it is read
    once before the loop and each `set_len p, v` also sets the register
    its `len p`s become copies of (a push in a loop: the next push no
-   longer reads the length the last one stored). Before that, **a slot
+   longer reads the length the last one stored). When nothing in the
+   loop could see memory — no check, no `trap`, no call, no intrinsic,
+   and nothing else reads the static (a load or copy through what may
+   alias it) or the array's header (another register's `len`, a copy of
+   the array) — the stores themselves go too: each only sets the
+   register, and the static (the length) is stored once on each way out
+   of the loop, before a `ret` in it, at an exit all of whose
+   predecessors are in it, or in a block of its own on the edge (a push
+   loop stores its data stack's top and its length once, as Goose's C
+   does). Up to `PROMOTE_MAX` (8) statics a loop; the pass runs again
+   (at most 8 rounds) after a loop that added blocks, the others' loops
+   being out of date. Before that, **a slot
    that holds a copy read right after** (`pass_copyfwd`): `memcpy $k,
    src` into a slot nothing else writes, reads other than by a load
    through its fields later in the same block, or lets go anywhere, with

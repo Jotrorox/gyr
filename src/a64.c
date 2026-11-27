@@ -1134,6 +1134,8 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 		const struct ir_block *bb = &f->blocks[b];
 		for (uint32_t i = 0; i < bb->n; i++) {
 			g.skip_next = 0;
+			if (g.ra.novr)
+				a64_ovr_loads(&g, b, i);
 			if (g.comb && g.comb[g.ra.pos[b] + i].skip)
 				continue;   /* a byte load a combined one replaces */
 			a64_gen_insn(&g, b, i);

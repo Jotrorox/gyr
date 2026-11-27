@@ -1259,6 +1259,19 @@ More of the selector (each in `test/testing/host/speed`):
   made again where it is read (`A64L_REMAT`, a `mov`), never stored, and
   weighs a quarter against the others.
 
+After allocation, *loops* (`promote_in_loops`): for a loop of the layout
+(blocks h .. b, a branch from b back to h) with no call, which only one
+block p outside it enters (at h), a value spilled or rematerialised that
+the loop reads and neither the loop nor p writes goes into a register free
+over the whole loop and the end of p: loaded once in p, after its last
+call, and read from the register inside the loop (its aliases too).
+Likewise a constant the loop needs in a register each time it runs (a
+`mul`'s, or one of two or more instructions to make): made once there.
+Innermost loops first, the values read most first, at most
+`OVR_MAX_PER_LOOP` (8) each of values and constants a loop
+(`loop_promotion`; respond's FNV loop over its output, after inlining
+into a main whose callee-saved registers the calls around it take).
+
 Where linear scan spills, a second allocator runs on the same intervals
 (`run_greedy`): heaviest first (shorter first among equal weights), each
 into a register free over its segments (its hint, a copy's source's

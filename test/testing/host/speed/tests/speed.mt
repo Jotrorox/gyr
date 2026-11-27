@@ -379,3 +379,25 @@ fn access_forms() {
     assert(q.w == -123456 && q.h == -123 && q.u == 3 && q.tag == 7 && q.b == -5)
     assert(widen_sum(&q) == 0 - 123456 - 123 - 5 + 3 + 7)
 }
+
+// a loop's spilled values and the constants it needs in a register
+// (a mul's, one of several instructions) are loaded once before it, after
+// the last call of the block that enters it, and kept in a register the
+// loop leaves free (docs/host.md §17)
+#[recursive(max_depth = 4)]
+fn clobber(n: u32) -> u32 {
+    if n == 0 { return 7 }
+    clobber(n - 1) + 1
+}
+
+fn promoted_after_call(s: &[u8]) -> u64 {
+    let c = clobber(ONE)
+    var t: u64 = 0
+    for i in 0..s.len() { t = (t ^ s[i] as u64) *% 0x9E3779B97F4A7C15 }
+    t +% c as u64
+}
+
+#[test]
+fn loop_promotion() {
+    assert(promoted_after_call(&BYTES) == 0x7349F295F2F76CA0)
+}

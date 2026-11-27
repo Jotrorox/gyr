@@ -129,6 +129,21 @@ struct a64_ra {
 	uint32_t saved_fprs;   /* bitmask of callee-saved FPRs v8..v15 used */
 	uint32_t spill_bytes;  /* total bytes of spill slots (16-byte aligned) */
 	int has_call;          /* 1 if function executes any call/trap/helper */
+	/* A spilled value a loop reads and does not write, in a register free
+	 * over the loop (docs/host.md §17): from position start to end it
+	 * is in r[0] (and r[1], a pair), loaded at the end of block pre (its
+	 * one way in, ending in a br). ovr_head: per IR register its first
+	 * override, or UINT32_MAX; next links them. */
+	struct a64_ovr {
+		uint32_t reg, start, end, pre, next;   /* reg UINT32_MAX: a constant */
+		uint32_t at;       /* loaded before block pre's instruction at (after its last call) */
+		uint8_t r[2];
+		uint8_t load;      /* 1: the loader (the root, loaded at pre's start) */
+		int64_t imm;       /* a constant's bits, as its type normalises them */
+		struct type *ty;
+	} *ovr;
+	uint32_t novr;
+	uint32_t *ovr_head;
 };
 
 /* Calling convention layout for one IR function (AAPCS64 / Darwin). */
@@ -505,6 +520,8 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i);
 void a64_trap_stubs(struct a64_cg *g, int end);
 /* g->ub: every unsigned register's bound over its writes (docs/host.md §17). */
 void a64_bounds(struct a64_cg *g);
+/* Before block b's instruction i, the loads of the values promoted in the loops it enters. */
+void a64_ovr_loads(struct a64_cg *g, uint32_t b, uint32_t i);
 /* g->comb: ors of byte loads that are one load of 2, 4 or 8 bytes (docs/host.md §17). */
 void a64_combine(struct a64_cg *g);
 #define A64_STUB_SPAN 65536u

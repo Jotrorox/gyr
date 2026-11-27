@@ -146,6 +146,16 @@ static struct val val_reg(const struct a64_cg *g, uint32_t r)
 	}
 	const struct a64_loc *l = &g->ra.loc[r];
 	v.cls = l->cls;
+	if (g->ra.ovr_head && g->ra.ovr_head[r] != UINT32_MAX) {
+		/* in a loop it is promoted in (promote_in_loops): its register */
+		for (uint32_t k = g->ra.ovr_head[r]; k != UINT32_MAX; k = g->ra.ovr[k].next)
+			if (g->pos >= g->ra.ovr[k].start && g->pos < g->ra.ovr[k].end) {
+				v.kind = V_REG;
+				v.r[0] = g->ra.ovr[k].r[0];
+				v.r[1] = g->ra.ovr[k].r[1];
+				return v;
+			}
+	}
 	if (l->kind == A64L_REG) {
 		v.kind = V_REG;
 		v.r[0] = l->r[0];
@@ -167,7 +177,19 @@ static struct val val_of(const struct a64_cg *g, const struct ir_opnd *o, const 
 {
 	if (o->kind == IRO_REG)
 		return val_reg(g, o->reg);
-	return val_imm(norm_imm((uint64_t)o->imm, t), (uint8_t)a64_reg_class(t));
+	uint64_t nv = norm_imm((uint64_t)o->imm, t);
+	/* a constant a loop keeps in a register (promote_in_loops) */
+	for (uint32_t k = 0; k < g->ra.novr; k++) {
+		const struct a64_ovr *c = &g->ra.ovr[k];
+		if (c->reg == UINT32_MAX && g->pos >= c->start && g->pos < c->end && c->imm == o->imm &&
+		    norm_imm((uint64_t)c->imm, c->ty) == nv && a64_reg_class(t) == A64C_GPR) {
+			struct val v = val_imm(0, A64C_GPR);
+			v.kind = V_REG;
+			v.r[0] = c->r[0];
+			return v;
+		}
+	}
+	return val_imm(nv, (uint8_t)a64_reg_class(t));
 }
 
 static struct val dst_val(const struct a64_cg *g, const struct ir_insn *in)
@@ -579,6 +601,30 @@ void a64_trap_stubs(struct a64_cg *g, int end)
 	g->nstubs = 0;
 	if (!end)
 		a64_label_place(g->fn, over);
+}
+
+/* Before block b's instruction i (after its last call), the spilled
+ * values of the loops it is the one way into, into their registers
+ * (a64_ra.c's promote_in_loops): their stack slots or constants, once. */
+void a64_ovr_loads(struct a64_cg *g, uint32_t b, uint32_t i)
+{
+	for (uint32_t k = 0; k < g->ra.novr; k++) {
+		const struct a64_ovr *o = &g->ra.ovr[k];
+		if (!o->load || o->pre != b || o->at != i)
+			continue;
+		if (o->reg == UINT32_MAX) {
+			a64_emit_mov_imm(g->C, g->fn, 1, o->r[0], norm_imm((uint64_t)o->imm, o->ty));
+			continue;
+		}
+		const struct a64_loc *l = &g->ra.loc[o->reg];
+		if (l->kind == A64L_REMAT) {
+			a64_emit_mov_imm(g->C, g->fn, 1, o->r[0], norm_imm(l->imm, g->f->regs[o->reg].ty));
+		} else {
+			a64_emit_sp_load_gpr(g->C, g->fn, 1, o->r[0], g->spill_base + l->off, A64_SCR0);
+			if (l->cls == A64C_PAIR)
+				a64_emit_sp_load_gpr(g->C, g->fn, 1, o->r[1], g->spill_base + l->off + 8u, A64_SCR0);
+		}
+	}
 }
 
 /* ---- Inline memory copy helper ------------------------------------------- */

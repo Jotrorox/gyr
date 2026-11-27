@@ -566,6 +566,331 @@ static void run_pass(const struct a64_ctx *C, struct a64_ra *out, struct ra_iv *
 	record_saved(C, out, ivs, nivs, fp_pass);
 }
 
+#define OVR_MAX_PER_LOOP 8
+
+/* A constant operand of in that takes a register each time it runs: a
+ * mul's (no immediate form), or one of a binary operation, comparison,
+ * copy or stored value that takes two or more instructions to make (two
+ * or more 16-bit pieces both ways). Its bits and the type they are of. */
+static int loop_const(const struct ir_func *f, const struct ir_insn *in, int64_t *v, struct type **t)
+{
+	const struct ir_opnd *o = NULL;
+	struct type *ty = NULL;
+	unsigned fl = ir_op_flags(in->op);
+	if ((fl & IR_BIN) || in->op == IR_COPY) {
+		if (in->dst == IR_NONE || in->dst >= f->nregs)
+			return 0;
+		ty = f->regs[in->dst].ty;
+		for (uint32_t k = 0; k < in->n && !o; k++)
+			if (in->a[k].kind == IRO_IMM)
+				o = &in->a[k];
+	} else if (fl & IR_CMP) {
+		if (in->n != 2 || in->a[0].kind != IRO_REG || in->a[1].kind != IRO_IMM || in->a[0].reg >= f->nregs)
+			return 0;
+		o = &in->a[1];
+		ty = f->regs[in->a[0].reg].ty;
+	}
+	if (!o || !ty || a64_reg_class(ty) != A64C_GPR || a64_is_float(ty))
+		return 0;
+	if (in->op == IR_DIV || in->op == IR_REM || in->op == IR_SHL || in->op == IR_SHR)
+		return 0;   /* their own forms (a64_sel.c) */
+	uint64_t u = (uint64_t)o->imm;
+	if (a64_scalar_size(ty) < 8)
+		u &= 0xFFFFFFFFULL;
+	unsigned pos = 0, neg = 0;
+	for (unsigned k = 0; k < 4; k++) {
+		uint16_t h = (uint16_t)(u >> (16u * k));
+		pos += h != 0;
+		neg += h != 0xFFFF;
+	}
+	if (in->op != IR_MUL && (pos < 2 || neg < 2))
+		return 0;
+	if (in->op == IR_MUL && (u & (u - 1u)) == 0)
+		return 0;   /* a shift */
+	*v = o->imm;
+	*t = ty;
+	return 1;
+}
+
+/* Spilled values in loops (docs/host.md §17): for a loop of the layout
+ * (blocks h .. b, a branch from b back to h) without a call, entered only
+ * from one block p outside it that ends in a br to h, a value spilled
+ * (or rematerialised) that the loop reads and nothing in it writes goes
+ * into a register free over the whole loop and p's end: loaded once at
+ * p's end, read from the register inside. Innermost loops first, the
+ * values the loop reads most first, at most OVR_MAX_PER_LOOP a loop. */
+static void promote_in_loops(const struct a64_ctx *C, const struct ir_func *f, struct a64_ra *out,
+			     const struct ra_iv *ivs, uint32_t nivs, const uint32_t *alias,
+			     const uint8_t *apart, const uint32_t *call_pos, uint32_t ncalls, arena *tmp)
+{
+	uint32_t nb = f->nblocks, nr = f->nregs;
+	out->ovr = NULL;
+	out->novr = 0;
+	out->ovr_head = NULL;
+	if (!nb || !nr)
+		return;
+	/* each block's predecessors' count and, for a single one, which */
+	uint32_t *npred = arena_alloc(tmp, (nb + 1) * sizeof *npred);
+	uint32_t *loop_end = arena_alloc(tmp, (nb + 1) * sizeof *loop_end);
+	uint32_t *depth = arena_alloc(tmp, (nb + 1) * sizeof *depth);
+	memset(npred, 0, (nb + 1) * sizeof *npred);
+	memset(depth, 0, (nb + 1) * sizeof *depth);
+	for (uint32_t h = 0; h < nb; h++)
+		loop_end[h] = UINT32_MAX;
+	for (uint32_t b = 0; b < nb; b++) {
+		const struct ir_block *bb = &f->blocks[b];
+		if (!bb->n)
+			continue;
+		const struct ir_insn *t = &bb->ins[bb->n - 1];
+		for (uint32_t k = 0; k < t->nsucc; k++) {
+			uint32_t sc = t->succ[k];
+			if (sc >= nb)
+				continue;
+			npred[sc]++;
+			if (sc <= b) {
+				if (loop_end[sc] == UINT32_MAX || b > loop_end[sc])
+					loop_end[sc] = b;
+				for (uint32_t x = sc; x <= b; x++)
+					depth[x]++;
+			}
+		}
+	}
+	/* the physical registers' occupants: each allocated interval */
+	uint32_t ncap = 64, cap_total = 0;
+	struct ra_res { uint8_t r; uint32_t s, e; } *res = arena_alloc(tmp, ncap * sizeof *res);
+	uint32_t nres = 0;
+	uint32_t *score = arena_alloc(tmp, (nr + 1) * sizeof *score);
+	uint8_t *written = arena_alloc(tmp, nr + 1);
+	(void)cap_total;
+	/* loops by their header's depth, innermost first */
+	for (uint32_t dmax = 8; dmax > 0; dmax--)
+		for (uint32_t h = 0; h < nb; h++) {
+			uint32_t b = loop_end[h];
+			if (b == UINT32_MAX || (depth[h] < 8 ? depth[h] : 8) != dmax)
+				continue;
+			uint32_t ls = out->pos[h], le = out->pos[b] + f->blocks[b].n;
+			int bad = 0;
+			for (uint32_t c = 0; c < ncalls && !bad; c++)
+				if (call_pos[c] >= ls && call_pos[c] < le)
+					bad = 1;
+			/* entered from one block p before it, by a br to h; no other
+			 * way in (a block outside branching into h .. b) */
+			uint32_t p = UINT32_MAX;
+			for (uint32_t x = 0; x < nb && !bad; x++) {
+				if (x >= h && x <= b)
+					continue;
+				const struct ir_block *xb = &f->blocks[x];
+				if (!xb->n)
+					continue;
+				const struct ir_insn *t = &xb->ins[xb->n - 1];
+				for (uint32_t k = 0; k < t->nsucc && !bad; k++) {
+					uint32_t sc = t->succ[k];
+					if (sc < h || sc > b)
+						continue;
+					if (sc != h || (p != UINT32_MAX && p != x))
+						bad = 1;
+					else
+						p = x;
+				}
+			}
+			if (bad || p == UINT32_MAX)
+				continue;
+			/* the loads at p's start: free from just before it, and
+			 * nothing in p writes what is loaded */
+			uint32_t at = 0;   /* after p's last call */
+			for (uint32_t c = 0; c < ncalls; c++)
+				if (call_pos[c] >= out->pos[p] && call_pos[c] < out->pos[p] + f->blocks[p].n &&
+				    call_pos[c] - out->pos[p] + 1u > at)
+					at = call_pos[c] - out->pos[p] + 1u;
+			uint32_t pend = out->pos[p] + at - 1u;
+			/* the candidates: roots spilled, read in the loop, not written */
+			memset(score, 0, (nr + 1) * sizeof *score);
+			memset(written, 0, nr + 1);
+			for (uint32_t x = h; x <= b + 1u; x++)
+				for (uint32_t i = 0; i < f->blocks[x == b + 1u ? p : x].n; i++) {
+					const struct ir_insn *in = &f->blocks[x == b + 1u ? p : x].ins[i];
+					if (in->dst != IR_NONE && in->dst < nr) {
+						written[in->dst] = 1;
+						if (alias[in->dst] != UINT32_MAX)
+							written[alias[in->dst]] = 1;
+					}
+					if (x == b + 1u)
+						continue;   /* p: its writes only */
+					for (uint32_t k = 0; k < in->n; k++)
+						if (in->a[k].kind == IRO_REG && in->a[k].reg < nr) {
+							uint32_t r = in->a[k].reg;
+							score[alias[r] != UINT32_MAX ? alias[r] : r]++;
+						}
+				}
+			/* the registers free over [pend, le]: no interval's segment
+			 * there, no promotion's */
+			uint32_t busy = 0;
+			struct ra_iv span;
+			memset(&span, 0, sizeof span);
+			span.start = pend;
+			span.end = le;
+			uint32_t sg[2] = { pend, le };
+			span.seg = sg;
+			span.nseg = 1;
+			for (uint32_t i = 0; i < nivs; i++) {
+				const struct a64_loc *l = &out->loc[ivs[i].reg];
+				if (l->kind != A64L_REG || !iv_overlap(&ivs[i], &span))
+					continue;
+				busy |= 1u << l->r[0];
+				if (l->cls == A64C_PAIR)
+					busy |= 1u << l->r[1];
+			}
+			for (uint32_t k = 0; k < nres; k++)
+				if (res[k].s < le && pend < res[k].e)
+					busy |= 1u << res[k].r;
+			struct ra_pools P;
+			ra_pools(C, 0, &P);
+			for (uint32_t n = 0; n < OVR_MAX_PER_LOOP; n++) {
+				uint32_t best = UINT32_MAX;
+				for (uint32_t r = 0; r < nr; r++) {
+					const struct a64_loc *l = &out->loc[r];
+					if (!score[r] || written[r] || alias[r] != UINT32_MAX ||
+					    (l->kind != A64L_STACK && l->kind != A64L_REMAT) ||
+					    (l->cls != A64C_GPR && l->cls != A64C_PAIR))
+						continue;
+					if (best == UINT32_MAX || score[r] > score[best])
+						best = r;
+				}
+				if (best == UINT32_MAX)
+					break;
+				uint32_t need = out->loc[best].cls == A64C_PAIR ? 2u : 1u;
+				uint8_t got[2] = {0, 0};
+				uint32_t ng = 0;
+				for (uint32_t k = 0; k < P.nall && ng < need; k++)
+					if (!((busy >> P.all[k]) & 1u))
+						got[ng++] = P.all[k];
+				score[best] = 0;
+				if (ng < need)
+					break;
+				for (uint32_t k = 0; k < need; k++) {
+					busy |= 1u << got[k];
+					for (uint32_t c = 0; c < P.ncallee; c++)
+						if (P.callee[c] == got[k])
+							out->saved_gprs |= 1u << got[k];
+					if (nres == ncap) {
+						struct ra_res *nrs = arena_alloc(tmp, 2u * ncap * sizeof *nrs);
+						memcpy(nrs, res, ncap * sizeof *nrs);
+						res = nrs;
+						ncap *= 2u;
+					}
+					res[nres].r = got[k];
+					res[nres].s = pend;
+					res[nres].e = le;
+					nres++;
+				}
+				/* the root and its aliases, read from the register(s) */
+				if (0)
+					break;
+				if (!out->ovr_head) {
+					out->ovr_head = arena_alloc(C->a, (nr + 1) * sizeof *out->ovr_head);
+					for (uint32_t r = 0; r <= nr; r++)
+						out->ovr_head[r] = UINT32_MAX;
+				}
+				for (uint32_t r = 0; r < nr; r++) {
+					if (r != best && alias[r] != best)
+						continue;
+					struct a64_ovr *nv = arena_alloc(C->a, (out->novr + 1) * sizeof *nv);
+					if (out->novr)
+						memcpy(nv, out->ovr, out->novr * sizeof *nv);
+					out->ovr = nv;
+					struct a64_ovr *o = &out->ovr[out->novr];
+					o->reg = r;
+					o->start = ls;
+					o->end = le;
+					o->pre = p;
+					o->at = at;
+					o->load = r == best;
+					uint8_t part = r == best ? 0 : apart[r];
+					o->r[0] = got[part];
+					o->r[1] = (a64_reg_class(f->regs[r].ty) == A64C_PAIR && need == 2) ? got[1] : 0;
+					o->next = out->ovr_head[r];
+					out->ovr_head[r] = out->novr++;
+				}
+			}
+			/* constants the loop needs in a register each time (a mul's,
+			 * or one of two or more instructions to make): one register,
+			 * made once at p's start */
+			for (uint32_t n = 0; n < OVR_MAX_PER_LOOP; n++) {
+				int64_t bi = 0;
+				struct type *bt = NULL;
+				uint32_t bc = 0;
+				for (uint32_t x = h; x <= b; x++)
+					for (uint32_t i = 0; i < f->blocks[x].n; i++) {
+						const struct ir_insn *in = &f->blocks[x].ins[i];
+						struct type *t;
+						int64_t v;
+						if (!loop_const(f, in, &v, &t))
+							continue;
+						int dup = 0;
+						for (uint32_t k = 0; k < out->novr && !dup; k++)
+							dup = out->ovr[k].reg == UINT32_MAX && out->ovr[k].imm == v &&
+							      out->ovr[k].start == ls && out->ovr[k].ty == t;
+						if (dup)
+							continue;
+						uint32_t c = 0;
+						for (uint32_t y = h; y <= b; y++)
+							for (uint32_t j = 0; j < f->blocks[y].n; j++) {
+								int64_t w;
+								struct type *u;
+								if (loop_const(f, &f->blocks[y].ins[j], &w, &u) && w == v && u == t)
+									c++;
+							}
+						if (c > bc) {
+							bc = c;
+							bi = v;
+							bt = t;
+						}
+					}
+				if (!bc)
+					break;
+				uint8_t got = 0;
+				int ok = 0;
+				for (uint32_t k = 0; k < P.nall && !ok; k++)
+					if (!((busy >> P.all[k]) & 1u)) {
+						got = P.all[k];
+						ok = 1;
+					}
+				if (!ok)
+					break;
+				busy |= 1u << got;
+				for (uint32_t c = 0; c < P.ncallee; c++)
+					if (P.callee[c] == got)
+						out->saved_gprs |= 1u << got;
+				if (nres == ncap) {
+					struct ra_res *nrs = arena_alloc(tmp, 2u * ncap * sizeof *nrs);
+					memcpy(nrs, res, ncap * sizeof *nrs);
+					res = nrs;
+					ncap *= 2u;
+				}
+				res[nres].r = got;
+				res[nres].s = pend;
+				res[nres].e = le;
+				nres++;
+				struct a64_ovr *nv = arena_alloc(C->a, (out->novr + 1) * sizeof *nv);
+				if (out->novr)
+					memcpy(nv, out->ovr, out->novr * sizeof *nv);
+				out->ovr = nv;
+				struct a64_ovr *o = &out->ovr[out->novr++];
+				memset(o, 0, sizeof *o);
+				o->reg = UINT32_MAX;
+				o->start = ls;
+				o->end = le;
+				o->pre = p;
+				o->at = at;
+				o->load = 1;
+				o->imm = bi;
+				o->ty = bt;
+				o->r[0] = got;
+				o->next = UINT32_MAX;
+			}
+		}
+}
+
 void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi *abi,
 		const struct a64_comb *comb, struct a64_ra *out)
 {
@@ -1046,6 +1371,8 @@ void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi
 			l->off = rl->off + 8u * apart[r];
 		}
 	}
+
+	promote_in_loops(C, f, out, gpr_ivs, ngpr, alias, apart, call_pos, ncalls, &tmp);
 
 	out->spill_bytes = a64_align_up(out->spill_bytes, A64_MAX_SPILL_ALIGN);
 	arena_free(&tmp);

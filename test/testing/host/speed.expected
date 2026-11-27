@@ -1,4 +1,4 @@
-test      ./tests (macos-aarch64, 19 tests, 33264 bytes of image)
+test      ./tests (macos-aarch64, 20 tests, 33264 bytes of image)
 ok        and_and_loop
 ok        may_alias
 ok        disjoint_fields
@@ -18,7 +18,8 @@ ok        div_by_constant
 ok        narrow_bounds
 ok        combined_loads
 ok        access_forms
-result    17 passed, 2 failed
+ok        loop_promotion
+result    18 passed, 2 failed
 --- stderr
 ./tests/speed.mt:195:74: error: trap bounds in test repeated_check_traps
  195 | fn window(s: &[u32], i: usize) -> u32 { s[i] + s[i + 1] + s[i + 1] * 2 + s[i + 2] }

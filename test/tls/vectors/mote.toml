@@ -1,0 +1,10 @@
+# test/tls/vectors (docs/tls.md §9.1): std.tls is behind a feature, which
+# these cases name.
+[project]
+name = "tls_vectors"
+
+[std]
+features = { net = ["tls"] }
+
+[build]
+mono_budget = 60000

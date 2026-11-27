@@ -1,0 +1,14 @@
+# test/tls/fuzz (docs/tls.md §9.4): the record layer under a fuzzer.
+
+[project]
+name = "tls_fuzz"
+
+[std]
+features = { net = ["tls"] }
+
+[build]
+mono_budget = 60000
+
+# the test certificates
+[comptime]
+allow = ["../certs"]

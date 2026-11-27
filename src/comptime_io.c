@@ -965,6 +965,8 @@ shape:
 /* [memory] (docs/stacks.md §5): data, the region the data stacks are
  * split from, and stacks = { name = "N KB", … }, the named stacks pinned in
  * it, each holding one #[pool(dynamic, stack = name)] (§11.1). */
+static void toml_tls(struct toml *t, struct ct_project *pr);
+
 static void toml_memory_key(struct toml *t, struct ct_project *pr)
 {
 	char key[64];
@@ -979,8 +981,12 @@ static void toml_memory_key(struct toml *t, struct ct_project *pr)
 		toml_net(t, pr);
 		return;
 	}
+	if (!strcmp(key, "tls")) {
+		toml_tls(t, pr);
+		return;
+	}
 	if (strcmp(key, "data")) {
-		error_at(tspan(t, ka, kb), "unknown key '%s' in [memory]; expected data, stacks or net",
+		error_at(tspan(t, ka, kb), "unknown key '%s' in [memory]; expected data, stacks, net or tls",
 			 key);
 		t->errors++;
 		skip_line(t);
@@ -1053,6 +1059,120 @@ static void toml_cfg_str_list(struct toml *t, const char *table, const char *key
  * ("full" or "micro"; without it, full where the part's CAPS has
  * datastacks), and tick, the full executor's time resolution ("1us",
  * "250us", "1ms": a whole number of microseconds). */
+/* [std] features as a table (docs/tls.md §1): `{ net = ["tls"] }`, a
+ * module's features by its name, each kept as "net.tls". */
+static void toml_std_feature_table(struct toml *t, struct ct_project *pr)
+{
+	uint32_t va = t->i;
+	t->i++;   /* the '{' */
+	for (;;) {
+		skip_ws(t, 0);
+		if (t->i < t->len && t->s[t->i] == '}') {
+			t->i++;
+			toml_eol(t, "std");
+			return;
+		}
+		uint32_t ka = t->i;
+		while (t->i < t->len && ((t->s[t->i] >= 'a' && t->s[t->i] <= 'z') ||
+					 (t->s[t->i] >= '0' && t->s[t->i] <= '9') || t->s[t->i] == '_'))
+			t->i++;
+		uint32_t kb = t->i;
+		skip_ws(t, 0);
+		if (kb == ka || kb - ka > 15 || t->i >= t->len || t->s[t->i] != '=')
+			goto shape;
+		t->i++;
+		skip_ws(t, 0);
+		if (t->i >= t->len || t->s[t->i] != '[')
+			goto shape;
+		t->i++;
+		for (;;) {
+			skip_ws(t, 0);
+			if (t->i < t->len && t->s[t->i] == ']') {
+				t->i++;
+				break;
+			}
+			char elem[32];
+			uint32_t a = t->i;
+			if (t->i >= t->len || t->s[t->i] != '"' || toml_string(t, elem, sizeof elem) != 0)
+				goto shape;
+			if (pr->cfg.nstd_features >= 16) {
+				error_at(tspan(t, a, t->i), "[std] features has more than 16 entries");
+				t->errors++;
+			} else if ((size_t)(kb - ka) + 1 + strlen(elem) >= sizeof pr->cfg.std_features[0]) {
+				error_at(tspan(t, a, t->i), "[std] features entry '%.*s.%s' is too long",
+					 (int)(kb - ka), t->s + ka, elem);
+				t->errors++;
+			} else {
+				snprintf(pr->cfg.std_features[pr->cfg.nstd_features++],
+					 sizeof pr->cfg.std_features[0], "%.*s.%s", (int)(kb - ka), t->s + ka, elem);
+			}
+			skip_ws(t, 0);
+			if (t->i < t->len && t->s[t->i] == ',')
+				t->i++;
+		}
+		skip_ws(t, 0);
+		if (t->i < t->len && t->s[t->i] == ',')
+			t->i++;
+	}
+shape:
+	skip_line(t);
+	error_at(tspan(t, va, t->i), "[std] features must be an array of strings or a table of them, as in "
+		 "features = { net = [\"tls\"] }");
+	t->errors++;
+}
+
+/* [memory] tls = { connections = N } (docs/tls.md §7). */
+static void toml_tls(struct toml *t, struct ct_project *pr)
+{
+	uint32_t va = t->i;
+	if (t->i >= t->len || t->s[t->i] != '{')
+		goto shape;
+	t->i++;
+	for (;;) {
+		skip_ws(t, 0);
+		if (t->i < t->len && t->s[t->i] == '}') {
+			t->i++;
+			break;
+		}
+		uint32_t ka = t->i;
+		while (t->i < t->len && t->s[t->i] >= 'a' && t->s[t->i] <= 'z')
+			t->i++;
+		uint32_t kb = t->i;
+		skip_ws(t, 0);
+		if (kb == ka || t->i >= t->len || t->s[t->i] != '=')
+			goto shape;
+		t->i++;
+		skip_ws(t, 0);
+		uint32_t sa = t->i;
+		uint32_t n = 0;
+		while (t->i < t->len && t->s[t->i] >= '0' && t->s[t->i] <= '9') {
+			if (n < 100000)
+				n = n * 10 + (uint32_t)(t->s[t->i] - '0');
+			t->i++;
+		}
+		if (kb - ka != 11 || memcmp(t->s + ka, "connections", 11)) {
+			error_at(tspan(t, ka, kb), "unknown key '%.*s' in [memory] tls; expected connections",
+				 (int)(kb - ka), t->s + ka);
+			t->errors++;
+		} else if (t->i == sa || n < 1 || n > TLS_MAX_CONNECTIONS) {
+			error_at(tspan(t, sa, t->i > sa ? t->i : sa + 1), "[memory] tls: connections must be a "
+				 "number from 1 to %u", TLS_MAX_CONNECTIONS);
+			t->errors++;
+		} else {
+			pr->cfg.tls_connections = n;
+		}
+		skip_ws(t, 0);
+		if (t->i < t->len && t->s[t->i] == ',')
+			t->i++;
+	}
+	toml_eol(t, "memory");
+	return;
+shape:
+	skip_line(t);
+	error_at(tspan(t, va, t->i), "[memory] tls must be a table, as in tls = { connections = 4 }");
+	t->errors++;
+}
+
 static void toml_std_key(struct toml *t, struct ct_project *pr)
 {
 	char key[64], v[64];
@@ -1101,6 +1221,11 @@ static void toml_std_key(struct toml *t, struct ct_project *pr)
 		return;
 	}
 	if (!strcmp(key, "features")) {
+		skip_ws(t, 0);
+		if (t->i < t->len && t->s[t->i] == '{') {
+			toml_std_feature_table(t, pr);
+			return;
+		}
 		toml_cfg_str_list(t, "std", "features", &pr->cfg.std_features[0][0],
 			      sizeof pr->cfg.std_features[0], 16, &pr->cfg.nstd_features);
 		return;
@@ -1371,6 +1496,102 @@ void ct_toml_threads(const struct program *p, struct project_cfg *cfg)
 		if (digits && v <= (at == &cfg->threads_max ? THREADS_MAX_SLOTS
 				    : at == &cfg->threads_queue ? THREADS_MAX_QUEUE : UINT32_MAX))
 			*at = (uint32_t)v;   /* "cores", or what the reader refuses: 0 */
+	}
+	fclose(f);
+}
+
+/* [std] features of the program's mote.toml (docs/tls.md §1), both
+ * forms: a list, `features = ["net", "fs"]`, each kept as it is, and a
+ * table, `features = { net = ["tls"] }`, each kept as "net.tls". The
+ * full reader (toml_std_key) has said what is wrong with one; this one
+ * takes what it can. */
+void ct_toml_features(const struct program *p, struct project_cfg *cfg)
+{
+	cfg->nstd_features = 0;
+	if (!p->toml)
+		return;
+	char path[CT_MAX_PATH + 16];
+	snprintf(path, sizeof path, "%smote.toml", p->proj ? p->proj : "");
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return;
+	char line[512];
+	int in_std = 0;
+	while (fgets(line, sizeof line, f)) {
+		char *s = line;
+		while (*s == ' ' || *s == '\t')
+			s++;
+		if (*s == '[') {
+			in_std = !strncmp(s, "[std]", 5);
+			continue;
+		}
+		if (!in_std || strncmp(s, "features", 8) || (s[8] != ' ' && s[8] != '=' && s[8] != '\t'))
+			continue;
+		s = strchr(s, '=');
+		if (!s)
+			continue;
+		char key[16] = "";
+		for (s++; *s && *s != '\n' && *s != '#';) {
+			if (*s == '"') {
+				char *e = strchr(s + 1, '"');
+				if (!e)
+					break;
+				if (cfg->nstd_features < 16) {
+					char *o = cfg->std_features[cfg->nstd_features];
+					int n = key[0] ? snprintf(o, sizeof cfg->std_features[0], "%s.%.*s", key,
+								  (int)(e - s - 1), s + 1)
+						       : snprintf(o, sizeof cfg->std_features[0], "%.*s",
+								  (int)(e - s - 1), s + 1);
+					if (n > 0 && (size_t)n < sizeof cfg->std_features[0])
+						cfg->nstd_features++;
+				}
+				s = e + 1;
+			} else if ((*s >= 'a' && *s <= 'z') || *s == '_') {
+				char *k = s;
+				while ((*s >= 'a' && *s <= 'z') || (*s >= '0' && *s <= '9') || *s == '_')
+					s++;
+				snprintf(key, sizeof key, "%.*s", (int)(s - k), k);
+			} else if (*s == ']') {
+				key[0] = '\0';
+				s++;
+			} else {
+				s++;
+			}
+		}
+	}
+	fclose(f);
+}
+
+/* [memory] tls's connections (docs/tls.md §7), or 0. */
+void ct_toml_tls(const struct program *p, struct project_cfg *cfg)
+{
+	cfg->tls_connections = 0;
+	if (!p->toml)
+		return;
+	char path[CT_MAX_PATH + 16];
+	snprintf(path, sizeof path, "%smote.toml", p->proj ? p->proj : "");
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return;
+	char line[512];
+	int in_memory = 0;
+	while (fgets(line, sizeof line, f)) {
+		char *s = line;
+		while (*s == ' ' || *s == '\t')
+			s++;
+		if (*s == '[') {
+			in_memory = !strncmp(s, "[memory]", 8);
+			continue;
+		}
+		if (!in_memory || strncmp(s, "tls", 3) || (s[3] != ' ' && s[3] != '=' && s[3] != '\t'))
+			continue;
+		char *c = strstr(s, "connections");
+		char *eq = c ? strchr(c, '=') : NULL;
+		if (!eq)
+			continue;
+		unsigned long v = strtoul(eq + 1, NULL, 10);
+		if (v >= 1 && v <= TLS_MAX_CONNECTIONS)
+			cfg->tls_connections = (uint32_t)v;
 	}
 	fclose(f);
 }

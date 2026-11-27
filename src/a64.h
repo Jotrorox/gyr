@@ -156,6 +156,7 @@ struct a64_image {
 	 * guard pages; --check-roots' main stack: its bound (0: unbounded), the
 	 * bytes below its top, its guard. */
 	uint64_t ds_region;
+	uint32_t tls_connections;   /* [memory] tls's, or tls.mem's own (docs/tls.md §7) */
 	uint32_t ds_guards, ds_guard;
 	uint64_t stack_bound, stack_size, stack_guard;
 

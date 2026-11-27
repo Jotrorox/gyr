@@ -439,8 +439,9 @@ form-decoding, no cookies, no `Expect: 100-continue` (a client that waits
 for it sends its body after a second), no request body in chunks, no
 body larger than the buffer in either direction (a server streams a long
 response with `begin_chunked`; a long request is refused with 413), no
-`HEAD` in the client, no TLS (doc.pdf: "the Tier 2 HTTP server is plain
-HTTP by default").
+`HEAD` in the client, no TLS of its own (doc.pdf: "the Tier 2 HTTP server
+is plain HTTP by default"): HTTPS is std.tls's `Conn`, a stream like any
+other, under the same reader and writers (docs/tls.md §10).
 
 `std.http` is Tier 2 by doc.pdf's table. Nothing in it names a part or an
 instruction set; its tests run on the RP2040 and the RP2350, and it has

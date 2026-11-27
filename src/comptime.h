@@ -164,6 +164,8 @@ void ct_toml_net(const struct program *p, struct project_cfg *cfg);
  * before anything is resolved (docs/threads.md §5.1); the full reader
  * (ct_project_load) checks the table and reports its errors. */
 void ct_toml_threads(const struct program *p, struct project_cfg *cfg);
+void ct_toml_features(const struct program *p, struct project_cfg *cfg);
+void ct_toml_tls(const struct program *p, struct project_cfg *cfg);
 
 /* mote.toml's [program.NAME] tables (docs/program.md §10.2) into v (at
  * most max): the engine a program asks for and the block it is pinned

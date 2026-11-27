@@ -1,0 +1,10 @@
+# test/tls (docs/tls.md §9): std.tls is behind a feature, which these
+# cases name; test/tls/feature/ is the case without it.
+[project]
+name = "tls_cases"
+
+[std]
+features = { net = ["tls"] }
+
+[build]
+mono_budget = 60000

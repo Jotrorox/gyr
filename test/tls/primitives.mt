@@ -1,7 +1,7 @@
 // mote: check --target rp2350
-// std.tls's primitives (Phase 4 task 88, not finished: no record layer or
-// handshake yet) type-check, and through test/ir_corpus.sh lower: each
-// public entry called once.
+// std.tls's public functions type-check on a part, and through
+// test/ir_corpus.sh lower: each called once (the vectors are
+// test/tls/vectors/ and std/tls/tests/, docs/tls.md §9).
 use std.tls
 
 static var OK: bool = false
@@ -20,12 +20,21 @@ fn main() {
     let epk = tls.ed25519_public_key(&key)
     let sig = tls.ed25519_sign(&key, "m")
     let e = tls.ed25519_verify(&epk, "m", &sig)
-    var r: [u8; 32] = [0; 32]
-    var s: [u8; 32] = [0; 32]
-    let p = tls.p256_ecdsa_sign_hash(&key, &d, &key, &mut r, &mut s)
     let pub_key = tls.p256_public_key(&key)
+    let rs = tls.p256_sign(&key, &d)
     var der: [u8; 72] = [0; 72]
-    let n = tls.p256_ecdsa_sign_der(&key, "m", &key, &mut der)
-    let v = tls.p256_ecdsa_verify(&key, "m", &der)
-    OK = a && z && e && p && v && mac[0] == 0 && pub_key.is_some() && n.is_some()
+    var v = false
+    match rs {
+        Some(x) => {
+            let n = tls.p256_sig_der(&x, &mut der)
+            match pub_key {
+                Some(q) => { v = tls.p256_verify_der(&q, &d, &der[0..n]) }
+                None => {}
+            }
+        }
+        None => {}
+    }
+    let c = tls.x509_parse(&der)
+    let k = tls.key_from_der(&der)
+    OK = a && z && e && v && mac[0] == 0 && c.is_none() && k.is_none()
 }

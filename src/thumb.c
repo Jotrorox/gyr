@@ -1682,6 +1682,8 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 	img->m = m;
 	img->net_connections = ir->p && ir->p->cfg.net.connections ? ir->p->cfg.net.connections
 								     : NET_DEFAULT_CONNECTIONS;
+	img->tls_connections = ir->p && ir->p->cfg.tls_connections ? ir->p->cfg.tls_connections
+								     : TLS_DEFAULT_CONNECTIONS;
 	struct thumb T;
 	memset(&T, 0, sizeof T);
 	T.img = img;

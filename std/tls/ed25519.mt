@@ -146,6 +146,13 @@ fn s512_finish(s: &mut Sha512) -> [u8; 64] {
     out
 }
 
+// SHA-512 of one slice.
+pub fn sha512_of(data: &[u8]) -> [u8; 64] {
+    var s = s512_new()
+    s512_update(&mut s, data)
+    s512_finish(&mut s)
+}
+
 // ---- Twisted Edwards25519 point arithmetic ----------------------------------
 
 struct EdPoint {
@@ -155,50 +162,22 @@ struct EdPoint {
     t: Fe25519,
 }
 
-fn ed_d() -> Fe25519 {
-    Fe25519 {
-        v: [
-            0x78a3, 0x1359, 0x4dca, 0x75eb, 0xd8ab, 0x4141, 0x0a4d, 0x0070,
-            0xe898, 0x7779, 0x4079, 0x8cc7, 0xfe73, 0x2b6f, 0x6cee, 0x5203,
-        ],
-    }
-}
+// d, 2d and sqrt(-1) in Montgomery form modulo 2^255 - 19 (worked out
+// once from RFC 8032 §5.1's d = -121665/121666 and 2^((p-1)/4)).
+fn ed_d() -> Fe25519 { fe_raw([0xdf47e9fa, 0x80ed8bfe, 0xafc62973, 0x10a18777, 0xbc188690, 0xe5939207, 0x729fc526, 0x2c822b5a]) }
 
-fn ed_d2() -> Fe25519 {
-    Fe25519 {
-        v: [
-            0xf159, 0x26b2, 0x9b94, 0xebd6, 0xb156, 0x8283, 0x149a, 0x00e0,
-            0xd130, 0xeef3, 0x80f2, 0x198e, 0xfce7, 0x56df, 0xd9dc, 0x2406,
-        ],
-    }
-}
+fn ed_d2() -> Fe25519 { fe_raw([0xbe8fd3f4, 0x01db17fd, 0x5f8c52e7, 0x21430eef, 0x78310d20, 0xcb27240f, 0xe53f8a4d, 0x590456b4]) }
 
-fn ed_sqrt_m1() -> Fe25519 {
-    Fe25519 {
-        v: [
-            0xa0b0, 0x4a0e, 0x1b27, 0xc4ee, 0xe478, 0xad2f, 0x1806, 0x2f43,
-            0xd7a7, 0x3dfb, 0x0099, 0x2b4d, 0xdf0b, 0x4fc1, 0x2480, 0x2b83,
-        ],
-    }
-}
+fn ed_sqrt_m1() -> Fe25519 { fe_raw([0xfe2bdb04, 0x3b5807d4, 0xb51be9ed, 0x03f590fd, 0x336202d1, 0x6d6e16bf, 0xd6c71ba8, 0x75776b0b]) }
 
 fn ed_identity() -> EdPoint {
     EdPoint { x: fe_zero(), y: fe_one(), z: fe_one(), t: fe_zero() }
 }
 
 fn ed_basepoint() -> EdPoint {
-    let bx = Fe25519 {
-        v: [
-            0xd51a, 0x8f25, 0x2d60, 0xc956, 0xa7b2, 0x9525, 0xc760, 0x692c,
-            0xdc5c, 0xfdd6, 0xe231, 0xc0a4, 0x53fe, 0xcd6e, 0x36d3, 0x2169,
-        ],
-    }
-    let by = Fe25519 {
-        v: [
-            0x6658, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666,
-            0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666,
-        ],
-    }
+    // the base point B (RFC 8032 §5.1): y = 4/5, x even, in Montgomery form
+    let bx = fe_raw([0x3f9da287, 0xe2cabc55, 0x2396e489, 0x9ca59856, 0xade4b5b7, 0x9879936b, 0x7e6077d0, 0x759e2370])
+    let by = fe_raw([0x3333334a, 0x33333333, 0x33333333, 0x33333333, 0x33333333, 0x33333333, 0x33333333, 0x33333333])
     let bt = fe_mul(&bx, &by)
     EdPoint { x: bx, y: by, z: fe_one(), t: bt }
 }

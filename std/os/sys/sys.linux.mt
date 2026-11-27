@@ -86,6 +86,18 @@ pub fn open(path: &u8, flags: i32, mode: u32) -> Result<Fd, Errno> {
 
 pub fn read(fd: &Fd, buf: &mut [u8]) -> Result<usize, Errno> { sys_read(fd, buf) }
 
+// buf filled from the kernel's random number generator (getrandom(2),
+// which waits only until the pool is first seeded): std.tls's keys.
+pub fn random(buf: &mut [u8]) {
+    var at: usize = 0
+    while at < buf.len() {
+        match sys_getrandom(&mut buf[at..buf.len()], 0) {
+            Ok(n) => { at += n }
+            Err(_) => {}
+        }
+    }
+}
+
 pub fn write(fd: &Fd, data: &[u8]) -> Result<usize, Errno> { sys_write(fd, data) }
 
 pub fn pread(fd: &Fd, buf: &mut [u8], offset: u64) -> Result<usize, Errno> { sys_pread64(fd, buf, offset as i64) }

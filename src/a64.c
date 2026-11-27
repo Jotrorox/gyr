@@ -1177,6 +1177,8 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 	struct a64_image *img = calloc(1, sizeof *img);
 	if (!img)
 		return NULL;
+	img->tls_connections = ir->p && ir->p->cfg.tls_connections ? ir->p->cfg.tls_connections
+							     : TLS_DEFAULT_CONNECTIONS;
 	img->host = hm;
 	img->is_lib = (flags & HOST_OPT_LIB) != 0;
 	img->is_shared = img->is_lib && (flags & HOST_OPT_SHARED) != 0;

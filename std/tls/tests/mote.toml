@@ -1,0 +1,16 @@
+# std.tls's tests in the simulator (docs/tls.md §9): ChaCha20-Poly1305,
+# HMAC, HKDF and SHA-512 against their standards' vectors, and the key
+# schedule against RFC 8448. X25519, Ed25519 and P-256, slow in the
+# simulator, run natively in test/tls/vectors/.
+[project]
+name = "tls_tests"
+
+[target]
+device = "rp2350"
+
+[std]
+features = { net = ["tls"] }
+
+# the primitives' instances for keys in flash and in RAM
+[build]
+mono_budget = 60000

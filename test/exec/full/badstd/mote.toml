@@ -1,6 +1,6 @@
 # test/exec/full/badstd (docs/exec.md §14.1): [std] takes exec ("full" or
 # "micro"), tick (a whole number of microseconds) and features (an array
-# of strings, docs/host.md §5).
+# of strings, docs/host.md §5, or a table of them, docs/tls.md §1).
 [project]
 name = "badstd"
 
@@ -10,5 +10,5 @@ device = "rp2040"
 [std]
 exec = "fast"
 tick = "3 days"
-features = { ssd1306 = ["text"] }
+features = { ssd1306 = "text" }
 heap = "4k"

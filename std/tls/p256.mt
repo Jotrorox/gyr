@@ -1,612 +1,563 @@
-// FIPS 186-4 / SEC 1 NIST P-256 (secp256r1) elliptic curve arithmetic
-// and ECDSA-SHA256 signing & verification (for browser-trusted TLS 1.3
-// certificates, signature scheme ecdsa_secp256r1_sha256 = 0x0403).
-use crypto.sha256
+// std.tls: NIST P-256 (FIPS 186-4 D.1.2.3, SEC 2 secp256r1) and ECDSA
+// with SHA-256 (FIPS 186-4 §6; TLS 1.3's ecdsa_secp256r1_sha256, 0x0403),
+// signing with RFC 6979's deterministic nonce. docs/tls.md §6 says what
+// is constant-time and what is not.
+//
+// Numbers are eight 32-bit limbs, the least significant first. Arithmetic
+// modulo p (coordinates) and modulo n (scalars) is one Montgomery
+// multiplication (CIOS, R = 2^256) with the modulus as an argument; its
+// last subtraction, and every addition and subtraction, choose with masks,
+// never with a branch on a value. Points are projective (X:Y:Z), added by
+// Renes, Costello and Batina's complete formula for a = -3 (2016,
+// Algorithm 4), which also doubles and takes the identity (0:1:0)
+// without a case of its own. A scalar multiplication is a 4-bit fixed
+// window over a table read whole for each digit.
 
-// 256-bit unsigned integer in 8 little-endian 32-bit limbs.
-struct U256 {
-    w: [u32; 8],
+pub struct P256Point {
+    x: [u32; 8],
+    y: [u32; 8],
+    z: [u32; 8],
 }
 
-fn u256_zero() -> U256 { U256 { w: [0; 8] } }
+// The prime p = 2^256 - 2^224 + 2^192 + 2^96 - 1 and the order n.
+const P: [u32; 8] = [0xffffffff, 0xffffffff, 0xffffffff, 0x00000000, 0x00000000, 0x00000000, 0x00000001, 0xffffffff]
+const N: [u32; 8] = [0xfc632551, 0xf3b9cac2, 0xa7179e84, 0xbce6faad, 0xffffffff, 0xffffffff, 0x00000000, 0xffffffff]
+// -m^-1 mod 2^32 of each (p's low word is all ones: 1).
+const P0: u32 = 1
+const N0: u32 = 0xee00bc4f
+// R^2 mod m: what takes a number into Montgomery form.
+const RR_P: [u32; 8] = [0x00000003, 0x00000000, 0xffffffff, 0xfffffffb, 0xfffffffe, 0xffffffff, 0xfffffffd, 0x00000004]
+const RR_N: [u32; 8] = [0xbe79eea2, 0x83244c95, 0x49bd6fa6, 0x4699799c, 0x2b6bec59, 0x2845b239, 0xf3d95620, 0x66e12d94]
+// 1, b and the generator in Montgomery form modulo p (R mod p, b·R, Gx·R,
+// Gy·R, worked out once from SEC 2's values).
+const ONE_M: [u32; 8] = [0x00000001, 0x00000000, 0x00000000, 0xffffffff, 0xffffffff, 0xffffffff, 0xfffffffe, 0x00000000]
+const B_M: [u32; 8] = [0x29c4bddf, 0xd89cdf62, 0x78843090, 0xacf005cd, 0xf7212ed6, 0xe5a220ab, 0x04874834, 0xdc30061d]
+const GX_M: [u32; 8] = [0x18a9143c, 0x79e730d4, 0x5fedb601, 0x75ba95fc, 0x77622510, 0x79fb732b, 0xa53755c6, 0x18905f76]
+const GY_M: [u32; 8] = [0xce95560a, 0xddf25357, 0xba19e45c, 0x8b4ab8e4, 0xdd21f325, 0xd2e88688, 0x25885d85, 0x8571ff18]
+// p - 2 and n - 2, Fermat's exponents of the inverse.
+const P_2: [u32; 8] = [0xfffffffd, 0xffffffff, 0xffffffff, 0x00000000, 0x00000000, 0x00000000, 0x00000001, 0xffffffff]
+const N_2: [u32; 8] = [0xfc63254f, 0xf3b9cac2, 0xa7179e84, 0xbce6faad, 0xffffffff, 0xffffffff, 0x00000000, 0xffffffff]
 
-fn u256_one() -> U256 {
-    var r = u256_zero()
-    r.w[0] = 1
+// ---- numbers ------------------------------------------------------------------
+
+// a·b·R^-1 mod m, for a, b < m. CIOS: a row of a·b, then the multiple of
+// m that clears the low word, shifted out; t < 2m at the end, and the
+// subtraction of m is kept or not by a mask.
+fn mont_mul(a: &[u32; 8], b: &[u32; 8], m: &[u32; 8], m0: u32) -> [u32; 8] {
+    var t: [u32; 10] = [0; 10]
+    for i in 0..8 {
+        var c: u64 = 0
+        let ai = a[i] as u64
+        for j in 0..8 {
+            let s = ai *% (b[j] as u64) +% (t[j] as u64) +% c
+            t[j] = s as u32
+            c = s >> 32
+        }
+        let s8 = (t[8] as u64) +% c
+        t[8] = s8 as u32
+        t[9] = (s8 >> 32) as u32
+        let q = (t[0] *% m0) as u64
+        var s = q *% (m[0] as u64) +% (t[0] as u64)
+        c = s >> 32
+        for j in 1..8 {
+            s = q *% (m[j] as u64) +% (t[j] as u64) +% c
+            t[j - 1] = s as u32
+            c = s >> 32
+        }
+        s = (t[8] as u64) +% c
+        t[7] = s as u32
+        t[8] = t[9] +% (s >> 32) as u32
+    }
+    var r: [u32; 8] = [0; 8]
+    var borrow: u64 = 0
+    for j in 0..8 {
+        let d = (t[j] as u64) -% (m[j] as u64) -% borrow
+        r[j] = d as u32
+        borrow = (d >> 32) & 1
+    }
+    // t - m is negative only when the borrow is not paid by t's ninth word
+    let keep = 0 -% ((borrow as u32) & (t[8] ^ 1))
+    for j in 0..8 {
+        r[j] = (t[j] & keep) | (r[j] & ~keep)
+    }
     r
 }
 
-// Prime modulus p = 2^256 - 2^224 + 2^192 + 2^96 - 1.
-fn p256_p() -> U256 {
-    U256 {
-        w: [
-            0xFFFF_FFFF, 0xFFFF_FFFF, 0xFFFF_FFFF, 0x0000_0000,
-            0x0000_0000, 0x0000_0000, 0x0000_0001, 0xFFFF_FFFF,
-        ],
+// a + b mod m, for a, b < m.
+fn mod_add(a: &[u32; 8], b: &[u32; 8], m: &[u32; 8]) -> [u32; 8] {
+    var s: [u32; 8] = [0; 8]
+    var c: u64 = 0
+    for j in 0..8 {
+        let v = (a[j] as u64) +% (b[j] as u64) +% c
+        s[j] = v as u32
+        c = v >> 32
     }
+    var r: [u32; 8] = [0; 8]
+    var borrow: u64 = 0
+    for j in 0..8 {
+        let d = (s[j] as u64) -% (m[j] as u64) -% borrow
+        r[j] = d as u32
+        borrow = (d >> 32) & 1
+    }
+    let keep = 0 -% ((borrow as u32) & ((c as u32) ^ 1))
+    for j in 0..8 {
+        r[j] = (s[j] & keep) | (r[j] & ~keep)
+    }
+    r
 }
 
-// Group order n.
-fn p256_n() -> U256 {
-    U256 {
-        w: [
-            0xFC63_2551, 0xF3B9_CAC2, 0xA717_9E84, 0xBCE6_FAAD,
-            0xFFFF_FFFF, 0xFFFF_FFFF, 0x0000_0000, 0xFFFF_FFFF,
-        ],
+// a - b mod m, for a, b < m.
+fn mod_sub(a: &[u32; 8], b: &[u32; 8], m: &[u32; 8]) -> [u32; 8] {
+    var r: [u32; 8] = [0; 8]
+    var borrow: u64 = 0
+    for j in 0..8 {
+        let d = (a[j] as u64) -% (b[j] as u64) -% borrow
+        r[j] = d as u32
+        borrow = (d >> 32) & 1
     }
+    let add = 0 -% (borrow as u32)
+    var c: u64 = 0
+    for j in 0..8 {
+        let v = (r[j] as u64) +% ((m[j] & add) as u64) +% c
+        r[j] = v as u32
+        c = v >> 32
+    }
+    r
 }
 
-// Curve parameter b (y^2 = x^3 - 3x + b mod p).
-fn p256_b() -> U256 {
-    U256 {
-        w: [
-            0x27D2_604B, 0x3BCE_3C3E, 0xCC53_B0F6, 0x651D_06B0,
-            0x7698_86BC, 0xB3EB_BD55, 0xAA3A_93E7, 0x5AC6_35D8,
-        ],
+// a mod m for any a below 2^256 and m above 2^255: at most one m off.
+fn reduce_once(a: &[u32; 8], m: &[u32; 8]) -> [u32; 8] {
+    var r: [u32; 8] = [0; 8]
+    var borrow: u64 = 0
+    for j in 0..8 {
+        let d = (a[j] as u64) -% (m[j] as u64) -% borrow
+        r[j] = d as u32
+        borrow = (d >> 32) & 1
     }
+    let keep = 0 -% (borrow as u32)
+    for j in 0..8 {
+        r[j] = (a[j] & keep) | (r[j] & ~keep)
+    }
+    r
 }
 
-// Generator Gx, Gy.
-fn p256_gx() -> U256 {
-    U256 {
-        w: [
-            0xD898_C296, 0xF4A1_3945, 0x2DEB_33A0, 0x7703_7D81,
-            0x63A4_40F2, 0xF8BC_E6E5, 0xE12C_4247, 0x6B17_D1F2,
-        ],
+// a < m, in time that does not depend on a.
+fn less_than(a: &[u32; 8], m: &[u32; 8]) -> bool {
+    var borrow: u64 = 0
+    for j in 0..8 {
+        let d = (a[j] as u64) -% (m[j] as u64) -% borrow
+        borrow = (d >> 32) & 1
     }
+    borrow == 1
 }
 
-fn p256_gy() -> U256 {
-    U256 {
-        w: [
-            0x37BF_51F5, 0xCBB6_4068, 0x6B31_5ECE, 0x2BCE_3357,
-            0x7C0F_9E16, 0x8EE7_EB4A, 0xFE1A_7F9B, 0x4FE3_42E2,
-        ],
-    }
-}
-
-fn u256_is_zero(a: &U256) -> bool {
+fn is_zero(a: &[u32; 8]) -> bool {
     var acc: u32 = 0
-    for i in 0..8 { acc = acc | a.w[i] }
+    for j in 0..8 {
+        acc = acc | a[j]
+    }
     acc == 0
 }
 
-fn u256_cmp(a: &U256, b: &U256) -> i8 {
-    var i: i32 = 7
-    while i >= 0 {
-        let iu = i as usize
-        if a.w[iu] < b.w[iu] { return -1 }
-        if a.w[iu] > b.w[iu] { return 1 }
+// a^e·R^(1-e) in Montgomery form, e public: Fermat's inverse with e = m - 2.
+fn mont_pow(a: &[u32; 8], e: &[u32; 8], m: &[u32; 8], m0: u32, one: &[u32; 8]) -> [u32; 8] {
+    var r: [u32; 8] = one
+    var i: usize = 256
+    while i > 0 {
         i -= 1
+        r = mont_mul(&r, &r, m, m0)
+        if ((e[i >> 5] >> ((i & 31) as u32)) & 1) == 1 {
+            r = mont_mul(&r, a, m, m0)
+        }
     }
-    0
+    r
 }
 
-fn u256_from_be(b: &[u8]) -> U256 {
-    var r = u256_zero()
+fn from_be(b: &[u8]) -> [u32; 8] {
+    var r: [u32; 8] = [0; 8]
     for i in 0..8 {
         let o = (7 - i) * 4
-        r.w[i] = ((b[o] as u32) << 24) |
-            ((b[o + 1] as u32) << 16) |
-            ((b[o + 2] as u32) << 8) |
-            (b[o + 3] as u32)
+        r[i] = (b[o] as u32) << 24 | (b[o + 1] as u32) << 16 | (b[o + 2] as u32) << 8 | b[o + 3] as u32
     }
     r
 }
 
-fn u256_to_be(a: &U256, out: &mut [u8], off: usize) {
+fn to_be(a: &[u32; 8], out: &mut [u8]) {
     for i in 0..8 {
-        let v = a.w[7 - i]
-        let o = off + i * 4
-        out[o] = (v >> 24) as u8
-        out[o + 1] = (v >> 16) as u8
-        out[o + 2] = (v >> 8) as u8
-        out[o + 3] = v as u8
+        let v = a[7 - i]
+        out[i * 4] = (v >> 24) as u8
+        out[i * 4 + 1] = (v >> 16) as u8
+        out[i * 4 + 2] = (v >> 8) as u8
+        out[i * 4 + 3] = v as u8
     }
 }
 
-// Returns (a + b, carry).
-fn u256_add_raw(a: &U256, b: &U256) -> (U256, u32) {
-    var r = u256_zero()
-    var carry: u64 = 0
-    for i in 0..8 {
-        let s = (a.w[i] as u64) + (b.w[i] as u64) + carry
-        r.w[i] = s as u32
-        carry = s >> 32
-    }
-    (r, carry as u32)
+// Coordinates in Montgomery form modulo p.
+fn fmul(a: &[u32; 8], b: &[u32; 8]) -> [u32; 8] { mont_mul(a, b, &P, P0) }
+fn fadd(a: &[u32; 8], b: &[u32; 8]) -> [u32; 8] { mod_add(a, b, &P) }
+fn fsub(a: &[u32; 8], b: &[u32; 8]) -> [u32; 8] { mod_sub(a, b, &P) }
+fn fto(a: &[u32; 8]) -> [u32; 8] { mont_mul(a, &RR_P, &P, P0) }
+fn ffrom(a: &[u32; 8]) -> [u32; 8] {
+    let one: [u32; 8] = [1, 0, 0, 0, 0, 0, 0, 0]
+    mont_mul(a, &one, &P, P0)
 }
 
-// Returns (a - b, borrow).
-fn u256_sub_raw(a: &U256, b: &U256) -> (U256, u32) {
-    var r = u256_zero()
-    var borrow: u64 = 0
-    for i in 0..8 {
-        let av = a.w[i] as u64
-        let bv = (b.w[i] as u64) + borrow
-        if av >= bv {
-            r.w[i] = (av - bv) as u32
-            borrow = 0
-        } else {
-            r.w[i] = ((1 << 32) + av - bv) as u32
-            borrow = 1
-        }
-    }
-    (r, borrow as u32)
+// a·b mod n of plain numbers below n: (a·b·R^-1)·R²·R^-1.
+fn nmul(a: &[u32; 8], b: &[u32; 8]) -> [u32; 8] {
+    let t = mont_mul(a, b, &N, N0)
+    mont_mul(&t, &RR_N, &N, N0)
 }
 
-fn u256_add_mod(a: &U256, b: &U256, m: &U256) -> U256 {
-    let (sum, carry) = u256_add_raw(a, b)
-    if carry != 0 || u256_cmp(&sum, m) >= 0 {
-        let (sub, _) = u256_sub_raw(&sum, m)
-        sub
-    } else {
-        sum
-    }
+// a^-1 mod n of a plain number below n.
+fn ninv(a: &[u32; 8]) -> [u32; 8] {
+    let am = mont_mul(a, &RR_N, &N, N0)
+    let one = mont_mul(&[1, 0, 0, 0, 0, 0, 0, 0], &RR_N, &N, N0)
+    let r = mont_pow(&am, &N_2, &N, N0, &one)
+    mont_mul(&r, &[1, 0, 0, 0, 0, 0, 0, 0], &N, N0)
 }
 
-fn u256_sub_mod(a: &U256, b: &U256, m: &U256) -> U256 {
-    let (diff, borrow) = u256_sub_raw(a, b)
-    if borrow != 0 {
-        let (fixed, _) = u256_add_raw(&diff, m)
-        fixed
-    } else {
-        diff
-    }
+// ---- points ---------------------------------------------------------------------
+
+fn identity() -> P256Point { P256Point { x: [0; 8], y: ONE_M, z: [0; 8] } }
+
+fn generator() -> P256Point { P256Point { x: GX_M, y: GY_M, z: ONE_M } }
+
+// P + Q, complete (Renes, Costello, Batina 2016, Algorithm 4, a = -3).
+fn padd(p: &P256Point, q: &P256Point) -> P256Point {
+    var t0 = fmul(&p.x, &q.x)
+    var t1 = fmul(&p.y, &q.y)
+    var t2 = fmul(&p.z, &q.z)
+    var t3 = fadd(&p.x, &p.y)
+    var t4 = fadd(&q.x, &q.y)
+    t3 = fmul(&t3, &t4)
+    t4 = fadd(&t0, &t1)
+    t3 = fsub(&t3, &t4)
+    t4 = fadd(&p.y, &p.z)
+    var x3 = fadd(&q.y, &q.z)
+    t4 = fmul(&t4, &x3)
+    x3 = fadd(&t1, &t2)
+    t4 = fsub(&t4, &x3)
+    x3 = fadd(&p.x, &p.z)
+    var y3 = fadd(&q.x, &q.z)
+    x3 = fmul(&x3, &y3)
+    y3 = fadd(&t0, &t2)
+    y3 = fsub(&x3, &y3)
+    var z3 = fmul(&B_M, &t2)
+    x3 = fsub(&y3, &z3)
+    z3 = fadd(&x3, &x3)
+    x3 = fadd(&x3, &z3)
+    z3 = fsub(&t1, &x3)
+    x3 = fadd(&t1, &x3)
+    y3 = fmul(&B_M, &y3)
+    t1 = fadd(&t2, &t2)
+    t2 = fadd(&t1, &t2)
+    y3 = fsub(&y3, &t2)
+    y3 = fsub(&y3, &t0)
+    t1 = fadd(&y3, &y3)
+    y3 = fadd(&t1, &y3)
+    t1 = fadd(&t0, &t0)
+    t0 = fadd(&t1, &t0)
+    t0 = fsub(&t0, &t2)
+    t1 = fmul(&t4, &y3)
+    t2 = fmul(&t0, &y3)
+    y3 = fmul(&x3, &z3)
+    y3 = fadd(&y3, &t2)
+    x3 = fmul(&t3, &x3)
+    x3 = fsub(&x3, &t1)
+    z3 = fmul(&t4, &z3)
+    t1 = fmul(&t3, &t0)
+    z3 = fadd(&z3, &t1)
+    P256Point { x: x3, y: y3, z: z3 }
 }
 
-// ---- Field arithmetic mod p (Solinas reduction, FIPS 186-4 §D.2.3) ----------
-
-fn fp_add(a: &U256, b: &U256) -> U256 {
-    let p = p256_p()
-    u256_add_mod(a, b, &p)
-}
-
-fn fp_sub(a: &U256, b: &U256) -> U256 {
-    let p = p256_p()
-    u256_sub_mod(a, b, &p)
-}
-
-fn fp_mul(a: &U256, b: &U256) -> U256 {
-    var c: [u32; 16] = [0; 16]
-    for i in 0..8 {
-        var carry: u64 = 0
-        let ai = a.w[i] as u64
+// table[d] when d is the digit, every entry read: the index is a secret.
+fn pick(table: &[P256Point; 16], d: u32) -> P256Point {
+    var r = identity()
+    for i in 0..16 {
+        let m = 0 -% ((((i as u32) ^ d) -% 1) >> 31)
         for j in 0..8 {
-            let prod = ai * (b.w[j] as u64) + (c[i + j] as u64) + carry
-            c[i + j] = prod as u32
-            carry = prod >> 32
-        }
-        c[i + 8] = carry as u32
-    }
-
-    // FIPS 186-4 §D.2.3 exact P-256 Solinas reduction in signed 64-bit limbs.
-    var w: [i64; 16] = [0; 16]
-    for i in 0..16 { w[i] = c[i] as i64 }
-
-    var acc: [i64; 8] = [
-        w[0] + w[8] + w[9] - w[11] - w[12] - w[13] - w[14],
-        w[1] + w[9] + w[10] - w[12] - w[13] - w[14] - w[15],
-        w[2] + w[10] + w[11] - w[13] - w[14] - w[15],
-        w[3] + 2 * w[11] + 2 * w[12] + w[13] - w[15] - w[8] - w[9],
-        w[4] + 2 * w[12] + 2 * w[13] + w[14] - w[9] - w[10],
-        w[5] + 2 * w[13] + 2 * w[14] + w[15] - w[10] - w[11],
-        w[6] + w[13] + 3 * w[14] + 2 * w[15] - w[8] - w[9],
-        w[7] + w[8] + 3 * w[15] - w[10] - w[11] - w[12] - w[13],
-    ]
-
-    var carry: i64 = 0
-    for i in 0..8 {
-        let t = acc[i] + carry
-        acc[i] = t & 0xFFFF_FFFF
-        carry = t >> 32
-    }
-
-    var res = u256_zero()
-    for i in 0..8 { res.w[i] = acc[i] as u32 }
-    let p = p256_p()
-    while carry > 0 {
-        let (sub, b2) = u256_sub_raw(&res, &p)
-        res = sub
-        carry -= b2 as i64
-    }
-    while carry < 0 {
-        let (add, c2) = u256_add_raw(&res, &p)
-        res = add
-        carry += c2 as i64
-    }
-    while u256_cmp(&res, &p) >= 0 {
-        let (sub, _) = u256_sub_raw(&res, &p)
-        res = sub
-    }
-    res
-}
-
-fn fp_sq(a: &U256) -> U256 { fp_mul(a, a) }
-
-fn fp_pow(base: &U256, exp: &U256) -> U256 {
-    var r = u256_one()
-    var b = U256 { w: base.w }
-    for i in 0..8 {
-        let word = exp.w[i]
-        for bit in 0..32 {
-            if ((word >> bit) & 1) != 0 {
-                r = fp_mul(&r, &b)
-            }
-            b = fp_sq(&b)
+            r.x[j] = r.x[j] | (table[i].x[j] & m)
+            r.y[j] = (r.y[j] & ~m) | (table[i].y[j] & m)
+            r.z[j] = r.z[j] | (table[i].z[j] & m)
         }
     }
     r
 }
 
-// Multiplicative inverse mod p via Fermat's little theorem: a^(p - 2) mod p.
-fn fp_inv(a: &U256) -> U256 {
-    let p_minus_2 = U256 {
-        w: [
-            0xFFFF_FFFD, 0xFFFF_FFFF, 0xFFFF_FFFF, 0x0000_0000,
-            0x0000_0000, 0x0000_0000, 0x0000_0001, 0xFFFF_FFFF,
-        ],
+// k·P for a 256-bit k, four bits a step from the top, in time that does
+// not depend on k.
+fn pmul(p: &P256Point, k: &[u32; 8]) -> P256Point {
+    var table: [P256Point; 16] = [identity(); 16]
+    table[1] = p
+    for i in 2..16 {
+        table[i] = padd(&table[i - 1], p)
     }
-    fp_pow(a, &p_minus_2)
-}
-
-// ---- Scalar arithmetic mod n ------------------------------------------------
-
-fn fn_mul(a: &U256, b: &U256) -> U256 {
-    let n = p256_n()
-    var r = u256_zero()
-    var i: i32 = 7
-    while i >= 0 {
-        let word = b.w[i as usize]
-        var bit: i32 = 31
-        while bit >= 0 {
-            r = u256_add_mod(&r, &r, &n)
-            if ((word >> (bit as u32)) & 1) != 0 {
-                r = u256_add_mod(&r, a, &n)
-            }
-            bit -= 1
+    var r = identity()
+    var w: usize = 64
+    while w > 0 {
+        w -= 1
+        for _ in 0..4 {
+            r = padd(&r, &r)
         }
-        i -= 1
+        let d = (k[w >> 3] >> ((w & 7) * 4) as u32) & 15
+        let t = pick(&table, d)
+        r = padd(&r, &t)
     }
     r
 }
 
-fn fn_inv(a: &U256) -> U256 {
-    let n_minus_2 = U256 {
-        w: [
-            0xFC63_254F, 0xF3B9_CAC2, 0xA717_9E84, 0xBCE6_FAAD,
-            0xFFFF_FFFF, 0xFFFF_FFFF, 0x0000_0000, 0xFFFF_FFFF,
-        ],
+// The affine x and y of a point, plain numbers; None for the identity.
+fn to_affine(p: &P256Point) -> Option<([u32; 8], [u32; 8])> {
+    if is_zero(&p.z) {
+        return None
     }
-    var r = u256_one()
-    var b = U256 { w: a.w }
-    for i in 0..8 {
-        let word = n_minus_2.w[i]
-        for bit in 0..32 {
-            if ((word >> bit) & 1) != 0 {
-                r = fn_mul(&r, &b)
+    let zi = mont_pow(&p.z, &P_2, &P, P0, &ONE_M)
+    let x = fmul(&p.x, &zi)
+    let y = fmul(&p.y, &zi)
+    Some((ffrom(&x), ffrom(&y)))
+}
+
+// The point of an uncompressed SEC 1 public key (0x04, X, Y), checked:
+// both coordinates below p and on the curve y² = x³ - 3x + b.
+fn decode_point(key: &[u8]) -> Option<P256Point> {
+    if key.len() != 65 || key[0] != 4 {
+        return None
+    }
+    let x = from_be(&key[1..33])
+    let y = from_be(&key[33..65])
+    if !less_than(&x, &P) || !less_than(&y, &P) {
+        return None
+    }
+    let xm = fto(&x)
+    let ym = fto(&y)
+    let y2 = fmul(&ym, &ym)
+    let x3 = fmul(&fmul(&xm, &xm), &xm)
+    let tx = fadd(&fadd(&xm, &xm), &xm)
+    let rhs = fadd(&fsub(&x3, &tx), &B_M)
+    let d = fsub(&y2, &rhs)
+    if !is_zero(&d) {
+        return None
+    }
+    Some(P256Point { x: xm, y: ym, z: ONE_M })
+}
+
+// ---- keys and signatures --------------------------------------------------------
+
+// The uncompressed public key (65 bytes) of a private key d, 1 <= d < n;
+// None for a d outside that range.
+pub fn p256_public_key(secret: &[u8; 32]) -> Option<[u8; 65]> {
+    let d = from_be(secret)
+    if is_zero(&d) || !less_than(&d, &N) {
+        return None
+    }
+    let q = pmul(&generator(), &d)
+    match to_affine(&q) {
+        Some((x, y)) => {
+            var out: [u8; 65] = [0; 65]
+            out[0] = 4
+            to_be(&x, &mut out[1..33])
+            to_be(&y, &mut out[33..65])
+            Some(out)
+        }
+        None => None,
+    }
+}
+
+// The shared x coordinate of ECDH (SEC 1 §3.3.1): d·Q, for a checked Q.
+pub fn p256_ecdh(secret: &[u8; 32], public: &[u8]) -> Option<[u8; 32]> {
+    let q = match decode_point(public) {
+        Some(q) => q,
+        None => return None,
+    }
+    let d = from_be(secret)
+    if is_zero(&d) || !less_than(&d, &N) {
+        return None
+    }
+    match to_affine(&pmul(&q, &d)) {
+        Some((x, _)) => {
+            var out: [u8; 32] = [0; 32]
+            to_be(&x, &mut out)
+            Some(out)
+        }
+        None => None,
+    }
+}
+
+// Verifies the signature (r, s) of a SHA-256 digest under an uncompressed
+// public key (FIPS 186-4 §6.4.2). Nothing here is secret: it may branch.
+pub fn p256_verify_rs(public: &[u8], digest: &[u8; 32], r: &[u32; 8], s: &[u32; 8]) -> bool {
+    if is_zero(r) || is_zero(s) || !less_than(r, &N) || !less_than(s, &N) {
+        return false
+    }
+    let q = match decode_point(public) {
+        Some(q) => q,
+        None => return false,
+    }
+    let e = reduce_once(&from_be(digest), &N)
+    let w = ninv(s)
+    let u1 = nmul(&e, &w)
+    let u2 = nmul(r, &w)
+    let a = pmul(&generator(), &u1)
+    let b = pmul(&q, &u2)
+    match to_affine(&padd(&a, &b)) {
+        Some((x, _)) => {
+            let v = reduce_once(&x, &N)
+            var diff: u32 = 0
+            for j in 0..8 {
+                diff = diff | (v[j] ^ r[j])
             }
-            b = fn_mul(&b, &b)
+            diff == 0
         }
+        None => false,
     }
-    r
 }
 
-// ---- Jacobian point arithmetic on P-256 (a = -3) ----------------------------
-
-struct JacPoint {
-    x: U256,
-    y: U256,
-    z: U256,
-    inf: bool,
+// The same for a signature as TLS and X.509 carry it, a DER
+// Ecdsa-Sig-Value (SEQUENCE of two INTEGERs, RFC 3279 §2.2.3), read
+// strictly: minimal lengths and integers, nothing after it.
+pub fn p256_verify_der(public: &[u8], digest: &[u8; 32], sig: &[u8]) -> bool {
+    let seq = match der_read(sig, 0) {
+        Some(t) => t,
+        None => return false,
+    }
+    if seq.tag != 0x30 || seq.end != sig.len() {
+        return false
+    }
+    var r: [u32; 8] = [0; 8]
+    var s: [u32; 8] = [0; 8]
+    let rt = match der_read(sig, seq.start) {
+        Some(t) => t,
+        None => return false,
+    }
+    if rt.end > seq.end || !der_uint256(sig, &rt, &mut r) {
+        return false
+    }
+    let st = match der_read(sig, rt.end) {
+        Some(t) => t,
+        None => return false,
+    }
+    if st.end != seq.end || !der_uint256(sig, &st, &mut s) {
+        return false
+    }
+    p256_verify_rs(public, digest, &r, &s)
 }
 
-fn jac_inf() -> JacPoint {
-    JacPoint { x: u256_zero(), y: u256_one(), z: u256_zero(), inf: true }
-}
-
-fn jac_from_affine(x: U256, y: U256) -> JacPoint {
-    JacPoint { x: x, y: y, z: u256_one(), inf: false }
-}
-
-fn jac_double(p: &JacPoint) -> JacPoint {
-    if p.inf || u256_is_zero(&p.y) { return jac_inf() }
-    let delta = fp_sq(&p.z)
-    let gamma = fp_sq(&p.y)
-    let beta = fp_mul(&p.x, &gamma)
-    let t1 = fp_sub(&p.x, &delta)
-    let t2 = fp_add(&p.x, &delta)
-    let t3 = fp_mul(&t1, &t2)
-    let alpha = fp_add(&fp_add(&t3, &t3), &t3) // 3 * (X - Z^2) * (X + Z^2)
-    let b4 = fp_add(&fp_add(&beta, &beta), &fp_add(&beta, &beta))
-    let b8 = fp_add(&b4, &b4)
-    let x3 = fp_sub(&fp_sq(&alpha), &b8)
-    let yz = fp_mul(&p.y, &p.z)
-    let z3 = fp_add(&yz, &yz)
-    let g2 = fp_sq(&gamma)
-    let g4 = fp_add(&g2, &g2)
-    let g8 = fp_add(&g4, &g4)
-    let y3 = fp_sub(&fp_mul(&alpha, &fp_sub(&b4, &x3)), &g8)
-    JacPoint { x: x3, y: y3, z: z3, inf: false }
-}
-
-fn jac_add(p: &JacPoint, q: &JacPoint) -> JacPoint {
-    if p.inf { return JacPoint { x: q.x, y: q.y, z: q.z, inf: q.inf } }
-    if q.inf { return JacPoint { x: p.x, y: p.y, z: p.z, inf: p.inf } }
-    let z1z1 = fp_sq(&p.z)
-    let z2z2 = fp_sq(&q.z)
-    let u1 = fp_mul(&p.x, &z2z2)
-    let u2 = fp_mul(&q.x, &z1z1)
-    let s1 = fp_mul(&p.y, &fp_mul(&q.z, &z2z2))
-    let s2 = fp_mul(&q.y, &fp_mul(&p.z, &z1z1))
-    let h = fp_sub(&u2, &u1)
-    let r = fp_sub(&s2, &s1)
-    if u256_is_zero(&h) {
-        if u256_is_zero(&r) {
-            return jac_double(p)
+// A DER INTEGER that is positive, minimal and below 2^256, into out.
+fn der_uint256(d: &[u8], t: &DerTlv, out: &mut [u32; 8]) -> bool {
+    if t.tag != 0x02 || t.len == 0 {
+        return false
+    }
+    var a = t.start
+    if (d[a] & 0x80) != 0 {
+        return false   // negative
+    }
+    if d[a] == 0 {
+        if t.len > 1 && (d[a + 1] & 0x80) == 0 {
+            return false   // a zero byte that is not needed
         }
-        return jac_inf()
+        a += 1
     }
-    let hh = fp_sq(&h)
-    let hhh = fp_mul(&h, &hh)
-    let v = fp_mul(&u1, &hh)
-    let x3 = fp_sub(&fp_sub(&fp_sq(&r), &hhh), &fp_add(&v, &v))
-    let y3 = fp_sub(&fp_mul(&r, &fp_sub(&v, &x3)), &fp_mul(&s1, &hhh))
-    let z3 = fp_mul(&fp_mul(&p.z, &q.z), &h)
-    JacPoint { x: x3, y: y3, z: z3, inf: false }
-}
-
-fn jac_scalarmult(base: &JacPoint, k: &U256) -> JacPoint {
-    var acc = jac_inf()
-    var i: i32 = 7
-    while i >= 0 {
-        let word = k.w[i as usize]
-        var bit: i32 = 31
-        while bit >= 0 {
-            acc = jac_double(&acc)
-            if ((word >> (bit as u32)) & 1) != 0 {
-                acc = jac_add(&acc, base)
-            }
-            bit -= 1
-        }
-        i -= 1
+    let n = t.end - a
+    if n > 32 {
+        return false
     }
-    acc
-}
-
-fn jac_to_affine(p: &JacPoint) -> Option<(U256, U256)> {
-    if p.inf || u256_is_zero(&p.z) { return None }
-    let zi = fp_inv(&p.z)
-    let zi2 = fp_sq(&zi)
-    let zi3 = fp_mul(&zi2, &zi)
-    Some((fp_mul(&p.x, &zi2), fp_mul(&p.y, &zi3)))
-}
-
-fn p256_on_curve(x: &U256, y: &U256) -> bool {
-    let p = p256_p()
-    if u256_cmp(x, &p) >= 0 || u256_cmp(y, &p) >= 0 { return false }
-    let lhs = fp_sq(y)
-    let x3 = fp_mul(&fp_sq(x), x)
-    let x3_m3x = fp_sub(&fp_sub(&fp_sub(&x3, x), x), x)
-    let b = p256_b()
-    let rhs = fp_add(&x3_m3x, &b)
-    u256_cmp(&lhs, &rhs) == 0
-}
-
-fn p256_decode_pub(pub_key: &[u8]) -> Option<JacPoint> {
-    if pub_key.len() != 65 || pub_key[0] != 0x04 { return None }
-    let x = u256_from_be(&pub_key[1..33])
-    let y = u256_from_be(&pub_key[33..65])
-    if !p256_on_curve(&x, &y) { return None }
-    Some(jac_from_affine(x, y))
-}
-
-// ---- ASN.1 DER ECDSA signature helpers --------------------------------------
-
-fn p256_parse_der_int(der: &[u8], off: usize) -> Option<(U256, usize)> {
-    if off + 2 > der.len() || der[off] != 0x02 { return None }
-    let len = der[off + 1] as usize
-    if len == 0 || off + 2 + len > der.len() { return None }
-    var start = off + 2
-    var rem = len
-    // Reject negative integers and non-minimal leading zeros.
-    if (der[start] & 0x80) != 0 { return None }
-    if rem > 1 && der[start] == 0 {
-        if (der[start + 1] & 0x80) == 0 { return None }
-        start += 1
-        rem -= 1
-    }
-    if rem > 32 { return None }
     var buf: [u8; 32] = [0; 32]
-    let pad = 32 - rem
-    var i: usize = 0
-    while i < rem {
-        buf[pad + i] = der[start + i]
-        i += 1
+    for i in 0..n {
+        buf[32 - n + i] = d[a + i]
     }
-    Some((u256_from_be(&buf), off + 2 + len))
-}
-
-fn p256_parse_der_sig(sig_der: &[u8]) -> Option<(U256, U256)> {
-    if sig_der.len() < 8 || sig_der[0] != 0x30 { return None }
-    let seq_len = sig_der[1] as usize
-    if 2 + seq_len != sig_der.len() { return None }
-    let (r, next1) = match p256_parse_der_int(sig_der, 2) {
-        Some(v) => v,
-        None => return None,
-    }
-    let (s, next2) = match p256_parse_der_int(sig_der, next1) {
-        Some(v) => v,
-        None => return None,
-    }
-    if next2 != sig_der.len() { return None }
-    Some((r, s))
-}
-
-fn p256_write_der_int(val: &[u8; 32], out: &mut [u8], off: usize) -> usize {
-    var start: usize = 0
-    while start < 31 && val[start] == 0 { start += 1 }
-    let need_zero = (val[start] & 0x80) != 0
-    let body_len = (32 - start) + (if need_zero { 1 } else { 0 })
-    out[off] = 0x02
-    out[off + 1] = body_len as u8
-    var pos = off + 2
-    if need_zero {
-        out[pos] = 0
-        pos += 1
-    }
-    var i = start
-    while i < 32 {
-        out[pos] = val[i]
-        pos += 1
-        i += 1
-    }
-    pos
-}
-
-// ---- Public P-256 ECDSA API -------------------------------------------------
-
-// Derives the 65-byte uncompressed SEC1 public key (0x04 || X || Y) from a
-// 32-byte big-endian private scalar d (1 <= d < n).
-pub fn p256_public_key(priv_key: &[u8; 32]) -> Option<[u8; 65]> {
-    let d = u256_from_be(priv_key)
-    let n = p256_n()
-    if u256_is_zero(&d) || u256_cmp(&d, &n) >= 0 { return None }
-    let g = jac_from_affine(p256_gx(), p256_gy())
-    let q = jac_scalarmult(&g, &d)
-    let (qx, qy) = match jac_to_affine(&q) {
-        Some(p) => p,
-        None => return None,
-    }
-    var out: [u8; 65] = [0; 65]
-    out[0] = 0x04
-    u256_to_be(&qx, &mut out, 1)
-    u256_to_be(&qy, &mut out, 33)
-    Some(out)
-}
-
-// Verifies raw (r, s) ECDSA signature over pre-hashed 32-byte digest.
-pub fn p256_ecdsa_verify_hash(
-    pub_key: &[u8],
-    hash: &[u8; 32],
-    r_bytes: &[u8; 32],
-    s_bytes: &[u8; 32],
-) -> bool {
-    let r = u256_from_be(r_bytes)
-    let s = u256_from_be(s_bytes)
-    p256_verify_rs(pub_key, hash, &r, &s)
-}
-
-fn p256_verify_rs(pub_key: &[u8], hash: &[u8; 32], r: &U256, s: &U256) -> bool {
-    let n = p256_n()
-    if u256_is_zero(r) || u256_cmp(r, &n) >= 0 { return false }
-    if u256_is_zero(s) || u256_cmp(s, &n) >= 0 { return false }
-    let q_pt = match p256_decode_pub(pub_key) {
-        Some(pt) => pt,
-        None => return false,
-    }
-    var z = u256_from_be(hash)
-    if u256_cmp(&z, &n) >= 0 {
-        let (sub, _) = u256_sub_raw(&z, &n)
-        z = sub
-    }
-    let w = fn_inv(s)
-    let u1 = fn_mul(&z, &w)
-    let u2 = fn_mul(r, &w)
-    let g = jac_from_affine(p256_gx(), p256_gy())
-    let p1 = jac_scalarmult(&g, &u1)
-    let p2 = jac_scalarmult(&q_pt, &u2)
-    let sum = jac_add(&p1, &p2)
-    let (mut_x, _) = match jac_to_affine(&sum) {
-        Some(pt) => pt,
-        None => return false,
-    }
-    var x_mod_n = mut_x
-    if u256_cmp(&x_mod_n, &n) >= 0 {
-        let (sub, _) = u256_sub_raw(&x_mod_n, &n)
-        x_mod_n = sub
-    }
-    u256_cmp(&x_mod_n, r) == 0
-}
-
-// Verifies an ASN.1 DER ECDSA-SHA256 signature over `msg`.
-pub fn p256_ecdsa_verify(pub_key: &[u8], msg: &[u8], sig_der: &[u8]) -> bool {
-    let (r, s) = match p256_parse_der_sig(sig_der) {
-        Some(pair) => pair,
-        None => return false,
-    }
-    let hash = sha256.digest_of(msg)
-    p256_verify_rs(pub_key, &hash, &r, &s)
-}
-
-// Signs a 32-byte digest with private key `priv_key` and caller-supplied
-// secret nonce `k_nonce` (1 <= k < n), writing big-endian (r, s).
-pub fn p256_ecdsa_sign_hash(
-    priv_key: &[u8; 32],
-    hash: &[u8; 32],
-    k_nonce: &[u8; 32],
-    out_r: &mut [u8; 32],
-    out_s: &mut [u8; 32],
-) -> bool {
-    let n = p256_n()
-    let d = u256_from_be(priv_key)
-    let k = u256_from_be(k_nonce)
-    if u256_is_zero(&d) || u256_cmp(&d, &n) >= 0 { return false }
-    if u256_is_zero(&k) || u256_cmp(&k, &n) >= 0 { return false }
-
-    let g = jac_from_affine(p256_gx(), p256_gy())
-    let kp = jac_scalarmult(&g, &k)
-    let (rx, _) = match jac_to_affine(&kp) {
-        Some(pt) => pt,
-        None => return false,
-    }
-    var r = rx
-    if u256_cmp(&r, &n) >= 0 {
-        let (sub, _) = u256_sub_raw(&r, &n)
-        r = sub
-    }
-    if u256_is_zero(&r) { return false }
-
-    var z = u256_from_be(hash)
-    if u256_cmp(&z, &n) >= 0 {
-        let (sub, _) = u256_sub_raw(&z, &n)
-        z = sub
-    }
-    let rd = fn_mul(&r, &d)
-    let z_plus_rd = u256_add_mod(&z, &rd, &n)
-    let k_inv = fn_inv(&k)
-    let s = fn_mul(&k_inv, &z_plus_rd)
-    if u256_is_zero(&s) { return false }
-
-    u256_to_be(&r, out_r, 0)
-    u256_to_be(&s, out_s, 0)
+    out = from_be(&buf)
     true
 }
 
-// Signs `msg` with ECDSA-SHA256, encoding the signature as ASN.1 DER
-// `SEQUENCE { INTEGER r, INTEGER s }` into `out_der` (needs at most 72 bytes).
-pub fn p256_ecdsa_sign_der(
-    priv_key: &[u8; 32],
-    msg: &[u8],
-    k_nonce: &[u8; 32],
-    out_der: &mut [u8],
-) -> Option<usize> {
-    if out_der.len() < 72 { return None }
-    let hash = sha256.digest_of(msg)
-    var rb: [u8; 32] = [0; 32]
-    var sb: [u8; 32] = [0; 32]
-    if !p256_ecdsa_sign_hash(priv_key, &hash, k_nonce, &mut rb, &mut sb) {
+// RFC 6979's nonce for a private key x and a digest h (§3.2 with
+// HMAC-SHA256, qlen = 256): the first candidate in [1, n), and the next
+// one each time `skip` asks for one more (r or s came out zero).
+fn rfc6979_k(x: &[u8; 32], h: &[u8; 32], skip: u32) -> [u32; 8] {
+    var hb: [u8; 32] = [0; 32]
+    to_be(&reduce_once(&from_be(h), &N), &mut hb)
+    var v: [u8; 32] = [1; 32]
+    var k: [u8; 32] = [0; 32]
+    let zero: [u8; 1] = [0]
+    let one: [u8; 1] = [1]
+    for round in 0..2 {
+        var m = hmac_new(&k)
+        hmac_update(&mut m, &v)
+        hmac_update(&mut m, if round == 0 { &zero } else { &one })
+        hmac_update(&mut m, x)
+        hmac_update(&mut m, &hb)
+        k = hmac_finish(&mut m)
+        v = hmac_sha256(&k, &v)
+    }
+    var left = skip
+    loop {
+        v = hmac_sha256(&k, &v)
+        let cand = from_be(&v)
+        if !is_zero(&cand) && less_than(&cand, &N) {
+            if left == 0 {
+                return cand
+            }
+            left -= 1
+        }
+        k = hmac_sha256_2(&k, &v, &zero)
+        v = hmac_sha256(&k, &v)
+    }
+}
+
+// Signs a SHA-256 digest (FIPS 186-4 §6.4.1): (r, s) as 64 bytes, big
+// endian; None for a private key outside [1, n).
+pub fn p256_sign(secret: &[u8; 32], digest: &[u8; 32]) -> Option<[u8; 64]> {
+    let d = from_be(secret)
+    if is_zero(&d) || !less_than(&d, &N) {
         return None
     }
-    var tmp: [u8; 72] = [0; 72]
-    let p1 = p256_write_der_int(&rb, &mut tmp, 2)
-    let p2 = p256_write_der_int(&sb, &mut tmp, p1)
-    tmp[0] = 0x30
-    tmp[1] = (p2 - 2) as u8
-    var i: usize = 0
-    while i < p2 {
-        out_der[i] = tmp[i]
-        i += 1
+    let e = reduce_once(&from_be(digest), &N)
+    var skip: u32 = 0
+    loop {
+        let k = rfc6979_k(secret, digest, skip)
+        skip += 1
+        let (x, _) = match to_affine(&pmul(&generator(), &k)) {
+            Some(xy) => xy,
+            None => continue,
+        }
+        let r = reduce_once(&x, &N)
+        if is_zero(&r) {
+            continue
+        }
+        // s = k^-1 (e + r·d) mod n
+        let s = nmul(&ninv(&k), &mod_add(&e, &nmul(&r, &d), &N))
+        if is_zero(&s) {
+            continue
+        }
+        var out: [u8; 64] = [0; 64]
+        to_be(&r, &mut out[0..32])
+        to_be(&s, &mut out[32..64])
+        return Some(out)
     }
-    Some(p2)
+}
+
+// The signature as DER, into out (72 bytes at most); its length.
+pub fn p256_sig_der(rs: &[u8; 64], out: &mut [u8; 72]) -> usize {
+    var n: usize = 2
+    for h in 0..2 {
+        let v = &rs[h * 32..h * 32 + 32]
+        var a: usize = 0
+        while a < 31 && v[a] == 0 {
+            a += 1
+        }
+        let pad: usize = if (v[a] & 0x80) != 0 { 1 } else { 0 }
+        out[n] = 0x02
+        out[n + 1] = (32 - a + pad) as u8
+        n += 2
+        if pad == 1 {
+            out[n] = 0
+            n += 1
+        }
+        for i in a..32 {
+            out[n] = v[i]
+            n += 1
+        }
+    }
+    out[0] = 0x30
+    out[1] = (n - 2) as u8
+    n
 }

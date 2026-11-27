@@ -1705,6 +1705,25 @@ static void print_net(const struct thumb_image *img, FILE *out)
 	fprintf(out, "\n");
 }
 
+/* std.tls's RAM per connection (docs/tls.md §7): tls.mem's statics, every
+ * one an array of the connections, divided by their count. Nothing for a
+ * program without std.tls. */
+static void print_tls(const struct thumb_image *img, FILE *out)
+{
+	uint32_t per = 0, any = 0;
+	for (uint32_t i = 0; i < img->nstatics; i++) {
+		const struct thumb_static *s = &img->statics[i];
+		if (s->space != IRS_FLASH && !strncmp(s->name, "tls.mem.", 8)) {
+			per += s->size;
+			any = 1;
+		}
+	}
+	if (!any)
+		return;
+	uint32_t n = img->tls_connections ? img->tls_connections : 1;
+	fprintf(out, "tls      ram %u bytes: %u connection%s x %u\n", per, n, n == 1 ? "" : "s", per / n);
+}
+
 /* [security] mpu = "guard" (docs/security.md §7): the guards' RAM, the
  * bytes of the parts that program and report them, the regions used. */
 static void print_guard(const struct thumb_image *img, FILE *out)
@@ -1744,6 +1763,7 @@ void thumb_print_size(const struct thumb_image *img, FILE *out)
 {
 	thumb_print_bar(img, out);
 	print_net(img, out);
+	print_tls(img, out);
 	print_guard(img, out);
 	arena a = {0};
 	struct row *rows = arena_alloc(&a, (img->nfns + img->nstatics + 3) * sizeof *rows);

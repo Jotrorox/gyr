@@ -208,15 +208,18 @@ suffix and in `k` (`enum simd_op` of `src/simd.h`):
 | `convert` | `a: simd<T, N>` (integer lanes) | `simd<U, N>`: each lane `cast` to the integer U (extended by T's sign, or truncated) |
 | | widening: `a, off` (immediate), or `a, off, sh` (immediates) | `simd<U, M>`: lanes `off .. off + M` of a, each cast and shifted left by `sh` (below T's width) |
 | | narrowing: `a, b`, `a, sh` or `a, b, sh` (`sh` immediate, 1 to U's width) | the lanes of a (then b), each shifted right by `sh`, then truncated |
+| `addw` | `acc: simd<W, N>`, `x: simd<T, N>` (integers, W twice T's width), or `acc, x, off` (immediate) | `simd<W, N>`: `acc` plus x's lanes (from `off`) each cast to W |
 
 `load` and `store` are the stage simd's own (§5.2): a part of a split
 vector W at a byte offset of the reference to the whole; lowering never
-makes them. Nor does it make `convert`: the stage vectorize does (§12.2),
+makes them. Nor does it make `convert` or `addw`: the stage vectorize does (§12.2),
 in its whole forms (`convert(a)`, the shifted `convert(a, 0, sh)` of a
 widening and `convert(a, sh)` of a narrowing, each of U twice or half T's
 width), and the stage simd makes the part forms when it splits one (a
 part of the wider side from a half of a register of the narrower, two
-registers of the wider side into one of the narrower). The verifier (`verify_simd` in `src/ir.c`) requires the
+registers of the wider side into one of the narrower; for `addw`, each
+part of `acc` with the half of x that holds its lanes, `addw(acc, x,
+off)`). The verifier (`verify_simd` in `src/ir.c`) requires the
 operand and result types of the table. A comparison, `min` and `max`,
 `shr` and `reduce_min`/`reduce_max` are signed or unsigned by T; for
 float lanes they are IEEE (`min`/`max` of a NaN lane are unspecified).
@@ -354,6 +357,7 @@ operation or lane type the table does not name falls back:
 | `dot_add` | `udot` (`dotprod`) | — | | — |
 | `gather` | — | — | | — |
 | `load` `store` | `ldr`/`str` `q` or `d`; two halves of one vector `ldp`/`stp` | `movdqu` | | `vmovdqu` |
+| `addw` | `uaddw`/`saddw` (`uaddw2`/`saddw2` for the high half) | the widening of `convert` into xmm15, then `padd*` | | (falls back) |
 | `convert` | widening `ushll`/`sshll` `#sh` (`ushll2`, `sshll2` for the high half); narrowing `xtn`, two `uzp1`, shifted `shrn`/`shrn2` | widening `punpckl*`/`punpckh*` with zero, with itself and `psraw`/`psrad` (signed 8 and 16 bits) or with `pcmpgtd`'s sign mask (signed 32), then `psll*` by `sh`; narrowing two: `psrl*` by `sh`, then `psllw`/`psrlw` and `packuswb`, `pslld`/`psrad` and `packssdw`, or `shufps` (64 to 32) | | (falls back) |
 
 The authoritative table is `has()` in `src/simd.c`; the backends
@@ -393,7 +397,10 @@ same reference, is one `ldp` (`stp`) of the two (`pair_of`), and a part's
 reference that is a `cast` earlier in its block of a register nothing
 writes between and the block reads again later is read through that
 register (`part_base`: the stage vectorize's pointers, §12.2, need no
-move). A splat of a byte immediate is one `movi`. A float splat every
+move); a pair at offset 0 from such a register, which the block later
+steps by `add r, r, 32` with no read or write of it between, post-indexes
+it (`ldp q0, q1, [x], #32`, `post_add`) and that add is not selected (the
+selector's `skip_at`, at most `A64_MAX_SKIP`, 16, pending). A splat of a byte immediate is one `movi`. A float splat every
 reader of which is a float `mul` of the same type (`lane0_of`) is a copy
 of the scalar's register and its readers `fmul` by its lane 0 (`fmul
 v.4s, v.4s, v.s[0]`): the FIR filter's taps (§11, docs/host.md §20) need
@@ -421,7 +428,13 @@ register for a shift by an immediate; an instruction it does not know
 stays as it is): a legacy SSE instruction while a register's upper half
 is dirty costs Intel's cores a transition (the FIR filter's AVX2 body ran
 41 times slower than its SSE2 body, and 173 times C's, before it; task
-87). `x64_disasm` prints the VEX.128 forms of the SSE table. The
+87). `x64_disasm` prints the VEX.128 forms of the SSE table. A part's
+access through a `cast` (or an add of an immediate) of a register that
+nothing writes between and its block reads again later uses that
+register, the immediate in the displacement (`part_base`, as on AArch64,
+§6). Only a function whose instruction set has AVX2 has YMM registers
+(`x64_uses_ymm`): an SSE2 function keeps the 32-byte registers the stage
+simd split, unused, and runs no VEX instruction. The
 vector instructions are encoded at selection (`XM_RAW`, eight bytes to a
 machine instruction); the selection is `x64_gen_simd` in
 `src/x64_simd.c`, the encodings `test_x64_enc`'s cases, every byte of
@@ -667,8 +680,10 @@ every instruction of its body is one of:
 - an integer `cast`: `simd.convert`, a width step at a time (unsigned to
   an intermediate width; a signed source more than a step away is not
   converted); a widening cast read only by a `mul` by 2^k or `shl` by k
-  below the narrow width is one `convert(a, 0, k)`, and a narrowing cast of
-  a `shr` by k (1 to the narrow width) read only there one `convert(a, k)`;
+  below the narrow width is one `convert(a, 0, k)`, a narrowing cast of a
+  `shr` by k (1 to the narrow width) read only there one `convert(a, k)`,
+  and a widening cast by one step read only by an `add` (a sum's too) is
+  in that add, `addw(acc, a)`;
 - a *sum*: `acc = add acc, v` of an integer register written there alone,
   read there and by a `check_add acc, v` before it alone, `v` varying of
   its type. It becomes a vector of partial sums (zero before the loop),
@@ -688,11 +703,23 @@ narrowest lane, times 2 when the widest lanes still make at most 64 bytes:
 `blur`'s `u8` stencil widened to `u16` runs 32 pixels a step on NEON and
 SSE2, as two `u8` and four `u16` registers. The guard (§12.1) also needs
 `m = (B - iv0) & -VF > 0`; the vector loop runs `iv` from `iv0` to
-`iv0 + m` by VF, each element's address a register of its own (made at
-`iv0` before the loop, stepped by VF elements: the guard proved the
-indices consecutive), then the sums are added into their registers and
-the original loop, unchanged, does the remaining fewer than VF iterations
-from where the vector loop stopped.
+`iv0 + m` by VF, the body's invariants computed once before it (copies,
+which its copies of the indices read), each element's address a register
+of its own (made at `iv0` before the loop, stepped by VF elements: the
+guard proved the indices consecutive) when there are at most
+`VEC_PTRS_A64` (12) of them on AArch64 and `VEC_PTRS_X64` (4) on x86-64
+(the registers they leave the loop's values); else, when the accesses
+form at most that many groups (one array, each index `root + c` through
+casts to as wide an unsigned integer and adds and subtractions of
+immediates from one index `root`, and each group has fewer pointers than
+accesses), one pointer per group, made at its smallest `c`, its accesses
+at their distance from it, and the guard also requires that `root` does
+not wrap and that each index at `iv0` is `root` zero-extended plus `c`
+(`split_index`: blur's nine reads, one row each `y * W + x` plus a
+constant, are one group, and its store another); else every access keeps
+its index. Then the sums are added into their registers and the original
+loop, unchanged, does the remaining fewer than VF iterations from where
+the vector loop stopped.
 
 ### 12.3 Versioned
 

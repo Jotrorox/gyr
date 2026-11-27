@@ -1130,6 +1130,14 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 		a64_label_place(g.fn, g.blk_lbl[b]);
 		const struct ir_block *bb = &f->blocks[b];
 		for (uint32_t i = 0; i < bb->n; i++) {
+			int folded = 0;   /* into an earlier instruction (a64_simd.c) */
+			for (uint32_t k = 0; k < g.nskip && !folded; k++)
+				if (g.skip_at[k] == g.ra.pos[b] + i) {
+					g.skip_at[k] = g.skip_at[--g.nskip];
+					folded = 1;
+				}
+			if (folded)
+				continue;
 			g.skip_next = 0;
 			a64_gen_insn(&g, b, i);
 			if (g.skip_next)

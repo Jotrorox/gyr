@@ -280,6 +280,8 @@ static struct type *part_type(int arch, uint32_t f, const struct type *v)
 struct sx;
 static int conv_plan(int arch, uint32_t f, const struct type *d, const struct type *a,
 		     struct sx *S, const struct ir_insn *in, uint32_t sh);
+static int addw_plan(int arch, uint32_t f, const struct type *d, const struct type *x,
+		     struct sx *S, const struct ir_insn *in);
 
 uint32_t simd_vec_bytes(int arch, uint32_t feats)
 {
@@ -294,6 +296,8 @@ int simd_lowers(int arch, uint32_t feats, int op, const struct type *v, const st
 		return 0;
 	if (op == SIMD_CONVERT)
 		return src && src->kind == TY_SIMD && conv_plan(arch, feats, v, src, NULL, NULL, 0);
+	if (op == SIMD_ADDW)
+		return src && src->kind == TY_SIMD && addw_plan(arch, feats, v, src, NULL, NULL);
 	struct type *pt = part_type(arch, feats, v);
 	if (!pt || !has(arch, feats, op, pt))
 		return 0;
@@ -1034,6 +1038,63 @@ static int conv_plan(int arch, uint32_t f, const struct type *d, const struct ty
 	return 1;
 }
 
+/* simd.addw (§4.2) part by part: d's part j plus the narrow part of x
+ * that holds its lanes widened (a convert's widening forms, §5.4). */
+static int addw_plan(int arch, uint32_t f, const struct type *d, const struct type *x,
+		     struct sx *S, const struct ir_insn *in)
+{
+	struct type *dp = part_type(arch, f, d), *xp = part_type(arch, f, x);
+	if (!dp || !xp || d->len != x->len || d->a->bits != 2 * x->a->bits || d->a->kind != TY_INT ||
+	    x->a->kind != TY_INT)
+		return 0;
+	uint32_t kd = d->len / dp->len, dl = dp->len, sl = xp->len;
+	if (dl > sl)
+		return 0;
+	for (int pass = 0; pass < (S ? 2 : 1); pass++)
+		for (uint32_t j = 0; j < kd; j++) {
+			uint32_t src = j * dl / sl, off = j * dl % sl;
+			int form = off == 0 && dl == sl ? 0 : 1;
+			if (pass == 0) {
+				if (!has_conv(arch, f, dp, xp, form, off, 0))
+					return 0;
+				continue;
+			}
+			struct shape *ds = parts(S, in->dst);
+			struct ir_opnd o[3] = {part_of(S, in->a[0], j), part_of(S, in->a[1], src), I(off)};
+			simd_into(S, SIMD_ADDW, ds->kind == SH_NATIVE ? in->dst : ds->r[j], dp, o,
+				  form == 0 ? 2 : 3);
+		}
+	return 1;
+}
+
+static void addw_insn(struct sx *S, const struct ir_insn *in)
+{
+	const struct type *d = rtype(S, in->dst), *x = rtype(S, in->a[1].reg);
+	if (in->n == 2 && S->sh[in->dst].kind != SH_SCALAR && S->sh[in->a[1].reg].kind != SH_SCALAR &&
+	    addw_plan(S->arch, S->feats, d, x, NULL, NULL)) {
+		addw_plan(S->arch, S->feats, d, x, S, in);
+		return;
+	}
+	if (in->n != 2) {   /* a part's form, made here */
+		put(S, in);
+		return;
+	}
+	S->vector_ops++;
+	if (S->sh[in->dst].kind != SH_SCALAR) {
+		char why[200];
+		S->fallbacks++;
+		note(S->ir, S->f->name, "addw of %s falls back to scalar code (%s)", tys(d),
+		     lacks(S->arch, S->feats, SIMD_ADDW, d, why, sizeof why));
+	}
+	uint32_t acc[64], xl[64], out[64];
+	get_lanes(S, in->a[0], d, acc);
+	get_lanes(S, in->a[1], x, xl);
+	for (uint32_t i = 0; i < d->len; i++)
+		out[i] = e2(S, IR_ADD, lane_type(d), R(acc[i]), R(e1(S, IR_CAST, lane_type(d), R(xl[i]))));
+	S->scalar_ops += 2 * d->len;
+	put_lanes(S, in->dst, d, out);
+}
+
 /* simd.convert (§4.2): native, part by part, or a cast per lane. */
 static void convert_insn(struct sx *S, const struct ir_insn *in)
 {
@@ -1079,6 +1140,10 @@ static void simd_insn(struct sx *S, const struct ir_insn *in)
 {
 	if (in->k == SIMD_CONVERT) {
 		convert_insn(S, in);
+		return;
+	}
+	if (in->k == SIMD_ADDW) {
+		addw_insn(S, in);
 		return;
 	}
 	const struct type *v = main_vec(S, in);

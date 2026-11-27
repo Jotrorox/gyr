@@ -1404,6 +1404,21 @@ static int verify_simd(struct vctx *v)
 				    "as many of other integers");
 		return 0;
 	}
+	case SIMD_ADDW: {   /* acc + x's lanes (from off) widened (§4.2) */
+		const struct type *x = in->n >= 2 ? otype(v, 1) : NULL;
+		if (v->bad)
+			return -1;
+		uint32_t off = in->n == 3 && in->a[2].kind == IRO_IMM && in->a[2].imm >= 0 ? (uint32_t)in->a[2].imm
+			: UINT32_MAX;
+		if (mask || !x || x->kind != TY_SIMD || (x->flags & SIMD_MASK) || !same_ty(d, a) ||
+		    a->a->kind != TY_INT || x->a->kind != TY_INT || a->a->bits != 2 * x->a->bits ||
+		    (in->n == 2 && x->len != a->len) || (in->n == 3 && (off == UINT32_MAX ||
+							     (uint64_t)off + a->len > x->len)) ||
+		    in->n < 2 || in->n > 3)
+			return fail(v, "simd.addw takes integer lanes and as many (from a first lane) of "
+				    "half their width, and gives the first's type");
+		return 0;
+	}
 	case SIMD_DOT_ADD: {
 		const struct type *b = in->n == 3 ? otype(v, 1) : NULL;
 		if (v->bad || !b || b->kind != TY_SIMD || b->len != a->len * 4 || b->a->bits != 8 ||

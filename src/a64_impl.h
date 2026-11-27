@@ -402,6 +402,11 @@ struct a64_cg {
 	uint32_t cur_block;
 	uint32_t pos;
 	int skip_next;
+	/* later instructions folds consumed (a64_simd.c's post-indexed pairs):
+	 * their linear positions, A64_MAX_SKIP pending at most */
+#define A64_MAX_SKIP 16
+	uint32_t skip_at[A64_MAX_SKIP];
+	uint32_t nskip;
 	span sp;
 };
 

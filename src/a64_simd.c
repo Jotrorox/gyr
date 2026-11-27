@@ -373,30 +373,59 @@ static struct ir_opnd part_base(struct a64_cg *g, const struct ir_insn *in)
 	uint32_t i = g->pos - g->ra.pos[g->cur_block];
 	if (o.kind != IRO_REG || i >= bl->n || &bl->ins[i] != in)
 		return o;
-	for (uint32_t j = i; j-- > 0;) {
-		const struct ir_insn *c = &bl->ins[j];
-		if (c->dst != o.reg)
-			continue;
-		if (c->op != IR_CAST || c->a[0].kind != IRO_REG)
-			return o;
-		uint32_t src = c->a[0].reg;
+	uint32_t at = i, r = o.reg;
+	for (int depth = 0; depth < 4; depth++) {   /* a chain of casts, back to its source */
+		uint32_t j = at;
+		while (j-- > 0 && bl->ins[j].dst != r)
+			;
+		if (j == UINT32_MAX || bl->ins[j].op != IR_CAST || bl->ins[j].a[0].kind != IRO_REG)
+			break;
+		uint32_t src = bl->ins[j].a[0].reg;
 		const struct type *st = ty_of(g, src);
 		if (!st || (st->kind != TY_REF && !(st->kind == TY_INT && st->bits == 64)))
-			return o;
-		for (uint32_t k = j + 1; k < i; k++)
-			if (bl->ins[k].dst == src)
-				return o;
+			break;
+		int written = 0;
+		for (uint32_t k = j + 1; k < i && !written; k++)
+			written = bl->ins[k].dst == src;
+		if (written)
+			break;
 		for (uint32_t k = i + 1; k < bl->n; k++) {
 			const struct ir_insn *u = &bl->ins[k];
 			for (uint32_t q = 0; q < u->n; q++)
 				if (u->a[q].kind == IRO_REG && u->a[q].reg == src)
 					return (struct ir_opnd){IRO_REG, src, 0};
 			if (u->dst == src)
-				return o;
+				break;
 		}
-		return o;
+		at = j;
+		r = src;
 	}
 	return o;
+}
+
+/* For a pair at offset 0 from base (a register: part_base's), the linear
+ * position of the later `base = add base, 32` in the block when no
+ * instruction between (but the pair's second half) reads or writes base and
+ * there is room to remember it: the pair post-indexes base, `ldp q, q,
+ * [x], #32`, and that add is not selected (g->skip_at). Else UINT32_MAX. */
+static uint32_t post_add(struct a64_cg *g, const struct ir_insn *in, struct ir_opnd base)
+{
+	const struct ir_block *bl = &g->f->blocks[g->cur_block];
+	uint32_t i = g->pos - g->ra.pos[g->cur_block];
+	if (base.kind != IRO_REG || g->nskip == A64_MAX_SKIP || i + 2 >= bl->n || &bl->ins[i] != in)
+		return UINT32_MAX;
+	for (uint32_t k = i + 2; k < bl->n; k++) {
+		const struct ir_insn *u = &bl->ins[k];
+		if (u->op == IR_ADD && u->dst == base.reg && u->n == 2 && u->a[0].kind == IRO_REG &&
+		    u->a[0].reg == base.reg && u->a[1].kind == IRO_IMM && u->a[1].imm == 32)
+			return g->ra.pos[g->cur_block] + k;
+		if (u->dst == base.reg || u->sret == base.reg || (ir_op_flags(u->op) & IR_TERM))
+			return UINT32_MAX;
+		for (uint32_t q = 0; q < u->n; q++)
+			if (u->a[q].kind == IRO_REG && u->a[q].reg == base.reg)
+				return UINT32_MAX;
+	}
+	return UINT32_MAX;
 }
 
 /* simd.load and simd.store (§5.2): ldr/str q (d) at the offset, two
@@ -409,21 +438,29 @@ static void gen_part_mem(struct a64_cg *g, const struct ir_insn *in, int op)
 	struct ir_opnd base = part_base(g, in);
 	int rb = a64_x_src(g, &base, NULL, A64_SCR1);
 	const struct ir_insn *nx = pair_of(g, in, op);
+	uint32_t at = nx && off == 0 && rb != A64_SCR1 ? post_add(g, in, base) : UINT32_MAX;
+	int post = at != UINT32_MAX;
 	if (nx) {
 		if (op == SIMD_LOAD) {
 			int r1 = a64_v_dst(g, in, A64_FSCR0), r2 = a64_v_dst(g, nx, A64_FSCR1);
 			if (r1 != r2) {
-				EMIT(g, a64_ldp_fp(A64_FP_Q, r1, r2, rb, (int32_t)off));
+				EMIT(g, post ? a64_ldp_fp_post(A64_FP_Q, r1, r2, rb, 32)
+				     : a64_ldp_fp(A64_FP_Q, r1, r2, rb, (int32_t)off));
 				a64_v_put(g, in, r1);
 				a64_v_put(g, nx, r2);
 				g->skip_next = 1;
+				if (post)
+					g->skip_at[g->nskip++] = at;
 				return;
 			}
 		} else {
 			int r1 = a64_v_src(g, &in->a[2], NULL, A64_FSCR0);
 			int r2 = a64_v_src(g, &nx->a[2], NULL, A64_FSCR1);
-			EMIT(g, a64_stp_fp(A64_FP_Q, r1, r2, rb, (int32_t)off));
+			EMIT(g, post ? a64_stp_fp_post(A64_FP_Q, r1, r2, rb, 32)
+			     : a64_stp_fp(A64_FP_Q, r1, r2, rb, (int32_t)off));
 			g->skip_next = 1;
+			if (post)
+				g->skip_at[g->nskip++] = at;
 			return;
 		}
 	}
@@ -561,6 +598,16 @@ void a64_gen_simd(struct a64_cg *g, const struct ir_insn *in)
 	case SIMD_CONVERT:
 		gen_convert(g, in, v);
 		return;
+	case SIMD_ADDW: {   /* uaddw/saddw, or the "2" form of a q register's high half */
+		const struct type *x = ty_of(g, in->a[1].reg);
+		int hi = in->n == 3 && in->a[2].imm != 0;
+		int ra = a64_v_src(g, &in->a[0], NULL, A64_FSCR0);
+		int rx = a64_v_src(g, &in->a[1], NULL, A64_FSCR1);
+		int rd = a64_v_dst(g, in, A64_FSCR0);
+		EMIT(g, a64_vaddw(!is_sg(x), (es_of(x) << 1) | hi, rd, ra, rx));
+		a64_v_put(g, in, rd);
+		return;
+	}
 	case SIMD_REDUCE_ADD: case SIMD_REDUCE_MIN: case SIMD_REDUCE_MAX: case SIMD_SUM:
 		gen_reduce(g, in, v, op);
 		return;

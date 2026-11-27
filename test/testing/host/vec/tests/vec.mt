@@ -165,3 +165,112 @@ fn wrapping_index() {
     for x in 0..40 { t += ((4294967290 +% x) % 64) as u32 }
     assert(wrap_sum(&a, 4294967290, 40) == t)
 }
+
+// fourteen accesses, more than the vector loop's pointers on either host
+// (VEC_PTRS_A64, VEC_PTRS_X64): every access keeps its index
+fn taps(src: &[u8; >..], dst: &mut [u8; >..], n: u32) {
+    for x in 6..n - 7 {
+        let s = src[x - 6] as u16 + src[x - 5] as u16 + src[x - 4] as u16 + src[x - 3] as u16 +
+            src[x - 2] as u16 + src[x - 1] as u16 + src[x] as u16 + src[x + 1] as u16 +
+            src[x + 2] as u16 + src[x + 3] as u16 + src[x + 4] as u16 + src[x + 5] as u16 +
+            src[x + 6] as u16
+        dst[x] = (s >> 4) as u8
+    }
+}
+
+fn taps_ref(src: &[u8; >..], dst: &mut [u8; >..], n: u32) {
+    var x = n - 7
+    while x > 6 {
+        x -= 1
+        let s = src[x - 6] as u16 + src[x - 5] as u16 + src[x - 4] as u16 + src[x - 3] as u16 +
+            src[x - 2] as u16 + src[x - 1] as u16 + src[x] as u16 + src[x + 1] as u16 +
+            src[x + 2] as u16 + src[x + 3] as u16 + src[x + 4] as u16 + src[x + 5] as u16 +
+            src[x + 6] as u16
+        dst[x] = (s >> 4) as u8
+    }
+}
+
+#[test]
+fn many_accesses_in_lanes() {
+    for n in 13..90 {
+        var a: [u8; >..] = []
+        var b: [u8; >..] = []
+        var c: [u8; >..] = []
+        for k in 0..n {
+            a.push((k * 91 + n * 7) as u8)
+            b.push(0)
+            c.push(0)
+        }
+        taps(&a, &mut b, n)
+        taps_ref(&a, &mut c, n)
+        for k in 0..n { assert(b[k] == c[k]) }
+    }
+}
+
+// an array the body computes (a field of a struct: an invariant there), its
+// elements copied in lanes: the guard's overlap test reads a copy of it
+struct Row { y: u32, cells: [u8; 40] }
+
+fn put_row(r: &Row, out: &mut [u8; >..]) {
+    let base = r.y * 40
+    for x in 0..40 { out[base + x] = r.cells[x] }
+}
+
+#[test]
+fn field_array_in_lanes() {
+    var out: [u8; >..] = []
+    for _ in 0..200 { out.push(0) }
+    var r = Row { y: 2, cells: [0; 40] }
+    for k in 0..40 { r.cells[k] = (k * 3 + 1) as u8 }
+    put_row(&r, &mut out)
+    for k in 0..200 {
+        let want: u8 = if k >= 80 && k < 120 { ((k - 80) * 3 + 1) as u8 } else { 0 }
+        assert(out[k] == want)
+    }
+}
+
+// fourteen accesses at offsets known only at run time: fourteen roots, more
+// groups than pointers on either host, so each access keeps its index (the
+// sum wraps: its checks would be of lanes, which keep a loop out of lanes)
+fn taps_at(src: &[u8; >..], dst: &mut [u8; >..], o: &[u32; 14], n: u32) {
+    let o0 = o[0]
+    let o1 = o[1]
+    let o2 = o[2]
+    let o3 = o[3]
+    let o4 = o[4]
+    let o5 = o[5]
+    let o6 = o[6]
+    let o7 = o[7]
+    let o8 = o[8]
+    let o9 = o[9]
+    let o10 = o[10]
+    let o11 = o[11]
+    let o12 = o[12]
+    let o13 = o[13]
+    for x in 0..n {
+        let s = src[x +% o0] as u16 +% src[x +% o1] as u16 +% src[x +% o2] as u16 +%
+            src[x +% o3] as u16 +% src[x +% o4] as u16 +% src[x +% o5] as u16 +%
+            src[x +% o6] as u16 +% src[x +% o7] as u16 +% src[x +% o8] as u16 +%
+            src[x +% o9] as u16 +% src[x +% o10] as u16 +% src[x +% o11] as u16 +%
+            src[x +% o12] as u16 +% src[x +% o13] as u16
+        dst[x] = (s >> 4) as u8
+    }
+}
+
+#[test]
+fn many_roots_in_lanes() {
+    var o: [u32; 14] = [0; 14]
+    for k in 0..14 { o[k] = (k * 5 % 14) as u32 }
+    for n in 0..60 {
+        var a: [u8; >..] = []
+        var b: [u8; >..] = []
+        for k in 0..n + 14 { a.push((k * 37 + 11) as u8) }
+        for _ in 0..n { b.push(0) }
+        taps_at(&a, &mut b, &o, n)
+        for x in 0..n {
+            var s: u16 = 0
+            for k in 0..14 { s += a[x + o[k]] as u16 }
+            assert(b[x] == (s >> 4) as u8)
+        }
+    }
+}

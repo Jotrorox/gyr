@@ -352,12 +352,66 @@ static void gen_anyall(struct x64_cg *g, const struct ir_insn *in, const struct 
 	x64_x_put(g, in->dst, X64_SZ32, rd);
 }
 
+/* The base of a part's access and a displacement: through casts and an
+ * add of an immediate earlier in the block (the stage vectorize's grouped
+ * pointers, docs/simd.md §12.2) back to a register nothing writes between
+ * and the block reads again later (live: its allocation holds it here).
+ * Else the operand and 0. */
+static struct ir_opnd part_base(struct x64_cg *g, const struct ir_insn *in, int64_t *disp)
+{
+	struct ir_opnd o = in->a[0];
+	const struct ir_block *bl = &g->f->blocks[g->cur_block];
+	*disp = 0;
+	if (o.kind != IRO_REG || in < bl->ins || in >= bl->ins + bl->n)
+		return o;
+	uint32_t i = (uint32_t)(in - bl->ins), at = i, r = o.reg;
+	int64_t d = 0;
+	for (int depth = 0; depth < 4; depth++) {
+		uint32_t j = at;
+		while (j-- > 0 && bl->ins[j].dst != r)
+			;
+		if (j == UINT32_MAX || bl->ins[j].a[0].kind != IRO_REG)
+			break;
+		const struct ir_insn *c = &bl->ins[j];
+		int add = c->op == IR_ADD && c->n == 2 && c->a[1].kind == IRO_IMM && c->a[1].imm >= -(1 << 20) &&
+			  c->a[1].imm <= (1 << 20);
+		if (c->op != IR_CAST && !add)
+			break;
+		uint32_t src = c->a[0].reg;
+		const struct type *st = ty_of(g, src);
+		if (!st || (st->kind != TY_REF && !(st->kind == TY_INT && st->bits == 64)))
+			break;
+		int written = 0;
+		for (uint32_t k = j + 1; k < i && !written; k++)
+			written = bl->ins[k].dst == src;
+		if (written)
+			break;
+		if (add)
+			d += c->a[1].imm;
+		for (uint32_t k = i + 1; k < bl->n; k++) {
+			const struct ir_insn *u = &bl->ins[k];
+			for (uint32_t q = 0; q < u->n; q++)
+				if (u->a[q].kind == IRO_REG && u->a[q].reg == src) {
+					*disp = d;
+					return (struct ir_opnd){IRO_REG, src, 0};
+				}
+			if (u->dst == src)
+				break;
+		}
+		at = j;
+		r = src;
+	}
+	return o;
+}
+
 static void gen_part_mem(struct x64_cg *g, const struct ir_insn *in, int op)
 {
 	struct type *pt = op == SIMD_LOAD ? ty_of(g, in->dst) : ty_of(g, in->a[2].reg);
 	int k = x64_xkind(pt);
-	uint8_t rb = x64_x_src(g, in->a[0], X64_SZ64, X64_SCR1);
-	struct x64_mem m = x64_mem_disp(rb, (int32_t)in->a[1].imm);
+	int64_t disp;
+	struct ir_opnd base = part_base(g, in, &disp);
+	uint8_t rb = x64_x_src(g, base, X64_SZ64, X64_SCR1);
+	struct x64_mem m = x64_mem_disp(rb, (int32_t)(in->a[1].imm + disp));
 	if (op == SIMD_LOAD) {
 		uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
 		x64_xmov_rm(g->C, k, rd, m);
@@ -437,6 +491,35 @@ static void gen_convert(struct x64_cg *g, const struct ir_insn *in, const struct
 	x64_v_put(g, in->dst, X64_FSCR0);
 }
 
+/* simd.addw (§4.2): x's half widened into xmm15 as convert does it, then
+ * added to the accumulator. */
+static void gen_addw(struct x64_cg *g, const struct ir_insn *in, const struct type *v)
+{
+	uint8_t buf[16];
+	const struct type *x = ty_of(g, in->a[1].reg);
+	int sb = x->a->bits, sg = (x->a->flags & INT_SIGNED) != 0;
+	int hi = in->n == 3 && in->a[2].imm != 0;
+	int lo_op = sb == 8 ? X64_SSE_PUNPCKLBW : sb == 16 ? X64_SSE_PUNPCKLWD : X64_SSE_PUNPCKLDQ;
+	int hi_op = sb == 8 ? X64_SSE_PUNPCKHBW : sb == 16 ? X64_SSE_PUNPCKHWD : X64_SSE_PUNPCKHDQ;
+	uint8_t rx = x64_v_src(g, in->a[1], X64_FSCR1);
+	if (rx != X64_FSCR1)
+		x64_xmov_rr(g->C, 2, X64_FSCR1, rx);
+	if (!sg || sb == 32) {
+		x64_em_sse_rr(g->C, X64_SSE_PXOR, X64_FSCR0, X64_FSCR0);
+		if (sg)
+			x64_em_sse_rr(g->C, X64_SSE_PCMPGTD, X64_FSCR0, X64_FSCR1);
+		x64_em_sse_rr(g->C, (enum x64_sse_op)(hi ? hi_op : lo_op), X64_FSCR1, X64_FSCR0);
+	} else {
+		x64_em_sse_rr(g->C, (enum x64_sse_op)(hi ? hi_op : lo_op), X64_FSCR1, X64_FSCR1);
+		raw(g, buf, x64_pshift_ri(buf, sb == 8 ? X64_PSRAW : X64_PSRAD, X64_FSCR1, (uint8_t)sb));
+	}
+	uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR0);
+	uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
+	x64_xmov_rr(g->C, 2, rd, ra);
+	x64_em_sse_rr(g->C, (enum x64_sse_op)sse_of(SIMD_ADD, v), rd, X64_FSCR1);
+	x64_v_put(g, in->dst, rd);
+}
+
 void x64_gen_simd(struct x64_cg *g, const struct ir_insn *in)
 {
 	int op = (int)in->k;
@@ -510,6 +593,9 @@ void x64_gen_simd(struct x64_cg *g, const struct ir_insn *in)
 		return;
 	case SIMD_CONVERT:
 		gen_convert(g, in, v);
+		return;
+	case SIMD_ADDW:
+		gen_addw(g, in, v);
 		return;
 	case SIMD_SHUFFLE: {   /* pshufd: 32-bit lanes of an XMM */
 		uint8_t imm = 0;

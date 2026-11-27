@@ -32,7 +32,7 @@
 	X(REDUCE_OR, "reduce_or") X(REDUCE_XOR, "reduce_xor")              \
 	X(SUM, "sum") X(ANY, "any") X(ALL, "all") X(COUNT, "count")        \
 	X(DOT_ADD, "dot_add") X(GATHER, "gather")                         \
-	X(LOAD, "load") X(STORE, "store") X(CONVERT, "convert")
+	X(LOAD, "load") X(STORE, "store") X(CONVERT, "convert") X(ADDW, "addw")
 
 enum simd_op {
 #define X(name, s) SIMD_##name,
@@ -94,8 +94,8 @@ int simd_native(int arch, uint32_t feats, const struct type *v);
 /* The widest vector register of the instruction set in bytes (0: none). */
 uint32_t simd_vec_bytes(int arch, uint32_t feats);
 /* Does the stage lower op on v to the set's instructions, native or part
- * by part, with no scalar code (§5.2)? For SIMD_CONVERT v is the result
- * and src the operand's type (§4.2); else src is NULL. The stage
+ * by part, with no scalar code (§5.2)? For SIMD_CONVERT and SIMD_ADDW v is
+ * the result and src the (narrow) operand's type (§4.2); else src is NULL. The stage
  * vectorize asks it before it makes a loop's lanes (§12.2). */
 int simd_lowers(int arch, uint32_t feats, int op, const struct type *v, const struct type *src);
 

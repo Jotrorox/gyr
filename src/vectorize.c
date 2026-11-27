@@ -37,6 +37,8 @@
 #define VEC_MAX_DEPTH 32      /* links of an index's chain the guard copies */
 #define VEC_MAX_ACCESS 32     /* loads and stores of a vectorized body */
 #define VEC_MAX_RED 8         /* reductions of a vectorized body */
+#define VEC_PTRS_A64 12       /* the vector loop's pointers on AArch64 (31 registers) */
+#define VEC_PTRS_X64 4        /* and on x86-64 (16) */
 
 enum { K_NONE, K_UNI, K_AFF, K_PTR, K_VAR };
 
@@ -574,7 +576,7 @@ static int guard_checks(struct vl *L, uint32_t iv0, uint32_t ivmax, uint32_t fai
 	struct ir_block *bb;
 	uint32_t n = L->f->blocks[L->b].n;
 	struct type *us = t_usize;
-	uint32_t span = e2(L, IR_SUB, L->ivt, R(ivmax), R(iv0));
+	uint32_t dspan = e2(L, IR_SUB, L->ivt, R(ivmax), R(iv0));
 	/* the indices: each removable check's and each access's */
 	uint32_t idx[VEC_MAX_BODY + VEC_MAX_ACCESS], nidx = 0;
 	uint32_t *cpos = arena_alloc(L->a, n * sizeof *cpos);   /* a check's index in idx */
@@ -608,9 +610,9 @@ static int guard_checks(struct vl *L, uint32_t iv0, uint32_t ivmax, uint32_t fai
 			continue;
 		struct type *t = rty(L, at1[k]);
 		uint32_t d = e2(L, IR_SUB, t, R(at1[k]), R(at0[k]));
-		uint32_t s = t == L->ivt ? span : e1(L, IR_CAST, t, R(span));
+		uint32_t s = t == L->ivt ? dspan : e1(L, IR_CAST, t, R(dspan));
 		if (t->bits < L->ivt->bits) {   /* a narrower index: the span must fit it */
-			uint32_t fits = e2(L, IR_LE, t_bool, R(span), I(tmax(t)));
+			uint32_t fits = e2(L, IR_LE, t_bool, R(dspan), I(tmax(t)));
 			guard(L, fits, fail);
 		}
 		guard(L, e2(L, IR_EQ, t_bool, R(d), R(s)), fail);
@@ -647,8 +649,9 @@ static int guard_checks(struct vl *L, uint32_t iv0, uint32_t ivmax, uint32_t fai
 		}
 		guard(L, e2(L, ck.op == IR_CHECK_LT ? IR_LT : IR_LE, t_bool, o[0], o[1]), fail);
 	}
-	/* stores against other arrays' accesses */
-	for (uint32_t s = 0; s < L->nacc; s++) {
+	/* stores against other arrays' accesses (in lanes: a versioned loop
+	 * keeps its order) */
+	for (uint32_t s = 0; s < L->nacc && L->vf; s++) {
 		if (!L->acc[s].store)
 			continue;
 		for (uint32_t o = 0; o < L->nacc; o++) {
@@ -660,8 +663,12 @@ static int guard_checks(struct vl *L, uint32_t iv0, uint32_t ivmax, uint32_t fai
 			uint32_t ka = (uint32_t)(nidx - L->nacc + s), kb = (uint32_t)(nidx - L->nacc + o);
 			struct ir_opnd ea[2], eb[2];
 			uint32_t r[4];
-			ea[0] = R(A->base); ea[1] = R(at0[ka]);
-			eb[0] = R(B->base); eb[1] = R(at0[kb]);
+			/* the arrays: copies when the body computes them (an invariant there) */
+			uint32_t ba = clone_at(L, A->base, iv0, 0), bb2 = clone_at(L, B->base, iv0, 0);
+			if (ba == IR_NONE || bb2 == IR_NONE)
+				return -1;
+			ea[0] = R(ba); ea[1] = R(at0[ka]);
+			eb[0] = R(bb2); eb[1] = R(at0[kb]);
 			struct type *pa = rty(L, A->ptr), *pb = rty(L, B->ptr);
 			r[0] = e1(L, IR_CAST, us, R(emit(L, IR_ELEM, pa, ea, 2)));
 			r[1] = e1(L, IR_CAST, us, R(emit(L, IR_ELEM, pb, eb, 2)));
@@ -775,6 +782,7 @@ static int version(struct vl *L)
 		return 0;
 	L->nacc = 0;
 	L->vf = 0;
+	uint8_t *gone = L->removable;
 	uint32_t g = block(L);
 	redirect(L, g);   /* before any new edge into h */
 	uint32_t iv0 = e1(L, IR_COPY, L->ivt, R(L->iv));
@@ -813,12 +821,12 @@ static int version(struct vl *L)
 	}
 	L->cur = fb;
 	/* what only a removed check read goes too (pure, a temporary) */
-	uint8_t *dead = dead_of(L, L->removable, NULL);
+	uint8_t *dead = dead_of(L, gone, NULL);
 	for (uint32_t i = 0; i < n; i++) {
 		struct ir_insn in = L->f->blocks[L->b].ins[i];
 		struct ir_opnd o[IR_MAX_ARGS];
 		uint32_t s = fh;
-		if (L->removable[i] || dead[i])
+		if (dead[i])
 			continue;
 		if (in.op == IR_BR)
 			in.succ = &s;
@@ -1181,6 +1189,41 @@ static void guard_sum(struct vl *L, const struct red *r, uint32_t m, uint32_t fa
 	}
 }
 
+/* An index as root + c: through casts to as wide an unsigned integer and
+ * add or sub of an immediate, back to an index (iv, or a register the walk
+ * does not follow). The guard then checks that the index at iv0 is root's
+ * plus c, zero-extended, and that root does not wrap: so in the whole loop
+ * (§12.2). 0 when the walk ends elsewhere. */
+static int split_index(const struct vl *L, uint32_t idx, uint32_t *root, int64_t *c)
+{
+	uint32_t r = idx;
+	int64_t k = 0;
+	for (int depth = 0; depth < 8 && r != L->iv; depth++) {
+		if (r >= L->nr || L->nw[r] != 1 || L->kind[r] != K_AFF)
+			return 0;
+		const struct ir_insn *d = &L->f->blocks[L->b].ins[L->def[r]];
+		if (d->op == IR_CAST && d->a[0].kind == IRO_REG && lane_int(rty(L, r)) &&
+		    !is_signed(rty(L, r)) && lane_int(rty(L, d->a[0].reg)) &&
+		    !is_signed(rty(L, d->a[0].reg)) && rty(L, r)->bits >= rty(L, d->a[0].reg)->bits)
+			r = d->a[0].reg;
+		else if (d->op == IR_ADD && d->a[1].kind == IRO_IMM && d->a[0].kind == IRO_REG)
+			k += d->a[1].imm, r = d->a[0].reg;
+		else if (d->op == IR_ADD && d->a[0].kind == IRO_IMM && d->a[1].kind == IRO_REG)
+			k += d->a[0].imm, r = d->a[1].reg;
+		else if (d->op == IR_SUB && d->a[1].kind == IRO_IMM && d->a[0].kind == IRO_REG)
+			k -= d->a[1].imm, r = d->a[0].reg;
+		else
+			break;
+		if (k > (INT64_C(1) << 40) || k < -(INT64_C(1) << 40))
+			return 0;
+	}
+	if (r != L->iv && (r >= L->nr || L->kind[r] != K_AFF))
+		return 0;
+	*root = r;
+	*c = k;
+	return 1;
+}
+
 static int vectorize(struct vl *L)
 {
 	if (!vec_ok(L))
@@ -1224,6 +1267,77 @@ static int vectorize(struct vl *L)
 	for (uint32_t k = 0; k < L->nred; k++)
 		if (L->red[k].chk != IR_NONE)
 			guard_sum(L, &L->red[k], m, L->h);
+	/* over the pointers' budget: one pointer per array and root, its
+	 * accesses at constant distances from it (§12.2), when the guard
+	 * proves each index its root's plus a constant */
+	uint32_t budget = L->arch == SIMD_ARCH_AARCH64 ? VEC_PTRS_A64 : VEC_PTRS_X64;
+	uint32_t nptr = 0, ngrp = 0;
+	uint32_t *gid = arena_alloc(L->a, L->nr * sizeof *gid);
+	int64_t *goff = arena_alloc(L->a, L->nr * sizeof *goff);
+	uint32_t gbase[VEC_MAX_ACCESS], groot[VEC_MAX_ACCESS], gmin[VEC_MAX_ACCESS], gesz[VEC_MAX_ACCESS];
+	int64_t gc[VEC_MAX_ACCESS];
+	for (uint32_t r = 0; r < L->nr; r++)
+		gid[r] = IR_NONE;
+	for (uint32_t i = 0; i < n; i++) {
+		const struct ir_insn *in = &f->blocks[L->b].ins[i];
+		nptr += in->op == IR_ELEM && in->dst < L->nr && L->kind[in->dst] == K_PTR;
+	}
+	int use_ptr = nptr <= budget, use_grp = 0;
+	for (uint32_t i = 0; i < n && !use_ptr; i++) {
+		const struct ir_insn *in = &f->blocks[L->b].ins[i];
+		uint32_t root;
+		int64_t c;
+		if (in->op != IR_ELEM || in->dst >= L->nr || L->kind[in->dst] != K_PTR)
+			continue;
+		if (!split_index(L, in->a[1].reg, &root, &c)) {
+			ngrp = VEC_MAX_ACCESS + 1;
+			break;
+		}
+		uint32_t esz = type_bytes(rty(L, in->dst)->a), g2 = 0;
+		while (g2 < ngrp && !(gbase[g2] == in->a[0].reg && groot[g2] == root && gesz[g2] == esz))
+			g2++;
+		if (g2 == ngrp) {
+			if (ngrp == VEC_MAX_ACCESS)
+				break;
+			gbase[g2] = in->a[0].reg;
+			groot[g2] = root;
+			gesz[g2] = esz;
+			gmin[g2] = in->dst;
+			gc[g2] = c;
+			ngrp++;
+		}
+		if (c < gc[g2])
+			gc[g2] = c, gmin[g2] = in->dst;
+		gid[in->dst] = g2;
+		goff[in->dst] = c;
+	}
+	if (!use_ptr && ngrp && ngrp <= budget && ngrp < nptr) {
+		use_grp = 1;
+		for (uint32_t i = 0; i < n; i++) {   /* index(iv0) == root(iv0) + c, root without wrap */
+			const struct ir_insn *in = &f->blocks[L->b].ins[i];
+			if (in->op != IR_ELEM || in->dst >= L->nr || gid[in->dst] == IR_NONE)
+				continue;
+			uint32_t g2 = gid[in->dst];
+			clone_reset(L);
+			uint32_t e0 = clone_at(L, in->a[1].reg, iv0, 0), r0 = clone_at(L, groot[g2], iv0, 0);
+			clone_reset(L);
+			uint32_t r1 = clone_at(L, groot[g2], ivmax, 0);
+			if (e0 == IR_NONE || r0 == IR_NONE || r1 == IR_NONE) {
+				abandon(L, g);
+				return 0;
+			}
+			struct type *rt = rty(L, r0);
+			uint32_t span = e2(L, IR_SUB, t, R(ivmax), R(iv0));
+			if (rt->bits < t->bits)
+				guard(L, e2(L, IR_LE, t_bool, R(span), I(tmax(rt))), L->h);
+			uint32_t rs = rt == t ? span : e1(L, IR_CAST, rt, R(span));
+			guard(L, e2(L, IR_EQ, t_bool, R(e2(L, IR_SUB, rt, R(r1), R(r0))), R(rs)), L->h);
+			uint32_t eu = rty(L, e0) == t_usize ? e0 : e1(L, IR_CAST, t_usize, R(e0));
+			uint32_t ru = rt == t_usize ? r0 : e1(L, IR_CAST, t_usize, R(r0));
+			guard(L, e2(L, IR_EQ, t_bool, R(eu), R(e2(L, IR_ADD, t_usize, R(ru), I(goff[in->dst])))),
+			      L->h);
+		}
+	}
 	/* the preheader: splats (made as needed) and zero sums */
 	uint32_t pre = L->cur;
 	for (uint32_t r = 0; r < L->nr; r++)   /* the registers the body had */
@@ -1240,15 +1354,34 @@ static int vectorize(struct vl *L)
 	for (uint32_t r = 0; r < L->nr; r++)
 		pu[r] = IR_NONE;
 	clone_reset(L);
+	/* as many as the set's registers can hold beside the loop's values
+	 * (VEC_PTRS_*), one per access, or one per group of accesses (above);
+	 * else every access keeps its index, which an x86-64 address folds */
+	uint32_t pg[VEC_MAX_ACCESS];
+	for (uint32_t g2 = 0; g2 < ngrp && use_grp; g2++) {
+		uint32_t c = clone_at(L, gmin[g2], iv0, 0);
+		if (c == IR_NONE) {
+			L->bad = 1;
+			pg[g2] = IR_NONE;
+			continue;
+		}
+		pg[g2] = e1(L, IR_CAST, t_usize, R(c));
+	}
 	for (uint32_t i = 0; i < n; i++) {
 		const struct ir_insn *in = &f->blocks[L->b].ins[i];
 		int chk = 0, var = in->op == IR_STORE || (in->dst != IR_NONE && in->dst < L->nr &&
 							     in->dst != L->iv && L->kind[in->dst] == K_VAR);
 		for (uint32_t k = 0; k < L->nred; k++)
 			chk |= L->red[k].chk == i, var |= L->red[k].add == i;
-		int ptr = in->op == IR_ELEM && in->dst < L->nr && L->kind[in->dst] == K_PTR;
+		int ptr = (use_ptr || use_grp) && in->op == IR_ELEM && in->dst < L->nr &&
+			  L->kind[in->dst] == K_PTR;
 		gone[i] = (uint8_t)(L->removable[i] || chk || ptr);
-		reads[i] = (uint8_t)!var;
+		/* a lane operation reads invariants from their splats; but without
+		 * the pointers a load or store reads its address, the body's copy */
+		reads[i] = (uint8_t)(!var || (!use_ptr && !use_grp && (in->op == IR_LOAD ||
+									in->op == IR_STORE)));
+		if (use_grp)
+			continue;
 		if (ptr && pu[in->dst] == IR_NONE) {
 			uint32_t c = clone_at(L, in->dst, iv0, 0);
 			if (c == IR_NONE) {
@@ -1257,6 +1390,20 @@ static int vectorize(struct vl *L)
 			}
 			pu[in->dst] = e1(L, IR_CAST, t_usize, R(c));
 		}
+	}
+	/* the body's invariants, made once before the loop (clone_at's copies,
+	 * which the body's copies of its indices then read) */
+	for (uint32_t i = 0; i + 1 < n; i++) {
+		const struct ir_insn *in = &f->blocks[L->b].ins[i];
+		uint32_t d = in->dst;
+		if (gone[i] || d == IR_NONE || d >= L->nr || d == L->iv || L->kind[d] != K_UNI ||
+		    !clonable(in) || L->ren[d] == d)
+			continue;
+		uint32_t c = clone_at(L, d, iv0, 0);
+		if (c == IR_NONE)
+			continue;
+		L->ren[d] = c;
+		gone[i] = 1;
 	}
 	uint8_t *dead = dead_of(L, gone, reads);
 	/* a widening cast whose one reader multiplies it by 2^k (or shifts
@@ -1325,6 +1472,51 @@ static int vectorize(struct vl *L)
 		fused[i] = c;
 		skip[c] = 1;
 	}
+	/* an add (a sum's too) of a widening cast by one step that it alone
+	 * reads (a sum's check aside, which the guard replaced): simd.addw, the
+	 * widening in the add (§12.2) */
+	uint32_t *wcast = arena_alloc(L->a, n * sizeof *wcast);   /* the add's cast, or IR_NONE */
+	uint8_t *wq = arena_alloc(L->a, n);
+	for (uint32_t i = 0; i < n; i++)
+		wcast[i] = IR_NONE;
+	for (uint32_t i = 0; i + 1 < n; i++) {
+		const struct ir_insn *in = &f->blocks[L->b].ins[i];
+		if (in->op != IR_ADD || in->dst == IR_NONE || in->dst >= L->nr || fused[i] != IR_NONE ||
+		    !lane_int(rty(L, in->dst)) || (L->kind[in->dst] != K_VAR && !gone[i]))
+			continue;
+		int sum = 0;
+		for (uint32_t k = 0; k < L->nred; k++)
+			sum |= L->red[k].add == i;
+		if (!sum && L->kind[in->dst] != K_VAR)
+			continue;
+		for (uint32_t q = sum ? 1 : 0; q < 2 && wcast[i] == IR_NONE; q++) {
+			uint32_t r = in->a[q].kind == IRO_REG ? in->a[q].reg : IR_NONE;
+			if (r >= L->nr || L->nw[r] != 1 || L->out[r] || L->def[r] >= i)
+				continue;
+			uint32_t c = L->def[r];
+			const struct ir_insn *ci = &f->blocks[L->b].ins[c];
+			if (ci->op != IR_CAST || skip[c] || ci->a[0].kind != IRO_REG || ci->a[0].reg >= L->nr ||
+			    L->kind[r] != K_VAR)
+				continue;
+			struct type *st = rty(L, ci->a[0].reg), *dt2 = rty(L, r);
+			if (!lane_int(st) || !lane_int(dt2) || st->bits * 2 != dt2->bits)
+				continue;
+			uint32_t reads_of = 0;
+			for (uint32_t j = 0; j < n; j++) {
+				int chk = 0;
+				for (uint32_t k = 0; k < L->nred; k++)
+					chk |= L->red[k].chk == j;
+				for (uint32_t qq = 0; qq < f->blocks[L->b].ins[j].n && !chk; qq++)
+					reads_of += f->blocks[L->b].ins[j].a[qq].kind == IRO_REG &&
+						    f->blocks[L->b].ins[j].a[qq].reg == r;
+			}
+			if (reads_of != 1 || !simd_lowers(L->arch, L->feats, SIMD_ADDW, vty(L, dt2), vty(L, st)))
+				continue;
+			wcast[i] = c;
+			wq[i] = (uint8_t)q;
+			skip[c] = 1;
+		}
+	}
 	uint32_t vh = ir_block_new(L->ir, f), vb = ir_block_new(L->ir, f), vx = ir_block_new(L->ir, f);
 	L->cur = vh;
 	cbr(L, e2(L, IR_LT, t_bool, R(L->iv), R(ivend)), vb, vx);
@@ -1343,13 +1535,23 @@ static int vectorize(struct vl *L)
 		if (isred >= 0) {
 			struct red *r = &L->red[isred];
 			struct ir_opnd o[2] = {R(r->vacc), R(L->vmap[r->v])};
-			simd_op(L, SIMD_ADD, NULL, o, 2, r->vacc);
+			if (wcast[i] != IR_NONE)   /* the addend's widening in the add */
+				o[1] = R(L->vmap[f->blocks[L->b].ins[wcast[i]].a[0].reg]);
+			simd_op(L, wcast[i] != IR_NONE ? SIMD_ADDW : SIMD_ADD, NULL, o, 2, r->vacc);
 			continue;
 		}
 		if (i == L->inc) {
 			struct ir_opnd o[2] = {R(L->iv), I(L->vf)};
 			in.a = o;
 			put(L, &in);
+			for (uint32_t g2 = 0; g2 < ngrp && use_grp; g2++) {
+				struct ir_insn ad = mk(L, IR_ADD);
+				struct ir_opnd a2[2] = {R(pg[g2]), I((int64_t)(gesz[g2] * L->vf))};
+				ad.dst = pg[g2];
+				ad.a = a2;
+				ad.n = 2;
+				put(L, &ad);
+			}
 			for (uint32_t r = 0; r < L->nr; r++)
 				if (pu[r] != IR_NONE) {
 					struct ir_insn ad = mk(L, IR_ADD);
@@ -1374,7 +1576,13 @@ static int vectorize(struct vl *L)
 			struct type *pt = rty(L, in.a[0].reg);
 			struct type *vt = vty(L, pt->a);
 			struct type *vp = t_ref(vt, pt->sub & REF_MUT, pt->name, NULL);
-			uint32_t p = e1(L, IR_CAST, vp, R(pu[in.a[0].reg]));
+			uint32_t pr = pu[in.a[0].reg] != IR_NONE ? pu[in.a[0].reg] : L->ren[in.a[0].reg];
+			if (use_grp) {   /* the group's pointer, at the access's distance */
+				uint32_t g2 = gid[in.a[0].reg];
+				int64_t d = (goff[in.a[0].reg] - gc[g2]) * (int64_t)gesz[g2];
+				pr = d ? e2(L, IR_ADD, t_usize, R(pg[g2]), I(d)) : pg[g2];
+			}
+			uint32_t p = e1(L, IR_CAST, vp, R(pr));
 			if (in.op == IR_LOAD) {
 				struct ir_insn ld = mk(L, IR_LOAD);
 				struct ir_opnd o = R(p);
@@ -1414,6 +1622,12 @@ static int vectorize(struct vl *L)
 			o[1] = I(0);
 			o[2] = I(sh);
 			simd_op(L, SIMD_CONVERT, NULL, o, 3, vd);
+			continue;
+		}
+		if (wcast[i] != IR_NONE) {   /* the other operand plus the widening */
+			o[0] = vop(L, &in, 1 - wq[i], i, dt, pre);
+			o[1] = R(L->vmap[f->blocks[L->b].ins[wcast[i]].a[0].reg]);
+			simd_op(L, SIMD_ADDW, NULL, o, 2, vd);
 			continue;
 		}
 		switch (in.op) {

@@ -731,6 +731,36 @@ static void abandon(struct vl *L, uint32_t g)
 	br(L, L->h);
 }
 
+/* The body's instructions the new loop leaves out (gone[i], or a pure
+ * temporary only those or other such read: dead), as a new array. reads,
+ * when given, says which instructions' operands count as reads (the
+ * vector loop's lane operations read invariants from their splats, made
+ * before the loop, not from the body's copies). */
+static uint8_t *dead_of(struct vl *L, const uint8_t *gone, const uint8_t *reads)
+{
+	uint32_t n = L->f->blocks[L->b].n;
+	uint8_t *dead = arena_alloc(L->a, n);
+	for (uint32_t i = 0; i < n; i++)
+		dead[i] = gone[i];
+	for (uint32_t i = n - 1; i-- > 0;) {
+		const struct ir_insn *in = &L->f->blocks[L->b].ins[i];
+		uint32_t d = in->dst;
+		if (dead[i] || d == IR_NONE || d >= L->nr || L->ren[d] == d || !clonable(in) ||
+		    (reads && !reads[i]))   /* a lane operation stays */
+			continue;
+		int used = 0;
+		for (uint32_t j = i + 1; j < n && !used; j++) {
+			if (dead[j] || (reads && !reads[j]))
+				continue;
+			const struct ir_insn *u = &L->f->blocks[L->b].ins[j];
+			for (uint32_t q = 0; q < u->n; q++)
+				used |= u->a[q].kind == IRO_REG && u->a[q].reg == d;
+		}
+		dead[i] = (uint8_t)!used;
+	}
+	return dead;
+}
+
 /* ---- §12.3: a copy of the loop without the checks the guard proves -------- */
 
 static int version(struct vl *L)
@@ -783,24 +813,7 @@ static int version(struct vl *L)
 	}
 	L->cur = fb;
 	/* what only a removed check read goes too (pure, a temporary) */
-	uint8_t *dead = arena_alloc(L->a, n);
-	memset(dead, 0, n);
-	for (uint32_t pass = 0; pass < 4; pass++)
-		for (uint32_t i = n - 1; i-- > 0;) {
-			const struct ir_insn *in = &L->f->blocks[L->b].ins[i];
-			uint32_t d = in->dst;
-			if (dead[i] || d == IR_NONE || d >= L->nr || L->ren[d] == d || !clonable(in))
-				continue;
-			int used = 0;
-			for (uint32_t j = i + 1; j + 1 < n && !used; j++) {
-				if (L->removable[j] || dead[j])
-					continue;
-				const struct ir_insn *u = &L->f->blocks[L->b].ins[j];
-				for (uint32_t q = 0; q < u->n; q++)
-					used |= u->a[q].kind == IRO_REG && u->a[q].reg == d;
-			}
-			dead[i] = (uint8_t)!used;
-		}
+	uint8_t *dead = dead_of(L, L->removable, NULL);
 	for (uint32_t i = 0; i < n; i++) {
 		struct ir_insn in = L->f->blocks[L->b].ins[i];
 		struct ir_opnd o[IR_MAX_ARGS];
@@ -1219,6 +1232,99 @@ static int vectorize(struct vl *L)
 		struct ir_opnd z = I(0);
 		L->red[k].vacc = simd_op(L, SIMD_SPLAT, vty(L, rty(L, L->red[k].acc)), &z, 1, IR_NONE);
 	}
+	/* each element's address a register of its own, stepped by the
+	 * lanes' bytes (the guard proved the elements consecutive), and what
+	 * the body computed it and the removed checks from left out */
+	uint8_t *gone = arena_alloc(L->a, n), *reads = arena_alloc(L->a, n);
+	uint32_t *pu = arena_alloc(L->a, L->nr * sizeof *pu);
+	for (uint32_t r = 0; r < L->nr; r++)
+		pu[r] = IR_NONE;
+	clone_reset(L);
+	for (uint32_t i = 0; i < n; i++) {
+		const struct ir_insn *in = &f->blocks[L->b].ins[i];
+		int chk = 0, var = in->op == IR_STORE || (in->dst != IR_NONE && in->dst < L->nr &&
+							     in->dst != L->iv && L->kind[in->dst] == K_VAR);
+		for (uint32_t k = 0; k < L->nred; k++)
+			chk |= L->red[k].chk == i, var |= L->red[k].add == i;
+		int ptr = in->op == IR_ELEM && in->dst < L->nr && L->kind[in->dst] == K_PTR;
+		gone[i] = (uint8_t)(L->removable[i] || chk || ptr);
+		reads[i] = (uint8_t)!var;
+		if (ptr && pu[in->dst] == IR_NONE) {
+			uint32_t c = clone_at(L, in->dst, iv0, 0);
+			if (c == IR_NONE) {
+				L->bad = 1;
+				continue;
+			}
+			pu[in->dst] = e1(L, IR_CAST, t_usize, R(c));
+		}
+	}
+	uint8_t *dead = dead_of(L, gone, reads);
+	/* a widening cast whose one reader multiplies it by 2^k (or shifts
+	 * it left by k, below the narrow lanes' width): one convert with the
+	 * shift (§12.2), made at the reader */
+	uint32_t *fused = arena_alloc(L->a, n * sizeof *fused);   /* the reader's cast, or IR_NONE */
+	uint8_t *skip = arena_alloc(L->a, n);
+	for (uint32_t i = 0; i < n; i++) {
+		fused[i] = IR_NONE;
+		skip[i] = 0;
+	}
+	for (uint32_t i = 0; i + 1 < n; i++) {
+		const struct ir_insn *in = &f->blocks[L->b].ins[i];
+		int sh = in->op == IR_SHL && in->a[1].kind == IRO_IMM ? (int)in->a[1].imm : -1;
+		if (in->op == IR_MUL && in->a[1].kind == IRO_IMM && in->a[1].imm > 1 &&
+		    !(in->a[1].imm & (in->a[1].imm - 1)))
+			for (sh = 0; (INT64_C(1) << sh) < in->a[1].imm; sh++)
+				;
+		if (sh <= 0 || in->dst == IR_NONE || in->dst >= L->nr || L->kind[in->dst] != K_VAR ||
+		    in->a[0].kind != IRO_REG || in->a[0].reg >= L->nr || L->nw[in->a[0].reg] != 1 ||
+		    L->out[in->a[0].reg])
+			continue;
+		uint32_t c = L->def[in->a[0].reg];
+		const struct ir_insn *ci = &f->blocks[L->b].ins[c];
+		if (c >= i || ci->op != IR_CAST || ci->a[0].kind != IRO_REG || ci->a[0].reg >= L->nr ||
+		    L->kind[ci->dst] != K_VAR)
+			continue;
+		struct type *st = rty(L, ci->a[0].reg), *dt2 = rty(L, ci->dst);
+		if (!lane_int(st) || !lane_int(dt2) || st->bits * 2 != dt2->bits || sh >= (int)st->bits)
+			continue;
+		uint32_t reads_of = 0;
+		for (uint32_t j = 0; j < n; j++)
+			for (uint32_t q = 0; q < f->blocks[L->b].ins[j].n; q++)
+				reads_of += f->blocks[L->b].ins[j].a[q].kind == IRO_REG &&
+					    f->blocks[L->b].ins[j].a[q].reg == ci->dst;
+		if (reads_of != 1)
+			continue;
+		struct type *vd2 = vty(L, dt2), *vs2 = vty(L, st);
+		if (!simd_lowers(L->arch, L->feats, SIMD_CONVERT, vd2, vs2))
+			continue;
+		fused[i] = c;
+		skip[c] = 1;
+	}
+	/* a narrowing cast of a shift right by k (at most the narrow lanes'
+	 * width) read there alone: one convert with the shift, made at the cast */
+	for (uint32_t i = 0; i + 1 < n; i++) {
+		const struct ir_insn *in = &f->blocks[L->b].ins[i];
+		if (in->op != IR_CAST || in->dst == IR_NONE || in->dst >= L->nr ||
+		    L->kind[in->dst] != K_VAR || in->a[0].kind != IRO_REG || in->a[0].reg >= L->nr ||
+		    L->nw[in->a[0].reg] != 1 || L->out[in->a[0].reg] || skip[i])
+			continue;
+		uint32_t c = L->def[in->a[0].reg];
+		const struct ir_insn *si = &f->blocks[L->b].ins[c];
+		struct type *st = rty(L, in->a[0].reg), *dt2 = rty(L, in->dst);
+		if (c >= i || si->op != IR_SHR || si->a[1].kind != IRO_IMM || si->a[0].kind != IRO_REG ||
+		    L->kind[si->dst] != K_VAR || fused[c] != IR_NONE || !lane_int(st) || !lane_int(dt2) ||
+		    dt2->bits * 2 != st->bits || si->a[1].imm < 1 || si->a[1].imm > dt2->bits)
+			continue;
+		uint32_t reads_of = 0;
+		for (uint32_t j = 0; j < n; j++)
+			for (uint32_t q = 0; q < f->blocks[L->b].ins[j].n; q++)
+				reads_of += f->blocks[L->b].ins[j].a[q].kind == IRO_REG &&
+					    f->blocks[L->b].ins[j].a[q].reg == si->dst;
+		if (reads_of != 1 || !simd_lowers(L->arch, L->feats, SIMD_CONVERT, vty(L, dt2), vty(L, st)))
+			continue;
+		fused[i] = c;
+		skip[c] = 1;
+	}
 	uint32_t vh = ir_block_new(L->ir, f), vb = ir_block_new(L->ir, f), vx = ir_block_new(L->ir, f);
 	L->cur = vh;
 	cbr(L, e2(L, IR_LT, t_bool, R(L->iv), R(ivend)), vb, vx);
@@ -1232,7 +1338,7 @@ static int vectorize(struct vl *L)
 				isred = (int)k;
 			else if (L->red[k].chk == i)
 				isred = -2;
-		if (isred == -2 || L->removable[i])
+		if (isred == -2 || dead[i] || skip[i])
 			continue;
 		if (isred >= 0) {
 			struct red *r = &L->red[isred];
@@ -1244,6 +1350,15 @@ static int vectorize(struct vl *L)
 			struct ir_opnd o[2] = {R(L->iv), I(L->vf)};
 			in.a = o;
 			put(L, &in);
+			for (uint32_t r = 0; r < L->nr; r++)
+				if (pu[r] != IR_NONE) {
+					struct ir_insn ad = mk(L, IR_ADD);
+					struct ir_opnd a2[2] = {R(pu[r]), I((int64_t)(type_bytes(rty(L, r)->a) * L->vf))};
+					ad.dst = pu[r];
+					ad.a = a2;
+					ad.n = 2;
+					put(L, &ad);
+				}
 			continue;
 		}
 		int k = in.op == IR_STORE ? K_VAR : in.dst == IR_NONE ? K_UNI : L->kind[in.dst];
@@ -1259,7 +1374,7 @@ static int vectorize(struct vl *L)
 			struct type *pt = rty(L, in.a[0].reg);
 			struct type *vt = vty(L, pt->a);
 			struct type *vp = t_ref(vt, pt->sub & REF_MUT, pt->name, NULL);
-			uint32_t p = e1(L, IR_CAST, vp, R(L->ren[in.a[0].reg]));
+			uint32_t p = e1(L, IR_CAST, vp, R(pu[in.a[0].reg]));
 			if (in.op == IR_LOAD) {
 				struct ir_insn ld = mk(L, IR_LOAD);
 				struct ir_opnd o = R(p);
@@ -1279,7 +1394,28 @@ static int vectorize(struct vl *L)
 			continue;
 		}
 		uint32_t vd = L->vmap[in.dst] = nreg(L, vty(L, dt));
-		struct ir_opnd o[2];
+		struct ir_opnd o[3];
+		if (fused[i] != IR_NONE && in.op == IR_CAST) {   /* the shift right and the narrowing */
+			const struct ir_insn *si = &f->blocks[L->b].ins[fused[i]];
+			o[0] = R(L->vmap[si->a[0].reg]);
+			o[1] = I(si->a[1].imm);
+			simd_op(L, SIMD_CONVERT, NULL, o, 2, vd);
+			continue;
+		}
+		if (fused[i] != IR_NONE) {   /* the widening and the shift in one */
+			const struct ir_insn *ci = &f->blocks[L->b].ins[fused[i]];
+			int sh = 0;
+			if (in.op == IR_SHL)
+				sh = (int)in.a[1].imm;
+			else
+				while ((INT64_C(1) << sh) < in.a[1].imm)
+					sh++;
+			o[0] = R(L->vmap[ci->a[0].reg]);
+			o[1] = I(0);
+			o[2] = I(sh);
+			simd_op(L, SIMD_CONVERT, NULL, o, 3, vd);
+			continue;
+		}
 		switch (in.op) {
 		case IR_COPY:
 			copy_into(L, vd, vop(L, &in, 0, i, dt, pre));

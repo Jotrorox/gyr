@@ -234,8 +234,14 @@ static int has(int arch, uint32_t f, int op, const struct type *v)
  * lanes; 1: d is a's lanes from lane off (a widening part); 2: d is two
  * a's lanes after each other (a narrowing pair). */
 static int has_conv(int arch, uint32_t f, const struct type *d, const struct type *a, int form,
-		    uint32_t off)
+		    uint32_t off, uint32_t sh)
 {
+	if (sh && d->a->bits == 2 * a->a->bits && sh >= a->a->bits)
+		return 0;   /* a widening's shift left: below the narrow lanes' width */
+	if (sh && 2 * d->a->bits == a->a->bits && sh > d->a->bits)
+		return 0;   /* a narrowing's shift right: at most the narrow lanes' width */
+	if (sh && d->a->bits != 2 * a->a->bits && 2 * d->a->bits != a->a->bits)
+		return 0;
 	if (d->kind != TY_SIMD || a->kind != TY_SIMD || d->a->kind != TY_INT || a->a->kind != TY_INT ||
 	    (d->flags & SIMD_MASK) || (a->flags & SIMD_MASK))
 		return 0;
@@ -273,7 +279,7 @@ static struct type *part_type(int arch, uint32_t f, const struct type *v)
  * them. Defined with the rewrite below. */
 struct sx;
 static int conv_plan(int arch, uint32_t f, const struct type *d, const struct type *a,
-		     struct sx *S, const struct ir_insn *in);
+		     struct sx *S, const struct ir_insn *in, uint32_t sh);
 
 uint32_t simd_vec_bytes(int arch, uint32_t feats)
 {
@@ -287,7 +293,7 @@ int simd_lowers(int arch, uint32_t feats, int op, const struct type *v, const st
 	if (!v || v->kind != TY_SIMD)
 		return 0;
 	if (op == SIMD_CONVERT)
-		return src && src->kind == TY_SIMD && conv_plan(arch, feats, v, src, NULL, NULL);
+		return src && src->kind == TY_SIMD && conv_plan(arch, feats, v, src, NULL, NULL, 0);
 	struct type *pt = part_type(arch, feats, v);
 	if (!pt || !has(arch, feats, op, pt))
 		return 0;
@@ -986,7 +992,7 @@ static const struct type *main_vec(const struct sx *S, const struct ir_insn *in)
 /* d's part j: from the part of a that holds its lanes (§5.2). parts_of
  * gives the operand registers when S is set. */
 static int conv_plan(int arch, uint32_t f, const struct type *d, const struct type *a,
-		     struct sx *S, const struct ir_insn *in)
+		     struct sx *S, const struct ir_insn *in, uint32_t sh)
 {
 	struct type *dp = part_type(arch, f, d), *ap = part_type(arch, f, a);
 	if (!dp || !ap || d->len != a->len)
@@ -1005,20 +1011,23 @@ static int conv_plan(int arch, uint32_t f, const struct type *d, const struct ty
 				return 0;
 			}
 			if (pass == 0) {
-				if (!has_conv(arch, f, dp, ap, form, off) || src + (form == 2) >= ka)
+				if (!has_conv(arch, f, dp, ap, form, off, sh) || src + (form == 2) >= ka)
 					return 0;
 				continue;
 			}
-			struct ir_opnd o[2];
+			struct ir_opnd o[3];
 			uint32_t n = 1;
+			int widen = d->a->bits > a->a->bits;
 			o[0] = part_of(S, in->a[0], src);
-			if (form == 1) {
+			if (form == 1 || (sh && widen)) {
 				o[1] = I(off);
 				n = 2;
 			} else if (form == 2) {
 				o[1] = part_of(S, in->a[0], src + 1);
 				n = 2;
 			}
+			if (sh)
+				o[n++] = I(sh);
 			struct shape *ds = parts(S, in->dst);
 			simd_into(S, SIMD_CONVERT, ds->kind == SH_NATIVE ? in->dst : ds->r[j], dp, o, n);
 		}
@@ -1029,12 +1038,19 @@ static int conv_plan(int arch, uint32_t f, const struct type *d, const struct ty
 static void convert_insn(struct sx *S, const struct ir_insn *in)
 {
 	const struct type *d = rtype(S, in->dst), *a = rtype(S, in->a[0].reg);
-	if (in->n == 1 && S->sh[in->dst].kind != SH_SCALAR && S->sh[in->a[0].reg].kind != SH_SCALAR &&
-	    conv_plan(S->arch, S->feats, d, a, NULL, NULL)) {
-		conv_plan(S->arch, S->feats, d, a, S, in);
+	/* the whole vector: convert(a), or the stage vectorize's convert(a, 0,
+	 * sh) of a widening and convert(a, sh) of a narrowing (§4.2) */
+	int widen = d->a->bits > a->a->bits;
+	int whole = in->n == 1 || (widen && in->n == 3 && in->a[1].imm == 0 && d->len == a->len) ||
+		    (!widen && in->n == 2 && in->a[1].kind == IRO_IMM);
+	uint32_t sh = widen && in->n == 3 ? (uint32_t)in->a[2].imm
+		: !widen && in->n == 2 && in->a[1].kind == IRO_IMM ? (uint32_t)in->a[1].imm : 0;
+	if (whole && S->sh[in->dst].kind != SH_SCALAR && S->sh[in->a[0].reg].kind != SH_SCALAR &&
+	    conv_plan(S->arch, S->feats, d, a, NULL, NULL, sh)) {
+		conv_plan(S->arch, S->feats, d, a, S, in, sh);
 		return;
 	}
-	if (in->n != 1) {   /* a part's form, made here: not seen again */
+	if (!whole) {   /* a part's form, made here: not seen again */
 		put(S, in);
 		return;
 	}
@@ -1047,9 +1063,15 @@ static void convert_insn(struct sx *S, const struct ir_insn *in)
 	}
 	uint32_t lanes[64], out[64];
 	get_lanes(S, in->a[0], a, lanes);
-	for (uint32_t i = 0; i < d->len; i++)
-		out[i] = e1(S, IR_CAST, lane_type(d), R(lanes[i]));
-	S->scalar_ops += d->len;
+	for (uint32_t i = 0; i < d->len; i++) {
+		uint32_t x = lanes[i];
+		if (sh && !widen)
+			x = e2(S, IR_SHR, lane_type(a), R(x), I(sh));
+		out[i] = e1(S, IR_CAST, lane_type(d), R(x));
+		if (sh && widen)
+			out[i] = e2(S, IR_SHL, lane_type(d), R(out[i]), I(sh));
+	}
+	S->scalar_ops += d->len * (sh ? 2 : 1);
 	put_lanes(S, in->dst, d, out);
 }
 

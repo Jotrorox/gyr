@@ -874,12 +874,26 @@ static void all_forms(void)
 	/* the stage vectorize's conversions and fir's multiply by a lane (docs/simd.md §6, §12) */
 	static const char *const wider[3] = {"8h", "4s", "2d"};
 	for (int a = 0; a < 6; a++) {
-		row("a64_vxtl", a64_vxtl(1, a, 0, 1), "ushll%s v0.%s, v1.%s, #0", (a & 1) ? "2" : "",
+		row("a64_vxtl", a64_vxtl(1, a, 0, 1, 0), "ushll%s v0.%s, v1.%s, #0", (a & 1) ? "2" : "",
 		    wider[a >> 1], arr_name[a]);
-		row("a64_vxtl", a64_vxtl(0, a, 30, 31), "sshll%s v30.%s, v31.%s, #0", (a & 1) ? "2" : "",
+		row("a64_vxtl", a64_vxtl(0, a, 30, 31, 0), "sshll%s v30.%s, v31.%s, #0", (a & 1) ? "2" : "",
 		    wider[a >> 1], arr_name[a]);
 		row("a64_vxtn", a64_vxtn(a, 2, 3), "xtn%s v2.%s, v3.%s", (a & 1) ? "2" : "", arr_name[a],
 		    wider[a >> 1]);
+	}
+	row("a64_vxtl", a64_vxtl(1, A64_ARR_16B, 4, 5, 2), "ushll2 v4.8h, v5.16b, #2");
+	row("a64_vxtl", a64_vxtl(1, A64_ARR_8B, 6, 7, 7), "ushll v6.8h, v7.8b, #7");
+	row("a64_vxtl", a64_vxtl(0, A64_ARR_4H, 8, 9, 15), "sshll v8.4s, v9.4h, #15");
+	row("a64_vxtl", a64_vxtl(1, A64_ARR_4S, 10, 11, 31), "ushll2 v10.2d, v11.4s, #31");
+	for (int a = 1; a < 6; a += 2) {
+		row("a64_vshrn", a64_vshrn(a - 1, 3, 4, 1), "shrn v3.%s, v4.%s, #1", arr_name[a - 1],
+		    wider[a >> 1]);
+		row("a64_vshrn", a64_vshrn(a, 5, 6, 4u << (a >> 1)), "shrn2 v5.%s, v6.%s, #%u", arr_name[a],
+		    wider[a >> 1], 4u << (a >> 1));
+		row("a64_vaddw", a64_vaddw(1, a - 1, 7, 8, 9), "uaddw v7.%s, v8.%s, v9.%s", wider[a >> 1],
+		    wider[a >> 1], arr_name[a - 1]);
+		row("a64_vaddw", a64_vaddw(0, a, 29, 30, 31), "saddw2 v29.%s, v30.%s, v31.%s", wider[a >> 1],
+		    wider[a >> 1], arr_name[a]);
 	}
 	row("a64_vfmul_elem", a64_vfmul_elem(A64_ARR_4S, 0, 1, 2, 0), "fmul v0.4s, v1.4s, v2.s[0]");
 	row("a64_vfmul_elem", a64_vfmul_elem(A64_ARR_4S, 4, 5, 31, 3), "fmul v4.4s, v5.4s, v31.s[3]");

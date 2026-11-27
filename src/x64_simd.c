@@ -387,7 +387,8 @@ static void gen_convert(struct x64_cg *g, const struct ir_insn *in, const struct
 		return;
 	}
 	if (d->a->bits > sb) {
-		int hi = in->n == 2 && in->a[1].kind == IRO_IMM && in->a[1].imm != 0;
+		int hi = in->n >= 2 && in->a[1].kind == IRO_IMM && in->a[1].imm != 0;
+		int sh = in->n == 3 ? (int)in->a[2].imm : 0;
 		uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR0);
 		uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
 		int lo_op = sb == 8 ? X64_SSE_PUNPCKLBW : sb == 16 ? X64_SSE_PUNPCKLWD : X64_SSE_PUNPCKLDQ;
@@ -404,6 +405,9 @@ static void gen_convert(struct x64_cg *g, const struct ir_insn *in, const struct
 			x64_em_sse_rr(g->C, (enum x64_sse_op)op, rd, rd);
 			raw(g, buf, x64_pshift_ri(buf, sb == 8 ? X64_PSRAW : X64_PSRAD, rd, (uint8_t)sb));
 		}
+		if (sh)   /* the stage vectorize's shift left after the widening */
+			raw(g, buf, x64_pshift_ri(buf, sb == 8 ? X64_PSLLW : sb == 16 ? X64_PSLLD : X64_PSLLQ, rd,
+						  (uint8_t)sh));
 		x64_v_put(g, in->dst, rd);
 		return;
 	}
@@ -414,6 +418,10 @@ static void gen_convert(struct x64_cg *g, const struct ir_insn *in, const struct
 	uint8_t rb = x64_v_src(g, in->a[1], X64_FSCR1);
 	if (rb != X64_FSCR1)
 		x64_xmov_rr(g->C, 2, X64_FSCR1, rb);
+	if (in->n == 3)   /* the stage vectorize's shift right before the narrowing */
+		for (int k = 0; k < 2; k++)
+			raw(g, buf, x64_pshift_ri(buf, sb == 16 ? X64_PSRLW : sb == 32 ? X64_PSRLD : X64_PSRLQ,
+						  k ? X64_FSCR1 : X64_FSCR0, (uint8_t)in->a[2].imm));
 	if (sb == 64) {
 		raw(g, buf, x64_shufps(buf, X64_FSCR0, X64_FSCR1, 0x88));
 	} else {

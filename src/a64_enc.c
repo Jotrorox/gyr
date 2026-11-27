@@ -1400,16 +1400,17 @@ uint32_t a64_vudot(int q, int rd, int rn, int rm)
 	return 0x2E809400u | (uq(q) << 30) | (ureg(rm) << 16) | (ureg(rn) << 5) | ureg(rd);
 }
 
-/* USHLL/SSHLL #0 (UXTL/SXTL): the lanes of the source arrangement's low
- * half (.8b, .4h, .2s) or, from a whole q register (.16b, .8h, .4s), its
- * high half (the "2" form) extended to twice their width (docs/simd.md
- * §6, the conversions of the stage vectorize). */
-uint32_t a64_vxtl(int u, int src_arr, int rd, int rn)
+/* USHLL/SSHLL #shift (#0: UXTL/SXTL): the lanes of the source
+ * arrangement's low half (.8b, .4h, .2s) or, from a whole q register
+ * (.16b, .8h, .4s), its high half (the "2" form) extended to twice their
+ * width and shifted left (docs/simd.md §6, the conversions of the stage
+ * vectorize). */
+uint32_t a64_vxtl(int u, int src_arr, int rd, int rn, unsigned shift)
 {
 	uint32_t sz = uarr_sz(src_arr), q = uarr_q(src_arr);
-	assert(sz <= 2u);
-	return 0x0F00A400u | (q << 30) | (uq(u) << 29) | ((0x8u << sz) << 16) | (ureg(rn) << 5) |
-	       ureg(rd);
+	assert(sz <= 2u && shift < (8u << sz));
+	return 0x0F00A400u | (q << 30) | (uq(u) << 29) | (((0x8u << sz) + shift) << 16) |
+	       (ureg(rn) << 5) | ureg(rd);
 }
 
 /* XTN (q = 0: into the low half, .8b .4h .2s) and XTN2 (into the high
@@ -1420,6 +1421,24 @@ uint32_t a64_vxtn(int dst_arr, int rd, int rn)
 	uint32_t sz = uarr_sz(dst_arr), q = uarr_q(dst_arr);
 	assert(sz <= 2u);
 	return 0x0E212800u | (q << 30) | (sz << 22) | (ureg(rn) << 5) | ureg(rd);
+}
+
+/* SHRN (q = 0: into the low half, clearing the high half) and SHRN2 (into
+ * the high half): Vn's lanes shifted right by 1..esize and truncated to
+ * dst_arr's lanes. */
+uint32_t a64_vshrn(int dst_arr, int rd, int rn, unsigned shift)
+{
+	uint32_t sz = uarr_sz(dst_arr), q = uarr_q(dst_arr), es = 8u << sz;
+	assert(sz <= 2u && shift >= 1u && shift <= es);
+	return 0x0F008400u | (q << 30) | ((2u * es - shift) << 16) | (ureg(rn) << 5) | ureg(rd);
+}
+
+/* UADDW/SADDW (UADDW2/SADDW2 for the high half of a q register, src_arr
+ * .16b .8h .4s): Vd = Vn + the narrow lanes of Vm extended. */
+uint32_t a64_vaddw(int u, int src_arr, int rd, int rn, int rm)
+{
+	return 0x0E201000u | (uarr_q(src_arr) << 30) | (uq(u) << 29) | (uarr_sz(src_arr) << 22) |
+	       (ureg(rm) << 16) | (ureg(rn) << 5) | ureg(rd);
 }
 
 /* FMUL (by element): Vd = Vn * Vm.s[lane] (.2s, .4s) or Vm.d[lane] (.2d). */
@@ -2530,12 +2549,25 @@ static int disasm_neon(uint32_t insn, char *buf, size_t n)
 	}
 
 	/* USHLL/SSHLL #0 (UXTL/SXTL) */
-	if ((insn & 0x9F87FC00u) == 0x0F00A400u &&
-	    (((insn >> 19) & 0xFu) == 1u || ((insn >> 19) & 0xFu) == 2u || ((insn >> 19) & 0xFu) == 4u)) {
-		unsigned immh = (insn >> 19) & 0xFu, sz = immh == 1u ? 0u : immh == 2u ? 1u : 2u;
-		return snprintf(buf, n, "%sshll%s v%u.%s, v%u.%s, #0", u ? "u" : "s", q ? "2" : "", rd,
-				arr_names[((sz + 1u) << 1) | 1u], rn, arr_names[(sz << 1) | q]);
+	if ((insn & 0x9F80FC00u) == 0x0F00A400u && ((insn >> 19) & 0xFu) &&
+	    ((insn >> 19) & 0xFu) < 8u) {
+		unsigned immh = (insn >> 19) & 0xFu, sz = immh >= 4u ? 2u : immh >= 2u ? 1u : 0u;
+		unsigned sh = ((insn >> 16) & 0x7Fu) - (8u << sz);
+		return snprintf(buf, n, "%sshll%s v%u.%s, v%u.%s, #%u", u ? "u" : "s", q ? "2" : "", rd,
+				arr_names[((sz + 1u) << 1) | 1u], rn, arr_names[(sz << 1) | q], sh);
 	}
+	/* SHRN, SHRN2 */
+	if ((insn & 0x9F80FC00u) == 0x0F008400u && ((insn >> 19) & 0xFu) && ((insn >> 19) & 0xFu) < 8u) {
+		unsigned immh = (insn >> 19) & 0xFu, sz = immh >= 4u ? 2u : immh >= 2u ? 1u : 0u;
+		unsigned sh = 2u * (8u << sz) - ((insn >> 16) & 0x7Fu);
+		return snprintf(buf, n, "shrn%s v%u.%s, v%u.%s, #%u", q ? "2" : "", rd,
+				arr_names[(sz << 1) | q], rn, arr_names[((sz + 1u) << 1) | 1u], sh);
+	}
+	/* UADDW, SADDW (and the "2" forms) */
+	if ((insn & 0x9F20FC00u) == 0x0E201000u && size <= 2u)
+		return snprintf(buf, n, "%saddw%s v%u.%s, v%u.%s, v%u.%s", u ? "u" : "s", q ? "2" : "", rd,
+				arr_names[((size + 1u) << 1) | 1u], rn, arr_names[((size + 1u) << 1) | 1u],
+				(insn >> 16) & 31u, arr_names[(size << 1) | q]);
 	/* XTN, XTN2 */
 	if ((insn & 0xBF3FFC00u) == 0x0E212800u && size <= 2u)
 		return snprintf(buf, n, "xtn%s v%u.%s, v%u.%s", q ? "2" : "", rd, arr_names[(size << 1) | q],

@@ -473,8 +473,10 @@ uint32_t a64_vuaddlv(int arr, int rd, int rn);
 uint32_t a64_vsaddlv(int arr, int rd, int rn);
 uint32_t a64_vudot(int q, int rd, int rn, int rm);
 /* Conversions and a multiply by a lane (docs/simd.md §6). */
-uint32_t a64_vxtl(int u, int src_arr, int rd, int rn);
+uint32_t a64_vxtl(int u, int src_arr, int rd, int rn, unsigned shift);
 uint32_t a64_vxtn(int dst_arr, int rd, int rn);
+uint32_t a64_vshrn(int dst_arr, int rd, int rn, unsigned shift);
+uint32_t a64_vaddw(int u, int src_arr, int rd, int rn, int rm);
 uint32_t a64_vfmul_elem(int arr, int rd, int rn, int rm, unsigned lane);
 uint32_t a64_vaddp(int arr, int rd, int rn, int rm);
 uint32_t a64_vfaddp(int arr, int rd, int rn, int rm);

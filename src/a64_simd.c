@@ -361,6 +361,44 @@ static const struct ir_insn *pair_of(struct a64_cg *g, const struct ir_insn *in,
 	return nx;
 }
 
+/* The base of a part's access: when it is a cast of a register (the
+ * stage vectorize's pointer, docs/simd.md §12.2) earlier in the block, that
+ * register, when nothing writes it between and it is read again later in
+ * the block (live, so its allocation holds it here): the cast's move is
+ * not needed. Else the operand. */
+static struct ir_opnd part_base(struct a64_cg *g, const struct ir_insn *in)
+{
+	struct ir_opnd o = in->a[0];
+	const struct ir_block *bl = &g->f->blocks[g->cur_block];
+	uint32_t i = g->pos - g->ra.pos[g->cur_block];
+	if (o.kind != IRO_REG || i >= bl->n || &bl->ins[i] != in)
+		return o;
+	for (uint32_t j = i; j-- > 0;) {
+		const struct ir_insn *c = &bl->ins[j];
+		if (c->dst != o.reg)
+			continue;
+		if (c->op != IR_CAST || c->a[0].kind != IRO_REG)
+			return o;
+		uint32_t src = c->a[0].reg;
+		const struct type *st = ty_of(g, src);
+		if (!st || (st->kind != TY_REF && !(st->kind == TY_INT && st->bits == 64)))
+			return o;
+		for (uint32_t k = j + 1; k < i; k++)
+			if (bl->ins[k].dst == src)
+				return o;
+		for (uint32_t k = i + 1; k < bl->n; k++) {
+			const struct ir_insn *u = &bl->ins[k];
+			for (uint32_t q = 0; q < u->n; q++)
+				if (u->a[q].kind == IRO_REG && u->a[q].reg == src)
+					return (struct ir_opnd){IRO_REG, src, 0};
+			if (u->dst == src)
+				return o;
+		}
+		return o;
+	}
+	return o;
+}
+
 /* simd.load and simd.store (§5.2): ldr/str q (d) at the offset, two
  * after each other one ldp or stp. */
 static void gen_part_mem(struct a64_cg *g, const struct ir_insn *in, int op)
@@ -368,7 +406,8 @@ static void gen_part_mem(struct a64_cg *g, const struct ir_insn *in, int op)
 	struct type *pt = op == SIMD_LOAD ? ty_of(g, in->dst) : ty_of(g, in->a[2].reg);
 	int sz = pt->len * (pt->a->bits / 8) == 16 ? A64_FP_Q : A64_FP_D;
 	uint32_t off = (uint32_t)in->a[1].imm, scale = sz == A64_FP_Q ? 16u : 8u;
-	int rb = a64_x_src(g, &in->a[0], NULL, A64_SCR1);
+	struct ir_opnd base = part_base(g, in);
+	int rb = a64_x_src(g, &base, NULL, A64_SCR1);
 	const struct ir_insn *nx = pair_of(g, in, op);
 	if (nx) {
 		if (op == SIMD_LOAD) {
@@ -415,15 +454,21 @@ static void gen_convert(struct a64_cg *g, const struct ir_insn *in, const struct
 		if (rd != ra)
 			EMIT(g, a64_vorr(1, rd, ra, ra));
 	} else if (d->a->bits > a->a->bits) {
-		int hi = in->n == 2 && in->a[1].imm != 0;
-		EMIT(g, a64_vxtl(!is_sg(a), (sz << 1) | hi, rd, ra));
-	} else if (in->n == 1) {
-		EMIT(g, a64_vxtn(arr_of(d), rd, ra));
-	} else {
+		int hi = in->n >= 2 && in->a[1].imm != 0;
+		unsigned sh = in->n == 3 ? (unsigned)in->a[2].imm : 0;
+		EMIT(g, a64_vxtl(!is_sg(a), (sz << 1) | hi, rd, ra, sh));
+	} else if (in->n == 1 || in->a[1].kind == IRO_IMM) {   /* one: xtn, or shrn #sh */
+		unsigned sh = in->n == 2 ? (unsigned)in->a[1].imm : 0;
+		EMIT(g, sh ? a64_vshrn(arr_of(d), rd, ra, sh) : a64_vxtn(arr_of(d), rd, ra));
+	} else if (in->n == 2) {   /* two: uzp1 of the halves */
 		int rb = a64_v_src(g, &in->a[1], NULL, A64_FSCR2);
+		EMIT(g, a64_vuzp1(arr_of(d), rd, ra, rb));
+	} else {   /* two shifted right: shrn, shrn2 */
+		int rb = a64_v_src(g, &in->a[1], NULL, A64_FSCR2);
+		unsigned sh = (unsigned)in->a[2].imm;
 		int t = rd == rb ? A64_FSCR0 : rd;
-		EMIT(g, a64_vxtn(es_of(d) << 1, t, ra));
-		EMIT(g, a64_vxtn((es_of(d) << 1) | 1, t, rb));
+		EMIT(g, a64_vshrn(es_of(d) << 1, t, ra, sh));
+		EMIT(g, a64_vshrn((es_of(d) << 1) | 1, t, rb, sh));
 		if (t != rd)
 			EMIT(g, a64_vorr(1, rd, t, t));
 	}

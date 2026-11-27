@@ -1,4 +1,5 @@
 // mote: check
+use std.simd
 // The stage vectorize (docs/simd.md §12): each loop of the form it takes
 // against the same computation in a loop it leaves alone (counting down),
 // at lengths 0 to 70, so that the vector loop, its remainder and the guard's
@@ -274,4 +275,16 @@ fn many_roots_in_lanes() {
             assert(b[x] == (s >> 4) as u8)
         }
     }
+}
+
+// a native vector read from a static (its address a global, cast): the
+// backends' fold of a part's address stops at the global
+type U4 = simd.Simd(u32, 4)
+
+static var LANES: [u32; 4] = [1, 2, 3, 4]
+
+#[test]
+fn static_vector() {
+    let v = U4.from(LANES)
+    assert((v +% v).reduce_add() == 20)
 }

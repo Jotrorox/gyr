@@ -385,7 +385,7 @@ static struct ir_opnd part_base_at(const struct a64_cg *g, uint32_t b, uint32_t 
 		uint32_t j = at;
 		while (j-- > 0 && bl->ins[j].dst != r)
 			;
-		if (j == UINT32_MAX || bl->ins[j].a[0].kind != IRO_REG)
+		if (j == UINT32_MAX || bl->ins[j].n < 1 || bl->ins[j].a[0].kind != IRO_REG)
 			break;
 		const struct ir_insn *c = &bl->ins[j];
 		int add = c->op == IR_ADD && c->n == 2 && c->a[1].kind == IRO_IMM && c->a[1].imm >= 0 &&

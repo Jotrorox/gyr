@@ -394,10 +394,13 @@ q`. Loads and stores of a vector through a reference are `ldr`/`str` `q`
 (`d` for 64 bits), which take any alignment; the stage simd's `load` (or
 `store`) of one part followed by the next part's, 16 bytes on from the
 same reference, is one `ldp` (`stp`) of the two (`pair_of`), and a part's
-reference that is a `cast` earlier in its block of a register nothing
-writes between and the block reads again later is read through that
-register (`part_base`: the stage vectorize's pointers, §12.2, need no
-move); a pair at offset 0 from such a register, which the block later
+reference that is a chain of `cast`s and an `add` of an immediate earlier
+in its block, back to a register nothing writes between and the block
+reads again later, is read through that register, the immediate in the
+offset (`part_base`: the stage vectorize's pointers, §12.2, need no
+move; an offset no `ldr`/`ldp` scales is `ldur`); an address computation
+every reader of which is such an access is not selected at all
+(`a64_simd_prepare`, the selector's `skip_pos`); a pair at offset 0 from such a register, which the block later
 steps by `add r, r, 32` with no read or write of it between, post-indexes
 it (`ldp q0, q1, [x], #32`, `post_add`) and that add is not selected (the
 selector's `skip_at`, at most `A64_MAX_SKIP`, 16, pending). A splat of a byte immediate is one `movi`. A float splat every
@@ -727,12 +730,17 @@ A counted loop not taken in lanes, with a removable check, gets a copy
 without its removable checks (and the pure instructions only they read),
 which the guard enters; the original loop is the other branch. The copy's
 header and temporaries (registers written once in the body, read only
-after, read nowhere else) are registers of their own, so that its values
+after, read nowhere else) are registers of their own; its vector accesses
+(an element's address every reader of which is a cast to a reference to
+a vector) in groups as in §12.2, one pointer each when that takes at most
+the budget and fewer pointers than accesses (the indices compared by
+value: the same operation of the same operands, `same_value`), so that its values
 do not share an interval with the original loop's: the IR is not SSA, and
 one register in both loops would keep both alive across both (the
 allocators spilled everything when they did). The FIR filter's tap loop
 (one check of `V.load(x, i + k)`) and the convolution's step (28: ten
-bounds checks, nine overflow checks of `r + x`, the rest invariants') are
+bounds checks, nine overflow checks of `r + x`, the rest invariants'; its
+nine loads and its store four groups: three rows and the output) are
 versioned (docs/host.md §20).
 
 ### 12.4 What `mote ir -v` says, and the tests

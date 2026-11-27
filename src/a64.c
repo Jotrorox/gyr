@@ -1126,6 +1126,7 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 		debug_locs(&g);
 
 	/* ---- Basic blocks ---- */
+	a64_simd_prepare(&g);   /* the address computations NEON's accesses fold (docs/simd.md §6) */
 	for (uint32_t b = 0; b < f->nblocks; b++) {
 		a64_label_place(g.fn, g.blk_lbl[b]);
 		const struct ir_block *bb = &f->blocks[b];
@@ -1136,7 +1137,7 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 					g.skip_at[k] = g.skip_at[--g.nskip];
 					folded = 1;
 				}
-			if (folded)
+			if (folded || (g.skip_pos && g.skip_pos[g.ra.pos[b] + i]))
 				continue;
 			g.skip_next = 0;
 			a64_gen_insn(&g, b, i);

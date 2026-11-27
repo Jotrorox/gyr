@@ -407,6 +407,7 @@ struct a64_cg {
 #define A64_MAX_SKIP 16
 	uint32_t skip_at[A64_MAX_SKIP];
 	uint32_t nskip;
+	uint8_t *skip_pos;        /* per linear position: an address every reader folded (a64_simd_prepare) */
 	span sp;
 };
 
@@ -482,6 +483,7 @@ int a64_x_dst(struct a64_cg *g, const struct ir_insn *in, int scratch);
 void a64_x_put(struct a64_cg *g, const struct ir_insn *in, int reg);
 /* NEON selection of intrinsic simd.OP (a64_simd.c, docs/simd.md §6). */
 void a64_gen_simd(struct a64_cg *g, const struct ir_insn *in);
+void a64_simd_prepare(struct a64_cg *g);
 
 /* ---- Runtime & Startup (a64_rt.c) ---------------------------------------- */
 

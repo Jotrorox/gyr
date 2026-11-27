@@ -768,6 +768,68 @@ static uint8_t *dead_of(struct vl *L, const uint8_t *gone, const uint8_t *reads)
 	return dead;
 }
 
+/* Are registers a and b (read in the body) one value: one register, or
+ * each written once in the body by the same pure operation of operands
+ * that are one value (the body computes r + x once per access)? */
+static int same_value(const struct vl *L, uint32_t a, uint32_t b, int depth)
+{
+	if (a == b)
+		return 1;
+	if (depth > 6 || a >= L->nr || b >= L->nr || L->nw[a] != 1 || L->nw[b] != 1 || a == L->iv ||
+	    b == L->iv)
+		return 0;
+	const struct ir_insn *x = &L->f->blocks[L->b].ins[L->def[a]];
+	const struct ir_insn *y = &L->f->blocks[L->b].ins[L->def[b]];
+	if (x->op != y->op || x->n != y->n || !clonable(x) || x->op == IR_LEN ||
+	    L->f->regs[a].ty != L->f->regs[b].ty)
+		return 0;
+	if (x->op == IR_FIELD && x->k != y->k)
+		return 0;
+	for (uint32_t q = 0; q < x->n; q++) {
+		if (x->a[q].kind != y->a[q].kind)
+			return 0;
+		if (x->a[q].kind == IRO_IMM ? x->a[q].imm != y->a[q].imm
+		    : !same_value(L, x->a[q].reg, y->a[q].reg, depth + 1))
+			return 0;
+	}
+	return 1;
+}
+
+/* An index as root + c: through casts to as wide an unsigned integer and
+ * add or sub of an immediate, back to an index (iv, or a register the walk
+ * does not follow). The guard then checks that the index at iv0 is root's
+ * plus c, zero-extended, and that root does not wrap: so in the whole loop
+ * (§12.2). 0 when the walk ends elsewhere. */
+static int split_index(const struct vl *L, uint32_t idx, uint32_t *root, int64_t *c)
+{
+	uint32_t r = idx;
+	int64_t k = 0;
+	for (int depth = 0; depth < 8 && r != L->iv; depth++) {
+		if (r >= L->nr || L->nw[r] != 1 || L->kind[r] != K_AFF)
+			return 0;
+		const struct ir_insn *d = &L->f->blocks[L->b].ins[L->def[r]];
+		if (d->op == IR_CAST && d->a[0].kind == IRO_REG && lane_int(rty(L, r)) &&
+		    !is_signed(rty(L, r)) && lane_int(rty(L, d->a[0].reg)) &&
+		    !is_signed(rty(L, d->a[0].reg)) && rty(L, r)->bits >= rty(L, d->a[0].reg)->bits)
+			r = d->a[0].reg;
+		else if (d->op == IR_ADD && d->a[1].kind == IRO_IMM && d->a[0].kind == IRO_REG)
+			k += d->a[1].imm, r = d->a[0].reg;
+		else if (d->op == IR_ADD && d->a[0].kind == IRO_IMM && d->a[1].kind == IRO_REG)
+			k += d->a[0].imm, r = d->a[1].reg;
+		else if (d->op == IR_SUB && d->a[1].kind == IRO_IMM && d->a[0].kind == IRO_REG)
+			k -= d->a[1].imm, r = d->a[0].reg;
+		else
+			break;
+		if (k > (INT64_C(1) << 40) || k < -(INT64_C(1) << 40))
+			return 0;
+	}
+	if (r != L->iv && (r >= L->nr || L->kind[r] != K_AFF))
+		return 0;
+	*root = r;
+	*c = k;
+	return 1;
+}
+
 /* ---- §12.3: a copy of the loop without the checks the guard proves -------- */
 
 static int version(struct vl *L)
@@ -782,7 +844,60 @@ static int version(struct vl *L)
 		return 0;
 	L->nacc = 0;
 	L->vf = 0;
-	uint8_t *gone = L->removable;
+	/* a vector's addresses (every reader a cast to a reference to a vector)
+	 * in groups, as in lanes (§12.2): one pointer per array and root, when
+	 * that is at most the budget and fewer than the accesses; a scalar
+	 * access keeps its index, which the selectors fold */
+	uint32_t budget = L->arch == SIMD_ARCH_AARCH64 ? VEC_PTRS_A64 : VEC_PTRS_X64;
+	uint32_t ngrp = 0, nvacc = 0;
+	uint32_t *gid = arena_alloc(L->a, L->nr * sizeof *gid);
+	int64_t *goff = arena_alloc(L->a, L->nr * sizeof *goff);
+	uint32_t gbase[VEC_MAX_ACCESS], groot[VEC_MAX_ACCESS], gmin[VEC_MAX_ACCESS], gesz[VEC_MAX_ACCESS];
+	int64_t gc[VEC_MAX_ACCESS];
+	uint8_t *gone = arena_alloc(L->a, n);
+	for (uint32_t r = 0; r < L->nr; r++)
+		gid[r] = IR_NONE;
+	for (uint32_t i = 0; i < n; i++) {
+		const struct ir_insn *in = &L->f->blocks[L->b].ins[i];
+		gone[i] = L->removable[i];
+		if (in->op != IR_ELEM || in->dst >= L->nr || L->kind[in->dst] != K_PTR ||
+		    in->a[0].kind != IRO_REG || in->a[1].kind != IRO_REG)
+			continue;
+		int vec = 1;
+		for (uint32_t j = i + 1; vec && j < n; j++) {
+			const struct ir_insn *u = &L->f->blocks[L->b].ins[j];
+			for (uint32_t q = 0; q < u->n; q++)
+				if (u->a[q].kind == IRO_REG && u->a[q].reg == in->dst) {
+					const struct type *ut = u->dst != IR_NONE ? rty(L, u->dst) : NULL;
+					vec &= u->op == IR_CAST && ut && ut->kind == TY_REF && ut->a &&
+					       ut->a->kind == TY_SIMD;
+				}
+		}
+		uint32_t root;
+		int64_t c;
+		if (!vec || !split_index(L, in->a[1].reg, &root, &c))
+			continue;
+		uint32_t esz = type_bytes(rty(L, in->dst)->a), g2 = 0;
+		while (g2 < ngrp && !(same_value(L, gbase[g2], in->a[0].reg, 0) &&
+				      same_value(L, groot[g2], root, 0) && gesz[g2] == esz))
+			g2++;
+		if (g2 == ngrp) {
+			if (ngrp == VEC_MAX_ACCESS)
+				continue;
+			gbase[g2] = in->a[0].reg;
+			groot[g2] = root;
+			gesz[g2] = esz;
+			gmin[g2] = in->dst;
+			gc[g2] = c;
+			ngrp++;
+		}
+		if (c < gc[g2])
+			gc[g2] = c, gmin[g2] = in->dst;
+		gid[in->dst] = g2;
+		goff[in->dst] = c;
+		nvacc++;
+	}
+	int use_grp = ngrp && ngrp <= budget && ngrp < nvacc;
 	uint32_t g = block(L);
 	redirect(L, g);   /* before any new edge into h */
 	uint32_t iv0 = e1(L, IR_COPY, L->ivt, R(L->iv));
@@ -790,6 +905,41 @@ static int version(struct vl *L)
 	if (guard_checks(L, iv0, ivmax, L->h) < 0) {
 		abandon(L, g);
 		return 0;
+	}
+	uint32_t pg[VEC_MAX_ACCESS];
+	for (uint32_t i = 0; i < n && use_grp; i++) {   /* index(iv0) == root(iv0) + c, root without wrap */
+		const struct ir_insn *in = &L->f->blocks[L->b].ins[i];
+		if (in->op != IR_ELEM || in->dst >= L->nr || gid[in->dst] == IR_NONE)
+			continue;
+		uint32_t g2 = gid[in->dst];
+		clone_reset(L);
+		uint32_t e0 = clone_at(L, in->a[1].reg, iv0, 0), r0 = clone_at(L, groot[g2], iv0, 0);
+		clone_reset(L);
+		uint32_t r1 = clone_at(L, groot[g2], ivmax, 0);
+		if (e0 == IR_NONE || r0 == IR_NONE || r1 == IR_NONE) {
+			abandon(L, g);
+			return 0;
+		}
+		struct type *rt = rty(L, r0), *t = L->ivt;
+		uint32_t span = e2(L, IR_SUB, t, R(ivmax), R(iv0));
+		if (rt->bits < t->bits)
+			guard(L, e2(L, IR_LE, t_bool, R(span), I(tmax(rt))), L->h);
+		uint32_t rs = rt == t ? span : e1(L, IR_CAST, rt, R(span));
+		guard(L, e2(L, IR_EQ, t_bool, R(e2(L, IR_SUB, rt, R(r1), R(r0))), R(rs)), L->h);
+		uint32_t eu = rty(L, e0) == t_usize ? e0 : e1(L, IR_CAST, t_usize, R(e0));
+		uint32_t ru = rt == t_usize ? r0 : e1(L, IR_CAST, t_usize, R(r0));
+		guard(L, e2(L, IR_EQ, t_bool, R(eu), R(e2(L, IR_ADD, t_usize, R(ru), I(goff[in->dst])))),
+		      L->h);
+		gone[i] = 1;
+	}
+	clone_reset(L);
+	for (uint32_t g2 = 0; g2 < ngrp && use_grp; g2++) {
+		uint32_t c = clone_at(L, gmin[g2], iv0, 0);
+		if (c == IR_NONE) {
+			abandon(L, g);
+			return 0;
+		}
+		pg[g2] = e1(L, IR_CAST, t_usize, R(c));
 	}
 	temporaries(L);
 	uint32_t fh = ir_block_new(L->ir, L->f), fb = ir_block_new(L->ir, L->f);
@@ -826,6 +976,19 @@ static int version(struct vl *L)
 		struct ir_insn in = L->f->blocks[L->b].ins[i];
 		struct ir_opnd o[IR_MAX_ARGS];
 		uint32_t s = fh;
+		if (use_grp && in.op == IR_ELEM && in.dst < L->nr && gid[in.dst] != IR_NONE) {
+			/* the address: the group's pointer at the access's distance */
+			uint32_t g2 = gid[in.dst];
+			int64_t d = (goff[in.dst] - gc[g2]) * (int64_t)gesz[g2];
+			uint32_t pr = d ? e2(L, IR_ADD, t_usize, R(pg[g2]), I(d)) : pg[g2];
+			struct ir_insn c = mk(L, IR_CAST);
+			struct ir_opnd o1 = R(pr);
+			c.dst = L->ren[in.dst];
+			c.a = &o1;
+			c.n = 1;
+			put(L, &c);
+			continue;
+		}
 		if (dead[i])
 			continue;
 		if (in.op == IR_BR)
@@ -833,6 +996,15 @@ static int version(struct vl *L)
 		if (in.n <= IR_MAX_ARGS)
 			renamed(L, &in, o);
 		put(L, &in);
+		if (i == L->inc)
+			for (uint32_t g2 = 0; g2 < ngrp && use_grp; g2++) {
+				struct ir_insn ad = mk(L, IR_ADD);
+				struct ir_opnd a2[2] = {R(pg[g2]), I((int64_t)(gesz[g2] * (uint64_t)L->step))};
+				ad.dst = pg[g2];
+				ad.a = a2;
+				ad.n = 2;
+				put(L, &ad);
+			}
 	}
 	L->nchecks = nrem;
 	return 1;
@@ -1189,41 +1361,6 @@ static void guard_sum(struct vl *L, const struct red *r, uint32_t m, uint32_t fa
 	}
 }
 
-/* An index as root + c: through casts to as wide an unsigned integer and
- * add or sub of an immediate, back to an index (iv, or a register the walk
- * does not follow). The guard then checks that the index at iv0 is root's
- * plus c, zero-extended, and that root does not wrap: so in the whole loop
- * (§12.2). 0 when the walk ends elsewhere. */
-static int split_index(const struct vl *L, uint32_t idx, uint32_t *root, int64_t *c)
-{
-	uint32_t r = idx;
-	int64_t k = 0;
-	for (int depth = 0; depth < 8 && r != L->iv; depth++) {
-		if (r >= L->nr || L->nw[r] != 1 || L->kind[r] != K_AFF)
-			return 0;
-		const struct ir_insn *d = &L->f->blocks[L->b].ins[L->def[r]];
-		if (d->op == IR_CAST && d->a[0].kind == IRO_REG && lane_int(rty(L, r)) &&
-		    !is_signed(rty(L, r)) && lane_int(rty(L, d->a[0].reg)) &&
-		    !is_signed(rty(L, d->a[0].reg)) && rty(L, r)->bits >= rty(L, d->a[0].reg)->bits)
-			r = d->a[0].reg;
-		else if (d->op == IR_ADD && d->a[1].kind == IRO_IMM && d->a[0].kind == IRO_REG)
-			k += d->a[1].imm, r = d->a[0].reg;
-		else if (d->op == IR_ADD && d->a[0].kind == IRO_IMM && d->a[1].kind == IRO_REG)
-			k += d->a[0].imm, r = d->a[1].reg;
-		else if (d->op == IR_SUB && d->a[1].kind == IRO_IMM && d->a[0].kind == IRO_REG)
-			k -= d->a[1].imm, r = d->a[0].reg;
-		else
-			break;
-		if (k > (INT64_C(1) << 40) || k < -(INT64_C(1) << 40))
-			return 0;
-	}
-	if (r != L->iv && (r >= L->nr || L->kind[r] != K_AFF))
-		return 0;
-	*root = r;
-	*c = k;
-	return 1;
-}
-
 static int vectorize(struct vl *L)
 {
 	if (!vec_ok(L))
@@ -1294,7 +1431,8 @@ static int vectorize(struct vl *L)
 			break;
 		}
 		uint32_t esz = type_bytes(rty(L, in->dst)->a), g2 = 0;
-		while (g2 < ngrp && !(gbase[g2] == in->a[0].reg && groot[g2] == root && gesz[g2] == esz))
+		while (g2 < ngrp && !(same_value(L, gbase[g2], in->a[0].reg, 0) &&
+				      same_value(L, groot[g2], root, 0) && gesz[g2] == esz))
 			g2++;
 		if (g2 == ngrp) {
 			if (ngrp == VEC_MAX_ACCESS)

@@ -1,0 +1,8 @@
+# The stage vectorize's goldens (docs/simd.md §12): opt = "speed" on a host,
+# the host each case's command names.
+[project]
+name = "vec"
+
+[target]
+host = "linux-aarch64"
+opt = "speed"

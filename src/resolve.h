@@ -204,6 +204,8 @@ struct accel_choice {
 struct fmt_table;
 struct ds_info;
 
+struct ir_cache;
+
 struct program {
 	arena a;
 	/* mote.toml's [target] and [flash] (comptime_run() fills it). */
@@ -257,8 +259,14 @@ struct program {
 	 * the manifest's syntax, before anything is resolved. */
 	const char *core_names[4];
 	uint8_t core_exec_default[4];
+	/* The cache (docs/cache.md), opened by the driver; NULL: none. */
+	struct ir_cache *cache;
 	struct module **mods;
 	uint32_t nmods, capmods;
+	/* The modules found by dotted name (module.c's find_module_named),
+	 * an open-addressed table in the arena (docs/cache.md §8). */
+	struct module_memo { const char *key; struct module *m; } *memo;
+	uint32_t nmemo, capmemo;
 	struct symtab builtins;
 	struct decl error;   /* the one DK_ERROR decl */
 	int parse_errors;    /* lex/parse errors while loading */
@@ -389,6 +397,13 @@ struct core_static {
  * With no files the root module is empty, rooted in the current
  * directory, for program_add_module() to add to. */
 int program_load(struct program *p, const char *const *files, int nfiles, const char *std);
+
+/* The directory of the mote.toml program_load() would find for input
+ * (find_root's: the nearest at or above the input's directory), as a path
+ * prefix into buf; 0 when there is none. The driver reads [target] from it
+ * before loading, so that a project for a host or another family is
+ * loaded once (docs/cache.md §8). */
+int program_find_proj(const char *input, char *buf, size_t cap);
 
 /* program_load(), with the [deps] of the project's mote.toml resolved
  * first (docs/deps.md §1; deps.h). d NULL: [deps] is not read. */

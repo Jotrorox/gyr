@@ -111,32 +111,71 @@ static int is_ref_insn(const struct ir_insn *in)
 		in->op == IR_FNADDR) && in->callee;
 }
 
-/* Marks every function that can reach itself through calls. */
+/* Marks every function that can reach itself through calls: a member of
+ * a strongly connected component of the call graph with more than one
+ * function, or one that calls itself (Tarjan's algorithm, iterative, so
+ * linear in the calls: a breadth-first walk from every function was
+ * quadratic in a deep call chain, docs/cache.md §8). */
 static void find_recursion(struct inl *S)
 {
 	struct ir_program *ir = S->ir;
-	uint32_t *stamp = arena_alloc(&S->a, (S->n ? S->n : 1) * sizeof *stamp);
-	uint32_t *q = arena_alloc(&S->a, (S->n ? S->n : 1) * sizeof *q);
-	for (uint32_t i = 0; i < S->n; i++)
-		stamp[i] = UINT32_MAX;
-	for (uint32_t s = 0; s < S->n; s++) {
-		uint32_t head = 0, tail = 0;
-		q[tail++] = s;
-		while (head < tail && !S->rec[s]) {
-			struct ir_func *g = ir->funcs[q[head++]];
-			for (uint32_t b = 0; b < g->nblocks; b++)
-				for (uint32_t k = 0; k < g->blocks[b].n; k++) {
-					const struct ir_insn *in = &g->blocks[b].ins[k];
-					if (!is_call(in))
-						continue;
-					uint32_t c = in->callee->mark;
-					if (c == s)
-						S->rec[s] = 1;
-					else if (stamp[c] != s) {
-						stamp[c] = s;
-						q[tail++] = c;
-					}
+	uint32_t n = S->n ? S->n : 1;
+	uint32_t *index = arena_alloc(&S->a, n * sizeof *index);
+	uint32_t *low = arena_alloc(&S->a, n * sizeof *low);
+	uint8_t *on = arena_alloc(&S->a, n);
+	uint32_t *stk = arena_alloc(&S->a, n * sizeof *stk);
+	struct fr { uint32_t f, b, k; } *st = arena_alloc(&S->a, n * sizeof *st);
+	uint32_t next = 1, nstk = 0;
+	for (uint32_t r = 0; r < S->n; r++) {
+		if (index[r])
+			continue;
+		uint32_t sp = 0;
+		st[sp++] = (struct fr){r, 0, 0};
+		index[r] = low[r] = next++;
+		stk[nstk++] = r;
+		on[r] = 1;
+		while (sp) {
+			struct fr *t = &st[sp - 1];
+			struct ir_func *g = ir->funcs[t->f];
+			uint32_t down = UINT32_MAX;
+			while (down == UINT32_MAX && t->b < g->nblocks) {
+				if (t->k >= g->blocks[t->b].n) {
+					t->b++;
+					t->k = 0;
+					continue;
 				}
+				const struct ir_insn *in = &g->blocks[t->b].ins[t->k++];
+				if (!is_call(in))
+					continue;
+				uint32_t c = in->callee->mark;
+				if (c == t->f)
+					S->rec[c] = 1;
+				if (!index[c])
+					down = c;
+				else if (on[c] && index[c] < low[t->f])
+					low[t->f] = index[c];
+			}
+			if (down != UINT32_MAX) {
+				index[down] = low[down] = next++;
+				stk[nstk++] = down;
+				on[down] = 1;
+				st[sp++] = (struct fr){down, 0, 0};
+				continue;
+			}
+			uint32_t f = t->f;
+			if (low[f] == index[f]) {
+				uint32_t first = nstk;
+				do
+					on[stk[--first]] = 0;
+				while (stk[first] != f);
+				if (nstk - first > 1)
+					for (uint32_t i = first; i < nstk; i++)
+						S->rec[stk[i]] = 1;
+				nstk = first;
+			}
+			sp--;
+			if (sp && low[f] < low[st[sp - 1].f])
+				low[st[sp - 1].f] = low[f];
 		}
 	}
 }

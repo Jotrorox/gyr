@@ -69,6 +69,16 @@ void warning_plain(const char *fmt, ...) DIAG_PRINTF(1, 2);
 int diag_error_count(void);
 int diag_warning_count(void);
 
+/* The cache's speculative pass (docs/cache.md §3.4): between diag_hold()
+ * and diag_unhold() every message is counted and none is printed (nor
+ * passed to a sink); diag_unhold(h, 1) forgets the counts again, so a
+ * pass that turned out to report something can be run again for real. */
+struct diag_held {
+	int errors, warnings, last_suppressed, held;
+};
+void diag_hold(struct diag_held *h);
+void diag_unhold(const struct diag_held *h, int forget);
+
 /* Prints "N errors generated." and "N warnings generated." if any were
  * reported. */
 void diag_summary(void);

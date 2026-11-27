@@ -87,6 +87,8 @@ options:
   --cores         check: print each core's program and the statics it reaches
   --deps          check: print the resolved dependency table ([deps])
   --locked        refuse a dependency that mote.lock does not record
+  --cache         print what the cache under .mote/cache gave each module
+  --no-cache      neither read nor write the cache (docs/cache.md)
   --after STAGE   ir: print the IR after STAGE: lower, reach, mono,
                   mconst, checks, checkfree, flatten, async or inline
                   (default: the last)

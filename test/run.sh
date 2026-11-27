@@ -21,6 +21,18 @@ export OUT
 
 TESTS=1 "$root/build.sh" || { echo "run.sh: build failed" >&2; exit 2; }
 
+# The cache (docs/cache.md §1) of every mote the suite runs, in one
+# directory that goes when the suite ends: so that no project of the tree
+# gets a .mote/cache, and every golden case runs with the cache on (and
+# warm where cases share modules); test/cache/run.sh runs them cold, warm
+# and without it and compares.
+if [ -z "${MOTE_CACHE:-}" ]; then
+	MOTE_CACHE=$(mktemp -d "${TMPDIR:-/tmp}/mote-cache.XXXXXX") || exit 2
+	export MOTE_CACHE
+	trap 'rm -rf "$MOTE_CACHE"' EXIT
+	trap 'exit 130' INT TERM
+fi
+
 fail=0
 pass=0
 
@@ -118,6 +130,9 @@ if [ $# -eq 0 ]; then
 	# the codesign lines recorded in it (test/sign/fixture.sh made it)
 	run unit:sign "$OUT/test_sign" "$root/test/sign/adhoc.txt"
 	run unit:cache "$OUT/test_cache"
+	# the cache end to end (docs/cache.md §9): a sample cold, warm and
+	# without it, byte for byte; poisoning; stale keys; a root error
+	run cache sh "$root/test/cache/run.sh" "$OUT/mote" "$root"
 	# tools/svd2mote against a miniature SVD (docs/manifest.md §16.4).
 	run tools:svd2mote sh "$root/test/svd2mote.sh" "$OUT"
 	run ir_corpus sh "$root/test/ir_corpus.sh" "$OUT/mote" "$root"

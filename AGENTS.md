@@ -105,6 +105,7 @@ is the short version of the rules both of them set.
 | fuzz `from_bytes` and `Framed` inside the simulator, a new seed per run | `./test/fuzz_bytes.sh 60` (`SEED=a,b,c` for one seed) |
 | run the `#[test]` functions of every `tests/` directory under a path (or of the files given), in the simulator | `./mote test std` (`--until 10ms`: each test's cycle limit; `--target`, `--target rp2040` on the Cortex-M simulator); `./mote test std/drivers/sht40` for one driver |
 | std.http's reader against the corpus of 40 raw requests (`test/http/corpus/*.http`, read into flash at comptime), whole, a byte a read and seven a read, against `test/http/corpus.txt`; the keep-alive server's size (≤ 16 KB with executor and pipe) / its tests alone / the keep-alive loop and its timeout on the full executor | `sh test/http/run.sh ./mote . [rp2350]`, `./mote test std/http`, `./test/run.sh test/http/keepalive` |
+| std.tls, TLS 1.3 behind `[std] features = { net = ["tls"] }` (docs/tls.md): ChaCha20-Poly1305, HMAC, HKDF, SHA-512 and the key schedule against RFC 8439, 4231, 5869, FIPS 180-4 and RFC 8448 in the simulator / X25519, Ed25519 and P-256 against RFC 7748, 8032, 6979 and Wycheproof natively, server and client over `std.test.pipe.wire`, the credentials files made again, the Phase 3 web server with tls serving curl (`CURL`), the client against `openssl s_server` (`OPENSSL`), the record layer's fuzz, the RAM per connection on the C3 (≤ 24 KB) and the host / the fuzz alone, a new seed per run / a credentials file from a key's and certificates' DER | `./mote test std/tls`, `sh test/tls/run.sh ./mote .` (`FUZZ_SECS`, default 5), `sh test/tls/fuzz.sh ./mote . [SECS]` (`SEED=N`, `ROOTS=1`: --check-roots), `./mote run --host H test/tls/mkcred/mkcred.mt -- KEY.der OUT.bin CERT.der…` |
 | the buffer formatter's flash cost: `fmt.write` with every 32-bit conversion ≤ 1024 bytes on the RP2040 and the RP2350, the ATmega328P's recorded (`UPDATE=1` rewrites `test/fmt/write/size.txt`) / its tests | `sh test/fmt/write/size.sh ./mote .`, `./mote test std/fmt` |
 | affine DMA's Done lines on both parts: UART over DMA with the core asleep (over the VCD), RX, a copy, a cancelled wait, a PIO stream fed by DMA, the model's registers, the profile, the write hook; the cache hooks recorded | `test/dma/run.sh ./mote .`, `test/dma/hooks.sh ./mote . rp2350` |
 | the deferred log's decoder written in Mote (docs/fmt.md §10): which decoder mote links (build.sh's bootstrap: stage 0 builds std/fmt/decode as an object for this machine, the final mote links it; x86-64, `MOTE_C_DECODER=1` and coverage builds keep the C one) / `--monitor` byte-identical with both decoders on the committed captures, the Phase 1-3 logs' programs (`FULL=1`: their whole length, `FULL=2` with the ws2812 log's hours) and gen.c's streams (`$OUT/mote-c` is stage 0) / a run's log bytes as a capture | `./mote --version`, `MOTE_C_DECODER=1 ./build.sh`, `sh test/fmt/decoder/run.sh ./mote . [MOTE_C]`, `./mote sim PROG.mt --capture FILE` |
@@ -112,6 +113,7 @@ is the short version of the rules both of them set.
 | shared libraries both ways on the hosts (docs/host.md §19, docs/export.md §11): a program that imports through `[c] shared` (and bindgen), a dynamic ELF (PT_INTERP, DT_NEEDED, GLOB_DAT into a GOT, no PLT) or a Mach-O with more LC_LOAD_DYLIBs, `mote size`'s needed and imports lines and the loader's view read back / a Mote library as a .so or a signed .dylib with its header, its data stacks reserved by the first call / the tests: libm's hypot and zlib's crc32 natively and in `MOTE_CONTAINER_DYNAMIC` (a glibc image: `localhost/debian:arm64`), the CRC from C (clang; `zig cc -target aarch64-linux-gnu` for the .so) and from Python's ctypes (in `MOTE_CONTAINER_PYTHON` for Linux), each half skipped with a line where it cannot run (`UPDATE=1` rewrites `test/hw/host/expected/`) | `./mote build\|size\|run --host NAME PROJECT` (`[run] container_dynamic`, `MOTE_CONTAINER_DYNAMIC`), `./mote build --lib --host macos-aarch64\|linux-aarch64 FILE -o libNAME.dylib\|libNAME.so`, `sh test/hw/host/run.sh ./mote .`, `./test/run.sh test/host/shared` |
 | floats as the shortest text that reads back (docs/fmt.md §11: fmt.ryu on bit patterns, `fmt.write` of f32/f64, `fmt.sink.print` to any sink and stdout) / against 10 000 doubles and 10 000 floats natively, print.mt's output, the tables made again by this libc / the multipliers made again / std.str's tests natively | `sh test/fmt/ryu/run.sh ./mote .`, `tools/build.sh && build-tools/ryu_tables > std/fmt/ryu/tables.mt`, `sh test/str/host.sh ./mote .` |
 | type-check without code generation, and its speed against doc.pdf's 300 ms | `./mote check FILE`, `bench/check.sh` (`UPDATE=1` rewrites `bench/check.txt`) |
+| the cache under `.mote/cache/` (docs/cache.md: on for a project, the root pass's summaries per module, keyed by its root CFGs and its callees' interfaces): what it gave each module / without it (`MOTE_CACHE=DIR` for any program, `MOTE_CACHE=off`) / a sample of the tree's programs cold, warm and without it byte for byte, an entry poisoned by hand, stale keys, a root error / the build-time gates on the synthetic 100 000-line project: a clean build ≤ 8 s, a one-file edit ≤ 2 s, mote check ≤ 300 ms (`UPDATE=1` rewrites this machine's section of `bench/cache/results.md`) / the project alone | `./mote check\|build\|size FILE --cache`, `--no-cache`, `sh test/cache/run.sh ./mote .`, `sh bench/cache/run.sh [MOTE]`, `sh bench/cache/gen.sh DIR [NMODS] [NFNS]` |
 | each core's program and the statics it reaches (core blocks) | `./mote check --cores FILE` (`mote size`, `mote stack`: a line per core) |
 | core blocks on both parts: frames through a ring at four speed pairs, the SIO FIFO and a ring awaited asleep on core 0, size and stack per core locked, the write hook | `sh test/cores/run.sh ./mote .` (`UPDATE=1` rewrites `test/cores/expected/`) |
 | `return e from f` against the same parser with `?` on the ATtiny85 (within 8 bytes) / `Pool(T, N, gen)` against `Pool(T, N)`: one byte per slot and per link, nothing without gen | `sh test/return_from/size.sh ./mote .`, `sh test/pools/size.sh ./mote .` |
@@ -448,6 +450,16 @@ trait `std.net`'s TcpStream implements) and `std.test.pipe` (a stream in
 memory), of the corpus and scripts of `test/http/`, and of a constant
 that names a variant as a pattern (`pat` in `src/ir_lower.c`), with a
 `[T]` constant's length in docs/comptime.md §4;
+`docs/tls.md` is the spec of std.tls (`std/tls/`: TLS 1.3 as server and
+client over any `std.stream.Stream`, the record layer, the key schedule,
+the handshakes, the X.509 parser, the primitives with the new
+constant-time P-256 and what is and is not constant-time, keys and
+certificates as wire structs, `tls.mem` and `[memory] tls`), of the
+feature flag it is behind (`[std] features`' table form, a module's
+`FEATURE` in `src/modreq.c`, `ct_toml_features` and `ct_toml_tls` in
+`src/comptime_io.c`), of the `tls` line of `mote size` (`print_tls` in
+`src/thumb_out.c`, `src/a64_out.c`), of `std.test.pipe.wire`, os.sys's
+`random`, and of `std/tls/tests/` and `test/tls/`;
 `docs/debug.md` is the spec of `src/elf.c`, `src/dwarf.c`, `src/elf_read.c`,
 `src/debug.c`, `src/gdbstub.c` and `src/dap_gdb.c` (the ELF file beside every image and
 its DWARF 5 lines, ranges and Arm frames, the line records the backends
@@ -679,8 +691,16 @@ PE32+ executable and DLL writer, its checksum, `.pdata`/`.xdata` unwind
 records, reader and dump) and of the Windows x86-64 host manifest
 `std/hal/hosts/windows_x86_64/`; `docs/dwarf64.md` is the spec of
 `src/dwarf64.c` (the 64-bit DWARF 5 encoder of the host images, docs/debug.md §14); `docs/cache.md` is the spec of `src/cache.c` (the
-content-addressed IR cache under `.mote/cache/`: its key, its entries,
-tamper detection, atomic writes). When the code and its spec disagree, the code is wrong,
+content-addressed cache under `.mote/cache/`: on and off, the store, its
+keys and the compiler's tag, entries, poisoning, atomic writes, the byte
+coding), of the root pass's use of it (`src/roots.c` §7: units, keys,
+payloads, the replay, held messages and the run without the cache;
+`diag_hold` in `src/diag.c`), of `--cache`, `--no-cache` and `MOTE_CACHE`
+(`open_cache` in `src/driver.c`), of the build-time gates (`bench/cache/`,
+`test/cache/`) and of the speed work that met them (§8: `find_recursion`
+in `src/inline.c`, `mconst_run`'s worklist in `src/opt.c`, the module memo
+in `src/module.c`, keywords in `src/lex.c`, `program_find_proj` and the
+one load in `src/driver.c`). When the code and its spec disagree, the code is wrong,
 or the spec is changed first, in the same commit.
 
 ## Tests

@@ -291,6 +291,14 @@ changes anything adds at least one summary entry, and there are at most
 without a round limit; an acyclic call graph of any depth settles in one
 round plus the confirming one.
 
+With the cache (docs/cache.md §3) the same fixpoint is reached unit by
+unit: a module, or the modules of a cycle of calls between modules, callee
+units first, each iterated as above on its own functions; a unit whose
+key (its functions' CFGs and its callees' interfaces) is in the cache
+takes its summaries from there, and the reporting round replays its
+events and specialisations. A pass that reports anything runs again
+without the cache, so the messages are this section's.
+
 Temporaries (the values of subexpressions) are single-assignment and are
 kept flow-insensitively, joined at their definitions; a temporary used in
 another block than the one that defined it also gets a slot in the state,

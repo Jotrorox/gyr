@@ -34,12 +34,13 @@ const char *tok_spelling(enum tok_kind k)
 /* One table for every word that is not an identifier. */
 static const struct {
 	const char *word;
+	uint32_t len;
 	enum tok_kind kind;
 } keywords[] = {
-#define X(name, spelling) {spelling, TOK_##name},
+#define X(name, spelling) {spelling, sizeof(spelling) - 1, TOK_##name},
 	TOK_KEYWORDS(X)
 #undef X
-#define X(spelling) {spelling, TOK_RESERVED},
+#define X(spelling) {spelling, sizeof(spelling) - 1, TOK_RESERVED},
 	TOK_RESERVED_WORDS(X)
 #undef X
 };
@@ -367,7 +368,9 @@ static void lex_word(struct lexer *l)
 	uint32_t len = l->i - start;
 
 	for (size_t k = 0; k < sizeof keywords / sizeof keywords[0]; k++) {
-		if (strlen(keywords[k].word) == len && memcmp(keywords[k].word, l->s + start, len) == 0) {
+		/* the length and first byte before the bytes (docs/cache.md §8) */
+		if (keywords[k].len == len && keywords[k].word[0] == l->s[start] &&
+		    memcmp(keywords[k].word, l->s + start, len) == 0) {
 			struct token *t = emit(l, keywords[k].kind, start, l->i);
 			if (t->kind == TOK_RESERVED)
 				error_at(t->sp, "'%s' is a reserved keyword", keywords[k].word);
@@ -381,7 +384,7 @@ static int lex_operator(struct lexer *l)
 {
 	uint32_t rest = l->n - l->i;
 	for (size_t k = 0; k < sizeof operators / sizeof operators[0]; k++) {
-		if (operators[k].len <= rest &&
+		if (operators[k].len <= rest && operators[k].text[0] == l->s[l->i] &&
 		    memcmp(operators[k].text, l->s + l->i, operators[k].len) == 0) {
 			emit(l, operators[k].kind, l->i, l->i + operators[k].len);
 			l->i += operators[k].len;

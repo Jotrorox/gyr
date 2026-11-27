@@ -398,6 +398,7 @@ struct a64_cg {
 	uint32_t *blk_lbl;        /* IR block -> local label */
 	uint32_t epi_lbl;         /* epilogue label */
 	uint32_t *uses;           /* per-reg use count (for cmp+cbr fusion) */
+	uint8_t *lane0;           /* NEON: a float splat only fmul reads, by its lane 0 (a64_simd.c) */
 	uint32_t cur_block;
 	uint32_t pos;
 	int skip_next;

@@ -1377,6 +1377,21 @@ static int verify_simd(struct vctx *v)
 	case SIMD_COUNT:
 		return mask && in->n == 1 && d->kind == TY_INT && d->bits == 32 ? 0
 			: fail(v, "simd.count takes a mask and gives u32");
+	case SIMD_CONVERT: {   /* integer lanes: a's, a's from lane off, or a's and b's */
+		const struct type *b = in->n == 2 && in->a[1].kind == IRO_REG ? otype(v, 1) : NULL;
+		if (v->bad)
+			return -1;
+		uint32_t want = !b ? a->len : 2 * a->len;
+		if (in->n == 2 && !b)
+			want = in->a[1].kind == IRO_IMM && in->a[1].imm >= 0 ? d->len : 0;
+		if (mask || d->kind != TY_SIMD || (d->flags & SIMD_MASK) || a->a->kind != TY_INT ||
+		    d->a->kind != TY_INT || in->n < 1 || in->n > 2 || d->len != want ||
+		    (b && !same_ty(a, b)) ||
+		    (in->n == 2 && !b && (uint64_t)in->a[1].imm + d->len > a->len))
+			return fail(v, "simd.convert takes integer lanes (and a first lane, or a second "
+				    "vector) and gives as many of other integers");
+		return 0;
+	}
 	case SIMD_DOT_ADD: {
 		const struct type *b = in->n == 3 ? otype(v, 1) : NULL;
 		if (v->bad || !b || b->kind != TY_SIMD || b->len != a->len * 4 || b->a->bits != 8 ||

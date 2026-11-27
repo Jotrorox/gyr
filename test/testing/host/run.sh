@@ -2,10 +2,11 @@
 # mote test on the AArch64 hosts (docs/tools.md §2.8), against goldens: the
 # cases of this directory run as `mote test --host HOST --until 2s CASE`
 # from here, their stdout, stderr and exit code (in the golden runner's
-# format) against CASE.HOST.expected; and proj/ and speed/ (opt = "speed",
-# docs/host.md §8.5), whose mote.toml names macos-aarch64, as plain `mote
-# test` against proj.expected and speed.expected. A host runs
-# natively when it is this machine, linux-aarch64 else in the container
+# format) against CASE.HOST.expected; and proj/, speed/ and vec/
+# (opt = "speed", docs/host.md §8.5; vec/: the stage vectorize,
+# docs/simd.md §12), whose mote.toml names macos-aarch64, as plain `mote
+# test` against proj.expected, speed.expected and vec.expected. A host
+# runs natively when it is this machine, linux-aarch64 else in the container
 # MOTE_CONTAINER names (docs/host.md §10: e.g. "podman run --rm --init
 # --pull=never -v {dir}:/w:ro docker.io/library/busybox /w/{name}"); a
 # host that can run neither way is skipped with a line. Golden cases
@@ -73,6 +74,7 @@ for h in macos-aarch64 linux-aarch64; do
 	if [ "$h" = macos-aarch64 ]; then
 		golden proj.expected "$here/proj" "$mote" test
 		golden speed.expected "$here/speed" "$mote" test
+		golden vec.expected "$here/vec" "$mote" test
 	fi
 done
 echo "host test: $ran runs, $fail differ"

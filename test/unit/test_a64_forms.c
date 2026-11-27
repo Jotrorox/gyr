@@ -871,6 +871,20 @@ static void all_forms(void)
 			    arr_name[a]);
 	row("a64_vudot", a64_vudot(1, 0, 1, 2), "udot v0.4s, v1.16b, v2.16b");
 	row("a64_vudot", a64_vudot(0, 29, 30, 31), "udot v29.2s, v30.8b, v31.8b");
+	/* the stage vectorize's conversions and fir's multiply by a lane (docs/simd.md §6, §12) */
+	static const char *const wider[3] = {"8h", "4s", "2d"};
+	for (int a = 0; a < 6; a++) {
+		row("a64_vxtl", a64_vxtl(1, a, 0, 1), "ushll%s v0.%s, v1.%s, #0", (a & 1) ? "2" : "",
+		    wider[a >> 1], arr_name[a]);
+		row("a64_vxtl", a64_vxtl(0, a, 30, 31), "sshll%s v30.%s, v31.%s, #0", (a & 1) ? "2" : "",
+		    wider[a >> 1], arr_name[a]);
+		row("a64_vxtn", a64_vxtn(a, 2, 3), "xtn%s v2.%s, v3.%s", (a & 1) ? "2" : "", arr_name[a],
+		    wider[a >> 1]);
+	}
+	row("a64_vfmul_elem", a64_vfmul_elem(A64_ARR_4S, 0, 1, 2, 0), "fmul v0.4s, v1.4s, v2.s[0]");
+	row("a64_vfmul_elem", a64_vfmul_elem(A64_ARR_4S, 4, 5, 31, 3), "fmul v4.4s, v5.4s, v31.s[3]");
+	row("a64_vfmul_elem", a64_vfmul_elem(A64_ARR_2S, 7, 8, 16, 1), "fmul v7.2s, v8.2s, v16.s[1]");
+	row("a64_vfmul_elem", a64_vfmul_elem(A64_ARR_2D, 9, 10, 17, 1), "fmul v9.2d, v10.2d, v17.d[1]");
 }
 
 /* ---- the fixture -------------------------------------------------------------- */

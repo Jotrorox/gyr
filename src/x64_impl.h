@@ -271,6 +271,7 @@ struct x64_fn {
 	int is_helper;
 	int is_export;
 	int indirect;
+	int vex;                /* it has YMM registers: its SSE instructions are VEX.128 (docs/simd.md §7) */
 	uint32_t text_off;
 	uint64_t vaddr;
 	uint32_t size;

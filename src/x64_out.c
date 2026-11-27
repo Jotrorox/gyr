@@ -36,9 +36,33 @@ static int fits_i32(int64_t v)
 	return v >= INT32_MIN && v <= INT32_MAX;
 }
 
+static size_t encode_mi1(const struct x64_mi *m, uint8_t *buf, int32_t disp);
+
 /* One machine instruction into buf (16 bytes), disp the displacement of a
- * branch, call or rip-relative operand; returns its length. */
-static size_t encode_mi(const struct x64_mi *m, uint8_t *buf, int32_t disp)
+ * branch, call or rip-relative operand; returns its length. In a function
+ * with YMM registers (vex) every legacy SSE instruction is its VEX.128
+ * form (docs/simd.md §7). */
+static size_t encode_mi(const struct x64_mi *m, uint8_t *buf, int32_t disp, int vex)
+{
+	size_t n = encode_mi1(m, buf, disp);
+	switch (vex && n ? m->kind : XM_LABEL) {
+	case XM_RAW: case XM_SSE_RR: case XM_SSE_RM: case XM_SSE_MR: case XM_SSE_RM_SYM:
+	case XM_MOVD_XR: case XM_MOVD_RX: case XM_CVTSI2SS: case XM_CVTSI2SD: case XM_CVTTSS2SI:
+	case XM_CVTTSD2SI: {
+		uint8_t v[20];
+		size_t k = x64_vex_of(buf, n, v);
+		if (k && k <= 16) {
+			memcpy(buf, v, k);
+			return k;
+		}
+		return n;
+	}
+	default:
+		return n;
+	}
+}
+
+static size_t encode_mi1(const struct x64_mi *m, uint8_t *buf, int32_t disp)
 {
 	switch (m->kind) {
 	case XM_LABEL:
@@ -203,7 +227,7 @@ static int relax_fn(struct x64_ctx *C, struct x64_fn *fn)
 		uint32_t pos = 0;
 		for (uint32_t i = 0; i < fn->nmi; i++) {
 			fn->offs[i] = pos;
-			size_t n = encode_mi(&fn->mi[i], buf, 0);
+			size_t n = encode_mi(&fn->mi[i], buf, 0, fn->vex);
 			if (!n && fn->mi[i].kind != XM_LABEL && fn->mi[i].kind != XM_LINE &&
 			    fn->mi[i].kind != XM_TRAPMARK)
 				return link_error(C, "x86-64: %s has an instruction the encoder refuses (kind %u)",
@@ -344,7 +368,7 @@ static int put_text(struct x64_ctx *C)
 		struct x64_fn *fn = &C->fns[i];
 		for (uint32_t k = 0; k < fn->nmi; k++) {
 			const struct x64_mi *m = &fn->mi[k];
-			size_t len = encode_mi(m, buf, 0);
+			size_t len = encode_mi(m, buf, 0, fn->vex);
 			if (!len)
 				continue;
 			uint64_t pc = fn->vaddr + fn->offs[k];
@@ -363,7 +387,7 @@ static int put_text(struct x64_ctx *C)
 							  "(±2 GiB)", fn->name);
 				disp = (int32_t)rel;
 			}
-			size_t n = encode_mi(m, img->text + fn->text_off + fn->offs[k], disp);
+			size_t n = encode_mi(m, img->text + fn->text_off + fn->offs[k], disp, fn->vex);
 			if (n != len)
 				return link_error(C, "x86-64: an instruction of %s changed its length", fn->name);
 		}

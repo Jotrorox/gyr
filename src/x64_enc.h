@@ -445,6 +445,10 @@ size_t x64_vextracti128(uint8_t *out, uint8_t dst_xmm, uint8_t src_ymm, uint8_t 
 /* xgetbv: edx:eax = XCR[ecx] */
 size_t x64_xgetbv(uint8_t *out);
 size_t x64_vzeroupper(uint8_t *out);
+/* The VEX.128 form of the legacy SSE instruction in[0..n) into out (at
+ * most n + 1 bytes): what a function with YMM registers runs (docs/simd.md
+ * §7). 0 when the instruction is not one it rewrites. */
+size_t x64_vex_of(const uint8_t *in, size_t n, uint8_t *out);
 
 /* ---- Disassembler ---- */
 

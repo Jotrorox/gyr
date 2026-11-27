@@ -27,6 +27,7 @@
 #include "calls.h"
 #include "cores.h"
 #include "simd.h"
+#include "vectorize.h"
 #include "stacks.h"
 #include "host.h"
 #include "host_dbg.h"
@@ -1105,10 +1106,11 @@ int cmd_check(const struct opts *o)
 /* The IR stages, in order; --after names one (docs/passes.md, and
  * docs/async.md for async). */
 static const char *const ir_stages[] = {"lower", "reach", "mono", "mconst", "checks",
-					"checkfree", "events", "flatten", "async", "inline", "simd"};
+					"checkfree", "events", "flatten", "async", "inline", "vectorize",
+					"simd"};
 static int (*const ir_passes[])(struct ir_program *) = {
 	NULL, pass_reach, pass_mono, pass_mconst, pass_checks, pass_checkfree, pass_events,
-	pass_flatten, pass_async, pass_inline, pass_simd,
+	pass_flatten, pass_async, pass_inline, pass_vectorize, pass_simd,
 };
 #define NSTAGES (sizeof ir_stages / sizeof *ir_stages)
 _Static_assert(sizeof ir_passes / sizeof *ir_passes == NSTAGES, "one pass per IR stage");
@@ -2701,7 +2703,8 @@ static void why_after_inline(const struct opts *o, struct ir_program *ir)
 	int verify = want_verify(o);
 	for (size_t i = 0; i < NSTAGES && diag_error_count() == 0; i++) {
 		if (strcmp(ir_stages[i], "flatten") && strcmp(ir_stages[i], "async") &&
-		    strcmp(ir_stages[i], "inline") && strcmp(ir_stages[i], "simd"))
+		    strcmp(ir_stages[i], "inline") && strcmp(ir_stages[i], "vectorize") &&
+		    strcmp(ir_stages[i], "simd"))
 			continue;
 		ir_passes[i](ir);
 		ir->stage = ir_stages[i];

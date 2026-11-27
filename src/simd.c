@@ -229,6 +229,71 @@ static int has(int arch, uint32_t f, int op, const struct type *v)
 	}
 }
 
+/* Does the set convert the lanes of a (integers) to those of d in one
+ * instruction or a short fixed sequence (§4.2, §5.4)? form 0: d has a's
+ * lanes; 1: d is a's lanes from lane off (a widening part); 2: d is two
+ * a's lanes after each other (a narrowing pair). */
+static int has_conv(int arch, uint32_t f, const struct type *d, const struct type *a, int form,
+		    uint32_t off)
+{
+	if (d->kind != TY_SIMD || a->kind != TY_SIMD || d->a->kind != TY_INT || a->a->kind != TY_INT ||
+	    (d->flags & SIMD_MASK) || (a->flags & SIMD_MASK))
+		return 0;
+	uint32_t db = vec_bytes(d), ab = vec_bytes(a), dbits = d->a->bits, abits = a->a->bits;
+	int half = off == 0 || off == a->len / 2;
+	f = implied(arch, f);
+	if (dbits == abits)   /* the same bits: a move */
+		return form == 0 && db == ab;
+	if (arch == SIMD_ARCH_AARCH64) {
+		if (dbits == 2 * abits)   /* uxtl/sxtl, uxtl2/sxtl2 */
+			return db == 16 && ((form == 0 && ab == 8) || (form == 1 && ab == 16 && half));
+		if (2 * dbits == abits)   /* xtn, xtn2 */
+			return (form == 0 && ab == 16 && db == 8) || (form == 2 && ab == 16 && db == 16);
+		return 0;
+	}
+	if (arch != SIMD_ARCH_X86_64 || db != 16 || ab != 16)
+		return 0;
+	if (dbits == 2 * abits)   /* punpckl/h with zero or the sign */
+		return form == 1 && half;
+	if (2 * dbits == abits)   /* pand and packuswb, packssdw, shufps */
+		return form == 2;
+	return 0;
+}
+
+static struct type *part_type(int arch, uint32_t f, const struct type *v)
+{
+	uint32_t b = vec_bytes(v), p = part_width(arch, f, b);
+	if (!p)
+		return NULL;
+	return p == b ? (struct type *)v : t_simd(v->a, v->len * p / b, v->flags & SIMD_MASK, NULL);
+}
+
+/* The plan of a convert from a to d: per part of d the part of a and the
+ * form (§5.2). Returns whether every part has an entry; with S, writes
+ * them. Defined with the rewrite below. */
+struct sx;
+static int conv_plan(int arch, uint32_t f, const struct type *d, const struct type *a,
+		     struct sx *S, const struct ir_insn *in);
+
+uint32_t simd_vec_bytes(int arch, uint32_t feats)
+{
+	uint32_t w[3];
+	widths(arch, implied(arch, feats), w);
+	return w[0];
+}
+
+int simd_lowers(int arch, uint32_t feats, int op, const struct type *v, const struct type *src)
+{
+	if (!v || v->kind != TY_SIMD)
+		return 0;
+	if (op == SIMD_CONVERT)
+		return src && src->kind == TY_SIMD && conv_plan(arch, feats, v, src, NULL, NULL);
+	struct type *pt = part_type(arch, feats, v);
+	if (!pt || !has(arch, feats, op, pt))
+		return 0;
+	return 1;
+}
+
 /* Why op on v has no entry, for --why: what the set lacks. */
 static const char *lacks(int arch, uint32_t f, int op, const struct type *v, char *buf, size_t n)
 {
@@ -918,8 +983,82 @@ static const struct type *main_vec(const struct sx *S, const struct ir_insn *in)
 	return rtype(S, in->a[0].reg);
 }
 
+/* d's part j: from the part of a that holds its lanes (§5.2). parts_of
+ * gives the operand registers when S is set. */
+static int conv_plan(int arch, uint32_t f, const struct type *d, const struct type *a,
+		     struct sx *S, const struct ir_insn *in)
+{
+	struct type *dp = part_type(arch, f, d), *ap = part_type(arch, f, a);
+	if (!dp || !ap || d->len != a->len)
+		return 0;
+	uint32_t kd = d->len / dp->len, ka = a->len / ap->len, dl = dp->len, sl = ap->len;
+	for (int pass = 0; pass < (S ? 2 : 1); pass++)
+		for (uint32_t j = 0; j < kd; j++) {
+			int form;
+			uint32_t src = j * dl / sl, off = 0;
+			if (dl <= sl) {
+				off = j * dl % sl;
+				form = off == 0 && dl == sl ? 0 : 1;
+			} else if (dl == 2 * sl) {
+				form = 2;
+			} else {
+				return 0;
+			}
+			if (pass == 0) {
+				if (!has_conv(arch, f, dp, ap, form, off) || src + (form == 2) >= ka)
+					return 0;
+				continue;
+			}
+			struct ir_opnd o[2];
+			uint32_t n = 1;
+			o[0] = part_of(S, in->a[0], src);
+			if (form == 1) {
+				o[1] = I(off);
+				n = 2;
+			} else if (form == 2) {
+				o[1] = part_of(S, in->a[0], src + 1);
+				n = 2;
+			}
+			struct shape *ds = parts(S, in->dst);
+			simd_into(S, SIMD_CONVERT, ds->kind == SH_NATIVE ? in->dst : ds->r[j], dp, o, n);
+		}
+	return 1;
+}
+
+/* simd.convert (§4.2): native, part by part, or a cast per lane. */
+static void convert_insn(struct sx *S, const struct ir_insn *in)
+{
+	const struct type *d = rtype(S, in->dst), *a = rtype(S, in->a[0].reg);
+	if (in->n == 1 && S->sh[in->dst].kind != SH_SCALAR && S->sh[in->a[0].reg].kind != SH_SCALAR &&
+	    conv_plan(S->arch, S->feats, d, a, NULL, NULL)) {
+		conv_plan(S->arch, S->feats, d, a, S, in);
+		return;
+	}
+	if (in->n != 1) {   /* a part's form, made here: not seen again */
+		put(S, in);
+		return;
+	}
+	S->vector_ops++;
+	if (S->sh[in->dst].kind != SH_SCALAR || S->sh[in->a[0].reg].kind != SH_SCALAR) {
+		char why[200];
+		S->fallbacks++;
+		note(S->ir, S->f->name, "convert of %s falls back to scalar code (%s)", tys(a),
+		     lacks(S->arch, S->feats, SIMD_CONVERT, d, why, sizeof why));
+	}
+	uint32_t lanes[64], out[64];
+	get_lanes(S, in->a[0], a, lanes);
+	for (uint32_t i = 0; i < d->len; i++)
+		out[i] = e1(S, IR_CAST, lane_type(d), R(lanes[i]));
+	S->scalar_ops += d->len;
+	put_lanes(S, in->dst, d, out);
+}
+
 static void simd_insn(struct sx *S, const struct ir_insn *in)
 {
+	if (in->k == SIMD_CONVERT) {
+		convert_insn(S, in);
+		return;
+	}
 	const struct type *v = main_vec(S, in);
 	int op = (int)in->k;
 	struct shape vs = shape_of(S, v);

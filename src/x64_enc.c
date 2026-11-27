@@ -1685,6 +1685,97 @@ size_t x64_xgetbv(uint8_t *out)
 	return 3;
 }
 
+/* The VEX.128 form of a legacy SSE instruction (docs/x64.md §5.1): what a
+ * function that uses YMM registers runs instead, since a legacy SSE
+ * instruction while a register's upper half is dirty costs a state
+ * transition on Intel's cores (docs/simd.md §7). vvvv is the destination
+ * (nds: the arithmetic, whose legacy form is dst = dst op src), unused
+ * (moves, conversions to a GPR, compares that set flags), or the shifted
+ * register (shift by an immediate). Returns the new length, or 0 for an
+ * instruction it does not know (left as it is). */
+enum { VX_NONE, VX_NDS, VX_SHIFT, VX_KEEP };
+
+static int vex_form(int pp, int map, uint8_t opc, int reg_form)
+{
+	int scalar = pp == 2 || pp == 3;   /* F3, F2 */
+	if (map == 1) {
+		switch (opc) {
+		case 0x10:
+			return scalar ? (reg_form ? VX_NDS : VX_NONE) : VX_NONE;
+		case 0x11:
+			return scalar && reg_form ? VX_KEEP : VX_NONE;
+		case 0x28: case 0x29: case 0x6f: case 0x7f: case 0x6e: case 0x7e: case 0xd6: case 0xd7:
+		case 0x70: case 0x2e: case 0x2f: case 0x2c: case 0x2d: case 0x5b: case 0xe6:
+			return VX_NONE;
+		case 0x51: case 0x5a:
+			return scalar ? VX_NDS : VX_NONE;
+		case 0x2a: case 0xc2: case 0xc6:
+			return VX_NDS;
+		case 0x71: case 0x72: case 0x73:
+			return pp == 1 && reg_form ? VX_SHIFT : VX_KEEP;
+		default:
+			break;
+		}
+		if ((opc >= 0x54 && opc <= 0x5f) || (opc >= 0x60 && opc <= 0x6d) ||
+		    (opc >= 0x74 && opc <= 0x76) || (opc >= 0xd1 && opc <= 0xd5) ||
+		    (opc >= 0xd8 && opc <= 0xdf) || (opc >= 0xe0 && opc <= 0xe5) ||
+		    (opc >= 0xe8 && opc <= 0xef) || (opc >= 0xf1 && opc <= 0xf6) ||
+		    (opc >= 0xf8 && opc <= 0xfe))
+			return VX_NDS;
+		return VX_KEEP;
+	}
+	if (map == 2 && pp == 1) {
+		if (opc <= 0x0b || opc == 0x28 || opc == 0x29 || opc == 0x2b || (opc >= 0x37 && opc <= 0x40))
+			return VX_NDS;
+		if (opc == 0x17 || (opc >= 0x1c && opc <= 0x1e) || (opc >= 0x20 && opc <= 0x25) ||
+		    (opc >= 0x30 && opc <= 0x35))
+			return VX_NONE;
+	}
+	return VX_KEEP;
+}
+
+size_t x64_vex_of(const uint8_t *in, size_t n, uint8_t *out)
+{
+	size_t p = 0;
+	int pp = 0, map = 1, w = 0, r = 0, x = 0, b = 0;
+	if (!in || !out || n < 3)
+		return 0;
+	if (in[p] == 0x66 || in[p] == 0xf3 || in[p] == 0xf2) {
+		pp = in[p] == 0x66 ? 1 : in[p] == 0xf3 ? 2 : 3;
+		p++;
+	}
+	if (p < n && (in[p] & 0xf0) == 0x40) {
+		w = (in[p] >> 3) & 1;
+		r = (in[p] >> 2) & 1;
+		x = (in[p] >> 1) & 1;
+		b = in[p] & 1;
+		p++;
+	}
+	if (p + 2 > n || in[p] != 0x0f)
+		return 0;
+	p++;
+	if (in[p] == 0x38 || in[p] == 0x3a) {
+		map = in[p] == 0x38 ? 2 : 3;
+		p++;
+	}
+	if (p + 2 > n)
+		return 0;
+	uint8_t opc = in[p], modrm = in[p + 1];
+	int reg_form = (modrm >> 6) == 3;
+	int form = vex_form(pp, map, opc, reg_form);
+	uint8_t v = 0;
+	if (form == VX_KEEP)
+		return 0;
+	if (form == VX_NDS)
+		v = (uint8_t)(((modrm >> 3) & 7) | (r << 3));
+	else if (form == VX_SHIFT)
+		v = (uint8_t)((modrm & 7) | (b << 3));
+	size_t k = 0;
+	emit_vex(out, &k, map, pp, 0, w, (uint8_t)(r << 3), v, x, b);
+	memcpy(out + k, in + p, n - p);
+	return k + (n - p);
+}
+
 size_t x64_vzeroupper(uint8_t *out)
 {
 	if (!out)

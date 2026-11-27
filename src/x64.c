@@ -1069,8 +1069,10 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 		}
 	}
 	x64_place_label(C, g.epi_lbl);
-	if (x64_uses_ymm(&g))
+	if (x64_uses_ymm(&g)) {
+		g.fn->vex = 1;
 		x64_em_raw(C, (const uint8_t *)"\xc5\xf8\x77", 3);   /* vzeroupper */
+	}
 	if (g.has_frame) {
 		for (int k = 0; k < nsgpr; k++)
 			x64_em_mov_rm(C, X64_SZ64, sgpr[k],

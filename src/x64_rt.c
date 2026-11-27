@@ -10,8 +10,9 @@
  * each (docs/host.md §13.1); main's thread's block for the TLS base
  * (docs/threads.md §4); the SIGSEGV/SIGBUS handler on an alternate stack
  * that names a guard page's stack; --check-roots' main stack (§13.2); the
- * #[isr(SIG)] handlers (§16); then main, the statics (--statics), a test
- * image's stacks line, and exit_group.
+ * #[isr(SIG)] handlers (§16); a profiling image's sampler (src/x64_prof.c,
+ * docs/prof.md §2); then main, the samples, the statics (--statics), a
+ * test image's stacks line, and exit_group.
  *
  * The helpers' conventions (x64_sel.c calls them): __mote_trap (edi the
  * reason; never returns), __mote_exit (edi the status), __mote_sigmask
@@ -217,6 +218,8 @@ static void emit_trap_helper(struct x64_ctx *C)
 		emit_test_trap_line(C);
 	if (C->flags & HOST_OPT_STATICS)
 		x64_em_call_sym(C, x64_need_helper(C, X64H_STATICS));
+	if (C->flags & HOST_OPT_PROF)   /* the samples (docs/prof.md §3) */
+		x64_em_call_sym(C, x64_need_helper(C, X64H_PROF_DUMP));
 	x64_em_lea(C, X64_RDI, AT(X64_RBX, X64_TRAP_EXIT_BASE));
 	exit_group(C);
 }
@@ -229,6 +232,8 @@ static void emit_exit_helper(struct x64_ctx *C)
 	fn->stack_frame = 16u;
 	x64_em_mov_rr(C, X64_SZ32, X64_RBX, X64_RDI);
 	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 8);
+	if (C->flags & HOST_OPT_PROF)   /* the samples (docs/prof.md §3) */
+		x64_em_call_sym(C, x64_need_helper(C, X64H_PROF_DUMP));
 	if (C->flags & HOST_OPT_STATICS)
 		x64_em_call_sym(C, x64_need_helper(C, X64H_STATICS));
 	x64_em_mov_rr(C, X64_SZ32, X64_RDI, X64_RBX);
@@ -950,6 +955,11 @@ void x64_emit_helpers(struct x64_ctx *C)
 			case X64H_THREAD_REAP:
 				x64_emit_thread_helpers(C, (enum x64_helper)h);
 				break;
+			case X64H_PROF_START: case X64H_PROF_SIG: case X64H_PROF_DUMP:
+			case X64H_PROF_THREAD: case X64H_PROF_TERM: case X64H_PROF_PUT:
+			case X64H_PROF_TEXT:
+				x64_prof_helper(C, (enum x64_helper)h);   /* docs/prof.md §2 */
+				break;
 			case X64H__COUNT: break;
 			}
 		}
@@ -1143,11 +1153,13 @@ void x64_emit_start(struct x64_ctx *C)
 		emit_ds_map(C);
 	if (C->nthreads)
 		x64_emit_thread_start(C);
-	if (ds || C->check_roots || C->nthreads)
+	if (ds || C->check_roots || C->nthreads || (C->flags & HOST_OPT_PROF))
 		emit_guard_handler(C);
 	if (C->check_roots)
 		emit_main_stack(C);
 	emit_signal_handlers(C);
+	if (C->flags & HOST_OPT_PROF)   /* the sampler (docs/prof.md §2) */
+		x64_em_call_sym(C, x64_need_helper(C, X64H_PROF_START));
 
 	int bench = (C->flags & HOST_OPT_BENCH) && C->main_sym != UINT32_MAX;
 	if (bench) {
@@ -1169,6 +1181,8 @@ void x64_emit_start(struct x64_ctx *C)
 		x64_em_call_sym(C, C->main_sym);
 	}
 	x64_em_mov_rr(C, X64_SZ32, X64_RBX, X64_RAX);   /* main's status, kept */
+	if (C->flags & HOST_OPT_PROF)   /* the samples (docs/prof.md §3) */
+		x64_em_call_sym(C, x64_need_helper(C, X64H_PROF_DUMP));
 	if (bench)
 		x64_em_call_sym(C, x64_need_helper(C, X64H_BENCH));
 	if (C->flags & HOST_OPT_STATICS)

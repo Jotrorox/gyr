@@ -327,6 +327,11 @@ if [ $# -eq 0 ]; then
 	# program benched whole, the failures; skipped with a line where no host
 	# runs.
 	run host:bench sh "$root/test/bench/run.sh" "$OUT/mote" "$root"
+	# mote prof's Done lines (docs/prof.md §7) on each source that runs here:
+	# the line counter > 95 % in count_newlines, the HTTP server's serve
+	# instances and wait call, two workers named, a run ended by --until,
+	# raw lines read back; skipped with a line where a source cannot run.
+	run prof sh "$root/test/prof/run.sh" "$OUT/mote" "$root"
 	# Goose's sixteen benchmarks ported to Mote (bench/goose, task 71): each at
 	# its small size, natively, its lines against Goose's; skipped with a line
 	# on a machine that is no AArch64 host. The comparison with Goose itself

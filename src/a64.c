@@ -1187,6 +1187,8 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 	C.bss_mincore_sym = UINT32_MAX;
 	C.bss_cpu_sym = UINT32_MAX;
 	C.bss_tkey_sym = UINT32_MAX;
+	C.bss_prof_sym = UINT32_MAX;
+	C.bss_prof_out_sym = UINT32_MAX;
 	C.nthreads = ir->nthreads < A64_MAX_THREADS ? ir->nthreads : A64_MAX_THREADS;
 	for (uint32_t k = 0; k <= A64_MAX_THREADS; k++)
 		C.tdesc_sym[k] = UINT32_MAX;

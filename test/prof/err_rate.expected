@@ -1,0 +1,5 @@
+--- stderr
+mote: error: prof: --rate '50': samples a second, 100 to 4000 (docs/prof.md §1)
+mote: error: prof: --event 'bogus': cycles or cpu-clock (docs/prof.md §2.3)
+2 errors generated.
+--- exit 2

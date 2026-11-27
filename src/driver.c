@@ -37,6 +37,7 @@
 #include "opt.h"
 #include "loaded.h"
 #include "power.h"
+#include "prof.h"
 #include "program.h"
 #include "contract.h"
 #include "resolve.h"
@@ -164,7 +165,6 @@ static int not_yet(const struct opts *o)
 
 int cmd_new(const struct opts *o) { return not_yet(o); }
 int cmd_doc(const struct opts *o) { return not_yet(o); }
-int cmd_prof(const struct opts *o) { return not_yet(o); }
 
 
 /* mote lex: one token per line, KIND text @line:col. NEWLINE prints its
@@ -1483,7 +1483,7 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 		unsigned f = (p->opt == 2 ? HOST_OPT_SPEED : 0) | (o->debug ? HOST_OPT_DEBUG : 0) |
 			     (o->check_roots ? HOST_OPT_CHECK_ROOTS : 0) | (dyn ? HOST_OPT_DYNAMIC : 0) |
 			     (extra & (HOST_OPT_TEST | HOST_OPT_BENCH | HOST_OPT_STATICS | HOST_OPT_LIB |
-				       HOST_OPT_SHARED));
+				       HOST_OPT_SHARED | HOST_OPT_PROF));
 		/* a Mach-O is signed with its file's name, as codesign and mote
 		 * sign name it (docs/host.md §11) */
 		const char *ident = path;
@@ -1499,7 +1499,7 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 		/* the x86-64 backend (docs/x64.md): the same image record */
 		unsigned f = (p->opt == 2 ? HOST_OPT_SPEED : 0) | (o->debug ? HOST_OPT_DEBUG : 0) |
 			     (o->check_roots ? HOST_OPT_CHECK_ROOTS : 0) |
-			     (extra & (HOST_OPT_TEST | HOST_OPT_BENCH | HOST_OPT_STATICS));
+			     (extra & (HOST_OPT_TEST | HOST_OPT_BENCH | HOST_OPT_STATICS | HOST_OPT_PROF));
 		hb->a64 = x64_build(hb->ir, hm, f);
 		if (hb->a64) {
 			hb->bytes = hb->a64->bytes;
@@ -1582,15 +1582,20 @@ static const char *host_image_kind(const struct host_manifest *hm, const struct 
 
 /* mote build for a host: the image (NAME beside nothing: in the current
  * directory, or -o), the listing with --asm, a line for the file. */
+static int prof_config(const struct opts *o, struct program *p);
+
 static int build_host(const struct opts *o, struct program *p)
 {
 	struct host_build hb;
+	memset(&hb, 0, sizeof hb);
 	int bad = 0;
 	char path[4200];
 	image_path(o, path, sizeof path);
 	if (!o->output)   /* an executable has no suffix */
 		path[strlen(path) - 4] = '\0';
-	if (host_backend(o, p, &hb, path) == 0) {
+	if (o->prof_image && prof_config(o, p) != 0)   /* docs/prof.md §1.1 */
+		return 1;
+	if (host_backend_flags(o, p, &hb, o->prof_image ? HOST_OPT_PROF : 0, path) == 0) {
 		const struct host_manifest *hm = p->host_mf;
 		if (o->asm_) {
 			if (hm->arch == HOST_ARCH_AARCH64)
@@ -2494,7 +2499,12 @@ int cmd_build(const struct opts *o)
 	struct program p;
 	int rc, bad_out = 0;
 	int fe = front_end(o, &p, &rc, 0);
-	if (fe && p.host_mf && o->lib) {
+	if (fe && o->prof_image && (!p.host_mf || o->lib)) {
+		error_plain("build: --prof makes a host program's profiling image (docs/prof.md §1.1); %s",
+			    o->lib ? "a library has no _start to start the sampler" : "a part's program is "
+			    "timed call by call by mote sim --profile");
+		bad_out = 1;
+	} else if (fe && p.host_mf && o->lib) {
 		bad_out = build_host_lib(o, &p);
 	} else if (fe && p.host_mf) {
 		bad_out = build_host(o, &p);
@@ -7060,6 +7070,437 @@ int cmd_bench(const struct opts *o)
 	if (rc != 0)
 		return EXIT_USAGE;
 	return diag_error_count() ? EXIT_ERRORS : EXIT_OK;
+}
+
+/* ---- mote prof (docs/prof.md) ------------------------------------------------ */
+
+/* A profiled run's stderr: the profiler's lines kept (malloc'd, at most
+ * PROF_STDERR_MAX bytes), every other line passed on to mote's stderr. */
+struct prof_run {
+	char *text;
+	size_t len, cap;
+	int over;                    /* PROF_STDERR_MAX reached: the rest dropped */
+	char line[PROF_LINE_MAX];
+	size_t n;
+	int long_line;               /* the line is longer than the buffer: passed on as it comes */
+	int blank;                   /* an empty line held back: the dump's leading newline */
+	char trap[160];              /* the image's "mote: trap: WHY", when it trapped */
+};
+
+static void prof_keep(struct prof_run *r, const char *s, size_t n)
+{
+	if (r->over || r->len + n + 1 > PROF_STDERR_MAX) {
+		r->over = 1;
+		return;
+	}
+	if (r->len + n + 1 > r->cap) {
+		size_t c = r->cap ? r->cap * 2 : 65536;
+		while (c < r->len + n + 1)
+			c *= 2;
+		r->text = realloc(r->text, c);
+		if (!r->text)
+			abort();
+		r->cap = c;
+	}
+	memcpy(r->text + r->len, s, n);
+	r->len += n;
+	r->text[r->len++] = '\n';
+}
+
+static void prof_line(struct prof_run *r)
+{
+	if (prof_is_line(r->line, r->n)) {
+		r->blank = 0;   /* the dump's leading newline: not the program's */
+		prof_keep(r, r->line, r->n);
+	} else if (r->n == 0 && !r->blank) {
+		r->blank = 1;
+	} else {
+		if (r->n > 12 && !memcmp(r->line, "mote: trap: ", 12) && !r->trap[0])
+			snprintf(r->trap, sizeof r->trap, "%.*s", (int)(r->n - 12), r->line + 12);
+		if (r->blank)
+			fputc('\n', stderr);
+		r->blank = r->n == 0;
+		if (r->n)
+			fprintf(stderr, "%.*s\n", (int)r->n, r->line);
+	}
+	r->n = 0;
+}
+
+static void prof_bytes(struct prof_run *r, const char *buf, size_t got)
+{
+	for (size_t i = 0; i < got; i++) {
+		if (buf[i] == '\n') {
+			if (r->long_line) {
+				fputc('\n', stderr);
+				r->long_line = 0;
+				r->n = 0;
+			} else {
+				prof_line(r);
+			}
+		} else if (r->long_line) {
+			fputc(buf[i], stderr);
+		} else if (r->n < sizeof r->line) {
+			r->line[r->n++] = buf[i];
+		} else {   /* no line of the profiler is this long */
+			if (r->blank)
+				fputc('\n', stderr);
+			r->blank = 0;
+			fwrite(r->line, 1, r->n, stderr);
+			fputc(buf[i], stderr);
+			r->n = 0;
+			r->long_line = 1;
+		}
+	}
+}
+
+/* Runs argv with its stdout on mote's stderr and its stderr read through
+ * prof_bytes; limit_ms (0: none): then SIGTERM to its group, its output read
+ * on until it closes or RUN_TERM_MS pass, then SIGKILL. The exit status, 128
+ * + the signal that ended it, or -1 when it did not start. */
+static int prof_child(char *const argv[], uint64_t limit_ms, struct prof_run *r, int *stopped)
+{
+	int fd[2];
+	*stopped = 0;
+	if (pipe(fd) != 0)
+		return -1;
+	fflush(stdout);
+	fflush(stderr);
+	pid_t pid = fork();
+	if (pid < 0) {
+		close(fd[0]);
+		close(fd[1]);
+		return -1;
+	}
+	if (pid == 0) {
+		setpgid(0, 0);
+		dup2(2, 1);
+		dup2(fd[1], 2);
+		close(fd[0]);
+		close(fd[1]);
+		execv(argv[0], argv);
+		fprintf(stderr, "mote: prof: cannot execute '%s'\n", argv[0]);
+		_exit(127);
+	}
+	close(fd[1]);
+	uint64_t deadline = limit_ms ? now_ms() + limit_ms : 0, kill_at = 0;
+	for (;;) {
+		uint64_t t = now_ms();
+		if (deadline && !*stopped && t >= deadline) {
+			*stopped = 1;
+			kill(-pid, SIGTERM);
+			kill_at = t + RUN_TERM_MS;
+		}
+		if (kill_at && t >= kill_at) {
+			kill(-pid, SIGKILL);
+			break;
+		}
+		uint64_t until = kill_at ? kill_at : deadline;
+		int wait = until ? (int)(until - t > 1000 ? 1000 : until - t) : 1000;
+		struct pollfd pf = {fd[0], POLLIN, 0};
+		if (poll(&pf, 1, wait) <= 0)
+			continue;
+		char buf[65536];
+		ssize_t got = read(fd[0], buf, sizeof buf);
+		if (got == 0)
+			break;
+		if (got < 0) {
+			if (errno == EINTR || errno == EAGAIN)
+				continue;
+			break;
+		}
+		prof_bytes(r, buf, (size_t)got);
+	}
+	if (r->n)
+		prof_line(r);
+	if (r->blank)
+		fputc('\n', stderr);
+	close(fd[0]);
+	int st = 0;
+	for (;;) {
+		pid_t w = waitpid(pid, &st, kill_at ? WNOHANG : 0);
+		if (w == pid || (w < 0 && errno != EINTR))
+			break;
+		if (kill_at && now_ms() >= kill_at + RUN_TERM_MS) {
+			kill(-pid, SIGKILL);
+			kill_at = 0;
+		} else if (kill_at) {
+			poll(NULL, 0, 10);
+		}
+	}
+	kill(-pid, SIGKILL);   /* anything else the group started */
+	if (WIFSIGNALED(st))
+		return 128 + WTERMSIG(st);
+	return WIFEXITED(st) ? WEXITSTATUS(st) : 1;
+}
+
+/* The whole file at path, malloc'd and NUL-ended; NULL after reporting. */
+static char *prof_read_file(const char *path, size_t *len)
+{
+	FILE *f = fopen(path, "rb");
+	if (!f) {
+		error_plain("prof: cannot read '%s'", path);
+		return NULL;
+	}
+	size_t cap = 65536, n = 0;
+	char *t = malloc(cap);
+	if (!t)
+		abort();
+	for (;;) {
+		if (n + 4096 + 1 > cap) {
+			if (cap >= PROF_STDERR_MAX) {
+				fclose(f);
+				free(t);
+				error_plain("prof: '%s' is over PROF_STDERR_MAX = %u bytes", path, PROF_STDERR_MAX);
+				return NULL;
+			}
+			cap *= 2;
+			t = realloc(t, cap);
+			if (!t)
+				abort();
+		}
+		size_t got = fread(t + n, 1, 4096, f);
+		n += got;
+		if (got < 4096)
+			break;
+	}
+	fclose(f);
+	t[n] = '\0';
+	*len = n;
+	return t;
+}
+
+/* --source, --event and --rate (docs/prof.md §1) checked against the
+ * program's host and set in p for the backend and the async lowering: 0,
+ * or -1 after reporting. */
+static int prof_check_opts(const struct opts *o, unsigned long *hz)
+{
+	int bad = 0;
+	*hz = PROF_RATE_DEFAULT;
+	if (o->rate) {
+		char *end;
+		*hz = strtoul(o->rate, &end, 10);
+		if (*end || end == o->rate || *hz < PROF_RATE_MIN || *hz > PROF_RATE_MAX) {
+			error_plain("prof: --rate '%s': samples a second, %u to %u (docs/prof.md §1)", o->rate,
+				    PROF_RATE_MIN, PROF_RATE_MAX);
+			bad = 1;
+		}
+	}
+	if (o->source && strcmp(o->source, "timer") && strcmp(o->source, "perf")) {
+		error_plain("prof: --source '%s': timer or perf (docs/prof.md §1)", o->source);
+		bad = 1;
+	}
+	if (o->event && strcmp(o->event, "cycles") && strcmp(o->event, "cpu-clock")) {
+		error_plain("prof: --event '%s': cycles or cpu-clock (docs/prof.md §2.3)", o->event);
+		bad = 1;
+	}
+	if (o->event && o->source && strcmp(o->source, "perf")) {
+		error_plain("prof: --event chooses the perf source's event; the timer has none");
+		bad = 1;
+	}
+	return bad ? -1 : 0;
+}
+
+static int prof_config(const struct opts *o, struct program *p)
+{
+	const struct host_manifest *hm = p->host_mf;
+	unsigned long hz;
+	int bad = prof_check_opts(o, &hz) != 0;
+	int source = o->source ? !strcmp(o->source, "perf")
+		: hm && hm->os == HOST_OS_LINUX ? PROF_SRC_PERF : PROF_SRC_TIMER;
+	if (!bad && hm && source == PROF_SRC_PERF && hm->os != HOST_OS_LINUX) {
+		error_plain("prof: the perf source is Linux's perf_event_open; %s has the timer source "
+			    "(docs/prof.md §2.2)", hm->name);
+		bad = 1;
+	}
+	if (bad)
+		return -1;
+	p->prof = 1;
+	p->prof_rate = (uint32_t)hz;
+	p->prof_source = (uint8_t)source;
+	p->prof_event = !o->event ? PROF_EV_ANY : !strcmp(o->event, "cycles") ? PROF_EV_CYCLES
+		: PROF_EV_CLOCK;
+	return 0;
+}
+
+/* mote prof (docs/prof.md §1): the program built as a profiling image, run
+ * once, its samples attributed and printed. */
+int cmd_prof(const struct opts *o)
+{
+	if (o->ninputs == 0) {
+		error_plain("prof: no input file (give the program to profile)");
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	uint64_t limit = 0;
+	unsigned long hz;
+	if (o->until && host_until_ms(o->until, &limit) != 0) {
+		error_plain("prof: --until '%s' is not a time; it is the run's wall-clock limit (a number "
+			    "and ns, us, ms, s or min)", o->until);
+	}
+	prof_check_opts(o, &hz);
+	if (o->output && !o->flame)
+		error_plain("prof: -o FILE is where --flame writes the folded stacks");
+	if (o->raw && (o->flame || o->samples))
+		error_plain("prof: --raw prints the samples of a run as they came, unattributed: not with "
+			    "--flame or --samples");
+	if (diag_error_count()) {
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	struct opts d = *o;
+	int first_arg = o->dashdash ? o->dashdash - 1 : 1;
+	if (first_arg < 1)
+		first_arg = 1;
+	d.ninputs = 1;
+	d.output = NULL;
+	struct program p;
+	int rc, status = -2, failed = 0;
+	char dir[4096] = "", path[4400] = "";
+	struct prof_run run;
+	memset(&run, 0, sizeof run);
+	int built = front_end(&d, &p, &rc, 0);
+	if (built) {
+		struct host_build hb = {0};
+		const struct host_manifest *hm = p.host_mf;
+		char name[256];
+		image_path(&d, path, sizeof path);
+		snprintf(name, sizeof name, "%.*s", (int)(strlen(path) - 4), path);
+		path[0] = '\0';
+		if (!hm) {
+			if (p.manifest)
+				error_plain("prof: %s is a part: mote sim --profile times every call of a part's "
+					    "program (docs/stack.md)", p.manifest->name);
+			else
+				error_plain("prof: no host: --host NAME or mote.toml's [target] host names the "
+					    "machine the program runs on (docs/prof.md §1)");
+			failed = 1;
+		} else if (prof_config(o, &p) != 0) {
+			failed = 1;
+		} else if (!o->samples && !host_is_native(hm) && !host_container_dyn(&p)) {
+			error_plain("prof: host %s is not this machine, and neither mote.toml's [run] container "
+				    "nor %s names a command to run its image in (docs/host.md §10)",
+				    hm->name, host_container_var(hm));
+			failed = 1;
+		} else if (host_backend_flags(&d, &p, &hb, HOST_OPT_PROF, name) != 0) {
+			failed = 1;
+		}
+		if (!failed && o->samples) {
+			size_t len = 0;
+			char *text = prof_read_file(o->samples, &len);
+			if (!text)
+				failed = 1;
+			run.text = text;
+			run.len = len;
+			status = 0;
+		} else if (!failed) {
+			const char *tmp = getenv("TMPDIR");
+			snprintf(dir, sizeof dir, "%s/mote-prof.XXXXXX", tmp && *tmp ? tmp : "/tmp");
+			if (!mkdtemp(dir)) {
+				error_plain("prof: cannot make a temporary directory '%s'", dir);
+				dir[0] = '\0';
+				failed = 1;
+			} else {
+				snprintf(path, sizeof path, "%s/%s", dir, name);
+				int stopped = 0;
+				const char *const *args = o->inputs + first_arg;
+				int nargs = o->ninputs - first_arg;
+				if (host_write(&hb, hm, path) != 0) {
+					failed = 1;
+				} else if (host_is_native(hm)) {
+					char *argv[OPTS_MAX_INPUTS + 2];
+					argv[0] = path;
+					for (int i = 0; i < nargs; i++)
+						argv[1 + i] = (char *)args[i];
+					argv[1 + nargs] = NULL;
+					status = prof_child(argv, limit, &run, &stopped);
+				} else {
+					char cmd[RUN_CMD_MAX];
+					int dyn = hb.a64 && hb.a64->loader != NULL;
+					const char *ctr = dyn ? host_container_dyn(&p) : host_container(&p);
+					if (!ctr) {
+						error_plain("prof: the image is static, and neither [run] container nor "
+							    "MOTE_CONTAINER names a command to run it in (docs/host.md §10)");
+						failed = 1;
+					} else if (container_cmd(cmd, sizeof cmd, ctr, dir, name, args, nargs)) {
+						error_plain("prof: the [run] container command with its arguments is over "
+							    "RUN_CMD_MAX = %d bytes", RUN_CMD_MAX);
+						failed = 1;
+					} else {
+						char *argv[] = {"/bin/sh", "-c", cmd, NULL};
+						status = prof_child(argv, limit, &run, &stopped);
+					}
+				}
+				if (!failed && status == -1) {
+					error_plain("prof: cannot start '%s'", path);
+					failed = 1;
+				}
+				if (run.over)
+					error_plain("prof: the run wrote more than PROF_STDERR_MAX = %u bytes of samples; "
+						    "the rest were dropped", PROF_STDERR_MAX);
+				if (stopped && status == 128 + SIGTERM)
+					status = 0;   /* ended at --until, as asked */
+			}
+		}
+		if (!failed && status >= 0) {
+			/* a refusal of the source (docs/prof.md §2.3) */
+			const char *ref = run.text ? strstr(run.text, "mote: prof refused ") : NULL;
+			if (ref) {
+				unsigned long e = strtoul(ref + 19, NULL, 16);
+				if (e == 12)   /* ENOMEM: the buffer's mapping */
+					error_plain("prof: the image could not map its sample buffer of %u records "
+						    "(ENOMEM, docs/prof.md §2.1)", PROF_SAMPLES);
+				else
+					error_plain("prof: perf_event_open was refused (errno %lu, %s): a container's "
+						    "seccomp profile, an emulator, or kernel.perf_event_paranoid; "
+						    "--source timer samples with SIGPROF instead (docs/prof.md §2.3)",
+						    e, prof_errno_name(e));
+				failed = 1;
+			} else if (o->raw) {
+				fwrite(run.text ? run.text : "", 1, run.len, stdout);
+			} else {
+				FILE *fo = NULL;
+				if (o->flame && o->output) {
+					fo = fopen(o->output, "w");
+					if (!fo) {
+						error_plain("prof: cannot write '%s'", o->output);
+						failed = 1;
+					}
+				}
+				char label[1100];
+				snprintf(label, sizeof label, "%s", o->project ? o->project : o->inputs[0]);
+				struct prof_opts po = {label, o->flame, fo, o->verbose};
+				if (!failed && prof_report(&po, &p, hb.ir, hb.a64, run.text ? run.text : "",
+							   run.len) < 0)
+					failed = 1;
+				if (fo && fclose(fo) != 0) {
+					error_plain("prof: cannot write '%s'", o->output);
+					failed = 1;
+				}
+			}
+			if (!failed && status != 0) {
+				if (run.trap[0])
+					error_plain("prof: the program trapped: %s", run.trap);
+				else if (status > 128)
+					error_plain("prof: the program was ended by signal %d (%s)", status - 128,
+						    strsignal(status - 128));
+				else
+					error_plain("prof: the program ended with status %d", status);
+			}
+		}
+		host_build_free(&hb);
+	}
+	if (path[0] && dir[0])
+		remove(path);
+	if (dir[0])
+		rmdir(dir);
+	free(run.text);
+	types_reset();
+	program_free(&p);
+	fflush(stdout);
+	diag_summary();
+	if (rc != 0)
+		return EXIT_USAGE;
+	return diag_error_count() || failed ? EXIT_ERRORS : EXIT_OK;
 }
 
 /* ---- mote fmt (docs/tools.md §4) ------------------------------------------- */

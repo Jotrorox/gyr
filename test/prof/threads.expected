@@ -1,0 +1,20 @@
+prof      threads.mt (macos-aarch64, timer ITIMER_PROF at 1000 Hz, 7 samples over 0.015 s of CPU, 466 a second, 0 lost, 3 threads, 17600 bytes of image)
+self      samples        %  function       line
+                5   71.4 %  worker         threads.mt:20
+                1   14.3 %  main           threads.mt:31
+                1   14.3 %  main (system)  threads.mt:32
+total     samples        %  function
+                5   71.4 %  __mote_thread_entry
+                5   71.4 %  worker
+                2   28.6 %  _start
+                2   28.6 %  main
+lines     samples        %  line
+                4   57.1 %  threads.mt:20
+                1   14.3 %  threads.mt:19
+                1   14.3 %  threads.mt:31
+                1   14.3 %  threads.mt:32
+threads   samples        %  thread
+                3   42.9 %  worker (thread 2)
+                2   28.6 %  main
+                2   28.6 %  worker (thread 3)
+--- exit 0

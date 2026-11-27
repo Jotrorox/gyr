@@ -1,0 +1,4 @@
+--- stderr
+mote: error: prof: the program handles SIGPROF (an #[isr(SIGPROF)] fn), the signal the profiler samples with (docs/prof.md §2)
+1 error generated.
+--- exit 1

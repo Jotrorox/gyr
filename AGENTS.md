@@ -91,6 +91,7 @@ is the short version of the rules both of them set.
 | hal.linux, the hosted HAL (docs/hal_linux.md): the ioctl numbers and layouts against the kernel's headers (`uapi.txt`), a tty over a pty pair (io_uring, epoll, `--check-roots`), and as root on a Linux AArch64 machine that loads modules (`MOTE_HAL_VM`; else `sudo -n` on Linux AArch64, else `podman machine ssh sudo`): gpio-sim's lines driven and read back through sysfs, edges from `sim_gpioN/pull`, the SHT40 driver on i2c-stub (SMBus: §4.2) plain and from tasks, against `kernel.expected` (`UPDATE=1`; `MOTE_HAL_REQUIRED=1`: a skip fails, CI's `hal-linux`) / `uapi.txt` made again from the headers (LINUX_CC or zig; not in the suite) | `sh test/hal_linux/run.sh ./mote .`, `sh test/hal_linux/uapi.sh .` |
 | sign a Mach-O ad hoc again and verify it (docs/host.md §11; `mote build` signs every Mach-O it writes) | `./mote sign FILE` |
 | the host images end to end (docs/host.md §10, §11): hello ≤ 1 KB as a static ELF, ≤ 20 KB as a Mach-O (bench/gates.txt), `readelf -l` and `otool -l` goldens, run natively without codesign, `codesign -dv`, an unsigned copy refused and `mote sign` making it run, `mote run`'s status, `[run] container`; with `MOTE_CONTAINER` the Linux images in a container | `sh test/host/image.sh ./mote .` (`UPDATE=1` rewrites `test/host/expected/`; also run by `test/host/run.sh`) |
+| `mote prof`, the sampling profiler (docs/prof.md, task 84): a host program built as a profiling image and run once (natively, or through the container command), its samples (SIGPROF from `setitimer` on macOS, a perf counter's overflow on Linux: `cycles`, else `cpu-clock`) attributed to source functions through the line table, to tasks by the executor's task pointer and the state's tag, to threads by tid; the table, `--flame` the folded stacks (`-o FILE`: into FILE), `--raw` the image's sample lines, `--samples FILE` such lines attributed without a run (the goldens of `test/prof/`); `mote build --prof` the profiling image alone / the Done lines on each source that runs here: the line counter > 95 % in count_newlines, the HTTP server's serve instances and wait call, two workers named, a run ended by `--until`, raw lines read back (linux-aarch64 in `MOTE_CONTAINER`, linux-x86_64 in `MOTE_CONTAINER_AMD64`; `PROF_VM`: a command that runs the image in a VM itself, e.g. `podman machine ssh {image}`) / the overhead, plain against profiled, under 3 % (`UPDATE=1` writes its line, with `MACHINE`, into `test/prof/results.md`) | `./mote prof [--host NAME] [--source timer\|perf] [--event cycles\|cpu-clock] [--rate HZ] [--until TIME] [--flame [-o FILE]] [--raw] [--samples FILE] [-v] FILE\|DIR [-- ARGS…]`, `./mote build --host NAME --prof FILE`, `sh test/prof/run.sh ./mote .`, `sh test/prof/overhead.sh ./mote .` |
 | `#[bench]` functions (or a program whole) under a host's cycle counter (docs/tools.md §2.9): the median and spread of each over `[bench] runs`, a noisy one refused, `--diff` against `.mote/bench/last.txt`, `--json` / the goldens with the fake counter (`MOTE_BENCH_FAKE`), each AArch64 host that runs here | `./mote bench PATH --host macos-aarch64\|linux-aarch64 [--runs N] [--diff] [--json] [--until 60s]`, `sh test/bench/run.sh ./mote .` (`UPDATE=1` rewrites `test/bench/*.HOST.expected`) |
 | Goose's sixteen benchmarks ported to Mote (docs/host.md §15): each port at its small size natively against Goose's lines (macOS or Linux on AArch64, Linux on x86-64) / both sides built and timed natively at `SIZE` (default large), the table and the geometric mean of bench/goose/results.md (needs Goose built from source; skipped without it) | `sh bench/goose/run.sh ./mote .`, `GOOSE=…/build/goose GOOSE_BENCH=…/bench/goose sh bench/goose/run.sh ./mote . compare` |
 | `#[test]` functions natively on an AArch64 host (docs/tools.md §2.8): a test image, each test a process (in `MOTE_CONTAINER` for a host that is not this machine), `--until` its wall-clock limit (default 10 s), a trap named at its line / the host runner's goldens, both hosts (each skipped with a line where it cannot run) | `./mote test PATH --host macos-aarch64\|linux-aarch64 [--until 2s] [--check-roots]` (or `[target] host` in mote.toml), `sh test/testing/host/run.sh ./mote .` (`UPDATE=1` rewrites `test/testing/host/*.expected`) |
@@ -189,7 +190,8 @@ UF2 part or file (its block table read back), `mote test`'s report,
   `sign`, `block` and `dump-block`, `mote cparse` with
   `-E`, `--skipped`, `--deps` and `--asserts`, `mote bindgen` (the module and its
   report), `mote link --dump` and the link
-  map, `mote size --unsafe`, `mote size --host` of a dynamic image or a
+  map, `mote size --unsafe`, `mote prof`'s table, `--flame` and `--raw`,
+  `mote size --host` of a dynamic image or a
   host library (its loader's view read back: dynamic section, relocations,
   dynamic symbols; dylibs, binds, exports), `mote build X.espimg` and `mote flash
   --dry-run` of an ESP image or project: the image's and the partition
@@ -636,6 +638,14 @@ host files, §12; `[target] wake`, `--wake` and `hal.host.wake_ring` in
 `src/host.c`, `src/comptime_io.c` and `src/ir_lower.c`, §3.4; the echo
 of §3.5 with netclient.c's socket mode), with `test/os/` and
 `test/uring/`;
+`docs/prof.md` is the spec of `mote prof` and `mote build --prof`
+(`cmd_prof` and `prof_config` in `src/driver.c`; `src/prof.c`: the
+samples read, attributed to source functions, tasks and threads, and
+printed), of the profiling image's runtime (`HOST_OPT_PROF`:
+`src/a64_prof.c`, `src/x64_prof.c`, called from `src/a64_rt.c`,
+`src/x64_rt.c` and `src/x64_threads.c`) and of the task pointer the
+async lowering stores (`e_prof_task` in `src/async.c`), with
+`test/prof/`;
 `docs/threads.md` is the spec of `src/threads.c` and of threads on a host
 wherever their code is (a `#[thread]` fn's program: `pass_reach`,
 `ir_link`, `pipeline`; the statics rule, naming and flat queues of

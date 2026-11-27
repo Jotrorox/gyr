@@ -332,6 +332,14 @@ their call), `wake_bits(m)` routes each instance's bits to its mask and
 pends a priority instance's vector, and `exec.full.poll(j)` in thread
 mode's loop polls only thread mode's wakers.
 
+**The task pointer** (docs/prof.md §5). In a profiling image
+(`program.prof`), the expansion of `exec.full.poll(j)` in main's program
+stores the polled instance's state address into the static `prof.task`
+(`ir_program.prof_task`, a `usize`) before each poll call, a static
+slot's or each instance's of a dynamic pool, and 0 after it
+(`e_prof_task`); mote prof's handler reads it. Nothing else changes, and
+no other build has the static.
+
 ### Lowering a spawn
 
 As the concept has it, `spawn G(args)` returns `Result<Handle<T>,

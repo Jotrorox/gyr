@@ -464,6 +464,9 @@ struct ir_program {
 	 * each, for mote size --why and -v. */
 	struct ir_simd_note *simd_notes;
 	uint32_t nsimd_notes, capsimd_notes;
+	/* mote prof (docs/prof.md §5): main's task pointer, which the async
+	 * lowering stores around each poll of a profiling image; NULL else. */
+	struct ir_static *prof_task;
 };
 
 struct ir_simd_note {

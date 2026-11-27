@@ -1085,6 +1085,8 @@ struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 	C.bss_bench_sym = UINT32_MAX;
 	C.bss_cpu_sym = UINT32_MAX;
 	C.bss_main_tcb_sym = UINT32_MAX;
+	C.bss_prof_sym = UINT32_MAX;
+	C.bss_prof_out_sym = UINT32_MAX;
 	C.f32_neg_sym = UINT32_MAX;
 	C.f64_neg_sym = UINT32_MAX;
 	for (uint32_t k = 0; k < ir->nvectors; k++)

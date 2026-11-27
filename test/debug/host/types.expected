@@ -1,12 +1,12 @@
 elf64 aarch64 executable
-unit at 0x0: version 5, address size 8, 2886 bytes
+unit at 0x0: version 5, address size 8, 3119 bytes
 <c> compile_unit
     producer: "mote"
     language: 0xc
     name: "types.mt"
     comp_dir: "."
     low_pc: 0x4000f0
-    high_pc: +0x1774
+    high_pc: +0x1564
     stmt_list: 0x0
 <2f>   unspecified_type
       name: "void"
@@ -480,16 +480,16 @@ unit at 0x0: version 5, address size 8, 2886 bytes
       decl_column: 8
       external: yes
       low_pc: 0x40010c
-      high_pc: +0xa64
-      frame_base: breg29 -160
+      high_pc: +0x9fc
+      frame_base: breg29 -128
 <53b>     variable
         name: "m"
         type: <34>
-        location: reg19
+        location: reg0
 <546>     inlined_subroutine
-        abstract_origin: <7d4>
-        low_pc: 0x4005c8
-        high_pc: +0x158
+        abstract_origin: <8d5>
+        low_pc: 0x400594
+        high_pc: +0x128
         call_file: file 2
         call_line: 43
         call_column: 70
@@ -506,9 +506,9 @@ unit at 0x0: version 5, address size 8, 2886 bytes
           type: <c7>
           location: reg1
 <580>     inlined_subroutine
-        abstract_origin: <7d4>
-        low_pc: 0x4007e4
-        high_pc: +0x74
+        abstract_origin: <8d5>
+        low_pc: 0x400764
+        high_pc: +0x70
         call_file: file 1
         call_line: 47
         call_column: 12
@@ -525,8 +525,8 @@ unit at 0x0: version 5, address size 8, 2886 bytes
           type: <c7>
           location: reg1
 <5b9>       inlined_subroutine
-          abstract_origin: <7dd>
-          low_pc: 0x40082c
+          abstract_origin: <8de>
+          low_pc: 0x4007a8
           high_pc: +0x2c
           call_file: file 1
           call_line: 69
@@ -544,9 +544,9 @@ unit at 0x0: version 5, address size 8, 2886 bytes
             type: <34>
             location: const8u 0x412010
 <60c>     inlined_subroutine
-        abstract_origin: <7d4>
-        low_pc: 0x4008f0
-        high_pc: +0x3c
+        abstract_origin: <8d5>
+        low_pc: 0x40086c
+        high_pc: +0x30
         call_file: file 6
         call_line: 164
         call_column: 9
@@ -563,9 +563,9 @@ unit at 0x0: version 5, address size 8, 2886 bytes
           type: <c7>
           location: reg1
 <646>       inlined_subroutine
-          abstract_origin: <7dd>
-          low_pc: 0x4008f0
-          high_pc: +0x3c
+          abstract_origin: <8de>
+          low_pc: 0x40086c
+          high_pc: +0x30
           call_file: file 1
           call_line: 54
           call_column: 9
@@ -582,9 +582,9 @@ unit at 0x0: version 5, address size 8, 2886 bytes
             type: <34>
             location: const8u 0x412010
 <699>     inlined_subroutine
-        abstract_origin: <7d4>
-        low_pc: 0x400938
-        high_pc: +0x30
+        abstract_origin: <8d5>
+        low_pc: 0x4008a8
+        high_pc: +0x2c
         call_file: file 9
         call_line: 20
         call_column: 13
@@ -601,8 +601,8 @@ unit at 0x0: version 5, address size 8, 2886 bytes
           type: <c7>
           location: reg1
 <6d2>       inlined_subroutine
-          abstract_origin: <7dd>
-          low_pc: 0x400938
+          abstract_origin: <8de>
+          low_pc: 0x4008a8
           high_pc: +0x18
           call_file: file 1
           call_line: 58
@@ -620,9 +620,9 @@ unit at 0x0: version 5, address size 8, 2886 bytes
             type: <34>
             location: const8u 0x412010
 <725>     inlined_subroutine
-        abstract_origin: <7d4>
-        low_pc: 0x4009c4
-        high_pc: +0x64
+        abstract_origin: <8d5>
+        low_pc: 0x400920
+        high_pc: +0x58
         call_file: file 1
         call_line: 34
         call_column: 32
@@ -639,8 +639,8 @@ unit at 0x0: version 5, address size 8, 2886 bytes
           type: <c7>
           location: reg1
 <75f>     inlined_subroutine
-        abstract_origin: <7d4>
-        low_pc: 0x400ae8
+        abstract_origin: <8d5>
+        low_pc: 0x400a18
         high_pc: +0x8
         call_file: file 10
         call_line: 17
@@ -658,8 +658,8 @@ unit at 0x0: version 5, address size 8, 2886 bytes
           type: <c7>
           location: reg1
 <799>     inlined_subroutine
-        abstract_origin: <7d4>
-        low_pc: 0x400b1c
+        abstract_origin: <8d5>
+        low_pc: 0x400a4c
         high_pc: +0xc
         call_file: file 11
         call_line: 81
@@ -676,297 +676,367 @@ unit at 0x0: version 5, address size 8, 2886 bytes
           name: "s"
           type: <c7>
           location: reg1
-<7d4>   subprogram
+<7d3>     inlined_subroutine
+        abstract_origin: <8d5>
+        low_pc: 0x400ac0
+        high_pc: +0x10
+        call_file: file 8
+        call_line: 176
+        call_column: 5
+<7ec>       variable
+          name: "a"
+          type: <42>
+          location: reg0
+<7f7>       variable
+          name: "t"
+          type: <34>
+          location: reg2
+<802>       variable
+          name: "s"
+          type: <c7>
+          location: reg1
+<80e>     inlined_subroutine
+        abstract_origin: <8d5>
+        low_pc: 0x400ae8
+        high_pc: +0x8
+        call_file: file 1
+        call_line: 45
+        call_column: 13
+<826>       variable
+          name: "a"
+          type: <42>
+          location: reg0
+<831>       variable
+          name: "t"
+          type: <34>
+          location: reg2
+<83c>       variable
+          name: "s"
+          type: <c7>
+          location: reg1
+<847>       inlined_subroutine
+          abstract_origin: <8de>
+          low_pc: 0x400ae8
+          high_pc: +0x8
+          call_file: file 1
+          call_line: 55
+          call_column: 9
+<85f>         variable
+            name: "total"
+            type: <34>
+            location: const8u 0x412008
+<872>         variable
+            name: "i"
+            type: <34>
+            location: const8u 0x41200c
+<885>         variable
+            name: "at"
+            type: <34>
+            location: const8u 0x412010
+<89a>     inlined_subroutine
+        abstract_origin: <8d5>
+        low_pc: 0x400af8
+        high_pc: +0x8
+        call_file: file 1
+        call_line: 33
+        call_column: 28
+<8b2>       variable
+          name: "a"
+          type: <42>
+          location: reg0
+<8bd>       variable
+          name: "t"
+          type: <34>
+          location: reg2
+<8c8>       variable
+          name: "s"
+          type: <c7>
+          location: reg1
+<8d5>   subprogram
       name: "main"
       decl_file: file 1
       decl_line: 61
       decl_column: 10
       inline: 0x1
-<7dd>   subprogram
+<8de>   subprogram
       name: "tick"
       decl_file: file 1
       decl_line: 50
       decl_column: 10
       inline: 0x1
-<7e6>   subprogram
+<8e7>   subprogram
       name: "exec.event.now"
       decl_file: file 5
       decl_line: 17
       decl_column: 8
       type: <34>
       external: yes
-      low_pc: 0x400b70
-      high_pc: +0x94
+      low_pc: 0x400b08
+      high_pc: +0x9c
       frame_base: breg29 -32
-<805>   subprogram
+<906>   subprogram
       name: "exec.event.alarm"
       decl_file: file 5
       decl_line: 20
       decl_column: 8
       external: yes
-      low_pc: 0x400c04
+      low_pc: 0x400ba4
       high_pc: +0x70
       frame_base: breg29 -16
-<820>     formal_parameter
+<921>     formal_parameter
         name: "at"
         type: <34>
         location: reg19
-<82c>   subprogram
+<92d>   subprogram
       name: "os.uring.open"
       decl_file: file 8
       decl_line: 98
       decl_column: 8
       type: <cd>
       external: yes
-      low_pc: 0x400c74
-      high_pc: +0x530
-      frame_base: breg29 -352
-<84c>     formal_parameter
+      low_pc: 0x400c14
+      high_pc: +0x474
+      frame_base: breg29 -288
+<94d>     formal_parameter
         name: "u"
         type: <1bf>
-        location: reg19
-<857>     variable
+        location: reg21
+<958>     variable
         name: "raw"
         type: <110>
         location: reg25
-<862>     variable
+<963>     variable
         name: "sq_n"
         type: <34>
-        location: reg27
-<86d>     variable
+        location: reg20
+<96e>     variable
         name: "cq_n"
         type: <34>
-        location: fbreg +208
-<87a>     variable
+        location: reg26
+<979>     variable
         name: "sq_len"
         type: <196>
-        location: reg21
-<885>     variable
+        location: reg27
+<984>     variable
         name: "cq_len"
         type: <196>
-        location: fbreg +216
-<892>     variable
+        location: reg28
+<98f>     variable
         name: "sq"
         type: <196>
-        location: reg28
-<89d>     variable
+        location: reg23
+<99a>     variable
         name: "cq"
         type: <196>
-        location: reg26
-<8a8>     variable
+        location: reg24
+<9a5>     variable
         name: "arr"
         type: <196>
         location: reg0
-<8b3>     variable
+<9b0>     variable
         name: "a"
         type: <1c5>
-        location: fbreg +240
-<8c0>     variable
+        location: reg21; piece 8; reg23; piece 8
+<9c0>     variable
         name: "i"
         type: <34>
-        location: reg21
-<8cb>     variable
+        location: reg19
+<9cb>     variable
         name: "p"
         type: <1ed>
         location: fbreg +8
-<8d8>   subprogram
+<9d8>   subprogram
       name: "os.uring.put32"
       decl_file: file 8
       decl_line: 79
       decl_column: 4
       external: yes
-      low_pc: 0x4011a4
-      high_pc: +0xa8
+      low_pc: 0x401088
+      high_pc: +0x94
       frame_base: breg29 +0
-<8f3>     formal_parameter
+<9f3>     formal_parameter
         name: "s"
         type: <1fd>
         location: reg0; piece 8; reg1; piece 8
-<903>     formal_parameter
+<a03>     formal_parameter
         name: "at"
         type: <196>
         location: reg2
-<90e>     formal_parameter
+<a0e>     formal_parameter
         name: "v"
         type: <34>
         location: reg3
-<91a>   subprogram
+<a1a>   subprogram
       name: "os.uring.get32"
       decl_file: file 8
       decl_line: 75
       decl_column: 4
       type: <34>
       external: yes
-      low_pc: 0x40124c
-      high_pc: +0x78
+      low_pc: 0x40111c
+      high_pc: +0x60
       frame_base: breg29 +0
-<939>     formal_parameter
+<a39>     formal_parameter
         name: "p"
         type: <21e>
         location: reg0
-<944>     formal_parameter
+<a44>     formal_parameter
         name: "at"
         type: <196>
         location: reg1
-<950>   subprogram
+<a50>   subprogram
       name: "os.uring.map"
       decl_file: file 8
       decl_line: 91
       decl_column: 4
       type: <224>
       external: yes
-      low_pc: 0x4012c4
-      high_pc: +0x98
+      low_pc: 0x40117c
+      high_pc: +0x88
       frame_base: breg29 -32
-<96f>     formal_parameter
+<a6f>     formal_parameter
         name: "fd"
         type: <110>
         location: reg0
-<97a>     formal_parameter
+<a7a>     formal_parameter
         name: "len"
         type: <196>
         location: reg1
-<985>     formal_parameter
+<a85>     formal_parameter
         name: "off"
         type: <1b8>
         location: reg2
-<991>   subprogram
+<a91>   subprogram
       name: "os.uring.put32[mapped]"
       decl_file: file 8
       decl_line: 79
       decl_column: 4
       external: yes
-      low_pc: 0x40135c
-      high_pc: +0xa8
+      low_pc: 0x401204
+      high_pc: +0x94
       frame_base: breg29 +0
-<9ac>     formal_parameter
+<aac>     formal_parameter
         name: "s"
         type: <1c5>
         location: reg0; piece 8; reg1; piece 8
-<9bc>     formal_parameter
+<abc>     formal_parameter
         name: "at"
         type: <196>
         location: reg2
-<9c7>     formal_parameter
+<ac7>     formal_parameter
         name: "v"
         type: <34>
         location: reg3
-<9d3>   subprogram
+<ad3>   subprogram
       name: "os.uring.enter"
       decl_file: file 8
       decl_line: 144
       decl_column: 4
       type: <260>
       external: yes
-      low_pc: 0x401404
-      high_pc: +0x104
+      low_pc: 0x401298
+      high_pc: +0xf8
       frame_base: breg29 -80
-<9f4>     formal_parameter
+<af4>     formal_parameter
         name: "u"
         type: <1bf>
         location: reg19
-<9ff>     formal_parameter
+<aff>     formal_parameter
         name: "min"
         type: <34>
         location: reg20
-<a0a>     formal_parameter
+<b0a>     formal_parameter
         name: "flags"
         type: <34>
         location: reg21
-<a15>     formal_parameter
+<b15>     formal_parameter
         name: "sig"
         type: <196>
         location: reg22
-<a20>     variable
+<b20>     variable
         name: "n"
         type: <34>
         location: reg26
-<a2b>     variable
+<b2b>     variable
         name: "s"
         type: <1c5>
         location: reg0; piece 8; reg1; piece 8
-<a3b>     variable
+<b3b>     variable
         name: "q.raw"
         type: <110>
         location: reg0
-<a46>     variable
+<b46>     variable
         name: "r"
         type: <260>
         location: fbreg +8
-<a53>   subprogram
+<b53>   subprogram
       name: "os.uring.reap"
       decl_file: file 8
       decl_line: 180
       decl_column: 4
       external: yes
-      low_pc: 0x401508
-      high_pc: +0x23c
+      low_pc: 0x401390
+      high_pc: +0x1f4
       frame_base: breg29 +0
-<a6f>     formal_parameter
+<b6f>     formal_parameter
         name: "u"
         type: <1bf>
         location: reg0
-<a7a>     variable
+<b7a>     variable
         name: "tail"
         type: <34>
         location: reg2
-<a85>     variable
+<b85>     variable
         name: "c"
         type: <196>
         location: reg1
-<a90>     variable
+<b90>     variable
         name: "ud"
         type: <29c>
         location: reg4
-<a9b>     variable
+<b9b>     variable
         name: "res"
         type: <110>
         location: reg3
-<aa6>     variable
+<ba6>     variable
         name: "h"
         type: <34>
         location: reg1
-<ab1>     variable
+<bb1>     variable
         name: "s"
         type: <1c5>
         location: reg0; piece 8; reg2; piece 8
-<ac2>   subprogram
+<bc2>   subprogram
       name: "os.uring.put64[mapped]"
       decl_file: file 8
       decl_line: 86
       decl_column: 4
       external: yes
-      low_pc: 0x401744
-      high_pc: +0x84
+      low_pc: 0x401584
+      high_pc: +0x78
       frame_base: breg29 -32
-<add>     formal_parameter
+<bdd>     formal_parameter
         name: "s"
         type: <1c5>
         location: reg21; piece 8; reg22; piece 8
-<aed>     formal_parameter
+<bed>     formal_parameter
         name: "at"
         type: <196>
         location: reg19
-<af8>     formal_parameter
+<bf8>     formal_parameter
         name: "v"
         type: <29c>
         location: reg20
-<b04>   subprogram
+<c04>   subprogram
       name: "__mote_trap"
       external: yes
-      low_pc: 0x4017c8
+      low_pc: 0x4015fc
       high_pc: +0x44
       frame_base: reg29
-<b1b>   subprogram
-      name: "__mote_memset"
-      external: yes
-      low_pc: 0x40180c
-      high_pc: +0x44
-      frame_base: reg29
-<b32>   subprogram
+<c1b>   subprogram
       name: "__mote_exit"
       external: yes
-      low_pc: 0x401850
+      low_pc: 0x401640
       high_pc: +0x14
       frame_base: reg29
 lines:
@@ -985,439 +1055,464 @@ lines:
   file 12: "../../../std/os/sys/sys.linux.mt"
   file 13: "../../../std/os/clock/clock.mt"
   0x40010c full.mt:28:8
-  0x40012c wake.mt:123:24 prologue_end
-  0x400134 wake.mt:123:11
-  0x400138 linux.mt:26:27
-  0x400140 wake.mt:124:9
-  0x40014c full.mt:30:5
-  0x400168 clock.host.mt:32:8
-  0x400178 clock.host.mt:32:21
-  0x400184 waker.mt:138:32
-  0x40018c waker.mt:138:31
-  0x400194 clock.host.mt:32:8
-  0x400198 clock.host.mt:33:9
-  0x4001a8 waker.mt:126:5
-  0x4001b8 waker.mt:132:31
-  0x4001d4 start.host.mt:19:8
-  0x4001d8 waker.mt:207:11
-  0x4001f0 waker.mt:207:29
-  0x4001fc waker.mt:138:32
-  0x400204 waker.mt:138:31
-  0x40020c waker.mt:207:11
-  0x400210 waker.mt:208:33
-  0x40021c waker.mt:208:19
-  0x400234 waker.mt:208:9
-  0x400254 waker.mt:210:13
-  0x400264 waker.mt:209:9
-  0x400268 waker.mt:215:8
-  0x40027c waker.mt:216:15
-  0x400288 waker.mt:216:9
-  0x40028c full.mt:38:17
-  0x4002a4 full.mt:39:12
-  0x4002ac waker.mt:134:34
-  0x4002b8 start.host.mt:25:8
-  0x4002bc clock.host.mt:41:9
-  0x4002c8 clock.host.mt:41:8
-  0x4002d0 clock.host.mt:42:9
+  0x400124 wake.mt:123:24 prologue_end
+  0x40012c wake.mt:123:11
+  0x400130 linux.mt:26:27
+  0x400138 wake.mt:124:9
+  0x400144 full.mt:30:5
+  0x400160 clock.host.mt:32:8
+  0x400170 clock.host.mt:32:21
+  0x40017c waker.mt:138:32
+  0x400184 waker.mt:138:31
+  0x40018c clock.host.mt:32:8
+  0x400190 clock.host.mt:33:9
+  0x4001a0 waker.mt:126:5
+  0x4001b0 waker.mt:132:31
+  0x4001cc start.host.mt:19:8
+  0x4001d0 waker.mt:207:11
+  0x4001e8 waker.mt:207:29
+  0x4001f4 waker.mt:138:32
+  0x4001fc waker.mt:138:31
+  0x400204 waker.mt:207:11
+  0x400208 waker.mt:208:33
+  0x400214 waker.mt:208:19
+  0x400224 waker.mt:208:9
+  0x400240 waker.mt:210:13
+  0x400250 waker.mt:209:9
+  0x400254 waker.mt:215:8
+  0x400268 waker.mt:216:15
+  0x400274 waker.mt:216:9
+  0x400278 full.mt:38:17
+  0x400290 full.mt:39:12
+  0x400298 waker.mt:134:34
+  0x4002a4 start.host.mt:25:8
+  0x4002a8 clock.host.mt:41:9
+  0x4002b4 clock.host.mt:41:8
+  0x4002bc clock.host.mt:42:9
+  0x4002c4 clock.host.mt:44:17
+  0x4002d0 clock.host.mt:44:29
   0x4002d8 clock.host.mt:44:17
-  0x4002e4 clock.host.mt:44:29
-  0x4002e8 clock.host.mt:44:17
-  0x4002ec clock.host.mt:44:16
-  0x4002f0 clock.host.mt:45:8
-  0x4002f8 clock.host.mt:45:20
-  0x4002fc clock.host.mt:45:5
-  0x400300 clock.host.mt:45:31
-  0x400304 clock.host.mt:40:31
-  0x400308 start.host.mt:29:8
-  0x400310 start.host.mt:32:8
-  0x40031c wake.mt:143:26
-  0x400330 start.host.mt:32:17
-  0x400334 start.host.mt:32:8
-  0x400338 start.host.mt:32:34
-  0x40034c start.host.mt:32:8
-  0x400350 start.host.mt:33:9
-  0x400360 wake.mt:147:45
-  0x400368 linux.mt:42:43
-  0x40036c uring.mt:233:8
-  0x400388 uring.mt:236:8
-  0x400390 uring.mt:238:9
-  0x400394 uring.mt:238:16
-  0x400398 uring.mt:238:32
-  0x4003a8 uring.mt:238:16
-  0x4003ac uring.mt:238:63
-  0x4003bc uring.mt:238:62
+  0x4002dc clock.host.mt:44:16
+  0x4002e0 clock.host.mt:45:8
+  0x4002e8 clock.host.mt:45:20
+  0x4002ec clock.host.mt:45:5
+  0x4002f0 clock.host.mt:45:31
+  0x4002f4 clock.host.mt:40:31
+  0x4002f8 start.host.mt:29:8
+  0x400300 start.host.mt:32:8
+  0x40030c wake.mt:143:26
+  0x400320 start.host.mt:32:17
+  0x400324 start.host.mt:32:8
+  0x400328 start.host.mt:32:34
+  0x40033c start.host.mt:32:8
+  0x400340 start.host.mt:33:9
+  0x400350 wake.mt:147:45
+  0x400358 linux.mt:42:43
+  0x40035c uring.mt:233:8
+  0x400378 uring.mt:236:8
+  0x400380 uring.mt:238:9
+  0x400384 uring.mt:238:32
+  0x4003a4 uring.mt:238:63
+  0x4003cc uring.mt:238:62
   0x4003e4 uring.mt:239:31
-  0x4003e8 uring.mt:239:17
-  0x4003ec uring.mt:158:11
-  0x4003f0 uring.mt:158:34
-  0x4003f4 uring.mt:158:21
-  0x4003f8 uring.mt:158:11
-  0x4003fc uring.mt:158:47
-  0x400400 uring.mt:158:11
-  0x400408 uring.mt:159:17
-  0x400424 uring.mt:160:9
-  0x40042c uring.mt:158:5
-  0x400430 uring.mt:162:14
-  0x400434 uring.mt:162:24
-  0x400438 uring.mt:162:33
-  0x40043c uring.mt:162:24
-  0x400440 uring.mt:162:23
-  0x400448 uring.mt:162:14
-  0x40045c uring.mt:163:13
-  0x40047c uring.mt:164:20
-  0x400480 uring.mt:165:11
-  0x400488 uring.mt:166:9
-  0x4004a0 uring.mt:167:9
-  0x4004a4 uring.mt:165:5
-  0x4004a8 uring.mt:169:5
-  0x4004b0 uring.mt:170:5
-  0x4004c4 uring.mt:171:5
-  0x4004d8 uring.mt:172:18
-  0x4004dc uring.mt:172:5
-  0x4004f0 uring.mt:173:5
-  0x400504 uring.mt:174:5
-  0x400518 uring.mt:175:5
-  0x40052c uring.mt:176:5
-  0x400550 uring.mt:242:5
-  0x400554 uring.mt:242:21
-  0x40055c uring.mt:243:19
-  0x400570 uring.mt:243:16
-  0x400574 uring.mt:243:68
-  0x400578 uring.mt:244:13
-  0x400594 uring.mt:245:5
-  0x40059c uring.mt:232:45
-  0x4005a0 full.mt:43:33
-  0x4005ac waker.mt:65:29
-  0x4005bc full.mt:43:70
-  0x4005c8 types.mt:61:10
-  0x4005d4 types.mt:62:13
-  0x4005d8 types.mt:62:23
-  0x4005e4 types.mt:62:44
-  0x4005e8 types.mt:62:13
-  0x400640 types.mt:63:5
-  0x400644 types.mt:63:15
-  0x400650 types.mt:63:36
-  0x400654 types.mt:63:5
-  0x400698 types.mt:64:5
-  0x4006b0 types.mt:65:5
-  0x4006b8 types.mt:65:13
-  0x4006d0 types.mt:66:5
-  0x4006fc types.mt:67:5
-  0x40070c types.mt:68:5
-  0x400714 types.mt:68:19
-  0x40071c types.mt:68:13
-  0x400720 types.mt:40:18
-  0x400724 types.mt:41:5
-  0x400734 types.mt:42:12
-  0x400740 types.mt:42:24
-  0x400748 types.mt:42:12
-  0x40074c types.mt:43:20
-  0x400758 types.mt:43:13
-  0x40075c types.mt:45:13
-  0x400784 types.mt:45:23
-  0x4007a8 types.mt:45:22
-  0x4007ac types.mt:45:13
-  0x4007cc types.mt:41:5
-  0x4007d8 types.mt:47:12
-  0x4007e4 types.mt:68:13
-  0x400810 types.mt:69:19
-  0x40081c types.mt:69:13
-  0x400820 types.mt:61:10
-  0x400828 types.mt:69:13
-  0x40082c types.mt:50:10
-  0x400838 types.mt:51:22
-  0x40083c types.mt:52:18
-  0x400840 types.mt:53:5
-  0x400844 types.mt:50:10
-  0x40084c types.mt:54:9
-  0x400858 waker.mt:138:32
-  0x400860 waker.mt:138:31
-  0x400868 timer.host.mt:20:19
-  0x400870 waker.mt:154:13
-  0x40087c waker.mt:155:13
-  0x400884 waker.mt:156:16
-  0x400888 waker.mt:156:15
-  0x40088c waker.mt:158:12
-  0x4008a4 waker.mt:158:28
-  0x4008b4 waker.mt:158:27
-  0x4008bc waker.mt:158:12
-  0x4008c0 waker.mt:161:9
-  0x4008cc waker.mt:162:9
-  0x4008d8 waker.mt:163:9
-  0x4008e8 waker.mt:164:9
-  0x4008f0 types.mt:54:9
-  0x40090c types.mt:55:9
-  0x400920 types.mt:56:9
-  0x400924 types.mt:53:11
-  0x40092c timer.host.mt:19:22
-  0x400934 timer.host.mt:20:13
-  0x400938 types.mt:58:5
-  0x40094c types.mt:50:10
-  0x400950 types.mt:69:13
-  0x40095c types.mt:70:14
-  0x400964 types.mt:70:8
-  0x400968 types.mt:32:9
-  0x400974 types.mt:32:22
-  0x400978 types.mt:31:13
-  0x40097c types.mt:33:9
-  0x400988 types.mt:33:22
-  0x40098c types.mt:33:32
-  0x400990 types.mt:33:28
-  0x4009b4 types.mt:31:13
-  0x4009b8 types.mt:34:22
-  0x4009bc types.mt:34:25
-  0x4009c0 types.mt:34:32
-  0x4009c4 types.mt:70:8
-  0x4009e4 types.mt:70:33
-  0x400a00 types.mt:70:8
-  0x400a04 types.mt:71:19
-  0x400a28 stdio.mt:11:21
-  0x400a2c stdio.mt:13:11
-  0x400a34 stdio.mt:14:15
-  0x400a38 stdio.mt:14:31
-  0x400a50 stdio.mt:14:15
-  0x400ab0 stdio.mt:15:13
-  0x400abc stdio.mt:15:16
-  0x400ac0 stdio.mt:15:24
-  0x400ad4 stdio.mt:14:9
-  0x400ad8 stdio.mt:16:17
-  0x400ae0 stdio.mt:17:20
-  0x400ae8 types.mt:61:17
-  0x400af0 event.host.mt:30:9
-  0x400b0c event.host.mt:81:21
-  0x400b1c types.mt:69:13
-  0x400b28 wake.mt:133:17
-  0x400b2c wake.mt:133:31
-  0x400b34 wake.mt:133:17
-  0x400b40 wake.mt:138:5
-  0x400b70 clock.host.mt:17:8
-  0x400b80 sys.linux.mt:442:5 prologue_end
-  0x400b84 sys.linux.mt:442:14
-  0x400b94 sys.linux.mt:443:13
-  0x400ba4 sys.linux.mt:444:5
-  0x400bd0 sys.linux.mt:444:37
-  0x400bd4 sys.linux.mt:444:5
-  0x400be8 clock.mt:12:32
-  0x400bf0 clock.host.mt:17:23
-  0x400bf4 clock.host.mt:17:21
-  0x400c04 clock.host.mt:20:8
-  0x400c18 clock.host.mt:21:5 prologue_end
-  0x400c24 clock.host.mt:22:5
-  0x400c34 waker.mt:138:32
-  0x400c3c waker.mt:138:31
-  0x400c44 clock.host.mt:24:9
-  0x400c54 waker.mt:126:5
-  0x400c64 clock.host.mt:20:23
-  0x400c74 uring.mt:98:8
-  0x400c9c uring.mt:99:8 prologue_end
-  0x400ca8 uring.mt:100:16
-  0x400cb0 uring.mt:100:9
-  0x400cb8 uring.mt:102:5
-  0x400cbc uring.mt:102:24
-  0x400ccc uring.mt:103:11
-  0x400ce8 uring.mt:103:5
-  0x400cf4 uring.mt:104:11
-  0x400d10 uring.mt:104:5
-  0x400d1c uring.mt:105:14
-  0x400d8c uring.mt:107:16
-  0x400d9c uring.mt:108:16
-  0x400dac uring.mt:110:18
-  0x400dbc uring.mt:110:43
-  0x400dc4 uring.mt:110:18
-  0x400dc8 uring.mt:111:18
-  0x400dd8 uring.mt:111:44
-  0x400de4 uring.mt:111:18
-  0x400dec uring.mt:112:21
-  0x400df0 uring.mt:113:21
-  0x400df4 uring.mt:114:8
-  0x400e0c uring.mt:115:26
-  0x400e18 uring.mt:115:44
-  0x400e1c uring.mt:115:23
-  0x400e20 uring.mt:115:60
-  0x400e24 uring.mt:115:14
-  0x400e50 uring.mt:116:14
-  0x400e54 uring.mt:114:5
-  0x400e58 uring.mt:115:14
-  0x400e78 uring.mt:118:14
-  0x400eb4 uring.mt:119:14
-  0x400ef0 uring.mt:121:5
-  0x400ef8 uring.mt:121:23
-  0x400f00 uring.mt:121:14
-  0x400f2c uring.mt:121:5
-  0x400f34 uring.mt:122:5
-  0x400f38 uring.mt:123:5
-  0x400f3c uring.mt:123:22
-  0x400f4c uring.mt:123:17
-  0x400f60 uring.mt:123:5
-  0x400f64 uring.mt:124:5
-  0x400f68 uring.mt:124:22
-  0x400f78 uring.mt:124:17
-  0x400f8c uring.mt:124:5
-  0x400f90 uring.mt:125:5
-  0x400f94 uring.mt:125:22
-  0x400fa4 uring.mt:125:17
-  0x400fb8 uring.mt:125:5
-  0x400fbc uring.mt:126:5
-  0x400fc0 uring.mt:126:22
-  0x400fd0 uring.mt:126:17
-  0x400fe4 uring.mt:126:5
-  0x400fe8 uring.mt:127:5
-  0x400fec uring.mt:127:19
-  0x400ffc uring.mt:127:14
-  0x401010 uring.mt:127:5
-  0x401014 uring.mt:128:5
-  0x401018 uring.mt:128:17
-  0x401030 uring.mt:128:5
-  0x401034 uring.mt:129:5
-  0x401038 uring.mt:129:17
-  0x401058 uring.mt:129:5
-  0x40105c uring.mt:130:5
-  0x401060 uring.mt:130:27
-  0x401064 uring.mt:130:14
-  0x401068 uring.mt:130:5
-  0x40106c uring.mt:131:5
-  0x401070 uring.mt:131:27
-  0x401074 uring.mt:131:14
-  0x401078 uring.mt:131:5
-  0x40107c uring.mt:132:20
-  0x40108c uring.mt:132:15
-  0x4010a0 uring.mt:133:35
-  0x4010a8 uring.mt:133:13
-  0x4010c0 uring.mt:134:18
-  0x4010c4 uring.mt:135:11
-  0x4010cc uring.mt:136:18
-  0x4010d4 uring.mt:136:9
-  0x4010e8 uring.mt:137:9
-  0x4010ec uring.mt:135:5
-  0x4010f0 uring.mt:139:5
-  0x4010f8 uring.mt:98:49
-  0x401100 uring.mt:121:14
-  0x401120 uring.mt:119:14
-  0x401144 uring.mt:118:14
-  0x401168 uring.mt:105:14
-  0x4011a4 uring.mt:79:4
-  0x4011ac uring.mt:80:5 prologue_end
-  0x4011c4 uring.mt:80:13
-  0x4011c8 uring.mt:80:5
-  0x4011cc uring.mt:81:7
-  0x4011d0 uring.mt:81:5
-  0x4011e8 uring.mt:81:18
-  0x4011ec uring.mt:81:17
-  0x4011f0 uring.mt:81:5
-  0x4011f4 uring.mt:82:7
-  0x4011f8 uring.mt:82:5
-  0x401210 uring.mt:82:18
-  0x401214 uring.mt:82:17
-  0x401218 uring.mt:82:5
-  0x40121c uring.mt:83:7
-  0x401220 uring.mt:83:5
-  0x401238 uring.mt:83:18
-  0x40123c uring.mt:83:17
-  0x401240 uring.mt:83:5
-  0x401244 uring.mt:79:43
-  0x40124c uring.mt:75:4
-  0x401254 uring.mt:76:6 prologue_end
-  0x401268 uring.mt:76:25
-  0x40126c uring.mt:76:23
-  0x401280 uring.mt:76:22
-  0x401284 uring.mt:76:51
-  0x401288 uring.mt:76:49
-  0x40129c uring.mt:76:48
-  0x4012a0 uring.mt:76:78
-  0x4012a4 uring.mt:76:76
-  0x4012b8 uring.mt:76:75
-  0x4012bc uring.mt:75:43
-  0x4012c4 uring.mt:91:4
-  0x4012d8 uring.mt:92:5 prologue_end
-  0x401344 uring.mt:91:63
-  0x40135c uring.mt:79:4
-  0x401364 uring.mt:80:5 prologue_end
-  0x40137c uring.mt:80:13
-  0x401380 uring.mt:80:5
-  0x401384 uring.mt:81:7
-  0x401388 uring.mt:81:5
-  0x4013a0 uring.mt:81:18
-  0x4013a4 uring.mt:81:17
-  0x4013a8 uring.mt:81:5
-  0x4013ac uring.mt:82:7
-  0x4013b0 uring.mt:82:5
-  0x4013c8 uring.mt:82:18
-  0x4013cc uring.mt:82:17
-  0x4013d0 uring.mt:82:5
-  0x4013d4 uring.mt:83:7
-  0x4013d8 uring.mt:83:5
-  0x4013f0 uring.mt:83:18
-  0x4013f4 uring.mt:83:17
-  0x4013f8 uring.mt:83:5
-  0x4013fc uring.mt:79:43
-  0x401404 uring.mt:144:4
-  0x401434 uring.mt:145:13 prologue_end
-  0x401438 uring.mt:145:36
-  0x40143c uring.mt:145:23
-  0x401440 uring.mt:145:13
-  0x401444 uring.mt:146:30
-  0x401448 uring.mt:146:13
-  0x401464 uring.mt:147:17
-  0x401468 uring.mt:147:5
-  0x401474 uring.mt:148:25
-  0x401478 uring.mt:149:5
-  0x40147c uring.mt:149:13
-  0x4014e0 uring.mt:151:5
-  0x4014e8 uring.mt:144:81
-  0x401508 uring.mt:180:4
-  0x401510 uring.mt:181:29 prologue_end
-  0x401514 uring.mt:181:16
-  0x401518 uring.mt:182:5
-  0x40151c uring.mt:183:11
-  0x401528 uring.mt:184:17
-  0x40152c uring.mt:184:27
-  0x401530 uring.mt:184:36
-  0x401534 uring.mt:184:27
-  0x401538 uring.mt:184:26
-  0x401540 uring.mt:184:17
-  0x401554 uring.mt:185:18
-  0x401560 uring.mt:186:32
-  0x401578 uring.mt:186:19
-  0x401580 uring.mt:187:9
-  0x4015a4 wake.mt:160:8
-  0x4015b0 wake.mt:161:9
-  0x4015c0 wake.mt:162:9
-  0x4015c4 wake.mt:164:14
-  0x4015c8 wake.mt:164:13
-  0x4015cc wake.mt:165:8
-  0x4015d8 wake.mt:165:17
-  0x4015e0 wake.mt:165:8
-  0x4015e4 wake.mt:166:12
-  0x4015ec wake.mt:166:18
-  0x401604 wake.mt:166:12
-  0x401624 wake.mt:167:13
-  0x40162c wake.mt:167:19
-  0x401644 wake.mt:167:13
-  0x401660 wake.mt:168:13
-  0x401668 wake.mt:168:17
-  0x401680 wake.mt:168:13
-  0x401698 wake.mt:169:13
-  0x4016c0 wake.mt:172:14
-  0x4016c4 wake.mt:172:13
-  0x4016c8 wake.mt:173:8
-  0x4016d0 wake.mt:175:45
-  0x4016d4 wake.mt:175:44
-  0x4016d8 wake.mt:175:29
-  0x4016e0 wake.mt:175:13
-  0x401704 uring.mt:190:5
-  0x401708 uring.mt:191:13
-  0x40170c uring.mt:192:30
-  0x401710 uring.mt:192:13
-  0x40172c uring.mt:193:5
-  0x40173c uring.mt:180:24
-  0x401744 uring.mt:86:4
-  0x401768 uring.mt:87:18 prologue_end
-  0x40176c uring.mt:87:5
-  0x401780 uring.mt:88:14
-  0x401798 uring.mt:88:23
-  0x40179c uring.mt:88:22
-  0x4017a0 uring.mt:88:5
-  0x4017b4 uring.mt:86:43
-  0x4017c8 end
-check: ok, 227 entries, 434 rows
+  0x4003e8 uring.mt:158:11
+  0x4003ec uring.mt:158:34
+  0x4003f0 uring.mt:158:21
+  0x4003f4 uring.mt:158:11
+  0x4003f8 uring.mt:158:47
+  0x4003fc uring.mt:158:11
+  0x400404 uring.mt:159:17
+  0x400420 uring.mt:160:9
+  0x400428 uring.mt:158:5
+  0x40042c uring.mt:162:14
+  0x400430 uring.mt:162:24
+  0x400434 uring.mt:162:33
+  0x400438 uring.mt:162:24
+  0x40043c uring.mt:162:23
+  0x400440 uring.mt:162:14
+  0x400448 uring.mt:163:13
+  0x400464 uring.mt:164:20
+  0x400468 uring.mt:165:11
+  0x400470 uring.mt:166:9
+  0x400480 uring.mt:167:9
+  0x400484 uring.mt:165:5
+  0x400488 uring.mt:169:5
+  0x400490 uring.mt:170:5
+  0x4004a4 uring.mt:171:5
+  0x4004b8 uring.mt:172:5
+  0x4004cc uring.mt:173:5
+  0x4004e0 uring.mt:174:5
+  0x4004f4 uring.mt:175:5
+  0x400508 uring.mt:176:5
+  0x40051c uring.mt:242:5
+  0x400520 uring.mt:242:21
+  0x400528 uring.mt:243:19
+  0x40053c uring.mt:243:16
+  0x400540 uring.mt:243:68
+  0x400544 uring.mt:244:13
+  0x400560 uring.mt:245:5
+  0x400568 uring.mt:232:45
+  0x40056c full.mt:43:33
+  0x400578 waker.mt:65:29
+  0x400588 full.mt:43:70
+  0x400594 types.mt:61:10
+  0x4005a0 types.mt:62:13
+  0x4005a4 types.mt:62:23
+  0x4005b0 types.mt:62:44
+  0x4005b4 types.mt:62:13
+  0x4005f4 types.mt:63:5
+  0x4005f8 types.mt:63:15
+  0x400604 types.mt:63:36
+  0x400608 types.mt:63:5
+  0x400638 types.mt:64:5
+  0x400650 types.mt:65:5
+  0x400658 types.mt:65:13
+  0x400670 types.mt:66:5
+  0x400698 types.mt:67:5
+  0x4006a8 types.mt:68:5
+  0x4006b0 types.mt:68:19
+  0x4006b8 types.mt:68:13
+  0x4006bc types.mt:40:18
+  0x4006c0 types.mt:41:5
+  0x4006d0 types.mt:42:12
+  0x4006dc types.mt:42:24
+  0x4006e4 types.mt:42:12
+  0x4006e8 types.mt:43:20
+  0x4006f4 types.mt:43:13
+  0x4006f8 types.mt:45:13
+  0x400718 types.mt:45:23
+  0x400734 types.mt:45:13
+  0x40074c types.mt:41:5
+  0x400758 types.mt:47:12
+  0x400764 types.mt:68:13
+  0x40078c types.mt:69:19
+  0x400798 types.mt:69:13
+  0x40079c types.mt:61:10
+  0x4007a4 types.mt:69:13
+  0x4007a8 types.mt:50:10
+  0x4007b4 types.mt:51:22
+  0x4007b8 types.mt:52:18
+  0x4007bc types.mt:53:5
+  0x4007c0 types.mt:50:10
+  0x4007c8 types.mt:54:9
+  0x4007d4 waker.mt:138:32
+  0x4007dc waker.mt:138:31
+  0x4007e4 timer.host.mt:20:19
+  0x4007ec waker.mt:154:13
+  0x4007f8 waker.mt:155:13
+  0x400800 waker.mt:156:16
+  0x400804 waker.mt:156:15
+  0x400808 waker.mt:158:12
+  0x400820 waker.mt:158:28
+  0x400830 waker.mt:158:27
+  0x400838 waker.mt:158:12
+  0x40083c waker.mt:161:9
+  0x400848 waker.mt:162:9
+  0x400854 waker.mt:163:9
+  0x400864 waker.mt:164:9
+  0x40086c types.mt:54:9
+  0x400888 types.mt:55:9
+  0x400890 types.mt:56:9
+  0x400894 types.mt:53:11
+  0x40089c timer.host.mt:19:22
+  0x4008a4 timer.host.mt:20:13
+  0x4008a8 types.mt:58:5
+  0x4008bc types.mt:50:10
+  0x4008c0 types.mt:69:13
+  0x4008cc types.mt:70:14
+  0x4008d4 types.mt:32:9
+  0x4008e0 types.mt:32:22
+  0x4008e4 types.mt:31:13
+  0x4008e8 types.mt:33:9
+  0x4008f4 types.mt:33:22
+  0x4008f8 types.mt:33:32
+  0x4008fc types.mt:33:28
+  0x400910 types.mt:31:13
+  0x400914 types.mt:34:22
+  0x400918 types.mt:34:25
+  0x40091c types.mt:34:32
+  0x400920 types.mt:70:8
+  0x400934 types.mt:70:33
+  0x400950 types.mt:70:8
+  0x400954 types.mt:71:19
+  0x400978 stdio.mt:11:21
+  0x40097c stdio.mt:13:11
+  0x400984 stdio.mt:14:15
+  0x400988 stdio.mt:14:31
+  0x4009a0 stdio.mt:14:15
+  0x4009ec stdio.mt:15:13
+  0x4009f8 stdio.mt:15:16
+  0x4009fc stdio.mt:15:24
+  0x400a04 stdio.mt:14:9
+  0x400a08 stdio.mt:16:17
+  0x400a10 stdio.mt:17:20
+  0x400a18 types.mt:61:17
+  0x400a20 event.host.mt:30:9
+  0x400a3c event.host.mt:81:21
+  0x400a4c types.mt:69:13
+  0x400a58 wake.mt:133:17
+  0x400a5c wake.mt:133:31
+  0x400a64 wake.mt:133:17
+  0x400a70 wake.mt:138:5
+  0x400a98 waker.mt:208:19
+  0x400aa0 uring.mt:238:62
+  0x400aa8 uring.mt:162:14
+  0x400ab0 uring.mt:166:9
+  0x400ab8 uring.mt:176:5
+  0x400ac0 types.mt:62:13
+  0x400ac8 types.mt:63:5
+  0x400ad0 types.mt:45:13
+  0x400ad8 types.mt:45:23
+  0x400ae0 types.mt:45:13
+  0x400ae8 types.mt:55:9
+  0x400af0 types.mt:33:28
+  0x400af8 types.mt:70:8
+  0x400b00 stdio.mt:15:24
+  0x400b08 clock.host.mt:17:8
+  0x400b18 sys.linux.mt:442:5 prologue_end
+  0x400b1c sys.linux.mt:442:14
+  0x400b2c sys.linux.mt:443:13
+  0x400b3c sys.linux.mt:444:5
+  0x400b58 sys.linux.mt:444:37
+  0x400b5c sys.linux.mt:444:5
+  0x400b64 clock.mt:12:32
+  0x400b80 clock.host.mt:17:23
+  0x400b84 clock.host.mt:17:21
+  0x400b94 sys.linux.mt:444:5
+  0x400ba4 clock.host.mt:20:8
+  0x400bb8 clock.host.mt:21:5 prologue_end
+  0x400bc4 clock.host.mt:22:5
+  0x400bd4 waker.mt:138:32
+  0x400bdc waker.mt:138:31
+  0x400be4 clock.host.mt:24:9
+  0x400bf4 waker.mt:126:5
+  0x400c04 clock.host.mt:20:23
+  0x400c14 uring.mt:98:8
+  0x400c3c uring.mt:99:8 prologue_end
+  0x400c48 uring.mt:100:16
+  0x400c50 uring.mt:100:9
+  0x400c58 uring.mt:102:5
+  0x400c5c uring.mt:102:24
+  0x400c7c uring.mt:103:11
+  0x400c98 uring.mt:103:5
+  0x400ca4 uring.mt:104:11
+  0x400cc0 uring.mt:104:5
+  0x400ccc uring.mt:105:14
+  0x400d30 uring.mt:107:16
+  0x400d40 uring.mt:108:16
+  0x400d50 uring.mt:110:18
+  0x400d5c uring.mt:110:43
+  0x400d60 uring.mt:110:18
+  0x400d64 uring.mt:111:18
+  0x400d70 uring.mt:111:44
+  0x400d74 uring.mt:111:18
+  0x400d78 uring.mt:112:21
+  0x400d7c uring.mt:113:21
+  0x400d80 uring.mt:114:8
+  0x400d98 uring.mt:115:26
+  0x400da0 uring.mt:115:44
+  0x400da4 uring.mt:115:23
+  0x400da8 uring.mt:115:60
+  0x400dac uring.mt:115:14
+  0x400dd8 uring.mt:116:14
+  0x400ddc uring.mt:114:5
+  0x400de0 uring.mt:115:14
+  0x400e00 uring.mt:118:14
+  0x400e2c uring.mt:119:14
+  0x400e58 uring.mt:121:5
+  0x400e5c uring.mt:121:23
+  0x400e60 uring.mt:121:14
+  0x400e8c uring.mt:121:5
+  0x400e90 uring.mt:122:5
+  0x400e94 uring.mt:123:22
+  0x400ea0 uring.mt:123:17
+  0x400ea8 uring.mt:123:5
+  0x400eac uring.mt:124:22
+  0x400eb8 uring.mt:124:17
+  0x400ec0 uring.mt:124:5
+  0x400ec4 uring.mt:125:22
+  0x400ed0 uring.mt:125:17
+  0x400ed8 uring.mt:125:5
+  0x400edc uring.mt:126:22
+  0x400ee8 uring.mt:126:17
+  0x400ef0 uring.mt:126:5
+  0x400ef4 uring.mt:127:19
+  0x400f00 uring.mt:127:14
+  0x400f08 uring.mt:127:5
+  0x400f0c uring.mt:128:17
+  0x400f14 uring.mt:128:5
+  0x400f18 uring.mt:129:17
+  0x400f20 uring.mt:129:5
+  0x400f24 uring.mt:130:27
+  0x400f28 uring.mt:130:14
+  0x400f2c uring.mt:130:5
+  0x400f30 uring.mt:131:27
+  0x400f34 uring.mt:131:14
+  0x400f38 uring.mt:131:5
+  0x400f3c uring.mt:132:20
+  0x400f48 uring.mt:132:15
+  0x400f50 uring.mt:133:35
+  0x400f54 uring.mt:133:13
+  0x400f6c uring.mt:134:18
+  0x400f70 uring.mt:135:11
+  0x400f78 uring.mt:136:18
+  0x400f80 uring.mt:136:9
+  0x400f94 uring.mt:137:9
+  0x400f98 uring.mt:135:5
+  0x400f9c uring.mt:139:5
+  0x400fa4 uring.mt:98:49
+  0x400fac uring.mt:121:14
+  0x400fcc uring.mt:119:14
+  0x400fec uring.mt:118:14
+  0x40100c uring.mt:105:14
+  0x401048 uring.mt:123:17
+  0x401050 uring.mt:124:17
+  0x401058 uring.mt:125:17
+  0x401060 uring.mt:126:17
+  0x401068 uring.mt:127:14
+  0x401070 uring.mt:128:17
+  0x401078 uring.mt:129:17
+  0x401080 uring.mt:132:15
+  0x401088 uring.mt:79:4
+  0x401090 uring.mt:80:5 prologue_end
+  0x40109c uring.mt:80:13
+  0x4010a0 uring.mt:80:5
+  0x4010a4 uring.mt:81:7
+  0x4010a8 uring.mt:81:5
+  0x4010b4 uring.mt:81:18
+  0x4010b8 uring.mt:81:17
+  0x4010bc uring.mt:81:5
+  0x4010c0 uring.mt:82:7
+  0x4010c4 uring.mt:82:5
+  0x4010d0 uring.mt:82:18
+  0x4010d4 uring.mt:82:17
+  0x4010d8 uring.mt:82:5
+  0x4010dc uring.mt:83:7
+  0x4010e0 uring.mt:83:5
+  0x4010ec uring.mt:83:18
+  0x4010f0 uring.mt:83:5
+  0x4010f4 uring.mt:79:43
+  0x4010fc uring.mt:80:5
+  0x401104 uring.mt:81:5
+  0x40110c uring.mt:82:5
+  0x401114 uring.mt:83:5
+  0x40111c uring.mt:75:4
+  0x401124 uring.mt:76:6 prologue_end
+  0x40112c uring.mt:76:25
+  0x401130 uring.mt:76:23
+  0x401138 uring.mt:76:51
+  0x40113c uring.mt:76:49
+  0x401144 uring.mt:76:78
+  0x401148 uring.mt:76:76
+  0x401150 uring.mt:76:5
+  0x401154 uring.mt:75:43
+  0x40115c uring.mt:76:6
+  0x401164 uring.mt:76:23
+  0x40116c uring.mt:76:49
+  0x401174 uring.mt:76:76
+  0x40117c uring.mt:91:4
+  0x401190 uring.mt:92:5 prologue_end
+  0x4011ec uring.mt:91:63
+  0x401204 uring.mt:79:4
+  0x40120c uring.mt:80:5 prologue_end
+  0x401218 uring.mt:80:13
+  0x40121c uring.mt:80:5
+  0x401220 uring.mt:81:7
+  0x401224 uring.mt:81:5
+  0x401230 uring.mt:81:18
+  0x401234 uring.mt:81:17
+  0x401238 uring.mt:81:5
+  0x40123c uring.mt:82:7
+  0x401240 uring.mt:82:5
+  0x40124c uring.mt:82:18
+  0x401250 uring.mt:82:17
+  0x401254 uring.mt:82:5
+  0x401258 uring.mt:83:7
+  0x40125c uring.mt:83:5
+  0x401268 uring.mt:83:18
+  0x40126c uring.mt:83:5
+  0x401270 uring.mt:79:43
+  0x401278 uring.mt:80:5
+  0x401280 uring.mt:81:5
+  0x401288 uring.mt:82:5
+  0x401290 uring.mt:83:5
+  0x401298 uring.mt:144:4
+  0x4012c8 uring.mt:145:13 prologue_end
+  0x4012cc uring.mt:145:36
+  0x4012d0 uring.mt:145:23
+  0x4012d4 uring.mt:145:13
+  0x4012d8 uring.mt:146:30
+  0x4012dc uring.mt:146:13
+  0x4012f8 uring.mt:147:17
+  0x4012fc uring.mt:147:5
+  0x401308 uring.mt:148:25
+  0x40130c uring.mt:149:5
+  0x401310 uring.mt:149:13
+  0x401368 uring.mt:151:5
+  0x401370 uring.mt:144:81
+  0x401390 uring.mt:180:4
+  0x401398 uring.mt:181:29 prologue_end
+  0x40139c uring.mt:181:16
+  0x4013a0 uring.mt:182:5
+  0x4013a4 uring.mt:183:11
+  0x4013b0 uring.mt:184:17
+  0x4013b4 uring.mt:184:27
+  0x4013b8 uring.mt:184:36
+  0x4013bc uring.mt:184:27
+  0x4013c0 uring.mt:184:26
+  0x4013c4 uring.mt:184:17
+  0x4013cc uring.mt:185:18
+  0x4013d0 uring.mt:186:32
+  0x4013d8 uring.mt:186:19
+  0x4013e0 uring.mt:187:9
+  0x4013f4 wake.mt:160:8
+  0x401400 wake.mt:161:9
+  0x401410 wake.mt:162:9
+  0x401414 wake.mt:164:14
+  0x401418 wake.mt:165:8
+  0x401424 wake.mt:165:17
+  0x40142c wake.mt:165:8
+  0x401430 wake.mt:166:12
+  0x401438 wake.mt:166:18
+  0x401440 wake.mt:166:12
+  0x401458 wake.mt:167:13
+  0x401460 wake.mt:167:19
+  0x401468 wake.mt:167:13
+  0x40147c wake.mt:168:13
+  0x401484 wake.mt:168:17
+  0x40148c wake.mt:168:13
+  0x40149c wake.mt:169:13
+  0x4014b4 wake.mt:172:14
+  0x4014b8 wake.mt:172:13
+  0x4014bc wake.mt:173:8
+  0x4014c4 wake.mt:175:45
+  0x4014c8 wake.mt:175:44
+  0x4014cc wake.mt:175:29
+  0x4014d4 wake.mt:175:13
+  0x4014f4 uring.mt:190:5
+  0x4014f8 uring.mt:191:13
+  0x4014fc uring.mt:192:30
+  0x401500 uring.mt:192:13
+  0x40151c uring.mt:193:5
+  0x40152c uring.mt:180:24
+  0x401534 uring.mt:184:17
+  0x40153c uring.mt:186:32
+  0x401544 uring.mt:187:9
+  0x40154c wake.mt:166:18
+  0x401554 wake.mt:166:12
+  0x40155c wake.mt:167:19
+  0x401564 wake.mt:167:13
+  0x40156c wake.mt:168:17
+  0x401574 wake.mt:168:13
+  0x40157c wake.mt:169:13
+  0x401584 uring.mt:86:4
+  0x4015a8 uring.mt:87:18 prologue_end
+  0x4015ac uring.mt:87:5
+  0x4015c0 uring.mt:88:14
+  0x4015c8 uring.mt:88:23
+  0x4015cc uring.mt:88:5
+  0x4015e0 uring.mt:86:43
+  0x4015f4 uring.mt:88:14
+  0x4015fc end
+check: ok, 242 entries, 459 rows
 --- exit 0

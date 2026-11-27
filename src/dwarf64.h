@@ -34,12 +34,23 @@ struct elf64_extra_sect;
 #define D64_NO_FILE UINT32_MAX
 #define D64_NO_SUB  UINT32_MAX
 #define D64_NO_VAR  UINT32_MAX
-#define D64_MAX_SECTS 6u
+#define D64_MAX_SECTS 7u
 #define D64_CFI_REGS  32u
 
 enum dwarf64_arch {
 	D64_ARCH_AARCH64 = 1, /* min_inst = 4, fp = x29 (reg 29), sp = 31, lr = 30 */
 	D64_ARCH_X86_64 = 2,  /* min_inst = 1, fp = rbp (reg 6),  sp = 7,  rip = 16 */
+};
+
+/* DW_ATE_* encodings of a base type. */
+enum {
+	D64_ATE_BOOLEAN = 0x02,
+	D64_ATE_FLOAT = 0x04,
+	D64_ATE_SIGNED = 0x05,
+	D64_ATE_UNSIGNED = 0x07,
+	D64_ATE_UNSIGNED_CHAR = 0x08,
+	D64_ATE_SIGNED_FIXED = 0x0d,
+	D64_ATE_UNSIGNED_FIXED = 0x0e,
 };
 
 enum dwarf64_base_kind {
@@ -96,6 +107,7 @@ enum dwarf64_loc_kind {
 	D64_LOC_BREG,        /* DW_OP_bregN sleb(offset) / DW_OP_bregx */
 	D64_LOC_ADDR,        /* DW_OP_addr u64(addr) */
 	D64_LOC_FBREG_DEREF, /* DW_OP_fbreg sleb(offset); DW_OP_deref; [DW_OP_plus_uconst member_off] */
+	D64_LOC_EXPR,        /* expr[0 .. nexpr): a whole DWARF expression */
 };
 
 struct dwarf64_loc {
@@ -104,6 +116,8 @@ struct dwarf64_loc {
 	int64_t offset;
 	uint64_t addr;        /* D64_LOC_ADDR */
 	uint64_t member_off;  /* D64_LOC_FBREG_DEREF */
+	const uint8_t *expr;  /* D64_LOC_EXPR */
+	uint32_t nexpr;
 };
 
 /* Formal parameter or local variable inside a subprogram or inlined subroutine. */
@@ -201,6 +215,18 @@ uint32_t dwarf64_add_file(struct dwarf64_builder *b, const char *path);
 
 /* Type builders — return a stable type_id usable in fields, variables, and subprograms. */
 uint32_t dwarf64_type_base(struct dwarf64_builder *b, enum dwarf64_base_kind kind);
+/* A base type by name and DW_ATE_* encoding (docs/debug.md §14.2): big-endian
+ * when big (DW_AT_endianity), a fixed-point one with DW_AT_binary_scale scale
+ * when fixed. */
+uint32_t dwarf64_type_named_base(struct dwarf64_builder *b, const char *name, uint8_t encoding,
+				 uint32_t byte_size, int big, int fixed, int32_t scale);
+/* A struct's or union's members given after it was made (a type that
+ * reaches itself through a pointer). */
+void dwarf64_type_set_fields(struct dwarf64_builder *b, uint32_t type_id,
+			     const struct dwarf64_field *fields, uint32_t nfields);
+/* A variable of the unit (a static) at a fixed address. */
+uint32_t dwarf64_add_global(struct dwarf64_builder *b, const char *name, uint32_t type_id,
+			    uint64_t addr);
 uint32_t dwarf64_type_ptr(struct dwarf64_builder *b, uint32_t elem_type_id);
 uint32_t dwarf64_type_typedef(struct dwarf64_builder *b, const char *name, uint32_t target_type_id);
 uint32_t dwarf64_type_struct(struct dwarf64_builder *b, const char *name, uint32_t byte_size,
@@ -240,6 +266,11 @@ uint32_t dwarf64_add_abstract_subprogram(struct dwarf64_builder *b, const char *
 					 uint32_t ret_type_id);
 
 /* Attach CFI rows to a concrete subprogram (for .debug_frame). */
+/* The frame base of a concrete subprogram: DW_OP_bregN off (default: DW_OP_regN
+ * of the builder's frame register). */
+void dwarf64_sub_set_frame_base(struct dwarf64_builder *b, uint32_t sub_id, uint32_t reg,
+				int64_t off);
+
 void dwarf64_sub_set_cfi(struct dwarf64_builder *b, uint32_t sub_id,
 			 const struct dwarf64_cfi_row *rows, uint32_t nrows);
 
@@ -269,70 +300,5 @@ int dwarf64_encode(const struct dwarf64_builder *b, struct dwarf64_bundle *out);
  * Returns the number of sections copied (up to max). */
 uint32_t dwarf64_fill_elf64_sects(const struct dwarf64_bundle *bundle,
 				  struct elf64_extra_sect *out, uint32_t max);
-
-/* ---- Python-free Debugger Pretty-Printer Generator ------------------------- */
-
-enum dwarf64_debugger {
-	D64_DBG_GDB = 1,
-	D64_DBG_LLDB = 2,
-};
-
-struct dwarf64_reg_field_desc {
-	const char *name;
-	uint8_t lsb;
-	uint8_t width;
-	const char *access; /* e.g. "rw", "ro", "w1c" (optional) */
-};
-
-struct dwarf64_reg_desc {
-	const char *name;
-	uint64_t addr;
-	uint8_t byte_size; /* 1, 2, 4, or 8 */
-	const struct dwarf64_reg_field_desc *fields;
-	uint32_t nfields;
-};
-
-struct dwarf64_pool_desc {
-	const char *name;
-	const char *elem_type;
-	uint64_t base_addr; /* 0 if passed dynamically as symbol/argument */
-	uint32_t elem_size;
-	uint32_t capacity;
-	uint8_t link_bits;  /* e.g. 8, 16, or 32 */
-	uint8_t gen_bits;   /* 0 for non-generational pool, else e.g. 8 or 16 */
-};
-
-struct dwarf64_task_field_desc {
-	const char *name;
-	const char *type_name;
-	uint32_t offset;
-};
-
-struct dwarf64_task_desc {
-	const char *name;
-	uint32_t state_size;
-	const struct dwarf64_task_field_desc *fields;
-	uint32_t nfields;
-};
-
-struct dwarf64_script_cfg {
-	const char *target_name;
-	const struct dwarf64_reg_desc *regs;
-	uint32_t nregs;
-	const struct dwarf64_pool_desc *pools;
-	uint32_t npools;
-	const struct dwarf64_task_desc *tasks;
-	uint32_t ntasks;
-};
-
-/* Emits a completely Python-free debugger init script to out:
- *   - GDB: `define mote-reg`, `define mote-pool`, `define mote-str`,
- *          `define mote-fd`, `define mote-task`, plus manifest register,
- *          pool, and async-task decoders.
- *   - LLDB: `command alias` equivalents for all commands, register fields,
- *           pools, and tasks.
- * Returns 0 on success, -1 on I/O error. */
-int dwarf64_write_debug_script(FILE *out, const struct dwarf64_script_cfg *cfg,
-			       enum dwarf64_debugger dbg);
 
 #endif

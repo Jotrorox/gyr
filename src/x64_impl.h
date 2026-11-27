@@ -286,6 +286,11 @@ struct x64_fn {
 	struct x64_trap_mark *traps;
 	uint32_t ntraps, captraps;
 	uint32_t *offs;         /* after relaxation: each instruction's offset */
+	/* HOST_OPT_DEBUG (docs/debug.md §14): the instruction after the prologue
+	 * and the parameters' moves, the frame base, where each register and slot lives */
+	uint32_t body_mi, fb_off;
+	struct host_loc *dbg_regs;
+	uint32_t *dbg_slots;
 };
 
 struct x64_static {

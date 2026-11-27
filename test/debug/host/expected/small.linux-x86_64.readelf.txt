@@ -1,0 +1,163 @@
+Contents of the .debug_info section:
+  Compilation Unit @ offset 0:
+   Length:        0x… (32-bit)
+   Version:       5
+   Unit Type:     DW_UT_compile (1)
+   Abbrev Offset: 0
+   Pointer Size:  8
+ <0><c>: Abbrev Number: 1 (DW_TAG_compile_unit)
+    <d>   DW_AT_producer    : (indirect string, offset: 0): mote
+    <11>   DW_AT_language    : 12	(ANSI C99)
+    <13>   DW_AT_name        : (indirect line string, offset: 0x…): small.mt
+    <17>   DW_AT_comp_dir    : (indirect line string, offset: 0): ROOT/test/debug/host
+    <1b>   DW_AT_low_pc      : 0x…
+    <23>   DW_AT_high_pc     : 0x…
+    <2b>   DW_AT_stmt_list   : 0
+ <1><2f>: Abbrev Number: 2 (DW_TAG_unspecified_type)
+    <30>   DW_AT_name        : (indirect string, offset: 0x…): void
+ <1><34>: Abbrev Number: 3 (DW_TAG_structure_type)
+    <35>   DW_AT_name        : (indirect string, offset: 0x…): &flash [u8]
+    <39>   DW_AT_byte_size   : 16
+ <2><3a>: Abbrev Number: 4 (DW_TAG_member)
+    <3b>   DW_AT_name        : (indirect string, offset: 0x…): ptr
+    <3f>   DW_AT_type        : <0x…>
+    <43>   DW_AT_data_member_location: 0
+ <2><44>: Abbrev Number: 4 (DW_TAG_member)
+    <45>   DW_AT_name        : (indirect string, offset: 0x…): len
+    <49>   DW_AT_type        : <0x…>
+    <4d>   DW_AT_data_member_location: 8
+ <2><4e>: Abbrev Number: 0
+ <1><4f>: Abbrev Number: 5 (DW_TAG_base_type)
+    <50>   DW_AT_name        : (indirect string, offset: 0x…): u8
+    <54>   DW_AT_encoding    : 8	(unsigned char)
+    <55>   DW_AT_byte_size   : 1
+ <1><56>: Abbrev Number: 6 (DW_TAG_pointer_type)
+    <57>   DW_AT_byte_size   : 8
+    <58>   DW_AT_type        : <0x…>
+ <1><5c>: Abbrev Number: 5 (DW_TAG_base_type)
+    <5d>   DW_AT_name        : (indirect string, offset: 0x…): usize
+    <61>   DW_AT_encoding    : 7	(unsigned)
+    <62>   DW_AT_byte_size   : 8
+ <1><63>: Abbrev Number: 5 (DW_TAG_base_type)
+    <64>   DW_AT_name        : (indirect string, offset: 0x…): u8
+    <68>   DW_AT_encoding    : 7	(unsigned)
+    <69>   DW_AT_byte_size   : 1
+ <1><6a>: Abbrev Number: 7 (DW_TAG_enumeration_type)
+    <6b>   DW_AT_name        : (indirect string, offset: 0x…): Shape.tag
+    <6f>   DW_AT_type        : <0x…>
+    <73>   DW_AT_byte_size   : 1
+ <2><74>: Abbrev Number: 8 (DW_TAG_enumerator)
+    <75>   DW_AT_name        : (indirect string, offset: 0x…): Dot
+    <79>   DW_AT_const_value : 0
+ <2><7a>: Abbrev Number: 8 (DW_TAG_enumerator)
+    <7b>   DW_AT_name        : (indirect string, offset: 0x…): Circle
+    <7f>   DW_AT_const_value : 1
+ <2><80>: Abbrev Number: 8 (DW_TAG_enumerator)
+    <81>   DW_AT_name        : (indirect string, offset: 0x…): Rect
+    <85>   DW_AT_const_value : 2
+ <2><86>: Abbrev Number: 0
+ <1><87>: Abbrev Number: 3 (DW_TAG_structure_type)
+    <88>   DW_AT_name        : (indirect string, offset: 0x…): Shape
+    <8c>   DW_AT_byte_size   : 4
+ <2><8d>: Abbrev Number: 4 (DW_TAG_member)
+    <8e>   DW_AT_name        : (indirect string, offset: 0x…): tag
+    <92>   DW_AT_type        : <0x…>
+    <96>   DW_AT_data_member_location: 0
+ <2><97>: Abbrev Number: 4 (DW_TAG_member)
+    <98>   DW_AT_name        : (indirect string, offset: 0x…): Circle
+    <9c>   DW_AT_type        : <0x…>
+    <a0>   DW_AT_data_member_location: 2
+ <2><a1>: Abbrev Number: 4 (DW_TAG_member)
+    <a2>   DW_AT_name        : (indirect string, offset: 0x…): Rect
+    <a6>   DW_AT_type        : <0x…>
+    <aa>   DW_AT_data_member_location: 2
+ <2><ab>: Abbrev Number: 0
+ <1><ac>: Abbrev Number: 5 (DW_TAG_base_type)
+    <ad>   DW_AT_name        : (indirect string, offset: 0x…): u16
+    <b1>   DW_AT_encoding    : 7	(unsigned)
+    <b2>   DW_AT_byte_size   : 2
+ <1><b3>: Abbrev Number: 3 (DW_TAG_structure_type)
+    <b4>   DW_AT_name        : (indirect string, offset: 0x…): Shape.Circle
+    <b8>   DW_AT_byte_size   : 2
+ <2><b9>: Abbrev Number: 4 (DW_TAG_member)
+    <ba>   DW_AT_name        : (indirect string, offset: 0x…): _0
+    <be>   DW_AT_type        : <0x…>
+    <c2>   DW_AT_data_member_location: 0
+ <2><c3>: Abbrev Number: 0
+ <1><c4>: Abbrev Number: 3 (DW_TAG_structure_type)
+    <c5>   DW_AT_name        : (indirect string, offset: 0x…): Shape.Rect
+    <c9>   DW_AT_byte_size   : 2
+ <2><ca>: Abbrev Number: 4 (DW_TAG_member)
+    <cb>   DW_AT_name        : (indirect string, offset: 0x…): w
+    <cf>   DW_AT_type        : <0x…>
+    <d3>   DW_AT_data_member_location: 0
+ <2><d4>: Abbrev Number: 4 (DW_TAG_member)
+    <d5>   DW_AT_name        : (indirect string, offset: 0x…): h
+    <d9>   DW_AT_type        : <0x…>
+    <dd>   DW_AT_data_member_location: 1
+ <2><de>: Abbrev Number: 0
+ <1><df>: Abbrev Number: 6 (DW_TAG_pointer_type)
+    <e0>   DW_AT_byte_size   : 8
+    <e1>   DW_AT_type        : <0x…>
+ <1><e5>: Abbrev Number: 5 (DW_TAG_base_type)
+    <e6>   DW_AT_name        : (indirect string, offset: 0x…): u32
+    <ea>   DW_AT_encoding    : 7	(unsigned)
+    <eb>   DW_AT_byte_size   : 4
+ <1><ec>: Abbrev Number: 3 (DW_TAG_structure_type)
+    <ed>   DW_AT_name        : (indirect string, offset: 0x…): bits(u32)
+    <f1>   DW_AT_byte_size   : 4
+ <2><f2>: Abbrev Number: 9 (DW_TAG_member)
+    <f3>   DW_AT_name        : (indirect string, offset: 0x…): en
+    <f7>   DW_AT_type        : <0x…>
+    <fb>   DW_AT_bit_size    : 1
+    <fc>   DW_AT_data_bit_offset: 0
+ <2><fd>: Abbrev Number: 9 (DW_TAG_member)
+    <fe>   DW_AT_name        : (indirect string, offset: 0x…): mode
+    <102>   DW_AT_type        : <0x…>
+    <106>   DW_AT_bit_size    : 3
+    <107>   DW_AT_data_bit_offset: 1
+ <2><108>: Abbrev Number: 9 (DW_TAG_member)
+    <109>   DW_AT_name        : (indirect string, offset: 0x…): div
+    <10d>   DW_AT_type        : <0x…>
+    <111>   DW_AT_bit_size    : 8
+    <112>   DW_AT_data_bit_offset: 8
+ <2><113>: Abbrev Number: 0
+ <1><114>: Abbrev Number: 10 (DW_TAG_variable)
+    <115>   DW_AT_name        : (indirect string, offset: 0x…): ctrl
+    <119>   DW_AT_type        : <0x…>
+    <11d>   DW_AT_location    : 9 byte block: 3 0 10 40 0 0 0 0 0 	(DW_OP_addr: 401000)
+ <1><127>: Abbrev Number: 10 (DW_TAG_variable)
+    <128>   DW_AT_name        : (indirect string, offset: 0x…): shape
+    <12c>   DW_AT_type        : <0x…>
+    <130>   DW_AT_location    : 9 byte block: 3 10 10 40 0 0 0 0 0 	(DW_OP_addr: 401010)
+ <1><13a>: Abbrev Number: 11 (DW_TAG_subprogram)
+    <13b>   DW_AT_name        : (indirect string, offset: 0x…): _start
+    <13f>   DW_AT_external    : 1
+    <13f>   DW_AT_low_pc      : 0x…
+    <147>   DW_AT_high_pc     : 0x…
+    <14f>   DW_AT_frame_base  : 1 byte block: 56 	(DW_OP_reg6 (rbp))
+ <1><151>: Abbrev Number: 12 (DW_TAG_subprogram)
+    <152>   DW_AT_name        : (indirect string, offset: 0x…): main
+    <156>   DW_AT_decl_file   : 1
+    <157>   DW_AT_decl_line   : 38
+    <158>   DW_AT_decl_column : 4
+    <159>   DW_AT_external    : 1
+    <159>   DW_AT_low_pc      : 0x…
+    <161>   DW_AT_high_pc     : 0x…
+    <169>   DW_AT_frame_base  : 3 byte block: 76 a0 7f 	(DW_OP_breg6 (rbp): -96)
+ <2><16d>: Abbrev Number: 10 (DW_TAG_variable)
+    <16e>   DW_AT_name        : (indirect string, offset: 0x…): path
+    <172>   DW_AT_type        : <0x…>
+    <176>   DW_AT_location    : 6 byte block: 53 93 8 5c 93 8 	(DW_OP_reg3 (rbx); DW_OP_piece: 8; DW_OP_reg12 (r12); DW_OP_piece: 8)
+ <2><17d>: Abbrev Number: 10 (DW_TAG_variable)
+    <17e>   DW_AT_name        : (indirect string, offset: 0x…): s
+    <182>   DW_AT_type        : <0x…>
+    <186>   DW_AT_location    : 1 byte block: 55 	(DW_OP_reg5 (rdi))
+ <2><188>: Abbrev Number: 0
+ <1><189>: Abbrev Number: 11 (DW_TAG_subprogram)
+    <18a>   DW_AT_name        : (indirect string, offset: 0x…): __mote_trap
+    <18e>   DW_AT_external    : 1
+    <18e>   DW_AT_low_pc      : 0x…
+    <196>   DW_AT_high_pc     : 0x…
+    <19e>   DW_AT_frame_base  : 1 byte block: 56 	(DW_OP_reg6 (rbp))
+ <1><1a0>: Abbrev Number: 0

@@ -12,12 +12,14 @@
 #include "diag.h"
 #include "dap.h"
 #include "elf.h"
+#include "dwarf64_read.h"
 #include "gdbstub.h"
 #include "manifest.h"
 #include "resolve.h"
 #include "types.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -125,6 +127,9 @@ static int build_into(const struct opts *o, const char *dir, const char *name, c
 
 /* ---- --dump ----------------------------------------------------------------------- */
 
+static int debug_dump_host(const struct opts *o);
+static int host_program(const struct opts *o);
+
 static int debug_dump(const struct opts *o)
 {
 	if (o->ninputs != 1) {
@@ -132,6 +137,8 @@ static int debug_dump(const struct opts *o)
 		diag_summary();
 		return EXIT_USAGE;
 	}
+	if (host_program(o))   /* a host image's DWARF (docs/debug.md §14.7) */
+		return debug_dump_host(o);
 	char dir[4200] = "", name[256], elf[4300];
 	const char *path = o->inputs[0];
 	if (!has_suffix(path, ".elf")) {
@@ -359,7 +366,7 @@ static int debug_decode(const struct opts *o)
 
 /* [debug] KEY = "VALUE" of the mote.toml at or above the program's
  * directory (mote debug alone reads the table). */
-static int toml_debug(const char *input, const char *key, char *val, size_t n)
+static int toml_key(const char *input, const char *table, const char *key, char *val, size_t n)
 {
 	const char *slash = strrchr(input, '/');
 	char base[2048], up[1024] = "";
@@ -376,7 +383,7 @@ static int toml_debug(const char *input, const char *key, char *val, size_t n)
 				while (*s == ' ' || *s == '\t')
 					s++;
 				if (*s == '[') {
-					in = !strncmp(s, "[debug]", 7);
+					in = !strncmp(s, table, strlen(table));
 					continue;
 				}
 				size_t kl = strlen(key);
@@ -405,6 +412,11 @@ static int toml_debug(const char *input, const char *key, char *val, size_t n)
 		strncat(up, "../", sizeof up - strlen(up) - 1);
 	}
 	return 0;
+}
+
+static int toml_debug(const char *input, const char *key, char *val, size_t n)
+{
+	return toml_key(input, "[debug]", key, val, n);
 }
 
 /* Is there an executable NAME on $PATH (or NAME itself, with a slash)? */
@@ -544,8 +556,300 @@ static void init_script(FILE *out, int lldb, const char *elf, const char *regs, 
 		fprintf(out, lldb ? "breakpoint set --name main\n" : "break main\n");
 }
 
+/* ---- a host program (docs/debug.md §14.5) ------------------------------------------ */
+
+/* The mote.toml argument of a program or project: a directory ends in '/'. */
+static void toml_input(const struct opts *o, char *buf, size_t n)
+{
+	const char *in = o->project ? o->project : o->inputs[0];
+	struct stat st;
+	int dir = stat(in, &st) == 0 && S_ISDIR(st.st_mode);
+	snprintf(buf, n, "%s%s", in, dir && in[strlen(in) - 1] != '/' ? "/" : "");
+}
+
+/* Is the program built for a host: --host, or [target] host of mote.toml? */
+static int host_program(const struct opts *o)
+{
+	char in[4200], v[128];
+	if (o->host)
+		return 1;
+	if (o->ninputs != 1)
+		return 0;
+	toml_input(o, in, sizeof in);
+	return toml_key(in, "[target]", "host", v, sizeof v);
+}
+
+/* Does an image of these first bytes run on this machine? */
+static int image_native(const uint8_t *b, size_t n)
+{
+	if (n < 20)
+		return 0;
+#if defined(__APPLE__) && defined(__aarch64__)
+	return b[0] == 0xcf && b[1] == 0xfa && b[2] == 0xed && b[3] == 0xfe;
+#elif defined(__linux__) && (defined(__aarch64__) || defined(__x86_64__))
+	unsigned machine = (unsigned)b[18] | (unsigned)b[19] << 8;
+#if defined(__aarch64__)
+	return !memcmp(b, "\177ELF", 4) && machine == 183;
+#else
+	return !memcmp(b, "\177ELF", 4) && machine == 62;
+#endif
+#else
+	(void)b;
+	return 0;
+#endif
+}
+
+/* The host debugger (§14.5): --debugger, [debug] debugger, $MOTE_GDB,
+ * $MOTE_LLDB, else on $PATH lldb then gdb on macOS, gdb then lldb
+ * elsewhere. *named: one was named rather than found. */
+static int host_debugger(const struct opts *o, const char *want, char *full, size_t n, int *lldb,
+			 int *named)
+{
+	const char *eg = getenv("MOTE_GDB"), *el = getenv("MOTE_LLDB");
+	*named = 1;
+	if (want && strcmp(want, "gdb") && strcmp(want, "lldb")) {
+		*lldb = strstr(want, "lldb") != NULL;
+		return on_path(want, full, n);
+	}
+	if ((!want || !strcmp(want, "gdb")) && eg && *eg) {
+		*lldb = 0;
+		return on_path(eg, full, n);
+	}
+	if ((!want || !strcmp(want, "lldb")) && el && *el) {
+		*lldb = 1;
+		return on_path(el, full, n);
+	}
+	*named = want != NULL;
+	(void)o;
+#if defined(__APPLE__)
+	static const char *const order[] = {"lldb", "gdb"};
+#else
+	static const char *const order[] = {"gdb", "lldb"};
+#endif
+	for (int i = 0; i < 2; i++)
+		if ((!want || !strcmp(want, order[i])) && on_path(order[i], full, n)) {
+			*lldb = !strcmp(order[i], "lldb");
+			return 1;
+		}
+	return 0;
+}
+
+static void host_script(FILE *out, int lldb, const char *name, const char *printers, int brk)
+{
+	fprintf(out, "%s mote debug: %s (docs/debug.md §14.5)\n", "#", name);
+	if (lldb) {
+		fprintf(out, "target create %s\ncommand source %s\n", name, printers);
+		if (brk)
+			fprintf(out, "breakpoint set --name main\n");
+	} else {
+		fprintf(out, "set confirm off\nfile %s\nsource %s\n", name, printers);
+		if (brk)
+			fprintf(out, "break main\n");
+	}
+}
+
+/* Prints a file the dry run wrote, for its golden. */
+static void cat_file(const char *path)
+{
+	FILE *f = fopen(path, "r");
+	char line[1024];
+	while (f && fgets(line, sizeof line, f))
+		fputs(line, stdout);
+	if (f)
+		fclose(f);
+}
+
+static void remove_host(const char *dir, const char *name)
+{
+	static const char *const ext[] = {"", ".mote.gdb", ".mote.lldb", ".gdb", ".lldb"};
+	char p[4400];
+	for (size_t i = 0; i < sizeof ext / sizeof ext[0]; i++) {
+		snprintf(p, sizeof p, "%s/%s%s", dir, name, ext[i]);
+		unlink(p);
+	}
+	snprintf(p, sizeof p, "%s/%s.dSYM/Contents/Resources/DWARF/%s", dir, name, name);
+	unlink(p);
+	static const char *const sub[] = {"/Contents/Resources/DWARF", "/Contents/Resources",
+					  "/Contents", ""};
+	for (size_t i = 0; i < sizeof sub / sizeof sub[0]; i++) {
+		snprintf(p, sizeof p, "%s/%s.dSYM%s", dir, name, sub[i]);
+		rmdir(p);
+	}
+	rmdir(dir);
+}
+
+/* mote build with its line (the image's path and bytes, which depend on
+ * the build's directory through the DWARF's paths) not printed: a dump's
+ * and a dry run's output is the same on every machine. Errors still go to
+ * stderr. */
+static int quiet_build(struct opts *b)
+{
+	fflush(stdout);
+	int saved = dup(1), dn = open("/dev/null", O_WRONLY);
+	if (saved >= 0 && dn >= 0)
+		dup2(dn, 1);
+	if (dn >= 0)
+		close(dn);
+	int rc = cmd_build(b);
+	fflush(stdout);
+	if (saved >= 0) {
+		dup2(saved, 1);
+		close(saved);
+	}
+	return rc;
+}
+
+static int debug_host(const struct opts *o)
+{
+	if (o->ninputs != 1) {
+		error_plain("debug: give one program (FILE.mt or a project)");
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	char name[256], dir[4200] = ".", in[4200], want[64], dbg[4200];
+	prog_name(o, name, sizeof name);
+	toml_input(o, in, sizeof in);
+	const char *wanted = o->debugger;
+	if (!wanted && toml_debug(in, "debugger", want, sizeof want))
+		wanted = want;
+	int lldb = 0, named = 0;
+	int have = host_debugger(o, wanted, dbg, sizeof dbg, &lldb, &named);
+	if (!have && o->dry_run) {   /* says what it would run, by the name asked for */
+		snprintf(dbg, sizeof dbg, "%s", wanted ? wanted : "gdb");
+		lldb = wanted && strstr(wanted, "lldb");
+	} else if (!have) {
+		error_plain("debug: no debugger found (%s); install gdb or lldb, or name one with "
+			    "--debugger PATH or MOTE_GDB / MOTE_LLDB", wanted ? wanted : "gdb or lldb");
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	if (o->dry_run && temp_dir(dir, sizeof dir) != 0) {
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	char image[4500], printers[4600], init[4600];
+	snprintf(image, sizeof image, "%s/%s", dir, name);
+	snprintf(printers, sizeof printers, "%s.mote.%s", image, lldb ? "lldb" : "gdb");
+	snprintf(init, sizeof init, "%s.%s", image, lldb ? "lldb" : "gdb");
+	/* the image with its DWARF (a Mach-O's in NAME.dSYM) and the printers */
+	struct opts b = *o;
+	b.cmd = CMD_BUILD;
+	b.output = image;
+	b.debug = 1;
+	b.asm_ = 0;
+	b.strip = 0;
+	b.printers = printers;
+	b.printers_lldb = lldb;
+	fflush(stdout);
+	int rc = o->dry_run ? quiet_build(&b) : cmd_build(&b);
+	if (rc != EXIT_OK) {
+		if (o->dry_run)
+			remove_host(dir, name);
+		return rc;
+	}
+	arena a = {0};
+	size_t n = 0;
+	uint8_t *bytes = read_file(&a, image, &n);
+	int native = bytes && image_native(bytes, n);
+	/* break at main: fn main, or async fn main's body, inlined into main.poll (§14.1) */
+	int brk = 1;
+	arena_free(&a);
+	const char *dname = strrchr(dbg, '/') ? strrchr(dbg, '/') + 1 : dbg;
+	char shown_p[300];
+	snprintf(shown_p, sizeof shown_p, "%s.mote.%s", name, lldb ? "lldb" : "gdb");
+	if (o->dry_run) {
+		printf("debugger: %s%s\n", dname, have || wanted ? "" : " (none found)");
+		printf("command: %s %s %s.%s\n", dname, lldb ? "-s" : "-q -x", name, lldb ? "lldb" : "gdb");
+		printf("--- %s.%s\n", name, lldb ? "lldb" : "gdb");
+		host_script(stdout, lldb, name, shown_p, brk);
+		printf("--- %s\n", shown_p);
+		cat_file(printers);
+		remove_host(dir, name);
+		diag_summary();
+		return EXIT_OK;
+	}
+	FILE *f = fopen(init, "w");
+	if (!f) {
+		error_plain("debug: cannot write '%s'", init);
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	host_script(f, lldb, name, shown_p, brk);
+	fclose(f);
+	/* an image of another machine runs where only a debugger the user named
+	 * knows how to reach (a container, a remote shell) */
+	if (!native && !named) {
+		printf("debug: %s is not an image of this machine: run '%s %s %s.%s' where it runs\n",
+		       name, dname, lldb ? "-s" : "-q -x", name, lldb ? "lldb" : "gdb");
+		diag_summary();
+		return EXIT_OK;
+	}
+	char script[300];
+	snprintf(script, sizeof script, "%s.%s", name, lldb ? "lldb" : "gdb");
+	fflush(stdout);
+	pid_t pid = fork();
+	if (pid == 0) {
+		if (lldb)
+			execl(dbg, dname, "-s", script, (char *)NULL);
+		else
+			execl(dbg, dname, "-q", "-x", script, (char *)NULL);
+		fprintf(stderr, "mote: cannot run %s: %s\n", dbg, strerror(errno));
+		_exit(127);
+	}
+	int st = 0;
+	if (pid > 0)
+		waitpid(pid, &st, 0);
+	diag_summary();
+	return pid > 0 && WIFEXITED(st) ? WEXITSTATUS(st) : EXIT_USAGE;
+}
+
+/* mote debug --dump of a host program (§14.7): built with --debug into a
+ * temporary directory, its ELF64 file's DWARF (a Mach-O's dSYM's) decoded. */
+static int debug_dump_host(const struct opts *o)
+{
+	char dir[4200], name[256], image[4500], dwarf[4900], cwd[4096];
+	prog_name(o, name, sizeof name);
+	if (temp_dir(dir, sizeof dir) != 0) {
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	snprintf(image, sizeof image, "%s/%s", dir, name);
+	struct opts b = *o;
+	b.cmd = CMD_BUILD;
+	b.output = image;
+	b.debug = 1;
+	b.asm_ = 0;
+	b.dump = 0;
+	b.printers = image;   /* its name, not the temporary path, in the build's line */
+	snprintf(dwarf, sizeof dwarf, "%s.mote.gdb", image);
+	b.printers = dwarf;
+	fflush(stdout);
+	int rc = quiet_build(&b);
+	if (rc != EXIT_OK) {
+		remove_host(dir, name);
+		return rc;
+	}
+	arena a = {0};
+	size_t n = 0;
+	uint8_t *bytes = read_file(&a, image, &n);
+	if (bytes && n > 4 && bytes[0] == 0xcf) {   /* a Mach-O: its dSYM */
+		snprintf(dwarf, sizeof dwarf, "%s.dSYM/Contents/Resources/DWARF/%s", image, name);
+		bytes = read_file(&a, dwarf, &n);
+	}
+	if (!getcwd(cwd, sizeof cwd))
+		cwd[0] = '\0';
+	int fails = bytes ? dwarf64_dump(stdout, bytes, n, cwd[0] ? cwd : NULL) : -1;
+	arena_free(&a);
+	remove_host(dir, name);
+	fflush(stdout);
+	diag_summary();
+	return fails < 0 ? EXIT_USAGE : fails ? EXIT_ERRORS : EXIT_OK;
+}
+
 static int debug_launch(const struct opts *o)
 {
+	if (host_program(o))
+		return debug_host(o);
 	if (o->ninputs != 1) {
 		error_plain("debug: give one program (FILE.mt or a project) or one ELF file");
 		diag_summary();

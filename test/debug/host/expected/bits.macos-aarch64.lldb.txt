@@ -1,0 +1,43 @@
+(lldb) command source -s 0 'small.lldb'
+Executing commands in 'TMP/small.lldb'.
+(lldb) # mote debug: small (docs/debug.md §14.5)
+(lldb) target create small
+Current executable set to 'TMP/small' (arm64).
+(lldb) command source small.mote.lldb
+Executing commands in 'TMP/small.mote.lldb'.
+(lldb) # mote debug's printers (docs/debug.md §14.4): lldb commands, no Python
+(lldb) command regex mote-str 's/(.+)/expression --format s -- *(char (*)[`(%1).len`])(%1).ptr/'
+(lldb) command regex mote-fd 's/(.+)/expression --format d -- (%1).raw/'
+(lldb) breakpoint set --name main
+Breakpoint 1: where = small`main + 24 at small.mt:39:5, address = 0x…
+(lldb) command source -s 0 'TMP/bits.lldb'
+Executing commands in 'TMP/bits.lldb'.
+(lldb) breakpoint delete --force
+All breakpoints removed. (1 breakpoint)
+(lldb) breakpoint set --file small.mt --line 42
+Breakpoint 2: where = small`main + 116 at small.mt:42:8, address = 0x…
+(lldb) run
+process N launched: 'TMP/small' (arm64)
+process N stopped
+* thread #1, queue = 'com.apple.main-thread', stop reason = breakpoint 2.1
+       frame #0: 0x… small`main at small.mt:42:8
+   39  	    ctrl.mode = 6
+   40  	    shape = Shape.Rect { w: 3, h: 4 }
+   41  	    let path = "/temp"
+-> 42  	    if area(&shape) + count(path, b't') > 10 && ctrl.mode == 6 {
+    	       ^
+   43  	        stdio.out(path)
+   44  	    }
+   45  	}
+Target 0: (small) stopped.
+(lldb) target variable ctrl shape
+(bits(u32)) ctrl = (en = 1, mode = 6, 0, div = 42)
+(Shape) shape = {
+  tag = Rect
+  Circle = (_0 = 1027)
+  Rect = (w = '\x03', h = '\x04')
+}
+(lldb) frame variable path
+(&flash [u8]) path = (ptr = "/temp", len = 5)
+(lldb) kill
+process N exited with status = 9 (0x…) killed

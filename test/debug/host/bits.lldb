@@ -1,0 +1,6 @@
+breakpoint delete --force
+breakpoint set --file small.mt --line 42
+run
+target variable ctrl shape
+frame variable path
+kill

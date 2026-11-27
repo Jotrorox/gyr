@@ -1,0 +1,13 @@
+debugger: lldb
+command: lldb -s dryrun_lldb.lldb
+--- dryrun_lldb.lldb
+# mote debug: dryrun_lldb (docs/debug.md §14.5)
+target create dryrun_lldb
+command source dryrun_lldb.mote.lldb
+breakpoint set --name main
+--- dryrun_lldb.mote.lldb
+# mote debug's printers (docs/debug.md §14.4): lldb commands, no Python
+command regex mote-str 's/(.+)/expression --format s -- *(char (*)[`(%1).len`])(%1).ptr/'
+command regex mote-fd 's/(.+)/expression --format d -- (%1).raw/'
+command regex mote-link-pool 's/(.+)/expression -- pool.slots[(%1) - 1]/'
+--- exit 0

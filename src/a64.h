@@ -47,6 +47,18 @@ enum host_section {
 	HOST_SECT_BSS    = 2,
 };
 
+/* Where a value lives in a function's body, for the DWARF of a host image
+ * (docs/debug.md §14): in one register or a pair (a fat reference's
+ * pointer and length), by DWARF register number, or in the frame, bytes
+ * above the stack pointer the prologue leaves. */
+enum host_loc_kind { HOST_LOC_NONE = 0, HOST_LOC_REG = 1, HOST_LOC_FRAME = 2 };
+struct host_loc {
+	uint8_t kind;     /* enum host_loc_kind */
+	uint8_t n;        /* HOST_LOC_REG: 1 or 2 registers */
+	uint16_t r[2];    /* DWARF register numbers */
+	uint32_t off;     /* HOST_LOC_FRAME */
+};
+
 struct host_func_rec {
 	const char *name;
 	uint64_t vaddr;
@@ -55,6 +67,14 @@ struct host_func_rec {
 	int is_export;
 	uint64_t depth;   /* an export's worst-case stack, UINT64_MAX unbounded (library mode) */
 	struct ir_func *ir_fn;
+	/* HOST_OPT_DEBUG (docs/debug.md §14): the frame pointer minus fb_off is
+	 * the stack pointer after the prologue; body, the first instruction
+	 * after the prologue and the parameters' moves; per IR register and
+	 * slot of ir_fn, where it lives (NULL: not recorded). */
+	uint32_t fb_off;
+	uint64_t body;
+	struct host_loc *regs;
+	uint32_t *slots;
 };
 
 struct host_static_rec {

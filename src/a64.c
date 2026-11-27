@@ -915,6 +915,37 @@ static void emit_save_pair_or_one(struct a64_ctx *C, struct a64_fn *fn, int is_f
 	}
 }
 
+/* Where each IR register and slot of g's function lives, for the DWARF of
+ * a host image (docs/debug.md §14): the allocator's register (DWARF
+ * numbers: x0..x30 are 0..30, v0..v31 are 64..95) or spill slot, and the
+ * slots' offsets above the stack pointer the prologue leaves, which is the
+ * frame pointer minus fp_off. */
+static void debug_locs(struct a64_cg *g)
+{
+	const struct ir_func *f = g->f;
+	struct a64_fn *fn = g->fn;
+	fn->fb_off = g->fp_off;
+	fn->dbg_regs = arena_alloc(g->C->a, (f->nregs + 1) * sizeof *fn->dbg_regs);
+	memset(fn->dbg_regs, 0, (f->nregs + 1) * sizeof *fn->dbg_regs);
+	for (uint32_t r = 0; r < f->nregs; r++) {
+		const struct a64_loc *l = &g->ra.loc[r];
+		struct host_loc *d = &fn->dbg_regs[r];
+		if (l->kind == A64L_STACK) {
+			d->kind = HOST_LOC_FRAME;
+			d->off = g->spill_base + l->off;
+		} else if (l->kind == A64L_REG) {
+			int fp = l->cls == A64C_F32 || l->cls == A64C_F64 || l->cls == A64C_V128;
+			d->kind = HOST_LOC_REG;
+			d->n = l->cls == A64C_PAIR ? 2 : 1;
+			d->r[0] = (uint16_t)(l->r[0] + (fp ? 64u : 0u));
+			d->r[1] = (uint16_t)l->r[1];
+		}
+	}
+	fn->dbg_slots = arena_alloc(g->C->a, (f->nslots + 1) * sizeof *fn->dbg_slots);
+	for (uint32_t s = 0; s < f->nslots; s++)
+		fn->dbg_slots[s] = g->slot_off[s];
+}
+
 static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 {
 	struct a64_cg g;
@@ -1090,6 +1121,9 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 
 	/* Parameter moves from incoming ABI locations into RA locations. */
 	a64_gen_entry(&g);
+	g.fn->body_word = g.fn->nwords;
+	if (C->flags & HOST_OPT_DEBUG)
+		debug_locs(&g);
 
 	/* ---- Basic blocks ---- */
 	for (uint32_t b = 0; b < f->nblocks; b++) {

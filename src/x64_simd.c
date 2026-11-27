@@ -352,21 +352,26 @@ static void gen_anyall(struct x64_cg *g, const struct ir_insn *in, const struct 
 	x64_x_put(g, in->dst, X64_SZ32, rd);
 }
 
+#define PART_CHAIN 4
+
 /* The base of a part's access and a displacement: through casts and an
  * add of an immediate earlier in the block (the stage vectorize's grouped
  * pointers, docs/simd.md §12.2) back to a register nothing writes between
  * and the block reads again later (live: its allocation holds it here).
- * Else the operand and 0. */
-static struct ir_opnd part_base(struct x64_cg *g, const struct ir_insn *in, int64_t *disp)
+ * Else the operand and 0. The first register it read through (the
+ * access's operand) into *first, or IR_NONE. */
+static struct ir_opnd part_base_at(const struct x64_cg *g, uint32_t b, uint32_t i, int64_t *disp,
+				   uint32_t *first)
 {
-	struct ir_opnd o = in->a[0];
-	const struct ir_block *bl = &g->f->blocks[g->cur_block];
+	const struct ir_block *bl = &g->f->blocks[b];
+	struct ir_opnd o = bl->ins[i].a[0];
 	*disp = 0;
-	if (o.kind != IRO_REG || in < bl->ins || in >= bl->ins + bl->n)
+	*first = IR_NONE;
+	if (o.kind != IRO_REG)
 		return o;
-	uint32_t i = (uint32_t)(in - bl->ins), at = i, r = o.reg;
+	uint32_t at = i, r = o.reg;
 	int64_t d = 0;
-	for (int depth = 0; depth < 4; depth++) {
+	for (int depth = 0; depth < PART_CHAIN; depth++) {
 		uint32_t j = at;
 		while (j-- > 0 && bl->ins[j].dst != r)
 			;
@@ -393,6 +398,7 @@ static struct ir_opnd part_base(struct x64_cg *g, const struct ir_insn *in, int6
 			for (uint32_t q = 0; q < u->n; q++)
 				if (u->a[q].kind == IRO_REG && u->a[q].reg == src) {
 					*disp = d;
+					*first = o.reg;
 					return (struct ir_opnd){IRO_REG, src, 0};
 				}
 			if (u->dst == src)
@@ -402,6 +408,78 @@ static struct ir_opnd part_base(struct x64_cg *g, const struct ir_insn *in, int6
 		r = src;
 	}
 	return o;
+}
+
+static struct ir_opnd part_base(struct x64_cg *g, const struct ir_insn *in, int64_t *disp)
+{
+	const struct ir_block *bl = &g->f->blocks[g->cur_block];
+	uint32_t first;
+	*disp = 0;
+	if (in < bl->ins || in >= bl->ins + bl->n)
+		return in->a[0];
+	return part_base_at(g, g->cur_block, (uint32_t)(in - bl->ins), disp, &first);
+}
+
+static int is_part(const struct ir_insn *in)
+{
+	return in->op == IR_INTRINSIC && in->aux == IRI_SIMD &&
+	       (in->k == SIMD_LOAD || in->k == SIMD_STORE) && in->a[0].kind == IRO_REG;
+}
+
+/* Before a function is selected: the address computations (casts and adds
+ * of an immediate) every read of which is an access part_base reads
+ * through, or another such computation: per block, which instructions the
+ * selection skips (g->skip_blk; docs/simd.md §7). */
+void x64_simd_prepare(struct x64_cg *g)
+{
+	const struct ir_func *f = g->f;
+	int any = 0;
+	g->skip_blk = NULL;
+	for (uint32_t b = 0; b < f->nblocks && !any; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n && !any; i++)
+			any = is_part(&f->blocks[b].ins[i]);
+	if (!any)
+		return;
+	uint32_t *folded = arena_alloc(g->C->a, (f->nregs + 1) * sizeof *folded);
+	uint32_t *writes = arena_alloc(g->C->a, (f->nregs + 1) * sizeof *writes);
+	uint32_t *by = arena_alloc(g->C->a, (f->nregs + 1) * sizeof *by);
+	uint8_t **skip = arena_alloc(g->C->a, f->nblocks * sizeof *skip);
+	memset(folded, 0, (f->nregs + 1) * sizeof *folded);
+	memset(writes, 0, (f->nregs + 1) * sizeof *writes);
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		skip[b] = arena_alloc(g->C->a, f->blocks[b].n + 1);
+		memset(skip[b], 0, f->blocks[b].n + 1);
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			if (in->dst != IR_NONE && in->dst < f->nregs)
+				writes[in->dst]++;
+			if (!is_part(in))
+				continue;
+			uint32_t first;
+			int64_t disp;
+			part_base_at(g, b, i, &disp, &first);
+			if (first != IR_NONE)
+				folded[first]++;
+		}
+	}
+	for (int round = 0; round <= PART_CHAIN; round++) {
+		memset(by, 0, (f->nregs + 1) * sizeof *by);
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+				const struct ir_insn *in = &f->blocks[b].ins[i];
+				if (skip[b][i] && in->a[0].kind == IRO_REG && in->a[0].reg < f->nregs)
+					by[in->a[0].reg]++;
+			}
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+				const struct ir_insn *in = &f->blocks[b].ins[i];
+				uint32_t d = in->dst;
+				if (d != IR_NONE && d < f->nregs && writes[d] == 1 && (folded[d] || by[d]) &&
+				    folded[d] + by[d] == g->uses[d] && (in->op == IR_CAST || in->op == IR_ADD))
+					skip[b][i] = 1;
+			}
+	}
+	g->skip_blk = skip;
 }
 
 static void gen_part_mem(struct x64_cg *g, const struct ir_insn *in, int op)

@@ -1059,10 +1059,13 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 	g.fn->body_mi = g.fn->nmi;
 	if (C->flags & HOST_OPT_DEBUG)
 		debug_locs(&g);
+	x64_simd_prepare(&g);   /* the address computations SSE's accesses fold (docs/simd.md §7) */
 	for (uint32_t b = 0; b < f->nblocks; b++) {
 		x64_place_label(C, g.blk_lbl[b]);
 		const struct ir_block *bb = &f->blocks[b];
 		for (uint32_t i = 0; i < bb->n; i++) {
+			if (g.skip_blk && g.skip_blk[b][i])
+				continue;
 			g.skip_next = 0;
 			x64_gen_insn(&g, b, i);
 			i += (uint32_t)g.skip_next;

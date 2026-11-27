@@ -302,7 +302,10 @@ output parts each come from one input part shuffles part by part, any
 other falls back (§5.3); `lane` and `with_lane` address the part that
 holds the lane. A `load` or `store` of a split vector is one `simd.load`
 or `simd.store` per part at its byte offset, which the backends make one
-instruction with that offset (`ldr q, [x, #16]`, `movdqu xmm, [r + 16]`).
+instruction with that offset (`ldr q, [x, #16]`, `movdqu xmm, [r + 16]`);
+on a host a native vector's `load` or `store` (ram, through a register) is
+a `simd.load` or `simd.store` of the whole at offset 0 too, so that every
+vector access takes the backends' folds of its address (§6, §7).
 
 ### 5.3 The scalar fallback
 
@@ -435,7 +438,8 @@ is dirty costs Intel's cores a transition (the FIR filter's AVX2 body ran
 access through a `cast` (or an add of an immediate) of a register that
 nothing writes between and its block reads again later uses that
 register, the immediate in the displacement (`part_base`, as on AArch64,
-§6). Only a function whose instruction set has AVX2 has YMM registers
+§6), and an address computation every reader of which is such an access
+is not selected (`x64_simd_prepare`, the selector's `skip_blk`). Only a function whose instruction set has AVX2 has YMM registers
 (`x64_uses_ymm`): an SSE2 function keeps the 32-byte registers the stage
 simd split, unused, and runs no VEX instruction. The
 vector instructions are encoded at selection (`XM_RAW`, eight bytes to a

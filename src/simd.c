@@ -1234,6 +1234,25 @@ static int move_insn(struct sx *S, const struct ir_insn *in)
 	return 0;
 }
 
+/* A load or store (ram) of a native vector through a register: on a host,
+ * the backends make every vector access a simd.load or simd.store, whole
+ * or a part, so that their folds of the address apply alike (§5.2, §6, §7). */
+static int native_access(const struct sx *S, const struct ir_insn *in)
+{
+	if (S->arch == SIMD_ARCH_NONE || in->space != IRS_RAM || in->n < 1 || in->a[0].kind != IRO_REG)
+		return 0;
+	const struct type *pt = S->f->regs[in->a[0].reg].ty;
+	if (!pt || pt->kind != TY_REF || !pt->a || pt->a->kind != TY_SIMD)
+		return 0;
+	if (in->op == IR_LOAD)
+		return in->dst != IR_NONE && in->dst < S->nsh && S->sh[in->dst].kind == SH_NATIVE &&
+		       S->f->regs[in->dst].ty == pt->a;
+	if (in->op == IR_STORE)
+		return in->n == 2 && in->a[1].kind == IRO_REG && in->a[1].reg < S->nsh &&
+		       S->sh[in->a[1].reg].kind == SH_NATIVE && S->f->regs[in->a[1].reg].ty == pt->a;
+	return 0;
+}
+
 /* ---- calls through memory (§4.3) ----------------------------------------- */
 
 static int conv_type(const struct ir_program *ir, int arch, const struct type *t)
@@ -1508,7 +1527,8 @@ static void rewrite_fn(struct ir_program *ir, struct ir_func *f, int arch, arena
 		uint32_t on = f->blocks[b].n;
 		int touch = 0;
 		for (uint32_t i = 0; i < on && !touch; i++)
-			touch = orig[i].op == IR_INTRINSIC && orig[i].aux == IRI_SIMD;
+			touch = (orig[i].op == IR_INTRINSIC && orig[i].aux == IRI_SIMD) ||
+				native_access(&S, &orig[i]);
 		if (!touch && !any)
 			continue;
 		f->blocks[b].ins = NULL;
@@ -1523,6 +1543,16 @@ static void rewrite_fn(struct ir_program *ir, struct ir_func *f, int arch, arena
 			}
 			if (any && move_insn(&S, in))
 				continue;
+			if (native_access(&S, in)) {   /* simd.load or simd.store of the whole (§5.2) */
+				if (in->op == IR_LOAD) {
+					struct ir_opnd o[2] = {in->a[0], I(0)};
+					simd_into(&S, SIMD_LOAD, in->dst, NULL, o, 2);
+				} else {
+					struct ir_opnd o[3] = {in->a[0], I(0), in->a[1]};
+					simd_into(&S, SIMD_STORE, IR_NONE, NULL, o, 3);
+				}
+				continue;
+			}
 			int bad = in->dst != IR_NONE && in->dst < S.nsh && S.sh[in->dst].kind != SH_NATIVE &&
 				  f->regs[in->dst].ty && f->regs[in->dst].ty->kind == TY_SIMD;
 			for (uint32_t k = 0; k < in->n; k++)

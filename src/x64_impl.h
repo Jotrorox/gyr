@@ -410,6 +410,7 @@ struct x64_cg {
 	uint32_t *uses;
 	uint32_t cur_block;
 	int skip_next;
+	uint8_t **skip_blk;       /* per block and instruction: an address every reader folded (x64_simd_prepare) */
 	span sp;
 };
 
@@ -501,6 +502,7 @@ uint8_t x64_x_src(struct x64_cg *g, struct ir_opnd o, uint8_t sz, uint8_t scratc
 uint8_t x64_x_dst(struct x64_cg *g, uint32_t v, uint8_t scratch);
 void x64_x_put(struct x64_cg *g, uint32_t v, uint8_t sz, uint8_t reg);
 int x64_uses_ymm(const struct x64_cg *g);
+void x64_simd_prepare(struct x64_cg *g);
 
 /* ---- x64_rt.c ------------------------------------------------------------- */
 

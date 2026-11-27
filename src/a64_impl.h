@@ -161,7 +161,15 @@ enum a64_helper {
 	A64H_THREAD_TRAPPED = 17, /* __mote_thread_trapped: a contained thread's trap */
 	A64H_THREAD_REAP  = 18,   /* __mote_thread_reap: an ended thread's mappings unmapped */
 	A64H_LIB_START  = 19,     /* __mote_lib_start: a library's data stacks (docs/export.md §11.3) */
-	A64H__COUNT     = 20,
+	/* mote prof's runtime (docs/prof.md §2, src/a64_prof.c) */
+	A64H_PROF_START = 20,     /* __mote_prof_start: the buffer, the handler, the source */
+	A64H_PROF_SIG   = 21,     /* __mote_prof_sig: SIGPROF's handler, one record */
+	A64H_PROF_DUMP  = 22,     /* __mote_prof_dump: the samples to fd 2 */
+	A64H_PROF_THREAD = 23,    /* __mote_prof_thread: a new thread sampled */
+	A64H_PROF_TERM  = 24,     /* __mote_prof_term: SIGTERM ends a profiled run */
+	A64H_PROF_PUT   = 25,     /* __mote_prof_put: a hex number into the dump */
+	A64H_PROF_TEXT  = 26,     /* __mote_prof_text: text into the dump */
+	A64H__COUNT     = 27,
 };
 
 /* Symbol kinds resolved during two-pass linking. */
@@ -349,6 +357,8 @@ struct a64_ctx {
 	uint8_t *tls_tmpl[1 + A64_MAX_THREADS];
 	uint32_t tdesc_sym[1 + A64_MAX_THREADS];
 	uint32_t bss_tkey_sym;
+	/* mote prof (docs/prof.md §2.1): the control block and the dump's buffer */
+	uint32_t bss_prof_sym, bss_prof_out_sym;
 };
 
 /* Per-function codegen state. */
@@ -409,6 +419,8 @@ uint32_t a64_add_rodata(struct a64_ctx *C, const void *bytes, uint32_t len, uint
 uint32_t a64_add_bss(struct a64_ctx *C, uint32_t size, uint32_t align);
 uint32_t a64_add_import(struct a64_ctx *C, const char *raw_name, const char *lib);
 uint32_t a64_need_helper(struct a64_ctx *C, enum a64_helper h);
+/* mote prof's runtime helpers (src/a64_prof.c, docs/prof.md §2). */
+void a64_prof_helper(struct a64_ctx *C, enum a64_helper h);
 
 uint32_t a64_label_new(struct a64_ctx *C, struct a64_fn *fn);
 void a64_label_place(struct a64_fn *fn, uint32_t lbl);

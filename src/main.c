@@ -70,7 +70,15 @@ static const char usage_opts[] =
 	"  --runs N        bench: the runs of each bench (default: [bench] runs, else 5)\n"
 	"  --diff          bench: each median against the last run's\n"
 	"  --json          bench: the results as one JSON object\n"
-	"  --statics       run: print the statics' bytes when main returns or a trap\n"
+	"  --source S      prof: timer (SIGPROF) or perf (Linux's perf_event_open)\n"
+	"  --event E       prof --source perf: cycles or cpu-clock (default: cycles,\n"
+	"                  else cpu-clock)\n"
+	"  --rate HZ       prof: samples a second of CPU, 100 to 4000 (default 1000)\n"
+	"  --flame         prof: the folded stacks (with -o FILE: into FILE)\n"
+	"  --raw           prof: the image's sample lines, unattributed\n"
+	"  --samples FILE  prof: attribute FILE's sample lines instead of running\n"
+	"  --prof          build: a profiling image (host), its samples on stderr\n"
+	"  --statics      run: print the statics' bytes when main returns or a trap\n"
 	"                  ends the program (docs/host.md §10)\n"
 	"  --watch         run: build and run again whenever a file of the program\n"
 	"                  changes (docs/host.md §10.2)\n"
@@ -443,6 +451,17 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->no_root_check = 1;
 			} else if (strcmp(a, "--diff") == 0) {   /* docs/tools.md §2.9 */
 				o->diff = 1;
+			} else if (strcmp(a, "--raw") == 0) {   /* docs/prof.md §1 */
+				o->raw = 1;
+			} else if (strcmp(a, "--prof") == 0) {   /* docs/prof.md §1.1 */
+				o->prof_image = 1;
+			} else if (strcmp(a, "--source") == 0 || strcmp(a, "--event") == 0 ||
+				   strcmp(a, "--rate") == 0 || strcmp(a, "--samples") == 0) {
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				const char **dst = a[3] == 'o' ? &o->source : a[2] == 'e' ? &o->event
+					: a[2] == 'r' ? &o->rate : &o->samples;
+				*dst = argv[++i];
 			} else if (strcmp(a, "--runs") == 0 || strcmp(a, "--gpu") == 0 ||
 				   strcmp(a, "--shader") == 0) {
 				if (i + 1 >= argc)

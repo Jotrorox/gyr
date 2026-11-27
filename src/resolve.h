@@ -348,6 +348,13 @@ struct program {
 	 * check. check_roots: the driver's --check-roots, for the lowering. */
 	struct root_sites *root_sites;
 	int check_roots;
+	/* mote prof's profiling image (docs/prof.md §2, §5), set by the
+	 * driver: the async lowering stores main's task pointer, and the host
+	 * backend adds the sampler: its rate (Hz), its source (PROF_SRC_*) and
+	 * the perf source's event (PROF_EV_*, prof.h). */
+	int prof;
+	uint32_t prof_rate;
+	uint8_t prof_source, prof_event;
 	/* The core blocks of the root module (docs/cores.md §1), by core
 	 * number, set by cores_check(): each one's function (N_FN, op
 	 * TOK_KW_CORE) is the entry of a program of its own. */

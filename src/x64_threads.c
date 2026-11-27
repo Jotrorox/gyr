@@ -324,6 +324,8 @@ static void emit_entry(struct x64_ctx *C)
 	x64_em_mov_rr(C, X64_SZ64, X64_RDI, X64_RSP);
 	x64_em_mov_ri(C, X64_SZ32, X64_RSI, 0);
 	x64_em_syscall(C, X64_SYS_SIGALTSTACK);
+	if (C->flags & HOST_OPT_PROF)   /* the thread sampled (docs/prof.md §2) */
+		x64_em_call_sym(C, x64_need_helper(C, X64H_PROF_THREAD));
 	x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RBX, X64_TB_ENTRY));
 	x64_emit(C, XM_CALL_R)->rd = X64_RAX;
 	x64_em_mov_rr(C, X64_SZ64, X64_RSI, X64_RAX);

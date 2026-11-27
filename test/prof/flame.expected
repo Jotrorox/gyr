@@ -1,0 +1,4 @@
+main;-;_start;main;walk 1
+main;-;_start;main;walk;step 3
+thread (tid 101);-;_start;walk;step 1
+--- exit 0

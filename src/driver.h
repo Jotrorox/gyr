@@ -170,6 +170,13 @@ struct opts {
 	const char *runs;    /* --runs N: mote bench's runs per bench, over [bench] runs */
 	int json;            /* --json: machine-readable output */
 	int flame;           /* --flame: emit folded flamegraph stacks */
+	/* mote prof (docs/prof.md §1) */
+	const char *source;  /* --source timer|perf */
+	const char *event;   /* --event cycles|cpu-clock */
+	const char *rate;    /* --rate HZ */
+	const char *samples; /* --samples FILE: no run, the samples from FILE */
+	int raw;             /* --raw: the image's sample lines as they came */
+	int prof_image;      /* --prof: mote build makes a profiling image (docs/prof.md §1.1) */
 	const char *gpu;     /* --gpu BACKEND: GPU backend selection */
 	const char *shader;  /* --shader NAME: shader entry / target */
 	int no_root_check;   /* --no-root-check: test-only: root inference reports none of its

@@ -56,7 +56,15 @@ options:
   --runs N        bench: the runs of each bench (default: [bench] runs, else 5)
   --diff          bench: each median against the last run's
   --json          bench: the results as one JSON object
-  --statics       run: print the statics' bytes when main returns or a trap
+  --source S      prof: timer (SIGPROF) or perf (Linux's perf_event_open)
+  --event E       prof --source perf: cycles or cpu-clock (default: cycles,
+                  else cpu-clock)
+  --rate HZ       prof: samples a second of CPU, 100 to 4000 (default 1000)
+  --flame         prof: the folded stacks (with -o FILE: into FILE)
+  --raw           prof: the image's sample lines, unattributed
+  --samples FILE  prof: attribute FILE's sample lines instead of running
+  --prof          build: a profiling image (host), its samples on stderr
+  --statics      run: print the statics' bytes when main returns or a trap
                   ends the program (docs/host.md §10)
   --watch         run: build and run again whenever a file of the program
                   changes (docs/host.md §10.2)

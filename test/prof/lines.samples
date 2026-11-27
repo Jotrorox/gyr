@@ -1,0 +1,24 @@
+# test/prof/lines.mt's samples on linux-aarch64, written by hand (docs/prof.md §6):
+# the dotprod body's loop, fill inlined into main, a pc outside the image
+# (a system library), a sample of another thread; two lost.
+mote: prof begin 1 1 2 3e8 10000 4d2 0
+mote: prof s 4d2 0 0 =lines.mt:30 @main>* @main>* @_start>main
+mote: prof s 4d2 0 0 =lines.mt:30 @main>* @main>* @_start>main
+mote: prof s 4d2 0 0 =lines.mt:30 @main>* @main>* @_start>main
+mote: prof s 4d2 0 0 =lines.mt:30 @main>* @main>* @_start>main
+mote: prof s 4d2 0 0 =lines.mt:30 @main>* @main>* @_start>main
+mote: prof s 4d2 0 0 =lines.mt:30 @main>* @main>* @_start>main
+mote: prof s 4d2 0 0 =lines.mt:30 @main>* @main>* @_start>main
+mote: prof s 4d2 0 0 =lines.mt:30 @main>* @main>* @_start>main
+mote: prof s 4d2 0 0 =lines.mt:30 @main>* @main>* @_start>main
+mote: prof s 4d2 0 0 =lines.mt:30 @main>* @main>* @_start>main
+mote: prof s 4d2 0 0 =lines.mt:30 @main>* @main>* @_start>main
+mote: prof s 4d2 0 0 =lines.mt:30 @main>* @main>* @_start>main
+mote: prof s 4d2 0 0 =lines.mt:29 @main>* @main>* @_start>main
+mote: prof s 4d2 0 0 =lines.mt:29 @main>* @main>* @_start>main
+mote: prof s 4d2 0 0 =lines.mt:29 @main>* @main>* @_start>main
+mote: prof s 4d2 0 0 =lines.mt:61 0 @_start>main
+mote: prof s 4d2 0 0 =lines.mt:61 0 @_start>main
+mote: prof s 4d2 0 0 7fff00001000 @main>* @main>* @_start>main
+mote: prof s 4d3 0 0 =lines.mt:30 @main>* @main>* @_start>main
+mote: prof end 13 2 1e8480

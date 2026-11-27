@@ -38,6 +38,7 @@ enum host_build_flags {
 	HOST_OPT_BENCH       = 1u << 6,
 	HOST_OPT_STATICS     = 1u << 7, /* mote run --statics (docs/host.md §10) */
 	HOST_OPT_SHARED      = 1u << 8, /* with LIB: a .so or .dylib (docs/export.md §11) */
+	HOST_OPT_PROF        = 1u << 9, /* mote prof's profiling image (docs/prof.md §2) */
 };
 
 enum host_section {

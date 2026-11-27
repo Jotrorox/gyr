@@ -374,7 +374,8 @@ The AArch64 backend emits, for an image with thread programs:
   mapping fails, −EINVAL for no such program).
 - **`__mote_thread_entry`** (x0 = B): on macOS sets the key's value to B;
   installs the thread's alternate signal stack (the mapping's first 64
-  KB); calls the entry (`[B + 48]`); and ends the thread with state 2 and
+  KB); in a profiling image calls `__mote_prof_thread` (SIGPROF let
+  through, the perf source's counter: docs/prof.md §2); calls the entry (`[B + 48]`); and ends the thread with state 2 and
   what the entry gave.
 - **`__mote_thread_exit`** (x0 the state, x1 the result): the result,
   then the state into the slot (`stlr`), one byte to `notify − 1` when

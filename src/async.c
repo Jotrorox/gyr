@@ -3264,6 +3264,24 @@ static struct ir_static *glob_of(const struct ir_func *f, uint32_t r)
 	return g;
 }
 
+/* mote prof (docs/prof.md §5): the address of the state polled next into
+ * main's task pointer, or 0 after the poll; nothing outside a profiling
+ * image, and nothing in a thread program (its statics are its blocks'). */
+static void e_prof_task(struct em *E, struct ir_opnd v, span sp)
+{
+	struct ctx *C = E->C;
+	struct ir_program *ir = C->ir;
+	if (!ir->p || !ir->p->prof || ir->thread)
+		return;
+	if (!ir->prof_task) {
+		ir->prof_task = ir_static_new(ir, "prof.task", C->usize, IRS_RAM);
+		ir->prof_task->var = 1;
+	}
+	if (v.kind == IRO_REG)
+		v = R(e_cast(E, v, C->usize, sp));
+	e_store(E, e_global(E, ir->prof_task, sp), v, sp);
+}
+
 /* The poll of every instance of a dynamic pool below its stack's top
  * (docs/stacks.md §11.1): its one waker stands for them all, and each
  * polled instance tests its own condition (a free one returns at once). */
@@ -3280,7 +3298,10 @@ static void e_poll_dyn(struct em *E, struct task *T, span sp)
 			      C->usize, sp);
 	e_cbr(E, e_op(E, IR_LT, C->tbool, R(off), R(top), sp), body, done, sp);
 	E->cur = body;
-	e_call(E, T->m->st->poll, e_dyn_at(E, T, R(off), sp), sp);
+	uint32_t st = e_dyn_at(E, T, R(off), sp);
+	e_prof_task(E, R(st), sp);
+	e_call(E, T->m->st->poll, st, sp);
+	e_prof_task(E, IMM(0), sp);
 	e_copy(E, off, R(e_op(E, IR_ADD, C->usize, R(off), IMM(T->isize), sp)), sp);
 	e_br(E, head, sp);
 	E->cur = done;
@@ -3303,7 +3324,10 @@ static void e_poll_slot(struct em *E, uint32_t j, uint32_t d, span sp)
 		}
 		if (j < T->first || j >= T->first + T->slots)
 			continue;
-		uint32_t r = e_call(E, T->m->st->poll, e_slot(E, T, IMM(j - T->first), sp), sp);
+		uint32_t st = e_slot(E, T, IMM(j - T->first), sp);
+		e_prof_task(E, R(st), sp);
+		uint32_t r = e_call(E, T->m->st->poll, st, sp);
+		e_prof_task(E, IMM(0), sp);
 		if (d != IR_NONE)
 			e_copy(E, d, r != IR_NONE ? R(r) : IMM(0), sp);
 		return;

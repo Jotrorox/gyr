@@ -1,0 +1,17 @@
+# test/prof/http's samples on linux-x86_64, written by hand (docs/prof.md §6):
+# serve instances drawn from the data stack, client tasks in their static
+# slots, the wait call in io_uring, the executor's loop, a task pointer
+# that is no task's.
+mote: prof begin 1 1 2 3e8 400000 2a 7f0000000000
+mote: prof s 2a %serve#0 2 =http.mt:32 0 @_start>exec.full.run
+mote: prof s 2a %serve#3 2 =http.mt:29 0 @_start>exec.full.run
+mote: prof s 2a %serve#3 2 =http.mt:29 0 @_start>exec.full.run
+mote: prof s 2a %serve#3 3 =http.mt:32 0 @_start>exec.full.run
+mote: prof s 2a %client#1 4 =http.mt:72 0 @_start>exec.full.run
+mote: prof s 2a %client#1 4 =http.mt:72 0 @_start>exec.full.run
+mote: prof s 2a %client#5 3 =http.mt:64 0 @_start>exec.full.run
+mote: prof s 2a 0 0 =std/os/uring/uring.mt:244 0 @_start>exec.full.run
+mote: prof s 2a 0 0 =std/os/uring/uring.mt:244 0 @_start>exec.full.run
+mote: prof s 2a 0 0 =std/exec/full/full.mt:38 0 @_start>exec.full.run
+mote: prof s 2a 12345 2 =http.mt:29 0 @_start>exec.full.run
+mote: prof end b 0 2710

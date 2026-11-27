@@ -23,6 +23,9 @@
  *    guard-page hit into a trap report naming the stack; --check-roots
  *    also moves main onto a stack of its own, sized from the frames and
  *    the C calls' bounds, with a guard below it;
+ *  - profiling images (HOST_OPT_PROF): the guard handler's alternate stack
+ *    always, then __mote_prof_start, and __mote_prof_dump after main
+ *    (src/a64_prof.c, docs/prof.md §2);
  *  - calls main; a main returning an integer gives the exit status; a test
  *    image with data stacks then writes its stacks line (__mote_stacks).
  *
@@ -220,6 +223,8 @@ static void emit_trap_helper(struct a64_ctx *C)
 		emit_test_trap_line(C, fn);
 	if (C->flags & HOST_OPT_STATICS)
 		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_STATICS));
+	if (C->flags & HOST_OPT_PROF)   /* the samples (docs/prof.md §3) */
+		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_PROF_DUMP));
 	emit(C, fn, a64_add_imm(0, A64_X0, A64_X19, A64_TRAP_EXIT_BASE, 0));
 	emit_exit(C, fn);
 }
@@ -233,6 +238,8 @@ static void emit_exit_helper(struct a64_ctx *C)
 {
 	struct a64_fn *fn = helper_fn(C, A64H_EXIT, "__mote_exit");
 	emit(C, fn, a64_mov_reg(0, A64_X19, A64_X0));
+	if (C->flags & HOST_OPT_PROF)   /* the samples (docs/prof.md §3) */
+		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_PROF_DUMP));
 	if (C->flags & HOST_OPT_STATICS)
 		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_STATICS));
 	emit(C, fn, a64_mov_reg(0, A64_X0, A64_X19));
@@ -1438,6 +1445,8 @@ static void emit_thread_entry_helper(struct a64_ctx *C)
 	emit(C, fn, a64_add_imm(1, A64_X0, A64_SP, 24, 0));
 	emit(C, fn, a64_movz(1, A64_X1, 0, 0));
 	emit_os_call(C, fn, A64_LINUX_SYS_SIGALTSTACK, "sigaltstack");
+	if (C->flags & HOST_OPT_PROF)   /* the thread sampled (docs/prof.md §2) */
+		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_PROF_THREAD));
 	emit(C, fn, a64_ldr_uimm(1, A64_X9, A64_X19, A64_TB_ENTRY));
 	emit(C, fn, a64_blr(A64_X9));
 	emit(C, fn, a64_mov_reg(1, A64_X1, A64_X0));
@@ -1628,6 +1637,11 @@ void a64_emit_helpers(struct a64_ctx *C)
 				break;
 			case A64H_LIB_START:
 				emit_lib_start_helper(C);
+				break;
+			case A64H_PROF_START: case A64H_PROF_SIG: case A64H_PROF_DUMP:
+			case A64H_PROF_THREAD: case A64H_PROF_TERM: case A64H_PROF_PUT:
+			case A64H_PROF_TEXT:
+				a64_prof_helper(C, (enum a64_helper)h);   /* docs/prof.md §2 */
 				break;
 			case A64H__COUNT:
 				break;
@@ -2116,11 +2130,13 @@ void a64_emit_start(struct a64_ctx *C)
 		a64_emit_call_import(C, fn, "pthread_key_create", NULL);
 	}
 	/* a guard hit names its stack (docs/host.md §13.1, docs/threads.md §7) */
-	if (ds || C->check_roots || C->nthreads)
+	if (ds || C->check_roots || C->nthreads || (C->flags & HOST_OPT_PROF))
 		emit_guard_handler(C, fn);
 	if (C->check_roots)
 		emit_main_stack(C, fn);
 	emit_signal_handlers(C, fn);
+	if (C->flags & HOST_OPT_PROF)   /* the sampler (docs/prof.md §2) */
+		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_PROF_START));
 
 	int bench = (C->flags & HOST_OPT_BENCH) && C->main_sym != UINT32_MAX;
 	if (bench) {   /* the counter just before main (docs/tools.md §2.9) */
@@ -2132,6 +2148,11 @@ void a64_emit_start(struct a64_ctx *C)
 	}
 	if (C->main_sym != UINT32_MAX)
 		a64_emit_bl_sym(C, fn, C->main_sym);
+	if (C->flags & HOST_OPT_PROF) {   /* the samples, main's status kept */
+		emit(C, fn, a64_str_pre(1, A64_X0, A64_SP, -16));
+		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_PROF_DUMP));
+		emit(C, fn, a64_ldr_post(1, A64_X0, A64_SP, 16));
+	}
 	if (bench) {   /* and after it: the line, main's status kept */
 		emit(C, fn, a64_str_pre(1, A64_X0, A64_SP, -16));
 		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_BENCH));

@@ -1,0 +1,4 @@
+--- stderr
+mote: error: prof: the perf source is Linux's perf_event_open; macos-aarch64 has the timer source (docs/prof.md §2.2)
+1 error generated.
+--- exit 1

@@ -394,7 +394,7 @@ static int run_table(const char *path)
 			p++;
 		if (!*p || *p == '#')
 			continue;
-		char *toks[48];
+		char *toks[48] = {0};
 		int ntoks = 0;
 		char copy[512];
 		snprintf(copy, sizeof copy, "%s", p);

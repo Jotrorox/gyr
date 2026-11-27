@@ -418,7 +418,7 @@ static void t_find(void)
 {
 	char root[512];
 	CHECK(make_temp(root, sizeof root) != NULL);
-	char p[1024], q[1024];
+	char p[1024], q[1100];   /* q holds p or dev and a name */
 	/* the probe: USB device 1-2, HID on interface 0, CDC on 1 */
 	snprintf(p, sizeof p, "%s/devices/usb1/1-2/1-2:1.0/0003:2E8A:000C.0001", root);
 	mkdirs(p);

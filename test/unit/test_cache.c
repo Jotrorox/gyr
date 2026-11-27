@@ -327,7 +327,7 @@ static void test_atomic_write_and_poisoning(const char *root)
 	char hex[65];
 	cache_key_hex(key, hex);
 	char sub[MOTE_CACHE_PATH_MAX];
-	snprintf(sub, sizeof sub, "%s/%c%c", c.dir, hex[0], hex[1]);
+	CHECK(snprintf(sub, sizeof sub, "%s/%c%c", c.dir, hex[0], hex[1]) < (int)sizeof sub);
 	DIR *d = opendir(sub);
 	CHECK(d != NULL);
 	if (d) {

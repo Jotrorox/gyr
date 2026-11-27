@@ -556,8 +556,8 @@ static void regions(struct avr *A)
 		if (ri == UINT32_MAX || ti == UINT32_MAX)
 			continue;
 		uint32_t base = img->statics[ri].addr, n0 = img->nregions;
-		char *name = arena_alloc(A->a, 32);
-		snprintf(name, 32, "data stack %u above its top", k);
+		char *name = arena_alloc(A->a, 40);
+		snprintf(name, 40, "data stack %u above its top", k);
 		add_region(A, code, img->code_end, base + ir->ds_base[k],
 			   base + ir->ds_base[k] + ir->ds_share[k], name);
 		if (img->nregions > n0) {

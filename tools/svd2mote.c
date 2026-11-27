@@ -556,7 +556,7 @@ int main(int argc, char **argv)
 	if (argc == 2) {
 		for (int i = 0; i < nperiphs; i++) {
 			char prefix[MAX_NAME + 2];
-			snprintf(prefix, sizeof prefix, "%s_", periphs[i].name);
+			snprintf(prefix, sizeof prefix, "%.*s_", MAX_NAME - 1, periphs[i].name);
 			print_periph(&periphs[i], prefix);
 		}
 		return 0;

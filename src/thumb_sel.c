@@ -2901,7 +2901,7 @@ static void gen_atomic(struct cg *g, const struct ir_insn *in)
 			/* At most three registers: the address, the operand (an
 			 * add or sub of 0..255 needs none) and the value, which is
 			 * borrowed when the instruction leaves no scratch. */
-			int64_t k = v.kind == V_IMM ? v.imm : -1;
+			int64_t k = v.kind == V_IMM ? (int64_t)v.imm : -1;
 			int small = (op == IR_ADD || op == IR_SUB) && v.kind == V_IMM && k >= 0 && k <= 255;
 			int rb = small ? -1 : get(g, &v, 0, 0);
 			uint32_t avoid = (a.base >= 0 && a.base < 8 ? TBIT(a.base) : 0) |

@@ -1530,7 +1530,7 @@ int macho_print_dynamic(const uint8_t *b, size_t n, FILE *out)
 	uint32_t ncmds = (uint32_t)rdle(b + 16, 4), sizeofcmds = (uint32_t)rdle(b + 20, 4);
 	if ((uint64_t)32 + sizeofcmds > n)
 		return -1;
-	uint64_t segs[PRINT_SEGS_MAX], text_vm = 0;
+	uint64_t segs[PRINT_SEGS_MAX] = {0}, text_vm = 0;
 	uint32_t nsegs = 0;
 	uint64_t bind_off = 0, bind_size = 0, exp_off = 0, exp_size = 0;
 	size_t off = 32, end = 32 + (size_t)sizeofcmds;

@@ -822,7 +822,7 @@ int cmd_host(const struct opts *o)
 			error_plain("host: %s holds more than HOST_MAX = %d manifests", dir, HOST_MAX);
 			break;
 		}
-		snprintf(names[n++], sizeof names[0], "%s", e->d_name);
+		snprintf(names[n++], sizeof names[0], "%.*s", (int)sizeof names[0] - 1, e->d_name);
 	}
 	closedir(dp);
 	qsort(names, n, sizeof names[0], cmp_host_name);

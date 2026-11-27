@@ -349,7 +349,7 @@ int gdb_serve_backend(const struct gdb_backend *b, int lfd, FILE *log)
 			reply(&t, "l");
 		} else if (!strncmp(p, "qThreadExtraInfo,", 17)) {
 			long k = strtol(p + 17, NULL, 16);
-			char name[16];
+			char name[32];   /* any long */
 			snprintf(name, sizeof name, "core %ld", k > 0 ? k - 1 : 0);
 			static const char d[] = "0123456789abcdef";
 			size_t i = 0;

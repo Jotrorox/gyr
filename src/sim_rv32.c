@@ -142,7 +142,7 @@ static void trap(struct cms *s, struct cm_core *c, uint32_t cause, uint32_t epc)
 	struct rv_core *r = rvc(s, c);
 	int irq = (cause & RV_CAUSE_IRQ) != 0;
 	unsigned code = cause & 0x7FFFFFFFu;
-	char name[48], what[24] = "";
+	char name[48], what[48] = "";   /* what: " (IRQn NAME)" whole */
 	if (lp_core(s, c)) {
 		/* its sources are levels: nothing to take */
 	} else if (s->m.rv_irqc == RV_IRQC_XH3IRQ) {

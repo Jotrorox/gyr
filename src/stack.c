@@ -2144,7 +2144,7 @@ int stack_analyse_thumb(struct thumb_image *img, uint32_t root, int strict)
 	si_img->nested = (uint8_t)sets_priority(img);
 	si_img->v8m = img->v8m;
 	si_img->fp = img->uses_fp;
-	si_img->core_line = img->core_line;
+	si_img->core_line = (const char (*)[224])img->core_line;
 	for (int k = 0; k < 4; k++) {
 		si_img->core_part[k] = img->core_part[k];
 		si_img->core_top[k] = img->core_top[k];

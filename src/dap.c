@@ -426,8 +426,10 @@ static int usb_parent(const char *dir, char *out, size_t n)
 	for (;;) {
 		snprintf(probe, sizeof probe, "%s/idVendor", p);
 		if (access(probe, R_OK) == 0) {
-			snprintf(out, n, "%s", p);
-			return 1;
+			if (snprintf(out, n, "%s", p) < (int)n)
+				return 1;
+			out[0] = 0;   /* a path cut short is none */
+			return 0;
 		}
 		char *s = strrchr(p, '/');
 		if (!s || s == p)
@@ -461,7 +463,8 @@ int dap_find(const char *sysfs, const char *dev, struct dap_found *out, int max,
 	struct dirent *e;
 	while (dp && nn < 64 && (e = readdir(dp)) != NULL)
 		if (!strncmp(e->d_name, "hidraw", 6) && strlen(e->d_name) < sizeof names[0]) {
-			snprintf(names[nn], sizeof names[nn], "%s", e->d_name);
+			snprintf(names[nn], sizeof names[nn], "%.*s", (int)sizeof names[0] - 1,
+				 e->d_name);
 			sorted[nn] = names[nn];
 			nn++;
 		}
@@ -511,12 +514,12 @@ int dap_find(const char *sysfs, const char *dev, struct dap_found *out, int max,
 	while (dp && !note[0] && (e = readdir(dp)) != NULL) {
 		if (e->d_name[0] == '.')
 			continue;
-		snprintf(path, sizeof path, "%s/%s/product", dir, e->d_name);
-		if (read_line(path, s, sizeof s) != 0 || !is_cmsis_dap(s))
+		if (snprintf(path, sizeof path, "%s/%s/product", dir, e->d_name) >= (int)sizeof path ||
+		    read_line(path, s, sizeof s) != 0 || !is_cmsis_dap(s))
 			continue;
 		char real[PATH_MAX];
-		snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
-		if (!realpath(path, real))
+		if (snprintf(path, sizeof path, "%s/%s", dir, e->d_name) >= (int)sizeof path ||
+		    !realpath(path, real))
 			continue;
 		int hid = 0;
 		for (int k = 0; k < nusb; k++)

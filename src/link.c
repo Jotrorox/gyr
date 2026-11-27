@@ -1250,7 +1250,7 @@ int link_define(struct link *L, const char *name, uint32_t addr, int thumb)
 		lk_error(L, "'%s' is given an address without having been provided (link_provide)", name);
 		return -1;
 	}
-	g->addr = addr & ~(uint32_t)(thumb != 0);
+	g->addr = addr & ~(thumb ? UINT32_C(1) : 0);
 	g->thumb = thumb != 0;
 	g->defined = 1;
 	return 0;

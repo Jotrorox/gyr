@@ -12,6 +12,8 @@
 
 #include <string.h>
 
+#define BCAST_MARK 0x80000000u   /* fold_blk: a splat's element, its index below */
+
 static struct type *ty_of(const struct x64_cg *g, uint32_t r)
 {
 	return r < g->f->nregs ? g->f->regs[r].ty : NULL;
@@ -194,6 +196,17 @@ static void gen_splat(struct x64_cg *g, const struct ir_insn *in, const struct t
 	uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
 	if (!is_fl(v) && in->a[0].kind == IRO_IMM && in->a[0].imm == 0) {
 		zero(g, v, rd);
+		x64_v_put(g, in->dst, rd);
+		return;
+	}
+	const struct ir_block *cb = &g->f->blocks[g->cur_block];
+	if (is_fl(v) && g->fold_blk && in >= cb->ins && in < cb->ins + cb->n &&
+	    (g->fold_blk[g->cur_block][in - cb->ins] & BCAST_MARK)) {   /* from the element */
+		const struct ir_insn *el = &cb->ins[g->fold_blk[g->cur_block][in - cb->ins] & ~BCAST_MARK];
+		uint8_t rp = x64_x_src(g, el->a[0], X64_SZ64, X64_SCR0);
+		uint8_t ri = x64_x_src(g, el->a[1], X64_SZ64, X64_SCR1);
+		raw(g, buf, x64_avx_rm(buf, b == 32 ? X64_AVX_VBROADCASTSS : X64_AVX_VBROADCASTSD, w, rd, 0,
+				       x64_mem_sib(rp, ri, (uint8_t)(b / 8), 0)));
 		x64_v_put(g, in->dst, rd);
 		return;
 	}
@@ -557,6 +570,32 @@ void x64_simd_prepare(struct x64_cg *g)
 		}
 	}
 	g->fold_blk = fold;
+	/* a float splat of a load of an element of a fixed array at a register
+	 * index, the three after each other, the splat the load's one reader,
+	 * the load the address's: vbroadcastss from the element (fold_blk with
+	 * BCAST_MARK; the element's address and its load are not selected) */
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		const struct ir_block *bl = &f->blocks[b];
+		for (uint32_t j = 2; j < bl->n; j++) {
+			const struct ir_insn *sp = &bl->ins[j], *ld = &bl->ins[j - 1], *el = &bl->ins[j - 2];
+			const struct type *vt = sp->dst != IR_NONE ? ty_of(g, sp->dst) : NULL;
+			if (sp->op != IR_INTRINSIC || sp->aux != IRI_SIMD || sp->k != SIMD_SPLAT ||
+			    sp->a[0].kind != IRO_REG || !vt || vt->kind != TY_SIMD || !is_fl(vt) ||
+			    ld->op != IR_LOAD || ld->space != IRS_RAM || ld->dst != sp->a[0].reg ||
+			    ld->a[0].kind != IRO_REG || el->op != IR_ELEM || el->dst != ld->a[0].reg ||
+			    el->a[0].kind != IRO_REG || el->a[1].kind != IRO_REG || fold[b][j] || skip[b][j - 1] ||
+			    skip[b][j - 2])
+				continue;
+			const struct type *at = ty_of(g, el->a[0].reg), *it = ty_of(g, el->a[1].reg);
+			if (!at || at->kind != TY_REF || !at->a || at->a->kind != TY_ARRAY || at->a->sub != ARR_FIXED ||
+			    at->a->a != vt->a || !it || it->kind != TY_INT || it->bits != 64 ||
+			    writes[ld->dst] != 1 || g->uses[ld->dst] != 1 || writes[el->dst] != 1 ||
+			    g->uses[el->dst] != 1)
+				continue;
+			fold[b][j] = BCAST_MARK | (j - 2);
+			skip[b][j - 1] = skip[b][j - 2] = 1;
+		}
+	}
 }
 
 /* The memory operand of a load folded into instruction in (fold_blk), and
@@ -567,7 +606,7 @@ static int folded_mem(struct x64_cg *g, const struct ir_insn *in, uint32_t *reg,
 	if (!g->fold_blk || in < bl->ins || in >= bl->ins + bl->n)
 		return 0;
 	uint32_t j = (uint32_t)(in - bl->ins), i = g->fold_blk[g->cur_block][j];
-	if (!i)
+	if (!i || (i & BCAST_MARK))
 		return 0;
 	uint32_t first;
 	int64_t disp;

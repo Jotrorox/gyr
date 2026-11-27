@@ -446,7 +446,11 @@ operation (`add`, `sub`, `mul`, `and`, `or`, `xor`, `min`, `max`; as its
 second operand, or its first when the operation commutes) later in its
 block with no store, call or write of its base between, and whose
 displacement fits a byte, is that operation's memory operand (`vmulps
-ymm, ymm, [r + 32]`; `fold_blk`) and is not selected. Only a function whose instruction set has AVX2 has YMM registers
+ymm, ymm, [r + 32]`; `fold_blk`) and is not selected; and a float splat
+whose operand is the load just before it, of an element of a fixed array
+at a 64-bit register index just before that, each read there alone, is
+`vbroadcastss` (`vbroadcastsd`) from the element (the FIR filter's taps,
+`h[k]`), the element's address and the load not selected. Only a function whose instruction set has AVX2 has YMM registers
 (`x64_uses_ymm`): an SSE2 function keeps the 32-byte registers the stage
 simd split, unused, and runs no VEX instruction. The
 vector instructions are encoded at selection (`XM_RAW`, eight bytes to a

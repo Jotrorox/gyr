@@ -16,11 +16,19 @@
 #include "opt_speed.h"
 #include "arena.h"
 #include "opt.h"
+#include "opt_alias.h"
 #include "types.h"
+#include "types_impl.h"
 
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
+static void pass_copyprop(struct ir_func *f);
+static uint32_t pass_version(struct ir_program *ir, struct ir_func *f);
+static uint32_t pass_widen(struct ir_program *ir, struct ir_func *f);
+static uint32_t pass_slicebase(struct ir_program *ir, struct ir_func *f);
+static void pass_lencse(struct ir_program *ir, struct ir_func *f);
 
 /* ---- bitset helpers ------------------------------------------------------ */
 
@@ -319,6 +327,15 @@ static int len_of_slice(const struct ir_func *f, const struct ir_insn *in)
 	return t && t->kind == TY_REF && t->a && t->a->kind == TY_ARRAY && t->a->sub == ARR_FROZEN;
 }
 
+/* A machine integer: no byte order, a width of at most 64 bits. */
+static int plain_int(const struct type *t)
+{
+	if (t && t->kind == TY_BITS)
+		t = t->a;
+	return t && t->kind == TY_INT && t->bits > 0 && t->bits <= 64 &&
+	       !(t->flags & (INT_ENDIAN | INT_VAR));
+}
+
 /* ---- Pass 1: Simple LICM ------------------------------------------------- */
 
 /* Is r read only as the address of loads and stores (where an address a
@@ -498,6 +515,51 @@ static void block_insert_before_term(struct ir_program *ir, struct ir_block *bb,
 	bb->n++;
 }
 
+/* `len p` of a slice, or of a capacity array whose length nothing in the
+ * loop may change (docs/passes.md §5.1): the same value on every
+ * iteration, and p, a reference, is valid wherever it is defined, so
+ * reading it before the loop is safe even when the loop runs no
+ * iteration. */
+static int licm_len(const struct ir_func *f, const struct opt_roots *R, const uint64_t *body,
+		    const struct ir_insn *in)
+{
+	if (in->op != IR_LEN || in->n != 1 || in->a[0].kind != IRO_REG || in->a[0].reg >= f->nregs)
+		return 0;
+	uint32_t p = in->a[0].reg;
+	const struct type *t = f->regs[p].ty;
+	if (!t || t->kind != TY_REF || !t->a || t->a->kind != TY_ARRAY)
+		return 0;
+	if (t->a->sub == ARR_FROZEN)
+		return 1;
+	if (t->a->sub != ARR_CAP || !opt_roots_stable(R, p))
+		return 0;
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		if (!bs_get(body, b))
+			continue;
+		for (uint32_t i = 0; i < f->blocks[b].n; i++)
+			if (opt_len_kill(R, &f->blocks[b].ins[i], p))
+				return 0;
+	}
+	return 1;
+}
+
+/* in placed at index at of bb (what was there and after moves down) */
+static void block_insert_at(struct ir_program *ir, struct ir_block *bb, uint32_t at,
+			    const struct ir_insn *in)
+{
+	if (bb->n == bb->cap) {
+		uint32_t cap = bb->cap ? bb->cap * 2u : 8u;
+		struct ir_insn *ni = arena_alloc(&ir->a, cap * sizeof *ni);
+		if (bb->n)
+			memcpy(ni, bb->ins, bb->n * sizeof *ni);
+		bb->ins = ni;
+		bb->cap = cap;
+	}
+	memmove(&bb->ins[at + 1], &bb->ins[at], (bb->n - at) * sizeof *bb->ins);
+	bb->ins[at] = *in;
+	bb->n++;
+}
+
 static void pass_licm(struct ir_program *ir, struct ir_func *f)
 {
 	if (f->nblocks < 2 || !f->nregs)
@@ -517,6 +579,8 @@ static void pass_licm(struct ir_program *ir, struct ir_func *f)
 	compute_def_and_live(&tmp, f, &c, &def_out, &live_in);
 
 	uint32_t *defs_in_loop = arena_alloc(&tmp, nr * sizeof *defs_in_loop);
+	struct opt_roots R;
+	opt_roots_build(&tmp, ir, f, &R);
 
 	for (uint32_t li = 0; li < c.nloops; li++) {
 		uint32_t h = c.loop_hdrs[li];
@@ -577,7 +641,8 @@ static void pass_licm(struct ir_program *ir, struct ir_func *f)
 			struct ir_block *hbb = &f->blocks[hb];
 			for (uint32_t i = 0; i + 1 < hbb->n; i++) {
 				struct ir_insn *in = &hbb->ins[i];
-				if (!insn_is_pure(in) || in->dst == IR_NONE || in->dst >= nr ||
+				if (!(insn_is_pure(in) || licm_len(f, &R, body, in)) || in->dst == IR_NONE ||
+				    in->dst >= nr ||
 				    (folds_into_access(in) && only_accessed(f, in->dst)))
 					continue;
 				uint32_t d = in->dst;
@@ -1585,7 +1650,7 @@ static uint32_t mem_align_up(uint32_t v, uint32_t a)
 	return a > 1 ? (v + a - 1) / a * a : v;
 }
 
-static struct mdesc mem_desc(const struct memfn *M, uint32_t r)
+static struct mdesc mem_desc_at(const struct memfn *M, uint32_t r, int exact)
 {
 	struct mdesc d = {0, 0, 0, 0};
 	int64_t lo = 0, hi = 0;
@@ -1626,6 +1691,12 @@ static struct mdesc mem_desc(const struct memfn *M, uint32_t r)
 			uint32_t pre = 0;
 			if (pt->sub == ARR_CAP)
 				pre = mem_align_up(cap_len_size(pt->len), pt->a->align ? pt->a->align : 1u);
+			if (exact && in->a[1].kind != IRO_IMM) {
+				/* the element at a register index, itself the root: the
+				 * same element register, the same place in it */
+				d.known = 1, d.root = r, d.lo = lo, d.hi = hi;
+				return d;
+			}
 			if (in->a[1].kind == IRO_IMM) {
 				lo += pre + in->a[1].imm * (int64_t)es;
 				hi += pre + in->a[1].imm * (int64_t)es;
@@ -1645,6 +1716,20 @@ static struct mdesc mem_desc(const struct memfn *M, uint32_t r)
 	return d;
 }
 
+/* Where an address may point (for what may overlap). */
+static struct mdesc mem_desc(const struct memfn *M, uint32_t r)
+{
+	return mem_desc_at(M, r, 0);
+}
+
+/* Where an address points exactly, an element at a register index its own
+ * root (for what is the same place: two such are compared only with each
+ * other). */
+static struct mdesc mem_xdesc(const struct memfn *M, uint32_t r)
+{
+	return mem_desc_at(M, r, 1);
+}
+
 static int mem_may_alias(const struct mdesc *a, uint32_t sa, const struct mdesc *b, uint32_t sb)
 {
 	if (!a->known || !b->known)
@@ -1652,6 +1737,25 @@ static int mem_may_alias(const struct mdesc *a, uint32_t sa, const struct mdesc 
 	if (a->root != b->root)
 		return !((a->root & MROOT_SLOT) && (b->root & MROOT_SLOT));
 	return a->lo < b->hi + (int64_t)sb && b->lo < a->hi + (int64_t)sa;
+}
+
+struct mknown {
+	uint32_t addr;          /* the address register */
+	struct mdesc d, x;      /* where it may point, where exactly */
+	uint32_t size;
+	struct type *ty;        /* the value's type */
+	struct ir_opnd val;
+};
+
+/* The same, with the exact places too: two places in one element at a
+ * register index (the same element register) overlap only where their
+ * offsets do. */
+static int mem_may_alias2(const struct mknown *k, const struct mdesc *d, const struct mdesc *x,
+			  uint32_t sz)
+{
+	if (k->x.known && x->known && k->x.root == x->root && k->x.lo == k->x.hi && x->lo == x->hi)
+		return k->x.lo < x->lo + (int64_t)sz && x->lo < k->x.lo + (int64_t)k->size;
+	return mem_may_alias(&k->d, k->size, d, sz);
 }
 
 static int mem_same(const struct mdesc *a, uint32_t sa, const struct mdesc *b, uint32_t sb)
@@ -1684,13 +1788,6 @@ static uint32_t mem_size(const struct ir_func *f, const struct ir_insn *in)
 	return t->size;
 }
 
-struct mknown {
-	uint32_t addr;          /* the address register */
-	struct mdesc d;
-	uint32_t size;
-	struct type *ty;        /* the value's type */
-	struct ir_opnd val;
-};
 
 /* Per block, forward: a load of what a store or a load before it in the
  * block left at the same address, with nothing between that may have
@@ -1717,19 +1814,38 @@ static void pass_memfwd(struct ir_func *f)
 			}
 		}
 	struct mknown *K = arena_alloc(&tmp, MEM_MAX_KNOWN * sizeof *K);
+	/* a block whose one predecessor came before it starts from what that
+	 * one knew at its end (nothing runs on the edge) */
+	uint32_t nb = f->nblocks;
+	uint32_t *npred = arena_alloc(&tmp, nb * sizeof *npred);
+	struct mknown **start = arena_alloc(&tmp, nb * sizeof *start);
+	uint32_t *nstart = arena_alloc(&tmp, nb * sizeof *nstart);
+	uint8_t *done = arena_alloc(&tmp, nb);
+	for (uint32_t b = 0; b < nb; b++) {
+		const struct ir_insn *t = f->blocks[b].n ? &f->blocks[b].ins[f->blocks[b].n - 1] : NULL;
+		for (uint32_t k = 0; t && k < t->nsucc; k++)
+			if (t->succ[k] < nb)
+				npred[t->succ[k]]++;
+	}
 	for (uint32_t b = 0; b < f->nblocks; b++) {
 		struct ir_block *bb = &f->blocks[b];
 		uint32_t nk = 0;
+		if (start[b] && b) {
+			nk = nstart[b];
+			memcpy(K, start[b], nk * sizeof *K);
+		}
+		done[b] = 1;
 		for (uint32_t i = 0; i < bb->n; i++) {
 			struct ir_insn *in = &bb->ins[i];
 			if (in->op == IR_LOAD && in->space != IRS_IO && in->a[0].kind == IRO_REG &&
 			    in->dst != IR_NONE && in->dst < nr) {
-				struct mdesc d = mem_desc(&M, in->a[0].reg);
+				struct mdesc d = mem_desc(&M, in->a[0].reg), x = mem_xdesc(&M, in->a[0].reg);
 				uint32_t sz = mem_size(f, in);
 				struct type *ty = f->regs[in->dst].ty;
 				uint32_t hit = UINT32_MAX;
 				for (uint32_t k = 0; k < nk && hit == UINT32_MAX; k++)
-					if (K[k].ty == ty && (K[k].addr == in->a[0].reg || mem_same(&K[k].d, K[k].size, &d, sz)))
+					if (K[k].ty == ty && (K[k].addr == in->a[0].reg || mem_same(&K[k].d, K[k].size, &d, sz) ||
+							      mem_same(&K[k].x, K[k].size, &x, sz)))
 						hit = k;
 				if (hit != UINT32_MAX && !(K[hit].val.kind == IRO_REG && K[hit].val.reg == in->dst)) {
 					in->op = IR_COPY;
@@ -1737,11 +1853,11 @@ static void pass_memfwd(struct ir_func *f)
 					in->a[0] = K[hit].val;
 				}
 			} else if (in->op == IR_STORE && in->space != IRS_IO && in->a[0].kind == IRO_REG) {
-				struct mdesc d = mem_desc(&M, in->a[0].reg);
+				struct mdesc d = mem_desc(&M, in->a[0].reg), x = mem_xdesc(&M, in->a[0].reg);
 				uint32_t sz = mem_size(f, in);
 				uint32_t w = 0;
 				for (uint32_t k = 0; k < nk; k++)
-					if (!mem_may_alias(&K[k].d, K[k].size, &d, sz))
+					if (!mem_may_alias2(&K[k], &d, &x, sz))
 						K[w++] = K[k];
 				nk = w;
 				struct type *ty = in->a[1].kind == IRO_REG && in->a[1].reg < nr ? f->regs[in->a[1].reg].ty
@@ -1749,6 +1865,7 @@ static void pass_memfwd(struct ir_func *f)
 				if (nk < MEM_MAX_KNOWN && ty && ty == mem_pointee(f, &in->a[0])) {
 					K[nk].addr = in->a[0].reg;
 					K[nk].d = d;
+					K[nk].x = x;
 					K[nk].size = sz;
 					K[nk].ty = ty;
 					K[nk].val = in->a[1];
@@ -1770,6 +1887,7 @@ static void pass_memfwd(struct ir_func *f)
 			    in->dst != IR_NONE && in->dst < nr && in->dst != in->a[0].reg && nk < MEM_MAX_KNOWN) {
 				K[nk].addr = in->a[0].reg;
 				K[nk].d = mem_desc(&M, in->a[0].reg);
+				K[nk].x = mem_xdesc(&M, in->a[0].reg);
 				K[nk].size = mem_size(f, in);
 				K[nk].ty = f->regs[in->dst].ty;
 				K[nk].val.kind = IRO_REG;
@@ -1778,31 +1896,43 @@ static void pass_memfwd(struct ir_func *f)
 				nk++;
 			}
 		}
+		{
+			const struct ir_insn *t = bb->n ? &bb->ins[bb->n - 1] : NULL;
+			for (uint32_t k = 0; t && k < t->nsucc; k++) {
+				uint32_t sb = t->succ[k];
+				if (sb < nb && sb != b && npred[sb] == 1 && !done[sb] && nk) {
+					start[sb] = arena_alloc(&tmp, nk * sizeof **start);
+					memcpy(start[sb], K, nk * sizeof *K);
+					nstart[sb] = nk;
+				}
+			}
+		}
 		/* dead stores, backward */
 		nk = 0;
 		for (uint32_t i = bb->n; i-- > 0;) {
 			struct ir_insn *in = &bb->ins[i];
 			if (in->op == IR_STORE && in->space != IRS_IO && in->a[0].kind == IRO_REG) {
-				struct mdesc d = mem_desc(&M, in->a[0].reg);
+				struct mdesc d = mem_desc(&M, in->a[0].reg), x = mem_xdesc(&M, in->a[0].reg);
 				uint32_t sz = mem_size(f, in);
 				int dead = 0;
 				for (uint32_t k = 0; k < nk && !dead; k++)
-					dead = mem_same(&K[k].d, K[k].size, &d, sz);
+					dead = mem_same(&K[k].d, K[k].size, &d, sz) || mem_same(&K[k].x, K[k].size, &x, sz);
 				if (dead) {
 					memmove(&bb->ins[i], &bb->ins[i + 1], (bb->n - 1 - i) * sizeof *bb->ins);
 					bb->n--;
 					continue;
 				}
-				if (d.known && d.lo == d.hi && nk < MEM_MAX_KNOWN) {
+				if (((d.known && d.lo == d.hi) || x.known) && nk < MEM_MAX_KNOWN) {
 					K[nk].d = d;
+					K[nk].x = x;
 					K[nk].size = sz;
 					nk++;
 				}
 			} else if (in->op == IR_LOAD && in->a[0].kind == IRO_REG) {
-				struct mdesc d = mem_desc(&M, in->a[0].reg);
+				struct mdesc d = mem_desc(&M, in->a[0].reg), x = mem_xdesc(&M, in->a[0].reg);
 				uint32_t sz = mem_size(f, in), w = 0;
 				for (uint32_t k = 0; k < nk; k++)
-					if (!mem_may_alias(&K[k].d, K[k].size, &d, sz))
+					if (!mem_may_alias2(&K[k], &d, &x, sz))
 						K[w++] = K[k];
 				nk = w;
 			} else if (!mem_neutral(in) || in->op == IR_LEN || in->op == IR_GET_TAG ||
@@ -1957,6 +2087,928 @@ static void pass_dce(struct ir_func *f)
 			bb->n = w;
 		}
 	}
+	arena_free(&tmp);
+}
+
+/* ---- Multiplications by a power of two ---------------------------------- */
+
+/* `mul x, 2^k` (an integer, either operand the constant) is `shl x, k`:
+ * the same bits in every width, wrapping or not, and a shift by a
+ * constant the selectors fold into the add, sub or logic operation that
+ * reads it (docs/host.md §17's table). Its check, if any, stays as it
+ * was. */
+static void pass_pow2(struct ir_func *f)
+{
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			struct ir_insn *in = &f->blocks[b].ins[i];
+			if (in->op != IR_MUL || in->n != 2 || in->dst >= f->nregs || !plain_int(f->regs[in->dst].ty))
+				continue;
+			int k = in->a[1].kind == IRO_IMM ? 1 : in->a[0].kind == IRO_IMM ? 0 : -1;
+			if (k < 0 || in->a[1 - k].kind != IRO_REG)
+				continue;
+			const struct type *t = f->regs[in->dst].ty;
+			if (t->kind == TY_BITS)
+				t = t->a;
+			uint64_t v = (uint64_t)in->a[k].imm & (t->bits >= 64 ? ~UINT64_C(0)
+									    : (UINT64_C(1) << t->bits) - 1);
+			if (v < 2 || (v & (v - 1)))
+				continue;
+			int sh = 0;
+			while ((UINT64_C(1) << sh) != v)
+				sh++;
+			struct ir_opnd x = in->a[1 - k];
+			in->op = IR_SHL;
+			in->a[0] = x;
+			in->a[1].kind = IRO_IMM;
+			in->a[1].reg = 0;
+			in->a[1].imm = sh;
+		}
+}
+
+/* ---- An array's elements as a slice across a loop ----------------------- */
+
+/* In a loop where the capacity array at p (invariant) keeps its length
+ * (nothing in the loop may change it, docs/passes.md §5.1), its elements
+ * stay where they are: `elem p, i` is `elem s, i` of the slice s =
+ * `mkslice p, 0, len p` made before the loop, whose elements start at
+ * index 0's address. The selector folds an element of a slice at a
+ * register index into the access (`[x, w, uxtw]`), where a capacity
+ * array's length in front of its elements costs an add per access. The
+ * outermost loop that qualifies takes it. */
+static uint32_t pass_slicebase(struct ir_program *ir, struct ir_func *f)
+{
+	uint32_t nr = f->nregs, nb = f->nblocks;
+	if (nb < 2 || !nr)
+		return 0;
+	arena tmp = {0};
+	struct cfg_info c;
+	cfg_build(&tmp, f, &c);
+	if (!c.nloops) {
+		arena_free(&tmp);
+		return 0;
+	}
+	struct opt_roots R;
+	opt_roots_build(&tmp, ir, f, &R);
+	uint32_t *ndef = arena_alloc(&tmp, nr * sizeof *ndef);
+	for (uint32_t b = 0; b < nb; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			uint32_t d = f->blocks[b].ins[i].dst;
+			if (d != IR_NONE && d < nr)
+				ndef[d]++;
+		}
+	/* loops by size, the largest (outermost) first */
+	uint32_t *order = arena_alloc(&tmp, c.nloops * sizeof *order);
+	uint32_t *size = arena_alloc(&tmp, c.nloops * sizeof *size);
+	for (uint32_t li = 0; li < c.nloops; li++) {
+		order[li] = li;
+		for (uint32_t b = 0; b < nb; b++)
+			size[li] += (uint32_t)bs_get(c.loop_body + (size_t)li * c.bw, b);
+	}
+	for (uint32_t i = 1; i < c.nloops; i++)
+		for (uint32_t j = i; j > 0 && size[order[j]] > size[order[j - 1]]; j--) {
+			uint32_t t = order[j];
+			order[j] = order[j - 1];
+			order[j - 1] = t;
+		}
+	uint32_t *dil = arena_alloc(&tmp, nr * sizeof *dil);
+	uint32_t made = 0;
+	for (uint32_t oi = 0; oi < c.nloops; oi++) {
+		uint32_t li = order[oi], h = c.loop_hdrs[li];
+		const uint64_t *body = c.loop_body + (size_t)li * c.bw;
+		uint32_t pre = IR_NONE, nout = 0;
+		for (uint32_t q = c.pred_off[h]; q < c.pred_off[h + 1]; q++)
+			if (!bs_get(body, c.preds[q]))
+				pre = c.preds[q], nout++;
+		if (h == 0 || nout != 1 || f->blocks[pre].ins[f->blocks[pre].n - 1].op != IR_BR)
+			continue;
+		memset(dil, 0, nr * sizeof *dil);
+		for (uint32_t b = 0; b < nb; b++)
+			if (bs_get(body, b))
+				for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+					uint32_t d = f->blocks[b].ins[i].dst;
+					if (d != IR_NONE && d < nr)
+						dil[d]++;
+				}
+		/* each array an element of which the loop takes at a register index */
+		for (uint32_t b = 0; b < nb; b++) {
+			if (!bs_get(body, b))
+				continue;
+			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+				const struct ir_insn *in = &f->blocks[b].ins[i];
+				if (in->op != IR_ELEM || in->n != 2 || in->a[0].kind != IRO_REG ||
+				    in->a[1].kind != IRO_REG || in->a[0].reg >= nr)
+					continue;
+				uint32_t p = in->a[0].reg;
+				const struct type *pt = f->regs[p].ty;
+				if (!pt || pt->kind != TY_REF || !pt->a || pt->a->kind != TY_ARRAY ||
+				    pt->a->sub != ARR_CAP || dil[p] || !opt_roots_stable(&R, p) ||
+				    !((p < f->nparams && !ndef[p]) || (p >= f->nparams && ndef[p] == 1)))
+					continue;
+				if (!licm_len(f, &R, body, &(struct ir_insn){.op = IR_LEN, .n = 1,
+									   .a = (struct ir_opnd[]){{IRO_REG, p, 0}}}))
+					continue;
+				if (f->nregs + 2 >= IR_MAX_REGS)
+					continue;
+				/* before the loop: l = len p; s = mkslice p, 0, l */
+				struct type *st = t_ref(t_array(pt->a->a, ARR_FROZEN, 0, NULL), pt->sub & REF_MUT,
+							pt->name, NULL);
+				uint32_t l = ir_reg_new(ir, f, t_usize, NULL);
+				uint32_t sl = ir_reg_new(ir, f, st, f->regs[p].name);
+				struct ir_opnd *o = arena_alloc(&ir->a, 4 * sizeof *o);
+				o[0] = (struct ir_opnd){IRO_REG, p, 0};
+				o[1] = (struct ir_opnd){IRO_REG, p, 0};
+				o[2] = (struct ir_opnd){IRO_IMM, 0, 0};
+				o[3] = (struct ir_opnd){IRO_REG, l, 0};
+				struct ir_insn ni = {0};
+				ni.op = IR_LEN;
+				ni.dst = l;
+				ni.a = o;
+				ni.n = 1;
+				ni.sret = IR_NONE;
+				ni.sp = in->sp;
+				block_insert_before_term(ir, &f->blocks[pre], &ni);
+				ni.op = IR_MKSLICE;
+				ni.dst = sl;
+				ni.a = o + 1;
+				ni.n = 3;
+				block_insert_before_term(ir, &f->blocks[pre], &ni);
+				for (uint32_t b2 = 0; b2 < nb; b2++) {
+					if (!bs_get(body, b2))
+						continue;
+					for (uint32_t i2 = 0; i2 < f->blocks[b2].n; i2++) {
+						struct ir_insn *u = &f->blocks[b2].ins[i2];
+						if (u->op == IR_ELEM && u->a[0].kind == IRO_REG && u->a[0].reg == p)
+							u->a[0].reg = sl;
+					}
+				}
+				made++;
+			}
+		}
+	}
+	arena_free(&tmp);
+	return made;
+}
+
+/* ---- Loop versioning: the bounds checks of affine indices ---------------- */
+
+#define VERSION_MAX_INSNS 4096u   /* instructions of one loop the pass copies */
+#define VERSION_MAX_TERMS 8u      /* links of one index's chain, and its registers */
+#define VERSION_MAX_GUARDS 16u    /* guards in front of one loop */
+#define VERSION_BOUND (INT64_C(1) << 58)   /* |a value| the guard's i64 sums take */
+
+
+/* The bound of a check, a sum of loop-invariant registers (each added or
+ * subtracted) and a constant, which every index the check sees is at
+ * most (the counter at its last value). */
+struct vguard {
+	struct ir_opnd n;                  /* the check's length */
+	uint32_t reg[VERSION_MAX_TERMS];
+	uint8_t neg[VERSION_MAX_TERMS];
+	uint32_t nreg;
+	int64_t c;
+};
+
+struct vloop {
+	const struct cfg_info *c;
+	const uint64_t *body;
+	uint32_t *defs_in_loop;     /* writes of each register in the loop */
+	const uint32_t *ndef;       /* writes of each register in the function */
+	const uint32_t *defb, *defi;  /* a register written once: where */
+	const struct opt_ranges *rg;
+	uint32_t pre, iv, nr;
+};
+
+static int v_invariant(const struct vloop *V, const struct ir_opnd *o)
+{
+	return o->kind == IRO_IMM || (o->reg < V->nr && V->defs_in_loop[o->reg] == 0);
+}
+
+/* |v| within VERSION_BOUND, for an immediate or a register at the end of
+ * the preheader. */
+static int v_bounded(const struct vloop *V, const struct ir_opnd *o, int64_t *lo, int64_t *hi)
+{
+	if (o->kind == IRO_IMM) {
+		*lo = *hi = o->imm;
+	} else if (!opt_ranges_end(V->rg, V->pre, o->reg, lo, hi)) {
+		return 0;
+	}
+	return *lo >= -VERSION_BOUND && *hi <= VERSION_BOUND;
+}
+
+/* idx as the counter plus invariant registers and a constant, every link
+ * computing its exact value (docs/passes.md §5: it cannot wrap), each
+ * written once, in the loop (so in this iteration, from this iteration's
+ * counter). */
+static int v_affine(const struct vloop *V, const struct ir_func *f, uint32_t idx, struct vguard *g)
+{
+	uint32_t x = idx;
+	g->nreg = 0;
+	g->c = 0;
+	for (uint32_t step = 0; step < 4 * VERSION_MAX_TERMS; step++) {
+		if (x == V->iv)
+			return 1;
+		if (x >= f->nregs || x < f->nparams || V->ndef[x] != 1 || V->defs_in_loop[x] != 1 ||
+		    !plain_int(f->regs[x].ty))
+			return 0;
+		uint32_t b = V->defb[x], i = V->defi[x];
+		const struct ir_insn *in = &f->blocks[b].ins[i];
+		if (in->op != IR_COPY && !opt_ranges_exact(V->rg, b, i))
+			return 0;
+		if (in->op == IR_COPY || in->op == IR_CAST) {
+			if (in->n != 1 || in->a[0].kind != IRO_REG || !plain_int(f->regs[in->a[0].reg].ty))
+				return 0;
+			x = in->a[0].reg;
+			continue;
+		}
+		if (in->op != IR_ADD && in->op != IR_SUB)
+			return 0;
+		int k;   /* the operand that leads to the counter */
+		if (in->a[0].kind == IRO_REG && !v_invariant(V, &in->a[0]))
+			k = 0;
+		else if (in->op == IR_ADD && in->a[1].kind == IRO_REG && !v_invariant(V, &in->a[1]))
+			k = 1;
+		else
+			return 0;
+		const struct ir_opnd *o = &in->a[1 - k];
+		if (!v_invariant(V, o))
+			return 0;
+		int neg = in->op == IR_SUB;
+		int64_t lo, hi;
+		if (!v_bounded(V, o, &lo, &hi))
+			return 0;
+		if (o->kind == IRO_IMM) {
+			g->c += neg ? -o->imm : o->imm;
+			if (g->c < -VERSION_BOUND || g->c > VERSION_BOUND)
+				return 0;
+		} else {
+			if (g->nreg == VERSION_MAX_TERMS)
+				return 0;
+			g->reg[g->nreg] = o->reg;
+			g->neg[g->nreg++] = (uint8_t)neg;
+		}
+		x = in->a[k].reg;
+	}
+	return 0;
+}
+
+static int same_terms(const struct vguard *a, const struct vguard *b)
+{
+	if (a->nreg != b->nreg || a->n.kind != b->n.kind || a->n.reg != b->n.reg ||
+	    (a->n.kind == IRO_IMM && a->n.imm != b->n.imm))
+		return 0;
+	uint8_t used[VERSION_MAX_TERMS] = {0};
+	for (uint32_t i = 0; i < a->nreg; i++) {
+		uint32_t j = 0;
+		while (j < b->nreg && (used[j] || b->reg[j] != a->reg[i] || b->neg[j] != a->neg[i]))
+			j++;
+		if (j == b->nreg)
+			return 0;
+		used[j] = 1;
+	}
+	return 1;
+}
+
+/* an i64 register of the guard block gb, set by in */
+static uint32_t v_emit(struct ir_program *ir, struct ir_func *f, uint32_t gb, int op, struct type *ty,
+		       struct ir_opnd a, struct ir_opnd b, uint32_t nops)
+{
+	struct ir_insn in;
+	memset(&in, 0, sizeof in);
+	struct ir_opnd ops[2] = {a, b};
+	in.op = (uint16_t)op;
+	in.dst = ir_reg_new(ir, f, ty, NULL);
+	in.a = ops;
+	in.n = nops;
+	in.sret = IR_NONE;
+	ir_append(ir, f, gb, &in);
+	return in.dst;
+}
+
+static struct ir_opnd v_reg(uint32_t r)
+{
+	struct ir_opnd o = {IRO_REG, r, 0};
+	return o;
+}
+
+static struct ir_opnd v_imm(int64_t v)
+{
+	struct ir_opnd o = {IRO_IMM, 0, v};
+	return o;
+}
+
+/* o as an i64 operand in gb */
+static struct ir_opnd v_wide(struct ir_program *ir, struct ir_func *f, uint32_t gb, struct ir_opnd o)
+{
+	if (o.kind == IRO_IMM)
+		return o;
+	struct type *i64 = t_int_signed64();
+	if (f->regs[o.reg].ty == i64)
+		return o;
+	return v_reg(v_emit(ir, f, gb, IR_CAST, i64, o, o, 1));
+}
+
+/* A counted loop — its header's branch on `lt i, B` the only test of the
+ * counter i, written in the loop once, by `add i, 1` at the end of a
+ * latch — whose bounds checks index the array at i plus loop-invariant
+ * values and constants (each link exact: no wrap), is copied: one copy
+ * without those checks, behind a guard in front of the loop that compares
+ * each check's largest index, at i = B − 1, with its length (in i64, every
+ * value bounded); the loop as it was otherwise. Every index a check of
+ * the copy sees is at most that largest one, so none of them can fail
+ * there; nothing else changes (docs/host.md §17, step 5b). */
+static uint32_t pass_version(struct ir_program *ir, struct ir_func *f)
+{
+	uint32_t nr = f->nregs, nb0 = f->nblocks;
+	if (nb0 < 2 || !nr)
+		return 0;
+	arena tmp = {0};
+	struct cfg_info c;
+	cfg_build(&tmp, f, &c);
+	if (!c.nloops) {
+		arena_free(&tmp);
+		return 0;
+	}
+	uint32_t nchk = 0;
+	for (uint32_t b = 0; b < nb0; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++)
+			nchk += f->blocks[b].ins[i].op == IR_CHECK_LT;
+	if (!nchk) {
+		arena_free(&tmp);
+		return 0;
+	}
+	struct opt_ranges *rg = opt_ranges_build(ir, f, &tmp);
+	if (!rg) {
+		arena_free(&tmp);
+		return 0;
+	}
+	uint32_t *ndef = arena_alloc(&tmp, nr * sizeof *ndef);
+	uint32_t *defb = arena_alloc(&tmp, nr * sizeof *defb);
+	uint32_t *defi = arena_alloc(&tmp, nr * sizeof *defi);
+	for (uint32_t b = 0; b < nb0; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			uint32_t d = f->blocks[b].ins[i].dst;
+			if (d != IR_NONE && d < nr) {
+				ndef[d]++;
+				defb[d] = b;
+				defi[d] = i;
+			}
+		}
+	uint32_t *dil = arena_alloc(&tmp, nr * sizeof *dil);
+	uint8_t *outside = arena_alloc(&tmp, nr);      /* read or written outside the loop */
+	uint32_t *ren = arena_alloc(&tmp, nr * sizeof *ren);
+	uint32_t *bmap = arena_alloc(&tmp, nb0 * sizeof *bmap);
+	struct vguard *G = arena_alloc(&tmp, VERSION_MAX_GUARDS * sizeof *G);
+	uint32_t versioned = 0;
+	for (uint32_t li = 0; li < c.nloops; li++) {
+		uint32_t h = c.loop_hdrs[li];
+		const uint64_t *body = c.loop_body + (size_t)li * c.bw;
+		/* innermost, with a preheader ending in br h */
+		int inner = 1;
+		uint32_t ninsn = 0;
+		for (uint32_t b = 0; b < nb0 && inner; b++)
+			if (bs_get(body, b)) {
+				inner = b == h || c.header_loop[b] < 0;
+				ninsn += f->blocks[b].n;
+			}
+		if (!inner || h == 0 || ninsn > VERSION_MAX_INSNS ||
+		    (uint64_t)f->nregs + ninsn + 4 * VERSION_MAX_GUARDS * (VERSION_MAX_TERMS + 4) >= IR_MAX_REGS ||
+		    (uint64_t)f->nblocks + nb0 + VERSION_MAX_GUARDS >= IR_MAX_BLOCKS)
+			continue;
+		uint32_t pre = IR_NONE, nout = 0;
+		for (uint32_t q = c.pred_off[h]; q < c.pred_off[h + 1]; q++)
+			if (!bs_get(body, c.preds[q]))
+				pre = c.preds[q], nout++;
+		if (nout != 1 || f->blocks[pre].ins[f->blocks[pre].n - 1].op != IR_BR)
+			continue;
+		const struct ir_block *hb = &f->blocks[h];
+		const struct ir_insn *ht = &hb->ins[hb->n - 1];
+		if (ht->op != IR_CBR || ht->nsucc != 2 || !bs_get(body, ht->succ[0]) ||
+		    bs_get(body, ht->succ[1]) || ht->a[0].kind != IRO_REG)
+			continue;
+		/* the test: lt i, B (or gt B, i) right before the branch */
+		uint32_t ci = hb->n - 1;
+		while (ci-- > 0 && hb->ins[ci].dst != ht->a[0].reg)
+			;
+		if (ci == UINT32_MAX)
+			continue;
+		const struct ir_insn *cmp = &hb->ins[ci];
+		if ((cmp->op != IR_LT && cmp->op != IR_GT) || cmp->n != 2)
+			continue;
+		struct ir_opnd ivo = cmp->a[cmp->op == IR_LT ? 0 : 1], bo = cmp->a[cmp->op == IR_LT ? 1 : 0];
+		if (ivo.kind != IRO_REG || ivo.reg >= nr || !plain_int(f->regs[ivo.reg].ty))
+			continue;
+		memset(dil, 0, nr * sizeof *dil);
+		memset(outside, 0, nr);
+		for (uint32_t b = 0; b < nb0; b++) {
+			int in_l = bs_get(body, b);
+			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+				const struct ir_insn *in = &f->blocks[b].ins[i];
+				if (in->dst != IR_NONE && in->dst < nr) {
+					if (in_l)
+						dil[in->dst]++;
+					else
+						outside[in->dst] = 1;
+				}
+				if (!in_l) {
+					for (uint32_t k = 0; k < in->n; k++)
+						if (in->a[k].kind == IRO_REG && in->a[k].reg < nr)
+							outside[in->a[k].reg] = 1;
+					if (in->sret != IR_NONE && in->sret < nr)
+						outside[in->sret] = 1;
+				}
+			}
+		}
+		uint32_t iv = ivo.reg;
+		if (dil[iv] != 1 || (bo.kind == IRO_REG && (bo.reg >= nr || dil[bo.reg])))
+			continue;
+		int ok = 1;
+		for (uint32_t k = ci + 1; k + 1 < hb->n && ok; k++)
+			for (uint32_t o = 0; o < 2; o++)
+				if (cmp->a[o].kind == IRO_REG && hb->ins[k].dst == cmp->a[o].reg)
+					ok = 0;
+		/* the counter's write: add i, 1 in a latch (a block of the loop
+		 * ending in br h) */
+		uint32_t xb = IR_NONE, xi = 0;
+		for (uint32_t b = 0; b < nb0 && ok; b++) {
+			if (!bs_get(body, b))
+				continue;
+			for (uint32_t i = 0; i < f->blocks[b].n; i++)
+				if (f->blocks[b].ins[i].dst == iv)
+					xb = b, xi = i;
+		}
+		if (!ok || xb == IR_NONE || xb == h)
+			continue;
+		const struct ir_insn *inc = &f->blocks[xb].ins[xi];
+		const struct ir_insn *xt = &f->blocks[xb].ins[f->blocks[xb].n - 1];
+		if (inc->op != IR_ADD || xt->op != IR_BR || xt->succ[0] != h ||
+		    !((inc->a[0].kind == IRO_REG && inc->a[0].reg == iv && inc->a[1].kind == IRO_IMM &&
+		       inc->a[1].imm == 1) ||
+		      (inc->a[1].kind == IRO_REG && inc->a[1].reg == iv && inc->a[0].kind == IRO_IMM &&
+		       inc->a[0].imm == 1)))
+			continue;
+		struct vloop V = {&c, body, dil, ndef, defb, defi, rg, pre, iv, nr};
+		int64_t blo, bhi;
+		if (!v_bounded(&V, &bo, &blo, &bhi))
+			continue;
+		/* the checks the copy goes without, and their guards */
+		uint32_t ng = 0;
+		uint32_t ndrop = 0;
+		for (uint32_t b = 0; b < nb0; b++) {
+			if (!bs_get(body, b) || b == h)
+				continue;
+			for (uint32_t i = 0; i + 1 < f->blocks[b].n; i++) {
+				const struct ir_insn *in = &f->blocks[b].ins[i];
+				if (b == xb && i > xi)
+					break;
+				if (in->op != IR_CHECK_LT || in->a[0].kind != IRO_REG || !v_invariant(&V, &in->a[1]))
+					continue;
+				struct vguard g;
+				memset(&g, 0, sizeof g);
+				g.n = in->a[1];
+				int64_t nlo, nhi;
+				if (!v_bounded(&V, &g.n, &nlo, &nhi) || nlo < 0 || !v_affine(&V, f, in->a[0].reg, &g))
+					continue;
+				uint32_t k = 0;
+				while (k < ng && !same_terms(&G[k], &g))
+					k++;
+				if (k == ng) {
+					if (ng == VERSION_MAX_GUARDS)
+						continue;
+					G[ng++] = g;
+				} else if (g.c > G[k].c) {
+					G[k].c = g.c;
+				}
+				ndrop++;
+			}
+		}
+		if (!ndrop)
+			continue;
+		/* the copy: its blocks, and registers of its own for what only
+		 * the loop writes and reads */
+		for (uint32_t r = 0; r < nr; r++)
+			ren[r] = r;
+		for (uint32_t r = f->nparams; r < nr; r++)
+			if (dil[r] && !outside[r])
+				ren[r] = ir_reg_new(ir, f, f->regs[r].ty, f->regs[r].name);
+		for (uint32_t b = 0; b < nb0; b++)
+			bmap[b] = bs_get(body, b) ? ir_block_new(ir, f) : IR_NONE;
+		for (uint32_t b = 0; b < nb0; b++) {
+			if (!bs_get(body, b))
+				continue;
+			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+				const struct ir_insn *in = &f->blocks[b].ins[i];
+				if (in->op == IR_CHECK_LT && b != h && !(b == xb && i > xi) &&
+				    in->a[0].kind == IRO_REG && v_invariant(&V, &in->a[1])) {
+					struct vguard g;
+					memset(&g, 0, sizeof g);
+					g.n = in->a[1];
+					int64_t nlo, nhi;
+					if (v_bounded(&V, &g.n, &nlo, &nhi) && nlo >= 0 && v_affine(&V, f, in->a[0].reg, &g)) {
+						uint32_t k = 0;
+						while (k < ng && !same_terms(&G[k], &g))
+							k++;
+						if (k < ng)
+							continue;   /* guarded: the copy goes without it */
+					}
+				}
+				struct ir_insn *cp = ir_append(ir, f, bmap[b], in);
+				for (uint32_t k = 0; k < cp->n; k++)
+					if (cp->a[k].kind == IRO_REG && cp->a[k].reg < nr)
+						cp->a[k].reg = ren[cp->a[k].reg];
+				if (cp->dst != IR_NONE && cp->dst < nr)
+					cp->dst = ren[cp->dst];
+				if (cp->sret != IR_NONE && cp->sret < nr)
+					cp->sret = ren[cp->sret];
+				for (uint32_t k = 0; k < cp->nsucc; k++)
+					if (cp->succ[k] < nb0 && bmap[cp->succ[k]] != IR_NONE)
+						cp->succ[k] = bmap[cp->succ[k]];
+			}
+		}
+		/* the guards, a block each: (B - 1) + terms + c < n, in i64 */
+		struct type *i64 = t_int_signed64();
+		uint32_t first = IR_NONE, prevg = IR_NONE;
+		for (uint32_t k = 0; k < ng; k++) {
+			uint32_t gb = ir_block_new(ir, f);
+			if (first == IR_NONE)
+				first = gb;
+			else
+				f->blocks[prevg].ins[f->blocks[prevg].n - 1].succ[0] = gb;
+			int64_t cst = G[k].c - 1 + (bo.kind == IRO_IMM ? bo.imm : 0);
+			struct ir_opnd e = bo.kind == IRO_REG ? v_wide(ir, f, gb, bo) : v_imm(0);
+			int have = bo.kind == IRO_REG;
+			for (uint32_t t = 0; t < G[k].nreg; t++) {
+				struct ir_opnd w = v_wide(ir, f, gb, v_reg(G[k].reg[t]));
+				if (have)
+					e = v_reg(v_emit(ir, f, gb, G[k].neg[t] ? IR_SUB : IR_ADD, i64, e, w, 2));
+				else
+					e = G[k].neg[t] ? v_reg(v_emit(ir, f, gb, IR_NEG, i64, w, w, 1)) : w;
+				have = 1;
+			}
+			if (!have)
+				e = v_reg(v_emit(ir, f, gb, IR_COPY, i64, v_imm(cst), v_imm(cst), 1));
+			else if (cst)
+				e = v_reg(v_emit(ir, f, gb, IR_ADD, i64, e, v_imm(cst), 2));
+			struct ir_opnd n = v_wide(ir, f, gb, G[k].n);
+			uint32_t cond = v_emit(ir, f, gb, IR_LT, t_bool, e, n, 2);
+			struct ir_insn br;
+			memset(&br, 0, sizeof br);
+			struct ir_opnd co = v_reg(cond);
+			uint32_t succ[2] = {IR_NONE, h};
+			br.op = IR_CBR;
+			br.dst = IR_NONE;
+			br.sret = IR_NONE;
+			br.a = &co;
+			br.n = 1;
+			br.succ = succ;
+			br.nsucc = 2;
+			ir_append(ir, f, gb, &br);
+			prevg = gb;
+		}
+		f->blocks[prevg].ins[f->blocks[prevg].n - 1].succ[0] = bmap[h];
+		f->blocks[pre].ins[f->blocks[pre].n - 1].succ[0] = first;
+		versioned++;
+	}
+	arena_free(&tmp);
+	return versioned;
+}
+
+/* ---- Narrow values computed in 32 bits ----------------------------------- */
+
+#define WIDEN_BITS 32u   /* the width narrow unsigned values are computed in */
+
+/* An unsigned integer narrower than WIDEN_BITS (a u8, a u16). */
+static int narrow_uint(const struct type *t)
+{
+	if (t && t->kind == TY_BITS)
+		t = t->a;
+	return plain_int(t) && !(t->flags & INT_SIGNED) && t->bits < WIDEN_BITS;
+}
+
+/* A u8 or u16 that each operation of a 64-bit host normalises (`uxth`
+ * after an add) costs an instruction per operation. An add, sub or mul
+ * of such values that cannot wrap (§5's analysis: its exact value fits),
+ * an and, or, xor or shift right of them, and a widening cast to them
+ * compute the same value in a u32: each becomes the same operation on a
+ * u32 register, its narrow operands cast up (which costs nothing for a
+ * normalised value), and the narrow register is a cast down of it where
+ * something other than such an operation, a cast or a comparison with
+ * an immediate reads it (then once, at the root). */
+static uint32_t pass_widen(struct ir_program *ir, struct ir_func *f)
+{
+	uint32_t nr = f->nregs, nb = f->nblocks;
+	if (!nr || !nb)
+		return 0;
+	uint32_t ncand = 0;
+	for (uint32_t b = 0; b < nb && !ncand; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			if ((in->op == IR_ADD || in->op == IR_MUL) && in->dst < nr && narrow_uint(f->regs[in->dst].ty))
+				ncand++;
+		}
+	if (!ncand)
+		return 0;
+	arena tmp = {0};
+	struct opt_ranges *rg = opt_ranges_build(ir, f, &tmp);
+	if (!rg) {
+		arena_free(&tmp);
+		return 0;
+	}
+	uint32_t *ndef = arena_alloc(&tmp, nr * sizeof *ndef);
+	for (uint32_t b = 0; b < nb; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			uint32_t d = f->blocks[b].ins[i].dst;
+			if (d != IR_NONE && d < nr)
+				ndef[d]++;
+		}
+	/* the candidates: their wide register */
+	uint32_t *wide = arena_alloc(&tmp, nr * sizeof *wide);
+	for (uint32_t r = 0; r < nr; r++)
+		wide[r] = IR_NONE;
+	struct type *u32 = t_uint_bits(WIDEN_BITS);
+	uint32_t n = 0;
+	for (uint32_t b = 0; b < nb; b++)
+		for (uint32_t i = 0; i + 1 < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			uint32_t d = in->dst;
+			if (d == IR_NONE || d >= nr || d < f->nparams || ndef[d] != 1 || !narrow_uint(f->regs[d].ty))
+				continue;
+			int ok = 0;
+			switch (in->op) {
+			case IR_ADD: case IR_SUB: case IR_MUL:
+				ok = opt_ranges_exact(rg, b, i);
+				break;
+			case IR_AND: case IR_OR: case IR_XOR:
+				ok = 1;
+				break;
+			case IR_SHR:
+				ok = in->a[1].kind == IRO_IMM && in->a[1].imm >= 0 && in->a[1].imm < 8;
+				break;
+			case IR_CAST:
+				ok = in->a[0].kind == IRO_REG && narrow_uint(f->regs[in->a[0].reg].ty) &&
+				     f->regs[in->a[0].reg].ty->bits <= f->regs[d].ty->bits;
+				break;
+			default:
+				break;
+			}
+			for (uint32_t k = 0; k < in->n && ok; k++)
+				if (in->a[k].kind == IRO_REG && in->op != IR_CAST &&
+				    (in->a[k].reg >= nr || !narrow_uint(f->regs[in->a[k].reg].ty)))
+					ok = 0;
+			if (ok && f->nregs < IR_MAX_REGS - 1) {
+				wide[d] = ir_reg_new(ir, f, u32, f->regs[d].name);
+				n++;
+			}
+		}
+	if (!n) {
+		arena_free(&tmp);
+		return 0;
+	}
+	/* rewrite: each candidate onto its wide register; its readers */
+	for (uint32_t b = 0; b < nb; b++) {
+		struct ir_block *bb = &f->blocks[b];
+		for (uint32_t i = 0; i < bb->n; i++) {
+			struct ir_insn *in = &bb->ins[i];
+			int cand = in->dst < nr && wide[in->dst] != IR_NONE;
+			int cmp_imm = (ir_op_flags(in->op) & IR_CMP) && in->n == 2 &&
+				      (in->a[0].kind == IRO_IMM || in->a[1].kind == IRO_IMM);
+			for (uint32_t k = 0; k < in->n; k++) {
+				if (in->a[k].kind != IRO_REG || in->a[k].reg >= nr || wide[in->a[k].reg] == IR_NONE)
+					continue;
+				if (cand || in->op == IR_CAST || cmp_imm) {
+					in->a[k].reg = wide[in->a[k].reg];
+				}
+			}
+			if (!cand)
+				continue;
+			uint32_t d = in->dst;
+			/* the narrow operands that are no candidates, cast up */
+			for (uint32_t k = 0; k < in->n; k++) {
+				if (in->a[k].kind != IRO_REG || in->a[k].reg >= f->nregs ||
+				    f->regs[in->a[k].reg].ty == u32 || in->op == IR_CAST)
+					continue;
+				uint32_t w = ir_reg_new(ir, f, u32, NULL);
+				struct ir_opnd *o = arena_alloc(&ir->a, sizeof *o);
+				*o = in->a[k];
+				struct ir_insn c = {0};
+				c.op = IR_CAST;
+				c.dst = w;
+				c.a = o;
+				c.n = 1;
+				c.sret = IR_NONE;
+				c.sp = in->sp;
+				in->a[k].reg = w;
+				block_insert_at(ir, bb, i, &c);
+				i++;
+				in = &bb->ins[i];
+			}
+			in->dst = wide[d];
+			/* d itself, cast down after it (dead when every reader took
+			 * the wide register) */
+			struct ir_opnd *o = arena_alloc(&ir->a, sizeof *o);
+			*o = (struct ir_opnd){IRO_REG, wide[d], 0};
+			struct ir_insn c = {0};
+			c.op = IR_CAST;
+			c.dst = d;
+			c.a = o;
+			c.n = 1;
+			c.sret = IR_NONE;
+			c.sp = in->sp;
+			block_insert_at(ir, bb, i + 1, &c);
+			i++;
+		}
+	}
+	arena_free(&tmp);
+	return n;
+}
+
+/* ---- Pass 0b: an array's length computed again ----------------------- */
+
+#define LENCSE_MAX 1024u   /* lengths of one function the pass looks at */
+
+/* Is in `%d = len %p` of a slice or a capacity array, d written there
+ * alone and p written once (or a parameter never written), p's length
+ * facts kept (opt_roots_stable)? */
+static int len_candidate(const struct ir_func *f, const struct opt_roots *R, const uint32_t *ndef,
+			 const struct ir_insn *in)
+{
+	if (in->op != IR_LEN || in->n != 1 || in->a[0].kind != IRO_REG || in->a[0].reg >= f->nregs ||
+	    in->dst == IR_NONE || in->dst >= f->nregs || in->dst < f->nparams || ndef[in->dst] != 1)
+		return 0;
+	uint32_t p = in->a[0].reg;
+	if (!((p < f->nparams && ndef[p] == 0) || (p >= f->nparams && ndef[p] == 1)))
+		return 0;
+	const struct type *t = f->regs[p].ty;
+	if (!t || t->kind != TY_REF || !t->a || t->a->kind != TY_ARRAY)
+		return 0;
+	return t->a->sub == ARR_FROZEN || (t->a->sub == ARR_CAP && opt_roots_stable(R, p));
+}
+
+/* May in change the length of the array at p (a slice's never changes)? */
+static int len_killed(const struct ir_func *f, const struct opt_roots *R, const struct ir_insn *in,
+		      uint32_t p)
+{
+	const struct type *t = f->regs[p].ty;
+	if (t->a->sub == ARR_FROZEN)
+		return 0;
+	return opt_len_kill(R, in, p);
+}
+
+/* `len p` where an earlier `%d = len p` is available — computed on every
+ * path to it, with nothing since that may change p's length (docs/passes.md
+ * §5.1) — is `copy %d`: an available-expressions analysis over the lengths
+ * (each path passes the earlier one, so it dominates). Copy propagation
+ * then reads d. */
+static void pass_lencse(struct ir_program *ir, struct ir_func *f)
+{
+	uint32_t nr = f->nregs, nb = f->nblocks;
+	if (!nr || !nb)
+		return;
+	arena tmp = {0};
+	uint32_t *ndef = arena_alloc(&tmp, nr * sizeof *ndef);
+	for (uint32_t b = 0; b < nb; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			uint32_t d = f->blocks[b].ins[i].dst;
+			if (d != IR_NONE && d < nr)
+				ndef[d]++;
+		}
+	struct opt_roots R;
+	opt_roots_build(&tmp, ir, f, &R);
+	/* the candidates, and the arrays they read (a group each) */
+	uint32_t *cp = arena_alloc(&tmp, LENCSE_MAX * sizeof *cp);   /* candidate -> array register */
+	uint32_t *cd = arena_alloc(&tmp, LENCSE_MAX * sizeof *cd);   /* candidate -> its register */
+	uint32_t *cg = arena_alloc(&tmp, LENCSE_MAX * sizeof *cg);   /* candidate -> group */
+	uint32_t *gp = arena_alloc(&tmp, LENCSE_MAX * sizeof *gp);   /* group -> array register */
+	uint32_t *cand = arena_alloc(&tmp, nr * sizeof *cand);       /* len's register -> candidate */
+	uint32_t nc = 0, ng = 0;
+	for (uint32_t r = 0; r < nr; r++)
+		cand[r] = IR_NONE;
+	for (uint32_t b = 0; b < nb && nc < LENCSE_MAX; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n && nc < LENCSE_MAX; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			if (!len_candidate(f, &R, ndef, in))
+				continue;
+			uint32_t p = in->a[0].reg, g = 0;
+			while (g < ng && gp[g] != p)
+				g++;
+			if (g == ng)
+				gp[ng++] = p;
+			cp[nc] = p;
+			cd[nc] = in->dst;
+			cg[nc] = g;
+			cand[in->dst] = nc++;
+		}
+	if (nc < 2) {
+		arena_free(&tmp);
+		return;
+	}
+	uint32_t cw = bs_words(nc);
+	/* per group, the candidates of it (a mask) */
+	uint64_t *gmask = arena_alloc(&tmp, (size_t)ng * cw * sizeof *gmask);
+	for (uint32_t c = 0; c < nc; c++)
+		bs_set(gmask + (size_t)cg[c] * cw, c);
+	uint64_t *gen = arena_alloc(&tmp, (size_t)nb * cw * sizeof *gen);
+	uint64_t *kill = arena_alloc(&tmp, (size_t)nb * cw * sizeof *kill);
+	uint64_t *in_s = arena_alloc(&tmp, (size_t)nb * cw * sizeof *in_s);
+	uint64_t *out_s = arena_alloc(&tmp, (size_t)nb * cw * sizeof *out_s);
+	for (uint32_t b = 0; b < nb; b++) {
+		uint64_t *G = gen + (size_t)b * cw, *K = kill + (size_t)b * cw;
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			if (opt_len_writer(in))
+				for (uint32_t g = 0; g < ng; g++)
+					if (len_killed(f, &R, in, gp[g])) {
+						const uint64_t *m = gmask + (size_t)g * cw;
+						for (uint32_t w = 0; w < cw; w++) {
+							K[w] |= m[w];
+							G[w] &= ~m[w];
+						}
+					}
+			if (in->op == IR_LEN && in->dst < nr && cand[in->dst] != IR_NONE)
+				bs_set(G, cand[in->dst]);
+		}
+		memset(out_s + (size_t)b * cw, b ? 0xFF : 0, cw * sizeof *out_s);
+		if (!b)
+			memcpy(out_s, G, cw * sizeof *out_s);
+	}
+	/* predecessors */
+	uint32_t *npred = arena_alloc(&tmp, (nb + 1) * sizeof *npred);
+	uint32_t ne = 0;
+	for (uint32_t b = 0; b < nb; b++) {
+		const struct ir_insn *t = &f->blocks[b].ins[f->blocks[b].n - 1];
+		for (uint32_t k = 0; k < t->nsucc; k++)
+			npred[t->succ[k]]++, ne++;
+	}
+	uint32_t *poff = arena_alloc(&tmp, (nb + 1) * sizeof *poff);
+	uint32_t *preds = arena_alloc(&tmp, (ne + 1) * sizeof *preds);
+	for (uint32_t b = 0, o = 0; b <= nb; b++) {
+		poff[b] = o;
+		if (b < nb)
+			o += npred[b], npred[b] = 0;
+	}
+	for (uint32_t b = 0; b < nb; b++) {
+		const struct ir_insn *t = &f->blocks[b].ins[f->blocks[b].n - 1];
+		for (uint32_t k = 0; k < t->nsucc; k++)
+			preds[poff[t->succ[k]] + npred[t->succ[k]]++] = b;
+	}
+	for (int changed = 1; changed;) {
+		changed = 0;
+		for (uint32_t b = 1; b < nb; b++) {
+			uint64_t *I = in_s + (size_t)b * cw, *O = out_s + (size_t)b * cw;
+			const uint64_t *G = gen + (size_t)b * cw, *K = kill + (size_t)b * cw;
+			for (uint32_t w = 0; w < cw; w++) {
+				uint64_t v = poff[b] == poff[b + 1] ? 0 : ~UINT64_C(0);
+				for (uint32_t q = poff[b]; q < poff[b + 1]; q++)
+					v &= out_s[(size_t)preds[q] * cw + w];
+				I[w] = v;
+				uint64_t o = (v & ~K[w]) | G[w];
+				if (o != O[w]) {
+					O[w] = o;
+					changed = 1;
+				}
+			}
+		}
+	}
+	/* rewrite */
+	uint64_t *av = arena_alloc(&tmp, cw * sizeof *av);
+	uint32_t done = 0;
+	for (uint32_t b = 0; b < nb; b++) {
+		memcpy(av, in_s + (size_t)b * cw, cw * sizeof *av);
+		struct ir_block *bb = &f->blocks[b];
+		for (uint32_t i = 0; i < bb->n; i++) {
+			struct ir_insn *in = &bb->ins[i];
+			if (opt_len_writer(in))
+				for (uint32_t g = 0; g < ng; g++)
+					if (len_killed(f, &R, in, gp[g])) {
+						const uint64_t *m = gmask + (size_t)g * cw;
+						for (uint32_t w = 0; w < cw; w++)
+							av[w] &= ~m[w];
+					}
+			if (in->op != IR_LEN || in->dst >= nr || cand[in->dst] == IR_NONE)
+				continue;
+			uint32_t c = cand[in->dst], k = IR_NONE;
+			const uint64_t *m = gmask + (size_t)cg[c] * cw;
+			for (uint32_t w = 0; w < cw && k == IR_NONE; w++) {
+				uint64_t x = av[w] & m[w];
+				if (w == c / 64u)
+					x &= ~(UINT64_C(1) << (c % 64u));
+				if (x)
+					k = w * 64u + (uint32_t)__builtin_ctzll(x);
+			}
+			if (k != IR_NONE && f->regs[cd[k]].ty == f->regs[in->dst].ty) {
+				struct ir_opnd *o = arena_alloc(&ir->a, sizeof *o);
+				o->kind = IRO_REG;
+				o->reg = cd[k];
+				o->imm = 0;
+				in->op = IR_COPY;
+				in->a = o;
+				in->n = 1;
+				done++;
+			}
+			bs_set(av, c);
+		}
+	}
+	(void)done;
 	arena_free(&tmp);
 }
 
@@ -2193,7 +3245,11 @@ static void pass_sink(struct ir_func *f)
 			/* before the producers already sunk next to the same reader
 			 * (an element's index cast stays next to its element) */
 			uint32_t t = j;
-			while (t - 1 > i && insn_is_sinkable(&bb->ins[t - 1]) &&
+			/* a store's address goes right before it, after what its value
+			 * needs, so the selector folds it into the access */
+			int addr = bb->ins[j].op == IR_STORE && bb->ins[j].a[0].kind == IRO_REG &&
+				   bb->ins[j].a[0].reg == d;
+			while (!addr && t - 1 > i && insn_is_sinkable(&bb->ins[t - 1]) &&
 			       bb->ins[t - 1].dst != IR_NONE && insn_reads_reg(&bb->ins[j], bb->ins[t - 1].dst))
 				t--;
 			if (t - 1 == i)
@@ -2246,14 +3302,23 @@ void opt_speed_run(struct ir_program *ir)
 		if (!f || !(f->flags & IRF_LOWERED) || (f->flags & IRF_EXTERN) || !f->nblocks)
 			continue;
 		pass_thread(ir, f);
+		pass_copyprop(f);
+		pass_lencse(ir, f);
+		pass_copyprop(f);
 		pass_licm(ir, f);
-		pass_layout(f);
-		pass_rotate(ir, f);
 		pass_memfwd(f);
 		pass_copyprop(f);
 		pass_dce(f);
 		pass_cse(f);
 		opt_checks_again(ir, f);
+		pass_version(ir, f);
+		if (pass_slicebase(ir, f))
+			pass_lencse(ir, f), pass_copyprop(f), pass_licm(ir, f);
+		if (pass_widen(ir, f))
+			pass_dce(f);
+		pass_pow2(f);
+		pass_layout(f);
+		pass_rotate(ir, f);
 		pass_schedule(f);
 		pass_sink(f);
 	}

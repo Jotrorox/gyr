@@ -37,6 +37,7 @@
 #include "sign.h"
 #include "manifest.h"
 #include "opt.h"
+#include "opt_speed.h"
 #include "loaded.h"
 #include "power.h"
 #include "prof.h"
@@ -1236,18 +1237,34 @@ int cmd_ir(const struct opts *o)
 	for (size_t i = 0; i < NSTAGES; i++)
 		if (!strcmp(ir_stages[i], after))
 			stop = i;
+	/* "speed": after the last stage, a host's opt = "speed" passes, which
+	 * its backend runs first (docs/host.md §17) */
+	int speed = !strcmp(after, "speed");
+	if (speed)
+		stop = NSTAGES - 1;
 	if (stop == NSTAGES) {
 		char list[256] = "";
 		for (size_t i = 0; i < NSTAGES; i++)
 			snprintf(list + strlen(list), sizeof list - strlen(list), "%s%s", i ? ", " : "",
 				 ir_stages[i]);
-		error_plain("ir: unknown stage '%s' for --after; the stages are: %s", after, list);
+		error_plain("ir: unknown stage '%s' for --after; the stages are: %s, speed", after, list);
 		return EXIT_USAGE;
 	}
 	struct program p;
 	int rc;
 	if (front_end(o, &p, &rc, 0)) {
 		struct ir_program *ir = pipeline(o, &p, stop, want_verify(o));
+		if (speed && diag_error_count() == 0) {
+			if (!p.host_mf || p.opt != 2) {
+				error_plain("ir: --after speed needs a host and [target] opt = \"speed\"");
+			} else {
+				ir_select_variants(ir);
+				opt_speed_run(ir);
+				ir->stage = "speed";
+				if (want_verify(o))
+					verify_stage(ir, "speed");
+			}
+		}
 		fflush(stderr);
 		if (diag_error_count() == 0)
 			ir_print(stdout, ir);

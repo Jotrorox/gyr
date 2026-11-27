@@ -89,8 +89,6 @@ bb0:
   %66: u32 = load.ram %65
   check_add %63, %66 : u32 @29:6
   %67: u32 = add %63, %66
-  %68: usize = len %25
-  check_lt 1, %68 @29:22
   %69: &mut ram u32 = elem %25, 1
   %70: u32 = load.ram %69
   check_add %67, %70 : u32 @29:6

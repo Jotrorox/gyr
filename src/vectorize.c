@@ -921,10 +921,10 @@ static int version(struct vl *L)
 			return 0;
 		}
 		struct type *rt = rty(L, r0), *t = L->ivt;
-		uint32_t span = e2(L, IR_SUB, t, R(ivmax), R(iv0));
+		uint32_t gsp = e2(L, IR_SUB, t, R(ivmax), R(iv0));
 		if (rt->bits < t->bits)
-			guard(L, e2(L, IR_LE, t_bool, R(span), I(tmax(rt))), L->h);
-		uint32_t rs = rt == t ? span : e1(L, IR_CAST, rt, R(span));
+			guard(L, e2(L, IR_LE, t_bool, R(gsp), I(tmax(rt))), L->h);
+		uint32_t rs = rt == t ? gsp : e1(L, IR_CAST, rt, R(gsp));
 		guard(L, e2(L, IR_EQ, t_bool, R(e2(L, IR_SUB, rt, R(r1), R(r0))), R(rs)), L->h);
 		uint32_t eu = rty(L, e0) == t_usize ? e0 : e1(L, IR_CAST, t_usize, R(e0));
 		uint32_t ru = rt == t_usize ? r0 : e1(L, IR_CAST, t_usize, R(r0));
@@ -1465,10 +1465,10 @@ static int vectorize(struct vl *L)
 				return 0;
 			}
 			struct type *rt = rty(L, r0);
-			uint32_t span = e2(L, IR_SUB, t, R(ivmax), R(iv0));
+			uint32_t gsp = e2(L, IR_SUB, t, R(ivmax), R(iv0));
 			if (rt->bits < t->bits)
-				guard(L, e2(L, IR_LE, t_bool, R(span), I(tmax(rt))), L->h);
-			uint32_t rs = rt == t ? span : e1(L, IR_CAST, rt, R(span));
+				guard(L, e2(L, IR_LE, t_bool, R(gsp), I(tmax(rt))), L->h);
+			uint32_t rs = rt == t ? gsp : e1(L, IR_CAST, rt, R(gsp));
 			guard(L, e2(L, IR_EQ, t_bool, R(e2(L, IR_SUB, rt, R(r1), R(r0))), R(rs)), L->h);
 			uint32_t eu = rty(L, e0) == t_usize ? e0 : e1(L, IR_CAST, t_usize, R(e0));
 			uint32_t ru = rt == t_usize ? r0 : e1(L, IR_CAST, t_usize, R(r0));
@@ -1914,11 +1914,8 @@ static void vec_func(struct ir_program *ir, struct ir_func *f, struct vstats *st
 int pass_vectorize(struct ir_program *ir)
 {
 	struct vstats st = {0, 0, 0, 0};
-	if (!ir->p || !ir->p->host_mf || ir->p->opt != 2 || simd_target_arch(ir->p) == SIMD_ARCH_NONE) {
-		if (ir->log)
-			fprintf(ir->log, "vectorize: off (a host at opt = \"speed\" only)\n");
-		return 0;
-	}
+	if (!ir->p || !ir->p->host_mf || ir->p->opt != 2 || simd_target_arch(ir->p) == SIMD_ARCH_NONE)
+		return 0;   /* a host at opt = "speed" only, and silent elsewhere (as the stage simd is) */
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
 		struct ir_func *f = ir->funcs[i];
 		if ((f->flags & IRF_LOWERED) && !(f->flags & IRF_EXTERN) && f->nblocks)

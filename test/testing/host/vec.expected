@@ -1,22 +1,25 @@
-test      ./tests (macos-aarch64, 8 tests, 33456 bytes of image)
+test      ./tests (macos-aarch64, 11 tests, 49968 bytes of image)
 ok        sums_in_lanes
 ok        stencil_in_lanes
 ok        sum_bound_falls_back
-FAIL      sum_overflow_traps     trap overflow at ./tests/vec.mt:82:18
-FAIL      bounds_trap_in_place   trap bounds at ./tests/vec.mt:103:30
+FAIL      sum_overflow_traps      trap overflow at ./tests/vec.mt:83:18
+FAIL      bounds_trap_in_place    trap bounds at ./tests/vec.mt:104:30
 ok        versioned_checks
-FAIL      versioned_check_traps  trap bounds at ./tests/vec.mt:123:23
+FAIL      versioned_check_traps   trap bounds at ./tests/vec.mt:124:23
 ok        wrapping_index
-result    5 passed, 3 failed
+ok        many_accesses_in_lanes
+ok        field_array_in_lanes
+ok        many_roots_in_lanes
+result    8 passed, 3 failed
 --- stderr
-./tests/vec.mt:82:18: error: trap overflow in test sum_overflow_traps
-  82 |     for x in d { t += x as i64 }
+./tests/vec.mt:83:18: error: trap overflow in test sum_overflow_traps
+  83 |     for x in d { t += x as i64 }
      |                  ^~~~~~~~~~~~~
-./tests/vec.mt:103:30: error: trap bounds in test bounds_trap_in_place
- 103 |     for x in 0..n { dst[x] = src[x + 1] }
+./tests/vec.mt:104:30: error: trap bounds in test bounds_trap_in_place
+ 104 |     for x in 0..n { dst[x] = src[x + 1] }
      |                              ^~~~~~~~~~
-./tests/vec.mt:123:23: error: trap bounds in test versioned_check_traps
- 123 |         t = t *% 3 +% s[i + k]
+./tests/vec.mt:124:23: error: trap bounds in test versioned_check_traps
+ 124 |         t = t *% 3 +% s[i + k]
      |                       ^~~~~~~~
 3 errors generated.
 --- exit 1

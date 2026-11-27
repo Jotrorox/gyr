@@ -1,6 +1,6 @@
 function                                    bytes    frame
 _start                                         77        0
-main                                        30378    12480
+main                                        30375    12480
 __mote_trap                                    69       40
 __mote_cpu                                     94       16
 
@@ -14,7 +14,7 @@ ops.BYTES                                      64      bss
 ops.I32S                                       64     data
 ops.F32S                                       64     data
 
-text 30618, rodata 389, data 196, bss 368, imports 0; image 32964 bytes
+text 30615, rodata 389, data 196, bss 368, imports 0; image 32964 bytes
 
 linux-x86_64 image: ELF64, static, 32964 bytes
 ELF64 EXEC, x86-64, entry 0x4000f0, 3 program headers, 0 section headers

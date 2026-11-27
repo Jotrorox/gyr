@@ -619,8 +619,8 @@ body first.
 
 Between `inline` and `simd` (`mote ir --after vectorize`; `mote ir -v`
 says what it did to each loop, a line each). It runs on a host at
-`opt = "speed"` only (`program.opt`, a host manifest), and prints
-`vectorize: off` elsewhere: a part's code is what it was. It makes no
+`opt = "speed"` only (`program.opt`, a host manifest), and does nothing
+and says nothing elsewhere: a part's code is what it was. It makes no
 instruction the stage simd and both backends do not already lower, but
 `simd.convert` (§4.2), which they lower per §5.4. Every function is looked
 at in its own instruction set (§5.1: a `#[dispatch]` body in its

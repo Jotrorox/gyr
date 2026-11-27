@@ -47,15 +47,13 @@ bb8:
   %38: &ram simd<i32, 8> = cast %36
   %39: simd<i32, 8> = load.ram %38
   %40: simd<i32, 8> = intrinsic simd.xor(%39, %41)
-  %43: simd<i64, 8> = intrinsic simd.convert(%40)
-  %42: simd<i64, 8> = copy %43
-  %34: simd<i64, 8> = intrinsic simd.add(%34, %42)
+  %34: simd<i64, 8> = intrinsic simd.addw(%34, %40)
   %4: usize = add %4, 8
   %36: usize = add %36, 32
   br bb7
 bb9:
-  %44: i64 = intrinsic simd.reduce_add(%34)
-  %2: i64 = add %2, %44
+  %42: i64 = intrinsic simd.reduce_add(%34)
+  %2: i64 = add %2, %42
   br bb10
 bb10:
   %5: bool = lt %4, %3
@@ -65,7 +63,7 @@ bb11:
   %7: i32 = load.ram %6
   %9: i32 = xor %7, %1
   %10: i64 = cast %9
-  check_add %2, %10 : i64 @11:18
+  check_add %2, %10 : i64 @12:18
   %2: i64 = add %2, %10
   %4: usize = add %4, 1
   br bb10
@@ -76,7 +74,7 @@ bb12:
 fn smooth(%0 src: &ram [u8], %1 dst: &mut ram [u8], %2 n: u32) {
   var %7 s: u16
 bb0:
-  check_sub %2, 1 : u32 @16:17
+  check_sub %2, 1 : u32 @17:17
   %3: u32 = sub %2, 1
   %4: u32 = copy 1
   %58: u32 = copy %4
@@ -201,24 +199,24 @@ bb16:
   %145: usize = cast %58
   %146: &mut ram u8 = elem %1, %145
   %147: usize = cast %146
+  %148: usize = len %0
+  %149: usize = len %0
+  %150: usize = len %0
+  %151: usize = len %1
   br bb17
 bb17:
-  %148: bool = lt %4, %63
-  cbr %148, bb18, bb19
+  %152: bool = lt %4, %63
+  cbr %152, bb18, bb19
 bb18:
-  %149: &ram simd<u8, 32> = cast %137
-  %150: simd<u8, 32> = load.ram %149
-  %152: simd<u16, 32> = intrinsic simd.convert(%150)
-  %151: simd<u16, 32> = copy %152
-  %153: &ram simd<u8, 32> = cast %140
+  %153: &ram simd<u8, 32> = cast %137
   %154: simd<u8, 32> = load.ram %153
-  %155: simd<u16, 32> = intrinsic simd.convert(%154, 0, 1)
-  %156: simd<u16, 32> = intrinsic simd.add(%151, %155)
-  %157: &ram simd<u8, 32> = cast %144
-  %158: simd<u8, 32> = load.ram %157
-  %160: simd<u16, 32> = intrinsic simd.convert(%158)
-  %159: simd<u16, 32> = copy %160
-  %161: simd<u16, 32> = intrinsic simd.add(%156, %159)
+  %155: &ram simd<u8, 32> = cast %140
+  %156: simd<u8, 32> = load.ram %155
+  %157: simd<u16, 32> = intrinsic simd.convert(%156, 0, 1)
+  %158: simd<u16, 32> = intrinsic simd.addw(%157, %154)
+  %159: &ram simd<u8, 32> = cast %144
+  %160: simd<u8, 32> = load.ram %159
+  %161: simd<u16, 32> = intrinsic simd.addw(%158, %160)
   %162: simd<u8, 32> = intrinsic simd.convert(%161, 2)
   %163: &mut ram simd<u8, 32> = cast %147
   store.ram %163, %162
@@ -235,13 +233,13 @@ bb20:
   %8: u32 = sub %4, 1
   %9: usize = cast %8
   %10: usize = len %0
-  check_lt %9, %10 @17:17
+  check_lt %9, %10 @18:17
   %11: &ram u8 = elem %0, %9
   %12: u8 = load.ram %11
   %13: u16 = cast %12
   %14: usize = cast %4
   %15: usize = len %0
-  check_lt %14, %15 @17:37
+  check_lt %14, %15 @18:37
   %16: &ram u8 = elem %0, %14
   %17: u8 = load.ram %16
   %18: u16 = cast %17
@@ -250,14 +248,14 @@ bb20:
   %21: u32 = add %4, 1
   %22: usize = cast %21
   %23: usize = len %0
-  check_lt %22, %23 @17:57
+  check_lt %22, %23 @18:57
   %24: &ram u8 = elem %0, %22
   %25: u8 = load.ram %24
   %26: u16 = cast %25
   %7: u16 = add %20, %26
   %28: usize = cast %4
   %29: usize = len %1
-  check_lt %28, %29 @18:9
+  check_lt %28, %29 @19:9
   %30: &mut ram u8 = elem %1, %28
   %31: u16 = shr %7, 2
   %32: u8 = cast %31
@@ -319,34 +317,148 @@ bb9:
   cbr %5, bb10, bb11
 bb10:
   %6: u32 = mul %3, 3
-  check_add %4, %1 : usize @26:25
+  check_add %4, %1 : usize @27:25
   %7: usize = add %4, %1
   %8: usize = len %0
-  check_lt %7, %8 @26:23
+  check_lt %7, %8 @27:23
   %9: &ram u32 = elem %0, %7
   %10: u32 = load.ram %9
   %3: u32 = add %6, %10
-  check_add %4, 1 : usize @27:9
+  check_add %4, 1 : usize @28:9
   %4: usize = add %4, 1
   br bb9
 bb11:
   ret %3
 }
+
+fn put_row(%0 r: &ram Row, %1 out: &mut ram [u8]) {
+  var %2 base: u32
+bb0:
+  %3: &ram u32 = field %0, y
+  %4: u32 = load.ram %3
+  check_mul %4, 40 : u32 @36:16
+  %2: u32 = mul %4, 40
+  %6: u8 = copy 0
+  %27: u8 = copy %6
+  %28: bool = lt %27, 40
+  cbr %28, bb1, bb12
+bb1:
+  %29: u8 = sub 40, %27
+  %30: u8 = and %29, 224
+  %31: bool = ne %30, 0
+  cbr %31, bb2, bb12
+bb2:
+  %32: u8 = add %27, %30
+  %33: u8 = sub %32, 1
+  %34: u8 = sub %33, %27
+  %35: u32 = cast %27
+  %36: u32 = add %2, %35
+  %37: usize = cast %36
+  %38: usize = cast %27
+  %39: u32 = cast %33
+  %40: u32 = add %2, %39
+  %41: usize = cast %40
+  %42: usize = cast %33
+  %43: u32 = sub %39, %35
+  %44: u32 = cast %34
+  %45: bool = eq %43, %44
+  cbr %45, bb3, bb12
+bb3:
+  %46: usize = sub %41, %37
+  %47: usize = cast %34
+  %48: bool = eq %46, %47
+  cbr %48, bb4, bb12
+bb4:
+  %49: usize = sub %42, %38
+  %50: usize = cast %34
+  %51: bool = eq %49, %50
+  cbr %51, bb5, bb12
+bb5:
+  %52: u32 = sub 4294967295, %39
+  %53: bool = le %2, %52
+  cbr %53, bb6, bb12
+bb6:
+  %54: usize = len %1
+  %55: bool = lt %41, %54
+  cbr %55, bb7, bb12
+bb7:
+  %56: &ram [u8; 40] = field %0, cells
+  %57: &mut ram u8 = elem %1, %37
+  %58: usize = cast %57
+  %59: &ram u8 = elem %56, %38
+  %60: usize = cast %59
+  %61: &mut ram u8 = elem %1, %41
+  %62: usize = cast %61
+  %63: usize = add %62, 1
+  %64: &ram u8 = elem %56, %42
+  %65: usize = cast %64
+  %66: usize = add %65, 1
+  %67: bool = le %63, %60
+  cbr %67, bb9, bb8
+bb8:
+  %68: bool = le %66, %58
+  cbr %68, bb9, bb12
+bb9:
+  %69: u32 = cast %27
+  %70: u32 = add %2, %69
+  %71: usize = cast %70
+  %72: &mut ram u8 = elem %1, %71
+  %73: usize = cast %72
+  %74: &ram [u8; 40] = field %0, cells
+  %75: usize = cast %27
+  %76: &ram u8 = elem %74, %75
+  %77: usize = cast %76
+  %78: usize = len %1
+  br bb10
+bb10:
+  %79: bool = lt %6, %32
+  cbr %79, bb11, bb12
+bb11:
+  %80: &ram simd<u8, 32> = cast %77
+  %81: simd<u8, 32> = load.ram %80
+  %82: &mut ram simd<u8, 32> = cast %73
+  store.ram %82, %81
+  %6: u8 = add %6, 32
+  %73: usize = add %73, 32
+  %77: usize = add %77, 32
+  br bb10
+bb12:
+  %7: bool = lt %6, 40
+  cbr %7, bb13, bb14
+bb13:
+  %9: u32 = cast %6
+  check_add %2, %9 : u32 @37:26
+  %10: u32 = add %2, %9
+  %11: usize = cast %10
+  %12: usize = len %1
+  check_lt %11, %12 @37:22
+  %13: &mut ram u8 = elem %1, %11
+  %14: &ram [u8; 40] = field %0, cells
+  %17: usize = cast %6
+  %15: &ram u8 = elem %14, %17
+  %16: u8 = load.ram %15
+  store.ram %13, %16
+  %6: u8 = add %6, 1
+  br bb12
+bb14:
+  ret
+}
 --- stderr
-reach: entry points: sum_xor, smooth, window
+reach: entry points: sum_xor, smooth, window, put_row
 reach: library mode: no fn main, so every function of the root module is an entry point
-reach: kept 3 functions and 0 statics
+reach: kept 4 functions and 0 statics
 reach: not reached: hal.hosts.linux_x86_64.epoll_event, hal.hosts.linux_x86_64.epoll_data, hal.host.fd_from_raw, hal.host.fd_raw, hal.host.fd_into_raw
 mono: 0 instances kept, 0 merged
 mconst: folded 0 loads of constants, 0 operations, 0 branches, 0 parameters and 0 results; deleted 0 checks on constants; 0 register writes became field_rmw; dropped 0 functions and 0 statics
-checks: removed 5 of 14 checks; 9 remain
+checks: removed 6 of 18 checks; 12 remain
 checkfree: 0 #[checkfree] functions, 0 refused
 flatten: no async fn
 inline: inlined 0 calls of 0 functions; removed 0 functions
-inline: 0 slots became 0 registers, 0 unread slots went; 6 copies went; folded 0 loads of constants and 0 operations; 0 register writes became field_rmw; dropped 0 statics
-checks: removed 0 of 9 checks; 9 remain
+inline: 0 slots became 0 registers, 0 unread slots went; 8 copies went; folded 0 loads of constants and 0 operations; 0 register writes became field_rmw; dropped 0 statics
+checks: removed 0 of 12 checks; 12 remain
 vectorize: sum_xor: the loop at bb1 in lanes of 8, 0 checks in its guard, with a sum
 vectorize: smooth: the loop at bb1 in lanes of 32, 4 checks in its guard
 vectorize: window: the loop at bb1 versioned, 3 checks in its guard (not in lanes: a value is carried from one iteration to the next)
-vectorize: 3 counted loops: 2 in lanes, 1 versioned; 7 checks proven in guards
+vectorize: put_row: the loop at bb1 in lanes of 32, 2 checks in its guard
+vectorize: 4 counted loops: 3 in lanes, 1 versioned; 9 checks proven in guards
 --- exit 0

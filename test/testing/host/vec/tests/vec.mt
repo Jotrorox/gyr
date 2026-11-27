@@ -1,3 +1,4 @@
+// mote: check
 // The stage vectorize (docs/simd.md §12): each loop of the form it takes
 // against the same computation in a loop it leaves alone (counting down),
 // at lengths 0 to 70, so that the vector loop, its remainder and the guard's

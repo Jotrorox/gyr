@@ -94,8 +94,27 @@ fn tx(d: &mut Esp, frame: &[u8]) -> bool {
     esp_wifi_internal_tx(w.wifi_interface_t.WIFI_IF_STA as u32, &frame[0], frame.len() as u16) == 0
 }
 
+// The station's RSN element for the association request. With flag 1
+// the driver keeps the buffer it is given (ieee80211_set_appie) as its
+// app-IE record, { u16 length; the element }: it writes the length into
+// the first two bytes and copies the element from the third into the
+// request (ieee80211_assoc_req_construct). So the buffer is in RAM (a
+// constant in flash faults with a store access fault) and the element
+// starts two bytes in; without the room the length overwrote its ID and
+// length, and the request went out with no RSN element, which an access
+// point refuses (status 12), on a SuperMini (2026-11-20).
+static var RSN: [u8; 66] = [0; 66]
+
 #[recursive(max_depth = 2)]
-fn set_ie(d: &mut Esp, ie: &[u8]) -> i32 { esp_wifi_set_appie_internal(w.MOTE_WIFI_APPIE_RSN as u8, &ie[0], ie.len() as u16, 1) }
+fn set_ie(d: &mut Esp, ie: &[u8]) -> i32 {
+    if ie.len() > 64 {
+        return -1
+    }
+    for i in 0..ie.len() {
+        RSN[i + 2] = ie[i]
+    }
+    esp_wifi_set_appie_internal(w.MOTE_WIFI_APPIE_RSN as u8, &RSN[0], ie.len() as u16, 1)
+}
 
 #[recursive(max_depth = 2)]
 fn connect(d: &mut Esp, bssid: &[u8]) -> i32 { esp_wifi_sta_connect_internal(&bssid[0]) }
@@ -318,11 +337,15 @@ async fn timers() -> never {
 // ---- the MAC's clock and the PHY ---------------------------------------------------------------
 
 // The PHY's initialisation data: ESP-IDF v5.4.1's
-// components/esp_phy/esp32c3/phy_init_data.c (Apache-2.0), at
-// CONFIG_ESP_PHY_MAX_TX_POWER's default of 20 dBm, as
-// hal.arch.riscv.esp_ble has it. Not checked on a board yet.
+// components/esp_phy/esp32c3/phy_init_data.c (Apache-2.0), with every
+// rate's target power (bytes 2 to 15, in quarters of a dBm) at 8.5 dBm,
+// 0x22, where ESP-IDF's default has 20 dBm down to 16.5. On a SuperMini
+// (2026-11-20) the default's power found no access point a metre away
+// (reason 201), and 8.5 dBm found it and joined: the board's antenna
+// circuit is known to fail at high power, and esp_wifi_set_max_tx_power(34)
+// is the usual cure. hal.arch.riscv.esp_ble keeps the default's 20 dBm.
 const PHY_INIT: [u8; 128] = [
-    0x00, 0x00, 0x50, 0x50, 0x50, 0x4C, 0x4C, 0x48, 0x4C, 0x48, 0x48, 0x44, 0x4A, 0x46, 0x46, 0x42,
+    0x00, 0x00, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
     0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
     0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
     0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
@@ -335,16 +358,18 @@ const PHY_INIT: [u8; 128] = [
 static var CAL: [u8; 1904] = [0; 1904]
 static var PHY_UP: bool = false
 
-// The modem's power domain on, its common clocks on, its blocks reset
-// once, out of isolation (ESP-IDF's esp_wifi_bt_power_domain_on;
-// SYSTEM_WIFI_CLK_WIFI_BT_COMMON_M 0x78078F, MODEM_RESET_FIELD_WHEN_PU
-// 0x2A1F). On the C3 the Wi-Fi's own clock bits are none
-// (SYSTEM_WIFI_CLK_WIFI_EN_M is 0): the common ones are its clock.
+// The modem's power domain on, its clocks on, its blocks reset once, out
+// of isolation (ESP-IDF's esp_wifi_bt_power_domain_on; MODEM_RESET_FIELD_
+// WHEN_PU 0x2A1F). The clocks: SYSTEM_WIFI_CLK_WIFI_BT_COMMON_M 0x78078F
+// and the bits it leaves off, 6, 11, 12, 16 and 17 (0x31840: the BT
+// module's 0x30800 among them). With the common bits alone libpp's
+// hal_init sets bit 1 of the MAC's register 0x60033D14 and waits for bit 0
+// forever, on a SuperMini (2026-11-20); with all of them the MAC answers.
 #[c_callback]
 fn mote_wifi_clock(on: u32) {
     if on != 0 {
         RTC_CNTL_DIG_PWC.wifi_force_pd = 0
-        APB_CTRL_WIFI_CLK_EN = APB_CTRL_WIFI_CLK_EN | 0x0078_078F
+        APB_CTRL_WIFI_CLK_EN = APB_CTRL_WIFI_CLK_EN | 0x007B_1FCF
         RTC_CNTL_DIG_ISO.wifi_force_iso = 0
     }
 }

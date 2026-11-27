@@ -19,7 +19,7 @@ exec = "full"
 # a static #[pool(64)] would take 64 of the full executor's 32 ready bits)
 [memory]
 net = { connections = 64, rx = "536 B", tx = "536 B" }
-stacks = { conns = "62976 B" }
+stacks = { conns = "64512 B" }
 
 # The Wi-Fi driver's archives and the PHY, the layer's C halves, the mask
 # ROM's symbol files; the heap the driver allocates from. The paths are

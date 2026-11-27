@@ -32,7 +32,15 @@
 # not measured. --dry-run runs -T SECONDS (default 140: five wakes) on the
 # simulator's deep-sleep model (docs/sim_esp.md §15).
 #
-# usage: test/hw/esp32c3/beacon.sh [--sleep [-c CURRENT]] [--dry-run] [-p PORT] [-T SECONDS] [-l LOG]
+# -S aht20: a board whose sensor is an AHT20 (the AHT20 + BMP280 breakout,
+# docs/drivers.md §8) on the same pins. The board run then flashes a copy
+# of the project made in its temporary directory, as http.sh makes its:
+# the driver aht20 in place of sht40 (the same Dev, read_celsius and Error),
+# mote.toml's paths made relative to there, the lock dropped (it records
+# the tree's paths; the blobs are checked against their hashes beside them
+# all the same). The size line and the dry run stay the committed program's.
+#
+# usage: test/hw/esp32c3/beacon.sh [--sleep [-c CURRENT]] [--dry-run] [-S sht40|aht20] [-p PORT] [-T SECONDS] [-l LOG]
 #        (MOTE: the mote binary, default ./mote)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -44,18 +52,24 @@ current=
 port=
 secs=
 log=
+sensor=sht40
 while [ $# -gt 0 ]; do
 	case $1 in
 	--dry-run) dry=1 ;;
 	--sleep) sleep=1 ;;
 	-c) current=$2; shift ;;
+	-S) sensor=$2; shift ;;
 	-p) port=$2; shift ;;
 	-T) secs=$2; shift ;;
 	-l) log=$2; shift ;;
-	*) echo "usage: $0 [--sleep [-c CURRENT]] [--dry-run] [-p PORT] [-T SECONDS] [-l LOG]" >&2; exit 2 ;;
+	*) echo "usage: $0 [--sleep [-c CURRENT]] [--dry-run] [-S sht40|aht20] [-p PORT] [-T SECONDS] [-l LOG]" >&2; exit 2 ;;
 	esac
 	shift
 done
+case $sensor in
+sht40 | aht20) ;;
+*) echo "beacon.sh: -S takes sht40 or aht20" >&2; exit 2 ;;
+esac
 if [ "$sleep" -eq 1 ]; then
 	name=beacon_sleep
 	check="-s -p 33"
@@ -201,7 +215,21 @@ fi
 
 [ "$fail" -eq 0 ] || exit 1
 [ -n "$log" ] || log=$here/$name.board.log
-if ! "$mote" flash --std "$root/std" ${port:+--port "$port"} "$proj" --monitor --frames --until "${secs}s" >"$tmp/board" 2>&1; then
+flashed=$proj
+if [ "$sensor" = aht20 ]; then
+	flashed=$tmp/$name
+	cp -R "$proj" "$flashed" || exit 2
+	rm -f "$flashed/mote.lock"
+	find "$flashed" -name '*.mt' -exec sed -i.orig 's/sht40/aht20/g; s/the SHT40/the AHT20/g' {} + || exit 2
+	find "$flashed" -name '*.orig' -exec rm -f {} +
+	up=$(cd "$flashed" && pwd -P | sed 's#[^/][^/]*#..#g; s#^/##')
+	sed "s#\"\.\./\.\./\.\./\.\./#\"$up$root/#g" "$proj/mote.toml" >"$flashed/mote.toml" || exit 2
+	echo "board $name: an AHT20 in place of the SHT40, from a copy in $flashed"
+fi
+# the monitor kept 10 s past the span checked: it opens as the board
+# resets, and the first frame comes a period later, after the controller
+# is up (a SuperMini, 2026-11-27: 4.7 s)
+if ! (cd "$tmp" && exec "$mote" flash --std "$root/std" ${port:+--port "$port"} "$flashed" --monitor --frames --until "$((secs + 10))s") >"$tmp/board" 2>&1; then
 	cat "$tmp/board"
 	exit 1
 fi

@@ -180,15 +180,27 @@ c3-desk, seq 0..119 in order, 21.500..23.750 C, 5.009..5.009 s apart,
 
 ## 6. The scripts
 
-`test/hw/esp32c3/beacon.sh [--dry-run] [-p PORT] [-T SECONDS] [-l LOG]`:
+`test/hw/esp32c3/beacon.sh [--sleep [-c CURRENT]] [--dry-run] [-S sht40|aht20] [-p PORT] [-T SECONDS] [-l LOG]`:
 
 1. `mote size` of `src/main.mt`: the blob's line and the `mote code`
    line, Mote's bytes against `bench/gates.txt`'s `c3_beacon` line.
 2. `mote flash --dry-run test/hw/esp32c3/beacon`: the bootloader, the
    partition table and the application, planned (docs/esp.md §9).
-3. On a board: `mote flash … --monitor --frames --until SECONDS` (default
-   600), the monitor's part into `test/hw/esp32c3/beacon.board.log` (or
-   `-l LOG`), checked by `check_beacon.sh -m SECONDS`.
+3. On a board: `mote flash … --monitor --frames --until SECONDS+10`
+   (default 600: the monitor opens as the board resets and the first
+   frame comes a period later, so it runs 10 s past the span checked),
+   the monitor's part into `test/hw/esp32c3/beacon.board.log` (or `-l
+   LOG`), checked by `check_beacon.sh -m SECONDS`. `-S aht20`: the board's
+   sensor is an AHT20 (the AHT20 + BMP280 breakout, docs/drivers.md §8) on
+   the same pins; the run flashes a copy of the project made in its
+   temporary directory with the driver `aht20` in place of `sht40` (the
+   same `Dev`, `read_celsius` and `Error`), `mote.toml`'s paths made
+   relative to there and no `mote.lock` (it names the tree's paths); the
+   size line and the dry run stay the committed program's. The committed
+   `beacon.board.log` is such a run (2026-11-27, a SuperMini, the AHT20
+   on GPIO6 and GPIO7): 121 frames, 5.043 s apart, and a Mac's scanner
+   meanwhile saw `mote-temp` with the frames' bytes, its log's second
+   line.
 4. With `--dry-run` (the suite's `esp32c3:beacon`): `sim.mt` on the
    simulator for `-T` seconds (default 60) against a mock SHT40 from
    21.50 °C, a quarter of a degree warmer every minute, its log checked by

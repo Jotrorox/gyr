@@ -10,10 +10,11 @@
 #
 # The board run (a SuperMini on its USB-Serial-JTAG port, an SHT40 on
 # SDA GPIO5 and SCL GPIO6, a WPA2-PSK access point the host reaches):
-#   1. the project is copied beside itself with the network's name and
-#      passphrase in its wifi/ (MOTE_WIFI_SSID, MOTE_WIFI_PSK: never in the
-#      tree), flashed with `mote flash --monitor`, and the console read
-#      until the server says `up A.B.C.D`;
+#   1. web/ is made a project in a temporary directory (web.mt as its
+#      src/main.mt, the bootloader and [flash]/[esp] as mote_blink's) with
+#      the network's name and passphrase in its wifi/ (MOTE_WIFI_SSID,
+#      MOTE_WIFI_PSK: never in the tree), flashed with `mote flash
+#      --monitor`, and the console read until the server says `up A.B.C.D`;
 #   2. http_host runs against that address, -n connections for -T
 #      seconds, its lines into the log behind a header;
 #   3. check_http.sh checks the log; the exit status is its.
@@ -32,11 +33,15 @@
 #      keep-alive, ten seconds), and check_http.sh checks that log;
 #   4. what the board run would do is printed.
 #
-# usage: test/hw/esp32c3/http.sh [--dry-run] [-p PORT] [-T SECONDS] [-n CONNS] [-l LOG]
+# usage: test/hw/esp32c3/http.sh [--dry-run] [-p PORT] [-T SECONDS] [-n CONNS] [-l LOG] [-S SENSOR] [-i SDA,SCL]
 #        -p PORT     the C3's USB-Serial-JTAG port (default MOTE_PORT, else /dev/ttyACM0)
 #        -T SECONDS  how long the client fetches (default 600)
 #        -n CONNS    the connections (default 64)
 #        -l LOG      the log (default test/hw/esp32c3/http.log)
+#        -S SENSOR   the board's sensor: sht40 (default) or aht20 (the AHT20 +
+#                    BMP280 breakout, docs/drivers.md §8: the same Dev,
+#                    read_celsius and Error), put in the copy in place of sht40
+#        -i SDA,SCL  its pins in the copy (default GPIO5,GPIO6, web.mt's)
 #        (MOTE: the mote binary, default ./mote; CC: the C compiler, default cc)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -49,23 +54,34 @@ port=${MOTE_PORT:-/dev/ttyACM0}
 secs=600
 conns=64
 log=$here/http.log
-usage="usage: test/hw/esp32c3/http.sh [--dry-run] [-p PORT] [-T SECONDS] [-n CONNS] [-l LOG]"
+sensor=sht40
+pins=GPIO5,GPIO6
+usage="usage: test/hw/esp32c3/http.sh [--dry-run] [-p PORT] [-T SECONDS] [-n CONNS] [-l LOG] [-S SENSOR] [-i SDA,SCL]"
 if [ "${1:-}" = --dry-run ]; then
 	dry=1
 	shift
 fi
-while getopts p:T:n:l: o; do
+while getopts p:T:n:l:S:i: o; do
 	case $o in
 	p) port=$OPTARG ;;
 	T) secs=$OPTARG ;;
 	n) conns=$OPTARG ;;
 	l) log=$OPTARG ;;
+	S) sensor=$OPTARG ;;
+	i) pins=$OPTARG ;;
 	*) echo "$usage" >&2; exit 2 ;;
 	esac
 done
+case $sensor in
+sht40 | aht20) ;;
+*) echo "http.sh: -S takes sht40 or aht20" >&2; exit 2 ;;
+esac
+case $pins in
+GPIO[0-9]*,GPIO[0-9]*) ;;
+*) echo "http.sh: -i takes SDA,SCL as GPION,GPIOM" >&2; exit 2 ;;
+esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/motehttp.XXXXXX") || exit 2
-copy=
-trap 'rm -rf "$tmp"; [ -n "$copy" ] && rm -rf "$copy"' EXIT
+trap 'rm -rf "$tmp"' EXIT
 web=$here/web
 gate=$root/test/http/gate
 fail=0
@@ -96,6 +112,20 @@ if (cd "$web" && "$mote" size --std "$root/std" web.mt) >"$tmp/size" 2>"$tmp/err
 else
 	cat "$tmp/err"
 	bad "mote size web.mt fails"
+fi
+# room for the client's connections in the board's program: serve's pool in
+# web/mote.toml's [memory] stacks (serve grew to 1008 bytes and left web.mt
+# two instances short of 64, which only the board showed, 2026-11-27)
+if (cd "$web" && "$mote" size --tasks --std "$root/std" web.mt) >"$tmp/tasks" 2>"$tmp/err"; then
+	n=$(sed -n 's/^task serve: .* up to \([0-9]*\) instances .*/\1/p' "$tmp/tasks")
+	if [ -n "$n" ] && [ "$n" -ge "$conns" ]; then
+		ok "web.mt's serve pool holds $n instances, room for $conns connections"
+	else
+		bad "web.mt's serve pool holds ${n:-no} instances, fewer than the $conns connections"
+	fi
+else
+	cat "$tmp/err"
+	bad "mote size --tasks web.mt fails"
 fi
 if cmp -s "$web/index.html" "$gate/index.html"; then
 	ok "the same page, $(wc -c <"$web/index.html" | tr -d ' ') bytes"
@@ -159,7 +189,7 @@ if [ $dry = 1 ]; then
 	fi
 	kill "$sp" 2>/dev/null
 	reap "$sp" 5 >/dev/null 2>&1
-	echo "dry run: the board run copies web/ with wifi/ssid and wifi/psk from MOTE_WIFI_SSID and"
+	echo "dry run: the board run makes web/ a project with wifi/ssid and wifi/psk from MOTE_WIFI_SSID and"
 	echo "         MOTE_WIFI_PSK, runs mote flash --monitor on $port until 'up A.B.C.D', then"
 	echo "         http_host run A.B.C.D web/index.html -n $conns -T $secs into $log, and check_http.sh"
 	exit $fail
@@ -170,22 +200,38 @@ fi
 	echo "http.sh: set MOTE_WIFI_SSID and MOTE_WIFI_PSK to the network the board joins" >&2
 	exit 2
 }
-# beside web/, so that its mote.toml's relative paths hold
-copy=$here/.web.$$
-cp -R "$web" "$copy" || exit 2
+# The C3 is flashed with its second-stage bootloader and partition table,
+# so from a project (docs/esp.md §12), made in the temporary directory as
+# ble.sh makes its: web.mt as src/main.mt, the page and wifi/ beside
+# mote.toml (comptime reads are relative to the project directory,
+# docs/comptime.md §4), mote.toml web/'s with the paths made relative to
+# there (a blob is named relative to its project), the bootloader
+# declared, and [flash] and [esp] as test/hw/esp32c3/mote_blink's. The
+# network's name and passphrase are only ever in the temporary directory.
+copy=$tmp/web
+mkdir -p "$copy/src" "$copy/wifi" || exit 2
+sed "s/sht40/$sensor/g; s/i2c\.i2c(GPIO5, GPIO6)/i2c.i2c(${pins%,*}, ${pins#*,})/" "$web/web.mt" >"$copy/src/main.mt" || exit 2
+cp "$web/index.html" "$copy/index.html" || exit 2
 printf '%s' "$MOTE_WIFI_SSID" >"$copy/wifi/ssid"
 printf '%s' "$MOTE_WIFI_PSK" >"$copy/wifi/psk"
-"$mote" flash "$copy" --port "$port" --monitor >"$tmp/console" 2>&1 &
+up=$(cd "$copy" && pwd -P | sed 's#[^/][^/]*#..#g; s#^/##')
+awk -v r="$up$root/" -v boot="$up$root/vendor/esp32c3/bootloader.bin" '
+	{ gsub(/"\.\.\/\.\.\/\.\.\/\.\.\//, "\"" r); print }
+	/^\[c\]$/ { print "blobs = [\"" boot "\"]" }
+	END { print ""; print "[flash]"; print "programmer = \"esp\""; print ""; print "[esp]"
+	      print "flash_mode = \"dio\""; print "flash_freq = \"80m\""; print "flash_size = \"4MB\"" }
+' "$web/mote.toml" >"$copy/mote.toml" || exit 2
+(cd "$tmp" && exec "$mote" flash --std "$root/std" "$copy" --port "$port" --monitor) >"$tmp/console" 2>&1 &
 mp=$!
 n=0
 addr=
-while [ -z "$addr" ] && [ $n -lt 600 ] && kill -0 "$mp" 2>/dev/null; do
+while [ -z "$addr" ] && [ $n -lt 1200 ] && kill -0 "$mp" 2>/dev/null; do
 	sleep 0.1
 	n=$((n + 1))
 	addr=$(sed -n 's/.* info  *up \([0-9.]*\)$/\1/p' "$tmp/console" | head -n 1)
 done
 if [ -z "$addr" ]; then
-	echo "http.sh: the board said no address in 60 s; its console:" >&2
+	echo "http.sh: the board said no address in 120 s (the flash's ~500 KB, the PMK, the join, DHCP); its console:" >&2
 	tail -n 20 "$tmp/console" >&2
 	kill "$mp" 2>/dev/null
 	reap "$mp" 5 >/dev/null 2>&1

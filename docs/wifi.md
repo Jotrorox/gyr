@@ -130,7 +130,7 @@ hands them to `esp_wifi_internal_*_md5_check` before anything else.
 | random | the C3's `RNG_DATA_REG` (TRM §25), random while the radio runs |
 | events | `_event_post` under `WIFI_EVENT` (a string the C half defines, `ESP_EVENT_DEFINE_BASE`) to `mote_wifi_event(id, data)` |
 | MAC address | the eFuse's, plus the type (station 0, SoftAP 1, BT 2), as `esp_read_mac` derives them |
-| clocks, MAC reset, PHY | `mote_wifi_clock` (the C3's Wi-Fi clock bits are none, `SYSTEM_WIFI_CLK_WIFI_EN_M` = 0: the common ones, 0x78078F, with the power domain on and out of isolation), `mote_wifi_reset_mac` (`SYSTEM_WIFIMAC_RST`, bit 2), `mote_wifi_phy` (the first enable: the modem up and `register_chipv7_phy` with ESP-IDF's init data and a full calibration; then `phy_wifi_enable_set`) |
+| clocks, MAC reset, PHY | `mote_wifi_clock` (the C3's Wi-Fi clock bits are none, `SYSTEM_WIFI_CLK_WIFI_EN_M` = 0: the common ones, 0x78078F, and the bits they leave off, 0x31840, the BT module's among them: with the common ones alone libpp's `hal_init` waits forever for the MAC's acknowledgement on a SuperMini; with the power domain on and out of isolation), `mote_wifi_reset_mac` (`SYSTEM_WIFIMAC_RST`, bit 2), `mote_wifi_phy` (the first enable: the modem up and `register_chipv7_phy` with ESP-IDF's init data, every rate's target power at 8.5 dBm (§11), and a full calibration; then `phy_wifi_enable_set`) |
 | coexistence | libcoexist.a's own entries, as ESP-IDF's adapter calls them with the software coexistence on; its adapter table `coex_adapter_funcs_t` (version 2) registered before `coex_pre_init` |
 | NVS | `nvs_enable` is 0; every entry answers `ESP_ERR_NVS_NOT_FOUND`, as an empty NVS does |
 | logs, power management, DPORT stalls, APB requests, RTC isolation | nothing (Mote's log table cannot decode printf formats; modem sleep is off, `esp_wifi_set_ps(WIFI_PS_NONE)`) |
@@ -221,7 +221,12 @@ std.crypto.aes128's software.
 ### 5.2 Elements
 
 `RSN_IE`: the station's RSN element (version 1, CCMP group and pairwise,
-PSK, no capabilities), in the association request and in message 2.
+PSK, no capabilities), in the association request and in message 2. The
+binding hands the driver a copy in RAM two bytes in (`set_ie`): with flag 1
+`esp_wifi_set_appie_internal` keeps the buffer as its record `{ u16
+length; element }`, writing the length into its first two bytes, so a
+constant in flash faults and an element at offset 0 loses its ID and
+length (the request then goes without one: status 12).
 `parse_ie(e)`: a beacon's RSN element or WPA vendor element (00-50-F2 type
 1) into what ESP-IDF's `wifi_wpa_ie_t` holds: proto (hostap's WPA 1, RSN
 2), the pairwise list as one `wifi_cipher_type_t` (TKIP and CCMP together
@@ -436,8 +441,11 @@ The RAM is 268 KB of the C3's 393 KB: the stack 79 KB, serve's instances
 
 ## 9. The check script and the suite's path
 
-`test/hw/esp32c3/http.sh` (the board) copies the project with the
-network's name and passphrase (`MOTE_WIFI_SSID`, `MOTE_WIFI_PSK`), runs
+`test/hw/esp32c3/http.sh` (the board) makes `web/` a project in its
+temporary directory with the network's name and passphrase
+(`MOTE_WIFI_SSID`, `MOTE_WIFI_PSK`; `-S aht20` puts the AHT20's driver in
+place of the SHT40's and `-i SDA,SCL` its pins, as `beacon.sh -S` does,
+docs/beacon.md §6), runs
 `mote flash --monitor` on the C3's USB-Serial-JTAG port until the server
 logs `up A.B.C.D`, then `http_host run A.B.C.D index.html -n 64 -T 600`
 into `test/hw/esp32c3/http.log` behind two `#` lines, and
@@ -515,15 +523,26 @@ default), and one close by the server within 9.5 to 11.5 s.
 
 ## 11. What is open
 
-- **The board run.** `test/hw/esp32c3/http.sh` on a SuperMini with an
-  SHT40 and a WPA2-PSK access point: the ten-minute `http.log` is not in
-  the tree, because no board was attached. Nothing of the driver's bring-up
-  has run: the OS table's semantics (ticks as milliseconds, recursive
-  mutexes, the event groups, the API thread), the PHY's init data, the
-  clock and reset bits, the interrupt routing, the coexistence adapter
-  and the supplicant's hooks are written from ESP-IDF v5.4.1's sources
-  and headers and checked against their layouts and MD5s, not against the
-  silicon.
+- **The board run** (2026-11-27, a SuperMini, rev v0.4, an AHT20 in place
+  of the SHT40, `http.sh -S aht20 -i GPIO6,GPIO7`, a home router's hidden
+  2.4 GHz WPA2-PSK network on channel 6): the driver comes up, joins (the
+  4-way handshake in std.wpa, DHCP in std.net) and serves; `http.log` is
+  that run. What it took, none of it visible in the simulator: the clock
+  bits beyond the common ones (§3), the RSN element's buffer (§5.2), the
+  transmit power capped at 8.5 dBm (at ESP-IDF's 20 dBm this board found
+  no access point), and room in `[memory] stacks` for 64 instances of
+  `serve`, which had grown to 1008 bytes (`http.sh` checks it now).
+- **An iPhone's hotspot** (iOS, WPA2, 2.4 GHz) takes the association
+  (status 0) and keeps beaconing, but never sends message 1 of the 4-way
+  handshake, and the driver gives up after its 10 s (reason 204). The
+  same build joins the router above; why the phone holds back is not
+  known (a capture on the air would tell).
+- **Debugging on the board.** The driver's own log (`wifi_log`, through
+  the OS table's `_log_write`) is off: `log_write` drops it, since Mote's
+  log table cannot decode printf formats, and `g_log_level` is 0. A
+  debug build of `c/wifi.c` that formats it into the USB-Serial-JTAG FIFO,
+  with `g_log_level` 5, shows each state change, the scan and the
+  disconnection's reason; it is not in the tree.
 - **The simulator's init.** With task 60b's mask ROM loaded, the gate's
   program runs on the C3's machine (`web.run.sim`) until libpp.a first
   touches the Wi-Fi MAC's registers, which the simulator does not model

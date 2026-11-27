@@ -368,6 +368,67 @@ static void gen_part_mem(struct x64_cg *g, const struct ir_insn *in, int op)
 	}
 }
 
+/* simd.convert (§4.2, §5.4) on XMM registers: a move (the same bits);
+ * widening a half (form 1: the low or high lanes from lane off) by
+ * punpckl/h with zero, or with itself and an arithmetic shift, or with
+ * pcmpgtd's sign mask (32 to 64 bits); narrowing two (form 2) to their
+ * low halves, made exact for packuswb or packssdw by shifting the high
+ * half out, or by shufps (64 to 32 bits). xmm14, xmm15 the scratch. */
+static void gen_convert(struct x64_cg *g, const struct ir_insn *in, const struct type *a)
+{
+	uint8_t buf[16];
+	const struct type *d = ty_of(g, in->dst);
+	int sb = a->a->bits, sg = (a->a->flags & INT_SIGNED) != 0;
+	if (d->a->bits == sb) {
+		uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR0);
+		uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
+		x64_xmov_rr(g->C, 2, rd, ra);
+		x64_v_put(g, in->dst, rd);
+		return;
+	}
+	if (d->a->bits > sb) {
+		int hi = in->n == 2 && in->a[1].kind == IRO_IMM && in->a[1].imm != 0;
+		uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR0);
+		uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
+		int lo_op = sb == 8 ? X64_SSE_PUNPCKLBW : sb == 16 ? X64_SSE_PUNPCKLWD : X64_SSE_PUNPCKLDQ;
+		int hi_op = sb == 8 ? X64_SSE_PUNPCKHBW : sb == 16 ? X64_SSE_PUNPCKHWD : X64_SSE_PUNPCKHDQ;
+		int op = hi ? hi_op : lo_op;
+		if (!sg || sb == 32) {   /* with zero, or with the sign mask */
+			x64_em_sse_rr(g->C, X64_SSE_PXOR, X64_FSCR1, X64_FSCR1);
+			if (sg)
+				x64_em_sse_rr(g->C, X64_SSE_PCMPGTD, X64_FSCR1, ra);
+			x64_xmov_rr(g->C, 2, rd, ra);
+			x64_em_sse_rr(g->C, (enum x64_sse_op)op, rd, X64_FSCR1);
+		} else {   /* each lane twice, the upper copy shifted down with its sign */
+			x64_xmov_rr(g->C, 2, rd, ra);
+			x64_em_sse_rr(g->C, (enum x64_sse_op)op, rd, rd);
+			raw(g, buf, x64_pshift_ri(buf, sb == 8 ? X64_PSRAW : X64_PSRAD, rd, (uint8_t)sb));
+		}
+		x64_v_put(g, in->dst, rd);
+		return;
+	}
+	/* narrowing: a's and b's lanes, each to its low half */
+	uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR0);
+	if (ra != X64_FSCR0)
+		x64_xmov_rr(g->C, 2, X64_FSCR0, ra);
+	uint8_t rb = x64_v_src(g, in->a[1], X64_FSCR1);
+	if (rb != X64_FSCR1)
+		x64_xmov_rr(g->C, 2, X64_FSCR1, rb);
+	if (sb == 64) {
+		raw(g, buf, x64_shufps(buf, X64_FSCR0, X64_FSCR1, 0x88));
+	} else {
+		int l = sb == 16 ? X64_PSLLW : X64_PSLLD;
+		int r = sb == 16 ? X64_PSRLW : X64_PSRAD;   /* 0..255 for packuswb, a 16-bit value for packssdw */
+		for (int k = 0; k < 2; k++) {
+			uint8_t x = k ? X64_FSCR1 : X64_FSCR0;
+			raw(g, buf, x64_pshift_ri(buf, (enum x64_pshift)l, x, (uint8_t)(sb / 2)));
+			raw(g, buf, x64_pshift_ri(buf, (enum x64_pshift)r, x, (uint8_t)(sb / 2)));
+		}
+		x64_em_sse_rr(g->C, sb == 16 ? X64_SSE_PACKUSWB : X64_SSE_PACKSSDW, X64_FSCR0, X64_FSCR1);
+	}
+	x64_v_put(g, in->dst, X64_FSCR0);
+}
+
 void x64_gen_simd(struct x64_cg *g, const struct ir_insn *in)
 {
 	int op = (int)in->k;
@@ -438,6 +499,9 @@ void x64_gen_simd(struct x64_cg *g, const struct ir_insn *in)
 		return;
 	case SIMD_ANY: case SIMD_ALL:
 		gen_anyall(g, in, v, op == SIMD_ANY);
+		return;
+	case SIMD_CONVERT:
+		gen_convert(g, in, v);
 		return;
 	case SIMD_SHUFFLE: {   /* pshufd: 32-bit lanes of an XMM */
 		uint8_t imm = 0;

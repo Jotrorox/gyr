@@ -249,6 +249,13 @@ enum x64_sse_op {
 	X64_SSE_PSRAD_X,
 	X64_SSE_MINPD,
 	X64_SSE_MAXPD,
+	/* the conversions of the stage vectorize (docs/simd.md §7, §12) */
+	X64_SSE_PUNPCKHBW,
+	X64_SSE_PUNPCKHWD,
+	X64_SSE_PUNPCKLDQ,
+	X64_SSE_PUNPCKHDQ,
+	X64_SSE_PACKUSWB,
+	X64_SSE_PACKSSDW,
 	X64_SSE__COUNT
 };
 
@@ -428,6 +435,8 @@ size_t x64_cvttsd2si(uint8_t *out, uint8_t dst_sz, uint8_t dst_gpr, uint8_t src_
 /* SSE2 / SSE4.2 special forms. */
 size_t x64_pmovmskb(uint8_t *out, uint8_t dst_gpr, uint8_t src_xmm);
 size_t x64_pshufd(uint8_t *out, uint8_t dst_xmm, uint8_t src_xmm, uint8_t imm8);
+/* shufps xmm_dst, xmm_src, imm8: two lanes of each, dst's first. */
+size_t x64_shufps(uint8_t *out, uint8_t dst_xmm, uint8_t src_xmm, uint8_t imm8);
 size_t x64_pshift_ri(uint8_t *out, enum x64_pshift op, uint8_t dst_xmm, uint8_t imm8);
 size_t x64_cmpps(uint8_t *out, uint8_t dst_xmm, uint8_t src_xmm, uint8_t imm8);
 size_t x64_crc32_rr(uint8_t *out, uint8_t dst_sz, uint8_t src_sz, uint8_t dst_gpr, uint8_t src_gpr);

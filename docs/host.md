@@ -1196,7 +1196,9 @@ selector:
    the array) — the stores themselves go too: each only sets the
    register, and the static (the length) is stored once on each way out
    of the loop, before a `ret` in it, at an exit all of whose
-   predecessors are in it, or in a block of its own on the edge (a push
+   predecessors are in it, or in a block of its own on the edge (not with
+   `--check-roots`, whose checks read the tops and lengths in memory,
+   §13.3; a push
    loop stores its data stack's top and its length once, as Goose's C
    does). Up to `PROMOTE_MAX` (8) statics a loop; the pass runs again
    (at most 8 rounds) after a loop that added blocks, the others' loops

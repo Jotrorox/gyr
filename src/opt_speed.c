@@ -2902,6 +2902,10 @@ static uint32_t pass_promote(struct ir_program *ir, struct ir_func *f)
 				}
 			}
 		}
+		/* --check-roots checks each store against the tops and lengths in
+		 * memory (docs/host.md §13.3): nothing is sunk then */
+		if (ir->p && ir->p->check_roots)
+			observed = 1;
 		done += promote_len(ir, f, &R, body, pre, nb, !bad && !observed);
 		for (uint32_t ci = 0; ci < ncand && !bad; ci++)
 			done += promote_static(ir, f, &R, gof, body, pre, nb, cands[ci], ctys[ci], !observed);

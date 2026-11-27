@@ -1108,8 +1108,12 @@ static void toml_std_feature_table(struct toml *t, struct ct_project *pr)
 					 (int)(kb - ka), t->s + ka, elem);
 				t->errors++;
 			} else {
-				snprintf(pr->cfg.std_features[pr->cfg.nstd_features++],
-					 sizeof pr->cfg.std_features[0], "%.*s.%s", (int)(kb - ka), t->s + ka, elem);
+				/* "KEY.ELEM", its length checked above */
+				char *d = pr->cfg.std_features[pr->cfg.nstd_features++];
+				size_t kl = kb - ka;
+				memcpy(d, t->s + ka, kl);
+				d[kl] = '.';
+				memcpy(d + kl + 1, elem, strlen(elem) + 1);
 			}
 			skip_ws(t, 0);
 			if (t->i < t->len && t->s[t->i] == ',')

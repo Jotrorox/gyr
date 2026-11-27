@@ -1191,12 +1191,12 @@ lines:
   0x400b34 wake.mt:133:17
   0x400b40 wake.mt:138:5
   0x400b70 clock.host.mt:17:8
-  0x400b80 sys.linux.mt:430:5 prologue_end
-  0x400b84 sys.linux.mt:430:14
-  0x400b94 sys.linux.mt:431:13
-  0x400ba4 sys.linux.mt:432:5
-  0x400bd0 sys.linux.mt:432:37
-  0x400bd4 sys.linux.mt:432:5
+  0x400b80 sys.linux.mt:442:5 prologue_end
+  0x400b84 sys.linux.mt:442:14
+  0x400b94 sys.linux.mt:443:13
+  0x400ba4 sys.linux.mt:444:5
+  0x400bd0 sys.linux.mt:444:37
+  0x400bd4 sys.linux.mt:444:5
   0x400be8 clock.mt:12:32
   0x400bf0 clock.host.mt:17:23
   0x400bf4 clock.host.mt:17:21

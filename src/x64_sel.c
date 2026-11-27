@@ -276,7 +276,8 @@ static struct x64_mem addr_mem(struct x64_cg *g, const struct val *v, uint8_t s,
 static struct x64_mem access_mem(struct x64_cg *g, uint32_t b, uint32_t i, const struct val *av, uint8_t s)
 {
 	uint32_t p = g->ra.pos[b] + i;
-	if (g->ra.croot && g->ra.croot[p] != UINT32_MAX && g->ra.comb[g->ra.croot[p]].width == 0) {
+	if (g->ra.croot && g->ra.croot[p] != UINT32_MAX && g->ra.comb[g->ra.croot[p]].width == 0 &&
+	    g->ra.comb[g->ra.croot[p]].val == IR_NONE) {
 		const struct x64_comb *cb = &g->ra.comb[g->ra.croot[p]];
 		struct val bv = val_reg(g, cb->base);
 		return addr_mem(g, &bv, s, cb->disp);
@@ -3075,6 +3076,53 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 	}
 
 	case IR_STORE:
+		if (g->ra.croot && g->ra.croot[g->ra.pos[b] + i] != UINT32_MAX &&
+		    g->ra.comb[g->ra.croot[g->ra.pos[b] + i]].val != IR_NONE) {
+			/* the last of combined byte stores: the value stored whole */
+			const struct x64_comb *cb = &g->ra.comb[g->ra.croot[g->ra.pos[b] + i]];
+			struct val vv = val_reg(g, cb->val);
+			uint8_t rv = load_gpr(g, &vv, 0, X64_SCR0);
+			if (cb->bswap) {
+				x64_em_mov_rr(C, X64_SZ64, X64_SCR0, rv);
+				struct x64_mi *mi = x64_emit(C, XM_BSWAP);
+				mi->sz = cb->width == 8 ? X64_SZ64 : X64_SZ32;
+				mi->rd = X64_SCR0;
+				rv = X64_SCR0;
+			}
+			struct val bv = val_reg(g, cb->base);
+			struct x64_mem m;
+			struct val iv0 = cb->idx != IR_NONE ? val_reg(g, cb->idx) : val_none();
+			if (cb->idx == IR_NONE) {
+				m = addr_mem(g, &bv, X64_SCR3, cb->disp);
+			} else if (iv0.kind == V_REG && (bv.kind == V_FRAME || bv.kind == V_REG)) {
+				m = bv.kind == V_FRAME ? x64_mem_sib(X64_RSP, iv0.r[0], 1, (int32_t)(cb->disp + (int64_t)bv.off))
+					: x64_mem_sib(bv.r[0], iv0.r[0], 1, cb->disp);
+			} else {
+				/* base + index in r11 (an index in a slot added from it) */
+				struct val iv = val_reg(g, cb->idx);
+				int64_t disp = cb->disp;
+				if (bv.kind == V_FRAME) {
+					disp += bv.off;
+					x64_em_lea(C, X64_SCR3, SP(0));
+				} else {
+					mov_if(C, X64_SZ64, X64_SCR3, load_gpr(g, &bv, 0, X64_SCR3));
+				}
+				if (iv.kind == V_REG) {
+					x64_em_alu_rr(C, X64_ALU_ADD, X64_SZ64, X64_SCR3, iv.r[0]);
+				} else if (iv.kind == V_STACK) {
+					struct x64_mi *mi = x64_emit(C, XM_ALU_RM);
+					mi->aux = X64_ALU_ADD;
+					mi->sz = X64_SZ64;
+					mi->rd = X64_SCR3;
+					mi->mem = SP(iv.off);
+				} else {
+					x64_em_alu_ri(C, X64_ALU_ADD, X64_SZ64, X64_SCR3, (int64_t)iv.imm);
+				}
+				m = AT(X64_SCR3, (int32_t)disp);
+			}
+			x64_em_store(C, cb->width, m, rv);
+			break;
+		}
 		gen_store(g, in, b, i);
 		break;
 

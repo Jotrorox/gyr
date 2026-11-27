@@ -110,8 +110,9 @@ struct x64_promo {
 struct x64_comb {
 	uint32_t base, idx;   /* idx IR_NONE: none */
 	int32_t disp;
-	uint8_t width;
-	uint8_t bswap;        /* big-endian: the load byte-swapped */
+	uint8_t width;        /* 0: an address forwarded to its access */
+	uint8_t bswap;        /* big-endian: the load or the stored value byte-swapped */
+	uint32_t val;         /* combined stores: the value whose bytes they store (else IR_NONE) */
 };
 
 struct x64_ploop {

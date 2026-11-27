@@ -957,11 +957,187 @@ static void combine_loads(struct x64_ctx *C, const struct ir_func *f, struct x64
 			for (uint32_t q = 0; q < skipn; q++)
 				out->cskip[skip[q]] = 1;
 			out->croot[p0 + ri] = out->ncomb;
-			out->comb[out->ncomb++] = (struct x64_comb){base, idx, (int32_t)c0, (uint8_t)nl, (uint8_t)!le};
+			out->comb[out->ncomb++] = (struct x64_comb){base, idx, (int32_t)c0, (uint8_t)nl, (uint8_t)!le, IR_NONE};
 		}
 	}
 	if (C->check_roots)
 		return;
+	/* the stores of a value's bytes, (u8) (v >> 8k) to base[i + c + k] (or
+	 * from the top byte down), 4 or 8 of them, each piece read once, with
+	 * nothing else read or written in memory among them and neither v, base
+	 * nor index written: one store of v (byte-swapped when big-endian) at
+	 * the last of them */
+	for (uint32_t b = 0; b < nb; b++) {
+		const struct ir_block *bb = &f->blocks[b];
+		uint32_t p0 = out->pos[b];
+		for (uint32_t ri = bb->n; ri-- > 0;) {
+			const struct ir_insn *st = &bb->ins[ri];
+			if (st->op != IR_STORE || st->space == IRS_IO || (out->cskip && out->cskip[p0 + ri]) ||
+			    (out->croot && out->croot[p0 + ri] != UINT32_MAX))
+				continue;
+			uint32_t need[48], nneed = 0, skip[48], nskip = 0, nst = 0, v = IR_NONE, base = IR_NONE,
+				 idx = IR_NONE, lo = ri, deep = ri;
+			int64_t c[8];
+			uint32_t sh[8];
+			int ok = 1;
+			for (uint32_t q = ri + 1u; q-- > 0 && ok;) {
+				const struct ir_insn *in = &bb->ins[q];
+				int needed = 0;
+				for (uint32_t k = 0; k < nneed && !needed; k++)
+					needed = in->dst != IR_NONE && in->dst == need[k];
+				if (in->op == IR_STORE && !needed && nst < 8u && in->space != IRS_IO &&
+				    in->a[0].kind == IRO_REG && in->a[1].kind == IRO_REG &&
+				    !(out->cskip && out->cskip[p0 + q])) {
+					/* a member: (u8) value, address elem(base, index + c) */
+					uint32_t w = in->a[1].reg, e = in->a[0].reg;
+					const struct ir_insn *cst = w < nr && ndefs[w] == 1 && ucount[w] == 1 && defi[w] >= p0 &&
+						defi[w] < p0 + q ? &bb->ins[defi[w] - p0] : NULL;
+					const struct ir_insn *el = e < nr && ndefs[e] == 1 && ucount[e] == 1 && defi[e] >= p0 &&
+						defi[e] < p0 + q ? &bb->ins[defi[e] - p0] : NULL;
+					const struct type *wt = w < nr ? f->regs[w].ty : NULL;
+					if (!cst || cst->op != IR_CAST || cst->a[0].kind != IRO_REG || !el || el->op != IR_ELEM ||
+					    el->a[0].kind != IRO_REG || !wt || x64_scalar_size(wt) != 1 || wt->kind == TY_BOOL) {
+						if (nst == 0) {
+							ok = 0;
+							break;
+						}
+						lo = q + 1u;
+						break;
+					}
+					const struct type *bt = el->a[0].reg < nr ? f->regs[el->a[0].reg].ty : NULL;
+					const struct type *at = bt && (bt->kind == TY_REF || bt->kind == TY_PTR) ? bt->a : NULL;
+					if (!at || at->kind != TY_ARRAY || at->sub == ARR_CAP || !at->a || type_layout(at->a) != 0 ||
+					    at->a->size != 1) {
+						ok = 0;
+						break;
+					}
+					uint32_t z = cst->a[0].reg, k8 = 0;
+					const struct ir_insn *sr = z < nr && ndefs[z] == 1 && ucount[z] == 1 && defi[z] >= p0 &&
+						defi[z] < defi[w] ? &bb->ins[defi[z] - p0] : NULL;
+					uint32_t vv = z;
+					if (sr && sr->op == IR_SHR && sr->a[0].kind == IRO_REG && sr->a[1].kind == IRO_IMM &&
+					    !x64_is_signed(f->regs[z].ty)) {
+						k8 = (uint32_t)sr->a[1].imm;
+						vv = sr->a[0].reg;
+						skip[nskip++] = defi[z];
+						need[nneed++] = z;
+					}
+					uint32_t ix = IR_NONE;
+					int64_t cc = 0;
+					if (el->a[1].kind == IRO_IMM) {
+						cc = el->a[1].imm;
+					} else {
+						uint32_t r = el->a[1].reg, lim = defi[e];
+						for (int hop = 0; hop < 4; hop++) {
+							const struct ir_insn *ad = r < nr && ndefs[r] == 1 && defi[r] >= p0 && defi[r] < lim
+								? &bb->ins[defi[r] - p0] : NULL;
+							if (!ad || ad->op != IR_ADD || ad->a[0].kind != IRO_REG || ad->a[1].kind != IRO_IMM ||
+							    ad->a[1].imm < 0 || ad->a[1].imm >= (1 << 20) ||
+							    f->regs[r].ty != f->regs[ad->a[0].reg].ty)
+								break;
+							if (hop == 0 && ucount[r] == 1) {
+								skip[nskip++] = defi[r];
+								need[nneed++] = r;
+							}
+							cc += ad->a[1].imm;
+							lim = defi[r];
+							if (lim - p0 < deep)
+								deep = lim - p0;
+							r = ad->a[0].reg;
+						}
+						ix = r;
+					}
+					if (nst == 0) {
+						v = vv;
+						base = el->a[0].reg;
+						idx = ix;
+					} else if (vv != v || el->a[0].reg != base || ix != idx) {
+						lo = q + 1u;
+						break;
+					}
+					c[nst] = cc;
+					sh[nst] = k8;
+					nst++;
+					if (q != ri)
+						skip[nskip++] = p0 + q;
+					skip[nskip++] = defi[w];
+					skip[nskip++] = defi[e];
+					need[nneed++] = w;
+					need[nneed++] = e;
+					lo = q;
+					if (nst == 8u)
+						break;
+					continue;
+				}
+				if (needed)
+					continue;   /* a piece of a member: its operands already counted */
+				/* a load, a store, or a check that may trap (the bytes stored
+				 * before it must be there when it does) ends the run */
+				if (comb_writes_memory(in) || in->op == IR_LOAD || in->op == IR_TRAP ||
+				    (in->op >= IR_CHECK_ADD && in->op <= IR_CHECK_LE)) {
+					lo = q + 1u;
+					break;
+				}
+				if (in->dst != IR_NONE && nst && (in->dst == v || in->dst == base || in->dst == idx)) {
+					lo = q + 1u;
+					break;
+				}
+			}
+			if (!ok || (nst != 4u && nst != 8u) || v >= nr || base >= nr)
+				continue;
+			const struct type *vt = f->regs[v].ty;
+			if (!vt || x64_is_float(vt) || x64_reg_class(vt) != X64C_GPR || x64_is_endian_be(vt) ||
+			    x64_scalar_size(vt) < nst)
+				continue;
+			int64_t c0 = c[0];
+			for (uint32_t k = 1; k < nst; k++)
+				if (c[k] < c0)
+					c0 = c[k];
+			int le = 1, be = 1;
+			uint32_t seen = 0;
+			for (uint32_t k = 0; k < nst; k++) {
+				int64_t j = c[k] - c0;
+				if (j < 0 || j >= (int64_t)nst || (seen >> j) & 1u) {
+					le = be = 0;
+					break;
+				}
+				seen |= 1u << j;
+				le &= sh[k] == 8u * (uint32_t)j;
+				be &= sh[k] == 8u * (nst - 1u - (uint32_t)j);
+			}
+			if ((!le && !be) || c0 < 0 || c0 > INT32_MAX / 2)
+				continue;
+			/* v, base and index not written from the first member on, and every
+			 * skipped piece read only by the members */
+			uint32_t from = lo < deep ? lo : deep, vfrom = lo;
+			for (uint32_t q = 0; q < nskip; q++) {
+				if (skip[q] - p0 < from)
+					from = skip[q] - p0;
+				const struct ir_insn *pc = &bb->ins[skip[q] - p0];
+				if ((pc->op == IR_SHR || pc->op == IR_CAST) && skip[q] - p0 < vfrom)
+					vfrom = skip[q] - p0;
+			}
+			/* base and index unchanged since their first reading, v since its */
+			for (uint32_t q = from; q <= ri && ok; q++) {
+				const struct ir_insn *in = &bb->ins[q];
+				ok = !(in->dst != IR_NONE && (in->dst == base || in->dst == idx || (in->dst == v && q >= vfrom)));
+			}
+			if (!ok)
+				continue;
+			if (!out->cskip) {
+				out->cskip = arena_alloc(C->a, total + 1u);
+				memset(out->cskip, 0, total + 1u);
+				out->croot = arena_alloc(C->a, (total + 1u) * sizeof *out->croot);
+				for (uint32_t q = 0; q <= total; q++)
+					out->croot[q] = UINT32_MAX;
+				out->comb = arena_alloc(C->a, (total + 1u) * sizeof *out->comb);
+			}
+			for (uint32_t q = 0; q < nskip; q++)
+				out->cskip[skip[q]] = 1;
+			out->croot[p0 + ri] = out->ncomb;
+			out->comb[out->ncomb++] = (struct x64_comb){base, idx, (int32_t)c0, (uint8_t)nst, (uint8_t)!le, v};
+		}
+	}
 	/* a constant offset from a base (a field, a payload, a constant element)
 	 * read once, by a load or store later in its block with the base not
 	 * written between: no instruction, the access at [base + disp] (width 0) */
@@ -1010,18 +1186,19 @@ static void combine_loads(struct x64_ctx *C, const struct ir_func *f, struct x64
 			}
 			out->cskip[p0 + i] = 1;
 			out->croot[p0 + j] = out->ncomb;
-			out->comb[out->ncomb++] = (struct x64_comb){base, IR_NONE, (int32_t)off, 0, 0};
+			out->comb[out->ncomb++] = (struct x64_comb){base, IR_NONE, (int32_t)off, 0, 0, IR_NONE};
 		}
 	}
 }
 
 /* The registers a combined load at position p reads besides its operands */
-static void root_uses(const struct x64_ra *out, uint32_t p, uint32_t r[2])
+static void root_uses(const struct x64_ra *out, uint32_t p, uint32_t r[3])
 {
-	r[0] = r[1] = IR_NONE;
+	r[0] = r[1] = r[2] = IR_NONE;
 	if (out->croot && out->croot[p] != UINT32_MAX) {
 		r[0] = out->comb[out->croot[p]].base;
 		r[1] = out->comb[out->croot[p]].idx;
+		r[2] = out->comb[out->croot[p]].val;
 	}
 }
 
@@ -1104,9 +1281,9 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 			for (uint32_t k = 0; k < in->n; k++)
 				if (in->a[k].kind == IRO_REG && in->a[k].reg < nr && !bs_get(db, in->a[k].reg))
 					bs_set(ub, in->a[k].reg);
-			uint32_t xr[2];
+			uint32_t xr[3];
 			root_uses(out, p, xr);
-			for (int k = 0; k < 2; k++)
+			for (int k = 0; k < 3; k++)
 				if (xr[k] < nr && !bs_get(db, xr[k]))
 					bs_set(ub, xr[k]);
 			if (in->sret != IR_NONE && in->sret < nr && !bs_get(db, in->sret))
@@ -1200,9 +1377,9 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 		for (uint32_t i = 0; i < bb->n; i++) {
 			const struct ir_insn *in = &bb->ins[i];
 			uint32_t p = bstart + i;
-			uint32_t xr[2];
+			uint32_t xr[3];
 			root_uses(out, p, xr);
-			for (uint32_t k = 0; k <= in->n + 2u; k++) {
+			for (uint32_t k = 0; k <= in->n + 3u; k++) {
 				uint32_t r = k < in->n ? (in->a[k].kind == IRO_REG ? in->a[k].reg : IR_NONE)
 					: k == in->n ? in->sret : xr[k - in->n - 1u];
 				if (r == IR_NONE || r >= nr)
@@ -1267,9 +1444,9 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 			for (uint32_t i = 0; i < bb->n; i++) {
 				const struct ir_insn *in = &bb->ins[i];
 				uint32_t p = bstart + i;
-				uint32_t xr[2];
+				uint32_t xr[3];
 				root_uses(out, p, xr);
-				for (uint32_t k = 0; k <= in->n + 3u; k++) {
+				for (uint32_t k = 0; k <= in->n + 4u; k++) {
 					uint32_t r = k < in->n ? (in->a[k].kind == IRO_REG ? in->a[k].reg : IR_NONE)
 						: k == in->n ? in->sret : k == in->n + 1u ? in->dst : xr[k - in->n - 2u];
 					if (r == IR_NONE || r >= nr)
@@ -1328,9 +1505,9 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 			for (uint32_t k = 0; k < in->n; k++)
 				if (in->a[k].kind == IRO_REG && in->a[k].reg < nr)
 					weight[in->a[k].reg] += w;
-			uint32_t xr[2];
+			uint32_t xr[3];
 			root_uses(out, out->pos[b] + i, xr);
-			for (int k = 0; k < 2; k++)
+			for (int k = 0; k < 3; k++)
 				if (xr[k] < nr)
 					weight[xr[k]] += w;
 			if (in->sret != IR_NONE && in->sret < nr)

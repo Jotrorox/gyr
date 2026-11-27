@@ -49,3 +49,24 @@ fn builds_on_a_scratch_loop() {
     }
     assert(total == 2 + 1 + 4 * 2 + 4 * 3)
 }
+
+// push_bytes is one extend (docs/stacks.md §8.1): every length from 0 to
+// 40, each landing after the bytes before it; push_u64's digits too.
+#[test]
+fn appends_every_length() {
+    var src: [u8; 40] = [0; 40]
+    for i in 0..40 { src[i] = (65 + i) as u8 }
+    var b: [u8; >..] = []
+    var at: usize = 0
+    for n in 0..41 {
+        str.push_bytes(&mut b, &src[40 - n..40])
+        for i in 0..n { assert(b[at + i] == src[40 - n + i]) }
+        at += n
+        assert(b.len() == at)
+    }
+    var d: [u8; >..] = []
+    str.push_u64(&mut d, 18446744073709551615)
+    d.push(32)
+    str.push_u64(&mut d, 7)
+    assert(str.eq(&d, "18446744073709551615 7"))
+}

@@ -168,8 +168,9 @@ pub struct Timespec c {
 #[intrinsic] pub fn end(status: i32) -> never
 
 // Loads from the process's own memory at an address the OS gave it (argv,
-// envp): a byte, a word. Nothing can be stored through them. mem_u32 is
-// one 32-bit load (an io_uring ring's index the kernel moves, docs/os.md
+// envp), or within a slice addr gave (std.str's eq on a host, at any
+// alignment): a byte, a word. Nothing can be stored through them. mem_u32
+// is one 32-bit load (an io_uring ring's index the kernel moves, docs/os.md
 // §3.4): addr a multiple of 4.
 #[intrinsic] pub fn mem_u8(addr: usize) -> u8
 #[intrinsic] pub fn mem_u32(addr: usize) -> u32

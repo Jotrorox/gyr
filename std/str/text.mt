@@ -322,18 +322,15 @@ pub fn parse_hex(s: &[u8]) -> Option<u32> {
 // Appends v in decimal.
 pub fn push_u64(buf: &mut [u8; >..], v: u64) {
     var digits: [u8; 20] = [0; 20]
-    var n: usize = 0
+    var n: usize = 20
     var x = v
     loop {
+        n -= 1
         digits[n] = 48 + (x % 10) as u8
-        n += 1
         x = x / 10
         if x == 0 { break }
     }
-    while n > 0 {
-        n -= 1
-        buf.push(digits[n])
-    }
+    buf.extend(&digits[n..20])
 }
 
 // Appends v in decimal, with a '-' when it is negative.

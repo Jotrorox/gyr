@@ -154,7 +154,7 @@ fn parse_node(pool: &mut [Node; >..], text: &[u8; >..], prev: ?&Node) -> &Node {
     // The symbol's bytes, copied straight into the node.
     pool.push(Node { v: 0, first: None, next: None, kind: SYM, name: [] })
     let n = &mut pool[pool.len() - 1]
-    for i in start..pos { n.name.push(text[i]).unwrap() }
+    n.name.extend(&text[start..pos]).unwrap()
     linked(pool, None, prev)
 }
 

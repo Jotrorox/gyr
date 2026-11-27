@@ -1,0 +1,116 @@
+static var @ds.region: [u8; 65532] in ram
+static var @ds.top0: u16 in ram
+static @str.0: [u8; 4] in flash = "0123"
+
+fn main() -> u8 main {
+bb0:
+  %0: &mut ram u16 = global @ds.top0
+  %1: u16 = load.ram %0
+  %2: usize = cast %1
+  %3: usize = add %2, 3
+  %4: usize = and %3, -4
+  %5: usize = add %4, 2
+  check_le %5, 65532 @6:5
+  %6: u16 = cast %5
+  store.ram %0, %6
+  %7: &mut ram [u8; 65532] = global @ds.region
+  %8: &mut ram u8 = elem %7, %4
+  %9: &mut ram [u8; ..65535] = cast %8
+  set_len %9, 0
+  %10: &flash [u8; 4] = global @str.0
+  %13: u8 = copy 0
+  br bb1
+bb1:
+  %14: bool = lt %13, 4
+  cbr %14, bb2, bb3
+bb2:
+  %31: usize = cast %13
+  %15: &flash u8 = elem %10, %31
+  %16: u8 = load.flash %15
+  %17: usize = len %9
+  %18: &mut ram u8 = elem %9, %17
+  %19: usize = cast %18
+  %20: &mut ram [u8; 65532] = global @ds.region
+  %21: usize = cast %20
+  %22: usize = sub %19, %21
+  %23: usize = add %22, 1
+  check_le %23, 65532 @7:5
+  %24: u16 = cast %23
+  %25: &mut ram u16 = global @ds.top0
+  store.ram %25, %24
+  store.ram %18, %16
+  %26: usize = add %17, 1
+  set_len %9, %26
+  %13: u8 = add %13, 1
+  br bb1
+bb3:
+  %27: usize = len %9
+  check_lt 0, %27 @8:5
+  %28: &mut ram u8 = elem %9, 0
+  %29: &mut ram u16 = global @ds.top0
+  store.ram %29, %1
+  %30: u8 = load.ram %28
+  ret %30
+}
+
+fn hal.devices.rp2040.clock_init() init {
+bb0:
+  store.io XOSC_STARTUP@0x4002400c, 47
+  store.io XOSC_CTRL@0x40024000, 16431776
+  br bb1
+bb1:
+  %0: u32 = load.io XOSC_STATUS@0x40024004
+  %1: u32 = shr %0, 31
+  %2: u32 = and %1, 1
+  %3: bool = eq %2, 0
+  cbr %3, bb1, bb2
+bb2:
+  store.io CLOCKS_CLK_SYS_CTRL@0x4000803c, 0
+  br bb3
+bb3:
+  %4: u32 = load.io CLOCKS_CLK_SYS_SELECTED@0x40008044
+  %5: bool = ne %4, 1
+  cbr %5, bb3, bb4
+bb4:
+  store.io CLOCKS_CLK_REF_CTRL@0x40008030, 2
+  br bb5
+bb5:
+  %6: u32 = load.io CLOCKS_CLK_REF_SELECTED@0x40008038
+  %7: bool = ne %6, 4
+  cbr %7, bb5, bb6
+bb6:
+  field_rmw.io RESETS_RESET@0x4000c000, 1, mask 0x1000, shift 12, width 1, keep 0x1ffefff
+  field_rmw.io RESETS_RESET@0x4000c000, 0, mask 0x1000, shift 12, width 1, keep 0x1ffefff
+  br bb7
+bb7:
+  %8: u32 = load.io RESETS_RESET_DONE@0x4000c008
+  %9: u32 = shr %8, 12
+  %10: u32 = and %9, 1
+  %11: bool = eq %10, 0
+  cbr %11, bb7, bb8
+bb8:
+  store.io PLL_SYS_CS@0x40028000, 1
+  store.io PLL_SYS_FBDIV_INT@0x40028008, 125
+  store.io PLL_SYS_PWR@0x40028004, 12
+  br bb9
+bb9:
+  %18: u32 = load.io PLL_SYS_CS@0x40028000
+  %19: u32 = shr %18, 31
+  %20: u32 = and %19, 1
+  %21: bool = eq %20, 0
+  cbr %21, bb9, bb10
+bb10:
+  store.io PLL_SYS_PRIM@0x4002800c, 401408
+  store.io PLL_SYS_PWR@0x40028004, 4
+  store.io CLOCKS_CLK_SYS_CTRL@0x4000803c, 1
+  br bb11
+bb11:
+  %31: u32 = load.io CLOCKS_CLK_SYS_SELECTED@0x40008044
+  %32: bool = ne %31, 2
+  cbr %32, bb11, bb12
+bb12:
+  store.io CLOCKS_CLK_PERI_CTRL@0x40008048, 2048
+  store.io WATCHDOG_TICK@0x4005802c, 524
+  ret
+}
+--- exit 0

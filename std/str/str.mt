@@ -5,26 +5,22 @@
 // in flash. Nothing here declares a growing array of its own: each
 // builder pushes onto its caller's, on its caller's stack.
 
-// Appends the bytes of s.
-pub fn push_bytes(buf: &mut [u8; >..], s: &[u8]) {
-    for b in s { buf.push(b) }
-}
+// Appends the bytes of s (one copy on a host, docs/stacks.md §8.1).
+pub fn push_bytes(buf: &mut [u8; >..], s: &[u8]) { buf.extend(s) }
 
-// Appends v in decimal, without leading zeros ("0" for zero).
+// Appends v in decimal, without leading zeros ("0" for zero): the digits
+// written from the end of a buffer, then appended in one extend.
 pub fn push_u32(buf: &mut [u8; >..], v: u32) {
     var digits: [u8; 10] = [0; 10]
-    var n: usize = 0
+    var n: usize = 10
     var x = v
     loop {
+        n -= 1
         digits[n] = 48 + (x % 10) as u8
-        n += 1
         x = x / 10
         if x == 0 { break }
     }
-    while n > 0 {
-        n -= 1
-        buf.push(digits[n])
-    }
+    buf.extend(&digits[n..10])
 }
 
 // Appends v in decimal, with a '-' when it is negative.
@@ -55,17 +51,6 @@ pub fn push_repeat(buf: &mut [u8; >..], b: u8, n: usize) {
         buf.push(b)
         i += 1
     }
-}
-
-// Whether a and b hold the same bytes.
-pub fn eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() { return false }
-    var i: usize = 0
-    while i < a.len() {
-        if a[i] != b[i] { return false }
-        i += 1
-    }
-    true
 }
 
 // Whether s starts with p.

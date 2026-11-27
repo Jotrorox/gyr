@@ -66,7 +66,7 @@ fn main() {
     each_split(&text, b' ') { w =>
         if w.len() > 0 {
             words.push(w.len() as u8)
-            for c in w { words.push(c) }
+            words.extend(w)
             count += 1
         }
     }

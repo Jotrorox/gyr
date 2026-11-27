@@ -452,9 +452,10 @@ static void walk_call(struct sctx *S, struct node *x, int depth, int spawn, int 
 	} else if (!d && base && base->kind == N_MEMBER) {
 		struct type *t = strip(base->a ? base->a->ty : NULL);
 		recv = base->a;
-		if (growing(t) && !strcmp(base->name, "push")) {
+		if (growing(t) && (!strcmp(base->name, "push") || !strcmp(base->name, "extend"))) {
 			/* The push happens before its argument is built (the slot
-			 * is reserved first, docs/ir.md §4): its scope is here. */
+			 * is reserved first, docs/ir.md §4): its scope is here; an
+			 * extend is pushes (§8.1). */
 			add_ev(S, EV_PUSH, x->sp, recv);
 			walk(S, recv, depth + 1);
 			for (uint32_t i = 0; i < x->n; i++)
@@ -1619,6 +1620,16 @@ static uint32_t push_units(struct type *t, struct node *arg)
 	return type_layout(t->a) == 0 ? t->a->size : DS_INF;
 }
 
+/* The elements an extend appends: the length of a fixed array it is given
+ * (by reference, `&buf`), else not known. */
+static uint32_t extend_units(struct node *arg)
+{
+	struct type *t = strip(arg ? arg->ty : NULL);
+	if (t && t->kind == TY_REF)
+		t = strip(t->a);
+	return t && t->kind == TY_ARRAY && t->sub == ARR_FIXED ? t->len : DS_INF;
+}
+
 static uint32_t *vec_new(struct sctx *S, struct sfn *F)
 {
 	uint32_t n = F->nv + DS_RET + 1;
@@ -1650,6 +1661,12 @@ static void cw_call(struct sctx *S, struct sfn *F, struct node *x, uint32_t *acc
 	if (!d && base && base->kind == N_MEMBER) {
 		struct type *t = strip(base->a ? base->a->ty : NULL);
 		cw(S, F, base->a, acc, depth + 1);
+		if (growing(t) && !strcmp(base->name, "extend")) {
+			sym_add(F, acc, res(S, F, base->a, 0), extend_units(x->n ? x->list[0] : NULL));
+			for (uint32_t i = 0; i < x->n; i++)
+				cw(S, F, x->list[i], acc, depth + 1);
+			return;
+		}
 		if (growing(t) && !strcmp(base->name, "push")) {
 			sym_add(F, acc, res(S, F, base->a, 0), push_units(t, x->n ? x->list[0] : NULL));
 			for (uint32_t i = 0; i < x->n; i++)

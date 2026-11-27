@@ -460,27 +460,69 @@ static void emit_bench_helper(struct a64_ctx *C)
 
 /* ---- __mote_memcpy, __mote_memset, __mote_memcmp -------------------------- */
 
+/* x0 = dst, x1 = src, x2 = n; x0-x2, x16 and x17 clobbered. Upward, so
+ * that a copy past the end of a data stack's reservation stores into its
+ * guard before it stores beyond it (docs/stacks.md §8.1): 16 bytes at a
+ * time by ldp/stp while more than 16 are left, then the last 16 (they
+ * overlap what is copied); under 16, the first and the last 8, 4, 2 or 1
+ * the same way. */
 static void emit_memcpy_helper(struct a64_ctx *C)
 {
 	struct a64_fn *fn = helper_fn(C, A64H_MEMCPY, "__mote_memcpy");
-	uint32_t l8 = a64_label_new(C, fn), l1 = a64_label_new(C, fn), done = a64_label_new(C, fn);
+	uint32_t loop = a64_label_new(C, fn), tail = a64_label_new(C, fn);
+	uint32_t lt16 = a64_label_new(C, fn), lt8 = a64_label_new(C, fn);
+	uint32_t lt4 = a64_label_new(C, fn), lt2 = a64_label_new(C, fn);
+	uint32_t done = a64_label_new(C, fn);
 
-	emit(C, fn, a64_movz(1, A64_X17, 0, 0));                 /* i = 0 */
-	a64_label_place(fn, l8);
-	emit(C, fn, a64_sub_reg(1, A64_X16, A64_X2, A64_X17, A64_LSL, 0));
-	emit(C, fn, a64_cmp_imm(1, A64_X16, 8, 0));
-	a64_emit_bcond_lbl(C, fn, A64_LO, l1);
-	emit(C, fn, a64_ldr_reg(1, A64_X16, A64_X1, A64_X17, A64_UXTX, 0));
-	emit(C, fn, a64_str_reg(1, A64_X16, A64_X0, A64_X17, A64_UXTX, 0));
-	emit(C, fn, a64_add_imm(1, A64_X17, A64_X17, 8, 0));
-	a64_emit_b_lbl(C, fn, l8);
-	a64_label_place(fn, l1);
-	emit(C, fn, a64_cmp_reg(1, A64_X17, A64_X2, A64_LSL, 0));
-	a64_emit_bcond_lbl(C, fn, A64_HS, done);
-	emit(C, fn, a64_ldrb_reg(A64_X16, A64_X1, A64_X17, A64_UXTX, 0));
-	emit(C, fn, a64_strb_reg(A64_X16, A64_X0, A64_X17, A64_UXTX, 0));
-	emit(C, fn, a64_add_imm(1, A64_X17, A64_X17, 1, 0));
-	a64_emit_b_lbl(C, fn, l1);
+	emit(C, fn, a64_cmp_imm(1, A64_X2, 16, 0));
+	a64_emit_bcond_lbl(C, fn, A64_LO, lt16);
+	emit(C, fn, a64_sub_imm(1, A64_X2, A64_X2, 16, 0));      /* the bytes after the next 16 */
+	a64_label_place(fn, loop);
+	emit(C, fn, a64_ldp_post(1, A64_X16, A64_X17, A64_X1, 16));
+	emit(C, fn, a64_stp_post(1, A64_X16, A64_X17, A64_X0, 16));
+	emit(C, fn, a64_cmp_imm(1, A64_X2, 16, 0));
+	a64_emit_bcond_lbl(C, fn, A64_LS, tail);
+	emit(C, fn, a64_sub_imm(1, A64_X2, A64_X2, 16, 0));
+	a64_emit_b_lbl(C, fn, loop);
+	a64_label_place(fn, tail);
+	/* the last 16, which end where the copy does (x2 - 16 from here) */
+	emit(C, fn, a64_sub_imm(1, A64_X2, A64_X2, 16, 0));
+	emit(C, fn, a64_add_reg(1, A64_X1, A64_X1, A64_X2, A64_LSL, 0));
+	emit(C, fn, a64_add_reg(1, A64_X0, A64_X0, A64_X2, A64_LSL, 0));
+	emit(C, fn, a64_ldp(1, A64_X16, A64_X17, A64_X1, 0));
+	emit(C, fn, a64_stp(1, A64_X16, A64_X17, A64_X0, 0));
+	emit(C, fn, a64_ret(A64_LR));
+
+	struct { uint32_t at, next; int w; } small[4] = {
+		{lt16, lt8, 8}, {lt8, lt4, 4}, {lt4, lt2, 2}, {lt2, done, 1},
+	};
+	for (int k = 0; k < 4; k++) {
+		int w = small[k].w;
+		a64_label_place(fn, small[k].at);
+		emit(C, fn, a64_cmp_imm(1, A64_X2, (uint32_t)w, 0));
+		a64_emit_bcond_lbl(C, fn, A64_LO, small[k].next);
+		emit(C, fn, a64_sub_imm(1, A64_X2, A64_X2, (uint32_t)w, 0));
+		if (w == 8) {
+			emit(C, fn, a64_ldr_uimm(1, A64_X16, A64_X1, 0));
+			emit(C, fn, a64_ldr_reg(1, A64_X17, A64_X1, A64_X2, A64_UXTX, 0));
+			emit(C, fn, a64_str_uimm(1, A64_X16, A64_X0, 0));
+			emit(C, fn, a64_str_reg(1, A64_X17, A64_X0, A64_X2, A64_UXTX, 0));
+		} else if (w == 4) {
+			emit(C, fn, a64_ldr_uimm(0, A64_X16, A64_X1, 0));
+			emit(C, fn, a64_ldr_reg(0, A64_X17, A64_X1, A64_X2, A64_UXTX, 0));
+			emit(C, fn, a64_str_uimm(0, A64_X16, A64_X0, 0));
+			emit(C, fn, a64_str_reg(0, A64_X17, A64_X0, A64_X2, A64_UXTX, 0));
+		} else if (w == 2) {
+			emit(C, fn, a64_ldrh_uimm(A64_X16, A64_X1, 0));
+			emit(C, fn, a64_ldrh_reg(A64_X17, A64_X1, A64_X2, A64_UXTX, 0));
+			emit(C, fn, a64_strh_uimm(A64_X16, A64_X0, 0));
+			emit(C, fn, a64_strh_reg(A64_X17, A64_X0, A64_X2, A64_UXTX, 0));
+		} else {
+			emit(C, fn, a64_ldrb_uimm(A64_X16, A64_X1, 0));
+			emit(C, fn, a64_strb_uimm(A64_X16, A64_X0, 0));
+		}
+		emit(C, fn, a64_ret(A64_LR));
+	}
 	a64_label_place(fn, done);
 	emit(C, fn, a64_ret(A64_LR));
 }

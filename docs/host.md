@@ -1186,6 +1186,15 @@ whose registers would do, the one that weighs least (of equal weights the
 one ending last, as before): a value an inner loop does not use goes to
 the stack before one it does.
 
+The AArch64 runtime's `__mote_memcpy` (`src/a64_rt.c`: an aggregate copy
+of more than 32 bytes, a byval argument of more than 64, an aggregate
+fill) copies 16 bytes at a time by `ldp`/`stp` of x16 and x17 while more
+than 16 are left, then the last 16, which overlap what is copied, and
+under 16 the first and the last 8, 4, 2 or 1 the same way (task 87; it
+copied 8 bytes a loop step, then single bytes); it still touches only
+x0-x2, x16 and x17, and still stores upward, as an extend's copy does
+(docs/stacks.md §8.1). bench/goose/scene.mt copies a 120-byte node a step.
+
 The selector also no longer extends the result of an `and`, `or` or `xor` of operands of
 fewer than four bytes (both are normalised), nor a
 normalised unsigned narrow value cast to 32 or 64 bits (`mov w`, or

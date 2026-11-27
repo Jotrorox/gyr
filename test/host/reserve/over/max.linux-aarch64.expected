@@ -1,0 +1,3 @@
+--- stderr
+mote: trap: stack
+--- exit 137

@@ -22,7 +22,7 @@
 
 #define IR_MAX_INLINE 8
 #define IR_MAX_ARGS 64
-#define IR_MAX_FUNCS 4096
+#define IR_MAX_FUNCS 32768
 #define IR_MAX_REGS 65536
 #define IR_MAX_BLOCKS 65536
 

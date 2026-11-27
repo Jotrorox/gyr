@@ -2,6 +2,7 @@
 #define _DARWIN_C_SOURCE   /* macOS: mkdtemp, which POSIX puts in stdlib.h */
 
 #include "driver.h"
+#include "cache.h"
 #include "accel.h"
 #include "guard.h"
 #include "ast.h"
@@ -703,6 +704,71 @@ static int has_host(const struct program *p)
  * *loaded, and 1 when every stage ran and reported nothing. */
 static int bench_on_part(const struct program *p);
 
+/* The cache of a compilation (docs/cache.md §1): on for a project (a
+ * directory with a mote.toml) in its .mote/cache, and for any program in
+ * the directory $MOTE_CACHE names; off with --no-cache, MOTE_CACHE=off,
+ * and for mote lsp's checks. *why says why it is off. */
+static struct ir_cache drv_cache;
+static int drv_cache_open;
+
+static struct ir_cache *open_cache(const struct opts *o, struct program *p, const char **why)
+{
+	if (drv_cache_open) {
+		cache_close(&drv_cache);
+		drv_cache_open = 0;
+	}
+	const char *env = getenv("MOTE_CACHE");
+	char dir[CACHE_PATH_MAX];
+	*why = NULL;
+	if (o->no_cache)
+		*why = "--no-cache";
+	else if (o->no_lock)
+		*why = "mote lsp";
+	else if (env && (!strcmp(env, "off") || !strcmp(env, "0")))
+		*why = "MOTE_CACHE=off";
+	else if (env && *env)
+		snprintf(dir, sizeof dir, "%s", env);
+	else if (p->toml)
+		snprintf(dir, sizeof dir, "%s.mote/cache", p->proj ? p->proj : "");
+	else
+		*why = "no mote.toml, and MOTE_CACHE names no directory";
+	if (*why)
+		return NULL;
+	if (cache_open(&drv_cache, dir, o->argv0) != 0) {
+		static char err[CACHE_ERR_MAX];
+		snprintf(err, sizeof err, "%s", drv_cache.last_error);
+		cache_close(&drv_cache);
+		*why = err;
+		return NULL;
+	}
+	drv_cache_open = 1;
+	return &drv_cache;
+}
+
+/* --cache: a line per module the root pass saw, then the counts. */
+static void print_cache(const struct ir_cache *c, const char *why)
+{
+	if (!c) {
+		printf("cache: off (%s)\n", why ? why : "?");
+		return;
+	}
+	static const char *const verdict[] = {"hit", "computed", "poisoned", "not cached"};
+	for (uint32_t i = 0; i < c->nlines; i++) {
+		const struct cache_line *l = &c->lines[i];
+		printf("module %s: %s", l->module, verdict[l->v]);
+		if (l->why)
+			printf(" (%s)", l->why);
+		putchar('\n');
+	}
+	if (c->dropped)
+		printf("(%u more modules, past CACHE_REPORT_MAX)\n", c->dropped);
+	if (!c->nlines)
+		printf("cache: the root pass did not use it\n");
+	else
+		printf("cache: %u hit, %u computed, %u poisoned, %u not cached\n", c->stats.hits,
+		       c->stats.misses, c->stats.poisoned, c->stats.uncached);
+}
+
 static int front_end(const struct opts *o, struct program *p, int *loaded, int dump)
 {
 	const char *std = o->std ? o->std : getenv("MOTE_STD");
@@ -722,8 +788,33 @@ static int front_end(const struct opts *o, struct program *p, int *loaded, int d
 	dop.arch = cli_arch;
 	dop.host = o->host;
 	int rc, no_device = 0, ok = 0, again = 0;
+	const char *cache_why = "the front end stopped before the root pass";
 	static char toml_dev[32], toml_arch[16], toml_host[48];
 	const char *target, *host;
+	/* mote.toml's [target] host or device before the first load, so that
+	 * the program is loaded once with its family's files rather than
+	 * loaded and then loaded again (docs/cache.md §8); the reload below
+	 * stays for a part named only by a use of its manifest. */
+	static char pre_host[64], pre_dev[64], pre_arch[16];
+	if (!o->target && !o->host && o->ninputs && std && *std) {
+		char proj[1024];
+		struct program pre;
+		memset(&pre, 0, sizeof pre);
+		if (program_find_proj(o->inputs[0], proj, sizeof proj)) {
+			pre.toml = 1;
+			pre.proj = proj;
+			ct_toml_host(&pre, pre_host, sizeof pre_host);
+			ct_toml_device(&pre, pre_dev, sizeof pre_dev);
+			ct_toml_arch(&pre, pre_arch, sizeof pre_arch);
+			if (pre_host[0] && !pre_dev[0]) {
+				dop.family = host_family(pre_host);
+				dop.host = pre_host;
+			} else if (pre_dev[0] && !pre_host[0] && !strchr(pre_dev, '.') && !strchr(pre_dev, '/')) {
+				dop.family = target_family(pre_dev, std);
+				dop.arch = pre_arch[0] ? pre_arch : NULL;
+			}
+		}
+	}
 reload:;
 	/* a load with errors (a syntax error) is not loaded again for another
 	 * family: its errors would be reported twice */
@@ -924,6 +1015,8 @@ reload:;
 		int before = diag_error_count();
 		types_set_ptr_size(is_host ? 8 : device_ptr_size(p, target));
 		p->check_roots = o->check_roots;
+		cache_why = NULL;
+		p->cache = open_cache(o, p, &cache_why);   /* docs/cache.md §1 */
 		program_resolve(p);
 		/* --no-root-check: the pass runs and keeps its sites, its rules'
 		 * errors unreported, so a program it refuses can be built to show
@@ -966,6 +1059,8 @@ reload:;
 			}
 		}
 	}
+	if (o->cache)
+		print_cache(p->cache, cache_why);
 	return ok;
 }
 

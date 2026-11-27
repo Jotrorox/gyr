@@ -1617,6 +1617,13 @@ struct mc {
 	struct ir_program *ir;
 	struct mcf *fs;        /* by f->mark */
 	int changed;           /* a parameter, result or executed function moved */
+	/* The worklist (docs/cache.md §8): a function whose parameters, callee
+	 * results or executed flag moved is analysed again, alone; a sweep of
+	 * every function per move was quadratic in a deep call chain. */
+	uint32_t *q, qhead, qn, n;
+	uint8_t *inq;
+	uint32_t *callers, *ncallers_at;   /* callers of mark i: callers[ncallers_at[i] ..
+					     * ncallers_at[i + 1]) */
 	uint32_t loads, ops, branches, params, results, checks, rmw;
 };
 
@@ -1927,6 +1934,14 @@ static uint64_t readonly_byval(arena *a, const struct ir_func *f)
 	return all & ~bad;
 }
 
+static void mc_push(struct mc *m, uint32_t i)
+{
+	if (m->inq[i])
+		return;
+	m->inq[i] = 1;
+	m->q[(m->qhead + m->qn++) % m->n] = i;
+}
+
 /* What an executable call site passes to g's parameters. */
 static void pass_args(struct mc *m, const struct ir_func *f, uint32_t b, uint32_t i)
 {
@@ -1936,6 +1951,7 @@ static void pass_args(struct mc *m, const struct ir_func *f, uint32_t b, uint32_
 	if (!G->executed) {
 		G->executed = 1;
 		m->changed = 1;
+		mc_push(m, g->mark);
 	}
 	uint32_t base = g->sret ? 1 : 0;
 	for (uint32_t k = 0; k < in->n && base + k < g->nparams; k++) {
@@ -1949,6 +1965,7 @@ static void pass_args(struct mc *m, const struct ir_func *f, uint32_t b, uint32_
 		if (!lv_eq(nv, G->param[pi])) {
 			G->param[pi] = nv;
 			m->changed = 1;
+			mc_push(m, g->mark);
 		}
 	}
 }
@@ -1992,6 +2009,9 @@ static void analyze(struct mc *m, struct ir_func *f)
 					if (!lv_eq(nv, F->ret)) {
 						F->ret = nv;
 						m->changed = 1;
+						for (uint32_t c = m->ncallers_at[f->mark];
+						     c < m->ncallers_at[f->mark + 1]; c++)
+							mc_push(m, m->callers[c]);
 					}
 				}
 			}
@@ -2316,12 +2336,46 @@ static int mconst_run(struct ir_program *ir, int final, struct opt_fold *st, are
 				F->param[p] = LBOT;
 		}
 	}
-	do {
-		m.changed = 0;
-		for (uint32_t i = 0; i < n; i++)
-			if (m.fs[i].executed && (ir->funcs[i]->flags & IRF_LOWERED))
-				analyze(&m, ir->funcs[i]);
-	} while (m.changed);
+	/* the callers of each function, for the worklist */
+	m.n = n ? n : 1;
+	m.q = arena_alloc(a, m.n * sizeof *m.q);
+	m.inq = arena_alloc(a, m.n);
+	m.ncallers_at = arena_alloc(a, (m.n + 1) * sizeof *m.ncallers_at);
+	uint32_t nedges = 0;
+	for (int pass = 0; pass < 2; pass++) {
+		for (uint32_t i = 0; i < n; i++) {
+			const struct ir_func *f = ir->funcs[i];
+			for (uint32_t b = 0; b < f->nblocks; b++)
+				for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+					const struct ir_insn *in = &f->blocks[b].ins[k];
+					if (!has_callee(in))
+						continue;
+					uint32_t g = in->callee->mark;
+					if (pass == 0)
+						m.ncallers_at[g + 1]++;
+					else
+						m.callers[m.ncallers_at[g] + m.q[g]++] = i;
+				}
+		}
+		if (pass == 0) {
+			for (uint32_t i = 0; i < n; i++)
+				m.ncallers_at[i + 1] += m.ncallers_at[i];
+			nedges = m.ncallers_at[n];
+			m.callers = arena_alloc(a, (nedges ? nedges : 1) * sizeof *m.callers);
+		}
+	}
+	memset(m.q, 0, m.n * sizeof *m.q);
+	for (uint32_t i = 0; i < n; i++)
+		if (m.fs[i].executed)
+			mc_push(&m, i);
+	while (m.qn) {
+		uint32_t i = m.q[m.qhead];
+		m.qhead = (m.qhead + 1) % m.n;
+		m.qn--;
+		m.inq[i] = 0;
+		if (m.fs[i].executed && (ir->funcs[i]->flags & IRF_LOWERED))
+			analyze(&m, ir->funcs[i]);
+	}
 
 	for (uint32_t i = 0; i < n; i++) {
 		struct ir_func *f = ir->funcs[i];

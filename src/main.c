@@ -93,6 +93,8 @@ static const char usage_opts[] =
 	"  --cores         check: print each core's program and the statics it reaches\n"
 	"  --deps          check: print the resolved dependency table ([deps])\n"
 	"  --locked        refuse a dependency that mote.lock does not record\n"
+	"  --cache         print what the cache under .mote/cache gave each module\n"
+	"  --no-cache      neither read nor write the cache (docs/cache.md)\n"
 	"  --after STAGE   ir: print the IR after STAGE: lower, reach, mono,\n"
 	"                  mconst, checks, checkfree, flatten, async or inline\n"
 	"                  (default: the last)\n"
@@ -294,6 +296,10 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->deps = 1;
 			} else if (strcmp(a, "--locked") == 0) {
 				o->locked = 1;
+			} else if (strcmp(a, "--cache") == 0) {   /* docs/cache.md §6 */
+				o->cache = 1;
+			} else if (strcmp(a, "--no-cache") == 0) {
+				o->no_cache = 1;
 			} else if (strcmp(a, "--secure") == 0) {   /* docs/esp.md §13 */
 				o->secure = 1;
 			} else if (strcmp(a, "--read") == 0) {   /* docs/esp.md §14 */

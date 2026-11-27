@@ -15,6 +15,7 @@
  *      round, the static truncation check (T4), and the dump. */
 
 #include "roots.h"
+#include "cache.h"
 #include "types.h"
 
 #include <assert.h>
@@ -37,6 +38,8 @@ static int quiet;
 #define ROOTS_MAX_PARAMS 32
 #define ROOTS_MAX_TEV 64        /* truncations per block, for T3 */
 #define ROOTS_MAX_FNVALS 256    /* functions used as values */
+#define ROOTS_MAX_DEC_TABLE 4096  /* modules, files a cache entry names (docs/cache.md §3.3) */
+#define ROOTS_MAX_DEC_INST 65536  /* specialisations a function's entry records */
 
 /* ---- 1. sets ------------------------------------------------------------ */
 
@@ -212,8 +215,9 @@ struct blk {
 struct cfg {
 	struct blk *b;
 	uint32_t nb, capb;
-	struct entry ent[ROOTS_MAX];
-	int nent;
+	struct entry *ent;    /* grown by doubling in *a, up to ROOTS_MAX (docs/cache.md §8) */
+	int nent, capent;
+	arena *a;
 	int full;             /* a limit was hit (reported) */
 	int ntemps;
 	uint32_t captemps;
@@ -256,6 +260,7 @@ struct rctx {
 	uint32_t nfnval;
 	int fnval_full;
 	struct lctx *L;
+	struct rc *rc;        /* the cache's view, when it is used (§7) */
 };
 
 static void *grow(arena *a, void *p, uint32_t n, uint32_t *cap, size_t sz)
@@ -413,6 +418,16 @@ static int new_ent(struct cfg *g, int kind, int depth, int param, struct decl *d
 		limit_hit(g, cur_fn, "roots", ROOTS_MAX);
 		return 0;
 	}
+	if (g->nent == g->capent) {
+		int cap = g->capent ? 2 * g->capent : 8;
+		if (cap > ROOTS_MAX)
+			cap = ROOTS_MAX;
+		struct entry *x = arena_alloc(g->a, (size_t)cap * sizeof *x);
+		if (g->nent)
+			memcpy(x, g->ent, (size_t)g->nent * sizeof *x);
+		g->ent = x;
+		g->capent = cap;
+	}
 	struct entry *e = &g->ent[g->nent];
 	e->kind = (uint8_t)kind;
 	e->depth = (uint16_t)depth;
@@ -482,6 +497,18 @@ static void summary_full(struct rfn *F)
 		 F->fn->name, ROOTS_MAX_SUMMARY);
 }
 
+/* Every function starts with the one empty summary, shared and never
+ * written; a function gets its own when something is added to it (most
+ * have none, and a summary's fixed lists take 10 KB: docs/cache.md §8). */
+static const struct summary empty_summary;
+
+static struct summary *own_summary(struct rctx *R, struct rfn *F)
+{
+	if (F->s == &empty_summary)
+		F->s = arena_alloc(&R->a, sizeof *F->s);
+	return F->s;
+}
+
 static void add_ret(struct rctx *R, struct rfn *F, struct sym s)
 {
 	struct summary *S = F->s;
@@ -492,22 +519,33 @@ static void add_ret(struct rctx *R, struct rfn *F, struct sym s)
 		summary_full(F);
 		return;
 	}
+	S = own_summary(R, F);
 	S->ret[S->nret++] = s;
 	R->changed = 1;
 }
 
-static void add_entry(struct rctx *R, struct rfn *F, struct sentry *list, uint32_t *n,
-		      struct sentry e, int with_b)
+enum { SL_ST, SL_TR, SL_AL };   /* add_entry's lists: stores, truncations, aliases */
+
+static void add_entry(struct rctx *R, struct rfn *F, int which, struct sentry e, int with_b)
 {
-	for (uint32_t i = 0; i < *n; i++)
+	struct summary *S = F->s;
+	const struct sentry *list = which == SL_ST ? S->st : which == SL_TR ? S->tr : S->al;
+	uint32_t n = which == SL_ST ? S->nst : which == SL_TR ? S->ntr : S->nal;
+	for (uint32_t i = 0; i < n; i++)
 		if (sym_eq(&list[i].a, &e.a) && (!with_b || sym_eq(&list[i].b, &e.b)) &&
 		    list[i].why == e.why)
 			return;
-	if (*n == ROOTS_MAX_SUMMARY) {
+	if (n == ROOTS_MAX_SUMMARY) {
 		summary_full(F);
 		return;
 	}
-	list[(*n)++] = e;
+	S = own_summary(R, F);
+	if (which == SL_ST)
+		S->st[S->nst++] = e;
+	else if (which == SL_TR)
+		S->tr[S->ntr++] = e;
+	else
+		S->al[S->nal++] = e;
 	R->changed = 1;
 }
 
@@ -1921,7 +1959,8 @@ static void lower_fn(struct rctx *R, struct rfn *F)
 	L->R = R;
 	L->F = F;
 	L->g = g;
-	g->nent = 1;  /* E_ANY */
+	g->a = &R->a;
+	new_ent(g, E_ANY, 0, 0, NULL, NULL);
 	L->cur = new_block(L);
 	L->depth = 1;
 	g->nparams = (int)fn->n;
@@ -2126,7 +2165,7 @@ static void check_read(struct an *A, int ent, span sp, int flag)
 				if (!rs_get(h, x, in) || (x == t && in))
 					continue;
 				struct sentry e = {sym_of(g, t, 0), sym_of(g, x, in), 0, sp, s->tsp[ent]};
-				add_entry(A->R, A->F, A->F->s->al, &A->F->s->nal, e, 1);
+				add_entry(A->R, A->F, SL_AL, e, 1);
 			}
 		}
 	}
@@ -2234,7 +2273,7 @@ static void s1(struct an *A, const rset *v, int d, span sp, const struct via *vi
 					int why = via ? via->why : link == 1 ? SE_LINK : SE_STORE;
 					struct sentry e = {sym_of(g, i, in), sym_of(g, d, 0), (uint8_t)why,
 							   sp, sp};
-					add_entry(A->R, A->F, A->F->s->st, &A->F->s->nst, e, 1);
+					add_entry(A->R, A->F, SL_ST, e, 1);
 				}
 				continue;
 			}
@@ -2282,7 +2321,7 @@ static void truncate_at(struct an *A, const lset *T, span sp, int moved)
 			ls_put(&ext, t);
 		if (A->final && is_extish(k)) {
 			struct sentry e = {sym_of(g, t, 0), {0, 0, 0, NULL}, 0, sp, sp};
-			add_entry(A->R, A->F, A->F->s->tr, &A->F->s->ntr, e, 0);
+			add_entry(A->R, A->F, SL_TR, e, 0);
 		}
 		if (A->report && is_staticish(k))
 			event(A->R, A->R->trunc, &A->R->ntrunc, k == E_STATIC ? g->ent[t].decl : NULL,
@@ -2412,6 +2451,8 @@ static void pattern(struct an *A, struct rfn *f, const rset *av, char *buf, size
 	buf[n - 1] = 0;
 }
 
+static void rc_note_inst(struct rctx *R, struct rfn *f, const char *key, span sp);
+
 static void instance(struct an *A, struct rfn *f, const rset *av, span sp)
 {
 	int refs = 0;
@@ -2421,6 +2462,8 @@ static void instance(struct an *A, struct rfn *f, const rset *av, span sp)
 		return;
 	char key[512];
 	pattern(A, f, av, key, sizeof key);
+	if (A->R->rc)
+		rc_note_inst(A->R, f, key, sp);
 	for (int i = 0; i < f->ninst; i++)
 		if (!strcmp(f->inst[i], key))
 			return;
@@ -2495,7 +2538,7 @@ static rset call(struct an *A, struct op *o)
 					if (rs_get(&x, xx, in) && !(xx == tt && in)) {
 						struct sentry ne = {sym_of(g, tt, 0), sym_of(g, xx, in), 0,
 								    o->sp, o->sp};
-						add_entry(A->R, A->F, A->F->s->al, &A->F->s->nal, ne, 1);
+						add_entry(A->R, A->F, SL_AL, ne, 1);
 					}
 			}
 		}
@@ -2794,7 +2837,7 @@ static void exec(struct an *A, struct op *o)
 						if (rs_get(&v, i, in)) {
 							struct sentry e = {sym_of(g, i, in), {SY_ANY, 0, 0, NULL},
 									   SE_SPAWN, o->sp, o->sp};
-							add_entry(A->R, A->F, A->F->s->st, &A->F->s->nst, e, 1);
+							add_entry(A->R, A->F, SL_ST, e, 1);
 						}
 				}
 			}
@@ -2873,7 +2916,7 @@ static void add_fn(struct rctx *R, struct node *fn, struct module *m, uint32_t *
 		struct rfn *F = &R->fns[*n];
 		F->fn = fn;
 		F->mod = m;
-		F->s = arena_alloc(&R->a, sizeof *F->s);
+		F->s = (struct summary *)&empty_summary;
 		F->async_main = (fn->flags & NF_ASYNC) && fn->name && !strcmp(fn->name, "main") &&
 				m == R->p->mods[0];
 	}
@@ -3025,7 +3068,990 @@ static struct rfn **callee_order(struct rctx *R)
 	return order;
 }
 
-int roots_check(struct program *p, int dump, FILE *out)
+/* ---- 7. the cache (docs/cache.md §3) ------------------------------------- */
+
+/* The functions' summaries are cached by unit: a module, or the modules of
+ * a cycle of calls between modules. A unit's key is what the analysis of
+ * its functions reads (§3.2): every function's root CFG as lowering made
+ * it, and the interface of every function of another unit it calls. A hit
+ * gives the summaries and the report round's events and specialisations,
+ * which are replayed in place of the analysis. */
+
+struct rinst {          /* a specialisation a function's report round made */
+	uint32_t callee;    /* rfn index */
+	const char *key;
+	span sp;
+};
+
+struct rcf {            /* the cache's view of one function */
+	uint32_t mod, ord;  /* its module, and its place among the module's functions */
+	uint8_t have_iface;
+	uint8_t iface[SHA256_LEN];
+	uint32_t ev0[2], nev[2];   /* its report round's events: trunc, esc */
+	struct rinst *inst;
+	uint32_t ninst, capinst;
+	struct event *cev[2];      /* a hit's events to replay */
+	uint32_t ncev[2];
+};
+
+enum { RU_COMPUTE, RU_HIT, RU_UNCACHED };
+
+struct rc {
+	struct ir_cache *c;
+	struct rctx *R;
+	arena a;
+	struct rcf *f;             /* by rfn index */
+	uint32_t nmods;
+	uint32_t *first, *count;   /* by module: its functions, rfn indexes */
+	int *unit;                 /* by module */
+	uint32_t nunits;
+	uint32_t *ustart, *umem;   /* unit u: modules umem[ustart[u] .. ustart[u + 1]), by name */
+	uint8_t *ustate;
+	const char **uwhy;
+	uint8_t (*ukey)[SHA256_LEN];
+	uint8_t *upoisoned;
+	uint32_t **ufns;           /* unit u's functions in callee order */
+	uint32_t *nufns;
+	/* the coding's tables (§3.3) */
+	uint32_t nfiles;
+	uint32_t *mstamp, *mlocal, *fstamp, *flocal, serial;
+	struct module **mhash;     /* module pointer -> index */
+	uint32_t *mhash_i, mhcap;
+	const char **nhash;        /* module name -> index */
+	uint32_t *nhash_i, nhcap;
+	const char **fhash;        /* file name -> file id */
+	uint32_t *fhash_i, fhcap;
+	uint32_t recording;        /* 1 + the rfn whose report round is recorded */
+	int replay_over;           /* a replayed specialisation went over the limit */
+};
+
+static uint32_t ptr_hash(const void *p)
+{
+	return (uint32_t)(((uintptr_t)p >> 3) * 2654435761u);
+}
+
+static uint32_t str_hash(const char *s)
+{
+	uint32_t h = 2166136261u;
+	for (; *s; s++)
+		h = (h ^ (uint8_t)*s) * 16777619u;
+	return h;
+}
+
+static uint32_t rc_mod_index(struct rc *C, const struct module *m)
+{
+	for (uint32_t h = ptr_hash(m) & (C->mhcap - 1);; h = (h + 1) & (C->mhcap - 1)) {
+		if (!C->mhash[h])
+			return UINT32_MAX;
+		if (C->mhash[h] == m)
+			return C->mhash_i[h];
+	}
+}
+
+static uint32_t rc_mod_named(struct rc *C, const char *name)
+{
+	for (uint32_t h = str_hash(name) & (C->nhcap - 1);; h = (h + 1) & (C->nhcap - 1)) {
+		if (!C->nhash[h])
+			return UINT32_MAX;
+		if (!strcmp(C->nhash[h], name))
+			return C->nhash_i[h];
+	}
+}
+
+static uint32_t rc_file_named(struct rc *C, const char *name)
+{
+	for (uint32_t h = str_hash(name) & (C->fhcap - 1);; h = (h + 1) & (C->fhcap - 1)) {
+		if (!C->fhash[h])
+			return UINT32_MAX;
+		if (!strcmp(C->fhash[h], name))
+			return C->fhash_i[h];
+	}
+}
+
+static uint32_t pow2_above(uint32_t n)
+{
+	uint32_t c = 16;
+	while (c < 2 * n)
+		c *= 2;
+	return c;
+}
+
+/* The tables of one roots_check; 0, or -1 when this program cannot use the
+ * cache (two modules of one name, which an entry could not tell apart). */
+static int rc_init(struct rc *C, struct rctx *R, struct ir_cache *c)
+{
+	struct program *p = R->p;
+	memset(C, 0, sizeof *C);
+	C->c = c;
+	C->R = R;
+	C->nmods = p->nmods;
+	uint32_t nm = p->nmods ? p->nmods : 1, nf = R->nfns ? R->nfns : 1;
+	C->f = arena_alloc(&C->a, nf * sizeof *C->f);
+	C->first = arena_alloc(&C->a, nm * sizeof *C->first);
+	C->count = arena_alloc(&C->a, nm * sizeof *C->count);
+	C->unit = arena_alloc(&C->a, nm * sizeof *C->unit);
+	C->mstamp = arena_alloc(&C->a, nm * sizeof *C->mstamp);
+	C->mlocal = arena_alloc(&C->a, nm * sizeof *C->mlocal);
+	C->mhcap = C->nhcap = pow2_above(nm);
+	C->mhash = arena_alloc(&C->a, C->mhcap * sizeof *C->mhash);
+	C->mhash_i = arena_alloc(&C->a, C->mhcap * sizeof *C->mhash_i);
+	C->nhash = arena_alloc(&C->a, C->nhcap * sizeof *C->nhash);
+	C->nhash_i = arena_alloc(&C->a, C->nhcap * sizeof *C->nhash_i);
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		struct module *m = p->mods[i];
+		uint32_t h = ptr_hash(m) & (C->mhcap - 1);
+		while (C->mhash[h])
+			h = (h + 1) & (C->mhcap - 1);
+		C->mhash[h] = m;
+		C->mhash_i[h] = i;
+		if (!m->name)
+			return -1;
+		h = str_hash(m->name) & (C->nhcap - 1);
+		while (C->nhash[h]) {
+			if (!strcmp(C->nhash[h], m->name))
+				return -1;   /* two modules of one name */
+			h = (h + 1) & (C->nhcap - 1);
+		}
+		C->nhash[h] = m->name;
+		C->nhash_i[h] = i;
+	}
+	for (uint32_t i = 0; i < R->nfns; i++) {
+		uint32_t m = rc_mod_index(C, R->fns[i].mod);
+		if (m == UINT32_MAX)
+			return -1;
+		if (C->count[m] == 0)
+			C->first[m] = i;
+		else if (C->first[m] + C->count[m] != i)
+			return -1;   /* collect() keeps a module's functions together */
+		C->f[i].mod = m;
+		C->f[i].ord = C->count[m]++;
+	}
+	C->nfiles = diag_file_count();
+	uint32_t nfl = C->nfiles ? C->nfiles : 1;
+	C->fstamp = arena_alloc(&C->a, nfl * sizeof *C->fstamp);
+	C->flocal = arena_alloc(&C->a, nfl * sizeof *C->flocal);
+	C->fhcap = pow2_above(nfl);
+	C->fhash = arena_alloc(&C->a, C->fhcap * sizeof *C->fhash);
+	C->fhash_i = arena_alloc(&C->a, C->fhcap * sizeof *C->fhash_i);
+	for (uint32_t i = 0; i < C->nfiles; i++) {
+		const char *name = diag_file(i)->name;
+		uint32_t h = str_hash(name) & (C->fhcap - 1);
+		while (C->fhash[h] && strcmp(C->fhash[h], name))
+			h = (h + 1) & (C->fhcap - 1);
+		if (!C->fhash[h]) {   /* a file registered twice: its first id */
+			C->fhash[h] = name;
+			C->fhash_i[h] = i;
+		}
+	}
+	return 0;
+}
+
+/* ---- the coding: keys and payloads (§3.3) */
+
+struct renc {
+	struct rc *C;
+	struct cache_buf w;
+	uint32_t serial, nmloc, nfloc;
+	int bad;                   /* something no entry can name: not cached */
+	uint32_t unit;             /* the unit whose key it is, or UINT32_MAX */
+	uint32_t *ext;             /* its calls into other units: rfn indexes */
+	uint32_t next, capext;
+	uint8_t *extseen;          /* by rfn */
+};
+
+static void renc_init(struct renc *e, struct rc *C, arena *a, uint32_t unit)
+{
+	memset(e, 0, sizeof *e);
+	e->C = C;
+	e->w.a = a;
+	e->serial = ++C->serial;
+	e->unit = unit;
+}
+
+static void enc_mod(struct renc *e, uint32_t m)
+{
+	struct rc *C = e->C;
+	if (C->mstamp[m] == e->serial) {
+		cache_put_u(&e->w, C->mlocal[m] + 1);
+		return;
+	}
+	C->mstamp[m] = e->serial;
+	C->mlocal[m] = e->nmloc++;
+	cache_put_u(&e->w, 0);
+	cache_put_str(&e->w, e->C->R->p->mods[m]->name);
+}
+
+static void enc_span(struct renc *e, span sp)
+{
+	struct rc *C = e->C;
+	if (sp.file >= C->nfiles) {
+		cache_put_u(&e->w, 0);
+	} else if (C->fstamp[sp.file] == e->serial) {
+		cache_put_u(&e->w, C->flocal[sp.file] + 2);
+	} else {
+		C->fstamp[sp.file] = e->serial;
+		C->flocal[sp.file] = e->nfloc++;
+		cache_put_u(&e->w, 1);
+		cache_put_str(&e->w, diag_file(sp.file)->name);
+	}
+	cache_put_u(&e->w, sp.start);
+	cache_put_u(&e->w, sp.end);
+}
+
+/* A static or constant, by its module and name, with what the analysis
+ * reads of its type (shrinkable, for a link read out of a pool). */
+static void enc_static(struct renc *e, struct decl *d)
+{
+	uint32_t m = d && d->mod ? rc_mod_index(e->C, d->mod) : UINT32_MAX;
+	if (m == UINT32_MAX || !d->name || symtab_get(&d->mod->items, d->name) != d) {
+		e->bad = 1;
+		cache_put_u(&e->w, 0);
+		return;
+	}
+	enc_mod(e, m);
+	cache_put_str(&e->w, d->name);
+	cache_put_u(&e->w, (uint64_t)shrinkable(d->ty));
+}
+
+static void enc_fnref(struct renc *e, const struct rfn *f)
+{
+	uint32_t i = (uint32_t)(f - e->C->R->fns);
+	enc_mod(e, e->C->f[i].mod);
+	cache_put_u(&e->w, e->C->f[i].ord);
+	if (e->unit == UINT32_MAX || (uint32_t)e->C->unit[e->C->f[i].mod] == e->unit ||
+	    e->extseen[i])
+		return;
+	e->extseen[i] = 1;
+	if (e->next == e->capext) {
+		uint32_t cap = e->capext ? 2 * e->capext : 64;
+		uint32_t *x = arena_alloc(e->w.a, cap * sizeof *x);
+		if (e->next)
+			memcpy(x, e->ext, e->next * sizeof *x);
+		e->ext = x;
+		e->capext = cap;
+	}
+	e->ext[e->next++] = i;
+}
+
+static void enc_sym(struct renc *e, const struct sym *s)
+{
+	cache_put_u(&e->w, s->kind);
+	cache_put_u(&e->w, s->in);
+	cache_put_u(&e->w, s->param);
+	if (s->kind == SY_STATIC)
+		enc_static(e, s->decl);
+}
+
+static void enc_sentry(struct renc *e, const struct sentry *x, int spans)
+{
+	enc_sym(e, &x->a);
+	enc_sym(e, &x->b);
+	cache_put_u(&e->w, x->why);
+	if (spans) {
+		enc_span(e, x->sp);
+		enc_span(e, x->sp2);
+	}
+}
+
+static void enc_summary(struct renc *e, const struct summary *S)
+{
+	cache_put_u(&e->w, S->nret);
+	for (uint32_t i = 0; i < S->nret; i++)
+		enc_sym(e, &S->ret[i]);
+	const struct sentry *l[3] = {S->st, S->tr, S->al};
+	uint32_t n[3] = {S->nst, S->ntr, S->nal};
+	for (int k = 0; k < 3; k++) {
+		cache_put_u(&e->w, n[k]);
+		for (uint32_t i = 0; i < n[k]; i++)
+			enc_sentry(e, &l[k][i], 1);
+	}
+}
+
+/* One function's root CFG: everything analyse() reads of it. */
+static void enc_fn(struct renc *e, struct rfn *F)
+{
+	struct node *fn = F->fn;
+	cache_put_str(&e->w, fn->name);
+	cache_put_u(&e->w, fn->n);
+	for (uint32_t j = 0; j < fn->n; j++)
+		cache_put_str(&e->w, fn->list[j]->name);
+	cache_put_u(&e->w, (fn->flags & NF_ASYNC) != 0);
+	cache_put_u(&e->w, (uint64_t)F->async_main);
+	struct cfg *g = F->g;
+	if (!g) {
+		cache_put_u(&e->w, 0);
+		return;
+	}
+	cache_put_u(&e->w, 1);
+	if (g->full)
+		e->bad = 1;
+	cache_put_i(&e->w, g->nparams);
+	for (int i = 0; i < g->nparams && i < ROOTS_MAX_PARAMS; i++) {
+		cache_put_i(&e->w, g->pent[i]);
+		cache_put_i(&e->w, g->parg[i]);
+		cache_put_i(&e->w, g->pcont[i]);
+	}
+	cache_put_i(&e->w, g->nent);
+	for (int i = 0; i < g->nent; i++) {
+		struct entry *en = &g->ent[i];
+		cache_put_u(&e->w, en->kind);
+		cache_put_u(&e->w, en->depth);
+		cache_put_u(&e->w, en->param);
+		if (en->kind == E_STATIC) {
+			enc_static(e, en->decl);
+		} else {
+			cache_put_str(&e->w, en->decl ? en->decl->name : NULL);
+			cache_put_u(&e->w, en->decl ? (uint64_t)en->decl->kind + 1 : 0);
+		}
+		cache_put_str(&e->w, en->what);
+	}
+	cache_put_i(&e->w, g->ntemps);
+	cache_reserve(&e->w, 30 * (size_t)(g->ntemps > 0 ? g->ntemps : 0));
+	for (int t = 0; t < g->ntemps; t++) {
+		cache_put_i_raw(&e->w, g->tblk[t]);
+		cache_put_i_raw(&e->w, g->top[t]);
+		cache_put_i_raw(&e->w, g->tslot[t]);
+	}
+	cache_put_u(&e->w, g->nb);
+	for (uint32_t b = 0; b < g->nb; b++) {
+		struct blk *bk = &g->b[b];
+		cache_reserve(&e->w, 10 * ((size_t)bk->nsucc + 2));
+		cache_put_u_raw(&e->w, bk->nsucc);
+		for (uint32_t s = 0; s < bk->nsucc; s++)
+			cache_put_i_raw(&e->w, bk->succ[s]);
+		cache_put_u_raw(&e->w, bk->n);
+		for (uint32_t i = 0; i < bk->n; i++) {
+			struct op *o = &bk->ops[i];
+			cache_reserve(&e->w, 10 * ((size_t)o->n + 7 + RW));
+			cache_put_u_raw(&e->w, o->k);
+			cache_put_u_raw(&e->w, o->flag);
+			cache_put_i_raw(&e->w, o->dst);
+			cache_put_i_raw(&e->w, o->a);
+			cache_put_i_raw(&e->w, o->b);
+			cache_put_i_raw(&e->w, o->ent);
+			cache_put_u_raw(&e->w, o->n);
+			for (uint32_t j = 0; j < o->n; j++)
+				cache_put_i_raw(&e->w, o->args[j]);
+			for (int k = 0; k < RW; k++)
+				cache_put_u_raw(&e->w, o->c.w[k]);
+			if (o->k == O_CALLV)
+				e->bad = 1;   /* every function used as a value: §3.2 */
+			if (o->callee) {
+				cache_put_u(&e->w, 1);
+				enc_fnref(e, o->callee);
+			} else {
+				cache_put_u(&e->w, 0);
+			}
+			cache_put_str(&e->w, o->what);
+			enc_span(e, o->sp);
+		}
+	}
+}
+
+static int cmp_bytes(const void *a, const void *b)
+{
+	const struct cache_buf *x = a, *y = b;
+	size_t n = x->n < y->n ? x->n : y->n;
+	int c = memcmp(x->b, y->b, n);
+	return c ? c : x->n < y->n ? -1 : x->n > y->n;
+}
+
+/* A function's interface, what its callers' analysis reads of it: its
+ * parameters and its summary, the summary's entries sorted and without
+ * their places (which only messages show, and a pass with a message is
+ * run without the cache, §3.4). NULL when its summary names a static no
+ * entry can name: its callers' units are not cached. */
+static const uint8_t *rc_iface(struct rc *C, uint32_t i)
+{
+	struct rcf *cf = &C->f[i];
+	if (cf->have_iface)
+		return cf->have_iface == 1 ? cf->iface : NULL;
+	struct rfn *F = &C->R->fns[i];
+	arena a = {0};
+	struct renc e;
+	renc_init(&e, C, &a, UINT32_MAX);
+	enc_fnref(&e, F);
+	struct node *fn = F->fn;
+	cache_put_str(&e.w, fn->name);
+	cache_put_u(&e.w, fn->n);
+	for (uint32_t j = 0; j < fn->n; j++)
+		cache_put_str(&e.w, fn->list[j]->name);
+	cache_put_u(&e.w, (fn->flags & NF_ASYNC) != 0);
+	cache_put_u(&e.w, F->g != NULL);
+	if (F->g) {
+		cache_put_i(&e.w, F->g->nparams);
+		for (int j = 0; j < F->g->nparams && j < ROOTS_MAX_PARAMS; j++)
+			cache_put_i(&e.w, F->g->parg[j] >= 0);
+	}
+	struct summary *S = F->s;
+	struct cache_buf ent[ROOTS_MAX_SUMMARY];
+	for (int k = 0; k < 4; k++) {
+		uint32_t n = k == 0 ? S->nret : k == 1 ? S->nst : k == 2 ? S->ntr : S->nal;
+		for (uint32_t j = 0; j < n; j++) {
+			struct renc x;   /* each entry on its own, names in full: sortable */
+			renc_init(&x, C, &a, UINT32_MAX);
+			if (k == 0)
+				enc_sym(&x, &S->ret[j]);
+			else
+				enc_sentry(&x, &(k == 1 ? S->st : k == 2 ? S->tr : S->al)[j], 0);
+			e.bad |= x.bad;
+			ent[j] = x.w;
+		}
+		qsort(ent, n, sizeof *ent, cmp_bytes);
+		cache_put_u(&e.w, n);
+		for (uint32_t j = 0; j < n; j++) {
+			cache_put_u(&e.w, ent[j].n);
+			cache_put_bytes(&e.w, ent[j].b, ent[j].n);
+		}
+	}
+	sha256(e.w.b, e.w.n, cf->iface);
+	cf->have_iface = e.bad ? 2 : 1;   /* 2: a static no entry can name */
+	arena_free(&a);
+	return cf->have_iface == 1 ? cf->iface : NULL;
+}
+
+static int cmp_ext(const void *a, const void *b, void *ctx);
+
+/* The key of unit u; 0, or -1 when it cannot be cached (*why). */
+static int rc_key(struct rc *C, uint32_t u, const char **why)
+{
+	arena a = {0};
+	struct renc e;
+	renc_init(&e, C, &a, u);
+	e.extseen = arena_alloc(&a, C->R->nfns ? C->R->nfns : 1);
+	cache_put_str(&e.w, "roots");
+	cache_put_u(&e.w, C->ustart[u + 1] - C->ustart[u]);
+	for (uint32_t k = C->ustart[u]; k < C->ustart[u + 1]; k++) {
+		uint32_t m = C->umem[k];
+		enc_mod(&e, m);
+		cache_put_u(&e.w, C->count[m]);
+		for (uint32_t j = 0; j < C->count[m]; j++)
+			enc_fn(&e, &C->R->fns[C->first[m] + j]);
+	}
+	/* the interfaces of the other units' functions it calls, in a fixed order */
+	for (uint32_t i = 1; i < e.next; i++) {   /* insertion sort by (module name, ord) */
+		uint32_t x = e.ext[i], j = i;
+		while (j > 0 && cmp_ext(&e.ext[j - 1], &x, C) > 0) {
+			e.ext[j] = e.ext[j - 1];
+			j--;
+		}
+		e.ext[j] = x;
+	}
+	cache_put_u(&e.w, e.next);
+	for (uint32_t i = 0; i < e.next; i++) {
+		const uint8_t *iface = rc_iface(C, e.ext[i]);
+		enc_fnref(&e, &C->R->fns[e.ext[i]]);
+		if (iface)
+			cache_put_bytes(&e.w, iface, SHA256_LEN);
+		else
+			e.bad = 1;
+	}
+	int bad = e.bad;
+	if (!bad)
+		cache_key(C->c, CACHE_KIND_ROOTS, e.w.b, e.w.n, C->ukey[u]);
+	arena_free(&a);
+	if (bad)
+		*why = "a call through a function value, or a static no entry can name";
+	return bad ? -1 : 0;
+}
+
+static int cmp_ext(const void *a, const void *b, void *ctx)
+{
+	struct rc *C = ctx;
+	uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+	int c = strcmp(C->R->p->mods[C->f[x].mod]->name, C->R->p->mods[C->f[y].mod]->name);
+	return c ? c : C->f[x].ord < C->f[y].ord ? -1 : C->f[x].ord > C->f[y].ord;
+}
+
+/* ---- payloads */
+
+static void enc_events(struct renc *e, const struct event *ev, uint32_t n)
+{
+	cache_put_u(&e->w, n);
+	for (uint32_t i = 0; i < n; i++) {
+		cache_put_u(&e->w, ev[i].s != NULL);
+		if (ev[i].s)
+			enc_static(e, ev[i].s);
+		enc_span(e, ev[i].sp);
+		cache_put_str(&e->w, ev[i].dest);
+	}
+}
+
+/* Unit u's payload, after its report round: per function its summary, its
+ * events and its specialisations. */
+static int rc_store(struct rc *C, uint32_t u)
+{
+	struct rctx *R = C->R;
+	arena a = {0};
+	struct renc e;
+	renc_init(&e, C, &a, UINT32_MAX);
+	for (uint32_t k = C->ustart[u]; k < C->ustart[u + 1]; k++) {
+		uint32_t m = C->umem[k];
+		for (uint32_t j = 0; j < C->count[m]; j++) {
+			uint32_t i = C->first[m] + j;
+			struct rfn *F = &R->fns[i];
+			struct rcf *cf = &C->f[i];
+			enc_summary(&e, F->s);
+			enc_events(&e, R->trunc + cf->ev0[0], cf->nev[0]);
+			enc_events(&e, R->esc + cf->ev0[1], cf->nev[1]);
+			cache_put_u(&e.w, cf->ninst);
+			for (uint32_t t = 0; t < cf->ninst; t++) {
+				enc_fnref(&e, &R->fns[cf->inst[t].callee]);
+				cache_put_str(&e.w, cf->inst[t].key);
+				enc_span(&e, cf->inst[t].sp);
+			}
+		}
+	}
+	int rc = e.bad ? -1 : cache_store(C->c, CACHE_KIND_ROOTS, C->ukey[u], e.w.b, e.w.n);
+	arena_free(&a);
+	return rc;
+}
+
+struct rdec {
+	struct rc *C;
+	struct cache_rd r;
+	arena *a;
+	uint32_t mloc[ROOTS_MAX_DEC_TABLE], nmloc;
+	uint32_t floc[ROOTS_MAX_DEC_TABLE], nfloc;
+};
+
+static uint32_t dec_mod(struct rdec *d)
+{
+	uint64_t k = cache_get_u(&d->r);
+	if (k == 0) {
+		const char *name = cache_get_str(&d->r, d->a);
+		if (!name || d->nmloc == ROOTS_MAX_DEC_TABLE) {
+			d->r.bad = 1;
+			return 0;
+		}
+		uint32_t m = rc_mod_named(d->C, name);
+		if (m == UINT32_MAX) {
+			d->r.bad = 1;
+			return 0;
+		}
+		d->mloc[d->nmloc++] = m;
+		return m;
+	}
+	if (k > d->nmloc) {
+		d->r.bad = 1;
+		return 0;
+	}
+	return d->mloc[k - 1];
+}
+
+static span dec_span(struct rdec *d)
+{
+	span sp = {0, 0, 0};
+	uint64_t k = cache_get_u(&d->r);
+	uint32_t file = UINT32_MAX;
+	if (k == 1) {
+		const char *name = cache_get_str(&d->r, d->a);
+		/* a file this program does not have: a callee's span, which an
+		 * entry made by a program that names its files otherwise may hold
+		 * (a key leaves out the spans of other units) */
+		file = name ? rc_file_named(d->C, name) : UINT32_MAX;
+		if (d->nfloc == ROOTS_MAX_DEC_TABLE)
+			d->r.bad = 1;
+		else
+			d->floc[d->nfloc++] = file;
+	} else if (k >= 2) {
+		if (k - 2 >= d->nfloc)
+			d->r.bad = 1;
+		else
+			file = d->floc[k - 2];
+	}
+	uint64_t start = cache_get_u(&d->r), end = cache_get_u(&d->r);
+	/* Spans are only shown in messages, and a pass that has one runs
+	 * again without the cache (§3.4): one that does not fit this
+	 * program's files is no span. */
+	if (k == 0 || d->r.bad || file >= d->C->nfiles || start > end ||
+	    end > diag_file(file)->len)
+		return sp;
+	sp.file = file;
+	sp.start = (uint32_t)start;
+	sp.end = (uint32_t)end;
+	return sp;
+}
+
+static struct decl *dec_static(struct rdec *d)
+{
+	uint32_t m = dec_mod(d);
+	const char *name = cache_get_str(&d->r, d->a);
+	uint64_t shrink = cache_get_u(&d->r);
+	if (d->r.bad || !name)
+		return d->r.bad = 1, NULL;
+	struct module *mod = d->C->R->p->mods[m];
+	struct decl *x = symtab_get(&mod->items, intern_cstr(&d->C->R->p->names, name));
+	if (!x || (uint64_t)shrinkable(x->ty) != shrink)
+		return d->r.bad = 1, NULL;
+	return x;
+}
+
+static uint32_t dec_fnref(struct rdec *d)
+{
+	uint32_t m = dec_mod(d);
+	uint64_t ord = cache_get_u(&d->r);
+	if (d->r.bad || ord >= d->C->count[m])
+		return d->r.bad = 1, 0;
+	return d->C->first[m] + (uint32_t)ord;
+}
+
+static struct sym dec_sym(struct rdec *d)
+{
+	struct sym s = {0, 0, 0, NULL};
+	uint64_t kind = cache_get_u(&d->r), in = cache_get_u(&d->r), param = cache_get_u(&d->r);
+	if (kind > SY_ANY || in > 1 || param >= ROOTS_MAX_PARAMS)
+		d->r.bad = 1;
+	s.kind = (uint8_t)kind;
+	s.in = (uint8_t)in;
+	s.param = (uint16_t)param;
+	if (kind == SY_STATIC)
+		s.decl = dec_static(d);
+	return s;
+}
+
+static void dec_summary(struct rdec *d, struct summary *S)
+{
+	S->nret = S->nst = S->ntr = S->nal = 0;
+	uint64_t n = cache_get_u(&d->r);
+	if (n > ROOTS_MAX_SUMMARY) {
+		d->r.bad = 1;
+		return;
+	}
+	S->nret = (uint32_t)n;
+	for (uint32_t i = 0; i < S->nret && !d->r.bad; i++)
+		S->ret[i] = dec_sym(d);
+	struct sentry *l[3] = {S->st, S->tr, S->al};
+	uint32_t *cnt[3] = {&S->nst, &S->ntr, &S->nal};
+	for (int k = 0; k < 3 && !d->r.bad; k++) {
+		n = cache_get_u(&d->r);
+		if (n > ROOTS_MAX_SUMMARY) {
+			d->r.bad = 1;
+			return;
+		}
+		*cnt[k] = (uint32_t)n;
+		for (uint32_t i = 0; i < n && !d->r.bad; i++) {
+			l[k][i].a = dec_sym(d);
+			l[k][i].b = dec_sym(d);
+			uint64_t why = cache_get_u(&d->r);
+			if (why > SE_LINK)
+				d->r.bad = 1;
+			l[k][i].why = (uint8_t)why;
+			l[k][i].sp = dec_span(d);
+			l[k][i].sp2 = dec_span(d);
+		}
+	}
+}
+
+static struct event *dec_events(struct rdec *d, uint32_t *n)
+{
+	uint64_t k = cache_get_u(&d->r);
+	*n = 0;
+	if (k > ROOTS_MAX_EVENTS || d->r.bad)
+		return d->r.bad = 1, NULL;
+	struct event *ev = arena_alloc(d->a, (k ? k : 1) * sizeof *ev);
+	for (uint32_t i = 0; i < k && !d->r.bad; i++) {
+		ev[i].s = cache_get_u(&d->r) ? dec_static(d) : NULL;
+		ev[i].sp = dec_span(d);
+		ev[i].dest = cache_get_str(&d->r, d->a);
+	}
+	*n = (uint32_t)k;
+	return ev;
+}
+
+/* Unit u's payload into its functions: summaries, events and
+ * specialisations. 0, or -1 when the payload names what this program does
+ * not have: then the unit's summaries are empty again, for rc_compute. */
+static int rc_load(struct rc *C, uint32_t u, const uint8_t *b, size_t n)
+{
+	struct rctx *R = C->R;
+	struct rdec d = {.C = C, .r = {b, n, 0, 0}, .a = &C->a};
+	static struct summary tmp;   /* 10 KB: not on the stack */
+	for (uint32_t k = C->ustart[u]; k < C->ustart[u + 1] && !d.r.bad; k++) {
+		uint32_t m = C->umem[k];
+		for (uint32_t j = 0; j < C->count[m] && !d.r.bad; j++) {
+			struct rcf *cf = &C->f[C->first[m] + j];
+			struct rfn *F = &R->fns[C->first[m] + j];
+			dec_summary(&d, &tmp);
+			if (tmp.nret || tmp.nst || tmp.ntr || tmp.nal) {
+				F->s = (struct summary *)&empty_summary;
+				*own_summary(R, F) = tmp;
+			}
+			cf->cev[0] = dec_events(&d, &cf->ncev[0]);
+			cf->cev[1] = dec_events(&d, &cf->ncev[1]);
+			uint64_t ni = cache_get_u(&d.r);
+			if (ni > ROOTS_MAX_DEC_INST) {
+				d.r.bad = 1;
+				break;
+			}
+			cf->inst = arena_alloc(&C->a, (ni ? ni : 1) * sizeof *cf->inst);
+			cf->ninst = cf->capinst = (uint32_t)ni;
+			for (uint32_t x = 0; x < ni && !d.r.bad; x++) {
+				cf->inst[x].callee = dec_fnref(&d);
+				cf->inst[x].key = cache_get_str(&d.r, &C->a);
+				cf->inst[x].sp = dec_span(&d);
+				if (!cf->inst[x].key)
+					d.r.bad = 1;
+			}
+		}
+	}
+	if (!d.r.bad && d.r.i == d.r.n)
+		return 0;
+	for (uint32_t k = C->ustart[u]; k < C->ustart[u + 1]; k++) {
+		uint32_t m = C->umem[k];
+		for (uint32_t j = 0; j < C->count[m]; j++) {
+			struct rcf *cf = &C->f[C->first[m] + j];
+			R->fns[C->first[m] + j].s = (struct summary *)&empty_summary;
+			cf->ncev[0] = cf->ncev[1] = 0;
+			cf->ninst = cf->capinst = 0;
+			cf->inst = NULL;
+		}
+	}
+	return -1;
+}
+
+/* The report round of a hit function: its events and specialisations as
+ * its analysis made them. */
+static void rc_replay(struct rc *C, uint32_t i)
+{
+	struct rctx *R = C->R;
+	struct rcf *cf = &C->f[i];
+	struct event *list[2] = {R->trunc, R->esc};
+	uint32_t *cnt[2] = {&R->ntrunc, &R->nesc};
+	for (int k = 0; k < 2; k++)
+		for (uint32_t j = 0; j < cf->ncev[k]; j++)
+			event(R, list[k], cnt[k], cf->cev[k][j].s, cf->cev[k][j].sp, cf->cev[k][j].dest);
+	for (uint32_t j = 0; j < cf->ninst; j++) {
+		struct rfn *f = &R->fns[cf->inst[j].callee];
+		const char *key = cf->inst[j].key;
+		int seen = 0;
+		for (int x = 0; x < f->ninst && !seen; x++)
+			seen = !strcmp(f->inst[x], key);
+		if (seen)
+			continue;
+		if (f->ninst == ROOTS_MAX_INSTANCES) {
+			C->replay_over = 1;   /* the run without the cache reports it */
+			continue;
+		}
+		f->inst[f->ninst++] = arena_strndup(&R->a, key, strlen(key));
+	}
+}
+
+/* instance()'s record of a specialisation, while a report round is
+ * recorded for the cache. */
+static void rc_note_inst(struct rctx *R, struct rfn *f, const char *key, span sp)
+{
+	struct rc *C = R->rc;
+	if (!C->recording)
+		return;
+	struct rcf *cf = &C->f[C->recording - 1];
+	if (cf->ninst == cf->capinst) {
+		uint32_t cap = cf->capinst ? 2 * cf->capinst : 8;
+		struct rinst *x = arena_alloc(&C->a, cap * sizeof *x);
+		if (cf->ninst)
+			memcpy(x, cf->inst, cf->ninst * sizeof *x);
+		cf->inst = x;
+		cf->capinst = cap;
+	}
+	cf->inst[cf->ninst++] = (struct rinst){(uint32_t)(f - R->fns),
+					       arena_strndup(&C->a, key, strlen(key)), sp};
+}
+
+/* ---- the units: modules, and cycles of calls between modules */
+
+/* The strongly connected components of the module graph whose edges are
+ * calls (and, for a call through a function value, every function used as
+ * one), in Tarjan's order: a unit after every unit it calls. Iterative. */
+static void rc_units(struct rc *C)
+{
+	struct rctx *R = C->R;
+	uint32_t nm = C->nmods ? C->nmods : 1;
+	/* the edges, deduplicated, as lists per module */
+	uint32_t *deg = arena_alloc(&C->a, (nm + 1) * sizeof *deg);
+	uint32_t *stamp = arena_alloc(&C->a, nm * sizeof *stamp);
+	uint32_t *adj = NULL, nadj = 0;
+	for (int pass = 0; pass < 2; pass++) {
+		memset(stamp, 0, nm * sizeof *stamp);
+		uint32_t *fill = pass ? arena_alloc(&C->a, nm * sizeof *fill) : NULL;
+		for (uint32_t m = 0; m < C->nmods; m++) {
+			for (uint32_t j = 0; j < C->count[m]; j++) {
+				struct cfg *g = R->fns[C->first[m] + j].g;
+				for (uint32_t b = 0; g && b < g->nb; b++)
+					for (uint32_t k = 0; k < g->b[b].n; k++) {
+						struct op *o = &g->b[b].ops[k];
+						uint32_t targets[ROOTS_MAX_FNVALS + 1], nt = 0;
+						if (o->k == O_CALL && o->callee)
+							targets[nt++] = C->f[o->callee - R->fns].mod;
+						if (o->k == O_CALLV)
+							for (uint32_t v = 0; v < R->nfnval; v++) {
+								struct node *fn = R->fnval[v]->node;
+								struct rfn *f = fn && fn->kind == N_FN
+										? find_rfn(R, fn) : NULL;
+								if (f)
+									targets[nt++] = C->f[f - R->fns].mod;
+							}
+						for (uint32_t t = 0; t < nt; t++) {
+							uint32_t to = targets[t];
+							if (stamp[to] == m + 1)
+								continue;
+							stamp[to] = m + 1;
+							if (pass == 0)
+								deg[m + 1]++;
+							else
+								adj[deg[m] + fill[m]++] = to;
+						}
+					}
+			}
+		}
+		if (pass == 0) {
+			for (uint32_t m = 0; m < C->nmods; m++)
+				deg[m + 1] += deg[m];
+			nadj = deg[C->nmods];
+			adj = arena_alloc(&C->a, (nadj ? nadj : 1) * sizeof *adj);
+		}
+	}
+	/* Tarjan */
+	uint32_t *index = arena_alloc(&C->a, nm * sizeof *index);
+	uint32_t *low = arena_alloc(&C->a, nm * sizeof *low);
+	uint8_t *on = arena_alloc(&C->a, nm);
+	uint32_t *stk = arena_alloc(&C->a, nm * sizeof *stk);
+	struct { uint32_t m, e; } *st = arena_alloc(&C->a, nm * 2 * sizeof(uint32_t));
+	C->ustart = arena_alloc(&C->a, (nm + 1) * sizeof *C->ustart);
+	C->umem = arena_alloc(&C->a, nm * sizeof *C->umem);
+	uint32_t next = 1, nstk = 0, nmem = 0;
+	for (uint32_t r = 0; r < C->nmods; r++) {
+		if (index[r])
+			continue;
+		uint32_t sp = 0;
+		st[sp].m = r;
+		st[sp++].e = deg[r];
+		index[r] = low[r] = next++;
+		stk[nstk++] = r;
+		on[r] = 1;
+		while (sp) {
+			uint32_t m = st[sp - 1].m;
+			if (st[sp - 1].e < deg[m + 1]) {
+				uint32_t to = adj[st[sp - 1].e++];
+				if (!index[to]) {
+					index[to] = low[to] = next++;
+					stk[nstk++] = to;
+					on[to] = 1;
+					st[sp].m = to;
+					st[sp++].e = deg[to];
+				} else if (on[to] && index[to] < low[m]) {
+					low[m] = index[to];
+				}
+				continue;
+			}
+			if (low[m] == index[m]) {
+				uint32_t u = C->nunits++, first = nmem;
+				C->ustart[u] = nmem;
+				uint32_t x;
+				do {
+					x = stk[--nstk];
+					on[x] = 0;
+					C->unit[x] = (int)u;
+					C->umem[nmem++] = x;
+				} while (x != m);
+				/* members by name, so that the key does not depend on the load order */
+				for (uint32_t i = first + 1; i < nmem; i++) {
+					uint32_t y = C->umem[i], j = i;
+					while (j > first && strcmp(R->p->mods[C->umem[j - 1]]->name,
+								   R->p->mods[y]->name) > 0) {
+						C->umem[j] = C->umem[j - 1];
+						j--;
+					}
+					C->umem[j] = y;
+				}
+			}
+			sp--;
+			if (sp && low[m] < low[st[sp - 1].m])
+				low[st[sp - 1].m] = low[m];
+		}
+	}
+	C->ustart[C->nunits] = nmem;
+	uint32_t nu = C->nunits ? C->nunits : 1;
+	C->ustate = arena_alloc(&C->a, nu);
+	C->uwhy = arena_alloc(&C->a, nu * sizeof *C->uwhy);
+	C->ukey = arena_alloc(&C->a, nu * sizeof *C->ukey);
+	C->upoisoned = arena_alloc(&C->a, nu);
+	C->nufns = arena_alloc(&C->a, nu * sizeof *C->nufns);
+	C->ufns = arena_alloc(&C->a, nu * sizeof *C->ufns);
+}
+
+/* The report: a line per module, in the order the modules were loaded. */
+static void rc_report(struct rc *C)
+{
+	for (uint32_t m = 0; m < C->nmods; m++) {
+		uint32_t u = (uint32_t)C->unit[m];
+		enum cache_verdict v = C->ustate[u] == RU_HIT ? CV_HIT
+				       : C->ustate[u] == RU_UNCACHED ? CV_UNCACHED
+				       : C->upoisoned[u] ? CV_POISONED : CV_MISS;
+		cache_note(C->c, C->R->p->mods[m]->name, v, C->uwhy[u]);
+	}
+}
+
+/* The functions of unit u, analysed to their fixpoint: the units it calls
+ * are final, so this is the program's fixpoint restricted to u (§3.1). */
+static void rc_compute(struct rc *C, uint32_t u)
+{
+	struct rctx *R = C->R;
+	uint64_t round = 0, bound = (uint64_t)C->nufns[u] * 4 * ROOTS_MAX_SUMMARY + 1;
+	do {
+		R->changed = 0;
+		for (uint32_t i = 0; i < C->nufns[u]; i++)
+			analyse(R, &R->fns[C->ufns[u][i]]);
+	} while (R->changed && ++round <= bound);
+	assert(!R->changed);
+}
+
+/* The summaries of every unit, from the cache or computed, callees first. */
+static void rc_summaries(struct rc *C, struct rfn **order)
+{
+	struct rctx *R = C->R;
+	for (uint32_t i = 0; i < R->nfns; i++)
+		C->nufns[C->unit[C->f[order[i] - R->fns].mod]]++;
+	for (uint32_t u = 0; u < C->nunits; u++) {
+		C->ufns[u] = arena_alloc(&C->a, (C->nufns[u] ? C->nufns[u] : 1) * sizeof **C->ufns);
+		C->nufns[u] = 0;
+	}
+	for (uint32_t i = 0; i < R->nfns; i++) {
+		uint32_t f = (uint32_t)(order[i] - R->fns), u = (uint32_t)C->unit[C->f[f].mod];
+		C->ufns[u][C->nufns[u]++] = f;
+	}
+	for (uint32_t u = 0; u < C->nunits; u++) {
+		const char *why = NULL;
+		if (rc_key(C, u, &why) != 0) {
+			C->ustate[u] = RU_UNCACHED;
+			C->uwhy[u] = why;
+		} else {
+			const uint8_t *b;
+			size_t n;
+			enum cache_status st = cache_lookup(C->c, &C->a, CACHE_KIND_ROOTS, C->ukey[u], &b, &n);
+			if (st == CACHE_HIT && rc_load(C, u, b, n) == 0) {
+				C->ustate[u] = RU_HIT;
+				continue;
+			}
+			if (st == CACHE_HIT || st == CACHE_POISONED) {
+				C->upoisoned[u] = 1;
+				const char *bad = st == CACHE_HIT
+						  ? "its payload names a module, static or function the "
+						    "program does not have"
+						  : C->c->last_error;
+				C->uwhy[u] = arena_strndup(&C->a, bad, strlen(bad));
+				fprintf(stderr, "mote: warning: the cache's entry for module '%s' failed its "
+					"check (%s): computed and written again\n",
+					R->p->mods[C->umem[C->ustart[u]]]->name, C->uwhy[u]);
+			} else if (st == CACHE_IO_ERR) {
+				C->ustate[u] = RU_UNCACHED;
+				C->uwhy[u] = arena_strndup(&C->a, C->c->last_error, strlen(C->c->last_error));
+			}
+		}
+		rc_compute(C, u);
+	}
+}
+
+static int roots_run(struct program *p, int dump, FILE *out, struct ir_cache *cache, int *over)
 {
 	int before = diag_error_count();
 	arena ctx = {0};  /* holds the context itself; R->a and R->scratch the rest */
@@ -3048,8 +4074,20 @@ int roots_check(struct program *p, int dump, FILE *out)
 	for (uint32_t i = 0; i < p->nmods; i++)
 		for (uint32_t j = 0; j < p->mods[i]->nfiles; j++)
 			find_fn_values(R, p->mods[i]->files[j].root);
+	
 	for (uint32_t i = 0; i < R->nfns; i++)
 		lower_fn(R, &R->fns[i]);
+	
+	struct rc C;
+	int use = 0;
+	if (cache && diag_error_count() == before) {
+		use = rc_init(&C, R, cache) == 0;
+		if (!use) {
+			for (uint32_t m = 0; m < p->nmods; m++)
+				cache_note(cache, p->mods[m]->name, CV_UNCACHED, "two modules have its name");
+			arena_free(&C.a);
+		}
+	}
 	if (diag_error_count() == before) {
 		/* Summaries only grow (add_ret, add_entry) and every list is
 		 * bounded, so each round that changes something adds at least one
@@ -3057,17 +4095,55 @@ int roots_check(struct program *p, int dump, FILE *out)
 		 * changing rounds. Callees first, so an acyclic call graph settles
 		 * in one round plus the confirming one, however deep it is. */
 		struct rfn **order = callee_order(R);
-		uint64_t round = 0, bound = (uint64_t)R->nfns * 4 * ROOTS_MAX_SUMMARY + 1;
-		do {
-			R->changed = 0;
-			for (uint32_t i = 0; i < R->nfns; i++)
-				analyse(R, order[i]);
-		} while (R->changed && ++round <= bound);
-		assert(!R->changed);
+		if (use) {
+			R->rc = &C;
+			rc_units(&C);
+			rc_summaries(&C, order);
+		} else {
+			uint64_t round = 0, bound = (uint64_t)R->nfns * 4 * ROOTS_MAX_SUMMARY + 1;
+			do {
+				R->changed = 0;
+				for (uint32_t i = 0; i < R->nfns; i++)
+					analyse(R, order[i]);
+			} while (R->changed && ++round <= bound);
+			assert(!R->changed);
+		}
 		R->report = 1;
-		for (uint32_t i = 0; i < R->nfns; i++)
+		for (uint32_t i = 0; i < R->nfns; i++) {
+			if (use && C.ustate[C.unit[C.f[i].mod]] == RU_HIT) {
+				rc_replay(&C, i);
+				continue;
+			}
+			if (use) {
+				C.f[i].ev0[0] = R->ntrunc;
+				C.f[i].ev0[1] = R->nesc;
+				C.recording = i + 1;
+			}
 			analyse(R, &R->fns[i]);
+			if (use) {
+				C.f[i].nev[0] = R->ntrunc - C.f[i].ev0[0];
+				C.f[i].nev[1] = R->nesc - C.f[i].ev0[1];
+				C.recording = 0;
+			}
+		}
 		static_check(R);
+	}
+	if (use) {
+		/* stored only from a pass that reported nothing: the caller runs
+		 * one that did again, without the cache (§3.4) */
+		if (diag_error_count() == before && !C.replay_over)
+			for (uint32_t u = 0; u < C.nunits; u++)
+				if (C.ustate[u] == RU_COMPUTE && rc_store(&C, u) != 0) {
+					C.ustate[u] = RU_UNCACHED;
+					C.uwhy[u] = arena_strndup(&C.a, cache->last_error[0] ? cache->last_error
+								  : "a static no entry can name",
+								  strlen(cache->last_error[0] ? cache->last_error
+									 : "a static no entry can name"));
+				}
+		rc_report(&C);
+		*over = C.replay_over;
+		R->rc = NULL;
+		arena_free(&C.a);
 	}
 	if (dump && diag_error_count() == before)
 		for (uint32_t i = 0; i < R->nfns; i++)
@@ -3078,6 +4154,36 @@ int roots_check(struct program *p, int dump, FILE *out)
 	if (p->root_sites && p->root_sites->n)
 		qsort(p->root_sites->s, p->root_sites->n, sizeof *p->root_sites->s, cmp_site);
 	return diag_error_count() - before;
+}
+
+/* With the cache (docs/cache.md §3.4): the pass runs with its messages
+ * held; one that reports nothing is the result, and its new units are
+ * stored. One that reports anything is forgotten and run again without
+ * the cache, so that every message comes from the analysis itself. Not for
+ * a dump, mote lsp's observer, --no-root-check or --check-roots (whose
+ * sites only the analysis records). */
+int roots_check(struct program *p, int dump, FILE *out)
+{
+	struct ir_cache *c = p->cache;
+	if (c && !dump && !observer && !quiet && !p->check_roots) {
+		uint32_t lines = c->nlines;
+		struct cache_stats stats = c->stats;
+		struct diag_held h;
+		int over = 0;
+		diag_hold(&h);
+		int n = roots_run(p, 0, NULL, c, &over);
+		int clean = n == 0 && diag_warning_count() == h.warnings && !over;
+		diag_unhold(&h, !clean);
+		if (clean)
+			return 0;
+		c->nlines = lines;
+		c->stats = stats;
+		p->root_sites = NULL;
+		for (uint32_t m = 0; m < p->nmods; m++)
+			cache_note(c, p->mods[m]->name, CV_UNCACHED,
+				   "the root pass reports an error, so it ran without the cache");
+	}
+	return roots_run(p, dump, out, NULL, NULL);
 }
 
 int roots_check_quiet(struct program *p)

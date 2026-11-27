@@ -177,6 +177,19 @@ jobs:
       - run: GOOSE="$RUNNER_TEMP/goose/build/goose" GOOSE_BENCH="$RUNNER_TEMP/goose/bench/goose" CC=clang sh bench/goose/run.sh ./mote . compare
       - run: sh bench/simd/run.sh ./mote . x86
 
+  # The build-time gates of Phase 4 task 86 (docs/cache.md §7): the
+  # synthetic 100 000-line project's clean build, a one-file edit and mote
+  # check. Timed on a shared runner, so run by hand (workflow dispatch) as
+  # speed-x86 is; the committed numbers (bench/cache/results.md) are the
+  # Mac's and the x86-64 timing box's. Not part of ci-finished.
+  build-gates:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: CC=clang ./build.sh
+      - run: sh bench/cache/run.sh ./mote
+
   ci-finished:
     if: always()
     needs: [build, build-debug, test, fuzz, fuzz-bytes, coverage, size, fmt, check-speed, lsp-speed, debuggers, net-tap, hal-linux]

@@ -17,6 +17,7 @@ static int nwarnings;
 static int last_suppressed;  /* notes follow the fate of their error */
 static diag_sink_fn sink;    /* mote lsp: diagnostics go here, not to stderr */
 static void *sink_ctx;
+static int held;             /* diag_hold(): counted, not printed */
 static diag_reader_fn reader;  /* mote lsp: open documents over the disk */
 static void *reader_ctx;
 
@@ -194,6 +195,8 @@ static void print_excerpt(span sp)
 DIAG_PRINTF(3, 0)
 static void emit(const char *level, span sp, const char *fmt, va_list ap)
 {
+	if (held)
+		return;
 	if (sink) {
 		to_sink(level, sp, fmt, ap);
 		return;
@@ -215,7 +218,7 @@ static int admit_error(void)
 		last_suppressed = 0;
 		return 1;
 	}
-	if (nerrors == DIAG_MAX_ERRORS + 1 && !sink)
+	if (nerrors == DIAG_MAX_ERRORS + 1 && !sink && !held)
 		fprintf(stderr, "mote: too many errors (limit %d), further errors suppressed\n",
 			DIAG_MAX_ERRORS);
 	last_suppressed = 1;
@@ -245,6 +248,8 @@ void note_at(span sp, const char *fmt, ...)
 void error_plain(const char *fmt, ...)
 {
 	if (!admit_error())
+		return;
+	if (held)
 		return;
 	va_list ap;
 	va_start(ap, fmt);
@@ -277,6 +282,8 @@ void warning_plain(const char *fmt, ...)
 	last_suppressed = nwarnings > DIAG_MAX_ERRORS;
 	if (last_suppressed)
 		return;
+	if (held)
+		return;
 	va_list ap;
 	va_start(ap, fmt);
 	if (sink) {
@@ -293,6 +300,25 @@ void warning_plain(const char *fmt, ...)
 int diag_error_count(void)
 {
 	return nerrors;
+}
+
+void diag_hold(struct diag_held *h)
+{
+	h->errors = nerrors;
+	h->warnings = nwarnings;
+	h->last_suppressed = last_suppressed;
+	h->held = held;
+	held = 1;
+}
+
+void diag_unhold(const struct diag_held *h, int forget)
+{
+	held = h->held;
+	if (forget) {
+		nerrors = h->errors;
+		nwarnings = h->warnings;
+		last_suppressed = h->last_suppressed;
+	}
 }
 
 int diag_warning_count(void)

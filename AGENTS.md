@@ -111,6 +111,7 @@ is the short version of the rules both of them set.
 | shared libraries both ways on the hosts (docs/host.md §19, docs/export.md §11): a program that imports through `[c] shared` (and bindgen), a dynamic ELF (PT_INTERP, DT_NEEDED, GLOB_DAT into a GOT, no PLT) or a Mach-O with more LC_LOAD_DYLIBs, `mote size`'s needed and imports lines and the loader's view read back / a Mote library as a .so or a signed .dylib with its header, its data stacks reserved by the first call / the tests: libm's hypot and zlib's crc32 natively and in `MOTE_CONTAINER_DYNAMIC` (a glibc image: `localhost/debian:arm64`), the CRC from C (clang; `zig cc -target aarch64-linux-gnu` for the .so) and from Python's ctypes (in `MOTE_CONTAINER_PYTHON` for Linux), each half skipped with a line where it cannot run (`UPDATE=1` rewrites `test/hw/host/expected/`) | `./mote build\|size\|run --host NAME PROJECT` (`[run] container_dynamic`, `MOTE_CONTAINER_DYNAMIC`), `./mote build --lib --host macos-aarch64\|linux-aarch64 FILE -o libNAME.dylib\|libNAME.so`, `sh test/hw/host/run.sh ./mote .`, `./test/run.sh test/host/shared` |
 | floats as the shortest text that reads back (docs/fmt.md §11: fmt.ryu on bit patterns, `fmt.write` of f32/f64, `fmt.sink.print` to any sink and stdout) / against 10 000 doubles and 10 000 floats natively, print.mt's output, the tables made again by this libc / the multipliers made again / std.str's tests natively | `sh test/fmt/ryu/run.sh ./mote .`, `tools/build.sh && build-tools/ryu_tables > std/fmt/ryu/tables.mt`, `sh test/str/host.sh ./mote .` |
 | type-check without code generation, and its speed against doc.pdf's 300 ms | `./mote check FILE`, `bench/check.sh` (`UPDATE=1` rewrites `bench/check.txt`) |
+| the cache under `.mote/cache/` (docs/cache.md: on for a project, the root pass's summaries per module, keyed by its root CFGs and its callees' interfaces): what it gave each module / without it (`MOTE_CACHE=DIR` for any program, `MOTE_CACHE=off`) / a sample of the tree's programs cold, warm and without it byte for byte, an entry poisoned by hand, stale keys, a root error / the build-time gates on the synthetic 100 000-line project: a clean build ≤ 8 s, a one-file edit ≤ 2 s, mote check ≤ 300 ms (`UPDATE=1` rewrites this machine's section of `bench/cache/results.md`) / the project alone | `./mote check\|build\|size FILE --cache`, `--no-cache`, `sh test/cache/run.sh ./mote .`, `sh bench/cache/run.sh [MOTE]`, `sh bench/cache/gen.sh DIR [NMODS] [NFNS]` |
 | each core's program and the statics it reaches (core blocks) | `./mote check --cores FILE` (`mote size`, `mote stack`: a line per core) |
 | core blocks on both parts: frames through a ring at four speed pairs, the SIO FIFO and a ring awaited asleep on core 0, size and stack per core locked, the write hook | `sh test/cores/run.sh ./mote .` (`UPDATE=1` rewrites `test/cores/expected/`) |
 | `return e from f` against the same parser with `?` on the ATtiny85 (within 8 bytes) / `Pool(T, N, gen)` against `Pool(T, N)`: one byte per slot and per link, nothing without gen | `sh test/return_from/size.sh ./mote .`, `sh test/pools/size.sh ./mote .` |
@@ -669,8 +670,16 @@ records, reader and dump) and of the Windows x86-64 host manifest
 `std/hal/hosts/windows_x86_64/`; `docs/dwarf64.md` is the spec of
 `src/dwarf64.c` (64-bit DWARF 5 for ELF64 and Mach-O, and the GDB and LLDB
 pretty-printer scripts); `docs/cache.md` is the spec of `src/cache.c` (the
-content-addressed IR cache under `.mote/cache/`: its key, its entries,
-tamper detection, atomic writes). When the code and its spec disagree, the code is wrong,
+content-addressed cache under `.mote/cache/`: on and off, the store, its
+keys and the compiler's tag, entries, poisoning, atomic writes, the byte
+coding), of the root pass's use of it (`src/roots.c` §7: units, keys,
+payloads, the replay, held messages and the run without the cache;
+`diag_hold` in `src/diag.c`), of `--cache`, `--no-cache` and `MOTE_CACHE`
+(`open_cache` in `src/driver.c`), of the build-time gates (`bench/cache/`,
+`test/cache/`) and of the speed work that met them (§8: `find_recursion`
+in `src/inline.c`, `mconst_run`'s worklist in `src/opt.c`, the module memo
+in `src/module.c`, keywords in `src/lex.c`, `program_find_proj` and the
+one load in `src/driver.c`). When the code and its spec disagree, the code is wrong,
 or the spec is changed first, in the same commit.
 
 ## Tests

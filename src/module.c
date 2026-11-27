@@ -383,7 +383,62 @@ static int arch_wanted(const char *arch, const char *const *files, size_t n, siz
 
 /* The module for path segments names[0..k), loading it on first use;
  * NULL if no candidate directory is a module. */
+static struct module *find_module_found(struct program *p, const char *const *names, uint32_t k);
+
+static uint32_t memo_hash(const char *key)
+{
+	return (uint32_t)(((uintptr_t)key >> 3) * 2654435761u);
+}
+
+/* The same, a name found once found again without asking the file system
+ * (docs/cache.md §8): every `use` of a module of a large project resolved
+ * its directory through realpath, which reads the working directory each
+ * time. The memo is keyed by the interned dotted name; a name that was
+ * not found is not kept. */
 static struct module *find_module_named(struct program *p, const char *const *names, uint32_t k)
+{
+	char dotted[1024];
+	size_t dl = 0;
+	for (uint32_t i = 0; i < k && dl < sizeof dotted; i++)
+		dl += (size_t)snprintf(dotted + dl, sizeof dotted - dl, "%s%s", i ? "." : "", names[i]);
+	if (dl >= sizeof dotted)
+		return find_module_found(p, names, k);
+	const char *key = intern(&p->names, dotted, dl);
+	uint32_t h = memo_hash(key);
+	for (uint32_t i = 0; p->memo && i < p->capmemo; i++) {
+		uint32_t at = (h + i) & (p->capmemo - 1);
+		if (!p->memo[at].key)
+			break;
+		if (p->memo[at].key == key)
+			return p->memo[at].m;
+	}
+	struct module *m = find_module_found(p, names, k);
+	if (!m)
+		return NULL;
+	if (2 * (p->nmemo + 1) > p->capmemo) {   /* doubled in the program's arena */
+		uint32_t cap = p->capmemo ? 2 * p->capmemo : 64;
+		struct module_memo *t = arena_alloc(&p->a, cap * sizeof *t);
+		for (uint32_t i = 0; i < p->capmemo; i++) {
+			if (!p->memo[i].key)
+				continue;
+			uint32_t at = memo_hash(p->memo[i].key) & (cap - 1);
+			while (t[at].key)
+				at = (at + 1) & (cap - 1);
+			t[at] = p->memo[i];
+		}
+		p->memo = t;
+		p->capmemo = cap;
+	}
+	uint32_t at = h & (p->capmemo - 1);
+	while (p->memo[at].key)
+		at = (at + 1) & (p->capmemo - 1);
+	p->memo[at].key = key;
+	p->memo[at].m = m;
+	p->nmemo++;
+	return m;
+}
+
+static struct module *find_module_found(struct program *p, const char *const *names, uint32_t k)
 {
 	char rel[1024] = "", dotted[1024] = "";
 	size_t len = 0;
@@ -523,6 +578,18 @@ static void find_root(struct program *p, const char *input)
 	}
 	p->root = arena_strndup(&p->a, base, strlen(base));
 	p->proj = p->root;
+}
+
+int program_find_proj(const char *input, char *buf, size_t cap)
+{
+	struct program q;
+	memset(&q, 0, sizeof q);
+	find_root(&q, input);
+	int found = q.toml && strlen(q.proj) < cap;
+	if (found)
+		snprintf(buf, cap, "%s", q.proj);
+	arena_free(&q.a);
+	return found;
 }
 
 /* ---- pass 1: declarations ------------------------------------------------ */

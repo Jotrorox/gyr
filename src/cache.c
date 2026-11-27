@@ -1,4 +1,5 @@
-/* Content-addressed IR cache implementation (Task 86, docs/cache.md). */
+/* The content-addressed cache's store and byte coding (docs/cache.md §2,
+ * §4, §5). */
 
 #define _XOPEN_SOURCE 700
 #define _DARWIN_C_SOURCE
@@ -9,97 +10,52 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* On-disk header layout (88 bytes, little-endian):
+/* The header (88 bytes, little-endian):
  *   [0..3]   magic "MCAC"
- *   [4..7]   version (u32)
- *   [8..11]  kind (u32: enum cache_entry_kind)
- *   [12..15] flags (u32, reserved = 0)
- *   [16..47] key[32] (SHA-256 content key, must match filename)
- *   [48..55] payload_len (u64)
- *   [56..87] payload_sha256[32] (SHA-256 over header[0..55] || payload)
- */
-#define CACHE_HDR_DIGEST_PREFIX 56u
+ *   [4..7]   version
+ *   [8..11]  kind (enum cache_kind)
+ *   [12..15] flags, 0
+ *   [16..47] the key, as the file is named
+ *   [48..55] the payload's length
+ *   [56..87] SHA-256 of header[0..55] and the payload */
+#define HDR_DIGESTED 56u
 
-/* Structured module blob magic + header:
- *   [0..3]   "MBLB"
- *   [4..35]  interface_digest[32]
- *   [36..39] ir_len (u32)
- *   [40..43] summary_len (u32)
- *   [44..47] root_spec_len (u32)
- *   [48..]   ir_bytes || summary_bytes || root_spec_bytes
- */
-#define CACHE_BLOB_MAGIC "MBLB"
-#define CACHE_BLOB_HDR_LEN 48u
-
-static void put_u32_le(uint8_t *p, uint32_t v)
+static void put32(uint8_t *p, uint32_t v)
 {
-	p[0] = (uint8_t)(v & 0xffu);
-	p[1] = (uint8_t)((v >> 8) & 0xffu);
-	p[2] = (uint8_t)((v >> 16) & 0xffu);
-	p[3] = (uint8_t)((v >> 24) & 0xffu);
+	for (int i = 0; i < 4; i++)
+		p[i] = (uint8_t)(v >> (8 * i));
 }
 
-static void put_u64_le(uint8_t *p, uint64_t v)
+static void put64(uint8_t *p, uint64_t v)
 {
-	put_u32_le(p, (uint32_t)(v & 0xffffffffu));
-	put_u32_le(p + 4, (uint32_t)(v >> 32));
+	put32(p, (uint32_t)v);
+	put32(p + 4, (uint32_t)(v >> 32));
 }
 
-static uint32_t get_u32_le(const uint8_t *p)
+static uint32_t get32(const uint8_t *p)
 {
-	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
-	       ((uint32_t)p[3] << 24);
+	return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
-static uint64_t get_u64_le(const uint8_t *p)
+static uint64_t get64(const uint8_t *p)
 {
-	return (uint64_t)get_u32_le(p) | ((uint64_t)get_u32_le(p + 4) << 32);
+	return (uint64_t)get32(p) | (uint64_t)get32(p + 4) << 32;
 }
 
-static void sha_u8(struct sha256 *s, uint8_t v)
-{
-	sha256_update(s, &v, 1);
-}
-
-static void sha_u32(struct sha256 *s, uint32_t v)
-{
-	uint8_t b[4];
-	put_u32_le(b, v);
-	sha256_update(s, b, sizeof b);
-}
-
-static void sha_u64(struct sha256 *s, uint64_t v)
-{
-	uint8_t b[8];
-	put_u64_le(b, v);
-	sha256_update(s, b, sizeof b);
-}
-
-static void sha_bytes(struct sha256 *s, const void *data, size_t len)
-{
-	sha_u64(s, (uint64_t)len);
-	if (len > 0 && data)
-		sha256_update(s, data, len);
-}
-
-static void set_err(struct ir_cache *c, const char *fmt, ...)
-	__attribute__((format(printf, 2, 3)));
+static void set_err(struct ir_cache *c, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 static void set_err(struct ir_cache *c, const char *fmt, ...)
 {
-	if (!c)
-		return;
 	va_list ap;
 	va_start(ap, fmt);
 	vsnprintf(c->last_error, sizeof c->last_error, fmt, ap);
 	va_end(ap);
-	if (c->diag_fp)
-		fprintf(c->diag_fp, "mote: cache: %s\n", c->last_error);
 }
 
 static int ensure_dir(const char *path)
@@ -109,580 +65,417 @@ static int ensure_dir(const char *path)
 		return S_ISDIR(st.st_mode) ? 0 : -1;
 	if (mkdir(path, 0755) == 0)
 		return 0;
-	if (errno == EEXIST) {
-		if (stat(path, &st) == 0 && S_ISDIR(st.st_mode))
-			return 0;
-	}
-	return -1;
+	return errno == EEXIST && stat(path, &st) == 0 && S_ISDIR(st.st_mode) ? 0 : -1;
 }
 
 static int mkdir_p(const char *path)
 {
+	char buf[CACHE_PATH_MAX];
 	size_t len = strlen(path);
-	if (len == 0 || len >= MOTE_CACHE_PATH_MAX)
+	if (len == 0 || len >= sizeof buf)
 		return -1;
-	char buf[MOTE_CACHE_PATH_MAX];
 	memcpy(buf, path, len + 1);
 	while (len > 1 && buf[len - 1] == '/')
-		buf[--len] = '\0';
-
-	for (size_t i = 1; i < len; i++) {
+		buf[--len] = 0;
+	for (size_t i = 1; i < len; i++)
 		if (buf[i] == '/') {
-			buf[i] = '\0';
+			buf[i] = 0;
 			if (ensure_dir(buf) != 0)
 				return -1;
 			buf[i] = '/';
 		}
-	}
 	return ensure_dir(buf);
 }
 
-static int write_all(int fd, const uint8_t *buf, size_t len)
+static int write_all(int fd, const uint8_t *b, size_t n)
 {
-	size_t off = 0;
-	while (off < len) {
-		ssize_t n = write(fd, buf + off, len - off);
-		if (n < 0) {
-			if (errno == EINTR)
-				continue;
+	while (n) {
+		ssize_t k = write(fd, b, n);
+		if (k < 0 && errno == EINTR)
+			continue;
+		if (k <= 0)
 			return -1;
-		}
-		if (n == 0)
-			return -1;
-		off += (size_t)n;
+		b += k;
+		n -= (size_t)k;
 	}
 	return 0;
 }
 
-static int read_all(int fd, uint8_t *buf, size_t len)
+static int read_all(int fd, uint8_t *b, size_t n)
 {
-	size_t off = 0;
-	while (off < len) {
-		ssize_t n = read(fd, buf + off, len - off);
-		if (n < 0) {
-			if (errno == EINTR)
-				continue;
+	while (n) {
+		ssize_t k = read(fd, b, n);
+		if (k < 0 && errno == EINTR)
+			continue;
+		if (k <= 0)
 			return -1;
-		}
-		if (n == 0)
-			return -1;
-		off += (size_t)n;
+		b += k;
+		n -= (size_t)k;
 	}
 	return 0;
 }
 
-static int cmp_import_digest(const void *pa, const void *pb)
-{
-	const struct cache_import_digest *a = (const struct cache_import_digest *)pa;
-	const struct cache_import_digest *b = (const struct cache_import_digest *)pb;
-	const char *na = a->name ? a->name : "";
-	const char *nb = b->name ? b->name : "";
-	int c = strcmp(na, nb);
-	if (c != 0)
-		return c;
-	return memcmp(a->digest, b->digest, SHA256_LEN);
-}
-
-static void compute_entry_integrity(const uint8_t hdr_prefix[CACHE_HDR_DIGEST_PREFIX],
-				    const uint8_t *payload, uint64_t payload_len,
-				    uint8_t out[SHA256_LEN])
+static void digest(const uint8_t hdr[HDR_DIGESTED], const uint8_t *payload, size_t n,
+		   uint8_t out[SHA256_LEN])
 {
 	struct sha256 s;
 	sha256_init(&s);
-	sha256_update(&s, hdr_prefix, CACHE_HDR_DIGEST_PREFIX);
-	if (payload_len > 0 && payload)
-		sha256_update(&s, payload, (size_t)payload_len);
+	sha256_update(&s, hdr, HDR_DIGESTED);
+	if (n)
+		sha256_update(&s, payload, n);
 	sha256_final(&s, out);
 }
 
-int cache_open_dir(struct ir_cache *c, const char *cache_dir)
+/* The executable mote runs as: argv0 when it names a path, else the first
+ * PATH entry that holds it. 0 when found, with its stat in *st. */
+static int find_exe(const char *argv0, struct stat *st)
 {
-	if (!c || !cache_dir || !*cache_dir)
+	if (!argv0 || !*argv0)
 		return -1;
+	if (strchr(argv0, '/'))
+		return stat(argv0, st);
+	const char *path = getenv("PATH");
+	while (path && *path) {
+		const char *end = strchr(path, ':');
+		size_t n = end ? (size_t)(end - path) : strlen(path);
+		char probe[CACHE_PATH_MAX];
+		size_t an = strlen(argv0);
+		if (n && n + an + 2 <= sizeof probe) {
+			memcpy(probe, path, n);
+			probe[n] = '/';
+			memcpy(probe + n + 1, argv0, an + 1);
+			if (stat(probe, st) == 0 && S_ISREG(st->st_mode))
+				return 0;
+		}
+		path = end ? end + 1 : NULL;
+	}
+	return -1;
+}
+
+int cache_open(struct ir_cache *c, const char *dir, const char *argv0)
+{
 	memset(c, 0, sizeof *c);
-	size_t len = strlen(cache_dir);
-	while (len > 1 && cache_dir[len - 1] == '/')
+	size_t len = dir ? strlen(dir) : 0;
+	while (len > 1 && dir[len - 1] == '/')
 		len--;
-	if (len == 0 || len >= sizeof c->dir) {
-		set_err(c, "cache directory path too long");
+	if (len == 0 || len + 80 >= sizeof c->dir) {   /* room for /xx/<64>.mcache and a temp name */
+		set_err(c, "the cache directory's path is empty or longer than CACHE_PATH_MAX (%u)",
+			CACHE_PATH_MAX);
 		return -1;
 	}
-	memcpy(c->dir, cache_dir, len);
-	c->dir[len] = '\0';
+	memcpy(c->dir, dir, len);
+	c->dir[len] = 0;
 	if (mkdir_p(c->dir) != 0) {
-		set_err(c, "cannot create cache directory '%s': %s", c->dir, strerror(errno));
+		set_err(c, "cannot make the cache directory '%s': %s", c->dir, strerror(errno));
 		return -1;
 	}
+	/* the compiler's identity (§2) */
+	struct cache_buf w = {.a = &c->a};
+	cache_put_u(&w, CACHE_VERSION);
+	cache_put_str(&w, __DATE__ " " __TIME__);
+	struct stat st;
+	if (find_exe(argv0, &st) == 0) {
+		cache_put_u(&w, (uint64_t)st.st_size);
+		cache_put_u(&w, (uint64_t)st.st_ino);
+		cache_put_u(&w, (uint64_t)st.st_mtime);
+#if defined(__APPLE__)
+		cache_put_u(&w, (uint64_t)st.st_mtimespec.tv_nsec);
+#else
+		cache_put_u(&w, (uint64_t)st.st_mtim.tv_nsec);
+#endif
+	}
+	sha256(w.b, w.n, c->tag);
 	return 0;
 }
 
-int cache_open(struct ir_cache *c, const char *project_root)
+void cache_close(struct ir_cache *c)
 {
-	if (!c || !project_root || !*project_root)
-		return -1;
-	size_t rlen = strlen(project_root);
-	while (rlen > 1 && project_root[rlen - 1] == '/')
-		rlen--;
-	char dir[MOTE_CACHE_PATH_MAX];
-	int n;
-	if (rlen == 1 && project_root[0] == '/')
-		n = snprintf(dir, sizeof dir, "/.mote/cache");
-	else
-		n = snprintf(dir, sizeof dir, "%.*s/.mote/cache", (int)rlen, project_root);
-	if (n < 0 || (size_t)n >= sizeof dir) {
-		memset(c, 0, sizeof *c);
-		set_err(c, "project root path too long");
-		return -1;
-	}
-	return cache_open_dir(c, dir);
+	arena_free(&c->a);
+	c->lines = NULL;
+	c->nlines = c->caplines = 0;
 }
 
-void cache_set_diag(struct ir_cache *c, FILE *fp)
-{
-	if (c)
-		c->diag_fp = fp;
-}
-
-void cache_key_compute(const struct cache_key_input *in, uint8_t key_out[SHA256_LEN])
+void cache_key(const struct ir_cache *c, enum cache_kind kind, const void *material, size_t n,
+	       uint8_t key[SHA256_LEN])
 {
 	struct sha256 s;
+	uint8_t b[8];
 	sha256_init(&s);
-
-	/* 1. Compiler version / ABI tag + format magic. */
-	sha256_update(&s, MOTE_CACHE_MAGIC, MOTE_CACHE_MAGIC_LEN);
-	sha_u32(&s, MOTE_CACHE_VERSION);
-	if (in && in->compiler_tag) {
-		sha_u8(&s, 1);
-		sha_bytes(&s, in->compiler_tag, strlen(in->compiler_tag));
-	} else {
-		sha_u8(&s, 0);
-	}
-
-	/* 2. Module source bytes. */
-	sha_bytes(&s, in ? in->source : NULL, in ? in->source_len : 0);
-
-	/* 3. Canonically sorted imports' interface digests. */
-	uint32_t nimp = (in && in->imports) ? in->nimports : 0;
-	sha_u32(&s, nimp);
-	if (nimp > 0) {
-		struct cache_import_digest stack_buf[32];
-		struct cache_import_digest *sorted = stack_buf;
-		if (nimp > 32) {
-			sorted = (struct cache_import_digest *)malloc(
-				(size_t)nimp * sizeof *sorted);
-			if (!sorted)
-				abort();
-		}
-		memcpy(sorted, in->imports, (size_t)nimp * sizeof *sorted);
-		qsort(sorted, nimp, sizeof *sorted, cmp_import_digest);
-		for (uint32_t i = 0; i < nimp; i++) {
-			const char *nm = sorted[i].name ? sorted[i].name : "";
-			sha_bytes(&s, nm, strlen(nm));
-			sha256_update(&s, sorted[i].digest, SHA256_LEN);
-		}
-		if (sorted != stack_buf)
-			free(sorted);
-	}
-
-	/* 4. Target/host manifest digest. */
-	if (in && in->target_digest) {
-		sha_u8(&s, 1);
-		sha256_update(&s, in->target_digest, SHA256_LEN);
-	} else {
-		sha_u8(&s, 0);
-	}
-
-	/* 5. mote.lock digest (explicit presence flag). */
-	if (in && in->lock_digest) {
-		sha_u8(&s, 1);
-		sha256_update(&s, in->lock_digest, SHA256_LEN);
-	} else {
-		sha_u8(&s, 0);
-	}
-
-	/* 6. Optional caller root-pattern digest (per-root specialisations). */
-	if (in && in->root_digest) {
-		sha_u8(&s, 1);
-		sha256_update(&s, in->root_digest, SHA256_LEN);
-	} else {
-		sha_u8(&s, 0);
-	}
-
-	sha256_final(&s, key_out);
-}
-
-void cache_root_pattern_digest(const char *callee, uint64_t root_mask, const void *extra,
-			       size_t extra_len, uint8_t out[SHA256_LEN])
-{
-	struct sha256 s;
-	sha256_init(&s);
-	sha256_update(&s, "MROOT", 5);
-	const char *nm = callee ? callee : "";
-	sha_bytes(&s, nm, strlen(nm));
-	sha_u64(&s, root_mask);
-	sha_bytes(&s, extra, extra_len);
-	sha256_final(&s, out);
+	sha256_update(&s, CACHE_MAGIC, 4);
+	put32(b, CACHE_VERSION);
+	put32(b + 4, (uint32_t)kind);
+	sha256_update(&s, b, 8);
+	sha256_update(&s, c->tag, SHA256_LEN);
+	put64(b, (uint64_t)n);
+	sha256_update(&s, b, 8);
+	if (n)
+		sha256_update(&s, material, n);
+	sha256_final(&s, key);
 }
 
 void cache_key_hex(const uint8_t key[SHA256_LEN], char hex[65])
 {
 	static const char lut[] = "0123456789abcdef";
-	for (size_t i = 0; i < SHA256_LEN; i++) {
+	for (int i = 0; i < SHA256_LEN; i++) {
 		hex[2 * i] = lut[key[i] >> 4];
-		hex[2 * i + 1] = lut[key[i] & 0x0fu];
+		hex[2 * i + 1] = lut[key[i] & 15];
 	}
-	hex[64] = '\0';
-}
-
-static int cache_fanout_dir(const struct ir_cache *c, const char hex[65], char *buf,
-			    size_t buf_cap)
-{
-	int n = snprintf(buf, buf_cap, "%s/%c%c", c->dir, hex[0], hex[1]);
-	return (n < 0 || (size_t)n >= buf_cap) ? -1 : 0;
+	hex[64] = 0;
 }
 
 int cache_entry_path(const struct ir_cache *c, const uint8_t key[SHA256_LEN], char *buf,
-		     size_t buf_cap)
+		     size_t cap)
 {
-	if (!c || !key || !buf || buf_cap == 0)
-		return -1;
 	char hex[65];
 	cache_key_hex(key, hex);
-	int n = snprintf(buf, buf_cap, "%s/%c%c/%s.mcache", c->dir, hex[0], hex[1], hex);
-	return (n < 0 || (size_t)n >= buf_cap) ? -1 : 0;
+	int n = snprintf(buf, cap, "%s/%c%c/%s.mcache", c->dir, hex[0], hex[1], hex);
+	return n < 0 || (size_t)n >= cap ? -1 : 0;
 }
 
-enum cache_status cache_get(struct ir_cache *c, arena *a, const uint8_t key[SHA256_LEN],
-			    struct cache_entry *out)
+enum cache_status cache_lookup(struct ir_cache *c, arena *a, enum cache_kind kind,
+			       const uint8_t key[SHA256_LEN], const uint8_t **payload, size_t *len)
 {
-	if (!c || !a || !key || !out)
-		return CACHE_IO_ERR;
-	memset(out, 0, sizeof *out);
-	c->last_error[0] = '\0';
-
-	char path[MOTE_CACHE_PATH_MAX];
+	char path[CACHE_PATH_MAX + 128];
+	*payload = NULL;
+	*len = 0;
+	c->last_error[0] = 0;
 	if (cache_entry_path(c, key, path, sizeof path) != 0) {
-		set_err(c, "cache entry path overflow");
+		set_err(c, "the entry's path is longer than CACHE_PATH_MAX (%u)", CACHE_PATH_MAX);
 		return CACHE_IO_ERR;
 	}
-
 	int fd = open(path, O_RDONLY);
 	if (fd < 0) {
-		if (errno == ENOENT) {
-			c->stats.misses++;
+		if (errno == ENOENT)
 			return CACHE_MISS;
-		}
-		set_err(c, "cannot open cache entry '%s': %s", path, strerror(errno));
+		set_err(c, "cannot open '%s': %s", path, strerror(errno));
 		return CACHE_IO_ERR;
 	}
-
 	struct stat st;
-	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-		close(fd);
-		c->stats.poisoned++;
-		set_err(c, "cache poisoned: '%s' is not a regular file", path);
-		return CACHE_POISONED;
-	}
-
-	if (st.st_size < 0 || (uint64_t)st.st_size < MOTE_CACHE_HEADER_LEN) {
-		close(fd);
-		c->stats.poisoned++;
-		set_err(c, "cache poisoned: '%s' truncated (%" PRId64 " bytes < %u header)",
-			path, (int64_t)st.st_size, MOTE_CACHE_HEADER_LEN);
-		return CACHE_POISONED;
-	}
-
-	uint64_t file_size = (uint64_t)st.st_size;
-	if (file_size > MOTE_CACHE_MAX_ENTRY) {
-		close(fd);
-		c->stats.poisoned++;
-		set_err(c, "cache poisoned: '%s' exceeds maximum entry size (%" PRIu64 " bytes)",
-			path, file_size);
-		return CACHE_POISONED;
-	}
-
-	uint8_t hdr[MOTE_CACHE_HEADER_LEN];
-	if (read_all(fd, hdr, sizeof hdr) != 0) {
-		close(fd);
-		c->stats.poisoned++;
-		set_err(c, "cache poisoned: '%s' short read on header", path);
-		return CACHE_POISONED;
-	}
-	c->stats.bytes_read += sizeof hdr;
-
-	if (memcmp(hdr, MOTE_CACHE_MAGIC, MOTE_CACHE_MAGIC_LEN) != 0) {
-		close(fd);
-		c->stats.poisoned++;
-		set_err(c, "cache poisoned: '%s' bad magic (expected '%s')", path,
-			MOTE_CACHE_MAGIC);
-		return CACHE_POISONED;
-	}
-
-	uint32_t version = get_u32_le(hdr + 4);
-	uint32_t kind = get_u32_le(hdr + 8);
-	uint32_t flags = get_u32_le(hdr + 12);
-	const uint8_t *file_key = hdr + 16;
-	uint64_t payload_len = get_u64_le(hdr + 48);
-	const uint8_t *file_digest = hdr + 56;
-
-	if (version != MOTE_CACHE_VERSION) {
-		close(fd);
-		c->stats.poisoned++;
-		set_err(c, "cache poisoned: '%s' version mismatch (got %u, want %u)", path,
-			version, MOTE_CACHE_VERSION);
-		return CACHE_POISONED;
-	}
-
-	if (kind < CACHE_KIND_MODULE_IR || kind > CACHE_KIND_ROOT_SPEC || flags != 0) {
-		close(fd);
-		c->stats.poisoned++;
-		set_err(c, "cache poisoned: '%s' invalid header metadata (kind=%u, flags=%u)",
-			path, kind, flags);
-		return CACHE_POISONED;
-	}
-
-	if (payload_len != file_size - MOTE_CACHE_HEADER_LEN) {
-		close(fd);
-		c->stats.poisoned++;
-		set_err(c,
-			"cache poisoned: '%s' length mismatch (header=%" PRIu64
-			", actual=%" PRIu64 ")",
-			path, payload_len, file_size - MOTE_CACHE_HEADER_LEN);
-		return CACHE_POISONED;
-	}
-
-	if (memcmp(file_key, key, SHA256_LEN) != 0) {
-		close(fd);
-		c->stats.poisoned++;
-		set_err(c, "cache poisoned: '%s' embedded key does not match filename key", path);
-		return CACHE_POISONED;
-	}
-
-	uint8_t *payload = NULL;
-	if (payload_len > 0) {
-		payload = (uint8_t *)arena_alloc(a, (size_t)payload_len);
-		if (read_all(fd, payload, (size_t)payload_len) != 0) {
-			close(fd);
-			c->stats.poisoned++;
-			set_err(c, "cache poisoned: '%s' truncated payload", path);
-			return CACHE_POISONED;
-		}
-		c->stats.bytes_read += payload_len;
+	uint8_t hdr[CACHE_HEADER_LEN];
+	const char *why = NULL;
+	uint64_t size = 0, plen = 0;
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
+		why = "not a regular file";
+	else if ((size = (uint64_t)st.st_size) < CACHE_HEADER_LEN)
+		why = "shorter than its header";
+	else if (size > CACHE_MAX_ENTRY)
+		why = "longer than CACHE_MAX_ENTRY";
+	else if (read_all(fd, hdr, sizeof hdr) != 0)
+		why = "its header cannot be read";
+	else if (memcmp(hdr, CACHE_MAGIC, 4) != 0)
+		why = "its magic is wrong";
+	else if (get32(hdr + 4) != CACHE_VERSION)
+		why = "another version wrote it";
+	else if (get32(hdr + 8) != (uint32_t)kind || get32(hdr + 12) != 0)
+		why = "its kind or flags are wrong";
+	else if ((plen = get64(hdr + 48)) != size - CACHE_HEADER_LEN)
+		why = "its length is not the header's";
+	else if (memcmp(hdr + 16, key, SHA256_LEN) != 0)
+		why = "its key is not its name";
+	uint8_t *b = NULL;
+	if (!why && plen) {
+		b = arena_alloc(a, (size_t)plen);
+		if (read_all(fd, b, (size_t)plen) != 0)
+			why = "its payload cannot be read";
 	}
 	close(fd);
-
-	uint8_t computed[SHA256_LEN];
-	compute_entry_integrity(hdr, payload, payload_len, computed);
-	if (memcmp(computed, file_digest, SHA256_LEN) != 0) {
-		c->stats.poisoned++;
-		set_err(c,
-			"cache poisoned: '%s' SHA-256 integrity mismatch; discarding and recomputing",
-			path);
+	if (!why) {
+		uint8_t d[SHA256_LEN];
+		digest(hdr, b, (size_t)plen, d);
+		if (memcmp(d, hdr + 56, SHA256_LEN) != 0)
+			why = "its SHA-256 does not match its contents";
+	}
+	if (why) {
+		set_err(c, "%s: %s", path, why);
 		return CACHE_POISONED;
 	}
-
-	out->version = version;
-	out->kind = kind;
-	memcpy(out->key, file_key, SHA256_LEN);
-	memcpy(out->payload_sha256, file_digest, SHA256_LEN);
-	out->payload_len = payload_len;
-	out->payload = payload;
-
-	c->stats.hits++;
+	c->stats.bytes_read += size;
+	*payload = b;
+	*len = (size_t)plen;
 	return CACHE_HIT;
 }
 
-int cache_put(struct ir_cache *c, const struct cache_entry *entry)
+int cache_store(struct ir_cache *c, enum cache_kind kind, const uint8_t key[SHA256_LEN],
+		const uint8_t *payload, size_t len)
 {
-	if (!c || !entry)
-		return -1;
-	c->last_error[0] = '\0';
-
-	uint32_t kind = entry->kind ? entry->kind : CACHE_KIND_MODULE_IR;
-	if (kind < CACHE_KIND_MODULE_IR || kind > CACHE_KIND_ROOT_SPEC) {
-		set_err(c, "invalid cache entry kind %u", kind);
-		return -1;
-	}
-	if (entry->payload_len > 0 && !entry->payload) {
-		set_err(c, "NULL payload with non-zero length");
+	char hex[65], sub[CACHE_PATH_MAX + 128], final[CACHE_PATH_MAX + 128],
+		tmp[CACHE_PATH_MAX + 256];
+	c->last_error[0] = 0;
+	if (len > CACHE_MAX_ENTRY - CACHE_HEADER_LEN) {
+		set_err(c, "an entry of %zu bytes is longer than CACHE_MAX_ENTRY (%u)", len,
+			CACHE_MAX_ENTRY);
 		return -1;
 	}
-	if (entry->payload_len > MOTE_CACHE_MAX_ENTRY - MOTE_CACHE_HEADER_LEN) {
-		set_err(c, "cache entry payload exceeds maximum size");
-		return -1;
-	}
-
-	char hex[65];
-	cache_key_hex(entry->key, hex);
-
-	char sub[MOTE_CACHE_PATH_MAX];
-	if (cache_fanout_dir(c, hex, sub, sizeof sub) != 0) {
-		set_err(c, "cache fan-out path overflow");
-		return -1;
-	}
+	cache_key_hex(key, hex);
+	snprintf(sub, sizeof sub, "%s/%c%c", c->dir, hex[0], hex[1]);
 	if (ensure_dir(sub) != 0) {
-		set_err(c, "cannot create cache subdir '%s': %s", sub, strerror(errno));
+		set_err(c, "cannot make '%s': %s", sub, strerror(errno));
 		return -1;
 	}
-
-	char final_path[MOTE_CACHE_PATH_MAX];
-	if (cache_entry_path(c, entry->key, final_path, sizeof final_path) != 0) {
-		set_err(c, "cache final path overflow");
-		return -1;
-	}
-
-	uint8_t hdr[MOTE_CACHE_HEADER_LEN];
-	memcpy(hdr, MOTE_CACHE_MAGIC, MOTE_CACHE_MAGIC_LEN);
-	put_u32_le(hdr + 4, MOTE_CACHE_VERSION);
-	put_u32_le(hdr + 8, kind);
-	put_u32_le(hdr + 12, 0u);
-	memcpy(hdr + 16, entry->key, SHA256_LEN);
-	put_u64_le(hdr + 48, entry->payload_len);
-	compute_entry_integrity(hdr, entry->payload, entry->payload_len, hdr + 56);
-
-	/* Create a unique sibling temporary file in the same directory for atomic rename. */
-	char tmp_path[MOTE_CACHE_PATH_MAX];
+	cache_entry_path(c, key, final, sizeof final);
+	uint8_t hdr[CACHE_HEADER_LEN];
+	memcpy(hdr, CACHE_MAGIC, 4);
+	put32(hdr + 4, CACHE_VERSION);
+	put32(hdr + 8, (uint32_t)kind);
+	put32(hdr + 12, 0);
+	memcpy(hdr + 16, key, SHA256_LEN);
+	put64(hdr + 48, (uint64_t)len);
+	digest(hdr, payload, len, hdr + 56);
 	int fd = -1;
-	unsigned long pid = (unsigned long)getpid();
-	for (unsigned attempt = 0; attempt < 64; attempt++) {
-		uint64_t seq = ++c->tmp_seq;
-		int n = snprintf(tmp_path, sizeof tmp_path, "%s/.tmp.%.16s.%lu.%" PRIu64, sub, hex,
-				 pid, seq);
-		if (n < 0 || (size_t)n >= sizeof tmp_path) {
-			set_err(c, "cache temp path overflow");
-			return -1;
-		}
-		fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL, 0644);
-		if (fd >= 0)
-			break;
-		if (errno != EEXIST) {
-			set_err(c, "cannot create temp cache file '%s': %s", tmp_path,
-				strerror(errno));
+	for (int attempt = 0; attempt < 64 && fd < 0; attempt++) {
+		snprintf(tmp, sizeof tmp, "%s/.tmp.%.16s.%ld.%" PRIu64, sub, hex, (long)getpid(),
+			 ++c->tmp_seq);
+		fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0644);
+		if (fd < 0 && errno != EEXIST) {
+			set_err(c, "cannot make '%s': %s", tmp, strerror(errno));
 			return -1;
 		}
 	}
 	if (fd < 0) {
-		set_err(c, "could not allocate unique temp file in '%s'", sub);
+		set_err(c, "no free temporary name in '%s'", sub);
 		return -1;
 	}
-
-	if (write_all(fd, hdr, sizeof hdr) != 0 ||
-	    (entry->payload_len > 0 &&
-	     write_all(fd, entry->payload, (size_t)entry->payload_len) != 0)) {
-		int saved = errno;
-		close(fd);
-		unlink(tmp_path);
-		set_err(c, "write failed for '%s': %s", tmp_path, strerror(saved));
+	int bad = write_all(fd, hdr, sizeof hdr) != 0 || (len && write_all(fd, payload, len) != 0);
+	if (close(fd) != 0)
+		bad = 1;
+	if (bad || rename(tmp, final) != 0) {
+		set_err(c, "cannot write '%s': %s", final, strerror(errno));
+		unlink(tmp);
 		return -1;
 	}
-
-	if (close(fd) != 0) {
-		int saved = errno;
-		unlink(tmp_path);
-		set_err(c, "close failed for '%s': %s", tmp_path, strerror(saved));
-		return -1;
-	}
-
-	if (rename(tmp_path, final_path) != 0) {
-		int saved = errno;
-		unlink(tmp_path);
-		set_err(c, "atomic rename '%s' -> '%s' failed: %s", tmp_path, final_path,
-			strerror(saved));
-		return -1;
-	}
-
 	c->stats.writes++;
-	c->stats.bytes_written += sizeof hdr + entry->payload_len;
+	c->stats.bytes_written += sizeof hdr + len;
 	return 0;
 }
 
-int cache_remove(struct ir_cache *c, const uint8_t key[SHA256_LEN])
+void cache_note(struct ir_cache *c, const char *module, enum cache_verdict v, const char *why)
 {
-	if (!c || !key)
-		return -1;
-	char path[MOTE_CACHE_PATH_MAX];
-	if (cache_entry_path(c, key, path, sizeof path) != 0)
-		return -1;
-	if (unlink(path) != 0 && errno != ENOENT) {
-		set_err(c, "cannot remove cache entry '%s': %s", path, strerror(errno));
-		return -1;
+	switch (v) {
+	case CV_HIT: c->stats.hits++; break;
+	case CV_MISS: c->stats.misses++; break;
+	case CV_POISONED: c->stats.poisoned++; break;
+	case CV_UNCACHED: c->stats.uncached++; break;
 	}
+	if (c->nlines == CACHE_REPORT_MAX) {
+		c->dropped++;
+		return;
+	}
+	if (c->nlines == c->caplines) {   /* doubled in the cache's arena */
+		uint32_t cap = c->caplines ? 2 * c->caplines : 64;
+		struct cache_line *l = arena_alloc(&c->a, cap * sizeof *l);
+		if (c->nlines)
+			memcpy(l, c->lines, c->nlines * sizeof *l);
+		c->lines = l;
+		c->caplines = cap;
+	}
+	struct cache_line *l = &c->lines[c->nlines++];
+	l->module = arena_strndup(&c->a, module, strlen(module));
+	l->v = v;
+	l->why = why ? arena_strndup(&c->a, why, strlen(why)) : NULL;
+}
+
+/* ---- the byte coding ------------------------------------------------------ */
+
+void cache_reserve(struct cache_buf *w, size_t more)
+{
+	if (w->n + more <= w->cap)
+		return;
+	size_t cap = w->cap ? w->cap : 256;
+	while (cap < w->n + more)
+		cap *= 2;
+	uint8_t *b = arena_alloc(w->a, cap);
+	if (w->n)
+		memcpy(b, w->b, w->n);
+	w->b = b;
+	w->cap = cap;
+}
+
+void cache_put_u(struct cache_buf *w, uint64_t v)
+{
+	cache_reserve(w, 10);
+	cache_put_u_raw(w, v);
+}
+
+void cache_put_i(struct cache_buf *w, int64_t v)
+{
+	cache_put_u(w, ((uint64_t)v << 1) ^ (uint64_t)(v >> 63));
+}
+
+void cache_put_bytes(struct cache_buf *w, const void *p, size_t n)
+{
+	cache_reserve(w, n);
+	if (n)
+		memcpy(w->b + w->n, p, n);
+	w->n += n;
+}
+
+void cache_put_str(struct cache_buf *w, const char *s)
+{
+	if (!s) {
+		cache_put_u(w, 0);
+		return;
+	}
+	size_t n = strlen(s);
+	cache_put_u(w, n + 1);
+	cache_put_bytes(w, s, n);
+}
+
+uint64_t cache_get_u(struct cache_rd *r)
+{
+	uint64_t v = 0;
+	for (int shift = 0; shift < 64; shift += 7) {
+		if (r->i >= r->n) {
+			r->bad = 1;
+			return 0;
+		}
+		uint8_t b = r->b[r->i++];
+		v |= (uint64_t)(b & 0x7f) << shift;
+		if (!(b & 0x80))
+			return v;
+	}
+	r->bad = 1;
 	return 0;
 }
 
-uint8_t *cache_blob_encode(arena *a, const struct cache_module_blob *blob, size_t *out_len)
+int64_t cache_get_i(struct cache_rd *r)
 {
-	if (!a || !blob || !out_len)
+	uint64_t u = cache_get_u(r);
+	return (int64_t)(u >> 1) ^ -(int64_t)(u & 1);
+}
+
+void cache_get_bytes(struct cache_rd *r, void *p, size_t n)
+{
+	if (r->bad || n > r->n - r->i) {
+		r->bad = 1;
+		memset(p, 0, n);
+		return;
+	}
+	memcpy(p, r->b + r->i, n);
+	r->i += n;
+}
+
+const char *cache_get_str(struct cache_rd *r, arena *a)
+{
+	uint64_t n = cache_get_u(r);
+	if (r->bad || n == 0)
 		return NULL;
-	size_t total = CACHE_BLOB_HDR_LEN + (size_t)blob->ir_len + (size_t)blob->summary_len +
-		       (size_t)blob->root_spec_len;
-	uint8_t *buf = (uint8_t *)arena_alloc(a, total);
-	memcpy(buf, CACHE_BLOB_MAGIC, 4);
-	memcpy(buf + 4, blob->interface_digest, SHA256_LEN);
-	put_u32_le(buf + 36, blob->ir_len);
-	put_u32_le(buf + 40, blob->summary_len);
-	put_u32_le(buf + 44, blob->root_spec_len);
-
-	size_t off = CACHE_BLOB_HDR_LEN;
-	if (blob->ir_len > 0 && blob->ir_bytes) {
-		memcpy(buf + off, blob->ir_bytes, blob->ir_len);
-		off += blob->ir_len;
+	n--;
+	if (n > CACHE_STR_MAX || n > r->n - r->i) {
+		r->bad = 1;
+		return NULL;
 	}
-	if (blob->summary_len > 0 && blob->summary_bytes) {
-		memcpy(buf + off, blob->summary_bytes, blob->summary_len);
-		off += blob->summary_len;
-	}
-	if (blob->root_spec_len > 0 && blob->root_spec_bytes) {
-		memcpy(buf + off, blob->root_spec_bytes, blob->root_spec_len);
-		off += blob->root_spec_len;
-	}
-	*out_len = total;
-	return buf;
-}
-
-int cache_blob_decode(const uint8_t *buf, size_t len, struct cache_module_blob *out)
-{
-	if (!buf || !out || len < CACHE_BLOB_HDR_LEN)
-		return -1;
-	if (memcmp(buf, CACHE_BLOB_MAGIC, 4) != 0)
-		return -1;
-	uint32_t ir_len = get_u32_le(buf + 36);
-	uint32_t sum_len = get_u32_le(buf + 40);
-	uint32_t spec_len = get_u32_le(buf + 44);
-	uint64_t need = (uint64_t)CACHE_BLOB_HDR_LEN + ir_len + sum_len + spec_len;
-	if (need != (uint64_t)len)
-		return -1;
-
-	memset(out, 0, sizeof *out);
-	memcpy(out->interface_digest, buf + 4, SHA256_LEN);
-	size_t off = CACHE_BLOB_HDR_LEN;
-	out->ir_len = ir_len;
-	out->ir_bytes = ir_len ? buf + off : NULL;
-	off += ir_len;
-	out->summary_len = sum_len;
-	out->summary_bytes = sum_len ? buf + off : NULL;
-	off += sum_len;
-	out->root_spec_len = spec_len;
-	out->root_spec_bytes = spec_len ? buf + off : NULL;
-	return 0;
+	const char *s = arena_strndup(a, (const char *)r->b + r->i, (size_t)n);
+	r->i += (size_t)n;
+	return s;
 }
 
 const char *cache_status_str(enum cache_status st)
 {
 	switch (st) {
-	case CACHE_HIT:
-		return "hit";
-	case CACHE_MISS:
-		return "miss";
-	case CACHE_POISONED:
-		return "poisoned";
-	case CACHE_IO_ERR:
-		return "io_error";
+	case CACHE_HIT: return "hit";
+	case CACHE_MISS: return "miss";
+	case CACHE_POISONED: return "poisoned";
+	case CACHE_IO_ERR: return "io error";
 	}
-	return "unknown";
-}
-
-const char *cache_last_error(const struct ir_cache *c)
-{
-	return c ? c->last_error : "";
+	return "?";
 }

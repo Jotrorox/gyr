@@ -1045,9 +1045,32 @@ static int mi_frame_store(const struct x64_mi *m, int64_t *lo, int64_t *hi)
  * 8-byte store to [rsp + d] leaves its register holding d until the
  * register or the slot is written. Calls, raw bytes, pushes and pops end
  * what is known. */
+static int mi_writes_memory(const struct x64_mi *m)
+{
+	switch (m->kind) {
+	case XM_MOV_MR: case XM_MOV_MI: case XM_ALU_MR: case XM_ALU_MI: case XM_XCHG_MR:
+	case XM_LOCK_XADD: case XM_LOCK_CMPXCHG: case XM_SSE_MR: case XM_STORE_SYM: case XM_RAW:
+	case XM_PUSH_R: case XM_CALL_SYM: case XM_CALL_GOT: case XM_CALL_R: case XM_SYSCALL:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* A reload of a spill slot that a register still holds becomes a move from
+ * that register (or nothing): along a stretch with no label in it, each
+ * 8-byte store to [rsp + d] leaves its register holding d until the
+ * register or the slot is written. Calls, raw bytes, pushes and pops end
+ * what is known. The same for a load of 4 or 8 bytes from [base + d] right
+ * after the store of its register there, until base or the register is
+ * written or anything else is stored. */
 static void forward_reloads(struct x64_fn *fn, uint32_t from)
 {
 	int64_t held[16];
+	struct {
+		uint8_t base, reg, sz, live;
+		int32_t disp;
+	} st = {0, 0, 0, 0, 0};
 	for (int r = 0; r < 16; r++)
 		held[r] = INT64_MIN;
 	for (uint32_t k = from; k < fn->nmi; k++) {
@@ -1055,6 +1078,22 @@ static void forward_reloads(struct x64_fn *fn, uint32_t from)
 		if (m->kind == XM_LABEL) {
 			for (int r = 0; r < 16; r++)
 				held[r] = INT64_MIN;
+			st.live = 0;
+			continue;
+		}
+		/* a load right after the store of its register to the same place */
+		if (st.live && m->kind == XM_MOV_RM && m->sz == st.sz && !m->mem.rip_rel &&
+		    m->mem.base == st.base && m->mem.index == X64_NO_REG && m->mem.disp == st.disp) {
+			uint8_t rd = m->rd & 15u;
+			if (rd == st.reg && m->sz == X64_SZ64) {
+				m->kind = XM_DEAD;
+				continue;
+			}
+			m->kind = XM_MOV_RR;
+			m->rs = st.reg;
+			held[rd] = INT64_MIN;
+			if (rd == st.base)
+				st.live = 0;
 			continue;
 		}
 		/* a reload: mov r, [rsp + d] of 8 or 4 bytes */
@@ -1064,8 +1103,10 @@ static void forward_reloads(struct x64_fn *fn, uint32_t from)
 			for (int r = 0; r < 16 && src < 0; r++)
 				if (held[r] == m->mem.disp)
 					src = r;
+			uint8_t rd = m->rd & 15u;
+			if (st.live && (rd == st.base || rd == st.reg))
+				st.live = 0;
 			if (src >= 0) {
-				uint8_t rd = m->rd & 15u;
 				if (rd == (uint8_t)src && m->sz == X64_SZ64) {
 					m->kind = XM_DEAD;
 					continue;
@@ -1075,15 +1116,17 @@ static void forward_reloads(struct x64_fn *fn, uint32_t from)
 				held[rd] = m->mem.disp;
 				continue;
 			}
-			held[m->rd & 15u] = m->sz == X64_SZ64 ? m->mem.disp : INT64_MIN;
+			held[rd] = m->sz == X64_SZ64 ? m->mem.disp : INT64_MIN;
 			continue;
 		}
+		if (mi_writes_memory(m))
+			st.live = 0;
 		int64_t lo = 0, hi = 0;
-		int st = mi_frame_store(m, &lo, &hi);
-		if (st == 2) {
+		int fs = mi_frame_store(m, &lo, &hi);
+		if (fs == 2) {
 			for (int r = 0; r < 16; r++)
 				held[r] = INT64_MIN;
-		} else if (st == 1) {
+		} else if (fs == 1) {
 			for (int r = 0; r < 16; r++)
 				if (held[r] != INT64_MIN && held[r] < hi && lo < held[r] + 8)
 					held[r] = INT64_MIN;
@@ -1091,15 +1134,28 @@ static void forward_reloads(struct x64_fn *fn, uint32_t from)
 				held[m->rs & 15u] = m->mem.disp;
 			continue;
 		}
+		if (m->kind == XM_MOV_MR && (m->sz == X64_SZ64 || m->sz == X64_SZ32) && !m->mem.rip_rel &&
+		    m->mem.index == X64_NO_REG && m->mem.base != X64_RSP && m->mem.base != X64_NO_REG &&
+		    (m->mem.base & 15u) != (m->rs & 15u)) {
+			st.base = m->mem.base;
+			st.reg = m->rs & 15u;
+			st.sz = m->sz;
+			st.disp = m->mem.disp;
+			st.live = 1;
+			continue;
+		}
 		uint32_t w = mi_gpr_writes(m);
 		if (w == UINT32_MAX) {
 			for (int r = 0; r < 16; r++)
 				held[r] = INT64_MIN;
+			st.live = 0;
 			continue;
 		}
 		for (int r = 0; r < 16; r++)
 			if (w >> r & 1u)
 				held[r] = INT64_MIN;
+		if (st.live && ((w >> st.base) & 1u || (w >> st.reg) & 1u))
+			st.live = 0;
 	}
 }
 
@@ -1115,91 +1171,9 @@ static uint8_t *loop_heads(struct x64_ctx *C, const struct ir_func *f)
 	if (nb < 2)
 		return head;
 	arena tmp = {0};
-	uint32_t *rpo = arena_alloc(&tmp, nb * sizeof *rpo), *order = arena_alloc(&tmp, nb * sizeof *order);
-	uint32_t *idom = arena_alloc(&tmp, nb * sizeof *idom), *stk = arena_alloc(&tmp, nb * sizeof *stk);
-	uint32_t *kid = arena_alloc(&tmp, nb * sizeof *kid);
-	uint8_t *seen = arena_alloc(&tmp, nb);
-	memset(seen, 0, nb);
-	/* the postorder by an explicit stack, then reversed */
-	uint32_t sp = 0, npo = 0;
-	stk[sp] = 0;
-	kid[sp++] = 0;
-	seen[0] = 1;
-	while (sp) {
-		uint32_t b = stk[sp - 1u];
-		const struct ir_block *bb = &f->blocks[b];
-		const struct ir_insn *t = bb->n ? &bb->ins[bb->n - 1u] : NULL;
-		uint32_t ns = t ? t->nsucc : 0u;
-		if (kid[sp - 1u] < ns) {
-			uint32_t s = t->succ[kid[sp - 1u]++];
-			if (s < nb && !seen[s]) {
-				seen[s] = 1;
-				stk[sp] = s;
-				kid[sp++] = 0;
-			}
-			continue;
-		}
-		order[npo++] = b;
-		sp--;
-	}
-	for (uint32_t b = 0; b < nb; b++)
-		rpo[b] = UINT32_MAX;
-	for (uint32_t k = 0; k < npo; k++)
-		rpo[order[npo - 1u - k]] = k;
-	/* the predecessors, as one table */
-	uint32_t *pstart = arena_alloc(&tmp, (nb + 1u) * sizeof *pstart), npreds = 0;
-	memset(pstart, 0, (nb + 1u) * sizeof *pstart);
-	for (uint32_t p = 0; p < nb; p++) {
-		const struct ir_block *pb = &f->blocks[p];
-		const struct ir_insn *t = pb->n ? &pb->ins[pb->n - 1u] : NULL;
-		for (uint32_t j = 0; t && j < t->nsucc; j++)
-			if (t->succ[j] < nb) {
-				pstart[t->succ[j] + 1u]++;
-				npreds++;
-			}
-	}
-	for (uint32_t b = 0; b < nb; b++)
-		pstart[b + 1u] += pstart[b];
-	uint32_t *pred = arena_alloc(&tmp, (npreds + 1u) * sizeof *pred);
-	uint32_t *pfill = arena_alloc(&tmp, nb * sizeof *pfill);
-	memcpy(pfill, pstart, nb * sizeof *pfill);
-	for (uint32_t p = 0; p < nb; p++) {
-		const struct ir_block *pb = &f->blocks[p];
-		const struct ir_insn *t = pb->n ? &pb->ins[pb->n - 1u] : NULL;
-		for (uint32_t j = 0; t && j < t->nsucc; j++)
-			if (t->succ[j] < nb)
-				pred[pfill[t->succ[j]]++] = p;
-	}
-	for (uint32_t b = 0; b < nb; b++)
-		idom[b] = UINT32_MAX;
-	idom[0] = 0;
-	for (int changed = 1; changed;) {
-		changed = 0;
-		for (uint32_t k = 1; k < npo; k++) {
-			uint32_t b = order[npo - 1u - k], nd = UINT32_MAX;
-			for (uint32_t q = pstart[b]; q < pstart[b + 1u]; q++) {
-				uint32_t p = pred[q];
-				if (idom[p] == UINT32_MAX)
-					continue;
-				if (nd == UINT32_MAX) {
-					nd = p;
-					continue;
-				}
-				uint32_t x = p, y = nd;
-				while (x != y) {
-					while (rpo[x] > rpo[y])
-						x = idom[x];
-					while (rpo[y] > rpo[x])
-						y = idom[y];
-				}
-				nd = x;
-			}
-			if (nd != UINT32_MAX && idom[b] != nd) {
-				idom[b] = nd;
-				changed = 1;
-			}
-		}
-	}
+	struct x64_cfg cfg;
+	x64_cfg_build(&tmp, f, &cfg);
+	const uint32_t *idom = cfg.idom;
 	for (uint32_t t = 0; t < nb; t++) {
 		const struct ir_block *tb = &f->blocks[t];
 		if (!tb->n || idom[t] == UINT32_MAX)
@@ -1207,13 +1181,7 @@ static uint8_t *loop_heads(struct x64_ctx *C, const struct ir_func *f)
 		const struct ir_insn *term = &tb->ins[tb->n - 1u];
 		for (uint32_t j = 0; j < term->nsucc; j++) {
 			uint32_t h = term->succ[j];
-			if (h == 0 || h > t || h >= nb)
-				continue;
-			/* h dominates t */
-			uint32_t x = t;
-			while (x != h && x != 0)
-				x = idom[x];
-			if (x != h)
+			if (h == 0 || h > t || h >= nb || !x64_dominates(&cfg, h, t))
 				continue;
 			/* the block before h: falls into it from inside the loop? */
 			const struct ir_block *pb = &f->blocks[h - 1u];
@@ -1221,10 +1189,7 @@ static uint8_t *loop_heads(struct x64_ctx *C, const struct ir_func *f)
 			int falls = !pt || pt->op == IR_BR || pt->op == IR_CBR;
 			if (falls && pt)
 				falls = pt->succ[0] == h || (pt->op == IR_CBR && pt->succ[1] == h);
-			uint32_t y = h - 1u;
-			while (falls && idom[y] != UINT32_MAX && y != h && y != 0)
-				y = idom[y];
-			if (!falls || y != h)
+			if (!falls || !x64_dominates(&cfg, h, h - 1u))
 				head[h] = 1;
 		}
 	}
@@ -1377,10 +1342,31 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 	 * that takes at most 10 bytes of nops, which run only on the way in
 	 * from outside the loop (docs/x64.md §6.6) */
 	uint8_t *head = (C->flags & HOST_OPT_SPEED) ? loop_heads(C, f) : NULL;
+	g.body_lbl = arena_alloc(C->a, (f->nblocks + 1u) * sizeof *g.body_lbl);
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		g.body_lbl[b] = g.ra.ploop && g.ra.pentry[b] ? x64_new_label(C) : g.blk_lbl[b];
 	for (uint32_t b = 0; b < f->nblocks; b++) {
-		if (head && head[b])
-			x64_emit(C, XM_ALIGN)->imm = 10;
-		x64_place_label(C, g.blk_lbl[b]);
+		/* a loop keeping spilled values in registers: its head loads them
+		 * on the way in, and the branches back go past the loads (§4) */
+		uint32_t L = g.ra.ploop ? g.ra.ploop[b] : UINT32_MAX;
+		if (L != UINT32_MAX && g.ra.pentry[b]) {
+			x64_place_label(C, g.blk_lbl[b]);
+			for (uint32_t k = 0; k < g.ra.loops[L].np; k++) {
+				const struct x64_promo *p = &g.ra.promo[g.ra.loops[L].p0 + k];
+				const struct x64_loc *l = &g.ra.loc[p->reg];
+				x64_em_mov_rm(C, X64_SZ64, p->r[0], x64_mem_disp(X64_RSP, (int32_t)(g.spill_base + l->off)));
+				if (l->cls == X64C_PAIR)
+					x64_em_mov_rm(C, X64_SZ64, p->r[1],
+						      x64_mem_disp(X64_RSP, (int32_t)(g.spill_base + l->off + 8u)));
+			}
+			if (head && head[b])
+				x64_emit(C, XM_ALIGN)->imm = 10;
+			x64_place_label(C, g.body_lbl[b]);
+		} else {
+			if (head && head[b])
+				x64_emit(C, XM_ALIGN)->imm = 10;
+			x64_place_label(C, g.blk_lbl[b]);
+		}
 		const struct ir_block *bb = &f->blocks[b];
 		for (uint32_t i = 0; i < bb->n; i++) {
 			g.skip_next = 0;

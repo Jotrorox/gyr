@@ -1,27 +1,27 @@
 function                                    bytes    frame
 _start                                         26        0
-main.poll                                    4096      320
-exec.full.run                                1302       96
-server.poll                                  5190      400
+main.poll                                    3724      320
+exec.full.run                                1286       96
+server.poll                                  4770      400
 os.socket.tcp.read.poll                      1098      128
 std.fmt.add_str[ram,flash]                    103       64
-std.fmt.add_u64                               318       64
-os.stdio.out                                  220       80
+std.fmt.add_u64                               245       64
+os.stdio.out                                  217       80
 os.sys.sockaddr_in                            137       64
 os.wake.ready.poll                            808      240
-std.fmt.put                                   111       32
+std.fmt.put                                   105       32
 os.wake.io.poll                               765      224
-os.wake.take                                  283       32
+os.wake.take                                  277       32
 os.wake.finish                                219       48
 exec.event.now                                155       48
-os.uring.open                                1546      368
-os.uring.push                                 436      144
-os.uring.put32                                175       32
-os.uring.get32                                125        8
+os.uring.open                                1498      368
+os.uring.push                                 428      144
+os.uring.put32                                157       32
+os.uring.get32                                119        8
 os.uring.map                                  136       64
-os.uring.put32[mapped]                        175       32
-os.uring.enter                                253      112
-os.uring.reap                                 503       32
+os.uring.put32[mapped]                        157       32
+os.uring.enter                                245      112
+os.uring.reap                                 492       32
 os.uring.put64[mapped]                        123       48
 __mote_trap                                    69       40
 __mote_exit                                    17       16
@@ -55,13 +55,13 @@ exec.ready                                      1      bss
 exec.tq_when                                    8      bss
 exec.tq_who                                     2      bss
 
-text 18389, rodata 541, data 96, bss 94752, imports 0; image 20576 bytes
+text 17376, rodata 541, data 96, bss 94752, imports 0; image 20576 bytes
 
 linux-x86_64 image: ELF64, static, 20576 bytes
 wake source: io_uring
 ELF64 EXEC, x86-64, entry 0x4000f0, 3 program headers, 0 section headers
   type         offset     vaddr              filesz     memsz      flags align
-  LOAD         0x00000000 0x0000000000400000 0x00004aed 0x00004aed R E   0x1000
+  LOAD         0x00000000 0x0000000000400000 0x000046ed 0x000046ed R E   0x1000
   LOAD         0x00005000 0x0000000000405000 0x00000060 0x00017280 RW    0x1000
   GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
 --- exit 0

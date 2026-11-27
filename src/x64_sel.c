@@ -111,6 +111,7 @@ struct val {
 	uint8_t kind;
 	uint8_t cls;
 	uint8_t r[2];
+	uint8_t shadow;  /* V_REG of a value kept in registers through a loop: off its slot */
 	uint32_t off;   /* from rsp */
 	uint64_t imm;
 };
@@ -154,8 +155,18 @@ static struct val val_reg(const struct x64_cg *g, uint32_t r)
 	struct val v = val_none();
 	if (r >= g->f->nregs)
 		return v;
-	if (r == g->alias_from && g->alias_in)
-		r = g->alias_to;
+	if (r == g->alias_from && g->alias_in) {
+		v = val_reg(g, g->alias_to);
+		if (g->alias_word) {
+			if (v.kind == V_REG)
+				v.r[0] = v.r[1];
+			else if (v.kind == V_STACK)
+				v.off += 8u;
+			v.cls = X64C_GPR;
+			v.shadow = 0;   /* read only */
+		}
+		return v;
+	}
 	const struct x64_loc *l = &g->ra.loc[r];
 	v.cls = l->cls;
 	if (l->kind == X64L_REG) {
@@ -165,6 +176,18 @@ static struct val val_reg(const struct x64_cg *g, uint32_t r)
 	} else if (l->kind == X64L_STACK) {
 		v.kind = V_STACK;
 		v.off = g->spill_base + l->off;
+		/* in a loop that keeps it in registers: those, written through */
+		if (g->ra.ploop && g->cur_block < g->f->nblocks && g->ra.ploop[g->cur_block] != UINT32_MAX) {
+			const struct x64_ploop *L = &g->ra.loops[g->ra.ploop[g->cur_block]];
+			for (uint32_t k = 0; k < L->np; k++)
+				if (g->ra.promo[L->p0 + k].reg == r) {
+					v.kind = V_REG;
+					v.r[0] = g->ra.promo[L->p0 + k].r[0];
+					v.r[1] = g->ra.promo[L->p0 + k].r[1];
+					v.shadow = 1;
+					break;
+				}
+		}
 	} else if (l->kind == X64L_FRAME) {
 		v.kind = V_FRAME;
 		v.off = g->slot_off[l->off] + (uint32_t)l->disp;
@@ -218,6 +241,8 @@ static void store_gpr(struct x64_cg *g, const struct val *d, int w, uint8_t src)
 	if (d->kind == V_REG) {
 		if (d->r[w] != src)
 			x64_em_mov_rr(g->C, X64_SZ64, d->r[w], src);
+		if (d->shadow)
+			x64_em_mov_mr(g->C, X64_SZ64, SP(d->off + 8u * (uint32_t)w), src);
 	} else if (d->kind == V_STACK) {
 		x64_em_mov_mr(g->C, X64_SZ64, SP(d->off + 8u * (uint32_t)w), src);
 	}
@@ -318,10 +343,14 @@ static void copy_val(struct x64_cg *g, const struct val *d, const struct val *s)
 				x64_em_mov_rr(g->C, X64_SZ64, X64_SCR3, s->r[0]);
 				x64_em_mov_rr(g->C, X64_SZ64, d->r[0], s->r[1]);
 				x64_em_mov_rr(g->C, X64_SZ64, d->r[1], X64_SCR3);
-				return;
+			} else {
+				x64_em_mov_rr(g->C, X64_SZ64, d->r[1], s->r[1]);
+				x64_em_mov_rr(g->C, X64_SZ64, d->r[0], s->r[0]);
 			}
-			x64_em_mov_rr(g->C, X64_SZ64, d->r[1], s->r[1]);
-			x64_em_mov_rr(g->C, X64_SZ64, d->r[0], s->r[0]);
+			if (d->shadow) {
+				x64_em_mov_mr(g->C, X64_SZ64, SP(d->off), d->r[0]);
+				x64_em_mov_mr(g->C, X64_SZ64, SP(d->off + 8u), d->r[1]);
+			}
 			return;
 		}
 		uint8_t r0 = load_gpr(g, s, 0, dst_gpr(d, 0, X64_SCR0));
@@ -684,6 +713,14 @@ static void emit_icmp(struct x64_cg *g, const struct type *t, const struct val *
 	uint8_t ra = load_gpr(g, a, 0, X64_SCR0);
 	if (b->kind == V_IMM && (sz == X64_SZ32 || ((int64_t)b->imm >= INT32_MIN && (int64_t)b->imm <= INT32_MAX))) {
 		x64_em_alu_ri(g->C, X64_ALU_CMP, sz, ra, sz == X64_SZ32 ? (int32_t)(uint32_t)b->imm : (int64_t)b->imm);
+		return;
+	}
+	if (b->kind == V_STACK) {   /* a spilled operand: cmp's memory form */
+		struct x64_mi *mi = x64_emit(g->C, XM_ALU_RM);
+		mi->aux = X64_ALU_CMP;
+		mi->sz = sz;
+		mi->rd = ra;
+		mi->mem = SP(b->off);
 		return;
 	}
 	uint8_t rb = load_gpr(g, b, 0, X64_SCR3);
@@ -1807,6 +1844,40 @@ static uint8_t alu3(struct x64_cg *g, enum x64_alu op, uint8_t w, uint8_t rd, ui
 	return rd;
 }
 
+/* rd = a op c (rd the result's register or rax): a moved into rd once, c
+ * a register, a spill slot as the memory operand, or an immediate that
+ * fits; the result's register. */
+static uint8_t alu_val(struct x64_cg *g, enum x64_alu op, uint8_t w, uint8_t rd, struct val a, struct val c,
+		       int comm)
+{
+	struct x64_ctx *C = g->C;
+	if (comm && c.kind == V_REG && c.r[0] == rd && !(a.kind == V_REG && a.r[0] == rd)) {
+		struct val t = a;
+		a = c;
+		c = t;
+	}
+	if (c.kind == V_REG && c.r[0] == rd && !(a.kind == V_REG && a.r[0] == rd))
+		rd = X64_SCR0;   /* sub rd, a - rd: in rax, moved after */
+	if (a.kind == V_REG)
+		mov_if(C, X64_SZ64, rd, a.r[0]);
+	else
+		mov_if(C, X64_SZ64, rd, load_gpr(g, &a, 0, rd));
+	if (c.kind == V_REG) {
+		x64_em_alu_rr(C, op, w, rd, c.r[0]);
+	} else if (c.kind == V_STACK) {
+		struct x64_mi *mi = x64_emit(C, XM_ALU_RM);
+		mi->aux = (uint8_t)op;
+		mi->sz = w;
+		mi->rd = rd;
+		mi->mem = SP(c.off);
+	} else if (c.kind == V_IMM && (w == X64_SZ32 || ((int64_t)c.imm >= INT32_MIN && (int64_t)c.imm <= INT32_MAX))) {
+		x64_em_alu_ri(C, op, w, rd, w == X64_SZ32 ? (int32_t)(uint32_t)c.imm : (int64_t)c.imm);
+	} else {
+		x64_em_alu_rr(C, op, w, rd, load_gpr(g, &c, 0, X64_SCR3));
+	}
+	return rd;
+}
+
 static void imul_rr(struct x64_cg *g, uint8_t w, uint8_t rd, uint8_t rs)
 {
 	struct x64_mi *m = x64_emit(g->C, XM_IMUL_RR);
@@ -2121,6 +2192,16 @@ static int emit_folded_access(struct x64_cg *g, const struct ir_insn *nx, struct
 	return 0;
 }
 
+/* The bytes an element step of ex's array takes (1 when not an array) */
+static uint32_t elem_size(const struct x64_cg *g, const struct ir_insn *ex)
+{
+	struct type *at = pointee(g, &ex->a[0]);
+	if (!at || at->kind != TY_ARRAY || !at->a)
+		return 1u;
+	type_layout(at->a);
+	return x64_align_up(at->a->size, at->a->align ? at->a->align : 1u);
+}
+
 /* A shift by an immediate (in, at i), the opposite shift of the same
  * register by the rest of its width, and the or, xor or add of the two:
  * one rotate (docs/x64.md §5). 1 when done (skip_next set). */
@@ -2158,6 +2239,34 @@ static int fold_rotate(struct x64_cg *g, const struct ir_block *bl, uint32_t i, 
 	}
 	g->skip_next = 2;
 	return 1;
+}
+
+/* The label a branch from block `from` to block `to` goes to: past the
+ * loads of the registers a loop keeps values in when the branch comes from
+ * a block that keeps them too (§4) */
+uint32_t x64_succ_label(const struct x64_cg *g, uint32_t from, uint32_t to)
+{
+	if (g->ra.ploop && to < g->f->nblocks && from < g->f->nblocks) {
+		uint32_t L = g->ra.ploop[to];
+		if (L != UINT32_MAX && g->ra.pentry[to] && g->ra.ploop[from] == L)
+			return g->body_lbl[to];
+	}
+	return g->blk_lbl[to];
+}
+
+/* A conditional branch from block b: to tb when cc holds, else to fb;
+ * nothing for a successor that is the next block and the label after it */
+static void emit_cbranch(struct x64_cg *g, uint32_t b, enum x64_cc cc, uint32_t tb, uint32_t fb)
+{
+	uint32_t tl = x64_succ_label(g, b, tb), fl = x64_succ_label(g, b, fb);
+	int tnext = tb == b + 1u && tl == g->blk_lbl[tb], fnext = fb == b + 1u && fl == g->blk_lbl[fb];
+	if (tnext) {
+		x64_em_jcc(g->C, (enum x64_cc)(cc ^ 1), fl);
+	} else {
+		x64_em_jcc(g->C, cc, tl);
+		if (!fnext)
+			x64_em_jmp(g->C, fl);
+	}
 }
 
 /* ---- The dispatch -------------------------------------------------------------------- */
@@ -2218,6 +2327,22 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 		struct val d = dst_val(g, in);
 		if (d.kind == V_NONE)
 			break;
+		/* a 64-bit index plus or minus a constant, read once, by the element
+		 * right after it: the element's displacement takes the constant */
+		const struct ir_insn *ex = i + 1u < bl->n ? &bl->ins[i + 1u] : NULL;
+		if ((in->op == IR_ADD || in->op == IR_SUB) && ex && ex->op == IR_ELEM && dt &&
+		    !x64_is_float(dt) && x64_scalar_size(dt) == 8 && in->a[0].kind == IRO_REG &&
+		    in->a[1].kind == IRO_IMM && in->a[1].imm > -(1 << 20) && in->a[1].imm < (1 << 20) &&
+		    g->uses[in->dst] == 1 && ex->a[1].kind == IRO_REG && ex->a[1].reg == in->dst &&
+		    !(ex->a[0].kind == IRO_REG && ex->a[0].reg == in->dst) && in->a[0].reg < g->f->nregs &&
+		    x64_reg_class(rty(g, in->a[0].reg)) == X64C_GPR && elem_size(g, ex) <= (1u << 10)) {
+			g->alias_from = in->dst;
+			g->alias_to = in->a[0].reg;
+			g->alias_in = ex;
+			g->alias_word = 0;
+			g->alias_disp = in->op == IR_ADD ? in->a[1].imm : -in->a[1].imm;
+			break;
+		}
 		struct val a = val_of(g, &in->a[0], dt);
 		struct val c = val_of(g, &in->a[1], dt);
 		if (x64_is_float(dt)) {
@@ -2282,7 +2407,7 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 		uint8_t rd = dst_gpr(&d, 0, X64_SCR0);
 		if (c.kind == V_IMM && (w == X64_SZ32 || ((int64_t)c.imm >= INT32_MIN && (int64_t)c.imm <= INT32_MAX))) {
 			int64_t imm = w == X64_SZ32 ? (int32_t)(uint32_t)c.imm : (int64_t)c.imm;
-			uint8_t ra = load_gpr(g, &a, 0, X64_SCR0);
+			uint8_t ra = a.kind == V_REG ? a.r[0] : load_gpr(g, &a, 0, rd);
 			if (in->op == IR_MUL) {
 				int k = log2_exact((uint64_t)(w == X64_SZ32 ? (uint32_t)imm : (uint64_t)imm));
 				if (k >= 0) {
@@ -2296,10 +2421,18 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 					m->rs = ra;
 					m->imm = imm;
 				}
+			} else if (a.kind == V_REG && a.r[0] != rd && sz >= 4 && imm != INT32_MIN) {
+				/* a three-operand add: lea */
+				struct x64_mi *m = x64_emit(C, XM_LEA);
+				m->sz = w;
+				m->rd = rd;
+				m->mem = AT(a.r[0], (int32_t)(in->op == IR_ADD ? imm : -imm));
 			} else {
 				mov_if(C, w, rd, ra);
 				x64_em_alu_ri(C, in->op == IR_ADD ? X64_ALU_ADD : X64_ALU_SUB, w, rd, imm);
 			}
+		} else if (in->op != IR_MUL) {
+			rd = alu_val(g, in->op == IR_ADD ? X64_ALU_ADD : X64_ALU_SUB, w, rd, a, c, in->op == IR_ADD);
 		} else {
 			uint8_t rb = load_gpr(g, &c, 0, X64_SCR3);
 			uint8_t ra = load_gpr(g, &a, 0, X64_SCR0);
@@ -2312,8 +2445,6 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 					x64_em_mov_rr(C, X64_SZ64, rd, ra);
 					imul_rr(g, w, rd, rb);
 				}
-			} else {
-				alu3(g, in->op == IR_ADD ? X64_ALU_ADD : X64_ALU_SUB, w, rd, ra, rb, in->op == IR_ADD);
 			}
 		}
 		if (sz < 4)
@@ -2337,16 +2468,7 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 			a = c;
 			c = t;
 		}
-		uint8_t rd = dst_gpr(&d, 0, X64_SCR0);
-		if (c.kind == V_IMM && (w == X64_SZ32 || ((int64_t)c.imm >= INT32_MIN && (int64_t)c.imm <= INT32_MAX))) {
-			uint8_t ra = load_gpr(g, &a, 0, X64_SCR0);
-			mov_if(C, w, rd, ra);
-			x64_em_alu_ri(C, op, w, rd, w == X64_SZ32 ? (int32_t)(uint32_t)c.imm : (int64_t)c.imm);
-		} else {
-			uint8_t rb = load_gpr(g, &c, 0, X64_SCR3);
-			uint8_t ra = load_gpr(g, &a, 0, X64_SCR0);
-			alu3(g, op, w, rd, ra, rb, 1);
-		}
+		uint8_t rd = alu_val(g, op, w, dst_gpr(&d, 0, X64_SCR0), a, c, 1);
 		store_gpr(g, &d, 0, rd);
 		break;
 	}
@@ -2455,14 +2577,7 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 				emit_icmp(g, t, &a, &c);
 				cc = int_cc(in->op, x64_is_signed(t));
 			}
-			uint32_t tb = nx->succ[0], fb = nx->succ[1];
-			if (tb == next_blk) {
-				x64_em_jcc(C, (enum x64_cc)(cc ^ 1), g->blk_lbl[fb]);
-			} else {
-				x64_em_jcc(C, cc, g->blk_lbl[tb]);
-				if (fb != next_blk)
-					x64_em_jmp(C, g->blk_lbl[fb]);
-			}
+			emit_cbranch(g, b, cc, nx->succ[0], nx->succ[1]);
 			g->skip_next = 1;
 			break;
 		}
@@ -2479,14 +2594,7 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 		if (nx && nx->op == IR_CBR && nx->a[0].kind == IRO_REG && nx->a[0].reg == in->dst) {
 			enum x64_cc cc = fl ? (in->op == IR_EQ || in->op == IR_NE ? X64_CC_NE
 						: emit_fcmp_cc(in->op)) : int_cc(in->op, x64_is_signed(t));
-			uint32_t tb = nx->succ[0], fb = nx->succ[1];
-			if (tb == next_blk) {
-				x64_em_jcc(C, (enum x64_cc)(cc ^ 1), g->blk_lbl[fb]);
-			} else {
-				x64_em_jcc(C, cc, g->blk_lbl[tb]);
-				if (fb != next_blk)
-					x64_em_jmp(C, g->blk_lbl[fb]);
-			}
+			emit_cbranch(g, b, cc, nx->succ[0], nx->succ[1]);
 			g->skip_next = 1;
 		}
 		break;
@@ -2510,6 +2618,8 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 			g->alias_from = in->dst;
 			g->alias_to = in->a[0].reg;
 			g->alias_in = ex;
+			g->alias_word = 0;
+			g->alias_disp = 0;
 			break;
 		}
 		/* a value of at most 4 bytes to 4 bytes, or an unsigned one to 8,
@@ -2577,6 +2687,33 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 		uint32_t si = in->glob && in->glob->id < C->nstatic_ids ? C->static_of_id[in->glob->id] : UINT32_MAX;
 		if (si == UINT32_MAX)
 			break;
+		/* read once, by the load or store of 4 or 8 bytes right after it:
+		 * that access rip-relative (docs/x64.md §5) */
+		const struct ir_insn *nx = i + 1u < bl->n ? &bl->ins[i + 1u] : NULL;
+		if (nx && (nx->op == IR_LOAD || nx->op == IR_STORE) && nx->a[0].kind == IRO_REG &&
+		    nx->a[0].reg == in->dst && g->uses[in->dst] == 1 &&
+		    !(nx->op == IR_STORE && C->check_roots && nx->space != IRS_IO)) {
+			struct type *vt = nx->op == IR_LOAD ? (nx->dst != IR_NONE ? rty(g, nx->dst) : NULL)
+				: otype(g, &nx->a[1], NULL);
+			uint32_t vs = vt ? x64_scalar_size(vt) : 0;
+			if (vt && !x64_is_float(vt) && x64_reg_class(vt) == X64C_GPR && (vs == 4 || vs == 8) &&
+			    !x64_is_endian_be(vt)) {
+				if (nx->op == IR_LOAD) {
+					struct val ld = dst_val(g, nx);
+					if (ld.kind != V_NONE) {
+						uint8_t r = dst_gpr(&ld, 0, X64_SCR0);
+						x64_em_load_sym(C, szof(vs), r, C->static_sym[si], 0);
+						store_gpr(g, &ld, 0, r);
+					}
+				} else {
+					struct val v = val_of(g, &nx->a[1], vt);
+					uint8_t r = load_gpr(g, &v, 0, X64_SCR0);
+					x64_em_store_sym(C, szof(vs), C->static_sym[si], 0, r);
+				}
+				g->skip_next = 1;
+				break;
+			}
+		}
 		x64_em_lea_sym(C, rd, C->static_sym[si], 0);
 		store_gpr(g, &d, 0, rd);
 		break;
@@ -2639,6 +2776,9 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 		struct val p = val_of(g, &in->a[0], prt ? prt : t_uint_bits(64));
 		uint8_t rp = p.kind == V_FRAME ? X64_RSP : load_gpr(g, &p, 0, X64_SCR0);
 		int32_t pdisp = p.kind == V_FRAME ? (int32_t)p.off : 0;   /* rsp + pdisp */
+		/* the index's constant, from the add left out before it */
+		if (g->alias_in == in && in->a[1].kind == IRO_REG && in->a[1].reg == g->alias_from)
+			pdisp += (int32_t)(g->alias_disp * (int64_t)es);
 		const struct ir_insn *acc = in->op == IR_ELEM ? fold_access_of(g, bl, i, in) : NULL;
 		int skip = 1;
 		/* elem, then a field of it, then the access: one address */
@@ -2698,8 +2838,13 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 		struct val hi = val_of(g, &in->a[2], t_uint_bits(64));
 		uint8_t rhi = load_gpr(g, &hi, 0, X64_SCR0);
 		x64_em_mov_rr(C, X64_SZ64, X64_RDX, rhi);
-		uint8_t rlo = load_gpr(g, &lo, 0, X64_SCR1);
-		x64_em_alu_rr(C, X64_ALU_SUB, X64_SZ64, X64_RDX, rlo);
+		if (lo.kind == V_IMM && (int64_t)lo.imm >= INT32_MIN && (int64_t)lo.imm <= INT32_MAX) {
+			if (lo.imm)
+				x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RDX, (int64_t)lo.imm);
+		} else {
+			uint8_t rlo = load_gpr(g, &lo, 0, X64_SCR1);
+			x64_em_alu_rr(C, X64_ALU_SUB, X64_SZ64, X64_RDX, rlo);
+		}
 		store_gpr(g, &d, 0, X64_SCR3);
 		store_gpr(g, &d, 1, X64_RDX);
 		break;
@@ -2750,18 +2895,27 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 		if (ir_is_scalar(et) && (es == 1 || es == 2 || es == 4 || es == 8)) {
 			struct val vv = val_of(g, &in->a[1], et);
 			int fl = vv.cls == X64C_F32 || vv.cls == X64C_F64;
+			int zero = !fl && vv.kind == V_IMM && vv.imm == 0;
 			uint8_t rv;
-			if (fl) {
+			if (zero) {
+				x64_em_mov_ri(C, X64_SZ32, X64_SCR3, 0);
+			} else if (fl) {
 				uint8_t rf = load_fp(g, &vv, X64_FSCR0);
 				x64_em_movd_rx(C, es == 8 ? X64_SZ64 : X64_SZ32, X64_SCR3, rf);
 			} else {
 				rv = load_gpr(g, &vv, 0, X64_SCR3);
 				x64_em_mov_rr(C, X64_SZ64, X64_SCR3, rv);
 			}
-			uint8_t rd = load_gpr(g, &dv, 0, X64_RCX);
-			x64_em_mov_rr(C, X64_SZ64, X64_RCX, rd);
 			uint32_t total = es * cnt;
-			if (total > 64u && es < 8) {
+			/* a slot filled whole by at most 64 bytes: [rsp + disp], no base */
+			int frame = dv.kind == V_FRAME && total <= 64u;
+			if (!frame) {
+				uint8_t rd = load_gpr(g, &dv, 0, X64_RCX);
+				x64_em_mov_rr(C, X64_SZ64, X64_RCX, rd);
+			}
+			if (zero) {
+				es = 8;   /* zeros are zeros at any width */
+			} else if (total >= 16u && es < 8) {
 				/* the element repeated to 8 bytes, then 8 at a time */
 				uint64_t rep = es == 1 ? UINT64_C(0x0101010101010101) : es == 2 ? UINT64_C(0x0001000100010001)
 					: UINT64_C(0x0000000100000001);
@@ -2774,7 +2928,18 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 				imul_rr(g, X64_SZ64, X64_SCR3, X64_RDX);
 				es = 8;
 			}
-			if (total <= 64u) {
+			if (total <= 64u && es == 8) {
+				/* 8 bytes at a time, the rest in 4, 2 and 1 of the repeated pattern */
+				uint32_t o = 0;
+				for (; o + 8u <= total; o += 8u)
+					x64_em_store(C, 8, frame ? SP(dv.off + o) : AT(X64_RCX, (int32_t)o), X64_SCR3);
+				for (uint32_t w = 4; w; w >>= 1)
+					for (; o + w <= total; o += w)
+						x64_em_store(C, w, frame ? SP(dv.off + o) : AT(X64_RCX, (int32_t)o), X64_SCR3);
+			} else if (total <= 64u && frame) {
+				for (uint32_t o = 0; o < total; o += es)
+					x64_em_store(C, es, SP(dv.off + o), X64_SCR3);
+			} else if (total <= 64u) {
 				for (uint32_t o = 0; o < total; o += es)
 					x64_em_store(C, es, AT(X64_RCX, (int32_t)o), X64_SCR3);
 			} else {
@@ -2815,6 +2980,24 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 		if (d.kind == V_NONE)
 			break;
 		struct type *rt = in->a[0].kind == IRO_REG ? rty(g, in->a[0].reg) : NULL;
+		/* a slice's length read once, by the compare, check, add or sub
+		 * right after it: that reads the slice's second word itself */
+		const struct ir_insn *ux = i + 1u < bl->n ? &bl->ins[i + 1u] : NULL;
+		if (x64_is_fat(rt) && ux && g->uses[in->dst] == 1 && in->a[0].reg < g->f->nregs &&
+		    (ux->op == IR_CHECK_LT || ux->op == IR_CHECK_LE || ux->op == IR_LT || ux->op == IR_LE ||
+		     ux->op == IR_GT || ux->op == IR_GE || ux->op == IR_EQ || ux->op == IR_NE ||
+		     ux->op == IR_ADD || ux->op == IR_SUB) &&
+		    ux->n == 2 && ((ux->a[0].kind == IRO_REG && ux->a[0].reg == in->dst) ||
+				   (ux->a[1].kind == IRO_REG && ux->a[1].reg == in->dst)) &&
+		    ux->dst != in->a[0].reg && (g->ra.loc[in->a[0].reg].kind == X64L_REG ||
+						g->ra.loc[in->a[0].reg].kind == X64L_STACK)) {
+			g->alias_from = in->dst;
+			g->alias_to = in->a[0].reg;
+			g->alias_in = ux;
+			g->alias_word = 1;
+			g->alias_disp = 0;
+			break;
+		}
 		if (x64_is_fat(rt)) {
 			struct val p = val_of(g, &in->a[0], rt);
 			uint8_t rl = load_gpr(g, &p, 1, dst_gpr(&d, 0, X64_SCR0));
@@ -2949,28 +3132,25 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 	case IR_ISR_ENTER:
 		break;
 
-	case IR_BR:
-		if (in->succ[0] != next_blk)
-			x64_em_jmp(C, g->blk_lbl[in->succ[0]]);
+	case IR_BR: {
+		uint32_t l = x64_succ_label(g, b, in->succ[0]);
+		if (in->succ[0] != next_blk || l != g->blk_lbl[in->succ[0]])
+			x64_em_jmp(C, l);
 		break;
+	}
 
 	case IR_CBR: {
 		if (in->a[0].kind == IRO_IMM) {
 			uint32_t target = in->succ[in->a[0].imm ? 0 : 1];
-			if (target != next_blk)
-				x64_em_jmp(C, g->blk_lbl[target]);
+			uint32_t l = x64_succ_label(g, b, target);
+			if (target != next_blk || l != g->blk_lbl[target])
+				x64_em_jmp(C, l);
 			break;
 		}
 		struct val c = val_of(g, &in->a[0], t_uint_bits(8));
 		uint8_t rc = load_gpr(g, &c, 0, X64_SCR0);
 		x64_em_test_rr(C, X64_SZ32, rc, rc);
-		if (in->succ[0] == next_blk) {
-			x64_em_jcc(C, X64_CC_E, g->blk_lbl[in->succ[1]]);
-		} else {
-			x64_em_jcc(C, X64_CC_NE, g->blk_lbl[in->succ[0]]);
-			if (in->succ[1] != next_blk)
-				x64_em_jmp(C, g->blk_lbl[in->succ[1]]);
-		}
+		emit_cbranch(g, b, X64_CC_NE, in->succ[0], in->succ[1]);
 		break;
 	}
 

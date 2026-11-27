@@ -362,6 +362,357 @@ static void linear_scan(struct x64_ra *out, struct ra_iv *ivs, uint32_t nivs, in
 		out->saved_gprs |= loc_mask(&out->loc[ivs[i].reg]) & callee_mask;
 }
 
+/* ---- The control flow graph: predecessors and dominators ---------------------- */
+
+/* f's predecessors as one table and its immediate dominators (UINT32_MAX:
+ * unreachable), by Cooper, Harvey and Kennedy's iteration over the reverse
+ * postorder (the postorder by an explicit stack), in a. */
+void x64_cfg_build(arena *a, const struct ir_func *f, struct x64_cfg *g)
+{
+	uint32_t nb = f->nblocks;
+	g->nb = nb;
+	uint32_t *rpo = arena_alloc(a, (nb + 1u) * sizeof *rpo), *order = arena_alloc(a, (nb + 1u) * sizeof *order);
+	uint32_t *idom = arena_alloc(a, (nb + 1u) * sizeof *idom), *stk = arena_alloc(a, (nb + 1u) * sizeof *stk);
+	uint32_t *kid = arena_alloc(a, (nb + 1u) * sizeof *kid);
+	uint8_t *seen = arena_alloc(a, nb + 1u);
+	memset(seen, 0, nb + 1u);
+	uint32_t sp = 0, npo = 0;
+	if (nb) {
+		stk[sp] = 0;
+		kid[sp++] = 0;
+		seen[0] = 1;
+	}
+	while (sp) {
+		uint32_t b = stk[sp - 1u];
+		const struct ir_block *bb = &f->blocks[b];
+		const struct ir_insn *t = bb->n ? &bb->ins[bb->n - 1u] : NULL;
+		uint32_t ns = t ? t->nsucc : 0u;
+		if (kid[sp - 1u] < ns) {
+			uint32_t s = t->succ[kid[sp - 1u]++];
+			if (s < nb && !seen[s]) {
+				seen[s] = 1;
+				stk[sp] = s;
+				kid[sp++] = 0;
+			}
+			continue;
+		}
+		order[npo++] = b;
+		sp--;
+	}
+	for (uint32_t b = 0; b < nb; b++)
+		rpo[b] = UINT32_MAX;
+	for (uint32_t k = 0; k < npo; k++)
+		rpo[order[npo - 1u - k]] = k;
+	uint32_t *pstart = arena_alloc(a, (nb + 1u) * sizeof *pstart), npreds = 0;
+	memset(pstart, 0, (nb + 1u) * sizeof *pstart);
+	for (uint32_t p = 0; p < nb; p++) {
+		const struct ir_block *pb = &f->blocks[p];
+		const struct ir_insn *t = pb->n ? &pb->ins[pb->n - 1u] : NULL;
+		for (uint32_t j = 0; t && j < t->nsucc; j++)
+			if (t->succ[j] < nb) {
+				pstart[t->succ[j] + 1u]++;
+				npreds++;
+			}
+	}
+	for (uint32_t b = 0; b < nb; b++)
+		pstart[b + 1u] += pstart[b];
+	uint32_t *pred = arena_alloc(a, (npreds + 1u) * sizeof *pred);
+	uint32_t *pfill = arena_alloc(a, (nb + 1u) * sizeof *pfill);
+	memcpy(pfill, pstart, nb * sizeof *pfill);
+	for (uint32_t p = 0; p < nb; p++) {
+		const struct ir_block *pb = &f->blocks[p];
+		const struct ir_insn *t = pb->n ? &pb->ins[pb->n - 1u] : NULL;
+		for (uint32_t j = 0; t && j < t->nsucc; j++)
+			if (t->succ[j] < nb)
+				pred[pfill[t->succ[j]]++] = p;
+	}
+	for (uint32_t b = 0; b < nb; b++)
+		idom[b] = UINT32_MAX;
+	if (nb)
+		idom[0] = 0;
+	for (int changed = 1; changed;) {
+		changed = 0;
+		for (uint32_t k = 1; k < npo; k++) {
+			uint32_t b = order[npo - 1u - k], nd = UINT32_MAX;
+			for (uint32_t q = pstart[b]; q < pstart[b + 1u]; q++) {
+				uint32_t p = pred[q];
+				if (idom[p] == UINT32_MAX)
+					continue;
+				if (nd == UINT32_MAX) {
+					nd = p;
+					continue;
+				}
+				uint32_t x = p, y = nd;
+				while (x != y) {
+					while (rpo[x] > rpo[y])
+						x = idom[x];
+					while (rpo[y] > rpo[x])
+						y = idom[y];
+				}
+				nd = x;
+			}
+			if (nd != UINT32_MAX && idom[b] != nd) {
+				idom[b] = nd;
+				changed = 1;
+			}
+		}
+	}
+	g->idom = idom;
+	g->pstart = pstart;
+	g->pred = pred;
+}
+
+/* 1 when h dominates b (both reachable) */
+int x64_dominates(const struct x64_cfg *g, uint32_t h, uint32_t b)
+{
+	if (h >= g->nb || b >= g->nb || g->idom[b] == UINT32_MAX || g->idom[h] == UINT32_MAX)
+		return 0;
+	while (b != h && b != 0)
+		b = g->idom[b];
+	return b == h;
+}
+
+/* ---- Spilled values kept in registers through a loop (docs/x64.md §4) --------- */
+
+/* Whether the code selected for in reads and writes registers only through
+ * val_reg, dst_val and store_gpr (so that a value kept in a register through
+ * a loop is read from it and written to it and its slot), and calls nothing */
+static int promo_simple(const struct x64_ctx *C, const struct ir_insn *in)
+{
+	if (x64_insn_clobbers(C, in))
+		return 0;
+	switch (in->op) {
+	case IR_COPY: case IR_ADD: case IR_SUB: case IR_MUL: case IR_AND: case IR_OR: case IR_XOR:
+	case IR_SHL: case IR_SHR: case IR_NEG: case IR_NOT: case IR_EQ: case IR_NE: case IR_LT:
+	case IR_LE: case IR_GT: case IR_GE: case IR_CAST: case IR_ADDR: case IR_GLOBAL:
+	case IR_FIELD: case IR_PAYLOAD: case IR_ELEM: case IR_LOAD: case IR_STORE: case IR_LEN:
+	case IR_CHECK_ADD: case IR_CHECK_SUB: case IR_CHECK_MUL: case IR_CHECK_NEG:
+	case IR_CHECK_SHIFT: case IR_CHECK_LT: case IR_CHECK_LE: case IR_BR: case IR_CBR: case IR_TRAP:
+		return 1;
+	case IR_DIV: case IR_REM: case IR_CHECK_DIV: case IR_MEMCPY: case IR_FILL: case IR_MKSLICE:
+	case IR_GET_TAG: case IR_SET_TAG: case IR_SET_LEN: case IR_FIELD_RMW:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* For each loop, over the blocks it holds outside the loops inside it,
+ * when their code is all promo_simple (opt = "speed"): the general
+ * registers no interval holds anywhere in those blocks (rcx, rdx and r10
+ * where no instruction of them writes them) go to the spilled values they
+ * read and write most, a pair taking two. There such a value is read from
+ * its register and written to its register and its slot; each of the
+ * blocks entered from elsewhere (the head, a block after an inner loop)
+ * loads the registers from the slots on the way in. */
+static void promote_loops(struct x64_ctx *C, const struct ir_func *f, struct x64_ra *out,
+			  const struct ra_iv *ivs, uint32_t nivs, const struct ra_seg *seg,
+			  uint32_t *const ccnt[3], uint32_t total, arena *tmp)
+{
+	uint32_t nb = f->nblocks, nr = f->nregs;
+	if (nb < 2)
+		return;
+	struct x64_cfg cfg;
+	x64_cfg_build(tmp, f, &cfg);
+	/* the loops: a head per back edge's target, its body by the walk back
+	 * from each back edge's source */
+	uint32_t *lid = arena_alloc(tmp, nb * sizeof *lid);     /* block -> innermost loop so far */
+	uint32_t *heads = arena_alloc(tmp, nb * sizeof *heads);
+	uint32_t *stk = arena_alloc(tmp, (nb + 1u) * sizeof *stk);
+	uint32_t *mark = arena_alloc(tmp, nb * sizeof *mark);
+	uint32_t nheads = 0;
+	for (uint32_t b = 0; b < nb; b++) {
+		lid[b] = UINT32_MAX;
+		mark[b] = UINT32_MAX;
+	}
+	uint8_t *is_head = arena_alloc(tmp, nb);
+	memset(is_head, 0, nb);
+	for (uint32_t t = 0; t < nb; t++) {
+		const struct ir_block *tb = &f->blocks[t];
+		if (!tb->n || cfg.idom[t] == UINT32_MAX)
+			continue;
+		const struct ir_insn *term = &tb->ins[tb->n - 1u];
+		for (uint32_t j = 0; j < term->nsucc; j++) {
+			uint32_t h = term->succ[j];
+			if (h < nb && h != 0 && !is_head[h] && x64_dominates(&cfg, h, t)) {
+				is_head[h] = 1;
+				heads[nheads++] = h;
+			}
+		}
+	}
+	if (!nheads)
+		return;
+	uint32_t *body = arena_alloc(tmp, (nb + 1u) * sizeof *body);
+	uint32_t *bstart = arena_alloc(tmp, (nheads + 1u) * sizeof *bstart);
+	uint32_t *bodies = arena_alloc(tmp, ((size_t)nheads * nb + 1u) * sizeof *bodies);
+	uint32_t nbody_all = 0;
+	for (uint32_t k = 0; k < nheads; k++) {
+		uint32_t h = heads[k], n = 0, sp = 0;
+		bstart[k] = nbody_all;
+		mark[h] = k;
+		body[n++] = h;
+		for (uint32_t q = cfg.pstart[h]; q < cfg.pstart[h + 1u]; q++) {
+			uint32_t t = cfg.pred[q];
+			if (x64_dominates(&cfg, h, t) && mark[t] != k) {
+				mark[t] = k;
+				body[n++] = t;
+				stk[sp++] = t;
+			}
+		}
+		while (sp) {
+			uint32_t b = stk[--sp];
+			for (uint32_t q = cfg.pstart[b]; q < cfg.pstart[b + 1u]; q++) {
+				uint32_t p = cfg.pred[q];
+				if (mark[p] != k && cfg.idom[p] != UINT32_MAX) {
+					mark[p] = k;
+					body[n++] = p;
+					stk[sp++] = p;
+				}
+			}
+		}
+		for (uint32_t i = 0; i < n; i++)
+			bodies[nbody_all++] = body[i];
+	}
+	bstart[nheads] = nbody_all;
+	/* each block's innermost loop: the smallest body that holds it (natural
+	 * loops nest or are apart) */
+	for (int pass = 0; pass < 2; pass++)
+		for (uint32_t k = 0; k < nheads; k++) {
+			uint32_t n = bstart[k + 1u] - bstart[k];
+			for (uint32_t i = 0; i < n; i++) {
+				uint32_t b = bodies[bstart[k] + i], o = lid[b];
+				if (o == UINT32_MAX || bstart[o + 1u] - bstart[o] > n)
+					lid[b] = k;
+			}
+		}
+
+	/* which registers each block's gaps see held */
+	uint32_t *held = arena_alloc(tmp, nb * sizeof *held);
+	memset(held, 0, nb * sizeof *held);
+	for (uint32_t i = 0; i < nivs; i++) {
+		const struct ra_iv *iv = &ivs[i];
+		const struct x64_loc *l = &out->loc[iv->reg];
+		if (l->kind != X64L_REG || is_fp_cls(l->cls))
+			continue;
+		uint32_t m = (1u << l->r[0]) | (l->cls == X64C_PAIR ? 1u << l->r[1] : 0u);
+		uint32_t b = 0;
+		for (uint32_t k = 0; k < iv->nseg; k++) {
+			const struct ra_seg *sg = &seg[iv->seg0 + k];
+			while (b < nb && out->pos[b + 1u] <= sg->s)
+				b++;
+			for (uint32_t c = b; c < nb && out->pos[c] < sg->e; c++)
+				if (out->pos[c + 1u] > sg->s || out->pos[c] == sg->s)
+					held[c] |= m;
+		}
+	}
+
+	static const uint8_t pool[] = {X64_RSI, X64_RDI, X64_R8, X64_R9, X64_RCX, X64_RDX, X64_R10,
+				       X64_RBX, X64_R12, X64_R13, X64_R14, X64_R15};
+	static const uint8_t extra[3] = {X64_RCX, X64_RDX, X64_R10};
+	uint32_t *cnt = arena_alloc(tmp, (nr + 1u) * sizeof *cnt);
+	uint32_t *cand = arena_alloc(tmp, (nr + 1u) * sizeof *cand);
+	out->ploop = arena_alloc(C->a, (nb + 1u) * sizeof *out->ploop);
+	out->pentry = arena_alloc(C->a, nb + 1u);
+	memset(out->pentry, 0, nb + 1u);
+	for (uint32_t b = 0; b < nb; b++)
+		out->ploop[b] = UINT32_MAX;
+	out->loops = arena_alloc(C->a, (nheads + 1u) * sizeof *out->loops);
+	out->promo = arena_alloc(C->a, ((size_t)nheads * 12u + 1u) * sizeof *out->promo);
+	out->nloops = 0;
+	uint32_t npromo = 0;
+	for (uint32_t k = 0; k < nheads; k++) {
+		/* the blocks this loop holds outside the loops inside it, but for
+		 * those that lead into an inner loop or come out of one (run once
+		 * per inner loop, not once per turn) */
+		uint32_t n = 0, nall = bstart[k + 1u] - bstart[k];
+		for (uint32_t i = 0; i < nall; i++)
+			mark[bodies[bstart[k] + i]] = UINT32_MAX - 1u - k;
+		for (uint32_t i = 0; i < nall; i++) {
+			uint32_t b = bodies[bstart[k] + i];
+			if (lid[b] != k)
+				continue;
+			int edge = 0;
+			const struct ir_block *bb = &f->blocks[b];
+			const struct ir_insn *t = bb->n ? &bb->ins[bb->n - 1u] : NULL;
+			for (uint32_t j = 0; t && j < t->nsucc && !edge; j++)
+				edge = t->succ[j] < nb && lid[t->succ[j]] != k && mark[t->succ[j]] == UINT32_MAX - 1u - k;
+			for (uint32_t q = cfg.pstart[b]; q < cfg.pstart[b + 1u] && !edge; q++)
+				edge = lid[cfg.pred[q]] != k && mark[cfg.pred[q]] == UINT32_MAX - 1u - k;
+			if (!edge)
+				body[n++] = b;
+		}
+		if (!n)
+			continue;
+		const uint32_t *B = body;
+		int ok = 1;
+		uint32_t busy = 0;
+		memset(cnt, 0, nr * sizeof *cnt);
+		for (uint32_t i = 0; i < n && ok; i++) {
+			const struct ir_block *bb = &f->blocks[B[i]];
+			busy |= held[B[i]];
+			for (uint32_t j = 0; j < bb->n && ok; j++) {
+				const struct ir_insn *in = &bb->ins[j];
+				ok = promo_simple(C, in);
+				for (uint32_t a = 0; a < in->n; a++)
+					if (in->a[a].kind == IRO_REG && in->a[a].reg < nr)
+						cnt[in->a[a].reg]++;
+				if (in->dst != IR_NONE && in->dst < nr)
+					cnt[in->dst]++;
+			}
+			/* rcx, rdx and r10 where some instruction of the loop writes them */
+			uint32_t p0 = out->pos[B[i]], p1 = out->pos[B[i] + 1u];
+			for (int e = 0; e < 3; e++) {
+				uint32_t lo = p0 ? ccnt[e][p0 - 1u] : 0u;
+				uint32_t hi = ccnt[e][p1 < total ? p1 : total];
+				if (hi != lo)
+					busy |= 1u << extra[e];
+			}
+		}
+		if (!ok)
+			continue;
+		/* the spilled general values it reads and writes, most first */
+		uint32_t nc = 0;
+		for (uint32_t r = 0; r < nr; r++)
+			if (cnt[r] && out->loc[r].kind == X64L_STACK &&
+			    (out->loc[r].cls == X64C_GPR || out->loc[r].cls == X64C_PAIR))
+				cand[nc++] = r;
+		for (uint32_t i = 1; i < nc; i++)
+			for (uint32_t j = i; j > 0 && cnt[cand[j]] > cnt[cand[j - 1u]]; j--) {
+				uint32_t t = cand[j];
+				cand[j] = cand[j - 1u];
+				cand[j - 1u] = t;
+			}
+		uint32_t p0 = npromo;
+		for (uint32_t i = 0; i < nc && npromo - p0 < 12u; i++) {
+			uint32_t need = out->loc[cand[i]].cls == X64C_PAIR ? 2u : 1u;
+			uint8_t got[2] = {0, 0};
+			uint32_t ng = 0;
+			for (uint32_t q = 0; q < sizeof pool && ng < need; q++)
+				if (!((busy >> pool[q]) & 1u))
+					got[ng++] = pool[q];
+			if (ng < need)
+				continue;
+			for (uint32_t q = 0; q < need; q++) {
+				busy |= 1u << got[q];
+				out->saved_gprs |= ((1u << X64_RBX) | (1u << X64_R12) | (1u << X64_R13) |
+						    (1u << X64_R14) | (1u << X64_R15)) & (1u << got[q]);
+			}
+			out->promo[npromo++] = (struct x64_promo){cand[i], {got[0], got[1]}};
+		}
+		if (npromo == p0)
+			continue;
+		uint32_t L = out->nloops++;
+		out->loops[L] = (struct x64_ploop){B[0], p0, npromo - p0};
+		for (uint32_t i = 0; i < n; i++)
+			out->ploop[B[i]] = L;
+		/* the blocks entered from outside these: they load the registers */
+		for (uint32_t i = 0; i < n; i++)
+			for (uint32_t q = cfg.pstart[B[i]]; q < cfg.pstart[B[i] + 1u]; q++)
+				if (out->ploop[cfg.pred[q]] != L || lid[cfg.pred[q]] != k)
+					out->pentry[B[i]] = 1;
+	}
+}
+
 void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi *abi,
 		struct x64_ra *out)
 {
@@ -747,6 +1098,8 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 	}
 	linear_scan(out, gpr, ngpr, 0, seg, &tmp);
 	linear_scan(out, xmm, nxmm, 1, seg, &tmp);
+	if ((C->flags & HOST_OPT_SPEED) && !(C->flags & HOST_OPT_DEBUG) && !C->check_roots)
+		promote_loops(C, f, out, gpr, ngpr, seg, ccnt, total, &tmp);
 	out->spill_bytes = x64_align_up(out->spill_bytes, 16u);
 	arena_free(&tmp);
 }

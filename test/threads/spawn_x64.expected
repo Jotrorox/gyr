@@ -1,19 +1,19 @@
 function                                    bytes    frame
 _start                                        196        0
-main                                         3111      704
+main                                         2745      704
 thread.claim                                  374       64
 thread.started                                181       48
-thread.put_begin                              216       32
+thread.put_begin                              214       32
 thread.put_end                                142       32
 thread.join                                   358       80
 fmt.sink.add_str<Stdout>[ram,flash]           183       64
-fmt.sink.flush<Stdout>                        470      112
+fmt.sink.flush<Stdout>                        459      112
 thread.lock                                    85       32
 thread.park                                    62       16
 thread.unpark                                  64       16
 fmt.sink.add_str<Stdout>                      183       64
-fmt.put                                       111       32
-thread1.worker                                812       80
+fmt.put                                       105       32
+thread1.worker                                810       80
 thread1.thread.lock                            85       32
 thread1.thread.park                            62       16
 thread1.thread.unpark                          64       16
@@ -41,13 +41,13 @@ str.5                                          35   rodata
 str.6                                           4   rodata
 str.7                                           5   rodata
 
-text 8090, rodata 615, data 0, bss 77904, imports 0; image 12288 bytes
+text 7703, rodata 615, data 0, bss 77904, imports 0; image 12288 bytes
 thread worker: stack 4096 bytes (the frames' bound 128 and 1344 more, a page multiple), a guard of 65536 bytes below; 4096 bytes of block (72 of header, 4 of statics, 1 initialised)
 
 linux-x86_64 image: ELF64, static, 12288 bytes
 ELF64 EXEC, x86-64, entry 0x4000f0, 3 program headers, 0 section headers
   type         offset     vaddr              filesz     memsz      flags align
-  LOAD         0x00000000 0x0000000000400000 0x000022f7 0x000022f7 R E   0x1000
+  LOAD         0x00000000 0x0000000000400000 0x00002177 0x00002177 R E   0x1000
   LOAD         0x00003000 0x0000000000403000 0x00000000 0x00013050 RW    0x1000
   GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
 --- exit 0

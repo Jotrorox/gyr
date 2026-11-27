@@ -1,0 +1,15 @@
+# bench/host/speed: the host speed gates' own programs (Phase 4 task 87,
+# bench/host/results.md, docs/host.md §20): the JSON tokeniser, the FIR
+# filter and the 2D convolution in std.simd, the order book; each file a
+# program of its own, run natively by bench/host/run.sh against its C or
+# C++ fixture (c/, cpp/).
+[project]
+name = "speed"
+
+[target]
+host = "macos-aarch64"
+opt = "speed"
+
+# the largest buffers are growing arrays on the data stack
+[memory]
+data = "1024 MB"

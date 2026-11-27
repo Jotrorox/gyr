@@ -815,6 +815,12 @@ static int split_op(struct sx *S, const struct ir_insn *in, const struct type *v
 	struct type *part = vs->part;
 	if (partwise(op)) {
 		struct shape *ds = parts(S, in->dst);
+		if (op == SIMD_SPLAT) {   /* every part the same: one splat, copies of it */
+			simd_into(S, op, ds->r[0], ds->part, in->a, in->n);
+			for (uint32_t j = 1; j < k; j++)
+				copy_into(S, ds->r[j], R(ds->r[0]));
+			return 0;
+		}
 		for (uint32_t j = 0; j < k; j++) {
 			struct ir_opnd o[3];
 			for (uint32_t q = 0; q < in->n; q++)

@@ -1,14 +1,14 @@
 stop      until
-time      240000001 cycles (1.500 s), 239841497 executed, 0 asleep (0.000 us), 153257 off (957.856 us)
+time      240000002 cycles (1.500 s), 239842048 executed, 0 asleep (0.000 us), 152707 off (954.418 us)
 stack     core 0: 48 bytes (lowest sp 0x3fcde6d0)
-sleep     core 0 powered down by RTC_CNTL at 65269677 (407.935 ms), woken by the RTC timer at 65422934 (408.893 ms)
-reset     RTC_CNTL at 147187421 (919.921 ms)
+sleep     core 0 powered down by RTC_CNTL at 65269160 (407.932 ms), woken by the RTC timer at 65421867 (408.886 ms)
+reset     RTC_CNTL at 147186354 (919.914 ms)
 GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
 RTC_CNTL  1 deep sleep, the RTC timer at 225000 counts
 TIMG0     1 slow-clock calibration, the last 273066 crystal cycles
 USB_DEVICE tx "\x02\x00\x01\x00\x00\x00\x07\x00\x00\x00\x01\x00\x05\x00\x00\x00\x08\x00\x00\x00\x02\x00\x03\x00\x00\x00\x07\x00\x00\x00" (30 bytes), rx 0 bytes
 SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
 log       0.401029 info  boot (cause 1), K 7
-log       0.919915 info  woken (cause 5), K 8: restart
-log       1.320922 info  boot (cause 3), K 7
+log       0.919909 info  woken (cause 5), K 8: restart
+log       1.320916 info  boot (cause 3), K 7
 --- exit 0

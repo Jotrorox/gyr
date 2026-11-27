@@ -1,5 +1,7 @@
 # std's kernels against clang -O2 (Phase 4 task 77)
 
+*Re-measured by task 87 (2026-11-27, a quieter Mac, after task 88's std.tls and task 87's optimiser work): crc32 1.00, sha256 1.22, chacha20 2.38; bench/host/results.md has the table. What follows is task 77's record.*
+
 The Done line: "the CRC32, ChaCha20 and SHA-256 kernels from std within
 20 % of clang -O2". Each kernel is std's own code, called as a program
 calls it (`bench/kernels/NAME.mt`), against the same algorithm written as

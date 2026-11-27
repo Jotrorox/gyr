@@ -1,24 +1,24 @@
 stop      until (asleep, powered down)
-time      16480000000 cycles (103.000 s), 13113926 executed, 1917300739 asleep (11.983 s), 14549332062 off (90.933 s)
+time      16480000000 cycles (103.000 s), 13113354 executed, 1917300907 asleep (11.983 s), 14549332466 off (90.933 s)
 maskrom   esp32c3_rev3_rom.elf: 32 sections, 393802 bytes; 0 calls into it, 0 instructions executed there
 stack     core 0: 352 bytes (lowest sp 0x3fcde5a0)
 trap      core 0: 12060 taken, nested 1 deep
-sleep     core 0 powered down by RTC_CNTL at 482680692 (3.016 s), woken by the RTC timer at 5282684800 (33.016 s)
-sleep     core 0 powered down by RTC_CNTL at 5765347326 (36.033 s), woken by the RTC timer at 10565356800 (66.033 s)
-sleep     core 0 powered down by RTC_CNTL at 11048019162 (69.050 s), woken by the RTC timer at 15848028800 (99.050 s)
-sleep     core 0 powered down by RTC_CNTL at 16330691158 (102.066 s)
+sleep     core 0 powered down by RTC_CNTL at 482680341 (3.016 s), woken by the RTC timer at 5282683734 (33.016 s)
+sleep     core 0 powered down by RTC_CNTL at 5765346242 (36.033 s), woken by the RTC timer at 10565355734 (66.033 s)
+sleep     core 0 powered down by RTC_CNTL at 11048018075 (69.050 s), woken by the RTC timer at 15848027734 (99.050 s)
+sleep     core 0 powered down by RTC_CNTL at 16330690078 (102.066 s)
 i2c       SDA GPIO6, SCL GPIO7: 303 transactions, 295 not acknowledged; SCL at most 100.0 kHz (high 5.000 us, low 5.000 us at least)
 sht40     0x44: 4 measurements, 4 read out, 295 headers not acknowledged
 GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
 RTC_CNTL  4 deep sleeps, the RTC timer at 15450000 counts
 I2C0      master: 307 bytes written, 24 read, 295 not acknowledged
 TIMG0     4 slow-clock calibrations, the last 273066 crystal cycles
-SYSTIMER  unit 0 at 14930884, 12060 alarms
+SYSTIMER  unit 0 at 14930992, 12060 alarms
 USB_DEVICE tx "\x01\x01\x0b\x80\x15\x07c3-desk\x02r\x00\x02\x01\x0b\x80\x15\x07c3-desk\x02\xe6\x00\x02\x02\x0b\xc0\x15\x07c3-desk\x02\x88\x00\x02\x03\x0b\xc0\x15\x07c3-desk\x02\x1c\x00" (64 bytes), rx 0 bytes
 SYSTEM    cpu 80000000 Hz, apb 80000000 Hz
 expect    1 met
-log       3.009850 frame 13 bytes: 00 00 80 15 07 63 33 2d 64 65 73 6b 00
-log       36.026572 frame 13 bytes: 01 00 80 15 07 63 33 2d 64 65 73 6b 00
-log       69.043271 frame 13 bytes: 02 00 c0 15 07 63 33 2d 64 65 73 6b 00
-log       102.059971 frame 13 bytes: 03 00 c0 15 07 63 33 2d 64 65 73 6b 00
+log       3.009849 frame 13 bytes: 00 00 80 15 07 63 33 2d 64 65 73 6b 00
+log       36.026565 frame 13 bytes: 01 00 80 15 07 63 33 2d 64 65 73 6b 00
+log       69.043264 frame 13 bytes: 02 00 c0 15 07 63 33 2d 64 65 73 6b 00
+log       102.059964 frame 13 bytes: 03 00 c0 15 07 63 33 2d 64 65 73 6b 00
 --- exit 0

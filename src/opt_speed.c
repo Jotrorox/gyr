@@ -1,8 +1,11 @@
 /* Speed-oriented whole-function IR passes (opt = "speed").
  *
- * Runs four passes per lowered function:
+ * Runs, per lowered function (docs/host.md §17 lists them in order):
+ *   0. Jump threading of the booleans `a || b` and `a && b` meet on
  *   1. Simple Loop-Invariant Code Motion (LICM) on single-preheader natural loops
- *   2. Loop-nesting block layout (hot fallthrough, cold trap blocks at end)
+ *   2. Loop-nesting block layout (hot fallthrough, cold trap blocks at end),
+ *      loop rotation, values in memory, copies, CSE (with repeated checks
+ *      and docs/passes.md §5's checks once more after it)
  *   3. Register-pressure-aware local instruction scheduling
  *   4. Sinking single-use producers next to their use (for the selector's folds)
  *
@@ -12,6 +15,7 @@
 
 #include "opt_speed.h"
 #include "arena.h"
+#include "opt.h"
 #include "types.h"
 
 #include <stdint.h>
@@ -301,6 +305,18 @@ static int insn_is_pure(const struct ir_insn *in)
 	default:
 		return 0;
 	}
+}
+
+/* The length of a slice (a `[T]`, whose length is part of the reference
+ * and cannot change): two of them of one register, none written between,
+ * are one value. Not a growing or capped array's, whose length is in
+ * memory a push changes. */
+static int len_of_slice(const struct ir_func *f, const struct ir_insn *in)
+{
+	if (in->op != IR_LEN || in->n != 1 || in->a[0].kind != IRO_REG || in->a[0].reg >= f->nregs)
+		return 0;
+	const struct type *t = f->regs[in->a[0].reg].ty;
+	return t && t->kind == TY_REF && t->a && t->a->kind == TY_ARRAY && t->a->sub == ARR_FROZEN;
 }
 
 /* ---- Pass 1: Simple LICM ------------------------------------------------- */
@@ -610,6 +626,378 @@ static void pass_licm(struct ir_program *ir, struct ir_func *f)
 		}
 	}
 
+	arena_free(&tmp);
+}
+
+/* ---- Pass 0: branches on what a path already knows ---------------------- */
+
+#define THREAD_MAX_COPIES 4u    /* copies a test block may have to be copied along an edge */
+#define THREAD_MAX_NEW 4096u    /* blocks the pass may add to, or copy into, one function */
+
+/* A block of copies (of a register or an immediate) ending in a cbr on a
+ * register: what `a || b` and `a && b` lower to where they meet, the
+ * boolean each half set tested again. */
+static int is_test_block(const struct ir_block *bb)
+{
+	if (bb->n < 1 || bb->n > THREAD_MAX_COPIES + 1u)
+		return 0;
+	const struct ir_insn *t = &bb->ins[bb->n - 1];
+	if (t->op != IR_CBR || t->nsucc != 2 || t->n != 1 || t->a[0].kind != IRO_REG)
+		return 0;
+	for (uint32_t i = 0; i + 1 < bb->n; i++) {
+		const struct ir_insn *in = &bb->ins[i];
+		if (in->op != IR_COPY || in->n != 1 || in->dst == IR_NONE || in->sret != IR_NONE)
+			return 0;
+	}
+	return 1;
+}
+
+/* Known constants: a register's value, or none (a small list: the facts
+ * along one edge). */
+struct tfacts {
+	uint32_t n;
+	uint32_t reg[THREAD_MAX_COPIES + 2u];
+	int64_t val[THREAD_MAX_COPIES + 2u];
+};
+
+static int tf_get(const struct tfacts *F, uint32_t r, int64_t *v)
+{
+	for (uint32_t i = F->n; i-- > 0;)
+		if (F->reg[i] == r) {
+			*v = F->val[i];
+			return 1;
+		}
+	return 0;
+}
+
+static void tf_kill(struct tfacts *F, uint32_t r)
+{
+	for (uint32_t i = 0; i < F->n; i++)
+		if (F->reg[i] == r) {
+			F->reg[i] = F->reg[--F->n];
+			F->val[i] = F->val[F->n];
+			i--;
+		}
+}
+
+static void tf_set(struct tfacts *F, uint32_t r, int64_t v)
+{
+	tf_kill(F, r);
+	if (F->n < THREAD_MAX_COPIES + 2u) {
+		F->reg[F->n] = r;
+		F->val[F->n++] = v;
+	}
+}
+
+/* The constants a block leaves in registers it writes last with a copy of
+ * an immediate (the blocks this pass makes end so). */
+static void tf_of_block(const struct ir_block *bb, struct tfacts *F)
+{
+	F->n = 0;
+	for (uint32_t i = 0; i + 1 < bb->n; i++) {
+		const struct ir_insn *in = &bb->ins[i];
+		if (in->dst == IR_NONE)
+			continue;
+		if (in->op == IR_COPY && in->n == 1 && in->a[0].kind == IRO_IMM)
+			tf_set(F, in->dst, in->a[0].imm);
+		else if (in->op == IR_COPY && in->n == 1 && in->a[0].kind == IRO_REG) {
+			int64_t v;
+			if (tf_get(F, in->a[0].reg, &v))
+				tf_set(F, in->dst, v);
+			else
+				tf_kill(F, in->dst);
+		} else
+			tf_kill(F, in->dst);
+	}
+}
+
+/* Test block bb run with the facts F: 1 and the arm (0 or 1) when its
+ * branch is decided. F is updated by its copies. */
+static int tf_decide(const struct ir_block *bb, struct tfacts *F, uint32_t *arm)
+{
+	for (uint32_t i = 0; i + 1 < bb->n; i++) {
+		const struct ir_insn *in = &bb->ins[i];
+		int64_t v;
+		if (in->a[0].kind == IRO_IMM)
+			tf_set(F, in->dst, in->a[0].imm);
+		else if (tf_get(F, in->a[0].reg, &v))
+			tf_set(F, in->dst, v);
+		else
+			tf_kill(F, in->dst);
+	}
+	int64_t c;
+	if (!tf_get(F, bb->ins[bb->n - 1].a[0].reg, &c))
+		return 0;
+	*arm = c != 0 ? 0u : 1u;
+	return 1;
+}
+
+/* Live registers at each block's entry, by the usual backward fixed
+ * point over the blocks there are now (one bit per register). NULL when
+ * the sets would be too large (THREAD_MAX_LIVE_BITS). */
+#define THREAD_MAX_LIVE_BITS (1u << 26)
+
+static uint64_t *thread_live(arena *tmp, const struct ir_func *f, uint32_t rw)
+{
+	uint32_t nb = f->nblocks;
+	if ((uint64_t)nb * rw * 64u > THREAD_MAX_LIVE_BITS)
+		return NULL;
+	size_t sz = (size_t)nb * rw * sizeof(uint64_t);
+	uint64_t *use = arena_alloc(tmp, sz), *def = arena_alloc(tmp, sz), *in = arena_alloc(tmp, sz);
+	memset(use, 0, sz);
+	memset(def, 0, sz);
+	memset(in, 0, sz);
+	for (uint32_t b = 0; b < nb; b++) {
+		uint64_t *u = use + (size_t)b * rw, *d = def + (size_t)b * rw;
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *x = &f->blocks[b].ins[i];
+			for (uint32_t k = 0; k < x->n; k++)
+				if (x->a[k].kind == IRO_REG && x->a[k].reg < f->nregs && !bs_get(d, x->a[k].reg))
+					bs_set(u, x->a[k].reg);
+			if (x->sret != IR_NONE && x->sret < f->nregs && !bs_get(d, x->sret))
+				bs_set(u, x->sret);
+			if (x->dst != IR_NONE && x->dst < f->nregs)
+				bs_set(d, x->dst);
+		}
+	}
+	for (int changed = 1; changed;) {
+		changed = 0;
+		for (uint32_t b = nb; b-- > 0;) {
+			const struct ir_block *bb = &f->blocks[b];
+			const struct ir_insn *t = bb->n ? &bb->ins[bb->n - 1] : NULL;
+			uint64_t *li = in + (size_t)b * rw;
+			for (uint32_t w = 0; w < rw; w++) {
+				uint64_t out = 0;
+				if (t && (ir_op_flags(t->op) & IR_TERM))
+					for (uint32_t k = 0; k < t->nsucc; k++)
+						if (t->succ[k] < nb)
+							out |= in[(size_t)t->succ[k] * rw + w];
+				uint64_t v = use[(size_t)b * rw + w] | (out & ~def[(size_t)b * rw + w]);
+				if (v != li[w]) {
+					li[w] = v;
+					changed = 1;
+				}
+			}
+		}
+	}
+	return in;
+}
+
+/* Appends test block src's copies to block dst (whose terminator was taken
+ * off), run with the facts F that hold on the way in: a source F knows is
+ * its constant, a source an earlier copy wrote is what that copy read; then
+ * a br to `to`, or (`to` IR_NONE) src's cbr on what its register holds.
+ * Only the copies whose register the targets read are kept (live: entry
+ * sets of the blocks there were; a block made since is never a target),
+ * unless a copy writes what an earlier one read, when all are kept as
+ * they are. */
+static void thread_emit(struct ir_program *ir, struct ir_func *f, uint32_t dst, uint32_t src,
+			uint32_t to, const struct tfacts *F0, const uint64_t *live, uint32_t rw,
+			uint32_t nlive)
+{
+	const struct ir_block *sb = &f->blocks[src];
+	uint32_t n = sb->n;
+	struct ir_insn ins[THREAD_MAX_COPIES + 1u];
+	struct ir_opnd opnd[THREAD_MAX_COPIES + 1u];
+	memcpy(ins, sb->ins, n * sizeof *ins);
+	struct tfacts F = *F0;
+	int plain = 0;
+	for (uint32_t i = 0; i + 1 < n; i++)
+		for (uint32_t j = 0; j < i; j++)
+			if (ins[j].a[0].kind == IRO_REG && ins[j].a[0].reg == ins[i].dst)
+				plain = 1;
+	for (uint32_t i = 0; i < n; i++) {
+		opnd[i] = ins[i].a[0];
+		ins[i].a = &opnd[i];
+		if (plain || opnd[i].kind != IRO_REG)
+			continue;
+		int64_t v;
+		uint32_t j = i;
+		while (j-- > 0)   /* an earlier copy of the sequence wrote it */
+			if (ins[j].dst == opnd[i].reg)
+				break;
+		if (j != UINT32_MAX)
+			opnd[i] = opnd[j];
+		else if (tf_get(&F, opnd[i].reg, &v) && i + 1 < n) {
+			opnd[i].kind = IRO_IMM;
+			opnd[i].imm = v;
+		}
+	}
+	uint32_t succ[2];
+	struct ir_insn t = ins[n - 1];
+	if (to != IR_NONE) {
+		succ[0] = to;
+		t.op = IR_BR;
+		t.n = 0;
+		t.a = NULL;
+		t.nsucc = 1;
+	} else {
+		succ[0] = t.succ[0];
+		succ[1] = t.succ[1];
+	}
+	t.succ = succ;
+	for (uint32_t i = 0; i + 1 < n; i++) {
+		int keep = plain || !live;
+		uint32_t d = ins[i].dst;
+		for (uint32_t k = 0; k < t.nsucc && !keep; k++)
+			keep = succ[k] >= nlive || bs_get(live + (size_t)succ[k] * rw, d);
+		for (uint32_t j = i + 1; j + 1 < n && keep && !plain; j++)
+			if (ins[j].dst == d)
+				keep = 0;   /* written again before the end */
+		if (keep)
+			ir_append(ir, f, dst, &ins[i]);
+	}
+	ir_append(ir, f, dst, &t);
+}
+
+/* `a || b` lowers to a boolean each half sets and a block where they meet
+ * that tests it (and `a || b || c` to a chain of them), so a path on which
+ * the first half held tests again what it knows, through copies and
+ * branches the selector cannot see through (task 69 named it: jump
+ * threading, docs/host.md §20). Along an edge whose source decides such a
+ * test block (the edge of a cbr on the boolean: true or false; a block
+ * this pass made, ending in copies of constants), the edge goes to a new
+ * block of the test block's copies the targets still read, ending in a br
+ * to the arm it takes; a block that ends in a br to a test block it does
+ * not decide takes a copy of it, its cbr on the register the copies read,
+ * so the half that computed the boolean branches on it at once. ir_prune
+ * then drops what no edge reaches. */
+static void pass_thread(struct ir_program *ir, struct ir_func *f)
+{
+	if (f->nblocks < 3 || !f->nregs)
+		return;
+	uint32_t added = 0, changed = 0, rw = bs_words(f->nregs);
+	for (int again = 1; again && added < THREAD_MAX_NEW;) {
+		again = 0;
+		arena tmp = {0};
+		uint32_t nb = f->nblocks;
+		uint64_t *live = thread_live(&tmp, f, rw);
+		if (!live) {
+			arena_free(&tmp);
+			break;
+		}
+		uint32_t *npred = arena_alloc(&tmp, nb * sizeof *npred);
+		memset(npred, 0, nb * sizeof *npred);
+		for (uint32_t b = 0; b < nb; b++) {
+			const struct ir_block *bb = &f->blocks[b];
+			if (!bb->n)
+				continue;
+			const struct ir_insn *t = &bb->ins[bb->n - 1];
+			if (ir_op_flags(t->op) & IR_TERM)
+				for (uint32_t k = 0; k < t->nsucc; k++)
+					if (t->succ[k] < nb)
+						npred[t->succ[k]]++;
+		}
+		for (uint32_t p = 0; p < nb && added < THREAD_MAX_NEW; p++) {
+			struct ir_block *pb = &f->blocks[p];
+			if (!pb->n)
+				continue;
+			struct ir_insn *t = &pb->ins[pb->n - 1];
+			if (t->op == IR_BR && t->nsucc == 1) {
+				uint32_t s = t->succ[0];
+				if (s == p || s == 0 || s >= nb || npred[s] < 2 || !is_test_block(&f->blocks[s]))
+					continue;
+				struct tfacts F, E;
+				tf_of_block(pb, &F);
+				E = F;
+				uint32_t arm;
+				int known = tf_decide(&f->blocks[s], &E, &arm);
+				uint32_t to = known ? f->blocks[s].ins[f->blocks[s].n - 1].succ[arm] : IR_NONE;
+				pb->n--;   /* its br goes; the copy ends it */
+				thread_emit(ir, f, p, s, to, &F, live, rw, nb);
+				npred[s]--;
+				added++;   /* bounds a chain of test blocks that decide each other */
+				changed = again = 1;
+				continue;
+			}
+			if (t->op != IR_CBR || t->nsucc != 2 || t->n != 1 || t->a[0].kind != IRO_REG ||
+			    t->succ[0] == t->succ[1])
+				continue;
+			uint32_t c = t->a[0].reg;
+			const struct type *ct = c < f->nregs ? f->regs[c].ty : NULL;
+			for (uint32_t k = 0; k < 2 && added < THREAD_MAX_NEW; k++) {
+				uint32_t s = t->succ[k];
+				if (s == p || s == 0 || s >= nb || !is_test_block(&f->blocks[s]))
+					continue;
+				if (k == 0 && !(ct && ct->kind == TY_BOOL))
+					continue;   /* true is 1 only for a bool */
+				struct tfacts F, E;
+				tf_of_block(pb, &F);
+				tf_set(&F, c, k == 0 ? 1 : 0);
+				E = F;
+				uint32_t arm;
+				if (!tf_decide(&f->blocks[s], &E, &arm))
+					continue;
+				uint32_t to = f->blocks[s].ins[f->blocks[s].n - 1].succ[arm];
+				uint32_t nbk = ir_block_new(ir, f);
+				thread_emit(ir, f, nbk, s, to, &F, live, rw, nb);
+				pb = &f->blocks[p];   /* the array may have moved */
+				t = &pb->ins[pb->n - 1];
+				t->succ[k] = nbk;
+				added++;
+				changed = again = 1;
+			}
+		}
+		arena_free(&tmp);
+	}
+	if (!changed)
+		return;
+	ir_prune(ir, f);
+	/* the copies no path reads now (each test block's boolean, on the
+	 * paths that no longer test it) */
+	arena tmp = {0};
+	uint64_t *live = thread_live(&tmp, f, rw);
+	uint64_t *cur = arena_alloc(&tmp, rw * sizeof *cur);
+	for (uint32_t b = 0; live && b < f->nblocks; b++) {
+		struct ir_block *bb = &f->blocks[b];
+		if (!bb->n)
+			continue;
+		const struct ir_insn *t = &bb->ins[bb->n - 1];
+		memset(cur, 0, rw * sizeof *cur);
+		if (ir_op_flags(t->op) & IR_TERM)
+			for (uint32_t k = 0; k < t->nsucc; k++)
+				for (uint32_t w = 0; w < rw && t->succ[k] < f->nblocks; w++)
+					cur[w] |= live[(size_t)t->succ[k] * rw + w];
+		for (uint32_t i = bb->n; i-- > 0;) {
+			const struct ir_insn *x = &bb->ins[i];
+			if (x->op == IR_COPY && x->dst != IR_NONE && x->dst < f->nregs && !bs_get(cur, x->dst)) {
+				memmove(&bb->ins[i], &bb->ins[i + 1], (bb->n - 1 - i) * sizeof *bb->ins);
+				bb->n--;
+				continue;
+			}
+			if (x->dst != IR_NONE && x->dst < f->nregs)
+				bs_clr(cur, x->dst);
+			for (uint32_t k = 0; k < x->n; k++)
+				if (x->a[k].kind == IRO_REG && x->a[k].reg < f->nregs)
+					bs_set(cur, x->a[k].reg);
+			if (x->sret != IR_NONE && x->sret < f->nregs)
+				bs_set(cur, x->sret);
+		}
+	}
+	/* A comparison right before the cbr that reads it, its boolean read
+	 * nowhere after: a register of its own, so that the selector's
+	 * compare-and-branch (one use) sees it, where the copies made the
+	 * boolean the result of several comparisons. */
+	for (uint32_t b = 0; live && b < f->nblocks; b++) {
+		struct ir_block *bb = &f->blocks[b];
+		if (bb->n < 2)
+			continue;
+		struct ir_insn *t = &bb->ins[bb->n - 1], *c = &bb->ins[bb->n - 2];
+		if (t->op != IR_CBR || t->n != 1 || t->a[0].kind != IRO_REG || !(ir_op_flags(c->op) & IR_CMP) ||
+		    c->dst != t->a[0].reg || c->dst >= f->nregs)
+			continue;
+		int read = 0;
+		for (uint32_t k = 0; k < c->n; k++)
+			read |= c->a[k].kind == IRO_REG && c->a[k].reg == c->dst;
+		for (uint32_t k = 0; k < t->nsucc; k++)
+			read |= t->succ[k] < f->nblocks && bs_get(live + (size_t)t->succ[k] * rw, c->dst);
+		if (read)
+			continue;
+		uint32_t r = ir_reg_new(ir, f, f->regs[c->dst].ty, NULL);
+		bb = &f->blocks[b];
+		bb->ins[bb->n - 2].dst = r;
+		bb->ins[bb->n - 1].a[0].reg = r;
+	}
 	arena_free(&tmp);
 }
 
@@ -1649,15 +2037,15 @@ static void pass_cse(struct ir_func *f)
 			struct ir_insn *in = &bb->ins[i];
 			uint32_t d = in->dst;
 			if (d == IR_NONE || d >= nr || d < f->nparams || ndef[d] != 1 || buse[d] != nuse[d] ||
-			    !(insn_is_cse(in) || (folds_into_access(in) && in->op != IR_COPY &&
-						  !only_accessed(f, d))))
+			    !(insn_is_cse(in) || len_of_slice(f, in) ||
+			      (folds_into_access(in) && in->op != IR_COPY && !only_accessed(f, d))))
 				continue;
 			uint32_t j = i;
 			while (j-- > 0) {
 				const struct ir_insn *e = &bb->ins[j];
 				if (e->dst != IR_NONE && e->dst < nr && e->dst >= f->nparams &&
 				    ndef[e->dst] == 1 && same_value(f, e, in) &&
-				    (insn_is_cse(e) || !only_accessed(f, e->dst)))
+				    (insn_is_cse(e) || len_of_slice(f, e) || !only_accessed(f, e->dst)))
 					break;
 				/* an operand written here: what is before computed another value */
 				int w = 0;
@@ -1684,6 +2072,42 @@ static void pass_cse(struct ir_func *f)
 			buse[keep] += buse[d];
 			nuse[d] = buse[d] = 0;
 			ndef[d] = 0;
+			memmove(&bb->ins[i], &bb->ins[i + 1], (bb->n - 1 - i) * sizeof *bb->ins);
+			bb->n--;
+			i--;
+		}
+		/* A check the same as an earlier one of the block (the same
+		 * condition on the same operands, none written between) cannot
+		 * fail where that one passed: it goes. Its operands were read
+		 * twice; the counts above only ever err high. */
+		for (uint32_t i = 1; i < bb->n; i++) {
+			const struct ir_insn *in = &bb->ins[i];
+			if (!(ir_op_flags(in->op) & IR_CHECK))
+				continue;
+			uint32_t j = i;
+			while (j-- > 0) {
+				const struct ir_insn *e = &bb->ins[j];
+				if (e->op == in->op && e->ty == in->ty && e->n == in->n) {
+					uint32_t k = 0;
+					for (; k < in->n; k++)
+						if (e->a[k].kind != in->a[k].kind ||
+						    (in->a[k].kind == IRO_IMM ? e->a[k].imm != in->a[k].imm
+									      : e->a[k].reg != in->a[k].reg))
+							break;
+					if (k == in->n)
+						break;
+				}
+				int w = 0;
+				for (uint32_t k = 0; k < in->n; k++)
+					if (in->a[k].kind == IRO_REG && e->dst == in->a[k].reg)
+						w = 1;
+				if (w) {
+					j = UINT32_MAX;
+					break;
+				}
+			}
+			if (j == UINT32_MAX)
+				continue;
 			memmove(&bb->ins[i], &bb->ins[i + 1], (bb->n - 1 - i) * sizeof *bb->ins);
 			bb->n--;
 			i--;
@@ -1821,6 +2245,7 @@ void opt_speed_run(struct ir_program *ir)
 		struct ir_func *f = ir->funcs[i];
 		if (!f || !(f->flags & IRF_LOWERED) || (f->flags & IRF_EXTERN) || !f->nblocks)
 			continue;
+		pass_thread(ir, f);
 		pass_licm(ir, f);
 		pass_layout(f);
 		pass_rotate(ir, f);
@@ -1828,6 +2253,7 @@ void opt_speed_run(struct ir_program *ir)
 		pass_copyprop(f);
 		pass_dce(f);
 		pass_cse(f);
+		opt_checks_again(ir, f);
 		pass_schedule(f);
 		pass_sink(f);
 	}

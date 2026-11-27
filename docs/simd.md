@@ -277,7 +277,10 @@ AVX2 32 and 16) that is at most W. If there is one, V is native when W =
 P and split into W / P parts of `simd<T, N × P / W>` otherwise: every
 register of V becomes that many registers, every instruction one per part
 written straight into the part's register (a `simd<f32, 8>` add is two
-NEON `fadd .4s`). Operations that cross parts combine them: a reduction
+NEON `fadd .4s`); a `splat`, whose parts are all the same, is one splat
+into the first part and copies of it into the others, which the speed
+passes' copy propagation makes one register (task 87: the FIR filter's
+tap was four `dup`s). Operations that cross parts combine them: a reduction
 and `any`/`all` first combine the parts lane-wise with the elementwise
 operation they reduce with (`add`, `min`, …; `or` for `any`, `and` for
 `all`), `sum` and `count` add the parts' results; a `shuffle` whose

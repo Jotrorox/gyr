@@ -1,0 +1,26 @@
+# bench/host/goose_cpp.txt: the idiomatic C++ each Goose port is timed
+# against by bench/host/run.sh (Phase 4 task 87, docs/host.md §20): NAME
+# (as bench/goose/sizes.txt), the file of Goose's bench/cpp (commit
+# 1838de45) and its -DVARIANT, the first implementation Goose's
+# bench/run_bench.py files under tier "idiomatic", and the kind: `alloc`
+# when that C++ allocates per object (a node, a string, a list or hash
+# entry), so that Mote, which keeps such objects in growing arrays on a
+# data stack, is expected to be faster by the mechanism Goose reports;
+# `flat` when both sides keep flat arrays and the row is information.
+# LABEL is run_bench.py's, the rest of the line.
+sum sum.cpp 0 flat vector
+push push.cpp 0 flat vector, indices
+strlist strlist.cpp 0 alloc vector<string>
+records records.cpp 0 alloc virtual + unique_ptr
+tree tree.cpp 0 alloc unique_ptr
+interp interp.cpp 0 alloc virtual + unique_ptr
+graph graph.cpp 0 alloc vector<vector>
+words words.cpp 0 alloc unordered_map<string>
+particles particles.cpp 2 flat AoS, elementwise
+sexp sexp.cpp 0 alloc unique_ptr + string
+lru lru.cpp 0 alloc list + unordered_map
+scene scene.cpp 0 alloc unique_ptr children
+calc calc.cpp 0 alloc unique_ptr + exceptions
+bintrees bintrees.cpp 0 alloc new/delete
+respond respond.cpp 0 alloc DTO + string
+blur blur.cpp 0 flat flat indexing

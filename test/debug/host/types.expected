@@ -6,7 +6,7 @@ unit at 0x0: version 5, address size 8, 2886 bytes
     name: "types.mt"
     comp_dir: "."
     low_pc: 0x4000f0
-    high_pc: +0x17ec
+    high_pc: +0x1774
     stmt_list: 0x0
 <2f>   unspecified_type
       name: "void"
@@ -776,7 +776,7 @@ unit at 0x0: version 5, address size 8, 2886 bytes
       decl_column: 4
       external: yes
       low_pc: 0x4011a4
-      high_pc: +0xe4
+      high_pc: +0xa8
       frame_base: breg29 +0
 <8f3>     formal_parameter
         name: "s"
@@ -797,7 +797,7 @@ unit at 0x0: version 5, address size 8, 2886 bytes
       decl_column: 4
       type: <34>
       external: yes
-      low_pc: 0x401288
+      low_pc: 0x40124c
       high_pc: +0x78
       frame_base: breg29 +0
 <939>     formal_parameter
@@ -815,7 +815,7 @@ unit at 0x0: version 5, address size 8, 2886 bytes
       decl_column: 4
       type: <224>
       external: yes
-      low_pc: 0x401300
+      low_pc: 0x4012c4
       high_pc: +0x98
       frame_base: breg29 -32
 <96f>     formal_parameter
@@ -836,8 +836,8 @@ unit at 0x0: version 5, address size 8, 2886 bytes
       decl_line: 79
       decl_column: 4
       external: yes
-      low_pc: 0x401398
-      high_pc: +0xe4
+      low_pc: 0x40135c
+      high_pc: +0xa8
       frame_base: breg29 +0
 <9ac>     formal_parameter
         name: "s"
@@ -858,7 +858,7 @@ unit at 0x0: version 5, address size 8, 2886 bytes
       decl_column: 4
       type: <260>
       external: yes
-      low_pc: 0x40147c
+      low_pc: 0x401404
       high_pc: +0x104
       frame_base: breg29 -80
 <9f4>     formal_parameter
@@ -899,7 +899,7 @@ unit at 0x0: version 5, address size 8, 2886 bytes
       decl_line: 180
       decl_column: 4
       external: yes
-      low_pc: 0x401580
+      low_pc: 0x401508
       high_pc: +0x23c
       frame_base: breg29 +0
 <a6f>     formal_parameter
@@ -936,7 +936,7 @@ unit at 0x0: version 5, address size 8, 2886 bytes
       decl_line: 86
       decl_column: 4
       external: yes
-      low_pc: 0x4017bc
+      low_pc: 0x401744
       high_pc: +0x84
       frame_base: breg29 -32
 <add>     formal_parameter
@@ -954,19 +954,19 @@ unit at 0x0: version 5, address size 8, 2886 bytes
 <b04>   subprogram
       name: "__mote_trap"
       external: yes
-      low_pc: 0x401840
+      low_pc: 0x4017c8
       high_pc: +0x44
       frame_base: reg29
 <b1b>   subprogram
       name: "__mote_memset"
       external: yes
-      low_pc: 0x401884
+      low_pc: 0x40180c
       high_pc: +0x44
       frame_base: reg29
 <b32>   subprogram
       name: "__mote_exit"
       external: yes
-      low_pc: 0x4018c8
+      low_pc: 0x401850
       high_pc: +0x14
       frame_base: reg29
 lines:
@@ -1300,124 +1300,124 @@ lines:
   0x4011c4 uring.mt:80:13
   0x4011c8 uring.mt:80:5
   0x4011cc uring.mt:81:7
-  0x4011e4 uring.mt:81:5
-  0x4011fc uring.mt:81:18
-  0x401200 uring.mt:81:17
-  0x401204 uring.mt:81:5
-  0x401208 uring.mt:82:7
-  0x401220 uring.mt:82:5
-  0x401238 uring.mt:82:18
-  0x40123c uring.mt:82:17
-  0x401240 uring.mt:82:5
-  0x401244 uring.mt:83:7
-  0x40125c uring.mt:83:5
-  0x401274 uring.mt:83:18
-  0x401278 uring.mt:83:17
-  0x40127c uring.mt:83:5
-  0x401280 uring.mt:79:43
-  0x401288 uring.mt:75:4
-  0x401290 uring.mt:76:6 prologue_end
-  0x4012a4 uring.mt:76:25
-  0x4012a8 uring.mt:76:23
-  0x4012bc uring.mt:76:22
-  0x4012c0 uring.mt:76:51
-  0x4012c4 uring.mt:76:49
-  0x4012d8 uring.mt:76:48
-  0x4012dc uring.mt:76:78
-  0x4012e0 uring.mt:76:76
-  0x4012f4 uring.mt:76:75
-  0x4012f8 uring.mt:75:43
-  0x401300 uring.mt:91:4
-  0x401314 uring.mt:92:5 prologue_end
-  0x401380 uring.mt:91:63
-  0x401398 uring.mt:79:4
-  0x4013a0 uring.mt:80:5 prologue_end
-  0x4013b8 uring.mt:80:13
-  0x4013bc uring.mt:80:5
-  0x4013c0 uring.mt:81:7
-  0x4013d8 uring.mt:81:5
-  0x4013f0 uring.mt:81:18
-  0x4013f4 uring.mt:81:17
-  0x4013f8 uring.mt:81:5
-  0x4013fc uring.mt:82:7
-  0x401414 uring.mt:82:5
-  0x40142c uring.mt:82:18
-  0x401430 uring.mt:82:17
-  0x401434 uring.mt:82:5
-  0x401438 uring.mt:83:7
-  0x401450 uring.mt:83:5
-  0x401468 uring.mt:83:18
-  0x40146c uring.mt:83:17
-  0x401470 uring.mt:83:5
-  0x401474 uring.mt:79:43
-  0x40147c uring.mt:144:4
-  0x4014ac uring.mt:145:13 prologue_end
-  0x4014b0 uring.mt:145:36
-  0x4014b4 uring.mt:145:23
-  0x4014b8 uring.mt:145:13
-  0x4014bc uring.mt:146:30
-  0x4014c0 uring.mt:146:13
-  0x4014dc uring.mt:147:17
-  0x4014e0 uring.mt:147:5
-  0x4014ec uring.mt:148:25
-  0x4014f0 uring.mt:149:5
-  0x4014f4 uring.mt:149:13
-  0x401558 uring.mt:151:5
-  0x401560 uring.mt:144:81
-  0x401580 uring.mt:180:4
-  0x401588 uring.mt:181:29 prologue_end
-  0x40158c uring.mt:181:16
-  0x401590 uring.mt:182:5
-  0x401594 uring.mt:183:11
-  0x4015a0 uring.mt:184:17
-  0x4015a4 uring.mt:184:27
-  0x4015a8 uring.mt:184:36
-  0x4015ac uring.mt:184:27
-  0x4015b0 uring.mt:184:26
-  0x4015b8 uring.mt:184:17
-  0x4015cc uring.mt:185:18
-  0x4015d8 uring.mt:186:32
-  0x4015f0 uring.mt:186:19
-  0x4015f8 uring.mt:187:9
-  0x40161c wake.mt:160:8
-  0x401628 wake.mt:161:9
-  0x401638 wake.mt:162:9
-  0x40163c wake.mt:164:14
-  0x401640 wake.mt:164:13
-  0x401644 wake.mt:165:8
-  0x401650 wake.mt:165:17
-  0x401658 wake.mt:165:8
-  0x40165c wake.mt:166:12
-  0x401664 wake.mt:166:18
-  0x40167c wake.mt:166:12
-  0x40169c wake.mt:167:13
-  0x4016a4 wake.mt:167:19
-  0x4016bc wake.mt:167:13
-  0x4016d8 wake.mt:168:13
-  0x4016e0 wake.mt:168:17
-  0x4016f8 wake.mt:168:13
-  0x401710 wake.mt:169:13
-  0x401738 wake.mt:172:14
-  0x40173c wake.mt:172:13
-  0x401740 wake.mt:173:8
-  0x401748 wake.mt:175:45
-  0x40174c wake.mt:175:44
-  0x401750 wake.mt:175:29
-  0x401758 wake.mt:175:13
-  0x40177c uring.mt:190:5
-  0x401780 uring.mt:191:13
-  0x401784 uring.mt:192:30
-  0x401788 uring.mt:192:13
-  0x4017a4 uring.mt:193:5
-  0x4017b4 uring.mt:180:24
-  0x4017bc uring.mt:86:4
-  0x4017e0 uring.mt:87:18 prologue_end
-  0x4017e4 uring.mt:87:5
-  0x4017f8 uring.mt:88:14
-  0x401810 uring.mt:88:23
-  0x401814 uring.mt:88:22
-  0x401818 uring.mt:88:5
-  0x40182c uring.mt:86:43
-  0x401840 end
+  0x4011d0 uring.mt:81:5
+  0x4011e8 uring.mt:81:18
+  0x4011ec uring.mt:81:17
+  0x4011f0 uring.mt:81:5
+  0x4011f4 uring.mt:82:7
+  0x4011f8 uring.mt:82:5
+  0x401210 uring.mt:82:18
+  0x401214 uring.mt:82:17
+  0x401218 uring.mt:82:5
+  0x40121c uring.mt:83:7
+  0x401220 uring.mt:83:5
+  0x401238 uring.mt:83:18
+  0x40123c uring.mt:83:17
+  0x401240 uring.mt:83:5
+  0x401244 uring.mt:79:43
+  0x40124c uring.mt:75:4
+  0x401254 uring.mt:76:6 prologue_end
+  0x401268 uring.mt:76:25
+  0x40126c uring.mt:76:23
+  0x401280 uring.mt:76:22
+  0x401284 uring.mt:76:51
+  0x401288 uring.mt:76:49
+  0x40129c uring.mt:76:48
+  0x4012a0 uring.mt:76:78
+  0x4012a4 uring.mt:76:76
+  0x4012b8 uring.mt:76:75
+  0x4012bc uring.mt:75:43
+  0x4012c4 uring.mt:91:4
+  0x4012d8 uring.mt:92:5 prologue_end
+  0x401344 uring.mt:91:63
+  0x40135c uring.mt:79:4
+  0x401364 uring.mt:80:5 prologue_end
+  0x40137c uring.mt:80:13
+  0x401380 uring.mt:80:5
+  0x401384 uring.mt:81:7
+  0x401388 uring.mt:81:5
+  0x4013a0 uring.mt:81:18
+  0x4013a4 uring.mt:81:17
+  0x4013a8 uring.mt:81:5
+  0x4013ac uring.mt:82:7
+  0x4013b0 uring.mt:82:5
+  0x4013c8 uring.mt:82:18
+  0x4013cc uring.mt:82:17
+  0x4013d0 uring.mt:82:5
+  0x4013d4 uring.mt:83:7
+  0x4013d8 uring.mt:83:5
+  0x4013f0 uring.mt:83:18
+  0x4013f4 uring.mt:83:17
+  0x4013f8 uring.mt:83:5
+  0x4013fc uring.mt:79:43
+  0x401404 uring.mt:144:4
+  0x401434 uring.mt:145:13 prologue_end
+  0x401438 uring.mt:145:36
+  0x40143c uring.mt:145:23
+  0x401440 uring.mt:145:13
+  0x401444 uring.mt:146:30
+  0x401448 uring.mt:146:13
+  0x401464 uring.mt:147:17
+  0x401468 uring.mt:147:5
+  0x401474 uring.mt:148:25
+  0x401478 uring.mt:149:5
+  0x40147c uring.mt:149:13
+  0x4014e0 uring.mt:151:5
+  0x4014e8 uring.mt:144:81
+  0x401508 uring.mt:180:4
+  0x401510 uring.mt:181:29 prologue_end
+  0x401514 uring.mt:181:16
+  0x401518 uring.mt:182:5
+  0x40151c uring.mt:183:11
+  0x401528 uring.mt:184:17
+  0x40152c uring.mt:184:27
+  0x401530 uring.mt:184:36
+  0x401534 uring.mt:184:27
+  0x401538 uring.mt:184:26
+  0x401540 uring.mt:184:17
+  0x401554 uring.mt:185:18
+  0x401560 uring.mt:186:32
+  0x401578 uring.mt:186:19
+  0x401580 uring.mt:187:9
+  0x4015a4 wake.mt:160:8
+  0x4015b0 wake.mt:161:9
+  0x4015c0 wake.mt:162:9
+  0x4015c4 wake.mt:164:14
+  0x4015c8 wake.mt:164:13
+  0x4015cc wake.mt:165:8
+  0x4015d8 wake.mt:165:17
+  0x4015e0 wake.mt:165:8
+  0x4015e4 wake.mt:166:12
+  0x4015ec wake.mt:166:18
+  0x401604 wake.mt:166:12
+  0x401624 wake.mt:167:13
+  0x40162c wake.mt:167:19
+  0x401644 wake.mt:167:13
+  0x401660 wake.mt:168:13
+  0x401668 wake.mt:168:17
+  0x401680 wake.mt:168:13
+  0x401698 wake.mt:169:13
+  0x4016c0 wake.mt:172:14
+  0x4016c4 wake.mt:172:13
+  0x4016c8 wake.mt:173:8
+  0x4016d0 wake.mt:175:45
+  0x4016d4 wake.mt:175:44
+  0x4016d8 wake.mt:175:29
+  0x4016e0 wake.mt:175:13
+  0x401704 uring.mt:190:5
+  0x401708 uring.mt:191:13
+  0x40170c uring.mt:192:30
+  0x401710 uring.mt:192:13
+  0x40172c uring.mt:193:5
+  0x40173c uring.mt:180:24
+  0x401744 uring.mt:86:4
+  0x401768 uring.mt:87:18 prologue_end
+  0x40176c uring.mt:87:5
+  0x401780 uring.mt:88:14
+  0x401798 uring.mt:88:23
+  0x40179c uring.mt:88:22
+  0x4017a0 uring.mt:88:5
+  0x4017b4 uring.mt:86:43
+  0x4017c8 end
 check: ok, 227 entries, 434 rows
 --- exit 0

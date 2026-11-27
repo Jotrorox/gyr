@@ -169,6 +169,44 @@ fn wide_ranges() {
     assert(b > 0x7FFF_FFFF_FFFF_FFFF)
 }
 
+// `a || b || c` and `a && b` where they meet: each path branches on what
+// it already knows (jump threading, docs/host.md §20)
+fn classify(b: u8) -> u32 {
+    if b == 32 || b == 10 || b == 13 || b == 9 { return 1 }
+    if (b >= 48 && b <= 57) || b == 45 { return 2 }
+    if !(b >= 97 && b <= 122) && b != 95 { return 3 }
+    4
+}
+
+#[test]
+fn threaded_conditions() {
+    var n: [u32; 5] = [0; 5]
+    for v in 0..256 {
+        let b = (v as u32 * ONE) as u8
+        n[classify(b) as usize] += 1
+    }
+    assert(n[1] == 4 && n[2] == 11 && n[4] == 27 && n[3] == 214)
+    assert(classify(9) == 1 && classify(45) == 2 && classify(95) == 4 && classify(96) == 3)
+}
+
+// the same check twice in a block goes, and an index below a slice's
+// length plus a small constant fits a usize (docs/passes.md §5): what is
+// left still traps past the end
+fn window(s: &[u32], i: usize) -> u32 { s[i] + s[i + 1] + s[i + 1] * 2 + s[i + 2] }
+
+#[test]
+fn repeated_checks() {
+    let a: [u32; 4] = [1, 2, 3, 4]
+    assert(window(&a, (ONE - 1) as usize) == 1 + 2 + 4 + 3)
+    assert(window(&a, ONE as usize) == 2 + 3 + 6 + 4)
+}
+
+#[test]
+fn repeated_check_traps() {
+    let a: [u32; 4] = [1, 2, 3, 4]
+    assert(window(&a, ONE as usize * 2) == 0)
+}
+
 #[test]
 fn big_index_traps() {
     let i = BIG as usize

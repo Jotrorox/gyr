@@ -156,9 +156,10 @@ jobs:
       - run: MOTE_HAL_REQUIRED=1 MOTE_HAL_VM="sudo -n" sh test/hal_linux/run.sh ./mote .
 
   # The speed half of Phase 4 task 69 (bench/goose/results.md, bench/simd/
-  # results.md): Mote's x86-64 backend against Goose's clang build and
-  # against intrinsics C, timed natively on an x86-64 runner (ubuntu-latest
-  # is one). Timings on a shared runner are noisy: run by hand (workflow
+  # results.md) and the host speed gates of task 87 (bench/host/results.md,
+  # docs/host.md §20): Mote's x86-64 backend against Goose's clang build,
+  # against intrinsics C and against idiomatic C++, timed natively on an
+  # x86-64 runner (ubuntu-latest is one). Timings on a shared runner are noisy: run by hand (workflow
   # dispatch), read, and commit the table only from a quiet machine; not
   # part of ci-finished.
   speed-x86:
@@ -176,6 +177,7 @@ jobs:
       - run: CC=clang ./build.sh
       - run: GOOSE="$RUNNER_TEMP/goose/build/goose" GOOSE_BENCH="$RUNNER_TEMP/goose/bench/goose" CC=clang sh bench/goose/run.sh ./mote . compare
       - run: sh bench/simd/run.sh ./mote . x86
+      - run: GOOSE="$RUNNER_TEMP/goose/build/goose" GOOSE_BENCH="$RUNNER_TEMP/goose/bench/goose" CC=clang CXX=clang++ sh bench/host/run.sh ./mote . compare
 
   # The build-time gates of Phase 4 task 86 (docs/cache.md §7): the
   # synthetic 100 000-line project's clean build, a one-file edit and mote

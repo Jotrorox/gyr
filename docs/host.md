@@ -1081,6 +1081,29 @@ registers, `OPT_INLINE_SPEED`, the checks once more after inlining), in
 `src/opt_speed.c` (each pass per function, in this order) and in the
 selector:
 
+0. **Branches on what a path knows** (`pass_thread`, task 87, §20):
+   `a || b` and `a && b` lower to a boolean each half sets and a block
+   where the halves meet that tests it again (a chain of them for `a || b
+   || c`). A *test block* is one of at most `THREAD_MAX_COPIES` (4)
+   copies (of a register or an immediate) and a `cbr` on a register. An
+   edge into it whose source decides it (the edge of a `cbr` on the
+   boolean, true for a `bool` and false for any; a block ending in copies
+   of constants, which this pass makes) goes instead to a new block of
+   its copies, a source known on the edge written as its constant, ending
+   in a `br` to the arm it takes; a block ending in a `br` to a test block
+   with more than one predecessor that it does not decide takes a copy of
+   it, whose `cbr` reads the register its copies read, so the half that
+   compared branches at once. A copy is kept only when a target reads its
+   register (liveness over the blocks there were), and none of the
+   rewriting happens when a copy of a test block writes what an earlier
+   one read. `THREAD_MAX_NEW` (4096) blocks made or copied per function
+   bound it; `ir_prune` then drops what no edge reaches, the copies no
+   path reads go, and a comparison right before the `cbr` that alone
+   reads it gets a register of its own, so that the selector's
+   compare-and-branch (one use, below) sees it. The JSON tokeniser's
+   dispatch (`b == 32 || b == 10 || …`) and digit loops (`i < n &&
+   is_digit(s[i])`) became `cmp; b.cond` (`test/testing/host/speed`'s
+   `threaded_conditions`).
 1. **LICM** from every block of a natural loop with one preheader, not
    only its header: an instruction that cannot trap (`insn_is_pure`),
    writes a register defined once in the loop and not live into the
@@ -1120,10 +1143,20 @@ selector:
    inlining copies); otherwise within a block, while v is not written; and
    what nothing reads goes (`pass_dce`).
 5. **The same value twice in a block** (`pass_cse`): arithmetic, logic,
-   shifts, comparisons and a static's address, on the same operands with
-   none written between, both results written once: the later one goes.
-   Not addresses or casts the selector folds (two of those cost nothing),
-   except an address a constant away that both times is an element's base.
+   shifts, comparisons, a static's address and the length of a slice (a
+   `[T]`, whose length is part of the reference; not a growing or capped
+   array's, which a push changes), on the same operands with none written
+   between, both results written once: the later one goes. Not addresses
+   or casts the selector folds (two of those cost nothing), except an
+   address a constant away that both times is an element's base. Then a
+   check the same as an earlier one of its block (the same condition, the
+   same operands, none written between: it cannot fail where that one
+   passed) goes, and docs/passes.md §5's analysis runs once more on the
+   function, quietly (`opt_checks_again`): the copies that recomputed a
+   check's operands now read the first computation, so the facts the
+   first check gives reach them (an element's index plus 1 or 2 after
+   `V.load(img, r0 + x)`'s check, task 87). `mote size --checks` still
+   lists what `pass_checks` left.
 6. **Scheduling** (unchanged).
 7. **Sinking** (`pass_sink`): a shift by an immediate, an element's or a
    field's address, a cast or a `not`, read once later in its block, moves
@@ -1373,3 +1406,79 @@ as `dyld_info -dylibs -fixups -exports`).
   through `R_X86_64_GLOB_DAT`. hypot on x86-64 is not yet right: the
   x86-64 backend's selection passes an f64 constant argument as 0 (task
   69's, src/x64_sel.c).
+
+## 20. The host speed gates (task 87)
+
+The plan: "The concept's host table, run as a bench/host/ suite and
+committed with the machine named: on the Mac natively (AArch64) and on a
+GitHub-hosted x86-64 runner (the only place an x86-64 number is honest),
+never under Rosetta." Its rows, each Mote against a fixture that machine's
+own compiler builds, both run natively on the same machine at the same
+time:
+
+| group | rows | Mote | against | gate |
+|---|---|---|---|---|
+| kernels | crc32, chacha20, sha256 | `bench/kernels/NAME.mt` (std's code, §17) | `bench/kernels/c/NAME.c`, `clang -std=c11 -O2` | ≤ 1.20 |
+| kernels | json | `bench/host/speed/json.mt`: a JSON tokeniser (every token of RFC 8259, strings with every escape, numbers by the grammar) over 32 MB of generated records, 16 passes | `bench/host/speed/c/json.c`, the same statement for statement | ≤ 1.20 |
+| simd | lines | `bench/simd/count_lines.mt` (docs/simd.md §11), a 1 GiB file on stdin | `bench/simd/count_lines.c`, NEON or AVX2 intrinsics | ≤ 1.10 |
+| simd | fir | `bench/host/speed/fir.mt`: a 32-tap FIR filter in `simd<f32, 16>` over 4 Mi samples, 48 passes | `c/fir.c`, NEON (`float32x4_t` ×4) or AVX2 (`__m256` ×2) | ≤ 1.10 |
+| simd | conv2d | `bench/host/speed/conv2d.mt`: a 3×3 convolution in `simd<f32, 8>` over a 2048×2048 image, 400 passes | `c/conv2d.c`, NEON or AVX2 | ≤ 1.10 |
+| goose | Goose's sixteen and the threaded Mandelbrot | `bench/goose/` (§15, docs/threads.md §10) at the large size | Goose's own build | ≤ 1.20 (task 71's line) |
+| cpp | the sixteen | the same ports | Goose's idiomatic C++ (`$GOOSE_BENCH/../cpp`, `bench/host/goose_cpp.txt`: the first implementation Goose's run_bench.py files as "idiomatic"), `clang++ -std=c++20 -O2` | none: faster or slower, written down; `alloc` rows (the C++ allocates per object) are where Mote is expected to be faster, `flat` rows information |
+| cpp | orderbook | `bench/host/speed/orderbook.mt`: a limit order book in Goose's style (20 M events: limit orders matched by price and time, cancels), every order an element of one growing array, a level a FIFO of indices | `cpp/orderbook.cpp`: `std::map` of `std::list` levels and a `std::unordered_map` from id to place | as the `alloc` rows |
+
+**The fixtures.** The FIR filter and the convolution compute the same
+operations in the same order on both sides — a multiply, then an add,
+since std.simd has no fused multiply-add (docs/simd.md §3) — so their
+checksums are equal bit for bit; every C or C++ fixture prints the lines
+its Mote program prints, and `run.sh` fails a row whose outputs differ.
+Goose's C++ is read from Goose's checkout (not copied into the tree:
+it is third-party code, Apache-2.0, and its rows need that checkout for
+Goose anyway). The order book's C++ is ours.
+
+**`bench/host/run.sh MOTE ROOT`** (./test/run.sh's `hostspeed`): the four
+programs of `bench/host/speed/` at their small size against
+`speed/expected/NAME.small`, and their C and C++ fixtures against them
+(with a compiler); the other rows' programs are checked by their own
+scripts (`bench/kernels`, `bench/goose`, `test/simd`). **`… compare`**
+times every row on this machine: `bench/host/runner.c` runs each side
+twice as a warm-up and then `RUNS` (20) times, the sides taking turns run
+by run (a Goose port's three sides together: Mote, Goose, C++), and
+prints each side's median, minimum, maximum and spread, the numbers of
+mote bench (docs/tools.md §2.9); a side whose spread, (max − min) /
+median, is over `TOL` percent (5, mote bench's default tolerance) makes
+the row NOISY, which is no result: its verdict says so, and only adds
+whether the ratio of the medians and the ratio of the minima (each side's
+best run) fall on the same side of the gate (`NOISY (MISS by medians and
+by minima)`), which a reader may take as a hint and no more. The verdict
+of a row that is not noisy is the ratio of the medians against the gate
+(`PASS`, `MISS`; `faster`, `slower` against C++). A kernel's time is its own clock
+around the kernel (its `ns` line on stderr), every other row's the whole
+process. mote bench itself times only Mote images (a C program has no
+`#[bench]`), so the runner applies its rule to both sides alike instead.
+`UPDATE=1` writes this machine's section of `bench/host/results.md`
+(between `<!-- run.sh: HOST … -->` marks, one per host): the machine, the
+compilers' versions, Mote's version, the load average before and after,
+and a row per benchmark with both medians, their ratio, the ratio of the
+minima, both spreads and a one-line verdict. It runs natively on macOS on Apple silicon, Linux on
+AArch64 and Linux on x86-64 (`-mavx2` for the intrinsics there), and skips
+with a line elsewhere, under Rosetta too. `results.md` names, under the
+tables, every row that misses as a Phase 5 optimiser task with the gap as
+its budget.
+
+**x86-64.** The plan wants a GitHub-hosted runner. There is no remote for
+this repository; the x86-64 machine of task 69 (an i9-13900HX container)
+is the stand-in, and `sh bench/host/run.sh ./mote . compare` there (with
+`GOOSE=/root/goose/build/goose GOOSE_BENCH=/root/goose/bench/goose`) fills
+its section. When it cannot be reached its rows say so (results.md).
+
+**The first numbers** (2026-11-27, the Mac, results.md): crc32 1.00 and
+the line counter 1.04 pass; sha256 1.22, json 1.83, chacha20 2.38, fir
+1.25 and conv2d 1.38 miss; Goose's sixteen are 2.16 × Goose's time
+(geometric mean), the threaded Mandelbrot 1.20; against idiomatic C++
+Mote is faster in 7 of the 13 rows that allocate per object (0.06 to
+0.74) and slower in 6 (1.08 to 1.72), 0.65 × over the 13. results.md
+lists every miss as a Phase 5 optimiser task with its gap as the budget,
+and what this task's optimiser work (§17's steps 0 and 5, docs/passes.md
+§5) bought: conv2d 2.56 → 1.38, fir 1.79 → 1.25, json 2.28 → 1.83,
+chacha20 2.92 → 2.38.

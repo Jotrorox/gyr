@@ -1467,7 +1467,9 @@ static int exact(int op, const struct iv *x, const struct iv *y, int64_t *lo, in
 {
 	if (!x->ok || !y->ok)
 		return 0;
-	int64_t lim = INT64_C(1) << 40;
+	/* a sum or difference of bounds below 2^61 stays below IV_BIG; a
+	 * product's bounds are checked by mul_ok */
+	int64_t lim = op == IR_MUL ? INT64_C(1) << 40 : INT64_C(1) << 61;
 	if (x->lo < -lim || x->hi > lim || y->lo < -lim || y->hi > lim)
 		return 0;
 	if (op == IR_ADD) {
@@ -2453,6 +2455,7 @@ struct rf {
 	uint32_t *idx;         /* register -> tracked index, or IR_NONE */
 	struct ity *ty;        /* tracked index -> its type */
 	uint8_t *slice;        /* register -> holds a slice (facts may name it) */
+	uint32_t *lidx;        /* slice register -> the tracked index of its length, or IR_NONE */
 	uint32_t nt;
 	struct iv *in;         /* nblocks * nt */
 	uint8_t *reached, *head, *pending;
@@ -2461,6 +2464,7 @@ struct rf {
 	struct iv *fwd;        /* per loop head: the join of what its forward edges bring */
 	uint8_t *freached;
 	uint32_t total, removed;
+	int quiet;             /* opt_checks_again: no record of what remains */
 };
 
 /* The machine integer an instruction's operands are: its first register
@@ -2540,13 +2544,16 @@ static void set_reg(const struct rf *R, struct iv *S, uint32_t r, struct iv v)
 		norm64(it, &v);
 		S[t] = v;
 	}
-	if (R->slice[r])
+	if (R->slice[r]) {
 		for (uint32_t k = 0; k < R->nt; k++) {
 			if (S[k].lenof == r)
 				S[k].lenof = IR_NONE;
 			if (S[k].ltlen == r)
 				S[k].ltlen = IR_NONE;
 		}
+		if (R->lidx[r] != IR_NONE)
+			S[R->lidx[r]] = iv_full(R->ty[R->lidx[r]]);
+	}
 }
 
 static int same_opnds(const struct ir_insn *a, const struct ir_insn *b)
@@ -2645,8 +2652,24 @@ static struct iv value(const struct rf *R, const struct iv *S, const struct ir_i
 		if (pt && pt->kind == TY_ARRAY && pt->sub == ARR_CAP)
 			return fit(it, 0, pt->len);
 		struct iv v = iv_full(it);
-		if (in->a[0].kind == IRO_REG && R->slice[in->a[0].reg])
+		/* A slice spans memory: on a 64-bit host its length times its
+		 * element's size is at most the user address space, 2^57 bytes
+		 * even with five-level paging (docs/passes.md §5), so an index
+		 * below it, plus a small constant, fits a usize. */
+		if (it.bits >= 64 && !it.sgn && pt && pt->kind == TY_ARRAY && pt->a &&
+		    !pt->a->varsize && pt->a->size > 0)
+			v = iv_range(0, (INT64_C(1) << 57) / pt->a->size);
+		if (in->a[0].kind == IRO_REG && R->slice[in->a[0].reg]) {
+			/* what checks on an earlier len of the slice found */
+			uint32_t l = R->lidx[in->a[0].reg];
+			if (l != IR_NONE && S[l].ok && v.ok && max64(v.lo, S[l].lo) <= min64(v.hi, S[l].hi)) {
+				v.lo = max64(v.lo, S[l].lo);
+				v.hi = min64(v.hi, S[l].hi);
+			} else if (l != IR_NONE && S[l].ok && !v.ok && S[l].hi < IV_BIG) {
+				v = iv_range(S[l].lo, S[l].hi);
+			}
 			v.lenof = in->a[0].reg;
+		}
 		return v;
 	}
 	default:
@@ -2673,6 +2696,13 @@ static void narrow(const struct rf *R, struct iv *S, const struct ir_opnd *o, in
 	v->lo = max64(v->lo, lo);
 	v->hi = min64(v->hi, hi);
 	norm64(R->ty[R->idx[o->reg]], v);
+	/* the length it equals: the slice's own (what a later len of it is) */
+	if (v->lenof != IR_NONE && v->lenof < R->f->nregs && R->lidx[v->lenof] != IR_NONE) {
+		struct iv *l = &S[R->lidx[v->lenof]];
+		l->lo = max64(l->lo, lo);
+		l->hi = min64(l->hi, hi);
+		norm64(R->ty[R->lidx[v->lenof]], l);
+	}
 }
 
 /* After a check passes, what it checked holds. 0 if it can never pass. */
@@ -3011,15 +3041,20 @@ static void record(struct ir_program *ir, struct ir_func *f, const struct ir_ins
 	c->why = reason(ir, in, x, y, start);
 }
 
-static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struct rf *R, int *errors)
+static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struct rf *R, int *errors,
+		       int quiet)
 {
 	uint32_t nb = f->nblocks;
 	memset(R, 0, sizeof *R);
+	R->quiet = quiet;
 	R->ir = ir;
 	R->f = f;
 	R->idx = arena_alloc(a, (f->nregs ? f->nregs : 1) * sizeof *R->idx);
-	R->ty = arena_alloc(a, (f->nregs ? f->nregs : 1) * sizeof *R->ty);
+	R->ty = arena_alloc(a, (f->nregs ? 2 * f->nregs : 1) * sizeof *R->ty);
 	R->slice = arena_alloc(a, f->nregs ? f->nregs : 1);
+	R->lidx = arena_alloc(a, (f->nregs ? f->nregs : 1) * sizeof *R->lidx);
+	for (uint32_t r = 0; r < f->nregs; r++)
+		R->lidx[r] = IR_NONE;
 	uint32_t nchk = 0;
 	for (uint32_t b = 0; b < nb; b++)
 		for (uint32_t i = 0; i < f->blocks[b].n; i++)
@@ -3038,6 +3073,20 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 		R->slice[r] = t && t->kind == TY_REF && t->a && t->a->kind == TY_ARRAY &&
 			      t->a->sub == ARR_FROZEN;
 	}
+	/* On a host, each slice's length is tracked too (what a check on one
+	 * len of it found holds for the next len of it, §5), when the states
+	 * stay within OPT_RANGE_MAX_CELLS. */
+	uint32_t ns = 0;
+	for (uint32_t r = 0; r < f->nregs; r++)
+		ns += R->slice[r];
+	if (TARGET_USIZE_BITS >= 64 && ns && (uint64_t)nb * (R->nt + ns) <= OPT_RANGE_MAX_CELLS)
+		for (uint32_t r = 0; r < f->nregs; r++)
+			if (R->slice[r]) {
+				R->ty[R->nt].ok = 1;
+				R->ty[R->nt].bits = 64;
+				R->ty[R->nt].sgn = 0;
+				R->lidx[r] = R->nt++;
+			}
 	if ((uint64_t)nb * (R->nt ? R->nt : 1) > OPT_RANGE_MAX_CELLS) {
 		error_at(f->sp, "fn %s needs more than OPT_RANGE_MAX_CELLS (%u) register states for "
 			 "check elimination", f->name, OPT_RANGE_MAX_CELLS);
@@ -3109,7 +3158,8 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 					int start = in->op == IR_CHECK_LE && nx->op == IR_CHECK_LE &&
 						    nx->a[0].kind == in->a[1].kind && nx->a[0].reg == in->a[1].reg &&
 						    nx->a[0].imm == in->a[1].imm;
-					record(ir, f, in, &x, &y, start);
+					if (!R->quiet)
+						record(ir, f, in, &x, &y, start);
 					live = step(R, S, bb, i);
 					continue;
 				}
@@ -3139,7 +3189,7 @@ int pass_checks(struct ir_program *ir)
 			continue;
 		arena a = {0};
 		struct rf R;
-		check_func(ir, f, &a, &R, &errors);
+		check_func(ir, f, &a, &R, &errors, 0);
 		total += R.total;
 		removed += R.removed;
 		arena_free(&a);
@@ -3148,6 +3198,23 @@ int pass_checks(struct ir_program *ir)
 	vlog(ir, "checks: removed %u of %u %s; %u %s\n", removed, total,
 	     plural(total, "check", "checks"), left, plural(left, "remains", "remain"));
 	return errors;
+}
+
+/* §5's analysis again on one function, after opt = "speed"'s clean-up in
+ * a backend (src/opt_speed.c: one value computed once in a block, so the
+ * facts a check gives reach the copies that recomputed its operands):
+ * deletes what it proves now, records nothing (ir->checks stays what
+ * pass_checks left, which mote size --checks prints). A function over
+ * OPT_RANGE_MAX_CELLS is left as it is (pass_checks reported it). */
+void opt_checks_again(struct ir_program *ir, struct ir_func *f)
+{
+	if (!(f->flags & IRF_LOWERED))
+		return;
+	arena a = {0};
+	struct rf R;
+	int errors = 0;
+	check_func(ir, f, &a, &R, &errors, 1);
+	arena_free(&a);
 }
 
 /* ---- 7. pass_checkfree --------------------------------------------------------- */

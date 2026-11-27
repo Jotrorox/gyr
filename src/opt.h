@@ -38,6 +38,7 @@ int pass_mono(struct ir_program *ir);
 int pass_mconst(struct ir_program *ir);
 int pass_checks(struct ir_program *ir);
 int pass_checkfree(struct ir_program *ir);
+void opt_checks_again(struct ir_program *ir, struct ir_func *f);  /* §5, quietly, after opt_speed's CSE */
 int pass_inline(struct ir_program *ir);   /* inline.c */
 int pass_flatten(struct ir_program *ir);  /* inline.c: before async (§9.1) */
 

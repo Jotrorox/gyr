@@ -357,6 +357,9 @@ if [ $# -eq 0 ]; then
 	run goose sh "$root/bench/goose/run.sh" "$OUT/mote" "$root"
 	# std's CRC32, ChaCha20 and SHA-256 kernels at 1 MB against their lines (bench/kernels, task 77; timing: `run.sh MOTE . compare`).
 	run kernels sh "$root/bench/kernels/run.sh" "$OUT/mote" "$root"
+	# The host speed gates' own programs (bench/host/speed, task 87) at their small size against
+	# their lines and their C and C++ fixtures; the table (bench/host/results.md) is `run.sh MOTE . compare`.
+	run hostspeed sh "$root/bench/host/run.sh" "$OUT/mote" "$root"
 	# The root checks and guard pages without a simulator (docs/host.md §13.4):
 	# a reference kept across a pop, one past its array's scope, a recursion
 	# with no end and a C call with a lying #[stack_bound], against goldens.

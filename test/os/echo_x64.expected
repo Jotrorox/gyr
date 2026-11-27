@@ -16,10 +16,10 @@ os.wake.finish                                228       64
 exec.event.now                                161       64
 os.uring.open                                1806      448
 os.uring.push                                 444      144
-os.uring.put32                                230       32
+os.uring.put32                                194       32
 os.uring.get32                                136        8
 os.uring.map                                  145       80
-os.uring.put32[mapped]                        230       32
+os.uring.put32[mapped]                        194       32
 os.uring.enter                                287      128
 os.uring.reap                                 552       48
 os.uring.put64[mapped]                        128       48
@@ -55,13 +55,13 @@ exec.ready                                      1      bss
 exec.tq_when                                    8      bss
 exec.tq_who                                     2      bss
 
-text 21064, rodata 541, data 96, bss 94752, imports 0; image 24672 bytes
+text 20992, rodata 541, data 96, bss 94752, imports 0; image 24672 bytes
 
 linux-x86_64 image: ELF64, static, 24672 bytes
 wake source: io_uring
 ELF64 EXEC, x86-64, entry 0x4000f0, 3 program headers, 0 section headers
   type         offset     vaddr              filesz     memsz      flags align
-  LOAD         0x00000000 0x0000000000400000 0x0000555d 0x0000555d R E   0x1000
+  LOAD         0x00000000 0x0000000000400000 0x0000550d 0x0000550d R E   0x1000
   LOAD         0x00006000 0x0000000000406000 0x00000060 0x00017280 RW    0x1000
   GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
 --- exit 0

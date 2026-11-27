@@ -345,7 +345,14 @@ worklist over blocks (lowest block number first), no recursion. The state
 at each point gives every integer register (and every unit quantity) an
 interval `[lo, hi]` in its type's values, and two symbolic facts about
 slices: *equals the length of slice `p`* and *is below the length of slice
-`p`* (`p` a register holding a `&[T]`, whose length cannot change). Bounds
+`p`* (`p` a register holding a `&[T]`, whose length cannot change). On a
+64-bit target (a host) each slice's length is an interval of the state
+too (task 87): a register that equals it narrowed by a check or a branch
+narrows it, a `len` of the slice starts from it, and a write of the slice
+register makes it unknown again; so a check `V.load` makes of a length in
+an outer loop proves the same check in the inner one (the FIR filter's
+`len ≥ 16`). Those intervals are added only while the function's states
+stay within `OPT_RANGE_MAX_CELLS`. Bounds
 are 64-bit signed: a 64-bit register's bound at or past 2^62 (`IV_BIG`)
 is its type's end, which then means *unbounded* on that side (a `u64` or
 a host's `usize` may be above INT64_MAX, the end the interval gives it);
@@ -364,11 +371,22 @@ host no `usize` index was proven and `#[checkfree]` kernels did not build
   `rem` by a positive interval is below it; `shr` divides; `or`/`xor` of
   non-negative values stay below the next power of two; `cast` keeps the
   interval when it fits the result type; `len` of a `[T; ..N]` is
-  `0..=N`; `len` of a slice is `0..=max` and equals that slice's length;
+  `0..=N`; `len` of a slice is `0..=max` and equals that slice's length,
+  where on a 64-bit target (a host) `max` is 2^57 / the element's size
+  (a slice spans memory, and no host gives a process more than 2^57 bytes
+  of address space, five-level paging included; an element of no size or
+  of variable size keeps the type's range), so an index below a length
+  plus a small constant fits a `usize` (task 87);
   `not` of an unsigned 64-bit value is its type's range; everything else
   (loads, calls) is the type's range.
 - A check that passes refines its operands: after `check_lt i, n`,
   `i < n` holds.
+- The exact interval of an `add` or `sub` is computed while the operands'
+  bounds are below 2^61 (their sum stays below `IV_BIG`), of a `mul`
+  while they are below 2^40 (and the products fit int64). (Until task 87
+  both were 2^40; the ESP parts' `u64` arithmetic of deep-sleep times lost
+  checks with the change: `test/power/kept.mt`, and the simulator times
+  of test/power and test/hw/esp32c3 moved by microseconds.)
 - **Branches** refine: on each edge of a `cbr` on a comparison of two
   values (when neither was written between the comparison and the
   branch), both sides are narrowed (`i < 16` on the true edge, `i >= 16`
@@ -426,6 +444,12 @@ and §6) follows the trap reason: `bounds`, `overflow`, `division`
 
 After deleting checks the pass deletes what only they read (a `len`, a
 `cast` of the index), as in §4.
+
+Under `opt = "speed"` a host's backend runs the analysis once more on
+each function after its clean-up (`opt_checks_again`, docs/host.md §17's
+step 5), when one value is computed once per block: it deletes what it
+proves then and records nothing, so `mote size --checks` and `--traps`
+list what this pass left.
 
 The index and base of a bounds check are taken from the source text of
 the indexing expression (`buf[i]`), the expression of the others from the

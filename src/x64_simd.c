@@ -39,12 +39,33 @@ static void unsupported(struct x64_cg *g, const struct ir_insn *in, const struct
 		 type_str(v, buf, sizeof buf));
 }
 
+static int folded_mem(struct x64_cg *g, const struct ir_insn *in, uint32_t *reg, struct x64_mem *m);
+
 /* d = a op b with the SSE op (destructive) or the AVX op (three operands). */
 static void bin(struct x64_cg *g, const struct ir_insn *in, const struct type *v, int sse, int avx,
 		int comm, int swap)
 {
 	struct ir_opnd a = in->a[swap ? 1 : 0], b = in->a[swap ? 0 : 1];
 	uint8_t buf[16];
+	uint32_t lreg;
+	struct x64_mem lm;
+	if (folded_mem(g, in, &lreg, &lm)) {   /* one operand from memory (VEX: any alignment) */
+		struct ir_opnd o = a.kind == IRO_REG && a.reg == lreg ? b : a;
+		uint8_t ra = x64_v_src(g, o, X64_FSCR0);
+		uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
+		if (wide(v)) {
+			raw(g, buf, x64_avx_rm(buf, (enum x64_avx_op)avx, 1, rd, ra, lm));
+		} else {   /* the SSE form, made VEX at encoding (x64_vex_of) */
+			x64_xmov_rr(g->C, 2, rd, ra);
+			struct x64_mi *mi = x64_emit(g->C, XM_SSE_RM);
+			mi->aux = (uint8_t)sse;
+			mi->rd = rd;
+			mi->mem = lm;
+		}
+		x64_v_put(g, in->dst, rd);
+		(void)comm;
+		return;
+	}
 	if (wide(v)) {
 		uint8_t ra = x64_v_src(g, a, X64_FSCR0), rb = x64_v_src(g, b, X64_FSCR1);
 		uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
@@ -435,6 +456,7 @@ void x64_simd_prepare(struct x64_cg *g)
 	const struct ir_func *f = g->f;
 	int any = 0;
 	g->skip_blk = NULL;
+	g->fold_blk = NULL;
 	for (uint32_t b = 0; b < f->nblocks && !any; b++)
 		for (uint32_t i = 0; i < f->blocks[b].n && !any; i++)
 			any = is_part(&f->blocks[b].ins[i]);
@@ -480,6 +502,80 @@ void x64_simd_prepare(struct x64_cg *g)
 			}
 	}
 	g->skip_blk = skip;
+	/* in a function of VEX encodings (YMM registers: every SSE instruction
+	 * VEX, whose memory operand need not be aligned), a whole or part load
+	 * read once, by a lane operation later
+	 * in its block with no store, call or write of its base between: the
+	 * operation reads the memory (g->fold_blk, the load's index + 1) and the
+	 * load is not selected */
+	if (!x64_uses_ymm(g))   /* its SSE instructions VEX too (x64_vex_of) */
+		return;
+	uint32_t **fold = arena_alloc(g->C->a, f->nblocks * sizeof *fold);
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		const struct ir_block *bl = &f->blocks[b];
+		fold[b] = arena_alloc(g->C->a, (bl->n + 1) * sizeof **fold);
+		memset(fold[b], 0, (bl->n + 1) * sizeof **fold);
+		for (uint32_t i = 0; i < bl->n; i++) {
+			const struct ir_insn *ld = &bl->ins[i];
+			if (!is_part(ld) || ld->k != SIMD_LOAD || ld->dst == IR_NONE || ld->dst >= f->nregs ||
+			    writes[ld->dst] != 1 || g->uses[ld->dst] != 1)
+				continue;
+			uint32_t first;
+			int64_t disp;
+			struct ir_opnd base = part_base_at(g, b, i, &disp, &first);
+			disp += ld->a[1].imm;
+			if (base.kind != IRO_REG || disp < -128 || disp > 127)
+				continue;
+			for (uint32_t j = i + 1; j < bl->n; j++) {
+				const struct ir_insn *u = &bl->ins[j];
+				int reads = 0;
+				for (uint32_t q = 0; q < u->n; q++)
+					reads |= u->a[q].kind == IRO_REG && u->a[q].reg == ld->dst;
+				if (reads) {
+					int op = u->op == IR_INTRINSIC && u->aux == IRI_SIMD ? (int)u->k : -1;
+					int bin = op == SIMD_ADD || op == SIMD_SUB || op == SIMD_MUL || op == SIMD_AND ||
+						  op == SIMD_OR || op == SIMD_XOR || op == SIMD_MIN || op == SIMD_MAX;
+					const struct type *v = u->dst != IR_NONE ? ty_of(g, u->dst) : NULL;
+					int second = u->n == 2 && u->a[1].kind == IRO_REG && u->a[1].reg == ld->dst &&
+						     !(u->a[0].kind == IRO_REG && u->a[0].reg == ld->dst);
+					int first_c = u->n == 2 && u->a[0].kind == IRO_REG && u->a[0].reg == ld->dst &&
+						      !(u->a[1].kind == IRO_REG && u->a[1].reg == ld->dst) &&
+						      op != SIMD_SUB && !(op == SIMD_MIN && v && is_fl(v)) &&
+						      !(op == SIMD_MAX && v && is_fl(v));
+					if (bin && v && v->kind == TY_SIMD && (second || first_c) && !fold[b][j] &&
+					    !skip[b][i]) {
+						fold[b][j] = i + 1;
+						skip[b][i] = 1;
+					}
+					break;
+				}
+				if (u->op == IR_STORE || u->op == IR_CALL || u->op == IR_MEMCPY || u->op == IR_FILL ||
+				    (u->op == IR_INTRINSIC && !(u->aux == IRI_SIMD && u->k != SIMD_STORE)) ||
+				    u->dst == base.reg || (ir_op_flags(u->op) & IR_TERM))
+					break;
+			}
+		}
+	}
+	g->fold_blk = fold;
+}
+
+/* The memory operand of a load folded into instruction in (fold_blk), and
+ * whether there is one. */
+static int folded_mem(struct x64_cg *g, const struct ir_insn *in, uint32_t *reg, struct x64_mem *m)
+{
+	const struct ir_block *bl = &g->f->blocks[g->cur_block];
+	if (!g->fold_blk || in < bl->ins || in >= bl->ins + bl->n)
+		return 0;
+	uint32_t j = (uint32_t)(in - bl->ins), i = g->fold_blk[g->cur_block][j];
+	if (!i)
+		return 0;
+	uint32_t first;
+	int64_t disp;
+	struct ir_opnd base = part_base_at(g, g->cur_block, i - 1, &disp, &first);
+	uint8_t rb = x64_x_src(g, base, X64_SZ64, X64_SCR1);
+	*m = x64_mem_disp(rb, (int32_t)(disp + bl->ins[i - 1].a[1].imm));
+	*reg = bl->ins[i - 1].dst;
+	return 1;
 }
 
 static void gen_part_mem(struct x64_cg *g, const struct ir_insn *in, int op)

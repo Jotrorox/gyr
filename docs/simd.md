@@ -439,7 +439,14 @@ access through a `cast` (or an add of an immediate) of a register that
 nothing writes between and its block reads again later uses that
 register, the immediate in the displacement (`part_base`, as on AArch64,
 §6), and an address computation every reader of which is such an access
-is not selected (`x64_simd_prepare`, the selector's `skip_blk`). Only a function whose instruction set has AVX2 has YMM registers
+is not selected (`x64_simd_prepare`, the selector's `skip_blk`). In a
+function with YMM registers (all of whose SSE instructions are VEX, whose
+memory operands need no alignment) a vector load read once, by a lane
+operation (`add`, `sub`, `mul`, `and`, `or`, `xor`, `min`, `max`; as its
+second operand, or its first when the operation commutes) later in its
+block with no store, call or write of its base between, and whose
+displacement fits a byte, is that operation's memory operand (`vmulps
+ymm, ymm, [r + 32]`; `fold_blk`) and is not selected. Only a function whose instruction set has AVX2 has YMM registers
 (`x64_uses_ymm`): an SSE2 function keeps the 32-byte registers the stage
 simd split, unused, and runs no VEX instruction. The
 vector instructions are encoded at selection (`XM_RAW`, eight bytes to a
@@ -737,7 +744,7 @@ header and temporaries (registers written once in the body, read only
 after, read nowhere else) are registers of their own; its vector accesses
 (an element's address every reader of which is a cast to a reference to
 a vector) in groups as in §12.2, one pointer each when that takes at most
-the budget and fewer pointers than accesses (the indices compared by
+the budget and no more pointers than accesses (the indices compared by
 value: the same operation of the same operands, `same_value`), so that its values
 do not share an interval with the original loop's: the IR is not SSA, and
 one register in both loops would keep both alive across both (the

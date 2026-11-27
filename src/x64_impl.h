@@ -411,6 +411,7 @@ struct x64_cg {
 	uint32_t cur_block;
 	int skip_next;
 	uint8_t **skip_blk;       /* per block and instruction: an address every reader folded (x64_simd_prepare) */
+	uint32_t **fold_blk;      /* per block and instruction: 1 + the load folded into it as its memory operand */
 	span sp;
 };
 

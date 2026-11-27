@@ -897,7 +897,7 @@ static int version(struct vl *L)
 		goff[in->dst] = c;
 		nvacc++;
 	}
-	int use_grp = ngrp && ngrp <= budget && ngrp < nvacc;
+	int use_grp = ngrp && ngrp <= budget && ngrp <= nvacc;
 	uint32_t g = block(L);
 	redirect(L, g);   /* before any new edge into h */
 	uint32_t iv0 = e1(L, IR_COPY, L->ivt, R(L->iv));

@@ -88,13 +88,15 @@ enum x64_loc_kind {
 	X64L_NONE  = 0,
 	X64L_REG   = 1,
 	X64L_STACK = 2,
+	X64L_FRAME = 3, /* the address of slot `off`: no register, rematerialised (§4) */
 };
 
 struct x64_loc {
 	uint8_t kind;
 	uint8_t cls;
 	uint8_t r[2];
-	uint32_t off;   /* from the spill area's base when kind == X64L_STACK */
+	uint32_t off;   /* from the spill area's base when kind == X64L_STACK, the slot when X64L_FRAME */
+	int32_t disp;   /* X64L_FRAME: the bytes into the slot */
 };
 
 struct x64_ra {
@@ -239,6 +241,8 @@ enum x64_mi_kind {
 	XM_CVTTSD2SI,
 	XM_RAW,          /* sz bytes already encoded, in imm */
 	XM_LEA_LBL,      /* lea rd, [rip + label] */
+	XM_ALIGN,        /* nops up to the next multiple of 16 when at most imm bytes (a loop's head) */
+	XM_DEAD,         /* nothing: an instruction a peephole removed */
 };
 
 struct x64_mi {
@@ -407,8 +411,13 @@ struct x64_cg {
 	uint32_t *blk_lbl;
 	uint32_t epi_lbl;
 	uint32_t *uses;
+	uint8_t *foreign;   /* per register: it may come from C with its upper bits not cleared */
 	uint32_t cur_block;
 	int skip_next;
+	const struct ir_insn *fwd_in;   /* its result goes straight to fwd_dst (the copy after it) */
+	uint32_t alias_from, alias_to;   /* alias_from reads as alias_to (an index's widening left out) */
+	const struct ir_insn *alias_in;  /* the instruction it holds for */
+	uint32_t fwd_dst;
 	span sp;
 };
 
@@ -486,6 +495,9 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 /* Does insn in make the allocator keep values in callee-saved registers
  * across it (a call, a helper, a system call)? */
 int x64_insn_clobbers(const struct x64_ctx *C, const struct ir_insn *in);
+int x64_addr_const(const struct ir_func *f, const struct ir_insn *in, int64_t *off);
+uint32_t x64_insn_scratch(const struct x64_ctx *C, const struct ir_func *f, const struct ir_block *bl,
+			  uint32_t i);
 
 /* ---- x64_sel.c ------------------------------------------------------------ */
 

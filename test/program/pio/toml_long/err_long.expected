@@ -1,0 +1,6 @@
+--- stderr
+mote.toml:3:10: error: [program.p] engine 'pio_pio_pio_pio_pio' is longer than 15 bytes
+   3 | engine = "pio_pio_pio_pio_pio"
+     |          ^~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

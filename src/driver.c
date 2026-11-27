@@ -2279,7 +2279,7 @@ static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
 	d.ninputs = 1;
 	struct program p;
 	int rc, status = -2;
-	char dir[4096] = "", path[4200] = "";
+	char dir[4096] = "", path[4400] = "";   /* path: dir, '/' and a name */
 	char *err = o->statics ? malloc(RUN_STATICS_MAX) : NULL;
 	if (o->statics && !err)
 		abort();
@@ -2570,6 +2570,7 @@ static int build_lib(const struct opts *o, struct program *p)
 		thumb_print_asm(img, stdout);
 	if (img) {
 		char path[4200];
+		int long_name = 0;
 		if (o->output) {
 			snprintf(path, sizeof path, "%s", o->output);
 		} else {
@@ -2578,10 +2579,14 @@ static int build_lib(const struct opts *o, struct program *p)
 			if (n > 4)
 				path[n - 4] = 0;
 			char tmp[4200];
-			snprintf(tmp, sizeof tmp, "lib%s.a", path);
+			if (snprintf(tmp, sizeof tmp, "lib%s.a", path) >= (int)sizeof tmp) {
+				error_plain("build: the library's file name lib%s.a is longer than %d "
+					    "bytes", path, (int)sizeof tmp - 1);
+				long_name = 1;
+			}
 			snprintf(path, sizeof path, "%s", tmp);
 		}
-		bad = export_write(img, path, stdout) != 0;
+		bad = long_name || export_write(img, path, stdout) != 0;
 	}
 	thumb_free(img);
 	ir_free(ir);
@@ -2815,8 +2820,9 @@ static int size_driver(const struct opts *o)
 		struct stat ss;
 		/* an example is a .mt file, or a project directory (its own
 		 * mote.toml: a board of its own, docs/drivers.md §4) */
-		snprintf(sub, sizeof sub, "%s/%s/mote.toml", exdir, e->d_name);
-		int proj = e->d_name[0] != '.' && n < sizeof ex[0] && stat(sub, &ss) == 0;
+		int proj = e->d_name[0] != '.' && n < sizeof ex[0] &&
+			   snprintf(sub, sizeof sub, "%s/%s/mote.toml", exdir, e->d_name) <
+			   (int)sizeof sub && stat(sub, &ss) == 0;
 		if (!proj && (e->d_name[0] == '.' || n < 4 || strcmp(e->d_name + n - 3, ".mt") ||
 			      n >= sizeof ex[0]))
 			continue;
@@ -2825,7 +2831,7 @@ static int size_driver(const struct opts *o)
 				    DRIVER_MAX_EXAMPLES);
 			break;
 		}
-		snprintf(ex[nex++], sizeof ex[0], "%s", e->d_name);
+		snprintf(ex[nex++], sizeof ex[0], "%.*s", (int)sizeof ex[0] - 1, e->d_name);
 	}
 	if (d)
 		closedir(d);
@@ -2840,7 +2846,7 @@ static int size_driver(const struct opts *o)
 		diag_summary();
 		return EXIT_ERRORS;
 	}
-	char tier[8] = "-";
+	char tier[12] = "-";
 	if (pk.tier >= 0)
 		snprintf(tier, sizeof tier, "%d", pk.tier);
 	printf("driver    %s %s, tier %s, requires", pk.name[0] ? pk.name : o->driver,
@@ -2867,8 +2873,8 @@ static int size_driver(const struct opts *o)
 		int built = 0;
 		for (int k = 0; k < nex; k++) {
 			char path[2400];
-			snprintf(path, sizeof path, "%s%s%s", o->ninputs ? "" : exdir, o->ninputs ? "" : "/",
-				 ex[k]);
+			snprintf(path, sizeof path, "%s%s%.*s", o->ninputs ? "" : exdir,
+				 o->ninputs ? "" : "/", (int)sizeof ex[0] - 1, ex[k]);   /* it fits */
 			if (!o->ninputs && !example_for(&pk, ex[k], bu->part))
 				continue;
 			struct opts eo = *o;
@@ -4820,10 +4826,10 @@ int cmd_device(const struct opts *o)
 			error_plain("device: %s holds more than DEVICE_MAX = %d manifests", dir, DEVICE_MAX);
 			break;
 		}
-		snprintf(names[n++], 32, "%s", e->d_name);
+		snprintf(names[n++], 32, "%.31s", e->d_name);
 		/* a second core section is listed as a part of its own (§24.10) */
 		if (n < DEVICE_MAX && strlen(e->d_name) + 6 < 32 && has_riscv_section(std, e->d_name))
-			snprintf(names[n++], 32, "%s-riscv", e->d_name);
+			snprintf(names[n++], 32, "%.25s-riscv", e->d_name);
 	}
 	closedir(dp);
 	qsort(names, n, sizeof names[0], cmp_name32);
@@ -4937,7 +4943,7 @@ static uint32_t known_uf2(const struct opts *o, struct uf2_part *parts)
 			continue;
 		/* each core section: the RISC-V one has a family of its own (§24.10) */
 		char rv[32];
-		snprintf(rv, sizeof rv, "%s-riscv", e->d_name);
+		snprintf(rv, sizeof rv, "%.25s-riscv", e->d_name);
 		for (int k = 0; k < 1 + has_riscv_section(std, e->d_name) && n < FLASH_MAX_UF2; k++) {
 			struct opts d = *o;
 			d.ninputs = 0;
@@ -5119,7 +5125,8 @@ static int flash_thumb(const struct opts *o, struct program *p, struct fmt_table
 	if (img && !o->programmer && !p->cfg.programmer[0] && m->uf2.present && m->swd.present &&
 	    probe_there(o, m))
 		prog = "cmsis-dap";
-	int dap = !strcmp(prog, "cmsis-dap");
+	/* the first test keeps gcc from a -Wstring-compare of programmer_of's "stk500v1" */
+	int dap = prog[0] == 'c' && !strcmp(prog, "cmsis-dap");
 	if (img && strcmp(prog, "uf2") && !dap) {
 		error_plain("flash: the %s is flashed by copying a UF2 file (programmer uf2) or through "
 			    "a debug probe (cmsis-dap), not by '%s'", m->name, prog);
@@ -6102,7 +6109,8 @@ static uint32_t stacks_last_load(const char *projdir, struct stacks_row *rows)
 			continue;
 		for (int i = 0; i < 4; i++)
 			*t[i] = '\0';
-		snprintf(rows[n].root, sizeof rows[n].root, "%s", line);
+		if (snprintf(rows[n].root, sizeof rows[n].root, "%s", line) >= (int)sizeof rows[n].root)
+			continue;   /* a root longer than the row's: the line does not parse */
 		snprintf(rows[n].host, sizeof rows[n].host, "%s", t[0] + 1);
 		rows[n].k = (uint32_t)strtoul(t[1] + 1, NULL, 10);
 		rows[n].reserved = strtoull(t[2] + 1, NULL, 10);
@@ -6361,8 +6369,13 @@ static uint32_t test_files(const char *dir, char (*files)[1024], uint32_t max)
 	uint32_t n = 0;
 	struct dirent *e;
 	while (d && (e = readdir(d)) != NULL)
-		if (e->d_name[0] != '.' && ends_with(e->d_name, ".mt") && n < max)
-			snprintf(files[n++], 1024, "%s/%s", dir, e->d_name);
+		if (e->d_name[0] != '.' && ends_with(e->d_name, ".mt") && n < max) {
+			if (snprintf(files[n], 1024, "%s/%s", dir, e->d_name) < 1024)
+				n++;
+			else
+				error_plain("test: the path %s/%s is longer than 1023 bytes", dir,
+					    e->d_name);
+		}
 	if (d)
 		closedir(d);
 	qsort(files, n, sizeof *files, cmp_row);
@@ -6771,7 +6784,8 @@ static void bench_last_load(struct bench_last *L, const char *projdir)
 		if (!t3)
 			continue;
 		*t1 = *t2 = *t3 = '\0';
-		snprintf(L->root[L->n], sizeof L->root[0], "%s", line);
+		if (snprintf(L->root[L->n], sizeof L->root[0], "%s", line) >= (int)sizeof L->root[0])
+			continue;   /* a root longer than the row's: the line does not parse */
 		snprintf(L->name[L->n], sizeof L->name[0], "%s", t1 + 1);
 		L->ns[L->n] = strtoull(t2 + 1, NULL, 10);
 		L->ticks[L->n] = strtoull(t3 + 1, NULL, 10);

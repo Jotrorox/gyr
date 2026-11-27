@@ -196,11 +196,12 @@ int obj_encode(const struct obj_file *o, struct dbuf *out)
 
 /* ---- archives ------------------------------------------------------------------------- */
 
-/* A member header: name field, size; date, owner, group 0, mode 644. */
+/* A member header: name field (16 bytes at most: a longer name is in the
+ * "//" member), size; date, owner, group 0, mode 644. */
 static void ar_header(struct dbuf *b, const char *name, uint32_t size, int octal_mode)
 {
 	char h[61];
-	snprintf(h, sizeof h, "%-16s%-12s%-6s%-6s%-8s%-10u`\n", name, "0", "0", "0",
+	snprintf(h, sizeof h, "%-16.16s%-12s%-6s%-6s%-8s%-10u`\n", name, "0", "0", "0",
 		 octal_mode ? "644" : "0", size);
 	for (int i = 0; i < 60; i++)
 		dbuf_byte(b, (uint8_t)h[i]);

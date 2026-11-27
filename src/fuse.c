@@ -236,18 +236,18 @@ void fuse_dump_write(FILE *out, const struct mf_efuse *t, const struct fuse_stat
 
 static const char *const kind_names[] = {"bool", "uint", "parity", "purpose", "bytes", "mac"};
 
-static const char *bitname(int b, char buf[8])
+static const char *bitname(int b, char buf[12])
 {
 	if (b < 0)
 		return "-";
-	snprintf(buf, 8, "%d", b);
+	snprintf(buf, 12, "%d", b);
 	return buf;
 }
 
 void fuse_print_table(FILE *out, const struct manifest *m)
 {
 	const struct mf_efuse *t = m->efuse;
-	char a[8], b[8];
+	char a[12], b[12];
 	fprintf(out, "eFuse of the %s: registers 0x%08" PRIx32 " + 0x%" PRIx32 ", %" PRIu32 " blocks, "
 		"%" PRIu32 " fields\n", m->name, t->base, t->size, t->nblocks, t->nfields);
 	fputs("blocks:\n  name     address     words  wr  rd  code\n", out);
@@ -344,7 +344,7 @@ static void print_security(FILE *out, const struct mf_efuse *t, const struct fus
 void fuse_print_read(FILE *out, const struct mf_efuse *t, const struct fuse_state *s,
 		     const char *title, const char *source)
 {
-	char v[96], a[8];
+	char v[96], a[12];
 	fprintf(out, "fuse: the %s's eFuse, %s\n", title, source);
 	fputs("blocks:\n", out);
 	for (uint32_t i = 0; i < t->nblocks; i++) {

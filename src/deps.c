@@ -261,17 +261,23 @@ static void lock_read(const struct program *p, struct locked *lk)
 			v[n++] = *s;
 		}
 		v[n] = 0;
+		char *dst = NULL;
+		size_t cap = 0;
 		if (!strcmp(line, "name"))
-			snprintf(cur->name, sizeof cur->name, "%s", v);
+			dst = cur->name, cap = sizeof cur->name;
 		else if (!strcmp(line, "path") || !strcmp(line, "git")) {
 			cur->git = line[0] == 'g';
-			snprintf(cur->src, sizeof cur->src, "%s", v);
+			dst = cur->src, cap = sizeof cur->src;
 		} else if (!strcmp(line, "tag"))
-			snprintf(cur->tag, sizeof cur->tag, "%s", v);
+			dst = cur->tag, cap = sizeof cur->tag;
 		else if (!strcmp(line, "rev"))
-			snprintf(cur->rev, sizeof cur->rev, "%s", v);
+			dst = cur->rev, cap = sizeof cur->rev;
 		else if (!strcmp(line, "commit"))
-			snprintf(cur->commit, sizeof cur->commit, "%s", v);
+			dst = cur->commit, cap = sizeof cur->commit;
+		if (dst && snprintf(dst, cap, "%s", v) >= (int)cap) {
+			lk->n--;   /* a value longer than its field: the entry does not parse */
+			cur = NULL;
+		}
 	}
 	fclose(f);
 }
@@ -431,7 +437,7 @@ static int git_fetch(const struct ct_dep *e, const char *src, const char *deps_d
 		rm_tree(tmp);
 		return raced ? 0 : -1;
 	}
-	snprintf(d->commit, sizeof d->commit, "%s", out);
+	snprintf(d->commit, sizeof d->commit, "%.*s", (int)sizeof d->commit - 1, out);   /* 40 or 64 */
 	d->fetched = 1;
 	return 0;
 }
@@ -957,7 +963,7 @@ static const struct cap *cap_get(const struct caps *cs, const char *name)
  * is `cores >= 2`. */
 static int alt_met(const struct caps *cs, const char *alt)
 {
-	char name[64], op[3], value[64];
+	char name[128], op[3], value[128];   /* as long as split()'s buf */
 	split(alt, name, sizeof name, op, value, sizeof value);
 	if (!strncmp(name, "std.", 4) || !strncmp(name, "hal.", 4))
 		return 1;
@@ -998,7 +1004,7 @@ static int req_met(const struct caps *cs, const char *req, char *why, size_t cap
 		snprintf(why, cap, "the %s has none of them", cs->part);
 		return 0;
 	}
-	char name[64], op[3], value[64];
+	char name[128], op[3], value[128];   /* as long as split()'s buf */
 	split(req, name, sizeof name, op, value, sizeof value);
 	const struct cap *c = cap_get(cs, name);
 	if (c && !strncmp(name, "accel.", 6) && !strcmp(c->value, "software"))
@@ -1027,7 +1033,7 @@ uint8_t deps_tier(const struct manifest *m)
  * error reported at the package's requires. */
 static int alt_check(struct program *p, const struct ct_package *pk, const char *alt)
 {
-	char name[64], op[3], value[64], why[160] = "";
+	char name[128], op[3], value[128], why[192] = "";   /* split()'s buf; why fits value */
 	split(alt, name, sizeof name, op, value, sizeof value);
 	if (!strncmp(name, "std.", 4) && name[4] && !op[0])
 		return 0;

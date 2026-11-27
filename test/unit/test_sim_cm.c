@@ -390,7 +390,11 @@ static int run_table(const char *path)
 			if (!got)
 				break;
 			memset(&t, 0, sizeof t);
-			snprintf(t.name, sizeof t.name, "%s", line + 5);
+			if (snprintf(t.name, sizeof t.name, "%s", line + 5) >= (int)sizeof t.name) {
+				fprintf(stderr, "%s:%d: a test name longer than %d bytes\n", path,
+					lineno, (int)sizeof t.name - 1);
+				check_failures++;
+			}
 			t.line = lineno;
 			t.run = 1;
 			t.org = ORG;

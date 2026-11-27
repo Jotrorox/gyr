@@ -79,9 +79,11 @@ int cdc_choose(const char *probe_usb, char *port, size_t n, char *why, size_t wn
 		while (dp && k < 16 && (e = readdir(dp)) != NULL) {
 			if (e->d_name[0] == '.' || strlen(e->d_name) >= sizeof names[0])
 				continue;
-			snprintf(path, sizeof path, "%s/%s/device", dir, e->d_name);
-			if (usb_of(path, usb, sizeof usb) && !strcmp(usb, probe_usb))
-				snprintf(names[k++], sizeof names[0], "%s", e->d_name);
+			int pn = snprintf(path, sizeof path, "%s/%s/device", dir, e->d_name);
+			if (pn < (int)sizeof path && usb_of(path, usb, sizeof usb) &&
+			    !strcmp(usb, probe_usb))
+				snprintf(names[k++], sizeof names[0], "%.*s", (int)sizeof names[0] - 1,
+					 e->d_name);
 		}
 		if (dp)
 			closedir(dp);
@@ -95,7 +97,8 @@ int cdc_choose(const char *probe_usb, char *port, size_t n, char *why, size_t wn
 	while (dp && k < 16 && (e = readdir(dp)) != NULL)
 		if ((!strncmp(e->d_name, "ttyACM", 6) || !strncmp(e->d_name, "cu.usbmodem", 11)) &&
 		    strlen(e->d_name) < sizeof names[0])
-			snprintf(names[k++], sizeof names[0], "%s", e->d_name);
+			snprintf(names[k++], sizeof names[0], "%.*s", (int)sizeof names[0] - 1,
+				 e->d_name);
 	if (dp)
 		closedir(dp);
 	qsort(names, (size_t)k, sizeof names[0], by_name);

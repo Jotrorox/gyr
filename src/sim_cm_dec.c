@@ -744,17 +744,18 @@ void cm_text_it(const struct cm_insn *i, uint32_t pc, int itcond, struct cm_text
 	/* inside an IT block a 16-bit instruction that sets the flags outside
 	 * one does not (its S goes), and the condition joins the mnemonic
 	 * before a width suffix (objdump: "addne", "bgt.n") */
-	char base[16], suffix[8] = "";
-	snprintf(base, sizeof base, "%s", t->mnem);
+	char base[16], suffix[8] = "", m[32];
+	snprintf(base, sizeof base, "%.15s", t->mnem);
 	char *dot = strchr(base, '.');
 	if (dot) {
-		snprintf(suffix, sizeof suffix, "%s", dot);
+		snprintf(suffix, sizeof suffix, "%.7s", dot);
 		*dot = '\0';
 	}
 	size_t n = strlen(base);
 	if (cm_sets_flags_outside_it(i) && n > 1 && base[n - 1] == 's')
 		base[n - 1] = '\0';
-	snprintf(t->mnem, sizeof t->mnem, "%s%s%s", base, cm_it_cond_name((unsigned)itcond), suffix);
+	snprintf(m, sizeof m, "%s%s%s", base, cm_it_cond_name((unsigned)itcond), suffix);
+	snprintf(t->mnem, sizeof t->mnem, "%.*s", (int)sizeof t->mnem - 1, m);
 }
 
 void cm_text_line_it(const struct cm_insn *i, uint32_t pc, int itcond, char *buf, size_t n)

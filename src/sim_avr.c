@@ -2190,7 +2190,8 @@ static void mn_exit(struct sim *s)
 	s->data[1] = 0;
 	s->data[30] = (uint8_t)(b - 6);
 	s->data[31] = (uint8_t)((b - 6) >> 8);
-	for (uint32_t a = s->dev.sram_start; a < s->dev.sram_start + 0x3c && a <= ramend; a++)
+	for (uint32_t a = s->dev.sram_start;
+	     a < (uint32_t)s->dev.sram_start + 0x3c && a <= ramend; a++)
 		s->data[a] = 0xa5;   /* its .data and .bss */
 	s->data[ramend] = s->data[ramend - 1] = 0;
 	s->data[ramend - 2] = 0x01;   /* main's return address, 0x1802 / 2 */

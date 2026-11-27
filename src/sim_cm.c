@@ -719,7 +719,8 @@ static int scs_read(struct cms *s, struct cm_core *c, uint32_t addr, uint32_t *v
 			unsigned n = 32 * k + b;
 			if ((int)n >= s->m.nirqs)
 				break;
-			int on = bank <= 1 ? (c->nvic_en >> n) & 1 : bank <= 3 ? irq_pending(s, c, (int)n)
+			int on = bank <= 1 ? (int)((c->nvic_en >> n) & 1)
+				 : bank <= 3 ? irq_pending(s, c, (int)n)
 				 : bank == 4 ? c->active[EXC_IRQ0 + n] : 0;
 			x |= (uint32_t)on << b;
 		}
@@ -1032,9 +1033,9 @@ static int enter(struct cms *s, struct cm_core *c, int exc, uint32_t ret, int ta
 				/* the MPU refuses a word of the frame (§5.1): the words below it
 				 * are stacked, the SP is the frame's, and the MemManage fault
 				 * MSTKERR (or its escalation) is taken instead of the exception */
-				char why[sizeof s->why];
+				char why[sizeof s->why + 32];   /* the whole text, then cut to s->why */
 				snprintf(why, sizeof why, "the frame of %s: %.80s", name, s->why);
-				snprintf(s->why, sizeof s->why, "%s", why);
+				snprintf(s->why, sizeof s->why, "%.*s", (int)sizeof s->why - 1, why);
 				c->cfsr |= MM_MSTKERR;
 				int fe = derived_fault(c, EXC_MEMMANAGE, exc);
 				cmx_record_fault(s, c, fe == EXC_MEMMANAGE ? "MemManage" : "HardFault (escalated MemManage)");
@@ -1282,9 +1283,9 @@ static void exc_return(struct cms *s, struct cm_core *c, uint32_t v)
 			/* the MPU refuses a word of the frame (§5.1): nothing is unstacked,
 			 * and the MemManage fault MUNSTKERR (or its escalation) is entered
 			 * with the frame left as it is */
-			char why[sizeof s->why];
+			char why[sizeof s->why + 32];   /* the whole text, then cut to s->why */
 			snprintf(why, sizeof why, "the return from %s: %.80s", name, s->why);
-			snprintf(s->why, sizeof s->why, "%s", why);
+			snprintf(s->why, sizeof s->why, "%.*s", (int)sizeof s->why - 1, why);
 			c->cfsr |= MM_MUNSTKERR;
 			int fe = derived_fault(c, EXC_MEMMANAGE, 0);
 			cmx_record_fault(s, c, fe == EXC_MEMMANAGE ? "MemManage" : "HardFault (escalated MemManage)");

@@ -142,14 +142,14 @@ uint32_t sim_i2c_reads(const struct sim_i2c *b, int dev)
 
 /* ---- the SHT40 (§8.9) ------------------------------------------------------------ */
 
-/* x in thousandths, as the sensor's 16-bit word for -off + span x S / 65535
+/* x in thousandths, as the sensor's 16-bit word for -off + range x S / 65535
  * (rounded, held to 0 .. 65535). */
-static uint16_t sht40_word(int32_t x, int64_t off, int64_t span)
+static uint16_t sht40_word(int32_t x, int64_t off, int64_t range)
 {
 	int64_t v = (int64_t)x + off * 1000;
 	if (v <= 0)
 		return 0;
-	int64_t s = (v * 65535 + span * 500) / (span * 1000);
+	int64_t s = (v * 65535 + range * 500) / (range * 1000);
 	return (uint16_t)(s > 65535 ? 65535 : s);
 }
 
@@ -175,14 +175,14 @@ static uint64_t cycles_of(const struct sim_i2c *b, uint64_t ns)
 
 /* ---- the AHT20 (§8.10) ----------------------------------------------------------- */
 
-/* x in thousandths, as the sensor's 20-bit value for -off + span x S / 2^20
+/* x in thousandths, as the sensor's 20-bit value for -off + range x S / 2^20
  * (rounded, held to 0 .. 2^20 - 1). */
-static uint32_t aht20_value(int32_t x, int64_t off, int64_t span)
+static uint32_t aht20_value(int32_t x, int64_t off, int64_t range)
 {
 	int64_t v = (int64_t)x + off * 1000;
 	if (v <= 0)
 		return 0;
-	int64_t s = (v * 1048576 + span * 500) / (span * 1000);
+	int64_t s = (v * 1048576 + range * 500) / (range * 1000);
 	return (uint32_t)(s > 1048575 ? 1048575 : s);
 }
 

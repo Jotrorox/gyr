@@ -838,7 +838,11 @@ int esp_cmd_flash_project(const struct opts *o, const char *dir, const char *nam
 		ab = read_file(&a, path, &an);
 	}
 	static char app_name[256];
-	snprintf(app_name, sizeof app_name, "%s", base_name(pj.app));
+	if (snprintf(app_name, sizeof app_name, "%s", base_name(pj.app)) >= (int)sizeof app_name) {
+		error_plain("flash: the application's file name %s is longer than %d bytes",
+			    base_name(pj.app), (int)sizeof app_name - 1);
+		goto out;
+	}
 	if (ends_with(app_name, ".espimg"))
 		snprintf(app_name + strlen(app_name) - 7, 8, ".bin");
 	if (!ab || take_image(&a, &sg, app_name, &ab, &an, &c, "an application image", pl.note[2],

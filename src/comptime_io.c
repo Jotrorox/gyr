@@ -504,7 +504,8 @@ static void toml_target_key(struct toml *t, struct ct_project *pr)
 			t->errors++;
 			return;
 		}
-		snprintf(pr->cfg.device, sizeof pr->cfg.device, "%s", v);
+		snprintf(pr->cfg.device, sizeof pr->cfg.device, "%.*s", (int)sizeof pr->cfg.device - 1,
+			 v);
 		toml_eol(t, "target");
 		return;
 	}
@@ -538,7 +539,8 @@ static void toml_target_key(struct toml *t, struct ct_project *pr)
 			t->errors++;
 			return;
 		}
-		snprintf(pr->cfg.boot2, sizeof pr->cfg.boot2, "%s", v);
+		snprintf(pr->cfg.boot2, sizeof pr->cfg.boot2, "%.*s", (int)sizeof pr->cfg.boot2 - 1,
+			 v);
 		toml_eol(t, "target");
 		return;
 	}
@@ -554,7 +556,7 @@ static void toml_target_key(struct toml *t, struct ct_project *pr)
 			t->errors++;
 			return;
 		}
-		snprintf(pr->cfg.host, sizeof pr->cfg.host, "%s", v);
+		snprintf(pr->cfg.host, sizeof pr->cfg.host, "%.*s", (int)sizeof pr->cfg.host - 1, v);
 		toml_eol(t, "target");
 		return;
 	}
@@ -569,7 +571,8 @@ static void toml_target_key(struct toml *t, struct ct_project *pr)
 			t->errors++;
 			return;
 		}
-		snprintf(pr->cfg.link_mode, sizeof pr->cfg.link_mode, "%s", v);
+		snprintf(pr->cfg.link_mode, sizeof pr->cfg.link_mode, "%.*s",
+			 (int)sizeof pr->cfg.link_mode - 1, v);   /* checked above */
 		toml_eol(t, "target");
 		return;
 	}
@@ -586,7 +589,8 @@ static void toml_target_key(struct toml *t, struct ct_project *pr)
 			t->errors++;
 			return;
 		}
-		snprintf(pr->cfg.wake, sizeof pr->cfg.wake, "%s", v);
+		snprintf(pr->cfg.wake, sizeof pr->cfg.wake, "%.*s", (int)sizeof pr->cfg.wake - 1,
+			 v);   /* checked above */
 		pr->cfg.wake_sp = tspan(t, va, t->i);
 		toml_eol(t, "target");
 		return;
@@ -695,7 +699,8 @@ static void toml_flash_key(struct toml *t, struct ct_project *pr)
 			t->errors++;
 			return;
 		}
-		snprintf(pr->cfg.programmer, sizeof pr->cfg.programmer, "%s", v);
+		snprintf(pr->cfg.programmer, sizeof pr->cfg.programmer, "%.*s",
+			 (int)sizeof pr->cfg.programmer - 1, v);   /* checked above */
 		toml_eol(t, "flash");
 		return;
 	}
@@ -1254,9 +1259,11 @@ static void toml_run_key(struct toml *t, struct ct_project *pr)
 			return;
 		}
 		if (dyn)
-			snprintf(pr->cfg.container_dyn, sizeof pr->cfg.container_dyn, "%s", v);
+			snprintf(pr->cfg.container_dyn, sizeof pr->cfg.container_dyn, "%.*s",
+				 (int)sizeof pr->cfg.container_dyn - 1, v);
 		else
-			snprintf(pr->cfg.container, sizeof pr->cfg.container, "%s", v);
+			snprintf(pr->cfg.container, sizeof pr->cfg.container, "%.*s",
+				 (int)sizeof pr->cfg.container - 1, v);
 		toml_eol(t, "run");
 		return;
 	}
@@ -1803,8 +1810,15 @@ int ct_toml_programs(const struct program *p, struct ct_program_cfg *v, int max,
 		uint32_t va = t.i;
 		if (!strcmp(key, "engine") && t.i < t.len && t.s[t.i] == '"') {
 			char e[64];
-			if (toml_string(&t, e, sizeof e) == 0)
-				snprintf(v[cur].engine, sizeof v[cur].engine, "%s", e);
+			if (toml_string(&t, e, sizeof e) == 0 &&
+			    snprintf(v[cur].engine, sizeof v[cur].engine, "%s", e) >=
+			    (int)sizeof v[cur].engine) {
+				if (report)
+					error_at(tspan(&t, va, t.i), "[%s] engine '%s' is longer than %d "
+						 "bytes", table, e, (int)sizeof v[cur].engine - 1);
+				t.errors++;
+				v[cur].engine[0] = '\0';   /* not cut short to an engine's name */
+			}
 			v[cur].engine_sp = tspan(&t, va, t.i);
 		} else if (!strcmp(key, "block") && t.i < t.len && t.s[t.i] >= '0' && t.s[t.i] <= '9') {
 			uint64_t b;
@@ -2243,7 +2257,13 @@ static int toml_str_list(struct toml *t, char *slots, size_t cap, int max, int *
 			skip_line(t);
 			return -1;
 		}
-		snprintf(slots + (size_t)*n * cap, cap, "%s", v);
+		if (snprintf(slots + (size_t)*n * cap, cap, "%s", v) >= (int)cap) {
+			error_at(tspan(t, a, t->i), "[%s] %s entry '%s' is longer than %d bytes", table,
+				 key, v, (int)cap - 1);
+			t->errors++;
+			skip_line(t);
+			return -1;
+		}
 		(*n)++;
 		skip_ws(t, 0);
 		if (t->i < t->len && t->s[t->i] == ',')
@@ -2318,7 +2338,14 @@ int ct_package_load(const char *path, struct ct_package *pk)
 			char *dst = key[0] == 'n' ? pk->name : pk->version;
 			if (toml_str_value(&t, v, sizeof v, table, key, "a string") != 0)
 				continue;
-			snprintf(dst, key[0] == 'n' ? sizeof pk->name : sizeof pk->version, "%s", v);
+			int cap = key[0] == 'n' ? (int)sizeof pk->name : (int)sizeof pk->version;
+			if (snprintf(dst, (size_t)cap, "%s", v) >= cap) {
+				error_at(tspan(&t, ka, t.i), "[package] %s is longer than %d bytes", key,
+					 cap - 1);
+				t.errors++;
+				skip_line(&t);
+				continue;
+			}
 		} else if (pkg && !strcmp(key, "tier")) {
 			uint32_t a = t.i;
 			pk->tier_sp = tspan(&t, ka, kb);
@@ -2359,8 +2386,16 @@ int ct_package_load(const char *path, struct ct_package *pk)
 				t.errors++;
 				continue;
 			} else {
-				struct ct_budget *b = &pk->size[pk->nsize++];
-				snprintf(b->part, sizeof b->part, "%s", key);
+				struct ct_budget *b = &pk->size[pk->nsize];
+				int k = snprintf(b->part, sizeof b->part, "%s", key);
+				if (k >= (int)sizeof b->part) {
+					error_at(tspan(&t, ka, kb), "[size] %s: a part's name is longer than "
+						 "%d bytes", key, (int)sizeof b->part - 1);
+					t.errors++;
+					skip_line(&t);
+					continue;
+				}
+				pk->nsize++;
 				b->bytes = bytes;
 				b->sp = tspan(&t, ka, kb);
 			}
@@ -2464,7 +2499,13 @@ static int toml_dep_entry(struct toml *t, struct ct_dep *d, uint32_t ka, uint32_
 				return -1;
 			}
 		} else if (!strcmp(key, "tag")) {
-			snprintf(d->tag, sizeof d->tag, "%s", v);
+			if (snprintf(d->tag, sizeof d->tag, "%s", v) >= (int)sizeof d->tag) {
+				skip_line(t);
+				error_at(tspan(t, ia, t->i), "dependency '%s': tag is longer than %d "
+					 "bytes", d->name, (int)sizeof d->tag - 1);
+				t->errors++;
+				return -1;
+			}
 		} else if (!strcmp(key, "rev")) {
 			if (!is_hex_id(v)) {
 				skip_line(t);
@@ -2473,7 +2514,7 @@ static int toml_dep_entry(struct toml *t, struct ct_dep *d, uint32_t ka, uint32_
 				t->errors++;
 				return -1;
 			}
-			snprintf(d->rev, sizeof d->rev, "%s", v);
+			snprintf(d->rev, sizeof d->rev, "%.*s", (int)sizeof d->rev - 1, v);   /* 40, 64 */
 		} else if (!strcmp(key, "branch")) {
 			skip_line(t);
 			error_at(tspan(t, ia, ib), "dependency '%s' follows a branch, which moves, so the "

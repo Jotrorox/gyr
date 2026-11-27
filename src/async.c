@@ -3664,7 +3664,7 @@ static void exec_rewrite(struct ctx *C)
 						    "program does not have");
 					struct ir_insn c = mk(IR_COPY, in.sp);
 					c.a = arena_alloc(&ir->a, sizeof *c.a);
-					c.a[0] = IMM(in.aux == IRI_TOP ? top_level(C)
+					c.a[0] = IMM(in.aux == IRI_TOP ? (uint32_t)top_level(C)
 						     : C->full ? C->nwakers : C->nslots);
 					c.n = 1;
 					c.dst = in.dst;

@@ -31,7 +31,8 @@ static void rm_rf(const char *path)
 			if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
 				continue;
 			char child[1024];
-			snprintf(child, sizeof child, "%s/%s", path, e->d_name);
+			if (snprintf(child, sizeof child, "%s/%s", path, e->d_name) >= (int)sizeof child)
+				continue;
 			rm_rf(child);
 		}
 		if (d)
@@ -53,7 +54,8 @@ static int count_named(const char *dir, const char *prefix)
 			continue;
 		char child[1024];
 		struct stat st;
-		snprintf(child, sizeof child, "%s/%s", dir, e->d_name);
+		if (snprintf(child, sizeof child, "%s/%s", dir, e->d_name) >= (int)sizeof child)
+			continue;
 		if (stat(child, &st) == 0 && S_ISDIR(st.st_mode))
 			n += count_named(child, prefix);
 		else if (!strncmp(e->d_name, prefix, strlen(prefix)))
@@ -290,7 +292,10 @@ static void test_store(void)
 
 int main(void)
 {
-	snprintf(root, sizeof root, "%s/mote-cache-test.XXXXXX", check_tmp());
+	if (snprintf(root, sizeof root, "%s/mote-cache-test.XXXXXX", check_tmp()) >= (int)sizeof root) {
+		fprintf(stderr, "test_cache: TMPDIR is too long\n");
+		return 1;
+	}
 	if (!mkdtemp(root)) {
 		perror("mkdtemp");
 		return 1;

@@ -468,7 +468,7 @@ uint32_t dap_known_parts(const struct opts *o, struct dap_part *parts)
 	uint32_t nn = 0;
 	while (dp && nn < DAP_MAX_PARTS * 2 && (e = readdir(dp)) != NULL)
 		if (e->d_name[0] != '.' && strlen(e->d_name) < 32)
-			snprintf(names[nn++], 32, "%s", e->d_name);
+			snprintf(names[nn++], 32, "%.31s", e->d_name);
 	if (dp)
 		closedir(dp);
 	/* in name order, so the first part tried is always the same */

@@ -890,11 +890,11 @@ static struct addr addr_of(struct cg *g, const struct ir_opnd *o, int s)
 	return a;
 }
 
-/* Makes [off, off + span) of a reachable with 12-bit offsets: else the
+/* Makes [off, off + len) of a reachable with 12-bit offsets: else the
  * address goes into s (a's own base when that is a scratch already). */
-static void reach(struct cg *g, struct addr *a, uint32_t span, int s)
+static void reach(struct cg *g, struct addr *a, uint32_t len, int s)
 {
-	if (rv_simm12(a->off) && rv_simm12((int64_t)a->off + span))
+	if (rv_simm12(a->off) && rv_simm12((int64_t)a->off + len))
 		return;
 	if (a->base == T2 || a->base == X_TP)
 		s = a->base;
@@ -1044,7 +1044,7 @@ static void irq_load(struct cg *g, uint32_t w, int rd)
 	rv_csr(g->T, RV_CSRRS, T1, T1, RV_CSR_MEIEA, 0);
 	OP(RV_SRLI, T1, T1, 0, 16);
 	OP(RV_SLLI, T1, T1, 0, 16);
-	if (2 * w) {
+	if (2 * w != 0) {
 		rv_li(g->T, T0, 2 * w);
 		rv_csr(g->T, RV_CSRRS, T0, T0, RV_CSR_MEIEA, 0);
 	} else {

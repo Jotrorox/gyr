@@ -1,0 +1,11 @@
+Breakpoint 1 at 0x…: file ROOT/test/debug/host/small.mt, line 39.
+Breakpoint 2 at 0x…: file ROOT/test/debug/host/small.mt, line 42.
+
+Breakpoint 2, main () at ROOT/test/debug/host/small.mt:42
+42	    if area(&shape) + count(path, b't') > 10 && ctrl.mode == 6 {
+$1 = {en = 1, mode = 6, div = 42}
+$2 = 6
+$3 = {tag = Rect, Circle = {_0 = 1027}, Rect = {w = 3 '\003', h = 4 '\004'}}
+path = {ptr = 0x… <str> "/temp", len = 5}
+s = 0x…
+[Inferior 1 (process N) killed]

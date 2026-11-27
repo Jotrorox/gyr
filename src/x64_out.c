@@ -11,6 +11,7 @@
 
 #include "diag.h"
 #include "elf64.h"
+#include "host_dbg.h"
 
 #include <inttypes.h>
 #include <stdarg.h>
@@ -379,7 +380,11 @@ static void fill_tables(struct x64_ctx *C)
 	for (uint32_t i = 0; i < C->nfns; i++) {
 		const struct x64_fn *fn = &C->fns[i];
 		img->funcs[i] = (struct host_func_rec){fn->name, fn->vaddr, fn->size, fn->stack_frame,
-						       fn->is_export, fn->depth, fn->ir};
+						       fn->is_export, fn->depth, fn->ir, 0, 0, NULL, NULL};
+		img->funcs[i].fb_off = fn->fb_off;
+		img->funcs[i].body = fn->vaddr + (fn->offs && fn->body_mi < fn->nmi ? fn->offs[fn->body_mi] : 0);
+		img->funcs[i].regs = fn->dbg_regs;
+		img->funcs[i].slots = fn->dbg_slots;
 		nlines += fn->nlines;
 		ntraps += fn->ntraps;
 	}
@@ -504,6 +509,15 @@ int x64_link_and_emit(struct x64_ctx *C)
 	}
 	for (uint32_t i = 0; i < C->nstatics && debug; i++)
 		dbg[k++].value = C->statics[i].vaddr;
+	if (debug) {   /* the DWARF of the image (docs/debug.md §14) */
+		struct elf64_extra_sect *xs = NULL;
+		uint32_t nx = 0;
+		fill_tables(C);
+		if (host_dbg_elf(C->a, img, C->ir, 1, &xs, &nx) != 0)
+			return -1;
+		ei.extra_sects = xs;
+		ei.nextra_sects = nx;
+	}
 	ei.entry = img->entry_vaddr;
 	ei.text = img->text;
 	ei.rodata = img->rodata;

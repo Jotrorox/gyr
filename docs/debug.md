@@ -1,4 +1,4 @@
-# Debug information and `mote debug` — the specification of `src/elf.c`, `src/dwarf.c`, `src/elf_read.c`, `src/debug.c`, `src/gdbstub.c` and `src/dap_gdb.c`
+# Debug information and `mote debug` — the specification of `src/elf.c`, `src/dwarf.c`, `src/elf_read.c`, `src/debug.c`, `src/gdbstub.c`, `src/dap_gdb.c`, `src/host_dbg.c` and `src/dwarf64_read.c`
 
 Phase 2, task 45: "Enough DWARF 5 for a debugger to map addresses to
 lines and show function names: .debug_line, .debug_info with subprograms
@@ -21,6 +21,9 @@ changed first, in the same commit.
 | `src/debug.c` | `mote debug`: the launch, the register helper, `--decode`, `--regs` (§7) |
 | `src/gdbstub.c` | the GDB remote serial protocol over a backend (`struct gdb_backend`): the Cortex-M simulator for `mote sim --gdb` (§9) |
 | `src/dap_gdb.c` | the backend in front of a CMSIS-DAP probe: `mote debug --gdb` and the probe's server `mote debug` starts (§12) |
+| `src/host_dbg.c` | the DWARF of a host image (types, variables, the await chain), its dSYM bundle, mote debug's printers (§14) |
+| `src/dwarf64.c` | the 64-bit DWARF 5 encoder host_dbg.c builds with (docs/dwarf64.md) |
+| `src/dwarf64_read.c` | the independent reader of a host image's DWARF: `mote debug --dump` of a host program (§14.7) |
 
 ## 1. What is written, when
 
@@ -566,3 +569,221 @@ hardware: test/hw/rp2350/probe.sh.
   their sizes), `.debug_line` (an address to file:line:column),
   `.debug_info` (the function and its unit) and `.debug_frame` (to unwind
   a sample's stack on Arm).
+
+## 14. The host images (Phase 4, task 85)
+
+The plan: ".debug_info for types (every Mote type including the array
+family, relative links and bits), variables with locations (registers and
+frame offsets from the allocator), async state structs as named types
+with their live locals, and inlined-call records for the await chain, so
+a debugger stopped inside a task shows the task's locals rather than a
+poll frame's registers. mote debug launches the system gdb or lldb
+(external, optional) with the image and a Python-free pretty-printer file
+in the debugger's own command language that decodes register fields from
+the manifest and relative links from their pools." This section is the
+host half (Linux on AArch64 and x86-64, macOS on Apple silicon); §1-§12,
+the parts' ELF files, are unchanged.
+
+### 14.1 What the DWARF holds
+
+`mote build --host H --debug` (and `mote debug`, which builds so) writes
+the image with its DWARF: one compile unit (named after the root module's
+first file, `DW_LANG_C99` as in §5.1, `comp_dir` the build's directory),
+built by `src/host_dbg.c` from the IR program and the backend's records
+and encoded by `src/dwarf64.c` (docs/dwarf64.md). Without `--debug` the
+images are byte for byte what they were: the size gates and the image
+goldens do not move. **Decision**: DWARF only with `--debug`, as `.symtab`
+already was, rather than always as on the parts: a host image is the file
+that runs, and a release image should not carry its sources' paths.
+
+- **Line rows**: the backends' line marks (`a64_line_mark`,
+  `x64_line_mark`: each instruction's IR span), a row where the position
+  changes; a function's prologue gets its declaration's line, and the
+  first instruction after the prologue and the parameters' moves (`body`)
+  is the row marked `prologue_end`, where `break F` lands. Files are
+  indexed as in §5.2 (0 and 1 the unit's own).
+- **Types** (`ty` in host_dbg.c, each interned type once): `bool`; the
+  integers by their Mote names (`u8` a character type, so that a byte
+  array prints as text; `u16be` with `DW_AT_endianity`; `varint` as its
+  u32 value; `q<I,F>` as `DW_ATE_signed_fixed` with `DW_AT_binary_scale`
+  −F, which gdb prints as the number and lldb, which has no fixed point,
+  as void); floats; the units (`Duration` …) as their integers; the array
+  family: `[T; N]` an array, `[T; ..N]` a struct of its length and items,
+  `[T]`, `[T; >..]` and `[T; >..<]` by value an array of no count and by
+  reference (`&[T]`, a string view) a struct `{ptr, len}`, the register
+  pair `A64C_PAIR`/`X64C_PAIR` holds; `&T` and `*T` pointers; relative
+  links: an in-array link a typedef over its signed displacement named
+  `&<u16> T`, a pool link a typedef over its slot number named `&<u8 in
+  pool> T`, a generational one a struct `{slot, gen}`; `Pool(T, N[, gen])`
+  a struct `{slots, [gen,] len}`; `Option<T>` `{some, value}` (of a
+  reference: the reference, 0 None); `Result<T, E>` `{tag (Ok, Err), ok,
+  err}`, `ok` and `err` at the payload's offset; a struct with its fields
+  by name and offset (a field of no bytes left out); a fixed enum an
+  enumeration; an enum with payloads a struct of its tag (an enumeration
+  named `E.tag`) and a member per variant with a payload, each a struct
+  `E.V`, overlapping at the payload's offset (plain members, not
+  `DW_TAG_variant_part`, which neither debugger shows for C); `bits(uN)
+  { … }` a struct of bit fields (`DW_AT_bit_size`,
+  `DW_AT_data_bit_offset`, reserved `_` left out): "a bits register prints
+  with field names"; a tuple `{_0, _1, …}` (a `Busy<f>`: f's parameter
+  names); `simd<T, N>` an array; a function value its address. A type
+  nested deeper than `HDBG_MAX_DEPTH` is bytes. A struct is made before
+  its members, so one that reaches itself through a pointer is described.
+- **Functions**: a subprogram per function of the image, with its
+  declaration, range and frame base: the frame pointer minus `fb_off`,
+  the stack pointer after the prologue (AArch64 `DW_OP_breg29 −fp_off`,
+  x86-64 `DW_OP_breg6 −frame`); `--debug` makes every function keep a
+  frame pointer (both backends already did). Its **variables** are the IR
+  registers and slots with a name (a local or a parameter; the
+  synthesized `rN`/`sN` are not): a register where the allocator put it,
+  one location for its whole life (`a64_loc`, `x64_loc`: `DW_OP_regN`, a
+  pair as two `DW_OP_piece 8`, a spill slot `DW_OP_fbreg`), so that
+  outside its live range a debugger shows a stale value; a slot at
+  `DW_OP_fbreg` its offset; an aggregate parameter passed by address
+  (`byval`) through its register. Only the locals declared in the function
+  itself are its own (`local_of`: the register's first write, or the
+  slot's declaration, lies in its source): an inlined callee's locals are
+  left out (its parameters' copies, written at the call, are not).
+- **Async functions** (docs/async.md): each machine's state struct is a
+  named type `F.state` with its fields by name (the tag, the result, the
+  parameters, registers and slots live across a suspension, the awaited
+  machines' states `futN`). A poll function `F.poll(s)` is a subprogram
+  with its parameter `s` and, over its body (from `body` to its end), a
+  `DW_TAG_inlined_subroutine` of `F` (an abstract subprogram with
+  `DW_AT_inline`): a debugger shows a stop there as frame `F (…)` inlined
+  in `F.poll`, and that frame's variables are the task's locals, located
+  through `s` (`DW_OP_bregN off`, or for a spilled `s` `DW_OP_fbreg o;
+  DW_OP_deref; DW_OP_plus_uconst off`), with the poll's own named
+  registers declared in F. **The await chain**: an awaited machine whose
+  poll the flatten stage copied into its task (docs/passes.md §9) gets an
+  inlined subroutine per run of rows that lie in its function's source
+  (or in those of the machines it awaits, nested the same way), its
+  locals located through the same `s` at its `futN` offset; two awaited
+  machines that share code (both call `send`) get each row once, the first
+  whose own source holds it. A task's poll inlined into another function
+  (async fn main's into `exec.full.run`) is found the same way: the task
+  table's machines, each through a register of that function holding a
+  pointer to its state or, for a task with one static slot (`@F.slots`),
+  at that address (`DW_OP_const8u`, not `DW_OP_addr`: lldb lists a
+  variable located by `DW_OP_addr` as a static, not as a frame's). **Call
+  sites**: gdb makes an inlined frame only of an inlined subroutine with
+  `DW_AT_call_line`, so each has one: a poll's, F's declaration; an
+  awaited machine's, the row before its run (the await). The inliner
+  records no call sites (§4), so other inlined calls have no records.
+- **Statics** with a declaration: `DW_TAG_variable` at `DW_OP_addr`.
+- **No `.debug_frame`** on the hosts: the frame pointer chain and the
+  debuggers' prologue analysis unwind (`bt` reaches `_start`).
+
+### 14.2 Encoding
+
+64-bit addresses, 32-bit DWARF, version 5: `.debug_abbrev`,
+`.debug_info`, `.debug_str`, `.debug_line`, `.debug_line_str` and
+`.debug_aranges` (one set: every concrete subprogram's range). Locations
+are `DW_FORM_exprloc` expressions host_dbg.c composes (`D64_LOC_EXPR`).
+
+### 14.3 Where it is
+
+- **Linux**: in the ELF64 image, non-allocated sections after the others
+  (`elf64_extra_sect`), with `.symtab`; the segments are unchanged.
+- **macOS**: in a dSYM bundle beside the image, `PROG.dSYM/Contents/
+  Resources/DWARF/PROG`: an `MH_DSYM` Mach-O with the image's `LC_UUID`,
+  its segments but `__LINKEDIT` with no file bytes (offsets 0, as
+  dsymutil writes them), and a `__DWARF` segment after the image's last
+  one holding the sections (`__debug_info` …; a name of 16 bytes has no
+  NUL). **Decision**: a dSYM rather than a `__DWARF` segment in the image:
+  the image stays signed and its bytes do not depend on where the DWARF
+  goes, and lldb finds the bundle beside the executable by its UUID with
+  no command. lldb maps a source line's address to its unit in a dSYM only
+  through `.debug_aranges`, which is why the encoder writes one.
+
+### 14.4 The printers
+
+`mote debug` writes beside the image a pretty-printer file in the
+debugger's own command language, no Python (`host_dbg_printers`):
+
+- gdb, `PROG.mote.gdb`: `mote-str VIEW` prints a string view's bytes
+  (`output *(VIEW).ptr@(VIEW).len`: `"/temp"`); `mote-fd FD` an `Fd`'s
+  number; per static pool `P`, `mote-link-P LINK` prints the slot a link
+  names (`P.slots[LINK - 1]`; for a generational pool after checking the
+  link's generation against the slot's: `stale: …`).
+- lldb, `PROG.mote.lldb`: the same names as `command regex` commands
+  (`mote-str` evaluates `*(char (*)[len])ptr` with `--format s`).
+
+The register fields of a part's manifest are §7.2's helper; the host
+manifests declare no registers, so a host's printers have none, and a
+`bits` value's fields come from its DWARF type (§14.1) in a plain `print`.
+
+### 14.5 `mote debug` of a host program
+
+```
+mote debug --host H PROG.mt|PROJECT [--debugger gdb|lldb|PATH] [--dry-run]
+```
+
+A program is a host program when `--host` is given or its mote.toml has
+`[target] host`. mote builds it into the current directory with
+`--debug` (`NAME`, and `NAME.dSYM` on macOS), writes the printers and the
+init script `NAME.gdb` (`set confirm off`, `file NAME`, `source
+NAME.mote.gdb`, `break main`) or `NAME.lldb` (`target create`, `command
+source`, `breakpoint set --name main`), where `main` is fn main or async
+fn main's body inlined into its poll, and runs the debugger on it, `gdb
+-q -x NAME.gdb` or `lldb -s NAME.lldb`, returning its status. **The
+debugger**: `--debugger`, `[debug] debugger`, `$MOTE_GDB`, `$MOTE_LLDB`,
+else on `$PATH` lldb then gdb on macOS, gdb then lldb elsewhere. An image
+of another machine (linux-aarch64 built on a Mac) is written with its
+script and run only by a debugger that was named (that command knows
+where the image runs: a container, a remote shell); else mote says where
+to run it and exits 0. `--dry-run` builds in a temporary directory and
+prints the debugger, the command, the script and the printer file.
+
+### 14.6 Limits
+
+| limit | value | what |
+|---|---|---|
+| `HDBG_MAX_DEPTH` | 48 | a type nested deeper is described as bytes |
+| `HDBG_MAX_FNS` | 8192 | function declarations host_dbg.c matches a poll's span to |
+| `HDBG_MAX_NEST` | 8 | awaited machines inside one another the chain follows |
+| `RD_MAX_ABBREV`, `RD_MAX_ATTR` | 512, 24 | abbreviations of a unit, attributes of one, the reader takes |
+| `RD_MAX_DIES` | 65536 | entries whose references the reader checks |
+| `RD_MAX_DEPTH` | 64 | nesting of entries the reader takes |
+| `RD_MAX_FILES` | 256 | files of a line table the reader keeps |
+
+### 14.7 `mote debug --dump` of a host program
+
+`mote debug --dump --host H PROG.mt` builds with `--debug` into a
+temporary directory and decodes the DWARF of the ELF64 file (the dSYM's,
+for a Mach-O) with `src/dwarf64_read.c`, which shares nothing with the
+writer: each unit's header; every entry by its offset and tag with its
+attributes (strings, paths relative to the working directory, references
+`<off>`, location expressions by operator); the line table's files and
+rows (`0xADDR file:line:col`, `prologue_end`, `end`); and the checks:
+every reference is to the start of an entry of the unit, the rows of each
+sequence ascend, `.debug_aranges` is there. `check: ok, N entries, R
+rows`, or a `check:` line per failure (exit 1).
+
+### 14.8 Tests, and the debuggers verified
+
+- `test/debug/host/small.mt` (`mote debug --dump`, linux-x86_64) and
+  `types.mt` (linux-aarch64: a pool and its links, a capped array, an
+  Option, q<8,8>, an async fn awaited by async fn main): the dumps;
+  `dryrun_gdb.mt`, `dryrun_lldb.mt`: what mote debug runs, printers and
+  all.
+- `test/debug/host.sh`: llvm-dwarfdump `--verify` (Xcode's on a Mac) on
+  small, types and the Phase 3 web server (test/os/http) for all three
+  hosts, no error; the dumps of small on the AArch64 hosts
+  (`expected/small.HOST.txt`); binutils' `readelf --debug-dump=info` of
+  small on both Linux hosts against `expected/small.HOST.readelf.txt`,
+  with no warning; and the plan's done line through `mote debug` with a
+  batch wrapper (`batch.sh`): gdb stops in serve (frame `serve
+  (conn=...)` inlined in `serve.poll`), `mote-str req.path` prints
+  `"/temp"`, `print conn` prints `{fd = {raw = 6}}` of type `TcpStream`,
+  `info locals` the task's `buf`, `req`, …; on small.mt `print ctrl`
+  prints `{en = 1, mode = 6, div = 42}` (`expected/serve.HOST.gdb.txt`,
+  `bits.HOST.gdb.txt`); the same in lldb on macOS natively
+  (`*.macos-aarch64.lldb.txt`). gdb runs natively on a Linux machine of
+  the image's host, or for linux-aarch64 in `MOTE_CONTAINER_GDB`; each leg
+  without its tool is skipped with a line. CI's `debuggers` job runs it
+  too (`test/debuggers.sh`).
+- Verified for this task: gdb 13.1 (Debian 12 arm64 in podman,
+  `localhost/debian-gdb:arm64`) on linux-aarch64, gdb 16.3 (Debian 13
+  x86-64, a KVM guest) on linux-x86_64, lldb (Xcode, macOS on an Apple M5)
+  on macos-aarch64 and, without running them, on the Linux ELF files.

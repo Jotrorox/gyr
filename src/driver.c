@@ -28,6 +28,7 @@
 #include "simd.h"
 #include "stacks.h"
 #include "host.h"
+#include "host_dbg.h"
 #include "a64.h"
 #include "x64.h"
 #include "elf64.h"
@@ -1601,7 +1602,20 @@ static int build_host(const struct opts *o, struct program *p)
 		if (!o->asm_ || o->output) {
 			bad = host_write(&hb, hm, path) != 0;
 			if (!bad)
-				printf("%s: %s %s, %zu bytes\n", path, hm->name, host_image_kind(hm, &hb), hb.size);
+				printf("%s: %s %s, %zu bytes\n", o->printers && strrchr(path, '/') ? strrchr(path, '/') + 1 : path,
+				       hm->name, host_image_kind(hm, &hb), hb.size);   /* mote debug's: its name */
+			/* --debug: a Mach-O's DWARF in PATH.dSYM beside it; mote debug's
+			 * printers (docs/debug.md §14.3, §14.4) */
+			if (!bad && o->debug && hm->image == HOST_IMAGE_MACHO64)
+				bad = host_dbg_dsym(hb.a64, hb.ir, path) != 0;
+			FILE *pf = !bad && o->printers ? fopen(o->printers, "w") : NULL;
+			if (pf) {
+				host_dbg_printers(pf, hb.a64, hb.ir, o->printers_lldb);
+				bad = fclose(pf) != 0;
+			} else if (!bad && o->printers) {
+				error_plain("cannot write '%s'", o->printers);
+				bad = 1;
+			}
 		}
 	}
 	host_build_free(&hb);

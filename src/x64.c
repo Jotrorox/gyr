@@ -903,6 +903,39 @@ static void place_statics(struct x64_ctx *C)
 
 /* ---- One function -------------------------------------------------------------- */
 
+/* Where each IR register and slot of g's function lives, for the DWARF of
+ * a host image (docs/debug.md §14): the allocator's register by DWARF
+ * number (rax 0, rdx 1, rcx 2, rbx 3, rsi 4, rdi 5, rbp 6, rsp 7, r8..r15,
+ * xmm0..15 17..32) or spill slot, and the slots' offsets above the stack
+ * pointer the prologue leaves, which is rbp minus the frame. */
+static void debug_locs(struct x64_cg *g)
+{
+	static const uint8_t dw[16] = {0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15};
+	const struct ir_func *f = g->f;
+	struct x64_fn *fn = g->fn;
+	fn->fb_off = g->frame;
+	fn->dbg_regs = arena_alloc(g->C->a, (f->nregs + 1) * sizeof *fn->dbg_regs);
+	memset(fn->dbg_regs, 0, (f->nregs + 1) * sizeof *fn->dbg_regs);
+	for (uint32_t r = 0; r < f->nregs; r++) {
+		const struct x64_loc *l = &g->ra.loc[r];
+		struct host_loc *d = &fn->dbg_regs[r];
+		if (l->kind == X64L_STACK) {
+			d->kind = HOST_LOC_FRAME;
+			d->off = g->spill_base + l->off;
+		} else if (l->kind == X64L_REG) {
+			int x = l->cls == X64C_F32 || l->cls == X64C_F64 || l->cls == X64C_V128 ||
+				l->cls == X64C_V256;
+			d->kind = HOST_LOC_REG;
+			d->n = l->cls == X64C_PAIR ? 2 : 1;
+			d->r[0] = (uint16_t)(x ? 17u + l->r[0] : dw[l->r[0] & 15u]);
+			d->r[1] = dw[l->r[1] & 15u];
+		}
+	}
+	fn->dbg_slots = arena_alloc(g->C->a, (f->nslots + 1) * sizeof *fn->dbg_slots);
+	for (uint32_t s = 0; s < f->nslots; s++)
+		fn->dbg_slots[s] = g->slot_off[s];
+}
+
 static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 {
 	struct x64_cg g;
@@ -1023,6 +1056,9 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 				      sgpr[k]);
 	}
 	x64_gen_entry(&g);
+	g.fn->body_mi = g.fn->nmi;
+	if (C->flags & HOST_OPT_DEBUG)
+		debug_locs(&g);
 	for (uint32_t b = 0; b < f->nblocks; b++) {
 		x64_place_label(C, g.blk_lbl[b]);
 		const struct ir_block *bb = &f->blocks[b];

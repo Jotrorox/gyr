@@ -106,6 +106,8 @@ struct opts {
 	int decode;          /* --decode: REG=VALUE arguments, decoded by field */
 	const char *debugger; /* --debugger gdb|lldb|PATH */
 	const char *connect; /* --connect HOST:PORT: the gdb server to debug through */
+	const char *printers; /* internal: mote debug's pretty-printer file a host build writes (docs/debug.md §14.4) */
+	int printers_lldb;   /* internal: in lldb's command language, not gdb's */
 	const char *gdb;     /* --gdb PORT: mote sim serves the GDB protocol on localhost:PORT */
 	int gdb_fd;          /* internal: 1 + a socket already listening (mote debug --sim) */
 	const char *net;     /* --net fd:N|tap:NAME: mote sim's network device's host (docs/sim_net.md §3) */

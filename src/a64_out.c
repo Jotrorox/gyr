@@ -22,6 +22,7 @@
 
 #include "diag.h"
 #include "elf64.h"
+#include "host_dbg.h"
 #include "macho.h"
 
 #include <inttypes.h>
@@ -308,6 +309,10 @@ static void fill_tables(struct a64_ctx *C)
 		r->is_export = fn->is_export;
 		r->depth = fn->depth;
 		r->ir_fn = fn->ir;
+		r->fb_off = fn->fb_off;
+		r->body = fn->vaddr + (uint64_t)fn->body_word * 4u;
+		r->regs = fn->dbg_regs;
+		r->slots = fn->dbg_slots;
 		nlines += fn->nlines;
 		ntraps += fn->ntraps;
 	}
@@ -490,6 +495,15 @@ static int emit_elf(struct a64_ctx *C)
 			dbg[k++].value = C->statics[i].vaddr;
 	}
 
+	if (debug) {   /* the DWARF of the image (docs/debug.md §14) */
+		struct elf64_extra_sect *xs = NULL;
+		uint32_t nx = 0;
+		fill_tables(C);
+		if (host_dbg_elf(C->a, img, C->ir, 0, &xs, &nx) != 0)
+			return -1;
+		ei.extra_sects = xs;
+		ei.nextra_sects = nx;
+	}
 	ei.entry = mode == MODE_SHARED ? 0 : img->entry_vaddr;
 	ei.text = img->text;
 	ei.rodata = img->rodata;

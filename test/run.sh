@@ -280,6 +280,9 @@ if [ $# -eq 0 ]; then
 	# of the gate through mote sim --gdb (docs/debug.md §10).
 	run debug:readelf sh "$root/test/dwarf.sh" "$OUT/mote" "$root"
 	run debug:gdb sh "$root/test/debug.sh" "$OUT/mote" "$root" "$OUT"
+	# The host images' DWARF and mote debug on them: the verifier, the dumps,
+	# readelf, gdb and lldb stopped in serve (docs/debug.md §14.8).
+	run debug:host sh "$root/test/debug/host.sh" "$OUT/mote" "$root"
 	# std.http's reader against the corpus of 40 raw requests, in three
 	# chunkings, on both parts (docs/http.md §8.2), and the buffer formatter's
 	# flash cost against its kilobyte (docs/fmt.md §9.5).

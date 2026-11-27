@@ -1,0 +1,198 @@
+elf64 aarch64 executable
+unit at 0x0: version 5, address size 8, 413 bytes
+<c> compile_unit
+    producer: "mote"
+    language: 0xc
+    name: "small.mt"
+    comp_dir: "."
+    low_pc: 0x4000f0
+    high_pc: +0x2ac
+    stmt_list: 0x0
+<2f>   unspecified_type
+      name: "void"
+<34>   structure_type
+      name: "&flash [u8]"
+      byte_size: 16
+<3a>     member
+        name: "ptr"
+        type: <56>
+        data_member_location: 0
+<44>     member
+        name: "len"
+        type: <5c>
+        data_member_location: 8
+<4f>   base_type
+      name: "u8"
+      encoding: 0x8
+      byte_size: 1
+<56>   pointer_type
+      byte_size: 8
+      type: <4f>
+<5c>   base_type
+      name: "usize"
+      encoding: 0x7
+      byte_size: 8
+<63>   base_type
+      name: "u8"
+      encoding: 0x7
+      byte_size: 1
+<6a>   enumeration_type
+      name: "Shape.tag"
+      type: <63>
+      byte_size: 1
+<74>     enumerator
+        name: "Dot"
+        const_value: 0
+<7a>     enumerator
+        name: "Circle"
+        const_value: 1
+<80>     enumerator
+        name: "Rect"
+        const_value: 2
+<87>   structure_type
+      name: "Shape"
+      byte_size: 4
+<8d>     member
+        name: "tag"
+        type: <6a>
+        data_member_location: 0
+<97>     member
+        name: "Circle"
+        type: <b3>
+        data_member_location: 2
+<a1>     member
+        name: "Rect"
+        type: <c4>
+        data_member_location: 2
+<ac>   base_type
+      name: "u16"
+      encoding: 0x7
+      byte_size: 2
+<b3>   structure_type
+      name: "Shape.Circle"
+      byte_size: 2
+<b9>     member
+        name: "_0"
+        type: <ac>
+        data_member_location: 0
+<c4>   structure_type
+      name: "Shape.Rect"
+      byte_size: 2
+<ca>     member
+        name: "w"
+        type: <4f>
+        data_member_location: 0
+<d4>     member
+        name: "h"
+        type: <4f>
+        data_member_location: 1
+<df>   pointer_type
+      byte_size: 8
+      type: <87>
+<e5>   base_type
+      name: "u32"
+      encoding: 0x7
+      byte_size: 4
+<ec>   structure_type
+      name: "bits(u32)"
+      byte_size: 4
+<f2>     member
+        name: "en"
+        type: <e5>
+        bit_size: 1
+        data_bit_offset: 0
+<fd>     member
+        name: "mode"
+        type: <e5>
+        bit_size: 3
+        data_bit_offset: 1
+<108>     member
+        name: "div"
+        type: <e5>
+        bit_size: 8
+        data_bit_offset: 8
+<114>   variable
+      name: "ctrl"
+      type: <ec>
+      location: addr 0x401000
+<127>   variable
+      name: "shape"
+      type: <87>
+      location: addr 0x401010
+<13a>   subprogram
+      name: "_start"
+      external: yes
+      low_pc: 0x4000f0
+      high_pc: +0x1c
+      frame_base: reg29
+<151>   subprogram
+      name: "main"
+      decl_file: file 1
+      decl_line: 38
+      decl_column: 4
+      external: yes
+      low_pc: 0x40010c
+      high_pc: +0x24c
+      frame_base: breg29 -80
+<16d>     variable
+        name: "path"
+        type: <34>
+        location: reg19; piece 8; reg20; piece 8
+<17d>     variable
+        name: "s"
+        type: <df>
+        location: reg1
+<189>   subprogram
+      name: "__mote_trap"
+      external: yes
+      low_pc: 0x400358
+      high_pc: +0x44
+      frame_base: reg29
+lines:
+  file 0: "small.mt"
+  file 1: "small.mt"
+  file 2: "../../../std/os/stdio/stdio.mt"
+  0x40010c small.mt:38:4
+  0x400124 small.mt:39:5 prologue_end
+  0x40013c small.mt:40:5
+  0x400144 small.mt:40:13
+  0x40015c small.mt:41:16
+  0x400180 small.mt:42:8
+  0x400184 small.mt:21:9
+  0x400190 small.mt:21:22
+  0x400194 small.mt:20:13
+  0x400198 small.mt:22:9
+  0x4001a4 small.mt:22:22
+  0x4001a8 small.mt:22:32
+  0x4001ac small.mt:22:28
+  0x4001d0 small.mt:20:13
+  0x4001d4 small.mt:23:22
+  0x4001d8 small.mt:23:25
+  0x4001dc small.mt:23:32
+  0x4001e0 small.mt:25:5
+  0x4001e4 small.mt:29:18
+  0x4001e8 small.mt:30:5
+  0x4001f8 small.mt:31:12
+  0x400200 small.mt:32:13
+  0x400218 small.mt:30:5
+  0x400224 small.mt:42:8
+  0x400244 small.mt:42:49
+  0x400260 small.mt:42:8
+  0x400264 stdio.mt:11:21
+  0x400268 stdio.mt:12:5
+  0x40026c stdio.mt:12:32
+  0x400274 stdio.mt:13:11
+  0x40027c stdio.mt:14:15
+  0x400280 stdio.mt:14:31
+  0x400298 stdio.mt:14:15
+  0x4002f8 stdio.mt:15:13
+  0x400304 stdio.mt:15:16
+  0x400308 stdio.mt:15:24
+  0x40031c stdio.mt:14:9
+  0x400320 stdio.mt:16:17
+  0x400328 stdio.mt:17:20
+  0x400330 stdio.mt:18:25
+  0x40033c stdio.mt:18:29
+  0x400340 small.mt:38:11
+  0x400358 end
+check: ok, 36 entries, 42 rows

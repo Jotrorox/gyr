@@ -1,0 +1,16 @@
+Breakpoint 1 at 0x…: main. (4 locations)
+Breakpoint 2 at 0x…: file ROOT/test/os/http/http.mt, line 32.
+
+Breakpoint 2, serve (conn=...) at ROOT/test/os/http/http.mt:32
+32	        match (req.method, req.path) {
+#0  serve (conn=...) at ROOT/test/os/http/http.mt:32
+#1  serve.poll (s=0x…) at ROOT/test/os/http/http.mt:29
+"/temp"
+$1 = {fd = {raw = 6}}
+type = struct TcpStream
+fd 6
+buf = {len = 384, items = "GET /temp HTTP/1.1\r\nHost: mote.local\r\n\r\nGET / HTTP/1.1\r\nHost: mote.local\r\nConnection: close\r\n\r\n", '\000' <repeats 285 times>...}
+req = {method = Get, path = {ptr = 0x… "/temp HTTP/1.1\r\nHost: mote.local\r\n\r\nGET / HTTP/1.1\r\nHost: mote.local\r\nConnection: close\r\n\r\n", len = 5}, query = {ptr = 0x… " HTTP/1.1\r\nHost: mote.local\r\n\r\nGET / HTTP/1.1\r\nHost: mote.local\r\nConnection: close\r\n\r\n", len = 0}, headers = {lines = {ptr = 0x… "Host: mote.local\r\n\r\nGET / HTTP/1.1\r\nHost: mote.local\r\nConnection: close\r\n\r\n", len = 18}}, body = {ptr = 0x… "GET / HTTP/1.1\r\nHost: mote.local\r\nConnection: close\r\n\r\n", len = 0}, content_length = 0, keep_alive = true, minor = 1 '\001', error = None}
+t = {bytes = '\000' <repeats 127 times>, len = 0, full = false}
+w = {buf = {ptr = 0x…, len = 0}, n = 0}
+[Inferior 1 (process N) killed]

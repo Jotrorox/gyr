@@ -76,6 +76,9 @@
 #define DW_ATE_float    0x04u
 #define DW_ATE_signed   0x05u
 #define DW_ATE_unsigned 0x07u
+#define DW_AT_binary_scale         0x5bu
+#define DW_AT_endianity            0x65u
+#define DW_END_big                 0x01u
 
 #define DW_INL_inlined 0x01u
 #define DW_LANG_C99    0x000cu
@@ -143,6 +146,9 @@ struct dwarf64_type_rec {
 	const char *name;
 	uint32_t byte_size;
 	uint8_t encoding; /* DW_ATE_* for D64K_BASE */
+	uint8_t big;      /* D64K_BASE: DW_AT_endianity DW_END_big */
+	uint8_t fixed;    /* D64K_BASE: DW_AT_binary_scale scale */
+	int32_t scale;
 	uint32_t ref_ty;  /* elem / target / base / underlying / tag type */
 	uint64_t count;   /* D64K_ARRAY */
 	struct dwarf64_field *fields;
@@ -167,6 +173,9 @@ struct dwarf64_sub_rec {
 	uint64_t low_pc, high_pc;
 	struct dwarf64_cfi_row *cfi;
 	uint32_t ncfi;
+	uint8_t has_fb;   /* DW_OP_bregN fb_off as the frame base */
+	uint32_t fb_reg;
+	int64_t fb_off;
 };
 
 struct dwarf64_inline_rec {
@@ -334,15 +343,20 @@ void dwarf64_init(struct dwarf64_builder *b, arena *a, enum dwarf64_arch arch,
 	b->primary_file = dup_str(a, primary_file ? primary_file : "main.mt");
 	for (uint32_t i = 0; i < D64_BASE__COUNT; i++)
 		b->base_ids[i] = D64_NO_TYPE;
-	/* DWARF 5: file index 0 is the compile unit's primary source file. */
-	dwarf64_add_file(b, b->primary_file);
+	/* DWARF 5: file index 0 is the compile unit's primary source file; 1 is it
+	 * again, as readers that count from 1 (and the line register's initial
+	 * value) expect (docs/debug.md §5.2) */
+	b->files = (const char **)arena_alloc(a, 8u * sizeof *b->files);
+	b->cap_files = 8u;
+	b->files[0] = b->files[1] = b->primary_file;
+	b->nfiles = 2u;
 }
 
 uint32_t dwarf64_add_file(struct dwarf64_builder *b, const char *path)
 {
 	if (!path)
 		path = "";
-	for (uint32_t i = 0; i < b->nfiles; i++) {
+	for (uint32_t i = 1; i < b->nfiles; i++) {
 		if (strcmp(b->files[i], path) == 0)
 			return i;
 	}
@@ -411,6 +425,34 @@ uint32_t dwarf64_type_base(struct dwarf64_builder *b, enum dwarf64_base_kind kin
 	t->encoding = info[kind].enc;
 	b->base_ids[kind] = id;
 	return id;
+}
+
+static struct dwarf64_field *copy_fields(arena *a, const struct dwarf64_field *fields,
+					 uint32_t nfields);
+
+uint32_t dwarf64_type_named_base(struct dwarf64_builder *b, const char *name, uint8_t encoding,
+				 uint32_t byte_size, int big, int fixed, int32_t scale)
+{
+	uint32_t id = 0;
+	struct dwarf64_type_rec *t = alloc_type(b, &id);
+	t->kind = D64K_BASE;
+	t->name = dup_str(b->a, name);
+	t->byte_size = byte_size;
+	t->encoding = encoding;
+	t->big = big ? 1u : 0u;
+	t->fixed = fixed ? 1u : 0u;
+	t->scale = scale;
+	return id;
+}
+
+void dwarf64_type_set_fields(struct dwarf64_builder *b, uint32_t type_id,
+			     const struct dwarf64_field *fields, uint32_t nfields)
+{
+	assert(type_id < b->ntypes);
+	struct dwarf64_type_rec *t = &b->types[type_id];
+	assert(t->kind == D64K_STRUCT || t->kind == D64K_UNION);
+	t->fields = copy_fields(b->a, fields, nfields);
+	t->nitems = nfields;
 }
 
 uint32_t dwarf64_type_ptr(struct dwarf64_builder *b, uint32_t elem_type_id)
@@ -702,9 +744,37 @@ static uint32_t push_var(struct dwarf64_builder *b, uint32_t owner_sub, uint32_t
 	uint32_t id = b->nvars++;
 	b->vars[id].v = *var;
 	b->vars[id].v.name = dup_str(b->a, var->name);
+	if (var->loc.kind == D64_LOC_EXPR && var->loc.nexpr) {
+		uint8_t *e = (uint8_t *)arena_alloc(b->a, var->loc.nexpr);
+		memcpy(e, var->loc.expr, var->loc.nexpr);
+		b->vars[id].v.loc.expr = e;
+	}
 	b->vars[id].owner_sub = owner_sub;
 	b->vars[id].owner_inline = owner_inline;
 	return id;
+}
+
+uint32_t dwarf64_add_global(struct dwarf64_builder *b, const char *name, uint32_t type_id,
+			    uint64_t addr)
+{
+	struct dwarf64_var v;
+	memset(&v, 0, sizeof v);
+	v.name = name;
+	v.type_id = type_id;
+	v.decl_file = D64_NO_FILE;
+	v.abstract_var = D64_NO_VAR;
+	v.loc.kind = D64_LOC_ADDR;
+	v.loc.addr = addr;
+	return push_var(b, D64_NO_SUB, D64_NO_SUB, &v);
+}
+
+void dwarf64_sub_set_frame_base(struct dwarf64_builder *b, uint32_t sub_id, uint32_t reg,
+				int64_t off)
+{
+	assert(sub_id < b->nsubs);
+	b->subs[sub_id].has_fb = 1u;
+	b->subs[sub_id].fb_reg = reg;
+	b->subs[sub_id].fb_off = off;
 }
 
 uint32_t dwarf64_sub_add_var(struct dwarf64_builder *b, uint32_t sub_id,
@@ -924,6 +994,9 @@ static void emit_exprloc(struct d64_buf *info, const struct dwarf64_loc *loc)
 			buf_u8(&tmp, DW_OP_plus_uconst);
 			buf_uleb(&tmp, loc->member_off);
 		}
+		break;
+	case D64_LOC_EXPR:
+		buf_bytes(&tmp, loc->expr, loc->nexpr);
 		break;
 	case D64_LOC_NONE:
 		break;
@@ -1247,10 +1320,18 @@ static void emit_type_die(struct emit_ctx *ctx, uint32_t tid)
 		spec_add(&sp, DW_AT_name, DW_FORM_strp);
 		spec_add(&sp, DW_AT_encoding, DW_FORM_data1);
 		spec_add(&sp, DW_AT_byte_size, DW_FORM_udata);
+		if (t->big)
+			spec_add(&sp, DW_AT_endianity, DW_FORM_data1);
+		if (t->fixed)
+			spec_add(&sp, DW_AT_binary_scale, DW_FORM_sdata);
 		buf_uleb(ctx->info, abbrev_intern(ctx->ab, &sp));
 		buf_u32(ctx->info, strtab_add(ctx->str, t->name));
 		buf_u8(ctx->info, t->encoding);
 		buf_uleb(ctx->info, t->byte_size);
+		if (t->big)
+			buf_u8(ctx->info, DW_END_big);
+		if (t->fixed)
+			buf_sleb(ctx->info, t->scale);
 		return;
 
 	case D64K_PTR:
@@ -1354,11 +1435,13 @@ static void emit_type_die(struct emit_ctx *ctx, uint32_t tid)
 		memset(&sr, 0, sizeof sr);
 		sr.tag = DW_TAG_subrange_type;
 		spec_add(&sr, DW_AT_type, DW_FORM_ref4);
-		spec_add(&sr, DW_AT_count, DW_FORM_udata);
+		if (t->count)
+			spec_add(&sr, DW_AT_count, DW_FORM_udata);
 		buf_uleb(ctx->info, abbrev_intern(ctx->ab, &sr));
 		emit_ref4_patch(ctx->info, ctx->patches, PATCH_TYPE,
 				ctx->b->base_ids[D64_BASE_USIZE]);
-		buf_uleb(ctx->info, t->count);
+		if (t->count)
+			buf_uleb(ctx->info, t->count);
 		buf_u8(ctx->info, 0u);
 		return;
 	}
@@ -1604,7 +1687,12 @@ static void emit_sub_die(struct emit_ctx *ctx, uint32_t sub_id)
 	} else {
 		buf_u64(ctx->info, s->low_pc);
 		buf_u64(ctx->info, s->high_pc - s->low_pc);
-		emit_exprloc_reg(ctx->info, ctx->b->frame_reg);
+		if (s->has_fb) {
+			struct dwarf64_loc fb = {D64_LOC_BREG, s->fb_reg, s->fb_off, 0, 0, NULL, 0};
+			emit_exprloc(ctx->info, &fb);
+		} else {
+			emit_exprloc_reg(ctx->info, ctx->b->frame_reg);
+		}
 	}
 
 	if (children) {
@@ -1700,6 +1788,9 @@ int dwarf64_encode(const struct dwarf64_builder *b, struct dwarf64_bundle *out)
 
 	for (uint32_t i = 0; i < b->ntypes; i++)
 		emit_type_die(&ctx, i);
+	for (uint32_t i = 0; i < b->nvars; i++)   /* the unit's own: statics */
+		if (b->vars[i].owner_sub == D64_NO_SUB && b->vars[i].owner_inline == D64_NO_SUB)
+			emit_var_die(&ctx, i);
 	for (uint32_t i = 0; i < b->nsubs; i++)
 		emit_sub_die(&ctx, i);
 
@@ -1734,6 +1825,24 @@ int dwarf64_encode(const struct dwarf64_builder *b, struct dwarf64_bundle *out)
 	/* 5. Finalize .debug_abbrev and .debug_frame. */
 	abbrev_encode(&ab, &abbrev);
 	encode_frame_section(b, &frame);
+	/* .debug_aranges (version 2): each concrete subprogram's range, which
+	 * lldb's lookup of an address's unit wants in a dSYM (docs/debug.md §14.3) */
+	struct d64_buf ar = {b->a, NULL, 0, 0};
+	uint32_t aru = unit_begin(&ar);
+	buf_u16(&ar, 2u);
+	buf_u32(&ar, 0u);   /* the unit at .debug_info 0 */
+	buf_u8(&ar, 8u);
+	buf_u8(&ar, 0u);
+	while ((ar.n - aru) % 16u)   /* the tuples start at a multiple of 16 */
+		buf_u8(&ar, 0u);
+	for (uint32_t i = 0; i < b->nsubs; i++)
+		if (!b->subs[i].is_abstract && b->subs[i].high_pc > b->subs[i].low_pc) {
+			buf_u64(&ar, b->subs[i].low_pc);
+			buf_u64(&ar, b->subs[i].high_pc - b->subs[i].low_pc);
+		}
+	buf_u64(&ar, 0);
+	buf_u64(&ar, 0);
+	unit_end(&ar, aru);
 
 	uint32_t n = 0;
 	out->sects[n++] =
@@ -1746,6 +1855,7 @@ int dwarf64_encode(const struct dwarf64_builder *b, struct dwarf64_bundle *out)
 		(struct dwarf64_sect){".debug_line", "__debug_line", line.b, line.n, 1u};
 	out->sects[n++] = (struct dwarf64_sect){
 		".debug_line_str", "__debug_line_str", lstr.b.b, lstr.b.n, 1u};
+	out->sects[n++] = (struct dwarf64_sect){".debug_aranges", "__debug_aranges", ar.b, ar.n, 1u};
 	if (frame.n > 0)
 		out->sects[n++] = (struct dwarf64_sect){
 			".debug_frame", "__debug_frame", frame.b, frame.n, 8u};
@@ -1770,297 +1880,3 @@ uint32_t dwarf64_fill_elf64_sects(const struct dwarf64_bundle *bundle,
 	return count;
 }
 
-/* ---- Python-free Debugger Pretty-Printer Generator ----------------------- */
-
-static const char *c_uint_type(uint8_t bytes)
-{
-	switch (bytes) {
-	case 1:
-		return "unsigned char";
-	case 2:
-		return "unsigned short";
-	case 8:
-		return "unsigned long long";
-	default:
-		return "unsigned int";
-	}
-}
-
-static uint64_t field_mask(uint8_t width)
-{
-	return width >= 64u ? ~(uint64_t)0 : ((uint64_t)1 << width) - 1u;
-}
-
-static int write_gdb_script(FILE *out, const struct dwarf64_script_cfg *cfg)
-{
-	const char *target = (cfg && cfg->target_name) ? cfg->target_name : "mote-target";
-	fprintf(out,
-		"# Mote GDB init script for %s (generated by dwarf64; zero Python)\n"
-		"# Commands: mote-reg, mote-pool, mote-str, mote-fd, mote-task\n\n",
-		target);
-
-	/* 1. mote-reg: generic MMIO register reader + per-register bit-field decoders. */
-	fprintf(out,
-		"define mote-reg\n"
-		"  if $argc < 1\n"
-		"    printf \"usage: mote-reg <addr> [width_bytes]\\n\"\n"
-		"  else\n"
-		"    set $mote_w = 4\n"
-		"    if $argc >= 2\n"
-		"      set $mote_w = $arg1\n"
-		"    end\n"
-		"    if $mote_w == 1\n"
-		"      printf \"reg @0x%%llx = 0x%%02x\\n\", (unsigned long long)$arg0, *(unsigned char *)($arg0)\n"
-		"    else\n"
-		"      if $mote_w == 2\n"
-		"        printf \"reg @0x%%llx = 0x%%04x\\n\", (unsigned long long)$arg0, *(unsigned short *)($arg0)\n"
-		"      else\n"
-		"        if $mote_w == 8\n"
-		"          printf \"reg @0x%%llx = 0x%%016llx\\n\", (unsigned long long)$arg0, *(unsigned long long *)($arg0)\n"
-		"        else\n"
-		"          printf \"reg @0x%%llx = 0x%%08x\\n\", (unsigned long long)$arg0, *(unsigned int *)($arg0)\n"
-		"        end\n"
-		"      end\n"
-		"    end\n"
-		"  end\n"
-		"end\n"
-		"document mote-reg\n"
-		"Reads a hardware register at ADDR (default 4 bytes). Also see mote-reg-<NAME>.\n"
-		"end\n\n");
-
-	for (uint32_t i = 0; cfg && i < cfg->nregs; i++) {
-		const struct dwarf64_reg_desc *r = &cfg->regs[i];
-		const char *ty = c_uint_type(r->byte_size);
-		fprintf(out, "define mote-reg-%s\n", r->name);
-		fprintf(out, "  set $mote_v = *(volatile %s *)0x%" PRIx64 "\n", ty, r->addr);
-		fprintf(out,
-			"  printf \"%s @0x%" PRIx64 " = 0x%%0%ullx\\n\", (unsigned long long)$mote_v\n",
-			r->name, r->addr, (unsigned)(r->byte_size ? r->byte_size * 2u : 8u));
-		for (uint32_t j = 0; j < r->nfields; j++) {
-			const struct dwarf64_reg_field_desc *f = &r->fields[j];
-			if (!f->name || strcmp(f->name, "_") == 0)
-				continue;
-			const char *acc = f->access ? f->access : "rw";
-			fprintf(out,
-				"  printf \"  %-16s [%u:%u] (%s) = 0x%%llx (%%llu)\\n\", "
-				"(unsigned long long)(($mote_v >> %u) & 0x%" PRIx64 "ULL), "
-				"(unsigned long long)(($mote_v >> %u) & 0x%" PRIx64 "ULL)\n",
-				f->name, (unsigned)(f->lsb + f->width - 1u), (unsigned)f->lsb, acc,
-				(unsigned)f->lsb, field_mask(f->width), (unsigned)f->lsb,
-				field_mask(f->width));
-		}
-		fprintf(out,
-			"end\n"
-			"document mote-reg-%s\n"
-			"Decodes manifest register %s at 0x%" PRIx64 " bit-field by bit-field.\n"
-			"end\n\n",
-			r->name, r->name, r->addr);
-	}
-
-	/* 2. mote-pool: relative & generational link decoder. */
-	fprintf(out,
-		"define mote-pool\n"
-		"  if $argc < 3\n"
-		"    printf \"usage: mote-pool <pool_base> <elem_size> <link_index> [gen]\\n\"\n"
-		"  else\n"
-		"    set $mote_addr = ((unsigned long long)$arg0) + ((unsigned long long)$arg2) * ((unsigned long long)$arg1)\n"
-		"    if $argc >= 4\n"
-		"      printf \"pool slot[%%llu] (gen=%%llu) @ 0x%%llx\\n\", (unsigned long long)$arg2, (unsigned long long)$arg3, $mote_addr\n"
-		"    else\n"
-		"      printf \"pool slot[%%llu] @ 0x%%llx\\n\", (unsigned long long)$arg2, $mote_addr\n"
-		"    end\n"
-		"    x/16xb $mote_addr\n"
-		"  end\n"
-		"end\n"
-		"document mote-pool\n"
-		"Resolves a relative link index inside a Mote Pool(T, N[, gen]) and dumps the slot.\n"
-		"end\n\n");
-
-	for (uint32_t i = 0; cfg && i < cfg->npools; i++) {
-		const struct dwarf64_pool_desc *p = &cfg->pools[i];
-		uint64_t idx_mask = field_mask(p->link_bits ? p->link_bits : 16u);
-		fprintf(out, "define mote-pool-%s\n", p->name);
-		if (p->base_addr != 0) {
-			fprintf(out, "  set $mote_base = 0x%" PRIx64 "ULL\n", p->base_addr);
-			fprintf(out, "  set $mote_raw = (unsigned long long)($arg0)\n");
-		} else {
-			fprintf(out, "  set $mote_base = (unsigned long long)($arg0)\n");
-			fprintf(out, "  set $mote_raw = (unsigned long long)($arg1)\n");
-		}
-		fprintf(out, "  set $mote_idx = $mote_raw & 0x%" PRIx64 "ULL\n", idx_mask);
-		if (p->gen_bits > 0) {
-			fprintf(out, "  set $mote_gen = ($mote_raw >> %u) & 0x%" PRIx64 "ULL\n",
-				(unsigned)p->link_bits, field_mask(p->gen_bits));
-		}
-		fprintf(out, "  if $mote_idx >= %u\n", p->capacity);
-		fprintf(out,
-			"    printf \"%s: invalid relative link index %%llu (cap=%u)\\n\", $mote_idx\n",
-			p->name, p->capacity);
-		fprintf(out, "  else\n");
-		fprintf(out, "    set $mote_elem = $mote_base + $mote_idx * %u\n", p->elem_size);
-		if (p->gen_bits > 0) {
-			fprintf(out,
-				"    printf \"%s[%%llu] gen=%%llu (%s) @ 0x%%llx\\n\", "
-				"$mote_idx, $mote_gen, $mote_elem\n",
-				p->name, p->elem_type ? p->elem_type : "T");
-		} else {
-			fprintf(out,
-				"    printf \"%s[%%llu] (%s) @ 0x%%llx\\n\", "
-				"$mote_idx, $mote_elem\n",
-				p->name, p->elem_type ? p->elem_type : "T");
-		}
-		if (p->elem_type)
-			fprintf(out, "    print *(%s *)$mote_elem\n", p->elem_type);
-		else
-			fprintf(out, "    x/%uxb $mote_elem\n", p->elem_size);
-		fprintf(out,
-			"  end\n"
-			"end\n"
-			"document mote-pool-%s\n"
-			"Decodes a relative link in pool %s (elem=%s, stride=%u, cap=%u).\n"
-			"end\n\n",
-			p->name, p->name, p->elem_type ? p->elem_type : "T", p->elem_size,
-			p->capacity);
-	}
-
-	/* 3. mote-str: prints Mote Str / &[u8] { ptr, len }. */
-	fprintf(out,
-		"define mote-str\n"
-		"  if $argc < 1\n"
-		"    printf \"usage: mote-str <str_expr>\\n\"\n"
-		"  else\n"
-		"    set $mote_p = ($arg0).ptr\n"
-		"    set $mote_n = (unsigned long long)($arg0).len\n"
-		"    printf \"Str(len=%%llu, ptr=0x%%llx) = \\\"%%.*s\\\"\\n\", $mote_n, (unsigned long long)$mote_p, (int)$mote_n, (const char *)$mote_p\n"
-		"  end\n"
-		"end\n"
-		"document mote-str\n"
-		"Prints a Mote Str or &[u8] slice (ptr, len, and exact byte range).\n"
-		"end\n\n");
-
-	/* 4. mote-fd: prints affine Fd { raw }. */
-	fprintf(out,
-		"define mote-fd\n"
-		"  if $argc < 1\n"
-		"    printf \"usage: mote-fd <fd_expr>\\n\"\n"
-		"  else\n"
-		"    set $mote_fd = (int)($arg0).raw\n"
-		"    if $mote_fd >= 0\n"
-		"      printf \"Fd(raw=%%d, state=open)\\n\", $mote_fd\n"
-		"    else\n"
-		"      printf \"Fd(raw=%%d, state=closed)\\n\", $mote_fd\n"
-		"    end\n"
-		"  end\n"
-		"end\n"
-		"document mote-fd\n"
-		"Prints a Mote affine Fd value and its open/closed state.\n"
-		"end\n\n");
-
-	/* 5. mote-task: inspects async <fn>$state structs. */
-	fprintf(out,
-		"define mote-task\n"
-		"  if $argc < 1\n"
-		"    printf \"usage: mote-task <state_ptr>\\n\"\n"
-		"  else\n"
-		"    printf \"task @0x%%llx $state=%%u\\n\", (unsigned long long)($arg0), (unsigned)(*($arg0)).$state\n"
-		"    print *($arg0)\n"
-		"  end\n"
-		"end\n"
-		"document mote-task\n"
-		"Prints an async task's $state discriminant and live locals across await points.\n"
-		"end\n\n");
-
-	for (uint32_t i = 0; cfg && i < cfg->ntasks; i++) {
-		const struct dwarf64_task_desc *t = &cfg->tasks[i];
-		fprintf(out,
-			"define mote-task-%s\n"
-			"  set $mote_st = (unsigned char *)($arg0)\n"
-			"  printf \"%s$state @0x%%llx (size=%u) $state=%%u\\n\", "
-			"(unsigned long long)$mote_st, (unsigned)(*$mote_st)\n",
-			t->name, t->name, t->state_size);
-		for (uint32_t j = 0; j < t->nfields; j++) {
-			const struct dwarf64_task_field_desc *f = &t->fields[j];
-			fprintf(out,
-				"  printf \"  +%u %-16s (%s) @0x%%llx\\n\", "
-				"(unsigned long long)($mote_st + %u)\n",
-				f->offset, f->name, f->type_name ? f->type_name : "?", f->offset);
-		}
-		fprintf(out,
-			"end\n"
-			"document mote-task-%s\n"
-			"Inspects async task %s$state slots at their exact frame offsets.\n"
-			"end\n\n",
-			t->name, t->name);
-	}
-
-	return ferror(out) ? -1 : 0;
-}
-
-static int write_lldb_script(FILE *out, const struct dwarf64_script_cfg *cfg)
-{
-	const char *target = (cfg && cfg->target_name) ? cfg->target_name : "mote-target";
-	fprintf(out,
-		"# Mote LLDB init script for %s (generated by dwarf64; zero Python)\n"
-		"# Aliases: mote-reg, mote-pool, mote-str, mote-fd, mote-task\n\n",
-		target);
-
-	fprintf(out,
-		"command alias mote-reg memory read --size 4 --format x --count 1\n"
-		"command alias mote-pool memory read --size 1 --format x --count 16\n"
-		"command alias mote-str expression --\n"
-		"command alias mote-fd expression --format d --\n"
-		"command alias mote-task frame variable -L\n\n");
-
-	for (uint32_t i = 0; cfg && i < cfg->nregs; i++) {
-		const struct dwarf64_reg_desc *r = &cfg->regs[i];
-		uint8_t sz = r->byte_size ? r->byte_size : 4u;
-		const char *ty = c_uint_type(sz);
-		fprintf(out,
-			"command alias mote-reg-%s memory read --size %u --format x --count 1 0x%" PRIx64
-			"\n",
-			r->name, (unsigned)sz, r->addr);
-		for (uint32_t j = 0; j < r->nfields; j++) {
-			const struct dwarf64_reg_field_desc *f = &r->fields[j];
-			if (!f->name || strcmp(f->name, "_") == 0)
-				continue;
-			fprintf(out,
-				"command alias mote-reg-%s-%s expression --format d -- "
-				"((*(volatile %s *)0x%" PRIx64 ") >> %u) & 0x%" PRIx64 "ULL\n",
-				r->name, f->name, ty, r->addr, (unsigned)f->lsb,
-				field_mask(f->width));
-		}
-	}
-
-	for (uint32_t i = 0; cfg && i < cfg->npools; i++) {
-		const struct dwarf64_pool_desc *p = &cfg->pools[i];
-		if (p->base_addr != 0) {
-			fprintf(out,
-				"command alias mote-pool-%s expression -- (%s *)(0x%" PRIx64
-				"ULL + %uULL * (unsigned long long)\n",
-				p->name, p->elem_type ? p->elem_type : "unsigned char",
-				p->base_addr, p->elem_size);
-		} else {
-			fprintf(out,
-				"command alias mote-pool-%s memory read --size %u --format x --count 1\n",
-				p->name, p->elem_size ? p->elem_size : 1u);
-		}
-	}
-
-	for (uint32_t i = 0; cfg && i < cfg->ntasks; i++) {
-		const struct dwarf64_task_desc *t = &cfg->tasks[i];
-		fprintf(out, "command alias mote-task-%s expression -- *(%s$state *)\n", t->name,
-			t->name);
-	}
-
-	return ferror(out) ? -1 : 0;
-}
-
-int dwarf64_write_debug_script(FILE *out, const struct dwarf64_script_cfg *cfg,
-			       enum dwarf64_debugger dbg)
-{
-	if (!out)
-		return -1;
-	if (dbg == D64_DBG_LLDB)
-		return write_lldb_script(out, cfg);
-	return write_gdb_script(out, cfg);
-}

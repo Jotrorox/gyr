@@ -245,6 +245,11 @@ struct a64_fn {
 
 	struct a64_trap_mark *traps;
 	uint32_t ntraps, captraps;
+	/* HOST_OPT_DEBUG (docs/debug.md §14): the word after the prologue and the
+	 * parameters' moves, the frame base, where each register and slot lives */
+	uint32_t body_word, fb_off;
+	struct host_loc *dbg_regs;
+	uint32_t *dbg_slots;
 };
 
 struct a64_static {

@@ -13,3 +13,4 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 OUT=$root/build-debuggers TESTS=1 "$root/build.sh"
 REQUIRE_READELF=1 sh "$root/test/dwarf.sh" "$root/build-debuggers/mote" "$root"
 REQUIRE_GDB=1 sh "$root/test/debug.sh" "$root/build-debuggers/mote" "$root" "$root/build-debuggers"
+sh "$root/test/debug/host.sh" "$root/build-debuggers/mote" "$root"

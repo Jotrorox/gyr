@@ -10,7 +10,7 @@
  *  - Embeds both into ELF64 images via src/elf64.h and verifies ZERO DWARF
  *    errors via llvm-dwarfdump --verify --debug-info --debug-line (when
  *    present on the host).
- *  - Verifies Python-free GDB and LLDB pretty-printer script generation. */
+ * The pretty-printer files are host_dbg.c's (docs/debug.md §14.4). */
 
 #define _XOPEN_SOURCE 700
 #define _DARWIN_C_SOURCE
@@ -101,10 +101,10 @@ static void verify_elf_with_dwarfdump(const char *elf_path, int is_aarch64)
 	CHECK(strstr(out, "read_request") != NULL);
 	if (is_aarch64) {
 		CHECK(strstr(out, "min_inst_length: 4") != NULL);
-		CHECK(strstr(out, "DW_OP_reg29") != NULL);
+		CHECK(strstr(out, "DW_OP_breg29") != NULL);
 	} else {
 		CHECK(strstr(out, "min_inst_length: 1") != NULL);
-		CHECK(strstr(out, "DW_OP_reg6") != NULL);
+		CHECK(strstr(out, "DW_OP_breg6") != NULL);
 	}
 
 	free(out);
@@ -117,7 +117,7 @@ static void build_and_verify_arch(enum dwarf64_arch arch)
 	dwarf64_init(&b, &a, arch, "mote 0.4.0", "/workspace/app", "src/server.mt");
 	uint32_t f_server = 0; /* primary file */
 	uint32_t f_http = dwarf64_add_file(&b, "src/http.mt");
-	CHECK(f_http == 1);
+	CHECK(f_http == 2);   /* 0 and 1 are the primary file (docs/dwarf64.md §2) */
 
 	/* 1. Every Mote base type. */
 	uint32_t t_void = dwarf64_type_base(&b, D64_BASE_VOID);
@@ -234,7 +234,7 @@ static void build_and_verify_arch(enum dwarf64_arch arch)
 		.decl_line = 12,
 		.is_param = 1,
 		.abstract_var = D64_NO_VAR,
-		.loc = {D64_LOC_NONE, 0, 0, 0, 0},
+		.loc = {D64_LOC_NONE, 0, 0, 0, 0, NULL, 0},
 	};
 	uint32_t abs_conn_id = dwarf64_sub_add_var(&b, sub_serve_abs, &abs_conn);
 	struct dwarf64_var abs_req = {
@@ -244,7 +244,7 @@ static void build_and_verify_arch(enum dwarf64_arch arch)
 		.decl_line = 14,
 		.is_param = 0,
 		.abstract_var = D64_NO_VAR,
-		.loc = {D64_LOC_NONE, 0, 0, 0, 0},
+		.loc = {D64_LOC_NONE, 0, 0, 0, 0, NULL, 0},
 	};
 	uint32_t abs_req_id = dwarf64_sub_add_var(&b, sub_serve_abs, &abs_req);
 
@@ -257,7 +257,7 @@ static void build_and_verify_arch(enum dwarf64_arch arch)
 		.decl_line = 43,
 		.is_param = 0,
 		.abstract_var = D64_NO_VAR,
-		.loc = {D64_LOC_NONE, 0, 0, 0, 0},
+		.loc = {D64_LOC_NONE, 0, 0, 0, 0, NULL, 0},
 	};
 	uint32_t abs_buf_id = dwarf64_sub_add_var(&b, sub_read_abs, &abs_buf);
 
@@ -272,7 +272,7 @@ static void build_and_verify_arch(enum dwarf64_arch arch)
 		.decl_line = 12,
 		.is_param = 1,
 		.abstract_var = D64_NO_VAR,
-		.loc = {D64_LOC_REG, (arch == D64_ARCH_X86_64) ? 5u : 0u, 0, 0, 0},
+		.loc = {D64_LOC_REG, (arch == D64_ARCH_X86_64) ? 5u : 0u, 0, 0, 0, NULL, 0},
 	};
 	dwarf64_sub_add_var(&b, sub_poll, &p_state);
 
@@ -283,7 +283,7 @@ static void build_and_verify_arch(enum dwarf64_arch arch)
 		.decl_line = 13,
 		.is_param = 0,
 		.abstract_var = D64_NO_VAR,
-		.loc = {D64_LOC_FBREG, 0, -16, 0, 0},
+		.loc = {D64_LOC_FBREG, 0, -16, 0, 0, NULL, 0},
 	};
 	dwarf64_sub_add_var(&b, sub_poll, &v_tmp);
 
@@ -293,13 +293,13 @@ static void build_and_verify_arch(enum dwarf64_arch arch)
 	struct dwarf64_var inl_conn = {
 		.is_param = 1,
 		.abstract_var = abs_conn_id,
-		.loc = {D64_LOC_BREG, (arch == D64_ARCH_X86_64) ? 5u : 0u, 48, 0, 0},
+		.loc = {D64_LOC_BREG, (arch == D64_ARCH_X86_64) ? 5u : 0u, 48, 0, 0, NULL, 0},
 	};
 	dwarf64_inline_add_var(&b, inl_serve, &inl_conn);
 	struct dwarf64_var inl_req = {
 		.is_param = 0,
 		.abstract_var = abs_req_id,
-		.loc = {D64_LOC_BREG, (arch == D64_ARCH_X86_64) ? 5u : 0u, 8, 0, 0},
+		.loc = {D64_LOC_BREG, (arch == D64_ARCH_X86_64) ? 5u : 0u, 8, 0, 0, NULL, 0},
 	};
 	dwarf64_inline_add_var(&b, inl_serve, &inl_req);
 
@@ -309,9 +309,31 @@ static void build_and_verify_arch(enum dwarf64_arch arch)
 	struct dwarf64_var inl_buf = {
 		.is_param = 0,
 		.abstract_var = abs_buf_id,
-		.loc = {D64_LOC_FBREG_DEREF, 0, -24, 0, 16},
+		.loc = {D64_LOC_FBREG_DEREF, 0, -24, 0, 16, NULL, 0},
 	};
 	dwarf64_inline_add_var(&b, inl_read, &inl_buf);
+
+	/* Task 85's entries (docs/dwarf64.md): a named base type with an
+	 * endianity, a fixed-point one, members given after the struct, a
+	 * frame base by breg, a whole expression, a static, an empty count. */
+	uint32_t be16 = dwarf64_type_named_base(&b, "u16be", D64_ATE_UNSIGNED, 2, 1, 0, 0);
+	uint32_t q88 = dwarf64_type_named_base(&b, "q<8,8>", D64_ATE_SIGNED_FIXED, 2, 0, 1, -8);
+	uint32_t late = dwarf64_type_struct(&b, "Late", 4, NULL, 0);
+	struct dwarf64_field late_f[2] = {{"port", be16, 0}, {"temp", q88, 2}};
+	dwarf64_type_set_fields(&b, late, late_f, 2);
+	(void)dwarf64_type_array(&b, "[u8]", dwarf64_type_base(&b, D64_BASE_U8), 0);
+	dwarf64_sub_set_frame_base(&b, sub_poll, arch == D64_ARCH_X86_64 ? 6u : 29u, -32);
+	static const uint8_t pair[] = {0x50, 0x93, 0x08, 0x51, 0x93, 0x08};   /* reg0 piece 8 reg1 piece 8 */
+	struct dwarf64_var v_pair = {
+		.name = "path",
+		.type_id = late,
+		.decl_file = D64_NO_FILE,
+		.abstract_var = D64_NO_VAR,
+		.loc = {D64_LOC_EXPR, 0, 0, 0, 0, pair, sizeof pair},
+	};
+	dwarf64_sub_add_var(&b, sub_poll, &v_pair);
+	(void)dwarf64_add_global(&b, "latest", late, 0x412000u);
+	CHECK(dwarf64_add_file(&b, b.primary_file) == 1);
 
 	/* 10. 64-bit CFI rows for .debug_frame. */
 	struct dwarf64_cfi_row cfi[2];
@@ -362,19 +384,20 @@ static void build_and_verify_arch(enum dwarf64_arch arch)
 	/* Encode DWARF 5 sections. */
 	struct dwarf64_bundle bundle;
 	CHECK(dwarf64_encode(&b, &bundle) == 0);
-	CHECK(bundle.nsects == 6u);
+	CHECK(bundle.nsects == 7u);
 	CHECK(strcmp(bundle.sects[0].elf_name, ".debug_abbrev") == 0);
 	CHECK(strcmp(bundle.sects[0].macho_name, "__debug_abbrev") == 0);
 	CHECK(strcmp(bundle.sects[1].elf_name, ".debug_info") == 0);
 	CHECK(strcmp(bundle.sects[2].elf_name, ".debug_str") == 0);
 	CHECK(strcmp(bundle.sects[3].elf_name, ".debug_line") == 0);
 	CHECK(strcmp(bundle.sects[4].elf_name, ".debug_line_str") == 0);
-	CHECK(strcmp(bundle.sects[5].elf_name, ".debug_frame") == 0);
+	CHECK(strcmp(bundle.sects[5].elf_name, ".debug_aranges") == 0);
+	CHECK(strcmp(bundle.sects[6].elf_name, ".debug_frame") == 0);
 
 	/* Embed directly into ELF64 via elf64_extra_sect. */
 	struct elf64_extra_sect extra[D64_MAX_SECTS];
 	uint32_t nextra = dwarf64_fill_elf64_sects(&bundle, extra, D64_MAX_SECTS);
-	CHECK(nextra == 6u);
+	CHECK(nextra == 7u);
 
 	struct elf64_sym sym = {
 		.name = "serve$poll",
@@ -414,92 +437,9 @@ static void build_and_verify_arch(enum dwarf64_arch arch)
 	arena_free(&a);
 }
 
-static void test_pretty_printer_scripts(void)
-{
-	static const struct dwarf64_reg_field_desc uart_fields[] = {
-		{"EN", 0, 1, "rw"},
-		{"TX_EN", 1, 1, "rw"},
-		{"RX_EN", 2, 1, "rw"},
-		{"_", 3, 1, "ro"},
-		{"BAUD_DIV", 4, 12, "rw"},
-	};
-	static const struct dwarf64_reg_desc regs[] = {
-		{"UART_CR", 0x40034030ULL, 4, uart_fields, 5},
-	};
-	static const struct dwarf64_pool_desc pools[] = {
-		{"conns", "Conn", 0x20001000ULL, 64, 32, 8, 8},
-		{"nodes", "Node", 0, 24, 128, 16, 0},
-	};
-	static const struct dwarf64_task_field_desc tfields[] = {
-		{"req", "Request", 8},
-		{"conn", "Fd", 48},
-	};
-	static const struct dwarf64_task_desc tasks[] = {
-		{"serve", 56, tfields, 2},
-	};
-	struct dwarf64_script_cfg cfg = {
-		.target_name = "linux-aarch64",
-		.regs = regs,
-		.nregs = 1,
-		.pools = pools,
-		.npools = 2,
-		.tasks = tasks,
-		.ntasks = 1,
-	};
-
-	/* 1. GDB script: strictly Python-free with all 5 commands + decoders. */
-	char *gdb_buf = NULL;
-	size_t gdb_len = 0;
-	FILE *fp = open_memstream(&gdb_buf, &gdb_len);
-	CHECK(fp != NULL);
-	if (fp) {
-		CHECK(dwarf64_write_debug_script(fp, &cfg, D64_DBG_GDB) == 0);
-		fclose(fp);
-		CHECK(gdb_len > 0);
-		CHECK(strstr(gdb_buf, "define mote-reg\n") != NULL);
-		CHECK(strstr(gdb_buf, "define mote-reg-UART_CR\n") != NULL);
-		CHECK(strstr(gdb_buf, "BAUD_DIV") != NULL);
-		CHECK(strstr(gdb_buf, "define mote-pool\n") != NULL);
-		CHECK(strstr(gdb_buf, "define mote-pool-conns\n") != NULL);
-		CHECK(strstr(gdb_buf, "define mote-pool-nodes\n") != NULL);
-		CHECK(strstr(gdb_buf, "define mote-str\n") != NULL);
-		CHECK(strstr(gdb_buf, "define mote-fd\n") != NULL);
-		CHECK(strstr(gdb_buf, "define mote-task\n") != NULL);
-		CHECK(strstr(gdb_buf, "define mote-task-serve\n") != NULL);
-		/* Ensure zero Python anywhere in the script (comment uses "Python", check code). */
-		CHECK(strstr(gdb_buf, "python\n") == NULL);
-		CHECK(strstr(gdb_buf, "import gdb") == NULL);
-		free(gdb_buf);
-	}
-
-	/* 2. LLDB script: command aliases, zero Python. */
-	char *lldb_buf = NULL;
-	size_t lldb_len = 0;
-	fp = open_memstream(&lldb_buf, &lldb_len);
-	CHECK(fp != NULL);
-	if (fp) {
-		CHECK(dwarf64_write_debug_script(fp, &cfg, D64_DBG_LLDB) == 0);
-		fclose(fp);
-		CHECK(lldb_len > 0);
-		CHECK(strstr(lldb_buf, "command alias mote-reg ") != NULL);
-		CHECK(strstr(lldb_buf, "command alias mote-reg-UART_CR ") != NULL);
-		CHECK(strstr(lldb_buf, "command alias mote-reg-UART_CR-BAUD_DIV ") != NULL);
-		CHECK(strstr(lldb_buf, "command alias mote-pool ") != NULL);
-		CHECK(strstr(lldb_buf, "command alias mote-pool-conns ") != NULL);
-		CHECK(strstr(lldb_buf, "command alias mote-str ") != NULL);
-		CHECK(strstr(lldb_buf, "command alias mote-fd ") != NULL);
-		CHECK(strstr(lldb_buf, "command alias mote-task ") != NULL);
-		CHECK(strstr(lldb_buf, "command alias mote-task-serve ") != NULL);
-		CHECK(strstr(lldb_buf, "command script") == NULL);
-		CHECK(strstr(lldb_buf, "import lldb") == NULL);
-		free(lldb_buf);
-	}
-}
-
 int main(void)
 {
 	build_and_verify_arch(D64_ARCH_AARCH64);
 	build_and_verify_arch(D64_ARCH_X86_64);
-	test_pretty_printer_scripts();
 	return CHECK_DONE();
 }

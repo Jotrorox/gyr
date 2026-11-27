@@ -118,6 +118,7 @@ is the short version of the rules both of them set.
 | the language server on stdin/stdout (diagnostics as you type, hover, definition); its scripted sessions; its speed: 100 edits of a 2 000-line file, ≤ 50 ms per check | `./mote lsp [--target PART] [--profile]`, `test/lsp.sh ./mote . [test/lsp/X.lsp]` (`UPDATE=1`), `bench/lsp.sh` (`UPDATE=1` rewrites `bench/lsp.txt`) |
 | debug a program in gdb or lldb (the ELF file `mote build` writes beside every image as `PROG.elf` unless `--strip`, an init script, the manifest's register helper); `--sim`: on the simulator's GDB server; `--dry-run` prints what it would run | `./mote debug PROG.mt\|PROJECT_DIR\|PROG.elf [--debugger gdb\|lldb\|PATH] [--connect HOST:PORT] [--sim] [--dry-run]` (`[debug] target`, `debugger` in mote.toml; `MOTE_GDB`, `MOTE_LLDB`) |
 | a gdb server in front of a CMSIS-DAP probe (docs/debug.md §12; `mote debug PROG` starts one itself when a probe is there) | `./mote debug --gdb PORT [--probe PATH]` |
+| a host program in gdb or lldb (docs/debug.md §14, task 85): built with `--debug` (its DWARF in the ELF64 file, or in `PROG.dSYM` beside a Mach-O), the printers `PROG.mote.gdb`/`.lldb` (a string view, an fd, a pool's link; no Python) and an init script, the debugger run natively, else only one named (`--debugger`, `MOTE_GDB`) / its DWARF decoded by mote's own reader with its checks / the verifier, the dumps, readelf, and gdb and lldb stopped in serve printing `req.path` and `conn` and a `bits` register by field (gdb for linux-aarch64 in `MOTE_CONTAINER_GDB`: `podman run --rm -i --pull=never --security-opt seccomp=unconfined --security-opt label=disable -v {dir}:{dir} -v {root}:{root}:ro -w {dir} localhost/debian-gdb:arm64`; `UPDATE=1` rewrites `test/debug/host/expected/`) | `./mote debug --host NAME FILE\|DIR [--debugger gdb\|lldb\|PATH] [--dry-run]`, `./mote build --host NAME --debug FILE`, `./mote debug --dump --host NAME FILE`, `sh test/debug/host.sh ./mote .` |
 | an ELF file (or a program's) decoded by mote's own reader, with the line table's checks; one line's addresses; a register value by field; the register helper | `./mote debug --dump FILE.elf\|PROG.mt [--line FILE:LINE]`, `./mote debug --decode --target PART REG=VALUE…`, `./mote debug --regs gdb\|lldb --target PART [REG…]` |
 | serve the GDB remote protocol on localhost in front of the Cortex-M simulator | `./mote sim PROG.mt --target rp2350 --gdb PORT` (0: a free port, printed on stderr) |
 | readelf's line tables of mote's ELF files against goldens, objdump -d -l (skipped without readelf); a debugger stopping at a source line of the gate through `mote sim --gdb`; both with nothing skipped (CI's debuggers job) | `test/dwarf.sh ./mote .` (`UPDATE=1`), `test/debug.sh ./mote . build-sh`, `test/debuggers.sh` |
@@ -450,7 +451,7 @@ that names a variant as a pattern (`pat` in `src/ir_lower.c`), with a
 its DWARF 5 lines, ranges and Arm frames, the line records the backends
 keep per instruction, `mote debug` with its init script, register helper,
 `--decode`, `--dump` and its checks, `mote sim --gdb`, and the gdb server in front of a
-CMSIS-DAP probe, §12);
+CMSIS-DAP probe, §12; and §14, Phase 4 task 85, of `src/host_dbg.c` and `src/dwarf64_read.c`: the host images' DWARF (every Mote type, variables where the allocator put them, async state structs and the await chain as inlined subroutines), in the ELF64 file or a dSYM beside a Mach-O, mote debug's printers, `mote debug` and `--dump` of a host program, `test/debug/host.sh`);
 `docs/crypto.md` is the spec of `src/sha256.c`, `src/rsa.c` and `src/crypto.c` (the
 host's cryptography: SHA-256, the fixed-limit bignum and its Montgomery
 exponentiation with what is constant-time and what is not, RSA keys from
@@ -667,8 +668,7 @@ relaxation and the ELF64 image), and of the Linux x86-64 host manifest
 PE32+ executable and DLL writer, its checksum, `.pdata`/`.xdata` unwind
 records, reader and dump) and of the Windows x86-64 host manifest
 `std/hal/hosts/windows_x86_64/`; `docs/dwarf64.md` is the spec of
-`src/dwarf64.c` (64-bit DWARF 5 for ELF64 and Mach-O, and the GDB and LLDB
-pretty-printer scripts); `docs/cache.md` is the spec of `src/cache.c` (the
+`src/dwarf64.c` (the 64-bit DWARF 5 encoder of the host images, docs/debug.md §14); `docs/cache.md` is the spec of `src/cache.c` (the
 content-addressed IR cache under `.mote/cache/`: its key, its entries,
 tamper detection, atomic writes). When the code and its spec disagree, the code is wrong,
 or the spec is changed first, in the same commit.

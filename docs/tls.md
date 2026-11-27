@@ -319,8 +319,10 @@ Constant-time, handling secrets:
 - ChaCha20 and Poly1305 (no secret-dependent branch or index; Poly1305's
   final reduction selects with a mask), and the tag comparison and every
   Finished comparison (`ct_eq`, time a function of the length only);
-- X25519: the Montgomery ladder with a masked swap over field arithmetic
-  without branches;
+- X25519: the Montgomery ladder with a masked swap; its field,
+  GF(2^255 - 19), is eight 32-bit limbs in Montgomery form over p256.mt's
+  Montgomery multiplication and masked additions (`x25519.mt`), so it has
+  P-256's properties below;
 - Ed25519 signing: the base-point multiplication is the same ladder of
   complete additions with masked swaps; the reduction modulo L has no
   secret-dependent branch;
@@ -342,11 +344,16 @@ Not constant-time, and need not be (their inputs are public):
   probability about 2^-32; the candidate's rejection says nothing of the
   accepted one), and the retries for r or s of zero (probability 2^-256).
 
-Not constant-time and secret: none known. The 64-bit multiplications and
-additions on a 32-bit part go through the backend's helpers
-(`__mul64`, docs/thumb.md §6.6, docs/rv32.md §6.6), whose time depends
-on the operands' high words being zero or not in neither (they are
-shift-and-add free, fixed sequences); a division never touches a secret.
+Not constant-time and secret: on a part, what the backend does with the
+64-bit arithmetic. On Thumb and on an RV32 part with M (the ESP32-C3, the
+RP2350's Hazard3) a 64-bit product is `__mul64`, a fixed sequence of
+multiplications (`__umull` by 16-bit halves on ARMv6-M; `mul`/`mulhu` on
+RV32, docs/thumb.md §6.6, docs/rv32.md §6.6), so the field code keeps its
+property there; on an RV32 part without M `__mul64` multiplies by shift
+and add, branching on the multiplier's bits, and X25519, Ed25519 and
+P-256 are not constant-time.
+No division touches a secret. On the AArch64 and x86-64 hosts the
+products are single instructions.
 
 ## 7. Memory: `tls.mem` and `[memory] tls`
 
@@ -422,7 +429,8 @@ their shared secret; Wycheproof's 518 X25519 cases; RFC 8032 §7.1's TEST
 P-256 key and its SHA-256 signatures of "sample" and "test", exactly;
 Wycheproof's 481 ECDSA P-256 SHA-256 cases (the three with signatures of
 more than 160 bytes left out). X25519, Ed25519 and P-256 run natively:
-they take seconds of simulated time on a part (§11).
+1 200 of their operations take seconds natively and hours in the
+simulator (§11).
 
 ### 9.2 The handshake against RFC 8448
 
@@ -453,6 +461,9 @@ an Ed25519 self-signed server, a leaf under a CA alone and with the CA
 after it, data both ways, close_notify; the client's refusals (a chain no
 anchor vouches for, a host the certificate does not name: bad_certificate,
 which the server hears as Alert), and `verify = false`.
+`test/tls/c3pipe/pipe.mt` is its P-256 handshake and exchange on the
+simulated ESP32-C3, on the RV32 backend: 361 M cycles for both ends at the
+last run (test/tls/run.sh prints the number).
 
 ### 9.4 The record layer under a fuzzer
 
@@ -497,8 +508,9 @@ Mac /usr/bin/curl, curl 8.14.1 with LibreSSL 3.3.6, which has no
 bodies must be the reading and the gate's page, and curl's report must
 show TLS 1.3 with CHACHA20-POLY1305, the certificate verified and the
 connection reused. `test/tls/c3/https.mt` is the same server on the
-ESP32-C3 (its tls line, §7); it is checked and sized, not run (two
-X25519s and a P-256 signature take seconds of simulated time there, §11).
+ESP32-C3 (its tls line, §7); it is checked and sized, not run (the
+simulator has no TLS client to point at it; §11 has the handshake's
+cycles there).
 
 The reverse: std.tls's client (`test/tls/client/client.mt`) against
 `openssl s_server -tls1_3 -www` with the P-256 and the Ed25519
@@ -521,9 +533,15 @@ Homebrew's).
   (so the receive buffer is a whole record).
 - No validity check against a clock, no name constraints, no key usage
   check, no revocation; unknown critical extensions are not refused.
-- The 64-bit arithmetic of the field and scalar code goes through the
-  backend's helpers on a 32-bit part; an X25519 or a P-256 multiplication
-  takes over 150 million cycles on the RP2350 (about a second at 150
-  MHz). The handshake works there, slowly; the vectors run natively.
+- Speed on a part: the field code's 64-bit products are the backend's
+  `__mul64` on a 32-bit part. Measured on the simulated ESP32-C3 (`mote
+  test --target esp32c3`): one X25519 30 M cycles, one P-256 signature
+  61 M, one Ed25519 signature 112 M; a server's handshake (two X25519s
+  and a signature) is about 120 M cycles, 0.8 s at 160 MHz. (The draft's
+  X25519, TweetNaCl's sixteen limbs of i64 with checked arithmetic, took
+  1 037 M.) A whole handshake over the pipe in the simulator takes a
+  minute of wall time, so the suite runs the vectors and the pipe
+  natively and the simulator runs the symmetric primitives and the key
+  schedule.
 - `close` cannot send close_notify (a plain function); `shutdown` does.
 - A handshake message may be up to the receive buffer less 512 bytes.

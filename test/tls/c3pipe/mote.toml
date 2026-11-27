@@ -1,0 +1,16 @@
+# test/tls/c3pipe (docs/tls.md §9.3): server and client over a pipe on the
+# simulated ESP32-C3.
+[project]
+name = "tls_c3pipe"
+
+[target]
+device = "esp32c3"
+
+[std]
+features = { net = ["tls"] }
+
+[build]
+mono_budget = 60000
+
+[comptime]
+allow = ["../certs"]

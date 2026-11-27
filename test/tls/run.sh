@@ -21,6 +21,9 @@
 #     OpenSSL 3 or later; skipped without one);
 #  5. the record layer's fuzz for FUZZ_SECS seconds (default 5;
 #     test/tls/fuzz.sh, docs/tls.md §9.4).
+#  6. the RAM per connection: the ESP32-C3's (test/tls/c3, at most 24 KB)
+#     and the machine's host's (test/tls/https), and server and client
+#     over the pipe on the simulated ESP32-C3 (test/tls/c3pipe, its cycles).
 #
 # usage: sh test/tls/run.sh MOTE ROOT
 set -u   # not -e: test/timeout.sh's bounded ends with a wait that fails
@@ -50,12 +53,14 @@ bad() {
 
 # ---- 1. the vectors and the pipe, on each host that runs here
 for h in macos-aarch64 linux-aarch64 linux-x86_64; do
-	if [ "$h" != "$native" ] && { [ "$h" != linux-aarch64 ] || [ -z "${MOTE_CONTAINER:-}" ]; }; then
+	container=${MOTE_CONTAINER:-}
+	[ "$h" = linux-x86_64 ] && container=${MOTE_CONTAINER_AMD64:-}
+	if [ "$h" != "$native" ] && { [ "$h" = macos-aarch64 ] || [ -z "$container" ]; }; then
 		echo "tls: $h skipped: not this machine's host, and no container runs it"
 		continue
 	fi
 	for t in vectors/vectors.mt pipe/pipe.mt; do
-		(cd "$here/${t%/*}" && bounded 600 "$mote" test --host "$h" "${t#*/}") >"$tmp/out" 2>&1
+		(cd "$here/${t%/*}" && bounded 900 env MOTE_CONTAINER="$container" "$mote" test --host "$h" --until 600s "${t#*/}") >"$tmp/out" 2>&1
 		if [ $? -ne 0 ] || ! grep -q '^result .* 0 failed$' "$tmp/out"; then
 			bad "test/tls/$t on $h"
 			grep -v '^ok\|warning: the instance\|^ \|^$' "$tmp/out" | head -20
@@ -121,7 +126,7 @@ else
 		cat "$tmp/https.out" "$tmp/curl1" "$tmp/curl2" | tail -30
 	elif ! cmp -s "$tmp/body1" "$tmp/want1" || ! cmp -s "$tmp/body2" "$root/test/http/gate/index.html"; then
 		bad "the HTTPS gate: the bodies are not /temp's and the page"
-	elif ! grep -q 'TLSv1.3 / .*CHACHA20-POLY1305' "$tmp/curl1" || ! grep -qi 'verify ok\|certificate verified' "$tmp/curl1" ||
+	elif ! grep -q 'TLSv1.3 / .*CHACHA20.POLY1305' "$tmp/curl1" || ! grep -qi 'verify ok\|certificate verified' "$tmp/curl1" ||
 		! grep -q 'Re-using existing' "$tmp/curl1"; then
 		bad "the HTTPS gate: curl's report has no TLS 1.3 with CHACHA20-POLY1305, no verified certificate, or no reuse"
 		cat "$tmp/curl1"
@@ -187,6 +192,13 @@ if [ -z "$per" ] || [ "$per" -gt 24576 ]; then
 	grep -v 'warning: the instance\|^ \|^$' "$tmp/c3" | head
 else
 	echo "tls: the ESP32-C3's RAM per TLS connection $per bytes (<= 24576): $(sed -n 's/^tls  *//p' "$tmp/c3")"
+fi
+(cd "$here/c3pipe" && bounded 600 "$mote" test --until 20s pipe.mt) >"$tmp/c3pipe" 2>&1
+if [ $? -ne 0 ] || ! grep -q '^result .* 0 failed$' "$tmp/c3pipe"; then
+	bad "test/tls/c3pipe: the handshake over the pipe on the simulated ESP32-C3"
+	grep -v 'warning: the instance\|^ \|^$' "$tmp/c3pipe" | head
+else
+	echo "tls: server and client over the pipe on the simulated ESP32-C3: $(sed -n 's/^ok  *p256_self_signed  *//p' "$tmp/c3pipe") for both handshakes and the exchange"
 fi
 (cd "$here/https" && bounded 300 "$mote" size --host "$native" https.mt) >"$tmp/host" 2>&1
 line=$(sed -n 's/^tls ram //p' "$tmp/host")

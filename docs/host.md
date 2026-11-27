@@ -1272,6 +1272,15 @@ Innermost loops first, the values read most first, at most
 (`loop_promotion`; respond's FNV loop over its output, after inlining
 into a main whose callee-saved registers the calls around it take).
 
+**The frame** (`compile_func` in `src/a64.c`): a function that saves its
+frame record and passes no arguments on the stack keeps the record
+(x29, x30) and its callee-saved registers at the bottom of its frame:
+`stp x29, x30, [sp, #-frame]!` makes the frame and saves the pair at once,
+`mov x29, sp`, and the epilogue's `ldp x29, x30, [sp], #frame` undoes both
+(frames above 504 bytes: `sub`, `stp`, and `ldp`, `add`); the frame base
+of the debug information is x29 itself. Two instructions fewer per call
+in a recursive function (bintrees' `check`, tree, sexp, interp).
+
 Where linear scan spills, a second allocator runs on the same intervals
 (`run_greedy`): heaviest first (shorter first among equal weights), each
 into a register free over its segments (its hint, a copy's source's

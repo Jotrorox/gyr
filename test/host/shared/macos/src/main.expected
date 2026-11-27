@@ -1,11 +1,11 @@
 function                                    bytes    frame
 _start                                         20        0
-main                                          148       32
+main                                          140       32
 
 static                                      bytes  section
 NUMS                                            9     data
 
-text 168, rodata 0, data 9, bss 0, imports 2; image 33264 bytes
+text 160, rodata 0, data 9, bss 0, imports 2; image 33264 bytes
 
 macos-aarch64 image: Mach-O 64, signed ad hoc, 33264 bytes
 needed: /usr/lib/libSystem.B.dylib, /usr/lib/libz.1.dylib (loaded by /usr/lib/dyld)

@@ -1,11 +1,11 @@
 function                                    bytes    frame
 _start                                         24        0
-main                                          148       32
+main                                          140       32
 
 static                                      bytes  section
 NUMS                                            9     data
 
-text 172, rodata 0, data 9, bss 0, imports 2; image 5112 bytes
+text 164, rodata 0, data 9, bss 0, imports 2; image 5112 bytes
 
 linux-aarch64 image: ELF64, dynamic, 5112 bytes
 needed: libm.so.6, libz.so.1, libc.so.6 (loaded by /lib/ld-linux-aarch64.so.1)
@@ -13,7 +13,7 @@ imports: hypot, crc32 (2, bound into the GOT)
 ELF64 EXEC, AArch64, entry 0x400240, 5 program headers, 11 section headers
   type         offset     vaddr              filesz     memsz      flags align
   INTERP       0x00000158 0x0000000000400158 0x0000001b 0x0000001b R     0x1
-  LOAD         0x00000000 0x0000000000400000 0x000002ec 0x000002ec R E   0x1000
+  LOAD         0x00000000 0x0000000000400000 0x000002e4 0x000002e4 R E   0x1000
   LOAD         0x00001000 0x0000000000401000 0x000000e9 0x000000e9 RW    0x1000
   DYNAMIC      0x00001000 0x0000000000401000 0x000000d0 0x000000d0 RW    0x8
   GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10

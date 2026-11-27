@@ -1008,8 +1008,30 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 		}
 	}
 
-	/* Frame layout from sp = 0 upward. */
+	/* Frame layout from sp = 0 upward. With no outgoing stack arguments,
+	 * the frame record (x29, x30) and the callee-saved registers sit at the
+	 * bottom (docs/host.md §17): `stp x29, x30, [sp, #-frame]!` makes the
+	 * frame and saves the pair at once, `ldp …, [sp], #frame` undoes both,
+	 * and every save is within stp's reach. */
+	int save_fp_lr = g.ra.has_call || (C->flags & HOST_OPT_DEBUG) != 0;
+	int low = save_fp_lr && max_out == 0;
+	int sfpr[8], nsfpr = 0;
+	for (int r = 8; r <= 15; r++) {
+		if ((g.ra.saved_fprs >> r) & 1u)
+			sfpr[nsfpr++] = r;
+	}
+	int sgpr[10], nsgpr = 0;
+	for (int r = 19; r <= 28; r++) {
+		if ((g.ra.saved_gprs >> r) & 1u)
+			sgpr[nsgpr++] = r;
+	}
 	uint32_t off = 0;
+	if (low) {
+		g.fp_off = 0;
+		g.save_gpr_off = 16u;
+		g.save_fpr_off = 16u + (uint32_t)nsgpr * 8u;
+		off = g.save_fpr_off + (uint32_t)nsfpr * 8u;
+	}
 	g.outgoing = max_out;
 	off += max_out;
 
@@ -1053,26 +1075,17 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 	g.spill_base = a64_align_up(off, 16u);
 	off = g.spill_base + g.ra.spill_bytes;
 
-	/* Collect callee-saved FPRs (v8..v15) and GPRs (x19..x28). */
-	int sfpr[8], nsfpr = 0;
-	for (int r = 8; r <= 15; r++) {
-		if ((g.ra.saved_fprs >> r) & 1u)
-			sfpr[nsfpr++] = r;
-	}
-	int sgpr[10], nsgpr = 0;
-	for (int r = 19; r <= 28; r++) {
-		if ((g.ra.saved_gprs >> r) & 1u)
-			sgpr[nsgpr++] = r;
+	/* Callee-saved FPRs (v8..v15) and GPRs (x19..x28), and the frame
+	 * record, at the top (when not at the bottom). */
+	if (!low) {
+		g.save_fpr_off = a64_align_up(off, 8u);
+		off = g.save_fpr_off + (uint32_t)nsfpr * 8u;
+
+		g.save_gpr_off = a64_align_up(off, 8u);
+		off = g.save_gpr_off + (uint32_t)nsgpr * 8u;
 	}
 
-	g.save_fpr_off = a64_align_up(off, 8u);
-	off = g.save_fpr_off + (uint32_t)nsfpr * 8u;
-
-	g.save_gpr_off = a64_align_up(off, 8u);
-	off = g.save_gpr_off + (uint32_t)nsgpr * 8u;
-
-	int save_fp_lr = g.ra.has_call || (C->flags & HOST_OPT_DEBUG) != 0;
-	if (save_fp_lr) {
+	if (save_fp_lr && !low) {
 		off = a64_align_up(off, 16u);
 		g.fp_off = off;
 		off += 16u;
@@ -1102,7 +1115,23 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 
 	/* ---- Prologue ---- */
 	if (g.frame > 0) {
-		if (save_fp_lr && g.frame == 16u && nsfpr == 0 && nsgpr == 0) {
+		if (low) {
+			if (g.frame <= 504u) {
+				a64_emit(C, g.fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -(int32_t)g.frame));
+			} else {
+				a64_emit_add_imm(C, g.fn, A64_SP, A64_SP, -(int64_t)g.frame, A64_SCR0);
+				a64_emit(C, g.fn, a64_stp(1, A64_FP, A64_LR, A64_SP, 0));
+			}
+			a64_emit(C, g.fn, a64_mov_sp(1, A64_FP, A64_SP));
+			for (int k = 0; k < nsgpr; k += 2) {
+				int r2 = (k + 1 < nsgpr) ? sgpr[k + 1] : -1;
+				emit_save_pair_or_one(C, g.fn, 0, 0, sgpr[k], r2, g.save_gpr_off + (uint32_t)k * 8u);
+			}
+			for (int k = 0; k < nsfpr; k += 2) {
+				int r2 = (k + 1 < nsfpr) ? sfpr[k + 1] : -1;
+				emit_save_pair_or_one(C, g.fn, 1, 0, sfpr[k], r2, g.save_fpr_off + (uint32_t)k * 8u);
+			}
+		} else if (save_fp_lr && g.frame == 16u && nsfpr == 0 && nsgpr == 0) {
 			a64_emit(C, g.fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -16));
 			a64_emit(C, g.fn, a64_mov_sp(1, A64_FP, A64_SP));
 		} else {
@@ -1148,7 +1177,22 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 	/* ---- Epilogue ---- */
 	a64_label_place(g.fn, g.epi_lbl);
 	if (g.frame > 0) {
-		if (save_fp_lr && g.frame == 16u && nsfpr == 0 && nsgpr == 0) {
+		if (low) {
+			for (int k = 0; k < nsfpr; k += 2) {
+				int r2 = (k + 1 < nsfpr) ? sfpr[k + 1] : -1;
+				emit_save_pair_or_one(C, g.fn, 1, 1, sfpr[k], r2, g.save_fpr_off + (uint32_t)k * 8u);
+			}
+			for (int k = 0; k < nsgpr; k += 2) {
+				int r2 = (k + 1 < nsgpr) ? sgpr[k + 1] : -1;
+				emit_save_pair_or_one(C, g.fn, 0, 1, sgpr[k], r2, g.save_gpr_off + (uint32_t)k * 8u);
+			}
+			if (g.frame <= 504u) {
+				a64_emit(C, g.fn, a64_ldp_post(1, A64_FP, A64_LR, A64_SP, (int32_t)g.frame));
+			} else {
+				a64_emit(C, g.fn, a64_ldp(1, A64_FP, A64_LR, A64_SP, 0));
+				a64_emit_add_imm(C, g.fn, A64_SP, A64_SP, (int64_t)g.frame, A64_SCR0);
+			}
+		} else if (save_fp_lr && g.frame == 16u && nsfpr == 0 && nsgpr == 0) {
 			a64_emit(C, g.fn, a64_ldp_post(1, A64_FP, A64_LR, A64_SP, 16));
 		} else {
 			for (int k = 0; k < nsfpr; k += 2) {

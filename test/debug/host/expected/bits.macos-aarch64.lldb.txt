@@ -9,13 +9,13 @@ Executing commands in 'TMP/small.mote.lldb'.
 (lldb) command regex mote-str 's/(.+)/expression --format s -- *(char (*)[`(%1).len`])(%1).ptr/'
 (lldb) command regex mote-fd 's/(.+)/expression --format d -- (%1).raw/'
 (lldb) breakpoint set --name main
-Breakpoint 1: where = small`main + 24 at small.mt:39:5, address = 0x…
+Breakpoint 1: where = small`main + 20 at small.mt:39:5, address = 0x…
 (lldb) command source -s 0 'TMP/bits.lldb'
 Executing commands in 'TMP/bits.lldb'.
 (lldb) breakpoint delete --force
 All breakpoints removed. (1 breakpoint)
 (lldb) breakpoint set --file small.mt --line 42
-Breakpoint 2: where = small`main + 244 at small.mt:42:8, address = 0x…
+Breakpoint 2: where = small`main + 240 at small.mt:42:8, address = 0x…
 (lldb) run
 process N launched: 'TMP/small' (arm64)
 process N stopped

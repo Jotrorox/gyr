@@ -50,6 +50,9 @@ struct opt_ranges *opt_ranges_build(struct ir_program *ir, struct ir_func *f, ar
 int opt_ranges_exact(const struct opt_ranges *g, uint32_t b, uint32_t i);
 /* 1 and r's bounds at the end of block b when they are known, else 0 */
 int opt_ranges_end(const struct opt_ranges *g, uint32_t b, uint32_t r, int64_t *lo, int64_t *hi);
+/* the same just before instruction i of block b */
+int opt_ranges_at(const struct opt_ranges *g, uint32_t b, uint32_t i, uint32_t r, int64_t *lo,
+		  int64_t *hi);
 int pass_inline(struct ir_program *ir);   /* inline.c */
 int pass_flatten(struct ir_program *ir);  /* inline.c: before async (§9.1) */
 

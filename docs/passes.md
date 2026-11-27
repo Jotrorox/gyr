@@ -363,12 +363,19 @@ Until task 77 wider integers were always their full range, so on a 64-bit
 host no `usize` index was proven and `#[checkfree]` kernels did not build
 (`std.crypto.sha256.compress`).
 
+- On a 64-bit target (a host) a capacity array's length (`[T; ..N]`,
+  every growing array's view) is such a fact too, like a slice's, while
+  nothing that may change it runs (§5.1): `for i in 0..ps.len() { ps[i]
+  }` keeps no check (task 87).
 - Parameters start at their type's range. Immediates are points.
 - Transfer: `copy` copies; `add`/`sub`/`mul` give the exact interval when
   it fits the type (always, right after a `check_*` on the same operands,
   which traps otherwise) and the type's range when it may wrap; `and`
   with a non-negative side is at most that side (`i & 15` is `0..=15`);
-  `rem` by a positive interval is below it; `shr` divides; `or`/`xor` of
+  `rem` by a positive interval is below it (on a host an unsigned
+  dividend unbounded above too, task 87); `shr` divides (on a host an
+  unsigned 64-bit value unbounded above, shifted by 2 or more, is below
+  2^62); `or`/`xor` of
   non-negative values stay below the next power of two; `cast` keeps the
   interval when it fits the result type; `len` of a `[T; ..N]` is
   `0..=N`; `len` of a slice is `0..=max` and equals that slice's length,
@@ -380,7 +387,17 @@ host no `usize` index was proven and `#[checkfree]` kernels did not build
   `not` of an unsigned 64-bit value is its type's range; everything else
   (loads, calls) is the type's range.
 - A check that passes refines its operands: after `check_lt i, n`,
-  `i < n` holds.
+  `i < n` holds. On a host, what a check or a branch finds of a register
+  holds of the register it was cast or copied from earlier in the block,
+  when that one was not written since and the cast kept its value (the
+  same machine integer, or a value the result type holds): `i as usize <
+  len` bounds i too, so lru's `i + 1` after `slots[i]` keeps no check
+  (task 87); and a cast that keeps its value keeps its operand's facts
+  about lengths (`items[n].prev` after `items[n].next` keeps one check).
+  Also on a host, `check_le a, b` (or `check_lt`) whose b is `add a, c`
+  earlier in the block, c ≥ 0 (c ≥ 1), a not written since, is proven
+  when that add is exact in the state before it (`&s[i..i + 8]`'s start
+  against its end).
 - The exact interval of an `add` or `sub` is computed while the operands'
   bounds are below 2^61 (their sum stays below `IV_BIG`), of a `mul`
   while they are below 2^40 (and the products fit int64). (Until task 87
@@ -461,6 +478,48 @@ The analysis keeps one state per block; a function needing more than
 integer registers) is an error naming the limit. A check in a block the
 analysis finds no path to (an edge whose narrowing is empty, or code
 after a check that always fails) is deleted: it cannot run.
+
+### 5.1 Lengths that do not change
+
+A capacity array's length is in memory, and a push, a pop or a clear
+changes it through `set_len`. What else may change it is what
+`src/opt_alias.c` decides, for the range analysis above and the speed
+passes of docs/host.md §17 alike. Each register has a *root*, found by
+following the one write of each register through `copy`, a `cast`
+between references, `field`, `elem`, `payload` and `mkslice`:
+
+| root | of |
+|---|---|
+| slot k | `addr $k` |
+| static s | `global @s` (not a data stack's region) |
+| parameter p | a reference parameter the body never writes |
+| fresh view r | r = `cast` of an element of a data stack's region to a growing array's view: a growing array's declaration (docs/stacks.md §7) |
+| unknown | anything else: a loaded reference, a register written twice, a cast from an integer |
+
+Two roots *may alias* unless they are two different slots, two
+different fresh views (both alive: data stacks allocate them apart), a
+slot or a fresh view and anything but unknown (a parameter points at
+memory older than the call, a static is no slot), or two different
+statics. Two parameters may be one array (`f(&x, &mut x)` is a program
+Mote accepts), a parameter may point at a static, and unknown may be
+anything. A slot or fresh view *escapes* when a register of its root is
+used other than to read or write through it, to derive an address of
+the same root, as an integer, in a comparison, by a check or a pure
+intrinsic (`root_check`, `simd`, `fits`, `unit`, `cpu`), or by `ret`: a
+call may reach it then.
+
+An instruction may change the length of the array at register r when it
+is a `set_len`, `memcpy` or `fill` into a register whose root may alias
+r's; a call, a `future`, `spawn`, `cancel` or `await_take`, or an
+intrinsic other than the pure ones, unless r's root is a slot or fresh
+view that does not escape. A scalar store never does: no scalar a
+program can address is a length. Facts about a length are kept from one
+instruction to the next unless the root is a `static shared` (another
+core may push to it at any moment; an ISR or a signal's handler touches
+no plain static var, docs/calls.md §2, and a thread's statics are its
+own, docs/threads.md §4). In the analysis, such an instruction ends the
+facts "equals the length of r", "is below the length of r" and r's
+length interval for each r it may change.
 
 ## 6. `pass_checkfree`
 
@@ -634,6 +693,11 @@ The dump of docs/ir.md §7, plus:
   its header and the body `  // pending: instantiated by pass mono`;
 - above a function that absorbed merged instances, a comment line
   `// merged: sum<i8>` listing them.
+
+`mote ir --after speed` is a stage after the last: the program after a
+host backend's `opt = "speed"` passes (docs/host.md §17), which the
+backend runs first (it needs a host and `[target] opt = "speed"`; an
+error says so otherwise).
 
 ## 9. `pass_inline`: inlining and the clean-up after it
 

@@ -43,6 +43,7 @@ void opt_roots_build(arena *a, const struct ir_program *ir, const struct ir_func
 	uint32_t nr = f->nregs ? f->nregs : 1;
 	memset(R, 0, sizeof *R);
 	R->f = f;
+	R->nr = f->nregs;
 	R->kind = arena_alloc(a, nr);
 	R->id = arena_alloc(a, nr * sizeof *R->id);
 	R->esc = arena_alloc(a, nr);
@@ -178,8 +179,7 @@ void opt_roots_build(arena *a, const struct ir_program *ir, const struct ir_func
 
 int opt_roots_may_alias(const struct opt_roots *R, uint32_t x, uint32_t y)
 {
-	const struct ir_func *f = R->f;
-	if (x >= f->nregs || y >= f->nregs)
+	if (x >= R->nr || y >= R->nr)
 		return 1;
 	uint8_t kx = R->kind[x], ky = R->kind[y];
 	if (kx == AR_UNKNOWN || ky == AR_UNKNOWN)
@@ -215,12 +215,12 @@ int opt_len_kill(const struct opt_roots *R, const struct ir_insn *in, uint32_t r
 			return 1;
 		return opt_roots_may_alias(R, in->a[0].reg, r);
 	}
-	if (r >= R->f->nregs)
+	if (r >= R->nr)
 		return 1;
 	return !((R->kind[r] == AR_SLOT || R->kind[r] == AR_FRESH) && !R->esc[r]);
 }
 
 int opt_roots_stable(const struct opt_roots *R, uint32_t r)
 {
-	return r < R->f->nregs && !R->shared[r];
+	return r < R->nr && !R->shared[r];
 }

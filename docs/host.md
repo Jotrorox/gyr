@@ -1104,45 +1104,117 @@ selector:
    dispatch (`b == 32 || b == 10 || …`) and digit loops (`i < n &&
    is_digit(s[i])`) became `cmp; b.cond` (`test/testing/host/speed`'s
    `threaded_conditions`).
-1. **LICM** from every block of a natural loop with one preheader, not
+1. **Values computed again** (`pass_avail`, after copies are propagated,
+   task 87): an arithmetic, logic, shift or comparison instruction,
+   `%d = len %p` of a slice or of a capacity array (`[T; ..N]`, every
+   growing array's view) whose length facts are kept (docs/passes.md
+   §5.1), `get_tag.ram %p` and `load.ram|flash %p`, is `copy` of an
+   earlier one of the same operation, operands and type that is
+   *available* there: done on every path to it with nothing since that
+   may change what it gives (an available-expressions analysis over the
+   instructions done more than once, at most `AVAIL_MAX` (1024) of them
+   in a function, grouped by a hash table over at most `AVAIL_SCAN`
+   (65 536); each path passes the earlier one, which so dominates). What
+   may: a write of an operand (of p); for a length what §5.1 says; for a
+   tag or a load, a store, copy, fill, length or tag written through a
+   register whose root may alias p's, a call or an intrinsic but the pure
+   ones unless p's root is a slot or fresh view that does not escape
+   (flash is never written). d is written once. Copies are propagated
+   again. Then **branches on what the edge into a block decides**
+   (`pass_known`): a block whose one predecessor ends in `cbr %c` to it
+   knows c there (and what that block knew at its end, and a copy or
+   `not` of c that block made and did not write again), a copy or `not`
+   of a known boolean is known, and a `cbr` on a known one is a `br` (at
+   most `KNOWN_MAX`, 32, known at once); `ir_prune` drops what no edge
+   reaches. The JSON tokeniser's `i + 1` an arm computes again after
+   testing it is the tested one, and its check goes; what jump threading
+   left of `a || b` branches once. Both run once more after copies are
+   coalesced (step 3): the tag a match's arms read again where they meet
+   (records' events).
+2. **LICM** from every block of a natural loop with one preheader, not
    only its header: an instruction that cannot trap (`insn_is_pure`),
    writes a register defined once in the loop and not live into the
    header, from operands invariant and defined at the preheader's end.
-   Not hoisted: a field's, a slot's or an element's address at an
-   immediate index read only as the address of loads and stores, and a
-   `copy` of an immediate (`folds_into_access`): one instruction where
-   used, nothing once folded into the access (below), a register or a
-   reloaded spill across the loop if hoisted. Such an address that is an
-   element's base (`s.buf[i]`) is hoisted.
-2. **Layout** (unchanged).
-3. **Loop rotation** (`pass_rotate`): a header of at most
-   `ROTATE_MAX_HEAD` (4) pure instructions, a comparison and the `cbr` on
-   it, whose comparison's register is written there alone and read by
-   that `cbr` alone, is copied over each latch's `br` to it, the copy's
-   comparison into a register of its own: one conditional branch per
-   iteration instead of a branch back and the header's. A comparison read
-   elsewhere stays (`while a && b`, whose second half writes the first's
-   register: the case `test/testing/host/speed` keeps).
-4. **Values in memory within a block** (`pass_memfwd`): an address's
-   *descriptor* is a root (a slot, or a register written once that the
-   walk does not follow) and a byte range, through `field`, `elem` (an
-   immediate index exactly; a register index anywhere in a fixed or
-   capacity array, every access being in bounds), `copy` and `addr`. A
-   load of what a store or a load earlier in the block left at the same
-   address (the same register or the same exact descriptor, the same
-   type), with no store between whose range may overlap and no call,
-   intrinsic, `memcpy`, `fill` or other write between, is a `copy` of
-   that value; backward, a store that a later store to the same exact
-   address overwrites, with no read of an overlapping range, no check
-   and no barrier between, goes (a trap ends the program with memory as
-   it is). Two slots never overlap; a slot and a register root may.
-   `MEM_MAX_KNOWN` (64) values at once. Then copies are propagated
-   (`pass_copyprop`): `%d = copy %v` with d and v each written once (v a
-   parameter never written, or written there alone) everywhere, d being
-   defined before each read and v never changing (the references
-   inlining copies); otherwise within a block, while v is not written; and
-   what nothing reads goes (`pass_dce`).
-5. **The same value twice in a block** (`pass_cse`): arithmetic, logic,
+   Also hoisted (task 87): the length of a slice, and of a capacity array
+   whose length nothing in the loop may change (§5.1; a reference is
+   never dangling, so reading it before a loop that runs no iteration is
+   safe); and a load of RAM or flash at an address valid wherever it is
+   defined (a static's, a slot's, a reference parameter never written, a
+   field of one, an element of a fixed array at an index below its
+   length) that nothing in the loop may write: no call, no intrinsic but
+   the pure ones, and every store, copy, fill, `set_len` or `set_tag` into
+   an array of another root (§5.1; a static that a loop only reads, as
+   lru's `mask`, is read once). Not hoisted: a field's, a slot's or an
+   element's address at an immediate index read only as the address of
+   loads and stores, and a `copy` of an immediate (`folds_into_access`):
+   one instruction where used, nothing once folded into the access
+   (below), a register or a reloaded spill across the loop if hoisted.
+   Such an address that is an element's base (`s.buf[i]`) is hoisted.
+3. **Values in memory** (`pass_memfwd`): an address's *descriptor* is a
+   root (a slot, a static, whichever register holds its address, or a
+   register written once that the walk does not follow) and a byte range, through `field`, `elem` (an immediate index
+   exactly; a register index anywhere in a fixed or capacity array, every
+   access being in bounds), `copy` and `addr`; its *exact place* the same
+   but an element at a register index (written once) its own root, so two
+   accesses through one such element compare by their offsets (task 87:
+   `p.vel.y` read after a store to it through `p = &mut ps[i]`), and two
+   elements with the same array and index registers, neither written
+   since, are one element. A load of
+   what a store or a load earlier left at the same address (the same
+   register, the same exact descriptor or exact place, the same type),
+   with no store between whose range may overlap and no call, intrinsic
+   or other write between, is a `copy` of that value; `get_tag` of what an
+   earlier `get_tag` of the same enum read is a `copy` of it (a match's
+   arms test the tag once); `len p` after `set_len p, v` or another `len
+   p` is v or that one; a `set_tag`, `fill` or `memcpy` forgets what may
+   overlap the object it writes, and lengths. A block whose one
+   predecessor came before it in the function starts from what that one
+   knew at its end (nothing runs on the edge). Backward, within a block,
+   a store that a later store to the same exact address overwrites, with
+   no read of an overlapping range, no check and no barrier between, goes
+   (a trap ends the program with memory as it is). Two slots never
+   overlap; a slot and a register root may. `MEM_MAX_KNOWN` (64) values
+   at once. Then **a static's value is carried across a loop**
+   (`pass_promote`, task 87): a loop that reads a scalar static (not
+   `static shared`) through its address and writes it only by stores
+   through its address, with no call, no intrinsic but the pure ones and
+   no other write that may reach it (§5.1; a reference parameter to an
+   object of another type cannot reach a scalar static, which is inside
+   no other object), loads it once before the loop into a register that
+   each of its stores in the loop also sets; its loads in the loop are
+   copies of that register. The stores stay: memory is what it was at
+   every check and exit, only the load after each store goes (calc's
+   `POS`). A capacity array's length likewise (its register not written
+   in the loop, its root's facts kept): when every instruction of the
+   loop that may change it is a `set_len` of that register, it is read
+   once before the loop and each `set_len p, v` also sets the register
+   its `len p`s become copies of (a push in a loop: the next push no
+   longer reads the length the last one stored). Before that, **a slot
+   that holds a copy read right after** (`pass_copyfwd`): `memcpy $k,
+   src` into a slot nothing else writes, reads other than by a load
+   through its fields later in the same block, or lets go anywhere, with
+   nothing between the copy and its last load that may write src's
+   memory (§5.1) or src: the loads read src's fields in place and the
+   copy goes (`for n in &pool` copied each 120-byte element of scene's
+   pool to read three fields). Then **copies are coalesced** (`pass_coalesce`): `%d = copy
+   %v`, d written there alone, whose v is written nowhere d is live
+   (liveness over the blocks; a function past `COALESCE_MAX_BITS`, 2^27,
+   of liveness is left): d's reads read v and the copy goes, three rounds
+   at most (a register a replacement touched waits for the next); the
+   pointer a loop steps and the copy of it a match's arms read are one.
+   Then values in memory once more. Then copies are propagated (`pass_copyprop`): `%d = copy %v`
+   with d and v each written once (v a parameter never written, or
+   written there alone) everywhere, d being defined before each read and
+   v never changing (the references inlining copies); otherwise within a
+   block, while v is not written; and what nothing reads goes
+   (`pass_dce`). Then **sums of a register and constants** (`pass_fold_sums`):
+   in a block, `len %s` of `s = mkslice p, lo, hi` is `sub hi, lo` (lo
+   and hi unchanged since, or written once), `sub (add x, c1), c2` is
+   `add x, c1 − c2`, `add (add x, c1), c2` is `add x, c1 + c2` and `sub
+   (add x, y), x` is y, x not written between (the same bits, wrapping or
+   not; checks are instructions of their own): `&s[i..i + 8]`'s length
+   is 8 and the eight checks of `c[0]` … `c[7]` go (words' `hash_le64`).
+4. **The same value twice in a block** (`pass_cse`): arithmetic, logic,
    shifts, comparisons, a static's address and the length of a slice (a
    `[T]`, whose length is part of the reference; not a growing or capped
    array's, which a push changes), on the same operands with none written
@@ -1157,14 +1229,116 @@ selector:
    first check gives reach them (an element's index plus 1 or 2 after
    `V.load(img, r0 + x)`'s check, task 87). `mote size --checks` still
    lists what `pass_checks` left.
-6. **Scheduling** (unchanged).
-7. **Sinking** (`pass_sink`): a shift by an immediate, an element's or a
+5. **Loop versioning** (`pass_version`, task 87): an innermost loop with
+   a preheader ending in `br` to its header, whose header ends in a `cbr`
+   on `lt i, B` (or `gt B, i`) right before it, true into the loop, false
+   out of it, where the counter i is written in the loop once, by `add i,
+   1` in a latch (a block ending in `br` to the header), and B is
+   invariant. In such a loop every check outside the header (before the
+   add in its latch) sees i within [i₀, B − 1]. Two kinds of check are
+   *guarded*:
+   - `check_lt idx, n`, n invariant, idx the counter plus loop-invariant
+     registers and constants through `copy`, `cast`, `add` and `sub` (the
+     counter added, never subtracted), each link written once, in the
+     loop, and *exact* by docs/passes.md §5's analysis
+     (`opt_ranges_build`: an add, sub or mul whose exact interval fits its
+     type, a cast that keeps its value): so idx is that sum in integers,
+     at most its value at i = B − 1. Checks whose sums have the same
+     registers and length share a guard, the largest constant;
+   - a sum, `check_add acc, v : T` right before `acc = add acc, v` (or
+     `sub`), acc written in the loop there alone (so at most once an
+     iteration: the loop is innermost), T signed or at most 32 bits, v
+     within [vlo, vhi] at the check, each bound within 2^31
+     (`VERSION_MAX_STEP`): after k iterations acc is within acc₀ + k ×
+     [vlo, vhi], and there are at most B − i₀ of them.
+
+   The loop is copied without its guarded checks (registers it alone
+   writes and reads renamed in the copy), and guards go in front of it, a
+   block each, in i64, every operand's interval at the preheader's end
+   within 2^58 (`VERSION_BOUND`): `(B − 1) + registers + constant < n` for
+   each index guard; for sums `B − i₀` at most 2^31 as a u64
+   (`VERSION_MAX_TRIPS`; a negative count fails it) and then `acc₀ ≤
+   max(T) − trips × vhi` (when vhi > 0) and `acc₀ ≥ min(T) + trips ×
+   −vlo` (when vlo < 0). Each guard's true edge goes to the next, the
+   last's to a preheader of the copy; a false edge to the loop as it was,
+   which keeps every check and fails where it failed before. Every check
+   the copy goes without would pass there: nothing else changes.
+
+   In the copy, when the counter starts at a constant i₀ ≥ 0, an element
+   of an invariant array (a capacity, fixed or slice array) at an index
+   of the same form with at least one register is in a *row*: one per
+   array and registers whose constants lie within `VERSION_ROW_SPAN` (64)
+   of the row's first (at most `VERSION_MAX_ROWS`, 16). Each row's slice
+   `mkslice p, regs + cmin + i₀, len p` is made in the copy's preheader
+   (usize arithmetic: the row's first index, valid where the copy runs),
+   and the element is `elem` of it at `i + (c − cmin − i₀)`, in the
+   counter's type when its largest value fits it (else in usize), cast to
+   usize (which the selector folds into the access): no `y * w + x` per
+   access, an add per constant per iteration, shared by every row (blur's
+   nine loads: two adds a pixel). Rows are made only when the loop's
+   registers (what it reads and does not write, a slice two, the counter
+   and the bound) and two per row, with `GPR_TEMPS` (3) for its own
+   values, fit what the target's allocator gives (`GPR_BUDGET_A64`, 24;
+   `GPR_BUDGET_X64`, 9: there blur's four rows would spill every value). At most
+   `VERSION_MAX_GUARDS` (16) guards of each kind and `VERSION_MAX_DROPS`
+   (256) checks a loop, of `VERSION_MAX_INSNS` (4096) instructions; a
+   loop past a limit, or one that would pass `IR_MAX_REGS` or
+   `IR_MAX_BLOCKS`, keeps its checks. Goose's blur, nine loads and a store
+   a pixel, keeps none in its copy; Goose's sum, its pass's overflow check.
+6. **An array's elements as a slice across a loop** (`pass_slicebase`,
+   task 87): in a counted loop (its header tests a register the loop
+   changes against one it does not) where a capacity array at an
+   invariant p keeps its length (§5.1), `elem p, i` at a register index is
+   `elem s, i` of `s = mkslice p, 0, len p` made in the preheader: its
+   elements stay where they are, and the selector folds an element of a
+   slice at a register index into the access (`ldrb w, [x, w, uxtw]`),
+   where the length in front of a capacity array's elements costs an add.
+   The outermost loop that qualifies takes it; not a probe loop, which
+   may stop after one iteration (lru's `find`).
+7. **Narrow values in 32 bits** (`pass_widen`, task 87): an add, sub or
+   mul of u8 or u16 values that is exact (§5's analysis: it cannot wrap),
+   an and, or, xor or shift right by under 8 of them, and a widening cast
+   to them, compute the same value in a u32: each writes a u32 register
+   instead, its narrow operands cast up (free for a normalised value),
+   and its narrow register is a cast down of that, read where something
+   other than such an operation, a cast or a comparison with an immediate
+   reads it (otherwise it goes): blur's nine-term u16 sum is nine 32-bit
+   adds with no `uxth` between. Then **multiplications by a power of two**
+   (`pass_pow2`) are shifts, which the selectors fold into the operation
+   that reads them (`add w, w, w, lsl #1`). Then **chains of equality
+   tests as a search** (`pass_switch`): blocks each testing one integer
+   register against a different constant (`eq` or `ne` and the `cbr` on
+   it, the comparison read there alone), every link after the first
+   entered from the one before alone — an if-else chain, `b == 32 || b
+   == 10 || …`, a match on a byte — at least `SWITCH_MIN` (5) and at most
+   `SWITCH_MAX` (256) of them: the tests are pure and their constants
+   distinct, so their order does not matter, and the chain is a binary
+   search on `lt` of the sorted constants, leaves of at most
+   `SWITCH_LEAF` (3) tests in a row, the chain's end where nothing
+   matched (no recursion: a stack of ranges). The JSON tokeniser's
+   dispatch: four compares where a string's quote took eleven.
+8. **Layout** (unchanged).
+9. **Loop rotation** (`pass_rotate`, after versioning, which needs the
+   test in the header): a header of at most `ROTATE_MAX_HEAD` (4) pure
+   instructions, a comparison and the `cbr` on it, whose comparison's
+   register is written there alone and read by that `cbr` alone, is
+   copied over each latch's `br` to it, the copy's comparison into a
+   register of its own: one conditional branch per iteration instead of a
+   branch back and the header's. A comparison read elsewhere stays (`while
+   a && b`, whose second half writes the first's register: the case
+   `test/testing/host/speed` keeps).
+10. **Scheduling** (unchanged).
+11. **Sinking** (`pass_sink`): a shift by an immediate, an element's or a
    field's address, a cast or a `not`, read once later in its block, moves
    to just before its reader (before the producers already sunk next to
-   that reader: an index cast stays next to its element), unless an
+   that reader: an index cast stays next to its element; a store's
+   address right before the store, after what its value needs), unless an
    operand is written or a call is between; then a rotate (two opposite
    shifts of one register and their `or`, `xor` or `add`) read once later
    moves, all three, next to its reader.
+
+`mote ir --after speed` prints the IR after these passes (a host and
+`opt = "speed"`; docs/passes.md §8), `test/opt/speed/` a case of each.
 
 The selector (`src/a64_sel.c`) folds a producer into the instruction right
 after it when that instruction is its one reader (`g->uses`):

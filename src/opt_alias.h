@@ -21,6 +21,7 @@ enum { AR_UNKNOWN, AR_SLOT, AR_STATIC, AR_PARAM, AR_FRESH };
 
 struct opt_roots {
 	const struct ir_func *f;
+	uint32_t nr;           /* f's registers when the roots were found (later ones: unknown) */
 	uint8_t *kind;         /* register -> AR_* */
 	uint32_t *id;          /* slot, parameter register, fresh view's register, static's index */
 	uint8_t *esc;          /* register -> its root (a slot or fresh view) escapes: a call may

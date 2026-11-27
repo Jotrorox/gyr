@@ -956,9 +956,6 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 	g.abi = &C->abi[f->mark];
 	g.res_slot = UINT32_MAX;
 
-	/* Register allocation. */
-	a64_ra_run(C, f, g.abi, &g.ra);
-
 	/* Count per-reg uses for cmp+cbr fusion. */
 	g.uses = arena_alloc(C->a, (f->nregs + 1) * sizeof *g.uses);
 	memset(g.uses, 0, (f->nregs + 1) * sizeof *g.uses);
@@ -974,6 +971,12 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 				g.uses[in->sret]++;
 		}
 	}
+
+	/* Bounds, byte loads combined (their roots read the array and the
+	 * index: the allocator keeps those live to there), registers. */
+	a64_bounds(&g);
+	a64_combine(&g);
+	a64_ra_run(C, f, g.abi, g.comb, &g.ra);
 
 	/* Compute outgoing stack arg & call-temporary sizes across all calls in f. */
 	uint32_t max_out = 0, max_ct = 0;
@@ -1131,10 +1134,13 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 		const struct ir_block *bb = &f->blocks[b];
 		for (uint32_t i = 0; i < bb->n; i++) {
 			g.skip_next = 0;
+			if (g.comb && g.comb[g.ra.pos[b] + i].skip)
+				continue;   /* a byte load a combined one replaces */
 			a64_gen_insn(&g, b, i);
 			if (g.skip_next)
 				i += (uint32_t)g.skip_next;
 		}
+		a64_trap_stubs(&g, 0);
 	}
 
 	/* ---- Epilogue ---- */
@@ -1157,6 +1163,7 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 		}
 	}
 	a64_emit(C, g.fn, a64_ret(A64_LR));
+	a64_trap_stubs(&g, 1);
 }
 
 /* ---- Public build driver ------------------------------------------------- */

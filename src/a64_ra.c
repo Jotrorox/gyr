@@ -42,7 +42,7 @@ static int insn_clobbers_caller_saved(const struct a64_ctx *C, const struct ir_i
 	case IR_MEMCPY:
 		if (C->check_roots && in->a[0].kind == IRO_REG)
 			return 1;   /* __mote_root_check (docs/host.md §13.3) */
-		if (in->ty && type_layout(in->ty) == 0 && in->ty->size > 32)
+		if (in->ty && type_layout(in->ty) == 0 && in->ty->size > A64_COPY_INLINE)
 			return 1;
 		return 0;
 	case IR_FILL:
@@ -57,6 +57,10 @@ static int insn_clobbers_caller_saved(const struct a64_ctx *C, const struct ir_i
 			uint32_t es = a64_align_up(et->size, et->align ? et->align : 1u);
 			if (!es || !in->ty->len)
 				return 0;
+			if (ir_is_scalar(et) && (es == 1 || es == 2 || es == 4 || es == 8) &&
+			    in->a[1].kind == IRO_IMM && (uint64_t)es * in->ty->len <= A64_FILL_INLINE &&
+			    a64_reg_class(et) == A64C_GPR)
+				return 0;   /* stores (gen_insn's IR_FILL) */
 			if (ir_is_scalar(et) && es == 1)
 				return in->ty->len > 64u;
 			return !(ir_is_scalar(et) && (es == 2 || es == 4 || es == 8));
@@ -126,6 +130,21 @@ static int insn_operands_survive_call(const struct a64_ctx *C, const struct ir_i
 	return 0;
 }
 
+/* A cast whose result is its operand's register as it is: between two
+ * types of 8 bytes (integers, references, pointers), or of an unsigned
+ * integer of at most 4 bytes to 8 (zero above bit 31 already: a64_sel.c's
+ * gen_cast emits nothing in the same register). */
+static int same_bits_cast(const struct type *ft, const struct type *tt)
+{
+	if (!ft || !tt || a64_is_float(ft) || a64_is_float(tt) || a64_is_endian_be(ft) ||
+	    a64_is_endian_be(tt) || ft->kind == TY_BOOL || tt->kind == TY_BOOL)
+		return 0;
+	uint32_t fs = a64_scalar_size(ft), ts = a64_scalar_size(tt);
+	if (fs == 8 && ts == 8)
+		return 1;
+	return ts == 8 && fs <= 4 && fs > 0 && ft->kind == TY_INT && !a64_is_signed(ft);
+}
+
 static int insn_needs_lr(const struct a64_ctx *C, const struct ir_insn *in)
 {
 	if (insn_clobbers_caller_saved(C, in))
@@ -141,7 +160,10 @@ struct ra_iv {
 	uint8_t cls;
 	uint8_t crosses_call;
 	int8_t hint; /* preferred physical reg, or -1 */
+	uint32_t hsrc; /* a register it is a copy of: its register preferred (coalescing), or UINT32_MAX */
 	uint64_t weight; /* its reads and writes, 8^loop depth each: what a spill costs */
+	const uint32_t *seg; /* where it is live: nseg [start, end] pairs in order, within the hull */
+	uint32_t nseg;
 };
 
 static int cmp_iv_start(const void *a, const void *b)
@@ -208,14 +230,17 @@ static int pick_regs(uint32_t free_mask, const uint8_t *pool, uint32_t npool,
 	return got == need;
 }
 
-static void run_linear_scan(const struct a64_ctx *C, struct a64_ra *out,
-			    struct ra_iv *ivs, uint32_t nivs, int fp_pass)
-{
-	if (!nivs)
-		return;
-	qsort(ivs, nivs, sizeof *ivs, cmp_iv_start);
+/* The physical registers of a pass: all of them in the order the
+ * allocators try them (caller-saved first), and the callee-saved ones. */
+struct ra_pools {
+	uint8_t all[32];
+	uint32_t nall;
+	const uint8_t *callee;
+	uint32_t ncallee;
+};
 
-	/* Physical register pools. */
+static void ra_pools(const struct a64_ctx *C, int fp_pass, struct ra_pools *p)
+{
 	static const uint8_t gpr_caller_darwin[] = {
 		0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14
 	};
@@ -232,29 +257,39 @@ static void run_linear_scan(const struct a64_ctx *C, struct a64_ra *out,
 	static const uint8_t fpr_callee[] = {
 		8, 9, 10, 11, 12, 13, 14, 15
 	};
-
-	uint8_t all_pool[32];
-	uint32_t nall = 0;
-	const uint8_t *callee_pool;
-	uint32_t ncallee;
-
+	p->nall = 0;
 	if (fp_pass) {
 		for (size_t i = 0; i < sizeof fpr_caller; i++)
-			all_pool[nall++] = fpr_caller[i];
+			p->all[p->nall++] = fpr_caller[i];
 		for (size_t i = 0; i < sizeof fpr_callee; i++)
-			all_pool[nall++] = fpr_callee[i];
-		callee_pool = fpr_callee;
-		ncallee = (uint32_t)(sizeof fpr_callee);
+			p->all[p->nall++] = fpr_callee[i];
+		p->callee = fpr_callee;
+		p->ncallee = (uint32_t)(sizeof fpr_callee);
 	} else {
 		const uint8_t *cp = C->darwin ? gpr_caller_darwin : gpr_caller_linux;
 		size_t ncp = C->darwin ? sizeof gpr_caller_darwin : sizeof gpr_caller_linux;
 		for (size_t i = 0; i < ncp; i++)
-			all_pool[nall++] = cp[i];
+			p->all[p->nall++] = cp[i];
 		for (size_t i = 0; i < sizeof gpr_callee; i++)
-			all_pool[nall++] = gpr_callee[i];
-		callee_pool = gpr_callee;
-		ncallee = (uint32_t)(sizeof gpr_callee);
+			p->all[p->nall++] = gpr_callee[i];
+		p->callee = gpr_callee;
+		p->ncallee = (uint32_t)(sizeof gpr_callee);
 	}
+}
+
+static void run_linear_scan(const struct a64_ctx *C, struct a64_ra *out,
+			    struct ra_iv *ivs, uint32_t nivs, int fp_pass)
+{
+	if (!nivs)
+		return;
+	qsort(ivs, nivs, sizeof *ivs, cmp_iv_start);
+
+	struct ra_pools P;
+	ra_pools(C, fp_pass, &P);
+	const uint8_t *all_pool = P.all;
+	uint32_t nall = P.nall;
+	const uint8_t *callee_pool = P.callee;
+	uint32_t ncallee = P.ncallee;
 
 	uint32_t free_mask = 0;
 	for (uint32_t i = 0; i < nall; i++)
@@ -293,7 +328,15 @@ static void run_linear_scan(const struct a64_ctx *C, struct a64_ra *out,
 			npool = 0;
 
 		uint8_t picked[2] = {0, 0};
-		if (pick_regs(free_mask, pool, npool, cur->hint, need, picked)) {
+		/* a copy's destination: its source's register when that is free
+		 * (the source ended at the copy), so the copy is no move */
+		int8_t hint = cur->hint;
+		if (cur->hsrc != UINT32_MAX && need == 1) {
+			const struct a64_loc *sl = &out->loc[cur->hsrc];
+			if (sl->kind == A64L_REG && sl->cls == cur->cls && ((free_mask >> sl->r[0]) & 1u))
+				hint = (int8_t)sl->r[0];
+		}
+		if (pick_regs(free_mask, pool, npool, hint, need, picked)) {
 			struct a64_loc *loc = &out->loc[cur->reg];
 			loc->kind = A64L_REG;
 			loc->cls = cur->cls;
@@ -366,11 +409,18 @@ static void run_linear_scan(const struct a64_ctx *C, struct a64_ra *out,
 		}
 	}
 
-	/* Record callee-saved registers used. */
-	uint32_t callee_mask = 0;
-	for (uint32_t i = 0; i < ncallee; i++)
-		callee_mask |= 1u << callee_pool[i];
+}
 
+/* The callee-saved registers the pass's allocation uses, into the frame's
+ * masks. */
+static void record_saved(const struct a64_ctx *C, struct a64_ra *out, const struct ra_iv *ivs,
+			 uint32_t nivs, int fp_pass)
+{
+	struct ra_pools P;
+	ra_pools(C, fp_pass, &P);
+	uint32_t callee_mask = 0;
+	for (uint32_t i = 0; i < P.ncallee; i++)
+		callee_mask |= 1u << P.callee[i];
 	for (uint32_t i = 0; i < nivs; i++) {
 		const struct a64_loc *loc = &out->loc[ivs[i].reg];
 		if (loc->kind != A64L_REG)
@@ -385,8 +435,139 @@ static void run_linear_scan(const struct a64_ctx *C, struct a64_ra *out,
 	}
 }
 
+static int cmp_iv_weight(const void *a, const void *b)
+{
+	const struct ra_iv *x = a, *y = b;
+	if (x->weight != y->weight)
+		return x->weight > y->weight ? -1 : 1;
+	uint32_t lx = x->end - x->start, ly = y->end - y->start;
+	if (lx != ly)
+		return lx < ly ? -1 : 1;
+	return x->reg < y->reg ? -1 : (x->reg > y->reg ? 1 : 0);
+}
+
+/* Do two hulls overlap? [start, end] as linear scan holds them: one that
+ * ends where another starts (its last read, the other's write) does not;
+ * a write never read still takes its register at its position. */
+static int seg_overlap(uint32_t xs, uint32_t xe, uint32_t ys, uint32_t ye)
+{
+	xe = xe > xs ? xe : xs + 1u;
+	ye = ye > ys ? ye : ys + 1u;
+	return xs < ye && ys < xe;
+}
+
+static int iv_overlap(const struct ra_iv *x, const struct ra_iv *y)
+{
+	if (!seg_overlap(x->start, x->end, y->start, y->end))
+		return 0;
+	uint32_t i = 0, j = 0;
+	while (i < x->nseg && j < y->nseg) {
+		const uint32_t *a = &x->seg[2 * i], *b = &y->seg[2 * j];
+		if (seg_overlap(a[0], a[1], b[0], b[1]))
+			return 1;
+		uint32_t ae = a[1] > a[0] ? a[1] : a[0] + 1u, be = b[1] > b[0] ? b[1] : b[0] + 1u;
+		if (ae <= be)
+			i++;
+		else
+			j++;
+	}
+	return 0;
+}
+
+/* The second allocator (docs/host.md §17), for a pass linear scan spilled
+ * in: the intervals by weight, heaviest first, each into a register free
+ * over its whole hull (its hint first, a copy's source's register, then
+ * the pool's order), or the stack. A value an inner loop reads gets a
+ * register before a long-lived one it does not. */
+static void run_greedy(const struct a64_ctx *C, struct a64_ra *out, struct ra_iv *ivs,
+		       uint32_t nivs, int fp_pass, arena *tmp)
+{
+	if (!nivs)
+		return;
+	qsort(ivs, nivs, sizeof *ivs, cmp_iv_weight);
+	struct ra_pools P;
+	ra_pools(C, fp_pass, &P);
+	/* per physical register, the intervals placed in it */
+	uint32_t *on = arena_alloc(tmp, (size_t)32 * nivs * sizeof *on);
+	uint32_t non[32];
+	memset(non, 0, sizeof non);
+	for (uint32_t idx = 0; idx < nivs; idx++) {
+		const struct ra_iv *cur = &ivs[idx];
+		uint32_t need = cur->cls == A64C_PAIR ? 2u : 1u;
+		const uint8_t *pool = cur->crosses_call ? P.callee : P.all;
+		uint32_t npool = cur->crosses_call ? P.ncallee : P.nall;
+		if (cur->crosses_call && cur->cls == A64C_V128)
+			npool = 0;
+		uint32_t free_mask = 0;
+		for (uint32_t k = 0; k < npool; k++) {
+			uint8_t r = pool[k];
+			int ok = 1;
+			for (uint32_t j = 0; j < non[r] && ok; j++)
+				ok = !iv_overlap(cur, &ivs[on[(size_t)r * nivs + j]]);
+			if (ok)
+				free_mask |= 1u << r;
+		}
+		int8_t hint = cur->hint;
+		if (cur->hsrc != UINT32_MAX && need == 1) {
+			const struct a64_loc *sl = &out->loc[cur->hsrc];
+			if (sl->kind == A64L_REG && sl->cls == cur->cls && ((free_mask >> sl->r[0]) & 1u))
+				hint = (int8_t)sl->r[0];
+		}
+		uint8_t picked[2] = {0, 0};
+		struct a64_loc *loc = &out->loc[cur->reg];
+		loc->cls = cur->cls;
+		if (pick_regs(free_mask, pool, npool, hint, need, picked)) {
+			loc->kind = A64L_REG;
+			loc->r[0] = picked[0];
+			loc->r[1] = need == 2 ? picked[1] : 0;
+			for (uint32_t k = 0; k < need; k++)
+				on[(size_t)picked[k] * nivs + non[picked[k]]++] = idx;
+		} else {
+			loc->kind = A64L_STACK;
+			loc->off = alloc_spill(out, cur->cls);
+		}
+	}
+}
+
+static uint64_t spilled_weight(const struct a64_ra *out, const struct ra_iv *ivs, uint32_t nivs)
+{
+	uint64_t w = 0;
+	for (uint32_t i = 0; i < nivs; i++)
+		if (out->loc[ivs[i].reg].kind == A64L_STACK)
+			w += ivs[i].weight;
+	return w;
+}
+
+/* A pass: linear scan; where it spilled, the greedy allocator too, and of
+ * the two the allocation whose spilled values weigh less. */
+static void run_pass(const struct a64_ctx *C, struct a64_ra *out, struct ra_iv *ivs, uint32_t nivs,
+		     int fp_pass, arena *tmp)
+{
+	uint32_t bytes0 = out->spill_bytes;
+	run_linear_scan(C, out, ivs, nivs, fp_pass);
+	uint64_t ls = spilled_weight(out, ivs, nivs);
+	if (ls) {
+		struct a64_loc *keep = arena_alloc(tmp, (size_t)nivs * sizeof *keep);
+		for (uint32_t i = 0; i < nivs; i++)
+			keep[i] = out->loc[ivs[i].reg];   /* in the linear scan's order */
+		uint32_t ls_bytes = out->spill_bytes;
+		struct ra_iv *gv = arena_alloc(tmp, (size_t)nivs * sizeof *gv);
+		memcpy(gv, ivs, (size_t)nivs * sizeof *gv);
+		for (uint32_t i = 0; i < nivs; i++)
+			out->loc[ivs[i].reg].kind = A64L_NONE;
+		out->spill_bytes = bytes0;
+		run_greedy(C, out, gv, nivs, fp_pass, tmp);
+		if (spilled_weight(out, gv, nivs) >= ls) {
+			for (uint32_t i = 0; i < nivs; i++)
+				out->loc[ivs[i].reg] = keep[i];
+			out->spill_bytes = ls_bytes;
+		}
+	}
+	record_saved(C, out, ivs, nivs, fp_pass);
+}
+
 void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi *abi,
-		struct a64_ra *out)
+		const struct a64_comb *comb, struct a64_ra *out)
 {
 	memset(out, 0, sizeof *out);
 	uint32_t nr = f->nregs, nb = f->nblocks;
@@ -497,10 +678,12 @@ void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi
 	uint32_t *istart = arena_alloc(&tmp, nr * sizeof *istart);
 	uint32_t *iend = arena_alloc(&tmp, nr * sizeof *iend);
 	int8_t *hint = arena_alloc(&tmp, nr * sizeof *hint);
+	uint32_t *hsrc = arena_alloc(&tmp, nr * sizeof *hsrc);
 	for (uint32_t r = 0; r < nr; r++) {
 		istart[r] = UINT32_MAX;
 		iend[r] = 0;
 		hint[r] = -1;
+		hsrc[r] = UINT32_MAX;
 	}
 
 	/* Parameters are defined at position 0. */
@@ -558,6 +741,12 @@ void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi
 				if (p > iend[r])
 					iend[r] = p;
 			}
+			if (comb && (comb[p].root || comb[p].adist)) {   /* a combined load or an access at a distance reads these here */
+				uint32_t rr[2] = { comb[p].p, comb[p].idx >= 0 ? (uint32_t)comb[p].idx : UINT32_MAX };
+				for (uint32_t k = 0; k < 2; k++)
+					if (rr[k] < nr && p > iend[rr[k]] && istart[rr[k]] != UINT32_MAX)
+						iend[rr[k]] = p;
+			}
 			if (in->dst != IR_NONE && in->dst < nr) {
 				uint32_t r = in->dst;
 				if (p < istart[r])
@@ -566,6 +755,10 @@ void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi
 					iend[r] = p;
 				if (in->op == IR_CALL && hint[r] < 0)
 					hint[r] = 0; /* x0 or v0 */
+				if (in->op == IR_COPY && in->n == 1 && in->a[0].kind == IRO_REG &&
+				    in->a[0].reg < nr && in->a[0].reg != r && hsrc[r] == UINT32_MAX &&
+				    a64_reg_class(f->regs[in->a[0].reg].ty) == a64_reg_class(f->regs[r].ty))
+					hsrc[r] = in->a[0].reg;
 			}
 			if (in->op == IR_RET && in->n > 0 && in->a[0].kind == IRO_REG &&
 			    in->a[0].reg < nr && hint[in->a[0].reg] < 0) {
@@ -604,6 +797,188 @@ void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi
 		}
 	}
 
+	/* Values that are one value (docs/host.md §17): d = copy s, or d = len
+	 * s of a fat reference, each of d and s written once (a parameter at
+	 * the entry). d shares s's place for the whole of both hulls: the
+	 * copy is no move, and two values do not take two registers. alias[d]
+	 * is the root (a register itself no alias), apart the word of it. */
+	uint32_t *ndef = arena_alloc(&tmp, nr * sizeof *ndef);
+	uint32_t *alias = arena_alloc(&tmp, nr * sizeof *alias);
+	uint8_t *apart = arena_alloc(&tmp, nr * sizeof *apart);
+	memset(ndef, 0, nr * sizeof *ndef);
+	for (uint32_t r = 0; r < nr; r++) {
+		alias[r] = UINT32_MAX;
+		apart[r] = 0;
+	}
+	for (uint32_t p = 0; p < f->nparams && p < nr; p++)
+		ndef[p] = 1;
+	for (uint32_t b = 0; b < nb; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			if (in->dst != IR_NONE && in->dst < nr)
+				ndef[in->dst]++;
+		}
+	for (uint32_t b = 0; b < nb; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			uint32_t d = in->dst;
+			if ((in->op != IR_COPY && in->op != IR_LEN && in->op != IR_CAST) || in->n != 1 ||
+			    d == IR_NONE || d >= nr ||
+			    in->a[0].kind != IRO_REG || in->a[0].reg >= nr || ndef[d] != 1 ||
+			    ndef[in->a[0].reg] != 1 || istart[d] == UINT32_MAX)
+				continue;
+			uint32_t src = in->a[0].reg;
+			enum a64_rclass dc = a64_reg_class(f->regs[d].ty);
+			enum a64_rclass sc = a64_reg_class(f->regs[src].ty);
+			if (istart[src] == UINT32_MAX)
+				continue;
+			uint8_t part;
+			if (in->op == IR_COPY && dc == sc && (dc == A64C_GPR || dc == A64C_PAIR ||
+							       dc == A64C_F32 || dc == A64C_F64))
+				part = 0;
+			else if (in->op == IR_LEN && sc == A64C_PAIR && dc == A64C_GPR)
+				part = 1;
+			else if (in->op == IR_CAST && dc == A64C_GPR && sc == A64C_GPR &&
+				 same_bits_cast(f->regs[src].ty, f->regs[d].ty))
+				part = 0;
+			else
+				continue;
+			alias[d] = src;   /* the link; its root below */
+			apart[d] = part;
+		}
+	/* each link followed to its root (a copy's class is its source's, a
+	 * length's source a pair: one length at most on a chain) */
+	for (uint32_t r = 0; r < nr; r++) {
+		if (alias[r] == UINT32_MAX)
+			continue;
+		uint32_t root = alias[r], steps = 0;
+		uint8_t part = apart[r];
+		while (alias[root] != UINT32_MAX && alias[root] != r && steps++ < nr) {
+			part = (uint8_t)(part | apart[root]);
+			root = alias[root];
+		}
+		if (alias[root] != UINT32_MAX) {   /* a cycle: cannot happen, each written once */
+			alias[r] = UINT32_MAX;
+			continue;
+		}
+		alias[r] = root;
+		apart[r] = part;
+	}
+	for (uint32_t r = 0; r < nr; r++) {
+		uint32_t root = alias[r];
+		if (root == UINT32_MAX)
+			continue;
+		if (istart[r] < istart[root])
+			istart[root] = istart[r];
+		if (iend[r] > iend[root])
+			iend[root] = iend[r];
+		weight[root] += weight[r];
+		if (bs_get(survive, r))
+			bs_set(survive, root);
+	}
+
+	/* Where each register is live (docs/host.md §17): per block, from its
+	 * start (live in) or its first read or write there to its end (live
+	 * out) or its last; a root of copies its whole hull. What crosses a
+	 * call is what is live at it, and the greedy allocator shares a
+	 * register between two values whose segments do not meet. */
+	uint32_t *seg_at = arena_alloc(&tmp, (nr + 2) * sizeof *seg_at);
+	uint32_t *first = arena_alloc(&tmp, nr * sizeof *first);
+	uint32_t *last = arena_alloc(&tmp, nr * sizeof *last);
+	uint32_t *stamp = arena_alloc(&tmp, nr * sizeof *stamp);
+	uint8_t *aliased = arena_alloc(&tmp, nr);
+	memset(aliased, 0, nr);
+	for (uint32_t r = 0; r < nr; r++) {
+		stamp[r] = UINT32_MAX;
+		if (alias[r] != UINT32_MAX)
+			aliased[alias[r]] = 1;
+	}
+	uint32_t *segs = NULL;
+	uint32_t *cnt = arena_alloc(&tmp, (nr + 1) * sizeof *cnt);
+	for (int fill = 0; fill < 2; fill++) {
+		memset(cnt, 0, (nr + 1) * sizeof *cnt);
+		for (uint32_t b = 0; b < nb; b++) {
+			const struct ir_block *bb = &f->blocks[b];
+			uint32_t bs = out->pos[b], be = bs + bb->n;
+			for (uint32_t i = 0; i < bb->n; i++) {
+				const struct ir_insn *in = &bb->ins[i];
+				uint32_t rr[IR_MAX_ARGS + 5], nrr = 0;
+				for (uint32_t k = 0; k < in->n && nrr < IR_MAX_ARGS; k++)
+					if (in->a[k].kind == IRO_REG && in->a[k].reg < nr)
+						rr[nrr++] = in->a[k].reg;
+				if (in->sret != IR_NONE && in->sret < nr)
+					rr[nrr++] = in->sret;
+				if (in->dst != IR_NONE && in->dst < nr)
+					rr[nrr++] = in->dst;
+				if (comb && (comb[bs + i].root || comb[bs + i].adist)) {
+					rr[nrr++] = comb[bs + i].p;
+					if (comb[bs + i].idx >= 0)
+						rr[nrr++] = (uint32_t)comb[bs + i].idx;
+				}
+				for (uint32_t k = 0; k < nrr; k++) {
+					uint32_t r = rr[k];
+					if (stamp[r] != b) {
+						stamp[r] = b;
+						first[r] = bs + i;
+					}
+					last[r] = bs + i;
+				}
+			}
+			const uint64_t *li = live_in + (size_t)b * rw, *lo = live_out + (size_t)b * rw;
+			for (uint32_t r = 0; r < nr; r++) {
+				int in_ = bs_get(li, r), out_ = bs_get(lo, r), t = stamp[r] == b;
+				if (!(in_ || out_ || t) || aliased[r] || alias[r] != UINT32_MAX ||
+				    istart[r] == UINT32_MAX)
+					continue;
+				/* live in: from just before the block's first instruction,
+				 * so that a call there is inside (bs ≥ 1: 0 is the entry) */
+				uint32_t a0 = in_ ? bs - 1u : first[r];
+				uint32_t a1 = out_ ? be : t ? last[r] : bs;
+				if (fill) {
+					size_t at = 2u * ((size_t)seg_at[r] + cnt[r]);
+					segs[at] = a0;
+					segs[at + 1u] = a1;
+				}
+				cnt[r]++;
+			}
+		}
+		for (uint32_t r = 0; r < nr; r++)
+			stamp[r] = UINT32_MAX;
+		if (!fill) {
+			uint32_t tot = 0;
+			for (uint32_t r = 0; r < nr; r++) {
+				seg_at[r] = tot;
+				uint32_t c = (aliased[r] && alias[r] == UINT32_MAX) ? 1u : cnt[r];
+				tot += c;
+			}
+			seg_at[nr] = tot;
+			segs = arena_alloc(&tmp, (2u * (size_t)tot + 2u) * sizeof *segs);
+		}
+	}
+	for (uint32_t r = 0; r < nr; r++)
+		if (aliased[r] && alias[r] == UINT32_MAX && istart[r] != UINT32_MAX) {
+			segs[2u * (size_t)seg_at[r]] = istart[r];
+			segs[2u * (size_t)seg_at[r] + 1u] = iend[r];
+		}
+
+	/* A constant written once (copy of an immediate, a general register):
+	 * spilled, it is made again where it is read, not stored and loaded
+	 * (docs/host.md §17), so it weighs less against the others. */
+	uint8_t *remat = arena_alloc(&tmp, nr + 1);
+	uint64_t *rimm = arena_alloc(&tmp, (nr + 1) * sizeof *rimm);
+	memset(remat, 0, nr + 1);
+	for (uint32_t b = 0; b < nb; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			uint32_t d = in->dst;
+			if (in->op == IR_COPY && in->n == 1 && in->a[0].kind == IRO_IMM && d < nr && ndef[d] == 1 &&
+			    alias[d] == UINT32_MAX && !aliased[d] && a64_reg_class(f->regs[d].ty) == A64C_GPR) {
+				remat[d] = 1;
+				rimm[d] = (uint64_t)in->a[0].imm;
+				weight[d] = weight[d] / 4u + 1u;
+			}
+		}
+
 	/* Split intervals into GPR vs FP lists and detect call crossings. */
 	struct ra_iv *gpr_ivs = arena_alloc(&tmp, nr * sizeof *gpr_ivs);
 	struct ra_iv *fpr_ivs = arena_alloc(&tmp, nr * sizeof *fpr_ivs);
@@ -616,26 +991,33 @@ void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi
 			out->loc[r].cls = (uint8_t)cls;
 			continue;
 		}
+		if (alias[r] != UINT32_MAX)
+			continue;   /* placed with its root, below */
 		/* Dead parameter never used in body: keep A64L_NONE so we don't waste a reg. */
 		if (r < f->nparams && iend[r] == 0) {
 			out->loc[r].kind = A64L_NONE;
 			out->loc[r].cls = (uint8_t)cls;
 			continue;
 		}
+		const uint32_t *sg = segs + 2u * (size_t)seg_at[r];
+		uint32_t nsg = seg_at[r + 1] - seg_at[r];
 		int crosses = bs_get(survive, r);
-		for (uint32_t c = 0; c < ncalls && !crosses; c++) {
-			if (istart[r] < call_pos[c] && call_pos[c] < iend[r]) {
-				crosses = 1;
-				break;
-			}
-		}
+		for (uint32_t c = 0; c < ncalls && !crosses; c++)
+			for (uint32_t k = 0; k < nsg; k++)
+				if (sg[2 * k] < call_pos[c] && call_pos[c] < sg[2 * k + 1]) {
+					crosses = 1;
+					break;
+				}
 		struct ra_iv iv;
 		iv.reg = r;
 		iv.start = istart[r];
 		iv.end = iend[r];
+		iv.seg = sg;
+		iv.nseg = nsg;
 		iv.cls = (uint8_t)cls;
 		iv.crosses_call = (uint8_t)crosses;
 		iv.hint = hint[r];
+		iv.hsrc = hsrc[r];
 		iv.weight = weight[r];
 		if (is_fp_cls((uint8_t)cls))
 			fpr_ivs[nfpr++] = iv;
@@ -643,8 +1025,27 @@ void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi
 			gpr_ivs[ngpr++] = iv;
 	}
 
-	run_linear_scan(C, out, gpr_ivs, ngpr, 0);
-	run_linear_scan(C, out, fpr_ivs, nfpr, 1);
+	run_pass(C, out, gpr_ivs, ngpr, 0, &tmp);
+	run_pass(C, out, fpr_ivs, nfpr, 1, &tmp);
+	for (uint32_t r = 0; r < nr; r++)
+		if (remat[r] && out->loc[r].kind == A64L_STACK) {
+			out->loc[r].kind = A64L_REMAT;
+			out->loc[r].imm = rimm[r];
+		}
+	for (uint32_t r = 0; r < nr; r++) {
+		if (alias[r] == UINT32_MAX)
+			continue;
+		const struct a64_loc *rl = &out->loc[alias[r]];
+		struct a64_loc *l = &out->loc[r];
+		l->cls = (uint8_t)a64_reg_class(f->regs[r].ty);
+		l->kind = rl->kind;
+		if (rl->kind == A64L_REG) {
+			l->r[0] = rl->r[apart[r]];
+			l->r[1] = l->cls == A64C_PAIR ? rl->r[1] : 0;
+		} else if (rl->kind == A64L_STACK) {
+			l->off = rl->off + 8u * apart[r];
+		}
+	}
 
 	out->spill_bytes = a64_align_up(out->spill_bytes, A64_MAX_SPILL_ALIGN);
 	arena_free(&tmp);

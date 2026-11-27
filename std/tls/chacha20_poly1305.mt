@@ -19,54 +19,152 @@ fn cc_put_le32(out: &mut [u8], off: usize, v: u32) {
     out[off + 3] = (v >> 24) as u8
 }
 
-fn cc_qr(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
-    s[a] = s[a] +% s[b]
-    s[d] = cc_rotl(s[d] ^ s[a], 16)
-    s[c] = s[c] +% s[d]
-    s[b] = cc_rotl(s[b] ^ s[c], 12)
-    s[a] = s[a] +% s[b]
-    s[d] = cc_rotl(s[d] ^ s[a], 8)
-    s[c] = s[c] +% s[d]
-    s[b] = cc_rotl(s[b] ^ s[c], 7)
+// RFC 8439 §2.3's block function on the state st (§2.3: the constants,
+// the key, the counter, the nonce): the twenty rounds, the quarter round of
+// §2.1 on four of sixteen words held as locals, then the words added to
+// the state, little endian (the key stream's serialisation, §2.3.2).
+fn cc_block(st: &[u32; 16], out: &mut [u32le; 16]) {
+    var x0 = st[0]
+    var x1 = st[1]
+    var x2 = st[2]
+    var x3 = st[3]
+    var x4 = st[4]
+    var x5 = st[5]
+    var x6 = st[6]
+    var x7 = st[7]
+    var x8 = st[8]
+    var x9 = st[9]
+    var x10 = st[10]
+    var x11 = st[11]
+    var x12 = st[12]
+    var x13 = st[13]
+    var x14 = st[14]
+    var x15 = st[15]
+    for _ in 0..10 {
+        x0 = x0 +% x4
+        x12 = cc_rotl(x12 ^ x0, 16)
+        x8 = x8 +% x12
+        x4 = cc_rotl(x4 ^ x8, 12)
+        x0 = x0 +% x4
+        x12 = cc_rotl(x12 ^ x0, 8)
+        x8 = x8 +% x12
+        x4 = cc_rotl(x4 ^ x8, 7)
+        x1 = x1 +% x5
+        x13 = cc_rotl(x13 ^ x1, 16)
+        x9 = x9 +% x13
+        x5 = cc_rotl(x5 ^ x9, 12)
+        x1 = x1 +% x5
+        x13 = cc_rotl(x13 ^ x1, 8)
+        x9 = x9 +% x13
+        x5 = cc_rotl(x5 ^ x9, 7)
+        x2 = x2 +% x6
+        x14 = cc_rotl(x14 ^ x2, 16)
+        x10 = x10 +% x14
+        x6 = cc_rotl(x6 ^ x10, 12)
+        x2 = x2 +% x6
+        x14 = cc_rotl(x14 ^ x2, 8)
+        x10 = x10 +% x14
+        x6 = cc_rotl(x6 ^ x10, 7)
+        x3 = x3 +% x7
+        x15 = cc_rotl(x15 ^ x3, 16)
+        x11 = x11 +% x15
+        x7 = cc_rotl(x7 ^ x11, 12)
+        x3 = x3 +% x7
+        x15 = cc_rotl(x15 ^ x3, 8)
+        x11 = x11 +% x15
+        x7 = cc_rotl(x7 ^ x11, 7)
+        x0 = x0 +% x5
+        x15 = cc_rotl(x15 ^ x0, 16)
+        x10 = x10 +% x15
+        x5 = cc_rotl(x5 ^ x10, 12)
+        x0 = x0 +% x5
+        x15 = cc_rotl(x15 ^ x0, 8)
+        x10 = x10 +% x15
+        x5 = cc_rotl(x5 ^ x10, 7)
+        x1 = x1 +% x6
+        x12 = cc_rotl(x12 ^ x1, 16)
+        x11 = x11 +% x12
+        x6 = cc_rotl(x6 ^ x11, 12)
+        x1 = x1 +% x6
+        x12 = cc_rotl(x12 ^ x1, 8)
+        x11 = x11 +% x12
+        x6 = cc_rotl(x6 ^ x11, 7)
+        x2 = x2 +% x7
+        x13 = cc_rotl(x13 ^ x2, 16)
+        x8 = x8 +% x13
+        x7 = cc_rotl(x7 ^ x8, 12)
+        x2 = x2 +% x7
+        x13 = cc_rotl(x13 ^ x2, 8)
+        x8 = x8 +% x13
+        x7 = cc_rotl(x7 ^ x8, 7)
+        x3 = x3 +% x4
+        x14 = cc_rotl(x14 ^ x3, 16)
+        x9 = x9 +% x14
+        x4 = cc_rotl(x4 ^ x9, 12)
+        x3 = x3 +% x4
+        x14 = cc_rotl(x14 ^ x3, 8)
+        x9 = x9 +% x14
+        x4 = cc_rotl(x4 ^ x9, 7)
+    }
+    out[0] = (x0 +% st[0]) as u32le
+    out[1] = (x1 +% st[1]) as u32le
+    out[2] = (x2 +% st[2]) as u32le
+    out[3] = (x3 +% st[3]) as u32le
+    out[4] = (x4 +% st[4]) as u32le
+    out[5] = (x5 +% st[5]) as u32le
+    out[6] = (x6 +% st[6]) as u32le
+    out[7] = (x7 +% st[7]) as u32le
+    out[8] = (x8 +% st[8]) as u32le
+    out[9] = (x9 +% st[9]) as u32le
+    out[10] = (x10 +% st[10]) as u32le
+    out[11] = (x11 +% st[11]) as u32le
+    out[12] = (x12 +% st[12]) as u32le
+    out[13] = (x13 +% st[13]) as u32le
+    out[14] = (x14 +% st[14]) as u32le
+    out[15] = (x15 +% st[15]) as u32le
 }
 
-// RFC 8439 §2.3 ChaCha20 block function (20 rounds).
-pub fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64] {
-    var init: [u32; 16] = [
+// The initial state of §2.3 for key, counter and nonce.
+fn cc_state(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u32; 16] {
+    [
         0x61707865, 0x3320646e, 0x79622d32, 0x6b206574,
         cc_le32(key, 0), cc_le32(key, 4), cc_le32(key, 8), cc_le32(key, 12),
         cc_le32(key, 16), cc_le32(key, 20), cc_le32(key, 24), cc_le32(key, 28),
         counter, cc_le32(nonce, 0), cc_le32(nonce, 4), cc_le32(nonce, 8),
     ]
-    var s = init
-    for _ in 0..10 {
-        cc_qr(&mut s, 0, 4, 8, 12)
-        cc_qr(&mut s, 1, 5, 9, 13)
-        cc_qr(&mut s, 2, 6, 10, 14)
-        cc_qr(&mut s, 3, 7, 11, 15)
-        cc_qr(&mut s, 0, 5, 10, 15)
-        cc_qr(&mut s, 1, 6, 11, 12)
-        cc_qr(&mut s, 2, 7, 8, 13)
-        cc_qr(&mut s, 3, 4, 9, 14)
-    }
-    var out: [u8; 64] = [0; 64]
-    for i in 0..16 {
-        cc_put_le32(&mut out, i * 4, s[i] +% init[i])
-    }
-    out
 }
 
-// RFC 8439 §2.4 ChaCha20 encryption / decryption in place.
+// RFC 8439 §2.3 ChaCha20 block function (20 rounds).
+pub fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64] {
+    let st = cc_state(key, counter, nonce)
+    var ks: [u32le; 16] = [0; 16]
+    cc_block(&st, &mut ks)
+    ks.to_bytes()
+}
+
+// RFC 8439 §2.4 ChaCha20 encryption / decryption in place: a block of the
+// key stream per 64 bytes of data, xored into it, sixteen bytes at a time
+// while a whole block remains, then byte by byte.
 pub fn chacha20_xor(key: &[u8; 32], counter: u32, nonce: &[u8; 12], data: &mut [u8]) {
-    var ctr = counter
+    var st = cc_state(key, counter, nonce)
+    var ks: [u32le; 16] = [0; 16]
     var off: usize = 0
-    while off < data.len() {
-        let block = chacha20_block(key, ctr, nonce)
-        ctr = ctr +% 1
-        var j: usize = 0
-        while j < 64 && off + j < data.len() {
-            data[off + j] = data[off + j] ^ block[j]
-            j += 1
+    let n = data.len()
+    while off < n {
+        cc_block(&st, &mut ks)
+        st[12] = st[12] +% 1
+        let block = ks.to_bytes()
+        if n - off >= 64 {
+            for q in 0..4 {
+                let v = simd<u8, 16>.load(data, off + q * 16) ^ simd<u8, 16>.load(&block, q * 16)
+                v.store(data, off + q * 16)
+            }
+        } else {
+            var j: usize = 0
+            while off + j < n {
+                data[off + j] = data[off + j] ^ block[j]
+                j += 1
+            }
         }
         off += 64
     }

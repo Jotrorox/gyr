@@ -153,6 +153,10 @@ static struct val val_reg(const struct a64_cg *g, uint32_t r)
 	} else if (l->kind == A64L_STACK) {
 		v.kind = V_STACK;
 		v.off = g->spill_base + l->off;
+	} else if (l->kind == A64L_REMAT) {
+		/* made where read (a mov), its write nothing (store_gpr) */
+		v.kind = V_IMM;
+		v.imm = norm_imm(l->imm, g->f->regs[r].ty);
 	} else {
 		v.kind = V_NONE;
 	}
@@ -287,6 +291,29 @@ static void norm_gpr(struct a64_cg *g, int rd, int rs, const struct type *t)
 		if (rd != rs)
 			EMIT(g, a64_mov_reg(1, rd, rs));
 	}
+}
+
+/* A value of at most 4 bytes C handed over (a C function's result, a
+ * parameter of a function C calls): C leaves the bits above its size
+ * unspecified; Mote's are its 32-bit form, normalised, and zero above
+ * bit 31 (what every W-form instruction writes), which the selector
+ * relies on (a widening cast of an unsigned value is no instruction). */
+static void norm_from_c(struct a64_cg *g, int rd, int rs, const struct type *t)
+{
+	uint32_t sz = t ? a64_scalar_size(t) : 8u;
+	if (!t || a64_is_float(t) || a64_reg_class(t) != A64C_GPR || sz > 4u) {
+		if (rd != rs)
+			EMIT(g, a64_mov_reg(1, rd, rs));
+		return;
+	}
+	if (sz == 4 || t->kind == TY_BOOL) {
+		if (t->kind == TY_BOOL)
+			EMIT(g, a64_uxtb(rd, rs));
+		else
+			EMIT(g, a64_mov_reg(0, rd, rs));
+		return;
+	}
+	norm_gpr(g, rd, rs, t);
 }
 
 static void copy_val(struct a64_cg *g, const struct val *d, const struct val *s)
@@ -511,6 +538,49 @@ static void emit_trap(struct a64_cg *g, int reason)
 	a64_emit_bl_sym(g->C, g->fn, trap_sym);
 }
 
+/* The label of a new out-of-line trap of the current instruction: a
+ * check branches to it when it fails, so that the path that passes
+ * falls through (no taken branch) and the trap's call is not in it. */
+static uint32_t trap_stub(struct a64_cg *g, int reason)
+{
+	if (g->nstubs == g->capstubs) {
+		uint32_t cap = g->capstubs ? 2u * g->capstubs : 16u;
+		struct a64_trap_stub *ns = arena_alloc(g->C->a, cap * sizeof *ns);
+		if (g->nstubs)
+			memcpy(ns, g->stubs, g->nstubs * sizeof *ns);
+		g->stubs = ns;
+		g->capstubs = cap;
+	}
+	struct a64_trap_stub *t = &g->stubs[g->nstubs++];
+	t->lbl = a64_label_new(g->C, g->fn);
+	t->word = g->fn->nwords;
+	t->reason = (uint8_t)reason;
+	t->sp = g->sp;
+	return t->lbl;
+}
+
+void a64_trap_stubs(struct a64_cg *g, int end)
+{
+	if (!g->nstubs || (!end && g->fn->nwords - g->stubs[0].word < A64_STUB_SPAN))
+		return;
+	uint32_t over = 0;
+	if (!end) {
+		over = a64_label_new(g->C, g->fn);
+		a64_emit_b_lbl(g->C, g->fn, over);
+	}
+	span keep = g->sp;
+	for (uint32_t k = 0; k < g->nstubs; k++) {
+		a64_label_place(g->fn, g->stubs[k].lbl);
+		g->sp = g->stubs[k].sp;
+		a64_mark_line(g->C, g->fn, g->sp);
+		emit_trap(g, g->stubs[k].reason);
+	}
+	g->sp = keep;
+	g->nstubs = 0;
+	if (!end)
+		a64_label_place(g->fn, over);
+}
+
 /* ---- Inline memory copy helper ------------------------------------------- */
 
 static void emit_copy_inline(struct a64_cg *g, int dst_reg, uint32_t dst_off,
@@ -680,6 +750,23 @@ void a64_gen_entry(struct a64_cg *g)
 		}
 	}
 	pmove(g, m, nm);
+	/* a function C calls: its narrow parameters as Mote holds them */
+	if (f->flags & (IRF_CCALLBACK | IRF_EXPORT)) {
+		for (uint32_t j = 0; j < fa->np && j < f->nregs; j++) {
+			struct type *t = f->regs[j].ty;
+			if ((j == 0 && f->sret) || fa->byval[j] || !t || a64_is_float(t) ||
+			    a64_reg_class(t) != A64C_GPR || a64_scalar_size(t) > 4u)
+				continue;
+			struct val v = val_reg(g, j);
+			if (v.kind == V_REG) {
+				norm_from_c(g, v.r[0], v.r[0], t);
+			} else if (v.kind == V_STACK) {
+				int r = load_gpr(g, &v, 0, A64_SCR0);
+				norm_from_c(g, r, r, t);
+				store_gpr(g, &v, 0, r);
+			}
+		}
+	}
 }
 
 /* ---- Comparisons --------------------------------------------------------- */
@@ -734,6 +821,12 @@ static void emit_cmp_flags(struct a64_cg *g, const struct type *t, const struct 
 		}
 		if ((imm & 0xFFFu) == 0 && (imm >> 12) < 4096u) {
 			EMIT(g, a64_cmp_imm(sf, ra, (uint32_t)(imm >> 12), 1));
+			return;
+		}
+		/* a small negative constant: cmn of its negation (the same flags) */
+		uint64_t neg = sf ? 0u - imm : ((0u - imm) & 0xFFFFFFFFULL);
+		if (neg && neg < 4096u) {
+			EMIT(g, a64_cmn_imm(sf, ra, (uint32_t)neg, 0));
 			return;
 		}
 	}
@@ -806,7 +899,91 @@ static void emit_ovf_flag(struct a64_cg *g, int op, const struct type *t,
 }
 
 
-static void gen_check(struct a64_cg *g, const struct ir_insn *in)
+static int same_opnd(const struct ir_opnd *x, const struct ir_opnd *y)
+{
+	return x->kind == y->kind && (x->kind == IRO_REG ? x->reg == y->reg : x->imm == y->imm);
+}
+
+/* check_add, check_sub or check_mul a, b right before the add, sub or mul
+ * of the same operands, of 4 or 8 bytes, into a register (docs/host.md
+ * §17): the operation once, into its register, and the branch to the trap
+ * on its flags (adds, subs; for mul the high half against the low). 1
+ * when done (g->skip_next set). */
+static int fuse_check_op(struct a64_cg *g, const struct ir_block *bl, uint32_t i,
+			 const struct ir_insn *in, const struct type *t)
+{
+	if (i + 1u >= bl->n || !t || a64_is_float(t))
+		return 0;
+	uint32_t sz = a64_scalar_size(t);
+	if (sz != 4 && sz != 8)
+		return 0;
+	const struct ir_insn *nx = &bl->ins[i + 1u];
+	int op = in->op == IR_CHECK_ADD ? IR_ADD : in->op == IR_CHECK_SUB ? IR_SUB : IR_MUL;
+	if (nx->op != op || nx->n != 2 || nx->dst == IR_NONE)
+		return 0;
+	struct type *dt = rty(g, nx->dst);
+	if (!dt || a64_is_float(dt) || a64_scalar_size(dt) != sz || a64_is_signed(dt) != a64_is_signed(t))
+		return 0;
+	const struct ir_opnd *x = &nx->a[0], *y = &nx->a[1];
+	if (!(same_opnd(&in->a[0], x) && same_opnd(&in->a[1], y))) {
+		if (op == IR_SUB || !(same_opnd(&in->a[0], y) && same_opnd(&in->a[1], x)))
+			return 0;
+	}
+	struct val d = dst_val(g, nx);
+	if (d.kind == V_NONE)
+		return 0;
+	int sf = sz == 8, sgn = a64_is_signed(t), cond;
+	struct val a = val_of(g, &in->a[0], t), b = val_of(g, &in->a[1], t);
+	if (op != IR_SUB && a.kind == V_IMM && b.kind != V_IMM) {
+		struct val tmp = a;   /* commutative: the constant second */
+		a = b;
+		b = tmp;
+	}
+	int ra = load_gpr(g, &a, 0, A64_SCR0);
+	int rd = dst_gpr(&d, 0, A64_SCR0);
+	if (op != IR_MUL && b.kind == V_IMM && (sf ? b.imm : (b.imm & 0xFFFFFFFFULL)) < 4096u) {
+		uint32_t imm = (uint32_t)(sf ? b.imm : (b.imm & 0xFFFFFFFFULL));
+		EMIT(g, op == IR_ADD ? a64_adds_imm(sf, rd, ra, imm, 0) : a64_subs_imm(sf, rd, ra, imm, 0));
+		cond = sgn ? A64_VS : op == IR_ADD ? A64_CS : A64_CC;
+	} else {
+		int rb = load_gpr(g, &b, 0, A64_SCR1);
+		if (op == IR_ADD) {
+			EMIT(g, a64_adds_reg(sf, rd, ra, rb, A64_LSL, 0));
+			cond = sgn ? A64_VS : A64_CS;
+		} else if (op == IR_SUB) {
+			EMIT(g, a64_subs_reg(sf, rd, ra, rb, A64_LSL, 0));
+			cond = sgn ? A64_VS : A64_CC;
+		} else if (sf) {
+			EMIT(g, sgn ? a64_smulh(A64_SCR2, ra, rb) : a64_umulh(A64_SCR2, ra, rb));
+			EMIT(g, a64_mul(1, rd, ra, rb));
+			if (sgn)
+				EMIT(g, a64_cmp_reg(1, A64_SCR2, rd, A64_ASR, 63));
+			else
+				EMIT(g, a64_cmp_imm(1, A64_SCR2, 0, 0));
+			cond = A64_NE;
+		} else {
+			/* the 64-bit product; it fits when its sign-extended (zero-
+			 * extended) low half is itself; then the low half alone */
+			EMIT(g, sgn ? a64_smull(rd, ra, rb) : a64_umull(rd, ra, rb));
+			if (sgn) {
+				EMIT(g, a64_subs_ext(1, A64_XZR, rd, rd, A64_SXTW, 0));
+			} else {
+				uint32_t imm13 = 0;
+				if (!a64_encode_bitmask(UINT64_C(0xFFFFFFFF00000000), 1, &imm13))
+					return 0;
+				EMIT(g, a64_tst_imm(1, rd, imm13));
+			}
+			EMIT(g, a64_mov_reg(0, rd, rd));
+			cond = A64_NE;
+		}
+	}
+	a64_emit_bcond_lbl(g->C, g->fn, cond, trap_stub(g, in->aux));
+	store_gpr(g, &d, 0, rd);
+	g->skip_next = 1;
+	return 1;
+}
+
+static void gen_check(struct a64_cg *g, const struct ir_block *bl, uint32_t i, const struct ir_insn *in)
 {
 	struct type *t = in->ty;
 	if (!t && in->n > 0)
@@ -816,13 +993,12 @@ static void gen_check(struct a64_cg *g, const struct ir_insn *in)
 	case IR_CHECK_ADD:
 	case IR_CHECK_SUB:
 	case IR_CHECK_MUL: {
+		if (fuse_check_op(g, bl, i, in, t))
+			break;
 		struct val a = val_of(g, &in->a[0], t);
 		struct val b = val_of(g, &in->a[1], t);
 		int cond = emit_ovf_cond(g, in->op, t, &a, &b);
-		uint32_t ok = a64_label_new(g->C, g->fn);
-		a64_emit_bcond_lbl(g->C, g->fn, cond ^ 1, ok);   /* AArch64 pairs a condition with its inverse */
-		emit_trap(g, in->aux);
-		a64_label_place(g->fn, ok);
+		a64_emit_bcond_lbl(g->C, g->fn, cond, trap_stub(g, in->aux));
 		break;
 	}
 	case IR_CHECK_DIV: {
@@ -830,10 +1006,7 @@ static void gen_check(struct a64_cg *g, const struct ir_insn *in)
 		int sf = (sz >= 8) ? 1 : 0;
 		struct val b = val_of(g, &in->a[1], t);
 		int rb = load_gpr(g, &b, 0, A64_SCR1);
-		uint32_t nz = a64_label_new(g->C, g->fn);
-		a64_emit_cbnz_lbl(g->C, g->fn, sf, rb, nz);
-		emit_trap(g, in->aux);
-		a64_label_place(g->fn, nz);
+		a64_emit_cbz_lbl(g->C, g->fn, sf, rb, trap_stub(g, in->aux));
 		if (a64_is_signed(t)) {
 			struct val a = val_of(g, &in->a[0], t);
 			int ra = load_gpr(g, &a, 0, A64_SCR0);
@@ -846,8 +1019,8 @@ static void gen_check(struct a64_cg *g, const struct ir_insn *in)
 			EMIT(g, a64_cmp_reg(sf, ra, A64_SCR2, A64_LSL, 0));
 			a64_emit_bcond_lbl(g->C, g->fn, A64_NE, ok);
 			EMIT(g, a64_cmn_imm(sf, rb, 1, 0)); /* rb == -1 */
-			a64_emit_bcond_lbl(g->C, g->fn, A64_NE, ok);
-			emit_trap(g, in->aux);   /* MIN / -1: the check's reason, div_zero (docs/ir.md §5) */
+			/* MIN / -1: the check's reason, div_zero (docs/ir.md §5) */
+			a64_emit_bcond_lbl(g->C, g->fn, A64_EQ, trap_stub(g, in->aux));
 			a64_label_place(g->fn, ok);
 		}
 		break;
@@ -863,12 +1036,9 @@ static void gen_check(struct a64_cg *g, const struct ir_insn *in)
 			      : (sz == 2) ? 0xFFFF8000ULL
 			      : (sz == 4) ? 0x80000000ULL
 			      : (UINT64_C(1) << 63);
-		uint32_t ok = a64_label_new(g->C, g->fn);
 		a64_emit_mov_imm(g->C, g->fn, sf, A64_SCR1, smin);
 		EMIT(g, a64_cmp_reg(sf, ra, A64_SCR1, A64_LSL, 0));
-		a64_emit_bcond_lbl(g->C, g->fn, A64_NE, ok);
-		emit_trap(g, in->aux);
-		a64_label_place(g->fn, ok);
+		a64_emit_bcond_lbl(g->C, g->fn, A64_EQ, trap_stub(g, in->aux));
 		break;
 	}
 	case IR_CHECK_SHIFT: {
@@ -877,11 +1047,8 @@ static void gen_check(struct a64_cg *g, const struct ir_insn *in)
 		int sf = (a64_scalar_size(nt) >= 8) ? 1 : 0;
 		struct val s = val_of(g, &in->a[0], nt);
 		int rs = load_gpr(g, &s, 0, A64_SCR0);
-		uint32_t ok = a64_label_new(g->C, g->fn);
 		EMIT(g, a64_cmp_imm(sf, rs, bits, 0));
-		a64_emit_bcond_lbl(g->C, g->fn, A64_LO, ok);
-		emit_trap(g, in->aux);
-		a64_label_place(g->fn, ok);
+		a64_emit_bcond_lbl(g->C, g->fn, A64_HS, trap_stub(g, in->aux));
 		break;
 	}
 	case IR_CHECK_LT:
@@ -890,7 +1057,6 @@ static void gen_check(struct a64_cg *g, const struct ir_insn *in)
 		int sf = (a64_scalar_size(ct) >= 8) ? 1 : 0;
 		struct val a = val_of(g, &in->a[0], ct);
 		struct val b = val_of(g, &in->a[1], ct);
-		uint32_t ok = a64_label_new(g->C, g->fn);
 		int cond = in->op == IR_CHECK_LT ? A64_LO : A64_LS;
 		if (a.kind == V_IMM && a.imm < 4096u && b.kind != V_IMM) {
 			/* check_le 64, len: cmp len, #64 and the condition swapped */
@@ -905,9 +1071,7 @@ static void gen_check(struct a64_cg *g, const struct ir_insn *in)
 			int rb = load_gpr(g, &b, 0, A64_SCR1);
 			EMIT(g, a64_cmp_reg(sf, ra, rb, A64_LSL, 0));
 		}
-		a64_emit_bcond_lbl(g->C, g->fn, cond, ok);
-		emit_trap(g, in->aux);
-		a64_label_place(g->fn, ok);
+		a64_emit_bcond_lbl(g->C, g->fn, cond ^ 1, trap_stub(g, in->aux));   /* AArch64 pairs a condition with its inverse */
 		break;
 	}
 	default:
@@ -1009,20 +1173,23 @@ static void gen_cast(struct a64_cg *g, const struct val *d, const struct val *a,
 	}
 
 	if (ts == 8 && fs < 8) {
+		/* an unsigned value of at most 4 bytes is zero above bit 31 in its
+		 * register (W-form writes; norm_from_c at the C boundary): itself */
+		int zx = !fsgn && !a64_is_endian_be(ft);
 		if (fs == 4) {
 			if (fsgn)
 				EMIT(g, a64_sxtw(rd, ra));
-			else
+			else if (!zx || rd != ra)
 				EMIT(g, a64_mov_reg(0, rd, ra)); /* zero-extends w -> x */
 		} else if (fs == 2) {
 			if (fsgn)
 				EMIT(g, a64_sxth(1, rd, ra));
-			else  /* zero-extended to 32 bits already (norm_gpr) */
+			else if (!zx || rd != ra)  /* zero-extended to 32 bits already (norm_gpr) */
 				EMIT(g, a64_mov_reg(0, rd, ra));
 		} else {
 			if (fsgn)
 				EMIT(g, a64_sxtb(1, rd, ra));
-			else  /* zero-extended to 32 bits already (norm_gpr) */
+			else if (!zx || rd != ra)  /* zero-extended to 32 bits already (norm_gpr) */
 				EMIT(g, a64_mov_reg(0, rd, ra));
 		}
 	} else if (ts == 4) {
@@ -1031,7 +1198,15 @@ static void gen_cast(struct a64_cg *g, const struct val *d, const struct val *a,
 		if (rd != ra || !(fs == 4 || (fs < 4 && !fsgn)) || a64_is_endian_be(ft))
 			EMIT(g, a64_mov_reg(0, rd, ra));
 	} else if (ts < 4) {
-		norm_gpr(g, rd, ra, tt);
+		/* widening a normalised narrow value: an unsigned one is its
+		 * value zero-extended, a signed one to a signed type its value
+		 * sign-extended (both to 32 bits): nothing to extend */
+		if (fs < ts && (!fsgn || tsgn) && !a64_is_endian_be(ft) && !a64_is_endian_be(tt)) {
+			if (rd != ra)
+				EMIT(g, a64_mov_reg(0, rd, ra));
+		} else {
+			norm_gpr(g, rd, ra, tt);
+		}
 	} else {
 		if (rd != ra)
 			EMIT(g, a64_mov_reg(1, rd, ra));
@@ -1041,6 +1216,171 @@ static void gen_cast(struct a64_cg *g, const struct val *d, const struct val *a,
 		emit_rev_bytes(g, rd, rd, ts, tsgn);
 
 	store_gpr(g, d, 0, rd);
+}
+
+/* ---- Bounds of unsigned values (docs/host.md §17) ------------------------- */
+
+/* The largest value of an unsigned integer type or bool; UINT64_MAX for a
+ * type not tracked (signed, float, references, aggregates). */
+static uint64_t ub_type_max(const struct type *t)
+{
+	if (!t)
+		return UINT64_MAX;
+	if (t->kind == TY_BOOL)
+		return 1;
+	if (t->kind != TY_INT || a64_is_signed(t) || a64_is_endian_be(t) || a64_is_float(t))
+		return UINT64_MAX;
+	uint32_t sz = a64_scalar_size(t);
+	return sz >= 8 || sz == 0 ? UINT64_MAX : (UINT64_C(1) << (8u * sz)) - 1u;
+}
+
+static uint64_t ub_opnd(const struct a64_cg *g, const struct ir_opnd *o, const struct type *t)
+{
+	if (o->kind == IRO_IMM) {
+		uint64_t m = ub_type_max(t);
+		return m == UINT64_MAX ? (uint64_t)o->imm : ((uint64_t)o->imm & m);
+	}
+	if (o->reg >= g->f->nregs)
+		return UINT64_MAX;
+	uint64_t m = ub_type_max(rty(g, o->reg));
+	return g->ub && g->ub[o->reg] < m ? g->ub[o->reg] : m;
+}
+
+/* The bound of what in computes before it is normalised to its type:
+ * UINT64_MAX when nothing is known (a signed type, a wrapping sub). */
+static uint64_t ub_raw(const struct a64_cg *g, const struct ir_insn *in)
+{
+	struct type *dt = in->dst != IR_NONE ? rty(g, in->dst) : NULL;
+	if (in->op == IR_CAST && dt && dt->kind == TY_INT && a64_is_signed(dt) && a64_scalar_size(dt) == 8 &&
+	    in->a[0].kind == IRO_REG) {
+		/* an unsigned value as an i64: the same bits, its bound theirs */
+		struct type *ft = rty(g, in->a[0].reg);
+		if (ft && ft->kind == TY_INT && !a64_is_signed(ft) && !a64_is_endian_be(ft))
+			return ub_opnd(g, &in->a[0], ft);
+		return UINT64_MAX;
+	}
+	if (ub_type_max(dt) == UINT64_MAX && !(dt && dt->kind == TY_INT && !a64_is_signed(dt) &&
+					       !a64_is_endian_be(dt)))
+		return UINT64_MAX;
+	uint64_t x = in->n > 0 ? ub_opnd(g, &in->a[0], dt) : UINT64_MAX;
+	uint64_t y = in->n > 1 ? ub_opnd(g, &in->a[1], dt) : UINT64_MAX;
+	switch (in->op) {
+	case IR_COPY:
+		return x;
+	case IR_ADD:
+		return x > UINT64_MAX - y ? UINT64_MAX : x + y;
+	case IR_MUL:
+		return x && y > UINT64_MAX / x ? UINT64_MAX : x * y;
+	case IR_AND:
+		return x < y ? x : y;
+	case IR_OR:
+	case IR_XOR: {
+		uint64_t m = x > y ? x : y;
+		return m == 0 ? 0 : m >> 63 ? UINT64_MAX : (UINT64_C(1) << (64 - __builtin_clzll(m))) - 1u;
+	}
+	case IR_SHL:
+		if (in->a[1].kind != IRO_IMM || in->a[1].imm < 0 || in->a[1].imm >= 64)
+			return UINT64_MAX;
+		return x > (UINT64_MAX >> in->a[1].imm) ? UINT64_MAX : x << in->a[1].imm;
+	case IR_SHR:
+		if (in->a[1].kind != IRO_IMM)
+			return x;
+		return in->a[1].imm >= 64 ? 0 : x >> in->a[1].imm;
+	case IR_DIV:
+		return x;
+	case IR_REM:
+		if (in->a[1].kind == IRO_IMM && y)
+			return x < y - 1u ? x : y - 1u;
+		return x;
+	case IR_CAST: {
+		struct type *ft = in->a[0].kind == IRO_REG ? rty(g, in->a[0].reg) : dt;
+		if (!ft || !(ft->kind == TY_BOOL || (ft->kind == TY_INT && !a64_is_signed(ft) &&
+						     !a64_is_endian_be(ft) && !a64_is_float(ft))))
+			return UINT64_MAX;
+		return ub_opnd(g, &in->a[0], ft);
+	}
+	case IR_EQ: case IR_NE: case IR_LT: case IR_LE: case IR_GT: case IR_GE:
+		return 1;
+	case IR_LEN: {
+		/* a capacity array's length: its prefix's bytes */
+		struct type *arr = in->a[0].kind == IRO_REG ? pointee(g, &in->a[0]) : NULL;
+		if (arr && arr->kind == TY_ARRAY && arr->sub == ARR_CAP) {
+			uint32_t pre;
+			cap_prefix(arr, &pre);
+			return pre >= 8 ? UINT64_MAX : (UINT64_C(1) << (8u * pre)) - 1u;
+		}
+		if (arr && arr->kind == TY_ARRAY && arr->sub != ARR_CAP && !a64_is_fat(rty(g, in->a[0].reg)))
+			return arr->len;
+		return UINT64_MAX;
+	}
+	default:
+		return UINT64_MAX;
+	}
+}
+
+/* in's bound, a sub right after the check_sub of its operands (which
+ * traps where it would wrap) the minuend's. */
+static uint64_t ub_raw_at(const struct a64_cg *g, const struct ir_block *bl, uint32_t i)
+{
+	const struct ir_insn *in = &bl->ins[i];
+	if (in->op == IR_SUB && i > 0 && bl->ins[i - 1u].op == IR_CHECK_SUB && in->n == 2 &&
+	    same_opnd(&bl->ins[i - 1u].a[0], &in->a[0]) && same_opnd(&bl->ins[i - 1u].a[1], &in->a[1])) {
+		struct type *dt = in->dst != IR_NONE ? rty(g, in->dst) : NULL;
+		if (dt && dt->kind == TY_INT && !a64_is_signed(dt) && !a64_is_endian_be(dt))
+			return ub_opnd(g, &in->a[0], dt);
+	}
+	return ub_raw(g, in);
+}
+
+/* Each unsigned register's bound over all its writes (a parameter: its
+ * type's), to a fixed point from below; a register still growing after
+ * UB_ROUNDS rounds goes to its type's largest value. An operation of a
+ * narrow type whose result keeps within its type needs no normalisation
+ * (the selector's uxtb and uxth). */
+#define UB_ROUNDS 8
+void a64_bounds(struct a64_cg *g)
+{
+	const struct ir_func *f = g->f;
+	uint32_t nr = f->nregs;
+	g->ub = arena_alloc(g->C->a, (nr + 1) * sizeof *g->ub);
+	uint8_t *top = arena_alloc(g->C->a, nr + 1);
+	for (uint32_t r = 0; r < nr; r++) {
+		g->ub[r] = r < f->nparams ? ub_type_max(f->regs[r].ty) : 0;
+		top[r] = 0;
+	}
+	for (uint32_t round = 0;; round++) {
+		int changed = 0;
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+				const struct ir_insn *in = &f->blocks[b].ins[i];
+				uint32_t d = in->dst;
+				if (d == IR_NONE || d >= nr || top[d])
+					continue;
+				uint64_t m = ub_type_max(f->regs[d].ty), v;
+				if (in->op == IR_CALL || in->op == IR_INTRINSIC || in->op == IR_LOAD)
+					v = m;
+				else
+					v = ub_raw_at(g, &f->blocks[b], i);
+				if (v > m)
+					v = m;
+				if (v > g->ub[d]) {
+					g->ub[d] = round >= UB_ROUNDS ? m : v;
+					if (round >= UB_ROUNDS)
+						top[d] = 1;
+					changed = 1;
+				}
+			}
+		if (!changed)
+			break;
+	}
+}
+
+/* Does in's result (of a type of fewer than 4 bytes) need normalising? */
+static int needs_norm(const struct a64_cg *g, const struct ir_insn *in)
+{
+	struct type *dt = in->dst != IR_NONE ? rty(g, in->dst) : NULL;
+	uint64_t m = ub_type_max(dt);
+	return m == UINT64_MAX || ub_raw(g, in) > m;
 }
 
 /* ---- Folds into the next instruction (docs/host.md §17) ----------------- */
@@ -1078,9 +1418,31 @@ static int amode_ok(uint32_t sz, int64_t off, int idx, unsigned shift)
  * the low 32 bits), as gen_load and gen_store do it at [base]; 0 when that
  * address is no addressing mode of it (nothing emitted). The value of a
  * store goes through SCR2: base and index may be SCR0 and SCR1. */
+/* The cast to 8 bytes right after the load ld that reads its result, its
+ * one use (an integer of fewer than 8 bytes, not byte-ordered), or NULL. */
+static const struct ir_insn *widen_after(const struct a64_cg *g, const struct ir_insn *ld)
+{
+	const struct ir_block *bl = &g->f->blocks[g->cur_block];
+	if (ld < bl->ins || ld >= bl->ins + bl->n || ld->dst == IR_NONE || ld->dst >= g->f->nregs ||
+	    g->uses[ld->dst] != 1)
+		return NULL;
+	uint32_t k = (uint32_t)(ld - bl->ins);
+	if (k + 1u >= bl->n || (g->comb && g->comb[g->ra.pos[g->cur_block] + k + 1u].skip))
+		return NULL;
+	const struct ir_insn *c = &bl->ins[k + 1u];
+	if (c->op != IR_CAST || c->a[0].kind != IRO_REG || c->a[0].reg != ld->dst || c->dst == IR_NONE)
+		return NULL;
+	struct type *ft = rty(g, ld->dst), *tt = rty(g, c->dst);
+	if (!ft || !tt || ft->kind != TY_INT || tt->kind != TY_INT || a64_is_endian_be(ft) ||
+	    a64_is_endian_be(tt) || a64_scalar_size(ft) >= 8 || a64_scalar_size(tt) != 8)
+		return NULL;
+	return c;
+}
+
 static int emit_folded_access_ext(struct a64_cg *g, const struct ir_insn *nx, int base, int64_t off,
 				  int idx, int ext, unsigned shift)
 {
+	g->widened = 0;
 	int sc = shift != 0;
 	uint32_t uo = (uint32_t)off;
 	if (nx->op == IR_LOAD) {
@@ -1116,23 +1478,52 @@ static int emit_folded_access_ext(struct a64_cg *g, const struct ir_insn *nx, in
 		}
 		uint32_t sz = a64_scalar_size(t);
 		int sgn = a64_is_signed(t);
-		if (!amode_ok(sz, off, idx, shift))
+		int unscaled = idx < 0 && !amode_ok(sz, off, idx, shift) && sz && !(sz & (sz - 1u)) &&
+			       off >= -256 && off < 256;
+		if (!amode_ok(sz, off, idx, shift) && !unscaled)
 			return 0;
+		/* the widening cast right after it, read once: the load itself
+		 * extends (ldrsw x, ldrsh x; a zero-extending one into the cast's
+		 * register), the cast skipped (g->widened) */
+		int wide = 0;
+		const struct ir_insn *wc = widen_after(g, nx);
+		if (wc && sz < 8 && !a64_is_endian_be(t)) {
+			struct val wd = dst_val(g, wc);
+			if (wd.kind != V_NONE) {
+				d = wd;
+				wide = sgn;
+				g->widened = 1;
+			}
+		}
 		int rd = dst_gpr(&d, 0, A64_SCR0);
-		if (idx < 0) {
+		int32_t so = (int32_t)off;
+		if (unscaled) {
 			if (sz == 1)
-				EMIT(g, sgn ? a64_ldrsb_uimm(0, rd, base, uo) : a64_ldrb_uimm(rd, base, uo));
+				EMIT(g, sgn ? a64_ldursb(wide, rd, base, so) : a64_ldurb(rd, base, so));
 			else if (sz == 2)
-				EMIT(g, sgn ? a64_ldrsh_uimm(0, rd, base, uo) : a64_ldrh_uimm(rd, base, uo));
+				EMIT(g, sgn ? a64_ldursh(wide, rd, base, so) : a64_ldurh(rd, base, so));
+			else if (sz == 4 && wide)
+				EMIT(g, a64_ldursw(rd, base, so));
+			else
+				EMIT(g, a64_ldur(sz == 8, rd, base, so));
+		} else if (idx < 0) {
+			if (sz == 1)
+				EMIT(g, sgn ? a64_ldrsb_uimm(wide, rd, base, uo) : a64_ldrb_uimm(rd, base, uo));
+			else if (sz == 2)
+				EMIT(g, sgn ? a64_ldrsh_uimm(wide, rd, base, uo) : a64_ldrh_uimm(rd, base, uo));
+			else if (sz == 4 && wide)
+				EMIT(g, a64_ldrsw_uimm(rd, base, uo));
 			else
 				EMIT(g, a64_ldr_uimm(sz == 8, rd, base, uo));
 		} else {
 			if (sz == 1)
-				EMIT(g, sgn ? a64_ldrsb_reg(0, rd, base, idx, ext, sc)
+				EMIT(g, sgn ? a64_ldrsb_reg(wide, rd, base, idx, ext, sc)
 					    : a64_ldrb_reg(rd, base, idx, ext, sc));
 			else if (sz == 2)
-				EMIT(g, sgn ? a64_ldrsh_reg(0, rd, base, idx, ext, sc)
+				EMIT(g, sgn ? a64_ldrsh_reg(wide, rd, base, idx, ext, sc)
 					    : a64_ldrh_reg(rd, base, idx, ext, sc));
+			else if (sz == 4 && wide)
+				EMIT(g, a64_ldrsw_reg(rd, base, idx, ext, sc));
 			else
 				EMIT(g, a64_ldr_reg(sz == 8, rd, base, idx, ext, sc));
 		}
@@ -1165,6 +1556,13 @@ static int emit_folded_access_ext(struct a64_cg *g, const struct ir_insn *nx, in
 		return 1;
 	}
 	uint32_t sz = a64_scalar_size(t);
+	if (idx < 0 && !amode_ok(sz, off, idx, shift) && sz && !(sz & (sz - 1u)) && off >= -256 && off < 256) {
+		int rv = load_gpr(g, &vv, 0, A64_SCR2);
+		int32_t so = (int32_t)off;
+		EMIT(g, sz == 1 ? a64_sturb(rv, base, so) : sz == 2 ? a64_sturh(rv, base, so)
+							       : a64_stur(sz == 8, rv, base, so));
+		return 1;
+	}
 	if (!amode_ok(sz, off, idx, shift))
 		return 0;
 	int rv = load_gpr(g, &vv, 0, A64_SCR2);
@@ -1208,6 +1606,22 @@ static uint32_t elem_layout(const struct a64_cg *g, const struct ir_opnd *base, 
 	return es;
 }
 
+/* Can the access acc (a scalar, at most 8 bytes) take [base, #off]? */
+static int access_fits(const struct a64_cg *g, const struct ir_insn *acc, uint32_t off)
+{
+	struct type *t = acc->op == IR_LOAD ? (acc->dst != IR_NONE ? rty(g, acc->dst) : NULL)
+					    : otype(g, &acc->a[1], NULL);
+	if (!t && acc->op == IR_STORE)
+		t = pointee(g, &acc->a[0]);
+	if (!t)
+		return 0;
+	enum a64_rclass c = a64_reg_class(t);
+	if (c != A64C_GPR && c != A64C_F32 && c != A64C_F64)
+		return 0;
+	uint32_t sz = c == A64C_F32 ? 4u : c == A64C_F64 ? 8u : a64_scalar_size(t);
+	return amode_ok(sz, (int64_t)off, -1, 0);
+}
+
 /* A widening cast of an unsigned integer of at most 4 bytes (in, at i)
  * whose one use is the index of the element right after it, whose one use
  * is the access after that: the access reads the cast's operand as its
@@ -1221,22 +1635,31 @@ static int fold_cast_index(struct a64_cg *g, const struct ir_block *bl, uint32_t
 	    a64_scalar_size(tt) != 8)
 		return 0;
 	const struct ir_insn *e = &bl->ins[i + 1u];
+	if (g->comb && g->comb[g->pos + 1u].skip)
+		return 0;   /* the element is a combined load's (a64_combine) */
 	if (e->op != IR_ELEM || e->a[1].kind != IRO_REG || e->a[1].reg != in->dst ||
 	    e->a[0].kind != IRO_REG || e->a[0].reg == in->dst)
 		return 0;
 	const struct ir_insn *acc = fold_access_of(g, bl, i + 1u, e);
 	uint32_t off = 0;
 	uint32_t es = elem_layout(g, &e->a[0], &off);
-	if (!acc || off || log2_exact(es) < 0)
+	if (!acc || log2_exact(es) < 0 || !access_fits(g, acc, off))
 		return 0;
 	struct type *prt = otype(g, &e->a[0], NULL);
 	struct val p = val_of(g, &e->a[0], prt ? prt : t_uint_bits(64));
 	int rp = load_gpr(g, &p, 0, A64_SCR0);
 	struct val ix = val_of(g, &in->a[0], ft);
 	int ri = load_gpr(g, &ix, 0, A64_SCR1);
-	if (!emit_folded_access_ext(g, acc, rp, 0, ri, A64_UXTW, (unsigned)log2_exact(es)))
+	if (off) {
+		/* a capacity array's element: base + extended index, the access at
+		 * the prefix's offset */
+		EMIT(g, a64_add_ext(1, A64_SCR0, rp, ri, A64_UXTW, (unsigned)log2_exact(es)));
+		if (!emit_folded_access(g, acc, A64_SCR0, (int64_t)off, -1, 0))
+			return 0;   /* cannot happen: access_fits */
+	} else if (!emit_folded_access_ext(g, acc, rp, 0, ri, A64_UXTW, (unsigned)log2_exact(es))) {
 		return 0;
-	g->skip_next = 2;
+	}
+	g->skip_next = 2 + g->widened;
 	return 1;
 }
 
@@ -1249,8 +1672,12 @@ static int fold_shift(struct a64_cg *g, const struct ir_block *bl, uint32_t i, c
 {
 	struct type *dt = rty(g, in->dst);
 	uint32_t sz = a64_scalar_size(dt);
-	if (sz < 4 || a64_is_float(dt) || in->a[0].kind != IRO_REG || i + 1u >= bl->n ||
-	    g->uses[in->dst] != 1)
+	if (a64_is_float(dt) || in->a[0].kind != IRO_REG || i + 1u >= bl->n || g->uses[in->dst] != 1)
+		return 0;
+	/* a narrow type: only where neither the shift nor what reads it needs
+	 * normalising (their results keep within the type, a64_bounds) */
+	int narrow = sz < 4;
+	if (narrow && (a64_is_signed(dt) || needs_norm(g, in) || needs_norm(g, &bl->ins[i + 1u])))
 		return 0;
 	int sf = sz >= 8;
 	uint32_t wbits = sf ? 64u : 32u, sh = (uint32_t)in->a[1].imm;
@@ -1259,7 +1686,7 @@ static int fold_shift(struct a64_cg *g, const struct ir_block *bl, uint32_t i, c
 	int left = in->op == IR_SHL, sgn = a64_is_signed(dt);
 	const struct ir_insn *nx = &bl->ins[i + 1u];
 	/* the rotate: shl x, k; shr x, W - k; or (either order, unsigned) */
-	if (!sgn && i + 2u < bl->n && (nx->op == IR_SHL || nx->op == IR_SHR) && nx->op != in->op &&
+	if (!sgn && !narrow && i + 2u < bl->n && (nx->op == IR_SHL || nx->op == IR_SHR) && nx->op != in->op &&
 	    nx->a[0].kind == IRO_REG && nx->a[0].reg == in->a[0].reg && nx->a[1].kind == IRO_IMM &&
 	    nx->a[1].imm == (int64_t)(wbits - sh) && nx->dst != IR_NONE && nx->dst != in->a[0].reg &&
 	    g->uses[nx->dst] == 1 && rty(g, nx->dst) == dt) {
@@ -1342,6 +1769,541 @@ static int fold_shift(struct a64_cg *g, const struct ir_block *bl, uint32_t i, c
 	return 1;
 }
 
+/* ---- Byte loads combined (docs/host.md §17) ------------------------------ */
+
+/* The instruction of block bl before index i that last writes r, or -1. */
+static int def_before(const struct ir_block *bl, uint32_t i, uint32_t r)
+{
+	for (uint32_t k = i; k-- > 0;)
+		if (bl->ins[k].dst == r)
+			return (int)k;
+	return -1;
+}
+
+/* Is reg r written in bl between (lo, hi)? */
+static int written_between(const struct ir_block *bl, uint32_t lo, uint32_t hi, uint32_t r)
+{
+	for (uint32_t k = lo + 1u; k < hi; k++)
+		if (bl->ins[k].dst == r)
+			return 1;
+	return 0;
+}
+
+#define COMB_MAX_LEAVES 8
+#define COMB_MAX_NODES 32
+
+/* One leaf of an or-tree: (u8 load of elem P, I) as T, shifted left by
+ * sh; I an immediate or a register plus an immediate (k). */
+struct comb_leaf {
+	uint32_t load, cast, shl, elem, add;   /* instruction indices (UINT32_MAX: none) */
+	uint32_t p;                       /* the array's register */
+	int idx_reg;                      /* the index's register, or -1 */
+	int64_t k;                        /* the byte offset beside it */
+	uint32_t sh;
+};
+
+static int comb_leaf_of(const struct a64_cg *g, const struct ir_block *bl, uint32_t root,
+			uint32_t user, uint32_t r, struct comb_leaf *lf)
+{
+	int d = def_before(bl, user, r);
+	if (d < 0 || g->uses[r] != 1)
+		return 0;
+	const struct ir_insn *in = &bl->ins[d];
+	lf->shl = UINT32_MAX;
+	lf->add = UINT32_MAX;
+	lf->sh = 0;
+	if (in->op == IR_SHL && in->a[1].kind == IRO_IMM && in->a[0].kind == IRO_REG && in->a[1].imm > 0 &&
+	    in->a[1].imm < 64) {
+		lf->shl = (uint32_t)d;
+		lf->sh = (uint32_t)in->a[1].imm;
+		r = in->a[0].reg;
+		d = def_before(bl, (uint32_t)d, r);
+		if (d < 0 || g->uses[r] != 1)
+			return 0;
+		in = &bl->ins[d];
+	}
+	if (in->op != IR_CAST || in->a[0].kind != IRO_REG)
+		return 0;
+	struct type *ft = rty(g, in->a[0].reg), *tt = rty(g, in->dst);
+	if (!ft || ft->kind != TY_INT || a64_is_signed(ft) || a64_scalar_size(ft) != 1 || !tt ||
+	    tt->kind != TY_INT || a64_is_signed(tt) || a64_is_endian_be(tt))
+		return 0;
+	lf->cast = (uint32_t)d;
+	r = in->a[0].reg;
+	d = def_before(bl, (uint32_t)d, r);
+	if (d < 0 || g->uses[r] != 1)
+		return 0;
+	in = &bl->ins[d];
+	if (in->op != IR_LOAD || in->a[0].kind != IRO_REG || (in->space != IRS_RAM && in->space != IRS_FLASH &&
+								  in->space != IRS_NONE))
+		return 0;
+	lf->load = (uint32_t)d;
+	r = in->a[0].reg;
+	d = def_before(bl, (uint32_t)d, r);
+	if (d < 0 || g->uses[r] != 1)
+		return 0;
+	in = &bl->ins[d];
+	if (in->op != IR_ELEM || in->a[0].kind != IRO_REG)
+		return 0;
+	uint32_t off = 0, es = elem_layout(g, &in->a[0], &off);
+	if (es != 1)
+		return 0;
+	lf->elem = (uint32_t)d;
+	lf->p = in->a[0].reg;
+	if (in->a[1].kind == IRO_IMM) {
+		lf->idx_reg = -1;
+		lf->k = (int64_t)off + in->a[1].imm;
+		return 1;
+	}
+	/* a register index: itself, or an add of a register and an immediate
+	 * in this block whose register is not written before the root */
+	uint32_t x = in->a[1].reg;
+	int xd = def_before(bl, (uint32_t)d, x);
+	lf->idx_reg = (int)x;
+	lf->k = (int64_t)off;
+	if (xd >= 0 && bl->ins[xd].op == IR_ADD && bl->ins[xd].a[0].kind == IRO_REG &&
+	    bl->ins[xd].a[1].kind == IRO_IMM && bl->ins[xd].a[1].imm >= 0 && bl->ins[xd].a[1].imm < 4096 &&
+	    !written_between(bl, (uint32_t)xd, root, bl->ins[xd].a[0].reg)) {
+		lf->idx_reg = (int)bl->ins[xd].a[0].reg;
+		lf->k += bl->ins[xd].a[1].imm;
+		if (g->uses[x] == 1)
+			lf->add = (uint32_t)xd;   /* the element's alone: it goes too */
+	} else if (written_between(bl, (uint32_t)d, root, x)) {
+		return 0;
+	}
+	return 1;
+}
+
+/* An or of byte loads (b[k] | b[k+1] << 8 | …, or the bytes the other way
+ * round) whose result is read by no other or: one load of 2, 4 or 8
+ * bytes at its root, reversed for the big-endian order (rev). Marks the
+ * loads, casts, shifts, element addresses and inner ors it replaces; no
+ * store, call or intrinsic may be between its first load and its root. */
+void a64_combine(struct a64_cg *g)
+{
+	const struct ir_func *f = g->f;
+	g->comb = NULL;
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		const struct ir_block *bl = &f->blocks[b];
+		for (uint32_t i = 0; i < bl->n; i++) {
+			const struct ir_insn *in = &bl->ins[i];
+			if (in->op != IR_OR || in->dst == IR_NONE || in->n != 2)
+				continue;
+			struct type *dt = rty(g, in->dst);
+			if (!dt || dt->kind != TY_INT || a64_is_signed(dt) || a64_is_endian_be(dt) ||
+			    a64_scalar_size(dt) < 2)
+				continue;
+			/* the root: no or right after reads it (it would be the root) */
+			if (g->uses[in->dst] == 1 && i + 1u < bl->n && bl->ins[i + 1u].op == IR_OR)
+				continue;
+			uint32_t stack[COMB_MAX_NODES], ns = 0, nodes[COMB_MAX_NODES], nn = 0;
+			struct comb_leaf lv[COMB_MAX_LEAVES];
+			uint32_t nl = 0;
+			int bad = 0;
+			stack[ns++] = i;
+			while (ns && !bad) {
+				uint32_t o = stack[--ns];
+				nodes[nn++] = o;
+				for (uint32_t k = 0; k < 2 && !bad; k++) {
+					const struct ir_opnd *op = &bl->ins[o].a[k];
+					if (op->kind != IRO_REG) {
+						bad = 1;
+						break;
+					}
+					int d = def_before(bl, o, op->reg);
+					if (d >= 0 && bl->ins[d].op == IR_OR && g->uses[op->reg] == 1 &&
+					    rty(g, op->reg) == dt && nn + ns < COMB_MAX_NODES) {
+						stack[ns++] = (uint32_t)d;
+						continue;
+					}
+					if (nl == COMB_MAX_LEAVES || !comb_leaf_of(g, bl, i, o, op->reg, &lv[nl])) {
+						bad = 1;
+						break;
+					}
+					nl++;
+				}
+			}
+			if (bad || (nl != 2 && nl != 4 && nl != 8) || nl > a64_scalar_size(dt))
+				continue;
+			/* one array, one index register, the offsets k0 .. k0 + n − 1 */
+			int64_t k0 = lv[0].k;
+			for (uint32_t j = 1; j < nl; j++)
+				if (lv[j].k < k0)
+					k0 = lv[j].k;
+			uint32_t seen = 0;
+			int le = 1, be = 1;
+			for (uint32_t j = 0; j < nl && !bad; j++) {
+				int64_t at = lv[j].k - k0;
+				if (lv[j].p != lv[0].p || lv[j].idx_reg != lv[0].idx_reg || at < 0 || at >= (int64_t)nl ||
+				    (seen >> at) & 1u)
+					bad = 1;
+				else
+					seen |= 1u << at;
+				if (lv[j].sh != 8u * (uint32_t)at)
+					le = 0;
+				if (lv[j].sh != 8u * (nl - 1u - (uint32_t)at))
+					be = 0;
+			}
+			if (bad || !(le || be) || k0 < 0)
+				continue;
+			/* nothing writes memory between the first load and the root,
+			 * nor the array's or the index's register */
+			uint32_t first = i;
+			for (uint32_t j = 0; j < nl; j++) {
+				uint32_t lo = lv[j].elem;
+				if (lo < first)
+					first = lo;
+			}
+			for (uint32_t k = first; k < i && !bad; k++) {
+				int op = bl->ins[k].op;
+				if (op == IR_STORE || op == IR_CALL || op == IR_INTRINSIC || op == IR_MEMCPY ||
+				    op == IR_FILL || op == IR_SET_LEN || op == IR_SET_TAG || op == IR_FIELD_RMW ||
+				    op == IR_ISR_ENTER)
+					bad = 1;
+				if (bl->ins[k].dst == lv[0].p ||
+				    (lv[0].idx_reg >= 0 && bl->ins[k].dst == (uint32_t)lv[0].idx_reg))
+					bad = 1;
+			}
+			if (bad)
+				continue;
+			uint32_t base = 1, tot = 1;   /* the allocator's positions */
+			for (uint32_t k = 0; k < f->nblocks; k++) {
+				if (k == b)
+					base = tot;
+				tot += f->blocks[k].n;
+			}
+			if (!g->comb) {
+				g->comb = arena_alloc(g->C->a, (tot + 1) * sizeof *g->comb);
+				memset(g->comb, 0, (tot + 1) * sizeof *g->comb);
+			}
+			for (uint32_t j = 0; j < nl; j++) {
+				g->comb[base + lv[j].load].skip = 1;
+				g->comb[base + lv[j].cast].skip = 1;
+				g->comb[base + lv[j].elem].skip = 1;
+				if (lv[j].shl != UINT32_MAX)
+					g->comb[base + lv[j].shl].skip = 1;
+				if (lv[j].add != UINT32_MAX)
+					g->comb[base + lv[j].add].skip = 1;
+			}
+			for (uint32_t j = 1; j < nn; j++)
+				g->comb[base + nodes[j]].skip = 1;
+			struct a64_comb *c = &g->comb[base + i];
+			c->root = 1;
+			c->n = (uint8_t)nl;
+			c->be = (uint8_t)(!le);
+			c->p = lv[0].p;
+			c->idx = lv[0].idx_reg;
+			c->k = k0;
+		}
+	}
+	/* An access whose address (a field's, a payload's, an element's at an
+	 * immediate index) an earlier instruction of its block computes, read
+	 * by it alone, its base not written between: the access at [base,
+	 * #offset] there, the address instruction gone (the scheduler moves
+	 * loads away from their addresses; next to each other the fold above
+	 * applies). */
+	uint32_t base = 1;
+	for (uint32_t b = 0; b < f->nblocks; base += f->blocks[b].n, b++) {
+		const struct ir_block *bl = &f->blocks[b];
+		for (uint32_t i = 1; i < bl->n; i++) {
+			const struct ir_insn *in = &bl->ins[i];
+			if ((in->op != IR_LOAD && in->op != IR_STORE) || in->a[0].kind != IRO_REG ||
+			    in->space == IRS_IO || (in->op == IR_STORE && g->C->check_roots) ||
+			    in->a[0].reg >= f->nregs || g->uses[in->a[0].reg] != 1)
+				continue;
+			struct type *vt = in->op == IR_LOAD ? (in->dst != IR_NONE ? rty(g, in->dst) : NULL)
+							    : otype(g, &in->a[1], NULL);
+			enum a64_rclass vc = vt ? a64_reg_class(vt) : A64C_NONE;
+			if (vc != A64C_GPR && vc != A64C_PAIR && vc != A64C_F32 && vc != A64C_F64)
+				continue;
+			int d = def_before(bl, i, in->a[0].reg);
+			if (d < 0 || (uint32_t)d + 1u == i)
+				continue;
+			const struct ir_insn *ad = &bl->ins[d];
+			if ((ad->op != IR_FIELD && ad->op != IR_PAYLOAD && ad->op != IR_ELEM) || ad->n < 1 ||
+			    ad->a[0].kind != IRO_REG || written_between(bl, (uint32_t)d, i, ad->a[0].reg) ||
+			    (g->comb && (g->comb[base + d].skip || g->comb[base + i].skip || g->comb[base + i].root)))
+				continue;
+			int64_t off;
+			if (ad->op == IR_FIELD || ad->op == IR_PAYLOAD) {
+				struct type *pt = pointee(g, &ad->a[0]);
+				if (!pt)
+					continue;
+				off = (int64_t)field_off(pt, ad);
+			} else if (ad->op == IR_ELEM && ad->a[1].kind == IRO_IMM) {
+				uint32_t pre = 0, es = elem_layout(g, &ad->a[0], &pre);
+				off = (int64_t)pre + ad->a[1].imm * (int64_t)es;
+			} else {
+				continue;
+			}
+			if (off < 0 || off >= 32760)
+				continue;
+			if (!g->comb) {
+				uint32_t tot = 1;
+				for (uint32_t k = 0; k < f->nblocks; k++)
+					tot += f->blocks[k].n;
+				g->comb = arena_alloc(g->C->a, (tot + 1) * sizeof *g->comb);
+				memset(g->comb, 0, (tot + 1) * sizeof *g->comb);
+			}
+			g->comb[base + d].skip = 1;
+			g->comb[base + i].adist = 1;
+			g->comb[base + i].p = ad->a[0].reg;
+			g->comb[base + i].idx = -1;
+			g->comb[base + i].k = off;
+		}
+	}
+}
+
+/* An access at a distance from its address (a64_combine): [base, #off]. */
+static void gen_access_at(struct a64_cg *g, const struct ir_insn *in, const struct a64_comb *c)
+{
+	struct val pv = val_reg(g, c->p);
+	int rp = load_gpr(g, &pv, 0, A64_SCR0);
+	if (emit_folded_access(g, in, rp, c->k, -1, 0)) {
+		g->skip_next = g->widened;
+		return;
+	}
+	a64_emit_add_imm(g->C, g->fn, A64_SCR1, rp, c->k, A64_SCR2);
+	if (emit_folded_access(g, in, A64_SCR1, 0, -1, 0))
+		g->skip_next = g->widened;
+	else
+		unsupported(g, "an access at a distance from its address");
+}
+
+/* The combined load at its root (a64_combine). */
+static void gen_combined(struct a64_cg *g, const struct ir_insn *in, const struct a64_comb *c)
+{
+	struct val d = dst_val(g, in);
+	if (d.kind == V_NONE)
+		return;
+	struct val pv = val_reg(g, c->p);
+	int rp = load_gpr(g, &pv, 0, A64_SCR0);
+	int base = rp;
+	if (c->idx >= 0 && c->k != 0) {
+		struct val iv = val_reg(g, (uint32_t)c->idx);
+		int ri = load_gpr(g, &iv, 0, A64_SCR1);
+		EMIT(g, a64_add_reg(1, A64_SCR0, rp, ri, A64_LSL, 0));
+		base = A64_SCR0;
+	}
+	int rd = dst_gpr(&d, 0, A64_SCR0);
+	uint32_t n = c->n;
+	int64_t k = c->k;
+	if (c->idx >= 0 && k == 0) {   /* [array, index] */
+		struct val iv = val_reg(g, (uint32_t)c->idx);
+		int ri = load_gpr(g, &iv, 0, A64_SCR1);
+		EMIT(g, n == 8 ? a64_ldr_reg(1, rd, rp, ri, A64_UXTX, 0) : n == 4 ? a64_ldr_reg(0, rd, rp, ri, A64_UXTX, 0)
+								 : a64_ldrh_reg(rd, rp, ri, A64_UXTX, 0));
+	} else if (k % (int64_t)n == 0 && k / (int64_t)n < 4096) {
+		uint32_t o = (uint32_t)k;
+		EMIT(g, n == 8 ? a64_ldr_uimm(1, rd, base, o) : n == 4 ? a64_ldr_uimm(0, rd, base, o)
+								 : a64_ldrh_uimm(rd, base, o));
+	} else if (k < 256) {
+		EMIT(g, n == 8 ? a64_ldur(1, rd, base, (int32_t)k) : n == 4 ? a64_ldur(0, rd, base, (int32_t)k)
+								 : a64_ldurh(rd, base, (int32_t)k));
+	} else {
+		a64_emit_add_imm(g->C, g->fn, A64_SCR0, base, k, A64_SCR1);
+		EMIT(g, n == 8 ? a64_ldr_uimm(1, rd, A64_SCR0, 0) : n == 4 ? a64_ldr_uimm(0, rd, A64_SCR0, 0)
+								 : a64_ldrh_uimm(rd, A64_SCR0, 0));
+	}
+	if (c->be)
+		EMIT(g, n == 8 ? a64_rev(1, rd, rd) : n == 4 ? a64_rev(0, rd, rd) : a64_rev16(0, rd, rd));
+	store_gpr(g, &d, 0, rd);
+}
+
+/* ---- Division by a constant (docs/host.md §17) ---------------------------- */
+
+/* floor(2^e / d) as hi:lo and its remainder, e ≤ 127, d ≥ 3 (long division). */
+static void pow2_divmod(unsigned e, uint64_t d, uint64_t *hi, uint64_t *lo, uint64_t *rem)
+{
+	uint64_t r = 0, qh = 0, ql = 0;
+	for (int bit = (int)e; bit >= 0; bit--) {
+		int carry = (r >> 63) != 0;
+		r = (r << 1) | (bit == (int)e ? 1u : 0u);
+		qh = (qh << 1) | (ql >> 63);
+		ql <<= 1;
+		if (carry || r >= d) {
+			r -= d;
+			ql |= 1u;
+		}
+	}
+	*hi = qh;
+	*lo = ql;
+	*rem = r;
+}
+
+/* The unsigned reciprocal of d ≥ 3 for dividends below 2^k (k ≤ 64): the
+ * least s with m = ceil(2^(64+s) / d), m d − 2^(64+s) ≤ 2^(64+s−k), so
+ * that n / d = (n m) >> (64 + s) for every such n (Granlund and
+ * Montgomery). m has 65 bits at most: *hi its bit 64. */
+static void magic_u(uint64_t d, unsigned k, uint64_t *m, int *hi, unsigned *s)
+{
+	for (unsigned sh = 0; sh < 64; sh++) {
+		uint64_t qh, ql, r;
+		pow2_divmod(64u + sh, d, &qh, &ql, &r);
+		uint64_t e = r ? d - r : 0;
+		if (r && ++ql == 0)
+			qh++;
+		unsigned slack = 64u + sh - k;
+		if (slack >= 64u || e <= (UINT64_C(1) << slack)) {
+			*m = ql;
+			*hi = qh != 0;
+			*s = sh;
+			return;
+		}
+	}
+	*m = 0;
+	*hi = 1;
+	*s = 64;
+}
+
+/* The signed reciprocal of d (|d| ≥ 2) for 64-bit dividends (Hacker's
+ * Delight §10-6): n / d = mulhs(n, M) (+ n when d > 0 > M, − n when
+ * d < 0 < M), shifted right arithmetically by s, plus its sign bit. */
+static void magic_s(int64_t d, int64_t *mag, unsigned *s)
+{
+	const uint64_t two63 = UINT64_C(1) << 63;
+	uint64_t ad = d < 0 ? 0u - (uint64_t)d : (uint64_t)d;
+	uint64_t t = two63 + ((uint64_t)d >> 63);
+	uint64_t anc = t - 1u - t % ad;
+	unsigned p = 63;
+	uint64_t q1 = two63 / anc, r1 = two63 - q1 * anc;
+	uint64_t q2 = two63 / ad, r2 = two63 - q2 * ad;
+	uint64_t delta;
+	do {
+		p++;
+		q1 *= 2u;
+		r1 *= 2u;
+		if (r1 >= anc) {
+			q1++;
+			r1 -= anc;
+		}
+		q2 *= 2u;
+		r2 *= 2u;
+		if (r2 >= ad) {
+			q2++;
+			r2 -= ad;
+		}
+		delta = ad - r2;
+	} while (q1 < delta || (q1 == delta && r1 == 0));
+	uint64_t mm = q2 + 1u;
+	*mag = (int64_t)(d < 0 ? 0u - mm : mm);
+	*s = p - 64u;
+}
+
+/* a / c or a % c, c a constant that is not a power of two (unsigned) or
+ * not 0, 1 or −1 (signed), as a multiply by its reciprocal: umulh or
+ * smulh and shifts, the remainder by msub. 1 when emitted. Uses SCR0 (the
+ * dividend extended to 64 bits), SCR1 and SCR2. */
+static int gen_div_const(struct a64_cg *g, const struct ir_insn *in, const struct type *dt,
+			 const struct val *d, const struct val *a, uint64_t cv)
+{
+	uint32_t sz = a64_scalar_size(dt);
+	int sf = sz >= 8, sgn = a64_is_signed(dt), rem = in->op == IR_REM;
+	int rd = dst_gpr(d, 0, A64_SCR0);
+	int ra = load_gpr(g, a, 0, A64_SCR0);
+	if (!sgn) {
+		uint64_t dv = sf ? cv : (cv & 0xFFFFFFFFULL);
+		if (dv < 3 || !(dv & (dv - 1u)))
+			return 0;
+		int n = ra;
+		if (!sf) {   /* the dividend as 64 bits */
+			EMIT(g, a64_mov_reg(0, A64_SCR0, ra));
+			n = A64_SCR0;
+		}
+		uint64_t m;
+		int hi;
+		unsigned s, pre = 0;
+		magic_u(dv, sf ? 64u : 32u, &m, &hi, &s);
+		if (hi && !(dv & 1u)) {
+			/* an even divisor: the dividend shifted first needs fewer bits */
+			unsigned z = (unsigned)__builtin_ctzll(dv);
+			uint64_t m2;
+			int hi2;
+			unsigned s2;
+			magic_u(dv >> z, (sf ? 64u : 32u) - z, &m2, &hi2, &s2);
+			if (!hi2) {
+				m = m2;
+				hi = 0;
+				s = s2;
+				pre = z;
+			}
+		}
+		int q = rem ? A64_SCR2 : rd;
+		if (!hi) {
+			int nn = n;
+			if (pre) {
+				EMIT(g, a64_lsr_imm(1, A64_SCR2, n, pre));
+				nn = A64_SCR2;
+			}
+			a64_emit_mov_imm(g->C, g->fn, 1, A64_SCR1, m);
+			EMIT(g, a64_umulh(s ? A64_SCR2 : q, nn, A64_SCR1));
+			if (s)
+				EMIT(g, a64_lsr_imm(1, q, A64_SCR2, s));
+		} else {
+			/* m − 2^64 in a register: t = mulhi; q = (t + ((n − t) >> 1)) >> (s − 1) */
+			a64_emit_mov_imm(g->C, g->fn, 1, A64_SCR1, m);
+			EMIT(g, a64_umulh(A64_SCR2, n, A64_SCR1));
+			EMIT(g, a64_sub_reg(1, A64_SCR1, n, A64_SCR2, A64_LSL, 0));
+			EMIT(g, a64_add_reg(1, A64_SCR2, A64_SCR2, A64_SCR1, A64_LSR, 1));
+			EMIT(g, a64_lsr_imm(1, q, A64_SCR2, s - 1u));
+		}
+		if (rem) {
+			a64_emit_mov_imm(g->C, g->fn, 1, A64_SCR1, dv);
+			EMIT(g, a64_msub(sf, rd, A64_SCR2, A64_SCR1, n));
+		}
+		store_gpr(g, d, 0, rd);
+		return 1;
+	}
+	int64_t dv = sf ? (int64_t)cv : (int64_t)(int32_t)(uint32_t)cv;
+	if (dv == 0 || dv == 1 || dv == -1 || (!sf && dv == INT32_MIN) || (sf && dv == INT64_MIN))
+		return 0;
+	int k = dv > 0 ? log2_exact((uint64_t)dv) : -1;
+	if (k > 0) {
+		/* a power of two: the bias 2^k − 1 added to a negative dividend */
+		unsigned nb = sf ? 64u : 32u;
+		EMIT(g, a64_asr_imm(sf, A64_SCR2, ra, nb - 1u));
+		EMIT(g, a64_add_reg(sf, A64_SCR2, ra, A64_SCR2, A64_LSR, nb - (unsigned)k));
+		if (!rem) {
+			EMIT(g, a64_asr_imm(sf, rd, A64_SCR2, (unsigned)k));
+		} else {
+			uint32_t imm13 = 0;
+			if (!a64_encode_bitmask(sf ? ~((UINT64_C(1) << k) - 1u)
+						   : (~((UINT64_C(1) << k) - 1u) & 0xFFFFFFFFULL), sf, &imm13))
+				return 0;   /* cannot happen: a run of ones */
+			EMIT(g, a64_and_imm(sf, A64_SCR2, A64_SCR2, imm13));
+			EMIT(g, a64_sub_reg(sf, rd, ra, A64_SCR2, A64_LSL, 0));
+		}
+		store_gpr(g, d, 0, rd);   /* in the type's range: normalised */
+		return 1;
+	}
+	int n = ra;
+	if (!sf) {   /* the dividend sign-extended to 64 bits */
+		EMIT(g, a64_sxtw(A64_SCR0, ra));
+		n = A64_SCR0;
+	}
+	int64_t mag;
+	unsigned s;
+	magic_s(dv, &mag, &s);
+	a64_emit_mov_imm(g->C, g->fn, 1, A64_SCR1, (uint64_t)mag);
+	EMIT(g, a64_smulh(A64_SCR2, n, A64_SCR1));
+	if (dv > 0 && mag < 0)
+		EMIT(g, a64_add_reg(1, A64_SCR2, A64_SCR2, n, A64_LSL, 0));
+	else if (dv < 0 && mag > 0)
+		EMIT(g, a64_sub_reg(1, A64_SCR2, A64_SCR2, n, A64_LSL, 0));
+	if (s)
+		EMIT(g, a64_asr_imm(1, A64_SCR2, A64_SCR2, s));
+	/* plus 1 when negative: the quotient fits the type, so its 32-bit
+	 * form's bit 31 is its sign */
+	int q = rem ? A64_SCR2 : rd;
+	EMIT(g, a64_add_reg(sf, q, A64_SCR2, A64_SCR2, A64_LSR, sf ? 63u : 31u));
+	if (rem) {
+		a64_emit_mov_imm(g->C, g->fn, 1, A64_SCR1, (uint64_t)dv);
+		EMIT(g, a64_msub(sf, rd, A64_SCR2, A64_SCR1, n));
+	}
+	store_gpr(g, d, 0, rd);   /* in the type's range: normalised */
+	return 1;
+}
+
 /* ---- Loads & Stores (with --check-roots instrumentation) ----------------- */
 
 static void gen_load(struct a64_cg *g, const struct ir_insn *in)
@@ -1376,13 +2338,24 @@ static void gen_load(struct a64_cg *g, const struct ir_insn *in)
 	}
 	uint32_t sz = a64_scalar_size(t);
 	int sgn = a64_is_signed(t);
+	/* the widening cast right after it (widen_after): the load extends */
+	int wide = 0;
+	const struct ir_insn *wc = sz < 8 && !a64_is_endian_be(t) ? widen_after(g, in) : NULL;
+	if (wc) {
+		struct val wd = dst_val(g, wc);
+		if (wd.kind != V_NONE) {
+			d = wd;
+			wide = sgn;
+			g->skip_next = 1;
+		}
+	}
 	int rd = dst_gpr(&d, 0, A64_SCR0);
 	if (sz == 1)
-		EMIT(g, sgn ? a64_ldrsb_uimm(0, rd, rbase, 0) : a64_ldrb_uimm(rd, rbase, 0));
+		EMIT(g, sgn ? a64_ldrsb_uimm(wide, rd, rbase, 0) : a64_ldrb_uimm(rd, rbase, 0));
 	else if (sz == 2)
-		EMIT(g, sgn ? a64_ldrsh_uimm(0, rd, rbase, 0) : a64_ldrh_uimm(rd, rbase, 0));
+		EMIT(g, sgn ? a64_ldrsh_uimm(wide, rd, rbase, 0) : a64_ldrh_uimm(rd, rbase, 0));
 	else if (sz == 4)
-		EMIT(g, a64_ldr_uimm(0, rd, rbase, 0));
+		EMIT(g, wide ? a64_ldrsw_uimm(rd, rbase, 0) : a64_ldr_uimm(0, rd, rbase, 0));
 	else
 		EMIT(g, a64_ldr_uimm(1, rd, rbase, 0));
 	store_gpr(g, &d, 0, rd);
@@ -1708,6 +2681,12 @@ static void gen_call(struct a64_cg *g, const struct ir_insn *in)
 			store_gpr(g, &d, 0, A64_X0);
 			store_gpr(g, &d, 1, A64_X1);
 		}
+	} else if (base || (cf->flags & IRF_EXTERN)) {
+		/* C's result, or maybe C's (a function value) */
+		struct type *rt = in->dst < g->f->nregs ? rty(g, in->dst) : NULL;
+		int rd = dst_gpr(&d, 0, A64_SCR0);
+		norm_from_c(g, rd, A64_X0, rt);
+		store_gpr(g, &d, 0, rd);
 	} else {
 		store_gpr(g, &d, 0, A64_X0);
 	}
@@ -1935,8 +2914,11 @@ static void gen_host_call(struct a64_cg *g, const struct ir_insn *in)
 		a64_emit_call_import(g->C, g->fn, in->name, lib);
 	}
 	struct val d = dst_val(g, in);
-	if (d.kind != V_NONE)
-		store_gpr(g, &d, 0, A64_X0);
+	if (d.kind != V_NONE) {
+		int rd = dst_gpr(&d, 0, A64_SCR0);
+		norm_from_c(g, rd, A64_X0, rty(g, in->dst));
+		store_gpr(g, &d, 0, rd);
+	}
 }
 
 static void gen_intrinsic(struct a64_cg *g, const struct ir_insn *in)
@@ -2173,6 +3155,15 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 
 	struct type *dt = (in->dst != IR_NONE) ? rty(g, in->dst) : NULL;
 
+	if (g->comb && g->comb[g->pos].root) {
+		gen_combined(g, in, &g->comb[g->pos]);
+		return;
+	}
+	if (g->comb && g->comb[g->pos].adist) {
+		gen_access_at(g, in, &g->comb[g->pos]);
+		return;
+	}
+
 	switch (in->op) {
 	case IR_COPY: {
 		struct val d = dst_val(g, in);
@@ -2216,6 +3207,11 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 		int sgn = a64_is_signed(dt);
 		int rd = dst_gpr(&d, 0, A64_SCR0);
 
+		if (in->op == IR_ADD && a.kind == V_IMM && c.kind != V_IMM) {
+			struct val tmp = a;   /* an add is commutative: the constant second */
+			a = c;
+			c = tmp;
+		}
 		/* Fast add/sub immediate path. */
 		if ((in->op == IR_ADD || in->op == IR_SUB) && c.kind == V_IMM) {
 			uint64_t imm = sf ? c.imm : (c.imm & 0xFFFFFFFFULL);
@@ -2223,7 +3219,7 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 				int ra = load_gpr(g, &a, 0, A64_SCR0);
 				EMIT(g, in->op == IR_ADD ? a64_add_imm(sf, rd, ra, (uint32_t)imm, 0)
 							 : a64_sub_imm(sf, rd, ra, (uint32_t)imm, 0));
-				if (sz < 4)
+				if (sz < 4 && needs_norm(g, in))
 					norm_gpr(g, rd, rd, dt);
 				store_gpr(g, &d, 0, rd);
 				break;
@@ -2256,7 +3252,28 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 					EMIT(g, a64_and_imm(sf, rd, ra, imm13));
 				else
 					goto general;
-				if (sz < 4)
+				if (sz < 4 && needs_norm(g, in))
+					norm_gpr(g, rd, rd, dt);
+				store_gpr(g, &d, 0, rd);
+				break;
+			}
+		}
+		if (c.kind == V_IMM && (in->op == IR_DIV || in->op == IR_REM) &&
+		    gen_div_const(g, in, dt, &d, &a, c.imm))
+			break;
+		if (in->op == IR_MUL && c.kind == V_IMM) {
+			/* 2^k + 1 and 2^k − 1: an add or sub of a shifted operand */
+			uint64_t imm = sf ? c.imm : (c.imm & 0xFFFFFFFFULL);
+			int kp = imm > 2 ? log2_exact(imm - 1u) : -1, km = imm > 2 ? log2_exact(imm + 1u) : -1;
+			if (kp > 0 || km > 1) {
+				int ra = load_gpr(g, &a, 0, A64_SCR0);
+				if (kp > 0) {
+					EMIT(g, a64_add_reg(sf, rd, ra, ra, A64_LSL, (unsigned)kp));
+				} else {
+					EMIT(g, a64_lsl_imm(sf, A64_SCR2, ra, (unsigned)km));
+					EMIT(g, a64_sub_reg(sf, rd, A64_SCR2, ra, A64_LSL, 0));
+				}
+				if (sz < 4 && needs_norm(g, in))
 					norm_gpr(g, rd, rd, dt);
 				store_gpr(g, &d, 0, rd);
 				break;
@@ -2278,7 +3295,7 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 			EMIT(g, sgn ? a64_sdiv(sf, A64_SCR2, ra, rb) : a64_udiv(sf, A64_SCR2, ra, rb));
 			EMIT(g, a64_msub(sf, rd, A64_SCR2, rb, ra));
 		}
-		if (sz < 4)
+		if (sz < 4 && needs_norm(g, in))
 			norm_gpr(g, rd, rd, dt);
 		store_gpr(g, &d, 0, rd);
 		break;
@@ -2364,7 +3381,7 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 				     : arith ? a64_asrv(sf, rd, ra, rb)
 					     : a64_lsrv(sf, rd, ra, rb));
 		}
-		if (left && sz < 4)
+		if (left && sz < 4 && needs_norm(g, in))
 			norm_gpr(g, rd, rd, dt);
 		store_gpr(g, &d, 0, rd);
 		break;
@@ -2487,6 +3504,22 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 		if (fold_cast_index(g, bl, i, in, ft, dt))
 			break;
 		struct val a = val_of(g, &in->a[0], ft);
+		if (d.kind != V_NONE && dt && dt->kind == TY_INT && a64_scalar_size(dt) == 4 &&
+		    !a64_is_endian_be(dt) && ft && ft->kind == TY_INT && a64_scalar_size(ft) == 8 &&
+		    !a64_is_endian_be(ft) && in->a[0].kind == IRO_REG && g->ub[in->a[0].reg] <= 0xFFFFFFFFULL) {
+			/* a 64-bit value below 2^32 is its own 32-bit form, zero above */
+			int ra = load_gpr(g, &a, 0, dst_gpr(&d, 0, A64_SCR0));
+			store_gpr(g, &d, 0, ra);
+			break;
+		}
+		if (d.kind != V_NONE && dt && a64_scalar_size(dt) < 4 && ub_type_max(dt) != UINT64_MAX &&
+		    ft && !a64_is_float(ft) && ft->kind != TY_BOOL && !needs_norm(g, in) &&
+		    !a64_is_endian_be(ft)) {
+			/* an unsigned value that fits the narrower type: itself */
+			int ra = load_gpr(g, &a, 0, dst_gpr(&d, 0, A64_SCR0));
+			store_gpr(g, &d, 0, ra);
+			break;
+		}
 		gen_cast(g, &d, &a, ft, dt);
 		break;
 	}
@@ -2584,7 +3617,7 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 		int rp = load_gpr(g, &p, 0, A64_SCR0);
 		const struct ir_insn *acc = fold_access_of(g, bl, i, in);
 		if (acc && emit_folded_access(g, acc, rp, (int64_t)off, -1, 0)) {
-			g->skip_next = 1;
+			g->skip_next = 1 + g->widened;
 			break;
 		}
 		int rd = dst_gpr(&d, 0, A64_SCR0);
@@ -2612,16 +3645,31 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 		const struct ir_insn *acc = in->op == IR_ELEM ? fold_access_of(g, bl, i, in) : NULL;
 		if (acc && in->a[1].kind == IRO_IMM &&
 		    emit_folded_access(g, acc, rp, (int64_t)off + in->a[1].imm * (int64_t)es, -1, 0)) {
-			g->skip_next = 1;
+			g->skip_next = 1 + g->widened;
 			break;
 		}
 		if (acc && in->a[1].kind == IRO_REG && !off && log2_exact(es) >= 0) {
 			struct val ix = val_of(g, &in->a[1], otype(g, &in->a[1], t_uint_bits(64)));
 			int ri = load_gpr(g, &ix, 0, A64_SCR1);
 			if (emit_folded_access(g, acc, rp, 0, ri, (unsigned)log2_exact(es))) {
-				g->skip_next = 1;
+				g->skip_next = 1 + g->widened;
 				break;
 			}
+		}
+		if (acc && in->a[1].kind == IRO_REG && off && log2_exact(es) >= 0) {
+			/* a capacity array's element: base + index, then the access
+			 * at the prefix's offset */
+			struct val ix = val_of(g, &in->a[1], otype(g, &in->a[1], t_uint_bits(64)));
+			int ri = load_gpr(g, &ix, 0, A64_SCR1);
+			EMIT(g, a64_add_reg(1, A64_SCR0, rp, ri, A64_LSL, (unsigned)log2_exact(es)));
+			if (emit_folded_access(g, acc, A64_SCR0, (int64_t)off, -1, 0)) {
+				g->skip_next = 1 + g->widened;
+				break;
+			}
+			int ra = dst_gpr(&d, 0, A64_SCR0);
+			a64_emit_add_imm(g->C, g->fn, ra, A64_SCR0, (int64_t)off, A64_SCR1);
+			store_gpr(g, &d, 0, ra);
+			break;
 		}
 		/* an element's address straight into its register (no copy) */
 		int ra = in->op == IR_ELEM ? dst_gpr(&d, 0, A64_SCR0) : A64_SCR0;
@@ -2633,10 +3681,17 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 			struct val ix = val_of(g, &in->a[1], otype(g, &in->a[1], t_uint_bits(64)));
 			int ri = load_gpr(g, &ix, 0, A64_SCR1);
 			int k = log2_exact(es);
+			unsigned tz = es ? (unsigned)__builtin_ctz(es) : 0u;
+			int k3 = es ? log2_exact((uint64_t)(es >> tz) - 1u) : -1;
 			if (k == 0) {
 				EMIT(g, a64_add_reg(1, ra, rp, ri, A64_LSL, 0));
 			} else if (k > 0) {
 				EMIT(g, a64_add_reg(1, ra, rp, ri, A64_LSL, (unsigned)k));
+			} else if (k3 > 0 && tz <= 4) {
+				/* (2^s + 1) 2^t bytes: i + (i << s), then shifted by t
+				 * into the add (no multiply, docs/host.md §17) */
+				EMIT(g, a64_add_reg(1, A64_SCR2, ri, ri, A64_LSL, (unsigned)k3));
+				EMIT(g, a64_add_reg(1, ra, rp, A64_SCR2, A64_LSL, tz));
 			} else {
 				a64_emit_mov_imm(g->C, g->fn, 1, A64_SCR2, es);
 				EMIT(g, a64_madd(1, ra, ri, A64_SCR2, rp));
@@ -2680,51 +3735,36 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 		struct val sv = val_of(g, &in->a[1], t_uint_bits(64));
 		if (g->C->check_roots && in->a[0].kind == IRO_REG)
 			emit_root_class(g, &dv, n);
-		if (n <= 32u) {
-			/* Load dst & src into distinct regs (avoid scratch collision). */
+		if (n <= A64_COPY_INLINE) {
+			/* dst in SCR1 or its register, src in SCR2 or its: 32 bytes
+			 * at a time through q30 and q31 (ldp, stp), then the tail */
 			int rd = load_gpr(g, &dv, 0, A64_SCR1);
-			if (rd == A64_SCR1 && sv.kind != V_REG) {
-				/* Keep dst in SCR1, temporarily use SCR2 for src. */
-				int rs = load_gpr(g, &sv, 0, A64_SCR2);
-				/* Copy loop using only SCR0 (we can step pointers). */
-				for (uint32_t o = 0; o < n;) {
-					uint32_t rem = n - o;
-					uint32_t step = rem >= 8 ? 8u : rem >= 4 ? 4u : rem >= 2 ? 2u : 1u;
-					if (step == 8) {
-						EMIT(g, a64_ldr_uimm(1, A64_SCR0, rs, o));
-						EMIT(g, a64_str_uimm(1, A64_SCR0, rd, o));
-					} else if (step == 4) {
-						EMIT(g, a64_ldr_uimm(0, A64_SCR0, rs, o));
-						EMIT(g, a64_str_uimm(0, A64_SCR0, rd, o));
-					} else if (step == 2) {
-						EMIT(g, a64_ldrh_uimm(A64_SCR0, rs, o));
-						EMIT(g, a64_strh_uimm(A64_SCR0, rd, o));
-					} else {
-						EMIT(g, a64_ldrb_uimm(A64_SCR0, rs, o));
-						EMIT(g, a64_strb_uimm(A64_SCR0, rd, o));
-					}
-					o += step;
+			int rs = load_gpr(g, &sv, 0, A64_SCR2);
+			uint32_t o = 0;
+			for (; o + 32u <= n; o += 32u) {
+				EMIT(g, a64_ldp_fp(A64_FP_Q, A64_FSCR0, A64_FSCR1, rs, (int32_t)o));
+				EMIT(g, a64_stp_fp(A64_FP_Q, A64_FSCR0, A64_FSCR1, rd, (int32_t)o));
+			}
+			while (o < n) {
+				uint32_t rem = n - o;
+				uint32_t step = rem >= 16 ? 16u : rem >= 8 ? 8u : rem >= 4 ? 4u : rem >= 2 ? 2u : 1u;
+				if (step == 16) {
+					EMIT(g, a64_ldr_fp_uimm(A64_FP_Q, A64_FSCR0, rs, o));
+					EMIT(g, a64_str_fp_uimm(A64_FP_Q, A64_FSCR0, rd, o));
+				} else if (step == 8) {
+					EMIT(g, a64_ldr_uimm(1, A64_SCR0, rs, o));
+					EMIT(g, a64_str_uimm(1, A64_SCR0, rd, o));
+				} else if (step == 4) {
+					EMIT(g, a64_ldr_uimm(0, A64_SCR0, rs, o));
+					EMIT(g, a64_str_uimm(0, A64_SCR0, rd, o));
+				} else if (step == 2) {
+					EMIT(g, a64_ldrh_uimm(A64_SCR0, rs, o));
+					EMIT(g, a64_strh_uimm(A64_SCR0, rd, o));
+				} else {
+					EMIT(g, a64_ldrb_uimm(A64_SCR0, rs, o));
+					EMIT(g, a64_strb_uimm(A64_SCR0, rd, o));
 				}
-			} else {
-				int rs = load_gpr(g, &sv, 0, A64_SCR2);
-				for (uint32_t o = 0; o < n;) {
-					uint32_t rem = n - o;
-					uint32_t step = rem >= 8 ? 8u : rem >= 4 ? 4u : rem >= 2 ? 2u : 1u;
-					if (step == 8) {
-						EMIT(g, a64_ldr_uimm(1, A64_SCR0, rs, o));
-						EMIT(g, a64_str_uimm(1, A64_SCR0, rd, o));
-					} else if (step == 4) {
-						EMIT(g, a64_ldr_uimm(0, A64_SCR0, rs, o));
-						EMIT(g, a64_str_uimm(0, A64_SCR0, rd, o));
-					} else if (step == 2) {
-						EMIT(g, a64_ldrh_uimm(A64_SCR0, rs, o));
-						EMIT(g, a64_strh_uimm(A64_SCR0, rd, o));
-					} else {
-						EMIT(g, a64_ldrb_uimm(A64_SCR0, rs, o));
-						EMIT(g, a64_strb_uimm(A64_SCR0, rd, o));
-					}
-					o += step;
-				}
+				o += step;
 			}
 		} else {
 			struct pm m[3];
@@ -2751,6 +3791,42 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 		struct val dv = val_of(g, &in->a[0], t_uint_bits(64));
 		if (g->C->check_roots && in->a[0].kind == IRO_REG)
 			emit_root_class(g, &dv, es * cnt);
+		if (ir_is_scalar(et) && (es == 1 || es == 2 || es == 4 || es == 8) &&
+		    in->a[1].kind == IRO_IMM && (uint64_t)es * cnt <= A64_FILL_INLINE &&
+		    a64_reg_class(et) == A64C_GPR) {
+			/* a constant: its bytes in one 64-bit pattern (zero: xzr),
+			 * 16 at a time with stp, the tail with smaller stores */
+			uint64_t v = norm_imm((uint64_t)in->a[1].imm, et) & (es == 8 ? ~UINT64_C(0)
+								   : ((UINT64_C(1) << (8u * es)) - 1u));
+			for (uint32_t w = es; w < 8u; w *= 2u)
+				v |= v << (8u * w);
+			int rd = load_gpr(g, &dv, 0, A64_SCR1);
+			int rv = A64_XZR;
+			if (v) {
+				a64_emit_mov_imm(g->C, g->fn, 1, A64_SCR0, v);
+				rv = A64_SCR0;
+			}
+			uint32_t n = es * cnt, o = 0;
+			for (; o + 16u <= n && o + 8u <= 504u; o += 16u)
+				EMIT(g, a64_stp(1, rv, rv, rd, (int32_t)o));
+			if (o + 16u <= n) {   /* past stp's reach (cannot happen: A64_FILL_INLINE) */
+				a64_emit_add_imm(g->C, g->fn, A64_SCR1, rd, (int64_t)o, A64_SCR2);
+				rd = A64_SCR1;
+				n -= o;
+				o = 0;
+				for (; o + 16u <= n; o += 16u)
+					EMIT(g, a64_stp(1, rv, rv, rd, (int32_t)o));
+			}
+			for (; o + 8u <= n; o += 8u)
+				EMIT(g, a64_str_uimm(1, rv, rd, o));
+			for (; o + 4u <= n; o += 4u)
+				EMIT(g, a64_str_uimm(0, rv, rd, o));
+			for (; o + 2u <= n; o += 2u)
+				EMIT(g, a64_strh_uimm(rv, rd, o));
+			for (; o < n; o++)
+				EMIT(g, a64_strb_uimm(rv, rd, o));
+			break;
+		}
 		if (ir_is_scalar(et) && es == 1 && cnt > 64u) {
 			struct pm m[3];
 			int nm = 0;
@@ -2978,7 +4054,7 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 	case IR_CHECK_SHIFT:
 	case IR_CHECK_LT:
 	case IR_CHECK_LE:
-		gen_check(g, in);
+		gen_check(g, bl, i, in);
 		break;
 
 	case IR_ISR_ENTER:

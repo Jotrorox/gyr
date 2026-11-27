@@ -18,6 +18,13 @@
 #define A64_FSCR1 A64_V31
 #define A64_FSCR2 A64_V29   /* a third, for NEON's three-vector sequences (docs/simd.md §6) */
 
+/* A fill of a constant up to this many bytes is stores (stp), not a loop
+ * or __mote_memset (docs/host.md §17; a64_ra.c's clobbers agree). */
+#define A64_FILL_INLINE 256u
+/* A copy (IR memcpy) up to this many bytes is loads and stores (ldp, stp of
+ * q registers), not a call of __mote_memcpy (a64_ra.c's clobbers agree). */
+#define A64_COPY_INLINE 256u
+
 /* Maximum virtual registers handled in one function. */
 #define A64_MAX_SPILL_ALIGN 16u
 
@@ -104,6 +111,7 @@ enum a64_loc_kind {
 	A64L_NONE  = 0,
 	A64L_REG   = 1,
 	A64L_STACK = 2,
+	A64L_REMAT = 3, /* a constant written once: made again where read, never stored (imm) */
 };
 
 struct a64_loc {
@@ -111,6 +119,7 @@ struct a64_loc {
 	uint8_t cls;   /* enum a64_rclass */
 	uint8_t r[2];  /* physical GPR or V reg(s) when kind == A64L_REG */
 	uint32_t off;  /* byte offset from spill_base when kind == A64L_STACK */
+	uint64_t imm;  /* A64L_REMAT: the constant (its bits, normalised where read) */
 };
 
 struct a64_ra {
@@ -366,6 +375,18 @@ struct a64_ctx {
 	uint32_t bss_prof_sym, bss_prof_out_sym;
 };
 
+/* A load of 2, 4 or 8 bytes that an or of byte loads is (a64_combine),
+ * per linear position (the allocator's: block b's instruction i at
+ * pos[b] + i, pos[0] = 1): the instructions it replaces, and at its root
+ * the array's register, the index's (or -1) and the offset beside it. */
+struct a64_comb {
+	uint8_t skip, root, n, be;
+	uint8_t adist;   /* a load or store at [p, #k], its address instruction skipped */
+	uint32_t p;
+	int32_t idx;
+	int64_t k;
+};
+
 /* Per-function codegen state. */
 struct a64_cg {
 	struct a64_ctx *C;
@@ -401,7 +422,21 @@ struct a64_cg {
 	uint32_t cur_block;
 	uint32_t pos;
 	int skip_next;
+	int widened;              /* a folded load took the cast after it too (skip one more) */
 	span sp;
+	/* A check's trap, out of line (docs/host.md §17): the label its
+	 * conditional branch goes to, the reason and the check's place; the
+	 * stubs are placed after the epilogue (or sooner, a64_trap_stubs). */
+	struct a64_trap_stub {
+		uint32_t lbl, word;
+		uint8_t reason;
+		span sp;
+	} *stubs;
+	uint32_t nstubs, capstubs;
+	/* each register's bound, an unsigned one's (a64_bounds; NULL: none) */
+	uint64_t *ub;
+	/* byte loads combined (a64_combine; NULL: none), per linear position */
+	struct a64_comb *comb;
 };
 
 /* ---- Type & scalar classification (a64.c) -------------------------------- */
@@ -458,12 +493,21 @@ void a64_emit_call_import(struct a64_ctx *C, struct a64_fn *fn, const char *raw_
 
 void a64_compute_abi(const struct a64_ctx *C, const struct ir_func *f, struct a64_abi *a);
 void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi *abi,
-		struct a64_ra *out);
+		const struct a64_comb *comb, struct a64_ra *out);
 
 /* ---- Instruction Selection (a64_sel.c) ----------------------------------- */
 
 void a64_gen_entry(struct a64_cg *g);
 void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i);
+/* The pending out-of-line traps placed here (end: after the epilogue's
+ * ret; else behind a branch over them, when the oldest branch to one is
+ * A64_STUB_SPAN words back). */
+void a64_trap_stubs(struct a64_cg *g, int end);
+/* g->ub: every unsigned register's bound over its writes (docs/host.md §17). */
+void a64_bounds(struct a64_cg *g);
+/* g->comb: ors of byte loads that are one load of 2, 4 or 8 bytes (docs/host.md §17). */
+void a64_combine(struct a64_cg *g);
+#define A64_STUB_SPAN 65536u
 /* What a64_simd.c reads operands and writes results through (a64_sel.c):
  * a vector or float operand into a V register (scratch if it is not in
  * one; t its type for an immediate), a general one into a GPR; the

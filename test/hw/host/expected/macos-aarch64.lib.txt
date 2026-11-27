@@ -1,5 +1,5 @@
 libcrc.dylib: a Mach-O MH_DYLIB for the macos-aarch64 (AAPCS64, Apple's variant), install name @rpath/libcrc.dylib, signed ad hoc
-  text 368 rodata 365 data 4 bss 4, 33520 bytes
+  text 364 rodata 365 data 4 bss 4, 33520 bytes
 crc.h: 6 exports
   mote_crc32         fn(&[u8]) -> u32             stack 0 bytes
   mote_crc32_calls   fn() -> u32                  stack 1040 bytes
@@ -23,12 +23,12 @@ binds: 2
   0x0000000000004000 _write (library 1)
   0x0000000000004008 __exit (library 1)
 exports: 6
-  0x00000000000004a8 _mote_add8
+  0x000000000000049c _mote_add8
   0x00000000000003e0 _mote_crc32
-  0x0000000000000464 _mote_crc32_calls
-  0x0000000000000498 _mote_crc32_last
-  0x00000000000004e4 _mote_div
-  0x00000000000004b4 _mote_split
+  0x0000000000000460 _mote_crc32_calls
+  0x000000000000048c _mote_crc32_last
+  0x00000000000004d8 _mote_div
+  0x00000000000004b0 _mote_split
 --- crc.h
 /* crc.h: the C interface of libcrc.dylib, made by mote build --lib
  * from crc.mt for the macos-aarch64 (docs/export.md §4). Do not edit. */

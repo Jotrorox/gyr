@@ -617,7 +617,9 @@ static int wd_read(struct cms_periph *p, uint32_t off, unsigned size, uint32_t *
 	if (o == 0x00) {
 		*v = d->ctrl & ~0xFFFFFFu;
 		if (layout2(p)) {   /* TIME: the count left */
-			uint64_t hz, k = gen_ticks(p->s, wd_gen(p, &hz), hz, now(p));
+			uint64_t hz = 0;
+			struct tickgen *g = wd_gen(p, &hz);
+			uint64_t k = gen_ticks(p->s, g, hz, now(p));
 			*v |= d->end_tick == UINT64_MAX ? d->count : d->end_tick > k ? (uint32_t)(d->end_tick - k) : 0;
 		}
 	} else if (o == 0x04)
@@ -665,8 +667,9 @@ static int wd_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t 
 		d->load = v & 0xFFFFFF;
 		d->count = d->load;   /* LOAD loads the counter (datasheet §12.9.3) */
 		if (d->end_tick != UINT64_MAX) {
-			uint64_t hz;
-			d->end_tick = gen_ticks(p->s, wd_gen(p, &hz), hz, now(p)) + d->count;
+			uint64_t hz = 0;
+			struct tickgen *g = wd_gen(p, &hz);
+			d->end_tick = gen_ticks(p->s, g, hz, now(p)) + d->count;
 		}
 	} else if (off >= 0x0C && off <= 0x28) {
 		uint32_t *r = &d->scratch[(off - 0x0C) / 4];
@@ -839,8 +842,9 @@ static uint64_t wd_next(struct cms_periph *p)
 static void wd_advance(struct cms_periph *p, uint64_t t)
 {
 	struct watchdog *d = p->st;
-	uint64_t hz;
-	if (d->end_tick != UINT64_MAX && gen_ticks(p->s, wd_gen(p, &hz), hz, t) >= d->end_tick) {
+	uint64_t hz = 0;
+	struct tickgen *g = wd_gen(p, &hz);
+	if (d->end_tick != UINT64_MAX && gen_ticks(p->s, g, hz, t) >= d->end_tick) {
 		d->end_tick = UINT64_MAX;
 		d->count = 0;
 		wd_fire(p);

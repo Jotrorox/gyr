@@ -74,15 +74,17 @@ sed -E "s|^(const MAXITER: i64 = )[0-9]+( // BENCH_N)$|\\1$small\\2|" "$root/ben
 grep -q "= $small // BENCH_N" "$tmp/mandel.mt" || { echo "FAIL mandel.mt has no BENCH_N line"; exit 1; }
 
 cases="spawn supervisor blocking async stacks proj contend"
-for h in macos-aarch64 linux-aarch64 linux-x86_64; do
+for h in macos-aarch64 linux-aarch64 linux-x86_64 windows-x86_64; do
 	if [ "$h" = "$native" ]; then
 		:
+	elif [ "$h" = windows-x86_64 ] && [ -n "${MOTE_WINDOWS:-}" ]; then
+		:   # through its runner (docs/windows.md §6)
 	elif [ "$h" = linux-aarch64 ] && [ -n "${MOTE_CONTAINER:-}" ]; then
 		:
 	elif [ "$h" = linux-x86_64 ] && [ -n "${MOTE_CONTAINER_AMD64:-}" ]; then
 		:
 	else
-		echo "threads: $h skipped: not this machine, and no container for it"
+		echo "threads: $h skipped: not this machine, and no container (MOTE_WINDOWS: no runner) for it"
 		continue
 	fi
 	# QEMU user mode has no io_uring: in the container async.mt's executor

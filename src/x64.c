@@ -1455,6 +1455,20 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 		x64_em_push(C, X64_RBP);
 		uw_note(fn, PE_UNWIND_PUSH_NONVOL, X64_RBP, 0);
 		x64_em_mov_rr(C, X64_SZ64, X64_RBP, X64_RSP);
+		if (g.frame >= X64_WIN_PROBE && x64_win(C)) {
+			/* Windows grows a stack only through the guard page below
+			 * what it has committed, a page at a time: a frame of a page
+			 * or more touches each of its pages, from the top, before rsp
+			 * moves (rax and r11 are free here; docs/windows.md §4.5) */
+			uint32_t loop = x64_new_label(C);
+			x64_em_mov_rr(C, X64_SZ64, X64_RAX, X64_RSP);
+			x64_em_lea(C, X64_R11, x64_mem_disp(X64_RSP, -(int32_t)g.frame));
+			x64_place_label(C, loop);
+			x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RAX, 4096);
+			x64_em_alu_mi(C, X64_ALU_CMP, X64_SZ64, x64_mem_disp(X64_RAX, 0), 0);
+			x64_em_alu_rr(C, X64_ALU_CMP, X64_SZ64, X64_RAX, X64_R11);
+			x64_em_jcc(C, X64_CC_A, loop);
+		}
 		if (g.frame) {
 			x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, g.frame);
 			uw_note(fn, PE_UNWIND_ALLOC, 0, g.frame);

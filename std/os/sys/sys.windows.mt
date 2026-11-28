@@ -929,3 +929,61 @@ pub fn resident_kb() -> u64 {
     let _ = sys_K32GetProcessMemoryInfo(sys_GetCurrentProcess(), &mut m, 72)
     m.ws as u64 / 1024
 }
+
+// ---- a socket pair (thread.blocking's pipe on Windows) ----------------------
+
+// Two connected TCP sockets on 127.0.0.1: fds[0] the read end,
+// non-blocking, which the IOCP source can wait on (a pipe it cannot);
+// fds[1] the write end, blocking and not overlapped, so that the runtime's
+// WriteFile at a thread's end writes it (docs/windows.md §4.6).
+pub fn socket_pair(fds: &mut [i32; 2]) -> Result<(), Errno> {
+    let l = tcp_socket()?
+    var sa: [u8; 16] = [0; 16]
+    sockaddr_in([127, 0, 0, 1], 0, &mut sa)
+    match pair_listen(&l, &mut sa) {
+        Ok(_) => {}
+        Err(e) => {
+            let _ = close(l)
+            return Err(e)
+        }
+    }
+    let w = sys_WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, 0, 0, WSA_FLAG_NO_HANDLE_INHERIT)
+    if w == -1 {
+        let e = wsa_errno()
+        let _ = close(l)
+        return Err(e)
+    }
+    let wf = fd_from_raw(w as i32)
+    if sys_connect(&wf, &sa, 16) != 0 {
+        let e = wsa_errno()
+        let _ = close(wf)
+        let _ = close(l)
+        return Err(e)
+    }
+    // the connection is queued: the listener is non-blocking, so wait for it
+    loop {
+        match accept(&l) {
+            Ok(r) => {
+                let _ = close(l)
+                fds[0] = fd_into_raw(r)
+                fds[1] = fd_into_raw(wf)
+                return Ok(())
+            }
+            Err(e) => {
+                if e.code != EAGAIN {
+                    let _ = close(wf)
+                    let _ = close(l)
+                    return Err(e)
+                }
+                var p = PollFd { fd: fd_raw(&l) as i64, events: 0x0100, revents: 0 }
+                let _ = sys_WSAPoll(&mut p, 1, 1000)
+            }
+        }
+    }
+}
+
+fn pair_listen(l: &Fd, sa: &mut [u8; 16]) -> Result<(), Errno> {
+    bind(l, sa)?
+    listen(l, 1)?
+    local_addr(l, sa)
+}

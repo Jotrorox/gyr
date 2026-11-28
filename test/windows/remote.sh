@@ -58,6 +58,17 @@ BEGIN {
 done
 args64=$(printf '%s' "$args" | base64 | tr -d '\n')
 
+# the fast path (runner.sh start): winrun through the forwarded runner,
+# built here once per version of winrun.c
+if [ -n "${MOTE_WIN_PORT:-}" ]; then
+	src=$(cd "$(dirname "$0")" && pwd)/winrun.c
+	bin=${TMPDIR:-/tmp}/mote-winrun-$(cksum <"$src" | cut -d' ' -f1)
+	if [ ! -x "$bin" ]; then
+		${CC:-cc} -O2 -o "$bin.$$" "$src" && mv "$bin.$$" "$bin" || exit 2
+	fi
+	exec "$bin" "$MOTE_WIN_PORT" "$img" "$args"
+fi
+
 # the image in a directory of the run's name, copied whole (scp -r makes it there)
 loc=$(mktemp -d "${TMPDIR:-/tmp}/mote-win.XXXXXX")
 mkdir "$loc/$id" && cp "$img" "$loc/$id/$name" || { rm -rf "$loc"; exit 2; }

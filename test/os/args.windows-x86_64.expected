@@ -1,0 +1,6 @@
+argument 1: one
+argument 2: two words
+argument 3: q"uote
+argument 4: back\slash
+MOTE_OS_ARG is not set
+--- exit 5

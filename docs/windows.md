@@ -1,0 +1,475 @@
+# Windows x86-64 — the specification of the Windows host
+
+Phase 4 task 92: Windows on x86-64 as a host (a 1.0 target, not a Phase 4
+gate). This file is the spec of:
+
+- the host manifest `hal.hosts.windows_x86_64` (`std/hal/hosts/windows_x86_64/`:
+  `manifest.mt`, `imports.mt`), §1;
+- the Win64 convention at the boundary (`gen_host_call` in `src/x64_sel.c`,
+  `x64_win_outgoing` and the frame's outgoing area in `src/x64.c`), §2;
+- the PE32+ image (`x64_win_link` in `src/x64_win.c`, the writer
+  `src/pe.c`, docs/pe.md), its unwind records (`uw_note` in `src/x64.c`),
+  and what `mote build`, `mote size` and `mote run` do for it
+  (`src/driver.c`), §3;
+- the runtime (`src/x64_win.c`, with the Windows branches of `src/x64_rt.c`'s
+  `_start` and `__mote_sigsegv`): the OS primitives, `_start`, the
+  vectored exception handler, the unhandled-exception filter, the console
+  control handler and the signals, data stacks and stack probes, threads,
+  §4;
+- std.os on Windows (`std/os/sys/sys.windows.mt`, `std/os/env/env.windows.mt`,
+  `std/os/iocp/iocp.mt` with `std/os/wake/source.windows.mt`), std.thread's
+  (`std/thread/os.windows.mt`, `std/thread/blocking/blocking.windows.mt`),
+  §5;
+- the runner that reaches a Windows machine from another
+  (`test/windows/remote.sh`, `runner.sh`, `runner.ps1`, `winrun.c`), §6;
+- what is not written yet, §7, and the tests, §8.
+
+The code follows this file; when they disagree, the code is wrong or this
+file is changed first, in the same commit.
+
+## 1. The manifest
+
+`HOST`: `windows-x86_64`, `X86_64`, `Windows`, ABI `Win64`, image `Pe64`,
+link modes `[Dynamic]` (every image imports kernel32), boundary `Import`
+against `kernel32.dll`, 4 KiB pages, `va_bits` 47, 256 MiB per checked
+data stack, TLS register `gs`, wake `[Iocp]`, `ThreadModel.CreateThread`,
+the CPU features of the Linux x86-64 manifest (`crc32`, `atomics`,
+`sse4.2`, `avx2`). `CAPS` as Linux's but `gpu` (no Vulkan on this host
+yet).
+
+`SIGNALS` are the console's control events under the numbers of the POSIX
+signals they stand for, so that `#[isr(SIGINT)]` means on Windows what it
+means elsewhere: `SIGINT` 2 (Ctrl+C, `CTRL_C_EVENT`), `SIGBREAK` 21
+(Ctrl+Break), `SIGTERM` 15 (the console closed, a logoff, a shutdown).
+
+`IMPORTS` lists every import an image may make, the runtime's own (§4)
+included, so that the table is the image's whole boundary: kernel32's
+files, memory, the completion port, threads, processes, clocks, the
+command line and text conversion; ntdll's `NtCreateFile`,
+`NtDeviceIoControlFile`, `NtCancelIoFileEx` and `RtlNtStatusToDosError`
+(the AFD poll, §5.2); ws2_32's Winsock 2; `api-ms-win-core-synch-l1-2-0.dll`'s
+`WaitOnAddress` and `WakeByAddress*` (kernel32 does not export them; the
+API set is their documented library); bcrypt's `BCryptGenRandom`. A
+wrapper is named after the Win32 function: `sys_NAME` calls the import
+`NAME`. Every wrapper returns the function's own result (a `BOOL`, a
+`HANDLE`, a count) — Win32 reports a failure in as many ways as it has
+functions (0, −1, NULL, `INVALID_HANDLE_VALUE`, `SOCKET_ERROR`), so none
+gives a `Result<_, Errno>` and the boundary's −1-and-errno rule of
+docs/host.md §9 is not used; std.os reads `GetLastError` (or
+`WSAGetLastError`) where the function says it failed.
+
+Plain functions of the manifest: `errno_of(code)` (§5.1), `last_errno()`,
+`handle_of(&Fd)` (the raw descriptors 0, 1 and 2 are `GetStdHandle`'s:
+§3.1 below), and `sys_read`, `sys_write` over `ReadFile`/`WriteFile`,
+which os.stdio and os.wake call by those names on every host. The
+statics `WAKE_PORT` (§4.4) and `CTRL_HANDLER` (§5.5) are the runtime's
+contract with std.os, found by name as `hal.host.ARGS` is.
+
+A Win64 import takes at most 12 words (`HOST_MAX_WORDS_WIN` in
+`src/ir_lower.c`; `CreateProcessW` takes 10, `NtCreateFile` 11).
+
+### 1.1 Handles as descriptors
+
+A handle or a socket is a `Fd`'s raw `i32`, sign-extended at the boundary:
+Windows keeps handles and sockets within 32 bits for 32-bit processes'
+sake, and `INVALID_HANDLE_VALUE` is −1 in either width. A real handle is
+a multiple of 4 and never 0, 1 or 2, so those three stand for the
+standard handles (`GetStdHandle(-10 - fd)`), and hal.host's `STDOUT_RAW`
+works unchanged.
+
+## 2. The Win64 convention
+
+Mote calls Mote with the backend's own convention (System V's registers,
+docs/x64.md §3) on Windows too: nothing outside the image sees those
+calls, so they need not be Win64's, and keeping them keeps one allocator,
+one selection and one set of runtime helpers for both x86-64 hosts. What
+Windows calls, or is called by, follows Win64:
+
+- **An import** (`intrinsic import.SYM`): its first four words in rcx,
+  rdx, r8, r9, the fifth and later at `[rsp + 32]`, `[rsp + 40]`, …, above
+  the 32 bytes of shadow space the callee may use; rsp 16-aligned at the
+  call; no `al` (Win64 has no varargs register count); the call through
+  the import's IAT slot, `call [rip + slot]`. Each function reserves, in
+  its frame's outgoing area, `x64_win_outgoing(n)` = 32 + 8 × max(0, n −
+  4), rounded to 16, for its largest import call.
+- **What survives the call.** Win64's callee keeps rbx, rbp, rdi, rsi,
+  r12–r15 and xmm6–xmm15; System V's keeps rbx, rbp, r12–r15. The first
+  holds the second, so a Mote value survives an import's call wherever it
+  survives a Mote call: the allocator, which treats the import as a call
+  (every System V caller-saved register clobbered), needs nothing new.
+- **A callback** Windows calls (the vectored exception handler, the
+  unhandled-exception filter, the console control handler, a thread's
+  start routine) is runtime code (§4) that takes its argument in rcx,
+  aligns the stack, and keeps what Win64 has a callee keep before it runs
+  Mote code (the console handler saves xmm6–xmm15 too; the others end the
+  process or the thread, or touch no XMM register).
+- **Aggregates by reference.** No wrapper passes one by value: a struct
+  crosses as its address (docs/host.md §9). `extern "C"` functions and
+  `[c] shared` are refused on Windows (§7).
+
+## 3. The PE32+ image
+
+`x64_link_and_emit` relaxes the branches and packs the sections as for
+ELF, then `x64_win_link` lays out a PE32+ executable through
+`src/pe.c` (docs/pe.md): `.text` (the functions, `_start` the entry),
+`.rdata` (the IAT, then the read-only statics and the runtime's constants,
+the import directory, the ILT, the hint/name table and the DLL names, and
+`.xdata`), `.pdata`, and `.data` (the statics with an initial value, then
+`.bss` as its zero-filled tail). Each import's IAT slot is
+`pe_import_rva`'s (`C->pe_iat`), what `call [rip + slot]` names.
+`ImageBase` is 0x140000000; the image is wholly rip-relative (no static
+holds an address: docs/x64.md §6.6), so it carries no `.reloc` and keeps
+`DYNAMIC_BASE` and `HIGH_ENTROPY_VA`: the loader places it anywhere.
+Subsystem CUI (a console program), `SizeOfStackReserve` 8 MiB (Linux's
+usual limit; a `--check-roots` image's is its frames' bound, §4.5),
+`SizeOfStackCommit` 64 KiB, `NX_COMPAT`, the checksum set.
+
+### 3.1 The file
+
+`mote build FILE --host windows-x86_64` writes `NAME.exe` (Windows starts
+a program by that suffix), or `-o PATH`. hello is 2 560 bytes (bench/gates.txt's
+`win_hello`, ≤ 4 KB).
+
+### 3.2 Unwind records
+
+Every function with a frame gets a `RUNTIME_FUNCTION` in `.pdata` and an
+`UNWIND_INFO` in `.xdata`, though nothing in an image unwinds, because
+the loader, debuggers and crash dumps expect them. The prologue (`push
+rbp; mov rbp, rsp; [probe]; sub rsp, F; mov [rsp + o], r…`) is described
+from rsp, with no frame register: `UWOP_PUSH_NONVOL rbp`,
+`UWOP_ALLOC_SMALL`/`LARGE F`, `UWOP_SAVE_NONVOL` of each callee-saved
+register at its offset — Windows measures a save from the frame register
+when there is one, and the saves lie below rbp, which an offset cannot
+say. `mov rbp, rsp` is part of the prologue's length but no operation:
+rbp comes back with the push undone. A leaf without a frame needs no
+record. The runtime's helpers have none (they are not functions Windows
+walks through: each ends the process or returns to Mote code); the
+epilogue `mov rsp, rbp; pop rbp; ret` is not one Windows's unwinder
+recognises, which matters only to an asynchronous exception in it.
+
+### 3.3 `mote size`
+
+Prints the backend's table and the image read back by `pe_dump`
+(dumpbin's layout: the file and optional headers, each section, the
+imports per DLL, the function table with each record's unwind codes).
+`llvm-readobj --file-headers --sections --coff-imports --unwind` reads the
+same file; there is no dumpbin on the test machine (no Visual Studio), so
+the fixture is pe_dump's own golden and the unit test's (§8).
+
+## 4. The runtime
+
+### 4.1 The OS primitives
+
+`src/x64_rt.c`'s and `src/x64_threads.c`'s helpers are written against a
+few Linux system calls. On Windows `x64_em_syscall` emits a call of a
+helper standing for each (`x64_win_os_call`), which keeps the system
+call's contract — arguments in rdi, rsi, rdx, r10, r8, r9, the result or
+−error in rax, every register but rax, rcx and r11 kept, xmm0–xmm5 too —
+so those helpers are one source for both hosts:
+
+| system call | primitive | over |
+|---|---|---|
+| `write(fd, buf, n)` | `__mote_w_write` | `WriteFile`; fd 0–2 `GetStdHandle`'s, else a handle |
+| `exit_group(s)`, `exit(s)` | `__mote_w_exit`, `__mote_w_exit_thread` | `ExitProcess`, `ExitThread` |
+| `mmap(0, n, …)` | `__mote_w_mmap` | `VirtualAlloc(MEM_RESERVE \| MEM_COMMIT, PAGE_READWRITE)` |
+| `mprotect(a, n, PROT_NONE)` | `__mote_w_mprotect` | `VirtualFree(MEM_DECOMMIT)`: a guard; any other protection `VirtualProtect(PAGE_READWRITE)` |
+| `munmap(a, …)` | `__mote_w_munmap` | `VirtualFree(MEM_RELEASE)` |
+| `mincore(a, n, vec)` | `__mote_w_resident` | `K32QueryWorkingSetEx`'s Valid bit, 64 pages a call |
+| `clock_gettime(MONOTONIC)` | `__mote_w_clock` | `QueryPerformanceCounter` over its frequency |
+
+Any other system call in the runtime is an error naming it
+(`x64_win_os_call`). `mote prof`'s sampler (`src/x64_prof.c`) is not
+ported and is refused (§7).
+
+### 4.2 `_start`
+
+The PE entry is called with rsp 8 past a multiple of 16: it aligns rsp,
+calls `SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX |
+SEM_NOOPENFILEERRORBOX)` (a fault ends the process rather than wait for a
+click on a dialog), installs the unhandled-exception filter (§4.3) and
+`SetThreadStackGuarantee(32 KB)` (room for the filter's line after a
+stack overflow), then does what the Linux `_start` does (docs/x64.md
+§6.1) with these Windows steps: no argc/argv (`hal.host.ARGS` stays
+zero; os.env reads the command line, §5.6); a test image's selected test
+is the command line's second word (`x64_win_test_arg`); the data stacks'
+mapping (§4.5); a TLS slot (§4.6); the vectored exception handler (§4.3)
+when there are data stacks, threads or `--check-roots`; `--check-roots`'
+main-stack bounds from the TEB (§4.5); the console control handler (§4.4).
+main's status ends the process through `ExitProcess`.
+
+### 4.3 Traps, guards and faults
+
+A trap (`__mote_trap`) writes its line to stderr and ends the process
+with 128 + reason, as on Linux. The **vectored exception handler**
+(`__mote_veh`, the Linux SIGSEGV handler's code with a Win64 entry,
+`emit_sigsegv_helper`) runs before any frame's handler: an access
+violation whose address (`ExceptionInformation[1]`) lies in a data
+stack's guard is the trap `stack` naming the stack; a stack overflow
+(`STATUS_STACK_OVERFLOW`, which Windows raises when a stack's guard page
+is hit) names the thread's stack, or main's in a `--check-roots` image;
+anything else is `EXCEPTION_CONTINUE_SEARCH`, so that the frames'
+handlers (system DLLs use them) see it. A fault no handler takes reaches
+the **unhandled-exception filter** (`__mote_fault`): one line,
+
+    mote: fault: exception 0xc0000005 at 0x00007ff6c3a51077
+
+then the statics (`--statics`) and the process's end by
+`TerminateProcess` with status 128 + the POSIX signal the exception
+stands for (an access violation or a stack overflow 11, an illegal
+instruction 4, a division by zero 8, a breakpoint 5, anything else 6),
+so that `mote run` and the corpus read a fault as they read one on the
+other hosts.
+
+### 4.4 Signals: the console's control events
+
+`_start` registers `__mote_ctrl` with `SetConsoleCtrlHandler` when the
+program binds an `#[isr(SIG)]` fn. Windows runs the handler on a thread of
+its own for each event; `__mote_ctrl` maps the event to its signal, takes
+the **handlers' lock** (an SRW lock in `.bss`, its owner's thread id
+beside it), runs the `#[isr]` fn, lets the lock go, posts a completion of
+no operation to the completion port in `WAKE_PORT` (when os.iocp made
+one), and returns TRUE (FALSE for an event the program does not handle:
+Windows's default ends the process). Since the handler does not
+interrupt the program's thread, masking is that lock:
+`__mote_sigmask(0)` (`cli`, `mask`) takes it unless this thread holds it
+already (and says so), `__mote_sigmask(1)` (`sei`, `unmask`) lets it go,
+so a `Critical<T>`'s section and the executor's test of its ready mask
+keep a handler out as they keep an ISR out on a part. The executor's wait
+lets the lock go for the `GetQueuedCompletionStatusEx` alone (os.iocp,
+§5.2): a handler that ran meanwhile, or before, has its completion in the
+port, and the wait returns at once — no wake is lost.
+
+### 4.5 Data stacks, main's stack, stack probes
+
+Data stacks are reserved as on the other hosts (docs/host.md §13.1), one
+mapping with a guard above each stack — but **committed**: Windows has
+no `MAP_NORESERVE`, and committing on demand from the exception handler
+would leave the kernel's own writes into a page nothing touched yet
+failing (`ReadFile` or `recv` into a fresh growing array gives
+`ERROR_NOACCESS`, not a fault the handler sees). So the reservation costs
+commit charge, not memory: Windows backs a committed page on its first
+touch, and the high-water mark of `mote test` (`__mote_stacks`) reads the
+working set. A guard is decommitted (`MEM_DECOMMIT`), so a touch is an
+access violation (§4.3).
+
+Main runs on the stack the OS gave it, `SizeOfStackReserve` of the PE
+header; Windows grows a stack only through the guard page below what it
+has committed, a page at a time, so **a frame of a page or more probes
+its pages** from the top before rsp moves (`X64_WIN_PROBE`, 4080 bytes:
+`mov rax, rsp; lea r11, [rsp - F]; loop: sub rax, 4096; cmp qword [rax],
+0; cmp rax, r11; ja loop`), as MSVC's `__chkstk` does. (Without it a
+frame skips the guard page and its first store is an access violation
+the kernel cannot even report: the exception frame would be pushed into
+the same uncommitted pages, test/windows/probe.mt.) `--check-roots`
+keeps main on that stack too (switching to a stack of its own would hide
+it from the kernel's exception dispatch): `SizeOfStackReserve` is the
+frames' bound (docs/host.md §13.2) plus the guarantee and 64 KB, and
+`__mote_stack` is `{DeallocationStack, it + 4096, StackBase}` from the
+TEB, for `__mote_root_where`; Windows's own guard page raises the stack
+overflow that names main's stack.
+
+### 4.6 Threads
+
+`__mote_thread_spawn` allocates the block (the program's statics after
+the header, from the template) and the data stacks with `VirtualAlloc`,
+and starts the thread with `CreateThread(…, stack, __mote_thread_entry,
+block, STACK_SIZE_PARAM_IS_A_RESERVATION, …)`: the stack is the OS's, a
+reservation of the descriptor's size with its guard page. The handle goes
+into the slot (offset 64), and the slot's tid is 1 while it is joinable.
+The TLS base is a slot of the TEB's `TlsSlots` (`TlsAlloc` in `_start`;
+its gs offset, 0x1480 + 8 × slot, in `.bss`): `x64_emit_tls_base` reads
+`mov rd, [rip + off]; mov rd, gs:[rd]`, 0 in main's thread and in any
+thread Windows makes (a console handler's). `__mote_thread_entry` (the
+start routine, rcx the block) stores the block in its slot, notes its
+stack's ends from the TEB, calls the entry and ends through
+`__mote_thread_exit`: the result and state into the slot, a byte to the
+notify handle when thread.blocking gave one, `ExitThread`. std.thread
+joins by `WaitForSingleObject` on the handle and closes it (§5.7).
+
+## 5. std.os on Windows
+
+### 5.1 Errors
+
+An error is `errno_of`'s: the POSIX error a Win32 or Winsock code means,
+by **Linux's numbers** (`ERROR_FILE_NOT_FOUND` and `ERROR_PATH_NOT_FOUND`
+are `ENOENT` 2, `ERROR_ALREADY_EXISTS` `EEXIST` 17, `WSAEWOULDBLOCK`
+`EAGAIN` 11, `WSAECONNREFUSED` `ECONNREFUSED` 111, …), so that a program
+compares with `sys.ENOENT` on every host and a test prints the same lines
+on all of them; a code with no POSIX name keeps its value plus 0x10000.
+
+### 5.2 The wake source: an I/O completion port
+
+`os.iocp`'s `Iocp` is os.wake's `Source` on Windows. The executor sleeps
+in one `GetQueuedCompletionStatusEx` on the port (128 entries, the timer
+queue's next deadline as its timeout in milliseconds, rounded up), and
+each completion completes its operation. What a task waits for is
+readiness, as on kqueue and epoll: std.os makes its non-blocking calls
+itself and on `WSAEWOULDBLOCK` arms the socket. Winsock has no readiness
+call that completes on a port, but the driver under it, AFD, has:
+`IOCTL_AFD_POLL` (0x12024) on a handle of `\Device\Afd` (opened by
+`NtCreateFile` and associated with the port, key 1) completes, through
+the port, when the socket allows what was asked — `AFD_POLL_RECEIVE |
+ACCEPT` for reading, `AFD_POLL_SEND` for writing, and always
+`DISCONNECT | ABORT | LOCAL_CLOSE | CONNECT_FAIL`. It is how libuv, mio
+and wepoll wait for sockets on Windows. Each poll is issued by
+`NtDeviceIoControlFile` with the operation's user data as its APC
+context, which the port gives back as the completion's OVERLAPPED
+pointer: the waiting task's waker crosses the kernel in it. The poll's
+`IO_STATUS_BLOCK` and `AFD_POLL_INFO` are the kernel's until it completes:
+48 bytes per slot of os.wake's table (`POLLS`, in `.bss`). `cancel` is
+`NtCancelIoFileEx`; a cancelled poll still completes, so cancel takes
+the port's completions (completing the others) until its own has come,
+and a slot is never completed by a stale one. `submit` is the readiness
+sources' `ENOSYS`: `hal.host.wake_ring()` is false, and std.os takes its
+readiness paths. `wait_fd` (no executor) is `WSAPoll` on the one socket.
+A file is read and written on the spot, as on kqueue and epoll.
+
+### 5.3 Files, directories, maps
+
+A path crosses as UTF-16 (`MultiByteToWideChar` from the caller's
+UTF-8). `open` turns open(2)'s flags into `CreateFileW`'s access
+(`O_APPEND` is `FILE_APPEND_DATA` alone: every write at the end) and
+disposition, sharing read, write and delete (so a file may be removed
+while open, as on POSIX); a directory opened as a file is `EISDIR`.
+`read` and `write` try `recv`/`send` first and take `ReadFile`/`WriteFile`
+on `WSAENOTSOCK`; `pread`/`pwrite` are `ReadFile`/`WriteFile` at an
+OVERLAPPED's offset with the file's position put back; `close` tries
+`closesocket`, then `CloseHandle`. A directory is read by
+`FindFirstFileW`/`FindNextFileW` on `PATH\*` (its first entry kept for the
+first `dir_next`); a map is `CreateFileMappingW` and `MapViewOfFile`
+(`PAGE_WRITECOPY`/`FILE_MAP_COPY` for a copy-on-write one), the mapping's
+handle closed at once. `pipe` is `CreatePipe`, neither end inherited.
+
+### 5.4 Sockets
+
+Winsock is started once (`WSAStartup(2.2)`). A socket is `WSASocketW`
+with `WSA_FLAG_NO_HANDLE_INHERIT`, non-blocking (`FIONBIO`). `reuse_addr`
+does nothing: Windows binds a port again while its old connections wait
+out TIME_WAIT without it, and its own `SO_REUSEADDR` lets a second socket
+take a port in use. A non-blocking connect under way (`WSAEWOULDBLOCK`)
+is `EINPROGRESS`; a datagram cut to its buffer (`WSAEMSGSIZE`) is its
+buffer's length; there is no `SIGPIPE` to avoid.
+
+### 5.5 Processes and signals
+
+`start_process` builds a command line from argv, each argument quoted as
+`CommandLineToArgvW` and the C runtime read it back, and calls
+`CreateProcessW` with no application name (the program is found as the
+command line's first word is: this program's directory, the system's,
+`PATH`, with `.exe` added), the child's standard handles given and
+inherited for the call alone, and this program's environment. The process
+handle is kept in a table of 64 (`CHILDREN`), so that `waitpid` gets the
+exit code after the process is gone; its status is a wait status: the
+code's low byte << 8, or a signal — the one `kill` ended it with, or the
+one an exception code stands for (§4.3). `kill` of this process runs the
+runtime's console handler (`CTRL_HANDLER`) on a thread of its own, as
+Windows runs it, and waits for it, so the handler has run when `raise`
+returns; with no handler the process ends with 128 + sig. `kill` of
+another process is `TerminateProcess` with 128 + sig: a console's control
+events reach another process only through the console they share, which
+a program started over ssh or by another program may not have.
+`block_signals` and `unblock_signals` do nothing (§4.4).
+
+### 5.6 The command line and the environment
+
+`os.env`'s Windows file splits `GetCommandLineW`'s line once, at the
+first call, into UTF-8 in statics (96 KB, 1024 arguments), as
+`CommandLineToArgvW` and the C runtime split it: argument 0 up to the
+next quote if it starts with one, else up to a blank; then blanks
+separate, a quote opens or closes a quoted stretch (two quotes in one
+give a quote), 2n backslashes before a quote are n and the quote counts,
+2n + 1 are n and a quote that is text, other backslashes are text.
+`get(name)` is `GetEnvironmentVariableW`; `envp()` is 0 (a child gets
+this program's environment).
+
+### 5.7 Clocks, threads, the rest
+
+The monotonic clock is `QueryPerformanceCounter`, the wall clock
+`GetSystemTimePreciseAsFileTime`; `sleep_ns` is `Sleep` (rounded up);
+the CPU time `GetProcessTimes`, the resident set the working set
+(`K32GetProcessMemoryInfo`). std.thread parks in `WaitOnAddress` and
+wakes with `WakeByAddressSingle`, joins by the handle, counts the CPUs
+with `GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)`. thread.blocking's
+pipe is a pair of connected loopback sockets (`sys.socket_pair`), since
+the port waits on sockets and not on pipes: the write end is a blocking
+socket that is not overlapped, so the runtime's `WriteFile` at the
+thread's end writes it. `random` is `BCryptGenRandom` with the system's
+preferred generator.
+
+## 6. Running on a Windows machine
+
+There is no Windows on the development machine, so `mote run` and `mote
+test` for windows-x86_64 go through `[run] container` of mote.toml, else
+the environment's **`MOTE_WINDOWS`** (for every other x86-64 host
+`MOTE_CONTAINER_AMD64`), a command line run with `/bin/sh -c` as a
+container's is (docs/host.md §10). `test/windows/remote.sh` is that
+command for a Windows machine reached by ssh:
+
+    MOTE_WINDOWS='sh /path/to/mote/test/windows/remote.sh {image}'
+
+with `MOTE_WIN_HOST` (the ssh destination, default `mote-win`),
+`MOTE_WIN_SSH` (the ssh command, e.g. `ssh -F FILE`) and `MOTE_WIN_DIR`
+(default `C:\mote`). Every PE image imports, so `MOTE_CONTAINER_DYNAMIC`
+plays no part.
+
+### 6.1 The plain path
+
+`remote.sh` copies the image (`scp -r` of a directory of the run's own,
+`run-PID-TIME`, so that the run has a directory, the image as `NAME.exe`)
+and runs it there over ssh: PowerShell (the machine's ssh shell) starts
+it through `Diagnostics.ProcessStartInfo` with the arguments as one
+command line, which `remote.sh` quotes as `CommandLineToArgvW` reads it
+back and carries in base64 (PowerShell 5.1's own passing of a native
+command's arguments loses quotes), its standard handles the session's;
+the directory is removed and the run's exit status is the script's. A
+stopped run (`--until`, ^C) is stopped there too: the trap ends the image
+by its directory. (Not the image over the session's stdin: Windows's
+sshd hands a PowerShell child at most 64 KB of it.) A run costs two ssh
+sessions, 2.5 s on the test VM, PowerShell's start most of it.
+
+### 6.2 The fast path
+
+`sh test/windows/runner.sh start` opens one ssh session that runs
+`runner.ps1` (passed as `-EncodedCommand`: no file left behind, no
+execution policy met) and forwards this machine's `127.0.0.1:PORT` to the
+runner's (`MOTE_WIN_PORT`, default 50731). With `MOTE_WIN_PORT` set,
+`remote.sh` runs through `winrun.c` (built on the spot by `$CC`): one TCP
+connection a run, `"MWR1"` and four length-prefixed strings (the image's
+name, the command line's tail, the run's stdin, the image), answered by
+frames (stdout, stderr, the exit code, the runner's error). The runner
+runs the image in a directory of its own, pumps its stdout and stderr as
+they come, and ends it when the client goes away. A run costs about
+0.2 s. `runner.sh stop` ends the session, and the runner with it.
+
+## 7. Not written yet
+
+- `extern "C"` functions and `[c] shared` (a C function's DLL in the
+  import table and a Win64 call of a Mote-typed signature): refused
+  (`host_backend_flags`, `src/driver.c`); bindgen's `win64` C ABI is
+  `mote cparse`'s already.
+- `build --lib` (a DLL; `src/pe.c` writes export directories) and `mote
+  prof`'s sampler: refused.
+- `--debug`: no CodeView or PDB; an image built with it has none.
+- A console's control event sent to another process (§5.5); a child's
+  wait in the completion port; IPv6; files read and written through the
+  port (overlapped `ReadFile`).
+- `os.dir` on a reparse point names it a link; symbolic links are not
+  created or followed otherwise.
+
+## 8. Tests
+
+- `test/windows/run.sh` (`./test/run.sh`'s `windows`): hello's size
+  against bench/gates.txt's `win_hello` (≤ 4 KB) and `mote size`'s read-back
+  against its golden, the listing of a frame that probes; with
+  `MOTE_WINDOWS`, hello, the status, an errno, `--statics`, a trap, a
+  fault, a data stack's guard, a deep recursion and a large frame run on
+  the machine against goldens.
+- `test/unit/test_pe.c`: the writer, the parser and the dumper, with
+  llvm-readobj's view of the same images recorded.
+- `test/os/run.sh`, `test/threads/run.sh`, `test/testing/host/run.sh`,
+  `test/host_corpus.sh windows-x86_64` and `bench/goose/run.sh`: their
+  windows-x86_64 legs through `MOTE_WINDOWS`, each skipped with a line
+  without it.
+- `test/windows/echo.sh`: the echo server under IOCP (§5.2) with
+  thousands of connections at once, driven from the Windows machine by a
+  client of Mote's own.

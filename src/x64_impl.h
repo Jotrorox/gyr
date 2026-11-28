@@ -73,6 +73,7 @@
 #define X64_MINCORE_PAGES      4096u
 #define X64_SIGFRAME_STACK     (16u << 10)
 #define X64_UW_MAX             12u   /* a prologue's unwind operations (push rbp, the frame, saves) */
+#define X64_WIN_PROBE          4080u /* a frame this large probes its pages on Windows (x64.c) */
 
 /* Value register classes (as a64_rclass). */
 enum x64_rclass {

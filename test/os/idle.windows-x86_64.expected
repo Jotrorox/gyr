@@ -1,0 +1,2 @@
+idle: one second asleep in the wake source, under 20 ms of CPU time
+--- exit 0

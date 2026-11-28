@@ -1,0 +1,5 @@
+after raise 1: 1 handled
+after raise 2: 2 handled
+after raise 3: 3 handled
+the shared value: 301
+--- exit 0

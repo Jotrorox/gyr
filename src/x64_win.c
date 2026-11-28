@@ -51,6 +51,7 @@
 #define W_STACK_GUARANTEE  (32u << 10)
 #define W_STACK_RESERVE    (8u << 20)
 #define W_STACK_COMMIT     (64u << 10)
+#define W_OS_GUARD         4096u     /* a stack's lowest page, which the OS never commits */
 #define W_RESIDENT_BATCH   64u       /* pages a K32QueryWorkingSetEx call asks about */
 #define SYS_CLOCK_GETTIME  228u
 
@@ -476,8 +477,11 @@ static void emit_w_fault(struct x64_ctx *C)
 	}
 	if (C->flags & HOST_OPT_STATICS)
 		x64_em_call_sym(C, x64_need_helper(C, X64H_STATICS));
-	x64_em_mov_rr(C, X64_SZ32, X64_RDI, X64_RBX);
-	x64_em_call_sym(C, x64_need_helper(C, X64H_W_EXIT));
+	/* TerminateProcess(GetCurrentProcess(), status): no DLL's detach code
+	 * runs on what may be an exhausted stack, as ExitProcess's would */
+	x64_em_mov_ri(C, X64_SZ64, X64_RCX, -1);
+	x64_em_mov_rr(C, X64_SZ32, X64_RDX, X64_RBX);
+	wcall(C, "TerminateProcess");
 	x64_emit(C, XM_UD2);
 }
 
@@ -619,12 +623,17 @@ void x64_win_sigmask_helper(struct x64_ctx *C)
 void x64_win_start_entry(struct x64_ctx *C)
 {
 	x64_em_alu_ri(C, X64_ALU_AND, X64_SZ64, X64_RSP, -16);
-	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 32);
+	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 48);
 	x64_em_mov_ri(C, X64_SZ32, X64_RCX, W_SEM_FLAGS);
 	wcall(C, "SetErrorMode");
 	x64_em_lea_sym(C, X64_RCX, x64_need_helper(C, X64H_W_FAULT), 0);
 	wcall(C, "SetUnhandledExceptionFilter");
-	x64_em_alu_ri(C, X64_ALU_ADD, X64_SZ64, X64_RSP, 32);
+	/* room on the stack for the filter or the handler when a stack
+	 * overflow is what they report */
+	store_imm(C, X64_SZ32, AT(X64_RSP, 32), (int32_t)W_STACK_GUARANTEE);
+	x64_em_lea(C, X64_RCX, AT(X64_RSP, 32));
+	wcall(C, "SetThreadStackGuarantee");
+	x64_em_alu_ri(C, X64_ALU_ADD, X64_SZ64, X64_RSP, 48);
 }
 
 /* A test image's selected test: the second word of the command line
@@ -692,14 +701,11 @@ void x64_win_test_arg(struct x64_ctx *C)
 void x64_win_guard_handler(struct x64_ctx *C)
 {
 	uint32_t veh = x64_need_helper(C, X64H_SIGSEGV);
-	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 48);
+	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 32);
 	x64_em_mov_ri(C, X64_SZ32, X64_RCX, 1);
 	x64_em_lea_sym(C, X64_RDX, veh, 0);
 	wcall(C, "AddVectoredExceptionHandler");
-	store_imm(C, X64_SZ32, AT(X64_RSP, 32), (int32_t)W_STACK_GUARANTEE);
-	x64_em_lea(C, X64_RCX, AT(X64_RSP, 32));
-	wcall(C, "SetThreadStackGuarantee");
-	x64_em_alu_ri(C, X64_ALU_ADD, X64_SZ64, X64_RSP, 48);
+	x64_em_alu_ri(C, X64_ALU_ADD, X64_SZ64, X64_RSP, 32);
 }
 
 /* --check-roots: main runs on the stack the OS gave it, whose reservation
@@ -714,7 +720,7 @@ void x64_win_main_stack(struct x64_ctx *C)
 		C->bss_stack_sym = x64_add_bss(C, 24u, 8u);
 	teb_load(C, X64_SZ64, X64_RAX, TEB_DEALLOC_STACK);
 	x64_em_store_sym(C, X64_SZ64, C->bss_stack_sym, 0, X64_RAX);
-	x64_em_add_imm(C, X64_RAX, X64_RAX, (int64_t)X64_STACK_GUARD);
+	x64_em_add_imm(C, X64_RAX, X64_RAX, (int64_t)W_OS_GUARD);
 	x64_em_store_sym(C, X64_SZ64, C->bss_stack_sym, 8, X64_RAX);
 	teb_load(C, X64_SZ64, X64_RAX, TEB_STACK_BASE);
 	x64_em_store_sym(C, X64_SZ64, C->bss_stack_sym, 16, X64_RAX);
@@ -927,7 +933,7 @@ static void emit_entry(struct x64_ctx *C)
 	}
 	teb_load(C, X64_SZ64, X64_RAX, TEB_DEALLOC_STACK);
 	x64_em_mov_mr(C, X64_SZ64, AT(X64_RBX, X64_TB_GUARD), X64_RAX);
-	x64_em_add_imm(C, X64_RAX, X64_RAX, (int64_t)X64_STACK_GUARD);
+	x64_em_add_imm(C, X64_RAX, X64_RAX, (int64_t)W_OS_GUARD);
 	x64_em_mov_mr(C, X64_SZ64, AT(X64_RBX, X64_TB_LOW), X64_RAX);
 	teb_load(C, X64_SZ64, X64_RAX, TEB_STACK_BASE);
 	x64_em_mov_mr(C, X64_SZ64, AT(X64_RBX, X64_TB_TOP), X64_RAX);
@@ -955,12 +961,23 @@ static void emit_exit(struct x64_ctx *C)
 	x64_emit_tls_base(C, X64_RCX);
 	x64_em_test_rr(C, X64_SZ64, X64_RCX, X64_RCX);
 	x64_em_jcc(C, X64_CC_E, main_thread);
+	uint32_t quiet = x64_new_label(C);
 	x64_em_mov_rm(C, X64_SZ64, X64_RCX, AT(X64_RCX, X64_TB_SLOT));
 	x64_em_mov_mr(C, X64_SZ64, AT(X64_RCX, SLOT_RESULT), X64_RSI);
+	x64_em_mov_rm(C, X64_SZ32, X64_RBX, AT(X64_RCX, SLOT_NOTIFY));
 	struct x64_mi *m = x64_emit(C, XM_XCHG_MR);   /* the state, seq-cst */
 	m->sz = X64_SZ32;
 	m->rs = X64_RDI;
 	m->mem = AT(X64_RCX, SLOT_STATE);
+	/* a byte to the notify handle (thread.blocking's socket, + 1) */
+	x64_em_test_rr(C, X64_SZ32, X64_RBX, X64_RBX);
+	x64_em_jcc(C, X64_CC_E, quiet);
+	store_imm(C, X64_SZ8, AT(X64_RSP, 0), 0);
+	x64_em_lea(C, X64_RDI, AT(X64_RBX, -1));
+	x64_em_mov_rr(C, X64_SZ64, X64_RSI, X64_RSP);
+	x64_em_mov_ri(C, X64_SZ32, X64_RDX, 1);
+	x64_em_call_sym(C, x64_need_helper(C, X64H_W_WRITE));
+	x64_place_label(C, quiet);
 	x64_em_mov_ri(C, X64_SZ32, X64_RDI, 0);
 	x64_em_call_sym(C, x64_need_helper(C, X64H_W_EXIT_THREAD));
 	x64_emit(C, XM_UD2);
@@ -1075,7 +1092,7 @@ int x64_win_link(struct x64_ctx *C)
 		in.stack_reserve = x64_align_up64(need + X64_STACK_GUARD, 65536u);
 		img->stack_bound = bound;
 		img->stack_size = need;
-		img->stack_guard = X64_STACK_GUARD;
+		img->stack_guard = W_OS_GUARD;
 	}
 	in.stack_commit = W_STACK_COMMIT;
 	struct pe_layout lay;

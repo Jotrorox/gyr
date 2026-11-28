@@ -148,9 +148,8 @@ bb3:
   check_lt %92, %195 @18:6
   %109: &ram u8 = elem %7, %92
   %110: u8 = load.ram %109
-  %112: usize = add %92, 1
-  check_lt %112, %195 @18:20
-  %114: &ram u8 = elem %7, %112
+  check_lt %91, %195 @18:20
+  %114: &ram u8 = elem %7, %91
   %115: u8 = load.ram %114
   %205: u32 = cast %115
   %204: u32 = cast %110

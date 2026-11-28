@@ -1369,6 +1369,14 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    (add x, y), x` is y, x not written between (the same bits, wrapping or
    not; checks are instructions of their own): `&s[i..i + 8]`'s length
    is 8 and the eight checks of `c[0]` … `c[7]` go (words' `hash_le64`).
+   Then **sums of registers that cancel, across blocks** (`pass_linear`,
+   round 3): an add or sub of plain integers whose registers are each
+   written once (a parameter never) and of its type is a sum of at most
+   `LIN_TERMS` (4) registers that are no such add or sub, with
+   coefficients, and a constant, in the type's wrapping arithmetic; a sum
+   whose registers cancel is a copy of its constant, one that is a single
+   register is a copy of it (every read of a register written once comes
+   after its write: the sums hold wherever the instruction is).
 4. **The same value twice in a block** (`pass_cse`): arithmetic, logic,
    shifts, comparisons, a static's address and the length of a slice (a
    `[T]`, whose length is part of the reference; a growing or capped

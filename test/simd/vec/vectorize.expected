@@ -7,58 +7,54 @@ bb0:
   %4: usize = copy 0
   %16: usize = copy %4
   %17: bool = lt %16, %3
-  cbr %17, bb1, bb10
+  cbr %17, bb1, bb9
 bb1:
   %18: usize = sub %3, %16
   %19: usize = and %18, -8
   %20: bool = ne %19, 0
-  cbr %20, bb2, bb10
+  cbr %20, bb2, bb9
 bb2:
   %21: usize = add %16, %19
   %22: usize = sub %21, 1
   %23: usize = sub %22, %16
-  %24: usize = sub %22, %16
-  %25: bool = eq %24, %23
-  cbr %25, bb3, bb10
+  %24: bool = le %19, 4294967295
+  cbr %24, bb3, bb9
 bb3:
-  %26: bool = le %19, 4294967295
-  cbr %26, bb4, bb10
+  %25: i64 = cast %19
+  %26: i64 = mul %25, 2147483647
+  %27: i64 = sub 9223372036854775807, %26
+  %28: bool = le %2, %27
+  cbr %28, bb4, bb9
 bb4:
-  %27: i64 = cast %19
-  %28: i64 = mul %27, 2147483647
-  %29: i64 = sub 9223372036854775807, %28
-  %30: bool = le %2, %29
-  cbr %30, bb5, bb10
+  %29: i64 = mul %25, 2147483648
+  %30: i64 = add -9223372036854775808, %29
+  %31: bool = ge %2, %30
+  cbr %31, bb5, bb9
 bb5:
-  %31: i64 = mul %27, 2147483648
-  %32: i64 = add -9223372036854775808, %31
-  %33: bool = ge %2, %32
-  cbr %33, bb6, bb10
+  %32: simd<i64, 8> = intrinsic simd.splat(0)
+  %33: &ram i32 = elem %0, %16
+  %34: usize = cast %33
+  %39: simd<i32, 8> = intrinsic simd.splat(%1)
+  br bb6
 bb6:
-  %34: simd<i64, 8> = intrinsic simd.splat(0)
-  %35: &ram i32 = elem %0, %16
-  %36: usize = cast %35
-  %41: simd<i32, 8> = intrinsic simd.splat(%1)
-  br bb7
+  %35: bool = lt %4, %21
+  cbr %35, bb7, bb8
 bb7:
-  %37: bool = lt %4, %21
-  cbr %37, bb8, bb9
-bb8:
-  %38: &ram simd<i32, 8> = cast %36
-  %39: simd<i32, 8> = load.ram %38
-  %40: simd<i32, 8> = intrinsic simd.xor(%39, %41)
-  %34: simd<i64, 8> = intrinsic simd.addw(%34, %40)
+  %36: &ram simd<i32, 8> = cast %34
+  %37: simd<i32, 8> = load.ram %36
+  %38: simd<i32, 8> = intrinsic simd.xor(%37, %39)
+  %32: simd<i64, 8> = intrinsic simd.addw(%32, %38)
   %4: usize = add %4, 8
-  %36: usize = add %36, 32
-  br bb7
+  %34: usize = add %34, 32
+  br bb6
+bb8:
+  %40: i64 = intrinsic simd.reduce_add(%32)
+  %2: i64 = add %2, %40
+  br bb9
 bb9:
-  %42: i64 = intrinsic simd.reduce_add(%34)
-  %2: i64 = add %2, %42
-  br bb10
-bb10:
   %5: bool = lt %4, %3
-  cbr %5, bb11, bb12
-bb11:
+  cbr %5, bb10, bb11
+bb10:
   %6: &ram i32 = elem %0, %4
   %7: i32 = load.ram %6
   %9: i32 = xor %7, %1
@@ -66,8 +62,8 @@ bb11:
   check_add %2, %10 : i64 @12:18
   %2: i64 = add %2, %10
   %4: usize = add %4, 1
-  br bb10
-bb12:
+  br bb9
+bb11:
   ret %2
 }
 
@@ -274,48 +270,40 @@ bb0:
   %4: usize = copy 0
   %13: usize = copy %4
   %14: bool = ge %2, 1
-  cbr %14, bb1, bb9
+  cbr %14, bb1, bb7
 bb1:
   %15: usize = sub %2, 1
   %16: bool = le %13, %15
-  cbr %16, bb2, bb9
+  cbr %16, bb2, bb7
 bb2:
   %17: usize = sub %15, %13
   %18: usize = add %13, %1
   %19: usize = add %15, %1
-  %20: usize = sub %15, %13
-  %21: bool = eq %20, %17
-  cbr %21, bb3, bb9
+  %20: usize = sub -1, %1
+  %21: bool = le %15, %20
+  cbr %21, bb3, bb7
 bb3:
-  %22: usize = sub %19, %18
-  %23: bool = eq %22, %17
-  cbr %23, bb4, bb9
+  %22: usize = len %0
+  %23: bool = lt %19, %22
+  cbr %23, bb4, bb7
 bb4:
-  %24: usize = sub -1, %1
-  %25: bool = le %15, %24
-  cbr %25, bb5, bb9
+  %24: bool = le %15, -2
+  cbr %24, bb5, bb7
 bb5:
-  %26: usize = len %0
-  %27: bool = lt %19, %26
-  cbr %27, bb6, bb9
+  %30: bool = lt %4, %2
+  cbr %30, bb6, bb9
 bb6:
-  %28: bool = le %15, -2
-  cbr %28, bb7, bb9
-bb7:
-  %34: bool = lt %4, %2
-  cbr %34, bb8, bb11
-bb8:
-  %29: u32 = mul %3, 3
-  %30: usize = add %4, %1
-  %32: &ram u32 = elem %0, %30
-  %33: u32 = load.ram %32
-  %3: u32 = add %29, %33
+  %25: u32 = mul %3, 3
+  %26: usize = add %4, %1
+  %28: &ram u32 = elem %0, %26
+  %29: u32 = load.ram %28
+  %3: u32 = add %25, %29
   %4: usize = add %4, 1
-  br bb7
-bb9:
+  br bb5
+bb7:
   %5: bool = lt %4, %2
-  cbr %5, bb10, bb11
-bb10:
+  cbr %5, bb8, bb9
+bb8:
   %6: u32 = mul %3, 3
   check_add %4, %1 : usize @27:25
   %7: usize = add %4, %1
@@ -326,8 +314,8 @@ bb10:
   %3: u32 = add %6, %10
   check_add %4, 1 : usize @28:9
   %4: usize = add %4, 1
-  br bb9
-bb11:
+  br bb7
+bb9:
   ret %3
 }
 

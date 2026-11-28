@@ -7179,6 +7179,115 @@ static uint32_t pass_niche_params(struct ir_program *ir)
 	return made;
 }
 
+/* ---- Sums of registers that cancel, across blocks ----------------------- */
+
+#define LIN_TERMS 4u   /* registers a sum keeps apart */
+
+struct linf {
+	uint8_t ok, n;
+	uint32_t r[LIN_TERMS];
+	int64_t c[LIN_TERMS];
+	int64_t k;
+};
+
+static void lin_add(struct linf *x, uint32_t r, int64_t c)
+{
+	for (uint32_t i = 0; i < x->n; i++)
+		if (x->r[i] == r) {
+			x->c[i] = (int64_t)((uint64_t)x->c[i] + (uint64_t)c);
+			if (!x->c[i]) {
+				x->r[i] = x->r[x->n - 1], x->c[i] = x->c[x->n - 1];
+				x->n--;
+			}
+			return;
+		}
+	if (x->n == LIN_TERMS) {
+		x->ok = 0;
+		return;
+	}
+	x->r[x->n] = r, x->c[x->n] = c, x->n++;
+}
+
+/* An add or sub of plain integers, each register written once (a
+ * parameter never), is a sum of registers and a constant over the ones
+ * that are no such add or sub (at most LIN_TERMS of them), in the type's
+ * wrapping arithmetic: a sum whose registers cancel is its constant, one
+ * that is a register itself is a copy of it. Every read of a register
+ * written once comes after its write, so the sums hold wherever the
+ * instruction is (the vectoriser's guards across their blocks: `(b + i) -
+ * b` against i, conv2d's nine of them a row). */
+static uint32_t pass_linear(struct ir_func *f)
+{
+	uint32_t nr = f->nregs, nb = f->nblocks, made = 0;
+	if (!nr || !nb)
+		return 0;
+	arena tmp = {0};
+	uint32_t *nd = arena_alloc(&tmp, nr * sizeof *nd);
+	struct linf *L = arena_alloc(&tmp, nr * sizeof *L);
+	memset(nd, 0, nr * sizeof *nd);
+	for (uint32_t p = 0; p < f->nparams && p < nr; p++)
+		nd[p]++;
+	for (uint32_t b = 0; b < nb; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			if (in->dst != IR_NONE && in->dst < nr)
+				nd[in->dst]++;
+			if (in->sret != IR_NONE && in->sret < nr)
+				nd[in->sret] += 2;
+		}
+	struct cfg_info c;
+	cfg_build(&tmp, f, &c);
+	for (uint32_t q = 0; q < c.nreach; q++) {
+		struct ir_block *bb = &f->blocks[c.rpo[q]];
+		for (uint32_t i = 0; i < bb->n; i++) {
+			struct ir_insn *in = &bb->ins[i];
+			int bits, sgn;
+			uint32_t d = in->dst;
+			if ((in->op != IR_ADD && in->op != IR_SUB) || in->n != 2 || d == IR_NONE || d >= nr || nd[d] != 1 ||
+			    d < f->nparams || !plain_int(f->regs[d].ty) || !fold_ty(f->regs[d].ty, &bits, &sgn))
+				continue;
+			struct linf x = {1, 0, {0}, {0}, 0};
+			for (uint32_t o = 0; o < 2 && x.ok; o++) {
+				int64_t s = o == 1 && in->op == IR_SUB ? -1 : 1;
+				const struct ir_opnd *a = &in->a[o];
+				if (a->kind == IRO_IMM) {
+					x.k = (int64_t)((uint64_t)x.k + (uint64_t)s * (uint64_t)a->imm);
+					continue;
+				}
+				uint32_t r = a->reg;
+				if (r >= nr || f->regs[r].ty != f->regs[d].ty || nd[r] != 1) {
+					x.ok = 0;
+					break;
+				}
+				if (L[r].ok) {
+					for (uint32_t t = 0; t < L[r].n && x.ok; t++)
+						lin_add(&x, L[r].r[t], (int64_t)((uint64_t)s * (uint64_t)L[r].c[t]));
+					x.k = (int64_t)((uint64_t)x.k + (uint64_t)s * (uint64_t)L[r].k);
+				} else {
+					lin_add(&x, r, s);
+				}
+			}
+			if (!x.ok)
+				continue;
+			L[d] = x;
+			if (x.n == 0) {
+				in->op = IR_COPY;
+				in->n = 1;
+				in->a[0] = (struct ir_opnd){IRO_IMM, 0, fold_norm((uint64_t)x.k, bits, sgn)};
+				made++;
+			} else if (x.n == 1 && x.c[0] == 1 && fold_norm((uint64_t)x.k, bits, sgn) == 0 && x.r[0] != d &&
+				   !(in->a[0].kind == IRO_REG && in->a[0].reg == x.r[0] && in->a[1].kind == IRO_IMM)) {
+				in->op = IR_COPY;
+				in->n = 1;
+				in->a[0] = (struct ir_opnd){IRO_REG, x.r[0], 0};
+				made++;
+			}
+		}
+	}
+	arena_free(&tmp);
+	return made;
+}
+
 void opt_speed_run(struct ir_program *ir)
 {
 	if (!ir)
@@ -7225,6 +7334,8 @@ void opt_speed_run(struct ir_program *ir)
 			pass_copyprop(f);
 		pass_lenreg(ir, f);   /* after coalescing: a len's register stays written once */
 		if (pass_fold_sums(ir, f))
+			pass_copyprop(f);
+		if (pass_linear(f))
 			pass_copyprop(f);
 		pass_dce(f);
 		pass_cse(f);

@@ -677,7 +677,12 @@ hold, each a comparison and a `cbr` to the original loop:
   (`clone_at`, at most `VEC_MAX_DEPTH`, 32, links deep), has
   `index(ivmax) - index(iv0) == ivmax - iv0` in the index's own type (and
   `ivmax - iv0` fits that type): the index does not wrap between, so it is
-  monotonic, and consecutive iterations' indices are consecutive;
+  monotonic, and consecutive iterations' indices are consecutive; for an
+  index that is `iv` plus or minus registers not written in the loop and
+  immediates, through copies, adds and subs in iv's own type alone, the
+  difference is `ivmax - iv0` in that type's wrapping arithmetic whatever
+  the values, so that test is not made (round 3 of task 87: the
+  convolution's nine indices a row);
 - every removable check holds at `ivmax` (for a `check_add`, `a <= max -
   b`), hence at every iteration (monotonic);
 - every store's elements (for an element's address: `elem` at the index

@@ -34,90 +34,149 @@ Mote / the other: above 1 Mote is slower.
 <!-- run.sh: macos-aarch64 from here to its end mark, written by UPDATE=1 sh bench/host/run.sh MOTE ROOT compare -->
 | | |
 |---|---|
-| when | 2026-11-27 03:53 to 04:17 |
+| when | 2026-11-28 19:52 to 20:20 |
 | machine | Mac17,3, Apple M5, 10 CPUs, macOS 27.3 |
-| Mote | mote 0.0.0 (0236d330e91a-dirty), `mote build --host macos-aarch64` (`opt = "speed"`) |
+| Mote | mote 0.0.0 (8ea4705ce611), `mote build --host macos-aarch64` (`opt = "speed"`) |
 | C | Apple clang version 21.0.0 (clang-2100.4.1.1): `-std=c11 -O2` |
 | C++ | Apple clang version 21.0.0 (clang-2100.4.1.1): `-std=c++20 -O2` |
 | Goose | goose v2026.4-86-g1838de45 (runtime 68cc5acec0ef), its C built by the C compiler above with `-O2` |
-| timing | 20 runs a side after two warm-ups, the sides taking turns; the median; a spread over 5 % is NOISY (mote bench's rule); load average 2.06 2.75 3.10 before, 3.26 3.04 3.04 after |
+| timing | 20 runs a side after two warm-ups, the sides taking turns; the median; a spread over 5 % is NOISY (mote bench's rule); load average 6.85 8.02 10.15 before, 7.91 8.40 8.75 after |
 
 Kernels against portable C (gate ≤ 1.20; the kernel's own clock):
 
 | row | size | Mote ms | other ms | ratio | ratio of minima | verdict | spread Mote / other | against |
 |---|---|---:|---:|---:|---:|---|---|---|
-| crc32 | 64 MB x 16 | 1903.8 | 1909.5 | 1.00 | 1.00 | **PASS** (≤ 1.20) | 0.9 % / 0.2 % | C, clang -O2 |
-| chacha20 | 64 MB x 4 | 601.4 | 252.6 | 2.38 | 2.29 | NOISY (MISS by medians and by minima) | 15.5 % / 0.5 % | C, clang -O2 |
-| sha256 | 64 MB x 2 | 404.2 | 330.9 | 1.22 | 1.23 | **MISS** (≤ 1.20) | 1.1 % / 1.6 % | C, clang -O2 |
-| json | 32 MB x 16 | 727.2 | 397.3 | 1.83 | 1.74 | NOISY (MISS by medians and by minima) | 9.2 % / 1.8 % | C, clang -O2 |
+| crc32 | 64 MB x 16 | 2463.5 | 2477.2 | 0.99 | 1.01 | NOISY (PASS by medians and by minima) | 5.1 % / 5.1 % | C, clang -O2 |
+| chacha20 | 64 MB x 4 | 359.4 | 351.7 | 1.02 | 1.03 | NOISY (PASS by medians and by minima) | 20.8 % / 14.1 % | C, clang -O2 |
+| sha256 | 64 MB x 2 | 531.1 | 472.1 | 1.12 | 1.08 | NOISY (PASS by medians and by minima) | 15.3 % / 15.3 % | C, clang -O2 |
+| json | 32 MB x 16 | 591.1 | 593.0 | 1.00 | 0.99 | NOISY (PASS by medians and by minima) | 68.3 % / 74.6 % | C, clang -O2 |
 
 std.simd against hand-written intrinsics C (gate ≤ 1.10; fir and conv2d by their own clock, the line counter as a process reading its file):
 
 | row | size | Mote ms | other ms | ratio | ratio of minima | verdict | spread Mote / other | against |
 |---|---|---:|---:|---:|---:|---|---|---|
-| lines | 1073741824 bytes | 61.6 | 59.1 | 1.04 | 1.05 | NOISY (PASS by medians and by minima) | 1.8 % / 6.4 % | C, NEON/AVX2 intrinsics |
-| fir | 4194304 x 48 | 279.2 | 222.9 | 1.25 | 1.20 | NOISY (MISS by medians and by minima) | 29.2 % / 3.9 % | C, NEON/AVX2 intrinsics |
-| conv2d | 2048x2048 x 400 | 704.1 | 512.1 | 1.38 | 1.39 | NOISY (MISS by medians and by minima) | 14.8 % / 6.9 % | C, NEON/AVX2 intrinsics |
+| lines | 1073741824 bytes | 97.2 | 92.2 | 1.05 | 1.05 | NOISY (PASS by medians and by minima) | 57.4 % / 65.2 % | C, NEON/AVX2 intrinsics |
+| fir | 4194304 x 48 | 344.0 | 338.8 | 1.02 | 1.04 | NOISY (PASS by medians and by minima) | 12.0 % / 16.9 % | C, NEON/AVX2 intrinsics |
+| conv2d | 2048x2048 x 400 | 794.3 | 768.5 | 1.03 | 1.02 | NOISY (PASS by medians and by minima) | 21.0 % / 32.1 % | C, NEON/AVX2 intrinsics |
 
 Goose's benchmarks against Goose (≤ 1.20, task 71's line; whole processes):
 
 | row | size | Mote ms | other ms | ratio | ratio of minima | verdict | spread Mote / other | against |
 |---|---|---:|---:|---:|---:|---|---|---|
-| sum | N = 128000000 | 730.5 | 293.2 | 2.49 | 2.47 | NOISY (MISS by medians and by minima) | 11.1 % / 4.1 % | Goose sum.goose |
-| push | N = 64000000 | 189.5 | 150.1 | 1.26 | 1.25 | NOISY (MISS by medians and by minima) | 7.6 % / 4.9 % | Goose push.goose |
-| strlist | N = 8000000 | 456.0 | 295.1 | 1.55 | 1.54 | NOISY (MISS by medians and by minima) | 19.0 % / 6.3 % | Goose strlist.goose |
-| records | N = 16000000 | 551.6 | 343.3 | 1.61 | 1.59 | **MISS** (≤ 1.20) | 4.6 % / 2.1 % | Goose records_var.goose |
-| tree | N = 24 | 569.3 | 411.6 | 1.38 | 1.38 | NOISY (MISS by medians and by minima) | 16.6 % / 6.1 % | Goose tree.goose |
-| interp | N = 24 | 98.8 | 49.5 | 2.00 | 1.98 | NOISY (MISS by medians and by minima) | 8.1 % / 8.4 % | Goose interp.goose |
-| graph | N = 2000000 | 653.6 | 462.9 | 1.41 | 1.42 | NOISY (MISS by medians and by minima) | 7.7 % / 4.5 % | Goose graph_csr.goose |
-| words | N = 16000000 | 1993.0 | 654.0 | 3.05 | 3.02 | **MISS** (≤ 1.20) | 3.8 % / 1.7 % | Goose words.goose |
-| particles | N = 4000000 | 1206.9 | 688.1 | 1.75 | 1.71 | **MISS** (≤ 1.20) | 4.1 % / 0.8 % | Goose particles_scalar.goose |
-| sexp | N = 300000 | 2096.4 | 1080.1 | 1.94 | 1.95 | **MISS** (≤ 1.20) | 2.5 % / 3.8 % | Goose sexp.goose |
-| lru | N = 32000000 | 1966.2 | 1073.7 | 1.83 | 1.84 | NOISY (MISS by medians and by minima) | 2.4 % / 7.3 % | Goose lru.goose |
-| scene | N = 16 | 731.4 | 287.4 | 2.54 | 2.56 | **MISS** (≤ 1.20) | 3.7 % / 2.9 % | Goose scene.goose |
-| calc | N = 1600000 | 672.4 | 469.1 | 1.43 | 1.42 | NOISY (MISS by medians and by minima) | 10.6 % / 8.4 % | Goose calc.goose |
-| bintrees | N = 19 | 463.8 | 197.3 | 2.35 | 2.25 | NOISY (MISS by medians and by minima) | 13.1 % / 20.2 % | Goose bintrees.goose |
-| respond | N = 1600000 | 961.9 | 399.6 | 2.41 | 2.41 | **MISS** (≤ 1.20) | 2.8 % / 0.9 % | Goose respond_stream.goose |
-| blur | N = 8192 | 4211.2 | 223.0 | 18.88 | 18.81 | **MISS** (≤ 1.20) | 3.5 % / 1.2 % | Goose blur.goose |
-| mandel | N = 20000, threads | 35.7 | 29.7 | 1.20 | 1.21 | **MISS** (≤ 1.20) | 2.5 % / 4.6 % | Goose 23_mandelbrot_threads.goose |
+| sum | N = 128000000 | 443.2 | 415.2 | 1.07 | 1.06 | NOISY (PASS by medians and by minima) | 39.6 % / 107.2 % | Goose sum.goose |
+| push | N = 64000000 | 221.8 | 202.7 | 1.09 | 1.10 | NOISY (PASS by medians and by minima) | 16.9 % / 15.3 % | Goose push.goose |
+| strlist | N = 8000000 | 376.2 | 380.0 | 0.99 | 0.99 | NOISY (PASS by medians and by minima) | 11.1 % / 11.1 % | Goose strlist.goose |
+| records | N = 16000000 | 484.5 | 436.0 | 1.11 | 1.10 | NOISY (PASS by medians and by minima) | 8.4 % / 8.2 % | Goose records_var.goose |
+| tree | N = 24 | 617.1 | 523.9 | 1.18 | 1.18 | NOISY (PASS by medians and by minima) | 9.2 % / 7.4 % | Goose tree.goose |
+| interp | N = 24 | 74.4 | 68.0 | 1.09 | 1.14 | NOISY (PASS by medians and by minima) | 10.1 % / 21.4 % | Goose interp.goose |
+| graph | N = 2000000 | 712.7 | 649.7 | 1.10 | 1.07 | NOISY (PASS by medians and by minima) | 13.5 % / 7.9 % | Goose graph_csr.goose |
+| words | N = 16000000 | 997.7 | 873.2 | 1.14 | 1.14 | NOISY (PASS by medians and by minima) | 5.1 % / 5.0 % | Goose words.goose |
+| particles | N = 4000000 | 1186.5 | 942.7 | 1.26 | 1.27 | NOISY (MISS by medians and by minima) | 42.0 % / 22.1 % | Goose particles_scalar.goose |
+| sexp | N = 300000 | 1769.8 | 1444.5 | 1.23 | 1.20 | NOISY (medians MISS, minima PASS) | 43.2 % / 64.6 % | Goose sexp.goose |
+| lru | N = 32000000 | 1924.8 | 1469.5 | 1.31 | 1.33 | NOISY (MISS by medians and by minima) | 86.2 % / 44.6 % | Goose lru.goose |
+| scene | N = 16 | 503.5 | 399.8 | 1.26 | 1.25 | NOISY (MISS by medians and by minima) | 10.9 % / 13.4 % | Goose scene.goose |
+| calc | N = 1600000 | 705.1 | 602.6 | 1.17 | 1.16 | NOISY (PASS by medians and by minima) | 49.9 % / 39.8 % | Goose calc.goose |
+| bintrees | N = 19 | 286.4 | 278.7 | 1.03 | 1.00 | NOISY (PASS by medians and by minima) | 23.9 % / 35.9 % | Goose bintrees.goose |
+| respond | N = 1600000 | 680.9 | 594.4 | 1.15 | 1.20 | NOISY (PASS by medians and by minima) | 45.8 % / 38.0 % | Goose respond_stream.goose |
+| blur | N = 8192 | 381.2 | 318.9 | 1.20 | 1.24 | NOISY (medians PASS, minima MISS) | 23.6 % / 20.9 % | Goose blur.goose |
+| mandel | N = 20000, threads | 55.0 | 45.2 | 1.22 | 1.10 | NOISY (medians MISS, minima PASS) | 36.4 % / 54.3 % | Goose 23_mandelbrot_threads.goose |
 
 Against idiomatic C++ (no gate: faster or slower, written down; whole processes):
 
 | row | size | Mote ms | other ms | ratio | ratio of minima | verdict | spread Mote / other | against |
 |---|---|---:|---:|---:|---:|---|---|---|
-| sum | N = 128000000 | 730.5 | 341.4 | 2.14 | 2.13 | NOISY (slower by medians and by minima) (flat: information) | 11.1 % / 10.2 % | C++ vector (flat) |
-| push | N = 64000000 | 189.5 | 206.7 | 0.92 | 0.91 | NOISY (faster by medians and by minima) (flat: information) | 7.6 % / 26.4 % | C++ vector, indices (flat) |
-| strlist | N = 8000000 | 456.0 | 333.1 | 1.37 | 1.37 | NOISY (slower by medians and by minima) | 19.0 % / 4.1 % | C++ vector<string> (alloc) |
-| records | N = 16000000 | 551.6 | 743.8 | 0.74 | 0.74 | faster | 4.6 % / 2.0 % | C++ virtual + unique_ptr (alloc) |
-| tree | N = 24 | 569.3 | 871.5 | 0.65 | 0.66 | NOISY (faster by medians and by minima) | 16.6 % / 6.8 % | C++ unique_ptr (alloc) |
-| interp | N = 24 | 98.8 | 79.1 | 1.25 | 1.25 | NOISY (slower by medians and by minima) | 8.1 % / 13.8 % | C++ virtual + unique_ptr (alloc) |
-| graph | N = 2000000 | 653.6 | 1335.8 | 0.49 | 0.48 | NOISY (faster by medians and by minima) | 7.7 % / 2.0 % | C++ vector<vector> (alloc) |
-| words | N = 16000000 | 1993.0 | 1842.0 | 1.08 | 1.11 | NOISY (slower by medians and by minima) | 3.8 % / 7.2 % | C++ unordered_map<string> (alloc) |
-| particles | N = 4000000 | 1206.9 | 755.6 | 1.60 | 1.58 | slower (flat: information) | 4.1 % / 4.1 % | C++ AoS, elementwise (flat) |
-| sexp | N = 300000 | 2096.4 | 1675.8 | 1.25 | 1.26 | NOISY (slower by medians and by minima) | 2.5 % / 11.4 % | C++ unique_ptr + string (alloc) |
-| lru | N = 32000000 | 1966.2 | 5389.3 | 0.36 | 0.36 | faster | 2.4 % / 1.3 % | C++ list + unordered_map (alloc) |
-| scene | N = 16 | 731.4 | 424.8 | 1.72 | 1.71 | NOISY (slower by medians and by minima) | 3.7 % / 20.9 % | C++ unique_ptr children (alloc) |
-| calc | N = 1600000 | 672.4 | 11484.2 | 0.06 | 0.06 | NOISY (faster by medians and by minima) | 10.6 % / 1.7 % | C++ unique_ptr + exceptions (alloc) |
-| bintrees | N = 19 | 463.8 | 1531.3 | 0.30 | 0.29 | NOISY (faster by medians and by minima) | 13.1 % / 4.8 % | C++ new/delete (alloc) |
-| respond | N = 1600000 | 961.9 | 840.8 | 1.14 | 1.16 | slower | 2.8 % / 2.3 % | C++ DTO + string (alloc) |
-| blur | N = 8192 | 4211.2 | 1573.1 | 2.68 | 2.66 | slower (flat: information) | 3.5 % / 0.2 % | C++ flat indexing (flat) |
-| orderbook | N = 20000000 | 577.4 | 1053.8 | 0.55 | 0.55 | faster | 2.2 % / 0.9 % | C++ map + list + unordered_map (alloc) |
+| sum | N = 128000000 | 443.2 | 476.9 | 0.93 | 0.92 | NOISY (faster by medians and by minima) (flat: information) | 39.6 % / 48.6 % | C++ vector (flat) |
+| push | N = 64000000 | 221.8 | 279.7 | 0.79 | 0.81 | NOISY (faster by medians and by minima) (flat: information) | 16.9 % / 26.0 % | C++ vector, indices (flat) |
+| strlist | N = 8000000 | 376.2 | 428.9 | 0.88 | 0.87 | NOISY (faster by medians and by minima) | 11.1 % / 11.4 % | C++ vector<string> (alloc) |
+| records | N = 16000000 | 484.5 | 929.3 | 0.52 | 0.51 | NOISY (faster by medians and by minima) | 8.4 % / 4.0 % | C++ virtual + unique_ptr (alloc) |
+| tree | N = 24 | 617.1 | 1129.1 | 0.55 | 0.55 | NOISY (faster by medians and by minima) | 9.2 % / 8.0 % | C++ unique_ptr (alloc) |
+| interp | N = 24 | 74.4 | 105.1 | 0.71 | 0.70 | NOISY (faster by medians and by minima) | 10.1 % / 16.1 % | C++ virtual + unique_ptr (alloc) |
+| graph | N = 2000000 | 712.7 | 1669.6 | 0.43 | 0.41 | NOISY (faster by medians and by minima) | 13.5 % / 3.0 % | C++ vector<vector> (alloc) |
+| words | N = 16000000 | 997.7 | 2418.8 | 0.41 | 0.42 | NOISY (faster by medians and by minima) | 5.1 % / 7.4 % | C++ unordered_map<string> (alloc) |
+| particles | N = 4000000 | 1186.5 | 1028.0 | 1.15 | 1.17 | NOISY (slower by medians and by minima) (flat: information) | 42.0 % / 17.0 % | C++ AoS, elementwise (flat) |
+| sexp | N = 300000 | 1769.8 | 2376.2 | 0.74 | 0.77 | NOISY (faster by medians and by minima) | 43.2 % / 54.6 % | C++ unique_ptr + string (alloc) |
+| lru | N = 32000000 | 1924.8 | 6711.8 | 0.29 | 0.27 | NOISY (faster by medians and by minima) | 86.2 % / 59.8 % | C++ list + unordered_map (alloc) |
+| scene | N = 16 | 503.5 | 605.7 | 0.83 | 0.86 | NOISY (faster by medians and by minima) | 10.9 % / 14.6 % | C++ unique_ptr children (alloc) |
+| calc | N = 1600000 | 705.1 | 15506.9 | 0.05 | 0.05 | NOISY (faster by medians and by minima) | 49.9 % / 28.3 % | C++ unique_ptr + exceptions (alloc) |
+| bintrees | N = 19 | 286.4 | 2202.5 | 0.13 | 0.12 | NOISY (faster by medians and by minima) | 23.9 % / 15.7 % | C++ new/delete (alloc) |
+| respond | N = 1600000 | 680.9 | 1236.1 | 0.55 | 0.58 | NOISY (faster by medians and by minima) | 45.8 % / 27.4 % | C++ DTO + string (alloc) |
+| blur | N = 8192 | 381.2 | 2461.7 | 0.15 | 0.16 | NOISY (faster by medians and by minima) (flat: information) | 23.6 % / 67.1 % | C++ flat indexing (flat) |
+| orderbook | N = 20000000 | 569.1 | 1513.2 | 0.38 | 0.38 | NOISY (faster by medians and by minima) | 31.1 % / 10.4 % | C++ map + list + unordered_map (alloc) |
 
 <!-- run.sh: macos-aarch64 end -->
 
 <!-- run.sh: linux-x86_64 from here to its end mark, written by UPDATE=1 sh bench/host/run.sh MOTE ROOT compare -->
-**Pending: the x86-64 machine was unreachable** when this task ran (its
-SSH key sits in a 1Password agent that was locked, and nobody was awake
-to unlock it); there is no GitHub remote for a hosted runner either. Every
-row of the table above is to be measured there by `GOOSE=/root/goose/build/goose
-GOOSE_BENCH=/root/goose/bench/goose UPDATE=1 sh bench/host/run.sh ./mote .
-compare` (clang 19 there; the intrinsics built with `-mavx2`), which
-replaces this paragraph. What is known of x86-64 already, from task 69 on
-that machine (bench/goose/results.md, bench/simd/results.md): Goose's
-sixteen at a geometric mean of 1.85 × Goose's time, the threaded
-Mandelbrot 1.23 to 1.38, the line counter 1.11 to 1.13 × the AVX2 C —
-all before this task's optimiser work. The programs of this suite were
-checked on x86-64 under QEMU (their lines, no times).
+| | |
+|---|---|
+| when | 2026-11-28 17:20 to 17:41 |
+| machine | 13th Gen Intel(R) Core(TM) i9-13900HX, 8 CPUs, Debian GNU/Linux 13 (trixie), kernel 7.0.2-6-pve |
+| Mote | mote 0.0.0 (399d8292, branch m19-integrate), `mote build --host linux-x86_64` (`opt = "speed"`) |
+| C | Debian clang version 19.1.7 (3+b1): `-std=c11 -O2` -mavx2 for the intrinsics |
+| C++ | Debian clang version 19.1.7 (3+b1): `-std=c++20 -O2` |
+| Goose | goose v2026.4-86-g1838de45 (runtime 68cc5acec0ef), its C built by the C compiler above with `-O2` |
+| timing | 20 runs a side after two warm-ups, the sides taking turns; the median; a spread over 5 % is NOISY (mote bench's rule); load average 2.18, 0.87, 0.55 before, 2.55, 2.20, 1.53 after |
+
+Kernels against portable C (gate ≤ 1.20; the kernel's own clock):
+
+| row | size | Mote ms | other ms | ratio | ratio of minima | verdict | spread Mote / other | against |
+|---|---|---:|---:|---:|---:|---|---|---|
+| crc32 | 64 MB x 16 | 1433.5 | 1536.6 | 0.93 | 0.93 | **PASS** (≤ 1.20) | 1.3 % / 0.8 % | C, clang -O2 |
+| chacha20 | 64 MB x 4 | 307.5 | 292.5 | 1.05 | 1.05 | **PASS** (≤ 1.20) | 3.0 % / 1.9 % | C, clang -O2 |
+| sha256 | 64 MB x 2 | 455.6 | 422.8 | 1.08 | 1.12 | NOISY (PASS by medians and by minima) | 1.5 % / 6.1 % | C, clang -O2 |
+| json | 32 MB x 16 | 517.0 | 514.8 | 1.00 | 1.01 | NOISY (PASS by medians and by minima) | 5.2 % / 7.8 % | C, clang -O2 |
+
+std.simd against hand-written intrinsics C (gate ≤ 1.10; fir and conv2d by their own clock, the line counter as a process reading its file):
+
+| row | size | Mote ms | other ms | ratio | ratio of minima | verdict | spread Mote / other | against |
+|---|---|---:|---:|---:|---:|---|---|---|
+| lines | 1073741824 bytes | 89.4 | 91.8 | 0.97 | 0.98 | NOISY (PASS by medians and by minima) | 5.3 % / 5.3 % | C, NEON/AVX2 intrinsics |
+| fir | 4194304 x 48 | 204.5 | 187.6 | 1.09 | 1.10 | NOISY (PASS by medians and by minima) | 3.2 % / 6.4 % | C, NEON/AVX2 intrinsics |
+| conv2d | 2048x2048 x 400 | 504.1 | 483.4 | 1.04 | 1.06 | NOISY (PASS by medians and by minima) | 7.3 % / 11.0 % | C, NEON/AVX2 intrinsics |
+
+Goose's benchmarks against Goose (≤ 1.20, task 71's line; whole processes):
+
+| row | size | Mote ms | other ms | ratio | ratio of minima | verdict | spread Mote / other | against |
+|---|---|---:|---:|---:|---:|---|---|---|
+| sum | N = 128000000 | 517.7 | 522.2 | 0.99 | 1.02 | NOISY (PASS by medians and by minima) | 11.4 % / 12.2 % | Goose sum.goose |
+| push | N = 64000000 | 248.4 | 230.4 | 1.08 | 1.08 | NOISY (PASS by medians and by minima) | 5.7 % / 3.7 % | Goose push.goose |
+| strlist | N = 8000000 | 315.6 | 329.6 | 0.96 | 0.95 | NOISY (PASS by medians and by minima) | 8.7 % / 1.9 % | Goose strlist.goose |
+| records | N = 16000000 | 496.9 | 470.3 | 1.06 | 1.05 | NOISY (PASS by medians and by minima) | 11.7 % / 12.1 % | Goose records_var.goose |
+| tree | N = 24 | 737.2 | 649.7 | 1.13 | 1.14 | NOISY (PASS by medians and by minima) | 3.0 % / 6.2 % | Goose tree.goose |
+| interp | N = 24 | 68.8 | 57.0 | 1.21 | 1.13 | NOISY (medians MISS, minima PASS) | 12.5 % / 6.6 % | Goose interp.goose |
+| graph | N = 2000000 | 755.5 | 612.8 | 1.23 | 1.26 | NOISY (MISS by medians and by minima) | 17.8 % / 20.3 % | Goose graph_csr.goose |
+| words | N = 16000000 | 1219.7 | 1012.8 | 1.20 | 1.21 | **MISS** (≤ 1.20) | 2.3 % / 2.9 % | Goose words.goose |
+| particles | N = 4000000 | 1328.2 | 1234.9 | 1.08 | 1.07 | **PASS** (≤ 1.20) | 1.8 % / 3.0 % | Goose particles_scalar.goose |
+| sexp | N = 300000 | 1627.0 | 1350.9 | 1.20 | 1.20 | **MISS** (≤ 1.20) | 1.2 % / 1.5 % | Goose sexp.goose |
+| lru | N = 32000000 | 2058.7 | 1573.6 | 1.31 | 1.31 | **MISS** (≤ 1.20) | 4.7 % / 2.4 % | Goose lru.goose |
+| scene | N = 16 | 588.4 | 513.9 | 1.14 | 1.16 | NOISY (PASS by medians and by minima) | 3.1 % / 16.1 % | Goose scene.goose |
+| calc | N = 1600000 | 615.0 | 530.2 | 1.16 | 1.16 | NOISY (PASS by medians and by minima) | 59.1 % / 53.8 % | Goose calc.goose |
+| bintrees | N = 19 | 228.1 | 286.1 | 0.80 | 0.75 | NOISY (PASS by medians and by minima) | 92.4 % / 85.2 % | Goose bintrees.goose |
+| respond | N = 1600000 | 493.1 | 394.4 | 1.25 | 1.24 | NOISY (MISS by medians and by minima) | 10.1 % / 12.2 % | Goose respond_stream.goose |
+| blur | N = 8192 | 397.1 | 331.0 | 1.20 | 1.19 | NOISY (PASS by medians and by minima) | 6.3 % / 6.3 % | Goose blur.goose |
+| mandel | N = 20000, threads | 30.9 | 27.8 | 1.11 | 1.14 | NOISY (PASS by medians and by minima) | 6.3 % / 10.3 % | Goose 23_mandelbrot_threads.goose |
+
+Against idiomatic C++ (no gate: faster or slower, written down; whole processes):
+
+| row | size | Mote ms | other ms | ratio | ratio of minima | verdict | spread Mote / other | against |
+|---|---|---:|---:|---:|---:|---|---|---|
+| sum | N = 128000000 | 517.7 | 663.3 | 0.78 | 0.78 | NOISY (faster by medians and by minima) (flat: information) | 11.4 % / 9.6 % | C++ vector (flat) |
+| push | N = 64000000 | 248.4 | 392.2 | 0.63 | 0.64 | NOISY (faster by medians and by minima) (flat: information) | 5.7 % / 7.6 % | C++ vector, indices (flat) |
+| strlist | N = 8000000 | 315.6 | 599.1 | 0.53 | 0.53 | NOISY (faster by medians and by minima) | 8.7 % / 5.1 % | C++ vector<string> (alloc) |
+| records | N = 16000000 | 496.9 | 1026.6 | 0.48 | 0.47 | NOISY (faster by medians and by minima) | 11.7 % / 7.9 % | C++ virtual + unique_ptr (alloc) |
+| tree | N = 24 | 737.2 | 1388.0 | 0.53 | 0.53 | faster | 3.0 % / 1.9 % | C++ unique_ptr (alloc) |
+| interp | N = 24 | 68.8 | 153.9 | 0.45 | 0.42 | NOISY (faster by medians and by minima) | 12.5 % / 16.8 % | C++ virtual + unique_ptr (alloc) |
+| graph | N = 2000000 | 755.5 | 1569.5 | 0.48 | 0.47 | NOISY (faster by medians and by minima) | 17.8 % / 5.4 % | C++ vector<vector> (alloc) |
+| words | N = 16000000 | 1219.7 | 2992.1 | 0.41 | 0.41 | faster | 2.3 % / 4.1 % | C++ unordered_map<string> (alloc) |
+| particles | N = 4000000 | 1328.2 | 1254.8 | 1.06 | 1.06 | NOISY (slower by medians and by minima) (flat: information) | 1.8 % / 6.4 % | C++ AoS, elementwise (flat) |
+| sexp | N = 300000 | 1627.0 | 2691.8 | 0.60 | 0.60 | faster | 1.2 % / 1.4 % | C++ unique_ptr + string (alloc) |
+| lru | N = 32000000 | 2058.7 | 5499.2 | 0.37 | 0.37 | faster | 4.7 % / 2.4 % | C++ list + unordered_map (alloc) |
+| scene | N = 16 | 588.4 | 1043.1 | 0.56 | 0.58 | NOISY (faster by medians and by minima) | 3.1 % / 5.1 % | C++ unique_ptr children (alloc) |
+| calc | N = 1600000 | 615.0 | 1852.9 | 0.33 | 0.33 | NOISY (faster by medians and by minima) | 59.1 % / 88.3 % | C++ unique_ptr + exceptions (alloc) |
+| bintrees | N = 19 | 228.1 | 2177.8 | 0.10 | 0.11 | NOISY (faster by medians and by minima) | 92.4 % / 49.5 % | C++ new/delete (alloc) |
+| respond | N = 1600000 | 493.1 | 701.6 | 0.70 | 0.70 | NOISY (faster by medians and by minima) | 10.1 % / 7.2 % | C++ DTO + string (alloc) |
+| blur | N = 8192 | 397.1 | 374.0 | 1.06 | 1.06 | NOISY (slower by medians and by minima) (flat: information) | 6.3 % / 5.9 % | C++ flat indexing (flat) |
+| orderbook | N = 20000000 | 532.7 | 1157.4 | 0.46 | 0.46 | NOISY (faster by medians and by minima) | 6.7 % / 6.2 % | C++ map + list + unordered_map (alloc) |
+
 <!-- run.sh: linux-x86_64 end -->
 
 ## The result on the Mac (Apple M5, 2026-11-27)

@@ -24,6 +24,8 @@
 #define _XOPEN_SOURCE 700
 #if defined(__APPLE__)
 #define _DARWIN_C_SOURCE
+#else
+#define _DEFAULT_SOURCE    /* glibc: cfmakeraw, which POSIX does not name */
 #endif
 
 #include "check.h"

@@ -5,6 +5,8 @@
  * XN[0]; D1.2.113 MPU_RLAR: LIMIT[31:5] the last 32-byte block,
  * AttrIndx[3:1], EN[0]), not copied from the implementation. */
 
+#define _POSIX_C_SOURCE 200809L   /* glibc: open_memstream */
+
 #include "check.h"
 #include "diag.h"
 #include "guard.h"

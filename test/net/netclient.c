@@ -1258,7 +1258,10 @@ static int sock_begin(int port)
 static void sock_message(uint8_t *m, int conn, int round)
 {
 	char t[SOCK_MSG + 1];
-	snprintf(t, sizeof t, "conn %05d round %03d .........", conn, round);
+	/* reduced to five and three digits, which every count here fits, so
+	 * that gcc sees the text fit t (-Wformat-truncation) */
+	snprintf(t, sizeof t, "conn %05u round %03u .........", (unsigned)conn % 100000u,
+		(unsigned)round % 1000u);
 	memcpy(m, t, SOCK_MSG - 1);
 	m[SOCK_MSG - 1] = '\n';
 }

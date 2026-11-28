@@ -74,6 +74,8 @@ options:
                   else the image's)
   --wake W        a host's wake source: io_uring, epoll or kqueue, one its
                   manifest lists (default: [target] wake, else its first)
+  --shader-engine E  a host's shader engine: msl, spirv or cpu_lanes, one its
+                  manifest lists (default: [shader] engine, else its first)
   -o FILE         output file (fmt: - prints the one file given)
   --std DIR       standard library root (default: $MOTE_STD, else
                   the std/ beside or above the mote binary)

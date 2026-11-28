@@ -44,6 +44,7 @@ static size_t encode_mi(const struct x64_mi *m, uint8_t *buf, int32_t disp)
 	case XM_LABEL:
 	case XM_LINE:
 	case XM_TRAPMARK:
+	case XM_DEAD:
 		return 0;
 	case XM_RAW:
 		memcpy(buf, &m->imm, m->sz);
@@ -181,6 +182,35 @@ static size_t encode_mi(const struct x64_mi *m, uint8_t *buf, int32_t disp)
 	}
 }
 
+/* The padding XM_ALIGN m puts at offset pos */
+static uint32_t align_pad(const struct x64_mi *m, uint32_t pos)
+{
+	uint32_t pad = (16u - (pos & 15u)) & 15u;
+	return pad <= (uint32_t)m->imm ? pad : 0u;
+}
+
+/* n bytes of the recommended multi-byte nops (Intel SDM, NOP) */
+static void nop_fill(uint8_t *out, uint32_t n)
+{
+	static const uint8_t forms[9][9] = {
+		{0x90},
+		{0x66, 0x90},
+		{0x0f, 0x1f, 0x00},
+		{0x0f, 0x1f, 0x40, 0x00},
+		{0x0f, 0x1f, 0x44, 0x00, 0x00},
+		{0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00},
+		{0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00},
+		{0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
+		{0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
+	};
+	while (n) {
+		uint32_t k = n > 9u ? 9u : n;
+		memcpy(out, forms[k - 1u], k);
+		out += k;
+		n -= k;
+	}
+}
+
 static int has_label(uint8_t k)
 {
 	return k == XM_JMP_LBL || k == XM_JCC_LBL || k == XM_LEA_LBL;
@@ -203,9 +233,13 @@ static int relax_fn(struct x64_ctx *C, struct x64_fn *fn)
 		uint32_t pos = 0;
 		for (uint32_t i = 0; i < fn->nmi; i++) {
 			fn->offs[i] = pos;
+			if (fn->mi[i].kind == XM_ALIGN) {
+				pos += align_pad(&fn->mi[i], pos);
+				continue;
+			}
 			size_t n = encode_mi(&fn->mi[i], buf, 0);
 			if (!n && fn->mi[i].kind != XM_LABEL && fn->mi[i].kind != XM_LINE &&
-			    fn->mi[i].kind != XM_TRAPMARK)
+			    fn->mi[i].kind != XM_TRAPMARK && fn->mi[i].kind != XM_DEAD)
 				return link_error(C, "x86-64: %s has an instruction the encoder refuses (kind %u)",
 						  fn->name, fn->mi[i].kind);
 			pos += (uint32_t)n;
@@ -344,6 +378,10 @@ static int put_text(struct x64_ctx *C)
 		struct x64_fn *fn = &C->fns[i];
 		for (uint32_t k = 0; k < fn->nmi; k++) {
 			const struct x64_mi *m = &fn->mi[k];
+			if (m->kind == XM_ALIGN) {
+				nop_fill(img->text + fn->text_off + fn->offs[k], fn->offs[k + 1u] - fn->offs[k]);
+				continue;
+			}
 			size_t len = encode_mi(m, buf, 0);
 			if (!len)
 				continue;

@@ -88,13 +88,36 @@ enum x64_loc_kind {
 	X64L_NONE  = 0,
 	X64L_REG   = 1,
 	X64L_STACK = 2,
+	X64L_FRAME = 3, /* the address of slot `off`: no register, rematerialised (§4) */
 };
 
 struct x64_loc {
 	uint8_t kind;
 	uint8_t cls;
 	uint8_t r[2];
-	uint32_t off;   /* from the spill area's base when kind == X64L_STACK */
+	uint32_t off;   /* from the spill area's base when kind == X64L_STACK, the slot when X64L_FRAME */
+	int32_t disp;   /* X64L_FRAME: the bytes into the slot */
+};
+
+/* A spilled value kept in registers through a loop (§4): r[1] a pair's second */
+struct x64_promo {
+	uint32_t reg;       /* IR_NONE: a constant, imm */
+	uint8_t r[2];
+	int64_t imm;
+};
+
+/* Byte loads combined into one (§5): from [base + idx + disp], width bytes */
+struct x64_comb {
+	uint32_t base, idx;   /* idx IR_NONE: none */
+	int32_t disp;
+	uint8_t width;        /* 0: an address forwarded to its access */
+	uint8_t bswap;        /* big-endian: the load or the stored value byte-swapped */
+	uint32_t val;         /* combined stores: the value whose bytes they store (else IR_NONE) */
+};
+
+struct x64_ploop {
+	uint32_t head;      /* its first block */
+	uint32_t p0, np;    /* its values: promo[p0 .. p0 + np) */
 };
 
 struct x64_ra {
@@ -103,6 +126,30 @@ struct x64_ra {
 	uint32_t saved_gprs;    /* callee-saved GPRs used (rbx, r12..r15) */
 	uint32_t spill_bytes;
 	int has_call;
+	uint32_t *ploop;        /* per block: its loop in loops[], UINT32_MAX none (NULL: none at all) */
+	uint8_t *pentry;        /* per block: entered from outside its loop's blocks, it loads */
+	struct x64_ploop *loops;
+	uint32_t nloops;
+	struct x64_promo *promo;
+	uint8_t *cskip;         /* per position: left out, part of a combined load (NULL: none) */
+	uint32_t *croot;        /* per position: its combined load in comb[], UINT32_MAX none */
+	struct x64_comb *comb;
+	uint32_t ncomb;
+};
+
+/* A check's trap call placed after the function's blocks (§5) */
+struct x64_stub {
+	uint32_t lbl;
+	int reason;
+	span sp;
+};
+
+/* A function's predecessors and immediate dominators (x64_ra.c) */
+struct x64_cfg {
+	uint32_t nb;
+	uint32_t *idom;     /* UINT32_MAX: unreachable */
+	uint32_t *pstart;   /* block b's predecessors: pred[pstart[b] .. pstart[b + 1]) */
+	uint32_t *pred;
 };
 
 /* The calling convention of one IR function (System V AMD64). */
@@ -239,6 +286,8 @@ enum x64_mi_kind {
 	XM_CVTTSD2SI,
 	XM_RAW,          /* sz bytes already encoded, in imm */
 	XM_LEA_LBL,      /* lea rd, [rip + label] */
+	XM_ALIGN,        /* nops up to the next multiple of 16 when at most imm bytes (a loop's head) */
+	XM_DEAD,         /* nothing: an instruction a peephole removed */
 };
 
 struct x64_mi {
@@ -405,10 +454,22 @@ struct x64_cg {
 	int has_frame;            /* push rbp; mov rbp, rsp; sub rsp, frame */
 
 	uint32_t *blk_lbl;
+	uint32_t *body_lbl;     /* per block that loads a loop's registers: past the loads */
+	uint32_t *next_of;      /* per block: the block emitted after it, UINT32_MAX for the last */
+	uint32_t *epos;         /* per block: its place in the emission order */
 	uint32_t epi_lbl;
 	uint32_t *uses;
+	uint8_t *foreign;   /* per register: it may come from C with its upper bits not cleared */
 	uint32_t cur_block;
 	int skip_next;
+	const struct ir_insn *fwd_in;   /* its result goes straight to fwd_dst (the copy after it) */
+	uint32_t alias_from, alias_to;   /* alias_from reads as alias_to (an index's widening left out) */
+	const struct ir_insn *alias_in;  /* the instruction it holds for */
+	uint8_t alias_word;              /* 1: alias_to's second word (a length) */
+	int64_t alias_disp;              /* an element index's constant, left out of its add */
+	struct x64_stub *stubs;          /* opt = "speed": the checks' trap calls, out of line */
+	uint32_t nstubs, capstubs;
+	uint32_t fwd_dst;
 	span sp;
 };
 
@@ -481,11 +542,18 @@ void x64_compute_abi(const struct x64_ctx *C, const struct ir_func *f, struct x6
 
 /* ---- x64_ra.c ------------------------------------------------------------- */
 
+uint32_t x64_succ_label(const struct x64_cg *g, uint32_t from, uint32_t to);
+void x64_emit_stubs(struct x64_cg *g);
 void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi *abi,
 		struct x64_ra *out);
 /* Does insn in make the allocator keep values in callee-saved registers
  * across it (a call, a helper, a system call)? */
 int x64_insn_clobbers(const struct x64_ctx *C, const struct ir_insn *in);
+void x64_cfg_build(arena *a, const struct ir_func *f, struct x64_cfg *g);
+int x64_dominates(const struct x64_cfg *g, uint32_t h, uint32_t b);
+int x64_addr_const(const struct ir_func *f, const struct ir_insn *in, int64_t *off);
+uint32_t x64_insn_scratch(const struct x64_ctx *C, const struct ir_func *f, const struct ir_block *bl,
+			  uint32_t i);
 
 /* ---- x64_sel.c ------------------------------------------------------------ */
 

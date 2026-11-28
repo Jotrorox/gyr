@@ -2018,6 +2018,14 @@ size_t x64_disasm(const uint8_t *code, size_t len, uint64_t pc, char *buf, size_
 				 (unsigned long long)(pc + pos + (int64_t)rel));
 			return pos;
 		}
+		/* the multi-byte nop (x64_out.c's loop alignment) */
+		if (op2 == 0x1fu) {
+			if (dis_modrm(code, len, &pos, rex_r, rex_x, rex_b, has_rex,
+				      op_sz, 0, 0, &reg, rm, sizeof rm) < 0)
+				return 1;
+			snprintf(buf, n, "nop %s", rm);
+			return pos;
+		}
 		/* CMOVcc */
 		if (op2 >= 0x40u && op2 <= 0x4fu) {
 			if (dis_modrm(code, len, &pos, rex_r, rex_x, rex_b, has_rex,

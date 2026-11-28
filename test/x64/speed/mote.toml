@@ -1,0 +1,8 @@
+# test/x64/speed: the x86-64 backend's selection and allocation with
+# opt = "speed" (docs/x64.md §4-§6), as listings.
+[project]
+name = "x64speed"
+
+[target]
+host = "linux-x86_64"
+opt = "speed"

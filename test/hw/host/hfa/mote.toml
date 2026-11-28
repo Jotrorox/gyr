@@ -1,0 +1,10 @@
+# Structs by value across the C ABI (docs/cabi.md §4.2): test/hw/host/hfa.c,
+# built beside the image as libhfa.dylib by test/hw/host/run.sh.
+[package]
+name = "hfa"
+
+[target]
+host = "macos-aarch64"
+
+[c]
+shared = ["@executable_path/libhfa.dylib"]

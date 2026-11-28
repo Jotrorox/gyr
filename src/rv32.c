@@ -1167,6 +1167,10 @@ struct thumb_image *rv32_build_view(struct ir_program *ir, int opt, const struct
 			struct thumb_fn *fn = thumb_part(&T, f->name, (f->flags & IRF_EXTERN) ? THF_CCALL
 							 : (f->flags & IRF_ISR) ? THF_ISR : THF_FUNC);
 			if (f->flags & IRF_EXTERN) {
+				if (f->csym)   /* docs/cabi.md §4.1 */
+					error_at(f->sp, "#[link_name] names the symbol a host's dynamic loader "
+						 "binds; a part's link binds C by the function's own name "
+						 "(docs/link.md)");
 				fn->cfn = f;
 				fn->c_bound = cabi_stack_bound(p, f);
 			} else {

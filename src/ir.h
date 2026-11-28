@@ -290,6 +290,9 @@ struct ir_func {
 	/* IRF_EXTERN: the stack its calls may use, #[stack_bound(N)], or 0 for
 	 * [c] stack_bound's (docs/cabi.md §7). */
 	uint32_t c_stack;
+	/* IRF_EXTERN: the C symbol #[link_name("…")] names (docs/cabi.md §4.1),
+	 * or NULL: the decl's own name. */
+	const char *csym;
 	/* The CPU features its body is compiled for beyond the program's
 	 * baseline (docs/simd.md §5.1, a mask of its arch's bits): a #[dispatch]
 	 * body's feature, else 0. */
@@ -591,5 +594,12 @@ void ir_print(FILE *out, const struct ir_program *ir);
  * 0, or -1 with the first violation in msg, naming the function, block
  * and instruction. */
 int ir_verify(const struct ir_program *ir, const struct ir_func *f, char *msg, size_t n);
+
+/* An extern function's C symbol: its #[link_name], else its decl's name
+ * (docs/cabi.md §4.1). */
+static inline const char *ir_csym(const struct ir_func *f)
+{
+	return f->csym ? f->csym : f->decl && f->decl->name ? f->decl->name : f->name;
+}
 
 #endif

@@ -813,6 +813,22 @@ static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type 
 			g->c_stack = (uint32_t)n;
 		if (attr(fn, ATTR_C_LEAF))
 			g->flags |= IRF_CLEAF;
+		/* #[link_name("sym")] (docs/cabi.md §4.1): the fn's own, after its
+		 * block's, wins */
+		for (uint32_t i = 0; fn->attrs && i < fn->attrs->n; i++) {
+			const struct node *la = fn->attrs->list[i];
+			if (la->op != ATTR_LINK_NAME + 1 || la->n != 1 || la->list[0]->kind != N_STRING)
+				continue;
+			const struct source_file *sf = diag_file(la->list[0]->sp.file);
+			const char *t = sf->text + la->list[0]->sp.start + 1;
+			size_t len = la->list[0]->sp.end - la->list[0]->sp.start - 2;
+			char buf[128];
+			if (len < sizeof buf) {
+				memcpy(buf, t, len);
+				buf[len] = 0;
+				g->csym = intern_cstr(&L->p->names, buf);
+			}
+		}
 	}
 	if (attr(fn, ATTR_C_CALLBACK))
 		g->flags |= IRF_CCALLBACK;

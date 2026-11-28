@@ -2643,7 +2643,18 @@ static void gen_call(struct a64_cg *g, const struct ir_insn *in)
 		if (!ca->nwords[j] || ca->reg[j] < 0)
 			continue;
 		if (ctoff[j] != UINT32_MAX) {
-			if (ca->byref[j]) {
+			if (ca->hfa[j]) {
+				/* an HFA's members into v(reg)..: docs/cabi.md §4.2 */
+				uint32_t es = ca->hfa_d[j] ? 8u : 4u;
+				for (uint32_t w = 0; w < ca->hfa[j]; w++) {
+					struct pm *x = &m[nm++];
+					memset(x, 0, sizeof *x);
+					x->dst = ca->reg[j] + (int)w;
+					x->kind = PM_SP;
+					x->off = ctoff[j] + es * w;
+					x->is_fp = ca->hfa_d[j] ? 2 : 1;
+				}
+			} else if (ca->byref[j]) {
 				struct pm *x = &m[nm++];
 				memset(x, 0, sizeof *x);
 				x->dst = ca->reg[j];
@@ -2683,6 +2694,15 @@ static void gen_call(struct a64_cg *g, const struct ir_insn *in)
 	}
 
 	/* 5. Receive return value. */
+	if (ca->ret_hfa && in->sret != IR_NONE) {
+		/* an HFA's members from v0..: docs/cabi.md §4.2 */
+		struct val sv = val_reg(g, in->sret);
+		int rdst = load_gpr(g, &sv, 0, A64_SCR1);
+		uint32_t es = ca->ret_hfa_d ? 8u : 4u;
+		for (uint32_t w = 0; w < ca->ret_hfa; w++)
+			EMIT(g, a64_str_fp_uimm(ca->ret_hfa_d ? A64_FP_D : A64_FP_S, (int)w, rdst, es * w));
+		return;
+	}
 	if (ca->ret_agg && in->sret != IR_NONE) {
 		struct val sv = val_reg(g, in->sret);
 		int rdst = load_gpr(g, &sv, 0, A64_SCR1);

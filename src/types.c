@@ -2756,6 +2756,30 @@ static void c_signature(struct node *x, struct type *sig, int callback)
 			 what, x->name, tys(sig->a), w);
 }
 
+/* #[link_name("sym")] on an extern "C" function or its block (docs/cabi.md
+ * §4.1): the C symbol the function is bound to, a C identifier, so that
+ * several Mote signatures can name one C function (objc_msgSend, called
+ * with each method's real type). */
+static void link_name_attr(struct node *x, struct node *a)
+{
+	const struct node *v = a->n == 1 ? a->list[0] : NULL;
+	int ok = v && v->kind == N_STRING;
+	if (ok) {
+		const struct source_file *sf = diag_file(v->sp.file);
+		const char *t = sf->text + v->sp.start, *e = sf->text + v->sp.end;
+		ok = e - t >= 3 && t[0] == '"' && e[-1] == '"' && !(t[1] >= '0' && t[1] <= '9') && e - t < 120;
+		for (const char *q = t + 1; ok && q < e - 1; q++)
+			ok = (*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9') ||
+			     *q == '_';
+	}
+	if (!(x->flags & NF_EXTERN) || x->kind != N_FN || x->c)
+		error_at(a->nsp, "#[link_name] belongs on an extern \"C\" function or block: it names "
+			 "the C symbol the function is bound to");
+	else if (!ok)
+		error_at(a->nsp, "#[link_name] takes the C symbol, a C identifier in a string: "
+			 "#[link_name(\"objc_msgSend\")]");
+}
+
 /* #[stack_bound(N)] on an extern "C" function or its block (docs/cabi.md
  * §7): the bytes of stack mote stack assumes its calls use; #[c_leaf]
  * there: its C code calls no #[c_callback] fn. */
@@ -2768,6 +2792,10 @@ static void stack_bound_attr(struct node *x)
 			if (!(x->flags & NF_EXTERN) || x->kind != N_FN || x->c || a->n != 0)
 				error_at(a->nsp, "#[c_leaf] belongs on an extern \"C\" function or block, "
 					 "without arguments: it says the C code calls no #[c_callback] fn");
+			continue;
+		}
+		if (a->op == ATTR_LINK_NAME + 1) {
+			link_name_attr(x, a);
 			continue;
 		}
 		if (a->op != ATTR_STACK_BOUND + 1)

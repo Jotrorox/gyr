@@ -161,7 +161,19 @@ struct a64_abi {
 	uint8_t ret_agg;                 /* 1 if sret <= 16B returned in x0(,x1) */
 	uint8_t ret_x8;                  /* 1 if sret > 16B passed in x8 */
 	uint32_t ret_size;               /* byte size of sret aggregate */
+	/* A C function's homogeneous floating-point aggregates (AAPCS64
+	 * §6.8.2, docs/cabi.md §4.2): a struct of 1 to 4 floats or doubles is
+	 * passed in that many consecutive v registers and returned in v0..;
+	 * hfa: its members (0: not one, or not in registers), hfa_d: doubles */
+	uint8_t hfa[IR_MAX_ARGS + 1];
+	uint8_t hfa_d[IR_MAX_ARGS + 1];
+	uint8_t ret_hfa, ret_hfa_d;
 };
+
+/* Whether t is a homogeneous floating-point aggregate (AAPCS64 §6.8.2):
+ * 1 to 4 members, after flattening structs and fixed arrays, all f32 or all
+ * f64. Its member count (0: not one), *dbl: they are f64. */
+uint32_t a64_hfa(struct type *t, int *dbl);
 
 /* Runtime helper indices (emitted on demand). */
 enum a64_helper {

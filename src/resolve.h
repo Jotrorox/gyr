@@ -146,6 +146,8 @@ struct project_cfg {
 	uint32_t tls_connections;    /* [memory] tls's connections (docs/tls.md §7); 0 when not given */
 	uint8_t exec;                /* [std] exec: CFG_EXEC_* (docs/exec.md §14.1) */
 	uint8_t core_exec[4];        /* [core.N] exec: CFG_EXEC_* (docs/cores.md §2) */
+	char shader_engine[16];      /* [shader] engine (docs/shader.md §11.1); "" when not given */
+	span shader_engine_sp;
 	uint32_t tick_us;            /* [std] tick in microseconds; 0 when not given */
 	span exec_sp, tick_sp;
 	uint8_t mpu;                 /* [security] mpu: CFG_MPU_* (docs/security.md §1) */
@@ -234,6 +236,10 @@ struct program {
 	 * place of NAME.mt (docs/manifest.md §19): "avr" or "arm", from the
 	 * load options (deps_opts.family); NULL is "avr". */
 	const char *family;
+	/* The module `gpu.backend` names: std.gpu's backend of the program's
+	 * shader engine (docs/gpu.md §10.1), from the load options
+	 * (deps_opts.gpu_backend); NULL is "gpu.vulkan". */
+	const char *gpu_backend;
 	/* The arch [target] arch selects (docs/manifest.md §24.10): "riscv"
 	 * loads a module's NAME.riscv.mt files in place of NAME.mt; NULL is
 	 * the part's first core section. */
@@ -449,7 +455,7 @@ void program_free(struct program *p);
 	X(ACCEL, "accel") X(BENCH, "bench") X(C_CALLBACK, "c_callback") X(C_LEAF, "c_leaf") X(CHECKFREE, "checkfree") X(CLAIM, "claim") \
 	X(COMPTIME, "comptime") X(DISPATCH, "dispatch") \
 	X(EXECUTOR, "executor") X(FORMAT, "format") X(INTRINSIC, "intrinsic") X(ISR, "isr") \
-	X(ISR_SAFE, "isr_safe") X(POOL, "pool") X(RAM, "ram") X(RECURSIVE, "recursive") \
+	X(ISR_SAFE, "isr_safe") X(LINK_NAME, "link_name") X(POOL, "pool") X(RAM, "ram") X(RECURSIVE, "recursive") \
 	X(RESET, "reset") X(SECURE, "secure") X(SENSE, "sense") X(STACK_BOUND, "stack_bound") X(SYNC, "sync") X(TEST, "test") X(THREAD, "thread") \
 	X(TRAP, "trap") X(WAKE, "wake")
 

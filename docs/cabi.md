@@ -158,6 +158,64 @@ On RV32, Mote keeps sp as aligned as the psABI wants (16 bytes, 4 on
 RV32E), so the call stub is a tail jump to the C function and nothing
 else (docs/rv32.md §14).
 
+### 4.1 `#[link_name("sym")]`
+
+```
+#[link_name("objc_msgSend")]
+extern "C" {
+    fn msg(obj: usize, sel: usize) -> usize
+    fn msg_size(obj: usize, sel: usize) -> CGSize
+}
+```
+
+An extern function is bound to the C symbol of its name, unless
+`#[link_name("sym")]` on it (or on its block, for every function in it;
+the function's own wins) names another: a C identifier in a string
+(`#[link_name] takes the C symbol, a C identifier in a string:
+#[link_name("objc_msgSend")]`; anywhere but on an extern function or
+block: `#[link_name] belongs on an extern "C" function or block: it names
+the C symbol the function is bound to`, both in `stack_bound_attr`'s
+walk, `src/types.c`). So several Mote signatures can name one C function
+that C programs call cast to each method's type: the Objective-C
+runtime's `objc_msgSend` (std.gpu's Metal backend, docs/gpu.md §10.4).
+The IR keeps the symbol on the function (`ir_func.csym`, `ir_csym()` in
+`src/ir.h`); the AArch64 and x86-64 backends import it by that name, and
+two functions bound to one symbol share its GOT slot (`a64_add_import`
+is keyed by the name). On a part the link binds C by the function's own
+name, so `#[link_name]` is refused there at the function (`#[link_name]
+names the symbol a host's dynamic loader binds; a part's link binds C by
+the function's own name`, `src/thumb.c`, `src/rv32.c`).
+Tests: `test/types/ok_link_name.mt`, `err_link_name.mt`, the Metal
+backend's calls (`test/hw/gpu`).
+
+### 4.2 Structs of floats by value on AArch64 (HFAs)
+
+AAPCS64 §6.8.2 passes a *homogeneous floating-point aggregate* — a
+struct of 1 to 4 members, after flattening nested structs and fixed
+arrays, that are all `f32` or all `f64` — in that many consecutive v
+registers (`s` or `d`), and returns one in v0.., however large: CGSize
+(two doubles) in d0, d1; MTLClearColor (four) in d0–d3 both ways. The
+AArch64 backend does so for a call of a C function (`a64_hfa`,
+`a64_compute_abi` in `src/a64.c`, the moves in `gen_call`,
+`src/a64_sel.c`): the copy in the call's temporaries is loaded into
+v(n).., a result stored from v0.. into the result's place. An HFA that no
+longer fits in v0–v7 goes whole on the stack, and no later float takes a
+register (rule C.3). Any other struct is as before: up to 16 bytes in x
+registers, a larger one by reference to a copy, a larger result through
+x8 (MTLSize, 24 bytes). Mote's own calls keep passing a struct in words:
+the convention is C's only at the boundary. A `#[c_callback]` or exported
+fn that C would call with an HFA by value is refused at the fn (`fn F is
+called by C with a struct of floats (an HFA) by value, which the AArch64
+backend passes only to C: take a reference`); the x86-64 backend's System
+V classification of float structs is not done (task 69's scope).
+
+Test: `test/hw/host/hfa` against `test/hw/host/hfa.c` (built as a dylib
+by the system's compiler in `test/hw/host/run.sh`): HFAs of floats and
+doubles both ways, 24 bytes by reference and returned through x8, 16 in x
+registers, an HFA spilled, integers between; and the Metal backend's
+messages with CGSize, MTLClearColor, MTLSize and NSRange (docs/gpu.md
+§10.4).
+
 ## 5. The link of a program
 
 `[c] archives` and `[c] objects` of mote.toml name the C code

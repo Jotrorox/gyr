@@ -1,4 +1,4 @@
-test      ./tests (macos-aarch64, 63 tests, 82992 bytes of image)
+test      ./tests (macos-aarch64, 63 tests, 66480 bytes of image)
 ok        copies_every_size
 ok        extends_every_length
 ok        base_case_at_calls

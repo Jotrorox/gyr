@@ -741,9 +741,23 @@ the vector loop stopped.
 
 ### 12.3 Versioned
 
-A counted loop not taken in lanes, with a removable check, gets a copy
-without its removable checks (and the pure instructions only they read),
-which the guard enters; the original loop is the other branch. The copy's
+A counted loop not taken in lanes, with a removable check or a guarded
+sum, gets a copy without its removable checks and its sums' checks (and
+the pure instructions only they read), which the guard enters; the
+original loop is the other branch. A *guarded sum* is docs/host.md §17's
+(step 5): `check_add acc, v : T` right before `acc = add acc, v` (or
+`sub`), acc written in the loop there alone, T signed or of at most 32
+bits, v within [vlo, vhi] there by docs/passes.md §5's analysis (run on
+the function once for the loop, only when it has such a check), each
+bound within 2^31 (`VEC_MAX_STEP`); the guard then requires the trips,
+`(ivmax - iv0) / step + 1`, below 2^31 (`VEC_MAX_TRIPS`) and, in i64,
+`acc ≤ max(T) − trips × dhi` (dhi > 0) and `acc ≥ min(T) + trips × −dlo`
+(dlo < 0), dlo and dhi v's bounds (negated and swapped for a `sub`). So
+the loop is versioned once, here, with both kinds of check: pass_version,
+which runs later in the backend, finds nothing left in the copy to guard
+(`test/opt/speed/version.mt`; until round 2 of task 87's speed work it
+found the copy entered by a `cbr` it does not take, and the copy kept its
+sum's check). The copy's
 header and temporaries (registers written once in the body, read only
 after, read nowhere else) are registers of their own; its vector accesses
 (an element's address every reader of which is a cast to a reference to

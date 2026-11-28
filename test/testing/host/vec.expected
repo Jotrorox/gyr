@@ -1,4 +1,4 @@
-test      ./tests (macos-aarch64, 12 tests, 49968 bytes of image)
+test      ./tests (macos-aarch64, 14 tests, 49968 bytes of image)
 ok        sums_in_lanes
 ok        stencil_in_lanes
 ok        sum_bound_falls_back
@@ -6,12 +6,14 @@ FAIL      sum_overflow_traps      trap overflow at ./tests/vec.mt:84:18
 FAIL      bounds_trap_in_place    trap bounds at ./tests/vec.mt:105:30
 ok        versioned_checks
 FAIL      versioned_check_traps   trap bounds at ./tests/vec.mt:125:23
+ok        versioned_sum
+FAIL      versioned_sum_traps     trap overflow at ./tests/vec.mt:164:9
 ok        wrapping_index
 ok        many_accesses_in_lanes
 ok        field_array_in_lanes
 ok        many_roots_in_lanes
 ok        static_vector
-result    9 passed, 3 failed
+result    10 passed, 4 failed
 --- stderr
 ./tests/vec.mt:84:18: error: trap overflow in test sum_overflow_traps
   84 |     for x in d { t += x as i64 }
@@ -22,5 +24,8 @@ result    9 passed, 3 failed
 ./tests/vec.mt:125:23: error: trap bounds in test versioned_check_traps
  125 |         t = t *% 3 +% s[i + k]
      |                       ^~~~~~~~
-3 errors generated.
+./tests/vec.mt:164:9: error: trap overflow in test versioned_sum_traps
+ 164 |         t += s[i] as i32 - 100
+     |         ^~~~~~~~~~~~~~~~~~~~~~
+4 errors generated.
 --- exit 1

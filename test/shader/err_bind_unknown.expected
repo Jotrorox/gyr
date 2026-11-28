@@ -1,0 +1,6 @@
+--- stderr
+err_bind_unknown.mt:30:13: error: shader 's' has no binding 'frames'; its bindings are 'frame', 'items'
+  30 |     sh.bind(frames = &f) // error@+0: shader 's' has no binding 'frames'; its bindings are 'frame', 'items'
+     |             ^~~~~~~~~~~
+1 error generated.
+--- exit 1

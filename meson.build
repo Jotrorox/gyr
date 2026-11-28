@@ -107,6 +107,7 @@ lib_src = files(
   'src/parse.c',
   'src/print.c',
   'src/program.c',
+  'src/shader.c',
   'src/resolve.c',
   'src/roots.c',
   'src/rsa.c',

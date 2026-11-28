@@ -98,6 +98,7 @@ static const char usage_opts[] =
 	"  --manifest      check, sim: print the target's device table\n"
 	"  --logs          check: print the log table of the program's log calls\n"
 	"  --programs      check: print each program block's header and sequence AST\n"
+	"  --shaders       check: print each shader's bindings, types and lane AST\n"
 	"  --cores         check: print each core's program and the statics it reaches\n"
 	"  --deps          check: print the resolved dependency table ([deps])\n"
 	"  --locked        refuse a dependency that mote.lock does not record\n"
@@ -405,6 +406,8 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->logs = 1;
 			} else if (strcmp(a, "--programs") == 0) {
 				o->programs = 1;
+			} else if (strcmp(a, "--shaders") == 0) {
+				o->shaders = 1;
 			} else if (strcmp(a, "--cores") == 0) {
 				o->cores = 1;
 			} else if (strcmp(a, "--verify") == 0) {

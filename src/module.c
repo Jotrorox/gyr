@@ -91,6 +91,8 @@ static const char *const builtin_names[] = {
 	"Handle",
 	/* A program's handle as a type, Program<P, Loaded> (docs/program.md §4). */
 	"Program", "Loaded", "Running",
+	/* A shader's handle as a type, Shader<S, Loaded> (docs/shader.md §4). */
+	"Shader",
 	/* assert(c): traps when c is false (docs/tools.md §2.3). */
 	"assert",
 };
@@ -649,6 +651,13 @@ static void declare_items(struct program *p, struct module *m, struct node *file
 		case N_BINDING:
 			declare_pattern(p, m, x->op == TOK_KW_CONST ? DK_CONST : DK_STATIC, x, x->a);
 			break;
+		case N_SHADER:
+			if (x->aux.end > x->aux.start) {
+				const char *text = diag_file(x->aux.file)->text + x->aux.start;
+				x->name = intern(&p->names, text, x->aux.end - x->aux.start);
+				declare(p, m, DK_SHADER, x->name, x->aux, x);
+			}
+			break;
 		case N_OPAQUE: case N_PROGRAM:
 			if (x->op != TOK_KW_CORE) {
 				const char *text = diag_file(x->aux.file)->text + x->aux.start;
@@ -894,6 +903,12 @@ int program_load_deps(struct program *p, const char *const *files, int nfiles, c
 struct node *program_add_root_text(struct program *p, const char *name, const char *text,
 				   size_t len)
 {
+	return program_add_text(p, p->mods[0], name, text, len);
+}
+
+struct node *program_add_text(struct program *p, struct module *m, const char *name,
+			      const char *text, size_t len)
+{
 	int before = diag_error_count();
 	uint32_t file = diag_add_file(name, text, len);
 	uint32_t n;
@@ -901,7 +916,6 @@ struct node *program_add_root_text(struct program *p, const char *name, const ch
 	struct node *root = parse_file(&p->a, &p->names, file, toks, n);
 	if (diag_error_count() != before)
 		p->parse_errors++;
-	struct module *m = p->mods[0];
 	add_file(m, root);
 	declare_items(p, m, root);
 	uint32_t first = p->nmods;

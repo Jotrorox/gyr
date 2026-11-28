@@ -1,0 +1,6 @@
+--- stderr
+err_return_from.mt:18:18: error: a lane has no 'return ... from': it returns from its stage only
+  18 |         return 1 from run // error@+0: a lane has no 'return ... from': it returns from its stage only
+     |                  ^~~~
+1 error generated.
+--- exit 1

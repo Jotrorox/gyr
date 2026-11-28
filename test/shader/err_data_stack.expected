@@ -1,0 +1,6 @@
+--- stderr
+err_data_stack.mt:18:23: error: a lane has no data stack: a [T; ..N] array grows at run time; a lane-local array has a fixed length, [T; N]
+  18 |         var xs: [u32; ..8] = [] // error@+0: a lane has no data stack: a [T; ..N] array grows at run time; a lane-local array has a fixed length, [T; N]
+     |                       ^~
+1 error generated.
+--- exit 1

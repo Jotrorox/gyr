@@ -49,6 +49,7 @@ is the short version of the rules both of them set.
 | mote flash, mote debug's probe server and the CDC monitor against the fake probe and part (docs/flash.md §10.9, §11.4): both parts, read back, the wrong part, faults, the CDC port that goes away | `test/dap.sh ./mote . build-sh` (`build-sh` holds `test_dap` and `test_rsp`) |
 | a program's log table (what `mote build` writes beside the image as `PROG.fmt`) | `./mote check --logs FILE` |
 | each `program` block's header and the sequence AST std.program's parser makes of its body, with cycle costs (with an engine, `--target rp2040`: its PIO words, configuration registers and place) | `./mote check --programs FILE [--target rp2040]` |
+| each `shader` block (docs/shader.md): its bindings and their places, its gpu structs at their std430 offsets, its varyings and the typed lane AST std.shader's parser makes of each stage (with an engine, `--host`/`--target`: the engine's lines) / the CPU-lanes engine's kernels per stage, their bytes, instructions, checks and bytes a lane moves | `./mote check --shaders FILE`, `./mote size --shader NAME FILE` |
 | a program's engine and slots (and its Image as a flash constant) / the PIO dumps against `pio_disasm` | `./mote size FILE --target rp2040`, `build-sh/test_sim_pio test/sim/pio/pio.txt test/program/pio/*.expected` |
 | a project's `[deps]` as resolved (path, git tag/rev and commit, cache hit or fetch); refuse a dependency `mote.lock` does not record (any command that loads a project; the cache: `$MOTE_HOME/deps`, default `~/.mote`; git: `GIT` or `PATH`) | `./mote check --deps FILE`, `./mote build --locked FILE` |
 | git dependencies against repositories the script makes (skipped without git) | `test/deps.sh ./mote .` |
@@ -680,6 +681,17 @@ thread runtime in `src/a64.c`, `src/a64_sel.c` and `src/a64_rt.c`;
 and I2C_SMBUS, `spi` over SPI_IOC_MESSAGE, `tty` over termios), of the manifests' `sys_ioctl`, of
 `hal.traits`' `OutputPin`, `InputPin` and `SpiBus`, of the host capability set's refusals, and of
 `test/hal_linux/` with CI's `hal-linux` job;
+`docs/shader.md` is the spec of the `shader` construct wherever its
+code is (`parse_shader` in `src/parse.c`; the bindings, stage headers and
+handle in `src/check.c`, the `gpu` layout's std430 rules `LAY_GPU` and
+`Shader<S, Loaded>` in `src/types.c`; a handle's `bind` in `src/roots.c`;
+`src/shader.c`: the Header and tokens handed to std.shader, the varying
+contract at a draw, the bindings bound before a dispatch, the engine and
+its generated source; the second pass of `front_end` in `src/driver.c`;
+the handle's calls in `src/ir_lower.c`; `std/shader/`: the Lane Mote
+grammar, the lane AST and its refusals, `mote check --shaders`; the
+CPU-lanes engine `std/hal/engines/cpu_lanes/`; `mote size --shader`;
+`test/shader/`);
 `docs/simd.md` is the spec of std.simd, `#[dispatch]` and `f64`
 wherever their code is (§12: `src/vectorize.c`, the stage vectorize; `simd<T, N>`, `mask<T, N>` and type functions
 used as types in `src/types.c`; the operators and methods in

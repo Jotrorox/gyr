@@ -36,7 +36,8 @@ enum decl_kind {
 	DK_CONST,
 	DK_STATIC,
 	DK_REG,      /* a hardware register (reg declaration) */
-	DK_PROGRAM,  /* program or shader */
+	DK_PROGRAM,  /* program (docs/program.md) */
+	DK_SHADER,   /* shader (docs/shader.md) */
 	DK_IMPORT,   /* a `use` binding in a file; target is what it names */
 	DK_LOCAL,    /* let/var binding or pattern variable */
 	DK_PARAM,
@@ -354,6 +355,9 @@ struct program {
 	/* The program blocks' engines, Images and places (docs/program.md
 	 * §10), set by program_bodies() in p->a; NULL when there are none. */
 	struct prog_table *progs;
+	/* The shader blocks' lane ASTs, engine and generated sources
+	 * (docs/shader.md §5, §13), set by shader_bodies() in p->a. */
+	struct sh_state *shaders;
 	/* The data stacks (docs/stacks.md), set by stacks_check() in p->a. */
 	struct ds_info *stacks;
 	/* The stores through a reference and their roots (docs/host.md §13.3),
@@ -434,6 +438,9 @@ struct module *program_add_module(struct program *p, const char *dotted);
  * imports are bound, loading what they name. Returns its tree. */
 struct node *program_add_root_text(struct program *p, const char *name, const char *text,
 				   size_t len);
+/* The same for module m (a shader engine's generated source, docs/shader.md §13). */
+struct node *program_add_text(struct program *p, struct module *m, const char *name,
+			      const char *text, size_t len);
 
 void program_free(struct program *p);
 

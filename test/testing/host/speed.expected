@@ -1,4 +1,4 @@
-test      ./tests (macos-aarch64, 46 tests, 66480 bytes of image)
+test      ./tests (macos-aarch64, 55 tests, 66480 bytes of image)
 ok        copies_every_size
 ok        extends_every_length
 ok        versioned_stencil
@@ -13,6 +13,15 @@ FAIL      versioned_sum_traps      trap overflow at ./tests/loops.mt:67:28
 ok        bytes_as_words
 ok        divisions_by_constants
 ok        copies_and_lengths
+ok        address_chains
+ok        link_branches
+ok        narrow_casts
+ok        byval_slots
+ok        stored_reloads
+ok        float_twice
+ok        float_pairs
+ok        multiply_adds
+ok        constants_made_once
 ok        and_and_loop
 ok        may_alias
 ok        disjoint_fields
@@ -45,7 +54,7 @@ ok        biased_copies
 ok        loop_constants
 ok        paired_accesses
 FAIL      frameless_check_traps    trap bounds at ./tests/wrap.mt:42:39
-result    39 passed, 7 failed
+result    48 passed, 7 failed
 --- stderr
 ./tests/loops.mt:24:65: error: trap bounds in test versioned_stencil_traps
   24 |                 src[i + w - 1] as u16 + src[i + w] as u16 * 2 + src[i + w + 1] as u16

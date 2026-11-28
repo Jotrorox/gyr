@@ -953,6 +953,67 @@ static void debug_locs(struct a64_cg *g)
  * first destination is not the base, the two destinations differ. Then
  * the words after it move down one, and every index into them (labels,
  * fixups, line and trap marks, the body's start) with them. */
+#define FWD_WINDOW 8   /* words from a store to the load it forwards to (pair_accesses) */
+
+static int pair_kind(uint32_t w, uint32_t *rt, uint32_t *rn, uint32_t *imm);
+
+/* May a store-to-load forward pass over w (pair_accesses)? A
+ * data-processing instruction (immediate, register, or SIMD and FP: none
+ * touches memory or branches) that writes neither t (the stored
+ * register) nor b (the base): a flag-setting add or sub whose Rd is 31
+ * writes xzr, not sp. */
+static int fwd_passes(uint32_t w, uint32_t t, uint32_t b)
+{
+	uint32_t op0 = (w >> 25) & 0xFu, rd = w & 31u;
+	/* a conditional branch out: the path that falls through is the one
+	 * that reaches the load (b.cond, cbz, cbnz, tbz, tbnz) */
+	if ((w & 0xFF000010u) == 0x54000000u || (w & 0x7E000000u) == 0x34000000u ||
+	    (w & 0x7E000000u) == 0x36000000u)
+		return 1;
+	/* a load at an unsigned offset (no writeback): its register alone */
+	if ((w & 0x3B000000u) == 0x39000000u) {
+		int v = (w >> 26) & 1u;
+		uint32_t opc = (w >> 22) & 3u;
+		if (v ? (opc & 1u) : opc != 0u)
+			return v || (rd != t && rd != b);
+		return 0;   /* a store: it may write what the load reads */
+	}
+	if (!(op0 == 0x8 || op0 == 0x9 || op0 == 0x5 || op0 == 0xD || op0 == 0x7 || op0 == 0xF))
+		return 0;
+	if (rd == 31u && (w & (1u << 29)) &&
+	    ((w & 0x1F800000u) == 0x11000000u || (w & 0x1F000000u) == 0x0B000000u))
+		return 1;
+	return rd != t && rd != b;
+}
+
+/* The base register b of a store at word k as sp + an offset: the
+ * nearest earlier word that writes b is `add b, sp, #imm` (64 bits,
+ * unshifted), within FWD_WINDOW words, none after it to k a branch's
+ * target and each a store or an instruction fwd_passes. *base, *off
+ * (the store's offset, already in *off) become sp and the sum. */
+static void fwd_sp_base(const uint32_t *words, const uint8_t *pin, const uint8_t *gone, uint32_t k,
+			uint32_t b, uint32_t *base, uint64_t *off)
+{
+	for (uint32_t m = k; m-- > 0 && m + FWD_WINDOW >= k;) {
+		if (pin[m + 1u] || gone[m])
+			return;
+		uint32_t w = words[m];
+		if ((w & 0xFFC00000u) == 0x91000000u && (w & 31u) == b) {
+			if (((w >> 5) & 31u) != 31u)
+				return;
+			*base = 31u;
+			*off += (w >> 10) & 0xFFFu;
+			return;
+		}
+		uint32_t t = 0, n = 0, i = 0;
+		int kd = pair_kind(w, &t, &n, &i);
+		if (kd == 3 || kd == 4)
+			continue;
+		if (!fwd_passes(w, 32u, b))
+			return;
+	}
+}
+
 static int pair_kind(uint32_t w, uint32_t *rt, uint32_t *rn, uint32_t *imm)
 {
 	static const uint32_t ops[4] = {0xB9400000u, 0xF9400000u, 0xB9000000u, 0xF9000000u};
@@ -966,6 +1027,107 @@ static int pair_kind(uint32_t w, uint32_t *rt, uint32_t *rn, uint32_t *imm)
 	return 0;
 }
 
+/* A load or store at an unsigned offset, of a general register (pair_kind,
+ * 1 to 4) or of a float one (5 ldr s, 6 ldr d, 7 str s, 8 str d). */
+static int acc_kind(uint32_t w, uint32_t *rt, uint32_t *rn, uint32_t *imm)
+{
+	static const uint32_t ops[4] = {0xBD400000u, 0xFD400000u, 0xBD000000u, 0xFD000000u};
+	int k = pair_kind(w, rt, rn, imm);
+	if (k)
+		return k;
+	for (k = 0; k < 4; k++)
+		if ((w & 0xFFC00000u) == ops[k]) {
+			*rt = w & 31u;
+			*rn = (w >> 5) & 31u;
+			*imm = (w >> 10) & 0xFFFu;
+			return k + 5;
+		}
+	return 0;
+}
+
+static int acc_load(int k) { return k == 1 || k == 2 || k == 5 || k == 6; }
+static uint32_t acc_size(int k) { return k == 2 || k == 4 || k == 6 || k == 8 ? 8u : 4u; }
+
+#define PAIR_WINDOW 8   /* words a load or store moves up to meet its pair (pair_accesses) */
+
+/* Can the access at word j (kind kd, register t, base b, bytes [lo, hi))
+ * move up over word w? w a data-processing instruction or an access at an
+ * unsigned offset, none of whose register fields is t, which writes not b,
+ * and an access only where the two cannot overlap (a load past a load; a
+ * store, or anything past a store, through the same base, disjoint). */
+static int hoist_passes(uint32_t w, int kd, uint32_t t, uint32_t b, uint64_t lo, uint64_t hi)
+{
+	uint32_t op0 = (w >> 25) & 0xFu;
+	if ((w & 31u) == t || ((w >> 5) & 31u) == t || (w & 31u) == b)
+		return 0;
+	if ((w & 0x3B000000u) == 0x39000000u) {   /* Rt and Rn its only registers */
+		uint32_t size = w >> 30, v = (w >> 26) & 1u, opc = (w >> 22) & 3u;
+		int load = v ? (opc & 1u) : opc != 0u;
+		uint32_t bytes = (v && size == 0 && opc >= 2) ? 16u : 1u << size;
+		uint64_t mo = (uint64_t)((w >> 10) & 0xFFFu) * bytes;
+		if (load && acc_load(kd))
+			return 1;
+		return ((w >> 5) & 31u) == b && (mo + bytes <= lo || mo >= hi);
+	}
+	if (((w >> 10) & 31u) == t || ((w >> 16) & 31u) == t)
+		return 0;   /* any field that may name a register */
+	return op0 == 0x8 || op0 == 0x9 || op0 == 0x5 || op0 == 0xD || op0 == 0x7 || op0 == 0xF;
+}
+
+/* Moves the access at word j up to word i + 1 (the words between one
+ * down), with the fixups, line marks and trap marks of those words. */
+static void hoist_word(struct a64_fn *fn, uint8_t *pin, uint32_t i, uint32_t j)
+{
+	uint32_t w = fn->words[j];
+	memmove(&fn->words[i + 2u], &fn->words[i + 1u], (j - i - 1u) * sizeof *fn->words);
+	memmove(&pin[i + 2u], &pin[i + 1u], j - i - 1u);
+	fn->words[i + 1u] = w;
+	pin[i + 1u] = 0;
+	for (uint32_t k = 0; k < fn->nfixups; k++)
+		if (fn->fixups[k].word > i && fn->fixups[k].word < j)
+			fn->fixups[k].word++;
+	for (uint32_t k = 0; k < fn->nlines; k++)
+		if (fn->lines[k].word > i && fn->lines[k].word < j)
+			fn->lines[k].word++;
+}
+
+/* Brings a load or store next to the earlier one of the same kind,
+ * through the same base, one access apart, at most PAIR_WINDOW words
+ * before it, when it may move over every word between (hoist_passes),
+ * no branch's target, relocation or trap mark among them: the pair
+ * pair_accesses then makes (round 3, docs/host.md §17). */
+static void hoist_pairs(struct a64_fn *fn, uint8_t *pin, const uint8_t *tgt)
+{
+	uint32_t n = fn->nwords;
+	for (uint32_t j = 2; j < n; j++) {
+		uint32_t t = 0, b = 0, im = 0;
+		int kd = acc_kind(fn->words[j], &t, &b, &im);
+		if (!kd || pin[j] || tgt[j])
+			continue;
+		uint32_t sz = acc_size(kd);
+		uint64_t lo = (uint64_t)im * sz, hi = lo + sz;
+		/* already next to its pair: nothing to move */
+		uint32_t t0 = 0, b0 = 0, i0 = 0;
+		if (acc_kind(fn->words[j - 1u], &t0, &b0, &i0) == kd && b0 == b && (i0 == im + 1u || im == i0 + 1u))
+			continue;
+		for (uint32_t i = j - 1u; i-- > 0 && i + PAIR_WINDOW >= j;) {
+			uint32_t w = fn->words[i + 1u];
+			if (tgt[i + 1u] || pin[i + 1u] || !hoist_passes(w, kd, t, b, lo, hi))
+				break;
+			if (acc_kind(fn->words[i], &t0, &b0, &i0) != kd || b0 != b || pin[i] ||
+			    !(i0 == im + 1u || im == i0 + 1u) || t0 == t ||
+			    (acc_load(kd) && kd <= 2 && t0 == b))
+				continue;
+			int marked = 0;
+			for (uint32_t k = 0; k < fn->ntraps && !marked; k++)
+				marked = fn->traps[k].word > i && fn->traps[k].word <= j;
+			if (!marked)
+				hoist_word(fn, pin, i, j);
+			break;
+		}
+	}
+}
+
 static void pair_accesses(struct a64_ctx *C, struct a64_fn *fn)
 {
 	uint32_t n = fn->nwords;
@@ -975,25 +1137,99 @@ static void pair_accesses(struct a64_ctx *C, struct a64_fn *fn)
 	uint8_t *pin = arena_alloc(&tmp, n + 1u);   /* a branch's target or a relocation's word */
 	uint8_t *gone = arena_alloc(&tmp, n + 1u);
 	memset(pin, 0, n + 1u);
+	uint8_t *tgt = arena_alloc(&tmp, n + 1u);   /* a branch's target alone */
 	memset(gone, 0, n + 1u);
+	memset(tgt, 0, n + 1u);
 	for (uint32_t l = 0; l < fn->nlabels; l++)
 		if (fn->label_pos[l] < n)
-			pin[fn->label_pos[l]] = 1;
+			pin[fn->label_pos[l]] = tgt[fn->label_pos[l]] = 1;
 	for (uint32_t k = 0; k < fn->nfixups; k++) {
 		uint32_t w = fn->fixups[k].word;
 		if (w < n)
 			pin[w] = 1;
-		if (w + 1u < n)
+		if (w + 1u < n && (fn->fixups[k].kind == A64FX_ADRP_ADD || fn->fixups[k].kind == A64FX_ADRP_LDR_GOT))
 			pin[w + 1u] = 1;   /* adrp's add or ldr */
 	}
+	hoist_pairs(fn, pin, tgt);
 	int any = 0;
+	/* A constant made again into the register that holds it, the same
+	 * word (movz, movn, or orr of xzr and an immediate) up to FWD_WINDOW
+	 * words before, every word between no branch's target and writing
+	 * no register of that number (a store, a conditional branch out, or
+	 * what fwd_passes lets through): gone (round 3: a constant
+	 * rematerialised for each of two stores in a row, which then pair). */
+	for (uint32_t k = 0; k + 1u < n; k++) {
+		uint32_t w = fn->words[k], rd = w & 31u;
+		int mov = ((w & 0x7F800000u) == 0x52800000u || (w & 0x7F800000u) == 0x12800000u ||
+			   ((w & 0x7F800000u) == 0x32000000u && ((w >> 5) & 31u) == 31u)) && rd != 31u;
+		if (!mov || pin[k])
+			continue;
+		for (uint32_t j = k + 1u; j < n && j <= k + FWD_WINDOW && !tgt[j]; j++) {
+			uint32_t x = fn->words[j];
+			if (x == w && !pin[j]) {
+				gone[j] = 1;
+				any = 1;
+				continue;
+			}
+			int store = (x & 0x3B000000u) == 0x39000000u &&
+				    (((x >> 26) & 1u) ? !((x >> 22) & 1u) : ((x >> 22) & 3u) == 0u);
+			if (!store && !fwd_passes(x, rd, 32u))
+				break;
+		}
+	}
+	/* A load of what a store of the same size just wrote, at the same
+	 * base and offset, up to FWD_WINDOW words on, none between a branch's
+	 * target or anything but a data-processing instruction that writes
+	 * neither the stored register nor the base: the stored register (a
+	 * spilled value read back, docs/host.md §17). */
+	for (uint32_t k = 0; k + 1u < n; k++) {
+		uint32_t t1 = 0, n1 = 0, i1 = 0;
+		int a = pair_kind(fn->words[k], &t1, &n1, &i1);
+		if (!a || gone[k])
+			continue;
+		if (a <= 2) {
+			/* a load of the frame (a spilled value): the same load again
+			 * reads what it read */
+			if (t1 == n1 || t1 == 31u || n1 != 31u)
+				continue;
+			a += 2;
+		}
+		uint32_t sz = a == 4 ? 8u : 4u;
+		/* the store's address as sp + offset when its base is `add base,
+		 * sp, #imm` a few words before (a slot's address) */
+		uint32_t sb = n1;
+		uint64_t so = (uint64_t)i1 * sz;
+		if (n1 != 31u)
+			fwd_sp_base(fn->words, tgt, gone, k, n1, &sb, &so);
+		for (uint32_t j = k + 1u; j < n && j <= k + FWD_WINDOW && !tgt[j] && !gone[j]; j++) {
+			uint32_t t2 = 0, n2 = 0, i2 = 0;
+			int b = pair_kind(fn->words[j], &t2, &n2, &i2);
+			if (b == a - 2 && !pin[j] && ((n2 == n1 && i2 == i1) || (n2 == sb && (uint64_t)i2 * sz == so))) {
+				if (t2 == t1)
+					gone[j] = 1;
+				else
+					fn->words[j] = a64_mov_reg(a == 4, (int)t2, (int)t1);
+				any = 1;
+				break;
+			}
+			if (!fwd_passes(fn->words[j], t1, n1) || (sb != n1 && !fwd_passes(fn->words[j], t1, sb)))
+				break;
+		}
+	}
 	for (uint32_t k = 0; k + 1u < n; k++) {
 		uint32_t t1 = 0, n1 = 0, i1 = 0, t2 = 0, n2 = 0, i2 = 0;
-		int a = pair_kind(fn->words[k], &t1, &n1, &i1);
-		int b = pair_kind(fn->words[k + 1u], &t2, &n2, &i2);
-		if (!a || a != b || n1 != n2 || pin[k + 1u])
+		if (gone[k])
 			continue;
-		int load = a <= 2, sf = a == 2 || a == 4;
+		uint32_t k2 = k + 1u;   /* the next word left (a constant made again is gone) */
+		while (k2 < n && gone[k2])
+			k2++;
+		if (k2 >= n)
+			break;
+		int a = acc_kind(fn->words[k], &t1, &n1, &i1);
+		int b = acc_kind(fn->words[k2], &t2, &n2, &i2);
+		if (!a || a != b || n1 != n2 || pin[k2] || tgt[k2])
+			continue;
+		int load = acc_load(a), sf = acc_size(a) == 8u, fp = a >= 5;
 		uint32_t lo, rlo, rhi;
 		if (i2 == i1 + 1u) {
 			lo = i1;
@@ -1008,14 +1244,19 @@ static void pair_accesses(struct a64_ctx *C, struct a64_fn *fn)
 		}
 		if (lo > 63u)
 			continue;
-		if (load && (t1 == n1 || t1 == t2))
+		if (load && ((!fp && t1 == n1) || t1 == t2))
 			continue;   /* the first load would change the base, or one register twice */
 		uint32_t sz = sf ? 8u : 4u;
-		fn->words[k] = load ? a64_ldp(sf, (int)rlo, (int)rhi, (int)n1, (int32_t)(lo * sz))
-				    : a64_stp(sf, (int)rlo, (int)rhi, (int)n1, (int32_t)(lo * sz));
-		gone[k + 1u] = 1;
+		int fsz = sf ? A64_FP_D : A64_FP_S;
+		if (fp)   /* round 3: two floats' accesses, one ldp or stp of s or d */
+			fn->words[k] = load ? a64_ldp_fp(fsz, (int)rlo, (int)rhi, (int)n1, (int32_t)(lo * sz))
+					    : a64_stp_fp(fsz, (int)rlo, (int)rhi, (int)n1, (int32_t)(lo * sz));
+		else
+			fn->words[k] = load ? a64_ldp(sf, (int)rlo, (int)rhi, (int)n1, (int32_t)(lo * sz))
+					    : a64_stp(sf, (int)rlo, (int)rhi, (int)n1, (int32_t)(lo * sz));
+		gone[k2] = 1;
 		any = 1;
-		k++;
+		k = k2;
 	}
 	if (!any) {
 		arena_free(&tmp);
@@ -1138,6 +1379,9 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 	if (wf)
 		f = g.f = wf;
 again:
+	g.slot_of = NULL;   /* the selector's tables, per function body */
+	g.fconst = NULL;
+	g.fconst_ok = NULL;
 	/* Count per-reg uses for cmp+cbr fusion. */
 	g.uses = arena_alloc(C->a, (f->nregs + 1) * sizeof *g.uses);
 	memset(g.uses, 0, (f->nregs + 1) * sizeof *g.uses);

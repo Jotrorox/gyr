@@ -397,9 +397,11 @@ struct a64_ctx {
  * the array's register, the index's (or -1) and the offset beside it. */
 struct a64_comb {
 	uint8_t skip, root, n, be;
-	uint8_t adist;   /* a load or store at [p, #k], its address instruction skipped */
+	uint8_t adist;   /* a load or store at [p, #k] (p + idx × es first), its address instructions skipped */
+	uint8_t addr;    /* adist of an address instruction: p + idx × es + k into its register */
 	uint32_t p;
 	int32_t idx;
+	uint32_t es;
 	int64_t k;
 };
 
@@ -464,6 +466,13 @@ struct a64_cg {
 	uint64_t *ub;
 	/* byte loads combined (a64_combine; NULL: none), per linear position */
 	struct a64_comb *comb;
+	/* per register: the slot whose address alone it holds (written once,
+	 * by addr), else UINT32_MAX; made at the first byval argument */
+	uint32_t *slot_of;
+	/* per register: a float written once, by a copy of a constant (its
+	 * bits, fconst_ok set); made at the first float multiply */
+	uint64_t *fconst;
+	uint8_t *fconst_ok;
 };
 
 /* ---- Type & scalar classification (a64.c) -------------------------------- */
@@ -475,6 +484,13 @@ int a64_is_fat(const struct type *t);
 int a64_is_signed(const struct type *t);
 int a64_is_endian_be(const struct type *t);
 uint32_t a64_scalar_size(const struct type *t);
+/* The byte offset a field or payload instruction adds to its operand,
+ * whose pointee is t (a64_sel.c). */
+uint32_t a64_field_off(struct type *t, const struct ir_insn *in);
+/* The element size an element of the array ref points to multiplies its
+ * register index by (madd: neither 2^k nor (2^s + 1) 2^t bytes), or 0
+ * (a64_sel.c). */
+uint32_t a64_elem_madd(struct type *ref);
 enum a64_rclass a64_reg_class(const struct type *t);
 
 /* ---- Function, symbol, rodata, import & emission helpers (a64.c) --------- */

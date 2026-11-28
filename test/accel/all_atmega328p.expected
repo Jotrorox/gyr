@@ -1,6 +1,6 @@
 accel     atmega328p
 aes128    software  std.crypto.aes128  1486 bytes of flash, 0 of RAM  (the atmega328p has no aes128 engine)
 rng       software  std.crypto.rng  524 bytes of flash, 16 of RAM  (the atmega328p has no rng engine)
-sha256    software  std.crypto.sha256  3606 bytes of flash, 0 of RAM  (the atmega328p has no sha256 engine)
+sha256    software  std.crypto.sha256  3574 bytes of flash, 0 of RAM  (the atmega328p has no sha256 engine)
 crc32     software  std.math.crc32  1124 bytes of flash, 0 of RAM  (the atmega328p has no crc32 engine)
 --- exit 0

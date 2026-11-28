@@ -1,5 +1,5 @@
 stop      until
-time      176000000 cycles (1.100 s), 175998705 executed, 0 asleep (0.000 us)
+time      176000002 cycles (1.100 s), 175998707 executed, 0 asleep (0.000 us)
 stack     core 0: 1088 bytes (lowest sp 0x3fcde2c0)
 UART0     tx "\x01\x00\x01\x00" (4 bytes), rx 0 bytes
 GPIO      out 0x00000000, enable 0x00000100, in 0x003ffeff
@@ -8,6 +8,6 @@ AES       38 blocks encrypted, 34 decrypted
 SHA       450 blocks
 SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
 expect    2 met
-log       0.079297 info  accel: pass
-log       1.079298 info  accel: pass
+log       0.079118 info  accel: pass
+log       1.079119 info  accel: pass
 --- exit 0

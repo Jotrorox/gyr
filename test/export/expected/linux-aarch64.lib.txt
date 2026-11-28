@@ -1,5 +1,5 @@
 crc.o: an ELF64 ET_REL object for the linux-aarch64 (AAPCS64)
-  text 360 rodata 365 data 4 bss 4, 14 relocations
+  text 356 rodata 365 data 4 bss 4, 14 relocations
 crc.h: 6 exports
   mote_crc32         fn(&[u8]) -> u32             stack 0 bytes
   mote_crc32_calls   fn() -> u32                  stack 16 bytes

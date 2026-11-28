@@ -1,12 +1,12 @@
 macho64 arm64 dsym
-unit at 0x0: version 5, address size 8, 413 bytes
+unit at 0x0: version 5, address size 8, 412 bytes
 <c> compile_unit
     producer: "mote"
     language: 0xc
     name: "small.mt"
     comp_dir: "."
     low_pc: 0x100000430
-    high_pc: +0x2c0
+    high_pc: +0x284
     stmt_list: 0x0
 <2f>   unspecified_type
       name: "void"
@@ -132,20 +132,20 @@ unit at 0x0: version 5, address size 8, 413 bytes
       decl_column: 4
       external: yes
       low_pc: 0x100000448
-      high_pc: +0x25c
-      frame_base: breg29 -80
-<16d>     variable
+      high_pc: +0x220
+      frame_base: breg29 +0
+<16c>     variable
         name: "path"
         type: <34>
         location: reg19; piece 8; reg20; piece 8
-<17d>     variable
+<17c>     variable
         name: "s"
         type: <df>
         location: reg1
-<189>   subprogram
+<188>   subprogram
       name: "__mote_trap"
       external: yes
-      low_pc: 0x1000006a4
+      low_pc: 0x100000668
       high_pc: +0x4c
       frame_base: reg29
 lines:
@@ -153,46 +153,49 @@ lines:
   file 1: "small.mt"
   file 2: "../../../std/os/stdio/stdio.mt"
   0x100000448 small.mt:38:4
-  0x100000460 small.mt:39:5 prologue_end
-  0x100000478 small.mt:40:5
-  0x100000480 small.mt:40:13
-  0x100000498 small.mt:41:16
-  0x1000004bc small.mt:42:8
-  0x1000004c0 small.mt:21:9
-  0x1000004cc small.mt:21:22
-  0x1000004d0 small.mt:20:13
-  0x1000004d4 small.mt:22:9
-  0x1000004e0 small.mt:22:22
-  0x1000004e4 small.mt:22:32
-  0x1000004e8 small.mt:22:28
-  0x10000050c small.mt:20:13
-  0x100000510 small.mt:23:22
-  0x100000514 small.mt:23:25
-  0x100000518 small.mt:23:32
-  0x10000051c small.mt:25:5
-  0x100000520 small.mt:29:18
-  0x100000524 small.mt:30:5
-  0x100000534 small.mt:31:12
-  0x10000053c small.mt:32:13
-  0x100000554 small.mt:30:5
-  0x100000560 small.mt:42:8
-  0x100000580 small.mt:42:49
-  0x10000059c small.mt:42:8
-  0x1000005a0 stdio.mt:11:21
-  0x1000005a4 stdio.mt:12:5
-  0x1000005a8 stdio.mt:12:32
-  0x1000005b0 stdio.mt:13:11
-  0x1000005b8 stdio.mt:14:15
-  0x1000005bc stdio.mt:14:31
-  0x1000005d4 stdio.mt:14:15
-  0x100000644 stdio.mt:15:13
-  0x100000650 stdio.mt:15:16
-  0x100000654 stdio.mt:15:24
-  0x100000668 stdio.mt:14:9
-  0x10000066c stdio.mt:16:17
-  0x100000674 stdio.mt:17:20
-  0x10000067c stdio.mt:18:25
-  0x100000688 stdio.mt:18:29
-  0x10000068c small.mt:38:11
-  0x1000006a4 end
-check: ok, 36 entries, 42 rows
+  0x10000045c small.mt:39:5 prologue_end
+  0x100000474 small.mt:40:5
+  0x10000047c small.mt:40:13
+  0x100000494 small.mt:41:16
+  0x1000004b8 small.mt:21:9
+  0x1000004c4 small.mt:21:22
+  0x1000004c8 small.mt:20:13
+  0x1000004cc small.mt:22:9
+  0x1000004d8 small.mt:22:22
+  0x1000004dc small.mt:22:32
+  0x1000004e0 small.mt:22:28
+  0x1000004f4 small.mt:20:13
+  0x1000004f8 small.mt:23:22
+  0x1000004fc small.mt:23:25
+  0x100000500 small.mt:23:32
+  0x100000504 small.mt:25:5
+  0x100000508 small.mt:29:18
+  0x10000050c small.mt:30:5
+  0x10000051c small.mt:31:12
+  0x100000524 small.mt:32:13
+  0x10000052c small.mt:30:5
+  0x100000538 small.mt:42:8
+  0x10000054c small.mt:42:49
+  0x100000568 small.mt:42:8
+  0x10000056c stdio.mt:11:21
+  0x100000570 stdio.mt:12:5
+  0x100000574 stdio.mt:12:32
+  0x10000057c stdio.mt:13:11
+  0x100000584 stdio.mt:14:15
+  0x100000588 stdio.mt:14:31
+  0x1000005a0 stdio.mt:14:15
+  0x1000005f8 stdio.mt:15:13
+  0x100000604 stdio.mt:15:16
+  0x100000608 stdio.mt:15:24
+  0x100000610 stdio.mt:14:9
+  0x100000614 stdio.mt:16:17
+  0x10000061c stdio.mt:17:20
+  0x100000624 stdio.mt:18:25
+  0x100000630 stdio.mt:18:29
+  0x100000634 small.mt:38:11
+  0x100000648 small.mt:22:28
+  0x100000650 small.mt:32:13
+  0x100000658 small.mt:42:8
+  0x100000660 stdio.mt:15:24
+  0x100000668 end
+check: ok, 36 entries, 45 rows

@@ -73,7 +73,8 @@ pub fn compress(h: &mut [u32; 8], block: &[u8; 64]) {
         let ch = (e & f) ^ (~e & g)
         let t1 = hh +% e1 +% ch +% K[i] +% wt
         let e0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)
-        let maj = (a & b) ^ (a & c) ^ (b & c)
+        // Maj(a, b, c) as (a & b) ^ (a & c) ^ (b & c) is, in four operations
+        let maj = (a & (b ^ c)) ^ (b & c)
         let t2 = e0 +% maj
         hh = g
         g = f

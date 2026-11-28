@@ -1387,6 +1387,105 @@ fewer than four bytes (both are normalised), nor a
 normalised unsigned narrow value cast to 32 or 64 bits (`mov w`, or
 nothing to the same register).
 
+**What a register holds (task 87, the a64 workstream).** A value of at
+most four bytes is held as its 32-bit form, normalised (an unsigned one
+zero-extended, a signed one sign-extended to 32 bits), and zero above bit
+31, which every W-form instruction writes. C does not promise either: the
+result of an `extern "C"` call, of a call through a function value and of
+an `import` or `syscall` built-in, and on entry the parameters of a
+`#[c_callback]` or exported function, are normalised to it (`norm_from_c`:
+`mov w`, `uxtb`, `sxth`, …). So a cast of an unsigned value of at most
+four bytes to 64 bits is no instruction when it stays in its register,
+and a widening cast between narrow types (`u8` to `u16`; a signed one to
+a signed one) none at all.
+
+**Bounds** (`a64_bounds`): each register of an unsigned type (or `bool`)
+has a bound over all its writes, to a fixed point from below (a parameter,
+a load, a call: its type's largest value; an `and` the smaller bound; an
+`add` or `mul` the sum or product; a shift by an immediate the bound
+shifted; `or` and `xor` the bound's bits filled; `rem` by d at most d − 1;
+a cast from an unsigned type its operand's, and an `i64` cast from one the
+same bits; a capacity array's `len` its prefix's largest, a fixed array's
+its length; a `sub` right after the `check_sub` of its operands its
+minuend's), a register still growing after
+`UB_ROUNDS` (8) rounds going to its type's largest. An `add`, `mul` or
+`shl` of a type of one or two bytes whose operands' bounds keep the result
+within its type needs no `uxtb`/`uxth`, a narrowing cast of such a value
+none, a cast of a 64-bit value below 2^32 to 4 bytes none in its register, and the shifted-operand fold above applies to them too (`add w7, w7,
+w8, lsl #1` for blur's `src[i] as u16 * 2`). A wrapping operation that may
+leave its type is normalised as before (`test/testing/host/speed`'s
+`narrow_bounds`).
+
+More of the selector (each in `test/testing/host/speed`):
+
+| what | emitted |
+|---|---|
+| `div`/`rem` of an unsigned value by a constant that is not a power of two | the dividend times its reciprocal (Granlund and Montgomery): `umulh` and a shift; when the reciprocal needs 65 bits, an even divisor's dividend shifted right first, else `t + ((n − t) >> 1)`; a 4-byte one as 64 bits; the remainder `msub` (`div_by_constant`) |
+| the same of a signed value (not by 0, 1 or −1) | `smulh` by Hacker's Delight's magic (§10-6), the dividend added or subtracted, `asr`, plus the sign bit; by a power of two the bias `(n >> 63) >>> (64 − k)` added and `asr` (`and` and `sub` for the remainder) |
+| `mul` by 2^k + 1, 2^k − 1 | `add rd, x, x, lsl #k`; `lsl` and `sub` |
+| `check_add`/`check_sub`/`check_mul` a, b right before the `add`/`sub`/`mul` of the same operands (4 or 8 bytes) | the operation once, into its register: `adds`/`subs` and the branch on V or C; for `mul` the high half (`smulh`/`umulh`, or `smull`/`umull` and a compare of the 64-bit product with its low half extended) |
+| a check's trap | out of line: the check branches to a stub after the function's `ret` (`mov w0, #reason; bl __mote_trap`, with the check's place), so the path that passes falls through, no taken branch per check; a stub is placed sooner, behind a branch over it, once the oldest branch to it is `A64_STUB_SPAN` (65536) words back (`b.cond` reaches 1 MB) |
+| a capacity array's element at a register index → its one load or store | `add x16, base, i, lsl #k` and the access at the prefix's offset (`[x16, #4]`); with an index cast folded, `add x16, base, wi, uxtw #k` |
+| an `or` tree of byte loads `b[k + j] as T << 8j` (or `<< 8 (n − 1 − j)`), j < n, n 2, 4 or 8, its loads, casts, shifts and inner `or`s read once, one array, its index an immediate or a register plus an immediate, no store, call or intrinsic between the first load and the root, neither register written there (`a64_combine`) | one `ldrh`/`ldr w`/`ldr x` (`ldur` for an offset that does not scale) at the root, `rev16`/`rev` for the big-endian order; the allocator keeps the array's and the index's registers live to the root (`combined_loads`) |
+| `fill` of a constant, at most `A64_FILL_INLINE` (256) bytes | the constant's bytes in one 64-bit pattern (`xzr` for zero), `stp` of 16 bytes at a time, the tail in smaller stores |
+| `memcpy` of at most `A64_COPY_INLINE` (256) bytes | `ldp`/`stp` of `q30`, `q31`, 32 bytes at a time, then 16, 8, 4, 2, 1 |
+| a folded access at an offset its size does not divide, −256 to 255 | `ldur`/`stur` (`ldursh`, …) |
+| a load, then a cast of it to 8 bytes that reads it alone | the load extends: `ldrsw x`, `ldrsh x`, `ldrsb x` for a signed one, the zero-extending load into the cast's register for an unsigned one (`access_forms`) |
+| a load or store whose address (a field's, a payload's, an element's at an immediate index) an earlier instruction of its block computes for it alone, its base not written between (the scheduler moves loads away from their addresses) | the access at `[base, #offset]` there, the address instruction gone; the allocator keeps the base live to the access |
+| an element of (2^s + 1) 2^t bytes at a register index | `add x15, i, i, lsl #s; add rd, base, x15, lsl #t`, no `mov` and `madd` |
+| a comparison with a small negative constant | `cmn` of its negation |
+| `add` of a constant and a register | the constant second (`add rd, x, #imm`, `adds`) |
+
+**The allocator, further.** Before the scan (`a64_ra_run`):
+
+- *one value, one place*: `d = copy s`, `d = len s` (s a fat
+  reference) or `d = cast s` where the cast leaves the register as it is
+  (between two 8-byte integers, references or pointers, or of an unsigned
+  integer of at most 4 bytes to 8), d and s each written once (a parameter at the entry), puts
+  d where s is (s's register, its pair's second, or its stack slot plus
+  8) for the whole of both hulls, so the copy is no move and two names of
+  one value take one register;
+- a copy's destination whose source ends at the copy prefers the
+  source's register (`hsrc`);
+- *where a value is live*: per block, from just before its first
+  instruction (live in) or its first read or write there, to its end
+  (live out) or its last; a value crosses a call only where a segment
+  holds the call, not wherever its hull does;
+- a constant written once (a copy of an immediate) that is spilled is
+  made again where it is read (`A64L_REMAT`, a `mov`), never stored, and
+  weighs a quarter against the others.
+
+After allocation, *loops* (`promote_in_loops`): for a loop of the layout
+(blocks h .. b, a branch from b back to h) with no call, which only one
+block p outside it enters (at h), a value spilled or rematerialised that
+the loop reads and neither the loop nor p writes goes into a register free
+over the whole loop and the end of p: loaded once in p, after its last
+call, and read from the register inside the loop (its aliases too).
+Likewise a constant the loop needs in a register each time it runs (a
+`mul`'s, or one of two or more instructions to make): made once there.
+Innermost loops first, the values read most first, at most
+`OVR_MAX_PER_LOOP` (8) each of values and constants a loop
+(`loop_promotion`; respond's FNV loop over its output, after inlining
+into a main whose callee-saved registers the calls around it take).
+
+**The frame** (`compile_func` in `src/a64.c`): a function that saves its
+frame record and passes no arguments on the stack keeps the record
+(x29, x30) and its callee-saved registers at the bottom of its frame:
+`stp x29, x30, [sp, #-frame]!` makes the frame and saves the pair at once,
+`mov x29, sp`, and the epilogue's `ldp x29, x30, [sp], #frame` undoes both
+(frames above 504 bytes: `sub`, `stp`, and `ldp`, `add`); the frame base
+of the debug information is x29 itself. Two instructions fewer per call
+in a recursive function (bintrees' `check`, tree, sexp, interp).
+
+Where linear scan spills, a second allocator runs on the same intervals
+(`run_greedy`): heaviest first (shorter first among equal weights), each
+into a register free over its segments (its hint, a copy's source's
+register, then the pool's order), else the stack; of the two allocations
+the one whose spilled values weigh less is kept. Linear scan is optimal
+when nothing spills; the greedy one keeps an inner loop's values in
+registers ahead of long-lived ones an outer loop reads (respond's FNV
+loop kept its hash on the stack before).
+
 **The kernels** (`bench/kernels/`, as `bench/goose/`): `crc32.mt`,
 `chacha20.mt`, `sha256.mt` run std's `std.math.crc32.update`,
 `std.tls.chacha20_xor` (verified against RFC 8439 §2.3.2 and §2.4.2 on the
@@ -1403,6 +1502,19 @@ prints Mote / C with the 1.20 gate; `UPDATE=1` writes the table into
 `bench/kernels/results.md`, which says what misses and why: at the last
 run crc32 1.00, sha256 1.21 (on the gate, 1.16 to 1.27 over runs on a
 loaded machine), chacha20 2.99.
+
+Task 87 (the a64 workstream) restructured the two slow kernels' Mote,
+the algorithms unchanged: `std.tls`'s block function keeps the state's
+sixteen words in sixteen locals through the twenty rounds (the quarter
+round written out on them, `cc_block`), the key stream is a `[u32le; 16]`
+whose bytes (`to_bytes`) are the little-endian serialisation, and
+`chacha20_xor` xors a whole block sixteen bytes at a time in
+`simd<u8, 16>` (byte by byte for a last partial block), as clang
+vectorises the C fixture's loop; `std.crypto.sha256` writes Maj in its
+four-operation form, `(a & (b ^ c)) ^ (b & c)`. With the selector's and
+the allocator's work above (kernel cycles, the difference of a run of
+`2 REPS` and of `REPS`, on a loaded Mac): chacha20 1.05, sha256 1.13,
+crc32 1.01.
 
 ## 18. Threads (task 76)
 

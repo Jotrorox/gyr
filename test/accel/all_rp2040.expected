@@ -1,6 +1,6 @@
 accel     rp2040
 aes128    software  std.crypto.aes128  1264 bytes of flash, 0 of RAM  (the rp2040 has no aes128 engine)
 rng       software  std.crypto.rng  200 bytes of flash, 16 of RAM  (the rp2040 has no rng engine)
-sha256    software  std.crypto.sha256  1686 bytes of flash, 0 of RAM  (the rp2040 has no sha256 engine)
+sha256    software  std.crypto.sha256  1680 bytes of flash, 0 of RAM  (the rp2040 has no sha256 engine)
 crc32     hardware  hal.accel.rp2_sniffer  92 bytes of flash, 4 of RAM  (the rp2040's manifest lists the engine rp2_sniffer)
 --- exit 0

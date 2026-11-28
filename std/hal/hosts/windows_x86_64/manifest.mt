@@ -121,3 +121,9 @@ pub const ERROR_SUCCESS: Errno = Errno { code: 0 }
 // runs on a thread of its own, can post the completion that ends the sleep
 // (docs/windows.md §4.4; the runtime finds it by this name).
 pub static var WAKE_PORT: i64 = 0
+
+// __mote_ctrl, the console control handler, stored by _start when the
+// program reads this (os.sys does, for signal.raise: the handler run on a
+// thread of its own as Windows runs it, docs/windows.md §4.4); 0 when the
+// program handles no signal.
+pub static var CTRL_HANDLER: usize = 0

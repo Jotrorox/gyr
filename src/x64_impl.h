@@ -453,6 +453,7 @@ struct x64_ctx {
 	uint32_t bss_tls_off_sym;
 	uint32_t bss_ctrl_lock_sym;
 	uint32_t wake_port_sym;
+	uint32_t ctrl_handler_sym;
 };
 
 struct x64_cg {

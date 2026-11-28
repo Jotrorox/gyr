@@ -18,8 +18,9 @@ pub const KERNEL32: Str = "kernel32.dll"
 pub const NTDLL: Str = "ntdll.dll"
 pub const WS2_32: Str = "ws2_32.dll"
 pub const SYNCH: Str = "api-ms-win-core-synch-l1-2-0.dll"
+pub const BCRYPT: Str = "bcrypt.dll"
 
-pub const IMPORTS: [Import; 89] = [
+pub const IMPORTS: [Import; 90] = [
     // kernel32.dll: the process, files and the console
     Import { name: "ExitProcess", lib: KERNEL32, symbol: "ExitProcess", args: 1 },
     Import { name: "GetStdHandle", lib: KERNEL32, symbol: "GetStdHandle", args: 1 },
@@ -108,6 +109,8 @@ pub const IMPORTS: [Import; 89] = [
     Import { name: "WaitOnAddress", lib: SYNCH, symbol: "WaitOnAddress", args: 4 },
     Import { name: "WakeByAddressSingle", lib: SYNCH, symbol: "WakeByAddressSingle", args: 1 },
     Import { name: "WakeByAddressAll", lib: SYNCH, symbol: "WakeByAddressAll", args: 1 },
+    // bcrypt.dll: the system's random numbers (std.tls's keys)
+    Import { name: "BCryptGenRandom", lib: BCRYPT, symbol: "BCryptGenRandom", args: 4 },
     // kernel32.dll: what the runtime itself imports (src/x64_win.c), listed so
     // that the table is the image's whole boundary
     Import { name: "ExitThread", lib: KERNEL32, symbol: "ExitThread", args: 1 },
@@ -211,6 +214,10 @@ pub const IMPORTS: [Import; 89] = [
 #[intrinsic] pub fn sys_WaitOnAddress(addr: usize, compare: &u32, size: usize, ms: u32) -> i32
 #[intrinsic] pub fn sys_WakeByAddressSingle(addr: usize)
 #[intrinsic] pub fn sys_WakeByAddressAll(addr: usize)
+
+// ---- bcrypt.dll ----------------------------------------------------------------------
+
+#[intrinsic] pub fn sys_BCryptGenRandom(alg: usize, buf: &mut [u8], flags: u32) -> i32
 
 // ---- the structures they take ---------------------------------------------------
 
@@ -320,6 +327,79 @@ pub struct SystemInfo c {
     pub revision: u16,
 }
 
+// OVERLAPPED: Internal, InternalHigh, the offset's two halves, hEvent. A
+// synchronous handle's ReadFile and WriteFile at an offset (os.sys's pread).
+pub struct Overlapped c {
+    pub internal: usize,
+    pub internal_high: usize,
+    pub offset: u32,
+    pub offset_high: u32,
+    pub event: usize,
+}
+
+// ---- the errors ---------------------------------------------------------------------
+
+// A Win32 or Winsock error as os.sys's errno (docs/windows.md §5.1): the
+// POSIX error it means, by Linux's numbers, so that a program compares
+// with sys.ENOENT on every host and a test's lines are the same on all
+// of them; one with no POSIX name keeps its code, plus 0x10000.
+pub fn errno_of(code: u32) -> Errno {
+    let e: i32 = match code {
+        0 => 0,
+        2 => 2,          // ERROR_FILE_NOT_FOUND: ENOENT
+        3 => 2,          // ERROR_PATH_NOT_FOUND
+        4 => 24,         // ERROR_TOO_MANY_OPEN_FILES: EMFILE
+        5 => 13,         // ERROR_ACCESS_DENIED: EACCES
+        6 => 9,          // ERROR_INVALID_HANDLE: EBADF
+        8 => 12,         // ERROR_NOT_ENOUGH_MEMORY: ENOMEM
+        14 => 12,        // ERROR_OUTOFMEMORY
+        15 => 2,         // ERROR_INVALID_DRIVE
+        18 => 2,         // ERROR_NO_MORE_FILES
+        32 => 16,        // ERROR_SHARING_VIOLATION: EBUSY
+        33 => 16,        // ERROR_LOCK_VIOLATION
+        80 => 17,        // ERROR_FILE_EXISTS: EEXIST
+        87 => 22,        // ERROR_INVALID_PARAMETER: EINVAL
+        109 => 32,       // ERROR_BROKEN_PIPE: EPIPE
+        112 => 28,       // ERROR_DISK_FULL: ENOSPC
+        123 => 2,        // ERROR_INVALID_NAME
+        145 => 39,       // ERROR_DIR_NOT_EMPTY: ENOTEMPTY
+        183 => 17,       // ERROR_ALREADY_EXISTS
+        206 => 36,       // ERROR_FILENAME_EXCED_RANGE: ENAMETOOLONG
+        232 => 32,       // ERROR_NO_DATA
+        267 => 20,       // ERROR_DIRECTORY: ENOTDIR
+        995 => 125,      // ERROR_OPERATION_ABORTED: ECANCELED
+        10004 => 4,      // WSAEINTR: EINTR
+        10009 => 9,      // WSAEBADF
+        10013 => 13,     // WSAEACCES
+        10014 => 14,     // WSAEFAULT: EFAULT
+        10022 => 22,     // WSAEINVAL
+        10024 => 24,     // WSAEMFILE
+        10035 => 11,     // WSAEWOULDBLOCK: EAGAIN
+        10036 => 115,    // WSAEINPROGRESS: EINPROGRESS
+        10037 => 114,    // WSAEALREADY: EALREADY
+        10038 => 88,     // WSAENOTSOCK: ENOTSOCK
+        10040 => 90,     // WSAEMSGSIZE: EMSGSIZE
+        10048 => 98,     // WSAEADDRINUSE: EADDRINUSE
+        10049 => 99,     // WSAEADDRNOTAVAIL: EADDRNOTAVAIL
+        10050 => 100,    // WSAENETDOWN: ENETDOWN
+        10051 => 101,    // WSAENETUNREACH: ENETUNREACH
+        10053 => 103,    // WSAECONNABORTED: ECONNABORTED
+        10054 => 104,    // WSAECONNRESET: ECONNRESET
+        10055 => 105,    // WSAENOBUFS: ENOBUFS
+        10056 => 106,    // WSAEISCONN: EISCONN
+        10057 => 107,    // WSAENOTCONN: ENOTCONN
+        10058 => 32,     // WSAESHUTDOWN: EPIPE
+        10060 => 110,    // WSAETIMEDOUT: ETIMEDOUT
+        10061 => 111,    // WSAECONNREFUSED: ECONNREFUSED
+        10065 => 113,    // WSAEHOSTUNREACH: EHOSTUNREACH
+        _ => (code + 0x10000) as i32,
+    }
+    Errno { code: e }
+}
+
+// The calling thread's last error, as errno_of makes it.
+pub fn last_errno() -> Errno { errno_of(sys_GetLastError()) }
+
 // ---- the names every host's std.os file reads -------------------------------------
 
 // The standard streams as the raw descriptors 0, 1 and 2 (hal.host's
@@ -332,7 +412,7 @@ pub fn handle_of(fd: &Fd) -> i64 {
 }
 
 // read(2) and write(2) on a handle (os.stdio and os.wake call them by
-// these names on every host): the bytes, or the error GetLastError gives.
+// these names on every host): the bytes, or the error.
 pub fn sys_read(fd: &Fd, buf: &mut [u8]) -> Result<usize, Errno> {
     var got: u32 = 0
     if sys_ReadFile(handle_of(fd), buf, &mut got, 0) == 0 {
@@ -341,7 +421,7 @@ pub fn sys_read(fd: &Fd, buf: &mut [u8]) -> Result<usize, Errno> {
         if e == 109 {
             return Ok(0)
         }
-        return Err(Errno { code: e as i32 })
+        return Err(errno_of(e))
     }
     Ok(got as usize)
 }
@@ -349,7 +429,7 @@ pub fn sys_read(fd: &Fd, buf: &mut [u8]) -> Result<usize, Errno> {
 pub fn sys_write(fd: &Fd, data: &[u8]) -> Result<usize, Errno> {
     var put: u32 = 0
     if sys_WriteFile(handle_of(fd), data, &mut put, 0) == 0 {
-        return Err(Errno { code: sys_GetLastError() as i32 })
+        return Err(last_errno())
     }
     Ok(put as usize)
 }

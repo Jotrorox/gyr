@@ -33,12 +33,30 @@ case $name in *.exe) ;; *) name=$name.exe ;; esac
 id=run-$$-$(date +%s)
 d="$rdir\\$id"
 
-# the arguments as PowerShell's single-quoted strings ('' for a ')
+# the arguments as a Windows command line's tail, each quoted as
+# CommandLineToArgvW and the C runtime read it back (in quotes when empty
+# or holding a blank or a quote; a quote and the backslashes before one
+# escaped), carried in base64 past ssh and PowerShell, which then start
+# the image with exactly that line (PowerShell 5.1's own passing of a
+# native command's arguments loses quotes)
 args=""
 for a in "$@"; do
-	q=$(printf '%s' "$a" | sed "s/'/''/g")
-	args="$args '$q'"
+	q=$(A=$a awk 'function rep(c, n,  r) { r = ""; while (n-- > 0) r = r c; return r }
+BEGIN {
+	s = ENVIRON["A"]
+	if (s != "" && s !~ /[ \t"\n\v]/) { printf "%s", s; exit }
+	out = "\""; bs = 0
+	for (i = 1; i <= length(s); i++) {
+		c = substr(s, i, 1)
+		if (c == "\\") { bs++; continue }
+		if (c == "\"") { out = out rep("\\", 2 * bs + 1) "\""; bs = 0; continue }
+		out = out rep("\\", bs) c; bs = 0
+	}
+	printf "%s", out rep("\\", 2 * bs) "\""
+}')
+	args="$args${args:+ }$q"
 done
+args64=$(printf '%s' "$args" | base64 | tr -d '\n')
 
 # the image in a directory of the run's name, copied whole (scp -r makes it there)
 loc=$(mktemp -d "${TMPDIR:-/tmp}/mote-win.XXXXXX")
@@ -61,8 +79,11 @@ trap stop TERM INT HUP
 # in the background so that the trap runs at once; the program's stdin is ours
 exec 3<&0
 # shellcheck disable=SC2086
-$ssh -o LogLevel=ERROR "$host" "Set-Location '$d'; & '.\\$name'$args; \$c=\$LASTEXITCODE; \
-Set-Location '$rdir'; Remove-Item -Recurse -Force '$d' -ErrorAction SilentlyContinue; exit \$c" <&3 &
+$ssh -o LogLevel=ERROR "$host" "\$s=New-Object Diagnostics.ProcessStartInfo; \
+\$s.FileName='$d\\$name'; \$s.WorkingDirectory='$d'; \$s.UseShellExecute=\$false; \
+\$s.Arguments=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$args64')); \
+\$p=[Diagnostics.Process]::Start(\$s); \$p.WaitForExit(); \$c=\$p.ExitCode; \
+Remove-Item -Recurse -Force '$d' -ErrorAction SilentlyContinue; exit \$c" <&3 &
 pid=$!
 exec 3<&-
 wait "$pid"

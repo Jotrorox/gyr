@@ -918,6 +918,8 @@ static void place_statics(struct x64_ctx *C)
 			C->handled_sym = C->static_sym[idx];
 		if (s->name && !strcmp(s->name, "hal.hosts.windows_x86_64.WAKE_PORT") && sz == 8u)
 			C->wake_port_sym = C->static_sym[idx];   /* docs/windows.md §4.4 */
+		if (s->name && !strcmp(s->name, "hal.hosts.windows_x86_64.CTRL_HANDLER") && sz == 8u)
+			C->ctrl_handler_sym = C->static_sym[idx];
 	}
 }
 
@@ -1592,6 +1594,7 @@ struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 	C.bss_tls_off_sym = UINT32_MAX;
 	C.bss_ctrl_lock_sym = UINT32_MAX;
 	C.wake_port_sym = UINT32_MAX;
+	C.ctrl_handler_sym = UINT32_MAX;
 
 	C.fn_sym = arena_alloc(C.a, (ir->nfuncs + 1) * sizeof *C.fn_sym);
 	C.fn_idx = arena_alloc(C.a, (ir->nfuncs + 1) * sizeof *C.fn_idx);

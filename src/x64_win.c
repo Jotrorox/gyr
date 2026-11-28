@@ -735,6 +735,10 @@ void x64_win_signal_handlers(struct x64_ctx *C)
 		x64_em_mov_ri(C, X64_SZ64, X64_RAX, (int64_t)C->sigmask);
 		x64_em_store_sym(C, X64_SZ64, C->handled_sym, 0, X64_RAX);
 	}
+	if (C->ctrl_handler_sym != UINT32_MAX) {   /* signal.raise's (os.sys) */
+		x64_em_lea_sym(C, X64_RAX, x64_need_helper(C, X64H_W_CTRL), 0);
+		x64_em_store_sym(C, X64_SZ64, C->ctrl_handler_sym, 0, X64_RAX);
+	}
 }
 
 /* ---- threads (docs/windows.md §4.6) ---------------------------------------------- */

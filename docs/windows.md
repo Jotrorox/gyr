@@ -441,7 +441,7 @@ name, the command line's tail, the run's stdin, the image), answered by
 frames (stdout, stderr, the exit code, the runner's error). The runner
 runs the image in a directory of its own, pumps its stdout and stderr as
 they come, and ends it when the client goes away. A run costs about
-0.2 s. `runner.sh stop` ends the session, and the runner with it.
+0.2 s. `runner.sh stop` ends the runner by the id it wrote to `MOTE_WIN_DIR\runner-PORT.pid` (Windows's sshd leaves a closed session's processes running), then the session.
 
 ## 7. Not written yet
 

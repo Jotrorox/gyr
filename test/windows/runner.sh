@@ -55,6 +55,12 @@ start)
 	exit 1
 	;;
 stop)
+	# the runner by the id it wrote (Windows's sshd leaves a closed
+	# session's processes running), then the session
+	# shellcheck disable=SC2086
+	$ssh -o LogLevel=ERROR "$host" "\$f='$rdir\\runner-$port.pid'; if (Test-Path \$f) { \
+Stop-Process -Id (Get-Content \$f) -Force -ErrorAction SilentlyContinue; Remove-Item -Force \$f }" \
+		</dev/null >/dev/null 2>&1
 	[ -f "$state/pid" ] && kill "$(cat "$state/pid")" 2>/dev/null
 	rm -rf "$state"
 	exit 0

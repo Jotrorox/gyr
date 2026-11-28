@@ -17,6 +17,9 @@ param([int]$Port = 50731, [string]$Dir = 'C:\mote')
 $ErrorActionPreference = 'Stop'
 $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, $Port)
 $listener.Start()
+# runner.sh stop ends this process by its id: Windows's sshd does not end
+# a closed session's processes
+Set-Content -Path (Join-Path $Dir "runner-$Port.pid") -Value $PID
 [Console]::Out.WriteLine("runner: listening on 127.0.0.1:$Port")
 [Console]::Out.Flush()
 

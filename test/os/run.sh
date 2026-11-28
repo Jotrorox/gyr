@@ -138,11 +138,11 @@ if [ -n "${MOTE_WINDOWS:-}" ]; then
 		golden "$c.$h.expected" "$tmp/win" "$mote" run --host "$h" --until 20s "$c.mt"
 	done
 	for c in files pipe; do
-		golden "windows/$c.expected" "$here/windows" "$mote" run --host "$h" --until 20s "$c.mt"
+		golden "windows/$c.$h.expected" "$here/windows" "$mote" run --host "$h" --until 20s "$c.mt"
 	done
 	golden "args.$h.expected" "$here" "$mote" run --host "$h" args.mt -- one "two words" 'q"uote' 'back\slash'
 	golden "http.$h.expected" "$here/http" "$mote" run --host "$h" --until 20s http.mt
-	golden "windows/proj.expected" "$here/windows/proj" "$mote" test --until 20s
+	golden "windows/proj.$h.expected" "$here/windows/proj" "$mote" test --until 20s
 	echo "os: windows-x86_64: sigexec.mt and sigterm.mt not run: another process's console events (docs/windows.md §5.5)"
 else
 	echo "os: windows-x86_64 skipped: MOTE_WINDOWS names no Windows machine (docs/windows.md §6)"

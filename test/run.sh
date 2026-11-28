@@ -379,6 +379,11 @@ if [ $# -eq 0 ]; then
 	# signals through #[isr(SIG)], the Phase 3 web server on std.net's host
 	# implementation, std.os's tests.
 	run os sh "$root/test/os/run.sh" "$OUT/mote" "$root"
+	# Windows on x86-64 (docs/windows.md §8): hello's size and its PE read
+	# back, the stack probe; with MOTE_WINDOWS, runs on the Windows machine
+	# and the echo server under IOCP (each skipped with a line without it).
+	run windows sh "$root/test/windows/run.sh" "$OUT/mote" "$root"
+	run windows:echo sh "$root/test/windows/echo.sh" "$OUT/mote" "$root"
 	# std.tls (docs/tls.md §9, §10): the public-key primitives against their
 	# standards and server and client over a pipe, on each host that runs
 	# here; the credentials files made again; the Phase 3 web server with

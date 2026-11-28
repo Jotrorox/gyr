@@ -1,34 +1,23 @@
-# PE32+ executable & DLL writer and Windows x86-64 host manifest
+# The PE32+ writer — the specification of `src/pe.c`
 
-This document specifies the Windows x86-64 host manifest
-(`std/hal/hosts/windows_x86_64/`) and the standalone 64-bit PE32+ writer,
-checksum generator, parser, and `dumpbin`-compatible dumper (`src/pe.h`,
-`src/pe.c`, Phase 4 Task 92).
+This document specifies the standalone 64-bit PE32+ writer, checksum
+generator, parser and `dumpbin`-layout dumper (`src/pe.h`, `src/pe.c`,
+Phase 4 task 92). The Windows host that uses it — the manifest, the
+Win64 boundary, the image `x64_win_link` makes through it, the runtime,
+std.os on Windows and the runner — is docs/windows.md's.
 
-## 1. Windows x86-64 host manifest (`std/hal/hosts/windows_x86_64/`)
+## 1. Who calls it
 
-- **`manifest.mt`** declares `hal.hosts.windows_x86_64`:
-  - `arch: X86_64`, `os: Windows`, `abi: Win64`, `image: Pe64`.
-  - `link_modes: [Dynamic]`, `boundary: Import`, `boundary_lib: "kernel32.dll"`.
-  - `page_size: 4096`, `va_bits: 47`, `data_stack: 256 MiB`, `tls_reg: "gs"`,
-    `reserved_reg: ""`, `wake: [Iocp]`, `thread_model: CreateThread`.
-  - Baseline CPU features: `sse42`, `avx2`.
-  - `SIGNALS`: Windows console control equivalents (`SIGINT = 0` /
-    `CTRL_C_EVENT`, `SIGTERM = 2` / `CTRL_CLOSE_EVENT`) and `SIGSEGV = 11`.
-  - Standard Win32 handle selectors (`STD_INPUT_HANDLE`, `STD_OUTPUT_HANDLE`,
-    `STD_ERROR_HANDLE`), `VirtualAlloc`/`VirtualProtect` constants (`MEM_*`,
-    `PAGE_*`), and common Win32 `ERROR_*` codes as `Errno`.
-- **`imports.mt`** declares 52 dynamic imports across `kernel32.dll`,
-  `ntdll.dll`, and `ws2_32.dll` (process/file I/O, virtual memory, IOCP,
-  threads, console control, performance counters, environment/process
-  creation, directory traversal, runtime unwind/context capture, and
-  Winsock2 sockets), plus typed `#[intrinsic]` boundary wrappers.
+`x64_win_link` (`src/x64_win.c`, docs/windows.md §3) lays out an image
+with `pe_layout`, takes each import's IAT slot from `pe_import_rva`,
+encodes the code against those addresses and writes the file with
+`pe_write`; `mote size --host windows-x86_64` reads it back with
+`pe_dump`. An image of Mote's is a console executable with `.text`,
+`.rdata` (IAT, rodata, import directory, `.xdata`), `.pdata` and, when it
+has statics, `.data`; it has no exports and no `.reloc` (its code is
+wholly rip-relative, docs/windows.md §3). The DLL kind, exports and base
+relocations are the writer's and its unit test's, not yet an image's.
 
-Verify with:
-
-```sh
-./mote check --manifest --host windows-x86_64 FILE.mt
-./mote host list
 ```
 
 ## 2. PE32+ binary layout (`src/pe.h`, `src/pe.c`)
@@ -49,9 +38,9 @@ Verify with:
     directories).
   - `FileAlignment = 512`, `SectionAlignment = 4096`. With 3 sections
     (`.text`, `.rdata`, `.pdata`), headers total `128 + 4 + 20 + 240 + 120 = 512`
-    bytes, fitting in a single `FileAlignment` block. A minimal `hello.exe`
-    (importing `GetStdHandle`, `WriteFile`, `ExitProcess` with `.pdata`/`.xdata`)
-    is **2,048 bytes** (≤ 4 KB).
+    bytes, fitting in a single `FileAlignment` block. The unit test's hand-made
+    `hello.exe` is 2 048 bytes; the compiled one, with the runtime's filter and
+    primitives, 3 072 (docs/windows.md §3.1, bench/gates.txt's `win_hello`).
 - **Sections**:
   1. **`.text`** (`CNT_CODE | MEM_EXECUTE | MEM_READ`): x86-64 machine code
      starting at RVA `0x1000`.
@@ -134,5 +123,9 @@ Unit tests live in `test/unit/test_pe.c` and verify:
   and multi-page `.reloc`.
 - Multi-DLL interleaved imports, ordinal imports, and BSS-only `.data`.
 - Corrupt and truncated PE rejection in `pe_parse()` / `pe_dump()`.
-- Independent validation with `llvm-readobj --file-headers --sections
-  --coff-imports --coff-exports --coff-basereloc --unwind` and `llvm-objdump`.
+- Independent validation: `test/windows/run.sh` keeps llvm-readobj's view
+  (`--file-headers --sections --coff-imports --unwind`) of the compiled hello as
+  a golden, `test/windows/expected/hello.readobj.txt`, beside `mote size`'s
+  `pe_dump` (`hello.size.txt`). There is no dumpbin without Visual Studio, which
+  the test machine does not have: pe_dump prints dumpbin's layout, and LLVM's
+  reader is the second opinion.

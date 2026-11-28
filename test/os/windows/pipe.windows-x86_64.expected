@@ -1,0 +1,3 @@
+stdout: through a pipe and back
+stderr: to stderr
+--- exit 5

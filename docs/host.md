@@ -472,8 +472,8 @@ of its own process beyond the manifest's calls, lowered by
 For a host program (`--host NAME` or `[target] host`) the driver runs the
 whole pipeline and the host's backend: `a64_build` (docs: `src/a64.h`) for
 an AArch64 host, `x64_build` (docs/x64.md) for an x86-64 one, which make
-the same image record (`struct a64_image`); a PE32+ host (windows-x86_64)
-is refused at `mote build` (its image is task 92's). `[target] opt =
+the same image record (`struct a64_image`); for windows-x86_64 the x86-64
+backend writes a PE32+ executable, `NAME.exe` (task 92, docs/windows.md §3). `[target] opt =
 "speed"` selects the backends' speed mode, `[target] link = "dynamic"` a
 dynamic ELF (which a program that imports gets anyway, and `link =
 "static"` refuses for it, §19), `--debug` symbols, `--check-roots` the root checks and guard pages (§13).
@@ -973,8 +973,8 @@ are written once with what differs per OS behind the same names:
   environment, stdio, signals. Its OS-specific half, `os.sys`, is one
   file per OS behind one set of names: on macOS over the manifest's
   imports, on Linux over its system calls (task 74; both Linux hosts
-  share it, §3.3); on Windows it holds only a `PENDING` reason, which its
-  use gives as one error (docs/os.md §7).
+  share it, §3.3), on Windows over kernel32 and ws2_32 (task 92,
+  docs/windows.md §5).
 - **std.net** (docs/net.md): the package's host files
   (`std/net/src/NAME.host.mt`) are the Tier 3 implementation of its
   handles over std.os's sockets (docs/os.md §12), so a program written
@@ -1529,8 +1529,8 @@ What a host gives threads, the rest being docs/threads.md:
   (`pthread_attr_setstack`), through libSystem's imports, as everything on
   macOS. `ThreadModel.Clone3` on linux-x86_64: the same `clone3`, its TLS
   `fs_base` (docs/x64.md §6.4). `ThreadModel.CreateThread`
-  (windows-x86_64): none yet; a program with a `#[thread]` fn is refused
-  at `mote build` there.
+  (windows-x86_64): `CreateThread`, the block in a TLS slot of the TEB
+  (docs/windows.md §4.6).
 - **The TLS register.** `HOST.tls_reg` names what a thread program's
   statics are addressed through (docs/threads.md §4): `tpidr_el0` on
   linux-aarch64, which `CLONE_SETTLS` sets to the thread's block;
@@ -1594,8 +1594,8 @@ then `[c] shared`'s files as written, then on Linux the C library (`LIBS`'
 `[target] link = "dynamic"` asks for; a program that names `[c] shared`
 and calls none of its functions gets a static image. `[c] shared` on a
 part is an error at the entry (a part links C as archives and objects,
-docs/cabi.md §7); on windows-x86_64 it is refused until its PE32+ image
-is written (docs/pe.md).
+docs/cabi.md §7); on windows-x86_64 it is refused: a C function's DLL and
+its Win64 call are not written (docs/windows.md §7).
 
 **The link.** After the pipeline, the driver (`host_backend_flags`)
 looks for an `extern "C"` function the program still calls (an unused

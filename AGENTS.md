@@ -80,6 +80,7 @@ is the short version of the rules both of them set.
 | the host back ends' pieces alone: the AArch64 encoder (against llvm-objdump when Homebrew LLVM is there), ELF64, PE32+, DWARF 64, Mach-O with its ad hoc signature (run natively on an Apple Silicon Mac, skipped elsewhere), the IR cache | `build-sh/test_a64_enc`, `test_elf64`, `test_pe`, `test_dwarf64`, `test_macho`, `test_cache` (in `./test/run.sh`) |
 | the x86-64 encoder against llvm-objdump (docs/x64.md §2, task 69): each case's bytes as LLVM's assembler made them, `x64_disasm`'s length and llvm-objdump's mnemonic, every entry point of `src/x64_enc.h` called, from the committed `test/x64/forms.objdump` (no LLVM needed) / the cases assembled and disassembled again (llvm-mc or clang, and llvm-objdump; not in the suite) | `build-sh/test_x64_enc src/x64_enc.h test/unit/test_x64_enc.c test/x64/forms.objdump` (in `./test/run.sh`; `--source`), `test/x64/objdump.sh build-sh` (`UPDATE=1` rewrites `test/x64/forms.objdump`) |
 | the x86-64 backend (docs/x64.md, task 69): build, size, run, test and bench a program for Linux on x86-64, natively there, else through `[run] container` or `MOTE_CONTAINER_AMD64` (an amd64 container, e.g. `podman run --rm --init --platform linux/amd64 -v {dir}:/w:ro localhost/busybox:amd64 /w/{name}` under QEMU user mode, which has no io_uring: `--wake epoll` there) | `./mote build\|size\|run\|test\|bench --host linux-x86_64 FILE [--check-roots] [--wake epoll]` |
+| Windows on x86-64 (docs/windows.md, task 92): build `NAME.exe` (a PE32+ image, Win64 imports of kernel32, ntdll, ws2_32), its size and the image read back as dumpbin lays it out; run and test it on a Windows machine through `MOTE_WINDOWS` (`test/windows/remote.sh` over ssh: `MOTE_WIN_HOST`, `MOTE_WIN_SSH`, `MOTE_WIN_DIR`), 2.5 s a run, or 0.2 s with the fast runner up (`runner.sh start` prints `MOTE_WIN_PORT`) / hello ≤ 4 KB (`win_hello`), the read-back and llvm-readobj's view, the stack probe, and with `MOTE_WINDOWS` the runs on the machine (`UPDATE=1`) / the echo server under IOCP with thousands of connections at once, driven by a Mote client on the same machine | `./mote build\|size\|run\|test --host windows-x86_64 FILE [--check-roots]`, `sh test/windows/runner.sh start\|stop`, `sh test/windows/run.sh ./mote .`, `sh test/windows/echo.sh ./mote .`; the Windows legs of `test/os/run.sh`, `test/threads/run.sh`, `test/testing/host/run.sh`, `test/host_corpus.sh ./mote . windows-x86_64`, `bench/goose/run.sh` |
 | every instruction form of the AArch64 encoder against llvm-objdump (docs/host.md §8, task 79): each row's word as LLVM's assembler made it, `a64_disasm` as `llvm-objdump --no-print-imm-hex` prints it, every entry point of `src/a64_enc.h` called, from the committed `test/a64/forms.objdump` (no LLVM needed) / the table assembled and disassembled again by llvm-mc and llvm-objdump (not in the suite; skipped without LLVM) | `build-sh/test_a64_forms src/a64_enc.h test/a64/forms.objdump` (in `./test/run.sh`; `--source`, `--list`), `test/a64/objdump.sh build-sh` (`UPDATE=1` rewrites `test/a64/forms.objdump`) |
 | the ad hoc signature of a fixed Mach-O against its fixture (docs/host.md §8, §11, task 82): the superblob byte for byte, and the codesign lines recorded in it (identifier, CodeDirectory, CDHash) checked on any machine / the fixture made again on an Apple Silicon Mac: the image run, `codesign --verify`, `-dv --verbose=4`, `-d -r-` (not in the suite) | `build-sh/test_sign test/sign/adhoc.txt` (in `./test/run.sh`; `--image PATH`, `--hex`), `test/sign/fixture.sh build-sh` (`UPDATE=1` rewrites `test/sign/adhoc.txt`) |
 | build a host program (docs/host.md §10): a static ELF64 for Linux, a Mach-O signed ad hoc for macOS (`--asm`: the listing); its table and segments read back as `readelf -l`/`otool -l` | `./mote build --host linux-aarch64\|macos-aarch64\|linux-x86_64 FILE [-o OUT] [--asm]`, `./mote size --host NAME FILE` |
@@ -696,8 +697,17 @@ and Win64 conventions, allocation, selection, the startup, branch
 relaxation and the ELF64 image), and of the Linux x86-64 host manifest
 `std/hal/hosts/linux_x86_64/`; `docs/pe.md` is the spec of `src/pe.c` (the
 PE32+ executable and DLL writer, its checksum, `.pdata`/`.xdata` unwind
-records, reader and dump) and of the Windows x86-64 host manifest
-`std/hal/hosts/windows_x86_64/`; `docs/dwarf64.md` is the spec of
+records, reader and dump); `docs/windows.md` is the spec of the Windows
+x86-64 host wherever its code is (the manifest `std/hal/hosts/windows_x86_64/`;
+the Win64 boundary in `gen_host_call`, `src/x64_sel.c`, and the outgoing area
+and stack probes in `src/x64.c`; `src/x64_win.c`: the runtime's primitives over
+kernel32, `_start`'s Windows steps, the vectored exception handler, the
+unhandled-exception filter, the console control handler and its lock, threads
+over `CreateThread` and a TLS slot, the PE32+ image and its unwind records;
+std.os's Windows files `sys.windows.mt`, `env.windows.mt`, the IOCP wake source
+`std/os/iocp/` over AFD polls, std.thread's `os.windows.mt` and
+`blocking.windows.mt`; `MOTE_WINDOWS` in `src/driver.c` and the runner
+`test/windows/` with `remote.sh`, `runner.sh`, `runner.ps1`, `winrun.c`); `docs/dwarf64.md` is the spec of
 `src/dwarf64.c` (the 64-bit DWARF 5 encoder of the host images, docs/debug.md §14); `docs/cache.md` is the spec of `src/cache.c` (the
 content-addressed cache under `.mote/cache/`: on and off, the store, its
 keys and the compiler's tag, entries, poisoning, atomic writes, the byte

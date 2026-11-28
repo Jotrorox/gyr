@@ -1,0 +1,3 @@
+# test/windows/echo.sh's numbers (docs/windows.md §8), measured 2026-11-28 on
+# Windows Server 2025 (a 4-vCPU VM): the server and its client in one image.
+windows-x86_64 IOCP  code 30142 B  10000 connections  resident 10680 KB  0 us of CPU over 2 s idle (0 %)

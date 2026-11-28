@@ -127,7 +127,7 @@ usual limit; a `--check-roots` image's is its frames' bound, §4.5),
 ### 3.1 The file
 
 `mote build FILE --host windows-x86_64` writes `NAME.exe` (Windows starts
-a program by that suffix), or `-o PATH`. hello is 2 560 bytes (bench/gates.txt's
+a program by that suffix), or `-o PATH`. hello is 3 072 bytes (bench/gates.txt's
 `win_hello`, ≤ 4 KB).
 
 ### 3.2 Unwind records

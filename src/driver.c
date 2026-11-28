@@ -1704,7 +1704,10 @@ static void host_print_link(const struct host_manifest *hm, const struct host_bu
 	fprintf(out, "\nimports:");
 	for (uint32_t i = 0; i < nimports; i++)
 		fprintf(out, "%s %s", i ? "," : "", imports[i]);
-	fprintf(out, nimports ? " (%u, bound into the GOT)\n" : " none\n", nimports);
+	if (!nimports)
+		fprintf(out, " none\n");
+	else   /* a PE's loader binds the IAT (docs/windows.md §3) */
+		fprintf(out, " (%u, bound into the %s)\n", nimports, hm->image == HOST_IMAGE_PE64 ? "IAT" : "GOT");
 }
 
 static const char *host_image_kind(const struct host_manifest *hm, const struct host_build *hb)

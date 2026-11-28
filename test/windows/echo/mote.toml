@@ -1,0 +1,13 @@
+# test/windows/echo (docs/windows.md §8): the echo server under IOCP, a
+# task per connection drawn from the data stack conns, and, in the same
+# image started again as its client, a task per connection drawn from
+# cconns: each holds more than 10 000 instances (only what they touch is
+# resident).
+[project]
+name = "windows_echo"
+
+[target]
+host = "windows-x86_64"
+
+[memory]
+stacks = { conns = "3072 KB", cconns = "3072 KB" }

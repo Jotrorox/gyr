@@ -506,7 +506,8 @@ dynamic ELF (which a program that imports gets anyway, and `link =
 "static"` refuses for it, §19), `--debug` symbols, `--check-roots` the root checks and guard pages (§13).
 
 - **`mote build FILE`** writes the executable, named as the program
-  without `.mt` in the current directory, or `-o PATH`, mode 0755: a
+  without `.mt` (a project as its directory, `.` and `..` as the
+  directory they name) in the current directory, or `-o PATH`, mode 0755: a
   static ELF64 on Linux (no `.interp`, no dynamic section, no section
   headers without `--debug`; one `PT_LOAD` for text and rodata, a second,
   read-write, only when the program has data or bss, and

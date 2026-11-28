@@ -122,9 +122,11 @@ done
 # (test/windows/remote.sh over ssh), on the IOCP wake source. The programs
 # that name /tmp run from a copy whose paths are the run's directory;
 # files.mt and pipe.mt have Windows twins in windows/, whose children are
-# cmd.exe's, and proj/ has windows/proj/. sigexec.mt and sigterm.mt have
-# none: a console's control events reach another process only through
-# its console (docs/windows.md §5.5).
+# cmd.exe's, and proj/ has windows/proj/; sigexec.mt and sigterm.mt too,
+# whose child is the program itself, sending its parent the signals
+# through the events the runtime makes (docs/windows.md §5.5); and
+# windows/sigbreak.mt sends its console's process group Ctrl+Break and
+# Ctrl+C (GenerateConsoleCtrlEvent).
 if [ -n "${MOTE_WINDOWS:-}" ]; then
 	h=windows-x86_64
 	mkdir -p "$tmp/win"
@@ -137,13 +139,20 @@ if [ -n "${MOTE_WINDOWS:-}" ]; then
 	for c in dir mmap; do
 		golden "$c.$h.expected" "$tmp/win" "$mote" run --host "$h" --until 20s "$c.mt"
 	done
-	for c in files pipe; do
+	for c in files pipe sigexec sigterm; do
 		golden "windows/$c.$h.expected" "$here/windows" "$mote" run --host "$h" --until 20s "$c.mt"
 	done
+	# the console's control events to the process group: only where the image
+	# has a console of its own, the runner's (the plain path's would reach
+	# the ssh session's PowerShell too)
+	if [ -n "${MOTE_WIN_PORT:-}" ]; then
+		golden "windows/sigbreak.$h.expected" "$here/windows" "$mote" run --host "$h" --until 20s sigbreak.mt
+	else
+		echo "os: windows-x86_64: sigbreak.mt not run: the plain path's image shares the ssh session's console (MOTE_WIN_PORT: the runner's, docs/windows.md §6.2)"
+	fi
 	golden "args.$h.expected" "$here" "$mote" run --host "$h" args.mt -- one "two words" 'q"uote' 'back\slash'
 	golden "http.$h.expected" "$here/http" "$mote" run --host "$h" --until 20s http.mt
 	golden "windows/proj.$h.expected" "$here/windows/proj" "$mote" test --until 20s
-	echo "os: windows-x86_64: sigexec.mt and sigterm.mt not run: another process's console events (docs/windows.md §5.5)"
 else
 	echo "os: windows-x86_64 skipped: MOTE_WINDOWS names no Windows machine (docs/windows.md §6)"
 fi

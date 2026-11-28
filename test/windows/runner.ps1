@@ -75,6 +75,11 @@ while ($true) {
         $si.Arguments = $line
         $si.WorkingDirectory = $d
         $si.UseShellExecute = $false
+        # a console of its own (hidden), shared with its children only: a
+        # console control event the program sends its process group
+        # (GenerateConsoleCtrlEvent, docs/windows.md §5.5) reaches them, not
+        # the runner
+        $si.CreateNoWindow = $true
         $si.RedirectStandardInput = $true
         $si.RedirectStandardOutput = $true
         $si.RedirectStandardError = $true

@@ -1,0 +1,2 @@
+SIGTERM and SIGINT handled (the child's status 0, woken once for each)
+--- exit 0

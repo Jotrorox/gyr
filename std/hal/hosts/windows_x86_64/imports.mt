@@ -20,7 +20,7 @@ pub const WS2_32: Str = "ws2_32.dll"
 pub const SYNCH: Str = "api-ms-win-core-synch-l1-2-0.dll"
 pub const BCRYPT: Str = "bcrypt.dll"
 
-pub const IMPORTS: [Import; 98] = [
+pub const IMPORTS: [Import; 102] = [
     // kernel32.dll: the process, files and the console
     Import { name: "ExitProcess", lib: KERNEL32, symbol: "ExitProcess", args: 1 },
     Import { name: "GetStdHandle", lib: KERNEL32, symbol: "GetStdHandle", args: 1 },
@@ -123,6 +123,11 @@ pub const IMPORTS: [Import; 98] = [
     Import { name: "SetThreadStackGuarantee", lib: KERNEL32, symbol: "SetThreadStackGuarantee", args: 1 },
     Import { name: "AcquireSRWLockExclusive", lib: KERNEL32, symbol: "AcquireSRWLockExclusive", args: 1 },
     Import { name: "ReleaseSRWLockExclusive", lib: KERNEL32, symbol: "ReleaseSRWLockExclusive", args: 1 },
+    // a signal from another process: the target's event (docs/windows.md §4.4, §5.5)
+    Import { name: "CreateEventW", lib: KERNEL32, symbol: "CreateEventW", args: 4 },
+    Import { name: "RegisterWaitForSingleObject", lib: KERNEL32, symbol: "RegisterWaitForSingleObject", args: 6 },
+    Import { name: "OpenEventW", lib: KERNEL32, symbol: "OpenEventW", args: 3 },
+    Import { name: "SetEvent", lib: KERNEL32, symbol: "SetEvent", args: 1 },
     // mote prof's timer thread (docs/windows.md §4.7)
     Import { name: "DuplicateHandle", lib: KERNEL32, symbol: "DuplicateHandle", args: 7 },
     Import { name: "SetThreadPriority", lib: KERNEL32, symbol: "SetThreadPriority", args: 2 },
@@ -173,6 +178,8 @@ pub const IMPORTS: [Import; 98] = [
 #[intrinsic] pub fn sys_GetCurrentProcessId() -> u32
 #[intrinsic] pub fn sys_GetCurrentThreadId() -> u32
 #[intrinsic] pub fn sys_OpenProcess(access: u32, inherit: i32, pid: u32) -> i64
+#[intrinsic] pub fn sys_OpenEventW(access: u32, inherit: i32, name: &u16) -> i64
+#[intrinsic] pub fn sys_SetEvent(h: i64) -> i32
 #[intrinsic] pub fn sys_TerminateProcess(h: i64, code: u32) -> i32
 #[intrinsic] pub fn sys_GetExitCodeProcess(h: i64, code: &mut u32) -> i32
 #[intrinsic] pub fn sys_CreateProcessW(app: usize, cmdline: &mut u16, psa: usize, tsa: usize, inherit: i32, flags: u32, env: usize, cwd: usize, si: &StartupInfo, pi: &mut ProcessInfo) -> i32

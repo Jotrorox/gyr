@@ -822,10 +822,70 @@ void x64_win_signal_handlers(struct x64_ctx *C)
 	if (!C->sigmask)
 		return;
 	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 32);
+	if ((C->sigmask >> 1) & 1u) {
+		/* a program that handles SIGINT takes Ctrl+C even when it was
+		 * started ignoring it (the flag a parent's SetConsoleCtrlHandler(NULL,
+		 * TRUE) leaves, inherited as SIG_IGN is across exec): the flag cleared,
+		 * which its children inherit in turn */
+		x64_em_mov_ri(C, X64_SZ32, X64_RCX, 0);
+		x64_em_mov_ri(C, X64_SZ32, X64_RDX, 0);
+		wcall(C, "SetConsoleCtrlHandler");
+	}
 	x64_em_lea_sym(C, X64_RCX, x64_need_helper(C, X64H_W_CTRL), 0);
 	x64_em_mov_ri(C, X64_SZ32, X64_RDX, 1);
 	wcall(C, "SetConsoleCtrlHandler");
 	x64_em_alu_ri(C, X64_ALU_ADD, X64_SZ64, X64_RSP, 32);
+	/* a signal from another process (docs/windows.md §4.4): for each
+	 * handled signal an auto-reset event Local\mote-signal-PPPPPPPP-NN (the
+	 * process id in 8 hex digits, the signal in 2 decimal ones), which
+	 * os.sys's kill sets; a wait on it runs __mote_ctrl with the console
+	 * event the signal stands for, on a thread of the pool, as Windows runs
+	 * the console handler on a thread of its own */
+	static const struct { uint32_t sig, event; } sev[] = {{2, 0}, {21, 1}, {15, 2}};
+	static const char prefix[] = "Local\\mote-signal-";
+	uint32_t nbuf = x64_add_bss(C, 64u, 8u), waits = x64_add_bss(C, 24u, 8u);
+	x64_em_lea_sym(C, X64_R10, nbuf, 0);
+	for (uint32_t k = 0; k + 1u < sizeof prefix; k++)
+		store_imm(C, X64_SZ16, AT(X64_R10, (int32_t)(2u * k)), prefix[k]);
+	teb_load(C, X64_SZ32, X64_RAX, 0x40u);   /* ClientId.UniqueProcess */
+	for (uint32_t k = 0; k < 8u; k++) {   /* its hex digits, from the high nibble */
+		uint32_t letter = x64_new_label(C), put = x64_new_label(C);
+		x64_em_mov_rr(C, X64_SZ32, X64_RDX, X64_RAX);
+		x64_em_shift_ri(C, X64_SH_SHR, X64_SZ32, X64_RDX, (uint8_t)(28u - 4u * k));
+		x64_em_alu_ri(C, X64_ALU_AND, X64_SZ32, X64_RDX, 15);
+		x64_em_alu_ri(C, X64_ALU_CMP, X64_SZ32, X64_RDX, 10);
+		x64_em_jcc(C, X64_CC_AE, letter);
+		x64_em_alu_ri(C, X64_ALU_ADD, X64_SZ32, X64_RDX, '0');
+		x64_em_jmp(C, put);
+		x64_place_label(C, letter);
+		x64_em_alu_ri(C, X64_ALU_ADD, X64_SZ32, X64_RDX, 'A' - 10);
+		x64_place_label(C, put);
+		x64_em_store(C, 2, AT(X64_R10, (int32_t)(2u * (sizeof prefix - 1u + k))), X64_RDX);
+	}
+	for (uint32_t k = 0; k < sizeof sev / sizeof sev[0]; k++) {
+		if (!((C->sigmask >> (sev[k].sig - 1u)) & 1u))
+			continue;
+		int32_t at = (int32_t)(2u * (sizeof prefix - 1u + 8u));
+		x64_em_lea_sym(C, X64_R10, nbuf, 0);
+		store_imm(C, X64_SZ16, AT(X64_R10, at), '-');
+		store_imm(C, X64_SZ16, AT(X64_R10, at + 2), (int32_t)('0' + sev[k].sig / 10u));
+		store_imm(C, X64_SZ16, AT(X64_R10, at + 4), (int32_t)('0' + sev[k].sig % 10u));
+		store_imm(C, X64_SZ16, AT(X64_R10, at + 6), 0);
+		x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 48);
+		x64_em_mov_ri(C, X64_SZ32, X64_RCX, 0);
+		x64_em_mov_ri(C, X64_SZ32, X64_RDX, 0);   /* auto-reset */
+		x64_em_mov_ri(C, X64_SZ32, X64_R8, 0);
+		x64_em_mov_rr(C, X64_SZ64, X64_R9, X64_R10);
+		wcall(C, "CreateEventW");
+		x64_em_lea_sym(C, X64_RCX, waits, (int32_t)(8u * k));
+		x64_em_mov_rr(C, X64_SZ64, X64_RDX, X64_RAX);
+		x64_em_lea_sym(C, X64_R8, x64_need_helper(C, X64H_W_CTRL), 0);
+		x64_em_mov_ri(C, X64_SZ32, X64_R9, sev[k].event);
+		store_imm(C, X64_SZ64, AT(X64_RSP, 32), -1);      /* INFINITE */
+		store_imm(C, X64_SZ64, AT(X64_RSP, 40), 0x10);    /* WT_EXECUTELONGFUNCTION */
+		wcall(C, "RegisterWaitForSingleObject");
+		x64_em_alu_ri(C, X64_ALU_ADD, X64_SZ64, X64_RSP, 48);
+	}
 	if (C->handled_sym != UINT32_MAX) {
 		x64_em_mov_ri(C, X64_SZ64, X64_RAX, (int64_t)C->sigmask);
 		x64_em_store_sym(C, X64_SZ64, C->handled_sym, 0, X64_RAX);

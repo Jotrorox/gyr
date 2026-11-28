@@ -400,6 +400,27 @@ lets the lock go for the `GetQueuedCompletionStatusEx` alone (os.iocp,
 §5.2): a handler that ran meanwhile, or before, has its completion in the
 port, and the wait returns at once — no wake is lost.
 
+A program that handles SIGINT first clears the "ignore Ctrl+C" flag
+(`SetConsoleCtrlHandler(NULL, FALSE)`): a process inherits that flag from
+its parent as a POSIX process inherits SIG_IGN across exec (the test VM's
+ssh sessions start everything with it set), and with it set Windows calls
+no handler for Ctrl+C; a program that binds `#[isr(SIGINT)]` asks for the
+signal, and its children inherit the cleared flag.
+
+**A signal from another process.** The console delivers its events only
+to the processes attached to it, all of them (§5.5), and has none for
+SIGTERM that a program can send. So `_start` also makes, for each
+handled signal, an auto-reset event named `Local\mote-signal-PPPPPPPP-NN`
+(the process id in 8 hex digits from the TEB, the signal in two decimal
+digits; `Local\` is the session's namespace) and registers a wait on it
+(`RegisterWaitForSingleObject`, `WT_EXECUTELONGFUNCTION`) whose callback
+is `__mote_ctrl` itself with the console event the signal stands for as
+its argument (a wait callback takes its context in rcx, as a console
+handler takes its event): a pool thread runs the handler exactly as the
+console's thread would, lock, wake and all. os.sys's `kill` sets the
+event (§5.5). Two sends before the callback runs are one, as two POSIX
+signals before delivery are.
+
 ### 4.5 Data stacks, main's stack, stack probes
 
 Data stacks are reserved as on the other hosts (docs/host.md §13.1), one
@@ -591,11 +612,34 @@ code's low byte << 8, or a signal — the one `kill` ended it with, or the
 one an exception code stands for (§4.3). `kill` of this process runs the
 runtime's console handler (`CTRL_HANDLER`) on a thread of its own, as
 Windows runs it, and waits for it, so the handler has run when `raise`
-returns; with no handler the process ends with 128 + sig. `kill` of
-another process is `TerminateProcess` with 128 + sig: a console's control
-events reach another process only through the console they share, which
-a program started over ssh or by another program may not have.
-`block_signals` and `unblock_signals` do nothing (§4.4).
+returns; with no handler the process ends with 128 + sig.
+
+`kill(0, sig)`, the process group, is the console's control event,
+`GenerateConsoleCtrlEvent(CTRL_C_EVENT or CTRL_BREAK_EVENT, 0)` for SIGINT
+or SIGBREAK: every process attached to this console gets it, this one too
+(asynchronously: Windows runs the handlers on threads of their own); a
+process without a handler for it ends as Ctrl+C ends one
+(`STATUS_CONTROL_C_EXIT`, a wait status of SIGINT). SIGTERM is the
+console's close, which no program can send: `EINVAL`. **Decision**: the
+console's events stand for the group, not for one process, because that
+is what they reach: Ctrl+C can be sent only to the whole console
+(`dwProcessGroupId` 0), and Ctrl+Break to a group only where the target
+was created leading one (`CREATE_NEW_PROCESS_GROUP`), which a parent is
+not to its child.
+
+`kill` of another process sets that process's event for the signal
+(§4.4) when it has one — a Mote program that handles the signal — and
+its handler runs there; this is how test/os/windows/sigexec.mt's and
+sigterm.mt's children signal their parent. Otherwise the process is ended
+with `TerminateProcess(128 + sig)`, POSIX's default action for the three
+signals. `block_signals` and `unblock_signals` do nothing (§4.4).
+
+A console's events need the program to have a console of its own when
+they are sent to its group: `test/windows/runner.ps1` starts each image
+with `CreateNoWindow` (a hidden console shared with its children only);
+the plain path of §6.1 does not (its image writes to the ssh session's
+handles directly), so test/os/run.sh runs `windows/sigbreak.mt` through
+the runner alone.
 
 ### 5.6 The command line and the environment
 

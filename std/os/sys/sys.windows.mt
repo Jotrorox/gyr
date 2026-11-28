@@ -103,6 +103,7 @@ const STARTF_USESTDHANDLES: u32 = 0x100
 const HANDLE_FLAG_INHERIT: u32 = 1
 const INFINITE: u32 = 0xFFFF_FFFF
 const PROCESS_TERMINATE: u32 = 0x0001
+const EVENT_MODIFY_STATE: u32 = 0x0002
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000
 const CREATE_UNICODE_ENVIRONMENT: u32 = 0x400
 
@@ -823,14 +824,50 @@ fn event_of(sig: u8) -> u32 {
     if sig == SIGBREAK { CTRL_BREAK_EVENT } else if sig == SIGTERM { CTRL_CLOSE_EVENT } else { CTRL_C_EVENT }
 }
 
+// The name of process pid's event for sig, Local\mote-signal-PPPPPPPP-NN
+// (the id in 8 hex digits, the signal in 2 decimal ones), which the
+// runtime makes for each signal a program handles (docs/windows.md §4.4).
+fn signal_event_name(pid: i32, sig: u8, out: &mut [u16; 32]) {
+    let prefix = "Local\\mote-signal-"
+    var i: usize = 0
+    for c in prefix {
+        out[i] = c as u16
+        i += 1
+    }
+    var k: u32 = 0
+    while k < 8 {
+        let d = ((pid as u32) >> (28 - 4 * k)) & 15
+        out[i] = if d < 10 { (0x30 + d) as u16 } else { (0x41 + d - 10) as u16 }
+        i += 1
+        k += 1
+    }
+    out[i] = 0x2d
+    out[i + 1] = (0x30 + sig / 10) as u16
+    out[i + 2] = (0x30 + sig % 10) as u16
+    out[i + 3] = 0
+}
+
 // To this process: its handler (the runtime's console handler, on a thread
 // of its own as Windows runs it, waited for), or, with none, the end a
-// POSIX default gives, status 128 + sig. To another: the process ended
-// (TerminateProcess with status 128 + sig), its wait status that signal
-// when it is this program's child. A console's control events reach a
-// process only from its console, which a program started over ssh or by
-// another program may not have (docs/windows.md §5.5).
+// POSIX default gives, status 128 + sig. To the process group, pid 0: the
+// console's control event (GenerateConsoleCtrlEvent: SIGINT is Ctrl+C,
+// SIGBREAK Ctrl+Break) to every process attached to this console, this
+// one too; SIGTERM, the console's close, is no event a program can send:
+// EINVAL. To another process: when it handles sig (a Mote program's
+// runtime made its event), the event set, and its handler runs there; else
+// the process ended (TerminateProcess with status 128 + sig, POSIX's
+// default), its wait status that signal when it is this program's child
+// (docs/windows.md §5.5).
 pub fn kill(pid: i32, sig: u8) -> Result<(), Errno> {
+    if pid == 0 {
+        if sig != SIGINT && sig != SIGBREAK {
+            return Err(Errno { code: EINVAL })
+        }
+        if sys_GenerateConsoleCtrlEvent(event_of(sig), 0) == 0 {
+            return Err(last_errno())
+        }
+        return Ok(())
+    }
     if pid == getpid() {
         if CTRL_HANDLER == 0 {
             host.exit(128 + sig as i32)
@@ -841,6 +878,18 @@ pub fn kill(pid: i32, sig: u8) -> Result<(), Errno> {
         }
         let _ = sys_WaitForSingleObject(t, INFINITE)
         let _ = sys_CloseHandle(t)
+        return Ok(())
+    }
+    var name: [u16; 32] = [0; 32]
+    signal_event_name(pid, sig, &mut name)
+    let ev = sys_OpenEventW(EVENT_MODIFY_STATE, 0, &name[0])
+    if ev != 0 {
+        let ok = sys_SetEvent(ev)
+        let e = sys_GetLastError()
+        let _ = sys_CloseHandle(ev)
+        if ok == 0 {
+            return Err(errno_of(e))
+        }
         return Ok(())
     }
     let i = child_of(pid)

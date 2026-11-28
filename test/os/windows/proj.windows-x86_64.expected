@@ -1,4 +1,4 @@
-test      ./tests (windows-x86_64, 32 tests, 52224 bytes of image)
+test      ./tests (windows-x86_64, 32 tests, 53760 bytes of image)
 ok        the_monotonic_clock_never_goes_back
 ok        a_sleep_takes_its_time
 ok        the_wall_clock_is_past_2024

@@ -130,6 +130,7 @@ struct x64_pad {
 	uint32_t from, to;
 	uint32_t lbl;       /* set by the selection */
 	uint32_t r0, n;     /* the values: padreg[r0 .. r0 + n) */
+	uint8_t merged;     /* loaded at to's start instead (pad_at), no pad of its own */
 };
 
 struct x64_ploop {
@@ -156,6 +157,10 @@ struct x64_ra {
 	struct x64_pad *pads;   /* sorted by (from, to) */
 	uint32_t npads;
 	uint32_t *padreg;
+	/* per block: the pad whose loads its start makes for every edge into
+	 * it (all of them from holes, the same values), UINT32_MAX none (NULL:
+	 * none at all) */
+	uint32_t *pad_at;
 };
 
 /* A check's trap call placed after the function's blocks (§5) */

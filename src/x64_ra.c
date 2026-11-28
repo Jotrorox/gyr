@@ -1732,10 +1732,71 @@ static void hole_pads(struct x64_ctx *C, const struct ir_func *f, struct x64_ra 
 			}
 			continue;
 		}
-		out->pads[np++] = (struct x64_pad){x[0], x[1], 0, nreg, 1};
+		out->pads[np++] = (struct x64_pad){x[0], x[1], 0, nreg, 1, 0};
 		out->padreg[nreg++] = x[2];
 	}
 	out->npads = np;
+}
+
+/* A block every edge into which is a pad of the same values (a guard's
+ * next test after a test that leaves the hole, say) loads them at its
+ * start instead: no pad, no jump (docs/x64.md §4). Not the entry, and not
+ * a head of a loop keeping spilled values in registers, whose back edges
+ * go past its start. */
+static void merge_pads(struct x64_ctx *C, const struct ir_func *f, struct x64_ra *out, arena *tmp)
+{
+	uint32_t nb = f->nblocks;
+	if (!out->npads)
+		return;
+	uint32_t *npred = arena_alloc(tmp, (nb + 1u) * sizeof *npred);
+	uint32_t *npad = arena_alloc(tmp, (nb + 1u) * sizeof *npad);
+	uint32_t *first = arena_alloc(tmp, (nb + 1u) * sizeof *first);
+	uint8_t *same = arena_alloc(tmp, nb + 1u);
+	for (uint32_t b = 0; b < nb; b++) {
+		npred[b] = npad[b] = 0;
+		first[b] = UINT32_MAX;
+		same[b] = 1;
+	}
+	for (uint32_t b = 0; b < nb; b++) {
+		const struct ir_block *bb = &f->blocks[b];
+		if (!bb->n)
+			continue;
+		const struct ir_insn *t = &bb->ins[bb->n - 1u];
+		for (uint32_t j = 0; j < t->nsucc; j++) {
+			uint32_t s = t->succ[j];
+			int dup = 0;
+			for (uint32_t k = 0; k < j && !dup; k++)
+				dup = t->succ[k] == s;
+			if (!dup && s < nb)
+				npred[s]++;
+		}
+	}
+	for (uint32_t k = 0; k < out->npads; k++) {
+		const struct x64_pad *pd = &out->pads[k];
+		uint32_t s = pd->to;
+		npad[s]++;
+		if (first[s] == UINT32_MAX) {
+			first[s] = k;
+			continue;
+		}
+		const struct x64_pad *p0 = &out->pads[first[s]];
+		if (p0->n != pd->n)
+			same[s] = 0;
+		for (uint32_t j = 0; j < pd->n && same[s]; j++)
+			same[s] = out->padreg[p0->r0 + j] == out->padreg[pd->r0 + j];
+	}
+	for (uint32_t k = 0; k < out->npads; k++) {
+		uint32_t s = out->pads[k].to;
+		if (s == 0 || !same[s] || npad[s] != npred[s] || (out->ploop && out->pentry[s]))
+			continue;
+		if (!out->pad_at) {
+			out->pad_at = arena_alloc(C->a, (nb + 1u) * sizeof *out->pad_at);
+			for (uint32_t b = 0; b <= nb; b++)
+				out->pad_at[b] = UINT32_MAX;
+		}
+		out->pad_at[s] = first[s];
+		out->pads[k].merged = 1;
+	}
 }
 
 /* The registers a combined load at position p reads besides its operands */
@@ -1747,6 +1808,54 @@ static void root_uses(const struct x64_ra *out, uint32_t p, uint32_t r[3])
 		r[1] = out->comb[out->croot[p]].idx;
 		r[2] = out->comb[out->croot[p]].val;
 	}
+}
+
+/* The segment table being filled (x64_ra_run): pass 0 counts, pass 1 fills */
+struct seg_ctx {
+	struct ra_seg *seg;
+	const uint32_t *segat;
+	uint32_t *segfill, *nsegs, *prev_e;
+	uint64_t *across;
+	struct ra_pair *xp;
+	uint32_t *nxp;
+	int *xover;
+	const uint32_t *call_pos, *call_dst;
+	uint32_t c0, c1;   /* the block's calls */
+	int pass;
+	uint32_t b;
+};
+
+/* r's segment [ss, ee) of block b (in_: from its start, live in): live
+ * across a call of the block that does not write it, one after ss (or at
+ * it, live in) and before ee; joined to the one before when they touch */
+static void seg_emit(struct seg_ctx *S, uint32_t r, uint32_t ss, uint32_t ee, int in_)
+{
+	for (uint32_t c = S->c0; S->pass == 1 && c < S->c1; c++)
+		if (S->call_dst[c] != r && S->call_pos[c] < ee && (S->call_pos[c] > ss || (S->call_pos[c] == ss && in_))) {
+			bs_set(S->across, r);
+			if (*S->nxp < XPAIR_MAX)
+				S->xp[(*S->nxp)++] = (struct ra_pair){r, S->b};
+			else
+				*S->xover = 1;
+			break;
+		}
+	if (ee <= ss)
+		ee = ss + 1u;   /* a write never read holds the gap after it; a read at
+				 * the block's start holds the first gap too: a pad's or
+				 * a loop's loads at the start must not take its register */
+	if (S->prev_e[r] != UINT32_MAX && S->prev_e[r] >= ss) {
+		if (ee > S->prev_e[r]) {
+			if (S->pass == 1)
+				S->seg[S->segat[r] + S->segfill[r] - 1u].e = ee;
+			S->prev_e[r] = ee;
+		}
+		return;
+	}
+	if (S->pass == 0)
+		S->nsegs[r]++;
+	else
+		S->seg[S->segat[r] + S->segfill[r]++] = (struct ra_seg){ss, ee};
+	S->prev_e[r] = ee;
 }
 
 void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi *abi,
@@ -2000,57 +2109,60 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 			uint32_t bstart = out->pos[b], bend = bstart + bb->n;
 			uint32_t mark = 2u * (b + 1u) + (uint32_t)pass * 2u * (nb + 1u);
 			const uint64_t *li = live_in + (size_t)b * rw, *lo = live_out + (size_t)b * rw;
+			struct seg_ctx S = {seg, segat, segfill, nsegs, prev_e, across, xp, &nxp, &xover,
+					    call_pos, call_dst, cfrom[b], cfrom[b + 1u], pass, b};
 			for (uint32_t i = 0; i < bb->n; i++) {
 				const struct ir_insn *in = &bb->ins[i];
 				uint32_t p = bstart + i;
 				uint32_t xr[3];
 				root_uses(out, p, xr);
-				for (uint32_t k = 0; k <= in->n + 4u; k++) {
+				for (uint32_t k = 0; k <= in->n + 3u; k++) {
 					uint32_t r = k < in->n ? (in->a[k].kind == IRO_REG ? in->a[k].reg : IR_NONE)
-						: k == in->n ? in->sret : k == in->n + 1u ? in->dst : xr[k - in->n - 2u];
+						: k == in->n ? in->sret : xr[k - in->n - 1u];
 					if (r == IR_NONE || r >= nr)
 						continue;
 					if (stamp[r] != mark) {
 						stamp[r] = mark;
-						first[r] = p;
+						first[r] = bs_get(li, r) ? bstart : p;
 					}
+					if (first[r] == UINT32_MAX)
+						first[r] = p;
 					last[r] = p;
 				}
+				uint32_t r = in->dst;
+				if (r == IR_NONE || r >= nr)
+					continue;
+				if (stamp[r] != mark) {
+					stamp[r] = mark;
+					first[r] = bs_get(li, r) ? bstart : UINT32_MAX;
+					last[r] = UINT32_MAX;
+				}
+				if (last[r] == p)
+					continue;   /* read here too: one segment on */
+				/* a write after the value's last read: the gap between is
+				 * none of its (docs/x64.md §4), its register free there */
+				if (first[r] != UINT32_MAX)
+					seg_emit(&S, r, first[r], last[r] != UINT32_MAX ? last[r] : first[r],
+						 first[r] == bstart && bs_get(li, r));
+				first[r] = p;
+				last[r] = UINT32_MAX;
 			}
 			for (uint32_t r = 0; r < nr; r++) {
 				int in_ = bs_get(li, r), out_ = bs_get(lo, r), touched = stamp[r] == mark;
 				if (!in_ && !out_ && !touched)
 					continue;
-				uint32_t ss = in_ || !touched ? bstart : first[r];
-				uint32_t ee = out_ ? (bend > bstart ? bend : bstart + 1u) : touched ? last[r] : bstart;
-				/* a call it is live across: one after its first write or the
-				 * block's start (live in) and before its last read or the
-				 * block's end (live out), that does not write it */
-				for (uint32_t c = cfrom[b]; pass == 1 && c < cfrom[b + 1u]; c++)
-					if (call_dst[c] != r && call_pos[c] < ee &&
-					    (call_pos[c] > ss || (call_pos[c] == ss && in_))) {
-						bs_set(across, r);
-						if (nxp < XPAIR_MAX)
-							xp[nxp++] = (struct ra_pair){r, b};
-						else
-							xover = 1;
-						break;
-					}
-				if (ee <= ss)
-					ee = ss + 1u;   /* a write never read holds the gap after it */
-				if (prev_e[r] != UINT32_MAX && prev_e[r] >= ss) {
-					if (ee > prev_e[r]) {
-						if (pass == 1)
-							seg[segat[r] + segfill[r] - 1u].e = ee;
-						prev_e[r] = ee;
-					}
+				uint32_t ss, ee;
+				if (touched) {
+					if (first[r] == UINT32_MAX)
+						continue;
+					ss = first[r];
+					ee = out_ ? (bend > bstart ? bend : bstart + 1u) : last[r] != UINT32_MAX ? last[r] : ss;
+					seg_emit(&S, r, ss, ee, ss == bstart && in_);
 					continue;
 				}
-				if (pass == 0)
-					nsegs[r]++;
-				else
-					seg[segat[r] + segfill[r]++] = (struct ra_seg){ss, ee};
-				prev_e[r] = ee;
+				ss = bstart;
+				ee = out_ ? (bend > bstart ? bend : bstart + 1u) : bstart;
+				seg_emit(&S, r, ss, ee, in_);
 			}
 		}
 	}
@@ -2190,6 +2302,7 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 		hole_pads(C, f, out, &lp, rw, live_in, holes, nholes, &tmp);
 	if ((C->flags & HOST_OPT_SPEED) && !(C->flags & HOST_OPT_DEBUG) && !C->check_roots)
 		promote_loops(C, f, out, gpr, ngpr, seg, ccnt, total, &tmp);
+	merge_pads(C, f, out, &tmp);
 	out->spill_bytes = x64_align_up(out->spill_bytes, 16u);
 	arena_free(&tmp);
 }

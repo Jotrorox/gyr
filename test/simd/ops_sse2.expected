@@ -1,6 +1,6 @@
 function                                    bytes    frame
 _start                                         26        0
-main                                        27945     7008
+main                                        27606     7008
 __mote_trap                                    69       40
 
 static                                      bytes  section
@@ -13,12 +13,12 @@ ops.BYTES                                      64      bss
 ops.I32S                                       64     data
 ops.F32S                                       64     data
 
-text 28040, rodata 301, data 196, bss 368, imports 0; image 28868 bytes
+text 27701, rodata 301, data 196, bss 368, imports 0; image 28868 bytes
 
 linux-x86_64 image: ELF64, static, 28868 bytes
 ELF64 EXEC, x86-64, entry 0x4000f0, 3 program headers, 0 section headers
   type         offset     vaddr              filesz     memsz      flags align
-  LOAD         0x00000000 0x0000000000400000 0x00006fad 0x00006fad R E   0x1000
+  LOAD         0x00000000 0x0000000000400000 0x00006e5d 0x00006e5d R E   0x1000
   LOAD         0x00007000 0x0000000000407000 0x000000c4 0x00000240 RW    0x1000
   GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
 --- exit 0

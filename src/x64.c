@@ -1017,6 +1017,8 @@ static uint32_t mi_gpr_writes(const struct x64_mi *m)
 static int mi_frame_store(const struct x64_mi *m, int64_t *lo, int64_t *hi)
 {
 	uint32_t n;
+	if ((m->kind == XM_ALU_MR || m->kind == XM_ALU_MI) && m->aux == X64_ALU_CMP)
+		return 0;   /* a compare reads its memory operand */
 	switch (m->kind) {
 	case XM_MOV_MR:
 	case XM_MOV_MI:
@@ -1129,6 +1131,18 @@ static void forward_reloads(struct x64_fn *fn, uint32_t from)
 					m->rs = (uint8_t)r;
 					break;
 				}
+		}
+		/* a compare of such a slot: of the register instead */
+		if ((m->kind == XM_ALU_MI || m->kind == XM_ALU_MR) && m->aux == X64_ALU_CMP &&
+		    (m->sz == X64_SZ64 || m->sz == X64_SZ32) && !m->mem.rip_rel && m->mem.base == X64_RSP &&
+		    m->mem.index == X64_NO_REG) {
+			for (int r = 0; r < 16; r++)
+				if (held[r] == m->mem.disp) {
+					m->kind = m->kind == XM_ALU_MI ? XM_ALU_RI : XM_ALU_RR;
+					m->rd = (uint8_t)r;
+					break;
+				}
+			continue;
 		}
 		if (mi_writes_memory(m))
 			st.live = 0;
@@ -1321,6 +1335,237 @@ static void hole_store(struct x64_cg *g, uint32_t r)
 			      l->r[1]);
 }
 
+/* A pad's values loaded back from their slots (x64_ra.c's hole_pads) */
+static void pad_loads(struct x64_cg *g, const struct x64_pad *pd)
+{
+	for (uint32_t j = 0; j < pd->n; j++) {
+		uint32_t r = g->ra.padreg[pd->r0 + j];
+		const struct x64_loc *l = &g->ra.loc[r];
+		x64_em_mov_rm(g->C, X64_SZ64, l->r[0], x64_mem_disp(X64_RSP, (int32_t)(g->spill_base + g->ra.ev[r])));
+		if (l->cls == X64C_PAIR)
+			x64_em_mov_rm(g->C, X64_SZ64, l->r[1],
+				      x64_mem_disp(X64_RSP, (int32_t)(g->spill_base + g->ra.ev[r] + 8u)));
+	}
+}
+
+/* Is r (through single definitions) a slot's address or a place in a
+ * slot, which the allocator makes no register (x64_ra.c)? */
+static int slot_based(const struct ir_func *f, const struct ir_insn *const *def, uint32_t r)
+{
+	for (int depth = 0; depth < 8; depth++) {
+		const struct ir_insn *d = r < f->nregs ? def[r] : NULL;
+		if (!d)
+			return 0;
+		if (d->op == IR_ADDR)
+			return 1;
+		if ((d->op != IR_FIELD && d->op != IR_ELEM && d->op != IR_PAYLOAD) || d->a[0].kind != IRO_REG)
+			return 0;
+		r = d->a[0].reg;
+	}
+	return 1;
+}
+
+/* A cast between two 8-byte integers of one signedness (or of a reference
+ * to a usize), the same bits in a register and the same selection, whose
+ * result has no other definition and is read only later in its block
+ * while its operand is not written: its readers read the operand, and the
+ * cast goes (opt = "speed", not --debug; docs/x64.md §4). Without it the
+ * cast is a move into a register of its own wherever the operand is read
+ * again later (a u64 hash as a usize index). */
+static void cast_alias(struct x64_ctx *C, struct ir_func *f)
+{
+	uint32_t nr = f->nregs;
+	if (!(C->flags & HOST_OPT_SPEED) || (C->flags & HOST_OPT_DEBUG) || !nr)
+		return;
+	arena tmp = {0};
+	uint32_t *ndef = arena_alloc(&tmp, nr * sizeof *ndef);
+	const struct ir_insn **def = arena_alloc(&tmp, nr * sizeof *def);
+	uint32_t *ublk = arena_alloc(&tmp, nr * sizeof *ublk);   /* the block of its reads, nb: several */
+	memset(ndef, 0, nr * sizeof *ndef);
+	for (uint32_t r = 0; r < nr; r++) {
+		def[r] = NULL;
+		ublk[r] = UINT32_MAX;
+	}
+	for (uint32_t r = 0; r < f->nparams && r < nr; r++)
+		ndef[r] = 2;   /* written at the entry */
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			if (in->dst != IR_NONE && in->dst < nr) {
+				ndef[in->dst]++;
+				def[in->dst] = in;
+			}
+			for (uint32_t k = 0; k <= in->n; k++) {
+				uint32_t r = k < in->n ? (in->a[k].kind == IRO_REG ? in->a[k].reg : IR_NONE) : in->sret;
+				if (r == IR_NONE || r >= nr)
+					continue;
+				ublk[r] = ublk[r] == UINT32_MAX || ublk[r] == b ? b : f->nblocks;
+			}
+		}
+	uint8_t *sb = arena_alloc(&tmp, nr);   /* before any cast goes: def[] points into the blocks */
+	for (uint32_t r = 0; r < nr; r++)
+		sb[r] = (uint8_t)slot_based(f, def, r);
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		struct ir_block *bb = &f->blocks[b];
+		for (uint32_t i = 0; i < bb->n; i++) {
+			const struct ir_insn *in = &bb->ins[i];
+			if (in->op != IR_CAST || in->dst == IR_NONE || in->dst >= nr || in->n < 1 ||
+			    in->a[0].kind != IRO_REG || in->a[0].reg >= nr || in->dst == in->a[0].reg)
+				continue;
+			uint32_t d = in->dst, a = in->a[0].reg;
+			const struct type *ft = f->regs[a].ty, *dt = f->regs[d].ty;
+			if (ndef[d] != 1 || ublk[d] != b || !ft || !dt || x64_reg_class(ft) != X64C_GPR ||
+			    x64_reg_class(dt) != X64C_GPR || x64_is_float(ft) || x64_is_float(dt) ||
+			    x64_is_endian_be(ft) || x64_is_endian_be(dt) || ft->kind == TY_BOOL || dt->kind == TY_BOOL ||
+			    x64_scalar_size(ft) != 8 || x64_scalar_size(dt) != 8 || sb[a])
+				continue;
+			/* its readers select by the operand's type: the same signedness
+			 * (u64 and usize), or a reference read as a usize */
+			if (dt->kind != TY_INT || (dt->flags & INT_SIGNED) ||
+			    !(ft->kind == TY_REF || ft->kind == TY_PTR || (ft->kind == TY_INT && !(ft->flags & INT_SIGNED))))
+				if (!(ft->kind == TY_INT && dt->kind == TY_INT && (ft->flags & INT_SIGNED) && (dt->flags & INT_SIGNED)))
+					continue;
+			/* its reads: after it, with a not written before the last */
+			uint32_t lastuse = UINT32_MAX;
+			int early = 0;
+			for (uint32_t j = 0; j < bb->n; j++) {
+				const struct ir_insn *x = &bb->ins[j];
+				for (uint32_t k = 0; k <= x->n; k++) {
+					uint32_t r = k < x->n ? (x->a[k].kind == IRO_REG ? x->a[k].reg : IR_NONE) : x->sret;
+					if (r == d) {
+						if (j <= i)
+							early = 1;
+						lastuse = j;
+					}
+				}
+			}
+			if (early || lastuse == UINT32_MAX)
+				continue;
+			int written = 0;
+			for (uint32_t j = i + 1u; j < lastuse && !written; j++)
+				written = bb->ins[j].dst == a;
+			if (written)
+				continue;
+			for (uint32_t j = i + 1u; j <= lastuse; j++) {
+				struct ir_insn *x = &bb->ins[j];
+				for (uint32_t k = 0; k < x->n; k++)
+					if (x->a[k].kind == IRO_REG && x->a[k].reg == d)
+						x->a[k].reg = a;
+				if (x->sret == d)
+					x->sret = a;
+			}
+			ublk[a] = ublk[a] == UINT32_MAX || ublk[a] == b ? b : f->nblocks;
+			ndef[d] = 0;
+			memmove(&bb->ins[i], &bb->ins[i + 1u], (bb->n - i - 1u) * sizeof *bb->ins);
+			bb->n--;
+			i--;
+		}
+	}
+	arena_free(&tmp);
+}
+
+/* Is the load or store in a 4- or 8-byte general register, the access
+ * the selection makes rip-relative when its address is a static's just
+ * before it (docs/x64.md §5)? */
+static int rip_access(const struct x64_ctx *C, const struct ir_func *f, const struct ir_insn *in)
+{
+	const struct type *vt = NULL;
+	if (in->op == IR_LOAD && in->dst != IR_NONE && in->dst < f->nregs)
+		vt = f->regs[in->dst].ty;
+	else if (in->op == IR_STORE && in->n >= 2 && !(C->check_roots && in->space != IRS_IO))
+		vt = in->a[1].kind == IRO_REG && in->a[1].reg < f->nregs ? f->regs[in->a[1].reg].ty : NULL;
+	if (!vt || x64_is_float(vt) || x64_is_endian_be(vt) || x64_reg_class(vt) != X64C_GPR)
+		return 0;
+	uint32_t vs = x64_scalar_size(vt);
+	return vs == 4 || vs == 8;
+}
+
+/* A static's address that a pass moved out of a loop holds a register
+ * through it (the data stack's top, stored at every push): a load or store
+ * of 4 or 8 bytes through it gets the address again right before it, so
+ * that the access is rip-relative and the register is free (opt =
+ * "speed", not --debug; docs/x64.md §4). A store of a constant has no
+ * type to go by and keeps the register. */
+static void glob_remat(struct x64_ctx *C, struct ir_func *f)
+{
+	uint32_t nr = f->nregs;
+	if (!(C->flags & HOST_OPT_SPEED) || (C->flags & HOST_OPT_DEBUG) || !nr)
+		return;
+	arena tmp = {0};
+	uint32_t *ndef = arena_alloc(&tmp, nr * sizeof *ndef), *nuse = arena_alloc(&tmp, nr * sizeof *nuse);
+	struct ir_insn *gdef = arena_alloc(&tmp, nr * sizeof *gdef);
+	uint8_t *isg = arena_alloc(&tmp, nr);
+	memset(ndef, 0, nr * sizeof *ndef);
+	memset(nuse, 0, nr * sizeof *nuse);
+	memset(isg, 0, nr);
+	for (uint32_t r = 0; r < f->nparams && r < nr; r++)
+		ndef[r] = 2;
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			if (in->dst == IR_NONE || in->dst >= nr)
+				continue;
+			ndef[in->dst]++;
+			const struct ir_static *gl = in->glob;
+			if (in->op == IR_GLOBAL && gl && !gl->thread && gl->id < C->nstatic_ids &&
+			    C->static_of_id[gl->id] != UINT32_MAX && C->tls_off_of_id[gl->id] == UINT32_MAX &&
+			    gl != C->ir->ds_region) {
+				isg[in->dst] = 1;
+				gdef[in->dst] = *in;
+			}
+		}
+	int any = 0;
+	for (uint32_t r = 0; r < nr; r++) {
+		if (ndef[r] != 1)
+			isg[r] = 0;
+		any |= isg[r];
+	}
+	if (!any) {
+		arena_free(&tmp);
+		return;
+	}
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			struct ir_insn *in = &f->blocks[b].ins[i];
+			if ((in->op != IR_LOAD && in->op != IR_STORE) || !in->n || in->a[0].kind != IRO_REG ||
+			    in->a[0].reg >= nr || !isg[in->a[0].reg] || !rip_access(C, f, in))
+				continue;
+			uint32_t g0 = in->a[0].reg;
+			if (i > 0 && f->blocks[b].ins[i - 1u].dst == g0)
+				continue;   /* right after its definition already */
+			struct ir_insn ni = gdef[g0];
+			ni.dst = ir_reg_new(C->ir, f, f->regs[g0].ty, NULL);
+			ni.sp = in->sp;
+			ir_append(C->ir, f, b, &ni);
+			struct ir_block *bb = &f->blocks[b];
+			struct ir_insn moved = bb->ins[bb->n - 1u];
+			memmove(&bb->ins[i + 1u], &bb->ins[i], (bb->n - 1u - i) * sizeof *bb->ins);
+			bb->ins[i] = moved;
+			bb->ins[i + 1u].a[0].reg = moved.dst;
+			i++;
+		}
+	/* the definitions nothing reads now */
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			for (uint32_t k = 0; k <= in->n; k++) {
+				uint32_t r = k < in->n ? (in->a[k].kind == IRO_REG ? in->a[k].reg : IR_NONE) : in->sret;
+				if (r != IR_NONE && r < nr)
+					nuse[r]++;
+			}
+		}
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		struct ir_block *bb = &f->blocks[b];
+		for (uint32_t i = 0; i < bb->n; i++)
+			if (bb->ins[i].op == IR_GLOBAL && bb->ins[i].dst < nr && isg[bb->ins[i].dst] && !nuse[bb->ins[i].dst]) {
+				memmove(&bb->ins[i], &bb->ins[i + 1u], (bb->n - i - 1u) * sizeof *bb->ins);
+				bb->n--;
+				i--;
+			}
+	}
+	arena_free(&tmp);
+}
+
 static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 {
 	struct x64_cg g;
@@ -1332,6 +1577,8 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 	g.abi = &C->abi[f->mark];
 	g.res_slot = UINT32_MAX;
 
+	cast_alias(C, f);
+	glob_remat(C, f);
 	x64_ra_run(C, f, g.abi, &g.ra);
 
 	g.uses = arena_alloc(C->a, (f->nregs + 1) * sizeof *g.uses);
@@ -1516,6 +1763,8 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 			if (head && head[b])
 				x64_emit(C, XM_ALIGN)->imm = 10;
 			x64_place_label(C, g.blk_lbl[b]);
+			if (g.ra.pad_at && g.ra.pad_at[b] != UINT32_MAX)
+				pad_loads(&g, &g.ra.pads[g.ra.pad_at[b]]);
 		}
 		const struct ir_block *bb = &f->blocks[b];
 		for (uint32_t i = 0; i < bb->n; i++) {
@@ -1532,15 +1781,10 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 	 * registers loaded back (§4) */
 	for (uint32_t k = 0; k < g.ra.npads; k++) {
 		const struct x64_pad *pd = &g.ra.pads[k];
+		if (pd->merged)
+			continue;
 		x64_place_label(C, pd->lbl);
-		for (uint32_t j = 0; j < pd->n; j++) {
-			uint32_t r = g.ra.padreg[pd->r0 + j];
-			const struct x64_loc *l = &g.ra.loc[r];
-			x64_em_mov_rm(C, X64_SZ64, l->r[0], x64_mem_disp(X64_RSP, (int32_t)(g.spill_base + g.ra.ev[r])));
-			if (l->cls == X64C_PAIR)
-				x64_em_mov_rm(C, X64_SZ64, l->r[1],
-					      x64_mem_disp(X64_RSP, (int32_t)(g.spill_base + g.ra.ev[r] + 8u)));
-		}
+		pad_loads(&g, pd);
 		x64_em_jmp(C, g.blk_lbl[pd->to]);
 	}
 	x64_emit_stubs(&g);

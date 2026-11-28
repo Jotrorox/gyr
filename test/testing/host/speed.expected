@@ -1,4 +1,4 @@
-test      ./tests (macos-aarch64, 53 tests, 66480 bytes of image)
+test      ./tests (macos-aarch64, 63 tests, 82992 bytes of image)
 ok        copies_every_size
 ok        extends_every_length
 ok        base_case_at_calls
@@ -8,6 +8,7 @@ ok        walk_steps_by_variant
 ok        length_across_joins
 ok        option_parameter_as_word
 ok        remainder_of_positive
+ok        option_word_may_be_none
 ok        versioned_stencil
 ok        versioned_sum
 ok        length_after_push
@@ -20,6 +21,15 @@ FAIL      versioned_sum_traps       trap overflow at ./tests/loops.mt:67:28
 ok        bytes_as_words
 ok        divisions_by_constants
 ok        copies_and_lengths
+ok        address_chains
+ok        link_branches
+ok        narrow_casts
+ok        byval_slots
+ok        stored_reloads
+ok        float_twice
+ok        float_pairs
+ok        multiply_adds
+ok        constants_made_once
 ok        and_and_loop
 ok        may_alias
 ok        disjoint_fields
@@ -52,7 +62,7 @@ ok        biased_copies
 ok        loop_constants
 ok        paired_accesses
 FAIL      frameless_check_traps     trap bounds at ./tests/wrap.mt:42:39
-result    44 passed, 9 failed
+result    54 passed, 9 failed
 --- stderr
 ./tests/joins.mt:33:13: error: trap bounds in test base_case_traps
   33 |     let l = pool[n].l

@@ -42,13 +42,9 @@ bb0:
   br bb1
 bb1:
   %19: bool = lt %18, %17
-  cbr %19, bb2, bb3
+  cbr %19, bb2, bb4
 bb2:
   %22: &mut ram u32 = elem %83, %71
-  %23: usize = cast %22
-  %26: usize = sub %23, %25
-  %27: usize = add %26, 4
-  %73: usize = copy %27
   store.ram %22, %18
   %29: usize = add %71, 1
   %71: usize = copy %29
@@ -56,20 +52,24 @@ bb2:
   %86: bool = lt %18, %17
   cbr %86, bb2, bb3
 bb3:
+  %87: &mut ram u32 = elem %83, %71
+  %88: usize = cast %87
+  %73: usize = sub %88, %25
+  br bb4
+bb4:
   store.ram %0, %73
   set_len %7, %71
-  %74: usize = copy %71
-  %57: usize = copy %74
+  %57: usize = copy %71
   %65: u32 = cast %57
   %56: u32 = copy 0
   %58: usize = copy 0
   %80: usize = len %7
   %81: &mut ram [u32] = mkslice %7, 0, %80
-  br bb4
-bb4:
-  %59: bool = lt %58, %57
-  cbr %59, bb5, bb6
+  br bb5
 bb5:
+  %59: bool = lt %58, %57
+  cbr %59, bb6, bb7
+bb6:
   %62: &ram u32 = elem %81, %58
   %63: u32 = load.ram %62
   check_add %63, %65 : u32 @13:34
@@ -77,30 +77,24 @@ bb5:
   %56: u32 = add %56, %66
   %58: usize = add %58, 1
   %85: bool = lt %58, %57
-  cbr %85, bb5, bb6
-bb6:
+  cbr %85, bb6, bb7
+bb7:
   %30: u32 = copy %56
   %68: usize = copy %75
   %32: usize = copy 0
-  %41: &mut ram [u8; 536903680] = global @ds.region
-  %42: usize = cast %41
   %69: &mut ram usize = global @ds.top1
   %70: usize = load.ram %69
   %77: &mut ram [u32] = mkslice %7, 0, %80
   %78: usize = len %15
   %79: &mut ram [u32] = mkslice %15, 0, %78
-  br bb7
-bb7:
-  %33: bool = lt %32, %57
-  cbr %33, bb8, bb9
+  br bb8
 bb8:
+  %33: bool = lt %32, %57
+  cbr %33, bb9, bb10
+bb9:
   %36: &mut ram u32 = elem %77, %32
   %37: u32 = load.ram %36
   %39: &mut ram u32 = elem %79, %68
-  %40: usize = cast %39
-  %43: usize = sub %40, %42
-  %44: usize = add %43, 4
-  %70: usize = copy %44
   store.ram %39, %37
   %46: usize = add %68, 1
   %68: usize = copy %46
@@ -109,9 +103,8 @@ bb8:
   %30: u32 = add %30, %50
   %32: usize = add %32, 1
   %84: bool = lt %32, %57
-  cbr %84, bb8, bb9
-bb9:
-  store.ram %69, %70
+  cbr %84, bb9, bb10
+bb10:
   set_len %15, %68
   %53: &mut ram usize = global @ds.top0
   store.ram %53, %1

@@ -43,10 +43,6 @@ bb1:
 bb2:
   %21: u32 = mul %18, 3
   %23: &mut ram u32 = elem %7, %52
-  %24: usize = cast %23
-  %27: usize = sub %24, %26
-  %28: usize = add %27, 4
-  %55: usize = copy %28
   store.ram %23, %21
   %30: usize = add %52, 1
   %52: usize = copy %30
@@ -61,7 +57,10 @@ bb4:
   %33: usize = cast %18
   set_len %7, %52
   set_len %15, %53
-  store.ram %0, %55
+  %61: &mut ram u32 = elem %7, %52
+  %62: usize = cast %61
+  %63: usize = sub %62, %26
+  store.ram %0, %63
   store.ram %8, %57
   check_lt %33, %30 @14:36
   %35: &mut ram u32 = elem %7, %33
@@ -76,8 +75,6 @@ bb4:
   %53: usize = copy %45
   br bb3
 bb5:
-  store.ram %8, %57
-  store.ram %0, %55
   set_len %15, %53
   %59: usize = copy %53
   set_len %7, %52

@@ -1288,7 +1288,13 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    accesses through one such element compare by their offsets (task 87:
    `p.vel.y` read after a store to it through `p = &mut ps[i]`), and two
    elements with the same array and index registers, neither written
-   since, are one element. A load of
+   since, are one element; an index register that is a copy or a cast
+   keeping every value (the same signedness and no narrower, or an
+   unsigned value widened) of a register written once (or a parameter
+   never written), itself written once, counts as that register (round
+   4: scene's update makes `pool[n]` twice from `n as usize`, and its
+   world's stores no longer drop what its local's loads read: 76 loads
+   to 52). A load of
    what a store or a load earlier left at the same address (the same
    register, the same exact descriptor or exact place, the same type),
    with no store between whose range may overlap and no call, intrinsic
@@ -1301,7 +1307,18 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    knew at its end (nothing runs on the edge). Backward, within a block,
    a store that a later store to the same exact address overwrites, with
    no read of an overlapping range, no check and no barrier between, goes
-   (a trap ends the program with memory as it is). Two slots never
+   (a trap ends the program with memory as it is); so does a `set_len
+   p` that a later `set_len` of the same register p sets again with
+   nothing between that may read a length: a `len` of p or of a register
+   whose array may be p's, a load (but one of flash, or through an
+   element's address or a field of one, which points into a live
+   array's elements, never at a length; not an element of a data stack's
+   region, which the lowering casts to headers), a check, a call or any
+   other barrier. A `set_len` reads no memory and a `len` no scalar
+   static, so neither stops a store's going (round 4: a push's data-stack
+   top and length, stored again by the next push in the block, are stored
+   once for a declaration and the pushes after it; respond's
+   straight-line pushes). Two slots never
    overlap; a slot and a register root may. `MEM_MAX_KNOWN` (64) values
    at once. Then **a static's value is carried across a loop**
    (`pass_promote`, task 87): a loop that reads a scalar static (not
@@ -1322,7 +1339,9 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    loop could see memory — no check, no `trap`, no call, no intrinsic,
    and nothing else reads the static (a load or copy through what may
    alias it) or the array's header (another register's `len`, a copy of
-   the array) — the stores themselves go too: each only sets the
+   the array; an address computed from it, an element's field among them,
+   reads nothing: round 4, push's record of two fields) — the stores
+   themselves go too: each only sets the
    register, and the static (the length) is stored once on each way out
    of the loop, before a `ret` in it, at an exit all of whose
    predecessors are in it, or in a block of its own on the edge (not with
@@ -1341,14 +1360,20 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    that finds a loop's only writes of it right before such a check
    leaves it. Up to `PROMOTE_MAX` (8) statics a loop; the pass runs again
    (at most 8 rounds) after a loop that added blocks, the others' loops
-   being out of date. Before that, **a slot
+   being out of date. Values in memory run again after it (when copies
+   are coalesced, below; else on their own): a top or length a loop
+   stores on its way out that the next push in the exit block stores
+   again goes then (respond's name loop). Before that, **a slot
    that holds a copy read right after** (`pass_copyfwd`): `memcpy $k,
    src` into a slot nothing else writes, reads other than by a load
    through its fields later in the same block, or lets go anywhere, with
    nothing between the copy and its last load that may write src's
    memory (§5.1) or src: the loads read src's fields in place and the
    copy goes (`for n in &pool` copied each 120-byte element of scene's
-   pool to read three fields). Then **copies are coalesced** (`pass_coalesce`): `%d = copy
+   pool to read three fields). The slot's fields' addresses may be made
+   anywhere (round 4: LICM had hoisted those of scene's loop slot out of
+   the loop, and the copy stayed): each load gets the chain of fields
+   from src made again right before it (`COPYFWD_DEPTH`, 16, links). Then **copies are coalesced** (`pass_coalesce`): `%d = copy
    %v`, d written there alone, whose v is written nowhere d is live
    (liveness over the blocks; a function past `COALESCE_MAX_BITS`, 2^27,
    of liveness is left): d's reads read v and the copy goes, three rounds
@@ -1534,6 +1559,41 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    branch back and the header's. A comparison read elsewhere stays (`while
    a && b`, whose second half writes the first's register: the case
    `test/testing/host/speed` keeps).
+   Then **an element's offset from a length, at a loop's exits**
+   (`pass_topexit`, round 4; not with `--check-roots`): a register T that
+   a loop writes only as `T = cast(elem X, L) - R + K` with `L = L + n`
+   later in the block and K = n × the element's size (n an immediate or
+   a register, K then n, `mul n, size` or `shl` of it) — a push's or an
+   extend's new data-stack top, which pass_promote carries in a register
+   to store once on the way out — or as `T = cast(elem X, L) - R` (K =
+   0), with X and R written before the loop and not in it, holds after
+   each such write T = f(L) = cast(elem X, L) - R: the address of
+   element L, past the last, as an offset from R (an element's address is
+   its array's elements' start plus the index times the size, in
+   wrapping `usize` arithmetic, so f(L + n) is the push's sum). A forward
+   analysis over the loop's blocks says at each point whether T is still
+   as at the loop's entry (no path from the entry wrote it), is f(L) (on
+   every path such a write came after the last write of L), or neither;
+   T may be read in the loop only by a store of it where it is one of
+   the first two (a read in a write's window before L's update, or
+   anywhere else, leaves T alone). Then T's writes in the loop go, a
+   store of T where it is f(L) stores f(L) computed there, and an edge
+   out of the loop after which T is read (liveness) gets `T = f(L)` where
+   T is f(L), nothing where it is as at the entry, at the start of an
+   exit whose every predecessor is such an edge or else in a block of its
+   own on the edge, placed right after the edge's source; a loop with an
+   edge out where T is neither keeps its writes. It runs after rotation,
+   so that a loop's way out (from the rotated latch) comes after an
+   iteration while the edge that runs none leaves from the guard in front
+   of it, where T is as before; the innermost loops first, so an inner
+   loop's exit is the outer loop's write of the K = 0 form (at most
+   `TOPX_ROUNDS`, 64, loops, `TOPX_MAX_EDGES`, 256, blocks on edges, and
+   `TOPX_CANDS`, 8, registers a loop). Nothing it changes is memory: a
+   store of T stores what it stored. Blur's fill loop pushes onto two
+   arrays with no top computed (17 instructions to 11), push's records,
+   sum's and particles' fills likewise (`test/opt/speed/tops.mt`,
+   `test/testing/host/speed`'s `round4.mt`: a callee's array above the
+   caller's after each kind of loop).
 10. **Scheduling** (unchanged).
 11. **Sinking** (`pass_sink`): a shift by an immediate, an element's or a
    field's address, a cast or a `not`, read once later in its block, moves

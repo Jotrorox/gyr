@@ -1,0 +1,188 @@
+static var @N: u32 in ram = 100
+static var @ds.region: [u8; 268484608] in ram
+static var @ds.top0: usize in ram
+static var @ds.top1: usize in ram = 268468200
+
+fn main() -> u8 main {
+  var %48 i: u32
+  var %82 k: u32
+  var %137 ds.top0: usize
+  var %140 ds.top0: usize
+  var %143 ds.top0: usize
+bb0:
+  %0: &mut ram u32 = global @N
+  %1: u32 = load.ram %0
+  %16: &mut ram usize = global @ds.top0
+  %17: usize = load.ram %16
+  %18: usize = add %17, 7
+  %19: usize = and %18, -8
+  %20: usize = add %19, 4
+  store.ram %16, %20
+  %21: &mut ram [u8; 268484608] = global @ds.region
+  %22: &mut ram u8 = elem %21, %19
+  %23: &mut ram [u32; ..268435456] = cast %22
+  set_len %23, 0
+  %31: usize = cast %21
+  %24: u32 = copy 0
+  %141: usize = copy 0
+  %143: usize = load.ram %16
+  %148: usize = len %23
+  %149: &mut ram [u32] = mkslice %23, 0, %148
+  br bb1
+bb1:
+  %25: bool = lt %24, %1
+  cbr %25, bb2, bb4
+bb2:
+  %28: &mut ram u32 = elem %149, %141
+  store.ram %28, %24
+  %35: usize = add %141, 1
+  %141: usize = copy %35
+  %24: u32 = add %24, 1
+  %153: bool = lt %24, %1
+  cbr %153, bb2, bb3
+bb3:
+  %154: &mut ram u32 = elem %149, %141
+  %155: usize = cast %154
+  %143: usize = sub %155, %31
+  br bb4
+bb4:
+  store.ram %16, %143
+  set_len %23, %141
+  %2: u32 = call @count(%23)
+  %37: &mut ram usize = global @ds.top0
+  %3: &mut ram u32 = global @N
+  %4: u32 = load.ram %3
+  %42: usize = add %19, 4
+  store.ram %37, %42
+  %43: &mut ram [u8; 268484608] = global @ds.region
+  %44: &mut ram u8 = elem %43, %19
+  %45: &mut ram [u32; ..268435456] = cast %44
+  set_len %45, 0
+  %56: usize = cast %43
+  %46: u32 = copy 0
+  %138: usize = copy 0
+  %140: usize = load.ram %37
+  %144: usize = len %45
+  %145: &mut ram [u32] = mkslice %45, 0, %144
+  br bb5
+bb5:
+  %47: bool = lt %46, %4
+  cbr %47, bb6, bb11
+bb6:
+  %49: u32 = copy 0
+  br bb7
+bb7:
+  %50: bool = lt %49, %46
+  cbr %50, bb8, bb9
+bb8:
+  %53: &mut ram u32 = elem %145, %138
+  store.ram %53, %49
+  %60: usize = add %138, 1
+  %138: usize = copy %60
+  %49: u32 = add %49, 1
+  %152: bool = lt %49, %46
+  cbr %152, bb8, bb9
+bb9:
+  %62: &mut ram u32 = elem %145, %138
+  store.ram %62, %46
+  %69: usize = add %138, 1
+  %138: usize = copy %69
+  %46: u32 = add %46, 1
+  %151: bool = lt %46, %4
+  cbr %151, bb6, bb10
+bb10:
+  %156: &mut ram u32 = elem %145, %138
+  %157: usize = cast %156
+  %140: usize = sub %157, %56
+  br bb11
+bb11:
+  store.ram %37, %140
+  set_len %45, %138
+  %5: u32 = call @count(%45)
+  %71: &mut ram usize = global @ds.top0
+  store.ram %71, %17
+  check_add %2, %5 : u32 @48:20
+  %6: u32 = add %2, %5
+  %7: &mut ram u32 = global @N
+  %8: u32 = load.ram %7
+  %76: usize = add %19, 4
+  store.ram %71, %76
+  %77: &mut ram [u8; 268484608] = global @ds.region
+  %78: &mut ram u8 = elem %77, %19
+  %79: &mut ram [u32; ..268435456] = cast %78
+  set_len %79, 0
+  %89: usize = cast %77
+  %80: u32 = copy 0
+  %135: usize = copy 0
+  %137: usize = load.ram %71
+  %146: usize = len %79
+  %147: &mut ram [u32] = mkslice %79, 0, %146
+  br bb12
+bb12:
+  %81: bool = lt %80, %8
+  cbr %81, bb13, bb16
+bb13:
+  %83: u32 = rem %80, 3
+  %84: bool = eq %83, 0
+  cbr %84, bb15, bb14
+bb14:
+  %80: u32 = add %80, 1
+  %150: bool = lt %80, %8
+  cbr %150, bb13, bb16
+bb15:
+  %86: &mut ram u32 = elem %147, %135
+  %87: usize = cast %86
+  %90: usize = sub %87, %89
+  %91: usize = add %90, 4
+  %137: usize = copy %91
+  store.ram %86, %80
+  %93: usize = add %135, 1
+  %135: usize = copy %93
+  br bb14
+bb16:
+  store.ram %71, %137
+  set_len %79, %135
+  %9: u32 = call @count(%79)
+  %95: &mut ram usize = global @ds.top0
+  store.ram %95, %17
+  check_add %6, %9 : u32 @48:20
+  %10: u32 = add %6, %9
+  %11: &mut ram u32 = global @N
+  %12: u32 = load.ram %11
+  %96: &mut ram usize = global @ds.top1
+  %97: usize = load.ram %96
+  %98: usize = add %97, 7
+  %99: usize = and %98, -8
+  %101: &mut ram [u8; 268484608] = global @ds.region
+  %102: &mut ram u8 = elem %101, %99
+  %103: &mut ram [u32; ..268435456] = cast %102
+  %105: &mut ram u32 = elem %103, 0
+  store.ram %105, %12
+  %113: u32 = add %12, 1
+  %115: &mut ram u32 = elem %103, 1
+  store.ram %115, %113
+  %123: u32 = add %12, 2
+  %125: &mut ram u32 = elem %103, 2
+  %128: usize = cast %101
+  %126: usize = cast %125
+  %129: usize = sub %126, %128
+  %130: usize = add %129, 4
+  store.ram %96, %130
+  store.ram %125, %123
+  %132: usize = copy 3
+  set_len %103, %132
+  %13: u32 = call @count(%103)
+  store.ram %96, %97
+  check_add %10, %13 : u32 @48:20
+  %14: u32 = add %10, %13
+  %15: u8 = cast %14
+  ret %15
+}
+
+fn count(%0 xs: &ram [u32; ..268435456]) -> u32 {
+bb0:
+  %1: usize = len %0
+  %2: u32 = cast %1
+  ret %2
+}
+--- exit 0

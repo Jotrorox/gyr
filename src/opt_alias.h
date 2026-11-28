@@ -28,6 +28,9 @@ struct opt_roots {
 				* reach it */
 	uint8_t *shared;       /* register -> its root is a `static shared` */
 	const void **gl;       /* register -> its root's struct ir_static (AR_STATIC) */
+	uint8_t *typed;        /* register -> an address of an object of its type, not a
+				* cast: an element's, a field's, a slot's, a static's (through
+				* copies), or a reference parameter never written */
 };
 
 /* The roots of f's registers (in a), with ir's data stack regions. */

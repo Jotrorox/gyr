@@ -2995,8 +2995,9 @@ static void copy_word(struct lower *L, struct val dst, struct val src, struct va
 }
 
 /* The bytes [0, n) of src copied to dst, upward (§8.1): 8 at a time while
- * more than 8 are left, then the last 8 (overlapping what is copied);
- * under 8, the first and the last 4, 2 or 1 the same way. Every store
+ * more than 8 are left, then the last 8 (overlapping what is copied); 8
+ * to 16, the first 8 and the last 8; under 8, the first and the last 4, 2
+ * or 1 the same way. Every store
  * starts at or below the end of the one before, so a copy past the end of
  * a reservation stores into its guard before it stores beyond it. */
 static void copy_up(struct lower *L, struct val dst, struct val src, struct val n, int space,
@@ -3019,6 +3020,14 @@ static void copy_up(struct lower *L, struct val dst, struct val src, struct val 
 		set_cur(L, big);
 		struct val last = vreg(op2(L, IR_SUB, t_usize, n, vimm(w, t_usize), sp), t_usize);
 		if (w == 8) {
+			/* 8 to 16 bytes: the first 8 and the last 8, no loop */
+			uint32_t two = new_block(L), many = new_block(L);
+			cbr(L, vreg(op2(L, IR_LE, t_bool, n, vimm(16, t_usize), sp), t_bool), two, many, sp);
+			set_cur(L, two);
+			copy_word(L, dst, src, vimm(0, t_usize), 8, space, sp);
+			copy_word(L, dst, src, last, 8, space, sp);
+			br(L, done, sp);
+			set_cur(L, many);
 			uint32_t i = new_reg(L, t_usize, NULL);
 			copy_to(L, i, vimm(0, t_usize), sp);
 			uint32_t head = new_block(L), body = new_block(L), tail = new_block(L);

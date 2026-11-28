@@ -521,7 +521,12 @@ call may reach it then.
 
 An instruction may change the length of the array at register r when it
 is a `set_len`, `memcpy` or `fill` into a register whose root may alias
-r's; a call, a `future`, `spawn`, `cancel` or `await_take`, or an
+r's — but a `memcpy` or `fill` of an object that holds no length
+(scalars, and fixed arrays, structs and tuples of them) into an address
+of that object's type that is no cast (an element's, a field's, a
+slot's or a static's, through copies, or a reference parameter never
+written) writes that object's bytes alone and changes no length (round
+4 of task 87: a record's array field filled by a push in a loop); a call, a `future`, `spawn`, `cancel` or `await_take`, or an
 intrinsic other than the pure ones, unless r's root is a slot or fresh
 view that does not escape. Under `opt = "speed"` on a host a call does
 not either when its callee is marked `IRF_NOLENW` (`opt_mark_nolenw`,

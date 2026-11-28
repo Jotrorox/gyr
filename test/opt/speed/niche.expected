@@ -9,8 +9,6 @@ bb0:
   %1: usize = load.ram %0
   %2: usize = add %1, 7
   %3: usize = and %2, -8
-  %4: usize = add %3, 8
-  store.ram %0, %4
   %5: &mut ram [u8; 32768] = global @ds.region
   %6: &mut ram u8 = elem %5, %3
   %7: &mut ram [Node; ..67108864] = cast %6

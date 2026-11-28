@@ -542,8 +542,9 @@ How it is lowered:
   the `n × size(T)` bytes are copied **upward** from the old top: 8 at a
   time (a `u64` load and store through addresses `cast` from `usize`, at
   any alignment) while more than 8 are left, then the last 8, which
-  overlap what is copied; under 8, the first and the last 4, 2 or 1 the
-  same way; then the length. Nothing compares the top with the
+  overlap what is copied; from 8 to 16 the first and the last 8, with no
+  loop (round 4 of task 87: a word of a text); under 8, the first and the
+  last 4, 2 or 1 the same way; then the length. Nothing compares the top with the
   reservation: every store starts at or below the end of the one before,
   so a copy that runs past the reservation stores into its guard before
   it stores a byte beyond it, and faults there, the trap naming the

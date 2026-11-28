@@ -119,6 +119,28 @@ void opt_roots_build(arena *a, const struct ir_program *ir, const struct ir_func
 		R->kind[r] = kind;
 		R->id[r] = id;
 	}
+	R->typed = arena_alloc(a, nr);
+	memset(R->typed, 0, nr);
+	for (uint32_t r = 0; r < f->nregs; r++) {
+		uint32_t x = r;
+		for (int step = 0; step < ROOT_WALK_MAX; step++) {
+			if (x < f->nparams) {
+				R->typed[r] = !ndef[x] && is_ref(f->regs[x].ty);
+				break;
+			}
+			if (ndef[x] != 1)
+				break;
+			const struct ir_insn *in = def[x];
+			if (in->op == IR_ELEM || in->op == IR_ADDR || in->op == IR_GLOBAL) {
+				R->typed[r] = 1;
+				break;
+			}
+			if ((in->op != IR_FIELD && in->op != IR_COPY) || !in->n || in->a[0].kind != IRO_REG ||
+			    in->a[0].reg >= f->nregs)
+				break;
+			x = in->a[0].reg;
+		}
+	}
 	/* What escapes: a slot's or fresh view's address used other than to
 	 * read or write through it, to derive another address with its root,
 	 * or as an integer. */
@@ -206,6 +228,40 @@ int opt_len_writer(const struct ir_insn *in)
 	}
 }
 
+/* Does an object of type t hold no capacity array's length: scalars, and
+ * fixed arrays, structs and tuples of them (depth levels at most)? */
+static int no_length_in(struct type *t, int depth)
+{
+	if (!t || depth > 16)
+		return 0;
+	if (ir_is_scalar(t))
+		return 1;
+	if (t->kind == TY_ARRAY)
+		return t->sub == ARR_FIXED && no_length_in(t->a, depth + 1);
+	if (t->kind != TY_STRUCT && t->kind != TY_TUPLE)
+		return 0;
+	struct type *ft[64];
+	uint32_t offs[64];
+	uint32_t n = type_fields(t, ft, offs, 64);
+	if (n >= 64)
+		return 0;
+	for (uint32_t i = 0; i < n; i++)
+		if (!no_length_in(ft[i], depth + 1))
+			return 0;
+	return 1;
+}
+
+/* Is the memcpy or fill one into an object of its own type that holds no
+ * length (its address no cast: what it writes is that object's bytes)? */
+static int writes_no_length(const struct opt_roots *R, const struct ir_insn *in)
+{
+	if ((in->op != IR_MEMCPY && in->op != IR_FILL) || !in->ty || in->a[0].reg >= R->nr)
+		return 0;
+	const struct type *pt = R->f->regs[in->a[0].reg].ty;
+	return pt && pt->kind == TY_REF && pt->a == in->ty && R->typed[in->a[0].reg] &&
+	       no_length_in(in->ty, 0);
+}
+
 int opt_len_kill(const struct opt_roots *R, const struct ir_insn *in, uint32_t r)
 {
 	if (!opt_len_writer(in))
@@ -213,6 +269,8 @@ int opt_len_kill(const struct opt_roots *R, const struct ir_insn *in, uint32_t r
 	if (in->op == IR_SET_LEN || in->op == IR_MEMCPY || in->op == IR_FILL) {
 		if (in->n < 1 || in->a[0].kind != IRO_REG)
 			return 1;
+		if (writes_no_length(R, in))
+			return 0;   /* round 4: a record's array field filled in a push */
 		return opt_roots_may_alias(R, in->a[0].reg, r);
 	}
 	if (in->op == IR_CALL && in->callee && (in->callee->flags & IRF_NOLENW))

@@ -14,8 +14,6 @@ bb0:
   %1: usize = load.ram %0
   %2: usize = add %1, 7
   %3: usize = and %2, -8
-  %4: usize = add %3, 4
-  store.ram %0, %4
   %5: &mut ram [u8; 32768] = global @ds.region
   %6: &mut ram u8 = elem %5, %3
   %7: &mut ram [Ev..; ..153391689] = cast %6
@@ -93,8 +91,6 @@ bb1:
   %56: usize = load.ram %103
   %57: usize = add %56, 7
   %58: usize = and %57, -8
-  %59: usize = add %58, 4
-  store.ram %103, %59
   %61: &mut ram u8 = elem %99, %58
   %62: &mut ram [Cell; ..134217728] = cast %61
   set_len %62, 0

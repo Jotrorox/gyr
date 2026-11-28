@@ -63,29 +63,17 @@ bb0:
   br bb1
 bb1:
   %236: bool = lt %24, 16
-  cbr %236, bb2, bb3
+  cbr %236, bb2, bb4
 bb2:
   %28: &mut ram u8 = elem %277, %259
-  %29: usize = cast %28
-  %32: usize = sub %29, %31
-  %33: usize = add %32, 1
-  %263: usize = copy %33
   store.ram %28, 32
   %35: usize = add %259, 1
   %259: usize = copy %35
   %37: &mut ram u16 = elem %279, %260
-  %38: usize = cast %37
-  %41: usize = sub %38, %31
-  %42: usize = add %41, 2
-  %265: usize = copy %42
   store.ram %37, 0
   %44: usize = add %260, 1
   %260: usize = copy %44
   %46: &mut ram E = elem %23, %261
-  %47: usize = cast %46
-  %50: usize = sub %47, %31
-  %51: usize = add %50, 2
-  %267: usize = copy %51
   set_tag %46, 1
   %53: &mut ram u8 = payload %46, B.0
   %280: u32 = cast %24
@@ -98,6 +86,17 @@ bb2:
   %300: bool = lt %24, 16
   cbr %300, bb2, bb3
 bb3:
+  %305: &mut ram E = elem %23, %261
+  %306: usize = cast %305
+  %267: usize = sub %306, %31
+  %303: &mut ram u16 = elem %279, %260
+  %304: usize = cast %303
+  %265: usize = sub %304, %31
+  %301: &mut ram u8 = elem %277, %259
+  %302: usize = cast %301
+  %263: usize = sub %302, %31
+  br bb4
+bb4:
   store.ram %16, %267
   store.ram %8, %265
   store.ram %0, %263
@@ -123,17 +122,17 @@ bb3:
   %271: &mut ram [u16] = mkslice %15, 0, %270
   %272: usize = len %7
   %273: &mut ram [u8] = mkslice %7, 0, %272
-  br bb4
-bb4:
-  %237: bool = lt %74, %73
-  cbr %237, bb5, bb25
+  br bb5
 bb5:
-  %78: u32 = copy 1
-  cbr %238, bb10, bb6
+  %237: bool = lt %74, %73
+  cbr %237, bb6, bb26
 bb6:
-  %254: bool = lt %78, %73
-  cbr %254, bb7, bb24
+  %78: u32 = copy 1
+  cbr %238, bb11, bb7
 bb7:
+  %254: bool = lt %78, %73
+  cbr %254, bb8, bb25
+bb8:
   check_mul %74, %57 : u32 @18:21
   %82: u32 = mul %74, %57
   check_add %82, %78 : u32 @18:21
@@ -174,11 +173,11 @@ bb7:
   store.ram %86, %113
   %78: u32 = add %78, 1
   %297: bool = lt %78, %73
-  cbr %297, bb7, bb24
-bb8:
-  %253: bool = lt %78, %73
-  cbr %253, bb9, bb24
+  cbr %297, bb8, bb25
 bb9:
+  %253: bool = lt %78, %73
+  cbr %253, bb10, bb25
+bb10:
   check_mul %74, %57 : u32 @18:21
   %204: u32 = add %149, %78
   check_sub %204, %57 : u32 @19:26
@@ -211,10 +210,10 @@ bb9:
   store.ram %207, %234
   %78: u32 = add %78, 1
   %299: bool = lt %78, %73
-  cbr %299, bb9, bb24
-bb10:
-  cbr %239, bb11, bb6
+  cbr %299, bb10, bb25
 bb11:
+  cbr %239, bb12, bb7
+bb12:
   %149: u32 = mul %74, %57
   %150: u32 = add %149, 1
   %152: u32 = sub %150, %57
@@ -237,68 +236,68 @@ bb11:
   %168: usize = cast %167
   %169: u32 = add %161, %57
   %170: usize = cast %169
-  cbr %240, bb12, bb6
-bb12:
+  cbr %240, bb13, bb7
+bb13:
   %174: usize = sub %164, %153
   %241: bool = eq %174, %172
-  cbr %241, bb13, bb6
-bb13:
+  cbr %241, bb14, bb7
+bb14:
   %177: usize = sub %166, %155
   %242: bool = eq %177, %172
-  cbr %242, bb14, bb6
-bb14:
+  cbr %242, bb15, bb7
+bb15:
   %180: usize = sub %168, %157
   %243: bool = eq %180, %172
-  cbr %243, bb15, bb6
-bb15:
+  cbr %243, bb16, bb7
+bb16:
   %183: u32 = sub %161, %150
   %244: bool = eq %183, %148
-  cbr %244, bb16, bb6
-bb16:
+  cbr %244, bb17, bb7
+bb17:
   %185: usize = sub %170, %159
   %245: bool = eq %185, %172
-  cbr %245, bb17, bb6
-bb17:
-  %246: bool = le %149, %189
-  cbr %246, bb18, bb6
+  cbr %245, bb18, bb7
 bb18:
-  %247: bool = lt %162, %191
-  cbr %247, bb19, bb6
+  %246: bool = le %149, %189
+  cbr %246, bb19, bb7
 bb19:
-  %248: bool = lt %164, %193
-  cbr %248, bb20, bb6
+  %247: bool = lt %162, %191
+  cbr %247, bb20, bb7
 bb20:
-  %249: bool = lt %166, %193
-  cbr %249, bb21, bb6
+  %248: bool = lt %164, %193
+  cbr %248, bb21, bb7
 bb21:
-  %250: bool = lt %168, %193
-  cbr %250, bb22, bb6
+  %249: bool = lt %166, %193
+  cbr %249, bb22, bb7
 bb22:
-  %251: bool = le %161, %199
-  cbr %251, bb23, bb6
+  %250: bool = lt %168, %193
+  cbr %250, bb23, bb7
 bb23:
-  %252: bool = lt %170, %193
-  cbr %252, bb8, bb6
+  %251: bool = le %161, %199
+  cbr %251, bb24, bb7
 bb24:
+  %252: bool = lt %170, %193
+  cbr %252, bb9, bb7
+bb25:
   %74: u32 = add %74, 1
   %298: bool = lt %74, %73
-  cbr %298, bb5, bb25
-bb25:
+  cbr %298, bb6, bb26
+bb26:
   %116: &mut ram usize = global @POS
   %117: usize = load.ram %116
   %255: bool = lt %117, %268
-  cbr %255, bb26, bb28
-bb26:
+  cbr %255, bb27, bb29
+bb27:
   %123: &ram u8 = elem %7, %117
   %124: u8 = load.ram %123
   %256: bool = eq %124, 32
-  cbr %256, bb27, bb28
-bb27:
+  cbr %256, bb28, bb29
+bb28:
   %126: &mut ram usize = global @POS
   %128: usize = add %117, 1
   store.ram %126, %128
-  br bb25
-bb28:
+  br bb26
+bb29:
   check_lt 5, %191 @55:6
   %59: &mut ram u16 = elem %15, 5
   %60: u16 = load.ram %59
@@ -314,30 +313,30 @@ bb28:
   %132: usize = copy 0
   %135: &mut ram E = addr $0
   %139: &mut ram u8 = payload %135, B.0
-  br bb29
-bb29:
-  %257: bool = lt %132, %131
-  cbr %257, bb30, bb33
+  br bb30
 bb30:
+  %257: bool = lt %132, %131
+  cbr %257, bb31, bb34
+bb31:
   %134: &ram E = elem %275, %132
   memcpy.ram %135, %134 : E
   %137: u8 = get_tag.ram %135
   %258: bool = eq %137, 0
-  cbr %258, bb31, bb32
-bb31:
+  cbr %258, bb32, bb33
+bb32:
   %130: u32 = add %130, 1
   %132: usize = add %132, 1
   %296: bool = lt %132, %131
   %136: u32 = copy 1
-  cbr %296, bb30, bb33
-bb32:
+  cbr %296, bb31, bb34
+bb33:
   %140: u8 = load.ram %139
   %136: u32 = cast %140
   %130: u32 = add %130, %136
   %132: usize = add %132, 1
   %295: bool = lt %132, %131
-  cbr %295, bb30, bb33
-bb33:
+  cbr %295, bb31, bb34
+bb34:
   check_add %65, %130 : u32 @55:6
   %67: u32 = add %65, %130
   %69: &mut ram usize = global @ds.top0

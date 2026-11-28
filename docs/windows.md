@@ -22,6 +22,11 @@ gate). This file is the spec of:
   §5;
 - the runner that reaches a Windows machine from another
   (`test/windows/remote.sh`, `runner.sh`, `runner.ps1`, `winrun.c`), §6;
+- C functions of other DLLs and the Win64 thunk of callbacks and exports
+  (`x64_win_compute_abi`, `emit_thunk`), §2.1–§2.2; a DLL of Mote code
+  (`mote build --lib`), §3.4; `--debug`'s DWARF in the PE file, §3.5;
+  `mote prof`'s timer thread, §4.7; signals from other processes, §4.4,
+  §5.5;
 - what is not written yet, §7, and the tests, §8.
 
 The code follows this file; when they disagree, the code is wrong or this
@@ -714,16 +719,17 @@ they come, and ends it when the client goes away. A run costs about
 
 ## 7. Not written yet
 
-- `extern "C"` functions and `[c] shared` (a C function's DLL in the
-  import table and a Win64 call of a Mote-typed signature): refused
-  (`host_backend_flags`, `src/driver.c`); bindgen's `win64` C ABI is
-  `mote cparse`'s already.
-- `build --lib` (a DLL; `src/pe.c` writes export directories) and `mote
-  prof`'s sampler: refused.
-- `--debug`: no CodeView or PDB; an image built with it has none.
-- A console's control event sent to another process (§5.5); a child's
-  wait in the completion port; IPv6; files read and written through the
-  port (overlapped `ReadFile`).
+- A CodeView/PDB for Visual Studio's debuggers: `--debug` writes DWARF
+  (§3.5), which gdb, lldb and LLVM's tools read; no debugger runs on the
+  test VM (none ships with Windows Server).
+- `mote prof --until` on Windows writes no samples: the runner ends the
+  image by `TerminateProcess` (§4.7).
+- A Mote DLL is one-threaded and installs no exception handler, as a
+  `.so` is (docs/export.md §11.3); a variadic C function (printf) is not
+  called with Win64's floats-in-both-registers rule (no `extern "C"`
+  declaration is variadic).
+- A child's wait in the completion port; IPv6; files read and written
+  through the port (overlapped `ReadFile`).
 - `os.dir` on a reparse point names it a link; symbolic links are not
   created or followed otherwise.
 
@@ -739,10 +745,28 @@ they come, and ends it when the client goes away. A run costs about
   the machine: hello, main's status, an errno (`EBADF` 9, as on Linux),
   `--statics`, a trap, a fault (128 + 11), a data stack's guard, a
   recursion into main's stack (a fault; with `--check-roots` the trap
-  naming the stack), and the large frame.
+  naming the stack), and the large frame; `small.mt` built `--debug`, its
+  DWARF sections and COFF symbols read back (`expected/debug.size.txt`);
+  `lib/winlib.mt` as a DLL, its summary, read-back and header
+  (`expected/winlib.lib.txt`); and on the machine `cimport/` (C functions
+  of ucrtbase, user32, ws2_32 and kernel32 with three callbacks: qsort's,
+  qsort_s's with its fifth argument on the stack, CopyFileExW's progress
+  routine of nine arguments), `bindgen/` (use c.wincrt) and the DLL beside
+  `lib/use`'s image that imports it (its trap's 129) and called from
+  PowerShell's P/Invoke (`lib/pinvoke.ps1`).
+- `test/host/shared/win/` (the import table of two DLLs and a thunk's
+  unwind record), `err_win/`, `err_win_names/`; `test/types/ok_link.mt`,
+  `err_link_place.mt`, `err_link_arg.mt`.
+- `test/debug/host.sh`: llvm-dwarfdump `--verify` of small, types and the
+  web server built for windows-x86_64, and `mote debug --dump` of small
+  against `expected/small.windows-x86_64.txt`.
+- `test/prof/run.sh`'s windows-x86_64 leg: the line counter over 95 % in
+  count_newlines, the HTTP server's serve instances and wait call, the two
+  workers named, the raw samples read back (§4.7).
 - `test/unit/test_pe.c`: the writer, the parser and the dumper on
-  hand-made images (an EXE, a DLL with exports and relocations, corrupt
-  and truncated files).
+  hand-made images (an EXE, a DLL with exports and relocations, extra
+  sections with long names and a COFF symbol table, corrupt and truncated
+  files).
 - `test/ir/host_import_win.mt`: a Win64 import of ten words through the
   verifier (its limit was eight, which os.iocp's eleven-word
   `NtCreateFile` broke in every verified build).
@@ -754,7 +778,7 @@ they come, and ends it when the client goes away. A run costs about
   cases with 226 expectations, `mote test` on std's 19 test directories
   (252 tests), the same counts as linux-x86_64's on the x86-64 box, and
   425 runs and test directories alike under `--check-roots`; test/os's 14
-  programs and std.os's 32 tests (`windows/proj`), test/threads's 9
+  programs (with sigexec, sigterm and sigbreak, §5.5) and std.os's 32 tests (`windows/proj`), test/threads's 9
   programs plain and checked, and the 17 Goose ports at their small size
   against Goose's lines.
 - `test/windows/echo.sh` (`./test/run.sh`'s `windows:echo`): the echo

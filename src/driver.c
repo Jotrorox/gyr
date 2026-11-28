@@ -1546,11 +1546,6 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 	const struct host_manifest *hm = p->host_mf;
 	memset(hb, 0, sizeof *hb);
 	/* a PE32+ image (docs/windows.md §7): what it does not have yet */
-	if (hm->image == HOST_IMAGE_PE64 && (extra & HOST_OPT_PROF)) {
-		error_plain("host %s: %s is not written for a PE32+ image (docs/windows.md §7)", hm->name,
-			    "mote prof's sampler");
-		return -1;
-	}
 	hb->ir = pipeline(o, p, NSTAGES - 1, want_verify(o));
 	fflush(stderr);
 	if (diag_error_count())

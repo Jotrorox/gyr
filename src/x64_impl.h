@@ -472,6 +472,7 @@ struct x64_ctx {
 	uint32_t tdesc_sym[1 + X64_MAX_THREADS];
 	/* mote prof (docs/prof.md §2.1): the control block and the dump's buffer */
 	uint32_t bss_prof_sym, bss_prof_out_sym;
+	uint32_t bss_prof_thr_sym;   /* Windows: the sampled threads' table (docs/windows.md §4.7) */
 	/* Windows (docs/windows.md, src/x64_win.c): each import's IAT slot once
 	 * the PE is laid out (NULL elsewhere), the TLS slot's gs offset, the
 	 * console handler's lock and the IOCP the handler wakes */
@@ -644,6 +645,13 @@ void x64_emit_thread_helpers(struct x64_ctx *C, enum x64_helper h);
 void x64_emit_thread_start(struct x64_ctx *C);
 /* mote prof's runtime helpers (src/x64_prof.c, docs/prof.md §2). */
 void x64_prof_helper(struct x64_ctx *C, enum x64_helper h);
+uint32_t x64_prof_cb(struct x64_ctx *C);         /* the control block's symbol */
+uint32_t x64_prof_rate(const struct x64_ctx *C); /* the samples a second asked for */
+uint32_t x64_prof_task(const struct x64_ctx *C); /* prof.task's symbol, or UINT32_MAX */
+/* Windows's sampler (x64_win.c, docs/windows.md §4.7): 1 when it emitted h */
+int x64_win_prof_helper(struct x64_ctx *C, enum x64_helper h);
+void x64_win_prof_stop(struct x64_ctx *C);       /* the dump's: the sampler thread ended */
+void x64_win_prof_cpu(struct x64_ctx *C);        /* rax = the process's CPU time in us */
 void x64_finish_threads(struct x64_ctx *C);
 
 /* ---- x64_win.c: Windows (docs/windows.md) ------------------------------------ */

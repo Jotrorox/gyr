@@ -20,7 +20,7 @@ pub const WS2_32: Str = "ws2_32.dll"
 pub const SYNCH: Str = "api-ms-win-core-synch-l1-2-0.dll"
 pub const BCRYPT: Str = "bcrypt.dll"
 
-pub const IMPORTS: [Import; 90] = [
+pub const IMPORTS: [Import; 98] = [
     // kernel32.dll: the process, files and the console
     Import { name: "ExitProcess", lib: KERNEL32, symbol: "ExitProcess", args: 1 },
     Import { name: "GetStdHandle", lib: KERNEL32, symbol: "GetStdHandle", args: 1 },
@@ -123,6 +123,15 @@ pub const IMPORTS: [Import; 90] = [
     Import { name: "SetThreadStackGuarantee", lib: KERNEL32, symbol: "SetThreadStackGuarantee", args: 1 },
     Import { name: "AcquireSRWLockExclusive", lib: KERNEL32, symbol: "AcquireSRWLockExclusive", args: 1 },
     Import { name: "ReleaseSRWLockExclusive", lib: KERNEL32, symbol: "ReleaseSRWLockExclusive", args: 1 },
+    // mote prof's timer thread (docs/windows.md §4.7)
+    Import { name: "DuplicateHandle", lib: KERNEL32, symbol: "DuplicateHandle", args: 7 },
+    Import { name: "SetThreadPriority", lib: KERNEL32, symbol: "SetThreadPriority", args: 2 },
+    Import { name: "CreateWaitableTimerExW", lib: KERNEL32, symbol: "CreateWaitableTimerExW", args: 4 },
+    Import { name: "SetWaitableTimer", lib: KERNEL32, symbol: "SetWaitableTimer", args: 6 },
+    Import { name: "QueryThreadCycleTime", lib: KERNEL32, symbol: "QueryThreadCycleTime", args: 2 },
+    Import { name: "SuspendThread", lib: KERNEL32, symbol: "SuspendThread", args: 1 },
+    Import { name: "ResumeThread", lib: KERNEL32, symbol: "ResumeThread", args: 1 },
+    Import { name: "GetThreadContext", lib: KERNEL32, symbol: "GetThreadContext", args: 2 },
 ]
 
 // ---- kernel32.dll ----------------------------------------------------------

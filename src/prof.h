@@ -54,7 +54,8 @@ enum { PROF_SRC_TIMER = 0, PROF_SRC_PERF = 1 };
 enum { PROF_EV_ANY = 0, PROF_EV_CYCLES = 1, PROF_EV_CLOCK = 2 };
 /* The header's EVENT: the perf event that opened (§2.3), or the timer. */
 enum { PROF_GOT_CYCLES = 0, PROF_GOT_CYCLES_USER = 1, PROF_GOT_CLOCK = 2,
-       PROF_GOT_CLOCK_USER = 3, PROF_GOT_ITIMER = 4 };
+       PROF_GOT_CLOCK_USER = 3, PROF_GOT_ITIMER = 4,
+       PROF_GOT_THREAD = 5 /* Windows: a timer thread suspends and reads each thread (docs/windows.md §4.7) */ };
 
 struct program;
 struct a64_image;

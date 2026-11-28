@@ -32,6 +32,7 @@
 #include "diag.h"
 #include "host_dbg.h"
 #include "pe.h"
+#include "prof.h"
 #include "stacks.h"
 
 #include <stdio.h>
@@ -1028,6 +1029,8 @@ static void emit_entry(struct x64_ctx *C)
 	store_imm(C, X64_SZ32, AT(X64_RSP, 32), (int32_t)W_STACK_GUARANTEE);
 	x64_em_lea(C, X64_RCX, AT(X64_RSP, 32));
 	wcall(C, "SetThreadStackGuarantee");
+	if (C->flags & HOST_OPT_PROF)   /* the thread sampled (docs/windows.md §4.7) */
+		x64_em_call_sym(C, x64_need_helper(C, X64H_PROF_THREAD));
 	x64_em_mov_ri(C, X64_SZ32, X64_RBP, 0);
 	x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RBX, X64_TB_ENTRY));
 	x64_emit(C, XM_CALL_R)->rd = X64_RAX;
@@ -1124,6 +1127,415 @@ void x64_win_helper(struct x64_ctx *C, enum x64_helper h)
 	case X64H_W_CTRL: emit_w_ctrl(C); break;
 	default: break;
 	}
+}
+
+/* ---- mote prof's sampler: a timer thread (docs/windows.md §4.7) ----------------- */
+
+#define PROF_THR_MAX     64u     /* threads the sampler samples (docs/prof.md §9's PROF_THREADS_MAX) */
+#define PROF_THR_ENTRY   64u     /* [0] tid, [8] stack low, [16] stack top, [24] cycles at the last tick,
+				  * [32] handle, [40] cycles run and not yet sampled */
+#define PROF_CB_SAMPLER  56u     /* the control block's last word: the sampler thread's handle */
+#define W_CONTEXT_SIZE   1232u
+#define W_CONTEXT_FLAGS  0x30u
+#define W_CONTEXT_RSP    0x98u
+#define W_CONTEXT_RBP    0xA0u
+#define W_CONTEXT_RIP    0xF8u
+#define W_CONTEXT_CONTROL_INTEGER 0x100003u
+
+static uint32_t prof_tab(struct x64_ctx *C)
+{
+	if (C->bss_prof_thr_sym == UINT32_MAX)   /* [0] the count, then an entry per thread */
+		C->bss_prof_thr_sym = x64_add_bss(C, 64u + PROF_THR_MAX * PROF_THR_ENTRY, 16u);
+	return C->bss_prof_thr_sym;
+}
+
+static void ext_call(struct x64_ctx *C, const char *name)
+{
+	x64_em_call_got(C, x64_add_import(C, name, K32));
+}
+
+/* The calling thread into the sampler's table: its id and stack's ends
+ * from the TEB, a handle of its own (DuplicateHandle of the pseudo
+ * handle), stored last, which the sampler reads first. rsp 16-aligned with
+ * [rsp + 56] free; only the registers a Win64 call clobbers are used. */
+static void prof_register(struct x64_ctx *C)
+{
+	uint32_t full = x64_new_label(C);
+	x64_em_mov_ri(C, X64_SZ64, X64_RCX, -1);   /* GetCurrentProcess() */
+	x64_em_mov_ri(C, X64_SZ64, X64_RDX, -2);   /* GetCurrentThread() */
+	x64_em_mov_ri(C, X64_SZ64, X64_R8, -1);
+	x64_em_lea(C, X64_R9, AT(X64_RSP, 56));
+	store_imm(C, X64_SZ64, AT(X64_RSP, 32), 0);
+	store_imm(C, X64_SZ64, AT(X64_RSP, 40), 0);
+	store_imm(C, X64_SZ64, AT(X64_RSP, 48), 2);   /* DUPLICATE_SAME_ACCESS */
+	ext_call(C, "DuplicateHandle");
+	x64_em_test_rr(C, X64_SZ32, X64_RAX, X64_RAX);
+	x64_em_jcc(C, X64_CC_E, full);
+	x64_em_lea_sym(C, X64_R10, prof_tab(C), 0);
+	x64_em_mov_ri(C, X64_SZ32, X64_RCX, 1);
+	struct x64_mi *m = x64_emit(C, XM_LOCK_XADD);
+	m->sz = X64_SZ64;
+	m->rs = X64_RCX;
+	m->mem = AT(X64_R10, 0);
+	x64_em_alu_ri(C, X64_ALU_CMP, X64_SZ64, X64_RCX, PROF_THR_MAX);
+	x64_em_jcc(C, X64_CC_AE, full);
+	x64_em_shift_ri(C, X64_SH_SHL, X64_SZ64, X64_RCX, 6);
+	x64_em_lea(C, X64_R11, x64_mem_sib(X64_R10, X64_RCX, 1, 64));
+	teb_load(C, X64_SZ32, X64_RAX, TEB_THREAD_ID);
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_R11, 0), X64_RAX);
+	teb_load(C, X64_SZ64, X64_RAX, TEB_DEALLOC_STACK);
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_R11, 8), X64_RAX);
+	teb_load(C, X64_SZ64, X64_RAX, TEB_STACK_BASE);
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_R11, 16), X64_RAX);
+	x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RSP, 56));
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_R11, 32), X64_RAX);
+	x64_place_label(C, full);
+}
+
+/* __mote_prof_start on Windows: the sample buffer (VirtualAlloc: committed,
+ * as the data stacks are, §4.5; a page is backed when first written), main's
+ * thread in the table, the sampler thread at the highest priority. */
+static void emit_prof_start(struct x64_ctx *C)
+{
+	uint32_t cb = x64_prof_cb(C);
+	struct x64_fn *fn = helper_fn(C, X64H_PROF_START, "__mote_prof_start");
+	uint32_t mapped = x64_new_label(C);
+	fn->stack_frame = 8u + 8u + 64u;
+	x64_em_push(C, X64_RBP);
+	x64_em_mov_rr(C, X64_SZ64, X64_RBP, X64_RSP);
+	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 64);
+	x64_em_mov_ri(C, X64_SZ32, X64_RCX, 0);
+	x64_em_mov_ri(C, X64_SZ64, X64_RDX, (int64_t)PROF_SAMPLES * PROF_RECORD);
+	x64_em_mov_ri(C, X64_SZ32, X64_R8, W_MEM_RESERVE | W_MEM_COMMIT);
+	x64_em_mov_ri(C, X64_SZ32, X64_R9, W_PAGE_READWRITE);
+	ext_call(C, "VirtualAlloc");
+	x64_em_test_rr(C, X64_SZ64, X64_RAX, X64_RAX);
+	x64_em_jcc(C, X64_CC_NE, mapped);
+	{   /* "mote: prof refused c" (ENOMEM) and status 125, as on Linux */
+		static const char msg[] = "\nmote: prof refused c\n";
+		uint32_t s = x64_add_rodata(C, msg, sizeof msg - 1u, 1u);
+		x64_em_mov_ri(C, X64_SZ32, X64_RDI, 2);
+		x64_em_lea_sym(C, X64_RSI, s, 0);
+		x64_em_mov_ri(C, X64_SZ32, X64_RDX, sizeof msg - 1u);
+		x64_em_syscall(C, X64_SYS_WRITE);
+		x64_em_mov_ri(C, X64_SZ32, X64_RDI, PROF_EXIT_REFUSED);
+		x64_em_syscall(C, X64_SYS_EXIT_GROUP);
+		x64_emit(C, XM_UD2);
+	}
+	x64_place_label(C, mapped);
+	x64_em_store_sym(C, X64_SZ64, cb, PROF_CB_BUF, X64_RAX);
+	x64_em_mov_ri(C, X64_SZ32, X64_RAX, PROF_SAMPLES);
+	x64_em_store_sym(C, X64_SZ64, cb, PROF_CB_CAP, X64_RAX);
+	teb_load(C, X64_SZ32, X64_RAX, TEB_THREAD_ID);
+	x64_em_store_sym(C, X64_SZ64, cb, PROF_CB_MAIN, X64_RAX);
+	x64_em_mov_ri(C, X64_SZ32, X64_RAX, PROF_GOT_THREAD);
+	x64_em_store_sym(C, X64_SZ64, cb, PROF_CB_EVENT, X64_RAX);
+	prof_register(C);
+	/* CreateThread(NULL, 64 KB, the sampler, NULL, 0, NULL) */
+	x64_em_mov_ri(C, X64_SZ32, X64_RCX, 0);
+	x64_em_mov_ri(C, X64_SZ32, X64_RDX, 65536);
+	x64_em_lea_sym(C, X64_R8, x64_need_helper(C, X64H_PROF_SIG), 0);
+	x64_em_mov_ri(C, X64_SZ32, X64_R9, 0);
+	store_imm(C, X64_SZ64, AT(X64_RSP, 32), 0);
+	store_imm(C, X64_SZ64, AT(X64_RSP, 40), 0);
+	ext_call(C, "CreateThread");
+	x64_em_store_sym(C, X64_SZ64, cb, PROF_CB_SAMPLER, X64_RAX);
+	x64_em_mov_rr(C, X64_SZ64, X64_RCX, X64_RAX);
+	x64_em_mov_ri(C, X64_SZ32, X64_RDX, 15);   /* THREAD_PRIORITY_TIME_CRITICAL */
+	ext_call(C, "SetThreadPriority");
+	x64_em_mov_rr(C, X64_SZ64, X64_RSP, X64_RBP);
+	x64_em_pop(C, X64_RBP);
+	x64_emit(C, XM_RET);
+}
+
+/* __mote_prof_thread on Windows: a new thread into the table (called by
+ * __mote_thread_entry before the thread's entry). */
+static void emit_prof_thread(struct x64_ctx *C)
+{
+	struct x64_fn *fn = helper_fn(C, X64H_PROF_THREAD, "__mote_prof_thread");
+	fn->stack_frame = 8u + 8u + 64u;
+	x64_em_push(C, X64_RBP);
+	x64_em_mov_rr(C, X64_SZ64, X64_RBP, X64_RSP);
+	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 64);
+	prof_register(C);
+	x64_em_mov_rr(C, X64_SZ64, X64_RSP, X64_RBP);
+	x64_em_pop(C, X64_RBP);
+	x64_emit(C, XM_RET);
+}
+
+#define SAMP_FRAME 1352u   /* shadow, arguments, locals, a CONTEXT 16-aligned; ≡ 8 mod 16 */
+
+/* The sampler thread (the start routine, Win64). It first measures how
+ * many cycles QueryThreadCycleTime counts in 10 ms of running (spinning on
+ * QueryPerformanceCounter itself): a period, 1/HZ of CPU time, is a
+ * hundredth of that times 100/HZ. Then every 1/HZ, on a high-resolution
+ * waitable timer, each thread of the table adds the cycles it ran since
+ * the last tick to its credit; one whose credit reaches a period (a timer
+ * of CPU time, as ITIMER_PROF is, docs/prof.md §2.2; at most one sample a
+ * tick, the credit capped at a period) is suspended, its context read
+ * (GetThreadContext: rip, rsp, rbp), a record written as the Linux handler
+ * writes it, and it is resumed. Its stack is read only within the ends the
+ * table holds, so no read faults: [rsp] for lr, and the frame-pointer
+ * chain. rbx the control block, r12 the table, r13 the thread, r14 its
+ * entry, r15 the CONTEXT; [rsp + 88] the period. */
+static void emit_prof_sampler(struct x64_ctx *C)
+{
+	uint32_t cb = x64_prof_cb(C), ts = x64_prof_task(C), tab = prof_tab(C);
+	struct x64_fn *fn = helper_fn(C, X64H_PROF_SIG, "__mote_prof_sampler");
+	static const uint8_t saved[7] = {X64_RBX, X64_RSI, X64_RDI, X64_R12, X64_R13, X64_R14, X64_R15};
+	uint32_t timer_ok = x64_new_label(C), tick = x64_new_label(C), end = x64_new_label(C);
+	uint32_t thr = x64_new_label(C), next = x64_new_label(C), resume = x64_new_label(C);
+	uint32_t nolr = x64_new_label(C), notag = x64_new_label(C), walk = x64_new_label(C);
+	uint32_t done = x64_new_label(C), spin = x64_new_label(C), credit = x64_new_label(C);
+	uint32_t capped = x64_new_label(C), nonzero = x64_new_label(C);
+	fn->stack_frame = 8u + 64u + SAMP_FRAME;
+	x64_em_push(C, X64_RBP);
+	x64_em_mov_rr(C, X64_SZ64, X64_RBP, X64_RSP);
+	for (int k = 0; k < 7; k++)
+		x64_em_push(C, saved[k]);
+	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, SAMP_FRAME);
+	x64_em_lea_sym(C, X64_RBX, cb, 0);
+	x64_em_lea_sym(C, X64_R12, tab, 0);
+	x64_em_lea(C, X64_R15, AT(X64_RSP, 96 + 15));
+	x64_em_alu_ri(C, X64_ALU_AND, X64_SZ64, X64_R15, -16);
+	/* CreateWaitableTimerExW(NULL, NULL, HIGH_RESOLUTION, TIMER_ALL_ACCESS), else a plain one */
+	for (int hi = 1; hi >= 0; hi--) {
+		x64_em_mov_ri(C, X64_SZ32, X64_RCX, 0);
+		x64_em_mov_ri(C, X64_SZ32, X64_RDX, 0);
+		x64_em_mov_ri(C, X64_SZ32, X64_R8, hi ? 2 : 0);
+		x64_em_mov_ri(C, X64_SZ32, X64_R9, 0x1F0003);
+		ext_call(C, "CreateWaitableTimerExW");
+		x64_em_test_rr(C, X64_SZ64, X64_RAX, X64_RAX);
+		x64_em_jcc(C, X64_CC_NE, timer_ok);
+	}
+	x64_place_label(C, timer_ok);
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 80), X64_RAX);
+	/* the period: the cycles of 10 ms of running, spun on the counter */
+	x64_em_mov_ri(C, X64_SZ64, X64_RCX, -2);   /* GetCurrentThread() */
+	x64_em_lea(C, X64_RDX, AT(X64_RSP, 56));
+	ext_call(C, "QueryThreadCycleTime");
+	x64_em_lea(C, X64_RCX, AT(X64_RSP, 48));
+	ext_call(C, "QueryPerformanceCounter");
+	x64_em_lea(C, X64_RCX, AT(X64_RSP, 88));
+	ext_call(C, "QueryPerformanceFrequency");
+	x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RSP, 88));
+	x64_em_mov_ri(C, X64_SZ32, X64_RDX, 0);
+	x64_em_mov_ri(C, X64_SZ32, X64_RCX, 100);
+	x64_em_unary(C, X64_UN_DIV, X64_SZ64, X64_RCX);
+	x64_em_alu_rm(C, X64_ALU_ADD, X64_SZ64, X64_RAX, AT(X64_RSP, 48));
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 88), X64_RAX);
+	x64_place_label(C, spin);
+	x64_em_lea(C, X64_RCX, AT(X64_RSP, 72));
+	ext_call(C, "QueryPerformanceCounter");
+	x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RSP, 72));
+	x64_em_alu_rm(C, X64_ALU_CMP, X64_SZ64, X64_RAX, AT(X64_RSP, 88));
+	x64_em_jcc(C, X64_CC_L, spin);
+	x64_em_mov_ri(C, X64_SZ64, X64_RCX, -2);
+	x64_em_lea(C, X64_RDX, AT(X64_RSP, 72));
+	ext_call(C, "QueryThreadCycleTime");
+	x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RSP, 72));
+	x64_em_alu_rm(C, X64_ALU_SUB, X64_SZ64, X64_RAX, AT(X64_RSP, 56));   /* the cycles of 10 ms */
+	{
+		struct x64_mi *mul = x64_emit(C, XM_IMUL_RRI);
+		mul->sz = X64_SZ64;
+		mul->rd = X64_RAX;
+		mul->rs = X64_RAX;
+		mul->imm = 100;
+	}
+	x64_em_mov_ri(C, X64_SZ32, X64_RDX, 0);
+	x64_em_mov_ri(C, X64_SZ32, X64_RCX, x64_prof_rate(C));
+	x64_em_unary(C, X64_UN_DIV, X64_SZ64, X64_RCX);
+	x64_em_test_rr(C, X64_SZ64, X64_RAX, X64_RAX);
+	x64_em_jcc(C, X64_CC_NE, nonzero);
+	x64_em_mov_ri(C, X64_SZ32, X64_RAX, 1);
+	x64_place_label(C, nonzero);
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 88), X64_RAX);
+
+	x64_place_label(C, tick);
+	x64_em_alu_mi(C, X64_ALU_CMP, X64_SZ64, AT(X64_RBX, PROF_CB_STOP), 0);
+	x64_em_jcc(C, X64_CC_NE, end);
+	/* SetWaitableTimer(timer, -(1/HZ in 100 ns), 0, NULL, NULL, FALSE); wait */
+	x64_em_mov_ri(C, X64_SZ64, X64_RAX, -(int64_t)(10000000u / x64_prof_rate(C)));
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 64), X64_RAX);
+	x64_em_mov_rm(C, X64_SZ64, X64_RCX, AT(X64_RSP, 80));
+	x64_em_lea(C, X64_RDX, AT(X64_RSP, 64));
+	x64_em_mov_ri(C, X64_SZ32, X64_R8, 0);
+	x64_em_mov_ri(C, X64_SZ32, X64_R9, 0);
+	store_imm(C, X64_SZ64, AT(X64_RSP, 32), 0);
+	store_imm(C, X64_SZ64, AT(X64_RSP, 40), 0);
+	ext_call(C, "SetWaitableTimer");
+	x64_em_mov_rm(C, X64_SZ64, X64_RCX, AT(X64_RSP, 80));
+	x64_em_mov_ri(C, X64_SZ32, X64_RDX, -1);
+	ext_call(C, "WaitForSingleObject");
+	x64_em_alu_mi(C, X64_ALU_CMP, X64_SZ64, AT(X64_RBX, PROF_CB_STOP), 0);
+	x64_em_jcc(C, X64_CC_NE, end);
+	x64_em_mov_ri(C, X64_SZ32, X64_R13, 0);
+
+	x64_place_label(C, thr);
+	x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_R12, 0));
+	x64_em_alu_rr(C, X64_ALU_CMP, X64_SZ64, X64_R13, X64_RAX);
+	x64_em_jcc(C, X64_CC_AE, tick);
+	x64_em_alu_ri(C, X64_ALU_CMP, X64_SZ64, X64_R13, PROF_THR_MAX);
+	x64_em_jcc(C, X64_CC_AE, tick);
+	x64_em_mov_rr(C, X64_SZ64, X64_R14, X64_R13);
+	x64_em_shift_ri(C, X64_SH_SHL, X64_SZ64, X64_R14, 6);
+	x64_em_lea(C, X64_R14, x64_mem_sib(X64_R12, X64_R14, 1, 64));
+	x64_em_mov_rm(C, X64_SZ64, X64_RCX, AT(X64_R14, 32));
+	x64_em_test_rr(C, X64_SZ64, X64_RCX, X64_RCX);
+	x64_em_jcc(C, X64_CC_E, next);
+	x64_em_lea(C, X64_RDX, AT(X64_RSP, 72));
+	ext_call(C, "QueryThreadCycleTime");
+	x64_em_test_rr(C, X64_SZ32, X64_RAX, X64_RAX);
+	x64_em_jcc(C, X64_CC_E, next);
+	/* the credit: the cycles run since the last tick added; a period of
+	 * them is a sample (the rest kept, at most a period) */
+	x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RSP, 72));
+	x64_em_mov_rr(C, X64_SZ64, X64_RDX, X64_RAX);
+	x64_em_alu_rm(C, X64_ALU_SUB, X64_SZ64, X64_RDX, AT(X64_R14, 24));
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_R14, 24), X64_RAX);
+	x64_em_alu_rm(C, X64_ALU_ADD, X64_SZ64, X64_RDX, AT(X64_R14, 40));
+	x64_em_alu_rm(C, X64_ALU_CMP, X64_SZ64, X64_RDX, AT(X64_RSP, 88));
+	x64_em_jcc(C, X64_CC_AE, credit);
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_R14, 40), X64_RDX);
+	x64_em_jmp(C, next);
+	x64_place_label(C, credit);
+	x64_em_alu_rm(C, X64_ALU_SUB, X64_SZ64, X64_RDX, AT(X64_RSP, 88));
+	x64_em_alu_rm(C, X64_ALU_CMP, X64_SZ64, X64_RDX, AT(X64_RSP, 88));
+	x64_em_jcc(C, X64_CC_BE, capped);
+	x64_em_mov_rm(C, X64_SZ64, X64_RDX, AT(X64_RSP, 88));
+	x64_place_label(C, capped);
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_R14, 40), X64_RDX);
+	x64_em_mov_rm(C, X64_SZ64, X64_RCX, AT(X64_R14, 32));
+	ext_call(C, "SuspendThread");
+	x64_em_alu_ri(C, X64_ALU_CMP, X64_SZ32, X64_RAX, -1);
+	x64_em_jcc(C, X64_CC_E, next);
+	store_imm(C, X64_SZ32, AT(X64_R15, W_CONTEXT_FLAGS), (int32_t)W_CONTEXT_CONTROL_INTEGER);
+	x64_em_mov_rm(C, X64_SZ64, X64_RCX, AT(X64_R14, 32));
+	x64_em_mov_rr(C, X64_SZ64, X64_RDX, X64_R15);
+	ext_call(C, "GetThreadContext");
+	x64_em_test_rr(C, X64_SZ32, X64_RAX, X64_RAX);
+	x64_em_jcc(C, X64_CC_E, resume);
+	/* a record, as __mote_prof_sig writes it on Linux (docs/prof.md §2.4) */
+	x64_em_mov_ri(C, X64_SZ32, X64_RCX, 1);
+	struct x64_mi *m = x64_emit(C, XM_LOCK_XADD);
+	m->sz = X64_SZ64;
+	m->rs = X64_RCX;
+	m->mem = AT(X64_RBX, PROF_CB_NEXT);
+	x64_em_alu_rm(C, X64_ALU_CMP, X64_SZ64, X64_RCX, AT(X64_RBX, PROF_CB_CAP));
+	x64_em_jcc(C, X64_CC_AE, resume);
+	x64_em_shift_ri(C, X64_SH_SHL, X64_SZ64, X64_RCX, 8);   /* × PROF_RECORD */
+	x64_em_alu_rm(C, X64_ALU_ADD, X64_SZ64, X64_RCX, AT(X64_RBX, PROF_CB_BUF));
+	x64_em_mov_rm(C, X64_SZ64, X64_R8, AT(X64_R15, W_CONTEXT_RIP));
+	x64_em_mov_rm(C, X64_SZ64, X64_R9, AT(X64_R15, W_CONTEXT_RSP));
+	x64_em_mov_rm(C, X64_SZ64, X64_R10, AT(X64_R15, W_CONTEXT_RBP));
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_RCX, PROF_R_PC), X64_R8);
+	x64_em_mov_ri(C, X64_SZ32, X64_RSI, 0);   /* lr: the word at rsp, when rsp is in the stack */
+	x64_em_alu_rm(C, X64_ALU_CMP, X64_SZ64, X64_R9, AT(X64_R14, 8));
+	x64_em_jcc(C, X64_CC_B, nolr);
+	x64_em_lea(C, X64_RAX, AT(X64_R9, 8));
+	x64_em_alu_rm(C, X64_ALU_CMP, X64_SZ64, X64_RAX, AT(X64_R14, 16));
+	x64_em_jcc(C, X64_CC_A, nolr);
+	x64_em_mov_rm(C, X64_SZ64, X64_RSI, AT(X64_R9, 0));
+	x64_place_label(C, nolr);
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_RCX, PROF_R_LR), X64_RSI);
+	x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_R14, 0));
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_RCX, PROF_R_TID), X64_RAX);
+	x64_em_mov_ri(C, X64_SZ32, X64_R11, 0);
+	if (ts != UINT32_MAX) {
+		x64_em_load_sym(C, X64_SZ64, X64_R8, ts, 0);
+		x64_em_mov_mr(C, X64_SZ64, AT(X64_RCX, PROF_R_TASK), X64_R8);
+		x64_em_test_rr(C, X64_SZ64, X64_R8, X64_R8);
+		x64_em_jcc(C, X64_CC_E, notag);
+		x64_em_load(C, 1, 0, X64_R11, AT(X64_R8, 0));
+	} else {
+		store_imm(C, X64_SZ64, AT(X64_RCX, PROF_R_TASK), 0);
+	}
+	x64_place_label(C, notag);
+	/* the frame-pointer chain, each record within the thread's stack */
+	x64_em_mov_ri(C, X64_SZ32, X64_R9, 0);
+	x64_em_lea(C, X64_RDI, AT(X64_RCX, PROF_R_FRAMES));
+	x64_place_label(C, walk);
+	x64_em_test_rr(C, X64_SZ64, X64_R10, X64_R10);
+	x64_em_jcc(C, X64_CC_E, done);
+	x64_em_mov_rr(C, X64_SZ32, X64_RDX, X64_R10);
+	x64_em_alu_ri(C, X64_ALU_AND, X64_SZ32, X64_RDX, 7);
+	x64_em_jcc(C, X64_CC_NE, done);
+	x64_em_alu_ri(C, X64_ALU_CMP, X64_SZ64, X64_R9, PROF_DEPTH);
+	x64_em_jcc(C, X64_CC_AE, done);
+	x64_em_alu_rm(C, X64_ALU_CMP, X64_SZ64, X64_R10, AT(X64_R14, 8));
+	x64_em_jcc(C, X64_CC_B, done);
+	x64_em_lea(C, X64_RDX, AT(X64_R10, 16));
+	x64_em_alu_rm(C, X64_ALU_CMP, X64_SZ64, X64_RDX, AT(X64_R14, 16));
+	x64_em_jcc(C, X64_CC_A, done);
+	x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_R10, 0));
+	x64_em_mov_rm(C, X64_SZ64, X64_RDX, AT(X64_R10, 8));
+	x64_em_mov_mr(C, X64_SZ64, x64_mem_sib(X64_RDI, X64_R9, 8, 0), X64_RDX);
+	x64_em_alu_ri(C, X64_ALU_ADD, X64_SZ64, X64_R9, 1);
+	x64_em_alu_rr(C, X64_ALU_CMP, X64_SZ64, X64_RAX, X64_R10);
+	x64_em_jcc(C, X64_CC_BE, done);
+	x64_em_mov_rr(C, X64_SZ64, X64_RDX, X64_RAX);
+	x64_em_alu_rr(C, X64_ALU_SUB, X64_SZ64, X64_RDX, X64_R10);
+	x64_em_alu_ri(C, X64_ALU_CMP, X64_SZ64, X64_RDX, PROF_FRAME_GAP);
+	x64_em_jcc(C, X64_CC_AE, done);
+	x64_em_mov_rr(C, X64_SZ64, X64_R10, X64_RAX);
+	x64_em_jmp(C, walk);
+	x64_place_label(C, done);
+	x64_em_shift_ri(C, X64_SH_SHL, X64_SZ64, X64_R9, 8);
+	x64_em_alu_rr(C, X64_ALU_OR, X64_SZ64, X64_R11, X64_R9);
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_RCX, PROF_R_TAG), X64_R11);
+	x64_place_label(C, resume);
+	x64_em_mov_rm(C, X64_SZ64, X64_RCX, AT(X64_R14, 32));
+	ext_call(C, "ResumeThread");
+	x64_place_label(C, next);
+	x64_em_alu_ri(C, X64_ALU_ADD, X64_SZ64, X64_R13, 1);
+	x64_em_jmp(C, thr);
+
+	x64_place_label(C, end);
+	x64_em_mov_rm(C, X64_SZ64, X64_RCX, AT(X64_RSP, 80));
+	ext_call(C, "CloseHandle");
+	x64_em_mov_ri(C, X64_SZ32, X64_RAX, 0);
+	x64_em_lea(C, X64_RSP, AT(X64_RBP, -56));
+	for (int k = 7; k-- > 0;)
+		x64_em_pop(C, saved[k]);
+	x64_em_pop(C, X64_RBP);
+	x64_emit(C, XM_RET);
+}
+
+int x64_win_prof_helper(struct x64_ctx *C, enum x64_helper h)
+{
+	switch (h) {
+	case X64H_PROF_START: emit_prof_start(C); return 1;
+	case X64H_PROF_SIG: emit_prof_sampler(C); return 1;
+	case X64H_PROF_THREAD: emit_prof_thread(C); return 1;
+	default: return 0;
+	}
+}
+
+/* in __mote_prof_dump, after the stop flag: the sampler's tick over
+ * (WaitForSingleObject on its thread, at most 2 s); rsp 16-aligned */
+void x64_win_prof_stop(struct x64_ctx *C)
+{
+	x64_em_load_sym(C, X64_SZ64, X64_RCX, x64_prof_cb(C), PROF_CB_SAMPLER);
+	x64_em_mov_ri(C, X64_SZ32, X64_RDX, 2000);
+	ext_call(C, "WaitForSingleObject");
+}
+
+/* rax = the process's user and kernel time in us (GetProcessTimes, 100 ns
+ * units), with [rsp + 40 .. 72) its results; rsp 16-aligned */
+void x64_win_prof_cpu(struct x64_ctx *C)
+{
+	x64_em_mov_ri(C, X64_SZ64, X64_RCX, -1);
+	x64_em_lea(C, X64_RDX, AT(X64_RSP, 40));
+	x64_em_lea(C, X64_R8, AT(X64_RSP, 48));
+	x64_em_lea(C, X64_R9, AT(X64_RSP, 56));
+	x64_em_lea(C, X64_RAX, AT(X64_RSP, 64));
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 32), X64_RAX);
+	ext_call(C, "GetProcessTimes");
+	x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RSP, 56));
+	x64_em_alu_rm(C, X64_ALU_ADD, X64_SZ64, X64_RAX, AT(X64_RSP, 64));
+	x64_em_mov_ri(C, X64_SZ32, X64_RDX, 0);
+	x64_em_mov_ri(C, X64_SZ32, X64_RCX, 10);
+	x64_em_unary(C, X64_UN_DIV, X64_SZ64, X64_RCX);
 }
 
 /* ---- callbacks and exports: Win64 in front of Mote (docs/windows.md §2.2) -------- */

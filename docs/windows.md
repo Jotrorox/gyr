@@ -339,8 +339,8 @@ so those helpers are one source for both hosts:
 | `clock_gettime(MONOTONIC)` | `__mote_w_clock` | `QueryPerformanceCounter` over its frequency |
 
 Any other system call in the runtime is an error naming it
-(`x64_win_os_call`). `mote prof`'s sampler (`src/x64_prof.c`) is not
-ported and is refused (§7).
+(`x64_win_os_call`). `mote prof`'s sampler has a Windows source of its
+own (§4.7); its dump is `src/x64_prof.c`'s, through these primitives.
 
 ### 4.2 `_start`
 
@@ -446,6 +446,62 @@ stack's ends from the TEB, calls the entry and ends through
 `__mote_thread_exit`: the result and state into the slot, a byte to the
 notify handle when thread.blocking gave one, `ExitThread`. std.thread
 joins by `WaitForSingleObject` on the handle and closes it (§5.7).
+
+### 4.7 `mote prof`: a timer thread
+
+Windows has no SIGPROF and no perf_event_open, and a thread cannot be
+interrupted in place by a handler; what it has is another thread that
+suspends one and reads its registers. So `mote prof --host
+windows-x86_64` (the timer source, docs/prof.md §2.5) builds a profiling
+image whose `__mote_prof_start` (`emit_prof_start`, src/x64_win.c):
+
+1. commits the sample buffer (`VirtualAlloc`, 64 MiB of commit charge,
+   backed as it is written; a refusal is `mote: prof refused c` and
+   status 125, as on Linux);
+2. puts main's thread in the **thread table** (`.bss`, 64 entries: the
+   thread id, its stack's ends from the TEB, `DeallocationStack` and
+   `StackBase`, its own handle from `DuplicateHandle`, the cycles it had
+   run at the last tick, and its credit); each `#[thread]` worker adds
+   itself the same way first thing (`__mote_prof_thread`, from
+   `__mote_thread_entry`);
+3. starts the **sampler thread** (`CreateThread`, 64 KB of stack,
+   `THREAD_PRIORITY_TIME_CRITICAL`).
+
+The sampler first measures how many cycles `QueryThreadCycleTime` counts
+in 10 ms of its own running (it spins on `QueryPerformanceCounter`):
+1/HZ of CPU time is that × 100 / HZ cycles, a **period**. Then, on a
+high-resolution waitable timer (`CreateWaitableTimerExW` with
+`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`, a plain one where that is
+refused) set to 1/HZ each round, it looks at every thread of the table:
+the cycles it ran since the last tick go to its credit, and a thread
+whose credit reaches a period is sampled, the credit less a period kept
+(at most a period, so a thread is sampled at most once a tick and never
+in a burst). So a sample stands for 1/HZ of the thread's CPU time, as
+ITIMER_PROF's do, and a thread that waits takes none. A sample:
+`SuspendThread`, `GetThreadContext` (`CONTEXT_CONTROL | CONTEXT_INTEGER`:
+rip, rsp, rbp), the record of docs/prof.md §2.1 written as the Linux
+handler writes it (the word at rsp as lr, the task pointer and its tag,
+the frame-pointer chain), `ResumeThread`. The suspended thread's stack is
+read only within the ends the table holds — lr only when rsp lies in
+them, each frame record only when it does — so a frame pointer that a
+system DLL used as a register is never followed out of the stack, and
+the sampler cannot fault. The sampler takes no lock a suspended thread
+could hold: its calls are the kernel's.
+
+The dump is docs/prof.md §3's, with Windows's EVENT 5 (`SuspendThread`
+in the table's header), MAIN main's thread id, and CPU_US from
+`GetProcessTimes`; before it writes, it stops the sampler (the stop flag,
+then `WaitForSingleObject` on its thread, at most 2 s). A run stopped by
+`--until` ends on the Windows machine by its runner (`TerminateProcess`),
+which writes no samples, so the spin leg of test/prof/run.sh is skipped
+there.
+
+Measured on the test VM (4 vCPUs, 2026-11-28): the line counter 100.0 %
+in count_newlines (673 to 3 211 samples), about 870–910 samples a second
+of CPU at 1000 asked (the 10 ms of calibration count as CPU); the HTTP
+server's tasks section with the 8 serve instances and `(executor) the
+wait call: os.iocp.wait`; threads.mt's two workers named, main with
+nothing but its own few samples.
 
 ## 5. std.os on Windows
 

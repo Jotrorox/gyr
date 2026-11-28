@@ -182,6 +182,10 @@ bounded 60 "$mote" run "$tmp/proj" -- one "two words" "it's" >"$tmp/container.tx
 	fail "mote run through [run] container failed"
 printf '%s\n' '<run>' '<proj>' '<one>' '<two words>' "<it's>" >"$tmp/container.want"
 diff -u "$tmp/container.want" "$tmp/container.txt" || fail "[run] container got other arguments"
+# the project as ".": the image named after the directory, not "."
+(cd "$tmp/proj" && bounded 60 "$mote" run . -- one "two words" "it's") >"$tmp/container.txt" ||
+	fail "mote run . through [run] container failed"
+diff -u "$tmp/container.want" "$tmp/container.txt" || fail "mote run . named its image otherwise"
 
 # 4. The Linux images in a container, when one is configured: MOTE_CONTAINER
 # for Linux on AArch64, MOTE_CONTAINER_AMD64 for Linux on x86-64 (each

@@ -1612,10 +1612,24 @@ static void image_path(const struct opts *o, char *path, size_t cap)
 	n -= (size_t)(base - in);
 	if (!o->project && n > 3 && !strncmp(base + n - 3, ".mt", 3))
 		n -= 3;
-	if (o->output)
+	if (o->output) {
 		snprintf(path, cap, "%s", o->output);
-	else
-		snprintf(path, cap, "%.*s.hex", (int)n, base);
+		return;
+	}
+	/* "." or "..": the directory's own name, not ".hex" (mote run .) */
+	char *real = NULL;
+	if ((n == 1 && base[0] == '.') || (n == 2 && base[0] == '.' && base[1] == '.')) {
+		char dir[4096];
+		snprintf(dir, sizeof dir, "%.*s", (int)(base - in + n), in);
+		real = realpath(dir, NULL);
+		const char *slash = real ? strrchr(real, '/') : NULL;
+		if (slash && slash[1]) {
+			base = slash + 1;
+			n = strlen(base);
+		}
+	}
+	snprintf(path, cap, "%.*s.hex", (int)n, base);
+	free(real);
 }
 
 struct esp_app {

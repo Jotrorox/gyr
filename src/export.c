@@ -449,13 +449,13 @@ int export_write_host(const struct a64_image *img, const char *out, FILE *report
 	arena a = {0};
 	int rc = -1;
 	size_t ol = strlen(out);
-	int macho = img->host->image == HOST_IMAGE_MACHO64;
-	const char *ext = img->is_shared ? (macho ? ".dylib" : ".so") : ".o";
+	int macho = img->host->image == HOST_IMAGE_MACHO64, pe = img->host->image == HOST_IMAGE_PE64;
+	const char *ext = img->is_shared ? (macho ? ".dylib" : pe ? ".dll" : ".so") : ".o";
 	size_t el = strlen(ext);
 	if (ol <= el || strcmp(out + ol - el, ext)) {
 		error_plain("build --lib: for a host, -o names an object (NAME.o), which the host's C "
 			    "toolchain links, or a shared library (lib%s%s); '%s' is not one "
-			    "(docs/export.md §10, §11)", "NAME", macho ? ".dylib" : ".so", out);
+			    "(docs/export.md §10, §11)", "NAME", macho ? ".dylib" : pe ? ".dll" : ".so", out);
 		return -1;
 	}
 	const char *bn = base_name(out);
@@ -500,7 +500,12 @@ int export_write_host(const struct a64_image *img, const char *out, FILE *report
 	}
 	if (write_file(hpath, hb.b, hb.n) != 0)
 		goto done;
-	if (img->is_shared) {
+	if (img->is_shared && pe) {   /* docs/windows.md §3.4 */
+		fprintf(report, "%s: a PE32+ DLL for the %s (Win64), exporting by name\n", bn,
+			img->host->name);
+		fprintf(report, "  text %zu rodata %zu data %zu bss %zu, %zu bytes\n", img->text_size,
+			img->rodata_size, img->data_size, img->bss_size, img->size);
+	} else if (img->is_shared) {
 		fprintf(report, "%s: %s for the %s (AAPCS64%s), %s %s%s\n", bn,
 			macho ? "a Mach-O MH_DYLIB" : "an ELF64 ET_DYN shared object", img->host->name,
 			macho ? ", Apple's variant" : "", macho ? "install name" : "soname",

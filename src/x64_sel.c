@@ -1406,9 +1406,16 @@ static void gen_call(struct x64_cg *g, const struct ir_insn *in)
 		ct += x64_align_up(ca->size[j], 16u);
 	}
 
-	/* 2. the stack arguments */
+	/* 2. the stack arguments (and a Win64 pair's second word, docs/windows.md §2.1) */
 	for (uint32_t k = 0; k + base < in->n && k + po < ca->np; k++) {
 		uint32_t j = k + po;
+		if (ca->split[j]) {
+			struct type *at = otype(g, &in->a[k + base], j < cf->nregs ? cf->regs[j].ty : t_uint_bits(64));
+			struct val v = val_of(g, &in->a[k + base], at);
+			uint8_t r = load_gpr(g, &v, 1, X64_SCR0);
+			x64_em_mov_mr(C, X64_SZ64, SP(ca->stk_off[j]), r);
+			continue;
+		}
 		if (!ca->nwords[j] || ca->reg[j] >= 0)
 			continue;
 		if (ctoff[j] != UINT32_MAX) {
@@ -1464,6 +1471,8 @@ static void gen_call(struct x64_cg *g, const struct ir_insn *in)
 		struct val v = val_of(g, &in->a[k + base], at);
 		if (v.kind == V_IMM)
 			v.cls = ca->cls[j];
+		if (ca->split[j])
+			v.cls = X64C_GPR;   /* the first word alone: the second is on the stack */
 		nxmm += is_vfp(ca->cls[j]);
 		nm = pm_add(m, nm, &v, (uint8_t)ca->reg[j], ca->reg2[j]);
 	}
@@ -1480,7 +1489,8 @@ static void gen_call(struct x64_cg *g, const struct ir_insn *in)
 		g->fn->indirect = 1;
 		x64_emit(C, XM_CALL_R)->rd = X64_SCR4;
 	} else if (cf->flags & IRF_EXTERN) {
-		x64_em_mov_ri(C, X64_SZ32, X64_RAX, nxmm);   /* al: the vector registers, for a variadic C callee */
+		if (!x64_win(C))   /* al: the vector registers, for a variadic C callee (System V only) */
+			x64_em_mov_ri(C, X64_SZ32, X64_RAX, nxmm);
 		x64_em_call_got(C, sym);
 	} else {
 		x64_em_call_sym(C, sym);
@@ -3032,6 +3042,8 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 		if (d.kind == V_NONE || !in->callee)
 			break;
 		uint32_t sym = C->fn_sym[in->callee->mark];
+		if (C->wthunk_sym && C->wthunk_sym[in->callee->mark] != UINT32_MAX)
+			sym = C->wthunk_sym[in->callee->mark];   /* what Windows calls (docs/windows.md §2.2) */
 		uint8_t rd = dst_gpr(&d, 0, X64_SCR0);
 		if (in->callee->flags & IRF_EXTERN)
 			x64_em_load_sym(C, X64_SZ64, rd, sym, 0);

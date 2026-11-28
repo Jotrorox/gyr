@@ -22,9 +22,12 @@
 
 #include <stdio.h>
 
-/* Builds the image of ir for host hm; flags are a64.h's HOST_OPT_*.
- * NULL after errors reported through diag. Free with a64_image_free(). */
-struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *hm, unsigned flags);
+/* Builds the image of ir for host hm; flags are a64.h's HOST_OPT_*; ident
+ * a DLL's file name, its export directory's (HOST_OPT_LIB on Windows,
+ * docs/windows.md §3.4), else NULL. NULL after errors reported through
+ * diag. Free with a64_image_free(). */
+struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *hm, unsigned flags,
+			    const char *ident);
 
 /* The listing (llvm-objdump's Intel syntax) and the size table. */
 void x64_print_asm(const struct a64_image *img, FILE *out);

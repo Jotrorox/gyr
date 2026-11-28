@@ -171,6 +171,11 @@ const char *host_wake_name(uint8_t w);
 /* Prints the host manifest summary (used by `mote check --manifest --host`). */
 void host_print(const struct host_manifest *h, FILE *out);
 
+/* The file a [c] shared entry NAME names (docs/host.md §19.1): NAME itself
+ * when it holds a '.' or a '/', else LIBS' file for it, NULL when LIBS has
+ * none. */
+const char *host_shared_file(const struct host_manifest *h, const char *name);
+
 /* Queries on a checked host manifest. */
 const struct host_syscall *host_syscall(const struct host_manifest *h, const char *name);
 const struct host_import *host_import(const struct host_manifest *h, const char *name);

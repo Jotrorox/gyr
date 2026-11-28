@@ -1,0 +1,6 @@
+--- stderr
+../mote.toml:6:19: error: [c] shared names 'frob', which LIBS of hal.hosts.windows_x86_64 does not list (c, m, ucrt, msvcrt, kernel32, user32, gdi32, advapi32, shell32, ole32, ws2_32, bcrypt, ntdll, vulkan); name the file the loader finds instead, as "frob.dll"
+   6 | shared = ["ucrt", "frob"]
+     |                   ^~~~~~
+1 error generated.
+--- exit 1

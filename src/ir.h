@@ -290,6 +290,11 @@ struct ir_func {
 	/* IRF_EXTERN: the stack its calls may use, #[stack_bound(N)], or 0 for
 	 * [c] stack_bound's (docs/cabi.md §7). */
 	uint32_t c_stack;
+	/* IRF_EXTERN: #[link("NAME")], the library of [c] shared it is
+	 * imported from (docs/cabi.md §1.1), else NULL; and the file the host
+	 * resolved for it (a Windows image's DLL, docs/windows.md §2.1) */
+	const char *c_lib;
+	const char *c_dll;
 	/* The CPU features its body is compiled for beyond the program's
 	 * baseline (docs/simd.md §5.1, a mask of its arch's bits): a #[dispatch]
 	 * body's feature, else 0. */

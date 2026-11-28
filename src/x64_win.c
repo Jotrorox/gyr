@@ -83,6 +83,91 @@ static struct x64_mem AT(uint8_t base, int32_t off)
 	return x64_mem_disp(base, off);
 }
 
+/* ---- the Win64 convention of a C function (docs/windows.md §2.1) ------------------ */
+
+/* An aggregate Win64 passes or returns in a register: 1, 2, 4 or 8 bytes. */
+static int win_in_reg(uint32_t sz)
+{
+	return sz == 1u || sz == 2u || sz == 4u || sz == 8u;
+}
+
+/* f's convention as Win64 has it, in x64_abi's terms: each argument word
+ * takes the next slot, the first four in rcx, rdx, r8, r9 (or xmm0-xmm3
+ * for a float, by position), the fifth on at [rsp + 32 + 8 × (slot - 4)]
+ * above the shadow space; an aggregate of 1, 2, 4 or 8 bytes by value in
+ * its slot, any other as the address of the caller's copy; a slice two
+ * slots, which may straddle r9 and the stack (split); a result aggregate
+ * of 1, 2, 4 or 8 bytes in rax, any other through the address in the
+ * first slot, which the callee returns in rax. stack_args counts the
+ * shadow space. */
+void x64_win_compute_abi(const struct ir_func *f, struct x64_abi *a)
+{
+	memset(a, 0, sizeof *a);
+	a->np = f->nparams;
+	for (uint32_t i = 0; i < IR_MAX_ARGS + 1; i++)
+		a->reg[i] = -1;
+	uint32_t slot = 0;
+#define SLOT_OFF(s) (32u + 8u * ((s) - 4u))
+	if (f->sret) {
+		struct type *rt = f->ret;
+		uint32_t rsz = rt && type_layout(rt) == 0 ? rt->size : 0;
+		a->ret_size = rsz;
+		if (rsz <= 8u && (win_in_reg(rsz) || !rsz)) {
+			a->ret_agg = 1;
+			a->ret_cls = rsz ? X64C_GPR : X64C_NONE;
+		} else {
+			a->ret_mem = 1;
+			a->ret_cls = X64C_NONE;
+		}
+		if (a->np > 0) {
+			a->cls[0] = X64C_GPR;
+			a->nwords[0] = a->ret_mem;
+			if (a->ret_mem)
+				a->reg[0] = (int8_t)x64_win_args[slot++];
+		}
+	} else {
+		a->ret_cls = (uint8_t)x64_reg_class(f->ret);
+	}
+	for (uint32_t j = f->sret ? 1u : 0u; j < a->np && j <= IR_MAX_ARGS; j++) {
+		struct type *pt = j < f->nregs ? f->regs[j].ty : NULL;
+		if (f->byval && f->byval[j]) {
+			struct type *agg = pt && pt->kind == TY_REF ? pt->a : pt;
+			uint32_t sz = agg && type_layout(agg) == 0 ? agg->size : 8u;
+			a->byval[j] = 1;
+			a->size[j] = sz;
+			a->cls[j] = X64C_GPR;
+			if (sz == 0)
+				continue;
+			a->nwords[j] = 1;
+			a->byref[j] = !win_in_reg(sz);
+		} else {
+			enum x64_rclass cls = x64_reg_class(pt);
+			a->cls[j] = (uint8_t)cls;
+			if (cls == X64C_NONE)
+				continue;
+			a->nwords[j] = cls == X64C_PAIR ? 2u : 1u;
+		}
+		int fp = a->cls[j] == X64C_F32 || a->cls[j] == X64C_F64;
+		if (a->nwords[j] == 2u && slot == 3u) {   /* the pointer in r9, the length on the stack */
+			a->reg[j] = (int8_t)X64_R9;
+			a->split[j] = 1;
+			a->stk_off[j] = SLOT_OFF(4u);
+			slot = 5u;
+			continue;
+		}
+		if (slot < 4u) {
+			a->reg[j] = (int8_t)(fp ? slot : x64_win_args[slot]);
+			if (a->nwords[j] == 2u)
+				a->reg2[j] = x64_win_args[slot + 1u];
+		} else {
+			a->stk_off[j] = SLOT_OFF(slot);
+		}
+		slot += a->nwords[j];
+	}
+#undef SLOT_OFF
+	a->stack_args = x64_win_outgoing(slot);
+}
+
 static struct x64_fn *helper_fn(struct x64_ctx *C, enum x64_helper h, const char *name)
 {
 	uint32_t idx = 0;
@@ -1040,6 +1125,211 @@ void x64_win_helper(struct x64_ctx *C, enum x64_helper h)
 	}
 }
 
+/* ---- callbacks and exports: Win64 in front of Mote (docs/windows.md §2.2) -------- */
+
+/* The Win64 slot a parameter's first word takes in wa. */
+static uint32_t win_slot(const struct x64_abi *wa, uint32_t j)
+{
+	if (wa->reg[j] < 0)
+		return 4u + (wa->stk_off[j] - 32u) / 8u;
+	if (wa->cls[j] == X64C_F32 || wa->cls[j] == X64C_F64)
+		return (uint32_t)wa->reg[j];
+	for (uint32_t s = 0; s < 4u; s++)
+		if (x64_win_args[s] == (uint8_t)wa->reg[j])
+			return s;
+	return 0;
+}
+
+/* rd = the n (1..8) bytes at [base + off], zero-extended, with r11 a
+ * temporary: no load reads past the aggregate. */
+static void load_bytes(struct x64_ctx *C, uint8_t rd, uint8_t base, int32_t off, uint32_t n)
+{
+	if (n == 8u || n == 4u || n == 2u || n == 1u) {
+		x64_em_load(C, n, 0, rd, AT(base, off));
+		return;
+	}
+	uint32_t done = 0;
+	while (done < n) {
+		uint32_t step = n - done >= 4u ? 4u : n - done >= 2u ? 2u : 1u;
+		uint8_t r = done ? X64_R11 : rd;
+		x64_em_load(C, step, 0, r, AT(base, off + (int32_t)done));
+		if (done) {
+			x64_em_shift_ri(C, X64_SH_SHL, X64_SZ64, X64_R11, (uint8_t)(8u * done));
+			x64_em_alu_rr(C, X64_ALU_OR, X64_SZ64, rd, X64_R11);
+		}
+		done += step;
+	}
+}
+
+/* the n (1..8) low bytes of rs into [base + off], with r11 a temporary */
+static void store_bytes(struct x64_ctx *C, uint8_t base, int32_t off, uint8_t rs, uint32_t n)
+{
+	if (n == 8u || n == 4u || n == 2u || n == 1u) {
+		x64_em_store(C, n, AT(base, off), rs);
+		return;
+	}
+	x64_em_mov_rr(C, X64_SZ64, X64_R11, rs);
+	uint32_t done = 0;
+	while (done < n) {
+		uint32_t step = n - done >= 4u ? 4u : n - done >= 2u ? 2u : 1u;
+		x64_em_store(C, step, AT(base, off + (int32_t)done), X64_R11);
+		x64_em_shift_ri(C, X64_SH_SHR, X64_SZ64, X64_R11, (uint8_t)(8u * step));
+		done += step;
+	}
+}
+
+static void uw_add(struct x64_fn *fn, uint8_t kind, uint8_t reg, uint32_t size)
+{
+	if (fn->nuw >= X64_UW_MAX || !fn->nmi)
+		return;
+	fn->uw_kind[fn->nuw] = kind;
+	fn->uw_reg[fn->nuw] = reg;
+	fn->uw_size[fn->nuw] = size;
+	fn->uw_mi[fn->nuw] = fn->nmi - 1u;
+	fn->nuw++;
+}
+
+#define THUNK_XMM 160u    /* xmm6-xmm15, which Win64's callee keeps and Mote's code does not */
+
+/* The thunk `NAME.win64` in front of the Mote function ir (a #[c_callback]
+ * fn or an export): what Windows calls. It keeps what Win64 has a callee
+ * keep and System V does not (rdi, rsi, xmm6-xmm15), puts the arguments
+ * where Mote's convention wants them, calls the function and gives its
+ * result back as Win64 does. The register arguments go first to their
+ * home in the shadow space, so that every Win64 word is in memory, at
+ * [rbp + 16 + 8 × slot], and is loaded from there: no move can overwrite
+ * another's source. A library's export first reserves the data stacks
+ * (lib_start, docs/export.md §11.3). */
+static void emit_thunk(struct x64_ctx *C, struct ir_func *f, uint32_t sym, int lib_start)
+{
+	const struct x64_abi *ma = &C->abi[f->mark];
+	struct x64_abi wa;
+	x64_win_compute_abi(f, &wa);
+	size_t nl = strlen(f->name ? f->name : "fn");
+	char *name = arena_alloc(C->a, nl + 7u);
+	memcpy(name, f->name ? f->name : "fn", nl);
+	memcpy(name + nl, ".win64", 7);
+	uint32_t idx = 0;
+	struct x64_fn *fn = x64_new_fn(C, name, NULL, &idx);
+	fn->is_helper = 1;
+	C->syms[sym].idx = idx;
+	C->cur = fn;
+	uint32_t out = x64_align_up(ma->stack_args, 16u);
+	uint32_t frame = out + THUNK_XMM;
+	fn->stack_frame = 8u + 24u + frame;
+
+	x64_em_push(C, X64_RBP);
+	uw_add(fn, PE_UNWIND_PUSH_NONVOL, X64_RBP, 0);
+	x64_em_mov_rr(C, X64_SZ64, X64_RBP, X64_RSP);
+	x64_em_push(C, X64_RDI);
+	uw_add(fn, PE_UNWIND_PUSH_NONVOL, X64_RDI, 0);
+	x64_em_push(C, X64_RSI);
+	uw_add(fn, PE_UNWIND_PUSH_NONVOL, X64_RSI, 0);
+	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, frame);
+	uw_add(fn, PE_UNWIND_ALLOC, 0, frame);
+	for (uint8_t k = 0; k < 10u; k++) {
+		x64_em_sse_mr(C, X64_SSE_MOVDQU, AT(X64_RSP, (int32_t)(out + 16u * k)), (uint8_t)(6u + k));
+		uw_add(fn, PE_UNWIND_SAVE_XMM128, (uint8_t)(6u + k), out + 16u * k);
+	}
+#define HOME(s) AT(X64_RBP, (int32_t)(16u + 8u * (s)))
+	/* the register arguments to their homes */
+	if (wa.ret_mem)
+		x64_em_mov_mr(C, X64_SZ64, HOME(0), X64_RCX);
+	for (uint32_t j = f->sret ? 1u : 0u; j < wa.np && j <= IR_MAX_ARGS; j++) {
+		if (!wa.nwords[j] || wa.reg[j] < 0)
+			continue;
+		uint32_t s = win_slot(&wa, j);
+		if (wa.cls[j] == X64C_F32 || wa.cls[j] == X64C_F64) {
+			x64_em_sse_mr(C, wa.cls[j] == X64C_F64 ? X64_SSE_MOVSD : X64_SSE_MOVSS, HOME(s),
+				      (uint8_t)wa.reg[j]);
+			continue;
+		}
+		x64_em_mov_mr(C, X64_SZ64, HOME(s), (uint8_t)wa.reg[j]);
+		if (wa.nwords[j] == 2u && !wa.split[j])
+			x64_em_mov_mr(C, X64_SZ64, HOME(s + 1u), wa.reg2[j]);
+	}
+	if (lib_start && C->bss_ds_base_sym != UINT32_MAX) {
+		uint32_t done = x64_new_label(C);
+		x64_em_load_sym(C, X64_SZ64, X64_RAX, C->bss_ds_base_sym, 0);
+		x64_em_test_rr(C, X64_SZ64, X64_RAX, X64_RAX);
+		x64_em_jcc(C, X64_CC_NE, done);
+		x64_em_call_sym(C, x64_need_helper(C, X64H_LIB_START));
+		x64_place_label(C, done);
+	}
+	/* each word where Mote's convention wants it */
+	if (ma->ret_mem)
+		x64_em_mov_rm(C, X64_SZ64, X64_RDI, HOME(0));
+	for (uint32_t j = f->sret ? 1u : 0u; j < ma->np && j <= IR_MAX_ARGS; j++) {
+		if (!ma->nwords[j])
+			continue;
+		uint32_t s = win_slot(&wa, j);
+		uint8_t w0 = ma->reg[j] >= 0 ? (uint8_t)ma->reg[j] : X64_RAX;
+		if (ma->cls[j] == X64C_F32 || ma->cls[j] == X64C_F64) {
+			if (ma->reg[j] >= 0) {
+				x64_em_sse_rm(C, ma->cls[j] == X64C_F64 ? X64_SSE_MOVSD : X64_SSE_MOVSS, w0, HOME(s));
+			} else {
+				x64_em_mov_rm(C, X64_SZ64, X64_RAX, HOME(s));
+				x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, (int32_t)ma->stk_off[j]), X64_RAX);
+			}
+			continue;
+		}
+		uint32_t nw = ma->nwords[j];
+		for (uint32_t w = 0; w < nw; w++) {
+			uint8_t rd = ma->reg[j] < 0 ? X64_RAX : w ? ma->reg2[j] : (uint8_t)ma->reg[j];
+			if (ma->byval[j] && !ma->byref[j] && wa.byref[j]) {
+				/* the bytes of the caller's copy, word by word */
+				uint32_t n = ma->size[j] - 8u * w;
+				x64_em_mov_rm(C, X64_SZ64, X64_R10, HOME(s));
+				load_bytes(C, rd, X64_R10, (int32_t)(8u * w), n > 8u ? 8u : n);
+			} else {
+				/* a word, a pair's next slot, a copy's address, a small aggregate */
+				x64_em_mov_rm(C, X64_SZ64, rd, HOME(s + w));
+			}
+			if (ma->reg[j] < 0)
+				x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, (int32_t)(ma->stk_off[j] + 8u * w)), X64_RAX);
+		}
+	}
+	x64_em_call_sym(C, C->fn_sym[f->mark]);
+	if (ma->ret_agg && wa.ret_mem && ma->ret_size) {
+		/* Mote gave rax (and rdx); Windows wants them at the address it gave */
+		x64_em_mov_rm(C, X64_SZ64, X64_R10, HOME(0));
+		store_bytes(C, X64_R10, 0, X64_RAX, ma->ret_size > 8u ? 8u : ma->ret_size);
+		if (ma->ret_size > 8u)
+			store_bytes(C, X64_R10, 8, X64_RDX, ma->ret_size - 8u);
+		x64_em_mov_rr(C, X64_SZ64, X64_RAX, X64_R10);
+	}
+#undef HOME
+	for (uint8_t k = 0; k < 10u; k++)
+		x64_em_sse_rm(C, X64_SSE_MOVDQU, (uint8_t)(6u + k), AT(X64_RSP, (int32_t)(out + 16u * k)));
+	x64_em_alu_ri(C, X64_ALU_ADD, X64_SZ64, X64_RSP, frame);
+	x64_em_pop(C, X64_RSI);
+	x64_em_pop(C, X64_RDI);
+	x64_em_pop(C, X64_RBP);
+	x64_emit(C, XM_RET);
+}
+
+/* The symbols of the thunks, before the functions that take their
+ * addresses are compiled: one per #[c_callback] fn and export. */
+void x64_win_thunk_syms(struct x64_ctx *C)
+{
+	struct ir_program *ir = C->ir;
+	C->wthunk_sym = arena_alloc(C->a, (ir->nfuncs + 1u) * sizeof *C->wthunk_sym);
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		C->wthunk_sym[i] = UINT32_MAX;
+		if ((ir->funcs[i]->flags & IRF_CCALLBACK) && C->fn_idx[i] != UINT32_MAX)
+			C->wthunk_sym[i] = x64_add_sym(C, X64SYM_FUNC, UINT32_MAX);
+	}
+}
+
+void x64_win_thunks(struct x64_ctx *C)
+{
+	struct ir_program *ir = C->ir;
+	for (uint32_t i = 0; C->wthunk_sym && i < ir->nfuncs; i++)
+		if (C->wthunk_sym[i] != UINT32_MAX)
+			emit_thunk(C, ir->funcs[i], C->wthunk_sym[i],
+				   C->is_lib && (ir->funcs[i]->flags & IRF_EXPORT));
+}
+
 /* ---- the PE32+ image (docs/windows.md §3) ------------------------------------------ */
 
 int x64_win_link(struct x64_ctx *C)
@@ -1071,11 +1361,26 @@ int x64_win_link(struct x64_ctx *C)
 		uw[k++] = (struct pe_func_unwind){fn->text_off, fn->text_off + fn->size, (uint8_t)end, 0, 0,
 						  o, fn->nuw};
 	}
+	/* a DLL's exports (docs/windows.md §3.4): each by its C name, at its thunk */
+	uint32_t nexp = 0;
+	struct pe_export *exps = arena_alloc(C->a, (C->ir->nfuncs + 1u) * sizeof *exps);
+	uint32_t *exp_fn = arena_alloc(C->a, (C->ir->nfuncs + 1u) * sizeof *exp_fn);
+	for (uint32_t i = 0; C->is_lib && C->wthunk_sym && i < C->ir->nfuncs; i++) {
+		const struct ir_func *f = C->ir->funcs[i];
+		if (!(f->flags & IRF_EXPORT) || C->wthunk_sym[i] == UINT32_MAX)
+			continue;
+		exps[nexp].name = f->decl && f->decl->name ? f->decl->name : f->name;
+		exp_fn[nexp++] = C->syms[C->wthunk_sym[i]].idx;
+	}
 	struct pe_input in;
 	memset(&in, 0, sizeof in);
-	in.kind = PE_EXE;
+	in.kind = C->is_lib ? PE_DLL : PE_EXE;
 	in.subsystem = PE_SUBSYSTEM_CUI;
-	in.entry_offset = C->fns[C->start_fn_idx].text_off;
+	if (!C->is_lib)
+		in.entry_offset = C->fns[C->start_fn_idx].text_off;
+	in.dll_name = img->soname;
+	in.exports = exps;
+	in.nexports = nexp;
 	in.text_size = img->text_size;
 	in.rodata_size = img->rodata_size;
 	in.data_size = img->data_size;
@@ -1122,7 +1427,9 @@ int x64_win_link(struct x64_ctx *C)
 		st->vaddr = (st->sect == HOST_SECT_RODATA ? img->rodata_vaddr
 			     : st->sect == HOST_SECT_DATA ? img->data_vaddr : img->bss_vaddr) + st->off;
 	}
-	img->entry_vaddr = C->fns[C->start_fn_idx].vaddr;
+	img->entry_vaddr = C->is_lib ? 0 : C->fns[C->start_fn_idx].vaddr;
+	for (uint32_t k = 0; k < nexp; k++)
+		exps[k].rva = (uint32_t)(C->fns[exp_fn[k]].vaddr - base);
 	if (x64_put_text(C) != 0)
 		return -1;
 	for (uint32_t i = 0; i < nf; i++) {

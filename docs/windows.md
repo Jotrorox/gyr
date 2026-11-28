@@ -104,8 +104,93 @@ Windows calls, or is called by, follows Win64:
   Mote code (the console handler saves xmm6–xmm15 too; the others end the
   process or the thread, or touch no XMM register).
 - **Aggregates by reference.** No wrapper passes one by value: a struct
-  crosses as its address (docs/host.md §9). `extern "C"` functions and
-  `[c] shared` are refused on Windows (§7).
+  crosses as its address (docs/host.md §9).
+
+### 2.1 C functions: `extern "C"` and `[c] shared`
+
+A program calls the C functions of any DLL as on the other hosts
+(docs/host.md §19): declared `extern "C"`, by hand or through bindgen
+(`use c.NAME` of a header in `[c] headers`, read with the `win64` C ABI:
+`long` is 32 bits, docs/bindgen.md §3.1), the DLL named in `[c] shared`.
+The manifest's `LIBS` maps the short names of Windows's own DLLs to their
+files: `c`, `m` and `ucrt` the Universal CRT's `ucrtbase.dll`, `msvcrt`,
+`kernel32`, `user32`, `gdi32`, `advapi32`, `shell32`, `ole32`, `ws2_32`,
+`bcrypt`, `ntdll` and `vulkan` (`vulkan-1.dll`); any other is named by its
+file (`"zlib1.dll"`), which the loader looks for in the program's
+directory first, then the system's.
+
+**Which DLL.** A PE import names its DLL: an import descriptor per DLL,
+each with its functions (docs/pe.md §2). ELF's loader looks a symbol up in
+every library and dyld has flat lookup, so the other hosts never ask which
+library holds a function; Windows does. So:
+
+- `#[link("NAME")]` on an `extern "C"` block or function (docs/cabi.md
+  §1.1) names it: NAME is an entry of `[c] shared`, and the block's
+  attribute is each of its functions'. The attribute is checked on every
+  host (a NAME `[c] shared` lacks is an error) and used where an image
+  names a function's library, which is Windows.
+- With one library in `[c] shared`, every `extern "C"` function the
+  program calls is imported from it (a bindgen module's functions, which
+  carry no attribute, are imported so).
+- Otherwise the call is refused at the declaration: `the program calls
+  strlen, an extern "C" function, and a Windows image imports each
+  function from a DLL it names: [c] shared names more than one, so say
+  which with #[link("NAME")] on its declaration or its block`. A bindgen
+  module's function, which cannot carry the attribute, is then declared
+  in a block of the program's own (as docs/cabi.md §7 has it for
+  `#[recursive]`).
+
+**Decision**: the attribute, rather than reading the DLLs' export tables
+at build time: the build machine is not the Windows machine and has no
+DLLs to read, and a table in mote.toml would put a declaration's fact far
+from it. It is Rust's `#[link(name = "user32")]`, the same place.
+
+The driver resolves each function's DLL after the pipeline
+(`host_backend_flags`, `ir_func.c_dll`) and the backend imports it from
+there; the import table groups the functions by DLL beside the runtime's
+kernel32 calls. **The call** (`x64_win_compute_abi`): each argument word
+takes the next slot, the first four in rcx, rdx, r8, r9 — or xmm0–xmm3
+for a `f32` or `f64`, by position, so `ldexp(double, int)` takes xmm0 and
+edx — and the fifth on at `[rsp + 32 + 8 × (slot − 4)]`; a slice is two
+slots, and one that starts in the fourth has its pointer in r9 and its
+length at `[rsp + 32]`; a `c` struct of 1, 2, 4 or 8 bytes by value in
+its slot, any other as the address of a copy the caller makes (16-aligned,
+in its frame); a result struct of 1, 2, 4 or 8 bytes in rax, any other
+through the address in the first slot. There is no `al` (Win64 has no
+variadic register count). The shadow space and the stack arguments are
+the caller's outgoing area, as for an import of the manifest.
+
+### 2.2 Callbacks and exports: the Win64 thunk
+
+A `#[c_callback]` fn (docs/cabi.md §6) and an export of a DLL (§3.4) are
+called by Windows code with Win64's convention, but compiled with Mote's
+(docs/x64.md §3). Each gets a **thunk**, `NAME.win64`, which is what
+`fnaddr` gives on Windows and what a DLL's export table names; Mote's own
+calls go straight to the function. The thunk:
+
+1. `push rbp; mov rbp, rsp; push rdi; push rsi; sub rsp, F`, and saves
+   xmm6–xmm15 at the bottom of its frame: what Win64's callee keeps and
+   System V's code does not (rbx, rbp, r12–r15 Mote's code keeps itself);
+2. stores the register arguments in their homes, the 32 bytes of shadow
+   space above the return address that the caller reserved for them, so
+   that every Win64 word is in memory at `[rbp + 16 + 8 × slot]` (the
+   fifth on are already there): no move can overwrite another's source;
+3. in a DLL's export of a program with data stacks, reserves them on the
+   first call (`__mote_lib_start`, docs/export.md §11.3);
+4. loads each argument where Mote's convention wants it: a word into its
+   register or the thunk's outgoing area, a float into its XMM register,
+   a struct Win64 passed by address into one or two registers by its
+   bytes (no load past its end), or its address when Mote takes it by
+   address too (over 16 bytes);
+5. calls the function; a result Mote gives in rax and rdx that Win64
+   returns through an address (3, 5, 6, 7 or 9–16 bytes) is stored there,
+   and rax is that address;
+6. restores what it saved and returns.
+
+Each thunk has its unwind record (`PUSH_NONVOL` rbp, rdi, rsi,
+`ALLOC`, `SAVE_XMM128` ×10), so Windows's unwinder walks through it, from
+an exception in Mote code to the C frames that called it. 191 bytes for a
+callback of two arguments (test/host/shared/win).
 
 ## 3. The PE32+ image
 
@@ -157,6 +242,44 @@ imports per DLL, the function table with each record's unwind codes).
 `llvm-readobj --file-headers --sections --coff-imports --unwind` reads the
 same file; there is no dumpbin on the test machine (no Visual Studio), so
 the fixture is pe_dump's own golden and the unit test's (§8).
+
+### 3.4 A DLL: `mote build --lib`
+
+`mote build --lib --host windows-x86_64 FILE [-o NAME.dll]` makes the
+program's `pub extern "C"` functions (docs/export.md §1) a DLL, with the
+C header of docs/export.md §4 beside it (`NAME.h`, `lib` dropped from the
+name as for a `.so`; `size_t` 64 bits, `c` structs laid out by Win64's C
+ABI). The default output is NAME.dll; any other suffix is refused (`-o`
+names a DLL, `NAME.dll`: Mote writes no COFF object). The roots are the
+exports; `#[thread]` and `#[isr]` fns are refused as for a `.so`
+(docs/export.md §11.3).
+
+The image is the executable's layout (§3) as `PE_DLL` (`Characteristics`
+with `IMAGE_FILE_DLL`, `ImageBase` 0x180000000, `DYNAMIC_BASE` and
+`HIGH_ENTROPY_VA`): no `_start` and no entry point (`AddressOfEntryPoint`
+0: the loader calls no `DllMain`, and there is nothing to set up before
+the first call), and an export directory naming each export by its C name
+at its thunk (§2.2), sorted for `GetProcAddress`'s binary search. The code
+is wholly rip-relative and no static holds an address, so the loader
+relocates nothing (no `.reloc`) wherever it places it. A DLL imports
+kernel32 for its runtime (a trap's line, the data stacks' reservation) and
+whatever `[c] shared` names, as an image does.
+
+The first call of an export of a program with data stacks reserves them
+(`__mote_lib_start`, from the export's thunk when `__mote_ds` is still 0:
+the reservation `_start` makes, §4.5), so a growing array in an export
+works from any caller. What the DLL does not do, as a `.so` does not
+(docs/export.md §11.3): no vectored exception handler (a guard hit is the
+caller's access violation), no console handler, one thread at a time. A
+failed check ends the process as an image's trap does: its line on stderr,
+`ExitProcess(128 + reason)`.
+
+`mote build --lib` prints the summary (`winlib.dll: a PE32+ DLL for the
+windows-x86_64 (Win64), exporting by name`, the sections, each export
+with its stack), then the DLL read back by `pe_dump` (its exports with
+ordinal, hint, RVA and name). An export's stack counts its kernel32 calls
+at the host's C bound (64 KB, docs/cabi.md §7) where it can trap, since a
+trap writes its line through `WriteFile`.
 
 ## 4. The runtime
 

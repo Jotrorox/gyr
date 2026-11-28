@@ -631,6 +631,8 @@ static uint32_t temp(struct lower *L, struct type *t, const char *name, span sp)
 
 /* ---- 4. functions -------------------------------------------------------- */
 
+static uint32_t unescape(struct node *x, uint8_t *out, uint32_t cap);
+
 static struct node *attr(struct node *fn, int kind)
 {
 	for (uint32_t i = 0; fn->attrs && i < fn->attrs->n; i++)
@@ -813,6 +815,12 @@ static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type 
 			g->c_stack = (uint32_t)n;
 		if (attr(fn, ATTR_C_LEAF))
 			g->flags |= IRF_CLEAF;
+		if ((a = attr(fn, ATTR_LINK)) && a->n == 1 && a->list[0]->kind == N_STRING) {
+			uint32_t cap = a->list[0]->sp.end - a->list[0]->sp.start + 1;
+			char *lib = arena_alloc(&L->ir->a, cap + 1);
+			lib[unescape(a->list[0], (uint8_t *)lib, cap)] = '\0';
+			g->c_lib = lib;
+		}
 	}
 	if (attr(fn, ATTR_C_CALLBACK))
 		g->flags |= IRF_CCALLBACK;

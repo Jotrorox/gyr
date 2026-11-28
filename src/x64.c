@@ -683,7 +683,10 @@ static const uint8_t arg_gprs[6] = {X64_RDI, X64_RSI, X64_RDX, X64_RCX, X64_R8, 
  * copy (docs/x64.md §3), and a larger result through the address in rdi. */
 void x64_compute_abi(const struct x64_ctx *C, const struct ir_func *f, struct x64_abi *a)
 {
-	(void)C;
+	if (x64_win(C) && (f->flags & IRF_EXTERN)) {   /* Windows's C functions (docs/windows.md §2.1) */
+		x64_win_compute_abi(f, a);
+		return;
+	}
 	memset(a, 0, sizeof *a);
 	a->np = f->nparams;
 	for (uint32_t i = 0; i < IR_MAX_ARGS + 1; i++)
@@ -1613,7 +1616,8 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 
 /* ---- The build ---------------------------------------------------------------- */
 
-struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *hm, unsigned flags)
+struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *hm, unsigned flags,
+			    const char *ident)
 {
 	if (!ir || !hm)
 		return NULL;
@@ -1628,6 +1632,9 @@ struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 							     : TLS_DEFAULT_CONNECTIONS;
 	img->host = hm;
 	img->check_roots = (flags & HOST_OPT_CHECK_ROOTS) != 0;
+	img->is_lib = (flags & HOST_OPT_LIB) != 0;
+	img->is_shared = img->is_lib && (flags & HOST_OPT_SHARED) != 0;
+	img->soname = ident;
 
 	struct x64_ctx C;
 	memset(&C, 0, sizeof C);
@@ -1674,9 +1681,13 @@ struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 	C.fn_idx = arena_alloc(C.a, (ir->nfuncs + 1) * sizeof *C.fn_idx);
 	C.abi = arena_alloc(C.a, (ir->nfuncs + 1) * sizeof *C.abi);
 
-	/* _start first: a static ELF's entry is the start of .text */
-	struct x64_fn *sfn = x64_new_fn(&C, "_start", NULL, &C.start_fn_idx);
-	sfn->is_start = 1;
+	/* _start first: a static ELF's entry is the start of .text; a DLL
+	 * has none (docs/windows.md §3.4) */
+	C.is_lib = img->is_lib;
+	if (!C.is_lib) {
+		struct x64_fn *sfn = x64_new_fn(&C, "_start", NULL, &C.start_fn_idx);
+		sfn->is_start = 1;
+	}
 
 	int start_found = 0;
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
@@ -1686,7 +1697,7 @@ struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 		x64_compute_abi(&C, f, &C.abi[i]);
 		if (f->flags & IRF_EXTERN) {
 			const char *cname = f->decl && f->decl->name ? f->decl->name : f->name;
-			C.fn_sym[i] = x64_add_import(&C, cname, NULL);
+			C.fn_sym[i] = x64_add_import(&C, cname, x64_win(&C) ? f->c_dll : NULL);
 			continue;
 		}
 		if (!(f->flags & IRF_LOWERED) || !f->nblocks) {
@@ -1718,13 +1729,20 @@ struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 		C.bss_test_verdict_sym = x64_add_bss(&C, 8u, 8u);
 	}
 
+	if (x64_win(&C))   /* the Win64 thunks of callbacks and exports (docs/windows.md §2.2) */
+		x64_win_thunk_syms(&C);
 	for (uint32_t i = 0; i < ir->nfuncs; i++)
 		if (C.fn_idx[i] != UINT32_MAX)
 			compile_func(&C, ir->funcs[i], C.fn_idx[i]);
+	if (x64_win(&C))
+		x64_win_thunks(&C);
 
-	x64_emit_start(&C);
+	if (!C.is_lib)
+		x64_emit_start(&C);
 	x64_emit_helpers(&C);
 	x64_finish_stack(&C);
+	if (C.is_lib)
+		x64_export_depths(&C);
 
 	if (C.errors || diag_error_count() || x64_link_and_emit(&C) != 0) {
 		a64_image_free(img);

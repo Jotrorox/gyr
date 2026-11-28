@@ -1,0 +1,103 @@
+function                                    bytes    frame
+_start                                         76        0
+main                                          189       80
+up                                             38        8
+up.win64                                      191      192
+__mote_w_exit                                  18       55
+__mote_fault                                  347      104
+__mote_w_write                                120      136
+
+text 979, rodata 31, data 0, bss 0, imports 11; image 3072 bytes
+
+windows-x86_64 image: PE32+ executable, 3072 bytes
+needed: ucrtbase.dll, user32.dll, kernel32.dll
+imports: qsort, CharUpperBuffA, strlen, SetErrorMode, SetUnhandledExceptionFilter, SetThreadStackGuarantee, ExitProcess, TerminateProcess, GetStdHandle, WriteFile, GetLastError (11, bound into the IAT)
+PE32+ IMAGE DUMP (3072 bytes)
+
+FILE HEADER VALUES
+            8664 machine (x64)
+               3 number of sections
+        00000000 time date stamp
+            00F0 size of optional header
+            0022 characteristics (EXE)
+
+OPTIONAL HEADER VALUES
+             20B magic # (PE32+)
+        00001000 entry point
+        00001000 base of code
+0000000140000000 image base
+        00001000 section alignment
+        00000200 file alignment
+        00004000 size of image
+        00000200 size of headers
+        0000FA2E checksum
+            0003 subsystem (Windows CUI)
+            8160 DLL characteristics
+
+SECTION HEADER #1
+   .text name
+     3D3 virtual size
+    1000 virtual address
+     400 size of raw data
+     200 file pointer to raw data
+60000020 flags
+
+SECTION HEADER #2
+  .rdata name
+     274 virtual size
+    2000 virtual address
+     400 size of raw data
+     600 file pointer to raw data
+40000040 flags
+
+SECTION HEADER #3
+  .pdata name
+      18 virtual size
+    3000 virtual address
+     200 size of raw data
+     A00 file pointer to raw data
+40000040 flags
+
+Section contains the following imports:
+
+  ucrtbase.dll
+    00002000 Import Address Table
+    000020E0 Import Name Table
+      [00002000]    0 qsort
+      [00002008]    0 strlen
+  user32.dll
+    00002018 Import Address Table
+    000020F8 Import Name Table
+      [00002018]    0 CharUpperBuffA
+  kernel32.dll
+    00002028 Import Address Table
+    00002108 Import Name Table
+      [00002028]    0 SetErrorMode
+      [00002030]    0 SetUnhandledExceptionFilter
+      [00002038]    0 SetThreadStackGuarantee
+      [00002040]    0 ExitProcess
+      [00002048]    0 TerminateProcess
+      [00002050]    0 GetStdHandle
+      [00002058]    0 WriteFile
+      [00002060]    0 GetLastError
+
+Function Table (.pdata / .xdata) (2 entries):
+  0000104C 00001109 00002230  ver=1 flags=0 prolog=0x09 codes=3
+    +0x09: SAVE_NONVOL RBX [RSP+0x40]
+    +0x04: ALLOC_SMALL 0x48
+  0000112F 000011EE 0000223C  ver=1 flags=0 prolog=0x56 codes=25
+    +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
+    +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
+    +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
+    +0x3B: SAVE_XMM128 XMM12 [RSP+0x60]
+    +0x34: SAVE_XMM128 XMM11 [RSP+0x50]
+    +0x2D: SAVE_XMM128 XMM10 [RSP+0x40]
+    +0x26: SAVE_XMM128 XMM9 [RSP+0x30]
+    +0x1F: SAVE_XMM128 XMM8 [RSP+0x20]
+    +0x18: SAVE_XMM128 XMM7 [RSP+0x10]
+    +0x12: SAVE_XMM128 XMM6 [RSP+0x0]
+    +0x0D: ALLOC_LARGE 0xA0
+    +0x06: PUSH_NONVOL RSI
+    +0x05: PUSH_NONVOL RDI
+    +0x01: PUSH_NONVOL RBP
+--- exit 0

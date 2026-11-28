@@ -5,7 +5,7 @@
 // completion port as the executor's wake source, CreateThread for the
 // workers, and the console's control events as the signals.
 
-use hal.host.{AbiKind, BoundaryKind, CpuFeatures, Errno, Host, HostArch, HostCaps, HostOs, ImageKind, LinkMode, SignalVec, ThreadModel, WakeKind}
+use hal.host.{AbiKind, BoundaryKind, CpuFeatures, Errno, Host, HostArch, HostCaps, HostOs, ImageKind, LinkMode, SharedLib, SignalVec, ThreadModel, WakeKind}
 
 pub const HOST: Host = Host {
     name: "windows-x86_64",
@@ -36,6 +36,27 @@ pub const HOST: Host = Host {
         avx512: false,
     },
 }
+
+// [c] shared's short names (docs/host.md §19.1, docs/windows.md §2.1): the
+// DLLs that ship with Windows. The C runtime is the Universal CRT's
+// ucrtbase.dll (strlen, qsort, the math functions); msvcrt.dll is the
+// older one, still there for programs that name it.
+pub const LIBS: [SharedLib; 14] = [
+    SharedLib { name: "c", file: "ucrtbase.dll" },
+    SharedLib { name: "m", file: "ucrtbase.dll" },
+    SharedLib { name: "ucrt", file: "ucrtbase.dll" },
+    SharedLib { name: "msvcrt", file: "msvcrt.dll" },
+    SharedLib { name: "kernel32", file: "kernel32.dll" },
+    SharedLib { name: "user32", file: "user32.dll" },
+    SharedLib { name: "gdi32", file: "gdi32.dll" },
+    SharedLib { name: "advapi32", file: "advapi32.dll" },
+    SharedLib { name: "shell32", file: "shell32.dll" },
+    SharedLib { name: "ole32", file: "ole32.dll" },
+    SharedLib { name: "ws2_32", file: "ws2_32.dll" },
+    SharedLib { name: "bcrypt", file: "bcrypt.dll" },
+    SharedLib { name: "ntdll", file: "ntdll.dll" },
+    SharedLib { name: "vulkan", file: "vulkan-1.dll" },
+]
 
 pub const CAPS: HostCaps = HostCaps {
     fpu32: true,

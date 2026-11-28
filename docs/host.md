@@ -201,7 +201,10 @@ SIGTERM 15). Its wrappers return the Win32 functions' own results (no
 rule), and its plain functions `errno_of`, `sys_read` and `sys_write`
 give std.os POSIX errnos by Linux's numbers. The x86-64 backend calls
 its imports with Win64's registers and shadow space (docs/windows.md §2)
-and writes a PE32+ image (§3 there).
+and writes a PE32+ image (§3 there); `extern "C"` functions of any DLL
+(`[c] shared`, `LIBS`, `#[link]`, §19.1), `#[c_callback]` fns through
+Win64 thunks, and DLLs of Mote code (`build --lib`) are docs/windows.md
+§2.1, §2.2 and §3.4.
 
 ## 4. `tools/syscall2mote`
 
@@ -1574,7 +1577,8 @@ loader binds them when the program starts. What the program imports
 decides its link: an image that imports is dynamic, one that does not is
 static (on Linux; every Mach-O is dynamic, §10). `mote size` says which
 (§19.5). The reverse direction, a Mote library loaded by a C program, is
-`mote build --lib -o libNAME.so|libNAME.dylib` (docs/export.md §11).
+`mote build --lib -o libNAME.so|libNAME.dylib` (docs/export.md §11), or
+`-o NAME.dll` on Windows (docs/windows.md §3.4).
 
 ### 19.1 `[c] shared` and the manifest's `LIBS`
 
@@ -1609,8 +1613,13 @@ then `[c] shared`'s files as written, then on Linux the C library (`LIBS`'
 `[target] link = "dynamic"` asks for; a program that names `[c] shared`
 and calls none of its functions gets a static image. `[c] shared` on a
 part is an error at the entry (a part links C as archives and objects,
-docs/cabi.md §7); on windows-x86_64 it is refused: a C function's DLL and
-its Win64 call are not written (docs/windows.md §7).
+docs/cabi.md §7). windows-x86_64's `LIBS` maps the short names of
+Windows's own DLLs (`c`, `m` and `ucrt` to `ucrtbase.dll`, `user32`,
+`ws2_32`, …); a PE import names its DLL, so each function's comes from
+`#[link("NAME")]` on its declaration or block (docs/cabi.md §1.1), or is
+the one library of `[c] shared` (docs/windows.md §2.1). Every PE image
+imports (kernel32 for its runtime), so `needed` there starts with
+`boundary_lib`.
 
 **The link.** After the pipeline, the driver (`host_backend_flags`)
 looks for an `extern "C"` function the program still calls (an unused

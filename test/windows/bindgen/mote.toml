@@ -1,0 +1,11 @@
+# test/windows/bindgen (docs/windows.md §2.1): use c.wincrt on Windows,
+# its functions imported from the one DLL [c] shared names.
+[package]
+name = "bindgen"
+
+[target]
+host = "windows-x86_64"
+
+[c]
+headers = ["include"]
+shared = ["ucrt"]

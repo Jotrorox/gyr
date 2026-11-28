@@ -455,9 +455,10 @@ current directory); no archive (`build --lib: for a host, -o names an
 object (NAME.o), which the host's C toolchain links; 'libcrc.a' is not
 one`). The roots are §2's: the exports, nothing else; each export's stack
 is `fn_depth` of the backend's analysis from it (docs/host.md §13.2),
-the runtime's own system-call stubs counting 1 KB. Refused: an x86-64 host
+the runtime's own system-call stubs counting 1 KB. Refused: linux-x86_64
 (`build --lib: host linux-x86_64: the x86-64 backend makes no relocatable
-objects or shared libraries yet; --lib takes the AArch64 hosts`), `[c]`
+objects or shared libraries for Linux yet; --lib takes the AArch64 hosts
+and Windows`; windows-x86_64 makes a DLL, docs/windows.md §3.4), `[c]`
 files (as §2), and what only an image's `_start` sets up (§11.3). A
 program with data stacks is a library too, since task 83: its exports
 reserve them lazily (§11.3). `-o libNAME.so` or `-o libNAME.dylib` makes a
@@ -532,6 +533,9 @@ gcc and by clang in a Debian arm64 container, and build.sh's whole
 bootstrap there.
 
 ## 11. Shared libraries on the AArch64 hosts
+
+(Windows's DLL, the same idea with a PE32+ image, an export directory and
+a Win64 thunk in front of each export, is docs/windows.md §3.4.)
 
 Phase 4 task 83. `mote build --lib --host linux-aarch64 FILE -o
 libNAME.so` makes an ELF64 shared object (`ET_DYN`), `--host macos-aarch64

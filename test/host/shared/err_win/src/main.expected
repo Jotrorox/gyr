@@ -1,0 +1,9 @@
+--- stderr
+main.mt:7:15: error: the program calls strlen, an extern "C" function, and a Windows image imports each function from a DLL it names: [c] shared names more than one, so say which with #[link("NAME")] on its declaration or its block (docs/windows.md §2.1)
+   7 | extern "C" fn strlen(s: &u8) -> usize
+     |               ^~~~~~
+main.mt:10:15: error: #[link("gdi32")] on GetStockObject names no library of [c] shared: name it there too, as shared = ["gdi32"] (docs/cabi.md §1.1)
+  10 | extern "C" fn GetStockObject(i: i32) -> usize
+     |               ^~~~~~~~~~~~~~
+2 errors generated.
+--- exit 1

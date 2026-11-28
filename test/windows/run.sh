@@ -10,12 +10,18 @@
 #  2. probe.mt's listing: a frame of more than a page probes its pages
 #     before rsp moves (docs/windows.md §4.5), against expected/probe.asm.txt;
 #     a thread's TLS read through gs, against expected/tls.asm.txt;
-#  3. with MOTE_WINDOWS (docs/windows.md §6): on the machine, hello, main's
+#  3. lib/winlib.mt as a DLL (docs/windows.md §3.4): mote build --lib's
+#     summary, the DLL read back and winlib.h, against expected/winlib.lib.txt;
+#  4. with MOTE_WINDOWS (docs/windows.md §6): on the machine, hello, main's
 #     status, an errno (a write to a handle that is not one), --statics, a
 #     trap, a fault (a load from address 0) as 128 + SIGSEGV, a data
 #     stack's guard, a recursion into main's stack's guard (plain: a fault;
 #     --check-roots: the trap naming it), and probe.mt, each against
-#     expected/NAME.run.txt; skipped with a line without it.
+#     expected/NAME.run.txt; cimport/ (C functions of four DLLs, callbacks,
+#     §2.1, §2.2) and bindgen/ (use c.wincrt); winlib.dll beside lib/use's
+#     image, which imports it (and its trap), and called from PowerShell's
+#     P/Invoke (lib/pinvoke.ps1), against expected/lib.run.txt; skipped
+#     with a line without it.
 #
 # usage: sh test/windows/run.sh MOTE ROOT     (UPDATE=1 rewrites the goldens)
 set -u
@@ -102,8 +108,51 @@ golden probe.asm.txt "$tmp/asm"
 	awk '/<__mote_thread_exit>:/ { on = 1 } on && n++ < 6' >"$tmp/tls"
 golden tls.asm.txt "$tmp/tls"
 
-# 3. on a Windows machine
+# 3. a Mote DLL (docs/windows.md §3.4): its summary, header and read-back
+mkdir -p "$tmp/lib"
+(cd "$tmp/lib" && "$mote" build --lib --host $h -o winlib.dll "$here/lib/winlib.mt" &&
+	cat winlib.h) >"$tmp/libsum" 2>&1
+golden winlib.lib.txt "$tmp/libsum"
+"$mote" build --host $h -o "$tmp/lib/use.exe" "$here/lib/use" >"$tmp/usebuild" 2>&1 ||
+	{ echo "FAIL lib/use: mote build:"; sed 's/^/  /' "$tmp/usebuild"; fail=$((fail + 1)); }
+cp "$here/lib/pinvoke.ps1" "$tmp/lib/"
+
+# windir NAME DIR PS: DIR copied to the Windows machine (a directory of its
+# own under MOTE_WIN_DIR, as remote.sh's plain path makes) and the
+# PowerShell commands PS run there, in it; their output and status against
+# NAME. For what one image over the runner cannot do: a DLL beside it.
+windir() {
+	wh=${MOTE_WIN_HOST:-mote-win}
+	wssh=${MOTE_WIN_SSH:-ssh}
+	wscp=$(printf '%s' "$wssh" | sed 's/^ssh/scp/')
+	wdir=${MOTE_WIN_DIR:-'C:\mote'}
+	wid=dir-$$-$(date +%s)
+	rm -rf "$tmp/$wid" && cp -R "$2" "$tmp/$wid"
+	# shellcheck disable=SC2086
+	bounded 120 $wscp -q -r -o LogLevel=ERROR "$tmp/$wid" "$wh:$(printf '%s' "$wdir" | tr '\\' '/')/" </dev/null
+	enc=$(printf "\$ProgressPreference = 'SilentlyContinue'\nSet-Location '%s\\\\%s'\n%s\n" "$wdir" "$wid" "$3" | iconv -f UTF-8 -t UTF-16LE | base64 | tr -d '\n')
+	# shellcheck disable=SC2086
+	bounded 300 $wssh -o LogLevel=ERROR "$wh" "powershell -NoProfile -NonInteractive -EncodedCommand $enc; \
+\$c = \$LASTEXITCODE; Set-Location \\; Remove-Item -Recurse -Force '$wdir\\$wid' -ErrorAction SilentlyContinue; exit \$c" \
+		</dev/null >"$tmp/out" 2>"$tmp/err"
+	code=$?
+	{
+		tr -d '\r' <"$tmp/out"
+		[ -s "$tmp/err" ] && { echo "--- stderr"; tr -d '\r' <"$tmp/err"; }
+		echo "--- exit $code"
+	} >"$tmp/actual"
+	golden "$1" "$tmp/actual"
+}
+
+# 4. on a Windows machine
 if [ -n "${MOTE_WINDOWS:-}" ]; then
+	# C functions of Windows's DLLs (docs/windows.md §2.1, §2.2)
+	run cimport.run.txt "$here" "$mote" run --host $h --until 20s cimport
+	run bindgen.run.txt "$here" "$mote" run --host $h --until 20s bindgen
+	# the DLL from a Mote image, its trap, and from PowerShell's P/Invoke
+	windir lib.run.txt "$tmp/lib" '.\use.exe; "exit $LASTEXITCODE"
+.\use.exe 0 2>&1 | ForEach-Object { "$_" }; "exit $LASTEXITCODE"
+& powershell -NoProfile -ExecutionPolicy Bypass -File .\pinvoke.ps1; exit $LASTEXITCODE'
 	cat >"$tmp/status.mt" <<'EOF'
 fn main() -> u8 {
     42

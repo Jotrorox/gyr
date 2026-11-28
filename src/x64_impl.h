@@ -81,7 +81,7 @@
 #define X64_ALTSTACK_SIZE      65536u
 #define X64_MINCORE_PAGES      4096u
 #define X64_SIGFRAME_STACK     (16u << 10)
-#define X64_UW_MAX             12u   /* a prologue's unwind operations (push rbp, the frame, saves) */
+#define X64_UW_MAX             16u   /* a prologue's unwind operations (push rbp, the frame, saves) */
 #define X64_WIN_PROBE          4080u /* a frame this large probes its pages on Windows (x64.c) */
 
 /* Value register classes (as a64_rclass). */
@@ -184,6 +184,7 @@ struct x64_abi {
 	uint8_t nwords[IR_MAX_ARGS + 1];
 	int8_t reg[IR_MAX_ARGS + 1];      /* the first register (a GPR or an XMM), -1 on the stack */
 	uint8_t reg2[IR_MAX_ARGS + 1];    /* a pair's second GPR */
+	uint8_t split[IR_MAX_ARGS + 1];   /* Win64: a pair's first word in r9, its second at stk_off */
 	uint32_t size[IR_MAX_ARGS + 1];
 	uint32_t stk_off[IR_MAX_ARGS + 1];
 	uint32_t stack_args;
@@ -231,6 +232,7 @@ enum x64_helper {
 	X64H_W_CLOCK,
 	X64H_W_FAULT,         /* the unhandled-exception filter: a fault as a signal's end */
 	X64H_W_CTRL,          /* the console control handler: the #[isr(SIG)] fns */
+	X64H_LIB_START,       /* a library's data stacks, on its first call (docs/export.md §11.3) */
 	X64H__COUNT
 };
 
@@ -409,6 +411,8 @@ struct x64_ctx {
 	const struct host_manifest *hm;
 	unsigned flags;
 	int check_roots;
+	int is_lib;               /* HOST_OPT_LIB: a DLL (docs/windows.md §3.4) */
+	uint32_t *wthunk_sym;     /* Windows: ir_func->mark -> its Win64 thunk's symbol, or UINT32_MAX */
 	int errors;
 
 	struct x64_fn *fns;
@@ -647,6 +651,10 @@ void x64_finish_threads(struct x64_ctx *C);
 int x64_win(const struct x64_ctx *C);          /* the host is Windows */
 extern const uint8_t x64_win_args[4];          /* rcx, rdx, r8, r9 */
 uint32_t x64_win_outgoing(uint32_t nargs);     /* a Win64 call's outgoing bytes, 16-aligned */
+void x64_win_compute_abi(const struct ir_func *f, struct x64_abi *a);   /* a C function's Win64 convention */
+void x64_win_thunk_syms(struct x64_ctx *C);
+void x64_export_depths(struct x64_ctx *C);    /* a library's exports' stacks (x64_rt.c) */
+void x64_win_thunks(struct x64_ctx *C);
 /* x64_em_syscall on Windows: a call of the primitive standing for system call nr */
 void x64_win_os_call(struct x64_ctx *C, uint32_t nr);
 void x64_win_helper(struct x64_ctx *C, enum x64_helper h);

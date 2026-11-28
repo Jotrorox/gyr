@@ -1,0 +1,27 @@
+crc32 "123456789" = 3421780262 (0xCBF43926 = 3421780262)
+crc32 "" = 0, calls = 2
+mix = 4277.75
+scale(1.5, 4, 0.25) = 6.25
+split: lo 22136, hi 4660, joined 305419896
+big: 7 14 21, summed 42
+huge: 10 11 12 13, summed 46
+span: 483
+sum of squares below 100000: 333328333350000
+100 / 7 = 14
+exit 0
+crc32 "123456789" = 3421780262 (0xCBF43926 = 3421780262)
+crc32 "" = 0, calls = 2
+mix = 4277.75
+scale(1.5, 4, 0.25) = 6.25
+split: lo 22136, hi 4660, joined 305419896
+big: 7 14 21, summed 42
+huge: 10 11 12 13, summed 46
+span: 483
+sum of squares below 100000: 333328333350000
+100 / 7 = 14
+mote: trap: div_zero
+exit 129
+P/Invoke: crc32 "123456789" = 0xCBF43926, calls = 1
+P/Invoke: mix = 4277.75
+P/Invoke: sum of squares below 1000 = 332833500
+--- exit 0

@@ -56,6 +56,8 @@ static uint64_t page_of(const struct x64_ctx *C)
 }
 
 /* Binds helper h's symbol to a new function, which becomes the current one. */
+static void emit_ds_map(struct x64_ctx *C);
+
 static struct x64_fn *helper_fn(struct x64_ctx *C, enum x64_helper h, const char *name)
 {
 	uint32_t idx = 0;
@@ -1005,6 +1007,11 @@ void x64_emit_helpers(struct x64_ctx *C)
 			case X64H_EXIT: emit_exit_helper(C); break;
 			case X64H_BENCH: emit_bench_helper(C); break;
 			case X64H_STACKS: emit_stacks_helper(C); break;
+			case X64H_LIB_START:   /* docs/export.md §11.3 */
+				helper_fn(C, X64H_LIB_START, "__mote_lib_start");
+				emit_ds_map(C);
+				x64_emit(C, XM_RET);
+				break;
 			case X64H_SIGMASK:
 				if (x64_win(C))
 					x64_win_sigmask_helper(C);
@@ -1360,6 +1367,18 @@ uint64_t x64_stack_bound(struct x64_ctx *C)
 			h = hd + X64_SIGFRAME_STACK;
 	}
 	return d == STACK_INF ? 0 : d + h + X64_RT_IMPORT_STACK;
+}
+
+/* Each export's worst-case stack (docs/export.md §10.1), its thunk's frame
+ * not counted: what C's caller must have room for below its call. */
+void x64_export_depths(struct x64_ctx *C)
+{
+	uint8_t *state = arena_alloc(C->a, C->nfns + 1u);
+	uint64_t *depth = arena_alloc(C->a, (C->nfns + 1u) * sizeof *depth);
+	memset(state, 0, C->nfns + 1u);
+	for (uint32_t i = 0; i < C->nfns; i++)
+		if (C->fns[i].is_export)
+			C->fns[i].depth = fn_depth(C, i, state, depth);
 }
 
 void x64_finish_stack(struct x64_ctx *C)

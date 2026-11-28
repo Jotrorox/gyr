@@ -52,6 +52,26 @@ The function's C symbol is its declared name, verbatim
 (`decl->name`): the name the vendor's documentation uses, whatever
 module declares it.
 
+### 1.1 `#[link("NAME")]`
+
+On a host, `#[link("NAME")]` on an `extern "C"` block or function names
+the shared library it is imported from: NAME is an entry of `[c] shared`
+(docs/host.md §19.1), a short name or a file name as written there. The
+block's attribute is each of its functions'. Anywhere else it is an
+error (`#[link] belongs on an extern "C" function or block: it names the
+shared library the C function is imported from`), and so is any argument
+but one non-empty string (`#[link] takes the name of a library of [c]
+shared: #[link("user32")]`); a NAME `[c] shared` does not hold is an error
+at the function after the pipeline (`#[link("gdi32")] on GetStockObject
+names no library of [c] shared: name it there too, as shared =
+["gdi32"]`), for the functions the program calls. A Windows image's
+import table names each function's DLL, so there it decides the import
+(docs/windows.md §2.1); ELF's and dyld's lookups find a function in any
+loaded library, so on Linux and macOS it is checked and changes nothing.
+`ir_func.c_lib` holds NAME, `ir_func.c_dll` the file the driver resolved
+(`host_backend_flags`). `test/types/ok_link.mt`, `err_link_place.mt`,
+`err_link_arg.mt`, `test/host/shared/err_win/`.
+
 ## 2. What crosses
 
 Every type in an extern signature, and in a `#[c_callback]` signature,

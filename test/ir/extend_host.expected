@@ -4,7 +4,7 @@ static @str.0: [u8; 10] in flash = "0123456789"
 static var @ds.top1: usize in ram = 268443624
 
 fn main() -> u8 main {
-  var %111 s: &ram [u8]
+  var %120 s: &ram [u8]
   slot $0 _: [u16; 3]
 bb0:
   %0: &mut ram usize = global @ds.top0
@@ -66,119 +66,134 @@ bb0:
   store.ram %30, %50
   %52: &mut ram u16 = elem %38, 0
   %53: usize = cast %52
-  %70: &ram u32 = cast %53
-  %71: &mut ram u32 = cast %45
-  %72: u32 = load.ram %70
-  store.ram %71, %72
-  %73: usize = add %53, 2
-  %74: usize = add %45, 2
-  %75: &ram u32 = cast %73
-  %76: &mut ram u32 = cast %74
-  %77: u32 = load.ram %75
-  store.ram %76, %77
-  %95: usize = add %42, 3
-  set_len %37, %95
-  %97: usize = load.ram %0
-  %98: usize = add %97, 7
-  %99: usize = and %98, -8
-  %100: usize = add %99, 4
-  store.ram %0, %100
-  %102: &mut ram u8 = elem %5, %99
-  %103: &mut ram [u8; ..1073741824] = cast %102
-  set_len %103, 0
-  %105: &mut ram [u8] = mkslice %7, 2, 9
-  %111: &ram [u8] = copy %105
-  %112: usize = len %111
-  %113: usize = len %103
-  %114: &mut ram u8 = elem %103, %113
-  %115: usize = cast %114
-  %117: usize = cast %5
-  %118: usize = sub %115, %117
-  %119: usize = add %118, %112
-  store.ram %0, %119
-  %121: &ram u8 = elem %111, 0
-  %122: usize = cast %121
-  %123: bool = ge %112, 8
-  cbr %123, bb1, bb5
+  %79: &ram u32 = cast %53
+  %80: &mut ram u32 = cast %45
+  %81: u32 = load.ram %79
+  store.ram %80, %81
+  %82: usize = add %53, 2
+  %83: usize = add %45, 2
+  %84: &ram u32 = cast %82
+  %85: &mut ram u32 = cast %83
+  %86: u32 = load.ram %84
+  store.ram %85, %86
+  %104: usize = add %42, 3
+  set_len %37, %104
+  %106: usize = load.ram %0
+  %107: usize = add %106, 7
+  %108: usize = and %107, -8
+  %109: usize = add %108, 4
+  store.ram %0, %109
+  %111: &mut ram u8 = elem %5, %108
+  %112: &mut ram [u8; ..1073741824] = cast %111
+  set_len %112, 0
+  %114: &mut ram [u8] = mkslice %7, 2, 9
+  %120: &ram [u8] = copy %114
+  %121: usize = len %120
+  %122: usize = len %112
+  %123: &mut ram u8 = elem %112, %122
+  %124: usize = cast %123
+  %126: usize = cast %5
+  %127: usize = sub %124, %126
+  %128: usize = add %127, %121
+  store.ram %0, %128
+  %130: &ram u8 = elem %120, 0
+  %131: usize = cast %130
+  %132: bool = ge %121, 8
+  cbr %132, bb1, bb7
 bb1:
-  %124: usize = sub %112, 8
-  %125: usize = copy 0
-  br bb2
+  %133: usize = sub %121, 8
+  %134: bool = le %121, 16
+  cbr %134, bb2, bb3
 bb2:
-  %126: bool = lt %125, %124
-  cbr %126, bb3, bb4
+  %135: &ram u64 = cast %131
+  %136: &mut ram u64 = cast %124
+  %137: u64 = load.ram %135
+  store.ram %136, %137
+  %138: usize = add %131, %133
+  %139: usize = add %124, %133
+  %140: &ram u64 = cast %138
+  %141: &mut ram u64 = cast %139
+  %142: u64 = load.ram %140
+  store.ram %141, %142
+  br bb13
 bb3:
-  %127: usize = add %122, %125
-  %128: usize = add %115, %125
-  %129: &ram u64 = cast %127
-  %130: &mut ram u64 = cast %128
-  %131: u64 = load.ram %129
-  store.ram %130, %131
-  %125: usize = add %125, 8
-  br bb2
+  %143: usize = copy 0
+  br bb4
 bb4:
-  %132: usize = add %122, %124
-  %133: usize = add %115, %124
-  %134: &ram u64 = cast %132
-  %135: &mut ram u64 = cast %133
-  %136: u64 = load.ram %134
-  store.ram %135, %136
-  br bb11
+  %144: bool = lt %143, %133
+  cbr %144, bb5, bb6
 bb5:
-  %137: bool = ge %112, 4
-  cbr %137, bb6, bb7
+  %145: usize = add %131, %143
+  %146: usize = add %124, %143
+  %147: &ram u64 = cast %145
+  %148: &mut ram u64 = cast %146
+  %149: u64 = load.ram %147
+  store.ram %148, %149
+  %143: usize = add %143, 8
+  br bb4
 bb6:
-  %138: usize = sub %112, 4
-  %139: &ram u32 = cast %122
-  %140: &mut ram u32 = cast %115
-  %141: u32 = load.ram %139
-  store.ram %140, %141
-  %142: usize = add %122, %138
-  %143: usize = add %115, %138
-  %144: &ram u32 = cast %142
-  %145: &mut ram u32 = cast %143
-  %146: u32 = load.ram %144
-  store.ram %145, %146
-  br bb11
+  %150: usize = add %131, %133
+  %151: usize = add %124, %133
+  %152: &ram u64 = cast %150
+  %153: &mut ram u64 = cast %151
+  %154: u64 = load.ram %152
+  store.ram %153, %154
+  br bb13
 bb7:
-  %147: bool = ge %112, 2
-  cbr %147, bb8, bb9
+  %155: bool = ge %121, 4
+  cbr %155, bb8, bb9
 bb8:
-  %148: usize = sub %112, 2
-  %149: &ram u16 = cast %122
-  %150: &mut ram u16 = cast %115
-  %151: u16 = load.ram %149
-  store.ram %150, %151
-  %152: usize = add %122, %148
-  %153: usize = add %115, %148
-  %154: &ram u16 = cast %152
-  %155: &mut ram u16 = cast %153
-  %156: u16 = load.ram %154
-  store.ram %155, %156
-  br bb11
+  %156: usize = sub %121, 4
+  %157: &ram u32 = cast %131
+  %158: &mut ram u32 = cast %124
+  %159: u32 = load.ram %157
+  store.ram %158, %159
+  %160: usize = add %131, %156
+  %161: usize = add %124, %156
+  %162: &ram u32 = cast %160
+  %163: &mut ram u32 = cast %161
+  %164: u32 = load.ram %162
+  store.ram %163, %164
+  br bb13
 bb9:
-  %157: bool = ge %112, 1
-  cbr %157, bb10, bb11
+  %165: bool = ge %121, 2
+  cbr %165, bb10, bb11
 bb10:
-  %158: usize = sub %112, 1
-  %159: usize = add %122, %158
-  %160: usize = add %115, %158
-  %161: &ram u8 = cast %159
-  %162: &mut ram u8 = cast %160
-  %163: u8 = load.ram %161
-  store.ram %162, %163
-  br bb11
+  %166: usize = sub %121, 2
+  %167: &ram u16 = cast %131
+  %168: &mut ram u16 = cast %124
+  %169: u16 = load.ram %167
+  store.ram %168, %169
+  %170: usize = add %131, %166
+  %171: usize = add %124, %166
+  %172: &ram u16 = cast %170
+  %173: &mut ram u16 = cast %171
+  %174: u16 = load.ram %172
+  store.ram %173, %174
+  br bb13
 bb11:
-  %164: usize = add %113, %112
-  set_len %103, %164
-  %106: usize = len %103
-  check_lt 0, %106 @17:5
-  %107: &mut ram u8 = elem %103, 0
-  %108: &mut ram usize = global @ds.top0
-  store.ram %108, %1
-  %109: &mut ram usize = global @ds.top1
-  store.ram %109, %31
-  %110: u8 = load.ram %107
-  ret %110
+  %175: bool = ge %121, 1
+  cbr %175, bb12, bb13
+bb12:
+  %176: usize = sub %121, 1
+  %177: usize = add %131, %176
+  %178: usize = add %124, %176
+  %179: &ram u8 = cast %177
+  %180: &mut ram u8 = cast %178
+  %181: u8 = load.ram %179
+  store.ram %180, %181
+  br bb13
+bb13:
+  %182: usize = add %122, %121
+  set_len %112, %182
+  %115: usize = len %112
+  check_lt 0, %115 @17:5
+  %116: &mut ram u8 = elem %112, 0
+  %117: &mut ram usize = global @ds.top0
+  store.ram %117, %1
+  %118: &mut ram usize = global @ds.top1
+  store.ram %118, %31
+  %119: u8 = load.ram %116
+  ret %119
 }
 --- exit 0

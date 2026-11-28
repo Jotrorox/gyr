@@ -15,7 +15,7 @@ Executing commands in 'TMP/serve.lldb'.
 (lldb) breakpoint delete --force
 All breakpoints removed. (1 breakpoint)
 (lldb) breakpoint set --file http.mt --line 32
-Breakpoint 2: where = http`serve.poll + 3112 [inlined] serve + 3064 at http.mt:32:15, address = 0x…
+Breakpoint 2: where = http`serve.poll + 2768 [inlined] serve + 2720 at http.mt:32:15, address = 0x…
 (lldb) run
 process N launched: 'TMP/http' (arm64)
 process N stopped

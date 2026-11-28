@@ -15,7 +15,7 @@ Executing commands in 'TMP/bits.lldb'.
 (lldb) breakpoint delete --force
 All breakpoints removed. (1 breakpoint)
 (lldb) breakpoint set --file small.mt --line 42
-Breakpoint 2: where = small`main + 240 at small.mt:42:8, address = 0x…
+Breakpoint 2: where = small`main + 228 at small.mt:42:8, address = 0x…
 (lldb) run
 process N launched: 'TMP/small' (arm64)
 process N stopped

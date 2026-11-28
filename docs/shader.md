@@ -847,17 +847,34 @@ The engine's Image is `{ source: [u8; ..65536] }`: Mote source for the
 shader's module, written for one shader (`S` its name):
 
 ```
-// hal.engines.cpu_lanes: shader particles (docs/shader.md §13)
+// hal.engines.cpu_lanes: shader particles, 4 lanes (docs/shader.md §13)
+use hal.engines.cpu_lanes as particles__rt
+
+pub type particles__F = simd<f32, 4>
+pub type particles__I = simd<i32, 4>
+pub type particles__U = simd<u32, 4>
+
 pub struct particles__Lanes {
-    frame: Frame,                  // a uniform's copy, made at the bind
-    ps: ?&mut [Particle],          // a storage buffer, the bound slice
+    frame: Frame,                        // a uniform's copy, made at the bind
+    ps: Option<&mut [Particle]>,         // a storage buffer, the bound slice
+    unused__: u8,
 }
-fn particles__load() -> particles__Lanes { … }
-fn particles__bind_frame(h: &mut particles__Lanes, v: &Frame) { h.frame = *v }
-fn particles__bind_ps(h: &mut particles__Lanes, v: &mut [Particle]) { h.ps = Some(v) }
-fn particles__run_step(h: &mut particles__Lanes, groups: u32) { … the kernel … }
-async fn particles__readback(h: &particles__Lanes) {}
+
+pub fn particles__load() -> particles__Lanes { … }
+pub fn particles__bind_frame(h: &mut particles__Lanes, v: &Frame) { h.frame = v }
+pub fn particles__bind_ps(h: &mut particles__Lanes, v: &mut [Particle]) { h.ps = Some(v) }
+pub async fn particles__readback(h: &particles__Lanes) {}
+pub fn particles__run_step(h: &mut particles__Lanes, groups: u32) { … the kernel … }
 ```
+
+`mote check --shaders` with an engine prints the whole source after the
+lane AST (`test/shader/lanes/source.expected`). When a binding's gpu
+struct is another module's, the compiler puts `use M.{Name}` before the
+engine's text, so the generated file names it as the shader's file does.
+A kernel names a value's components `tN_c` (temporaries) and `vK_c` (the
+lane AST's locals), each a scalar where it is uniform and a
+`simd<T, 4>` where it varies, and writes the lane AST's position of each
+statement as a comment.
 
 The **front end** reads it twice (`src/driver.c`, `front_end`): when the
 comptime pass of a program finds an engine's source that the program does
@@ -871,16 +888,25 @@ generated file is an engine's bug, printed at that file (`mote check
 (`--layout`, `--comptime`, …) go to a buffer that is printed only when no
 second pass follows.
 
-**The handle** (`Shader<S, Loaded>`) has the layout of `S__Lanes`, and
-`src/ir_lower.c` lowers each method to a call of the generated function:
+**The handle.** In the second pass `Shader<S, Loaded>` *is* the struct
+`S__Lanes` (`t_shader` in `src/types.c` gives the struct when the shader's
+module declares it), and the type checker turns each method into a call of
+the generated function before it types the call (`shader_glue_call` in
+`src/check.c`), so root inference, the call graph and the IR see ordinary
+calls (`src/ir_lower.c` has nothing of its own for them):
 
 | method | call |
 |---|---|
-| `S.load(…)` | `S__load()` (the argument, if any, evaluated and dropped) |
-| `h.bind(b = e, …)` | `S__bind_b(&mut h, e)` for each argument in order |
+| `S.load(…)` | `S__load()` (the device, a GPU engine's, is not evaluated) |
+| `h.bind(b = e, …)` | `S__bind_b(&mut h, e)` for each argument in order (the receiver, a place, named again for each) |
 | `h.dispatch(stage, groups = n)` | `S__run_stage(&mut h, n)` |
 | `h.submit()` | nothing |
 | `h.readback(&b)` | `S__readback(&h)`: a future that is ready at its first poll |
+
+The first pass checks what the user wrote (§3, §4: the types, the
+varyings, the bindings bound before a dispatch, root inference's view of
+a bind); the second checks the generated code, which an engine makes
+correct by construction.
 
 ## 14. Run time and `readback`
 

@@ -65,6 +65,10 @@ void warning_at(span sp, const char *fmt, ...) DIAG_PRINTF(2, 3);
 /* A warning without a source location (the simulator's run-time
  * warnings); counted like warning_at. */
 void warning_plain(const char *fmt, ...) DIAG_PRINTF(1, 2);
+/* While prefix is set, a warning outside the files whose name starts with
+ * it is neither printed nor counted: the second pass of a program whose
+ * shader engine writes source (docs/shader.md §13). NULL: off. */
+void diag_keep_warnings(const char *prefix);
 
 int diag_error_count(void);
 int diag_warning_count(void);

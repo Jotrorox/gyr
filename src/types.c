@@ -522,11 +522,39 @@ struct type *t_program(struct decl *d, int state, struct type *elem, uint32_t li
 
 /* A shader declaration's types (docs/shader.md §4): the declaration
  * itself (SH_DECL) and its handle Shader<S, Loaded> (SH_LOADED). */
+/* The handle's representation once the engine's source is part of the
+ * program (docs/shader.md §13): the struct S__Lanes of the shader's module,
+ * else NULL. */
+static struct decl *shader_rep(const struct decl *d)
+{
+	char buf[160];
+	if (!d->mod || !d->name)
+		return NULL;
+	snprintf(buf, sizeof buf, "%s__Lanes", d->name);
+	struct decl *r = symtab_get(&d->mod->items, intern_cstr(names, buf));
+	return r && r->kind == DK_STRUCT && r->node ? r : NULL;
+}
+
 struct type *t_shader(struct decl *d, int state)
 {
+	struct decl *rep = state == SH_LOADED ? shader_rep(d) : NULL;
+	if (rep)   /* the second pass: the handle is the engine's struct */
+		return t_named(TY_STRUCT, rep, NULL, 0);
 	struct type k = {.kind = TY_OPAQUE, .name = intern_cstr(names, state ? "Shader" : "shader"),
 			 .decl = d, .sub = (uint8_t)state};
 	return type_intern(&k);
+}
+
+struct decl *shader_of_rep(const struct type *t)
+{
+	const struct decl *r = t && t->kind == TY_STRUCT ? t->decl : NULL;
+	size_t n = r && r->name ? strlen(r->name) : 0;
+	if (n <= 7 || strcmp(r->name + n - 7, "__Lanes") || !r->mod)
+		return NULL;
+	char buf[160];
+	snprintf(buf, sizeof buf, "%.*s", (int)(n - 7), r->name);
+	struct decl *d = symtab_get(&r->mod->items, intern_cstr(names, buf));
+	return d && d->kind == DK_SHADER ? d : NULL;
 }
 
 struct type *t_unitq(const char *name)
@@ -2006,16 +2034,8 @@ int type_layout(struct type *t)
 				size = t->list[0]->size;
 				align = t->list[0]->align;
 			}
-		} else if (t->decl && t->decl->kind == DK_SHADER && t->sub == SH_LOADED &&
-			   t->decl->rep) {
-			/* a shader's handle: the struct its engine's code keeps
-			 * (docs/shader.md §13) */
-			if ((rc = type_layout(t->decl->rep)) == 0) {
-				size = t->decl->rep->size;
-				align = t->decl->rep->align;
-				var = t->decl->rep->varsize;
-			}
-		} else if (t->decl) {  /* a program's handle: its engine knows its place */
+		} else if (t->decl) {  /* a program's or shader's handle (until its engine's
+					* struct stands for it, docs/shader.md §13) */
 			size = 0;
 			align = 1;
 		} else {  /* Str: a view */

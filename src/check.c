@@ -1534,12 +1534,142 @@ static void sh_bind_call(struct tc *c, struct node *x, struct decl *d)
 		args_loose(c, x);
 }
 
+/* ---- the second pass (docs/shader.md §13): a handle's method as a call
+ * of the function the engine's source declares for it ----------------- */
+
+static struct node *sh_node(struct tc *c, int kind, span sp)
+{
+	struct node *x = arena_alloc(&c->p->a, sizeof *x);
+	memset(x, 0, sizeof *x);
+	x->kind = (uint16_t)kind;
+	x->sp = sp;
+	return x;
+}
+
+/* The generated function S__WHAT[_ARG] of shader d, as a callee; NULL when
+ * the engine's source has none. */
+static struct node *sh_glue(struct tc *c, struct decl *d, const char *what, const char *arg,
+			    span sp)
+{
+	char buf[200];
+	snprintf(buf, sizeof buf, "%s__%s%s%s", d->name, what, arg ? "_" : "", arg ? arg : "");
+	const char *name = intern_cstr(&c->p->names, buf);
+	struct decl *fd = d->mod ? symtab_get(&d->mod->items, name) : NULL;
+	if (!fd || fd->kind != DK_FN) {
+		error_at(sp, "the source engine '%s' made for shader '%s' has no fn %s (an engine's bug, "
+			 "docs/shader.md §13)", "cpu_lanes", d->name, buf);
+		return NULL;
+	}
+	struct node *f = sh_node(c, N_IDENT, sp);
+	f->name = name;
+	f->decl = fd;
+	return f;
+}
+
+/* A copy of a place expression (a handle's receiver, used once a call). */
+static struct node *sh_clone(struct tc *c, const struct node *x, int depth)
+{
+	struct node *y = sh_node(c, x->kind, x->sp);
+	*y = *x;
+	if (depth < 32 && (x->kind == N_MEMBER || x->kind == N_INDEX || x->kind == N_PAREN ||
+			   x->kind == N_UNARY) && x->a)
+		y->a = sh_clone(c, x->a, depth + 1);
+	return y;
+}
+
+static struct node *sh_call(struct tc *c, struct node *fn, struct node *recv, int mut,
+			    struct node *arg, span sp)
+{
+	struct node *x = sh_node(c, N_CALL, sp), *amp = sh_node(c, N_UNARY, recv->sp);
+	amp->op = TOK_AMP;
+	amp->flags = mut ? NF_MUT : 0;
+	amp->a = sh_clone(c, recv, 0);
+	x->a = fn;
+	x->n = arg ? 2 : 1;
+	x->list = arena_alloc(&c->p->a, x->n * sizeof *x->list);
+	x->list[0] = amp;
+	if (arg)
+		x->list[1] = arg;
+	return x;
+}
+
+static struct type *shader_glue_call(struct tc *c, struct node *x, struct decl *d,
+				     struct type *want)
+{
+	struct node *callee = x->a, *recv = callee->a, *fn;
+	const char *m = callee->name;
+	if (!strcmp(m, "load")) {   /* the device is the GPU engines' */
+		if (!(fn = sh_glue(c, d, "load", NULL, callee->nsp)))
+			return t_error;
+		x->a = fn;
+		x->n = 0;
+		x->list = NULL;
+		return expr(c, x, want);
+	}
+	if (!strcmp(m, "bind")) {
+		struct node *calls[SHADER_MAX_BINDINGS];
+		uint32_t k = 0;
+		for (uint32_t i = 0; i < x->n && k < SHADER_MAX_BINDINGS; i++) {
+			struct node *a = x->list[i];
+			if (a->kind != N_NAMED_ARG || !(fn = sh_glue(c, d, "bind", a->name, a->sp)))
+				return t_error;
+			calls[k++] = sh_call(c, fn, recv, 1, a->a, a->sp);
+		}
+		if (k == 1) {
+			*x = *calls[0];
+		} else {
+			x->kind = N_BLOCK;
+			x->a = x->b = NULL;
+			x->n = k;
+			x->list = arena_alloc(&c->p->a, (k ? k : 1) * sizeof *x->list);
+			memcpy(x->list, calls, k * sizeof *calls);
+		}
+		return expr(c, x, want);
+	}
+	if (!strcmp(m, "dispatch")) {
+		struct node *stage = NULL, *groups = NULL;
+		for (uint32_t i = 0; i < x->n; i++) {
+			struct node *a = x->list[i];
+			if (a->kind == N_NAMED_ARG)
+				groups = a->a;
+			else if (!stage)
+				stage = a;
+			else
+				groups = a;
+		}
+		if (!stage || !groups || stage->kind != N_IDENT ||
+		    !(fn = sh_glue(c, d, "run", stage->name, stage->sp)))
+			return t_error;
+		*x = *sh_call(c, fn, recv, 1, groups, x->sp);
+		return expr(c, x, want);
+	}
+	if (!strcmp(m, "readback")) {
+		if (!(fn = sh_glue(c, d, "readback", NULL, callee->nsp)))
+			return t_error;
+		*x = *sh_call(c, fn, recv, 0, NULL, x->sp);
+		return expr(c, x, want);
+	}
+	if (!strcmp(m, "submit")) {   /* every method completed already (§14) */
+		x->kind = N_BLOCK;
+		x->a = x->b = NULL;
+		x->n = 0;
+		x->list = NULL;
+		return expr(c, x, want);
+	}
+	error_at(callee->nsp, "shader '%s' on engine 'cpu_lanes' has no method '%s' (docs/shader.md "
+		 "§12.6)", d->name, m);
+	return t_error;
+}
+
 /* The handle's methods (docs/shader.md §4). */
 static struct type *shader_method(struct tc *c, struct node *x, struct type *t)
 {
 	struct node *callee = x->a;
 	const char *m = callee->name;
 	struct decl *d = t->decl;
+	if (t->sub == SH_DECL && !strcmp(m, "load") && x->n <= 1 &&
+	    t_shader(d, SH_LOADED)->kind == TY_STRUCT)
+		return shader_glue_call(c, x, d, NULL);
 	if (t->sub == SH_DECL) {
 		if (strcmp(m, "load")) {
 			error_at(callee->nsp, "%s has no method '%s'; its method is load", tys(t), m);
@@ -2007,6 +2137,9 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 		return program_method(c, x, t);
 	if (t->kind == TY_OPAQUE && t->decl && t->decl->kind == DK_SHADER)
 		return shader_method(c, x, t);
+	struct decl *shd = shader_of_rep(t);
+	if (shd)   /* the second pass: the engine's struct stands for the handle */
+		return shader_glue_call(c, x, shd, want);
 	/* a stage name the resolver left for a shader's handle (resolve.c):
 	 * on any other receiver it names nothing */
 	if (!strcmp(m, "dispatch") || !strcmp(m, "draw"))

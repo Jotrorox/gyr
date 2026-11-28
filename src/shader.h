@@ -52,10 +52,15 @@ int shader_any(const struct program *p);
 struct ct_ev;
 void shader_bodies(struct ct_ev *ev, struct program *p, int dump, FILE *out);
 
-/* The engine every shader of the program runs on (docs/shader.md §11.1):
- * "cpu_lanes", "spirv", or "" for none; and loads its module. Called by
- * the driver before the program is resolved. */
+/* Chooses the engine every shader of the program runs on (docs/shader.md
+ * §11.1): "cpu_lanes", "spirv", or "" for none; and loads its module.
+ * Called by the driver before the program is resolved. */
 void shader_engines_load(struct program *p);
+/* The engine shader_engines_load chose ("" none). */
+const char *shader_engine(const struct program *p);
+/* Did an engine make source the program does not hold yet, so that the
+ * program is to be loaded again with it (docs/shader.md §13)? */
+int shader_reload(const struct program *p);
 
 /* The Mote source the engines made for the shaders of the program, which
  * the driver adds to their modules on the second pass (docs/shader.md
@@ -69,12 +74,6 @@ struct shader_source {
 /* The sources of this pass: *n of them, valid until the program is freed. */
 const struct shader_source *shader_sources(const struct program *p, uint32_t *n);
 
-/* The generated function of shader d's engine for a handle's method
- * (docs/shader.md §13): "S__load", "S__bind_B", "S__run_STAGE",
- * "S__readback", looked up in the shader's module; NULL when there is
- * none (no engine source, or the pass before it). */
-struct decl *shader_glue(const struct program *p, const struct decl *d, const char *what,
-			 const char *arg);
 
 /* mote size --shader NAME (docs/shader.md §15): the per-stage table, the
  * functions' bytes from size(fn name) (0: unknown). */

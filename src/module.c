@@ -903,6 +903,12 @@ int program_load_deps(struct program *p, const char *const *files, int nfiles, c
 struct node *program_add_root_text(struct program *p, const char *name, const char *text,
 				   size_t len)
 {
+	return program_add_text(p, p->mods[0], name, text, len);
+}
+
+struct node *program_add_text(struct program *p, struct module *m, const char *name,
+			      const char *text, size_t len)
+{
 	int before = diag_error_count();
 	uint32_t file = diag_add_file(name, text, len);
 	uint32_t n;
@@ -910,7 +916,6 @@ struct node *program_add_root_text(struct program *p, const char *name, const ch
 	struct node *root = parse_file(&p->a, &p->names, file, toks, n);
 	if (diag_error_count() != before)
 		p->parse_errors++;
-	struct module *m = p->mods[0];
 	add_file(m, root);
 	declare_items(p, m, root);
 	uint32_t first = p->nmods;

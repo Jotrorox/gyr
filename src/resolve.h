@@ -73,9 +73,6 @@ struct decl {
 	/* DK_REG: its fields and their access, set by the type checker
 	 * (types.h); its address is val, set by the comptime interpreter. */
 	struct reg_info *reg;
-	/* DK_SHADER: the handle's representation, the struct its engine's
-	 * generated code declares (docs/shader.md §13); NULL before. */
-	struct type *rep;
 };
 
 /* Open-addressing map from interned name to decl. */
@@ -438,6 +435,9 @@ struct module *program_add_module(struct program *p, const char *dotted);
  * imports are bound, loading what they name. Returns its tree. */
 struct node *program_add_root_text(struct program *p, const char *name, const char *text,
 				   size_t len);
+/* The same for module m (a shader engine's generated source, docs/shader.md §13). */
+struct node *program_add_text(struct program *p, struct module *m, const char *name,
+			      const char *text, size_t len);
 
 void program_free(struct program *p);
 

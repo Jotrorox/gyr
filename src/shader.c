@@ -804,9 +804,9 @@ struct sh_state {
 	struct sh_use v[64];
 	uint32_t n;
 	char engine[16];             /* the program's shader engine, "" none */
-	struct module *eng;
 	struct shader_source src[64];
 	uint32_t nsrc;
+	int reload;                  /* a source the program does not hold yet (§13) */
 };
 
 /* ---- reading the lane AST ------------------------------------------------------------ */
@@ -1172,6 +1172,163 @@ static void calls_check(struct program *p, struct sh_state *st)
 		}
 }
 
+/* ---- the engine (docs/shader.md §11, §13) ------------------------------------------ */
+
+/* Every S.load(…): the shader is loaded. */
+static void load_walk(struct sh_state *st, struct node *x, int depth)
+{
+	if (!x || depth > 400)
+		return;
+	if (x->kind == N_CALL && x->a && x->a->kind == N_MEMBER && x->a->name &&
+	    !strcmp(x->a->name, "load") && x->a->a) {
+		const struct type *t = x->a->a->ty;
+		struct sh_use *u = t && t->kind == TY_OPAQUE && t->decl && t->decl->kind == DK_SHADER &&
+			t->sub == SH_DECL ? use_of(st, t->decl) : NULL;
+		if (u && !u->load)
+			u->load = x;
+	}
+	load_walk(st, x->a, depth + 1);
+	load_walk(st, x->b, depth + 1);
+	load_walk(st, x->c, depth + 1);
+	load_walk(st, x->d, depth + 1);
+	for (uint32_t i = 0; i < x->n; i++)
+		load_walk(st, x->list[i], depth + 1);
+}
+
+/* The gpu structs a type reaches that another module than m declares. */
+static void foreign_structs(const struct type *t, const struct module *m, const struct decl **out,
+			    uint32_t *n, int depth)
+{
+	if (!t || depth > 16)
+		return;
+	if (t->kind == TY_REF || t->kind == TY_ARRAY || t->kind == TY_SIMD) {
+		foreign_structs(t->a, m, out, n, depth + 1);
+		return;
+	}
+	if (t->kind != TY_STRUCT || !t->decl)
+		return;
+	for (uint32_t i = 0; i < *n; i++)
+		if (out[i] == t->decl)
+			return;
+	if (t->decl->mod != m && *n < 16)
+		out[(*n)++] = t->decl;
+	struct type *ft[256];
+	uint32_t offs[256], k = type_fields((struct type *)t, ft, offs, 256);
+	for (uint32_t i = 0; i < k; i++)
+		foreign_structs(ft[i], m, out, n, depth + 1);
+}
+
+/* The generated file's name: "<shader NAME>" ("<shader M.NAME>" in a
+ * module other than the root's). */
+static void source_name(const struct program *p, const struct sh_use *u, char *buf, size_t n)
+{
+	if (u->mod == p->mods[0])
+		snprintf(buf, n, "<shader %s>", u->x->name);
+	else
+		snprintf(buf, n, "<shader %s.%s>", u->mod->name, u->x->name);
+}
+
+/* The text of the file of module m named name, or NULL. */
+static const struct source_file *module_file(const struct module *m, const char *name)
+{
+	for (uint32_t i = 0; i < m->nfiles; i++) {
+		const struct node *root = m->files[i].root;
+		const struct source_file *f = root ? diag_file(root->sp.file) : NULL;
+		if (f && f->name && !strcmp(f->name, name))
+			return f;
+	}
+	return NULL;
+}
+
+/* The engine's source of shader u: the uses of the structs of other
+ * modules its bindings reach, then the Image's text (§13); onto the
+ * sources, and the program asked to load again when it does not hold it. */
+static void keep_source(struct lib *L, struct sh_state *st, struct sh_use *u, const struct cval *src)
+{
+	const struct decl *fs[16];
+	uint32_t nfs = 0;
+	for (uint32_t i = 0; i < u->x->n; i++)
+		if (u->x->list[i]->kind == N_SH_BIND)
+			foreign_structs(u->x->list[i]->ty, u->mod, fs, &nfs, 0);
+	size_t len = 0, cap = arr_len(src) + 128 * (nfs + 1);
+	char *text = arena_alloc(&L->p->a, cap + 1);
+	for (uint32_t i = 0; i < nfs; i++)
+		len += (size_t)snprintf(text + len, cap - len, "use %s.{%s}\n", fs[i]->mod->name,
+					fs[i]->name);
+	for (uint32_t i = 0; i < arr_len(src) && len < cap; i++)
+		text[len++] = (char)src->u.agg.e[i].u.i;
+	text[len] = 0;
+	if (st->nsrc == 64)
+		return;
+	char name[256];
+	source_name(L->p, u, name, sizeof name);
+	struct shader_source *s = &st->src[st->nsrc++];
+	s->module = u->mod->name;
+	s->name = arena_alloc(&L->p->a, strlen(name) + 1);
+	memcpy((char *)s->name, name, strlen(name) + 1);
+	s->text = text;
+	s->len = len;
+	const struct source_file *f = module_file(u->mod, name);
+	if (!f || f->len != len || memcmp(f->text, text, len))
+		st->reload = 1;
+}
+
+/* lower(h: &Header, l: &Lanes) -> Image of shader u's engine. */
+static void lower_shader(struct lib *L, struct sh_state *st, struct sh_use *u, struct module *eng)
+{
+	struct decl *fd = lib_fn(L, eng, "lower", 0);
+	if (!fd || fd->ty->n != 2 || fd->ty->list[0]->kind != TY_REF ||
+	    fd->ty->list[1]->kind != TY_REF) {
+		error_at(u->x->aux, "engine '%s' (%s) has no fn lower(h: &Header, l: &Lanes) -> Image "
+			 "(docs/shader.md §11)", st->engine, eng->name);
+		return;
+	}
+	ct_begin(L->ev, u->x->sp, "the lowering of shader", u->x->name, eng);
+	struct cval *a[2] = {ct_ref(L->ev, u->hdr, fd->ty->list[0], u->x->sp),
+			     ct_ref(L->ev, u->lanes, fd->ty->list[1], u->x->sp)};
+	struct cval *img = a[0] && a[1] ? ct_call(L->ev, u->x->aux, fd->node, a, 2) : NULL;
+	if (!img || ct_failed(L->ev))
+		return;
+	u->img = ct_keep(L->ev, img, u->x->sp);
+	const struct cval *src = get(u->img, "source");
+	if (src && src->kind == CV_ARRAY)
+		keep_source(L, st, u, src);
+}
+
+/* Each call of a handle's method to the engine's optional
+ * check_call(h: &Header, l: &Lanes, call: &Call) (§11). */
+static void check_calls(struct lib *L, struct sh_state *st, struct module *eng, struct node *x,
+			int depth)
+{
+	if (!x || depth > 400)
+		return;
+	struct node *callee = x->kind == N_CALL ? x->a : NULL;
+	struct sh_use *u = callee && callee->kind == N_MEMBER && callee->name
+		? handle_of(st, callee->a) : NULL;
+	struct decl *fd = u && u->lanes ? lib_fn(L, eng, "check_call", 0) : NULL;
+	if (fd && fd->ty->n == 3 && fd->ty->list[2]->kind == TY_REF &&
+	    fd->ty->list[2]->a->kind == TY_STRUCT) {
+		struct lib E = *L;
+		E.at = callee->nsp;
+		ct_begin(L->ev, callee->nsp, "the call of", callee->name, eng);
+		struct cval *cv = new_struct(&E, fd->ty->list[2]->a);
+		if (cv && !set_text(&E, cv, "method", callee->name, strlen(callee->name)) &&
+		    !set_span(&E, cv, "sp", callee->nsp)) {
+			struct cval *a[3] = {ct_ref(L->ev, u->hdr, fd->ty->list[0], callee->nsp),
+					     ct_ref(L->ev, u->lanes, fd->ty->list[1], callee->nsp),
+					     ct_ref(L->ev, cv, fd->ty->list[2], callee->nsp)};
+			if (a[0] && a[1] && a[2])
+				ct_call(L->ev, callee->nsp, fd->node, a, 3);
+		}
+	}
+	check_calls(L, st, eng, x->a, depth + 1);
+	check_calls(L, st, eng, x->b, depth + 1);
+	check_calls(L, st, eng, x->c, depth + 1);
+	check_calls(L, st, eng, x->d, depth + 1);
+	for (uint32_t i = 0; i < x->n; i++)
+		check_calls(L, st, eng, x->list[i], depth + 1);
+}
+
 /* ---- the pass ---------------------------------------------------------------------- */
 
 static struct module *find_module(struct program *p, const char *name)
@@ -1256,6 +1413,25 @@ static void dump_shader(struct lib *L, struct sh_use *u, FILE *out, const char *
 	}
 }
 
+/* With an engine that writes source: that source, as the program holds it
+ * (docs/shader.md §6, §13). */
+static void dump_source(struct sh_state *st, struct sh_use *u, FILE *out)
+{
+	for (uint32_t i = 0; i < st->nsrc; i++) {
+		const struct shader_source *s = &st->src[i];
+		if (strcmp(s->module, u->mod->name) || !strstr(s->name, u->x->name))
+			continue;
+		uint32_t lines = 0;
+		for (size_t k = 0; k < s->len; k++)
+			lines += s->text[k] == '\n';
+		fprintf(out, "  engine %s: %s, %u lines of Mote\n", st->engine, s->name, lines);
+		fwrite(s->text, 1, s->len, out);
+		if (s->len && s->text[s->len - 1] != '\n')
+			fputc('\n', out);
+		fprintf(out, "  end of %s\n", s->name);
+	}
+}
+
 static struct module *std_shader(struct program *p)
 {
 	for (uint32_t i = 0; i < p->nmods; i++)
@@ -1310,7 +1486,35 @@ void shader_bodies(struct ct_ev *ev, struct program *p, int dump, FILE *out)
 	if (diag_error_count())
 		return;
 	calls_check(p, st);
-	if (!dump || diag_error_count())
+	/* each loaded shader on its engine (§11): a shader never loaded needs
+	 * none, as a function never called needs no code (dumped: lowered) */
+	char dotted[64];
+	snprintf(dotted, sizeof dotted, "hal.engines.%s", st->engine);
+	struct module *eng = st->engine[0] ? find_module(p, dotted) : NULL;
+	st->nsrc = 0;
+	st->reload = 0;
+	for (uint32_t i = 0; i < p->nmods; i++)
+		for (uint32_t j = 0; j < p->mods[i]->nfiles; j++)
+			load_walk(st, p->mods[i]->files[j].root, 0);
+	for (uint32_t i = 0; st->engine[0] && i < st->n && !diag_error_count(); i++) {
+		struct sh_use *u = &st->v[i];
+		if (!u->lanes || (!u->load && !dump))
+			continue;
+		L.at = u->x->aux;
+		if (!eng) {
+			error_at(u->load ? u->load->a->nsp : u->x->aux, "shader '%s' needs engine '%s', which "
+				 "the standard library loaded here does not have (std/hal/engines/%s, "
+				 "docs/shader.md §11.1)", u->x->name, st->engine, st->engine);
+			continue;
+		}
+		lower_shader(&L, st, u, eng);
+	}
+	if (eng && !diag_error_count())
+		for (uint32_t i = 0; i < p->nmods; i++)
+			for (uint32_t j = 0; j < p->mods[i]->nfiles; j++)
+				check_calls(&L, st, eng, p->mods[i]->files[j].root, 0);
+	/* a second pass follows (src/driver.c): the dump is that pass's */
+	if (!dump || diag_error_count() || st->reload)
 		return;
 	for (uint32_t i = 0; i < st->n; i++) {
 		struct sh_use *u = &st->v[i];
@@ -1319,13 +1523,69 @@ void shader_bodies(struct ct_ev *ev, struct program *p, int dump, FILE *out)
 			snprintf(prefix, sizeof prefix, "%s.", u->mod->name);
 		L.at = u->x->aux;
 		dump_shader(&L, u, out, prefix);
+		dump_source(st, u, out);
 	}
 	(void)find_module;
 }
 
+/* Does a loaded module's name start with prefix? */
+static const struct module *mod_prefixed(const struct program *p, const char *prefix)
+{
+	for (uint32_t i = 0; i < p->nmods; i++)
+		if (!strncmp(p->mods[i]->name, prefix, strlen(prefix)))
+			return p->mods[i];
+	return NULL;
+}
+
+/* The host manifest's CAPS.gpu, read from its syntax: the driver needs it
+ * before the program is resolved (as program.c reads CAPS.programs). */
+static int caps_gpu(const struct module *m)
+{
+	for (uint32_t f = 0; m && f < m->nfiles; f++) {
+		const struct node *root = m->files[f].root;
+		for (uint32_t k = 0; root && k < root->n; k++) {
+			const struct node *x = root->list[k], *lit = x->c;
+			if (x->kind != N_BINDING || !x->a || !x->a->name || strcmp(x->a->name, "CAPS") ||
+			    !lit || lit->kind != N_STRUCT_LIT)
+				continue;
+			for (uint32_t j = 0; j < lit->n; j++) {
+				const struct node *fi = lit->list[j];
+				if (fi->kind == N_FIELD_INIT && fi->name && !strcmp(fi->name, "gpu") && fi->a &&
+				    fi->a->kind == N_BOOL)
+					return fi->a->op == TOK_KW_TRUE;
+			}
+		}
+	}
+	return 0;
+}
+
 void shader_engines_load(struct program *p)
 {
-	(void)p;
+	struct sh_state *st = state_of(p);
+	const struct module *host = mod_prefixed(p, "hal.hosts.");
+	const char *e = "";
+	if (p->test_image)
+		e = "cpu_lanes";   /* mote test: no GPU (§11.1) */
+	else if (host)
+		e = caps_gpu(host) ? "spirv" : "cpu_lanes";
+	else if (mod_prefixed(p, "hal.devices."))
+		e = "cpu_lanes";
+	snprintf(st->engine, sizeof st->engine, "%s", e);
+	if (*e) {
+		char dotted[64];
+		snprintf(dotted, sizeof dotted, "hal.engines.%s", e);
+		program_add_module(p, dotted);
+	}
+}
+
+const char *shader_engine(const struct program *p)
+{
+	return p->shaders ? p->shaders->engine : "";
+}
+
+int shader_reload(const struct program *p)
+{
+	return p->shaders && p->shaders->reload;
 }
 
 const struct shader_source *shader_sources(const struct program *p, uint32_t *n)
@@ -1333,16 +1593,6 @@ const struct shader_source *shader_sources(const struct program *p, uint32_t *n)
 	const struct sh_state *st = p->shaders;
 	*n = st ? st->nsrc : 0;
 	return st ? st->src : NULL;
-}
-
-struct decl *shader_glue(const struct program *p, const struct decl *d, const char *what,
-			 const char *arg)
-{
-	(void)p;
-	(void)d;
-	(void)what;
-	(void)arg;
-	return NULL;
 }
 
 int shader_print_size(const struct program *p, const char *name, shader_fn_size size, void *ctx,

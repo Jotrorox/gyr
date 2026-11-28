@@ -773,6 +773,61 @@ static void print_cache(const struct ir_cache *c, const char *why)
 		       c->stats.misses, c->stats.poisoned, c->stats.uncached);
 }
 
+/* The sources the shader engines made in the first pass of a program,
+ * kept across the program's second load (docs/shader.md §13). */
+#define GEN_MAX 64
+static struct {
+	char *module, *name, *text;
+	size_t len;
+} gen_src[GEN_MAX];
+static uint32_t ngen_src;
+
+static void gen_clear(void)
+{
+	for (uint32_t i = 0; i < ngen_src; i++) {
+		free(gen_src[i].module);
+		free(gen_src[i].name);
+		free(gen_src[i].text);
+	}
+	ngen_src = 0;
+}
+
+static char *dup_n(const char *s, size_t n)
+{
+	char *d = malloc(n + 1);
+	if (!d)
+		abort();
+	memcpy(d, s, n);
+	d[n] = 0;
+	return d;
+}
+
+static void gen_keep(const struct program *p)
+{
+	uint32_t n;
+	const struct shader_source *s = shader_sources(p, &n);
+	gen_clear();
+	for (uint32_t i = 0; i < n && i < GEN_MAX; i++) {
+		gen_src[i].module = dup_n(s[i].module, strlen(s[i].module));
+		gen_src[i].name = dup_n(s[i].name, strlen(s[i].name));
+		gen_src[i].text = dup_n(s[i].text, s[i].len);
+		gen_src[i].len = s[i].len;
+		ngen_src++;
+	}
+}
+
+/* The kept sources, each a file of its shader's module. */
+static void gen_add(struct program *p)
+{
+	for (uint32_t i = 0; i < ngen_src; i++)
+		for (uint32_t j = 0; j < p->nmods; j++)
+			if (!strcmp(p->mods[j]->name, gen_src[i].module)) {
+				program_add_text(p, p->mods[j], gen_src[i].name, gen_src[i].text,
+						 gen_src[i].len);
+				break;
+			}
+}
+
 static int front_end(const struct opts *o, struct program *p, int *loaded, int dump)
 {
 	const char *std = o->std ? o->std : getenv("MOTE_STD");
@@ -792,6 +847,13 @@ static int front_end(const struct opts *o, struct program *p, int *loaded, int d
 	dop.arch = cli_arch;
 	dop.host = o->host;
 	int rc, no_device = 0, ok = 0, again = 0;
+	/* docs/shader.md §13: the second pass holds the engines' sources; the
+	 * first pass's dumps wait in dbuf until it is known that none follows */
+	int shader_pass = 0;
+	FILE *dout = stdout;
+	char *dbuf = NULL;
+	size_t dlen = 0;
+	gen_clear();
 	const char *cache_why = "the front end stopped before the root pass";
 	static char toml_dev[32], toml_arch[16], toml_host[48];
 	const char *target, *host;
@@ -825,6 +887,8 @@ reload:;
 	int before_load = diag_error_count();
 	rc = program_load_deps(p, o->inputs, o->ninputs, std && *std ? std : NULL, &dop);
 	/* [c] blobs against mote.lock (docs/esp.md §6) */
+	if (rc == 0 && shader_pass)
+		gen_add(p);
 	int blob_errors = rc == 0 && p->toml ? blobs_resolve(p, o->locked) : 0;
 	/* [c] archives, objects, stack_bound (docs/cabi.md §7) */
 	if (rc == 0 && !blob_errors && cabi_config(p) != 0)
@@ -1002,6 +1066,11 @@ reload:;
 	if (rc == 0 && !no_device && p->std && shader_any(p)) {
 		program_add_module(p, "std.shader");
 		shader_engines_load(p);
+		if (!shader_pass && dump && shader_engine(p)[0] && dout == stdout) {
+			FILE *m = open_memstream(&dbuf, &dlen);
+			if (m)
+				dout = m;
+		}
 	}
 	/* The accelerated traits the program uses, and the engine of each the
 	 * part has one for (docs/accel.md §2): its module is loaded here. */
@@ -1031,15 +1100,31 @@ reload:;
 		/* --no-root-check: the pass runs and keeps its sites, its rules'
 		 * errors unreported, so a program it refuses can be built to show
 		 * --check-roots trapping (docs/host.md §13.3) */
-		if (diag_error_count() == before && types_check(p, dump && o->layout, stdout) == 0 &&
+		if (diag_error_count() == before && types_check(p, dump && o->layout, dout) == 0 &&
 		    accel_check(p) == 0 &&
 		    (o->no_root_check ? roots_check_quiet(p) == 0
-		     : roots_check(p, dump && o->roots, stdout) == 0)) {
-			struct comptime_opts co = {.dump = dump && o->comptime, .out = stdout,
+		     : roots_check(p, dump && o->roots, dout) == 0)) {
+			struct comptime_opts co = {.dump = dump && o->comptime, .out = dout,
 						   .no_lock = o->no_lock,
 						   .programs = dump && o->programs,
 						   .shaders = dump && o->shaders};
-			if (comptime_run(p, &co) == 0) {
+			if (comptime_run(p, &co) == 0 && !shader_pass && shader_reload(p)) {
+				/* the engines' sources: the program loaded again with
+				 * them, its first pass's output dropped (§13) */
+				gen_keep(p);
+				program_free(p);
+				shader_pass = 1;
+				dop.dump = 0;
+				diag_keep_warnings("<shader ");
+				if (dout != stdout) {
+					fclose(dout);
+					free(dbuf);
+					dbuf = NULL;
+					dout = stdout;
+				}
+				goto reload;
+			}
+			if (diag_error_count() == before) {
 				if (is_host) {
 					/* a library's exports are its entry points, the
 					 * data stacks' among them (docs/export.md §11.3) */
@@ -1048,7 +1133,7 @@ reload:;
 					struct host_opts ho = {.host = host,
 							       .wake = o->wake,
 							       .dump = dump && o->manifest,
-							       .out = stdout};
+							       .out = dout};
 					ok = host_check(p, &ho) == 0 &&
 					     threads_check(p) == 0 &&   /* docs/threads.md §1 */
 					     simd_check(p) == 0 &&   /* docs/simd.md §8, §9 */
@@ -1057,19 +1142,25 @@ reload:;
 					     stacks_check(p) == 0;
 				} else {
 					struct manifest_opts mo = {.target = target,
-								   .dump = dump && o->manifest, .out = stdout};
+								   .dump = dump && o->manifest, .out = dout};
 					ok = manifest_check(p, &mo) == 0 && bench_on_part(p) == 0 &&
 					     simd_check(p) == 0 &&
 					     cores_check(p) == 0 &&
 					     calls_check(p) == 0 &&
 					     cabi_names(p) == 0 &&   /* docs/export.md §1 */
-					     cores_after(p, dump && o->cores, stdout) == 0 &&
+					     cores_after(p, dump && o->cores, dout) == 0 &&
 					     power_check(p) == 0 &&   /* docs/power.md §4, §5 */
 					     stacks_check(p) == 0;
 				}
 			}
 		}
 	}
+	if (dout != stdout) {
+		fclose(dout);
+		fwrite(dbuf, 1, dlen, stdout);
+		free(dbuf);
+	}
+	diag_keep_warnings(NULL);
 	if (o->cache)
 		print_cache(p->cache, cache_why);
 	return ok;

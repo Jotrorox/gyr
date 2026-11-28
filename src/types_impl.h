@@ -67,6 +67,8 @@ struct type *t_program(struct decl *d, int state, struct type *elem, uint32_t li
 /* Shader types (docs/shader.md §4): the declaration, its handle. */
 
 struct type *t_shader(struct decl *d, int state);
+/* The shader whose handle a struct represents (S__Lanes, docs/shader.md §13), or NULL. */
+struct decl *shader_of_rep(const struct type *t);
 struct type *t_value(uint32_t v);                 /* TY_VALUE */
 struct type *t_generic_of(struct decl *d);        /* TY_GENERIC of a parameter */
 struct type *t_pool(struct type *elem, uint32_t n, int gen);  /* Pool(T, N[, gen]) */

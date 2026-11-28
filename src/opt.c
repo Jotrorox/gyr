@@ -2841,6 +2841,16 @@ static int step(const struct rf *R, struct iv *S, const struct ir_block *bb, uin
 	}
 	if (R->ncap && opt_len_writer(in))
 		len_kill(R, S, in);
+	if (in->op == IR_SET_LEN && in->n == 2 && in->a[0].kind == IRO_REG && in->a[1].kind == IRO_REG &&
+	    in->a[0].reg < R->f->nregs && in->a[1].reg < R->f->nregs && R->slice[in->a[0].reg] &&
+	    R->idx[in->a[1].reg] != IR_NONE) {
+		/* the value stored is the length now (§5.1): a len the speed
+		 * passes forward from it, or carry in it, keeps the facts */
+		uint32_t p = in->a[0].reg, v = R->idx[in->a[1].reg];
+		S[v].lenof = p;
+		if (R->lidx[p] != IR_NONE && S[v].ok)
+			S[R->lidx[p]] = iv_range(S[v].lo, S[v].hi);
+	}
 	if (in->dst != IR_NONE && in->dst < R->f->nregs)
 		set_reg(R, S, in->dst, value(R, S, in, i ? &bb->ins[i - 1] : NULL));
 	return 1;

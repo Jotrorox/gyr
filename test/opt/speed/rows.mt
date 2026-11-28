@@ -10,6 +10,7 @@
 // (pass_coalesce), and the tag the arms read where they meet is the one
 // the test read (pass_avail).
 static var POS: usize = 0
+static var W: u32 = 4
 
 fn rows(src: &[u8; >..], dst: &mut [u16; >..], w: u32) {
     for y in 1..w - 1 {
@@ -49,7 +50,7 @@ fn main() -> u8 {
         b.push(0)
         es.push(E.B { v: i as u8 })
     }
-    rows(&a, &mut b, 4)
+    rows(&a, &mut b, W)
     skip(&a)
     (b[5] as u32 + POS as u32 + count(&es)) as u8
 }

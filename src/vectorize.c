@@ -26,6 +26,7 @@
 
 #include "vectorize.h"
 #include "arena.h"
+#include "opt.h"
 #include "simd.h"
 #include "types_impl.h"
 
@@ -199,6 +200,28 @@ static uint32_t block(struct vl *L)
  * it does not. */
 static void guard(struct vl *L, uint32_t c, uint32_t fail)
 {
+	/* a comparison of a value with itself that holds: no test (the span of
+	 * an index that is the counter itself against the counter's) */
+	struct ir_block *cb = &L->f->blocks[L->cur];
+	if (cb->n) {
+		const struct ir_insn *x = &cb->ins[cb->n - 1];
+		if (x->dst == c && x->n == 2 && (x->op == IR_EQ || x->op == IR_LE || x->op == IR_GE) &&
+		    x->a[0].kind == x->a[1].kind &&
+		    (x->a[0].kind == IRO_IMM ? x->a[0].imm == x->a[1].imm : x->a[0].reg == x->a[1].reg)) {
+			cb->n--;
+			return;
+		}
+		/* two constants that hold (a bound of 32 against 1): no test either */
+		if (x->dst == c && x->n == 2 && x->a[0].kind == IRO_IMM && x->a[1].kind == IRO_IMM &&
+		    (x->op == IR_LE || x->op == IR_GE || x->op == IR_LT || x->op == IR_GT)) {
+			int64_t a = x->a[0].imm, b = x->a[1].imm;
+			int s = a >= 0 && b >= 0;   /* the same in either signedness */
+			if (s && (x->op == IR_LE ? a <= b : x->op == IR_GE ? a >= b : x->op == IR_LT ? a < b : a > b)) {
+				cb->n--;
+				return;
+			}
+		}
+	}
 	uint32_t from = L->cur, next = ir_block_new(L->ir, L->f);
 	L->cur = from;
 	cbr(L, c, next, fail);
@@ -308,6 +331,46 @@ static int find_loop(struct vl *L, uint32_t h, const uint32_t *npred)
 	L->c = k;
 	L->sp = t->sp;
 	return 1;
+}
+
+/* Does the loop run a constant count of at most VEC_UNROLLED_TRIPS times
+ * (its bound an immediate, its counter set to one in the one block that
+ * enters it)? Then docs/host.md §17's pass_unroll copies it out, which a
+ * vector loop (a guard that a count below the lanes fails) or a versioned
+ * copy would keep from it. */
+#define VEC_UNROLLED_TRIPS 16
+#define VEC_SMALL_LANES 8     /* of them, a count still tried in lanes first */
+
+static int64_t small_count(const struct vl *L)
+{
+	const struct ir_func *f = L->f;
+	if (L->bound.kind != IRO_IMM || L->step <= 0)
+		return -1;
+	uint32_t pre = IR_NONE, nout = 0;
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		if (b == L->b || !f->blocks[b].n)
+			continue;
+		const struct ir_insn *t = &f->blocks[b].ins[f->blocks[b].n - 1];
+		for (uint32_t k = 0; (ir_op_flags(t->op) & IR_TERM) && k < t->nsucc; k++)
+			if (t->succ[k] == L->h)
+				pre = b, nout++;
+	}
+	if (nout != 1)
+		return -1;
+	const struct ir_block *pb = &f->blocks[pre];
+	uint32_t k = pb->n;
+	while (k-- > 0 && pb->ins[k].dst != L->iv)
+		;
+	if (k == UINT32_MAX || pb->ins[k].op != IR_COPY || pb->ins[k].n != 1 ||
+	    pb->ins[k].a[0].kind != IRO_IMM)
+		return -1;
+	uint64_t mask = L->ivt->bits >= 64 ? UINT64_MAX : (UINT64_C(1) << L->ivt->bits) - 1;
+	uint64_t iv0 = (uint64_t)pb->ins[k].a[0].imm & mask, b = (uint64_t)L->bound.imm & mask;
+	uint64_t end = b + (L->le ? 1 : 0);   /* iv + c < end */
+	if (end <= (uint64_t)L->c + iv0)
+		return 0;   /* no iteration */
+	uint64_t trips = (end - (uint64_t)L->c - iv0 + (uint64_t)L->step - 1) / (uint64_t)L->step;
+	return trips <= VEC_UNROLLED_TRIPS ? (int64_t)trips : -1;
 }
 
 static void count_writes(struct vl *L)
@@ -832,15 +895,64 @@ static int split_index(const struct vl *L, uint32_t idx, uint32_t *root, int64_t
 
 /* ---- §12.3: a copy of the loop without the checks the guard proves -------- */
 
+/* A sum's check in a loop to version (§12.3): `check_add acc, v : T`
+ * right before `acc = add acc, v` (or sub), acc written in the loop there
+ * alone, T signed or of at most 32 bits, v within [vlo, vhi] there by
+ * docs/passes.md §5's analysis (built once per loop, on demand), each
+ * bound within VEC_MAX_STEP. Its delta per iteration in *dlo, *dhi. */
+#define VEC_MAX_STEP (INT64_C(1) << 31)    /* |what a guarded sum adds| per iteration */
+#define VEC_MAX_TRIPS (INT64_C(1) << 31)   /* iterations a guarded sum may take */
+
+static int sum_check(struct vl *L, uint32_t i, struct opt_ranges **rg, int64_t *dlo, int64_t *dhi)
+{
+	const struct ir_block *bb = &L->f->blocks[L->b];
+	const struct ir_insn *c = &bb->ins[i], *in = &bb->ins[i + 1];
+	if ((c->op != IR_CHECK_ADD && c->op != IR_CHECK_SUB) || i + 2 >= bb->n)
+		return 0;
+	int op = c->op == IR_CHECK_ADD ? IR_ADD : IR_SUB;
+	if (in->op != op || c->n != 2 || in->n != 2 || c->a[0].kind != IRO_REG ||
+	    in->a[0].kind != IRO_REG || c->a[0].reg != in->a[0].reg || in->dst != c->a[0].reg ||
+	    c->a[1].kind != in->a[1].kind || (c->a[1].kind == IRO_REG && c->a[1].reg != in->a[1].reg) ||
+	    (c->a[1].kind == IRO_IMM && c->a[1].imm != in->a[1].imm))
+		return 0;
+	uint32_t acc = in->dst;
+	if (acc >= L->nr || acc < L->f->nparams || acc == L->iv || L->nw[acc] != 1 ||
+	    !lane_int(rty(L, acc)) || (!is_signed(rty(L, acc)) && rty(L, acc)->bits > 32) ||
+	    (c->a[1].kind == IRO_REG && c->a[1].reg == acc))
+		return 0;
+	int64_t vlo, vhi;
+	if (c->a[1].kind == IRO_IMM) {
+		vlo = vhi = c->a[1].imm;
+	} else {
+		if (!*rg && !(*rg = opt_ranges_build(L->ir, L->f, L->a)))
+			return 0;
+		if (!opt_ranges_at(*rg, L->b, i, c->a[1].reg, &vlo, &vhi))
+			return 0;
+	}
+	if (vlo < -VEC_MAX_STEP || vhi > VEC_MAX_STEP)
+		return 0;
+	*dlo = op == IR_ADD ? vlo : -vhi;
+	*dhi = op == IR_ADD ? vhi : -vlo;
+	return 1;
+}
+
 static int version(struct vl *L)
 {
-	uint32_t n = L->f->blocks[L->b].n, nrem = 0;
+	uint32_t n = L->f->blocks[L->b].n, nrem = 0, nsum = 0;
+	uint32_t sumi[VEC_MAX_RED];
+	int64_t sumlo[VEC_MAX_RED], sumhi[VEC_MAX_RED];
+	struct opt_ranges *rg = NULL;
 	for (uint32_t i = 0; i + 1 < n; i++) {
 		const struct ir_insn *in = &L->f->blocks[L->b].ins[i];
 		L->removable[i] = (uint8_t)affine_check(L, in, i);
 		nrem += L->removable[i];
 	}
-	if (!nrem)
+	/* the sums' checks, guarded by the trips: the copy is versioned once,
+	 * and pass_version after it finds nothing left to guard */
+	for (uint32_t i = 0; i + 1 < n && nsum < VEC_MAX_RED; i++)
+		if (!L->removable[i] && sum_check(L, i, &rg, &sumlo[nsum], &sumhi[nsum]))
+			sumi[nsum++] = i;
+	if (!nrem && !nsum)
 		return 0;
 	L->nacc = 0;
 	L->vf = 0;
@@ -905,6 +1017,33 @@ static int version(struct vl *L)
 	if (guard_checks(L, iv0, ivmax, L->h) < 0) {
 		abandon(L, g);
 		return 0;
+	}
+	if (nsum) {
+		/* the trips, (ivmax - iv0) / step + 1, below VEC_MAX_TRIPS; each
+		 * sum's start within what that many deltas leave, in i64 */
+		struct type *i64 = t_int_signed64(), *u64 = t_uint_bits(64);
+		uint32_t sp = e2(L, IR_SUB, L->ivt, R(ivmax), R(iv0));
+		uint32_t spu = L->ivt == u64 ? sp : e1(L, IR_CAST, u64, R(sp));
+		if (L->step > 1)
+			spu = e2(L, IR_DIV, u64, R(spu), I(L->step));
+		guard(L, e2(L, IR_LT, t_bool, R(spu), I(VEC_MAX_TRIPS)), L->h);
+		uint32_t trips = e2(L, IR_ADD, i64, R(e1(L, IR_CAST, i64, R(spu))), I(1));
+		for (uint32_t k = 0; k < nsum; k++) {
+			const struct ir_insn *ck = &L->f->blocks[L->b].ins[sumi[k]];
+			uint32_t ar = ck->a[0].reg;
+			struct type *at = rty(L, ar);
+			int64_t amax = tmax(at), amin = is_signed(at) ? -amax - 1 : 0;
+			uint32_t acc = at == i64 ? ar : e1(L, IR_CAST, i64, R(ar));
+			if (sumhi[k] > 0) {   /* acc <= max - trips * dhi */
+				uint32_t m = e2(L, IR_MUL, i64, R(trips), I(sumhi[k]));
+				guard(L, e2(L, IR_LE, t_bool, R(acc), R(e2(L, IR_SUB, i64, I(amax), R(m)))), L->h);
+			}
+			if (sumlo[k] < 0) {   /* acc >= min + trips * -dlo */
+				uint32_t m = e2(L, IR_MUL, i64, R(trips), I(-sumlo[k]));
+				guard(L, e2(L, IR_GE, t_bool, R(acc), R(e2(L, IR_ADD, i64, R(m), I(amin)))), L->h);
+			}
+			gone[sumi[k]] = 1;
+		}
 	}
 	uint32_t pg[VEC_MAX_ACCESS];
 	for (uint32_t i = 0; i < n && use_grp; i++) {   /* index(iv0) == root(iv0) + c, root without wrap */
@@ -1006,7 +1145,7 @@ static int version(struct vl *L)
 				put(L, &ad);
 			}
 	}
-	L->nchecks = nrem;
+	L->nchecks = nrem + nsum;
 	return 1;
 }
 
@@ -1883,7 +2022,15 @@ static void vec_func(struct ir_program *ir, struct ir_func *f, struct vstats *st
 		count_writes(&L);
 		if (classify(&L) < 0)
 			continue;
-		if (vectorize(&L)) {
+		int64_t small = small_count(&L);
+		if (small >= 0 && (small < VEC_SMALL_LANES || !vectorize(&L))) {
+			if (ir->log)
+				fprintf(ir->log, "vectorize: %s: the loop at bb%u left alone: a constant count of "
+					"%lld, copied out at opt = \"speed\" (docs/host.md §17)\n", f->name, h,
+					(long long)small);
+			continue;
+		}
+		if (small >= 0 || vectorize(&L)) {   /* small: in lanes already */
 			st->vectorized++;
 			st->checks += L.nchecks;
 			if (ir->log)

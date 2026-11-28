@@ -1081,6 +1081,51 @@ registers, `OPT_INLINE_SPEED`, the checks once more after inlining), in
 `src/opt_speed.c` (each pass per function, in this order) and in the
 selector:
 
+First, **loops of a constant count copied out** (`pass_unroll`, task 87's
+   second round): a loop of a header block and one body block, the header
+   pure but for its `cbr` on `lt|le iv, B` (or `gt|ge B, iv`), B an
+   immediate, its true edge into the body and its false edge out, the body
+   ending in `br` to the header and writing the counter iv (an integer, not
+   a bit field, endian, varint or fixed point type) once, by `add iv, S`
+   (S an immediate, 1 to 4096), the one block that enters the loop setting
+   iv by `copy C0` last: its trips T are known. When T is at most
+   `UNROLL_MAX_TRIPS` (16), `C0 + T × S` stays within iv's type (else the
+   counter wraps and the loop runs on), the copies' instructions number at
+   most `UNROLL_MAX_INSNS` (600) and the function has grown by at most
+   `UNROLL_MAX_GROWTH` (4096) instructions so, the loop is one block: T
+   copies of the header's instructions and the body's, then the header's
+   once more (the last test's values), then a `br` to the exit. In copy k
+   iv reads as its value `C0 + k × S`, an immediate (as an operand of
+   arithmetic, a comparison, a check, an element's index or a stored
+   value; a cast of it folds), the `add` becomes `copy` of the next value,
+   and an integer operation whose operands are then all immediates is a
+   `copy` of its result in its type (wrapping as the type wraps; no
+   division), which later copies read as an immediate in turn. A
+   *temporary* — a register written once in the loop, read nowhere else
+   and only after that write — has a register of its own in each copy
+   (the IR is not SSA: one register written in every copy is no value
+   the later passes propagate nor an address the selectors fold). Loops
+   are taken innermost first, one at a time with `ir_prune` between (at
+   most `UNROLL_MAX_ROUNDS`, 64), so an outer loop whose inner loops were
+   copied out is one body block itself: scene's 3×3 product (27
+   multiply-adds at constant offsets), `test/opt/speed/unroll.mt`,
+   `test/testing/host/speed`'s `unroll.mt` (a counter that would wrap, a
+   step of 2, a check that fails in the fourth copy). The stage vectorize
+   leaves such a loop alone (docs/simd.md §12.1).
+   Then **an `Option<&T>` in a slot as a register** (`pass_niche`): an
+   Option of a whole reference is that reference, 0 for None (the
+   backends' null niche, docs/ir.md §2). A slot of that type whose
+   addresses (`addr $k`, written once, and `payload` of one at `Some.0`)
+   only `get_tag.ram`, `set_tag`, a load or a store of the payload and a
+   whole `memcpy.ram` into or out of it use is a `usize` register (0 at
+   the entry): `set_tag 0` is `copy 0`, `set_tag 1` nothing, the payload's
+   store a `cast` of the reference into it and its load a `cast` out,
+   `get_tag` `ne r, 0` cast to the tag's type (and that tag compared with
+   1 or 0 the boolean or its `not`), a copy between two such slots a
+   `copy`, a copy from or to other memory a load or store of its word
+   through a `usize` reference. The Option a function makes, tests and
+   copies to pass it to a call (sexp's `walk_chain`) is no store and
+   reload; a slot passed to a call keeps its memory.
 0. **Branches on what a path knows** (`pass_thread`, task 87, §20):
    `a || b` and `a && b` lower to a boolean each half sets and a block
    where the halves meet that tests it again (a chain of them for `a || b
@@ -1132,7 +1177,9 @@ selector:
    coalesced (step 3): the tag a match's arms read again where they meet
    (records' events).
 2. **LICM** from every block of a natural loop with one preheader, not
-   only its header: an instruction that cannot trap (`insn_is_pure`),
+   only its header: an instruction that cannot trap (`insn_is_pure`; a
+   `div` or `rem` by a constant other than 0 and −1 among them, round 2:
+   scene's `f % 7` in its inner loop),
    writes a register defined once in the loop and not live into the
    header, from operands invariant and defined at the preheader's end.
    Also hoisted (task 87): the length of a slice, and of a capacity array
@@ -1200,7 +1247,17 @@ selector:
    `--check-roots`, whose checks read the tops and lengths in memory,
    §13.3; a push
    loop stores its data stack's top and its length once, as Goose's C
-   does). Up to `PROMOTE_MAX` (8) statics a loop; the pass runs again
+   does). A check, an intrinsic or a `trap` in a block that does not run
+   every iteration (it dominates no latch: a branch taken now and then)
+   no longer stops that: the register is stored before it as well, so
+   memory is what it was wherever the loop could stop (round 2 of task
+   87: push's `marks.push(&items[i])` once in 64 kept a store of the top
+   and the length an element); a stored value only those stores read
+   then, and a length whose `len`s LICM already hoisted, is carried so
+   too, its every other use a store, an element's load or an address as
+   a number (an operand that is no reference reads no memory); a round
+   that finds a loop's only writes of it right before such a check
+   leaves it. Up to `PROMOTE_MAX` (8) statics a loop; the pass runs again
    (at most 8 rounds) after a loop that added blocks, the others' loops
    being out of date. Before that, **a slot
    that holds a copy read right after** (`pass_copyfwd`): `memcpy $k,
@@ -1229,11 +1286,20 @@ selector:
    is 8 and the eight checks of `c[0]` … `c[7]` go (words' `hash_le64`).
 4. **The same value twice in a block** (`pass_cse`): arithmetic, logic,
    shifts, comparisons, a static's address and the length of a slice (a
-   `[T]`, whose length is part of the reference; not a growing or capped
-   array's, which a push changes), on the same operands with none written
+   `[T]`, whose length is part of the reference; a growing or capped
+   array's when nothing between may change a length, §5.1: sexp's
+   `n.name.len()` read twice), on the same operands with none written
    between, both results written once: the later one goes. Not addresses
    or casts the selector folds (two of those cost nothing), except an
-   address a constant away that both times is an element's base. Then a
+   address a constant away that both times is an element's base. A later
+   one read in other blocks too (a value LICM hoisted into a preheader,
+   where no access folds it) goes even when it is a cast, an element's, a
+   field's, a payload's, a slot's or a static's address, its readers in
+   every block reading the earlier one (written once, it holds that value
+   wherever the later one did), unless the later one is read between the
+   two (the value an earlier run of the block left): lru's preheader kept
+   four copies of one element's address and three casts of the region's
+   (round 2 of task 87). Then a
    check the same as an earlier one of its block (the same condition, the
    same operands, none written between: it cannot fail where that one
    passed) goes, and docs/passes.md §5's analysis runs once more on the
@@ -1330,7 +1396,21 @@ selector:
    `SWITCH_LEAF` (3) tests in a row, the chain's end where nothing
    matched (no recursion: a stack of ranges). The JSON tokeniser's
    dispatch: four compares where a string's quote took eleven.
-8. **Layout** (unchanged).
+8. **Layout** (as before, and round 2 of task 87): of a block ending in a
+   `cbr` on `eq x, C` (C an immediate, x no tag a `get_tag` read: a
+   match's arms are as likely as each other), the false successor is the
+   one placed next when the two score alike, the true edge (a byte
+   against one value of 256) the taken branch: the JSON tokeniser's
+   string loop takes one branch a byte, as clang's does. Before it, an
+   integer comparison of a register with itself (two that CSE made one:
+   the vectoriser's guard of an index that is the counter itself) is the
+   constant it is, and a `cbr` in its block on it a `br`
+   (`pass_selfcmp`, after CSE), and `rem a, k` and `div a, k` of one
+   register and one constant (not 0, not −1), the second where the
+   first's block dominates it and no path between writes a, are one
+   division: the remainder `a − q × k`, exact since |q × k| ≤ |a| and the
+   IR's division truncates (`pass_divrem`: respond's `d % 10` and `d /=
+   10`, one reciprocal multiply where there were two).
 9. **Loop rotation** (`pass_rotate`, after versioning, which needs the
    test in the header): a header of at most `ROTATE_MAX_HEAD` (4) pure
    instructions, a comparison and the `cbr` on it, whose comparison's

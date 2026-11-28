@@ -151,6 +151,43 @@ fn versioned_check_traps() {
     assert(window_sums(&v, 5, 60) == 0)
 }
 
+// a versioned loop with a signed sum beside the carried value: the sum's
+// overflow check in the guard too (the trips times its addend's range,
+// -100..=155), and the original loop's trap when the start is too near
+// the top
+fn mixed_sums(s: &[u8], n: usize, t0: i32) -> i32 {
+    var h: u32 = 0
+    var t = t0
+    var i: usize = 0
+    while i < n {
+        h = h *% 3 +% s[i] as u32
+        t += s[i] as i32 - 100
+        i += 1
+    }
+    t +% (h & 1) as i32
+}
+
+#[test]
+fn versioned_sum() {
+    var v: [u8; 64] = [0; 64]
+    for q in 0..64 { v[q] = (q * 37 % 256) as u8 }
+    for n in 0..64 {
+        var h: u32 = 0
+        var t: i32 = -5
+        for i in 0..n {
+            h = h *% 3 +% v[i] as u32
+            t += v[i] as i32 - 100
+        }
+        assert(mixed_sums(&v, n, -5) == t +% (h & 1) as i32)
+    }
+}
+
+#[test]
+fn versioned_sum_traps() {
+    var v: [u8; 64] = [255; 64]
+    assert(mixed_sums(&v, 64, 2147483647 - 155 * 10) == 0)
+}
+
 // an index computed in u32 that wraps inside the loop: the guard's no-wrap
 // test fails and the original loop computes it
 fn wrap_sum(d: &[u8; >..], base: u32, n: u32) -> u32 {

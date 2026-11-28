@@ -1,0 +1,107 @@
+static var @N: u32 in ram = 5
+
+fn main() -> u8 main {
+  var %8 t: i32
+  var %24 a: &ram [i32; 3]
+  var %25 b: &ram [i32; 3]
+  var %26 s: i32
+  slot $0 a: [i32; 3]
+  slot $1 b: [i32; 3]
+bb0:
+  %0: &mut ram [i32; 3] = addr $0
+  %1: &mut ram i32 = elem %0, 0
+  store.ram %1, 1
+  %2: &mut ram i32 = elem %0, 1
+  store.ram %2, 2
+  %3: &mut ram i32 = elem %0, 2
+  store.ram %3, 3
+  %4: &mut ram [i32; 3] = addr $1
+  %5: &mut ram i32 = elem %4, 0
+  store.ram %5, 4
+  %6: &mut ram i32 = elem %4, 1
+  store.ram %6, 5
+  %7: &mut ram i32 = elem %4, 2
+  store.ram %7, 6
+  %8: i32 = copy 0
+  %9: &mut ram u32 = global @N
+  %10: u32 = load.ram %9
+  %11: u32 = copy 0
+  br bb1
+bb1:
+  %12: bool = lt %11, %10
+  cbr %12, bb2, bb3
+bb2:
+  %14: i32 = cast %11
+  %8: i32 = add %8, %14
+  %11: u32 = add %11, 1
+  %70: bool = lt %11, %10
+  cbr %70, bb2, bb3
+bb3:
+  %26: i32 = copy 0
+  %39: &ram i32 = elem %0, 0
+  %40: i32 = load.ram %39
+  %41: &ram i32 = elem %4, 0
+  %42: i32 = load.ram %41
+  %43: i32 = mul %40, %42
+  %26: i32 = add %26, %43
+  %47: &ram i32 = elem %0, 1
+  %48: i32 = load.ram %47
+  %49: &ram i32 = elem %4, 1
+  %50: i32 = load.ram %49
+  %51: i32 = mul %48, %50
+  %26: i32 = add %26, %51
+  %55: &ram i32 = elem %0, 2
+  %56: i32 = load.ram %55
+  %57: &ram i32 = elem %4, 2
+  %58: i32 = load.ram %57
+  %59: i32 = mul %56, %58
+  %26: i32 = add %26, %59
+  %17: i32 = add %26, %8
+  %18: &mut ram u32 = global @N
+  %19: u32 = load.ram %18
+  %20: u32 = call @depth(%19)
+  %21: i32 = cast %20
+  %22: i32 = add %17, %21
+  %23: u8 = cast %22
+  ret %23
+}
+
+fn depth(%0 n: u32) -> u32 {
+bb0:
+  %1: bool = eq %0, 0
+  cbr %1, bb8, bb1
+bb1:
+  %2: u32 = sub %0, 1
+  %7: bool = eq %2, 0
+  cbr %7, bb6, bb2
+bb2:
+  %8: u32 = sub %2, 1
+  %9: u32 = call @depth(%8)
+  %10: u32 = div %2, 2
+  %11: u32 = call @depth(%10)
+  %3: u32 = add %9, %11
+  br bb3
+bb3:
+  %4: u32 = div %0, 2
+  %13: bool = eq %4, 0
+  cbr %13, bb7, bb4
+bb4:
+  %14: u32 = sub %4, 1
+  %15: u32 = call @depth(%14)
+  %16: u32 = div %4, 2
+  %17: u32 = call @depth(%16)
+  %5: u32 = add %15, %17
+  br bb5
+bb5:
+  %6: u32 = add %3, %5
+  ret %6
+bb6:
+  %3: u32 = copy 1
+  br bb3
+bb7:
+  %5: u32 = copy 1
+  br bb5
+bb8:
+  ret 1
+}
+--- exit 0

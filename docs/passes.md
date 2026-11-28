@@ -368,7 +368,12 @@ host no `usize` index was proven and `#[checkfree]` kernels did not build
 - On a 64-bit target (a host) a capacity array's length (`[T; ..N]`,
   every growing array's view) is such a fact too, like a slice's, while
   nothing that may change it runs (§5.1): `for i in 0..ps.len() { ps[i]
-  }` keeps no check (task 87).
+  }` keeps no check (task 87). After `set_len p, v` (v a register) v
+  equals the length of p and p's length interval is v's: a `len` that
+  docs/host.md §17's passes forward from the stored value, or a length
+  they carry in a register across a loop and store on its way out, keeps
+  what `len p` gave (graph's `start[u + 1]` after its push loop; round 2
+  of task 87).
 - Parameters start at their type's range. Immediates are points.
 - Transfer: `copy` copies; `add`/`sub`/`mul` give the exact interval when
   it fits the type (always, right after a `check_*` on the same operands,
@@ -514,7 +519,15 @@ An instruction may change the length of the array at register r when it
 is a `set_len`, `memcpy` or `fill` into a register whose root may alias
 r's; a call, a `future`, `spawn`, `cancel` or `await_take`, or an
 intrinsic other than the pure ones, unless r's root is a slot or fresh
-view that does not escape. A scalar store never does: no scalar a
+view that does not escape. Under `opt = "speed"` on a host a call does
+not either when its callee is marked `IRF_NOLENW` (`opt_mark_nolenw`,
+before docs/host.md §17's passes): none of its instructions may change
+a length its caller can see — a `set_len`, `memcpy` or `fill` into its
+own slots or fresh views only, which die with its frame, no async
+instruction, no intrinsic but the pure ones — and it calls only
+functions so marked, to a fixed point (a recursive tree walk: the
+length its next node's bounds check reads after a call is the one before
+it). A scalar store never does: no scalar a
 program can address is a length. Facts about a length are kept from one
 instruction to the next unless the root is a `static shared` (another
 core may push to it at any moment; an ISR or a signal's handler touches
@@ -828,6 +841,23 @@ the argument. `ret v` becomes `copy v` into the call's result register
 and a `br` to the continuation; `ret` alone the `br`. Checks keep their
 spans, so a trap still points at the callee's source. Then `ir_prune`
 joins and renumbers the blocks.
+
+**1b. A recursive function's own calls, once** (with `[target] opt =
+"speed"` on a host, in the first round of stage `inline` only): a
+function on a cycle of the call graph that calls itself directly at 1 to
+`OPT_UNROLL_SITES` (8) places and whose body costs at most
+`OPT_UNROLL_COST` (96), not an entry point, gets at each of those calls a
+copy of its body as it was before the first (`unroll_self`, the copy as
+above, from a snapshot of the body); the copies' own calls of it stay
+calls. A tree walk then handles a node's children in the node's frame:
+the leaves, half the calls of a binary tree's walk, are no calls any
+more, as clang's inlining does to Goose's C, where the leaf case is a
+function of its own (interp's eval, bintrees' make and check, tree's
+build and sum_tree). The call graph keeps its cycle, so the recursion's
+bound (docs/calls.md) and `mote stack`'s frames hold as before: the
+frame grows and the depth the bound allows is reached by half as many
+frames. `-v` adds `; N recursive calls got the body once` to the first
+line when it copied any (`test/opt/speed/unroll.mt`).
 
 A function that has no call left and is not an entry point or a poll or
 cancel function is removed, and recorded in `ir_program.inlined` with

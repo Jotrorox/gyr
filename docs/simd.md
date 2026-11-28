@@ -637,7 +637,15 @@ header, which writes `iv` once, `iv = add iv, s` (an immediate `s` from 1
 to 4096), and reads `iv` only before. A body with a call, a `set_len`, a
 `memcpy`, a `fill`, a `field_rmw`, an async instruction or an intrinsic
 other than `simd` is not taken. Of more than `VEC_MAX_BODY` (256)
-instructions neither.
+instructions neither. Nor is a loop of a constant count of at most
+`VEC_UNROLLED_TRIPS` (16) versioned, nor taken in lanes below
+`VEC_SMALL_LANES` (8) trips: `B` an immediate and `iv` set by `copy` of
+an immediate last in the one block that enters the header (`-v`: `the
+loop at bbN left alone: a constant count of N, …`); the backend copies
+it out (docs/host.md §17, `pass_unroll`), where a vector loop would be a
+guard that a count below the lanes fails and a versioned copy a loop
+that keeps it from being copied out. A count of 8 to 16 that goes in
+lanes does (two vectors of u32 beat sixteen scalar copies).
 
 Each register the body reads is *invariant* (not written in the loop, an
 immediate, or written once in the body by a pure operation that cannot
@@ -679,7 +687,11 @@ hold, each a comparison and a `cbr` to the original loop:
   vectorized).
 
 So the new loop runs only where no check it leaves out could fail, and the
-original loop, when it runs, traps where it would have.
+original loop, when it runs, traps where it would have. A guard's
+comparison that holds whatever runs — a register against itself (`eq`,
+`le`, `ge`) or two non-negative constants that hold (a bound of 32
+against 1) — is no test (round 2 of task 87: the FIR filter's tap loop
+tested `32 >= 1` at every outer iteration).
 
 ### 12.2 In lanes
 
@@ -741,9 +753,23 @@ the vector loop stopped.
 
 ### 12.3 Versioned
 
-A counted loop not taken in lanes, with a removable check, gets a copy
-without its removable checks (and the pure instructions only they read),
-which the guard enters; the original loop is the other branch. The copy's
+A counted loop not taken in lanes, with a removable check or a guarded
+sum, gets a copy without its removable checks and its sums' checks (and
+the pure instructions only they read), which the guard enters; the
+original loop is the other branch. A *guarded sum* is docs/host.md §17's
+(step 5): `check_add acc, v : T` right before `acc = add acc, v` (or
+`sub`), acc written in the loop there alone, T signed or of at most 32
+bits, v within [vlo, vhi] there by docs/passes.md §5's analysis (run on
+the function once for the loop, only when it has such a check), each
+bound within 2^31 (`VEC_MAX_STEP`); the guard then requires the trips,
+`(ivmax - iv0) / step + 1`, below 2^31 (`VEC_MAX_TRIPS`) and, in i64,
+`acc ≤ max(T) − trips × dhi` (dhi > 0) and `acc ≥ min(T) + trips × −dlo`
+(dlo < 0), dlo and dhi v's bounds (negated and swapped for a `sub`). So
+the loop is versioned once, here, with both kinds of check: pass_version,
+which runs later in the backend, finds nothing left in the copy to guard
+(`test/opt/speed/version.mt`; until round 2 of task 87's speed work it
+found the copy entered by a `cbr` it does not take, and the copy kept its
+sum's check). The copy's
 header and temporaries (registers written once in the body, read only
 after, read nowhere else) are registers of their own; its vector accesses
 (an element's address every reader of which is a cast to a reference to

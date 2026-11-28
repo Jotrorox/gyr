@@ -13,6 +13,7 @@ fn main() -> u8 main {
   var %39 h: u64
   var %53 s: &ram [u8]
   var %57 c: &ram [u8]
+  var %105 ds.top0: usize
   slot $0 n: Big
 bb0:
   %0: &mut ram usize = global @ds.top0
@@ -28,7 +29,7 @@ bb0:
   %16: usize = cast %5
   %8: usize = copy 0
   %9: u8 = copy 0
-  %19: &mut ram usize = global @ds.top0
+  %105: usize = load.ram %0
   br bb1
 bb1:
   %10: bool = lt %9, 100
@@ -39,7 +40,7 @@ bb2:
   %14: usize = cast %13
   %17: usize = sub %14, %16
   %18: usize = add %17, 48
-  store.ram %19, %18
+  %105: usize = copy %18
   %20: &mut ram [f32; 10] = field %13, a
   fill %20, 0 : [f32; 10]
   %21: &mut ram f32 = field %13, x
@@ -50,19 +51,20 @@ bb2:
   set_len %7, %23
   %8: usize = copy %12
   %9: u8 = add %9, 1
-  %108: bool = lt %9, 100
-  cbr %108, bb2, bb3
+  %110: bool = lt %9, 100
+  cbr %110, bb2, bb3
 bb3:
+  store.ram %0, %105
   %26: i64 = copy 0
   %27: usize = len %7
   %28: usize = copy 0
-  %105: &mut ram [Big] = mkslice %7, 0, %27
+  %107: &mut ram [Big] = mkslice %7, 0, %27
   br bb4
 bb4:
   %29: bool = lt %28, %27
   cbr %29, bb5, bb6
 bb5:
-  %30: &mut ram Big = elem %105, %28
+  %30: &mut ram Big = elem %107, %28
   %32: &mut ram f32 = field %30, x
   %33: f32 = load.ram %32
   %34: &mut ram f32 = field %30, y
@@ -72,8 +74,8 @@ bb5:
   check_add %26, %37 : i64 @26:22
   %26: i64 = add %26, %37
   %28: usize = add %28, 1
-  %107: bool = lt %28, %27
-  cbr %107, bb5, bb6
+  %109: bool = lt %28, %27
+  cbr %109, bb5, bb6
 bb6:
   %39: u64 = copy 0
   %40: usize = copy 0
@@ -126,8 +128,8 @@ bb8:
   %45: u64 = or %97, %102
   %39: u64 = xor %39, %45
   %40: usize = add %40, 1
-  %106: bool = lt %40, 56
-  cbr %106, bb8, bb9
+  %108: bool = lt %40, 56
+  cbr %108, bb8, bb9
 bb9:
   %47: u64 = cast %26
   %48: u64 = cast %8

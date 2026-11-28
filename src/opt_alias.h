@@ -43,6 +43,11 @@ int opt_roots_may_alias(const struct opt_roots *R, uint32_t x, uint32_t y);
  * slot or fresh view that does not escape.) */
 int opt_len_kill(const struct opt_roots *R, const struct ir_insn *in, uint32_t r);
 
+/* Marks IRF_NOLENW on the functions whose calls change no length their
+ * caller can see (opt = "speed" on a host, before opt_speed_run's passes);
+ * a call of one is no length writer to opt_len_kill. */
+void opt_mark_nolenw(struct ir_program *ir);
+
 /* May in change some capacity array's length at all (the instructions
  * opt_len_kill looks at)? */
 int opt_len_writer(const struct ir_insn *in);

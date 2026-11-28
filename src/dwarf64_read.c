@@ -538,6 +538,41 @@ static int find_sects(struct rd *R, const uint8_t *b, size_t n)
 		}
 		return R->info.n ? 0 : -1;
 	}
+	if (n >= 0x40 && b[0] == 'M' && b[1] == 'Z') {
+		/* a PE32+ image (docs/windows.md §3.5): its sections by name, a long
+		 * one "/N" at offset N of the string table after the COFF symbols */
+		uint64_t pe = le(b + 0x3c, 4);
+		if (pe + 24 > n || memcmp(b + pe, "PE\0\0", 4))
+			return -1;
+		unsigned nsec = (unsigned)le(b + pe + 6, 2), optsz = (unsigned)le(b + pe + 20, 2);
+		uint64_t symoff = le(b + pe + 12, 4), nsym = le(b + pe + 16, 4);
+		uint64_t stroff = symoff ? symoff + 18 * nsym : 0, strsz = 0;
+		if (stroff && stroff + 4 <= n)
+			strsz = le(b + stroff, 4);
+		if (stroff + strsz > n)
+			strsz = 0;
+		uint64_t sh = pe + 24 + optsz;
+		fprintf(R->out, "pe32+ %s %s\n", le(b + pe + 4, 2) == 0x8664 ? "x86-64" : "?",
+			le(b + pe + 22, 2) & 0x2000 ? "dll" : "executable");
+		for (unsigned i = 0; i < nsec && sh + 40 * (i + 1) <= n; i++) {
+			const uint8_t *sc = b + sh + 40 * i;
+			char nm[65] = {0};
+			memcpy(nm, sc, 8);
+			if (nm[0] == '/') {
+				uint64_t so = 0;
+				for (unsigned k = 1; k < 8 && nm[k] >= '0' && nm[k] <= '9'; k++)
+					so = so * 10 + (uint64_t)(nm[k] - '0');
+				memset(nm, 0, sizeof nm);
+				for (unsigned k = 0; k + 1 < sizeof nm && so >= 4 && so + k < strsz && b[stroff + so + k]; k++)
+					nm[k] = (char)b[stroff + so + k];
+			}
+			uint64_t vsz = le(sc + 8, 4), off = le(sc + 20, 4);
+			for (size_t w = 0; w < nw; w++)
+				if (!strcmp(nm, want[w].elf) && off + vsz <= n)
+					*want[w].s = (struct sect){b + off, vsz};
+		}
+		return R->info.n ? 0 : -1;
+	}
 	return -1;
 }
 

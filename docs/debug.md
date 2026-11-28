@@ -696,6 +696,11 @@ are `DW_FORM_exprloc` expressions host_dbg.c composes (`D64_LOC_EXPR`).
   no command. lldb maps a source line's address to its unit in a dSYM only
   through `.debug_aranges`, which is why the encoder writes one.
 
+- **Windows**: in the PE32+ file, sections of the ELF names after the
+  image's own, a long name in the COFF string table, with a COFF symbol
+  per function and static, as MinGW's images (docs/windows.md §3.5).
+  `mote debug --dump` reads them there.
+
 ### 14.4 The printers
 
 `mote debug` writes beside the image a pretty-printer file in the
@@ -751,7 +756,7 @@ prints the debugger, the command, the script and the printer file.
 
 `mote debug --dump --host H PROG.mt` builds with `--debug` into a
 temporary directory and decodes the DWARF of the ELF64 file (the dSYM's,
-for a Mach-O) with `src/dwarf64_read.c`, which shares nothing with the
+for a Mach-O, the PE32+ file's sections on Windows) with `src/dwarf64_read.c`, which shares nothing with the
 writer: each unit's header; every entry by its offset and tag with its
 attributes (strings, paths relative to the working directory, references
 `<off>`, location expressions by operator); the line table's files and

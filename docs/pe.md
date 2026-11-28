@@ -14,11 +14,12 @@ encodes the code against those addresses and writes the file with
 `pe_write`; `mote size --host windows-x86_64` reads it back with
 `pe_dump`. An image of Mote's is a console executable with `.text`,
 `.rdata` (IAT, rodata, import directory, `.xdata`), `.pdata` and, when it
-has statics, `.data`; it has no exports and no `.reloc` (its code is
-wholly rip-relative, docs/windows.md §3). The DLL kind, exports and base
-relocations are the writer's and its unit test's, not yet an image's.
+has statics, `.data`, and no `.reloc` (its code is wholly rip-relative,
+docs/windows.md §3); a DLL of `mote build --lib` (docs/windows.md §3.4)
+adds the export directory; `--debug` the DWARF sections and the COFF
+symbol table (§2). Base relocations are the writer's and its unit test's,
+not an image's.
 
-```
 
 ## 2. PE32+ binary layout (`src/pe.h`, `src/pe.c`)
 
@@ -72,6 +73,18 @@ relocations are the writer's and its unit test's, not yet an image's.
      base relocation blocks (4-byte padded with `IMAGE_REL_BASED_ABSOLUTE`),
      linked from `DataDirectory[5]`.
 
+  6. **Extra sections** (`pe_input.extra`, at most `PE_MAX_EXTRA` = 16:
+     `--debug`'s DWARF, docs/windows.md §3.5), after `.reloc`, each with an
+     RVA, `CNT_INITIALIZED_DATA | MEM_DISCARDABLE | MEM_READ`; a name over 8
+     bytes is `/N`, N its offset in the COFF string table.
+- **COFF symbol table** (`pe_input.syms`): after the last section's bytes,
+  `PointerToSymbolTable` and `NumberOfSymbols` in the file header, one
+  18-byte `IMAGE_SYMBOL` per symbol (its section by RVA, the offset in it,
+  type `DT_FCN` << 4 for a function, storage class external), then the
+  string table (its size first, 4 bytes) holding the long names of
+  sections and symbols. The parser resolves `/N` names through it and
+  refuses one past it; the dump prints the table's place and counts.
+
 ## 3. Windows x64 `.pdata` / `.xdata` unwind encoding
 
 Callers describe each function's prologue using `struct pe_func_unwind` and
@@ -122,6 +135,8 @@ Unit tests live in `test/unit/test_pe.c` and verify:
   `ALLOC_LARGE` OpInfo 0 & 1, `SAVE_NONVOL`, `SAVE_XMM128`), `.data` + BSS,
   and multi-page `.reloc`.
 - Multi-DLL interleaved imports, ordinal imports, and BSS-only `.data`.
+- Extra sections with long names and a COFF symbol table, read back, and
+  a long name past the string table refused.
 - Corrupt and truncated PE rejection in `pe_parse()` / `pe_dump()`.
 - Independent validation: `test/windows/run.sh` keeps llvm-readobj's view
   (`--file-headers --sections --coff-imports --unwind`) of the compiled hello as

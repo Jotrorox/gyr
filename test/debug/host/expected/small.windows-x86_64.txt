@@ -1,0 +1,245 @@
+pe32+ x86-64 executable
+unit at 0x0: version 5, address size 8, 517 bytes
+<c> compile_unit
+    producer: "mote"
+    language: 0xc
+    name: "small.mt"
+    comp_dir: "."
+    low_pc: 0x140001000
+    high_pc: +0x52d
+    stmt_list: 0x0
+<2f>   unspecified_type
+      name: "void"
+<34>   structure_type
+      name: "&flash [u8]"
+      byte_size: 16
+<3a>     member
+        name: "ptr"
+        type: <56>
+        data_member_location: 0
+<44>     member
+        name: "len"
+        type: <5c>
+        data_member_location: 8
+<4f>   base_type
+      name: "u8"
+      encoding: 0x8
+      byte_size: 1
+<56>   pointer_type
+      byte_size: 8
+      type: <4f>
+<5c>   base_type
+      name: "usize"
+      encoding: 0x7
+      byte_size: 8
+<63>   base_type
+      name: "u8"
+      encoding: 0x7
+      byte_size: 1
+<6a>   enumeration_type
+      name: "Shape.tag"
+      type: <63>
+      byte_size: 1
+<74>     enumerator
+        name: "Dot"
+        const_value: 0
+<7a>     enumerator
+        name: "Circle"
+        const_value: 1
+<80>     enumerator
+        name: "Rect"
+        const_value: 2
+<87>   structure_type
+      name: "Shape"
+      byte_size: 4
+<8d>     member
+        name: "tag"
+        type: <6a>
+        data_member_location: 0
+<97>     member
+        name: "Circle"
+        type: <b3>
+        data_member_location: 2
+<a1>     member
+        name: "Rect"
+        type: <c4>
+        data_member_location: 2
+<ac>   base_type
+      name: "u16"
+      encoding: 0x7
+      byte_size: 2
+<b3>   structure_type
+      name: "Shape.Circle"
+      byte_size: 2
+<b9>     member
+        name: "_0"
+        type: <ac>
+        data_member_location: 0
+<c4>   structure_type
+      name: "Shape.Rect"
+      byte_size: 2
+<ca>     member
+        name: "w"
+        type: <4f>
+        data_member_location: 0
+<d4>     member
+        name: "h"
+        type: <4f>
+        data_member_location: 1
+<df>   pointer_type
+      byte_size: 8
+      type: <87>
+<e5>   base_type
+      name: "u32"
+      encoding: 0x7
+      byte_size: 4
+<ec>   structure_type
+      name: "bits(u32)"
+      byte_size: 4
+<f2>     member
+        name: "en"
+        type: <e5>
+        bit_size: 1
+        data_bit_offset: 0
+<fd>     member
+        name: "mode"
+        type: <e5>
+        bit_size: 3
+        data_bit_offset: 1
+<108>     member
+        name: "div"
+        type: <e5>
+        bit_size: 8
+        data_bit_offset: 8
+<114>   array_type
+      name: "[u16; 92]"
+      type: <ac>
+<11d>     subrange_type
+        type: <5c>
+        count: 92
+<124>   variable
+      name: "ctrl"
+      type: <ec>
+      location: addr 0x140004000
+<137>   variable
+      name: "shape"
+      type: <87>
+      location: addr 0x140004008
+<14a>   variable
+      name: "hal.hosts.windows_x86_64.ERRNOS"
+      type: <114>
+      location: addr 0x140002056
+<15d>   subprogram
+      name: "_start"
+      external: yes
+      low_pc: 0x140001000
+      high_pc: +0x4f
+      frame_base: reg6
+<174>   subprogram
+      name: "main"
+      decl_file: file 1
+      decl_line: 38
+      decl_column: 4
+      external: yes
+      low_pc: 0x14000104f
+      high_pc: +0x2b8
+      frame_base: breg6 -144
+<190>     variable
+        name: "path"
+        type: <34>
+        location: reg3; piece 8; reg12; piece 8
+<1a0>     variable
+        name: "s"
+        type: <df>
+        location: reg4
+<1ac>   subprogram
+      name: "__mote_trap"
+      external: yes
+      low_pc: 0x140001307
+      high_pc: +0x41
+      frame_base: reg6
+<1c3>   subprogram
+      name: "__mote_w_write"
+      external: yes
+      low_pc: 0x140001348
+      high_pc: +0x78
+      frame_base: reg6
+<1da>   subprogram
+      name: "__mote_w_exit"
+      external: yes
+      low_pc: 0x1400013c0
+      high_pc: +0x12
+      frame_base: reg6
+<1f1>   subprogram
+      name: "__mote_fault"
+      external: yes
+      low_pc: 0x1400013d2
+      high_pc: +0x15b
+      frame_base: reg6
+lines:
+  file 0: "small.mt"
+  file 1: "small.mt"
+  file 2: "../../../std/os/stdio/stdio.mt"
+  file 3: "../../../std/hal/hosts/windows_x86_64/imports.mt"
+  0x14000104f small.mt:38:4
+  0x140001076 small.mt:39:5 prologue_end
+  0x140001089 small.mt:40:5
+  0x140001090 small.mt:40:13
+  0x14000109b small.mt:41:16
+  0x1400010b3 small.mt:21:9
+  0x1400010bd small.mt:21:22
+  0x1400010c2 small.mt:20:13
+  0x1400010c4 small.mt:22:9
+  0x1400010ce small.mt:22:22
+  0x1400010d2 small.mt:22:32
+  0x1400010d5 small.mt:22:28
+  0x1400010f7 small.mt:20:13
+  0x1400010f9 small.mt:23:22
+  0x1400010fe small.mt:23:25
+  0x140001102 small.mt:23:32
+  0x140001106 small.mt:25:5
+  0x140001109 small.mt:29:18
+  0x14000110e small.mt:30:5
+  0x14000111f small.mt:31:12
+  0x140001124 small.mt:32:13
+  0x140001133 small.mt:30:5
+  0x14000113d small.mt:42:8
+  0x14000115a small.mt:42:49
+  0x140001170 small.mt:42:8
+  0x140001178 stdio.mt:11:21
+  0x14000117e stdio.mt:12:32
+  0x140001186 stdio.mt:13:11
+  0x140001190 stdio.mt:14:31
+  0x1400011a5 imports.mt:442:20
+  0x1400011ad imports.mt:423:31
+  0x1400011c0 imports.mt:443:8
+  0x1400011ef imports.mt:444:16
+  0x1400011f7 imports.mt:413:41
+  0x140001202 imports.mt:399:8
+  0x140001207 imports.mt:400:30
+  0x14000120f imports.mt:400:9
+  0x140001214 imports.mt:402:20
+  0x140001219 imports.mt:403:11
+  0x140001232 imports.mt:404:12
+  0x140001253 imports.mt:405:34
+  0x14000125a imports.mt:405:41
+  0x14000125e imports.mt:405:34
+  0x140001276 imports.mt:405:13
+  0x140001278 imports.mt:407:9
+  0x14000127c imports.mt:403:5
+  0x14000127e imports.mt:409:20
+  0x140001290 imports.mt:409:19
+  0x140001294 imports.mt:398:37
+  0x140001296 imports.mt:446:5
+  0x14000129e imports.mt:446:8
+  0x1400012a7 stdio.mt:15:13
+  0x1400012b4 stdio.mt:15:16
+  0x1400012b9 stdio.mt:15:24
+  0x1400012c8 stdio.mt:14:9
+  0x1400012cd stdio.mt:16:17
+  0x1400012d1 stdio.mt:17:20
+  0x1400012da stdio.mt:18:25
+  0x1400012e2 stdio.mt:18:29
+  0x1400012e6 small.mt:38:11
+  0x140001307 end
+check: ok, 42 entries, 60 rows

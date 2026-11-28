@@ -30,6 +30,7 @@
 
 #include "x64_impl.h"
 #include "diag.h"
+#include "host_dbg.h"
 #include "pe.h"
 #include "stacks.h"
 
@@ -1439,6 +1440,28 @@ int x64_win_link(struct x64_ctx *C)
 	in.text = img->text;
 	in.rodata = img->rodata;
 	in.data = img->data;
+	x64_fill_tables(C);
+	if (C->flags & HOST_OPT_DEBUG) {
+		/* the DWARF in sections of their ELF names and the COFF symbols, as
+		 * MinGW's images carry them (docs/windows.md §3.5) */
+		struct dwarf64_bundle db;
+		if (host_dbg_build(C->a, img, C->ir, 1, &db) != 0)
+			return C->errors++, -1;
+		struct pe_extra_sect *xs = arena_alloc(C->a, (db.nsects ? db.nsects : 1u) * sizeof *xs);
+		for (uint32_t i = 0; i < db.nsects && i < PE_MAX_EXTRA; i++)
+			xs[i] = (struct pe_extra_sect){db.sects[i].elf_name, db.sects[i].bytes, db.sects[i].size};
+		in.extra = xs;
+		in.nextra = db.nsects < PE_MAX_EXTRA ? db.nsects : PE_MAX_EXTRA;
+		struct pe_symbol *sy = arena_alloc(C->a, (C->nfns + C->nstatics + 1u) * sizeof *sy);
+		uint32_t ns = 0;
+		for (uint32_t i = 0; i < C->nfns; i++)
+			sy[ns++] = (struct pe_symbol){C->fns[i].name, (uint32_t)(C->fns[i].vaddr - base), 1};
+		for (uint32_t i = 0; i < C->nstatics; i++)
+			if (C->statics[i].name && C->statics[i].name[0])
+				sy[ns++] = (struct pe_symbol){C->statics[i].name, (uint32_t)(C->statics[i].vaddr - base), 0};
+		in.syms = sy;
+		in.nsyms = ns;
+	}
 	struct pe_buf out = {0};
 	if (pe_write(C->a, &in, &out, NULL, err, sizeof err) != 0)
 		return error_plain("x86-64: the PE32+ writer failed: %s", err), C->errors++, -1;
@@ -1447,6 +1470,5 @@ int x64_win_link(struct x64_ctx *C)
 	img->needed = (const char **)C->needed;
 	img->nneeded = C->nneeded;
 	img->loader = NULL;
-	x64_fill_tables(C);
 	return 0;
 }

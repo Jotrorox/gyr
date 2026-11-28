@@ -281,6 +281,42 @@ ordinal, hint, RVA and name). An export's stack counts its kernel32 calls
 at the host's C bound (64 KB, docs/cabi.md §7) where it can trap, since a
 trap writes its line through `WriteFile`.
 
+### 3.5 `--debug`: DWARF in the PE file
+
+`mote build --debug --host windows-x86_64` puts the image's DWARF 5
+(docs/debug.md §14.1, the same builder and encoder as the Linux images',
+`host_dbg_build`) in the PE file itself, as MinGW's toolchain does: a
+section per DWARF section after the image's own, named as on ELF
+(`.debug_abbrev`, `.debug_info`, `.debug_str`, `.debug_line`,
+`.debug_line_str`, `.debug_aranges`), mapped (each has an RVA, which
+`SizeOfImage` counts) and `MEM_DISCARDABLE | CNT_INITIALIZED_DATA |
+MEM_READ`. A section name has 8 bytes in its header, so a longer one is
+`/N`, N the offset of the name in the COFF string table; the string table
+follows the COFF symbol table (`PointerToSymbolTable`), after the last
+section's bytes: a symbol per function (type `DT_FCN`) and per static,
+storage class external, its section and offset (docs/pe.md §2). The
+addresses in the DWARF are the image's at its `ImageBase`; a debugger
+slides them by where the loader put the image, as for any image with
+`DYNAMIC_BASE`. Without `--debug` the file is byte for byte what it was.
+
+**Decision**: DWARF rather than CodeView in a PDB: the builder and the
+encoder are the other hosts' (docs/dwarf64.md), `mote debug --dump` reads
+it back with the same reader (`src/dwarf64_read.c` finds a PE's sections
+by name), and the debuggers that read DWARF read it in a PE (gdb, lldb,
+LLVM's tools: MinGW's images are this layout). A PDB is a different format
+for Visual Studio's debuggers, which no part of Mote speaks.
+
+Checked: `llvm-dwarfdump --verify` (Xcode's, LLVM 19) finds no error in
+small, types and the web server (test/debug/host.sh); binutils' `objdump
+-h` reads the file as `pei-x86-64` with the sections `DEBUGGING`, and gdb
+16 on the x86-64 Linux box reads its DWARF from the PE file (`info line
+main`: line 38 of small.mt at the image's address of main; `info
+functions`), by hand on 2026-11-28. **No debugger runs the program on the
+test VM**: Windows Server ships no debugger (WinDbg and cdb come with the
+Debugging Tools for Windows, and read PDBs, not DWARF; gdb and lldb for
+Windows come with MSYS2 or LLVM's installer), and nothing may be installed
+there.
+
 ## 4. The runtime
 
 ### 4.1 The OS primitives

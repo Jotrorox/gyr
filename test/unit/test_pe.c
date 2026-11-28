@@ -29,6 +29,11 @@ static uint32_t rd32(const uint8_t *p)
 	       ((uint32_t)p[3] << 24);
 }
 
+static uint16_t rd16(const uint8_t *p)
+{
+	return (uint16_t)(p[0] | (p[1] << 8));
+}
+
 static uint64_t rd64(const uint8_t *p)
 {
 	return (uint64_t)rd32(p) | ((uint64_t)rd32(p + 4) << 32);
@@ -452,6 +457,77 @@ static void test_multi_dll_and_bss(void)
 	arena_free(&a);
 }
 
+/* ---- Test 3b: extra sections with long names and a COFF symbol table ------- */
+
+static void test_debug_sections_and_symbols(void)
+{
+	arena a = {0};
+	char err[256] = {0};
+	static const uint8_t text[32] = {0xc3};
+	static const uint8_t info[5] = {1, 2, 3, 4, 5};
+	static const uint8_t abbrev[3] = {9, 8, 7};
+	static const uint8_t data[8] = {0x11};
+	const struct pe_extra_sect xs[3] = {
+		{".debug_info", info, sizeof info},   /* 11 bytes: "/4" in the string table */
+		{".debug_line_str", abbrev, sizeof abbrev},
+		{".dbg", abbrev, sizeof abbrev},       /* 4 bytes: in the header */
+	};
+	const struct pe_symbol syms[3] = {
+		{"main", 0x1000u, 1},
+		{"a_long_function_name", 0x1010u, 1},
+		{"counter", 0x2000u, 0},
+	};
+	struct pe_input in;
+	memset(&in, 0, sizeof in);
+	in.kind = PE_EXE;
+	in.text = text;
+	in.text_size = sizeof text;
+	in.data = data;
+	in.data_size = sizeof data;
+	in.extra = xs;
+	in.nextra = 3;
+	in.syms = syms;
+	in.nsyms = 3;
+	struct pe_layout lay;
+	CHECK(pe_layout(&in, &lay, err, sizeof err) == 0);
+	CHECK(lay.nsections == 5);
+	CHECK(lay.extra_rva[0] == lay.data_rva + 0x1000u);
+	CHECK(lay.symtab_off == lay.extra_raw_off[2] + lay.extra_raw_size[2]);
+	CHECK(lay.strtab_size == 4u + 12u + 16u + 21u);
+	CHECK(lay.file_size == lay.symtab_off + 3u * 18u + lay.strtab_size);
+	struct pe_buf buf;
+	CHECK(pe_write(&a, &in, &buf, NULL, err, sizeof err) == 0);
+	const uint8_t *coff = buf.bytes + PE_DOS_STUB_END + 4u;
+	CHECK(rd32(coff + 8) == lay.symtab_off);
+	CHECK(rd32(coff + 12) == 3u);
+	const uint8_t *sh = coff + 20u + 240u + 2u * 40u;   /* .text, .data, then the extras */
+	CHECK(memcmp(sh, "/4\0", 3) == 0);
+	CHECK(memcmp(sh + 40, "/16\0", 4) == 0);
+	CHECK(memcmp(sh + 80, ".dbg\0", 5) == 0);
+	CHECK(rd32(sh + 36) == (PE_SCN_CNT_INITIALIZED_DATA | PE_SCN_MEM_DISCARDABLE | PE_SCN_MEM_READ));
+	CHECK(memcmp(buf.bytes + lay.extra_raw_off[0], info, sizeof info) == 0);
+	const uint8_t *sy = buf.bytes + lay.symtab_off;
+	const uint8_t *st = sy + 3u * 18u;
+	CHECK(memcmp(sy, "main", 4) == 0 && rd16(sy + 12) == 1u && rd16(sy + 14) == 0x20u);
+	CHECK(rd32(sy + 18) == 0u && strcmp((const char *)st + rd32(sy + 22), "a_long_function_name") == 0);
+	CHECK(rd32(sy + 18 + 8) == 0x10u);
+	CHECK(rd16(sy + 36 + 12) == 2u && rd32(sy + 36 + 8) == 0u && rd16(sy + 36 + 14) == 0u);
+	struct pe_parsed parsed;
+	CHECK(pe_parse(buf.bytes, buf.size, &parsed, err, sizeof err) == 0);
+	CHECK(parsed.nsections == 5);
+	CHECK(strcmp(parsed.sections[2].name, ".debug_info") == 0);
+	CHECK(strcmp(parsed.sections[3].name, ".debug_line_str") == 0);
+	CHECK(strcmp(parsed.sections[4].name, ".dbg") == 0);
+	/* a long name past the string table is refused */
+	uint8_t *bad = arena_alloc(&a, buf.size);
+	memcpy(bad, buf.bytes, buf.size);
+	memcpy(bad + (sh - buf.bytes), "/9999", 5);
+	wr32(bad + PE_DOS_STUB_END + 4u + 20u + 64u, 0);   /* no checksum to recompute */
+	CHECK(pe_parse(bad, buf.size, &parsed, err, sizeof err) != 0);
+	maybe_dump("debug.exe", &buf);
+	arena_free(&a);
+}
+
 /* ---- Test 4: Corrupt & truncated PE rejection ------------------------------ */
 
 static void test_corrupt_rejection(void)
@@ -668,6 +744,7 @@ int main(int argc, char **argv)
 	test_hello_exe();
 	test_dll_exports_unwind_reloc();
 	test_multi_dll_and_bss();
+	test_debug_sections_and_symbols();
 	test_corrupt_rejection();
 	test_invalid_inputs();
 	return CHECK_DONE();

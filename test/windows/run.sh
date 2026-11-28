@@ -7,6 +7,8 @@
 #     with LLVM's llvm-readobj (LLVM_READOBJ, else on PATH, else Homebrew's;
 #     skipped without one) its headers, sections, imports and unwind
 #     records against expected/hello.readobj.txt, an independent reader's;
+#     test/debug/host/small.mt built --debug, its sections and symbol table
+#     read back, against expected/debug.size.txt;
 #  2. probe.mt's listing: a frame of more than a page probes its pages
 #     before rsp moves (docs/windows.md §4.5), against expected/probe.asm.txt;
 #     a thread's TLS read through gs, against expected/tls.asm.txt;
@@ -98,6 +100,12 @@ if [ -n "$ro" ]; then
 else
 	echo "windows: llvm-readobj's view of hello skipped: no llvm-readobj (LLVM_READOBJ)"
 fi
+
+# the DWARF of --debug in sections of their ELF names, a long one in the
+# string table after the COFF symbols, as MinGW's images (docs/windows.md §3.5)
+(cd "$root/test/debug/host" && "$mote" size --debug --host $h small.mt) 2>&1 |
+	sed -n '/^PE32+ IMAGE DUMP/,/^Section contains/p' >"$tmp/dbgsize"
+golden debug.size.txt "$tmp/dbgsize"
 
 # 2. the probe of a large frame
 "$mote" build --host $h --asm "$here/probe.mt" 2>&1 | awk '/<main>:/ { on = 1 } on && n++ < 12' >"$tmp/asm"

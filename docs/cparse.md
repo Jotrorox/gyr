@@ -461,7 +461,9 @@ the prelude's macros: `<stdint.h>`, `<stddef.h>`, `<stdbool.h>`,
 `<iso646.h>`, and `<inttypes.h>`'s `PRI` macros. And, because vendor
 headers include them for a handful of names and no SDK ships a C
 library's headers, the declarations of C11 7 for `<stdio.h>`,
-`<stdlib.h>`, `<string.h>`, `<errno.h>`, `<time.h>` and `<assert.h>`,
+`<stdlib.h>`, `<string.h>`, `<errno.h>`, `<time.h>`, `<wchar.h>` (SDL3's
+`SDL_stdinc.h` includes it: `wint_t`, `mbstate_t` and the `wcs` functions)
+and `<assert.h>`,
 POSIX's `<sys/types.h>`, `<sys/time.h>`, `<sys/param.h>`, and the
 attribute macros of the BSDs' `<sys/cdefs.h>` (`__packed`,
 `__always_inline`, `__unused`, …). `time_t` is 64 bits, as newlib has it;

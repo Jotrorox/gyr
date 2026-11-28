@@ -150,6 +150,18 @@ static const struct {
 	 "char *strpbrk(const char *, const char *);\nchar *strtok(char *restrict, const char *restrict);\n"
 	 "char *strerror(int);\n"},
 	{"errno.h", "#pragma once\nint *__errno(void);\n#define errno (*__errno())\n"},
+	/* C11 7.29, as far as vendor headers use it (SDL3's SDL_stdinc.h) */
+	{"wchar.h",
+	 "#pragma once\n#include <stddef.h>\n#include <stdarg.h>\n"
+	 "typedef unsigned int wint_t;\ntypedef struct { int __count; unsigned int __value; } mbstate_t;\n"
+	 "#define WEOF ((wint_t)-1)\n#define WCHAR_MAX __WCHAR_MAX__\n"
+	 "size_t wcslen(const wchar_t *);\nint wcscmp(const wchar_t *, const wchar_t *);\n"
+	 "int wcsncmp(const wchar_t *, const wchar_t *, size_t);\n"
+	 "wchar_t *wcscpy(wchar_t *restrict, const wchar_t *restrict);\n"
+	 "wchar_t *wcsncpy(wchar_t *restrict, const wchar_t *restrict, size_t);\n"
+	 "wchar_t *wcschr(const wchar_t *, wchar_t);\nwchar_t *wcsstr(const wchar_t *, const wchar_t *);\n"
+	 "wchar_t *wmemcpy(wchar_t *restrict, const wchar_t *restrict, size_t);\n"
+	 "wchar_t *wmemset(wchar_t *, wchar_t, size_t);\n"},
 	/* time_t is 64 bits, as newlib (since 3.0) and the BSDs have it */
 	{"time.h",
 	 "#pragma once\n#include <stddef.h>\n"

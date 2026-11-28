@@ -158,10 +158,19 @@ A struct is a `c` struct (docs/cabi.md §3) of the same fields, each
   way to say so; the generator compares the parser's offsets with the
   natural ones, so such a struct is refused rather than laid out wrongly.
 
-Otherwise the struct is **opaque**: a comment with the reason and `pub
-struct NAME c {}`, a type with no fields that pointers can still name
-(`*mut number`) and Mote code can neither build nor read. So is a struct
-the header only declares (`typedef struct opaque_s opaque_t;`). A
+Otherwise the struct is **opaque**: a comment with the reason and a
+type that pointers can still name (`*mut number`) and Mote code cannot
+read field by field. When the parser laid the record out (a union, a
+bit-field, a packed or over-aligned struct: its `{ }` was seen) and its
+alignment is 1, 2, 4 or 8, the opaque struct keeps C's size and
+alignment as one field of the integer of its alignment, `pub struct
+SDL_Event c { pub bytes: [u64; 16] }`: so a Mote value of it is as big as
+what C writes through a pointer to it (SDL3's `SDL_PollEvent(SDL_Event
+*)` writes 128 bytes; an empty struct of size 0 there was a stack
+overwrite), and its bytes can be read where the vendor documents them
+(an event's `type` is the low 32 bits of `bytes[0]`). Any other record —
+one only declared (`typedef struct opaque_s opaque_t;`), or aligned past
+8 — is `pub struct NAME c {}`, a type with no fields. A
 declaration that passes an opaque struct by value is unsupported; one
 that passes a pointer to it is written.
 

@@ -103,7 +103,7 @@
   400267:	73 1c                         	jae 0x400285
   400269:	0f 1f 80 00 00 00 00          	nop [rax]
   400270:	89 f7                         	mov edi, esi
-  400272:	6b ff 03                      	imul edi, edi, 0x3
+  400272:	8d 3c 7f                      	lea edi, [rdi + rdi*2]
   400275:	89 7c b4 3c                   	mov [rsp + rsi*4 + 0x3c], edi
   400279:	83 c6 01                      	add esi, 0x1
   40027c:	40 0f b6 f6                   	movzx esi, sil

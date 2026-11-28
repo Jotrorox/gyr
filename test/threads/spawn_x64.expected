@@ -1,11 +1,11 @@
 function                                    bytes    frame
 _start                                        196        0
 main                                         2589      688
-thread.claim                                  370       64
-thread.started                                177       48
+thread.claim                                  355       64
+thread.started                                174       48
 thread.put_begin                              210       32
 thread.put_end                                138       32
-thread.join                                   338       64
+thread.join                                   335       64
 fmt.sink.add_str<Stdout>[ram,flash]           188       64
 fmt.sink.flush<Stdout>                        402       80
 thread.lock                                    81       16
@@ -41,13 +41,13 @@ str.5                                          35   rodata
 str.6                                           4   rodata
 str.7                                           5   rodata
 
-text 7444, rodata 615, data 0, bss 77904, imports 0; image 12288 bytes
+text 7423, rodata 615, data 0, bss 77904, imports 0; image 12288 bytes
 thread worker: stack 4096 bytes (the frames' bound 112 and 1344 more, a page multiple), a guard of 65536 bytes below; 4096 bytes of block (72 of header, 4 of statics, 1 initialised)
 
 linux-x86_64 image: ELF64, static, 12288 bytes
 ELF64 EXEC, x86-64, entry 0x4000f0, 3 program headers, 0 section headers
   type         offset     vaddr              filesz     memsz      flags align
-  LOAD         0x00000000 0x0000000000400000 0x00002077 0x00002077 R E   0x1000
+  LOAD         0x00000000 0x0000000000400000 0x00002057 0x00002057 R E   0x1000
   LOAD         0x00003000 0x0000000000403000 0x00000000 0x00013050 RW    0x1000
   GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
 --- exit 0

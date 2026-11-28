@@ -1,0 +1,203 @@
+shader s @14:8
+  uniform frame: Frame                       set 0 binding 0, 8 bytes, used by run (read)
+  storage items: [Item]                      set 0 binding 1, 8 bytes an element, used by run (read, write)
+  storage seen: &[u32]                       set 0 binding 2, 4 bytes an element, used by run (read)
+  struct Frame gpu: 8 bytes, align 4
+         0  k: f32
+         4  count: u32
+  struct Item gpu: 8 bytes, align 4
+         0  v: f32
+         4  n: u32
+  compute run(id: u32 = global id) workgroup 64 @19:13
+    @20:9     if id < items.len()
+    @21:13      items[id].v = frame.k * items[id].v + seen[id] as f32
+  spirv run: 385 words, fnv1a 61896195
+    ; SPIR-V
+    ; Version: 1.3
+    ; Generator: Khronos; 0
+    ; Bound: 56
+    ; Schema: 0
+                   OpCapability Shader
+                   OpMemoryModel Logical GLSL450
+                   OpEntryPoint GLCompute %22 "main" %20
+                   OpExecutionMode %22 LocalSize 64 1 1
+                   OpName %5 "Frame"
+                   OpMemberName %5 0 "k"
+                   OpMemberName %5 1 "count"
+                   OpName %8 "frame"
+                   OpName %9 "Item"
+                   OpMemberName %9 0 "v"
+                   OpMemberName %9 1 "n"
+                   OpName %13 "items"
+                   OpName %17 "seen"
+                   OpName %22 "run"
+                   OpMemberDecorate %5 0 Offset 0
+                   OpMemberDecorate %5 1 Offset 4
+                   OpDecorate %6 Block
+                   OpMemberDecorate %6 0 Offset 0
+                   OpDecorate %8 DescriptorSet 0
+                   OpDecorate %8 Binding 0
+                   OpMemberDecorate %9 0 Offset 0
+                   OpMemberDecorate %9 1 Offset 4
+                   OpDecorate %10 ArrayStride 8
+                   OpDecorate %11 Block
+                   OpMemberDecorate %11 0 Offset 0
+                   OpDecorate %13 DescriptorSet 0
+                   OpDecorate %13 Binding 1
+                   OpDecorate %14 ArrayStride 4
+                   OpDecorate %15 Block
+                   OpMemberDecorate %15 0 Offset 0
+                   OpMemberDecorate %15 0 NonWritable
+                   OpDecorate %17 DescriptorSet 0
+                   OpDecorate %17 Binding 2
+                   OpDecorate %20 BuiltIn GlobalInvocationId
+                   OpDecorate %48 NoContraction
+                   OpDecorate %55 NoContraction
+              %1 = OpTypeVoid
+              %2 = OpTypeFunction %1
+              %3 = OpTypeFloat 32
+              %4 = OpTypeInt 32 0
+              %5 = OpTypeStruct %3 %4
+              %6 = OpTypeStruct %5
+              %7 = OpTypePointer Uniform %6
+              %8 = OpVariable %7 Uniform
+              %9 = OpTypeStruct %3 %4
+             %10 = OpTypeRuntimeArray %9
+             %11 = OpTypeStruct %10
+             %12 = OpTypePointer StorageBuffer %11
+             %13 = OpVariable %12 StorageBuffer
+             %14 = OpTypeRuntimeArray %4
+             %15 = OpTypeStruct %14
+             %16 = OpTypePointer StorageBuffer %15
+             %17 = OpVariable %16 StorageBuffer
+             %18 = OpTypeVector %4 3
+             %19 = OpTypePointer Input %18
+             %20 = OpVariable %19 Input
+             %21 = OpTypeVector %3 4
+             %24 = OpTypePointer Input %4
+             %25 = OpConstant %4 0
+             %28 = OpTypeBool
+             %33 = OpTypePointer StorageBuffer %10
+             %35 = OpTypePointer StorageBuffer %9
+             %37 = OpTypePointer StorageBuffer %3
+             %39 = OpTypePointer Uniform %5
+             %41 = OpTypePointer Uniform %3
+             %49 = OpTypePointer StorageBuffer %14
+             %51 = OpTypePointer StorageBuffer %4
+             %22 = OpFunction %1 None %2
+             %23 = OpLabel
+             %26 = OpAccessChain %24 %20 %25
+             %27 = OpLoad %4 %26
+             %29 = OpArrayLength %4 %13 0
+             %30 = OpULessThan %28 %27 %29
+                   OpSelectionMerge %32 None
+                   OpBranchConditional %30 %31 %32
+             %31 = OpLabel
+             %34 = OpAccessChain %33 %13 %25
+             %36 = OpAccessChain %35 %34 %27
+             %38 = OpAccessChain %37 %36 %25
+             %40 = OpAccessChain %39 %8 %25
+             %42 = OpAccessChain %41 %40 %25
+             %43 = OpLoad %3 %42
+             %44 = OpAccessChain %33 %13 %25
+             %45 = OpAccessChain %35 %44 %27
+             %46 = OpAccessChain %37 %45 %25
+             %47 = OpLoad %3 %46
+             %48 = OpFMul %3 %43 %47
+             %50 = OpAccessChain %49 %17 %25
+             %52 = OpAccessChain %51 %50 %27
+             %53 = OpLoad %4 %52
+             %54 = OpConvertUToF %3 %53
+             %55 = OpFAdd %3 %48 %54
+                   OpStore %38 %55
+                   OpBranch %32
+             %32 = OpLabel
+                   OpReturn
+                   OpFunctionEnd
+  engine spirv: <shader s>, 84 lines of Mote
+// hal.engines.spirv: shader s (docs/gpu.md §4.4), as its lower wrote it
+use hal.host as s__host
+use gpu as s__gpu
+use gpu.vulkan as s__vk
+
+const s__SPV: [u32; 385] = [
+    0x07230203, 0x00010300, 0x00000000, 0x00000038, 0x00000000, 0x00020011, 0x00000001, 0x0003000e,
+    0x00000000, 0x00000001, 0x0006000f, 0x00000005, 0x00000016, 0x6e69616d, 0x00000000, 0x00000014,
+    0x00060010, 0x00000016, 0x00000011, 0x00000040, 0x00000001, 0x00000001, 0x00040005, 0x00000005,
+    0x6d617246, 0x00000065, 0x00040006, 0x00000005, 0x00000000, 0x0000006b, 0x00050006, 0x00000005,
+    0x00000001, 0x6e756f63, 0x00000074, 0x00040005, 0x00000008, 0x6d617266, 0x00000065, 0x00040005,
+    0x00000009, 0x6d657449, 0x00000000, 0x00040006, 0x00000009, 0x00000000, 0x00000076, 0x00040006,
+    0x00000009, 0x00000001, 0x0000006e, 0x00040005, 0x0000000d, 0x6d657469, 0x00000073, 0x00040005,
+    0x00000011, 0x6e656573, 0x00000000, 0x00030005, 0x00000016, 0x006e7572, 0x00050048, 0x00000005,
+    0x00000000, 0x00000023, 0x00000000, 0x00050048, 0x00000005, 0x00000001, 0x00000023, 0x00000004,
+    0x00030047, 0x00000006, 0x00000002, 0x00050048, 0x00000006, 0x00000000, 0x00000023, 0x00000000,
+    0x00040047, 0x00000008, 0x00000022, 0x00000000, 0x00040047, 0x00000008, 0x00000021, 0x00000000,
+    0x00050048, 0x00000009, 0x00000000, 0x00000023, 0x00000000, 0x00050048, 0x00000009, 0x00000001,
+    0x00000023, 0x00000004, 0x00040047, 0x0000000a, 0x00000006, 0x00000008, 0x00030047, 0x0000000b,
+    0x00000002, 0x00050048, 0x0000000b, 0x00000000, 0x00000023, 0x00000000, 0x00040047, 0x0000000d,
+    0x00000022, 0x00000000, 0x00040047, 0x0000000d, 0x00000021, 0x00000001, 0x00040047, 0x0000000e,
+    0x00000006, 0x00000004, 0x00030047, 0x0000000f, 0x00000002, 0x00050048, 0x0000000f, 0x00000000,
+    0x00000023, 0x00000000, 0x00040048, 0x0000000f, 0x00000000, 0x00000018, 0x00040047, 0x00000011,
+    0x00000022, 0x00000000, 0x00040047, 0x00000011, 0x00000021, 0x00000002, 0x00040047, 0x00000014,
+    0x0000000b, 0x0000001c, 0x00030047, 0x00000030, 0x0000002a, 0x00030047, 0x00000037, 0x0000002a,
+    0x00020013, 0x00000001, 0x00030021, 0x00000002, 0x00000001, 0x00030016, 0x00000003, 0x00000020,
+    0x00040015, 0x00000004, 0x00000020, 0x00000000, 0x0004001e, 0x00000005, 0x00000003, 0x00000004,
+    0x0003001e, 0x00000006, 0x00000005, 0x00040020, 0x00000007, 0x00000002, 0x00000006, 0x0004003b,
+    0x00000007, 0x00000008, 0x00000002, 0x0004001e, 0x00000009, 0x00000003, 0x00000004, 0x0003001d,
+    0x0000000a, 0x00000009, 0x0003001e, 0x0000000b, 0x0000000a, 0x00040020, 0x0000000c, 0x0000000c,
+    0x0000000b, 0x0004003b, 0x0000000c, 0x0000000d, 0x0000000c, 0x0003001d, 0x0000000e, 0x00000004,
+    0x0003001e, 0x0000000f, 0x0000000e, 0x00040020, 0x00000010, 0x0000000c, 0x0000000f, 0x0004003b,
+    0x00000010, 0x00000011, 0x0000000c, 0x00040017, 0x00000012, 0x00000004, 0x00000003, 0x00040020,
+    0x00000013, 0x00000001, 0x00000012, 0x0004003b, 0x00000013, 0x00000014, 0x00000001, 0x00040017,
+    0x00000015, 0x00000003, 0x00000004, 0x00040020, 0x00000018, 0x00000001, 0x00000004, 0x0004002b,
+    0x00000004, 0x00000019, 0x00000000, 0x00020014, 0x0000001c, 0x00040020, 0x00000021, 0x0000000c,
+    0x0000000a, 0x00040020, 0x00000023, 0x0000000c, 0x00000009, 0x00040020, 0x00000025, 0x0000000c,
+    0x00000003, 0x00040020, 0x00000027, 0x00000002, 0x00000005, 0x00040020, 0x00000029, 0x00000002,
+    0x00000003, 0x00040020, 0x00000031, 0x0000000c, 0x0000000e, 0x00040020, 0x00000033, 0x0000000c,
+    0x00000004, 0x00050036, 0x00000001, 0x00000016, 0x00000000, 0x00000002, 0x000200f8, 0x00000017,
+    0x00050041, 0x00000018, 0x0000001a, 0x00000014, 0x00000019, 0x0004003d, 0x00000004, 0x0000001b,
+    0x0000001a, 0x00050044, 0x00000004, 0x0000001d, 0x0000000d, 0x00000000, 0x000500b0, 0x0000001c,
+    0x0000001e, 0x0000001b, 0x0000001d, 0x000300f7, 0x00000020, 0x00000000, 0x000400fa, 0x0000001e,
+    0x0000001f, 0x00000020, 0x000200f8, 0x0000001f, 0x00050041, 0x00000021, 0x00000022, 0x0000000d,
+    0x00000019, 0x00050041, 0x00000023, 0x00000024, 0x00000022, 0x0000001b, 0x00050041, 0x00000025,
+    0x00000026, 0x00000024, 0x00000019, 0x00050041, 0x00000027, 0x00000028, 0x00000008, 0x00000019,
+    0x00050041, 0x00000029, 0x0000002a, 0x00000028, 0x00000019, 0x0004003d, 0x00000003, 0x0000002b,
+    0x0000002a, 0x00050041, 0x00000021, 0x0000002c, 0x0000000d, 0x00000019, 0x00050041, 0x00000023,
+    0x0000002d, 0x0000002c, 0x0000001b, 0x00050041, 0x00000025, 0x0000002e, 0x0000002d, 0x00000019,
+    0x0004003d, 0x00000003, 0x0000002f, 0x0000002e, 0x00050085, 0x00000003, 0x00000030, 0x0000002b,
+    0x0000002f, 0x00050041, 0x00000031, 0x00000032, 0x00000011, 0x00000019, 0x00050041, 0x00000033,
+    0x00000034, 0x00000032, 0x0000001b, 0x0004003d, 0x00000004, 0x00000035, 0x00000034, 0x00040070,
+    0x00000003, 0x00000036, 0x00000035, 0x00050081, 0x00000003, 0x00000037, 0x00000030, 0x00000036,
+    0x0003003e, 0x00000026, 0x00000037, 0x000200f9, 0x00000020, 0x000200f8, 0x00000020, 0x000100fd,
+    0x00010038,
+]
+const s__STAGES: [s__vk.Stage; 1] = [
+    s__vk.Stage { kind: 1, first: 0, len: 385 },
+]
+const s__KINDS: [u8; 3] = [1, 2, 2]
+const s__TOP_PointList: u32 = 0
+const s__TOP_LineList: u32 = 1
+const s__TOP_TriangleList: u32 = 3
+const s__TOP_TriangleStrip: u32 = 4
+const s__INSTANCES: u32 = 1
+const s__VERTICES: u32 = 3
+
+pub struct s__Lanes {
+    dev: &mut s__gpu.Gpu,
+    prog: s__vk.Prog,
+}
+
+fn s__load(dev: &mut s__gpu.Gpu) -> s__Lanes {
+    let p = s__vk.prog_load(s__gpu.device(dev), &s__SPV, &s__STAGES, &s__KINDS, 0).unwrap()
+    s__gpu.name_stage(s__vk.stage_mark(&p, 0), "s.run")
+    s__Lanes { dev: dev, prog: p }
+}
+
+fn s__bind_frame(h: &mut s__Lanes, v: &Frame) { s__vk.bind_uniform(s__gpu.device(h.dev), &mut h.prog, 0, s__host.addr_of(v), 8) }
+fn s__bind_items(h: &mut s__Lanes, v: &mut s__gpu.Buffer<Item>) { s__vk.bind_storage(&mut h.prog, 1, s__gpu.raw(v)) }
+fn s__bind_seen(h: &mut s__Lanes, v: &s__gpu.Buffer<u32>) { s__vk.bind_storage(&mut h.prog, 2, s__gpu.raw(v)) }
+fn s__run_run(h: &mut s__Lanes, groups: u32) { s__vk.dispatch(s__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
+fn s__submit(h: &mut s__Lanes) { let _ = h }
+async fn s__readback(h: &mut s__Lanes) { await s__gpu.submit(h.dev) }
+  end of <shader s>
+--- exit 0

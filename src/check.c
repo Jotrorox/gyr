@@ -1517,11 +1517,18 @@ static void sh_bind_call(struct tc *c, struct node *x, struct decl *d)
 		struct type *elem = writable ? bt->a : bt->a->a;
 		struct type *g = t->kind == TY_REF ? t->a : NULL;
 		int ok = 0;
-		if (g && g->kind == TY_ARRAY && (g->sub == ARR_FIXED || g->sub == ARR_FROZEN))
+		/* the Vulkan engine's buffers are GPU memory: std.gpu's alone
+		 * (docs/gpu.md §4.4); host memory is the CPU-lanes engine's */
+		int gpu_only = !strcmp(shader_engine(c->p), "spirv");
+		if (!gpu_only && g && g->kind == TY_ARRAY && (g->sub == ARR_FIXED || g->sub == ARR_FROZEN))
 			ok = ty_match(elem, g->a) && g->a->kind == elem->kind;
 		else if (g && g->kind == TY_STRUCT && !strcmp(g->decl->name, "Buffer") && g->n >= 1)
 			ok = ty_match(elem, g->list[0]);
-		if (!ok)
+		if (!ok && gpu_only)
+			error_at(a->a->sp, "binding '%s' of shader '%s' takes &%sgpu.Buffer<%s> on engine "
+				 "'spirv', whose storage is GPU memory, not %s", a->name, d->name,
+				 writable ? "mut " : "", tys(elem), tys(t));
+		else if (!ok)
 			error_at(a->a->sp, "binding '%s' of shader '%s' takes &%s[%s], a slice or an array "
 				 "of %s (or a gpu.Buffer<%s>), not %s", a->name, d->name,
 				 writable ? "mut " : "", tys(elem), tys(elem), tys(elem), tys(t));
@@ -1548,6 +1555,15 @@ static struct node *sh_node(struct tc *c, int kind, span sp)
 
 /* The generated function S__WHAT[_ARG] of shader d, as a callee; NULL when
  * the engine's source has none. */
+/* The generated function S__WHAT[_ARG] of shader d, or NULL. */
+static struct decl *sh_glue_decl(struct tc *c, struct decl *d, const char *what, const char *arg)
+{
+	char buf[200];
+	snprintf(buf, sizeof buf, "%s__%s%s%s", d->name, what, arg ? "_" : "", arg ? arg : "");
+	struct decl *fd = d->mod ? symtab_get(&d->mod->items, intern_cstr(&c->p->names, buf)) : NULL;
+	return fd && fd->kind == DK_FN ? fd : NULL;
+}
+
 static struct node *sh_glue(struct tc *c, struct decl *d, const char *what, const char *arg,
 			    span sp)
 {
@@ -1557,7 +1573,7 @@ static struct node *sh_glue(struct tc *c, struct decl *d, const char *what, cons
 	struct decl *fd = d->mod ? symtab_get(&d->mod->items, name) : NULL;
 	if (!fd || fd->kind != DK_FN) {
 		error_at(sp, "the source engine '%s' made for shader '%s' has no fn %s (an engine's bug, "
-			 "docs/shader.md §13)", "cpu_lanes", d->name, buf);
+			 "docs/shader.md §13)", shader_engine(c->p), d->name, buf);
 		return NULL;
 	}
 	struct node *f = sh_node(c, N_IDENT, sp);
@@ -1575,6 +1591,32 @@ static struct node *sh_clone(struct tc *c, const struct node *x, int depth)
 			   x->kind == N_UNARY) && x->a)
 		y->a = sh_clone(c, x->a, depth + 1);
 	return y;
+}
+
+/* The generated constant S__NAME (a topology's number, a draw's default
+ * count, docs/gpu.md §4.4) as an expression. */
+static struct node *sh_const(struct tc *c, struct decl *d, const char *name, span sp)
+{
+	char buf[200];
+	snprintf(buf, sizeof buf, "%s__%s", d->name, name);
+	const char *nm = intern_cstr(&c->p->names, buf);
+	struct decl *k = d->mod ? symtab_get(&d->mod->items, nm) : NULL;
+	if (!k) {
+		error_at(sp, "the source engine '%s' made for shader '%s' has no %s (an engine's bug, "
+			 "docs/shader.md §13)", shader_engine(c->p), d->name, buf);
+		return NULL;
+	}
+	struct node *f = sh_node(c, N_IDENT, sp);
+	f->name = nm;
+	f->decl = k;
+	return f;
+}
+
+static struct node *sh_bool(struct tc *c, int v, span sp)
+{
+	struct node *n = sh_node(c, N_BOOL, sp);
+	n->op = v ? TOK_KW_TRUE : TOK_KW_FALSE;
+	return n;
 }
 
 static struct node *sh_call(struct tc *c, struct node *fn, struct node *recv, int mut,
@@ -1601,9 +1643,23 @@ static struct type *shader_glue_call(struct tc *c, struct node *x, struct decl *
 	if (!strcmp(m, "load")) {   /* the device is the GPU engines' */
 		if (!(fn = sh_glue(c, d, "load", NULL, callee->nsp)))
 			return t_error;
+		/* S__load(dev) when the engine's load takes the device (docs/gpu.md
+		 * §4.4), else S__load() and the argument dropped */
+		struct node *n = fn->decl->node;
+		int takes = n && n->n == 1;
+		if (takes && x->n != 1) {
+			error_at(callee->nsp, "shader '%s' runs on engine '%s', which takes the device it runs "
+				 "on: load(&mut gpu) (docs/gpu.md §4.4)", d->name, shader_engine(c->p));
+			return t_error;
+		}
 		x->a = fn;
-		x->n = 0;
-		x->list = NULL;
+		if (takes) {
+			if (x->list[0]->kind == N_NAMED_ARG)
+				x->list[0] = x->list[0]->a;
+		} else {
+			x->n = 0;
+			x->list = NULL;
+		}
 		return expr(c, x, want);
 	}
 	if (!strcmp(m, "bind")) {
@@ -1646,7 +1702,69 @@ static struct type *shader_glue_call(struct tc *c, struct node *x, struct decl *
 	if (!strcmp(m, "readback")) {
 		if (!(fn = sh_glue(c, d, "readback", NULL, callee->nsp)))
 			return t_error;
-		*x = *sh_call(c, fn, recv, 0, NULL, x->sp);
+		/* by the reference the engine's readback takes: a GPU engine's
+		 * submits through the handle's device (docs/gpu.md §4.4) */
+		const struct node *n = fn->decl->node;
+		int mut = n && n->n >= 1 && n->list[0]->a && (n->list[0]->a->flags & NF_MUT);
+		*x = *sh_call(c, fn, recv, mut, NULL, x->sp);
+		return expr(c, x, want);
+	}
+	if (!strcmp(m, "draw") && sh_glue_decl(c, d, "load", NULL)) {
+		/* S__draw_V_F(&mut h, instances, vertices, topology, blend, depth)
+		 * (docs/gpu.md §4.4); the topology as Vulkan numbers it */
+		struct node *st[2] = {NULL, NULL}, *a_inst = NULL, *a_vert = NULL, *a_top = NULL,
+			    *a_blend = NULL, *a_depth = NULL;
+		uint32_t pos = 0;
+		for (uint32_t i = 0; i < x->n; i++) {
+			struct node *a = x->list[i];
+			if (a->kind != N_NAMED_ARG) {
+				if (pos < 2)
+					st[pos] = a;
+				pos++;
+			} else if (!strcmp(a->name, "instances")) {
+				a_inst = a->a;
+			} else if (!strcmp(a->name, "vertices")) {
+				a_vert = a->a;
+			} else if (!strcmp(a->name, "topology")) {
+				a_top = a->a;
+			} else if (!strcmp(a->name, "blend")) {
+				a_blend = a->a;
+			} else if (!strcmp(a->name, "depth")) {
+				a_depth = a->a;
+			}
+		}
+		if (!st[0] || !st[1] || st[0]->kind != N_IDENT || st[1]->kind != N_IDENT)
+			return t_error;
+		char vf[120];
+		snprintf(vf, sizeof vf, "%s_%s", st[0]->name, st[1]->name);
+		if (!(fn = sh_glue(c, d, "draw", intern_cstr(&c->p->names, vf), x->sp)))
+			return t_error;
+		const char *top = "TOP_TriangleList";
+		char tb[64];
+		if (a_top && a_top->kind == N_IDENT) {
+			snprintf(tb, sizeof tb, "TOP_%s", a_top->name);
+			top = tb;
+		}
+		struct node *args[6];
+		args[0] = sh_call(c, fn, recv, 1, NULL, x->sp)->list[0];
+		args[1] = a_inst ? a_inst : sh_const(c, d, "INSTANCES", x->sp);
+		args[2] = a_vert ? a_vert : sh_const(c, d, "VERTICES", x->sp);
+		args[3] = sh_const(c, d, top, a_top ? a_top->sp : x->sp);
+		if (!args[1] || !args[2] || !args[3])
+			return t_error;
+		args[4] = a_blend ? a_blend : sh_bool(c, 0, x->sp);
+		args[5] = a_depth ? a_depth : sh_bool(c, 0, x->sp);
+		x->kind = N_CALL;
+		x->a = fn;
+		x->n = 6;
+		x->list = arena_alloc(&c->p->a, 6 * sizeof *x->list);
+		memcpy(x->list, args, sizeof args);
+		return expr(c, x, want);
+	}
+	if (!strcmp(m, "submit") && sh_glue_decl(c, d, "submit", NULL)) {
+		if (!(fn = sh_glue(c, d, "submit", NULL, callee->nsp)))
+			return t_error;
+		*x = *sh_call(c, fn, recv, 1, NULL, x->sp);
 		return expr(c, x, want);
 	}
 	if (!strcmp(m, "submit")) {   /* every method completed already (§14) */
@@ -1656,8 +1774,8 @@ static struct type *shader_glue_call(struct tc *c, struct node *x, struct decl *
 		x->list = NULL;
 		return expr(c, x, want);
 	}
-	error_at(callee->nsp, "shader '%s' on engine 'cpu_lanes' has no method '%s' (docs/shader.md "
-		 "§12.6)", d->name, m);
+	error_at(callee->nsp, "shader '%s' on engine '%s' has no method '%s' (docs/shader.md "
+		 "§12.6)", d->name, shader_engine(c->p), m);
 	return t_error;
 }
 

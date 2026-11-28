@@ -1,0 +1,387 @@
+shader histogram @14:8
+  uniform setup: Setup                       set 0 binding 0, 8 bytes, used by count (read)
+  storage values: &[u32]                     set 0 binding 1, 4 bytes an element, used by count (read)
+  storage bins: [Bin]                        set 0 binding 2, 8 bytes an element, used by count (read, write)
+  storage sums: [f32]                        set 0 binding 3, 4 bytes an element, used by count (read, write)
+  struct Setup gpu: 8 bytes, align 4
+         0  shift: u32
+         4  mask: u32
+  struct Bin gpu: 8 bytes, align 4
+         0  count: u32
+         4  total: i32
+  compute count(id: u32 = global id, local_id: u32 = local id, workgroup_id: u32 = workgroup id) workgroup 64 @20:13
+    @21:9     let v: u32 = values[id]
+    @22:9     let b: u32 = v >> setup.shift & setup.mask
+    @23:9     let old: u32 = atomic_add(bins[b].count, 1)
+    @24:9     atomic_add(bins[b].total, (v ^ 255) as i32 - 1)
+    @25:9     barrier()
+    @26:9     var n: u32 = 0
+    @27:9     for i: i32 in 0..8
+    @28:13      if i == 2
+    @29:17        continue
+    @31:13      if (old >> i) % 2 == 1
+    @32:17        n = n * 3 + (~(i as u32) & 7)
+    @34:13      if n > 1000
+    @35:17        break
+    @38:9     let s: f32 = subgroup_sum(n as f32)
+    @39:9     if local_id == 0 && workgroup_id < sums.len()
+    @40:13      sums[workgroup_id] = s + (old << 1) as f32
+  spirv count: 830 words, fnv1a 66bc25b1
+    ; SPIR-V
+    ; Version: 1.3
+    ; Generator: Khronos; 0
+    ; Bound: 138
+    ; Schema: 0
+                   OpCapability Shader
+                   OpCapability GroupNonUniform
+                   OpCapability GroupNonUniformArithmetic
+                   OpMemoryModel Logical GLSL450
+                   OpEntryPoint GLCompute %29 "main" %25 %26 %27
+                   OpExecutionMode %29 LocalSize 64 1 1
+                   OpName %4 "Setup"
+                   OpMemberName %4 0 "shift"
+                   OpMemberName %4 1 "mask"
+                   OpName %7 "setup"
+                   OpName %11 "values"
+                   OpName %13 "Bin"
+                   OpMemberName %13 0 "count"
+                   OpMemberName %13 1 "total"
+                   OpName %17 "bins"
+                   OpName %22 "sums"
+                   OpName %29 "count"
+                   OpName %76 "n"
+                   OpName %78 "i"
+                   OpMemberDecorate %4 0 Offset 0
+                   OpMemberDecorate %4 1 Offset 4
+                   OpDecorate %5 Block
+                   OpMemberDecorate %5 0 Offset 0
+                   OpDecorate %7 DescriptorSet 0
+                   OpDecorate %7 Binding 0
+                   OpDecorate %8 ArrayStride 4
+                   OpDecorate %9 Block
+                   OpMemberDecorate %9 0 Offset 0
+                   OpMemberDecorate %9 0 NonWritable
+                   OpDecorate %11 DescriptorSet 0
+                   OpDecorate %11 Binding 1
+                   OpMemberDecorate %13 0 Offset 0
+                   OpMemberDecorate %13 1 Offset 4
+                   OpDecorate %14 ArrayStride 8
+                   OpDecorate %15 Block
+                   OpMemberDecorate %15 0 Offset 0
+                   OpDecorate %17 DescriptorSet 0
+                   OpDecorate %17 Binding 2
+                   OpDecorate %19 ArrayStride 4
+                   OpDecorate %20 Block
+                   OpMemberDecorate %20 0 Offset 0
+                   OpDecorate %22 DescriptorSet 0
+                   OpDecorate %22 Binding 3
+                   OpDecorate %25 BuiltIn GlobalInvocationId
+                   OpDecorate %26 BuiltIn LocalInvocationId
+                   OpDecorate %27 BuiltIn WorkgroupId
+                   OpDecorate %137 NoContraction
+              %1 = OpTypeVoid
+              %2 = OpTypeFunction %1
+              %3 = OpTypeInt 32 0
+              %4 = OpTypeStruct %3 %3
+              %5 = OpTypeStruct %4
+              %6 = OpTypePointer Uniform %5
+              %7 = OpVariable %6 Uniform
+              %8 = OpTypeRuntimeArray %3
+              %9 = OpTypeStruct %8
+             %10 = OpTypePointer StorageBuffer %9
+             %11 = OpVariable %10 StorageBuffer
+             %12 = OpTypeInt 32 1
+             %13 = OpTypeStruct %3 %12
+             %14 = OpTypeRuntimeArray %13
+             %15 = OpTypeStruct %14
+             %16 = OpTypePointer StorageBuffer %15
+             %17 = OpVariable %16 StorageBuffer
+             %18 = OpTypeFloat 32
+             %19 = OpTypeRuntimeArray %18
+             %20 = OpTypeStruct %19
+             %21 = OpTypePointer StorageBuffer %20
+             %22 = OpVariable %21 StorageBuffer
+             %23 = OpTypeVector %3 3
+             %24 = OpTypePointer Input %23
+             %25 = OpVariable %24 Input
+             %26 = OpVariable %24 Input
+             %27 = OpVariable %24 Input
+             %28 = OpTypeVector %18 4
+             %31 = OpTypePointer Input %3
+             %32 = OpConstant %3 0
+             %39 = OpTypePointer StorageBuffer %8
+             %41 = OpTypePointer StorageBuffer %3
+             %44 = OpTypePointer Uniform %4
+             %46 = OpTypePointer Uniform %3
+             %49 = OpConstant %3 31
+             %53 = OpConstant %3 1
+             %57 = OpTypePointer StorageBuffer %14
+             %59 = OpTypePointer StorageBuffer %13
+             %65 = OpTypePointer StorageBuffer %12
+             %67 = OpConstant %3 255
+             %70 = OpConstant %12 1
+             %73 = OpConstant %3 2
+             %74 = OpConstant %3 328
+             %75 = OpTypePointer Function %3
+             %77 = OpTypePointer Function %12
+             %79 = OpConstant %12 0
+             %80 = OpConstant %12 8
+             %87 = OpTypeBool
+             %90 = OpConstant %12 2
+             %95 = OpConstant %12 31
+            %106 = OpConstant %3 3
+            %111 = OpConstant %3 7
+            %115 = OpConstant %3 1000
+            %130 = OpTypePointer StorageBuffer %19
+            %132 = OpTypePointer StorageBuffer %18
+             %29 = OpFunction %1 None %2
+             %30 = OpLabel
+             %76 = OpVariable %75 Function
+             %78 = OpVariable %77 Function
+             %33 = OpAccessChain %31 %25 %32
+             %34 = OpLoad %3 %33
+             %35 = OpAccessChain %31 %26 %32
+             %36 = OpLoad %3 %35
+             %37 = OpAccessChain %31 %27 %32
+             %38 = OpLoad %3 %37
+             %40 = OpAccessChain %39 %11 %32
+             %42 = OpAccessChain %41 %40 %34
+             %43 = OpLoad %3 %42
+             %45 = OpAccessChain %44 %7 %32
+             %47 = OpAccessChain %46 %45 %32
+             %48 = OpLoad %3 %47
+             %50 = OpBitwiseAnd %3 %48 %49
+             %51 = OpShiftRightLogical %3 %43 %50
+             %52 = OpAccessChain %44 %7 %32
+             %54 = OpAccessChain %46 %52 %53
+             %55 = OpLoad %3 %54
+             %56 = OpBitwiseAnd %3 %51 %55
+             %58 = OpAccessChain %57 %17 %32
+             %60 = OpAccessChain %59 %58 %56
+             %61 = OpAccessChain %41 %60 %32
+             %62 = OpAtomicIAdd %3 %61 %53 %32 %53
+             %63 = OpAccessChain %57 %17 %32
+             %64 = OpAccessChain %59 %63 %56
+             %66 = OpAccessChain %65 %64 %53
+             %68 = OpBitwiseXor %3 %43 %67
+             %69 = OpBitcast %12 %68
+             %71 = OpISub %12 %69 %70
+             %72 = OpAtomicIAdd %12 %66 %53 %32 %71
+                   OpControlBarrier %73 %73 %74
+                   OpStore %76 %32
+                   OpStore %78 %79
+                   OpBranch %81
+             %81 = OpLabel
+                   OpLoopMerge %85 %84 None
+                   OpBranch %82
+             %82 = OpLabel
+             %86 = OpLoad %12 %78
+             %88 = OpSLessThan %87 %86 %80
+                   OpBranchConditional %88 %83 %85
+             %83 = OpLabel
+             %89 = OpLoad %12 %78
+             %91 = OpIEqual %87 %89 %90
+                   OpSelectionMerge %93 None
+                   OpBranchConditional %91 %92 %93
+             %92 = OpLabel
+                   OpBranch %84
+             %93 = OpLabel
+             %94 = OpLoad %12 %78
+             %96 = OpBitwiseAnd %12 %94 %95
+             %97 = OpShiftRightLogical %3 %62 %96
+             %98 = OpIEqual %87 %73 %32
+             %99 = OpSelect %3 %98 %53 %73
+            %100 = OpUMod %3 %97 %99
+            %101 = OpSelect %3 %98 %32 %100
+            %102 = OpIEqual %87 %101 %53
+                   OpSelectionMerge %104 None
+                   OpBranchConditional %102 %103 %104
+            %103 = OpLabel
+            %105 = OpLoad %3 %76
+            %107 = OpIMul %3 %105 %106
+            %108 = OpLoad %12 %78
+            %109 = OpBitcast %3 %108
+            %110 = OpNot %3 %109
+            %112 = OpBitwiseAnd %3 %110 %111
+            %113 = OpIAdd %3 %107 %112
+                   OpStore %76 %113
+                   OpBranch %104
+            %104 = OpLabel
+            %114 = OpLoad %3 %76
+            %116 = OpUGreaterThan %87 %114 %115
+                   OpSelectionMerge %118 None
+                   OpBranchConditional %116 %117 %118
+            %117 = OpLabel
+                   OpBranch %85
+            %118 = OpLabel
+                   OpBranch %84
+             %84 = OpLabel
+            %119 = OpLoad %12 %78
+            %120 = OpIAdd %12 %119 %70
+                   OpStore %78 %120
+                   OpBranch %81
+             %85 = OpLabel
+            %121 = OpLoad %3 %76
+            %122 = OpConvertUToF %18 %121
+            %123 = OpGroupNonUniformFAdd %18 %106 Reduce %122
+            %124 = OpIEqual %87 %36 %32
+            %125 = OpArrayLength %3 %22 0
+            %126 = OpULessThan %87 %38 %125
+            %127 = OpLogicalAnd %87 %124 %126
+                   OpSelectionMerge %129 None
+                   OpBranchConditional %127 %128 %129
+            %128 = OpLabel
+            %131 = OpAccessChain %130 %22 %32
+            %133 = OpAccessChain %132 %131 %38
+            %134 = OpBitwiseAnd %3 %53 %49
+            %135 = OpShiftLeftLogical %3 %62 %134
+            %136 = OpConvertUToF %18 %135
+            %137 = OpFAdd %18 %123 %136
+                   OpStore %133 %137
+                   OpBranch %129
+            %129 = OpLabel
+                   OpReturn
+                   OpFunctionEnd
+  engine spirv: <shader histogram>, 140 lines of Mote
+// hal.engines.spirv: shader histogram (docs/gpu.md §4.4), as its lower wrote it
+use hal.host as histogram__host
+use gpu as histogram__gpu
+use gpu.vulkan as histogram__vk
+
+const histogram__SPV: [u32; 830] = [
+    0x07230203, 0x00010300, 0x00000000, 0x0000008a, 0x00000000, 0x00020011, 0x00000001, 0x00020011,
+    0x0000003d, 0x00020011, 0x0000003f, 0x0003000e, 0x00000000, 0x00000001, 0x0008000f, 0x00000005,
+    0x0000001d, 0x6e69616d, 0x00000000, 0x00000019, 0x0000001a, 0x0000001b, 0x00060010, 0x0000001d,
+    0x00000011, 0x00000040, 0x00000001, 0x00000001, 0x00040005, 0x00000004, 0x75746553, 0x00000070,
+    0x00050006, 0x00000004, 0x00000000, 0x66696873, 0x00000074, 0x00050006, 0x00000004, 0x00000001,
+    0x6b73616d, 0x00000000, 0x00040005, 0x00000007, 0x75746573, 0x00000070, 0x00040005, 0x0000000b,
+    0x756c6176, 0x00007365, 0x00030005, 0x0000000d, 0x006e6942, 0x00050006, 0x0000000d, 0x00000000,
+    0x6e756f63, 0x00000074, 0x00050006, 0x0000000d, 0x00000001, 0x61746f74, 0x0000006c, 0x00040005,
+    0x00000011, 0x736e6962, 0x00000000, 0x00040005, 0x00000016, 0x736d7573, 0x00000000, 0x00040005,
+    0x0000001d, 0x6e756f63, 0x00000074, 0x00030005, 0x0000004c, 0x0000006e, 0x00030005, 0x0000004e,
+    0x00000069, 0x00050048, 0x00000004, 0x00000000, 0x00000023, 0x00000000, 0x00050048, 0x00000004,
+    0x00000001, 0x00000023, 0x00000004, 0x00030047, 0x00000005, 0x00000002, 0x00050048, 0x00000005,
+    0x00000000, 0x00000023, 0x00000000, 0x00040047, 0x00000007, 0x00000022, 0x00000000, 0x00040047,
+    0x00000007, 0x00000021, 0x00000000, 0x00040047, 0x00000008, 0x00000006, 0x00000004, 0x00030047,
+    0x00000009, 0x00000002, 0x00050048, 0x00000009, 0x00000000, 0x00000023, 0x00000000, 0x00040048,
+    0x00000009, 0x00000000, 0x00000018, 0x00040047, 0x0000000b, 0x00000022, 0x00000000, 0x00040047,
+    0x0000000b, 0x00000021, 0x00000001, 0x00050048, 0x0000000d, 0x00000000, 0x00000023, 0x00000000,
+    0x00050048, 0x0000000d, 0x00000001, 0x00000023, 0x00000004, 0x00040047, 0x0000000e, 0x00000006,
+    0x00000008, 0x00030047, 0x0000000f, 0x00000002, 0x00050048, 0x0000000f, 0x00000000, 0x00000023,
+    0x00000000, 0x00040047, 0x00000011, 0x00000022, 0x00000000, 0x00040047, 0x00000011, 0x00000021,
+    0x00000002, 0x00040047, 0x00000013, 0x00000006, 0x00000004, 0x00030047, 0x00000014, 0x00000002,
+    0x00050048, 0x00000014, 0x00000000, 0x00000023, 0x00000000, 0x00040047, 0x00000016, 0x00000022,
+    0x00000000, 0x00040047, 0x00000016, 0x00000021, 0x00000003, 0x00040047, 0x00000019, 0x0000000b,
+    0x0000001c, 0x00040047, 0x0000001a, 0x0000000b, 0x0000001b, 0x00040047, 0x0000001b, 0x0000000b,
+    0x0000001a, 0x00030047, 0x00000089, 0x0000002a, 0x00020013, 0x00000001, 0x00030021, 0x00000002,
+    0x00000001, 0x00040015, 0x00000003, 0x00000020, 0x00000000, 0x0004001e, 0x00000004, 0x00000003,
+    0x00000003, 0x0003001e, 0x00000005, 0x00000004, 0x00040020, 0x00000006, 0x00000002, 0x00000005,
+    0x0004003b, 0x00000006, 0x00000007, 0x00000002, 0x0003001d, 0x00000008, 0x00000003, 0x0003001e,
+    0x00000009, 0x00000008, 0x00040020, 0x0000000a, 0x0000000c, 0x00000009, 0x0004003b, 0x0000000a,
+    0x0000000b, 0x0000000c, 0x00040015, 0x0000000c, 0x00000020, 0x00000001, 0x0004001e, 0x0000000d,
+    0x00000003, 0x0000000c, 0x0003001d, 0x0000000e, 0x0000000d, 0x0003001e, 0x0000000f, 0x0000000e,
+    0x00040020, 0x00000010, 0x0000000c, 0x0000000f, 0x0004003b, 0x00000010, 0x00000011, 0x0000000c,
+    0x00030016, 0x00000012, 0x00000020, 0x0003001d, 0x00000013, 0x00000012, 0x0003001e, 0x00000014,
+    0x00000013, 0x00040020, 0x00000015, 0x0000000c, 0x00000014, 0x0004003b, 0x00000015, 0x00000016,
+    0x0000000c, 0x00040017, 0x00000017, 0x00000003, 0x00000003, 0x00040020, 0x00000018, 0x00000001,
+    0x00000017, 0x0004003b, 0x00000018, 0x00000019, 0x00000001, 0x0004003b, 0x00000018, 0x0000001a,
+    0x00000001, 0x0004003b, 0x00000018, 0x0000001b, 0x00000001, 0x00040017, 0x0000001c, 0x00000012,
+    0x00000004, 0x00040020, 0x0000001f, 0x00000001, 0x00000003, 0x0004002b, 0x00000003, 0x00000020,
+    0x00000000, 0x00040020, 0x00000027, 0x0000000c, 0x00000008, 0x00040020, 0x00000029, 0x0000000c,
+    0x00000003, 0x00040020, 0x0000002c, 0x00000002, 0x00000004, 0x00040020, 0x0000002e, 0x00000002,
+    0x00000003, 0x0004002b, 0x00000003, 0x00000031, 0x0000001f, 0x0004002b, 0x00000003, 0x00000035,
+    0x00000001, 0x00040020, 0x00000039, 0x0000000c, 0x0000000e, 0x00040020, 0x0000003b, 0x0000000c,
+    0x0000000d, 0x00040020, 0x00000041, 0x0000000c, 0x0000000c, 0x0004002b, 0x00000003, 0x00000043,
+    0x000000ff, 0x0004002b, 0x0000000c, 0x00000046, 0x00000001, 0x0004002b, 0x00000003, 0x00000049,
+    0x00000002, 0x0004002b, 0x00000003, 0x0000004a, 0x00000148, 0x00040020, 0x0000004b, 0x00000007,
+    0x00000003, 0x00040020, 0x0000004d, 0x00000007, 0x0000000c, 0x0004002b, 0x0000000c, 0x0000004f,
+    0x00000000, 0x0004002b, 0x0000000c, 0x00000050, 0x00000008, 0x00020014, 0x00000057, 0x0004002b,
+    0x0000000c, 0x0000005a, 0x00000002, 0x0004002b, 0x0000000c, 0x0000005f, 0x0000001f, 0x0004002b,
+    0x00000003, 0x0000006a, 0x00000003, 0x0004002b, 0x00000003, 0x0000006f, 0x00000007, 0x0004002b,
+    0x00000003, 0x00000073, 0x000003e8, 0x00040020, 0x00000082, 0x0000000c, 0x00000013, 0x00040020,
+    0x00000084, 0x0000000c, 0x00000012, 0x00050036, 0x00000001, 0x0000001d, 0x00000000, 0x00000002,
+    0x000200f8, 0x0000001e, 0x0004003b, 0x0000004b, 0x0000004c, 0x00000007, 0x0004003b, 0x0000004d,
+    0x0000004e, 0x00000007, 0x00050041, 0x0000001f, 0x00000021, 0x00000019, 0x00000020, 0x0004003d,
+    0x00000003, 0x00000022, 0x00000021, 0x00050041, 0x0000001f, 0x00000023, 0x0000001a, 0x00000020,
+    0x0004003d, 0x00000003, 0x00000024, 0x00000023, 0x00050041, 0x0000001f, 0x00000025, 0x0000001b,
+    0x00000020, 0x0004003d, 0x00000003, 0x00000026, 0x00000025, 0x00050041, 0x00000027, 0x00000028,
+    0x0000000b, 0x00000020, 0x00050041, 0x00000029, 0x0000002a, 0x00000028, 0x00000022, 0x0004003d,
+    0x00000003, 0x0000002b, 0x0000002a, 0x00050041, 0x0000002c, 0x0000002d, 0x00000007, 0x00000020,
+    0x00050041, 0x0000002e, 0x0000002f, 0x0000002d, 0x00000020, 0x0004003d, 0x00000003, 0x00000030,
+    0x0000002f, 0x000500c7, 0x00000003, 0x00000032, 0x00000030, 0x00000031, 0x000500c2, 0x00000003,
+    0x00000033, 0x0000002b, 0x00000032, 0x00050041, 0x0000002c, 0x00000034, 0x00000007, 0x00000020,
+    0x00050041, 0x0000002e, 0x00000036, 0x00000034, 0x00000035, 0x0004003d, 0x00000003, 0x00000037,
+    0x00000036, 0x000500c7, 0x00000003, 0x00000038, 0x00000033, 0x00000037, 0x00050041, 0x00000039,
+    0x0000003a, 0x00000011, 0x00000020, 0x00050041, 0x0000003b, 0x0000003c, 0x0000003a, 0x00000038,
+    0x00050041, 0x00000029, 0x0000003d, 0x0000003c, 0x00000020, 0x000700ea, 0x00000003, 0x0000003e,
+    0x0000003d, 0x00000035, 0x00000020, 0x00000035, 0x00050041, 0x00000039, 0x0000003f, 0x00000011,
+    0x00000020, 0x00050041, 0x0000003b, 0x00000040, 0x0000003f, 0x00000038, 0x00050041, 0x00000041,
+    0x00000042, 0x00000040, 0x00000035, 0x000500c6, 0x00000003, 0x00000044, 0x0000002b, 0x00000043,
+    0x0004007c, 0x0000000c, 0x00000045, 0x00000044, 0x00050082, 0x0000000c, 0x00000047, 0x00000045,
+    0x00000046, 0x000700ea, 0x0000000c, 0x00000048, 0x00000042, 0x00000035, 0x00000020, 0x00000047,
+    0x000400e0, 0x00000049, 0x00000049, 0x0000004a, 0x0003003e, 0x0000004c, 0x00000020, 0x0003003e,
+    0x0000004e, 0x0000004f, 0x000200f9, 0x00000051, 0x000200f8, 0x00000051, 0x000400f6, 0x00000055,
+    0x00000054, 0x00000000, 0x000200f9, 0x00000052, 0x000200f8, 0x00000052, 0x0004003d, 0x0000000c,
+    0x00000056, 0x0000004e, 0x000500b1, 0x00000057, 0x00000058, 0x00000056, 0x00000050, 0x000400fa,
+    0x00000058, 0x00000053, 0x00000055, 0x000200f8, 0x00000053, 0x0004003d, 0x0000000c, 0x00000059,
+    0x0000004e, 0x000500aa, 0x00000057, 0x0000005b, 0x00000059, 0x0000005a, 0x000300f7, 0x0000005d,
+    0x00000000, 0x000400fa, 0x0000005b, 0x0000005c, 0x0000005d, 0x000200f8, 0x0000005c, 0x000200f9,
+    0x00000054, 0x000200f8, 0x0000005d, 0x0004003d, 0x0000000c, 0x0000005e, 0x0000004e, 0x000500c7,
+    0x0000000c, 0x00000060, 0x0000005e, 0x0000005f, 0x000500c2, 0x00000003, 0x00000061, 0x0000003e,
+    0x00000060, 0x000500aa, 0x00000057, 0x00000062, 0x00000049, 0x00000020, 0x000600a9, 0x00000003,
+    0x00000063, 0x00000062, 0x00000035, 0x00000049, 0x00050089, 0x00000003, 0x00000064, 0x00000061,
+    0x00000063, 0x000600a9, 0x00000003, 0x00000065, 0x00000062, 0x00000020, 0x00000064, 0x000500aa,
+    0x00000057, 0x00000066, 0x00000065, 0x00000035, 0x000300f7, 0x00000068, 0x00000000, 0x000400fa,
+    0x00000066, 0x00000067, 0x00000068, 0x000200f8, 0x00000067, 0x0004003d, 0x00000003, 0x00000069,
+    0x0000004c, 0x00050084, 0x00000003, 0x0000006b, 0x00000069, 0x0000006a, 0x0004003d, 0x0000000c,
+    0x0000006c, 0x0000004e, 0x0004007c, 0x00000003, 0x0000006d, 0x0000006c, 0x000400c8, 0x00000003,
+    0x0000006e, 0x0000006d, 0x000500c7, 0x00000003, 0x00000070, 0x0000006e, 0x0000006f, 0x00050080,
+    0x00000003, 0x00000071, 0x0000006b, 0x00000070, 0x0003003e, 0x0000004c, 0x00000071, 0x000200f9,
+    0x00000068, 0x000200f8, 0x00000068, 0x0004003d, 0x00000003, 0x00000072, 0x0000004c, 0x000500ac,
+    0x00000057, 0x00000074, 0x00000072, 0x00000073, 0x000300f7, 0x00000076, 0x00000000, 0x000400fa,
+    0x00000074, 0x00000075, 0x00000076, 0x000200f8, 0x00000075, 0x000200f9, 0x00000055, 0x000200f8,
+    0x00000076, 0x000200f9, 0x00000054, 0x000200f8, 0x00000054, 0x0004003d, 0x0000000c, 0x00000077,
+    0x0000004e, 0x00050080, 0x0000000c, 0x00000078, 0x00000077, 0x00000046, 0x0003003e, 0x0000004e,
+    0x00000078, 0x000200f9, 0x00000051, 0x000200f8, 0x00000055, 0x0004003d, 0x00000003, 0x00000079,
+    0x0000004c, 0x00040070, 0x00000012, 0x0000007a, 0x00000079, 0x0006015e, 0x00000012, 0x0000007b,
+    0x0000006a, 0x00000000, 0x0000007a, 0x000500aa, 0x00000057, 0x0000007c, 0x00000024, 0x00000020,
+    0x00050044, 0x00000003, 0x0000007d, 0x00000016, 0x00000000, 0x000500b0, 0x00000057, 0x0000007e,
+    0x00000026, 0x0000007d, 0x000500a7, 0x00000057, 0x0000007f, 0x0000007c, 0x0000007e, 0x000300f7,
+    0x00000081, 0x00000000, 0x000400fa, 0x0000007f, 0x00000080, 0x00000081, 0x000200f8, 0x00000080,
+    0x00050041, 0x00000082, 0x00000083, 0x00000016, 0x00000020, 0x00050041, 0x00000084, 0x00000085,
+    0x00000083, 0x00000026, 0x000500c7, 0x00000003, 0x00000086, 0x00000035, 0x00000031, 0x000500c4,
+    0x00000003, 0x00000087, 0x0000003e, 0x00000086, 0x00040070, 0x00000012, 0x00000088, 0x00000087,
+    0x00050081, 0x00000012, 0x00000089, 0x0000007b, 0x00000088, 0x0003003e, 0x00000085, 0x00000089,
+    0x000200f9, 0x00000081, 0x000200f8, 0x00000081, 0x000100fd, 0x00010038,
+]
+const histogram__STAGES: [histogram__vk.Stage; 1] = [
+    histogram__vk.Stage { kind: 1, first: 0, len: 830 },
+]
+const histogram__KINDS: [u8; 4] = [1, 2, 2, 2]
+const histogram__TOP_PointList: u32 = 0
+const histogram__TOP_LineList: u32 = 1
+const histogram__TOP_TriangleList: u32 = 3
+const histogram__TOP_TriangleStrip: u32 = 4
+const histogram__INSTANCES: u32 = 1
+const histogram__VERTICES: u32 = 3
+
+pub struct histogram__Lanes {
+    dev: &mut histogram__gpu.Gpu,
+    prog: histogram__vk.Prog,
+}
+
+fn histogram__load(dev: &mut histogram__gpu.Gpu) -> histogram__Lanes {
+    let p = histogram__vk.prog_load(histogram__gpu.device(dev), &histogram__SPV, &histogram__STAGES, &histogram__KINDS, 0).unwrap()
+    histogram__gpu.name_stage(histogram__vk.stage_mark(&p, 0), "histogram.count")
+    histogram__Lanes { dev: dev, prog: p }
+}
+
+fn histogram__bind_setup(h: &mut histogram__Lanes, v: &Setup) { histogram__vk.bind_uniform(histogram__gpu.device(h.dev), &mut h.prog, 0, histogram__host.addr_of(v), 8) }
+fn histogram__bind_values(h: &mut histogram__Lanes, v: &histogram__gpu.Buffer<u32>) { histogram__vk.bind_storage(&mut h.prog, 1, histogram__gpu.raw(v)) }
+fn histogram__bind_bins(h: &mut histogram__Lanes, v: &mut histogram__gpu.Buffer<Bin>) { histogram__vk.bind_storage(&mut h.prog, 2, histogram__gpu.raw(v)) }
+fn histogram__bind_sums(h: &mut histogram__Lanes, v: &mut histogram__gpu.Buffer<f32>) { histogram__vk.bind_storage(&mut h.prog, 3, histogram__gpu.raw(v)) }
+fn histogram__run_count(h: &mut histogram__Lanes, groups: u32) { histogram__vk.dispatch(histogram__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
+fn histogram__submit(h: &mut histogram__Lanes) { let _ = h }
+async fn histogram__readback(h: &mut histogram__Lanes) { await histogram__gpu.submit(h.dev) }
+  end of <shader histogram>
+--- exit 0

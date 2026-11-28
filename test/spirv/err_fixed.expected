@@ -1,0 +1,6 @@
+--- stderr
+err_fixed.mt:12:13: error: q<I,F> lanes are the CPU-lanes engine's: engine 'spirv' has no fixed point
+  12 |     storage cells: [Cell] // error@+0: q<I,F> lanes are the CPU-lanes engine's: engine 'spirv' has no fixed point
+     |             ^~~~~
+1 error generated.
+--- exit 1

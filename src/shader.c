@@ -1413,6 +1413,29 @@ static void dump_shader(struct lib *L, struct sh_use *u, FILE *out, const char *
 	}
 }
 
+/* The engine's optional dump(h: &Header, l: &Lanes, img: &Image, out:
+ * &mut Text) after std.shader's (§6; the SPIR-V engine's modules,
+ * docs/gpu.md §3.5). */
+static void dump_engine(struct lib *L, struct module *eng, struct sh_use *u, FILE *out)
+{
+	struct decl *dfn = eng && u->img ? lib_fn(L, eng, "dump", 0) : NULL;
+	if (!dfn || dfn->ty->n != 4 || !u->hdr || !u->lanes)
+		return;
+	struct type *it = dfn->ty->list[2], *ot = dfn->ty->list[3];
+	if (it->kind != TY_REF || ot->kind != TY_REF || ot->a->kind != TY_ARRAY)
+		return;
+	ct_begin(L->ev, u->x->sp, "the engine's dump of shader", u->x->name, eng);
+	struct cval *text = ct_agg(L->ev, CV_ARRAY, ot->a, 0, ot->a->len, u->x->sp);
+	struct cval *a[4] = {ct_ref(L->ev, u->hdr, dfn->ty->list[0], u->x->sp),
+			     ct_ref(L->ev, u->lanes, dfn->ty->list[1], u->x->sp),
+			     ct_ref(L->ev, u->img, it, u->x->sp),
+			     text ? ct_ref(L->ev, text, ot, u->x->sp) : NULL};
+	if (!a[0] || !a[1] || !a[2] || !a[3] || !ct_call(L->ev, u->x->aux, dfn->node, a, 4))
+		return;
+	for (uint32_t i = 0; i < text->u.agg.n; i++)
+		fputc((int)(uint8_t)text->u.agg.e[i].u.i, out);
+}
+
 /* With an engine that writes source: that source, as the program holds it
  * (docs/shader.md §6, §13). */
 static void dump_source(struct sh_state *st, struct sh_use *u, FILE *out)
@@ -1523,6 +1546,7 @@ void shader_bodies(struct ct_ev *ev, struct program *p, int dump, FILE *out)
 			snprintf(prefix, sizeof prefix, "%s.", u->mod->name);
 		L.at = u->x->aux;
 		dump_shader(&L, u, out, prefix);
+		dump_engine(&L, eng, u, out);
 		dump_source(st, u, out);
 	}
 	(void)find_module;

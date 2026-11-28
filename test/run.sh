@@ -332,6 +332,10 @@ if [ $# -eq 0 ]; then
 	# modules, formatted and type-checked; the cases, the committed form in the
 	# simulator, use c.NAME's [[header]] entries and --locked's refusal.
 	run bindgen sh "$root/test/bindgen/run.sh" "$OUT/mote" "$root"
+	# The Vulkan engine's SPIR-V (docs/gpu.md §8): each stage of the five
+	# test shaders (test/spirv/*.mt, golden) as test/spirv/fixture.sh had
+	# spirv-val validate it, by its words and checksum.
+	run spirv sh "$root/test/spirv/run.sh" "$OUT/mote" "$root"
 	# Host manifests (docs/host.md §8): mote host list with and without a
 	# program, --host names hyphenated and underscored, mote cparse's 64-bit
 	# C ABIs, and tools/syscall2mote (built into $OUT by tools:svd2mote).

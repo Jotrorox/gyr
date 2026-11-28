@@ -1112,6 +1112,20 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    `test/testing/host/speed`'s `unroll.mt` (a counter that would wrap, a
    step of 2, a check that fails in the fourth copy). The stage vectorize
    leaves such a loop alone (docs/simd.md §12.1).
+   Then **an `Option<&T>` in a slot as a register** (`pass_niche`): an
+   Option of a whole reference is that reference, 0 for None (the
+   backends' null niche, docs/ir.md §2). A slot of that type whose
+   addresses (`addr $k`, written once, and `payload` of one at `Some.0`)
+   only `get_tag.ram`, `set_tag`, a load or a store of the payload and a
+   whole `memcpy.ram` into or out of it use is a `usize` register (0 at
+   the entry): `set_tag 0` is `copy 0`, `set_tag 1` nothing, the payload's
+   store a `cast` of the reference into it and its load a `cast` out,
+   `get_tag` `ne r, 0` cast to the tag's type (and that tag compared with
+   1 or 0 the boolean or its `not`), a copy between two such slots a
+   `copy`, a copy from or to other memory a load or store of its word
+   through a `usize` reference. The Option a function makes, tests and
+   copies to pass it to a call (sexp's `walk_chain`) is no store and
+   reload; a slot passed to a call keeps its memory.
 0. **Branches on what a path knows** (`pass_thread`, task 87, §20):
    `a || b` and `a && b` lower to a boolean each half sets and a block
    where the halves meet that tests it again (a chain of them for `a || b
@@ -1231,7 +1245,17 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    `--check-roots`, whose checks read the tops and lengths in memory,
    §13.3; a push
    loop stores its data stack's top and its length once, as Goose's C
-   does). Up to `PROMOTE_MAX` (8) statics a loop; the pass runs again
+   does). A check, an intrinsic or a `trap` in a block that does not run
+   every iteration (it dominates no latch: a branch taken now and then)
+   no longer stops that: the register is stored before it as well, so
+   memory is what it was wherever the loop could stop (round 2 of task
+   87: push's `marks.push(&items[i])` once in 64 kept a store of the top
+   and the length an element); a stored value only those stores read
+   then, and a length whose `len`s LICM already hoisted, is carried so
+   too, its every other use a store, an element's load or an address as
+   a number (an operand that is no reference reads no memory); a round
+   that finds a loop's only writes of it right before such a check
+   leaves it. Up to `PROMOTE_MAX` (8) statics a loop; the pass runs again
    (at most 8 rounds) after a loop that added blocks, the others' loops
    being out of date. Before that, **a slot
    that holds a copy read right after** (`pass_copyfwd`): `memcpy $k,
@@ -1264,7 +1288,15 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    array's, which a push changes), on the same operands with none written
    between, both results written once: the later one goes. Not addresses
    or casts the selector folds (two of those cost nothing), except an
-   address a constant away that both times is an element's base. Then a
+   address a constant away that both times is an element's base. A later
+   one read in other blocks too (a value LICM hoisted into a preheader,
+   where no access folds it) goes even when it is a cast, an element's, a
+   field's, a payload's, a slot's or a static's address, its readers in
+   every block reading the earlier one (written once, it holds that value
+   wherever the later one did), unless the later one is read between the
+   two (the value an earlier run of the block left): lru's preheader kept
+   four copies of one element's address and three casts of the region's
+   (round 2 of task 87). Then a
    check the same as an earlier one of its block (the same condition, the
    same operands, none written between: it cannot fail where that one
    passed) goes, and docs/passes.md §5's analysis runs once more on the

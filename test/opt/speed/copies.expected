@@ -28,7 +28,6 @@ bb0:
   %16: usize = cast %5
   %8: usize = copy 0
   %9: u8 = copy 0
-  %19: &mut ram usize = global @ds.top0
   br bb1
 bb1:
   %10: bool = lt %9, 100
@@ -39,7 +38,7 @@ bb2:
   %14: usize = cast %13
   %17: usize = sub %14, %16
   %18: usize = add %17, 48
-  store.ram %19, %18
+  store.ram %0, %18
   %20: &mut ram [f32; 10] = field %13, a
   fill %20, 0 : [f32; 10]
   %21: &mut ram f32 = field %13, x

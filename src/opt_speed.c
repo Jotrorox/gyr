@@ -16,6 +16,7 @@
 #include "types_impl.h"
 
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -2623,8 +2624,86 @@ static void sink_exits(struct ir_program *ir, struct ir_func *f, const uint64_t 
 static void sink_exits(struct ir_program *ir, struct ir_func *f, const uint64_t *body, uint32_t nb,
 		       const struct ir_insn *st);
 
+/* st before each check, intrinsic and trap of the loop (blocks below nb in
+ * body): a value sunk out of the loop is in memory wherever the loop could
+ * stop or look at it (pass_promote, off the every-iteration path). */
+static void sink_observers(struct ir_program *ir, struct ir_func *f, const uint64_t *body, uint32_t nb,
+			   const struct ir_insn *st)
+{
+	for (uint32_t b = 0; b < nb; b++) {
+		if (!bs_get(body, b))
+			continue;
+		struct ir_block *bb = &f->blocks[b];
+		for (uint32_t i = 0; i < bb->n; i++) {
+			const struct ir_insn *in = &bb->ins[i];
+			if ((ir_op_flags(in->op) & IR_CHECK) || in->op == IR_INTRINSIC || in->op == IR_TRAP) {
+				block_insert_at(ir, bb, i, st);
+				i++;
+			}
+		}
+	}
+}
+
+/* Is every write of the loop to static g (a store through a register gof
+ * names it for) or to the length of p (a set_len, R given) one that an
+ * earlier round's sink_observers left: right before a check, an intrinsic
+ * or a trap? Then carrying it in a register again gains nothing (and a
+ * round after would do it once more). */
+static int promote_stored_before_obs(const struct ir_func *f, const uint64_t *body, uint32_t nb,
+				     const struct ir_static *const *gof, const struct ir_static *g,
+				     const struct opt_roots *R, uint32_t p, uint32_t nr)
+{
+	uint32_t n = 0;
+	for (uint32_t b = 0; b < nb; b++) {
+		if (!bs_get(body, b))
+			continue;
+		const struct ir_block *bb = &f->blocks[b];
+		for (uint32_t i = 0; i < bb->n; i++) {
+			const struct ir_insn *in = &bb->ins[i];
+			int w = R ? in->op == IR_SET_LEN && in->a[0].kind == IRO_REG && in->a[0].reg == p
+				  : in->op == IR_STORE && in->a[0].kind == IRO_REG && in->a[0].reg < nr && gof[in->a[0].reg] == g;
+			if (!w)
+				continue;
+			/* the others an earlier round stored there may come between */
+			uint32_t j = i + 1;
+			while (j < bb->n && (bb->ins[j].op == IR_STORE || bb->ins[j].op == IR_SET_LEN ||
+					     bb->ins[j].op == IR_COPY))
+				j++;
+			const struct ir_insn *nx = j < bb->n ? &bb->ins[j] : NULL;
+			if (!nx || !((ir_op_flags(nx->op) & IR_CHECK) || nx->op == IR_INTRINSIC || nx->op == IR_TRAP))
+				return 0;
+			n++;
+		}
+	}
+	return n > 0;
+}
+
+/* Is r written once, by an element's address (or a field of one)? Then it
+ * points into an array's elements, never at its length. */
+static int elem_reg(const struct ir_func *f, uint32_t r)
+{
+	for (int step = 0; step < 16; step++) {
+		const struct ir_insn *def = NULL;
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t i = 0; i < f->blocks[b].n; i++)
+				if (f->blocks[b].ins[i].dst == r) {
+					if (def)
+						return 0;
+					def = &f->blocks[b].ins[i];
+				}
+		if (!def)
+			return 0;
+		if (def->op == IR_ELEM)
+			return 1;
+		if (def->op != IR_FIELD || def->a[0].kind != IRO_REG)
+			return 0;
+		r = def->a[0].reg;
+	}
+	return 0;
+}
+
 static uint32_t promote_len(struct ir_program *ir, struct ir_func *f, const struct opt_roots *R,
-			    const uint64_t *body, uint32_t pre, uint32_t nb, int sink)
+			    const uint64_t *body, uint32_t pre, uint32_t nb, int sink, int obs)
 {
 	uint32_t nr = R->nr, made = 0;
 	for (uint32_t b = 0; b < nb; b++) {
@@ -2655,14 +2734,27 @@ static uint32_t promote_len(struct ir_program *ir, struct ir_func *f, const stru
 					/* sunk, memory is stale in the loop: nothing else may read the
 					 * array's header (another register's len, a copy of it) */
 					for (uint32_t o = 0; sink && o < w->n; o++)
-						if (w->a[o].kind == IRO_REG && opt_roots_may_alias(R, w->a[o].reg, p) &&
+						if (w->a[o].kind == IRO_REG && w->a[o].reg < f->nregs && f->regs[w->a[o].reg].ty &&
+						    (f->regs[w->a[o].reg].ty->kind == TY_REF ||
+						     f->regs[w->a[o].reg].ty->kind == TY_PTR) &&   /* memory is read through these */
+						    opt_roots_may_alias(R, w->a[o].reg, p) &&
 						    !((w->op == IR_LEN || w->op == IR_SET_LEN) && o == 0 && w->a[0].reg == p) &&
 						    !(w->op == IR_ELEM && o == 0) && !(w->op == IR_SET_LEN && o == 1) &&
-						    !(w->op == IR_MKSLICE && o == 0))
+						    !(w->op == IR_MKSLICE && o == 0) &&
+						    /* neither reads it: a store (through an element, or of
+						     * an address as a value), an address as a number (the
+						     * data stack's top a push computes) */
+						    !(w->op == IR_STORE) &&
+						    !(w->op == IR_LOAD && o == 0 && elem_reg(f, w->a[0].reg)) &&
+						    !(w->op == IR_CAST && w->dst != IR_NONE && w->dst < f->nregs &&
+						      f->regs[w->dst].ty && f->regs[w->dst].ty->kind == TY_INT))
 							sink = 0;
 				}
 			}
-			if (!ok || !reads || f->nregs + 1 >= IR_MAX_REGS)
+			/* sunk, a push loop's length is stored once even when the loop
+			 * reads it from a register already (LICM hoisted its len) */
+			if (!ok || !(reads || sink) || f->nregs + 1 >= IR_MAX_REGS ||
+			    (!reads && promote_stored_before_obs(f, body, nb, NULL, NULL, R, p, nr)))
 				continue;
 			uint32_t v = ir_reg_new(ir, f, t_usize, NULL);
 			struct ir_opnd *o = arena_alloc(&ir->a, sizeof *o);
@@ -2713,6 +2805,8 @@ static uint32_t promote_len(struct ir_program *ir, struct ir_func *f, const stru
 				st.a = so;
 				st.n = 2;
 				st.sret = IR_NONE;
+				if (obs)
+					sink_observers(ir, f, body, nb, &st);
 				sink_exits(ir, f, body, nb, &st);
 			}
 			made++;
@@ -2731,7 +2825,7 @@ static uint32_t promote_len(struct ir_program *ir, struct ir_func *f, const stru
  * a block of its own on the edge). */
 static uint32_t promote_static(struct ir_program *ir, struct ir_func *f, const struct opt_roots *R,
 			       const struct ir_static *const *gof, const uint64_t *body, uint32_t pre,
-			       uint32_t nb, const struct ir_static *g, struct type *gty, int sink)
+			       uint32_t nb, const struct ir_static *g, struct type *gty, int sink, int obs)
 {
 	uint32_t nr = R->nr;
 	if (g->shared || !ir_is_scalar(g->ty) || f->nregs + 2 >= IR_MAX_REGS ||
@@ -2769,6 +2863,8 @@ static uint32_t promote_static(struct ir_program *ir, struct ir_func *f, const s
 	}
 	if (!loads && !(sink && stores))
 		return 0;
+	if (!loads && promote_stored_before_obs(f, body, nb, gof, g, NULL, 0, nr))
+		return 0;   /* what an earlier round left: stores before the checks alone */
 	sink = sink && stores;
 	/* before the loop: v = load @g */
 	uint32_t ga = ir_reg_new(ir, f, gty, NULL);
@@ -2830,6 +2926,8 @@ static uint32_t promote_static(struct ir_program *ir, struct ir_func *f, const s
 	st.a = o;
 	st.n = 2;
 	st.sret = IR_NONE;
+	if (obs)
+		sink_observers(ir, f, body, nb, &st);
 	sink_exits(ir, f, body, nb, &st);
 	return 1;
 }
@@ -2877,18 +2975,34 @@ static uint32_t pass_promote(struct ir_program *ir, struct ir_func *f)
 		struct type *ctys[PROMOTE_MAX];
 		uint32_t ncand = 0;
 		int bad = 0, observed = 0;
+		/* a check, an intrinsic or a trap in a block that runs every
+		 * iteration (it dominates each latch): memory stored before it
+		 * would be a store an iteration, as it is unsunk */
+		uint32_t lat[8], nlat = 0;
+		for (uint32_t q = c.pred_off[h]; q < c.pred_off[h + 1]; q++)
+			if (bs_get(body, c.preds[q])) {
+				if (nlat == 8)
+					observed = 2;   /* too many latches to tell */
+				else
+					lat[nlat++] = c.preds[q];
+			}
 		for (uint32_t b = 0; b < nb && !bad; b++) {
 			if (!bs_get(body, b))
 				continue;
+			int every = 1;
+			for (uint32_t q = 0; q < nlat && every; q++)
+				every = dom_dominates(&c, b, lat[q]);
 			const struct ir_insn *t = &f->blocks[b].ins[f->blocks[b].n - 1];
-			observed |= t->op == IR_TRAP;
+			if (t->op == IR_TRAP)
+				observed |= every ? 2 : 1;
 			for (uint32_t i = 0; i < f->blocks[b].n && !bad; i++) {
 				const struct ir_insn *in = &f->blocks[b].ins[i];
 				if (in->op == IR_CALL || in->op == IR_FUTURE || in->op == IR_SPAWN || in->op == IR_CANCEL ||
 				    in->op == IR_AWAIT_TAKE || in->op == IR_ISR_ENTER || in->op == IR_FIELD_RMW ||
 				    (in->op == IR_INTRINSIC && opt_len_writer(in)))
 					bad = 1;
-				observed |= (ir_op_flags(in->op) & IR_CHECK) != 0 || in->op == IR_INTRINSIC;
+				if ((ir_op_flags(in->op) & IR_CHECK) || in->op == IR_INTRINSIC)
+					observed |= every ? 2 : 1;
 				if ((in->op == IR_LOAD || in->op == IR_STORE) && in->space == IRS_RAM &&
 				    in->a[0].kind == IRO_REG && in->a[0].reg < nr && gof[in->a[0].reg]) {
 					const struct ir_static *g = gof[in->a[0].reg];
@@ -2905,10 +3019,13 @@ static uint32_t pass_promote(struct ir_program *ir, struct ir_func *f)
 		/* --check-roots checks each store against the tops and lengths in
 		 * memory (docs/host.md §13.3): nothing is sunk then */
 		if (ir->p && ir->p->check_roots)
-			observed = 1;
-		done += promote_len(ir, f, &R, body, pre, nb, !bad && !observed);
+			observed = 2;
+		/* sunk past a check off the loop's every-iteration path: stored
+		 * before that check too, so memory is what it was there */
+		done += promote_len(ir, f, &R, body, pre, nb, !bad && observed < 2, observed == 1);
 		for (uint32_t ci = 0; ci < ncand && !bad; ci++)
-			done += promote_static(ir, f, &R, gof, body, pre, nb, cands[ci], ctys[ci], !observed);
+			done += promote_static(ir, f, &R, gof, body, pre, nb, cands[ci], ctys[ci], observed < 2,
+					       observed == 1);
 	}
 	arena_free(&tmp);
 	return done;
@@ -4760,6 +4877,19 @@ static int insn_is_cse(const struct ir_insn *in)
 	}
 }
 
+/* An address or a cast, which the selectors fold into the one access
+ * that reads it in its block, but which held in a register across blocks
+ * (a preheader's, after LICM) costs that register per copy of it. */
+static int cse_wide(const struct ir_insn *in)
+{
+	switch (in->op) {
+	case IR_CAST: case IR_ELEM: case IR_FIELD: case IR_ADDR: case IR_PAYLOAD: case IR_GLOBAL:
+		return in->sret == IR_NONE;
+	default:
+		return 0;
+	}
+}
+
 static int same_value(const struct ir_func *f, const struct ir_insn *a, const struct ir_insn *b)
 {
 	if (a->op != b->op || a->n != b->n || a->ty != b->ty || a->k != b->k || a->j != b->j ||
@@ -4788,8 +4918,11 @@ static void pass_cse(struct ir_func *f)
 	uint32_t *ndef = arena_alloc(&tmp, nr * sizeof *ndef);
 	uint32_t *nuse = arena_alloc(&tmp, nr * sizeof *nuse);
 	uint32_t *buse = arena_alloc(&tmp, nr * sizeof *buse);
+	uint32_t *rep = arena_alloc(&tmp, nr * sizeof *rep), nrep = 0;
 	memset(ndef, 0, nr * sizeof *ndef);
 	memset(nuse, 0, nr * sizeof *nuse);
+	for (uint32_t r = 0; r < nr; r++)
+		rep[r] = IR_NONE;
 	for (uint32_t b = 0; b < f->nblocks; b++)
 		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
 			const struct ir_insn *in = &f->blocks[b].ins[i];
@@ -4815,16 +4948,22 @@ static void pass_cse(struct ir_func *f)
 		for (uint32_t i = 1; i < bb->n; i++) {
 			struct ir_insn *in = &bb->ins[i];
 			uint32_t d = in->dst;
-			if (d == IR_NONE || d >= nr || d < f->nparams || ndef[d] != 1 || buse[d] != nuse[d] ||
-			    !(insn_is_cse(in) || len_of_slice(f, in) ||
-			      (folds_into_access(in) && in->op != IR_COPY && !only_accessed(f, d))))
+			if (d == IR_NONE || d >= nr || d < f->nparams || ndef[d] != 1)
+				continue;
+			/* read in other blocks too (a value LICM hoisted into a
+			 * preheader): an address or a cast as well, which no access
+			 * folds there, the readers everywhere reading the earlier one */
+			int wide = buse[d] != nuse[d];
+			if (!(insn_is_cse(in) || len_of_slice(f, in) ||
+			      (folds_into_access(in) && in->op != IR_COPY && !only_accessed(f, d)) ||
+			      (wide && cse_wide(in))))
 				continue;
 			uint32_t j = i;
 			while (j-- > 0) {
 				const struct ir_insn *e = &bb->ins[j];
 				if (e->dst != IR_NONE && e->dst < nr && e->dst >= f->nparams &&
 				    ndef[e->dst] == 1 && same_value(f, e, in) &&
-				    (insn_is_cse(e) || len_of_slice(f, e) || !only_accessed(f, e->dst)))
+				    (insn_is_cse(e) || len_of_slice(f, e) || !only_accessed(f, e->dst) || wide))
 					break;
 				/* an operand written here: what is before computed another value */
 				int w = 0;
@@ -4839,6 +4978,21 @@ static void pass_cse(struct ir_func *f)
 			if (j == UINT32_MAX)
 				continue;
 			uint32_t keep = bb->ins[j].dst;
+			if (wide) {
+				/* between the two, d still holds what an earlier run of
+				 * the block left (a loop's): no read of it there */
+				int rd = 0;
+				for (uint32_t q = j + 1; q < i && !rd; q++) {
+					const struct ir_insn *u = &bb->ins[q];
+					for (uint32_t k = 0; k < u->n; k++)
+						rd |= u->a[k].kind == IRO_REG && u->a[k].reg == d;
+					rd |= u->sret == d;
+				}
+				if (rd)
+					continue;
+				rep[d] = keep;
+				nrep++;
+			}
 			for (uint32_t q = i + 1; q < bb->n; q++) {
 				struct ir_insn *u = &bb->ins[q];
 				for (uint32_t k = 0; k < u->n; k++)
@@ -4892,6 +5046,18 @@ static void pass_cse(struct ir_func *f)
 			i--;
 		}
 	}
+	/* the values merged across blocks: their readers everywhere */
+	for (uint32_t b = 0; nrep && b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			struct ir_insn *u = &f->blocks[b].ins[i];
+			for (uint32_t k = 0; k < u->n; k++)
+				if (u->a[k].kind == IRO_REG && u->a[k].reg < nr)
+					while (rep[u->a[k].reg] != IR_NONE)
+						u->a[k].reg = rep[u->a[k].reg];
+			if (u->sret != IR_NONE && u->sret < nr)
+				while (rep[u->sret] != IR_NONE)
+					u->sret = rep[u->sret];
+		}
 	arena_free(&tmp);
 }
 
@@ -5016,6 +5182,380 @@ static void pass_sink(struct ir_func *f)
 		}
 	}
 	arena_free(&tmp);
+}
+
+/* ---- An Option<&T> in a slot as a register (pass_niche) ------------------ */
+
+#define NICHE_MAX_SLOTS 256u   /* slots of one function the pass looks at */
+
+/* An Option of a whole reference: the reference, 0 for None (the backends'
+ * null niche, docs/ir.md §2), one word. */
+static int niche_slot_ty(struct type *t)
+{
+	if (!t || t->kind != TY_OPTION || !t->a || t->a->kind != TY_REF || t->a->b)
+		return 0;
+	type_layout(t);
+	return t->size == 8;
+}
+
+/* A slot of type Option<&T> whose address only its tag, its payload and
+ * whole copies use — `get_tag`, `set_tag`, a load or a store of `Some.0`,
+ * a `memcpy` into it or out of it — is a usize register holding the
+ * reference (0: None): no store and reload where a function makes an
+ * Option and tests it, or copies one to pass it (sexp's `walk_chain`).
+ * Returns the slots it replaced. */
+static uint32_t pass_niche(struct ir_program *ir, struct ir_func *f)
+{
+	uint32_t ns = f->nslots, nr = f->nregs;
+	if (!ns || !nr || ns > NICHE_MAX_SLOTS)
+		return 0;
+	int any = 0;
+	for (uint32_t k = 0; k < ns && !any; k++)
+		any = niche_slot_ty(f->slots[k].ty);
+	if (!any)
+		return 0;
+	arena tmp = {0};
+	uint32_t *ndef = arena_alloc(&tmp, nr * sizeof *ndef);
+	uint32_t *aslot = arena_alloc(&tmp, nr * sizeof *aslot);   /* an addr $k register: k */
+	uint32_t *pslot = arena_alloc(&tmp, nr * sizeof *pslot);   /* a payload of one: k */
+	uint8_t *ok = arena_alloc(&tmp, ns);
+	memset(ndef, 0, nr * sizeof *ndef);
+	for (uint32_t r = 0; r < nr; r++)
+		aslot[r] = pslot[r] = IR_NONE;
+	for (uint32_t k = 0; k < ns; k++)
+		ok[k] = (uint8_t)niche_slot_ty(f->slots[k].ty);
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			if (in->dst != IR_NONE && in->dst < nr)
+				ndef[in->dst]++;
+		}
+	for (uint32_t r = 0; r < f->nparams && r < nr; r++)
+		ndef[r]++;
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			if (in->op == IR_ADDR && in->k < ns && ok[in->k]) {
+				if (in->dst < nr && ndef[in->dst] == 1)
+					aslot[in->dst] = in->k;
+				else
+					ok[in->k] = 0;
+			}
+		}
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			if (in->op == IR_PAYLOAD && in->n == 1 && in->a[0].kind == IRO_REG && in->a[0].reg < nr &&
+			    aslot[in->a[0].reg] != IR_NONE) {
+				uint32_t k = aslot[in->a[0].reg];
+				if (in->k == 1 && in->j == 0 && in->dst < nr && ndef[in->dst] == 1)
+					pslot[in->dst] = k;
+				else
+					ok[k] = 0;
+			}
+		}
+	/* every use of those registers one of the forms */
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			if (in->sret != IR_NONE && in->sret < nr) {
+				if (aslot[in->sret] != IR_NONE)
+					ok[aslot[in->sret]] = 0;
+				if (pslot[in->sret] != IR_NONE)
+					ok[pslot[in->sret]] = 0;
+			}
+			for (uint32_t q = 0; q < in->n; q++) {
+				if (in->a[q].kind != IRO_REG || in->a[q].reg >= nr)
+					continue;
+				uint32_t r = in->a[q].reg, ka = aslot[r], kp = pslot[r];
+				if (ka != IR_NONE) {
+					int fine = (in->op == IR_GET_TAG && in->space == IRS_RAM && q == 0) ||
+						   (in->op == IR_SET_TAG && q == 0) ||
+						   (in->op == IR_PAYLOAD && q == 0) ||
+						   (in->op == IR_MEMCPY && q < 2 && in->space == IRS_RAM &&
+						    in->ty == f->slots[ka].ty && in->n == 2 &&
+						    !(in->a[0].kind == IRO_REG && in->a[1].kind == IRO_REG &&
+						      in->a[0].reg == in->a[1].reg));
+					if (!fine)
+						ok[ka] = 0;
+				}
+				if (kp != IR_NONE) {
+					int fine = (in->op == IR_LOAD && in->space == IRS_RAM && q == 0) ||
+						   (in->op == IR_STORE && q == 0 && in->n == 2 &&
+						    in->a[1].kind == IRO_REG);
+					if (!fine)
+						ok[kp] = 0;
+				}
+			}
+		}
+	uint32_t *reg = arena_alloc(&tmp, ns * sizeof *reg);
+	uint32_t nk = 0;
+	for (uint32_t k = 0; k < ns; k++) {
+		reg[k] = IR_NONE;
+		if (ok[k]) {
+			reg[k] = ir_reg_new(ir, f, t_usize, f->slots[k].name);
+			nk++;
+		}
+	}
+	if (!nk) {
+		arena_free(&tmp);
+		return 0;
+	}
+	/* the rewrite, block by block */
+#define NICHE_SLOT(o) ((o).kind == IRO_REG && (o).reg < nr && aslot[(o).reg] != IR_NONE && \
+		       ok[aslot[(o).reg]] ? aslot[(o).reg] : IR_NONE)
+#define NICHE_PAY(o) ((o).kind == IRO_REG && (o).reg < nr && pslot[(o).reg] != IR_NONE && \
+		      ok[pslot[(o).reg]] ? pslot[(o).reg] : IR_NONE)
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		struct ir_block *bb = &f->blocks[b];
+		uint32_t n0 = bb->n;
+		struct ir_insn *old = arena_alloc(&tmp, (n0 ? n0 : 1) * sizeof *old);
+		memcpy(old, bb->ins, n0 * sizeof *old);
+		bb->n = 0;
+		if (b == 0)   /* defined on every path: None at the entry */
+			for (uint32_t k = 0; k < ns; k++)
+				if (reg[k] != IR_NONE) {
+					struct ir_insn c;
+					memset(&c, 0, sizeof c);
+					struct ir_opnd z = {IRO_IMM, 0, 0};
+					c.op = IR_COPY;
+					c.dst = reg[k];
+					c.sret = IR_NONE;
+					c.a = &z;
+					c.n = 1;
+					c.sp = f->sp;
+					ir_append(ir, f, b, &c);
+				}
+		for (uint32_t i = 0; i < n0; i++) {
+			struct ir_insn in = old[i];
+			struct ir_opnd o[2];
+			struct ir_insn c;
+			uint32_t ka = in.n ? NICHE_SLOT(in.a[0]) : IR_NONE, kp = in.n ? NICHE_PAY(in.a[0]) : IR_NONE;
+			if ((in.op == IR_ADDR && in.k < ns && ok[in.k]) ||
+			    (in.op == IR_PAYLOAD && ka != IR_NONE))
+				continue;   /* the slot's addresses go */
+			memset(&c, 0, sizeof c);
+			c.sret = IR_NONE;
+			c.sp = in.sp;
+			if (in.op == IR_GET_TAG && ka != IR_NONE) {
+				uint32_t t = ir_reg_new(ir, f, t_bool, NULL);
+				o[0].kind = IRO_REG, o[0].reg = reg[ka], o[0].imm = 0;
+				o[1].kind = IRO_IMM, o[1].reg = 0, o[1].imm = 0;
+				c.op = IR_NE, c.dst = t, c.a = o, c.n = 2;
+				ir_append(ir, f, b, &c);
+				o[0].kind = IRO_REG, o[0].reg = t, o[0].imm = 0;
+				c.op = IR_CAST, c.dst = in.dst, c.a = o, c.n = 1;
+				ir_append(ir, f, b, &c);
+				continue;
+			}
+			if (in.op == IR_SET_TAG && ka != IR_NONE) {
+				if (in.k == 0) {
+					o[0].kind = IRO_IMM, o[0].reg = 0, o[0].imm = 0;
+					c.op = IR_COPY, c.dst = reg[ka], c.a = o, c.n = 1;
+					ir_append(ir, f, b, &c);
+				}
+				continue;
+			}
+			if (in.op == IR_STORE && kp != IR_NONE) {
+				o[0] = in.a[1];
+				c.op = IR_CAST, c.dst = reg[kp], c.a = o, c.n = 1;
+				ir_append(ir, f, b, &c);
+				continue;
+			}
+			if (in.op == IR_LOAD && kp != IR_NONE) {
+				o[0].kind = IRO_REG, o[0].reg = reg[kp], o[0].imm = 0;
+				c.op = IR_CAST, c.dst = in.dst, c.a = o, c.n = 1;
+				ir_append(ir, f, b, &c);
+				continue;
+			}
+			if (in.op == IR_MEMCPY) {
+				uint32_t kd = NICHE_SLOT(in.a[0]), ks = NICHE_SLOT(in.a[1]);
+				if (kd != IR_NONE && ks != IR_NONE) {
+					o[0].kind = IRO_REG, o[0].reg = reg[ks], o[0].imm = 0;
+					c.op = IR_COPY, c.dst = reg[kd], c.a = o, c.n = 1;
+					ir_append(ir, f, b, &c);
+					continue;
+				}
+				if (kd != IR_NONE || ks != IR_NONE) {
+					/* the other side in memory: its word, through a usize reference */
+					struct ir_opnd m = kd != IR_NONE ? in.a[1] : in.a[0];
+					struct type *mt = m.kind == IRO_REG && m.reg < f->nregs ? f->regs[m.reg].ty : NULL;
+					if (!mt || mt->kind != TY_REF) {
+						ir_append(ir, f, b, &in);   /* cannot happen: a memcpy's operands are references */
+						continue;
+					}
+					uint32_t p = ir_reg_new(ir, f, t_ref(t_usize, kd != IR_NONE ? 0 : 1, mt->name, NULL),
+								NULL);
+					o[0] = m;
+					c.op = IR_CAST, c.dst = p, c.a = o, c.n = 1;
+					ir_append(ir, f, b, &c);
+					memset(&c, 0, sizeof c);
+					c.sret = IR_NONE;
+					c.sp = in.sp;
+					c.space = IRS_RAM;
+					if (kd != IR_NONE) {
+						o[0].kind = IRO_REG, o[0].reg = p, o[0].imm = 0;
+						c.op = IR_LOAD, c.dst = reg[kd], c.a = o, c.n = 1;
+					} else {
+						o[0].kind = IRO_REG, o[0].reg = p, o[0].imm = 0;
+						o[1].kind = IRO_REG, o[1].reg = reg[ks], o[1].imm = 0;
+						c.op = IR_STORE, c.dst = IR_NONE, c.a = o, c.n = 2;
+					}
+					ir_append(ir, f, b, &c);
+					continue;
+				}
+			}
+			ir_append(ir, f, b, &in);
+		}
+	}
+#undef NICHE_SLOT
+#undef NICHE_PAY
+	/* a tag so made compared with 1 or 0 (a match's test) is the boolean
+	 * or its negation */
+	uint32_t nr2 = f->nregs;
+	uint32_t *nd2 = arena_alloc(&tmp, nr2 * sizeof *nd2);
+	uint32_t *of = arena_alloc(&tmp, nr2 * sizeof *of);
+	memset(nd2, 0, nr2 * sizeof *nd2);
+	for (uint32_t r = 0; r < nr2; r++)
+		of[r] = IR_NONE;
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			if (in->dst != IR_NONE && in->dst < nr2)
+				nd2[in->dst]++;
+		}
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			if (in->op == IR_CAST && in->dst != IR_NONE && in->dst < nr2 && nd2[in->dst] == 1 && in->n == 1 &&
+			    in->a[0].kind == IRO_REG && in->a[0].reg >= nr && in->a[0].reg < nr2 &&
+			    f->regs[in->a[0].reg].ty == t_bool && nd2[in->a[0].reg] == 1)
+				of[in->dst] = in->a[0].reg;
+		}
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			struct ir_insn *in = &f->blocks[b].ins[i];
+			if ((in->op != IR_EQ && in->op != IR_NE) || in->n != 2 || in->a[0].kind != IRO_REG ||
+			    in->a[0].reg >= nr2 || in->a[1].kind != IRO_IMM || (in->a[1].imm != 0 && in->a[1].imm != 1))
+				continue;
+			uint32_t t = of[in->a[0].reg];
+			if (t == IR_NONE)
+				continue;
+			int same = (in->op == IR_EQ) == (in->a[1].imm == 1);
+			in->op = same ? IR_COPY : IR_NOT;
+			in->n = 1;
+			in->a[0].reg = t;
+		}
+	arena_free(&tmp);
+	return nk;
+}
+
+/* What a predecessor p knows of register r at its end: 0 (unknown), 1
+ * zero, 2 not zero (a thin reference's word: no reference is null, which
+ * the null niche of Option<&T> rests on). */
+static int niche_fact(const struct ir_func *f, const struct ir_block *pb, uint32_t r)
+{
+	for (uint32_t i = pb->n; i-- > 0;) {
+		const struct ir_insn *in = &pb->ins[i];
+		if (in->dst != r)
+			continue;
+		if (in->op == IR_COPY && in->n == 1 && in->a[0].kind == IRO_IMM)
+			return in->a[0].imm == 0 ? 1 : 2;
+		if (in->op == IR_CAST && in->n == 1 && in->a[0].kind == IRO_REG && in->a[0].reg < f->nregs) {
+			const struct type *t = f->regs[in->a[0].reg].ty;
+			if (t && t->kind == TY_REF && !t->b)
+				return 2;
+		}
+		if (in->op == IR_COPY && in->n == 1 && in->a[0].kind == IRO_REG && in->a[0].reg != r) {
+			r = in->a[0].reg;   /* what the copy read, earlier in the block */
+			continue;
+		}
+		return 0;
+	}
+	return 0;
+}
+
+#define NICHE_THREAD_MAX 1024u   /* edges one function's tests are threaded along */
+
+/* A block of at most THREAD_MAX_COPIES copies, then `t = ne|eq r, 0` and
+ * a cbr on t (what pass_niche leaves of a match on an Option<&T> where
+ * paths meet): a predecessor ending in a br to it that knows r zero (a
+ * copy of 0) or not (a cast of a reference) runs the copies and branches
+ * to the arm it takes. Returns the edges threaded. */
+static uint32_t pass_niche_thread(struct ir_program *ir, struct ir_func *f)
+{
+	uint32_t done = 0;
+	uint32_t nb = f->nblocks;
+	for (uint32_t s = 1; s < nb && done < NICHE_THREAD_MAX; s++) {
+		const struct ir_block *sb = &f->blocks[s];
+		if (sb->n < 2 || sb->n > THREAD_MAX_COPIES + 2u)
+			continue;
+		const struct ir_insn *t = &sb->ins[sb->n - 1], *c = &sb->ins[sb->n - 2];
+		if (t->op != IR_CBR || t->nsucc != 2 || t->n != 1 || t->a[0].kind != IRO_REG ||
+		    (c->op != IR_NE && c->op != IR_EQ) || c->dst != t->a[0].reg || c->n != 2 ||
+		    c->a[0].kind != IRO_REG || c->a[1].kind != IRO_IMM || c->a[1].imm != 0 ||
+		    c->a[0].reg == c->dst)
+			continue;
+		int plain = 1;
+		for (uint32_t i = 0; i + 2 < sb->n; i++)
+			plain &= sb->ins[i].op == IR_COPY && sb->ins[i].n == 1 && sb->ins[i].dst != IR_NONE &&
+				 sb->ins[i].dst != c->dst;
+		if (!plain)
+			continue;
+		/* r as the block's copies leave it: the register a predecessor holds it in */
+		uint32_t r = c->a[0].reg;
+		for (uint32_t i = sb->n - 2; i-- > 0;)
+			if (sb->ins[i].dst == r) {
+				if (sb->ins[i].a[0].kind != IRO_REG) {
+					r = IR_NONE;
+					break;
+				}
+				r = sb->ins[i].a[0].reg;
+			}
+		if (r == IR_NONE)
+			continue;
+		for (uint32_t p = 0; p < nb && done < NICHE_THREAD_MAX; p++) {
+			struct ir_block *pb = &f->blocks[p];
+			if (p == s || !pb->n)
+				continue;
+			struct ir_insn *pt = &pb->ins[pb->n - 1];
+			if (pt->op != IR_BR || pt->nsucc != 1 || pt->succ[0] != s)
+				continue;
+			int fact = niche_fact(f, pb, r);
+			if (!fact)
+				continue;
+			int nonzero = fact == 2, res = c->op == IR_NE ? nonzero : !nonzero;
+			sb = &f->blocks[s];
+			struct ir_insn copy[THREAD_MAX_COPIES + 2u];
+			uint32_t n = sb->n;
+			memcpy(copy, sb->ins, n * sizeof *copy);
+			uint32_t to = copy[n - 1].succ[res ? 0 : 1];
+			pb->n--;   /* its br: the block's copies, the test's value, a br to the arm */
+			for (uint32_t i = 0; i + 2 < n; i++)
+				ir_append(ir, f, p, &copy[i]);
+			struct ir_insn x;
+			memset(&x, 0, sizeof x);
+			struct ir_opnd v = {IRO_IMM, 0, res};
+			x.op = IR_COPY;
+			x.dst = copy[n - 2].dst;
+			x.sret = IR_NONE;
+			x.a = &v;
+			x.n = 1;
+			x.sp = copy[n - 2].sp;
+			ir_append(ir, f, p, &x);
+			memset(&x, 0, sizeof x);
+			x.op = IR_BR;
+			x.dst = x.sret = IR_NONE;
+			x.succ = &to;
+			x.nsucc = 1;
+			x.sp = copy[n - 1].sp;
+			ir_append(ir, f, p, &x);
+			done++;
+		}
+	}
+	if (done)
+		ir_prune(ir, f);
+	return done;
 }
 
 /* ---- Loops of a constant count, copied out (pass_unroll) ----------------- */
@@ -5414,10 +5954,16 @@ void opt_speed_run(struct ir_program *ir)
 		if (!f || !(f->flags & IRF_LOWERED) || (f->flags & IRF_EXTERN) || !f->nblocks)
 			continue;
 		pass_unroll(ir, f);
+		uint32_t niche = pass_niche(ir, f);
 		pass_thread(ir, f);
 		pass_copyprop(f);
 		pass_avail(ir, f);
 		pass_copyprop(f);
+		if (niche) {   /* the tests it left where paths meet, once copies are propagated */
+			pass_dce(f);
+			if (pass_niche_thread(ir, f))
+				pass_copyprop(f);
+		}
 		if (pass_known(ir, f))
 			pass_copyprop(f);
 		pass_licm(ir, f);

@@ -33,11 +33,8 @@ bb0:
   set_len %15, 0
   %16: &mut ram u32 = global @N
   %17: u32 = load.ram %16
-  %27: usize = cast %5
-  %36: usize = cast %5
   %18: u32 = copy 0
-  %30: &mut ram usize = global @ds.top0
-  %39: &mut ram usize = global @ds.top1
+  %27: usize = cast %5
   %151: usize = len %7
   %152: usize = copy 0
   br bb1
@@ -51,7 +48,7 @@ bb2:
   %25: usize = cast %24
   %28: usize = sub %25, %27
   %29: usize = add %28, 1
-  store.ram %30, %29
+  store.ram %0, %29
   %22: u8 = cast %21
   store.ram %24, %22
   %31: usize = add %151, 1
@@ -59,9 +56,9 @@ bb2:
   %151: usize = copy %31
   %33: &mut ram i16 = elem %15, %152
   %34: usize = cast %33
-  %37: usize = sub %34, %36
+  %37: usize = sub %34, %27
   %38: usize = add %37, 2
-  store.ram %39, %38
+  store.ram %8, %38
   store.ram %33, 0
   %40: usize = add %152, 1
   set_len %15, %40
@@ -220,9 +217,9 @@ bb23:
   %179: bool = lt %80, %45
   cbr %179, bb21, bb32
 bb24:
-  %163: i64 = cast %45
-  %164: i64 = cast %80
-  %165: i64 = sub %163, %164
+  %163: i64 = cast %80
+  %164: i64 = cast %45
+  %165: i64 = sub %164, %163
   %166: u64 = cast %165
   %167: bool = lt %166, 2147483649
   cbr %167, bb25, bb20

@@ -1,0 +1,129 @@
+static var @ds.region: [u8; 32768] in ram
+static var @ds.top0: usize in ram = 16336
+
+fn main() -> u8 main {
+  slot $0 _: Option<&Node>
+bb0:
+  %0: &mut ram usize = global @ds.top0
+  %1: usize = load.ram %0
+  %2: usize = add %1, 7
+  %3: usize = and %2, -8
+  %4: usize = add %3, 8
+  store.ram %0, %4
+  %5: &mut ram [u8; 32768] = global @ds.region
+  %6: &mut ram u8 = elem %5, %3
+  %7: &mut ram [Node; ..67108864] = cast %6
+  set_len %7, 0
+  %8: usize = copy 0
+  %9: &mut ram Node = elem %7, %8
+  %12: usize = cast %5
+  %10: usize = cast %9
+  %13: usize = sub %10, %12
+  %14: usize = add %13, 16
+  store.ram %0, %14
+  %16: &mut ram i64 = field %9, v
+  store.ram %16, 5
+  %17: &mut ram Option<&<u16> Node> = field %9, next
+  set_tag %17, 0
+  %18: usize = add %8, 1
+  set_len %7, %18
+  %20: &mut ram Node = elem %7, %18
+  %23: usize = cast %5
+  %21: usize = cast %20
+  %24: usize = sub %21, %23
+  %25: usize = add %24, 16
+  store.ram %0, %25
+  %27: &mut ram i64 = field %20, v
+  store.ram %27, 7
+  %28: &mut ram Option<&<u16> Node> = field %20, next
+  set_tag %28, 0
+  %29: usize = add %8, 2
+  set_len %7, %29
+  %30: &mut ram Option<&Node> = addr $0
+  set_tag %30, 1
+  %31: &mut ram &Node = payload %30, Some.0
+  %32: usize = len %7
+  check_lt 0, %32 @22:17
+  %33: &mut ram Node = elem %7, 0
+  store.ram %31, %33
+  %34: i64 = call @chain(%30, 3)
+  store.ram %0, %1
+  %35: u8 = cast %34
+  ret %35
+}
+
+fn chain(%0 c: &mut ram Option<&Node> byval, %1 p: i64) -> i64 {
+  var %6 n: &ram Node
+  var %30 n: &ram Node
+  slot $0 _: Option<&Node>
+  slot $1 _: Option<&Node>
+  slot $2 _: Option<&Node>
+  slot $3 _: Option<&Node>
+bb0:
+  %49: usize = copy 0
+  %50: usize = copy 0
+  %51: usize = copy 0
+  %3: u8 = get_tag.ram %0
+  %4: bool = eq %3, 1
+  cbr %4, bb1, bb7
+bb1:
+  %5: &mut ram &Node = payload %0, Some.0
+  %6: &ram Node = load.ram %5
+  %8: &ram i64 = field %6, v
+  %9: i64 = load.ram %8
+  %10: i64 = xor %9, 3
+  %12: &ram Option<&<u16> Node> = field %6, next
+  %13: &ram u16 = cast %12
+  %14: u16 = load.ram %13
+  %15: i16 = cast %14
+  %17: usize = cast %12
+  %16: usize = cast %15
+  %18: usize = add %17, %16
+  %20: bool = ne %14, 0
+  cbr %20, bb2, bb8
+bb2:
+  %21: &ram Node = cast %18
+  %50: usize = cast %21
+  %49: usize = copy %50
+  %30: &ram Node = cast %49
+  %32: &ram i64 = field %30, v
+  %33: i64 = load.ram %32
+  %34: i64 = xor %33, 3
+  %36: &ram Option<&<u16> Node> = field %30, next
+  %35: &mut ram Option<&Node> = addr $2
+  %37: &ram u16 = cast %36
+  %38: u16 = load.ram %37
+  %39: i16 = cast %38
+  %41: usize = cast %36
+  %40: usize = cast %39
+  %42: usize = add %41, %40
+  %44: bool = ne %38, 0
+  cbr %44, bb3, bb9
+bb3:
+  %45: &ram Node = cast %42
+  %51: usize = cast %45
+  br bb4
+bb4:
+  %53: &mut ram usize = cast %35
+  store.ram %53, %51
+  %47: i64 = call @chain(%35, 3)
+  %26: i64 = add %34, %47
+  br bb5
+bb5:
+  %2: i64 = add %10, %26
+  br bb6
+bb6:
+  ret %2
+bb7:
+  %2: i64 = copy 0
+  br bb6
+bb8:
+  %50: usize = copy 0
+  %49: usize = copy %50
+  %26: i64 = copy 0
+  br bb5
+bb9:
+  %51: usize = copy 0
+  br bb4
+}
+--- exit 0

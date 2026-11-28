@@ -48,25 +48,22 @@ bb0:
   set_len %23, 0
   %24: &mut ram u32 = global @SCALE
   %25: u32 = load.ram %24
-  %34: usize = cast %5
-  %43: usize = cast %5
-  %55: usize = cast %5
   %26: u32 = copy 0
+  %34: usize = cast %5
   %186: usize = len %7
   %187: usize = len %15
   %188: usize = len %23
-  %189: &mut ram usize = global @ds.top0
-  %190: usize = load.ram %189
-  %191: &mut ram usize = global @ds.top1
-  %192: usize = load.ram %191
-  %193: &mut ram usize = global @ds.top2
-  %194: usize = load.ram %193
+  %190: usize = load.ram %0
+  %192: usize = load.ram %8
+  %194: usize = load.ram %16
+  %199: usize = len %7
+  %200: &mut ram [u8] = mkslice %7, 0, %199
   br bb1
 bb1:
   %27: bool = lt %26, %25
   cbr %27, bb2, bb3
 bb2:
-  %31: &mut ram u8 = elem %7, %186
+  %31: &mut ram u8 = elem %200, %186
   %32: usize = cast %31
   %35: usize = sub %32, %34
   %36: usize = add %35, 1
@@ -74,11 +71,10 @@ bb2:
   %29: u8 = cast %26
   store.ram %31, %29
   %38: usize = add %186, 1
-  set_len %7, %38
   %186: usize = copy %38
   %40: &mut ram Op = elem %15, %187
   %41: usize = cast %40
-  %44: usize = sub %41, %43
+  %44: usize = sub %41, %34
   %45: usize = add %44, 3
   %192: usize = copy %45
   set_tag %40, 1
@@ -92,7 +88,7 @@ bb2:
   %187: usize = copy %50
   %52: &mut ram V = elem %23, %188
   %53: usize = cast %52
-  %56: usize = sub %53, %55
+  %56: usize = sub %53, %34
   %57: usize = add %56, 8
   %194: usize = copy %57
   %59: &mut ram u32 = field %52, x
@@ -103,12 +99,13 @@ bb2:
   set_len %23, %61
   %188: usize = copy %61
   %26: u32 = add %26, 1
-  %212: bool = lt %26, %25
-  cbr %212, bb2, bb3
+  %214: bool = lt %26, %25
+  cbr %214, bb2, bb3
 bb3:
-  store.ram %193, %194
-  store.ram %191, %192
-  store.ram %189, %190
+  store.ram %16, %194
+  store.ram %8, %192
+  store.ram %0, %190
+  set_len %7, %186
   %62: usize = len %7
   %63: &mut ram u8 = elem %7, %62
   %65: &mut ram [u8; 805355520] = global @ds.region
@@ -151,25 +148,25 @@ bb3:
   check_lt %112, %88 @18:20
   %114: &ram u8 = elem %7, %112
   %115: u8 = load.ram %114
-  %200: u32 = cast %115
-  %199: u32 = cast %110
-  %201: u32 = shl %200, 1
-  %202: u32 = add %199, %201
+  %202: u32 = cast %115
+  %201: u32 = cast %110
+  %203: u32 = shl %202, 1
+  %204: u32 = add %201, %203
   %119: usize = add %92, 2
   check_lt %119, %88 @18:42
   %121: &ram u8 = elem %7, %119
   %122: u8 = load.ram %121
-  %203: u32 = cast %122
-  %204: u32 = shl %203, 1
-  %205: u32 = add %202, %204
+  %205: u32 = cast %122
+  %206: u32 = shl %205, 1
+  %207: u32 = add %204, %206
   %126: usize = add %92, 3
   check_lt %126, %88 @18:64
   %128: &ram u8 = elem %7, %126
   %129: u8 = load.ram %128
-  %206: u32 = cast %129
-  %207: u32 = add %205, %206
-  %208: u32 = shr %207, 2
-  %94: u32 = cast %208
+  %208: u32 = cast %129
+  %209: u32 = add %207, %208
+  %210: u32 = shr %209, 2
+  %94: u32 = cast %210
   %133: u32 = copy 0
   %134: u32 = copy 0
   br bb4
@@ -180,8 +177,8 @@ bb5:
   %139: u32 = mul %134, %90
   %133: u32 = add %133, %139
   %134: u32 = add %134, 1
-  %211: bool = lt %134, %90
-  cbr %211, bb5, bb6
+  %213: bool = lt %134, %90
+  cbr %213, bb5, bb6
 bb6:
   check_add %94, %133 : u32 @63:6
   %98: u32 = add %94, %133
@@ -206,8 +203,8 @@ bb9:
 bb10:
   %142: u32 = add %142, %149
   %144: usize = add %144, 1
-  %210: bool = lt %144, %143
-  cbr %210, bb8, bb12
+  %212: bool = lt %144, %143
+  cbr %212, bb8, bb12
 bb11:
   %156: &ram u8 = payload %148, Add.0
   %157: u8 = load.ram %156
@@ -245,8 +242,8 @@ bb15:
   br bb16
 bb16:
   %168: usize = add %168, 1
-  %209: bool = lt %168, %167
-  cbr %209, bb14, bb17
+  %211: bool = lt %168, %167
+  cbr %211, bb14, bb17
 bb17:
   check_add %100, %166 : u32 @63:6
   %102: u32 = add %100, %166

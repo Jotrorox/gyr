@@ -126,3 +126,37 @@ fn recursion_once_more() {
 fn recursion_traps() {
     assert(tree_sum(3, U_BIG) == 0)
 }
+
+// a remainder and a quotient by one constant, one division (pass_divrem):
+// negative values too, against the same by a divisor from a static
+static var TEN: i64 = 10
+
+fn digit_sum(v: i64) -> i64 {
+    var d = v
+    var t: i64 = 0
+    while d != 0 {
+        t = t * 3 + d % 10
+        d /= 10
+    }
+    t
+}
+
+fn digit_sum_ref(v: i64) -> i64 {
+    var d = v
+    var t: i64 = 0
+    while d != 0 {
+        t = t * 3 + d % TEN
+        d /= TEN
+    }
+    t
+}
+
+#[test]
+fn division_once() {
+    var x: i64 = -100000
+    while x < 100000 {
+        assert(digit_sum(x) == digit_sum_ref(x))
+        x += 997
+    }
+    assert(digit_sum(-9223372036854775807) == digit_sum_ref(-9223372036854775807))
+}

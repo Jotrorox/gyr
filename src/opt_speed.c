@@ -312,6 +312,11 @@ static int insn_is_pure(const struct ir_insn *in)
 	case IR_ELEM:
 	case IR_MKSLICE:
 		return 1;
+	case IR_DIV:
+	case IR_REM:
+		/* by a constant other than 0 and -1: no division by zero, no
+		 * MIN / -1 (scene's `f % 7` in its inner loop) */
+		return in->n == 2 && in->a[1].kind == IRO_IMM && in->a[1].imm != 0 && in->a[1].imm != -1;
 	default:
 		return 0;
 	}
@@ -1271,6 +1276,24 @@ static void pass_layout(struct ir_func *f)
 		if (bb->n) {
 			const struct ir_insn *term = &bb->ins[bb->n - 1];
 			int best_score = -1;
+			/* an equality test's true edge is the rarer one (a byte against
+			 * one value of 256): its false edge falls through */
+			int eq = 0;
+			if (term->op == IR_CBR && term->n == 1 && term->a[0].kind == IRO_REG && bb->n >= 2)
+				for (uint32_t i = bb->n - 1; i-- > 0;)
+					if (bb->ins[i].dst == term->a[0].reg) {
+						const struct ir_insn *e = &bb->ins[i];
+						/* a value against a constant; not a match's tag,
+						 * whose arms are as likely as each other */
+						eq = e->op == IR_EQ && e->n == 2 && e->a[1].kind == IRO_IMM &&
+						     e->a[0].kind == IRO_REG;
+						for (uint32_t j = i; eq && j-- > 0;)
+							if (bb->ins[j].dst == e->a[0].reg) {
+								eq = bb->ins[j].op != IR_GET_TAG;
+								break;
+							}
+						break;
+					}
 			for (uint32_t k = 0; k < term->nsucc; k++) {
 				uint32_t s = term->succ[k];
 				if (s >= nb || placed[s] || cold[s])
@@ -1279,7 +1302,7 @@ static void pass_layout(struct ir_func *f)
 				if (c.depth[s] >= c.depth[cur])
 					score += 8;
 				/* Slight preference for fallthrough / first arm when equal. */
-				score += (k == 0) ? 2 : 1;
+				score += (k == (eq ? 1u : 0u)) ? 2 : 1;
 				if (score > best_score) {
 					best_score = score;
 					best = s;
@@ -4954,7 +4977,10 @@ static void pass_cse(struct ir_func *f)
 			 * preheader): an address or a cast as well, which no access
 			 * folds there, the readers everywhere reading the earlier one */
 			int wide = buse[d] != nuse[d];
-			if (!(insn_is_cse(in) || len_of_slice(f, in) ||
+			/* a capacity array's length, nothing between that may change one */
+			int caplen = in->op == IR_LEN && !len_of_slice(f, in) && in->n == 1 &&
+				     in->a[0].kind == IRO_REG && in->a[0].reg < nr;
+			if (!(insn_is_cse(in) || len_of_slice(f, in) || caplen ||
 			      (folds_into_access(in) && in->op != IR_COPY && !only_accessed(f, d)) ||
 			      (wide && cse_wide(in))))
 				continue;
@@ -4963,10 +4989,10 @@ static void pass_cse(struct ir_func *f)
 				const struct ir_insn *e = &bb->ins[j];
 				if (e->dst != IR_NONE && e->dst < nr && e->dst >= f->nparams &&
 				    ndef[e->dst] == 1 && same_value(f, e, in) &&
-				    (insn_is_cse(e) || len_of_slice(f, e) || !only_accessed(f, e->dst) || wide))
+				    (insn_is_cse(e) || len_of_slice(f, e) || caplen || !only_accessed(f, e->dst) || wide))
 					break;
 				/* an operand written here: what is before computed another value */
-				int w = 0;
+				int w = caplen && opt_len_writer(e);
 				for (uint32_t k = 0; k < in->n; k++)
 					if (in->a[k].kind == IRO_REG && e->dst == in->a[k].reg)
 						w = 1;
@@ -5182,6 +5208,189 @@ static void pass_sink(struct ir_func *f)
 		}
 	}
 	arena_free(&tmp);
+}
+
+/* ---- A quotient and a remainder of one division (pass_divrem) ----------- */
+
+static int dr_writes(const struct ir_block *bb, uint32_t from, uint32_t to, uint32_t r1, uint32_t r2)
+{
+	for (uint32_t k = from; k < to && k < bb->n; k++)
+		if (bb->ins[k].dst != IR_NONE && (bb->ins[k].dst == r1 || bb->ins[k].dst == r2))
+			return 1;
+	return 0;
+}
+
+/* The other half of x (at block b, index i): in b after it, or at the
+ * first instruction of its kind in a block d that b dominates, every path
+ * from x to it writing neither a nor x's result (a walk over the blocks
+ * from b's successors that stops at d). */
+static int dr_find(const struct ir_func *f, const struct cfg_info *c, uint8_t *seen, uint32_t *stk,
+		   uint32_t b, uint32_t i, int want, uint32_t a, int64_t k, uint32_t keep,
+		   uint32_t *db, uint32_t *di)
+{
+	const struct ir_block *bb = &f->blocks[b];
+	uint32_t res = bb->ins[i].dst;
+#define DR_MATCH(y) ((y)->op == want && (y)->n == 2 && (y)->a[0].kind == IRO_REG && (y)->a[0].reg == a && \
+		     (y)->a[1].kind == IRO_IMM && (y)->a[1].imm == k && (y)->dst != IR_NONE && \
+		     (y)->dst < f->nregs && f->regs[(y)->dst].ty == f->regs[res].ty)
+	for (uint32_t j = i + 1; j < bb->n; j++) {
+		const struct ir_insn *y = &bb->ins[j];
+		if (DR_MATCH(y)) {
+			*db = b;
+			*di = j;
+			return 1;
+		}
+		if (y->dst != IR_NONE && (y->dst == a || y->dst == keep))
+			return 0;
+	}
+	/* the block d: the one block with a match the walk reaches */
+	uint32_t d = IR_NONE, dj = 0, sp = 0;
+	memset(seen, 0, f->nblocks);
+	const struct ir_insn *t = &bb->ins[bb->n - 1];
+	for (uint32_t s = 0; s < t->nsucc; s++)
+		if (t->succ[s] < f->nblocks && !seen[t->succ[s]]) {
+			seen[t->succ[s]] = 1;
+			stk[sp++] = t->succ[s];
+		}
+	while (sp) {
+		uint32_t x = stk[--sp];
+		const struct ir_block *xb = &f->blocks[x];
+		uint32_t j = 0;
+		while (j < xb->n && !DR_MATCH(&xb->ins[j]))
+			j++;
+		if (j < xb->n) {
+			if ((d != IR_NONE && d != x) || x == b || !dom_dominates(c, b, x) ||
+			    dr_writes(xb, 0, j, a, keep))
+				return 0;
+			d = x, dj = j;
+			continue;   /* the walk stops at d */
+		}
+		if (x == b ? dr_writes(xb, 0, i, a, keep) : dr_writes(xb, 0, xb->n, a, keep))
+			return 0;
+		if (x == b)
+			continue;
+		const struct ir_insn *xt = xb->n ? &xb->ins[xb->n - 1] : NULL;
+		for (uint32_t s = 0; xt && s < xt->nsucc; s++)
+			if (xt->succ[s] < f->nblocks && !seen[xt->succ[s]]) {
+				seen[xt->succ[s]] = 1;
+				stk[sp++] = xt->succ[s];
+			}
+	}
+#undef DR_MATCH
+	if (d == IR_NONE)
+		return 0;
+	*db = d;
+	*di = dj;
+	return 1;
+}
+
+/* `rem a, k` and `div a, k` of one integer register and one constant k
+ * (not 0, not -1), the second where the first's block dominates it and no
+ * path between writes a: one division, the remainder `a - q * k` (exact:
+ * |q * k| <= |a|, truncated as the IR's division is). The selectors'
+ * reciprocal multiply runs once where emit_int's `d % 10` and `d /= 10`
+ * ran it twice. */
+static void pass_divrem(struct ir_program *ir, struct ir_func *f)
+{
+	int any = 0;
+	for (uint32_t b = 0; b < f->nblocks && !any; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n && !any; i++)
+			any = f->blocks[b].ins[i].op == IR_REM;
+	if (!any)
+		return;
+	arena tmp = {0};
+	struct cfg_info c;
+	cfg_build(&tmp, f, &c);
+	uint8_t *seen = arena_alloc(&tmp, f->nblocks);
+	uint32_t *stk = arena_alloc(&tmp, f->nblocks * sizeof *stk);
+	uint32_t nb0 = f->nblocks;
+	for (uint32_t b = 0; b < nb0; b++) {
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *x = &f->blocks[b].ins[i];
+			if ((x->op != IR_DIV && x->op != IR_REM) || x->n != 2 || x->a[0].kind != IRO_REG ||
+			    x->a[1].kind != IRO_IMM || x->a[1].imm == 0 || x->a[1].imm == -1 ||
+			    x->dst == IR_NONE || x->dst >= f->nregs || x->a[0].reg == x->dst ||
+			    f->regs[x->dst].ty != f->regs[x->a[0].reg].ty || !plain_int(f->regs[x->dst].ty))
+				continue;
+			uint32_t a = x->a[0].reg;
+			int64_t k = x->a[1].imm;
+			int remfirst = x->op == IR_REM;
+			uint32_t db, di;
+			if (!dr_find(f, &c, seen, stk, b, i, remfirst ? IR_DIV : IR_REM, a, k,
+				     remfirst ? IR_NONE : x->dst, &db, &di))
+				continue;
+			struct type *t = f->regs[x->dst].ty;
+			uint32_t q = remfirst ? ir_reg_new(ir, f, t, NULL) : x->dst;
+			uint32_t mq = ir_reg_new(ir, f, t, NULL);
+			/* the remainder: q * k, then a - that, where it was */
+			uint32_t rb = remfirst ? b : db, ri = remfirst ? i : di;
+			struct ir_insn rem = f->blocks[rb].ins[ri];
+			struct ir_insn m = rem, s = rem, dv = rem;
+			struct ir_opnd om[2] = {{IRO_REG, q, 0}, {IRO_IMM, 0, k}};
+			struct ir_opnd os[2] = {{IRO_REG, a, 0}, {IRO_REG, mq, 0}};
+			m.op = IR_MUL, m.dst = mq, m.a = om, m.n = 2;
+			s.op = IR_SUB, s.a = os, s.n = 2;
+			f->blocks[rb].ins[ri] = insn_own(ir, &s);
+			block_insert_at(ir, &f->blocks[rb], ri, &m);
+			if (remfirst) {
+				/* the division before them, the later one a copy of it */
+				struct ir_opnd od[2] = {{IRO_REG, a, 0}, {IRO_IMM, 0, k}};
+				dv.op = IR_DIV, dv.dst = q, dv.a = od, dv.n = 2;
+				block_insert_at(ir, &f->blocks[b], i, &dv);
+				uint32_t dj = db == b ? di + 2 : di;
+				struct ir_insn cp = f->blocks[db].ins[dj];
+				struct ir_opnd oc = {IRO_REG, q, 0};
+				cp.op = IR_COPY, cp.a = &oc, cp.n = 1;
+				f->blocks[db].ins[dj] = insn_own(ir, &cp);
+				i += 2;
+			}
+		}
+	}
+	arena_free(&tmp);
+}
+
+/* ---- A comparison of a value with itself (pass_selfcmp) ------------------ */
+
+/* An integer comparison whose operands are one register (two that CSE made
+ * one: the vectoriser's guard of an index that is the counter itself) is
+ * a constant, and a cbr in its block on it a br. */
+static void pass_selfcmp(struct ir_program *ir, struct ir_func *f)
+{
+	int any = 0;
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		struct ir_block *bb = &f->blocks[b];
+		for (uint32_t i = 0; i < bb->n; i++) {
+			struct ir_insn *in = &bb->ins[i];
+			if (!(ir_op_flags(in->op) & IR_CMP) || in->n != 2 || in->a[0].kind != IRO_REG ||
+			    in->a[1].kind != IRO_REG || in->a[0].reg != in->a[1].reg || in->a[0].reg >= f->nregs)
+				continue;
+			const struct type *t = f->regs[in->a[0].reg].ty;
+			if (!t || t->kind == TY_FLOAT || t->kind == TY_SIMD)
+				continue;   /* NaN is not itself */
+			int v = in->op == IR_EQ || in->op == IR_LE || in->op == IR_GE;
+			in->op = IR_COPY;
+			in->n = 1;
+			in->a[0].kind = IRO_IMM;
+			in->a[0].reg = 0;
+			in->a[0].imm = v;
+			struct ir_insn *tm = &bb->ins[bb->n - 1];
+			if (tm->op != IR_CBR || tm->n != 1 || tm->a[0].kind != IRO_REG || tm->a[0].reg != in->dst)
+				continue;
+			int written = 0;
+			for (uint32_t k = i + 1; k + 1 < bb->n; k++)
+				written |= bb->ins[k].dst == in->dst;
+			if (written)
+				continue;
+			uint32_t to = tm->succ[v ? 0 : 1];
+			tm->op = IR_BR;
+			tm->n = 0;
+			tm->succ[0] = to;
+			tm->nsucc = 1;
+			any = 1;
+		}
+	}
+	if (any)
+		ir_prune(ir, f);
 }
 
 /* ---- An Option<&T> in a slot as a register (pass_niche) ------------------ */
@@ -5984,6 +6193,8 @@ void opt_speed_run(struct ir_program *ir)
 			pass_copyprop(f);
 		pass_dce(f);
 		pass_cse(f);
+		pass_selfcmp(ir, f);
+		pass_divrem(ir, f);
 		opt_checks_again(ir, f);
 		if (pass_version(ir, f))
 			pass_cse(f), pass_dce(f);

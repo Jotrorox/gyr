@@ -71,8 +71,6 @@ bb0:
   store.ram %45, 3
   %52: usize = add %44, 1
   set_len %25, %52
-  %54: usize = len %25
-  check_lt 1, %54 @26:18
   %53: &mut ram u32 = elem %25, 1
   %56: usize = cast %53
   %57: usize = len %25

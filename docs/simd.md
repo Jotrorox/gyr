@@ -687,7 +687,11 @@ hold, each a comparison and a `cbr` to the original loop:
   vectorized).
 
 So the new loop runs only where no check it leaves out could fail, and the
-original loop, when it runs, traps where it would have.
+original loop, when it runs, traps where it would have. A guard's
+comparison that holds whatever runs — a register against itself (`eq`,
+`le`, `ge`) or two non-negative constants that hold (a bound of 32
+against 1) — is no test (round 2 of task 87: the FIR filter's tap loop
+tested `32 >= 1` at every outer iteration).
 
 ### 12.2 In lanes
 

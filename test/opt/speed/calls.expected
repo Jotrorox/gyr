@@ -85,10 +85,8 @@ fn count(%0 pool: &ram [Node; ..134217728], %1 n: u32, %2 d: u32) -> u32 {
   var %134 ds.top0: usize
 bb0:
   %3: bool = eq %2, 0
-  cbr %3, bb1, bb2
+  cbr %3, bb17, bb1
 bb1:
-  ret 1
-bb2:
   %5: usize = cast %1
   %6: usize = len %0
   check_lt %5, %6 @21:25
@@ -97,54 +95,8 @@ bb2:
   %9: u32 = load.ram %8
   %10: u32 = sub %2, 1
   %44: bool = eq %10, 0
-  cbr %44, bb3, bb9
-bb3:
-  %4: u32 = copy 1
-  br bb4
-bb4:
-  %11: usize = cast %1
-  %13: &ram Node = elem %0, %11
-  %14: &ram u32 = field %13, r
-  %15: u32 = load.ram %14
-  cbr %44, bb5, bb13
-bb5:
-  %17: u32 = copy 1
-  br bb6
-bb6:
-  %18: u32 = add %4, %17
-  %21: &mut ram usize = global @ds.top0
-  %22: usize = load.ram %21
-  %23: usize = add %22, 7
-  %24: usize = and %23, -8
-  %25: usize = add %24, 4
-  store.ram %21, %25
-  %26: &mut ram [u8; 268451840] = global @ds.region
-  %27: &mut ram u8 = elem %26, %24
-  %28: &mut ram [u32; ..268435456] = cast %27
-  set_len %28, 0
-  %29: u32 = copy 0
-  %36: usize = cast %26
-  %132: usize = len %28
-  %134: usize = load.ram %21
-  %139: usize = len %28
-  %140: &mut ram [u32] = mkslice %28, 0, %139
-  br bb7
-bb7:
-  %30: bool = lt %29, %2
-  cbr %30, bb8, bb17
-bb8:
-  %33: &mut ram u32 = elem %140, %132
-  %34: usize = cast %33
-  %37: usize = sub %34, %36
-  %38: usize = add %37, 4
-  %134: usize = copy %38
-  store.ram %33, %29
-  %40: usize = add %132, 1
-  %132: usize = copy %40
-  %29: u32 = add %29, 1
-  %143: bool = lt %29, %2
-  cbr %143, bb8, bb17
-bb9:
+  cbr %44, bb11, bb2
+bb2:
   %46: usize = cast %9
   check_lt %46, %6 @21:25
   %48: &ram Node = elem %0, %46
@@ -174,11 +126,11 @@ bb9:
   %128: usize = load.ram %62
   %135: usize = len %69
   %136: &mut ram [u32] = mkslice %69, 0, %135
-  br bb10
-bb10:
+  br bb3
+bb3:
   %71: bool = lt %70, %10
-  cbr %71, bb11, bb12
-bb11:
+  cbr %71, bb4, bb5
+bb4:
   %74: &mut ram u32 = elem %136, %126
   %75: usize = cast %74
   %78: usize = sub %75, %77
@@ -189,8 +141,8 @@ bb11:
   %126: usize = copy %81
   %70: u32 = add %70, 1
   %141: bool = lt %70, %10
-  cbr %141, bb11, bb12
-bb12:
+  cbr %141, bb4, bb5
+bb5:
   store.ram %62, %128
   set_len %69, %126
   %82: usize = len %69
@@ -198,8 +150,54 @@ bb12:
   store.ram %84, %63
   %60: u32 = cast %82
   %4: u32 = add %59, %60
-  br bb4
-bb13:
+  br bb6
+bb6:
+  %11: usize = cast %1
+  %13: &ram Node = elem %0, %11
+  %14: &ram u32 = field %13, r
+  %15: u32 = load.ram %14
+  cbr %44, bb7, bb12
+bb7:
+  %17: u32 = copy 1
+  br bb8
+bb8:
+  %18: u32 = add %4, %17
+  %21: &mut ram usize = global @ds.top0
+  %22: usize = load.ram %21
+  %23: usize = add %22, 7
+  %24: usize = and %23, -8
+  %25: usize = add %24, 4
+  store.ram %21, %25
+  %26: &mut ram [u8; 268451840] = global @ds.region
+  %27: &mut ram u8 = elem %26, %24
+  %28: &mut ram [u32; ..268435456] = cast %27
+  set_len %28, 0
+  %29: u32 = copy 0
+  %36: usize = cast %26
+  %132: usize = len %28
+  %134: usize = load.ram %21
+  %139: usize = len %28
+  %140: &mut ram [u32] = mkslice %28, 0, %139
+  br bb9
+bb9:
+  %30: bool = lt %29, %2
+  cbr %30, bb10, bb16
+bb10:
+  %33: &mut ram u32 = elem %140, %132
+  %34: usize = cast %33
+  %37: usize = sub %34, %36
+  %38: usize = add %37, 4
+  %134: usize = copy %38
+  store.ram %33, %29
+  %40: usize = add %132, 1
+  %132: usize = copy %40
+  %29: u32 = add %29, 1
+  %143: bool = lt %29, %2
+  cbr %143, bb10, bb16
+bb11:
+  %4: u32 = copy 1
+  br bb6
+bb12:
   %87: usize = cast %15
   check_lt %87, %6 @21:25
   %89: &ram Node = elem %0, %87
@@ -229,11 +227,11 @@ bb13:
   %131: usize = load.ram %103
   %137: usize = len %110
   %138: &mut ram [u32] = mkslice %110, 0, %137
-  br bb14
-bb14:
+  br bb13
+bb13:
   %112: bool = lt %111, %10
-  cbr %112, bb15, bb16
-bb15:
+  cbr %112, bb14, bb15
+bb14:
   %115: &mut ram u32 = elem %138, %129
   %116: usize = cast %115
   %119: usize = sub %116, %118
@@ -244,8 +242,8 @@ bb15:
   %129: usize = copy %122
   %111: u32 = add %111, 1
   %142: bool = lt %111, %10
-  cbr %142, bb15, bb16
-bb16:
+  cbr %142, bb14, bb15
+bb15:
   store.ram %103, %131
   set_len %110, %129
   %123: usize = len %110
@@ -253,8 +251,8 @@ bb16:
   store.ram %125, %104
   %101: u32 = cast %123
   %17: u32 = add %100, %101
-  br bb6
-bb17:
+  br bb8
+bb16:
   store.ram %21, %134
   set_len %28, %132
   %41: usize = len %28
@@ -263,5 +261,7 @@ bb17:
   %19: u32 = cast %41
   %20: u32 = add %18, %19
   ret %20
+bb17:
+  ret 1
 }
 --- exit 0

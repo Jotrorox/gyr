@@ -200,6 +200,28 @@ static uint32_t block(struct vl *L)
  * it does not. */
 static void guard(struct vl *L, uint32_t c, uint32_t fail)
 {
+	/* a comparison of a value with itself that holds: no test (the span of
+	 * an index that is the counter itself against the counter's) */
+	struct ir_block *cb = &L->f->blocks[L->cur];
+	if (cb->n) {
+		const struct ir_insn *x = &cb->ins[cb->n - 1];
+		if (x->dst == c && x->n == 2 && (x->op == IR_EQ || x->op == IR_LE || x->op == IR_GE) &&
+		    x->a[0].kind == x->a[1].kind &&
+		    (x->a[0].kind == IRO_IMM ? x->a[0].imm == x->a[1].imm : x->a[0].reg == x->a[1].reg)) {
+			cb->n--;
+			return;
+		}
+		/* two constants that hold (a bound of 32 against 1): no test either */
+		if (x->dst == c && x->n == 2 && x->a[0].kind == IRO_IMM && x->a[1].kind == IRO_IMM &&
+		    (x->op == IR_LE || x->op == IR_GE || x->op == IR_LT || x->op == IR_GT)) {
+			int64_t a = x->a[0].imm, b = x->a[1].imm;
+			int s = a >= 0 && b >= 0;   /* the same in either signedness */
+			if (s && (x->op == IR_LE ? a <= b : x->op == IR_GE ? a >= b : x->op == IR_LT ? a < b : a > b)) {
+				cb->n--;
+				return;
+			}
+		}
+	}
 	uint32_t from = L->cur, next = ir_block_new(L->ir, L->f);
 	L->cur = from;
 	cbr(L, c, next, fail);

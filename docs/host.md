@@ -1177,7 +1177,9 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    coalesced (step 3): the tag a match's arms read again where they meet
    (records' events).
 2. **LICM** from every block of a natural loop with one preheader, not
-   only its header: an instruction that cannot trap (`insn_is_pure`),
+   only its header: an instruction that cannot trap (`insn_is_pure`; a
+   `div` or `rem` by a constant other than 0 and −1 among them, round 2:
+   scene's `f % 7` in its inner loop),
    writes a register defined once in the loop and not live into the
    header, from operands invariant and defined at the preheader's end.
    Also hoisted (task 87): the length of a slice, and of a capacity array
@@ -1284,8 +1286,9 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    is 8 and the eight checks of `c[0]` … `c[7]` go (words' `hash_le64`).
 4. **The same value twice in a block** (`pass_cse`): arithmetic, logic,
    shifts, comparisons, a static's address and the length of a slice (a
-   `[T]`, whose length is part of the reference; not a growing or capped
-   array's, which a push changes), on the same operands with none written
+   `[T]`, whose length is part of the reference; a growing or capped
+   array's when nothing between may change a length, §5.1: sexp's
+   `n.name.len()` read twice), on the same operands with none written
    between, both results written once: the later one goes. Not addresses
    or casts the selector folds (two of those cost nothing), except an
    address a constant away that both times is an element's base. A later
@@ -1393,7 +1396,21 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    `SWITCH_LEAF` (3) tests in a row, the chain's end where nothing
    matched (no recursion: a stack of ranges). The JSON tokeniser's
    dispatch: four compares where a string's quote took eleven.
-8. **Layout** (unchanged).
+8. **Layout** (as before, and round 2 of task 87): of a block ending in a
+   `cbr` on `eq x, C` (C an immediate, x no tag a `get_tag` read: a
+   match's arms are as likely as each other), the false successor is the
+   one placed next when the two score alike, the true edge (a byte
+   against one value of 256) the taken branch: the JSON tokeniser's
+   string loop takes one branch a byte, as clang's does. Before it, an
+   integer comparison of a register with itself (two that CSE made one:
+   the vectoriser's guard of an index that is the counter itself) is the
+   constant it is, and a `cbr` in its block on it a `br`
+   (`pass_selfcmp`, after CSE), and `rem a, k` and `div a, k` of one
+   register and one constant (not 0, not −1), the second where the
+   first's block dominates it and no path between writes a, are one
+   division: the remainder `a − q × k`, exact since |q × k| ≤ |a| and the
+   IR's division truncates (`pass_divrem`: respond's `d % 10` and `d /=
+   10`, one reciprocal multiply where there were two).
 9. **Loop rotation** (`pass_rotate`, after versioning, which needs the
    test in the header): a header of at most `ROTATE_MAX_HEAD` (4) pure
    instructions, a comparison and the `cbr` on it, whose comparison's

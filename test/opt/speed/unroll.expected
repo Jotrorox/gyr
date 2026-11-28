@@ -69,39 +69,39 @@ bb3:
 fn depth(%0 n: u32) -> u32 {
 bb0:
   %1: bool = eq %0, 0
-  cbr %1, bb1, bb2
+  cbr %1, bb8, bb1
 bb1:
-  ret 1
-bb2:
   %2: u32 = sub %0, 1
   %7: bool = eq %2, 0
-  cbr %7, bb3, bb7
-bb3:
-  %3: u32 = copy 1
-  br bb4
-bb4:
-  %4: u32 = div %0, 2
-  %13: bool = eq %4, 0
-  cbr %13, bb5, bb8
-bb5:
-  %5: u32 = copy 1
-  br bb6
-bb6:
-  %6: u32 = add %3, %5
-  ret %6
-bb7:
+  cbr %7, bb6, bb2
+bb2:
   %8: u32 = sub %2, 1
   %9: u32 = call @depth(%8)
   %10: u32 = div %2, 2
   %11: u32 = call @depth(%10)
   %3: u32 = add %9, %11
-  br bb4
-bb8:
+  br bb3
+bb3:
+  %4: u32 = div %0, 2
+  %13: bool = eq %4, 0
+  cbr %13, bb7, bb4
+bb4:
   %14: u32 = sub %4, 1
   %15: u32 = call @depth(%14)
   %16: u32 = div %4, 2
   %17: u32 = call @depth(%16)
   %5: u32 = add %15, %17
-  br bb6
+  br bb5
+bb5:
+  %6: u32 = add %3, %5
+  ret %6
+bb6:
+  %3: u32 = copy 1
+  br bb3
+bb7:
+  %5: u32 = copy 1
+  br bb5
+bb8:
+  ret 1
 }
 --- exit 0

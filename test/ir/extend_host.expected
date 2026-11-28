@@ -86,8 +86,6 @@ bb0:
   %102: &mut ram u8 = elem %5, %99
   %103: &mut ram [u8; ..1073741824] = cast %102
   set_len %103, 0
-  %104: usize = len %7
-  check_le 9, %104 @16:18
   %105: &mut ram [u8] = mkslice %7, 2, 9
   %111: &ram [u8] = copy %105
   %112: usize = len %111

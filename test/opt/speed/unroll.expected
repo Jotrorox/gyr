@@ -43,7 +43,7 @@ bb3:
   %41: &ram i32 = elem %4, 0
   %42: i32 = load.ram %41
   %43: i32 = mul %40, %42
-  %26: i32 = add %26, %43
+  %26: i32 = copy %43
   %47: &ram i32 = elem %0, 1
   %48: i32 = load.ram %47
   %49: &ram i32 = elem %4, 1
@@ -69,39 +69,71 @@ bb3:
 fn depth(%0 n: u32) -> u32 {
 bb0:
   %1: bool = eq %0, 0
-  cbr %1, bb8, bb1
+  cbr %1, bb17, bb1
 bb1:
   %2: u32 = sub %0, 1
   %7: bool = eq %2, 0
-  cbr %7, bb6, bb2
+  cbr %7, bb13, bb2
 bb2:
   %8: u32 = sub %2, 1
+  %19: bool = eq %8, 0
+  cbr %19, bb11, bb3
+bb3:
   %9: u32 = call @depth(%8)
   %10: u32 = div %2, 2
-  %11: u32 = call @depth(%10)
-  %3: u32 = add %9, %11
-  br bb3
-bb3:
-  %4: u32 = div %0, 2
-  %13: bool = eq %4, 0
-  cbr %13, bb7, bb4
+  %47: bool = eq %10, 0
+  cbr %47, bb12, bb4
 bb4:
-  %14: u32 = sub %4, 1
-  %15: u32 = call @depth(%14)
-  %16: u32 = div %4, 2
-  %17: u32 = call @depth(%16)
-  %5: u32 = add %15, %17
+  %11: u32 = call @depth(%10)
   br bb5
 bb5:
+  %3: u32 = add %9, %11
+  %4: u32 = div %0, 2
+  %13: bool = eq %4, 0
+  cbr %13, bb14, bb6
+bb6:
+  %14: u32 = sub %4, 1
+  %26: bool = eq %14, 0
+  cbr %26, bb15, bb7
+bb7:
+  %15: u32 = call @depth(%14)
+  %16: u32 = div %4, 2
+  %50: bool = eq %16, 0
+  cbr %50, bb16, bb8
+bb8:
+  %17: u32 = call @depth(%16)
+  br bb9
+bb9:
+  %5: u32 = add %15, %17
+  br bb10
+bb10:
   %6: u32 = add %3, %5
   ret %6
-bb6:
-  %3: u32 = copy 1
-  br bb3
-bb7:
-  %5: u32 = copy 1
+bb11:
+  %9: u32 = copy 1
+  %10: u32 = div %2, 2
+  %48: bool = eq %10, 0
+  cbr %48, bb12, bb4
+bb12:
+  %11: u32 = copy 1
   br bb5
-bb8:
+bb13:
+  %3: u32 = copy 1
+  %4: u32 = div %0, 2
+  %49: bool = eq %4, 0
+  cbr %49, bb14, bb6
+bb14:
+  %5: u32 = copy 1
+  br bb10
+bb15:
+  %15: u32 = copy 1
+  %16: u32 = div %4, 2
+  %51: bool = eq %16, 0
+  cbr %51, bb16, bb8
+bb16:
+  %17: u32 = copy 1
+  br bb9
+bb17:
   ret 1
 }
 --- exit 0

@@ -32,6 +32,8 @@
 					  * as large stays a call (§9) */
 #define OPT_UNROLL_SITES 8               /* a recursive fn's own calls that get its body once (§9) */
 #define OPT_UNROLL_COST 96               /* the cost of a body copied so */
+#define OPT_BASE_SITES 16                /* a recursive fn's own calls that get its base case (§9) */
+#define OPT_BASE_COST 24                 /* instructions of a base case copied so */
 #define OPT_FLAT_FRAME 64               /* slot bytes of a callee kept a call from an async fn (§9.1) */
 #define OPT_INLINE_MAX_INSNS 65536       /* instructions a function may grow to by inlining */
 #define OPT_SROA_MAX_LEAVES 32           /* scalars of one slot replaced by registers */

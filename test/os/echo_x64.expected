@@ -1,7 +1,7 @@
 function                                    bytes    frame
 _start                                         26        0
 main.poll                                    3488      320
-exec.full.run                                1317       96
+exec.full.run                                1305       96
 server.poll                                  4306      400
 os.socket.tcp.read.poll                       950      112
 std.fmt.add_str[ram,flash]                     99       48
@@ -55,7 +55,7 @@ exec.ready                                      1      bss
 exec.tq_when                                    8      bss
 exec.tq_who                                     2      bss
 
-text 16062, rodata 541, data 96, bss 94752, imports 0; image 20576 bytes
+text 16050, rodata 541, data 96, bss 94752, imports 0; image 20576 bytes
 
 linux-x86_64 image: ELF64, static, 20576 bytes
 wake source: io_uring

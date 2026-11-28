@@ -18,6 +18,7 @@ bb0:
   %6: &mut ram u8 = elem %5, %3
   %7: &mut ram [u32; ..268435456] = cast %6
   set_len %7, 0
+  %58: usize = copy 0
   %8: &mut ram usize = global @ds.top1
   %9: usize = load.ram %8
   %10: usize = add %9, 7
@@ -29,9 +30,9 @@ bb0:
   set_len %15, 0
   %16: &mut ram u32 = global @N
   %17: u32 = load.ram %16
-  %18: u32 = copy 0
   %26: usize = cast %5
-  %52: usize = len %7
+  %52: usize = copy %58
+  %18: u32 = copy 0
   %53: usize = copy 0
   %55: usize = load.ram %0
   %57: usize = load.ram %8
@@ -54,8 +55,8 @@ bb2:
   cbr %32, bb4, bb3
 bb3:
   %18: u32 = add %18, 1
-  %58: bool = lt %18, %17
-  cbr %58, bb2, bb5
+  %60: bool = lt %18, %17
+  cbr %60, bb2, bb5
 bb4:
   %33: usize = cast %18
   set_len %7, %52
@@ -78,8 +79,9 @@ bb5:
   store.ram %8, %57
   store.ram %0, %55
   set_len %15, %53
+  %59: usize = copy %53
   set_len %7, %52
-  %47: usize = len %15
+  %47: usize = copy %59
   %48: usize = add %52, %47
   %50: &mut ram usize = global @ds.top0
   store.ram %50, %1

@@ -389,7 +389,8 @@ one of two IR built-ins (docs/ir.md §4), the facts from the manifest:
   at most six words;
 - on an Import host, `intrinsic import.SYM(w0, …)`: `SYM` is the C name of
   the IMPORTS entry named `NAME` (its `symbol` without the Mach-O leading
-  underscore), at most eight words.
+  underscore), at most eight words (twelve on Windows: a Win64 call passes
+  the fifth on on the stack, docs/windows.md §2).
 
 Every argument becomes `i64` words: an integer or `bool` extended by its
 own signedness; a slice (`&[u8]`, `&mut [u8]`) its address and its length,

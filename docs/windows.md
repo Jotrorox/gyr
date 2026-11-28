@@ -459,17 +459,36 @@ they come, and ends it when the client goes away. A run costs about
 ## 8. Tests
 
 - `test/windows/run.sh` (`./test/run.sh`'s `windows`): hello's size
-  against bench/gates.txt's `win_hello` (≤ 4 KB) and `mote size`'s read-back
-  against its golden, the listing of a frame that probes; with
-  `MOTE_WINDOWS`, hello, the status, an errno, `--statics`, a trap, a
-  fault, a data stack's guard, a deep recursion and a large frame run on
-  the machine against goldens.
-- `test/unit/test_pe.c`: the writer, the parser and the dumper, with
-  llvm-readobj's view of the same images recorded.
+  against bench/gates.txt's `win_hello` (≤ 4 KB; 3 072 bytes), `mote
+  size`'s table and pe_dump's read-back against `expected/hello.size.txt`,
+  llvm-readobj's view of the same file against `expected/hello.readobj.txt`
+  (when an llvm-readobj is there: the independent reader in place of
+  dumpbin, which needs Visual Studio), the prologue of a frame that probes
+  (`probe.mt`) and a thread's TLS read through gs; with `MOTE_WINDOWS`, on
+  the machine: hello, main's status, an errno (`EBADF` 9, as on Linux),
+  `--statics`, a trap, a fault (128 + 11), a data stack's guard, a
+  recursion into main's stack (a fault; with `--check-roots` the trap
+  naming the stack), and the large frame.
+- `test/unit/test_pe.c`: the writer, the parser and the dumper on
+  hand-made images (an EXE, a DLL with exports and relocations, corrupt
+  and truncated files).
+- `test/ir/host_import_win.mt`: a Win64 import of ten words through the
+  verifier (its limit was eight, which os.iocp's eleven-word
+  `NtCreateFile` broke in every verified build).
 - `test/os/run.sh`, `test/threads/run.sh`, `test/testing/host/run.sh`,
-  `test/host_corpus.sh windows-x86_64` and `bench/goose/run.sh`: their
-  windows-x86_64 legs through `MOTE_WINDOWS`, each skipped with a line
-  without it.
-- `test/windows/echo.sh`: the echo server under IOCP (§5.2) with
-  thousands of connections at once, driven from the Windows machine by a
-  client of Mote's own.
+  `test/host_corpus.sh windows-x86_64` (with `CHECK_ROOTS=1` too) and
+  `bench/goose/run.sh`: their windows-x86_64 legs through `MOTE_WINDOWS`,
+  each skipped with a line without it. On the test VM (2026-11-28): the
+  corpus's 307 programs built and run with none failing, its 99 simulator
+  cases with 226 expectations, `mote test` on std's 19 test directories
+  (252 tests), the same counts as linux-x86_64's on the x86-64 box, and
+  425 runs and test directories alike under `--check-roots`; test/os's 14
+  programs and std.os's 32 tests (`windows/proj`), test/threads's 9
+  programs plain and checked, and the 17 Goose ports at their small size
+  against Goose's lines.
+- `test/windows/echo.sh` (`./test/run.sh`'s `windows:echo`): the echo
+  server under IOCP (§5.2), `test/windows/echo`, server and client in one
+  image (the server starts itself again as the client): 10 000 connections
+  at once, none refused, every echo right three times, 0 % CPU over 2 s
+  idle, a working set ≤ 16 MB, the code ≤ 32 KB;
+  `test/windows/echo.results.txt` (10 680 KB, 30 142 B of code).

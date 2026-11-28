@@ -11,9 +11,10 @@
 // Representation: Goose's `u8[..MAXW]` vocabulary entries are capped arrays
 // `[u8; ..20]` here, its slices `u8[]`/`u8[:]` are `&[u8]` into the text, and
 // its text, word list and table are growing arrays, as in Goose. Goose's
-// std `hash(u8[:])`, `next_pow2`, `each_split` and `text.append` are written
-// out below with Goose's algorithms (a growing array's extend is the append);
-// the hash's u64 products wrap, as Goose's do.
+// std `hash(u8[:])` and `next_pow2` are written out below with Goose's
+// algorithms (the hash's u64 products wrap, as Goose's do); its
+// `each_split` is std.str's split, its `text.append` a growing array's
+// extend, and its slice `==` std.str's eq.
 use os.stdio
 use std.fmt
 use std.str
@@ -142,19 +143,14 @@ fn main() {
         text.extend(&dict[k])
         text.push(32)
     }
-    // Split (Goose's each_split on ' '): one contiguous block of slices; the
-    // trailing separator yields an empty part, which is not a word.
+    // Split (Goose's std each_split on ' ', std.str's split here): one
+    // contiguous block of slices; the trailing separator yields an empty
+    // part, which is not a word.
     var words: [&[u8]; >..] = []
-    var start: usize = 0
-    for i in 0..text.len() {
-        if text[i] == 32 {
-            let it = &text[start..i]
-            if it.len() > 0 { words.push(it) }
-            start = i + 1
-        }
+    var parts = str.split(&text, 32)
+    while let Some(it) = parts.next() {
+        if it.len() > 0 { words.push(it) }
     }
-    let last = &text[start..text.len()]
-    if last.len() > 0 { words.push(last) }
     // Count, in an open-addressed map whose keys are slices into the text.
     var nslots = next_pow2(vocab as u64 * 4)
     if nslots < 16 { nslots = 16 }

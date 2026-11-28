@@ -439,7 +439,9 @@ of its own process beyond the manifest's calls, lowered by
   `mem_word(addr: usize) -> usize`**: loads from memory the OS gave the
   process (argv's and envp's strings; an io_uring's rings, docs/os.md
   §3.4, where `mem_u32` is the one 32-bit load an index the kernel moves
-  needs): a `cast` of the address to a reference and a `load`, no
+  needs), or within a slice `addr` gave (std.str's `eq` and `find` on a
+  host, docs/stacks.md §8.2, at any alignment, which a host's loads
+  take): a `cast` of the address to a reference and a `load`, no
   built-in. Nothing can be stored through them.
 - **`wake_ring() -> bool`**: whether the program's wake source is
   io_uring (docs/os.md §3.4): `--wake`, else `[target] wake`, else the

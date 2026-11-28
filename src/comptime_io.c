@@ -1413,7 +1413,7 @@ static void toml_shader_key(struct toml *t, struct ct_project *pr)
 		t->errors++;
 		return;
 	}
-	snprintf(pr->cfg.shader_engine, sizeof pr->cfg.shader_engine, "%s", v);
+	memcpy(pr->cfg.shader_engine, v, strlen(v) + 1);   /* shorter than it: checked above */
 	pr->cfg.shader_engine_sp = tspan(t, va, t->i);
 	toml_eol(t, "shader");
 }

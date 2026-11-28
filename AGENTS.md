@@ -50,8 +50,11 @@ is the short version of the rules both of them set.
 | a program's log table (what `mote build` writes beside the image as `PROG.fmt`) | `./mote check --logs FILE` |
 | each `program` block's header and the sequence AST std.program's parser makes of its body, with cycle costs (with an engine, `--target rp2040`: its PIO words, configuration registers and place) | `./mote check --programs FILE [--target rp2040]` |
 | each `shader` block (docs/shader.md): its bindings and their places, its gpu structs at their std430 offsets, its varyings and the typed lane AST std.shader's parser makes of each stage (with an engine, `--host`/`--target`: the engine's lines) / the CPU-lanes engine's kernels per stage, their bytes, instructions, checks and bytes a lane moves | `./mote check --shaders FILE`, `./mote size --shader NAME FILE` |
-| the Vulkan engine's SPIR-V of a shader (docs/gpu.md §4): each stage's module as spirv-dis --raw-id writes it, its words and checksum, then the handle's source / the five test shaders' modules against spirv-val's results (`test/spirv/fixtures.txt`) / those results made again with spirv-tools (not in the suite) | `./mote check --shaders --host macos-aarch64 FILE`, `sh test/spirv/run.sh ./mote .`, `sh test/spirv/fixture.sh ./mote .` |
-| std.gpu over Vulkan (docs/gpu.md §5): a host program on the GPU through the system's loader (MoltenVK on the Mac): `[c] shared = ["vulkan"]`, `gpu.open(&window)` or `gpu.open_compute()`, buffers, textures, `present`/`submit` awaiting the frame's fence / each frame's GPU time per stage from its timestamp queries, the frame rate, the frame log / the particle gate (docs/gpu.md §9): the step on the GPU bit for bit against the CPU, the demo's frame drawn, `mote prof --gpu` at 60 fps or more on a Mac (a window on the desktop; on Linux SDL3's offscreen driver; `UPDATE=1` rewrites `test/hw/gpu/HOST.frames.log` and `.report.txt`, `LABEL=lavapipe` names a software driver's) | `./mote run DIR`, `./mote prof --gpu FILE\|DIR [--until 20s] [-o LOG] [-- ARGS…]`, `sh test/hw/gpu/run.sh ./mote . [SECONDS]` |
+| the Vulkan engine's SPIR-V of a shader (docs/gpu.md §4): each stage's module as spirv-dis --raw-id writes it, its words and checksum, then the handle's source / the five test shaders' modules (and `ints.mt`) against spirv-val's results (`test/spirv/fixtures.txt`) / those results made again with spirv-tools (not in the suite) | `./mote check --shaders --host macos-aarch64 --shader-engine spirv FILE` (or `--host linux-aarch64`), `sh test/spirv/run.sh ./mote .`, `sh test/spirv/fixture.sh ./mote .` |
+| the Metal engine's MSL of a shader (docs/gpu.md §10.2): the source the OS compiles at load, its lines, bytes and checksum, then the handle's source / the five test shaders' sources (and `ints.mt`) against the OS's compiler's results (`test/msl/fixtures.txt`), and the Metal and Vulkan images' needed libraries / those results made again on a Mac (`test/msl/mslc.m`, the system's compiler; not in the suite) | `./mote check --shaders --host macos-aarch64 FILE`, `sh test/msl/run.sh ./mote .`, `sh test/msl/fixture.sh ./mote .` |
+| a host's shader engine (docs/shader.md §11.1): the first of its manifest's GPU (macOS: msl, then spirv; Linux: spirv), else mote.toml's `[shader] engine`, else this; std.gpu's backend (`gpu.backend`) and its libraries follow it | `--shader-engine msl\|spirv\|cpu_lanes` on any command |
+| an extern function bound to another C symbol (docs/cabi.md §4.1): `#[link_name("objc_msgSend")]`; structs of floats by value (HFAs) in v registers for a C call on AArch64 (§4.2) / against a C library built by the system's compiler (`test/hw/host/hfa`, in `test/hw/host/run.sh`) | `#[link_name("sym")]` on an `extern "C"` fn or block, `sh test/hw/host/run.sh ./mote .` |
+| std.gpu over Vulkan or Metal (docs/gpu.md §5, §10): a host program on the GPU through the engine's backend (Metal on the Mac by default, Vulkan through the system's loader with `[shader] engine = "spirv"`; the backend loads its own libraries), `gpu.open(&window)` (a `Surface`: Vulkan's extensions and surface, or Metal's `CAMetalLayer`) or `gpu.open_compute()`, buffers, textures, `present`/`submit` awaiting the frame's fence / each frame's GPU time per stage from its timestamp queries, the frame rate, the frame log / the particle gate (docs/gpu.md §9): the step on the GPU bit for bit against the CPU, the demo's frame drawn, `mote prof --gpu` at 60 fps or more, on each engine of the host (a Mac: Metal, whose images load no Vulkan library and whose demo runs with the Vulkan loader hidden, and MoltenVK; `ENGINES=msl` for one), the integer rules on the GPU against plain Mote (a window on the desktop; on Linux SDL3's offscreen driver; `UPDATE=1` rewrites `test/hw/gpu/HOST.frames.log` (Vulkan), `HOST-metal.frames.log` and their `.report.txt`, `LABEL=lavapipe` names a software driver's) | `./mote run DIR`, `./mote prof --gpu FILE\|DIR [--until 20s] [-o LOG] [-- ARGS…]`, `sh test/hw/gpu/run.sh ./mote . [SECONDS]` |
 | a program's engine and slots (and its Image as a flash constant) / the PIO dumps against `pio_disasm` | `./mote size FILE --target rp2040`, `build-sh/test_sim_pio test/sim/pio/pio.txt test/program/pio/*.expected` |
 | a project's `[deps]` as resolved (path, git tag/rev and commit, cache hit or fetch); refuse a dependency `mote.lock` does not record (any command that loads a project; the cache: `$MOTE_HOME/deps`, default `~/.mote`; git: `GIT` or `PATH`) | `./mote check --deps FILE`, `./mote build --locked FILE` |
 | git dependencies against repositories the script makes (skipped without git) | `test/deps.sh ./mote .` |
@@ -694,13 +697,22 @@ the handle's calls in `src/ir_lower.c`; `std/shader/`: the Lane Mote
 grammar, the lane AST and its refusals, `mote check --shaders`; the
 CPU-lanes engine `std/hal/engines/cpu_lanes/`; `mote size --shader`;
 `test/shader/`);
-`docs/gpu.md` is the spec of std.gpu and the Vulkan engine (`std/gpu/`:
+`docs/gpu.md` is the spec of std.gpu and the Vulkan and Metal engines (`std/gpu/`:
 the device, buffers, textures, the frame, the `Surface` trait, the fence
 wait thread `wait.macos.mt`, the backend `gpu.vulkan` and the binding
 `gpu.vk`; `std/hal/engines/spirv/`: the SPIR-V module writer, its
 disassembler, the lane AST's lowering, the handle's generated source;
 `hal.host.size_of` and `prof_gpu`; `mote prof --gpu` in `src/driver.c`
-and `src/prof_gpu.c`; `test/spirv/`, `test/hw/gpu/`);
+and `src/prof_gpu.c`; `test/spirv/`, `test/hw/gpu/`), and in its §10 of
+the Metal engine `std/hal/engines/msl/` (the lane AST to MSL, the
+handle's source), the backend `gpu.metal` over the Objective-C binding
+`gpu.objc`, the host manifest's `GPU` (`hal.host.GpuEngine`, `read_gpu`
+and `host_add_gpu_libs` in `src/host.c`), the module name `gpu.backend`
+(`find_module_named` in `src/module.c`, `gpu_backend_of` in
+`src/driver.c`), `[shader] engine` and `--shader-engine`
+(`shader_pick_engine` in `src/shader.c`, docs/shader.md §11.1), and
+`test/msl/`; docs/cabi.md §4.1 is the spec of `#[link_name]` and §4.2
+of the AArch64 backend's HFAs (`a64_hfa` in `src/a64.c`);
 `docs/simd.md` is the spec of std.simd, `#[dispatch]` and `f64`
 wherever their code is (§12: `src/vectorize.c`, the stage vectorize; `simd<T, N>`, `mask<T, N>` and type functions
 used as types in `src/types.c`; the operators and methods in

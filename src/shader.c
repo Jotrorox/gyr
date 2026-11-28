@@ -1679,7 +1679,8 @@ const char *shader_pick_engine(struct program *p, const char *cli, const char **
 		char names[160] = "";
 		for (int i = 0; i < n; i++) {
 			size_t l = strlen(names);
-			snprintf(names + l, sizeof names - l, "'%s', ", g[i].name);
+			if (l + sizeof g[i].name + 4 < sizeof names)
+				snprintf(names + l, sizeof names - l, "'%.15s', ", g[i].name);
 		}
 		char hn[64];   /* the module's name, as the host names itself */
 		snprintf(hn, sizeof hn, "%s", host->name + 10);

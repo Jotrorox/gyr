@@ -82,8 +82,8 @@ bb1:
   %20: bool = ne %14, 0
   cbr %20, bb2, bb8
 bb2:
-  %21: &ram Node = cast %18
-  %50: usize = cast %21
+  %22: &ram Node = cast %18
+  %50: usize = cast %22
   %49: usize = copy %50
   %30: &ram Node = cast %49
   %32: &ram i64 = field %30, v
@@ -100,8 +100,8 @@ bb2:
   %44: bool = ne %38, 0
   cbr %44, bb3, bb9
 bb3:
-  %45: &ram Node = cast %42
-  %51: usize = cast %45
+  %46: &ram Node = cast %42
+  %51: usize = cast %46
   br bb4
 bb4:
   %53: &mut ram usize = cast %35

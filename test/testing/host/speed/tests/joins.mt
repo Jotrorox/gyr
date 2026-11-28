@@ -12,14 +12,14 @@ static var S_DEPTH: i64 = 9
 static var S_MIN: i64 = -0x7fff_ffff_ffff_ffff - 1
 static var S_N: u32 = 300
 
-const NONE: u32 = 0xffffffff
+const JNONE: u32 = 0xffffffff
 
 struct TNode { l: u32, r: u32 }
 
 #[recursive(max_depth = 32)]
 fn make(pool: &mut [TNode; >..], depth: i64) -> u32 {
     if depth == 0 {
-        pool.push(TNode { l: NONE, r: NONE })
+        pool.push(TNode { l: JNONE, r: JNONE })
         return (pool.len() - 1) as u32
     }
     let l = make(pool, depth - 1)
@@ -31,9 +31,9 @@ fn make(pool: &mut [TNode; >..], depth: i64) -> u32 {
 #[recursive(max_depth = 32)]
 fn check(pool: &[TNode; >..], n: u32) -> i64 {
     let l = pool[n].l
-    if l == NONE { return 1 }
+    if l == JNONE { return 1 }
     let r = pool[n].r
-    if r == NONE { return 1 }
+    if r == JNONE { return 1 }
     1 + check(pool, l) + check(pool, r)
 }
 
@@ -49,7 +49,7 @@ fn make_ref(pool: &mut [TNode; >..], depth: i64) -> u32 {
         todo.pop()
         if d >= 0 {
             if d == 0 {
-                pool.push(TNode { l: NONE, r: NONE })
+                pool.push(TNode { l: JNONE, r: JNONE })
                 stack.push((pool.len() - 1) as u32)
                 level.push(0)
             } else {
@@ -187,10 +187,10 @@ fn length_across_joins() {
     assert(i == out.len())
 }
 
-struct Cell { v: i32, next: ?&Cell }
+struct JCell { v: i32, next: ?&JCell }
 
 #[recursive(max_depth = 400)]
-fn sum_chain(c: ?&Cell) -> i64 {
+fn sum_chain(c: ?&JCell) -> i64 {
     match c {
         Some(n) => n.v as i64 + sum_chain(n.next),
         None => 0,
@@ -199,16 +199,16 @@ fn sum_chain(c: ?&Cell) -> i64 {
 
 #[test]
 fn option_parameter_as_word() {
-    let a = Cell { v: 5, next: None }
-    let b = Cell { v: -7, next: Some(&a) }
-    let c = Cell { v: 11, next: Some(&b) }
+    let a = JCell { v: 5, next: None }
+    let b = JCell { v: -7, next: Some(&a) }
+    let c = JCell { v: 11, next: Some(&b) }
     assert(sum_chain(Some(&c)) == 9)
     assert(sum_chain(Some(&a)) == 5)
     assert(sum_chain(None) == 0)
 }
 
 // a signed dividend not below 0: its remainder fits a digit
-fn digits(v: i64) -> u32 {
+fn jdigits(v: i64) -> u32 {
     var d = v
     var s: u32 = 0
     while d > 0 {
@@ -220,7 +220,42 @@ fn digits(v: i64) -> u32 {
 
 #[test]
 fn remainder_of_positive() {
-    assert(digits(1234) == 4 * 48 + 10)
-    assert(digits(0) == 0)
-    assert(digits(-5) == 0)
+    assert(jdigits(1234) == 4 * 48 + 10)
+    assert(jdigits(0) == 0)
+    assert(jdigits(-5) == 0)
+}
+
+// the parameter's word may be 0 (None): a walk that tests it first (the
+// loop's head) must not take it as a reference (it once skipped the first
+// test and read through a null word: link_branches in round3.mt)
+fn walk_word(c: ?&JCell) -> i32 {
+    var t: i32 = 0
+    var at = c
+    loop {
+        match at {
+            Some(n) => {
+                t += n.v
+                at = n.next
+            }
+            None => break,
+        }
+    }
+    t
+}
+
+fn first_or(c: ?&JCell, d: i32) -> i32 {
+    match c {
+        Some(n) => n.v,
+        None => d,
+    }
+}
+
+#[test]
+fn option_word_may_be_none() {
+    let a = JCell { v: 7, next: None }
+    let b = JCell { v: S_N as i32, next: Some(&a) }
+    assert(walk_word(Some(&b)) == 307)
+    assert(walk_word(None) == 0)
+    assert(first_or(None, -4) == -4)
+    assert(first_or(Some(&a), -4) == 7)
 }
